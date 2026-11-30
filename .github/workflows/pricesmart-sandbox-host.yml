@@ -30,6 +30,10 @@ jobs:
         include:
           - { arq: x86-64, runner: ubuntu-24.04 }
           - { arq: arm64, runner: ubuntu-24.04-arm }
+    # Todos los pasos con errexit, nounset y pipefail: un `| tee` ya no oculta el código de salida de un postcheck fallido.
+    defaults:
+      run:
+        shell: bash -Eeuo pipefail {0}
     env:
       EV: ${{ github.workspace }}/evidencias
       INST: ${{ github.workspace }}/infra/pricesmart-sandbox/host/instalar.sh
