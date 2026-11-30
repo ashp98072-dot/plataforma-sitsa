@@ -34,7 +34,7 @@ try {
   const [r] = await c.query('SELECT VERSION() AS version, @@datadir AS datadir');
   if (!String(r[0].version).includes('11.8.9') || path.resolve(r[0].datadir).toLowerCase() !== path.resolve(data).toLowerCase()) throw Error('IDENTIDAD_INCORRECTA');
   verified = true;
-  const test = cp.spawnSync(process.execPath, [path.resolve(repo, '../node_modules/vitest/vitest.mjs'), 'run', 'src/lib/contabilidad/cxp/cxp-m3a.db.test.ts', '--no-file-parallelism', '--reporter=dot'], { cwd: repo, env: { ...env, LIQ_TEST_DB_PORT: String(port), NODE_ENV: 'test' }, encoding: 'utf8', windowsHide: true, timeout: 120000 });
+  const test = cp.spawnSync(process.execPath, [path.resolve(repo, 'node_modules/vitest/vitest.mjs'), 'run', 'src/lib/contabilidad/cxp/cxp-m3a.db.test.ts', '--no-file-parallelism', '--reporter=dot'], { cwd: repo, env: { ...env, LIQ_TEST_DB_PORT: String(port), NODE_ENV: 'test' }, encoding: 'utf8', windowsHide: true, timeout: 120000 });
   process.stdout.write(test.stdout ?? ''); process.stderr.write(test.stderr ?? '');
   if (test.status !== 0) throw Error(`TESTS_FALLIDOS_${test.status}`);
   console.log(`Motor ${r[0].version}; SHA256 ${hash}; laboratorio propio ${dir}`);
@@ -44,4 +44,8 @@ try {
   if (!verified && child.exitCode === null) child.kill();
   if (child.exitCode === null) await Promise.race([new Promise(resolve => child.once('exit', resolve)), new Promise(resolve => setTimeout(resolve, 10000))]);
   if (child.exitCode === null) { child.kill(); throw Error('CIERRE_NO_CONFIRMADO'); }
+  const root = path.resolve(os.tmpdir());
+  if (path.dirname(path.resolve(dir)).toLowerCase() !== root.toLowerCase() || !path.basename(dir).startsWith('mil-cont02b-')) throw Error('RUTA_TEMPORAL_NO_SEGURA');
+  fs.rmSync(dir, { recursive: true, force: false, maxRetries: 5, retryDelay: 200 });
+  console.log('Servidor detenido y directorio temporal propio eliminado.');
 }

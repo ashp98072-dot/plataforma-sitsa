@@ -1,0 +1,45 @@
+name: CxP MariaDB 11.8.9
+on:
+  pull_request:
+    paths:
+      - 'src/lib/contabilidad/cxp/**'
+      - 'src/lib/compras/**'
+      - 'src/app/api/empresas/**/contabilidad/cxp/**'
+      - 'sql/diagnostico-mil-cont02b-dependencias.sql'
+      - 'sql/migrate-2026-11-cxp-m3a-base.sql'
+      - '.github/workflows/cxp-mariadb-lab.yml'
+      - 'package-lock.json'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  cxp:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    services:
+      mariadb:
+        image: mariadb:11.8.9
+        env:
+          MARIADB_ALLOW_EMPTY_ROOT_PASSWORD: '1'
+          MARIADB_ROOT_HOST: '%'
+        ports:
+          - 3407:3306
+        options: >-
+          --health-cmd="healthcheck.sh --connect --innodb_initialized"
+          --health-interval=5s --health-timeout=5s --health-retries=20
+    steps:
+      - uses: actions/checkout@v4.2.2
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4.4.0
+        with:
+          node-version: '22'
+          cache: npm
+      - run: npm ci --no-audit --no-fund
+      - run: npx tsc --noEmit --incremental false
+      - name: Pruebas sin base de datos
+        run: npx vitest run src/lib/contabilidad/cxp/origen-compra.test.ts src/lib/contabilidad/cxp/origen-compra-guardas.test.ts src/lib/contabilidad/cxp/cxp-http.test.ts --no-file-parallelism
+      - name: MariaDB sintética aislada
+        env:
+          LIQ_TEST_DB_PORT: '3407'
+        run: npx vitest run src/lib/contabilidad/cxp/cxp-m3a.db.test.ts --no-file-parallelism
