@@ -78,7 +78,7 @@ export function CxpClient({ slug, puedeVer, puedeRegistrar, puedeAnular, puedeVe
         {puedeVer && <button type="button" className={boton} aria-pressed={vista === "integridad"} onClick={() => setVista("integridad")}>Integridad</button>}
         {puedeVerBitacora && <button type="button" className={boton} aria-pressed={vista === "bitacora"} onClick={() => setVista("bitacora")}>Bitácora</button>}
       </div>
-      {vista === "facturas" && puedeVer && <Facturas key={`f${entidadId}`} slug={slug} entidadId={entidadId} puedeRegistrar={puedeRegistrar} puedeAnular={puedeAnular} />}
+      {vista === "facturas" && puedeVer && <Facturas key={JSON.stringify([slug, entidadId])} slug={slug} entidadId={entidadId} puedeRegistrar={puedeRegistrar} puedeAnular={puedeAnular} />}
       {vista === "pagos" && puedeVerPagos && <Pagos key={`g${entidadId}`} slug={slug} entidadId={entidadId} puedeRegistrar={puedeRegistrarPago} puedeReversar={puedeReversarPago} />}
       {vista === "estado" && puedeVer && <CxpEstadoCuenta key={`e${entidadId}-${proveedorConsulta ?? ""}`} slug={slug} entidadId={entidadId} proveedorInicial={proveedorConsulta} />}
       {vista === "integridad" && puedeVer && <CxpIntegridad key={`i${entidadId}`} slug={slug} entidadId={entidadId} onConsultarProveedor={id=>{ setProveedorConsulta(id); setVista("estado"); }} />}

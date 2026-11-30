@@ -14,6 +14,9 @@ async function leer(url: string, init?: RequestInit) {
   return data;
 }
 export function CxpPrepararCompra({ slug, entidadId }: { slug: string; entidadId: string }) {
+  return <Preparacion key={JSON.stringify([slug, entidadId])} slug={slug} entidadId={entidadId} />;
+}
+function Preparacion({ slug, entidadId }: { slug: string; entidadId: string }) {
   const [confirmada, setConfirmada] = useState(false);
   const [opciones, setOpciones] = useState<Opcion[]>([]);
   const [busqueda, setBusqueda] = useState("");

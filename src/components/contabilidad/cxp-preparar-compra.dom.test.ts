@@ -49,6 +49,8 @@ it("descarta listas tardías al desconfirmar y cambiar la entidad", async () => 
   await act(async () => check.click());
   await act(async () => check.click());
   await act(async () => root.render(createElement(CxpPrepararCompra, { slug: "qa", entidadId: "6" })));
+  expect(el.querySelector<HTMLInputElement>('input[type="checkbox"]')!.checked).toBe(false);
+  await act(async () => el.querySelector<HTMLInputElement>('input[type="checkbox"]')!.click());
   expect(pendientes).toHaveLength(3);
   const respuesta = (nombre: string) => Response.json({ origenes: [{ requerimientoId: 3, lineaId: 7, codigo: nombre, estado: "Autorizada", proveedor: nombre, descripcion: "Filtro", serie: null, numero: null }], hayMas: false });
   await act(async () => pendientes[2](respuesta("Vigente")));
@@ -56,5 +58,22 @@ it("descarta listas tardías al desconfirmar y cambiar la entidad", async () => 
   await act(async () => pendientes[1](respuesta("Obsoleta")));
   expect(el.textContent).toContain("Vigente");
   expect(el.textContent).not.toContain("Antigua"); expect(el.textContent).not.toContain("Obsoleta");
+  await act(async () => root.unmount());
+});
+
+it.each(["entidad", "empresa"])("reinicia todo el formulario al cambiar %s", async cambio => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  vi.stubGlobal("fetch", vi.fn(async () => Response.json({ error: "Error anterior" }, { status: 503 })));
+  const el = document.createElement("div"); document.body.append(el); const root = createRoot(el);
+  await act(async () => root.render(createElement(CxpPrepararCompra, { slug: "qa", entidadId: "5" })));
+  await act(async () => el.querySelector<HTMLInputElement>('input[type="checkbox"]')!.click());
+  expect(el.textContent).toContain("Error anterior");
+  const buscar = el.querySelector<HTMLInputElement>('input[maxlength="100"]')!;
+  const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!;
+  await act(async () => { setter.call(buscar, "datos anteriores"); buscar.dispatchEvent(new Event("input", { bubbles: true })); });
+  await act(async () => root.render(createElement(CxpPrepararCompra, { slug: cambio === "empresa" ? "otra" : "qa", entidadId: cambio === "entidad" ? "6" : "5" })));
+  expect(el.querySelector<HTMLInputElement>('input[type="checkbox"]')!.checked).toBe(false);
+  expect(el.textContent).not.toContain("Error anterior"); expect(el.textContent).not.toContain("datos anteriores");
+  expect(el.querySelector("select")).toBeNull(); expect(el.querySelector('[aria-label="Previsualización"]')).toBeNull();
   await act(async () => root.unmount());
 });
