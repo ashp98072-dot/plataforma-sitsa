@@ -50,3 +50,40 @@ No se encontró ejecución de workflow asociada a `57a220c76fe9d44b6b5a9edefba3d
 3. Para la persistencia de equivalencias, revisar el [preflight](https://github.com/ashp98072-dot/plataforma-sitsa/blob/e020580d28f7b3d7951357ad90c2886f1f832d81/sql/preflight-2026-11-cb2-equivalencias-placas.sql), especialmente InnoDB, tipos y signo compatibles, índice único completo de proveedor `(empresa_id,id)`, nombres de restricciones y ausencia previa de la tabla. El preflight devuelve datos para revisión; no certifica automáticamente la compatibilidad.
 4. Solo con aprobación posterior y por operador autorizado: instalar [migración de equivalencias](https://github.com/ashp98072-dot/plataforma-sitsa/blob/e020580d28f7b3d7951357ad90c2886f1f832d81/sql/migrate-2026-11-cb2-equivalencias-placas.sql), ejecutar [postcheck](https://github.com/ashp98072-dot/plataforma-sitsa/blob/e020580d28f7b3d7951357ad90c2886f1f832d81/sql/postcheck-2026-11-cb2-equivalencias-placas.sql) de lectura y verificar integridad antes de habilitar funciones que recuerdan equivalencias. La migración no es idempotente; no repetirla sin diagnóstico. #714 no incluye una migración nueva para renombrar la columna histórica.
 5. No se autorizan merge, despliegue ni SQL de producción en esta auditoría. #704 incluye cambios a un guardián de alcance de PriceSmart, que también deben revisarse en su contexto antes de integrar; esta auditoría no los modificó.
+
+
+---
+
+# Verificación de correcciones — SHA 49e70d52035333b871cb24811e60af60f16ebeeb
+
+**Dictamen vigente: NO APTO PARA MERGE.** Esta sección actualiza el resultado anterior sin borrar la evidencia histórica. El head verificado de #714 es `49e70d52035333b871cb24811e60af60f16ebeeb`; #704 sigue Draft en `e020580d28f7b3d7951357ad90c2886f1f832d81`, y es la base exacta de #714. El cuerpo del PR #714 todavía menciona el SHA anterior, por lo que debe corregirse al preparar su entrega.
+
+## Hallazgo alto: la reanudación omite la decisión de recordar la placa
+
+En [historial.tsx:121](https://github.com/ashp98072-dot/plataforma-sitsa/blob/49e70d52035333b871cb24811e60af60f16ebeeb/src/components/flota/cb2/historial.tsx#L121) se muestra la casilla «Recordar esta equivalencia» para candidatos pendientes. Al reanudar, [historial.tsx:38](https://github.com/ashp98072-dot/plataforma-sitsa/blob/49e70d52035333b871cb24811e60af60f16ebeeb/src/components/flota/cb2/historial.tsx#L38) construye `seleccionValida` con vehículo, piloto, producto y motivo, pero no agrega `recordarPlaca` ni `usarEquivalenciaPlaca`. [elecciones](https://github.com/ashp98072-dot/plataforma-sitsa/blob/49e70d52035333b871cb24811e60af60f16ebeeb/src/components/flota/cb2/client.ts#L145) devuelve únicamente candidato y vehículo; [seleccionShell](https://github.com/ashp98072-dot/plataforma-sitsa/blob/49e70d52035333b871cb24811e60af60f16ebeeb/src/components/flota/cb2/seleccion-shell.ts#L7) tampoco incluye estas banderas. [historial.tsx:93-97](https://github.com/ashp98072-dot/plataforma-sitsa/blob/49e70d52035333b871cb24811e60af60f16ebeeb/src/components/flota/cb2/historial.tsx#L93) envía esa selección. Por lo tanto, marcar la casilla en reanudación no transmite la decisión al servidor y no activa la persistencia de la equivalencia; el motivo sí se envía. El esquema de servidor acepta ambas banderas y `recordarPlacaTx` se invoca solamente cuando la selección incluye `recordarPlaca`. Se requiere corregir el envío y comprobar en DOM y MariaDB la persistencia tras reanudación, con caso sin marcar, aislamiento empresa/proveedor y reintento.
+
+En importaciones nuevas, [importar.tsx:43](https://github.com/ashp98072-dot/plataforma-sitsa/blob/49e70d52035333b871cb24811e60af60f16ebeeb/src/components/flota/cb2/importar.tsx#L43) sí incorpora ambas banderas y la prueba de importación comprueba el cuerpo enviado. La prueba DOM existente de reanudación verifica la selección básica, pero no marca ni comprueba el envío de la casilla de equivalencia. Los resultados verdes siguientes no cubren este hallazgo.
+
+## Hallazgo medio: falta CI específico de CB2
+
+El SHA no añade un workflow específico de CB2; la lista de workflows del árbol auditado contiene Canecas y PriceSmart, no CB2, y GitHub no devolvió ejecuciones ni estados asociados al SHA en el momento de la revisión. El runner local MariaDB de CB2 es específico para Windows y exige el ZIP/motor disponible, pero por sí solo no es GitHub Actions reproducible. Se requiere un workflow propio que instale desde lockfile y ejecute TypeScript, ESLint, pruebas focalizadas y MariaDB 11.8.9 con datos sintéticos, sin apoyarse en PriceSmart como prueba de CB2.
+
+## Correcciones anteriores verificadas
+
+- **Fixture:** [pilotos-reportados-importacion.db.test.ts:236-237](https://github.com/ashp98072-dot/plataforma-sitsa/blob/49e70d52035333b871cb24811e60af60f16ebeeb/src/lib/flota/cb2/pilotos-reportados-importacion.db.test.ts#L236) crea e inserta `precio_por_galon`. En MariaDB 11.8.9 aislada el SHA reconstruido **sin modificar el fixture** pasó 11/11 pruebas, incluido el resumen integrado. Cerrado el fallo de fixture; la estructura de producción sigue basada en la confirmación del propietario y no fue consultada por esta auditoría.
+- **Ubicación:** `ControlesEquivalenciaUnidad` se inserta en el panel «Unidad y placa» tanto en [importar.tsx:93](https://github.com/ashp98072-dot/plataforma-sitsa/blob/49e70d52035333b871cb24811e60af60f16ebeeb/src/components/flota/cb2/importar.tsx#L93) como en [historial.tsx:121](https://github.com/ashp98072-dot/plataforma-sitsa/blob/49e70d52035333b871cb24811e60af60f16ebeeb/src/components/flota/cb2/historial.tsx#L121). La prueba DOM de importación comprueba el ancestro accesible de justificación y casilla. Cerrado el hallazgo de ubicación para el código revisado.
+- **Duplicación:** ambos recorridos pasan `controlesUnidadSeparados`, evitando que `AsignacionCB2` vuelva a dibujar el mismo control. La prueba DOM de importación comprueba una única casilla; no se encontró una aserción equivalente para reanudación. La ausencia de duplicados de reanudación se verificó por lectura de código, no por una prueba DOM específica.
+- **Decisiones:** la prueba DOM de importación comprueba que motivo, `recordarPlaca` y `usarEquivalenciaPlaca` llegan a la solicitud. La reanudación presenta la omisión descrita arriba. No se ejecutó navegador real con sesiones y datos sintéticos en esta revisión.
+
+## Validaciones de esta revisión
+
+- TypeScript global `--noEmit --incremental false`: aprobado. ESLint dirigido para los diez archivos modificados por #714: aprobado.
+- Vitest focalizado: **50 pruebas en 6 archivos**, incluidas pruebas DOM de importación y panel/historial, aprobadas.
+- MariaDB 11.8.9 desechable con named pipe sin red: **11/11** aprobadas con fixture original del nuevo SHA; el runner informó `shutdown 0`.
+- Se reconstruyó una copia aislada desde #704 y los diez archivos exactos de #714: cada archivo recuperado se comparó con su hash Git de GitHub. No se alteró código del PR. Se reutilizaron dependencias locales; no se ejecutó `npm ci` de cero, por lo que estas pruebas no acreditan reproducibilidad limpia de CI.
+
+## Dependencia y compatibilidad con main
+
+`main` consultado: `40dad7ec675d984bff4432f2e23f7ac57890c897`, nueve commits por delante de la base histórica de #704. Una simulación local `git merge-tree --write-tree` entre #704 y ese main terminó sin conflictos textuales; el árbol resultante conserva la entrada CB2 del archivo compartido `scripts/ci/pricesmart-homologation/bundle.mjs`. Esto no equivale a una integración real ni prueba el comportamiento de PriceSmart después de integrarlo; no se simuló el merge del SHA #714 completo sobre main. Repetir la comprobación y pruebas en los SHA finales.
+
+El orden sigue siendo: resolver hallazgos, auditar el nuevo SHA, revisar preflight y dependencia SQL de #704, e integrar primero #704 solo si se autoriza; luego actualizar base de #714 y volver a validar. La instalación SQL y cualquier merge requieren autorizaciones posteriores. No se ejecutó SQL productivo, merge ni despliegue.
