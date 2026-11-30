@@ -8,7 +8,7 @@ Before=pricesmart-sandbox.service
 
 [Service]
 Type=oneshot
-ExecStart=/usr/local/sbin/pricesmart-sandbox bloquear-admin
+ExecStart=/usr/bin/bash /opt/pricesmart-sandbox/host/instalar.sh bloquear-admin
 
 [Install]
 WantedBy=multi-user.target

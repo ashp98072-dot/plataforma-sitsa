@@ -276,7 +276,7 @@ fase_usuarios() {
   install -d -o root -g root -m 0750 "$ETC"; install -d -o root -g root -m 0700 "$ETC/tls" "$ESTADO"
   install -d -o root -g "$U_EXPORT" -m 0750 "$RESPALDOS"
   install -d -o "$U_BUILD" -g "$U_BUILD" -m 0700 "$BUILD"
-  rsync -a --delete "$DIR_SCRIPT/" "$HOSTDIR/"; chown -R root:root "$HOSTDIR"; chmod -R go-w "$HOSTDIR"
+  rsync -a --delete "$DIR_SCRIPT/" "$HOSTDIR/"; chown -R root:root "$HOSTDIR"; chmod -R go-w "$HOSTDIR"; chmod 0755 "$HOSTDIR/instalar.sh"
   ln -sfn "$HOSTDIR/instalar.sh" /usr/local/sbin/pricesmart-sandbox
   # Clave de PROCEDENCIA de los respaldos (HMAC): prueba que un respaldo lo generó este servidor. Debe guardarse fuera, junto a la clave privada age.
   [[ -s "$ETC/respaldo-procedencia.key" ]] || { openssl rand -hex 32 > "$ETC/respaldo-procedencia.key"; chmod 0600 "$ETC/respaldo-procedencia.key"; }

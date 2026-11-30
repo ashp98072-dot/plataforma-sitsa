@@ -55,7 +55,9 @@ describe('instalador del host: invariantes de seguridad', () => {
     expect(instalar).toMatch(/bloquear_cuentas \|\| fallar "la cuenta \$cuenta NO quedó bloqueada/); expect(instalar).not.toMatch(/ACCOUNT LOCK" \|\| true/);
     expect(instalar).toMatch(/SHOW CREATE USER '\$cuenta'@'127\.0\.0\.1'" \| grep -q 'ACCOUNT LOCK'/);
     expect(instalar).toMatch(/: > "\$MARCA_CUENTAS"\n {2}sql_root -e "ALTER USER '\$cuenta'@'127\.0\.0\.1' ACCOUNT UNLOCK"/);
-    expect(leer('systemd/pricesmart-sandbox-cuentas.service')).toMatch(/ExecStart=\/usr\/local\/sbin\/pricesmart-sandbox bloquear-admin/);
+    expect(leer('systemd/pricesmart-sandbox-cuentas.service')).toMatch(/ExecStart=\/usr\/bin\/bash \/opt\/pricesmart-sandbox\/host\/instalar\.sh bloquear-admin/);
+    // Las unidades invocan bash explícitamente: no dependen del bit de ejecución del script (falló en el CI con 100644).
+    expect(leer('systemd/pricesmart-sandbox-respaldo.service')).toMatch(/ExecStart=\/usr\/bin\/bash \/opt\/pricesmart-sandbox\/host\/instalar\.sh respaldo/);
     expect(leer('monitoreo.mjs')).toMatch(/cuenta_desbloqueada/);
   });
   it('el runtime nace DISABLED, sin decisiones ratificadas, con el interruptor en OFF; el instalador nunca escribe otro modo', () => {

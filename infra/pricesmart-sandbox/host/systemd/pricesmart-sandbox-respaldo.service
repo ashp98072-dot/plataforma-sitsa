@@ -6,7 +6,7 @@ Requires=mariadb.service
 
 [Service]
 Type=oneshot
-ExecStart=/usr/local/sbin/pricesmart-sandbox respaldo
+ExecStart=/usr/bin/bash /opt/pricesmart-sandbox/host/instalar.sh respaldo
 UMask=0077
 Nice=10
 IOSchedulingClass=idle

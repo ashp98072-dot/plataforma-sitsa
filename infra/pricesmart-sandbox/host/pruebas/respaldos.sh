@@ -36,6 +36,12 @@ age -d -i "$KEY" "$R" | tar -tvf - > "$EV/respaldo-contenido.txt"
 bash "$INST" verificar-respaldo "$R" --identidad "$KEY" && ok "respaldo válido (integridad, procedencia, identidad, contenido)"
 systemctl is-active --quiet pricesmart-sandbox && ok "la app se reanudó tras el respaldo" || mal "la app quedó detenida tras el respaldo"
 
+paso "la unidad de respaldo programada funciona por systemd (con su endurecimiento)"
+N0=$(find "$RESPALDOS" -maxdepth 1 -name 'sandbox-*.tar.age' | wc -l)
+sleep 1; systemctl start pricesmart-sandbox-respaldo.service
+[[ "$(find "$RESPALDOS" -maxdepth 1 -name 'sandbox-*.tar.age' | wc -l)" -gt "$N0" ]] && ok "pricesmart-sandbox-respaldo.service generó un respaldo" || mal "la unidad de respaldo no generó nada"
+systemctl is-active --quiet pricesmart-sandbox && ok "la app se reanudó tras el respaldo programado" || mal "la app quedó detenida tras el respaldo programado"
+
 paso "daño controlado y restauración completa (base + cargas)"
 rm -f "$SBX/uploads/empresa1/a.txt"; echo alterado >> "$SBX/uploads/empresa1/doc/b.bin"; runuser -u pricesmart-sandbox -- touch "$SBX/uploads/intruso.txt"
 mariadb --protocol=socket -uroot -e "DELETE FROM \`$SCHEMA\`.ps_homolog_provisioning WHERE step='finalize'"
