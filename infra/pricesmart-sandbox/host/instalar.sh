@@ -174,6 +174,8 @@ fase_usuarios() {
 fase_mariadb() {
   log "MariaDB dedicada (solo loopback)"
   install -d -o mysql -g mysql -m 0750 "$LOGDB"
+  # secure-file-priv apunta a un directorio VACÍO de root (MariaDB no admite «NULL»): ninguna cuenta tiene FILE y mysql no puede escribir ahí.
+  install -d -o root -g mysql -m 0750 "$DATADIR-archivos"
   local plan cambio=0; plan=$(generar_plan)
   cmp -s "$plan/mariadb-pricesmart-sandbox.cnf" /etc/mysql/mariadb.conf.d/90-pricesmart-sandbox.cnf || cambio=1
   install -m 0644 "$plan/mariadb-pricesmart-sandbox.cnf" /etc/mysql/mariadb.conf.d/90-pricesmart-sandbox.cnf

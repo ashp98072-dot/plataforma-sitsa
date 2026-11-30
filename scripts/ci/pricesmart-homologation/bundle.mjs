@@ -493,7 +493,7 @@ export function renderMariaDbConfig(o = {}) {
   const { dbPort = 3306, dataDir = '/var/lib/pricesmart-sandbox-mysql', maxConnections = 100 } = o;
   if (!Number.isInteger(dbPort) || dbPort < 1024 || dbPort > 65535 || typeof dataDir !== 'string' || !PATH_RE.test(dataDir) || !Number.isInteger(maxConnections) || maxConnections < 20 || maxConnections > 1000) fail('INVALID_MARIADB_OPTIONS');
   return ['# PRICESMART — configuración de MariaDB 11.8.x del sandbox de homologación (PLANTILLA para revisión). Servidor DEDICADO: nunca el de producción ni el hosting compartido.', '[mysqld]',
-    `datadir=${dataDir}`, 'bind-address=127.0.0.1', `port=${dbPort}`, 'skip-name-resolve', 'local-infile=0', 'secure-file-priv=NULL', 'symbolic-links=0', `max_connections=${maxConnections}`,
+    `datadir=${dataDir}`, 'bind-address=127.0.0.1', `port=${dbPort}`, 'skip-name-resolve', 'local-infile=0', `secure-file-priv=${dataDir}-archivos`, 'symbolic-links=0', `max_connections=${maxConnections}`,
     'character-set-server=utf8mb4', 'sql_mode=STRICT_ALL_TABLES,NO_ZERO_IN_DATE,NO_ZERO_DATE,ERROR_FOR_DIVISION_BY_ZERO', 'innodb_flush_log_at_trx_commit=1', 'innodb_lock_wait_timeout=10',
     'log_error=/var/log/pricesmart-sandbox-mysql/error.log', '# Sin skip-grant-tables, sin plugins de acceso remoto, sin replicación: nada de esto debe aparecer en este archivo.'].join('\n');
 }
