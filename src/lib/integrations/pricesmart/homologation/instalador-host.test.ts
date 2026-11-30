@@ -1,7 +1,6 @@
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
-// @ts-expect-error módulo .mjs sin tipos
 import * as B from '../../../../../scripts/ci/pricesmart-homologation/bundle.mjs';
 
 // Instalador del HOST del sandbox (infra/pricesmart-sandbox/host): invariantes estáticos. La ejecución real (x86-64 y ARM64) la hace .github/workflows/pricesmart-sandbox-host.yml.
