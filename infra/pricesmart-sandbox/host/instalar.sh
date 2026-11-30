@@ -662,8 +662,8 @@ verificar_respaldo() {
 
 # Espera a que la aplicación responda en loopback. Devuelve error (no éxito silencioso) si se agota el plazo: PS_HOST_ESPERA_APP_S segundos (por omisión 120).
 esperar_app() {
-  local limite=${PS_HOST_ESPERA_APP_S:-120}; [[ "$limite" =~ ^[0-9]{1,4}$ ]] || limite=120
-  local fin=$(( SECONDS + limite ))
+  local plazo=${PS_HOST_ESPERA_APP_S:-120}; [[ "$plazo" =~ ^[0-9]{1,4}$ ]] || plazo=120
+  local fin=$(( SECONDS + plazo ))
   while (( SECONDS < fin )); do curl -fsS -m 5 -o /dev/null "http://127.0.0.1:$APP_PORT/login" 2>/dev/null && return 0; sleep 2; done
   return 1
 }
