@@ -1,0 +1,10 @@
+[pricesmart-host] FALLA: el servidor ya tiene otro uso; el sandbox exige una máquina DEDICADA (no se reemplazan servicios globales):
+[pricesmart-host]   · paquete de servicio instalado: apache2
+[pricesmart-host]   · paquete de servicio instalado: mysql-server
+[pricesmart-host]   · paquete de servicio instalado: docker-ce
+[pricesmart-host]   · paquete de servicio instalado: podman
+[pricesmart-host]   · paquetes php-fpm o postgresql instalados
+[pricesmart-host]   · servicio systemd propio de otra aplicación: /etc/systemd/system/hosted-compute-agent.service
+[pricesmart-host]   · servicio systemd propio de otra aplicación: /etc/systemd/system/primer.service
+[pricesmart-host] host: arm64, 4 CPU (Neoverse-N2), 15941 MB RAM, 108243 MB libres, Ubuntu 24.04.5 LTS
+[pricesmart-host] ERROR: preflight con fallas: no se instala nada

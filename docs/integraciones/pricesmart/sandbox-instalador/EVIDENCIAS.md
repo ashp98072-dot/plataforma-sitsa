@@ -1,14 +1,15 @@
 # Evidencias del instalador del host — CI real en x86-64 y ARM64
 
-**Corrida de referencia del código:** GitHub Actions `pricesmart-sandbox-host.yml`, run **46462573137**.
-- Cabeza de la rama: `3a8094dd8ae4928b66ab93c2374289afa8673f58`. Para un PR, GitHub prueba el merge con `main`: `cc58a51e…`, que figura en `sha.txt` de los artefactos.
+**Corrida de referencia del código (congelación):** GitHub Actions `pricesmart-sandbox-host.yml`, run **46468596489**.
+- Cabeza de la rama: `4adc55a335b4b896dfcb31724dee3448e8f4033d`. Para un PR, GitHub prueba el merge con `main`: `673f136f…`, que figura en `sha.txt` de los artefactos.
+- Los artefactos de esta corrida se conservan, sin secretos, en [`evidencias/run-46468596489/`](evidencias/run-46468596489/).
 - Los **cuatro** trabajos terminaron en verde: instalador x86-64, instalador ARM64, imagen mínima x86-64 e imagen mínima ARM64.
 - El laboratorio E2E de PriceSmart (`pricesmart-lab.yml`) también quedó en verde sobre el mismo SHA.
 - El SHA final del PR (este documento) y sus corridas figuran en la descripción del PR #709.
 
 Todos los pasos corren con `bash -Eeuo pipefail`. Una **prueba negativa** demuestra que un postcheck con fallas pone el paso en rojo, y cada postcheck se valida además con `"fallas":0`. Las pruebas están versionadas en `infra/pricesmart-sandbox/host/pruebas/`.
 
-## Resultados (idénticos en x86-64 y ARM64: 99 comprobaciones OK, 0 fallas)
+## Resultados (idénticos en x86-64 y ARM64: 101 comprobaciones OK, 0 fallas)
 | Área | Qué se probó | Resultado |
 |---|---|---|
 | Preflight negativo | El runner (con apache2, mysql-server, docker, podman, php-fpm/postgresql y unidades systemd propias) se **rechaza** sin instalar nada | ✓ 10 hallazgos en x86-64, 7 en ARM64 |
@@ -25,6 +26,7 @@ Todos los pasos corren con `bash -Eeuo pipefail`. Una **prueba negativa** demues
 | Respaldo | Base y cargas (subcarpetas, nombre con espacio, binario de 200 KB). Unidad programada por systemd. La app se reanuda siempre | ✓ |
 | Restauración | Base y cargas **exactas** (un archivo intruso se retira), permisos 0600, privilegios sin cambios | ✓ |
 | Respaldos rechazados sin detener la app ni tocar la base | Corrupto (suma original); corrupto con suma recalculada (cifrado autenticado); alterado sin clave de procedencia; con `GRANT`; con comando del cliente `\!`; ruta que escapa; enlace simbólico; miembro extra; de otra instalación | ✓ 9 casos |
+| Restauración con la app sin respuesta | La app se simula colgada (no responde en loopback). `restaurar` restaura base y cargas, agota la espera (8 s en la prueba, 120 s por omisión) y **termina con error explícito**, sin éxito silencioso. Al retirar la simulación, postcheck limpio | ✓ |
 | Restauración interrumpida | `kill -9` a mitad de la importación → marca de restauración incompleta, app detenida, `instalar` se niega a arrancarla → repetir `restaurar` completa todo | ✓ |
 | Exportación | Copia por SSH de solo lectura (`rrsync -ro`, `restrict`), sumas verificadas. Escritura, shell, reenvío de puertos y lectura fuera del directorio, rechazados | ✓ |
 | Monitoreo | Cuenta `monitor` y salud del host, sin alertas | ✓ |
@@ -36,7 +38,7 @@ Todos los pasos corren con `bash -Eeuo pipefail`. Una **prueba negativa** demues
 | Desastre: instalación nueva | Instalación nueva con secretos **distintos**: postcheck limpio y sin los datos ni las cargas | ✓ |
 | Desastre: negativos | Sin la clave HMAC custodiada, sin `--servidor-nuevo`, con otra clave age y con otra clave HMAC → rechazados sin tocar la app ni la base | ✓ 4 casos |
 | Desastre: recuperación | Datos (canario y marcadores) y cargas exactos. Permisos (dueño, 0600, 0700). Se conservan los secretos nuevos. Identidad `homolog-ci1`, `DISABLED`, interruptor `OFF`, secretos 0600 root, 503 y postcheck limpio | ✓ |
-| Imagen mínima | Contenedor `ubuntu:24.04` limpio → `instalar.sh dependencias`: 34 herramientas verificadas | ✓ en ambas arquitecturas |
+| Imagen mínima | Contenedor `ubuntu:24.04` limpio → `instalar.sh dependencias`: 35 herramientas verificadas | ✓ en ambas arquitecturas |
 
 ## Matriz de compatibilidad
 | Componente | Versión | x86-64 | ARM64 (aarch64) | Observaciones |
@@ -66,7 +68,7 @@ Todos los pasos corren con `bash -Eeuo pipefail`. Una **prueba negativa** demues
 
 ## Defectos encontrados por el CI en la ronda de cierre y corregidos
 1. **Un comando rechazado por el cerrojo bloqueaba la cuenta que usaba la operación en curso.** Su trampa de salida veía la marca de cuentas de la otra operación. Ahora solo el proceso que tiene el cerrojo actúa sobre las cuentas.
-2. `restaurar` arrancaba la app sin esperar a que estuviera lista; ahora espera, igual que la instalación.
+2. `restaurar` arrancaba la app sin esperar a que estuviera lista; ahora espera y, si se agota el plazo, **devuelve error explícito** (ajuste de la congelación).
 3. Sesiones privilegiadas abiertas tras la muerte del cliente (riesgo reproducido): ahora se cierran al bloquear las cuentas.
 
 ## Defectos encontrados por el CI en la ronda anterior y corregidos
