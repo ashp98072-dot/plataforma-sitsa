@@ -213,7 +213,9 @@ fase_app() {
   find "$BUILD/src" -maxdepth 1 -name '.env*' ! -name '.env.example' -delete
   # Entorno LIMPIO: ninguna variable de base, sandbox o producción llega a la compilación. Límite de recursos opcional (CI: emula 1 OCPU / 6 GB).
   local limite=(); [[ -n "${PS_HOST_BUILD_LIMITS:-}" ]] && read -r -a limite <<< "$PS_HOST_BUILD_LIMITS"
-  local envlimpio=(env -i PATH=/usr/bin:/bin HOME="$BUILD" NODE_ENV=production NEXT_TELEMETRY_DISABLED=1 npm_config_cache="$BUILD/.npm" npm_config_update_notifier=false)
+  # Heap de V8 para la compilación: con el valor por omisión (~2 GB en un host de 6 GB) la verificación de tipos de Next.js se queda sin memoria (medido en CI, x86-64 y ARM64).
+  local heap=${PS_HOST_BUILD_HEAP_MB:-4096}; [[ "$heap" =~ ^[0-9]{4,5}$ ]] || fallar "PS_HOST_BUILD_HEAP_MB inválido"
+  local envlimpio=(env -i PATH=/usr/bin:/bin HOME="$BUILD" NODE_ENV=production NEXT_TELEMETRY_DISABLED=1 NODE_OPTIONS="--max-old-space-size=$heap" npm_config_cache="$BUILD/.npm" npm_config_update_notifier=false)
   local medir=(); [[ -x /usr/bin/time ]] && medir=(/usr/bin/time -f '%e s, pico %M KB' -o "$BUILD/medida-npm-ci.txt")
   ( cd "$BUILD/src" && systemd-run --quiet --wait --pipe --collect --uid="$U_BUILD" --gid="$U_BUILD" --working-directory="$BUILD/src" "${limite[@]/#/-p}" \
       "${envlimpio[@]}" "${medir[@]}" /usr/bin/npm ci --include=dev --no-audit --no-fund --loglevel=error ) >&2
