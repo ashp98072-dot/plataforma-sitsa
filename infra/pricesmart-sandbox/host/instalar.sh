@@ -225,8 +225,15 @@ fase_app() {
   # Publicación: código de root, legible por el grupo de la aplicación, sin escritura para el runtime.
   cp -f "$BUILD"/medida-*.txt "$ESTADO/" 2>/dev/null || true
   rsync -a --delete --exclude '.env*' --exclude '.next/cache' "$BUILD/src/" "$APP/"
-  chown -R root:"$U_APP" "$APP"; chmod -R u=rwX,g=rX,o= "$APP"
+  endurecer_app
   echo "$sha" > "$ESTADO/app.sha"
+}
+
+# Código publicado: de root, legible por el grupo de la app, sin escritura para nadie más. Se reaplica tras el aprovisionamiento porque provision.mjs (root) puede
+# dejar temporales de herramientas (p. ej. node_modules/.vite-temp, creado con permisos amplios: detectado en el CI del host).
+endurecer_app() {
+  rm -rf "$APP/node_modules/.vite-temp" "$APP/node_modules/.cache"
+  chown -R root:"$U_APP" "$APP"; chmod -R u=rwX,g=rX,o= "$APP"
 }
 
 con_admin_desbloqueada() {   # ejecuta "$@" con la cuenta administrativa desbloqueada y la vuelve a bloquear SIEMPRE
@@ -261,6 +268,7 @@ fase_aprovisionar() {
   esac
   st=$(con_admin_desbloqueada estado_aprov); [[ "$st" == COMPLETE ]] || fallar "el aprovisionamiento terminó en $st"
   unset PS_APP_PW PS_WORKER_PW PS_MONITOR_PW
+  endurecer_app
 }
 
 fase_entorno() {
