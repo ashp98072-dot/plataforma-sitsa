@@ -329,10 +329,19 @@ instalar() {
 }
 
 # ------------------------------------------------------------------------------------------------ postcheck (JSON)
+# El código publicado no es escribible por el runtime: ni bits de escritura de grupo/otros (salvo enlaces), ni escritura efectiva del usuario de la app en ningún directorio.
+app_sin_escritura() {
+  local malos; malos=$(find "$APP" ! -type l \( -perm /o+w -o -perm /g+w \) -print 2>/dev/null | head -n 5)
+  local escribibles; escribibles=$(runuser -u "$U_APP" -- find "$APP" -type d -writable -print 2>/dev/null | head -n 5)
+  [[ -z "$malos" && -z "$escribibles" ]] && return 0
+  log "APP_SIN_ESCRITURA_RUNTIME: permisos de escritura de grupo/otros: ${malos:-ninguno}; directorios escribibles por $U_APP: ${escribibles:-ninguno}"
+  return 1
+}
 postcheck() {
   exige_root; cargar_config
   local res=() fallas=0
-  chk() { local id=$1; shift; if "$@" >/dev/null 2>&1; then res+=("{\"id\":\"$id\",\"ok\":true}"); else res+=("{\"id\":\"$id\",\"ok\":false}"); fallas=$((fallas+1)); fi; }
+  # Cada comprobación: salida descartada; su diagnóstico (stderr, sin secretos) solo se muestra si falla.
+  chk() { local id=$1; shift; local err; err=$(mktemp); if "$@" >/dev/null 2>"$err"; then res+=("{\"id\":\"$id\",\"ok\":true}"); else res+=("{\"id\":\"$id\",\"ok\":false}"); fallas=$((fallas+1)); log "FALLA $id"; head -c 800 "$err" >&2 || true; fi; rm -f "$err"; }
   chk MARIADB_VERSION_EXACTA bash -c "/usr/sbin/mariadbd --version | grep -q ' Ver ${PS_HOST_MARIADB_VERSION}-MariaDB'"
   chk MARIADB_SOLO_LOOPBACK bash -c "ss -ltnH 'sport = :$DB_PORT' | awk '{print \$4}' | grep -qv '^127.0.0.1:' && exit 1; ss -ltnH 'sport = :$DB_PORT' | grep -q '127.0.0.1:$DB_PORT'"
   chk MARIADB_DATADIR_DEDICADO bash -c "[[ \"\$(mariadb --protocol=socket -uroot -N -e 'SELECT @@datadir')\" == '$DATADIR/' ]]"
@@ -346,7 +355,7 @@ postcheck() {
   chk ENTORNO_0600_ROOT bash -c "[[ \"\$(stat -c '%a %U' $ETC/runtime.env)\" == '600 root' ]]"
   chk ENTORNO_MODO_DISABLED bash -c "grep -qx 'PRICESMART_RUNTIME_MODE=DISABLED' $ETC/runtime.env && grep -qx 'PRICESMART_RATIFIED_DECISIONS=' $ETC/runtime.env"
   chk SIN_ENV_EN_APP bash -c "! ls -A $APP | grep -qE '^\\.env'"
-  chk APP_SIN_ESCRITURA_RUNTIME bash -c "! find $APP ! -type l \( -perm /o+w -o -perm /g+w \) | grep -q . && ! runuser -u $U_APP -- test -w $APP"
+  chk APP_SIN_ESCRITURA_RUNTIME app_sin_escritura
   chk KILLSWITCH_OFF bash -c "[[ \"\$(cat $SBX/killswitch)\" == OFF ]]"
   chk NGINX_ACTIVO systemctl is-active --quiet nginx
   chk PROXY_SOLO_3_RUTAS bash -c "[[ \"\$(curl -sk -o /dev/null -w '%{http_code}' --resolve $HOSTNAME_SBX:443:127.0.0.1 https://$HOSTNAME_SBX/login)\" =~ ^(403|404)$ ]]"
