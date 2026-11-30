@@ -473,7 +473,7 @@ export function renderSystemd(o) {
   if (![root, envFile].every((p) => typeof p === 'string' && PATH_RE.test(p)) || !/^[a-z][a-z0-9_-]{1,31}$/.test(user) || !Number.isInteger(appPort) || appPort < 1024 || appPort > 65535) fail('INVALID_SYSTEMD_OPTIONS');
   return ['# PRICESMART API-26 — unidad de la aplicación del sandbox (PLANTILLA para revisión).', '[Unit]', 'Description=PriceSmart sandbox de homologacion (aislado)', 'After=network.target mariadb.service', 'Requires=mariadb.service', '',
     '[Service]', `User=${user}`, `WorkingDirectory=${root}/app`, `EnvironmentFile=${envFile}`, `ExecStart=/usr/bin/node node_modules/next/dist/bin/next start --hostname 127.0.0.1 --port ${appPort}`, 'Restart=on-failure', 'RestartSec=5',
-    'NoNewPrivileges=true', 'ProtectSystem=strict', 'ProtectHome=true', 'PrivateTmp=true', `ReadWritePaths=${root}/uploads`, 'PrivateDevices=true', 'RestrictAddressFamilies=AF_INET AF_UNIX', 'MemoryMax=1G', '', '[Install]', 'WantedBy=multi-user.target'].join('\n');
+    'NoNewPrivileges=true', 'ProtectSystem=strict', 'ProtectHome=true', 'PrivateTmp=true', `ReadWritePaths=${root}/sandbox/uploads`, 'PrivateDevices=true', 'RestrictAddressFamilies=AF_INET AF_UNIX', 'MemoryMax=1G', '', '[Install]', 'WantedBy=multi-user.target'].join('\n');
 }
 
 /** Variables de entorno del sandbox: SOLO marcadores. El modo del runtime nace DISABLED y ninguna decisión figura como ratificada. */

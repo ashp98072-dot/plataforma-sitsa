@@ -1,0 +1,17 @@
+# PRICESMART — respaldo CIFRADO (age) del sandbox de homologación. Lo instala instalar.sh; solo se activa si hay destinatario configurado.
+[Unit]
+Description=Respaldo cifrado del sandbox PriceSmart
+After=mariadb.service
+Requires=mariadb.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/pricesmart-sandbox respaldo
+UMask=0077
+Nice=10
+IOSchedulingClass=idle
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+ReadWritePaths=/var/backups/pricesmart-sandbox

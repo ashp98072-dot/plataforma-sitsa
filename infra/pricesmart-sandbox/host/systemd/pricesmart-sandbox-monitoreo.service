@@ -1,0 +1,14 @@
+# PRICESMART — monitoreo del sandbox: consultas de monitoring.json (cuenta monitor, solo contadores) + salud del host. Falla (y queda en `systemctl --failed`) si hay alerta.
+[Unit]
+Description=Monitoreo del sandbox PriceSmart
+After=mariadb.service pricesmart-sandbox.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/node /opt/pricesmart-sandbox/host/monitoreo.mjs
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+PrivateDevices=true
+RestrictAddressFamilies=AF_INET AF_UNIX
