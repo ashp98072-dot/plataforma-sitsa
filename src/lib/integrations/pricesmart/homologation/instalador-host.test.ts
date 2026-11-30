@@ -109,6 +109,7 @@ describe('instalador del host: invariantes de seguridad', () => {
     expect(instalar).toMatch(/^CERROJO=\/run\/lock\/pricesmart-sandbox\.lock$/m); expect(instalar).toMatch(/flock -w "\$espera" 9 \|\| fallar "otra operación del sandbox está en curso/);
     expect(instalar).toMatch(/case "\$cmd" in instalar\|estado\|respaldo\|restaurar\|habilitar-exportacion\|bloquear-admin\|reactivar-firewall\|dependencias\) exige_root; tomar_cerrojo "\$cmd" ;; esac/);
     expect(codigo).toMatch(/if mariadb_activa && ! operacion_en_curso; then recuperar_cuentas; fi/);
+    expect(codigo).toMatch(/if \[\[ \$TENGO_CERROJO -eq 1 && -f "\$MARCA_CUENTAS" \]\] && mariadb_activa; then bloquear_cuentas/);   // un comando rechazado no toca las cuentas de otra operación
     expect(leer('systemd/pricesmart-sandbox-respaldo.service')).toMatch(/ReadWritePaths=.*\/run\/lock/); expect(leer('monitoreo.mjs')).toMatch(/operacion_en_curso/);
   });
   it('systemd no arranca la app con una restauración incompleta (también tras reiniciar) y el bloqueo de cuentas cierra sesiones privilegiadas abiertas', () => {
