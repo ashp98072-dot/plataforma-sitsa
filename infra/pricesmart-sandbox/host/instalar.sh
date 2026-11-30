@@ -86,10 +86,12 @@ recuperar_cuentas() {
   mariadb_activa || systemctl start mariadb
   bloquear_cuentas || fallar "no se pudo volver a bloquear la cuenta administrativa de MariaDB: revisar de inmediato"
 }
-LIMPIAR=(); REANUDAR_APP=0
+LIMPIAR=(); REANUDAR_APP=0; TENGO_CERROJO=0
 al_salir() {   # trampa EXIT: nunca deja una cuenta desbloqueada, ni temporales con datos descifrados, ni la app detenida por un respaldo, aunque el script termine por error o señal
   local rc=$?
-  if [[ -f "$MARCA_CUENTAS" ]] && mariadb_activa; then bloquear_cuentas || log "ERROR CRÍTICO: la cuenta administrativa podría haber quedado desbloqueada"; fi
+  # Solo el proceso que TIENE el cerrojo actúa sobre las cuentas: un comando rechazado por estar otra operación en curso no debe bloquear la cuenta que esa
+  # operación usa legítimamente (defecto encontrado por la prueba de concurrencia del CI).
+  if [[ $TENGO_CERROJO -eq 1 && -f "$MARCA_CUENTAS" ]] && mariadb_activa; then bloquear_cuentas || log "ERROR CRÍTICO: la cuenta administrativa podría haber quedado desbloqueada"; fi
   local t; for t in "${LIMPIAR[@]}"; do [[ -n "$t" && "$t" != / ]] && rm -rf -- "$t"; done
   if [[ $REANUDAR_APP -eq 1 ]]; then systemctl start pricesmart-sandbox || true; fi
   exit "$rc"
@@ -113,6 +115,7 @@ tomar_cerrojo() {
   exec 9>>"$CERROJO"
   local espera=${PS_HOST_ESPERA_CERROJO:-0}; [[ "$espera" =~ ^[0-9]{1,4}$ ]] || espera=0
   flock -w "$espera" 9 || fallar "otra operación del sandbox está en curso ($(cat "$CERROJO.info" 2>/dev/null || echo desconocida)); no se hizo nada"
+  TENGO_CERROJO=1
   printf 'pid %s · %s · desde %s\n' "$$" "$1" "$(date -u +%FT%TZ)" > "$CERROJO.info"
 }
 # ¿Hay una operación en curso? (para comandos de solo lectura, que NO toman el cerrojo: postcheck, verificar-respaldo, monitoreo).
