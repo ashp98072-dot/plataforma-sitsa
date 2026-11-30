@@ -9,7 +9,7 @@ export async function consultarOrigenCompra(empresaId: number, entidadId: number
        FROM compras_requerimientos r
        JOIN compras_requerimiento_lineas l ON l.empresa_id=r.empresa_id AND l.requerimiento_id=r.id
        JOIN cont_entidades e ON e.empresa_id=r.empresa_id AND e.id=r.entidad_requirente_id AND e.activa=1
-      WHERE r.empresa_id=? AND r.entidad_requirente_id=? AND r.id=? AND l.id=?`,
+      WHERE r.empresa_id=? AND r.entidad_requirente_id=? AND r.id=? AND l.id=? AND r.estado='Autorizada'`,
     [empresaId, entidadId, requerimientoId, lineaId],
   );
   if (!filas[0]) return null;
@@ -20,16 +20,25 @@ export async function consultarOrigenCompra(empresaId: number, entidadId: number
     baseNeto: null, ivaMonto: null, fechaDocumento: null, fechaVencimiento: null };
 }
 
-/** Solo opciones visibles de la empresa y entidad seleccionada; no expone datos bancarios. */
-export async function listarOrigenesCompra(empresaId: number, entidadId: number) {
+/** Consulta acotada; Autorizada no implica recepción ni facturabilidad. */
+export async function listarOrigenesCompra(empresaId: number, entidadId: number, busqueda = "", pagina = 1) {
+  if (!Number.isSafeInteger(pagina) || pagina < 1 || pagina > 10000 || busqueda.length > 100) throw new RangeError("Búsqueda inválida.");
+  const limite = 20;
   const filas = await query<RowDataPacket[]>(
     `SELECT r.id AS requerimiento_id, r.codigo, r.estado, l.id AS linea_id,
-            l.proveedor_nombre_snapshot AS proveedor, l.numero_factura
+            l.proveedor_nombre_snapshot AS proveedor, l.repuesto_descripcion AS descripcion,
+            l.serie_factura, l.numero_factura
        FROM compras_requerimientos r
        JOIN compras_requerimiento_lineas l ON l.empresa_id=r.empresa_id AND l.requerimiento_id=r.id
        JOIN cont_entidades e ON e.empresa_id=r.empresa_id AND e.id=r.entidad_requirente_id AND e.activa=1
-      WHERE r.empresa_id=? AND r.entidad_requirente_id=?
-      ORDER BY r.id DESC, l.orden, l.id LIMIT 200`, [empresaId, entidadId]);
-  return filas.map(f => ({ requerimientoId: Number(f.requerimiento_id), lineaId: Number(f.linea_id),
-    codigo: String(f.codigo), estado: String(f.estado), proveedor: String(f.proveedor), numero: f.numero_factura == null ? null : String(f.numero_factura) }));
+      WHERE r.empresa_id=? AND r.entidad_requirente_id=? AND r.estado='Autorizada'
+        AND (r.codigo LIKE CONCAT('%', ?, '%') OR l.proveedor_nombre_snapshot LIKE CONCAT('%', ?, '%')
+          OR l.serie_factura LIKE CONCAT('%', ?, '%') OR l.numero_factura LIKE CONCAT('%', ?, '%'))
+      ORDER BY r.id DESC, l.orden, l.id LIMIT ? OFFSET ?`,
+    [empresaId, entidadId, busqueda, busqueda, busqueda, busqueda, limite + 1, (pagina - 1) * limite]);
+  return { pagina, hayMas: filas.length > limite, origenes: filas.slice(0, limite).map(f => ({
+    requerimientoId: Number(f.requerimiento_id), lineaId: Number(f.linea_id), codigo: String(f.codigo),
+    estado: String(f.estado), proveedor: String(f.proveedor ?? ""), descripcion: String(f.descripcion ?? ""),
+    serie: f.serie_factura == null ? null : String(f.serie_factura), numero: f.numero_factura == null ? null : String(f.numero_factura),
+  })) };
 }

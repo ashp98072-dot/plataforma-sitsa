@@ -21,19 +21,40 @@ it("prepara solo después de confirmar entidad y nunca registra la factura", asy
   const select = el.querySelector<HTMLSelectElement>("select")!;
   await act(async () => { select.value = "3/7"; select.dispatchEvent(new Event("change", { bubbles: true })); });
   const inputs = [...el.querySelectorAll<HTMLInputElement>("input")];
-  expect(inputs[3].value).toBe(""); expect(inputs[5].value).toBe(""); expect(inputs[6].value).toBe("");
+  expect(inputs[4].value).toBe(""); expect(inputs[6].value).toBe(""); expect(inputs[7].value).toBe("");
   expect(el.textContent).toContain("no registra la factura");
   const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!;
-  for (const [index, value] of [[3, "2026-11-30"], [5, "100"], [6, "0"]] as const) {
+  for (const [index, value] of [[4, "2026-11-30"], [6, "100"], [7, "0"]] as const) {
     await act(async () => { setter.call(inputs[index], value); inputs[index].dispatchEvent(new Event("input", { bubbles: true })); inputs[index].dispatchEvent(new Event("change", { bubbles: true })); });
   }
   const boton = [...el.querySelectorAll("button")].find(b => b.textContent === "Previsualizar factura")!;
   expect(boton.disabled).toBe(false);
   await act(async () => boton.click());
-  expect(el.textContent).toContain("Diferencia numérica frente a Compras: -12.00");
-  await act(async () => { setter.call(inputs[5], "101"); inputs[5].dispatchEvent(new Event("input", { bubbles: true })); });
-  expect(el.textContent).not.toContain("Diferencia numérica frente a Compras");
+  expect(el.textContent).toContain("Diferencia numérica informativa frente a Compras: -12.00");
+  await act(async () => { setter.call(inputs[6], "101"); inputs[6].dispatchEvent(new Event("input", { bubbles: true })); });
+  expect(el.textContent).not.toContain("Diferencia numérica informativa frente a Compras");
   expect([...el.querySelectorAll("button")].some(b => /registrar/i.test(b.textContent ?? ""))).toBe(false);
   expect(fetchMock.mock.calls.every(([url]) => !String(url).includes("/facturas?"))).toBe(true);
+  await act(async () => root.unmount());
+});
+
+it("descarta listas tardías al desconfirmar y cambiar la entidad", async () => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  const pendientes: Array<(r: Response) => void> = [];
+  vi.stubGlobal("fetch", vi.fn(() => new Promise<Response>(resolve => pendientes.push(resolve))));
+  const el = document.createElement("div"); document.body.append(el); const root = createRoot(el);
+  await act(async () => root.render(createElement(CxpPrepararCompra, { slug: "qa", entidadId: "5" })));
+  const check = el.querySelector<HTMLInputElement>('input[type="checkbox"]')!;
+  await act(async () => check.click());
+  await act(async () => check.click());
+  await act(async () => check.click());
+  await act(async () => root.render(createElement(CxpPrepararCompra, { slug: "qa", entidadId: "6" })));
+  expect(pendientes).toHaveLength(3);
+  const respuesta = (nombre: string) => Response.json({ origenes: [{ requerimientoId: 3, lineaId: 7, codigo: nombre, estado: "Autorizada", proveedor: nombre, descripcion: "Filtro", serie: null, numero: null }], hayMas: false });
+  await act(async () => pendientes[2](respuesta("Vigente")));
+  await act(async () => pendientes[0](respuesta("Antigua")));
+  await act(async () => pendientes[1](respuesta("Obsoleta")));
+  expect(el.textContent).toContain("Vigente");
+  expect(el.textContent).not.toContain("Antigua"); expect(el.textContent).not.toContain("Obsoleta");
   await act(async () => root.unmount());
 });

@@ -10,13 +10,14 @@ import { ErrorCxp } from "./errores";
 import Decimal from "decimal.js";
 
 const json = (value: unknown, status: number) => NextResponse.json(value, { status, headers: { "Cache-Control": "private, no-store" } });
-async function acceso(slug: string) {
+async function acceso(slug: string): Promise<Awaited<ReturnType<typeof requireTenantCxp>>> {
   const cxp = await requireTenantCxp(slug, "cxp_facturas", "ver", "Sin permiso para ver facturas de proveedores.");
   if (cxp.error) return cxp;
   const compras = await requireComprasRequerimientos(slug, "ver");
   if (compras.error) return compras;
   if (cxp.empresa.id !== compras.empresa.id || cxp.session.id !== compras.session.id) return { error: json({ error: "Acceso denegado." }, 403) };
-  return cxp;
+  // El modelo vigente no verifica asignaciones individuales por entidad. Bloqueo sin bypass.
+  return { error: json({ error: "Preparación no disponible: falta aprobar la autorización individual por entidad.", codigo: "AUTORIZACION_ENTIDAD_PENDIENTE" }, 503) };
 }
 function error(e: unknown) {
   if (e instanceof ErrorCxp) return json({ error: e.message, codigo: e.codigo }, e.status);
@@ -24,7 +25,13 @@ function error(e: unknown) {
 }
 export async function listarOrigenesCompraHttp(req: Request, slug: string) {
   const g = await acceso(slug); if (g.error) return g.error;
-  try { const a = ambitoDesdeRequest(req, g.session); return json({ origenes: await listarOrigenesCompra(g.empresa.id, a.entidadId) }, 200); }
+  try {
+    const a = ambitoDesdeRequest(req, g.session);
+    const params = new URL(req.url).searchParams;
+    const q = params.get("q") ?? ""; const raw = params.get("pagina") ?? "1";
+    if (params.getAll("q").length > 1 || params.getAll("pagina").length > 1 || q.length > 100 || !/^[1-9]\d{0,4}$/.test(raw) || Number(raw) > 10000) return json({ error: "Búsqueda inválida." }, 400);
+    return json(await listarOrigenesCompra(g.empresa.id, a.entidadId, q, Number(raw)), 200);
+  }
   catch (e) { return error(e); }
 }
 export async function previsualizarOrigenCompraHttp(req: Request, slug: string, requerimiento: string, linea: string) {
@@ -46,11 +53,8 @@ export async function previsualizarOrigenCompraHttp(req: Request, slug: string, 
   } catch (e) { return error(e); }
 }
 export async function origenCompraHttp(req: Request, slug: string, requerimiento: string, linea: string) {
-  const cxp = await requireTenantCxp(slug, "cxp_facturas", "ver", "Sin permiso para ver facturas de proveedores.");
+  const cxp = await acceso(slug);
   if (cxp.error) return cxp.error;
-  const compras = await requireComprasRequerimientos(slug, "ver");
-  if (compras.error) return compras.error;
-  if (cxp.empresa.id !== compras.empresa.id || cxp.session.id !== compras.session.id) return json({ error: "Acceso denegado." }, 403);
   const valido = (s: string) => /^[1-9]\d*$/.test(s) && Number(s) <= 2147483647;
   if (!valido(requerimiento) || !valido(linea)) return json({ error: "Origen no encontrado." }, 404);
   try {

@@ -16,7 +16,7 @@ vi.mock("@/lib/db", () => ({
 }));
 import { anularFactura, listarFacturas, obtenerFactura, previsualizarFactura, registrarFactura, registrarFacturaTx, conTransaccionFactura } from "./facturas";
 import { guardarConfigFiscal, listarProveedoresCxp, obtenerConfigFiscal } from "./proveedor-fiscal";
-import { consultarOrigenCompra } from "./origen-compra";
+import { consultarOrigenCompra, listarOrigenesCompra } from "./origen-compra";
 import { origenCompraHttp, listarOrigenesCompraHttp, previsualizarOrigenCompraHttp } from "./origen-compra-http";
 
 /**
@@ -322,9 +322,9 @@ describe.skipIf(!port)("CxP M-3A servicios / MariaDB 11.8.9 SOLO LOCAL", () => {
   });
   it("la lectura de compra respeta empresa y entidad en MariaDB", async () => {
     await state.pool!.query("CREATE TABLE compras_requerimientos(id INT,empresa_id INT,entidad_requirente_id INT,version INT,estado VARCHAR(20),codigo VARCHAR(40),PRIMARY KEY(id)) ENGINE=InnoDB");
-    await state.pool!.query("CREATE TABLE compras_requerimiento_lineas(id INT,empresa_id INT,requerimiento_id INT,proveedor_id INT,serie_factura VARCHAR(100),numero_factura VARCHAR(100),total DECIMAL(12,2),orden INT,proveedor_nombre_snapshot VARCHAR(200),PRIMARY KEY(id)) ENGINE=InnoDB");
+    await state.pool!.query("CREATE TABLE compras_requerimiento_lineas(id INT,empresa_id INT,requerimiento_id INT,proveedor_id INT,serie_factura VARCHAR(100),numero_factura VARCHAR(100),total DECIMAL(12,2),orden INT,proveedor_nombre_snapshot VARCHAR(200),repuesto_descripcion VARCHAR(200),PRIMARY KEY(id)) ENGINE=InnoDB");
     await state.pool!.query("INSERT INTO compras_requerimientos VALUES(3,1,5,2,'Autorizada','RC-QA')");
-    await state.pool!.query("INSERT INTO compras_requerimiento_lineas VALUES(7,1,3,3,NULL,NULL,112.00,1,'Proveedor sintético')");
+    await state.pool!.query("INSERT INTO compras_requerimiento_lineas VALUES(7,1,3,3,'QA','10',112.00,1,'Proveedor sintético','Filtro')");
     expect(await consultarOrigenCompra(1, 5, 3, 7)).toMatchObject({ baseNeto: null, ivaMonto: null, totalReferencia: "112.00" });
     expect(await consultarOrigenCompra(2, 5, 3, 7)).toBeNull();
     expect(await consultarOrigenCompra(1, 6, 3, 7)).toBeNull();
@@ -344,16 +344,36 @@ describe.skipIf(!port)("CxP M-3A servicios / MariaDB 11.8.9 SOLO LOCAL", () => {
     const req = () => new Request("http://localhost/x?entidad=5");
     for (const id of [92, 93]) { state.usuario = id; expect((await origenCompraHttp(req(), "qa", "3", "7")).status).toBe(403); }
     state.usuario = 94;
-    expect((await origenCompraHttp(req(), "qa", "3", "7")).status).toBe(200);
+    expect((await origenCompraHttp(req(), "qa", "3", "7")).status).toBe(503);
   });
   it("preparación de compra calcula sin insertar facturas ni auditoría", async () => {
     state.usuario = 94;
     const lista = await listarOrigenesCompraHttp(new Request("http://localhost/?entidad=5"), "qa");
-    expect(lista.status).toBe(200); expect((await lista.json()).origenes).toHaveLength(1);
+    expect(lista.status).toBe(503);
+    for (const termino of ["RC-QA", "sintético", "QA", "10"]) expect((await listarOrigenesCompra(1, 5, termino)).origenes).toHaveLength(1);
+    expect((await listarOrigenesCompra(2, 5)).origenes).toHaveLength(0);
+    expect((await listarOrigenesCompra(1, 6)).origenes).toHaveLength(0);
+    await state.pool!.query("INSERT INTO compras_requerimientos VALUES(4,1,5,1,'Rechazada','RC-RECHAZADA'),(5,1,5,1,'Pendiente','RC-PENDIENTE')");
+    await state.pool!.query("INSERT INTO compras_requerimiento_lineas VALUES(8,1,4,3,'QA','11',112,1,'Proveedor sintético','Rechazada'),(9,1,5,3,'QA','12',112,1,'Proveedor sintético','Pendiente')");
+    for (let i = 20; i < 41; i++) await state.pool!.query("INSERT INTO compras_requerimiento_lineas VALUES(?,1,3,3,'QA',?,112,?,'Proveedor sintético','Filtro')", [i, String(i), i]);
+    const primera = await listarOrigenesCompra(1, 5, "QA", 1); const segunda = await listarOrigenesCompra(1, 5, "QA", 2);
+    expect(primera.origenes).toHaveLength(20); expect(primera.hayMas).toBe(true);
+    expect(segunda.origenes).toHaveLength(2); expect(segunda.hayMas).toBe(false);
+    expect((await listarOrigenesCompra(1, 5, "RC-RECHAZADA")).origenes).toHaveLength(0);
+    expect((await listarOrigenesCompra(1, 5, "RC-PENDIENTE")).origenes).toHaveLength(0);
+    expect(await consultarOrigenCompra(1, 5, 4, 8)).toBeNull();
+    await state.pool!.query("UPDATE cont_entidades SET activa=0 WHERE empresa_id=1 AND id=5");
+    expect((await listarOrigenesCompra(1, 5)).origenes).toHaveLength(0);
+    await state.pool!.query("UPDATE cont_entidades SET activa=1 WHERE empresa_id=1 AND id=5");
+    const [antesLectura] = await state.pool!.query<RowDataPacket[]>("SHOW SESSION STATUS WHERE Variable_name IN ('Com_insert','Com_update','Com_delete')");
+    await listarOrigenesCompra(1, 5, "QA");
+    const [despuesLectura] = await state.pool!.query<RowDataPacket[]>("SHOW SESSION STATUS WHERE Variable_name IN ('Com_insert','Com_update','Com_delete')");
+    expect(despuesLectura).toEqual(antesLectura);
     const antes = await q("SELECT (SELECT COUNT(*) FROM cxp_facturas) AS facturas, (SELECT COUNT(*) FROM auditoria) AS auditorias");
     const request = new Request("http://localhost/?entidad=5", { method: "POST", body: JSON.stringify({ serie: "QA", numero: "10", fechaDocumento: "2026-11-30", baseNeto: "100", ivaMonto: "12" }) });
     const respuesta = await previsualizarOrigenCompraHttp(request, "qa", "3", "7");
-    expect(respuesta.status).toBe(200); expect(await respuesta.json()).toMatchObject({ diferencia: "0.00", calculo: { totalDocumento: "112.00" } });
+    expect(respuesta.status).toBe(503);
+    expect(await previsualizarFactura(1, 5, { proveedorId: 3, serie: "QA", numero: "10", fechaDocumento: "2026-11-30", baseNeto: "100.00", ivaMonto: "12.00" })).toMatchObject({ totalDocumento: "112.00" });
     expect(await q("SELECT (SELECT COUNT(*) FROM cxp_facturas) AS facturas, (SELECT COUNT(*) FROM auditoria) AS auditorias")).toEqual(antes);
   });
 });
