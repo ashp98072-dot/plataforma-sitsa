@@ -3,6 +3,7 @@
 set -Eeuo pipefail
 INST="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)/instalar.sh"
 EV=${EV:-/tmp/evidencias}; mkdir -p "$EV"
+# shellcheck disable=SC2034  # variables que usan los scripts que cargan este archivo
 SBX=/opt/pricesmart-sandbox/sandbox; RESPALDOS=/var/backups/pricesmart-sandbox; ESTADO=/var/lib/pricesmart-sandbox-instalador
 paso() { printf '\n=== %s\n' "$*" >&2; }
 ok() { printf 'OK   %s\n' "$*" | tee -a "$EV/resultados.txt" >&2; }

@@ -9,7 +9,7 @@ mkdir -p "$T/copia"
 rsync -a -e "${SSH[*]}" pricesmart-export@127.0.0.1: "$T/copia/" && ok "copia de los respaldos por rsync con la cuenta de exportación" || mal "no se pudo copiar"
 ls "$T/copia"/*.tar.age >/dev/null 2>&1 && ok "los respaldos cifrados llegaron a la copia" || mal "la copia no contiene respaldos"
 ( cd "$T/copia" && for s in *.sha256; do sha256sum -c --quiet "$s"; done ) && ok "sumas SHA-256 verificadas en la copia" || mal "sumas no coinciden en la copia"
-ls -a "$T/copia" | grep -q '^\.stage' && mal "se exportó un directorio temporal" || true
+compgen -G "$T/copia/.stage*" >/dev/null && mal "se exportó un directorio temporal" || ok "no se exportaron directorios temporales"
 echo x > "$T/intento.txt"
 rsync -a -e "${SSH[*]}" "$T/intento.txt" pricesmart-export@127.0.0.1: 2>/dev/null && mal "la cuenta de exportación pudo ESCRIBIR" || ok "escritura rechazada (solo lectura)"
 "${SSH[@]}" pricesmart-export@127.0.0.1 id 2>/dev/null && mal "la cuenta de exportación obtuvo una shell" || ok "shell rechazada (solo rrsync)"
