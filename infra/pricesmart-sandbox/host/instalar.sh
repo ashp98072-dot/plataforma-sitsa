@@ -294,7 +294,10 @@ fase_mariadb() {
     systemctl stop mariadb 2>/dev/null || true
     install -d -o mysql -g mysql -m 0700 "$DATADIR"
     mariadb-install-db --user=mysql --datadir="$DATADIR" --auth-root-authentication-method=socket --skip-test-db >/dev/null
+    # Identidad de ESTA instancia de datos (MariaDB no tiene server_uuid): nace con el directorio de datos; si se recrea, cambia.
+    install -d -m 0700 "$ESTADO"; cat /proc/sys/kernel/random/uuid > "$ESTADO/instancia-db.id"
   fi
+  [[ -s "$ESTADO/instancia-db.id" ]] || { install -d -m 0700 "$ESTADO"; cat /proc/sys/kernel/random/uuid > "$ESTADO/instancia-db.id"; }
   systemctl enable mariadb >/dev/null
   if [[ $cambio -eq 1 ]] || ! systemctl is-active --quiet mariadb; then systemctl restart mariadb; fi
   [[ "$(sql_root -e 'SELECT @@datadir')" == "$DATADIR/" ]] || fallar "MariaDB no usa el directorio de datos dedicado"
@@ -522,6 +525,7 @@ estado() {
 # ------------------------------------------------------------------------------------------------ respaldo (cifrado age + procedencia HMAC; la clave privada NUNCA vive en el servidor)
 hmac_de() { openssl dgst -sha256 -mac HMAC -macopt "hexkey:$(cat "$1")" -r "$2" | cut -d' ' -f1; }
 huella_servidor() { sha256sum /etc/machine-id | cut -d' ' -f1; }
+instancia_db() { cat "$ESTADO/instancia-db.id"; }
 
 respaldo() {
   exige_root; cargar_config
@@ -537,7 +541,7 @@ respaldo() {
   ( cd "$SBX" && find uploads -type f -print0 | sort -z | xargs -0 -r sha256sum ) > "$stage/uploads.sha256"
   tar --numeric-owner --owner=0 --group=0 --no-acls --no-xattrs -C "$SBX" -cf "$stage/uploads.tar" uploads
   cp "$SBX/isolation.json" "$stage/"; cp "$ETC/secretos.env" "$ETC/worker.secret" "$ETC/monitor.secret" "$ETC/instalador.conf" "$stage/"
-  local uuid; uuid=$(sql_root -e 'SELECT @@server_uuid')
+  local uuid; uuid=$(instancia_db)
   printf '{"formato":2,"sandbox":"%s","esquema":"%s","datadir":"%s","servidor_uuid":"%s","huella_maquina":"%s","app_sha":"%s","creado":"%s","archivos_cargas":%d}\n' \
     "$SANDBOX_ID" "$SCHEMA" "$DATADIR/" "$uuid" "$(huella_servidor)" "$(cat "$ESTADO/app.sha" 2>/dev/null || echo desconocido)" "$(date -u +%FT%TZ)" "$(wc -l < "$stage/uploads.sha256")" > "$stage/manifest.json"
   # Procedencia: SHA256SUMS cubre TODOS los archivos (incluido el manifiesto) y el HMAC con la clave de este servidor cubre SHA256SUMS. Sin la clave no se puede
@@ -597,7 +601,7 @@ preparar_respaldo() {   # preparar_respaldo <archivo> <identidad> <servidor_nuev
   cmp -s "$d/x/isolation.json" "$SBX/isolation.json" || fallar "el respaldo pertenece a otra instalación (isolation.json distinto)"
   [[ "$(sql_root -e 'SELECT @@datadir')" == "$DATADIR/" ]] || fallar "la MariaDB activa no usa el directorio de datos del sandbox"
   if [[ "$nuevo" != 1 ]]; then
-    [[ "$m" == *"\"servidor_uuid\":\"$(sql_root -e 'SELECT @@server_uuid')\""* && "$m" == *"\"huella_maquina\":\"$(huella_servidor)\""* ]] || fallar "el respaldo se generó en OTRO servidor; para recuperación tras reinstalar use --servidor-nuevo"
+    [[ "$m" == *"\"servidor_uuid\":\"$(instancia_db)\""* && "$m" == *"\"huella_maquina\":\"$(huella_servidor)\""* ]] || fallar "el respaldo se generó en OTRO servidor; para recuperación tras reinstalar use --servidor-nuevo"
   fi
   validar_volcado "$d/x/db.sql" || fallar "el volcado de la base no es válido"
   validar_cargas "$d/x" || fallar "las cargas del respaldo no son válidas"
