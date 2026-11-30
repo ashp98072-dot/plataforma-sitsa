@@ -97,6 +97,7 @@ describe('instalador del host: invariantes de seguridad', () => {
     expect(instalar).toMatch(/mariadb --sandbox --protocol=tcp --host=127\.0\.0\.1 --port="\$DB_PORT" --user="\$RESTAURADOR_DB"/); expect(instalar).not.toMatch(/sql_root < /);
     expect(instalar).toMatch(/validar_volcado "\$d\/x\/db.sql"/); expect(instalar).toMatch(/validar_cargas "\$d\/x"/); expect(instalar).toMatch(/MARCA_RESTAURACION/);
     expect(instalar).toMatch(/los privilegios de las cuentas cambiaron durante la restauración/);
+    expect(instalar).toMatch(/esperar_app \|\| fallar "la base y las cargas se restauraron, pero la aplicación NO respondió/);   // nunca éxito silencioso si la app no responde
   });
   it('exportación: cuenta SSH de solo lectura con rrsync -ro y «restrict»', () => {
     expect(instalar).toMatch(/printf 'restrict,command="%s -ro %s\/" %s\\n'/); expect(instalar).toMatch(/--clave-ssh debe ser una clave PÚBLICA ssh-ed25519/);

@@ -102,4 +102,14 @@ mariadb --protocol=socket -uroot -N -e "SHOW CREATE USER 'pricesmart_restaurador
 bash "$INST" restaurar "$R" --identidad "$KEY"
 [[ "$(huella_cargas)" == "$H0" && "$(canario)" == "$C0" ]] && ok "la restauración repetida completó base y cargas" || mal "la recuperación no dejó el estado esperado"
 exige_postcheck_limpio "tras recuperar la restauración interrumpida"
+
+paso "restauración con una aplicación que NO responde: error explícito, nunca éxito silencioso"
+install -d /etc/systemd/system/pricesmart-sandbox.service.d
+printf '[Service]\nExecStart=\nExecStart=/usr/bin/sleep infinity\n' > /etc/systemd/system/pricesmart-sandbox.service.d/99-prueba-sin-respuesta.conf
+systemctl daemon-reload
+if PS_HOST_ESPERA_APP_S=8 bash "$INST" restaurar "$R" --identidad "$KEY" 2> "$EV/restaurar-sin-respuesta.log"; then mal "restaurar terminó con éxito aunque la aplicación no respondía"; fi
+grep -q "la aplicación NO respondió en 8 s" "$EV/restaurar-sin-respuesta.log" && ok "restaurar devuelve error explícito si la aplicación no responde al agotar los intentos" || { cat "$EV/restaurar-sin-respuesta.log" >&2; mal "mensaje inesperado"; }
+rm -f /etc/systemd/system/pricesmart-sandbox.service.d/99-prueba-sin-respuesta.conf; systemctl daemon-reload; systemctl restart pricesmart-sandbox
+for _ in $(seq 1 60); do curl -fsS -o /dev/null http://127.0.0.1:3100/login 2>/dev/null && break; sleep 2; done
+exige_postcheck_limpio "tras retirar la simulación de aplicación sin respuesta"
 rm -rf "$T"

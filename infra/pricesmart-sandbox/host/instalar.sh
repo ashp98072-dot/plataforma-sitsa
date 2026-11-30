@@ -660,6 +660,14 @@ verificar_respaldo() {
   log "respaldo VÁLIDO: integridad, procedencia, identidad y contenido verificados ($(cat "$d/x/manifest.json"))"
 }
 
+# Espera a que la aplicación responda en loopback. Devuelve error (no éxito silencioso) si se agota el plazo: PS_HOST_ESPERA_APP_S segundos (por omisión 120).
+esperar_app() {
+  local limite=${PS_HOST_ESPERA_APP_S:-120}; [[ "$limite" =~ ^[0-9]{1,4}$ ]] || limite=120
+  local fin=$(( SECONDS + limite ))
+  while (( SECONDS < fin )); do curl -fsS -m 5 -o /dev/null "http://127.0.0.1:$APP_PORT/login" 2>/dev/null && return 0; sleep 2; done
+  return 1
+}
+
 privilegios_cuentas() { local c; for c in "$SCHEMA" "sandbox_api02_homolog_w$N" "sandbox_api02_homolog_m$N"; do sql_root -e "SHOW GRANTS FOR '$c'@'127.0.0.1'" | sort; done; }
 
 restaurar() {
@@ -684,8 +692,8 @@ restaurar() {
   chown -R "$U_APP:$U_APP" "$SBX/uploads"; find "$SBX/uploads" -type d -exec chmod 0700 {} +; find "$SBX/uploads" -type f -exec chmod 0600 {} +
   rm -f "$MARCA_RESTAURACION"
   systemctl start pricesmart-sandbox
-  for _ in $(seq 1 60); do curl -fsS -o /dev/null "http://127.0.0.1:$APP_PORT/login" 2>/dev/null && break; sleep 2; done
-  log "restauración terminada; ejecutar instalar.sh postcheck"
+  esperar_app || fallar "la base y las cargas se restauraron, pero la aplicación NO respondió en ${PS_HOST_ESPERA_APP_S:-120} s: revisar «journalctl -u pricesmart-sandbox» y ejecutar postcheck antes de darla por recuperada"
+  log "restauración terminada y aplicación disponible; ejecutar instalar.sh postcheck"
 }
 
 # ------------------------------------------------------------------------------------------------ exportación de respaldos fuera del servidor (sin servicios de pago)
