@@ -24,6 +24,14 @@ describe('plantillas de provision.mjs que instala el host', () => {
   });
 });
 
+describe('CLI provision.mjs que usa el instalador', () => {
+  it('la conexión administrativa admite sentencias múltiples (el esquema del TMS agrupa PREPARE/EXECUTE/DEALLOCATE); sin ello `apply` nunca completa por la CLI', () => {
+    const cli = readFileSync(path.join(root, 'scripts/ci/pricesmart-homologation/provision.mjs'), 'utf8');
+    expect(cli).toMatch(/password: env\.PS_HOMOLOG_ADMIN_PASSWORD, multipleStatements: true \}\);/); expect(cli).not.toMatch(/multipleStatements: false/);
+    expect(cli).toMatch(/B\.assertApplyTarget\(\{ host: '127\.0\.0\.1'/);   // sigue limitada a loopback y con ACK
+  });
+});
+
 describe('instalador del host: invariantes de seguridad', () => {
   it('reutiliza provision.mjs (plan, init-secrets, apply, finalize, status, verify-exposure) y no reimplementa DDL, cuentas ni privilegios de PriceSmart', () => {
     for (const c of ['plan', 'init-secrets', 'apply --execute', 'finalize', 'status', 'verify-exposure']) expect(instalar).toContain(c);
