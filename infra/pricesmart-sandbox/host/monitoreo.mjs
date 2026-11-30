@@ -18,6 +18,13 @@ const df = execFileSync('/usr/bin/df', ['-P', '/']).toString().trim().split('\n'
 valores.disco_uso_pct = usoDisco; if (usoDisco >= 85) alertas.push('disco_lleno');
 const mem = Object.fromEntries(readFileSync('/proc/meminfo', 'utf8').split('\n').filter(Boolean).map((l) => { const [k, v] = l.split(':'); return [k, Number.parseInt(v, 10)]; }));
 valores.mem_disponible_mb = Math.round(mem.MemAvailable / 1024); if (mem.MemAvailable < 300 * 1024) alertas.push('memoria_baja');
+// Cuentas administrativas de MariaDB (instalador y restaurador): deben estar BLOQUEADAS fuera de su uso; la marca en disco indica una ejecución interrumpida.
+try { readFileSync('/var/lib/pricesmart-sandbox-instalador/cuentas-desbloqueadas'); alertas.push('marca_cuentas_desbloqueadas'); } catch { /* sin marca: correcto */ }
+for (const c of ['pricesmart_instalador', 'pricesmart_restaurador']) {
+  try { const out = execFileSync('/usr/bin/mariadb', ['--protocol=socket', '--user=root', '-N', '-e', `SHOW CREATE USER '${c}'@'127.0.0.1'`]).toString(); if (!out.includes('ACCOUNT LOCK')) alertas.push(`cuenta_desbloqueada:${c}`); }
+  catch { /* la cuenta aún no existe */ }
+}
+try { readFileSync('/var/lib/pricesmart-sandbox-instalador/restauracion-en-curso'); alertas.push('restauracion_incompleta'); } catch { /* sin restauración pendiente */ }
 try {
   const conn = await mysql.createConnection({ host: '127.0.0.1', port: 3306, user: plan.account, password: readFileSync(`${ETC}/monitor.secret`, 'utf8').trim(), database: `sandbox_api02_homolog_${conf.N}`, connectTimeout: 5000 });
   try {

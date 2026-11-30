@@ -1,6 +1,7 @@
-# PRICESMART — firewall del HOST del sandbox (lo instala instalar.sh como /etc/nftables.d/pricesmart-sandbox.nft). Tabla propia: no vacía ni modifica otras tablas.
-# Entrada: solo loopback, conexiones ya establecidas, ICMP de diagnóstico y SSH desde el origen indicado (@SSH_DESDE@).
-# 80/443 permanecen CERRADOS: abrirlos es parte de la APROBACIÓN de exposición (D02 + KMS revisado + verify-exposure), nunca de la instalación.
+# PRICESMART — firewall del HOST del sandbox (lo instala instalar.sh como /etc/nftables.d/pricesmart-sandbox.nft y lo carga pricesmart-sandbox-firewall.service).
+# Tabla PROPIA: crearla, borrarla y definirla de nuevo solo afecta a esta tabla; nunca se vacían reglas ajenas (iptables de Oracle, otras tablas nftables).
+# Entrada: loopback, conexiones establecidas, respuestas DHCP (sin ellas la VM podría quedar sin dirección al arrancar), ICMP de diagnóstico y SSH SOLO desde
+# @SSH_DESDE@. 80, 443, 3100 y 3306 quedan INACCESIBLES desde fuera: abrir 443 es parte de la APROBACIÓN de exposición (D02 + KMS revisado + verify-exposure).
 # Salida: permitida (actualizaciones firmadas de apt/npm). En Oracle Cloud, además, la Security List/NSG de la VCN debe mantener 443 cerrado hasta esa aprobación.
 table inet pricesmart_sandbox
 delete table inet pricesmart_sandbox
@@ -10,6 +11,8 @@ table inet pricesmart_sandbox {
     ct state invalid drop
     ct state { established, related } accept
     iifname "lo" accept
+    udp sport 67 udp dport 68 accept
+    udp sport 547 udp dport 546 accept
     meta l4proto { icmp, ipv6-icmp } limit rate 10/second accept
     ip saddr @SSH_DESDE@ tcp dport 22 ct state new limit rate 30/minute accept
   }

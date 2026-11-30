@@ -7,6 +7,8 @@ import * as B from '../../../../../scripts/ci/pricesmart-homologation/bundle.mjs
 const root = path.resolve(__dirname, '../../../../..'); const dir = path.join(root, 'infra/pricesmart-sandbox/host');
 const leer = (f: string) => readFileSync(path.join(dir, f), 'utf8');
 const instalar = leer('instalar.sh');
+/** Solo el código (sin las líneas de comentario), para afirmar lo que el script HACE y no lo que explica. */
+const codigo = instalar.split(/\r?\n/).filter((l) => !/^\s*#/.test(l)).join('\n');
 
 describe('plantillas de provision.mjs que instala el host', () => {
   it('la unidad systemd da escritura EXACTAMENTE a la carpeta de cargas del sandbox (la misma de UPLOAD_DIR)', () => {
@@ -44,8 +46,17 @@ describe('instalador del host: invariantes de seguridad', () => {
   it('reutiliza provision.mjs (plan, init-secrets, apply, finalize, status, verify-exposure) y no reimplementa DDL, cuentas ni privilegios de PriceSmart', () => {
     for (const c of ['plan', 'init-secrets', 'apply --execute', 'finalize', 'status', 'verify-exposure']) expect(instalar).toContain(c);
     expect(instalar).not.toMatch(/CREATE TABLE|GRANT (SELECT|INSERT|UPDATE)/);
-    expect(instalar.match(/GRANT [A-Z ]+ ON/g)).toEqual(['GRANT ALL PRIVILEGES ON']);   // solo la cuenta administrativa del aprovisionamiento, bloqueada fuera de él
-    expect(instalar).toMatch(/ACCOUNT LOCK/); expect(instalar).toMatch(/con_admin_desbloqueada/);
+    // Solo dos cuentas administrativas, ambas BLOQUEADAS fuera de su uso: la del aprovisionamiento (la exige provision.mjs) y la de restauración (solo el esquema + SET USER).
+    expect(instalar.match(/GRANT [A-Z ]+ ON [^ ]+ TO '\$[A-Z_]+'/g)).toEqual(["GRANT ALL PRIVILEGES ON *.* TO '$ADMIN_DB'", "GRANT ALL PRIVILEGES ON \\`$SCHEMA\\`.* TO '$RESTAURADOR_DB'", "GRANT SET USER ON *.* TO '$RESTAURADOR_DB'"]);
+    expect(instalar).not.toMatch(/GRANT ALL PRIVILEGES ON \\`\$SCHEMA\\`\.\* TO '\$RESTAURADOR_DB'@'127\.0\.0\.1' WITH GRANT OPTION/);
+  });
+  it('cuentas administrativas: se vuelven a bloquear SIEMPRE y se verifica el estado final; una interrupción abrupta se recupera (trampa EXIT, marca en disco, unidad de arranque, monitoreo)', () => {
+    expect(instalar).toMatch(/^trap al_salir EXIT$/m); expect(instalar).toMatch(/^trap 'exit 130' INT TERM HUP$/m);
+    expect(instalar).toMatch(/bloquear_cuentas \|\| fallar "la cuenta \$cuenta NO quedó bloqueada/); expect(instalar).not.toMatch(/ACCOUNT LOCK" \|\| true/);
+    expect(instalar).toMatch(/SHOW CREATE USER '\$cuenta'@'127\.0\.0\.1'" \| grep -q 'ACCOUNT LOCK'/);
+    expect(instalar).toMatch(/: > "\$MARCA_CUENTAS"\n {2}sql_root -e "ALTER USER '\$cuenta'@'127\.0\.0\.1' ACCOUNT UNLOCK"/);
+    expect(leer('systemd/pricesmart-sandbox-cuentas.service')).toMatch(/ExecStart=\/usr\/local\/sbin\/pricesmart-sandbox bloquear-admin/);
+    expect(leer('monitoreo.mjs')).toMatch(/cuenta_desbloqueada/);
   });
   it('el runtime nace DISABLED, sin decisiones ratificadas, con el interruptor en OFF; el instalador nunca escribe otro modo', () => {
     expect(instalar).toContain("grep -q '^PRICESMART_RUNTIME_MODE=DISABLED$'"); expect(instalar).toContain("grep -q '^PRICESMART_RATIFIED_DECISIONS=$'");
@@ -62,16 +73,37 @@ describe('instalador del host: invariantes de seguridad', () => {
     expect(v).toMatch(/^PS_HOST_NODE_VERSION=v22\.\d+\.\d+$/m); expect(v).toMatch(/^PS_HOST_NODE_SHA256_ARM64=[0-9a-f]{64}$/m); expect(v).toMatch(/^PS_HOST_NODE_SHA256_X64=[0-9a-f]{64}$/m);
     expect(instalar).toMatch(/sha256sum -c --quiet -/); expect(instalar).toMatch(/grep -qx "\$PS_HOST_MARIADB_KEY_FPR"/); expect(instalar).toMatch(/apt-mark hold mariadb-server/);
   });
-  it('firewall: entrada solo SSH desde el origen indicado; 80/443 cerrados; tabla propia sin vaciar el resto', () => {
+  it('firewall: entrada solo SSH desde el origen indicado (+ respuestas DHCP); 80/443/3100/3306 cerrados; tabla propia con unidad propia, sin vaciar reglas ajenas', () => {
     const nft = leer('nftables-sandbox.nft.in');
-    expect(nft).toMatch(/policy drop;/); expect(nft).toMatch(/tcp dport 22/); expect(nft).not.toMatch(/dport \{?[^}\n]*\b(80|443)\b/);
+    expect(nft).toMatch(/policy drop;/); expect(nft).toMatch(/ip saddr @SSH_DESDE@ tcp dport 22/); expect(nft).not.toMatch(/dport \{?[^}\n]*\b(80|443|3100|3306)\b/);
+    expect(nft).toMatch(/udp sport 67 udp dport 68 accept/);
     expect(nft).not.toMatch(/flush ruleset/); expect(nft).toMatch(/^table inet pricesmart_sandbox \{/m);
+    // No se toca /etc/nftables.conf ni nftables.service (su «flush ruleset» borraría las reglas de Oracle): unidad propia ordenada después de ellos.
+    expect(codigo).not.toMatch(/\/etc\/nftables\.conf|enable nftables/);
+    const unidad = leer('systemd/pricesmart-sandbox-firewall.service');
+    expect(unidad).toMatch(/After=.*netfilter-persistent\.service nftables\.service/); expect(unidad).toMatch(/ExecStart=\/usr\/sbin\/nft -f \/etc\/nftables\.d\/pricesmart-sandbox\.nft/);
+    expect(instalar).toMatch(/desbloquear_firewall\(\)/);
   });
-  it('respaldos: solo cifrados con age (sin destinatario no hay respaldo) y la restauración verifica SHA-256 y rechaza otra instalación', () => {
+  it('respaldos: solo cifrados con age, incluyen las cargas, procedencia HMAC sobre SHA256SUMS y la app se reanuda siempre', () => {
     expect(instalar).toMatch(/sin destinatario age .* no se generan respaldos sin cifrar/); expect(instalar).toMatch(/age -R "\$ETC\/respaldo.recipients"/);
-    expect(instalar).toMatch(/sha256sum -c --quiet SHA256SUMS/); expect(instalar).toMatch(/cmp -s "\$stage\/isolation.json" "\$SBX\/isolation.json" \|\| fallar/);
+    expect(instalar).toMatch(/-C "\$SBX" -cf "\$stage\/uploads.tar" uploads/); expect(instalar).toMatch(/hmac_de "\$ETC\/respaldo-procedencia.key" "\$stage\/SHA256SUMS"/);
+    expect(instalar).toMatch(/--no-create-db "\$SCHEMA"/); expect(instalar).toMatch(/REANUDAR_APP=1/);
   });
-  it('preflight: se niega a instalar sobre hosting compartido, producción o una MariaDB con otras bases', () => {
-    expect(instalar).toMatch(/\/etc\/hostinger/); expect(instalar).toMatch(/u\[0-9\]\*_\*/); expect(instalar).toMatch(/instancia dedicada/);
+  it('restauración: inspecciona el tar antes de extraer, verifica procedencia/identidad/contenido, cuenta restringida con cliente --sandbox y marca de restauración incompleta', () => {
+    expect(instalar).toMatch(/\[\[ "\$\(tar -tf "\$d\/paquete.tar" \| sort\)" == "\$esperados" \]\]/); expect(instalar).toMatch(/tar --no-same-owner --no-same-permissions -xf "\$d\/paquete.tar"/);
+    expect(instalar).toMatch(/procedencia NO verificada/); expect(instalar).toMatch(/el respaldo se generó en OTRO servidor/); expect(instalar).toMatch(/cmp -s "\$d\/x\/isolation.json" "\$SBX\/isolation.json" \|\| fallar/);
+    expect(instalar).toMatch(/mariadb --sandbox --protocol=tcp --host=127\.0\.0\.1 --port="\$DB_PORT" --user="\$RESTAURADOR_DB"/); expect(instalar).not.toMatch(/sql_root < /);
+    expect(instalar).toMatch(/validar_volcado "\$d\/x\/db.sql"/); expect(instalar).toMatch(/validar_cargas "\$d\/x"/); expect(instalar).toMatch(/MARCA_RESTAURACION/);
+    expect(instalar).toMatch(/los privilegios de las cuentas cambiaron durante la restauración/);
+  });
+  it('exportación: cuenta SSH de solo lectura con rrsync -ro y «restrict»', () => {
+    expect(instalar).toMatch(/printf 'restrict,command="%s -ro %s\/" %s\\n'/); expect(instalar).toMatch(/--clave-ssh debe ser una clave PÚBLICA ssh-ed25519/);
+  });
+  it('preflight: se niega en servidores con otros usos (hosting, paneles, servicios, puertos, sitios, bases, configuración, unidades y cron ajenos) salvo en CI desechable', () => {
+    for (const t of ['/etc/hostinger', 'u[0-9]*_*', 'apache2', 'postgresql', 'docker-ce', 'puerto en escucha', 'sitio o configuración de nginx existente', 'bases de datos existentes', 'configuración de MariaDB/MySQL agregada', 'servicio systemd propio de otra aplicación', 'tarea cron agregada']) expect(instalar).toContain(t);
+    expect(instalar).toMatch(/FALLA: el servidor ya tiene otro uso/); expect(codigo).not.toMatch(/strtonum/);
+  });
+  it('pruebas del CI versionadas y sin tocar producción', () => {
+    for (const f of ['comun.sh', 'firewall.sh', 'cuentas.sh', 'respaldos.sh', 'exportacion.sh', 'minimal.sh']) expect(leer(`pruebas/${f}`)).toMatch(/^#!\/usr\/bin\/env bash/);
   });
 });
