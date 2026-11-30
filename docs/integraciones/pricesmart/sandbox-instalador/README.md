@@ -53,6 +53,14 @@ Las plantillas S03 (`infra/pricesmart-sandbox/*.conf`, `systemd/novalvion-ps-*`)
   - En Oracle, además, la Security List o NSG debe mantener 443 cerrado.
   - Exponer el sandbox exige la aprobación humana de `evaluateSandboxExposure` y `verify-exposure`, más el certificado definitivo.
 - **TLS.** Mientras no haya dominio, se genera un certificado **autofirmado provisional de 30 días**, marcado como tal en el postcheck. Antes de exponer se reemplaza por el definitivo.
+- **Exclusión mutua.** Instalar, estado, respaldo, restaurar, exportación, bloqueo de cuentas, reactivar el firewall y dependencias comparten **un** cerrojo (`flock` en `/run/lock/pricesmart-sandbox.lock`).
+  - Si otra operación está en curso, el comando se detiene de inmediato con «otra operación del sandbox está en curso (pid · operación · desde)» y no toca nada.
+  - El respaldo programado espera hasta 30 minutos.
+  - `postcheck` y `verificar-respaldo` son de solo lectura: no toman el cerrojo y, durante una operación, no alteran nada.
+  - `desbloquear-firewall` queda libre a propósito: es la vía de emergencia.
+  - El cerrojo está en `/run`, así que nunca queda tomado tras un reinicio.
+- **Arranque condicionado.** Un drop-in de systemd (`pricesmart-sandbox.service.d/10-restauracion-incompleta.conf`, `ConditionPathExists=!…/restauracion-en-curso`) impide arrancar la aplicación mientras exista la marca de restauración incompleta. systemd lo evalúa en cada arranque, también tras reiniciar el servidor.
+- **Sesiones privilegiadas.** Bloquear una cuenta no cierra sus sesiones abiertas. Por eso, al bloquear las cuentas administrativas también se cierran (`KILL CONNECTION`) sus sesiones y se verifica que no quede ninguna; el postcheck y el monitoreo lo comprueban.
 - **Servidor dedicado.** El preflight **se niega** si encuentra otro uso en el servidor:
   - paneles o hosting compartido;
   - paquetes de servicio (apache2, postgresql, docker, php-fpm…);
@@ -130,9 +138,25 @@ Volver a ejecutar `instalar` es seguro: reanuda lo pendiente y no recompila si e
 | `BOOTSTRAP_PARTIAL`, `FINALIZE_FAILED` o `FOREIGN` | El instalador **se detiene** sin destruir nada. Revisar `pricesmart-sandbox estado` y, con autorización, `provision.mjs destroy` (ACK de destrucción) y luego `instalar` (`sandbox-preparacion/README.md` §6–7). |
 | Base o cargas dañadas | `pricesmart-sandbox verificar-respaldo <archivo.age> --identidad <respaldo-sandbox.key>`, luego `restaurar` con los mismos argumentos (copiar la clave temporalmente y borrarla después) y `postcheck`. |
 | Restauración interrumpida | Repetir `restaurar` con el mismo respaldo: completa base y cargas y retira la marca (probado en CI con `kill -9`). |
-| Servidor reinstalado (desastre) | Instalar, copiar `respaldo-procedencia.key` a `/etc/pricesmart-sandbox/` (0600) y `restaurar … --servidor-nuevo`. Solo se acepta si `isolation.json` coincide (mismo sandbox). |
+| Servidor perdido o reinstalado (desastre) | Ver «Recuperación ante desastre» más abajo. |
 | Cuenta administrativa desbloqueada tras un corte | Se recupera sola al arrancar (`pricesmart-sandbox-cuentas.service`) o con `sudo pricesmart-sandbox bloquear-admin`; el monitoreo alerta mientras tanto. |
 | SSH bloqueado por el firewall | Consola serie de Oracle → `sudo pricesmart-sandbox desbloquear-firewall` → corregir `SSH_DESDE` en `/etc/pricesmart-sandbox/instalador.conf` y volver a ejecutar `instalar`; o `reactivar-firewall` si el origen era correcto. |
+
+## Recuperación ante desastre (probada en CI)
+Requisitos, custodiados **fuera** del servidor:
+- el respaldo exportado (`*.tar.age` y su `.sha256`);
+- `respaldo-sandbox.key` (clave privada age);
+- una copia de `respaldo-procedencia.key` (clave HMAC).
+
+1. Instalar en la máquina nueva con las **mismas** opciones de identidad (`--n`, y `--hostname` si aplica). Se generan secretos nuevos.
+2. Verificar sin restaurar nada:
+   ```bash
+   sudo pricesmart-sandbox verificar-respaldo <respaldo.tar.age> --identidad respaldo-sandbox.key --servidor-nuevo --clave-procedencia respaldo-procedencia.key
+   ```
+3. Restaurar con los mismos argumentos (`restaurar …`) y luego ejecutar `postcheck`.
+4. Borrar del servidor las copias temporales de las claves.
+
+Con `--servidor-nuevo` se exige la **misma identidad** del sandbox (entorno, id y base en `isolation.json`), pero se conservan los secretos **nuevos** de la instalación: los del respaldo no se reintroducen. Sin la clave HMAC custodiada, sin `--servidor-nuevo` o con otra clave age, no se restaura nada.
 
 ## Bloqueos que no resuelve este instalador
 - **Externos (PriceSmart):**

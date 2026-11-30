@@ -1,14 +1,14 @@
 # Evidencias del instalador del host — CI real en x86-64 y ARM64
 
-**Corrida de referencia del código:** GitHub Actions `pricesmart-sandbox-host.yml`, run **46448683515**.
-- Cabeza de la rama: `4afa257267f55b26f271f54af6e3edf9e538d4f9`. Para un PR, GitHub prueba el merge con `main`: `19a4a330236cc93030f0e19d278d6130ab4759ea`, que figura en `sha.txt` de los artefactos.
+**Corrida de referencia del código:** GitHub Actions `pricesmart-sandbox-host.yml`, run **46462573137**.
+- Cabeza de la rama: `3a8094dd8ae4928b66ab93c2374289afa8673f58`. Para un PR, GitHub prueba el merge con `main`: `cc58a51e…`, que figura en `sha.txt` de los artefactos.
 - Los **cuatro** trabajos terminaron en verde: instalador x86-64, instalador ARM64, imagen mínima x86-64 e imagen mínima ARM64.
 - El laboratorio E2E de PriceSmart (`pricesmart-lab.yml`) también quedó en verde sobre el mismo SHA.
-- Artefactos (30 días): `evidencias-sandbox-host-{x86-64,arm64}` y `evidencias-imagen-minima-{x86-64,arm64}`. El SHA final del PR y su corrida figuran en la descripción del PR #709.
+- El SHA final del PR (este documento) y sus corridas figuran en la descripción del PR #709.
 
 Todos los pasos corren con `bash -Eeuo pipefail`. Una **prueba negativa** demuestra que un postcheck con fallas pone el paso en rojo, y cada postcheck se valida además con `"fallas":0`. Las pruebas están versionadas en `infra/pricesmart-sandbox/host/pruebas/`.
 
-## Resultados (idénticos en x86-64 y ARM64: 55 comprobaciones OK, 0 fallas)
+## Resultados (idénticos en x86-64 y ARM64: 99 comprobaciones OK, 0 fallas)
 | Área | Qué se probó | Resultado |
 |---|---|---|
 | Preflight negativo | El runner (con apache2, mysql-server, docker, podman, php-fpm/postgresql y unidades systemd propias) se **rechaza** sin instalar nada | ✓ 10 hallazgos en x86-64, 7 en ARM64 |
@@ -28,6 +28,14 @@ Todos los pasos corren con `bash -Eeuo pipefail`. Una **prueba negativa** demues
 | Restauración interrumpida | `kill -9` a mitad de la importación → marca de restauración incompleta, app detenida, `instalar` se niega a arrancarla → repetir `restaurar` completa todo | ✓ |
 | Exportación | Copia por SSH de solo lectura (`rrsync -ro`, `restrict`), sumas verificadas. Escritura, shell, reenvío de puertos y lectura fuera del directorio, rechazados | ✓ |
 | Monitoreo | Cuenta `monitor` y salud del host, sin alertas | ✓ |
+| Exclusión mutua (`flock`) | Con una restauración REAL en curso (pausada y con la cuenta de restauración desbloqueada), estas siete operaciones se rechazan de inmediato y no tocan nada: `instalar`, `respaldo`, `restaurar`, `estado`, `bloquear-admin`, `reactivar-firewall` y `habilitar-exportacion`. La cuenta en uso no se altera. El postcheck informa `SIN_OPERACION_EN_CURSO=false` sin interferir, y el monitoreo detecta la operación sin alertas falsas | ✓ |
+| Arranque condicionado | Con la marca de restauración incompleta: `systemctl start` no arranca la app (`ConditionResult=no`), tampoco tras `daemon-reexec` (equivalente sin reiniciar). Sin la marca, arranca | ✓ (**sin** reinicio real) |
+| Sesiones privilegiadas | Cliente de la cuenta de restauración muerto con una consulta en curso: **la sesión SIGUE abierta en el servidor** (riesgo reproducido). Al recuperar las cuentas se cierra; tras una restauración interrumpida no queda ninguna sesión administrativa | ✓ |
+| Desastre: preparación | Canario y cargas → respaldo → **exportación por SSH** de solo lectura a una custodia externa, junto con la clave age y la clave HMAC | ✓ |
+| Desastre: desinstalación | Desinstalación **completa**: servicios, datos, configuración, secretos, usuarios, firewall y respaldos locales. Solo queda la custodia externa | ✓ |
+| Desastre: instalación nueva | Instalación nueva con secretos **distintos**: postcheck limpio y sin los datos ni las cargas | ✓ |
+| Desastre: negativos | Sin la clave HMAC custodiada, sin `--servidor-nuevo`, con otra clave age y con otra clave HMAC → rechazados sin tocar la app ni la base | ✓ 4 casos |
+| Desastre: recuperación | Datos (canario y marcadores) y cargas exactos. Permisos (dueño, 0600, 0700). Se conservan los secretos nuevos. Identidad `homolog-ci1`, `DISABLED`, interruptor `OFF`, secretos 0600 root, 503 y postcheck limpio | ✓ |
 | Imagen mínima | Contenedor `ubuntu:24.04` limpio → `instalar.sh dependencias`: 34 herramientas verificadas | ✓ en ambas arquitecturas |
 
 ## Matriz de compatibilidad
@@ -45,7 +53,7 @@ Todos los pasos corren con `bash -Eeuo pipefail`. Una **prueba negativa** demues
 | age | Ubuntu 24.04 | ✓ | ✓ | |
 | systemd | 255 | ✓ | ✓ | Unidades de app, firewall, cuentas, respaldo y monitoreo ejecutadas |
 
-## Consumo de recursos (run 46448683515, compilación a 1 CPU / 6 GB)
+## Consumo de recursos (run 46448683515, compilación a 1 CPU / 6 GB; sin cambios en la run 46462573137: `next build` 140 s / 185 s, pico 3,4 GB)
 | Medida | x86-64 | ARM64 |
 |---|---|---|
 | `npm ci` | 12,0 s; pico 432 MB | 15,7 s; pico 431 MB |
@@ -56,13 +64,18 @@ Todos los pasos corren con `bash -Eeuo pipefail`. Una **prueba negativa** demues
 
 **Conclusión de recursos:** sin cambios respecto de la auditoría anterior. 1 OCPU / 6 GB alcanzan para compilar (con el heap de 4 GB; el instalador añade 2 GB de swap como margen en hosts de menos de 8 GB) y para operar en `DISABLED`. La carga con el runtime habilitado no es medible hasta D02, KMS y D06.
 
-## Defectos encontrados por el CI en esta ronda y corregidos
+## Defectos encontrados por el CI en la ronda de cierre y corregidos
+1. **Un comando rechazado por el cerrojo bloqueaba la cuenta que usaba la operación en curso.** Su trampa de salida veía la marca de cuentas de la otra operación. Ahora solo el proceso que tiene el cerrojo actúa sobre las cuentas.
+2. `restaurar` arrancaba la app sin esperar a que estuviera lista; ahora espera, igual que la instalación.
+3. Sesiones privilegiadas abiertas tras la muerte del cliente (riesgo reproducido): ahora se cierran al bloquear las cuentas.
+
+## Defectos encontrados por el CI en la ronda anterior y corregidos
 1. `@@server_uuid` no existe en MariaDB: la identidad de la instancia ahora es un identificador propio que nace con el directorio de datos.
 2. Las unidades de arranque y de respaldo invocaban `/usr/local/sbin/pricesmart-sandbox`, un enlace a un script sin bit de ejecución (`100644`), y fallaban por systemd. Ahora invocan `bash` explícitamente; además, el bit de ejecución queda versionado.
 3. Avisos de shellcheck en los scripts de prueba.
 
 ## No verificado (pendiente de la VM real)
 - Ampere A1 (Neoverse-N1) y la imagen Oracle Ubuntu 24.04 **Minimal** completa, con systemd y cloud-init. Se probó una imagen aún más reducida (contenedor), pero solo hasta la instalación de dependencias.
-- Un **reinicio real** con el firewall y la unidad de cuentas; las reglas iptables reales de Oracle (se probaron reglas equivalentes); DHCP al arrancar con el firewall cargado.
+- Un **reinicio real** con el firewall, la unidad de cuentas y la condición de arranque (se probaron la recarga de la unidad y `daemon-reexec`); las reglas iptables reales de Oracle (se probaron reglas equivalentes); DHCP al arrancar con el firewall cargado.
 - Security List / NSG de la VCN, DNS, TLS definitivo, allowlist con las IPs de PriceSmart.
 - Exportación desde el equipo del propietario a través de Internet (se probó por loopback).
