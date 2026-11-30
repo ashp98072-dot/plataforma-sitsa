@@ -105,7 +105,21 @@ describe('instalador del host: invariantes de seguridad', () => {
     for (const t of ['/etc/hostinger', 'u[0-9]*_*', 'apache2', 'postgresql', 'docker-ce', 'puerto en escucha', 'sitio o configuración de nginx existente', 'bases de datos existentes', 'configuración de MariaDB/MySQL agregada', 'servicio systemd propio de otra aplicación', 'tarea cron agregada']) expect(instalar).toContain(t);
     expect(instalar).toMatch(/FALLA: el servidor ya tiene otro uso/); expect(codigo).not.toMatch(/strtonum/);
   });
+  it('exclusión mutua: un cerrojo flock en /run/lock para instalar, estado, respaldo, restaurar, exportación, bloqueo de cuentas, firewall y dependencias; desbloquear-firewall queda libre (emergencia)', () => {
+    expect(instalar).toMatch(/^CERROJO=\/run\/lock\/pricesmart-sandbox\.lock$/m); expect(instalar).toMatch(/flock -w "\$espera" 9 \|\| fallar "otra operación del sandbox está en curso/);
+    expect(instalar).toMatch(/case "\$cmd" in instalar\|estado\|respaldo\|restaurar\|habilitar-exportacion\|bloquear-admin\|reactivar-firewall\|dependencias\) exige_root; tomar_cerrojo "\$cmd" ;; esac/);
+    expect(codigo).toMatch(/if mariadb_activa && ! operacion_en_curso; then recuperar_cuentas; fi/);
+    expect(leer('systemd/pricesmart-sandbox-respaldo.service')).toMatch(/ReadWritePaths=.*\/run\/lock/); expect(leer('monitoreo.mjs')).toMatch(/operacion_en_curso/);
+  });
+  it('systemd no arranca la app con una restauración incompleta (también tras reiniciar) y el bloqueo de cuentas cierra sesiones privilegiadas abiertas', () => {
+    expect(instalar).toMatch(/ConditionPathExists=!%s\\n' "\$MARCA_RESTAURACION"/); expect(instalar).toMatch(/chk ARRANQUE_BLOQUEADO_SI_RESTAURACION_PENDIENTE/);
+    expect(instalar).toMatch(/KILL CONNECTION \$id/); expect(instalar).toMatch(/\[\[ -z "\$\(sesiones_admin\)" \]\] \|\| return 1/); expect(instalar).toMatch(/chk SIN_SESIONES_ADMIN_ABIERTAS/);
+  });
+  it('recuperación ante desastre: clave de procedencia custodiada (--clave-procedencia) y, con --servidor-nuevo, misma identidad de sandbox y base aunque cambien los secretos', () => {
+    expect(instalar).toMatch(/--clave-procedencia\) CLAVE_PROCEDENCIA=\$2/); expect(instalar).toMatch(/hmac_de "\$CLAVE_PROCEDENCIA" "\$d\/x\/SHA256SUMS"/);
+    expect(instalar).toMatch(/JSON\.stringify\(\[x\.environment,x\.id,x\.database\]\)/);
+  });
   it('pruebas del CI versionadas y sin tocar producción', () => {
-    for (const f of ['comun.sh', 'firewall.sh', 'cuentas.sh', 'respaldos.sh', 'exportacion.sh', 'minimal.sh']) expect(leer(`pruebas/${f}`)).toMatch(/^#!\/usr\/bin\/env bash/);
+    for (const f of ['comun.sh', 'firewall.sh', 'cuentas.sh', 'respaldos.sh', 'exportacion.sh', 'minimal.sh', 'concurrencia.sh', 'desastre.sh']) expect(leer(`pruebas/${f}`)).toMatch(/^#!\/usr\/bin\/env bash/);
   });
 });

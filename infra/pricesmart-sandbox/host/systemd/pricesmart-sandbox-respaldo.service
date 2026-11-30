@@ -14,4 +14,6 @@ NoNewPrivileges=true
 ProtectSystem=strict
 ProtectHome=true
 PrivateTmp=true
-ReadWritePaths=/var/backups/pricesmart-sandbox
+ReadWritePaths=/var/backups/pricesmart-sandbox /run/lock
+# Si otra operación tiene el cerrojo (instalación, restauración), el respaldo programado espera hasta 30 min en vez de fallar.
+Environment=PS_HOST_ESPERA_CERROJO=1800

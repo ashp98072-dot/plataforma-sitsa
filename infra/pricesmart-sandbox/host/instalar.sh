@@ -47,6 +47,8 @@ ADMIN_DB=pricesmart_instalador; RESTAURADOR_DB=pricesmart_restaurador; APP_PORT=
 ACK_APROVISIONAR='CONFIRMO-APROVISIONAR-SANDBOX-HOMOLOGACION-AISLADO'
 FIREWALL_NFT=/etc/nftables.d/pricesmart-sandbox.nft
 MARCA_CUENTAS="$ESTADO/cuentas-desbloqueadas"; MARCA_RESTAURACION="$ESTADO/restauracion-en-curso"
+# Exclusión mutua: instalación, respaldo, restauración y operaciones administrativas comparten UN cerrojo (flock). En /run: tras un reinicio nunca queda tomado.
+CERROJO=/run/lock/pricesmart-sandbox.lock
 # Contenido EXACTO de un respaldo (formato 2). Cualquier otro miembro, ruta o tipo de archivo se rechaza.
 MIEMBROS_RESPALDO=(db.sql uploads.tar uploads.sha256 isolation.json secretos.env worker.secret monitor.secret instalador.conf manifest.json manifest.hmac SHA256SUMS)
 
@@ -63,13 +65,19 @@ mariadb_activa() { command -v mariadb >/dev/null 2>&1 && systemctl is-active --q
 # El instalador (provision.mjs) y el restaurador necesitan una cuenta por TCP con contraseña. Ambas quedan BLOQUEADAS: se desbloquean solo mientras se usan y se
 # vuelven a bloquear SIEMPRE, verificando el estado final. Una marca en disco registra el desbloqueo: si el proceso muere de forma abrupta (kill -9, corte de energía),
 # la siguiente ejecución de este script, el arranque del sistema (unidad pricesmart-sandbox-cuentas.service) o el monitoreo detectan la marca y vuelven a bloquear.
+sesiones_admin() { sql_root -e "SELECT ID FROM information_schema.PROCESSLIST WHERE USER IN ('$ADMIN_DB','$RESTAURADOR_DB') AND COMMAND <> 'Killed'"; }
 bloquear_cuentas() {
-  local cuenta
+  local cuenta id
   for cuenta in "$ADMIN_DB" "$RESTAURADOR_DB"; do
     [[ -n "$(sql_root -e "SELECT 1 FROM mysql.global_priv WHERE User='$cuenta' AND Host='127.0.0.1'")" ]] || continue
     sql_root -e "ALTER USER '$cuenta'@'127.0.0.1' ACCOUNT LOCK" || return 1
     sql_root -e "SHOW CREATE USER '$cuenta'@'127.0.0.1'" | grep -q 'ACCOUNT LOCK' || return 1
   done
+  # Bloquear la cuenta no cierra las sesiones ya abiertas: una restauración o un aprovisionamiento interrumpidos pueden dejar una sesión privilegiada viva en el
+  # servidor (p. ej. una consulta larga cuyo cliente murió). Se cierran todas y se verifica que no quede ninguna.
+  for id in $(sesiones_admin); do sql_root -e "KILL CONNECTION $id" 2>/dev/null || true; done
+  for _ in $(seq 1 20); do [[ -z "$(sesiones_admin)" ]] && break; sleep 0.5; done
+  [[ -z "$(sesiones_admin)" ]] || return 1
   rm -f "$MARCA_CUENTAS"
 }
 recuperar_cuentas() {
@@ -97,6 +105,18 @@ con_cuenta_desbloqueada() {   # con_cuenta_desbloqueada <cuenta> <comando...>
   return "$rc"
 }
 con_admin_desbloqueada() { con_cuenta_desbloqueada "$ADMIN_DB" "$@"; }
+
+# Toma el cerrojo para TODO el proceso (descriptor 9, heredado por sus hijos: si el script muere, un hijo vivo lo sigue reteniendo hasta terminar). Sin espera:
+# si otra operación está en curso, se detiene con un mensaje claro y no toca nada. PS_HOST_ESPERA_CERROJO=<s> permite esperar (p. ej. temporizadores).
+tomar_cerrojo() {
+  install -d -m 0755 /run/lock
+  exec 9>>"$CERROJO"
+  local espera=${PS_HOST_ESPERA_CERROJO:-0}; [[ "$espera" =~ ^[0-9]{1,4}$ ]] || espera=0
+  flock -w "$espera" 9 || fallar "otra operación del sandbox está en curso ($(cat "$CERROJO.info" 2>/dev/null || echo desconocida)); no se hizo nada"
+  printf 'pid %s · %s · desde %s\n' "$$" "$1" "$(date -u +%FT%TZ)" > "$CERROJO.info"
+}
+# ¿Hay una operación en curso? (para comandos de solo lectura, que NO toman el cerrojo: postcheck, verificar-respaldo, monitoreo).
+operacion_en_curso() { [[ -e "$CERROJO" ]] && ! flock -n "$CERROJO" true; }
 
 # ------------------------------------------------------------------------------------------------ configuración persistente
 N=""; HOSTNAME_SBX=""; ALLOW=""; SSH_DESDE=""; CLUB=""; FUENTE=""; DESTINATARIO=""; SWAP_MB=""; CI=0; FIREWALL_REAL=0
@@ -222,7 +242,7 @@ fase_swap() {
 }
 
 # Herramientas que usa este script (además de las de coreutils). `dependencias` las verifica tras instalar los paquetes, incluso en una imagen mínima.
-HERRAMIENTAS=(curl gpg nginx nft age openssl xz rsync rrsync ss lscpu runuser useradd groupadd systemd-run systemctl fallocate mkswap swapon git tar sha256sum awk sed find pgrep dpkg python3 ssh-keygen mariadb mariadb-dump mariadb-install-db node npm)
+HERRAMIENTAS=(flock curl gpg nginx nft age openssl xz rsync rrsync ss lscpu runuser useradd groupadd systemd-run systemctl fallocate mkswap swapon git tar sha256sum awk sed find pgrep dpkg python3 ssh-keygen mariadb mariadb-dump mariadb-install-db node npm)
 
 fase_paquetes() {
   hecho paquetes && return 0
@@ -414,6 +434,11 @@ fase_servicios() {
   [[ -f "$MARCA_RESTAURACION" ]] && fallar "hay una restauración incompleta ($MARCA_RESTAURACION): ejecutar de nuevo «restaurar» antes de arrancar la aplicación"
   local plan=$ETC/plan
   install -m 0644 "$plan/pricesmart-sandbox.service" /etc/systemd/system/pricesmart-sandbox.service
+  # systemd NO arranca la aplicación mientras exista la marca de restauración incompleta: lo evalúa en cada intento de arranque, también tras reiniciar el servidor.
+  install -d -m 0755 /etc/systemd/system/pricesmart-sandbox.service.d
+  printf '[Unit]\n# Lo instala instalar.sh: sin aplicación mientras haya una restauración incompleta (volver a ejecutar «restaurar»).\nConditionPathExists=!%s\n' "$MARCA_RESTAURACION" \
+    > /etc/systemd/system/pricesmart-sandbox.service.d/10-restauracion-incompleta.conf
+  chmod 0644 /etc/systemd/system/pricesmart-sandbox.service.d/10-restauracion-incompleta.conf
   install -m 0644 "$plan/nginx-pricesmart-sandbox.conf" /etc/nginx/sites-available/pricesmart-sandbox.conf
   install -m 0644 "$plan/pricesmart-sandbox-proxy.conf" /etc/nginx/pricesmart-sandbox-proxy.conf
   ln -sfn /etc/nginx/sites-available/pricesmart-sandbox.conf /etc/nginx/sites-enabled/pricesmart-sandbox.conf
@@ -479,7 +504,8 @@ cuentas_bloqueadas() {
 }
 postcheck() {
   exige_root; cargar_config
-  mariadb_activa && recuperar_cuentas
+  # Con otra operación en curso (que puede tener una cuenta desbloqueada legítimamente) el postcheck NO toca nada: solo informa.
+  if mariadb_activa && ! operacion_en_curso; then recuperar_cuentas; fi
   local res=() fallas=0
   # Cada comprobación: salida descartada; su diagnóstico (stderr, sin secretos) solo se muestra si falla.
   chk() { local id=$1; shift; local err; err=$(mktemp); if "$@" >/dev/null 2>"$err"; then res+=("{\"id\":\"$id\",\"ok\":true}"); else res+=("{\"id\":\"$id\",\"ok\":false}"); fallas=$((fallas+1)); log "FALLA $id"; head -c 800 "$err" >&2 || true; fi; rm -f "$err"; }
@@ -487,7 +513,10 @@ postcheck() {
   chk MARIADB_SOLO_LOOPBACK bash -c "ss -ltnH 'sport = :$DB_PORT' | awk '{print \$4}' | grep -qv '^127.0.0.1:' && exit 1; ss -ltnH 'sport = :$DB_PORT' | grep -q '127.0.0.1:$DB_PORT'"
   chk MARIADB_DATADIR_DEDICADO bash -c "[[ \"\$(mariadb --protocol=socket -uroot -N -e 'SELECT @@datadir')\" == '$DATADIR/' ]]"
   chk APROVISIONAMIENTO_COMPLETO bash -c "mariadb --protocol=socket -uroot -N -e \"SELECT COUNT(*) FROM \\\`$SCHEMA\\\`.ps_homolog_provisioning WHERE state <> 'COMPLETE'\" | grep -qx 0 && mariadb --protocol=socket -uroot -N -e \"SELECT COUNT(*) FROM \\\`$SCHEMA\\\`.ps_homolog_provisioning WHERE step IN ('bootstrap','finalize') AND state='COMPLETE'\" | grep -qx 2"
+  chk SIN_OPERACION_EN_CURSO bash -c "! { [[ -e '$CERROJO' ]] && ! flock -n '$CERROJO' true; }"
   chk CUENTAS_ADMIN_BLOQUEADAS cuentas_bloqueadas
+  chk SIN_SESIONES_ADMIN_ABIERTAS bash -c "[[ -z \"\$(mariadb --protocol=socket -uroot -N -e \"SELECT ID FROM information_schema.PROCESSLIST WHERE USER IN ('$ADMIN_DB','$RESTAURADOR_DB')\")\" ]]"
+  chk ARRANQUE_BLOQUEADO_SI_RESTAURACION_PENDIENTE bash -c "systemctl cat pricesmart-sandbox | grep -qx 'ConditionPathExists=!$MARCA_RESTAURACION'"
   chk SIN_RESTAURACION_PENDIENTE test ! -e "$MARCA_RESTAURACION"
   chk NODE_VERSION_FIJADA bash -c "[[ \"\$(/usr/bin/node --version)\" == '$PS_HOST_NODE_VERSION' ]]"
   chk SERVICIO_APP_ACTIVO systemctl is-active --quiet pricesmart-sandbox
@@ -593,12 +622,19 @@ preparar_respaldo() {   # preparar_respaldo <archivo> <identidad> <servidor_nuev
   install -d -m 0700 "$d/x"
   tar --no-same-owner --no-same-permissions -xf "$d/paquete.tar" -C "$d/x" -- "${MIEMBROS_RESPALDO[@]}"
   rm -f "$d/paquete.tar"
-  [[ "$(hmac_de "$ETC/respaldo-procedencia.key" "$d/x/SHA256SUMS")" == "$(cat "$d/x/manifest.hmac")" ]] || fallar "procedencia NO verificada: el respaldo no fue generado con la clave de este servidor"
+  [[ -s "$CLAVE_PROCEDENCIA" ]] || fallar "no existe la clave de procedencia $CLAVE_PROCEDENCIA"
+  [[ "$(hmac_de "$CLAVE_PROCEDENCIA" "$d/x/SHA256SUMS")" == "$(cat "$d/x/manifest.hmac")" ]] || fallar "procedencia NO verificada: el respaldo no fue generado con la clave de procedencia indicada"
   [[ "$(awk '{print $2}' "$d/x/SHA256SUMS" | sort)" == "$(printf '%s\n' "${MIEMBROS_RESPALDO[@]}" | grep -vxE 'SHA256SUMS|manifest.hmac' | sort)" ]] || fallar "SHA256SUMS no cubre exactamente los archivos del respaldo"
   ( cd "$d/x" && sha256sum -c --quiet SHA256SUMS ) || fallar "el contenido del respaldo no supera la verificación SHA-256"
   local m; m=$(cat "$d/x/manifest.json")
   [[ "$m" == *"\"formato\":2,"* && "$m" == *"\"sandbox\":\"$SANDBOX_ID\""* && "$m" == *"\"esquema\":\"$SCHEMA\""* && "$m" == *"\"datadir\":\"$DATADIR/\""* ]] || fallar "el respaldo es de otro sandbox, esquema o directorio de datos"
-  cmp -s "$d/x/isolation.json" "$SBX/isolation.json" || fallar "el respaldo pertenece a otra instalación (isolation.json distinto)"
+  if [[ "$nuevo" == 1 ]]; then
+    # Instalación nueva (desastre): sus secretos son NUEVOS, así que isolation.json difiere; se exige la MISMA identidad del sandbox (id y base) que el respaldo.
+    /usr/bin/node -e 'const f=(p)=>JSON.parse(require("fs").readFileSync(p,"utf8")); const a=f(process.argv[1]), b=f(process.argv[2]); const k=(x)=>JSON.stringify([x.environment,x.id,x.database]); process.exit(k(a)===k(b)?0:1)' \
+      "$d/x/isolation.json" "$SBX/isolation.json" || fallar "el respaldo pertenece a otra instalación (otro sandbox o base en isolation.json)"
+  else
+    cmp -s "$d/x/isolation.json" "$SBX/isolation.json" || fallar "el respaldo pertenece a otra instalación (isolation.json distinto)"
+  fi
   [[ "$(sql_root -e 'SELECT @@datadir')" == "$DATADIR/" ]] || fallar "la MariaDB activa no usa el directorio de datos del sandbox"
   if [[ "$nuevo" != 1 ]]; then
     [[ "$m" == *"\"servidor_uuid\":\"$(instancia_db)\""* && "$m" == *"\"huella_maquina\":\"$(huella_servidor)\""* ]] || fallar "el respaldo se generó en OTRO servidor; para recuperación tras reinstalar use --servidor-nuevo"
@@ -607,9 +643,11 @@ preparar_respaldo() {   # preparar_respaldo <archivo> <identidad> <servidor_nuev
   validar_cargas "$d/x" || fallar "las cargas del respaldo no son válidas"
 }
 
-leer_args_respaldo() {   # deja ARCHIVO, IDENTIDAD, NUEVO
-  ARCHIVO=${1:-}; shift || true; IDENTIDAD=""; NUEVO=0
-  while [[ $# -gt 0 ]]; do case "$1" in --identidad) IDENTIDAD=$2; shift 2 ;; --servidor-nuevo) NUEVO=1; shift ;; *) fallar "opción desconocida: $1" ;; esac; done
+leer_args_respaldo() {   # deja ARCHIVO, IDENTIDAD, NUEVO, CLAVE_PROCEDENCIA (por defecto la de este servidor; tras un desastre, la custodiada fuera)
+  ARCHIVO=${1:-}; shift || true; IDENTIDAD=""; NUEVO=0; CLAVE_PROCEDENCIA="$ETC/respaldo-procedencia.key"
+  while [[ $# -gt 0 ]]; do case "$1" in
+    --identidad) IDENTIDAD=$2; shift 2 ;; --servidor-nuevo) NUEVO=1; shift ;; --clave-procedencia) CLAVE_PROCEDENCIA=$2; shift 2 ;;
+    *) fallar "opción desconocida: $1" ;; esac; done
 }
 
 verificar_respaldo() {
@@ -668,6 +706,9 @@ habilitar_exportacion() {
 dependencias() { exige_root; fase_paquetes; verificar_herramientas; }
 
 cmd=${1:-}; shift || true
+# Toman el cerrojo todas las operaciones que modifican el sandbox. NO lo toman: preflight, postcheck y verificar-respaldo (solo lectura) ni desbloquear-firewall,
+# que es la vía de EMERGENCIA desde la consola y debe funcionar aunque otra operación haya quedado colgada.
+case "$cmd" in instalar|estado|respaldo|restaurar|habilitar-exportacion|bloquear-admin|reactivar-firewall|dependencias) exige_root; tomar_cerrojo "$cmd" ;; esac
 case "$cmd" in
   preflight) leer_opciones "$@"; exige_root; cargar_config; preflight ;;
   instalar) leer_opciones "$@"; instalar ;;
@@ -677,7 +718,7 @@ case "$cmd" in
   verificar-respaldo) verificar_respaldo "$@" ;;
   restaurar) restaurar "$@" ;;
   habilitar-exportacion) habilitar_exportacion "$@" ;;
-  bloquear-admin) exige_root; mariadb_activa || fallar "MariaDB no está activa"; : > "$MARCA_CUENTAS"; bloquear_cuentas || fallar "no se pudo bloquear"; log "cuentas administrativas bloqueadas" ;;
+  bloquear-admin) mariadb_activa || fallar "MariaDB no está activa"; : > "$MARCA_CUENTAS"; bloquear_cuentas || fallar "no se pudo bloquear o quedan sesiones administrativas abiertas"; log "cuentas administrativas bloqueadas y sin sesiones abiertas" ;;
   desbloquear-firewall) desbloquear_firewall ;;
   reactivar-firewall) reactivar_firewall ;;
   dependencias) dependencias ;;

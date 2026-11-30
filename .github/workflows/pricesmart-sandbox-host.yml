@@ -167,6 +167,9 @@ jobs:
       - name: Exportación de respaldos fuera del servidor (SSH de solo lectura)
         run: sudo env EV="$EV" bash "$PR/exportacion.sh"
 
+      - name: Exclusión mutua (flock), arranque condicionado y operaciones concurrentes rechazadas
+        run: sudo env EV="$EV" bash "$PR/concurrencia.sh" "$RUNNER_TEMP/respaldo.key"
+
       - name: Recuperación de instalaciones incompletas (ABSENT y APPLIED)
         run: |
           prov() { sudo mariadb --protocol=socket -uroot -e "ALTER USER 'pricesmart_instalador'@'127.0.0.1' ACCOUNT UNLOCK";
@@ -181,6 +184,9 @@ jobs:
           prov CONFIRMO-APROVISIONAR-SANDBOX-HOMOLOGACION-AISLADO apply --execute > /dev/null
           sudo bash "$INST" instalar 2> "$EV/recuperacion-applied.log"; grep -q 'estado del aprovisionamiento: APPLIED' "$EV/recuperacion-applied.log"
           sudo bash "$INST" postcheck | tee "$EV/postcheck-tras-applied.json"; grep -q '"fallas":0,' "$EV/postcheck-tras-applied.json"
+
+      - name: Recuperación ante DESASTRE desde una instalación nueva (respaldo exportado + claves custodiadas)
+        run: sudo env EV="$EV" bash "$PR/desastre.sh" "$RUNNER_TEMP/respaldo.key" 10.201.0.2/32
 
       - name: Versiones y registros (sin secretos)
         if: always()

@@ -92,8 +92,13 @@ for _ in $(seq 1 60); do [[ -e "$ESTADO/restauracion-en-curso" && -e "$ESTADO/cu
 kill -9 -- "-$PID" 2>/dev/null || kill -9 "$PID"; sleep 2
 [[ -e "$ESTADO/restauracion-en-curso" ]] && ok "tras el kill -9 queda la marca de restauración incompleta" || mal "no quedó marca"
 systemctl is-active --quiet pricesmart-sandbox && mal "la app arrancó con una restauración incompleta" || ok "la app permanece detenida"
+systemctl start pricesmart-sandbox || true; sleep 2
+systemctl is-active --quiet pricesmart-sandbox && mal "systemd arrancó la app con la restauración incompleta" || ok "systemd se niega a arrancar la app (ConditionPathExists)"
 if bash "$INST" instalar 2> "$T/reinstalar.log"; then mal "instalar arrancó la app con una restauración pendiente"; fi
 grep -q "restauración incompleta" "$T/reinstalar.log" && ok "instalar se niega a arrancar la app con la restauración pendiente" || mal "motivo inesperado al reinstalar"
+[[ "$(mariadb --protocol=socket -uroot -N -e "SELECT COUNT(*) FROM information_schema.PROCESSLIST WHERE USER IN ('pricesmart_instalador','pricesmart_restaurador')")" == 0 ]] \
+  && ok "tras la interrupción no queda ninguna sesión administrativa privilegiada abierta" || mal "quedó una sesión administrativa abierta tras la interrupción"
+mariadb --protocol=socket -uroot -N -e "SHOW CREATE USER 'pricesmart_restaurador'@'127.0.0.1'" | grep -q 'ACCOUNT LOCK' && ok "la cuenta de restauración quedó bloqueada tras la interrupción" || mal "la cuenta de restauración quedó desbloqueada"
 bash "$INST" restaurar "$R" --identidad "$KEY"
 [[ "$(huella_cargas)" == "$H0" && "$(canario)" == "$C0" ]] && ok "la restauración repetida completó base y cargas" || mal "la recuperación no dejó el estado esperado"
 exige_postcheck_limpio "tras recuperar la restauración interrumpida"
