@@ -42,7 +42,7 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p "$EV"
-          uname -a | tee "$EV/uname.txt"; nproc | tee "$EV/nproc.txt"; free -m | tee "$EV/free.txt"; lscpu | tee "$EV/lscpu.txt"
+          uname -a | tee "$EV/uname.txt"; nproc | tee "$EV/nproc.txt"; free -m | tee "$EV/free.txt"
           sudo systemctl stop mysql 2>/dev/null || true
           sudo DEBIAN_FRONTEND=noninteractive apt-get purge -y -q 'mysql-server*' 'mysql-client*' 'mysql-common' >/dev/null 2>&1 || true
           sudo rm -rf /var/lib/mysql /etc/mysql
@@ -138,8 +138,7 @@ jobs:
           sudo journalctl -u mariadb -o cat --no-pager -n 100 > "$EV/journal-mariadb.txt" 2>&1 || true
           # Ningún secreto en las evidencias: se aborta si aparece algún formato de secreto del sandbox.
           if grep -rEq 'sandbox:homolog-ci1:[0-9a-f]{64}|AGE-SECRET-KEY' "$EV"; then echo "::error::evidencia con secretos"; exit 1; fi
-          { echo "### ${{ matrix.arq }}"; echo '```'; cat "$EV/tiempo-instalacion.txt" "$EV/medidas-compilacion.txt" "$EV/recursos.json" "$EV/postcheck-1.json" 2>/dev/null || true; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
-          sudo journalctl -u mariadb -o cat --no-pager -n 30 2>/dev/null | tail -30 || true
+          { echo "### ${{ matrix.arq }}"; echo '```'; cat "$EV/tiempo-instalacion.txt" "$EV/medidas-compilacion.txt" "$EV/recursos.json" "$EV/postcheck-1.json" 2>/dev/null; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
 
       - uses: actions/upload-artifact@v4.6.2
         if: always()

@@ -106,7 +106,7 @@ preflight() {
   fi
   if dpkg -s nodejs >/dev/null 2>&1; then log "FALLA: el paquete nodejs del sistema está instalado (versión no compatible y conflicto con /usr/bin/node)"; ok=0; fi
   if (( mem_mb < 8000 )) && [[ -z "$(swapon --noheadings 2>/dev/null)" ]]; then nota="sin swap: se recomienda --swap 2048 (la compilación de Next.js usa >2 GB en picos)"; log "AVISO: $nota"; fi
-  log "host: $(arq), ${cpus} CPU, ${mem_mb} MB RAM, ${disco_mb} MB libres, ${PRETTY_NAME:-?}"
+  log "host: $(arq), ${cpus} CPU ($(lscpu 2>/dev/null | sed -n 's/^Model name: *//p' | head -n1)), ${mem_mb} MB RAM, ${disco_mb} MB libres, ${PRETTY_NAME:-?}"
   [[ $ok -eq 1 ]] || fallar "preflight con fallas: no se instala nada"
   log "preflight correcto"
 }
