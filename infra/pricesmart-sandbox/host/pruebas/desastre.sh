@@ -74,7 +74,7 @@ bash "$INST" restaurar "$B" --identidad "$EXT/age.key" --servidor-nuevo --clave-
 grep -qx 'SANDBOX_ID=homolog-ci1' /etc/pricesmart-sandbox/runtime.env && grep -qx 'PRICESMART_RUNTIME_MODE=DISABLED' /etc/pricesmart-sandbox/runtime.env && [[ "$(cat "$SBX/killswitch")" == OFF ]] \
   && ok "identidad del sandbox homolog-ci1; runtime DISABLED; interruptor OFF" || mal "identidad o modo inesperados"
 [[ "$(stat -c '%a %U' /etc/pricesmart-sandbox/runtime.env)" == "600 root" && "$(stat -c '%a %U' /etc/pricesmart-sandbox/respaldo-procedencia.key)" == "600 root" ]] && ok "permisos de secretos 0600 root" || mal "permisos de secretos incorrectos"
-code=$(curl -s -o /dev/null -w '%{http_code}' -X POST -H 'Content-Type: application/json' -d '{}' http://127.0.0.1:3100/api/integrations/pricesmart/v1/orders)
+code=$(curl -s -o /dev/null -w '%{http_code}' -X POST -H 'Content-Type: application/json' -d '{}' http://127.0.0.1:3100/api/integrations/pricesmart/v1/orders || true)
 [[ "$code" == 503 ]] && ok "la app responde 503 DISABLED tras la recuperación" || mal "respuesta inesperada $code"
 exige_postcheck_limpio "tras la recuperación ante desastre"
 rm -rf "$EXT"

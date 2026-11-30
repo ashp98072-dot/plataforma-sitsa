@@ -684,6 +684,7 @@ restaurar() {
   chown -R "$U_APP:$U_APP" "$SBX/uploads"; find "$SBX/uploads" -type d -exec chmod 0700 {} +; find "$SBX/uploads" -type f -exec chmod 0600 {} +
   rm -f "$MARCA_RESTAURACION"
   systemctl start pricesmart-sandbox
+  for _ in $(seq 1 60); do curl -fsS -o /dev/null "http://127.0.0.1:$APP_PORT/login" 2>/dev/null && break; sleep 2; done
   log "restauración terminada; ejecutar instalar.sh postcheck"
 }
 
