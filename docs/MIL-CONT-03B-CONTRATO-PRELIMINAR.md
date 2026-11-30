@@ -14,6 +14,8 @@ Como opción futura, se podría verificar, tras ambas guardas existentes y la pe
 
 Aplicar de repente esta condición a usuarios actuales podría quitarles acceso, incluso cuando hasta ahora tenían acceso legítimo por empresa. Antes de decidir, realizar diagnóstico de solo lectura del esquema y cobertura de asignaciones, sin exponer datos personales, acordar la política transversal con #555 y diseñar un proceso de asignación, validación y transición autorizado. No inferir asignaciones, no crear filas automáticamente, no cambiar el acceso de otros módulos y no habilitar este flujo hasta que el nuevo control esté aprobado e implementado. No se ha consultado producción ni comprobado el contenido real de la tabla.
 
+`sql/diagnostico-mil-cont03a-entidades.sql` ofrece consultas agregadas de metadatos y cobertura, sin nombres ni identificadores individuales. La cobertura de pares explícitos usuario–empresa excluye accesos globales y no demuestra los permisos efectivos; sus resultados requieren interpretación y no autorizan cambios. Se ejecutó únicamente en MariaDB desechable con datos sintéticos.
+
 ## Propuesta para una fase posterior
 
 Una única operación de servidor, con sesión y empresa obtenidas de las guardas, deberá verificar autorización individual de la entidad fiscal aprobada, permisos vigentes de Compras y CxP y alcance de todos los orígenes. El cliente enviaría la entidad fiscal explícita, datos fiscales completos, referencias de origen y una clave de idempotencia; el servidor releería proveedor, importes, versiones, estados y recepción sin inferir lo desconocido. El contrato definitivo de asignaciones y montos depende de la decisión de cardinalidad.

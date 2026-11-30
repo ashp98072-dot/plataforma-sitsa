@@ -320,6 +320,19 @@ describe.skipIf(!port)("CxP M-3A servicios / MariaDB 11.8.9 SOLO LOCAL", () => {
     expect(comandos).toHaveLength(8);
     for (const comando of comandos) await state.pool!.query(comando);
   });
+  it("el diagnóstico agregado de asignaciones se ejecuta en MariaDB sin datos personales", async () => {
+    await state.pool!.query("ALTER TABLE usuarios ADD COLUMN activo TINYINT NOT NULL DEFAULT 1, ADD COLUMN acceso_todas_empresas TINYINT NOT NULL DEFAULT 0");
+    await state.pool!.query("CREATE TABLE usuario_empresa (usuario_id INT NOT NULL, empresa_id INT NOT NULL) ENGINE=InnoDB");
+    await state.pool!.query("CREATE TABLE cont_entidad_usuarios (empresa_id INT NOT NULL, entidad_id INT NOT NULL, usuario_id INT NOT NULL, activo TINYINT NOT NULL, puede_editar TINYINT NOT NULL, PRIMARY KEY (empresa_id,entidad_id,usuario_id), INDEX idx_usuario (usuario_id,empresa_id,activo), FOREIGN KEY (empresa_id,entidad_id) REFERENCES cont_entidades(empresa_id,id), FOREIGN KEY (usuario_id) REFERENCES usuarios(id)) ENGINE=InnoDB");
+    await state.pool!.query("INSERT INTO usuario_empresa VALUES (91,1)");
+    await state.pool!.query("INSERT INTO cont_entidad_usuarios VALUES (1,5,91,1,0)");
+    const comandos = sentencias(readFileSync("sql/diagnostico-mil-cont03a-entidades.sql", "utf8"));
+    expect(comandos).toHaveLength(6);
+    for (const comando of comandos) {
+      expect(comando.replace(/--[^\n]*/g, "").trim()).toMatch(/^SELECT\b/i);
+      await state.pool!.query(comando);
+    }
+  });
   it("la lectura de compra respeta empresa y entidad en MariaDB", async () => {
     await state.pool!.query("CREATE TABLE compras_requerimientos(id INT,empresa_id INT,entidad_requirente_id INT,version INT,estado VARCHAR(20),codigo VARCHAR(40),PRIMARY KEY(id)) ENGINE=InnoDB");
     await state.pool!.query("CREATE TABLE compras_requerimiento_lineas(id INT,empresa_id INT,requerimiento_id INT,proveedor_id INT,serie_factura VARCHAR(100),numero_factura VARCHAR(100),total DECIMAL(12,2),orden INT,proveedor_nombre_snapshot VARCHAR(200),repuesto_descripcion VARCHAR(200),PRIMARY KEY(id)) ENGINE=InnoDB");

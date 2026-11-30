@@ -8,6 +8,7 @@ on:
       - 'src/components/contabilidad/cxp-*.test.ts'
       - 'src/app/api/empresas/**/contabilidad/cxp/**'
       - 'sql/diagnostico-mil-cont02b-dependencias.sql'
+      - 'sql/diagnostico-mil-cont03a-entidades.sql'
       - 'sql/migrate-2026-11-cxp-m3a-base.sql'
       - '.github/workflows/cxp-mariadb-lab.yml'
       - 'package-lock.json'
