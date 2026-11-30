@@ -120,12 +120,10 @@ function mapear(r: RowDataPacket, aplicado = "0.00"): FacturaCxp {
   };
 }
 
-export async function registrarFactura(empresaId: number, entidadId: number, actor: Actor, entrada: EntradaFactura): Promise<{ factura: FacturaCxp; advertencias: string[] }> {
-  const v = validar(entrada);
-  const conn = await getPool().getConnection();
-  try {
-    await conn.query("SET TRANSACTION ISOLATION LEVEL READ COMMITTED");
-    await conn.beginTransaction();
+/** El llamador posee la transacción y debe confirmar o revertir; no libera la conexión. */
+export async function registrarFacturaTx(conn: PoolConnection, empresaId: number, entidadId: number, actor: Actor, entrada: EntradaFactura): Promise<{ id: number; advertencias: string[] }> {
+    if (entrada.ivaMonto == null) throw new ErrorCxp("IVA: indica el importe explícitamente.", 400, "IVA_REQUERIDO");
+    const v = validar(entrada);
     const [entidad] = await conn.query<RowDataPacket[]>("SELECT activa FROM cont_entidades WHERE empresa_id = ? AND id = ? LOCK IN SHARE MODE", [empresaId, entidadId]);
     if (!entidad[0] || Number(entidad[0].activa) !== 1) throw new ErrorCxp("Entidad no disponible.", 404, "ENTIDAD_NO_DISPONIBLE");
     // La configuración se lee con LOCK IN SHARE MODE: no puede cambiar a mitad del registro (el cálculo usa SU valor, no el del cliente).
@@ -157,9 +155,20 @@ export async function registrarFactura(empresaId: number, entidadId: number, act
       detalle: JSON.stringify({ entidadId, facturaId: id, proveedorId: v.proveedorId, usuarioId: actor.id, documento: `${v.serie ? `${v.serie}-` : ""}${v.numero}`,
         baseNeto: calculo.baseNeto, iva: calculo.ivaMonto, total: calculo.totalDocumento, isr: calculo.isrMonto, neto: calculo.totalNetoPagar, regla: calculo.reglaIsr }),
     });
+    return { id, advertencias: calculo.advertencias };
+}
+
+export async function registrarFactura(empresaId: number, entidadId: number, actor: Actor, entrada: EntradaFactura): Promise<{ factura: FacturaCxp; advertencias: string[] }> {
+  validar(entrada); // Conservar rechazo antes de adquirir una conexión.
+  const conn = await getPool().getConnection();
+  try {
+    await conn.query("SET TRANSACTION ISOLATION LEVEL READ COMMITTED");
+    await conn.beginTransaction();
+    // Compatibilidad manual histórica: únicamente este wrapper conserva el IVA omitido como cero.
+    const { id, advertencias } = await registrarFacturaTx(conn, empresaId, entidadId, actor, { ...entrada, ivaMonto: entrada.ivaMonto ?? "0" });
     await conn.commit();
     const factura = (await obtenerFactura(empresaId, entidadId, id))!;
-    return { factura, advertencias: calculo.advertencias };
+    return { factura, advertencias };
   } catch (e) {
     try { await conn.rollback(); } catch { /* conserva el error original */ }
     if (esConflictoTransitorio(e)) throw new ErrorCxp("Operación en conflicto. Actualiza y vuelve a intentar.", 409, "CONFLICTO");

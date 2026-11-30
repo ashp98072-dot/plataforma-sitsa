@@ -9,8 +9,9 @@ vi.mock("@/lib/db", () => ({
   getPool: () => state.pool,
   query: async (sql: string, params: (string | number | boolean | Date | null)[] = []) => (await state.pool!.query(sql, params))[0],
 }));
-import { anularFactura, listarFacturas, obtenerFactura, previsualizarFactura, registrarFactura } from "./facturas";
+import { anularFactura, listarFacturas, obtenerFactura, previsualizarFactura, registrarFactura, registrarFacturaTx } from "./facturas";
 import { guardarConfigFiscal, listarProveedoresCxp, obtenerConfigFiscal } from "./proveedor-fiscal";
+import { consultarOrigenCompra } from "./origen-compra";
 
 /**
  * CxP M-3A contra MariaDB 11.8.9 DESECHABLE (LIQ_TEST_DB_PORT=3399|3407): aplica la migración REAL sobre un esquema mínimo y ejecuta los servicios.
@@ -248,6 +249,42 @@ describe.skipIf(!port)("CxP M-3A servicios / MariaDB 11.8.9 SOLO LOCAL", () => {
     it("cont_cxp (histórico) sigue exactamente igual", async () => {
       expect(await q("SELECT empresa_id, proveedor, monto, saldo FROM cont_cxp")).toEqual([{ empresa_id: 1, proveedor: "LEGACY", monto: "100.00", saldo: "100.00" }]);
     });
+  });
+  it("el núcleo respeta rollback y commit del llamador, incluyendo auditoría", async () => {
+    const c = await state.pool!.getConnection();
+    try {
+      await c.beginTransaction();
+      await expect(registrarFacturaTx(c, 1, E1, actor, { ...base, numero: "TX-SIN-IVA", ivaMonto: undefined })).rejects.toMatchObject({ codigo: "IVA_REQUERIDO" });
+      const r = await registrarFacturaTx(c, 1, E1, actor, { ...base, numero: "TX-ROLLBACK" });
+      expect((await c.query<RowDataPacket[]>("SELECT id FROM cxp_facturas WHERE id=?", [r.id]))[0]).toHaveLength(1);
+      await c.rollback();
+      expect(await q("SELECT id FROM cxp_facturas WHERE id=?", [r.id])).toHaveLength(0);
+      expect(await q("SELECT id FROM auditoria WHERE accion='cxp_registrar_factura' AND detalle LIKE ?", ["%TX-ROLLBACK%"])).toHaveLength(0);
+      await c.beginTransaction();
+      const confirmado = await registrarFacturaTx(c, 1, E1, actor, { ...base, numero: "TX-COMMIT" });
+      await c.commit();
+      expect(await q("SELECT id FROM cxp_facturas WHERE id=?", [confirmado.id])).toHaveLength(1);
+      expect(await q("SELECT id FROM auditoria WHERE accion='cxp_registrar_factura' AND detalle LIKE ?", ["%TX-COMMIT%"])).toHaveLength(1);
+    } finally { c.release(); }
+  });
+  it("el registro manual conserva IVA omitido como cero por compatibilidad", async () => {
+    const { factura } = await registrarFactura(1, E1, actor, { ...base, numero: "MANUAL-SIN-IVA", ivaMonto: undefined });
+    expect(factura.ivaMonto).toBe("0.00");
+  });
+  it("el diagnóstico de metadatos se ejecuta en el esquema sintético", async () => {
+    const sql = readFileSync("sql/diagnostico-mil-cont02b-dependencias.sql", "utf8");
+    const comandos = sentencias(sql);
+    expect(comandos).toHaveLength(8);
+    for (const comando of comandos) await state.pool!.query(comando);
+  });
+  it("la lectura de compra respeta empresa y entidad en MariaDB", async () => {
+    await state.pool!.query("CREATE TABLE compras_requerimientos(id INT,empresa_id INT,entidad_requirente_id INT,version INT,estado VARCHAR(20),PRIMARY KEY(id)) ENGINE=InnoDB");
+    await state.pool!.query("CREATE TABLE compras_requerimiento_lineas(id INT,empresa_id INT,requerimiento_id INT,proveedor_id INT,serie_factura VARCHAR(100),numero_factura VARCHAR(100),total DECIMAL(12,2),PRIMARY KEY(id)) ENGINE=InnoDB");
+    await state.pool!.query("INSERT INTO compras_requerimientos VALUES(3,1,5,2,'Autorizada')");
+    await state.pool!.query("INSERT INTO compras_requerimiento_lineas VALUES(7,1,3,3,NULL,NULL,112.00)");
+    expect(await consultarOrigenCompra(1, 5, 3, 7)).toMatchObject({ baseNeto: null, ivaMonto: null, totalReferencia: "112.00" });
+    expect(await consultarOrigenCompra(2, 5, 3, 7)).toBeNull();
+    expect(await consultarOrigenCompra(1, 6, 3, 7)).toBeNull();
   });
 });
 
