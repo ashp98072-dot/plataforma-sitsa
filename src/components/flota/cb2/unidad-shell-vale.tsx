@@ -12,7 +12,7 @@ import { claseUnidadShell } from "./unidad-shell";
  */
 export function UnidadShellVale({ fila, cat, vehiculoId, api, recargar, onUnidad, disabled, parte = "todo" }: { /** «estado»: explicación de la unidad (panel derecho); «casilla»: solo la casilla de unidad externa (panel «Unidad y placa»); «todo»: ambos. */ parte?: "todo" | "estado" | "casilla"; fila: FilaCB2; cat: CatalogosCB2; vehiculoId: string; api?: string; recargar?: () => Promise<unknown>; onUnidad?: (valor: string) => void; disabled?: boolean }) {
   const [tipo, setTipo] = useState(""), [busy, setBusy] = useState(false), [mensaje, setMensaje] = useState(""), enCurso = useRef(false);
-  const c = claseUnidadShell(fila, cat, vehiculoId), p = placasPendientes([fila], cat).registrables[0];
+  const c = claseUnidadShell(fila, cat, vehiculoId), pendientes = placasPendientes([fila], cat), p = pendientes.registrables[0];
   const habilitado = !!cat.tercerosDirectos && !!api && !!recargar;
   async function confirmarExterna() {
     if (enCurso.current || disabled || !habilitado || !p || !tipo) return;   // la referencia evita el doble envío aunque React aún no haya redibujado
@@ -25,13 +25,17 @@ export function UnidadShellVale({ fila, cat, vehiculoId, api, recargar, onUnidad
     finally { enCurso.current = false; setBusy(false); }
   }
   // La casilla solo existe si la placa NO está en Flota ni entre las unidades externas, tiene forma de placa y las políticas CB2 permiten registrarla.
-  const casillaVisible = c.clase === "NO_IDENTIFICADA" && !vehiculoId && c.registrable && !!p && habilitado;
+  // "0" es una decisión sin vínculo, no una unidad registrada; permite resolverla como externa.
+  const sinUnidad = !vehiculoId || vehiculoId === "0";
+  const casillaVisible = sinUnidad && !!p && habilitado;
+  const bloqueo = sinUnidad && !casillaVisible ? pendientes.excluidas[0]?.motivo ?? (p && !habilitado ? "El registro de unidades externas está deshabilitado por configuración del servidor." : undefined) : undefined;
   if (parte === "casilla") {
-    if (!casillaVisible && !mensaje) return null;
+    if (!casillaVisible && !mensaje && !bloqueo) return null;
     return <section aria-label={`Unidad externa del vale ${fila.vale}`} className="space-y-1">
       {casillaVisible && p && <fieldset disabled={disabled || busy} className="space-y-1"><label>Tipo de unidad externa para {fila.placa}<select className={input} value={tipo} onChange={e => setTipo(e.target.value)}><option value="">Elegir tipo</option>{p.tipos.map(t => <option key={t} value={t}>{t === "VEHICULO" ? "Vehículo" : "Motocicleta"}</option>)}</select></label>
         <label className="flex items-start gap-2"><input type="checkbox" checked={false} disabled={!tipo || busy} onChange={e => { if (e.target.checked) void confirmarExterna(); }}/><span>Guardar como unidad externa para futuras importaciones</span></label>
         <p className="text-xs">No crea ningún vehículo en Flota: guarda una identidad externa reutilizable en futuras importaciones y reportes.</p></fieldset>}
+      {bloqueo && <p role="status" className="text-xs">{bloqueo}</p>}
       {mensaje && <p role="status" className="text-xs">{mensaje}</p>}
     </section>;
   }
