@@ -56,7 +56,7 @@ export async function resumenIntegrado(empresa: number, mes: string) {
     try {
     // consolidarMes usa creado_at para históricos: traer registros por fecha_consumo
     // de otro período solo añade trabajo, ya que los descarta antes de calcular.
-    const historicos = await query<RowDataPacket[]>(`SELECT c.id,c.vehiculo_id,v.placa,c.proveedor_id,c.numero_vale,c.fecha_consumo,c.creado_at,c.galones,c.precio_galon AS precio,c.monto,c.tipo_combustible FROM flota_combustible_cargas c JOIN flota_vehiculos v ON v.id=c.vehiculo_id WHERE c.empresa_id=? AND c.estado='APROBADO' AND c.creado_at>=? AND c.creado_at<?`, [empresa, desde, hasta]);
+    const historicos = await query<RowDataPacket[]>(`SELECT c.id,c.vehiculo_id,v.placa,c.proveedor_id,c.numero_vale,c.fecha_consumo,c.creado_at,c.galones,c.precio_por_galon AS precio,c.monto,c.tipo_combustible FROM flota_combustible_cargas c JOIN flota_vehiculos v ON v.id=c.vehiculo_id WHERE c.empresa_id=? AND c.estado='APROBADO' AND c.creado_at>=? AND c.creado_at<?`, [empresa, desde, hasta]);
     etapa = "consumos";
     const consumos = await query<RowDataPacket[]>(`SELECT c.*,COALESCE(v.placa,c.placa_original) AS placa,c.creado_en AS creado_at FROM flota_cb2_consumos c LEFT JOIN flota_vehiculos v ON v.id=c.vehiculo_id WHERE c.empresa_id=? AND c.fecha_consumo>=? AND c.fecha_consumo<?`, [empresa, desde, hasta]);
     etapa = "calculo";
