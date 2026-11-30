@@ -63,7 +63,11 @@ reempaquetar "$R" sql_extra "$T/sin-procedencia.tar.age" 0
 rechazado "$T/sin-procedencia.tar.age" "procedencia NO verificada" "contenido alterado sin la clave de procedencia"
 reempaquetar "$R" sql_extra "$T/sql-malicioso.tar.age" 1
 rechazado "$T/sql-malicioso.tar.age" "volcado de la base no es válido" "volcado con GRANT (aun con la clave de procedencia)"
-cmd_cliente() { sed -i '5i \\! touch /tmp/pwned' "$1/db.sql"; }
+# Inserta la línea «\! touch /tmp/pwned» (comando de sistema del cliente mariadb). La barra se genera con %c 92 para no depender de escapes.
+cmd_cliente() {
+  awk 'NR==5 { printf "%c! touch /tmp/pwned\n", 92 } 1' "$1/db.sql" > "$1/db.tmp" && mv "$1/db.tmp" "$1/db.sql"
+  grep -qP '^\x5c! touch /tmp/pwned$' "$1/db.sql" || mal "la prueba no insertó el comando del cliente"
+}
 reempaquetar "$R" cmd_cliente "$T/comando.tar.age" 1
 rechazado "$T/comando.tar.age" "volcado de la base no es válido" "volcado con comando del cliente (\\!)"
 ruta_mala() { ( cd "$1" && mkdir -p w/uploads && echo x > w/evil && tar -C w -cf uploads.tar --transform 's,^evil,uploads/../../evil,' uploads evil && rm -rf w ); }
