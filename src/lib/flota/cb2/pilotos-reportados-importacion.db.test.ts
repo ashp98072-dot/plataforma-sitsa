@@ -233,8 +233,8 @@ describe.skipIf(!pipe)("CB2: piloto reportado — primera y segunda importación
     expect(revisionCandidatos([origen], cat, {}, {}, {}, {})[0].estado).toBe("RESUELTO");
   });
   it("el resumen integrado consulta históricos y CB2 en MariaDB aislada", async () => {
-    await admin.query("ALTER TABLE flota_combustible_cargas ADD vehiculo_id INT NULL, ADD fecha_consumo DATE NULL, ADD creado_at DATETIME NULL, ADD galones DECIMAL(18,6) NULL, ADD precio_galon DECIMAL(18,6) NULL, ADD monto DECIMAL(18,6) NULL, ADD tipo_combustible VARCHAR(30) NULL");
-    await admin.query("INSERT INTO flota_combustible_cargas (empresa_id,vehiculo_id,proveedor_id,numero_vale,estado,fecha_consumo,creado_at,galones,precio_galon,monto,tipo_combustible) VALUES (1,1190,1,'SINTETICO-H','APROBADO','2026-10-14','2026-10-15',5,20,100,'diesel')");
+    await admin.query("ALTER TABLE flota_combustible_cargas ADD vehiculo_id INT NULL, ADD fecha_consumo DATE NULL, ADD creado_at DATETIME NULL, ADD galones DECIMAL(18,6) NULL, ADD precio_por_galon DECIMAL(18,6) NULL, ADD monto DECIMAL(18,6) NULL, ADD tipo_combustible VARCHAR(30) NULL");
+    await admin.query("INSERT INTO flota_combustible_cargas (empresa_id,vehiculo_id,proveedor_id,numero_vale,estado,fecha_consumo,creado_at,galones,precio_por_galon,monto,tipo_combustible) VALUES (1,1190,1,'SINTETICO-H','APROBADO','2026-10-14','2026-10-15',5,20,100,'diesel')");
     const resumen = await resumenIntegrado(1, "2026-10");
     expect(resumen.grupos.some(g => g.origen === "HISTORICO" && g.vehiculoId === 1190 && g.galones === "5")).toBe(true);
     expect(resumen.grupos.some(g => g.origen === "CB2" && g.vehiculoId === 1190)).toBe(true);
