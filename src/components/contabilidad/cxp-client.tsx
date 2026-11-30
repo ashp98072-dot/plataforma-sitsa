@@ -6,6 +6,7 @@ import { CxpAntiguedad } from "@/components/contabilidad/cxp-antiguedad";
 import { CxpEstadoCuenta } from "@/components/contabilidad/cxp-estado-cuenta";
 import { CxpIntegridad } from "@/components/contabilidad/cxp-integridad";
 import { CxpSituacionFactura } from "@/components/contabilidad/cxp-situacion-factura";
+import { CxpPrepararCompra } from "@/components/contabilidad/cxp-preparar-compra";
 import type { DesgloseFacturaLectura } from "@/lib/contabilidad/cxp/saldo-lectura";
 
 type Entidad = { id: number; codigo: string; nombre: string; activa: number };
@@ -137,6 +138,7 @@ function Facturas({ slug, entidadId, puedeRegistrar, puedeAnular }: { slug: stri
   const seleccionables = proveedores.filter(p => p.activo);
 
   return <section className="space-y-4">
+    <CxpPrepararCompra slug={slug} entidadId={entidadId} />
     {error && <p role="alert" className="text-sm text-red-500">{error}</p>}
     {msg && <p role="status" className="text-sm text-emerald-400">{msg}</p>}
     {puedeRegistrar && <fieldset disabled={busy} className="space-y-2 rounded border border-[var(--border)] p-3">

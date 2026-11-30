@@ -19,3 +19,17 @@ export async function consultarOrigenCompra(empresaId: number, entidadId: number
     numero: f.numero_factura == null ? null : String(f.numero_factura), totalReferencia: String(f.total),
     baseNeto: null, ivaMonto: null, fechaDocumento: null, fechaVencimiento: null };
 }
+
+/** Solo opciones visibles de la empresa y entidad seleccionada; no expone datos bancarios. */
+export async function listarOrigenesCompra(empresaId: number, entidadId: number) {
+  const filas = await query<RowDataPacket[]>(
+    `SELECT r.id AS requerimiento_id, r.codigo, r.estado, l.id AS linea_id,
+            l.proveedor_nombre_snapshot AS proveedor, l.numero_factura
+       FROM compras_requerimientos r
+       JOIN compras_requerimiento_lineas l ON l.empresa_id=r.empresa_id AND l.requerimiento_id=r.id
+       JOIN cont_entidades e ON e.empresa_id=r.empresa_id AND e.id=r.entidad_requirente_id AND e.activa=1
+      WHERE r.empresa_id=? AND r.entidad_requirente_id=?
+      ORDER BY r.id DESC, l.orden, l.id LIMIT 200`, [empresaId, entidadId]);
+  return filas.map(f => ({ requerimientoId: Number(f.requerimiento_id), lineaId: Number(f.linea_id),
+    codigo: String(f.codigo), estado: String(f.estado), proveedor: String(f.proveedor), numero: f.numero_factura == null ? null : String(f.numero_factura) }));
+}

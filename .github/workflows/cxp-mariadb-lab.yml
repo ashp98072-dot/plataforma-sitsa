@@ -4,6 +4,8 @@ on:
     paths:
       - 'src/lib/contabilidad/cxp/**'
       - 'src/lib/compras/**'
+      - 'src/components/contabilidad/cxp-*.tsx'
+      - 'src/components/contabilidad/cxp-*.test.ts'
       - 'src/app/api/empresas/**/contabilidad/cxp/**'
       - 'sql/diagnostico-mil-cont02b-dependencias.sql'
       - 'sql/migrate-2026-11-cxp-m3a-base.sql'
@@ -38,7 +40,7 @@ jobs:
       - run: npm ci --no-audit --no-fund
       - run: npx tsc --noEmit --incremental false
       - name: Pruebas sin base de datos
-        run: npx vitest run src/lib/contabilidad/cxp/origen-compra.test.ts src/lib/contabilidad/cxp/origen-compra-guardas.test.ts src/lib/contabilidad/cxp/cxp-http.test.ts --no-file-parallelism
+        run: npx vitest run src/lib/contabilidad/cxp/origen-compra.test.ts src/lib/contabilidad/cxp/origen-compra-guardas.test.ts src/lib/contabilidad/cxp/cxp-http.test.ts src/lib/contabilidad/cxp/cxp-puro.test.ts src/lib/contabilidad/cxp/preparar-compra-http.test.ts src/components/contabilidad/cxp-preparar-compra.dom.test.ts --no-file-parallelism
       - name: MariaDB sintética aislada
         env:
           LIQ_TEST_DB_PORT: '3407'
