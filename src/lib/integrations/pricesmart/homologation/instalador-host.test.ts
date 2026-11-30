@@ -24,6 +24,14 @@ describe('plantillas de provision.mjs que instala el host', () => {
   });
 });
 
+describe('nginx generado por provision.mjs plan', () => {
+  it('las rutas con expresión regular van ENTRE COMILLAS: sin ellas nginx interpreta la llave de {0,119} como bloque y `nginx -t` falla (detectado en el CI del host)', () => {
+    const conf = B.renderNginx({ publicHostname: 'a.example.test', certPath: '/etc/x/c.pem', keyPath: '/etc/x/k.pem', allowlist: ['192.0.2.0/24'], appPort: 3100 });
+    const regex = conf.split(/\r?\n/).filter((l: string) => /location ~/.test(l));
+    expect(regex).toHaveLength(2); for (const l of regex) expect(l).toMatch(/^ {2}location ~ "\^[^"]+\$" \{$/);
+  });
+});
+
 describe('CLI provision.mjs que usa el instalador', () => {
   it('la conexión administrativa admite sentencias múltiples (el esquema del TMS agrupa PREPARE/EXECUTE/DEALLOCATE); sin ello `apply` nunca completa por la CLI', () => {
     const cli = readFileSync(path.join(root, 'scripts/ci/pricesmart-homologation/provision.mjs'), 'utf8');

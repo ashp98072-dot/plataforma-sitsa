@@ -460,8 +460,8 @@ export function renderNginx(o) {
     '  client_max_body_size 8k;', '  client_body_timeout 10s;', '  client_header_timeout 10s;', '  keepalive_timeout 15s;', '  access_log /var/log/nginx/pricesmart-sandbox.access.log;   # el formato por omisión no registra cuerpos ni cabeceras',
     '  # Allowlist de red: solo los orígenes acordados con PriceSmart.', ...allowlist.map((c) => `  allow ${c};`), '  deny all;',
     `  location = ${api} {`, '    limit_req zone=ps_sandbox burst=' + burst + ' nodelay;', '    limit_except POST { deny all; }', `    proxy_pass http://127.0.0.1:${appPort};`, '    include /etc/nginx/pricesmart-sandbox-proxy.conf;', '  }',
-    `  location ~ ^${api}/[A-Za-z0-9][A-Za-z0-9._:-]{0,119}$ {`, '    limit_req zone=ps_sandbox burst=' + burst + ' nodelay;', '    limit_except GET { deny all; }', `    proxy_pass http://127.0.0.1:${appPort};`, '    include /etc/nginx/pricesmart-sandbox-proxy.conf;', '  }',
-    `  location ~ ^${api}/[A-Za-z0-9][A-Za-z0-9._:-]{0,119}/cancellation-requests$ {`, '    limit_req zone=ps_sandbox burst=' + burst + ' nodelay;', '    limit_except POST { deny all; }', `    proxy_pass http://127.0.0.1:${appPort};`, '    include /etc/nginx/pricesmart-sandbox-proxy.conf;', '  }',
+    `  location ~ "^${api}/[A-Za-z0-9][A-Za-z0-9._:-]{0,119}$" {`, '    limit_req zone=ps_sandbox burst=' + burst + ' nodelay;', '    limit_except GET { deny all; }', `    proxy_pass http://127.0.0.1:${appPort};`, '    include /etc/nginx/pricesmart-sandbox-proxy.conf;', '  }',
+    `  location ~ "^${api}/[A-Za-z0-9][A-Za-z0-9._:-]{0,119}/cancellation-requests$" {`, '    limit_req zone=ps_sandbox burst=' + burst + ' nodelay;', '    limit_except POST { deny all; }', `    proxy_pass http://127.0.0.1:${appPort};`, '    include /etc/nginx/pricesmart-sandbox-proxy.conf;', '  }',
     '  location / { return 404; }', '}'].join('\n');
 }
 /** Cabeceras comunes del proxy: elimina cualquier cabecera de laboratorio y fija el origen real. */
