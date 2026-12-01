@@ -52,9 +52,9 @@ systemctl cat pricesmart-sandbox pricesmart-sandbox-ops | grep -q '^ExecStartPre
 
 paso "5. durabilidad efectiva de MariaDB"
 mariadb --protocol=socket -uroot -e 'SELECT @@innodb_flush_log_at_trx_commit AS flush_log_at_trx_commit, @@innodb_doublewrite AS doublewrite, @@log_bin AS log_bin, @@sync_binlog AS sync_binlog, @@innodb_flush_method AS flush_method' | tee "$EV/durabilidad-mariadb.txt" >&2
-bash "$INST" postcheck 2>/dev/null | grep -q '"id":"MARIADB_DURABILIDAD","ok":true' && ok "postcheck: MARIADB_DURABILIDAD" || mal "MARIADB_DURABILIDAD no pasa"
+PC=$(bash "$INST" postcheck 2>/dev/null || true); grep -q '"id":"MARIADB_DURABILIDAD","ok":true' <<< "$PC" && ok "postcheck: MARIADB_DURABILIDAD" || mal "MARIADB_DURABILIDAD no pasa"
 mariadb --protocol=socket -uroot -e 'SET GLOBAL innodb_flush_log_at_trx_commit = 2'
-bash "$INST" postcheck 2>/dev/null | grep -q '"id":"MARIADB_DURABILIDAD","ok":false' && ok "con flush_log_at_trx_commit=2 el postcheck LO DETECTA" || { mariadb --protocol=socket -uroot -e 'SET GLOBAL innodb_flush_log_at_trx_commit = 1'; mal "no detecta una durabilidad débil"; }
+PC=$(bash "$INST" postcheck 2>/dev/null || true); grep -q '"id":"MARIADB_DURABILIDAD","ok":false' <<< "$PC" && ok "con flush_log_at_trx_commit=2 el postcheck LO DETECTA" || { mariadb --protocol=socket -uroot -e 'SET GLOBAL innodb_flush_log_at_trx_commit = 1'; mal "no detecta una durabilidad débil"; }
 mariadb --protocol=socket -uroot -e 'SET GLOBAL innodb_flush_log_at_trx_commit = 1'
 FN=$(sed -n '/^durabilidad_mariadb() {/,/^}/p' "$INST")
 dur() { ( sql_root() { echo "$1"; }; eval "$FN"; durabilidad_mariadb ) 2>/dev/null; }
