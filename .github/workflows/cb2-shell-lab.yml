@@ -35,12 +35,15 @@ jobs:
         run: |
           npx vitest run src/components/flota/cb2/unidad-shell-vale.dom.test.ts src/components/flota/cb2/asignacion-importacion.dom.test.ts src/components/flota/cb2/panel.dom.test.ts src/components/flota/cb2/unidades-pendientes.dom.test.ts src/components/flota/cb2/unidades-shell-estado.test.ts src/lib/flota/cb2/resumen-mensual.test.ts --no-file-parallelism --reporter=json --outputFile=cb2-unit.json
           node scripts/ci/cb2/validar-vitest.mjs cb2-unit.json 54
-      - name: Pruebas en MariaDB 11.8.9 desechable
+      - name: Cinco ejecuciones independientes en MariaDB 11.8.9
         env:
           CI: 'true'
           CB2_587_CI: '1'
           CB2_587_CI_PORT: '3407'
           CB2_587_CI_PASSWORD: cb2-local-ci-only
         run: |
-          npx vitest run src/lib/flota/cb2/pilotos-reportados-importacion.db.test.ts --no-file-parallelism --reporter=json --outputFile=cb2-db.json
-          node scripts/ci/cb2/validar-vitest.mjs cb2-db.json 12
+          for ejecucion in 1 2 3 4 5; do
+            echo "Ejecución independiente ${ejecucion}/5"
+            npx vitest run src/lib/flota/cb2/pilotos-reportados-importacion.db.test.ts --no-file-parallelism --reporter=json --outputFile="cb2-db-${ejecucion}.json"
+            node scripts/ci/cb2/validar-vitest.mjs "cb2-db-${ejecucion}.json" 12
+          done
