@@ -13,6 +13,8 @@ Mientras el instalador no publique el indicador, las **escrituras** de Operacion
 - Reconciliación nunca `LIBRE` con un estado incompleto.
 - Directorio privado en 0700.
 
+> **Revisión 3 (en curso):** la auditoría independiente pidió demostrar que no pueden abrirse sesiones **nuevas** durante la importación (H15), comprobar la durabilidad efectiva de MariaDB y probar la interacción real de arranque, reconciliación y `flock`. Las propuestas están en [PRICESMART-CIERRE-02-DIAGNOSTICO-PRIVILEGIOS.md](PRICESMART-CIERRE-02-DIAGNOSTICO-PRIVILEGIOS.md) §5–§7. El PR del instalador queda **en pausa** hasta su autorización.
+
 ## 1. Problema
 - La fuente de verdad de una restauración es la marca **privada** `/var/lib/pricesmart-sandbox-instalador/restauracion-en-curso` (`instalar.sh:49, 680, 693`). Su directorio es de root con permisos **0700, que se mantienen**.
 - La app corre como `pricesmart-sandbox` y no puede consultar esa marca. La **ausencia** de una marca no prueba nada.
