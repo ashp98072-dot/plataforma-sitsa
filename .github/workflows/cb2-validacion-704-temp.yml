@@ -1,0 +1,32 @@
+﻿name: CB2 integracion 704
+on:
+  push:
+    branches: [codex/validacion-cb2-704-20261201]
+permissions:
+  contents: read
+jobs:
+  validacion:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4.2.2
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4.4.0
+        with:
+          node-version: '22'
+          cache: npm
+      - run: npm ci --no-audit --no-fund
+      - run: npx tsc --noEmit --incremental false
+      - name: ESLint CB2 y Flota dirigido
+        run: npx eslint src/lib/flota/cb2/placas-equivalencias.ts src/lib/flota/cb2/service.ts src/lib/flota/vehiculos-escritura.ts src/components/flota/cb2/asignacion.tsx src/components/flota/cb2/importar.tsx src/app/api/empresas/'[slug]'/flota/vehiculos/route.ts
+      - name: Equivalencias y guardia de migraciones
+        run: npx vitest run src/components/flota/cb2/asignacion-importacion.dom.test.ts src/lib/flota/cb2/shell-parser.test.ts src/lib/integrations/pricesmart/homologation/alcance-esquema.test.ts --no-file-parallelism --reporter=json --outputFile=integracion-704.json
+      - name: Conservar evidencia
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: cb2-integracion-704
+          path: integracion-704.json
+          if-no-files-found: warn
+          retention-days: 14
