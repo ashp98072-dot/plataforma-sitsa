@@ -115,6 +115,9 @@ cortes=(
 )
 for fila in "${cortes[@]}"; do
   IFS='|' read -r punto antes despues <<< "$fila"
+  # cada corte parte de un servidor sano (restauración completa previa): el estado inicial de cada fila es LIBRE, sin marcas ni cuentas bloqueadas
+  bash "$INST" restaurar "$R" --identidad "$KEY" > "$T/previa-$punto.log" 2>&1 || { cat "$T/previa-$punto.log" >&2; mal "$punto: la restauración previa falló"; }
+  exacto LIBRE 0 0 ninguna si "partida limpia antes del corte «$punto»"
   rc=0; PS_HOST_PUNTO_CORTE=$punto bash "$INST" restaurar "$R" --identidad "$KEY" > "$T/corte-$punto.log" 2>&1 || rc=$?
   [[ $rc -eq 137 ]] || { cat "$T/corte-$punto.log" >&2; mal "$punto: se esperaba el corte (SIGKILL, 137), salió $rc"; }
   # shellcheck disable=SC2086
