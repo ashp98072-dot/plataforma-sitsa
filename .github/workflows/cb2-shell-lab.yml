@@ -31,10 +31,12 @@ jobs:
       - run: npx tsc --noEmit --incremental false
       - name: ESLint CB2 dirigido
         run: npx eslint src/components/flota/cb2/asignacion-importacion.dom.test.ts src/components/flota/cb2/asignacion.tsx src/components/flota/cb2/client.ts src/components/flota/cb2/historial.tsx src/components/flota/cb2/importar.tsx src/components/flota/cb2/panel.dom.test.ts src/components/flota/cb2/preview-vista.tsx src/components/flota/cb2/unidad-shell-vale.dom.test.ts src/components/flota/cb2/unidad-shell-vale.tsx src/lib/flota/cb2/pilotos-reportados-importacion.db.test.ts src/lib/flota/cb2/placas-equivalencias.ts src/lib/flota/cb2/resumen-mensual.test.ts src/lib/flota/cb2/resumen-mensual.ts src/lib/flota/cb2/service.ts
+      - name: Pruebas del validador
+        run: node --test scripts/ci/cb2/validar-vitest.test.mjs
       - name: Pruebas DOM y lógica
         run: |
           npx vitest run src/components/flota/cb2/unidad-shell-vale.dom.test.ts src/components/flota/cb2/asignacion-importacion.dom.test.ts src/components/flota/cb2/panel.dom.test.ts src/components/flota/cb2/unidades-pendientes.dom.test.ts src/components/flota/cb2/unidades-shell-estado.test.ts src/lib/flota/cb2/resumen-mensual.test.ts --no-file-parallelism --reporter=json --outputFile=cb2-unit.json
-          node scripts/ci/cb2/validar-vitest.mjs cb2-unit.json 54
+          node scripts/ci/cb2/validar-vitest.mjs cb2-unit.json 54 unit
       - name: Cinco ejecuciones independientes en MariaDB 11.8.9
         env:
           CI: 'true'
@@ -45,5 +47,15 @@ jobs:
           for ejecucion in 1 2 3 4 5; do
             echo "Ejecución independiente ${ejecucion}/5"
             npx vitest run src/lib/flota/cb2/pilotos-reportados-importacion.db.test.ts --no-file-parallelism --reporter=json --outputFile="cb2-db-${ejecucion}.json"
-            node scripts/ci/cb2/validar-vitest.mjs "cb2-db-${ejecucion}.json" 12
+            node scripts/ci/cb2/validar-vitest.mjs "cb2-db-${ejecucion}.json" 12 db
           done
+      - name: Conservar reportes sintéticos
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: cb2-reportes-vitest
+          path: |
+            cb2-unit.json
+            cb2-db-*.json
+          if-no-files-found: warn
+          retention-days: 14
