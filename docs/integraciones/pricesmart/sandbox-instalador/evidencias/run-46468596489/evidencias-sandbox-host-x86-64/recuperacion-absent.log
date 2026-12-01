@@ -1,0 +1,27 @@
+[pricesmart-host] AVISO (CI, máquina desechable): el servidor tiene otros usos; en un servidor real esto FALLA:
+[pricesmart-host]   · paquete de servicio instalado: apache2
+[pricesmart-host]   · paquete de servicio instalado: docker-ce
+[pricesmart-host]   · paquete de servicio instalado: podman
+[pricesmart-host]   · paquetes php-fpm o postgresql instalados
+[pricesmart-host]   · configuración de MariaDB/MySQL agregada: /etc/mysql/mariadb.conf.d/feedback.cnf
+[pricesmart-host]   · servicio systemd propio de otra aplicación: /etc/systemd/system/configure-dm-snapshot-growpart.service
+[pricesmart-host]   · servicio systemd propio de otra aplicación: /etc/systemd/system/hosted-compute-agent.service
+[pricesmart-host]   · servicio systemd propio de otra aplicación: /etc/systemd/system/initialize-volume.service
+[pricesmart-host]   · servicio systemd propio de otra aplicación: /etc/systemd/system/primer.service
+[pricesmart-host]   · servicio systemd propio de otra aplicación: /etc/systemd/system/update-aws-apt-source.service
+[pricesmart-host] host: x64, 4 CPU (Intel(R) Xeon(R) 6975P-C), 15701 MB RAM, 85479 MB libres, Ubuntu 24.04.5 LTS
+[pricesmart-host] preflight correcto
+[pricesmart-host] herramientas verificadas: 35
+[pricesmart-host] usuarios y directorios
+[pricesmart-host] MariaDB dedicada (solo loopback)
+Synchronizing state of mariadb.service with SysV service script with /usr/lib/systemd/systemd-sysv-install.
+Executing: /usr/lib/systemd/systemd-sysv-install enable mariadb
+[pricesmart-host] aplicación ya compilada para 673f136f9b2f4b02c9b221a98c2e0249f12e59d2
+[pricesmart-host] aprovisionamiento del esquema y de las cuentas de mínimo privilegio (provision.mjs)
+[pricesmart-host] estado del aprovisionamiento: ABSENT
+[pricesmart-host] entorno de ejecución (runtime.env 0600, PRICESMART_RUNTIME_MODE=DISABLED)
+[pricesmart-host] servicios (systemd, nginx, respaldo, monitoreo y bloqueo de cuentas al arrancar)
+Synchronizing state of nginx.service with SysV service script with /usr/lib/systemd/systemd-sysv-install.
+Executing: /usr/lib/systemd/systemd-sysv-install enable nginx
+[pricesmart-host] firewall cargado: entrada solo SSH desde 10.201.0.2/32; 80/443/3100/3306 inaccesibles desde fuera. Recuperación: «instalar.sh desbloquear-firewall» desde la consola
+[pricesmart-host] instalación completa. Siguiente paso: instalar.sh postcheck

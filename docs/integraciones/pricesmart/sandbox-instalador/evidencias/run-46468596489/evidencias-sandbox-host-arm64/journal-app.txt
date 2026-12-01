@@ -1,0 +1,159 @@
+Started pricesmart-sandbox.service - PriceSmart sandbox de homologacion (aislado).
+▲ Next.js 16.4.6
+- Local:         http://127.0.0.1:3100
+- Network:       http://127.0.0.1:3100
+✓ Ready in 130ms
+✓ Running next.config.ts took 53ms
+Stopping pricesmart-sandbox.service - PriceSmart sandbox de homologacion (aislado)...
+pricesmart-sandbox.service: Main process exited, code=exited, status=143/n/a
+pricesmart-sandbox.service: Failed with result 'exit-code'.
+Stopped pricesmart-sandbox.service - PriceSmart sandbox de homologacion (aislado).
+pricesmart-sandbox.service: Consumed 1.675s CPU time, 88.9M memory peak, 0B memory swap peak.
+Started pricesmart-sandbox.service - PriceSmart sandbox de homologacion (aislado).
+▲ Next.js 16.4.6
+- Local:         http://127.0.0.1:3100
+- Network:       http://127.0.0.1:3100
+✓ Ready in 132ms
+✓ Running next.config.ts took 56ms
+Stopping pricesmart-sandbox.service - PriceSmart sandbox de homologacion (aislado)...
+pricesmart-sandbox.service: Main process exited, code=exited, status=143/n/a
+pricesmart-sandbox.service: Failed with result 'exit-code'.
+Stopped pricesmart-sandbox.service - PriceSmart sandbox de homologacion (aislado).
+pricesmart-sandbox.service: Consumed 3.966s CPU time, 115.2M memory peak, 0B memory swap peak.
+Started pricesmart-sandbox.service - PriceSmart sandbox de homologacion (aislado).
+▲ Next.js 16.4.6
+- Local:         http://127.0.0.1:3100
+- Network:       http://127.0.0.1:3100
+✓ Ready in 130ms
+✓ Running next.config.ts took 32ms
+Stopping pricesmart-sandbox.service - PriceSmart sandbox de homologacion (aislado)...
+pricesmart-sandbox.service: Main process exited, code=exited, status=143/n/a
+pricesmart-sandbox.service: Failed with result 'exit-code'.
+Stopped pricesmart-sandbox.service - PriceSmart sandbox de homologacion (aislado).
+pricesmart-sandbox.service: Consumed 1.553s CPU time.
+Started pricesmart-sandbox.service - PriceSmart sandbox de homologacion (aislado).
+▲ Next.js 16.4.6
+- Local:         http://127.0.0.1:3100
+- Network:       http://127.0.0.1:3100
+✓ Ready in 132ms
+✓ Running next.config.ts took 37ms
+Stopping pricesmart-sandbox.service - PriceSmart sandbox de homologacion (aislado)...
+pricesmart-sandbox.service: Main process exited, code=exited, status=143/n/a
+pricesmart-sandbox.service: Failed with result 'exit-code'.
+Stopped pricesmart-sandbox.service - PriceSmart sandbox de homologacion (aislado).
+pricesmart-sandbox.service: Consumed 1.662s CPU time, 47.6M memory peak, 0B memory swap peak.
+Started pricesmart-sandbox.service - PriceSmart sandbox de homologacion (aislado).
+▲ Next.js 16.4.6
+- Local:         http://127.0.0.1:3100
+- Network:       http://127.0.0.1:3100
+✓ Ready in 133ms
+✓ Running next.config.ts took 33ms
+Stopping pricesmart-sandbox.service - PriceSmart sandbox de homologacion (aislado)...
+pricesmart-sandbox.service: Main process exited, code=exited, status=143/n/a
+pricesmart-sandbox.service: Failed with result 'exit-code'.
+Stopped pricesmart-sandbox.service - PriceSmart sandbox de homologacion (aislado).
+pricesmart-sandbox.service: Consumed 1.700s CPU time, 97.1M memory peak, 0B memory swap peak.
+pricesmart-sandbox.service - PriceSmart sandbox de homologacion (aislado) was skipped because of an unmet condition check (ConditionPathExists=!/var/lib/pricesmart-sandbox-instalador/restauracion-en-curso).
+Started pricesmart-sandbox.service - PriceSmart sandbox de homologacion (aislado).
+▲ Next.js 16.4.6
+- Local:         http://127.0.0.1:3100
+- Network:       http://127.0.0.1:3100
+✓ Ready in 134ms
+✓ Running next.config.ts took 30ms
+Stopping pricesmart-sandbox.service - PriceSmart sandbox de homologacion (aislado)...
+pricesmart-sandbox.service: Main process exited, code=exited, status=143/n/a
+pricesmart-sandbox.service: Failed with result 'exit-code'.
+Stopped pricesmart-sandbox.service - PriceSmart sandbox de homologacion (aislado).
+pricesmart-sandbox.service: Consumed 1.700s CPU time, 90.9M memory peak, 0B memory swap peak.
+Started pricesmart-sandbox.service - PriceSmart sandbox de homologacion (aislado).
+Stopping pricesmart-sandbox.service - PriceSmart sandbox de homologacion (aislado)...
+pricesmart-sandbox.service: Deactivated successfully.
+Stopped pricesmart-sandbox.service - PriceSmart sandbox de homologacion (aislado).
+Started pricesmart-sandbox.service - PriceSmart sandbox de homologacion (aislado).
+▲ Next.js 16.4.6
+- Local:         http://127.0.0.1:3100
+- Network:       http://127.0.0.1:3100
+✓ Ready in 133ms
+✓ Running next.config.ts took 30ms
+Stopping pricesmart-sandbox.service - PriceSmart sandbox de homologacion (aislado)...
+pricesmart-sandbox.service: Main process exited, code=exited, status=143/n/a
+pricesmart-sandbox.service: Failed with result 'exit-code'.
+Stopped pricesmart-sandbox.service - PriceSmart sandbox de homologacion (aislado).
+pricesmart-sandbox.service: Consumed 1.723s CPU time, 90.4M memory peak, 0B memory swap peak.
+Started pricesmart-sandbox.service - PriceSmart sandbox de homologacion (aislado).
+▲ Next.js 16.4.6
+- Local:         http://127.0.0.1:3100
+- Network:       http://127.0.0.1:3100
+✓ Ready in 131ms
+✓ Running next.config.ts took 36ms
+Stopping pricesmart-sandbox.service - PriceSmart sandbox de homologacion (aislado)...
+pricesmart-sandbox.service: Main process exited, code=exited, status=143/n/a
+pricesmart-sandbox.service: Failed with result 'exit-code'.
+Stopped pricesmart-sandbox.service - PriceSmart sandbox de homologacion (aislado).
+pricesmart-sandbox.service - PriceSmart sandbox de homologacion (aislado) was skipped because of an unmet condition check (ConditionPathExists=!/var/lib/pricesmart-sandbox-instalador/restauracion-en-curso).
+Started pricesmart-sandbox.service - PriceSmart sandbox de homologacion (aislado).
+▲ Next.js 16.4.6
+- Local:         http://127.0.0.1:3100
+- Network:       http://127.0.0.1:3100
+✓ Ready in 128ms
+✓ Running next.config.ts took 30ms
+Stopping pricesmart-sandbox.service - PriceSmart sandbox de homologacion (aislado)...
+pricesmart-sandbox.service: Main process exited, code=exited, status=143/n/a
+pricesmart-sandbox.service: Failed with result 'exit-code'.
+Stopped pricesmart-sandbox.service - PriceSmart sandbox de homologacion (aislado).
+pricesmart-sandbox.service: Consumed 1.639s CPU time, 87.9M memory peak, 0B memory swap peak.
+pricesmart-sandbox.service - PriceSmart sandbox de homologacion (aislado) was skipped because of an unmet condition check (ConditionPathExists=!/var/lib/pricesmart-sandbox-instalador/restauracion-en-curso).
+Started pricesmart-sandbox.service - PriceSmart sandbox de homologacion (aislado).
+Stopping pricesmart-sandbox.service - PriceSmart sandbox de homologacion (aislado)...
+pricesmart-sandbox.service: Deactivated successfully.
+Stopped pricesmart-sandbox.service - PriceSmart sandbox de homologacion (aislado).
+Started pricesmart-sandbox.service - PriceSmart sandbox de homologacion (aislado).
+▲ Next.js 16.4.6
+- Local:         http://127.0.0.1:3100
+- Network:       http://127.0.0.1:3100
+✓ Ready in 130ms
+✓ Running next.config.ts took 44ms
+Stopping pricesmart-sandbox.service - PriceSmart sandbox de homologacion (aislado)...
+pricesmart-sandbox.service: Main process exited, code=exited, status=143/n/a
+pricesmart-sandbox.service: Failed with result 'exit-code'.
+Stopped pricesmart-sandbox.service - PriceSmart sandbox de homologacion (aislado).
+pricesmart-sandbox.service: Consumed 1.685s CPU time, 90.9M memory peak, 0B memory swap peak.
+Started pricesmart-sandbox.service - PriceSmart sandbox de homologacion (aislado).
+▲ Next.js 16.4.6
+- Local:         http://127.0.0.1:3100
+- Network:       http://127.0.0.1:3100
+✓ Ready in 133ms
+✓ Running next.config.ts took 58ms
+Stopping pricesmart-sandbox.service - PriceSmart sandbox de homologacion (aislado)...
+pricesmart-sandbox.service: Main process exited, code=exited, status=143/n/a
+pricesmart-sandbox.service: Failed with result 'exit-code'.
+Stopped pricesmart-sandbox.service - PriceSmart sandbox de homologacion (aislado).
+pricesmart-sandbox.service: Consumed 1.685s CPU time, 91.2M memory peak, 0B memory swap peak.
+Started pricesmart-sandbox.service - PriceSmart sandbox de homologacion (aislado).
+▲ Next.js 16.4.6
+- Local:         http://127.0.0.1:3100
+- Network:       http://127.0.0.1:3100
+✓ Ready in 129ms
+✓ Running next.config.ts took 34ms
+Stopping pricesmart-sandbox.service - PriceSmart sandbox de homologacion (aislado)...
+pricesmart-sandbox.service: Main process exited, code=exited, status=143/n/a
+pricesmart-sandbox.service: Failed with result 'exit-code'.
+Stopped pricesmart-sandbox.service - PriceSmart sandbox de homologacion (aislado).
+pricesmart-sandbox.service: Consumed 1.552s CPU time, 59.4M memory peak, 0B memory swap peak.
+Started pricesmart-sandbox.service - PriceSmart sandbox de homologacion (aislado).
+▲ Next.js 16.4.6
+- Local:         http://127.0.0.1:3100
+- Network:       http://127.0.0.1:3100
+✓ Ready in 143ms
+✓ Running next.config.ts took 46ms
+Stopping pricesmart-sandbox.service - PriceSmart sandbox de homologacion (aislado)...
+pricesmart-sandbox.service: Main process exited, code=exited, status=143/n/a
+pricesmart-sandbox.service: Failed with result 'exit-code'.
+Stopped pricesmart-sandbox.service - PriceSmart sandbox de homologacion (aislado).
+pricesmart-sandbox.service: Consumed 1.700s CPU time, 88.1M memory peak, 0B memory swap peak.
+Started pricesmart-sandbox.service - PriceSmart sandbox de homologacion (aislado).
+▲ Next.js 16.4.6
+- Local:         http://127.0.0.1:3100
+- Network:       http://127.0.0.1:3100
+✓ Ready in 126ms
+✓ Running next.config.ts took 30ms
