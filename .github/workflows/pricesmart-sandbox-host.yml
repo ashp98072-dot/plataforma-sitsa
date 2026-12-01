@@ -176,13 +176,13 @@ jobs:
       - name: Recuperación de instalaciones incompletas (ABSENT y APPLIED)
         run: |
           prov() { sudo mariadb --protocol=socket -uroot -e "ALTER USER 'pricesmart_instalador'@'127.0.0.1' ACCOUNT UNLOCK";
-                   sudo bash -c "cd /opt/pricesmart-sandbox/app && env -i PATH=/usr/bin:/bin PS_HOMOLOG_ADMIN_USER=pricesmart_instalador PS_HOMOLOG_ADMIN_PASSWORD=\$(cat /etc/pricesmart-sandbox/instalador-admin.secret) PS_HOMOLOG_PROVISION_ACK=\"\$1\" PS_HOMOLOG_APP_PASSWORD=\$(sed -n 's/^DB_PASSWORD=//p' /etc/pricesmart-sandbox/secretos.env) PS_HOMOLOG_WORKER_PASSWORD=\$(cat /etc/pricesmart-sandbox/worker.secret) PS_HOMOLOG_MONITOR_PASSWORD=\$(cat /etc/pricesmart-sandbox/monitor.secret) node scripts/ci/pricesmart-homologation/provision.mjs \$2 --n ci1 --db-port 3306 \${3:-}" _ "$1" "$2" "${3:-}";
+                   sudo bash -c "cd /opt/pricesmart-sandbox/app && env -i PATH=/usr/bin:/bin PS_HOMOLOG_ADMIN_USER=pricesmart_instalador PS_HOMOLOG_ADMIN_PASSWORD=\$(cat /etc/pricesmart-sandbox/instalador-admin.secret) PS_HOMOLOG_PROVISION_ACK=\"\$1\" PS_HOMOLOG_APP_PASSWORD=\$(sed -n 's/^DB_PASSWORD=//p' /etc/pricesmart-sandbox/secretos.env) PS_HOMOLOG_WORKER_PASSWORD=\$(cat /etc/pricesmart-sandbox/worker.secret) PS_HOMOLOG_MONITOR_PASSWORD=\$(cat /etc/pricesmart-sandbox/monitor.secret) PS_HOMOLOG_OPS_PASSWORD=\$(sed -n 's/^DB_PASSWORD=//p' /etc/pricesmart-sandbox/operaciones-secretos.env) node scripts/ci/pricesmart-homologation/provision.mjs \$2 --n ci1 --db-port 3306 \${3:-}" _ "$1" "$2" "${3:-}";
                    sudo mariadb --protocol=socket -uroot -e "ALTER USER 'pricesmart_instalador'@'127.0.0.1' ACCOUNT LOCK"; }
-          sudo systemctl stop pricesmart-sandbox
+          sudo systemctl stop pricesmart-sandbox pricesmart-sandbox-ops
           prov CONFIRMO-DESTRUIR-SANDBOX-HOMOLOGACION-AISLADO destroy | tee "$EV/recuperacion-destroy.json"
           sudo bash "$INST" instalar 2> "$EV/recuperacion-absent.log"; grep -q 'estado del aprovisionamiento: ABSENT' "$EV/recuperacion-absent.log"
           sudo bash "$INST" postcheck | tee "$EV/postcheck-tras-absent.json"; grep -q '"fallas":0,' "$EV/postcheck-tras-absent.json"
-          sudo systemctl stop pricesmart-sandbox
+          sudo systemctl stop pricesmart-sandbox pricesmart-sandbox-ops
           prov CONFIRMO-DESTRUIR-SANDBOX-HOMOLOGACION-AISLADO destroy > /dev/null
           prov CONFIRMO-APROVISIONAR-SANDBOX-HOMOLOGACION-AISLADO apply --execute > /dev/null
           sudo bash "$INST" instalar 2> "$EV/recuperacion-applied.log"; grep -q 'estado del aprovisionamiento: APPLIED' "$EV/recuperacion-applied.log"

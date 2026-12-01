@@ -20,7 +20,7 @@ describe("API-26 ensayo del aprovisionamiento (MariaDB real)", () => {
     // Esquema del TMS (archivos SQL) + «esquema de ejecución» del proyecto con el MISMO entorno del sandbox (validateSandboxConfig) y privilegios temporales ya revocados.
     expect(report.tables).toEqual(expect.arrayContaining(["tms_solicitudes_cliente", "tms_solicitud_paradas", "tms_planes_viaje", "tms_plan_paradas", "tms_parada_confirmaciones", "auditoria"]));
     expect(report.runtimeSchemaStep.exit).toBe(0); expect(report.ensuredGrants).toBeGreaterThan(0);
-    expect(report.passwordVariablesCleared).toEqual({ a: null, w: null, m: null });
+    expect(report.passwordVariablesCleared).toEqual({ a: null, w: null, m: null, o: null });
   });
   it("P2 BARRERA: aplicar el paquete otra vez FALLA con STATE_NOT_ABSENT (el preflight lo detecta antes de escribir nada); nada se sobrescribe", () => { expect(report.secondApply).toBe("STATE_NOT_ABSENT"); });
   it("P2b COMPLETO ≠ aplicado: tras `finalize` el esquema de ejecución y TODAS las migraciones del proyecto quedan sin sentencias pendientes (los `USE` de otras bases se omiten) y el estado es COMPLETE con ambos marcadores", () => {
@@ -91,7 +91,7 @@ describe("API-26 ensayo del aprovisionamiento (MariaDB real)", () => {
     expect(o.beforeMarkers.state).toBe("BOOTSTRAP_PARTIAL"); expect(o.beforeMarkers.result.threw).toBe(false); expect(o.beforeMarkers.after).toMatchObject({ state: "ABSENT", schema: 0 });
     expect(o.beforeMarkersForeignAccount.result).toMatchObject({ threw: true, code: "DESTROY_REFUSED", diagnostic: { refused: "ACCOUNT_PROVENANCE" } }); expect(o.beforeMarkersForeignAccount.after).toEqual(o.beforeMarkersForeignAccount.before); expect(o.beforeMarkersForeignAccount.after).toMatchObject({ schema: 1, accounts: 1 });
     expect(o.grantsOutside.result).toMatchObject({ threw: true, code: "DESTROY_REFUSED", diagnostic: { refused: "ACCOUNT_PROVENANCE" } }); expect(o.grantsOutside.after).toEqual(o.grantsOutside.before); expect(o.grantsOutside.afterFix.threw).toBe(false); expect(o.grantsOutside.final).toMatchObject({ state: "ABSENT", schema: 0, accounts: 0 });
-    expect(o.orphans.result).toMatchObject({ threw: true, code: "DESTROY_REFUSED", diagnostic: { refused: "ORPHAN_ACCOUNTS" } }); expect(o.orphans.after).toEqual(o.orphans.before); expect(o.orphans.before).toMatchObject({ schema: 0, accounts: 3 }); expect(o.orphans.apply).toMatchObject({ threw: true, code: "STATE_NOT_ABSENT", diagnostic: { state: "ORPHAN_ACCOUNTS" } });
+    expect(o.orphans.result).toMatchObject({ threw: true, code: "DESTROY_REFUSED", diagnostic: { refused: "ORPHAN_ACCOUNTS" } }); expect(o.orphans.after).toEqual(o.orphans.before); expect(o.orphans.before).toMatchObject({ schema: 0, accounts: 4 }); expect(o.orphans.apply).toMatchObject({ threw: true, code: "STATE_NOT_ABSENT", diagnostic: { state: "ORPHAN_ACCOUNTS" } });
   });
   it("P15 destrucción INTERRUMPIDA y repetida: con cuentas ya eliminadas se reanuda y termina; repetir la baja sobre un sandbox ausente no hace nada; el señuelo y las cuentas del laboratorio no cambiaron", () => {
     const o = report.ownership; expect(o.interrupted.before).toMatchObject({ state: "APPLIED", accounts: 2 }); expect(o.interrupted.result.threw).toBe(false); expect(o.interrupted.report).toMatchObject({ accounts: ["monitor", "ops"], schema: true }); expect(o.interrupted.after).toMatchObject({ state: "ABSENT", schema: 0, accounts: 0 });
