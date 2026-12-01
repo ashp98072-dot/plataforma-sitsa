@@ -268,6 +268,10 @@
     },
     {
       "file": "src/lib/flota/cb2/pilotos-reportados-importacion.db.test.ts",
+      "name": "CB2: piloto reportado — primera y segunda importación con reconocimiento automático (Shell y HALEL) recordar placa marcado y desmarcado en importación y reanudación Shell y HALEL"
+    },
+    {
+      "file": "src/lib/flota/cb2/pilotos-reportados-importacion.db.test.ts",
       "name": "CB2: piloto reportado — primera y segunda importación con reconocimiento automático (Shell y HALEL) recupera con la misma clave después de perder la respuesta al COMMIT real"
     },
     {

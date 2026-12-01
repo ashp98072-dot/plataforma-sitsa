@@ -377,6 +377,31 @@ describe.skipIf(!pipe && !ci)("CB2: piloto reportado — primera y segunda impor
       }
     }
   });
+  it("recordar placa marcado y desmarcado en importación y reanudación Shell y HALEL", async () => {
+    for (const perfil of ["SHELL", "HALEL"] as const) for (const modo of ["nueva", "reanudada"] as const) for (const recordar of [false, true]) {
+      const sufijo = `${perfil}-${modo}-${recordar}`, placa = `777 ${perfil === "SHELL" ? "S" : "H"}${modo === "nueva" ? "N" : "R"}${recordar ? "A" : "B"}`;
+      const vale = `R-${sufijo}`, archivo = perfil === "SHELL" ? await libroShell([filaShell(vale, "Piloto Placa", placa, "Diesel")]) : await libro([[new Date("2026-10-01T00:00:00Z"), vale, placa, 10, 20, 200, "", "", "Piloto Placa", "DIESEL", null]]);
+      const candidato = (await claves(archivo, perfil))[0], vacia = { perfil, moneda: "GTQ" as const, seleccion: [] };
+      const seleccion = [{ candidato, vehiculoId: 1191, productoClasificado: "DIESEL" as const, motivoUnidad: "Verificado contra vale original", recordarPlaca: recordar, empleadoId: null, metodoEmpleado: "SIN_ASIGNACION" as const, ...(perfil === "SHELL" ? { decisionNombre: { tipo: "REPORTADO" as const, confirmado: true } } : {}) }];
+      const normalizada = placa.replaceAll(" ", ""), contar = () => n(`SELECT COUNT(*) n FROM flota_cb2_placas_equivalencias WHERE placa_normalizada='${normalizada}'`);
+      expect(await contar()).toBe(0);
+      const clave = randomUUID();
+      if (modo === "reanudada") {
+        const p = await preview(ctx, archivo, vacia), inicial = await confirmarArchivo(ctx, archivo, "recordar.xlsx", vacia, randomUUID(), p.token);
+        const importacionId = Number(inicial.eventos?.[0]?.importacionId);
+        await consultar(1, "filas", importacionId);
+        expect(await contar()).toBe(0);
+        const op = { importacionId, revision: 1, clave, motivo: "Verificado contra evidencia", seleccion };
+        const resultado = await reanudarArchivo(ctx, op);
+        expect(await reanudarArchivo(ctx, op)).toMatchObject({ repetida: true, eventos: resultado.eventos });
+      } else {
+        const entradaSeleccionada = { ...vacia, seleccion }, p = await preview(ctx, archivo, entradaSeleccionada);
+        const resultado = await confirmarArchivo(ctx, archivo, "recordar.xlsx", entradaSeleccionada, clave, p.token);
+        expect(await confirmarArchivo(ctx, archivo, "recordar.xlsx", entradaSeleccionada, clave, p.token)).toMatchObject({ repetida: true, eventos: resultado.eventos });
+      }
+      expect(await contar()).toBe(recordar ? 1 : 0);
+    }
+  });
   it("recupera con la misma clave después de perder la respuesta al COMMIT real", async () => {
     const archivo = await libro([[new Date("2026-10-01T00:00:00Z"), "EQ-COMMIT", "125 CCQ", 10, 20, 200, "", "", "Piloto Placa", "DIESEL", null]]);
     const candidato = (await claves(archivo, "HALEL"))[0];
