@@ -1,0 +1,14 @@
+# PRICESMART — al ARRANCAR el sistema, vuelve a bloquear las cuentas administrativas de MariaDB del sandbox (instalador y restaurador).
+# Cubre una interrupción abrupta (corte de energía, kill -9) que haya dejado una cuenta desbloqueada.
+[Unit]
+Description=Bloqueo de las cuentas administrativas de MariaDB del sandbox PriceSmart
+After=mariadb.service
+Requires=mariadb.service
+Before=pricesmart-sandbox.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/bash /opt/pricesmart-sandbox/host/instalar.sh bloquear-admin
+
+[Install]
+WantedBy=multi-user.target
