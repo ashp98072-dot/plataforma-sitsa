@@ -6,6 +6,7 @@ on:
       - 'src/lib/compras/**'
       - 'src/app/api/empresas/**/contabilidad/cxp/**'
       - 'sql/diagnostico-mil-cont02b-dependencias.sql'
+      - 'sql/preflight-mil-cont02b-esquema-explicito.sql'
       - 'sql/migrate-2026-11-cxp-m3a-base.sql'
       - '.github/workflows/cxp-mariadb-lab.yml'
       - 'package-lock.json'
@@ -37,9 +38,22 @@ jobs:
           cache: npm
       - run: npm ci --no-audit --no-fund
       - run: npx tsc --noEmit --incremental false
+      - name: ESLint dirigido
+        run: npx eslint src/lib/contabilidad/cxp/origen-compra-http.ts src/lib/contabilidad/cxp/origen-compra.ts src/lib/contabilidad/cxp/origen-compra.test.ts src/lib/contabilidad/cxp/origen-compra-guardas.test.ts src/lib/contabilidad/cxp/cxp-m3a.db.test.ts
       - name: Pruebas sin base de datos
-        run: npx vitest run src/lib/contabilidad/cxp/origen-compra.test.ts src/lib/contabilidad/cxp/origen-compra-guardas.test.ts src/lib/contabilidad/cxp/cxp-http.test.ts --no-file-parallelism
+        run: |
+          mkdir -p artifacts/mil-cont02b
+          npx vitest run src/lib/contabilidad/cxp/origen-compra.test.ts src/lib/contabilidad/cxp/origen-compra-guardas.test.ts src/lib/contabilidad/cxp/cxp-http.test.ts --no-file-parallelism --reporter=default --reporter=json --outputFile=artifacts/mil-cont02b/unit.json
       - name: MariaDB sintética aislada
         env:
           LIQ_TEST_DB_PORT: '3407'
-        run: npx vitest run src/lib/contabilidad/cxp/cxp-m3a.db.test.ts --no-file-parallelism
+        run: npx vitest run src/lib/contabilidad/cxp/cxp-m3a.db.test.ts --no-file-parallelism --reporter=default --reporter=json --outputFile=artifacts/mil-cont02b/mariadb.json
+      - name: Rechazar pruebas omitidas o ausentes
+        run: node scripts/ci/mil-cont02b/validar-reportes.mjs
+      - name: Conservar reportes
+        if: always()
+        uses: actions/upload-artifact@v4.6.2
+        with:
+          name: mil-cont02b-resultados
+          path: artifacts/mil-cont02b/
+          if-no-files-found: warn

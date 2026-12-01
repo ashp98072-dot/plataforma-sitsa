@@ -328,6 +328,11 @@ describe.skipIf(!port)("CxP M-3A servicios / MariaDB 11.8.9 SOLO LOCAL", () => {
     expect(await consultarOrigenCompra(1, 5, 3, 7)).toMatchObject({ baseNeto: null, ivaMonto: null, totalReferencia: "112.00" });
     expect(await consultarOrigenCompra(2, 5, 3, 7)).toBeNull();
     expect(await consultarOrigenCompra(1, 6, 3, 7)).toBeNull();
+    await state.pool!.query("UPDATE compras_requerimientos SET estado='Pendiente' WHERE id=3");
+    expect(await consultarOrigenCompra(1, 5, 3, 7)).toBeNull();
+    await state.pool!.query("UPDATE compras_requerimientos SET estado='Rechazada' WHERE id=3");
+    expect(await consultarOrigenCompra(1, 5, 3, 7)).toBeNull();
+    await state.pool!.query("UPDATE compras_requerimientos SET estado='Autorizada' WHERE id=3");
     await state.pool!.query("UPDATE cont_entidades SET activa=0 WHERE empresa_id=1 AND id=5");
     expect(await consultarOrigenCompra(1, 5, 3, 7)).toBeNull();
     await state.pool!.query("UPDATE cont_entidades SET activa=1 WHERE empresa_id=1 AND id=5");
@@ -335,6 +340,26 @@ describe.skipIf(!port)("CxP M-3A servicios / MariaDB 11.8.9 SOLO LOCAL", () => {
     await consultarOrigenCompra(1, 5, 3, 7);
     const [despues] = await state.pool!.query<RowDataPacket[]>("SHOW SESSION STATUS WHERE Variable_name IN ('Com_insert','Com_update','Com_delete')");
     expect(despues).toEqual(variables);
+  });
+  it("preflight usa esquema explícito aun con otra base seleccionada y falla cerrado ante esquema invisible", async () => {
+    const source = readFileSync("sql/preflight-mil-cont02b-esquema-explicito.sql", "utf8");
+    expect(source).not.toMatch(/(?:TABLE_SCHEMA|CONSTRAINT_SCHEMA|TRIGGER_SCHEMA)\s*=\s*DATABASE\(\)/i);
+    const conn = await state.pool!.getConnection();
+    try {
+      await conn.query("USE information_schema");
+      const sql = source.replace("SET @esquema = NULL;", `SET @esquema = '${db}';`);
+      const commands = sentencias(sql);
+      expect(commands.length).toBe(9);
+      const results = [];
+      for (const command of commands) results.push((await conn.query<RowDataPacket[]>(command))[0]);
+      expect(results[1][0]).toMatchObject({ esquema_solicitado: db, esquema_seleccionado: "information_schema", diagnostico: "REVISAR: visibilidad y contrato no garantizados" });
+      expect(results[2].find(row => row.tabla_requerida === "auditoria")).toMatchObject({ engine: "InnoDB" });
+      expect(results[3].some(row => row.table_name === "auditoria" && row.column_name === "detalle")).toBe(true);
+      expect(results[4].some(row => row.table_name === "cxp_facturas" && row.index_name === "uq_cxpf_documento")).toBe(true);
+      await conn.query("SET @esquema = 'esquema_inexistente_para_prueba'");
+      const [invalid] = await conn.query<RowDataPacket[]>(commands[1]);
+      expect(String(invalid[0].diagnostico)).toContain("DETENER");
+    } finally { await conn.changeUser({ database: db }); conn.release(); }
   });
   it("guardas reales con permisos persistidos en MariaDB rechazan accesos no autorizados", async () => {
     await state.pool!.query("CREATE TABLE usuario_modulo(usuario_id INT,empresa_id INT NULL,modulo VARCHAR(100),puede_ver TINYINT,puede_crear TINYINT,puede_editar TINYINT,puede_eliminar TINYINT) ENGINE=InnoDB");
@@ -344,7 +369,9 @@ describe.skipIf(!port)("CxP M-3A servicios / MariaDB 11.8.9 SOLO LOCAL", () => {
     const req = () => new Request("http://localhost/x?entidad=5");
     for (const id of [92, 93]) { state.usuario = id; expect((await origenCompraHttp(req(), "qa", "3", "7")).status).toBe(403); }
     state.usuario = 94;
-    expect((await origenCompraHttp(req(), "qa", "3", "7")).status).toBe(200);
+    const response = await origenCompraHttp(req(), "qa", "3", "7");
+    expect(response.status).toBe(503);
+    expect(await response.json()).toEqual({ error: "Preparación no disponible: falta aprobar la autorización individual por entidad.", codigo: "AUTORIZACION_ENTIDAD_PENDIENTE" });
   });
 });
 
