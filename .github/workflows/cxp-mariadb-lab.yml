@@ -38,6 +38,9 @@ jobs:
         with:
           node-version: '22'
           cache: npm
+      - name: Verificar integridad del manifiesto del motor
+        run: |
+          node --input-type=module -e "import fs from 'node:fs'; import crypto from 'node:crypto'; import { ENGINE } from './scripts/ci/pricesmart-api06a/constants.mjs'; const hash = crypto.createHash('sha256').update(fs.readFileSync('scripts/ci/pricesmart-api06a/engine-manifest.json')).digest('hex'); if (hash !== ENGINE.manifestSha256) throw Error('Manifiesto del motor alterado'); console.log('Manifiesto intacto:', hash);"
       - run: npm ci --no-audit --no-fund
       - run: npx tsc --noEmit --incremental false
       - name: Pruebas sin base de datos
