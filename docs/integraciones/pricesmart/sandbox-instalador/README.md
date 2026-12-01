@@ -2,7 +2,7 @@
 
 Estado: **IMPLEMENTADO + VERIFICADO TÉCNICAMENTE EN CI** (máquinas Ubuntu 24.04 limpias de GitHub, x86-64 y **ARM64 nativo**). **No** se instaló en Oracle Cloud ni en ningún servidor propio: la VM Ampere A1 todavía no está disponible. No se tocó Hostinger ni producción, no hay credenciales reales y **`PRICESMART_RUNTIME_MODE` permanece `DISABLED`**.
 
-Resultados, matriz de compatibilidad y consumo de recursos: ver [EVIDENCIAS.md](EVIDENCIAS.md). Primera instalación en una VM real: [PRIMERA-INSTALACION.md](PRIMERA-INSTALACION.md).
+Resultados, matriz de compatibilidad y consumo de recursos: ver [EVIDENCIAS.md](EVIDENCIAS.md). Primera instalación en una VM real: [PRIMERA-INSTALACION.md](PRIMERA-INSTALACION.md). Auditoría independiente del laboratorio local y cierre previo al merge: ver [EVIDENCIAS.md](EVIDENCIAS.md#laboratorio-local-del-propietario-y-auditoría-independiente-2026-12-01).
 
 ## Qué hace y qué reutiliza
 `infra/pricesmart-sandbox/host/instalar.sh` es la capa del **sistema operativo**. Todo lo demás lo hace el código que ya existía, sin duplicarlo:
