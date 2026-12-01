@@ -199,6 +199,16 @@ describe("interfaz CB2 montada: flujos funcionales", () => {
         const s = JSON.parse(String(calls.find(c => c.url.endsWith("/reanudar"))!.init!.body)).seleccion[0];
         expect(s.vehiculoId).toBe(2); expect(s.usarEquivalenciaPlaca).toBeUndefined();
     });
+    it("reanuda con sugerencia histórica solo tras aceptación explícita y justificación", async () => {
+        await abrirReanudacionPlaca(true);
+        expect(control("Unidad para vale").value).not.toBe("1");
+        expect(calls.some(c => c.url.endsWith("/reanudar"))).toBe(false);
+        await click("Usar sugerencia guardada");
+        await click("Reanudar selección");
+        const s = JSON.parse(String(calls.find(c => c.url.endsWith("/reanudar"))!.init!.body)).seleccion[0];
+        expect(s).toMatchObject({ candidato, vehiculoId: 1, motivoUnidad: "Verificado contra el vale original", usarEquivalenciaPlaca: true });
+        expect(s.recordarPlaca).toBeUndefined();
+    });
     it.each([true, false])("reanuda con la casilla recordar=%s y transmite exactamente la decisión", async marcada => {
         await abrirReanudacionPlaca();
         if (marcada) await act(async () => control(" Recordar esta equivalencia").click());

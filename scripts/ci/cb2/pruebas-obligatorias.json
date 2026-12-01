@@ -215,6 +215,10 @@
     {
       "file": "src/lib/flota/cb2/resumen-mensual.test.ts",
       "name": "resumen integrado sin alterar histórico propaga fallo de CB2 sin presentar totales parciales como completos"
+    },
+    {
+      "file": "src/components/flota/cb2/panel.dom.test.ts",
+      "name": "interfaz CB2 montada: flujos funcionales reanuda con sugerencia hist?rica solo tras aceptaci?n expl?cita y justificaci?n"
     }
   ],
   "db": [
