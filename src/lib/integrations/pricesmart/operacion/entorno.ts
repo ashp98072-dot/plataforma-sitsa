@@ -1,8 +1,7 @@
-import { accessSync, constants, statSync } from 'node:fs';
-import path from 'node:path';
 import type { RowDataPacket } from 'mysql2/promise';
 import { labDemoGate } from '../lab-demo/gate';
 import { homologationGate } from '../homologation/gate';
+import { leerIndicadorRestauracion, type FsIndicador } from './indicador-restauracion';
 
 // PRICESMART-CIERRE-02 — COMPUERTA de la OPERACIÓN INTERNA de Operaciones sobre datos de PriceSmart (bandeja, «Reconocer», resolución de cancelaciones).
 // Diseño: docs/integraciones/pricesmart/PRICESMART-CIERRE-02-DISENO.md (decisiones O-1 y O-2 aprobadas por el propietario el 2026-12-01).
@@ -11,17 +10,14 @@ import { homologationGate } from '../homologation/gate';
 //    Las tablas ausentes solo CIERRAN (segunda barrera).
 //  · O-1: no consulta el modo del runtime ni el interruptor. Reconocer/resolver es trabajo INTERNO sobre lo YA recibido: no acepta órdenes, no despacha ni comunica nada
 //    hacia fuera. En un sandbox verificado sigue disponible con el runtime DISABLED o el interruptor OFF.
-//  · Escrituras en homologación: además, NINGUNA operación administrativa en curso (marca `restauracion-en-curso` del instalador). El directorio del instalador es de root
-//    (0700): si no se puede comprobar (sin acceso, no existe, no es directorio, error), la escritura se BLOQUEA (incertidumbre = no). No cambia permisos del instalador.
+//  · Escrituras en homologación: además, un INDICADOR POSITIVO de root (`indicador-restauracion.ts`) que diga `LIBRE`. La ausencia de una marca NO prueba nada: sin indicador,
+//    con otro propietario, permisos abiertos, enlaces, formato distinto o `EN_CURSO`, la escritura se BLOQUEA. La generación se vuelve a comprobar justo antes de confirmar.
+//    Con el instalador actual (que aún no publica el indicador) las escrituras quedan bloqueadas en el host: es el comportamiento seguro hasta autorizar su publicación.
 //  · No lee secretos ni devuelve valores del entorno: solo motivos acotados.
 export type ModoOperacion = 'LAB' | 'HOMOLOGACION';
 export type MotivoCierre = 'ENTORNO_NO_VERIFICADO' | 'MODO_AMBIGUO' | 'PRODUCCION' | 'IDENTIDAD_BD' | 'SIN_TABLAS' | 'ESCRITURA_BLOQUEADA';
-export type EntornoOperacion = { ok: true; modo: ModoOperacion; sandboxId: string } | { ok: false; motivo: MotivoCierre };
-export type EstadoMarca = 'AUSENTE' | 'PRESENTE' | 'INCIERTO';
-
-/** Directorio de estado del instalador del host (PR #709). Solo se LEE la existencia de la marca; nunca se escribe ni se cambian permisos. */
-export const DIRECTORIO_ESTADO_INSTALADOR = '/var/lib/pricesmart-sandbox-instalador';
-export const MARCA_RESTAURACION = 'restauracion-en-curso';
+/** `generacion`: en escrituras de HOMOLOGACIÓN, la generación del indicador LIBRE comprobada al entrar (se vuelve a exigir antes de confirmar). */
+export type EntornoOperacion = { ok: true; modo: ModoOperacion; sandboxId: string; generacion?: number } | { ok: false; motivo: MotivoCierre };
 
 /** G1 + G2 (puro): modo único y nunca producción. */
 export function evaluarEntornoOperacion(env: Record<string, string | undefined>): EntornoOperacion {
@@ -38,16 +34,6 @@ export function evaluarEntornoOperacion(env: Record<string, string | undefined>)
   return { ok: true, modo: lab ? 'LAB' : 'HOMOLOGACION', sandboxId };
 }
 
-type FsLectura = { statSync: (p: string) => { isDirectory(): boolean }; accessSync: (p: string, mode: number) => void };
-/** G5 (lectura del sistema de archivos): ¿hay una restauración en curso? Cualquier falta de acceso o error → INCIERTO (el llamador bloquea la escritura). */
-export function estadoMarcaRestauracion(env: Record<string, string | undefined>, fs: FsLectura = { statSync, accessSync }): EstadoMarca {
-  const dir = env.PRICESMART_INSTALLER_STATE_DIR ?? DIRECTORIO_ESTADO_INSTALADOR;
-  if (!dir || !path.isAbsolute(dir)) return 'INCIERTO';
-  try { if (!fs.statSync(dir).isDirectory()) return 'INCIERTO'; fs.accessSync(dir, constants.X_OK); } catch { return 'INCIERTO'; }
-  try { fs.statSync(path.join(dir, MARCA_RESTAURACION)); return 'PRESENTE'; }
-  catch (e) { return (e as { code?: string })?.code === 'ENOENT' ? 'AUSENTE' : 'INCIERTO'; }
-}
-
 type PoolLectura = { query: <T extends RowDataPacket[]>(sql: string) => Promise<[T, unknown]> };
 /** G3: el pool es un pool sandbox verificado y la base a la que apunta declara el MISMO sandbox y la misma base que el proceso. */
 export async function identidadBdVerificada(pool: PoolLectura, env: Record<string, string | undefined>, esPoolVerificado: (p: object) => boolean): Promise<boolean> {
@@ -58,16 +44,20 @@ export async function identidadBdVerificada(pool: PoolLectura, env: Record<strin
   } catch { return false; }
 }
 
-export type DependenciasCompuerta = { pool: PoolLectura; esPoolVerificado: (p: object) => boolean; fs?: FsLectura };
+export type DependenciasCompuerta = { pool: PoolLectura; esPoolVerificado: (p: object) => boolean; fs?: FsIndicador };
 /**
- * Compuerta completa, evaluada en CADA solicitud (sin caché): G1–G3 para leer; además G5 para escribir en homologación.
+ * Compuerta completa, evaluada en CADA solicitud (sin caché): G1–G3 para leer; además G5 (indicador LIBRE de root) para escribir en homologación.
  * En el laboratorio local (sin instalador) G5 no aplica: ese modo solo existe con las banderas y la clave del laboratorio desechable.
  */
 export async function compuertaOperacion(acceso: 'LECTURA' | 'ESCRITURA', env: Record<string, string | undefined>, deps: DependenciasCompuerta): Promise<EntornoOperacion> {
   const entorno = evaluarEntornoOperacion(env);
   if (!entorno.ok) return entorno;
   if (!(await identidadBdVerificada(deps.pool, env, deps.esPoolVerificado))) return { ok: false, motivo: 'IDENTIDAD_BD' };
-  if (acceso === 'ESCRITURA' && entorno.modo === 'HOMOLOGACION' && estadoMarcaRestauracion(env, deps.fs) !== 'AUSENTE') return { ok: false, motivo: 'ESCRITURA_BLOQUEADA' };
+  if (acceso === 'ESCRITURA' && entorno.modo === 'HOMOLOGACION') {
+    const i = leerIndicadorRestauracion(deps.fs);
+    if (i.estado !== 'LIBRE') return { ok: false, motivo: 'ESCRITURA_BLOQUEADA' };
+    return { ...entorno, generacion: i.generacion };
+  }
   return entorno;
 }
 

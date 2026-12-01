@@ -1,8 +1,6 @@
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
-import os from 'node:os';
-import path from 'node:path';
-import { afterAll, describe, expect, it } from 'vitest';
-import { compuertaOperacion, contextoAuditoria, esSinTablas, estadoMarcaRestauracion, evaluarEntornoOperacion, identidadBdVerificada, MARCA_RESTAURACION } from './entorno';
+import { describe, expect, it } from 'vitest';
+import { compuertaOperacion, contextoAuditoria, esSinTablas, evaluarEntornoOperacion, identidadBdVerificada } from './entorno';
+import { arbolBase, fsSimulado, RUTA_INDICADOR } from '../__tests__/fs-indicador';
 
 // PRICESMART-CIERRE-02 — matriz de la compuerta de la operación interna (diseño §4 y §9).
 const HOMOLOG = Object.freeze({ NODE_ENV: 'production', NOVALVION_ENV: 'sandbox', SANDBOX_ID: 'homolog-test1', DB_HOST: '127.0.0.1', DB_NAME: 'sandbox_api02_homolog_test1', DB_USER: 'sandbox_api02_homolog_test1_ha',
@@ -11,9 +9,8 @@ const LAB = Object.freeze({ NODE_ENV: 'development', NOVALVION_ENV: 'sandbox', S
   PRICESMART_LAB_DEMO: 'SINTETICO-LOCAL-SIN-PRODUCCION', PRICESMART_LAB_KEY: 'k'.repeat(64) } as Record<string, string | undefined>);
 const env = (base: Record<string, string | undefined>, patch: Record<string, string | undefined> = {}) => ({ ...base, ...patch });
 
-const tmp = mkdtempSync(path.join(os.tmpdir(), 'ps-cierre02-'));
-afterAll(() => { rmSync(tmp, { recursive: true, force: true }); });
-const dirConMarca = (con: boolean) => { const d = mkdtempSync(path.join(tmp, 'estado-')); if (con) writeFileSync(path.join(d, MARCA_RESTAURACION), ''); return d; };
+const libre = () => fsSimulado(arbolBase('ESTADO=LIBRE\nGENERACION=7\n')); const enCurso = () => fsSimulado(arbolBase('ESTADO=EN_CURSO\nGENERACION=8\n'));
+const sinIndicador = () => { const a = arbolBase(); delete a[RUTA_INDICADOR]; return fsSimulado(a); };
 
 type Fila = Record<string, unknown>;
 const poolCon = (fila: Fila | null | Error) => ({ query: async () => { if (fila instanceof Error) throw fila; return [fila ? [fila] : [], []] as never; } });
@@ -67,45 +64,22 @@ describe('CIERRE-02 G3 — identidad de la base', () => {
   });
 });
 
-describe('CIERRE-02 G5 — marca de restauración del instalador (solo lectura; incertidumbre = bloquear)', () => {
-  it('directorio accesible sin marca → AUSENTE; con marca → PRESENTE', () => {
-    expect(estadoMarcaRestauracion({ PRICESMART_INSTALLER_STATE_DIR: dirConMarca(false) })).toBe('AUSENTE');
-    expect(estadoMarcaRestauracion({ PRICESMART_INSTALLER_STATE_DIR: dirConMarca(true) })).toBe('PRESENTE');
-  });
-  it('directorio inexistente, relativo, archivo en vez de directorio → INCIERTO', () => {
-    expect(estadoMarcaRestauracion({ PRICESMART_INSTALLER_STATE_DIR: path.join(tmp, 'no-existe') })).toBe('INCIERTO');
-    expect(estadoMarcaRestauracion({ PRICESMART_INSTALLER_STATE_DIR: 'relativo/estado' })).toBe('INCIERTO');
-    const archivo = path.join(tmp, 'un-archivo'); writeFileSync(archivo, ''); expect(estadoMarcaRestauracion({ PRICESMART_INSTALLER_STATE_DIR: archivo })).toBe('INCIERTO');
-  });
-  it('sin acceso al directorio del instalador (root 0700) → INCIERTO, tanto al entrar como al consultar la marca', () => {
-    const eacces = () => { throw Object.assign(new Error('EACCES'), { code: 'EACCES' }); };
-    const dir = { isDirectory: () => true };
-    expect(estadoMarcaRestauracion({}, { statSync: () => dir, accessSync: eacces })).toBe('INCIERTO');
-    expect(estadoMarcaRestauracion({}, { statSync: (p) => (p.endsWith(MARCA_RESTAURACION) ? eacces() : dir), accessSync: () => undefined })).toBe('INCIERTO');
-    expect(estadoMarcaRestauracion({}, { statSync: (p) => { if (p.endsWith(MARCA_RESTAURACION)) throw Object.assign(new Error('x'), { code: 'ENOENT' }); return dir; }, accessSync: () => undefined })).toBe('AUSENTE');
-  });
-  it('por omisión consulta el directorio del instalador del PR #709', () => {
-    const vistos: string[] = [];
-    estadoMarcaRestauracion({}, { statSync: (p) => { vistos.push(p.replace(/\\/g, '/')); throw Object.assign(new Error('x'), { code: 'ENOENT' }); }, accessSync: () => undefined });
-    expect(vistos[0]).toMatch(/\/var\/lib\/pricesmart-sandbox-instalador$/);
-  });
-});
-
 describe('CIERRE-02 — compuerta completa', () => {
-  const deps = (fila: Fila | null = FILA_OK, ver = verificado) => ({ pool: poolCon(fila), esPoolVerificado: ver });
-  it('lectura en homologación: G1–G3; no depende de la marca', async () => {
-    const e = { ...HOMOLOG, PRICESMART_INSTALLER_STATE_DIR: dirConMarca(true) };
-    expect(await compuertaOperacion('LECTURA', e, deps())).toEqual({ ok: true, modo: 'HOMOLOGACION', sandboxId: 'homolog-test1' });
+  const deps = (fila: Fila | null = FILA_OK, ver = verificado, fs = libre()) => ({ pool: poolCon(fila), esPoolVerificado: ver, fs });
+  it('lectura en homologación: G1–G3; no depende del indicador', async () => {
+    for (const fs of [libre(), enCurso(), sinIndicador()]) expect(await compuertaOperacion('LECTURA', HOMOLOG, deps(FILA_OK, verificado, fs))).toEqual({ ok: true, modo: 'HOMOLOGACION', sandboxId: 'homolog-test1' });
   });
-  it('escritura en homologación: requiere además la marca AUSENTE; PRESENTE o INCIERTO → ESCRITURA_BLOQUEADA', async () => {
-    expect((await compuertaOperacion('ESCRITURA', { ...HOMOLOG, PRICESMART_INSTALLER_STATE_DIR: dirConMarca(false) }, deps())).ok).toBe(true);
-    expect(await compuertaOperacion('ESCRITURA', { ...HOMOLOG, PRICESMART_INSTALLER_STATE_DIR: dirConMarca(true) }, deps())).toEqual({ ok: false, motivo: 'ESCRITURA_BLOQUEADA' });
-    expect(await compuertaOperacion('ESCRITURA', { ...HOMOLOG, PRICESMART_INSTALLER_STATE_DIR: path.join(tmp, 'nada') }, deps())).toEqual({ ok: false, motivo: 'ESCRITURA_BLOQUEADA' });
+  it('escritura en homologación: requiere el indicador LIBRE de root (devuelve su generación); EN_CURSO o ausente → ESCRITURA_BLOQUEADA', async () => {
+    expect(await compuertaOperacion('ESCRITURA', HOMOLOG, deps())).toEqual({ ok: true, modo: 'HOMOLOGACION', sandboxId: 'homolog-test1', generacion: 7 });
+    expect(await compuertaOperacion('ESCRITURA', HOMOLOG, deps(FILA_OK, verificado, enCurso()))).toEqual({ ok: false, motivo: 'ESCRITURA_BLOQUEADA' });
+    expect(await compuertaOperacion('ESCRITURA', HOMOLOG, deps(FILA_OK, verificado, sinIndicador()))).toEqual({ ok: false, motivo: 'ESCRITURA_BLOQUEADA' });
+  });
+  it('ninguna variable de entorno redirige el indicador: PRICESMART_INSTALLER_STATE_DIR (u otra) se ignora', async () => {
+    expect(await compuertaOperacion('ESCRITURA', { ...HOMOLOG, PRICESMART_INSTALLER_STATE_DIR: '/tmp/vacio' }, deps(FILA_OK, verificado, sinIndicador()))).toEqual({ ok: false, motivo: 'ESCRITURA_BLOQUEADA' });
   });
   it('O-1: el modo del runtime y el interruptor NO intervienen (DISABLED u OFF siguen permitiendo la operación interna en un sandbox verificado)', async () => {
-    const d = dirConMarca(false);
-    for (const extra of [{ PRICESMART_RUNTIME_MODE: 'DISABLED' }, { PRICESMART_RUNTIME_MODE: undefined }, { PS_HOMOLOG_KILLSWITCH_FILE: path.join(tmp, 'off') }])
-      expect((await compuertaOperacion('ESCRITURA', { ...HOMOLOG, PRICESMART_INSTALLER_STATE_DIR: d, ...extra }, deps())).ok).toBe(true);
+    for (const extra of [{ PRICESMART_RUNTIME_MODE: 'DISABLED' }, { PRICESMART_RUNTIME_MODE: undefined }, { PS_HOMOLOG_KILLSWITCH_FILE: '/run/off' }])
+      expect((await compuertaOperacion('ESCRITURA', { ...HOMOLOG, ...extra }, deps())).ok).toBe(true);
   });
   it('identidad de base distinta o pool no verificado → IDENTIDAD_BD (también para leer)', async () => {
     expect(await compuertaOperacion('LECTURA', HOMOLOG, deps({ ...FILA_OK, sandbox_id: 'homolog-otro' }))).toEqual({ ok: false, motivo: 'IDENTIDAD_BD' });
@@ -116,9 +90,9 @@ describe('CIERRE-02 — compuerta completa', () => {
     expect(await compuertaOperacion('LECTURA', { NODE_ENV: 'production', DB_NAME: 'novalvion' }, { pool, esPoolVerificado: verificado })).toEqual({ ok: false, motivo: 'ENTORNO_NO_VERIFICADO' });
     expect(consultas).toBe(0);
   });
-  it('laboratorio: escritura sin marca (no hay instalador), con la identidad de la base verificada', async () => {
+  it('laboratorio: escritura sin indicador (no hay instalador), con la identidad de la base verificada', async () => {
     const fila = { db: LAB.DB_NAME, environment: 'sandbox', sandbox_id: LAB.SANDBOX_ID };
-    expect(await compuertaOperacion('ESCRITURA', LAB, deps(fila))).toEqual({ ok: true, modo: 'LAB', sandboxId: LAB.SANDBOX_ID });
+    expect(await compuertaOperacion('ESCRITURA', LAB, deps(fila, verificado, sinIndicador()))).toEqual({ ok: true, modo: 'LAB', sandboxId: LAB.SANDBOX_ID });
   });
 });
 
@@ -127,6 +101,5 @@ describe('CIERRE-02 — utilidades', () => {
     expect(contextoAuditoria({ modo: 'HOMOLOGACION', sandboxId: 'homolog-test1' })).toBe('[PriceSmart homologación · homolog-test1]');
     expect(contextoAuditoria({ modo: 'LAB', sandboxId: 'api06a-x' })).toBe('[PriceSmart laboratorio · api06a-x]');
     expect(esSinTablas({ code: 'ER_NO_SUCH_TABLE' })).toBe(true); expect(esSinTablas({ code: 'ER_BAD_DB_ERROR' })).toBe(true); expect(esSinTablas({ code: 'ER_LOCK_DEADLOCK' })).toBe(false);
-    mkdirSync(path.join(tmp, 'x'), { recursive: true });
   });
 });

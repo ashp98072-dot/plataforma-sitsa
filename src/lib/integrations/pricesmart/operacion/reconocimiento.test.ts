@@ -36,6 +36,13 @@ describe('CIERRE-02 H13 — reconocimiento transaccional', () => {
     await expect(reconocerVinculacionTx({ pool, schema, auditTx: async () => { throw Object.assign(new Error('fallo de auditoría'), { code: 'ER_TABLEACCESS_DENIED_ERROR' }); } }, base)).rejects.toThrow('fallo de auditoría');
     expect(log).toEqual(['begin', 'lock', 'update', 'rollback', 'release']); expect(log).not.toContain('commit');
   });
+  it('si empieza una restauración entre la comprobación y la confirmación (antesDeConfirmar=false), se REVIERTE todo y devuelve BLOQUEADA; true → confirma', async () => {
+    const a = fakePool(); let llamadas = 0;
+    expect(await reconocerVinculacionTx({ pool: a.pool, schema, auditTx: async () => { a.log.push('audit'); }, antesDeConfirmar: () => { llamadas++; return false; } }, base)).toBe('BLOQUEADA');
+    expect(a.log).toEqual(['begin', 'lock', 'update', 'audit', 'rollback', 'release']); expect(llamadas).toBe(1);
+    const b = fakePool();
+    expect(await reconocerVinculacionTx({ pool: b.pool, schema, auditTx: async () => undefined, antesDeConfirmar: async () => true }, base)).toBe('OK'); expect(b.log).toContain('commit');
+  });
   it('ya reconocida → YA_RECONOCIDA sin escribir ni auditar; inexistente o de otra empresa → NO_ENCONTRADA; no reconocible → NO_ENCONTRADA', async () => {
     const noAudit = async () => { throw new Error('no debe auditar'); };
     for (const [lock, esperado] of [[{ ack_at: '2026-12-01 10:00:00', reconocible: 1 }, 'YA_RECONOCIDA'], [null, 'NO_ENCONTRADA'], [{ ack_at: null, reconocible: 0 }, 'NO_ENCONTRADA']] as const) {

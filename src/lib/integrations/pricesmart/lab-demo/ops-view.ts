@@ -3,6 +3,7 @@ import { getPool } from '@/lib/db';
 import { isSandboxVerifiedPool } from '@/lib/sandbox-db';
 import { compuertaOperacion, contextoAuditoria, esSinTablas, evaluarEntornoOperacion, type EntornoOperacion } from '../operacion/entorno';
 import { reconocerVinculacionTx } from '../operacion/reconocimiento';
+import { sigueLibre } from '../operacion/indicador-restauracion';
 import { resolveCancellation, CANCELLATION_RESOLUTIONS, NOTE_MAX, type CancellationResolution, type ResolveCancellationResult } from './cancellation-resolution';
 
 export { CANCELLATION_RESOLUTIONS, NOTE_MAX };   // las rutas de Operaciones solo importan ESTE módulo (guardián de límites: contract.test.ts)
@@ -17,7 +18,7 @@ export type PriceSmartOrigin = { solicitudId: number; cancelacionSolicitadaEn: s
 export type PriceSmartIssue = { id: string; referencia: string; estado: 'PENDIENTE' | 'BLOQUEADA' | 'AGOTADA'; intentos: number; ultimoResultado: string | null; ultimoDetalle: string | null; proximoIntento: string | null; reconocidoPor: string | null; reconocidoEn: string | null };
 export type PriceSmartBandeja = { enabled: false } | { enabled: true; origen: PriceSmartOrigin[]; pendientes: PriceSmartIssue[] };
 export type ResultadoReconocer = 'OK' | 'YA_RECONOCIDA' | 'NO_ENCONTRADA' | 'DESHABILITADO' | 'ESCRITURA_BLOQUEADA';
-export type ResultadoResolver = ResolveCancellationResult | 'DESHABILITADO' | 'ESCRITURA_BLOQUEADA';
+export type ResultadoResolver = Exclude<ResolveCancellationResult, 'BLOCKED'> | 'DESHABILITADO' | 'ESCRITURA_BLOQUEADA';
 
 const schemaOf = () => String(process.env.DB_NAME);
 const iso = (v: unknown) => (v == null ? null : new Date(String(v).includes('T') ? String(v) : `${String(v).replace(' ', 'T')}Z`).toISOString());
@@ -25,6 +26,8 @@ const ESTADO = { PENDING: 'PENDIENTE', BLOCKED: 'BLOQUEADA', EXHAUSTED: 'AGOTADA
 const compuerta = (acceso: 'LECTURA' | 'ESCRITURA'): Promise<EntornoOperacion> => compuertaOperacion(acceso, process.env, { pool: getPool(), esPoolVerificado: isSandboxVerifiedPool });
 /** Cierre de una ESCRITURA: la marca de restauración (o la incertidumbre sobre ella) se informa aparte; todo lo demás es «no disponible». */
 const cierreEscritura = (e: Extract<EntornoOperacion, { ok: false }>) => (e.motivo === 'ESCRITURA_BLOQUEADA' ? 'ESCRITURA_BLOQUEADA' as const : 'DESHABILITADO' as const);
+/** En homologación, antes de confirmar se exige que el indicador siga LIBRE con la MISMA generación (una restauración que empiece a mitad revierte la escritura). */
+const antesDeConfirmar = (e: Extract<EntornoOperacion, { ok: true }>) => (e.modo === 'HOMOLOGACION' ? () => (e.generacion !== undefined && sigueLibre(e.generacion)) : undefined);
 
 /** Comprobación síncrona y barata (sin base de datos) de que el PROCESO podría operar; la autorización real la decide `compuertaOperacion` en cada solicitud. */
 export function pricesmartBandejaHabilitada(): boolean { return evaluarEntornoOperacion(process.env).ok; }
@@ -59,14 +62,17 @@ export async function obtenerBandejaPriceSmart(empresaId: number): Promise<Price
 export async function reconocerVinculacion(empresaId: number, orderIdHex: string, usuario: string): Promise<ResultadoReconocer> {
   const e = await compuerta('ESCRITURA'); if (!e.ok) return cierreEscritura(e);
   try {
-    const r = await reconocerVinculacionTx({ pool: getPool(), schema: schemaOf() }, { empresaId, orderIdHex, usuario, contexto: contextoAuditoria(e) });
-    return r === 'INVALIDO' ? 'NO_ENCONTRADA' : r;
+    const r = await reconocerVinculacionTx({ pool: getPool(), schema: schemaOf(), antesDeConfirmar: antesDeConfirmar(e) }, { empresaId, orderIdHex, usuario, contexto: contextoAuditoria(e) });
+    return r === 'INVALIDO' ? 'NO_ENCONTRADA' : r === 'BLOQUEADA' ? 'ESCRITURA_BLOQUEADA' : r;
   } catch (err) { if (esSinTablas(err)) return 'DESHABILITADO'; throw err; }
 }
 
 /** Resolución de una cancelación pedida por PriceSmart: la fija una PERSONA de Operaciones. No cancela nada en el TMS (ver `cancellation-resolution.ts`). */
 export async function resolverCancelacionPriceSmart(empresaId: number, solicitudId: number, resolution: CancellationResolution, usuario: string, note?: string | null): Promise<ResultadoResolver> {
   const e = await compuerta('ESCRITURA'); if (!e.ok) return cierreEscritura(e);
-  try { return await resolveCancellation({ pool: getPool(), schema: schemaOf() }, { empresaId, solicitudId, resolution, usuario, note, contexto: contextoAuditoria(e) }); }
+  try {
+    const r = await resolveCancellation({ pool: getPool(), schema: schemaOf(), antesDeConfirmar: antesDeConfirmar(e) }, { empresaId, solicitudId, resolution, usuario, note, contexto: contextoAuditoria(e) });
+    return r === 'BLOCKED' ? 'ESCRITURA_BLOQUEADA' : r;
+  }
   catch (err) { if (esSinTablas(err)) return 'DESHABILITADO'; throw err; }
 }

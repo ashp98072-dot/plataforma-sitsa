@@ -3,19 +3,31 @@
 // aprovisionado por el paquete real y la CUENTA RESTRINGIDA real de la aplicación. SIN banderas de laboratorio. Datos ficticios; nada sale del servidor desechable.
 // Lo ejecuta run-linux.mjs tras las pruebas de arranque del mismo escenario (`open` paso 1 y `prod-disabled`).
 // Para que haya vinculaciones que reconocer CON empresa asignada, el mapeo de la empresa B apunta a un cliente TMS inexistente: el alta en el TMS falla (BLOCKED o reintento).
-import { chmodSync, existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import { readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import mysql from "mysql2/promise";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { createSessionToken, SESSION_COOKIE } from "@/lib/session";
 import { registrarAuditoriaTx } from "@/lib/auditoria";
 import { reconocerVinculacionTx } from "../../../src/lib/integrations/pricesmart/operacion/reconocimiento";
+import { DIRECTORIO_INDICADOR, leerIndicadorRestauracion, sigueLibre } from "../../../src/lib/integrations/pricesmart/operacion/indicador-restauracion";
 import { BASE, cancel, connect, empresas, post, uid, type Row } from "./e2e-support";
 
-const scenario = String(process.env.PS_HB_SCENARIO); const runDir = String(process.env.PS_DEMO_RUNDIR); const stateDir = String(process.env.PS_HB_STATE_DIR);
-const killFile = String(process.env.PS_HB_KILLFILE); const dataFile = path.join(runDir, "op-hb.json"); const MARCA = path.join(stateDir, "restauracion-en-curso");
+const scenario = String(process.env.PS_HB_SCENARIO); const runDir = String(process.env.PS_DEMO_RUNDIR);
+const killFile = String(process.env.PS_HB_KILLFILE); const dataFile = path.join(runDir, "op-hb.json");
+
+// Indicador de restauración publicado por ROOT en su ruta FIJA (formato de la propuesta PRICESMART-CIERRE-02-INDICADOR-RESTAURACION.md). El runner de CI es desechable y tiene sudo
+// sin contraseña; si no lo hubiera, la prueba FALLA (no se omite en silencio). Escritura atómica: archivo temporal en el mismo directorio + rename.
+const IND = `${DIRECTORIO_INDICADOR}/restauracion`;
+const comoRoot = (script: string) => { const r = spawnSync("sudo", ["-n", "sh", "-c", `set -e; ${script}`], { encoding: "utf8" }); if (r.status !== 0) throw new Error(`sudo falló (${r.status}): ${r.stderr}`); };
+const publicar = (estado: string, generacion: number, opciones: { dueno?: string; modo?: string } = {}) => comoRoot(
+  `install -d -o root -g root -m 0755 ${DIRECTORIO_INDICADOR}; umask 022; printf 'ESTADO=${estado}\\nGENERACION=${generacion}\\n' > ${DIRECTORIO_INDICADOR}/.nuevo; ` +
+  `chown ${opciones.dueno ?? "root:root"} ${DIRECTORIO_INDICADOR}/.nuevo; chmod ${opciones.modo ?? "0644"} ${DIRECTORIO_INDICADOR}/.nuevo; mv -f ${DIRECTORIO_INDICADOR}/.nuevo ${IND}`);
+let generacion = 100; const libre = () => { generacion++; publicar("LIBRE", generacion); return generacion; };
+
 let ctx: Awaited<ReturnType<typeof connect>>; let sandboxId = "";
-beforeAll(async () => { ctx = await connect(); sandboxId = String((await ctx.rows("SELECT sandbox_id FROM novalvion_environment WHERE id = 1"))[0].sandbox_id); });
+beforeAll(async () => { ctx = await connect(); sandboxId = String((await ctx.rows("SELECT sandbox_id FROM novalvion_environment WHERE id = 1"))[0].sandbox_id); libre(); });
 afterAll(async () => { await ctx.db.end(); });
 const rows: typeof ctx.rows = (...a) => ctx.rows(...a);
 const A = () => empresas.a; const B = () => empresas.b;
@@ -124,21 +136,25 @@ describe.skipIf(scenario !== "open")("CIERRE-02 operación interna en el sandbox
     expect((await ops("POST", B().slug, "/cancelacion", c1, { solicitudId: D.canc.c.solicitudId, resolucion: "NOT_EXECUTED", nota: "otra vez" })).status).toBe(409);
   });
 
-  it("OP.8 marca de restauración del instalador: con la marca o sin poder comprobarla, las ESCRITURAS se bloquean (409) y la lectura sigue; sin la marca, se permite", async () => {
+  it("OP.8 indicador de restauración de root: EN_CURSO, ausente, de otro dueño, escribible por otros, enlace, formato desconocido o directorio abierto → escrituras 409 (la lectura sigue); LIBRE de root → 200", async () => {
     const c = await cookieDe(OPS1);
-    writeFileSync(MARCA, "");
+    const bloqueada = async (caso: string) => {
+      const r = await ops("POST", B().slug, "/reconocer", c, { id: D.jobs.g5.hex }); expect(r.status, caso).toBe(409); expect(String(r.json.error), caso).toMatch(/operación administrativa/);
+      expect((await ops("POST", B().slug, "/cancelacion", c, { solicitudId: D.canc.o1.solicitudId, resolucion: "NOT_EXECUTED", nota: "con restauración" })).status, caso).toBe(409);
+      expect((await ops("GET", B().slug, "", c)).json.enabled, caso).toBe(true);
+    };
     try {
-      const r = await ops("POST", B().slug, "/reconocer", c, { id: D.jobs.g5.hex }); expect(r.status).toBe(409); expect(String(r.json.error)).toMatch(/operación administrativa/);
-      expect((await ops("POST", B().slug, "/cancelacion", c, { solicitudId: D.canc.o1.solicitudId, resolucion: "NOT_EXECUTED", nota: "con restauración" })).status).toBe(409);
-      expect((await ops("GET", B().slug, "", c)).json.enabled).toBe(true);
-    } finally { rmSync(MARCA, { force: true }); }
+      publicar("EN_CURSO", ++generacion); await bloqueada("EN_CURSO");
+      comoRoot(`rm -f ${IND}`); await bloqueada("indicador ausente (directorio vacío)");
+      publicar("LIBRE", ++generacion, { dueno: "nobody:nogroup" }); await bloqueada("indicador de otro dueño");
+      publicar("LIBRE", ++generacion, { modo: "0666" }); await bloqueada("indicador escribible por otros");
+      publicar("LIBRE", ++generacion, { modo: "0664" }); await bloqueada("indicador escribible por el grupo");
+      publicar("DESCONOCIDO", ++generacion); await bloqueada("estado desconocido");
+      comoRoot(`printf 'ESTADO=LIBRE\\nGENERACION=1\\n' > /var/tmp/ps-indicador-falso; chmod 0644 /var/tmp/ps-indicador-falso; ln -sfn /var/tmp/ps-indicador-falso ${IND}`); await bloqueada("enlace simbólico");
+      comoRoot(`rm -f ${IND} /var/tmp/ps-indicador-falso`); libre(); comoRoot(`chmod 0777 ${DIRECTORIO_INDICADOR}`); await bloqueada("directorio escribible por otros");
+    } finally { comoRoot(`chmod 0755 ${DIRECTORIO_INDICADOR}; rm -f /var/tmp/ps-indicador-falso`); libre(); }
     expect((await job(D.jobs.g5.id))!.ack_at).toBeNull(); expect(await link(B().empresaId, D.canc.o1.solicitudId)).toMatchObject({ cancellation_resolution: null });
-    if (process.getuid?.() !== 0) {   // como root el permiso no impide entrar (en CI el runner no es root)
-      chmodSync(stateDir, 0o000);
-      try { expect((await ops("POST", B().slug, "/reconocer", c, { id: D.jobs.g5.hex })).status).toBe(409); } finally { chmodSync(stateDir, 0o755); }
-      expect((await job(D.jobs.g5.id))!.ack_at).toBeNull();
-    }
-    expect(existsSync(MARCA)).toBe(false);
+    expect(leerIndicadorRestauracion()).toMatchObject({ estado: "LIBRE", generacion });
     expect((await ops("POST", B().slug, "/reconocer", c, { id: D.jobs.g5.hex })).status).toBe(200);
   });
 
@@ -148,6 +164,14 @@ describe.skipIf(scenario !== "open")("CIERRE-02 operación interna en el sandbox
       const [[me]] = await pool.query<mysql.RowDataPacket[]>("SELECT CURRENT_USER() AS u"); expect(String(me.u)).toMatch(new RegExp(`^${String(process.env.PS_HB_APP_USER)}@`));
       await expect(pool.query("DELETE FROM ps_api13_link_jobs WHERE 1 = 0")).rejects.toMatchObject({ code: "ER_TABLEACCESS_DENIED_ERROR" });   // cuenta de MÍNIMO privilegio
       const schema = String(process.env.DB_NAME); const input = { empresaId: B().empresaId, orderIdHex: D.jobs.rb.hex, usuario: "ops.rollback", contexto: contexto() };
+      // CARRERA: una restauración EMPIEZA entre la comprobación (LIBRE, generación g) y la confirmación → la transacción se revierte (ni marca ni auditoría).
+      const g = libre();
+      expect(await reconocerVinculacionTx({ pool, schema, antesDeConfirmar: () => { publicar("EN_CURSO", ++generacion); return sigueLibre(g); } }, input)).toBe("BLOQUEADA");
+      expect((await job(D.jobs.rb.id))!.ack_at).toBeNull(); expect(await auditsDe("pricesmart_vinculacion_reconocida", `%${D.jobs.rb.hex.slice(0, 8)}%`)).toHaveLength(0);
+      const g2 = libre();
+      expect(await reconocerVinculacionTx({ pool, schema, antesDeConfirmar: () => { libre(); return sigueLibre(g2); } }, input)).toBe("BLOQUEADA");   // otra generación (hubo una restauración completa)
+      expect((await job(D.jobs.rb.id))!.ack_at).toBeNull();
+      // FALLO DE AUDITORÍA después de insertarla: se revierte todo.
       await expect(reconocerVinculacionTx({ pool, schema, auditTx: async (conn, a) => { await registrarAuditoriaTx(conn, a); throw new Error("fallo simulado DESPUÉS de insertar la auditoría"); } }, input)).rejects.toThrow("fallo simulado");
       expect((await job(D.jobs.rb.id))!.ack_at).toBeNull(); expect(await auditsDe("pricesmart_vinculacion_reconocida", `%${D.jobs.rb.hex.slice(0, 8)}%`)).toHaveLength(0);
       expect(await reconocerVinculacionTx({ pool, schema }, input)).toBe("OK");

@@ -7,8 +7,9 @@ import { registrarAuditoriaTx } from '@/lib/auditoria';
 //    reconocimiento sin constancia). Antes de CIERRE-02 la auditoría iba fuera de la transacción.
 //  · Idempotente y a prueba de concurrencia: el primero gana; los demás reciben YA_RECONOCIDA (nunca se sobrescribe quién/cuándo).
 //  · Acotado por EMPRESA (de la sesión) y orden: una vinculación de otra empresa es NO_ENCONTRADA.
-export type ResultadoReconocimiento = 'OK' | 'YA_RECONOCIDA' | 'NO_ENCONTRADA' | 'INVALIDO';
-export type DependenciasReconocimiento = { pool: Pool; schema: string; auditTx?: typeof registrarAuditoriaTx };
+export type ResultadoReconocimiento = 'OK' | 'YA_RECONOCIDA' | 'NO_ENCONTRADA' | 'INVALIDO' | 'BLOQUEADA';
+/** `antesDeConfirmar`: última comprobación DENTRO de la transacción (p. ej. que el indicador de restauración siga LIBRE con la misma generación). Si devuelve false → rollback y BLOQUEADA. */
+export type DependenciasReconocimiento = { pool: Pool; schema: string; auditTx?: typeof registrarAuditoriaTx; antesDeConfirmar?: () => boolean | Promise<boolean> };
 export type EntradaReconocimiento = { empresaId: number; orderIdHex: string; usuario: string; contexto: string };
 
 const RECONOCIBLE = "(status IN ('BLOCKED','EXHAUSTED') OR (status = 'PENDING' AND attempts > 0))";
@@ -33,6 +34,7 @@ export async function reconocerVinculacionTx(deps: DependenciasReconocimiento, i
       if (done.affectedRows !== 1) { await conn.rollback(); active = false; return 'YA_RECONOCIDA'; }
       await auditTx(conn, { empresaId: input.empresaId, usuario, accion: 'pricesmart_vinculacion_reconocida', modulo: 'tms',
         detalle: `Vinculación PriceSmart ${input.orderIdHex.slice(0, 8).toUpperCase()}… reconocida por Operaciones (sin cambios en solicitudes ni planes). ${input.contexto}`.slice(0, 500) });
+      if (deps.antesDeConfirmar && !(await deps.antesDeConfirmar())) { await conn.rollback(); active = false; return 'BLOQUEADA'; }   // empezó una restauración: no se confirma nada
       await conn.commit(); active = false;
       return 'OK';
     } catch (error) {
