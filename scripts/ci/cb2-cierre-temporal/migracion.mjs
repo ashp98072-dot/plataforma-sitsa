@@ -44,8 +44,9 @@ try {
     let error;
     try { await c.execute(insert, values); } catch (e) { error = e; }
     assert(error, `${name}: insercion aceptada indebidamente`);
-    assert(codes.includes(error.code), `${name}: ${error.code}`);
-    return {name,code:error.code,errno:error.errno};
+    const checkMariaDB = codes.includes('ER_CONSTRAINT_FAILED') && error.errno === 4025 && String(error.message).includes('ck_cb2placa_revocacion');
+    assert(codes.includes(error.code) || checkMariaDB, `${name}: ${error.code} ${error.errno} ${error.message}`);
+    return {name,code:error.code,errno:error.errno,message:error.message};
   };
   const change = (i,v) => { const a=[...valid]; a[2] = String(i).padStart(64,'0'); a[i===0?0:i]=v; return a; };
   const cases = [];
