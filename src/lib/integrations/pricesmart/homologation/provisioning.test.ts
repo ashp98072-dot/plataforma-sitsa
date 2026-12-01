@@ -19,7 +19,7 @@ afterEach(() => { installPriceSmartHandler(null); });
 describe('API-26 paquete de aprovisionamiento: nombres, SQL y privilegios', () => {
   const bundle = B.buildBootstrap('sbx1', repo);
   it('nombres derivados: solo `sandbox_api02_homolog_*`, distinguibles del laboratorio (hexadecimal) y con cuentas distintas por rol', () => {
-    expect(bundle.names).toMatchObject({ sandboxId: 'homolog-sbx1', schema: 'sandbox_api02_homolog_sbx1', appUser: 'sandbox_api02_homolog_sbx1', workerUser: 'sandbox_api02_homolog_wsbx1', monitorUser: 'sandbox_api02_homolog_msbx1' });
+    expect(bundle.names).toMatchObject({ sandboxId: 'homolog-sbx1', schema: 'sandbox_api02_homolog_sbx1', appUser: 'sandbox_api02_homolog_sbx1', workerUser: 'sandbox_api02_homolog_wsbx1', monitorUser: 'sandbox_api02_homolog_msbx1', opsUser: 'sandbox_api02_homolog_osbx1' });
     for (const bad of ['', 'A', 'x'.repeat(17), 'a-b', 'a b', "a'b", '../x', 'a;b']) expect(() => B.homologNames(bad), bad).toThrow('INVALID_SANDBOX_NAME');
     expect(/^sandbox_api02_[0-9a-f]+$/.test(bundle.names.schema)).toBe(false);   // un nombre de laboratorio es sandbox_api02_<hex>: este nunca lo es
   });
@@ -64,9 +64,9 @@ describe('API-26 barreras del ejecutor', () => {
     for (const env of [{ PRICESMART_LAB_DEMO: 'x' }, { PRICESMART_LAB_KEY: 'k' }]) no({ env }, 'LAB_COMPOSITION_FLAGS_PRESENT');
     no({ secrets: { ...ok.secrets, worker: ok.secrets.app } }, 'WEAK_OR_REUSED_SECRETS'); no({ secrets: { ...ok.secrets, app: 'corta' } }, 'WEAK_OR_REUSED_SECRETS'); no({ secrets: { ...ok.secrets, app: 'a b'.repeat(12) } }, 'WEAK_OR_REUSED_SECRETS');
   });
-  it('la baja solo nombra `sandbox_api02_homolog_*` y sus tres cuentas', () => {
-    const d: string[] = B.destroyStatements('sbx1'); expect(d).toHaveLength(4);
-    for (const s of d) expect(s).toMatch(/`sandbox_api02_homolog_[wm]?sbx1`/); expect(d.at(-1)).toBe('DROP DATABASE IF EXISTS `sandbox_api02_homolog_sbx1`');
+  it('la baja solo nombra `sandbox_api02_homolog_*` y sus cuatro cuentas (aplicación, worker, monitor y Operaciones)', () => {
+    const d: string[] = B.destroyStatements('sbx1'); expect(d).toHaveLength(5);
+    for (const s of d) expect(s).toMatch(/`sandbox_api02_homolog_[wmo]?sbx1`/); expect(d.at(-1)).toBe('DROP DATABASE IF EXISTS `sandbox_api02_homolog_sbx1`');
     expect(() => B.destroyStatements('../x')).toThrow();
   });
   it('lista de archivos del TMS: esquema base primero, migraciones ordenadas y la de confirmaciones al final', () => {
@@ -218,7 +218,7 @@ function scripted(opts: { exists?: boolean; comment?: string; accounts?: string[
 const brokenRepo = () => { const r = mkdtempSync(path.join(os.tmpdir(), 'ps-broken-')); mkdirSync(path.join(r, 'sql')); writeFileSync(path.join(r, 'sql', 'broken.sql'), 'CREATE TABLE ok_t (id INT);\nCREATE TABLE bad_t (a INT, FOREIGN KEY (a) REFERENCES no_existe(id));\nCREATE TABLE tabla_con_secreto (a INT);\n'); return r; };
 const failSyntax = (statement: string) => (/bad_t/.test(statement) ? { code: 'ER_PARSE_ERROR', message: 'You have an error in your SQL syntax password=secreto-xyz' } : null);
 const failBad = (statement: string) => (/bad_t/.test(statement) ? { code: 'ER_CANT_CREATE_TABLE', message: 'Can\'t create table (errno: 150) password=secreto-xyz' } : null);
-const secretsOf = (names: unknown) => ({ app: B.generateSandboxSecrets(names).DB_PASSWORD, worker: 'w'.repeat(32), monitor: 'm'.repeat(32) });
+const secretsOf = (names: unknown) => ({ app: B.generateSandboxSecrets(names).DB_PASSWORD, worker: 'w'.repeat(32), monitor: 'm'.repeat(32), ops: 'o'.repeat(32) });
 
 describe('API-26 segunda parte del aprovisionamiento (esquema de ejecución): privilegios temporales SIEMPRE revocados', () => {
   const bundle = B.buildBootstrap('sbx1', repo); const secrets = B.generateSandboxSecrets(bundle.names);
@@ -315,7 +315,7 @@ describe('API-26 apply FALLA CERRADO ante un esquema parcial (instalación parci
     expect(c.marks.at(-1)).toEqual(['bootstrap', 'FAILED', 'ER_FK_CANNOT_OPEN_PARENT']); expect(c.marks.some((m) => m[1] === 'COMPLETE')).toBe(false);
   });
   it('éxito: solo tras esquema completo, DDL, cuentas y privilegios se marca COMPLETE el bootstrap; el estado informado es APPLIED (no «completo»: falta finalize)', async () => {
-    const c = scripted({ exists: false }); const r = await B.executeBundle(c, bundle, secrets); expect(r.state).toBe('APPLIED'); expect(c.marks.map((m) => m.slice(0, 2).join(':'))).toEqual(['bootstrap:STARTED', 'account:app:STARTED', 'account:worker:STARTED', 'account:monitor:STARTED', 'account:app:COMPLETE', 'account:worker:COMPLETE', 'account:monitor:COMPLETE', 'bootstrap:COMPLETE']);
+    const c = scripted({ exists: false }); const r = await B.executeBundle(c, bundle, secrets); expect(r.state).toBe('APPLIED'); expect(c.marks.map((m) => m.slice(0, 2).join(':'))).toEqual(['bootstrap:STARTED', 'account:app:STARTED', 'account:worker:STARTED', 'account:monitor:STARTED', 'account:ops:STARTED', 'account:app:COMPLETE', 'account:worker:COMPLETE', 'account:monitor:COMPLETE', 'account:ops:COMPLETE', 'bootstrap:COMPLETE']);
     expect(c.sql.findIndex((x) => /^CREATE USER|^PREPARE/.test(x))).toBeGreaterThan(c.sql.findIndex((x) => /^CREATE TABLE ps_api13_link_attempts/.test(x)));
   });
   it('`apply` solo sobre un sandbox AUSENTE: parcial, aplicado, completo o ajeno → STATE_NOT_ABSENT sin ejecutar nada (jamás se escribe en una base que no es de este sandbox)', async () => {
@@ -337,8 +337,8 @@ describe('API-26 apply FALLA CERRADO ante un esquema parcial (instalación parci
     const report = await B.applySchemaFiles(other, r, ['sql/broken.sql']); expect(report[0].pendingAtEnd).toBe(1); expect(() => B.assertSchemaComplete(report, 'x')).toThrow('TMS_SCHEMA_INCOMPLETE');
     expect(JSON.stringify(report)).not.toMatch(/password=abc|Access denied/); expect(report[0].failures[0]).toEqual({ statement: 'CREATE TABLE tabla_con_secreto (a INT)', code: 'ER_ACCESS_DENIED_ERROR' });
   });
-  it('recuperación segura: `destroy` solo nombra el sandbox (4 sentencias, sus 3 cuentas y su base) y deja el estado ABSENT; un `apply` limpio posterior vuelve a ser posible', async () => {
-    const d: string[] = B.destroyStatements('sbx1'); expect(d).toHaveLength(4); for (const x of d) expect(x).toMatch(/^DROP (USER|DATABASE) IF EXISTS `sandbox_api02_homolog_[wm]?sbx1`/);
+  it('recuperación segura: `destroy` solo nombra el sandbox (5 sentencias, sus 4 cuentas y su base) y deja el estado ABSENT; un `apply` limpio posterior vuelve a ser posible', async () => {
+    const d: string[] = B.destroyStatements('sbx1'); expect(d).toHaveLength(5); for (const x of d) expect(x).toMatch(/^DROP (USER|DATABASE) IF EXISTS `sandbox_api02_homolog_[wmo]?sbx1`/);
     const c = scripted({ exists: false }); await expect(B.executeBundle(c, bundle, secrets)).resolves.toMatchObject({ state: 'APPLIED' });
   });
   it('el runtime NO se activa con un aprovisionamiento incompleto: la sonda `provisioning` exige bootstrap y finalize COMPLETE (y nada más)', async () => {
@@ -387,6 +387,6 @@ describe('API-26 `destroy` exige propiedad y procedencia antes de cualquier DROP
   it('el paquete escribe la propiedad en la MISMA sentencia que crea la base y anota la procedencia de cada cuenta antes de crearla', async () => {
     const b = B.buildBootstrap('sbx1', repo); expect(b.head[0]).toBe("CREATE DATABASE `sandbox_api02_homolog_sbx1` CHARACTER SET utf8mb4 COMMENT 'novalvion-sandbox-owner:homolog-sbx1'");
     const c = scripted({ exists: false }); await B.executeBundle(c, b, secretsOf(b.names)); const first = c.marks.findIndex((m) => m[0] === 'account:app' && m[1] === 'STARTED'); expect(first).toBeGreaterThanOrEqual(0);
-    expect(['account:app', 'account:worker', 'account:monitor'].every((k) => c.steps[k] === 'COMPLETE')).toBe(true);
+    expect(['account:app', 'account:worker', 'account:monitor', 'account:ops'].every((k) => c.steps[k] === 'COMPLETE')).toBe(true);
   });
 });

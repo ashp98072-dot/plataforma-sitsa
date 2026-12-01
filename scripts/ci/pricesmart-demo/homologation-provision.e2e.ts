@@ -27,21 +27,27 @@ describe("API-26 ensayo del aprovisionamiento (MariaDB real)", () => {
     for (const f of [...report.migrations.base, ...report.migrations.migrations, ...report.migrations.confirmations]) expect(f.pendingAtEnd, f.file).toBe(0);
     expect(report.scope.excludedFiles.length).toBeGreaterThan(0); expect(report.scope.excludedFiles.every((x: { module: string }) => x.module)).toBe(true);   // el alcance (módulos NO instalados) queda declarado en el informe
     expect(report.migrations.migrations.some((f: { skippedUse: number }) => f.skippedUse > 0)).toBe(true);   // al menos un archivo del proyecto trae `USE <otra base>`: se omitió, no se ejecutó
-    expect(report.finalState).toMatchObject({ state: "COMPLETE", marker: expect.arrayContaining([{ step: "bootstrap", state: "COMPLETE" }, { step: "finalize", state: "COMPLETE" }, { step: "account:app", state: "COMPLETE" }, { step: "account:worker", state: "COMPLETE" }, { step: "account:monitor", state: "COMPLETE" }]) });
+    expect(report.finalState).toMatchObject({ state: "COMPLETE", marker: expect.arrayContaining([{ step: "bootstrap", state: "COMPLETE" }, { step: "finalize", state: "COMPLETE" }, { step: "account:app", state: "COMPLETE" }, { step: "account:worker", state: "COMPLETE" }, { step: "account:monitor", state: "COMPLETE" }, { step: "account:ops", state: "COMPLETE" }]) });
   });
   it("P3 cuentas REALES y distintas por rol; la de la aplicación pasa la auditoría de privilegios mínimos del runtime (API-20) sobre sus tablas de PriceSmart; ninguna tiene privilegios globales, DELETE, DDL ni GRANT OPTION", () => {
-    for (const role of ["app", "worker", "monitor"]) {
+    for (const role of ["app", "worker", "monitor", "ops"]) {
       const lines = report.grants[role] as string[]; expect(lines.length, role).toBeGreaterThan(1);
       for (const l of lines) { expect(l, `${role}: ${l}`).not.toMatch(/GRANT OPTION|\bDELETE\b|\bDROP\b|\bALTER\b|\bCREATE\b|\bFILE\b|\bSUPER\b|ALL PRIVILEGES/); if (/ ON \*\.\* /.test(l)) expect(l).toMatch(/^GRANT USAGE ON \*\.\* TO /); expect(l).toMatch(/(USAGE ON \*\.\*|ON `sandbox_api02_homolog_r1`\.`[a-z0-9_]+`) TO /); }   // lo único global es USAGE (sin privilegios)
     }
     const tables = Object.keys(RUNTIME_PRIVILEGE_POLICY);
     const appPolicyLines = (report.grants.app as string[]).filter((l) => /USAGE ON \*\.\*/.test(l) || tables.some((t) => l.includes(`\`${t}\``)));
     expect(auditRoleGrants("runtime", appPolicyLines, { schema: "sandbox_api02_homolog_r1" })).toMatchObject({ ok: true, complete: true, findings: [] });
-    expect(new Set([report.names.appUser, report.names.workerUser, report.names.monitorUser]).size).toBe(3);
+    expect(new Set([report.names.appUser, report.names.workerUser, report.names.monitorUser, report.names.opsUser]).size).toBe(4);
   });
   it("P4 MONITOR: sus consultas de vigilancia funcionan y todo lo demás (escribir, leer órdenes/cargas/catálogo) está DENEGADO por el motor", () => {
     for (const [id, v] of Object.entries(report.monitor.queries)) expect(v, id).toBe("OK");
     for (const [id, v] of Object.entries(report.monitor.forbidden)) expect(denied(v), `${id}: ${String(v)}`).toBe(true);
+  });
+  it("P4b OPERACIONES (CIERRE-02B, cuentas REALES): la cuenta de Operaciones lee login, empresa, permisos y bandeja, pero NO órdenes, eventos, outbox, credenciales M2M, reclamos ni mapeo; no escribe identidades, no borra ni crea tablas; la cuenta M2M NO lee identidades ni hashes", () => {
+    for (const [id, v] of Object.entries(report.ops.allowed)) expect(v, id).toBe("OK");
+    for (const [id, v] of Object.entries(report.ops.forbidden)) expect(denied(v), `${id}: ${String(v)}`).toBe(true);
+    for (const [id, v] of Object.entries(report.appIdentity)) expect(denied(v), `app ${id}: ${String(v)}`).toBe(true);
+    expect(report.passwordVariablesCleared).toMatchObject({ o: null });
   });
   it("P5 WORKER: lee y actualiza SOLO las columnas de la cola; no lee la carga cifrada, no inserta ni borra, no ve el catálogo ni el vínculo TMS, no altera el esquema", () => {
     expect(report.worker.allowed).toEqual({ readOutbox: "OK", updateOutboxColumns: "OK" });
@@ -75,7 +81,7 @@ describe("API-26 ensayo del aprovisionamiento (MariaDB real)", () => {
   });
   it("P13 `destroy` exige PROPIEDAD y PROCEDENCIA (MariaDB real): propio → se destruye; base ajena con nombre coincidente (sin comentario, de otro sandbox o con identidad distinta) → DESTROY_REFUSED y nada cambia (ni la base, ni sus datos, ni las cuentas ajenas homónimas)", () => {
     const o = report.ownership;
-    expect(o.own.before).toMatchObject({ state: "APPLIED", schema: 1, accounts: 3 }); expect(o.own.result.threw).toBe(false); expect(o.own.report).toMatchObject({ accounts: ["app", "worker", "monitor"], schema: true, state: "ABSENT" }); expect(o.own.after).toMatchObject({ state: "ABSENT", schema: 0, accounts: 0 });
+    expect(o.own.before).toMatchObject({ state: "APPLIED", schema: 1, accounts: 4 }); expect(o.own.result.threw).toBe(false); expect(o.own.report).toMatchObject({ accounts: ["app", "worker", "monitor", "ops"], schema: true, state: "ABSENT" }); expect(o.own.after).toMatchObject({ state: "ABSENT", schema: 0, accounts: 0 });
     for (const k of ["foreignNoMarker", "otherComment", "otherIdentity"]) { expect(o[k].result, k).toMatchObject({ threw: true, code: "DESTROY_REFUSED", diagnostic: { refused: "FOREIGN" } }); expect(o[k].after, k).toEqual(o[k].before); expect(o[k].before.state).toBe("FOREIGN"); }
     expect(o.foreignNoMarker.before.accounts).toBe(2);   // las cuentas ajenas con los MISMOS nombres siguen ahí
     expect(o.foreignNoMarker.apply).toMatchObject({ threw: true, code: "STATE_NOT_ABSENT", diagnostic: { state: "FOREIGN" } });   // y `apply` tampoco las pisa
@@ -88,7 +94,7 @@ describe("API-26 ensayo del aprovisionamiento (MariaDB real)", () => {
     expect(o.orphans.result).toMatchObject({ threw: true, code: "DESTROY_REFUSED", diagnostic: { refused: "ORPHAN_ACCOUNTS" } }); expect(o.orphans.after).toEqual(o.orphans.before); expect(o.orphans.before).toMatchObject({ schema: 0, accounts: 3 }); expect(o.orphans.apply).toMatchObject({ threw: true, code: "STATE_NOT_ABSENT", diagnostic: { state: "ORPHAN_ACCOUNTS" } });
   });
   it("P15 destrucción INTERRUMPIDA y repetida: con cuentas ya eliminadas se reanuda y termina; repetir la baja sobre un sandbox ausente no hace nada; el señuelo y las cuentas del laboratorio no cambiaron", () => {
-    const o = report.ownership; expect(o.interrupted.before).toMatchObject({ state: "APPLIED", accounts: 1 }); expect(o.interrupted.result.threw).toBe(false); expect(o.interrupted.report).toMatchObject({ accounts: ["monitor"], schema: true }); expect(o.interrupted.after).toMatchObject({ state: "ABSENT", schema: 0, accounts: 0 });
+    const o = report.ownership; expect(o.interrupted.before).toMatchObject({ state: "APPLIED", accounts: 2 }); expect(o.interrupted.result.threw).toBe(false); expect(o.interrupted.report).toMatchObject({ accounts: ["monitor", "ops"], schema: true }); expect(o.interrupted.after).toMatchObject({ state: "ABSENT", schema: 0, accounts: 0 });
     expect(o.repeated.first.threw).toBe(false); expect(o.repeated.second.threw).toBe(false); expect(o.repeated.secondReport).toMatchObject({ state: "ABSENT", schema: false, accounts: [] });
     expect(o.decoyIntact.checksum).toBe(true);
   });
@@ -105,5 +111,5 @@ describe("API-26 ensayo del aprovisionamiento (MariaDB real)", () => {
     expect(f.recovered.result.threw).toBe(false); expect(f.recovered.privileges).toEqual({ schemaWide: false, ensuredTable: true }); expect(f.recovered.after).toMatchObject({ state: "COMPLETE" });
     expect(f.reapplyAfterComplete).toMatchObject({ threw: true, code: "STATE_NOT_APPLIED" }); expect(f.destroyed).toMatchObject({ state: "ABSENT", accounts: 0, tables: 0 });
   });
-  it("P8 DESTRUCCIÓN: la baja elimina la base y las tres cuentas, y NO toca el esquema del laboratorio", () => { expect(report.destroyed).toEqual({ schemas: 0, accounts: 0, labSchemaIntact: 1 }); });
+  it("P8 DESTRUCCIÓN: la baja elimina la base y las cuatro cuentas, y NO toca el esquema del laboratorio", () => { expect(report.destroyed).toEqual({ schemas: 0, accounts: 0, labSchemaIntact: 1 }); });
 });

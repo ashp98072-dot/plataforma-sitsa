@@ -16,6 +16,15 @@ on:
       - 'scripts/sandbox-config.mjs'
       - 'scripts/start-hostinger.mjs'
       - 'src/instrumentation.ts'
+      - 'src/middleware.ts'
+      - 'src/lib/proceso-rol*.ts'
+      - 'src/lib/session.ts'
+      - 'src/lib/auth.ts'
+      - 'src/lib/empresas.ts'
+      - 'src/lib/permisos.ts'
+      - 'src/lib/tenant.ts'
+      - 'src/components/tms/solicitudes-clientes-bandeja.tsx'
+      - 'src/app/api/empresas/*/tms/solicitudes-clientes/**'
       - 'src/lib/db.ts'
       - 'src/lib/sandbox-db.ts'
       - 'docs/integraciones/pricesmart/**'
@@ -73,7 +82,7 @@ jobs:
       - run: npm ci
 
       - name: Pruebas unitarias de PriceSmart (puertos simulados)
-        run: npx vitest run --config vitest.config.mts src/lib/integrations/pricesmart "src/app/api/integrations/pricesmart" --maxWorkers=1
+        run: npx vitest run --config vitest.config.mts src/lib/integrations/pricesmart "src/app/api/integrations/pricesmart" src/lib/proceso-rol.test.ts --maxWorkers=1
 
       - name: E2E de PriceSmart con MariaDB 11.8.9 desechable
         env:

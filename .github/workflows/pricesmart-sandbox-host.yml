@@ -155,6 +155,9 @@ jobs:
             "${{ matrix.arq }}" "$IDLE_APP" "$PEAK_APP" "$IDLE_DB" "$PEAK_DB" "$(sudo du -sm /opt/pricesmart-sandbox | cut -f1)" "$(sudo du -sm /var/lib/pricesmart-sandbox-mysql | cut -f1)" | tee "$EV/recursos.json"
           systemctl is-active --quiet pricesmart-sandbox
 
+      - name: Proceso de Operaciones (CIERRE-02B) — usuario, unidad, cuenta SQL y secretos propios; solo loopback; RAM y CPU de ambos procesos
+        run: sudo env EV="$EV" bash "$PR/operaciones.sh"
+
       - name: Monitoreo (cuenta monitor, solo contadores)
         run: |
           sudo systemctl start pricesmart-sandbox-monitoreo.service

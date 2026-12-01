@@ -224,7 +224,7 @@ async function rehearseHomologation() {
   const state = readState(); const { m } = state; const B = await import('../pricesmart-homologation/bundle.mjs'); const mysql = (await import('mysql2/promise')).default;
   const bundle = B.buildBootstrap('r1', repoRoot); const names = bundle.names;
   const sandboxSecrets = B.generateSandboxSecrets(names);   // formato exigido por validateSandboxConfig (internos del sandbox; no son credenciales de PriceSmart)
-  const secrets = { app: sandboxSecrets.DB_PASSWORD, worker: crypto.randomBytes(24).toString('hex'), monitor: crypto.randomBytes(24).toString('hex') };
+  const secrets = { app: sandboxSecrets.DB_PASSWORD, worker: crypto.randomBytes(24).toString('hex'), monitor: crypto.randomBytes(24).toString('hex'), ops: crypto.randomBytes(24).toString('hex') };
   const step = (x) => { if (process.env.PS_DEMO_DEBUG) console.error(`[rehearse] ${x}`); };
   const admin = await adminConn(m); const report = { names, errors: {} }; step('conectado');
   try {
@@ -250,16 +250,28 @@ async function rehearseHomologation() {
   const finalized = await B.finalizeBundle(admin, bundle, { repo: repoRoot, sandboxRoot: root, sandboxSecrets, dbPort: m.port, tmpDir: m.tmpDir }); step('esquema de ejecución y privilegios finales aplicados');
   report.runtimeSchemaStep = finalized.runtimeSchemaStep; report.ensuredGrants = finalized.ensuredGrants; report.migrations = finalized.migrations; report.scope = finalized.scope;
   report.finalState = { ...(await B.preflightProvision(admin, names)), marker: (await admin.query(`SELECT step, state FROM \`${names.schema}\`.ps_homolog_provisioning ORDER BY step`))[0] };
-  report.passwordVariablesCleared = (await admin.query('SELECT @ps_app_pw AS a, @ps_worker_pw AS w, @ps_monitor_pw AS m'))[0][0];
+  report.passwordVariablesCleared = (await admin.query('SELECT @ps_app_pw AS a, @ps_worker_pw AS w, @ps_monitor_pw AS m, @ps_ops_pw AS o'))[0][0];
   try { await B.executeBundle(admin, bundle, secrets); report.secondApply = 'NO_ERROR'; } catch (e) { report.secondApply = e.code ?? e.errno ?? 'ERR'; }   // la base ya existe: la reaplicación FALLA
   report.grants = {};
-  for (const [role, key] of [['app', 'appUser'], ['worker', 'workerUser'], ['monitor', 'monitorUser']]) report.grants[role] = (await admin.query(`SHOW GRANTS FOR \`${names[key]}\`@\`127.0.0.1\``))[0].map((r) => String(Object.values(r)[0]).replace(/IDENTIFIED BY PASSWORD '[^']*'/, 'IDENTIFIED BY PASSWORD <oculto>'));
+  for (const [role, key] of [['app', 'appUser'], ['worker', 'workerUser'], ['monitor', 'monitorUser'], ['ops', 'opsUser']]) report.grants[role] = (await admin.query(`SHOW GRANTS FOR \`${names[key]}\`@\`127.0.0.1\``))[0].map((r) => String(Object.values(r)[0]).replace(/IDENTIFIED BY PASSWORD '[^']*'/, 'IDENTIFIED BY PASSWORD <oculto>'));
   const connect = (user, password) => mysql.createConnection({ host: '127.0.0.1', port: m.port, user, password, database: names.schema });
   const attempt = async (c, sql, params = []) => { try { await c.query(sql, params); return 'OK'; } catch (e) { return e.errno ?? String(e.code); } };
   step('grants leídos'); const monitor = await connect(names.monitorUser, secrets.monitor); step('monitor conectado'); report.monitor = { queries: {}, forbidden: {} };
   for (const [id, sql] of Object.entries(B.MONITORING_QUERIES)) report.monitor.queries[id] = await attempt(monitor, sql, sql.includes('?') ? [0] : []);
   for (const [id, sql] of Object.entries({ insertOutbox: 'INSERT INTO ps_api01_outbox (environment) VALUES (1)', updateOutbox: "UPDATE ps_api01_outbox SET status = 'DONE'", selectOrders: 'SELECT * FROM ps_api01_orders', selectPayloadViaEvents: 'SELECT payload_ciphertext FROM ps_api01_orders', deleteCounters: 'DELETE FROM ps_api11_rate_counters', selectIntegrations: 'SELECT * FROM ps_api11_integrations' })) report.monitor.forbidden[id] = await attempt(monitor, sql);
   await monitor.end();
+  // CIERRE-02B — cuentas REALES: Operaciones lee solo lo suyo; la cuenta M2M (app) no lee identidades ni hashes del personal.
+  const opsConn = await connect(names.opsUser, secrets.ops); const appConn = await connect(names.appUser, secrets.app); report.ops = { allowed: {}, forbidden: {} }; report.appIdentity = {};
+  for (const [id, sql] of Object.entries({ loginColumns: 'SELECT id, username, password_hash, salt, rol_global, activo, acceso_todas_empresas FROM usuarios LIMIT 1', empresas: 'SELECT id, slug, modulos_json FROM empresas LIMIT 1',
+    permisos: 'SELECT modulo, puede_ver FROM usuario_modulo WHERE empresa_id IS NULL LIMIT 1', bandeja: 'SELECT HEX(order_id), status, ack_at FROM ps_api13_link_jobs LIMIT 1', entorno: 'SELECT sandbox_id FROM novalvion_environment' }))
+    report.ops.allowed[id] = await attempt(opsConn, sql);
+  for (const [id, sql] of Object.entries({ ordenes: 'SELECT payload_ciphertext FROM ps_api01_orders', eventos: 'SELECT * FROM ps_api01_events', outbox: 'SELECT * FROM ps_api01_outbox', credencialesM2M: 'SELECT * FROM ps_api11_integrations',
+    reclamos: 'SELECT claim_token FROM ps_api12_tms_links', mapeo: 'SELECT * FROM ps_api12_tms_mapping', actualizarUsuarios: "UPDATE usuarios SET rol_global = 'Admin' WHERE id = 0", insertarUsuarios: "INSERT INTO usuarios (username, password_hash, salt) VALUES ('x', 'x', 'x')",
+    borrarVinculos: 'DELETE FROM ps_api13_link_jobs WHERE 1 = 0', ddl: 'CREATE TABLE ops_x (id INT)', otraColumnaSolicitud: 'SELECT observaciones FROM tms_solicitudes_cliente LIMIT 1' }))
+    report.ops.forbidden[id] = await attempt(opsConn, sql);
+  for (const [id, sql] of Object.entries({ hashes: 'SELECT password_hash, salt FROM usuarios', usuarios: 'SELECT id FROM usuarios', empresas: 'SELECT id FROM empresas', permisos: 'SELECT modulo FROM usuario_modulo' }))
+    report.appIdentity[id] = await attempt(appConn, sql);
+  await opsConn.end(); await appConn.end();
   const worker = await connect(names.workerUser, secrets.worker); report.worker = { forbidden: {} };
   for (const [id, sql] of Object.entries({ readPayload: 'SELECT payload_ciphertext FROM ps_api01_orders', insertOutbox: 'INSERT INTO ps_api01_outbox (environment) VALUES (1)', deleteOutbox: 'DELETE FROM ps_api01_outbox', readIntegrations: 'SELECT * FROM ps_api11_integrations', writeLinks: "UPDATE ps_api12_tms_links SET claim_token = claim_token", dropTable: 'DROP TABLE ps_api01_outbox' })) report.worker.forbidden[id] = await attempt(worker, sql);
   report.worker.allowed = { readOutbox: await attempt(worker, 'SELECT status, attempts FROM ps_api01_outbox'), updateOutboxColumns: await attempt(worker, "UPDATE ps_api01_outbox SET attempts = attempts WHERE 1 = 0") };
@@ -284,7 +296,7 @@ async function rehearseHomologation() {
   fs.writeFileSync(path.join(sab, 'sql', 'broken.sql'), 'CREATE TABLE ok_t (id INT);\nCREATE TABLE bad_t (a INT DEFAULT \'no-es-entero\');\n');
   fs.writeFileSync(path.join(sab, 'sql', 'deferred.sql'), 'CREATE TABLE dep_t (a INT, FOREIGN KEY (a) REFERENCES no_existe_xyz(id));\n');   // falla por DEPENDENCIA (tabla padre ausente): diferible en apply, inaceptable en finalize
   for (const f of B.tmsSchemaPhases(repoRoot).base) fs.copyFileSync(path.join(repoRoot, f), path.join(sab, f));   // el esquema BASE real + una sentencia diferida propia
-  const secretsFor = () => ({ app: B.generateSandboxSecrets(B.homologNames('r4')).DB_PASSWORD, worker: crypto.randomBytes(24).toString('hex'), monitor: crypto.randomBytes(24).toString('hex') });
+  const secretsFor = () => ({ app: B.generateSandboxSecrets(B.homologNames('r4')).DB_PASSWORD, worker: crypto.randomBytes(24).toString('hex'), monitor: crypto.randomBytes(24).toString('hex'), ops: crypto.randomBytes(24).toString('hex') });
   const failureOf = async (fn) => { try { await fn(); return { threw: false }; } catch (e) { return { threw: true, name: e.name, code: e.code ?? e.errno ?? 'ERR', diagnostic: e.diagnostic ?? null }; } };
   const inspect = async (nm) => {
     const state = await B.preflightProvision(admin, nm); const marker = state.state === 'ABSENT' || state.state === 'FOREIGN' ? [] : (await admin.query(`SELECT step, state, detail FROM \`${nm.schema}\`.ps_homolog_provisioning`))[0];
@@ -317,7 +329,7 @@ async function rehearseHomologation() {
   // C) fallos en FINALIZE sobre un sandbox APLICADO: privilegios temporales revocados, sin privilegios finales, marcador FAILED; luego recuperación real.
   const nmC = B.homologNames('r4'); const bC = B.buildBootstrap('r4', repoRoot); const sandboxSecretsC = B.generateSandboxSecrets(nmC); const rootC = path.join(m.runDir, 'homolog-root-r4'); fs.rmSync(rootC, { recursive: true, force: true }); fs.mkdirSync(path.join(rootC, 'uploads'), { recursive: true });
   fs.writeFileSync(path.join(rootC, 'isolation.json'), JSON.stringify(B.buildIsolationManifest(nmC, sandboxSecretsC, { dbPort: m.port })));
-  await B.executeBundle(admin, bC, { app: sandboxSecretsC.DB_PASSWORD, worker: crypto.randomBytes(24).toString('hex'), monitor: crypto.randomBytes(24).toString('hex') }, { tms: { repo: repoRoot, files: B.tmsSchemaPhases(repoRoot).base } });
+  await B.executeBundle(admin, bC, { app: sandboxSecretsC.DB_PASSWORD, worker: crypto.randomBytes(24).toString('hex'), monitor: crypto.randomBytes(24).toString('hex'), ops: crypto.randomBytes(24).toString('hex') }, { tms: { repo: repoRoot, files: B.tmsSchemaPhases(repoRoot).base } });
   const grantsOf = async (u) => (await admin.query(`SHOW GRANTS FOR \`${u}\`@\`127.0.0.1\``))[0].map((r) => String(Object.values(r)[0]).replace(/IDENTIFIED BY PASSWORD '[^']*'/, '<oculto>'));
   const privileges = async () => { const g = await grantsOf(nmC.appUser); return { schemaWide: g.some((l) => /ON `sandbox_api02_homolog_r4`\.\* /.test(l)), ensuredTable: g.some((l) => /`tms_plan_paradas`|`tms_parada_confirmaciones`/.test(l)) }; };
   const fin = (extra) => B.finalizeBundle(admin, bC, { repo: repoRoot, sandboxRoot: rootC, sandboxSecrets: sandboxSecretsC, dbPort: m.port, tmpDir: m.tmpDir, ...extra });
@@ -332,7 +344,7 @@ async function rehearseHomologation() {
   const raw5 = async () => { for (const sql of B.destroyStatements('r5')) await admin.query(sql); };
   const snap5 = async () => ({ state: (await B.preflightProvision(admin, nm5)).state, schema: Number((await admin.query('SELECT COUNT(*) n FROM information_schema.SCHEMATA WHERE SCHEMA_NAME = ?', [nm5.schema]))[0][0].n),
     accounts: Number((await admin.query("SELECT COUNT(DISTINCT GRANTEE) n FROM information_schema.USER_PRIVILEGES WHERE GRANTEE LIKE ?", [`%homolog_%r5%`]))[0][0].n) });
-  const apply5 = () => B.executeBundle(admin, B.buildBootstrap('r5', repoRoot), { app: B.generateSandboxSecrets(nm5).DB_PASSWORD, worker: crypto.randomBytes(24).toString('hex'), monitor: crypto.randomBytes(24).toString('hex') }, { tms: { repo: repoRoot, files: B.tmsSchemaPhases(repoRoot).base } });
+  const apply5 = () => B.executeBundle(admin, B.buildBootstrap('r5', repoRoot), { app: B.generateSandboxSecrets(nm5).DB_PASSWORD, worker: crypto.randomBytes(24).toString('hex'), monitor: crypto.randomBytes(24).toString('hex'), ops: crypto.randomBytes(24).toString('hex') }, { tms: { repo: repoRoot, files: B.tmsSchemaPhases(repoRoot).base } });
   await raw5();
   // E1) sandbox propio completo → se destruye
   await apply5(); own.own = { before: await snap5() }; own.own.result = await failureOf(async () => { own.own.report = await B.destroySandbox(admin, 'r5'); }); own.own.after = await snap5();
@@ -469,7 +481,8 @@ async function prepareHomologBoot() {
   const state = readState(); const { m } = state; const B = await import('../pricesmart-homologation/bundle.mjs');
   const admin = await adminConn(m); const n = 'test1'; const names = B.homologNames(n);
   for (const sql of B.destroyStatements(n)) await admin.query(sql);
-  const sandboxSecrets = B.generateSandboxSecrets(names); const secrets = { app: sandboxSecrets.DB_PASSWORD, worker: crypto.randomBytes(24).toString('hex'), monitor: crypto.randomBytes(24).toString('hex') };
+  const sandboxSecrets = B.generateSandboxSecrets(names); const opsSecrets = B.generateSandboxSecrets(names);   // CIERRE-02B: secretos PROPIOS del proceso de Operaciones (AUTH_SECRET distinto)
+  const secrets = { app: sandboxSecrets.DB_PASSWORD, worker: crypto.randomBytes(24).toString('hex'), monitor: crypto.randomBytes(24).toString('hex'), ops: opsSecrets.DB_PASSWORD };
   const bundle = B.buildBootstrap(n, repoRoot);
   await B.executeBundle(admin, bundle, secrets, { tms: { repo: repoRoot, files: B.tmsSchemaPhases(repoRoot).base } });
   const root = path.join(m.runDir, 'hb-root'); fs.rmSync(root, { recursive: true, force: true }); fs.mkdirSync(path.join(root, 'uploads'), { recursive: true });
@@ -493,7 +506,10 @@ async function prepareHomologBoot() {
   await admin.query(`CREATE USER \`${owner}\`@\`127.0.0.1\` IDENTIFIED BY '${ownerPw}'`); await admin.query(`GRANT ALL PRIVILEGES ON \`${names.schema}\`.* TO \`${owner}\`@\`127.0.0.1\``); await admin.query(`GRANT PROCESS ON *.* TO \`${owner}\`@\`127.0.0.1\``);
   await admin.end();
   const killFile = path.join(m.runDir, 'hb-killswitch'); fs.writeFileSync(killFile, 'ON\n');
-  const hb = { names, root, secrets, sandboxSecrets, empresas, owner: { user: owner, password: ownerPw }, killFile, syntheticKey: crypto.randomBytes(32).toString('hex') };
+  // CIERRE-02B: raíz y manifiesto de aislamiento PROPIOS del proceso de Operaciones (su cuenta SQL y sus secretos), como `provision.mjs init-ops-secrets`.
+  const opsRoot = path.join(m.runDir, 'hb-ops-root'); fs.rmSync(opsRoot, { recursive: true, force: true }); fs.mkdirSync(path.join(opsRoot, 'uploads'), { recursive: true });
+  fs.writeFileSync(path.join(opsRoot, 'isolation.json'), JSON.stringify(B.buildIsolationManifest(names, opsSecrets, { dbPort: m.port, dbUser: names.opsUser })));
+  const hb = { names, root, secrets, sandboxSecrets, opsRoot, opsSecrets, empresas, owner: { user: owner, password: ownerPw }, killFile, syntheticKey: crypto.randomBytes(32).toString('hex') };
   state.demo = { ...(state.demo ?? {}), hb }; writeState(state);
   fs.writeFileSync(path.join(m.runDir, 'state-hb.json'), JSON.stringify({ app: { port: 0 }, demo: { labKey: hb.syntheticKey, empresas, staff: { id: 0, username: 'ops.hb' } } }));
   console.log(JSON.stringify({ homologBoot: names.schema }));
@@ -542,7 +558,58 @@ function hbVitestEnv(scenario, extra = {}) {
     PS_HB_SCENARIO: scenario, PS_HB_KILLFILE: hb.killFile, PS_HB_WORKER_USER: hb.names.workerUser, PS_HB_LOG: path.join(m.runDir, `next-hb-${scenario}.log`), ...(hbProc?.pid ? { PS_HB_APP_PID: String(hbProc.pid) } : {}),
     // CIERRE-02: la CUENTA RESTRINGIDA real de la aplicación (la misma que usa la app) para la prueba de reversión en proceso. El indicador de restauración lo publica la PRUEBA
     // como root (sudo sin contraseña del runner desechable) en su ruta FIJA /var/lib/pricesmart-sandbox-estado: no hay variable que lo redirija.
-    PS_HB_APP_USER: hb.names.appUser, PS_HB_APP_PASSWORD: hb.secrets.app, ...extra };
+    PS_HB_APP_USER: hb.names.appUser, PS_HB_APP_PASSWORD: hb.secrets.app,
+    // CIERRE-02B: proceso y cuenta de Operaciones (las pruebas de Operaciones se hacen CONTRA ese proceso y, en proceso, con esa cuenta restringida).
+    PS_HB_OPS_USER: hb.names.opsUser, PS_HB_OPS_PASSWORD: hb.secrets.ops, ...(opsProc?.pid ? { PS_HB_OPS_PORT: String(opsPort), PS_HB_OPS_PID: String(opsProc.pid) } : {}), ...extra };
+}
+
+// ===== CIERRE-02B — proceso de OPERACIONES: el MISMO artefacto (`next build`) con su propia cuenta SQL, raíz, secretos y rol, solo en loopback =====
+let opsProc = null; let opsPort = 0;
+/** OP.12: el proceso de Operaciones con cada configuración PROHIBIDA debe terminar sin servir. Se registra si llegó a servir /login (200) y si terminó solo. */
+async function probarArranquesRechazados() {
+  const { m } = readState(); const hb = ST.demo.hb; const casos = { rolDesconocido: { NOVALVION_PROCESS_ROLE: 'ADMIN' }, worker: { PS_HOMOLOG_WORKER_USER: hb.names.workerUser },
+    runtimeHabilitado: { PRICESMART_RUNTIME_MODE: 'ENABLED' }, laboratorio: { PRICESMART_LAB_DEMO: 'SINTETICO-LOCAL-SIN-PRODUCCION' } };
+  const out = {};
+  for (const [caso, extra] of Object.entries(casos)) {
+    const port = await freePort(); const logFile = path.join(m.runDir, `next-ops-rechazo-${caso}.log`); const fd = fs.openSync(logFile, 'a');
+    const proc = cp.spawn(process.execPath, [path.join(repoRoot, 'scripts', 'start-sandbox.mjs')], { cwd: repoRoot, env: { ...opsEnv(port), ...extra }, detached: true, stdio: ['ignore', fd, fd] }); fs.closeSync(fd);
+    let sirvio = false;
+    for (let i = 0; i < 60 && proc.exitCode === null && proc.signalCode === null && !sirvio; i++) { try { const r = await fetch(`http://${HOST}:${port}/login`, { redirect: 'manual' }); if (r.status === 200) sirvio = true; } catch { /* no escucha */ } await sleep(1000); }
+    const termino = proc.exitCode !== null || proc.signalCode !== null; if (!termino) { try { process.kill(-proc.pid, 'SIGKILL'); } catch { /* ok */ } }
+    out[caso] = { sirvio, termino, codigo: proc.exitCode }; log(`arranque de Operaciones con «${caso}»: ${JSON.stringify(out[caso])}`);
+  }
+  fs.writeFileSync(path.join(m.runDir, 'ops-arranque-rechazado.json'), JSON.stringify(out));
+}
+function opsEnv(port) {
+  const { m } = readState(); const hb = ST.demo.hb;
+  return { PATH: `${path.dirname(process.execPath)}:/usr/local/bin:/usr/bin:/bin`, HOME: m.homeDir, TMPDIR: m.tmpDir, LANG: 'C.UTF-8', NODE_ENV: 'production', PORT: String(port), NOVALVION_ENV: 'sandbox', NOVALVION_PROCESS_ROLE: 'OPERACIONES',
+    SANDBOX_ID: hb.names.sandboxId, SANDBOX_ROOT: hb.opsRoot, NEXT_TELEMETRY_DISABLED: '1', DB_HOST: HOST, DB_PORT: String(m.port), DB_NAME: hb.names.schema, DB_USER: hb.names.opsUser, ...hb.opsSecrets,
+    CB2_PUBLIC_ORIGIN: 'https://localhost', EMPRESA_DOMINIOS: '{"localhost":"kt-monaco"}', UPLOAD_DIR: path.join(hb.opsRoot, 'uploads'),
+    PRICESMART_RUNTIME_MODE: 'DISABLED', PRICESMART_RUNTIME_ENVIRONMENT: 'sandbox', PRICESMART_DB_SCHEMA: hb.names.schema, PRICESMART_DB_RUNTIME_USER: hb.names.opsUser };
+}
+async function startOpsApp() {
+  const { m } = readState(); opsPort = await freePort(); const logFile = path.join(m.runDir, 'next-ops.log'); const fd = fs.openSync(logFile, 'a');
+  opsProc = cp.spawn(process.execPath, [path.join(repoRoot, 'scripts', 'start-sandbox.mjs')], { cwd: repoRoot, env: opsEnv(opsPort), detached: true, stdio: ['ignore', fd, fd] }); fs.closeSync(fd);
+  for (let i = 0; i < 180; i++) {
+    if (opsProc.exitCode !== null) throw new Error(`El proceso de Operaciones terminó: ${tailOf(logFile, 30)}`);
+    try { const r = await fetch(`http://${HOST}:${opsPort}/login`, { redirect: 'manual' }); if (r.status < 500) { log(`proceso de Operaciones en http://${HOST}:${opsPort} (next start)`); return; } } catch { /* aún no */ }
+    await sleep(1000);
+  }
+  throw new Error(`El proceso de Operaciones no respondió: ${tailOf(logFile, 30)}`);
+}
+/** RAM (RSS) y CPU acumulada de un árbol de procesos (el lanzador y sus hijos), desde /proc. */
+function medirArbol(pid) {
+  const r = cp.spawnSync('ps', ['-o', 'pid=,ppid=,rss=,pcpu=,etimes=', '-e'], { encoding: 'utf8' }); if (r.status !== 0) return null;
+  const filas = r.stdout.trim().split('\n').map((l) => l.trim().split(/\s+/).map(Number)); const hijos = new Map(); for (const [p, pp] of filas) hijos.set(pp, [...(hijos.get(pp) ?? []), p]);
+  const arbol = new Set([pid]); const cola = [pid]; while (cola.length) for (const h of hijos.get(cola.shift()) ?? []) if (!arbol.has(h)) { arbol.add(h); cola.push(h); }
+  const sel = filas.filter(([p]) => arbol.has(p)); return { procesos: sel.length, rssMb: Math.round(sel.reduce((a, f) => a + f[2], 0) / 1024), cpuPct: Math.round(sel.reduce((a, f) => a + f[3], 0) * 10) / 10 };
+}
+async function stopOpsApp() {
+  if (!opsProc?.pid) return 'sin proceso'; const proc = opsProc; opsProc = null;
+  try { process.kill(-proc.pid, 'SIGTERM'); } catch { /* ya terminó */ }
+  for (let i = 0; i < 40 && proc.exitCode === null && proc.signalCode === null; i++) await sleep(250);
+  const clean = proc.exitCode !== null || proc.signalCode !== null; if (!clean) { try { process.kill(-proc.pid, 'SIGKILL'); } catch { /* ok */ } }
+  return clean ? 'detenido' : 'forzado';
 }
 /** CIERRE-02 — operación interna de Operaciones en el sandbox de homologación (se ejecuta tras las pruebas de arranque del mismo escenario). */
 const OPERACION_E2E = ['scripts/ci/pricesmart-demo/operacion-homologacion.e2e.ts'];
@@ -600,8 +667,17 @@ async function runProductionStartScenarios(demoCfg, file, enabled, synthetic) {
     try {
       fs.writeFileSync(ST.demo.hb.killFile, 'ON\n'); await startHbApp(extra, { logName: `next-hb-${scenario}.log`, prod: true });
       if (vitest(demoCfg, file, hbVitestEnv(scenario), ['--reporter=verbose']) !== 0) code = 1;
-      // CIERRE-02 O-1 (OP.10): con `next start` y el runtime DESHABILITADO, Operaciones sigue reconociendo/resolviendo lo YA recibido, sin aceptar órdenes ni despachar.
-      if (scenario === 'prod-disabled' && vitest(demoCfg, OPERACION_E2E, hbVitestEnv(scenario), ['--reporter=verbose']) !== 0) code = 1;
+      // CIERRE-02/02B: con `next start` y el runtime M2M DESHABILITADO, el PROCESO DE OPERACIONES (mismo artefacto, su cuenta y su rol) atiende la bandeja, «Reconocer» y las
+      // resoluciones de lo YA recibido (OP.2–OP.11), sin aceptar órdenes ni despachar. Se miden RAM y CPU de ambos procesos.
+      if (scenario === 'prod-disabled') {
+        try {
+          await probarArranquesRechazados(); await startOpsApp();
+          if (vitest(demoCfg, OPERACION_E2E, hbVitestEnv(scenario), ['--reporter=verbose']) !== 0) code = 1;
+          const medidas = { m2m: hbProc?.pid ? medirArbol(hbProc.pid) : null, operaciones: opsProc?.pid ? medirArbol(opsProc.pid) : null };
+          log('MEDIDAS-PROCESOS', JSON.stringify(medidas)); fs.writeFileSync(path.join(readState().m.runDir, 'medidas-procesos.json'), JSON.stringify(medidas));
+        } catch (e) { console.error(`[ps-linux] ERROR en el proceso de Operaciones: ${e.message}`); code = 1; }
+        finally { log(`proceso de Operaciones: ${await stopOpsApp()}`); }
+      }
     } catch (e) { console.error(`[ps-linux] ERROR en el escenario «${scenario}»: ${e.message}`); code = 1; }
     finally { await stopHbApp(); }
   }

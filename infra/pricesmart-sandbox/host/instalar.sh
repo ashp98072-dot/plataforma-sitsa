@@ -40,6 +40,8 @@ DIR_SCRIPT="$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")"
 . "$DIR_SCRIPT/versiones.env"
 
 ROOT=/opt/pricesmart-sandbox; APP=$ROOT/app; SBX=$ROOT/sandbox; HOSTDIR=$ROOT/host
+# CIERRE-02B: proceso de OPERACIONES (mismo artefacto $APP; su usuario, su raíz, su cuenta SQL y su puerto, solo loopback; nunca en nginx).
+SBX_OPS=$ROOT/operaciones; U_OPS=pricesmart-ops; G_CODIGO=pricesmart-codigo; OPS_PORT=3101
 ETC=/etc/pricesmart-sandbox; ESTADO=/var/lib/pricesmart-sandbox-instalador; BUILD=/var/lib/pricesmart-build
 RESPALDOS=/var/backups/pricesmart-sandbox; DATADIR=/var/lib/pricesmart-sandbox-mysql; LOGDB=/var/log/pricesmart-sandbox-mysql
 U_APP=pricesmart-sandbox; U_BUILD=pricesmart-build; U_EXPORT=pricesmart-export
@@ -293,7 +295,15 @@ fase_usuarios() {
   id "$U_APP" >/dev/null 2>&1 || useradd --system --gid "$U_APP" --home-dir /nonexistent --no-create-home --shell /usr/sbin/nologin "$U_APP"
   id "$U_BUILD" >/dev/null 2>&1 || useradd --system --user-group --home-dir "$BUILD" --create-home --shell /usr/sbin/nologin "$U_BUILD"
   getent group "$U_EXPORT" >/dev/null || groupadd --system "$U_EXPORT"
-  install -d -o root -g "$U_APP" -m 0750 "$ROOT" "$APP" "$SBX"
+  # CIERRE-02B: usuario propio del proceso de Operaciones y grupo SOLO de lectura del código (ambos procesos leen $APP; ninguno lee la raíz del otro).
+  getent group "$U_OPS" >/dev/null || groupadd --system "$U_OPS"
+  id "$U_OPS" >/dev/null 2>&1 || useradd --system --gid "$U_OPS" --home-dir /nonexistent --no-create-home --shell /usr/sbin/nologin "$U_OPS"
+  getent group "$G_CODIGO" >/dev/null || groupadd --system "$G_CODIGO"
+  usermod -aG "$G_CODIGO" "$U_APP"; usermod -aG "$G_CODIGO" "$U_OPS"
+  id -nG "$U_OPS" | tr ' ' '\n' | grep -qx "$U_APP" && fallar "el usuario de Operaciones no puede pertenecer al grupo de la aplicación M2M"
+  install -d -o root -g "$G_CODIGO" -m 0750 "$ROOT" "$APP"
+  install -d -o root -g "$U_APP" -m 0750 "$SBX"
+  install -d -o root -g "$U_OPS" -m 0750 "$SBX_OPS"; install -d -o "$U_OPS" -g "$U_OPS" -m 0700 "$SBX_OPS/uploads"
   install -d -o root -g root -m 0755 "$HOSTDIR"
   install -d -o "$U_APP" -g "$U_APP" -m 0700 "$SBX/uploads"
   install -d -o root -g root -m 0750 "$ETC"; install -d -o root -g root -m 0700 "$ETC/tls" "$ESTADO"
@@ -375,13 +385,13 @@ fase_app() {
 # dejar temporales de herramientas (p. ej. node_modules/.vite-temp, creado con permisos amplios: detectado en el CI del host).
 endurecer_app() {
   rm -rf "$APP/node_modules/.vite-temp" "$APP/node_modules/.cache"
-  chown -R root:"$U_APP" "$APP"; chmod -R u=rwX,g=rX,o= "$APP"
+  chown -R root:"$G_CODIGO" "$APP"; chmod -R u=rwX,g=rX,o= "$APP"   # CIERRE-02B: legible por ambos procesos (grupo de código), escribible por nadie
 }
 
 provision() {   # provision.mjs con un entorno MÍNIMO (sin marcas de producción ni de laboratorio)
   local cmd=$1; shift
   ( cd "$APP" && env -i PATH=/usr/bin:/bin HOME=/nonexistent PS_HOMOLOG_ADMIN_USER="$ADMIN_DB" PS_HOMOLOG_ADMIN_PASSWORD="$(cat "$ETC/instalador-admin.secret")" \
-      PS_HOMOLOG_PROVISION_ACK="$ACK_APROVISIONAR" PS_HOMOLOG_APP_PASSWORD="${PS_APP_PW:-}" PS_HOMOLOG_WORKER_PASSWORD="${PS_WORKER_PW:-}" PS_HOMOLOG_MONITOR_PASSWORD="${PS_MONITOR_PW:-}" \
+      PS_HOMOLOG_PROVISION_ACK="$ACK_APROVISIONAR" PS_HOMOLOG_APP_PASSWORD="${PS_APP_PW:-}" PS_HOMOLOG_WORKER_PASSWORD="${PS_WORKER_PW:-}" PS_HOMOLOG_MONITOR_PASSWORD="${PS_MONITOR_PW:-}" PS_HOMOLOG_OPS_PASSWORD="${PS_OPS_PW:-}" \
       /usr/bin/node scripts/ci/pricesmart-homologation/provision.mjs "$cmd" --n "$N" --db-port "$DB_PORT" "$@" )
 }
 estado_aprov() { provision status | /usr/bin/node -e "let s='';process.stdin.on('data',d=>s+=d).on('end',()=>console.log(JSON.parse(s).state))"; }
@@ -393,7 +403,12 @@ fase_aprovisionar() {
     chown root:"$U_APP" "$SBX/isolation.json"; chmod 0640 "$SBX/isolation.json"
   fi
   for s in worker monitor; do [[ -s "$ETC/$s.secret" ]] || { openssl rand -hex 24 > "$ETC/$s.secret"; chmod 0600 "$ETC/$s.secret"; }; done
-  PS_APP_PW=$(sed -n 's/^DB_PASSWORD=//p' "$ETC/secretos.env"); PS_WORKER_PW=$(cat "$ETC/worker.secret"); PS_MONITOR_PW=$(cat "$ETC/monitor.secret")
+  # CIERRE-02B: secretos y manifiesto PROPIOS del proceso de Operaciones (su contraseña SQL y un AUTH_SECRET distinto del proceso M2M).
+  if [[ ! -f "$ETC/operaciones-secretos.env" ]]; then
+    ( cd "$APP" && env -i PATH=/usr/bin:/bin HOME=/nonexistent /usr/bin/node scripts/ci/pricesmart-homologation/provision.mjs init-ops-secrets --n "$N" --root "$SBX_OPS" --out-env "$ETC/operaciones-secretos.env" --db-port "$DB_PORT" ) >/dev/null
+    chown root:"$U_OPS" "$SBX_OPS/isolation.json"; chmod 0640 "$SBX_OPS/isolation.json"; chown "$U_OPS:$U_OPS" "$SBX_OPS/uploads"; chmod 0700 "$SBX_OPS/uploads"
+  fi
+  PS_APP_PW=$(sed -n 's/^DB_PASSWORD=//p' "$ETC/secretos.env"); PS_WORKER_PW=$(cat "$ETC/worker.secret"); PS_MONITOR_PW=$(cat "$ETC/monitor.secret"); PS_OPS_PW=$(sed -n 's/^DB_PASSWORD=//p' "$ETC/operaciones-secretos.env")
   local st; st=$(con_admin_desbloqueada estado_aprov)
   log "estado del aprovisionamiento: $st"
   case "$st" in
@@ -403,7 +418,9 @@ fase_aprovisionar() {
     *) fallar "aprovisionamiento en estado $st: requiere recuperación manual (ver docs: «Instalación incompleta»); no se destruye nada automáticamente" ;;
   esac
   st=$(con_admin_desbloqueada estado_aprov); [[ "$st" == COMPLETE ]] || fallar "el aprovisionamiento terminó en $st"
-  unset PS_APP_PW PS_WORKER_PW PS_MONITOR_PW
+  # Un sandbox aprovisionado ANTES de CIERRE-02B no tiene la cuenta de Operaciones: no se repara en silencio (requiere destroy + apply autorizado).
+  [[ "$(sql_root -e "SELECT COUNT(*) FROM mysql.user WHERE User = 'sandbox_api02_homolog_o$N' AND Host = '127.0.0.1'")" == 1 ]] || fallar "falta la cuenta SQL de Operaciones (sandbox aprovisionado antes de CIERRE-02B): requiere destroy + apply autorizado"
+  unset PS_APP_PW PS_WORKER_PW PS_MONITOR_PW PS_OPS_PW
   endurecer_app
 }
 
@@ -420,6 +437,15 @@ fase_entorno() {
   grep -q '^PRICESMART_RATIFIED_DECISIONS=$' "$tmp" || fallar "la plantilla declara decisiones ratificadas"
   if grep -vE '^#' "$tmp" | grep -q '<'; then fallar "quedan marcadores <...> sin reemplazar en runtime.env"; fi
   install -o root -g root -m 0600 "$tmp" "$ETC/runtime.env"; rm -f "$tmp"
+  # CIERRE-02B: entorno del proceso de Operaciones (0600 root; lo lee systemd). Sin variables del worker, del runtime habilitado ni del laboratorio.
+  local otmp; otmp=$(mktemp); local odb oauth oportal
+  odb=$(sed -n 's/^DB_PASSWORD=//p' "$ETC/operaciones-secretos.env"); oauth=$(sed -n 's/^AUTH_SECRET=//p' "$ETC/operaciones-secretos.env"); oportal=$(sed -n 's/^PORTAL_CREDENTIALS_KEY=//p' "$ETC/operaciones-secretos.env")
+  [[ "$oauth" != "$auth" ]] || fallar "el proceso de Operaciones debe tener un AUTH_SECRET distinto del proceso M2M"
+  awk -v dbpw="$odb" -v auth="$oauth" -v portal="$oportal" '
+    NR==1 && /^#/ { print "# PRICESMART CIERRE-02B — entorno del proceso de Operaciones generado por instalar.sh (0600 root). NO versionar ni copiar."; next }
+    /^DB_PASSWORD=/ { print "DB_PASSWORD=" dbpw; next } /^AUTH_SECRET=/ { print "AUTH_SECRET=" auth; next } /^PORTAL_CREDENTIALS_KEY=/ { print "PORTAL_CREDENTIALS_KEY=" portal; next } { print }' "$plan/operaciones.env.template" > "$otmp"
+  if grep -vE '^#' "$otmp" | grep -q '<'; then fallar "quedan marcadores <...> sin reemplazar en operaciones.env"; fi
+  install -o root -g root -m 0600 "$otmp" "$ETC/operaciones.env"; rm -f "$otmp"
   # Interruptor de emergencia: nace en OFF (el runtime solo opera con «ON» y además sigue en DISABLED).
   [[ -f "$SBX/killswitch" ]] || { echo OFF > "$SBX/killswitch"; chown root:"$U_APP" "$SBX/killswitch"; chmod 0640 "$SBX/killswitch"; }
 }
@@ -437,11 +463,15 @@ fase_servicios() {
   [[ -f "$MARCA_RESTAURACION" ]] && fallar "hay una restauración incompleta ($MARCA_RESTAURACION): ejecutar de nuevo «restaurar» antes de arrancar la aplicación"
   local plan=$ETC/plan
   install -m 0644 "$plan/pricesmart-sandbox.service" /etc/systemd/system/pricesmart-sandbox.service
+  install -m 0644 "$plan/pricesmart-sandbox-ops.service" /etc/systemd/system/pricesmart-sandbox-ops.service   # CIERRE-02B: proceso de Operaciones
   # systemd NO arranca la aplicación mientras exista la marca de restauración incompleta: lo evalúa en cada intento de arranque, también tras reiniciar el servidor.
   install -d -m 0755 /etc/systemd/system/pricesmart-sandbox.service.d
   printf '[Unit]\n# Lo instala instalar.sh: sin aplicación mientras haya una restauración incompleta (volver a ejecutar «restaurar»).\nConditionPathExists=!%s\n' "$MARCA_RESTAURACION" \
     > /etc/systemd/system/pricesmart-sandbox.service.d/10-restauracion-incompleta.conf
   chmod 0644 /etc/systemd/system/pricesmart-sandbox.service.d/10-restauracion-incompleta.conf
+  # CIERRE-02B: la misma condición para el proceso de Operaciones (tampoco arranca con una restauración incompleta).
+  install -d -m 0755 /etc/systemd/system/pricesmart-sandbox-ops.service.d
+  install -m 0644 /etc/systemd/system/pricesmart-sandbox.service.d/10-restauracion-incompleta.conf /etc/systemd/system/pricesmart-sandbox-ops.service.d/10-restauracion-incompleta.conf
   install -m 0644 "$plan/nginx-pricesmart-sandbox.conf" /etc/nginx/sites-available/pricesmart-sandbox.conf
   install -m 0644 "$plan/pricesmart-sandbox-proxy.conf" /etc/nginx/pricesmart-sandbox-proxy.conf
   ln -sfn /etc/nginx/sites-available/pricesmart-sandbox.conf /etc/nginx/sites-enabled/pricesmart-sandbox.conf
@@ -455,9 +485,11 @@ fase_servicios() {
   systemctl enable --now nginx >/dev/null; systemctl reload nginx
   systemctl enable pricesmart-sandbox-cuentas.service >/dev/null
   systemctl enable pricesmart-sandbox >/dev/null; systemctl restart pricesmart-sandbox
+  systemctl enable pricesmart-sandbox-ops >/dev/null; systemctl restart pricesmart-sandbox-ops
   systemctl enable --now pricesmart-sandbox-monitoreo.timer >/dev/null
   if [[ -s "$ETC/respaldo.recipients" ]]; then systemctl enable --now pricesmart-sandbox-respaldo.timer >/dev/null; else log "AVISO: sin destinatario age (--respaldo-destinatario): respaldo automático NO activado"; fi
   for _ in $(seq 1 60); do curl -fsS -o /dev/null "http://127.0.0.1:$APP_PORT/login" 2>/dev/null && break; sleep 2; done
+  for _ in $(seq 1 60); do curl -fsS -o /dev/null "http://127.0.0.1:$OPS_PORT/login" 2>/dev/null && break; sleep 2; done
 }
 
 # Firewall: tabla PROPIA (inet pricesmart_sandbox) cargada por su PROPIA unidad (pricesmart-sandbox-firewall.service). No se usa nftables.service porque el
@@ -524,6 +556,14 @@ postcheck() {
   chk NODE_VERSION_FIJADA bash -c "[[ \"\$(/usr/bin/node --version)\" == '$PS_HOST_NODE_VERSION' ]]"
   chk SERVICIO_APP_ACTIVO systemctl is-active --quiet pricesmart-sandbox
   chk SERVICIO_APP_NO_ROOT bash -c "[[ \"\$(systemctl show -p User --value pricesmart-sandbox)\" == '$U_APP' ]]"
+  chk OPS_SERVICIO_ACTIVO systemctl is-active --quiet pricesmart-sandbox-ops
+  chk OPS_USUARIO_PROPIO bash -c "[[ \"\$(systemctl show -p User --value pricesmart-sandbox-ops)\" == '$U_OPS' ]] && ! id -nG '$U_OPS' | tr ' ' '\\n' | grep -qx '$U_APP'"
+  chk OPS_ROL_EN_LA_UNIDAD bash -c "systemctl show -p Environment --value pricesmart-sandbox-ops | tr ' ' '\\n' | grep -qx 'NOVALVION_PROCESS_ROLE=OPERACIONES'"
+  chk OPS_SOLO_LOOPBACK bash -c "ss -ltnH 'sport = :$OPS_PORT' | grep -q '127.0.0.1:$OPS_PORT' && ! ss -ltnH 'sport = :$OPS_PORT' | awk '{print \$4}' | grep -qv '^127.0.0.1:'"
+  chk OPS_SIN_API_M2M bash -c "[[ \"\$(curl -s -o /dev/null -w '%{http_code}' -X POST -H 'Content-Type: application/json' -d '{}' http://127.0.0.1:$OPS_PORT/api/integrations/pricesmart/v1/orders)\" == 404 ]]"
+  chk OPS_FUERA_DE_NGINX bash -c "! grep -q ':$OPS_PORT' /etc/nginx/sites-available/pricesmart-sandbox.conf"
+  chk OPS_ENTORNO_0600_ROOT bash -c "[[ \"\$(stat -c '%a %U' $ETC/operaciones.env)\" == '600 root' ]]"
+  chk M2M_SIN_IDENTIDADES bash -c "! mariadb --protocol=socket -uroot -N -e \"SHOW GRANTS FOR '$SCHEMA'@'127.0.0.1'\" | grep -qE '[.].?(usuarios|empresas|usuario_empresa|usuario_modulo).? TO '"
   chk APP_SOLO_LOOPBACK bash -c "ss -ltnH 'sport = :$APP_PORT' | grep -q '127.0.0.1:$APP_PORT' && ! ss -ltnH 'sport = :$APP_PORT' | awk '{print \$4}' | grep -qv '^127.0.0.1:'"
   chk RUNTIME_DISABLED_503 bash -c "curl -s -o /tmp/ps-resp.json -w '%{http_code}' -X POST -H 'Content-Type: application/json' -d '{}' http://127.0.0.1:$APP_PORT/api/integrations/pricesmart/v1/orders | grep -qx 503 && grep -q '\"code\":\"DISABLED\"' /tmp/ps-resp.json"
   chk ENTORNO_0600_ROOT bash -c "[[ \"\$(stat -c '%a %U' $ETC/runtime.env)\" == '600 root' ]]"
@@ -678,7 +718,7 @@ restaurar() {
   local grants_antes; grants_antes=$(privilegios_cuentas)
   log "respaldo válido; deteniendo la aplicación y restaurando $SCHEMA y las cargas"
   install -d -m 0700 "$ESTADO"; date -u +%FT%TZ > "$MARCA_RESTAURACION"
-  systemctl stop pricesmart-sandbox
+  systemctl stop pricesmart-sandbox pricesmart-sandbox-ops   # CIERRE-02B: ningún proceso escribe durante la importación
   # Base: cuenta de restauración (solo el esquema + SET USER), cliente en modo --sandbox (sin comandos de sistema ni de archivos), sobre el esquema explícito.
   # PS_HOST_PAUSA_RESTAURACION: SOLO para la prueba de interrupción del CI (pausa con la cuenta ya desbloqueada); inerte si no se define.
   restaurar_db() { if [[ "${PS_HOST_PAUSA_RESTAURACION:-}" =~ ^[0-9]{1,3}$ ]]; then sleep "$PS_HOST_PAUSA_RESTAURACION"; fi; MYSQL_PWD="$(cat "$ETC/restaurador.secret")" mariadb --sandbox --protocol=tcp --host=127.0.0.1 --port="$DB_PORT" --user="$RESTAURADOR_DB" --batch "$SCHEMA" < "$d/x/db.sql"; }
@@ -691,7 +731,7 @@ restaurar() {
   rsync -a --delete "$d/cargas/uploads/" "$SBX/uploads/"
   chown -R "$U_APP:$U_APP" "$SBX/uploads"; find "$SBX/uploads" -type d -exec chmod 0700 {} +; find "$SBX/uploads" -type f -exec chmod 0600 {} +
   rm -f "$MARCA_RESTAURACION"
-  systemctl start pricesmart-sandbox
+  systemctl start pricesmart-sandbox pricesmart-sandbox-ops
   esperar_app || fallar "la base y las cargas se restauraron, pero la aplicación NO respondió en ${PS_HOST_ESPERA_APP_S:-120} s: revisar «journalctl -u pricesmart-sandbox» y ejecutar postcheck antes de darla por recuperada"
   log "restauración terminada y aplicación disponible; ejecutar instalar.sh postcheck"
 }

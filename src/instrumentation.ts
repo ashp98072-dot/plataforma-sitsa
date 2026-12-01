@@ -11,6 +11,18 @@ export async function register() {
     );
     verificarAuthSecretAlArrancar();
 
+    // PRICESMART-CIERRE-02B — rol del proceso. Un rol desconocido o un proceso de Operaciones con variables del runtime M2M, del worker o del laboratorio
+    // NO arranca. El proceso de Operaciones nunca arranca el runtime de homologación ni workers.
+    const { problemasProcesoOperaciones, rolProceso } = await import("./lib/proceso-rol");
+    const rol = rolProceso(process.env);
+    if (rol === "INVALIDO") throw new Error("NOVALVION_PROCESS_ROLE desconocido: el proceso no arranca.");
+    if (rol === "OPERACIONES") {
+      const problemas = problemasProcesoOperaciones(process.env);
+      if (problemas.length) throw new Error(`Proceso de Operaciones mal configurado: ${problemas.join(", ")}`);
+      console.log("[pricesmart] proceso de Operaciones: sin rutas M2M ni workers");
+      return;
+    }
+
     // PRICESMART — arranque real del runtime de homologación. SOLO en un proceso que se declara sandbox y pide un modo distinto de DISABLED; en cualquier otro caso (producción, laboratorio, sin modo) no se importa
     // nada de PriceSmart. El arranque falla cerrado: si falta cualquier requisito deja las rutas en 503 DISABLED y el proceso sigue sirviendo el resto de la aplicación.
     const priceSmartMode = process.env.PRICESMART_RUNTIME_MODE;
