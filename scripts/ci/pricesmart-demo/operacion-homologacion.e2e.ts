@@ -28,12 +28,20 @@ const publicar = (estado: string, generacion: number, opciones: { dueno?: string
 let generacion = 100; const libre = () => { generacion++; publicar("LIBRE", generacion); return generacion; };
 
 let ctx: Awaited<ReturnType<typeof connect>>; let sandboxId = "";
-beforeAll(async () => { ctx = await connect(); sandboxId = String((await ctx.rows("SELECT sandbox_id FROM novalvion_environment WHERE id = 1"))[0].sandbox_id); libre(); });
+beforeAll(async () => {
+  ctx = await connect(); sandboxId = String((await ctx.rows("SELECT sandbox_id FROM novalvion_environment WHERE id = 1"))[0].sandbox_id); libre();
+  // La sesión se revalida contra `usuarios` en cada solicitud (session.ts): usuarios FICTICIOS reales en el esquema desechable, sin contraseña utilizable.
+  for (const u of [OPS1, OPS2, LECTOR]) {
+    await ctx.db.query("INSERT IGNORE INTO usuarios (username, password_hash, salt, nombre, rol_global, activo, acceso_todas_empresas) VALUES (?, '!', '!', 'Operaciones Ficticio', ?, 1, 1)", [u.username, u.rol]);
+    u.id = Number((await ctx.rows("SELECT id FROM usuarios WHERE username = ?", [u.username]))[0].id);
+  }
+});
 afterAll(async () => { await ctx.db.end(); });
 const rows: typeof ctx.rows = (...a) => ctx.rows(...a);
 const A = () => empresas.a; const B = () => empresas.b;
 const waitFor = async (fn: () => Promise<boolean>, ms = 60000) => { const t = Date.now(); while (Date.now() - t < ms) { if (await fn()) return true; await new Promise((r) => setTimeout(r, 400)); } return false; };
-const due = async () => { await ctx.db.query("UPDATE ps_api01_outbox SET next_attempt_at = UTC_TIMESTAMP(6) WHERE status = 'PENDING'"); await ctx.db.query("UPDATE ps_api13_link_jobs SET next_attempt_at = UTC_TIMESTAMP(6) WHERE status = 'PENDING'"); };
+// Adelanta los reintentos. El consumidor de la app trabaja a la vez sobre las mismas filas: un deadlock del MOTOR en ESTE ajuste de prueba se repite (como en homologation-boot.e2e.ts).
+const due = async () => { for (const sql of ["UPDATE ps_api01_outbox SET next_attempt_at = UTC_TIMESTAMP(6) WHERE status = 'PENDING'", "UPDATE ps_api13_link_jobs SET next_attempt_at = UTC_TIMESTAMP(6) WHERE status = 'PENDING'"]) { for (let i = 0; i < 6; i++) { try { await ctx.db.query(sql); break; } catch (e) { if ((e as { code?: string }).code !== "ER_LOCK_DEADLOCK" || i === 5) throw e; } } } };
 const solicitud = async (empresaId: number, id: string) => (await rows("SELECT id, estado FROM tms_solicitudes_cliente WHERE empresa_id = ? AND referencia_cliente = ?", [empresaId, id]))[0] as Row | undefined;
 const job = async (id: string) => (await rows("SELECT HEX(order_id) AS hex, empresa_id, status, attempts, ack_by, ack_at FROM ps_api13_link_jobs WHERE external_order_id = ?", [id]))[0] as Row | undefined;
 const link = async (empresaId: number, solicitudId: number) => (await rows("SELECT cancellation_requested_at, cancellation_resolution, cancellation_resolved_by, cancellation_resolution_note FROM ps_api12_tms_links WHERE empresa_id = ? AND solicitud_id = ?", [empresaId, solicitudId]))[0] as Row;
@@ -43,8 +51,8 @@ const reconocible = (j: Row | undefined) => !!j && j.empresa_id != null && j.ack
 
 type Usuario = { id: number; username: string; rol: string };
 const cookieDe = async (u: Usuario) => `${SESSION_COOKIE}=${await createSessionToken({ id: u.id, username: u.username, rol: u.rol, nombre: "Operaciones Ficticio", accesoTodas: true } as Parameters<typeof createSessionToken>[0])}`;
-const OPS1: Usuario = { id: 0, username: "ops.hb", rol: "Admin" }; const OPS2: Usuario = { id: 0, username: "ops.hb2", rol: "Admin" };
-const LECTOR: Usuario = { id: 990001, username: "lector.hb", rol: "Visualizador" };
+const OPS1: Usuario = { id: 0, username: "ops.hb", rol: "Admin" }; const OPS2: Usuario = { id: 0, username: "ops.hb2", rol: "Admin" };   // id real: beforeAll
+const LECTOR: Usuario = { id: 0, username: "lector.hb", rol: "Visualizador" };
 type Resp = { status: number; json: Row };
 async function ops(method: "GET" | "POST", slug: string, ruta: "" | "/reconocer" | "/cancelacion", cookie: string | null, body?: unknown): Promise<Resp> {
   for (let attempt = 1; ; attempt++) {
@@ -111,8 +119,9 @@ describe.skipIf(scenario !== "open")("CIERRE-02 operación interna en el sandbox
       const res = await ops(m, B().slug, r, null, body); expect(res.status, `${m} ${r} sin sesión`).not.toBeLessThan(300); expect(res.json.enabled).toBeUndefined();
     }
     const lector = await cookieDe(LECTOR);
-    expect((await ops("POST", B().slug, "/reconocer", lector, { id: D.jobs.c.hex })).status).toBe(403);
-    expect((await ops("POST", B().slug, "/cancelacion", lector, { solicitudId: D.canc.c.solicitudId, resolucion: "NOT_EXECUTED", nota: "solo lectura" })).status).toBe(403);
+    const colaLog = () => { try { return readFileSync(String(process.env.PS_HB_LOG), "utf8").split("\n").slice(-25).join("\n"); } catch { return "(sin registro)"; } };   // diagnóstico si no es 403
+    const r1 = await ops("POST", B().slug, "/reconocer", lector, { id: D.jobs.c.hex }); expect(r1.status, colaLog()).toBe(403);
+    const r2 = await ops("POST", B().slug, "/cancelacion", lector, { solicitudId: D.canc.c.solicitudId, resolucion: "NOT_EXECUTED", nota: "solo lectura" }); expect(r2.status, colaLog()).toBe(403);
     expect((await job(D.jobs.c.id))!.ack_at).toBeNull(); expect(await link(B().empresaId, D.canc.c.solicitudId)).toMatchObject({ cancellation_resolution: null });
   });
 
