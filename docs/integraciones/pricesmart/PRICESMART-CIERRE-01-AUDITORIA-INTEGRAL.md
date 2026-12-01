@@ -4,7 +4,7 @@
 |---|---|
 | Base auditada | `main` en `7f2e037b1e90e474be743ec4f1770692ef4b7dea` (merge del PR #709) |
 | Fecha | 2026-12-01 |
-| Revisión | **2** (2026-12-01): correcciones tras la revisión independiente (H6, H8, D06-7), hallazgo H13 y documentos de diseño CIERRE-02 y D-INT-1. Ver §8 |
+| Revisión | **3** (2026-12-01): revisión 2 (H6, H8, D06-7, H13, diseños CIERRE-02 y D-INT-1) más H14 y el estado de CIERRE-02 en el host real. Ver §8 |
 | Naturaleza | **Solo lectura y documentación.** Sin cambios funcionales, SQL, merge, despliegue ni activación. Runtime `DISABLED`, interruptor OFF |
 | Instalador del host (PR #709) | Aprobado y congelado. No se audita de nuevo ni se modifica |
 
@@ -48,6 +48,7 @@
 | **H11** | Info | **Modificación de órdenes: no implementada, por diseño.** El mismo `externalOrderId` con otro contenido responde `409 CONFLICT` y no modifica nada. Ya se pregunta a PriceSmart (D06-7) | `service.ts:63`; `api27/PAQUETE-PREGUNTAS-PRICESMART.md:108` | Externo | Ninguna hasta la respuesta a D06-7 |
 | **H12** | Baja | Documentación desfasada o con referencias a PR anteriores: `CIERRE-INTERNO-FINAL.md` («este PR»), `api24/MATRIZ-REQUISITOS.md` (D06 «contradictorio»: conviven `api01-draft-1`, `lab-demo-1` y `api10-proposal-1`). PR #586 en Draft desde el 11-11, cuya rama ya entró por #588 | Archivos citados; `gh pr list` | Interno (documental) | Actualizar el cierre interno al terminar el plan. Valorar cerrar #586 (decisión del propietario) |
 | **H13** | Baja | «Reconocer» una vinculación hace el `UPDATE` y **después** registra la auditoría, fuera de la transacción. Si la auditoría falla, el reconocimiento queda sin constancia. La resolución de cancelaciones sí es transaccional | `lab-demo/ops-view.ts:52-56` frente a `lab-demo/cancellation-resolution.ts:20-47` (`registrarAuditoriaTx`) | Interno | Incluido en CIERRE-02 |
+| **H14** | Media | Una vinculación creada **sin mapeo** se guarda con `empresa_id = NULL` y no aparece en la bandeja de **ninguna** empresa. Así lo asume y documenta API13.9 («límite documentado»). Solo la detecta el monitoreo global (`link_blocked`): nadie puede verla ni reconocerla desde la app. Al restaurarse el mapeo, el siguiente intento le asigna la empresa (`COALESCE`) | `lab-demo/link-retry.ts:71-73` (`LEFT JOIN` del mapeo) y `:121`; `scripts/ci/pricesmart-demo/api13.e2e.ts` (API13.9) | Interno (requiere decisión de rol) | **Pendiente de CIERRE-04:** gestión administrativa **restringida** (p. ej. solo un rol administrativo de la integración, con auditoría) para ver y asignar o reconocer esas vinculaciones. **No** mostrarlas en la bandeja de una empresa ni inferir la empresa desde datos del cliente: no se debilita el aislamiento multiempresa. Fuera del alcance del PR #715 |
 
 ---
 
@@ -138,7 +139,7 @@ Todas con datos sintéticos, evidencias sin secretos y resultados guardados en `
 | 1 | **#708** (A4) | Límite persistente de intentos en los tres logins | Migración **revisada y autorizada** | Bloqueo tras N intentos; sin regresión del login | Unitarias + E2E del portal |
 | 2 | **CIERRE-02: operación en homologación (H1 + H13)** | Según el [diseño](PRICESMART-CIERRE-02-DISENO.md): compuerta con modo único (laboratorio o `homologationGate`), nunca producción, identidad de BD verificada, tablas solo como fallo cerrado; permisos y empresa de la sesión; auditoría transaccional con el modo y el sandbox | 1 (#707 recomendable) + decisiones O-1 y O-2 | Criterios de §10 del diseño | Matriz unitaria, E2E en modo homologación, regresión `CR.*`/`NM.*`/`DEMO.*`, negativas y estáticas |
 | 3 | **CIERRE-03: neutralizar `lab-demo` (H2)** | Mover la vinculación y la operación a un módulo neutral, sin cambiar el comportamiento | 2 | Diff sin cambios lógicos; pruebas estáticas de aislamiento actualizadas; E2E idénticos | Todo el CI de PriceSmart |
-| 3 | **CIERRE-04: controles que faltan de H8** (con autorización) | Solo lo que falta: consulta y alerta de cancelaciones sin resolver por antigüedad (con `SELECT` de columnas acotadas para `monitor`), umbral de `quota_peak` y métrica de rechazos y errores de la API. Todo **en `bundle.mjs`**, sin duplicar `monitoreo.mjs` | 2 + **autorización** (aprovisionamiento del PR #709) | Prueba de deriva de privilegios en verde; alertas comprobadas | Unitarias + E2E de provisión + L6 |
+| 3 | **CIERRE-04: controles que faltan de H8 + gestión de H14** (con autorización) | (a) Solo lo que falta de H8: consulta y alerta de cancelaciones sin resolver por antigüedad (con `SELECT` de columnas acotadas para `monitor`), umbral de `quota_peak` y métrica de rechazos y errores de la API. Todo **en `bundle.mjs`**, sin duplicar `monitoreo.mjs`. (b) **H14**: gestión administrativa **restringida** de las vinculaciones sin empresa asignada (ver H14). **No** se muestran en la bandeja de ninguna empresa | 2 + **autorización** (aprovisionamiento del PR #709; y, para H14, decisión sobre el rol administrativo) | Prueba de deriva de privilegios en verde; alertas comprobadas; H14 sin fuga entre empresas | Unitarias + E2E de provisión + L6; para H14, E2E de aislamiento multiempresa |
 | 3 | **CIERRE-05: pruebas de UI (H9) y CI del portal (H3)** | Pruebas de `pricesmart-bandeja-ui.ts` y DOM de la bandeja; rutas del Portal del Cliente en el CI | 2 | Cobertura de botones y estados; el CI ejecuta las pruebas del portal | Unitarias/DOM |
 | 4 | **Laboratorio L1–L4 (y L6)** | Pruebas de §5 | 2–5 | Evidencias versionadas, sin secretos | Manual guiada + scripts |
 | 5 | **Documentación de cierre interno** | Actualizar `CIERRE-INTERNO-FINAL.md`, `api24/MATRIZ-REQUISITOS.md` y el informe de readiness | 2–4 | Estados coherentes con el código | Revisión |
@@ -180,4 +181,8 @@ Hasta cumplir 3–7, la integración queda en **«cierre interno completo, pendi
 - **D06-7.** Se corrige la afirmación de que D12 era el único requisito externo que podía añadir desarrollo: D06-7 (modificación de órdenes) también puede.
 - **Nuevo H13.** El reconocimiento se audita fuera de la transacción.
 - **Nuevos documentos** (solo diseño, sin implementar): [PRICESMART-CIERRE-02-DISENO.md](PRICESMART-CIERRE-02-DISENO.md) y [PRICESMART-D-INT-1-PROPUESTA-CIFRADO-LOCAL.md](PRICESMART-D-INT-1-PROPUESTA-CIFRADO-LOCAL.md).
+
+**Revisión 3 (2026-12-01)**, durante CIERRE-02 (PR #715):
+- **Nuevo H14**, asignado a **CIERRE-04**. Ver la tabla de hallazgos y §6.1.
+- **CIERRE-02 y el host real.** La compuerta de #715 exige para las escrituras un **indicador positivo** de restauración publicado por root. El instalador del PR #709 aún no lo publica, así que en el host real las escrituras quedan bloqueadas (fallo cerrado) y solo funciona la lectura. **CIERRE-02 no se declara funcionalmente completo en el host real** hasta autorizar e implementar la propuesta `PRICESMART-CIERRE-02-INDICADOR-RESTAURACION.md` (en el PR #715).
 
