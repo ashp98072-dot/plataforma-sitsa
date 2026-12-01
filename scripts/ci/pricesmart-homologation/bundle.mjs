@@ -321,6 +321,48 @@ export async function executeBundle(conn, bundle, secrets, options = {}) {
   return { schema, accounts: ROLES.map((role) => bundle.names[ROLE_USER[role]]), tables: bundle.ddl.length, state: 'APPLIED', tmsSchema: tmsSchema?.map(({ file, applied, alreadyApplied, knownNonSql, pendingAtEnd, deferred, blocking }) => ({ file, applied, alreadyApplied, knownNonSql, pendingAtEnd, deferred, blocking })) ?? null, complete: false };   // «aplicado» NO es «completo»: falta `finalize`
 }
 
+/**
+ * CIERRE-02C — ACTUALIZACIÓN de un sandbox aprovisionado por el PR #709 (tres cuentas; marcador sin `account:ops`) para añadir la cuenta de Operaciones.
+ * Una instalación LIMPIA no demuestra compatibilidad de actualización: esto es lo que cubre el CI con el instalador real de `main`.
+ *  · FALLA CERRADO: solo sobre un sandbox propio y COMPLETO (preflight); jamás sobre una base ajena ni con una cuenta de Operaciones sin procedencia.
+ *  · Amplía el CHECK del marcador (se localiza por su cláusula, se elimina y se vuelve a crear con `account:ops`): la tabla es del propio sandbox, nunca producción.
+ *  · Idempotente y reanudable: un fallo deja el marcador `account:ops` en FAILED/STARTED y la siguiente ejecución recrea SOLO la cuenta que este paquete creó.
+ *  · La contraseña llega por variable de sesión (nunca en el texto de las sentencias) y no se conceden más privilegios que `ROLE_POLICY.ops`.
+ */
+export async function upgradeOps(conn, names, password) {
+  if (typeof password !== 'string' || !SECRET_RE.test(password)) fail('SECRETS_INCOMPLETE');
+  const before = await preflightProvision(conn, names);
+  if (before.state !== 'COMPLETE') throw new ProvisioningError('STATE_NOT_COMPLETE', { state: before.state, steps: before.steps, hint: 'la actualización solo opera sobre un sandbox propio y completo' });
+  const schema = names.schema; const user = names.opsUser; const marker = before.steps['account:ops'];
+  const exists = await accountExists(conn, user);
+  if (marker === 'COMPLETE' && exists) return { state: 'ALREADY_UPGRADED', account: user };
+  if (exists && marker === undefined) throw new ProvisioningError('ORPHAN_ACCOUNT', { account: user, hint: 'la cuenta de Operaciones existe sin procedencia: NO se toca' });
+  // 1) CHECK del marcador
+  const [checks] = await conn.query('SELECT CONSTRAINT_NAME AS name, CHECK_CLAUSE AS clause FROM information_schema.CHECK_CONSTRAINTS WHERE CONSTRAINT_SCHEMA = ? AND TABLE_NAME = ?', [schema, PROVISION_TABLE]);
+  const stepCheck = checks.find((c) => String(c.clause).includes('account:monitor'));
+  if (!stepCheck) fail('STEP_CHECK_NOT_FOUND');
+  let widened = false;
+  if (!String(stepCheck.clause).includes('account:ops')) {
+    await conn.query(`ALTER TABLE ${q(schema)}.${q(PROVISION_TABLE)} DROP CONSTRAINT ${q(String(stepCheck.name))}`);
+    await conn.query(`ALTER TABLE ${q(schema)}.${q(PROVISION_TABLE)} ADD CONSTRAINT ${q('ck_homolog_step')} CHECK (step IN ('bootstrap','finalize','account:app','account:worker','account:monitor','account:ops'))`);
+    widened = true;
+  }
+  // 2) cuenta: se anota la procedencia ANTES de crearla; una cuenta propia de un intento anterior (STARTED/FAILED) se recrea
+  if (exists) await conn.query(`DROP USER IF EXISTS ${q(user)}@${q(ACCOUNT_HOST)}`);
+  await markStep(conn, schema, 'account:ops', 'STARTED');
+  try {
+    await conn.query(`SET ${PASSWORD_VARIABLE.ops} = ?`, [password]);
+    for (const s of createUser(names, 'ops', PASSWORD_VARIABLE.ops)) await conn.query(s);
+    await conn.query(`SET ${PASSWORD_VARIABLE.ops} = NULL`);
+    for (const s of [...grantStatements(names, 'ops', 'core'), ...grantStatements(names, 'ops', 'ensured')]) await conn.query(s);
+    await markStep(conn, schema, 'account:ops', 'COMPLETE');
+  } catch (error) {
+    try { await conn.query(`SET ${PASSWORD_VARIABLE.ops} = NULL`); await markStep(conn, schema, 'account:ops', 'FAILED', failureDetail(error)); } catch { /* el diagnóstico no debe ocultar el error original */ }
+    throw error;
+  }
+  return { state: 'UPGRADED', account: user, checkWidened: widened };
+}
+
 /** Privilegios TEMPORALES del paso de «esquema de ejecución» (el código del proyecto crea tablas con la cuenta de la aplicación): se conceden, se ejecuta el paso y se REVOCAN; los privilegios por tabla/columna no se tocan. */
 export function temporaryEnsureStatements(names) {
   const account = `${q(names.appUser)}@${q(ACCOUNT_HOST)}`;
@@ -507,7 +549,7 @@ export function renderOperacionesEnvTemplate(names, o = {}) {
   return [`# PRICESMART CIERRE-02B — plantilla de entorno del proceso de Operaciones del sandbox ${names.sandboxId}. FUERA del repositorio, root:pricesmart-ops 0640. Los valores <...> los genera \`provision.mjs init-ops-secrets\`.`,
     'NOVALVION_ENV=sandbox', `SANDBOX_ID=${names.sandboxId}`, `SANDBOX_ROOT=${root}/operaciones`, 'NEXT_TELEMETRY_DISABLED=1', 'DB_HOST=127.0.0.1', `DB_PORT=${dbPort}`, `DB_NAME=${names.schema}`, `DB_USER=${names.opsUser}`,
     'DB_PASSWORD=<sandbox:ID:64hex>', 'AUTH_SECRET=<ídem; DISTINTO del proceso M2M>', 'PORTAL_CREDENTIALS_KEY=<ídem>', 'CB2_PUBLIC_ORIGIN=https://localhost', 'EMPRESA_DOMINIOS={"localhost":"kt-monaco"}', `UPLOAD_DIR=${root}/operaciones/uploads`,
-    'PRICESMART_RUNTIME_MODE=DISABLED', 'PRICESMART_RUNTIME_ENVIRONMENT=sandbox', `PRICESMART_DB_SCHEMA=${names.schema}`].join('\n');
+    'PRICESMART_RUNTIME_MODE=DISABLED', 'PRICESMART_RUNTIME_ENVIRONMENT=sandbox', `PRICESMART_DB_SCHEMA=${names.schema}`, `PRICESMART_DB_RUNTIME_USER=${names.opsUser}`].join('\n');
 }
 
 /** Variables de entorno del sandbox: SOLO marcadores. El modo del runtime nace DISABLED y ninguna decisión figura como ratificada. */

@@ -32,6 +32,8 @@ if (!enCurso) {
   }
   try { if (sql("SELECT COUNT(*) FROM information_schema.PROCESSLIST WHERE USER IN ('pricesmart_instalador','pricesmart_restaurador')").trim() !== '0') alertas.push('sesiones_administrativas_abiertas'); } catch { /* sin acceso */ }
   try { readFileSync('/var/lib/pricesmart-sandbox-instalador/restauracion-en-curso'); alertas.push('restauracion_incompleta'); } catch { /* sin restauración pendiente */ }
+  // CIERRE-02C: el indicador público debe ser coherente con la marca privada y con el estado de las cuentas de ejecución (mismas reglas que `instalar.sh indicador-coherente`).
+  try { execFileSync('/usr/bin/bash', ['/opt/pricesmart-sandbox/host/instalar.sh', 'indicador-coherente'], { stdio: 'ignore' }); } catch { alertas.push('indicador_restauracion_incoherente'); }
 }
 try {
   const conn = await mysql.createConnection({ host: '127.0.0.1', port: 3306, user: plan.account, password: readFileSync(`${ETC}/monitor.secret`, 'utf8').trim(), database: `sandbox_api02_homolog_${conf.N}`, connectTimeout: 5000 });

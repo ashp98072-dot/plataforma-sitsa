@@ -106,9 +106,9 @@ describe('instalador del host: invariantes de seguridad', () => {
     for (const t of ['/etc/hostinger', 'u[0-9]*_*', 'apache2', 'postgresql', 'docker-ce', 'puerto en escucha', 'sitio o configuración de nginx existente', 'bases de datos existentes', 'configuración de MariaDB/MySQL agregada', 'servicio systemd propio de otra aplicación', 'tarea cron agregada']) expect(instalar).toContain(t);
     expect(instalar).toMatch(/FALLA: el servidor ya tiene otro uso/); expect(codigo).not.toMatch(/strtonum/);
   });
-  it('exclusión mutua: un cerrojo flock en /run/lock para instalar, estado, respaldo, restaurar, exportación, bloqueo de cuentas, firewall y dependencias; desbloquear-firewall queda libre (emergencia)', () => {
+  it('exclusión mutua: un cerrojo flock en /run/lock para instalar, estado, respaldo, restaurar, exportación, bloqueo de cuentas, firewall, dependencias y la reconciliación del indicador; desbloquear-firewall queda libre (emergencia)', () => {
     expect(instalar).toMatch(/^CERROJO=\/run\/lock\/pricesmart-sandbox\.lock$/m); expect(instalar).toMatch(/flock -w "\$espera" 9 \|\| fallar "otra operación del sandbox está en curso/);
-    expect(instalar).toMatch(/case "\$cmd" in instalar\|estado\|respaldo\|restaurar\|habilitar-exportacion\|bloquear-admin\|reactivar-firewall\|dependencias\) exige_root; tomar_cerrojo "\$cmd" ;; esac/);
+    expect(instalar).toMatch(/case "\$cmd" in instalar\|estado\|respaldo\|restaurar\|habilitar-exportacion\|bloquear-admin\|reactivar-firewall\|dependencias\|reconciliar-indicador\) exige_root; tomar_cerrojo "\$cmd" ;; esac/);
     expect(codigo).toMatch(/if mariadb_activa && ! operacion_en_curso; then recuperar_cuentas; fi/);
     expect(codigo).toMatch(/if \[\[ \$TENGO_CERROJO -eq 1 && -f "\$MARCA_CUENTAS" \]\] && mariadb_activa; then bloquear_cuentas/);   // un comando rechazado no toca las cuentas de otra operación
     expect(leer('systemd/pricesmart-sandbox-respaldo.service')).toMatch(/ReadWritePaths=.*\/run\/lock/); expect(leer('monitoreo.mjs')).toMatch(/operacion_en_curso/);
@@ -123,5 +123,34 @@ describe('instalador del host: invariantes de seguridad', () => {
   });
   it('pruebas del CI versionadas y sin tocar producción', () => {
     for (const f of ['comun.sh', 'firewall.sh', 'cuentas.sh', 'respaldos.sh', 'exportacion.sh', 'minimal.sh', 'concurrencia.sh', 'desastre.sh']) expect(leer(`pruebas/${f}`)).toMatch(/^#!\/usr\/bin\/env bash/);
+  });
+});
+
+describe('CIERRE-02C indicador de restauración y bloqueo de las cuentas de ejecución (estático)', () => {
+  const orden = (...fragmentos: string[]) => { const r = leer('instalar.sh'); const pos = fragmentos.map((f) => r.indexOf(f)); expect(pos.every((x) => x > -1), fragmentos.join(' | ')).toBe(true); expect([...pos].sort((x, y) => x - y)).toEqual(pos); };
+  it('restaurar: EN_CURSO → intención duradera → marca duradera → detener ambos procesos → bloquear cuentas → cero sesiones → prueba de conexión rechazada → importación → verificar → desbloquear → retirar intención y marca → LIBRE → arrancar', () => {
+    orden('  publicar_indicador EN_CURSO; punto_corte tras-en-curso', 'marca_durable "$MARCA_INTENCION"; punto_corte', 'marca_durable "$MARCA_RESTAURACION"; punto_corte', 'systemctl stop pricesmart-sandbox pricesmart-sandbox-ops   # CIERRE-02B: ningún proceso escribe durante la importación', 'bloquear_cuentas_runtime || fallar "no se pudieron bloquear', 'sin_sesiones_runtime || fallar "quedan sesiones', 'cuentas_inalcanzables || fallar "una cuenta',
+      'con_cuenta_desbloqueada "$RESTAURADOR_DB" restaurar_db', 'sync -f -- "$SBX/uploads"', 'sin_sesiones_runtime || fallar "aparecieron', 'cuentas_inalcanzables || fallar "las cuentas', 'desbloquear_cuentas_runtime || fallar "no se pudieron desbloquear',
+      'marca_retirar_durable "$MARCA_INTENCION"; punto_corte', 'marca_retirar_durable "$MARCA_RESTAURACION"; punto_corte', 'publicar_indicador LIBRE   # solo aquí', 'systemctl start pricesmart-sandbox pricesmart-sandbox-ops');
+  });
+  it('LIBRE solo se publica en la ruta de éxito de restaurar y en la reconciliación (nunca en una ruta de error)', () => {
+    const r = leer('instalar.sh'); expect([...r.matchAll(/publicar_indicador LIBRE/g)].length).toBe(2);   // restaurar (éxito) y reconciliar (sin marca, sin intención y con las cuentas desbloqueadas)
+    expect(r).toMatch(/fallar "estado inconsistente \(\$motivo\): indicador EN_CURSO, no se publica LIBRE"/);
+  });
+  it('escritura duradera y atómica: archivo temporal, fsync del archivo, rename y fsync del directorio; el directorio privado conserva 0700', () => {
+    const r = leer('instalar.sh'); expect(r).toContain('sync_ruta "$tmp"; mv -f -- "$tmp" "$INDICADOR"; sync_ruta "$ESTADO_PUBLICO"');
+    expect(r).toContain('sync_ruta() { sync -- "$@"; }'); expect(r).toContain(`"$(stat -c '%a %U' "$ESTADO" 2>/dev/null)" == "700 root"`);
+    expect(r).not.toMatch(/chmod [0-7]+ "\$ESTADO"( |$)/m);
+  });
+  it('H16: la unidad de la app NO depende de la reconciliación (sin Wants, Requires ni ExecStartPre hacia ella); la unidad del indicador solo se ordena Before=', () => {
+    const u = leer('systemd/pricesmart-sandbox-indicador.service'); expect(u).toMatch(/^Before=pricesmart-sandbox\.service pricesmart-sandbox-ops\.service$/m); expect(u).toMatch(/^Environment=PS_HOST_ESPERA_CERROJO=30$/m);
+    const r = leer('instalar.sh'); expect(r).not.toMatch(/ExecStartPre=/); expect(r).not.toMatch(/(Wants|Requires)=pricesmart-sandbox-indicador/); expect(leer('systemd/pricesmart-sandbox-indicador.service')).not.toMatch(/^ExecStartPre=/m);
+  });
+  it('el corte de prueba (SIGKILL en un punto exacto) existe solo como gancho inerte de CI y sus puntos cubren cada bloqueo, desbloqueo y publicación', () => {
+    const r = leer('instalar.sh'); expect(r).toContain('punto_corte() { if [[ "${PS_HOST_PUNTO_CORTE:-}" == "$1" ]]; then');
+    for (const p of ['tras-en-curso', 'tras-intencion', 'tras-marca', 'tras-parada', 'tras-bloqueo', 'tras-verificacion', 'tras-importacion', 'tras-desbloqueo', 'tras-retirar-intencion', 'tras-retirar-marca', 'tras-libre']) expect(r, p).toContain(`punto_corte ${p}`);
+  });
+  it('durabilidad efectiva de MariaDB en el postcheck, con sync_binlog cuando hay binlog', () => {
+    const r = leer('instalar.sh'); expect(r).toContain('chk MARIADB_DURABILIDAD durabilidad_mariadb'); expect(r).toContain('if [[ "$lb" == 1 ]]; then [[ "$sb" == 1 ]] || return 1; fi');
   });
 });

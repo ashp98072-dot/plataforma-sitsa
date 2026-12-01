@@ -69,6 +69,14 @@ async function adminConnection(args, ackName) {
   return mysql.createConnection({ host: '127.0.0.1', port, user: env.PS_HOMOLOG_ADMIN_USER, password: env.PS_HOMOLOG_ADMIN_PASSWORD, multipleStatements: true });
 }
 
+/** CIERRE-02C — añade la cuenta de Operaciones a un sandbox aprovisionado por #709 (ver `upgradeOps` en bundle.mjs). */
+export async function upgradeOpsCommand(args) {
+  const env = process.env; const names = B.homologNames(args.n);
+  B.assertApplyTarget({ host: '127.0.0.1', port: num(args['db-port'], 3306), env, ack: env.PS_HOMOLOG_PROVISION_ACK, secrets: { ops: env.PS_HOMOLOG_OPS_PASSWORD } });
+  const conn = await adminConnection(args, B.HOMOLOG_ACK);
+  try { return await B.upgradeOps(conn, names, env.PS_HOMOLOG_OPS_PASSWORD); } finally { await conn.end(); }
+}
+
 export async function apply(args) {
   const bundle = B.buildBootstrap(args.n, repo); const env = process.env;
   const secrets = { app: env.PS_HOMOLOG_APP_PASSWORD, worker: env.PS_HOMOLOG_WORKER_PASSWORD, monitor: env.PS_HOMOLOG_MONITOR_PASSWORD, ops: env.PS_HOMOLOG_OPS_PASSWORD };
@@ -117,7 +125,7 @@ export async function verifyExposure(args) {
 
 if (process.argv[1] && pathToFileURL(path.resolve(process.argv[1])).href === import.meta.url) {
   const [cmd, ...rest] = process.argv.slice(2); const args = parseArgs(rest);
-  const run = { plan, 'init-secrets': async (a) => initSecrets(a), 'init-ops-secrets': async (a) => initOpsSecrets(a), status, apply, finalize, destroy, 'verify-exposure': verifyExposure }[cmd];
-  if (!run) { console.error('Uso: plan | init-secrets | init-ops-secrets | status | apply [--execute] | finalize | verify-exposure | destroy'); process.exitCode = 2; }
+  const run = { plan, 'init-secrets': async (a) => initSecrets(a), 'init-ops-secrets': async (a) => initOpsSecrets(a), 'upgrade-ops': upgradeOpsCommand, status, apply, finalize, destroy, 'verify-exposure': verifyExposure }[cmd];
+  if (!run) { console.error('Uso: plan | init-secrets | init-ops-secrets | upgrade-ops | status | apply [--execute] | finalize | verify-exposure | destroy'); process.exitCode = 2; }
   else run(args).then((r) => console.log(JSON.stringify(r, null, 2))).catch((e) => { console.error(String(e.message).slice(0, 200)); if (e.diagnostic) console.error(JSON.stringify(e.diagnostic).slice(0, 4000)); process.exitCode = 1; });   // diagnóstico sin secretos (prefijos de DDL y códigos del motor)
 }
