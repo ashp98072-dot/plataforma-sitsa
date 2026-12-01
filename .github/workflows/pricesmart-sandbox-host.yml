@@ -127,7 +127,8 @@ jobs:
         run: |
           sudo rm -f /var/lib/pricesmart-sandbox-instalador/restauracion-en-curso
           test "${{ steps.negativo.outcome }}" = failure || { echo "::error::el paso con postcheck fallido NO falló"; exit 1; }
-          grep -q '"fallas":1,' "$EV/postcheck-negativo.json"
+          # CIERRE-02C: la marca de restauración con el indicador LIBRE rompe también INDICADOR_RESTAURACION_COHERENTE (≥ 1 falla)
+          grep -Eq '"fallas":[1-9][0-9]*,' "$EV/postcheck-negativo.json"
           echo "OK: el paso con un postcheck fallido terminó en failure (pipefail efectivo)" | tee "$EV/prueba-negativa.txt"
 
       - name: Idempotencia (segunda ejecución sin cambios)
@@ -173,6 +174,12 @@ jobs:
       - name: Exclusión mutua (flock), arranque condicionado y operaciones concurrentes rechazadas
         run: sudo env EV="$EV" bash "$PR/concurrencia.sh" "$RUNNER_TEMP/respaldo.key"
 
+      - name: Indicador de restauración (CIERRE-02C) — cuentas bloqueadas, cero sesiones, SIGKILL en cada punto, systemd y flock reales, durabilidad
+        run: sudo env EV="$EV" bash "$PR/indicador.sh" "$RUNNER_TEMP/respaldo.key"
+
+      - name: Navegación real de Operaciones, separación de sesiones y credenciales, RAM y CPU simultáneas bajo carga
+        run: sudo env EV="$EV" bash "$PR/navegacion.sh"
+
       - name: Recuperación de instalaciones incompletas (ABSENT y APPLIED)
         run: |
           prov() { sudo mariadb --protocol=socket -uroot -e "ALTER USER 'pricesmart_instalador'@'127.0.0.1' ACCOUNT UNLOCK";
@@ -210,6 +217,96 @@ jobs:
         if: always()
         with:
           name: evidencias-sandbox-host-${{ matrix.arq }}
+          path: evidencias
+          retention-days: 30
+
+  actualizar:
+    name: Actualización desde una instalación de #709 (${{ matrix.arq }})
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { arq: x86-64, runner: ubuntu-24.04 }
+          - { arq: arm64, runner: ubuntu-24.04-arm }
+    defaults:
+      run:
+        shell: bash -Eeuo pipefail {0}
+    env:
+      EV: ${{ github.workspace }}/evidencias
+      INST: ${{ github.workspace }}/infra/pricesmart-sandbox/host/instalar.sh
+      OLD_INST: ${{ github.workspace }}/old/infra/pricesmart-sandbox/host/instalar.sh
+      PR: ${{ github.workspace }}/infra/pricesmart-sandbox/host/pruebas
+    steps:
+      - uses: actions/checkout@v4.2.2
+        with:
+          persist-credentials: false
+      # El árbol ANTIGUO es `main` (que ya contiene #709 con el instalador real): el CHECK de ps_homolog_provisioning NO incluye account:ops y no hay cuenta de Operaciones.
+      - uses: actions/checkout@v4.2.2
+        with:
+          ref: main
+          path: old
+          persist-credentials: false
+
+      - name: Datos de la máquina y árboles probados
+        run: |
+          mkdir -p "$EV"
+          printf 'nuevo=%s\nantiguo=%s\nevento=%s\nrun=%s\n' "${{ github.sha }}" "$(git -C old rev-parse HEAD)" "${{ github.event_name }}" "${{ github.run_id }}" | tee "$EV/sha.txt"
+          test -f "$OLD_INST"; ! grep -q 'account:ops' old/scripts/ci/pricesmart-homologation/bundle.mjs || { echo "::error::main ya incluye account:ops: no es una instalación de #709"; exit 1; }
+
+      - name: Preparar runner (quita MySQL preinstalado) y herramientas de prueba
+        run: |
+          sudo systemctl stop mysql 2>/dev/null || true
+          sudo DEBIAN_FRONTEND=noninteractive apt-get purge -y -q 'mysql-server*' 'mysql-client*' 'mysql-common' >/dev/null 2>&1 || true
+          sudo rm -rf /var/lib/mysql /etc/mysql
+          sudo apt-get update -q && sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -q age >/dev/null
+
+      - name: Firewall — preparación (igual que la instalación limpia)
+        run: sudo env EV="$EV" bash "$PR/firewall.sh" preparar
+
+      - name: Instalación ANTIGUA con el instalador real de main (#709)
+        run: |
+          age-keygen -o "$RUNNER_TEMP/respaldo.key" 2> "$RUNNER_TEMP/respaldo.pub.txt"
+          PUB=$(sed -n 's/^Public key: //p' "$RUNNER_TEMP/respaldo.pub.txt")
+          sudo env PS_HOST_BUILD_LIMITS='CPUQuota=100% MemoryMax=6G MemorySwapMax=0' \
+            bash "$OLD_INST" instalar --ci --firewall-real --ssh-desde 10.201.0.2/32 --n ci1 --hostname sandbox-ci.invalid --allow 127.0.0.1/32 --respaldo-destinatario "$PUB" 2> "$EV/instalacion-antigua.log"
+          sudo bash "$OLD_INST" postcheck | tee "$EV/postcheck-antiguo.json"; grep -q '"fallas":0,' "$EV/postcheck-antiguo.json"
+
+      - name: Instantánea de la instalación antigua (cuentas, CHECK, canarios)
+        run: sudo env EV="$EV" bash "$PR/actualizacion.sh" antes
+
+      - name: ACTUALIZACIÓN con el instalador nuevo (misma máquina, misma base)
+        run: |
+          /usr/bin/time -f '%e s' -o "$EV/tiempo-actualizacion.txt" sudo env PS_HOST_BUILD_LIMITS='CPUQuota=100% MemoryMax=6G MemorySwapMax=0' bash "$INST" instalar 2> "$EV/actualizacion.log"
+          grep -q 'actualización: falta la cuenta de Operaciones' "$EV/actualizacion.log"
+
+      - name: Verificación de la actualización (cuenta ops, CHECK, privilegios sin cambios, indicador, postcheck)
+        run: sudo env EV="$EV" bash "$PR/actualizacion.sh" despues
+
+      - name: Segunda ejecución (idempotente) y postcheck
+        run: |
+          sudo bash "$INST" instalar 2> "$EV/actualizacion-2.log"
+          sudo bash "$INST" postcheck | tee "$EV/postcheck-actualizado.json"; grep -q '"fallas":0,' "$EV/postcheck-actualizado.json"
+
+      - name: Navegación real de Operaciones en el servidor actualizado
+        run: sudo env EV="$EV" bash "$PR/navegacion.sh"
+
+      - name: Indicador, SIGKILL en cada punto y reconciliación en el servidor actualizado
+        run: sudo env EV="$EV" bash "$PR/indicador.sh" "$RUNNER_TEMP/respaldo.key"
+
+      - name: Registros (sin secretos)
+        if: always()
+        run: |
+          sudo journalctl -u pricesmart-sandbox -o cat --no-pager -n 100 > "$EV/journal-app.txt" 2>&1 || true
+          sudo journalctl -u pricesmart-sandbox-ops -o cat --no-pager -n 100 > "$EV/journal-ops.txt" 2>&1 || true
+          sudo chown -R "$(id -u)" "$EV" || true
+          if grep -rEq 'sandbox:homolog-ci1:[0-9a-f]{64}|AGE-SECRET-KEY' "$EV"; then echo "::error::evidencia con secretos"; exit 1; fi
+
+      - uses: actions/upload-artifact@v4.6.2
+        if: always()
+        with:
+          name: evidencias-actualizacion-709-${{ matrix.arq }}
           path: evidencias
           retention-days: 30
 

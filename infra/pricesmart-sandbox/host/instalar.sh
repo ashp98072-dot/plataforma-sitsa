@@ -111,10 +111,10 @@ marca_retirar_durable() { rm -f -- "$1"; sync_ruta "$ESTADO"; }
 estado_privado_ok() { [[ ! -L "$ESTADO" && "$(stat -c '%a %U' "$ESTADO" 2>/dev/null)" == "700 root" ]]; }
 indicador_generacion() { local g=0 l=""; if [[ -f "$INDICADOR" && ! -L "$INDICADOR" ]]; then l=$(sed -n 's/^GENERACION=\([0-9]\{1,12\}\)$/\1/p' "$INDICADOR" | head -n1); [[ -n "$l" ]] && g=$l; fi; echo "$g"; }
 indicador_valido() {   # indicador_valido <LIBRE|EN_CURSO|ANY>: dueño, permisos, enlaces y formato EXACTO (las mismas reglas que el lector de la app)
-  local want=${1:-ANY} c
+  local want=${1:-ANY} c nl re; nl=$'\n'; re="^ESTADO=(LIBRE|EN_CURSO)${nl}GENERACION=[0-9]{1,12}\$"
   [[ ! -L "$ESTADO_PUBLICO" && ! -L "$INDICADOR" && -f "$INDICADOR" ]] || return 1
   [[ "$(stat -c '%u %a' "$ESTADO_PUBLICO")" == "0 755" && "$(stat -c '%u %a %h' "$INDICADOR")" == "0 644 1" ]] || return 1
-  c=$(cat "$INDICADOR"); [[ "$c" =~ ^ESTADO=(LIBRE|EN_CURSO)$'\n'GENERACION=[0-9]{1,12}$ ]] || return 1
+  c=$(cat "$INDICADOR"); [[ "$c" =~ $re ]] || return 1
   [[ "$want" == ANY || "$c" == "ESTADO=$want"$'\n'* ]]
 }
 publicar_indicador() {   # publicar_indicador <LIBRE|EN_CURSO>
