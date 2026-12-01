@@ -74,11 +74,11 @@ jobs:
           cache: npm
       - run: npm ci --no-audit --no-fund
       - name: Instalar controlador de navegador en el runner
-        run: npm install --no-save --no-package-lock --ignore-scripts playwright@1.56.1
+        run: npm install --prefix "$RUNNER_TEMP/mil-cont03a-browser" --no-package-lock --ignore-scripts playwright@1.56.1
       - name: E2E autenticado sin escrituras
         env:
           MIL_CONT03A_E2E: aislado-3407
-        run: node scripts/ci/mil-cont03a/e2e-autenticado.mjs
+        run: PLAYWRIGHT_MODULE="$RUNNER_TEMP/mil-cont03a-browser/node_modules/playwright/index.mjs" node scripts/ci/mil-cont03a/e2e-autenticado.mjs
       - name: Exigir evidencia completa
         run: node scripts/ci/mil-cont03a/validar-e2e.mjs
       - name: Conservar informe y capturas incluso si falla

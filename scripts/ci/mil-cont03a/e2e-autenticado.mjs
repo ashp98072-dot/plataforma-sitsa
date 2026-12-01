@@ -4,9 +4,10 @@ import fs from 'node:fs';
 import { spawn } from 'node:child_process';
 import mysql from 'mysql2/promise';
 import { SignJWT } from 'jose';
-import { chromium } from 'playwright';
+import { pathToFileURL } from 'node:url';
 
 if (process.env.CI !== 'true' || process.env.MIL_CONT03A_E2E !== 'aislado-3407') throw Error('E2E requiere runner CI y MariaDB aislada');
+const { chromium } = await import(pathToFileURL(process.env.PLAYWRIGHT_MODULE).href);
 const out = 'artifacts/mil-cont03a-e2e'; fs.mkdirSync(out, { recursive: true });
 const db = `mil03a_${crypto.randomBytes(12).toString('hex')}`, secret = crypto.randomBytes(32).toString('hex');
 const admin = await mysql.createConnection({ host:'127.0.0.1', port:3407, user:'root', password:'', multipleStatements:true });
