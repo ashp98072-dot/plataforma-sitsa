@@ -331,6 +331,51 @@ describe.skipIf(!pipe && !ci)("CB2: piloto reportado — primera y segunda impor
     expect(await reanudarArchivo(ctx, op2)).toMatchObject({ repetida: true, eventos: usada.eventos });
     expect(await n("SELECT COUNT(*) n FROM flota_cb2_placas_equivalencias WHERE empresa_id=1 AND proveedor_id=1 AND placa_normalizada='125CCJ'")).toBe(1);
   });
+  it("matriz de equivalencias Shell y HALEL: confirmación y reanudación revalidan sugerencias", async () => {
+    for (const perfil of ["SHELL", "HALEL"] as const) {
+      for (const modo of ["nueva", "reanudada"] as const) {
+        for (const cambio of ["revocada", "unidad inactiva", "vigente"] as const) {
+          const sufijo = `${perfil}-${modo}-${cambio}`;
+          const placa = `888 ${perfil === "SHELL" ? "S" : "H"}${modo === "nueva" ? "N" : "R"}${cambio === "revocada" ? "A" : cambio === "unidad inactiva" ? "B" : "C"}`;
+          const hacerLibro = (vale: string) => perfil === "SHELL" ? libroShell([filaShell(vale, "Piloto Placa", placa, "Diesel")]) : libro([[new Date("2026-10-01T00:00:00Z"), vale, placa, 10, 20, 200, "", "", "Piloto Placa", "DIESEL", null]]);
+          const archivo = await hacerLibro(`M-${sufijo}`), candidato = (await claves(archivo, perfil))[0];
+          const vacia = { perfil, moneda: "GTQ" as const, seleccion: [] };
+          expect((await preview(ctx, archivo, vacia)).filas.find(f => f.candidato)?.equivalenciaPlaca).toBeNull();
+          const conn = await state.pool!.getConnection();
+          try { await conn.beginTransaction(); await recordarPlacaTx(conn, ctx, placa, 1191, "Verificado contra vale original"); await conn.commit(); } finally { conn.release(); }
+          expect((await preview(ctx, archivo, vacia)).filas.find(f => f.candidato)?.equivalenciaPlaca?.vehiculoId).toBe(1191);
+          expect((await preview({ ...ctx, proveedorId: 2 }, archivo, vacia)).filas.find(f => f.candidato)?.equivalenciaPlaca).toBeNull();
+          expect((await preview({ ...ctx, empresaId: 2, proveedorId: 3 }, archivo, vacia)).filas.find(f => f.candidato)?.equivalenciaPlaca).toBeNull();
+          const seleccion = [{ candidato, vehiculoId: 1191, productoClasificado: "DIESEL" as const, motivoUnidad: "Verificado contra vale original", usarEquivalenciaPlaca: true, recordarPlaca: false, empleadoId: null, metodoEmpleado: "SIN_ASIGNACION" as const, ...(perfil === "SHELL" ? { decisionNombre: { tipo: "REPORTADO" as const, confirmado: true } } : {}) }];
+          let importacionId = 0;
+          if (modo === "reanudada") {
+            const p = await preview(ctx, archivo, vacia);
+            const inicial = await confirmarArchivo(ctx, archivo, "matriz.xlsx", vacia, randomUUID(), p.token);
+            importacionId = Number(inicial.eventos?.[0]?.importacionId);
+            const antes = await n("SELECT COUNT(*) n FROM flota_cb2_placas_equivalencias");
+            expect((await consultar(1, "filas", importacionId)).find(f => f.tipo === "ORIGEN")?.equivalenciaPlaca).toMatchObject({ vehiculoId: 1191 });
+            expect(await n("SELECT COUNT(*) n FROM flota_cb2_placas_equivalencias")).toBe(antes);
+          }
+          const entradaSeleccionada = { ...vacia, seleccion }, recibo = await preview(ctx, archivo, entradaSeleccionada);
+          if (cambio === "revocada") await revocarPlaca(ctx, hash(placa.replaceAll(" ", "")));
+          if (cambio === "unidad inactiva") await admin.query("UPDATE flota_vehiculos SET activo=0 WHERE id=1191");
+          const clave = randomUUID(), op = { importacionId, revision: 1, clave, motivo: "Verificado contra evidencia", seleccion };
+          const ejecutar = () => modo === "nueva" ? confirmarArchivo(ctx, archivo, "matriz.xlsx", entradaSeleccionada, clave, recibo.token) : reanudarArchivo(ctx, op);
+          try {
+            if (cambio !== "vigente") {
+              await expect(ejecutar()).rejects.toThrow();
+              expect(await n(`SELECT COUNT(*) n FROM flota_cb2_consumos WHERE numero_vale='M-${sufijo}'`)).toBe(0);
+              if (cambio === "revocada") expect((await preview(ctx, archivo, vacia)).filas.find(f => f.candidato)?.equivalenciaPlaca).toBeNull();
+            } else {
+              const resultado = await ejecutar();
+              expect(await ejecutar()).toMatchObject({ repetida: true, eventos: resultado.eventos });
+              expect(await n(`SELECT COUNT(*) n FROM flota_cb2_consumos WHERE numero_vale='M-${sufijo}'`)).toBe(1);
+            }
+          } finally { if (cambio === "unidad inactiva") await admin.query("UPDATE flota_vehiculos SET activo=1 WHERE id=1191"); }
+        }
+      }
+    }
+  });
   it("recupera con la misma clave después de perder la respuesta al COMMIT real", async () => {
     const archivo = await libro([[new Date("2026-10-01T00:00:00Z"), "EQ-COMMIT", "125 CCQ", 10, 20, 200, "", "", "Piloto Placa", "DIESEL", null]]);
     const candidato = (await claves(archivo, "HALEL"))[0];

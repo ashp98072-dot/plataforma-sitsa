@@ -265,6 +265,10 @@
     {
       "file": "src/lib/flota/cb2/pilotos-reportados-importacion.db.test.ts",
       "name": "CB2: piloto reportado ? primera y segunda importaci?n con reconocimiento autom?tico (Shell y HALEL) serializa equivalencia y alta de Flota mediante el bloqueo de empresa"
+    },
+    {
+      "file": "src/lib/flota/cb2/pilotos-reportados-importacion.db.test.ts",
+      "name": "CB2: piloto reportado ? primera y segunda importaci?n con reconocimiento autom?tico (Shell y HALEL) matriz de equivalencias Shell y HALEL: confirmaci?n y reanudaci?n revalidan sugerencias"
     }
   ]
 }
