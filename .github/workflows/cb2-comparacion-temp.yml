@@ -1,0 +1,69 @@
+﻿name: Comparacion multiempresa CB2
+on:
+  push:
+    branches: [codex/validacion-cb2-704-714-20261201]
+permissions:
+  contents: read
+jobs:
+  medicion:
+    name: Suite multiempresa ${{ matrix.id }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - id: previo
+            ref: 903ac4ed396e7a87d8e81348413a2a23fea2e741
+          - id: pr704
+            ref: e020580d28f7b3d7951357ad90c2886f1f832d81
+          - id: integrado704
+            ref: f81793f1f286196203234b8b1499b9016ce51153
+          - id: integrado714
+            ref: ab22ebf10b784e45a7a356f8b469788b7d9ad022
+    steps:
+      - uses: actions/checkout@v4.2.2
+        with:
+          ref: ${{ matrix.ref }}
+          persist-credentials: false
+      - uses: actions/setup-node@v4.4.0
+        with:
+          node-version: '22'
+          cache: npm
+      - run: npm ci --no-audit --no-fund
+      - name: Suite original (fallos visibles)
+        run: npx vitest run src/lib/flota/edicion-vehiculos-multiempresa.test.ts --no-file-parallelism --reporter=json --outputFile=multiempresa.json
+      - name: Conservar reporte original
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: multiempresa-${{ matrix.id }}
+          path: multiempresa.json
+          if-no-files-found: error
+          retention-days: 14
+  comparar:
+    if: always()
+    needs: medicion
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: multiempresa-*
+          path: reportes
+      - name: Comparar nombres, estados y causas
+        shell: bash
+        run: |
+          node <<'NODE'
+          const fs = require('fs');
+          const ids = ['previo','pr704','integrado704','integrado714'];
+          const reports = Object.fromEntries(ids.map(id => {
+            const r = JSON.parse(fs.readFileSync(`reportes/multiempresa-${id}/multiempresa.json`, 'utf8'));
+            const ts = r.testResults.flatMap(f => f.assertionResults.map(t => ({name:t.fullName,status:t.status,causa:(t.failureMessages || []).map(m => m.split('\n')[0])}))).sort((a,b)=>a.name.localeCompare(b.name));
+            if (!ts.length || ts.some((t,i) => i && t.name === ts[i-1].name)) throw Error(`Resultados ausentes o duplicados: ${id}`);
+            return [id,ts];
+          }));
+          for (const id of ids) console.log(id, 'casos', reports[id].length, 'fallidas', reports[id].filter(t=>t.status==='failed').length);
+          const base=JSON.stringify(reports.previo);
+          for (const id of ids.slice(1)) if (JSON.stringify(reports[id]) !== base) { console.log('Diferencias para',id); for (const t of reports[id]) { const b=reports.previo.find(x=>x.name===t.name); if (JSON.stringify(b)!==JSON.stringify(t)) console.log(JSON.stringify({antes:b,actual:t})); } for (const b of reports.previo) if (!reports[id].some(t=>t.name===b.name)) console.log('Ausente:',JSON.stringify(b)); process.exitCode=1; }
+          if (reports.previo.filter(t=>t.status==='failed').length !== 10) throw Error('La base no tiene exactamente los diez fallos reportados');
+          NODE
