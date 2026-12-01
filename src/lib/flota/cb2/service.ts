@@ -419,7 +419,7 @@ export async function consultar(empresa: number, tipo: "importaciones" | "consum
             catch { throw new ErrorCB2("Evidencia original ilegible."); }
         });
         const sugerencias = await sugerenciasPlacas(c, { empresaId: empresa, proveedorId: Number(cabecera.proveedor_id) }, placas);
-        return resultado.map((r, i) => ({ ...r, equivalenciaPlaca: sugerencias.get(placaComparable(placas[i])) ?? null }));
+        return resultado.map((r, i): RowDataPacket => ({ ...r, equivalenciaPlaca: sugerencias.get(placaComparable(placas[i])) ?? null }));
     }
     finally {
         c.release();
