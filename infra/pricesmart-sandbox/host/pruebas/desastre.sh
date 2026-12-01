@@ -28,17 +28,18 @@ B="$EXT/respaldos/$(basename "$R")"
 sha256sum "$B" | cut -d' ' -f1 > "$EV/desastre-respaldo.sha256"
 
 paso "DESASTRE: desinstalación COMPLETA del sandbox"
-systemctl disable --now pricesmart-sandbox pricesmart-sandbox-monitoreo.timer pricesmart-sandbox-respaldo.timer pricesmart-sandbox-cuentas.service pricesmart-sandbox-firewall.service >/dev/null 2>&1 || true
+systemctl disable --now pricesmart-sandbox pricesmart-sandbox-ops pricesmart-sandbox-monitoreo.timer pricesmart-sandbox-respaldo.timer pricesmart-sandbox-cuentas.service pricesmart-sandbox-firewall.service >/dev/null 2>&1 || true
 nft delete table inet pricesmart_sandbox 2>/dev/null || true
-rm -rf /etc/systemd/system/pricesmart-sandbox* /etc/systemd/system/pricesmart-sandbox.service.d; systemctl daemon-reload
+rm -rf /etc/systemd/system/pricesmart-sandbox* /etc/systemd/system/pricesmart-sandbox.service.d /etc/systemd/system/pricesmart-sandbox-ops.service.d; systemctl daemon-reload
 systemctl stop mariadb
 rm -rf /var/lib/pricesmart-sandbox-mysql /var/lib/pricesmart-sandbox-mysql-archivos /var/log/pricesmart-sandbox-mysql /etc/mysql/mariadb.conf.d/90-pricesmart-sandbox.cnf
 rm -f /etc/nginx/sites-enabled/pricesmart-sandbox.conf /etc/nginx/sites-available/pricesmart-sandbox.conf /etc/nginx/pricesmart-sandbox-proxy.conf; systemctl reload nginx || true
 rm -rf /etc/pricesmart-sandbox /opt/pricesmart-sandbox /var/lib/pricesmart-sandbox-instalador /var/lib/pricesmart-build "$RESPALDOS" /etc/nftables.d/pricesmart-sandbox.nft /usr/local/sbin/pricesmart-sandbox
-for u in pricesmart-export pricesmart-sandbox pricesmart-build; do userdel -r "$u" >/dev/null 2>&1 || userdel "$u" >/dev/null 2>&1 || true; done
-for g in pricesmart-export pricesmart-sandbox pricesmart-build; do groupdel "$g" >/dev/null 2>&1 || true; done
+for u in pricesmart-export pricesmart-sandbox pricesmart-ops pricesmart-build; do userdel -r "$u" >/dev/null 2>&1 || userdel "$u" >/dev/null 2>&1 || true; done
+for g in pricesmart-export pricesmart-sandbox pricesmart-ops pricesmart-codigo pricesmart-build; do groupdel "$g" >/dev/null 2>&1 || true; done
 for p in /etc/pricesmart-sandbox /opt/pricesmart-sandbox /var/lib/pricesmart-sandbox-mysql "$RESPALDOS"; do [[ -e "$p" ]] && mal "quedó $p tras desinstalar"; done
 id pricesmart-sandbox >/dev/null 2>&1 && mal "quedó el usuario de la aplicación"
+id pricesmart-ops >/dev/null 2>&1 && mal "quedó el usuario de Operaciones"
 [[ -f "$B" && -f "$EXT/procedencia.key" && -f "$EXT/age.key" ]] && ok "desinstalación completa; solo queda la custodia externa" || mal "la custodia externa se perdió"
 
 paso "instalación NUEVA (secretos nuevos)"

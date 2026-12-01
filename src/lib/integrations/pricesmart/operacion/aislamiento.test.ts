@@ -26,6 +26,13 @@ describe('CIERRE-02 aislamiento estático', () => {
     const rutas = walk(path.join(src, 'app'));
     expect(rutas.filter((f) => /labDemoGate|operacion\/entorno|operacion\/reconocimiento/.test(read(f))).map((f) => path.relative(src, f))).toEqual([]);
   });
+  it('CIERRE-02B: el manejador de la API M2M rechaza (404) en el SERVIDOR cualquier proceso que no sea GENERAL, antes de instalar o consultar nada', () => {
+    const rt = read(path.join(pricesmart, 'runtime.ts'));
+    expect(rt).toMatch(/import \{ rolProceso \} from '@\/lib\/proceso-rol'/);
+    const cuerpo = rt.slice(rt.indexOf('export async function handlePriceSmart'));
+    expect(cuerpo.indexOf("if (rolProceso() !== 'GENERAL') return notFound();")).toBeGreaterThan(-1);
+    expect(cuerpo.indexOf("if (rolProceso() !== 'GENERAL') return notFound();")).toBeLessThan(cuerpo.indexOf('autoInstallLabDemo'));
+  });
   it('homologation/gate.ts es puro (sin importaciones) y runtime.ts lo re-exporta sin redefinirlo', () => {
     expect(read(path.join(pricesmart, 'homologation', 'gate.ts'))).not.toMatch(/^\s*import /m);
     const rt = read(path.join(pricesmart, 'homologation', 'runtime.ts'));

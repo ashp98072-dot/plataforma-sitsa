@@ -3,6 +3,7 @@
 // verificado + EvidencePort/EvidenceVerifier ratificados + puertos de seguridad) la instala con `installPriceSmartHandler`. Solo en un laboratorio local aislado, la bandera
 // explícita PRICESMART_LAB_DEMO activa `lab-demo/autoinstall.ts` (ver ahí las condiciones).
 import { autoInstallLabDemo } from './lab-demo/autoinstall';
+import { rolProceso } from '@/lib/proceso-rol';
 import { installPriceSmartHandler, isPriceSmartHandlerInstalled, state, type PriceSmartHandler } from './runtime-state';
 export { installPriceSmartHandler, isPriceSmartHandlerInstalled };
 export type { PriceSmartHandler };
@@ -12,7 +13,12 @@ function disabled(): Response {
   return new Response(JSON.stringify({ code: 'DISABLED', correlationId }), { status: 503, headers: {
     'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store, private', Pragma: 'no-cache', 'X-Content-Type-Options': 'nosniff', 'X-Correlation-Id': correlationId } });
 }
+function notFound(): Response {
+  return new Response(JSON.stringify({ code: 'NOT_FOUND' }), { status: 404, headers: { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store, private', 'X-Content-Type-Options': 'nosniff' } });
+}
 export async function handlePriceSmart(request: Request): Promise<Response> {
+  // CIERRE-02B: el proceso de OPERACIONES (o uno con rol inválido) jamás atiende la API M2M ni instala composición alguna, aunque la ruta llegue hasta aquí.
+  if (rolProceso() !== 'GENERAL') return notFound();
   if (!state.handler) {
     // Una sola instalación, compartida por solicitudes simultáneas (si no, la segunda vería «sin manejador» y recibiría 503 durante el arranque).
     state.lab ??= autoInstallLabDemo().catch(() => false);

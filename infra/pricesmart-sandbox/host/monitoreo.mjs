@@ -13,7 +13,7 @@ const plan = JSON.parse(readFileSync(`${ETC}/plan/monitoring.json`, 'utf8'));
 const alertas = []; const valores = {};
 
 const activo = (u) => { try { execFileSync('/usr/bin/systemctl', ['is-active', '--quiet', u]); return true; } catch { return false; } };
-for (const u of ['mariadb', 'pricesmart-sandbox', 'nginx']) if (!activo(u)) alertas.push(`servicio_inactivo:${u}`);
+for (const u of ['mariadb', 'pricesmart-sandbox', 'pricesmart-sandbox-ops', 'nginx']) if (!activo(u)) alertas.push(`servicio_inactivo:${u}`);   // CIERRE-02B: también el proceso de Operaciones
 const df = execFileSync('/usr/bin/df', ['-P', '/']).toString().trim().split('\n')[1].split(/\s+/); const usoDisco = Number(df[4].replace('%', ''));
 valores.disco_uso_pct = usoDisco; if (usoDisco >= 85) alertas.push('disco_lleno');
 const mem = Object.fromEntries(readFileSync('/proc/meminfo', 'utf8').split('\n').filter(Boolean).map((l) => { const [k, v] = l.split(':'); return [k, Number.parseInt(v, 10)]; }));

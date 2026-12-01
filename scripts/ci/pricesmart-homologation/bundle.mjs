@@ -23,7 +23,7 @@ const fail = (m) => { throw new Error(m); };
 export function homologNames(n) {
   if (typeof n !== 'string' || !N_RE.test(n)) fail('INVALID_SANDBOX_NAME');
   const schema = `sandbox_api02_homolog_${n}`;
-  return Object.freeze({ n, sandboxId: `homolog-${n}`, schema, appUser: schema, workerUser: `sandbox_api02_homolog_w${n}`, monitorUser: `sandbox_api02_homolog_m${n}` });
+  return Object.freeze({ n, sandboxId: `homolog-${n}`, schema, appUser: schema, workerUser: `sandbox_api02_homolog_w${n}`, monitorUser: `sandbox_api02_homolog_m${n}`, opsUser: `sandbox_api02_homolog_o${n}` });
 }
 
 // ---- Privilegios por rol (mínimos, tabla/columna). `app` = cuenta de la aplicación (puertos PriceSmart + vinculación al TMS); `worker` = consumidor de la outbox; `monitor` = solo lectura de contadores.
@@ -57,8 +57,27 @@ export const ROLE_POLICY = Object.freeze({
     ps_api13_link_jobs: ['SELECT(status,attempts,next_attempt_at,lease_until,updated_at)'],
     ps_api11_rate_counters: ['SELECT(window_start_ms,used)'], ps_api11_revocations: ['SELECT(revoked_at_ms)'],
   }),
+  // CIERRE-02B — proceso de OPERACIONES (personal del sandbox, solo loopback). Por COLUMNA y lo estrictamente necesario para: login, revalidación de la sesión, empresa y
+  // permisos (session.ts, auth.ts, empresas.ts, permisos.ts), el listado de la bandeja (solicitudes-cliente-operaciones.ts) y las tres rutas de PriceSmart
+  // (ops-view.ts, operacion/reconocimiento.ts, cancellation-resolution.ts). SIN acceso a órdenes, cargas, credenciales M2M, outbox ni eventos; sin UPDATE en identidades.
+  ops: Object.freeze({
+    novalvion_environment: ['SELECT'],
+    usuarios: ['SELECT(id,username,password_hash,salt,nombre,email,rol_global,activo,acceso_todas_empresas)'],
+    empresas: ['SELECT(id,codigo,nombre,slug,logo_url,activa,modulos_json)'],
+    usuario_empresa: ['SELECT(usuario_id,empresa_id)'],
+    usuario_modulo: ['SELECT(usuario_id,empresa_id,modulo,puede_ver,puede_crear,puede_editar,puede_eliminar)'],
+    tms_solicitudes_cliente: ['SELECT(id,empresa_id,cliente_id,estado,fecha_solicitada,hora_solicitada,referencia_cliente,plan_id,creado_en)'],
+    tms_clientes: ['SELECT(id,empresa_id,nombre)'], tms_solicitud_paradas: ['SELECT(solicitud_id,tipo)'], tms_planes_viaje: ['SELECT(id,empresa_id,estado)'],
+    ps_api12_tms_links: ['SELECT(empresa_id,solicitud_id,cancellation_requested_at,cancellation_resolution,cancellation_resolved_by,cancellation_resolved_at)',
+      'UPDATE(cancellation_resolution,cancellation_resolved_by,cancellation_resolved_at,cancellation_resolution_note)'],
+    ps_api13_link_jobs: ['SELECT(order_id,external_order_id,empresa_id,status,attempts,last_outcome,last_detail,next_attempt_at,ack_by,ack_at,updated_at)', 'UPDATE(ack_by,ack_at)'],
+    auditoria: ['INSERT'],
+  }),
 });
-const ROLE_USER = { app: 'appUser', worker: 'workerUser', monitor: 'monitorUser' };
+/** Roles del sandbox, en el orden en que se crean. Toda iteración sobre cuentas usa esta lista (nada de listas fijas repetidas). */
+export const ROLES = Object.freeze(['app', 'worker', 'monitor', 'ops']);
+const ROLE_USER = { app: 'appUser', worker: 'workerUser', monitor: 'monitorUser', ops: 'opsUser' };
+const PASSWORD_VARIABLE = { app: '@ps_app_pw', worker: '@ps_worker_pw', monitor: '@ps_monitor_pw', ops: '@ps_ops_pw' };
 /** Tablas del TMS que el proyecto crea EN TIEMPO DE EJECUCIÓN (`asegurarSchemaFlota`/`asegurarSchemaEmpleados`), no con archivos SQL: sus privilegios se conceden DESPUÉS del paso de esquema de ejecución. */
 export const ENSURED_TABLES = Object.freeze(['tms_plan_paradas', 'tms_parada_confirmaciones']);
 
@@ -89,7 +108,7 @@ export const PROVISION_TABLE = 'ps_homolog_provisioning';
 /** Propiedad de la base: se escribe en el COMENTARIO de la base en la MISMA sentencia que la crea (no hay ventana entre crear y marcar). `destroy` solo actúa sobre una base que lo lleve. */
 export const ownerComment = (names) => `novalvion-sandbox-owner:${names.sandboxId}`;
 export const PROVISION_STEPS = Object.freeze(['bootstrap', 'finalize']);
-export const PROVISION_DDL = `CREATE TABLE ${PROVISION_TABLE} (step VARCHAR(16) NOT NULL PRIMARY KEY, state VARCHAR(12) NOT NULL, detail VARCHAR(300) NULL, updated_at DATETIME(6) NOT NULL, CHECK (step IN ('bootstrap','finalize','account:app','account:worker','account:monitor')), CHECK (state IN ('STARTED','COMPLETE','FAILED'))) ENGINE=InnoDB`;
+export const PROVISION_DDL = `CREATE TABLE ${PROVISION_TABLE} (step VARCHAR(16) NOT NULL PRIMARY KEY, state VARCHAR(12) NOT NULL, detail VARCHAR(300) NULL, updated_at DATETIME(6) NOT NULL, CHECK (step IN ('bootstrap','finalize','account:app','account:worker','account:monitor','account:ops')), CHECK (state IN ('STARTED','COMPLETE','FAILED'))) ENGINE=InnoDB`;
 
 /** Error de aprovisionamiento con diagnóstico SEGURO: códigos y el comienzo de la sentencia del DISEÑO (sin contraseñas, sin mensajes del servidor, sin datos). */
 export class ProvisioningError extends Error {
@@ -142,16 +161,16 @@ export function buildBootstrap(n, repo) {
     "CREATE TABLE novalvion_environment (id TINYINT NOT NULL PRIMARY KEY CHECK (id = 1), environment VARCHAR(16) NOT NULL CHECK (environment = 'sandbox'), sandbox_id VARCHAR(48) NOT NULL) ENGINE=InnoDB",
     `INSERT INTO novalvion_environment (id, environment, sandbox_id) VALUES (1, 'sandbox', '${names.sandboxId}')`,
   ];
-  const accounts = [...createUser(names, 'app', '@ps_app_pw'), ...createUser(names, 'worker', '@ps_worker_pw'), ...createUser(names, 'monitor', '@ps_monitor_pw')];
-  const grants = { app: grantStatements(names, 'app', 'core'), worker: grantStatements(names, 'worker', 'core'), monitor: grantStatements(names, 'monitor', 'core') };
-  const ensuredGrants = { app: grantStatements(names, 'app', 'ensured'), worker: grantStatements(names, 'worker', 'ensured'), monitor: grantStatements(names, 'monitor', 'ensured') };
+  const accounts = ROLES.flatMap((role) => createUser(names, role, PASSWORD_VARIABLE[role]));
+  const grants = Object.fromEntries(ROLES.map((role) => [role, grantStatements(names, role, 'core')]));
+  const ensuredGrants = Object.fromEntries(ROLES.map((role) => [role, grantStatements(names, role, 'ensured')]));
   const provisioning = [PROVISION_DDL];
-  return Object.freeze({ names, head, provisioning, ddl, accounts, grants, ensuredGrants, passwordVariables: ['@ps_app_pw', '@ps_worker_pw', '@ps_monitor_pw'] });
+  return Object.freeze({ names, head, provisioning, ddl, accounts, grants, ensuredGrants, passwordVariables: ROLES.map((role) => PASSWORD_VARIABLE[role]) });
 }
 
 /** Texto único para revisión (sin contraseñas: solo las variables de sesión que las reemplazan). */
 export function renderBootstrapSql(bundle) {
-  const all = [...bundle.head, ...bundle.provisioning, ...bundle.ddl, ...bundle.accounts, ...bundle.grants.app, ...bundle.grants.worker, ...bundle.grants.monitor, '-- Tras el esquema de ejecución del proyecto (tablas creadas en tiempo de ejecución):', ...bundle.ensuredGrants.app, ...bundle.ensuredGrants.worker, ...bundle.ensuredGrants.monitor];
+  const all = [...bundle.head, ...bundle.provisioning, ...bundle.ddl, ...bundle.accounts, ...ROLES.flatMap((r) => bundle.grants[r]), '-- Tras el esquema de ejecución del proyecto (tablas creadas en tiempo de ejecución):', ...ROLES.flatMap((r) => bundle.ensuredGrants[r])];
   return [`-- PRICESMART API-26 — aprovisionamiento del sandbox ${bundle.names.sandboxId}. PARA REVISIÓN. Las contraseñas llegan como variables de sesión (${bundle.passwordVariables.join(', ')}); no están en este texto.`,
     '-- Se ejecuta SOLO por una persona, en el host del sandbox, tras confirmar HOMOLOG_ACK. Falla si la base ya existe.', ...all.map((s) => `${s};`)].join('\n');
 }
@@ -263,7 +282,7 @@ export async function preflightProvision(conn, names) {
   if (steps.finalize === 'COMPLETE') return { state: 'COMPLETE', steps };
   return { state: steps.finalize === undefined ? 'APPLIED' : 'FINALIZE_FAILED', steps };
 }
-const roleAccounts = (names) => [['app', names.appUser], ['worker', names.workerUser], ['monitor', names.monitorUser]];
+const roleAccounts = (names) => ROLES.map((role) => [role, names[ROLE_USER[role]]]);
 const accountExists = async (conn, user) => { const [[r]] = await conn.query('SELECT COUNT(*) AS n FROM information_schema.USER_PRIVILEGES WHERE GRANTEE = ?', [`'${user}'@'${ACCOUNT_HOST}'`]); return Number(r.n) > 0; };
 const markStep = (conn, schema, step, state, detail = null) => conn.query(
   `INSERT INTO ${q(schema)}.${q(PROVISION_TABLE)} (step, state, detail, updated_at) VALUES (?, ?, ?, UTC_TIMESTAMP(6)) ON DUPLICATE KEY UPDATE state = VALUES(state), detail = VALUES(detail), updated_at = VALUES(updated_at)`, [step, state, detail]);
@@ -275,7 +294,8 @@ const failureDetail = (error) => String(error instanceof ProvisioningError ? err
  * Un fallo NO revierte el DDL ya ejecutado (MariaDB confirma implícitamente cada sentencia de DDL): la base queda PARCIAL y se recupera con `destroy` (autorizado) + `apply` limpio.
  */
 export async function executeBundle(conn, bundle, secrets, options = {}) {
-  const pw = { '@ps_app_pw': secrets.app, '@ps_worker_pw': secrets.worker, '@ps_monitor_pw': secrets.monitor };
+  if (!ROLES.every((role) => typeof secrets?.[role] === 'string')) fail('SECRETS_INCOMPLETE');   // una contraseña por cada cuenta (CIERRE-02B: también la de Operaciones)
+  const pw = Object.fromEntries(ROLES.map((role) => [PASSWORD_VARIABLE[role], secrets[role]]));
   assertApplyTarget({ host: '127.0.0.1', port: 3306, ack: HOMOLOG_ACK, secrets: { ...secrets } });   // misma validación de secretos (ack ya confirmado por quien llama)
   const before = await preflightProvision(conn, bundle.names);
   if (before.state !== 'ABSENT') throw new ProvisioningError('STATE_NOT_ABSENT', { state: before.state, steps: before.steps, hint: before.state === 'FOREIGN' ? 'la base existe y no pertenece a este sandbox: NO se toca' : before.state === 'ORPHAN_ACCOUNTS' ? 'existen cuentas con los nombres del sandbox sin su base: no se pueden atribuir; intervención humana' : 'ejecutar destroy (con comprobación de propiedad) y volver a aplicar' });
@@ -288,17 +308,17 @@ export async function executeBundle(conn, bundle, secrets, options = {}) {
     if (options.tms) { tmsSchema = await applySchemaFiles(conn, options.tms.repo, options.tms.files); assertSchemaComplete(tmsSchema, 'base', { allowDeferred: true }); }   // en `apply` solo pueden quedar DIFERIDAS (dependen de fases posteriores) las sentencias con error de dependencia; `finalize` exige 0
     for (const s of bundle.ddl) await conn.query(s);
     for (const [variable, value] of Object.entries(pw)) await conn.query(`SET ${variable} = ?`, [value]);
-    for (const role of ['app', 'worker', 'monitor']) await markStep(conn, schema, `account:${role}`, 'STARTED');   // procedencia: se anota ANTES de crear cada cuenta (el preflight garantizó que no existían)
+    for (const role of ROLES) await markStep(conn, schema, `account:${role}`, 'STARTED');   // procedencia: se anota ANTES de crear cada cuenta (el preflight garantizó que no existían)
     for (const s of bundle.accounts) await conn.query(s);
     for (const variable of Object.keys(pw)) await conn.query(`SET ${variable} = NULL`);
-    for (const role of ['app', 'worker', 'monitor']) for (const s of bundle.grants[role]) await conn.query(s);
-    for (const role of ['app', 'worker', 'monitor']) await markStep(conn, schema, `account:${role}`, 'COMPLETE');
+    for (const role of ROLES) for (const s of bundle.grants[role]) await conn.query(s);
+    for (const role of ROLES) await markStep(conn, schema, `account:${role}`, 'COMPLETE');
     await markStep(conn, schema, 'bootstrap', 'COMPLETE');
   } catch (error) {
     try { for (const variable of Object.keys(pw)) await conn.query(`SET ${variable} = NULL`); await markStep(conn, schema, 'bootstrap', 'FAILED', failureDetail(error)); } catch { /* el diagnóstico no debe ocultar el error original */ }
     throw error;
   }
-  return { schema, accounts: [bundle.names.appUser, bundle.names.workerUser, bundle.names.monitorUser], tables: bundle.ddl.length, state: 'APPLIED', tmsSchema: tmsSchema?.map(({ file, applied, alreadyApplied, knownNonSql, pendingAtEnd, deferred, blocking }) => ({ file, applied, alreadyApplied, knownNonSql, pendingAtEnd, deferred, blocking })) ?? null, complete: false };   // «aplicado» NO es «completo»: falta `finalize`
+  return { schema, accounts: ROLES.map((role) => bundle.names[ROLE_USER[role]]), tables: bundle.ddl.length, state: 'APPLIED', tmsSchema: tmsSchema?.map(({ file, applied, alreadyApplied, knownNonSql, pendingAtEnd, deferred, blocking }) => ({ file, applied, alreadyApplied, knownNonSql, pendingAtEnd, deferred, blocking })) ?? null, complete: false };   // «aplicado» NO es «completo»: falta `finalize`
 }
 
 /** Privilegios TEMPORALES del paso de «esquema de ejecución» (el código del proyecto crea tablas con la cuenta de la aplicación): se conceden, se ejecuta el paso y se REVOCAN; los privilegios por tabla/columna no se tocan. */
@@ -308,8 +328,8 @@ export function temporaryEnsureStatements(names) {
 }
 /** Concede, tras el esquema de ejecución, los privilegios sobre las tablas creadas en tiempo de ejecución. Falla si alguna no existe (el paso previo no se hizo). */
 export async function applyEnsuredGrants(conn, bundle) {
-  for (const role of ['app', 'worker', 'monitor']) for (const s of bundle.ensuredGrants[role]) await conn.query(s);
-  return bundle.ensuredGrants.app.length + bundle.ensuredGrants.worker.length + bundle.ensuredGrants.monitor.length;
+  for (const role of ROLES) for (const s of bundle.ensuredGrants[role]) await conn.query(s);
+  return ROLES.reduce((n, role) => n + bundle.ensuredGrants[role].length, 0);
 }
 
 /**
@@ -360,7 +380,7 @@ export async function finalizeBundle(conn, bundle, o) {
 /** SOLO para revisión (`plan` → destroy.sql): NO se ejecuta a mano. La baja real es `destroySandbox`, que comprueba la propiedad de la base y la procedencia de cada cuenta ANTES de cualquier DROP. */
 export function destroyStatements(n) {
   const names = homologNames(n);
-  return [`DROP USER IF EXISTS ${q(names.appUser)}@${q(ACCOUNT_HOST)}`, `DROP USER IF EXISTS ${q(names.workerUser)}@${q(ACCOUNT_HOST)}`, `DROP USER IF EXISTS ${q(names.monitorUser)}@${q(ACCOUNT_HOST)}`, `DROP DATABASE IF EXISTS ${q(names.schema)}`];
+  return [...ROLES.map((role) => `DROP USER IF EXISTS ${q(names[ROLE_USER[role]])}@${q(ACCOUNT_HOST)}`), `DROP DATABASE IF EXISTS ${q(names.schema)}`];
 }
 
 /** ¿Todos los privilegios de la cuenta apuntan SOLO a la base del sandbox (y `USAGE` global)? Una cuenta con privilegios en otro sitio no se atribuye al sandbox. */
@@ -469,11 +489,25 @@ export const NGINX_PROXY_INCLUDE = ['proxy_http_version 1.1;', 'proxy_set_header
 
 /** Unidad systemd de la aplicación (loopback, usuario sin privilegios, secretos en un EnvironmentFile FUERA del repositorio). */
 export function renderSystemd(o) {
-  const { root = '/opt/pricesmart-sandbox', envFile = '/etc/pricesmart-sandbox/runtime.env', user = 'pricesmart-sandbox', appPort = 3100 } = o ?? {};
+  const { root = '/opt/pricesmart-sandbox', envFile = '/etc/pricesmart-sandbox/runtime.env', user = 'pricesmart-sandbox', appPort = 3100, operaciones = false } = o ?? {};
   if (![root, envFile].every((p) => typeof p === 'string' && PATH_RE.test(p)) || !/^[a-z][a-z0-9_-]{1,31}$/.test(user) || !Number.isInteger(appPort) || appPort < 1024 || appPort > 65535) fail('INVALID_SYSTEMD_OPTIONS');
-  return ['# PRICESMART API-26 — unidad de la aplicación del sandbox (PLANTILLA para revisión).', '[Unit]', 'Description=PriceSmart sandbox de homologacion (aislado)', 'After=network.target mariadb.service', 'Requires=mariadb.service', '',
-    '[Service]', `User=${user}`, `WorkingDirectory=${root}/app`, `EnvironmentFile=${envFile}`, `ExecStart=/usr/bin/node node_modules/next/dist/bin/next start --hostname 127.0.0.1 --port ${appPort}`, 'Restart=on-failure', 'RestartSec=5',
-    'NoNewPrivileges=true', 'ProtectSystem=strict', 'ProtectHome=true', 'PrivateTmp=true', `ReadWritePaths=${root}/sandbox/uploads`, 'PrivateDevices=true', 'RestrictAddressFamilies=AF_INET AF_UNIX', 'MemoryMax=1G', '', '[Install]', 'WantedBy=multi-user.target'].join('\n');
+  // CIERRE-02B: el proceso de Operaciones usa el MISMO artefacto (`${root}/app`) con otro usuario, otro entorno, otro puerto (loopback) y el rol fijado EN LA UNIDAD:
+  // no escribe cargas (sin ReadWritePaths) y no depende de variables del runtime M2M (instrumentation.ts lo rechaza si aparecen).
+  return [operaciones ? '# PRICESMART CIERRE-02B — unidad del proceso de OPERACIONES del sandbox (PLANTILLA para revisión). Solo loopback; nunca se publica en nginx.' : '# PRICESMART API-26 — unidad de la aplicación del sandbox (PLANTILLA para revisión).',
+    '[Unit]', operaciones ? 'Description=PriceSmart sandbox: proceso de Operaciones (solo loopback)' : 'Description=PriceSmart sandbox de homologacion (aislado)', 'After=network.target mariadb.service', 'Requires=mariadb.service', '',
+    '[Service]', `User=${user}`, `WorkingDirectory=${root}/app`, `EnvironmentFile=${envFile}`, ...(operaciones ? ['Environment=NOVALVION_PROCESS_ROLE=OPERACIONES'] : []),
+    `ExecStart=/usr/bin/node node_modules/next/dist/bin/next start --hostname 127.0.0.1 --port ${appPort}`, 'Restart=on-failure', 'RestartSec=5',
+    'NoNewPrivileges=true', 'ProtectSystem=strict', 'ProtectHome=true', 'PrivateTmp=true', ...(operaciones ? [] : [`ReadWritePaths=${root}/sandbox/uploads`]), 'PrivateDevices=true', 'RestrictAddressFamilies=AF_INET AF_UNIX', 'MemoryMax=1G', '', '[Install]', 'WantedBy=multi-user.target'].join('\n');
+}
+
+/** CIERRE-02B — entorno del proceso de Operaciones: SOLO marcadores. Sin variables del runtime M2M, del worker ni del laboratorio (instrumentation.ts no arranca si aparecen). */
+export function renderOperacionesEnvTemplate(names, o = {}) {
+  const { root = '/opt/pricesmart-sandbox', dbPort = 3306 } = o;
+  if (typeof root !== 'string' || !PATH_RE.test(root) || !Number.isInteger(dbPort) || dbPort < 1024 || dbPort > 65535) fail('INVALID_ENV_OPTIONS');
+  return [`# PRICESMART CIERRE-02B — plantilla de entorno del proceso de Operaciones del sandbox ${names.sandboxId}. FUERA del repositorio, root:pricesmart-ops 0640. Los valores <...> los genera \`provision.mjs init-ops-secrets\`.`,
+    'NOVALVION_ENV=sandbox', `SANDBOX_ID=${names.sandboxId}`, `SANDBOX_ROOT=${root}/operaciones`, 'NEXT_TELEMETRY_DISABLED=1', 'DB_HOST=127.0.0.1', `DB_PORT=${dbPort}`, `DB_NAME=${names.schema}`, `DB_USER=${names.opsUser}`,
+    'DB_PASSWORD=<sandbox:ID:64hex>', 'AUTH_SECRET=<ídem; DISTINTO del proceso M2M>', 'PORTAL_CREDENTIALS_KEY=<ídem>', 'CB2_PUBLIC_ORIGIN=https://localhost', 'EMPRESA_DOMINIOS={"localhost":"kt-monaco"}', `UPLOAD_DIR=${root}/operaciones/uploads`,
+    'PRICESMART_RUNTIME_MODE=DISABLED', 'PRICESMART_RUNTIME_ENVIRONMENT=sandbox', `PRICESMART_DB_SCHEMA=${names.schema}`].join('\n');
 }
 
 /** Variables de entorno del sandbox: SOLO marcadores. El modo del runtime nace DISABLED y ninguna decisión figura como ratificada. */
@@ -557,7 +591,8 @@ export function evaluateExposureArtifacts(i = {}) {
 export const generateSandboxSecrets = (names) => Object.fromEntries(['DB_PASSWORD', 'AUTH_SECRET', 'PORTAL_CREDENTIALS_KEY'].map((k) => [k, `sandbox:${names.sandboxId}:${randomBytes(32).toString('hex')}`]));
 /** Manifiesto de aislamiento (`isolation.json`) que valida `validateSandboxConfig`; guarda solo los hashes de los secretos. */
 export function buildIsolationManifest(names, secrets, o = {}) {
-  const { dbPort = 3306, origin = 'https://localhost' } = o;
-  return { environment: 'sandbox', id: names.sandboxId, origin, database: { DB_HOST: '127.0.0.1', DB_PORT: String(dbPort), DB_NAME: names.schema, DB_USER: names.appUser },
+  const { dbPort = 3306, origin = 'https://localhost', dbUser = names.appUser } = o;   // dbUser: names.opsUser para el proceso de Operaciones (CIERRE-02B)
+  if (dbUser !== names.appUser && dbUser !== names.opsUser) fail('INVALID_MANIFEST_USER');
+  return { environment: 'sandbox', id: names.sandboxId, origin, database: { DB_HOST: '127.0.0.1', DB_PORT: String(dbPort), DB_NAME: names.schema, DB_USER: dbUser },
     secretSha256: Object.fromEntries(Object.entries(secrets).map(([k, v]) => [k, createHash('sha256').update(v).digest('hex')])) };
 }

@@ -5,11 +5,13 @@
 // Para que haya vinculaciones que reconocer CON empresa asignada, las órdenes de la empresa B llevan una fecha de entrega pasada: el TMS las rechaza (REJECTED_BY_TMS → BLOCKED),
 // igual que API13.8; el mapeo no se toca.
 import { spawnSync } from "node:child_process";
+import { randomBytes } from "node:crypto";
 import { readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import mysql from "mysql2/promise";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { createSessionToken, SESSION_COOKIE } from "@/lib/session";
+import { SESSION_COOKIE } from "@/lib/session";
+import { hashPassword } from "@/lib/password";
 import { registrarAuditoriaTx } from "@/lib/auditoria";
 import { reconocerVinculacionTx } from "../../../src/lib/integrations/pricesmart/operacion/reconocimiento";
 import { DIRECTORIO_INDICADOR, leerIndicadorRestauracion, sigueLibre } from "../../../src/lib/integrations/pricesmart/operacion/indicador-restauracion";
@@ -30,10 +32,10 @@ let generacion = 100; const libre = () => { generacion++; publicar("LIBRE", gene
 let ctx: Awaited<ReturnType<typeof connect>>; let sandboxId = "";
 beforeAll(async () => {
   ctx = await connect(); sandboxId = String((await ctx.rows("SELECT sandbox_id FROM novalvion_environment WHERE id = 1"))[0].sandbox_id); libre();
-  // La sesión se revalida contra `usuarios` en cada solicitud (session.ts): usuarios FICTICIOS reales en el esquema desechable, sin contraseña utilizable.
+  // CIERRE-02B: usuarios FICTICIOS del personal en el esquema desechable, con contraseña aleatoria de ESTA corrida (hash scrypt de la app); se inicia sesión de verdad en el proceso de Operaciones.
   for (const u of [OPS1, OPS2, LECTOR]) {
-    await ctx.db.query("INSERT IGNORE INTO usuarios (username, password_hash, salt, nombre, rol_global, activo, acceso_todas_empresas) VALUES (?, '!', '!', 'Operaciones Ficticio', ?, 1, 1)", [u.username, u.rol]);
-    u.id = Number((await ctx.rows("SELECT id FROM usuarios WHERE username = ?", [u.username]))[0].id);
+    const { salt, passwordHash } = hashPassword(u.password);
+    await ctx.db.query("INSERT INTO usuarios (username, password_hash, salt, nombre, rol_global, activo, acceso_todas_empresas) VALUES (?, ?, ?, 'Operaciones Ficticio', ?, 1, 1) ON DUPLICATE KEY UPDATE password_hash = VALUES(password_hash), salt = VALUES(salt)", [u.username, passwordHash, salt, u.rol]);
   }
 });
 afterAll(async () => { await ctx.db.end(); });
@@ -49,14 +51,23 @@ const auditsDe = async (accion: string, like: string) => rows("SELECT usuario, d
 const contexto = () => `[PriceSmart homologación · ${sandboxId}]`;
 const reconocible = (j: Row | undefined) => !!j && j.empresa_id != null && j.ack_at == null && (["BLOCKED", "EXHAUSTED"].includes(String(j.status)) || (String(j.status) === "PENDING" && Number(j.attempts) > 0));
 
-type Usuario = { id: number; username: string; rol: string };
-const cookieDe = async (u: Usuario) => `${SESSION_COOKIE}=${await createSessionToken({ id: u.id, username: u.username, rol: u.rol, nombre: "Operaciones Ficticio", accesoTodas: true } as Parameters<typeof createSessionToken>[0])}`;
-const OPS1: Usuario = { id: 0, username: "ops.hb", rol: "Admin" }; const OPS2: Usuario = { id: 0, username: "ops.hb2", rol: "Admin" };   // id real: beforeAll
-const LECTOR: Usuario = { id: 0, username: "lector.hb", rol: "Visualizador" };
+type Usuario = { username: string; rol: string; password: string };
+const pw = () => `Ficticia-${randomBytes(12).toString("hex")}`;
+const OPS1: Usuario = { username: "ops.hb", rol: "Admin", password: pw() }; const OPS2: Usuario = { username: "ops.hb2", rol: "Admin", password: pw() };
+const LECTOR: Usuario = { username: "lector.hb", rol: "Visualizador", password: pw() };
+/** CIERRE-02B: el proceso de OPERACIONES (`next start` con su cuenta y su rol). Las pruebas de Operaciones van contra él; las de la API M2M, contra el proceso M2M (BASE). */
+const OPS_BASE = `http://127.0.0.1:${process.env.PS_HB_OPS_PORT ?? "0"}`;
+const sesiones = new Map<string, string>();
+/** Login REAL por la API del proceso indicado; devuelve la cookie de sesión (o null si no hubo sesión). */
+async function login(base: string, u: Usuario): Promise<{ status: number; cookie: string | null }> {
+  const r = await fetch(`${base}/api/auth/login`, { method: "POST", redirect: "manual", headers: { "content-type": "application/json" }, body: JSON.stringify({ username: u.username, password: u.password }) });
+  const c = r.headers.getSetCookie().find((x) => x.startsWith(`${SESSION_COOKIE}=`)); return { status: r.status, cookie: c ? c.split(";")[0] : null };
+}
+const cookieDe = async (u: Usuario) => { if (!sesiones.has(u.username)) { const l = await login(OPS_BASE, u); expect(l.status, `login ${u.username}`).toBe(200); sesiones.set(u.username, l.cookie!); } return sesiones.get(u.username)!; };
 type Resp = { status: number; json: Row };
-async function ops(method: "GET" | "POST", slug: string, ruta: "" | "/reconocer" | "/cancelacion", cookie: string | null, body?: unknown): Promise<Resp> {
+async function ops(method: "GET" | "POST", slug: string, ruta: "" | "/reconocer" | "/cancelacion", cookie: string | null, body?: unknown, base = OPS_BASE): Promise<Resp> {
   for (let attempt = 1; ; attempt++) {
-    const res = await fetch(`${BASE}/api/empresas/${slug}/tms/solicitudes-clientes/pricesmart${ruta}`, { method, redirect: "manual",
+    const res = await fetch(`${base}/api/empresas/${slug}/tms/solicitudes-clientes/pricesmart${ruta}`, { method, redirect: "manual",
       headers: { accept: "application/json", ...(cookie ? { cookie } : {}), ...(body !== undefined ? { "content-type": "application/json" } : {}) }, body: body === undefined ? undefined : JSON.stringify(body) });
     const text = await res.text();
     try { return { status: res.status, json: (text ? JSON.parse(text) : {}) as Row }; }
@@ -74,7 +85,7 @@ async function vinculadaConCancelacion(key: "a" | "b", empresaId: number) {
   const s = await solicitud(empresaId, id); return { id, solicitudId: Number(s!.id) };
 }
 
-describe.skipIf(scenario !== "open")("CIERRE-02 operación interna en el sandbox de homologación (`next dev`, cuenta restringida de la app)", () => {
+describe.skipIf(scenario !== "open")("CIERRE-02 datos recibidos por la API M2M en el sandbox de homologación (`next dev`)", () => {
   it("OP.1 datos: cancelaciones pedidas sobre solicitudes vinculadas (empresas A y B) y vinculaciones RECHAZADAS por el TMS con empresa asignada (empresa B)", async () => {
     D.canc.c = await vinculadaConCancelacion("b", B().empresaId); D.canc.o1 = await vinculadaConCancelacion("b", B().empresaId); D.canc.a = await vinculadaConCancelacion("a", A().empresaId);
     for (const k of ["r", "c", "g5", "rb", "o1"]) { const id = uid(); expect((await post("b", id, labOrder(id, { deliveryDate: "2020-01-01" }))).status).toBe(202); D.jobs[k] = { id, hex: "" }; }
@@ -82,8 +93,13 @@ describe.skipIf(scenario !== "open")("CIERRE-02 operación interna en el sandbox
       expect(await waitFor(async () => { await due(); return reconocible(await job(D.jobs[k].id)); }), `vinculación ${k} reconocible`).toBe(true);
       D.jobs[k].hex = String((await job(D.jobs[k].id))!.hex);
     }
-    writeFileSync(dataFile, JSON.stringify({ canc: { o1: D.canc.o1 }, jobs: { o1: D.jobs.o1 } }));
+    writeFileSync(dataFile, JSON.stringify(D));   // el proceso de Operaciones (escenario `prod-disabled`) trabaja sobre estos datos YA recibidos
   });
+});
+
+// ---------------------------------------------------------------- escenario «prod-disabled»: el PROCESO DE OPERACIONES (`next start`, su cuenta y su rol) con el runtime M2M DESHABILITADO
+describe.skipIf(scenario !== "prod-disabled")("CIERRE-02/02B operación interna en el proceso de Operaciones del sandbox (cuenta restringida `ops`, login real)", () => {
+  beforeAll(() => { Object.assign(D, JSON.parse(readFileSync(dataFile, "utf8")) as Datos); });
 
   it("OP.2 la bandeja funciona en homologación (sin banderas de laboratorio) y solo muestra lo de la empresa de la sesión", async () => {
     const c = await cookieDe(OPS1);
@@ -167,10 +183,10 @@ describe.skipIf(scenario !== "open")("CIERRE-02 operación interna en el sandbox
     expect((await ops("POST", B().slug, "/reconocer", c, { id: D.jobs.g5.hex })).status).toBe(200);
   });
 
-  it("OP.9 con la CUENTA RESTRINGIDA real de la aplicación: si la auditoría falla, el reconocimiento se REVIERTE (ni marca ni auditoría); sin fallo, se confirma", async () => {
-    const pool = mysql.createPool({ host: process.env.DB_HOST, port: Number(process.env.DB_PORT), user: process.env.PS_HB_APP_USER, password: process.env.PS_HB_APP_PASSWORD, database: process.env.DB_NAME, connectionLimit: 3 });
+  it("OP.9 con la CUENTA RESTRINGIDA real de Operaciones (`ops`, la que reconoce en el proceso de Operaciones): si la auditoría falla, el reconocimiento se REVIERTE (ni marca ni auditoría); sin fallo, se confirma", async () => {
+    const pool = mysql.createPool({ host: process.env.DB_HOST, port: Number(process.env.DB_PORT), user: process.env.PS_HB_OPS_USER, password: process.env.PS_HB_OPS_PASSWORD, database: process.env.DB_NAME, connectionLimit: 3 });
     try {
-      const [[me]] = await pool.query<mysql.RowDataPacket[]>("SELECT CURRENT_USER() AS u"); expect(String(me.u)).toMatch(new RegExp(`^${String(process.env.PS_HB_APP_USER)}@`));
+      const [[me]] = await pool.query<mysql.RowDataPacket[]>("SELECT CURRENT_USER() AS u"); expect(String(me.u)).toMatch(new RegExp(`^${String(process.env.PS_HB_OPS_USER)}@`));
       await expect(pool.query("DELETE FROM ps_api13_link_jobs WHERE 1 = 0")).rejects.toMatchObject({ code: "ER_TABLEACCESS_DENIED_ERROR" });   // cuenta de MÍNIMO privilegio
       const schema = String(process.env.DB_NAME); const input = { empresaId: B().empresaId, orderIdHex: D.jobs.rb.hex, usuario: "ops.rollback", contexto: contexto() };
       // CARRERA: una restauración EMPIEZA entre la comprobación (LIBRE, generación g) y la confirmación → la transacción se revierte (ni marca ni auditoría).
@@ -208,5 +224,33 @@ describe.skipIf(scenario !== "prod-disabled")("CIERRE-02 O-1 con `next start`, r
       expect(await cuenta()).toEqual(antes); expect(await solicitud(B().empresaId, d.canc.o1.id)).toEqual(sol);   // sin órdenes, despachos ni cambios en el TMS
       const au = await auditsDe("pricesmart_cancelacion_resuelta", `%#${d.canc.o1.solicitudId}:%`); expect(au).toHaveLength(1); expect(String(au[0].detalle)).toContain(contexto());
     } finally { writeFileSync(killFile, "ON\n"); }
+  });
+
+  it("OP.11 aislamiento del proceso de Operaciones (controles del SERVIDOR): rutas M2M, KPI, administración y cualquier otra ruta → 404; sin runtime ni workers; la sesión de Operaciones no sirve en el proceso M2M y el proceso M2M no puede iniciar sesiones de personal", async () => {
+    const c = await cookieDe(OPS1); const slug = B().slug;
+    const llamar = async (method: string, ruta: string, body?: unknown, cookie: string | null = c, base = OPS_BASE) => {
+      const r = await fetch(`${base}${ruta}`, { method, redirect: "manual", headers: { accept: "application/json", ...(cookie ? { cookie } : {}), ...(body !== undefined ? { "content-type": "application/json" } : {}) }, body: body === undefined ? undefined : JSON.stringify(body) });
+      return { status: r.status, location: r.headers.get("location"), texto: await r.text() };
+    };
+    for (const [m, ruta, body] of [["POST", "/api/integrations/pricesmart/v1/orders", {}], ["GET", "/api/integrations/pricesmart/v1/orders/PSX"], ["POST", "/api/integrations/pricesmart/v1/orders/PSX/cancellation-requests", { reason: "ORIGIN_REQUEST" }],
+      ["GET", `/api/empresas/${slug}/tms/solicitudes-clientes/pricesmart/kpi?formato=json`], ["GET", "/api/admin/pricesmart/readiness"], ["POST", "/api/auth/cambiar-password", { actual: "x", nueva: "y" }],
+      ["GET", `/e/${slug}/tms/solicitudes-clientes/${D.canc.c.solicitudId}`], ["GET", `/api/empresas/${slug}/tms/solicitudes-clientes/${D.canc.c.solicitudId}`], ["GET", `/e/${slug}/rrhh`], ["GET", "/cliente-portal"]] as const) {
+      const r = await llamar(m, ruta, body); expect(r.status, `${m} ${ruta}`).toBe(404); expect(r.texto, `${m} ${ruta}`).toContain("NOT_FOUND");
+    }
+    const raiz = await llamar("GET", `/e/${slug}`); expect([302, 307, 308]).toContain(raiz.status); expect(raiz.location).toMatch(new RegExp(`/e/${slug}/tms/solicitudes-clientes$`));
+    expect((await llamar("GET", `/e/${slug}/tms/solicitudes-clientes`)).status).toBe(200);
+    const registro = readFileSync(path.join(runDir, "next-ops.log"), "utf8");
+    expect(registro).toContain("[pricesmart] proceso de Operaciones: sin rutas M2M ni workers"); expect(registro).not.toContain("[pricesmart] runtime de homologación");
+    expect(Number((await rows("SELECT COUNT(*) n FROM information_schema.PROCESSLIST WHERE USER = ?", [String(process.env.PS_HB_WORKER_USER)]))[0].n)).toBe(0);
+    expect(Number((await rows("SELECT COUNT(*) n FROM information_schema.PROCESSLIST WHERE USER = ?", [String(process.env.PS_HB_OPS_USER)]))[0].n)).toBeGreaterThan(0);   // el proceso de Operaciones usa SU cuenta
+    // Separación entre procesos: la cookie de Operaciones (otro AUTH_SECRET) no abre nada en el proceso M2M, y el proceso M2M no puede leer identidades para iniciar sesión.
+    expect((await ops("GET", slug, "", c, undefined, BASE)).status).not.toBe(200);
+    const m2mLogin = await login(BASE, OPS1); expect(m2mLogin.status).not.toBe(200); expect(m2mLogin.cookie).toBeNull();
+  });
+
+  it("OP.12 el proceso de Operaciones NO arranca con un rol desconocido ni con variables del worker, del runtime habilitado o del laboratorio (fallo rápido en el servidor)", () => {
+    const r = JSON.parse(readFileSync(path.join(runDir, "ops-arranque-rechazado.json"), "utf8")) as Record<string, { sirvio: boolean; termino: boolean }>;
+    expect(Object.keys(r).sort()).toEqual(["laboratorio", "rolDesconocido", "runtimeHabilitado", "worker"]);
+    for (const [caso, v] of Object.entries(r)) { expect(v.sirvio, caso).toBe(false); expect(v.termino, caso).toBe(true); }
   });
 });
