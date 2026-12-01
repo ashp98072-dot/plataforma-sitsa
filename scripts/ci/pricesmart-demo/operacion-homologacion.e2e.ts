@@ -2,7 +2,8 @@
 // (`next dev` con el runtime de homologación y, en OP.10, `next start` con el runtime DESHABILITADO), MariaDB 11.8.9 real y desechable, el esquema `sandbox_api02_homolog_test1`
 // aprovisionado por el paquete real y la CUENTA RESTRINGIDA real de la aplicación. SIN banderas de laboratorio. Datos ficticios; nada sale del servidor desechable.
 // Lo ejecuta run-linux.mjs tras las pruebas de arranque del mismo escenario (`open` paso 1 y `prod-disabled`).
-// Para que haya vinculaciones que reconocer CON empresa asignada, el mapeo de la empresa B apunta a un cliente TMS inexistente: el alta en el TMS falla (BLOCKED o reintento).
+// Para que haya vinculaciones que reconocer CON empresa asignada, las órdenes de la empresa B llevan una fecha de entrega pasada: el TMS las rechaza (REJECTED_BY_TMS → BLOCKED),
+// igual que API13.8; el mapeo no se toca.
 import { spawnSync } from "node:child_process";
 import { readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
@@ -12,7 +13,7 @@ import { createSessionToken, SESSION_COOKIE } from "@/lib/session";
 import { registrarAuditoriaTx } from "@/lib/auditoria";
 import { reconocerVinculacionTx } from "../../../src/lib/integrations/pricesmart/operacion/reconocimiento";
 import { DIRECTORIO_INDICADOR, leerIndicadorRestauracion, sigueLibre } from "../../../src/lib/integrations/pricesmart/operacion/indicador-restauracion";
-import { BASE, cancel, connect, empresas, post, uid, type Row } from "./e2e-support";
+import { BASE, cancel, connect, empresas, labOrder, post, uid, type Row } from "./e2e-support";
 
 const scenario = String(process.env.PS_HB_SCENARIO); const runDir = String(process.env.PS_DEMO_RUNDIR);
 const killFile = String(process.env.PS_HB_KILLFILE); const dataFile = path.join(runDir, "op-hb.json");
@@ -66,10 +67,9 @@ async function vinculadaConCancelacion(key: "a" | "b", empresaId: number) {
 }
 
 describe.skipIf(scenario !== "open")("CIERRE-02 operación interna en el sandbox de homologación (`next dev`, cuenta restringida de la app)", () => {
-  it("OP.1 datos: cancelaciones pedidas sobre solicitudes vinculadas (empresas A y B) y vinculaciones FALLIDAS con empresa asignada (mapeo de B hacia un cliente TMS inexistente)", async () => {
+  it("OP.1 datos: cancelaciones pedidas sobre solicitudes vinculadas (empresas A y B) y vinculaciones RECHAZADAS por el TMS con empresa asignada (empresa B)", async () => {
     D.canc.c = await vinculadaConCancelacion("b", B().empresaId); D.canc.o1 = await vinculadaConCancelacion("b", B().empresaId); D.canc.a = await vinculadaConCancelacion("a", A().empresaId);
-    await ctx.db.query("UPDATE ps_api12_tms_mapping SET tms_cliente_id = 99999999 WHERE empresa_id = ?", [B().empresaId]);   // el alta en el TMS fallará: BLOCKED / reintentos
-    for (const k of ["r", "c", "g5", "rb", "o1"]) { const id = uid(); expect((await post("b", id)).status).toBe(202); D.jobs[k] = { id, hex: "" }; }
+    for (const k of ["r", "c", "g5", "rb", "o1"]) { const id = uid(); expect((await post("b", id, labOrder(id, { deliveryDate: "2020-01-01" }))).status).toBe(202); D.jobs[k] = { id, hex: "" }; }
     for (const k of Object.keys(D.jobs)) {
       expect(await waitFor(async () => { await due(); return reconocible(await job(D.jobs[k].id)); }), `vinculación ${k} reconocible`).toBe(true);
       D.jobs[k].hex = String((await job(D.jobs[k].id))!.hex);

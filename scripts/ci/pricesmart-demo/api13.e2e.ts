@@ -152,7 +152,7 @@ describe("API-13 reintentos de vinculación y trazabilidad", () => {
     expect((await opsApi(empresas.b.slug)).json.pendientes.some((p: Row) => p.referencia === blockedRef)).toBe(false);
     expect(await opsAck(empresas.b.slug, bloqueada.id)).toBe(404);   // otra empresa no puede reconocerla
     const solsAntes = await count("SELECT COUNT(*) n FROM tms_solicitudes_cliente"); const planesAntes = await count("SELECT COUNT(*) n FROM tms_planes_viaje");
-    expect(await opsAck(empresas.a.slug, bloqueada.id)).toBe(200); expect(await opsAck(empresas.a.slug, bloqueada.id)).toBe(404);
+    expect(await opsAck(empresas.a.slug, bloqueada.id)).toBe(200); expect(await opsAck(empresas.a.slug, bloqueada.id)).toBe(409);   // CIERRE-02: repetir es idempotente («ya reconocida», 409) y no sobrescribe
     expect(await opsAck(empresas.a.slug, "zz")).toBe(400);
     expect(((await opsApi()).json.pendientes as Row[]).find((p) => p.referencia === blockedRef)).toMatchObject({ reconocidoPor: "ops.lab" });
     expect(await count("SELECT COUNT(*) n FROM tms_solicitudes_cliente")).toBe(solsAntes); expect(await count("SELECT COUNT(*) n FROM tms_planes_viaje")).toBe(planesAntes);   // reconocer no crea ni cambia nada del TMS
