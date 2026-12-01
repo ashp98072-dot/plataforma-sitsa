@@ -46,8 +46,18 @@ try {
     CREATE TABLE auditoria(id INT AUTO_INCREMENT PRIMARY KEY,empresa_id INT,usuario VARCHAR(100),accion VARCHAR(100),modulo VARCHAR(100),detalle TEXT) ENGINE=InnoDB;
   `);
   for (const sql of statements(fs.readFileSync('sql/migrate-2026-11-cxp-m3a-base.sql','utf8'))) await admin.query(sql);
+  // Pagos y aplicaciones son capacidades CxP existentes, no MIL-CONT-03B.
+  for (const sql of statements(fs.readFileSync('sql/migrate-2026-11-cxp-m3b1-pagos.sql','utf8'))) await admin.query(sql);
+  await admin.query(`
+    INSERT INTO cxp_proveedor_fiscal(empresa_id,entidad_id,proveedor_id,regimen_fiscal,sujeto_isr,creado_por,actualizado_por) VALUES(1,5,3,'GENERAL',0,91,91);
+    INSERT INTO cxp_facturas(id,empresa_id,entidad_id,proveedor_id,tipo_documento,serie,numero,serie_norm,numero_norm,fecha_documento,base_neto,iva_monto,total_documento,isr_monto,total_neto_pagar,regla_isr,regimen_fiscal_snapshot,sujeto_isr_snapshot,creado_por) VALUES(1,1,5,3,'FACTURA','A','10','A','10','2026-11-02',100,12,112,0,112,'x','GENERAL',0,91);
+    INSERT INTO cxp_pagos(id,empresa_id,entidad_id,proveedor_id,fecha_pago,monto_total,clave_idempotencia,huella,creado_por) VALUES(1,1,5,3,'2026-11-10',10,'sintetica-123456',REPEAT('a',64),91);
+    INSERT INTO cxp_pago_aplicaciones(empresa_id,entidad_id,pago_id,factura_id,monto) VALUES(1,5,1,1,10);
+    INSERT INTO cont_asientos VALUES(1,1,5);
+    INSERT INTO auditoria(empresa_id,usuario,accion,modulo,detalle) VALUES(1,'sintetico','INICIAL','PRUEBA','sintetico');
+  `);
   const names=(await admin.query('SHOW TABLES'))[0].map(r=>Object.values(r)[0]).sort();
-  for (const n of ['cxp_facturas','cont_cxp','cont_asientos','auditoria']) assert(names.includes(n), `Falta tabla requerida ${n}`);
+  for (const n of ['cxp_facturas','cxp_pagos','cxp_pago_aplicaciones','cont_cxp','cont_asientos','auditoria']) assert(names.includes(n), `Falta tabla requerida ${n}`);
   async function snapshot() {
     const data={}; for (const n of names) { assert(/^[a-z0-9_]+$/.test(n)); const [rows]=await admin.query(`SELECT * FROM \`${n}\``); data[n]=rows.map(r=>JSON.stringify(r)).sort(); }
     return crypto.createHash('sha256').update(JSON.stringify(data)).digest('hex');
