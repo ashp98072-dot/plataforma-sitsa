@@ -57,7 +57,9 @@ export function SolicitudesClientesBandeja({ slug }: { slug: string }) {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ id }),
       });
-      if (res.ok) await cargarPriceSmart();
+      // CIERRE-02: un rechazo (ya reconocida, escritura bloqueada, no encontrada) se MUESTRA; nunca se ignora en silencio. Se recarga siempre para reflejar el estado real.
+      if (!res.ok) window.alert(((await res.json().catch(() => null)) as { error?: string } | null)?.error ?? "No se pudo reconocer.");
+      await cargarPriceSmart();
     },
     [slug, cargarPriceSmart],
   );
