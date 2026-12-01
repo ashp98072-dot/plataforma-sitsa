@@ -11,6 +11,7 @@ on:
       - 'sql/diagnostico-mil-cont03a-entidades.sql'
       - 'sql/migrate-2026-11-cxp-m3a-base.sql'
       - '.github/workflows/cxp-mariadb-lab.yml'
+      - 'scripts/ci/mil-cont03a/**'
       - 'package-lock.json'
   workflow_dispatch:
 permissions:
@@ -49,3 +50,42 @@ jobs:
         env:
           LIQ_TEST_DB_PORT: '3407'
         run: npx vitest run src/lib/contabilidad/cxp/cxp-m3a.db.test.ts --no-file-parallelism
+  e2e:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    services:
+      mariadb:
+        image: mariadb:11.8.9
+        env:
+          MARIADB_ALLOW_EMPTY_ROOT_PASSWORD: '1'
+          MARIADB_ROOT_HOST: '%'
+        ports:
+          - 3407:3306
+        options: >-
+          --health-cmd="healthcheck.sh --connect --innodb_initialized"
+          --health-interval=5s --health-timeout=5s --health-retries=20
+    steps:
+      - uses: actions/checkout@v4.2.2
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4.4.0
+        with:
+          node-version: '22'
+          cache: npm
+      - run: npm ci --no-audit --no-fund
+      - name: Instalar controlador de navegador en el runner
+        run: npm install --no-save --no-package-lock --ignore-scripts playwright@1.56.1
+      - name: E2E autenticado sin escrituras
+        env:
+          MIL_CONT03A_E2E: aislado-3407
+        run: node scripts/ci/mil-cont03a/e2e-autenticado.mjs
+      - name: Exigir evidencia completa
+        run: node scripts/ci/mil-cont03a/validar-e2e.mjs
+      - name: Conservar informe y capturas incluso si falla
+        if: always()
+        uses: actions/upload-artifact@v4.6.2
+        with:
+          name: mil-cont03a-e2e
+          path: artifacts/mil-cont03a-e2e/
+          if-no-files-found: warn
+          retention-days: 30
