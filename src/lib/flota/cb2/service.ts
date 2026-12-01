@@ -409,7 +409,17 @@ export async function consultar(empresa: number, tipo: "importaciones" | "consum
             where.push(`(${campos.map(c => `LOCATE(UPPER(?),UPPER(${c}))>0`).join(" OR ")})`);
             args.push(...campos.map(() => filtros.buscar!));
         }
-        return await rows(c, `SELECT ${columns} FROM ${table} WHERE ${where.join(" AND ")} ORDER BY id LIMIT ?`, [...args, limite]);
+        const resultado = await rows(c, `SELECT ${columns} FROM ${table} WHERE ${where.join(" AND ")} ORDER BY id LIMIT ?`, [...args, limite]);
+        if (tipo !== "filas" || !importacion) return resultado;
+        const [cabecera] = await rows(c, "SELECT proveedor_id FROM flota_cb2_importaciones WHERE empresa_id=? AND id=?", [empresa, importacion]);
+        if (!cabecera) throw new ErrorCB2("Importación no disponible.", 404);
+        const placas = resultado.map(r => {
+            if (r.tipo !== "ORIGEN") return "";
+            try { return String(JSON.parse(String(r.datos_origen)).placaNormalizada ?? ""); }
+            catch { throw new ErrorCB2("Evidencia original ilegible."); }
+        });
+        const sugerencias = await sugerenciasPlacas(c, { empresaId: empresa, proveedorId: Number(cabecera.proveedor_id) }, placas);
+        return resultado.map((r, i) => ({ ...r, equivalenciaPlaca: sugerencias.get(placaComparable(placas[i])) ?? null }));
     }
     finally {
         c.release();

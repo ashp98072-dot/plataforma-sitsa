@@ -9,7 +9,7 @@ import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 const state = vi.hoisted(() => ({ pool: null as Pool | null }));
 vi.mock("@/lib/db", () => ({ getPool: () => state.pool, query: async (sql: string, p: unknown[] = []) => (await state.pool!.query(sql, p))[0] }));
 import { analizar } from "./model";
-import { preview, confirmarArchivo, consultar } from "./service";
+import { preview, confirmarArchivo, consultar, reanudarArchivo } from "./service";
 import { libro, libroShell, filaShell } from "./fixture";
 import { productos } from "./clasificacion";
 import { corregirEquivalenciaPiloto, listarEquivalenciasPilotos } from "./pilotos-equivalencias";
@@ -24,7 +24,8 @@ import { hash } from "./model";
 
 vi.setConfig({ testTimeout: 240000, hookTimeout: 240000 });
 const pipe = process.env.CB2_587_PIPE ?? "";
-const BARRA = String.fromCharCode(92), LAB = "cb2_reportados_it";
+const ci = process.env.CI === "true" && process.env.CB2_587_CI === "1";
+const BARRA = String.fromCharCode(92), LAB = `cb2_reportados_${randomUUID().replaceAll("-", "")}`;
 const ctx = { empresaId: 1, proveedorId: 1, actor: { id: 1, username: "SINTETICO" }, autorizar: vi.fn(async () => { }) };
 let admin: mysql.Connection;
 const q = async (sql: string, args: unknown[] = []) => (await state.pool!.query<RowDataPacket[]>(sql, args))[0];
@@ -49,13 +50,15 @@ const shell = (vale: string, piloto: string) => libroShell([filaShell(vale, pilo
 const halel = (vale: string, piloto: string) => libro([[new Date("2026-10-01T00:00:00Z"), vale, "C-001ABC", 10, 20, 200, "", "", piloto, "DIESEL", null]]);
 const snapshotConsumos = () => q("SELECT * FROM flota_cb2_consumos ORDER BY id");
 
-describe.skipIf(!pipe)("CB2: piloto reportado — primera y segunda importación con reconocimiento automático (Shell y HALEL)", () => {
+describe.skipIf(!pipe && !ci)("CB2: piloto reportado — primera y segunda importación con reconocimiento automático (Shell y HALEL)", () => {
   beforeAll(async () => {
-    if (!/^cb2-587-[0-9a-f-]{36}$/.test(pipe)) throw Error("PIPE no autorizado");
+    if (!ci && !/^cb2-587-[0-9a-f-]{36}$/.test(pipe)) throw Error("PIPE no autorizado");
+    if (ci && (pipe || process.env.CB2_587_CI_PORT !== "3407" || process.env.CB2_587_CI_PASSWORD !== "cb2-local-ci-only")) throw Error("CI no aislado");
     process.env.UPLOAD_DIR = ".lab-runtime/uploads-test"; process.env.AUTH_SECRET = "cb2-only-synthetic-test-secret-reportados";
-    admin = await mysql.createConnection({ socketPath: `${BARRA}${BARRA}.${BARRA}pipe${BARRA}${pipe}`, user: "root", password: "", multipleStatements: true });
+    const conexion = ci ? { host: "127.0.0.1", port: 3407, user: "root", password: "cb2-local-ci-only" } : { socketPath: `${BARRA}${BARRA}.${BARRA}pipe${BARRA}${pipe}`, user: "root", password: "" };
+    admin = await mysql.createConnection({ ...conexion, multipleStatements: true });
     const [[v]] = await admin.query<RowDataPacket[]>("SELECT VERSION() v"); expect(v.v).toMatch(/^11\.8\.9-MariaDB/);
-    await admin.query(`DROP DATABASE IF EXISTS ${LAB}; CREATE DATABASE ${LAB} CHARACTER SET utf8mb4 COLLATE utf8mb4_bin; USE ${LAB};`);
+    await admin.query(`CREATE DATABASE ${LAB} CHARACTER SET utf8mb4 COLLATE utf8mb4_bin; USE ${LAB};`);
     await admin.query(readFileSync("scripts/ci/combustibles-pr2-lab/base.sql", "utf8"));
     await admin.query("ALTER TABLE flota_vehiculos ADD placa VARCHAR(40) NOT NULL DEFAULT 'C-001ABC', ADD estado VARCHAR(40) NOT NULL DEFAULT 'Activo', ADD activo TINYINT NOT NULL DEFAULT 1");
     await admin.query("ALTER TABLE flota_combustible_cargas ADD numero_vale VARCHAR(128) NULL, ADD proveedor_id INT NULL, ADD estado VARCHAR(40) NULL");   // lectura de vales internos (duplicados)
@@ -70,7 +73,7 @@ describe.skipIf(!pipe)("CB2: piloto reportado — primera y segunda importación
     await admin.query("CREATE TABLE tms_solicitud_fondo_lineas (id INT NOT NULL PRIMARY KEY, empresa_id INT NOT NULL, UNIQUE KEY uq_fondolin_c2a_empresa_id (empresa_id,id)) ENGINE=InnoDB");
     await admin.query(readFileSync("sql/migrate-2026-11-cb2-fondos-vinculos.sql", "utf8"));
     await admin.query(readFileSync("sql/migrate-2026-11-cb2-equivalencias-placas.sql", "utf8"));
-    state.pool = mysql.createPool({ socketPath: `${BARRA}${BARRA}.${BARRA}pipe${BARRA}${pipe}`, user: "root", password: "", database: LAB, connectionLimit: 4, dateStrings: true });
+    state.pool = mysql.createPool({ ...conexion, database: LAB, connectionLimit: 4, dateStrings: true });
   });
   afterAll(async () => { await state.pool?.end(); await admin?.query(`DROP DATABASE IF EXISTS ${LAB}`).catch(() => undefined); await admin?.end(); });
 
@@ -294,6 +297,39 @@ describe.skipIf(!pipe)("CB2: piloto reportado — primera y segunda importación
     await expect(confirmarArchivo(ctx, bHalel, "sugerida-revocada.xlsx", entradaSugerida, "equivalenciaPlaca0003", reciboSugerido.token)).rejects.toThrow(/equivalencia cambi/i);
     expect((await preview(ctx, bHalel, { perfil: "HALEL", moneda: "GTQ", seleccion: [] })).filas.find(f => f.candidato)?.equivalenciaPlaca).toBeNull();
     expect((await q("SELECT placa_original,vehiculo_id FROM flota_cb2_consumos WHERE numero_vale='EQ-1'"))[0]).toMatchObject({ placa_original: "125 CCN", vehiculo_id: 1191 });
+  });
+  it("reanudar registra la equivalencia una sola vez y la limita a empresa y proveedor", async () => {
+    const archivo = await libro([[new Date("2026-10-01T00:00:00Z"), "REANUDAR-EQ", "125 CCJ", 10, 20, 200, "", "", "Piloto Placa", "DIESEL", null]]);
+    const candidato = (await claves(archivo, "HALEL"))[0];
+    const vacia = { perfil: "HALEL" as const, moneda: "GTQ" as const, seleccion: [] };
+    const recibido = await preview(ctx, archivo, vacia);
+    const inicial = await confirmarArchivo(ctx, archivo, "reanudar-eq.xlsx", vacia, "reanudarInicialEq0001", recibido.token);
+    const importacionId = Number(inicial.eventos?.[0]?.importacionId);
+    expect(importacionId).toBeGreaterThan(0);
+    const op = { importacionId, revision: 1, clave: "reanudarGuardarEq0001", motivo: "Corregido contra el vale", seleccion: [{ candidato, vehiculoId: 1191, productoClasificado: "DIESEL" as const, motivoUnidad: "Verificado contra evidencia original", recordarPlaca: true }] };
+    const original = await q("SELECT datos_origen FROM flota_cb2_filas WHERE importacion_id=? AND tipo='ORIGEN'", [importacionId]);
+    const primero = await reanudarArchivo(ctx, op);
+    const auditorias = await n("SELECT COUNT(*) n FROM auditoria WHERE accion='cb2_recordar_placa'");
+    expect(await reanudarArchivo(ctx, op)).toMatchObject({ repetida: true, eventos: primero.eventos });
+    expect(await n("SELECT COUNT(*) n FROM auditoria WHERE accion='cb2_recordar_placa'")).toBe(auditorias);
+    expect(await q("SELECT datos_origen FROM flota_cb2_filas WHERE importacion_id=? AND tipo='ORIGEN'", [importacionId])).toEqual(original);
+    expect(await n("SELECT COUNT(*) n FROM flota_cb2_placas_equivalencias WHERE empresa_id=1 AND proveedor_id=1 AND placa_normalizada='125CCJ'")).toBe(1);
+    const futuro = await libro([[new Date("2026-10-01T00:00:00Z"), "REANUDAR-EQ-2", "125 CCJ", 10, 20, 200, "", "", "Piloto Placa", "DIESEL", null]]);
+    expect((await preview(ctx, futuro, vacia)).filas.find(f => f.candidato)?.equivalenciaPlaca?.vehiculoId).toBe(1191);
+    expect((await preview({ ...ctx, proveedorId: 2 }, futuro, vacia)).filas.find(f => f.candidato)?.equivalenciaPlaca).toBeNull();
+    expect((await preview({ ...ctx, empresaId: 2, proveedorId: 3 }, futuro, vacia)).filas.find(f => f.candidato)?.equivalenciaPlaca).toBeNull();
+    const p2 = await preview(ctx, futuro, vacia);
+    const segunda = await confirmarArchivo(ctx, futuro, "reanudar-existente.xlsx", vacia, "reanudarExistenteInicio", p2.token);
+    const segundaId = Number(segunda.eventos?.[0]?.importacionId);
+    const antesDeLeer = await n("SELECT COUNT(*) n FROM flota_cb2_placas_equivalencias");
+    expect((await consultar(1, "filas", segundaId)).find(f => f.tipo === "ORIGEN" && JSON.parse(String(f.datos_origen)).vale === "REANUDAR-EQ-2")?.equivalenciaPlaca).toMatchObject({ vehiculoId: 1191 });
+    await expect(consultar(2, "filas", segundaId)).rejects.toThrow("Importación no disponible");
+    expect(await n("SELECT COUNT(*) n FROM flota_cb2_placas_equivalencias")).toBe(antesDeLeer);
+    const candidato2 = (await claves(futuro, "HALEL"))[0];
+    const op2 = { ...op, importacionId: Number(segunda.eventos?.[0]?.importacionId), clave: "reanudarUsaExistente01", seleccion: [{ ...op.seleccion[0], candidato: candidato2, recordarPlaca: false, usarEquivalenciaPlaca: true }] };
+    const usada = await reanudarArchivo(ctx, op2);
+    expect(await reanudarArchivo(ctx, op2)).toMatchObject({ repetida: true, eventos: usada.eventos });
+    expect(await n("SELECT COUNT(*) n FROM flota_cb2_placas_equivalencias WHERE empresa_id=1 AND proveedor_id=1 AND placa_normalizada='125CCJ'")).toBe(1);
   });
   it("recupera con la misma clave después de perder la respuesta al COMMIT real", async () => {
     const archivo = await libro([[new Date("2026-10-01T00:00:00Z"), "EQ-COMMIT", "125 CCQ", 10, 20, 200, "", "", "Piloto Placa", "DIESEL", null]]);

@@ -21,7 +21,7 @@ async function catalogo(c: PoolConnection, empresa: number) {
 }
 
 /** Sólo propone equivalencias vigentes cuyo vehículo sigue autorizado y cuya placa no identifica ya una unidad real. */
-export async function sugerenciasPlacas(c: PoolConnection, ctx: Contexto, placas: string[]) {
+export async function sugerenciasPlacas(c: PoolConnection, ctx: Pick<Contexto, "empresaId" | "proveedorId">, placas: string[]) {
   if (!(await esquemaPlacas(c))) return new Map<string, { vehiculoId: number; placa: string }>();
   const claves = [...new Set(placas.map(placaComparable).filter(p => p && p.length <= 255))];
   const vs = await catalogo(c, ctx.empresaId), result = new Map<string, { vehiculoId: number; placa: string }>();

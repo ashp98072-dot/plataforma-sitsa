@@ -74,7 +74,7 @@ beforeEach(() => {
         throw new Error(`URL inesperada ${url}`);
     }));
 });
-afterEach(async () => { await act(async () => root.unmount()); host.remove(); vi.unstubAllGlobals(); });
+afterEach(async () => { await act(async () => root.unmount()); host.remove(); vi.restoreAllMocks(); vi.unstubAllGlobals(); });
 async function flush() { await act(async () => { await new Promise(r => setTimeout(r, 5)); }); }
 async function mount(admin = true, canWrite = true) { await act(async () => { root.render(createElement(CombustiblesCB2, { slug: "demo", actorId: 1, admin, canWrite })); }); await flush(); }
 function btn(text: string) {
@@ -174,6 +174,48 @@ describe("interfaz CB2 montada: flujos funcionales", () => {
     it("importa parcialmente y reintenta sin cambiar clave", async () => { await mount(); await click("Importar Excel"); await change("Proveedor de la empresa", "1"); await act(async () => { const f = control("Excel original"); Object.defineProperty(f, "files", { value: [new File(["sintetico"], "demo.xlsx")], configurable: true }); f.dispatchEvent(new Event("change", { bubbles: true })); }); await click("Analizar Excel"); await click("Editar"); expect(host.textContent).toContain("0001"); await change("Unidad para vale", "1"); await act(async () => control("Confirmo el procesamiento").click()); failConfirm = true; await click("Confirmar selección parcial"); expect(host.textContent).toContain("solicitud pendiente"); expect(control("Proveedor de la empresa").closest("fieldset")?.disabled).toBe(true); await click("Reintentar exactamente la solicitud"); const posts = calls.filter(c => c.url.endsWith("/confirmar")); expect(posts).toHaveLength(2); expect((posts[0].init!.body as FormData).get("clave")).toBe((posts[1].init!.body as FormData).get("clave")); expect(JSON.parse(String((posts[0].init!.body as FormData).get("seleccion")))).toEqual([{ candidato, vehiculoId: 1, empleadoId: null, metodoEmpleado: "SIN_ASIGNACION", productoClasificado: "DIESEL" }]); expect(host.textContent).toContain("Operación confirmada"); });
     it("asocia factura con ceros y revisiones exactas", async () => { await mount(); await prepararAsociacion(); await click("Asociar factura al lote"); const p = calls.find(c => c.url.endsWith("/asociar")); expect(p).toBeDefined(); expect(JSON.parse(String(p!.init!.body))).toMatchObject({ documento: { serie: "S", numero: "000001", moneda: "GTQ" }, consumos: [3], revisiones: [{ id: 2, revision: 1 }] }); });
     it("Admin reanuda desde historial y ofrece descarga privada", async () => { await mount(); await click("Historial"); await click("Ver trazabilidad #2"); expect(host.querySelector('a[download]')?.getAttribute("href")).toBe("/api/empresas/demo/flota/combustible/cb2/importaciones/2/archivo"); await click("Editar"); await change("Unidad para vale", "1"); await change("Motivo de reanudación", "Unidad verificada"); await click("Reanudar selección"); expect(JSON.parse(String(calls.find(c => c.url.endsWith("/reanudar"))!.init!.body))).toMatchObject({ importacionId: 2, revision: 1, seleccion: [{ candidato, vehiculoId: 1, empleadoId: null, metodoEmpleado: "SIN_ASIGNACION", productoClasificado: "DIESEL" }] }); });
+    async function abrirReanudacionPlaca(sugerida = false) {
+        const fila = { ...original, equivalenciaPlaca: sugerida ? { vehiculoId: 1, placa: "C-125CCM" } : null, datos_origen: JSON.stringify({ textos: { producto: "DIESEL" }, vale: "0001", placaOriginal: "125 CCN", placaNormalizada: "125 CCN", fechaConsumo: "2026-10-01" }) };
+        const base = fetch as unknown as ReturnType<typeof vi.fn>, anterior = base.getMockImplementation()! as (i: unknown, n?: unknown) => Promise<Response>;
+        base.mockImplementation(async (input: string | URL | Request, init?: RequestInit) => {
+            const url = String(input);
+            if (url.endsWith("/catalogos")) return response({ proveedores: [{ id: 1, nombre: "PROVEEDOR DEMO" }], vehiculos: [{ id: 1, placa: "C-125CCM" }, { id: 2, placa: "C-999XYZ" }], empleados: [] });
+            if (url.includes("/filas?")) return response([fila]);
+            return anterior(input, init);
+        });
+        await mount(); await click("Historial"); await click("Ver trazabilidad #2"); await click("Editar");
+        if (!sugerida) await change("Unidad para vale", "1");
+        await change("Justificación de unidad manual", "Verificado contra el vale original");
+        await change("Motivo de reanudación", "Corregir placa verificada");
+    }
+    it("requiere aceptar la sugerencia del historial y la invalida al cambiar de unidad", async () => {
+        await abrirReanudacionPlaca(true);
+        expect(host.textContent).toContain("C-125CCM");
+        expect(control("Unidad para vale").value).not.toBe("1");
+        await click("Usar sugerencia guardada");
+        expect(control("Unidad para vale").value).toBe("1");
+        await change("Unidad para vale", "2");
+        await click("Reanudar selección");
+        const s = JSON.parse(String(calls.find(c => c.url.endsWith("/reanudar"))!.init!.body)).seleccion[0];
+        expect(s.vehiculoId).toBe(2); expect(s.usarEquivalenciaPlaca).toBeUndefined();
+    });
+    it.each([true, false])("reanuda con la casilla recordar=%s y transmite exactamente la decisión", async marcada => {
+        await abrirReanudacionPlaca();
+        if (marcada) await act(async () => control(" Recordar esta equivalencia").click());
+        await click("Reanudar selección");
+        const s = JSON.parse(String(calls.find(c => c.url.endsWith("/reanudar"))!.init!.body)).seleccion[0];
+        expect(s).toMatchObject({ candidato, vehiculoId: 1, motivoUnidad: "Verificado contra el vale original" });
+        expect(s.recordarPlaca).toBe(marcada ? true : undefined);
+        expect(s.usarEquivalenciaPlaca).toBeUndefined();
+    });
+    it("al cambiar la unidad deja de recordar la selección anterior", async () => {
+        await abrirReanudacionPlaca(); await act(async () => control(" Recordar esta equivalencia").click());
+        await change("Unidad para vale", "2");
+        expect(control(" Recordar esta equivalencia").checked).toBe(false);
+        await click("Reanudar selección");
+        const s = JSON.parse(String(calls.find(c => c.url.endsWith("/reanudar"))!.init!.body)).seleccion[0];
+        expect(s.vehiculoId).toBe(2); expect(s.recordarPlaca).toBeUndefined(); expect(s.usarEquivalenciaPlaca).toBeUndefined();
+    });
     it("solo lectura no presenta escrituras", async () => { await mount(false, false); expect(host.textContent).not.toContain("Importar Excel"); expect(host.textContent).not.toContain("Asociar factura al lote"); await click("Historial"); await click("Ver trazabilidad #2"); expect(host.textContent).not.toContain("Reanudar selección"); expect(calls.every(c => !c.init?.method || c.init.method === "GET")).toBe(true); });
     it("filtra en servidor", async () => { await mount(); await change("Buscar vale o placa", "0001"); await click("Aplicar filtros"); expect(calls.some(c => c.url.includes("/consumos?") && c.url.includes("buscar=0001") && c.url.includes("despues=0"))).toBe(true); });
     it("conciliar no concede reanudacion Admin", async () => { await mount(false, true); await click("Importaciones"); expect(btn("Importar Excel")).toBeDefined(); await click("Historial"); await click("Ver trazabilidad #2"); expect(host.textContent).toContain("requiere autorización Admin"); expect(host.textContent).not.toContain("Reanudar selección"); });
