@@ -218,61 +218,61 @@
     },
     {
       "file": "src/components/flota/cb2/panel.dom.test.ts",
-      "name": "interfaz CB2 montada: flujos funcionales reanuda con sugerencia hist?rica solo tras aceptaci?n expl?cita y justificaci?n"
+      "name": "interfaz CB2 montada: flujos funcionales reanuda con sugerencia histórica solo tras aceptación explícita y justificación"
     }
   ],
   "db": [
     {
       "file": "src/lib/flota/cb2/pilotos-reportados-importacion.db.test.ts",
-      "name": "CB2: piloto reportado ? primera y segunda importaci?n con reconocimiento autom?tico (Shell y HALEL) SHELL: la 1.ª importación pide decidir al piloto desconocido; al confirmar se guarda como reportado SIN crear empleados; la 2.ª lo reconoce sola y no duplica ni toca lo histórico"
+      "name": "CB2: piloto reportado — primera y segunda importación con reconocimiento automático (Shell y HALEL) SHELL: la 1.ª importación pide decidir al piloto desconocido; al confirmar se guarda como reportado SIN crear empleados; la 2.ª lo reconoce sola y no duplica ni toca lo histórico"
     },
     {
       "file": "src/lib/flota/cb2/pilotos-reportados-importacion.db.test.ts",
-      "name": "CB2: piloto reportado ? primera y segunda importaci?n con reconocimiento autom?tico (Shell y HALEL) HALEL: mismo comportamiento — el piloto guardado desde Shell se reconoce solo; uno nuevo se guarda con la casilla y se reconoce en la siguiente"
+      "name": "CB2: piloto reportado — primera y segunda importación con reconocimiento automático (Shell y HALEL) HALEL: mismo comportamiento — el piloto guardado desde Shell se reconoce solo; uno nuevo se guarda con la casilla y se reconoce en la siguiente"
     },
     {
       "file": "src/lib/flota/cb2/pilotos-reportados-importacion.db.test.ts",
-      "name": "CB2: piloto reportado ? primera y segunda importaci?n con reconocimiento autom?tico (Shell y HALEL) HALEL sin la casilla: el piloto no se guarda (no hay confirmación implícita) y la importación sigue funcionando como antes"
+      "name": "CB2: piloto reportado — primera y segunda importación con reconocimiento automático (Shell y HALEL) HALEL sin la casilla: el piloto no se guarda (no hay confirmación implícita) y la importación sigue funcionando como antes"
     },
     {
       "file": "src/lib/flota/cb2/pilotos-reportados-importacion.db.test.ts",
-      "name": "CB2: piloto reportado ? primera y segunda importaci?n con reconocimiento autom?tico (Shell y HALEL) CORREGIR: quitar o reasignar un reconocimiento solo afecta importaciones futuras (consumos y vínculos históricos intactos); otra empresa y hashes ajenos se rechazan"
+      "name": "CB2: piloto reportado — primera y segunda importación con reconocimiento automático (Shell y HALEL) CORREGIR: quitar o reasignar un reconocimiento solo afecta importaciones futuras (consumos y vínculos históricos intactos); otra empresa y hashes ajenos se rechazan"
     },
     {
       "file": "src/lib/flota/cb2/pilotos-reportados-importacion.db.test.ts",
-      "name": "CB2: piloto reportado ? primera y segunda importaci?n con reconocimiento autom?tico (Shell y HALEL) equivalencia confirmada propone el empleado en importaciones HALEL y SHELL sin cambiar identidades anteriores"
+      "name": "CB2: piloto reportado — primera y segunda importación con reconocimiento automático (Shell y HALEL) equivalencia confirmada propone el empleado en importaciones HALEL y SHELL sin cambiar identidades anteriores"
     },
     {
       "file": "src/lib/flota/cb2/pilotos-reportados-importacion.db.test.ts",
-      "name": "CB2: piloto reportado ? primera y segunda importaci?n con reconocimiento autom?tico (Shell y HALEL) corrige históricos con el esquema integral y revierte ante revisión obsoleta"
+      "name": "CB2: piloto reportado — primera y segunda importación con reconocimiento automático (Shell y HALEL) corrige históricos con el esquema integral y revierte ante revisión obsoleta"
     },
     {
       "file": "src/lib/flota/cb2/pilotos-reportados-importacion.db.test.ts",
-      "name": "CB2: piloto reportado ? primera y segunda importaci?n con reconocimiento autom?tico (Shell y HALEL) vale 18554: revisión, confirmación y lectura persistida con placa original intacta"
+      "name": "CB2: piloto reportado — primera y segunda importación con reconocimiento automático (Shell y HALEL) vale 18554: revisión, confirmación y lectura persistida con placa original intacta"
     },
     {
       "file": "src/lib/flota/cb2/pilotos-reportados-importacion.db.test.ts",
-      "name": "CB2: piloto reportado ? primera y segunda importaci?n con reconocimiento autom?tico (Shell y HALEL) el resumen integrado consulta históricos y CB2 en MariaDB aislada"
+      "name": "CB2: piloto reportado — primera y segunda importación con reconocimiento automático (Shell y HALEL) el resumen integrado consulta históricos y CB2 en MariaDB aislada"
     },
     {
       "file": "src/lib/flota/cb2/pilotos-reportados-importacion.db.test.ts",
-      "name": "CB2: piloto reportado ? primera y segunda importaci?n con reconocimiento autom?tico (Shell y HALEL) equivalencias de placa: importación, aislamiento, reintento, conflicto y revocación"
+      "name": "CB2: piloto reportado — primera y segunda importación con reconocimiento automático (Shell y HALEL) equivalencias de placa: importación, aislamiento, reintento, conflicto y revocación"
     },
     {
       "file": "src/lib/flota/cb2/pilotos-reportados-importacion.db.test.ts",
-      "name": "CB2: piloto reportado ? primera y segunda importaci?n con reconocimiento autom?tico (Shell y HALEL) reanudar registra la equivalencia una sola vez y la limita a empresa y proveedor"
+      "name": "CB2: piloto reportado — primera y segunda importación con reconocimiento automático (Shell y HALEL) reanudar registra la equivalencia una sola vez y la limita a empresa y proveedor"
     },
     {
       "file": "src/lib/flota/cb2/pilotos-reportados-importacion.db.test.ts",
-      "name": "CB2: piloto reportado ? primera y segunda importaci?n con reconocimiento autom?tico (Shell y HALEL) recupera con la misma clave después de perder la respuesta al COMMIT real"
+      "name": "CB2: piloto reportado — primera y segunda importación con reconocimiento automático (Shell y HALEL) matriz de equivalencias Shell y HALEL: confirmación y reanudación revalidan sugerencias"
     },
     {
       "file": "src/lib/flota/cb2/pilotos-reportados-importacion.db.test.ts",
-      "name": "CB2: piloto reportado ? primera y segunda importaci?n con reconocimiento autom?tico (Shell y HALEL) serializa equivalencia y alta de Flota mediante el bloqueo de empresa"
+      "name": "CB2: piloto reportado — primera y segunda importación con reconocimiento automático (Shell y HALEL) recupera con la misma clave después de perder la respuesta al COMMIT real"
     },
     {
       "file": "src/lib/flota/cb2/pilotos-reportados-importacion.db.test.ts",
-      "name": "CB2: piloto reportado ? primera y segunda importaci?n con reconocimiento autom?tico (Shell y HALEL) matriz de equivalencias Shell y HALEL: confirmaci?n y reanudaci?n revalidan sugerencias"
+      "name": "CB2: piloto reportado — primera y segunda importación con reconocimiento automático (Shell y HALEL) serializa equivalencia y alta de Flota mediante el bloqueo de empresa"
     }
   ]
 }
