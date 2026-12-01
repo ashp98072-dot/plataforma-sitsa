@@ -20,11 +20,15 @@ El postcheck también requiere interpretación humana: comparar motor InnoDB, to
 
 ## Diez fallos reportados de edición multiempresa
 
+**Actualización posterior:** la comparación independiente de los cuatro árboles confirmó 10 fallos con nombres, estados y primera línea de causa idénticos. Véanse los [resultados y reportes](validacion-integracion-cb2-704-714.md). La evaluación siguiente describe el estado anterior a esa ejecución.
+
 El cuerpo de #704 reporta 10 fallos en `src/lib/flota/edicion-vehiculos-multiempresa.test.ts`, reproducidos allí en el SHA anterior `903ac4ed3` con el mismo número; atribuye el problema a dobles que no configuran el pool transaccional. Este informe **no dispone de reportes comparables por nombre y mensaje y no reprodujo esas ejecuciones**, por lo que no confirma independientemente que los mismos diez casos y fallos sean preexistentes ni descarta regresiones adicionales. No deben marcarse como aprobados ni esconderse con skips/reintentos.
 
 Sí se verificó por lectura que el blob de ese archivo de pruebas es idéntico en `903ac4ed`, `e020580d` y `main` actual (`8c967c71a656e4f641a15f038e9ae19ea4de6a22`), que el doble define `getPool: vi.fn()` sin configurar en el escenario y que la ruta anterior a #704 ya usa `getPool().getConnection()` y `beginTransaction()`. #704 modifica además la ruta y el guardián de placas, por lo que esa evidencia estática apoya la explicación pero no sustituye la comparación de resultados. Antes de cierre, ejecutar esa suite en CI aislado sobre `903ac4ed3` y `e020580d` con mismo lockfile/runtime/configuración, conservar JSON y comparar nombre completo, estado y mensaje por caso; luego repetir sobre el árbol combinado de main. Investigar cualquier diferencia y resolver o aceptar explícitamente los fallos mediante decisión separada, sin convertir el control en verde artificial.
 
-## Secuencia propuesta para aprobación posterior
+## Secuencia anterior — sustituida
+
+**No utilizar los pasos de esta sección.** Hostinger despliega automáticamente tras merge a main. La secuencia corregida y los nuevos resultados figuran en [la actualización de integración](validacion-integracion-cb2-704-714.md); requieren autorizaciones posteriores.
 
 1. Confirmar de nuevo SHA, Draft, revisiones, protección de rama y estado de main; conservar los reportes del CI aprobado antes de su caducidad. Auditoría independiente decide sobre #704 y los 10 fallos. Ninguna operación de integración está autorizada por este informe.
 2. Antes de cualquier integración, validar en un entorno CI desechable el árbol que combina main actualizado + #704 y después el árbol con #714, sin mover las ramas funcionales. Generar refs de integración aisladas solo con autorización para la infraestructura, fijando los padres y registrando sus SHA y árboles; ejecutar npm ci, TypeScript, ESLint, manifiesto DOM/lógica, cinco ejecuciones MariaDB 11.8.9, comparación de los diez fallos y guardián del archivo compartido. Los workflow y manifiestos del SHA #714 deben conservarse íntegros; CI antiguo es evidencia histórica, no prueba del árbol nuevo. La comparación debe hacer fallar por pruebas obligatorias ausentes, omitidas, duplicadas o fallidas. Cualquier fallo detiene el proceso.
