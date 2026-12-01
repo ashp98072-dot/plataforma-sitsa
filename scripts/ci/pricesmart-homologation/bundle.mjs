@@ -108,7 +108,7 @@ export const PROVISION_TABLE = 'ps_homolog_provisioning';
 /** Propiedad de la base: se escribe en el COMENTARIO de la base en la MISMA sentencia que la crea (no hay ventana entre crear y marcar). `destroy` solo actúa sobre una base que lo lleve. */
 export const ownerComment = (names) => `novalvion-sandbox-owner:${names.sandboxId}`;
 export const PROVISION_STEPS = Object.freeze(['bootstrap', 'finalize']);
-export const PROVISION_DDL = `CREATE TABLE ${PROVISION_TABLE} (step VARCHAR(16) NOT NULL PRIMARY KEY, state VARCHAR(12) NOT NULL, detail VARCHAR(300) NULL, updated_at DATETIME(6) NOT NULL, CHECK (step IN ('bootstrap','finalize','account:app','account:worker','account:monitor')), CHECK (state IN ('STARTED','COMPLETE','FAILED'))) ENGINE=InnoDB`;
+export const PROVISION_DDL = `CREATE TABLE ${PROVISION_TABLE} (step VARCHAR(16) NOT NULL PRIMARY KEY, state VARCHAR(12) NOT NULL, detail VARCHAR(300) NULL, updated_at DATETIME(6) NOT NULL, CHECK (step IN ('bootstrap','finalize','account:app','account:worker','account:monitor','account:ops')), CHECK (state IN ('STARTED','COMPLETE','FAILED'))) ENGINE=InnoDB`;
 
 /** Error de aprovisionamiento con diagnóstico SEGURO: códigos y el comienzo de la sentencia del DISEÑO (sin contraseñas, sin mensajes del servidor, sin datos). */
 export class ProvisioningError extends Error {
