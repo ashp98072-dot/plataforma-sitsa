@@ -50,7 +50,9 @@ async function adminConnection(args, ackName) {
   const env = process.env; const port = num(args['db-port'], 3306);
   B.assertApplyTarget({ host: '127.0.0.1', port, env, ack: env.PS_HOMOLOG_PROVISION_ACK, expectedAck: ackName });
   const mysql = (await import('mysql2/promise')).default;
-  return mysql.createConnection({ host: '127.0.0.1', port, user: env.PS_HOMOLOG_ADMIN_USER, password: env.PS_HOMOLOG_ADMIN_PASSWORD, multipleStatements: false });
+  // multipleStatements: el esquema del TMS agrupa `PREPARE …; EXECUTE …; DEALLOCATE …` en UNA sentencia múltiple (bundle.mjs, divisor); sin esto la CLI nunca completa `apply` (el E2E usa
+  // executeBundle con su propia conexión multi-sentencia). La conexión sigue limitada a loopback, con ACK y solo ejecuta el paquete versionado del repositorio.
+  return mysql.createConnection({ host: '127.0.0.1', port, user: env.PS_HOMOLOG_ADMIN_USER, password: env.PS_HOMOLOG_ADMIN_PASSWORD, multipleStatements: true });
 }
 
 export async function apply(args) {
@@ -103,5 +105,5 @@ if (process.argv[1] && pathToFileURL(path.resolve(process.argv[1])).href === imp
   const [cmd, ...rest] = process.argv.slice(2); const args = parseArgs(rest);
   const run = { plan, 'init-secrets': async (a) => initSecrets(a), status, apply, finalize, destroy, 'verify-exposure': verifyExposure }[cmd];
   if (!run) { console.error('Uso: plan | init-secrets | status | apply [--execute] | finalize | verify-exposure | destroy'); process.exitCode = 2; }
-  else run(args).then((r) => console.log(JSON.stringify(r, null, 2))).catch((e) => { console.error(String(e.message).slice(0, 200)); process.exitCode = 1; });
+  else run(args).then((r) => console.log(JSON.stringify(r, null, 2))).catch((e) => { console.error(String(e.message).slice(0, 200)); if (e.diagnostic) console.error(JSON.stringify(e.diagnostic).slice(0, 4000)); process.exitCode = 1; });   // diagnóstico sin secretos (prefijos de DDL y códigos del motor)
 }
