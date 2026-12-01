@@ -221,7 +221,7 @@ jobs:
           retention-days: 30
 
   actualizar:
-    name: Actualización desde una instalación de #709 (${{ matrix.arq }})
+    name: "Actualización desde una instalación de #709 (${{ matrix.arq }})"
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 120
     strategy:

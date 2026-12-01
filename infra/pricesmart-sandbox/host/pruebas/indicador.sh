@@ -47,7 +47,7 @@ lector_app | grep -q '"generacion"' && ok "el lector de la app (como pricesmart-
 for c in "${CUENTAS[@]}"; do conecta_cuenta "$c" >/dev/null && ok "control positivo: $c SÍ se conecta cuando está desbloqueada" || mal "$c no se conecta ni desbloqueada (la prueba de rechazo no sería concluyente)"; done
 systemctl is-enabled --quiet pricesmart-sandbox-indicador.service && ok "unidad de reconciliación habilitada" || mal "unidad de reconciliación no habilitada"
 systemctl show -p Before --value pricesmart-sandbox-indicador.service | grep -q 'pricesmart-sandbox.service' && systemctl show -p Before --value pricesmart-sandbox-indicador.service | grep -q 'pricesmart-sandbox-ops.service' && ok "la unidad se ordena Before= de ambos procesos" || mal "orden de la unidad"
-for u in pricesmart-sandbox pricesmart-sandbox-ops; do systemctl show -p Wants -p Requires -p After --value "$u" | grep -q 'pricesmart-sandbox-indicador' && mal "$u depende de la unidad de reconciliación (riesgo de interbloqueo)"; done; ok "ni la app ni Operaciones dependen de la reconciliación (sin Wants/Requires/After hacia ella)"
+for u in pricesmart-sandbox pricesmart-sandbox-ops; do systemctl show -p Wants -p Requires -p Requisite -p BindsTo -p PartOf --value "$u" | grep -q 'pricesmart-sandbox-indicador' && mal "$u depende de la unidad de reconciliación (riesgo de interbloqueo)"; done; ok "ni la app ni Operaciones REQUIEREN la reconciliación (sin Wants/Requires/Requisite/BindsTo; el After= es solo el orden inverso de Before=)"
 systemctl cat pricesmart-sandbox pricesmart-sandbox-ops | grep -q '^ExecStartPre=' && mal "una unidad tiene ExecStartPre" || ok "sin ExecStartPre en las unidades de los procesos"
 
 paso "5. durabilidad efectiva de MariaDB"
