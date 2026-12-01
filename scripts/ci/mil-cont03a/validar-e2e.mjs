@@ -10,6 +10,7 @@ const required = [
   'GET /api/empresas/qa/contabilidad/cxp/origen-compra/3/7 503',
   'POST /api/empresas/qa/contabilidad/cxp/origen-compra/3/7/preview 503',
   'permisos insuficientes 403',
+  'permiso de compras insuficiente 403',
   'aislamiento de empresa 403',
   'tablas sinteticas sin escrituras',
 ];

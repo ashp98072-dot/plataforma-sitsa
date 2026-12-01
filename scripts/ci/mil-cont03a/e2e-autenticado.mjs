@@ -30,11 +30,11 @@ try {
     CREATE TABLE empresas(id INT PRIMARY KEY,codigo VARCHAR(40),nombre VARCHAR(100),slug VARCHAR(80),logo_url VARCHAR(255),activa TINYINT,modulos_json TEXT) ENGINE=InnoDB;
     INSERT INTO empresas VALUES (1,'QA','Empresa sintetica','qa',NULL,1,'["tms","contabilidad"]'),(2,'QB','Empresa ajena','qb',NULL,1,'["tms","contabilidad"]');
     CREATE TABLE usuarios(id INT PRIMARY KEY,username VARCHAR(80),nombre VARCHAR(100),rol_global VARCHAR(80),activo TINYINT,acceso_todas_empresas TINYINT) ENGINE=InnoDB;
-    INSERT INTO usuarios VALUES(91,'admin_qa','Admin sintetico','Admin',1,1),(92,'limitado_qa','Sin permisos','Contabilidad',1,0);
+    INSERT INTO usuarios VALUES(91,'admin_qa','Admin sintetico','Admin',1,1),(92,'limitado_qa','Sin permisos','Contabilidad',1,0),(93,'sin_compras','Sin permiso de compras','Contabilidad',1,0);
     CREATE TABLE usuario_empresa(usuario_id INT,empresa_id INT,PRIMARY KEY(usuario_id,empresa_id)) ENGINE=InnoDB;
-    INSERT INTO usuario_empresa VALUES(92,1);
+    INSERT INTO usuario_empresa VALUES(92,1),(93,1);
     CREATE TABLE usuario_modulo(usuario_id INT,empresa_id INT NULL,modulo VARCHAR(100),puede_ver TINYINT,puede_crear TINYINT,puede_editar TINYINT,puede_eliminar TINYINT) ENGINE=InnoDB;
-    INSERT INTO usuario_modulo VALUES (92,NULL,'contabilidad',1,0,0,0),(92,NULL,'cxp_facturas',0,0,0,0),(92,NULL,'compras_requerimientos',0,0,0,0);
+    INSERT INTO usuario_modulo VALUES (92,NULL,'contabilidad',1,0,0,0),(92,NULL,'cxp_facturas',0,0,0,0),(92,NULL,'compras_requerimientos',0,0,0,0),(93,NULL,'contabilidad',1,0,0,0),(93,NULL,'cxp_facturas',1,0,0,0),(93,NULL,'compras_requerimientos',0,0,0,0);
     CREATE TABLE compras_proveedores(id INT PRIMARY KEY,empresa_id INT NOT NULL,nombre_comercial VARCHAR(200) NOT NULL,nit VARCHAR(30) NULL,dias_credito INT NULL,activo TINYINT NOT NULL DEFAULT 1,UNIQUE KEY uq_p(empresa_id,id)) ENGINE=InnoDB;
     INSERT INTO compras_proveedores VALUES(3,1,'Proveedor sintetico','111-1',30,1),(9,2,'Proveedor ajeno',NULL,NULL,1);
     CREATE TABLE cont_entidades(id INT PRIMARY KEY,empresa_id INT NOT NULL,codigo VARCHAR(40),nombre VARCHAR(100),activa TINYINT NOT NULL DEFAULT 1,UNIQUE KEY uq_e(empresa_id,id)) ENGINE=InnoDB;
@@ -78,9 +78,12 @@ try {
   await page.getByRole('alert').filter({hasText:'falta aprobar la autorización individual por entidad'}).waitFor({timeout:30000});
   await page.screenshot({path:`${out}/bloqueo-entidad-b.png`,fullPage:true}); result.screenshots.push('bloqueo-entidad-b.png');
   const paths=[['GET','/api/empresas/qa/contabilidad/cxp/origen-compra?entidad=5'],['GET','/api/empresas/qa/contabilidad/cxp/origen-compra/3/7?entidad=5'],['POST','/api/empresas/qa/contabilidad/cxp/origen-compra/3/7/preview?entidad=5']];
-  for(const [method,path] of paths){ const r=await context.request.fetch(`http://127.0.0.1:3159${path}`,{method,...(method==='POST'?{data:{}}:{})}); const body=await r.json(); check(`${method} ${path.split('?')[0]} 503`,r.status()===503&&body.codigo==='AUTORIZACION_ENTIDAD_PENDIENTE'); }
+  result.responses=[];
+  for(const [method,path] of paths){ const r=await context.request.fetch(`http://127.0.0.1:3159${path}`,{method,...(method==='POST'?{data:{}}:{})}); const body=await r.json(); result.responses.push({method,path,status:r.status(),codigo:body.codigo}); check(`${method} ${path.split('?')[0]} 503`,r.status()===503&&body.codigo==='AUTORIZACION_ENTIDAD_PENDIENTE'); }
   const limited=await browser.newContext(); await limited.addCookies([{name:'sitsa_session',value:await token(92,'limitado_qa','Contabilidad',false),url:'http://127.0.0.1:3159'}]);
   const denied=await limited.request.get('http://127.0.0.1:3159/api/empresas/qa/contabilidad/cxp/origen-compra?entidad=5'); check('permisos insuficientes 403',denied.status()===403);
+  const noCompras=await browser.newContext(); await noCompras.addCookies([{name:'sitsa_session',value:await token(93,'sin_compras','Contabilidad',false),url:'http://127.0.0.1:3159'}]);
+  const deniedCompras=await noCompras.request.get('http://127.0.0.1:3159/api/empresas/qa/contabilidad/cxp/origen-compra?entidad=5'); const deniedComprasBody=await deniedCompras.json(); check('permiso de compras insuficiente 403',deniedCompras.status()===403 && deniedComprasBody.error==='Sin permiso para ver requerimientos de compra.');
   const other=await limited.request.get('http://127.0.0.1:3159/api/empresas/qb/contabilidad/cxp/origen-compra?entidad=7'); check('aislamiento de empresa 403',other.status()===403);
   const after=await snapshot(); check('tablas sinteticas sin escrituras',before===after); result.snapshot={before,after,tables:names};
   result.ok=true;

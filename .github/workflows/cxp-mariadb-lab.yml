@@ -1,5 +1,8 @@
 name: CxP MariaDB 11.8.9
 on:
+  push:
+    branches:
+      - 'codex/mil-cont03a-validacion-main'
   pull_request:
     paths:
       - 'src/lib/contabilidad/cxp/**'
