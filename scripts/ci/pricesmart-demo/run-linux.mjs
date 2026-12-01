@@ -493,7 +493,10 @@ async function prepareHomologBoot() {
   await admin.query(`CREATE USER \`${owner}\`@\`127.0.0.1\` IDENTIFIED BY '${ownerPw}'`); await admin.query(`GRANT ALL PRIVILEGES ON \`${names.schema}\`.* TO \`${owner}\`@\`127.0.0.1\``); await admin.query(`GRANT PROCESS ON *.* TO \`${owner}\`@\`127.0.0.1\``);
   await admin.end();
   const killFile = path.join(m.runDir, 'hb-killswitch'); fs.writeFileSync(killFile, 'ON\n');
-  const hb = { names, root, secrets, sandboxSecrets, empresas, owner: { user: owner, password: ownerPw }, killFile, syntheticKey: crypto.randomBytes(32).toString('hex') };
+  // CIERRE-02: directorio de estado del instalador SIMULADO para esta app (en el host real es /var/lib/pricesmart-sandbox-instalador, de root 0700). La prueba crea/retira la marca
+  // `restauracion-en-curso` y le quita el acceso para comprobar que las escrituras de Operaciones se bloquean ante la marca o la incertidumbre.
+  const stateDir = path.join(m.runDir, 'hb-estado-instalador'); fs.mkdirSync(stateDir, { recursive: true, mode: 0o755 });
+  const hb = { names, root, secrets, sandboxSecrets, empresas, owner: { user: owner, password: ownerPw }, killFile, stateDir, syntheticKey: crypto.randomBytes(32).toString('hex') };
   state.demo = { ...(state.demo ?? {}), hb }; writeState(state);
   fs.writeFileSync(path.join(m.runDir, 'state-hb.json'), JSON.stringify({ app: { port: 0 }, demo: { labKey: hb.syntheticKey, empresas, staff: { id: 0, username: 'ops.hb' } } }));
   console.log(JSON.stringify({ homologBoot: names.schema }));
@@ -504,7 +507,8 @@ const hbAppEnv = (extra = {}) => {
   return { PATH: `${path.dirname(process.execPath)}:/usr/local/bin:/usr/bin:/bin`, HOME: m.homeDir, TMPDIR: m.tmpDir, LANG: 'C.UTF-8', NODE_ENV: 'development', NOVALVION_ENV: 'sandbox', SANDBOX_ID: hb.names.sandboxId, SANDBOX_ROOT: hb.root, NEXT_TELEMETRY_DISABLED: '1',
     DB_HOST: HOST, DB_PORT: String(m.port), DB_NAME: hb.names.schema, DB_USER: hb.names.appUser, ...hb.sandboxSecrets, CB2_PUBLIC_ORIGIN: 'https://localhost', EMPRESA_DOMINIOS: '{"localhost":"kt-monaco"}', UPLOAD_DIR: path.join(hb.root, 'uploads'),
     PS_HOMOLOG_WORKER_USER: hb.names.workerUser, PS_HOMOLOG_WORKER_PASSWORD: hb.secrets.worker, PS_HOMOLOG_KILLSWITCH_FILE: hb.killFile, PS_HOMOLOG_CONSUMER_EVERY_MS: '500',
-    PRICESMART_RUNTIME_ENVIRONMENT: 'sandbox', PRICESMART_ORIGIN_CLUB: LAB_CLUB, PRICESMART_DB_SCHEMA: hb.names.schema, PRICESMART_DB_RUNTIME_USER: hb.names.appUser, PRICESMART_RATE_PER_WINDOW: '5000', PRICESMART_RATE_WINDOW_MS: '60000', ...extra };
+    PRICESMART_RUNTIME_ENVIRONMENT: 'sandbox', PRICESMART_ORIGIN_CLUB: LAB_CLUB, PRICESMART_DB_SCHEMA: hb.names.schema, PRICESMART_DB_RUNTIME_USER: hb.names.appUser, PRICESMART_RATE_PER_WINDOW: '5000', PRICESMART_RATE_WINDOW_MS: '60000',
+    PRICESMART_INSTALLER_STATE_DIR: hb.stateDir, ...extra };
 };
 async function startHbApp(extra, opts = {}) {
   const { m } = readState(); const port = await freePort(); const logFile = path.join(m.runDir, opts.logName ?? 'next.log'); const reportLines = () => { try { return fs.readFileSync(logFile, 'utf8').split('\n').filter((l) => l.includes('[pricesmart] runtime de homologación')).length; } catch { return 0; } };
@@ -539,8 +543,12 @@ function hbVitestEnv(scenario, extra = {}) {
   const { m } = readState(); const hb = ST.demo.hb;
   return { PATH: `${path.dirname(process.execPath)}:/usr/local/bin:/usr/bin:/bin`, HOME: m.homeDir, TMPDIR: m.tmpDir, LANG: 'C.UTF-8', NODE_ENV: 'test', AUTH_SECRET: hb.sandboxSecrets.AUTH_SECRET, NEXT_TELEMETRY_DISABLED: '1',
     DB_HOST: HOST, DB_PORT: String(m.port), DB_NAME: hb.names.schema, PS_DEMO_OWNER_USER: hb.owner.user, PS_DEMO_OWNER_PASSWORD: hb.owner.password, PS_DEMO_RUNDIR: m.runDir, PS_DEMO_STATE_FILE: 'state-hb.json',
-    PS_HB_SCENARIO: scenario, PS_HB_KILLFILE: hb.killFile, PS_HB_WORKER_USER: hb.names.workerUser, PS_HB_LOG: path.join(m.runDir, `next-hb-${scenario}.log`), ...(hbProc?.pid ? { PS_HB_APP_PID: String(hbProc.pid) } : {}), ...extra };
+    PS_HB_SCENARIO: scenario, PS_HB_KILLFILE: hb.killFile, PS_HB_WORKER_USER: hb.names.workerUser, PS_HB_LOG: path.join(m.runDir, `next-hb-${scenario}.log`), ...(hbProc?.pid ? { PS_HB_APP_PID: String(hbProc.pid) } : {}),
+    // CIERRE-02: la CUENTA RESTRINGIDA real de la aplicación (la misma que usa la app) para la prueba de reversión en proceso, y el directorio de estado simulado del instalador.
+    PS_HB_APP_USER: hb.names.appUser, PS_HB_APP_PASSWORD: hb.secrets.app, PS_HB_STATE_DIR: hb.stateDir, ...extra };
 }
+/** CIERRE-02 — operación interna de Operaciones en el sandbox de homologación (se ejecuta tras las pruebas de arranque del mismo escenario). */
+const OPERACION_E2E = ['scripts/ci/pricesmart-demo/operacion-homologacion.e2e.ts'];
 /** Escenarios del arranque real: cada uno arranca la app con SU configuración, ejecuta la prueba por HTTP y detiene la app. Devuelve 0 solo si TODOS pasan. */
 /** Next solo admite UN servidor de desarrollo por proyecto (bloqueo en `.next`): antes de arrancar las apps del arranque real se detiene la app de laboratorio de las fases anteriores. */
 async function stopLabApp() {
@@ -564,6 +572,7 @@ async function runHomologBootPhase(demoCfg) {
     try {
       fs.writeFileSync(hb.killFile, 'ON\n'); await startHbApp(extra, { logName });
       let c = vitest(demoCfg, file, hbVitestEnv(scenario, { PS_HB_STEP: '1' }), ['--reporter=verbose']);
+      if (c === 0 && scenario === 'open') c = vitest(demoCfg, OPERACION_E2E, hbVitestEnv(scenario, { PS_HB_STEP: '1' }), ['--reporter=verbose']);   // CIERRE-02 (OP.1–OP.9)
       if (c === 0 && restart) {
         const how = await stopHbApp(); log(`apagado seguro de la app: ${how}`); if (how !== 'detenida') c = 1;
         else {
@@ -594,6 +603,8 @@ async function runProductionStartScenarios(demoCfg, file, enabled, synthetic) {
     try {
       fs.writeFileSync(ST.demo.hb.killFile, 'ON\n'); await startHbApp(extra, { logName: `next-hb-${scenario}.log`, prod: true });
       if (vitest(demoCfg, file, hbVitestEnv(scenario), ['--reporter=verbose']) !== 0) code = 1;
+      // CIERRE-02 O-1 (OP.10): con `next start` y el runtime DESHABILITADO, Operaciones sigue reconociendo/resolviendo lo YA recibido, sin aceptar órdenes ni despachar.
+      if (scenario === 'prod-disabled' && vitest(demoCfg, OPERACION_E2E, hbVitestEnv(scenario), ['--reporter=verbose']) !== 0) code = 1;
     } catch (e) { console.error(`[ps-linux] ERROR en el escenario «${scenario}»: ${e.message}`); code = 1; }
     finally { await stopHbApp(); }
   }
@@ -657,7 +668,7 @@ async function main() {
     // Fase 4: trabajador de reintentos DENTRO de la app, tras reiniciarla (`restart-app --worker-ms=3000`).
     phases.push({ name: 'trabajador de reintentos dentro de la app (tras reiniciar)', files: [`${dir}/api13-worker.e2e.ts`], before: async () => { await restartApp(m, ST.demo, 3000); }, env: baseEnv });
     // Fase 5: ARRANQUE REAL del runtime de homologación (instrumentation → boot) por las rutas HTTP reales, con un esquema aprovisionado por el paquete real (por defecto apagado; cerrado sin proveedores/decisiones; abierto y tras reiniciar).
-    phases.push({ name: 'arranque real del runtime de homologación (HTTP real)', files: ['scripts/ci/pricesmart-demo/homologation-boot.e2e.ts'], run: async () => { await prepareHomologBoot(); return runHomologBootPhase(demoCfg); } });
+    phases.push({ name: 'arranque real del runtime de homologación (HTTP real)', files: ['scripts/ci/pricesmart-demo/homologation-boot.e2e.ts', ...OPERACION_E2E], run: async () => { await prepareHomologBoot(); return runHomologBootPhase(demoCfg); } });
     code = 0; const results = [];
     for (const ph of phases) {
       const files = only ? ph.files.filter((f) => only.some((o) => f.endsWith(o) || f === o)) : ph.files;
