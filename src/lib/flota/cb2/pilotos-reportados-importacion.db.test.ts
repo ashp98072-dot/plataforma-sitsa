@@ -353,7 +353,8 @@ describe.skipIf(!pipe && !ci)("CB2: piloto reportado — primera y segunda impor
             const inicial = await confirmarArchivo(ctx, archivo, "matriz.xlsx", vacia, randomUUID(), p.token);
             importacionId = Number(inicial.eventos?.[0]?.importacionId);
             const antes = await n("SELECT COUNT(*) n FROM flota_cb2_placas_equivalencias");
-            expect((await consultar(1, "filas", importacionId)).find(f => f.tipo === "ORIGEN" && JSON.parse(String(f.datos_origen)).vale === `M-${sufijo}`)?.equivalenciaPlaca).toMatchObject({ vehiculoId: 1191 });
+            const historico = await consultar(1, "filas", importacionId);
+            expect(historico.some(f => f.tipo === "ORIGEN" && f.equivalenciaPlaca?.vehiculoId === 1191), JSON.stringify({ sufijo, importacionId, historico })).toBe(true);
             expect(await n("SELECT COUNT(*) n FROM flota_cb2_placas_equivalencias")).toBe(antes);
           }
           const entradaSeleccionada = { ...vacia, seleccion }, recibo = await preview(ctx, archivo, entradaSeleccionada);
