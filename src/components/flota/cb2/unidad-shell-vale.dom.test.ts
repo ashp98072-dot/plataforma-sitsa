@@ -7,10 +7,10 @@ import type { CatalogosCB2, FilaCB2 } from "./client";
 
 const fila = (placa: string) => ({ perfil: "SHELL", vale: "0001", placa, placaNormalizada: placa, candidato: "k1", estado: "VALIDA", bloqueada: false, motivos: [], errores: [], origen: { piloto: "X Y", producto: "Diesel" } }) as unknown as FilaCB2;
 const cat = (extra: Record<string, unknown> = {}) => ({ proveedores: [], vehiculos: [{ id: 1, placa: "C-570BZT", estado: "Activo" }], tercerosDirectos: true, ...extra }) as unknown as CatalogosCB2;
-async function montar(f: FilaCB2, c: CatalogosCB2, vehiculoId = "", api: string | undefined = "/demo") {
+async function montar(f: FilaCB2, c: CatalogosCB2, vehiculoId = "", api: string | undefined = "/demo", parte: "todo" | "casilla" = "todo") {
   (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
   const host = document.createElement("div"), root = createRoot(host); document.body.append(host); const onUnidad = vi.fn(), recargar = vi.fn(async () => undefined);
-  await act(async () => root.render(createElement(UnidadShellVale, { fila: f, cat: c, vehiculoId, api, recargar: api ? recargar : undefined, onUnidad })));
+  await act(async () => root.render(createElement(UnidadShellVale, { fila: f, cat: c, vehiculoId, api, parte, recargar: api ? recargar : undefined, onUnidad })));
   return { host, onUnidad, recargar, limpiar: async () => { await act(async () => root.unmount()); host.remove(); } };
 }
 const boton = (host: HTMLElement, t: string) => [...host.querySelectorAll("label")].find(l => l.textContent?.includes(t) && l.querySelector("input[type=checkbox]"))?.querySelector("input") as HTMLInputElement | undefined;
@@ -47,4 +47,14 @@ it("un fallo del registro se muestra y no elige ninguna unidad; el doble clic no
     const b = boton(m.host, "Guardar como unidad externa")!; await act(async () => { b.click(); b.click(); await new Promise(r => setTimeout(r, 60)); });
     expect(f).toHaveBeenCalledTimes(1); expect(m.host.textContent).toContain("Placa coincidente"); expect(m.onUnidad).not.toHaveBeenCalled();
   } finally { vi.unstubAllGlobals(); await m.limpiar(); }
+});
+
+
+it("una decisión sin vínculo permite registrar una placa realmente nueva desde el panel izquierdo", async () => {
+  const m = await montar(fila("C-123XYZ"), cat({ vinculoUnidad: true }), "0", "/demo", "casilla");
+  try { expect(boton(m.host, "Guardar como unidad externa")).toBeDefined(); } finally { await m.limpiar(); }
+});
+it("una placa casi igual sigue bloqueada aunque el vale esté sin vínculo, con explicación visible", async () => {
+  const m = await montar(fila("125 CCN"), cat({ vinculoUnidad: true, vehiculos: [{ id: 1, placa: "C-125CCM", estado: "Activo" }] }), "0", "/demo", "casilla");
+  try { expect(boton(m.host, "Guardar como unidad externa")).toBeUndefined(); expect(m.host.textContent).toContain("Placa sospechosa"); } finally { await m.limpiar(); }
 });
