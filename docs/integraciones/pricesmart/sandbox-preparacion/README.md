@@ -41,8 +41,8 @@ Instalación: `plan` → revisar → `init-secrets` → `apply --execute` → `f
 | Credencial de PriceSmart comprometida | `OFF` en el kill switch → `revokeStatement` → revisar `ps_api01_audit` y `monitoring.json` → emitir otra |
 | Secretos internos comprometidos | `destroy` + reinstalación con secretos nuevos (los datos son sintéticos) |
 | Caída del servicio / de la base | systemd reinicia la app; órdenes recibidas son durables (outbox al-menos-una-vez; reintentos sin duplicar solicitudes); el worker reanuda tras reinicio (`API13.17`) |
-| Vinculaciones bloqueadas | bandeja de Operaciones: «Reconocer» y corregir; `REVIEW` es durable |
-| Cancelación sin resolver | resolución por Operaciones (ver `cierre-operativo/README.md`) |
+| Vinculaciones bloqueadas | bandeja de Operaciones: «Reconocer» (auditoría en la misma transacción) y corregir; `REVIEW` es durable. La compuerta de CIERRE-02 (`operacion/entorno.ts`) la habilita en el sandbox de homologación **verificado** (sin banderas de laboratorio), también con el runtime `DISABLED` o el interruptor `OFF` (decisión O-1). Las **escrituras** se bloquean (409) si existe la marca `restauracion-en-curso` del instalador o si no se puede comprobar: en el host del PR #709 el directorio es de root 0700, así que hoy solo la **lectura** funciona allí hasta que se autorice un indicador legible por la app. Una vinculación **sin mapeo** no tiene empresa asignada y no aparece en ninguna bandeja: se detecta por el monitoreo (`link_blocked`) |
+| Cancelación sin resolver | resolución por Operaciones (ver `cierre-operativo/README.md`), con las mismas condiciones de la fila anterior |
 | Backup | los datos del sandbox son **sintéticos y reproducibles** (se recrean con `provision.mjs`); no se respaldan datos reales porque no existen |
 
 ## 8. Pendiente (externo)
