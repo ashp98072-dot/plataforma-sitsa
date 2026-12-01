@@ -1,0 +1,282 @@
+{
+  "unit": [
+    {
+      "file": "src/components/flota/cb2/asignacion-importacion.dom.test.ts",
+      "name": "clasifica HALEL desconocido y V-Power, vincula empleado explícito y conserva decisiones entre páginas"
+    },
+    {
+      "file": "src/components/flota/cb2/panel.dom.test.ts",
+      "name": "interfaz CB2 montada: flujos funcionales agrupa vistas y conserva acceso al historial para lectura y a herramientas administrativas"
+    },
+    {
+      "file": "src/components/flota/cb2/panel.dom.test.ts",
+      "name": "interfaz CB2 montada: flujos funcionales recarga reconstruye la corrección incierta y reintenta la misma clave y revisión"
+    },
+    {
+      "file": "src/components/flota/cb2/panel.dom.test.ts",
+      "name": "interfaz CB2 montada: flujos funcionales usar sugerencia requiere revisión y cambiar asignación invalida la aceptación"
+    },
+    {
+      "file": "src/components/flota/cb2/panel.dom.test.ts",
+      "name": "interfaz CB2 montada: flujos funcionales guía la importación en cuatro pasos sin perder la selección"
+    },
+    {
+      "file": "src/components/flota/cb2/panel.dom.test.ts",
+      "name": "interfaz CB2 montada: flujos funcionales muestra el rechazo de origen comprensible sin intentar confirmar"
+    },
+    {
+      "file": "src/components/flota/cb2/panel.dom.test.ts",
+      "name": "interfaz CB2 montada: flujos funcionales importa parcialmente y reintenta sin cambiar clave"
+    },
+    {
+      "file": "src/components/flota/cb2/panel.dom.test.ts",
+      "name": "interfaz CB2 montada: flujos funcionales asocia factura con ceros y revisiones exactas"
+    },
+    {
+      "file": "src/components/flota/cb2/panel.dom.test.ts",
+      "name": "interfaz CB2 montada: flujos funcionales Admin reanuda desde historial y ofrece descarga privada"
+    },
+    {
+      "file": "src/components/flota/cb2/panel.dom.test.ts",
+      "name": "interfaz CB2 montada: flujos funcionales requiere aceptar la sugerencia del historial y la invalida al cambiar de unidad"
+    },
+    {
+      "file": "src/components/flota/cb2/panel.dom.test.ts",
+      "name": "interfaz CB2 montada: flujos funcionales reanuda con la casilla recordar=true y transmite exactamente la decisión"
+    },
+    {
+      "file": "src/components/flota/cb2/panel.dom.test.ts",
+      "name": "interfaz CB2 montada: flujos funcionales reanuda con la casilla recordar=false y transmite exactamente la decisión"
+    },
+    {
+      "file": "src/components/flota/cb2/panel.dom.test.ts",
+      "name": "interfaz CB2 montada: flujos funcionales al cambiar la unidad deja de recordar la selección anterior"
+    },
+    {
+      "file": "src/components/flota/cb2/panel.dom.test.ts",
+      "name": "interfaz CB2 montada: flujos funcionales solo lectura no presenta escrituras"
+    },
+    {
+      "file": "src/components/flota/cb2/panel.dom.test.ts",
+      "name": "interfaz CB2 montada: flujos funcionales filtra en servidor"
+    },
+    {
+      "file": "src/components/flota/cb2/panel.dom.test.ts",
+      "name": "interfaz CB2 montada: flujos funcionales conciliar no concede reanudacion Admin"
+    },
+    {
+      "file": "src/components/flota/cb2/panel.dom.test.ts",
+      "name": "interfaz CB2 montada: flujos funcionales recarga conserva clave y revision original de asociacion incierta"
+    },
+    {
+      "file": "src/components/flota/cb2/panel.dom.test.ts",
+      "name": "interfaz CB2 montada: flujos funcionales pagina con cursor y conserva seleccion al filtrar"
+    },
+    {
+      "file": "src/components/flota/cb2/panel.dom.test.ts",
+      "name": "interfaz CB2 montada: flujos funcionales rechaza factura elegida de otro proveedor antes de enviar"
+    },
+    {
+      "file": "src/components/flota/cb2/panel.dom.test.ts",
+      "name": "interfaz CB2 montada: flujos funcionales no ofrece reanudar candidatos resueltos en revisiones previas aunque luego se bloqueen"
+    },
+    {
+      "file": "src/components/flota/cb2/panel.dom.test.ts",
+      "name": "interfaz CB2 montada: flujos funcionales resolucion parcial de apariciones mantiene solo las pendientes seleccionables"
+    },
+    {
+      "file": "src/components/flota/cb2/panel.dom.test.ts",
+      "name": "interfaz CB2 montada: flujos funcionales reanudación Shell SIN panel global: el piloto pendiente se resuelve desde el vale y viaja con el nombre original"
+    },
+    {
+      "file": "src/components/flota/cb2/panel.dom.test.ts",
+      "name": "interfaz CB2 montada: flujos funcionales reanudación Shell: si falla /pilotos-nombres se muestra el error, se bloquea la reanudación y al reintentar se conservan las decisiones"
+    },
+    {
+      "file": "src/components/flota/cb2/panel.dom.test.ts",
+      "name": "interfaz CB2 montada: flujos funcionales reanudación Shell: una lista de nombres legítimamente vacía NO es un error"
+    },
+    {
+      "file": "src/components/flota/cb2/panel.dom.test.ts",
+      "name": "interfaz CB2 montada: flujos funcionales reanudación Shell: una respuesta inválida (no es una lista) también se trata como fallo"
+    },
+    {
+      "file": "src/components/flota/cb2/unidad-shell-vale.dom.test.ts",
+      "name": "unidad no identificada: explica qué falta y NO registra nada hasta que se elige el tipo y se confirma; luego usa la identidad externa devuelta"
+    },
+    {
+      "file": "src/components/flota/cb2/unidad-shell-vale.dom.test.ts",
+      "name": "placa sospechosa, sin forma de placa o configuración deshabilitada: no se ofrece registrar; unidad interna/externa/ambigua se describen"
+    },
+    {
+      "file": "src/components/flota/cb2/unidad-shell-vale.dom.test.ts",
+      "name": "un fallo del registro se muestra y no elige ninguna unidad; el doble clic no registra dos veces"
+    },
+    {
+      "file": "src/components/flota/cb2/unidad-shell-vale.dom.test.ts",
+      "name": "una decisión sin vínculo permite registrar una placa realmente nueva desde el panel izquierdo"
+    },
+    {
+      "file": "src/components/flota/cb2/unidad-shell-vale.dom.test.ts",
+      "name": "una placa casi igual sigue bloqueada aunque el vale esté sin vínculo, con explicación visible"
+    },
+    {
+      "file": "src/components/flota/cb2/unidades-pendientes.dom.test.ts",
+      "name": "clasifica placas desconocidas: registrables (con tipos permitidos) vs. textos y placas sospechosas que nunca se registran"
+    },
+    {
+      "file": "src/components/flota/cb2/unidades-pendientes.dom.test.ts",
+      "name": "no registra nada sin elegir tipo; registra solo las marcadas con el tipo elegido y refresca el catálogo"
+    },
+    {
+      "file": "src/components/flota/cb2/unidades-shell-estado.test.ts",
+      "name": "clasificación de la unidad del vale Shell interna, externa registrada, ambigua y no identificada (sin crear vehículos)"
+    },
+    {
+      "file": "src/components/flota/cb2/unidades-shell-estado.test.ts",
+      "name": "estado LISTO exige piloto + unidad (interna o externa confirmada) + combustible vale 18554: el piloto confirmado no elimina la justificación de la placa distinta"
+    },
+    {
+      "file": "src/components/flota/cb2/unidades-shell-estado.test.ts",
+      "name": "estado LISTO exige piloto + unidad (interna o externa confirmada) + combustible los tres resueltos → LISTO (unidad interna); piloto resuelto + unidad pendiente → PENDIENTE; unidad resuelta + combustible pendiente → PENDIENTE"
+    },
+    {
+      "file": "src/components/flota/cb2/unidades-shell-estado.test.ts",
+      "name": "estado LISTO exige piloto + unidad (interna o externa confirmada) + combustible unidad externa confirmada → LISTO con piloto reportado, empleado de baja o piloto externo; sin identidad externa vigente → PENDIENTE"
+    },
+    {
+      "file": "src/components/flota/cb2/unidades-shell-estado.test.ts",
+      "name": "estado LISTO exige piloto + unidad (interna o externa confirmada) + combustible una unidad externa se REUTILIZA en otra importación sin volver a registrarla"
+    },
+    {
+      "file": "src/components/flota/cb2/unidades-shell-estado.test.ts",
+      "name": "estado LISTO exige piloto + unidad (interna o externa confirmada) + combustible placa corregida manualmente: la unidad se elige con justificación y la placa original del Excel se conserva"
+    },
+    {
+      "file": "src/components/flota/cb2/unidades-shell-estado.test.ts",
+      "name": "estado LISTO exige piloto + unidad (interna o externa confirmada) + combustible unidad ambigua con dos vehículos internos exige selección explícita y nunca se autoasigna"
+    },
+    {
+      "file": "src/components/flota/cb2/unidades-shell-estado.test.ts",
+      "name": "estado LISTO exige piloto + unidad (interna o externa confirmada) + combustible decisión de piloto inconsistente sigue PENDIENTE aunque unidad y combustible estén bien"
+    },
+    {
+      "file": "src/components/flota/cb2/unidades-shell-estado.test.ts",
+      "name": "estado LISTO exige piloto + unidad (interna o externa confirmada) + combustible empleado activo y de baja seleccionados manualmente (confirmados) → LISTO; reconocimiento automático que el motor ya no respalda → PENDIENTE"
+    },
+    {
+      "file": "src/components/flota/cb2/unidades-shell-estado.test.ts",
+      "name": "estado LISTO exige piloto + unidad (interna o externa confirmada) + combustible identidad externa VÁLIDA (ID negativo) con el vale PENDIENTE por combustible o piloto: el diagnóstico NO afirma que la unidad esté ausente ni inexistente"
+    },
+    {
+      "file": "src/components/flota/cb2/unidades-shell-estado.test.ts",
+      "name": "estado LISTO exige piloto + unidad (interna o externa confirmada) + combustible las identidades interna y externa se validan por separado: una externa inexistente y una interna ausente se explican con su propio mensaje, sin repetir instrucciones"
+    },
+    {
+      "file": "src/lib/flota/cb2/resumen-mensual.test.ts",
+      "name": "resumen integrado sin alterar histórico CB2 previo sin clasificación permanece NO DETERMINADO sin backfill ni divergencia con filtros"
+    },
+    {
+      "file": "src/lib/flota/cb2/resumen-mensual.test.ts",
+      "name": "resumen integrado sin alterar histórico suma archivos grandes sin perder la precisión decimal admitida"
+    },
+    {
+      "file": "src/lib/flota/cb2/resumen-mensual.test.ts",
+      "name": "resumen integrado sin alterar histórico pareja exacta única se cuenta solo en histórico con evidencia verificable"
+    },
+    {
+      "file": "src/lib/flota/cb2/resumen-mensual.test.ts",
+      "name": "resumen integrado sin alterar histórico no deduplica con diferencias ni claves incompletas"
+    },
+    {
+      "file": "src/lib/flota/cb2/resumen-mensual.test.ts",
+      "name": "resumen integrado sin alterar histórico ambigüedad conserva operaciones y etiqueta el total como provisional"
+    },
+    {
+      "file": "src/lib/flota/cb2/resumen-mensual.test.ts",
+      "name": "resumen integrado sin alterar histórico respeta registro histórico, consumo CB2 y separación monetaria/producto desconocido"
+    },
+    {
+      "file": "src/lib/flota/cb2/resumen-mensual.test.ts",
+      "name": "resumen integrado sin alterar histórico consultas limitadas a empresa y aprobados, sin escrituras"
+    },
+    {
+      "file": "src/lib/flota/cb2/resumen-mensual.test.ts",
+      "name": "resumen integrado sin alterar histórico usa el nombre real de la columna histórica precio_por_galon"
+    },
+    {
+      "file": "src/lib/flota/cb2/resumen-mensual.test.ts",
+      "name": "resumen integrado sin alterar histórico consulta históricos por fecha de registro, que es el mismo período usado para calcular"
+    },
+    {
+      "file": "src/lib/flota/cb2/resumen-mensual.test.ts",
+      "name": "resumen integrado sin alterar histórico el registro de fallo señala la consulta sin imprimir SQL ni datos"
+    },
+    {
+      "file": "src/lib/flota/cb2/resumen-mensual.test.ts",
+      "name": "resumen integrado sin alterar histórico propaga fallo de CB2 sin presentar totales parciales como completos"
+    },
+    {
+      "file": "src/components/flota/cb2/panel.dom.test.ts",
+      "name": "interfaz CB2 montada: flujos funcionales reanuda con sugerencia histórica solo tras aceptación explícita y justificación"
+    }
+  ],
+  "db": [
+    {
+      "file": "src/lib/flota/cb2/pilotos-reportados-importacion.db.test.ts",
+      "name": "CB2: piloto reportado — primera y segunda importación con reconocimiento automático (Shell y HALEL) SHELL: la 1.ª importación pide decidir al piloto desconocido; al confirmar se guarda como reportado SIN crear empleados; la 2.ª lo reconoce sola y no duplica ni toca lo histórico"
+    },
+    {
+      "file": "src/lib/flota/cb2/pilotos-reportados-importacion.db.test.ts",
+      "name": "CB2: piloto reportado — primera y segunda importación con reconocimiento automático (Shell y HALEL) HALEL: mismo comportamiento — el piloto guardado desde Shell se reconoce solo; uno nuevo se guarda con la casilla y se reconoce en la siguiente"
+    },
+    {
+      "file": "src/lib/flota/cb2/pilotos-reportados-importacion.db.test.ts",
+      "name": "CB2: piloto reportado — primera y segunda importación con reconocimiento automático (Shell y HALEL) HALEL sin la casilla: el piloto no se guarda (no hay confirmación implícita) y la importación sigue funcionando como antes"
+    },
+    {
+      "file": "src/lib/flota/cb2/pilotos-reportados-importacion.db.test.ts",
+      "name": "CB2: piloto reportado — primera y segunda importación con reconocimiento automático (Shell y HALEL) CORREGIR: quitar o reasignar un reconocimiento solo afecta importaciones futuras (consumos y vínculos históricos intactos); otra empresa y hashes ajenos se rechazan"
+    },
+    {
+      "file": "src/lib/flota/cb2/pilotos-reportados-importacion.db.test.ts",
+      "name": "CB2: piloto reportado — primera y segunda importación con reconocimiento automático (Shell y HALEL) equivalencia confirmada propone el empleado en importaciones HALEL y SHELL sin cambiar identidades anteriores"
+    },
+    {
+      "file": "src/lib/flota/cb2/pilotos-reportados-importacion.db.test.ts",
+      "name": "CB2: piloto reportado — primera y segunda importación con reconocimiento automático (Shell y HALEL) corrige históricos con el esquema integral y revierte ante revisión obsoleta"
+    },
+    {
+      "file": "src/lib/flota/cb2/pilotos-reportados-importacion.db.test.ts",
+      "name": "CB2: piloto reportado — primera y segunda importación con reconocimiento automático (Shell y HALEL) vale 18554: revisión, confirmación y lectura persistida con placa original intacta"
+    },
+    {
+      "file": "src/lib/flota/cb2/pilotos-reportados-importacion.db.test.ts",
+      "name": "CB2: piloto reportado — primera y segunda importación con reconocimiento automático (Shell y HALEL) el resumen integrado consulta históricos y CB2 en MariaDB aislada"
+    },
+    {
+      "file": "src/lib/flota/cb2/pilotos-reportados-importacion.db.test.ts",
+      "name": "CB2: piloto reportado — primera y segunda importación con reconocimiento automático (Shell y HALEL) equivalencias de placa: importación, aislamiento, reintento, conflicto y revocación"
+    },
+    {
+      "file": "src/lib/flota/cb2/pilotos-reportados-importacion.db.test.ts",
+      "name": "CB2: piloto reportado — primera y segunda importación con reconocimiento automático (Shell y HALEL) reanudar registra la equivalencia una sola vez y la limita a empresa y proveedor"
+    },
+    {
+      "file": "src/lib/flota/cb2/pilotos-reportados-importacion.db.test.ts",
+      "name": "CB2: piloto reportado — primera y segunda importación con reconocimiento automático (Shell y HALEL) matriz de equivalencias Shell y HALEL: confirmación y reanudación revalidan sugerencias"
+    },
+    {
+      "file": "src/lib/flota/cb2/pilotos-reportados-importacion.db.test.ts",
+      "name": "CB2: piloto reportado — primera y segunda importación con reconocimiento automático (Shell y HALEL) recordar placa marcado y desmarcado en importación y reanudación Shell y HALEL"
+    },
+    {
+      "file": "src/lib/flota/cb2/pilotos-reportados-importacion.db.test.ts",
+      "name": "CB2: piloto reportado — primera y segunda importación con reconocimiento automático (Shell y HALEL) recupera con la misma clave después de perder la respuesta al COMMIT real"
+    },
+    {
+      "file": "src/lib/flota/cb2/pilotos-reportados-importacion.db.test.ts",
+      "name": "CB2: piloto reportado — primera y segunda importación con reconocimiento automático (Shell y HALEL) serializa equivalencia y alta de Flota mediante el bloqueo de empresa"
+    }
+  ]
+}
