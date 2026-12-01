@@ -1,0 +1,143 @@
+name: CB2 cierre 704 y migracion aislada
+on:
+  push:
+    branches: [codex/validacion-cb2-704-20261201]
+permissions:
+  contents: read
+jobs:
+  suite-704:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    services:
+      mariadb:
+        image: mariadb:11.8.9
+        env:
+          MARIADB_ROOT_PASSWORD: cb2-local-ci-only
+          MARIADB_ROOT_HOST: '%'
+        ports: ['3407:3306']
+        options: >-
+          --health-cmd="healthcheck.sh --connect --innodb_initialized"
+          --health-interval=5s --health-timeout=5s --health-retries=20
+    steps:
+      - uses: actions/checkout@v4.2.2
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4.4.0
+        with:
+          node-version: '22'
+          cache: npm
+      - run: npm ci --no-audit --no-fund
+      - name: Adaptar solo transporte de prueba
+        env:
+          CB2_TEMPORAL: '1'
+        run: |
+          node scripts/ci/cb2-cierre-temporal/adaptar.mjs
+          git diff -- src/lib/flota/cb2/pilotos-reportados-importacion.db.test.ts > adaptacion-704.patch
+      - name: Suite MariaDB original de 704
+        env:
+          CB2_TEMPORAL: '1'
+        run: |
+          npx vitest run src/lib/flota/cb2/pilotos-reportados-importacion.db.test.ts --no-file-parallelism --reporter=json --outputFile=suite-704.json
+          node -e "const r=require('./suite-704.json');if(!r.success||r.numTotalTests!==11||r.numPassedTests!==11||r.numPendingTests||r.numTodoTests)process.exit(1)"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: cb2-suite-original-704
+          path: |
+            suite-704.json
+            adaptacion-704.patch
+          if-no-files-found: warn
+          retention-days: 14
+  ensayo-migracion:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    services:
+      mariadb:
+        image: mariadb:11.8.9
+        env:
+          MARIADB_ROOT_PASSWORD: cb2-local-ci-only
+          MARIADB_ROOT_HOST: '%'
+        ports: ['3407:3306']
+        options: >-
+          --health-cmd="healthcheck.sh --connect --innodb_initialized"
+          --health-interval=5s --health-timeout=5s --health-retries=20
+    steps:
+      - uses: actions/checkout@v4.2.2
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4.4.0
+        with:
+          node-version: '22'
+          cache: npm
+      - run: npm ci --no-audit --no-fund
+      - name: Preflight, migracion, postcheck y restricciones
+        env:
+          CB2_TEMPORAL: '1'
+        run: node scripts/ci/cb2-cierre-temporal/migracion.mjs
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: cb2-migracion-aislada
+          path: migracion-evidencia.json
+          if-no-files-found: warn
+          retention-days: 14
+  version-anterior:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    services:
+      mariadb:
+        image: mariadb:11.8.9
+        env:
+          MARIADB_ROOT_PASSWORD: cb2-local-ci-only
+          MARIADB_ROOT_HOST: '%'
+        ports: ['3407:3306']
+        options: >-
+          --health-cmd="healthcheck.sh --connect --innodb_initialized"
+          --health-interval=5s --health-timeout=5s --health-retries=20
+    steps:
+      - uses: actions/checkout@v4.2.2
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4.4.0
+        with:
+          node-version: '22'
+          cache: npm
+      - run: npm ci --no-audit --no-fund
+      - uses: actions/checkout@v4.2.2
+        with:
+          ref: 7f2e037b1e90e474be743ec4f1770692ef4b7dea
+          path: main-anterior
+          persist-credentials: false
+      - name: Suite anterior antes de crear tabla
+        env:
+          CB2_TEMPORAL: '1'
+        run: |
+          ln -s ../node_modules main-anterior/node_modules
+          cd main-anterior
+          node ../scripts/ci/cb2-cierre-temporal/adaptar.mjs
+          git diff -- src/lib/flota/cb2/pilotos-reportados-importacion.db.test.ts > ../adaptacion-main-antes.patch
+          npx vitest run src/lib/flota/cb2/pilotos-reportados-importacion.db.test.ts --no-file-parallelism --reporter=json --outputFile=../main-antes.json
+          node -e "const r=require('../main-antes.json');if(!r.success||r.numTotalTests!==8||r.numPassedTests!==8||r.numPendingTests||r.numTodoTests)process.exit(1)"
+      - name: Suite anterior despues de crear tabla
+        if: always()
+        env:
+          CB2_TEMPORAL: '1'
+          CB2_TABLA_PREVIA: '1'
+        run: |
+          cd main-anterior
+          git restore src/lib/flota/cb2/pilotos-reportados-importacion.db.test.ts
+          node ../scripts/ci/cb2-cierre-temporal/adaptar.mjs
+          git diff -- src/lib/flota/cb2/pilotos-reportados-importacion.db.test.ts > ../adaptacion-main-despues.patch
+          npx vitest run src/lib/flota/cb2/pilotos-reportados-importacion.db.test.ts --no-file-parallelism --reporter=json --outputFile=../main-despues.json
+          node -e "const r=require('../main-despues.json');if(!r.success||r.numTotalTests!==8||r.numPassedTests!==8||r.numPendingTests||r.numTodoTests)process.exit(1)"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: cb2-main-anterior
+          path: |
+            main-antes.json
+            main-despues.json
+            adaptacion-main-antes.patch
+            adaptacion-main-despues.patch
+          if-no-files-found: warn
+          retention-days: 14
