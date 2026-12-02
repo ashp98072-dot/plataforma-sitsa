@@ -4,13 +4,20 @@ import Decimal from "decimal.js";
 import mysql, { type Pool, type RowDataPacket } from "mysql2/promise";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 
-const state = vi.hoisted(() => ({ pool: null as Pool | null }));
+const state = vi.hoisted(() => ({ pool: null as Pool | null, fallarLectura: false, usuario: 92 }));
+vi.mock("@/lib/session", () => ({ getSession: async () => ({ id: state.usuario, username: "qa", rol: "Contabilidad", empresaId: 1 }), createSessionToken: vi.fn(), setSessionCookie: vi.fn() }));
+vi.mock("@/lib/empresas", () => ({ obtenerEmpresaPorSlug: async () => ({ id: 1, slug: "qa", activa: true, modulos: ["tms", "contabilidad"] }), empresasParaUsuario: async () => [{ id: 1 }] }));
 vi.mock("@/lib/db", () => ({
   getPool: () => state.pool,
-  query: async (sql: string, params: (string | number | boolean | Date | null)[] = []) => (await state.pool!.query(sql, params))[0],
+  query: async (sql: string, params: (string | number | boolean | Date | null)[] = []) => {
+    if (state.fallarLectura && sql.includes("FROM cxp_facturas x JOIN")) throw new Error("LECTURA_SIMULADA_FALLIDA");
+    return (await state.pool!.query(sql, params))[0];
+  },
 }));
-import { anularFactura, listarFacturas, obtenerFactura, previsualizarFactura, registrarFactura } from "./facturas";
+import { anularFactura, listarFacturas, obtenerFactura, previsualizarFactura, registrarFactura, registrarFacturaTx, conTransaccionFactura } from "./facturas";
 import { guardarConfigFiscal, listarProveedoresCxp, obtenerConfigFiscal } from "./proveedor-fiscal";
+import { consultarOrigenCompra } from "./origen-compra";
+import { origenCompraHttp } from "./origen-compra-http";
 
 /**
  * CxP M-3A contra MariaDB 11.8.9 DESECHABLE (LIQ_TEST_DB_PORT=3399|3407): aplica la migración REAL sobre un esquema mínimo y ejecuta los servicios.
@@ -228,7 +235,7 @@ describe.skipIf(!port)("CxP M-3A servicios / MariaDB 11.8.9 SOLO LOCAL", () => {
       const aud = await q("SELECT * FROM auditoria WHERE accion='cxp_anular_factura'");
       expect(JSON.parse(String(aud.at(-1)!.detalle))).toMatchObject({ facturaId: factura.id, motivo: "Capturada por error", despues: "ANULADA" });
       // La anulada NO libera su serie+número (regla confirmada): sigue reservado y el mensaje lo dice.
-      await expect(registrarFactura(1, E1, actor, { ...base, numero: "ANU-1" })).rejects.toMatchObject({ status: 409, codigo: "FACTURA_DUPLICADA", message: expect.stringContaining("ANULADA") });
+      await expect(registrarFactura(1, E1, actor, { ...base, numero: "ANU-1" })).rejects.toMatchObject({ status: 409, codigo: "FACTURA_DUPLICADA", message: "Ya existe una factura con esta identidad. Consulta con Contabilidad." });
       await expect(registrarFactura(1, E1B, actor, { ...base, numero: "ANU-1" })).rejects.toMatchObject({ codigo: "FACTURA_DUPLICADA" });
     });
     it("anular dos veces en paralelo: una sola gana", async () => {
@@ -248,6 +255,123 @@ describe.skipIf(!port)("CxP M-3A servicios / MariaDB 11.8.9 SOLO LOCAL", () => {
     it("cont_cxp (histórico) sigue exactamente igual", async () => {
       expect(await q("SELECT empresa_id, proveedor, monto, saldo FROM cont_cxp")).toEqual([{ empresa_id: 1, proveedor: "LEGACY", monto: "100.00", saldo: "100.00" }]);
     });
+  });
+  it("el núcleo respeta rollback y commit del llamador, incluyendo auditoría", async () => {
+    const c = await state.pool!.getConnection();
+    try {
+      await expect(registrarFacturaTx(c, 1, E1, actor, base)).rejects.toThrow("TRANSACCION_CXP_REQUERIDA");
+      let id = 0;
+      await expect(conTransaccionFactura(c, async () => {
+        await expect(registrarFacturaTx(c, 1, E1, actor, { ...base, numero: "TX-SIN-IVA", ivaMonto: undefined })).rejects.toMatchObject({ codigo: "IVA_REQUERIDO" });
+        await expect(registrarFacturaTx(c, 1, E1, actor, { ...base, numero: "TX-IVA-NULL", ivaMonto: null })).rejects.toMatchObject({ codigo: "IVA_REQUERIDO" });
+        const r = await registrarFacturaTx(c, 1, E1, actor, { ...base, numero: "TX-ROLLBACK" });
+        id = r.id;
+        expect((await c.query<RowDataPacket[]>("SELECT id FROM cxp_facturas WHERE id=?", [id]))[0]).toHaveLength(1);
+        throw new Error("ROLLBACK_TEST");
+      })).rejects.toThrow("ROLLBACK_TEST");
+      expect(await q("SELECT id FROM cxp_facturas WHERE id=?", [id])).toHaveLength(0);
+      expect(await q("SELECT id FROM auditoria WHERE accion='cxp_registrar_factura' AND detalle LIKE ?", ["%TX-ROLLBACK%"])).toHaveLength(0);
+      const confirmado = await conTransaccionFactura(c, () => registrarFacturaTx(c, 1, E1, actor, { ...base, numero: "TX-COMMIT", ivaMonto: "0" }));
+      expect(await q("SELECT id FROM cxp_facturas WHERE id=?", [confirmado.id])).toHaveLength(1);
+      expect(await q("SELECT id FROM auditoria WHERE accion='cxp_registrar_factura' AND detalle LIKE ?", ["%TX-COMMIT%"])).toHaveLength(1);
+    } finally { c.release(); }
+  });
+  it("el registro manual conserva IVA omitido como cero por compatibilidad", async () => {
+    const { factura } = await registrarFactura(1, E1, actor, { ...base, numero: "MANUAL-SIN-IVA", ivaMonto: undefined });
+    expect(factura.ivaMonto).toBe("0.00");
+  });
+  it("rechaza transacción finalizada por el llamador", async () => {
+    const c = await state.pool!.getConnection();
+    try {
+      await c.beginTransaction();
+      await expect(conTransaccionFactura(c, async () => 1)).rejects.toThrow("TRANSACCION_CXP_PREEXISTENTE");
+      await c.rollback();
+      await expect(conTransaccionFactura(c, async () => {
+        await c.commit();
+        await registrarFacturaTx(c, 1, E1, actor, { ...base, numero: "TX-TERMINADA" });
+      })).rejects.toThrow("TRANSACCION_CXP_NO_ACTIVA");
+      expect(await q("SELECT id FROM cxp_facturas WHERE numero='TX-TERMINADA'")).toHaveLength(0);
+    } finally { c.release(); }
+  });
+  it("un error real de auditoría revierte la factura", async () => {
+    await state.pool!.query("RENAME TABLE auditoria TO auditoria_temporal_test");
+    try { await expect(registrarFactura(1, E1, actor, { ...base, numero: "SIN-AUDITORIA" })).rejects.toThrow(); }
+    finally { await state.pool!.query("RENAME TABLE auditoria_temporal_test TO auditoria"); }
+    expect(await q("SELECT id FROM cxp_facturas WHERE numero='SIN-AUDITORIA'")).toHaveLength(0);
+  });
+  it("dos escritores del mismo documento producen una factura y conflicto genérico", async () => {
+    const input = { ...base, numero: "CONCURRENTE-02B" };
+    const r = await Promise.allSettled([registrarFactura(1, E1, actor, input), registrarFactura(1, E1B, actor, input)]);
+    expect(r.filter(x => x.status === "fulfilled")).toHaveLength(1);
+    const rechazado = r.find(x => x.status === "rejected") as PromiseRejectedResult;
+    expect(rechazado.reason).toMatchObject({ codigo: "FACTURA_DUPLICADA", message: "Ya existe una factura con esta identidad. Consulta con Contabilidad." });
+    expect(await q("SELECT id FROM cxp_facturas WHERE numero='CONCURRENTE-02B'")).toHaveLength(1);
+  });
+  it("lectura fallida tras commit no revierte factura ni auditoría", async () => {
+    state.fallarLectura = true;
+    try { await expect(registrarFactura(1, E1, actor, { ...base, numero: "POST-COMMIT" })).rejects.toThrow("LECTURA_SIMULADA_FALLIDA"); }
+    finally { state.fallarLectura = false; }
+    expect(await q("SELECT id FROM cxp_facturas WHERE numero='POST-COMMIT'")).toHaveLength(1);
+    expect(await q("SELECT id FROM auditoria WHERE accion='cxp_registrar_factura' AND detalle LIKE ?", ["%POST-COMMIT%"])).toHaveLength(1);
+  });
+  it("el diagnóstico de metadatos se ejecuta en el esquema sintético", async () => {
+    const sql = readFileSync("sql/diagnostico-mil-cont02b-dependencias.sql", "utf8");
+    const comandos = sentencias(sql);
+    expect(comandos).toHaveLength(8);
+    for (const comando of comandos) await state.pool!.query(comando);
+  });
+  it("la lectura de compra respeta empresa y entidad en MariaDB", async () => {
+    await state.pool!.query("CREATE TABLE compras_requerimientos(id INT,empresa_id INT,entidad_requirente_id INT,version INT,estado VARCHAR(20),PRIMARY KEY(id)) ENGINE=InnoDB");
+    await state.pool!.query("CREATE TABLE compras_requerimiento_lineas(id INT,empresa_id INT,requerimiento_id INT,proveedor_id INT,serie_factura VARCHAR(100),numero_factura VARCHAR(100),total DECIMAL(12,2),PRIMARY KEY(id)) ENGINE=InnoDB");
+    await state.pool!.query("INSERT INTO compras_requerimientos VALUES(3,1,5,2,'Autorizada')");
+    await state.pool!.query("INSERT INTO compras_requerimiento_lineas VALUES(7,1,3,3,NULL,NULL,112.00)");
+    expect(await consultarOrigenCompra(1, 5, 3, 7)).toMatchObject({ baseNeto: null, ivaMonto: null, totalReferencia: "112.00" });
+    expect(await consultarOrigenCompra(2, 5, 3, 7)).toBeNull();
+    expect(await consultarOrigenCompra(1, 6, 3, 7)).toBeNull();
+    await state.pool!.query("UPDATE compras_requerimientos SET estado='Pendiente' WHERE id=3");
+    expect(await consultarOrigenCompra(1, 5, 3, 7)).toBeNull();
+    await state.pool!.query("UPDATE compras_requerimientos SET estado='Rechazada' WHERE id=3");
+    expect(await consultarOrigenCompra(1, 5, 3, 7)).toBeNull();
+    await state.pool!.query("UPDATE compras_requerimientos SET estado='Autorizada' WHERE id=3");
+    await state.pool!.query("UPDATE cont_entidades SET activa=0 WHERE empresa_id=1 AND id=5");
+    expect(await consultarOrigenCompra(1, 5, 3, 7)).toBeNull();
+    await state.pool!.query("UPDATE cont_entidades SET activa=1 WHERE empresa_id=1 AND id=5");
+    const [variables] = await state.pool!.query<RowDataPacket[]>("SHOW SESSION STATUS WHERE Variable_name IN ('Com_insert','Com_update','Com_delete')");
+    await consultarOrigenCompra(1, 5, 3, 7);
+    const [despues] = await state.pool!.query<RowDataPacket[]>("SHOW SESSION STATUS WHERE Variable_name IN ('Com_insert','Com_update','Com_delete')");
+    expect(despues).toEqual(variables);
+  });
+  it("preflight usa esquema explícito aun con otra base seleccionada y falla cerrado ante esquema invisible", async () => {
+    const source = readFileSync("sql/preflight-mil-cont02b-esquema-explicito.sql", "utf8");
+    expect(source).not.toMatch(/(?:TABLE_SCHEMA|CONSTRAINT_SCHEMA|TRIGGER_SCHEMA)\s*=\s*DATABASE\(\)/i);
+    const conn = await state.pool!.getConnection();
+    try {
+      await conn.query("USE information_schema");
+      const sql = source.replace("SET @esquema = NULL;", `SET @esquema = '${db}';`);
+      const commands = sentencias(sql);
+      expect(commands.length).toBe(9);
+      const results = [];
+      for (const command of commands) results.push((await conn.query<RowDataPacket[]>(command))[0]);
+      expect(results[1][0]).toMatchObject({ esquema_solicitado: db, esquema_seleccionado: "information_schema", diagnostico: "REVISAR: visibilidad y contrato no garantizados" });
+      expect(results[2].find(row => row.tabla_requerida === "auditoria")).toMatchObject({ engine: "InnoDB" });
+      expect(results[3].some(row => row.table_name === "auditoria" && row.column_name === "detalle")).toBe(true);
+      expect(results[4].some(row => row.table_name === "cxp_facturas" && row.index_name === "uq_cxpf_documento")).toBe(true);
+      await conn.query("SET @esquema = 'esquema_inexistente_para_prueba'");
+      const [invalid] = await conn.query<RowDataPacket[]>(commands[1]);
+      expect(String(invalid[0].diagnostico)).toContain("DETENER");
+    } finally { await conn.changeUser({ database: db }); conn.release(); }
+  });
+  it("guardas reales con permisos persistidos en MariaDB rechazan accesos no autorizados", async () => {
+    await state.pool!.query("CREATE TABLE usuario_modulo(usuario_id INT,empresa_id INT NULL,modulo VARCHAR(100),puede_ver TINYINT,puede_crear TINYINT,puede_editar TINYINT,puede_eliminar TINYINT) ENGINE=InnoDB");
+    for (const [id, compras, cxp] of [[92, 0, 1], [93, 1, 0], [94, 1, 1]]) {
+      await state.pool!.query("INSERT INTO usuario_modulo VALUES (?,NULL,'compras_requerimientos',?,0,0,0),(?,NULL,'cxp_facturas',?,0,0,0),(?,NULL,'permisos_acciones_v2',1,0,0,0)", [id, compras, id, cxp, id]);
+    }
+    const req = () => new Request("http://localhost/x?entidad=5");
+    for (const id of [92, 93]) { state.usuario = id; expect((await origenCompraHttp(req(), "qa", "3", "7")).status).toBe(403); }
+    state.usuario = 94;
+    const response = await origenCompraHttp(req(), "qa", "3", "7");
+    expect(response.status).toBe(503);
+    expect(await response.json()).toEqual({ error: "Preparación no disponible: falta aprobar la autorización individual por entidad.", codigo: "AUTORIZACION_ENTIDAD_PENDIENTE" });
   });
 });
 

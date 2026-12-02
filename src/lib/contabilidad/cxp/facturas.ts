@@ -120,12 +120,32 @@ function mapear(r: RowDataPacket, aplicado = "0.00"): FacturaCxp {
   };
 }
 
-export async function registrarFactura(empresaId: number, entidadId: number, actor: Actor, entrada: EntradaFactura): Promise<{ factura: FacturaCxp; advertencias: string[] }> {
-  const v = validar(entrada);
-  const conn = await getPool().getConnection();
+const transaccionesFactura = new WeakSet<PoolConnection>();
+
+/** El llamador controla el trabajo dentro del callback; este helper confirma o revierte todo. */
+export async function conTransaccionFactura<T>(conn: PoolConnection, trabajo: () => Promise<T>): Promise<T> {
+  if (transaccionesFactura.has(conn)) throw new Error("TRANSACCION_CXP_ANIDADA");
+  const [estado] = await conn.query<RowDataPacket[]>("SELECT @@in_transaction AS activa");
+  if (Number(estado[0]?.activa) !== 0) throw new Error("TRANSACCION_CXP_PREEXISTENTE");
+  await conn.beginTransaction();
+  transaccionesFactura.add(conn);
   try {
-    await conn.query("SET TRANSACTION ISOLATION LEVEL READ COMMITTED");
-    await conn.beginTransaction();
+    const resultado = await trabajo();
+    await conn.commit();
+    return resultado;
+  } catch (error) {
+    try { await conn.rollback(); } catch { /* conservar error */ }
+    throw error;
+  } finally { transaccionesFactura.delete(conn); }
+}
+
+/** Solo se permite dentro de conTransaccionFactura; el callback no debe terminar la transacción. */
+export async function registrarFacturaTx(conn: PoolConnection, empresaId: number, entidadId: number, actor: Actor, entrada: EntradaFactura): Promise<{ id: number; advertencias: string[] }> {
+    if (!transaccionesFactura.has(conn)) throw new Error("TRANSACCION_CXP_REQUERIDA");
+    const [estadoTx] = await conn.query<RowDataPacket[]>("SELECT @@in_transaction AS activa");
+    if (Number(estadoTx[0]?.activa) !== 1) throw new Error("TRANSACCION_CXP_NO_ACTIVA");
+    if (entrada.ivaMonto == null) throw new ErrorCxp("IVA: indica el importe explícitamente.", 400, "IVA_REQUERIDO");
+    const v = validar(entrada);
     const [entidad] = await conn.query<RowDataPacket[]>("SELECT activa FROM cont_entidades WHERE empresa_id = ? AND id = ? LOCK IN SHARE MODE", [empresaId, entidadId]);
     if (!entidad[0] || Number(entidad[0].activa) !== 1) throw new ErrorCxp("Entidad no disponible.", 404, "ENTIDAD_NO_DISPONIBLE");
     // La configuración se lee con LOCK IN SHARE MODE: no puede cambiar a mitad del registro (el cálculo usa SU valor, no el del cliente).
@@ -133,10 +153,10 @@ export async function registrarFactura(empresaId: number, entidadId: number, act
     const calculo = calcularFactura(v.baseNeto, v.ivaMonto, cfg.regimenFiscal, cfg.sujetoIsr);
 
     const [dup] = await conn.query<RowDataPacket[]>(
-      `SELECT id, estado_admin, DATE_FORMAT(fecha_documento,'%Y-%m-%d') AS fecha FROM cxp_facturas
+      `SELECT id FROM cxp_facturas
         WHERE empresa_id = ? AND proveedor_id = ? AND serie_norm = ? AND numero_norm = ? ORDER BY id LIMIT 1`,
       [empresaId, v.proveedorId, v.serieNorm, v.numeroNorm]);
-    if (dup[0]) throw errorDuplicado(v, cfg.nombre, Number(dup[0].id), String(dup[0].fecha), String(dup[0].estado_admin) === "ANULADA");
+    if (dup[0]) throw errorDuplicado();
 
     let id: number;
     try {
@@ -149,7 +169,7 @@ export async function registrarFactura(empresaId: number, entidadId: number, act
           calculo.regimenFiscal, calculo.sujetoIsr ? 1 : 0, v.observaciones, actor.id]);
       id = Number(r.insertId);
     } catch (e) {
-      if (esErrorDuplicado(e)) throw errorDuplicado(v, cfg.nombre, null, null, false);
+      if (esErrorDuplicado(e)) throw errorDuplicado();
       throw e;
     }
     await registrarAuditoriaTx(conn, {
@@ -157,9 +177,18 @@ export async function registrarFactura(empresaId: number, entidadId: number, act
       detalle: JSON.stringify({ entidadId, facturaId: id, proveedorId: v.proveedorId, usuarioId: actor.id, documento: `${v.serie ? `${v.serie}-` : ""}${v.numero}`,
         baseNeto: calculo.baseNeto, iva: calculo.ivaMonto, total: calculo.totalDocumento, isr: calculo.isrMonto, neto: calculo.totalNetoPagar, regla: calculo.reglaIsr }),
     });
-    await conn.commit();
+    return { id, advertencias: calculo.advertencias };
+}
+
+export async function registrarFactura(empresaId: number, entidadId: number, actor: Actor, entrada: EntradaFactura): Promise<{ factura: FacturaCxp; advertencias: string[] }> {
+  validar(entrada); // Conservar rechazo antes de adquirir una conexión.
+  const conn = await getPool().getConnection();
+  try {
+    await conn.query("SET TRANSACTION ISOLATION LEVEL READ COMMITTED");
+    // Compatibilidad manual histórica: únicamente este wrapper conserva el IVA omitido como cero.
+    const { id, advertencias } = await conTransaccionFactura(conn, () => registrarFacturaTx(conn, empresaId, entidadId, actor, { ...entrada, ivaMonto: entrada.ivaMonto ?? "0" }));
     const factura = (await obtenerFactura(empresaId, entidadId, id))!;
-    return { factura, advertencias: calculo.advertencias };
+    return { factura, advertencias };
   } catch (e) {
     try { await conn.rollback(); } catch { /* conserva el error original */ }
     if (esConflictoTransitorio(e)) throw new ErrorCxp("Operación en conflicto. Actualiza y vuelve a intentar.", 409, "CONFLICTO");
@@ -171,11 +200,8 @@ export async function registrarFactura(empresaId: number, entidadId: number, act
  * El documento (empresa + proveedor + serie + número) queda reservado EN TODOS LOS ESTADOS: una factura anulada NO libera su serie+número
  * (regla CONFIRMADA por Contabilidad en M-3B1; antes era provisional). Cambiar esta regla exigiría relajar el UNIQUE `uq_cxpf_documento`.
  */
-function errorDuplicado(v: Validada, proveedor: string, existenteId: number | null, fecha: string | null, anulada: boolean) {
-  const doc = `${v.serie ? `${v.serie} / ` : ""}${v.numero}`;
-  const donde = existenteId ? ` (CxP #${existenteId}${fecha ? `, fecha ${fecha}` : ""})` : "";
-  const nota = anulada ? " Está ANULADA y una factura anulada no libera su serie y número; consulta con Contabilidad cómo corregirla." : "";
-  return new ErrorCxp(`La factura ${doc} del proveedor ${proveedor} ya existe${donde}.${nota}`, 409, "FACTURA_DUPLICADA");
+function errorDuplicado() {
+  return new ErrorCxp("Ya existe una factura con esta identidad. Consulta con Contabilidad.", 409, "FACTURA_DUPLICADA");
 }
 
 export async function obtenerFactura(empresaId: number, entidadId: number, id: number): Promise<FacturaCxp | null> {
