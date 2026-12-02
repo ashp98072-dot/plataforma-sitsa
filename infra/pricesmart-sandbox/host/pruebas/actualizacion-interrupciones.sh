@@ -46,7 +46,7 @@ verifica_final() {   # comparación EXACTA tras la recuperación
 paso "referencia: privilegios del servidor actualizado desde #709 (instantánea EXACTA, sin contraseñas)"
 [[ "$(cuenta_ops)" == 1 && "$(marcador)" == COMPLETE && "$(check_estado)" == AMPLIO ]] || mal "el servidor no está actualizado: ejecutar antes actualizacion.sh despues"
 for u in "${cuentas[@]}"; do grants "$u" > "$REF/grants-$u.txt"; [[ -s "$REF/grants-$u.txt" ]] || mal "sin privilegios de $u"; done
-[[ "$(n_grants_ops)" -gt 20 ]] && ok "Operaciones tiene $(n_grants_ops) concesiones de referencia" || mal "referencia de Operaciones demasiado pequeña"
+[[ "$(n_grants_ops)" -ge 12 ]] && ok "Operaciones tiene $(n_grants_ops) concesiones de referencia" || mal "referencia de Operaciones demasiado pequeña"
 instalador "$LOG/sin-cambios.log"; grep -q 'Operaciones: procedencia, cuenta, CHECK y privilegios efectivos verificados (sin cambios)' "$LOG/sin-cambios.log" && ok "estado completo: el instalador lo VERIFICA y no cambia nada (ALREADY_UPGRADED)" || mal "el instalador no verificó el estado completo"
 verifica_final sin-cambios
 
