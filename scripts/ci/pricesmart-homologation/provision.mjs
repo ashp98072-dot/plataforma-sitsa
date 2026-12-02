@@ -74,7 +74,10 @@ export async function upgradeOpsCommand(args) {
   const env = process.env; const names = B.homologNames(args.n);
   B.assertApplyTarget({ host: '127.0.0.1', port: num(args['db-port'], 3306), env, ack: env.PS_HOMOLOG_PROVISION_ACK, secrets: { ops: env.PS_HOMOLOG_OPS_PASSWORD } });
   const conn = await adminConnection(args, B.HOMOLOG_ACK);
-  try { return await B.upgradeOps(conn, names, env.PS_HOMOLOG_OPS_PASSWORD); } finally { await conn.end(); }
+  // SOLO CI: PS_HOMOLOG_CORTE_ACTUALIZACION=<punto> mata ESTE proceso con SIGKILL en ese punto exacto (como un corte real: sin limpieza). Inerte si no se define.
+  const point = String(env.PS_HOMOLOG_CORTE_ACTUALIZACION ?? '');
+  const cut = (p) => { if (point && point === p) { console.error(`PRUEBA: corte abrupto en «${p}»`); process.kill(process.pid, 'SIGKILL'); } };
+  try { return await B.upgradeOps(conn, names, env.PS_HOMOLOG_OPS_PASSWORD, { cut }); } finally { await conn.end(); }
 }
 
 export async function apply(args) {

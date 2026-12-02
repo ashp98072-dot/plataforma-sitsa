@@ -223,7 +223,7 @@ jobs:
   actualizar:
     name: "Actualización desde una instalación de #709 (${{ matrix.arq }})"
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: 120
+    timeout-minutes: 240
     strategy:
       fail-fast: false
       matrix:
@@ -235,6 +235,8 @@ jobs:
         shell: bash -Eeuo pipefail {0}
     env:
       EV: ${{ github.workspace }}/evidencias
+      # Instalador de #709 FIJADO por SHA (no por rama): la prueba de actualización es reproducible aunque main avance. Es el último commit de main que toca instalar.sh/bundle.mjs sin account:ops.
+      SHA_709: 4adc55a335b4b896dfcb31724dee3448e8f4033d
       INST: ${{ github.workspace }}/infra/pricesmart-sandbox/host/instalar.sh
       OLD_INST: ${{ github.workspace }}/old/infra/pricesmart-sandbox/host/instalar.sh
       PR: ${{ github.workspace }}/infra/pricesmart-sandbox/host/pruebas
@@ -242,10 +244,10 @@ jobs:
       - uses: actions/checkout@v4.2.2
         with:
           persist-credentials: false
-      # El árbol ANTIGUO es `main` (que ya contiene #709 con el instalador real): el CHECK de ps_homolog_provisioning NO incluye account:ops y no hay cuenta de Operaciones.
+      # El árbol ANTIGUO es el SHA fijado de main (contiene #709 con el instalador real): el CHECK de ps_homolog_provisioning NO incluye account:ops y no hay cuenta de Operaciones.
       - uses: actions/checkout@v4.2.2
         with:
-          ref: main
+          ref: 4adc55a335b4b896dfcb31724dee3448e8f4033d
           path: old
           persist-credentials: false
 
@@ -253,7 +255,8 @@ jobs:
         run: |
           mkdir -p "$EV"
           printf 'nuevo=%s\nantiguo=%s\nevento=%s\nrun=%s\n' "${{ github.sha }}" "$(git -C old rev-parse HEAD)" "${{ github.event_name }}" "${{ github.run_id }}" | tee "$EV/sha.txt"
-          test -f "$OLD_INST"; ! grep -q 'account:ops' old/scripts/ci/pricesmart-homologation/bundle.mjs || { echo "::error::main ya incluye account:ops: no es una instalación de #709"; exit 1; }
+          test "$(git -C old rev-parse HEAD)" = "$SHA_709" || { echo "::error::el árbol antiguo no es el SHA fijado de #709"; exit 1; }
+          test -f "$OLD_INST"; ! grep -q 'account:ops' old/scripts/ci/pricesmart-homologation/bundle.mjs || { echo "::error::el SHA fijado ya incluye account:ops: no es una instalación de #709"; exit 1; }
 
       - name: Preparar runner (quita MySQL preinstalado) y herramientas de prueba
         run: |
@@ -279,7 +282,7 @@ jobs:
       - name: ACTUALIZACIÓN con el instalador nuevo (misma máquina, misma base)
         run: |
           /usr/bin/time -f '%e s' -o "$EV/tiempo-actualizacion.txt" sudo env PS_HOST_BUILD_LIMITS='CPUQuota=100% MemoryMax=6G MemorySwapMax=0' bash "$INST" instalar 2> "$EV/actualizacion.log"
-          grep -q 'actualización: falta la cuenta de Operaciones' "$EV/actualizacion.log"
+          grep -q 'actualización: cuenta de Operaciones completada por upgrade-ops' "$EV/actualizacion.log"
 
       - name: Verificación de la actualización (cuenta ops, CHECK, privilegios sin cambios, indicador, postcheck)
         run: sudo env EV="$EV" bash "$PR/actualizacion.sh" despues
@@ -288,6 +291,9 @@ jobs:
         run: |
           sudo bash "$INST" instalar 2> "$EV/actualizacion-2.log"
           sudo bash "$INST" postcheck | tee "$EV/postcheck-actualizado.json"; grep -q '"fallas":0,' "$EV/postcheck-actualizado.json"
+
+      - name: Interrupciones (SIGKILL en cada punto), estados parciales, cuentas sin procedencia y recuperación con el instalador real
+        run: sudo env EV="$EV" bash "$PR/actualizacion-interrupciones.sh"
 
       - name: Navegación real de Operaciones en el servidor actualizado
         run: sudo env EV="$EV" bash "$PR/navegacion.sh"

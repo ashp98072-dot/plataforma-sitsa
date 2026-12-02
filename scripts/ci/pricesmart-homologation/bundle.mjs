@@ -329,38 +329,96 @@ export async function executeBundle(conn, bundle, secrets, options = {}) {
  *  · Idempotente y reanudable: un fallo deja el marcador `account:ops` en FAILED/STARTED y la siguiente ejecución recrea SOLO la cuenta que este paquete creó.
  *  · La contraseña llega por variable de sesión (nunca en el texto de las sentencias) y no se conceden más privilegios que `ROLE_POLICY.ops`.
  */
-export async function upgradeOps(conn, names, password) {
+export async function upgradeOps(conn, names, password, options = {}) {
+  const cut = typeof options.cut === 'function' ? options.cut : () => {};   // SOLO CI: SIGKILL simulado en un punto exacto (inerte si no se define; ver provision.mjs)
   if (typeof password !== 'string' || !SECRET_RE.test(password)) fail('SECRETS_INCOMPLETE');
   const before = await preflightProvision(conn, names);
   if (before.state !== 'COMPLETE') throw new ProvisioningError('STATE_NOT_COMPLETE', { state: before.state, steps: before.steps, hint: 'la actualización solo opera sobre un sandbox propio y completo' });
   const schema = names.schema; const user = names.opsUser; const marker = before.steps['account:ops'];
   const exists = await accountExists(conn, user);
-  if (marker === 'COMPLETE' && exists) return { state: 'ALREADY_UPGRADED', account: user };
   if (exists && marker === undefined) throw new ProvisioningError('ORPHAN_ACCOUNT', { account: user, hint: 'la cuenta de Operaciones existe sin procedencia: NO se toca' });
-  // 1) CHECK del marcador
-  const [checks] = await conn.query('SELECT CONSTRAINT_NAME AS name, CHECK_CLAUSE AS clause FROM information_schema.CHECK_CONSTRAINTS WHERE CONSTRAINT_SCHEMA = ? AND TABLE_NAME = ?', [schema, PROVISION_TABLE]);
-  const stepCheck = checks.find((c) => String(c.clause).includes('account:monitor'));
-  if (!stepCheck) fail('STEP_CHECK_NOT_FOUND');
+  // H-01: «completo» es la CONJUNCIÓN de procedencia COMPLETE + cuenta + CHECK ampliado + privilegios EFECTIVOS exactos. Cualquier otra combinación (cuenta huérfana a medias, marcador STARTED/FAILED, privilegios parciales o de más) se repara.
+  const check = await stepCheckState(conn, schema);
+  const privileges = exists ? await privilegeDiff(conn, names, 'ops') : null;
+  const reasons = [];
+  if (marker !== 'COMPLETE') reasons.push(`MARKER_${marker ?? 'ABSENT'}`);
+  if (!exists) reasons.push('ACCOUNT_MISSING'); else if (!privileges.exact) reasons.push('PRIVILEGES_MISMATCH');
+  if (check.state !== 'WIDE') reasons.push(`CHECK_${check.state}`);
+  if (!reasons.length) return { state: 'ALREADY_UPGRADED', account: user, privileges: 'EXACT' };
+  // 1) CHECK del marcador: UNA sola sentencia ALTER (DROP + ADD juntos): MariaDB la aplica de forma atómica; si se interrumpe queda la restricción anterior o la nueva, nunca ninguna.
+  //    Un estado SIN restricción (restos de la versión anterior de esta actualización, que eliminaba y creaba por separado) se recupera añadiéndola: se valida contra las filas existentes.
   let widened = false;
-  if (!String(stepCheck.clause).includes('account:ops')) {
-    await conn.query(`ALTER TABLE ${q(schema)}.${q(PROVISION_TABLE)} DROP CONSTRAINT ${q(String(stepCheck.name))}`);
-    await conn.query(`ALTER TABLE ${q(schema)}.${q(PROVISION_TABLE)} ADD CONSTRAINT ${q('ck_homolog_step')} CHECK (step IN ('bootstrap','finalize','account:app','account:worker','account:monitor','account:ops'))`);
-    widened = true;
+  if (check.state !== 'WIDE') {
+    cut('antes-alter');
+    const add = `CHECK (step IN (${STEP_CHECK_LIST}))`; const table = `${q(schema)}.${q(PROVISION_TABLE)}`;
+    if (check.state === 'NARROW') {
+      const next = check.name === STEP_CHECK_NAME ? `${STEP_CHECK_NAME}_v2` : STEP_CHECK_NAME;   // un mismo nombre en DROP y ADD de la misma sentencia no es portable
+      await conn.query(`ALTER TABLE ${table} DROP CONSTRAINT ${q(check.name)}, ADD CONSTRAINT ${q(next)} ${add}`);
+    } else await conn.query(`ALTER TABLE ${table} ADD CONSTRAINT ${q(STEP_CHECK_NAME)} ${add}`);
+    if ((await stepCheckState(conn, schema)).state !== 'WIDE') fail('STEP_CHECK_NOT_WIDENED');
+    widened = true; cut('tras-alter');
   }
-  // 2) cuenta: se anota la procedencia ANTES de crearla; una cuenta propia de un intento anterior (STARTED/FAILED) se recrea
-  if (exists) await conn.query(`DROP USER IF EXISTS ${q(user)}@${q(ACCOUNT_HOST)}`);
-  await markStep(conn, schema, 'account:ops', 'STARTED');
+  // 2) cuenta: la procedencia se anota ANTES de tocar la cuenta (STARTED); la cuenta propia se recrea desde cero (DROP USER revoca todo privilegio parcial o sobrante)
+  await markStep(conn, schema, 'account:ops', 'STARTED'); cut('tras-marca');
   try {
+    if (exists) await conn.query(`DROP USER IF EXISTS ${q(user)}@${q(ACCOUNT_HOST)}`);
     await conn.query(`SET ${PASSWORD_VARIABLE.ops} = ?`, [password]);
     for (const s of createUser(names, 'ops', PASSWORD_VARIABLE.ops)) await conn.query(s);
-    await conn.query(`SET ${PASSWORD_VARIABLE.ops} = NULL`);
-    for (const s of [...grantStatements(names, 'ops', 'core'), ...grantStatements(names, 'ops', 'ensured')]) await conn.query(s);
+    await conn.query(`SET ${PASSWORD_VARIABLE.ops} = NULL`); cut('tras-crear-cuenta');
+    const grants = [...grantStatements(names, 'ops', 'core'), ...grantStatements(names, 'ops', 'ensured')];
+    for (let i = 0; i < grants.length; i++) { await conn.query(grants[i]); if (i === Math.floor(grants.length / 2)) cut('tras-grant-parcial'); }
+    cut('tras-grants');
+    const diff = await privilegeDiff(conn, names, 'ops');   // COMPLETE solo si los privilegios EFECTIVOS son exactamente los de ROLE_POLICY.ops
+    if (!diff.exact) throw new ProvisioningError('OPS_PRIVILEGES_MISMATCH', { missing: diff.missing.slice(0, 20), extra: diff.extra.slice(0, 20) });
+    cut('tras-verificacion');
     await markStep(conn, schema, 'account:ops', 'COMPLETE');
   } catch (error) {
     try { await conn.query(`SET ${PASSWORD_VARIABLE.ops} = NULL`); await markStep(conn, schema, 'account:ops', 'FAILED', failureDetail(error)); } catch { /* el diagnóstico no debe ocultar el error original */ }
     throw error;
   }
-  return { state: 'UPGRADED', account: user, checkWidened: widened };
+  return { state: 'UPGRADED', account: user, checkWidened: widened, reasons, privileges: 'EXACT' };
+}
+
+export const STEP_CHECK_NAME = 'ck_homolog_step';
+const STEP_CHECK_LIST = "'bootstrap','finalize','account:app','account:worker','account:monitor','account:ops'";
+/** Estado de la restricción CHECK de `step` (se localiza por su cláusula, no por nombre): WIDE (admite account:ops), NARROW (la de #709), ABSENT (sin restricción). Cualquier otra cosa → falla cerrado. */
+export async function stepCheckState(conn, schema) {
+  const [rows] = await conn.query('SELECT CONSTRAINT_NAME AS name, CHECK_CLAUSE AS clause FROM information_schema.CHECK_CONSTRAINTS WHERE CONSTRAINT_SCHEMA = ? AND TABLE_NAME = ?', [schema, PROVISION_TABLE]);
+  const own = rows.filter((c) => /`step`\s+in\s*\(/i.test(String(c.clause)));
+  if (own.length === 0) return { state: 'ABSENT', name: null };
+  if (own.length > 1) fail('STEP_CHECK_AMBIGUOUS');
+  const clause = String(own[0].clause); const name = String(own[0].name);
+  if (clause.includes('account:ops')) return { state: 'WIDE', name };
+  if (clause.includes('account:monitor')) return { state: 'NARROW', name };
+  return fail('STEP_CHECK_UNRECOGNIZED');
+}
+
+/** Privilegios EFECTIVOS esperados de un rol, como claves canónicas (tabla completa `T:`, columna `C:`). Derivados de ROLE_POLICY: la única fuente. */
+export function expectedPrivilegeKeys(role) {
+  const keys = new Set();
+  for (const [table, specs] of Object.entries(ROLE_POLICY[role] ?? fail('INVALID_ROLE'))) for (const spec of specs) {
+    const m = /^([A-Z]+)(?:\(([a-z0-9_,]+)\))?$/.exec(spec) ?? fail('INVALID_POLICY');
+    if (m[2] === undefined) keys.add(`T:${table}:${m[1]}`); else for (const column of m[2].split(',')) keys.add(`C:${table}:${column}:${m[1]}`);
+  }
+  return keys;
+}
+/** Privilegios EFECTIVOS de la cuenta (information_schema), como las mismas claves. Cualquier privilegio global, de esquema, ajeno al esquema del sandbox o con GRANT OPTION se marca (`G:`, `S:`, `X:`, `OPT:`) y por tanto cuenta como sobrante. */
+export async function effectivePrivilegeKeys(conn, names, role) {
+  const grantee = `'${names[ROLE_USER[role]]}'@'${ACCOUNT_HOST}'`; const keys = new Set(); const own = names.schema;
+  const [globals] = await conn.query('SELECT PRIVILEGE_TYPE AS type, IS_GRANTABLE AS grantable FROM information_schema.USER_PRIVILEGES WHERE GRANTEE = ? AND PRIVILEGE_TYPE <> \'USAGE\'', [grantee]);
+  for (const r of globals) keys.add(`G:${r.type}`);
+  const [schemas] = await conn.query('SELECT TABLE_SCHEMA AS s, PRIVILEGE_TYPE AS type FROM information_schema.SCHEMA_PRIVILEGES WHERE GRANTEE = ?', [grantee]);
+  for (const r of schemas) keys.add(`S:${r.s}:${r.type}`);
+  const [tables] = await conn.query('SELECT TABLE_SCHEMA AS s, TABLE_NAME AS t, PRIVILEGE_TYPE AS type, IS_GRANTABLE AS grantable FROM information_schema.TABLE_PRIVILEGES WHERE GRANTEE = ?', [grantee]);
+  for (const r of tables) { keys.add(r.s === own ? `T:${r.t}:${r.type}` : `X:${r.s}.${r.t}:${r.type}`); if (String(r.grantable).toUpperCase() === 'YES') keys.add(`OPT:${r.s}.${r.t}`); }
+  const [columns] = await conn.query('SELECT TABLE_SCHEMA AS s, TABLE_NAME AS t, COLUMN_NAME AS c, PRIVILEGE_TYPE AS type, IS_GRANTABLE AS grantable FROM information_schema.COLUMN_PRIVILEGES WHERE GRANTEE = ?', [grantee]);
+  for (const r of columns) { keys.add(r.s === own ? `C:${r.t}:${r.c}:${r.type}` : `X:${r.s}.${r.t}.${r.c}:${r.type}`); if (String(r.grantable).toUpperCase() === 'YES') keys.add(`OPT:${r.s}.${r.t}.${r.c}`); }
+  return keys;
+}
+export async function privilegeDiff(conn, names, role) {
+  const want = expectedPrivilegeKeys(role); const have = await effectivePrivilegeKeys(conn, names, role);
+  const missing = [...want].filter((k) => !have.has(k)).sort(); const extra = [...have].filter((k) => !want.has(k)).sort();
+  return { exact: missing.length === 0 && extra.length === 0, missing, extra };
 }
 
 /** Privilegios TEMPORALES del paso de «esquema de ejecución» (el código del proyecto crea tablas con la cuenta de la aplicación): se conceden, se ejecuta el paso y se REVOCAN; los privilegios por tabla/columna no se tocan. */

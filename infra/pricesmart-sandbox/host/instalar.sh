@@ -481,7 +481,7 @@ endurecer_app() {
 provision() {   # provision.mjs con un entorno MÍNIMO (sin marcas de producción ni de laboratorio)
   local cmd=$1; shift
   ( cd "$APP" && env -i PATH=/usr/bin:/bin HOME=/nonexistent PS_HOMOLOG_ADMIN_USER="$ADMIN_DB" PS_HOMOLOG_ADMIN_PASSWORD="$(cat "$ETC/instalador-admin.secret")" \
-      PS_HOMOLOG_PROVISION_ACK="$ACK_APROVISIONAR" PS_HOMOLOG_APP_PASSWORD="${PS_APP_PW:-}" PS_HOMOLOG_WORKER_PASSWORD="${PS_WORKER_PW:-}" PS_HOMOLOG_MONITOR_PASSWORD="${PS_MONITOR_PW:-}" PS_HOMOLOG_OPS_PASSWORD="${PS_OPS_PW:-}" \
+      PS_HOMOLOG_PROVISION_ACK="$ACK_APROVISIONAR" PS_HOMOLOG_APP_PASSWORD="${PS_APP_PW:-}" PS_HOMOLOG_WORKER_PASSWORD="${PS_WORKER_PW:-}" PS_HOMOLOG_MONITOR_PASSWORD="${PS_MONITOR_PW:-}" PS_HOMOLOG_OPS_PASSWORD="${PS_OPS_PW:-}" PS_HOMOLOG_CORTE_ACTUALIZACION="${PS_HOST_CORTE_ACTUALIZACION:-}" \
       /usr/bin/node scripts/ci/pricesmart-homologation/provision.mjs "$cmd" --n "$N" --db-port "$DB_PORT" "$@" )
 }
 estado_aprov() { provision status | /usr/bin/node -e "let s='';process.stdin.on('data',d=>s+=d).on('end',()=>console.log(JSON.parse(s).state))"; }
@@ -503,11 +503,13 @@ fase_aprovisionar() {
   log "estado del aprovisionamiento: $st"
   case "$st" in
     COMPLETE)
-      # Actualización desde una instalación de #709 (tres cuentas): se añade la cuenta de Operaciones y se amplía el CHECK del marcador (provision.mjs upgrade-ops). Idempotente.
-      if [[ "$(sql_root -e "SELECT COUNT(*) FROM mysql.user WHERE User = 'sandbox_api02_homolog_o$N' AND Host = '127.0.0.1'")" != 1 ]]; then
-        log "actualización: falta la cuenta de Operaciones (sandbox aprovisionado por #709): se añade con provision.mjs upgrade-ops"
-        con_admin_desbloqueada provision upgrade-ops >/dev/null
-      fi ;;
+      # Actualización desde una instalación de #709 (tres cuentas) o recuperación de una actualización interrumpida. NO se decide por «la cuenta existe»: upgrade-ops evalúa JUNTOS procedencia (account:ops),
+      # cuenta, CHECK del marcador y privilegios EFECTIVOS exactos, repara lo que falte y rechaza una cuenta sin procedencia. Es idempotente: sin nada que reparar devuelve ALREADY_UPGRADED.
+      local up est
+      up=$(con_admin_desbloqueada provision upgrade-ops) || fallar "upgrade-ops falló: la cuenta de Operaciones o el CHECK del marcador quedaron sin completar (se puede reintentar; una cuenta sin procedencia no se toca)"
+      est=$(printf '%s' "$up" | /usr/bin/node -e "let s='';process.stdin.on('data',d=>s+=d).on('end',()=>{const r=JSON.parse(s);console.log(r.state+' '+(r.reasons||[]).join(','))})") || fallar "respuesta ilegible de upgrade-ops"
+      if [[ "$est" == ALREADY_UPGRADED* ]]; then log "Operaciones: procedencia, cuenta, CHECK y privilegios efectivos verificados (sin cambios)"
+      else log "actualización: cuenta de Operaciones completada por upgrade-ops (${est#UPGRADED })"; fi ;;
     ABSENT) con_admin_desbloqueada provision apply --execute >/dev/null; con_admin_desbloqueada provision finalize --root "$SBX" --secrets-env "$ETC/secretos.env" >/dev/null ;;
     APPLIED) con_admin_desbloqueada provision finalize --root "$SBX" --secrets-env "$ETC/secretos.env" >/dev/null ;;
     *) fallar "aprovisionamiento en estado $st: requiere recuperación manual (ver docs: «Instalación incompleta»); no se destruye nada automáticamente" ;;
