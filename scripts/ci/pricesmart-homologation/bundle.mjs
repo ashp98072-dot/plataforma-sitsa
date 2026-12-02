@@ -383,16 +383,30 @@ export async function upgradeOps(conn, names, password, options = {}) {
 
 export const STEP_CHECK_NAME = 'ck_homolog_step';
 const STEP_CHECK_LIST = "'bootstrap','finalize','account:app','account:worker','account:monitor','account:ops'";
-/** Estado de la restricción CHECK de `step` (se localiza por su cláusula, no por nombre): WIDE (admite account:ops), NARROW (la de #709), ABSENT (sin restricción). Cualquier otra cosa → falla cerrado. */
+/**
+ * Estado de las restricciones CHECK del marcador, validando la EXPRESIÓN COMPLETA (no la mera presencia de `account:ops`/`account:monitor`): WIDE (los 6 pasos exactos), NARROW (los 5 de #709), ABSENT (sin restricción de `step`).
+ * Toda restricción de la tabla debe ser exactamente la de `step` o la de `state` (`STARTED`,`COMPLETE`,`FAILED`); cualquier otra, una de `step` con elementos de más o de menos, duplicada o una de `state` alterada → falla cerrado SIN tocar nada.
+ */
 export async function stepCheckState(conn, schema) {
   const [rows] = await conn.query('SELECT CONSTRAINT_NAME AS name, CHECK_CLAUSE AS clause FROM information_schema.CHECK_CONSTRAINTS WHERE CONSTRAINT_SCHEMA = ? AND TABLE_NAME = ?', [schema, PROVISION_TABLE]);
-  const own = rows.filter((c) => /`step`\s+in\s*\(/i.test(String(c.clause)));
-  if (own.length === 0) return { state: 'ABSENT', name: null };
-  if (own.length > 1) fail('STEP_CHECK_AMBIGUOUS');
-  const clause = String(own[0].clause); const name = String(own[0].name);
-  if (clause.includes('account:ops')) return { state: 'WIDE', name };
-  if (clause.includes('account:monitor')) return { state: 'NARROW', name };
-  return fail('STEP_CHECK_UNRECOGNIZED');
+  const kinds = rows.map((c) => ({ name: String(c.name), clause: String(c.clause), ...classifyCheckClause(String(c.clause)) }));
+  const other = kinds.find((k) => k.kind === 'OTHER'); if (other) throw new ProvisioningError('CHECK_UNEXPECTED', { name: other.name, clause: other.clause.slice(0, 200) });
+  const steps = kinds.filter((k) => k.kind === 'STEP'); const states = kinds.filter((k) => k.kind === 'STATE');
+  if (steps.length > 1 || states.length > 1) fail('STEP_CHECK_AMBIGUOUS');
+  const badStep = steps.find((k) => k.shape === 'UNKNOWN'); if (badStep) throw new ProvisioningError('STEP_CHECK_UNRECOGNIZED', { name: badStep.name, clause: badStep.clause.slice(0, 200) });
+  const badState = states.find((k) => k.shape !== 'EXACT'); if (badState) throw new ProvisioningError('STATE_CHECK_UNRECOGNIZED', { name: badState.name, clause: badState.clause.slice(0, 200) });
+  if (states.length === 0) fail('STATE_CHECK_MISSING');   // la restricción de `state` no es de esta actualización: su ausencia no se «repara» aquí
+  if (steps.length === 0) return { state: 'ABSENT', name: null };
+  return { state: steps[0].shape, name: steps[0].name };   // WIDE | NARROW
+}
+const STEP_ITEMS_NARROW = ['bootstrap', 'finalize', 'account:app', 'account:worker', 'account:monitor']; const STEP_ITEMS_WIDE = [...STEP_ITEMS_NARROW, 'account:ops']; const STATE_ITEMS = ['STARTED', 'COMPLETE', 'FAILED'];
+/** Clasifica una cláusula CHECK por su EXPRESIÓN: `col in ('a','b',…)` con exactamente los elementos esperados (sin otros, sin repetidos, sin conectores AND/OR, sin otras columnas). El orden es indiferente. */
+export function classifyCheckClause(clause) {
+  const m = /^\s*\(?\s*`(step|state)`\s+in\s*\(\s*((?:'[^'`()]*'\s*,\s*)*'[^'`()]*')\s*\)\s*\)?\s*$/i.exec(clause);
+  if (!m) return { kind: 'OTHER', shape: 'UNKNOWN' };
+  const items = [...m[2].matchAll(/'([^']*)'/g)].map((x) => x[1]); const sameSet = (want) => items.length === want.length && new Set(items).size === items.length && want.every((w) => items.includes(w));
+  if (m[1].toLowerCase() === 'state') return { kind: 'STATE', shape: sameSet(STATE_ITEMS) ? 'EXACT' : 'UNKNOWN' };
+  return { kind: 'STEP', shape: sameSet(STEP_ITEMS_WIDE) ? 'WIDE' : sameSet(STEP_ITEMS_NARROW) ? 'NARROW' : 'UNKNOWN' };
 }
 
 /** Privilegios EFECTIVOS esperados de un rol, como claves canónicas (tabla completa `T:`, columna `C:`). Derivados de ROLE_POLICY: la única fuente. */
@@ -415,6 +429,24 @@ export async function effectivePrivilegeKeys(conn, names, role) {
   for (const r of tables) { keys.add(r.s === own ? `T:${r.t}:${r.type}` : `X:${r.s}.${r.t}:${r.type}`); if (String(r.grantable).toUpperCase() === 'YES') keys.add(`OPT:${r.s}.${r.t}`); }
   const [columns] = await conn.query('SELECT TABLE_SCHEMA AS s, TABLE_NAME AS t, COLUMN_NAME AS c, PRIVILEGE_TYPE AS type, IS_GRANTABLE AS grantable FROM information_schema.COLUMN_PRIVILEGES WHERE GRANTEE = ?', [grantee]);
   for (const r of columns) { keys.add(r.s === own ? `C:${r.t}:${r.c}:${r.type}` : `X:${r.s}.${r.t}.${r.c}:${r.type}`); if (String(r.grantable).toUpperCase() === 'YES') keys.add(`OPT:${r.s}.${r.t}.${r.c}`); }
+  // Lo que information_schema NO enseña por tabla: roles SQL, rol por omisión, rutinas (EXECUTE), paquetes, PROXY y privilegios heredados de PUBLIC. SHOW GRANTS es la vista completa de la cuenta: toda línea fuera de las dos formas esperadas
+  // (`GRANT USAGE ON *.*` y `GRANT <privilegios> ON `bd`.`tabla``, ambas sin GRANT OPTION) es un sobrante.
+  const [lines] = await conn.query(`SHOW GRANTS FOR ${q(names[ROLE_USER[role]])}@${q(ACCOUNT_HOST)}`);
+  for (const row of lines) {
+    const line = String(Object.values(row)[0] ?? '').replace(/\s+IDENTIFIED\s+(BY|VIA|WITH)\b.*$/is, '');   // nunca se registra el verificador de la contraseña
+    const usage = /^GRANT USAGE ON \*\.\* TO \S+$/i.test(line); const table = /^GRANT .+ ON `[^`]+`\.`[^`]+` TO \S+$/i.test(line) && !/\bON\s+(PROCEDURE|FUNCTION|PACKAGE)\b/i.test(line);
+    if (!(usage || table) || /GRANT OPTION/i.test(line)) keys.add(`L:${line.slice(0, 90)}`);
+  }
+  const [mapped] = await conn.query('SELECT Role AS r FROM mysql.roles_mapping WHERE User = ? AND Host = ?', [names[ROLE_USER[role]], ACCOUNT_HOST]);
+  for (const r of mapped) keys.add(`R:${r.r}`);
+  const [defaults] = await conn.query('SELECT default_role AS d FROM mysql.user WHERE User = ? AND Host = ?', [names[ROLE_USER[role]], ACCOUNT_HOST]);
+  for (const r of defaults) if (r.d) keys.add(`DEFAULT_ROLE:${r.d}`);
+  const [procs] = await conn.query('SELECT Db AS d, Routine_name AS n, Routine_type AS t FROM mysql.procs_priv WHERE User = ? AND Host = ?', [names[ROLE_USER[role]], ACCOUNT_HOST]);
+  for (const r of procs) keys.add(`ROUTINE:${r.d}.${r.n}:${r.t}`);
+  try {   // PUBLIC (MariaDB ≥ 10.11): lo que conceda lo heredan TODAS las cuentas, también ésta
+    const [pub] = await conn.query('SHOW GRANTS FOR PUBLIC');
+    for (const row of pub) { const line = String(Object.values(row)[0] ?? ''); if (!/^GRANT USAGE ON \*\.\* TO [`']?PUBLIC[`']?\s*$/i.test(line)) keys.add(`PUBLIC:${line.slice(0, 90)}`); }
+  } catch (e) { if (![1064, 1141, 1133, 1396].includes(Number(e?.errno))) throw e; }   // servidor sin PUBLIC / sin concesiones: nada que heredar
   return keys;
 }
 export async function privilegeDiff(conn, names, role) {

@@ -100,6 +100,50 @@ instalador "$LOG/recuperacion-cuenta-desaparecida.log"; grep -q 'ACCOUNT_MISSING
 sql "UPDATE $T_PROV SET state='FAILED', detail='prueba' WHERE step='account:ops'"
 instalador "$LOG/recuperacion-marcador-failed.log"; grep -q 'MARKER_FAILED' "$LOG/recuperacion-marcador-failed.log" && ok "detectado: marcador FAILED" || mal "no se detectó el marcador FAILED"; verifica_final recuperado-marcador-failed
 
+paso "observación 2: roles SQL, rol por omisión y permisos sobre rutinas NO se aceptan (privilegios heredados o fuera de ROLE_POLICY.ops) → se repara con el instalador real"
+sql "CREATE ROLE rol_prueba_ops"; sql "GRANT SELECT ON \`$SCHEMA\`.auditoria TO rol_prueba_ops"; sql "GRANT rol_prueba_ops TO '$OPSDB'@'127.0.0.1'"; sql "SET DEFAULT ROLE rol_prueba_ops FOR '$OPSDB'@'127.0.0.1'"
+[[ "$(sql "SELECT COUNT(*) FROM mysql.roles_mapping WHERE User='$OPSDB'")" -ge 1 ]] && ok "fabricado: rol SQL concedido a Operaciones con rol por omisión" || mal "no se pudo conceder el rol de prueba"
+instalador "$LOG/recuperacion-rol.log"; grep -q 'PRIVILEGES_MISMATCH' "$LOG/recuperacion-rol.log" && ok "detectado: rol SQL concedido (PRIVILEGES_MISMATCH)" || mal "no se detectó el rol concedido"
+[[ "$(sql "SELECT COUNT(*) FROM mysql.roles_mapping WHERE User='$OPSDB'")" == 0 ]] && ok "la cuenta recreada NO tiene roles" || mal "la cuenta conserva un rol"
+verifica_final recuperado-rol; sql "DROP ROLE rol_prueba_ops"
+sql "CREATE PROCEDURE \`$SCHEMA\`.p_prueba_ops() SELECT 1"; sql "GRANT EXECUTE ON PROCEDURE \`$SCHEMA\`.p_prueba_ops TO '$OPSDB'@'127.0.0.1'"
+[[ "$(sql "SELECT COUNT(*) FROM mysql.procs_priv WHERE User='$OPSDB'")" == 1 ]] && ok "fabricado: EXECUTE sobre una rutina concedido a Operaciones" || mal "no se pudo conceder EXECUTE"
+instalador "$LOG/recuperacion-rutina.log"; grep -q 'PRIVILEGES_MISMATCH' "$LOG/recuperacion-rutina.log" && ok "detectado: permiso sobre una rutina (PRIVILEGES_MISMATCH)" || mal "no se detectó el permiso sobre la rutina"
+[[ "$(sql "SELECT COUNT(*) FROM mysql.procs_priv WHERE User='$OPSDB'")" == 0 ]] && ok "la cuenta recreada NO tiene permisos sobre rutinas" || mal "la cuenta conserva permisos sobre rutinas"
+verifica_final recuperado-rutina; sql "DROP PROCEDURE \`$SCHEMA\`.p_prueba_ops"
+sql "GRANT EXECUTE ON \`$SCHEMA\`.* TO '$OPSDB'@'127.0.0.1'"
+instalador "$LOG/recuperacion-execute-esquema.log"; grep -q 'PRIVILEGES_MISMATCH' "$LOG/recuperacion-execute-esquema.log" && ok "detectado: EXECUTE a nivel de esquema (PRIVILEGES_MISMATCH)" || mal "no se detectó EXECUTE de esquema"; verifica_final recuperado-execute-esquema
+
+paso "observación 1: la EXPRESIÓN COMPLETA del CHECK se valida — alteraciones que SIGUEN conteniendo account:ops / account:monitor se rechazan sin tocar nada"
+estado_hash() { { check_estado; marcador; cuenta_ops; grants "$OPSDB" 2>/dev/null || true; sql "SELECT CONSTRAINT_NAME, CHECK_CLAUSE FROM information_schema.CHECK_CONSTRAINTS WHERE CONSTRAINT_SCHEMA='$SCHEMA' AND TABLE_NAME='ps_homolog_provisioning' ORDER BY 1"; } | sha256sum | cut -d' ' -f1; }
+checks_todos() { sql "SELECT CONSTRAINT_NAME FROM information_schema.CHECK_CONSTRAINTS WHERE CONSTRAINT_SCHEMA='$SCHEMA' AND TABLE_NAME='ps_homolog_provisioning'"; }
+fija_checks() {   # fija_checks <lista de step> <lista de state> [expresión CHECK adicional]: sustituye TODAS las restricciones de la tabla en UNA sentencia
+  local drops="" n sfx=$RANDOM; for n in $(checks_todos); do drops+="DROP CONSTRAINT \`$n\`, "; done
+  sql "ALTER TABLE $T_PROV ${drops}ADD CONSTRAINT \`ck_s_$sfx\` CHECK (step IN ($1)), ADD CONSTRAINT \`ck_e_$sfx\` CHECK (state IN ($2))${3:+, ADD CONSTRAINT \`ck_x_$sfx\` CHECK ($3)}"
+}
+WIDE_LIST="$NARROW_LIST,'account:ops'"; STATE_LIST="'STARTED','COMPLETE','FAILED'"
+rechaza() {   # rechaza <etiqueta> <código esperado> <registro>: el instalador FALLA, registra el código y el estado de la base NO cambia
+  local h0 h1 rc=0; h0=$(estado_hash); instalador "$3" || rc=$?
+  [[ $rc -ne 0 ]] && ok "[$1] el instalador FALLÓ ante la restricción alterada" || mal "[$1] el instalador aceptó una restricción alterada"
+  grep -q "$2" "$3" && ok "[$1] motivo registrado: $2" || mal "[$1] no se registró $2"
+  h1=$(estado_hash); [[ "$h0" == "$h1" ]] && ok "[$1] la cuenta, el marcador, los privilegios y las restricciones NO se tocaron" || mal "[$1] el instalador modificó el estado"
+}
+# (a) la ancha con un paso de MÁS (contiene account:ops), con la cuenta ya COMPLETA
+fija_checks "$WIDE_LIST,'account:extra'" "$STATE_LIST"; rechaza ancha-con-paso-de-mas STEP_CHECK_UNRECOGNIZED "$LOG/check-ancha-de-mas.log"
+# (b) restricción adicional ajena
+fija_checks "$WIDE_LIST" "$STATE_LIST" "step <> 'zz'"; rechaza restriccion-adicional CHECK_UNEXPECTED "$LOG/check-adicional.log"
+# (c) la restricción de state alterada
+fija_checks "$WIDE_LIST" "$STATE_LIST,'OTRO'"; rechaza state-alterada STATE_CHECK_UNRECOGNIZED "$LOG/check-state.log"
+# (d) la ESTRECHA de #709 con un paso de más (contiene account:monitor), sin cuenta ni procedencia: no se debe crear nada
+sql "DROP USER '$OPSDB'@'127.0.0.1'"; sql "DELETE FROM $T_PROV WHERE step='account:ops'"
+fija_checks "$NARROW_LIST,'account:extra'" "$STATE_LIST"; rechaza estrecha-con-paso-de-mas STEP_CHECK_UNRECOGNIZED "$LOG/check-estrecha-de-mas.log"
+[[ "$(cuenta_ops)" == 0 && "$(marcador)" == - ]] && ok "no se creó la cuenta ni la procedencia con la restricción alterada" || mal "se creó la cuenta con la restricción alterada"
+# restauración canónica y recuperación con el instalador real
+fija_checks "$NARROW_LIST" "$STATE_LIST"
+instalador "$LOG/recuperacion-checks.log"; grep -q 'actualización: cuenta de Operaciones completada por upgrade-ops' "$LOG/recuperacion-checks.log" && ok "con las restricciones canónicas el instalador completa la actualización" || mal "el instalador no completó tras restaurar las restricciones"
+[[ "$(checks_todos | wc -l)" == 2 ]] && ok "la tabla queda con exactamente DOS restricciones (step y state)" || mal "número inesperado de restricciones"
+verifica_final recuperado-checks
+
 paso "estado final: el instalador sobre el servidor completo no cambia nada"
 instalador "$LOG/final.log"; grep -q 'Operaciones: procedencia, cuenta, CHECK y privilegios efectivos verificados (sin cambios)' "$LOG/final.log" && ok "segunda verificación sin cambios" || mal "la ejecución final cambió algo"
 verifica_final final
