@@ -26,3 +26,16 @@ Esto no demuestra ausencia de registros externos, configuración distinta o proc
 ## Evidencia visual
 
 El recorrido de ejemplo de `scripts/ci/mil-cont04/visual.tsx` es una simulación en memoria: permite llenar datos sintéticos y ver un resumen de bienes y servicios sin petición ni persistencia. El componente preparado del producto conserva el registro deshabilitado. Las capturas no son evidencia de recepción real, autorización ni funcionalidad desplegada.
+
+## Cierre de laboratorio y condiciones para futura integración
+
+El propietario comunicó la auditoría independiente del SHA `3b6cad5159a8f240b302e867e5132897d76127a8`: **apto de laboratorio para preparar el piloto**, con 204 pruebas, TypeScript global, validación visual y reconciliación con main verificados. [CI y evidencias](https://github.com/ashp98072-dot/plataforma-sitsa/actions/runs/47131228050) corresponden a ese SHA; el presente cambio es exclusivamente documental y no sustituye sus resultados.
+
+La implementación de recepción permanece congelada hasta que el propietario comunique las decisiones operativas. Para una futura integración definitiva quedan registradas estas observaciones, que todavía no se declaran implementadas ni aprobadas:
+
+1. Capturar una copia inmutable del ámbito y la entrada validada antes de cualquier operación asíncrona, y emplear esa misma copia para autorización, huella y persistencia.
+2. Validar íntegramente el DDL candidato y su secuencia antes de ejecutar la primera sentencia; rechazar entradas o estructuras incompatibles sin iniciar una instalación parcial.
+3. Completar y probar los controles de instalación, metadatos, privilegios y concurrencia, incluyendo visibilidad insuficiente, estados parciales y estructuras incompatibles.
+4. Implementar autorización efectiva y revocación concurrente únicamente bajo reglas ratificadas, sin concesiones automáticas ni excepciones implícitas para Admin.
+
+Estas condiciones no autorizan habilitación, migración ni ejecución productiva. Conservan también las decisiones de piloto y los límites de Bodega descritos arriba.
