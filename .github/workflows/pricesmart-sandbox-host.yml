@@ -1,0 +1,240 @@
+name: Sandbox PriceSmart — instalador del host (x86-64 y ARM64)
+
+# Ejecuta el INSTALADOR REAL del host (infra/pricesmart-sandbox/host/instalar.sh) en máquinas Ubuntu 24.04 desechables de GitHub, x86-64 y ARM64 NATIVO
+# (ubuntu-24.04-arm), con la compilación limitada a 1 CPU y 6 GB (perfil Oracle Ampere A1). Las pruebas viven en infra/pricesmart-sandbox/host/pruebas/.
+# Verifica: preflight (también NEGATIVO sobre una máquina con otros usos), instalación, postcheck (con prueba negativa de que el CI detecta fallas), idempotencia,
+# firewall REAL (orígenes, puertos, reglas ajenas, recuperación, persistencia), cuentas administrativas tras interrupciones, respaldos con cargas y restauración
+# (corrupción, procedencia, contenido malicioso, interrupción), exportación de solo lectura, monitoreo, recursos y dependencias desde una imagen mínima.
+# Sin secretos ni credenciales reales: todo se genera en la ejecución. PRICESMART_RUNTIME_MODE permanece DISABLED y el interruptor en OFF.
+on:
+  pull_request:
+    paths:
+      - 'infra/pricesmart-sandbox/host/**'
+      - 'scripts/ci/pricesmart-homologation/**'
+      - 'scripts/sandbox-config.mjs'
+      - 'scripts/start-sandbox.mjs'
+      - 'scripts/start-hostinger.mjs'
+      - 'src/instrumentation.ts'
+      - 'src/lib/db.ts'
+      - 'src/lib/sandbox-db.ts'
+      - 'src/lib/integrations/pricesmart/**'
+      - 'src/app/api/integrations/pricesmart/**'
+      - 'sql/**'
+      - 'package.json'
+      - 'package-lock.json'
+      - 'next.config.ts'
+      - 'tsconfig.json'
+      - 'docs/integraciones/pricesmart/sandbox-instalador/**'
+      - '.github/workflows/pricesmart-sandbox-host.yml'
+  push:
+    branches: [main]
+    paths:
+      - 'infra/pricesmart-sandbox/host/**'
+      - 'scripts/ci/pricesmart-homologation/**'
+      - 'scripts/sandbox-config.mjs'
+      - 'scripts/start-sandbox.mjs'
+      - 'scripts/start-hostinger.mjs'
+      - 'src/instrumentation.ts'
+      - 'src/lib/db.ts'
+      - 'src/lib/sandbox-db.ts'
+      - 'src/lib/integrations/pricesmart/**'
+      - 'src/app/api/integrations/pricesmart/**'
+      - 'sql/**'
+      - 'package.json'
+      - 'package-lock.json'
+      - 'next.config.ts'
+      - 'tsconfig.json'
+      - 'docs/integraciones/pricesmart/sandbox-instalador/**'
+      - '.github/workflows/pricesmart-sandbox-host.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: pricesmart-sandbox-host-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  instalar:
+    name: Instalador del host (${{ matrix.arq }})
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { arq: x86-64, runner: ubuntu-24.04 }
+          - { arq: arm64, runner: ubuntu-24.04-arm }
+    # Todos los pasos con errexit, nounset y pipefail: un `| tee` ya no oculta el código de salida de un postcheck fallido.
+    defaults:
+      run:
+        shell: bash -Eeuo pipefail {0}
+    env:
+      EV: ${{ github.workspace }}/evidencias
+      INST: ${{ github.workspace }}/infra/pricesmart-sandbox/host/instalar.sh
+      PR: ${{ github.workspace }}/infra/pricesmart-sandbox/host/pruebas
+    steps:
+      - uses: actions/checkout@v4.2.2
+        with:
+          persist-credentials: false
+
+      - name: Datos de la máquina y SHA probado
+        run: |
+          mkdir -p "$EV"
+          printf 'sha=%s\nevento=%s\nrun=%s\n' "${{ github.sha }}" "${{ github.event_name }}" "${{ github.run_id }}" | tee "$EV/sha.txt"
+          uname -a | tee "$EV/uname.txt"; nproc | tee "$EV/nproc.txt"; free -m | tee "$EV/free.txt"; lscpu | tee "$EV/lscpu.txt"
+
+      - name: Preflight NEGATIVO (la máquina del runner tiene otros servicios ⇒ debe negarse)
+        run: |
+          if sudo bash "$INST" preflight --ssh-desde 10.201.0.2/32 2> "$EV/preflight-negativo.log"; then echo "::error::el preflight aceptó un servidor con otros usos"; exit 1; fi
+          grep -q 'el servidor ya tiene otro uso' "$EV/preflight-negativo.log"
+          grep -c '  · ' "$EV/preflight-negativo.log" | tee "$EV/preflight-negativo-hallazgos.txt"
+
+      - name: Preparar runner (quita MySQL preinstalado) y herramientas de prueba
+        run: |
+          sudo systemctl stop mysql 2>/dev/null || true
+          sudo DEBIAN_FRONTEND=noninteractive apt-get purge -y -q 'mysql-server*' 'mysql-client*' 'mysql-common' >/dev/null 2>&1 || true
+          sudo rm -rf /var/lib/mysql /etc/mysql
+          sudo apt-get update -q && sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -q age shellcheck >/dev/null
+
+      - name: Análisis estático (shellcheck)
+        run: shellcheck -S warning "$INST" "$PR"/*.sh
+
+      - name: Firewall — reglas preexistentes (estilo Oracle), tabla ajena, sshd y orígenes externos
+        run: sudo env EV="$EV" bash "$PR/firewall.sh" preparar
+
+      - name: Instalación completa (compilación limitada a 1 CPU / 6 GB; firewall REAL)
+        run: |
+          age-keygen -o "$RUNNER_TEMP/respaldo.key" 2> "$RUNNER_TEMP/respaldo.pub.txt"
+          PUB=$(sed -n 's/^Public key: //p' "$RUNNER_TEMP/respaldo.pub.txt")
+          /usr/bin/time -f '%e s' -o "$EV/tiempo-instalacion.txt" sudo env PS_HOST_BUILD_LIMITS='CPUQuota=100% MemoryMax=6G MemorySwapMax=0' \
+            bash "$INST" instalar --ci --firewall-real --ssh-desde 10.201.0.2/32 --n ci1 --hostname sandbox-ci.invalid --allow 127.0.0.1/32 --respaldo-destinatario "$PUB" 2> "$EV/instalacion.log"
+
+      - name: Postcheck (debe tener CERO fallas)
+        run: |
+          sudo bash "$INST" postcheck | tee "$EV/postcheck-1.json"
+          grep -q '"fallas":0,' "$EV/postcheck-1.json"
+
+      - name: Prueba NEGATIVA del CI — un postcheck con fallas DEBE poner el paso en rojo
+        id: negativo
+        continue-on-error: true
+        run: |
+          sudo touch /var/lib/pricesmart-sandbox-instalador/restauracion-en-curso
+          sudo bash "$INST" postcheck | tee "$EV/postcheck-negativo.json"
+
+      - name: Comprobar la prueba negativa
+        run: |
+          sudo rm -f /var/lib/pricesmart-sandbox-instalador/restauracion-en-curso
+          test "${{ steps.negativo.outcome }}" = failure || { echo "::error::el paso con postcheck fallido NO falló"; exit 1; }
+          grep -q '"fallas":1,' "$EV/postcheck-negativo.json"
+          echo "OK: el paso con un postcheck fallido terminó en failure (pipefail efectivo)" | tee "$EV/prueba-negativa.txt"
+
+      - name: Idempotencia (segunda ejecución sin cambios)
+        run: |
+          /usr/bin/time -f '%e s' -o "$EV/tiempo-reejecucion.txt" sudo bash "$INST" instalar 2> "$EV/reejecucion.log"
+          grep -q 'aplicación ya compilada' "$EV/reejecucion.log"
+          sudo bash "$INST" postcheck | tee "$EV/postcheck-2.json"; grep -q '"fallas":0,' "$EV/postcheck-2.json"
+
+      - name: Firewall REAL — orígenes, puertos, reglas ajenas, recuperación y persistencia
+        run: sudo env EV="$EV" bash "$PR/firewall.sh" verificar
+
+      - name: Cuentas administrativas tras interrupciones abruptas
+        run: sudo env EV="$EV" bash "$PR/cuentas.sh"
+
+      - name: Consumo de recursos (reposo y ráfaga contra la ruta DISABLED)
+        run: |
+          sleep 30
+          mem() { systemctl show -p "$2" --value "$1"; }
+          IDLE_APP=$(mem pricesmart-sandbox MemoryCurrent); IDLE_DB=$(mem mariadb MemoryCurrent)
+          seq 1 400 | xargs -P 16 -I{} curl -s -o /dev/null -X POST -H 'Content-Type: application/json' -d '{}' http://127.0.0.1:3100/api/integrations/pricesmart/v1/orders
+          seq 1 200 | xargs -P 8 -I{} curl -s -o /dev/null http://127.0.0.1:3100/login
+          PEAK_APP=$(mem pricesmart-sandbox MemoryPeak); PEAK_DB=$(mem mariadb MemoryPeak)
+          sudo cat /var/lib/pricesmart-sandbox-instalador/medida-npm-ci.txt /var/lib/pricesmart-sandbox-instalador/medida-next-build.txt | tee "$EV/medidas-compilacion.txt"
+          printf '{"arq":"%s","app_reposo_bytes":%s,"app_pico_bytes":%s,"mariadb_reposo_bytes":%s,"mariadb_pico_bytes":%s,"disco_app_mb":%s,"disco_datos_mb":%s}\n' \
+            "${{ matrix.arq }}" "$IDLE_APP" "$PEAK_APP" "$IDLE_DB" "$PEAK_DB" "$(sudo du -sm /opt/pricesmart-sandbox | cut -f1)" "$(sudo du -sm /var/lib/pricesmart-sandbox-mysql | cut -f1)" | tee "$EV/recursos.json"
+          systemctl is-active --quiet pricesmart-sandbox
+
+      - name: Monitoreo (cuenta monitor, solo contadores)
+        run: |
+          sudo systemctl start pricesmart-sandbox-monitoreo.service
+          sudo journalctl -u pricesmart-sandbox-monitoreo.service -o cat --no-pager | grep '"alertas"' | tail -1 | tee "$EV/monitoreo.json"
+          grep -q '"alertas":\[\]' "$EV/monitoreo.json"
+
+      - name: Respaldos con cargas, restauración, corrupción, manipulación e interrupción
+        run: sudo env EV="$EV" bash "$PR/respaldos.sh" "$RUNNER_TEMP/respaldo.key"
+
+      - name: Exportación de respaldos fuera del servidor (SSH de solo lectura)
+        run: sudo env EV="$EV" bash "$PR/exportacion.sh"
+
+      - name: Exclusión mutua (flock), arranque condicionado y operaciones concurrentes rechazadas
+        run: sudo env EV="$EV" bash "$PR/concurrencia.sh" "$RUNNER_TEMP/respaldo.key"
+
+      - name: Recuperación de instalaciones incompletas (ABSENT y APPLIED)
+        run: |
+          prov() { sudo mariadb --protocol=socket -uroot -e "ALTER USER 'pricesmart_instalador'@'127.0.0.1' ACCOUNT UNLOCK";
+                   sudo bash -c "cd /opt/pricesmart-sandbox/app && env -i PATH=/usr/bin:/bin PS_HOMOLOG_ADMIN_USER=pricesmart_instalador PS_HOMOLOG_ADMIN_PASSWORD=\$(cat /etc/pricesmart-sandbox/instalador-admin.secret) PS_HOMOLOG_PROVISION_ACK=\"\$1\" PS_HOMOLOG_APP_PASSWORD=\$(sed -n 's/^DB_PASSWORD=//p' /etc/pricesmart-sandbox/secretos.env) PS_HOMOLOG_WORKER_PASSWORD=\$(cat /etc/pricesmart-sandbox/worker.secret) PS_HOMOLOG_MONITOR_PASSWORD=\$(cat /etc/pricesmart-sandbox/monitor.secret) node scripts/ci/pricesmart-homologation/provision.mjs \$2 --n ci1 --db-port 3306 \${3:-}" _ "$1" "$2" "${3:-}";
+                   sudo mariadb --protocol=socket -uroot -e "ALTER USER 'pricesmart_instalador'@'127.0.0.1' ACCOUNT LOCK"; }
+          sudo systemctl stop pricesmart-sandbox
+          prov CONFIRMO-DESTRUIR-SANDBOX-HOMOLOGACION-AISLADO destroy | tee "$EV/recuperacion-destroy.json"
+          sudo bash "$INST" instalar 2> "$EV/recuperacion-absent.log"; grep -q 'estado del aprovisionamiento: ABSENT' "$EV/recuperacion-absent.log"
+          sudo bash "$INST" postcheck | tee "$EV/postcheck-tras-absent.json"; grep -q '"fallas":0,' "$EV/postcheck-tras-absent.json"
+          sudo systemctl stop pricesmart-sandbox
+          prov CONFIRMO-DESTRUIR-SANDBOX-HOMOLOGACION-AISLADO destroy > /dev/null
+          prov CONFIRMO-APROVISIONAR-SANDBOX-HOMOLOGACION-AISLADO apply --execute > /dev/null
+          sudo bash "$INST" instalar 2> "$EV/recuperacion-applied.log"; grep -q 'estado del aprovisionamiento: APPLIED' "$EV/recuperacion-applied.log"
+          sudo bash "$INST" postcheck | tee "$EV/postcheck-tras-applied.json"; grep -q '"fallas":0,' "$EV/postcheck-tras-applied.json"
+
+      - name: Recuperación ante DESASTRE desde una instalación nueva (respaldo exportado + claves custodiadas)
+        run: sudo env EV="$EV" bash "$PR/desastre.sh" "$RUNNER_TEMP/respaldo.key" 10.201.0.2/32
+
+      - name: Versiones y registros (sin secretos)
+        if: always()
+        run: |
+          {
+            echo "arquitectura: $(uname -m)"; node --version || true; /usr/sbin/mariadbd --version || true; nginx -v 2>&1 || true
+            sudo node -e "console.log('next', require('/opt/pricesmart-sandbox/app/node_modules/next/package.json').version)" || true
+            sudo cat /var/lib/pricesmart-sandbox-instalador/verify-exposure.json 2>/dev/null | head -c 4000 || true
+          } > "$EV/versiones.txt" 2>&1 || true
+          sudo journalctl -u pricesmart-sandbox -o cat --no-pager -n 200 > "$EV/journal-app.txt" 2>&1 || true
+          sudo journalctl -u mariadb -o cat --no-pager -n 100 > "$EV/journal-mariadb.txt" 2>&1 || true
+          sudo chown -R "$(id -u)" "$EV" || true
+          # Ningún secreto en las evidencias: se aborta si aparece algún formato de secreto del sandbox o una clave privada age.
+          if grep -rEq 'sandbox:homolog-ci1:[0-9a-f]{64}|AGE-SECRET-KEY' "$EV"; then echo "::error::evidencia con secretos"; exit 1; fi
+          { echo "### ${{ matrix.arq }} — ${{ github.sha }}"; echo '```'; cat "$EV/tiempo-instalacion.txt" "$EV/medidas-compilacion.txt" "$EV/recursos.json" "$EV/postcheck-1.json" "$EV/resultados.txt" 2>/dev/null || true; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+
+      - uses: actions/upload-artifact@v4.6.2
+        if: always()
+        with:
+          name: evidencias-sandbox-host-${{ matrix.arq }}
+          path: evidencias
+          retention-days: 30
+
+  dependencias-imagen-minima:
+    name: Dependencias desde imagen mínima (${{ matrix.arq }})
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { arq: x86-64, runner: ubuntu-24.04 }
+          - { arq: arm64, runner: ubuntu-24.04-arm }
+    defaults:
+      run:
+        shell: bash -Eeuo pipefail {0}
+    steps:
+      - uses: actions/checkout@v4.2.2
+        with:
+          persist-credentials: false
+      - name: Contenedor ubuntu:24.04 limpio → instalar.sh dependencias
+        run: |
+          mkdir -p evidencias
+          docker run --rm -v "$PWD:/src:ro" ubuntu:24.04 bash /src/infra/pricesmart-sandbox/host/pruebas/minimal.sh 2>&1 | tee "evidencias/minimal-${{ matrix.arq }}.log"
+          grep -q 'herramientas verificadas' "evidencias/minimal-${{ matrix.arq }}.log"
+      - uses: actions/upload-artifact@v4.6.2
+        if: always()
+        with:
+          name: evidencias-imagen-minima-${{ matrix.arq }}
+          path: evidencias
+          retention-days: 30

@@ -1,0 +1,3 @@
+[pricesmart-host] respaldo válido; deteniendo la aplicación y restaurando sandbox_api02_homolog_ci1 y las cargas
+WARNING: option --ssl-verify-server-cert is disabled, because of an insecure passwordless login.
+[pricesmart-host] ERROR: la base y las cargas se restauraron, pero la aplicación NO respondió en 8 s: revisar «journalctl -u pricesmart-sandbox» y ejecutar postcheck antes de darla por recuperada

@@ -102,6 +102,8 @@ export class ProvisioningError extends Error {
  * Ninguna de ellas crea objetos que usen PriceSmart ni el flujo de planes/paradas/confirmaciones. Ampliar o reducir la lista exige revisión; el informe de `finalize` la reproduce (`scope.excludedFiles`).
  */
 export const OUT_OF_SCOPE_FILES = Object.freeze({
+  // La equivalencia de placas pertenece a CB2 y requiere sus tablas y proveedores; el sandbox de PriceSmart no instala CB2.
+  'cb2-equivalencias-placas': 'combustibles-cb2',
   'cb2-documentos-fase2-paso1-revision': 'combustibles-cb2', 'cb2-documentos-fase2-paso2-operaciones': 'combustibles-cb2', 'combustibles-pr2-consumos-facturas': 'combustibles-cb2', 'combustibles-pr514-asignaciones': 'combustibles-cb2',
   'cb2-fondos-vinculos': 'combustibles-cb2', 'cb2-identidades-independientes': 'combustibles-cb2', 'cb2-piloto-reportado': 'combustibles-cb2', 'cb2-pilotos-reportados': 'combustibles-cb2', 'cb2-terceros-directos': 'combustibles-cb2', 'cb2-terceros': 'combustibles-cb2', 'cb2-vinculo-unidad': 'combustibles-cb2',
   'compras-idempotencia-requerimientos': 'compras (nombres calificados con la base de producción)', 'documento-entregas': 'documentos (nombres calificados con la base de producción)', 'operaciones-idempotencia-fondos-gastos': 'fondos (nombres calificados con la base de producción)',
@@ -460,8 +462,8 @@ export function renderNginx(o) {
     '  client_max_body_size 8k;', '  client_body_timeout 10s;', '  client_header_timeout 10s;', '  keepalive_timeout 15s;', '  access_log /var/log/nginx/pricesmart-sandbox.access.log;   # el formato por omisión no registra cuerpos ni cabeceras',
     '  # Allowlist de red: solo los orígenes acordados con PriceSmart.', ...allowlist.map((c) => `  allow ${c};`), '  deny all;',
     `  location = ${api} {`, '    limit_req zone=ps_sandbox burst=' + burst + ' nodelay;', '    limit_except POST { deny all; }', `    proxy_pass http://127.0.0.1:${appPort};`, '    include /etc/nginx/pricesmart-sandbox-proxy.conf;', '  }',
-    `  location ~ ^${api}/[A-Za-z0-9][A-Za-z0-9._:-]{0,119}$ {`, '    limit_req zone=ps_sandbox burst=' + burst + ' nodelay;', '    limit_except GET { deny all; }', `    proxy_pass http://127.0.0.1:${appPort};`, '    include /etc/nginx/pricesmart-sandbox-proxy.conf;', '  }',
-    `  location ~ ^${api}/[A-Za-z0-9][A-Za-z0-9._:-]{0,119}/cancellation-requests$ {`, '    limit_req zone=ps_sandbox burst=' + burst + ' nodelay;', '    limit_except POST { deny all; }', `    proxy_pass http://127.0.0.1:${appPort};`, '    include /etc/nginx/pricesmart-sandbox-proxy.conf;', '  }',
+    `  location ~ "^${api}/[A-Za-z0-9][A-Za-z0-9._:-]{0,119}$" {`, '    limit_req zone=ps_sandbox burst=' + burst + ' nodelay;', '    limit_except GET { deny all; }', `    proxy_pass http://127.0.0.1:${appPort};`, '    include /etc/nginx/pricesmart-sandbox-proxy.conf;', '  }',
+    `  location ~ "^${api}/[A-Za-z0-9][A-Za-z0-9._:-]{0,119}/cancellation-requests$" {`, '    limit_req zone=ps_sandbox burst=' + burst + ' nodelay;', '    limit_except POST { deny all; }', `    proxy_pass http://127.0.0.1:${appPort};`, '    include /etc/nginx/pricesmart-sandbox-proxy.conf;', '  }',
     '  location / { return 404; }', '}'].join('\n');
 }
 /** Cabeceras comunes del proxy: elimina cualquier cabecera de laboratorio y fija el origen real. */
@@ -473,7 +475,7 @@ export function renderSystemd(o) {
   if (![root, envFile].every((p) => typeof p === 'string' && PATH_RE.test(p)) || !/^[a-z][a-z0-9_-]{1,31}$/.test(user) || !Number.isInteger(appPort) || appPort < 1024 || appPort > 65535) fail('INVALID_SYSTEMD_OPTIONS');
   return ['# PRICESMART API-26 — unidad de la aplicación del sandbox (PLANTILLA para revisión).', '[Unit]', 'Description=PriceSmart sandbox de homologacion (aislado)', 'After=network.target mariadb.service', 'Requires=mariadb.service', '',
     '[Service]', `User=${user}`, `WorkingDirectory=${root}/app`, `EnvironmentFile=${envFile}`, `ExecStart=/usr/bin/node node_modules/next/dist/bin/next start --hostname 127.0.0.1 --port ${appPort}`, 'Restart=on-failure', 'RestartSec=5',
-    'NoNewPrivileges=true', 'ProtectSystem=strict', 'ProtectHome=true', 'PrivateTmp=true', `ReadWritePaths=${root}/uploads`, 'PrivateDevices=true', 'RestrictAddressFamilies=AF_INET AF_UNIX', 'MemoryMax=1G', '', '[Install]', 'WantedBy=multi-user.target'].join('\n');
+    'NoNewPrivileges=true', 'ProtectSystem=strict', 'ProtectHome=true', 'PrivateTmp=true', `ReadWritePaths=${root}/sandbox/uploads`, 'PrivateDevices=true', 'RestrictAddressFamilies=AF_INET AF_UNIX', 'MemoryMax=1G', '', '[Install]', 'WantedBy=multi-user.target'].join('\n');
 }
 
 /** Variables de entorno del sandbox: SOLO marcadores. El modo del runtime nace DISABLED y ninguna decisión figura como ratificada. */
@@ -493,7 +495,7 @@ export function renderMariaDbConfig(o = {}) {
   const { dbPort = 3306, dataDir = '/var/lib/pricesmart-sandbox-mysql', maxConnections = 100 } = o;
   if (!Number.isInteger(dbPort) || dbPort < 1024 || dbPort > 65535 || typeof dataDir !== 'string' || !PATH_RE.test(dataDir) || !Number.isInteger(maxConnections) || maxConnections < 20 || maxConnections > 1000) fail('INVALID_MARIADB_OPTIONS');
   return ['# PRICESMART — configuración de MariaDB 11.8.x del sandbox de homologación (PLANTILLA para revisión). Servidor DEDICADO: nunca el de producción ni el hosting compartido.', '[mysqld]',
-    `datadir=${dataDir}`, 'bind-address=127.0.0.1', `port=${dbPort}`, 'skip-name-resolve', 'local-infile=0', 'secure-file-priv=NULL', 'symbolic-links=0', `max_connections=${maxConnections}`,
+    `datadir=${dataDir}`, 'bind-address=127.0.0.1', `port=${dbPort}`, 'skip-name-resolve', 'local-infile=0', `secure-file-priv=${dataDir}-archivos`, 'symbolic-links=0', `max_connections=${maxConnections}`,
     'character-set-server=utf8mb4', 'sql_mode=STRICT_ALL_TABLES,NO_ZERO_IN_DATE,NO_ZERO_DATE,ERROR_FOR_DIVISION_BY_ZERO', 'innodb_flush_log_at_trx_commit=1', 'innodb_lock_wait_timeout=10',
     'log_error=/var/log/pricesmart-sandbox-mysql/error.log', '# Sin skip-grant-tables, sin plugins de acceso remoto, sin replicación: nada de esto debe aparecer en este archivo.'].join('\n');
 }

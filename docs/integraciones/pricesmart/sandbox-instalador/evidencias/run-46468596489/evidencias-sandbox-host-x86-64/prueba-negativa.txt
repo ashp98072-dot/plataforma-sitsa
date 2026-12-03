@@ -1,0 +1,1 @@
+OK: el paso con un postcheck fallido terminó en failure (pipefail efectivo)

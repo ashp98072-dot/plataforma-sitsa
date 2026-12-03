@@ -1,0 +1,9 @@
+{
+  "schema": true,
+  "accounts": [
+    "app",
+    "worker",
+    "monitor"
+  ],
+  "state": "ABSENT"
+}

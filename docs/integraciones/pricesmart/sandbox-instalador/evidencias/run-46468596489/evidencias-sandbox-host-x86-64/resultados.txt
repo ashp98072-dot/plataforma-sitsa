@@ -1,0 +1,101 @@
+OK   control previo: ambos orígenes llegan a SSH antes de instalar
+OK   reglas preexistentes cargadas
+OK   firewall cargado: SSH desde el origen autorizado
+OK   firewall cargado: SSH rechazado desde el origen no autorizado
+OK   firewall cargado: 80, 443, 3100 y 3306 inaccesibles desde ambos orígenes
+OK   reglas iptables preexistentes intactas
+OK   tabla nftables ajena intacta
+OK   recuperación: sin el firewall del sandbox el acceso vuelve (y las sondas detectan accesos reales)
+OK   firewall reactivado: SSH desde el origen autorizado
+OK   firewall reactivado: SSH rechazado desde el origen no autorizado
+OK   firewall reactivado: 80, 443, 3100 y 3306 inaccesibles desde ambos orígenes
+OK   unidad pricesmart-sandbox-firewall habilitada (sysinit.target)
+OK   tras recarga de la unidad: SSH desde el origen autorizado
+OK   tras recarga de la unidad: SSH rechazado desde el origen no autorizado
+OK   tras recarga de la unidad: 80, 443, 3100 y 3306 inaccesibles desde ambos orígenes
+OK   persistencia verificada por recarga de la unidad; un reinicio real del sistema NO es posible en el CI
+OK   pricesmart_instalador bloqueada tras la instalación
+OK   pricesmart_restaurador bloqueada tras la instalación
+OK   la unidad de arranque volvió a bloquear y retiró la marca
+OK   el monitoreo alertó cuenta_desbloqueada y marca_cuentas_desbloqueadas
+OK   postcheck sin fallas (tras recuperar las cuentas)
+OK   pricesmart_restaurador bloqueada de nuevo
+OK   monitoreo sin alertas tras la recuperación
+OK   con el cliente muerto la sesión privilegiada SIGUE abierta en el servidor (riesgo reproducido)
+OK   postcheck recupera: bloquea la cuenta y CIERRA la sesión
+OK   ninguna sesión administrativa abierta
+OK   respaldo válido (integridad, procedencia, identidad, contenido)
+OK   la app se reanudó tras el respaldo
+OK   pricesmart-sandbox-respaldo.service generó un respaldo
+OK   la app se reanudó tras el respaldo programado
+OK   el postcheck detecta el daño
+OK   cargas restauradas exactamente (incluido el archivo con espacio; el intruso se retiró)
+OK   base restaurada
+OK   permisos de las cargas 0600 del usuario de la app
+OK   postcheck sin fallas (tras restaurar)
+OK   respaldo corrupto (suma original): rechazado («suma del archivo cifrado no coincide») sin detener la app ni tocar la base
+OK   respaldo corrupto (suma recalculada: falla el cifrado autenticado): rechazado («no se pudo descifrar») sin detener la app ni tocar la base
+OK   contenido alterado sin la clave de procedencia: rechazado («procedencia NO verificada») sin detener la app ni tocar la base
+OK   volcado con GRANT (aun con la clave de procedencia): rechazado («volcado de la base no es válido») sin detener la app ni tocar la base
+OK   volcado con comando del cliente (\!): rechazado («volcado de la base no es válido») sin detener la app ni tocar la base
+OK   cargas con ruta que escapa del directorio: rechazado («cargas del respaldo no son válidas») sin detener la app ni tocar la base
+OK   cargas con enlace simbólico: rechazado («cargas del respaldo no son válidas») sin detener la app ni tocar la base
+OK   miembro inesperado en el paquete: rechazado («no tiene exactamente los archivos esperados») sin detener la app ni tocar la base
+OK   respaldo de otra instalación: rechazado («otra instalación») sin detener la app ni tocar la base
+OK   ningún comando del volcado se ejecutó
+OK   tras el kill -9 queda la marca de restauración incompleta
+OK   la app permanece detenida
+OK   systemd se niega a arrancar la app (ConditionPathExists)
+OK   instalar se niega a arrancar la app con la restauración pendiente
+OK   tras la interrupción no queda ninguna sesión administrativa privilegiada abierta
+OK   la cuenta de restauración quedó bloqueada tras la interrupción
+OK   la restauración repetida completó base y cargas
+OK   postcheck sin fallas (tras recuperar la restauración interrumpida)
+OK   restaurar devuelve error explícito si la aplicación no responde al agotar los intentos
+OK   postcheck sin fallas (tras retirar la simulación de aplicación sin respuesta)
+OK   copia de los respaldos por rsync con la cuenta de exportación
+OK   los respaldos cifrados llegaron a la copia
+OK   sumas SHA-256 verificadas en la copia
+OK   no se exportaron directorios temporales
+OK   escritura rechazada (solo lectura)
+OK   shell rechazada (solo rrsync)
+OK   reenvío de puertos rechazado (restrict)
+OK   lectura fuera del directorio de respaldos rechazada
+OK   el cerrojo lo tiene la restauración (pid 12763 · restaurar · desde 2026-11-30T17:08:50Z)
+OK   «instalar» rechazada: otra operación en curso
+OK   «respaldo» rechazada: otra operación en curso
+OK   «restaurar» rechazada: otra operación en curso
+OK   «estado» rechazada: otra operación en curso
+OK   «bloquear-admin» rechazada: otra operación en curso
+OK   «reactivar-firewall» rechazada: otra operación en curso
+OK   «habilitar-exportacion» rechazada: otra operación en curso
+OK   la cuenta de restauración en uso no fue alterada por los intentos rechazados
+OK   postcheck: SIN_OPERACION_EN_CURSO=false
+OK   el postcheck no bloqueó la cuenta en uso
+OK   monitoreo: operación en curso detectada, sin alertas falsas
+OK   systemd se negó (ConditionPathExists=!…restauracion-en-curso)
+OK   ConditionResult=no
+OK   la restauración pausada terminó bien
+OK   cerrojo liberado
+OK   postcheck sin fallas (tras la restauración concurrente)
+OK   tras daemon-reexec systemd sigue negándose a arrancar la app
+OK   sin la marca la app arranca normalmente
+OK   canario y cargas de referencia creados
+OK   respaldo exportado a la custodia externa con su suma
+OK   desinstalación completa; solo queda la custodia externa
+OK   postcheck sin fallas (instalación nueva)
+OK   la instalación nueva NO tiene los datos ni las cargas
+OK   secretos de la instalación nueva distintos de los del respaldo (isolation.json distinto)
+OK   sin la clave HMAC custodiada (clave del servidor nuevo): rechazado («procedencia NO verificada») sin tocar la app ni la base
+OK   sin --servidor-nuevo (isolation.json de la instalación nueva): rechazado («otra instalación») sin tocar la app ni la base
+OK   con otra clave age: rechazado («no se pudo descifrar») sin tocar la app ni la base
+OK   con otra clave HMAC: rechazado («procedencia NO verificada») sin tocar la app ni la base
+OK   datos recuperados (canario)
+OK   marcadores de aprovisionamiento recuperados
+OK   cargas recuperadas exactamente
+OK   permisos de las cargas: dueño pricesmart-sandbox, archivos 0600, directorios 0700
+OK   identidad: se conservan los secretos NUEVOS (no se reintroducen los del respaldo)
+OK   identidad del sandbox homolog-ci1; runtime DISABLED; interruptor OFF
+OK   permisos de secretos 0600 root
+OK   la app responde 503 DISABLED tras la recuperación
+OK   postcheck sin fallas (tras la recuperación ante desastre)

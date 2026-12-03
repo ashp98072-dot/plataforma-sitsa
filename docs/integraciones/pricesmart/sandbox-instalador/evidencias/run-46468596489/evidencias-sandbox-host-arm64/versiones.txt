@@ -1,0 +1,132 @@
+arquitectura: aarch64
+v22.23.5
+/usr/sbin/mariadbd  Ver 11.8.9-MariaDB-ubu2404 for debian-linux-gnu on aarch64 (mariadb.org binary distribution)
+nginx version: nginx/1.24.0 (Ubuntu)
+next 16.4.6
+{
+  "ok": true,
+  "authorizesExposure": false,
+  "aviso": "ESTA VERIFICACIÓN LOCAL NO AUTORIZA EXPONER EL SANDBOX. Solo detecta errores de configuración comprobables en este host. Exponerlo exige la aprobación humana del perfil (evaluateSandboxExposure sin bloqueantes), el verificador D02 acordado con PriceSmart y un adaptador KMS revisado.",
+  "checks": [
+    {
+      "id": "NGINX_PRESENT",
+      "ok": true
+    },
+    {
+      "id": "NGINX_TLS_ONLY_12_13",
+      "ok": true
+    },
+    {
+      "id": "NGINX_HTTP_REDIRECTS_ONLY",
+      "ok": true
+    },
+    {
+      "id": "NGINX_ALLOWLIST_AND_DENY_ALL",
+      "ok": true
+    },
+    {
+      "id": "NGINX_ONLY_THREE_ROUTES_REST_404",
+      "ok": true
+    },
+    {
+      "id": "NGINX_PROXY_LOOPBACK_ONLY",
+      "ok": true
+    },
+    {
+      "id": "NGINX_BODY_AND_RATE_LIMITS",
+      "ok": true
+    },
+    {
+      "id": "NGINX_HSTS_AND_NO_SERVER_TOKENS",
+      "ok": true
+    },
+    {
+      "id": "NGINX_HOSTNAME_MATCHES",
+      "ok": true
+    },
+    {
+      "id": "SYSTEMD_PRESENT",
+      "ok": true
+    },
+    {
+      "id": "SYSTEMD_NOT_ROOT",
+      "ok": true
+    },
+    {
+      "id": "SYSTEMD_LISTENS_ON_LOOPBACK",
+      "ok": true
+    },
+    {
+      "id": "SYSTEMD_HARDENING",
+      "ok": true
+    },
+    {
+      "id": "SYSTEMD_SECRETS_FROM_ENVIRONMENT_FILE",
+      "ok": true
+    },
+    {
+      "id": "MARIADB_PRESENT",
+      "ok": true
+    },
+    {
+      "id": "MARIADB_BIND_LOOPBACK",
+      "ok": true
+    },
+    {
+      "id": "MARIADB_NO_UNSAFE_OPTIONS",
+      "ok": true
+    },
+    {
+      "id": "ENV_FILE_PERMISSIONS_0600",
+      "ok": true
+    },
+    {
+      "id": "ENV_FILE_OUTSIDE_REPOSITORY",
+      "ok": true
+    },
+    {
+      "id": "ENV_NO_PLACEHOLDERS_LEFT",
+      "ok": true
+    },
+    {
+      "id": "ENV_DECLARES_SANDBOX",
+      "ok": true
+    },
+    {
+      "id": "ENV_DB_LOOPBACK_AND_SANDBOX_USER",
+      "ok": true
+    },
+    {
+      "id": "ENV_NO_PRODUCTION_OR_LAB_FLAGS",
+      "ok": true
+    },
+    {
+      "id": "ENV_SECRETS_SANDBOX_FORMAT",
+      "ok": true
+    },
+    {
+      "id": "RUNTIME_STARTS_DISABLED_OR_READ_ONLY",
+      "ok": true
+    },
+    {
+      "id": "RUNTIME_NO_RATIFIED_DECISIONS_DECLARED",
+      "ok": true
+    },
+    {
+      "id": "KILLSWITCH_PRESENT_AND_OFF",
+      "ok": true
+    },
+    {
+      "id": "TLS_CERT_NOT_EXPIRED",
+      "ok": true
+    },
+    {
+      "id": "TLS_CERT_COVERS_HOSTNAME",
+      "ok": true
+    },
+    {
+      "id": "TLS_KEY_PERMISSIONS",
+      "ok": true
+    }
+  ]
+}
