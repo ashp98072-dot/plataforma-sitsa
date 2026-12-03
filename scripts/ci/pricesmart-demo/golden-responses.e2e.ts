@@ -46,6 +46,23 @@ describe("PRICESMART CIERRE-03 E2E dorado: respuestas normalizadas del contrato 
     out.push(shape("09 POST con datos inválidos", await post("a", OTHER, { schemaVersion: "lab-demo-1", externalOrderId: OTHER })));
     out.push(shape("10 POST cancelación", await cancel("a", ID)));
     out.push(shape("11 POST cancelación de orden inexistente", await cancel("a", OTHER)));
+    // ---- Operaciones (4 rutas) ----
+    let sol: Row | undefined;   // la vinculación con el TMS es asíncrona: se espera (cota 15 s); si no aparece, la prueba FALLA (no se acepta un dorado distinto)
+    for (let i = 0; i < 60 && !sol; i++) { sol = (await ctx.rows("SELECT id FROM tms_solicitudes_cliente WHERE empresa_id = ? AND referencia_cliente = ?", [empresas.a.empresaId, ID]))[0]; if (!sol) await new Promise((r) => setTimeout(r, 250)); }
+    expect(sol, "la orden dorada no llegó a vincularse con una solicitud del TMS").toBeDefined();
+    const solId = Number(sol!.id);
+    out.push(await ops("20 OPS GET bandeja sin sesión", "GET", "", null));
+    const bandeja = await ops("21 OPS GET bandeja con sesión (forma; el contenido depende de otras pruebas)", "GET", "", ctx.cookie); out.push({ ...bandeja, body: keysOf(bandeja.body) });
+    out.push(await ops("22 OPS POST reconocer id inválido", "POST", "/reconocer", ctx.cookie, { id: "no-es-hex" }));
+    out.push(await ops("23 OPS POST reconocer vinculación inexistente", "POST", "/reconocer", ctx.cookie, { id: "0".repeat(32) }));
+    out.push(await ops("24 OPS POST cancelacion datos inválidos", "POST", "/cancelacion", ctx.cookie, { solicitudId: -1 }));
+    out.push(await ops("25 OPS POST cancelacion solicitud inexistente", "POST", "/cancelacion", ctx.cookie, { solicitudId: 2000000000, resolucion: "NOT_EXECUTED", nota: "x" }));
+    out.push(await ops("26 OPS POST cancelacion NOT_EXECUTED sin nota", "POST", "/cancelacion", ctx.cookie, { solicitudId: solId, resolucion: "NOT_EXECUTED" }));
+    out.push(await ops("27 OPS POST cancelacion NOT_EXECUTED con nota", "POST", "/cancelacion", ctx.cookie, { solicitudId: solId, resolucion: "NOT_EXECUTED", nota: "Coordinado con el cliente (prueba dorada)" }));
+    out.push(await ops("28 OPS POST cancelacion repetida", "POST", "/cancelacion", ctx.cookie, { solicitudId: solId, resolucion: "NOT_EXECUTED", nota: "otra nota" }));
+    out.push(await ops("29 OPS GET kpi JSON (rango futuro: vacío)", "GET", "/kpi", ctx.cookie, undefined, "?desde=2999-01-01&hasta=2999-01-02"));
+    out.push(await ops("30 OPS GET kpi CSV (rango futuro: solo encabezado)", "GET", "/kpi", ctx.cookie, undefined, "?desde=2999-01-01&hasta=2999-01-02&formato=csv"));
+    out.push(await ops("31 OPS GET kpi sin sesión", "GET", "/kpi", null));
     const actual = `${JSON.stringify(out, null, 2)}\n`;
     const dir = String(process.env.PS_DEMO_RUNDIR ?? "."); writeFileSync(path.join(dir, "golden-actual.json"), actual);
     const golden = path.join(import.meta.dirname, "golden", "responses.golden.json");
