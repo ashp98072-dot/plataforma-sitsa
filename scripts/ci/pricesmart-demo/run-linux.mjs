@@ -662,7 +662,9 @@ async function runProductionStartScenarios(demoCfg, file, enabled, synthetic) {
   if (b.status !== 0) { console.error(`[ps-linux] ERROR: next build falló (código ${b.status})\n${String(b.stdout ?? '').split('\n').slice(-30).join('\n')}\n${String(b.stderr ?? '').split('\n').slice(-30).join('\n')}`); return 1; }
   log('next build terminado');
   let code = 0;
-  for (const [scenario, extra] of [['prod-disabled', {}], ['prod-synthetic-refused', { ...enabled, ...synthetic }]]) {
+  // F-C03-06: `prod-lab-flag` = bandera de LABORATORIO presente (con su clave) en el proceso de producción real: debe seguir en 503 DISABLED y no instalar la composición sintética.
+  const labFlag = { PRICESMART_LAB_DEMO: 'SINTETICO-LOCAL-SIN-PRODUCCION', PRICESMART_LAB_KEY: ST.demo.hb.syntheticKey };
+  for (const [scenario, extra] of [['prod-disabled', {}], ['prod-lab-flag', labFlag], ['prod-synthetic-refused', { ...enabled, ...synthetic }]]) {
     log(`=== Arranque real (next start): escenario «${scenario}»`);
     try {
       fs.writeFileSync(ST.demo.hb.killFile, 'ON\n'); await startHbApp(extra, { logName: `next-hb-${scenario}.log`, prod: true });
@@ -703,7 +705,7 @@ async function stopAll(m) {
   log('cierre', JSON.stringify(report));
 }
 
-const DEFAULT_FILES = ['demo', 'api13', 'pricesmart-flow', 'homologation', 'sandbox-readiness', 'contract-not-mapped', 'cancellation-resolution', 'portal-cliente', 'kpi'].map((f) => `scripts/ci/pricesmart-demo/${f}.e2e.ts`);
+const DEFAULT_FILES = ['demo', 'api13', 'pricesmart-flow', 'outbox-contention', 'golden-responses', 'homologation', 'sandbox-readiness', 'contract-not-mapped', 'cancellation-resolution', 'portal-cliente', 'kpi'].map((f) => `scripts/ci/pricesmart-demo/${f}.e2e.ts`);
 
 async function main() {
   const m = createManifest({ randomBytes: crypto.randomBytes, tempRoot }); m.homeDir = path.join(m.runDir, 'home'); validateManifest(m, tempRoot);

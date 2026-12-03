@@ -18,6 +18,8 @@ on:
       - 'src/lib/db.ts'
       - 'src/lib/sandbox-db.ts'
       - 'src/lib/integrations/pricesmart/**'
+      - '!src/lib/integrations/pricesmart/**/*.test.ts'   # CIERRE-03 E7: las pruebas unitarias no entran en el artefacto que construye el instalador (las cubre pricesmart-boundaries.yml y pricesmart-lab.yml)
+      - '!src/lib/integrations/pricesmart/__tests__/**'
       - 'src/app/api/integrations/pricesmart/**'
       - 'sql/**'
       - 'package.json'
@@ -38,6 +40,8 @@ on:
       - 'src/lib/db.ts'
       - 'src/lib/sandbox-db.ts'
       - 'src/lib/integrations/pricesmart/**'
+      - '!src/lib/integrations/pricesmart/**/*.test.ts'   # CIERRE-03 E7: las pruebas unitarias no entran en el artefacto que construye el instalador (las cubre pricesmart-boundaries.yml y pricesmart-lab.yml)
+      - '!src/lib/integrations/pricesmart/__tests__/**'
       - 'src/app/api/integrations/pricesmart/**'
       - 'sql/**'
       - 'package.json'

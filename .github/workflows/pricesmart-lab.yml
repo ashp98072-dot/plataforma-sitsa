@@ -13,6 +13,7 @@ on:
       - 'scripts/ci/pricesmart-api11/**'
       - 'scripts/ci/portal-e2e/**'
       - 'scripts/ci/pricesmart-homologation/**'
+      - 'scripts/ci/pricesmart-boundaries/**'
       - 'scripts/sandbox-config.mjs'
       - 'scripts/start-hostinger.mjs'
       - 'src/instrumentation.ts'

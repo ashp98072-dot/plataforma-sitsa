@@ -1,0 +1,331 @@
+[
+  {
+    "name": "01 POST orden válida",
+    "status": 202,
+    "headers": {
+      "cache-control": "no-store, private",
+      "content-type": "application/json; charset=utf-8",
+      "pragma": "no-cache",
+      "x-content-type-options": "nosniff",
+      "x-correlation-id": "<present>"
+    },
+    "body": {
+      "correlationId": "<UUID>",
+      "externalOrderId": "PSDORADO001",
+      "processingStatus": "PENDING",
+      "provisionalStatus": "RECEIVED",
+      "version": 1
+    }
+  },
+  {
+    "name": "02 POST misma orden (idempotente)",
+    "status": 202,
+    "headers": {
+      "cache-control": "no-store, private",
+      "content-type": "application/json; charset=utf-8",
+      "pragma": "no-cache",
+      "x-content-type-options": "nosniff",
+      "x-correlation-id": "<present>"
+    },
+    "body": {
+      "correlationId": "<UUID>",
+      "externalOrderId": "PSDORADO001",
+      "processingStatus": "PENDING",
+      "provisionalStatus": "RECEIVED",
+      "version": 1
+    }
+  },
+  {
+    "name": "03 POST mismo id con otros datos",
+    "status": 409,
+    "headers": {
+      "cache-control": "no-store, private",
+      "content-type": "application/json; charset=utf-8",
+      "pragma": "no-cache",
+      "x-content-type-options": "nosniff",
+      "x-correlation-id": "<present>"
+    },
+    "body": {
+      "code": "CONFLICT",
+      "correlationId": "<UUID>"
+    }
+  },
+  {
+    "name": "04 GET orden recibida",
+    "status": 200,
+    "headers": {
+      "cache-control": "no-store, private",
+      "content-type": "application/json; charset=utf-8",
+      "pragma": "no-cache",
+      "x-content-type-options": "nosniff",
+      "x-correlation-id": "<present>"
+    },
+    "body": {
+      "confirmsDelivery": false,
+      "correlationId": "<UUID>",
+      "externalOrderId": "PSDORADO001",
+      "labProposal": true,
+      "processingStatus": "PENDING",
+      "proposedStatus": "RECEIVED",
+      "provisionalStatus": "RECEIVED",
+      "tms": {
+        "linked": true,
+        "requestState": "SOLICITADA",
+        "scheduled": false
+      },
+      "version": 1
+    }
+  },
+  {
+    "name": "05 GET orden inexistente",
+    "status": 404,
+    "headers": {
+      "cache-control": "no-store, private",
+      "content-type": "application/json; charset=utf-8",
+      "pragma": "no-cache",
+      "x-content-type-options": "nosniff",
+      "x-correlation-id": "<present>"
+    },
+    "body": {
+      "code": "NOT_FOUND",
+      "correlationId": "<UUID>"
+    }
+  },
+  {
+    "name": "06 GET orden de otra empresa (aislamiento)",
+    "status": 404,
+    "headers": {
+      "cache-control": "no-store, private",
+      "content-type": "application/json; charset=utf-8",
+      "pragma": "no-cache",
+      "x-content-type-options": "nosniff",
+      "x-correlation-id": "<present>"
+    },
+    "body": {
+      "code": "NOT_FOUND",
+      "correlationId": "<UUID>"
+    }
+  },
+  {
+    "name": "07 POST sin evidencia de autenticación",
+    "status": 401,
+    "headers": {
+      "cache-control": "no-store, private",
+      "content-type": "application/json; charset=utf-8",
+      "pragma": "no-cache",
+      "x-content-type-options": "nosniff",
+      "x-correlation-id": "<present>"
+    },
+    "body": {
+      "code": "UNAUTHENTICATED",
+      "correlationId": "<UUID>"
+    }
+  },
+  {
+    "name": "08 POST con firma alterada",
+    "status": 401,
+    "headers": {
+      "cache-control": "no-store, private",
+      "content-type": "application/json; charset=utf-8",
+      "pragma": "no-cache",
+      "x-content-type-options": "nosniff",
+      "x-correlation-id": "<present>"
+    },
+    "body": {
+      "code": "UNAUTHENTICATED",
+      "correlationId": "<UUID>"
+    }
+  },
+  {
+    "name": "09 POST con datos inválidos",
+    "status": 400,
+    "headers": {
+      "cache-control": "no-store, private",
+      "content-type": "application/json; charset=utf-8",
+      "pragma": "no-cache",
+      "x-content-type-options": "nosniff",
+      "x-correlation-id": "<present>"
+    },
+    "body": {
+      "code": "INVALID_INPUT",
+      "correlationId": "<UUID>"
+    }
+  },
+  {
+    "name": "10 POST cancelación",
+    "status": 202,
+    "headers": {
+      "cache-control": "no-store, private",
+      "content-type": "application/json; charset=utf-8",
+      "pragma": "no-cache",
+      "x-content-type-options": "nosniff",
+      "x-correlation-id": "<present>"
+    },
+    "body": {
+      "correlationId": "<UUID>",
+      "externalOrderId": "PSDORADO001",
+      "processingStatus": "PAUSED",
+      "provisionalStatus": "CANCELLATION_REQUESTED",
+      "version": 2
+    }
+  },
+  {
+    "name": "11 POST cancelación de orden inexistente",
+    "status": 404,
+    "headers": {
+      "cache-control": "no-store, private",
+      "content-type": "application/json; charset=utf-8",
+      "pragma": "no-cache",
+      "x-content-type-options": "nosniff",
+      "x-correlation-id": "<present>"
+    },
+    "body": {
+      "code": "NOT_FOUND",
+      "correlationId": "<UUID>"
+    }
+  },
+  {
+    "name": "20 OPS GET bandeja sin sesión",
+    "status": 401,
+    "headers": {
+      "content-type": "application/json"
+    },
+    "body": {
+      "error": "No autenticado."
+    }
+  },
+  {
+    "name": "21 OPS GET bandeja con sesión (estructura + fila propia; ver comentario de normalización)",
+    "status": 200,
+    "headers": {
+      "cache-control": "private, no-store",
+      "content-type": "application/json"
+    },
+    "body": {
+      "campos_de_origen": [
+        "cancelacionPendiente",
+        "cancelacionResolucion",
+        "cancelacionResueltaEn",
+        "cancelacionResueltaPor",
+        "cancelacionSolicitadaEn",
+        "solicitudId"
+      ],
+      "enabled": true,
+      "origen_es_arreglo": true,
+      "origen_fila_propia": {
+        "cancelacionPendiente": true,
+        "cancelacionResolucion": null,
+        "cancelacionResueltaEn": null,
+        "cancelacionResueltaPor": null,
+        "cancelacionSolicitadaEn": "<TS>",
+        "solicitudId": "<SOLICITUD_ID>"
+      },
+      "pendientes_es_arreglo": true,
+      "pendientes_propios": []
+    }
+  },
+  {
+    "name": "22 OPS POST reconocer id inválido",
+    "status": 400,
+    "headers": {
+      "content-type": "application/json"
+    },
+    "body": {
+      "error": "Datos inválidos."
+    }
+  },
+  {
+    "name": "23 OPS POST reconocer vinculación inexistente",
+    "status": 404,
+    "headers": {
+      "content-type": "application/json"
+    },
+    "body": {
+      "error": "Vinculación no encontrada."
+    }
+  },
+  {
+    "name": "24 OPS POST cancelacion datos inválidos",
+    "status": 400,
+    "headers": {
+      "content-type": "application/json"
+    },
+    "body": {
+      "error": "Datos inválidos."
+    }
+  },
+  {
+    "name": "25 OPS POST cancelacion solicitud inexistente",
+    "status": 400,
+    "headers": {
+      "content-type": "application/json"
+    },
+    "body": {
+      "error": "Datos inválidos."
+    }
+  },
+  {
+    "name": "26 OPS POST cancelacion NOT_EXECUTED sin nota",
+    "status": 400,
+    "headers": {
+      "content-type": "application/json"
+    },
+    "body": {
+      "error": "Datos inválidos."
+    }
+  },
+  {
+    "name": "27 OPS POST cancelacion NOT_EXECUTED con nota",
+    "status": 200,
+    "headers": {
+      "content-type": "application/json"
+    },
+    "body": {
+      "mensaje": "Cancelación resuelta."
+    }
+  },
+  {
+    "name": "28 OPS POST cancelacion repetida",
+    "status": 409,
+    "headers": {
+      "content-type": "application/json"
+    },
+    "body": {
+      "error": "La cancelación ya fue resuelta."
+    }
+  },
+  {
+    "name": "29 OPS GET kpi JSON (rango futuro: vacío)",
+    "status": 200,
+    "headers": {
+      "cache-control": "private, no-store",
+      "content-type": "application/json"
+    },
+    "body": {
+      "filas": []
+    }
+  },
+  {
+    "name": "30 OPS GET kpi CSV (rango futuro: solo encabezado)",
+    "status": 200,
+    "headers": {
+      "cache-control": "private, no-store",
+      "content-disposition": "attachment; filename=\"pricesmart-kpi.csv\"",
+      "content-type": "text/csv; charset=utf-8"
+    },
+    "body": {
+      "_lineas": 1,
+      "_texto": "numero_orden,club,club_fuente,fecha_planificada,ventana_entrega,salida_en,entrega_evidenciada_en,estado_servicio,cantidad_items,cumplimiento_entrega,cumplimiento_motivo,nivel_evidencia_entrega,confirm"
+    }
+  },
+  {
+    "name": "31 OPS GET kpi sin sesión",
+    "status": 401,
+    "headers": {
+      "content-type": "application/json"
+    },
+    "body": {
+      "error": "No autenticado."
+    }
+  }
+]
