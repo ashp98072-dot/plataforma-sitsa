@@ -29,6 +29,7 @@ before(async () => {
   ]) await pool.query(sql);
   const ddl = readFileSync('scripts/prototipos/mil-cont04/migracion-candidata-laboratorio.sql', 'utf8');
   for (const sql of ddl.split(';').map(s => s.trim()).filter(Boolean)) await pool.query(sql);
+  await pool.query('ALTER TABLE mil04_eventos_lab AUTO_INCREMENT=9007199254740993');
 });
 after(async () => {
   await pool?.end();
@@ -37,10 +38,24 @@ after(async () => {
 test('concurrencia real e idempotencia: dos conexiones producen un evento y una auditoría', async () => {
   const result = await Promise.all([registrar(ambito, clave, hecho), registrar(ambito, clave, { ...hecho, cantidad: '1.0000' })]);
   assert.equal(result[0].id, result[1].id); assert.equal(result.filter(x => x.repetido).length, 1);
+  assert.equal(result[0].id, '9007199254740993');
   const [[eventos]] = await pool.query('SELECT COUNT(*) n FROM mil04_eventos_lab');
   const [[aud]] = await pool.query('SELECT COUNT(*) n FROM auditoria');
   assert.equal(eventos.n, 1); assert.equal(aud.n, 1);
   await assert.rejects(registrar(ambito, clave, { ...hecho, cantidad: '2' }), /IDEMPOTENCIA_CONFLICTO/);
+});
+test('respuesta perdida y cambio posterior de versión devuelven el mismo BIGINT sin duplicar', async () => {
+  await pool.query('UPDATE compras_requerimientos SET version=2 WHERE empresa_id=1 AND id=1');
+  try {
+    const retry = await registrar(ambito, clave, hecho);
+    assert.deepEqual(retry, { id: '9007199254740993', repetido: true });
+    await assert.rejects(registrar(ambito, 'version_cambio_001', hecho), /VERSION_DESACTUALIZADA/);
+    await assert.rejects(registrar({ ...ambito, version: 2 }, clave, hecho), /IDEMPOTENCIA_CONFLICTO/);
+    const [[n]] = await pool.query('SELECT COUNT(*) n FROM mil04_eventos_lab'); assert.equal(n.n, 1);
+  } finally { await pool.query('UPDATE compras_requerimientos SET version=1 WHERE empresa_id=1 AND id=1'); }
+});
+test('clave foránea impide atribuir el evento a otro actor', async () => {
+  await assert.rejects(pool.execute('INSERT INTO mil04_idempotencia_lab (empresa_id,requerimiento_id,linea_id,actor_id,clave,huella,evento_id) VALUES (?,?,?,?,?,?,?)', [1, 1, 1, 2, 'otro_actor_000001', Buffer.alloc(32), '9007199254740993']), /foreign key/i);
 });
 test('empresa ajena y versión posterior fallan sin escribir', async () => {
   await assert.rejects(registrar({ ...ambito, empresa: 2 }, 'otra_empresa_0001', hecho), /FUERA_DE_AMBITO/);

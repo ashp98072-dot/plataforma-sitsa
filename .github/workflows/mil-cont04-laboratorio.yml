@@ -35,6 +35,10 @@ jobs:
           mkdir -p artifacts/mil-cont04
           node --test --test-reporter=spec --test-reporter-destination=stdout --test-reporter=tap --test-reporter-destination=artifacts/mil-cont04/resultados.tap scripts/prototipos/mil-cont04/hechos.test.mjs scripts/prototipos/mil-cont04/mariadb.test.mjs
           node scripts/prototipos/mil-cont04/validar-tap.mjs
+      - name: Regresión dirigida de Compras y CxP
+        run: |
+          npx vitest run src/lib/compras/requerimientos.test.ts src/lib/compras/requerimiento-estado.test.ts src/lib/compras/requerimiento-api.test.ts src/lib/contabilidad/cxp/origen-compra.test.ts src/lib/contabilidad/cxp/cxp-http.test.ts --no-file-parallelism --reporter=default --reporter=json --outputFile=artifacts/mil-cont04/regresion.json
+          node scripts/prototipos/mil-cont04/validar-regresion.mjs
       - name: Conservar resultados incluso ante fallo
         if: always()
         uses: actions/upload-artifact@v4.6.2
