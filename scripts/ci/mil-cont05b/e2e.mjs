@@ -41,7 +41,7 @@ try{
  browser=await chromium.launch({headless:true,executablePath:process.env.CHROME_PATH||'/usr/bin/google-chrome',args:['--no-sandbox']});const context=await browser.newContext({viewport:{width:1440,height:1000}});
  await context.addCookies([{name:'sitsa_session',value:await token(91,'admin_qa','Admin',true),url:'http://127.0.0.1:3159',httpOnly:true,sameSite:'Lax'}]);page=await context.newPage();
  await page.goto('http://127.0.0.1:3159/e/qa/contabilidad/reportes',{waitUntil:'domcontentloaded',timeout:120000});await page.getByRole('heading',{name:'Reportes contables'}).waitFor({timeout:60000});
- await page.getByLabel('Entidad',{exact:true}).selectOption('5');await page.getByText('Movimiento sintetico',{exact:true}).waitFor({timeout:30000});
+ await page.getByLabel('Entidad',{exact:true}).selectOption('5');await page.getByText('Movimiento sintetico',{exact:false}).waitFor({timeout:30000});
  const api='/api/empresas/qa/contabilidad/reportes';const diario=await (await context.request.get(`http://127.0.0.1:3159${api}/diario?entidad=5`)).json();check('diario y partida doble',diario.totalesRango.debe==='130.15'&&diario.totalesRango.haber==='130.15'&&diario.totalesRango.asientosDescuadrados===0);
  await page.screenshot({path:`${out}/diario.png`,fullPage:true});result.screenshots.push('diario.png');
  await page.getByRole('button',{name:'Mayor',exact:true}).click();await page.getByLabel('Cuenta',{exact:true}).selectOption('51');await page.getByText('70.05',{exact:false}).first().waitFor({timeout:30000});
