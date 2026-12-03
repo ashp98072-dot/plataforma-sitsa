@@ -33,7 +33,8 @@ beforeAll(async () => {
   const linker = createTmsLinker({ pool, schema, repository }); const retry = createLinkRetry({ pool, schema, linker });
   handler = createLinkOutboxHandler({ pool, schema, retry, linker });
 });
-afterAll(async () => { await ctx.db.end(); for (const r of raws) await r.end(); });
+// Limpieza SIEMPRE (también si una prueba falla): cada cierre es independiente para que un fallo no deje conexiones ni despachadores vivos.
+afterAll(async () => { for (const r of raws) await r.end().catch(() => undefined); await ctx.db.end().catch(() => undefined); });
 
 const hex = async (id: string, key: Key = "a") => String((await ctx.rows("SELECT HEX(id) h FROM ps_api01_orders WHERE tenant_id = ? AND client_id = ? AND external_order_id = ?", [scopeFull(key).tenantId, scopeFull(key).clientId, Buffer.from(id)]))[0]?.h);
 const open = async (ids: string[]) => { let n = 0; for (const id of ids) n += (await ctx.rows("SELECT status FROM ps_api01_outbox WHERE order_id = UNHEX(?)", [await hex(id)])).filter((o: Row) => o.status === "PENDING" || o.status === "LEASED").length; return n; };
@@ -64,19 +65,24 @@ describe("PRICESMART CIERRE-03 contención del reclamo de la outbox (MariaDB rea
       await dueNowQuiet(ids);
       let stop = false;
       const adminNoise = (async () => { while (!stop) { await dueNowQuiet(ids); await new Promise((r) => setTimeout(r, 2)); } })();
-      const dispatchers = Array.from({ length: DISPATCHERS }, () => new OutboxDispatcher(store(), handler as never, POLICY));
-      await Promise.all(dispatchers.map(async (d) => {
-        for (const deadline = Date.now() + 25000; Date.now() < deadline;) {   // hasta que la ronda termine (cota de tiempo, no de vueltas: un reintento del almacén no debe truncar el trabajo)
-          try { await d.runOnce(); } catch (e) { const x = e as { code?: string; driverCode?: string; stage?: string }; rejected.push(`${x.code}/${x.driverCode ?? "-"}@${x.stage ?? "-"}`); }
-          if (!(await open(ids))) return; await new Promise((r) => setTimeout(r, 5)); await dueNowQuiet(ids);
-        }
-      }));
-      stop = true; await adminNoise;
+      try {
+        const dispatchers = Array.from({ length: DISPATCHERS }, () => new OutboxDispatcher(store(), handler as never, POLICY));
+        await Promise.all(dispatchers.map(async (d) => {
+          for (const deadline = Date.now() + 25000; Date.now() < deadline;) {   // hasta que la ronda termine (cota de tiempo, no de vueltas: un reintento del almacén no debe truncar el trabajo)
+            try { await d.runOnce(); } catch (e) { const x = e as { code?: string; driverCode?: string; stage?: string }; rejected.push(`${x.code}/${x.driverCode ?? "-"}@${x.stage ?? "-"}`); }
+            if (!(await open(ids))) return; await new Promise((r) => setTimeout(r, 5)); await dueNowQuiet(ids);
+          }
+        }));
+      } finally { stop = true; await adminNoise; }   // el escritor administrativo se detiene aunque falle un despachador o una aserción
     }
     const histogram = Object.entries(rejected.reduce<Record<string, number>>((m, k) => { m[k] = (m[k] ?? 0) + 1; return m; }, {})).map(([k, n]) => `${k}×${n}`);
     expect(histogram, `runOnce rechazó por contención: ${histogram.join(", ")}`).toEqual([]);
     // Terminación y exactitud (si algún reclamo rechazó, la ronda puede quedar abierta; aquí se exige el resultado final correcto).
     for (const id of all) { const n = await solicitudes(id); expect(n, `${id}: outbox=${JSON.stringify(await ctx.rows("SELECT order_version v, status, attempts FROM ps_api01_outbox WHERE order_id = UNHEX(?)", [await hex(id)]))}`).toBe(1); }
+    // F-C03-03: la ausencia de PENDING/LEASED NO basta (REVIEW también es terminal y sería un fallo): cada evento esperado debe estar en DONE.
+    const notDone: string[] = [];
+    for (const id of all) { const rows = await ctx.rows("SELECT order_version v, status FROM ps_api01_outbox WHERE order_id = UNHEX(?)", [await hex(id)]); if (rows.length === 0 || rows.some((o: Row) => o.status !== "DONE")) notDone.push(`${id}:${JSON.stringify(rows)}`); }
+    expect(notDone, `eventos de outbox que no están en DONE: ${notDone.join(" | ")}`).toEqual([]);
     expect(await open(all)).toBe(0);
   }, 110000);
 });
