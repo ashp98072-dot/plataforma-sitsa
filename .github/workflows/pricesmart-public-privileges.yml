@@ -23,15 +23,15 @@ env:
 jobs:
   public:
     name: PUBLIC en MariaDB ${{ matrix.mdb }}
-    runs-on: ubuntu-24.04
+    runs-on: ${{ matrix.runner }}
     timeout-minutes: 25
     continue-on-error: ${{ matrix.experimental }}
     strategy:
       fail-fast: false
       matrix:
         include:
-          - { mdb: '11.8.9', experimental: false }
-          - { mdb: '10.6.22', experimental: true }   # servidor SIN PUBLIC real; experimental: el paquete exacto podría no existir para noble
+          - { mdb: '11.8.9', runner: ubuntu-24.04, mode: official, experimental: false }
+          - { mdb: '10.6', runner: ubuntu-22.04, mode: distro, experimental: false }   # servidor SIN PUBLIC real (< 10.11): paquete de la distribución de Ubuntu 22.04
     steps:
       - uses: actions/checkout@v4.2.2
         with:
@@ -51,6 +51,7 @@ jobs:
           test -f /tmp/ps717/scripts/ci/pricesmart-homologation/bundle.mjs
 
       - name: Instalar MariaDB ${{ matrix.mdb }} (repositorio oficial firmado, sin iniciar servicios)
+        if: matrix.mode == 'official'
         env:
           PS_MDB_VERSION: ${{ matrix.mdb }}
           PS_MDB_KEY_FPR: '177F4010FE56CA3336300305F1656F24C74CD1D8'
@@ -71,6 +72,19 @@ jobs:
           sudo DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends "mariadb-server=$VERSION" "mariadb-client=$VERSION" "mariadb-server-core=$VERSION" "mariadb-client-core=$VERSION"
           /usr/sbin/mariadbd --version
           /usr/sbin/mariadbd --version | grep -q " Ver ${PS_MDB_VERSION}-MariaDB"
+
+      - name: Instalar MariaDB 10.6 de la distribución (sin iniciar servicios)
+        if: matrix.mode == 'distro'
+        run: |
+          set -euo pipefail
+          printf '#!/bin/sh
+exit 101
+' | sudo tee /usr/sbin/policy-rc.d >/dev/null
+          sudo chmod +x /usr/sbin/policy-rc.d
+          sudo apt-get update
+          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends mariadb-server
+          /usr/sbin/mariadbd --version
+          /usr/sbin/mariadbd --version | grep -q " Ver 10\.6\."
 
       - run: npm ci
 
