@@ -1,0 +1,65 @@
+name: MIL-CONT-05C bancos y laboratorio sintetico
+on:
+  push:
+    branches: ['codex/mil-cont05c-bancos-conciliacion']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  pruebas:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4.2.2
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4.4.0
+        with:
+          node-version: '22'
+          cache: npm
+      - run: npm ci --no-audit --no-fund
+      - run: npx tsc --noEmit
+      - run: npx eslint src/lib/contabilidad/conciliacion-sintetica.ts src/lib/contabilidad/conciliacion-sintetica.test.ts --max-warnings 0
+      - run: mkdir -p artifacts/mil-cont05c
+      - name: Pruebas puras y regresion bancaria
+        run: npx vitest run src/lib/contabilidad/conciliacion-sintetica.test.ts src/lib/contabilidad/bancos.test.ts src/lib/contabilidad/bancos-mayor.test.ts src/lib/contabilidad/bancos-mayor-http.test.ts --no-file-parallelism --reporter=default --reporter=json --outputFile=artifacts/mil-cont05c/unitarias.json
+      - name: MariaDB aislada en puerto 3399
+        run: |
+          docker run -d --name mil05c-db -e MARIADB_ALLOW_EMPTY_ROOT_PASSWORD=1 -e MARIADB_ROOT_HOST=% -p 3399:3399 mariadb:11.8.9 --port=3399
+          for i in $(seq 1 60); do docker exec mil05c-db healthcheck.sh --connect --innodb_initialized && exit 0; sleep 2; done
+          docker logs mil05c-db
+          exit 1
+      - name: Catalogo y Mayor MariaDB
+        env:
+          MIL05C_LAB: aislado-3399
+        run: node scripts/ci/mil-cont05c/mariadb.mjs
+      - run: node scripts/ci/mil-cont05c/validar.mjs
+      - uses: actions/upload-artifact@v4.6.2
+        if: always()
+        with:
+          name: mil-cont05c-pruebas
+          path: artifacts/mil-cont05c/
+          if-no-files-found: warn
+  visual:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4.2.2
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4.4.0
+        with:
+          node-version: '22'
+          cache: npm
+      - run: npm ci --no-audit --no-fund
+      - run: npm install --no-save --ignore-scripts playwright
+      - name: Vista sintetica con motor real
+        env:
+          PLAYWRIGHT_MODULE: ${{ github.workspace }}/node_modules/playwright/index.mjs
+        run: node scripts/ci/mil-cont05c/visual.mjs
+      - uses: actions/upload-artifact@v4.6.2
+        if: always()
+        with:
+          name: mil-cont05c-visual
+          path: artifacts/mil-cont05c-visual/
+          if-no-files-found: warn

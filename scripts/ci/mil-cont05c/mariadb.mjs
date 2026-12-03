@@ -1,0 +1,11 @@
+import mysql from 'mysql2/promise';
+import {createHash} from 'node:crypto';
+import {spawnSync} from 'node:child_process';
+import assert from 'node:assert/strict';
+if(process.env.CI!=='true'||process.env.MIL05C_LAB!=='aislado-3399')throw Error('Solo MariaDB de CI desechable');
+const c=await mysql.createConnection({host:'127.0.0.1',port:3399,user:'root',password:''});
+const [[r]]=await c.query('SELECT VERSION() v,@@port p,@@datadir d,@@foreign_key_checks fk,@@check_constraint_checks ck');await c.end();
+assert.match(r.v,/^11\.8\.9-MariaDB/);assert.equal(Number(r.p),3399);assert.equal(Number(r.fk),1);assert.equal(Number(r.ck),1);
+const hash=createHash('sha256').update(String(r.d)).digest('hex');
+const env={...process.env,MIL_BAN01_LAB_ID:'qa-desechable-ban01',MIL_BAN01_DATADIR_SHA256:hash,MIL_BAN03_LAB_ID:'qa-desechable-ban03',MIL_BAN03_DATADIR_SHA256:hash};
+const p=spawnSync(process.execPath,['node_modules/vitest/vitest.mjs','run','src/lib/contabilidad/bancos.db.test.ts','src/lib/contabilidad/bancos-mayor.db.test.ts','--no-file-parallelism','--reporter=default','--reporter=json','--outputFile=artifacts/mil-cont05c/mariadb.json'],{env,stdio:'inherit'});if(p.status!==0)throw Error(`Pruebas MariaDB: ${p.status}`);

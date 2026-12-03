@@ -1,0 +1,8 @@
+{
+  "version": "LAB-1",
+  "movimientos": [
+    {"empresa":"QA","entidad":"LIBRO1","cuenta":"BANCO1","id":"DEP-01","fecha":"2026-11-01","importe":"100.00","tipo":"DEPOSITO","referencia":"R01"},
+    {"empresa":"QA","entidad":"LIBRO1","cuenta":"BANCO1","id":"CHE-01","fecha":"2026-11-02","importe":"-40.01","tipo":"CHEQUE","referencia":"R02"},
+    {"empresa":"QA","entidad":"LIBRO1","cuenta":"BANCO1","id":"COM-01","fecha":"2026-11-03","importe":"-2.00","tipo":"COMISION","referencia":"R03"}
+  ]
+}
