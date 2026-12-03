@@ -1,5 +1,4 @@
 import { describe, expect, it } from 'vitest';
-// @ts-expect-error módulo .mjs de CI sin tipos (patrón ya usado en canecas)
 import { scanBoundaries, OPERATIONAL_IN_LAB } from '../../../../scripts/ci/pricesmart-boundaries/scan.mjs';
 
 // PRICESMART CIERRE-03 (E1) — guarda BLOQUEANTE de límites operativo ↔ laboratorio (reglas R1–R7 de CIERRE-03-SEPARACION-OPERATIVO-LAB.md).

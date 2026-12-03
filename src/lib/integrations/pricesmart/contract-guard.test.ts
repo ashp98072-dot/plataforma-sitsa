@@ -1,6 +1,5 @@
 import { describe, expect, it } from 'vitest';
 import fs from 'node:fs';
-// @ts-expect-error módulo .mjs de CI sin tipos (patrón ya usado en canecas)
 import { buildManifest, compareManifest } from '../../../../scripts/ci/pricesmart-boundaries/contract-guard.mjs';
 
 // PRICESMART CIERRE-03 — guarda de rutas y contratos (ver contract-guard.mjs). Falla si cambia, aparece o desaparece cualquier ruta M2M, método HTTP, SQL, OpenAPI, Postman, material de infraestructura
