@@ -51,7 +51,7 @@ export function parseDependencies(file, source) {
       const s = literal(n.moduleReference.expression); if (s !== undefined) deps.push({ spec: s, typeOnly: n.isTypeOnly, kind: 'require' });
     } else if (ts.isCallExpression(n)) {
       if (n.expression.kind === ts.SyntaxKind.ImportKeyword) { const s = literal(n.arguments[0]); if (s !== undefined) deps.push({ spec: s, typeOnly: false, kind: 'dynamic' }); else opaque.push(sf.getLineAndCharacterOfPosition(n.getStart()).line + 1); }
-      else if (ts.isIdentifier(n.expression) && n.expression.text === 'require') { const s = literal(n.arguments[0]); if (s !== undefined) deps.push({ spec: s, typeOnly: false, kind: 'require' }); }
+      else if (ts.isIdentifier(n.expression) && n.expression.text === 'require') { const s = literal(n.arguments[0]); if (s !== undefined) deps.push({ spec: s, typeOnly: false, kind: 'require' }); else opaque.push(sf.getLineAndCharacterOfPosition(n.getStart()).line + 1); }
     } else if (ts.isImportTypeNode(n)) {
       const a = n.argument; const s = ts.isLiteralTypeNode(a) ? literal(a.literal) : undefined; if (s !== undefined) deps.push({ spec: s, typeOnly: true, kind: 'import-type' });
     }
@@ -79,10 +79,12 @@ export function scanBoundaries(root = process.cwd()) {
     if (direct && !isLab(f)) for (const line of opaque) add({ rule: 'R8', from: f, to: `importación dinámica no literal (línea ${line})` });
     if (direct && !isLab(f) && LAB_FLAG.test(src)) add({ rule: 'R7', from: f, to: 'bandera de laboratorio' });
   }
-  // Dependencias INDIRECTAS (R1i): desde cada archivo NO laboratorio de `src/` que NO sea PriceSmart (rutas, instrumentación, bibliotecas ajenas) se recorre el grafo de VALORES (importaciones, reexportaciones y dinámicas);
-  // se registra cada archivo de laboratorio alcanzado por un camino cuyos pasos previos no sean de laboratorio (no se entra en el laboratorio: ya se cruzó la frontera).
+  // Se cubren los archivos de `src/` FUERA del alcance directo (una importación directa a `lab-demo/` desde ellos es R1/R5, no pasa por R1i) y los archivos operativos de PriceSmart entre sí (R1i).
+  // Desde cada archivo NO laboratorio se recorre el grafo de VALORES (importaciones, reexportaciones, dinámicas y require con literal) y se registra cada archivo de laboratorio alcanzado por un camino
+  // cuyos pasos previos no sean de laboratorio (no se entra en el laboratorio: ya se cruzó la frontera).
+  const directSet = new Set(files);
   for (const entry of all) {
-    if (isLab(entry) || inPs(entry)) continue;
+    if (isLab(entry)) continue;
     const seen = new Set([entry]); const queue = [[entry]]; const crossings = new Map();
     while (queue.length) {
       const p = queue.shift(); const cur = p[p.length - 1];
@@ -92,7 +94,10 @@ export function scanBoundaries(root = process.cwd()) {
         queue.push([...p, nx]);
       }
     }
-    for (const [lab, p] of crossings) if (p.length > 2) add({ rule: 'R1i', from: entry, to: lab, via: p.slice(1, -1).join(' -> ') });   // directo (p.length 2) ya es R1/R5
+    for (const [lab, p] of crossings) {
+      if (p.length === 2) { if (!directSet.has(entry)) add({ rule: entry.startsWith('src/app/') ? 'R5' : 'R1', from: entry, to: lab, kind: 'fuera-del-alcance-directo' }); }   // los directos del alcance ya se registraron arriba
+      else add({ rule: 'R1i', from: entry, to: lab, via: p.slice(1, -1).join(' -> ') });
+    }
   }
   // Ciclos de importación de VALOR (Tarjan) dentro del alcance de PriceSmart: `import type` se borra al compilar y no cuenta.
   const scope = new Set(files); let index = 0; const idx = new Map(); const low = new Map(); const stack = []; const on = new Set(); const cycles = [];

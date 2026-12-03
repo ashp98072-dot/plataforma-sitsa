@@ -89,6 +89,31 @@ describe('CIERRE-03 F-C03-04: la guarda DETECTA nuevas violaciones (pruebas nega
     const v = scanTree('indirect', { ...base, [`${PS}/runtime.ts`]: "export const h = () => import('./lab-demo/secret');", 'src/lib/otra.ts': "export { h } from '@/lib/integrations/pricesmart/runtime';", 'src/app/api/otra/route.ts': "import { h } from '@/lib/otra';\nexport const GET = h;" });
     expect(v).toContain(`R1i|src/app/api/otra/route.ts|${LAB}`); expect(v).toContain(`R1i|src/lib/otra.ts|${LAB}`);
   });
+  it('F-C03-04 residual: un import DIRECTO a lab-demo desde un archivo FUERA del alcance directo de PriceSmart (ni R1i ni el alcance lo veían) se detecta como R1; desde una ruta ajena, como R5', () => {
+    const v = scanTree('fuera-alcance', { ...base,
+      'src/lib/otra-biblioteca.ts': "import { x } from '@/lib/integrations/pricesmart/lab-demo/secret';
+export const y = x;",
+      'src/lib/multilinea.ts': "export {
+  x as z,
+} from '@/lib/integrations/pricesmart/lab-demo/secret';",
+      'src/lib/dinamica.ts': "export const load = () => import('@/lib/integrations/pricesmart/lab-demo/secret');",
+      'src/app/api/ajena/route.ts': "import { x } from '@/lib/integrations/pricesmart/lab-demo/secret';
+export const GET = () => x;" });
+    for (const f of ['src/lib/otra-biblioteca.ts', 'src/lib/multilinea.ts', 'src/lib/dinamica.ts']) expect(v).toContain(`R1|${f}|${LAB}`);
+    expect(v).toContain(`R5|src/app/api/ajena/route.ts|${LAB}`);
+  });
+  it('require NO literal es R8 (no analizable), igual que import() no literal', () => {
+    const v = scanTree('require-opaco', { [`${PS}/r.ts`]: "declare const n: string;
+export const m = require(n);" });
+    expect(v.some((k: string) => k.startsWith(`R8|${PS}/r.ts`))).toBe(true);
+    expect(parseDependencies('x.ts', "const a = require('./lit');
+const b = require(nombre);").opaque).toEqual([2]);
+  });
+  it('dependencia operativa INDIRECTA dentro de PriceSmart (a → b → lab-demo): b es R1 y a es R1i', () => {
+    const v = scanTree('op-indirecta', { ...base, [`${PS}/b.ts`]: "export { x } from './lab-demo/secret';", [`${PS}/a.ts`]: "import { x } from './b';
+export const y = x;" });
+    expect(v).toContain(`R1|${PS}/b.ts|${LAB}`); expect(v).toContain(`R1i|${PS}/a.ts|${LAB}`);
+  });
   it('R3: ciclo de importaciones de valor (y un ciclo solo de tipos NO cuenta)', () => {
     expect(scanTree('cycle', { [`${PS}/a.ts`]: "import { b } from './b';\nexport const a = () => b;", [`${PS}/b.ts`]: "import { a } from './a';\nexport const b = () => a;" }).some((k: string) => k.startsWith('R3|'))).toBe(true);
     expect(scanTree('cycle-type', { [`${PS}/a.ts`]: "import type { B } from './b';\nexport type A = B;", [`${PS}/b.ts`]: "import type { A } from './a';\nexport type B = A;" })).toEqual([]);
