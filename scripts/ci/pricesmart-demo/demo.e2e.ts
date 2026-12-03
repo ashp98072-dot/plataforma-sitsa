@@ -13,7 +13,7 @@ import { programarSolicitud, tomarEnRevisionSolicitud } from "@/lib/tms/solicitu
 import { mariaDbOrderRepository } from "../../../src/lib/integrations/pricesmart/mariadb-repository";
 import { labContract } from "../../../src/lib/integrations/pricesmart/lab-demo/contract";
 import { labCipher } from "../../../src/lib/integrations/pricesmart/lab-demo/lab-crypto";
-import { claimMarker, createTmsLinker } from "../../../src/lib/integrations/pricesmart/lab-demo/tms-link";
+import { claimMarker, createTmsLinker } from "../../../src/lib/integrations/pricesmart/tms-link/tms-link";
 import { requestBindingDigest } from "../../../src/lib/integrations/pricesmart/m2m-security";
 import type { Operation } from "../../../src/lib/integrations/pricesmart/security-contracts";
 

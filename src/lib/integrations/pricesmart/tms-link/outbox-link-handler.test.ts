@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import { createLinkOutboxHandler } from './outbox-link-handler';
-import { labDemoGate, LAB_DEMO_FLAG } from './gate';
-import { labVerifier, LAB_EVIDENCE_HEADER } from './lab-crypto';
+import { labDemoGate, LAB_DEMO_FLAG } from '../lab-gate';
+import { labVerifier, LAB_EVIDENCE_HEADER } from '../lab-demo/lab-crypto';
 import { createM2MSecurity, requestBindingDigest } from '../m2m-security';
 import { REVIEWED_KMS_ADAPTERS } from '../kms-provider-selection';
 import type { OutboxEvent } from '../outbox';

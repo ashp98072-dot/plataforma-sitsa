@@ -1,6 +1,6 @@
 import { NextResponse } from "next/server";
 import { requireTenantProgramacionExportar } from "@/lib/tenant";
-import { consultarKpiPriceSmart, KpiInputError } from "@/lib/integrations/pricesmart/lab-demo/kpi-entry";
+import { consultarKpiPriceSmart, KpiInputError } from "@/lib/integrations/pricesmart/kpi/kpi-entry";
 
 /**
  * PRICESMART KPI (laboratorio/sandbox) — consulta y exportación INTERNA de indicadores. Solo personal autenticado con permiso de exportar Programación; la empresa sale de la sesión (nunca del navegador).

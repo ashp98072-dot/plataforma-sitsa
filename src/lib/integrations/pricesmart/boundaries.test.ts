@@ -10,35 +10,6 @@ import { scanBoundaries, parseDependencies, OPERATIONAL_IN_LAB } from '../../../
 const PS = 'src/lib/integrations/pricesmart';
 type Debt = { rule: string; from: string; to: string; motivo: string };
 const DEUDA: Debt[] = [
-  { rule: 'R1', from: `${PS}/runtime.ts`, to: `${PS}/lab-demo/autoinstall.ts`, motivo: 'D1: instalación perezosa del manejador de laboratorio (P2: se conserva). Etapa E6' },
-  { rule: 'R1', from: `${PS}/readiness-diagnostic.ts`, to: `${PS}/lab-demo/gate.ts`, motivo: 'D2: lectura pura de entorno. Etapa E6' },
-  { rule: 'R1', from: `${PS}/homologation/synthetic-providers.ts`, to: `${PS}/lab-demo/contract.ts`, motivo: 'D3: proveedores sintéticos dentro de homologation/. Etapa E5' },
-  { rule: 'R1', from: `${PS}/homologation/synthetic-providers.ts`, to: `${PS}/lab-demo/lab-crypto.ts`, motivo: 'D3. Etapa E5' },
-  { rule: 'R1', from: `${PS}/lab-demo/ops-view.ts`, to: `${PS}/lab-demo/composition.ts`, motivo: 'D14 (hallazgo de E0): la vista operativa que usan las rutas importa `labDemoGate` de la composición de laboratorio. Etapa E4' },
-  { rule: 'R1', from: `${PS}/lab-demo/tms-link.ts`, to: `${PS}/lab-demo/contract.ts`, motivo: 'D15 (hallazgo de E0): el enlace al TMS usa el contrato de laboratorio. Etapa E3' },
-  { rule: 'R7', from: `${PS}/runtime.ts`, to: 'bandera de laboratorio', motivo: 'D1 (menciona la bandera). Etapa E6' },
-  { rule: 'R7', from: `${PS}/composition-config.ts`, to: 'bandera de laboratorio', motivo: 'rechaza la bandera de laboratorio en producción (guarda; no la activa). Revisar en E6' },
-  { rule: 'R7', from: `${PS}/homologation-sandbox.ts`, to: 'bandera de laboratorio', motivo: 'guarda de homologación que exige que la bandera NO esté (no la activa). Revisar en E6' },
-  { rule: 'R7', from: `${PS}/homologation/providers.ts`, to: 'bandera de laboratorio', motivo: 'ídem: guarda. Revisar en E6' },
-  { rule: 'R7', from: `${PS}/homologation/runtime.ts`, to: 'bandera de laboratorio', motivo: 'ídem: guarda. Revisar en E6' },
-  { rule: 'R1i', from: 'src/app/api/admin/pricesmart/readiness/route.ts', to: `${PS}/lab-demo/gate.ts`, motivo: 'D2 indirecta (ruta → readiness-diagnostic → lab-demo/gate). Etapa E6' },
-  { rule: 'R1i', from: 'src/app/api/empresas/[slug]/tms/solicitudes-clientes/pricesmart/cancelacion/route.ts', to: `${PS}/lab-demo/composition.ts`, motivo: 'D14 indirecta (ruta → ops-view → composition). Etapa E4' },
-  { rule: 'R1i', from: 'src/app/api/empresas/[slug]/tms/solicitudes-clientes/pricesmart/reconocer/route.ts', to: `${PS}/lab-demo/composition.ts`, motivo: 'D14 indirecta. Etapa E4' },
-  { rule: 'R1i', from: 'src/app/api/empresas/[slug]/tms/solicitudes-clientes/pricesmart/route.ts', to: `${PS}/lab-demo/composition.ts`, motivo: 'D14 indirecta. Etapa E4' },
-  { rule: 'R1i', from: 'src/app/api/integrations/pricesmart/v1/orders/[externalOrderId]/cancellation-requests/route.ts', to: `${PS}/lab-demo/autoinstall.ts`, motivo: 'D1 indirecta (ruta M2M → runtime → autoinstall; instalación perezosa, P2 se conserva). Etapa E6' },
-  { rule: 'R1i', from: 'src/app/api/integrations/pricesmart/v1/orders/[externalOrderId]/route.ts', to: `${PS}/lab-demo/autoinstall.ts`, motivo: 'D1 indirecta. Etapa E6' },
-  { rule: 'R1i', from: 'src/app/api/integrations/pricesmart/v1/orders/route.ts', to: `${PS}/lab-demo/autoinstall.ts`, motivo: 'D1 indirecta. Etapa E6' },
-  { rule: 'R1i', from: 'src/instrumentation.ts', to: `${PS}/lab-demo/autoinstall.ts`, motivo: 'D1/D13 indirecta (instrumentation → homologation/boot → runtime → autoinstall). Etapa E6' },
-  { rule: 'R1i', from: 'src/instrumentation.ts', to: `${PS}/lab-demo/contract.ts`, motivo: 'D3 indirecta (instrumentation → homologation → synthetic-providers → lab-demo/contract). Etapa E5' },
-  { rule: 'R1i', from: 'src/instrumentation.ts', to: `${PS}/lab-demo/lab-crypto.ts`, motivo: 'D3 indirecta. Etapa E5' },
-  { rule: 'R1i', from: `${PS}/homologation/boot.ts`, to: `${PS}/lab-demo/autoinstall.ts`, motivo: 'D1 indirecta interna (boot → runtime → autoinstall). Etapa E6' },
-  { rule: 'R1i', from: `${PS}/homologation/boot.ts`, to: `${PS}/lab-demo/contract.ts`, motivo: 'D3 indirecta interna (boot → … → synthetic-providers → contract). Etapa E5' },
-  { rule: 'R1i', from: `${PS}/homologation/boot.ts`, to: `${PS}/lab-demo/lab-crypto.ts`, motivo: 'D3 indirecta interna. Etapa E5' },
-  { rule: 'R1i', from: `${PS}/homologation/providers.ts`, to: `${PS}/lab-demo/contract.ts`, motivo: 'D3 indirecta interna (providers → synthetic-providers). Etapa E5' },
-  { rule: 'R1i', from: `${PS}/homologation/providers.ts`, to: `${PS}/lab-demo/lab-crypto.ts`, motivo: 'D3 indirecta interna. Etapa E5' },
-  { rule: 'R1i', from: `${PS}/homologation/runtime.ts`, to: `${PS}/lab-demo/autoinstall.ts`, motivo: 'D1 indirecta interna (runtime de homologación → runtime → autoinstall). Etapa E6' },
-  { rule: 'R1i', from: `${PS}/homologation/runtime.ts`, to: `${PS}/lab-demo/contract.ts`, motivo: 'D3/D15 indirecta interna (→ tms-link → contract). Etapas E3/E5' },
-  { rule: 'R1i', from: `${PS}/runtime-assembly.ts`, to: `${PS}/lab-demo/autoinstall.ts`, motivo: 'D1 indirecta interna (runtime-assembly → runtime → autoinstall). Etapa E6' },
 ];
 const k = (v: { rule: string; from: string; to: string }) => `${v.rule}|${v.from}|${v.to}`;
 const report = scanBoundaries(process.cwd());
@@ -54,11 +25,12 @@ describe('CIERRE-03 E1: límites operativo ↔ laboratorio (guarda bloqueante)',
     const obsoletas = DEUDA.filter((d) => !actual.has(k(d))).map(k);
     expect(obsoletas, `Entradas de deuda que ya no existen: ${obsoletas.join(', ')}`).toEqual([]);
   });
-  it('los archivos operativos que aún viven en lab-demo/ no aumentan (deuda de nombre D4/D5, etapas E3/E4)', () => {
-    expect([...OPERATIONAL_IN_LAB].sort()).toEqual([
-      `${PS}/lab-demo/cancellation-resolution.ts`, `${PS}/lab-demo/kpi-entry.ts`, `${PS}/lab-demo/link-retry.ts`,
-      `${PS}/lab-demo/ops-view.ts`, `${PS}/lab-demo/outbox-link-handler.ts`, `${PS}/lab-demo/tms-link.ts`,
-    ]);
+  it('E3/E4/E5: ningún archivo operativo vive ya en lab-demo/ (tms-link/, operacion/, kpi/) y el laboratorio no vuelve a alojar uno', () => {
+    expect([...OPERATIONAL_IN_LAB]).toEqual([]);
+    const enLab = fs.readdirSync(`${PS}/lab-demo`);
+    for (const f of ['tms-link.ts', 'link-retry.ts', 'outbox-link-handler.ts', 'ops-view.ts', 'cancellation-resolution.ts', 'kpi-entry.ts', 'gate.ts']) expect(enLab, f).not.toContain(f);
+    for (const [dir, f] of [['tms-link', 'tms-link.ts'], ['tms-link', 'link-retry.ts'], ['tms-link', 'outbox-link-handler.ts'], ['operacion', 'ops-view.ts'], ['operacion', 'cancellation-resolution.ts'], ['kpi', 'kpi-entry.ts']]) expect(fs.existsSync(`${PS}/${dir}/${f}`), `${dir}/${f}`).toBe(true);
+    expect(fs.existsSync(`${PS}/lab-demo/synthetic-providers.ts`)).toBe(true); expect(fs.existsSync(`${PS}/homologation/synthetic-providers.ts`)).toBe(false);
   });
   it('el escáner ve el código (no pasa en vacío)', () => { expect(report.files).toBeGreaterThan(40); expect(report.edges).toBeGreaterThan(100); });
 });

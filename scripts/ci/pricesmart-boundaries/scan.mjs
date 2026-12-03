@@ -10,10 +10,7 @@ import ts from 'typescript';
 const PS = 'src/lib/integrations/pricesmart';
 const LAB_FLAG = /SINTETICO-LOCAL-SIN-PRODUCCION|PRICESMART_LAB_/;
 // Archivos de `lab-demo/` que en realidad son OPERATIVOS (D4/D5): no cuentan como «laboratorio»; su nombre/ubicación es deuda de E3/E4.
-export const OPERATIONAL_IN_LAB = [
-  `${PS}/lab-demo/tms-link.ts`, `${PS}/lab-demo/link-retry.ts`, `${PS}/lab-demo/outbox-link-handler.ts`,
-  `${PS}/lab-demo/ops-view.ts`, `${PS}/lab-demo/cancellation-resolution.ts`, `${PS}/lab-demo/kpi-entry.ts`,
-];
+export const OPERATIONAL_IN_LAB = [];   // CIERRE-03 E3/E4: los archivos operativos ya no viven en lab-demo/ (tms-link/, operacion/, kpi/)
 const norm = (p) => p.split(path.sep).join('/');
 const isTest = (f) => /\.test\.tsx?$/.test(f) || f.includes('/__tests__/');
 export const isLab = (f) => f.startsWith(`${PS}/lab-demo/`) && !OPERATIONAL_IN_LAB.includes(f);

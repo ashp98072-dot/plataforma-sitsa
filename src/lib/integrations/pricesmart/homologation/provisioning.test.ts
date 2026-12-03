@@ -170,7 +170,8 @@ describe('API-26 aislamiento estático', () => {
   const strip = (t: string) => t.replace(/\/\/.*$/gm, '').replace(/\/\*[\s\S]*?\*\//g, '');
   it('el runtime de homologación NO importa el verificador/cifrado de laboratorio ni su compuerta; de lab-demo solo toma la vinculación al TMS; no lee process.env ni la variable de laboratorio', () => {
     const t = strip(readFileSync(path.join(__dirname, 'runtime.ts'), 'utf8'));
-    const labImports = [...t.matchAll(/from '\.\.\/lab-demo\/([a-z-]+)'/g)].map((m) => m[1]).sort(); expect(labImports).toEqual(['link-retry', 'outbox-link-handler', 'tms-link']);
+    const labImports = [...t.matchAll(/from '\.\.\/tms-link\/([a-z-]+)'/g)].map((m) => m[1]).sort(); expect(labImports).toEqual(['link-retry', 'outbox-link-handler', 'tms-link']);
+    expect(t).not.toMatch(/from '\.\.\/lab-demo\//);   // CIERRE-03 E3: la vinculación al TMS vive en tms-link/; el runtime de homologación ya no importa NADA de lab-demo/
     expect(t).not.toMatch(/lab-crypto|lab-key-provider|lab-kms-client|lab-demo\/(composition|gate|autoinstall)|x-lab-evidence|PRICESMART_LAB_DEMO|labVerifier|labCipher|process\.env/);
   });
   it('NADA invoca hoy el runtime de homologación (ni rutas ni otros módulos): solo sus pruebas', () => {

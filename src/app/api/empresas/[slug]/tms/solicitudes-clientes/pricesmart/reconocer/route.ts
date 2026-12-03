@@ -1,7 +1,7 @@
 import { NextResponse } from "next/server";
 import { z } from "zod";
 import { requireTenantProgramacion } from "@/lib/tenant";
-import { reconocerVinculacion } from "@/lib/integrations/pricesmart/lab-demo/ops-view";
+import { reconocerVinculacion } from "@/lib/integrations/pricesmart/operacion/ops-view";
 
 const schema = z.object({ id: z.string().regex(/^[0-9A-Fa-f]{32}$/) }).strict();
 

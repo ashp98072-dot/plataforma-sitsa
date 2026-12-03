@@ -9,9 +9,9 @@ import { mariaDbOutboxStore } from '../outbox-mariadb';
 import { DEFAULT_OUTBOX_POLICY, OutboxDispatcher, type OutboxLogEntry, type OutboxPolicy, type OutboxRunSummary } from '../outbox';
 import type { OrderContractOptions } from '../contracts';
 import type { EvidenceVerifier } from '../security-contracts';
-import { createLinkRetry } from '../lab-demo/link-retry';
-import { createTmsLinker } from '../lab-demo/tms-link';
-import { createLinkOutboxHandler } from '../lab-demo/outbox-link-handler';
+import { createLinkRetry } from '../tms-link/link-retry';
+import { createTmsLinker } from '../tms-link/tms-link';
+import { createLinkOutboxHandler } from '../tms-link/outbox-link-handler';
 import { homologationGate } from './gate';
 
 // PRICESMART API-26 — COMPOSICIÓN del sandbox de HOMOLOGACIÓN (host dedicado, base y aplicación en loopback). Reutiliza SIN reconstruir: puertos de seguridad M2M (security-mariadb), repositorio cifrado

@@ -1,9 +1,9 @@
 import type { RowDataPacket } from 'mysql2/promise';
 import { getPool } from '@/lib/db';
 import { isSandboxVerifiedPool } from '@/lib/sandbox-db';
-import { compuertaOperacion, contextoAuditoria, esSinTablas, evaluarEntornoOperacion, type EntornoOperacion } from '../operacion/entorno';
-import { reconocerVinculacionTx } from '../operacion/reconocimiento';
-import { sigueLibre } from '../operacion/indicador-restauracion';
+import { compuertaOperacion, contextoAuditoria, esSinTablas, evaluarEntornoOperacion, type EntornoOperacion } from './entorno';
+import { reconocerVinculacionTx } from './reconocimiento';
+import { sigueLibre } from './indicador-restauracion';
 import { resolveCancellation, CANCELLATION_RESOLUTIONS, NOTE_MAX, type CancellationResolution, type ResolveCancellationResult } from './cancellation-resolution';
 
 export { CANCELLATION_RESOLUTIONS, NOTE_MAX };   // las rutas de Operaciones solo importan ESTE módulo (guardián de límites: contract.test.ts)

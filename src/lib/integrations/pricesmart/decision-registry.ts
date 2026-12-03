@@ -46,7 +46,7 @@ export const DECISIONS: readonly DecisionEntry[] = Object.freeze([
   {
     id: 'D06', title: 'Contrato definitivo de la orden (diccionario de datos)', status: 'PROPOSED', owner: 'AMBOS',
     blocks: ['Solo existe el contrato provisional `lab-demo-1` (laboratorio); ningún diccionario `RATIFIED` es aceptado sin D06 en las decisiones ratificadas'],
-    seams: ['src/lib/integrations/pricesmart/order-contract-dictionary.ts', 'src/lib/integrations/pricesmart/lab-demo/contract.ts', 'src/lib/integrations/pricesmart/contracts.ts', 'src/lib/integrations/pricesmart/lab-demo/tms-link.ts'],
+    seams: ['src/lib/integrations/pricesmart/order-contract-dictionary.ts', 'src/lib/integrations/pricesmart/lab-demo/contract.ts', 'src/lib/integrations/pricesmart/contracts.ts', 'src/lib/integrations/pricesmart/tms-link/tms-link.ts'],
     builtWithoutAnswer: ['Compilador de diccionarios declarativos a validador + identidad de contenido (idempotencia) con límites, Unicode, fechas y duplicados probados', 'Equivalencia demostrada entre `lab-demo-1` declarativo y el esquema de laboratorio', 'Límites del TMS (`TMS_LIMITS`) comprobados contra el código real'],
     questions: [
       { id: 'D06-1', text: 'Entregar el diccionario de datos de la orden: cada campo con nombre, tipo, obligatoriedad, longitud máxima, formato y ejemplo.', why: 'Es la entrada del compilador declarativo; con él el contrato definitivo es datos + pruebas, no código nuevo.' },
@@ -71,7 +71,7 @@ export const DECISIONS: readonly DecisionEntry[] = Object.freeze([
   {
     id: 'D09', title: 'Cancelación pedida por PriceSmart', status: 'PROPOSED', owner: 'AMBOS',
     blocks: ['La cancelación nunca es automática (`automatic:false`): solo se registra la solicitud y se informa una evaluación; no se cancela el plan ni se modifica la solicitud del TMS'],
-    seams: ['src/lib/integrations/pricesmart/tms-contract-proposal.ts', 'src/lib/integrations/pricesmart/lab-demo/tms-link.ts', 'src/lib/integrations/pricesmart/contracts.ts'],
+    seams: ['src/lib/integrations/pricesmart/tms-contract-proposal.ts', 'src/lib/integrations/pricesmart/tms-link/tms-link.ts', 'src/lib/integrations/pricesmart/contracts.ts'],
     builtWithoutAnswer: ['Evaluación pura por estado real del TMS con 7 veredictos y cancelación antes/después de vincular probada con MariaDB real'],
     questions: [
       { id: 'D09-1', text: '¿Pedirán la cancelación con un POST a un recurso de solicitudes de cancelación (nuestro diseño actual) o exigen DELETE sobre la orden?', why: 'DELETE obligaría a un manejador nuevo con otra semántica de idempotencia.' },

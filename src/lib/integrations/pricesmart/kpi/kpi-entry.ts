@@ -2,8 +2,8 @@
 // Fuera de un sandbox/laboratorio NO opera: el esquema debe llamarse `sandbox_api02_*` y las tablas de PriceSmart deben existir; en producción (sin ellas) responde `{ enabled: false }` sin consultar nada de PriceSmart.
 // No es un endpoint público ni define el mecanismo de entrega a PriceSmart (SFTP, Data, API): eso sigue pendiente de acuerdo.
 import { getPool } from '@/lib/db';
-import { kpiToCsv, type KpiRow } from '../kpi/kpi-model';
-import { KpiInputError, loadKpiRows, type KpiFilters } from '../kpi/kpi-source';
+import { kpiToCsv, type KpiRow } from './kpi-model';
+import { KpiInputError, loadKpiRows, type KpiFilters } from './kpi-source';
 
 export type KpiResult = { enabled: false } | { enabled: true; rows: KpiRow[]; csv: string };
 export const kpiEnabledSchema = (): string | null => { const s = String(process.env.DB_NAME ?? ''); return /^sandbox_api02_[a-z0-9_]+$/.test(s) ? s : null; };

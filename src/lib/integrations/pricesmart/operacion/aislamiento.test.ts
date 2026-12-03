@@ -17,7 +17,7 @@ describe('CIERRE-02 aislamiento estático', () => {
     }
   });
   it('la vista de Operaciones usa la compuerta de CIERRE-02, no la del laboratorio', () => {
-    const t = read(path.join(pricesmart, 'lab-demo', 'ops-view.ts'));
+    const t = read(path.join(pricesmart, 'operacion', 'ops-view.ts'));
     expect(t).not.toMatch(/labDemoGate|from '\.\/composition'|from '\.\/gate'/);
     expect(t).toMatch(/compuertaOperacion\('LECTURA'|compuerta\('LECTURA'\)/); expect(t.match(/compuerta\('ESCRITURA'\)/g)?.length).toBe(2);
     expect(t).not.toMatch(/registrarAuditoria\(/);   // H13: ninguna auditoría fuera de una transacción

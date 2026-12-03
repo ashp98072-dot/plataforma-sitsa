@@ -1,7 +1,7 @@
 import { NextResponse } from "next/server";
 import { z } from "zod";
 import { requireTenantProgramacion } from "@/lib/tenant";
-import { CANCELLATION_RESOLUTIONS, NOTE_MAX, resolverCancelacionPriceSmart } from "@/lib/integrations/pricesmart/lab-demo/ops-view";
+import { CANCELLATION_RESOLUTIONS, NOTE_MAX, resolverCancelacionPriceSmart } from "@/lib/integrations/pricesmart/operacion/ops-view";
 
 const schema = z.object({ solicitudId: z.number().int().positive(), resolucion: z.enum(CANCELLATION_RESOLUTIONS), nota: z.string().max(NOTE_MAX).optional() }).strict();
 

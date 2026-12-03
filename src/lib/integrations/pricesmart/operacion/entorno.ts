@@ -1,5 +1,5 @@
 import type { RowDataPacket } from 'mysql2/promise';
-import { labDemoGate } from '../lab-demo/gate';
+import { labDemoGate } from '../lab-gate';
 import { homologationGate } from '../homologation/gate';
 import { leerIndicadorRestauracion, type FsIndicador } from './indicador-restauracion';
 

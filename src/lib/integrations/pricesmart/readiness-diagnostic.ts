@@ -1,5 +1,5 @@
 import { isPriceSmartHandlerInstalled } from './runtime-state';
-import { labDemoGate } from './lab-demo/gate';
+import { labDemoGate } from './lab-gate';
 import { REQUIRED_DECISIONS, parseRuntimeConfig } from './runtime-config';
 import { COMPOSITION_ENV_VARIABLES, parseCompositionConfig } from './composition-config';
 import { KMS_ENV_VARIABLES } from './kms-config';

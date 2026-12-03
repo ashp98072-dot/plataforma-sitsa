@@ -2,7 +2,6 @@
 // Este archivo no lee variables de entorno, no abre conexiones y no contiene ningún verificador criptográfico (D02 PENDIENTE). Una composición administrativa (pool sandbox
 // verificado + EvidencePort/EvidenceVerifier ratificados + puertos de seguridad) la instala con `installPriceSmartHandler`. Solo en un laboratorio local aislado, la bandera
 // explícita PRICESMART_LAB_DEMO activa `lab-demo/autoinstall.ts` (ver ahí las condiciones).
-import { autoInstallLabDemo } from './lab-demo/autoinstall';
 import { rolProceso } from '@/lib/proceso-rol';
 import { installPriceSmartHandler, isPriceSmartHandlerInstalled, state, type PriceSmartHandler } from './runtime-state';
 export { installPriceSmartHandler, isPriceSmartHandlerInstalled };
@@ -21,8 +20,8 @@ export async function handlePriceSmart(request: Request): Promise<Response> {
   if (rolProceso() !== 'GENERAL') return notFound();
   if (!state.handler) {
     // Una sola instalación, compartida por solicitudes simultáneas (si no, la segunda vería «sin manejador» y recibiría 503 durante el arranque).
-    state.lab ??= autoInstallLabDemo().catch(() => false);
-    await state.lab;
+    // CIERRE-03 E6: la instalación de laboratorio llega por un gancho REGISTRADO al arrancar (lab-registration → lab-demo/lab-entry); sin gancho no hay nada que instalar (503 DISABLED).
+    if (state.hooks) { state.lab ??= state.hooks.install().catch(() => false); await state.lab; }
   }
   const handler = state.handler;
   if (!handler) return disabled();

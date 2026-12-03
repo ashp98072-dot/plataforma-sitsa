@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
-import { classify, DEFAULT_RETRY_POLICY } from './link-retry';
-import { createTmsLinker } from './tms-link';
-import { createLinkOutboxHandler } from './outbox-link-handler';
+import { classify, DEFAULT_RETRY_POLICY } from '../tms-link/link-retry';
+import { createTmsLinker } from '../tms-link/tms-link';
+import { createLinkOutboxHandler } from '../tms-link/outbox-link-handler';
 
 vi.mock('@/lib/auditoria', () => ({ registrarAuditoria: vi.fn(), registrarAuditoriaTx: vi.fn() }));
 

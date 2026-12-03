@@ -7,8 +7,8 @@ import { crearSolicitudCliente } from "@/lib/tms/solicitudes-cliente";
 import { mariaDbOrderRepository } from "../../../src/lib/integrations/pricesmart/mariadb-repository";
 import { labContract } from "../../../src/lib/integrations/pricesmart/lab-demo/contract";
 import { labCipher } from "../../../src/lib/integrations/pricesmart/lab-demo/lab-crypto";
-import { createTmsLinker, claimMarker } from "../../../src/lib/integrations/pricesmart/lab-demo/tms-link";
-import { createLinkRetry, type RetryPolicy } from "../../../src/lib/integrations/pricesmart/lab-demo/link-retry";
+import { createTmsLinker, claimMarker } from "../../../src/lib/integrations/pricesmart/tms-link/tms-link";
+import { createLinkRetry, type RetryPolicy } from "../../../src/lib/integrations/pricesmart/tms-link/link-retry";
 import { INTEGRATION, API, BASE, cancel, connect, empresas, get, labKey, labOrder, post, scopeFull, uid, type Key, type Row } from "./e2e-support";
 
 let ctx: Awaited<ReturnType<typeof connect>>;

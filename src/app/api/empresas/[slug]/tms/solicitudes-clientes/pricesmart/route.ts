@@ -1,6 +1,6 @@
 import { NextResponse } from "next/server";
 import { requireTenantProgramacionOTms } from "@/lib/tenant";
-import { obtenerBandejaPriceSmart } from "@/lib/integrations/pricesmart/lab-demo/ops-view";
+import { obtenerBandejaPriceSmart } from "@/lib/integrations/pricesmart/operacion/ops-view";
 
 /**
  * PRICESMART API-13 / CIERRE-02 — anotaciones de la bandeja de solicitudes: cuáles nacieron de PriceSmart, cuáles tienen cancelación pedida y qué vinculaciones están pendientes o
