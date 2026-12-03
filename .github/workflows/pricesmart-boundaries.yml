@@ -1,0 +1,71 @@
+name: PriceSmart límites y contratos (rápido)
+
+# CIERRE-03 (E0/E1/E7): job LIGERO (sin MariaDB, sin compilar) que corre en cada cambio de PriceSmart:
+#  - inventario automatizado de dependencias operativo ↔ laboratorio (E0, informe como artefacto);
+#  - guarda bloqueante de límites con la deuda enumerada (E1) y guarda de rutas/contratos (huellas de rutas M2M, SQL, OpenAPI, Postman, aprovisionamiento);
+#  - comprobación a nivel HTTP de que el runtime sin composición responde 503 DISABLED (también con la bandera de laboratorio en producción);
+#  - pruebas del almacén transaccional de la outbox y compilación de tipos.
+# Sin secretos, sin base de datos, sin red hacia sistemas reales. PRICESMART_RUNTIME_MODE permanece DISABLED.
+on:
+  pull_request:
+    paths:
+      - 'src/lib/integrations/pricesmart/**'
+      - 'src/app/api/integrations/pricesmart/**'
+      - 'src/app/api/empresas/**/pricesmart/**'
+      - 'src/app/api/admin/pricesmart/**'
+      - 'src/instrumentation.ts'
+      - 'scripts/ci/pricesmart-boundaries/**'
+      - 'scripts/ci/pricesmart-homologation/**'
+      - 'infra/pricesmart-sandbox/**'
+      - 'docs/integraciones/pricesmart/**'
+      - '.github/workflows/pricesmart-boundaries.yml'
+  push:
+    branches: [pricesmart-cierre-03-diseno]
+    paths:
+      - 'src/lib/integrations/pricesmart/**'
+      - 'src/app/api/**/pricesmart/**'
+      - 'src/instrumentation.ts'
+      - 'scripts/ci/pricesmart-boundaries/**'
+      - 'scripts/ci/pricesmart-homologation/**'
+      - 'infra/pricesmart-sandbox/**'
+      - 'docs/integraciones/pricesmart/**'
+      - '.github/workflows/pricesmart-boundaries.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: pricesmart-boundaries-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  boundaries:
+    name: Límites, contratos y runtime DISABLED
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4.2.2
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4.4.0
+        with:
+          node-version: '22'
+          cache: npm
+      - name: E0 — inventario automatizado de dependencias (informe)
+        run: node scripts/ci/pricesmart-boundaries/scan.mjs --out boundaries-report.json
+      - name: Guarda de rutas y contratos (huellas)
+        run: node scripts/ci/pricesmart-boundaries/contract-guard.mjs
+      - run: npm ci
+      - name: Guardas (E1), contratos, runtime DISABLED por HTTP y almacén de la outbox
+        run: npx vitest run --config vitest.config.mts src/lib/integrations/pricesmart/boundaries.test.ts src/lib/integrations/pricesmart/contract-guard.test.ts src/lib/integrations/pricesmart/runtime-disabled.test.ts src/lib/integrations/pricesmart/outbox-mariadb.test.ts
+      - name: Pruebas unitarias de PriceSmart completas
+        run: npx vitest run --config vitest.config.mts src/lib/integrations/pricesmart "src/app/api/integrations/pricesmart" --maxWorkers=1
+      - name: Compilación de tipos
+        run: npx tsc --noEmit
+      - uses: actions/upload-artifact@v4.6.2
+        if: always()
+        with:
+          name: pricesmart-boundaries-report
+          path: boundaries-report.json
+          if-no-files-found: ignore
