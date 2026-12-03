@@ -186,7 +186,13 @@ CIERRE-03 (implementación, no este documento) se acepta cuando, y solo cuando:
 - **P5.** ¿Qué hacer con los hallazgos de #715–#717 que afectan a esta frontera (cuenta `ops` y `app`, H14/CIERRE-04)? Se supone que se resuelven allí; confirmar que no entran en CIERRE-03.
 - **P6.** ¿Las etapas 2+ se rebasan sobre `main` con #715–#717 integrados o se hace una rama integrada previa (como `claude/pricesmart-integracion-cierre-02`)?
 
-## 10. Limitaciones de este documento
+## 10. Documentos hermanos y correcciones (segunda entrega)
+- **Desacoplamiento laboratorio ↔ runtime** (opciones, dependencias, archivos afectados, riesgos, pruebas y criterios por etapa): [CIERRE-03-DESACOPLAMIENTO-LAB-RUNTIME.md](CIERRE-03-DESACOPLAMIENTO-LAB-RUNTIME.md). **Precisión sobre §2/R3:** el ciclo real es `runtime.ts → lab-demo/autoinstall → ../runtime` (valor `installPriceSmartHandler`); `composition.ts → ../runtime` es solo `import type` (se borra al compilar). El cierre mínimo del ciclo es importar `installPriceSmartHandler` de `../runtime-state` (que ya es un módulo puro).
+- **Causa raíz del fallo intermitente `F7c`**: [CIERRE-03-F7C-CAUSA-RAIZ.md](CIERRE-03-F7C-CAUSA-RAIZ.md).
+- **Prueba real de privilegios heredados de PUBLIC** (incluye un hallazgo sobre #717 en servidores < 10.11): [CIERRE-03-PRUEBA-PUBLIC.md](CIERRE-03-PRUEBA-PUBLIC.md).
+- Preguntas abiertas añadidas: P7 (retirar el código de lab del artefacto de producción), P8 (cómo informa `readiness` del laboratorio), P9 (corregir la lista de errno en #717 o exigir MariaDB ≥ 10.11).
+
+## 11. Limitaciones de este documento
 - Basado únicamente en `main` (`8266dac0c`); #715–#717 no se inspeccionaron a nivel de archivo, solo por sus descripciones. La clasificación de lo que añaden es por regla (§3.4).
 - El grafo de importaciones se obtuvo con `grep` (no con un analizador de TypeScript): puede omitir importaciones dinámicas con rutas construidas, alias distintos de `@/` o reexportaciones. La etapa 0 existe para verificarlo con una herramienta.
 - Los conteos de archivos y de líneas son del árbol `main`, no de las ramas apiladas.
