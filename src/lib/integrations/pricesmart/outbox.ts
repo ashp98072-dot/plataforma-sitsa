@@ -32,7 +32,8 @@ export const outboxOutcomeSchema = z.discriminatedUnion('kind', [
 export type OutboxOutcome = z.infer<typeof outboxOutcomeSchema>;
 
 export class OutboxStoreError extends Error {
-  constructor(public readonly code: 'RETRYABLE' | 'UNAVAILABLE') { super(code); }
+  /** Código del controlador SQL (solo `ER_*` en mayúsculas; nunca mensaje ni datos). Diagnóstico de causa raíz; no cambia la semántica de `code`. */
+  constructor(public readonly code: 'RETRYABLE' | 'UNAVAILABLE', public readonly driverCode?: string) { super(code); }
 }
 /** Todas las operaciones son atómicas. Las de cierre devuelven false si el fencing falla (otro worker reclamó el evento o ya no está LEASED). */
 export interface OutboxStore {

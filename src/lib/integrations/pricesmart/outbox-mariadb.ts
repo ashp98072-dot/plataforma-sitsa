@@ -45,7 +45,7 @@ export function mariaDbOutboxStore(pool: Pool, config: { schema: string; workerU
       if (conn && active) { try { await conn.rollback(); } catch { broken = true; } }
       if (error instanceof OutboxStoreError) throw error;
       const code = (error as { code?: string })?.code;
-      throw new OutboxStoreError(code === 'ER_LOCK_DEADLOCK' || code === 'ER_LOCK_WAIT_TIMEOUT' ? 'RETRYABLE' : 'UNAVAILABLE');   // sin mensaje SQL, sin datos
+      throw new OutboxStoreError(code === 'ER_LOCK_DEADLOCK' || code === 'ER_LOCK_WAIT_TIMEOUT' ? 'RETRYABLE' : 'UNAVAILABLE', typeof code === 'string' && /^ER_[A-Z0-9_]{1,60}$/.test(code) ? code : undefined);   // sin mensaje SQL, sin datos
     } finally {
       if (conn) { try { if (broken) conn.destroy(); else conn.release(); } catch { throw new OutboxStoreError('UNAVAILABLE'); } }
     }
