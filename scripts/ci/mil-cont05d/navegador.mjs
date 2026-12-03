@@ -12,7 +12,7 @@ try{
  INSERT INTO usuarios VALUES(93,'conta_qa','Contador sintetico','Contabilidad',1,0),(94,'limitado_qa','Sin permisos','Contabilidad',1,0);
  CREATE TABLE usuario_empresa(usuario_id INT,empresa_id INT,PRIMARY KEY(usuario_id,empresa_id)) ENGINE=InnoDB;INSERT INTO usuario_empresa VALUES(93,1),(94,1);
  CREATE TABLE usuario_modulo(usuario_id INT,empresa_id INT NULL,modulo VARCHAR(100),puede_ver TINYINT,puede_crear TINYINT,puede_editar TINYINT,puede_eliminar TINYINT) ENGINE=InnoDB;
- INSERT INTO usuario_modulo VALUES(93,NULL,'contabilidad',1,0,0,0),(93,NULL,'cxc_cuentas',1,0,0,0),(93,NULL,'cxc_cobros',1,0,1,0),(93,NULL,'cxc_anular_cobro',1,0,1,0),(94,NULL,'contabilidad',1,0,0,0),(94,NULL,'cxc_cuentas',0,0,0,0);
+ INSERT INTO usuario_modulo VALUES(93,NULL,'contabilidad',1,0,0,0),(93,NULL,'cxc_cuentas',1,0,0,0),(93,NULL,'cxc_cobros',1,0,1,0),(93,NULL,'cxc_anular_cobro',1,0,1,0),(93,NULL,'contabilidad_diario',1,0,0,0),(93,NULL,'contabilidad_mayor',1,0,0,0),(93,NULL,'contabilidad_balance',1,0,0,0),(94,NULL,'contabilidad',1,0,0,0),(94,NULL,'cxc_cuentas',0,0,0,0);
  CREATE TABLE clientes(id INT PRIMARY KEY,empresa_id INT,nombre VARCHAR(200),razon_social VARCHAR(250),nit VARCHAR(40)) ENGINE=InnoDB;INSERT INTO clientes VALUES(1,1,'Cliente sintetico','Cliente QA',NULL),(2,2,'Cliente ajeno',NULL,NULL);
  CREATE TABLE cont_entidades(id INT PRIMARY KEY,empresa_id INT,codigo VARCHAR(20),nombre VARCHAR(200),activa TINYINT, KEY(empresa_id,id)) ENGINE=InnoDB;INSERT INTO cont_entidades VALUES(5,1,'QA','Libro sintetico',1),(7,2,'QB','Libro ajeno',1);
  CREATE TABLE fact_facturas(id INT PRIMARY KEY,empresa_id INT,cliente_id INT,numero_factura VARCHAR(60),fecha_emision DATE,monto_total DECIMAL(14,2),estado_admin VARCHAR(20),cliente_nombre_snapshot VARCHAR(250),entidad_id INT,condicion_pago VARCHAR(10),retencion_iva_pct TINYINT,retencion_iva_monto DECIMAL(14,2),moneda CHAR(3)) ENGINE=InnoDB;
@@ -20,6 +20,12 @@ try{
  CREATE TABLE fact_pagos(id INT AUTO_INCREMENT PRIMARY KEY,empresa_id INT,factura_id INT,fecha_pago DATE,monto DECIMAL(14,2),referencia VARCHAR(120),medio_pago VARCHAR(40),observaciones TEXT,registrado_por INT,creado_en DATETIME DEFAULT CURRENT_TIMESTAMP) ENGINE=InnoDB;
  CREATE TABLE fact_pago_confirmaciones(id INT AUTO_INCREMENT PRIMARY KEY,empresa_id INT,entidad_id INT,pago_id INT,factura_id INT,cuenta_bancaria_id INT,monto DECIMAL(14,2),fecha_acreditacion DATE,referencia VARCHAR(120),estado VARCHAR(12) DEFAULT 'CONFIRMADA') ENGINE=InnoDB;
  CREATE TABLE cont_cxc(id INT AUTO_INCREMENT PRIMARY KEY,empresa_id INT,entidad_id INT,cliente VARCHAR(200),documento VARCHAR(80),fecha DATE,vencimiento DATE,monto DECIMAL(14,2),saldo DECIMAL(14,2),estado VARCHAR(40)) ENGINE=InnoDB;
+ CREATE TABLE cont_cuentas(id INT PRIMARY KEY,empresa_id INT,entidad_id INT,codigo VARCHAR(40),nombre VARCHAR(200),tipo VARCHAR(40),nivel INT,activa TINYINT) ENGINE=InnoDB;
+ INSERT INTO cont_cuentas VALUES(51,1,5,'1101','Caja sintetica','Activo',1,1),(52,1,5,'2101','Pasivo sintetico','Pasivo',1,1);
+ CREATE TABLE cont_asientos(id INT PRIMARY KEY,empresa_id INT,entidad_id INT,numero VARCHAR(40),fecha DATE,glosa VARCHAR(500),estado VARCHAR(40),creado_por VARCHAR(100),creado_en DATETIME) ENGINE=InnoDB;
+ INSERT INTO cont_asientos VALUES(1,1,5,'INI','2026-01-01','Asiento sintetico','Registrado','qa','2026-01-01');
+ CREATE TABLE cont_asiento_detalle(id INT PRIMARY KEY,empresa_id INT,entidad_id INT,asiento_id INT,cuenta_id INT,debe DECIMAL(14,2),haber DECIMAL(14,2)) ENGINE=InnoDB;
+ INSERT INTO cont_asiento_detalle VALUES(1,1,5,1,51,100.10,0),(2,1,5,1,52,0,100.10);
  CREATE TABLE auditoria(id INT AUTO_INCREMENT PRIMARY KEY,empresa_id INT,usuario VARCHAR(100),accion VARCHAR(100),modulo VARCHAR(100),detalle TEXT) ENGINE=InnoDB;
  `);
  await c.query(fs.readFileSync('sql/migrate-2026-10-cxc-cobros-multifactura.sql','utf8'));
@@ -29,6 +35,7 @@ try{
  browser=await chromium.launch({headless:true,executablePath:'/usr/bin/google-chrome',args:['--no-sandbox']});const context=await browser.newContext({viewport:{width:1440,height:1000}});await context.addCookies([{name:'sitsa_session',value:await token(93,'conta_qa'),url:'http://127.0.0.1:3159',httpOnly:true,sameSite:'Lax'}]);page=await context.newPage();
  await page.goto('http://127.0.0.1:3159/e/qa/contabilidad/cxc',{waitUntil:'domcontentloaded',timeout:120000});await page.getByRole('heading',{name:'Cuentas por cobrar'}).waitFor({timeout:60000});await page.getByText('SINT-01',{exact:true}).waitFor({timeout:30000});
  check('factura visible con permiso',true);await page.screenshot({path:`${out}/documentos.png`,fullPage:true});result.screenshots.push('documentos.png');
+ const [asientosAntes]=await c.query('SELECT * FROM cont_asientos ORDER BY id');const [detallesAntes]=await c.query('SELECT * FROM cont_asiento_detalle ORDER BY id');
  const row=page.locator('tr').filter({hasText:'SINT-01'});await row.getByRole('button',{name:'Cobrar',exact:true}).click();await page.getByLabel('Fecha del cobro').fill('2026-11-20');await page.getByLabel('Monto del cobro').fill('40.00');await page.getByRole('button',{name:'Registrar cobro'}).click();
  await page.getByRole('status').filter({hasText:'Cobro registrado'}).waitFor({timeout:30000});const [[p]]=await c.query('SELECT COUNT(*) n, SUM(monto) total FROM fact_pagos WHERE factura_id=1');check('cobro parcial no administrador',Number(p.n)===1&&Number(p.total)===40);
  await page.screenshot({path:`${out}/cobro-parcial.png`,fullPage:true});result.screenshots.push('cobro-parcial.png');
@@ -51,6 +58,10 @@ try{
  pendientes=await (await context.request.get(`${base}/facturas?entidad=5&clienteId=1`)).json();check('saldos restaurados',pendientes.facturas.some(x=>x.facturaId===1&&x.saldo==='60.00')&&pendientes.facturas.some(x=>x.facturaId===3&&x.saldo==='50.00'));
  const [[anulada]]=await c.query("SELECT estado FROM fact_cobros WHERE id=?",[id]);const [[audAnul]]=await c.query("SELECT COUNT(*) n FROM auditoria WHERE accion='cxc_anular_cobro'");check('anulacion auditada',anulada.estado==='ANULADO'&&Number(audAnul.n)===1);
  check('escritura denegada sin permiso',(await limitado.request.post(`${base}?entidad=5`,{data:body})).status()===403);
+ const [asientosDespues]=await c.query('SELECT * FROM cont_asientos ORDER BY id');const [detallesDespues]=await c.query('SELECT * FROM cont_asiento_detalle ORDER BY id');check('cobros no generan partidas',JSON.stringify([asientosAntes,detallesAntes])===JSON.stringify([asientosDespues,detallesDespues]));
+ await page.goto('http://127.0.0.1:3159/e/qa/contabilidad/reportes',{waitUntil:'domcontentloaded',timeout:120000});await page.getByRole('heading',{name:'Reportes contables'}).waitFor({timeout:60000});await page.getByLabel('Entidad',{exact:true}).selectOption('5');await page.getByText('Asiento sintetico',{exact:false}).waitFor({timeout:30000});
+ const diario=await (await context.request.get('http://127.0.0.1:3159/api/empresas/qa/contabilidad/reportes/diario?entidad=5')).json();const balance=await (await context.request.get('http://127.0.0.1:3159/api/empresas/qa/contabilidad/reportes/balance?entidad=5')).json();check('diario y balance mismo esquema tras cobros',diario.totalesRango.debe==='100.10'&&diario.totalesRango.haber==='100.10'&&balance.totales.totalDebe==='100.10'&&balance.totales.totalHaber==='100.10');
+ await page.screenshot({path:`${out}/diario-tras-cobros.png`,fullPage:true});result.screenshots.push('diario-tras-cobros.png');
  result.ok=true;
 }catch(e){result.error=String(e?.stack||e);if(page)await page.screenshot({path:`${out}/error.png`,fullPage:true}).catch(()=>{});process.exitCode=1;}
 finally{if(browser)await browser.close();if(next)next.kill('SIGTERM');if(/^mil05d_[a-f0-9]{24}$/.test(db))await c.query(`DROP DATABASE IF EXISTS \`${db}\``);await c.end();fs.writeFileSync(`${out}/resultado.json`,JSON.stringify(result,null,2));}
