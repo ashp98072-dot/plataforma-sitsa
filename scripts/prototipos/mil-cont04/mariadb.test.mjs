@@ -74,3 +74,44 @@ test('el motor rechaza editar o borrar el historial', async () => {
   await assert.rejects(pool.query("UPDATE mil04_eventos_lab SET tipo='BIEN_RECHAZADO'"), /HISTORIAL_INMUTABLE/);
   await assert.rejects(pool.query('DELETE FROM mil04_eventos_lab'), /HISTORIAL_INMUTABLE/);
 });
+test('las reservas idempotentes no pueden alterarse ni borrarse', async () => {
+  await assert.rejects(pool.query('UPDATE mil04_idempotencia_lab SET huella=REPEAT(CHAR(0),32)'), /RESERVA_INMUTABLE/);
+  await assert.rejects(pool.query('DELETE FROM mil04_idempotencia_lab'), /RESERVA_INMUTABLE/);
+});
+test('preflight y postcheck consultan únicamente el esquema sintético explícito', async () => {
+  const c = await pool.getConnection();
+  try {
+    await c.query('SET @esquema = ?', [schema]);
+    for (const nombre of ['preflight', 'postcheck']) {
+      const texto = readFileSync(`sql/${nombre}-mil-cont04-recepcion-candidato.sql`, 'utf8');
+      assert.doesNotMatch(texto, /\b(?:INSERT|UPDATE|DELETE|CREATE|ALTER|DROP|TRUNCATE)\b/i);
+      const comandos = texto.split(';').map(s => s.trim()).filter(Boolean);
+      const respuestas = [];
+      for (const comando of comandos) respuestas.push((await c.query(comando))[0]);
+      assert.equal(respuestas[0][0].esquema_solicitado, schema);
+      assert.ok(respuestas.at(-1).length >= 4);
+    }
+  } finally { c.release(); }
+});
+test('instalación parcial se identifica y se completa sin sustituir datos', async () => {
+  const parcial = `mil04_lab_${randomUUID().replaceAll('-', '')}`;
+  await admin.query(`CREATE DATABASE ${parcial} CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci`);
+  const c = await mysql.createConnection({ host: '127.0.0.1', port: 3407, user: 'root', password: '', database: parcial });
+  try {
+    await c.query('CREATE TABLE usuarios (id INT PRIMARY KEY) ENGINE=InnoDB');
+    await c.query('CREATE TABLE compras_requerimiento_lineas (empresa_id INT, requerimiento_id INT, id INT, PRIMARY KEY(empresa_id,requerimiento_id,id)) ENGINE=InnoDB');
+    await c.query('INSERT INTO usuarios VALUES (1)');
+    await c.query('INSERT INTO compras_requerimiento_lineas VALUES (1,1,1)');
+    const ddl = readFileSync('scripts/prototipos/mil-cont04/migracion-candidata-laboratorio.sql', 'utf8').split(';').map(s => s.trim()).filter(Boolean);
+    await c.query(ddl[0]);
+    await c.query("INSERT INTO mil04_eventos_lab (empresa_id,requerimiento_id,linea_id,actor_id,version_requerimiento,tipo,contenido) VALUES (1,1,1,1,1,'BIEN_ACEPTADO','{}')");
+    const [antes] = await c.query("SELECT TABLE_NAME FROM information_schema.TABLES WHERE TABLE_SCHEMA=? AND TABLE_NAME IN ('mil04_eventos_lab','mil04_idempotencia_lab')", [parcial]);
+    assert.equal(antes.length, 1);
+    await assert.rejects(c.query(ddl[0])); // No ejecutar ciegamente de nuevo.
+    for (const sql of ddl.slice(1)) await c.query(sql);
+    const [[fila]] = await c.query('SELECT COUNT(*) n FROM mil04_eventos_lab'); assert.equal(fila.n, 1);
+    await assert.rejects(c.query('DELETE FROM mil04_eventos_lab'), /HISTORIAL_INMUTABLE/);
+    await c.execute('INSERT INTO mil04_idempotencia_lab VALUES (1,1,1,1,?,?,1)', ['clave_sintetica', Buffer.alloc(32)]);
+    await assert.rejects(c.query("UPDATE mil04_idempotencia_lab SET clave='x'"), /RESERVA_INMUTABLE/);
+  } finally { await c.end(); await admin.query(`DROP DATABASE ${parcial}`); }
+});
