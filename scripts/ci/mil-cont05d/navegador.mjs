@@ -23,6 +23,7 @@ try{
  CREATE TABLE fact_pagos(id INT AUTO_INCREMENT PRIMARY KEY,empresa_id INT,factura_id INT,fecha_pago DATE,monto DECIMAL(14,2),referencia VARCHAR(120),medio_pago VARCHAR(40),observaciones TEXT,registrado_por INT,creado_en DATETIME DEFAULT CURRENT_TIMESTAMP) ENGINE=InnoDB;
  CREATE TABLE fact_pago_confirmaciones(id INT AUTO_INCREMENT PRIMARY KEY,empresa_id INT,entidad_id INT,pago_id INT,factura_id INT,cuenta_bancaria_id INT,monto DECIMAL(14,2),fecha_acreditacion DATE,referencia VARCHAR(120),estado VARCHAR(12) DEFAULT 'CONFIRMADA') ENGINE=InnoDB;
  CREATE TABLE cont_cxc(id INT AUTO_INCREMENT PRIMARY KEY,empresa_id INT,entidad_id INT,cliente VARCHAR(200),documento VARCHAR(80),fecha DATE,vencimiento DATE,monto DECIMAL(14,2),saldo DECIMAL(14,2),estado VARCHAR(40)) ENGINE=InnoDB;
+ CREATE TABLE cont_cxp(id INT AUTO_INCREMENT PRIMARY KEY,empresa_id INT NOT NULL,proveedor VARCHAR(200) NOT NULL,monto DECIMAL(14,2) NOT NULL,saldo DECIMAL(14,2) NOT NULL) ENGINE=InnoDB;
  CREATE TABLE cont_cuentas(id INT PRIMARY KEY,empresa_id INT NOT NULL,entidad_id INT,codigo VARCHAR(40) NOT NULL,nombre VARCHAR(200) NOT NULL,tipo VARCHAR(40) NOT NULL,nivel INT,activa TINYINT NOT NULL DEFAULT 1, UNIQUE KEY(empresa_id,entidad_id,id)) ENGINE=InnoDB;
  INSERT INTO cont_cuentas VALUES(51,1,5,'1101','Caja sintetica','Activo',1,1),(52,1,5,'2101','Pasivo sintetico','Pasivo',1,1);
  CREATE TABLE cont_cuentas_bancarias(id INT PRIMARY KEY,empresa_id INT,entidad_id INT,cuenta_id INT,banco VARCHAR(100),alias VARCHAR(100),moneda CHAR(3),activa TINYINT) ENGINE=InnoDB;
