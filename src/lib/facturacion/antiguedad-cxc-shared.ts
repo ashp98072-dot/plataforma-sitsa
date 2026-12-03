@@ -9,7 +9,7 @@ import { TEXTO_SIN_ENTIDAD, importe } from "./cuentas-por-cobrar-shared";
  */
 
 export const ROTULO_ANTIGUEDAD =
-  "Antigüedad desde la fecha de emisión, a la fecha de corte indicada. No indica morosidad ni vencimiento (la plataforma no guarda fecha de vencimiento). Saldo actual informativo; no sustituye la cartera legal de Milenium.";
+  "Antigüedad desde la fecha de emisión, a la fecha de corte indicada. No indica morosidad ni vencimiento (la plataforma no guarda fecha de vencimiento). Saldo actual informativo, no histórico; no sustituye la cartera legal de Milenium.";
 export const NOTA_EXPORTACION_ANTIGUEDAD =
   "Saldos ACTUALES al momento de generar el archivo (pueden variar si se registraron cobros después de la consulta en pantalla). La fecha de corte solo fija el cálculo de días desde emisión; no representa un saldo histórico. Importes en la moneda de cada factura; nunca se suman monedas distintas.";
 export const TEXTO_DIAS_VENCIDOS_NO_DISPONIBLE = "No disponible";
