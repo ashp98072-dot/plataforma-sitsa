@@ -39,7 +39,12 @@ const hex = async (id: string, key: Key = "a") => String((await ctx.rows("SELECT
 const open = async (ids: string[]) => { let n = 0; for (const id of ids) n += (await ctx.rows("SELECT status FROM ps_api01_outbox WHERE order_id = UNHEX(?)", [await hex(id)])).filter((o: Row) => o.status === "PENDING" || o.status === "LEASED").length; return n; };
 const solicitudes = (id: string) => ctx.count("SELECT COUNT(*) n FROM tms_solicitudes_cliente WHERE empresa_id = ? AND referencia_cliente = ?", [empresas.a.empresaId, id]);
 // Adelanta vencimientos con la conexión administrativa (REPEATABLE READ) cruzándose con los reclamos; los errores de ESTE UPDATE administrativo no son el objeto de la prueba (se ignoran y se reintenta en la siguiente vuelta).
-const dueNowQuiet = async (ids: string[]) => { for (const id of ids) { try { await ctx.db.query("UPDATE ps_api01_outbox SET next_attempt_at = UTC_TIMESTAMP(6) WHERE order_id = UNHEX(?) AND status = 'PENDING'", [await hex(id)]); } catch { /* contención del lado administrativo */ } } };
+const dueNowQuiet = async (ids: string[]) => {   // igual que `dueNow` de pricesmart-flow.e2e.ts: adelanta la outbox Y el trabajo de vinculación (si no, el reintento del trabajo queda en el futuro y el evento agota intentos)
+  for (const id of ids) { const h = await hex(id); try {
+    await ctx.db.query("UPDATE ps_api01_outbox SET next_attempt_at = UTC_TIMESTAMP(6) WHERE order_id = UNHEX(?) AND status = 'PENDING'", [h]);
+    await ctx.db.query("UPDATE ps_api13_link_jobs SET next_attempt_at = UTC_TIMESTAMP(6) WHERE order_id = UNHEX(?) AND status = 'PENDING' AND lease_until IS NULL", [h]);
+  } catch { /* contención del lado administrativo */ } }
+};
 async function withoutMapping<T>(fn: () => Promise<T>): Promise<T> {
   const s = scopeFull("a"); const saved = await ctx.rows("SELECT * FROM ps_api12_tms_mapping WHERE tenant_id = ? AND client_id = ?", [s.tenantId, s.clientId]);
   await ctx.db.query("DELETE FROM ps_api12_tms_mapping WHERE tenant_id = ? AND client_id = ?", [s.tenantId, s.clientId]);
@@ -71,7 +76,7 @@ describe("PRICESMART CIERRE-03 contención del reclamo de la outbox (MariaDB rea
     const histogram = Object.entries(rejected.reduce<Record<string, number>>((m, k) => { m[k] = (m[k] ?? 0) + 1; return m; }, {})).map(([k, n]) => `${k}×${n}`);
     expect(histogram, `runOnce rechazó por contención: ${histogram.join(", ")}`).toEqual([]);
     // Terminación y exactitud (si algún reclamo rechazó, la ronda puede quedar abierta; aquí se exige el resultado final correcto).
-    for (const id of all) { expect(await solicitudes(id), id).toBe(1); }
+    for (const id of all) { const n = await solicitudes(id); expect(n, `${id}: outbox=${JSON.stringify(await ctx.rows("SELECT order_version v, status, attempts FROM ps_api01_outbox WHERE order_id = UNHEX(?)", [await hex(id)]))}`).toBe(1); }
     expect(await open(all)).toBe(0);
   }, 110000);
 });
