@@ -18,6 +18,8 @@ jobs:
           node-version: '22'
           cache: npm
       - run: npm ci --no-audit --no-fund
+      - name: TypeScript global
+        run: npx tsc --noEmit
       - name: MariaDB desechable en puerto 3407
         run: |
           docker run -d --name mil05a-db -e MARIADB_ALLOW_EMPTY_ROOT_PASSWORD=1 -e MARIADB_ROOT_HOST=% -p 3407:3407 mariadb:11.8.9 --port=3407
