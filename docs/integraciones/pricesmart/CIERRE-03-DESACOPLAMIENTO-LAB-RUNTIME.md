@@ -177,6 +177,21 @@ Comprobaciones (todas automatizables; se exigen en cada etapa):
 4. **Arranque cerrado:** prueba HTTP real (`next start`, `NODE_ENV=production`, sin bandera) → 503 `DISABLED` en las tres rutas M2M, antes y después de E2/E6; y `lab-entry` no se importa (marca de carga de módulo).
 5. **Esquema y privilegios:** `alcance-esquema.test.ts` y la prueba de deriva `ROLE_POLICY` sin cambios.
 
+## 15. Secuencia de consolidación de #715, #716, #717 y CIERRE-03 (SOLO PREPARADA; no se ejecuta hasta el dictamen de #717)
+Los tres PR están **apilados** (`main` ← #715 ← #716 ← #717); el contenido de #717 ya incluye #715 y #716. Rama de integración propuesta: `pricesmart-integracion-02-03` creada desde `main` (nunca sobre las ramas de los PR; sin push a `main`).
+
+| Paso | Acción | Conflictos esperados | Comprobación al terminar el paso |
+|---|---|---|---|
+| 1 | `merge --no-ff` de la cabeza de #717 (trae #715+#716+#717; si se auditan por separado, en orden #715 → #716 → #717) | Ninguno con `main` (los tres figuran MERGEABLE) | `tsc`; unitarias de PriceSmart; `pricesmart-lab.yml` y `pricesmart-sandbox-host.yml` completos sobre la rama |
+| 2 | `merge --no-ff` de `pricesmart-cierre-03-diseno` | **Texto:** `scripts/ci/pricesmart-demo/run-linux.mjs` (#715/#716 y CIERRE-03 tocan `DEFAULT_FILES`, fases y escenarios `next start`); `.github/workflows/pricesmart-lab.yml` y `pricesmart-sandbox-host.yml` (listas `paths` de #716/#717 y de E7). Resolver conservando ambas listas y todos los archivos de `DEFAULT_FILES` (`operacion-homologacion` + `outbox-contention` + `golden-responses`). **Sin conflicto de texto pero SÍ de guardas:** ver pasos 3–4 | `git diff --check`; `tsc` |
+| 3 | `contract-guard`: regenerar el manifiesto **solo para los archivos que #715–#717 cambian a propósito** (`infra/pricesmart-sandbox/host/**`, `scripts/ci/pricesmart-homologation/**`, `instrumentation`/rutas si aplica) y revisar el diff del manifiesto línea por línea contra la lista de archivos de los PR | Fallará a propósito (huellas de infra y aprovisionamiento) | El diff del manifiesto debe coincidir **exactamente** con los archivos de la tabla de archivos de #716/#717; cualquier otra línea es un cambio de contrato inesperado |
+| 4 | `boundaries.test.ts`: #715 crea `operacion/` y modifica `ops-view.ts`, `cancellation-resolution.ts`, `homologation/{gate,runtime}.ts`; #716 modifica `runtime.ts` e `instrumentation.ts`. Se esperan **entradas de deuda nuevas o cambiadas** (R1/R1i/R7) | Fallos de guarda (violaciones nuevas) | Cada entrada nueva se analiza: si es deuda real se enumera con motivo; si es una violación que se puede evitar, se corrige en el PR de origen. No se silencia con comodines |
+| 5 | **E2E dorado**: puede diferir legítimamente en los pasos de Operaciones (#715 cambia el reconocimiento transaccional H13 y la bandeja). Se ejecuta primero `pricesmart-golden-baseline.yml` apuntando a la base de la integración; **cada diferencia se explica por un cambio documentado de #715**, y solo entonces se actualiza el archivo dorado en un commit aparte con esa justificación | Posibles diferencias en pasos 20–28 | Los pasos de la API M2M (01–11) NO deben cambiar |
+| 6 | Revalidar: `pricesmart-lab.yml` (incluye `next start` con y sin bandera), `pricesmart-boundaries.yml`, `pricesmart-sandbox-host.yml` (x86-64 y ARM64), `pricesmart-public-privileges.yml` contra el `bundle.mjs` integrado, y la repetición F7c (`pricesmart-f7c-repro.yml`) | — | Todos en verde **sobre el SHA final de la rama de integración**; ninguna ejecución de SHA previos cuenta |
+| 7 | Solo entonces E3–E6 (mover `tms-link/`, `operacion/`, `kpi/`, `synthetic-providers`; `lab-entry`), un commit por etapa, con guarda de rutas y dorado verdes | Renombres sobre archivos que #715 modificó (Git los sigue si el contenido cambia poco) | Diff de renombres al 100 % (§12) |
+
+Orden de decisión: dictamen de #717 → paso 1–6 → E3–E6. **Fuera de alcance:** merge a `main`, despliegue, SQL productivo, activación del runtime.
+
 ## 13. Preguntas abiertas
 - **P2.** ¿Se acepta el cambio de instalación perezosa → al arrancar (opción B)? Alternativa: conservar perezoso detrás de `lab-entry`.
 - **P7.** ¿Se desea la opción C (retirar el lab del artefacto de producción)? Cambia `next.config` y el proceso de build.
