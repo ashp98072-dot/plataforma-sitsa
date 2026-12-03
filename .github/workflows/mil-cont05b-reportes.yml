@@ -31,7 +31,7 @@ jobs:
       - run: npx tsc --noEmit
       - run: mkdir -p artifacts/mil-cont05b
       - name: Aritmetica, permisos y exportaciones
-        run: npx vitest run src/lib/contabilidad/reportes/reportes.test.ts src/lib/contabilidad/reportes/reportes-periodos.test.ts src/lib/contabilidad/reportes/reportes-conexion.test.ts src/lib/contabilidad/asientos.test.ts src/lib/contabilidad/captura.test.ts --no-file-parallelism --reporter=default --reporter=json --outputFile=artifacts/mil-cont05b/unitarias.json
+        run: npx vitest run src/lib/contabilidad/reportes/reportes.test.ts src/lib/contabilidad/reportes/reportes-periodos.test.ts src/lib/contabilidad/reportes/reportes-conexion.test.ts src/lib/contabilidad/reportes/estados-provisionales.test.ts src/lib/contabilidad/autorizacion-entidad-preparada.test.ts src/lib/contabilidad/asientos.test.ts src/lib/contabilidad/captura.test.ts --no-file-parallelism --reporter=default --reporter=json --outputFile=artifacts/mil-cont05b/unitarias.json
       - name: Reportes reales MariaDB
         env:
           LIQ_TEST_DB_PORT: '3407'
