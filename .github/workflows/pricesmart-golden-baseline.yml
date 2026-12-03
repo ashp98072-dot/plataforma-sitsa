@@ -7,7 +7,7 @@ name: PriceSmart E2E dorado — comparación con la base ANTERIOR al desacoplami
 # Sin secretos ni bases reales: MariaDB 11.8.9 desechable (socket/127.0.0.1) y datos ficticios generados en la ejecución. PRICESMART_RUNTIME_MODE permanece DISABLED.
 on:
   push:
-    branches: [pricesmart-cierre-03-diseno]
+    branches: [pricesmart-cierre-03-diseno, claude/pricesmart-integracion-consolidada]
     paths:
       - 'scripts/ci/pricesmart-demo/golden-responses.e2e.ts'
       - 'scripts/ci/pricesmart-demo/golden/**'
@@ -33,6 +33,7 @@ jobs:
         include:
           - { nombre: previo-al-desacoplamiento, ref: '4c49e3b613b2478fb9d5d36bfdc9fa309ea5ffce' }
           - { nombre: main, ref: '8266dac0c7656b0e60a2fd39d9b251465f2b7bbf' }
+          - { nombre: consolidada-previa-a-E3-E6, ref: '32c1103e8d64ea2a1e4efa2d720322a134b23d2c' }
     steps:
       - uses: actions/checkout@v4.2.2
         with:

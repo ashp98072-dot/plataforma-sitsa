@@ -4,7 +4,7 @@ name: PriceSmart — privilegios heredados de PUBLIC (MariaDB efímera, CIERRE-0
 # MariaDB EFÍMERA dentro del runner (datadir temporal, sin red, solo socket Unix). Sin secretos, sin servicios externos, sin despliegue. Solo diagnóstico/validación; no modifica #715/#716/#717.
 on:
   push:
-    branches: [pricesmart-cierre-03-diseno]
+    branches: [pricesmart-cierre-03-diseno, claude/pricesmart-integracion-consolidada]
     paths:
       - '.github/workflows/pricesmart-public-privileges.yml'
       - 'scripts/ci/pricesmart-privileges/**'
@@ -39,7 +39,7 @@ jobs:
           node-version: '22'
           cache: npm
 
-      - name: Bundle de homologación INTEGRADO (el del árbol de esta rama: #717 + main; no se modifica ni se copia)
+      - name: "Bundle de homologación INTEGRADO (el del árbol de esta rama, #717 + main; no se modifica ni se copia)"
         run: |
           set -euo pipefail
           test -f scripts/ci/pricesmart-homologation/bundle.mjs
