@@ -27,7 +27,10 @@ const ops = async (name: string, method: "GET" | "POST", sub: string, cookie: st
   const text = await res.text(); const lines = text.split(/\r?\n/).filter(Boolean); let json: Row; try { json = JSON.parse(text) as Row; } catch { json = { _texto: (lines[0] ?? "").slice(0, 200), _lineas: lines.length }; }
   return shape(name, { status: res.status, json, headers: stableHeaders(res.headers) });
 };
-const keysOf = (v: unknown): unknown => Array.isArray(v) ? { _array: v.length > 0 ? keysOf(v[0]) : [] } : v && typeof v === "object" ? Object.fromEntries(Object.keys(v as Row).sort().map((k) => [k, keysOf((v as Row)[k])])) : typeof v;
+// Forma (solo NOMBRES de campos, sin tipos ni valores): la unión de las claves de TODOS los elementos de cada arreglo, para no depender de cuál fila aparezca primero (el contenido real depende de otras pruebas).
+const mergeShapes = (a: unknown, b: unknown): unknown => (a && b && typeof a === "object" && typeof b === "object" && !Array.isArray(a) && !Array.isArray(b)
+  ? Object.fromEntries([...new Set([...Object.keys(a as Row), ...Object.keys(b as Row)])].sort().map((k) => [k, mergeShapes((a as Row)[k], (b as Row)[k])])) : (a ?? b));
+const keysOf = (v: unknown): unknown => (Array.isArray(v) ? { _array: v.map(keysOf).reduce<unknown>(mergeShapes, undefined) ?? "(vacío)" } : v && typeof v === "object" ? Object.fromEntries(Object.keys(v as Row).sort().map((k) => [k, keysOf((v as Row)[k])])) : "valor");
 const ID = "PSDORADO001"; const OTHER = "PSDORADO002";
 
 describe("PRICESMART CIERRE-03 E2E dorado: respuestas normalizadas del contrato visible", () => {
