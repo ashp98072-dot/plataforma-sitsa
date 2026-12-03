@@ -12,15 +12,15 @@ import { outboxEventSchema, OutboxStoreError, type OutboxClaim, type OutboxStore
 
 const where = 'environment=? AND tenant_id=? AND client_id=? AND integration_id=? AND order_id=? AND order_version=?';
 const uuid = (s: string) => {
-  if (!/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i.test(s)) throw new OutboxStoreError('UNAVAILABLE');
+  if (!/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i.test(s)) throw new OutboxStoreError('UNAVAILABLE', 'BAD_UUID_TEXT');
   return Buffer.from(s.replaceAll('-', ''), 'hex');
 };
 const uuidText = (v: unknown) => {
-  const b = Buffer.isBuffer(v) ? v : Buffer.alloc(0); if (b.length !== 16) throw new OutboxStoreError('UNAVAILABLE');
+  const b = Buffer.isBuffer(v) ? v : Buffer.alloc(0); if (b.length !== 16) throw new OutboxStoreError('UNAVAILABLE', 'BAD_UUID_BYTES');
   const s = b.toString('hex'); return `${s.slice(0, 8)}-${s.slice(8, 12)}-${s.slice(12, 16)}-${s.slice(16, 20)}-${s.slice(20)}`;
 };
 const text = (v: unknown) => (Buffer.isBuffer(v) ? v.toString('utf8') : String(v));
-const int = (v: number, min: number, max: number) => { if (!Number.isSafeInteger(v) || v < min || v > max) throw new OutboxStoreError('UNAVAILABLE'); return v; };
+const int = (v: number, min: number, max: number) => { if (!Number.isSafeInteger(v) || v < min || v > max) throw new OutboxStoreError('UNAVAILABLE', 'BAD_INTEGER'); return v; };
 
 export function mariaDbOutboxStore(pool: Pool, config: { schema: string; workerUser: string }): OutboxStore {
   if (!isSandboxVerifiedPool(pool) || !/^sandbox_api02_[a-z0-9_]+$/.test(config.schema) || !/^sandbox_api02_[a-z0-9_]+$/.test(config.workerUser)) throw new OutboxStoreError('UNAVAILABLE');
@@ -35,7 +35,7 @@ export function mariaDbOutboxStore(pool: Pool, config: { schema: string; workerU
     try {
       conn = await pool.getConnection();
       const [identity] = await conn.execute<RowDataPacket[]>('SELECT DATABASE() AS db, CURRENT_USER() AS account');
-      if (identity.length !== 1 || identity[0].db !== schema || identity[0].account !== `${workerUser}@127.0.0.1`) { broken = true; throw new OutboxStoreError('UNAVAILABLE'); }
+      if (identity.length !== 1 || identity[0].db !== schema || identity[0].account !== `${workerUser}@127.0.0.1`) { broken = true; throw new OutboxStoreError('UNAVAILABLE', 'IDENTITY_MISMATCH'); }
       if (readCommitted) await conn.query('SET TRANSACTION ISOLATION LEVEL READ COMMITTED');   // solo el reclamo: no retiene bloqueos de huecos ni de filas descartadas
       await conn.beginTransaction(); active = true;
       const value = await action(conn);
@@ -45,9 +45,9 @@ export function mariaDbOutboxStore(pool: Pool, config: { schema: string; workerU
       if (conn && active) { try { await conn.rollback(); } catch { broken = true; } }
       if (error instanceof OutboxStoreError) throw error;
       const code = (error as { code?: string })?.code;
-      throw new OutboxStoreError(code === 'ER_LOCK_DEADLOCK' || code === 'ER_LOCK_WAIT_TIMEOUT' ? 'RETRYABLE' : 'UNAVAILABLE', typeof code === 'string' && /^ER_[A-Z0-9_]{1,60}$/.test(code) ? code : undefined);   // sin mensaje SQL, sin datos
+      throw new OutboxStoreError(code === 'ER_LOCK_DEADLOCK' || code === 'ER_LOCK_WAIT_TIMEOUT' ? 'RETRYABLE' : 'UNAVAILABLE', typeof code === 'string' && /^ER_[A-Z0-9_]{1,60}$/.test(code) ? code : 'NON_SQL_ERROR');   // sin mensaje SQL, sin datos
     } finally {
-      if (conn) { try { if (broken) conn.destroy(); else conn.release(); } catch { throw new OutboxStoreError('UNAVAILABLE'); } }
+      if (conn) { try { if (broken) conn.destroy(); else conn.release(); } catch { throw new OutboxStoreError('UNAVAILABLE', 'RELEASE_FAILED'); } }
     }
   }
   async function close(sql: string, claim: OutboxClaim): Promise<boolean> {
@@ -80,7 +80,7 @@ export function mariaDbOutboxStore(pool: Pool, config: { schema: string; workerU
           const [claimed] = await conn.execute<ResultSetHeader>(
             `UPDATE ${table('outbox')} SET status='LEASED', attempts=attempts+1, lease_until=DATE_ADD(UTC_TIMESTAMP(6), INTERVAL ${lease * 1000} MICROSECOND) ` +
             `WHERE ${where} AND attempts=? AND status IN ('PENDING','LEASED')`, [...key, attempts]);
-          if (claimed.affectedRows !== 1) throw new OutboxStoreError('UNAVAILABLE');   // se tienen los locks: no debería ocurrir; se revierte todo el lote
+          if (claimed.affectedRows !== 1) throw new OutboxStoreError('UNAVAILABLE', 'CLAIM_UPDATE_MISMATCH');   // se tienen los locks: no debería ocurrir; se revierte todo el lote
           const [details] = await conn.execute<RowDataPacket[]>(
             `SELECT e.event_type AS event_type, e.reason AS reason, e.correlation_id AS correlation_id, o.origin_club_reference AS club ` +
             `FROM ${table('events')} e JOIN ${table('orders')} o ON o.environment=e.environment AND o.tenant_id=e.tenant_id AND o.client_id=e.client_id AND o.integration_id=e.integration_id AND o.id=e.order_id ` +
