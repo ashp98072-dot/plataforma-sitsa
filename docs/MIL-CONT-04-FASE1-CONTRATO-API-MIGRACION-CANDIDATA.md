@@ -36,7 +36,7 @@ Con una conexión InnoDB: comprobar autenticación/tenant; iniciar; bloquear cab
 
 ## Migración candidata: especificación, no DDL ejecutable
 
-No se incluye SQL ejecutable ni se ha creado migración. Borrador de estructuras aditivas para revisión (tipos/colaciones y límites finales requieren preflight del esquema real):
+Se agregó un [DDL candidato de laboratorio](../scripts/prototipos/mil-cont04/migracion-candidata-laboratorio.sql), ensayado únicamente sobre tablas sintéticas; no es una migración productiva ni una autorización de instalación. Su modelo es parcial, emplea tablas con sufijo `_lab`, JSON y triggers, y todavía no incluye evidencias ni contrato de despliegue. La siguiente tabla conserva el diseño objetivo para revisión (tipos/colaciones y límites finales requieren preflight del esquema real):
 
 | Candidato | Campos y restricciones previstas |
 | --- | --- |
@@ -50,7 +50,7 @@ Antes de un eventual DDL: preflight de solo lectura con esquema explícito, vers
 
 ## Pruebas y secuencia
 
-`scripts/prototipos/mil-cont04/hechos.mjs` es un componente puro y aislado, sin rutas, permisos, conexión, persistencia ni integración con producto. Sus pruebas Node verifican forma estricta, cantidades textuales, fecha real, motivo y separación del actor. No prueban reglas de producción ni concurrencia.
+`scripts/prototipos/mil-cont04/hechos.mjs` es un componente puro y aislado, sin rutas, permisos, conexión ni integración con producto. Sus pruebas Node verifican forma estricta, cantidades textuales, fecha real, motivo y separación del actor. `persistencia-lab.mjs` es un arnés separado con tablas sintéticas, no valida autorizaciones reales ni debe usarse en producción; el candado por entorno es una protección accidental, no una frontera de seguridad. Se ensayan transacción, idempotencia y auditoría en laboratorio, pero no se valida saldo contractual, revocación de permisos concurrente, adjuntos o compatibilidad completa con el esquema productivo. Las reglas no ratificadas permanecen bloqueadas.
 
 Matriz necesaria en CI futuro con MariaDB 11.8.9 y sesiones reales sintéticas: dos conexiones simultáneas por último saldo; mismo idempotency key con huella igual y distinta, respuesta perdida, actor/tenant cruzado y revocación concurrente; falla forzada de auditoría con rollback; intento de actualización/borrado histórico; FK y CHECK, período inválido y solapes según política, rechazo sin sumar aceptaciones; base desconocida sin etiqueta total; evidencia retirada o alterada, hash y archivo ausente, autorización de descarga, huérfanos y reconciliación; cambio de estado/versión concurrente, falta de permisos y bloqueo de autoaprobación. Probar instalación sobre copia sintética del esquema vigente, reejecución, estado parcialmente instalado, versión antigua y recuperación; mantener pruebas de Compras y CxP manual y ausencia de escrituras de Canecas. Exigir manifiesto de pruebas obligatorias y fallo por omisión, sin reintentos que oculten errores.
 

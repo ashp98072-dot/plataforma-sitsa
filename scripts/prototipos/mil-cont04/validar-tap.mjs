@@ -4,4 +4,4 @@ for (const name of ['decimales y opcionales equivalentes', 'lista permitida rech
   const found = s.split('\n').filter(x => /^ok \d+ - /.test(x) && x.includes(name));
   if (found.length !== 1) throw Error(`Prueba obligatoria ausente o duplicada: ${name}`);
 }
-if (/^not ok |# (?:SKIP|TODO)\b/im.test(s) || !/^# fail 0$/m.test(s) || !/^# skipped 0$/m.test(s)) throw Error('Fallos u omisiones detectados');
+if (/^not ok |^ok \d+ - .*# (?:SKIP|TODO)\b/im.test(s) || !/^# fail 0$/m.test(s) || !/^# skipped 0$/m.test(s) || !/^# todo 0$/m.test(s)) throw Error('Fallos u omisiones detectados');
