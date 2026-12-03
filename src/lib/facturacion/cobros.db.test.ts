@@ -4,9 +4,12 @@ import { join } from "node:path";
 import mysql, { type Connection, type Pool, type RowDataPacket } from "mysql2/promise";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 
-const holder = vi.hoisted(() => ({ pool: null as Pool | null }));
+const holder = vi.hoisted(() => ({ pool: null as Pool | null, perderCommit: false, descartadas: 0 }));
 vi.mock("@/lib/db", () => ({
-  getPool: () => holder.pool,
+  getPool: () => holder.perderCommit ? new Proxy(holder.pool!, { get(target,prop) {
+    if(prop==='getConnection') return async () => { holder.perderCommit=false;const c=await target.getConnection();return new Proxy(c,{get(conn,key){if(key==='commit')return async()=>{await conn.commit();throw Error('RESPUESTA_COMMIT_PERDIDA');};if(key==='destroy')return ()=>{holder.descartadas++;conn.destroy();};const value=Reflect.get(conn,key,conn);return typeof value==='function'?value.bind(conn):value;}});};
+    const value=Reflect.get(target,prop,target);return typeof value==='function'?value.bind(target):value;
+  } }) : holder.pool,
   query: async (sql: string, params: unknown[] = []) => (await holder.pool!.query(sql, params))[0],
   execute: async (sql: string, params: unknown[] = []) => (await holder.pool!.execute(sql, params as never))[0],
 }));
@@ -154,6 +157,13 @@ describe.skipIf(!port)("CxC-1 cobro multi-factura / MariaDB 11.8.9 SOLO LOCAL", 
       expect(await saldo(f)).toBe("60.00");
       await expect(registrarCobro(ana, KT, { ...e, aplicaciones: [{ facturaId: f, monto: "41.00" }] })).rejects.toMatchObject({ codigo: "CLAVE_REUTILIZADA" });
       expect(Number((await filas("SELECT COUNT(*) n FROM fact_cobros WHERE clave_idempotencia = ?", [e.claveIdempotencia]))[0].n)).toBe(1);
+    });
+    it("commit confirmado con respuesta perdida recupera el cobro sin duplicar y descarta la conexión", async () => {
+      const f=await factura({monto:'100.00'}),e=entrada([[f,'40.00']]);const antes=holder.descartadas;holder.perderCommit=true;
+      await expect(registrarCobro(ana,KT,e)).rejects.toThrow('RESPUESTA_COMMIT_PERDIDA');
+      expect(holder.descartadas).toBe(antes+1);const r=await registrarCobro(ana,KT,e);
+      expect(r.repetido).toBe(true);expect(await saldo(f)).toBe('60.00');
+      expect(Number((await filas('SELECT COUNT(*) n FROM fact_cobros WHERE clave_idempotencia=?',[e.claveIdempotencia]))[0].n)).toBe(1);
     });
     it("concurrencia: dos cobros simultáneos que juntos sobrepasan el saldo → exactamente uno se aplica", async () => {
       const f = await factura({ monto: "1000.00" });

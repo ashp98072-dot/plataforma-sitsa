@@ -70,20 +70,27 @@ export function validarCobro(e: EntradaCobro, empresaId: number, entidadId: numb
   return { clienteId: e.clienteId, fechaCobro: e.fechaCobro, medioPago, referencia, observaciones, clave: e.claveIdempotencia, aplicaciones, total: total.toFixed(2), huella };
 }
 
-async function transaccion<T>(fn: (c: PoolConnection) => Promise<T>): Promise<T> {
+export async function transaccionCobro<T>(fn: (c: PoolConnection) => Promise<T>): Promise<T> {
   const c = await getPool().getConnection();
+  let estado: 'incierto' | 'activo' | 'limpio' = 'incierto';
   try {
     await c.query("SET TRANSACTION ISOLATION LEVEL READ COMMITTED");
     await c.beginTransaction();
+    estado = 'activo';
     const r = await fn(c);
+    estado = 'incierto';
     await c.commit();
+    estado = 'limpio';
     return r;
   } catch (e) {
-    try { await c.rollback(); } catch { /* conserva el error original */ }
+    if (estado === 'activo') {
+      estado = 'incierto';
+      try { await c.rollback(); estado = 'limpio'; } catch { /* conservar el error y descartar conexión */ }
+    }
     const code = (e as { code?: string })?.code;
     if (code === "ER_LOCK_DEADLOCK" || code === "ER_LOCK_WAIT_TIMEOUT") throw new ErrorCobro("Operación en conflicto. Actualiza y vuelve a intentar.", 409, "CONFLICTO");
     throw e;
-  } finally { c.release(); }
+  } finally { if (estado === 'limpio') c.release(); else c.destroy(); }
 }
 
 /** Cobrado vigente (pagos legados + aplicaciones vigentes) por factura, leído sobre la conexión que ya bloqueó las facturas. */
@@ -106,7 +113,7 @@ export async function registrarCobro(actor: ActorCobro, entidadId: number, entra
     return { cobro: (await obtenerCobro(actor.empresaId, entidadId, e.id))!, repetido: true };
   };
   try {
-    return await transaccion(async (c) => {
+    return await transaccionCobro(async (c) => {
       const [ent] = await c.query<RowDataPacket[]>("SELECT activa FROM cont_entidades WHERE empresa_id = ? AND id = ? LOCK IN SHARE MODE", [actor.empresaId, entidadId]);
       if (!ent[0] || Number(ent[0].activa) !== 1) throw new ErrorCobro("Entidad no disponible.", 404, "ENTIDAD_NO_DISPONIBLE");
       const previo = await existente(deConexion(c));
@@ -179,7 +186,7 @@ export async function anularCobro(actor: ActorCobro, entidadId: number, cobroId:
   const motivo = String(motivoEntrada ?? "").trim();
   if (motivo.length < 3) throw new ErrorCobro("Indica el motivo de la anulación (mínimo 3 caracteres).", 400, "MOTIVO_REQUERIDO");
   if (motivo.length > 500) throw new ErrorCobro("El motivo no puede exceder 500 caracteres.", 400, "DATOS_INVALIDOS");
-  return transaccion(async (c) => {
+  return transaccionCobro(async (c) => {
     // Mismo orden de bloqueo que registrar y que la confirmación bancaria: primero las FACTURAS (por id), después el cobro.
     const [apl] = await c.query<RowDataPacket[]>("SELECT factura_id FROM fact_cobro_aplicaciones WHERE empresa_id = ? AND entidad_id = ? AND cobro_id = ? ORDER BY factura_id", [actor.empresaId, entidadId, cobroId]);
     if (!apl.length) throw new ErrorCobro("Cobro no encontrado.", 404, "NO_ENCONTRADO");
