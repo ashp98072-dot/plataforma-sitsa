@@ -37,10 +37,11 @@ try{
  const limitado=await browser.newContext();await limitado.addCookies([{name:'sitsa_session',value:await token(94,'limitado_qa'),url:'http://127.0.0.1:3159'}]);check('permiso insuficiente',(await limitado.request.get(url)).status()===403);
  const base='http://127.0.0.1:3159/api/empresas/qa/contabilidad/cxc/cobros-aplicados';
  await page.getByRole('button',{name:'Cobros a varias facturas'}).click();await page.locator('select[aria-label="Cliente del cobro"] option[value="1"]').waitFor({state:'attached'});await page.getByLabel('Cliente del cobro').selectOption('1');
+ await page.getByLabel('Fecha del cobro').fill('2026-11-20');
  await page.getByLabel('Monto a aplicar a SINT-01').fill('30.00');await page.getByLabel('Monto a aplicar a SINT-02').fill('50.00');
  await page.screenshot({path:`${out}/cobro-multiple.png`,fullPage:true});result.screenshots.push('cobro-multiple.png');
- const wait=page.waitForResponse(r=>r.url().includes('/cobros-aplicados?')&&r.request().method()==='POST');await page.getByRole('button',{name:'Registrar cobro',exact:true}).click();
- let response=await wait;const body=response.request().postDataJSON();let payload=await response.json();check('cobro aplicado parcial y total',response.status()===201&&payload.cobro.aplicaciones.length===2);const id=payload.cobro.id;
+ let [response]=await Promise.all([page.waitForResponse(r=>r.url().includes('/cobros-aplicados?')&&r.request().method()==='POST'),page.getByRole('button',{name:'Registrar cobro',exact:true}).click()]);
+ const body=response.request().postDataJSON();let payload=await response.json();check('cobro aplicado parcial y total',response.status()===201&&payload.cobro.aplicaciones.length===2);const id=payload.cobro.id;
  let pendientes=await (await context.request.get(`${base}/facturas?entidad=5&clienteId=1`)).json();check('saldos de aplicaciones',pendientes.facturas.some(x=>x.facturaId===1&&x.saldo==='30.00')&&!pendientes.facturas.some(x=>x.facturaId===3));
  response=await context.request.post(`${base}?entidad=5`,{data:body});payload=await response.json();check('repeticion idempotente',response.status()===200&&payload.repetido&&payload.cobro.id===id);
  const [[counts]]=await c.query('SELECT COUNT(*) n FROM fact_cobros WHERE id=?',[id]);const [[audit]]=await c.query("SELECT COUNT(*) n FROM auditoria WHERE accion='cxc_registrar_cobro'");check('sin duplicados y auditoria',Number(counts.n)===1&&Number(audit.n)===1);
