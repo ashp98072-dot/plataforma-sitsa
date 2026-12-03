@@ -589,7 +589,9 @@ async function runProductionStartScenarios(demoCfg, file, enabled, synthetic) {
   if (b.status !== 0) { console.error(`[ps-linux] ERROR: next build falló (código ${b.status})\n${String(b.stdout ?? '').split('\n').slice(-30).join('\n')}\n${String(b.stderr ?? '').split('\n').slice(-30).join('\n')}`); return 1; }
   log('next build terminado');
   let code = 0;
-  for (const [scenario, extra] of [['prod-disabled', {}], ['prod-synthetic-refused', { ...enabled, ...synthetic }]]) {
+  // F-C03-06: `prod-lab-flag` = bandera de LABORATORIO presente (con su clave) en el proceso de producción real: debe seguir en 503 DISABLED y no instalar la composición sintética.
+  const labFlag = { PRICESMART_LAB_DEMO: 'SINTETICO-LOCAL-SIN-PRODUCCION', PRICESMART_LAB_KEY: ST.demo.hb.syntheticKey };
+  for (const [scenario, extra] of [['prod-disabled', {}], ['prod-lab-flag', labFlag], ['prod-synthetic-refused', { ...enabled, ...synthetic }]]) {
     log(`=== Arranque real (next start): escenario «${scenario}»`);
     try {
       fs.writeFileSync(ST.demo.hb.killFile, 'ON\n'); await startHbApp(extra, { logName: `next-hb-${scenario}.log`, prod: true });
