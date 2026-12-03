@@ -11,6 +11,11 @@ try {
     assert.equal(await page.getByText('Operador sintético').count(), 1);
     assert.equal(await page.getByRole('button', { name: 'Registrar' }).isDisabled(), true);
     assert.equal(await page.getByText(/Total recibido: indeterminado/).count(), 1);
+    for (const [modo, etiqueta] of [['bien', 'Cantidad'], ['rechazo_bien', 'Motivo'], ['periodo', 'Desde'], ['avance', 'Avance declarado'], ['rechazo_servicio', 'Alcance rechazado']]) {
+      await page.getByLabel('Vista de modalidad').selectOption(modo);
+      assert.equal(await page.getByLabel(etiqueta).isDisabled(), true);
+    }
+    await page.getByLabel('Vista de modalidad').selectOption('bien');
     await mkdir('artifacts/mil-cont04', { recursive: true });
     await page.screenshot({ path: `artifacts/mil-cont04/recepcion-${name}.png`, fullPage: true });
     checks.push({ viewport: name, historial: true, registroDeshabilitado: true });
