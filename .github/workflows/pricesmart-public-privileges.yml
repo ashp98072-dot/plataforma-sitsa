@@ -1,6 +1,6 @@
 name: PriceSmart — privilegios heredados de PUBLIC (MariaDB efímera, CIERRE-03)
 
-# Prueba REAL (no simulada) de que `privilegeDiff`/`upgradeOps` del instalador de #717 (SHA f1d4838e7) detecta lo concedido a PUBLIC y falla cerrado.
+# Prueba REAL (no simulada) de que `privilegeDiff`/`upgradeOps` del instalador de #717 (bundle integrado en la rama) detecta lo concedido a PUBLIC y falla cerrado.
 # MariaDB EFÍMERA dentro del runner (datadir temporal, sin red, solo socket Unix). Sin secretos, sin servicios externos, sin despliegue. Solo diagnóstico/validación; no modifica #715/#716/#717.
 on:
   push:
@@ -16,9 +16,6 @@ permissions:
 concurrency:
   group: pricesmart-public-${{ github.ref }}
   cancel-in-progress: true
-
-env:
-  PS_BUNDLE_SHA: f1d4838e7d1117e6737500822367d1b60afb663b
 
 jobs:
   public:
@@ -42,13 +39,11 @@ jobs:
           node-version: '22'
           cache: npm
 
-      - name: Obtener el bundle de #717 (solo lectura, worktree separado)
+      - name: Bundle de homologación INTEGRADO (el del árbol de esta rama: #717 + main; no se modifica ni se copia)
         run: |
           set -euo pipefail
-          git fetch --no-tags origin "refs/pull/717/head"
-          test "$(git rev-parse FETCH_HEAD)" = "$PS_BUNDLE_SHA" || { echo "::error::El PR #717 ya no está en $PS_BUNDLE_SHA; revisar antes de usar otra versión"; git rev-parse FETCH_HEAD; exit 1; }
-          git worktree add --detach /tmp/ps717 "$PS_BUNDLE_SHA"
-          test -f /tmp/ps717/scripts/ci/pricesmart-homologation/bundle.mjs
+          test -f scripts/ci/pricesmart-homologation/bundle.mjs
+          echo "bundle.mjs del árbol: $(git rev-parse HEAD:scripts/ci/pricesmart-homologation/bundle.mjs) (blob de #717 @736acc086: $(git rev-parse 736acc086:scripts/ci/pricesmart-homologation/bundle.mjs 2>/dev/null || echo 'no disponible en este checkout'))"
 
       - name: Instalar MariaDB ${{ matrix.mdb }} (repositorio oficial firmado, sin iniciar servicios)
         if: matrix.mode == 'official'
@@ -90,4 +85,4 @@ jobs:
       - name: Prueba real de PUBLIC
         env:
           PS_API06A_LAB_ACK: SINTETICO-LOCAL-SIN-PRODUCCION-NI-HOSTINGER
-        run: PS_BUNDLE_717=/tmp/ps717/scripts/ci/pricesmart-homologation/bundle.mjs node scripts/ci/pricesmart-privileges/public-inheritance.real.mjs
+        run: PS_BUNDLE_717="$GITHUB_WORKSPACE/scripts/ci/pricesmart-homologation/bundle.mjs" node scripts/ci/pricesmart-privileges/public-inheritance.real.mjs
