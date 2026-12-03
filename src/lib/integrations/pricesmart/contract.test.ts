@@ -49,7 +49,7 @@ describe('API-01 static contract and exposure audit (not HTTP acceptance)', () =
             expect(text).not.toMatch(/PRICESMART_ENABLED|OrderApplication|m2m-security|http-transport|createIsolated|process\.env|mysql|export async function (POST|PUT|PATCH|DELETE)/);
           } else if (path.replaceAll('\\','/') === 'src/instrumentation.ts') {
             // Arranque real del runtime de homologación (PR de cierre): ÚNICA mención permitida fuera del módulo, una importación diferida de `homologation/boot`, solo si el proceso se declara sandbox y pide un modo distinto de DISABLED.
-            expect(text.match(/integrations\/pricesmart[^"'`]*/g) ?? []).toEqual(['integrations/pricesmart/homologation/boot']);
+            expect(text.match(/integrations\/pricesmart[^"'`]*/g) ?? []).toEqual(['integrations/pricesmart/lab-registration', 'integrations/pricesmart/homologation/boot']);   // CIERRE-03 E6: además del arranque de homologación, el registro (solo funciones) de los ganchos de laboratorio
             expect(text).toMatch(/process\.env\.NOVALVION_ENV === "sandbox" && priceSmartMode && priceSmartMode !== "DISABLED"/); expect(text).not.toMatch(/PRICESMART_ENABLED|OrderApplication|lab-demo|labKey|PRICESMART_LAB/);
           } else expect(text).not.toMatch(/integrations\/pricesmart|PRICESMART_ENABLED|OrderApplication/);
         }

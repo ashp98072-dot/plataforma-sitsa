@@ -21,4 +21,4 @@ No abre conexiones, no consulta datos de empresas ni del TMS, no instala ni reti
 Contrato de órdenes, certificados, endpoints y mecanismo de autenticación de PriceSmart; relajar el patrón de cuenta MariaDB o añadir `production` al contrato (cambios de arquitectura que requieren decisión).
 
 ## Aislamiento
-El diagnóstico solo importa módulos puros (`runtime-state`, `runtime-config`, `security-contracts`, `lab-demo/gate`); una prueba recorre el cierre de importaciones y falla si alcanza la composición del laboratorio, base de datos, TMS o mysql2. `labDemoGate` tiene una única implementación (`lab-demo/gate.ts`), reutilizada por la composición.
+El diagnóstico solo importa módulos puros (`runtime-state`, `runtime-config`, `security-contracts`, `lab-gate`); una prueba recorre el cierre de importaciones y falla si alcanza la composición del laboratorio, base de datos, TMS o mysql2. `labDemoGate` tiene una única implementación (`lab-gate.ts`), reutilizada por la composición.

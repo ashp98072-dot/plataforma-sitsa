@@ -11,7 +11,8 @@ const walk = (dir: string, out: string[] = []) => { for (const n of readdirSync(
 
 describe('CIERRE-02 aislamiento estático', () => {
   it('operacion/* no importa proveedores sintéticos, criptografía/composición de laboratorio, el runtime ni el arranque; no lee process.env', () => {
-    for (const f of walk(here)) {
+    // `ops-view.ts` es el punto de entrada que ENLAZA el proceso real (lee process.env a propósito para la compuerta, CIERRE-02/E4); su aislamiento se prueba aparte (siguiente prueba). El resto de operacion/* es puro.
+    for (const f of walk(here).filter((x) => path.basename(x) !== 'ops-view.ts')) {
       const t = read(f);
       expect(t, f).not.toMatch(/lab-crypto|lab-key-provider|lab-kms-client|lab-demo\/(composition|autoinstall|contract)|synthetic-providers|homologation\/(runtime|boot|providers)|runtime-assembly|installControlledRuntime|process\.env/);
     }
@@ -31,7 +32,7 @@ describe('CIERRE-02 aislamiento estático', () => {
     expect(rt).toMatch(/import \{ rolProceso \} from '@\/lib\/proceso-rol'/);
     const cuerpo = rt.slice(rt.indexOf('export async function handlePriceSmart'));
     expect(cuerpo.indexOf("if (rolProceso() !== 'GENERAL') return notFound();")).toBeGreaterThan(-1);
-    expect(cuerpo.indexOf("if (rolProceso() !== 'GENERAL') return notFound();")).toBeLessThan(cuerpo.indexOf('autoInstallLabDemo'));
+    expect(cuerpo.indexOf("if (rolProceso() !== 'GENERAL') return notFound();")).toBeLessThan(cuerpo.indexOf('state.hooks.install'));   // CIERRE-03 E6: la instalación de laboratorio llega por el gancho registrado
   });
   it('homologation/gate.ts es puro (sin importaciones) y runtime.ts lo re-exporta sin redefinirlo', () => {
     expect(read(path.join(pricesmart, 'homologation', 'gate.ts'))).not.toMatch(/^\s*import /m);

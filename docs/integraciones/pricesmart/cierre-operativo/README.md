@@ -19,7 +19,7 @@ Estado: **VERIFICADO TÉCNICAMENTE** en el laboratorio (MariaDB 11.8.9 real, CI 
 ## 2. Cancelaciones
 Ya existente: recepción durable e idempotente (`noteCancellation`: `FOR UPDATE`, una sola constancia y una sola auditoría aunque haya consumidores concurrentes), evaluación del estado operativo (`assessCancellation`: protege viajes `En ruta`, `Descargado`, `Cerrado`), nunca cancela automáticamente (`automatic:false`).
 
-Nuevo (`lab-demo/cancellation-resolution.ts`, `resolveCancellation`):
+Nuevo (`operacion/cancellation-resolution.ts`, `resolveCancellation`):
 - La fija **una persona de Operaciones** (ruta `POST /api/empresas/[slug]/tms/solicitudes-clientes/pricesmart/cancelacion`, permiso Programación/editar; la empresa sale de la sesión). Quedan quién, cuándo y nota.
 - `EXECUTED` solo si el **TMS ya refleja** la cancelación/rechazo (verificado contra el estado real); `NOT_EXECUTED` exige nota y se rechaza si el TMS ya está cancelado. Este módulo **no cancela nada**: la cancelación real sigue siendo una acción humana existente de Programación.
 - Idempotente y concurrente: la primera resolución gana; resolución y auditoría en **una transacción**; no se sobrescribe.
