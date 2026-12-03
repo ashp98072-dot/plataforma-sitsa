@@ -10,6 +10,15 @@ import { scanBoundaries, parseDependencies, OPERATIONAL_IN_LAB } from '../../../
 const PS = 'src/lib/integrations/pricesmart';
 type Debt = { rule: string; from: string; to: string; motivo: string };
 const DEUDA: Debt[] = [
+  { rule: 'R1', from: `${PS}/tms-link/tms-link.ts`, to: `${PS}/lab-demo/contract.ts`, motivo: 'D15: el enlace al TMS implementa hoy el contrato de laboratorio `lab-demo-1` (el contrato definitivo es D06, pendiente de PriceSmart); se inyectará cuando exista' },
+  { rule: 'R1i', from: 'src/instrumentation.ts', to: `${PS}/lab-demo/contract.ts`, motivo: 'D15 indirecta (instrumentation → homologation/boot → runtime → tms-link → contract)' },
+  { rule: 'R1i', from: `${PS}/homologation/boot.ts`, to: `${PS}/lab-demo/contract.ts`, motivo: 'D15 indirecta (boot → homologation/runtime → tms-link → contract)' },
+  { rule: 'R1i', from: `${PS}/homologation/runtime.ts`, to: `${PS}/lab-demo/contract.ts`, motivo: 'D15 indirecta (homologation/runtime → tms-link → contract)' },
+  { rule: 'R7', from: `${PS}/composition-config.ts`, to: 'bandera de laboratorio', motivo: 'guarda: rechaza la bandera de laboratorio en producción (no la activa)' },
+  { rule: 'R7', from: `${PS}/homologation-sandbox.ts`, to: 'bandera de laboratorio', motivo: 'guarda de homologación que exige que la bandera NO esté (no la activa)' },
+  { rule: 'R7', from: `${PS}/homologation/gate.ts`, to: 'bandera de laboratorio', motivo: 'guarda de homologación: rechaza la bandera de laboratorio (no la activa)' },
+  { rule: 'R7', from: `${PS}/homologation/providers.ts`, to: 'bandera de laboratorio', motivo: 'guarda de los proveedores sintéticos (exige que la bandera de laboratorio NO esté)' },
+  { rule: 'R7', from: `${PS}/operacion/entorno.ts`, to: 'bandera de laboratorio', motivo: 'guarda de modo único: detecta y rechaza el modo ambiguo laboratorio+homologación (no activa el laboratorio)' },
 ];
 const k = (v: { rule: string; from: string; to: string }) => `${v.rule}|${v.from}|${v.to}`;
 const report = scanBoundaries(process.cwd());

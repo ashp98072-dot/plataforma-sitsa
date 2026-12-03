@@ -1,7 +1,7 @@
 // PRICESMART API-11/12 — punto de entrada de las rutas HTTP. Cerrado por defecto: sin una composición instalada, TODA solicitud recibe 503 DISABLED.
 // Este archivo no lee variables de entorno, no abre conexiones y no contiene ningún verificador criptográfico (D02 PENDIENTE). Una composición administrativa (pool sandbox
 // verificado + EvidencePort/EvidenceVerifier ratificados + puertos de seguridad) la instala con `installPriceSmartHandler`. Solo en un laboratorio local aislado, la bandera
-// explícita PRICESMART_LAB_DEMO activa `lab-demo/autoinstall.ts` (ver ahí las condiciones).
+// explícita del laboratorio activa la instalación perezosa registrada por `lab-registration.ts` (ver `lab-demo/autoinstall.ts` para las condiciones).
 import { rolProceso } from '@/lib/proceso-rol';
 import { installPriceSmartHandler, isPriceSmartHandlerInstalled, state, type PriceSmartHandler } from './runtime-state';
 export { installPriceSmartHandler, isPriceSmartHandlerInstalled };

@@ -11,6 +11,9 @@ const PS = 'src/lib/integrations/pricesmart';
 const LAB_FLAG = /SINTETICO-LOCAL-SIN-PRODUCCION|PRICESMART_LAB_/;
 // Archivos de `lab-demo/` que en realidad son OPERATIVOS (D4/D5): no cuentan como «laboratorio»; su nombre/ubicación es deuda de E3/E4.
 export const OPERATIONAL_IN_LAB = [];   // CIERRE-03 E3/E4: los archivos operativos ya no viven en lab-demo/ (tms-link/, operacion/, kpi/)
+// R2 (excepción documentada): ÚNICO punto de entrada de laboratorio desde código operativo; R7: único archivo operativo que define la bandera (predicado puro de modo).
+const R2_ALLOWED = new Set([`${PS}/lab-registration.ts>${PS}/lab-demo/lab-entry.ts`]);
+const R7_ALLOWED = new Set([`${PS}/lab-gate.ts`]);
 const norm = (p) => p.split(path.sep).join('/');
 const isTest = (f) => /\.test\.tsx?$/.test(f) || f.includes('/__tests__/');
 export const isLab = (f) => f.startsWith(`${PS}/lab-demo/`) && !OPERATIONAL_IN_LAB.includes(f);
@@ -71,10 +74,10 @@ export function scanBoundaries(root = process.cwd()) {
       const to = resolve(root, f, d.spec); if (!to) continue;
       if (direct) edges.push({ from: f, to, typeOnly: d.typeOnly, kind: d.kind });
       if (!d.typeOnly) out.add(to);
-      if (direct && !d.typeOnly && isLab(to) && !isLab(f)) add({ rule: f.startsWith('src/app/') ? 'R5' : 'R1', from: f, to, kind: d.kind, typeOnly: d.typeOnly });
+      if (direct && !d.typeOnly && isLab(to) && !isLab(f) && !R2_ALLOWED.has(`${f}>${to}`)) add({ rule: f.startsWith('src/app/') ? 'R5' : 'R1', from: f, to, kind: d.kind, typeOnly: d.typeOnly });
     }
     if (direct && !isLab(f)) for (const line of opaque) add({ rule: 'R8', from: f, to: `importación dinámica no literal (línea ${line})` });
-    if (direct && !isLab(f) && LAB_FLAG.test(src)) add({ rule: 'R7', from: f, to: 'bandera de laboratorio' });
+    if (direct && !isLab(f) && !R7_ALLOWED.has(f) && LAB_FLAG.test(src)) add({ rule: 'R7', from: f, to: 'bandera de laboratorio' });
   }
   // Se cubren los archivos de `src/` FUERA del alcance directo (una importación directa a `lab-demo/` desde ellos es R1/R5, no pasa por R1i) y los archivos operativos de PriceSmart entre sí (R1i).
   // Desde cada archivo NO laboratorio se recorre el grafo de VALORES (importaciones, reexportaciones, dinámicas y require con literal) y se registra cada archivo de laboratorio alcanzado por un camino
@@ -92,6 +95,7 @@ export function scanBoundaries(root = process.cwd()) {
       }
     }
     for (const [lab, p] of crossings) {
+      if (p.some((x, i) => R2_ALLOWED.has(`${x}>${p[i + 1]}`))) continue;   // camino que pasa por el punto de entrada autorizado (R2)
       if (p.length === 2) { if (!directSet.has(entry)) add({ rule: entry.startsWith('src/app/') ? 'R5' : 'R1', from: entry, to: lab, kind: 'fuera-del-alcance-directo' }); }   // los directos del alcance ya se registraron arriba
       else add({ rule: 'R1i', from: entry, to: lab, via: p.slice(1, -1).join(' -> ') });
     }
