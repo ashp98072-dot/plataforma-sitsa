@@ -1,0 +1,110 @@
+[
+  {
+    "name": "01 POST orden válida",
+    "status": 202,
+    "body": {
+      "correlationId": "<UUID>",
+      "externalOrderId": "PSDORADO001",
+      "processingStatus": "PENDING",
+      "provisionalStatus": "RECEIVED",
+      "version": 1
+    }
+  },
+  {
+    "name": "02 POST misma orden (idempotente)",
+    "status": 202,
+    "body": {
+      "correlationId": "<UUID>",
+      "externalOrderId": "PSDORADO001",
+      "processingStatus": "PENDING",
+      "provisionalStatus": "RECEIVED",
+      "version": 1
+    }
+  },
+  {
+    "name": "03 POST mismo id con otros datos",
+    "status": 409,
+    "body": {
+      "code": "CONFLICT",
+      "correlationId": "<UUID>"
+    }
+  },
+  {
+    "name": "04 GET orden recibida",
+    "status": 200,
+    "body": {
+      "confirmsDelivery": false,
+      "correlationId": "<UUID>",
+      "externalOrderId": "PSDORADO001",
+      "labProposal": true,
+      "processingStatus": "PENDING",
+      "proposedStatus": "RECEIVED",
+      "provisionalStatus": "RECEIVED",
+      "tms": {
+        "linked": true,
+        "requestState": "SOLICITADA",
+        "scheduled": false
+      },
+      "version": 1
+    }
+  },
+  {
+    "name": "05 GET orden inexistente",
+    "status": 404,
+    "body": {
+      "code": "NOT_FOUND",
+      "correlationId": "<UUID>"
+    }
+  },
+  {
+    "name": "06 GET orden de otra empresa (aislamiento)",
+    "status": 404,
+    "body": {
+      "code": "NOT_FOUND",
+      "correlationId": "<UUID>"
+    }
+  },
+  {
+    "name": "07 POST sin evidencia de autenticación",
+    "status": 401,
+    "body": {
+      "code": "UNAUTHENTICATED",
+      "correlationId": "<UUID>"
+    }
+  },
+  {
+    "name": "08 POST con firma alterada",
+    "status": 401,
+    "body": {
+      "code": "UNAUTHENTICATED",
+      "correlationId": "<UUID>"
+    }
+  },
+  {
+    "name": "09 POST con datos inválidos",
+    "status": 400,
+    "body": {
+      "code": "INVALID_INPUT",
+      "correlationId": "<UUID>"
+    }
+  },
+  {
+    "name": "10 POST cancelación",
+    "status": 202,
+    "body": {
+      "correlationId": "<UUID>",
+      "externalOrderId": "PSDORADO001",
+      "processingStatus": "PAUSED",
+      "provisionalStatus": "CANCELLATION_REQUESTED",
+      "version": 2
+    }
+  },
+  {
+    "name": "11 POST cancelación de orden inexistente",
+    "status": 404,
+    "body": {
+      "code": "NOT_FOUND",
+      "correlationId": "<UUID>"
+    }
+  }
+]
