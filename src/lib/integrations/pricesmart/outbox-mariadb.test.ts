@@ -106,9 +106,9 @@ describe('MariaDB outbox store: claim', () => {
       expect(f.pool.getConnection).toHaveBeenCalledTimes(2); expect(sqlOf(f).filter(s => s === 'ROLLBACK')).toHaveLength(1); expect(sqlOf(f).filter(s => s === 'COMMIT')).toHaveLength(1);
     }
   });
-  it('CIERRE-03 (F7c): el reintento es ACOTADO (4 intentos) y al agotarse informa RETRYABLE; un timeout de espera de bloqueo y los demás errores NO se reintentan', async () => {
+  it('CIERRE-03 (F7c): el reintento es ACOTADO (8 intentos) y al agotarse informa RETRYABLE; un timeout de espera de bloqueo y los demás errores NO se reintentan', async () => {
     const persistent = fixture(); persistent.set.due([dueRow(1)]); persistent.set.fail('UPDATE', Object.assign(new Error('x'), { code: 'ER_LOCK_DEADLOCK' }));
-    const e = await persistent.store().claim(5, 10_000).catch(x => x); expect(e.code).toBe('RETRYABLE'); expect(persistent.pool.getConnection).toHaveBeenCalledTimes(4); expect(sqlOf(persistent)).not.toContain('COMMIT');
+    const e = await persistent.store().claim(5, 10_000).catch(x => x); expect(e.code).toBe('RETRYABLE'); expect(persistent.pool.getConnection).toHaveBeenCalledTimes(8); expect(sqlOf(persistent)).not.toContain('COMMIT');
     for (const code of ['ER_LOCK_WAIT_TIMEOUT', 'ER_PARSE_ERROR']) {
       const f = fixture(); f.set.due([dueRow(1)]); f.set.fail('UPDATE', Object.assign(new Error('x'), { code }));
       await f.store().claim(5, 10_000).catch(x => x); expect(f.pool.getConnection).toHaveBeenCalledTimes(1);

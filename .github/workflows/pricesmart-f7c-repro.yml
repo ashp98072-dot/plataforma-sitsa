@@ -32,6 +32,7 @@ jobs:
           - { carga: sin-carga, alcance: contencion, files: 'outbox-contention.e2e.ts' }
           - { carga: cpu-saturada, alcance: contencion, files: 'outbox-contention.e2e.ts' }
           - { carga: cpu-saturada, alcance: flow, files: 'pricesmart-flow.e2e.ts' }
+          - { carga: sin-carga, alcance: fase1, files: 'demo.e2e.ts,api13.e2e.ts,pricesmart-flow.e2e.ts,outbox-contention.e2e.ts,homologation.e2e.ts,sandbox-readiness.e2e.ts,contract-not-mapped.e2e.ts,cancellation-resolution.e2e.ts,portal-cliente.e2e.ts,kpi.e2e.ts' }
     steps:
       - uses: actions/checkout@v4.2.2
         with:

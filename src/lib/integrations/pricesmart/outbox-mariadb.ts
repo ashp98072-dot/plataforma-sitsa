@@ -35,13 +35,13 @@ export function mariaDbOutboxStore(pool: Pool, config: { schema: string; workerU
   // Contención TRANSITORIA del motor (causa raíz de F7c; ver docs/integraciones/pricesmart/CIERRE-03-F7C-CAUSA-RAIZ.md): InnoDB aborta a uno de dos reclamos/cierres concurrentes con `ER_LOCK_DEADLOCK` o, en MariaDB 11.8 con
   // `innodb_snapshot_isolation`, con `ER_CHECKREAD`. Ambos revierten la transacción SIN haber escrito nada: se reintenta en una transacción NUEVA (acotado, con espera breve y aleatoria). Agotados los intentos se informa
   // RETRYABLE (nunca UNAVAILABLE) y el despachador/trabajador reintentará en su siguiente ciclo. `ER_LOCK_WAIT_TIMEOUT` NO se reintenta aquí (ya esperó `innodb_lock_wait_timeout`).
-  const TRANSIENT = new Set(['ER_LOCK_DEADLOCK', 'ER_CHECKREAD']); const ATTEMPTS = 4;
+  const TRANSIENT = new Set(['ER_LOCK_DEADLOCK', 'ER_CHECKREAD']); const ATTEMPTS = 8;
   async function inTransaction<T>(action: (conn: PoolConnection) => Promise<T>, readCommitted = false): Promise<T> {
     for (let attempt = 1; ; attempt++) {
       try { return await inTransactionOnce(action, readCommitted); }
       catch (error) {
         if (!(error instanceof OutboxStoreError) || error.code !== 'RETRYABLE' || !TRANSIENT.has(error.driverCode ?? '') || attempt >= ATTEMPTS) throw error;
-        await new Promise((resolve) => setTimeout(resolve, 5 + Math.floor(Math.random() * 20 * attempt)));
+        await new Promise((resolve) => setTimeout(resolve, 5 + Math.floor(Math.random() * 15 * attempt)));
       }
     }
   }
