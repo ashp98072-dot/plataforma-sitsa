@@ -1,6 +1,6 @@
 # MIL-CONT-04 — preparación de integración, aún no habilitada
 
-Base integrada: main `9d61de3afce835a662ee41207ec26fa75fa1df84`; la rama deriva del diseño anterior y conserva sus evidencias. La integración a main de esta rama y el uso productivo requieren revisión y autorización separadas. El esquema probado es sintético; no acredita compatibilidad con Hostinger.
+Base integrada: main `8266dac0c7656b0e60a2fd39d9b251465f2b7bbf`, que incorpora #713 mediante merge manual; su despliegue aún no ha sido confirmado. La rama deriva del diseño anterior y conserva sus evidencias. La integración a main de esta rama y el uso productivo requieren revisión y autorización separadas. El esquema probado es sintético; no acredita compatibilidad con Hostinger.
 
 ## F1-05 a F1-09
 
@@ -37,4 +37,4 @@ Los nuevos componentes de Compras no están importados desde rutas o pantallas p
 
 El formulario e historial se validan con datos sintéticos y botón deshabilitado; no consultan ni guardan datos. El DDL de laboratorio protege eventos y reservas frente a UPDATE/DELETE mediante triggers; no protege contra administradores o cambios de DDL. El ensayo de instalación parcial emplea el DDL candidato en otro esquema desechable y reanuda pasos explícitos preservando datos; no constituye un procedimiento automático de recuperación para Hostinger. Los SQL de preflight y postcheck son borradores de lectura, con esquema explícito y resultados para revisión humana, no automatizan un dictamen ni verifican todos los privilegios/contratos de producción. Se prueban solo en MariaDB sintética.
 
-Las fuentes de Bodega siguen sin confirmación operativa. La integración con #713 queda condicionada a su merge manual y confirmación de despliegue; mientras permanezca abierto no se declara reconciliado con ese merge futuro.
+Las fuentes de Bodega siguen sin confirmación operativa. GitHub registra el merge manual de #713 en `8266dac0c7656b0e60a2fd39d9b251465f2b7bbf`; esta rama se reconcilió con ese main. El despliegue de ese commit no ha sido confirmado y el CI sintético no lo acredita.
