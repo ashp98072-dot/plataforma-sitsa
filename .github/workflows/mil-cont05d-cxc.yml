@@ -1,0 +1,82 @@
+name: MIL-CONT-05D CxC sintetica
+on:
+  push:
+    branches: ['codex/mil-cont05d-cxc']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  cxc:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    services:
+      mariadb:
+        image: mariadb:11.8.9
+        env:
+          MARIADB_ALLOW_EMPTY_ROOT_PASSWORD: '1'
+          MARIADB_ROOT_HOST: '%'
+        ports: ['3407:3306']
+        options: >-
+          --health-cmd="healthcheck.sh --connect --innodb_initialized"
+          --health-interval=5s --health-timeout=5s --health-retries=20
+    steps:
+      - uses: actions/checkout@v4.2.2
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4.4.0
+        with:
+          node-version: '22'
+          cache: npm
+      - run: npm ci --no-audit --no-fund
+      - run: npx tsc --noEmit
+      - run: npx eslint src/lib/facturacion/cobros.ts src/lib/facturacion/cobros-conexion.test.ts --max-warnings 0
+      - run: mkdir -p artifacts/mil-cont05d
+      - name: Permisos, importes y contratos
+        run: npx vitest run src/lib/facturacion/cobros.test.ts src/lib/facturacion/cobros-conexion.test.ts src/lib/contabilidad/cxc/cxc-http.test.ts src/lib/contabilidad/cxc/monto.test.ts src/lib/facturacion/antiguedad-cxc-shared.test.ts src/lib/facturacion/antiguedad-cxc-excel.test.ts --no-file-parallelism --reporter=default --reporter=json --outputFile=artifacts/mil-cont05d/unitarias.json
+      - name: Cobros, saldos y antiguedad MariaDB aislada
+        env:
+          LIQ_TEST_DB_PORT: '3407'
+        run: npx vitest run src/lib/facturacion/cobros.db.test.ts src/lib/contabilidad/cxc/cxc.db.test.ts src/lib/facturacion/antiguedad-cxc.db.test.ts --no-file-parallelism --reporter=default --reporter=json --outputFile=artifacts/mil-cont05d/mariadb.json
+      - run: node scripts/ci/mil-cont05d/validar.mjs
+      - uses: actions/upload-artifact@v4.6.2
+        if: always()
+        with:
+          name: mil-cont05d-resultados
+          path: artifacts/mil-cont05d/
+          if-no-files-found: warn
+  navegador:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    services:
+      mariadb:
+        image: mariadb:11.8.9
+        env:
+          MARIADB_ALLOW_EMPTY_ROOT_PASSWORD: '1'
+          MARIADB_ROOT_HOST: '%'
+        ports: ['3407:3306']
+        options: >-
+          --health-cmd="healthcheck.sh --connect --innodb_initialized"
+          --health-interval=5s --health-timeout=5s --health-retries=20
+    steps:
+      - uses: actions/checkout@v4.2.2
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4.4.0
+        with:
+          node-version: '22'
+          cache: npm
+      - run: npm ci --no-audit --no-fund
+      - run: npm install --no-save --ignore-scripts playwright
+      - name: Recorrido autenticado CxC
+        env:
+          MIL05D_E2E: aislado-3407
+          PLAYWRIGHT_MODULE: ${{ github.workspace }}/node_modules/playwright/index.mjs
+        run: node scripts/ci/mil-cont05d/navegador.mjs
+      - name: Exigir evidencias
+        run: node scripts/ci/mil-cont05d/validar-navegador.mjs
+      - uses: actions/upload-artifact@v4.6.2
+        if: always()
+        with:
+          name: mil-cont05d-navegador
+          path: artifacts/mil-cont05d-navegador/
+          if-no-files-found: warn

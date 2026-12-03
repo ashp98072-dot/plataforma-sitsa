@@ -4,9 +4,12 @@ import { join } from "node:path";
 import mysql, { type Connection, type Pool, type RowDataPacket } from "mysql2/promise";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 
-const holder = vi.hoisted(() => ({ pool: null as Pool | null }));
+const holder = vi.hoisted(() => ({ pool: null as Pool | null, perderCommit: false, descartadas: 0 }));
 vi.mock("@/lib/db", () => ({
-  getPool: () => holder.pool,
+  getPool: () => holder.perderCommit ? new Proxy(holder.pool!, { get(target,prop) {
+    if(prop==='getConnection') return async () => { holder.perderCommit=false;const c=await target.getConnection();return new Proxy(c,{get(conn,key){if(key==='commit')return async()=>{await conn.commit();throw Error('RESPUESTA_COMMIT_PERDIDA');};if(key==='destroy')return ()=>{holder.descartadas++;conn.destroy();};const value=Reflect.get(conn,key,conn);return typeof value==='function'?value.bind(conn):value;}});};
+    const value=Reflect.get(target,prop,target);return typeof value==='function'?value.bind(target):value;
+  } }) : holder.pool,
   query: async (sql: string, params: unknown[] = []) => (await holder.pool!.query(sql, params))[0],
   execute: async (sql: string, params: unknown[] = []) => (await holder.pool!.execute(sql, params as never))[0],
 }));
@@ -154,6 +157,34 @@ describe.skipIf(!port)("CxC-1 cobro multi-factura / MariaDB 11.8.9 SOLO LOCAL", 
       expect(await saldo(f)).toBe("60.00");
       await expect(registrarCobro(ana, KT, { ...e, aplicaciones: [{ facturaId: f, monto: "41.00" }] })).rejects.toMatchObject({ codigo: "CLAVE_REUTILIZADA" });
       expect(Number((await filas("SELECT COUNT(*) n FROM fact_cobros WHERE clave_idempotencia = ?", [e.claveIdempotencia]))[0].n)).toBe(1);
+    });
+    it("pool de una conexión: reintentos concurrentes terminan sin duplicados ni conexiones retenidas", async () => {
+      const f = await factura({ monto: "100.00" }), e = entrada([[f, "40.00"]]);
+      const anterior = holder.pool!;
+      const limitado = mysql.createPool({ host: "127.0.0.1", port, user: "root", password: "", database, connectionLimit: 1 });
+      holder.pool = limitado;
+      try {
+        const primero = await registrarCobro(ana, KT, e);
+        const resultados = await Promise.all(Array.from({ length: 6 }, () => registrarCobro(ana, KT, e)));
+        expect(resultados.every((r) => r.repetido && r.cobro.id === primero.cobro.id)).toBe(true);
+        expect(Number((await filas("SELECT COUNT(*) n FROM fact_cobros WHERE clave_idempotencia = ?", [e.claveIdempotencia]))[0].n)).toBe(1);
+        expect(await saldo(f)).toBe("60.00");
+        const c = await limitado.getConnection(); c.release();
+      } finally { holder.pool = anterior; await limitado.end(); }
+    }, 15000);
+    it("errores de ámbito no divulgan números de facturas ajenas", async () => {
+      const otraEntidad = await factura({ entidad: MON }), otroCliente = await factura({ cliente: 21 });
+      for (const id of [otraEntidad, otroCliente]) {
+        try { await registrarCobro(ana, KT, entrada([[id, "1.00"]])); throw new Error("se esperaba rechazo"); }
+        catch (e) { expect((e as Error).message).not.toContain(`F-${id}`); expect((e as { codigo?: string }).codigo).toMatch(/ENTIDAD_DISTINTA|CLIENTE_DISTINTO/); }
+      }
+    });
+    it("commit confirmado con respuesta perdida recupera el cobro sin duplicar y descarta la conexión", async () => {
+      const f=await factura({monto:'100.00'}),e=entrada([[f,'40.00']]);const antes=holder.descartadas;holder.perderCommit=true;
+      await expect(registrarCobro(ana,KT,e)).rejects.toThrow('RESPUESTA_COMMIT_PERDIDA');
+      expect(holder.descartadas).toBe(antes+1);const r=await registrarCobro(ana,KT,e);
+      expect(r.repetido).toBe(true);expect(await saldo(f)).toBe('60.00');
+      expect(Number((await filas('SELECT COUNT(*) n FROM fact_cobros WHERE clave_idempotencia=?',[e.claveIdempotencia]))[0].n)).toBe(1);
     });
     it("concurrencia: dos cobros simultáneos que juntos sobrepasan el saldo → exactamente uno se aplica", async () => {
       const f = await factura({ monto: "1000.00" });

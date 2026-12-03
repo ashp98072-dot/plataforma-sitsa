@@ -54,6 +54,9 @@ describe("MIL-CXC-ANT-01 · Excel: importes grandes y centavos sin pérdida", ()
   it("la nota aclara saldo actual y fecha de corte no histórica", async () => {
     const wb = await leer(await antiguedadAExcel([], [], [], "2026-11-29"));
     const ws = wb.getWorksheet("Antigüedad")!;
+    expect(String(ws.getRow(1).getCell(1).value)).toMatch(/desde la fecha de emisión/);
+    expect(String(ws.getRow(1).getCell(1).value)).toMatch(/No indica morosidad ni vencimiento/);
+    expect(String(ws.getRow(1).getCell(1).value)).toMatch(/Saldo actual informativo, no histórico/);
     expect(String(ws.getRow(2).getCell(1).value)).toMatch(/ACTUALES/);
     expect(String(ws.getRow(2).getCell(1).value)).toMatch(/no representa un saldo histórico/);
     expect(ws.getRow(3).getCell(1).value).toBe("Fecha de corte: 2026-11-29");

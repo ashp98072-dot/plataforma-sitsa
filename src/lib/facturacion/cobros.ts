@@ -70,20 +70,27 @@ export function validarCobro(e: EntradaCobro, empresaId: number, entidadId: numb
   return { clienteId: e.clienteId, fechaCobro: e.fechaCobro, medioPago, referencia, observaciones, clave: e.claveIdempotencia, aplicaciones, total: total.toFixed(2), huella };
 }
 
-async function transaccion<T>(fn: (c: PoolConnection) => Promise<T>): Promise<T> {
+export async function transaccionCobro<T>(fn: (c: PoolConnection) => Promise<T>): Promise<T> {
   const c = await getPool().getConnection();
+  let estado: 'incierto' | 'activo' | 'limpio' = 'incierto';
   try {
     await c.query("SET TRANSACTION ISOLATION LEVEL READ COMMITTED");
     await c.beginTransaction();
+    estado = 'activo';
     const r = await fn(c);
+    estado = 'incierto';
     await c.commit();
+    estado = 'limpio';
     return r;
   } catch (e) {
-    try { await c.rollback(); } catch { /* conserva el error original */ }
+    if (estado === 'activo') {
+      estado = 'incierto';
+      try { await c.rollback(); estado = 'limpio'; } catch { /* conservar el error y descartar conexión */ }
+    }
     const code = (e as { code?: string })?.code;
     if (code === "ER_LOCK_DEADLOCK" || code === "ER_LOCK_WAIT_TIMEOUT") throw new ErrorCobro("Operación en conflicto. Actualiza y vuelve a intentar.", 409, "CONFLICTO");
     throw e;
-  } finally { c.release(); }
+  } finally { if (estado === 'limpio') c.release(); else c.destroy(); }
 }
 
 /** Cobrado vigente (pagos legados + aplicaciones vigentes) por factura, leído sobre la conexión que ya bloqueó las facturas. */
@@ -101,16 +108,16 @@ export async function registrarCobro(actor: ActorCobro, entidadId: number, entra
     const r = await leer("SELECT id, huella FROM fact_cobros WHERE empresa_id = ? AND entidad_id = ? AND clave_idempotencia = ?", [actor.empresaId, entidadId, v.clave]);
     return r[0] ? { id: Number(r[0].id), huella: String(r[0].huella) } : null;
   };
-  const repetido = async (e: { id: number; huella: string }) => {
+  const repetido = async (e: { id: number; huella: string }, c?: PoolConnection) => {
     if (e.huella !== v.huella) throw new ErrorCobro("Esta clave de operación ya se usó con otro contenido. Recarga la pantalla e intenta de nuevo.", 409, "CLAVE_REUTILIZADA");
-    return { cobro: (await obtenerCobro(actor.empresaId, entidadId, e.id))!, repetido: true };
+    return { cobro: (await (c ? leerCobro(c, actor.empresaId, entidadId, e.id) : obtenerCobro(actor.empresaId, entidadId, e.id)))!, repetido: true };
   };
   try {
-    return await transaccion(async (c) => {
+    return await transaccionCobro(async (c) => {
       const [ent] = await c.query<RowDataPacket[]>("SELECT activa FROM cont_entidades WHERE empresa_id = ? AND id = ? LOCK IN SHARE MODE", [actor.empresaId, entidadId]);
       if (!ent[0] || Number(ent[0].activa) !== 1) throw new ErrorCobro("Entidad no disponible.", 404, "ENTIDAD_NO_DISPONIBLE");
       const previo = await existente(deConexion(c));
-      if (previo) return await repetido(previo);
+      if (previo) return await repetido(previo, c);
 
       const ids = v.aplicaciones.map((a) => a.facturaId);
       // Bloqueo en orden de id: dos cobros concurrentes sobre las mismas facturas se serializan sin interbloqueo y el segundo ve lo cobrado por el primero.
@@ -120,8 +127,8 @@ export async function registrarCobro(actor: ActorCobro, entidadId: number, entra
       if (facturas.length !== ids.length) throw new ErrorCobro("Alguna de las facturas indicadas no existe en esta empresa.", 404, "FACTURA_NO_ENCONTRADA");
       const doc = (f: RowDataPacket) => String(f.numero_factura ?? `#${f.id}`);
       for (const f of facturas) {
-        if (f.entidad_id == null || Number(f.entidad_id) !== entidadId) throw new ErrorCobro(`La factura ${doc(f)} no pertenece a esta entidad (libro contable).`, 409, "ENTIDAD_DISTINTA");
-        if (Number(f.cliente_id) !== v.clienteId) throw new ErrorCobro(`La factura ${doc(f)} pertenece a otro cliente: un cobro se aplica a facturas de un solo cliente.`, 409, "CLIENTE_DISTINTO");
+        if (f.entidad_id == null || Number(f.entidad_id) !== entidadId) throw new ErrorCobro("Una factura no pertenece a esta entidad (libro contable).", 409, "ENTIDAD_DISTINTA");
+        if (Number(f.cliente_id) !== v.clienteId) throw new ErrorCobro("Una factura pertenece a otro cliente: un cobro se aplica a facturas de un solo cliente.", 409, "CLIENTE_DISTINTO");
         if (String(f.estado_admin) !== "Emitida") throw new ErrorCobro(`La factura ${doc(f)} no está Emitida y no admite cobros.`, 409, "FACTURA_NO_EMITIDA");
       }
       const monedas = new Set(facturas.map((f) => String(f.moneda ?? "GTQ")));
@@ -179,7 +186,7 @@ export async function anularCobro(actor: ActorCobro, entidadId: number, cobroId:
   const motivo = String(motivoEntrada ?? "").trim();
   if (motivo.length < 3) throw new ErrorCobro("Indica el motivo de la anulación (mínimo 3 caracteres).", 400, "MOTIVO_REQUERIDO");
   if (motivo.length > 500) throw new ErrorCobro("El motivo no puede exceder 500 caracteres.", 400, "DATOS_INVALIDOS");
-  return transaccion(async (c) => {
+  return transaccionCobro(async (c) => {
     // Mismo orden de bloqueo que registrar y que la confirmación bancaria: primero las FACTURAS (por id), después el cobro.
     const [apl] = await c.query<RowDataPacket[]>("SELECT factura_id FROM fact_cobro_aplicaciones WHERE empresa_id = ? AND entidad_id = ? AND cobro_id = ? ORDER BY factura_id", [actor.empresaId, entidadId, cobroId]);
     if (!apl.length) throw new ErrorCobro("Cobro no encontrado.", 404, "NO_ENCONTRADO");
