@@ -36,7 +36,7 @@ try{
  check('empresa ajena denegada',(await context.request.get('http://127.0.0.1:3159/api/empresas/qb/contabilidad/cxc/documentos?entidad=7')).status()===403);
  const limitado=await browser.newContext();await limitado.addCookies([{name:'sitsa_session',value:await token(94,'limitado_qa'),url:'http://127.0.0.1:3159'}]);check('permiso insuficiente',(await limitado.request.get(url)).status()===403);
  const base='http://127.0.0.1:3159/api/empresas/qa/contabilidad/cxc/cobros-aplicados';
- await page.getByRole('button',{name:'Cobros a varias facturas'}).click();await page.locator('select[aria-label="Cliente del cobro"] option[value="1"]').waitFor();await page.getByLabel('Cliente del cobro').selectOption('1');
+ await page.getByRole('button',{name:'Cobros a varias facturas'}).click();await page.locator('select[aria-label="Cliente del cobro"] option[value="1"]').waitFor({state:'attached'});await page.getByLabel('Cliente del cobro').selectOption('1');
  await page.getByLabel('Monto a aplicar a SINT-01').fill('30.00');await page.getByLabel('Monto a aplicar a SINT-02').fill('50.00');
  await page.screenshot({path:`${out}/cobro-multiple.png`,fullPage:true});result.screenshots.push('cobro-multiple.png');
  const wait=page.waitForResponse(r=>r.url().includes('/cobros-aplicados?')&&r.request().method()==='POST');await page.getByRole('button',{name:'Registrar cobro',exact:true}).click();
