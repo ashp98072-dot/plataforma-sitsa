@@ -32,3 +32,17 @@ it("limita empresa y entidad y deja datos fiscales desconocidos explícitos", as
 it("origen fuera de ámbito devuelve 404 sin detalles", async () => {
   expect(await consultarOrigenCompra(1, 5, 3, 7)).toBeNull();
 });
+
+it.each([{ ...ok, empresa: { id: 2 } }, { ...ok, session: { ...ok.session, id: 92 } }])("rechaza empresa o sesión inconsistente", async compras => {
+  m.compras.mockResolvedValueOnce(compras);
+  expect((await origenCompraHttp(req(), "x", "3", "7")).status).toBe(403);
+  expect(m.query).not.toHaveBeenCalled();
+});
+it.each(["Contabilidad", "Admin"])("bloquea %s incluso con ambas guardas y sin datos sensibles", async rol => {
+  const usuario = { ...ok, session: { ...ok.session, rol } };
+  m.cxp.mockResolvedValueOnce(usuario); m.compras.mockResolvedValueOnce(usuario);
+  const response = await origenCompraHttp(req(), "x", "3", "7");
+  expect(response.status).toBe(503);
+  expect(await response.json()).toEqual({ error: "Preparación no disponible: falta aprobar la autorización individual por entidad.", codigo: "AUTORIZACION_ENTIDAD_PENDIENTE" });
+  expect(m.query).not.toHaveBeenCalled();
+});
