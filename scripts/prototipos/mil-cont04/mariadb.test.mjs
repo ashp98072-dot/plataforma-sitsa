@@ -1,0 +1,61 @@
+import { before, after, test } from 'node:test';
+import assert from 'node:assert/strict';
+import { randomUUID } from 'node:crypto';
+import { readFileSync } from 'node:fs';
+import mysql from 'mysql2/promise';
+import { registrarLab } from './persistencia-lab.mjs';
+
+const schema = `mil04_lab_${randomUUID().replaceAll('-', '')}`;
+let admin, pool;
+const ambito = { empresa: 1, requerimiento: 1, linea: 1, actor: 1, version: 1 };
+const hecho = { tipo: 'BIEN_ACEPTADO', receptor: 'Usuario declarado', cantidad: '1.0', unidad: 'unidad' };
+const clave = 'operacion_sintetica_01';
+const registrar = async (a, k, h) => { const c = await pool.getConnection(); try { return await registrarLab(c, a, k, h); } finally { c.release(); } };
+before(async () => {
+  if (process.env.MIL04_LAB !== 'aislado-3407') throw Error('SOLO_LABORATORIO');
+  admin = await mysql.createConnection({ host: '127.0.0.1', port: 3407, user: 'root', password: '' });
+  const [[v]] = await admin.query('SELECT VERSION() version'); assert.match(v.version, /11\.8\.9/);
+  await admin.query(`CREATE DATABASE ${schema} CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci`);
+  process.env.MIL04_DB = schema;
+  pool = mysql.createPool({ host: '127.0.0.1', port: 3407, user: 'root', password: '', database: schema, connectionLimit: 5 });
+  for (const sql of [
+    'CREATE TABLE usuarios (id INT PRIMARY KEY) ENGINE=InnoDB',
+    'CREATE TABLE compras_requerimientos (id INT NOT NULL,empresa_id INT NOT NULL,estado VARCHAR(20) NOT NULL,version INT NOT NULL,PRIMARY KEY(empresa_id,id)) ENGINE=InnoDB',
+    'CREATE TABLE compras_requerimiento_lineas (id INT NOT NULL,empresa_id INT NOT NULL,requerimiento_id INT NOT NULL,PRIMARY KEY(empresa_id,requerimiento_id,id),FOREIGN KEY(empresa_id,requerimiento_id) REFERENCES compras_requerimientos(empresa_id,id)) ENGINE=InnoDB',
+    'CREATE TABLE auditoria (id INT AUTO_INCREMENT PRIMARY KEY,empresa_id INT,usuario VARCHAR(100),accion VARCHAR(100),modulo VARCHAR(100),detalle TEXT) ENGINE=InnoDB',
+    'INSERT INTO usuarios VALUES (1),(2)',
+    "INSERT INTO compras_requerimientos VALUES (1,1,'Autorizada',1),(2,2,'Autorizada',1)",
+    'INSERT INTO compras_requerimiento_lineas VALUES (1,1,1),(2,2,2)',
+  ]) await pool.query(sql);
+  const ddl = readFileSync('scripts/prototipos/mil-cont04/migracion-candidata-laboratorio.sql', 'utf8');
+  for (const sql of ddl.split(';').map(s => s.trim()).filter(Boolean)) await pool.query(sql);
+});
+after(async () => {
+  await pool?.end();
+  if (admin) { assert.match(schema, /^mil04_lab_[a-f0-9]{32}$/); await admin.query(`DROP DATABASE IF EXISTS ${schema}`); await admin.end(); }
+});
+test('concurrencia real e idempotencia: dos conexiones producen un evento y una auditoría', async () => {
+  const result = await Promise.all([registrar(ambito, clave, hecho), registrar(ambito, clave, { ...hecho, cantidad: '1.0000' })]);
+  assert.equal(result[0].id, result[1].id); assert.equal(result.filter(x => x.repetido).length, 1);
+  const [[eventos]] = await pool.query('SELECT COUNT(*) n FROM mil04_eventos_lab');
+  const [[aud]] = await pool.query('SELECT COUNT(*) n FROM auditoria');
+  assert.equal(eventos.n, 1); assert.equal(aud.n, 1);
+  await assert.rejects(registrar(ambito, clave, { ...hecho, cantidad: '2' }), /IDEMPOTENCIA_CONFLICTO/);
+});
+test('empresa ajena y versión posterior fallan sin escribir', async () => {
+  await assert.rejects(registrar({ ...ambito, empresa: 2 }, 'otra_empresa_0001', hecho), /FUERA_DE_AMBITO/);
+  await assert.rejects(registrar({ ...ambito, version: 2 }, 'otra_version_0001', hecho), /VERSION_DESACTUALIZADA/);
+  const [[r]] = await pool.query('SELECT COUNT(*) n FROM mil04_eventos_lab'); assert.equal(r.n, 1);
+});
+test('fallo de auditoría revierte evento e idempotencia', async () => {
+  await pool.query('RENAME TABLE auditoria TO auditoria_fuera');
+  try { await assert.rejects(registrar(ambito, 'sin_auditoria_0001', hecho)); }
+  finally { await pool.query('RENAME TABLE auditoria_fuera TO auditoria'); }
+  const [[r]] = await pool.query('SELECT COUNT(*) n FROM mil04_eventos_lab');
+  const [[i]] = await pool.query('SELECT COUNT(*) n FROM mil04_idempotencia_lab');
+  assert.equal(r.n, 1); assert.equal(i.n, 1);
+});
+test('el motor rechaza editar o borrar el historial', async () => {
+  await assert.rejects(pool.query("UPDATE mil04_eventos_lab SET tipo='BIEN_RECHAZADO'"), /HISTORIAL_INMUTABLE/);
+  await assert.rejects(pool.query('DELETE FROM mil04_eventos_lab'), /HISTORIAL_INMUTABLE/);
+});

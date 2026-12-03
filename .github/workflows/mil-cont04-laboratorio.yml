@@ -1,0 +1,44 @@
+name: MIL-CONT-04 laboratorio aislado
+on:
+  push:
+    branches: ['codex/mil-cont04-fase1-laboratorio']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  laboratorio:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    services:
+      mariadb:
+        image: mariadb:11.8.9
+        env:
+          MARIADB_ALLOW_EMPTY_ROOT_PASSWORD: '1'
+          MARIADB_ROOT_HOST: '%'
+        ports: ['3407:3306']
+        options: >-
+          --health-cmd="healthcheck.sh --connect --innodb_initialized"
+          --health-interval=5s --health-timeout=5s --health-retries=20
+    steps:
+      - uses: actions/checkout@v4.2.2
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4.4.0
+        with:
+          node-version: '22'
+          cache: npm
+      - run: npm ci --no-audit --no-fund
+      - name: Pruebas obligatorias sin omisiones
+        env:
+          MIL04_LAB: aislado-3407
+        run: |
+          mkdir -p artifacts/mil-cont04
+          node --test --test-reporter=spec --test-reporter-destination=stdout --test-reporter=tap --test-reporter-destination=artifacts/mil-cont04/resultados.tap scripts/prototipos/mil-cont04/hechos.test.mjs scripts/prototipos/mil-cont04/mariadb.test.mjs
+          node scripts/prototipos/mil-cont04/validar-tap.mjs
+      - name: Conservar resultados incluso ante fallo
+        if: always()
+        uses: actions/upload-artifact@v4.6.2
+        with:
+          name: mil-cont04-laboratorio
+          path: artifacts/mil-cont04/
+          if-no-files-found: warn

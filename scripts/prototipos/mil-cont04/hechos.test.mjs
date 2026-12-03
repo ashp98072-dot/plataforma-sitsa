@@ -1,27 +1,34 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { validarHecho } from './hechos.mjs';
-
-const bien = { tipo: 'BIEN_ACEPTADO', receptor: 'Receptor declarado', cantidad: '1.2500', unidad: 'kg' };
-test('acepta cantidad exacta y conserva identidad declarada', () => assert.deepEqual(validarHecho(bien), bien));
-test('rechaza actor y fecha suministrados por el cliente', () => {
-  for (const extra of [{ usuarioId: 1 }, { registradoEn: '2026-01-01' }, { empresaId: 2 }]) assert.throws(() => validarHecho({ ...bien, ...extra }));
+import { validarHecho, huella } from './hechos.mjs';
+const bien = { tipo: 'BIEN_ACEPTADO', receptor: ' Receptor ', cantidad: '1.25', unidad: 'kg' };
+const ambito = { empresa: 1, requerimiento: 2, linea: 3, actor: 4, version: 1 };
+test('decimales y opcionales equivalentes producen igual huella', () => {
+  assert.equal(huella(bien, ambito), huella({ unidad: 'kg', cantidad: '1.2500', receptor: 'Receptor', observaciones: null, tipo: 'BIEN_ACEPTADO' }, ambito));
+  assert.notEqual(huella(bien, ambito), huella({ ...bien, cantidad: '1.2501' }, ambito));
+  assert.notEqual(huella(bien, ambito), huella(bien, { ...ambito, version: 2 }));
 });
-test('no supone cantidad, unidad ni acepta decimales imprecisos', () => {
-  for (const entrada of [{ ...bien, cantidad: 1 }, { ...bien, cantidad: '0' }, { ...bien, unidad: '' }, { ...bien, cantidad: '1.00001' }]) assert.throws(() => validarHecho(entrada));
+test('lista permitida rechaza prototipos, tipos extraños y campos de actor', () => {
+  for (const x of [null, [], {}, { ...bien, tipo: 'toString' }, { ...bien, tipo: 1 }, { ...bien, actor: 1 }, { ...bien, version: 1 }, { ...bien, observaciones: false }]) assert.throws(() => validarHecho(x));
 });
-test('rechazo requiere motivo y no es aceptación', () => {
+test('límites decimales, longitud y entradas malformadas', () => {
+  for (const cantidad of [1, '0', '1.00001', '01', '-1', '100000000000000', '1e3']) assert.throws(() => validarHecho({ ...bien, cantidad }));
+  assert.equal(validarHecho({ ...bien, cantidad: '99999999999999.9999' }).cantidad, '99999999999999.9999');
+  assert.throws(() => validarHecho({ ...bien, receptor: 'x'.repeat(201) }));
+});
+test('rechazo de bien y servicio requiere motivo y alcance', () => {
   assert.throws(() => validarHecho({ ...bien, tipo: 'BIEN_RECHAZADO' }));
-  assert.equal(validarHecho({ ...bien, tipo: 'BIEN_RECHAZADO', motivo: 'Dañado' }).tipo, 'BIEN_RECHAZADO');
+  const s = { tipo: 'SERVICIO_RECHAZADO', receptor: 'a', alcance: 'mantenimiento', motivo: 'incompleto' };
+  assert.equal(validarHecho(s).tipo, 'SERVICIO_RECHAZADO');
+  assert.throws(() => validarHecho({ ...s, alcance: '' }));
+  assert.throws(() => validarHecho({ ...s, motivo: null }));
 });
-test('servicio por periodo exige fechas reales y ordenadas', () => {
-  const s = { tipo: 'SERVICIO_PERIODO', receptor: 'Verificador', desde: '2026-02-01', hasta: '2026-02-28' };
-  assert.equal(validarHecho(s).hasta, '2026-02-28');
-  assert.throws(() => validarHecho({ ...s, hasta: '2026-02-30' }));
-  assert.throws(() => validarHecho({ ...s, desde: '2026-03-01' }));
+test('fechas válidas en límites MariaDB y rechazo de fechas inexistentes', () => {
+  const s = { tipo: 'SERVICIO_PERIODO', receptor: 'a', desde: '1000-01-01', hasta: '9999-12-31' };
+  assert.equal(validarHecho(s).hasta, '9999-12-31');
+  for (const desde of ['0999-12-31', '0000-01-01', '2026-02-30', '10000-01-01', 1]) assert.throws(() => validarHecho({ ...s, desde }));
+  assert.throws(() => validarHecho({ ...s, desde: '2027-01-01', hasta: '2026-01-01' }));
 });
-test('avance declarado no habilita porcentaje ni importe', () => {
-  const s = { tipo: 'SERVICIO_AVANCE', receptor: 'Verificador', avance: 'Inspección completada' };
-  assert.equal(validarHecho(s).avance, s.avance);
-  assert.throws(() => validarHecho({ ...s, porcentaje: 50 }));
+test('hash requiere versiones y contexto estrictos', () => {
+  for (const version of [0, -1, 1.5, '1', 2147483648, null]) assert.throws(() => huella(bien, { ...ambito, version }));
 });
