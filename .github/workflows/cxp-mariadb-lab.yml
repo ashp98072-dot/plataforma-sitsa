@@ -53,7 +53,7 @@ jobs:
       - name: Pruebas sin base de datos
         run: |
           mkdir -p artifacts/mil-cont02b
-          npx vitest run src/lib/contabilidad/cxp/origen-compra.test.ts src/lib/contabilidad/cxp/origen-compra-guardas.test.ts src/lib/contabilidad/cxp/cxp-http.test.ts src/lib/contabilidad/cxp/cxp-puro.test.ts src/lib/contabilidad/cxp/preparar-compra-http.test.ts src/components/contabilidad/cxp-preparar-compra.dom.test.ts --no-file-parallelism --reporter=default --reporter=json --outputFile=artifacts/mil-cont02b/unit.json --reporter=default --reporter=json --outputFile=artifacts/mil-cont02b/unit.json
+          npx vitest run src/lib/contabilidad/cxp/origen-compra.test.ts src/lib/contabilidad/cxp/origen-compra-guardas.test.ts src/lib/contabilidad/cxp/cxp-http.test.ts src/lib/contabilidad/cxp/cxp-puro.test.ts src/lib/contabilidad/cxp/preparar-compra-http.test.ts src/components/contabilidad/cxp-preparar-compra.dom.test.ts --no-file-parallelism --reporter=default --reporter=json --outputFile=artifacts/mil-cont02b/unit.json
       - name: MariaDB sintética aislada
         env:
           LIQ_TEST_DB_PORT: '3407'
