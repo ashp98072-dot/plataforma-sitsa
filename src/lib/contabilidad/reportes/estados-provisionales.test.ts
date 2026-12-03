@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { calcularEstadosProvisionales } from './estados-provisionales';
+import { calcularEstadosConPeriodos, calcularEstadosProvisionales } from './estados-provisionales';
 
 describe('estados provisionales con clasificación explícita', () => {
   const cuentas = [
@@ -30,5 +30,30 @@ describe('estados provisionales con clasificación explícita', () => {
     expect(() => calcularEstadosProvisionales([{ ...cuentas[0], debe: '1.001' }], [clasificaciones[0]])).toThrow();
     const r = calcularEstadosProvisionales([{ cuentaId: 1, debe: '9999999999999999.99', haber: '0.01' }], [clasificaciones[0]]);
     expect(r.grupos.ACTIVO).toBe('9999999999999999.98');
+  });
+});
+
+describe('saldos anteriores y movimientos del período', () => {
+  const grupos = [{ cuentaId: 1, grupo: 'ACTIVO' }, { cuentaId: 2, grupo: 'PATRIMONIO' }, { cuentaId: 3, grupo: 'INGRESO' }, { cuentaId: 4, grupo: 'GASTO' }] as const;
+  const filas = [
+    { cuentaId: 1, debeAnterior: '100.00', haberAnterior: '0.00', debePeriodo: '20.00', haberPeriodo: '7.00' },
+    { cuentaId: 2, debeAnterior: '0.00', haberAnterior: '100.00', debePeriodo: '0.00', haberPeriodo: '0.00' },
+    { cuentaId: 3, debeAnterior: '0.00', haberAnterior: '0.00', debePeriodo: '0.00', haberPeriodo: '20.00' },
+    { cuentaId: 4, debeAnterior: '0.00', haberAnterior: '0.00', debePeriodo: '7.00', haberPeriodo: '0.00' },
+  ];
+  it('separa utilidad de movimientos acumulados sin trasladarla al patrimonio', () => {
+    const r = calcularEstadosConPeriodos(filas, [...grupos]);
+    expect(r.resultadoPeriodo).toBe('13.00'); expect(r.acumulado.grupos.ACTIVO).toBe('113.00');
+    expect(r.acumulado.grupos.PATRIMONIO).toBe('100.00'); expect(r.saldosContrarios).toEqual([]);
+  });
+  it('falla cerrado ante origen no cuadrado o clasificación ausente', () => {
+    expect(() => calcularEstadosConPeriodos([{ ...filas[0], debeAnterior: '99.99' }, ...filas.slice(1)], [...grupos])).toThrow(/no cuadra/);
+    expect(() => calcularEstadosConPeriodos(filas, [...grupos].slice(1))).toThrow(/clasificación/);
+  });
+  it('conserva pérdida y señala saldo contrario', () => {
+    const perdida = filas.map(f => ({ ...f })); perdida[0].debePeriodo = '0.00'; perdida[0].haberPeriodo = '7.00'; perdida[2].haberPeriodo = '0.00';
+    expect(calcularEstadosConPeriodos(perdida, [...grupos]).resultadoPeriodo).toBe('-7.00');
+    const contrario = filas.map(f => ({ ...f })); contrario[0].debeAnterior = '0.00'; contrario[0].haberAnterior = '100.00'; contrario[1].debeAnterior = '100.00'; contrario[1].haberAnterior = '0.00';
+    expect(calcularEstadosConPeriodos(contrario, [...grupos]).saldosContrarios).toContain(1);
   });
 });

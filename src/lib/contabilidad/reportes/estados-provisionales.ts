@@ -7,6 +7,7 @@ import { aCentavos, deCentavos } from './calculo';
 export type GrupoEstado = 'ACTIVO' | 'PASIVO' | 'PATRIMONIO' | 'INGRESO' | 'GASTO';
 export type CuentaEstado = { cuentaId: number; debe: string; haber: string };
 export type ClasificacionEstado = { cuentaId: number; grupo: GrupoEstado };
+export type CuentaPeriodo = { cuentaId: number; debeAnterior: string; haberAnterior: string; debePeriodo: string; haberPeriodo: string };
 const GRUPOS: readonly GrupoEstado[] = ['ACTIVO', 'PASIVO', 'PATRIMONIO', 'INGRESO', 'GASTO'];
 
 export function calcularEstadosProvisionales(cuentas: CuentaEstado[], clasificaciones: ClasificacionEstado[]) {
@@ -34,4 +35,30 @@ export function calcularEstadosProvisionales(cuentas: CuentaEstado[], clasificac
     resultadoPeriodo: deCentavos(totales.INGRESO - totales.GASTO),
     diferenciaSinAplicarResultado: deCentavos(totales.ACTIVO - totales.PASIVO - totales.PATRIMONIO),
   };
+}
+
+/** Recibe acumulados previos y movimientos del período por separado. Un cuadre
+ * por corte no acredita que los ejercicios anteriores estén cerrados o regularizados. */
+export function calcularEstadosConPeriodos(cuentas: CuentaPeriodo[], clasificaciones: ClasificacionEstado[]) {
+  if (!Array.isArray(cuentas) || !cuentas.length) throw new Error('Se requieren cuentas.');
+  const importe = (valor: string) => {
+    if (typeof valor !== 'string' || !/^(?:0|[1-9]\d*)(?:\.\d{1,2})?$/.test(valor)) throw new Error('Movimiento inválido.');
+    return aCentavos(valor);
+  };
+  let anterior = BigInt(0), periodo = BigInt(0);
+  const acumuladas = cuentas.map((c) => {
+    const da = importe(c.debeAnterior), ha = importe(c.haberAnterior), dp = importe(c.debePeriodo), hp = importe(c.haberPeriodo);
+    anterior += da - ha; periodo += dp - hp;
+    return { cuentaId: c.cuentaId, debe: deCentavos(da + dp), haber: deCentavos(ha + hp) };
+  });
+  if (anterior !== BigInt(0) || periodo !== BigInt(0)) throw new Error('El origen anterior o el período no cuadra.');
+  const acumulado = calcularEstadosProvisionales(acumuladas, clasificaciones);
+  const movimientos = calcularEstadosProvisionales(cuentas.map(c => ({ cuentaId: c.cuentaId, debe: c.debePeriodo, haber: c.haberPeriodo })), clasificaciones);
+  const mapa = new Map(clasificaciones.map(c => [c.cuentaId, c.grupo]));
+  const saldosContrarios = acumuladas.filter(c => {
+    const grupo = mapa.get(c.cuentaId)!; const neto = aCentavos(c.debe) - aCentavos(c.haber);
+    return grupo === 'ACTIVO' || grupo === 'GASTO' ? neto < BigInt(0) : neto > BigInt(0);
+  }).map(c => c.cuentaId);
+  return { acumulado, resultadoPeriodo: movimientos.resultadoPeriodo, saldosContrarios,
+    aviso: 'Provisional: saldos acumulados y movimientos del período separados; no se aplica resultado al patrimonio ni se acredita cierre anterior.' };
 }
