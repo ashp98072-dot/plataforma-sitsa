@@ -24,8 +24,7 @@ const shape = (name: string, r: Pick<Sent, "status" | "json" | "headers">) => ({
 // Rutas de OPERACIONES (personal autenticado del TMS): bandeja, reconocer, cancelación y KPI. Se normaliza lo que depende del orden de las demás pruebas (ids autoincrementales, filas ajenas).
 const ops = async (name: string, method: "GET" | "POST", sub: string, cookie: string | null, body?: unknown, q = "") => {
   const res = await fetch(`${BASE}/api/empresas/${empresas.a.slug}/tms/solicitudes-clientes/pricesmart${sub}${q}`, { method, headers: { ...(cookie ? { cookie } : {}), ...(body !== undefined ? { "content-type": "application/json" } : {}) }, body: body === undefined ? undefined : JSON.stringify(body), redirect: "manual" });
-  const text = await res.text(); const lines = text.split(/?
-/).filter(Boolean); let json: Row; try { json = JSON.parse(text) as Row; } catch { json = { _texto: (lines[0] ?? "").slice(0, 200), _lineas: lines.length }; }
+  const text = await res.text(); const lines = text.split(/\r?\n/).filter(Boolean); let json: Row; try { json = JSON.parse(text) as Row; } catch { json = { _texto: (lines[0] ?? "").slice(0, 200), _lineas: lines.length }; }
   return shape(name, { status: res.status, json, headers: stableHeaders(res.headers) });
 };
 const keysOf = (v: unknown): unknown => Array.isArray(v) ? { _array: v.length > 0 ? keysOf(v[0]) : [] } : v && typeof v === "object" ? Object.fromEntries(Object.keys(v as Row).sort().map((k) => [k, keysOf((v as Row)[k])])) : typeof v;
