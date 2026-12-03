@@ -1,7 +1,7 @@
 name: MIL-CONT-05D CxC sintetica
 on:
   push:
-    branches: ['codex/mil-cont05d-cxc']
+    branches: ['codex/mil-cont05d-cxc', 'codex/milenium-integracion-consolidada']
   workflow_dispatch:
 permissions:
   contents: read
