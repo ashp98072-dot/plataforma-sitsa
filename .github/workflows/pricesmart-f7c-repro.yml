@@ -81,12 +81,12 @@ jobs:
           for n in $(seq 1 "$ITER"); do
             echo "::group::iteración $n"
             node scripts/ci/pricesmart-demo/run-linux.mjs > "/tmp/iter-$n.log" 2>&1; rc=$?
-            sed 's/\[[0-9;]*m//g' "/tmp/iter-$n.log" | grep -E "F7c|driver=|UNAVAILABLE|Tests |RESUMEN" | cut -c1-400 || true
+            grep -a -E "F7c|driver=|UNAVAILABLE|Tests |RESUMEN" "/tmp/iter-$n.log" | cut -c1-400 || true
             echo "::endgroup::"
             if [ $rc -ne 0 ]; then fails=$((fails+1)); echo "::warning::iteración $n FALLÓ"; fi
           done
           echo "Fallos: $fails de $ITER"
           { echo "### F7c repetición (${CARGA})"; echo "Fallos: **$fails** de $ITER"; } >> "$GITHUB_STEP_SUMMARY"
-          grep -h -E "driver=ER_[A-Z0-9_]+" /tmp/iter-*.log | sed 's/\[[0-9;]*m//g' | sort | uniq -c >> "$GITHUB_STEP_SUMMARY" || true
+          grep -a -h -o -E "driver=ER_[A-Z0-9_]+" /tmp/iter-*.log | sort | uniq -c >> "$GITHUB_STEP_SUMMARY" || true
           kill $(jobs -p) 2>/dev/null || true
           exit 0
