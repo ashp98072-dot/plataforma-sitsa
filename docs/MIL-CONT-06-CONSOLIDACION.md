@@ -29,7 +29,26 @@ La importancia propuesta es alta (A) o media (M), sin ponderación numérica apr
 
 Para cada una de las cuatro métricas propuestas, el denominador debe ser la suma de pesos operativos aprobados de todas las capacidades realmente usadas. El numerador debe sumar peso × grado de cumplimiento acreditado por capacidad: desarrollo funcional, integración técnica, preparación productiva y equivalencia con Milenium se evalúan por separado. Un prototipo o documento no acredita funcionalidad productiva; una prueba aislada no acredita integración ni equivalencia. El área no verificable es la suma de los pesos sin evidencia suficiente dividida por el mismo denominador.
 
-No es posible calcular porcentajes válidos: faltan el inventario operativo y pesos aprobados, las evidencias comparables de Milenium, el estado real de las migraciones y una validación integrada completa. Mostrar cualquier cifra única en este corte sería arbitrario. Para cerrar el denominador, Contabilidad y el propietario deben validar procesos, empresas, períodos, importancia, casos y criterios de aceptación; TI debe comprobar infraestructura y esquema mediante procedimiento autorizado.
+El propietario autorizó una medición **provisional de madurez técnica** con 14 grupos de igual peso y escala 0/25/50/75/100. La valoración siguiente aplica esa convención a los grupos completos; el juicio de cada fila puede cambiar con nueva evidencia. No mide equivalencia operativa, preparación productiva ni horas restantes. Los porcentajes de esas tres dimensiones siguen sin poder acreditarse con la información disponible.
+
+| Grupo | Puntos | Justificación de la valoración preliminar |
+| --- | ---: | --- |
+| Catálogo, empresa y entidad fiscal | 75 | Código y controles existentes; falta validar autorización fiscal individual y estado real. |
+| Partidas manuales y partida doble | 75 | Registro y cuadre implementados; faltan pruebas transversales completas y verificación operativa. |
+| Diario, Mayor y comprobación | 100 | Funcionalidad principal y exactitud probadas en laboratorio 05B, no homologadas con Milenium. |
+| Balance general y resultados | 0 | No se acreditó una implementación financiera completa con clasificación aprobada. |
+| CxP y pagos | 75 | Facturas, aplicaciones, reversos y ensayos MariaDB; observaciones F05A-01 a 03 pendientes. |
+| CxC, ventas y cobros | 75 | Cobros múltiples y regresiones 05D; faltan reglas, homologación y casos externos. |
+| Bancos y conciliación | 50 | Catálogo y Mayor disponibles; conciliación únicamente sintética, sin persistencia productiva. |
+| Compras y recepción | 50 | Compras existente; recepción preparada bloqueada, no validada como proceso operativo completo. |
+| Anticipos y desembolsos | 25 | Hay preparación contable parcial, sin ciclo de anticipo acreditado. |
+| Períodos, cierres y aperturas | 50 | Controles y diagnóstico presentes; cierre y apertura definitivos no acreditados. |
+| Exportaciones y reportes fiscales | 50 | Exportaciones contables ensayadas; reportes fiscales y homologación pendientes. |
+| Saldos iniciales e históricos | 25 | Diseño y lecturas parciales; carga y conciliación histórica sin acreditar. |
+| Seguridad, auditoría y trazabilidad | 50 | Guardas y auditoría existentes; faltan autorización fiscal, revocación y segregación completas. |
+| Integración contable de SKAS | 0 | No se conoce el mecanismo de origen ni se acreditó un importador. |
+
+**Indicador: 700 / 14 = 50,0%**. La propuesta de 55,4% no incluye puntuaciones por grupo verificables en la evidencia recibida; esta valoración asigna cero a estados financieros definitivos e integración SKAS, y no considera completas conciliación, recepción o cierre. Un grupo con cero no prueba que no exista ningún componente útil. La evidencia específica y sus límites se encuentran en los informes 04 y 05A–05D; el alcance operativo y la paridad con Milenium siguen sin verificarse.
 
 ## Secuencia y estimación
 
@@ -40,3 +59,9 @@ No es posible calcular porcentajes válidos: faltan el inventario operativo y pe
 5. Acordar extracción y comparación con Milenium, saldos de apertura, operación paralela y aceptación por empresa; definir la integración contable futura de SKAS sin sustituirlo.
 
 No hay estimación de esfuerzo fiable en horas o fechas: faltan reglas, cantidad de empresas y datos, alcance fiscal, acceso a muestras y criterios de aceptación. Descomponer y estimar tras esas decisiones; los trabajos de pruebas y correcciones independientes pueden iniciarse mientras se obtienen. No se autoriza merge a main, despliegue ni SQL productivo.
+
+Para planificar, dos tareas de alcance acotado pueden presupuestarse provisionalmente: extender el ensayo compartido con cuentas bancarias y lectura de Mayor (0,5–2 días de ingeniería), y preparar un recorrido compartido de factura CxP, pago y reverso con la migración versionada (2–5 días). Son rangos de trabajo efectivo para una persona familiarizada con el repositorio; incluyen prueba y corrección del arnés, no aprobaciones, políticas nuevas, compatibilidad productiva ni tiempos de espera de CI. Recalibrar con resultados reales. No extrapolarlos al esfuerzo total de sustitución.
+
+## Visualización local ligera de evidencia
+
+Sin levantar la aplicación ni conectar bases de datos, descargar el artefacto `mil-cont05d-navegador` del CI de la rama con `gh run download <ID_DEL_CI> -n mil-cont05d-navegador -D <DIRECTORIO_LOCAL>` y abrir sus PNG con un visor. Los artefactos `mil-cont05a-navegador`, `mil-cont05b-navegador`, `mil-cont05c-visual` y `mil-cont04-laboratorio` muestran sus propias pruebas sintéticas; las vistas 04 y 05C son prototipos, no operaciones habilitadas. Esto permite revisión visual offline, no es una sesión interactiva de la aplicación consolidada. Para una sesión local real aún se necesita una base desechable separada y una configuración que garantice ausencia de conexiones a producción; no se ha preparado ni verificado esa sesión.

@@ -22,6 +22,8 @@ try{
  CREATE TABLE cont_cxc(id INT AUTO_INCREMENT PRIMARY KEY,empresa_id INT,entidad_id INT,cliente VARCHAR(200),documento VARCHAR(80),fecha DATE,vencimiento DATE,monto DECIMAL(14,2),saldo DECIMAL(14,2),estado VARCHAR(40)) ENGINE=InnoDB;
  CREATE TABLE cont_cuentas(id INT PRIMARY KEY,empresa_id INT,entidad_id INT,codigo VARCHAR(40),nombre VARCHAR(200),tipo VARCHAR(40),nivel INT,activa TINYINT) ENGINE=InnoDB;
  INSERT INTO cont_cuentas VALUES(51,1,5,'1101','Caja sintetica','Activo',1,1),(52,1,5,'2101','Pasivo sintetico','Pasivo',1,1);
+ CREATE TABLE cont_cuentas_bancarias(id INT PRIMARY KEY,empresa_id INT,entidad_id INT,cuenta_id INT,banco VARCHAR(100),alias VARCHAR(100),moneda CHAR(3),activa TINYINT) ENGINE=InnoDB;
+ INSERT INTO cont_cuentas_bancarias VALUES(1,1,5,51,'Banco sintetico','Cuenta sintetica','GTQ',1);
  CREATE TABLE cont_asientos(id INT PRIMARY KEY,empresa_id INT,entidad_id INT,numero VARCHAR(40),fecha DATE,glosa VARCHAR(500),estado VARCHAR(40),creado_por VARCHAR(100),creado_en DATETIME) ENGINE=InnoDB;
  INSERT INTO cont_asientos VALUES(1,1,5,'INI','2026-01-01','Asiento sintetico','Registrado','qa','2026-01-01');
  CREATE TABLE cont_asiento_detalle(id INT PRIMARY KEY,empresa_id INT,entidad_id INT,asiento_id INT,cuenta_id INT,debe DECIMAL(14,2),haber DECIMAL(14,2)) ENGINE=InnoDB;
@@ -61,6 +63,7 @@ try{
  const [asientosDespues]=await c.query('SELECT * FROM cont_asientos ORDER BY id');const [detallesDespues]=await c.query('SELECT * FROM cont_asiento_detalle ORDER BY id');check('cobros no generan partidas',JSON.stringify([asientosAntes,detallesAntes])===JSON.stringify([asientosDespues,detallesDespues]));
  await page.goto('http://127.0.0.1:3159/e/qa/contabilidad/reportes',{waitUntil:'domcontentloaded',timeout:120000});await page.getByRole('heading',{name:'Reportes contables'}).waitFor({timeout:60000});await page.getByLabel('Entidad',{exact:true}).selectOption('5');await page.getByText('Asiento sintetico',{exact:false}).waitFor({timeout:30000});
  const diario=await (await context.request.get('http://127.0.0.1:3159/api/empresas/qa/contabilidad/reportes/diario?entidad=5')).json();const balance=await (await context.request.get('http://127.0.0.1:3159/api/empresas/qa/contabilidad/reportes/balance?entidad=5')).json();check('diario y balance mismo esquema tras cobros',diario.totalesRango.debe==='100.10'&&diario.totalesRango.haber==='100.10'&&balance.totales.totalDebe==='100.10'&&balance.totales.totalHaber==='100.10');
+ const bancos=await (await context.request.get('http://127.0.0.1:3159/api/empresas/qa/contabilidad/bancos?entidad=5')).json();const mayorBanco=await (await context.request.get('http://127.0.0.1:3159/api/empresas/qa/contabilidad/bancos/1/mayor?entidad=5')).json();check('catalogo bancario y mayor misma partida',bancos.bancos.some(x=>x.id===1&&x.cuenta.codigo==='1101')&&mayorBanco.procedencia==='LIBRO_MAYOR'&&mayorBanco.movimientos.length===1&&mayorBanco.movimientos[0].debe==='100.10');
  await page.screenshot({path:`${out}/diario-tras-cobros.png`,fullPage:true});result.screenshots.push('diario-tras-cobros.png');
  result.ok=true;
 }catch(e){result.error=String(e?.stack||e);if(page)await page.screenshot({path:`${out}/error.png`,fullPage:true}).catch(()=>{});process.exitCode=1;}
