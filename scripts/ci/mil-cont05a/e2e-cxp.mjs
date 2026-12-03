@@ -100,8 +100,9 @@ try {
   await page.screenshot({path:out+'/pago-parcial.png',fullPage:true});result.screenshots.push('pago-parcial.png');
   const fila=page.locator('tr').filter({hasText:'QA-05A'}).filter({has:page.getByRole('button',{name:'Reversar'})});
   await fila.getByRole('button',{name:'Reversar'}).click();
-  await fila.getByPlaceholder('Motivo').fill('Correccion sintetica');
-  await fila.getByRole('button',{name:'Confirmar',exact:true}).click();
+  const filaReversion=page.locator('tr').filter({hasText:'QA-05A'}).filter({has:page.getByPlaceholder('Motivo')});
+  await filaReversion.getByPlaceholder('Motivo').fill('Correccion sintetica');
+  await filaReversion.getByRole('button',{name:'Confirmar',exact:true}).click();
   await page.getByRole('status').filter({hasText:'Pago reversado'}).waitFor({timeout:30000});
   check('reverso de pago en UI',true);
   await page.getByLabel('Monto a aplicar a 05A').fill('112.00');
