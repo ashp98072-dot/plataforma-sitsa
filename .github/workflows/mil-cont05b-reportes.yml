@@ -74,6 +74,13 @@ jobs:
         run: node scripts/ci/mil-cont05b/e2e.mjs
       - name: Comprobar evidencias
         run: node scripts/ci/mil-cont05b/validar-e2e.mjs
+      - name: Estados provisionales sintéticos con clasificación editable
+        env:
+          PLAYWRIGHT_MODULE: ${{ github.workspace }}/node_modules/playwright/index.mjs
+        run: |
+          npx vite --host 127.0.0.1 --port 4175 > artifacts/mil-cont05b-navegador/vite.log 2>&1 &
+          for i in $(seq 1 30); do curl -fsS http://127.0.0.1:4175/scripts/ci/mil-cont05b/estados.html >/dev/null && break; sleep 1; done
+          node scripts/ci/mil-cont05b/estados-visual.mjs
       - uses: actions/upload-artifact@v4.6.2
         if: always()
         with:
