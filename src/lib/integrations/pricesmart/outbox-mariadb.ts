@@ -30,6 +30,8 @@ export function mariaDbOutboxStore(pool: Pool, config: { schema: string; workerU
   const keyOf = (e: { scope: { environment: string; tenantId: number; clientId: number; integrationId: string }; orderId: string; version: number }): Key =>
     [Buffer.from(e.scope.environment), e.scope.tenantId, e.scope.clientId, Buffer.from(e.scope.integrationId), uuid(e.orderId), e.version];
 
+  /** Etiqueta (vocabulario fijo) la sentencia que falló, solo para diagnóstico de contención; no contiene SQL ni datos. */
+  const at = async <R>(stage: string, run: Promise<R>): Promise<R> => { try { return await run; } catch (e) { if (e && typeof e === 'object') (e as { stage?: string }).stage = stage; throw e; } };
   async function inTransaction<T>(action: (conn: PoolConnection) => Promise<T>, readCommitted = false): Promise<T> {
     let conn: PoolConnection | undefined; let active = false; let broken = false;
     try {
@@ -44,8 +46,8 @@ export function mariaDbOutboxStore(pool: Pool, config: { schema: string; workerU
     } catch (error) {
       if (conn && active) { try { await conn.rollback(); } catch { broken = true; } }
       if (error instanceof OutboxStoreError) throw error;
-      const code = (error as { code?: string })?.code;
-      throw new OutboxStoreError(code === 'ER_LOCK_DEADLOCK' || code === 'ER_LOCK_WAIT_TIMEOUT' ? 'RETRYABLE' : 'UNAVAILABLE', typeof code === 'string' && /^ER_[A-Z0-9_]{1,60}$/.test(code) ? code : 'NON_SQL_ERROR');   // sin mensaje SQL, sin datos
+      const code = (error as { code?: string })?.code; const stage = (error as { stage?: string })?.stage;
+      throw new OutboxStoreError(code === 'ER_LOCK_DEADLOCK' || code === 'ER_LOCK_WAIT_TIMEOUT' ? 'RETRYABLE' : 'UNAVAILABLE', typeof code === 'string' && /^ER_[A-Z0-9_]{1,60}$/.test(code) ? code : 'NON_SQL_ERROR', typeof stage === 'string' && /^[a-z-]{1,24}$/.test(stage) ? stage : undefined);   // sin mensaje SQL, sin datos
     } finally {
       if (conn) { try { if (broken) conn.destroy(); else conn.release(); } catch { throw new OutboxStoreError('UNAVAILABLE', 'RELEASE_FAILED'); } }
     }
@@ -53,7 +55,7 @@ export function mariaDbOutboxStore(pool: Pool, config: { schema: string; workerU
   async function close(sql: string, claim: OutboxClaim): Promise<boolean> {
     const key = keyOf(claim.event); int(claim.attempt, 1, Number.MAX_SAFE_INTEGER);
     return inTransaction(async conn => {
-      const [result] = await conn.execute<ResultSetHeader>(sql, [...key, claim.attempt]);
+      const [result] = await at('close-update', conn.execute<ResultSetHeader>(sql, [...key, claim.attempt]));
       return result.affectedRows === 1;   // 0 = fencing: otro worker reclamó el evento o ya no está LEASED
     });
   }
@@ -65,26 +67,26 @@ export function mariaDbOutboxStore(pool: Pool, config: { schema: string; workerU
         // Dos consultas por rango de índice (status, next_attempt_at, ...) en vez de un OR + ORDER BY: con el OR el motor no puede recorrer el índice en orden,
         // escanea y BLOQUEA casi toda la tabla, y un segundo despachador concurrente no reclama nada (hallazgo de B10.2 en la ejecución 5).
         const cols = 'environment,tenant_id,client_id,integration_id,order_id,order_version,attempts';
-        const [pending] = await conn.execute<RowDataPacket[]>(
-          `SELECT ${cols} FROM ${table('outbox')} WHERE status='PENDING' AND next_attempt_at <= UTC_TIMESTAMP(6) ORDER BY next_attempt_at LIMIT ${n} FOR UPDATE SKIP LOCKED`, []);
+        const [pending] = await at('select-pending', conn.execute<RowDataPacket[]>(
+          `SELECT ${cols} FROM ${table('outbox')} WHERE status='PENDING' AND next_attempt_at <= UTC_TIMESTAMP(6) ORDER BY next_attempt_at LIMIT ${n} FOR UPDATE SKIP LOCKED`, []));
         const due = [...pending];
         if (due.length < n) {
-          const [expired] = await conn.execute<RowDataPacket[]>(
-            `SELECT ${cols} FROM ${table('outbox')} WHERE status='LEASED' AND lease_until <= UTC_TIMESTAMP(6) ORDER BY lease_until LIMIT ${n - due.length} FOR UPDATE SKIP LOCKED`, []);
+          const [expired] = await at('select-expired', conn.execute<RowDataPacket[]>(
+            `SELECT ${cols} FROM ${table('outbox')} WHERE status='LEASED' AND lease_until <= UTC_TIMESTAMP(6) ORDER BY lease_until LIMIT ${n - due.length} FOR UPDATE SKIP LOCKED`, []));
           due.push(...expired);
         }
         const claims: OutboxClaim[] = [];
         for (const row of due) {
           const key: Key = [row.environment, row.tenant_id, row.client_id, row.integration_id, row.order_id, row.order_version];
           const attempts = int(Number(row.attempts), 0, Number.MAX_SAFE_INTEGER - 1);
-          const [claimed] = await conn.execute<ResultSetHeader>(
+          const [claimed] = await at('update-claim', conn.execute<ResultSetHeader>(
             `UPDATE ${table('outbox')} SET status='LEASED', attempts=attempts+1, lease_until=DATE_ADD(UTC_TIMESTAMP(6), INTERVAL ${lease * 1000} MICROSECOND) ` +
-            `WHERE ${where} AND attempts=? AND status IN ('PENDING','LEASED')`, [...key, attempts]);
+            `WHERE ${where} AND attempts=? AND status IN ('PENDING','LEASED')`, [...key, attempts]));
           if (claimed.affectedRows !== 1) throw new OutboxStoreError('UNAVAILABLE', 'CLAIM_UPDATE_MISMATCH');   // se tienen los locks: no debería ocurrir; se revierte todo el lote
-          const [details] = await conn.execute<RowDataPacket[]>(
+          const [details] = await at('select-details', conn.execute<RowDataPacket[]>(
             `SELECT e.event_type AS event_type, e.reason AS reason, e.correlation_id AS correlation_id, o.origin_club_reference AS club ` +
             `FROM ${table('events')} e JOIN ${table('orders')} o ON o.environment=e.environment AND o.tenant_id=e.tenant_id AND o.client_id=e.client_id AND o.integration_id=e.integration_id AND o.id=e.order_id ` +
-            `WHERE e.environment=? AND e.tenant_id=? AND e.client_id=? AND e.integration_id=? AND e.order_id=? AND e.order_version=?`, key);
+            `WHERE e.environment=? AND e.tenant_id=? AND e.client_id=? AND e.integration_id=? AND e.order_id=? AND e.order_version=?`, key));
           const event = details.length === 1 ? outboxEventSchema.safeParse({
             scope: { environment: text(row.environment), tenantId: Number(row.tenant_id), clientId: Number(row.client_id), integrationId: text(row.integration_id), originClubReference: text(details[0].club) },
             orderId: uuidText(row.order_id), version: Number(row.order_version), type: details[0].event_type, reason: details[0].reason ?? null, correlationId: uuidText(details[0].correlation_id),

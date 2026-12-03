@@ -17,7 +17,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: pricesmart-f7c-${{ github.ref }}
+  group: pricesmart-f7c-${{ github.sha }}
   cancel-in-progress: true
 
 jobs:

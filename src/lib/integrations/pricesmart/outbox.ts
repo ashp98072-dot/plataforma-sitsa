@@ -33,7 +33,7 @@ export type OutboxOutcome = z.infer<typeof outboxOutcomeSchema>;
 
 export class OutboxStoreError extends Error {
   /** Subcódigo de diagnóstico: `ER_*` del controlador SQL o un código interno fijo (`CLAIM_UPDATE_MISMATCH`…); nunca mensaje ni datos. Diagnóstico de causa raíz; no cambia la semántica de `code`. */
-  constructor(public readonly code: 'RETRYABLE' | 'UNAVAILABLE', public readonly driverCode?: string) { super(code); }
+  constructor(public readonly code: 'RETRYABLE' | 'UNAVAILABLE', public readonly driverCode?: string, public readonly stage?: string) { super(code); }
 }
 /** Todas las operaciones son atómicas. Las de cierre devuelven false si el fencing falla (otro worker reclamó el evento o ya no está LEASED). */
 export interface OutboxStore {
