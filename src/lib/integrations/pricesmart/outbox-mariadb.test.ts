@@ -15,11 +15,11 @@ const failure = new Error('PASSWORD SECRET sql text');
 
 function fixture(verified = true) {
   const calls: { sql: string; params?: unknown[] }[] = [];
-  let due: unknown[] = []; let expired: unknown[] = []; let details: unknown[][] = []; let affected: number[] = []; let fail = ''; let err: unknown = failure; let identity = { db: 'sandbox_api02_test', account: 'sandbox_api02_worker@127.0.0.1' };
+  let due: unknown[] = []; let expired: unknown[] = []; let details: unknown[][] = []; let affected: number[] = []; let fail = ''; let failLeft = Infinity; let err: unknown = failure; let identity = { db: 'sandbox_api02_test', account: 'sandbox_api02_worker@127.0.0.1' };
   const conn = {
     execute: vi.fn(async (sql: string, params?: unknown[]) => {
       expect((sql.match(/\?/g) ?? []).length).toBe(params?.length ?? 0);   // todo valor va parametrizado
-      calls.push({ sql, params }); if (fail && sql.includes(fail)) throw err;
+      calls.push({ sql, params }); if (fail && sql.includes(fail) && failLeft-- > 0) throw err;
       if (sql.startsWith('SELECT DATABASE')) return [[identity]];
       if (sql.startsWith('SELECT environment')) return [sql.includes("status='PENDING'") ? due : expired];   // dos consultas: PENDING vencidos y LEASED vencidos
       if (sql.startsWith('SELECT e.event_type')) return [details.shift() ?? []];
@@ -34,7 +34,7 @@ function fixture(verified = true) {
   if (verified) vi.spyOn(isolation, 'isSandboxVerifiedPool').mockImplementation(p => p === pool);
   const config = { schema: 'sandbox_api02_test', workerUser: 'sandbox_api02_worker' };
   return { conn, pool, calls, config, store: () => mariaDbOutboxStore(pool as unknown as Pool, config),
-    set: { due: (v: unknown[]) => { due = v; }, expired: (v: unknown[]) => { expired = v; }, details: (v: unknown[][]) => { details = v; }, affected: (v: number[]) => { affected = v; }, fail: (at: string, e: unknown = failure) => { fail = at; err = e; }, identity: (v: typeof identity) => { identity = v; } } };
+    set: { due: (v: unknown[]) => { due = v; }, expired: (v: unknown[]) => { expired = v; }, details: (v: unknown[][]) => { details = v; }, affected: (v: number[]) => { affected = v; }, fail: (at: string, e: unknown = failure, times = Infinity) => { fail = at; err = e; failLeft = times; }, identity: (v: typeof identity) => { identity = v; } } };
 }
 const event = { scope: { environment: 'sandbox' as const, tenantId: 1, clientId: 2, integrationId: 'PriceSmart', originClubReference: 'Club-A' }, orderId: id(1), version: 1, type: 'RECEIVED' as const, reason: null, correlationId: cid(900) };
 const claim: OutboxClaim = { event, attempt: 3 };
@@ -94,6 +94,25 @@ describe('MariaDB outbox store: claim', () => {
   it('si el UPDATE de reclamación no afecta exactamente 1 fila revierte TODO el lote', async () => {
     const f = fixture(); f.set.due([dueRow(1), dueRow(2)]); f.set.details([[detail], [detail]]); f.set.affected([1, 0]);
     await expect(f.store().claim(5, 10_000)).rejects.toThrow('UNAVAILABLE'); expect(sqlOf(f)).toContain('ROLLBACK'); expect(sqlOf(f)).not.toContain('COMMIT');
+  });
+  it('CIERRE-03 (F7c): ER_CHECKREAD es RETRYABLE (no UNAVAILABLE), con subcódigo de diagnóstico y sin mensaje del servidor', async () => {
+    const f = fixture(); f.set.due([dueRow(1)]); f.set.fail('UPDATE', Object.assign(new Error('PASSWORD SECRET'), { code: 'ER_CHECKREAD' }));
+    const e = await f.store().claim(5, 10_000).catch(x => x); expect(e).toBeInstanceOf(OutboxStoreError); expect(e.code).toBe('RETRYABLE'); expect(e.driverCode).toBe('ER_CHECKREAD'); expect(String(e.message)).not.toContain('SECRET');
+  });
+  it('CIERRE-03 (F7c): una contención transitoria (deadlock / CHECKREAD) se reintenta en una transacción NUEVA y el reclamo termina bien; cada intento fallido se revierte sin confirmar nada', async () => {
+    for (const code of ['ER_LOCK_DEADLOCK', 'ER_CHECKREAD']) {
+      const f = fixture(); f.set.due([dueRow(1)]); f.set.details([[detail]]); f.set.fail('UPDATE', Object.assign(new Error('x'), { code }), 1);
+      const claims = await f.store().claim(5, 10_000); expect(claims).toHaveLength(1);
+      expect(f.pool.getConnection).toHaveBeenCalledTimes(2); expect(sqlOf(f).filter(s => s === 'ROLLBACK')).toHaveLength(1); expect(sqlOf(f).filter(s => s === 'COMMIT')).toHaveLength(1);
+    }
+  });
+  it('CIERRE-03 (F7c): el reintento es ACOTADO (4 intentos) y al agotarse informa RETRYABLE; un timeout de espera de bloqueo y los demás errores NO se reintentan', async () => {
+    const persistent = fixture(); persistent.set.due([dueRow(1)]); persistent.set.fail('UPDATE', Object.assign(new Error('x'), { code: 'ER_LOCK_DEADLOCK' }));
+    const e = await persistent.store().claim(5, 10_000).catch(x => x); expect(e.code).toBe('RETRYABLE'); expect(persistent.pool.getConnection).toHaveBeenCalledTimes(4); expect(sqlOf(persistent)).not.toContain('COMMIT');
+    for (const code of ['ER_LOCK_WAIT_TIMEOUT', 'ER_PARSE_ERROR']) {
+      const f = fixture(); f.set.due([dueRow(1)]); f.set.fail('UPDATE', Object.assign(new Error('x'), { code }));
+      await f.store().claim(5, 10_000).catch(x => x); expect(f.pool.getConnection).toHaveBeenCalledTimes(1);
+    }
   });
   it('un interbloqueo o timeout de bloqueo es RETRYABLE; cualquier otro error es UNAVAILABLE sin mensaje', async () => {
     for (const [code, expected] of [['ER_LOCK_DEADLOCK', 'RETRYABLE'], ['ER_LOCK_WAIT_TIMEOUT', 'RETRYABLE'], ['ER_PARSE_ERROR', 'UNAVAILABLE']] as const) {

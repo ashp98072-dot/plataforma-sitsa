@@ -31,6 +31,7 @@ jobs:
         include:
           - { carga: sin-carga, alcance: contencion, files: 'outbox-contention.e2e.ts' }
           - { carga: cpu-saturada, alcance: contencion, files: 'outbox-contention.e2e.ts' }
+          - { carga: cpu-saturada, alcance: flow, files: 'pricesmart-flow.e2e.ts' }
     steps:
       - uses: actions/checkout@v4.2.2
         with:
@@ -66,6 +67,12 @@ jobs:
           /usr/sbin/mariadbd --version | grep -q " Ver ${PS_MDB_VERSION}-MariaDB"
 
       - run: npm ci
+
+      - name: Unitarias del almacén de la outbox, cobertura de E2E y tsc
+        if: matrix.carga == 'sin-carga'
+        run: |
+          npx vitest run --config vitest.config.mts src/lib/integrations/pricesmart/outbox-mariadb.test.ts src/lib/integrations/pricesmart/outbox.test.ts src/lib/integrations/pricesmart/homologation/e2e-cobertura-ci.test.ts --maxWorkers=1
+          npx tsc --noEmit
 
       - name: Repetir pricesmart-flow.e2e.ts
         env:

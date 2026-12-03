@@ -32,7 +32,20 @@ export function mariaDbOutboxStore(pool: Pool, config: { schema: string; workerU
 
   /** Etiqueta (vocabulario fijo) la sentencia que falló, solo para diagnóstico de contención; no contiene SQL ni datos. */
   const at = async <R>(stage: string, run: Promise<R>): Promise<R> => { try { return await run; } catch (e) { if (e && typeof e === 'object') (e as { stage?: string }).stage = stage; throw e; } };
+  // Contención TRANSITORIA del motor (causa raíz de F7c; ver docs/integraciones/pricesmart/CIERRE-03-F7C-CAUSA-RAIZ.md): InnoDB aborta a uno de dos reclamos/cierres concurrentes con `ER_LOCK_DEADLOCK` o, en MariaDB 11.8 con
+  // `innodb_snapshot_isolation`, con `ER_CHECKREAD`. Ambos revierten la transacción SIN haber escrito nada: se reintenta en una transacción NUEVA (acotado, con espera breve y aleatoria). Agotados los intentos se informa
+  // RETRYABLE (nunca UNAVAILABLE) y el despachador/trabajador reintentará en su siguiente ciclo. `ER_LOCK_WAIT_TIMEOUT` NO se reintenta aquí (ya esperó `innodb_lock_wait_timeout`).
+  const TRANSIENT = new Set(['ER_LOCK_DEADLOCK', 'ER_CHECKREAD']); const ATTEMPTS = 4;
   async function inTransaction<T>(action: (conn: PoolConnection) => Promise<T>, readCommitted = false): Promise<T> {
+    for (let attempt = 1; ; attempt++) {
+      try { return await inTransactionOnce(action, readCommitted); }
+      catch (error) {
+        if (!(error instanceof OutboxStoreError) || error.code !== 'RETRYABLE' || !TRANSIENT.has(error.driverCode ?? '') || attempt >= ATTEMPTS) throw error;
+        await new Promise((resolve) => setTimeout(resolve, 5 + Math.floor(Math.random() * 20 * attempt)));
+      }
+    }
+  }
+  async function inTransactionOnce<T>(action: (conn: PoolConnection) => Promise<T>, readCommitted = false): Promise<T> {
     let conn: PoolConnection | undefined; let active = false; let broken = false;
     try {
       conn = await pool.getConnection();
@@ -47,7 +60,7 @@ export function mariaDbOutboxStore(pool: Pool, config: { schema: string; workerU
       if (conn && active) { try { await conn.rollback(); } catch { broken = true; } }
       if (error instanceof OutboxStoreError) throw error;
       const code = (error as { code?: string })?.code; const stage = (error as { stage?: string })?.stage;
-      throw new OutboxStoreError(code === 'ER_LOCK_DEADLOCK' || code === 'ER_LOCK_WAIT_TIMEOUT' ? 'RETRYABLE' : 'UNAVAILABLE', typeof code === 'string' && /^ER_[A-Z0-9_]{1,60}$/.test(code) ? code : 'NON_SQL_ERROR', typeof stage === 'string' && /^[a-z-]{1,24}$/.test(stage) ? stage : undefined);   // sin mensaje SQL, sin datos
+      throw new OutboxStoreError(code === 'ER_LOCK_DEADLOCK' || code === 'ER_LOCK_WAIT_TIMEOUT' || code === 'ER_CHECKREAD' ? 'RETRYABLE' : 'UNAVAILABLE', typeof code === 'string' && /^ER_[A-Z0-9_]{1,60}$/.test(code) ? code : 'NON_SQL_ERROR', typeof stage === 'string' && /^[a-z-]{1,24}$/.test(stage) ? stage : undefined);   // sin mensaje SQL, sin datos
     } finally {
       if (conn) { try { if (broken) conn.destroy(); else conn.release(); } catch { throw new OutboxStoreError('UNAVAILABLE', 'RELEASE_FAILED'); } }
     }
