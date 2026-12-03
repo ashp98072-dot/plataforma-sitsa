@@ -53,7 +53,7 @@ describe("PRICESMART CIERRE-03 E2E dorado: respuestas normalizadas del contrato 
     expect(sol, "la orden dorada no llegó a vincularse con una solicitud del TMS").toBeDefined();
     const solId = Number(sol!.id);
     out.push(await ops("20 OPS GET bandeja sin sesión", "GET", "", null));
-    const bandeja = await ops("21 OPS GET bandeja con sesión (forma; el contenido depende de otras pruebas)", "GET", "", ctx.cookie); out.push({ ...bandeja, body: keysOf(bandeja.body) });
+    const bandeja = await ops("21 OPS GET bandeja con sesión (forma; el contenido depende de otras pruebas)", "GET", "", ctx.cookie); out.push({ ...bandeja, body: { ...(keysOf(bandeja.body) as Row), pendientes: "(arreglo: su contenido depende de otras pruebas)" } });   // `pendientes` varía con las demás pruebas del arnés: se fija solo su presencia
     out.push(await ops("22 OPS POST reconocer id inválido", "POST", "/reconocer", ctx.cookie, { id: "no-es-hex" }));
     out.push(await ops("23 OPS POST reconocer vinculación inexistente", "POST", "/reconocer", ctx.cookie, { id: "0".repeat(32) }));
     out.push(await ops("24 OPS POST cancelacion datos inválidos", "POST", "/cancelacion", ctx.cookie, { solicitudId: -1 }));

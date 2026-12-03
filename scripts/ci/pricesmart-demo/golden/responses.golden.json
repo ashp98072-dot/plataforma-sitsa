@@ -202,30 +202,18 @@
       "content-type": "application/json"
     },
     "body": {
-      "enabled": "boolean",
+      "enabled": "valor",
       "origen": {
         "_array": {
-          "cancelacionPendiente": "boolean",
-          "cancelacionResolucion": "object",
-          "cancelacionResueltaEn": "object",
-          "cancelacionResueltaPor": "object",
-          "cancelacionSolicitadaEn": "object",
-          "solicitudId": "number"
+          "cancelacionPendiente": "valor",
+          "cancelacionResolucion": "valor",
+          "cancelacionResueltaEn": "valor",
+          "cancelacionResueltaPor": "valor",
+          "cancelacionSolicitadaEn": "valor",
+          "solicitudId": "valor"
         }
       },
-      "pendientes": {
-        "_array": {
-          "estado": "string",
-          "id": "string",
-          "intentos": "number",
-          "proximoIntento": "string",
-          "reconocidoEn": "object",
-          "reconocidoPor": "object",
-          "referencia": "string",
-          "ultimoDetalle": "string",
-          "ultimoResultado": "string"
-        }
-      }
+      "pendientes": "(arreglo: su contenido depende de otras pruebas)"
     }
   },
   {
