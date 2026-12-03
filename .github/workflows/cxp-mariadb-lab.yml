@@ -1,14 +1,21 @@
 name: CxP MariaDB 11.8.9
 on:
+  push:
+    branches:
+      - 'codex/mil-cont03a-validacion-main'
   pull_request:
     paths:
       - 'src/lib/contabilidad/cxp/**'
       - 'src/lib/compras/**'
+      - 'src/components/contabilidad/cxp-*.tsx'
+      - 'src/components/contabilidad/cxp-*.test.ts'
       - 'src/app/api/empresas/**/contabilidad/cxp/**'
       - 'sql/diagnostico-mil-cont02b-dependencias.sql'
       - 'sql/preflight-mil-cont02b-esquema-explicito.sql'
+      - 'sql/diagnostico-mil-cont03a-entidades.sql'
       - 'sql/migrate-2026-11-cxp-m3a-base.sql'
       - '.github/workflows/cxp-mariadb-lab.yml'
+      - 'scripts/ci/mil-cont03a/**'
       - 'package-lock.json'
   workflow_dispatch:
 permissions:
@@ -36,6 +43,9 @@ jobs:
         with:
           node-version: '22'
           cache: npm
+      - name: Verificar integridad del manifiesto del motor
+        run: |
+          node --input-type=module -e "import fs from 'node:fs'; import crypto from 'node:crypto'; import { ENGINE } from './scripts/ci/pricesmart-api06a/constants.mjs'; const hash = crypto.createHash('sha256').update(fs.readFileSync('scripts/ci/pricesmart-api06a/engine-manifest.json')).digest('hex'); if (hash !== ENGINE.manifestSha256) throw Error('Manifiesto del motor alterado'); console.log('Manifiesto intacto:', hash);"
       - run: npm ci --no-audit --no-fund
       - run: npx tsc --noEmit --incremental false
       - name: ESLint dirigido
@@ -43,7 +53,7 @@ jobs:
       - name: Pruebas sin base de datos
         run: |
           mkdir -p artifacts/mil-cont02b
-          npx vitest run src/lib/contabilidad/cxp/origen-compra.test.ts src/lib/contabilidad/cxp/origen-compra-guardas.test.ts src/lib/contabilidad/cxp/cxp-http.test.ts --no-file-parallelism --reporter=default --reporter=json --outputFile=artifacts/mil-cont02b/unit.json
+          npx vitest run src/lib/contabilidad/cxp/origen-compra.test.ts src/lib/contabilidad/cxp/origen-compra-guardas.test.ts src/lib/contabilidad/cxp/cxp-http.test.ts src/lib/contabilidad/cxp/cxp-puro.test.ts src/lib/contabilidad/cxp/preparar-compra-http.test.ts src/components/contabilidad/cxp-preparar-compra.dom.test.ts --no-file-parallelism --reporter=default --reporter=json --outputFile=artifacts/mil-cont02b/unit.json
       - name: MariaDB sintética aislada
         env:
           LIQ_TEST_DB_PORT: '3407'
@@ -57,3 +67,42 @@ jobs:
           name: mil-cont02b-resultados
           path: artifacts/mil-cont02b/
           if-no-files-found: warn
+  e2e:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    services:
+      mariadb:
+        image: mariadb:11.8.9
+        env:
+          MARIADB_ALLOW_EMPTY_ROOT_PASSWORD: '1'
+          MARIADB_ROOT_HOST: '%'
+        ports:
+          - 3407:3306
+        options: >-
+          --health-cmd="healthcheck.sh --connect --innodb_initialized"
+          --health-interval=5s --health-timeout=5s --health-retries=20
+    steps:
+      - uses: actions/checkout@v4.2.2
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4.4.0
+        with:
+          node-version: '22'
+          cache: npm
+      - run: npm ci --no-audit --no-fund
+      - name: Instalar controlador de navegador en el runner
+        run: npm install --prefix "$RUNNER_TEMP/mil-cont03a-browser" --no-package-lock --ignore-scripts playwright@1.56.1
+      - name: E2E autenticado sin escrituras
+        env:
+          MIL_CONT03A_E2E: aislado-3407
+        run: PLAYWRIGHT_MODULE="$RUNNER_TEMP/mil-cont03a-browser/node_modules/playwright/index.mjs" node scripts/ci/mil-cont03a/e2e-autenticado.mjs
+      - name: Exigir evidencia completa
+        run: node scripts/ci/mil-cont03a/validar-e2e.mjs
+      - name: Conservar informe y capturas incluso si falla
+        if: always()
+        uses: actions/upload-artifact@v4.6.2
+        with:
+          name: mil-cont03a-e2e
+          path: artifacts/mil-cont03a-e2e/
+          if-no-files-found: warn
+          retention-days: 30

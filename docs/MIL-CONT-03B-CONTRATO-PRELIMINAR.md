@@ -1,0 +1,27 @@
+# MIL-CONT-03B: contrato preliminar sujeto a aprobación
+
+## Evidencia y decisiones pendientes
+
+La matriz `MIL-CXP-06/02-MATRIZ-MILENIUM.md` identifica proveedores y registros de obligaciones; no demuestra por sí sola la relación exacta de cada factura con las líneas de compras, ni las reglas de parciales, consolidación, recepción o correcciones. La auditoría de Milenium identifica menús de requisiciones y CxP; no se dispone del código fuente del ejecutable para afirmar equivalencia funcional. Deben aprobarse explícitamente la entidad fiscal, el requisito y evidencia de recepción, el tratamiento de diferencias y la corrección o anulación de registros ya vinculados.
+
+El modelo vigente de NOVALVION no impone asignación individual por entidad: `CONTABILIDAD-ACCESO-UNIFICADO.md` indica que `cont_entidad_usuarios` permanece intacta, y `contabilidad/ambito.ts` valida la selección de entidad sin comprobar tal asignación. La selección de entidad no autoriza acceso. Hasta aprobar e implementar el control correspondiente, los endpoints de preparación permanecen bloqueados, incluso para usuarios con ambos permisos de módulo.
+
+## Posible reutilización de asignaciones legadas
+
+`sql/migrate-2026-08-contabilidad-entidades.sql` crea `cont_entidad_usuarios` con clave primaria `(empresa_id, entidad_id, usuario_id)`, índice `(usuario_id, empresa_id, activo)`, clave foránea compuesta a `cont_entidades(empresa_id, id)` y clave foránea a `usuarios(id)`. Los campos `activo` y `puede_editar` existen, pero sus significados efectivos para este flujo no están aprobados. `sql/schema.sql` conserva la definición. La documentación de transición y las pruebas de `ambito`, entidades y CxP señalan que estas filas no conceden ni restringen acceso; la política vigente cubre todos los libros activos de empresas autorizadas. Documentos anteriores que sugieren usarlas deben leerse con esa decisión posterior.
+
+Como opción futura, se podría verificar, tras ambas guardas existentes y la pertenencia empresarial, una asignación activa explícita para el usuario y la entidad fiscal activa, con consulta parametrizada. Sería una condición adicional y no sustituiría permisos de módulo ni comprobaría por sí sola que esa entidad sea fiscalmente correcta. La semántica de `puede_editar`, Admin, revocación, asignación y auditoría administrativa requiere aprobación; no hay que asumir que las filas legadas sean actuales, exhaustivas o aprobadas.
+
+Aplicar de repente esta condición a usuarios actuales podría quitarles acceso, incluso cuando hasta ahora tenían acceso legítimo por empresa. Antes de decidir, realizar diagnóstico de solo lectura del esquema y cobertura de asignaciones, sin exponer datos personales, acordar la política transversal con #555 y diseñar un proceso de asignación, validación y transición autorizado. No inferir asignaciones, no crear filas automáticamente, no cambiar el acceso de otros módulos y no habilitar este flujo hasta que el nuevo control esté aprobado e implementado. No se ha consultado producción ni comprobado el contenido real de la tabla.
+
+`sql/diagnostico-mil-cont03a-entidades.sql` ofrece consultas agregadas de metadatos y cobertura, sin nombres ni identificadores individuales. La cobertura de pares explícitos usuario–empresa excluye accesos globales y no demuestra los permisos efectivos; sus resultados requieren interpretación y no autorizan cambios. Se ejecutó únicamente en MariaDB desechable con datos sintéticos.
+
+## Propuesta para una fase posterior
+
+Una única operación de servidor, con sesión y empresa obtenidas de las guardas, deberá verificar autorización individual de la entidad fiscal aprobada, permisos vigentes de Compras y CxP y alcance de todos los orígenes. El cliente enviaría la entidad fiscal explícita, datos fiscales completos, referencias de origen y una clave de idempotencia; el servidor releería proveedor, importes, versiones, estados y recepción sin inferir lo desconocido. El contrato definitivo de asignaciones y montos depende de la decisión de cardinalidad.
+
+Dentro de una única transacción y conexión controlada por el llamador: bloquear los orígenes en orden estable, volver a verificar versiones y reglas autorizadas, reservar o verificar la clave idempotente, invocar `registrarFacturaTx`, guardar los vínculos y la auditoría, y confirmar. Ante cualquier fallo, revertir todo. Un reintento idéntico devuelve el resultado previo; reutilizar una clave con otro contenido devuelve conflicto. Los conflictos de unicidad no deben revelar información de otra entidad. No ejecutar efectos externos dentro de la transacción.
+
+La relación uno a uno no representa necesariamente una factura consolidada ni una facturación parcial. Una posible relación muchos a muchos con asignaciones explícitas y restricciones de integridad requiere aprobación del dominio y de su esquema antes de cualquier migración. Se deben definir precisión, monedas, límites acumulados, tratamiento de reversos y correcciones, e identidad de proveedor operativo y fiscal. Nada de esto autoriza contabilización automática, pólizas, pagos o nuevas tablas en esta fase.
+
+Las pruebas futuras deben cubrir concurrencia, idempotencia, rollback por fallo de auditoría o vínculo, aislamiento de empresa y entidad, versiones obsoletas, recepción, facturas parciales/consolidadas, diferencias y reversos, con MariaDB real y datos sintéticos. También deben verificar que no se cree obligación si falla cualquier paso.
