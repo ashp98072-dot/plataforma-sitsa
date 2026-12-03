@@ -35,34 +35,51 @@ export function mariaDbOutboxStore(pool: Pool, config: { schema: string; workerU
   // Contención TRANSITORIA del motor (causa raíz de F7c; ver docs/integraciones/pricesmart/CIERRE-03-F7C-CAUSA-RAIZ.md): InnoDB aborta a uno de dos reclamos/cierres concurrentes con `ER_LOCK_DEADLOCK` o, en MariaDB 11.8 con
   // `innodb_snapshot_isolation`, con `ER_CHECKREAD`. Ambos revierten la transacción SIN haber escrito nada: se reintenta en una transacción NUEVA (acotado, con espera breve y aleatoria). Agotados los intentos se informa
   // RETRYABLE (nunca UNAVAILABLE) y el despachador/trabajador reintentará en su siguiente ciclo. `ER_LOCK_WAIT_TIMEOUT` NO se reintenta aquí (ya esperó `innodb_lock_wait_timeout`).
+  // CIERRE-03 F-C03-01/02: estados transaccionales EXPLÍCITOS. Solo se reintenta un fallo transitorio cuando NO hay incertidumbre sobre sus efectos: ocurrió antes de BEGIN, en BEGIN (nada ejecutado) o durante la ejecución con
+  // ROLLBACK confirmado. Un fallo de COMMIT (resultado desconocido) o de ROLLBACK NUNCA se reintenta automáticamente. Y una conexión con inicio/COMMIT/ROLLBACK inciertos o con un error que no es de SQL (socket, timeout)
+  // se DESTRUYE: jamás vuelve al pool, porque podría conservar una transacción abierta o el `SET TRANSACTION` de un solo uso.
   const TRANSIENT = new Set(['ER_LOCK_DEADLOCK', 'ER_CHECKREAD']); const ATTEMPTS = 8;
+  const retrySafe = new WeakSet<OutboxStoreError>();
   async function inTransaction<T>(action: (conn: PoolConnection) => Promise<T>, readCommitted = false): Promise<T> {
     for (let attempt = 1; ; attempt++) {
       try { return await inTransactionOnce(action, readCommitted); }
       catch (error) {
-        if (!(error instanceof OutboxStoreError) || error.code !== 'RETRYABLE' || !TRANSIENT.has(error.driverCode ?? '') || attempt >= ATTEMPTS) throw error;
+        if (!(error instanceof OutboxStoreError) || !retrySafe.has(error) || error.code !== 'RETRYABLE' || !TRANSIENT.has(error.driverCode ?? '') || attempt >= ATTEMPTS) throw error;
         await new Promise((resolve) => setTimeout(resolve, 5 + Math.floor(Math.random() * 15 * attempt)));
       }
     }
   }
   async function inTransactionOnce<T>(action: (conn: PoolConnection) => Promise<T>, readCommitted = false): Promise<T> {
-    let conn: PoolConnection | undefined; let active = false; let broken = false;
+    let conn: PoolConnection | undefined; let active = false; let discard = false; let rolledBack = true;
+    let phase: 'prepare' | 'begin' | 'exec' | 'commit' = 'prepare';
     try {
       conn = await pool.getConnection();
       const [identity] = await conn.execute<RowDataPacket[]>('SELECT DATABASE() AS db, CURRENT_USER() AS account');
-      if (identity.length !== 1 || identity[0].db !== schema || identity[0].account !== `${workerUser}@127.0.0.1`) { broken = true; throw new OutboxStoreError('UNAVAILABLE', 'IDENTITY_MISMATCH'); }
+      if (identity.length !== 1 || identity[0].db !== schema || identity[0].account !== `${workerUser}@127.0.0.1`) { discard = true; throw new OutboxStoreError('UNAVAILABLE', 'IDENTITY_MISMATCH'); }
       if (readCommitted) await conn.query('SET TRANSACTION ISOLATION LEVEL READ COMMITTED');   // solo el reclamo: no retiene bloqueos de huecos ni de filas descartadas
-      await conn.beginTransaction(); active = true;
+      phase = 'begin'; await conn.beginTransaction(); active = true; phase = 'exec';
       const value = await action(conn);
-      await conn.commit(); active = false;
+      phase = 'commit'; await conn.commit(); active = false;
       return value;
     } catch (error) {
-      if (conn && active) { try { await conn.rollback(); } catch { broken = true; } }
-      if (error instanceof OutboxStoreError) throw error;
-      const code = (error as { code?: string })?.code; const stage = (error as { stage?: string })?.stage;
-      throw new OutboxStoreError(code === 'ER_LOCK_DEADLOCK' || code === 'ER_LOCK_WAIT_TIMEOUT' || code === 'ER_CHECKREAD' ? 'RETRYABLE' : 'UNAVAILABLE', typeof code === 'string' && /^ER_[A-Z0-9_]{1,60}$/.test(code) ? code : 'NON_SQL_ERROR', typeof stage === 'string' && /^[a-z-]{1,24}$/.test(stage) ? stage : undefined);   // sin mensaje SQL, sin datos
+      if (conn && active && phase !== 'commit') { try { await conn.rollback(); active = false; } catch { rolledBack = false; } }
+      else if (conn && phase === 'commit') rolledBack = false;   // COMMIT fallido: resultado desconocido; no se intenta deducir nada
+      const code = (error as { code?: string })?.code; const sqlCode = typeof code === 'string' && /^ER_[A-Z0-9_]{1,60}$/.test(code) ? code : undefined;
+      const known = error instanceof OutboxStoreError || sqlCode !== undefined;
+      // Solo se reutiliza la conexión si el fallo fue en la ejecución, el ROLLBACK está confirmado y el error es conocido (de SQL o interno).
+      if (!(phase === 'exec' && rolledBack && known)) discard = true;
+      const unknownOutcome = phase === 'commit' || !rolledBack;   // no se puede afirmar que no hubo efectos
+      let out: OutboxStoreError;
+      if (error instanceof OutboxStoreError) out = error;
+      else {
+        const stage = (error as { stage?: string })?.stage ?? (phase === 'commit' ? 'commit' : phase === 'begin' ? 'begin' : phase === 'prepare' ? 'prepare' : undefined);
+        const transient = code === 'ER_LOCK_DEADLOCK' || code === 'ER_LOCK_WAIT_TIMEOUT' || code === 'ER_CHECKREAD';
+        out = new OutboxStoreError(transient && phase !== 'commit' ? 'RETRYABLE' : 'UNAVAILABLE', sqlCode ?? 'NON_SQL_ERROR', typeof stage === 'string' && /^[a-z-]{1,24}$/.test(stage) ? stage : undefined);   // sin mensaje SQL, sin datos
+      }
+      if (!unknownOutcome) retrySafe.add(out);
+      throw out;
     } finally {
-      if (conn) { try { if (broken) conn.destroy(); else conn.release(); } catch { throw new OutboxStoreError('UNAVAILABLE', 'RELEASE_FAILED'); } }
+      if (conn) { try { if (discard) conn.destroy(); else conn.release(); } catch { throw new OutboxStoreError('UNAVAILABLE', 'RELEASE_FAILED'); } }
     }
   }
   async function close(sql: string, claim: OutboxClaim): Promise<boolean> {

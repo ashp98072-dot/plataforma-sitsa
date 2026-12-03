@@ -25,10 +25,10 @@ function fixture(verified = true) {
       if (sql.startsWith('SELECT e.event_type')) return [details.shift() ?? []];
       return [{ affectedRows: affected.length ? affected.shift() : 1 }];
     }),
-    query: vi.fn(async (sql: string) => { calls.push({ sql }); return [[]]; }),
-    beginTransaction: vi.fn(async () => { calls.push({ sql: 'BEGIN' }); }),
-    commit: vi.fn(async () => { calls.push({ sql: 'COMMIT' }); if (fail === 'COMMIT') throw err; }),
-    rollback: vi.fn(async () => { calls.push({ sql: 'ROLLBACK' }); if (fail === 'ROLLBACK') throw err; }), release: vi.fn(), destroy: vi.fn(),
+    query: vi.fn(async (sql: string) => { calls.push({ sql }); if (fail && sql.includes(fail) && failLeft-- > 0) throw err; return [[]]; }),
+    beginTransaction: vi.fn(async () => { calls.push({ sql: 'BEGIN' }); if (fail === 'BEGIN' && failLeft-- > 0) throw err; }),
+    commit: vi.fn(async () => { calls.push({ sql: 'COMMIT' }); if (fail === 'COMMIT' && failLeft-- > 0) throw err; }),
+    rollback: vi.fn(async () => { calls.push({ sql: 'ROLLBACK' }); if (fail === 'ROLLBACK' && failLeft-- > 0) throw err; }), release: vi.fn(), destroy: vi.fn(),
   };
   const pool = { getConnection: vi.fn(async () => conn) };
   if (verified) vi.spyOn(isolation, 'isSandboxVerifiedPool').mockImplementation(p => p === pool);
@@ -141,8 +141,8 @@ describe('MariaDB outbox store: cierre con fencing', () => {
     await expect(f.store().complete({ event, attempt: 0 })).rejects.toBeInstanceOf(OutboxStoreError); await expect(f.store().complete({ event: { ...event, orderId: 'no-uuid' }, attempt: 1 })).rejects.toBeInstanceOf(OutboxStoreError);
     expect(f.pool.getConnection).not.toHaveBeenCalled();
   });
-  it('si COMMIT falla se intenta ROLLBACK y el error es UNAVAILABLE; si ROLLBACK también falla la conexión se destruye', async () => {
-    const f = fixture(); f.set.fail('COMMIT'); await expect(f.store().complete(claim)).rejects.toThrow('UNAVAILABLE'); expect(sqlOf(f)).toContain('ROLLBACK'); expect(f.conn.release).toHaveBeenCalled();
+  it('si COMMIT falla el resultado es desconocido: UNAVAILABLE, sin ROLLBACK y con la conexión destruida; si ROLLBACK también falla la conexión se destruye', async () => {
+    const f = fixture(); f.set.fail('COMMIT'); await expect(f.store().complete(claim)).rejects.toThrow('UNAVAILABLE'); expect(sqlOf(f)).not.toContain('ROLLBACK'); expect(f.conn.destroy).toHaveBeenCalled(); expect(f.conn.release).not.toHaveBeenCalled();   // CIERRE-03 F-C03-01: COMMIT de resultado desconocido => no se deduce nada con ROLLBACK y la conexión se descarta
     const g = fixture(); g.conn.execute.mockImplementationOnce(async () => [[{ db: 'sandbox_api02_test', account: 'sandbox_api02_worker@127.0.0.1' }]] as never); g.conn.execute.mockImplementationOnce(async () => { throw failure; });
     g.conn.rollback.mockRejectedValue(failure); await expect(g.store().complete(claim)).rejects.toThrow('UNAVAILABLE'); expect(g.conn.destroy).toHaveBeenCalled();
   });
@@ -159,5 +159,53 @@ describe('MariaDB outbox store: invariantes de seguridad del SQL', () => {
     const f = fixture(); f.set.due([dueRow(1)]); f.set.details([[detail]]); const s = f.store(); await s.claim(5, 10_000); await s.complete(claim); await s.retry(claim, 1_000); await s.review(claim);
     const written = new Set<string>(); for (const c of f.calls.filter(x => x.sql.startsWith('UPDATE'))) for (const m of c.sql.matchAll(/(?:SET|,)\s*(\w+)=/g)) written.add(m[1]);
     expect([...written].sort()).toEqual(['attempts', 'lease_until', 'next_attempt_at', 'status']);
+  });
+});
+
+// CIERRE-03 F-C03-01/02: máquina de estados transaccional. Cada fase (preparación, inicio, ejecución, COMMIT, ROLLBACK) en el reclamo y en el cierre.
+describe('MariaDB outbox store: estados transaccionales (doubles)', () => {
+  const sqlErr = (code: string) => Object.assign(new Error('PASSWORD SECRET'), { code });
+  type Op = 'claim' | 'complete' | 'retry' | 'review';
+  const run = (f: ReturnType<typeof fixture>, op: Op) => { const st = f.store(); return op === 'claim' ? st.claim(5, 10_000) : op === 'complete' ? st.complete(claim) : op === 'retry' ? st.retry(claim, 1000) : st.review(claim); };
+  const setup = (op: Op) => { const f = fixture(); if (op === 'claim') { f.set.due([dueRow(1)]); f.set.details([[detail]]); } return f; };
+  const ops: Op[] = ['claim', 'complete', 'retry', 'review'];
+  const execPoint = (op: Op) => (op === 'claim' ? 'UPDATE' : 'UPDATE');
+
+  it.each(ops)('%s: fallo transitorio en la EJECUCIÓN con ROLLBACK confirmado => se reintenta en transacción nueva y la conexión sana vuelve al pool', async op => {
+    const f = setup(op); f.set.fail(execPoint(op), sqlErr('ER_CHECKREAD'), 1); await run(f, op);
+    expect(f.pool.getConnection).toHaveBeenCalledTimes(2); expect(sqlOf(f).filter(x => x === 'ROLLBACK')).toHaveLength(1); expect(sqlOf(f).filter(x => x === 'COMMIT')).toHaveLength(1);
+    expect(f.conn.destroy).not.toHaveBeenCalled(); expect(f.conn.release).toHaveBeenCalledTimes(2);
+  });
+  it.each(ops)('%s: fallo transitorio en la PREPARACIÓN (antes de BEGIN) => sin efectos: se reintenta', async op => {
+    const f = setup(op); f.pool.getConnection.mockRejectedValueOnce(sqlErr('ER_LOCK_DEADLOCK')); await run(f, op);
+    expect(f.pool.getConnection).toHaveBeenCalledTimes(2); expect(sqlOf(f).filter(x => x === 'COMMIT')).toHaveLength(1);
+  });
+  it.each(ops)('%s: fallo en el INICIO (BEGIN) => la conexión se DESCARTA (nunca al pool) y, al no haber efectos, se reintenta', async op => {
+    const f = setup(op); f.set.fail('BEGIN', sqlErr('ER_LOCK_DEADLOCK'), 1); await run(f, op);
+    expect(f.conn.destroy).toHaveBeenCalledTimes(1); expect(f.conn.release).toHaveBeenCalledTimes(1); expect(f.pool.getConnection).toHaveBeenCalledTimes(2); expect(sqlOf(f)).not.toContain('ROLLBACK');
+  });
+  it('claim: si SET TRANSACTION (un solo uso) falla, la conexión se descarta para no contaminar a otro usuario del pool', async () => {
+    const f = setup('claim'); f.set.fail('SET TRANSACTION', sqlErr('ER_CHECKREAD'), 1); await run(f, 'claim');
+    expect(f.conn.destroy).toHaveBeenCalledTimes(1); expect(f.pool.getConnection).toHaveBeenCalledTimes(2);
+  });
+  it.each(ops)('%s: COMMIT con resultado desconocido (aunque el error sea un deadlock) => UNAVAILABLE, NUNCA se reintenta, sin ROLLBACK y la conexión se destruye', async op => {
+    for (const code of ['ER_LOCK_DEADLOCK', 'ER_CHECKREAD', undefined]) {
+      const f = setup(op); f.set.fail('COMMIT', code ? sqlErr(code) : new Error('socket hang up'));
+      const e = await run(f, op).catch(x => x); expect(e).toBeInstanceOf(OutboxStoreError); expect(e.code).toBe('UNAVAILABLE'); expect(e.stage).toBe('commit'); expect(String(e.message)).not.toContain('SECRET');
+      expect(f.pool.getConnection).toHaveBeenCalledTimes(1); expect(sqlOf(f).filter(x => x === 'COMMIT')).toHaveLength(1); expect(sqlOf(f)).not.toContain('ROLLBACK');
+      expect(f.conn.destroy).toHaveBeenCalledTimes(1); expect(f.conn.release).not.toHaveBeenCalled();
+    }
+  });
+  it.each(ops)('%s: si el ROLLBACK falla tras un fallo transitorio => no se reintenta (resultado no confirmado) y la conexión se destruye', async op => {
+    const f = setup(op); f.set.fail(execPoint(op), sqlErr('ER_LOCK_DEADLOCK'), 1); f.conn.rollback.mockRejectedValue(failure);
+    const e = await run(f, op).catch(x => x); expect(e).toBeInstanceOf(OutboxStoreError); expect(f.pool.getConnection).toHaveBeenCalledTimes(1); expect(f.conn.destroy).toHaveBeenCalledTimes(1); expect(f.conn.release).not.toHaveBeenCalled();
+  });
+  it.each(ops)('%s: un error que no es de SQL en la ejecución (socket/timeout) destruye la conexión aunque el ROLLBACK responda, y no se reintenta', async op => {
+    const f = setup(op); f.set.fail(execPoint(op), new Error('read ETIMEDOUT'), 1);
+    const e = await run(f, op).catch(x => x); expect(e.code).toBe('UNAVAILABLE'); expect(e.driverCode).toBe('NON_SQL_ERROR'); expect(f.conn.destroy).toHaveBeenCalledTimes(1); expect(f.pool.getConnection).toHaveBeenCalledTimes(1);
+  });
+  it('la espera acotada sigue: con deadlock persistente en la EJECUCIÓN se agotan 8 intentos y nunca se confirma nada', async () => {
+    const f = setup('complete'); f.set.fail('UPDATE', sqlErr('ER_LOCK_DEADLOCK')); const e = await run(f, 'complete').catch(x => x);
+    expect(e.code).toBe('RETRYABLE'); expect(f.pool.getConnection).toHaveBeenCalledTimes(8); expect(sqlOf(f)).not.toContain('COMMIT'); expect(f.conn.destroy).not.toHaveBeenCalled();
   });
 });
