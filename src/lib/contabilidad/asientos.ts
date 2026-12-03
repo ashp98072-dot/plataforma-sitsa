@@ -82,13 +82,20 @@ export async function registrarAsientoTx(conn: PoolConnection, empresaId: number
 export async function registrarAsiento(empresaId: number, usuario: string, input: unknown, ambito: AmbitoContable) {
   validarAsiento(input); // Mantener rechazo antes de adquirir conexión en la API manual.
   const conn = await getPool().getConnection();
+  let estado: 'incierto' | 'activo' | 'limpio' = 'incierto';
   try {
     await conn.beginTransaction();
+    estado = 'activo';
     const id = await registrarAsientoTx(conn, empresaId, usuario, input, ambito);
+    estado = 'incierto';
     await conn.commit();
+    estado = 'limpio';
     return id;
   } catch (error) {
-    await conn.rollback();
+    if (estado === 'activo') {
+      estado = 'incierto';
+      try { await conn.rollback(); estado = 'limpio'; } catch { /* conservar el error y descartar conexión */ }
+    }
     throw error;
-  } finally { conn.release(); }
+  } finally { if (estado === 'limpio') conn.release(); else conn.destroy(); }
 }
