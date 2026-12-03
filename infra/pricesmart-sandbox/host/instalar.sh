@@ -129,15 +129,33 @@ publicar_indicador() {   # publicar_indicador <LIBRE|EN_CURSO>
   indicador_valido "$estado" && [[ "$(indicador_generacion)" == "$gen" ]] || fallar "el indicador publicado no pasa la verificación"
   log "indicador de restauración: $estado (generación $gen)"
 }
-cuenta_existe() { [[ -n "$(sql_root -e "SELECT 1 FROM mysql.global_priv WHERE User='$1' AND Host='127.0.0.1'")" ]]; }
-cuenta_bloqueada() { sql_root -e "SHOW CREATE USER '$1'@'127.0.0.1'" | grep -q 'ACCOUNT LOCK'; }
-bloquear_cuentas_runtime() { local c; for c in $(cuentas_runtime); do cuenta_existe "$c" || return 1; sql_root -e "ALTER USER '$c'@'127.0.0.1' ACCOUNT LOCK" || return 1; cuenta_bloqueada "$c" || return 1; done; }
-desbloquear_cuentas_runtime() { local c; for c in $(cuentas_runtime); do cuenta_existe "$c" || return 1; sql_root -e "ALTER USER '$c'@'127.0.0.1' ACCOUNT UNLOCK" || return 1; ! cuenta_bloqueada "$c" || return 1; done; }
-sesiones_runtime() { sql_root -e "SELECT ID FROM information_schema.PROCESSLIST WHERE USER IN ('$SCHEMA','$WORKER_DB','$OPS_DB') AND COMMAND <> 'Killed'"; }
-sin_sesiones_runtime() {   # cierra las sesiones que queden (una consulta en curso se revierte; un COMMIT ya iniciado termina atómicamente) y exige CERO
-  local id; for id in $(sesiones_runtime); do sql_root -e "KILL CONNECTION $id" 2>/dev/null || true; done
-  for _ in $(seq 1 "${PS_HOST_ESPERA_SESIONES_S:-30}"); do [[ -z "$(sesiones_runtime)" ]] && return 0; sleep 1; done
-  [[ -z "$(sesiones_runtime)" ]]
+# F717-01: el estado de una cuenta o de las sesiones tiene TRES valores y el tercero (fallo SQL, respuesta inesperada) NUNCA se lee como «desbloqueada»,
+# «ausente» ni «sin sesiones». Códigos: 0 = confirmado sí, 1 = confirmado no, 2 = DESCONOCIDO. Quien decide con ellos trata el 2 como incierto.
+cuenta_existe() {   # 0 = existe, 1 = ausente (confirmado por un COUNT exacto), 2 = desconocido
+  local out; out=$(sql_root -e "SELECT COUNT(*) FROM mysql.global_priv WHERE User='$1' AND Host='127.0.0.1'") || return 2
+  case "$out" in 0) return 1 ;; 1) return 0 ;; *) return 2 ;; esac
+}
+cuenta_bloqueada() {   # 0 = bloqueada, 1 = desbloqueada (la definición se leyó y NO trae ACCOUNT LOCK), 2 = desconocido (fallo o definición que no es de esa cuenta)
+  local out; out=$(sql_root -e "SHOW CREATE USER '$1'@'127.0.0.1'") || return 2
+  [[ "$out" == "CREATE USER "* ]] || return 2
+  if grep -q 'ACCOUNT LOCK' <<< "$out"; then return 0; fi
+  return 1
+}
+cuenta_confirmada_desbloqueada() { local e=0 b=0; cuenta_existe "$1" || e=$?; [[ $e -eq 0 ]] || return 1; cuenta_bloqueada "$1" || b=$?; [[ $b -eq 1 ]]; }
+cuenta_confirmada_bloqueada() { local e=0 b=0; cuenta_existe "$1" || e=$?; [[ $e -eq 0 ]] || return 1; cuenta_bloqueada "$1" || b=$?; [[ $b -eq 0 ]]; }
+bloquear_cuentas_runtime() { local c; for c in $(cuentas_runtime); do cuenta_existe "$c" || return 1; sql_root -e "ALTER USER '$c'@'127.0.0.1' ACCOUNT LOCK" || return 1; cuenta_confirmada_bloqueada "$c" || return 1; done; }
+desbloquear_cuentas_runtime() { local c; for c in $(cuentas_runtime); do cuenta_existe "$c" || return 1; sql_root -e "ALTER USER '$c'@'127.0.0.1' ACCOUNT UNLOCK" || return 1; cuenta_confirmada_desbloqueada "$c" || return 1; done; }
+sesiones_runtime() {   # imprime los ID (uno por línea). Código 0 = consulta correcta (vacío = CERO sesiones); código 1 = fallo o respuesta inesperada (NO es «sin sesiones»)
+  local out id; out=$(sql_root -e "SELECT ID FROM information_schema.PROCESSLIST WHERE USER IN ('$SCHEMA','$WORKER_DB','$OPS_DB') AND COMMAND <> 'Killed'") || return 1
+  for id in $out; do [[ "$id" =~ ^[0-9]+$ ]] || return 1; done
+  printf '%s
+' $out
+}
+sin_sesiones_runtime() {   # cierra las sesiones que queden (una consulta en curso se revierte; un COMMIT ya iniciado termina atómicamente) y exige CERO CONFIRMADO
+  local id ids; ids=$(sesiones_runtime) || return 1
+  for id in $ids; do sql_root -e "KILL CONNECTION $id" 2>/dev/null || true; done
+  for _ in $(seq 1 "${PS_HOST_ESPERA_SESIONES_S:-30}"); do ids=$(sesiones_runtime) || return 1; [[ -z "$ids" ]] && return 0; sleep 1; done
+  ids=$(sesiones_runtime) || return 1; [[ -z "$ids" ]]
 }
 cuentas_inalcanzables() {   # PRUEBA REAL: cada cuenta intenta conectarse por TCP con su contraseña y debe ser rechazada POR ESTAR BLOQUEADA (no por otro motivo)
   local c err
@@ -158,8 +176,15 @@ reconciliar_indicador() {   # con el cerrojo tomado. NUNCA publica LIBRE con una
       [[ -e "$MARCA_INTENCION" ]] && { bloquear_cuentas_runtime || fallar "restauración incompleta: no se pudieron bloquear las cuentas de ejecución"; }
       log "restauración incompleta pendiente: indicador EN_CURSO; repetir «restaurar»"; return 0
     fi
-    for c in $(cuentas_runtime); do cuenta_existe "$c" && cuenta_bloqueada "$c" && locked=1; done
-    [[ -e "$MARCA_INTENCION" ]] && { [[ $locked -eq 0 ]] && marca_retirar_durable "$MARCA_INTENCION" || motivo+="intención-con-cuentas-bloqueadas "; }   # intención sin restauración: nunca se llegó a bloquear
+    # F717-01: cada cuenta debe estar CONFIRMADA (existente y con estado de bloqueo leído). Ausente o desconocida = incierto: no se retira la intención ni se publica LIBRE.
+    local e b
+    for c in $(cuentas_runtime); do
+      e=0; cuenta_existe "$c" || e=$?
+      if [[ $e -eq 1 ]]; then motivo+="cuenta-ausente:$c "; continue; elif [[ $e -ne 0 ]]; then motivo+="cuenta-desconocida:$c "; continue; fi
+      b=0; cuenta_bloqueada "$c" || b=$?
+      if [[ $b -eq 0 ]]; then locked=1; elif [[ $b -ne 1 ]]; then motivo+="bloqueo-desconocido:$c "; fi
+    done
+    [[ -e "$MARCA_INTENCION" ]] && { [[ -n "$motivo" ]] || { [[ $locked -eq 0 ]] && marca_retirar_durable "$MARCA_INTENCION" || motivo+="intención-con-cuentas-bloqueadas "; }; }   # intención sin restauración: nunca se llegó a bloquear
     [[ -z "$motivo" && $locked -eq 1 ]] && motivo+="cuentas-bloqueadas-sin-restauración "
   fi
   if [[ -n "$motivo" ]]; then indicador_valido EN_CURSO || publicar_indicador EN_CURSO || true; fallar "estado inconsistente ($motivo): indicador EN_CURSO, no se publica LIBRE"; fi
@@ -170,7 +195,7 @@ indicador_coherente() {   # solo lectura (postcheck y monitoreo)
   estado_privado_ok || return 1
   if [[ -e "$MARCA_RESTAURACION" ]]; then indicador_valido EN_CURSO; return; fi
   [[ ! -e "$MARCA_INTENCION" ]] && indicador_valido LIBRE || return 1
-  local c; for c in $(cuentas_runtime); do cuenta_existe "$c" && ! cuenta_bloqueada "$c" || return 1; done
+  local c; for c in $(cuentas_runtime); do cuenta_confirmada_desbloqueada "$c" || return 1; done
 }
 durabilidad_mariadb() {   # configuración EFECTIVA del servidor: commit duradero y, si hay binlog, sync_binlog=1
   local f dw lb sb fm; read -r f dw lb sb fm <<< "$(sql_root -e 'SELECT @@innodb_flush_log_at_trx_commit, @@innodb_doublewrite, @@log_bin, @@sync_binlog, @@innodb_flush_method')"

@@ -158,5 +158,51 @@ mv "$PUB" "$PUB.real"; ln -s "$PUB.real" "$PUB"; lector_app | grep -q INCIERTO &
 if bash "$INST" reconciliar-indicador > "$T/enlace.log" 2>&1; then mal "se publicó con el directorio del indicador convertido en enlace"; fi; ok "con el directorio enlazado la reconciliación FALLA (no publica)"
 rm -f "$PUB"; mv "$PUB.real" "$PUB"; restablecer
 mariadb --protocol=socket -uroot -e 'SET GLOBAL read_only = 0' >/dev/null 2>&1 || true
+paso "4b. F717-01: un fallo SQL, una cuenta ausente o una respuesta inesperada NO son «desbloqueada» ni «sin sesiones»"
+# (a) ayudantes REALES del instalador con un sql_root simulado: tres estados (sí / no / desconocido) y nunca «desconocido = no bloqueada/sin sesiones»
+# shellcheck disable=SC2034  # las usan los ayudantes del instalador evaluados abajo
+SCHEMA=a WORKER_DB=w OPS_DB=o
+for fn in cuenta_existe cuenta_bloqueada cuenta_confirmada_desbloqueada cuenta_confirmada_bloqueada sesiones_runtime sin_sesiones_runtime; do eval "$(sed -n "/^$fn() {/,/^}/p" "$INST")"; done
+eval "$(grep -E '^(cuenta_confirmada_desbloqueada|cuenta_confirmada_bloqueada)\(\) \{.*\}$' "$INST")"
+codigo() { local r=0; "$@" >/dev/null 2>&1 || r=$?; echo "$r"; }
+sim() { MODO=$1 SAL=$2; }   # sql_root simulado: <ok|err> <salida>
+sql_root() { [[ "$MODO" == err ]] && return 1; [[ -n "$SAL" ]] && printf '%s\n' "$SAL"; return 0; }
+espera() { [[ "$1" == "$2" ]] && ok "$3" || mal "$3 (código $1, se esperaba $2)"; }
+sim ok 1; espera "$(codigo cuenta_existe x)" 0 "cuenta_existe: COUNT=1 → existe"
+sim ok 0; espera "$(codigo cuenta_existe x)" 1 "cuenta_existe: COUNT=0 → ausente CONFIRMADA"
+sim err ''; espera "$(codigo cuenta_existe x)" 2 "cuenta_existe: fallo SQL → DESCONOCIDA (no «ausente»)"
+sim ok ''; espera "$(codigo cuenta_existe x)" 2 "cuenta_existe: respuesta vacía → DESCONOCIDA"
+sim ok 'basura'; espera "$(codigo cuenta_existe x)" 2 "cuenta_existe: respuesta inesperada → DESCONOCIDA"
+sim ok 'CREATE USER x ACCOUNT LOCK'; espera "$(codigo cuenta_bloqueada x)" 0 "cuenta_bloqueada: bloqueada confirmada"
+sim ok 'CREATE USER x IDENTIFIED BY'; espera "$(codigo cuenta_bloqueada x)" 1 "cuenta_bloqueada: desbloqueada CONFIRMADA (definición leída sin ACCOUNT LOCK)"
+sim err ''; espera "$(codigo cuenta_bloqueada x)" 2 "cuenta_bloqueada: fallo de SHOW CREATE USER → DESCONOCIDA (no «desbloqueada»)"
+sim ok ''; espera "$(codigo cuenta_bloqueada x)" 2 "cuenta_bloqueada: respuesta vacía → DESCONOCIDA"
+sim ok 'ERROR basura'; espera "$(codigo cuenta_bloqueada x)" 2 "cuenta_bloqueada: respuesta inesperada → DESCONOCIDA"
+sim err ''; espera "$(codigo cuenta_confirmada_desbloqueada x)" 1 "fallo SQL: la cuenta NO está confirmada desbloqueada"
+sim ok 0; espera "$(codigo cuenta_confirmada_desbloqueada x)" 1 "cuenta ausente: NO está confirmada desbloqueada"
+sim err ''; espera "$(codigo sesiones_runtime)" 1 "sesiones_runtime: fallo de la consulta → error (no «cero sesiones»)"
+sim ok '12x'; espera "$(codigo sesiones_runtime)" 1 "sesiones_runtime: ID no numérico → error"
+sim ok ''; espera "$(codigo sesiones_runtime)" 0 "sesiones_runtime: vacío correcto → cero sesiones"
+sim err ''; espera "$(codigo sin_sesiones_runtime)" 1 "sin_sesiones_runtime: con la consulta fallando NO afirma cero sesiones"
+sim ok ''; espera "$(codigo sin_sesiones_runtime)" 0 "sin_sesiones_runtime: cero CONFIRMADO"
+unset -f sql_root sim codigo espera
+# (b) reconciliación REAL con un cliente mariadb interpuesto: con la intención presente y cuentas desbloqueadas, un estado incierto NO retira la intención ni publica LIBRE
+SH="$T/shim"; mkdir -p "$SH"; REAL_MARIADB=$(command -v mariadb)
+cat > "$SH/mariadb" <<SHIM
+#!/usr/bin/env bash
+case "\$*" in
+  *"SHOW CREATE USER"*) case "\${PS_SHIM:-}" in show-error) echo "ERROR 2013: conexión perdida" >&2; exit 1 ;; show-basura) echo "basura"; exit 0 ;; esac ;;
+  *"FROM mysql.global_priv"*) case "\${PS_SHIM:-}" in ausente) echo 0; exit 0 ;; count-error) echo "ERROR 2006" >&2; exit 1 ;; count-basura) echo "x"; exit 0 ;; esac ;;
+esac
+exec "$REAL_MARIADB" "\$@"
+SHIM
+chmod 0755 "$SH/mariadb"
+for caso in show-error show-basura ausente count-error count-basura; do
+  date -u +%FT%TZ > "$ESTADO/cuentas-app-bloqueadas"
+  if PATH="$SH:$PATH" PS_SHIM=$caso bash "$INST" reconciliar-indicador > "$T/inc-$caso.log" 2>&1; then mal "F717-01 «$caso»: la reconciliación terminó bien con un estado incierto"; fi
+  [[ -e "$ESTADO/cuentas-app-bloqueadas" ]] && ok "F717-01 «$caso»: la marca de intención NO se retiró" || mal "F717-01 «$caso»: se retiró la marca de intención con un estado incierto"
+  [[ "$(estado_ind)" == EN_CURSO ]] && ok "F717-01 «$caso»: el indicador quedó EN_CURSO (no se publicó LIBRE)" || { cat "$T/inc-$caso.log" >&2; mal "F717-01 «$caso»: se publicó LIBRE con un estado incierto"; }
+done
+rm -f "$ESTADO/cuentas-app-bloqueadas"; GEN_PREV=0; restablecer; ok "sin el cliente interpuesto la reconciliación vuelve a LIBRE"
 exige_postcheck_limpio "tras los estados inconsistentes"
 rm -rf "$T"
