@@ -22,15 +22,13 @@ const norm = (v: unknown): unknown => {
 };
 const shape = (name: string, r: Pick<Sent, "status" | "json" | "headers">) => ({ name, status: r.status, headers: norm(r.headers), body: norm(r.json) });
 // Rutas de OPERACIONES (personal autenticado del TMS): bandeja, reconocer, cancelación y KPI. Se normaliza lo que depende del orden de las demás pruebas (ids autoincrementales, filas ajenas).
-const ops = async (name: string, method: "GET" | "POST", sub: string, cookie: string | null, body?: unknown, q = "") => {
+const opsRaw = async (method: "GET" | "POST", sub: string, cookie: string | null, body?: unknown, q = "") => {
   const res = await fetch(`${BASE}/api/empresas/${empresas.a.slug}/tms/solicitudes-clientes/pricesmart${sub}${q}`, { method, headers: { ...(cookie ? { cookie } : {}), ...(body !== undefined ? { "content-type": "application/json" } : {}) }, body: body === undefined ? undefined : JSON.stringify(body), redirect: "manual" });
-  const text = await res.text(); const lines = text.split(/\r?\n/).filter(Boolean); let json: Row; try { json = JSON.parse(text) as Row; } catch { json = { _texto: (lines[0] ?? "").slice(0, 200), _lineas: lines.length }; }
-  return shape(name, { status: res.status, json, headers: stableHeaders(res.headers) });
+  const text = await res.text(); const lines = text.split(/?
+/).filter(Boolean); let json: Row; try { json = JSON.parse(text) as Row; } catch { json = { _texto: (lines[0] ?? "").slice(0, 200), _lineas: lines.length }; }
+  return { status: res.status, json, headers: stableHeaders(res.headers) };
 };
-// Forma (solo NOMBRES de campos, sin tipos ni valores): la unión de las claves de TODOS los elementos de cada arreglo, para no depender de cuál fila aparezca primero (el contenido real depende de otras pruebas).
-const mergeShapes = (a: unknown, b: unknown): unknown => (a && b && typeof a === "object" && typeof b === "object" && !Array.isArray(a) && !Array.isArray(b)
-  ? Object.fromEntries([...new Set([...Object.keys(a as Row), ...Object.keys(b as Row)])].sort().map((k) => [k, mergeShapes((a as Row)[k], (b as Row)[k])])) : (a ?? b));
-const keysOf = (v: unknown): unknown => (Array.isArray(v) ? { _array: v.map(keysOf).reduce<unknown>(mergeShapes, undefined) ?? "(vacío)" } : v && typeof v === "object" ? Object.fromEntries(Object.keys(v as Row).sort().map((k) => [k, keysOf((v as Row)[k])])) : "valor");
+const ops = async (name: string, method: "GET" | "POST", sub: string, cookie: string | null, body?: unknown, q = "") => shape(name, await opsRaw(method, sub, cookie, body, q));
 const ID = "PSDORADO001"; const OTHER = "PSDORADO002";
 
 describe("PRICESMART CIERRE-03 E2E dorado: respuestas normalizadas del contrato visible", () => {
@@ -53,7 +51,18 @@ describe("PRICESMART CIERRE-03 E2E dorado: respuestas normalizadas del contrato 
     expect(sol, "la orden dorada no llegó a vincularse con una solicitud del TMS").toBeDefined();
     const solId = Number(sol!.id);
     out.push(await ops("20 OPS GET bandeja sin sesión", "GET", "", null));
-    const bandeja = await ops("21 OPS GET bandeja con sesión (forma; el contenido depende de otras pruebas)", "GET", "", ctx.cookie); out.push({ ...bandeja, body: { ...(keysOf(bandeja.body) as Row), pendientes: "(arreglo: su contenido depende de otras pruebas)" } });   // `pendientes` varía con las demás pruebas del arnés: se fija solo su presencia
+    // 21 — bandeja con sesión. VALIDACIÓN EXPLÍCITA (no se agrega nada incondicionalmente): `enabled` booleano, `origen` y `pendientes` DEBEN existir y ser arreglos, la fila de ESTE escenario (nuestra solicitud) debe estar
+    // en `origen` con su estructura y valores, y ninguna fila de `pendientes` puede pertenecer a nuestra orden (quedó vinculada). Valores variables normalizados y por qué: `solicitudId` (autoincremental: depende del orden de
+    // las demás pruebas del arnés) y las marcas de tiempo (`<TS>`). Las filas de OTRAS pruebas (su número y contenido dependen del orden de ejecución) no se comparan: solo se exige que tengan los mismos campos que la nuestra.
+    const b21 = await opsRaw("GET", "", ctx.cookie); const body21 = b21.json;
+    expect(b21.status).toBe(200); expect(typeof body21.enabled, "enabled debe ser booleano").toBe("boolean");
+    expect(Array.isArray(body21.origen), "origen debe existir y ser un arreglo").toBe(true); expect(Array.isArray(body21.pendientes), "pendientes debe existir y ser un arreglo").toBe(true);
+    const origen21 = body21.origen as Row[]; const propias = origen21.filter((r) => Number(r.solicitudId) === solId);
+    expect(propias, "debe haber exactamente una fila de origen para la solicitud del escenario").toHaveLength(1);
+    const campos = Object.keys(propias[0]).sort(); for (const r of origen21) expect(Object.keys(r).sort(), "todas las filas de origen comparten los campos").toEqual(campos);
+    const pend21 = body21.pendientes as Row[]; const pendPropias = pend21.filter((r) => JSON.stringify(r).includes(String(solId)) || JSON.stringify(r).includes(ID));
+    expect(pendPropias, "la orden del escenario ya está vinculada: no debe figurar como pendiente").toEqual([]);
+    out.push(shape("21 OPS GET bandeja con sesión (estructura + fila propia; ver comentario de normalización)", { status: b21.status, headers: b21.headers, json: { enabled: body21.enabled, origen_es_arreglo: true, pendientes_es_arreglo: true, campos_de_origen: campos, origen_fila_propia: { ...propias[0], solicitudId: "<SOLICITUD_ID>" }, pendientes_propios: [] } }));
     out.push(await ops("22 OPS POST reconocer id inválido", "POST", "/reconocer", ctx.cookie, { id: "no-es-hex" }));
     out.push(await ops("23 OPS POST reconocer vinculación inexistente", "POST", "/reconocer", ctx.cookie, { id: "0".repeat(32) }));
     out.push(await ops("24 OPS POST cancelacion datos inválidos", "POST", "/cancelacion", ctx.cookie, { solicitudId: -1 }));
