@@ -74,7 +74,7 @@ export function scanBoundaries(root = process.cwd()) {
       const to = resolve(root, f, d.spec); if (!to) continue;
       if (direct) edges.push({ from: f, to, typeOnly: d.typeOnly, kind: d.kind });
       if (!d.typeOnly) out.add(to);
-      if (direct && isLab(to) && !isLab(f)) add({ rule: f.startsWith('src/app/') ? 'R5' : 'R1', from: f, to, kind: d.kind, typeOnly: d.typeOnly });
+      if (direct && !d.typeOnly && isLab(to) && !isLab(f)) add({ rule: f.startsWith('src/app/') ? 'R5' : 'R1', from: f, to, kind: d.kind, typeOnly: d.typeOnly });
     }
     if (direct && !isLab(f)) for (const line of opaque) add({ rule: 'R8', from: f, to: `importación dinámica no literal (línea ${line})` });
     if (direct && !isLab(f) && LAB_FLAG.test(src)) add({ rule: 'R7', from: f, to: 'bandera de laboratorio' });

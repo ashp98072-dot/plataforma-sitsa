@@ -21,6 +21,16 @@ const DEUDA: Debt[] = [
   { rule: 'R7', from: `${PS}/homologation-sandbox.ts`, to: 'bandera de laboratorio', motivo: 'guarda de homologación que exige que la bandera NO esté (no la activa). Revisar en E6' },
   { rule: 'R7', from: `${PS}/homologation/providers.ts`, to: 'bandera de laboratorio', motivo: 'ídem: guarda. Revisar en E6' },
   { rule: 'R7', from: `${PS}/homologation/runtime.ts`, to: 'bandera de laboratorio', motivo: 'ídem: guarda. Revisar en E6' },
+  { rule: 'R1i', from: 'src/app/api/admin/pricesmart/readiness/route.ts', to: `${PS}/lab-demo/gate.ts`, motivo: 'D2 indirecta (ruta → readiness-diagnostic → lab-demo/gate). Etapa E6' },
+  { rule: 'R1i', from: 'src/app/api/empresas/[slug]/tms/solicitudes-clientes/pricesmart/cancelacion/route.ts', to: `${PS}/lab-demo/composition.ts`, motivo: 'D14 indirecta (ruta → ops-view → composition). Etapa E4' },
+  { rule: 'R1i', from: 'src/app/api/empresas/[slug]/tms/solicitudes-clientes/pricesmart/reconocer/route.ts', to: `${PS}/lab-demo/composition.ts`, motivo: 'D14 indirecta. Etapa E4' },
+  { rule: 'R1i', from: 'src/app/api/empresas/[slug]/tms/solicitudes-clientes/pricesmart/route.ts', to: `${PS}/lab-demo/composition.ts`, motivo: 'D14 indirecta. Etapa E4' },
+  { rule: 'R1i', from: 'src/app/api/integrations/pricesmart/v1/orders/[externalOrderId]/cancellation-requests/route.ts', to: `${PS}/lab-demo/autoinstall.ts`, motivo: 'D1 indirecta (ruta M2M → runtime → autoinstall; instalación perezosa, P2 se conserva). Etapa E6' },
+  { rule: 'R1i', from: 'src/app/api/integrations/pricesmart/v1/orders/[externalOrderId]/route.ts', to: `${PS}/lab-demo/autoinstall.ts`, motivo: 'D1 indirecta. Etapa E6' },
+  { rule: 'R1i', from: 'src/app/api/integrations/pricesmart/v1/orders/route.ts', to: `${PS}/lab-demo/autoinstall.ts`, motivo: 'D1 indirecta. Etapa E6' },
+  { rule: 'R1i', from: 'src/instrumentation.ts', to: `${PS}/lab-demo/autoinstall.ts`, motivo: 'D1/D13 indirecta (instrumentation → homologation/boot → runtime → autoinstall). Etapa E6' },
+  { rule: 'R1i', from: 'src/instrumentation.ts', to: `${PS}/lab-demo/contract.ts`, motivo: 'D3 indirecta (instrumentation → homologation → synthetic-providers → lab-demo/contract). Etapa E5' },
+  { rule: 'R1i', from: 'src/instrumentation.ts', to: `${PS}/lab-demo/lab-crypto.ts`, motivo: 'D3 indirecta. Etapa E5' },
 ];
 const k = (v: { rule: string; from: string; to: string }) => `${v.rule}|${v.from}|${v.to}`;
 const report = scanBoundaries(process.cwd());
