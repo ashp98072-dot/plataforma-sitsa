@@ -64,7 +64,7 @@ describe('Reportes por período: contrato, tenant y lectura consistente',()=>{
  });
  it('valida también llamadas directas al servicio',async()=>{await expect(resolverPeriodoReporte(m as unknown as PoolConnection,7,9,{periodoId:3,desde:'2026-01-01'})).rejects.toMatchObject({status:400});expect(m.query).not.toHaveBeenCalled();});
  it('fallo al consultar revierte y no se convierte en reporte vacío',async()=>{
-  m.query.mockRejectedValueOnce(Error('Fallo ficticio'));await expect(libroDiario(7,9,{periodoId:3})).rejects.toThrow();expect(m.rollback).toHaveBeenCalledOnce();expect(m.commit).not.toHaveBeenCalled();
+  m.query.mockResolvedValueOnce([[]]).mockResolvedValueOnce([[]]).mockRejectedValueOnce(Error('Fallo ficticio'));await expect(libroDiario(7,9,{periodoId:3})).rejects.toThrow('Fallo ficticio');expect(m.rollback).toHaveBeenCalledOnce();expect(m.release).toHaveBeenCalledOnce();expect(m.commit).not.toHaveBeenCalled();
  });
  it.each(['diario','mayor','balance'] as const)('HTTP %s conserva su permiso propio y no permite seleccionar otro tenant',async tipo=>{
   m.guard.mockResolvedValue({error:new Response(null,{status:403})});expect((await reporteHttp(new Request('http://local?entidad=9&periodo=3&cuentaId=1'),'lab',tipo)).status).toBe(403);expect(m.query).not.toHaveBeenCalled();

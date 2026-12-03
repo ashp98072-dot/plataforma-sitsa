@@ -20,9 +20,11 @@ export const MAX_ASIENTOS_DIARIO = 100;
 
 export async function enSolicitudDeLectura<T extends object,F extends FiltrosFecha>(fn: (c: PoolConnection,f:F) => Promise<T>,empresaId:number,entidadId:number,filtros:F) {
   const conn = await getPool().getConnection();
+  let estado: 'incierto' | 'activo' | 'limpio' = 'incierto';
   try {
     await conn.query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ");
     await conn.query("START TRANSACTION READ ONLY");
+    estado = 'activo';
     const {filtros:resueltos,periodoSeleccionado}=await resolverPeriodoReporte(conn,empresaId,entidadId,filtros);
     const r = await fn(conn,resueltos);
     let revisiones:RowDataPacket[]=[];let esquema='DISPONIBLE';
@@ -34,12 +36,17 @@ export async function enSolicitudDeLectura<T extends object,F extends FiltrosFec
     }
     const trazabilidadPeriodo={generadoEn:new Date().toISOString(),esquema,empresaId,entidadId,revisiones,
       alcance:'Datos de la instantánea de lectura; no es una reproducción certificada de un cierre anterior.'};
+    estado = 'incierto';
     await conn.commit();
+    estado = 'limpio';
     return {...r,trazabilidadPeriodo,periodoSeleccionado};
   } catch (e) {
-    try { await conn.rollback(); } catch { /* conserva el error original */ }
+    if (estado === 'activo') {
+      estado = 'incierto';
+      try { await conn.rollback(); estado = 'limpio'; } catch { /* conserva el error original y descarta la conexión */ }
+    }
     throw e;
-  } finally { conn.release(); }
+  } finally { if (estado === 'limpio') conn.release(); else conn.destroy(); }
 }
 
 /** La entidad debe existir EN LA EMPRESA de la sesión (una entidad de otra empresa o inexistente = 404). Las inactivas siguen siendo consultables (historia). */
