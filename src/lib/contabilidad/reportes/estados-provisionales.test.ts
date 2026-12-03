@@ -19,6 +19,7 @@ describe('estados provisionales con clasificación explícita', () => {
     expect(r.resultadoPeriodo).toBe('12.99'); expect(r.diferenciaSinAplicarResultado).toBe('0.00');
   });
   it('rechaza clasificación ausente, duplicada, adicional y fuera de lista', () => {
+    expect(() => calcularEstadosProvisionales([], [])).toThrow();
     expect(() => calcularEstadosProvisionales(cuentas, [])).toThrow();
     expect(() => calcularEstadosProvisionales(cuentas, [...clasificaciones, clasificaciones[0]])).toThrow();
     expect(() => calcularEstadosProvisionales(cuentas, [...clasificaciones, { cuentaId: 8, grupo: 'ACTIVO' }])).toThrow();

@@ -10,6 +10,7 @@ export type ClasificacionEstado = { cuentaId: number; grupo: GrupoEstado };
 const GRUPOS: readonly GrupoEstado[] = ['ACTIVO', 'PASIVO', 'PATRIMONIO', 'INGRESO', 'GASTO'];
 
 export function calcularEstadosProvisionales(cuentas: CuentaEstado[], clasificaciones: ClasificacionEstado[]) {
+  if (!Array.isArray(cuentas) || !cuentas.length || !Array.isArray(clasificaciones)) throw new Error('Se requieren cuentas y clasificaciones.');
   const grupos = new Map<number, GrupoEstado>();
   for (const c of clasificaciones) {
     if (!Number.isSafeInteger(c.cuentaId) || c.cuentaId <= 0 || !GRUPOS.includes(c.grupo) || grupos.has(c.cuentaId)) throw new Error('Clasificación inválida o duplicada.');
