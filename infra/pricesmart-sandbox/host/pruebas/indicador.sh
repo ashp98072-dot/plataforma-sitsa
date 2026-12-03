@@ -162,7 +162,7 @@ paso "4b. F717-01: un fallo SQL, una cuenta ausente o una respuesta inesperada N
 # (a) ayudantes REALES del instalador con un sql_root simulado: tres estados (sí / no / desconocido) y nunca «desconocido = no bloqueada/sin sesiones»
 # shellcheck disable=SC2034  # las usan los ayudantes del instalador evaluados abajo
 SCHEMA=a WORKER_DB=w OPS_DB=o
-for fn in cuenta_existe cuenta_bloqueada cuenta_confirmada_desbloqueada cuenta_confirmada_bloqueada sesiones_runtime sin_sesiones_runtime; do eval "$(sed -n "/^$fn() {/,/^}/p" "$INST")"; done
+for fn in cuenta_existe definicion_usuario_completa cuenta_bloqueada cuenta_confirmada_desbloqueada cuenta_confirmada_bloqueada sesiones_runtime sin_sesiones_runtime; do eval "$(sed -n "/^$fn() {/,/^}/p" "$INST")"; done
 eval "$(grep -E '^(cuenta_confirmada_desbloqueada|cuenta_confirmada_bloqueada)\(\) \{.*\}$' "$INST")"
 codigo() { local r=0; "$@" >/dev/null 2>&1 || r=$?; echo "$r"; }
 sim() { MODO=$1 SAL=$2; }   # sql_root simulado: <ok|err> <salida>
@@ -173,8 +173,35 @@ sim ok 0; espera "$(codigo cuenta_existe x)" 1 "cuenta_existe: COUNT=0 → ausen
 sim err ''; espera "$(codigo cuenta_existe x)" 2 "cuenta_existe: fallo SQL → DESCONOCIDA (no «ausente»)"
 sim ok ''; espera "$(codigo cuenta_existe x)" 2 "cuenta_existe: respuesta vacía → DESCONOCIDA"
 sim ok 'basura'; espera "$(codigo cuenta_existe x)" 2 "cuenta_existe: respuesta inesperada → DESCONOCIDA"
-sim ok 'CREATE USER x ACCOUNT LOCK'; espera "$(codigo cuenta_bloqueada x)" 0 "cuenta_bloqueada: bloqueada confirmada"
-sim ok 'CREATE USER x IDENTIFIED BY'; espera "$(codigo cuenta_bloqueada x)" 1 "cuenta_bloqueada: desbloqueada CONFIRMADA (definición leída sin ACCOUNT LOCK)"
+CAB='CREATE USER `x`@`127.0.0.1`'   # F717-01B: la cabecera EXACTA (cuenta y host entre backticks)
+sim ok "$CAB IDENTIFIED BY PASSWORD '*ABC' ACCOUNT LOCK"; espera "$(codigo cuenta_bloqueada x)" 0 "cuenta_bloqueada: bloqueada confirmada"
+sim ok "$CAB IDENTIFIED VIA mysql_native_password USING '*ABC' ACCOUNT LOCK"; espera "$(codigo cuenta_bloqueada x)" 0 "cuenta_bloqueada: bloqueada confirmada (forma VIA … USING)"
+sim ok "$CAB IDENTIFIED BY PASSWORD '*ABC' REQUIRE NONE PASSWORD EXPIRE DEFAULT ACCOUNT LOCK"; espera "$(codigo cuenta_bloqueada x)" 0 "cuenta_bloqueada: bloqueada confirmada con más cláusulas"
+sim ok "$CAB IDENTIFIED BY PASSWORD '*ABC'"; espera "$(codigo cuenta_bloqueada x)" 1 "cuenta_bloqueada: desbloqueada CONFIRMADA (definición exacta y completa sin ACCOUNT LOCK)"
+sim ok "$CAB IDENTIFIED BY PASSWORD '*ABC' ACCOUNT UNLOCK"; espera "$(codigo cuenta_bloqueada x)" 1 "cuenta_bloqueada: ACCOUNT UNLOCK explícito → desbloqueada"
+sim ok "$CAB"; espera "$(codigo cuenta_bloqueada x)" 1 "cuenta_bloqueada: cuenta sin cláusulas, definición completa → desbloqueada"
+# F717-01B (negativas): todo lo que NO sea exactamente la definición completa de esa cuenta y host es DESCONOCIDO (2), aunque diga ACCOUNT LOCK
+sim ok 'CREATE USER `y`@`127.0.0.1` IDENTIFIED BY PASSWORD '"'*ABC'"' ACCOUNT LOCK'; espera "$(codigo cuenta_bloqueada x)" 2 "F717-01B: definición de OTRA cuenta (aunque diga ACCOUNT LOCK) → DESCONOCIDA"
+sim ok 'CREATE USER `xx`@`127.0.0.1` ACCOUNT LOCK'; espera "$(codigo cuenta_bloqueada x)" 2 "F717-01B: cuenta con el mismo prefijo (xx) → DESCONOCIDA"
+sim ok 'CREATE USER `x`@`%` ACCOUNT LOCK'; espera "$(codigo cuenta_bloqueada x)" 2 "F717-01B: OTRO host (%) → DESCONOCIDA"
+sim ok 'CREATE USER `x`@`localhost` ACCOUNT LOCK'; espera "$(codigo cuenta_bloqueada x)" 2 "F717-01B: OTRO host (localhost) → DESCONOCIDA"
+sim ok 'CREATE USER `x`@`127.0.0.10` ACCOUNT LOCK'; espera "$(codigo cuenta_bloqueada x)" 2 "F717-01B: host con el mismo prefijo (127.0.0.10) → DESCONOCIDA"
+sim ok 'CREATE USER x@127.0.0.1 ACCOUNT LOCK'; espera "$(codigo cuenta_bloqueada x)" 2 "F717-01B: sin backticks → DESCONOCIDA"
+sim ok "CREATE USER 'x'@'127.0.0.1' ACCOUNT LOCK"; espera "$(codigo cuenta_bloqueada x)" 2 "F717-01B: comillas simples en vez de backticks → DESCONOCIDA"
+sim ok 'CREATE USER `x`@`127.0.0.1`ACCOUNT LOCK'; espera "$(codigo cuenta_bloqueada x)" 2 "F717-01B: sin separación tras el host → DESCONOCIDA"
+sim ok " $CAB ACCOUNT LOCK"; espera "$(codigo cuenta_bloqueada x)" 2 "F717-01B: texto previo a la definición → DESCONOCIDA"
+sim ok "$CAB IDENTIFIED BY PASSWORD '*AB"; espera "$(codigo cuenta_bloqueada x)" 2 "F717-01B: literal sin cerrar (truncada) → DESCONOCIDA"
+sim ok "$CAB IDENTIFIED BY"; espera "$(codigo cuenta_bloqueada x)" 2 "F717-01B: termina en IDENTIFIED BY (truncada) → DESCONOCIDA"
+sim ok "$CAB IDENTIFIED BY PASSWORD '*ABC' ACCOUNT LO"; espera "$(codigo cuenta_bloqueada x)" 2 "F717-01B: ACCOUNT LO (truncada; NO es «desbloqueada») → DESCONOCIDA"
+sim ok "$CAB IDENTIFIED BY PASSWORD '*ABC' ACCOUNT"; espera "$(codigo cuenta_bloqueada x)" 2 "F717-01B: termina en ACCOUNT (truncada) → DESCONOCIDA"
+sim ok "$CAB IDENTIFIED VIA"; espera "$(codigo cuenta_bloqueada x)" 2 "F717-01B: termina en VIA (truncada) → DESCONOCIDA"
+sim ok 'CREATE USER `x`@`127.0.0.1'; espera "$(codigo cuenta_bloqueada x)" 2 "F717-01B: cabecera truncada → DESCONOCIDA"
+sim ok 'CREATE USER'; espera "$(codigo cuenta_bloqueada x)" 2 "F717-01B: solo «CREATE USER» → DESCONOCIDA"
+sim ok "$CAB ACCOUNT LOCK"$'\n'"$CAB ACCOUNT LOCK"; espera "$(codigo cuenta_bloqueada x)" 2 "F717-01B: varias líneas (aunque repetidas) → DESCONOCIDA"
+sim ok "$CAB IDENTIFIED BY PASSWORD '*ABC'"$'\n''CREATE USER `y`@`127.0.0.1` ACCOUNT LOCK'; espera "$(codigo cuenta_bloqueada x)" 2 "F717-01B: respuesta ambigua (dos cuentas) → DESCONOCIDA"
+sim ok "$CAB IDENTIFIED BY PASSWORD '*ABC' ACCOUNT LOCK"$'\r'; espera "$(codigo cuenta_bloqueada x)" 2 "F717-01B: retorno de carro → DESCONOCIDA"
+sim ok "$CAB IDENTIFIED BY PASSWORD '*ABC' ACCOUNT LOCK; DROP USER y"; espera "$(codigo cuenta_bloqueada x)" 2 "F717-01B: cláusulas desconocidas / sentencia añadida → DESCONOCIDA"
+sim ok 'CREATE USER x IDENTIFIED BY'; espera "$(codigo cuenta_bloqueada x)" 2 "F717-01B: la forma antigua (sin cabecera exacta) → DESCONOCIDA"
 sim err ''; espera "$(codigo cuenta_bloqueada x)" 2 "cuenta_bloqueada: fallo de SHOW CREATE USER → DESCONOCIDA (no «desbloqueada»)"
 sim ok ''; espera "$(codigo cuenta_bloqueada x)" 2 "cuenta_bloqueada: respuesta vacía → DESCONOCIDA"
 sim ok 'ERROR basura'; espera "$(codigo cuenta_bloqueada x)" 2 "cuenta_bloqueada: respuesta inesperada → DESCONOCIDA"
@@ -191,13 +218,22 @@ SH="$T/shim"; mkdir -p "$SH"; REAL_MARIADB=$(command -v mariadb)
 cat > "$SH/mariadb" <<SHIM
 #!/usr/bin/env bash
 case "\$*" in
-  *"SHOW CREATE USER"*) case "\${PS_SHIM:-}" in show-error) echo "ERROR 2013: conexión perdida" >&2; exit 1 ;; show-basura) echo "basura"; exit 0 ;; esac ;;
+  *"SHOW CREATE USER"*) a="\$*"; u=\${a#*USER \'}; u=\${u%%\'*}; B=\$'\\x60'
+    case "\${PS_SHIM:-}" in
+      show-error) echo "ERROR 2013: conexión perdida" >&2; exit 1 ;; show-basura) echo "basura"; exit 0 ;;
+      # F717-01B: definiciones que dicen ACCOUNT LOCK pero NO son exactamente las de la cuenta y host pedidos o están incompletas: deben tratarse como INCIERTAS
+      show-otra) echo "CREATE USER \${B}otra\${B}@\${B}127.0.0.1\${B} IDENTIFIED BY PASSWORD '*AB' ACCOUNT LOCK"; exit 0 ;;
+      show-otro-host) echo "CREATE USER \${B}\$u\${B}@\${B}%\${B} IDENTIFIED BY PASSWORD '*AB' ACCOUNT LOCK"; exit 0 ;;
+      show-truncada) echo "CREATE USER \${B}\$u\${B}@\${B}127.0.0.1\${B} IDENTIFIED BY PASSWORD '*AB' ACCOUNT LO"; exit 0 ;;
+      show-incompleta) echo "CREATE USER \${B}\$u\${B}@\${B}127.0.0.1\${B} IDENTIFIED BY"; exit 0 ;;
+      show-multilinea) printf '%s\n%s\n' "CREATE USER \${B}\$u\${B}@\${B}127.0.0.1\${B} ACCOUNT LOCK" "CREATE USER \${B}\$u\${B}@\${B}127.0.0.1\${B} ACCOUNT LOCK"; exit 0 ;;
+    esac ;;
   *"FROM mysql.global_priv"*) case "\${PS_SHIM:-}" in ausente) echo 0; exit 0 ;; count-error) echo "ERROR 2006" >&2; exit 1 ;; count-basura) echo "x"; exit 0 ;; esac ;;
 esac
 exec "$REAL_MARIADB" "\$@"
 SHIM
 chmod 0755 "$SH/mariadb"
-for caso in show-error show-basura ausente count-error count-basura; do
+for caso in show-error show-basura show-otra show-otro-host show-truncada show-incompleta show-multilinea ausente count-error count-basura; do
   date -u +%FT%TZ > "$ESTADO/cuentas-app-bloqueadas"
   if PATH="$SH:$PATH" PS_SHIM=$caso bash "$INST" reconciliar-indicador > "$T/inc-$caso.log" 2>&1; then mal "F717-01 «$caso»: la reconciliación terminó bien con un estado incierto"; fi
   [[ -e "$ESTADO/cuentas-app-bloqueadas" ]] && ok "F717-01 «$caso»: la marca de intención NO se retiró" || mal "F717-01 «$caso»: se retiró la marca de intención con un estado incierto"

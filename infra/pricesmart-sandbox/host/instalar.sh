@@ -135,10 +135,31 @@ cuenta_existe() {   # 0 = existe, 1 = ausente (confirmado por un COUNT exacto), 
   local out; out=$(sql_root -e "SELECT COUNT(*) FROM mysql.global_priv WHERE User='$1' AND Host='127.0.0.1'") || return 2
   case "$out" in 0) return 1 ;; 1) return 0 ;; *) return 2 ;; esac
 }
-cuenta_bloqueada() {   # 0 = bloqueada, 1 = desbloqueada (la definición se leyó y NO trae ACCOUNT LOCK), 2 = desconocido (fallo o definición que no es de esa cuenta)
+# F717-01B: la definición debe ser EXACTAMENTE la de la cuenta y el host pedidos y estar COMPLETA. Una sola línea que comience por CREATE USER `<cuenta>`@`127.0.0.1` (backticks exactos), seguida de fin de línea o de un espacio,
+# y cuyas cláusulas (tras quitar los literales entre comillas) sean todas conocidas, con las comillas balanceadas y sin terminar en una palabra que exige un complemento (p. ej. «ACCOUNT LO», «IDENTIFIED BY», una cadena sin cerrar).
+# Cualquier otra cosa (otra cuenta, otro host, truncada, varias líneas, vacía, comillas distintas) es DESCONOCIDA (2): se mantiene la denegación y no se retiran las marcas.
+definicion_usuario_completa() {   # <definición> <cuenta>; 0 = es la definición completa de `cuenta`@`127.0.0.1`
+  local out=$1 cab rest sin tok prev="" toks=()
+  cab="CREATE USER \`$2\`@\`127.0.0.1\`"
+  [[ -n "$out" && "$out" != *$'\n'* && "$out" != *$'\r'* ]] || return 1
+  [[ "$out" == "$cab" || "$out" == "$cab "* ]] || return 1
+  rest=${out#"$cab"}
+  sin=$(sed "s/'[^']*'/Q/g" <<< "$rest")
+  [[ "$sin" != *"'"* && "$sin" != *'`'* && "$sin" != *'"'* ]] || return 1
+  read -ra toks <<< "$sin"; for tok in "${toks[@]}"; do
+    case "$tok" in
+      IDENTIFIED|BY|PASSWORD|VIA|USING|OR|REQUIRE|NONE|SSL|X509|CIPHER|ISSUER|SUBJECT|AND|WITH|MAX_*|EXPIRE|NEVER|DEFAULT|INTERVAL|DAY|ACCOUNT|LOCK|UNLOCK|COMMENT|ATTRIBUTE|FAILED_LOGIN_ATTEMPTS|PASSWORD_LOCK_TIME|UNLIMITED|Q|[0-9]*) ;;
+      *) { [[ "$prev" == VIA || "$prev" == OR ]] && [[ "$tok" =~ ^[a-z0-9_]+$ ]]; } || return 1 ;;   # nombre de plugin de autenticación (solo tras VIA/OR)
+    esac
+    prev=$tok
+  done
+  case "$prev" in IDENTIFIED|BY|VIA|USING|OR|REQUIRE|WITH|ACCOUNT|EXPIRE|PASSWORD|INTERVAL|CIPHER|ISSUER|SUBJECT|AND|COMMENT|ATTRIBUTE) return 1 ;; esac   # termina en una palabra que exige un complemento: truncada
+  return 0
+}
+cuenta_bloqueada() {   # 0 = bloqueada, 1 = desbloqueada (definición EXACTA y completa de esa cuenta SIN ACCOUNT LOCK), 2 = desconocido (fallo o definición que no es, exactamente y completa, la de esa cuenta y host)
   local out; out=$(sql_root -e "SHOW CREATE USER '$1'@'127.0.0.1'") || return 2
-  [[ "$out" == "CREATE USER "* ]] || return 2
-  if grep -q 'ACCOUNT LOCK' <<< "$out"; then return 0; fi
+  definicion_usuario_completa "$out" "$1" || return 2
+  if [[ " $out " == *" ACCOUNT LOCK "* ]]; then return 0; fi
   return 1
 }
 cuenta_confirmada_desbloqueada() { local e=0 b=0; cuenta_existe "$1" || e=$?; [[ $e -eq 0 ]] || return 1; cuenta_bloqueada "$1" || b=$?; [[ $b -eq 1 ]]; }
