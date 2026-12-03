@@ -122,23 +122,9 @@ Alternativa de menor riesgo (P1-B): **no renombrar `lab-demo/`**, sino únicamen
 
 Cómo resolver R1 sin cambiar comportamiento: invertir la dependencia. `runtime.ts` expone `installPriceSmartHandler` (ya existe); el arnés de laboratorio (no la raíz) llama a `autoInstallLabDemo()`. Para que las rutas sigan funcionando en el laboratorio actual (que depende de la instalación perezosa), se necesita un punto de enganche **del lado del arnés** (p. ej. `instrumentation` solo en `NOVALVION_ENV=sandbox` con bandera, o un `setup` de las E2E). **Esto es un cambio de comportamiento de arranque y requiere decisión explícita (§9-P2); no se asume.**
 
-## 5. Plan de migración por etapas pequeñas y reversibles
+## 5. Plan de migración
 
-Cada etapa = un PR pequeño, de **solo movimientos + actualización de importaciones + pruebas**, sin cambio de lógica; reversible con `git revert` (un commit por etapa). Todas dependen de que #715–#717 estén integrados o descartados (precondición, §1), salvo la etapa 0.
-
-| Etapa | Contenido | Archivos aprox. | Reversión | Validación |
-|---|---|---|---|---|
-| 0 | **Inventario ejecutable**: prueba `boundaries` que **solo reporta** (no falla) violaciones R1–R7 y confirma este inventario con el grafo real. Sin movimiento | 1 prueba nueva | borrar la prueba | `tsc`, vitest local de esa prueba |
-| 1 | **Congelar la frontera actual** como lista permitida: la prueba pasa a fallar para violaciones **nuevas**; las dos conocidas (`runtime.ts`, `readiness-diagnostic.ts`) quedan en una lista explícita de deuda | 1 prueba | revertir | CI PriceSmart |
-| 2 | **Mover los 6 archivos OP fuera de `lab-demo/`** a `tms-link/` y `operacion/`; actualizar importaciones (4 rutas, `homologation/runtime.ts`, pruebas, `decision-registry.ts` cadenas) y los tests anti-importación (`provisioning.test.ts` regex) | 6 + 4 rutas + ~10 pruebas | revert del commit | `tsc`, vitest, **lab E2E en CI** (obligatorio) |
-| 3 | Mover `synthetic-providers.ts` a `lab-demo/` y ajustar el cargador diferido de `providers.ts` | 2 | revert | pruebas de `homologation/boot`; E2E de homologación |
-| 4 | Aislar `gate.ts`: el diagnóstico recibe `labActive` por inyección (parámetro) o por un módulo OP mínimo; elimina R1 en `readiness-diagnostic.ts` | 2–3 | revert | `readiness-diagnostic.test.ts`, ruta `readiness` |
-| 5 | Resolver `runtime.ts` → `autoinstall` (R1) según la decisión P2. **Es la única etapa con riesgo funcional** | 2–4 | revert; sin ese commit el comportamiento previo se restablece | todo el lab E2E + `next start` con runtime `DISABLED` comprobando 503 |
-| 6 | Workflows: separar filtros de rutas para que cambios solo en `lab-demo/`/`scripts/ci/pricesmart-demo` no disparen el instalador de host, y viceversa; añadir un job ligero de fronteras (§7) | 2 workflows | revert | ejecución `workflow_dispatch` en la rama |
-| 7 | (Opcional) agrupar `scripts/ci/pricesmart-{demo,api06a,api11}` bajo `scripts/ci/pricesmart-lab/` | ~45 archivos | revert | lab y host en CI |
-| 8 | Eliminación de lo LAB obsoleto, **solo si P3 lo autoriza** | — | — | — |
-
-Reglas de ejecución de cada etapa: rama nueva desde `main` actualizado; no tocar ramas de #715–#717; sin cambios en SQL, privilegios, `bundle.mjs`, instalador, variables ni servicios externos; no avanzar a la siguiente etapa sin autorización (CLAUDE.md §3).
+La secuencia vigente (E0–E8, qué se puede hacer ya y qué espera integración) y la garantía de no alterar contratos están en [CIERRE-03-DESACOPLAMIENTO-LAB-RUNTIME.md](CIERRE-03-DESACOPLAMIENTO-LAB-RUNTIME.md) §9–§12; esta sección ya no las duplica. Reglas de ejecución: una rama por etapa desde `main` actualizado; sin cambios de SQL, privilegios, `bundle.mjs`, instalador ni variables; no avanzar a la etapa siguiente sin autorización.
 
 ## 6. Riesgos
 

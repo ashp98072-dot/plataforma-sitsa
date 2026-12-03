@@ -1,6 +1,6 @@
 # PRICESMART-CIERRE-03 — Desacoplamiento del laboratorio y el runtime (DISEÑO)
 
-Complementa [CIERRE-03-SEPARACION-OPERATIVO-LAB.md](CIERRE-03-SEPARACION-OPERATIVO-LAB.md) (inventario, estructura objetivo, etapas). **Solo diseño: no se movió ni cambió código de producto en este documento.** Runtime `DISABLED`, interruptor OFF; sin merge, despliegue ni SQL.
+Complementa [CIERRE-03-SEPARACION-OPERATIVO-LAB.md](CIERRE-03-SEPARACION-OPERATIVO-LAB.md) (inventario, estructura objetivo, etapas). **Documento definitivo de diseño del desacoplamiento (§9 inventario completo, §10 arquitectura, §11 etapas, §12 garantía de contratos). No se movió código de producto en este documento.** Runtime `DISABLED`, interruptor OFF; sin merge, despliegue ni SQL.
 
 Base: `main` `8266dac0c`. Los archivos citados se leyeron en esa base; `runtime.ts`, `runtime-state.ts`, `readiness-diagnostic.ts`, `lab-demo/{autoinstall,composition,gate}.ts` son **idénticos** en el árbol combinado `affea5c43` en lo que afecta a este diseño (verificado con `git diff --stat` solo para los módulos de outbox/tms-link/flow; para el resto, ver «Limitaciones»).
 
@@ -98,12 +98,73 @@ Rutas HTTP, formato de respuestas, SQL, privilegios, `provision.mjs`, `bundle.mj
 **Etapa B:** (1) `runtime.ts` y `readiness-diagnostic.ts` **no importan** nada de `lab-demo/` (estático ni dinámico), comprobado por `boundaries.test.ts`; (2) el único importador de `lab-demo/lab-entry` es `instrumentation.ts`, y solo tras la triple condición; (3) rol `OPERACIONES` + bandera de lab → no registra; (4) sin bandera o con `NODE_ENV=production` → 503 `DISABLED` y no se importa lab; (5) lab E2E completo en verde, mismo número de pruebas que la base; (6) cero cambios en SQL, privilegios, instalador, variables, `bundle.mjs`; (7) reversible con un `git revert`.
 **Etapa C (si se aprueba):** el artefacto de producción compilado no contiene `lab-crypto`/`lab-kms-client`/`contract` de lab (comprobado con una búsqueda en `.next` en CI).
 
-## 7. Preguntas abiertas
+## 9. Inventario COMPLETO de dependencias a separar (verificado con `grep` sobre `main`)
+
+| # | Dependencia | Dirección | Naturaleza | Acción |
+|---|---|---|---|---|
+| D1 | `runtime.ts` → `lab-demo/autoinstall` (valor) y `autoinstall` → `../runtime` | OP → LAB y LAB → OP (ciclo) | instalación perezosa del manejador de laboratorio en el módulo que atienden las 3 rutas M2M | E2 corta el ciclo; E6 invierte la dependencia |
+| D2 | `readiness-diagnostic.ts` → `lab-demo/gate` | OP → LAB | lectura pura de entorno | E6: `labActive` por parámetro / registro |
+| D3 | `homologation/synthetic-providers.ts` → `lab-demo/lab-crypto`, `lab-demo/contract` | OP (carpeta) → LAB | proveedores sintéticos dentro de `homologation/` | E5: mover a `lab-demo/` |
+| D4 | `homologation/runtime.ts` → `lab-demo/{link-retry,tms-link,outbox-link-handler}` | OP → «lab» | **código operativo con nombre de lab** | E3: mover a `tms-link/` |
+| D5 | 4 rutas `empresas/[slug]/tms/solicitudes-clientes/pricesmart/*` → `lab-demo/{ops-view,kpi-entry}` | OP → «lab» | **código operativo con nombre de lab** (`ops-view` a su vez usa `cancellation-resolution`) | E4: `operacion/` y `kpi/` |
+| D6 | `decision-registry.ts` cita `lab-demo/contract.ts` y `lab-demo/tms-link.ts` | cadenas (no importaciones) | «seams» validados por `decision-registry.test.ts` | actualizar con E3 |
+| D7 | `kpi/kpi-model.ts`, `order-contract-dictionary.ts` mencionan `lab-demo-1` | **identificador de contrato**, no ruta | dato (`schemaVersion`) | **no cambia** (es el contrato) |
+| D8 | Pruebas unitarias que importan `lab-demo/*`: `contract`, `environment-contract`, `kms-adapter`, `kms-client-conformance`, `order-contract-dictionary`, `port-conformance`, `provider-cipher`, `readiness-diagnostic`, `kpi.test`, `homologation/{boot,provisioning}.test` | TEST → LAB/«lab» | importaciones y regex de rutas | actualizar en la etapa del archivo movido |
+| D9 | Arnés CI: `scripts/ci/pricesmart-demo/*.e2e.ts` + `e2e-support.ts` (contract, lab-crypto, tms-link, link-retry, outbox-link-handler, cancellation-resolution), `pricesmart-api11/{api11.lab.ts,api11-static.test.ts}` (lab-key-provider, lab-kms-client, autoinstall) | CI → LAB/«lab» | importaciones relativas | actualizar en la etapa del archivo movido |
+| D10 | Pruebas «ancla» por regex que fijan nombres: `provisioning.test.ts` (`labImports == ['link-retry','outbox-link-handler','tms-link']`), `boot.test.ts`, `demo-static.test.ts`, `api11-static.test.ts`, `e2e-cobertura-ci.test.ts` | TEST | fallan si cambia el nombre/ruta | actualizar en el mismo cambio |
+| D11 | Documentación: `api12`–`api27` (READMEs, `openapi.homologation.json`, `postman_collection*.json`) nombran `lab-demo` | DOC | casi todo es el id de contrato `lab-demo-1`, no la carpeta | revisar solo las rutas de archivo citadas |
+| D12 | Workflows: `pricesmart-lab.yml`, `pricesmart-sandbox-host.yml` filtran por `src/lib/integrations/pricesmart/**` completo | CI | un cambio en lab dispara el instalador de host (x86-64 + ARM64) | E7: filtros finos |
+| D13 | `instrumentation.ts` | OP | punto de arranque; #716/#717 lo modifican | E6 tras integrar |
+
+No existen más importadores (comprobado: `grep -rlE "lab-demo" src scripts vitest*.mts`). Los archivos de `scripts/ci/pricesmart-homologation/` (`provision.mjs`, `bundle.mjs`) **no** importan `lab-demo`.
+
+## 10. Arquitectura definitiva (opción B del documento principal, con nombres ya usados por #715)
+
+```
+src/lib/integrations/pricesmart/
+  (raíz)            contratos, puertos, servicio, seguridad M2M, persistencia, outbox, runtime.ts, runtime-state.ts     [OP]
+  tms-link/         tms-link.ts, link-retry.ts, outbox-link-handler.ts                                                   [OP]  ← de lab-demo/
+  operacion/        ops-view.ts, cancellation-resolution.ts   (#715 añade aquí entorno.ts y reconocimiento.ts)           [OP]  ← de lab-demo/
+  kpi/              kpi-model.ts, kpi-source.ts, kpi-entry.ts                                                            [OP]  ← kpi-entry de lab-demo/
+  homologation/     boot.ts, providers.ts, runtime.ts                                                                    [OP]
+  lab-demo/         autoinstall.ts, composition.ts, contract.ts, gate.ts, lab-crypto.ts, lab-key-provider.ts,
+                    lab-kms-client.ts, synthetic-providers.ts (← homologation/), lab-entry.ts (nuevo)                   [LAB]
+```
+Reglas (se imponen con `boundaries.test.ts`, E0/E1): R1 ningún OP importa `lab-demo/` (ni dinámicamente) salvo `instrumentation.ts → lab-demo/lab-entry` tras la triple condición; R3 `lab-demo/` puede importar OP, nunca al revés; R5 las rutas HTTP solo importan de `operacion/`, `kpi/` y la raíz; R7 ningún archivo OP contiene `SINTETICO-LOCAL-SIN-PRODUCCION` ni `PRICESMART_LAB_*`. Registro: `runtime-state.ts` gana `lazyInstaller` (singleton `globalThis`); `runtime.ts` solo lo invoca. La opción C (excluir `lab-demo/` del artefacto de producción) queda como endurecimiento opcional (P7).
+
+## 11. Secuencia de implementación (cada etapa = 1 cambio pequeño y reversible con `git revert`)
+
+| Etapa | Qué | ¿Se puede hacer YA? | Depende de |
+|---|---|---|---|
+| E0 | `boundaries.test.ts` en modo **solo informe** (R1–R7) | **Sí** | nada (aditivo) |
+| E1 | Misma prueba **bloqueante** para violaciones nuevas; D1 y D2 en lista de deuda explícita | **Sí** | E0 |
+| E2 | `autoinstall.ts` importa `installPriceSmartHandler` de `../runtime-state` (rompe el ciclo D1; 1 línea) | **Sí** | nada |
+| E3 | Mover `tms-link`, `link-retry`, `outbox-link-handler` a `tms-link/` (D4, D6, D8–D10) | Tras integrar #715–#717 (tocan `homologation/runtime.ts` y `provisioning.test.ts`) | integración, **no** PriceSmart |
+| E4 | Mover `ops-view`, `cancellation-resolution` a `operacion/` y `kpi-entry` a `kpi/` (D5) | Tras integrar #715 (crea `operacion/`) | integración |
+| E5 | Mover `synthetic-providers.ts` a `lab-demo/` (D3) | Tras E3 | E3 |
+| E6 | `lazyInstaller` + `lab-entry` + `instrumentation.ts`; `labActive` por parámetro (D1, D2, D13) | Tras integrar #716/#717 | integración; decisión P2 |
+| E7 | Filtros finos de rutas en los dos workflows + job ligero `pricesmart-boundaries` (D12) | Sí (independiente), mejor tras E1 | nada |
+| E8 | (Opcional, P7) exclusión de `lab-demo/` del artefacto | Decisión | P7 |
+
+**Ninguna etapa depende de respuestas de PriceSmart.** Las decisiones D02–D15 afectan al *contenido* del contrato (campos, estados, autenticación), no a la estructura de carpetas ni a quién importa a quién. Lo que sí espera integración interna de #715–#717 son E3–E6.
+
+## 12. Garantía de que los contratos actuales NO cambian y cómo se comprueba
+
+Contratos que no pueden alterarse: (a) API M2M (`/api/integrations/pricesmart/v1/orders…`: rutas, métodos, códigos, cabeceras, cuerpos, `503 DISABLED` por defecto); (b) esquema de laboratorio `lab-demo-1` y el diccionario; (c) rutas de Operaciones y KPI (`empresas/[slug]/tms/solicitudes-clientes/pricesmart/*`); (d) OpenAPI/Postman de homologación; (e) esquema SQL y privilegios (`ROLE_POLICY`).
+
+Comprobaciones (todas automatizables; se exigen en cada etapa):
+1. **Movimientos puros:** `git diff --find-renames=100% -M` — cada archivo movido debe aparecer como renombre al 100 %; el único diff permitido son líneas `import`/cadenas de ruta. Un paso de CI falla si, además, cambia cualquier archivo de `src/app/api/integrations/pricesmart/**`, `sql/**`, `docs/**/openapi*.json`, `docs/**/postman*.json` o `scripts/ci/pricesmart-homologation/**` (guarda de rutas en el job `pricesmart-boundaries`).
+2. **Pruebas de contrato existentes, sin modificar su contenido** (solo rutas de importación): `contract.test.ts`, `http-contract.test.ts`, `order-contract-dictionary.test.ts`, `lab-demo/homologation-openapi.test.ts`, `lab-demo/homologation-postman.test.ts`, `port-conformance.test.ts`, `kpi/kpi.test.ts`, `lab-demo/contrato-no-mapeado.test.ts`.
+3. **E2E de laboratorio idénticos a la base:** mismos archivos y mismo número de pruebas en verde (`pricesmart-lab.yml`; hoy 80 + la nueva de contención). Un E2E «dorado» (E0) registrará respuestas normalizadas (estado, cabeceras estables, forma del cuerpo sin ids ni marcas de tiempo) de POST/GET/cancelación M2M y de las 4 rutas de Operaciones, y se compara antes/después de cada etapa; criterio: hash idéntico.
+4. **Arranque cerrado:** prueba HTTP real (`next start`, `NODE_ENV=production`, sin bandera) → 503 `DISABLED` en las tres rutas M2M, antes y después de E2/E6; y `lab-entry` no se importa (marca de carga de módulo).
+5. **Esquema y privilegios:** `alcance-esquema.test.ts` y la prueba de deriva `ROLE_POLICY` sin cambios.
+
+## 13. Preguntas abiertas
 - **P2.** ¿Se acepta el cambio de instalación perezosa → al arrancar (opción B)? Alternativa: conservar perezoso detrás de `lab-entry`.
 - **P7.** ¿Se desea la opción C (retirar el lab del artefacto de producción)? Cambia `next.config` y el proceso de build.
 - **P8.** ¿`readiness-diagnostic` debe seguir informando `LAB_COMPOSITION` (hoy lo hace leyendo `labDemoGate`)? Si sí, el estado de lab debe llegar por parámetro/registro, no por importación.
 
-## 8. Limitaciones
+## 14. Limitaciones
 - Análisis estático de `main` (lectura de `runtime.ts`, `runtime-state.ts`, `readiness-diagnostic.ts`, `lab-demo/{autoinstall,gate,composition}.ts`, `instrumentation.ts`). **Nada se compiló ni ejecutó**: ningún cambio de este diseño está VERIFICADO TÉCNICAMENTE ni PROBADO.
 - Los cambios de #716/#717 sobre `instrumentation.ts` se conocen por sus descripciones, no por el diff; la etapa B debe rediseñarse sobre el archivo real cuando se integren.
 - No se evaluó el efecto en el tamaño/contenido del artefacto de producción (necesario para decidir C).
