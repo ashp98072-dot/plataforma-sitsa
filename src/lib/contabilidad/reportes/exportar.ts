@@ -23,15 +23,16 @@ function encabezado(ws: ExcelJS.Worksheet, columnas: string[]) {
 }
 // Excel conserva como máximo 15 cifras significativas. Los valores mayores
 // quedan como texto exacto, evitando que la exportación cambie centavos.
-const num = (v: string): number | string => {
-  const exacto = deCentavos(aCentavos(v));
-  const cifras = exacto.replace(/[-.]/g, "").replace(/^0+/, "");
-  return cifras.length > 15 ? exacto : Number(exacto);
-};
-
 export async function exportarXlsx(tipo: TipoReporte, datos: unknown): Promise<Buffer> {
   const wb = new ExcelJS.Workbook();
   const ws = wb.addWorksheet(tipo === "diario" ? "Libro Diario" : tipo === "mayor" ? "Libro Mayor" : "Balance de comprobación");
+  let importesComoTexto = false;
+  const num = (v: string): number | string => {
+    const exacto = deCentavos(aCentavos(v));
+    const cifras = exacto.replace(/[-.]/g, "").replace(/^0+/, "");
+    if (cifras.length > 15) { importesComoTexto = true; return exacto; }
+    return Number(exacto);
+  };
   if (tipo === "diario") {
     const d = datos as Diario;
     cabecera(ws, "Libro Diario", d.entidad, d.desde, d.hasta, d.totalAsientos > d.asientos.length ? `Página ${d.page}: ${d.asientos.length} de ${d.totalAsientos} asientos.` : undefined);
@@ -77,6 +78,12 @@ export async function exportarXlsx(tipo: TipoReporte, datos: unknown): Promise<B
   if(trazabilidad){
     ws.addRow([]);ws.addRow(['Generado en',trazabilidad.generadoEn]);ws.addRow([trazabilidad.alcance]);
     for(const p of trazabilidad.revisiones)ws.addRow([`Período #${p.id}`,p.estado,`versión ${p.version}`,`revisión de cierre ${p.revision_cierre}`]);
+  }
+  if (importesComoTexto) {
+    ws.spliceRows(2, 0, ["ADVERTENCIA: hay importes monetarios como texto para conservar centavos. Excel puede excluirlos de SUMA; no confíe en sumas automáticas sin conciliación exacta."]);
+    const aviso = ws.getRow(2); aviso.font = { bold: true, color: { argb: "FF9C0006" } };
+    aviso.fill = { type: "pattern", pattern: "solid", fgColor: { argb: "FFFFEB9C" } }; aviso.height = 36;
+    ws.mergeCells(2, 1, 2, tipo === "mayor" ? 6 : 8); aviso.getCell(1).alignment = { wrapText: true, vertical: "middle" };
   }
   return Buffer.from(await wb.xlsx.writeBuffer());
 }

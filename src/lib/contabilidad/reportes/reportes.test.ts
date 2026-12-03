@@ -99,8 +99,12 @@ describe("Excel", () => {
     const ExcelJS = (await import("exceljs")).default;
     const data = { entidad: {codigo:"A",nombre:"Sintética"}, desde:null, hasta:null, filas:[{codigo:"1",nombre:"Caja",debito:"90071992547409.93",credito:"0.00",saldoDeudor:"90071992547409.93",saldoAcreedor:"0.00",saldoInicial:"0.00",saldoFinal:"90071992547409.93"}], totales:{totalDebe:"90071992547409.93",totalHaber:"0.00",diferencia:"90071992547409.93",totalSaldoDeudor:"90071992547409.93",totalSaldoAcreedor:"0.00"} };
     const wb = new ExcelJS.Workbook(); await wb.xlsx.load(new Uint8Array(await exportarXlsx("balance",data)).buffer);
-    const filas = wb.worksheets[0].getSheetValues();
+    const ws=wb.worksheets[0], filas = ws.getSheetValues();
     expect(JSON.stringify(filas)).toContain('"90071992547409.93"');
+    expect(ws.getCell('A2').value).toContain('Excel puede excluirlos de SUMA');
+    let grande: number | undefined, cero: number | undefined;
+    ws.eachRow(row=>row.eachCell(cell=>{if(cell.value==='90071992547409.93')grande=cell.type;if(cell.value===0)cero=cell.type;}));
+    expect(grande).toBe(ExcelJS.ValueType.String);expect(cero).toBe(ExcelJS.ValueType.Number);
   });
   it("genera libros válidos para los tres reportes", async () => {
     const entidad = { codigo: "MON", nombre: "Mónaco" };
