@@ -61,7 +61,7 @@ describe("PRICESMART CIERRE-03 contención del reclamo de la outbox (MariaDB rea
       const adminNoise = (async () => { while (!stop) { await dueNowQuiet(ids); await new Promise((r) => setTimeout(r, 2)); } })();
       const dispatchers = Array.from({ length: DISPATCHERS }, () => new OutboxDispatcher(store(), handler as never, POLICY));
       await Promise.all(dispatchers.map(async (d) => {
-        for (let i = 0; i < 12; i++) {
+        for (const deadline = Date.now() + 25000; Date.now() < deadline;) {   // hasta que la ronda termine (cota de tiempo, no de vueltas: un reintento del almacén no debe truncar el trabajo)
           try { await d.runOnce(); } catch (e) { const x = e as { code?: string; driverCode?: string; stage?: string }; rejected.push(`${x.code}/${x.driverCode ?? "-"}@${x.stage ?? "-"}`); }
           if (!(await open(ids))) return; await new Promise((r) => setTimeout(r, 5)); await dueNowQuiet(ids);
         }
