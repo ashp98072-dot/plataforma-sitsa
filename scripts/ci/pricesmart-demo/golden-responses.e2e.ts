@@ -4,7 +4,7 @@
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { cancel, connect, get, labOrder, post, type Row, type Sent } from "./e2e-support";
+import { BASE, cancel, connect, empresas, get, labOrder, post, stableHeaders, type Row, type Sent } from "./e2e-support";
 
 let ctx: Awaited<ReturnType<typeof connect>>;
 beforeAll(async () => { ctx = await connect(); });
@@ -20,7 +20,16 @@ const norm = (v: unknown): unknown => {
   if (v && typeof v === "object") return Object.fromEntries(Object.entries(v as Row).sort(([a], [b]) => a.localeCompare(b)).map(([k, x]) => [k, norm(x)]));
   return v;
 };
-const shape = (name: string, r: Sent) => ({ name, status: r.status, body: norm(r.json) });
+const shape = (name: string, r: Pick<Sent, "status" | "json" | "headers">) => ({ name, status: r.status, headers: norm(r.headers), body: norm(r.json) });
+// Rutas de OPERACIONES (personal autenticado del TMS): bandeja, reconocer, cancelación y KPI. Se normaliza lo que depende del orden de las demás pruebas (ids autoincrementales, filas ajenas).
+const ops = async (name: string, method: "GET" | "POST", sub: string, cookie: string | null, body?: unknown, q = "") => {
+  const res = await fetch(`${BASE}/api/empresas/${empresas.a.slug}/tms/solicitudes-clientes/pricesmart${sub}${q}`, { method, headers: { ...(cookie ? { cookie } : {}), ...(body !== undefined ? { "content-type": "application/json" } : {}) }, body: body === undefined ? undefined : JSON.stringify(body), redirect: "manual" });
+  const text = await res.text(); let json: Row; try { json = JSON.parse(text) as Row; } catch { json = { _texto: text.split("
+")[0].slice(0, 200), _lineas: text.split("
+").filter(Boolean).length }; }
+  return shape(name, { status: res.status, json, headers: stableHeaders(res.headers) });
+};
+const keysOf = (v: unknown): unknown => Array.isArray(v) ? { _array: v.length > 0 ? keysOf(v[0]) : [] } : v && typeof v === "object" ? Object.fromEntries(Object.keys(v as Row).sort().map((k) => [k, keysOf((v as Row)[k])])) : typeof v;
 const ID = "PSDORADO001"; const OTHER = "PSDORADO002";
 
 describe("PRICESMART CIERRE-03 E2E dorado: respuestas normalizadas del contrato visible", () => {
