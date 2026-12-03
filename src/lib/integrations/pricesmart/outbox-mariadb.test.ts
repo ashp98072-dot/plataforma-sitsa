@@ -25,7 +25,7 @@ function fixture(verified = true) {
       if (sql.startsWith('SELECT e.event_type')) return [details.shift() ?? []];
       return [{ affectedRows: affected.length ? affected.shift() : 1 }];
     }),
-    query: vi.fn(async (sql: string) => { calls.push({ sql }); if (fail && sql.includes(fail) && failLeft-- > 0) throw err; return [[]]; }),
+    query: vi.fn(async (sql: string) => { calls.push({ sql }); if (fail && !['COMMIT', 'BEGIN', 'ROLLBACK'].includes(fail) && sql.includes(fail) && failLeft-- > 0) throw err; return [[]]; }),   // 'COMMIT' no debe coincidir con `READ COMMITTED`
     beginTransaction: vi.fn(async () => { calls.push({ sql: 'BEGIN' }); if (fail === 'BEGIN' && failLeft-- > 0) throw err; }),
     commit: vi.fn(async () => { calls.push({ sql: 'COMMIT' }); if (fail === 'COMMIT' && failLeft-- > 0) throw err; }),
     rollback: vi.fn(async () => { calls.push({ sql: 'ROLLBACK' }); if (fail === 'ROLLBACK' && failLeft-- > 0) throw err; }), release: vi.fn(), destroy: vi.fn(),
