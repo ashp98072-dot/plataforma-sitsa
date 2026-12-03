@@ -37,8 +37,8 @@ describe("PRICESMART CIERRE-04 integración funcional completa (una instalación
     expect(Number(o.plain)).toBe(0);
     expect(await ctx.count("SELECT COUNT(*) n FROM ps_api01_events WHERE order_id = UNHEX(?)", [o.id])).toBe(1);
     expect(await ctx.count("SELECT COUNT(*) n FROM ps_api01_outbox WHERE order_id = UNHEX(?)", [o.id])).toBe(1);
-    expect(await ctx.count("SELECT COUNT(*) n FROM ps_api01_audit WHERE order_id = UNHEX(?)", [o.id])).toBe(1);
-    nota("Persistencia transaccional con orden cifrada, evento, outbox y auditoría (una de cada una por orden)", "OPERATIVA", "consultas directas a ps_api01_* sobre MariaDB real");
+    expect(await ctx.count("SELECT COUNT(*) n FROM ps_api01_audit WHERE order_id = UNHEX(?)", [o.id])).toBeGreaterThanOrEqual(1);   // la auditoría registra cada solicitud (también la repetición idempotente y el conflicto); evento y outbox sí son únicos por orden
+    nota("Persistencia transaccional con orden cifrada, evento, outbox y auditoría (evento y outbox únicos por orden; auditoría de cada solicitud)", "OPERATIVA", "consultas directas a ps_api01_* sobre MariaDB real");
     nota("Cifrado de la carga con KMS real", "PENDIENTE", "el cifrado es el de laboratorio; el KMS definitivo no está revisado");
   });
   it("INT.3 outbox + trabajadores + vinculación con una solicitud del TMS", async () => {
