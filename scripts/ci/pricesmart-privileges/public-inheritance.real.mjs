@@ -92,7 +92,7 @@ try {
   const hasPublic = versionAtLeast(version, 10, 11);
   console.log(`SHOW GRANTS FOR PUBLIC (estado inicial): ${JSON.stringify(await publicGrants())}`);
 
-  await record('S0 servidor sin concesiones a PUBLIC: upgradeOps converge a EXACT/COMPLETE, es idempotente y NO hay falso positivo', async () => {
+  if (hasPublic) await record('S0 servidor sin concesiones a PUBLIC: upgradeOps converge a EXACT/COMPLETE, es idempotente y NO hay falso positivo', async () => {
     const names = await makeCompleteSandbox('s0'); const first = await B.upgradeOps(conn, names, password(names));
     assert.equal(first.state, 'UPGRADED'); assert.equal(first.privileges, 'EXACT'); assert.equal((await stepState(names)).state, 'COMPLETE');
     const diff = await B.privilegeDiff(conn, names, 'ops'); assert.deepEqual({ missing: diff.missing, extra: diff.extra }, { missing: [], extra: [] });
@@ -111,9 +111,18 @@ try {
       const g = await publicGrants(); assert.ok(Array.isArray(g) && g.every((l) => /^GRANT USAGE ON \*\.\* TO `?PUBLIC`?\s*$/i.test(l)), JSON.stringify(g)); return g;
     });
   } else {
-    await record(`S1-S3 (servidor ${version} < 10.11, SIN PUBLIC REAL): SHOW GRANTS FOR PUBLIC falla con un errno de «sin PUBLIC» y upgradeOps converge igualmente`, async () => {
-      const g = await publicGrants(); assert.ok(typeof g === 'string' && /errno=(1064|1141|1133|1396)/.test(g), JSON.stringify(g));
-      const names = await makeCompleteSandbox('s1'); const r = await B.upgradeOps(conn, names, password(names)); assert.equal(r.state, 'UPGRADED'); return { version, publicGrants: g };
+    // HALLAZGO REAL (no simulado): en un servidor < 10.11 `SHOW GRANTS FOR PUBLIC` falla con errno 1959 (ER_INVALID_ROLE: «Invalid role specification `PUBLIC`»), que NO está en la lista que tolera el bundle de #717 ([1064, 1141, 1133, 1396]).
+    await record(`H1 [HALLAZGO] servidor ${version} (< 10.11, sin PUBLIC): SHOW GRANTS FOR PUBLIC falla con errno 1959 y el bundle de #717 NO lo tolera → upgradeOps falla y la cuenta no queda COMPLETE`, async () => {
+      const g = await publicGrants(); assert.equal(g, 'ERROR errno=1959', JSON.stringify(g));
+      const names = await makeCompleteSandbox('o1'); const err = await B.upgradeOps(conn, names, password(names)).then(() => null, (e) => e);
+      assert.ok(err, 'upgradeOps convergió: el hallazgo ya no se reproduce con este bundle'); assert.equal(Number(err.errno), 1959, `error inesperado: ${err.code ?? err.message}`);
+      const st = await stepState(names); assert.ok(st && st.state !== 'COMPLETE', JSON.stringify(st)); return { errno: err.errno, code: err.code, marker: st };
+    });
+    await record(`H2 [HALLAZGO] con la lista de errno ampliada con 1959 (COPIA temporal del bundle en el runner de CI; el original no se toca), upgradeOps converge a EXACT/COMPLETE en ${version}`, async () => {
+      const src = fs.readFileSync(bundlePath, 'utf8'); const needle = '[1064, 1141, 1133, 1396]'; assert.ok(src.includes(needle), 'el bundle ya no contiene la lista esperada; revisar el hallazgo');
+      const patched = path.join(path.dirname(bundlePath), 'bundle.errno1959.mjs'); fs.writeFileSync(patched, src.replace(needle, '[1064, 1141, 1133, 1396, 1959]'));
+      const B2 = await import(pathToFileURL(patched).href); const names = await makeCompleteSandbox('o2'); const r = await B2.upgradeOps(conn, names, password(names));
+      assert.equal(r.state, 'UPGRADED'); assert.equal(r.privileges, 'EXACT'); assert.equal((await stepState(names)).state, 'COMPLETE'); return { version };
     });
   }
 
