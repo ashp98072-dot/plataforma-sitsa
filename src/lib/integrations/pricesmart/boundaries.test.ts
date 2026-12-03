@@ -31,6 +31,14 @@ const DEUDA: Debt[] = [
   { rule: 'R1i', from: 'src/instrumentation.ts', to: `${PS}/lab-demo/autoinstall.ts`, motivo: 'D1/D13 indirecta (instrumentation → homologation/boot → runtime → autoinstall). Etapa E6' },
   { rule: 'R1i', from: 'src/instrumentation.ts', to: `${PS}/lab-demo/contract.ts`, motivo: 'D3 indirecta (instrumentation → homologation → synthetic-providers → lab-demo/contract). Etapa E5' },
   { rule: 'R1i', from: 'src/instrumentation.ts', to: `${PS}/lab-demo/lab-crypto.ts`, motivo: 'D3 indirecta. Etapa E5' },
+  { rule: 'R1i', from: `${PS}/homologation/boot.ts`, to: `${PS}/lab-demo/autoinstall.ts`, motivo: 'D1 indirecta interna (boot → runtime → autoinstall). Etapa E6' },
+  { rule: 'R1i', from: `${PS}/homologation/boot.ts`, to: `${PS}/lab-demo/contract.ts`, motivo: 'D3 indirecta interna (boot → … → synthetic-providers → contract). Etapa E5' },
+  { rule: 'R1i', from: `${PS}/homologation/boot.ts`, to: `${PS}/lab-demo/lab-crypto.ts`, motivo: 'D3 indirecta interna. Etapa E5' },
+  { rule: 'R1i', from: `${PS}/homologation/providers.ts`, to: `${PS}/lab-demo/contract.ts`, motivo: 'D3 indirecta interna (providers → synthetic-providers). Etapa E5' },
+  { rule: 'R1i', from: `${PS}/homologation/providers.ts`, to: `${PS}/lab-demo/lab-crypto.ts`, motivo: 'D3 indirecta interna. Etapa E5' },
+  { rule: 'R1i', from: `${PS}/homologation/runtime.ts`, to: `${PS}/lab-demo/autoinstall.ts`, motivo: 'D1 indirecta interna (runtime de homologación → runtime → autoinstall). Etapa E6' },
+  { rule: 'R1i', from: `${PS}/homologation/runtime.ts`, to: `${PS}/lab-demo/contract.ts`, motivo: 'D3/D15 indirecta interna (→ tms-link → contract). Etapas E3/E5' },
+  { rule: 'R1i', from: `${PS}/runtime-assembly.ts`, to: `${PS}/lab-demo/autoinstall.ts`, motivo: 'D1 indirecta interna (runtime-assembly → runtime → autoinstall). Etapa E6' },
 ];
 const k = (v: { rule: string; from: string; to: string }) => `${v.rule}|${v.from}|${v.to}`;
 const report = scanBoundaries(process.cwd());
