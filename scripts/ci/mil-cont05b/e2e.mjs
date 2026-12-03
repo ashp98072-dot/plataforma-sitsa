@@ -79,6 +79,10 @@ try{
  const ExcelJS=(await import('exceljs')).default, wb=new ExcelJS.Workbook();await wb.xlsx.load(new Uint8Array(await excel.body()).buffer);let tipoCelda,valor;
  wb.worksheets[0].eachRow(row=>row.eachCell(cell=>{if(cell.value==='10000000000069.95'){valor=cell.value;tipoCelda=cell.type;}}));
  check('precision extrema excel',valor==='10000000000069.95'&&tipoCelda===ExcelJS.ValueType.String&&String(wb.worksheets[0].getCell('A2').value).includes('Excel puede excluirlos de SUMA'));
+ const excelAcreedor=await context.request.get(`http://127.0.0.1:3159${api}/mayor?entidad=5&cuentaId=52&desde=2026-03-01&hasta=2026-03-31&formato=xlsx`);
+ const wbAcreedor=new ExcelJS.Workbook();await wbAcreedor.xlsx.load(new Uint8Array(await excelAcreedor.body()).buffer);let negativo=false;
+ wbAcreedor.worksheets[0].eachRow(row=>row.eachCell(cell=>{if(cell.value==='-10000000000069.95'&&cell.type===ExcelJS.ValueType.String)negativo=true;}));
+ check('signo acreedor excel',negativo);
  result.ok=true;
 }catch(e){result.error=String(e?.stack||e);if(page)await page.screenshot({path:`${out}/error.png`,fullPage:true}).catch(()=>{});process.exitCode=1;}
 finally{if(browser)await browser.close();if(next)next.kill('SIGTERM');if(/^mil05b_[a-f0-9]{24}$/.test(db))await c.query(`DROP DATABASE IF EXISTS \`${db}\``);await c.end();fs.writeFileSync(`${out}/resultado.json`,JSON.stringify(result,null,2));}

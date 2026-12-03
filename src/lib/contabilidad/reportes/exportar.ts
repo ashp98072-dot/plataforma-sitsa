@@ -51,8 +51,8 @@ export async function exportarXlsx(tipo: TipoReporte, datos: unknown): Promise<B
     cabecera(ws, `Libro Mayor — ${d.cuenta.codigo} ${d.cuenta.nombre}`, d.entidad, d.desde, d.hasta, d.nota);
     encabezado(ws, ["Fecha", "Asiento", "Glosa", "Debe", "Haber", "Saldo acumulado"]);
     ws.addRow(["Saldo inicial calculado", "", "", "", "", num(d.saldoInicial ?? "0.00")]);
-    if(d.calculoSaldo) ws.addRow(["Historia anterior: Debe / Haber / lineas", d.calculoSaldo.debeAnterior, d.calculoSaldo.haberAnterior, d.calculoSaldo.lineasAnteriores]);
-    ws.addRow(["Saldo propio del rango", d.saldoRango]);
+    if(d.calculoSaldo) ws.addRow(["Historia anterior: Debe / Haber / lineas", num(d.calculoSaldo.debeAnterior), num(d.calculoSaldo.haberAnterior), d.calculoSaldo.lineasAnteriores]);
+    ws.addRow(["Saldo propio del rango", num(d.saldoRango)]);
     for (const m of d.movimientos) ws.addRow([m.fecha, m.numero, m.glosa ?? "", num(m.debe), num(m.haber), num(m.saldo)]);
     ws.addRow(["Totales", "", "", num(d.totales.debe), num(d.totales.haber), num(d.totales.saldoFinal)]).font = { bold: true };
     for (const c of [4, 5, 6]) ws.getColumn(c).numFmt = moneda;
