@@ -13,7 +13,7 @@ try {
     assert.equal(await page.getByText(/Total recibido: indeterminado/).count(), 1);
     for (const [modo, etiqueta] of [['bien', 'Cantidad'], ['rechazo_bien', 'Motivo'], ['periodo', 'Desde'], ['avance', 'Avance declarado'], ['rechazo_servicio', 'Alcance rechazado']]) {
       await page.getByLabel('Vista de modalidad').selectOption(modo);
-      assert.equal(await page.getByLabel(etiqueta).isDisabled(), true);
+      assert.equal(await page.getByLabel(etiqueta, { exact: true }).isDisabled(), true);
     }
     await page.getByLabel('Vista de modalidad').selectOption('bien');
     await page.getByLabel('Nombre de ejemplo').fill('Receptor sintético');
