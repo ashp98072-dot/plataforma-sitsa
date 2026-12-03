@@ -52,11 +52,11 @@ jobs:
         with:
           node-version: '22'
           cache: npm
+      - run: npm ci
       - name: E0 — inventario automatizado de dependencias (informe)
         run: node scripts/ci/pricesmart-boundaries/scan.mjs --out boundaries-report.json
       - name: Guarda de rutas y contratos (huellas)
         run: node scripts/ci/pricesmart-boundaries/contract-guard.mjs
-      - run: npm ci
       - name: Guardas (E1), contratos, runtime DISABLED por HTTP y almacén de la outbox
         run: npx vitest run --config vitest.config.mts src/lib/integrations/pricesmart/boundaries.test.ts src/lib/integrations/pricesmart/contract-guard.test.ts src/lib/integrations/pricesmart/runtime-disabled.test.ts src/lib/integrations/pricesmart/outbox-mariadb.test.ts
       - name: Pruebas unitarias de PriceSmart completas

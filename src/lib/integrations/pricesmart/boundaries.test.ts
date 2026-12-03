@@ -1,5 +1,8 @@
-import { describe, expect, it } from 'vitest';
-import { scanBoundaries, OPERATIONAL_IN_LAB } from '../../../../scripts/ci/pricesmart-boundaries/scan.mjs';
+import { afterAll, describe, expect, it } from 'vitest';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { scanBoundaries, parseDependencies, OPERATIONAL_IN_LAB } from '../../../../scripts/ci/pricesmart-boundaries/scan.mjs';
 
 // PRICESMART CIERRE-03 (E1) — guarda BLOQUEANTE de límites operativo ↔ laboratorio (reglas R1–R7 de CIERRE-03-SEPARACION-OPERATIVO-LAB.md).
 // Cualquier violación NUEVA falla. La deuda existente está ENUMERADA abajo, con motivo y etapa que la elimina; si una entrada ya no existe la prueba también falla
@@ -40,4 +43,56 @@ describe('CIERRE-03 E1: límites operativo ↔ laboratorio (guarda bloqueante)',
     ]);
   });
   it('el escáner ve el código (no pasa en vacío)', () => { expect(report.files).toBeGreaterThan(40); expect(report.edges).toBeGreaterThan(100); });
+});
+
+// F-C03-04: pruebas NEGATIVAS — la guarda (analizador AST) debe DETECTAR cada forma de violación nueva. Se construye un árbol sintético en un directorio temporal.
+const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'ps-bound-'));
+afterAll(() => fs.rmSync(tmp, { recursive: true, force: true }));
+const put = (root: string, rel: string, body: string) => { const f = path.join(root, rel); fs.mkdirSync(path.dirname(f), { recursive: true }); fs.writeFileSync(f, body); };
+const scanTree = (name: string, tree: Record<string, string>) => {
+  const root = path.join(tmp, name); for (const [rel, body] of Object.entries(tree)) put(root, rel, body);
+  return scanBoundaries(root).violations.map((v: { rule: string; from: string; to: string }) => `${v.rule}|${v.from}|${v.to}`);
+};
+const LAB = `${PS}/lab-demo/secret.ts`;
+describe('CIERRE-03 F-C03-04: la guarda DETECTA nuevas violaciones (pruebas negativas, analizador AST)', () => {
+  const base = { [LAB]: 'export const x = 1;\n' };
+  it.each([
+    ['importación simple', "import { x } from './lab-demo/secret';\nexport const y = x;"],
+    ['importación MULTILÍNEA', "import {\n  x,\n} from\n  './lab-demo/secret';\nexport const y = x;"],
+    ['importación por alias @/', "import { x } from '@/lib/integrations/pricesmart/lab-demo/secret';\nexport const y = x;"],
+    ['reexportación con nombres', "export { x } from './lab-demo/secret';"],
+    ['reexportación `export *`', "export * from './lab-demo/secret';"],
+    ['importación dinámica con literal', "export const load = () => import('./lab-demo/secret');"],
+    ['import x = require()', "import s = require('./lab-demo/secret');\nexport default s;"],
+    ['require con literal', "const s = require('./lab-demo/secret');\nexport default s;"],
+  ])('R1: %s de lab-demo desde un módulo operativo', (_n, body) => {
+    expect(scanTree(`r1-${_n.length}-${body.length}`, { ...base, [`${PS}/op.ts`]: body })).toContain(`R1|${PS}/op.ts|${LAB}`);
+  });
+  it('un `import type` (se borra al compilar) NO es violación, pero sí lo es un import mixto con valor', () => {
+    expect(scanTree('type-only', { ...base, [`${PS}/t1.ts`]: "import type { x } from './lab-demo/secret';\nexport type Y = typeof x;", [`${PS}/t2.ts`]: "import { type x } from './lab-demo/secret';\nexport type Z = typeof x;" })).toEqual([]);
+    expect(scanTree('mixed', { ...base, [`${PS}/m.ts`]: "import { type x, x as v } from './lab-demo/secret';\nexport const q = v;" })).toContain(`R1|${PS}/m.ts|${LAB}`);
+  });
+  it('R5: una ruta HTTP que importa el laboratorio', () => {
+    expect(scanTree('r5', { ...base, 'src/app/api/empresas/x/pricesmart/route.ts': "import { x } from '@/lib/integrations/pricesmart/lab-demo/secret';\nexport const GET = () => x;" })).toContain(`R5|src/app/api/empresas/x/pricesmart/route.ts|${LAB}`);
+  });
+  it('R1i: dependencia INDIRECTA desde src/ fuera de PriceSmart (ruta → biblioteca ajena → módulo operativo → laboratorio)', () => {
+    const v = scanTree('indirect', { ...base, [`${PS}/runtime.ts`]: "export const h = () => import('./lab-demo/secret');", 'src/lib/otra.ts': "export { h } from '@/lib/integrations/pricesmart/runtime';", 'src/app/api/otra/route.ts': "import { h } from '@/lib/otra';\nexport const GET = h;" });
+    expect(v).toContain(`R1i|src/app/api/otra/route.ts|${LAB}`); expect(v).toContain(`R1i|src/lib/otra.ts|${LAB}`);
+  });
+  it('R3: ciclo de importaciones de valor (y un ciclo solo de tipos NO cuenta)', () => {
+    expect(scanTree('cycle', { [`${PS}/a.ts`]: "import { b } from './b';\nexport const a = () => b;", [`${PS}/b.ts`]: "import { a } from './a';\nexport const b = () => a;" }).some((k: string) => k.startsWith('R3|'))).toBe(true);
+    expect(scanTree('cycle-type', { [`${PS}/a.ts`]: "import type { B } from './b';\nexport type A = B;", [`${PS}/b.ts`]: "import type { A } from './a';\nexport type B = A;" })).toEqual([]);
+  });
+  it('R6, R7 y R8: src importa scripts/, bandera de laboratorio en código operativo, importación dinámica no analizable', () => {
+    const v = scanTree('misc', { [`${PS}/s.ts`]: "import { z } from '../../../../scripts/ci/x.mjs';\nexport const q = z;", [`${PS}/f.ts`]: "export const F = 'PRICESMART_LAB_DEMO';", [`${PS}/d.ts`]: "export const l = (n: string) => import(n);" });
+    expect(v.some((k: string) => k.startsWith(`R6|${PS}/s.ts`))).toBe(true); expect(v).toContain(`R7|${PS}/f.ts|bandera de laboratorio`); expect(v.some((k: string) => k.startsWith(`R8|${PS}/d.ts`))).toBe(true);
+  });
+  it('el analizador extrae importaciones multilínea, reexportaciones y dinámicas, y distingue las de solo tipo', () => {
+    const { deps, opaque } = parseDependencies('x.ts', "import a,\n { b } from './m1';\nimport type { C } from './m2';\nexport * from './m3';\nexport type { D } from './m4';\nconst e = import('./m5');\nconst f = import(`./m6`);\nimport(x);");
+    expect(deps).toEqual([
+      { spec: './m1', typeOnly: false, kind: 'import' }, { spec: './m2', typeOnly: true, kind: 'import' }, { spec: './m3', typeOnly: false, kind: 'reexport' },
+      { spec: './m4', typeOnly: true, kind: 'reexport' }, { spec: './m5', typeOnly: false, kind: 'dynamic' }, { spec: './m6', typeOnly: false, kind: 'dynamic' },
+    ]);
+    expect(opaque).toEqual([8]);
+  });
 });
