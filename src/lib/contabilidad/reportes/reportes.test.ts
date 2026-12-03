@@ -5,7 +5,7 @@ const m = vi.hoisted(() => ({ guard: vi.fn(), diario: vi.fn(), mayor: vi.fn(), b
 vi.mock("@/lib/tenant", () => ({ requireTenantContReporte: m.guard }));
 vi.mock("@/lib/db", () => ({ query: m.query, getPool: vi.fn() }));
 vi.mock("./reportes", () => ({ libroDiario: m.diario, libroMayor: m.mayor, balanceComprobacion: m.balance }));
-import { aCentavos, conSaldoAcumulado, deCentavos, fechaValida, saldosDeCuenta, totalesBalance, totalizar } from "./calculo";
+import { aCentavos, conSaldoAcumulado, deCentavos, fechaValida, formatearImporte, saldosDeCuenta, totalesBalance, totalizar } from "./calculo";
 import { opcionesHttp, reporteHttp } from "./http";
 import { exportarXlsx } from "./exportar";
 import { CATALOGO_PERMISOS } from "@/lib/permisos-catalogo";
@@ -22,6 +22,11 @@ describe("aritmética en centavos (sin punto flotante)", () => {
   it("totales de un asiento y cuadre", () => {
     expect(totalizar([{ debe: "100.10", haber: "0" }, { debe: "0", haber: "100.10" }])).toMatchObject({ debe: "100.10", haber: "100.10", diferencia: "0.00", cuadra: true });
     expect(totalizar([{ debe: "10.00", haber: "0" }, { debe: "0", haber: "9.99" }])).toMatchObject({ diferencia: "0.01", cuadra: false });
+  });
+  it("rechaza fracciones de centavo y muestra importes grandes sin redondeo", () => {
+    for (const valor of ["1.001", "-9.999", "0.1000"]) expect(() => aCentavos(valor)).toThrow();
+    expect(formatearImporte("90071992547409.93")).toBe("90,071,992,547,409.93");
+    expect(formatearImporte("-1234.50")).toBe("-1,234.50");
   });
   it("saldo acumulado, saldos deudor/acreedor y totales del balance", () => {
     expect(conSaldoAcumulado([{ debe: "100.00", haber: "0.00" }, { debe: "0.00", haber: "130.50" }]).map((l) => l.saldo)).toEqual(["100.00", "-30.50"]);
@@ -90,6 +95,13 @@ describe("HTTP de reportes: permiso propio por reporte y ámbito", () => {
 });
 
 describe("Excel", () => {
+  it("conserva exactamente importes que exceden la precisión numérica de Excel", async () => {
+    const ExcelJS = (await import("exceljs")).default;
+    const data = { entidad: {codigo:"A",nombre:"Sintética"}, desde:null, hasta:null, filas:[{codigo:"1",nombre:"Caja",debito:"90071992547409.93",credito:"0.00",saldoDeudor:"90071992547409.93",saldoAcreedor:"0.00",saldoInicial:"0.00",saldoFinal:"90071992547409.93"}], totales:{totalDebe:"90071992547409.93",totalHaber:"0.00",diferencia:"90071992547409.93",totalSaldoDeudor:"90071992547409.93",totalSaldoAcreedor:"0.00"} };
+    const wb = new ExcelJS.Workbook(); await wb.xlsx.load(new Uint8Array(await exportarXlsx("balance",data)).buffer);
+    const filas = wb.worksheets[0].getSheetValues();
+    expect(JSON.stringify(filas)).toContain('"90071992547409.93"');
+  });
   it("genera libros válidos para los tres reportes", async () => {
     const entidad = { codigo: "MON", nombre: "Mónaco" };
     const diario = { entidad, desde: null, hasta: null, page: 1, totalAsientos: 1, asientos: [{ numero: "A-1", fecha: "2026-01-10", glosa: "g", usuario: "u", totalDebe: "1.00", totalHaber: "1.00", cuadra: true, lineas: [{ codigo: "1101", cuenta: "Caja", debe: "1.00", haber: "0.00" }] }], totalesRango: { debe: "1.00", haber: "1.00", diferencia: "0.00" } };

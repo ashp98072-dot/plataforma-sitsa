@@ -1,0 +1,46 @@
+name: MIL-CONT-05B reportes contables
+on:
+  push:
+    branches: ['codex/mil-cont05b-contabilidad-general']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  contabilidad:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    services:
+      mariadb:
+        image: mariadb:11.8.9
+        env:
+          MARIADB_ALLOW_EMPTY_ROOT_PASSWORD: '1'
+          MARIADB_ROOT_HOST: '%'
+        ports: ['3407:3306']
+        options: >-
+          --health-cmd="healthcheck.sh --connect --innodb_initialized"
+          --health-interval=5s --health-timeout=5s --health-retries=20
+    steps:
+      - uses: actions/checkout@v4.2.2
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4.4.0
+        with:
+          node-version: '22'
+          cache: npm
+      - run: npm ci --no-audit --no-fund
+      - run: npx tsc --noEmit
+      - run: mkdir -p artifacts/mil-cont05b
+      - name: Aritmetica, permisos y exportaciones
+        run: npx vitest run src/lib/contabilidad/reportes/reportes.test.ts src/lib/contabilidad/reportes/reportes-periodos.test.ts src/lib/contabilidad/asientos.test.ts src/lib/contabilidad/captura.test.ts --no-file-parallelism --reporter=default --reporter=json --outputFile=artifacts/mil-cont05b/unitarias.json
+      - name: Reportes reales MariaDB
+        env:
+          LIQ_TEST_DB_PORT: '3407'
+        run: npx vitest run src/lib/contabilidad/reportes/reportes.db.test.ts --no-file-parallelism --reporter=default --reporter=json --outputFile=artifacts/mil-cont05b/mariadb.json
+      - name: Exigir pruebas completas
+        run: node scripts/ci/mil-cont05b/validar.mjs
+      - uses: actions/upload-artifact@v4.6.2
+        if: always()
+        with:
+          name: mil-cont05b-reportes
+          path: artifacts/mil-cont05b/
+          if-no-files-found: warn

@@ -1,6 +1,7 @@
 import ExcelJS from "exceljs";
 import type { TipoReporte } from "./http";
 import type { balanceComprobacion, libroDiario, libroMayor } from "./reportes";
+import { aCentavos, deCentavos } from "./calculo";
 
 /** Excel de los reportes contables. Módulo cargado BAJO DEMANDA (import dinámico desde http.ts): ExcelJS no entra en la carga inicial. */
 type Diario = Awaited<ReturnType<typeof libroDiario>>;
@@ -20,7 +21,13 @@ function encabezado(ws: ExcelJS.Worksheet, columnas: string[]) {
   r.font = { bold: true, color: { argb: "FFFFFFFF" } };
   r.fill = { type: "pattern", pattern: "solid", fgColor: { argb: "FF1F4E78" } };
 }
-const num = (v: string) => Number(v);
+// Excel conserva como máximo 15 cifras significativas. Los valores mayores
+// quedan como texto exacto, evitando que la exportación cambie centavos.
+const num = (v: string): number | string => {
+  const exacto = deCentavos(aCentavos(v));
+  const cifras = exacto.replace(/[-.]/g, "").replace(/^0+/, "");
+  return cifras.length > 15 ? exacto : Number(exacto);
+};
 
 export async function exportarXlsx(tipo: TipoReporte, datos: unknown): Promise<Buffer> {
   const wb = new ExcelJS.Workbook();
