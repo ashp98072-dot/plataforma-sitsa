@@ -70,6 +70,8 @@ jobs:
           MIL05A_E2E: aislado-3407
           PLAYWRIGHT_MODULE: ${{ github.workspace }}/node_modules/playwright/index.mjs
         run: node scripts/ci/mil-cont05a/e2e-cxp.mjs
+      - name: Exigir evidencias de navegador completas
+        run: node scripts/ci/mil-cont05a/validar-e2e.mjs
       - name: Conservar evidencia incluso ante fallo
         if: always()
         uses: actions/upload-artifact@v4.6.2

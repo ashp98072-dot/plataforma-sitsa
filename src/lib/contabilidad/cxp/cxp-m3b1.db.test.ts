@@ -237,8 +237,9 @@ describe.skipIf(!port)("CxP M-3B1 pagos / MariaDB 11.8.9 SOLO LOCAL", () => {
       await reversarPago(1, E1, p.id, actor, "pago mal aplicado");
       const a = await anularFactura(1, E1, f.id, actor, "capturada dos veces");
       expect(a).toMatchObject({ estadoAdmin: "ANULADA", estadoFinanciero: "ANULADA", saldo: "0.00" });
-      await expect(registrarFactura(1, E1, actor, { ...fac, numero: "501", baseNeto: "10000.00", ivaMonto: "1200.00" })).rejects.toMatchObject({ codigo: "FACTURA_DUPLICADA", message: expect.stringContaining("no libera") });
+      await expect(registrarFactura(1, E1, actor, { ...fac, numero: "501", baseNeto: "10000.00", ivaMonto: "1200.00" })).rejects.toMatchObject({ status: 409, codigo: "FACTURA_DUPLICADA", message: "Ya existe una factura con esta identidad. Consulta con Contabilidad." });
       await expect(registrarFactura(1, E1B, actor, { ...fac, numero: "501", baseNeto: "10000.00", ivaMonto: "1200.00" })).rejects.toMatchObject({ codigo: "FACTURA_DUPLICADA" });
+      expect(Number((await q("SELECT COUNT(*) n FROM cxp_facturas WHERE empresa_id=1 AND serie_norm='A' AND numero_norm='501'"))[0].n)).toBe(1);
     });
     it("anular y pagar en paralelo sobre la misma factura nunca deja una factura anulada con pago vigente", async () => {
       for (let i = 0; i < 6; i++) {

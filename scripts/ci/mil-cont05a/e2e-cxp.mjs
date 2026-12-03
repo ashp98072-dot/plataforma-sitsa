@@ -104,6 +104,12 @@ try {
   await fila.getByRole('button',{name:'Confirmar',exact:true}).click();
   await page.getByRole('status').filter({hasText:'Pago reversado'}).waitFor({timeout:30000});
   check('reverso de pago en UI',true);
+  await page.getByLabel('Monto a aplicar a 05A').fill('112.00');
+  await page.getByRole('button',{name:'Registrar pago'}).click();
+  await page.getByRole('status').filter({hasText:'Pago registrado'}).waitFor({timeout:30000});
+  const [[resumen]]=await admin.query(`SELECT COUNT(*) n, COALESCE(SUM(a.monto),0) total FROM cxp_pago_aplicaciones a JOIN cxp_pagos p ON p.id=a.pago_id JOIN cxp_facturas f ON f.id=a.factura_id WHERE f.empresa_id=1 AND f.serie_norm='QA' AND f.numero_norm='05A' AND p.estado='REGISTRADO'`);
+  check('pago total luego del reverso',Number(resumen.n)===1 && Number(resumen.total)===112);
+  await page.screenshot({path:out+'/pago-total.png',fullPage:true});result.screenshots.push('pago-total.png');
   const limited=await browser.newContext(); await limited.addCookies([{name:'sitsa_session',value:await token(92,'limitado_qa','Contabilidad',false),url:'http://127.0.0.1:3159'}]);
   const denied=await limited.request.post('http://127.0.0.1:3159/api/empresas/qa/contabilidad/cxp/pagos?entidad=5',{data:{}});check('sin permiso no registra pago',denied.status()===403);
   const other=await limited.request.get('http://127.0.0.1:3159/api/empresas/qb/contabilidad/cxp/facturas?entidad=7');check('aislamiento empresa',other.status()===403);
