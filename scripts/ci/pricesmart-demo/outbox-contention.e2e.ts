@@ -14,6 +14,7 @@ import { createTmsLinker } from "../../../src/lib/integrations/pricesmart/lab-de
 import { createLinkOutboxHandler } from "../../../src/lib/integrations/pricesmart/lab-demo/outbox-link-handler";
 import { OutboxDispatcher, type OutboxPolicy } from "../../../src/lib/integrations/pricesmart/outbox";
 import { mariaDbOutboxStore } from "../../../src/lib/integrations/pricesmart/outbox-mariadb";
+import { runCooperatively } from "./cooperative-stop";
 import { connect, empresas, labKey, post, scopeFull, uid, type Key, type Row } from "./e2e-support";
 
 let ctx: Awaited<ReturnType<typeof connect>>;
@@ -63,17 +64,14 @@ describe("PRICESMART CIERRE-03 contención del reclamo de la outbox (MariaDB rea
       const ids = Array.from({ length: ORDERS }, () => uid()); all.push(...ids);
       await withoutMapping(async () => { for (const id of ids) expect((await post("a", id)).status).toBe(202); });
       await dueNowQuiet(ids);
-      let stop = false;
-      const adminNoise = (async () => { while (!stop) { await dueNowQuiet(ids); await new Promise((r) => setTimeout(r, 2)); } })();
-      try {
-        const dispatchers = Array.from({ length: DISPATCHERS }, () => new OutboxDispatcher(store(), handler as never, POLICY));
-        await Promise.all(dispatchers.map(async (d) => {
-          for (const deadline = Date.now() + 25000; Date.now() < deadline;) {   // hasta que la ronda termine (cota de tiempo, no de vueltas: un reintento del almacén no debe truncar el trabajo)
-            try { await d.runOnce(); } catch (e) { const x = e as { code?: string; driverCode?: string; stage?: string }; rejected.push(`${x.code}/${x.driverCode ?? "-"}@${x.stage ?? "-"}`); }
-            if (!(await open(ids))) return; await new Promise((r) => setTimeout(r, 5)); await dueNowQuiet(ids);
-          }
-        }));
-      } finally { stop = true; await adminNoise; }   // el escritor administrativo se detiene aunque falle un despachador o una aserción
+      // F-C03-03: parada COOPERATIVA (ver cooperative-stop.ts, con prueba unitaria): un fallo detiene a los demás y se espera a TODAS las tareas (despachadores y escritor administrativo) antes de continuar.
+      const dispatchers = Array.from({ length: DISPATCHERS }, () => new OutboxDispatcher(store(), handler as never, POLICY));
+      await runCooperatively(dispatchers.map((d) => async (s) => {
+        for (const deadline = Date.now() + 25000; !s.stopped && Date.now() < deadline;) {   // hasta que la ronda termine (cota de tiempo, no de vueltas: un reintento del almacén no debe truncar el trabajo)
+          try { await d.runOnce(); } catch (e) { const x = e as { code?: string; driverCode?: string; stage?: string }; rejected.push(`${x.code}/${x.driverCode ?? "-"}@${x.stage ?? "-"}`); }
+          if (!(await open(ids))) return; await new Promise((r) => setTimeout(r, 5)); await dueNowQuiet(ids);
+        }
+      }), async (s) => { while (!s.stopped) { await dueNowQuiet(ids); await new Promise((r) => setTimeout(r, 2)); } });
     }
     const histogram = Object.entries(rejected.reduce<Record<string, number>>((m, k) => { m[k] = (m[k] ?? 0) + 1; return m; }, {})).map(([k, n]) => `${k}×${n}`);
     expect(histogram, `runOnce rechazó por contención: ${histogram.join(", ")}`).toEqual([]);
