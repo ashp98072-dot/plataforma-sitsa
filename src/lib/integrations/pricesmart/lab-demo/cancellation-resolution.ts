@@ -10,11 +10,13 @@ import { assessCancellation } from '../tms-contract-proposal';
 //  · Todo se acota por empresa Y solicitud (nunca por un identificador suelto).
 export const CANCELLATION_RESOLUTIONS = ['EXECUTED', 'NOT_EXECUTED'] as const;
 export type CancellationResolution = typeof CANCELLATION_RESOLUTIONS[number];
-export type ResolveCancellationResult = 'RESOLVED' | 'ALREADY_RESOLVED' | 'NOT_FOUND' | 'NOT_REQUESTED' | 'STATE_CONFLICT' | 'NOTE_REQUIRED' | 'INVALID';
+export type ResolveCancellationResult = 'RESOLVED' | 'ALREADY_RESOLVED' | 'NOT_FOUND' | 'NOT_REQUESTED' | 'STATE_CONFLICT' | 'NOTE_REQUIRED' | 'INVALID' | 'BLOCKED';
 export const NOTE_MAX = 300;
 
-export type ResolveCancellationDeps = { pool: Pool; schema: string; auditTx?: typeof registrarAuditoriaTx };
-export type ResolveCancellationInput = { empresaId: number; solicitudId: number; resolution: CancellationResolution; usuario: string; note?: string | null };
+/** `antesDeConfirmar` (CIERRE-02): última comprobación DENTRO de la transacción; si devuelve false → rollback y BLOCKED (p. ej. empezó una restauración del sandbox). */
+export type ResolveCancellationDeps = { pool: Pool; schema: string; auditTx?: typeof registrarAuditoriaTx; antesDeConfirmar?: () => boolean | Promise<boolean> };
+/** `contexto` (CIERRE-02): modo y sandbox de la compuerta de Operaciones, añadidos a la auditoría para distinguir la evidencia del laboratorio de la de homologación. */
+export type ResolveCancellationInput = { empresaId: number; solicitudId: number; resolution: CancellationResolution; usuario: string; note?: string | null; contexto?: string };
 
 export async function resolveCancellation(deps: ResolveCancellationDeps, input: ResolveCancellationInput): Promise<ResolveCancellationResult> {
   const { pool, schema } = deps; const auditTx = deps.auditTx ?? registrarAuditoriaTx;
@@ -43,7 +45,8 @@ export async function resolveCancellation(deps: ResolveCancellationDeps, input: 
         [input.resolution, usuario, input.resolution === 'NOT_EXECUTED' ? note : (note || null), input.empresaId, input.solicitudId]);
       if (done.affectedRows !== 1) { await conn.rollback(); active = false; return 'ALREADY_RESOLVED'; }
       await auditTx(conn, { empresaId: input.empresaId, usuario, accion: 'pricesmart_cancelacion_resuelta', modulo: 'tms',
-        detalle: `Operaciones resolvió la cancelación pedida por PriceSmart de la solicitud TMS #${input.solicitudId}: ${input.resolution === 'EXECUTED' ? 'ejecutada (el TMS ya la refleja)' : 'NO ejecutada'}.` });
+        detalle: `Operaciones resolvió la cancelación pedida por PriceSmart de la solicitud TMS #${input.solicitudId}: ${input.resolution === 'EXECUTED' ? 'ejecutada (el TMS ya la refleja)' : 'NO ejecutada'}.${input.contexto ? ` ${input.contexto}` : ''}`.slice(0, 500) });
+      if (deps.antesDeConfirmar && !(await deps.antesDeConfirmar())) { await conn.rollback(); active = false; return 'BLOCKED'; }
       await conn.commit(); active = false;
       return 'RESOLVED';
     } catch (error) {
