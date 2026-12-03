@@ -34,4 +34,9 @@ describe('comparación candidata, jamás definitiva',()=>{
   expect(()=>compararSintetico(a,Array.from({length:LIMITES.movimientos+1},(_,i)=>mov(`B${i}`)),[])).toThrow('entradas');
   expect(()=>compararSintetico(a,[],Array.from({length:LIMITES.mayor+1},(_,i)=>l(`M${i}`)))).toThrow('entradas');
  });
+ it('procesa el máximo de entradas con coincidencias diferenciadas',()=>{
+  const banco=Array.from({length:LIMITES.movimientos},(_,i)=>mov(`B${i}`,`${i+1}.00`,{referencia:`R${i}`}));
+  const lineas=Array.from({length:LIMITES.mayor},(_,i)=>l(`M${i}`,`${i+1}.00`,`R${i}`));
+  const r=compararSintetico(a,banco,lineas);expect(r.resultados).toHaveLength(2000);expect(r.conflictosMayor).toEqual([]);expect(r.mayorSinCandidato).toEqual([]);expect(r.resultados[1999].candidatos).toEqual(['M1999']);
+ });
 });
