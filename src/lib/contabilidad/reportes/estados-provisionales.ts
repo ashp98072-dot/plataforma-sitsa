@@ -19,6 +19,7 @@ export function calcularEstadosProvisionales(cuentas: CuentaEstado[], clasificac
   }
   const totales = Object.fromEntries(GRUPOS.map((g) => [g, BigInt(0)])) as Record<GrupoEstado, bigint>;
   const vistos = new Set<number>();
+  let diferenciaOrigen = BigInt(0);
   for (const c of cuentas) {
     if (!Number.isSafeInteger(c.cuentaId) || c.cuentaId <= 0 || vistos.has(c.cuentaId)) throw new Error('Cuenta inválida o duplicada.');
     vistos.add(c.cuentaId);
@@ -26,9 +27,11 @@ export function calcularEstadosProvisionales(cuentas: CuentaEstado[], clasificac
     if (!grupo) throw new Error('Falta clasificación explícita de una cuenta.');
     if (!/^(?:0|[1-9]\d*)(?:\.\d{1,2})?$/.test(c.debe) || !/^(?:0|[1-9]\d*)(?:\.\d{1,2})?$/.test(c.haber)) throw new Error('Movimiento inválido.');
     const debe = aCentavos(c.debe), haber = aCentavos(c.haber);
+    diferenciaOrigen += debe - haber;
     totales[grupo] += grupo === 'ACTIVO' || grupo === 'GASTO' ? debe - haber : haber - debe;
   }
   if (grupos.size !== vistos.size) throw new Error('La clasificación contiene cuentas sin datos.');
+  if (diferenciaOrigen !== BigInt(0)) throw new Error('El origen no cuadra.');
   return {
     etiqueta: 'SIMULACIÓN PROVISIONAL: no homologada ni autorizada para operación.',
     grupos: Object.fromEntries(GRUPOS.map((g) => [g, deCentavos(totales[g])])) as Record<GrupoEstado, string>,
