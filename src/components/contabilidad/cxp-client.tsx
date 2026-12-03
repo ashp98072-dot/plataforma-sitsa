@@ -6,6 +6,7 @@ import { CxpAntiguedad } from "@/components/contabilidad/cxp-antiguedad";
 import { CxpEstadoCuenta } from "@/components/contabilidad/cxp-estado-cuenta";
 import { CxpIntegridad } from "@/components/contabilidad/cxp-integridad";
 import { CxpSituacionFactura } from "@/components/contabilidad/cxp-situacion-factura";
+import { CxpPrepararCompra } from "@/components/contabilidad/cxp-preparar-compra";
 import type { DesgloseFacturaLectura } from "@/lib/contabilidad/cxp/saldo-lectura";
 
 type Entidad = { id: number; codigo: string; nombre: string; activa: number };
@@ -77,7 +78,7 @@ export function CxpClient({ slug, puedeVer, puedeRegistrar, puedeAnular, puedeVe
         {puedeVer && <button type="button" className={boton} aria-pressed={vista === "integridad"} onClick={() => setVista("integridad")}>Integridad</button>}
         {puedeVerBitacora && <button type="button" className={boton} aria-pressed={vista === "bitacora"} onClick={() => setVista("bitacora")}>Bitácora</button>}
       </div>
-      {vista === "facturas" && puedeVer && <Facturas key={`f${entidadId}`} slug={slug} entidadId={entidadId} puedeRegistrar={puedeRegistrar} puedeAnular={puedeAnular} />}
+      {vista === "facturas" && puedeVer && <Facturas key={JSON.stringify([slug, entidadId])} slug={slug} entidadId={entidadId} puedeRegistrar={puedeRegistrar} puedeAnular={puedeAnular} />}
       {vista === "pagos" && puedeVerPagos && <Pagos key={`g${entidadId}`} slug={slug} entidadId={entidadId} puedeRegistrar={puedeRegistrarPago} puedeReversar={puedeReversarPago} />}
       {vista === "estado" && puedeVer && <CxpEstadoCuenta key={`e${entidadId}-${proveedorConsulta ?? ""}`} slug={slug} entidadId={entidadId} proveedorInicial={proveedorConsulta} />}
       {vista === "integridad" && puedeVer && <CxpIntegridad key={`i${entidadId}`} slug={slug} entidadId={entidadId} onConsultarProveedor={id=>{ setProveedorConsulta(id); setVista("estado"); }} />}
@@ -137,6 +138,7 @@ function Facturas({ slug, entidadId, puedeRegistrar, puedeAnular }: { slug: stri
   const seleccionables = proveedores.filter(p => p.activo);
 
   return <section className="space-y-4">
+    <CxpPrepararCompra slug={slug} entidadId={entidadId} />
     {error && <p role="alert" className="text-sm text-red-500">{error}</p>}
     {msg && <p role="status" className="text-sm text-emerald-400">{msg}</p>}
     {puedeRegistrar && <fieldset disabled={busy} className="space-y-2 rounded border border-[var(--border)] p-3">

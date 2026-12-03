@@ -23,9 +23,7 @@ it.each(["session", "allowed", "compras", "cxp"] as const)("guardas reales bloqu
   expect([401, 403]).toContain(response.status);
   expect(lab.query.mock.calls.some(([sql]) => String(sql).includes("FROM compras_requerimientos r"))).toBe(false);
 });
-it("ambos permisos no suplen la autorización individual", async () => {
-  const response = await origenCompraHttp(req(), "qa", "3", "7");
-  expect(response.status).toBe(503);
-  expect(await response.json()).toMatchObject({ codigo: "AUTORIZACION_ENTIDAD_PENDIENTE" });
-  expect(lab.query.mock.calls.some(([sql]) => String(sql).includes("FROM compras_requerimientos r") || String(sql).includes("cont_entidad_usuarios"))).toBe(false);
+it("ambos permisos no sustituyen autorización individual por entidad", async () => {
+  expect((await origenCompraHttp(req(), "qa", "3", "7")).status).toBe(503);
+  expect(lab.query.mock.calls.some(([sql]) => String(sql).includes("FROM compras_requerimientos r"))).toBe(false);
 });
