@@ -1,7 +1,7 @@
 name: MIL-CONT-04 laboratorio aislado
 on:
   push:
-    branches: ['codex/mil-cont04-fase1-laboratorio']
+    branches: ['codex/mil-cont04-fase1-laboratorio', 'codex/milenium-integracion-consolidada']
   workflow_dispatch:
 permissions:
   contents: read

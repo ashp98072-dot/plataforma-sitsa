@@ -1,7 +1,7 @@
 name: MIL-CONT-05C bancos y laboratorio sintetico
 on:
   push:
-    branches: ['codex/mil-cont05c-bancos-conciliacion']
+    branches: ['codex/mil-cont05c-bancos-conciliacion', 'codex/milenium-integracion-consolidada']
   workflow_dispatch:
 permissions:
   contents: read

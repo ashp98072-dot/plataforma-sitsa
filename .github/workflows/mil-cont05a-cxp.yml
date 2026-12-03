@@ -1,7 +1,7 @@
 name: MIL-CONT-05A CxP piloto sintético
 on:
   push:
-    branches: ['codex/mil-cont05a-cxp-piloto']
+    branches: ['codex/mil-cont05a-cxp-piloto', 'codex/milenium-integracion-consolidada']
   workflow_dispatch:
 permissions:
   contents: read

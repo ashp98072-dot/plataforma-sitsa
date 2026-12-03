@@ -1,7 +1,7 @@
 name: MIL-CONT-05B reportes contables
 on:
   push:
-    branches: ['codex/mil-cont05b-contabilidad-general']
+    branches: ['codex/mil-cont05b-contabilidad-general', 'codex/milenium-integracion-consolidada']
   workflow_dispatch:
 permissions:
   contents: read
