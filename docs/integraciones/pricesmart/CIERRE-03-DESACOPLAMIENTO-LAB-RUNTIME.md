@@ -148,6 +148,24 @@ Reglas (se imponen con `boundaries.test.ts`, E0/E1): R1 ningún OP importa `lab-
 
 **Ninguna etapa depende de respuestas de PriceSmart.** Las decisiones D02–D15 afectan al *contenido* del contrato (campos, estados, autenticación), no a la estructura de carpetas ni a quién importa a quién. Lo que sí espera integración interna de #715–#717 son E3–E6.
 
+### Estado de implementación (rama `pricesmart-cierre-03-diseno`; ver SHA final en el informe de la rama)
+Estados según CLAUDE.md §10: IMPLEMENTADO ≠ VERIFICADO TÉCNICAMENTE ≠ PROBADO ≠ APROBADO PARA PRODUCCIÓN. Ninguna etapa está aprobada para producción.
+
+| Etapa | Estado | Qué se implementó (archivos) |
+|---|---|---|
+| E0 | IMPLEMENTADO, verificado técnicamente en CI | `scripts/ci/pricesmart-boundaries/scan.mjs`: inventario automatizado (76 archivos, 184 aristas) con informe JSON como artefacto. Encontró 2 dependencias que el análisis manual no había listado: **D14** `lab-demo/ops-view.ts → composition.ts` (la vista operativa que usan las rutas importa `labDemoGate`) y **D15** `lab-demo/tms-link.ts → contract.ts`. |
+| E1 | IMPLEMENTADO, verificado técnicamente | `src/lib/integrations/pricesmart/boundaries.test.ts`: bloquea violaciones NUEVAS de R1/R3/R5/R6/R7; la deuda existente (D1–D3, D14, D15 y 5 menciones de bandera R7) está enumerada con motivo y etapa; una entrada obsoleta también falla (la deuda solo baja). |
+| E2 | IMPLEMENTADO, verificado técnicamente | `lab-demo/autoinstall.ts` importa `installPriceSmartHandler` de `../runtime-state` (mismo singleton en `globalThis`): el ciclo `runtime ↔ autoinstall` desaparece (la entrada R3 de la deuda se borró en el mismo cambio). |
+| E7 | IMPLEMENTADO | `.github/workflows/pricesmart-boundaries.yml` (job ligero: inventario, guarda, huellas, runtime DISABLED, pruebas unitarias de PriceSmart, `tsc`); `pricesmart-sandbox-host.yml` ya no se dispara por `*.test.ts` ni `__tests__/` de PriceSmart (no entran en el artefacto que construye el instalador); `pricesmart-lab.yml` también se dispara por `scripts/ci/pricesmart-boundaries/**`. Los cambios de código de producción, incluido `lab-demo/`, siguen disparando ambos (el lab se compila en el artefacto; P7). |
+| E3–E6, E8 | NO implementadas | Esperan la integración interna de #715–#717 (E3–E6) y la decisión P7 (E8). |
+
+**Garantías de contrato implementadas (§12):**
+- **Guarda de rutas y contratos:** `scripts/ci/pricesmart-boundaries/contract-guard.mjs` + `contract-manifest.json` (sha256 con saltos de línea normalizados de 71 archivos: rutas M2M y de diagnóstico, OpenAPI, Postman, SQL, `infra/pricesmart-sandbox/**`, `scripts/ci/pricesmart-homologation/**`, DDL de api06a/api11; y los métodos HTTP de las 8 rutas). `contract-guard.test.ts` falla si algo cambia; un cambio intencional regenera el manifiesto y queda visible en el diff. El manifiesto se generó sobre el contenido idéntico al de `main` (`git diff 8266dac0c` vacío en esas rutas).
+- **Runtime DISABLED por HTTP:** `runtime-disabled.test.ts` invoca los manejadores REALES de las tres rutas M2M con `Request`/`Response` reales: sin bandera, con `NODE_ENV=production`, con la bandera de laboratorio **en producción** y con un valor incorrecto de la bandera → 503 `DISABLED`, cuerpo exacto `{code, correlationId}`, cabeceras `no-store`/`nosniff`, sin instalar manejador; un manejador que falla no filtra detalle.
+- **E2E dorado:** `scripts/ci/pricesmart-demo/golden-responses.e2e.ts` (en `DEFAULT_FILES` de `run-linux.mjs`) envía 11 solicitudes fijas a las rutas reales y compara las respuestas normalizadas con `golden/responses.golden.json`. **Limitación:** el archivo dorado se generó con el código de ESTA rama (ejecución 47183367594), no con `main`; las únicas diferencias de código de producción respecto de `main` son el almacén de la outbox (solo difiere ante fallos) y el import de E2. Lo que protege es el desacoplamiento futuro (E3–E6) frente a este punto de partida.
+
+Decisiones recibidas: **P2** se conserva la instalación existente (perezosa); **P7** sigue pendiente (no se excluye el laboratorio del artefacto hasta acreditar impacto); **P9** MariaDB 11.8.9 es el objetivo, no se añade errno 1959 ni se modifica #717.
+
 ## 12. Garantía de que los contratos actuales NO cambian y cómo se comprueba
 
 Contratos que no pueden alterarse: (a) API M2M (`/api/integrations/pricesmart/v1/orders…`: rutas, métodos, códigos, cabeceras, cuerpos, `503 DISABLED` por defecto); (b) esquema de laboratorio `lab-demo-1` y el diccionario; (c) rutas de Operaciones y KPI (`empresas/[slug]/tms/solicitudes-clientes/pricesmart/*`); (d) OpenAPI/Postman de homologación; (e) esquema SQL y privilegios (`ROLE_POLICY`).
