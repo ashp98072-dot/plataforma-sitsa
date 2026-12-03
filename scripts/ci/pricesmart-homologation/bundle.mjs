@@ -321,6 +321,138 @@ export async function executeBundle(conn, bundle, secrets, options = {}) {
   return { schema, accounts: ROLES.map((role) => bundle.names[ROLE_USER[role]]), tables: bundle.ddl.length, state: 'APPLIED', tmsSchema: tmsSchema?.map(({ file, applied, alreadyApplied, knownNonSql, pendingAtEnd, deferred, blocking }) => ({ file, applied, alreadyApplied, knownNonSql, pendingAtEnd, deferred, blocking })) ?? null, complete: false };   // «aplicado» NO es «completo»: falta `finalize`
 }
 
+/**
+ * CIERRE-02C — ACTUALIZACIÓN de un sandbox aprovisionado por el PR #709 (tres cuentas; marcador sin `account:ops`) para añadir la cuenta de Operaciones.
+ * Una instalación LIMPIA no demuestra compatibilidad de actualización: esto es lo que cubre el CI con el instalador real de `main`.
+ *  · FALLA CERRADO: solo sobre un sandbox propio y COMPLETO (preflight); jamás sobre una base ajena ni con una cuenta de Operaciones sin procedencia.
+ *  · Amplía el CHECK del marcador (se localiza por su cláusula, se elimina y se vuelve a crear con `account:ops`): la tabla es del propio sandbox, nunca producción.
+ *  · Idempotente y reanudable: un fallo deja el marcador `account:ops` en FAILED/STARTED y la siguiente ejecución recrea SOLO la cuenta que este paquete creó.
+ *  · La contraseña llega por variable de sesión (nunca en el texto de las sentencias) y no se conceden más privilegios que `ROLE_POLICY.ops`.
+ */
+export async function upgradeOps(conn, names, password, options = {}) {
+  const cut = typeof options.cut === 'function' ? options.cut : () => {};   // SOLO CI: SIGKILL simulado en un punto exacto (inerte si no se define; ver provision.mjs)
+  if (typeof password !== 'string' || !SECRET_RE.test(password)) fail('SECRETS_INCOMPLETE');
+  const before = await preflightProvision(conn, names);
+  if (before.state !== 'COMPLETE') throw new ProvisioningError('STATE_NOT_COMPLETE', { state: before.state, steps: before.steps, hint: 'la actualización solo opera sobre un sandbox propio y completo' });
+  const schema = names.schema; const user = names.opsUser; const marker = before.steps['account:ops'];
+  const exists = await accountExists(conn, user);
+  if (exists && marker === undefined) throw new ProvisioningError('ORPHAN_ACCOUNT', { account: user, hint: 'la cuenta de Operaciones existe sin procedencia: NO se toca' });
+  // H-01: «completo» es la CONJUNCIÓN de procedencia COMPLETE + cuenta + CHECK ampliado + privilegios EFECTIVOS exactos. Cualquier otra combinación (cuenta huérfana a medias, marcador STARTED/FAILED, privilegios parciales o de más) se repara.
+  const check = await stepCheckState(conn, schema);
+  const privileges = exists ? await privilegeDiff(conn, names, 'ops') : null;
+  const reasons = [];
+  if (marker !== 'COMPLETE') reasons.push(`MARKER_${marker ?? 'ABSENT'}`);
+  if (!exists) reasons.push('ACCOUNT_MISSING'); else if (!privileges.exact) reasons.push('PRIVILEGES_MISMATCH');
+  if (check.state !== 'WIDE') reasons.push(`CHECK_${check.state}`);
+  if (!reasons.length) return { state: 'ALREADY_UPGRADED', account: user, privileges: 'EXACT' };
+  // 1) CHECK del marcador: UNA sola sentencia ALTER (DROP + ADD juntos): MariaDB la aplica de forma atómica; si se interrumpe queda la restricción anterior o la nueva, nunca ninguna.
+  //    Un estado SIN restricción (restos de la versión anterior de esta actualización, que eliminaba y creaba por separado) se recupera añadiéndola: se valida contra las filas existentes.
+  let widened = false;
+  if (check.state !== 'WIDE') {
+    cut('antes-alter');
+    const add = `CHECK (step IN (${STEP_CHECK_LIST}))`; const table = `${q(schema)}.${q(PROVISION_TABLE)}`;
+    if (check.state === 'NARROW') {
+      const next = check.name === STEP_CHECK_NAME ? `${STEP_CHECK_NAME}_v2` : STEP_CHECK_NAME;   // un mismo nombre en DROP y ADD de la misma sentencia no es portable
+      await conn.query(`ALTER TABLE ${table} DROP CONSTRAINT ${q(check.name)}, ADD CONSTRAINT ${q(next)} ${add}`);
+    } else await conn.query(`ALTER TABLE ${table} ADD CONSTRAINT ${q(STEP_CHECK_NAME)} ${add}`);
+    if ((await stepCheckState(conn, schema)).state !== 'WIDE') fail('STEP_CHECK_NOT_WIDENED');
+    widened = true; cut('tras-alter');
+  }
+  // 2) cuenta: la procedencia se anota ANTES de tocar la cuenta (STARTED); la cuenta propia se recrea desde cero (DROP USER revoca todo privilegio parcial o sobrante)
+  await markStep(conn, schema, 'account:ops', 'STARTED'); cut('tras-marca');
+  try {
+    if (exists) await conn.query(`DROP USER IF EXISTS ${q(user)}@${q(ACCOUNT_HOST)}`);
+    await conn.query(`SET ${PASSWORD_VARIABLE.ops} = ?`, [password]);
+    for (const s of createUser(names, 'ops', PASSWORD_VARIABLE.ops)) await conn.query(s);
+    await conn.query(`SET ${PASSWORD_VARIABLE.ops} = NULL`); cut('tras-crear-cuenta');
+    const grants = [...grantStatements(names, 'ops', 'core'), ...grantStatements(names, 'ops', 'ensured')];
+    for (let i = 0; i < grants.length; i++) { await conn.query(grants[i]); if (i === Math.floor(grants.length / 2)) cut('tras-grant-parcial'); }
+    cut('tras-grants');
+    const diff = await privilegeDiff(conn, names, 'ops');   // COMPLETE solo si los privilegios EFECTIVOS son exactamente los de ROLE_POLICY.ops
+    if (!diff.exact) throw new ProvisioningError('OPS_PRIVILEGES_MISMATCH', { missing: diff.missing.slice(0, 20), extra: diff.extra.slice(0, 20) });
+    cut('tras-verificacion');
+    await markStep(conn, schema, 'account:ops', 'COMPLETE');
+  } catch (error) {
+    try { await conn.query(`SET ${PASSWORD_VARIABLE.ops} = NULL`); await markStep(conn, schema, 'account:ops', 'FAILED', failureDetail(error)); } catch { /* el diagnóstico no debe ocultar el error original */ }
+    throw error;
+  }
+  return { state: 'UPGRADED', account: user, checkWidened: widened, reasons, privileges: 'EXACT' };
+}
+
+export const STEP_CHECK_NAME = 'ck_homolog_step';
+const STEP_CHECK_LIST = "'bootstrap','finalize','account:app','account:worker','account:monitor','account:ops'";
+/**
+ * Estado de las restricciones CHECK del marcador, validando la EXPRESIÓN COMPLETA (no la mera presencia de `account:ops`/`account:monitor`): WIDE (los 6 pasos exactos), NARROW (los 5 de #709), ABSENT (sin restricción de `step`).
+ * Toda restricción de la tabla debe ser exactamente la de `step` o la de `state` (`STARTED`,`COMPLETE`,`FAILED`); cualquier otra, una de `step` con elementos de más o de menos, duplicada o una de `state` alterada → falla cerrado SIN tocar nada.
+ */
+export async function stepCheckState(conn, schema) {
+  const [rows] = await conn.query('SELECT CONSTRAINT_NAME AS name, CHECK_CLAUSE AS clause FROM information_schema.CHECK_CONSTRAINTS WHERE CONSTRAINT_SCHEMA = ? AND TABLE_NAME = ?', [schema, PROVISION_TABLE]);
+  const kinds = rows.map((c) => ({ name: String(c.name), clause: String(c.clause), ...classifyCheckClause(String(c.clause)) }));
+  const other = kinds.find((k) => k.kind === 'OTHER'); if (other) throw new ProvisioningError('CHECK_UNEXPECTED', { name: other.name, clause: other.clause.slice(0, 200) });
+  const steps = kinds.filter((k) => k.kind === 'STEP'); const states = kinds.filter((k) => k.kind === 'STATE');
+  if (steps.length > 1 || states.length > 1) fail('STEP_CHECK_AMBIGUOUS');
+  const badStep = steps.find((k) => k.shape === 'UNKNOWN'); if (badStep) throw new ProvisioningError('STEP_CHECK_UNRECOGNIZED', { name: badStep.name, clause: badStep.clause.slice(0, 200) });
+  const badState = states.find((k) => k.shape !== 'EXACT'); if (badState) throw new ProvisioningError('STATE_CHECK_UNRECOGNIZED', { name: badState.name, clause: badState.clause.slice(0, 200) });
+  if (states.length === 0) fail('STATE_CHECK_MISSING');   // la restricción de `state` no es de esta actualización: su ausencia no se «repara» aquí
+  if (steps.length === 0) return { state: 'ABSENT', name: null };
+  return { state: steps[0].shape, name: steps[0].name };   // WIDE | NARROW
+}
+const STEP_ITEMS_NARROW = ['bootstrap', 'finalize', 'account:app', 'account:worker', 'account:monitor']; const STEP_ITEMS_WIDE = [...STEP_ITEMS_NARROW, 'account:ops']; const STATE_ITEMS = ['STARTED', 'COMPLETE', 'FAILED'];
+/** Clasifica una cláusula CHECK por su EXPRESIÓN: `col in ('a','b',…)` con exactamente los elementos esperados (sin otros, sin repetidos, sin conectores AND/OR, sin otras columnas). El orden es indiferente. */
+export function classifyCheckClause(clause) {
+  const m = /^\s*\(?\s*`(step|state)`\s+in\s*\(\s*((?:'[^'`()]*'\s*,\s*)*'[^'`()]*')\s*\)\s*\)?\s*$/i.exec(clause);
+  if (!m) return { kind: 'OTHER', shape: 'UNKNOWN' };
+  const items = [...m[2].matchAll(/'([^']*)'/g)].map((x) => x[1]); const sameSet = (want) => items.length === want.length && new Set(items).size === items.length && want.every((w) => items.includes(w));
+  if (m[1].toLowerCase() === 'state') return { kind: 'STATE', shape: sameSet(STATE_ITEMS) ? 'EXACT' : 'UNKNOWN' };
+  return { kind: 'STEP', shape: sameSet(STEP_ITEMS_WIDE) ? 'WIDE' : sameSet(STEP_ITEMS_NARROW) ? 'NARROW' : 'UNKNOWN' };
+}
+
+/** Privilegios EFECTIVOS esperados de un rol, como claves canónicas (tabla completa `T:`, columna `C:`). Derivados de ROLE_POLICY: la única fuente. */
+export function expectedPrivilegeKeys(role) {
+  const keys = new Set();
+  for (const [table, specs] of Object.entries(ROLE_POLICY[role] ?? fail('INVALID_ROLE'))) for (const spec of specs) {
+    const m = /^([A-Z]+)(?:\(([a-z0-9_,]+)\))?$/.exec(spec) ?? fail('INVALID_POLICY');
+    if (m[2] === undefined) keys.add(`T:${table}:${m[1]}`); else for (const column of m[2].split(',')) keys.add(`C:${table}:${column}:${m[1]}`);
+  }
+  return keys;
+}
+/** Privilegios EFECTIVOS de la cuenta (information_schema), como las mismas claves. Cualquier privilegio global, de esquema, ajeno al esquema del sandbox o con GRANT OPTION se marca (`G:`, `S:`, `X:`, `OPT:`) y por tanto cuenta como sobrante. */
+export async function effectivePrivilegeKeys(conn, names, role) {
+  const grantee = `'${names[ROLE_USER[role]]}'@'${ACCOUNT_HOST}'`; const keys = new Set(); const own = names.schema;
+  const [globals] = await conn.query('SELECT PRIVILEGE_TYPE AS type, IS_GRANTABLE AS grantable FROM information_schema.USER_PRIVILEGES WHERE GRANTEE = ? AND PRIVILEGE_TYPE <> \'USAGE\'', [grantee]);
+  for (const r of globals) keys.add(`G:${r.type}`);
+  const [schemas] = await conn.query('SELECT TABLE_SCHEMA AS s, PRIVILEGE_TYPE AS type FROM information_schema.SCHEMA_PRIVILEGES WHERE GRANTEE = ?', [grantee]);
+  for (const r of schemas) keys.add(`S:${r.s}:${r.type}`);
+  const [tables] = await conn.query('SELECT TABLE_SCHEMA AS s, TABLE_NAME AS t, PRIVILEGE_TYPE AS type, IS_GRANTABLE AS grantable FROM information_schema.TABLE_PRIVILEGES WHERE GRANTEE = ?', [grantee]);
+  for (const r of tables) { keys.add(r.s === own ? `T:${r.t}:${r.type}` : `X:${r.s}.${r.t}:${r.type}`); if (String(r.grantable).toUpperCase() === 'YES') keys.add(`OPT:${r.s}.${r.t}`); }
+  const [columns] = await conn.query('SELECT TABLE_SCHEMA AS s, TABLE_NAME AS t, COLUMN_NAME AS c, PRIVILEGE_TYPE AS type, IS_GRANTABLE AS grantable FROM information_schema.COLUMN_PRIVILEGES WHERE GRANTEE = ?', [grantee]);
+  for (const r of columns) { keys.add(r.s === own ? `C:${r.t}:${r.c}:${r.type}` : `X:${r.s}.${r.t}.${r.c}:${r.type}`); if (String(r.grantable).toUpperCase() === 'YES') keys.add(`OPT:${r.s}.${r.t}.${r.c}`); }
+  // Lo que information_schema NO enseña por tabla: roles SQL, rol por omisión, rutinas (EXECUTE), paquetes, PROXY y privilegios heredados de PUBLIC. SHOW GRANTS es la vista completa de la cuenta: toda línea fuera de las dos formas esperadas
+  // (`GRANT USAGE ON *.*` y `GRANT <privilegios> ON `bd`.`tabla``, ambas sin GRANT OPTION) es un sobrante.
+  const [lines] = await conn.query(`SHOW GRANTS FOR ${q(names[ROLE_USER[role]])}@${q(ACCOUNT_HOST)}`);
+  for (const row of lines) {
+    const line = String(Object.values(row)[0] ?? '').replace(/\s+IDENTIFIED\s+(BY|VIA|WITH)\b.*$/is, '');   // nunca se registra el verificador de la contraseña
+    const usage = /^GRANT USAGE ON \*\.\* TO \S+$/i.test(line); const table = /^GRANT .+ ON `[^`]+`\.`[^`]+` TO \S+$/i.test(line) && !/\bON\s+(PROCEDURE|FUNCTION|PACKAGE)\b/i.test(line);
+    if (!(usage || table) || /GRANT OPTION/i.test(line)) keys.add(`L:${line.slice(0, 90)}`);
+  }
+  const [mapped] = await conn.query('SELECT Role AS r FROM mysql.roles_mapping WHERE User = ? AND Host = ?', [names[ROLE_USER[role]], ACCOUNT_HOST]);
+  for (const r of mapped) keys.add(`R:${r.r}`);
+  const [defaults] = await conn.query('SELECT default_role AS d FROM mysql.user WHERE User = ? AND Host = ?', [names[ROLE_USER[role]], ACCOUNT_HOST]);
+  for (const r of defaults) if (r.d) keys.add(`DEFAULT_ROLE:${r.d}`);
+  const [procs] = await conn.query('SELECT Db AS d, Routine_name AS n, Routine_type AS t FROM mysql.procs_priv WHERE User = ? AND Host = ?', [names[ROLE_USER[role]], ACCOUNT_HOST]);
+  for (const r of procs) keys.add(`ROUTINE:${r.d}.${r.n}:${r.t}`);
+  try {   // PUBLIC (MariaDB ≥ 10.11): lo que conceda lo heredan TODAS las cuentas, también ésta
+    const [pub] = await conn.query('SHOW GRANTS FOR PUBLIC');
+    for (const row of pub) { const line = String(Object.values(row)[0] ?? ''); if (!/^GRANT USAGE ON \*\.\* TO [`']?PUBLIC[`']?\s*$/i.test(line)) keys.add(`PUBLIC:${line.slice(0, 90)}`); }
+  } catch (e) { if (![1064, 1141, 1133, 1396].includes(Number(e?.errno))) throw e; }   // servidor sin PUBLIC / sin concesiones: nada que heredar
+  return keys;
+}
+export async function privilegeDiff(conn, names, role) {
+  const want = expectedPrivilegeKeys(role); const have = await effectivePrivilegeKeys(conn, names, role);
+  const missing = [...want].filter((k) => !have.has(k)).sort(); const extra = [...have].filter((k) => !want.has(k)).sort();
+  return { exact: missing.length === 0 && extra.length === 0, missing, extra };
+}
+
 /** Privilegios TEMPORALES del paso de «esquema de ejecución» (el código del proyecto crea tablas con la cuenta de la aplicación): se conceden, se ejecuta el paso y se REVOCAN; los privilegios por tabla/columna no se tocan. */
 export function temporaryEnsureStatements(names) {
   const account = `${q(names.appUser)}@${q(ACCOUNT_HOST)}`;
@@ -507,7 +639,7 @@ export function renderOperacionesEnvTemplate(names, o = {}) {
   return [`# PRICESMART CIERRE-02B — plantilla de entorno del proceso de Operaciones del sandbox ${names.sandboxId}. FUERA del repositorio, root:pricesmart-ops 0640. Los valores <...> los genera \`provision.mjs init-ops-secrets\`.`,
     'NOVALVION_ENV=sandbox', `SANDBOX_ID=${names.sandboxId}`, `SANDBOX_ROOT=${root}/operaciones`, 'NEXT_TELEMETRY_DISABLED=1', 'DB_HOST=127.0.0.1', `DB_PORT=${dbPort}`, `DB_NAME=${names.schema}`, `DB_USER=${names.opsUser}`,
     'DB_PASSWORD=<sandbox:ID:64hex>', 'AUTH_SECRET=<ídem; DISTINTO del proceso M2M>', 'PORTAL_CREDENTIALS_KEY=<ídem>', 'CB2_PUBLIC_ORIGIN=https://localhost', 'EMPRESA_DOMINIOS={"localhost":"kt-monaco"}', `UPLOAD_DIR=${root}/operaciones/uploads`,
-    'PRICESMART_RUNTIME_MODE=DISABLED', 'PRICESMART_RUNTIME_ENVIRONMENT=sandbox', `PRICESMART_DB_SCHEMA=${names.schema}`].join('\n');
+    'PRICESMART_RUNTIME_MODE=DISABLED', 'PRICESMART_RUNTIME_ENVIRONMENT=sandbox', `PRICESMART_DB_SCHEMA=${names.schema}`, `PRICESMART_DB_RUNTIME_USER=${names.opsUser}`].join('\n');
 }
 
 /** Variables de entorno del sandbox: SOLO marcadores. El modo del runtime nace DISABLED y ninguna decisión figura como ratificada. */
