@@ -19,7 +19,6 @@ const DEUDA: Debt[] = [
   { rule: 'R7', from: `${PS}/homologation-sandbox.ts`, to: 'bandera de laboratorio', motivo: 'guarda de homologación que exige que la bandera NO esté (no la activa). Revisar en E6' },
   { rule: 'R7', from: `${PS}/homologation/providers.ts`, to: 'bandera de laboratorio', motivo: 'ídem: guarda. Revisar en E6' },
   { rule: 'R7', from: `${PS}/homologation/runtime.ts`, to: 'bandera de laboratorio', motivo: 'ídem: guarda. Revisar en E6' },
-  { rule: 'R3', from: `${PS}/lab-demo/autoinstall.ts <-> ${PS}/runtime.ts`, to: 'ciclo de importaciones', motivo: 'D1: ciclo runtime ↔ autoinstall. Lo corta E2 (esta entrada debe desaparecer en ese cambio)' },
 ];
 const k = (v: { rule: string; from: string; to: string }) => `${v.rule}|${v.from}|${v.to}`;
 const report = scanBoundaries(process.cwd());
