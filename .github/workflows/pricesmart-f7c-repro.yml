@@ -7,6 +7,8 @@ on:
     branches: [pricesmart-cierre-03-diseno]
     paths:
       - '.github/workflows/pricesmart-f7c-repro.yml'
+      - 'scripts/ci/pricesmart-demo/outbox-contention.e2e.ts'
+      - 'src/lib/integrations/pricesmart/outbox*.ts'
   workflow_dispatch:
     inputs:
       iterations:
