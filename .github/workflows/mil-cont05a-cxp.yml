@@ -1,0 +1,82 @@
+name: MIL-CONT-05A CxP piloto sintético
+on:
+  push:
+    branches: ['codex/mil-cont05a-cxp-piloto']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  cxp:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    services:
+      mariadb:
+        image: mariadb:11.8.9
+        env:
+          MARIADB_ALLOW_EMPTY_ROOT_PASSWORD: '1'
+          MARIADB_ROOT_HOST: '%'
+        ports: ['3407:3306']
+        options: >-
+          --health-cmd="healthcheck.sh --connect --innodb_initialized"
+          --health-interval=5s --health-timeout=5s --health-retries=20
+    steps:
+      - uses: actions/checkout@v4.2.2
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4.4.0
+        with:
+          node-version: '22'
+          cache: npm
+      - run: npm ci --no-audit --no-fund
+      - run: mkdir -p artifacts/mil-cont05a
+      - name: H-02 con dos conexiones MariaDB
+        env:
+          MIL05A_LAB: aislado-3407
+        run: node scripts/ci/mil-cont05a/h02.mjs
+      - name: Pagos, saldos y reportes MariaDB
+        env:
+          LIQ_TEST_DB_PORT: '3407'
+        run: npx vitest run src/lib/contabilidad/cxp/cxp-m3b1.db.test.ts src/lib/contabilidad/cxp/antiguedad.db.test.ts src/lib/contabilidad/cxp/estado-cuenta.db.test.ts --no-file-parallelism --reporter=default --reporter=json --outputFile=artifacts/mil-cont05a/pagos.json
+      - name: Exigir pruebas y rechazar omisiones
+        run: node scripts/ci/mil-cont05a/validar.mjs
+      - name: Conservar reportes
+        if: always()
+        uses: actions/upload-artifact@v4.6.2
+        with:
+          name: mil-cont05a-resultados
+          path: artifacts/mil-cont05a/
+          if-no-files-found: warn
+  navegador:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    services:
+      mariadb:
+        image: mariadb:11.8.9
+        env:
+          MARIADB_ALLOW_EMPTY_ROOT_PASSWORD: '1'
+          MARIADB_ROOT_HOST: '%'
+        ports: ['3407:3306']
+        options: >-
+          --health-cmd="healthcheck.sh --connect --innodb_initialized"
+          --health-interval=5s --health-timeout=5s --health-retries=20
+    steps:
+      - uses: actions/checkout@v4.2.2
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4.4.0
+        with:
+          node-version: '22'
+          cache: npm
+      - run: npm ci --no-audit --no-fund
+      - run: npm install --no-save --ignore-scripts playwright
+      - name: Recorrido autenticado sintetico
+        env:
+          MIL05A_E2E: aislado-3407
+        run: node scripts/ci/mil-cont05a/e2e-cxp.mjs
+      - name: Conservar evidencia incluso ante fallo
+        if: always()
+        uses: actions/upload-artifact@v4.6.2
+        with:
+          name: mil-cont05a-navegador
+          path: artifacts/mil-cont05a-e2e/
+          if-no-files-found: warn

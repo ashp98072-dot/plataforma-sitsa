@@ -3,9 +3,19 @@ import { readFileSync } from "node:fs";
 import mysql, { type Pool, type RowDataPacket } from "mysql2/promise";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 
-const state = vi.hoisted(() => ({ pool: null as Pool | null }));
+const state = vi.hoisted(() => ({ pool: null as Pool | null, perderRespuestaCommit: false }));
 vi.mock("@/lib/db", () => ({
-  getPool: () => state.pool,
+  getPool: () => state.perderRespuestaCommit ? {
+    query: (...args: Parameters<Pool["query"]>) => state.pool!.query(...args),
+    getConnection: async () => {
+      state.perderRespuestaCommit = false;
+      const conn = await state.pool!.getConnection();
+      return new Proxy(conn, { get(target, prop) {
+        if (prop === "commit") return async () => { await target.commit(); throw new Error("RESPUESTA_COMMIT_PERDIDA"); };
+        const v = Reflect.get(target, prop, target); return typeof v === "function" ? v.bind(target) : v;
+      } });
+    },
+  } : state.pool,
   query: async (sql: string, params: (string | number | boolean | Date | null)[] = []) => (await state.pool!.query(sql, params))[0],
 }));
 import { anularFactura, listarFacturas, obtenerFactura, registrarFactura } from "./facturas";
@@ -67,6 +77,9 @@ describe.skipIf(!port)("CxP M-3B1 pagos / MariaDB 11.8.9 SOLO LOCAL", () => {
       INSERT INTO cont_entidades VALUES(5,1,1),(6,1,1),(7,2,1);
       CREATE TABLE cont_cuentas(id INT PRIMARY KEY,empresa_id INT NOT NULL,entidad_id INT NULL,codigo VARCHAR(40) NOT NULL,nombre VARCHAR(200) NOT NULL,tipo VARCHAR(40) NOT NULL,activa TINYINT NOT NULL DEFAULT 1,UNIQUE KEY uq_c(empresa_id,entidad_id,id)) ENGINE=InnoDB;
       CREATE TABLE cont_cxp(id INT AUTO_INCREMENT PRIMARY KEY,empresa_id INT NOT NULL,proveedor VARCHAR(200) NOT NULL,monto DECIMAL(14,2) NOT NULL,saldo DECIMAL(14,2) NOT NULL) ENGINE=InnoDB;
+      CREATE TABLE cont_asientos(id INT PRIMARY KEY,empresa_id INT NOT NULL) ENGINE=InnoDB;
+      CREATE TABLE cont_asiento_detalle(id INT PRIMARY KEY,asiento_id INT NOT NULL) ENGINE=InnoDB;
+      CREATE TABLE movimientos_bancarios_sinteticos(id INT PRIMARY KEY,empresa_id INT NOT NULL) ENGINE=InnoDB;
       CREATE TABLE auditoria(id INT AUTO_INCREMENT PRIMARY KEY, empresa_id INT, usuario VARCHAR(100), accion VARCHAR(100), modulo VARCHAR(100), detalle TEXT) ENGINE=InnoDB;`);
     await ejecutarArchivo("migrate-2026-11-cxp-m3a-base.sql");
     await ejecutarArchivo("migrate-2026-11-cxp-m3b1-pagos.sql");
@@ -245,6 +258,18 @@ describe.skipIf(!port)("CxP M-3B1 pagos / MariaDB 11.8.9 SOLO LOCAL", () => {
   });
 
   describe("aislamiento por empresa/entidad y auditoría", () => {
+    it("commit confirmado con respuesta perdida se recupera por clave sin duplicar pago, asiento o banco", async () => {
+      const f = await nuevaFactura("COMMIT-INCIERTO", "100.00", "0.00");
+      const input = pago({ aplicaciones: [{ facturaId: f.id, monto: "50.00" }] });
+      const antes = await Promise.all(["cont_asientos", "cont_asiento_detalle", "movimientos_bancarios_sinteticos"].map(t => q(`SELECT COUNT(*) n FROM ${t}`)));
+      state.perderRespuestaCommit = true;
+      await expect(registrarPago(1, E1, actor, input)).rejects.toThrow("RESPUESTA_COMMIT_PERDIDA");
+      const recuperado = await registrarPago(1, E1, actor, input);
+      expect(recuperado.repetido).toBe(true);
+      expect((await obtenerFactura(1, E1, f.id))?.pagado).toBe("50.00");
+      expect(await q("SELECT COUNT(*) n FROM cxp_pagos WHERE clave_idempotencia=?", [input.claveIdempotencia])).toEqual([{ n: 1 }]);
+      expect(await Promise.all(["cont_asientos", "cont_asiento_detalle", "movimientos_bancarios_sinteticos"].map(t => q(`SELECT COUNT(*) n FROM ${t}`)))).toEqual(antes);
+    });
     it("otra entidad/empresa no ve, lista ni reversa el pago", async () => {
       const f = await nuevaFactura("600", "10000.00", "1200.00");
       const { pago: p } = await registrarPago(1, E1, actor, pago({ aplicaciones: [{ facturaId: f.id, monto: "10.00" }] }));
