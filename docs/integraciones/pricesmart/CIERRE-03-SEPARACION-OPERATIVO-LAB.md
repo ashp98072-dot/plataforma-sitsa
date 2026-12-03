@@ -190,7 +190,7 @@ CIERRE-03 (implementación, no este documento) se acepta cuando, y solo cuando:
 - **Desacoplamiento laboratorio ↔ runtime** (opciones, dependencias, archivos afectados, riesgos, pruebas y criterios por etapa): [CIERRE-03-DESACOPLAMIENTO-LAB-RUNTIME.md](CIERRE-03-DESACOPLAMIENTO-LAB-RUNTIME.md). **Precisión sobre §2/R3:** el ciclo real es `runtime.ts → lab-demo/autoinstall → ../runtime` (valor `installPriceSmartHandler`); `composition.ts → ../runtime` es solo `import type` (se borra al compilar). El cierre mínimo del ciclo es importar `installPriceSmartHandler` de `../runtime-state` (que ya es un módulo puro).
 - **Causa raíz del fallo intermitente `F7c`**: [CIERRE-03-F7C-CAUSA-RAIZ.md](CIERRE-03-F7C-CAUSA-RAIZ.md).
 - **Prueba real de privilegios heredados de PUBLIC** (incluye un hallazgo sobre #717 en servidores < 10.11): [CIERRE-03-PRUEBA-PUBLIC.md](CIERRE-03-PRUEBA-PUBLIC.md).
-- Preguntas abiertas añadidas: P7 (retirar el código de lab del artefacto de producción), P8 (cómo informa `readiness` del laboratorio), P9 (corregir la lista de errno en #717 o exigir MariaDB ≥ 10.11).
+- Preguntas abiertas añadidas: P7 (retirar el código de lab del artefacto de producción), P8 (cómo informa `readiness` del laboratorio), P9 (corregir la lista de errno en #717 o exigir MariaDB ≥ 10.11), P10 (incorporar la E2E de contención y revisar el cambio de `outbox-mariadb.ts`).
 
 ## 11. Limitaciones de este documento
 - Basado únicamente en `main` (`8266dac0c`); #715–#717 no se inspeccionaron a nivel de archivo, solo por sus descripciones. La clasificación de lo que añaden es por regla (§3.4).
