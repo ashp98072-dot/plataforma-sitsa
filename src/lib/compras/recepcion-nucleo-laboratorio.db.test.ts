@@ -6,7 +6,7 @@ const state = vi.hoisted(() => ({ pool: null as Pool | null }));
 vi.mock("@/lib/db", () => ({ getPool: () => state.pool, execute: vi.fn(), query: vi.fn() }));
 import { registrarRecepcionEnLaboratorio } from "./recepcion-nucleo-laboratorio";
 const db = `mil04_lab_${randomUUID().replaceAll("-", "")}`;
-const op = { empresaId: 1, requerimientoId: 1, lineaId: 1, actorId: 1, version: 1, clave: "clave_real_sintetica_01", huella: Buffer.alloc(32, 7), tipo: "BIEN_ACEPTADO", contenido: "{}" };
+const op = { empresaId: 1, requerimientoId: 1, lineaId: 1, actorId: 1, version: 1, clave: "clave_real_sintetica_01", hecho: { tipo: "BIEN_ACEPTADO", receptor: "QA", cantidad: "1", unidad: "unidad" } };
 let admin: Connection;
 beforeAll(async () => {
   if (process.env.MIL04_LAB !== "aislado-3407") throw new Error("SOLO_LABORATORIO");
@@ -23,6 +23,8 @@ it("núcleo usa auditoría real y recupera respuesta perdida tras commit", async
   const first = await registrarRecepcionEnLaboratorio(op);
   const retry = await registrarRecepcionEnLaboratorio(op);
   expect(retry).toEqual({ id: first.id, repetido: true });
+  await expect(registrarRecepcionEnLaboratorio({ ...op, hecho: { ...op.hecho, cantidad: "2" } })).rejects.toThrow("IDEMPOTENCIA_CONFLICTO");
+  await expect(registrarRecepcionEnLaboratorio({ ...op, hecho: { ...op.hecho, cantidad: "2" }, huella: Buffer.alloc(32) } as never)).rejects.toThrow("ENTRADA_INVALIDA");
   for (const tabla of ["mil04_eventos_lab", "mil04_idempotencia_lab", "auditoria"]) {
     const [[r]] = await state.pool!.query<RowDataPacket[]>(`SELECT COUNT(*) n FROM ${tabla}`); expect(r.n).toBe(1);
   }

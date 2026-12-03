@@ -16,9 +16,20 @@ try {
       assert.equal(await page.getByLabel(etiqueta).isDisabled(), true);
     }
     await page.getByLabel('Vista de modalidad').selectOption('bien');
+    await page.getByLabel('Nombre de ejemplo').fill('Receptor sintético');
+    await page.getByLabel('Cantidad de ejemplo').fill('2');
+    await page.getByLabel('Unidad de ejemplo').fill('unidades');
+    await page.getByRole('button', { name: 'Ver resumen de ejemplo' }).click();
+    assert.match(await page.getByRole('status').innerText(), /recepción de bienes.*No guardado/);
     await mkdir('artifacts/mil-cont04', { recursive: true });
     await page.screenshot({ path: `artifacts/mil-cont04/recepcion-${name}.png`, fullPage: true });
-    checks.push({ viewport: name, historial: true, registroDeshabilitado: true });
+    await page.getByLabel('Modalidad de simulación').selectOption('servicio');
+    await page.getByLabel('Período desde').fill('2026-11-01');
+    await page.getByLabel('Período hasta').fill('2026-11-30');
+    await page.getByRole('button', { name: 'Ver resumen de ejemplo' }).click();
+    assert.match(await page.getByRole('status').innerText(), /conformidad de servicio.*No guardado/);
+    await page.screenshot({ path: `artifacts/mil-cont04/servicio-${name}.png`, fullPage: true });
+    checks.push({ viewport: name, historial: true, registroDeshabilitado: true, simulacionBienYServicio: true });
     await page.close();
   }
   await writeFile('artifacts/mil-cont04/visual.json', JSON.stringify(checks, null, 2));

@@ -4,6 +4,7 @@ import { randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import mysql from 'mysql2/promise';
 import { registrarLab } from './persistencia-lab.mjs';
+import { instalarSintetico, referenciaSintetica } from './instalador-sintetico.mjs';
 
 const schema = `mil04_lab_${randomUUID().replaceAll('-', '')}`;
 let admin, pool;
@@ -94,7 +95,11 @@ test('preflight y postcheck consultan únicamente el esquema sintético explíci
   } finally { c.release(); }
 });
 test('instalación parcial se identifica y se completa sin sustituir datos', async () => {
-  const ddl = readFileSync('scripts/prototipos/mil-cont04/migracion-candidata-laboratorio.sql', 'utf8').split(';').map(s => s.trim()).filter(Boolean);
+  const ddlTexto = readFileSync('scripts/prototipos/mil-cont04/migracion-candidata-laboratorio.sql', 'utf8');
+  const ddl = ddlTexto.split(';').map(s => s.trim()).filter(Boolean);
+  const refConn = await pool.getConnection();
+  let referencia;
+  try { referencia = await referenciaSintetica(refConn); } finally { refConn.release(); }
   for (let corte = 1; corte < ddl.length; corte++) {
   const parcial = `mil04_lab_${randomUUID().replaceAll('-', '')}`;
   await admin.query(`CREATE DATABASE ${parcial} CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci`);
@@ -109,7 +114,8 @@ test('instalación parcial se identifica y se completa sin sustituir datos', asy
     const [antes] = await c.query("SELECT TABLE_NAME FROM information_schema.TABLES WHERE TABLE_SCHEMA=? AND TABLE_NAME IN ('mil04_eventos_lab','mil04_idempotencia_lab')", [parcial]);
     assert.equal(antes.length, corte === 1 ? 1 : 2);
     await assert.rejects(c.query(ddl[0])); // No ejecutar ciegamente de nuevo.
-    for (const sql of ddl.slice(corte)) await c.query(sql);
+    assert.equal(await instalarSintetico(c, ddlTexto, referencia), 'COMPLETO');
+    assert.equal(await instalarSintetico(c, ddlTexto, referencia), 'COMPLETO');
     const [[fila]] = await c.query('SELECT COUNT(*) n FROM mil04_eventos_lab'); assert.equal(fila.n, 1);
     await assert.rejects(c.query('DELETE FROM mil04_eventos_lab'), /HISTORIAL_INMUTABLE/);
     await c.execute('INSERT INTO mil04_idempotencia_lab VALUES (1,1,1,1,?,?,1)', ['clave_sintetica', Buffer.alloc(32)]);
@@ -124,7 +130,12 @@ test('estructura existente incompatible detiene el DDL candidato', async () => {
   try {
     await c.query('CREATE TABLE mil04_eventos_lab (id VARCHAR(10) PRIMARY KEY) ENGINE=InnoDB');
     const ddl = readFileSync('scripts/prototipos/mil-cont04/migracion-candidata-laboratorio.sql', 'utf8').split(';').map(s => s.trim()).filter(Boolean);
-    await assert.rejects(c.query(ddl[0]), /already exists/i);
+    const refConn = await pool.getConnection();
+    let referencia;
+    try { referencia = await referenciaSintetica(refConn); } finally { refConn.release(); }
+    await assert.rejects(instalarSintetico(c, ddl.join(';') + ';', referencia), /ESTRUCTURA_INCOMPATIBLE/);
+    const [otras] = await c.query("SELECT TABLE_NAME FROM information_schema.TABLES WHERE TABLE_SCHEMA=? AND TABLE_NAME='mil04_idempotencia_lab'", [parcial]);
+    assert.equal(otras.length, 0);
     const [[col]] = await c.query("SELECT DATA_TYPE tipo FROM information_schema.COLUMNS WHERE TABLE_SCHEMA=? AND TABLE_NAME='mil04_eventos_lab' AND COLUMN_NAME='id'", [parcial]);
     assert.equal(col.tipo, 'varchar');
   } finally { await c.end(); await admin.query(`DROP DATABASE ${parcial}`); }

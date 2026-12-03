@@ -4,7 +4,7 @@ vi.mock("@/lib/db", () => ({ getPool: m.getPool }));
 vi.mock("@/lib/auditoria", () => ({ registrarAuditoriaTx: m.audit }));
 import { registrarRecepcionEnLaboratorio } from "./recepcion-nucleo-laboratorio";
 const schema = `mil04_lab_${"a".repeat(32)}`;
-const op = { empresaId: 1, requerimientoId: 1, lineaId: 1, actorId: 1, version: 1, clave: "clave_sintetica_01", huella: Buffer.alloc(32), tipo: "BIEN_ACEPTADO", contenido: "{}" };
+const op = { empresaId: 1, requerimientoId: 1, lineaId: 1, actorId: 1, version: 1, clave: "clave_sintetica_01", hecho: { tipo: "BIEN_ACEPTADO", receptor: "QA", cantidad: "1", unidad: "unidad" } };
 function conexion() {
   return {
     query: vi.fn(async (sql: string) => sql.includes("in_transaction") ? [[{ activa: 0, esquema: schema }]] : [[{ id: "9007199254740993" }]]),
@@ -39,5 +39,10 @@ describe("propiedad y estado incierto de conexión", () => {
   it("sin candado sintético no adquiere conexión", async () => {
     delete process.env.MIL04_LAB;
     await expect(registrarRecepcionEnLaboratorio(op)).rejects.toThrow("SOLO_LABORATORIO"); expect(m.getPool).not.toHaveBeenCalled();
+  });
+  it("rechaza huella o contenido suministrados por el llamador", async () => {
+    await expect(registrarRecepcionEnLaboratorio({ ...op, huella: Buffer.alloc(32) } as never)).rejects.toThrow("ENTRADA_INVALIDA");
+    await expect(registrarRecepcionEnLaboratorio({ ...op, contenido: "{}" } as never)).rejects.toThrow("ENTRADA_INVALIDA");
+    expect(m.getPool).not.toHaveBeenCalled();
   });
 });
