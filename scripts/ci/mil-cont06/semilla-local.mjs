@@ -25,13 +25,15 @@ try {
   const expected = resolve(lab, 'datos-sinteticos').replaceAll('\\', '/').toLowerCase().replace(/\/$/, '');
   const actual = String(server.datadir).replaceAll('\\', '/').toLowerCase().replace(/\/$/, '');
   if (!String(server.version).startsWith('11.8.9-MariaDB') || actual !== expected || server.bind_address !== '127.0.0.1' || Number(server.port) !== 3407) throw Error('Servidor ajeno al laboratorio: abortado.');
-  const [[existing]] = await c.query("SELECT COUNT(*) n FROM information_schema.SCHEMATA WHERE SCHEMA_NAME='mil06_sintetico'");
-  if (Number(existing.n)) throw Error('Ya existe mil06_sintetico; no se modifica.');
-  await c.query('CREATE DATABASE mil06_sintetico CHARACTER SET utf8mb4 COLLATE utf8mb4_uca1400_ai_ci');
-  await c.query('USE mil06_sintetico');
   const fixture = readFileSync('scripts/ci/mil-cont05d/navegador.mjs', 'utf8');
-  const sql = fixture.match(/await c\.query\(`([\s\S]*?)`\);\s*await c\.query\(fs\.readFileSync\('sql\/migrate-2026-10-cxc-cobros-multifactura\.sql'/);
+  const sql = fixture.match(/await c\.query\(`(\s*CREATE TABLE empresas\([\s\S]*?)`\);\s*await c\.query\(fs\.readFileSync\('sql\/migrate-2026-10-cxc-cobros-multifactura\.sql'/);
   if (!sql) throw Error('No coincide el arnés sintético auditado.');
+  const [[existing]] = await c.query("SELECT COUNT(*) n FROM information_schema.SCHEMATA WHERE SCHEMA_NAME='mil06_sintetico'");
+  if (Number(existing.n)) {
+    const [[objects]] = await c.query("SELECT (SELECT COUNT(*) FROM information_schema.TABLES WHERE TABLE_SCHEMA='mil06_sintetico')+(SELECT COUNT(*) FROM information_schema.ROUTINES WHERE ROUTINE_SCHEMA='mil06_sintetico')+(SELECT COUNT(*) FROM information_schema.EVENTS WHERE EVENT_SCHEMA='mil06_sintetico') n");
+    if (Number(objects.n)) throw Error('La base ya contiene objetos; no se modifica.');
+  } else await c.query('CREATE DATABASE mil06_sintetico CHARACTER SET utf8mb4 COLLATE utf8mb4_uca1400_ai_ci');
+  await c.query('USE mil06_sintetico');
   await c.query(sql[1]);
   await c.query(readFileSync('sql/migrate-2026-10-cxc-cobros-multifactura.sql', 'utf8'));
   for (const file of ['migrate-2026-11-cxp-m3a-base.sql', 'migrate-2026-11-cxp-m3b1-pagos.sql']) for (const statement of statements(readFileSync(`sql/${file}`, 'utf8'))) await c.query(statement);
