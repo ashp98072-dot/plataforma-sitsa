@@ -12,13 +12,13 @@ function error(e:unknown){
 }
 export async function GET(req:Request,ctx:{params:Promise<{slug:string}>}){
   const g=await requireTenantCxc((await ctx.params).slug,'cxc_cobros','ver');if(g.error)return g.error;
-  try {const a=ambitoDesdeRequest(req,g.session);return NextResponse.json({anticipos:await listarAnticiposLab(g.empresa.id,a.entidadId)},{headers});}catch(e){return error(e);}
+  try {const a=ambitoDesdeRequest(req,g.session);return NextResponse.json({anticipos:await listarAnticiposLab({empresaId:g.empresa.id,usuarioId:g.session.id,usuario:g.session.username},a.entidadId)},{headers});}catch(e){return error(e);}
 }
 export async function POST(req:Request,ctx:{params:Promise<{slug:string}>}){
   const g=await requireTenantCxc((await ctx.params).slug,'cxc_cobros','editar');if(g.error)return g.error;
   try {const a=ambitoDesdeRequest(req,g.session),b=await req.json();
     if(!b||typeof b!=='object'||Array.isArray(b))return NextResponse.json({error:'Solicitud inválida.'},{status:400,headers});
-    const r=await registrarAnticipoLab({empresaId:g.empresa.id,usuarioId:g.session.id,usuario:g.session.username},a.entidadId,{clienteId:b.clienteId,fecha:b.fecha,monto:b.monto,referencia:b.referencia,clave:b.clave});
+    const r=await registrarAnticipoLab({empresaId:g.empresa.id,usuarioId:g.session.id,usuario:g.session.username},a.entidadId,{clienteId:b.clienteId,fecha:b.fecha,monto:b.monto,referencia:b.referencia,clave:b.clave,moneda:b.moneda});
     return NextResponse.json(r,{status:r.repetido?200:201,headers});
   }catch(e){return error(e);}
 }
