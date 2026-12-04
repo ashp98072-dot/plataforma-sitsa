@@ -3,7 +3,7 @@
 import { readFileSync, readdirSync } from "node:fs";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
-import { MIGRACION_IDENTIDAD_FISICA, PROPUESTAS_APLICADAS, guardasDelCodigo, sentencias } from "./esquema-operativo.mjs";
+import { COLUMNAS_PROPIEDAD, EXPANSION_PROPIEDAD_FLOTA, MIGRACION_IDENTIDAD_FISICA, PROPUESTAS_APLICADAS, guardasDelCodigo, sentencias } from "./esquema-operativo.mjs";
 
 const read = (rel: string) => readFileSync(path.join(process.cwd(), rel), "utf8");
 const columnasDe = (texto: string): Set<string> => {
@@ -42,5 +42,19 @@ describe("PS-H10/H11 causa raíz y cobertura de columnas de tms_viaticos", () =>
       const t = read(f); expect(t.slice(0, 1500)).toMatch(/APLICADA MANUALMENTE|REGISTRO HIST[ÓO]RICO/i);
       for (const s of sentencias(t)) { expect(s).toMatch(/^(ALTER TABLE|CREATE TABLE IF NOT EXISTS)\b/i); expect(s).not.toMatch(/\b(DROP|TRUNCATE|RENAME)\b/i); expect(s).not.toMatch(/^(DELETE|UPDATE|INSERT)\b/i); }
     }
+  });
+});
+
+describe("PS-H09 prerrequisito de los triggers de identidad física: columnas de propiedad de flota_vehiculos", () => {
+  it("la expansión documentada es UN ALTER aditivo y crea exactamente las columnas que el laboratorio verifica", () => {
+    const ss = sentencias(read(EXPANSION_PROPIEDAD_FLOTA)); expect(ss).toHaveLength(1); expect(ss[0]).toMatch(/^ALTER TABLE flota_vehiculos\b/); expect(ss[0]).not.toMatch(/\b(DROP|TRUNCATE|RENAME)\b/i);
+    const nuevas = [...ss[0].matchAll(/ADD COLUMN ([a-z_]+)/g)].map((m) => m[1]); expect(nuevas.sort()).toEqual([...COLUMNAS_PROPIEDAD].sort());
+  });
+  it("toda columna NEW.<col> de los triggers sobre flota_vehiculos existe en schema.sql o en la expansión (si no, el trigger falla en CADA UPDATE)", () => {
+    const base = read("sql/schema.sql"); const bloque = base.match(/CREATE TABLE IF NOT EXISTS flota_vehiculos \(([\s\S]*?)\n\) ENGINE/)![1];
+    const cols = new Set([...bloque.split("\n").map((l) => l.match(/^\s{2}([a-z_]+)\s+[A-Z]/)?.[1]).filter(Boolean) as string[], ...COLUMNAS_PROPIEDAD]);
+    const trig = sentencias(read(MIGRACION_IDENTIDAD_FISICA)).find((x) => /^CREATE TRIGGER fifv_identidad/.test(x))!;
+    const usadas = [...new Set([...trig.matchAll(/NEW\.([a-z_]+)/g)].map((m) => m[1]))];
+    expect(usadas.filter((c) => !cols.has(c))).toEqual([]);
   });
 });

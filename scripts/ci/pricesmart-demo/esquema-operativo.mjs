@@ -3,7 +3,8 @@
 // Causas raíz que corrige (verificadas contra el repositorio):
 //  1. El laboratorio solo aplica `sql/migrate-2026-*.sql`. Las columnas/tablas de Viáticos que producción ya tiene (liquidación estructurada, rechazo, snapshot bancario, firmas) viven en
 //     `sql/propuesta-2026-08-*.sql` — archivos marcados «APLICADA MANUALMENTE» — y nunca llegaban al laboratorio → `Unknown column 'v.motivo_rechazo'/'v.gastos_comprobados'` (HTTP 500).
-//  2. El divisor de sentencias del laboratorio no entiende `DELIMITER`: de `migrate-2026-11-flota-identidad-fisica.sql` se creaban las 4 tablas pero NINGUNO de los 15 triggers (guardas) → el estado de la
+//  2. Los triggers de identidad física leen columnas de propiedad de `flota_vehiculos` (`scripts/flota-propiedad-02-expand.sql`, prerrequisito documentado) que el laboratorio tampoco tenía.
+//  3. El divisor de sentencias del laboratorio no entiende `DELIMITER`: de `migrate-2026-11-flota-identidad-fisica.sql` se creaban las 4 tablas pero NINGUNO de los 15 triggers (guardas) → el estado de la
 //     identidad física quedaba «PARCIAL» y Flota respondía 503 («Identidad física parcialmente instalada») → catálogo de unidades vacío.
 // Solo DDL aditivo e idempotente, sobre la base DESECHABLE del laboratorio. Nada de esto se ejecuta contra una base real.
 import fs from 'node:fs';
@@ -18,6 +19,10 @@ export const PROPUESTAS_APLICADAS = [
   'sql/propuesta-2026-08-viaticos-pago-snapshot.sql',
 ];
 export const MIGRACION_IDENTIDAD_FISICA = 'sql/migrate-2026-11-flota-identidad-fisica.sql';
+/** Prerrequisito DOCUMENTADO de la identidad física (su propio preflight exige estas columnas de `flota_vehiculos`; los triggers `fifv_identidad`/`fifm_*` leen NEW.tipo_propiedad / empresa_propietaria_id / propietario_externo).
+ *  Es UNA sola sentencia ALTER, sin IF NOT EXISTS (según su encabezado): por eso solo se ejecuta si las columnas faltan, y se verifica después. La bandera FLOTA_PROPIEDAD_EXTERNA no se toca. */
+export const EXPANSION_PROPIEDAD_FLOTA = 'scripts/flota-propiedad-02-expand.sql';
+export const COLUMNAS_PROPIEDAD = ['tipo_propiedad', 'empresa_propietaria_id', 'propietario_externo', 'tipo_vehiculo', 'revision_propiedad'];
 
 /** Divide un .sql en sentencias RESPETANDO `DELIMITER` (triggers). Quita las líneas de comentario completas. */
 export function sentencias(texto) {
@@ -57,7 +62,17 @@ export async function completarEsquemaOperativo(q, repoRoot, { log = () => {} } 
     }
     informe.propuestas.push({ archivo: rel, sentencias: ss.length });
   }
-  // 2) Identidad física de Flota: la migración REAL, con un divisor que entiende DELIMITER. Se omite lo que ya existe (tablas/triggers); no se altera ni se elimina nada.
+  // 2a) Prerrequisito de la identidad física: columnas de propiedad de `flota_vehiculos` (el contrato existente del repositorio; ver arriba).
+  const colsFlota = new Set((await q("SELECT COLUMN_NAME c FROM information_schema.COLUMNS WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='flota_vehiculos'")).map((r) => r.c));
+  const presentes = COLUMNAS_PROPIEDAD.filter((c) => colsFlota.has(c));
+  if (presentes.length && presentes.length !== COLUMNAS_PROPIEDAD.length) throw new Error(`flota_vehiculos tiene la expansión de propiedad INCOMPLETA (${presentes.join(', ')}): se detiene, no se reaplica a ciegas.`);
+  if (!presentes.length) {
+    const ss = sentencias(leer(repoRoot, EXPANSION_PROPIEDAD_FLOTA));
+    if (ss.length !== 1 || !/^ALTER TABLE flota_vehiculos\b/i.test(ss[0]) || /\b(DROP|TRUNCATE|RENAME)\b/i.test(ss[0])) throw new Error(`${EXPANSION_PROPIEDAD_FLOTA}: se esperaba UN ALTER aditivo de flota_vehiculos.`);
+    await q(ss[0]);
+  }
+  informe.propiedadFlota = { aplicada: !presentes.length };
+  // 2b) Identidad física de Flota: la migración REAL, con un divisor que entiende DELIMITER. Se omite lo que ya existe (tablas/triggers); no se altera ni se elimina nada.
   const tablas = new Set((await q("SELECT TABLE_NAME t FROM information_schema.TABLES WHERE TABLE_SCHEMA=DATABASE()")).map((r) => r.t));
   const triggers = new Set((await q("SELECT TRIGGER_NAME t FROM information_schema.TRIGGERS WHERE TRIGGER_SCHEMA=DATABASE()")).map((r) => r.t));
   let creadas = 0; let omitidas = 0;
@@ -68,6 +83,8 @@ export async function completarEsquemaOperativo(q, repoRoot, { log = () => {} } 
     throw new Error(`${MIGRACION_IDENTIDAD_FISICA}: sentencia inesperada (${s.slice(0, 50)}).`);
   }
   informe.identidad = { creadas, omitidas };
+  const colsDespues = new Set((await q("SELECT COLUMN_NAME c FROM information_schema.COLUMNS WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='flota_vehiculos'")).map((r) => r.c));
+  const sinCol = COLUMNAS_PROPIEDAD.filter((c) => !colsDespues.has(c)); if (sinCol.length) throw new Error(`flota_vehiculos sigue sin: ${sinCol.join(', ')}.`);
   // 3) Verificación con el MISMO criterio del código (`estadoEsquemaFisico`): 4 tablas InnoDB y las 15 guardas. Si no, se detiene: nunca se declara «completo» sin comprobarlo.
   const guardas = guardasDelCodigo(repoRoot);
   const t4 = await q("SELECT TABLE_NAME,ENGINE FROM information_schema.TABLES WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME IN ('flota_identidades_fisicas','flota_identidad_miembros','flota_identidad_empresas','flota_identidad_aprobaciones')");
