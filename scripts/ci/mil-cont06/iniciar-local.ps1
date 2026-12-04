@@ -25,6 +25,8 @@ $fields = $info -split "`t"
 if ($fields.Count -ne 5 -or $fields[0] -notlike '11.8.9-MariaDB*' -or $fields[1].TrimEnd('\','/') -ne $data -or $fields[2] -ne '127.0.0.1' -or $fields[3] -ne '3407' -or $fields[4] -ne '1') { throw 'El servidor no coincide con el laboratorio; abortado.' }
 $env:MIL06_LAB_LOCAL='si'
 $node = (Get-Command node.exe -ErrorAction Stop).Source
+& $node (Join-Path $app 'scripts\ci\mil-cont06\completar-libro-sintetico.mjs')
+if ($LASTEXITCODE -ne 0) { throw 'No se pudo completar el esquema sintético.' }
 & $node (Join-Path $app 'scripts\ci\mil-cont06\cuenta-aplicacion.mjs')
 if ($LASTEXITCODE -ne 0) { throw 'No se pudo preparar la cuenta SQL de aplicación.' }
 Remove-Item Env:MIL06_LAB_LOCAL -ErrorAction SilentlyContinue
