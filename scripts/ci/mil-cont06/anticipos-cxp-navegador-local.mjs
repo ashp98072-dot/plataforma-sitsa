@@ -27,12 +27,12 @@ try {
  assert.equal((await ctx.request.post('http://127.0.0.1:3162/api/auth/login',{data:{username,password},timeout:120000})).status(),200);
  page=await ctx.newPage();await page.goto('http://127.0.0.1:3162/e/qa/contabilidad/cxp',{waitUntil:'domcontentloaded',timeout:120000});
  await page.getByLabel('Entidad').selectOption('5');await page.getByRole('button',{name:'Anticipos de proveedores'}).click();
- await page.getByLabel('Proveedor ID').fill('3');await page.getByLabel('Fecha',{exact:true}).fill('2026-01-03');await page.getByLabel('Monto',{exact:true}).fill('800');await page.getByLabel('Moneda',{exact:true}).selectOption('GTQ');
+ await page.getByLabel('Proveedor ID').fill('3');await page.getByLabel('Fecha',{exact:true}).fill('2026-01-03');await page.getByLabel('Monto',{exact:true}).fill('800');await page.getByRole('combobox').nth(1).selectOption('GTQ');
  const ref=`VIS-${randomUUID()}`;await page.getByLabel('Referencia').fill(ref);await page.getByRole('button',{name:'Registrar anticipo'}).click();
  await page.getByRole('status').waitFor();const [rows]=await db.execute('SELECT id FROM cxp_anticipo_lab WHERE empresa_id=1 AND entidad_id=5 AND referencia=?',[ref]);assert.equal(rows.length,1);
  await page.getByLabel('Anticipo ID').fill(String(rows[0].id));await page.getByLabel('Factura ID').fill(String(factura));await page.getByLabel('Importe').fill('500');
  await page.getByRole('button',{name:'Confirmar moneda GTQ de factura'}).click();await page.getByRole('status').waitFor();await page.getByRole('button',{name:'Aplicar',exact:true}).click();
- await page.getByText(/disponible 300\.00/).waitFor();await page.getByLabel('Motivo de reversión').fill('Reversión visual');await page.getByRole('button',{name:'Reversar',exact:true}).click();await page.getByText(/disponible 800\.00/).waitFor();
+ const fila=page.locator('article').filter({hasText:ref});await fila.getByText(/disponible 300\.00/).waitFor();await page.getByLabel('Motivo de reversión').fill('Reversión visual');await fila.getByRole('button',{name:'Reversar',exact:true}).click();await fila.getByText(/disponible 800\.00/).waitFor();
  mkdirSync('artifacts/mil-cont07-cxp',{recursive:true});await page.screenshot({path:'artifacts/mil-cont07-cxp/anticipo-reversado.png',fullPage:true});
  console.log('Registro, aplicación y reversión verificados visualmente en CxP sintética.');
 }catch(e){if(page){mkdirSync('artifacts/mil-cont07-cxp',{recursive:true});await page.screenshot({path:'artifacts/mil-cont07-cxp/error.png',fullPage:true}).catch(()=>{});}throw e;}
