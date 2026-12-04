@@ -208,6 +208,7 @@
         "cancelacionResueltaEn",
         "cancelacionResueltaPor",
         "cancelacionSolicitadaEn",
+        "estadoSolicitud",
         "solicitudId"
       ],
       "enabled": true,
@@ -218,6 +219,7 @@
         "cancelacionResueltaEn": null,
         "cancelacionResueltaPor": null,
         "cancelacionSolicitadaEn": "<TS>",
+        "estadoSolicitud": "SOLICITADA",
         "solicitudId": "<SOLICITUD_ID>"
       },
       "pendientes_es_arreglo": true,

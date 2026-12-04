@@ -79,9 +79,9 @@ describe("Recorrido A — transporte (orden → solicitud → viaje con unidad y
   });
   it("RA.4 asignación de unidad y piloto ficticios (Programación), y transición operativa permitida Programado → Cargado; el GET la proyecta sin confirmar entrega", async () => {
     const { ref, sol } = await nueva(); const rev = await enRevision(sol); const r = await programar(rev); expect(r.status).toBe(200); const planId = Number(r.json.planId);
-    const cat = (await app("GET", "/api/empresas/{slug}/tms/catalogos")).json;
-    const unidad = (cat.unidades as Row[] | undefined)?.find((u) => u.placa === "E2E-001"); const piloto = (cat.personal as Row[] | undefined)?.find((p) => p.nombre === "Piloto Ficticio Uno");
-    expect(unidad, "unidad ficticia E2E-001 en el catálogo").toBeTruthy(); expect(piloto, "piloto ficticio en el catálogo").toBeTruthy();
+    // El laboratorio no siembra unidades ni pilotos: se crean con la misma API de catálogos que usa la interfaz (datos ficticios, solo de esta empresa).
+    const cu = await app("POST", "/api/empresas/{slug}/tms/catalogos", { kind: "unidad", placa: "E2E-001", tipo: "Camion" }); expect(cu.status, JSON.stringify(cu.json)).toBe(200);
+    const cp = await app("POST", "/api/empresas/{slug}/tms/catalogos", { kind: "personal", nombre: "Piloto Ficticio Uno", tipo: "Piloto" }); expect(cp.status, JSON.stringify(cp.json)).toBe(200);
     const asign = await app("PATCH", "/api/empresas/{slug}/tms/planes", { id: planId, placa: "E2E-001", pilotoNombre: "Piloto Ficticio Uno" });
     expect(asign.status, JSON.stringify(asign.json)).toBe(200);
     const plan = (await ctx.rows("SELECT unidad_id, piloto_id, estado FROM tms_planes_viaje WHERE empresa_id = ? AND id = ?", [empresas.a.empresaId, planId]))[0];
