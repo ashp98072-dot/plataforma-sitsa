@@ -15,6 +15,8 @@ Esta matriz describe la evidencia sintética actual; no acredita equivalencia co
 | Cartera histórica a una fecha de corte | Pendiente | Las antigüedades existentes utilizan saldos actuales; no reconstruyen el saldo histórico ni incluyen anticipos y notas. |
 | Bancos y conciliación | Parcial | Persistencia y reversión exclusivamente sintéticas, con pruebas locales de aislamiento y concurrencia; sin conexión bancaria ni conciliación definitiva. |
 
+Las vistas previas de importación sintética caducan 30 minutos después de crearse y no pueden confirmarse después de su vencimiento. Los registros caducados se conservan actualmente sin purga automática. Las confirmaciones se conservan sin vencimiento para permitir la recuperación idempotente; su recuperación exige el mismo actor, sesión, empresa, entidad, tipo y documento, además de permisos vigentes. No existe todavía una política de eliminación de estos registros ni evidencia de revocación de sesiones en tránsito.
+
 
 Base fijada: `8266dac0c7656b0e60a2fd39d9b251465f2b7bbf`. El árbol reúne los SHA auditados MIL-CONT-04 `34746f1898aa4055fc6fc03c7eab2a37258bc3a4`, 05A `3977879456f7b2fc066444b65cec349f15a39def`, 05B `99af40af04d3e7b5e8fd48ae328d63b60d5ce011`, 05C `1b62ca0c9db7b46ef4cb9ab6cd6cb3699665c8a0` y 05D `70205d31ee365fd2a8d69d2ae493f4a620563c68`. MIL-CONT-05 está incluido mediante 05A. No hubo conflictos de merge. El propietario comunicó el dictamen independiente de 05D: apto técnico para consolidación en laboratorio, con CI 47160774941 aprobado y las limitaciones documentadas.
 
