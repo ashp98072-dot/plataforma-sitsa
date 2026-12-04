@@ -116,15 +116,22 @@ try {
     id INT NOT NULL AUTO_INCREMENT PRIMARY KEY,empresa_id INT NOT NULL,entidad_id INT NOT NULL,banco_id INT NOT NULL,externo VARCHAR(60) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
     detalle_id INT NOT NULL,estado VARCHAR(12) NOT NULL,creado_por INT NOT NULL,reversado_por INT NULL,motivo_reversion VARCHAR(500) NULL,
     activa TINYINT AS (CASE WHEN estado='ACTIVA' THEN 1 ELSE NULL END) PERSISTENT,
-    UNIQUE KEY uq_banco_mov_activo(empresa_id,entidad_id,banco_id,externo,activa),UNIQUE KEY uq_banco_det_activo(empresa_id,entidad_id,banco_id,detalle_id,activa),
+    UNIQUE KEY uq_banco_mov_activo(empresa_id,entidad_id,banco_id,externo,activa),UNIQUE KEY uq_banco_det_activo(empresa_id,entidad_id,detalle_id,activa),
     FOREIGN KEY(empresa_id,entidad_id,banco_id,externo) REFERENCES cont_banco_mov_lab(empresa_id,entidad_id,banco_id,externo),
     FOREIGN KEY(detalle_id) REFERENCES cont_asiento_detalle(id),FOREIGN KEY(creado_por) REFERENCES usuarios(id),FOREIGN KEY(reversado_por) REFERENCES usuarios(id),
     CHECK(estado IN ('ACTIVA','REVERSADA'))
   ) ENGINE=InnoDB`);
   const [bancoMotores]=await c.query("SELECT TABLE_NAME tabla,ENGINE motor FROM information_schema.TABLES WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME IN ('cont_banco_mov_lab','cont_banco_conciliacion_lab','cont_compra_cxp_lab')");
   if(bancoMotores.length!==3||bancoMotores.some(t=>t.motor!=='InnoDB'))throw Error('Tablas sintéticas de compras o bancos sin soporte transaccional.');
-  const [indicesBanco]=await c.query("SELECT INDEX_NAME nombre,NON_UNIQUE no_unico,GROUP_CONCAT(COLUMN_NAME ORDER BY SEQ_IN_INDEX) columnas FROM information_schema.STATISTICS WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='cont_banco_conciliacion_lab' GROUP BY INDEX_NAME,NON_UNIQUE");
-  if(![['uq_banco_mov_activo','empresa_id,entidad_id,banco_id,externo,activa'],['uq_banco_det_activo','empresa_id,entidad_id,banco_id,detalle_id,activa']].every(([nombre,columnas])=>indicesBanco.some(i=>i.nombre===nombre&&Number(i.no_unico)===0&&i.columnas===columnas)))throw Error('Índices de conciliación sintética incompatibles.');
+  let [indicesBanco]=await c.query("SELECT INDEX_NAME nombre,NON_UNIQUE no_unico,GROUP_CONCAT(COLUMN_NAME ORDER BY SEQ_IN_INDEX) columnas FROM information_schema.STATISTICS WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='cont_banco_conciliacion_lab' GROUP BY INDEX_NAME,NON_UNIQUE");
+  const anterior=indicesBanco.find(i=>i.nombre==='uq_banco_det_activo'&&Number(i.no_unico)===0&&i.columnas==='empresa_id,entidad_id,banco_id,detalle_id,activa');
+  if(anterior){
+    const [duplicadas]=await c.query("SELECT empresa_id,entidad_id,detalle_id FROM cont_banco_conciliacion_lab WHERE estado='ACTIVA' GROUP BY empresa_id,entidad_id,detalle_id HAVING COUNT(*)>1 LIMIT 1");
+    if(duplicadas.length)throw Error('Una línea tiene conciliaciones activas en varias cuentas: revisar antes de actualizar.');
+    await c.query('ALTER TABLE cont_banco_conciliacion_lab DROP INDEX uq_banco_det_activo, ADD UNIQUE KEY uq_banco_det_activo(empresa_id,entidad_id,detalle_id,activa)');
+    [indicesBanco]=await c.query("SELECT INDEX_NAME nombre,NON_UNIQUE no_unico,GROUP_CONCAT(COLUMN_NAME ORDER BY SEQ_IN_INDEX) columnas FROM information_schema.STATISTICS WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='cont_banco_conciliacion_lab' GROUP BY INDEX_NAME,NON_UNIQUE");
+  }
+  if(![['uq_banco_mov_activo','empresa_id,entidad_id,banco_id,externo,activa'],['uq_banco_det_activo','empresa_id,entidad_id,detalle_id,activa']].every(([nombre,columnas])=>indicesBanco.some(i=>i.nombre===nombre&&Number(i.no_unico)===0&&i.columnas===columnas)))throw Error('Índices de conciliación sintética incompatibles.');
   const [columnaActiva]=await c.query("SELECT EXTRA extra,GENERATION_EXPRESSION expresion FROM information_schema.COLUMNS WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='cont_banco_conciliacion_lab' AND COLUMN_NAME='activa'");
   if(columnaActiva.length!==1||!String(columnaActiva[0].extra).includes('STORED GENERATED')||!String(columnaActiva[0].expresion).includes('ACTIVA'))throw Error('Control de unicidad de conciliación sintética incompatible.');
   await c.query("INSERT IGNORE INTO compras_requerimientos (id,empresa_id,entidad_requirente_id,codigo,version,estado) VALUES (1,1,5,'COMPRA-SINT-001',1,'Autorizada')");

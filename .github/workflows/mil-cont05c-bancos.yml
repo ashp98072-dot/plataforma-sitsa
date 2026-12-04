@@ -19,10 +19,10 @@ jobs:
           cache: npm
       - run: npm ci --no-audit --no-fund
       - run: npx tsc --noEmit
-      - run: npx eslint src/lib/contabilidad/conciliacion-sintetica.ts src/lib/contabilidad/conciliacion-sintetica.test.ts --max-warnings 0
+      - run: npx eslint src/lib/contabilidad/conciliacion-sintetica.ts src/lib/contabilidad/conciliacion-sintetica.test.ts src/lib/contabilidad/conciliacion-lab.ts src/lib/contabilidad/conciliacion-lab.test.ts --max-warnings 0
       - run: mkdir -p artifacts/mil-cont05c
       - name: Pruebas puras y regresion bancaria
-        run: npx vitest run src/lib/contabilidad/conciliacion-sintetica.test.ts src/lib/contabilidad/bancos.test.ts src/lib/contabilidad/bancos-mayor.test.ts src/lib/contabilidad/bancos-mayor-http.test.ts --no-file-parallelism --reporter=default --reporter=json --outputFile=artifacts/mil-cont05c/unitarias.json
+        run: npx vitest run src/lib/contabilidad/conciliacion-sintetica.test.ts src/lib/contabilidad/conciliacion-lab.test.ts src/lib/contabilidad/bancos.test.ts src/lib/contabilidad/bancos-mayor.test.ts src/lib/contabilidad/bancos-mayor-http.test.ts --no-file-parallelism --reporter=default --reporter=json --outputFile=artifacts/mil-cont05c/unitarias.json
       - name: MariaDB aislada en puerto 3399
         run: |
           docker run -d --name mil05c-db -e MARIADB_ALLOW_EMPTY_ROOT_PASSWORD=1 -e MARIADB_ROOT_HOST=% -p 3399:3399 mariadb:11.8.9 --port=3399

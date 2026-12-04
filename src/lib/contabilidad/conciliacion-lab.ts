@@ -44,7 +44,7 @@ export async function conciliarBancoLab(ctx:Contexto,externo:string,detalleId:nu
   const banco=await movimientos(c,ctx),lineas=await mayor(c,ctx),comparacion=compararSintetico(scope(ctx),banco,lineas);
   const candidato=comparacion.resultados.find(x=>x.id===externo);
   if(!candidato||candidato.ambiguo||!candidato.candidatos.includes(String(detalleId)))throw new AccesoContable('La coincidencia no es única o ya no está disponible.',409);
-  const [existentes]=await c.query<RowDataPacket[]>("SELECT id FROM cont_banco_conciliacion_lab WHERE empresa_id=? AND entidad_id=? AND banco_id=? AND estado='ACTIVA' AND (externo=? OR detalle_id=?) FOR UPDATE",[ctx.empresa,ctx.ambito.entidadId,ctx.banco,externo,detalleId]);
+  const [existentes]=await c.query<RowDataPacket[]>("SELECT id FROM cont_banco_conciliacion_lab WHERE empresa_id=? AND entidad_id=? AND estado='ACTIVA' AND ((banco_id=? AND externo=?) OR detalle_id=?) FOR UPDATE",[ctx.empresa,ctx.ambito.entidadId,ctx.banco,externo,detalleId]);
   if(existentes.length)throw new AccesoContable('Movimiento o partida ya conciliados en el laboratorio.',409);
   const [r]=await c.execute<ResultSetHeader>("INSERT INTO cont_banco_conciliacion_lab (empresa_id,entidad_id,banco_id,externo,detalle_id,estado,creado_por) VALUES (?,?,?,?,?,'ACTIVA',?)",[ctx.empresa,ctx.ambito.entidadId,ctx.banco,externo,detalleId,ctx.ambito.usuarioId]);
   await registrarAuditoriaTx(c,{empresaId:ctx.empresa,usuario:ctx.usuario,modulo:'contabilidad',accion:'banco_conciliar_lab',detalle:JSON.stringify({entidadId:ctx.ambito.entidadId,bancoId:ctx.banco,id:r.insertId,externo,detalleId})});return {id:r.insertId};
