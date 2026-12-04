@@ -16,6 +16,7 @@ import {
   type PriceSmartBandejaUi,
   ETIQUETA_RESOLUCION_CANCELACION,
 } from "@/lib/tms/pricesmart-bandeja-ui";
+import { PriceSmartAlertasPanel } from "./pricesmart-alertas-panel";
 
 type SolicitudFila = {
   id: number;
@@ -40,11 +41,12 @@ export function SolicitudesClientesBandeja({ slug }: { slug: string }) {
   const [fechaHasta, setFechaHasta] = useState("");
   // API-13 (laboratorio): anotaciones de PriceSmart. Fuera del laboratorio el servidor responde { enabled: false } y no se muestra nada.
   const [ps, setPs] = useState<PriceSmartBandejaUi>({ enabled: false });
+  const [ahora, setAhora] = useState(() => Date.now());   // reloj del panel de alertas: se actualiza con cada recarga
 
   const cargarPriceSmart = useCallback(async () => {
     try {
       const res = await fetch(`/api/empresas/${slug}/tms/solicitudes-clientes/pricesmart`);
-      if (res.ok) setPs((await res.json()) as PriceSmartBandejaUi);
+      if (res.ok) { setPs((await res.json()) as PriceSmartBandejaUi); setAhora(Date.now()); }
     } catch {
       /* la bandeja funciona igual sin las anotaciones */
     }
@@ -109,6 +111,13 @@ export function SolicitudesClientesBandeja({ slug }: { slug: string }) {
     void cargarPriceSmart();
   }, [cargar, cargarPriceSmart]);
 
+  // CIERRE-04: refresco periódico de SOLO las anotaciones de PriceSmart (lectura; 60 s) y solo cuando están habilitadas.
+  useEffect(() => {
+    if (!ps.enabled) return;
+    const t = setInterval(() => void cargarPriceSmart(), 60_000);
+    return () => clearInterval(t);
+  }, [ps.enabled, cargarPriceSmart]);
+
   const origenPorId = useMemo(
     () => new Map((ps.enabled ? ps.origen : []).map((o) => [o.solicitudId, o])),
     [ps],
@@ -162,6 +171,8 @@ export function SolicitudesClientesBandeja({ slug }: { slug: string }) {
       </div>
 
       {error ? <p className="text-sm text-red-500">{error}</p> : null}
+
+      <PriceSmartAlertasPanel bandeja={ps} ahora={ahora} />
 
       {ps.enabled && ps.pendientes.length ? (
         <div className="space-y-2 rounded-xl border border-[var(--border)] bg-[var(--card)] p-3" data-testid="pricesmart-pendientes">
