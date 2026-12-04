@@ -69,6 +69,13 @@ try {
     FOREIGN KEY(empresa_id,entidad_id,cuenta_id) REFERENCES cont_cuentas(empresa_id,entidad_id,id),
     CHECK(grupo IN ('ACTIVO','PASIVO','PATRIMONIO','INGRESO','GASTO'))
   ) ENGINE=InnoDB`);
+  await c.query(`CREATE TABLE IF NOT EXISTS cont_asiento_operacion_lab (
+    empresa_id INT NOT NULL, entidad_id INT NOT NULL, operacion CHAR(36) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+    actor_id INT NOT NULL, huella CHAR(64) CHARACTER SET ascii COLLATE ascii_bin NOT NULL, asiento_id INT NOT NULL,
+    PRIMARY KEY(empresa_id,entidad_id,operacion),
+    FOREIGN KEY(empresa_id,entidad_id,asiento_id) REFERENCES cont_asientos(empresa_id,entidad_id,id),
+    FOREIGN KEY(actor_id) REFERENCES usuarios(id)
+  ) ENGINE=InnoDB`);
   await c.query("INSERT INTO cont_ejercicios (empresa_id,entidad_id,codigo,fecha_inicio,fecha_fin,creado_por) SELECT 1,5,'SINT2026','2026-01-01','2026-12-31',93 WHERE NOT EXISTS (SELECT 1 FROM cont_ejercicios WHERE empresa_id=1 AND entidad_id=5 AND codigo='SINT2026')");
   await c.query("INSERT INTO cont_periodos (empresa_id,entidad_id,ejercicio_id,codigo,orden,fecha_inicio,fecha_fin,creado_por) SELECT 1,5,e.id,'SINT2026',1,'2026-01-01','2026-12-31',93 FROM cont_ejercicios e WHERE e.empresa_id=1 AND e.entidad_id=5 AND e.codigo='SINT2026' AND NOT EXISTS (SELECT 1 FROM cont_periodos p WHERE p.empresa_id=1 AND p.entidad_id=5 AND p.ejercicio_id=e.id AND p.codigo='SINT2026')");
   console.log('Migraciones sintéticas de partidas y períodos disponibles.');

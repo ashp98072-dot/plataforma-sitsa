@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import { requireTenantModulo } from "@/lib/tenant";
 import { AsientoInvalido, registrarAsiento } from "@/lib/contabilidad/asientos";
 import { consultarPartida } from "@/lib/contabilidad/consulta-partida";
+import { registrarAsientoLab } from '@/lib/contabilidad/asientos-lab';
 
 import { ambitoDesdeRequest, consultarLibro, errorAmbito } from "@/lib/contabilidad/ambito";
 
@@ -31,6 +32,10 @@ export async function POST(req: Request, ctx: Ctx) {
   if (guard.error) return guard.error;
   const body = await req.json().catch(() => null);
   try {
+    if (process.env.MIL06_ESTADOS_LAB === 'si') {
+      const resultado = await registrarAsientoLab(guard.empresa.id,guard.session.username,ambitoDesdeRequest(req,guard.session),body,body?.operacion);
+      return NextResponse.json({ ...resultado, mensaje: resultado.repetida ? 'Partida recuperada; no se duplicó.' : 'Asiento registrado.' });
+    }
     const id = await registrarAsiento(guard.empresa.id, guard.session.username, body, ambitoDesdeRequest(req, guard.session));
     return NextResponse.json({ id, mensaje: "Asiento registrado." });
   } catch (error) {

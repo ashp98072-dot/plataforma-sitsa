@@ -21,6 +21,7 @@ function SeleccionContable({ slug }: { slug: string }) {
   const [seleccion, setSeleccion] = useState("");
   const [admin, setAdmin] = useState(false);
   const [escritura, setEscritura] = useState(false);
+  const [idempotenciaLab, setIdempotenciaLab] = useState(false);
   const [error, setError] = useState("");
   const [empresa, setEmpresa] = useState("");
   useEffect(() => {
@@ -34,6 +35,7 @@ function SeleccionContable({ slug }: { slug: string }) {
         setEmpresa(data.empresa?.nombre ?? "");
         setAdmin(data.puedeAdministrar === true);
         setEscritura(data.puedeEscribir === true);
+        setIdempotenciaLab(data.idempotenciaLab === true);
       }).catch((e) => { if (!controller.signal.aborted) setError(e.message); });
     return () => controller.abort();
   }, [slug]);
@@ -50,10 +52,10 @@ function SeleccionContable({ slug }: { slug: string }) {
     {!entidades.length && !error && <p className="text-sm">Si no hay libros disponibles, Admin debe configurarlos. No se crean ni reasignan datos automáticamente.</p>}
     {admin && <a className="text-sm underline" href={`/e/${slug}/contabilidad/entidades`}>Configurar libros contables</a>}
     {error && <p role="alert" className="text-red-500">{error}</p>}
-    {entidad && <LibroContable key={entidad.id} slug={slug} entidadId={entidad.id} puedeEditar={escritura} />}
+    {entidad && <LibroContable key={entidad.id} slug={slug} entidadId={entidad.id} puedeEditar={escritura} idempotenciaLab={idempotenciaLab} />}
   </div>;
 }
-function LibroContable({ slug, entidadId, puedeEditar }: { slug: string; entidadId: number; puedeEditar: boolean }) {
+function LibroContable({ slug, entidadId, puedeEditar, idempotenciaLab }: { slug: string; entidadId: number; puedeEditar: boolean; idempotenciaLab:boolean }) {
   const base = `/api/empresas/${slug}/contabilidad`;
   const api = useCallback((tipo: string) => `${base}/${tipo}?entidad=${entidadId}`, [base, entidadId]);
   const vivo = useRef(true);
@@ -66,6 +68,9 @@ function LibroContable({ slug, entidadId, puedeEditar }: { slug: string; entidad
   const [nombre, setNombre] = useState("");
   const [tipo, setTipo] = useState("Activo");
   const [msg, setMsg] = useState("");
+  const [pendiente, setPendiente] = useState(idempotenciaLab);
+  const clavePendiente = `mil06-asiento:${slug}:${entidadId}`;
+  useEffect(() => { if (!idempotenciaLab) return; const timer=setTimeout(()=>setPendiente(sessionStorage.getItem(clavePendiente)!==null),0); return ()=>clearTimeout(timer); },[clavePendiente,idempotenciaLab]);
 
   const cargar = useCallback((signal?: AbortSignal) => Promise.all(
     ["cuentas", "asientos", "cxp"].map((tipo) => fetch(api(tipo), { cache: "no-store", signal }).then(respuesta)),
@@ -93,11 +98,28 @@ function LibroContable({ slug, entidadId, puedeEditar }: { slug: string; entidad
     if (!puedeEditar || enviando.current) return false;
     enviando.current = true; setOcupado(true); setMsg("");
     try {
-      const data = await fetch(api(tipoRegistro), { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) }).then(respuesta);
+      let enviado=body;
+      if (tipoRegistro==='asientos' && idempotenciaLab) {
+        if (sessionStorage.getItem(clavePendiente)) throw Error('Recupera primero la partida pendiente.');
+        enviado={...body,operacion:crypto.randomUUID()};
+        sessionStorage.setItem(clavePendiente,JSON.stringify(enviado)); setPendiente(true);
+      }
+      const res = await fetch(api(tipoRegistro), { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(enviado) });
+      if(tipoRegistro==='asientos' && idempotenciaLab && res.status===400) {sessionStorage.removeItem(clavePendiente);setPendiente(false);}
+      const data = await respuesta(res);
+      if (tipoRegistro==='asientos' && idempotenciaLab) {sessionStorage.removeItem(clavePendiente);setPendiente(false);}
       if (!vivo.current) return false;
       setMsg(data.mensaje); await cargar().then(mostrar).catch(fallo); return true;
     } catch (e) { if (vivo.current) setMsg(e instanceof Error ? e.message : "Error de conexión."); return false; }
     finally { enviando.current = false; if (vivo.current) setOcupado(false); }
+  }
+  async function recuperarPartida() {
+    if (!puedeEditar || ocupado || enviando.current) return;
+    const body=sessionStorage.getItem(clavePendiente); if(!body)return;
+    enviando.current=true;setOcupado(true);setMsg('');
+    try {const data=await fetch(api('asientos'),{method:'POST',headers:{'Content-Type':'application/json'},body}).then(respuesta);sessionStorage.removeItem(clavePendiente);setPendiente(false);setMsg(data.mensaje);await cargar().then(mostrar).catch(fallo);}
+    catch(e){setMsg(e instanceof Error?e.message:'No se pudo recuperar la partida.');}
+    finally{enviando.current=false;if(vivo.current)setOcupado(false);}
   }
   async function crearCuenta(e: FormEvent) {
     e.preventDefault();
@@ -124,7 +146,8 @@ function LibroContable({ slug, entidadId, puedeEditar }: { slug: string; entidad
         <button className="rounded bg-[var(--accent)] px-3 py-1 text-sm">Crear cuenta</button>
       </form>
 
-      {puedeEditar && <CapturaPartida cuentas={cuentas.filter((c) => Number(c.activa) === 1).map((c) => ({ id: Number(c.id), codigo: String(c.codigo), nombre: String(c.nombre) }))} ocupado={ocupado} guardar={(body) => guardar("asientos", body)} />}
+      {puedeEditar && pendiente && <div role="status"><p>Hay una partida pendiente de confirmar. Recupera la misma operación antes de registrar otra.</p><button type="button" onClick={recuperarPartida}>Recuperar partida pendiente</button>{' '}<button type="button" onClick={()=>{if(confirm('Consulta primero el Diario para verificar si se registró. ¿Descartar únicamente la recuperación guardada en esta pestaña?')){sessionStorage.removeItem(clavePendiente);setPendiente(false);}}}>Descartar recuperación local</button></div>}
+      {puedeEditar && !pendiente && <CapturaPartida cuentas={cuentas.filter((c) => Number(c.activa) === 1).map((c) => ({ id: Number(c.id), codigo: String(c.codigo), nombre: String(c.nombre) }))} ocupado={ocupado} guardar={(body) => guardar("asientos", body)} />}
 
       {!puedeEditar && <p>Acceso de solo lectura.</p>}
       {msg ? <p role="status" className="text-sm">{msg}</p> : null}
