@@ -13,6 +13,7 @@ it('registra una sola vez, verifica aislamiento y conserva trazabilidad en Maria
  const raiz='D:/Desarrollo/Novalvion/Milenium-Laboratorio';
  const password=/^password=([a-f0-9]{64})$/m.exec(readFileSync(`${raiz}/cliente-sintetico.ini`,'utf8'))?.[1];if(!password)throw Error('Credencial sintética no disponible.');
  const root=await mysql.createConnection({host:'127.0.0.1',port:3407,user:'root',password,database:'mil06_sintetico'});
+ let fixtureId:number|undefined;
  try{
  const [[s]]=await root.query<RowDataPacket[]>('SELECT DATABASE() db,@@datadir dir,@@bind_address binding,@@port port,VERSION() version');
  if(s.db!=='mil06_sintetico'||String(s.dir).replaceAll('\\','/').replace(/\/$/,'').toLowerCase()!==`${raiz}/datos-sinteticos`.toLowerCase()||s.binding!=='127.0.0.1'||Number(s.port)!==3407||!String(s.version).startsWith('11.8.9-MariaDB'))throw Error('Servidor ajeno al laboratorio.');
@@ -24,7 +25,7 @@ it('registra una sola vez, verifica aislamiento y conserva trazabilidad en Maria
   await root.execute("INSERT INTO usuario_modulo(usuario_id,empresa_id,modulo,puede_ver,puede_crear,puede_editar,puede_eliminar) VALUES(?,NULL,'cxc_cobros',1,0,1,0)",[id]);
   await root.execute("INSERT INTO usuario_modulo(usuario_id,empresa_id,modulo,puede_ver,puede_crear,puede_editar,puede_eliminar) VALUES(?,NULL,'cxc_anular_cobro',1,0,1,0)",[id]);
   await root.execute('INSERT INTO cont_fiscal_autorizacion_lab(empresa_id,entidad_id,usuario_id,vigente,actualizado_por) VALUES(1,5,?,1,?)',[id,id]);
-  await root.commit();
+  await root.commit();fixtureId=id;
  }catch(e){await root.rollback();throw e;}
  const entrada={clienteId:1,fecha:'2026-01-02',monto:'12.34',moneda:'GTQ',referencia:`Prueba sintética ${clave}`,clave};
  const [a,b]=await Promise.all([registrarAnticipoLab(actor,5,entrada),registrarAnticipoLab(actor,5,entrada)]);
@@ -87,5 +88,5 @@ it('registra una sola vez, verifica aislamiento y conserva trazabilidad en Maria
  await root.execute('UPDATE cont_fiscal_autorizacion_lab SET vigente=0 WHERE empresa_id=1 AND entidad_id=5 AND usuario_id=?',[id]);
  await expect(root.execute("INSERT INTO fact_anticipo_lab(empresa_id,entidad_id,cliente_id,fecha,monto,referencia,clave,huella,creado_por,moneda) VALUES(1,5,2147483647,'2026-01-02',1,?,?,?,?, 'GTQ')",[randomUUID(),randomUUID(),'a'.repeat(64),id])).rejects.toMatchObject({code:'ER_NO_REFERENCED_ROW_2'});
  await expect(root.execute("INSERT INTO fact_anticipo_aplicacion_lab(empresa_id,entidad_id,cliente_id,anticipo_id,factura_id,fecha,monto,moneda,clave,huella,creado_por) VALUES(1,5,2147483647,?,1,'2026-01-02',1,'GTQ',?,?,?)",[a.id,randomUUID(),'a'.repeat(64),id])).rejects.toMatchObject({code:'ER_NO_REFERENCED_ROW_2'});
- }finally{await root.end();}
+ }finally{if(fixtureId){await root.execute('UPDATE cont_fiscal_autorizacion_lab SET vigente=0 WHERE empresa_id=1 AND entidad_id=5 AND usuario_id=?',[fixtureId]);await root.execute('UPDATE usuarios SET activo=0 WHERE id=?',[fixtureId]);}await root.end();}
 });
