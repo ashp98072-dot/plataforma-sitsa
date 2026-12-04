@@ -32,3 +32,10 @@ No modifica el contrato externo pendiente de PriceSmart (D02, D06, D07, D08, D09
 1. Con los scripts **actuales**, apagar el laboratorio en marcha (`detener-laboratorio.ps1`) y confirmar que dice «apagado y limpio».
 2. Reemplazar los tres archivos de `herramientas\` por los nuevos.
 3. Ejecutar `iniciar-laboratorio.ps1`. Reutiliza el clon, `node_modules` (si `package.json`/`package-lock.json` no cambiaron), el motor MariaDB ya copiado y la caché npm; hace `fetch` y `checkout` del SHA nuevo, verifica `engine-manifest.json` y arranca una base **nueva** (la base del laboratorio es efímera; no se conserva nada).
+
+## Limitaciones conocidas del laboratorio (pendientes reales)
+
+- **Asignación de unidad y piloto desde Programación**: en el laboratorio el esquema de «identidad física» de Flota queda **parcial** (sus migraciones no se aplican en MariaDB 11.8.9). Crear/resolver una unidad responde 503 y `PATCH /tms/planes` con piloto respondió 500 en el CI. La prueba `RA.5` está registrada como `todo`; **no se simuló**. Hasta completar el esquema de Flota en el laboratorio, el viaje se programa y pasa a «Cargado», pero no se le asigna unidad ni piloto.
+- **«En ruta» y «Descargado»** solo ocurren desde el portal del piloto; el PATCH de planes no los acepta (regla existente).
+- **D13 (confirmación de entrega)** sigue pendiente: `confirmsDelivery` es siempre `false`.
+- El workflow «E2E dorado — base anterior» (`pricesmart-golden-baseline.yml`) ya fallaba antes de este trabajo: falta copiar `golden-match` a la base. No se tocó.
