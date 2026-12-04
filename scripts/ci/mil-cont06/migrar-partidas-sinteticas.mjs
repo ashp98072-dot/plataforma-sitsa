@@ -1,4 +1,5 @@
-import { readFileSync } from 'node:fs';
+import { existsSync, readFileSync, writeFileSync } from 'node:fs';
+import { randomBytes, scryptSync } from 'node:crypto';
 import mysql from 'mysql2/promise';
 
 const lab = 'D:/Desarrollo/Novalvion/Milenium-Laboratorio';
@@ -76,7 +77,52 @@ try {
     FOREIGN KEY(empresa_id,entidad_id,asiento_id) REFERENCES cont_asientos(empresa_id,entidad_id,id),
     FOREIGN KEY(actor_id) REFERENCES usuarios(id)
   ) ENGINE=InnoDB`);
+  await c.query(`CREATE TABLE IF NOT EXISTS cont_fiscal_autoridad_lab (
+    empresa_id INT NOT NULL, usuario_id INT NOT NULL, activo TINYINT NOT NULL,
+    PRIMARY KEY(empresa_id,usuario_id), FOREIGN KEY(empresa_id) REFERENCES empresas(id), FOREIGN KEY(usuario_id) REFERENCES usuarios(id), CHECK(activo IN (0,1))
+  ) ENGINE=InnoDB`);
+  await c.query(`CREATE TABLE IF NOT EXISTS cont_fiscal_autorizacion_lab (
+    empresa_id INT NOT NULL, entidad_id INT NOT NULL, usuario_id INT NOT NULL, vigente TINYINT NOT NULL,
+    actualizado_por INT NOT NULL, actualizado_en DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+    PRIMARY KEY(empresa_id,entidad_id,usuario_id), FOREIGN KEY(empresa_id,entidad_id) REFERENCES cont_entidades(empresa_id,id),
+    FOREIGN KEY(usuario_id) REFERENCES usuarios(id), FOREIGN KEY(actualizado_por) REFERENCES usuarios(id), CHECK(vigente IN (0,1))
+  ) ENGINE=InnoDB`);
+  const tablasLab=['cont_clasificacion_lab','cont_asiento_operacion_lab','cont_fiscal_autoridad_lab','cont_fiscal_autorizacion_lab'];
+  const [motoresLab]=await c.query('SELECT TABLE_NAME tabla,ENGINE motor FROM information_schema.TABLES WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME IN (?)',[tablasLab]);
+  if(motoresLab.length!==tablasLab.length||motoresLab.some(t=>t.motor!=='InnoDB'))throw Error('Tablas de laboratorio incompletas o sin transacciones.');
+  const [clavesLab]=await c.query("SELECT TABLE_NAME tabla,GROUP_CONCAT(COLUMN_NAME ORDER BY SEQ_IN_INDEX) columnas FROM information_schema.STATISTICS WHERE TABLE_SCHEMA=DATABASE() AND INDEX_NAME='PRIMARY' AND TABLE_NAME IN (?) GROUP BY TABLE_NAME",[tablasLab]);
+  const primarias=[['cont_clasificacion_lab','empresa_id,entidad_id,cuenta_id'],['cont_asiento_operacion_lab','empresa_id,entidad_id,operacion'],['cont_fiscal_autoridad_lab','empresa_id,usuario_id'],['cont_fiscal_autorizacion_lab','empresa_id,entidad_id,usuario_id']];
+  if(!primarias.every(([tabla,columnas])=>clavesLab.some(x=>x.tabla===tabla&&x.columnas===columnas)))throw Error('Claves del laboratorio incompatibles.');
+  const [relacionesLab]=await c.query(`SELECT TABLE_NAME tabla,REFERENCED_TABLE_NAME destino,GROUP_CONCAT(COLUMN_NAME ORDER BY ORDINAL_POSITION) columnas,GROUP_CONCAT(REFERENCED_COLUMN_NAME ORDER BY ORDINAL_POSITION) referidas FROM information_schema.KEY_COLUMN_USAGE WHERE TABLE_SCHEMA=DATABASE() AND REFERENCED_TABLE_SCHEMA=DATABASE() AND TABLE_NAME IN (?) GROUP BY TABLE_NAME,CONSTRAINT_NAME,REFERENCED_TABLE_NAME`,[tablasLab]);
+  const esperadasLab=[['cont_clasificacion_lab','cont_cuentas','empresa_id,entidad_id,cuenta_id','empresa_id,entidad_id,id'],['cont_asiento_operacion_lab','cont_asientos','empresa_id,entidad_id,asiento_id','empresa_id,entidad_id,id'],['cont_asiento_operacion_lab','usuarios','actor_id','id'],['cont_fiscal_autoridad_lab','empresas','empresa_id','id'],['cont_fiscal_autoridad_lab','usuarios','usuario_id','id'],['cont_fiscal_autorizacion_lab','cont_entidades','empresa_id,entidad_id','empresa_id,id'],['cont_fiscal_autorizacion_lab','usuarios','usuario_id','id'],['cont_fiscal_autorizacion_lab','usuarios','actualizado_por','id']];
+  if(!esperadasLab.every(([tabla,destino,columnas,referidas])=>relacionesLab.some(x=>x.tabla===tabla&&x.destino===destino&&x.columnas===columnas&&x.referidas===referidas)))throw Error('Relaciones del laboratorio incompatibles.');
+  const [columnasLab]=await c.query('SELECT TABLE_NAME tabla,COLUMN_NAME columna,COLUMN_TYPE tipo,IS_NULLABLE nullable FROM information_schema.COLUMNS WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME IN (?)',[tablasLab]);
+  const esperadasColumnas=[['cont_clasificacion_lab','grupo','varchar(12)'],['cont_asiento_operacion_lab','operacion','char(36)'],['cont_asiento_operacion_lab','huella','char(64)'],['cont_fiscal_autoridad_lab','activo','tinyint(4)'],['cont_fiscal_autorizacion_lab','vigente','tinyint(4)'],['cont_fiscal_autorizacion_lab','actualizado_por','int(11)']];
+  if(!esperadasColumnas.every(([tabla,columna,tipo])=>columnasLab.some(x=>x.tabla===tabla&&x.columna===columna&&x.tipo===tipo&&x.nullable==='NO')))throw Error('Columnas del laboratorio incompatibles.');
+  await c.beginTransaction();
+  try {
+    const [autoridad] = await c.query("INSERT IGNORE INTO cont_fiscal_autoridad_lab (empresa_id,usuario_id,activo) VALUES (1,93,1)");
+    if (autoridad.affectedRows) await c.query("INSERT INTO auditoria (empresa_id,usuario,accion,modulo,detalle) VALUES (1,'sistema_sintetico','fiscal_autoridad_inicial_lab','contabilidad','Autoridad sintética inicial: usuario #93.')");
+    await c.commit();
+  } catch(e) { await c.rollback(); throw e; }
   await c.query("INSERT INTO cont_ejercicios (empresa_id,entidad_id,codigo,fecha_inicio,fecha_fin,creado_por) SELECT 1,5,'SINT2026','2026-01-01','2026-12-31',93 WHERE NOT EXISTS (SELECT 1 FROM cont_ejercicios WHERE empresa_id=1 AND entidad_id=5 AND codigo='SINT2026')");
   await c.query("INSERT INTO cont_periodos (empresa_id,entidad_id,ejercicio_id,codigo,orden,fecha_inicio,fecha_fin,creado_por) SELECT 1,5,e.id,'SINT2026',1,'2026-01-01','2026-12-31',93 FROM cont_ejercicios e WHERE e.empresa_id=1 AND e.entidad_id=5 AND e.codigo='SINT2026' AND NOT EXISTS (SELECT 1 FROM cont_periodos p WHERE p.empresa_id=1 AND p.entidad_id=5 AND p.ejercicio_id=e.id AND p.codigo='SINT2026')");
+  const credential=`${lab}/acceso-revisor.txt`;
+  const [[reviewer]] = await c.query("SELECT password_hash FROM usuarios WHERE id=94 AND username='limitado_qa' AND activo=1");
+  if (!reviewer) throw Error('Revisor sintético no disponible.');
+  if (!reviewer.password_hash) {
+    let clave;
+    if (existsSync(credential)) clave=/^Clave sintética: ([A-Za-z0-9_-]+)$/m.exec(readFileSync(credential,'utf8').replaceAll('\r',''))?.[1];
+    else { clave=randomBytes(18).toString('base64url');writeFileSync(credential,`Usuario sintético: limitado_qa\nClave sintética: ${clave}\n`,{flag:'wx'}); }
+    if(!clave) throw Error('Credencial de revisor inválida.');
+    const salt=randomBytes(32).toString('hex'),hash=scryptSync(clave,salt,64).toString('hex');
+    await c.execute('UPDATE usuarios SET password_hash=?,salt=? WHERE id=94 AND password_hash IS NULL',[hash,salt]);
+  } else if (!existsSync(credential)) throw Error('Falta la credencial del revisor sintético existente.');
+  const capacidades=['contabilidad_calendario_ver','cont_periodos_abrir','cont_periodos_cerrar','cont_periodos_reabrir_solicitar','cont_periodos_reabrir_aprobar','cont_periodos_diagnosticar','cont_periodos_activar_solicitar','cont_periodos_activar_aprobar','cont_periodos_operadores'];
+  for(const usuario of [93,94]) for(const modulo of capacidades) await c.execute('INSERT INTO usuario_modulo (usuario_id,empresa_id,modulo,puede_ver,puede_crear,puede_editar,puede_eliminar) SELECT ?,NULL,?,1,0,0,0 WHERE NOT EXISTS (SELECT 1 FROM usuario_modulo WHERE usuario_id=? AND empresa_id IS NULL AND modulo=?)',[usuario,modulo,usuario,modulo]);
+  await c.query('INSERT IGNORE INTO cont_control_libro (empresa_id,entidad_id) VALUES (1,5)');
+  let creados=0;
+  for(const usuario of [93,94]) for(const capacidad of ['abrir','cerrar','reabrir_solicitar','reabrir_aprobar','diagnosticar','activar_solicitar','activar_aprobar']) {const [r]=await c.execute('INSERT IGNORE INTO cont_periodos_operadores (empresa_id,entidad_id,usuario_id,capacidad,activo,otorgado_por) VALUES (1,5,?,?,1,?)',[usuario,capacidad,usuario===93?94:93]);creados+=r.affectedRows;}
+  if(creados) await c.execute('UPDATE cont_control_libro SET operadores_version=operadores_version+1 WHERE empresa_id=1 AND entidad_id=5');
   console.log('Migraciones sintéticas de partidas y períodos disponibles.');
 } finally { await c.end(); }

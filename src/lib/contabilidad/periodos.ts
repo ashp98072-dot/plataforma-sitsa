@@ -50,8 +50,9 @@ async function diagnosticar(c:PoolConnection,ctx:Contexto,control:RowDataPacket)
 export async function operarPeriodo(ctx:Contexto,input:unknown){
   const action=accionPeriodo.parse(input) as AccionPeriodo;
   const c=await getPool().getConnection();
+  let estadoConexion:'activo'|'incierto'|'limpio'='incierto';
   try{
-    await c.beginTransaction();
+    await c.beginTransaction();estadoConexion='activo';
     await bloquearAmbito(c,ctx.empresaId,{entidadId:ctx.entidadId,usuarioId:ctx.actor.id,admin:false},true);
     const control=await bloquearControl(c,ctx.empresaId,ctx.entidadId);
     let solicitud:RowDataPacket|undefined;
@@ -62,7 +63,7 @@ export async function operarPeriodo(ctx:Contexto,input:unknown){
     const previous=(await filas(c,'SELECT actor_id,huella,detalle FROM cont_periodos_historial WHERE empresa_id=? AND entidad_id=? AND operacion=? FOR UPDATE',[...scope(ctx),action.operacion]))[0];
     if(previous){
       if(previous.huella!==hash||previous.actor_id!==ctx.actor.id)throw new ErrorPeriodo('OPERACION_REUTILIZADA','Identificador utilizado con otro contenido.');
-      await c.commit();return JSON.parse(previous.detalle);
+      estadoConexion='incierto';await c.commit();estadoConexion='limpio';return JSON.parse(previous.detalle);
     }
     let result:Record<string,unknown>;
     const periodId='periodoId' in action?action.periodoId:solicitud?.periodo_id;
@@ -142,8 +143,8 @@ export async function operarPeriodo(ctx:Contexto,input:unknown){
     }
     await ejecutar(c,'INSERT INTO cont_periodos_historial (empresa_id,entidad_id,operacion,huella,actor_id,accion,motivo,detalle) VALUES (?,?,?,?,?,?,?,?)',[...scope(ctx),action.operacion,hash,ctx.actor.id,action.accion,action.motivo,JSON.stringify(result)]);
     await registrarAuditoriaTx(c,{empresaId:ctx.empresaId,usuario:String(actor.username),modulo:'contabilidad',accion:`periodos_${action.accion}`,detalle:JSON.stringify({entidadId:ctx.entidadId,actorId:ctx.actor.id,operacion:action.operacion,motivo:action.motivo,...result})});
-    await c.commit();return result;
-  }catch(e){await c.rollback();throw e;}finally{c.release();}
+    estadoConexion='incierto';await c.commit();estadoConexion='limpio';return result;
+  }catch(e){if(estadoConexion==='activo'){estadoConexion='incierto';try{await c.rollback();estadoConexion='limpio';}catch{}}throw e;}finally{if(estadoConexion==='limpio')c.release();else c.destroy();}
 }
 
 export async function consultarControlPeriodo(empresaId:number,entidadId:number,actorId:number){
