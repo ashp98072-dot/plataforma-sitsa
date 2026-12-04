@@ -122,8 +122,9 @@ describe("Recorrido A — transporte (orden → solicitud → viaje con unidad y
   });
   it("RA.6 el piloto ficticio ve y inicia el viaje desde su portal (En ruta), sube evidencia sintética y la entrega queda SIN confirmar contractualmente (D13 pendiente)", async () => {
     const { ref, sol } = await nueva(); const rev = await enRevision(sol); const r = await programar(rev); expect(r.status).toBe(200); const planId = Number(r.json.planId);
-    expect((await app("PATCH", "/api/empresas/{slug}/tms/planes", { id: planId, placa: "LAB-A-C25", pilotoNombre: "Piloto Ficticio Uno", auxiliarNombre: "Auxiliar Ficticio Uno", motivoCambio: "Asignación inicial (laboratorio)" })).status).toBe(200);
-        const login = await fetch(`${BASE}/api/portal/auth/login`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ username: pilotoDos.username, password: pilotoDos.password }) });
+    const asig = await app("PATCH", "/api/empresas/{slug}/tms/planes", { id: planId, placa: "LAB-A-C5T", pilotoNombre: "Piloto Ficticio Dos", auxiliarNombre: "Auxiliar Ficticio Uno", motivoCambio: "Asignación inicial (laboratorio)" });
+    expect(asig.status, JSON.stringify(asig.json)).toBe(200);
+    const login = await fetch(`${BASE}/api/portal/auth/login`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ username: pilotoDos.username, password: pilotoDos.password }) });
     expect(login.status).toBe(200); const pc = (login.headers.getSetCookie?.() ?? []).map((c) => c.split(";")[0]).join("; "); expect(pc).not.toBe("");
     // el portal del piloto SOLO deja iniciar el plan asignado a su usuario
     const salida = await fetch(`${BASE}/api/portal/viajes`, { method: "POST", headers: { cookie: pc, "content-type": "application/json" }, body: JSON.stringify({ accion: "salida", placa: "LAB-A-C5T", kmSalida: 100, planId }) });
