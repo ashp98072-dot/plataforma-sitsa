@@ -1,20 +1,23 @@
 // PRICESMART CIERRE-04 — prueba de NAVEGADOR del panel REAL de monitoreo (Chrome del runner + `next dev` + MariaDB 11.8.9 desechable): la página de Operaciones, con sesión de Operaciones ficticia,
 // muestra el panel «Monitoreo PriceSmart» con su «Última actualización»; si el refresco periódico falla, el panel avisa «Datos desactualizados» y conserva lo último recibido; al recuperarse, el aviso desaparece.
 // Sin PriceSmart real ni sistemas externos. Requiere PLAYWRIGHT_MODULE (ruta a playwright instalado en el runner) y CHROME_PATH (opcional, por defecto /usr/bin/google-chrome).
+import { mkdtempSync, rmSync } from "node:fs";
 import { pathToFileURL } from "node:url";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { BASE, connect, empresas } from "./e2e-support";
 
 type Pw = { chromium: { launch: (o: Record<string, unknown>) => Promise<any> } };   // eslint-disable-line @typescript-eslint/no-explicit-any
-let browser: any; let ctx: Awaited<ReturnType<typeof connect>>;   // eslint-disable-line @typescript-eslint/no-explicit-any
+let browser: any; let tmpChrome = ""; let ctx: Awaited<ReturnType<typeof connect>>;   // eslint-disable-line @typescript-eslint/no-explicit-any
 
 beforeAll(async () => {
   const mod = process.env.PLAYWRIGHT_MODULE; if (!mod) throw new Error("PLAYWRIGHT_MODULE es obligatorio para la prueba de navegador (instalar playwright en el runner)");
   ctx = await connect();
   const { chromium } = (await import(pathToFileURL(mod).href)) as Pw;
-  browser = await chromium.launch({ headless: true, executablePath: process.env.CHROME_PATH || "/usr/bin/google-chrome", args: ["--no-sandbox"] });
+  // El TMPDIR del run es largo y Chrome aborta con «Socket path too long»: el navegador usa un directorio temporal CORTO y propio, que se borra al terminar.
+  tmpChrome = mkdtempSync("/tmp/psb-");
+  browser = await chromium.launch({ headless: true, executablePath: process.env.CHROME_PATH || "/usr/bin/google-chrome", args: ["--no-sandbox"], env: { ...process.env, TMPDIR: tmpChrome } });
 }, 120000);
-afterAll(async () => { await browser?.close().catch(() => undefined); await ctx?.db.end().catch(() => undefined); });
+afterAll(async () => { await browser?.close().catch(() => undefined); await ctx?.db.end().catch(() => undefined); if (tmpChrome) rmSync(tmpChrome, { recursive: true, force: true }); });
 
 describe("PRICESMART CIERRE-04 panel de monitoreo en el navegador", () => {
   it("BR.1 el panel real aparece con «Última actualización»; BR.2 un fallo del refresco lo marca desactualizado; BR.3 al recuperarse el aviso desaparece", async () => {
