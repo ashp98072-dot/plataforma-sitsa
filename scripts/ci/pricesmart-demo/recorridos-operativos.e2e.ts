@@ -291,4 +291,25 @@ describe("Navegador real: menú (H02), advertencia (H06), resolución y programa
       expect((await get("a", ref)).json).toMatchObject({ proposedStatus: "REJECTED", cancellation: { resolution: "EXECUTED", automatic: false } });
     } finally { await context.close().catch(() => undefined); }
   }, 300000);
+  it("NB.4 PS-H12 (diagnóstico, sin modificar comportamiento): consola y avisos de Next.js en las pantallas del recorrido, hora de carga y aviso de cliente en la edición del plan de una orden PriceSmart", async () => {
+    const { sol } = await nueva(); const rev = await enRevision(sol); const r = await programar(rev); expect(r.status).toBe(200); const planId = Number(r.json.planId);
+    const plan = (await ctx.rows("SELECT hora_carga, cliente_id FROM tms_planes_viaje WHERE id = ?", [planId]))[0];
+    const clienteCat = (await ctx.rows("SELECT nombre, estado FROM tms_clientes WHERE id = ? AND empresa_id = ?", [plan.cliente_id, empresas.a.empresaId]))[0];
+    const hallazgos: Record<string, unknown> = { planHoraCargaPersistida: plan.hora_carga, clienteDelPlan: clienteCat };
+    const context = await sesion();
+    try {
+      for (const [nombre, url] of [["bandeja", `${BASE}/e/${slugA}/tms/solicitudes-clientes`], ["detalle", detalle(sol.id)], ["programacion-plan", `${BASE}/e/${slugA}/programacion?plan=${planId}`]] as const) {
+        const page = await context.newPage(); const consola: string[] = [];
+        page.on("console", (m: any) => { if (["error", "warning"].includes(m.type())) consola.push(`${m.type()}: ${String(m.text()).slice(0, 300)}`); });   // eslint-disable-line @typescript-eslint/no-explicit-any
+        page.on("pageerror", (e: any) => consola.push(`pageerror: ${String(e?.message ?? e).slice(0, 300)}`));   // eslint-disable-line @typescript-eslint/no-explicit-any
+        await page.goto(url, { waitUntil: "domcontentloaded", timeout: 120000 }); await sleep(nombre === "programacion-plan" ? 15000 : 6000);
+        const cuerpo: string = await page.evaluate(() => document.body.innerText);
+        const indicador: string = await page.evaluate(() => { const p = document.querySelector("nextjs-portal"); return p?.shadowRoot?.textContent?.replace(/\s+/g, " ").slice(0, 400) ?? ""; });
+        hallazgos[nombre] = { consola: consola.slice(0, 8), indicadorNext: indicador, sinCoincidenciaExacta: /Sin coincidencia exacta/.test(cuerpo), horaOcho: /08:00/.test(cuerpo) };
+        await foto(page, `diag-${nombre}`); await page.close();
+      }
+    } finally { await context.close().catch(() => undefined); }
+    console.log(`[PS-H12-DIAG] ${JSON.stringify(hallazgos)}`);
+    expect(hallazgos.planHoraCargaPersistida ?? null).toBeNull();   // la integración no inventa una hora: la orden de PriceSmart no la trae
+  }, 300000);
 });
