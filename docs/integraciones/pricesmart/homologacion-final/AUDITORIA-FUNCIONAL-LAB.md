@@ -33,9 +33,27 @@ No modifica el contrato externo pendiente de PriceSmart (D02, D06, D07, D08, D09
 2. Reemplazar los tres archivos de `herramientas\` por los nuevos.
 3. Ejecutar `iniciar-laboratorio.ps1`. Reutiliza el clon, `node_modules` (si `package.json`/`package-lock.json` no cambiaron), el motor MariaDB ya copiado y la caché npm; hace `fetch` y `checkout` del SHA nuevo, verifica `engine-manifest.json` y arranca una base **nueva** (la base del laboratorio es efímera; no se conserva nada).
 
-## Limitaciones conocidas del laboratorio (pendientes reales)
+## API-14 — esquema operativo del laboratorio (PS-H09 … PS-H12)
 
-- **Asignación de unidad y piloto desde Programación**: en el laboratorio el esquema de «identidad física» de Flota queda **parcial** (sus migraciones no se aplican en MariaDB 11.8.9). Crear/resolver una unidad responde 503 y `PATCH /tms/planes` con piloto respondió 500 en el CI. La prueba `RA.5` está registrada como `todo`; **no se simuló**. Hasta completar el esquema de Flota en el laboratorio, el viaje se programa y pasa a «Cargado», pero no se le asigna unidad ni piloto.
-- **«En ruta» y «Descargado»** solo ocurren desde el portal del piloto; el PATCH de planes no los acepta (regla existente).
-- **D13 (confirmación de entrega)** sigue pendiente: `confirmsDelivery` es siempre `false`.
-- El workflow «E2E dorado — base anterior» (`pricesmart-golden-baseline.yml`) ya fallaba antes de este trabajo: falta copiar `golden-match` a la base. No se tocó.
+Estado: **IMPLEMENTADO**; **VERIFICADO TÉCNICAMENTE** en CI (MariaDB 11.8.9 desechable); **PROBADO** solo donde se indica; **no** APROBADO PARA PRODUCCIÓN. Sin cambios en el contrato externo; D13 sigue pendiente (`confirmsDelivery` siempre `false`).
+
+| Hallazgo | Causa raíz (verificada contra el repositorio) | Corrección |
+|---|---|---|
+| PS-H10 / PS-H11 | El laboratorio solo aplicaba `sql/migrate-2026-*.sql`. Las columnas de `tms_viaticos` que producción **ya tiene** (liquidación estructurada, rechazo, snapshot bancario) y la tabla `firmas_electronicas` viven en `sql/propuesta-2026-08-*.sql` (marcados *APLICADA MANUALMENTE*). Faltaban **8** columnas, no 2: `gastos_comprobados`, `reintegro`, `rechazado_por`, `rechazado_en`, `motivo_rechazo`, `pago_banco`, `pago_cuenta_bancaria`, `pago_tipo_cuenta`. | `scripts/ci/pricesmart-demo/esquema-operativo.mjs` aplica esos **mismos archivos** (solo `ALTER TABLE … ADD COLUMN IF NOT EXISTS` / `CREATE TABLE IF NOT EXISTS`; se comprueba por código que están marcados como aplicados y que son aditivos) y audita **cada** columna `v.<col>` que lee `viaticos.ts` contra la tabla real. No se inventó SQL ni se quitó ninguna validación. |
+| PS-H09 | (1) El divisor de sentencias del laboratorio no entiende `DELIMITER`: de `migrate-2026-11-flota-identidad-fisica.sql` se creaban las 4 tablas pero **ninguno** de los 15 triggers → estado `PARCIAL` → Flota respondía 503 → el catálogo quedaba sin unidades. (2) Los triggers `fifv_identidad`/`fifm_*` leen `flota_vehiculos.tipo_propiedad`, `empresa_propietaria_id`, `propietario_externo`, que crea `scripts/flota-propiedad-02-expand.sql` (prerrequisito de la propia migración) y el laboratorio tampoco tenía: sin ellas, **cada UPDATE** de `flota_vehiculos` fallaba. | Se aplica ese ALTER (único, sin modificar, solo si las columnas faltan) y la migración real con un divisor que respeta `DELIMITER`. Se verifica con el criterio del código (`estadoEsquemaFisico`: 4 tablas InnoDB + las 15 guardas leídas del propio fuente). **Las guardas no se desactivan.** La bandera `FLOTA_PROPIEDAD_EXTERNA` no se toca. Unidades físicas ficticias (3 por empresa, `LAB-A-*` / `LAB-B-*`), activas y sin identidad propuesta, vinculadas a Flota de su empresa. |
+| PS-H12 | Ver abajo (investigado, **no modificado**). | — |
+
+### PS-H12 — observaciones (no se cambió ningún comportamiento)
+
+- **Indicador «1 Issue» de Next.js:** no reproducible en el CI (Chrome headless): bandeja, detalle y Programación del plan no registran ningún `console.error/warning` ni `pageerror`. Hipótesis **no probada**: en Windows el indicador contó los errores 500 de viáticos (PS-H10/H11), que ya no ocurren. Si reaparece tras actualizar, pegar el texto del indicador.
+- **Hora de salida 08:00:** la integración **no** inventa la hora (`tms_planes_viaje.hora_carga` queda `NULL` cuando la orden de PriceSmart no la trae; comprobado en CI). El `08:00` es el valor inicial del formulario de Programación (`plan-form.tsx`: `plan?.hora_carga?.slice(0,5) ?? "08:00"`) y se aplica también al **editar** un plan sin hora. Riesgo: si el operador guarda sin tocarla, ese 08:00 pasaría a persistirse como si fuera un dato. **Decisión funcional pendiente** (mostrar vacío, o avisar). No se modificó.
+- **«Sin coincidencia exacta» de cliente:** el texto lo produce `ClienteSearch` (modo local) cuando el `cliente_id` del plan no está en el catálogo activo cargado. Con el cliente del laboratorio (activo y presente) **no aparece** en el CI. Causa más probable de lo visto en Windows: el catálogo aún cargando o un cliente inactivo; **no confirmado**.
+
+## Limitaciones y observaciones (pendientes reales)
+
+- **Colaterales no probados de extremo a extremo:** la **llegada** del piloto (exige geocerca registrada), el **cierre** administrativo del viaje, y autorizar/entregar/liquidar viáticos no se ejercitaron; solo se verificó que se **leen** sin 500 y que **no** se genera ningún fondo ni desembolso al asignar.
+- **«En ruta»** solo ocurre desde el portal del piloto (probado con un piloto ficticio propio); el PATCH de planes no lo acepta (regla existente).
+- **Observación de seguridad/aislamiento (no se cambió):** `PATCH /tms/planes` con una `placa` que no existe en la flota de la empresa **crea** una unidad TMS sin vínculo de Flota **en esa misma empresa** (comportamiento existente). No lee ni modifica datos de otra empresa (comprobado), pero no valida contra Flota; se reporta para decidir.
+- **Otros módulos:** muchas migraciones con `DELIMITER`/procedimientos (combustibles, contabilidad, canecas…) siguen sin aplicarse en este laboratorio (informativo en el log); no son necesarias para PriceSmart y no se tocaron.
+- **D13 (confirmación de entrega)** sigue pendiente: la evidencia interna del portal no se publica como confirmación.
+- El workflow «E2E dorado — base anterior» (`pricesmart-golden-baseline.yml`) ya fallaba antes de este trabajo (falta copiar `golden-match` a la base). No se tocó.
