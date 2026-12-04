@@ -29,6 +29,8 @@ Las ramas originales no se modificaron. Sin merge a `main`.
 **Contratos externos sin cambios:** guarda de huellas (rutas M2M, SQL, OpenAPI/Postman, aprovisionamiento) verde salvo los 13 archivos autorizados; E2E dorado idéntico en `main`, en el CIERRE-03 previo y en la consolidada previa a E3–E6.
 **E8/P7 — artefacto compilado (ACREDITADO):** tras `next build` el artefacto SIGUE conteniendo componentes exclusivos del laboratorio: `createLabDemoHandler` (2 chunks), `x-lab-evidence` (2), `createSyntheticProviders` (2), contrato `lab-demo-1` (5), bandera `SINTETICO-LOCAL-SIN-PRODUCCION` (7), `PRICESMART_LAB_KEY` (5). Están inertes en producción (503 `DISABLED` verificado con `next start`, también con la bandera presente), pero **no se excluyen**: excluirlos exige cambiar el empaquetado y se decide aparte (P7 pendiente, sin cambio de arranque).
 
+**P7 — RESUELTO (VERIFICADO TÉCNICAMENTE, no APROBADO PARA PRODUCCIÓN):** `lab-registration.ts` importa el laboratorio solo bajo `if (process.env.NODE_ENV !== 'production')`; `next build` sustituye la constante y elimina la rama. Antes → después en el artefacto real: `createLabDemoHandler` 2→0 chunks, `x-lab-evidence` 2→0, `createSyntheticProviders` (definición) 1→0, marcadores exclusivamente sintéticos 6→0 (`inspect-artifact.mjs --enforce`, ahora en CI). Quedan solo marcadores operativos/guardas que rechazan: `lab-demo-1` (contrato usado por `tms-link` hasta D06), bandera y `PRICESMART_LAB_KEY`. Pruebas: `lab-registration.test.ts` (producción ⇒ sin hooks; desarrollo ⇒ hooks; forma del código) y excepción acotada en `environment-contract.test.ts` (única lectura de entorno permitida: `NODE_ENV`). Comportamiento en producción sin cambios: las guardas ya rechazaban producción. Runtime DISABLED, interruptor OFF.
+
 ## 4. Matriz de capacidades (evidencia: `integracion-completa.e2e.ts` en el lab y suites enlazadas)
 | Capacidad | Clasificación | Evidencia |
 |---|---|---|
@@ -53,10 +55,10 @@ Las ramas originales no se modificaron. Sin merge a `main`.
 4. **Preparación productiva — NO MEDIBLE AÚN.** No hay base: no existe verificador D02, KMS revisado, contrato D06 ni transporte; no hay infraestructura de producción aprobada ni pruebas de carga, restauración con datos reales, ni revisión de seguridad independiente. Cualquier porcentaje sería inventado.
 
 ## 6. Pendientes
-- **Internos implementables sin PriceSmart:** inyectar el contrato en `tms-link` (cuando exista D06) para borrar la última deuda R1; decidir P7 (excluir el laboratorio del artefacto) con la inspección de §3; pruebas de carga sintéticas; limpiar comentarios obsoletos en `bundle.mjs` (archivo protegido: requiere cambio de contrato explícito).
+- **Internos implementables sin PriceSmart:** inyectar el contrato en `tms-link` (cuando exista D06) para borrar la última deuda R1; pruebas de carga sintéticas; limpiar comentarios obsoletos en `bundle.mjs` (archivo protegido: requiere cambio de contrato explícito).
 - **Dependientes de PriceSmart:** D02 autenticación/verificador, D06 contrato, D07 zona horaria, D08 estados, D09 cancelación, D12 transporte, D13 entrega/KPI.
 - **Infraestructura:** KMS real, host de producción, respaldos y monitoreo productivos, 11.8.9 en el host.
-- **Decisiones del propietario:** P7 (empaquetado), activación (interruptor), alcance de la homologación.
+- **Decisiones del propietario:** activación (interruptor), alcance de la homologación.
 
 ## 7. Intermitencias y límites
 - Dos corridas intermedias fallaron por errores míos de prueba (YAML, auditoría esperada), no por el producto; se corrigieron y se rerrodaron (ver el informe de la rama con enlaces).

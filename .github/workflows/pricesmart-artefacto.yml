@@ -8,6 +8,9 @@ on:
     paths:
       - 'scripts/ci/pricesmart-boundaries/inspect-artifact.mjs'
       - '.github/workflows/pricesmart-artefacto.yml'
+      - 'src/lib/integrations/pricesmart/lab-registration.ts'
+      - 'src/lib/integrations/pricesmart/lab-registration.test.ts'
+      - 'src/instrumentation.ts'
 
 permissions:
   contents: read
@@ -33,7 +36,7 @@ jobs:
       - name: next build (entorno mínimo, como en el despliegue)
         run: env -i PATH="$PATH" HOME="$HOME" NEXT_TELEMETRY_DISABLED=1 node scripts/next-command.mjs build
       - name: Inspección del artefacto
-        run: node scripts/ci/pricesmart-boundaries/inspect-artifact.mjs .next
+        run: node scripts/ci/pricesmart-boundaries/inspect-artifact.mjs .next --enforce
       - uses: actions/upload-artifact@v4.6.2
         if: always()
         with:

@@ -178,6 +178,9 @@ describe('capacidades de producción NO adquiridas: transporte, verificador, KMS
   it('ningún módulo productivo de PriceSmart lee process.env ni instala handlers por el entorno (la activación solo existe como API explícita sin llamadores)', () => {
     const root = path.resolve(__dirname, '../../..'); const hits: string[] = [];
     const walk = (dir: string) => { for (const n of readdirSync(dir)) { const f = path.join(dir, n); if (statSync(f).isDirectory()) walk(f); else if (/\.(ts|tsx)$/.test(n) && !n.includes('.test.') && /process\.env/.test(readFileSync(f, 'utf8').replace(/\/\/.*$/gm, '')) && f.includes(path.join('lib', 'integrations', 'pricesmart'))) hits.push(path.relative(root, f)); } };
-    walk(root); expect(hits.filter(h => !/lab-demo|readiness-diagnostic|operacion\/ops-view|kpi\/kpi-entry/.test(h))).toEqual([]);   // CIERRE-03 E4: ops-view y kpi-entry son los puntos de entrada que enlazan el entorno (antes estaban en lab-demo/)
+    walk(root); expect(hits.filter(h => !/lab-demo|readiness-diagnostic|operacion\/ops-view|kpi\/kpi-entry|pricesmart\/lab-registration\.ts$/.test(h))).toEqual([]);
+    // CIERRE-04 P7 — EXCEPCIÓN ACOTADA: `lab-registration.ts` lee `process.env.NODE_ENV` solo para que el compilador elimine el registro del laboratorio del artefacto de producción (no activa ni instala nada). Se exige que sea su ÚNICA lectura del entorno.
+    const lecturas = readFileSync(path.join(__dirname, 'lab-registration.ts'), 'utf8').replace(/\/\/.*$/gm, '').match(/process\.env[\w.$[\]'"]*/g) ?? [];
+    expect(lecturas).toEqual(['process.env.NODE_ENV']);   // CIERRE-03 E4: ops-view y kpi-entry son los puntos de entrada que enlazan el entorno (antes estaban en lab-demo/)
   }, 30000);
 });
