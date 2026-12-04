@@ -119,10 +119,13 @@ describe("Recorrido A — transporte (orden → solicitud → viaje con unidad y
     const emp = Number((await ctx.db.query("INSERT INTO empleados (empresa_id, codigo, nombre, puesto, categoria_ops) VALUES (?, 'E2E-P2', 'Piloto Ficticio Dos', 'Piloto', 'Piloto')", [empresas.a.empresaId]) as any)[0].insertId);   // eslint-disable-line @typescript-eslint/no-explicit-any
     await ctx.db.query("INSERT INTO colaborador_credenciales (empleado_id, username, password_hash, salt, activo, debe_cambiar_password) VALUES (?, ?, ?, ?, 1, 0)", [emp, pilotoDos.username, hash, salt]);
     await ctx.db.query("INSERT INTO tms_personal (empresa_id, id_empleado, codigo, nombre, tipo) VALUES (?, ?, 'E2E-P2', 'Piloto Ficticio Dos', 'Piloto')", [empresas.a.empresaId, emp]);
+    // Auxiliar propio: la regla existente impide asignar a la misma persona a dos viajes del mismo día (409), por eso RA.6 no reutiliza el auxiliar de RA.5.
+    const aux = Number((await ctx.db.query("INSERT INTO empleados (empresa_id, codigo, nombre, puesto, categoria_ops) VALUES (?, 'E2E-A2', 'Auxiliar Ficticio Dos', 'Auxiliar', 'Auxiliar')", [empresas.a.empresaId]) as any)[0].insertId);   // eslint-disable-line @typescript-eslint/no-explicit-any
+    await ctx.db.query("INSERT INTO tms_personal (empresa_id, id_empleado, codigo, nombre, tipo) VALUES (?, ?, 'E2E-A2', 'Auxiliar Ficticio Dos', 'Auxiliar')", [empresas.a.empresaId, aux]);
   });
   it("RA.6 el piloto ficticio ve y inicia el viaje desde su portal (En ruta), sube evidencia sintética y la entrega queda SIN confirmar contractualmente (D13 pendiente)", async () => {
     const { ref, sol } = await nueva(); const rev = await enRevision(sol); const r = await programar(rev); expect(r.status).toBe(200); const planId = Number(r.json.planId);
-    const asig = await app("PATCH", "/api/empresas/{slug}/tms/planes", { id: planId, placa: "LAB-A-C5T", pilotoNombre: "Piloto Ficticio Dos", auxiliarNombre: "Auxiliar Ficticio Uno", motivoCambio: "Asignación inicial (laboratorio)" });
+    const asig = await app("PATCH", "/api/empresas/{slug}/tms/planes", { id: planId, placa: "LAB-A-C5T", pilotoNombre: "Piloto Ficticio Dos", auxiliarNombre: "Auxiliar Ficticio Dos", motivoCambio: "Asignación inicial (laboratorio)" });
     expect(asig.status, JSON.stringify(asig.json)).toBe(200);
     const login = await fetch(`${BASE}/api/portal/auth/login`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ username: pilotoDos.username, password: pilotoDos.password }) });
     expect(login.status).toBe(200); const pc = (login.headers.getSetCookie?.() ?? []).map((c) => c.split(";")[0]).join("; "); expect(pc).not.toBe("");
