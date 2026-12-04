@@ -83,7 +83,7 @@ describe("Recorrido A — transporte (orden → solicitud → viaje con unidad y
     // LIMITACIÓN CONOCIDA DEL LABORATORIO (no de este cambio): la unidad física exige el esquema de «identidad física» de Flota, que en el laboratorio queda PARCIAL (sus migraciones no se aplican en MariaDB 11.8.9) y responde 503;
     // por eso aquí solo se asigna el piloto. La asignación de unidad sigue pendiente de probar con el esquema de Flota completo.
     const cp = await app("POST", "/api/empresas/{slug}/tms/catalogos", { kind: "personal", nombre: "Piloto Ficticio Uno", tipo: "Piloto" }); expect(cp.status, JSON.stringify(cp.json)).toBe(200);
-    const asign = await app("PATCH", "/api/empresas/{slug}/tms/planes", { id: planId, pilotoNombre: "Piloto Ficticio Uno" });
+    const asign = await app("PATCH", "/api/empresas/{slug}/tms/planes", { id: planId, pilotoNombre: "Piloto Ficticio Uno", motivoCambio: "Asignación inicial del piloto (laboratorio)" });
     expect(asign.status, JSON.stringify(asign.json)).toBe(200);
     const plan = (await ctx.rows("SELECT unidad_id, piloto_id, estado FROM tms_planes_viaje WHERE empresa_id = ? AND id = ?", [empresas.a.empresaId, planId]))[0];
     expect(plan.piloto_id).not.toBeNull(); expect(plan.estado).toBe("Programado");
