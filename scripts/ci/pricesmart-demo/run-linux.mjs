@@ -705,7 +705,7 @@ async function stopAll(m) {
   log('cierre', JSON.stringify(report));
 }
 
-const DEFAULT_FILES = ['demo', 'api13', 'pricesmart-flow', 'outbox-contention', 'golden-responses', 'integracion-completa', 'homologation', 'sandbox-readiness', 'contract-not-mapped', 'cancellation-resolution', 'portal-cliente', 'kpi'].map((f) => `scripts/ci/pricesmart-demo/${f}.e2e.ts`);
+const DEFAULT_FILES = ['demo', 'api13', 'pricesmart-flow', 'outbox-contention', 'golden-responses', 'integracion-completa', 'carga-acotada', 'panel-navegador', 'homologation', 'sandbox-readiness', 'contract-not-mapped', 'cancellation-resolution', 'portal-cliente', 'kpi'].map((f) => `scripts/ci/pricesmart-demo/${f}.e2e.ts`);
 
 async function main() {
   const m = createManifest({ randomBytes: crypto.randomBytes, tempRoot }); m.homeDir = path.join(m.runDir, 'home'); validateManifest(m, tempRoot);
@@ -731,7 +731,7 @@ async function main() {
     const dir = 'scripts/ci/pricesmart-demo';
     const only = process.env.PS_E2E_FILES ? process.env.PS_E2E_FILES.split(',').map((f) => f.trim()).filter(Boolean) : null;
     const demoCfg = `${dir}/vitest.demo.config.mts`;
-    const baseEnv = () => { const e = childEnv(m, { PS_DEMO_WORKER_USER: m.workerUser, PS_DEMO_RUNDIR: m.runDir }); delete e.PS06A_APP_PASSWORD; return e; };
+    const baseEnv = () => { const e = childEnv(m, { PS_DEMO_WORKER_USER: m.workerUser, PS_DEMO_RUNDIR: m.runDir }); delete e.PS06A_APP_PASSWORD; for (const k of ['PLAYWRIGHT_MODULE', 'CHROME_PATH']) if (process.env[k]) e[k] = process.env[k]; return e; };   // CIERRE-04: controlador del navegador (solo las pruebas lo usan; la app no lo recibe)
     const phases = [];
     // Fase 1: la app real (`next dev`) con la composición de laboratorio.
     phases.push({ name: 'app de laboratorio', files: DEFAULT_FILES, env: baseEnv, before: null });

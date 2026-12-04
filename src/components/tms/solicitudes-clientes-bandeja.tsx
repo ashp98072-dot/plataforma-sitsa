@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import {
   ESTADO_SOLICITUD_LABELS,
@@ -41,15 +41,31 @@ export function SolicitudesClientesBandeja({ slug }: { slug: string }) {
   const [fechaHasta, setFechaHasta] = useState("");
   // API-13 (laboratorio): anotaciones de PriceSmart. Fuera del laboratorio el servidor responde { enabled: false } y no se muestra nada.
   const [ps, setPs] = useState<PriceSmartBandejaUi>({ enabled: false });
-  const [ahora, setAhora] = useState(() => Date.now());   // reloj del panel de alertas: se actualiza con cada recarga
+  const [ahora, setAhora] = useState(() => Date.now());   // reloj del panel de alertas
+  const [okEn, setOkEn] = useState<number | null>(null);   // CIERRE-04: último refresco EXITOSO de las anotaciones
+  const [falloRefresco, setFalloRefresco] = useState(false);
+  const generacion = useRef(0);   // descarta respuestas de peticiones anteriores o de OTRA empresa
 
   const cargarPriceSmart = useCallback(async () => {
+    const mia = ++generacion.current;
     try {
       const res = await fetch(`/api/empresas/${slug}/tms/solicitudes-clientes/pricesmart`);
-      if (res.ok) { setPs((await res.json()) as PriceSmartBandejaUi); setAhora(Date.now()); }
+      if (mia !== generacion.current) return;   // llegó tarde: ya hay una petición más nueva o cambió la empresa
+      if (!res.ok) throw new Error(String(res.status));
+      const datos = (await res.json()) as PriceSmartBandejaUi;
+      if (mia !== generacion.current) return;
+      setPs(datos); setAhora(Date.now()); setOkEn(Date.now()); setFalloRefresco(false);
     } catch {
-      /* la bandeja funciona igual sin las anotaciones */
+      if (mia !== generacion.current) return;
+      setAhora(Date.now()); setFalloRefresco(true);   // se conserva lo último mostrado, pero marcado como desactualizado
     }
+  }, [slug]);
+
+  // Al cambiar de empresa: se invalida cualquier petición en vuelo y se limpia lo mostrado (nunca se ven datos de la empresa anterior).
+  useEffect(() => {
+    generacion.current++;
+    // eslint-disable-next-line react-hooks/set-state-in-effect
+    setPs({ enabled: false }); setOkEn(null); setFalloRefresco(false);
   }, [slug]);
 
   const reconocer = useCallback(
@@ -172,7 +188,7 @@ export function SolicitudesClientesBandeja({ slug }: { slug: string }) {
 
       {error ? <p className="text-sm text-red-500">{error}</p> : null}
 
-      <PriceSmartAlertasPanel bandeja={ps} ahora={ahora} />
+      <PriceSmartAlertasPanel bandeja={ps} ahora={ahora} ultimaOkMs={okEn} falloRefresco={falloRefresco} />
 
       {ps.enabled && ps.pendientes.length ? (
         <div className="space-y-2 rounded-xl border border-[var(--border)] bg-[var(--card)] p-3" data-testid="pricesmart-pendientes">

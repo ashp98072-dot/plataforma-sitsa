@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { calcularAlertas, textoDiagnostico, UMBRALES_POR_DEFECTO as U } from "./pricesmart-alertas";
+import { calcularAlertas, evaluarFrescura, textoDiagnostico, UMBRALES_POR_DEFECTO as U } from "./pricesmart-alertas";
 import type { PriceSmartBandejaUi, PriceSmartOrigenUi, PriceSmartPendienteUi } from "./pricesmart-bandeja-ui";
 
 const AHORA = Date.parse("2026-12-04T12:00:00Z");
@@ -37,5 +37,11 @@ describe("alertas operativas de PriceSmart", () => {
     const filas = Array.from({ length: 20_000 }, (_, i) => pend({ id: String(i), referencia: `R${i}`, estado: (["PENDIENTE", "BLOQUEADA", "AGOTADA"] as const)[i % 3], intentos: i % 9 }));
     const t0 = performance.now(); const r = calcularAlertas(band(filas), AHORA); const dt = performance.now() - t0;
     expect(r.total).toBe(20_000); expect(dt).toBeLessThan(1000);
+  });
+  it("frescura: nunca cargado, fallo de refresco y datos antiguos se marcan desactualizados; lo reciente no", () => {
+    expect(evaluarFrescura(null, false, AHORA)).toMatchObject({ desactualizado: true, motivo: "NUNCA" });
+    expect(evaluarFrescura(AHORA - 1000, true, AHORA)).toMatchObject({ desactualizado: true, motivo: "FALLO_REFRESCO", ultimaActualizacionMs: AHORA - 1000 });
+    expect(evaluarFrescura(AHORA - 181_000, false, AHORA)).toMatchObject({ desactualizado: true, motivo: "ANTIGUO" });
+    expect(evaluarFrescura(AHORA - 60_000, false, AHORA)).toMatchObject({ desactualizado: false, motivo: null });
   });
 });

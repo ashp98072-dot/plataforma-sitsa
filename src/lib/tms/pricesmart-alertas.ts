@@ -50,3 +50,13 @@ export function textoDiagnostico(r: ResumenAlertas, ahoraIso: string): string {
   for (const a of r.alertas) l.push(`- [${a.severidad}] ${a.tipo} ${a.referencia}${a.desde ? ` desde ${a.desde}` : ""}`);
   return l.join("\n");
 }
+
+/** Frescura del panel: ¿los datos mostrados son confiables? Desactualizado si el último refresco falló o si el último éxito es más viejo que `maxEdadMs` (3 refrescos de 60 s por defecto). */
+export type Frescura = { desactualizado: boolean; ultimaActualizacionMs: number | null; motivo: "NUNCA" | "FALLO_REFRESCO" | "ANTIGUO" | null };
+export const MAX_EDAD_PANEL_MS = 180_000;
+export function evaluarFrescura(ultimaOkMs: number | null, fallo: boolean, ahoraMs: number, maxEdadMs = MAX_EDAD_PANEL_MS): Frescura {
+  if (ultimaOkMs == null) return { desactualizado: true, ultimaActualizacionMs: null, motivo: "NUNCA" };
+  if (fallo) return { desactualizado: true, ultimaActualizacionMs: ultimaOkMs, motivo: "FALLO_REFRESCO" };
+  if (ahoraMs - ultimaOkMs > maxEdadMs) return { desactualizado: true, ultimaActualizacionMs: ultimaOkMs, motivo: "ANTIGUO" };
+  return { desactualizado: false, ultimaActualizacionMs: ultimaOkMs, motivo: null };
+}

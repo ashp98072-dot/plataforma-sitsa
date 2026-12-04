@@ -1,16 +1,17 @@
 "use client";
 
 import { useMemo, useState } from "react";
-import { CLASE_SEVERIDAD, ETIQUETA_SEVERIDAD, calcularAlertas, textoDiagnostico, type Severidad } from "@/lib/tms/pricesmart-alertas";
+import { CLASE_SEVERIDAD, ETIQUETA_SEVERIDAD, calcularAlertas, evaluarFrescura, textoDiagnostico, type Severidad } from "@/lib/tms/pricesmart-alertas";
 import type { PriceSmartBandejaUi } from "@/lib/tms/pricesmart-bandeja-ui";
 
 const SEVERIDADES: Severidad[] = ["CRITICA", "ALTA", "MEDIA", "BAJA"];
 
 /** CIERRE-04 — panel de monitoreo: resumen por severidad + alertas ordenadas. Solo lectura; usa los datos que la bandeja ya cargó (sin consultas nuevas). Oculto fuera del laboratorio/sandbox. */
-export function PriceSmartAlertasPanel({ bandeja, ahora }: { bandeja: PriceSmartBandejaUi; ahora: number }) {
+export function PriceSmartAlertasPanel({ bandeja, ahora, ultimaOkMs = null, falloRefresco = false }: { bandeja: PriceSmartBandejaUi; ahora: number; ultimaOkMs?: number | null; falloRefresco?: boolean }) {
   const resumen = useMemo(() => calcularAlertas(bandeja, ahora), [bandeja, ahora]);
   const [copiado, setCopiado] = useState(false);
   if (!bandeja.enabled) return null;
+  const frescura = evaluarFrescura(ultimaOkMs, falloRefresco, ahora);
   const copiar = async () => {
     try { await navigator.clipboard.writeText(textoDiagnostico(resumen, new Date(ahora).toISOString())); setCopiado(true); setTimeout(() => setCopiado(false), 2000); } catch { setCopiado(false); }
   };
@@ -30,6 +31,14 @@ export function PriceSmartAlertasPanel({ bandeja, ahora }: { bandeja: PriceSmart
           {copiado ? "Copiado" : "Copiar diagnóstico"}
         </button>
       </div>
+      <p className="text-xs text-[var(--muted)]" data-testid="pricesmart-ultima-actualizacion">
+        Última actualización: {frescura.ultimaActualizacionMs == null ? "sin datos" : new Date(frescura.ultimaActualizacionMs).toLocaleTimeString("es-GT")}
+      </p>
+      {frescura.desactualizado ? (
+        <p role="alert" className="rounded bg-amber-500/15 px-2 py-1 text-xs font-medium text-amber-500" data-testid="pricesmart-desactualizado">
+          Datos desactualizados: {frescura.motivo === "FALLO_REFRESCO" ? "falló el último refresco; se muestra la última información recibida." : "la información tiene más de 3 minutos."} Las alertas podrían no reflejar el estado actual.
+        </p>
+      ) : null}
       {resumen.alertas.length ? (
         <ul className="space-y-1 text-xs">
           {resumen.alertas.map((a) => (
