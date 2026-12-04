@@ -19,3 +19,21 @@ it('rechaza importes con más de dos decimales antes de tocar la base',async()=>
  await expect(importarHistoricoLab(1,ambito,'qa',doc([invalida]),false)).rejects.toThrow('Formato');
  expect(m.getConnection).not.toHaveBeenCalled();
 });
+it('rechaza un libro cuyo control de períodos no esté activo',async()=>{
+ for(const [k,v] of Object.entries({MIL06_ESTADOS_LAB:'si',DB_USER:'mil06_app',DB_NAME:'mil06_sintetico',DB_HOST:'127.0.0.1',DB_PORT:'3407'}))vi.stubEnv(k,v);
+ const query=vi.fn().mockResolvedValueOnce([[{db:'mil06_sintetico',datadir:'D:\\Desarrollo\\Novalvion\\Milenium-Laboratorio\\datos-sinteticos\\',binding:'127.0.0.1',port:3407,version:'11.8.9-MariaDB'}]])
+  .mockResolvedValueOnce([[{id:1}]]).mockResolvedValueOnce([[{id:5,activa:1}]]).mockResolvedValueOnce([[{estado:'NO_ACTIVADO'}]]);
+ const c={query,beginTransaction:vi.fn(),rollback:vi.fn(),release:vi.fn(),destroy:vi.fn()};m.getConnection.mockResolvedValueOnce(c);
+ await expect(importarHistoricoLab(1,ambito,'qa',doc([partida]),false)).rejects.toThrow('control de períodos activo');expect(c.rollback).toHaveBeenCalledOnce();expect(c.release).toHaveBeenCalledOnce();
+});
+it('exige una sola partida para apertura',async()=>{
+ const otra={...partida,origen:'B',numero:'N2'};
+ await expect(importarHistoricoLab(1,ambito,'qa',doc([partida,otra]),false,undefined,'apertura')).rejects.toThrow('exactamente una');expect(m.getConnection).not.toHaveBeenCalled();
+});
+it('rechaza apertura cuando el libro ya contiene partidas',async()=>{
+ for(const [k,v] of Object.entries({MIL06_ESTADOS_LAB:'si',DB_USER:'mil06_app',DB_NAME:'mil06_sintetico',DB_HOST:'127.0.0.1',DB_PORT:'3407'}))vi.stubEnv(k,v);
+ const query=vi.fn().mockResolvedValueOnce([[{db:'mil06_sintetico',datadir:'D:\\Desarrollo\\Novalvion\\Milenium-Laboratorio\\datos-sinteticos\\',binding:'127.0.0.1',port:3407,version:'11.8.9-MariaDB'}]])
+  .mockResolvedValueOnce([[{id:1}]]).mockResolvedValueOnce([[{id:5,activa:1}]]).mockResolvedValueOnce([[{estado:'ACTIVO'}]]).mockResolvedValueOnce([[]]).mockResolvedValueOnce([[{id:9}]]);
+ const c={query,beginTransaction:vi.fn(),rollback:vi.fn(),release:vi.fn(),destroy:vi.fn()};m.getConnection.mockResolvedValueOnce(c);
+ await expect(importarHistoricoLab(1,ambito,'qa',doc([partida]),false,undefined,'apertura')).rejects.toThrow('libro sin partidas');expect(c.rollback).toHaveBeenCalledOnce();
+});
