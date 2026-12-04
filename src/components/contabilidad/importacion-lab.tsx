@@ -6,10 +6,10 @@ type Pendiente={entidad:string;tipo:'historico'|'apertura';documento:string;toke
 export default function ImportacionLab({slug}:{slug:string}){
  const base=`/api/empresas/${encodeURIComponent(slug)}/contabilidad`,[entidades,setEntidades]=useState<Entidad[]>([]),[entidad,setEntidad]=useState(''),[tipo,setTipo]=useState<'historico'|'apertura'>('historico'),[texto,setTexto]=useState(''),[vista,setVista]=useState<Vista|null>(null),[error,setError]=useState(''),[ocupado,setOcupado]=useState(false),[clave,setClave]=useState(''),[pendiente,setPendiente]=useState<Pendiente|null>(null);
  const locked=useRef(false),vivo=useRef(true),revision=useRef(0),abort=useRef<AbortController|null>(null);
- useEffect(()=>{vivo.current=true;const c=new AbortController();fetch(`${base}/entidades`,{signal:c.signal,cache:'no-store'}).then(async r=>{const d=await r.json();if(!r.ok)throw Error(d.error);if(c.signal.aborted)return;setEntidades(d.entidades);
+ useEffect(()=>{vivo.current=true;const c=new AbortController(),version=revision;fetch(`${base}/entidades`,{signal:c.signal,cache:'no-store'}).then(async r=>{const d=await r.json();if(!r.ok)throw Error(d.error);if(c.signal.aborted)return;setEntidades(d.entidades);
   const s=d.sesionLab;if(!s?.id||!s.usuarioId||!s.empresaId){setError('Inicia sesión nuevamente para usar importaciones.');return;}
   const k=`mil06-importacion:${s.usuarioId}:${s.empresaId}:${s.id}`;setClave(k);const guardado=sessionStorage.getItem(k);if(guardado){try{const p=JSON.parse(guardado) as Pendiente;if(!p.entidad||!['historico','apertura'].includes(p.tipo)||typeof p.documento!=='string'||typeof p.token!=='string')throw Error();setEntidad(p.entidad);setTipo(p.tipo);setTexto(p.documento);setPendiente(p);}catch{setError('No se puede leer la recuperación local. Consulta el historial antes de descartarla.');}}
- }).catch(e=>{if(!c.signal.aborted)setError(e.message);});return()=>{vivo.current=false;revision.current++;c.abort();abort.current?.abort();};},[base]);
+ }).catch(e=>{if(!c.signal.aborted)setError(e.message);});return()=>{vivo.current=false;version.current++;c.abort();abort.current?.abort();};},[base]);
  async function enviar(accion:'previsualizar'|'confirmar',recuperar=false){
   if(locked.current||!clave)return;const datos:Pendiente=recuperar&&pendiente?pendiente:{entidad,tipo,documento:texto,token:vista?.token??''};
   if(accion==='confirmar'&&!datos.token)return;locked.current=true;setOcupado(true);setError('');const rev=++revision.current,c=new AbortController();abort.current=c;
