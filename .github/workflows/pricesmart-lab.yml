@@ -85,6 +85,9 @@ jobs:
       - name: Pruebas unitarias de PriceSmart (puertos simulados)
         run: npx vitest run --config vitest.config.mts src/lib/integrations/pricesmart "src/app/api/integrations/pricesmart" src/lib/proceso-rol.test.ts --maxWorkers=1
 
+      - name: Regresión estática del E2E dorado (coincidencia exacta, CIERRE-04)
+        run: npx vitest run --config scripts/ci/pricesmart-demo/vitest.static.config.mts golden-match
+
       - name: E2E de PriceSmart con MariaDB 11.8.9 desechable
         env:
           PS_API06A_LAB_ACK: SINTETICO-LOCAL-SIN-PRODUCCION-NI-HOSTINGER

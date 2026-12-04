@@ -4,6 +4,7 @@
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { pendientesDeLaOrden } from "./golden-match";
 import { BASE, cancel, connect, empresas, get, labOrder, post, stableHeaders, type Row, type Sent } from "./e2e-support";
 
 let ctx: Awaited<ReturnType<typeof connect>>;
@@ -59,7 +60,7 @@ describe("PRICESMART CIERRE-03 E2E dorado: respuestas normalizadas del contrato 
     const origen21 = body21.origen as Row[]; const propias = origen21.filter((r) => Number(r.solicitudId) === solId);
     expect(propias, "debe haber exactamente una fila de origen para la solicitud del escenario").toHaveLength(1);
     const campos = Object.keys(propias[0]).sort(); for (const r of origen21) expect(Object.keys(r).sort(), "todas las filas de origen comparten los campos").toEqual(campos);
-    const pend21 = body21.pendientes as Row[]; const pendPropias = pend21.filter((r) => JSON.stringify(r).includes(String(solId)) || JSON.stringify(r).includes(ID));
+    const pend21 = body21.pendientes as Row[]; const pendPropias = pendientesDeLaOrden(pend21, ID, solId);   // identidad EXACTA (CIERRE-04): antes subcadena del JSON, intermitente con identificadores hexadecimales aleatorios
     expect(pendPropias, "la orden del escenario ya está vinculada: no debe figurar como pendiente").toEqual([]);
     out.push(shape("21 OPS GET bandeja con sesión (estructura + fila propia; ver comentario de normalización)", { status: b21.status, headers: b21.headers, json: { enabled: body21.enabled, origen_es_arreglo: true, pendientes_es_arreglo: true, campos_de_origen: campos, origen_fila_propia: { ...propias[0], solicitudId: "<SOLICITUD_ID>" }, pendientes_propios: [] } }));
     out.push(await ops("22 OPS POST reconocer id inválido", "POST", "/reconocer", ctx.cookie, { id: "no-es-hex" }));
