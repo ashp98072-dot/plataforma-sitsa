@@ -94,6 +94,11 @@ export async function previsualizarFactura(empresaId: number, entidadId: number,
   const cfg = await cargarConfigProveedor({ query: (s: string, p?: unknown[]) => getPool().query(s, p) } as Conexion, empresaId, entidadId, v.proveedorId, "");
   return { ...calcularFactura(v.baseNeto, v.ivaMonto, cfg.regimenFiscal, cfg.sujetoIsr), proveedorNombre: cfg.nombre };
 }
+export async function previsualizarFacturaTx(conn:PoolConnection, empresaId:number, entidadId:number, entrada:EntradaFactura):Promise<Calculo & {proveedorNombre:string}> {
+  const v=validar(entrada);
+  const cfg=await cargarConfigProveedor(conn,empresaId,entidadId,v.proveedorId,' LOCK IN SHARE MODE');
+  return {...calcularFactura(v.baseNeto,v.ivaMonto,cfg.regimenFiscal,cfg.sujetoIsr),proveedorNombre:cfg.nombre};
+}
 
 const SELECT = `SELECT x.id, x.empresa_id, x.entidad_id, x.proveedor_id, p.nombre_comercial, x.tipo_documento, x.serie, x.numero,
   DATE_FORMAT(x.fecha_documento,'%Y-%m-%d') AS fecha_documento, DATE_FORMAT(x.fecha_vencimiento,'%Y-%m-%d') AS fecha_vencimiento,

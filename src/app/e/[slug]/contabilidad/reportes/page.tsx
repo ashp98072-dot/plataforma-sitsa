@@ -15,5 +15,5 @@ export default async function ReportesContablesPage({ params }: Props) {
   const p = (fila: string) => admin || tienePermiso(permisos, fila, "ver");
   const flags = { puedeDiario: p("contabilidad_diario"), puedeMayor: p("contabilidad_mayor"), puedeBalance: p("contabilidad_balance") };
   if (!flags.puedeDiario && !flags.puedeMayor && !flags.puedeBalance) return <p>Sin permiso para ver los reportes contables.</p>;
-  return <><ReportesContablesClient slug={slug} {...flags} />{process.env.MIL06_ESTADOS_LAB === 'si' && flags.puedeBalance && <div><a href={`/e/${encodeURIComponent(slug)}/contabilidad/estados-lab`}>Estados financieros provisionales (laboratorio)</a>{' · '}<a href={`/e/${encodeURIComponent(slug)}/contabilidad/fiscal-lab`}>Autorización fiscal sintética</a></div>}</>;
+  return <><ReportesContablesClient slug={slug} {...flags} />{process.env.MIL06_ESTADOS_LAB === 'si' && flags.puedeBalance && <div><a href={`/e/${encodeURIComponent(slug)}/contabilidad/estados-lab`}>Estados financieros provisionales (laboratorio)</a>{' · '}<a href={`/e/${encodeURIComponent(slug)}/contabilidad/fiscal-lab`}>Autorización fiscal sintética</a>{' · '}<a href={`/e/${encodeURIComponent(slug)}/contabilidad/conciliacion-lab`}>Conciliación bancaria sintética</a></div>}</>;
 }

@@ -22,7 +22,7 @@ export async function GET(_req: Request, ctx: Ctx) {
   try {
     const entidades = await listarEntidades(guard.empresa.id, admin);
     const escritura = await requireTenantModulo(slug, "contabilidad", true);
-    return NextResponse.json({ entidades, empresa: { id: guard.empresa.id, nombre: guard.empresa.nombre }, puedeAdministrar: admin, puedeEscribir: !escritura.error, idempotenciaLab: process.env.MIL06_ESTADOS_LAB === 'si' }, { headers });
+    return NextResponse.json({ entidades, empresa: { id: guard.empresa.id, nombre: guard.empresa.nombre }, puedeAdministrar: admin, puedeEscribir: !escritura.error, idempotenciaLab: process.env.MIL06_ESTADOS_LAB === 'si', sesionLab: process.env.MIL06_ESTADOS_LAB === 'si' && guard.session.sessionId ? { usuarioId:guard.session.id, empresaId:guard.empresa.id, id:guard.session.sessionId } : null }, { headers });
   } catch (error) { return fallo(error); }
 }
 

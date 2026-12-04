@@ -22,6 +22,7 @@ function SeleccionContable({ slug }: { slug: string }) {
   const [admin, setAdmin] = useState(false);
   const [escritura, setEscritura] = useState(false);
   const [idempotenciaLab, setIdempotenciaLab] = useState(false);
+  const [sesionLab, setSesionLab] = useState<{usuarioId:number;empresaId:number;id:string}|null>(null);
   const [error, setError] = useState("");
   const [empresa, setEmpresa] = useState("");
   useEffect(() => {
@@ -36,6 +37,7 @@ function SeleccionContable({ slug }: { slug: string }) {
         setAdmin(data.puedeAdministrar === true);
         setEscritura(data.puedeEscribir === true);
         setIdempotenciaLab(data.idempotenciaLab === true);
+        setSesionLab(data.sesionLab ?? null);
       }).catch((e) => { if (!controller.signal.aborted) setError(e.message); });
     return () => controller.abort();
   }, [slug]);
@@ -52,10 +54,11 @@ function SeleccionContable({ slug }: { slug: string }) {
     {!entidades.length && !error && <p className="text-sm">Si no hay libros disponibles, Admin debe configurarlos. No se crean ni reasignan datos automáticamente.</p>}
     {admin && <a className="text-sm underline" href={`/e/${slug}/contabilidad/entidades`}>Configurar libros contables</a>}
     {error && <p role="alert" className="text-red-500">{error}</p>}
-    {entidad && <LibroContable key={entidad.id} slug={slug} entidadId={entidad.id} puedeEditar={escritura} idempotenciaLab={idempotenciaLab} />}
+    {idempotenciaLab && !sesionLab && <p role="alert">Inicia sesión nuevamente para habilitar la recuperación segura de partidas.</p>}
+    {entidad && <LibroContable key={`${entidad.id}:${sesionLab?.id ?? ''}`} slug={slug} entidadId={entidad.id} puedeEditar={escritura && (!idempotenciaLab || !!sesionLab)} idempotenciaLab={idempotenciaLab} sesionLab={sesionLab} />}
   </div>;
 }
-function LibroContable({ slug, entidadId, puedeEditar, idempotenciaLab }: { slug: string; entidadId: number; puedeEditar: boolean; idempotenciaLab:boolean }) {
+function LibroContable({ slug, entidadId, puedeEditar, idempotenciaLab, sesionLab }: { slug: string; entidadId: number; puedeEditar: boolean; idempotenciaLab:boolean; sesionLab:{usuarioId:number;empresaId:number;id:string}|null }) {
   const base = `/api/empresas/${slug}/contabilidad`;
   const api = useCallback((tipo: string) => `${base}/${tipo}?entidad=${entidadId}`, [base, entidadId]);
   const vivo = useRef(true);
@@ -69,7 +72,7 @@ function LibroContable({ slug, entidadId, puedeEditar, idempotenciaLab }: { slug
   const [tipo, setTipo] = useState("Activo");
   const [msg, setMsg] = useState("");
   const [pendiente, setPendiente] = useState(idempotenciaLab);
-  const clavePendiente = `mil06-asiento:${slug}:${entidadId}`;
+  const clavePendiente = `mil06-asiento:${sesionLab?.usuarioId}:${sesionLab?.empresaId}:${entidadId}:${sesionLab?.id}`;
   useEffect(() => { if (!idempotenciaLab) return; const timer=setTimeout(()=>setPendiente(sessionStorage.getItem(clavePendiente)!==null),0); return ()=>clearTimeout(timer); },[clavePendiente,idempotenciaLab]);
 
   const cargar = useCallback((signal?: AbortSignal) => Promise.all(

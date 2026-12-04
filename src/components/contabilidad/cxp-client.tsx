@@ -38,9 +38,10 @@ async function api(url: string, init?: RequestInit) {
 const post = (url: string, method: string, body: unknown) => api(url, { method, headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
 const nuevaClave = () => (typeof crypto !== "undefined" && "randomUUID" in crypto ? crypto.randomUUID() : `k${Date.now()}${Math.random().toString(36).slice(2, 10)}`);
 
-export function CxpClient({ slug, puedeVer, puedeRegistrar, puedeAnular, puedeVerFiscal, puedeEditarFiscal, puedeVerPagos = false, puedeRegistrarPago = false, puedeReversarPago = false, puedeVerBitacora = false }: {
+export function CxpClient({ slug, puedeVer, puedeRegistrar, puedeAnular, puedeVerFiscal, puedeEditarFiscal, puedeVerPagos = false, puedeRegistrarPago = false, puedeReversarPago = false, puedeVerBitacora = false, laboratorio = false }: {
   slug: string; puedeVer: boolean; puedeRegistrar: boolean; puedeAnular: boolean; puedeVerFiscal: boolean; puedeEditarFiscal: boolean;
   puedeVerPagos?: boolean; puedeRegistrarPago?: boolean; puedeReversarPago?: boolean; puedeVerBitacora?: boolean;
+  laboratorio?: boolean;
 }) {
   const [entidades, setEntidades] = useState<Entidad[]>([]);
   const [entidadId, setEntidadId] = useState("");
@@ -78,7 +79,7 @@ export function CxpClient({ slug, puedeVer, puedeRegistrar, puedeAnular, puedeVe
         {puedeVer && <button type="button" className={boton} aria-pressed={vista === "integridad"} onClick={() => setVista("integridad")}>Integridad</button>}
         {puedeVerBitacora && <button type="button" className={boton} aria-pressed={vista === "bitacora"} onClick={() => setVista("bitacora")}>Bitácora</button>}
       </div>
-      {vista === "facturas" && puedeVer && <Facturas key={JSON.stringify([slug, entidadId])} slug={slug} entidadId={entidadId} puedeRegistrar={puedeRegistrar} puedeAnular={puedeAnular} />}
+      {vista === "facturas" && puedeVer && <Facturas key={JSON.stringify([slug, entidadId])} slug={slug} entidadId={entidadId} puedeRegistrar={puedeRegistrar} puedeAnular={puedeAnular} laboratorio={laboratorio} />}
       {vista === "pagos" && puedeVerPagos && <Pagos key={`g${entidadId}`} slug={slug} entidadId={entidadId} puedeRegistrar={puedeRegistrarPago} puedeReversar={puedeReversarPago} />}
       {vista === "estado" && puedeVer && <CxpEstadoCuenta key={`e${entidadId}-${proveedorConsulta ?? ""}`} slug={slug} entidadId={entidadId} proveedorInicial={proveedorConsulta} />}
       {vista === "integridad" && puedeVer && <CxpIntegridad key={`i${entidadId}`} slug={slug} entidadId={entidadId} onConsultarProveedor={id=>{ setProveedorConsulta(id); setVista("estado"); }} />}
@@ -89,7 +90,7 @@ export function CxpClient({ slug, puedeVer, puedeRegistrar, puedeAnular, puedeVe
   </div>;
 }
 
-function Facturas({ slug, entidadId, puedeRegistrar, puedeAnular }: { slug: string; entidadId: string; puedeRegistrar: boolean; puedeAnular: boolean }) {
+function Facturas({ slug, entidadId, puedeRegistrar, puedeAnular, laboratorio }: { slug: string; entidadId: string; puedeRegistrar: boolean; puedeAnular: boolean; laboratorio:boolean }) {
   const base = `/api/empresas/${slug}/contabilidad/cxp`;
   const [version, setVersion] = useState(0);
   const [estado, setEstado] = useState(""), [texto, setTexto] = useState("");
@@ -138,7 +139,7 @@ function Facturas({ slug, entidadId, puedeRegistrar, puedeAnular }: { slug: stri
   const seleccionables = proveedores.filter(p => p.activo);
 
   return <section className="space-y-4">
-    <CxpPrepararCompra slug={slug} entidadId={entidadId} />
+    <CxpPrepararCompra slug={slug} entidadId={entidadId} laboratorio={laboratorio && puedeRegistrar} onRegistrada={()=>setVersion(v=>v+1)} />
     {error && <p role="alert" className="text-sm text-red-500">{error}</p>}
     {msg && <p role="status" className="text-sm text-emerald-400">{msg}</p>}
     {puedeRegistrar && <fieldset disabled={busy} className="space-y-2 rounded border border-[var(--border)] p-3">

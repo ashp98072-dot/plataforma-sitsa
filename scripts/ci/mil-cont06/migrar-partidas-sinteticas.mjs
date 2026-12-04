@@ -77,6 +77,9 @@ try {
     FOREIGN KEY(empresa_id,entidad_id,asiento_id) REFERENCES cont_asientos(empresa_id,entidad_id,id),
     FOREIGN KEY(actor_id) REFERENCES usuarios(id)
   ) ENGINE=InnoDB`);
+  const [sesionColumna]=await c.query("SELECT COLUMN_TYPE tipo,IS_NULLABLE nullable FROM information_schema.COLUMNS WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='cont_asiento_operacion_lab' AND COLUMN_NAME='sesion_id'");
+  if(!sesionColumna.length) await c.query('ALTER TABLE cont_asiento_operacion_lab ADD COLUMN sesion_id CHAR(36) CHARACTER SET ascii COLLATE ascii_bin NULL');
+  else if(sesionColumna.length!==1 || sesionColumna[0].tipo!=='char(36)' || sesionColumna[0].nullable!=='YES') throw Error('Identificador de sesión incompatible.');
   await c.query(`CREATE TABLE IF NOT EXISTS cont_fiscal_autoridad_lab (
     empresa_id INT NOT NULL, usuario_id INT NOT NULL, activo TINYINT NOT NULL,
     PRIMARY KEY(empresa_id,usuario_id), FOREIGN KEY(empresa_id) REFERENCES empresas(id), FOREIGN KEY(usuario_id) REFERENCES usuarios(id), CHECK(activo IN (0,1))
@@ -87,6 +90,46 @@ try {
     PRIMARY KEY(empresa_id,entidad_id,usuario_id), FOREIGN KEY(empresa_id,entidad_id) REFERENCES cont_entidades(empresa_id,id),
     FOREIGN KEY(usuario_id) REFERENCES usuarios(id), FOREIGN KEY(actualizado_por) REFERENCES usuarios(id), CHECK(vigente IN (0,1))
   ) ENGINE=InnoDB`);
+  await c.query(`CREATE TABLE IF NOT EXISTS compras_requerimientos (
+    id INT NOT NULL PRIMARY KEY,empresa_id INT NOT NULL,entidad_requirente_id INT NOT NULL,codigo VARCHAR(40) NOT NULL,
+    version INT NOT NULL,estado VARCHAR(30) NOT NULL, UNIQUE KEY uq_compra_lab(empresa_id,id),
+    FOREIGN KEY(empresa_id,entidad_requirente_id) REFERENCES cont_entidades(empresa_id,id)
+  ) ENGINE=InnoDB`);
+  await c.query(`CREATE TABLE IF NOT EXISTS compras_requerimiento_lineas (
+    id INT NOT NULL PRIMARY KEY,empresa_id INT NOT NULL,requerimiento_id INT NOT NULL,orden INT NOT NULL,
+    proveedor_id INT NOT NULL,proveedor_nombre_snapshot VARCHAR(200),repuesto_descripcion VARCHAR(200),
+    serie_factura VARCHAR(60),numero_factura VARCHAR(60),total DECIMAL(14,2) NOT NULL,
+    FOREIGN KEY(empresa_id,requerimiento_id) REFERENCES compras_requerimientos(empresa_id,id),
+    FOREIGN KEY(empresa_id,proveedor_id) REFERENCES compras_proveedores(empresa_id,id)
+  ) ENGINE=InnoDB`);
+  await c.query(`CREATE TABLE IF NOT EXISTS cont_compra_cxp_lab (
+    empresa_id INT NOT NULL,entidad_id INT NOT NULL,requerimiento_id INT NOT NULL,linea_id INT NOT NULL,factura_id INT NOT NULL,
+    PRIMARY KEY(empresa_id,entidad_id,requerimiento_id,linea_id),UNIQUE KEY uq_compra_factura_lab(factura_id),
+    FOREIGN KEY(factura_id) REFERENCES cxp_facturas(id),FOREIGN KEY(empresa_id,entidad_id) REFERENCES cont_entidades(empresa_id,id)
+  ) ENGINE=InnoDB`);
+  await c.query(`CREATE TABLE IF NOT EXISTS cont_banco_mov_lab (
+    empresa_id INT NOT NULL,entidad_id INT NOT NULL,banco_id INT NOT NULL,externo VARCHAR(60) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+    fecha DATE NOT NULL,importe DECIMAL(14,2) NOT NULL,tipo VARCHAR(20) NOT NULL,referencia VARCHAR(100) NOT NULL,reversa_de VARCHAR(60) CHARACTER SET ascii COLLATE ascii_bin NULL,
+    PRIMARY KEY(empresa_id,entidad_id,banco_id,externo),FOREIGN KEY(empresa_id,entidad_id) REFERENCES cont_entidades(empresa_id,id),FOREIGN KEY(banco_id) REFERENCES cont_cuentas_bancarias(id)
+  ) ENGINE=InnoDB`);
+  await c.query(`CREATE TABLE IF NOT EXISTS cont_banco_conciliacion_lab (
+    id INT NOT NULL AUTO_INCREMENT PRIMARY KEY,empresa_id INT NOT NULL,entidad_id INT NOT NULL,banco_id INT NOT NULL,externo VARCHAR(60) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+    detalle_id INT NOT NULL,estado VARCHAR(12) NOT NULL,creado_por INT NOT NULL,reversado_por INT NULL,motivo_reversion VARCHAR(500) NULL,
+    activa TINYINT AS (CASE WHEN estado='ACTIVA' THEN 1 ELSE NULL END) PERSISTENT,
+    UNIQUE KEY uq_banco_mov_activo(empresa_id,entidad_id,banco_id,externo,activa),UNIQUE KEY uq_banco_det_activo(empresa_id,entidad_id,banco_id,detalle_id,activa),
+    FOREIGN KEY(empresa_id,entidad_id,banco_id,externo) REFERENCES cont_banco_mov_lab(empresa_id,entidad_id,banco_id,externo),
+    FOREIGN KEY(detalle_id) REFERENCES cont_asiento_detalle(id),FOREIGN KEY(creado_por) REFERENCES usuarios(id),FOREIGN KEY(reversado_por) REFERENCES usuarios(id),
+    CHECK(estado IN ('ACTIVA','REVERSADA'))
+  ) ENGINE=InnoDB`);
+  const [bancoMotores]=await c.query("SELECT TABLE_NAME tabla,ENGINE motor FROM information_schema.TABLES WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME IN ('cont_banco_mov_lab','cont_banco_conciliacion_lab','cont_compra_cxp_lab')");
+  if(bancoMotores.length!==3||bancoMotores.some(t=>t.motor!=='InnoDB'))throw Error('Tablas sintéticas de compras o bancos sin soporte transaccional.');
+  const [indicesBanco]=await c.query("SELECT INDEX_NAME nombre,NON_UNIQUE no_unico,GROUP_CONCAT(COLUMN_NAME ORDER BY SEQ_IN_INDEX) columnas FROM information_schema.STATISTICS WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='cont_banco_conciliacion_lab' GROUP BY INDEX_NAME,NON_UNIQUE");
+  if(![['uq_banco_mov_activo','empresa_id,entidad_id,banco_id,externo,activa'],['uq_banco_det_activo','empresa_id,entidad_id,banco_id,detalle_id,activa']].every(([nombre,columnas])=>indicesBanco.some(i=>i.nombre===nombre&&Number(i.no_unico)===0&&i.columnas===columnas)))throw Error('Índices de conciliación sintética incompatibles.');
+  const [columnaActiva]=await c.query("SELECT EXTRA extra,GENERATION_EXPRESSION expresion FROM information_schema.COLUMNS WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='cont_banco_conciliacion_lab' AND COLUMN_NAME='activa'");
+  if(columnaActiva.length!==1||!String(columnaActiva[0].extra).includes('STORED GENERATED')||!String(columnaActiva[0].expresion).includes('ACTIVA'))throw Error('Control de unicidad de conciliación sintética incompatible.');
+  await c.query("INSERT IGNORE INTO compras_requerimientos (id,empresa_id,entidad_requirente_id,codigo,version,estado) VALUES (1,1,5,'COMPRA-SINT-001',1,'Autorizada')");
+  await c.query("INSERT IGNORE INTO compras_requerimiento_lineas (id,empresa_id,requerimiento_id,orden,proveedor_id,proveedor_nombre_snapshot,repuesto_descripcion,serie_factura,numero_factura,total) VALUES (1,1,1,1,3,'Proveedor sintetico','Insumo sintetico','LAB','COMPRA-001',112.00)");
+  await c.query("INSERT INTO usuario_modulo (usuario_id,empresa_id,modulo,puede_ver,puede_crear,puede_editar,puede_eliminar) SELECT 93,NULL,'compras_requerimientos',1,0,0,0 WHERE NOT EXISTS (SELECT 1 FROM usuario_modulo WHERE usuario_id=93 AND empresa_id IS NULL AND modulo='compras_requerimientos')");
   const tablasLab=['cont_clasificacion_lab','cont_asiento_operacion_lab','cont_fiscal_autoridad_lab','cont_fiscal_autorizacion_lab'];
   const [motoresLab]=await c.query('SELECT TABLE_NAME tabla,ENGINE motor FROM information_schema.TABLES WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME IN (?)',[tablasLab]);
   if(motoresLab.length!==tablasLab.length||motoresLab.some(t=>t.motor!=='InnoDB'))throw Error('Tablas de laboratorio incompletas o sin transacciones.');

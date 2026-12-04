@@ -2,6 +2,8 @@ import { NextResponse } from 'next/server';
 import { requireTenantContReporte, requireTenantModulo } from '@/lib/tenant';
 import { ambitoDesdeRequest, errorAmbito } from '@/lib/contabilidad/ambito';
 import { clasificarLab, consultarEstadosLab } from '@/lib/contabilidad/reportes/estados-lab';
+import { permisosEfectivos } from '@/lib/permisos';
+import { tienePermiso } from '@/lib/permisos-shared';
 
 type Contexto = {params:Promise<{slug:string}>};
 const headers={'Cache-Control':'private, no-store'};
@@ -15,8 +17,9 @@ export async function GET(req:Request,ctx:Contexto) {
 export async function POST(req:Request,ctx:Contexto) {
   const {slug}=await ctx.params; const lectura=await requireTenantContReporte(slug,'contabilidad_balance'); if(lectura.error)return lectura.error;
   const g=await requireTenantModulo(slug,'contabilidad',true); if(g.error)return g.error;
+  if(g.session.rol!=='Admin' && !tienePermiso(await permisosEfectivos(g.session.id,g.session.rol),'contabilidad','editar')) return NextResponse.json({error:'Sin permiso para editar clasificaciones.'},{status:403,headers});
   try { const entidad=ambitoDesdeRequest(req,g.session).entidadId; const d=await req.json();
     if(!d || typeof d.cuentaId!=='number' || typeof d.grupo!=='string') return NextResponse.json({error:'Clasificación inválida.'},{status:400,headers});
-    await clasificarLab(g.empresa.id,entidad,g.session.username,d.cuentaId,d.grupo); return NextResponse.json({ok:true},{headers});
+    await clasificarLab(g.empresa.id,entidad,g.session.id,g.session.username,d.cuentaId,d.grupo); return NextResponse.json({ok:true},{headers});
   } catch(e) { return errorAmbito(e) ?? NextResponse.json({error:'No se pudo guardar la clasificación.'},{status:500,headers}); }
 }

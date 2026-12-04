@@ -2,7 +2,7 @@ import type { PoolConnection, RowDataPacket } from 'mysql2/promise';
 import { getPool } from '@/lib/db';
 import { registrarAuditoriaTx } from '@/lib/auditoria';
 import { calcularEstadosConPeriodos, type GrupoEstado } from './estados-provisionales';
-import { AccesoContable } from '../ambito';
+import { AccesoContable, bloquearAmbito } from '../ambito';
 
 const grupos = ['ACTIVO','PASIVO','PATRIMONIO','INGRESO','GASTO'] as const;
 export async function exigirLab(c: PoolConnection) {
@@ -16,6 +16,8 @@ export async function consultarEstadosLab(empresa: number, entidad: number, peri
   let estado: 'incierto'|'activo'|'limpio' = 'incierto';
   try {
     await exigirLab(c); await c.query('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ'); await c.query('START TRANSACTION READ ONLY'); estado='activo';
+    const [entidades] = await c.query<RowDataPacket[]>('SELECT id FROM cont_entidades WHERE empresa_id=? AND id=? AND activa=1',[empresa,entidad]);
+    if(entidades.length!==1) throw new AccesoContable('Entidad no disponible.',404);
     const [p] = await c.query<RowDataPacket[]>("SELECT DATE_FORMAT(fecha_inicio,'%Y-%m-%d') desde,DATE_FORMAT(fecha_fin,'%Y-%m-%d') hasta FROM cont_periodos WHERE empresa_id=? AND entidad_id=? AND id=?",[empresa,entidad,periodo]);
     if (p.length !== 1) throw new AccesoContable('Período no disponible.',404);
     const [descuadrados] = await c.query<RowDataPacket[]>(`SELECT a.id FROM cont_asientos a LEFT JOIN cont_asiento_detalle d
@@ -39,11 +41,12 @@ export async function consultarEstadosLab(empresa: number, entidad: number, peri
     estado='incierto'; await c.commit(); estado='limpio'; return {periodo:p[0],cuentas,estados,error};
   } catch(e) { if(estado==='activo'){estado='incierto';try{await c.rollback();estado='limpio';}catch{}} throw e; } finally { if(estado==='limpio')c.release();else c.destroy(); }
 }
-export async function clasificarLab(empresa:number,entidad:number,usuario:string,cuentaId:number,grupo:string) {
+export async function clasificarLab(empresa:number,entidad:number,usuarioId:number,usuario:string,cuentaId:number,grupo:string) {
   if (!Number.isSafeInteger(cuentaId) || cuentaId<1 || !grupos.includes(grupo as GrupoEstado)) throw new AccesoContable('Clasificación inválida.',400);
   const c=await getPool().getConnection();
   let estado: 'incierto'|'activo'|'limpio' = 'incierto';
   try { await exigirLab(c); await c.beginTransaction(); estado='activo';
+    await bloquearAmbito(c,empresa,{entidadId:entidad,usuarioId,admin:false},true);
     const [cuentas]=await c.query<RowDataPacket[]>('SELECT id FROM cont_cuentas WHERE empresa_id=? AND entidad_id=? AND id=? FOR UPDATE',[empresa,entidad,cuentaId]);
     if(cuentas.length!==1) throw new AccesoContable('Cuenta no disponible.',404);
     const [antes]=await c.query<RowDataPacket[]>('SELECT grupo FROM cont_clasificacion_lab WHERE empresa_id=? AND entidad_id=? AND cuenta_id=? FOR UPDATE',[empresa,entidad,cuentaId]);

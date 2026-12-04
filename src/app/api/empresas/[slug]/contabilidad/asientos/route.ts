@@ -33,7 +33,7 @@ export async function POST(req: Request, ctx: Ctx) {
   const body = await req.json().catch(() => null);
   try {
     if (process.env.MIL06_ESTADOS_LAB === 'si') {
-      const resultado = await registrarAsientoLab(guard.empresa.id,guard.session.username,ambitoDesdeRequest(req,guard.session),body,body?.operacion);
+      const resultado = await registrarAsientoLab(guard.empresa.id,guard.session.username,ambitoDesdeRequest(req,guard.session),body,body?.operacion,guard.session.sessionId);
       return NextResponse.json({ ...resultado, mensaje: resultado.repetida ? 'Partida recuperada; no se duplicó.' : 'Asiento registrado.' });
     }
     const id = await registrarAsiento(guard.empresa.id, guard.session.username, body, ambitoDesdeRequest(req, guard.session));

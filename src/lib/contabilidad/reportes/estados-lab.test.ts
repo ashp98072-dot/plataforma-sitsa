@@ -18,21 +18,31 @@ describe('estados del laboratorio',()=>{
     expect(m.query).not.toHaveBeenCalled();expect(m.destroy).toHaveBeenCalled();
   });
   it('rechaza partidas descuadradas incluso antes de sumar las cuentas',async()=>{
-    m.query.mockResolvedValueOnce([[server]]).mockResolvedValueOnce([[]]).mockResolvedValueOnce([[]]).mockResolvedValueOnce([[{desde:'2026-01-01',hasta:'2026-12-31'}]]).mockResolvedValueOnce([[{id:42}]]);
+    m.query.mockResolvedValueOnce([[server]]).mockResolvedValueOnce([[]]).mockResolvedValueOnce([[]]).mockResolvedValueOnce([[{id:5}]]).mockResolvedValueOnce([[{desde:'2026-01-01',hasta:'2026-12-31'}]]).mockResolvedValueOnce([[{id:42}]]);
     await expect(consultarEstadosLab(1,5,1)).rejects.toThrow('descuadradas');
-    expect(m.rollback).toHaveBeenCalled();expect(m.query).toHaveBeenCalledTimes(5);
+    expect(m.rollback).toHaveBeenCalled();expect(m.query).toHaveBeenCalledTimes(6);
+  });
+  it('rechaza entidades inactivas antes de leer movimientos',async()=>{
+    m.query.mockResolvedValueOnce([[server]]).mockResolvedValueOnce([[]]).mockResolvedValueOnce([[]]).mockResolvedValueOnce([[]]);
+    await expect(consultarEstadosLab(1,5,1)).rejects.toThrow('Entidad no disponible');
+    expect(m.rollback).toHaveBeenCalled();expect(m.query).toHaveBeenCalledTimes(4);
   });
   it('guarda la clasificación y auditoría en la misma transacción',async()=>{
-    m.query.mockResolvedValueOnce([[server]]).mockResolvedValueOnce([[{id:51}]]).mockResolvedValueOnce([[{grupo:'PASIVO'}]]);
-    await clasificarLab(1,5,'conta_qa',51,'ACTIVO');
+    m.query.mockResolvedValueOnce([[server]]).mockResolvedValueOnce([[{id:1}]]).mockResolvedValueOnce([[{id:5,activa:1}]]).mockResolvedValueOnce([[{id:51}]]).mockResolvedValueOnce([[{grupo:'PASIVO'}]]);
+    await clasificarLab(1,5,93,'conta_qa',51,'ACTIVO');
     expect(m.execute).toHaveBeenCalledWith(expect.stringContaining('INSERT INTO cont_clasificacion_lab'),[1,5,51,'ACTIVO']);
     expect(m.audit).toHaveBeenCalledWith(m,expect.objectContaining({accion:'clasificacion_estado_lab',detalle:expect.stringContaining('PASIVO → ACTIVO')}));
     expect(m.commit).toHaveBeenCalledOnce();expect(m.release).toHaveBeenCalledOnce();
   });
+  it('no cambia clasificación de una entidad inactiva',async()=>{
+    m.query.mockResolvedValueOnce([[server]]).mockResolvedValueOnce([[{id:1}]]).mockResolvedValueOnce([[{id:5,activa:0}]]);
+    await expect(clasificarLab(1,5,93,'conta_qa',51,'ACTIVO')).rejects.toThrow('Entidad no disponible');
+    expect(m.execute).not.toHaveBeenCalled();expect(m.rollback).toHaveBeenCalled();
+  });
   it('revierte la clasificación cuando falla la auditoría',async()=>{
-    m.query.mockResolvedValueOnce([[server]]).mockResolvedValueOnce([[{id:51}]]).mockResolvedValueOnce([[]]);
+    m.query.mockResolvedValueOnce([[server]]).mockResolvedValueOnce([[{id:1}]]).mockResolvedValueOnce([[{id:5,activa:1}]]).mockResolvedValueOnce([[{id:51}]]).mockResolvedValueOnce([[]]);
     m.audit.mockRejectedValueOnce(Error('auditoría'));
-    await expect(clasificarLab(1,5,'conta_qa',51,'ACTIVO')).rejects.toThrow('auditoría');
+    await expect(clasificarLab(1,5,93,'conta_qa',51,'ACTIVO')).rejects.toThrow('auditoría');
     expect(m.rollback).toHaveBeenCalledOnce();expect(m.commit).not.toHaveBeenCalled();
   });
 });
