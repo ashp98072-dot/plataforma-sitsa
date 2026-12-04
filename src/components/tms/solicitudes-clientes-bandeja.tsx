@@ -262,7 +262,9 @@ export function SolicitudesClientesBandeja({ slug }: { slug: string }) {
                     {origenPorId.get(s.id)?.cancelacionPendiente ? (
                       <span className="ml-1 inline-flex gap-1">
                         <button type="button" className="rounded border border-[var(--border)] px-1.5 py-0.5 text-[10px] underline" onClick={() => void resolverCancelacion(s.id, "EXECUTED")}>Ya cancelada en el TMS</button>
-                        <button type="button" className="rounded border border-[var(--border)] px-1.5 py-0.5 text-[10px] underline" onClick={() => void resolverCancelacion(s.id, "NOT_EXECUTED")}>No procede</button>
+                        {s.estado !== "RECHAZADA" && s.estado !== "CANCELADA" ? (
+                          <button type="button" className="rounded border border-[var(--border)] px-1.5 py-0.5 text-[10px] underline" onClick={() => void resolverCancelacion(s.id, "NOT_EXECUTED")}>No procede</button>
+                        ) : null}
                       </span>
                     ) : null}
                     {origenPorId.get(s.id)?.cancelacionResolucion ? (

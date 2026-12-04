@@ -1,4 +1,5 @@
 import type { RowDataPacket } from 'mysql2/promise';
+import type { GuardaProgramacion } from '@/lib/tms/solicitudes-cliente-operaciones';
 import { getPool } from '@/lib/db';
 import { isSandboxVerifiedPool } from '@/lib/sandbox-db';
 import { compuertaOperacion, contextoAuditoria, esSinTablas, evaluarEntornoOperacion, type EntornoOperacion } from './entorno';
@@ -14,7 +15,7 @@ export { CANCELLATION_RESOLUTIONS, NOTE_MAX };   // las rutas de Operaciones sol
 // Disponible SOLO donde la compuerta de `operacion/entorno.ts` lo permite (CIERRE-02): el laboratorio local O el sandbox de homologación VERIFICADO (sin banderas de laboratorio),
 // nunca producción. Fuera de eso devuelve {enabled:false} / DESHABILITADO sin consultar nada de PriceSmart. (El archivo sigue en `lab-demo/` hasta CIERRE-03, que lo mueve sin cambios.)
 
-export type PriceSmartOrigin = { solicitudId: number; cancelacionSolicitadaEn: string | null; cancelacionPendiente: boolean; cancelacionResolucion: 'EXECUTED' | 'NOT_EXECUTED' | null; cancelacionResueltaPor: string | null; cancelacionResueltaEn: string | null };
+export type PriceSmartOrigin = { solicitudId: number; cancelacionSolicitadaEn: string | null; cancelacionPendiente: boolean; cancelacionResolucion: 'EXECUTED' | 'NOT_EXECUTED' | null; estadoSolicitud: string; cancelacionResueltaPor: string | null; cancelacionResueltaEn: string | null };
 export type PriceSmartIssue = { id: string; referencia: string; estado: 'PENDIENTE' | 'BLOQUEADA' | 'AGOTADA'; intentos: number; ultimoResultado: string | null; ultimoDetalle: string | null; proximoIntento: string | null; reconocidoPor: string | null; reconocidoEn: string | null };
 export type PriceSmartBandeja = { enabled: false } | { enabled: true; origen: PriceSmartOrigin[]; pendientes: PriceSmartIssue[] };
 export type ResultadoReconocer = 'OK' | 'YA_RECONOCIDA' | 'NO_ENCONTRADA' | 'DESHABILITADO' | 'ESCRITURA_BLOQUEADA';
@@ -32,6 +33,39 @@ const antesDeConfirmar = (e: Extract<EntornoOperacion, { ok: true }>) => (e.modo
 /** Comprobación síncrona y barata (sin base de datos) de que el PROCESO podría operar; la autorización real la decide `compuertaOperacion` en cada solicitud. */
 export function pricesmartBandejaHabilitada(): boolean { return evaluarEntornoOperacion(process.env).ok; }
 
+/** PS-H08: una cancelación está PENDIENTE mientras ninguna persona la haya resuelto, SIN importar el estado de la solicitud en el TMS: que la solicitud ya figure como rechazada/cancelada NO equivale a una resolución registrada
+ *  (quién, cuándo, motivo y auditoría). Ocultarla dejaba a la bandeja en «Sin alertas» mientras el GET seguía informando `resolution: PENDING`. */
+const origenDeFila = (r: RowDataPacket): PriceSmartOrigin => ({ solicitudId: Number(r.solicitud_id), cancelacionSolicitadaEn: iso(r.cancellation_requested_at),
+  cancelacionPendiente: r.cancellation_requested_at != null && r.cancellation_resolution == null,
+  cancelacionResolucion: r.cancellation_resolution === 'EXECUTED' || r.cancellation_resolution === 'NOT_EXECUTED' ? r.cancellation_resolution : null,
+  estadoSolicitud: String(r.estado ?? ''),
+  cancelacionResueltaPor: r.cancellation_resolved_by == null ? null : String(r.cancellation_resolved_by), cancelacionResueltaEn: iso(r.cancellation_resolved_at) });
+
+/**
+ * PS-H07: guarda de PROGRAMACIÓN en el servidor, para ejecutarse DENTRO de la transacción de `programarSolicitud` (después de bloquear la solicitud). Bloquea la fila del vínculo (FOR UPDATE), la misma que bloquea
+ * `noteCancellation`, de modo que una cancelación pedida y una programación concurrentes se serializan: si la cancelación se confirma primero, la programación se rechaza; si la programación gana, la cancelación queda
+ * registrada sobre un viaje ya programado (veredicto OPERATIONS_MAY_CANCEL_PLAN). Devuelve `null` cuando la compuerta no aplica (producción, sin laboratorio) o el pedido no nació de PriceSmart.
+ */
+export type GuardaProgramacionPriceSmart = GuardaProgramacion;
+export const MSG_CANCELACION_PENDIENTE = 'PriceSmart pidió cancelar este pedido y la cancelación aún no está resuelta. Resuélvela (ya cancelada o no procede) antes de programar el viaje.';
+export async function crearGuardaProgramacionPriceSmart(): Promise<GuardaProgramacionPriceSmart | null> {
+  if (!pricesmartBandejaHabilitada()) return null;   // comprobación barata SIN base de datos
+  if (!(await compuerta('LECTURA')).ok) return null;
+  const links = `\`${schemaOf()}\`.ps_api12_tms_links`;
+  return async (conn, empresaId, solicitudId) => {
+    try {
+      const [rows] = await conn.query<RowDataPacket[]>(`SELECT cancellation_requested_at, cancellation_resolution FROM ${links} WHERE empresa_id = ? AND solicitud_id = ? FOR UPDATE`, [empresaId, solicitudId]);
+      return rows.length === 1 && rows[0].cancellation_requested_at != null && rows[0].cancellation_resolution == null ? MSG_CANCELACION_PENDIENTE : null;
+    } catch (e) { if (esSinTablas(e)) return null; throw e; }
+  };
+}
+
+/** PS-H08: al RECHAZAR una solicitud que tiene una cancelación pedida por PriceSmart sin resolver, el rechazo de la persona ES la ejecución de esa cancelación: se deja constancia (quién, cuándo, motivo, auditoría) en la resolución. No hace nada si no hay cancelación pendiente. */
+export async function resolverCancelacionAlRechazar(empresaId: number, solicitudId: number, usuario: string, motivo: string): Promise<ResultadoResolver> {
+  if (!pricesmartBandejaHabilitada()) return 'DESHABILITADO';   // comprobación barata SIN base de datos
+  return resolverCancelacionPriceSmart(empresaId, solicitudId, 'EXECUTED', usuario, `Rechazo operativo: ${motivo}`.slice(0, NOTE_MAX));
+}
+
 export async function obtenerBandejaPriceSmart(empresaId: number): Promise<PriceSmartBandeja> {
   if (!(await compuerta('LECTURA')).ok) return { enabled: false };
   const s = `\`${schemaOf()}\``; const pool = getPool();
@@ -47,10 +81,7 @@ export async function obtenerBandejaPriceSmart(empresaId: number): Promise<Price
         ORDER BY j.updated_at DESC LIMIT 200`, [empresaId]);
     return {
       enabled: true,
-      origen: origen.map((r) => ({ solicitudId: Number(r.solicitud_id), cancelacionSolicitadaEn: iso(r.cancellation_requested_at),
-        cancelacionPendiente: r.cancellation_requested_at != null && r.cancellation_resolution == null && !['CANCELADA', 'RECHAZADA'].includes(String(r.estado)),
-        cancelacionResolucion: r.cancellation_resolution === 'EXECUTED' || r.cancellation_resolution === 'NOT_EXECUTED' ? r.cancellation_resolution : null,
-        cancelacionResueltaPor: r.cancellation_resolved_by == null ? null : String(r.cancellation_resolved_by), cancelacionResueltaEn: iso(r.cancellation_resolved_at) })),
+      origen: origen.map(origenDeFila),
       pendientes: issues.map((r) => ({ id: String(r.id), referencia: Buffer.isBuffer(r.external_order_id) ? r.external_order_id.toString('utf8') : String(r.external_order_id),
         estado: ESTADO[String(r.status) as keyof typeof ESTADO], intentos: Number(r.attempts), ultimoResultado: r.last_outcome == null ? null : String(r.last_outcome),
         ultimoDetalle: r.last_detail == null ? null : String(r.last_detail), proximoIntento: iso(r.next_attempt_at), reconocidoPor: r.ack_by == null ? null : String(r.ack_by), reconocidoEn: iso(r.ack_at) })),

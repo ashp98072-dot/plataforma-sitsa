@@ -334,12 +334,16 @@ export type ResultadoProgramar =
  * Cualquier fallo en cualquier paso -> rollback total (nunca queda un
  * plan creado con la solicitud todavía en EN_REVISION).
  */
+/** Guarda opcional que la RUTA aporta y que corre DENTRO de la transacción, con la solicitud ya bloqueada (p. ej. cancelación pendiente de PriceSmart). Devuelve un mensaje para rechazar (409) o `null` para continuar. */
+export type GuardaProgramacion = (conn: Awaited<ReturnType<ReturnType<typeof getPool>["getConnection"]>>, empresaId: number, solicitudId: number) => Promise<string | null>;
+
 export async function programarSolicitud(
   empresaId: number,
   solicitudId: number,
   version: number,
   usuarioInterno: string,
   vehiculoSolicitadoPerfilId?: number | null,
+  guarda?: GuardaProgramacion | null,
 ): Promise<ResultadoProgramar> {
   // VEHÍCULO SOLICITADO OBLIGATORIO: el viaje que nace de una solicitud es un viaje 'Programado' normal (aparece en Programación y puede avanzar de estado),
   // así que no puede nacer sin él. La solicitud del cliente no lo captura: lo elige Operaciones al programar (catálogo ACTIVO de esta empresa). Se valida
@@ -385,6 +389,14 @@ export async function programarSolicitud(
         status: 409,
         mensaje: "La solicitud fue modificada por otra persona. Actualiza la página e inténtalo de nuevo.",
       };
+    }
+
+    if (guarda) {
+      const bloqueo = await guarda(conn, empresaId, solicitudId);
+      if (bloqueo) {
+        await conn.rollback();
+        return { ok: false, status: 409, mensaje: bloqueo };
+      }
     }
 
     const clienteId = Number(solicitud.cliente_id);

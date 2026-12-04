@@ -290,6 +290,32 @@ describe("programarSolicitud — conversión a plan (transaccional)", () => {
     expect(conn.execute).not.toHaveBeenCalled();
   });
 
+  it("PS-H07 guarda de integración: si devuelve un mensaje → 409, rollback, NO se crea plan ni se copian paradas ni se audita; corre DENTRO de la transacción tras bloquear la solicitud", async () => {
+    const guarda = vi.fn(async () => "Cancelación pendiente de PriceSmart.");
+    const r = await programarSolicitud(EMPRESA_ID, SOLICITUD_ID, 3, "operador1", 1, guarda);
+    expect(r).toEqual({ ok: false, status: 409, mensaje: "Cancelación pendiente de PriceSmart." });
+    expect(guarda).toHaveBeenCalledWith(conn, EMPRESA_ID, SOLICITUD_ID);
+    expect(conn.rollback).toHaveBeenCalledOnce(); expect(conn.commit).not.toHaveBeenCalled();
+    expect(conn.execute.mock.calls.some(([sql]) => String(sql).includes("INSERT INTO tms_planes_viaje"))).toBe(false);
+    expect(vi.mocked(guardarParadasPlan)).not.toHaveBeenCalled();
+    expect(vi.mocked(registrarAuditoriaTx)).not.toHaveBeenCalled();
+    // el orden importa: la guarda se ejecuta después del SELECT ... FOR UPDATE de la solicitud
+    const orden = [...conn.query.mock.invocationCallOrder, guarda.mock.invocationCallOrder[0]!].sort((a, b) => a - b);
+    expect(orden.indexOf(guarda.mock.invocationCallOrder[0]!)).toBeGreaterThan(0);
+  });
+
+  it("PS-H07 guarda de integración: si devuelve null (sin cancelación pendiente) la programación continúa y confirma", async () => {
+    const guarda = vi.fn(async () => null);
+    const r = await programarSolicitud(EMPRESA_ID, SOLICITUD_ID, 3, "operador1", 1, guarda);
+    expect(r.ok).toBe(true);
+    expect(guarda).toHaveBeenCalledOnce(); expect(conn.commit).toHaveBeenCalledOnce();
+  });
+
+  it("PS-H07 guarda de integración: si la guarda falla, la excepción llega al llamador con rollback (nunca queda un plan a medias)", async () => {
+    await expect(programarSolicitud(EMPRESA_ID, SOLICITUD_ID, 3, "operador1", 1, async () => { throw new Error("fallo de la guarda"); })).rejects.toThrow("fallo de la guarda");
+    expect(conn.rollback).toHaveBeenCalled(); expect(conn.commit).not.toHaveBeenCalled();
+  });
+
   it("estado != EN_REVISION (ej. todavía SOLICITADA) → 409, no programa directo sin revisión", async () => {
     conn.query.mockImplementation(async (sql: string) => {
       if (String(sql).includes("FOR UPDATE")) return [[filaSolicitud({ estado: "SOLICITADA" })]];

@@ -154,6 +154,10 @@ async function prepareData() {
   const demo = { empresas: {} };
   for (const [key, empresa] of [['a', empresa1], ['b', empresa2]]) {
     const cliente = await id("INSERT INTO tms_clientes (empresa_id, nombre) VALUES (?, 'PriceSmart (laboratorio)')", [empresa]);
+    // PS-H03/H04: catálogo FICTICIO de «Vehículo solicitado» (TIPO/categoría, no vehículo físico) de cada empresa, para que Operaciones pueda programar desde la interfaz. Solo datos del laboratorio.
+    for (const [codigo, nombre] of [['LAB_CAMION_2_5T', 'Camión 2.5 t (ficticio)'], ['LAB_CAMION_5T', 'Camión 5 t (ficticio)'], ['LAB_CABEZAL', 'Cabezal (ficticio)']]) {
+      await c.query("INSERT INTO tms_cotizacion_costeo_perfiles (empresa_id, codigo, nombre, dias_operacion_mes, vida_util_aceite_km, vida_util_llantas_km, rendimiento_km_galon) VALUES (?, ?, ?, 26, 5000, 50000, 10)", [empresa, codigo, nombre]);
+    }
     const h = inactiveHash();
     const usuario = await id("INSERT INTO tms_cliente_usuarios (empresa_id, cliente_id, nombre, email, password_hash, salt, activo, debe_cambiar_password) VALUES (?, ?, 'Integración PriceSmart (laboratorio)', ?, ?, ?, 0, 1)", [empresa, cliente, `integracion-${key}@lab.invalid`, h.hash, h.salt]);
     await c.query("INSERT INTO ps_api01_scopes (environment, tenant_id, client_id, integration_id) VALUES (_binary'sandbox', ?, 1, ?)", [empresa, Buffer.from(LAB_INTEGRATION)]);
@@ -705,7 +709,7 @@ async function stopAll(m) {
   log('cierre', JSON.stringify(report));
 }
 
-const DEFAULT_FILES = ['demo', 'api13', 'pricesmart-flow', 'outbox-contention', 'golden-responses', 'integracion-completa', 'carga-acotada', 'panel-navegador', 'homologation', 'sandbox-readiness', 'contract-not-mapped', 'cancellation-resolution', 'portal-cliente', 'kpi'].map((f) => `scripts/ci/pricesmart-demo/${f}.e2e.ts`);
+const DEFAULT_FILES = ['demo', 'api13', 'pricesmart-flow', 'outbox-contention', 'golden-responses', 'integracion-completa', 'carga-acotada', 'panel-navegador', 'recorridos-operativos', 'homologation', 'sandbox-readiness', 'contract-not-mapped', 'cancellation-resolution', 'portal-cliente', 'kpi'].map((f) => `scripts/ci/pricesmart-demo/${f}.e2e.ts`);
 
 async function main() {
   const m = createManifest({ randomBytes: crypto.randomBytes, tempRoot }); m.homeDir = path.join(m.runDir, 'home'); validateManifest(m, tempRoot);

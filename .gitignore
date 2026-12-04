@@ -49,3 +49,6 @@ next-env.d.ts
 
 # MariaDB portable: binarios, bases sinteticas y evidencia local
 /.lab-runtime/
+
+# PriceSmart: capturas de los recorridos E2E (se publican como artefacto del CI, no se versionan)
+/ps-capturas/

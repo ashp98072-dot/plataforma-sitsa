@@ -1,2 +1,10 @@
 sql/import-phpmyadmin-2026-10-combustibles-pr2.sql text eol=lf
 sql/postcheck-phpmyadmin-2026-10-combustibles-pr2.sql text eol=lf
+
+# PS-H01 (PriceSmart): el laboratorio local verifica por SHA-256 archivos del repositorio. En Windows `core.autocrlf=true` convertía sus finales de línea (engine-manifest.json) y la verificación fallaba
+# con «engine-manifest.json alterado». Se fijan los finales de línea del repositorio para PriceSmart; NO se relajan ni se cambian los hashes esperados.
+infra/pricesmart-sandbox/** text eol=lf
+docs/integraciones/pricesmart/** text eol=lf
+scripts/ci/pricesmart-*/** text eol=lf
+# Verificado BYTE A BYTE (constants.mjs → ENGINE.manifestSha256): sin ninguna conversión, pase lo que pase con autocrlf/eol. Debe ir DESPUÉS de los patrones anteriores.
+scripts/ci/pricesmart-api06a/engine-manifest.json -text

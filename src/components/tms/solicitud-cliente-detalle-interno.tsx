@@ -7,6 +7,7 @@ import {
   etiquetaEstadoSolicitud,
 } from "@/lib/tms/solicitudes-cliente-ui";
 import { formatearHora12 } from "@/lib/tms/hora-formato";
+import { ETIQUETA_RESOLUCION_CANCELACION, type PriceSmartOrigenUi } from "@/lib/tms/pricesmart-bandeja-ui";
 
 type ParadaDetalle = {
   id: number;
@@ -62,10 +63,25 @@ export function SolicitudClienteDetalleInterno({
   const [vehiculos, setVehiculos] = useState<{ id: number; nombre: string }[]>([]);
   const [vehiculoId, setVehiculoId] = useState(0);
   const [errorVehiculo, setErrorVehiculo] = useState("");
+  const [catalogoListo, setCatalogoListo] = useState(false);
+  // PS-H06: origen PriceSmart de la solicitud (cancelación pedida/resuelta); `null` si no nació de PriceSmart o la vista no está disponible.
+  const [priceSmart, setPriceSmart] = useState<(PriceSmartOrigenUi & { estadoSolicitud?: string }) | null>(null);
+  const [notaNoProcede, setNotaNoProcede] = useState("");
+  const [mostrarNoProcede, setMostrarNoProcede] = useState(false);
 
   const base = `/api/empresas/${slug}/tms/solicitudes-clientes/${solicitudId}`;
 
+  // PS-H06: origen PriceSmart (cancelación pedida/resuelta) desde la vista de Operaciones ya existente; si la vista no está disponible ({enabled:false}) o falla, simplemente no hay aviso (el servidor protege igualmente).
+  const cargarOrigen = useCallback(async () => {
+    try {
+      const res = await fetch(`/api/empresas/${slug}/tms/solicitudes-clientes/pricesmart`, { cache: "no-store" });
+      const d = (await res.json().catch(() => null)) as { enabled?: boolean; origen?: (PriceSmartOrigenUi & { estadoSolicitud?: string })[] } | null;
+      setPriceSmart(res.ok && d?.enabled ? d.origen?.find((o) => o.solicitudId === solicitudId) ?? null : null);
+    } catch { setPriceSmart(null); }
+  }, [slug, solicitudId]);
+
   const cargar = useCallback(async () => {
+    void cargarOrigen();
     setLoading(true);
     setError("");
     try {
@@ -80,7 +96,7 @@ export function SolicitudClienteDetalleInterno({
     } finally {
       setLoading(false);
     }
-  }, [base]);
+  }, [base, cargarOrigen]);
 
   useEffect(() => {
     // eslint-disable-next-line react-hooks/set-state-in-effect
@@ -91,7 +107,7 @@ export function SolicitudClienteDetalleInterno({
     const ac = new AbortController();
     fetch(`/api/empresas/${slug}/tms/catalogos`, { signal: ac.signal })
       .then((r) => r.json())
-      .then((d) => { if (!ac.signal.aborted) setVehiculos(((d.vehiculosSolicitables ?? []) as { id: number; nombre: string }[]).map((v) => ({ id: v.id, nombre: v.nombre }))); })
+      .then((d) => { if (!ac.signal.aborted) { setVehiculos(((d.vehiculosSolicitables ?? []) as { id: number; nombre: string }[]).map((v) => ({ id: v.id, nombre: v.nombre }))); setCatalogoListo(true); } })
       .catch(() => undefined);
     return () => ac.abort();
   }, [slug]);
@@ -134,6 +150,26 @@ export function SolicitudClienteDetalleInterno({
       }
       setMostrarRechazo(false);
       setMotivo("");
+      await cargar();
+    } finally {
+      setAccionEnCurso(false);
+    }
+  }
+
+  async function onResolverCancelacion(resolucion: "EXECUTED" | "NOT_EXECUTED") {
+    if (!solicitud || accionEnCurso) return;
+    if (resolucion === "NOT_EXECUTED" && notaNoProcede.trim().length < 3) { setError("Indica el motivo por el que la cancelación no procede."); return; }
+    setAccionEnCurso(true);
+    setError("");
+    try {
+      const res = await fetch(`/api/empresas/${slug}/tms/solicitudes-clientes/pricesmart/cancelacion`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ solicitudId: solicitud.id, resolucion, ...(resolucion === "NOT_EXECUTED" ? { nota: notaNoProcede.trim() } : {}) }),
+      });
+      if (!res.ok) { setError(((await res.json().catch(() => null)) as { error?: string } | null)?.error ?? "No se pudo resolver la cancelación."); return; }
+      setMostrarNoProcede(false);
+      setNotaNoProcede("");
       await cargar();
     } finally {
       setAccionEnCurso(false);
@@ -185,6 +221,37 @@ export function SolicitudClienteDetalleInterno({
       </div>
 
       {error ? <p className="text-sm text-red-500">{error}</p> : null}
+
+      {priceSmart?.cancelacionPendiente ? (
+        <section role="alert" data-testid="aviso-cancelacion-pendiente" className="space-y-2 rounded-xl border border-red-500/50 bg-red-500/10 p-4 text-sm">
+          <p className="font-medium text-red-500">Cancelación pedida por PriceSmart — pendiente de resolver</p>
+          <p className="text-[var(--text)]">
+            PriceSmart pidió cancelar este pedido{priceSmart.cancelacionSolicitadaEn ? ` (${priceSmart.cancelacionSolicitadaEn.slice(0, 16).replace("T", " ")} UTC)` : ""}. No se cancela nada de forma automática: una persona de Operaciones debe resolverla.
+            {solicitud.estado === "EN_REVISION" || solicitud.estado === "SOLICITADA" ? " Mientras tanto no se puede programar el viaje." : ""}
+          </p>
+          <div className="flex flex-wrap items-center gap-2">
+            {solicitud.estado === "RECHAZADA" || solicitud.estado === "CANCELADA" ? (
+              <button type="button" disabled={accionEnCurso} onClick={() => void onResolverCancelacion("EXECUTED")} className="rounded-lg border border-[var(--border)] px-3 py-1.5 text-xs underline disabled:opacity-60">Ya cancelada en el TMS</button>
+            ) : (
+              <button type="button" disabled={accionEnCurso} onClick={() => setMostrarNoProcede(true)} className="rounded-lg border border-[var(--border)] px-3 py-1.5 text-xs underline disabled:opacity-60">No procede</button>
+            )}
+          </div>
+          {mostrarNoProcede ? (
+            <div className="space-y-2">
+              <label className="block text-xs">
+                Motivo por el que NO se ejecuta la cancelación *
+                <textarea rows={2} maxLength={300} className="mt-1 w-full rounded border border-[var(--border)] bg-[var(--input)] px-2 py-1.5 text-sm" value={notaNoProcede} onChange={(e) => setNotaNoProcede(e.target.value)} />
+              </label>
+              <button type="button" disabled={accionEnCurso || notaNoProcede.trim().length < 3} onClick={() => void onResolverCancelacion("NOT_EXECUTED")} className="rounded-lg bg-[var(--accent)] px-3 py-1.5 text-xs text-white disabled:opacity-60">Confirmar: no procede</button>
+            </div>
+          ) : null}
+        </section>
+      ) : null}
+      {priceSmart?.cancelacionResolucion ? (
+        <p data-testid="cancelacion-resuelta" className="rounded-lg border border-[var(--border)] px-3 py-2 text-xs text-[var(--muted)]">
+          {ETIQUETA_RESOLUCION_CANCELACION[priceSmart.cancelacionResolucion]} — resuelta por {priceSmart.cancelacionResueltaPor ?? "—"}{priceSmart.cancelacionResueltaEn ? ` el ${priceSmart.cancelacionResueltaEn.slice(0, 16).replace("T", " ")} UTC` : ""}.
+        </p>
+      ) : null}
 
       <section className="grid gap-3 rounded-xl border border-[var(--border)] bg-[var(--card)] p-4 sm:grid-cols-2">
         <Dato titulo="Cliente" valor={solicitud.clienteNombre} />
@@ -256,10 +323,14 @@ export function SolicitudClienteDetalleInterno({
                 {vehiculos.map((v) => <option key={v.id} value={v.id}>{v.nombre}</option>)}
               </select>
               {errorVehiculo ? <span role="alert" className="mt-0.5 block text-[11px] font-medium text-red-500">{errorVehiculo}</span> : null}
+              {catalogoListo && vehiculos.length === 0 ? (
+                <span data-testid="catalogo-vehiculos-vacio" className="mt-0.5 block max-w-xs text-[11px] text-amber-500">No hay tipos de vehículo activos para esta empresa (catálogo de perfiles de Cotizaciones). Créalos para poder programar.</span>
+              ) : null}
             </label>
             <button
               type="button"
-              disabled={accionEnCurso}
+              disabled={accionEnCurso || priceSmart?.cancelacionPendiente === true}
+              title={priceSmart?.cancelacionPendiente ? "Hay una cancelación de PriceSmart sin resolver." : undefined}
               onClick={onProgramar}
               className="rounded-lg bg-[var(--accent)] px-4 py-2 text-sm font-medium text-white disabled:opacity-60"
             >

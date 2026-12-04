@@ -10,7 +10,10 @@ vi.mock("@/lib/tms/solicitudes-cliente-operaciones", () => ({
   tomarEnRevisionSolicitud: vi.fn(),
 }));
 
+vi.mock("@/lib/integrations/pricesmart/operacion/ops-view", () => ({ resolverCancelacionAlRechazar: vi.fn(async () => "NOT_REQUESTED") }));
+
 import { requireTenantProgramacion, requireTenantProgramacionOTms } from "@/lib/tenant";
+import { resolverCancelacionAlRechazar } from "@/lib/integrations/pricesmart/operacion/ops-view";
 import {
   obtenerSolicitudClienteInterno,
   rechazarSolicitud,
@@ -85,6 +88,22 @@ describe("PATCH /api/empresas/[slug]/tms/solicitudes-clientes/[id]", () => {
     const res = await PATCH(patchReq({ accion: "rechazar", version: 1, motivo: "" }), ctx);
     expect(res.status).toBe(400);
     expect(rechazarSolicitud).not.toHaveBeenCalled();
+  });
+
+  it("PS-H08: tras rechazar con éxito se registra la resolución de una cancelación de PriceSmart pendiente (empresa de la sesión, usuario de la sesión, motivo); si esa resolución falla, el rechazo sigue siendo 200", async () => {
+    vi.mocked(rechazarSolicitud).mockResolvedValue({ ok: true } as Awaited<ReturnType<typeof rechazarSolicitud>>);
+    const res = await PATCH(patchReq({ accion: "rechazar", version: 1, motivo: "Pedido cancelado por PriceSmart", empresaId: 99 }), ctx);
+    expect(res.status).toBe(200);
+    expect(resolverCancelacionAlRechazar).toHaveBeenCalledWith(7, 500, "operador1", "Pedido cancelado por PriceSmart");
+    vi.mocked(resolverCancelacionAlRechazar).mockRejectedValueOnce(new Error("boom"));
+    vi.mocked(rechazarSolicitud).mockResolvedValue({ ok: true } as Awaited<ReturnType<typeof rechazarSolicitud>>);
+    expect((await PATCH(patchReq({ accion: "rechazar", version: 1, motivo: "Pedido cancelado por PriceSmart" }), ctx)).status).toBe(200);
+  });
+
+  it("PS-H08: si el rechazo del dominio falla (409/404/400) NO se intenta resolver ninguna cancelación", async () => {
+    vi.mocked(rechazarSolicitud).mockResolvedValue({ ok: false, status: 409, mensaje: "x" } as Awaited<ReturnType<typeof rechazarSolicitud>>);
+    expect((await PATCH(patchReq({ accion: "rechazar", version: 1, motivo: "Motivo suficientemente largo" }), ctx)).status).toBe(409);
+    expect(resolverCancelacionAlRechazar).not.toHaveBeenCalled();
   });
 
   it("accion=rechazar solicitud ajena → 404 (mapeado desde el dominio)", async () => {
