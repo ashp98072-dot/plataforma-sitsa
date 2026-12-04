@@ -4,6 +4,7 @@ import { useEffect, useState } from "react";
 import { parsearMontoCobro } from "@/lib/contabilidad/cxc/monto";
 import { lineaBitacora, type EventoBitacoraVista } from "@/lib/facturacion/bitacora-formato";
 import { CobrosAplicadosPanel } from "@/components/contabilidad/cobros-aplicados-panel";
+import { AnticiposCxcLab } from '@/components/contabilidad/anticipos-cxc-lab';
 
 type Entidad = { id: number; codigo: string; nombre: string; activa: number };
 type Documento = {
@@ -26,10 +27,10 @@ async function api(url: string, init?: RequestInit) {
   return data;
 }
 
-export function CxcClient({ slug, puedeVer, puedeCobrar, puedeVerBitacora = false, puedeAnularCobro = false }: { slug: string; puedeVer: boolean; puedeCobrar: boolean; puedeVerBitacora?: boolean; puedeAnularCobro?: boolean }) {
+export function CxcClient({ slug, puedeVer, puedeCobrar, puedeVerBitacora = false, puedeAnularCobro = false, anticiposLab = false }: { slug: string; puedeVer: boolean; puedeCobrar: boolean; puedeVerBitacora?: boolean; puedeAnularCobro?: boolean; anticiposLab?: boolean }) {
   const [entidades, setEntidades] = useState<Entidad[]>([]);
   const [entidadId, setEntidadId] = useState("");
-  const [vista, setVista] = useState<"documentos" | "cobros" | "aplicados" | "bitacora" | "legado">("documentos");
+  const [vista, setVista] = useState<"documentos" | "cobros" | "aplicados" | "bitacora" | "legado" | "anticipos">("documentos");
   const [error, setError] = useState("");
   useEffect(() => {
     const ac = new AbortController();
@@ -57,12 +58,14 @@ export function CxcClient({ slug, puedeVer, puedeCobrar, puedeVerBitacora = fals
         <button type="button" className={boton} aria-pressed={vista === "documentos"} onClick={() => setVista("documentos")}>Documentos</button>
         <button type="button" className={boton} aria-pressed={vista === "cobros"} onClick={() => setVista("cobros")}>Cobros</button>
         <button type="button" className={boton} aria-pressed={vista === "aplicados"} onClick={() => setVista("aplicados")}>Cobros a varias facturas</button>
+        {anticiposLab && <button type="button" className={boton} aria-pressed={vista === "anticipos"} onClick={() => setVista("anticipos")}>Anticipos sintéticos</button>}
         {puedeVerBitacora && <button type="button" className={boton} aria-pressed={vista === "bitacora"} onClick={() => setVista("bitacora")}>Bitácora</button>}
         <button type="button" className={boton} aria-pressed={vista === "legado"} onClick={() => setVista("legado")}>Registros manuales (legado)</button>
       </div>
       {vista === "documentos" && <Documentos key={`d${entidadId}`} slug={slug} entidadId={entidadId} puedeCobrar={puedeCobrar} />}
       {vista === "cobros" && <Cobros key={`c${entidadId}`} slug={slug} entidadId={entidadId} />}
       {vista === "aplicados" && <CobrosAplicadosPanel key={`a${entidadId}`} slug={slug} entidadId={entidadId} puedeCobrar={puedeCobrar} puedeAnular={puedeAnularCobro} />}
+      {vista === "anticipos" && anticiposLab && <AnticiposCxcLab key={`an${entidadId}`} slug={slug} entidadId={entidadId} puedeCobrar={puedeCobrar} />}
       {vista === "bitacora" && puedeVerBitacora && <Bitacora key={`b${entidadId}`} slug={slug} entidadId={entidadId} />}
       {vista === "legado" && <LegadoManual key={`l${entidadId}`} slug={slug} entidadId={entidadId} />}
     </>}
