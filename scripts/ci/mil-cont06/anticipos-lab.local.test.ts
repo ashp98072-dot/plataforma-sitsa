@@ -51,6 +51,10 @@ it('registra una sola vez, verifica aislamiento y conserva trazabilidad en Maria
  const solicitud={anticipoId:anticipo.id,facturaId:factura,fecha:'2026-01-03',monto:'200',clave:randomUUID()};
  await expect(aplicarAnticipoLab(actor,7,{...solicitud,clave:randomUUID()})).rejects.toMatchObject({codigo:'ENTIDAD_NO_DISPONIBLE'});
  await expect(aplicarAnticipoLab(actor,5,{...solicitud,facturaId:2147483647,clave:randomUUID()})).rejects.toMatchObject({codigo:'FACTURA_NO_ENCONTRADA'});
+ const otroCliente=randomInt(100000000,999999999),otraFactura=randomInt(100000000,999999999);
+ await root.execute("INSERT INTO clientes(id,empresa_id,nombre) VALUES(?,1,'Cliente sintético aislado')",[otroCliente]);
+ await root.execute("INSERT INTO fact_facturas(id,empresa_id,entidad_id,cliente_id,numero_factura,fecha_emision,monto_total,estado_admin,moneda) VALUES(?,1,5,?,?,'2026-01-01',100,'Emitida','GTQ')",[otraFactura,otroCliente,`FI-${otraFactura}`]);
+ await expect(aplicarAnticipoLab(actor,5,{...solicitud,facturaId:otraFactura,clave:randomUUID()})).rejects.toMatchObject({codigo:'CLIENTE_DISTINTO'});
  const dos=await aplicarAnticipoLab(actor,5,solicitud);expect(await aplicarAnticipoLab(actor,5,solicitud)).toMatchObject({id:dos.id,repetida:true});expect(await saldos()).toEqual(['0.00','400.00']);
  await expect(aplicarAnticipoLab(actor,5,{...solicitud,clave:randomUUID(),monto:'1'})).rejects.toThrow('supera');
  expect(await reversarAplicacionAnticipoLab(actor,5,dos.id,'Corrección sintética')).toMatchObject({repetida:false});
