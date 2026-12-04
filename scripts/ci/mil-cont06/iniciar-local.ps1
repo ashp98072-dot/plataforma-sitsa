@@ -23,13 +23,17 @@ $info = & (Join-Path $bin 'mariadb.exe') "--defaults-extra-file=$cnf" --raw -N -
 if ($LASTEXITCODE -ne 0) { throw 'MariaDB sintética no responde.' }
 $fields = $info -split "`t"
 if ($fields.Count -ne 5 -or $fields[0] -notlike '11.8.9-MariaDB*' -or $fields[1].TrimEnd('\','/') -ne $data -or $fields[2] -ne '127.0.0.1' -or $fields[3] -ne '3407' -or $fields[4] -ne '1') { throw 'El servidor no coincide con el laboratorio; abortado.' }
-$line = Get-Content -LiteralPath $cnf | Where-Object { $_ -match '^password=[a-f0-9]{64}$' }
+$env:MIL06_LAB_LOCAL='si'
+$node = (Get-Command node.exe -ErrorAction Stop).Source
+& $node (Join-Path $app 'scripts\ci\mil-cont06\cuenta-aplicacion.mjs')
+if ($LASTEXITCODE -ne 0) { throw 'No se pudo preparar la cuenta SQL de aplicación.' }
+Remove-Item Env:MIL06_LAB_LOCAL -ErrorAction SilentlyContinue
+$line = Get-Content -LiteralPath (Join-Path $lab 'aplicacion-sql.ini') | Where-Object { $_ -match '^password=[a-f0-9]{64}$' }
 if (@($line).Count -ne 1) { throw 'Credencial sintética inválida.' }
-$env:DB_HOST='127.0.0.1'; $env:DB_PORT='3407'; $env:DB_USER='root'; $env:DB_PASSWORD=$line.Substring(9); $env:DB_NAME='mil06_sintetico'
+$env:DB_HOST='127.0.0.1'; $env:DB_PORT='3407'; $env:DB_USER='mil06_app'; $env:DB_PASSWORD=$line.Substring(9); $env:DB_NAME='mil06_sintetico'
 $bytes = New-Object byte[] 32; [Security.Cryptography.RandomNumberGenerator]::Create().GetBytes($bytes)
 $env:AUTH_SECRET = [BitConverter]::ToString($bytes).Replace('-','').ToLowerInvariant()
 $env:NEXT_TELEMETRY_DISABLED='1'
-$node = (Get-Command node.exe -ErrorAction Stop).Source
 $next = Join-Path $app 'node_modules\next\dist\bin\next'
 $p = Start-Process -FilePath $node -ArgumentList @("`"$next`"",'dev','--hostname','127.0.0.1','--port','3159') -WorkingDirectory $app -WindowStyle Hidden -PassThru
 [IO.File]::WriteAllText($pidFile,[string]$p.Id)
