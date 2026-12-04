@@ -38,7 +38,7 @@ export default async function SolicitudesClientesPage({ params }: Props) {
           Cliente. Revisa, rechaza o programa cada una.
         </p>
       </div>
-      <SolicitudesClientesBandeja slug={slug} />
+      <SolicitudesClientesBandeja key={slug} slug={slug} />
     </div>
   );
 }

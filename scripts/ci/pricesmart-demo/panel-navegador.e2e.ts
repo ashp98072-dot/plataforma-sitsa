@@ -49,4 +49,23 @@ describe("PRICESMART CIERRE-04 panel de monitoreo en el navegador", () => {
       await page.getByTestId("pricesmart-desactualizado").waitFor({ state: "detached", timeout: 90000 });
     } finally { await context.close().catch(() => undefined); }
   }, 330000);
+
+  it("BR.4 la antigüedad NO depende de las respuestas HTTP: con una petición colgada y el reloj del navegador adelantado, el panel avisa «Datos desactualizados»", async () => {
+    const [name, ...rest] = ctx.cookie.split("="); const value = rest.join("=");
+    const context = await browser.newContext({ viewport: { width: 1280, height: 900 } });
+    await context.addCookies([{ name, value, url: BASE, httpOnly: true, sameSite: "Lax" }]);
+    await context.clock.install();   // el tiempo corre con normalidad hasta que la prueba lo adelante
+    const page = await context.newPage();
+    let colgar = false;
+    await page.route(`**/api/empresas/${empresas.a.slug}/tms/solicitudes-clientes/pricesmart`, async (route: any) => { if (colgar) return; await route.continue(); });   // eslint-disable-line @typescript-eslint/no-explicit-any
+    try {
+      await page.goto(`${BASE}/e/${empresas.a.slug}/tms/solicitudes-clientes`, { waitUntil: "domcontentloaded", timeout: 90000 });
+      await page.getByTestId("pricesmart-alertas").waitFor({ state: "visible", timeout: 90000 });
+      expect(await page.getByTestId("pricesmart-desactualizado").count()).toBe(0);
+      colgar = true;   // desde ahora ninguna petición responde (ni éxito ni fallo)
+      await context.clock.fastForward(200_000);   // 200 s > 180 s: solo el reloj propio del panel puede detectar la antigüedad
+      await page.getByTestId("pricesmart-desactualizado").waitFor({ state: "visible", timeout: 30000 });
+      expect(await page.getByTestId("pricesmart-desactualizado").innerText()).toContain("Datos desactualizados");
+    } finally { await context.close().catch(() => undefined); }
+  }, 180000);
 });

@@ -16,6 +16,7 @@ import {
   type PriceSmartBandejaUi,
   ETIQUETA_RESOLUCION_CANCELACION,
 } from "@/lib/tms/pricesmart-bandeja-ui";
+import { crearGuardaPeticiones, TICK_RELOJ_MS, TIMEOUT_REFRESCO_MS } from "@/lib/tms/pricesmart-peticiones";
 import { PriceSmartAlertasPanel } from "./pricesmart-alertas-panel";
 
 type SolicitudFila = {
@@ -44,29 +45,40 @@ export function SolicitudesClientesBandeja({ slug }: { slug: string }) {
   const [ahora, setAhora] = useState(() => Date.now());   // reloj del panel de alertas
   const [okEn, setOkEn] = useState<number | null>(null);   // CIERRE-04: último refresco EXITOSO de las anotaciones
   const [falloRefresco, setFalloRefresco] = useState(false);
-  const generacion = useRef(0);   // descarta respuestas de peticiones anteriores o de OTRA empresa
+  const guarda = useRef(crearGuardaPeticiones());   // descarta respuestas de peticiones anteriores o de OTRA empresa
 
   const cargarPriceSmart = useCallback(async () => {
-    const mia = ++generacion.current;
+    const mia = guarda.current.iniciar();
+    const ctl = new AbortController();
+    const temporizador = setTimeout(() => ctl.abort(), TIMEOUT_REFRESCO_MS);   // una petición colgada cuenta como fallo
     try {
-      const res = await fetch(`/api/empresas/${slug}/tms/solicitudes-clientes/pricesmart`);
-      if (mia !== generacion.current) return;   // llegó tarde: ya hay una petición más nueva o cambió la empresa
+      const res = await fetch(`/api/empresas/${slug}/tms/solicitudes-clientes/pricesmart`, { signal: ctl.signal });
+      if (!guarda.current.vigente(mia)) return;   // llegó tarde: ya hay una petición más nueva o cambió la empresa
       if (!res.ok) throw new Error(String(res.status));
       const datos = (await res.json()) as PriceSmartBandejaUi;
-      if (mia !== generacion.current) return;
+      if (!guarda.current.vigente(mia)) return;
       setPs(datos); setAhora(Date.now()); setOkEn(Date.now()); setFalloRefresco(false);
     } catch {
-      if (mia !== generacion.current) return;
-      setAhora(Date.now()); setFalloRefresco(true);   // se conserva lo último mostrado, pero marcado como desactualizado
+      if (!guarda.current.vigente(mia)) return;
+      setFalloRefresco(true);   // se conserva lo último mostrado, pero marcado como desactualizado
+    } finally {
+      clearTimeout(temporizador);
     }
   }, [slug]);
 
   // Al cambiar de empresa: se invalida cualquier petición en vuelo y se limpia lo mostrado (nunca se ven datos de la empresa anterior).
   useEffect(() => {
-    generacion.current++;
+    guarda.current.invalidar();
     // eslint-disable-next-line react-hooks/set-state-in-effect
     setPs({ enabled: false }); setOkEn(null); setFalloRefresco(false);
   }, [slug]);
+
+  // Reloj propio del panel: la antigüedad de los datos NO depende de que lleguen respuestas HTTP.
+  useEffect(() => {
+    if (!ps.enabled) return;
+    const t = setInterval(() => setAhora(Date.now()), TICK_RELOJ_MS);
+    return () => clearInterval(t);
+  }, [ps.enabled]);
 
   const reconocer = useCallback(
     async (id: string) => {
