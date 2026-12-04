@@ -27,6 +27,11 @@ $env:MIL06_LAB_LOCAL='si'
 $node = (Get-Command node.exe -ErrorAction Stop).Source
 & $node (Join-Path $app 'scripts\ci\mil-cont06\completar-libro-sintetico.mjs')
 if ($LASTEXITCODE -ne 0) { throw 'No se pudo completar el esquema sintético.' }
+Push-Location $app
+try {
+  & $node (Join-Path $app 'scripts\ci\mil-cont06\migrar-partidas-sinteticas.mjs')
+  if ($LASTEXITCODE -ne 0) { throw 'No se pudieron verificar las migraciones sintéticas.' }
+} finally { Pop-Location }
 & $node (Join-Path $app 'scripts\ci\mil-cont06\cuenta-aplicacion.mjs')
 if ($LASTEXITCODE -ne 0) { throw 'No se pudo preparar la cuenta SQL de aplicación.' }
 Remove-Item Env:MIL06_LAB_LOCAL -ErrorAction SilentlyContinue
