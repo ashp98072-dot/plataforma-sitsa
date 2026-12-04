@@ -62,6 +62,6 @@ export function calcularEstadosConPeriodos(cuentas: CuentaPeriodo[], clasificaci
     const grupo = mapa.get(c.cuentaId)!; const neto = aCentavos(c.debe) - aCentavos(c.haber);
     return grupo === 'ACTIVO' || grupo === 'GASTO' ? neto < BigInt(0) : neto > BigInt(0);
   }).map(c => c.cuentaId);
-  return { acumulado, resultadoPeriodo: movimientos.resultadoPeriodo, saldosContrarios,
+  return { acumulado, resultadoPeriodo: movimientos.resultadoPeriodo, gruposPeriodo: movimientos.grupos, saldosContrarios,
     aviso: 'Provisional: saldos acumulados y movimientos del período separados; no se aplica resultado al patrimonio ni se acredita cierre anterior.' };
 }

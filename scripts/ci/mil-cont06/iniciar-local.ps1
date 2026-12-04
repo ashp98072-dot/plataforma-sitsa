@@ -16,7 +16,11 @@ if (-not (Test-Path -LiteralPath $dbPid)) {
   $server = Start-Process -FilePath (Join-Path $bin 'mariadbd.exe') -ArgumentList @('--no-defaults',"--datadir=$data",'--bind-address=127.0.0.1','--port=3407','--console') -WindowStyle Hidden -PassThru
   [IO.File]::WriteAllText($dbPid,[string]$server.Id)
   $ready=$false
-  for ($i=0; $i -lt 30; $i++) { & (Join-Path $bin 'mariadb-admin.exe') "--defaults-extra-file=$cnf" ping 2>$null | Out-Null; if ($LASTEXITCODE -eq 0) { $ready=$true; break }; Start-Sleep -Seconds 1 }
+  for ($i=0; $i -lt 30; $i++) {
+    try { $ErrorActionPreference='Continue'; & (Join-Path $bin 'mariadb-admin.exe') "--defaults-extra-file=$cnf" ping 2>$null | Out-Null; $exitCode=$LASTEXITCODE }
+    finally { $ErrorActionPreference='Stop' }
+    if ($exitCode -eq 0) { $ready=$true; break }; Start-Sleep -Seconds 1
+  }
   if (-not $ready) { throw 'MariaDB sintética no inició; revisar su PID sin conectar a otra base.' }
 }
 $info = & (Join-Path $bin 'mariadb.exe') "--defaults-extra-file=$cnf" --raw -N -e "SELECT VERSION(),@@datadir,@@bind_address,@@port,(SELECT COUNT(*) FROM information_schema.SCHEMATA WHERE SCHEMA_NAME='mil06_sintetico')"
@@ -41,6 +45,7 @@ $env:DB_HOST='127.0.0.1'; $env:DB_PORT='3407'; $env:DB_USER='mil06_app'; $env:DB
 $bytes = New-Object byte[] 32; [Security.Cryptography.RandomNumberGenerator]::Create().GetBytes($bytes)
 $env:AUTH_SECRET = [BitConverter]::ToString($bytes).Replace('-','').ToLowerInvariant()
 $env:NEXT_TELEMETRY_DISABLED='1'
+$env:MIL06_ESTADOS_LAB='si'
 $next = Join-Path $app 'node_modules\next\dist\bin\next'
 $p = Start-Process -FilePath $node -ArgumentList @("`"$next`"",'dev','--hostname','127.0.0.1','--port','3159') -WorkingDirectory $app -WindowStyle Hidden -PassThru
 [IO.File]::WriteAllText($pidFile,[string]$p.Id)
