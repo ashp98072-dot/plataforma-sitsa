@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 for (const [file,minimum,suites] of [
-  ['unitarias.json',25,['reportes.test.ts','reportes-periodos.test.ts','reportes-conexion.test.ts','estados-provisionales.test.ts','autorizacion-entidad-preparada.test.ts','asientos.test.ts','captura.test.ts']],
+  ['unitarias.json',28,['reportes.test.ts','reportes-periodos.test.ts','reportes-conexion.test.ts','estados-provisionales.test.ts','autorizacion-entidad-preparada.test.ts','asientos.test.ts','captura.test.ts','importacion-lab.test.ts']],
   ['mariadb.json',10,['reportes.db.test.ts']],
 ]) {
   const r=JSON.parse(fs.readFileSync(`artifacts/mil-cont05b/${file}`,'utf8'));
