@@ -18,5 +18,50 @@ try {
     await c.query(readFileSync('sql/migrate-2026-10-contabilidad-calendario-c3c1.sql','utf8').replaceAll('{{C3C1_SCHEMA}}','mil06_sintetico'));
     await c.query(readFileSync('sql/migrate-2026-10-contabilidad-periodos-c3c2.sql','utf8'));
   }
+  // La presencia de tablas por sí sola no acredita una migración terminada.
+  const [columns] = await c.query(`SELECT TABLE_NAME tabla,COLUMN_NAME columna,COLUMN_TYPE tipo,IS_NULLABLE nullable,EXTRA extra
+    FROM information_schema.COLUMNS WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME IN
+    ('cont_asientos','cont_asiento_detalle','cont_periodos','cont_control_libro','cont_periodos_operadores','cont_periodos_solicitudes')`);
+  const expectedColumns = [
+    ['cont_asientos','id','int(11)','NO','auto_increment'],
+    ['cont_asiento_detalle','id','int(11)','NO','auto_increment'],
+    ['cont_periodos','version','int(11)','NO',''],
+    ['cont_periodos','revision_cierre','int(11)','NO',''],
+    ['cont_control_libro','estado','varchar(20)','NO',''],
+    ['cont_control_libro','cambios','bigint(20)','NO',''],
+    ['cont_periodos_operadores','capacidad','varchar(24)','NO',''],
+    ['cont_periodos_solicitudes','estado','varchar(16)','NO',''],
+  ];
+  if (!expectedColumns.every(([tabla,columna,tipo,nullable,extra]) => columns.some(x => x.tabla === tabla && x.columna === columna && x.tipo === tipo && x.nullable === nullable && String(x.extra).toLowerCase() === extra))) throw Error('Estructura de columnas contables inesperada.');
+  const [indexes] = await c.query(`SELECT TABLE_NAME tabla,INDEX_NAME nombre,NON_UNIQUE no_unico,GROUP_CONCAT(COLUMN_NAME ORDER BY SEQ_IN_INDEX) columnas
+    FROM information_schema.STATISTICS WHERE TABLE_SCHEMA=DATABASE() GROUP BY TABLE_NAME,INDEX_NAME,NON_UNIQUE`);
+  const expectedIndexes = [
+    ['cont_cuentas','uq_cuenta_entidad','empresa_id,entidad_id,codigo'],
+    ['cont_asientos','uq_asiento_entidad','empresa_id,entidad_id,numero'],
+    ['cont_periodos','uq_cp_ambito','empresa_id,entidad_id,id'],
+    ['cont_periodos_historial','uq_periodos_operacion','empresa_id,entidad_id,operacion'],
+    ['cont_periodos_cierres','uq_cierre_revision','empresa_id,entidad_id,periodo_id,revision'],
+  ];
+  if (!expectedIndexes.every(([tabla,nombre,columnas]) => indexes.some(x => x.tabla === tabla && x.nombre === nombre && Number(x.no_unico) === 0 && x.columnas === columnas))) throw Error('Índices contables inesperados.');
+  const [fks] = await c.query(`SELECT TABLE_NAME tabla,CONSTRAINT_NAME nombre,REFERENCED_TABLE_NAME referencia,
+    GROUP_CONCAT(COLUMN_NAME ORDER BY ORDINAL_POSITION) columnas,GROUP_CONCAT(REFERENCED_COLUMN_NAME ORDER BY ORDINAL_POSITION) destino
+    FROM information_schema.KEY_COLUMN_USAGE WHERE TABLE_SCHEMA=DATABASE() AND REFERENCED_TABLE_SCHEMA=DATABASE()
+    GROUP BY TABLE_NAME,CONSTRAINT_NAME,REFERENCED_TABLE_NAME`);
+  const expectedFks = [
+    ['cont_cuentas','fk_cont_cuenta_entidad','cont_entidades','empresa_id,entidad_id','empresa_id,id'],
+    ['cont_asientos','fk_cont_asiento_entidad','cont_entidades','empresa_id,entidad_id','empresa_id,id'],
+    ['cont_cxc','fk_cont_cxc_entidad','cont_entidades','empresa_id,entidad_id','empresa_id,id'],
+    ['cont_cxp','fk_cont_cxp_entidad','cont_entidades','empresa_id,entidad_id','empresa_id,id'],
+    ['cont_asiento_detalle','fk_cont_detalle_asiento_ambito','cont_asientos','empresa_id,entidad_id,asiento_id','empresa_id,entidad_id,id'],
+    ['cont_asiento_detalle','fk_cont_detalle_cuenta_ambito','cont_cuentas','empresa_id,entidad_id,cuenta_id','empresa_id,entidad_id,id'],
+    ['cont_periodos','fk_cp_ejercicio','cont_ejercicios','empresa_id,entidad_id,ejercicio_id','empresa_id,entidad_id,id'],
+  ];
+  if (!expectedFks.every(([tabla,nombre,referencia,columnas,destino]) => fks.some(x => x.tabla === tabla && x.nombre === nombre && x.referencia === referencia && x.columnas === columnas && x.destino === destino))) throw Error('Relaciones contables inesperadas.');
+  const [checks] = await c.query("SELECT CONSTRAINT_NAME nombre,CHECK_CLAUSE clausula FROM information_schema.CHECK_CONSTRAINTS WHERE CONSTRAINT_SCHEMA=DATABASE() AND CONSTRAINT_NAME IN ('ck_cp_estado','ck_cp_version')");
+  const estado = checks.find(x => x.nombre === 'ck_cp_estado')?.clausula;
+  const version = checks.find(x => x.nombre === 'ck_cp_version')?.clausula;
+  if (estado !== "`estado` in ('CONFIGURADO','ABIERTO','CERRADO')" || version !== '`version` >= 0 and `revision_cierre` >= 0') throw Error('Restricciones de períodos inesperadas.');
+  const [engines] = await c.query("SELECT TABLE_NAME tabla,ENGINE motor FROM information_schema.TABLES WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME IN ('cont_ejercicios','cont_periodos','cont_control_libro','cont_periodos_operadores','cont_control_diagnosticos','cont_periodos_solicitudes','cont_periodos_historial','cont_periodos_cierres','cont_asientos','cont_asiento_detalle','cont_cuentas')");
+  if (engines.length !== 11 || engines.some(x => x.motor !== 'InnoDB')) throw Error('Tablas contables ausentes o sin soporte transaccional.');
   console.log('Migraciones sintéticas de partidas y períodos disponibles.');
 } finally { await c.end(); }
