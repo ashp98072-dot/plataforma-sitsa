@@ -19,5 +19,5 @@ export default async function CxpPage({ params }: Props) {
     puedeVerPagos: p("cxp_pagos", "ver"), puedeRegistrarPago: p("cxp_pagos", "editar"), puedeReversarPago: p("cxp_reversar_pago", "editar"), puedeVerBitacora: p("cxp_bitacora", "ver"),
   };
   if (!flags.puedeVer && !flags.puedeVerFiscal && !flags.puedeVerPagos && !flags.puedeVerBitacora) return <p>Sin permiso para ver Cuentas por pagar.</p>;
-  return <CxpClient slug={slug} laboratorio={process.env.MIL06_ESTADOS_LAB === 'si'} {...flags} />;
+  return <CxpClient slug={slug} laboratorio={process.env.MIL06_ESTADOS_LAB === 'si'} anticiposLab={process.env.MIL07_CXP_ANTICIPOS_LAB === 'si'} usuarioId={session.id} {...flags} />;
 }

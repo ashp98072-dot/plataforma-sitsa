@@ -4,6 +4,7 @@ import type { PoolConnection, ResultSetHeader, RowDataPacket } from "mysql2/prom
 import { getPool, query } from "@/lib/db";
 import { registrarAuditoriaTx } from "@/lib/auditoria";
 import { obtenerAplicado } from "./aplicaciones";
+import { anticiposAplicadosLab } from "./anticipos-saldo-lab";
 import { ErrorCxp, esConflictoTransitorio, esErrorDuplicado } from "./errores";
 import { calcularSaldo } from "./saldo";
 import { fechaIso, idPositivo, importe, textoOpcional } from "./validacion";
@@ -151,13 +152,15 @@ export async function registrarPago(empresaId: number, entidadId: number, actor:
         WHERE empresa_id = ? AND entidad_id = ? AND id IN (${ids.map(() => "?").join(",")}) ORDER BY id FOR UPDATE`, [empresaId, entidadId, ...ids]);
     if (facturas.length !== ids.length) throw new ErrorCxp("Alguna de las facturas indicadas no existe en esta entidad.", 404, "FACTURA_NO_ENCONTRADA");
     const aplicado = await obtenerAplicado(empresaId, entidadId, ids, conn);
+    const anticipos = await anticiposAplicadosLab(conn, empresaId, entidadId, ids);
     const porId = new Map(facturas.map(f => [Number(f.id), f]));
     for (const a of v.aplicaciones) {
       const f = porId.get(a.facturaId)!;
       const doc = `${f.serie ? `${f.serie}-` : ""}${f.numero}`;
       if (Number(f.proveedor_id) !== v.proveedorId) throw new ErrorCxp(`La factura ${doc} pertenece a otro proveedor: un pago se aplica a facturas de un solo proveedor.`, 409, "PROVEEDOR_DISTINTO");
       if (String(f.estado_admin) !== "REGISTRADA") throw new ErrorCxp(`La factura ${doc} está anulada y no admite pagos.`, 409, "FACTURA_ANULADA");
-      const saldo = calcularSaldo({ totalNetoPagar: String(f.total_neto_pagar) }, aplicado.get(a.facturaId) ?? "0.00");
+      const liquidado = new Decimal(aplicado.get(a.facturaId) ?? "0.00").plus(anticipos.get(a.facturaId) ?? 0).toFixed(2);
+      const saldo = calcularSaldo({ totalNetoPagar: String(f.total_neto_pagar) }, liquidado);
       if (new Decimal(a.monto).gt(saldo)) {
         throw new ErrorCxp(`El monto aplicado a la factura ${doc} (Q${a.monto}) supera su saldo pendiente (Q${saldo}).`, 409, "SOBREAPLICACION");
       }

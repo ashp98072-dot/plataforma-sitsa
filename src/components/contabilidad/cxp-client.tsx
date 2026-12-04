@@ -7,6 +7,7 @@ import { CxpEstadoCuenta } from "@/components/contabilidad/cxp-estado-cuenta";
 import { CxpIntegridad } from "@/components/contabilidad/cxp-integridad";
 import { CxpSituacionFactura } from "@/components/contabilidad/cxp-situacion-factura";
 import { CxpPrepararCompra } from "@/components/contabilidad/cxp-preparar-compra";
+import { CxpAnticiposLab } from "@/components/contabilidad/cxp-anticipos-lab";
 import type { DesgloseFacturaLectura } from "@/lib/contabilidad/cxp/saldo-lectura";
 
 type Entidad = { id: number; codigo: string; nombre: string; activa: number };
@@ -38,14 +39,15 @@ async function api(url: string, init?: RequestInit) {
 const post = (url: string, method: string, body: unknown) => api(url, { method, headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
 const nuevaClave = () => (typeof crypto !== "undefined" && "randomUUID" in crypto ? crypto.randomUUID() : `k${Date.now()}${Math.random().toString(36).slice(2, 10)}`);
 
-export function CxpClient({ slug, puedeVer, puedeRegistrar, puedeAnular, puedeVerFiscal, puedeEditarFiscal, puedeVerPagos = false, puedeRegistrarPago = false, puedeReversarPago = false, puedeVerBitacora = false, laboratorio = false }: {
+export function CxpClient({ slug, puedeVer, puedeRegistrar, puedeAnular, puedeVerFiscal, puedeEditarFiscal, puedeVerPagos = false, puedeRegistrarPago = false, puedeReversarPago = false, puedeVerBitacora = false, laboratorio = false, anticiposLab = false, usuarioId = 0 }: {
   slug: string; puedeVer: boolean; puedeRegistrar: boolean; puedeAnular: boolean; puedeVerFiscal: boolean; puedeEditarFiscal: boolean;
   puedeVerPagos?: boolean; puedeRegistrarPago?: boolean; puedeReversarPago?: boolean; puedeVerBitacora?: boolean;
   laboratorio?: boolean;
+  anticiposLab?: boolean; usuarioId?: number;
 }) {
   const [entidades, setEntidades] = useState<Entidad[]>([]);
   const [entidadId, setEntidadId] = useState("");
-  const [vista, setVista] = useState<"facturas" | "pagos" | "proveedores" | "bitacora" | "antiguedad" | "estado" | "integridad">(puedeVer ? "facturas" : puedeVerPagos ? "pagos" : puedeVerFiscal ? "proveedores" : "bitacora");
+  const [vista, setVista] = useState<"facturas" | "pagos" | "anticipos" | "proveedores" | "bitacora" | "antiguedad" | "estado" | "integridad">(puedeVer ? "facturas" : puedeVerPagos ? "pagos" : puedeVerFiscal ? "proveedores" : "bitacora");
   const [proveedorConsulta, setProveedorConsulta] = useState<number>();
   const [error, setError] = useState("");
   useEffect(() => {
@@ -73,6 +75,7 @@ export function CxpClient({ slug, puedeVer, puedeRegistrar, puedeAnular, puedeVe
       <div className="flex gap-2">
         {puedeVer && <button type="button" className={boton} aria-pressed={vista === "facturas"} onClick={() => setVista("facturas")}>Facturas</button>}
         {puedeVerPagos && <button type="button" className={boton} aria-pressed={vista === "pagos"} onClick={() => setVista("pagos")}>Pagos</button>}
+        {anticiposLab && puedeVerPagos && <button type="button" className={boton} aria-pressed={vista === "anticipos"} onClick={() => setVista("anticipos")}>Anticipos de proveedores</button>}
         {(puedeVerFiscal || puedeVer) && <button type="button" className={boton} aria-pressed={vista === "proveedores"} onClick={() => setVista("proveedores")}>Proveedores y configuración fiscal</button>}
         {puedeVer && <button type="button" className={boton} aria-pressed={vista === "estado"} onClick={() => setVista("estado")}>Estado de cuenta</button>}
         {puedeVer && <button type="button" className={boton} aria-pressed={vista === "antiguedad"} onClick={() => setVista("antiguedad")}>Antigüedad de saldos</button>}
@@ -81,6 +84,7 @@ export function CxpClient({ slug, puedeVer, puedeRegistrar, puedeAnular, puedeVe
       </div>
       {vista === "facturas" && puedeVer && <Facturas key={JSON.stringify([slug, entidadId])} slug={slug} entidadId={entidadId} puedeRegistrar={puedeRegistrar} puedeAnular={puedeAnular} laboratorio={laboratorio} />}
       {vista === "pagos" && puedeVerPagos && <Pagos key={`g${entidadId}`} slug={slug} entidadId={entidadId} puedeRegistrar={puedeRegistrarPago} puedeReversar={puedeReversarPago} />}
+      {vista === "anticipos" && anticiposLab && puedeVerPagos && <CxpAnticiposLab key={`${slug}-${entidadId}-${usuarioId}`} slug={slug} entidadId={entidadId} usuarioId={usuarioId} puedeEditar={puedeRegistrarPago} puedeReversar={puedeReversarPago} />}
       {vista === "estado" && puedeVer && <CxpEstadoCuenta key={`e${entidadId}-${proveedorConsulta ?? ""}`} slug={slug} entidadId={entidadId} proveedorInicial={proveedorConsulta} />}
       {vista === "integridad" && puedeVer && <CxpIntegridad key={`i${entidadId}`} slug={slug} entidadId={entidadId} onConsultarProveedor={id=>{ setProveedorConsulta(id); setVista("estado"); }} />}
       {vista === "antiguedad" && puedeVer && <CxpAntiguedad key={`a${entidadId}`} slug={slug} entidadId={entidadId} />}
