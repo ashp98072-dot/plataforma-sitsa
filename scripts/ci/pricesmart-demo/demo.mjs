@@ -16,6 +16,7 @@ import { validateManifest, buildChildEnv, adminOptions, assertAdminOptions, pick
 import { inspectPort } from '../pricesmart-api06a/procinfo.mjs';
 import { labDdlStatements, splitStatements } from '../pricesmart-api06a/ddl.mjs';
 import { securityDdlStatements, attestationDdlStatements } from '../pricesmart-api11/ddl.mjs';
+import { completarEsquemaOperativo } from './esquema-operativo.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const repoRoot = path.resolve(here, '../../..');
@@ -75,6 +76,8 @@ async function prepare() {
   const state = readState(); const { m } = state;
   const read = (rel) => fs.readFileSync(path.join(repoRoot, rel), 'utf8');
   const c = await adminConn(m); await c.query(`USE \`${m.schema}\``);
+  // API-14 (PS-H09/H10/H11): esquema operativo completo (Viáticos y guardas de identidad física de Flota) con las MISMAS definiciones SQL del repositorio.
+  await completarEsquemaOperativo(async (q, params) => (await c.query(q, params))[0], repoRoot, { log: (...a) => console.log('[esquema]', ...a) });
   for (const sql of [...labDdlStatements(read('docs/integraciones/pricesmart/api01/staging.sql.in')), ...securityDdlStatements(read('docs/integraciones/pricesmart/api11/staging-security.sql.in')),
     ...api12DdlStatements(read('docs/integraciones/pricesmart/api12/staging-tms-link.sql.in')), ...api13DdlStatements(read('docs/integraciones/pricesmart/api13/staging-link-retry.sql.in'))]) await c.query(sql);
   // ---- datos FICTICIOS: 2 empresas, 1 cliente de servicio por empresa (usuario inactivo para el portal), alcances, catálogo M2M y mapeo.
@@ -85,6 +88,15 @@ async function prepare() {
   const demo = { empresas: {} };
   for (const [key, empresa] of [['a', empresa1], ['b', empresa2]]) {
     const cliente = await id("INSERT INTO tms_clientes (empresa_id, nombre) VALUES (?, 'PriceSmart (laboratorio)')", [empresa]);
+    // PS-H03/H04: catálogo FICTICIO de «Vehículo solicitado» (TIPO/categoría, no vehículo físico) de cada empresa, para que Operaciones pueda programar desde la interfaz. Solo datos del laboratorio.
+    for (const [codigo, nombre] of [['LAB_CAMION_2_5T', 'Camión 2.5 t (ficticio)'], ['LAB_CAMION_5T', 'Camión 5 t (ficticio)'], ['LAB_CABEZAL', 'Cabezal (ficticio)']]) {
+      await c.query("INSERT INTO tms_cotizacion_costeo_perfiles (empresa_id, codigo, nombre, dias_operacion_mes, vida_util_aceite_km, vida_util_llantas_km, rendimiento_km_galon) VALUES (?, ?, ?, 26, 5000, 50000, 10)", [empresa, codigo, nombre]);
+    }
+    // PS-H09: unidades FÍSICAS ficticias, válidas y disponibles (Flota + TMS), compatibles con los tipos solicitados. La identidad física no se simula ni se desactiva: son vehículos activos sin identidad propuesta.
+    for (const [placa, tipoUnidad, tipo] of [[`LAB-${key.toUpperCase()}-C25`, 'VEHICULO', 'Camión 2.5 t'], [`LAB-${key.toUpperCase()}-C5T`, 'VEHICULO', 'Camión 5 t'], [`LAB-${key.toUpperCase()}-CAB`, 'CABEZAL', 'Cabezal']]) {
+      const veh = await id("INSERT INTO flota_vehiculos (empresa_id, placa, marca, modelo, tipo_unidad, estado, activo) VALUES (?, ?, 'Marca ficticia', 'Modelo ficticio', ?, 'Activo', 1)", [empresa, placa, tipoUnidad]);
+      await c.query("INSERT INTO tms_unidades (empresa_id, placa, tipo, marca, modelo, flota_vehiculo_id) VALUES (?, ?, ?, 'Marca ficticia', 'Modelo ficticio', ?)", [empresa, placa, tipo, veh]);
+    }
     const h = inactiveHash();
     const usuario = await id("INSERT INTO tms_cliente_usuarios (empresa_id, cliente_id, nombre, email, password_hash, salt, activo, debe_cambiar_password) VALUES (?, ?, 'Integración PriceSmart (laboratorio)', ?, ?, ?, 0, 1)", [empresa, cliente, `integracion-${key}@lab.invalid`, h.hash, h.salt]);
     await c.query("INSERT INTO ps_api01_scopes (environment, tenant_id, client_id, integration_id) VALUES (_binary'sandbox', ?, 1, ?)", [empresa, Buffer.from(LAB_INTEGRATION)]);

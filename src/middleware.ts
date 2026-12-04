@@ -7,6 +7,7 @@ import {
   isSessionTimeValid,
   resolveSessionTimes,
 } from "@/lib/session-lifetime";
+import { redireccionOperaciones, rolProceso, rutaPermitidaOperaciones } from "@/lib/proceso-rol";
 
 const PUBLIC = ["/login", "/site"];
 const COOKIE = "sitsa_session";
@@ -155,6 +156,16 @@ function rewriteEmpresaPath(pathname: string, slug: string): string | null {
 
 export async function middleware(request: NextRequest) {
   const { pathname } = request.nextUrl;
+  // PRICESMART-CIERRE-02B — proceso de OPERACIONES del sandbox: lista CERRADA de rutas (todo lo demás, incluidas las rutas M2M, 404). Es una defensa
+  // adicional: el manejador M2M y el arranque también rechazan este rol en el servidor. Un rol inválido no atiende nada.
+  const rol = rolProceso(process.env);
+  if (rol !== "GENERAL") {
+    if (rol === "INVALIDO" || !rutaPermitidaOperaciones(request.method, pathname)) {
+      return new NextResponse(JSON.stringify({ code: "NOT_FOUND" }), { status: 404, headers: { "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store, private" } });
+    }
+    const destino = redireccionOperaciones(pathname);
+    if (destino) return NextResponse.redirect(new URL(destino, request.url));
+  }
   if (
     pathname.startsWith("/api") ||
     pathname.startsWith("/_next") ||

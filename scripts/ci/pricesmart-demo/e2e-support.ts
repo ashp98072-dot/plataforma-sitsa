@@ -38,7 +38,10 @@ export function evidence(key: Key, op: Operation, externalId: string, body: Uint
   const sig = over.tamper ? "00".repeat(32) : createHmac("sha256", labKey).update(`api12-lab:${payload}`).digest("hex");
   return `${payload}.${sig}`;
 }
-export type Sent = { status: number; json: Row };
+/** `headers`: solo las cabeceras ESTABLES del contrato (las demás varían por entorno: fecha, longitud, etc.). */
+export type Sent = { status: number; json: Row; headers: Record<string, string> };
+export const STABLE_HEADERS = ["content-type", "cache-control", "pragma", "x-content-type-options", "content-disposition"] as const;
+export const stableHeaders = (h: Headers): Record<string, string> => { const o: Record<string, string> = {}; for (const k of STABLE_HEADERS) { const v = h.get(k); if (v !== null) o[k] = v; } if (h.get("x-correlation-id") !== null) o["x-correlation-id"] = "<present>"; return o; };
 export async function call(method: "GET" | "POST", url: string, op: Operation, key: Key | null, externalId: string, body?: unknown, over: Over = {}): Promise<Sent> {
   const bytes = body === undefined ? new Uint8Array(0) : enc(body);
   const headers: Record<string, string> = { accept: "application/json" }; if (method === "POST") headers["content-type"] = "application/json";
@@ -47,7 +50,7 @@ export async function call(method: "GET" | "POST", url: string, op: Operation, k
     if (key) headers["x-lab-evidence"] = evidence(key, op, externalId, bytes, attempt === 1 ? over : { ...over, proofId: undefined });
     const res = await fetch(url, { method, headers, body: method === "POST" ? Buffer.from(bytes) : undefined });
     const text = await res.text();
-    try { return { status: res.status, json: JSON.parse(text) as Row }; }
+    try { return { status: res.status, json: JSON.parse(text) as Row, headers: stableHeaders(res.headers) }; }
     catch { if (attempt >= 2 || !text.trimStart().startsWith("<")) throw new Error(`Respuesta no JSON (${res.status})`); await new Promise((r) => setTimeout(r, 1500)); }
   }
 }

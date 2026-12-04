@@ -50,7 +50,7 @@ Pre-requisitos que **hoy no se cumplen**: verificador D02 acordado, proveedor KM
 8. **Destrucción**: baja de credenciales → eliminar base y cuentas → eliminar instancia, DNS y secretos; verificar que producción no cambió.
 
 ## 6. Seguimiento de recepción (diseño del mecanismo)
-Para que ambas partes verifiquen que las órdenes llegaron, sin un portal nuevo: (a) PriceSmart usa el **GET por orden** (recibo + estado); (b) Mónaco usa la **bandeja de Operaciones** existente («Solicitudes de clientes» del TMS, con origen PriceSmart) y la vista de vinculaciones pendientes (`lab-demo/ops-view.ts`); (c) el acta de la corrida se obtiene de la **auditoría** durable (recepción, cancelación). Un portal de seguimiento propio solo se justificaría si PriceSmart lo pide (no está acordado).
+Para que ambas partes verifiquen que las órdenes llegaron, sin un portal nuevo: (a) PriceSmart usa el **GET por orden** (recibo + estado); (b) Mónaco usa la **bandeja de Operaciones** existente («Solicitudes de clientes» del TMS, con origen PriceSmart) y la vista de vinculaciones pendientes (`operacion/ops-view.ts`); (c) el acta de la corrida se obtiene de la **auditoría** durable (recepción, cancelación). Un portal de seguimiento propio solo se justificaría si PriceSmart lo pide (no está acordado).
 
 ## 7. Qué debe proveer PriceSmart / qué falta para probar externamente
 Ver `MATRIZ-REQUISITOS.md` (api24) y `PREGUNTAS-PRICESMART.md` (api24). Bloqueantes técnicos para exponer el sandbox: **D02** (mecanismo y verificador), **KMS/HSM revisado**, **infraestructura dedicada con TLS/allowlist**, **D06** (contrato definitivo), **D09** (método y reglas de cancelación), **D13** (entrega confirmada).

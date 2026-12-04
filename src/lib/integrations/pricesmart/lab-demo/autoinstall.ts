@@ -1,4 +1,4 @@
-import { installPriceSmartHandler } from '../runtime';
+import { installPriceSmartHandler } from '../runtime-state';
 
 // PRICESMART API-12 — instalación perezosa de la composición de LABORATORIO. Solo se intenta si el entorno declara explícitamente la bandera de laboratorio y no es producción;
 // la composición vuelve a validar TODAS las condiciones y, si alguna falla, no instala nada (las rutas siguen en 503 DISABLED).

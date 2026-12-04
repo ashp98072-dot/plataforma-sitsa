@@ -3,11 +3,11 @@ import { createIsolatedHttpTransport } from '../http-transport';
 import { mariaDbOrderRepository } from '../mariadb-repository';
 import { mariaDbSecurityPorts } from '../security-mariadb';
 import type { PriceSmartHandler } from '../runtime';
-import { LAB_DEMO_FLAG, labDemoGate } from './gate';
+import { LAB_DEMO_FLAG, labDemoGate } from '../lab-gate';
 import { labContract } from './contract';
 import { labCipher, labEvidencePort, labVerifier } from './lab-crypto';
-import { createLinkRetry, startLinkWorker } from './link-retry';
-import { createTmsLinker } from './tms-link';
+import { createLinkRetry, startLinkWorker } from '../tms-link/link-retry';
+import { createTmsLinker } from '../tms-link/tms-link';
 
 // PRICESMART API-12 — composición EJECUTABLE solo para un laboratorio local aislado. Autenticación de PRUEBA (HMAC con una clave por ejecución), contrato de prueba `lab-demo-1`.
 // No es el runtime productivo: se niega a construirse salvo que TODAS las condiciones se cumplan (ver labDemoGate). Sin las condiciones, devuelve null y las rutas siguen en 503 DISABLED.

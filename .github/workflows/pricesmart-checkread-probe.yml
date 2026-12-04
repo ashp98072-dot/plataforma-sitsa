@@ -1,0 +1,61 @@
+name: PriceSmart — sonda ER_CHECKREAD del reclamo de la outbox (CIERRE-03)
+
+# SONDA informativa de mecanismo (no es control de producto): MariaDB 11.8.9 EFÍMERA, solo socket Unix, tabla sintética. Sin secretos ni servicios externos.
+on:
+  push:
+    branches: [pricesmart-cierre-03-diseno]
+    paths:
+      - '.github/workflows/pricesmart-checkread-probe.yml'
+      - 'scripts/ci/pricesmart-f7c/**'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: pricesmart-checkread-${{ github.sha }}
+  cancel-in-progress: true
+
+jobs:
+  probe:
+    name: Sonda CHECKREAD (MariaDB 11.8.9)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4.2.2
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@v4.4.0
+        with:
+          node-version: '22'
+          cache: npm
+
+      - name: Instalar MariaDB 11.8.9 (repositorio oficial firmado, sin iniciar servicios)
+        env:
+          PS_MDB_VERSION: 11.8.9
+          PS_MDB_KEY_FPR: '177F4010FE56CA3336300305F1656F24C74CD1D8'
+        run: |
+          set -euo pipefail
+          curl -fsSL https://mariadb.org/mariadb_release_signing_key.pgp -o /tmp/mariadb.asc
+          gpg --show-keys --with-colons /tmp/mariadb.asc | awk -F: '$1=="fpr"{print $10}' | tee /tmp/fprs
+          grep -qx "$PS_MDB_KEY_FPR" /tmp/fprs || { echo "::error::La huella de la clave de MariaDB no coincide con la fijada"; exit 1; }
+          sudo install -d -m 0755 /etc/apt/keyrings
+          sudo install -m 0644 /tmp/mariadb.asc /etc/apt/keyrings/mariadb.asc
+          echo "deb [signed-by=/etc/apt/keyrings/mariadb.asc] https://archive.mariadb.org/mariadb-${PS_MDB_VERSION}/repo/ubuntu noble main" | sudo tee /etc/apt/sources.list.d/mariadb.list
+          printf '#!/bin/sh\nexit 101\n' | sudo tee /usr/sbin/policy-rc.d >/dev/null
+          sudo chmod +x /usr/sbin/policy-rc.d
+          sudo apt-get update
+          VERSION="$(apt-cache madison mariadb-server | awk '{print $3}' | grep -F "${PS_MDB_VERSION}" | head -n 1)"
+          test -n "$VERSION" || { echo "::error::MariaDB ${PS_MDB_VERSION} no está disponible en el repositorio oficial"; apt-cache madison mariadb-server; exit 1; }
+          echo "Paquete exacto: $VERSION"
+          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends "mariadb-server=$VERSION" "mariadb-client=$VERSION" "mariadb-server-core=$VERSION" "mariadb-client-core=$VERSION"
+          /usr/sbin/mariadbd --version
+          /usr/sbin/mariadbd --version | grep -q " Ver ${PS_MDB_VERSION}-MariaDB"
+
+      - run: npm ci
+
+      - name: Sonda
+        env:
+          PS_API06A_LAB_ACK: SINTETICO-LOCAL-SIN-PRODUCCION-NI-HOSTINGER
+        run: node scripts/ci/pricesmart-f7c/checkread-probe.real.mjs

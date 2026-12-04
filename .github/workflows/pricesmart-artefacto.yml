@@ -1,0 +1,45 @@
+name: PriceSmart artefacto compilado (E8/P7)
+
+# CIERRE-04: `next build` como en el despliegue (sin entorno sandbox) e inspección del artefacto: ¿contiene componentes EXCLUSIVOS del laboratorio? Informa por marcador; no despliega ni ejecuta nada.
+on:
+  workflow_dispatch:
+  push:
+    branches: [claude/pricesmart-integracion-consolidada]
+    paths:
+      - 'scripts/ci/pricesmart-boundaries/inspect-artifact.mjs'
+      - '.github/workflows/pricesmart-artefacto.yml'
+      - 'src/lib/integrations/pricesmart/lab-registration.ts'
+      - 'src/lib/integrations/pricesmart/lab-registration.test.ts'
+      - 'src/instrumentation.ts'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: pricesmart-artefacto-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  artefacto:
+    name: next build + inspección
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4.2.2
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4.4.0
+        with:
+          node-version: '22'
+          cache: npm
+      - run: npm ci
+      - name: next build (entorno mínimo, como en el despliegue)
+        run: env -i PATH="$PATH" HOME="$HOME" NEXT_TELEMETRY_DISABLED=1 node scripts/next-command.mjs build
+      - name: Inspección del artefacto
+        run: node scripts/ci/pricesmart-boundaries/inspect-artifact.mjs .next --enforce
+      - uses: actions/upload-artifact@v4.6.2
+        if: always()
+        with:
+          name: pricesmart-artefacto-informe
+          path: artifact-report.json
+          if-no-files-found: ignore

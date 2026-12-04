@@ -9,9 +9,9 @@ import { sandboxPool } from "@/lib/sandbox-db";
 import { mariaDbOrderRepository } from "../../../src/lib/integrations/pricesmart/mariadb-repository";
 import { labContract } from "../../../src/lib/integrations/pricesmart/lab-demo/contract";
 import { labCipher } from "../../../src/lib/integrations/pricesmart/lab-demo/lab-crypto";
-import { createLinkRetry } from "../../../src/lib/integrations/pricesmart/lab-demo/link-retry";
-import { createTmsLinker } from "../../../src/lib/integrations/pricesmart/lab-demo/tms-link";
-import { createLinkOutboxHandler } from "../../../src/lib/integrations/pricesmart/lab-demo/outbox-link-handler";
+import { createLinkRetry } from "../../../src/lib/integrations/pricesmart/tms-link/link-retry";
+import { createTmsLinker } from "../../../src/lib/integrations/pricesmart/tms-link/tms-link";
+import { createLinkOutboxHandler } from "../../../src/lib/integrations/pricesmart/tms-link/outbox-link-handler";
 import { OutboxDispatcher, type OutboxLogEntry, type OutboxPolicy } from "../../../src/lib/integrations/pricesmart/outbox";
 import { mariaDbOutboxStore } from "../../../src/lib/integrations/pricesmart/outbox-mariadb";
 import { cancel, connect, empresas, get, labKey, post, scopeFull, uid, labOrder, API, call, type Key, type Row } from "./e2e-support";
@@ -184,7 +184,7 @@ describe("API-23 flujo funcional PriceSmart → M2M → persistencia → outbox 
   it("F7c concurrencia: 4 llamadas simultáneas a noteCancellation + 2 despachadores sobre la misma cancelación → UNA constancia y UN registro de auditoría", async () => {
     const { id, h } = await linkedWithPendingCancellation();
     const res = await Promise.allSettled([...Array.from({ length: 4 }, () => linker.noteCancellation(scopeFull("a"), id)), drain([id], dispatcher()), drain([id], dispatcher())]);
-    expect(res.filter((r) => r.status === "rejected").map((r) => { const e = (r as PromiseRejectedResult).reason as { code?: string; sql?: string }; return `${e.code} ${String(e.sql).slice(0, 90)}`; })).toEqual([]);
+    expect(res.filter((r) => r.status === "rejected").map((r) => { const e = (r as PromiseRejectedResult).reason as { code?: string; sql?: string; driverCode?: string }; return `${e.code} ${String(e.sql).slice(0, 90)}${e.driverCode ? ` driver=${e.driverCode}` : ''}`; })).toEqual([]);
     expect(await constancias(h)).toBe(1); expect(await auditCount(id)).toBe(1); expect((await outbox(id)).every((o) => o.status === "DONE")).toBe(true);
   });
 

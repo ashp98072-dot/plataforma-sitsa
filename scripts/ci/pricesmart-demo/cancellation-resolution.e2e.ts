@@ -6,7 +6,7 @@
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { getPool } from "@/lib/db";
 import { programarSolicitud, rechazarSolicitud, tomarEnRevisionSolicitud } from "@/lib/tms/solicitudes-cliente-operaciones";
-import { resolveCancellation } from "../../../src/lib/integrations/pricesmart/lab-demo/cancellation-resolution";
+import { resolveCancellation } from "../../../src/lib/integrations/pricesmart/operacion/cancellation-resolution";
 import { cancel, connect, empresas, get, post, uid, type Row } from "./e2e-support";
 
 let ctx: Awaited<ReturnType<typeof connect>>;

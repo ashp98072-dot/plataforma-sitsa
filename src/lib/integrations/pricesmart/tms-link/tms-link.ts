@@ -6,7 +6,7 @@ import type { OrderView, Scope } from '../contracts';
 import type { OrderRepository } from '../ports';
 import { assessCancellation, projectExternalStatus } from '../tms-contract-proposal';
 import { assessDeliveryEvidence, deliveryEvidenceUnavailable } from '../delivery-evidence';
-import { labObservations, labOrderSchema } from './contract';
+import { labObservations, labOrderSchema } from '../lab-demo/contract';
 
 // PRICESMART API-12 — vinculación REAL (solo laboratorio) de una orden recibida con UNA solicitud del TMS en estado SOLICITADA.
 // Qué hace: crea la solicitud con crearSolicitudCliente (misma función y validaciones que el Portal del Cliente) para que Operaciones la vea en su bandeja

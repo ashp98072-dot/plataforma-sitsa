@@ -1,6 +1,7 @@
 // PRICESMART API-26 — CLI de aprovisionamiento del sandbox de homologación (se ejecuta EN el host del sandbox; NADA se ejecuta desde CI ni contra producción).
 //   node provision.mjs plan --n sbx1 --out <dir> --hostname <dns> --cert <ruta> --key <ruta> --allow <cidr,cidr> [--app-port 3100] [--db-port 3306]   → genera archivos de REVISIÓN (sin secretos, sin tocar bases)
 //   node provision.mjs init-secrets --n sbx1 --root <dir> --out-env <archivo> [--db-port 3306]                                                       → secretos INTERNOS del sandbox + isolation.json (0600; no se imprimen)
+//   node provision.mjs init-ops-secrets --n sbx1 --root <dir> --out-env <archivo> [--db-port 3306]                                                   → CIERRE-02B: secretos y manifiesto PROPIOS del proceso de Operaciones
 //   node provision.mjs status --n sbx1 [--db-port 3306]                  → SOLO LECTURA: estado del aprovisionamiento (preflight; un estado PARCIAL se recupera con destroy + apply)
 //   node provision.mjs finalize --n sbx1 --root <dir> --secrets-env <archivo> [--db-port 3306]   → esquema de ejecución del proyecto + privilegios finales (tras apply)
 //   node provision.mjs apply --n sbx1 --db-port 3306 [--execute]    → por omisión solo muestra el resumen; con --execute aplica (loopback, ACK, credenciales por variables de entorno)
@@ -29,6 +30,9 @@ export async function plan(args) {
     'bootstrap.sql': B.renderBootstrapSql(B.buildBootstrap(n, repo)), 'destroy.sql': ['-- SOLO PARA REVISIÓN: NO ejecutar a mano. `provision.mjs destroy` comprueba la propiedad de la base y la procedencia de las cuentas antes de cualquier DROP.', ...B.destroyStatements(n).map((s) => `${s};`)].join('\n'),
     'nginx-pricesmart-sandbox.conf': B.renderNginx(nginxOpts), 'pricesmart-sandbox-proxy.conf': B.NGINX_PROXY_INCLUDE,
     'pricesmart-sandbox.service': B.renderSystemd({ appPort: nginxOpts.appPort }), 'runtime.env.template': B.renderEnvTemplate(names, { dbPort: num(args['db-port'], 3306) }),
+    // CIERRE-02B: proceso de Operaciones (mismo artefacto, otro usuario, otra cuenta SQL, solo loopback; NUNCA en nginx).
+    'pricesmart-sandbox-ops.service': B.renderSystemd({ appPort: num(args['ops-port'], 3101), user: 'pricesmart-ops', envFile: '/etc/pricesmart-sandbox/operaciones.env', operaciones: true }),
+    'operaciones.env.template': B.renderOperacionesEnvTemplate(names, { dbPort: num(args['db-port'], 3306) }),
     'mariadb-pricesmart-sandbox.cnf': B.renderMariaDbConfig({ dbPort: num(args['db-port'], 3306) }),
     'monitoring.json': JSON.stringify({ queries: B.MONITORING_QUERIES, alerts: B.ALERT_RULES, account: names.monitorUser }, null, 2),
     'tms-schema-phases.json': JSON.stringify(B.tmsSchemaPhases(repo), null, 2),
@@ -46,6 +50,16 @@ export function initSecrets(args) {
   return { manifest: path.join(root, 'isolation.json'), envFile: outEnv, secretNames: Object.keys(secrets) };   // nunca se devuelven valores
 }
 
+/** CIERRE-02B — secretos y manifiesto PROPIOS del proceso de Operaciones (contraseña de su cuenta SQL, AUTH_SECRET distinto del proceso M2M). No sobrescribe nada. */
+export function initOpsSecrets(args) {
+  const names = B.homologNames(args.n); const root = path.resolve(String(args.root ?? fail('Falta --root'))); const outEnv = path.resolve(String(args['out-env'] ?? fail('Falta --out-env')));
+  if (fs.existsSync(path.join(root, 'isolation.json')) || fs.existsSync(outEnv)) fail('Ya existen secretos o manifiesto de Operaciones: no se sobrescriben.');
+  const secrets = B.generateSandboxSecrets(names); fs.mkdirSync(path.join(root, 'uploads'), { recursive: true });
+  fs.writeFileSync(path.join(root, 'isolation.json'), JSON.stringify(B.buildIsolationManifest(names, secrets, { dbPort: num(args['db-port'], 3306), dbUser: names.opsUser })), { flag: 'wx', mode: 0o600 });
+  fs.writeFileSync(outEnv, Object.entries(secrets).map(([k, v]) => `${k}=${v}`).join('\n') + '\n', { flag: 'wx', mode: 0o600 });
+  return { manifest: path.join(root, 'isolation.json'), envFile: outEnv, secretNames: Object.keys(secrets) };   // nunca se devuelven valores
+}
+
 async function adminConnection(args, ackName) {
   const env = process.env; const port = num(args['db-port'], 3306);
   B.assertApplyTarget({ host: '127.0.0.1', port, env, ack: env.PS_HOMOLOG_PROVISION_ACK, expectedAck: ackName });
@@ -55,10 +69,21 @@ async function adminConnection(args, ackName) {
   return mysql.createConnection({ host: '127.0.0.1', port, user: env.PS_HOMOLOG_ADMIN_USER, password: env.PS_HOMOLOG_ADMIN_PASSWORD, multipleStatements: true });
 }
 
+/** CIERRE-02C — añade la cuenta de Operaciones a un sandbox aprovisionado por #709 (ver `upgradeOps` en bundle.mjs). */
+export async function upgradeOpsCommand(args) {
+  const env = process.env; const names = B.homologNames(args.n);
+  B.assertApplyTarget({ host: '127.0.0.1', port: num(args['db-port'], 3306), env, ack: env.PS_HOMOLOG_PROVISION_ACK, secrets: { ops: env.PS_HOMOLOG_OPS_PASSWORD } });
+  const conn = await adminConnection(args, B.HOMOLOG_ACK);
+  // SOLO CI: PS_HOMOLOG_CORTE_ACTUALIZACION=<punto> mata ESTE proceso con SIGKILL en ese punto exacto (como un corte real: sin limpieza). Inerte si no se define.
+  const point = String(env.PS_HOMOLOG_CORTE_ACTUALIZACION ?? '');
+  const cut = (p) => { if (point && point === p) { console.error(`PRUEBA: corte abrupto en «${p}»`); process.kill(process.pid, 'SIGKILL'); } };
+  try { return await B.upgradeOps(conn, names, env.PS_HOMOLOG_OPS_PASSWORD, { cut }); } finally { await conn.end(); }
+}
+
 export async function apply(args) {
   const bundle = B.buildBootstrap(args.n, repo); const env = process.env;
-  const secrets = { app: env.PS_HOMOLOG_APP_PASSWORD, worker: env.PS_HOMOLOG_WORKER_PASSWORD, monitor: env.PS_HOMOLOG_MONITOR_PASSWORD };
-  if (!args.execute) return { dryRun: true, schema: bundle.names.schema, accounts: [bundle.names.appUser, bundle.names.workerUser, bundle.names.monitorUser], statements: bundle.head.length + bundle.ddl.length + bundle.accounts.length + bundle.grants.app.length + bundle.grants.worker.length + bundle.grants.monitor.length, tmsFiles: B.tmsSchemaFiles(repo).length };
+  const secrets = { app: env.PS_HOMOLOG_APP_PASSWORD, worker: env.PS_HOMOLOG_WORKER_PASSWORD, monitor: env.PS_HOMOLOG_MONITOR_PASSWORD, ops: env.PS_HOMOLOG_OPS_PASSWORD };
+  if (!args.execute) return { dryRun: true, schema: bundle.names.schema, accounts: B.ROLES.map((r) => bundle.names[{ app: 'appUser', worker: 'workerUser', monitor: 'monitorUser', ops: 'opsUser' }[r]]), statements: bundle.head.length + bundle.ddl.length + bundle.accounts.length + B.ROLES.reduce((n, r) => n + bundle.grants[r].length, 0), tmsFiles: B.tmsSchemaFiles(repo).length };
   B.assertApplyTarget({ host: '127.0.0.1', port: num(args['db-port'], 3306), env, ack: env.PS_HOMOLOG_PROVISION_ACK, secrets });
   const conn = await adminConnection(args, B.HOMOLOG_ACK);
   try { return await B.executeBundle(conn, bundle, secrets, { tms: { repo, files: B.tmsSchemaPhases(repo).base } }); } finally { await conn.end(); }
@@ -103,7 +128,7 @@ export async function verifyExposure(args) {
 
 if (process.argv[1] && pathToFileURL(path.resolve(process.argv[1])).href === import.meta.url) {
   const [cmd, ...rest] = process.argv.slice(2); const args = parseArgs(rest);
-  const run = { plan, 'init-secrets': async (a) => initSecrets(a), status, apply, finalize, destroy, 'verify-exposure': verifyExposure }[cmd];
-  if (!run) { console.error('Uso: plan | init-secrets | status | apply [--execute] | finalize | verify-exposure | destroy'); process.exitCode = 2; }
+  const run = { plan, 'init-secrets': async (a) => initSecrets(a), 'init-ops-secrets': async (a) => initOpsSecrets(a), 'upgrade-ops': upgradeOpsCommand, status, apply, finalize, destroy, 'verify-exposure': verifyExposure }[cmd];
+  if (!run) { console.error('Uso: plan | init-secrets | init-ops-secrets | upgrade-ops | status | apply [--execute] | finalize | verify-exposure | destroy'); process.exitCode = 2; }
   else run(args).then((r) => console.log(JSON.stringify(r, null, 2))).catch((e) => { console.error(String(e.message).slice(0, 200)); if (e.diagnostic) console.error(JSON.stringify(e.diagnostic).slice(0, 4000)); process.exitCode = 1; });   // diagnóstico sin secretos (prefijos de DDL y códigos del motor)
 }

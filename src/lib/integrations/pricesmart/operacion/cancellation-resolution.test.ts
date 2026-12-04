@@ -21,6 +21,14 @@ const asked = { cancellation_requested_at: new Date(), cancellation_resolution: 
 const input = { empresaId: 1, solicitudId: 7, resolution: 'NOT_EXECUTED' as const, usuario: 'ops.lab', note: 'ya coordinado' };
 
 describe('resolveCancellation', () => {
+  it('CIERRE-02: si antesDeConfirmar devuelve false (empezó una restauración), se revierte la resolución y su auditoría y devuelve BLOCKED; el contexto se añade a la auditoría', async () => {
+    const f = fixture(asked, 'PROGRAMADA', 'Programado');
+    expect(await resolveCancellation({ ...f.deps, antesDeConfirmar: () => false }, input)).toBe('BLOCKED');
+    expect(f.conn.rollback).toHaveBeenCalledTimes(1); expect(f.conn.commit).not.toHaveBeenCalled();
+    const g = fixture(asked, 'PROGRAMADA', 'Programado');
+    expect(await resolveCancellation({ ...g.deps, antesDeConfirmar: async () => true }, { ...input, contexto: '[PriceSmart homologación · homolog-test1]' })).toBe('RESOLVED');
+    expect(String((g.audit.mock.calls[0] as unknown[])[1] && ((g.audit.mock.calls[0] as unknown[])[1] as { detalle: string }).detalle)).toContain('[PriceSmart homologación · homolog-test1]');
+  });
   it('NOT_EXECUTED con nota: actualiza SOLO el vínculo de ESA empresa y solicitud, audita en la misma transacción y confirma; no toca solicitudes ni planes', async () => {
     const f = fixture(asked, 'PROGRAMADA', 'Programado');
     expect(await resolveCancellation(f.deps, input)).toBe('RESOLVED');

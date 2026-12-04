@@ -5,8 +5,8 @@
 ## 1. Brecha encontrada y corregida (causa exacta)
 | # | Hallazgo | Causa | Cambio mínimo |
 |---|---|---|---|
-| 1 | Los eventos de la outbox (API-01/07) se escribían pero **nada los consumía** hacia el TMS de laboratorio; la vinculación solo ocurría por la vía rápida posterior al commit y por los reintentos de API-13. | El despachador (API-07) y la vinculación (API-12/13) nunca se conectaron. | `lab-demo/outbox-link-handler.ts`: manejador de outbox que reutiliza `attemptNow` y `noteCancellation`. Sin capas nuevas. |
-| 2 | `noteCancellation` **no era idempotente**: una entrega repetida (la outbox es al-menos-una-vez, y además existe la vía rápida) duplicaba la auditoría. | `UPDATE … COALESCE` siempre «tenía éxito» y siempre auditaba. | `lab-demo/tms-link.ts`: solo la primera constancia (`cancellation_requested_at IS NULL`) actualiza y audita. |
+| 1 | Los eventos de la outbox (API-01/07) se escribían pero **nada los consumía** hacia el TMS de laboratorio; la vinculación solo ocurría por la vía rápida posterior al commit y por los reintentos de API-13. | El despachador (API-07) y la vinculación (API-12/13) nunca se conectaron. | `tms-link/outbox-link-handler.ts`: manejador de outbox que reutiliza `attemptNow` y `noteCancellation`. Sin capas nuevas. |
+| 2 | `noteCancellation` **no era idempotente**: una entrega repetida (la outbox es al-menos-una-vez, y además existe la vía rápida) duplicaba la auditoría. | `UPDATE … COALESCE` siempre «tenía éxito» y siempre auditaba. | `tms-link/tms-link.ts`: solo la primera constancia (`cancellation_requested_at IS NULL`) actualiza y audita. |
 
 ## 1b. Corrección tras la auditoría independiente (PR #622)
 - **Pérdida de auditoría:** la primera versión actualizaba el vínculo y *después* llamaba a `registrarAuditoria`, que **oculta sus errores**. Si la auditoría fallaba, la constancia quedaba sin auditoría y ninguna entrega posterior la reescribía. Ahora el vínculo y la auditoría (`registrarAuditoriaTx`, que sí propaga el error) se confirman **en una sola transacción**: si la auditoría falla se revierte todo, la excepción llega a la outbox (RETRY, nunca DONE) y el reintento recupera la constancia.

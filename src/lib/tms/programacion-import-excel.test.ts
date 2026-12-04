@@ -530,16 +530,24 @@ describe("generarPlantillaProgramacion", () => {
       return [] as never;
     });
     const buf = await generarPlantillaProgramacion(7);
-    const dir = "C:/Users/Admin/AppData/Local/Temp/claude/xlsxtest";
+    // Directorio temporal PROPIO del sistema operativo (nunca una ruta fija de una máquina ni el árbol del repositorio); se borra siempre al terminar.
     const fs = await import("node:fs/promises");
-    await fs.mkdir(dir, { recursive: true });
-    await fs.writeFile(`${dir}/plantilla-programacion-test.xlsx`, buf);
-    const zip = await import("node:child_process");
-    // Inspección directa del XML del libro: la forma más confiable de
-    // confirmar que ExcelJS efectivamente escribió <definedName>, ya que
-    // su propio lector (wb.definedNames.getNames()) es inestable en esta
-    // versión (ver discovery §7).
-    const unzip = zip.execSync(`unzip -p "${dir}/plantilla-programacion-test.xlsx" xl/workbook.xml`).toString("utf-8");
+    const os = await import("node:os");
+    const path = await import("node:path");
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), "plantilla-programacion-"));
+    let unzip = "";
+    try {
+      const archivo = path.join(dir, "plantilla-programacion-test.xlsx");
+      await fs.writeFile(archivo, buf);
+      const zip = await import("node:child_process");
+      // Inspección directa del XML del libro: la forma más confiable de
+      // confirmar que ExcelJS efectivamente escribió <definedName>, ya que
+      // su propio lector (wb.definedNames.getNames()) es inestable en esta
+      // versión (ver discovery §7).
+      unzip = zip.execFileSync("unzip", ["-p", archivo, "xl/workbook.xml"]).toString("utf-8");
+    } finally {
+      await fs.rm(dir, { recursive: true, force: true });
+    }
     expect(unzip).toContain('name="LISTA_RUTAS_CODIGOS"');
     expect(unzip).toContain('name="LISTA_VEHICULOS_PLACAS"');
     expect(unzip).toContain('name="LISTA_EMPLEADOS_CODIGOS"');

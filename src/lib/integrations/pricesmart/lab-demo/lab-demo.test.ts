@@ -5,8 +5,8 @@ import { labContract, labOrderSchema } from './contract';
 import { createLabDemoHandler, labDemoGate, LAB_DEMO_FLAG } from './composition';
 import { autoInstallLabDemo } from './autoinstall';
 import { labCipher, labVerifier } from './lab-crypto';
-import { createTmsLinker } from './tms-link';
-import { backoffMs, classify, DEFAULT_RETRY_POLICY } from './link-retry';
+import { createTmsLinker } from '../tms-link/tms-link';
+import { backoffMs, classify, DEFAULT_RETRY_POLICY } from '../tms-link/link-retry';
 import { handlePriceSmart, installPriceSmartHandler } from '../runtime';
 
 const goodEnv = { NODE_ENV: 'development', NOVALVION_ENV: 'sandbox', PRICESMART_LAB_DEMO: LAB_DEMO_FLAG, DB_HOST: '127.0.0.1', DB_NAME: 'sandbox_api02_abc', DB_USER: 'sandbox_api02_abc', PRICESMART_LAB_KEY: 'k'.repeat(40) };
@@ -51,8 +51,8 @@ describe('API-12 la composición de laboratorio no puede activarse fuera de un l
     await expect(c.open(sealed.ciphertext, sealed.keyReference, 'otro-contexto')).rejects.toThrow();
   });
   it('la clave y el flag de laboratorio no están escritos en el repositorio', () => {
-    for (const f of ['composition.ts', 'autoinstall.ts', 'lab-crypto.ts', 'tms-link.ts']) {
-      const text = readFileSync(`src/lib/integrations/pricesmart/lab-demo/${f}`, 'utf8');
+    for (const f of ['lab-demo/composition.ts', 'lab-demo/autoinstall.ts', 'lab-demo/lab-crypto.ts', 'tms-link/tms-link.ts']) {
+      const text = readFileSync(`src/lib/integrations/pricesmart/${f}`, 'utf8');
       expect(text).not.toMatch(/PRICESMART_LAB_KEY\s*=\s*['"`][^'"`]{8,}/);
     }
   });
@@ -115,7 +115,7 @@ describe('API-13 clasificación y retroceso de reintentos', () => {
 });
 
 // ---- API-13 (auditoría de #604): un fallo al restaurar el nivel de aislamiento no oculta el error original ni cambia el resultado
-import { createLinkRetry } from './link-retry';
+import { createLinkRetry } from '../tms-link/link-retry';
 describe('API-13 restauración del aislamiento en el trabajador de reintentos', () => {
   function pool(o: { restoreFails: boolean; executeThrows?: Error }) {
     const calls = { destroyed: 0, released: 0 };
@@ -137,7 +137,7 @@ describe('API-13 restauración del aislamiento en el trabajador de reintentos', 
     await expect(h.retry.claim(1)).rejects.toThrow('error original del trabajo'); expect(h.calls).toEqual({ destroyed: 1, released: 0 });
   });
   it('el código del registro de intentos solo inserta: no actualiza ni borra el historial', () => {
-    const src = readFileSync('src/lib/integrations/pricesmart/lab-demo/link-retry.ts', 'utf8');
+    const src = readFileSync('src/lib/integrations/pricesmart/tms-link/link-retry.ts', 'utf8');
     expect(src).not.toMatch(/UPDATE\s+\$\{A\}|DELETE\s+FROM\s+\$\{A\}|UPDATE\s+[`'"]?\S*ps_api13_link_attempts|DELETE\s+FROM\s+\S*ps_api13_link_attempts/);
     expect(src).toMatch(/INSERT INTO \$\{A\}/);
     const ddl = readFileSync('docs/integraciones/pricesmart/api13/staging-link-retry.sql.in', 'utf8'); expect(ddl).toContain("CHECK (event IN ('STARTED','FINISHED'))"); expect(ddl).not.toMatch(/finished_at/);

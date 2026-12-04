@@ -1,13 +1,13 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 vi.mock("@/lib/tenant", () => ({ requireTenantProgramacionExportar: vi.fn() }));
-vi.mock("@/lib/integrations/pricesmart/lab-demo/kpi-entry", () => {
+vi.mock("@/lib/integrations/pricesmart/kpi/kpi-entry", () => {
   class KpiInputError extends Error {}
   return { consultarKpiPriceSmart: vi.fn(), KpiInputError };
 });
 
 import { requireTenantProgramacionExportar } from "@/lib/tenant";
-import { consultarKpiPriceSmart, KpiInputError } from "@/lib/integrations/pricesmart/lab-demo/kpi-entry";
+import { consultarKpiPriceSmart, KpiInputError } from "@/lib/integrations/pricesmart/kpi/kpi-entry";
 import { GET } from "@/app/api/empresas/[slug]/tms/solicitudes-clientes/pricesmart/kpi/route";
 
 // KPI interno: la EMPRESA sale SIEMPRE de la sesión; nunca de la URL. Sin permiso → no se consulta nada; fuera del laboratorio/sandbox → 404.

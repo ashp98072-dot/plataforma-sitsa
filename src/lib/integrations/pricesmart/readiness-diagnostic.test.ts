@@ -124,14 +124,14 @@ describe('aislamiento transitivo del diagnóstico', () => {
   };
   it('el diagnóstico no alcanza, ni siquiera transitivamente, la composición del laboratorio, la base de datos, el TMS ni mysql2', () => {
     const { files, external } = closure(path.join(__dirname, 'readiness-diagnostic.ts'));
-    expect(files).toContain('lib/integrations/pricesmart/lab-demo/gate.ts');
-    for (const forbidden of ['lab-demo/composition', 'mariadb-composition', 'autoinstall', 'link-retry', 'tms-link', 'lab-crypto', 'ops-view', 'mariadb-repository', 'security-mariadb', 'http-transport', 'runtime.ts', ['runtime', 'assembly'].join('-'), 'lib/db', 'lib/tms/', 'sandbox-db'])
+    expect(files).toContain('lib/integrations/pricesmart/lab-gate.ts');   // CIERRE-03 E6: el predicado de modo vive fuera de lab-demo/ (módulo puro compartido)
+    for (const forbidden of ['lab-demo/', 'lab-demo/composition', 'mariadb-composition', 'autoinstall', 'link-retry', 'tms-link', 'lab-crypto', 'ops-view', 'mariadb-repository', 'security-mariadb', 'http-transport', 'runtime.ts', ['runtime', 'assembly'].join('-'), 'lib/db', 'lib/tms/', 'sandbox-db'])
       expect(files.filter(f => f.includes(forbidden)), forbidden).toEqual([]);
     expect(external.filter(e => /^(mysql2|next|node:)/.test(e) || e.startsWith('node:'))).toEqual([]);
   });
   it('las condiciones del laboratorio tienen una única implementación (composition reutiliza gate)', () => {
     const composition = readFileSync(path.join(__dirname, 'lab-demo/composition.ts'), 'utf8');
-    expect(composition).not.toMatch(/function labDemoGate/); expect(composition).toMatch(/from '\.\/gate'/);
-    expect(readFileSync(path.join(__dirname, 'lab-demo/gate.ts'), 'utf8').match(/function labDemoGate/g)).toHaveLength(1);
+    expect(composition).not.toMatch(/function labDemoGate/); expect(composition).toMatch(/from '\.\.\/lab-gate'/);
+    expect(readFileSync(path.join(__dirname, 'lab-gate.ts'), 'utf8').match(/function labDemoGate/g)).toHaveLength(1);
   });
 });

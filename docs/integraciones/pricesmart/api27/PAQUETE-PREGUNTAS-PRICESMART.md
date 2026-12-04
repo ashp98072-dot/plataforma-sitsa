@@ -112,7 +112,7 @@ D06-7. Si llega el mismo identificador con contenido distinto, ¿aceptan que res
 - `src/lib/integrations/pricesmart/order-contract-dictionary.ts`
 - `src/lib/integrations/pricesmart/lab-demo/contract.ts`
 - `src/lib/integrations/pricesmart/contracts.ts`
-- `src/lib/integrations/pricesmart/lab-demo/tms-link.ts`
+- `src/lib/integrations/pricesmart/tms-link/tms-link.ts`
 
 ## D08 — Estados externos visibles para PriceSmart
 
@@ -164,7 +164,7 @@ D09-5. ¿Hay penalizaciones o plazos de cancelación que debamos reflejar o solo
 
 **Dónde se enchufa la respuesta:**
 - `src/lib/integrations/pricesmart/tms-contract-proposal.ts`
-- `src/lib/integrations/pricesmart/lab-demo/tms-link.ts`
+- `src/lib/integrations/pricesmart/tms-link/tms-link.ts`
 - `src/lib/integrations/pricesmart/contracts.ts`
 
 ## D13 — Entrega confirmada (evidencia y quién la confirma)

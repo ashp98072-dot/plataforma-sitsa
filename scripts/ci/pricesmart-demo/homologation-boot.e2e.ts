@@ -149,6 +149,18 @@ describe.skipIf(scenario !== "prod-disabled")("HB.10 `next build` + `next start`
   });
 });
 
+describe.skipIf(scenario !== "prod-lab-flag")("HB.13 `next start` REAL con la bandera de LABORATORIO (y su clave) presente en producción: el runtime sigue DISABLED y NO se instala la composición sintética", () => {
+  it("las tres rutas responden 503 DISABLED aun con evidencia firmada con la clave de laboratorio (si la composición sintética estuviera instalada respondería 202/200/4xx); no se guarda nada, el worker no se conecta y el arranque no registró runtime", async () => {
+    const before = await counts();
+    const ids = [uid(), uid()];
+    const sent = [await post("a", ids[0]), await get("a", ids[0]), await cancel("a", ids[0]), await post("a", ids[1], labOrder(ids[1]))];   // todas firmadas con la clave de laboratorio válida
+    for (const r of sent) { expect(r.status).toBe(503); expect(r.json.code).toBe("DISABLED"); expect(Object.keys(r.json).sort()).toEqual(["code", "correlationId"]); }
+    const noAuth = await post(null, uid()); expect(noAuth.status).toBe(503);
+    expect(await counts()).toEqual(before); expect(await workerConnections()).toBe(0); expect(bootLine()).toBe("");
+    expect(await solicitudes(ids[0])).toBe(0); expect(await solicitudes(ids[1])).toBe(0);   // no hubo vinculación con el TMS
+  });
+});
+
 describe.skipIf(scenario !== "prod-synthetic-refused")("HB.11 `next start` real: con ENABLED, decisiones, ACK y las variables de proveedores SINTÉTICOS presentes, el proceso de producción los RECHAZA", () => {
   it("el arranque queda CERRADO con SYNTHETIC_PROVIDERS_REFUSED (nunca instala el verificador de laboratorio); rutas 503, sin órdenes y sin conexiones del worker", async () => {
     expect(bootLine()).toMatch(/CLOSED \(SYNTHETIC_PROVIDERS_REFUSED/);

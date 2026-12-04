@@ -23,7 +23,7 @@ PriceSmart envía cada orden por **POST** (individual, no por lotes) a una API d
 | Autenticación M2M y permisos | `m2m-security.ts` + puerto `EvidenceVerifier` (`guarded-evidence-verifier.ts`), catálogo/revocación/contador/replay `security-mariadb.ts` |
 | Catálogo de integraciones, scopes, clubes | `ps_api11_*` (API-11) |
 | Persistencia cifrada + evento + outbox + auditoría | `mariadb-repository.ts`, `outbox*.ts` (API-01/07) |
-| Procesamiento outbox → TMS | `lab-demo/outbox-link-handler.ts` (API-23), `link-retry.ts` (API-13), `tms-link.ts` (API-12) |
+| Procesamiento outbox → TMS | `tms-link/outbox-link-handler.ts` (API-23), `link-retry.ts` (API-13), `tms-link.ts` (API-12) |
 | Estados y cancelación | `tms-contract-proposal.ts`, `delivery-evidence.ts` (API-25) |
 | Disponibilidad / diagnóstico | `readiness-diagnostic.ts` (`/api/admin/pricesmart/readiness`), `production-preflight.ts`, `installation-gate.ts` |
 | Separación entornos | `environment.ts` (API-22): sandbox ≠ production |

@@ -2,6 +2,7 @@ import type { HttpEvidencePort } from '../http-transport';
 import type { OrderContractOptions } from '../contracts';
 import type { EvidenceVerifier } from '../security-contracts';
 import type { PayloadCipher } from '../mariadb-repository';
+import { state } from '../runtime-state';
 
 // PRICESMART — PROVEEDORES del runtime de homologación: lo que NO decide Mónaco y llega inyectado (verificador D02, extractor de evidencia, cifrado con KMS aprobado, contrato D06).
 // HOY NO EXISTE ningún proveedor definitivo: `REVIEWED_ADAPTERS` está vacío a propósito. Un adaptador revisado (verificador acordado con PriceSmart + KMS revisado + contrato ratificado) se añade AQUÍ, en un cambio
@@ -40,7 +41,7 @@ export async function resolveHomologationProviders(env: Record<string, string | 
   const synthetic = syntheticProvidersDecision(env);
   if (synthetic.ok) {
     // Importación DIFERIDA y solo si la compuerta lo permite: el código de laboratorio no entra en el arranque de un proceso externo.
-    const mod = await (options.loadSynthetic ?? (() => import('./synthetic-providers')))();
+    const mod = await (options.loadSynthetic ?? (async () => { if (!state.hooks) throw new Error('sin ganchos de laboratorio'); return state.hooks.loadSynthetic() as ReturnType<NonNullable<typeof options.loadSynthetic>>; }))();
     const providers = mod.createSyntheticProviders(env.PS_HOMOLOG_SYNTHETIC_KEY as string);
     return validShape(providers) ? { ok: true, source: 'SYNTHETIC_TEST_ONLY', providers } : { ok: false, code: 'ADAPTER_INVALID', detail: 'proveedores sintéticos inválidos' };
   }

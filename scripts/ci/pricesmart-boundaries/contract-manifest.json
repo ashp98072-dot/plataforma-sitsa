@@ -1,0 +1,110 @@
+{
+  "files": {
+    "docs/integraciones/pricesmart/api01/openapi.draft.json": "dfbef9987277b63714aa080e46fabf58c3c61c0990f1901a8080dbcafc20a81e",
+    "docs/integraciones/pricesmart/api01/staging.sql.in": "32aacd8fcd400ccefcb93b6c9d271c70833b3130b294f57abc7203ad3149a6ab",
+    "docs/integraciones/pricesmart/api04/openapi.draft.json": "9d6fb4636f48e2b389fed98e0473977c3e3571dfeda0be2d0183f5fe58aee4e3",
+    "docs/integraciones/pricesmart/api06a/staging-lab.sql": "81f11b6f26adc8f2a7dffeb31723b94de40825c5ccc27fb57c6df4536067e86c",
+    "docs/integraciones/pricesmart/api09/staging.sql.in": "68db979ca8bc246457adca8663a95d5356a5d400f024344916b8dda8a94940e2",
+    "docs/integraciones/pricesmart/api11/openapi.draft.json": "530356c320f9d895bb216e88752899429f021bde9fe0be23db84d745710e1ed5",
+    "docs/integraciones/pricesmart/api11/postman_collection.json": "68c0bbf19eca292ab904008a902d32c55332795f1ba1cac737766c411a7948d3",
+    "docs/integraciones/pricesmart/api11/staging-security.sql.in": "0d78384000d8874422e08be3855b0190b0c7791dc15fa1168171cf945f331633",
+    "docs/integraciones/pricesmart/api12/postman_collection.json": "d40c31b7a8362b945c426aa5a62bd2444542c947e28d30da8d65acb84fce809e",
+    "docs/integraciones/pricesmart/api12/staging-tms-link.sql.in": "cc508930ed85602bacb90308cece752e0816b742a8a209d7899726bccb629ac7",
+    "docs/integraciones/pricesmart/api13/staging-link-retry.sql.in": "ef2bcdcfb988592429480583b2797baf2b75885c5c0dff2ad984d4e898147844",
+    "docs/integraciones/pricesmart/api18/staging-attestation.sql.in": "a5b4eedb1efff19ebf91f506bf9b4835b1b01cdd22208d26fbb4cab80f7dedc4",
+    "docs/integraciones/pricesmart/api25/openapi.homologation.json": "f1e27c0343f27b8d549073597bb829f3bdee59983bd99378daa43078be52be64",
+    "docs/integraciones/pricesmart/api25/postman_collection.homologation.json": "5e4b980a41717c8715ac476633ca69dd899a9e414b3dd852232bfc4e2e3e78e9",
+    "infra/pricesmart-sandbox/.gitattributes": "a79691a93b46e49ce460c26ef22afcc03d6eca1e63bf2edbc20e96159510f6c9",
+    "infra/pricesmart-sandbox/backup.recipients.example": "64c3ad67b34d89da5ccddce090cc4dffa033e28e8f88c4c2a1e62f7ee55ef4eb",
+    "infra/pricesmart-sandbox/backup.sh": "d91f6a1eba72852d72836c08abf820c92ad314e46b6f02cb949f023f91210137",
+    "infra/pricesmart-sandbox/host/instalar.sh": "f3c82eb3c93f22543045414b5ba2901e94fe76e8ffac57dc65943db904afb266",
+    "infra/pricesmart-sandbox/host/monitoreo.mjs": "016db981958b8fb205ebf9efbee66abb185def1b288d45d23fcc6cf42338b805",
+    "infra/pricesmart-sandbox/host/nftables-sandbox.nft.in": "2a496f766cd0b3333eabf078effed2e8f068942ea6b9397613cdd35bc4e8524e",
+    "infra/pricesmart-sandbox/host/pruebas/actualizacion-interrupciones.sh": "eeffe98ba27c3c8b25b86bd234cb965653eb0133f7ea60ec457cc63943c5d806",
+    "infra/pricesmart-sandbox/host/pruebas/actualizacion.sh": "f01cfa120a09ac74d54cc0b25777cb18200149a41a6ff41ad2502cb2259f8e92",
+    "infra/pricesmart-sandbox/host/pruebas/comun.sh": "4eb5e69bf19663e4733272462ebd4e88bc573437f88fb1394d23a78989b9f053",
+    "infra/pricesmart-sandbox/host/pruebas/concurrencia.sh": "014c8b879f3299a266c9b2ac367194668973e7cebc3547bb432b9a6d8eda5029",
+    "infra/pricesmart-sandbox/host/pruebas/cuentas.sh": "1c169793586f63e5090211b2809b3ffff38b33dc133731bd0dd95fc914bccc5b",
+    "infra/pricesmart-sandbox/host/pruebas/desastre.sh": "a21e3d0caa04e57bd650f095c4ef18654b4485eb652a7fe22e0c9ddf41b3916e",
+    "infra/pricesmart-sandbox/host/pruebas/exportacion.sh": "b537742ef34a73ea47708a9bf6f273cf3f0f627a813640e681ae8d3d3cd8ad5e",
+    "infra/pricesmart-sandbox/host/pruebas/firewall.sh": "777ea08f39d4d546c5a12abdc9eee5c7dc84c0c06a3286e31bfcf717b08de1ba",
+    "infra/pricesmart-sandbox/host/pruebas/indicador.sh": "cd617c0fdb7424c85c72094f53d2ed85ea5f701e3f8e895db965cfb5cfce1dc3",
+    "infra/pricesmart-sandbox/host/pruebas/minimal.sh": "3db1d8ed4eb096e8977a85d5853fe0e8a95ff627a835cc87c71d132cddbdcc78",
+    "infra/pricesmart-sandbox/host/pruebas/navegacion.sh": "a38c0a32e731dffde5b3dfffbc0aaa731133240bb4f34c16caebf51b478741d2",
+    "infra/pricesmart-sandbox/host/pruebas/operaciones.sh": "dee3256136437ac97a03dc93c1578029de3739af7610dbaf8afa86dbf228276e",
+    "infra/pricesmart-sandbox/host/pruebas/respaldos.sh": "d4c7676443f485ca7db73fe1b7cf0f0eb6d8025e63b1c3f40c5cdfaf4f43903b",
+    "infra/pricesmart-sandbox/host/systemd/pricesmart-sandbox-cuentas.service": "1a9fd5f853fb1b43e2b2d08157ba4b7f5bbed61c5543967ac475162e19242859",
+    "infra/pricesmart-sandbox/host/systemd/pricesmart-sandbox-firewall.service": "a183cdec9d06d27dee13c9e56ba9e5e00127cd65f41a45a1dee5443783e281be",
+    "infra/pricesmart-sandbox/host/systemd/pricesmart-sandbox-indicador.service": "643a704bdfd5a4d602e48081c084616df96fc52b959d4ab73a6bcfb4a0b98a98",
+    "infra/pricesmart-sandbox/host/systemd/pricesmart-sandbox-monitoreo.service": "88488b6aa5c4ef906b2283e68d69bdd5281eb0837cc31d87730486d04740067f",
+    "infra/pricesmart-sandbox/host/systemd/pricesmart-sandbox-monitoreo.timer": "8a878c3bc8d41863927041d710b39db9bd0aa27c7376489d0353e626891122b6",
+    "infra/pricesmart-sandbox/host/systemd/pricesmart-sandbox-respaldo.service": "01a2c82947d3be8b041f08d4ce87e2bc03ed3ec27d9dee74b597f90e6112d631",
+    "infra/pricesmart-sandbox/host/systemd/pricesmart-sandbox-respaldo.timer": "ee16d8d01c6d09852178f08e82558812e854b33830eabd7897b6030c07735eb0",
+    "infra/pricesmart-sandbox/host/versiones.env": "51d9f7bd860bc27dceac05c06f66f0a6a70686f614f43065107ca64f35cbfcb3",
+    "infra/pricesmart-sandbox/inventory.example.json": "053e5645b8622240a3c6771243f3aa7d40804ea21f0c03f196e08f94ced806a8",
+    "infra/pricesmart-sandbox/isolation.json.example": "147ad7fccff57daaac8431b15a2a985caa68976e5c2f8699ad1792935b7457d3",
+    "infra/pricesmart-sandbox/mariadb.cnf": "62794e96f5e9f1b0f23aec663ac79f677485d2b9840d9683539c9810871369fe",
+    "infra/pricesmart-sandbox/nftables.conf": "71e668174fd986959d1bdec32cdc280aad96014b448a09196e8f09df40caa9ea",
+    "infra/pricesmart-sandbox/nginx.conf": "bc97c98c13a939f6b8ff31633c55ed2555eeb7b4054ae681c945aaba34224fc6",
+    "infra/pricesmart-sandbox/provision-identity.sql.in": "751b2123e09276c8a4d055a835ccd7875d8dc4948f51d69ccf9a060e425a5403",
+    "infra/pricesmart-sandbox/runtime-files.json": "4f5c6bd43ac3e04644c113373f95ee56415ba8185fd311ceb2fb773a9837ac9d",
+    "infra/pricesmart-sandbox/runtime.env.example": "74a687d2506236fa55724e337b415fa3f1a444737321d0ecb23258d139dda3e5",
+    "infra/pricesmart-sandbox/s04/approval.example.json": "6484e6e6afeeadcfc76f5de905798048d7a3bd8dd61da4d875b47bccc0f66699",
+    "infra/pricesmart-sandbox/s04/fixtures.json": "a3d5ce8ef0c771b64821ff53759db76304f29c08b6e4da69f81ad94a415f3d96",
+    "infra/pricesmart-sandbox/s04/grants.sql.in": "f5b8e63b7da426eba552b613218fe71c26592af6a266cd13f06a6752ce7f4721",
+    "infra/pricesmart-sandbox/s04/permissions.json": "c6f1c7f241db4b1414b1e20f9b18c0905ff29e5231727bf184115618ff896c0f",
+    "infra/pricesmart-sandbox/s04/plan.json": "3d429688c1415429ca1517d11351d58558e291878c2fa9cc51abef6b1d621fdf",
+    "infra/pricesmart-sandbox/s04/postcheck.sql.in": "c6012f1a59d42806b5abc733467b9921242d7b75a8f652dcdd4c8ecd5b7cf2e1",
+    "infra/pricesmart-sandbox/s04/schema.sql.in": "540f3fd8010e23c87607de211ed1bef1fe61eaa089f1bb8f847136e18f4dc776",
+    "infra/pricesmart-sandbox/s05/app.service.d/override.conf.in": "e50ffd40a9b41ab413c0f0235c21556faa9617037a9575601701dae707adc042",
+    "infra/pricesmart-sandbox/s05/artifact-metadata.example.json": "3e9e035fb47f77600d67d08371a017d7a963795ec5b8470e570ce041fbbebd00",
+    "infra/pricesmart-sandbox/s05/build.service.d/override.conf.in": "23af3af2d3c91f5a9b18e324bc85c7130bd06371112c6c2f5081c2dc8e311cc6",
+    "infra/pricesmart-sandbox/s06a/dossier.example.json": "a62a1ab8995d219218821e9d4e43735582972d3e415dbc66dd4fbd3511605d03",
+    "infra/pricesmart-sandbox/systemd/novalvion-ps-app.service": "e3166c0eda23b739b7b5b8a71faaaa7622c5d09d8e4e200e26053588f404b702",
+    "infra/pricesmart-sandbox/systemd/novalvion-ps-backup.service": "cb9eee9c75e7a156ce6d44bd6c9b81b884ed75c45eba5f4900da6138fbfcbbdd",
+    "infra/pricesmart-sandbox/systemd/novalvion-ps-build.service": "5ce2c159b04e76950ca2cfb0b0c55c59b736bdc9cd8f1a81ec50bf8d3a9e6613",
+    "infra/pricesmart-sandbox/systemd/novalvion-ps-db.service": "1e536e74daeea4ff512a37376b3bef73fe026bbe1c8d398fdd6677927c65187a",
+    "infra/pricesmart-sandbox/systemd/novalvion-ps-firewall.service": "bdf7f21e36693a0b19bafd0fc6409dd0079e2e040c0495b818e22e953e4f0984",
+    "infra/pricesmart-sandbox/systemd/novalvion-ps-proxy.service": "bd7356cf2a7e6f00e152307b1b5ad3bba97ba377b20ce7d003990a12c83971af",
+    "infra/pricesmart-sandbox/sysusers.conf": "96e47b7f637a0a96c3496a26d42a46931297e3f9614737bb2e108d4abec37cac",
+    "infra/pricesmart-sandbox/tmpfiles.conf": "7ecd602be69faa9fe6ba9f446425a9491b8aae98387fe9955c42a347270723cc",
+    "scripts/ci/pricesmart-api06a/ddl.mjs": "ab5d7cc89a74bb336b9ce0c40c6f024fa013792c8813237172e5874a39c45f10",
+    "scripts/ci/pricesmart-api11/ddl.mjs": "e8db0432239c31fd2a4408bf56f562ec42ac6a0d7e3f389b3e8d963366e8de8c",
+    "scripts/ci/pricesmart-homologation/bundle.mjs": "ab1a2478e810e6ca4d76468ef2003e6cca5df92dcff14b91b7956a2f1f64a5e2",
+    "scripts/ci/pricesmart-homologation/provision.mjs": "8a301d549ce3b7e00cefa6679dc79d68e1df964b2d1699c1cad88e0457b86999",
+    "src/app/api/admin/pricesmart/readiness/route.test.ts": "c323c9d5e7289b09565a220912a380ba9591f43465f31aa656d0381cc3f16a5c",
+    "src/app/api/admin/pricesmart/readiness/route.ts": "4c33f2ff791c90469f3d1ddcebb7bb41c0620e5fda5f1079c127f4797c23db96",
+    "src/app/api/integrations/pricesmart/v1/orders/[externalOrderId]/cancellation-requests/route.ts": "5cf52c2d88103a4de76df86915f95a5c095d0559256849a091638d7bcee12716",
+    "src/app/api/integrations/pricesmart/v1/orders/[externalOrderId]/route.ts": "01cefd415761213bdc04b9cb48e80b21bc7b36988915e5456f6c205d8703e138",
+    "src/app/api/integrations/pricesmart/v1/orders/route.ts": "950c631f6404ca072648bd8ab883af28972589bfbc2b91e76100430e10c43fda"
+  },
+  "routes": {
+    "src/app/api/admin/pricesmart/readiness/route.ts": [
+      "GET"
+    ],
+    "src/app/api/empresas/[slug]/tms/solicitudes-clientes/pricesmart/cancelacion/route.ts": [
+      "POST"
+    ],
+    "src/app/api/empresas/[slug]/tms/solicitudes-clientes/pricesmart/kpi/route.ts": [
+      "GET"
+    ],
+    "src/app/api/empresas/[slug]/tms/solicitudes-clientes/pricesmart/reconocer/route.ts": [
+      "POST"
+    ],
+    "src/app/api/empresas/[slug]/tms/solicitudes-clientes/pricesmart/route.ts": [
+      "GET"
+    ],
+    "src/app/api/integrations/pricesmart/v1/orders/[externalOrderId]/cancellation-requests/route.ts": [
+      "GET",
+      "POST"
+    ],
+    "src/app/api/integrations/pricesmart/v1/orders/[externalOrderId]/route.ts": [
+      "GET",
+      "POST"
+    ],
+    "src/app/api/integrations/pricesmart/v1/orders/route.ts": [
+      "GET",
+      "POST"
+    ]
+  }
+}

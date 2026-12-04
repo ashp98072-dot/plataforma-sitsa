@@ -6,6 +6,7 @@ import {
   rechazarSolicitud,
   tomarEnRevisionSolicitud,
 } from "@/lib/tms/solicitudes-cliente-operaciones";
+import { resolverCancelacionAlRechazar } from "@/lib/integrations/pricesmart/operacion/ops-view";
 
 type Ctx = { params: Promise<{ slug: string; id: string }> };
 
@@ -89,5 +90,8 @@ export async function PATCH(req: Request, ctx: Ctx) {
     guard.session.username,
   );
   if (!r.ok) return NextResponse.json({ error: r.mensaje }, { status: r.status });
+  // PS-H08: si PriceSmart había pedido cancelar este pedido, el rechazo registra su resolución (operador, fecha, motivo y auditoría). Es idempotente y no hace nada si no hay cancelación pendiente; si fallara, la cancelación
+  // sigue VISIBLE y pendiente (no se oculta) y se puede resolver a mano.
+  try { await resolverCancelacionAlRechazar(guard.empresa.id, solicitudId, guard.session.username, parsed.data.motivo); } catch { /* la cancelación queda pendiente y visible */ }
   return NextResponse.json({ mensaje: "Solicitud rechazada." });
 }

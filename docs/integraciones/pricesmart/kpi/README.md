@@ -5,9 +5,9 @@ Estado: **VERIFICADO TÉCNICAMENTE** en el laboratorio (MariaDB 11.8.9 real). KP
 ## Qué existe
 - `src/lib/integrations/pricesmart/kpi/kpi-model.ts` — funciones **puras** (`buildKpiRow`, `parseClub`, `kpiToCsv`, `csvCell`). Sin base de datos, reloj ni red.
 - `src/lib/integrations/pricesmart/kpi/kpi-source.ts` — `loadKpiRows`: solo `SELECT`, con la función de consulta **inyectada** (puede correr con una cuenta de solo lectura). Acotada por **empresa** (obligatoria) y, opcionalmente, cliente y fechas; máximo 1000 filas.
-- `src/lib/integrations/pricesmart/lab-demo/kpi-entry.ts` — pegamento de laboratorio/sandbox: exige un esquema `sandbox_api02_*` y que existan las tablas de PriceSmart; en producción responde `{ enabled: false }`.
+- `src/lib/integrations/pricesmart/kpi/kpi-entry.ts` — pegamento de laboratorio/sandbox: exige un esquema `sandbox_api02_*` y que existan las tablas de PriceSmart; en producción responde `{ enabled: false }`.
 - Ruta interna `GET /api/empresas/[slug]/tms/solicitudes-clientes/pricesmart/kpi?formato=json|csv&desde&hasta&clienteId&limite` — personal autenticado con el permiso **exportar Programación** (`requireTenantProgramacionExportar`); la empresa sale de la sesión. 404 fuera del laboratorio/sandbox.
-- Separación verificada por prueba (`kpi.test.ts`): ningún módulo operativo importa `kpi/` (salvo `lab-demo/kpi-entry.ts`) y `kpi/` no importa runtime, transporte, M2M ni handlers (solo el evaluador puro `delivery-evidence`).
+- Separación verificada por prueba (`kpi.test.ts`): ningún módulo operativo importa `kpi/` (salvo `kpi/kpi-entry.ts`) y `kpi/` no importa runtime, transporte, M2M ni handlers (solo el evaluador puro `delivery-evidence`).
 
 ## Campos de la minuta
 Una orden de PriceSmart se identifica por el **vínculo persistido** `ps_api12_tms_links.solicitud_id` (nunca por texto). Las fechas/horas son texto en la hora **local del TMS** (zona horaria sin ratificar: D07).

@@ -7,8 +7,8 @@ import { crearSolicitudCliente } from "@/lib/tms/solicitudes-cliente";
 import { mariaDbOrderRepository } from "../../../src/lib/integrations/pricesmart/mariadb-repository";
 import { labContract } from "../../../src/lib/integrations/pricesmart/lab-demo/contract";
 import { labCipher } from "../../../src/lib/integrations/pricesmart/lab-demo/lab-crypto";
-import { createTmsLinker, claimMarker } from "../../../src/lib/integrations/pricesmart/lab-demo/tms-link";
-import { createLinkRetry, type RetryPolicy } from "../../../src/lib/integrations/pricesmart/lab-demo/link-retry";
+import { createTmsLinker, claimMarker } from "../../../src/lib/integrations/pricesmart/tms-link/tms-link";
+import { createLinkRetry, type RetryPolicy } from "../../../src/lib/integrations/pricesmart/tms-link/link-retry";
 import { INTEGRATION, API, BASE, cancel, connect, empresas, get, labKey, labOrder, post, scopeFull, uid, type Key, type Row } from "./e2e-support";
 
 let ctx: Awaited<ReturnType<typeof connect>>;
@@ -152,7 +152,7 @@ describe("API-13 reintentos de vinculación y trazabilidad", () => {
     expect((await opsApi(empresas.b.slug)).json.pendientes.some((p: Row) => p.referencia === blockedRef)).toBe(false);
     expect(await opsAck(empresas.b.slug, bloqueada.id)).toBe(404);   // otra empresa no puede reconocerla
     const solsAntes = await count("SELECT COUNT(*) n FROM tms_solicitudes_cliente"); const planesAntes = await count("SELECT COUNT(*) n FROM tms_planes_viaje");
-    expect(await opsAck(empresas.a.slug, bloqueada.id)).toBe(200); expect(await opsAck(empresas.a.slug, bloqueada.id)).toBe(404);
+    expect(await opsAck(empresas.a.slug, bloqueada.id)).toBe(200); expect(await opsAck(empresas.a.slug, bloqueada.id)).toBe(409);   // CIERRE-02: repetir es idempotente («ya reconocida», 409) y no sobrescribe
     expect(await opsAck(empresas.a.slug, "zz")).toBe(400);
     expect(((await opsApi()).json.pendientes as Row[]).find((p) => p.referencia === blockedRef)).toMatchObject({ reconocidoPor: "ops.lab" });
     expect(await count("SELECT COUNT(*) n FROM tms_solicitudes_cliente")).toBe(solsAntes); expect(await count("SELECT COUNT(*) n FROM tms_planes_viaje")).toBe(planesAntes);   // reconocer no crea ni cambia nada del TMS
