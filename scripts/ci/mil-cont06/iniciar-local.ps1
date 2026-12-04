@@ -8,10 +8,10 @@ $pidFile = Join-Path $lab 'next.pid.lab'
 if (-not (Test-Path -LiteralPath (Join-Path $app 'node_modules\next\dist\bin\next'))) { throw 'Faltan dependencias del laboratorio.' }
 if (-not (Test-Path -LiteralPath (Join-Path $lab 'acceso-demostracion.txt'))) { throw 'La semilla sintética todavía no está preparada.' }
 if (Test-Path -LiteralPath $pidFile) { throw 'Ya hay un PID registrado; verificar y apagar el laboratorio antes de iniciar.' }
-if (netstat.exe -ano -p tcp | Select-String ':3159\s') { throw 'Puerto 3159 ocupado.' }
+if (netstat.exe -ano -p tcp | Select-String '^\s*TCP\s+\S+:3159\s+\S+\s+LISTENING\s') { throw 'Puerto 3159 ocupado.' }
 $dbPid = Join-Path $lab 'mariadb.pid.lab'
 if (-not (Test-Path -LiteralPath $dbPid)) {
-  if (netstat.exe -ano -p tcp | Select-String ':3407\s') { throw 'Puerto 3407 ocupado por un proceso no registrado.' }
+  if (netstat.exe -ano -p tcp | Select-String '^\s*TCP\s+\S+:3407\s+\S+\s+LISTENING\s') { throw 'Puerto 3407 ocupado por un proceso no registrado.' }
   if (-not (Test-Path -LiteralPath $data)) { throw 'Faltan los datos sintéticos.' }
   $server = Start-Process -FilePath (Join-Path $bin 'mariadbd.exe') -ArgumentList @('--no-defaults',"--datadir=$data",'--bind-address=127.0.0.1','--port=3407','--console') -WindowStyle Hidden -PassThru
   [IO.File]::WriteAllText($dbPid,[string]$server.Id)
@@ -34,4 +34,14 @@ $next = Join-Path $app 'node_modules\next\dist\bin\next'
 $p = Start-Process -FilePath $node -ArgumentList @("`"$next`"",'dev','--hostname','127.0.0.1','--port','3159') -WorkingDirectory $app -WindowStyle Hidden -PassThru
 [IO.File]::WriteAllText($pidFile,[string]$p.Id)
 Remove-Item Env:DB_PASSWORD -ErrorAction SilentlyContinue
-Write-Output 'Next.js iniciando en http://127.0.0.1:3159; credenciales sintéticas en acceso-demostracion.txt.'
+$ready = $false
+for ($i = 0; $i -lt 60; $i++) {
+  if (-not (Get-Process -Id $p.Id -ErrorAction SilentlyContinue)) { throw 'Next.js terminó antes de responder; ejecutar apagar-local.ps1 para detener MariaDB.' }
+  try {
+    $response = Invoke-WebRequest -Uri 'http://127.0.0.1:3159/login' -UseBasicParsing -TimeoutSec 3
+    if ($response.StatusCode -eq 200) { $ready = $true; break }
+  } catch { }
+  Start-Sleep -Seconds 2
+}
+if (-not $ready) { throw 'Next.js no respondió a tiempo; ejecutar apagar-local.ps1 para detener el laboratorio.' }
+Write-Output 'Next.js responde en http://127.0.0.1:3159/login; credenciales sintéticas en acceso-demostracion.txt.'
