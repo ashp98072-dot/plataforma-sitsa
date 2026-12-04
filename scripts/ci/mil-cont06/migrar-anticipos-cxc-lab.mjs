@@ -60,5 +60,8 @@ try{
  const [cuentas]=await c.query("SELECT Host FROM mysql.user WHERE User='mil06_app'");
  if(cuentas.length!==1||cuentas[0].Host!=='127.0.0.1')throw Error('Cuenta de aplicación sintética inesperada.');
  await c.query("GRANT SELECT, INSERT ON mil06_sintetico.fact_anticipo_lab TO 'mil06_app'@'127.0.0.1'");
- console.log('Tablas sintéticas de anticipos y aplicaciones verificadas. Las aplicaciones aún no están habilitadas.');
+ const [updateAmplio]=await c.query("SELECT 1 FROM information_schema.TABLE_PRIVILEGES WHERE GRANTEE=\"'mil06_app'@'127.0.0.1'\" AND TABLE_SCHEMA='mil06_sintetico' AND TABLE_NAME='fact_anticipo_aplicacion_lab' AND PRIVILEGE_TYPE='UPDATE'");
+ if(updateAmplio.length)await c.query("REVOKE UPDATE ON mil06_sintetico.fact_anticipo_aplicacion_lab FROM 'mil06_app'@'127.0.0.1'");
+ await c.query("GRANT SELECT, INSERT, UPDATE (reversado_por,reversado_en,motivo_reversion) ON mil06_sintetico.fact_anticipo_aplicacion_lab TO 'mil06_app'@'127.0.0.1'");
+ console.log('Tablas sintéticas de anticipos y aplicaciones verificadas.');
 }finally{await c.end();}

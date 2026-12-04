@@ -57,6 +57,9 @@ function joins(ctx: Ctx): string {
 }
 
 const PAGADO = "COALESCE(pg.total_pagado, 0)";
+// Los anticipos liquidan la factura pero no son una nueva entrada de efectivo.
+const ANTICIPADO = process.env.MIL06_ESTADOS_LAB==='si' ? "COALESCE((SELECT SUM(aa.monto) FROM fact_anticipo_aplicacion_lab aa WHERE aa.empresa_id=f.empresa_id AND aa.entidad_id=f.entidad_id AND aa.factura_id=f.id AND aa.reversado_en IS NULL),0)" : '0';
+const LIQUIDADO = `(${PAGADO} + ${ANTICIPADO})`;
 
 /** WHERE + parámetros (empresa primero). `pagosEmpresa` es el `?` de la subconsulta de pagos. */
 function dondeDe(f: FiltrosCxc, empresaId: number, ctx: Ctx): { where: string; params: SqlValue[] } {
@@ -65,16 +68,16 @@ function dondeDe(f: FiltrosCxc, empresaId: number, ctx: Ctx): { where: string; p
 
   const adminPermitidos: EstadoAdminCxc[] = f.estadoAdmin ? [f.estadoAdmin] : ["Emitida", "Anulada"];
   if (f.vista === "cartera") {
-    w.push("f.estado_admin = 'Emitida'", `f.monto_total > ${PAGADO}`);
+    w.push("f.estado_admin = 'Emitida'", `f.monto_total > ${LIQUIDADO}`);
   } else {
     w.push(`f.estado_admin IN (${adminPermitidos.map(() => "?").join(",")})`);
     p.push(...adminPermitidos);
     switch (f.alcance) {
       case "abiertas":
-        w.push("f.estado_admin = 'Emitida'", `f.monto_total > ${PAGADO}`);
+        w.push("f.estado_admin = 'Emitida'", `f.monto_total > ${LIQUIDADO}`);
         break;
       case "pagadas":
-        w.push("f.estado_admin = 'Emitida'", `${PAGADO} >= f.monto_total`);
+        w.push("f.estado_admin = 'Emitida'", `${LIQUIDADO} >= f.monto_total`);
         break;
       case "anuladas":
         w.push("f.estado_admin = 'Anulada'");
@@ -87,13 +90,13 @@ function dondeDe(f: FiltrosCxc, empresaId: number, ctx: Ctx): { where: string; p
 
   switch (f.estadoDerivado) {
     case "SIN_PAGOS":
-      w.push("f.estado_admin = 'Emitida'", `${PAGADO} <= 0`);
+      w.push("f.estado_admin = 'Emitida'", `${LIQUIDADO} <= 0`);
       break;
     case "PARCIAL":
-      w.push("f.estado_admin = 'Emitida'", `${PAGADO} > 0`, `${PAGADO} < f.monto_total`);
+      w.push("f.estado_admin = 'Emitida'", `${LIQUIDADO} > 0`, `${LIQUIDADO} < f.monto_total`);
       break;
     case "PAGADA":
-      w.push("f.estado_admin = 'Emitida'", `${PAGADO} >= f.monto_total`);
+      w.push("f.estado_admin = 'Emitida'", `${LIQUIDADO} >= f.monto_total`);
       break;
     case "ANULADA":
       w.push("f.estado_admin = 'Anulada'");
@@ -165,12 +168,12 @@ type FilaSql = RowDataPacket & {
   id: number; cliente_id: number; cliente: string; numero_factura: string | null; entidad_id?: number | null;
   entidad_nombre?: string | null; fecha_emision: string | null; monto_total: string; estado_admin: string;
   condicion_pago?: string | null; retencion_iva_pct?: number | null; retencion_iva_monto?: string | null;
-  total_pagado: string; cantidad_pagos: number; ultima_fecha: string | null;
+  total_pagado: string; anticipo_aplicado: string; cantidad_pagos: number; ultima_fecha: string | null;
 };
 
 const COLUMNAS_BASE = `f.id, f.cliente_id, COALESCE(f.cliente_nombre_snapshot, c.nombre) AS cliente, f.numero_factura,
        DATE_FORMAT(f.fecha_emision, '%Y-%m-%d') AS fecha_emision, f.monto_total, f.estado_admin,
-       ${PAGADO} AS total_pagado, COALESCE(pg.cantidad_pagos, 0) AS cantidad_pagos,
+       ${PAGADO} AS total_pagado, ${ANTICIPADO} AS anticipo_aplicado, COALESCE(pg.cantidad_pagos, 0) AS cantidad_pagos,
        DATE_FORMAT(pg.ultima_fecha, '%Y-%m-%d') AS ultima_fecha`;
 const COLUMNAS_FACT4 = ", f.entidad_id, e.nombre AS entidad_nombre, f.condicion_pago, f.retencion_iva_pct, f.retencion_iva_monto";
 
@@ -240,7 +243,9 @@ function aFila(
   const estadoAdmin = String(r.estado_admin) as EstadoAdminCxc;
   const monto = importe(r.monto_total);
   const pagado = importe(r.total_pagado);
-  const estado = estadoDerivado(estadoAdmin, monto, pagado) ?? "SIN_PAGOS";
+  const anticipo = importe(r.anticipo_aplicado);
+  const liquidado = new Decimal(pagado).plus(anticipo).toFixed(2);
+  const estado = estadoDerivado(estadoAdmin, monto, liquidado) ?? "SIN_PAGOS";
   const entidadId = r.entidad_id != null ? Number(r.entidad_id) : null;
   const pct = Number(r.retencion_iva_pct ?? 0);
   const retMonto = importe(r.retencion_iva_monto);
@@ -261,7 +266,8 @@ function aFila(
     condicionPago: cond,
     montoOriginal: monto,
     totalPagado: pagado,
-    saldoInformativo: estadoAdmin === "Anulada" ? null : saldoInformativo(monto, pagado),
+    anticipoAplicado: anticipo,
+    saldoInformativo: estadoAdmin === "Anulada" ? null : saldoInformativo(monto, liquidado),
     retencionEsperada: tieneRetencion ? { porcentaje: pct, monto: retMonto } : null,
     netoEsperado: tieneRetencion ? new Decimal(monto).minus(retMonto).toFixed(2) : null,
     cantidadPagos: Number(r.cantidad_pagos ?? 0),
@@ -308,7 +314,7 @@ async function totalesPorEntidad(empresaId: number, f: FiltrosCxc, ctx: Ctx): Pr
          COUNT(*) AS cantidad,
          COALESCE(SUM(CASE WHEN f.estado_admin = 'Emitida' THEN f.monto_total ELSE 0 END), 0) AS monto_original,
          COALESCE(SUM(CASE WHEN f.estado_admin = 'Emitida' THEN ${PAGADO} ELSE 0 END), 0) AS total_pagado,
-         COALESCE(SUM(CASE WHEN f.estado_admin = 'Emitida' AND f.monto_total > ${PAGADO} THEN f.monto_total - ${PAGADO} ELSE 0 END), 0) AS saldo
+         COALESCE(SUM(CASE WHEN f.estado_admin = 'Emitida' AND f.monto_total > ${LIQUIDADO} THEN f.monto_total - ${LIQUIDADO} ELSE 0 END), 0) AS saldo
        ${joins(ctx)}
       WHERE ${where}
       GROUP BY ${ctx.fact4 ? "f.entidad_id" : "1"}
@@ -377,9 +383,9 @@ export async function listarParaExportar(
 const AGREGADOS_CLIENTE = `COUNT(*) AS cantidad,
          COALESCE(SUM(CASE WHEN f.estado_admin = 'Emitida' THEN f.monto_total ELSE 0 END), 0) AS facturado,
          COALESCE(SUM(CASE WHEN f.estado_admin = 'Emitida' THEN ${PAGADO} ELSE 0 END), 0) AS pagado,
-         COALESCE(SUM(CASE WHEN f.estado_admin = 'Emitida' AND f.monto_total > ${PAGADO} THEN f.monto_total - ${PAGADO} ELSE 0 END), 0) AS saldo,
-         COALESCE(SUM(CASE WHEN f.estado_admin = 'Emitida' AND f.monto_total > ${PAGADO} THEN 1 ELSE 0 END), 0) AS abiertas,
-         COALESCE(SUM(CASE WHEN f.estado_admin = 'Emitida' AND ${PAGADO} >= f.monto_total THEN 1 ELSE 0 END), 0) AS pagadas,
+         COALESCE(SUM(CASE WHEN f.estado_admin = 'Emitida' AND f.monto_total > ${LIQUIDADO} THEN f.monto_total - ${LIQUIDADO} ELSE 0 END), 0) AS saldo,
+         COALESCE(SUM(CASE WHEN f.estado_admin = 'Emitida' AND f.monto_total > ${LIQUIDADO} THEN 1 ELSE 0 END), 0) AS abiertas,
+         COALESCE(SUM(CASE WHEN f.estado_admin = 'Emitida' AND ${LIQUIDADO} >= f.monto_total THEN 1 ELSE 0 END), 0) AS pagadas,
          COALESCE(SUM(CASE WHEN f.estado_admin = 'Anulada' THEN 1 ELSE 0 END), 0) AS anuladas`;
 
 const base = (): Pick<FiltrosCxc, "vista"> => ({ vista: "historial" });

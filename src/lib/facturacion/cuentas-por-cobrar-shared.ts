@@ -164,6 +164,7 @@ export type ConfirmacionBancariaResumen = {
 export type PagoResumen = { id: number; fechaPago: string; monto: string; referencia: string | null; medioPago: string | null };
 
 export type FilaCxc = {
+  anticipoAplicado?: string;
   facturaId: number;
   clienteId: number;
   cliente: string;

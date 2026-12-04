@@ -8,10 +8,10 @@ import { ErrorCobro, transaccionCobro, type ActorCobro } from './cobros';
 
 type Entrada = { clienteId: number; fecha: string; monto: string; referencia: string; clave: string; moneda:string };
 /** Política de laboratorio: permiso explícito y autorización fiscal individual, incluso para administradores. */
-async function exigirAccesoTx(c:PoolConnection,actor:ActorCobro,entidad:number,editar:boolean){
+export async function exigirAccesoTx(c:PoolConnection,actor:ActorCobro,entidad:number,editar:boolean,modulo:'cxc_cobros'|'cxc_anular_cobro'='cxc_cobros'){
  const [usuarios]=await c.query<RowDataPacket[]>('SELECT id FROM usuarios WHERE id=? AND activo=1 FOR UPDATE',[actor.usuarioId]);
  const [empresas]=await c.query<RowDataPacket[]>('SELECT usuario_id FROM usuario_empresa WHERE usuario_id=? AND empresa_id=? FOR UPDATE',[actor.usuarioId,actor.empresaId]);
- const [permisos]=await c.query<RowDataPacket[]>("SELECT puede_ver,puede_editar FROM usuario_modulo WHERE usuario_id=? AND empresa_id IS NULL AND modulo='cxc_cobros' FOR UPDATE",[actor.usuarioId]);
+ const [permisos]=await c.query<RowDataPacket[]>("SELECT puede_ver,puede_editar FROM usuario_modulo WHERE usuario_id=? AND empresa_id IS NULL AND modulo=? FOR UPDATE",[actor.usuarioId,modulo]);
  if(usuarios.length!==1||empresas.length!==1||permisos.length!==1||Number(permisos[0].puede_ver)!==1||(editar&&Number(permisos[0].puede_editar)!==1))throw new ErrorCobro('Permiso de CxC no vigente.',403,'SIN_PERMISO');
  if(!await autorizacionFiscalLabTx(c,actor.empresaId,entidad,actor.usuarioId))throw new ErrorCobro('Sin autorización fiscal sintética vigente.',403,'SIN_AUTORIZACION_FISCAL');
 }
@@ -51,9 +51,12 @@ export async function listarAnticiposLab(actor: ActorCobro, entidad: number) {
     const [libros]=await c.query<RowDataPacket[]>('SELECT id FROM cont_entidades WHERE empresa_id=? AND id=? AND activa=1 FOR UPDATE',[actor.empresaId,entidad]);
     if(!libros.length) throw new ErrorCobro('Entidad no disponible.',404,'ENTIDAD_NO_DISPONIBLE');
     await exigirAccesoTx(c,actor,entidad,false);
-    const [rows]=await c.query<RowDataPacket[]>(`SELECT a.id,a.cliente_id,cl.nombre,DATE_FORMAT(a.fecha,'%Y-%m-%d') fecha,a.monto,a.referencia,a.moneda
+    const [rows]=await c.query<RowDataPacket[]>(`SELECT a.id,a.cliente_id,cl.nombre,DATE_FORMAT(a.fecha,'%Y-%m-%d') fecha,a.monto,a.referencia,a.moneda,
+      COALESCE((SELECT SUM(x.monto) FROM fact_anticipo_aplicacion_lab x WHERE x.empresa_id=a.empresa_id AND x.entidad_id=a.entidad_id AND x.anticipo_id=a.id AND x.reversado_en IS NULL),0) aplicado
       FROM fact_anticipo_lab a JOIN clientes cl ON cl.empresa_id=a.empresa_id AND cl.id=a.cliente_id
       WHERE a.empresa_id=? AND a.entidad_id=? ORDER BY a.id DESC LIMIT 100`,[actor.empresaId,entidad]);
-    return rows.map(r=>({id:Number(r.id),clienteId:Number(r.cliente_id),cliente:String(r.nombre),fecha:String(r.fecha),monto:new Decimal(String(r.monto)).toFixed(2),disponible:new Decimal(String(r.monto)).toFixed(2),moneda:r.moneda==null?null:String(r.moneda),referencia:String(r.referencia)}));
+    const ids=rows.map(r=>Number(r.id));
+    const [movimientos]=ids.length?await c.query<RowDataPacket[]>(`SELECT id,anticipo_id,factura_id,DATE_FORMAT(fecha,'%Y-%m-%d') fecha,monto,moneda,creado_por,reversado_por,DATE_FORMAT(reversado_en,'%Y-%m-%d %H:%i:%s') reversado_en,motivo_reversion FROM fact_anticipo_aplicacion_lab WHERE empresa_id=? AND entidad_id=? AND anticipo_id IN (${ids.map(()=>'?').join(',')}) ORDER BY id`,[actor.empresaId,entidad,...ids]):[[]];
+    return rows.map(r=>({id:Number(r.id),clienteId:Number(r.cliente_id),cliente:String(r.nombre),fecha:String(r.fecha),monto:new Decimal(String(r.monto)).toFixed(2),disponible:new Decimal(String(r.monto)).minus(String(r.aplicado)).toFixed(2),moneda:r.moneda==null?null:String(r.moneda),referencia:String(r.referencia),movimientos:movimientos.filter(m=>Number(m.anticipo_id)===Number(r.id)).map(m=>({id:Number(m.id),facturaId:Number(m.factura_id),fecha:String(m.fecha),monto:new Decimal(String(m.monto)).toFixed(2),moneda:String(m.moneda),creadoPor:Number(m.creado_por),reversadoPor:m.reversado_por==null?null:Number(m.reversado_por),reversadoEn:m.reversado_en==null?null:String(m.reversado_en),motivo:m.motivo_reversion==null?null:String(m.motivo_reversion)}))}));
   });
 }

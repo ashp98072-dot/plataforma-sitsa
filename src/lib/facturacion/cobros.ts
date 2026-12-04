@@ -5,6 +5,7 @@ import { getPool, query } from "@/lib/db";
 import { registrarAuditoriaTx } from "@/lib/auditoria";
 import { registrarBitacoraFactura } from "./bitacora";
 import { SQL_COBRADO } from "./cobrado";
+import { aplicadoAnticiposLab } from './anticipos-saldo-lab';
 
 /**
  * CxC-1 — Cobro multi-factura (cabecera `fact_cobros` + aplicaciones `fact_cobro_aplicaciones`) y su anulación.
@@ -94,12 +95,16 @@ export async function transaccionCobro<T>(fn: (c: PoolConnection) => Promise<T>)
 }
 
 /** Cobrado vigente (pagos legados + aplicaciones vigentes) por factura, leído sobre la conexión que ya bloqueó las facturas. */
-async function cobradoPorFactura(c: PoolConnection, ids: number[]): Promise<Map<number, Decimal>> {
+async function cobradoPorFactura(c: PoolConnection, ids: number[], empresaId:number): Promise<Map<number, Decimal>> {
   const [rows] = await c.query<RowDataPacket[]>(`SELECT factura_id, SUM(monto) AS total FROM ${SQL_COBRADO} WHERE factura_id IN (${ids.map(() => "?").join(",")}) GROUP BY factura_id`, ids);
-  return new Map(rows.map((r) => [Number(r.factura_id), new Decimal(String(r.total))]));
+  const totales=new Map(rows.map((r) => [Number(r.factura_id), new Decimal(String(r.total))]));
+  const anticipos=await aplicadoAnticiposLab(c,empresaId,ids);
+  for(const [id,monto] of anticipos)totales.set(id,(totales.get(id)??new Decimal(0)).plus(monto));
+  return totales;
 }
 
 const num = (v: unknown) => new Decimal(String(v ?? 0)).toFixed(2);
+const ANTICIPO_LECTURA = process.env.MIL06_ESTADOS_LAB==='si' ? "COALESCE((SELECT SUM(aa.monto) FROM fact_anticipo_aplicacion_lab aa WHERE aa.empresa_id=f.empresa_id AND aa.entidad_id=f.entidad_id AND aa.factura_id=f.id AND aa.reversado_en IS NULL),0)" : '0';
 
 /* ------------------------------------------------------------------ registrar ------------------------------------------------------------------ */
 export async function registrarCobro(actor: ActorCobro, entidadId: number, entrada: EntradaCobro): Promise<{ cobro: CobroDetalle; repetido: boolean }> {
@@ -134,7 +139,7 @@ export async function registrarCobro(actor: ActorCobro, entidadId: number, entra
       const monedas = new Set(facturas.map((f) => String(f.moneda ?? "GTQ")));
       if (monedas.size !== 1) throw new ErrorCobro("Las facturas de un cobro deben estar en la misma moneda.", 409, "MONEDA_DISTINTA");
       const moneda = [...monedas][0];
-      const cobrado = await cobradoPorFactura(c, ids);
+      const cobrado = await cobradoPorFactura(c, ids, actor.empresaId);
       const saldos = new Map<number, Decimal>();
       for (const a of v.aplicaciones) {
         const f = facturas.find((x) => Number(x.id) === a.facturaId)!;
@@ -203,7 +208,7 @@ export async function anularCobro(actor: ActorCobro, entidadId: number, cobroId:
       [actor.usuarioId, motivo, actor.empresaId, entidadId, cobroId]);
     if (r.affectedRows !== 1) throw new ErrorCobro("El cobro ya está anulado.", 409, "YA_ANULADO");
     const detalle = await leerCobro(c, actor.empresaId, entidadId, cobroId);
-    const cobrado = await cobradoPorFactura(c, ids); // ya sin este cobro
+    const cobrado = await cobradoPorFactura(c, ids, actor.empresaId); // ya sin este cobro
     const [facs] = await c.query<RowDataPacket[]>(`SELECT id, monto_total, numero_factura FROM fact_facturas WHERE empresa_id = ? AND id IN (${ids.map(() => "?").join(",")})`, [actor.empresaId, ...ids]);
     for (const a of detalle!.aplicaciones) {
       const f = facs.find((x) => Number(x.id) === a.facturaId)!;
@@ -283,10 +288,10 @@ export async function listarCobros(empresaId: number, entidadId: number, f: Filt
 /** Clientes del libro con facturas Emitidas con saldo (para elegir a quién se le aplica el cobro). */
 export async function clientesConSaldo(empresaId: number, entidadId: number) {
   const rows = await query<RowDataPacket[]>(
-    `SELECT f.cliente_id, COALESCE(MAX(f.cliente_nombre_snapshot), MAX(cl.nombre)) AS cliente, COUNT(*) AS facturas, SUM(f.monto_total - COALESCE(pg.total, 0)) AS saldo
+    `SELECT f.cliente_id, COALESCE(MAX(f.cliente_nombre_snapshot), MAX(cl.nombre)) AS cliente, COUNT(*) AS facturas, SUM(f.monto_total - COALESCE(pg.total, 0) - ${ANTICIPO_LECTURA}) AS saldo
        FROM fact_facturas f JOIN clientes cl ON cl.id = f.cliente_id AND cl.empresa_id = f.empresa_id
        LEFT JOIN (SELECT factura_id, SUM(monto) AS total FROM ${SQL_COBRADO} WHERE empresa_id = ? GROUP BY factura_id) pg ON pg.factura_id = f.id
-      WHERE f.empresa_id = ? AND f.entidad_id = ? AND f.estado_admin = 'Emitida' AND f.monto_total > COALESCE(pg.total, 0)
+      WHERE f.empresa_id = ? AND f.entidad_id = ? AND f.estado_admin = 'Emitida' AND f.monto_total > COALESCE(pg.total, 0) + ${ANTICIPO_LECTURA}
       GROUP BY f.cliente_id ORDER BY cliente`, [empresaId, empresaId, entidadId]);
   return rows.map((r) => ({ clienteId: Number(r.cliente_id), cliente: String(r.cliente ?? ""), facturas: Number(r.facturas), saldo: num(r.saldo) }));
 }
@@ -294,13 +299,13 @@ export async function clientesConSaldo(empresaId: number, entidadId: number) {
 /** Facturas Emitidas del cliente y libro con saldo > 0: total, cobrado (pagos + aplicaciones vigentes) y saldo. */
 export async function facturasPendientesCliente(empresaId: number, entidadId: number, clienteId: number) {
   const rows = await query<RowDataPacket[]>(
-    `SELECT f.id, f.numero_factura, DATE_FORMAT(f.fecha_emision, '%Y-%m-%d') AS fecha_emision, f.moneda, f.monto_total, COALESCE(pg.total, 0) AS cobrado
+    `SELECT f.id, f.numero_factura, DATE_FORMAT(f.fecha_emision, '%Y-%m-%d') AS fecha_emision, f.moneda, f.monto_total, COALESCE(pg.total, 0) AS cobrado, ${ANTICIPO_LECTURA} AS anticipado
        FROM fact_facturas f
        LEFT JOIN (SELECT factura_id, SUM(monto) AS total FROM ${SQL_COBRADO} WHERE empresa_id = ? GROUP BY factura_id) pg ON pg.factura_id = f.id
-      WHERE f.empresa_id = ? AND f.entidad_id = ? AND f.cliente_id = ? AND f.estado_admin = 'Emitida' AND f.monto_total > COALESCE(pg.total, 0)
+      WHERE f.empresa_id = ? AND f.entidad_id = ? AND f.cliente_id = ? AND f.estado_admin = 'Emitida' AND f.monto_total > COALESCE(pg.total, 0) + ${ANTICIPO_LECTURA}
       ORDER BY f.fecha_emision, f.id LIMIT 200`, [empresaId, empresaId, entidadId, clienteId]);
   return rows.map((r) => ({
     facturaId: Number(r.id), numeroFactura: r.numero_factura != null ? String(r.numero_factura) : null, fechaEmision: String(r.fecha_emision), moneda: String(r.moneda ?? "GTQ"),
-    total: num(r.monto_total), cobrado: num(r.cobrado), saldo: new Decimal(String(r.monto_total)).minus(String(r.cobrado)).toFixed(2),
+    total: num(r.monto_total), cobrado: num(r.cobrado), anticipado:num(r.anticipado), saldo: new Decimal(String(r.monto_total)).minus(String(r.cobrado)).minus(String(r.anticipado)).toFixed(2),
   }));
 }

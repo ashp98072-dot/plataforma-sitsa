@@ -117,12 +117,14 @@ describe("permisos", () => {
 
 describe("arquitectura", () => {
   const leer = (p: string) => readFileSync(p, "utf8");
-  it("cobros.ts: sin DELETE ni UPDATE de aplicaciones/cabecera salvo marcar ANULADO; sin pólizas, retención, notas de crédito ni anticipos", () => {
+  it("cobros.ts lee anticipos sin crear movimientos ni pólizas adicionales", () => {
     const src = leer("src/lib/facturacion/cobros.ts").replace(/\/\*[\s\S]*?\*\//g, "").replace(/\/\/[^\n]*/g, "");
     expect(src).not.toMatch(/DELETE\s+FROM|TRUNCATE|DROP\s/i);
     expect(src.match(/UPDATE\s+\w+/gi)).toEqual(["UPDATE fact_cobros"]);
     expect(src).toContain("SET estado = 'ANULADO'");
-    expect(src).not.toMatch(/cont_asientos|cont_eventos|poliza|asiento|registrarAsiento|nota_credito|anticipo/i);
+    expect(src).not.toMatch(/cont_asientos|cont_eventos|poliza|asiento|registrarAsiento|nota_credito/i);
+    expect(src).toContain('aplicadoAnticiposLab');
+    expect(src).not.toMatch(/(?:INSERT\s+INTO|UPDATE|DELETE\s+FROM)\s+fact_anticipo/i);
     expect(src).not.toMatch(/fact_pagos/); // el modelo nuevo no extiende ni escribe fact_pagos (solo lo lee vía SQL_COBRADO)
   });
   it("toda lectura de «cobrado» usa SQL_COBRADO (una sola definición); ningún saldo suma solo fact_pagos", () => {

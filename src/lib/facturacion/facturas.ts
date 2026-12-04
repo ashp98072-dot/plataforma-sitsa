@@ -1,5 +1,6 @@
 import Decimal from "decimal.js";
 import { SQL_COBRADO } from "./cobrado";
+import { aplicadoAnticiposLab } from './anticipos-saldo-lab';
 import type { PoolConnection, ResultSetHeader, RowDataPacket } from "mysql2/promise";
 import { getPool, query } from "@/lib/db";
 import { diferencias, registrarBitacoraFactura } from "./bitacora";
@@ -1635,7 +1636,8 @@ async function anularFacturaTx(actor: ActorFacturacion, facturaId: number, motiv
         WHERE a.factura_id = ? FOR UPDATE`,
       [facturaId],
     );
-    if (Number(pagosRows[0]?.c ?? 0) + Number(aplicRows[0]?.c ?? 0) > 0) {
+    const anticipoAnulacion=(await aplicadoAnticiposLab(conn,actor.empresaId,[facturaId])).get(facturaId)??new Decimal(0);
+    if (Number(pagosRows[0]?.c ?? 0) + Number(aplicRows[0]?.c ?? 0) > 0 || anticipoAnulacion.gt(0)) {
       return {
         ok: false,
         error: "No se puede anular una factura con pagos registrados; requiere nota de crédito/reversa (no implementado en esta fase).",
@@ -1720,7 +1722,8 @@ export async function registrarPago(actor: ActorFacturacion, facturaId: number, 
       [facturaId],
     );
     const totalPagado = new Decimal(String(sumaRows[0]?.total ?? 0));
-    const saldoExacto = new Decimal(String(factura.monto_total)).minus(totalPagado);
+    const anticipado=(await aplicadoAnticiposLab(conn,actor.empresaId,[facturaId])).get(facturaId)??new Decimal(0);
+    const saldoExacto = new Decimal(String(factura.monto_total)).minus(totalPagado).minus(anticipado);
     const saldo = saldoExacto.toNumber();
     if (new Decimal(String(input.monto)).gt(saldoExacto)) {
       return {
