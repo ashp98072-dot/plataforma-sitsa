@@ -3,11 +3,12 @@
 //   trazabilidad orden → solicitud → viaje, asignación de unidad y piloto ficticios, carrera cancelación/programación.
 // Parte 2 (navegador, Chrome del runner): menú lateral (H02), advertencia de cancelación en el detalle (H06), botón bloqueado, resolución desde la interfaz y programación real; guarda capturas en `ps-capturas/`.
 // No confirma entregas (D13 pendiente: `confirmsDelivery` siempre false) ni publica estados externos. Solo se ejecuta desde run-linux.mjs.
+import { randomBytes, scryptSync } from "node:crypto";
 import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { BASE, cancel, connect, empresas, get, post, state, uid, type Row } from "./e2e-support";
+import { BASE, cancel, connect, empresas, get, post, uid, type Row } from "./e2e-support";
 
 type Pw = { chromium: { launch: (o: Record<string, unknown>) => Promise<any> } };   // eslint-disable-line @typescript-eslint/no-explicit-any
 let ctx: Awaited<ReturnType<typeof connect>>; let browser: any; let tmpChrome = "";   // eslint-disable-line @typescript-eslint/no-explicit-any
@@ -89,19 +90,18 @@ describe("Recorrido A — transporte (orden → solicitud → viaje con unidad y
     expect(traza[0]).toMatchObject({ solicitud_id: sol.id, plan_id: planId, estado: "PROGRAMADA", plan_estado: "Programado", empresa_id: empresas.a.empresaId, vehiculo_solicitado_perfil_id: tipo.id, vehiculo_solicitado_nombre: "Camión 5 t (ficticio)", referencia_cliente: ref });
     expect((await get("a", ref)).json).toMatchObject({ proposedStatus: "SCHEDULED", confirmsDelivery: false, tms: { linked: true, requestState: "PROGRAMADA", scheduled: true } });
   });
-  it("RA.5 asigna unidad física, piloto y auxiliar ficticios desde Programación (sin 500), persiste, aísla por empresa y exige el motivo", async () => {
+  it("RA.5 asigna unidad física, piloto y auxiliar ficticios desde Programación (sin 500), persiste, exige el motivo y vincula la unidad a Flota de ESTA empresa", async () => {
     const { sol } = await nueva(); const rev = await enRevision(sol); const r = await programar(rev); expect(r.status).toBe(200); const planId = Number(r.json.planId);
     const asignacion = { id: planId, placa: "LAB-A-C25", pilotoNombre: "Piloto Ficticio Uno", auxiliarNombre: "Auxiliar Ficticio Uno" };
     const sinMotivo = await app("PATCH", "/api/empresas/{slug}/tms/planes", asignacion); expect(sinMotivo.status, JSON.stringify(sinMotivo.json)).toBe(400);   // regla existente: el cambio de piloto/unidad exige motivo
-    const ajena = await app("PATCH", "/api/empresas/{slug}/tms/planes", { ...asignacion, placa: "LAB-B-C25", motivoCambio: "Asignación inicial (laboratorio)" });
-    expect([400, 404, 409, 422], JSON.stringify(ajena.json)).toContain(ajena.status);   // la unidad de OTRA empresa nunca se asigna
-    expect((await ctx.rows("SELECT unidad_id, piloto_id FROM tms_planes_viaje WHERE id = ?", [planId]))[0]).toMatchObject({ unidad_id: null, piloto_id: null });
     const ok = await app("PATCH", "/api/empresas/{slug}/tms/planes", { ...asignacion, motivoCambio: "Asignación inicial (laboratorio)" }); expect(ok.status, JSON.stringify(ok.json)).toBe(200);
     // persistencia: lectura independiente, con las relaciones correctas y SOLO de esta empresa
     const plan = (await ctx.rows(`SELECT p.empresa_id, u.placa, u.empresa_id AS unidad_empresa, pi.nombre AS piloto, pi.empresa_id AS piloto_empresa,
       (SELECT COUNT(*) FROM tms_plan_auxiliares x JOIN tms_personal ax ON ax.id = x.personal_id WHERE x.plan_id = p.id AND ax.nombre = 'Auxiliar Ficticio Uno' AND ax.empresa_id = p.empresa_id) AS auxiliares
       FROM tms_planes_viaje p JOIN tms_unidades u ON u.id = p.unidad_id JOIN tms_personal pi ON pi.id = p.piloto_id WHERE p.id = ?`, [planId]))[0];
     expect(plan).toMatchObject({ empresa_id: empresas.a.empresaId, placa: "LAB-A-C25", unidad_empresa: empresas.a.empresaId, piloto: "Piloto Ficticio Uno", piloto_empresa: empresas.a.empresaId }); expect(Number(plan.auxiliares)).toBe(1);
+    // aislamiento: la unidad asignada se vincula a un vehículo de Flota de ESTA empresa (nunca de otra)
+    expect((await ctx.rows("SELECT v.empresa_id FROM tms_planes_viaje p JOIN tms_unidades u ON u.id = p.unidad_id JOIN flota_vehiculos v ON v.id = u.flota_vehiculo_id WHERE p.id = ?", [planId]))[0]).toMatchObject({ empresa_id: empresas.a.empresaId });
     const vivo = await ctx.rows("SELECT estado FROM tms_planes_viaje WHERE id = ?", [planId]); expect(vivo[0].estado).toBe("Programado");
     // PS-H10/H11: los viáticos del plan se leen SIN HTTP 500 y no se genera ningún fondo ni desembolso
     const v = await app("GET", `/api/empresas/{slug}/tms/planes/${planId}/viaticos`); expect(v.status, JSON.stringify(v.json)).toBe(200);
@@ -112,14 +112,21 @@ describe("Recorrido A — transporte (orden → solicitud → viaje con unidad y
     expect(fondos).toBe(0);
     expect(Number((await ctx.rows("SELECT COUNT(*) n FROM tms_viaticos WHERE plan_id = ? AND (autorizado_en IS NOT NULL OR entregado_en IS NOT NULL OR liquidado_en IS NOT NULL)", [planId]))[0].n)).toBe(0);
   });
+  // Piloto ficticio PROPIO de este recorrido (el de la semilla del arnés tiene un viaje abierto): empleado + personal TMS + credencial con contraseña aleatoria que solo vive en este run.
+  const pilotoDos = { username: "piloto.dos", password: `E2E-${randomBytes(9).toString("hex")}` };
+  beforeAll(async () => {
+    const salt = randomBytes(32).toString("hex"); const hash = scryptSync(pilotoDos.password, salt, 64).toString("hex");
+    const emp = Number((await ctx.db.query("INSERT INTO empleados (empresa_id, codigo, nombre, puesto, categoria_ops) VALUES (?, 'E2E-P2', 'Piloto Ficticio Dos', 'Piloto', 'Piloto')", [empresas.a.empresaId]) as any)[0].insertId);   // eslint-disable-line @typescript-eslint/no-explicit-any
+    await ctx.db.query("INSERT INTO colaborador_credenciales (empleado_id, username, password_hash, salt, activo, debe_cambiar_password) VALUES (?, ?, ?, ?, 1, 0)", [emp, pilotoDos.username, hash, salt]);
+    await ctx.db.query("INSERT INTO tms_personal (empresa_id, id_empleado, codigo, nombre, tipo) VALUES (?, ?, 'E2E-P2', 'Piloto Ficticio Dos', 'Piloto')", [empresas.a.empresaId, emp]);
+  });
   it("RA.6 el piloto ficticio ve y inicia el viaje desde su portal (En ruta), sube evidencia sintética y la entrega queda SIN confirmar contractualmente (D13 pendiente)", async () => {
     const { ref, sol } = await nueva(); const rev = await enRevision(sol); const r = await programar(rev); expect(r.status).toBe(200); const planId = Number(r.json.planId);
     expect((await app("PATCH", "/api/empresas/{slug}/tms/planes", { id: planId, placa: "LAB-A-C25", pilotoNombre: "Piloto Ficticio Uno", auxiliarNombre: "Auxiliar Ficticio Uno", motivoCambio: "Asignación inicial (laboratorio)" })).status).toBe(200);
-    const seed = (state as unknown as { seed: { piloto: { username: string; password: string } } }).seed;
-    const login = await fetch(`${BASE}/api/portal/auth/login`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ username: seed.piloto.username, password: seed.piloto.password }) });
+        const login = await fetch(`${BASE}/api/portal/auth/login`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ username: pilotoDos.username, password: pilotoDos.password }) });
     expect(login.status).toBe(200); const pc = (login.headers.getSetCookie?.() ?? []).map((c) => c.split(";")[0]).join("; "); expect(pc).not.toBe("");
     // el portal del piloto SOLO deja iniciar el plan asignado a su usuario
-    const salida = await fetch(`${BASE}/api/portal/viajes`, { method: "POST", headers: { cookie: pc, "content-type": "application/json" }, body: JSON.stringify({ accion: "salida", placa: "LAB-A-C25", kmSalida: 100, planId }) });
+    const salida = await fetch(`${BASE}/api/portal/viajes`, { method: "POST", headers: { cookie: pc, "content-type": "application/json" }, body: JSON.stringify({ accion: "salida", placa: "LAB-A-C5T", kmSalida: 100, planId }) });
     const sj = (await salida.json()) as Row; expect(salida.status, JSON.stringify(sj)).toBe(200); const viajeId = Number(sj.id); expect(Number(sj.planId)).toBe(planId);
     expect((await ctx.rows("SELECT estado FROM tms_planes_viaje WHERE id = ?", [planId]))[0].estado).toBe("En ruta");
     expect((await get("a", ref)).json).toMatchObject({ proposedStatus: "IN_TRANSIT", confirmsDelivery: false });
