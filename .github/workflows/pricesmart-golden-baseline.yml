@@ -56,6 +56,10 @@ jobs:
           echo "Base: $(git -C base rev-parse HEAD)  |  Rama: $(git -C head rev-parse HEAD)"
           mkdir -p base/scripts/ci/pricesmart-demo/golden
           for f in golden-responses.e2e.ts e2e-support.ts run-linux.mjs esquema-operativo.mjs golden-match.ts golden/responses.golden.json; do cp "head/scripts/ci/pricesmart-demo/$f" "base/scripts/ci/pricesmart-demo/$f"; done
+          # `estadoSolicitud` es un campo INTERNO de la bandeja de Operaciones añadido DESPUÉS de estas bases (f493b7b; no pertenece al contrato externo).
+          # Solo se retira ESE campo, y solo de la copia del dorado en la base; el dorado de la rama y su comparación estricta con HEAD no cambian.
+          g=base/scripts/ci/pricesmart-demo/golden/responses.golden.json
+          jq 'walk(if type=="object" then del(.estadoSolicitud) elif type=="array" then map(select(. != "estadoSolicitud")) else . end)' "$g" > "$g.tmp" && mv "$g.tmp" "$g"
           # El código de producción de la base no debe diferir del de la rama por esta superposición: solo se tocó scripts/ci/pricesmart-demo.
           git -C base status --short
 
