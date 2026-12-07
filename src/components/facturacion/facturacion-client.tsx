@@ -27,6 +27,7 @@ type Props = {
 
 type KpisFacturacion = {
   viajesPendientes: number;
+  viajesPendientesPorMoneda: { moneda: string; viajes: number; importe: string }[];
   facturasEmitidas: number;
   porMoneda: { moneda: string; valorFacturado: string; cobrado: string; anticipoAplicado: string; pendiente: string }[];
 };
@@ -291,6 +292,7 @@ export function FacturacionClient({
       {mostrarKpi && kpi ? (
         <section className="grid grid-cols-2 gap-2 sm:grid-cols-3 lg:grid-cols-6">
           <KpiCard label="Viajes pendientes de facturación" value={String(kpi.viajesPendientes)} />
+          {(kpi.viajesPendientesPorMoneda ?? []).map(m => <KpiCard key={m.moneda} label={`Pendiente de facturar · ${m.moneda}`} value={m.importe} sub={`${m.viajes} viajes`} />)}
           <KpiCard label="Facturas emitidas" value={String(kpi.facturasEmitidas)} />
           {kpi.porMoneda.map(m => <div key={m.moneda} className="col-span-2 rounded-lg border border-[var(--border)] bg-[var(--card)] px-3 py-2.5 text-xs">
             <p className="font-semibold">Saldos actuales · {m.moneda}</p>

@@ -675,6 +675,7 @@ function condicionesViajesPendientes(
 
 export type KpisFacturacion = {
   viajesPendientes: number;
+  viajesPendientesPorMoneda: { moneda: string; viajes: number; importe: string }[];
   facturasEmitidas: number;
   porMoneda: { moneda: string; facturas: number; valorFacturado: string; cobrado: string; anticipoAplicado: string; pendiente: string }[];
 };
@@ -711,17 +712,21 @@ export async function obtenerKpisFacturacion(empresaId: number): Promise<KpisFac
   const where = condiciones.join(" AND ");
   const [viajesRows, porMoneda] = await Promise.all([
     query<RowDataPacket[]>(
-      `SELECT COUNT(*) AS total
+      `SELECT CASE WHEN UPPER(TRIM(p.tarifa_moneda_historico)) IN ('Q','QTZ','GTQ') THEN 'GTQ'
+                   ELSE COALESCE(NULLIF(UPPER(TRIM(p.tarifa_moneda_historico)),''),'SIN MONEDA') END AS moneda,
+              COUNT(*) AS total, SUM(p.tarifa_comercial) AS importe
        FROM tms_planes_viaje p
        LEFT JOIN clientes cli ON cli.tms_cliente_id = p.cliente_id AND cli.empresa_id = p.empresa_id
-       WHERE ${where}`,
+       WHERE ${where}
+       GROUP BY moneda ORDER BY moneda`,
       params,
     ),
     resumenFacturasPorMoneda(empresaId),
   ]);
-  const v = viajesRows[0] ?? {};
+  const viajesPendientesPorMoneda = viajesRows.map(r => ({ moneda: String(r.moneda), viajes: Number(r.total), importe: new Decimal(String(r.importe)).toFixed(2) }));
   return {
-    viajesPendientes: Number(v.total ?? 0),
+    viajesPendientes: viajesPendientesPorMoneda.reduce((total, fila) => total + fila.viajes, 0),
+    viajesPendientesPorMoneda,
     facturasEmitidas: porMoneda.reduce((total, fila) => total + fila.facturas, 0),
     porMoneda,
   };
