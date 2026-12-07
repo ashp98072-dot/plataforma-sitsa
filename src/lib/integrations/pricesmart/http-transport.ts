@@ -150,7 +150,7 @@ export function createIsolatedHttpTransport(dependencies: {
       phase.value = 'AUTHORIZATION';
       let externalId = selected.externalId;
       if (selected.operation === 'orders:create') {
-        const input = parseBody(body,extensions.order?.orderSchema ?? orderSchema); externalId = input.externalOrderId;
+        const input = parseBody(body,extensions.order?.requestSchema ?? extensions.order?.orderSchema ?? orderSchema); externalId = input.externalOrderId;
         if (input.originClubReference !== limits.originClubReference) throw new HttpFailure(403,'FORBIDDEN');
       } else if (selected.operation === 'orders:cancel') parseBody(body,cancellationSchema);
       const target = await security.resourceTarget(identity,limits.originClubReference,externalId!); checkpoint();

@@ -4,7 +4,7 @@ import { mariaDbOrderRepository } from '../mariadb-repository';
 import { mariaDbSecurityPorts } from '../security-mariadb';
 import type { PriceSmartHandler } from '../runtime';
 import { LAB_DEMO_FLAG, labDemoGate } from '../lab-gate';
-import { labContract } from './contract';
+import { labCompatContract } from './contract';
 import { labCipher, labEvidencePort, labVerifier } from './lab-crypto';
 import { createLinkRetry, startLinkWorker } from '../tms-link/link-retry';
 import { createTmsLinker } from '../tms-link/tms-link';
@@ -18,7 +18,7 @@ export async function createLabDemoHandler(env: Record<string, string | undefine
   if (!labDemoGate(env).ok) return null;
   const labKey = env.PRICESMART_LAB_KEY as string; const schema = env.DB_NAME as string; const runtimeUser = env.DB_USER as string;
   const pool = getPool();   // en modo sandbox ya es un pool verificado (sandboxPool)
-  const repository = mariaDbOrderRepository(pool, { schema, runtimeUser, cipher: labCipher(labKey), contract: labContract });
+  const repository = mariaDbOrderRepository(pool, { schema, runtimeUser, cipher: labCipher(labKey), contract: labCompatContract });
   const security = mariaDbSecurityPorts(pool, { schema, runtimeUser });
   const linker = createTmsLinker({ pool, schema, repository });
   const retry = createLinkRetry({ pool, schema, linker });
@@ -31,7 +31,7 @@ export async function createLabDemoHandler(env: Record<string, string | undefine
     { evidence: labEvidencePort(), security: { verifier: labVerifier(labKey), catalog: security.catalog, revocation: security.revocation, clock: security.clock, counter: security.counter, replay: security.replay }, repository },
     policy, limits,
     {
-      order: labContract,
+      order: labCompatContract,
       readExtra: ({ scope, externalOrderId, view }) => linker.status(scope, externalOrderId, view),
       afterCommit: async ({ operation, scope, externalOrderId }) => {
         // Vía rápida: encola la orden y la vincula de inmediato; si falla, el trabajo queda en cola para el trabajador (no hace falta que PriceSmart reenvíe).

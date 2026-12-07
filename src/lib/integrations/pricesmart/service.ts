@@ -36,7 +36,7 @@ export class OrderApplication {
   }
   async receive(body: Uint8Array): Promise<Committed<OrderView>> {
     const p = await this.principal('orders:create');
-    const input = (this.contract ? parseBody(body, this.contract.orderSchema) : parseBody(body, orderSchema)) as OrderInput;
+    const input = (this.contract ? parseBody(body, this.contract.requestSchema ?? this.contract.orderSchema) : parseBody(body, orderSchema)) as OrderInput;
     if (input.originClubReference !== p.originClubReference) throw new OrderError('FORBIDDEN');
     // Explicit field order: stable under JSON property reordering, no ID normalization.
     const inputHash = hash(this.contract ? this.contract.canonicalInput(input) : [input.schemaVersion, input.externalOrderId, input.originClubReference]);

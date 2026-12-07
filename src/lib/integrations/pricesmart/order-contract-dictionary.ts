@@ -118,7 +118,7 @@ export function validateDictionary(dictionary: ContractDictionary): string[] {
 }
 
 /** Cadena segura: NFC, recorte opcional, longitud en puntos de código, sin control/suplantación/sustitutos sueltos y con patrón opcional. */
-function safeString(def: StringField): z.ZodType<string> {
+export function safeString(def: StringField): z.ZodType<string> {
   const pattern = def.pattern ? new RegExp(def.pattern, 'u') : null;
   return z.string().transform((raw, ctx) => {
     const value = def.trim ? raw.trim().normalize('NFC') : raw.normalize('NFC'); const length = [...value].length;
