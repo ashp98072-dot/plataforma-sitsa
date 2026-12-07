@@ -63,7 +63,8 @@ function childEnv(m, extra = {}) {
   };
   const allowed = new Set(['PATH', 'HOME', 'TMPDIR', 'LANG', 'NODE_ENV', 'NOVALVION_ENV', 'SANDBOX_ID', 'SANDBOX_ROOT', 'NEXT_TELEMETRY_DISABLED', 'DB_HOST', 'DB_PORT', 'DB_NAME', 'DB_USER', 'DB_PASSWORD', 'AUTH_SECRET',
     'PORTAL_CREDENTIALS_KEY', 'CB2_PUBLIC_ORIGIN', 'EMPRESA_DOMINIOS', 'UPLOAD_DIR', 'PS06A_WORKER_PASSWORD', 'PS06A_APP_PASSWORD', 'PRICESMART_LAB_DEMO', 'PRICESMART_LAB_KEY', 'PRICESMART_LAB_WORKER_MS',
-    'PS_DEMO_WORKER_USER', 'PS_DEMO_RUNDIR', 'PS_DEMO_OWNER_USER', 'PS_DEMO_OWNER_PASSWORD', 'CI']);
+    'PS_DEMO_WORKER_USER', 'PS_DEMO_RUNDIR', 'PS_DEMO_OWNER_USER', 'PS_DEMO_OWNER_PASSWORD', 'CI',
+    'TZ']);   // API-15 PS-H14: zona horaria del proceso de la app (no es secreto); el E2E la fija en America/Guatemala para revelar desfases de fecha
   const unknown = Object.keys(env).filter((k) => !allowed.has(k));
   if (unknown.length) fail(`Variable no permitida en el entorno de pruebas: ${unknown.join(', ')}`);
   if (new Set([env.AUTH_SECRET, env.DB_PASSWORD, env.PORTAL_CREDENTIALS_KEY, env.PS06A_WORKER_PASSWORD, env.PS06A_APP_PASSWORD]).size !== 5) fail('Los cinco secretos deben ser distintos.');
