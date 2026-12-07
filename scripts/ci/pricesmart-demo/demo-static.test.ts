@@ -25,11 +25,18 @@ describe("API-12 DDL y colección", () => {
   });
   it("la colección Postman es ejecutable, firma con la clave del ENTORNO (no escrita en el repositorio) y cubre POST, GET, idempotencia, aislamiento, cancelación y 401", () => {
     const text = read("docs/integraciones/pricesmart/api12/postman_collection.json"); const col = JSON.parse(text);
-    expect(col.item).toHaveLength(9);   // 7 del contrato de laboratorio + 2 del contrato recibido (API-15) expect(text).toContain("pm.environment.get('labKey')"); expect(text).not.toMatch(/"labKey"\s*:\s*"[0-9a-f]{16,}/);
+    expect(col.item).toHaveLength(17);   // 7 del contrato de laboratorio + 3 del contrato recibido (API-15/16) + 7 consultas por estado expect(text).toContain("pm.environment.get('labKey')"); expect(text).not.toMatch(/"labKey"\s*:\s*"[0-9a-f]{16,}/);
     expect(col.item.map((i: { name: string }) => i.name).join("|")).toMatch(/POST[\s\S]*GET[\s\S]*idempotente[\s\S]*aislamiento[\s\S]*cancelacion[\s\S]*401/);
-    const recibidos = col.item.slice(7); expect(recibidos.map((i: { name: string }) => i.name).join("|")).toMatch(/Contrato recibido[\s\S]*202[\s\S]*Contrato recibido[\s\S]*400/);
+    const recibidos = col.item.slice(7, 10); expect(recibidos.map((i: { name: string }) => i.name).join("|")).toMatch(/Contrato recibido[\s\S]*202[\s\S]*Contrato recibido[\s\S]*400/);
     for (const campo of ["clubId", "contactInfo", "phone_number", "latitude", "longitude", "orderId", "typeDelivery", "deliveryWindowTime", "endWindowTime"]) expect(recibidos[0].request.body.raw, campo).toContain(`"${campo}"`);
-    expect(recibidos[1].request.body.raw).toContain("SAME_DAY/NEXT_DAY");   // el literal compuesto sigue sin aceptarse (pendiente de PriceSmart)
+    expect(recibidos[2].request.body.raw).toContain("SAME_DAY/NEXT_DAY");   // el literal compuesto sigue sin aceptarse (pendiente de PriceSmart)
+    // H20 (API-16): la prueba NEGATIVA usa solo variables locales y NUNCA escribe variables de colección (no pisa la última orden válida); la orden válida usa sus propias variables.
+    const guion = (i: { event: { script: { exec: string[] } }[] }) => i.event.flatMap((e) => e.script.exec).join("\n");
+    expect(guion(recibidos[2] as never)).not.toMatch(/collectionVariables\.set/);
+    expect(guion(recibidos[0] as never)).toMatch(/collectionVariables\.set\('receivedOrderId'/); expect(guion(recibidos[0] as never)).not.toMatch(/collectionVariables\.set\('(externalOrderId|deliveryDate)'/);
+    for (const i of col.item.slice(10)) expect(guion(i), i.name).not.toMatch(/collectionVariables\.set/);   // las consultas por estado solo leen
+    const estados = col.item.slice(10).map((i: { name: string }) => i.name).join("|");
+    for (const e of ["IN_REVIEW", "SCHEDULED", "LOADED", "IN_TRANSIT", "CLOSED_ADMINISTRATIVE", "REVIEW_REQUIRED", "CANCELLED"]) expect(estados).toContain(e);
   });
   it("el arnés se niega a usarse fuera del sandbox: la app solo recibe la bandera de laboratorio desde demo.mjs", () => {
     const demo = read("scripts/ci/pricesmart-demo/demo.mjs");

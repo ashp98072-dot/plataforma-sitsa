@@ -2,7 +2,7 @@ import { readFileSync } from "node:fs";
 import { runInNewContext } from "node:vm";
 import ts from "typescript";
 import { describe, expect, it, vi } from "vitest";
-import { perteneceAlTableroProgramacion } from "./programacion-client";
+import { esEnRutaSinLlegada, perteneceAlTableroProgramacion } from "./programacion-client";
 import ProgramacionPage from "./page";
 import { tieneAuxiliaresVista, tienePilotoVista } from "@/lib/tms/programacion-personal-vista";
 
@@ -45,7 +45,7 @@ function visibles(overrides: Record<string, unknown> = {}) {
   const enRango = evaluar(callback("enRango"), { ...ctx, planes, perteneceAlTableroProgramacion })();
   return evaluar(callback("visibles"), {
     ...ctx, baseFiltroRapido: ctx.filtroRapido === "PendienteCierre" ? [planes[0], planes[1], planes[4]] : enRango,
-    tieneAuxiliaresVista, tienePilotoVista,
+    tieneAuxiliaresVista, tienePilotoVista, esEnRutaSinLlegada,
   })() as typeof planes;
 }
 
@@ -63,6 +63,11 @@ describe("Programación Rango — funciones reales de la pantalla", () => {
     [{ errorRango: "Desde posterior a Hasta" }, []],
   ])("respeta rango/filtros %j", (filtros, ids) => {
     expect(visibles(filtros).map((p) => p.id)).toEqual(ids);
+  });
+  it("API-16 H23: el filtro «En ruta» NO incluye el viaje que ya llegó (En ruta + pendiente de cierre): ese solo es «Pendiente de cierre»", () => {
+    const enCamino = planes[2]; const yaLlego = { ...planes[2], id: 7, pendiente_cierre: 1 };
+    const r = evaluar(callback("visibles"), { ...defaults, filtroRapido: "En ruta", baseFiltroRapido: [enCamino, yaLlego], tieneAuxiliaresVista, tienePilotoVista, esEnRutaSinLlegada })() as typeof planes;
+    expect(r.map((p) => p.id)).toEqual([3]);
   });
   it("conserva Propio, Tercerizado y vehículo solicitado sin alterar filas", () => {
     expect(visibles()[0]).toBe(planes[0]);

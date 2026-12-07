@@ -265,6 +265,8 @@ describe("Personal sintético adicional (herramienta add-personal) y recorrido d
     const JPEG = Buffer.from("/9j/4AAQSkZJRgABAQEASABIAAD/2wBDAP//////////////////////////////////////////////////////////////////////////////////////wgALCAABAAEBAREA/8QAFBABAAAAAAAAAAAAAAAAAAAAAP/aAAgBAQABPxA=", "base64");
     const form = new FormData(); form.set("tipo", "producto"); form.set("paradaId", String(entrega!.id)); form.set("latitud", "14.6349"); form.set("longitud", "-90.5069"); form.append("files", new Blob([JPEG], { type: "image/jpeg" }), "ev_sintetica.jpg");
     expect((await fetch(`${BASE}/api/portal/viajes/${viajeId}/evidencias`, { method: "POST", headers: { cookie: pc }, body: form })).status).toBe(200);
+    const conf = await fetch(`${BASE}/api/portal/viajes/${viajeId}/paradas/${entrega!.id}/confirmar`, { method: "POST", headers: { cookie: pc, "content-type": "application/json" }, body: JSON.stringify({ resultado: "ENTREGADA_POR_PILOTO" }) });
+    expect([200, 201], await conf.text()).toContain(conf.status);
     const llegada = (body: Row) => fetch(`${BASE}/api/portal/viajes`, { method: "POST", headers: { cookie: pc, "content-type": "application/json" }, body: JSON.stringify({ accion: "llegada", viajeId, kmLlegada: 530, ...body }) });
     const lejos = await llegada({ latitud: 0, longitud: 0 }); expect(lejos.status, "fuera de la geocerca sintética no se puede llegar").toBe(409);
     expect((await ctx.rows("SELECT estado FROM flota_viajes WHERE id = ?", [viajeId]))[0].estado).toBe("abierto");
@@ -273,7 +275,26 @@ describe("Personal sintético adicional (herramienta add-personal) y recorrido d
     // La llegada del piloto NO cierra ni entrega el servicio: el plan sigue «En ruta» hasta el cierre administrativo (que exige el reporte/liquidación, NO ejercitado aquí) y la API no confirma entrega.
     expect((await ctx.rows("SELECT estado FROM tms_planes_viaje WHERE id = ?", [planId]))[0].estado).toBe("En ruta");
     expect((await get("a", ref)).json).toMatchObject({ proposedStatus: "IN_TRANSIT", confirmsDelivery: false });
-  }, 240000);
+
+    // ---- Cierre ADMINISTRATIVO (Operaciones): separado del cierre técnico (llegada del piloto), de la confirmación del piloto y de la aceptación oficial de PriceSmart (D13). ----
+    const cerrar = () => app("POST", `/api/empresas/{slug}/tms/planes/${planId}/cerrar`, {});
+    const sinTarifa = await cerrar(); expect([400, 409, 422], JSON.stringify(sinTarifa.json)).toContain(sinTarifa.status);   // H24/H25: sin tarifa GUARDADA no se cierra
+    expect((await ctx.rows("SELECT estado FROM tms_planes_viaje WHERE id = ?", [planId]))[0].estado).toBe("En ruta");
+    const tarifa = await app("PATCH", "/api/empresas/{slug}/tms/planes", { id: planId, tarifaComercial: 1250 }); expect(tarifa.status, JSON.stringify(tarifa.json)).toBe(200);
+    expect(Number((await ctx.rows("SELECT tarifa_comercial t FROM tms_planes_viaje WHERE id = ?", [planId]))[0].t)).toBe(1250);   // lo persistido, no lo editado en pantalla
+    const sinReporte = await cerrar(); expect([400, 409, 422]).toContain(sinReporte.status); expect(JSON.stringify(sinReporte.json)).toMatch(/reporte/i);   // con tarifa pero sin reporte recibido tampoco
+    const reporte = await app("POST", `/api/empresas/{slug}/tms/planes/${planId}/reporte-recibido`, {}); expect([200, 201], JSON.stringify(reporte.json)).toContain(reporte.status);
+    const cierre = await cerrar(); expect(cierre.status, JSON.stringify(cierre.json)).toBe(200);
+    expect((await ctx.rows("SELECT estado FROM tms_planes_viaje WHERE id = ?", [planId]))[0].estado).toBe("Cerrado");
+    const final = (await get("a", ref)).json;
+    expect(final).toMatchObject({ proposedStatus: "CLOSED_ADMINISTRATIVE", confirmsDelivery: false });
+    expect(final.deliveryEvidence, JSON.stringify(final)).toMatchObject({ level: "PILOT_CONFIRMED_ALL", deliveryStops: 1, pilotConfirmed: 1, officialAcceptance: "NOT_ACCEPTED_BY_PRICESMART", confirmsDelivery: false, publishable: false, blockedBy: ["D13_PENDING"] });
+    // H23 (API): el listado de «solo cerrados» incluye el viaje; el de «sin cerrar» no. Un viaje CERRADO con fecha FUTURA (inicio anticipado, H18) queda fuera de un rango que termina hoy, y aparece al cubrir su fecha.
+    const lista = async (q: string) => (((await app("GET", `/api/empresas/{slug}/tms/reportes/viajes?${q}`)).json.planes ?? []) as Row[]).map((p) => Number(p.id));
+    expect(await lista(`planId=${planId}&soloCerrados=1`)).toContain(planId); expect(await lista(`planId=${planId}&soloSinCerrar=1`)).not.toContain(planId);
+    expect(await lista(`soloCerrados=1&fechaDesde=${day(-30)}&fechaHasta=${day(0)}`), "rango que termina hoy no cubre un viaje con fecha futura").not.toContain(planId);
+    expect(await lista(`soloCerrados=1&fechaDesde=${day(-30)}&fechaHasta=${day(4)}`)).toContain(planId);
+  }, 300000);
 });
 
 // ================== Contrato recibido de PriceSmart (API-15) ==================
@@ -306,6 +327,17 @@ describe("Contrato recibido (API-15): recepción real, traducción al TMS, idemp
     let g = await get("a", id); for (let i = 0; i < 60 && g.json.proposedStatus !== "REVIEW_REQUIRED"; i++) { await sleep(500); g = await get("a", id); }
     expect(g.json, JSON.stringify(g.json)).toMatchObject({ proposedStatus: "REVIEW_REQUIRED", confirmsDelivery: false, tms: { linked: false, linkIssue: { code: "REJECTED_BY_TMS" } } });
     expect(Number((await ctx.rows("SELECT COUNT(*) n FROM tms_solicitudes_cliente WHERE empresa_id = ? AND referencia_cliente = ?", [empresas.a.empresaId, id]))[0].n)).toBe(0);
+  });
+  it("RC.4b PS-H14 (reintentos y reconocimiento) con la app en TZ America/Guatemala: las horas de la bandeja coinciden EXACTAMENTE con el instante UTC guardado (sin +6 h) y el reconocimiento queda en la hora real", async () => {
+    const id = uid(); expect((await post("a", id, receivedOrder(id, { deliveryWindowTime: "2024-10-21T13:00:00Z", endWindowTime: "2024-10-21T14:00:00Z" }))).status).toBe(202);
+    let g = await get("a", id); for (let i = 0; i < 60 && g.json.proposedStatus !== "REVIEW_REQUIRED"; i++) { await sleep(500); g = await get("a", id); }
+    const pend = async () => ((await bandeja()) as unknown as { pendientes: Row[] }).pendientes.find((p) => p.referencia === id);
+    const verdad = async () => (await ctx.rows("SELECT HEX(order_id) hid, DATE_FORMAT(next_attempt_at, '%Y-%m-%dT%H:%i:%s.%fZ') prox, DATE_FORMAT(ack_at, '%Y-%m-%dT%H:%i:%s.%fZ') ack FROM ps_api13_link_jobs WHERE empresa_id = ? AND external_order_id = ?", [empresas.a.empresaId, id]))[0];
+    let p = await pend(); expect(p, "la vinculación fallida aparece como pendiente").toBeTruthy(); let v = await verdad();
+    expect(p!.proximoIntento ?? null).toBe(v.prox ?? null); expect(p!.reconocidoEn ?? null).toBeNull();
+    const rec = await app("POST", "/api/empresas/{slug}/tms/solicitudes-clientes/pricesmart/reconocer", { id: String(p!.id) }); expect(rec.status, JSON.stringify(rec.json)).toBe(200);
+    p = await pend(); v = await verdad(); expect(v.ack).toBeTruthy(); expect(p!.reconocidoEn).toBe(v.ack);   // misma marca UTC guardada, sin desplazamiento
+    expect(Math.abs(Date.parse(String(p!.reconocidoEn)) - Date.now()), "el reconocimiento es de AHORA (UTC real), no ±6 h").toBeLessThan(5 * 60_000);
   });
   it("RC.5 aislamiento: la orden recibida de la empresa A no se puede consultar con la credencial de la empresa B y su solicitud solo existe en A", async () => {
     const id = uid(); expect((await post("a", id, receivedOrder(id))).status).toBe(202); await solicitudOf(id);

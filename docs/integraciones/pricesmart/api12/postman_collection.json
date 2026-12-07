@@ -18,11 +18,43 @@
       "value": ""
     },
     {
-      "key": "windowStart",
+      "key": "receivedOrderId",
       "value": ""
     },
     {
-      "key": "windowEnd",
+      "key": "receivedWindowStart",
+      "value": ""
+    },
+    {
+      "key": "receivedWindowEnd",
+      "value": ""
+    },
+    {
+      "key": "orderIdEstado_IN_REVIEW",
+      "value": ""
+    },
+    {
+      "key": "orderIdEstado_SCHEDULED",
+      "value": ""
+    },
+    {
+      "key": "orderIdEstado_LOADED",
+      "value": ""
+    },
+    {
+      "key": "orderIdEstado_IN_TRANSIT",
+      "value": ""
+    },
+    {
+      "key": "orderIdEstado_CLOSED_ADMINISTRATIVE",
+      "value": ""
+    },
+    {
+      "key": "orderIdEstado_REVIEW_REQUIRED",
+      "value": ""
+    },
+    {
+      "key": "orderIdEstado_CANCELLED",
       "value": ""
     }
   ],
@@ -507,11 +539,13 @@
           "script": {
             "type": "text/javascript",
             "exec": [
+              "// Variables propias de la ORDEN RECIBIDA VÁLIDA (receivedOrderId/receivedWindowStart/End): ningún otro ítem las reescribe.",
               "pm.variables.set('keyId', 'a'); pm.variables.set('op', 'orders:create');",
-              "pm.collectionVariables.set('externalOrderId', 'PM' + Math.random().toString(36).slice(2, 10));",
-              "const d = new Date(); d.setDate(d.getDate() + 3); pm.collectionVariables.set('deliveryDate', d.toISOString().slice(0, 10));",
-              "const s = new Date(); s.setUTCDate(s.getUTCDate() + 3); s.setUTCHours(13,0,0,0); const e = new Date(s.getTime() + 3600000); pm.collectionVariables.set('windowStart', s.toISOString().replace('.000Z','Z')); pm.collectionVariables.set('windowEnd', e.toISOString().replace('.000Z','Z')); pm.variables.set('windowStart', pm.collectionVariables.get('windowStart')); pm.variables.set('windowEnd', pm.collectionVariables.get('windowEnd'));",
-              "pm.variables.set('externalOrderId', pm.collectionVariables.get('externalOrderId')); pm.variables.set('deliveryDate', pm.collectionVariables.get('deliveryDate'));",
+              "const s = new Date(); s.setUTCDate(s.getUTCDate() + 3); s.setUTCHours(13, 0, 0, 0); const e = new Date(s.getTime() + 3600000);",
+              "const ws = s.toISOString().replace('.000Z', 'Z'), we = e.toISOString().replace('.000Z', 'Z');",
+              "pm.collectionVariables.set('receivedOrderId', 'PM' + Math.random().toString(36).slice(2, 12)); pm.collectionVariables.set('receivedWindowStart', ws); pm.collectionVariables.set('receivedWindowEnd', we);",
+              "pm.variables.set('receivedOrderId', pm.collectionVariables.get('receivedOrderId')); pm.variables.set('receivedWindowStart', ws); pm.variables.set('receivedWindowEnd', we);",
+              "pm.variables.set('externalOrderId', pm.collectionVariables.get('receivedOrderId'));",
               "// --- firma de laboratorio (se ejecuta DESPUÉS de fijar variables de este request) ---",
               "// LABORATORIO: firma de prueba (HMAC con la clave del run). NO es el mecanismo M2M definitivo (D02 pendiente).",
               "const keyId = pm.variables.get('keyId');",
@@ -536,7 +570,7 @@
           "script": {
             "type": "text/javascript",
             "exec": [
-              "// CONTRATO RECIBIDO de PriceSmart (API-15). Campos y nombres tal como llegaron; typeDelivery individual SAME_DAY o NEXT_DAY (el literal compuesto del ejemplo está PENDIENTE de confirmar).",
+              "// CONTRATO RECIBIDO de PriceSmart (API-15): nombres tal como llegaron; typeDelivery individual SAME_DAY o NEXT_DAY (el literal compuesto del ejemplo está PENDIENTE de confirmar).",
               "pm.test('202 Accepted', function () { pm.response.to.have.status(202); });",
               "const j = pm.response.json();",
               "pm.test('recibo de la orden enviada (orderId = externalOrderId), RECEIVED/PENDING', function () { pm.expect(j.externalOrderId).to.eql(pm.variables.get('externalOrderId')); pm.expect(j.provisionalStatus).to.eql('RECEIVED'); pm.expect(j.processingStatus).to.eql('PENDING'); });",
@@ -572,23 +606,21 @@
         },
         "body": {
           "mode": "raw",
-          "raw": "{\n  \"clubId\": \"{{club}}\",\n  \"contactInfo\": {\n    \"address\": \"Avenida Ficticia 12-34, Zona 10, Ciudad de Guatemala\",\n    \"name\": \"Club Ficticio Zona 10\",\n    \"phone_number\": \"+502 5555-0100\"\n  },\n  \"latitude\": 14.6349,\n  \"longitude\": -90.5069,\n  \"orderId\": \"{{externalOrderId}}\",\n  \"typeDelivery\": \"SAME_DAY\",\n  \"deliveryWindowTime\": \"{{windowStart}}\",\n  \"endWindowTime\": \"{{windowEnd}}\"\n}"
+          "raw": "{\n  \"clubId\": \"{{club}}\",\n  \"contactInfo\": {\n    \"address\": \"Avenida Ficticia 12-34, Zona 10, Ciudad de Guatemala\",\n    \"name\": \"Club Ficticio Zona 10\",\n    \"phone_number\": \"+502 5555-0100\"\n  },\n  \"latitude\": 14.6349,\n  \"longitude\": -90.5069,\n  \"orderId\": \"{{receivedOrderId}}\",\n  \"typeDelivery\": \"SAME_DAY\",\n  \"deliveryWindowTime\": \"{{receivedWindowStart}}\",\n  \"endWindowTime\": \"{{receivedWindowEnd}}\"\n}"
         }
       }
     },
     {
-      "name": "9 - Contrato recibido: typeDelivery compuesto 'SAME_DAY/NEXT_DAY' (pendiente de confirmar) -> 400",
+      "name": "8b - Contrato recibido: consultar la orden recibida -> RECEIVED",
       "event": [
         {
           "listen": "prerequest",
           "script": {
             "type": "text/javascript",
             "exec": [
-              "pm.variables.set('keyId', 'a'); pm.variables.set('op', 'orders:create');",
-              "pm.collectionVariables.set('externalOrderId', 'PM' + Math.random().toString(36).slice(2, 10));",
-              "const d = new Date(); d.setDate(d.getDate() + 3); pm.collectionVariables.set('deliveryDate', d.toISOString().slice(0, 10));",
-              "const s = new Date(); s.setUTCDate(s.getUTCDate() + 3); s.setUTCHours(13,0,0,0); const e = new Date(s.getTime() + 3600000); pm.collectionVariables.set('windowStart', s.toISOString().replace('.000Z','Z')); pm.collectionVariables.set('windowEnd', e.toISOString().replace('.000Z','Z')); pm.variables.set('windowStart', pm.collectionVariables.get('windowStart')); pm.variables.set('windowEnd', pm.collectionVariables.get('windowEnd'));",
-              "pm.variables.set('externalOrderId', pm.collectionVariables.get('externalOrderId')); pm.variables.set('deliveryDate', pm.collectionVariables.get('deliveryDate'));",
+              "pm.variables.set('keyId', 'a'); pm.variables.set('op', 'orders:read');",
+              "pm.variables.set('externalOrderId', pm.collectionVariables.get('receivedOrderId') || '');",
+              "pm.variables.set('receivedOrderId', pm.collectionVariables.get('receivedOrderId') || '');",
               "// --- firma de laboratorio (se ejecuta DESPUÉS de fijar variables de este request) ---",
               "// LABORATORIO: firma de prueba (HMAC con la clave del run). NO es el mecanismo M2M definitivo (D02 pendiente).",
               "const keyId = pm.variables.get('keyId');",
@@ -613,7 +645,77 @@
           "script": {
             "type": "text/javascript",
             "exec": [
-              "// typeDelivery compuesto 'SAME_DAY/NEXT_DAY' NO se acepta hasta que PriceSmart confirme el literal: se rechaza con 400 sin guardar nada.",
+              "pm.test('200 OK', function () { pm.response.to.have.status(200); });",
+              "const j = pm.response.json();",
+              "pm.test('la orden recibida consulta como RECEIVED y nunca confirma entrega', function () { pm.expect(j.externalOrderId).to.eql(pm.variables.get('externalOrderId')); pm.expect(j.proposedStatus).to.eql('RECEIVED'); pm.expect(j.confirmsDelivery).to.eql(false); });"
+            ]
+          }
+        }
+      ],
+      "request": {
+        "method": "GET",
+        "header": [
+          {
+            "key": "Accept",
+            "value": "application/json"
+          }
+        ],
+        "url": {
+          "raw": "{{baseUrl}}/api/integrations/pricesmart/v1/orders/{{receivedOrderId}}",
+          "host": [
+            "{{baseUrl}}"
+          ],
+          "path": [
+            "api",
+            "integrations",
+            "pricesmart",
+            "v1",
+            "orders",
+            "{{receivedOrderId}}"
+          ]
+        }
+      }
+    },
+    {
+      "name": "9 - Contrato recibido: typeDelivery compuesto 'SAME_DAY/NEXT_DAY' (pendiente de confirmar) -> 400 (variables propias)",
+      "event": [
+        {
+          "listen": "prerequest",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "// PRUEBA NEGATIVA: usa SOLO variables locales (pm.variables); NO escribe ninguna variable de colección, para no pisar la última orden válida (H20).",
+              "pm.variables.set('keyId', 'a'); pm.variables.set('op', 'orders:create');",
+              "const s = new Date(); s.setUTCDate(s.getUTCDate() + 3); s.setUTCHours(13, 0, 0, 0); const e = new Date(s.getTime() + 3600000);",
+              "const ws = s.toISOString().replace('.000Z', 'Z'), we = e.toISOString().replace('.000Z', 'Z');",
+              "const neg = 'NEG' + Math.random().toString(36).slice(2, 10);",
+              "pm.variables.set('negOrderId', neg); pm.variables.set('negWindowStart', ws); pm.variables.set('negWindowEnd', we);",
+              "pm.variables.set('externalOrderId', neg);",
+              "// --- firma de laboratorio (se ejecuta DESPUÉS de fijar variables de este request) ---",
+              "// LABORATORIO: firma de prueba (HMAC con la clave del run). NO es el mecanismo M2M definitivo (D02 pendiente).",
+              "const keyId = pm.variables.get('keyId');",
+              "if (!keyId) { return; }",
+              "const op = pm.variables.get('op');",
+              "const extId = pm.variables.get('externalOrderId');",
+              "const tenants = { a: pm.environment.get('tenantA'), b: pm.environment.get('tenantB'), ghost: pm.environment.get('tenantA') };",
+              "const raw = pm.request.body && pm.request.body.raw ? pm.variables.replaceIn(pm.request.body.raw) : '';",
+              "if (pm.request.body && pm.request.body.raw) { pm.request.body.raw = raw; }",
+              "const ns = JSON.stringify(['api03', 'sandbox', Number(tenants[keyId]), 1, pm.environment.get('integrationId')]);",
+              "const digest = CryptoJS.SHA256(JSON.stringify(['api03-request-v1', op, ns, pm.environment.get('club'), extId, CryptoJS.SHA256(raw).toString()])).toString();",
+              "const now = Date.now();",
+              "const proof = { id: 'pm' + Math.random().toString(36).slice(2) + now, issuedAtMs: now, expiresAtMs: now + 60000, bindingDigest: digest };",
+              "const b64 = CryptoJS.enc.Base64.stringify(CryptoJS.enc.Utf8.parse(JSON.stringify({ k: keyId, proof: proof }))).replace(/\\+/g, '-').replace(/\\//g, '_').replace(/=+$/, '');",
+              "const sig = CryptoJS.HmacSHA256('api12-lab:' + b64, pm.environment.get('labKey')).toString();",
+              "pm.request.headers.upsert({ key: 'x-lab-evidence', value: b64 + '.' + sig });"
+            ]
+          }
+        },
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "// typeDelivery compuesto 'SAME_DAY/NEXT_DAY' NO se acepta hasta que PriceSmart confirme el literal: 400 sin guardar nada.",
               "pm.test('400 por typeDelivery no confirmado', function () { pm.response.to.have.status(400); });"
             ]
           }
@@ -646,7 +748,484 @@
         },
         "body": {
           "mode": "raw",
-          "raw": "{\n  \"clubId\": \"{{club}}\",\n  \"contactInfo\": {\n    \"address\": \"Avenida Ficticia 12-34, Zona 10, Ciudad de Guatemala\",\n    \"name\": \"Club Ficticio Zona 10\",\n    \"phone_number\": \"+502 5555-0100\"\n  },\n  \"latitude\": 14.6349,\n  \"longitude\": -90.5069,\n  \"orderId\": \"{{externalOrderId}}\",\n  \"typeDelivery\": \"SAME_DAY/NEXT_DAY\",\n  \"deliveryWindowTime\": \"{{windowStart}}\",\n  \"endWindowTime\": \"{{windowEnd}}\"\n}"
+          "raw": "{\n  \"clubId\": \"{{club}}\",\n  \"contactInfo\": {\n    \"address\": \"Avenida Ficticia 12-34, Zona 10, Ciudad de Guatemala\",\n    \"name\": \"Club Ficticio Zona 10\",\n    \"phone_number\": \"+502 5555-0100\"\n  },\n  \"latitude\": 14.6349,\n  \"longitude\": -90.5069,\n  \"orderId\": \"{{negOrderId}}\",\n  \"typeDelivery\": \"SAME_DAY/NEXT_DAY\",\n  \"deliveryWindowTime\": \"{{negWindowStart}}\",\n  \"endWindowTime\": \"{{negWindowEnd}}\"\n}"
+        }
+      }
+    },
+    {
+      "name": "10.1 - Consulta por estado operativo: IN_REVIEW (en revisión)",
+      "event": [
+        {
+          "listen": "prerequest",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "// Consulta por estado: define la variable de colección orderIdEstado_IN_REVIEW con el orderId de una orden que YA esté en ese estado (se avanza desde el TMS/portal; Postman no cambia estados). Sin valor, el ítem se omite.",
+              "pm.variables.set('keyId', 'a'); pm.variables.set('op', 'orders:read');",
+              "pm.variables.set('externalOrderId', pm.collectionVariables.get('orderIdEstado_IN_REVIEW') || '');",
+              "pm.variables.set('orderIdEstado_IN_REVIEW', pm.collectionVariables.get('orderIdEstado_IN_REVIEW') || '');",
+              "// --- firma de laboratorio (se ejecuta DESPUÉS de fijar variables de este request) ---",
+              "// LABORATORIO: firma de prueba (HMAC con la clave del run). NO es el mecanismo M2M definitivo (D02 pendiente).",
+              "const keyId = pm.variables.get('keyId');",
+              "if (!keyId) { return; }",
+              "const op = pm.variables.get('op');",
+              "const extId = pm.variables.get('externalOrderId');",
+              "const tenants = { a: pm.environment.get('tenantA'), b: pm.environment.get('tenantB'), ghost: pm.environment.get('tenantA') };",
+              "const raw = pm.request.body && pm.request.body.raw ? pm.variables.replaceIn(pm.request.body.raw) : '';",
+              "if (pm.request.body && pm.request.body.raw) { pm.request.body.raw = raw; }",
+              "const ns = JSON.stringify(['api03', 'sandbox', Number(tenants[keyId]), 1, pm.environment.get('integrationId')]);",
+              "const digest = CryptoJS.SHA256(JSON.stringify(['api03-request-v1', op, ns, pm.environment.get('club'), extId, CryptoJS.SHA256(raw).toString()])).toString();",
+              "const now = Date.now();",
+              "const proof = { id: 'pm' + Math.random().toString(36).slice(2) + now, issuedAtMs: now, expiresAtMs: now + 60000, bindingDigest: digest };",
+              "const b64 = CryptoJS.enc.Base64.stringify(CryptoJS.enc.Utf8.parse(JSON.stringify({ k: keyId, proof: proof }))).replace(/\\+/g, '-').replace(/\\//g, '_').replace(/=+$/, '');",
+              "const sig = CryptoJS.HmacSHA256('api12-lab:' + b64, pm.environment.get('labKey')).toString();",
+              "pm.request.headers.upsert({ key: 'x-lab-evidence', value: b64 + '.' + sig });"
+            ]
+          }
+        },
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "if (!pm.variables.get('externalOrderId')) { pm.test.skip('Sin orderId definido en la variable orderIdEstado_IN_REVIEW: ítem omitido'); return; }",
+              "pm.test('200 OK', function () { pm.response.to.have.status(200); });",
+              "const j = pm.response.json();",
+              "pm.test('estado propuesto IN_REVIEW (provisional, D08 pendiente) y nunca confirma entrega (D13)', function () { pm.expect(j.proposedStatus).to.eql('IN_REVIEW'); pm.expect(j.confirmsDelivery).to.eql(false); });"
+            ]
+          }
+        }
+      ],
+      "request": {
+        "method": "GET",
+        "header": [
+          {
+            "key": "Accept",
+            "value": "application/json"
+          }
+        ],
+        "url": {
+          "raw": "{{baseUrl}}/api/integrations/pricesmart/v1/orders/{{orderIdEstado_IN_REVIEW}}",
+          "host": [
+            "{{baseUrl}}"
+          ],
+          "path": [
+            "api",
+            "integrations",
+            "pricesmart",
+            "v1",
+            "orders",
+            "{{orderIdEstado_IN_REVIEW}}"
+          ]
+        }
+      }
+    },
+    {
+      "name": "10.2 - Consulta por estado operativo: SCHEDULED (programada)",
+      "event": [
+        {
+          "listen": "prerequest",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "// Consulta por estado: define la variable de colección orderIdEstado_SCHEDULED con el orderId de una orden que YA esté en ese estado (se avanza desde el TMS/portal; Postman no cambia estados). Sin valor, el ítem se omite.",
+              "pm.variables.set('keyId', 'a'); pm.variables.set('op', 'orders:read');",
+              "pm.variables.set('externalOrderId', pm.collectionVariables.get('orderIdEstado_SCHEDULED') || '');",
+              "pm.variables.set('orderIdEstado_SCHEDULED', pm.collectionVariables.get('orderIdEstado_SCHEDULED') || '');",
+              "// --- firma de laboratorio (se ejecuta DESPUÉS de fijar variables de este request) ---",
+              "// LABORATORIO: firma de prueba (HMAC con la clave del run). NO es el mecanismo M2M definitivo (D02 pendiente).",
+              "const keyId = pm.variables.get('keyId');",
+              "if (!keyId) { return; }",
+              "const op = pm.variables.get('op');",
+              "const extId = pm.variables.get('externalOrderId');",
+              "const tenants = { a: pm.environment.get('tenantA'), b: pm.environment.get('tenantB'), ghost: pm.environment.get('tenantA') };",
+              "const raw = pm.request.body && pm.request.body.raw ? pm.variables.replaceIn(pm.request.body.raw) : '';",
+              "if (pm.request.body && pm.request.body.raw) { pm.request.body.raw = raw; }",
+              "const ns = JSON.stringify(['api03', 'sandbox', Number(tenants[keyId]), 1, pm.environment.get('integrationId')]);",
+              "const digest = CryptoJS.SHA256(JSON.stringify(['api03-request-v1', op, ns, pm.environment.get('club'), extId, CryptoJS.SHA256(raw).toString()])).toString();",
+              "const now = Date.now();",
+              "const proof = { id: 'pm' + Math.random().toString(36).slice(2) + now, issuedAtMs: now, expiresAtMs: now + 60000, bindingDigest: digest };",
+              "const b64 = CryptoJS.enc.Base64.stringify(CryptoJS.enc.Utf8.parse(JSON.stringify({ k: keyId, proof: proof }))).replace(/\\+/g, '-').replace(/\\//g, '_').replace(/=+$/, '');",
+              "const sig = CryptoJS.HmacSHA256('api12-lab:' + b64, pm.environment.get('labKey')).toString();",
+              "pm.request.headers.upsert({ key: 'x-lab-evidence', value: b64 + '.' + sig });"
+            ]
+          }
+        },
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "if (!pm.variables.get('externalOrderId')) { pm.test.skip('Sin orderId definido en la variable orderIdEstado_SCHEDULED: ítem omitido'); return; }",
+              "pm.test('200 OK', function () { pm.response.to.have.status(200); });",
+              "const j = pm.response.json();",
+              "pm.test('estado propuesto SCHEDULED (provisional, D08 pendiente) y nunca confirma entrega (D13)', function () { pm.expect(j.proposedStatus).to.eql('SCHEDULED'); pm.expect(j.confirmsDelivery).to.eql(false); });"
+            ]
+          }
+        }
+      ],
+      "request": {
+        "method": "GET",
+        "header": [
+          {
+            "key": "Accept",
+            "value": "application/json"
+          }
+        ],
+        "url": {
+          "raw": "{{baseUrl}}/api/integrations/pricesmart/v1/orders/{{orderIdEstado_SCHEDULED}}",
+          "host": [
+            "{{baseUrl}}"
+          ],
+          "path": [
+            "api",
+            "integrations",
+            "pricesmart",
+            "v1",
+            "orders",
+            "{{orderIdEstado_SCHEDULED}}"
+          ]
+        }
+      }
+    },
+    {
+      "name": "10.3 - Consulta por estado operativo: LOADED (cargada)",
+      "event": [
+        {
+          "listen": "prerequest",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "// Consulta por estado: define la variable de colección orderIdEstado_LOADED con el orderId de una orden que YA esté en ese estado (se avanza desde el TMS/portal; Postman no cambia estados). Sin valor, el ítem se omite.",
+              "pm.variables.set('keyId', 'a'); pm.variables.set('op', 'orders:read');",
+              "pm.variables.set('externalOrderId', pm.collectionVariables.get('orderIdEstado_LOADED') || '');",
+              "pm.variables.set('orderIdEstado_LOADED', pm.collectionVariables.get('orderIdEstado_LOADED') || '');",
+              "// --- firma de laboratorio (se ejecuta DESPUÉS de fijar variables de este request) ---",
+              "// LABORATORIO: firma de prueba (HMAC con la clave del run). NO es el mecanismo M2M definitivo (D02 pendiente).",
+              "const keyId = pm.variables.get('keyId');",
+              "if (!keyId) { return; }",
+              "const op = pm.variables.get('op');",
+              "const extId = pm.variables.get('externalOrderId');",
+              "const tenants = { a: pm.environment.get('tenantA'), b: pm.environment.get('tenantB'), ghost: pm.environment.get('tenantA') };",
+              "const raw = pm.request.body && pm.request.body.raw ? pm.variables.replaceIn(pm.request.body.raw) : '';",
+              "if (pm.request.body && pm.request.body.raw) { pm.request.body.raw = raw; }",
+              "const ns = JSON.stringify(['api03', 'sandbox', Number(tenants[keyId]), 1, pm.environment.get('integrationId')]);",
+              "const digest = CryptoJS.SHA256(JSON.stringify(['api03-request-v1', op, ns, pm.environment.get('club'), extId, CryptoJS.SHA256(raw).toString()])).toString();",
+              "const now = Date.now();",
+              "const proof = { id: 'pm' + Math.random().toString(36).slice(2) + now, issuedAtMs: now, expiresAtMs: now + 60000, bindingDigest: digest };",
+              "const b64 = CryptoJS.enc.Base64.stringify(CryptoJS.enc.Utf8.parse(JSON.stringify({ k: keyId, proof: proof }))).replace(/\\+/g, '-').replace(/\\//g, '_').replace(/=+$/, '');",
+              "const sig = CryptoJS.HmacSHA256('api12-lab:' + b64, pm.environment.get('labKey')).toString();",
+              "pm.request.headers.upsert({ key: 'x-lab-evidence', value: b64 + '.' + sig });"
+            ]
+          }
+        },
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "if (!pm.variables.get('externalOrderId')) { pm.test.skip('Sin orderId definido en la variable orderIdEstado_LOADED: ítem omitido'); return; }",
+              "pm.test('200 OK', function () { pm.response.to.have.status(200); });",
+              "const j = pm.response.json();",
+              "pm.test('estado propuesto LOADED (provisional, D08 pendiente) y nunca confirma entrega (D13)', function () { pm.expect(j.proposedStatus).to.eql('LOADED'); pm.expect(j.confirmsDelivery).to.eql(false); });"
+            ]
+          }
+        }
+      ],
+      "request": {
+        "method": "GET",
+        "header": [
+          {
+            "key": "Accept",
+            "value": "application/json"
+          }
+        ],
+        "url": {
+          "raw": "{{baseUrl}}/api/integrations/pricesmart/v1/orders/{{orderIdEstado_LOADED}}",
+          "host": [
+            "{{baseUrl}}"
+          ],
+          "path": [
+            "api",
+            "integrations",
+            "pricesmart",
+            "v1",
+            "orders",
+            "{{orderIdEstado_LOADED}}"
+          ]
+        }
+      }
+    },
+    {
+      "name": "10.4 - Consulta por estado operativo: IN_TRANSIT (en tránsito)",
+      "event": [
+        {
+          "listen": "prerequest",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "// Consulta por estado: define la variable de colección orderIdEstado_IN_TRANSIT con el orderId de una orden que YA esté en ese estado (se avanza desde el TMS/portal; Postman no cambia estados). Sin valor, el ítem se omite.",
+              "pm.variables.set('keyId', 'a'); pm.variables.set('op', 'orders:read');",
+              "pm.variables.set('externalOrderId', pm.collectionVariables.get('orderIdEstado_IN_TRANSIT') || '');",
+              "pm.variables.set('orderIdEstado_IN_TRANSIT', pm.collectionVariables.get('orderIdEstado_IN_TRANSIT') || '');",
+              "// --- firma de laboratorio (se ejecuta DESPUÉS de fijar variables de este request) ---",
+              "// LABORATORIO: firma de prueba (HMAC con la clave del run). NO es el mecanismo M2M definitivo (D02 pendiente).",
+              "const keyId = pm.variables.get('keyId');",
+              "if (!keyId) { return; }",
+              "const op = pm.variables.get('op');",
+              "const extId = pm.variables.get('externalOrderId');",
+              "const tenants = { a: pm.environment.get('tenantA'), b: pm.environment.get('tenantB'), ghost: pm.environment.get('tenantA') };",
+              "const raw = pm.request.body && pm.request.body.raw ? pm.variables.replaceIn(pm.request.body.raw) : '';",
+              "if (pm.request.body && pm.request.body.raw) { pm.request.body.raw = raw; }",
+              "const ns = JSON.stringify(['api03', 'sandbox', Number(tenants[keyId]), 1, pm.environment.get('integrationId')]);",
+              "const digest = CryptoJS.SHA256(JSON.stringify(['api03-request-v1', op, ns, pm.environment.get('club'), extId, CryptoJS.SHA256(raw).toString()])).toString();",
+              "const now = Date.now();",
+              "const proof = { id: 'pm' + Math.random().toString(36).slice(2) + now, issuedAtMs: now, expiresAtMs: now + 60000, bindingDigest: digest };",
+              "const b64 = CryptoJS.enc.Base64.stringify(CryptoJS.enc.Utf8.parse(JSON.stringify({ k: keyId, proof: proof }))).replace(/\\+/g, '-').replace(/\\//g, '_').replace(/=+$/, '');",
+              "const sig = CryptoJS.HmacSHA256('api12-lab:' + b64, pm.environment.get('labKey')).toString();",
+              "pm.request.headers.upsert({ key: 'x-lab-evidence', value: b64 + '.' + sig });"
+            ]
+          }
+        },
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "if (!pm.variables.get('externalOrderId')) { pm.test.skip('Sin orderId definido en la variable orderIdEstado_IN_TRANSIT: ítem omitido'); return; }",
+              "pm.test('200 OK', function () { pm.response.to.have.status(200); });",
+              "const j = pm.response.json();",
+              "pm.test('estado propuesto IN_TRANSIT (provisional, D08 pendiente) y nunca confirma entrega (D13)', function () { pm.expect(j.proposedStatus).to.eql('IN_TRANSIT'); pm.expect(j.confirmsDelivery).to.eql(false); });"
+            ]
+          }
+        }
+      ],
+      "request": {
+        "method": "GET",
+        "header": [
+          {
+            "key": "Accept",
+            "value": "application/json"
+          }
+        ],
+        "url": {
+          "raw": "{{baseUrl}}/api/integrations/pricesmart/v1/orders/{{orderIdEstado_IN_TRANSIT}}",
+          "host": [
+            "{{baseUrl}}"
+          ],
+          "path": [
+            "api",
+            "integrations",
+            "pricesmart",
+            "v1",
+            "orders",
+            "{{orderIdEstado_IN_TRANSIT}}"
+          ]
+        }
+      }
+    },
+    {
+      "name": "10.5 - Consulta por estado operativo: CLOSED_ADMINISTRATIVE (cierre administrativo)",
+      "event": [
+        {
+          "listen": "prerequest",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "// Consulta por estado: define la variable de colección orderIdEstado_CLOSED_ADMINISTRATIVE con el orderId de una orden que YA esté en ese estado (se avanza desde el TMS/portal; Postman no cambia estados). Sin valor, el ítem se omite.",
+              "pm.variables.set('keyId', 'a'); pm.variables.set('op', 'orders:read');",
+              "pm.variables.set('externalOrderId', pm.collectionVariables.get('orderIdEstado_CLOSED_ADMINISTRATIVE') || '');",
+              "pm.variables.set('orderIdEstado_CLOSED_ADMINISTRATIVE', pm.collectionVariables.get('orderIdEstado_CLOSED_ADMINISTRATIVE') || '');",
+              "// --- firma de laboratorio (se ejecuta DESPUÉS de fijar variables de este request) ---",
+              "// LABORATORIO: firma de prueba (HMAC con la clave del run). NO es el mecanismo M2M definitivo (D02 pendiente).",
+              "const keyId = pm.variables.get('keyId');",
+              "if (!keyId) { return; }",
+              "const op = pm.variables.get('op');",
+              "const extId = pm.variables.get('externalOrderId');",
+              "const tenants = { a: pm.environment.get('tenantA'), b: pm.environment.get('tenantB'), ghost: pm.environment.get('tenantA') };",
+              "const raw = pm.request.body && pm.request.body.raw ? pm.variables.replaceIn(pm.request.body.raw) : '';",
+              "if (pm.request.body && pm.request.body.raw) { pm.request.body.raw = raw; }",
+              "const ns = JSON.stringify(['api03', 'sandbox', Number(tenants[keyId]), 1, pm.environment.get('integrationId')]);",
+              "const digest = CryptoJS.SHA256(JSON.stringify(['api03-request-v1', op, ns, pm.environment.get('club'), extId, CryptoJS.SHA256(raw).toString()])).toString();",
+              "const now = Date.now();",
+              "const proof = { id: 'pm' + Math.random().toString(36).slice(2) + now, issuedAtMs: now, expiresAtMs: now + 60000, bindingDigest: digest };",
+              "const b64 = CryptoJS.enc.Base64.stringify(CryptoJS.enc.Utf8.parse(JSON.stringify({ k: keyId, proof: proof }))).replace(/\\+/g, '-').replace(/\\//g, '_').replace(/=+$/, '');",
+              "const sig = CryptoJS.HmacSHA256('api12-lab:' + b64, pm.environment.get('labKey')).toString();",
+              "pm.request.headers.upsert({ key: 'x-lab-evidence', value: b64 + '.' + sig });"
+            ]
+          }
+        },
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "if (!pm.variables.get('externalOrderId')) { pm.test.skip('Sin orderId definido en la variable orderIdEstado_CLOSED_ADMINISTRATIVE: ítem omitido'); return; }",
+              "pm.test('200 OK', function () { pm.response.to.have.status(200); });",
+              "const j = pm.response.json();",
+              "pm.test('estado propuesto CLOSED_ADMINISTRATIVE (provisional, D08 pendiente) y nunca confirma entrega (D13)', function () { pm.expect(j.proposedStatus).to.eql('CLOSED_ADMINISTRATIVE'); pm.expect(j.confirmsDelivery).to.eql(false); });",
+              "pm.test('cierre administrativo ≠ aceptación oficial: no publicable mientras D13 esté pendiente', function () { pm.expect(j.confirmsDelivery).to.eql(false); pm.expect(j.publishable).to.not.eql(true); if (j.deliveryEvidence) { pm.expect(j.deliveryEvidence.publishable).to.not.eql(true); } });"
+            ]
+          }
+        }
+      ],
+      "request": {
+        "method": "GET",
+        "header": [
+          {
+            "key": "Accept",
+            "value": "application/json"
+          }
+        ],
+        "url": {
+          "raw": "{{baseUrl}}/api/integrations/pricesmart/v1/orders/{{orderIdEstado_CLOSED_ADMINISTRATIVE}}",
+          "host": [
+            "{{baseUrl}}"
+          ],
+          "path": [
+            "api",
+            "integrations",
+            "pricesmart",
+            "v1",
+            "orders",
+            "{{orderIdEstado_CLOSED_ADMINISTRATIVE}}"
+          ]
+        }
+      }
+    },
+    {
+      "name": "10.6 - Consulta por estado operativo: REVIEW_REQUIRED (requiere revisión)",
+      "event": [
+        {
+          "listen": "prerequest",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "// Consulta por estado: define la variable de colección orderIdEstado_REVIEW_REQUIRED con el orderId de una orden que YA esté en ese estado (se avanza desde el TMS/portal; Postman no cambia estados). Sin valor, el ítem se omite.",
+              "pm.variables.set('keyId', 'a'); pm.variables.set('op', 'orders:read');",
+              "pm.variables.set('externalOrderId', pm.collectionVariables.get('orderIdEstado_REVIEW_REQUIRED') || '');",
+              "pm.variables.set('orderIdEstado_REVIEW_REQUIRED', pm.collectionVariables.get('orderIdEstado_REVIEW_REQUIRED') || '');",
+              "// --- firma de laboratorio (se ejecuta DESPUÉS de fijar variables de este request) ---",
+              "// LABORATORIO: firma de prueba (HMAC con la clave del run). NO es el mecanismo M2M definitivo (D02 pendiente).",
+              "const keyId = pm.variables.get('keyId');",
+              "if (!keyId) { return; }",
+              "const op = pm.variables.get('op');",
+              "const extId = pm.variables.get('externalOrderId');",
+              "const tenants = { a: pm.environment.get('tenantA'), b: pm.environment.get('tenantB'), ghost: pm.environment.get('tenantA') };",
+              "const raw = pm.request.body && pm.request.body.raw ? pm.variables.replaceIn(pm.request.body.raw) : '';",
+              "if (pm.request.body && pm.request.body.raw) { pm.request.body.raw = raw; }",
+              "const ns = JSON.stringify(['api03', 'sandbox', Number(tenants[keyId]), 1, pm.environment.get('integrationId')]);",
+              "const digest = CryptoJS.SHA256(JSON.stringify(['api03-request-v1', op, ns, pm.environment.get('club'), extId, CryptoJS.SHA256(raw).toString()])).toString();",
+              "const now = Date.now();",
+              "const proof = { id: 'pm' + Math.random().toString(36).slice(2) + now, issuedAtMs: now, expiresAtMs: now + 60000, bindingDigest: digest };",
+              "const b64 = CryptoJS.enc.Base64.stringify(CryptoJS.enc.Utf8.parse(JSON.stringify({ k: keyId, proof: proof }))).replace(/\\+/g, '-').replace(/\\//g, '_').replace(/=+$/, '');",
+              "const sig = CryptoJS.HmacSHA256('api12-lab:' + b64, pm.environment.get('labKey')).toString();",
+              "pm.request.headers.upsert({ key: 'x-lab-evidence', value: b64 + '.' + sig });"
+            ]
+          }
+        },
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "if (!pm.variables.get('externalOrderId')) { pm.test.skip('Sin orderId definido en la variable orderIdEstado_REVIEW_REQUIRED: ítem omitido'); return; }",
+              "pm.test('200 OK', function () { pm.response.to.have.status(200); });",
+              "const j = pm.response.json();",
+              "pm.test('estado propuesto REVIEW_REQUIRED (provisional, D08 pendiente) y nunca confirma entrega (D13)', function () { pm.expect(j.proposedStatus).to.eql('REVIEW_REQUIRED'); pm.expect(j.confirmsDelivery).to.eql(false); });"
+            ]
+          }
+        }
+      ],
+      "request": {
+        "method": "GET",
+        "header": [
+          {
+            "key": "Accept",
+            "value": "application/json"
+          }
+        ],
+        "url": {
+          "raw": "{{baseUrl}}/api/integrations/pricesmart/v1/orders/{{orderIdEstado_REVIEW_REQUIRED}}",
+          "host": [
+            "{{baseUrl}}"
+          ],
+          "path": [
+            "api",
+            "integrations",
+            "pricesmart",
+            "v1",
+            "orders",
+            "{{orderIdEstado_REVIEW_REQUIRED}}"
+          ]
+        }
+      }
+    },
+    {
+      "name": "10.7 - Consulta por estado operativo: CANCELLED (cancelada)",
+      "event": [
+        {
+          "listen": "prerequest",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "// Consulta por estado: define la variable de colección orderIdEstado_CANCELLED con el orderId de una orden que YA esté en ese estado (se avanza desde el TMS/portal; Postman no cambia estados). Sin valor, el ítem se omite.",
+              "pm.variables.set('keyId', 'a'); pm.variables.set('op', 'orders:read');",
+              "pm.variables.set('externalOrderId', pm.collectionVariables.get('orderIdEstado_CANCELLED') || '');",
+              "pm.variables.set('orderIdEstado_CANCELLED', pm.collectionVariables.get('orderIdEstado_CANCELLED') || '');",
+              "// --- firma de laboratorio (se ejecuta DESPUÉS de fijar variables de este request) ---",
+              "// LABORATORIO: firma de prueba (HMAC con la clave del run). NO es el mecanismo M2M definitivo (D02 pendiente).",
+              "const keyId = pm.variables.get('keyId');",
+              "if (!keyId) { return; }",
+              "const op = pm.variables.get('op');",
+              "const extId = pm.variables.get('externalOrderId');",
+              "const tenants = { a: pm.environment.get('tenantA'), b: pm.environment.get('tenantB'), ghost: pm.environment.get('tenantA') };",
+              "const raw = pm.request.body && pm.request.body.raw ? pm.variables.replaceIn(pm.request.body.raw) : '';",
+              "if (pm.request.body && pm.request.body.raw) { pm.request.body.raw = raw; }",
+              "const ns = JSON.stringify(['api03', 'sandbox', Number(tenants[keyId]), 1, pm.environment.get('integrationId')]);",
+              "const digest = CryptoJS.SHA256(JSON.stringify(['api03-request-v1', op, ns, pm.environment.get('club'), extId, CryptoJS.SHA256(raw).toString()])).toString();",
+              "const now = Date.now();",
+              "const proof = { id: 'pm' + Math.random().toString(36).slice(2) + now, issuedAtMs: now, expiresAtMs: now + 60000, bindingDigest: digest };",
+              "const b64 = CryptoJS.enc.Base64.stringify(CryptoJS.enc.Utf8.parse(JSON.stringify({ k: keyId, proof: proof }))).replace(/\\+/g, '-').replace(/\\//g, '_').replace(/=+$/, '');",
+              "const sig = CryptoJS.HmacSHA256('api12-lab:' + b64, pm.environment.get('labKey')).toString();",
+              "pm.request.headers.upsert({ key: 'x-lab-evidence', value: b64 + '.' + sig });"
+            ]
+          }
+        },
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "if (!pm.variables.get('externalOrderId')) { pm.test.skip('Sin orderId definido en la variable orderIdEstado_CANCELLED: ítem omitido'); return; }",
+              "pm.test('200 OK', function () { pm.response.to.have.status(200); });",
+              "const j = pm.response.json();",
+              "pm.test('estado propuesto CANCELLED (provisional, D08 pendiente) y nunca confirma entrega (D13)', function () { pm.expect(j.proposedStatus).to.eql('CANCELLED'); pm.expect(j.confirmsDelivery).to.eql(false); });"
+            ]
+          }
+        }
+      ],
+      "request": {
+        "method": "GET",
+        "header": [
+          {
+            "key": "Accept",
+            "value": "application/json"
+          }
+        ],
+        "url": {
+          "raw": "{{baseUrl}}/api/integrations/pricesmart/v1/orders/{{orderIdEstado_CANCELLED}}",
+          "host": [
+            "{{baseUrl}}"
+          ],
+          "path": [
+            "api",
+            "integrations",
+            "pricesmart",
+            "v1",
+            "orders",
+            "{{orderIdEstado_CANCELLED}}"
+          ]
         }
       }
     }

@@ -76,4 +76,4 @@ Proyecto KPI **separado** de la API operativa. Propuesta preliminar, **pendiente
 
 ## 6. Postman
 
-`docs/integraciones/pricesmart/api12/postman_collection.json`, ítems 8–9: orden con los nombres recibidos (→ 202) y `typeDelivery` compuesto (→ 400, pendiente de confirmar). Se ejecutan con `demo.mjs postman`.
+`docs/integraciones/pricesmart/api12/postman_collection.json`, ítems 8–10: orden con los nombres recibidos (→ 202), su consulta (→ RECEIVED), `typeDelivery` compuesto (→ 400, pendiente de confirmar; variables propias) y 7 consultas por estado operativo (se omiten si no se define su variable). Se ejecutan con `demo.mjs postman`. Ver también `API-16-ESTABILIZACION.md`.
