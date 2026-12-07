@@ -57,6 +57,9 @@ export async function call(method: "GET" | "POST", url: string, op: Operation, k
 export const day = (offset: number) => { const d = new Date(); d.setDate(d.getDate() + offset); return d.toISOString().slice(0, 10); };
 export const uid = () => `PS${randomBytes(5).toString("hex")}`;
 export const labOrder = (id: string, over: Record<string, unknown> = {}) => ({ schemaVersion: "lab-demo-1", externalOrderId: id, originClubReference: CLUB, recipient: { name: "Club Ficticio Zona 10" }, address: "Avenida Ficticia 12-34, Zona 10, Ciudad de Guatemala", deliveryDate: day(3), ...over });
+/** API-15: cuerpo con los nombres EXACTOS del contrato recibido de PriceSmart (ejemplo de Leticia Mesén), datos FICTICIOS, ventana de entrega en el futuro (el TMS rechaza fechas pasadas). `typeDelivery` va como valor individual. */
+export const receivedOrder = (id: string, over: Record<string, unknown> = {}) => ({ clubId: CLUB, contactInfo: { address: "Avenida Ficticia 56-78, Zona 4, Ciudad de Guatemala", name: "Destinatario Ficticio Recibido", phone_number: "55501234" },
+  latitude: 14.6349, longitude: -90.5069, orderId: id, typeDelivery: "SAME_DAY", deliveryWindowTime: `${day(3)}T13:00:00Z`, endWindowTime: `${day(3)}T14:00:00Z`, ...over });
 export const post = (key: Key | null, id: string, body: unknown = labOrder(id), over?: Over) => call("POST", API, "orders:create", key, id, body, over);
 export const get = (key: Key | null, id: string) => call("GET", `${API}/${id}`, "orders:read", key, id);
 export const cancel = (key: Key | null, id: string, reason = "ORIGIN_REQUEST") => call("POST", `${API}/${id}/cancellation-requests`, "orders:cancel", key, id, { reason });

@@ -8,7 +8,7 @@ import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { BASE, cancel, connect, empresas, get, post, uid, type Row } from "./e2e-support";
+import { BASE, cancel, connect, day, empresas, get, post, receivedOrder, uid, type Row } from "./e2e-support";
 
 type Pw = { chromium: { launch: (o: Record<string, unknown>) => Promise<any> } };   // eslint-disable-line @typescript-eslint/no-explicit-any
 let ctx: Awaited<ReturnType<typeof connect>>; let browser: any; let tmpChrome = "";   // eslint-disable-line @typescript-eslint/no-explicit-any
@@ -231,6 +231,44 @@ describe("Recorrido B — cancelación (H06/H07/H08)", () => {
       else { expect(planes).toBe(0); expect(s).toMatchObject({ estado: "EN_REVISION", plan_id: null }); }
     }
   }, 120000);
+});
+
+// ================== Contrato recibido de PriceSmart (API-15) ==================
+describe("Contrato recibido (API-15): recepción real, traducción al TMS, idempotencia, club y protección de datos", () => {
+  it("RC.1 el cuerpo con los nombres del contrato recibido se acepta (202), se vincula al TMS con la referencia = orderId y la FECHA local de la ventana, SIN hora de carga y SIN teléfono ni coordenadas en la solicitud", async () => {
+    const id = uid(); const r = await post("a", id, receivedOrder(id)); expect(r.status, JSON.stringify(r.json)).toBe(202);
+    const sol = await solicitudOf(id);
+    const fila = (await ctx.rows("SELECT fecha_solicitada, hora_solicitada, referencia_cliente, observaciones FROM tms_solicitudes_cliente WHERE empresa_id = ? AND id = ?", [empresas.a.empresaId, sol.id]))[0];
+    expect(String(fila.referencia_cliente)).toBe(id); expect(fila.hora_solicitada ?? null, "la ventana de entrega NO es la hora de carga").toBeNull();
+    const fecha = fila.fecha_solicitada instanceof Date ? fila.fecha_solicitada.toISOString().slice(0, 10) : String(fila.fecha_solicitada).slice(0, 10);
+    expect(fecha, "fecha local del inicio de la ventana (13:00Z = 07:00 en Guatemala)").toBe(day(3));
+    expect(String(fila.observaciones)).toMatch(new RegExp(`club QA-CLUB .*entrega SAME_DAY .*ventana ${day(3)}T13:00:00.000Z/${day(3)}T14:00:00.000Z`));
+    for (const secreto of ["55501234", "14.6349", "-90.5069"]) expect(JSON.stringify(fila), `no debe aparecer ${secreto} en la solicitud del TMS`).not.toContain(secreto);
+    const g = await get("a", id); expect(g.status).toBe(200); expect(g.json).toMatchObject({ externalOrderId: id, confirmsDelivery: false, tms: { linked: true } });
+  });
+  it("RC.2 idempotencia y conflicto: repetir el mismo cuerpo devuelve lo mismo sin duplicar la solicitud; mismo orderId con otro contenido es 409; otro clubId es 403", async () => {
+    const id = uid(); const a = await post("a", id, receivedOrder(id)); expect(a.status).toBe(202); await solicitudOf(id);
+    const b = await post("a", id, receivedOrder(id)); expect(b.status).toBe(202); expect(b.json).toEqual(a.json);
+    expect(Number((await ctx.rows("SELECT COUNT(*) n FROM tms_solicitudes_cliente WHERE empresa_id = ? AND referencia_cliente = ?", [empresas.a.empresaId, id]))[0].n)).toBe(1);
+    expect((await post("a", id, receivedOrder(id, { latitude: 14.6350 }))).status).toBe(409);
+    const otro = uid(); expect((await post("a", otro, receivedOrder(otro, { clubId: "OTRO-CLUB" }))).status).toBe(403);
+  });
+  it("RC.3 validación: «SAME_DAY/NEXT_DAY» literal, fin de ventana anterior al inicio, desplazamiento horario, coordenadas fuera de rango y la forma interna se rechazan con 400 y no crean nada", async () => {
+    const casos: Record<string, Record<string, unknown>> = { compuesto: { typeDelivery: "SAME_DAY/NEXT_DAY" }, ventanaInvertida: { deliveryWindowTime: `${day(3)}T15:00:00Z`, endWindowTime: `${day(3)}T14:00:00Z` },
+      desplazamiento: { deliveryWindowTime: `${day(3)}T13:00:00-06:00` }, latitudFuera: { latitude: 120 }, interna: { schemaVersion: "pricesmart-received-1" }, campoExtra: { country: "GT" } };
+    for (const [nombre, cambio] of Object.entries(casos)) { const id = uid(); const r = await post("a", id, receivedOrder(id, cambio)); expect(r.status, nombre).toBe(400); }
+  });
+  it("RC.4 el ejemplo con ventana PASADA (2024) es un cuerpo válido pero el TMS rechaza la fecha: la orden queda en REVIEW_REQUIRED con código, sin crear solicitud (se informa, no se oculta)", async () => {
+    const id = uid(); const r = await post("a", id, receivedOrder(id, { deliveryWindowTime: "2024-10-21T13:00:00Z", endWindowTime: "2024-10-21T14:00:00Z" })); expect(r.status, JSON.stringify(r.json)).toBe(202);
+    let g = await get("a", id); for (let i = 0; i < 60 && g.json.proposedStatus !== "REVIEW_REQUIRED"; i++) { await sleep(500); g = await get("a", id); }
+    expect(g.json, JSON.stringify(g.json)).toMatchObject({ proposedStatus: "REVIEW_REQUIRED", confirmsDelivery: false, tms: { linked: false, linkIssue: { code: "REJECTED_BY_TMS" } } });
+    expect(Number((await ctx.rows("SELECT COUNT(*) n FROM tms_solicitudes_cliente WHERE empresa_id = ? AND referencia_cliente = ?", [empresas.a.empresaId, id]))[0].n)).toBe(0);
+  });
+  it("RC.5 aislamiento: la orden recibida de la empresa A no se puede consultar con la credencial de la empresa B y su solicitud solo existe en A", async () => {
+    const id = uid(); expect((await post("a", id, receivedOrder(id))).status).toBe(202); await solicitudOf(id);
+    expect((await get("b", id)).status).toBe(404);
+    expect(Number((await ctx.rows("SELECT COUNT(*) n FROM tms_solicitudes_cliente WHERE empresa_id = ? AND referencia_cliente = ?", [empresas.b.empresaId, id]))[0].n)).toBe(0);
+  });
 });
 
 // ================== Navegador real ==================
