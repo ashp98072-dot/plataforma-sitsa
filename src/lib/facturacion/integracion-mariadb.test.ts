@@ -893,7 +893,7 @@ describe.skipIf(!PUERTO)("MariaDB real — «Viajes por facturar» == lo que el 
     expect(lista.totalReal).toBe(lista.items.length);
     const kpi = await obtenerKpisFacturacion(E1);
     expect(kpi.viajesPendientes).toBe(lista.totalReal);
-    expect(kpi.valorPendiente).toBeCloseTo(lista.items.reduce((s, i) => s + (i.tarifaComercial ?? 0), 0), 2);
+    expect(kpi).not.toHaveProperty("valorPendiente"); // No sumar tarifas de monedas distintas sin conversión.
   });
 
   it("multiempresa: un viaje de otra empresa no aparece, y no se puede previsualizar ni siquiera conociendo su id", async () => {

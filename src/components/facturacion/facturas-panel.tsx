@@ -578,7 +578,7 @@ export function FacturasPanel({ slug, puedeEditar, puedeEmitir, puedeAnular, pue
                           {/* Fase J: pagos — solo Emitida. HOTFIX PR #114
                               (Hallazgo 3): con saldo 0 no se ofrece registrar
                               otro pago (acción imposible) — se informa
-                              "Factura cobrada" en su lugar. */}
+                              "Factura liquidada" en su lugar. */}
                           {esEmitida(detalle.factura.estadoAdmin) ? (
                             <div>
                               <p className="mb-1 text-xs text-[var(--muted)]">Saldo actual: <span className="font-medium text-[var(--text)]">{formatearMonto(detalle.factura.saldo, detalle.factura.moneda)}</span></p>
@@ -604,7 +604,7 @@ export function FacturasPanel({ slug, puedeEditar, puedeEmitir, puedeAnular, pue
                                   <button type="button" className="rounded bg-emerald-600 px-2.5 py-1 text-xs font-medium text-white" onClick={() => setMostrarPago(true)}>Registrar pago</button>
                                 )
                               ) : detalle.factura.saldo <= 0 ? (
-                                <span className="rounded-full bg-emerald-600 px-2 py-0.5 text-[10px] font-medium text-white">Factura cobrada</span>
+                                <span className="rounded-full bg-emerald-600 px-2 py-0.5 text-[10px] font-medium text-white">Factura liquidada</span>
                               ) : null}
                             </div>
                           ) : null}
@@ -614,7 +614,7 @@ export function FacturasPanel({ slug, puedeEditar, puedeEmitir, puedeAnular, pue
                             confirmandoAnular ? (
                               <div className="space-y-1.5 rounded border border-rose-700/60 bg-rose-950/10 p-2 text-xs">
                                 <p className="font-semibold text-rose-600">Confirmar: {etiquetaAnular(detalle.factura.estadoAdmin).toLowerCase()}</p>
-                                <p>Si la factura no tiene pagos, los viajes quedarán libres para volver a facturarse y la factura anulada conservará su detalle.</p>
+                                <p>Si la factura no tiene pagos, cobros ni anticipos aplicados, los viajes quedarán libres para volver a facturarse y la factura anulada conservará su detalle.</p>
                                 <input type="text" maxLength={500} value={motivoAnular} onChange={(e) => setMotivoAnular(e.target.value)} placeholder="Motivo de la anulación (opcional, queda en la bitácora)" aria-label="Motivo de la anulación" className="w-full rounded border border-[var(--border)] bg-[var(--input)] p-1.5" />
                                 {errorAnular ? <p className="text-rose-500">{errorAnular}</p> : null}
                                 <div className="flex gap-2 pt-1">

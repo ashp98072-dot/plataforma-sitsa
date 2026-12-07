@@ -2,6 +2,7 @@ import type { PoolConnection, RowDataPacket } from "mysql2/promise";
 import Decimal from "decimal.js";
 import { getPool, type SqlValue } from "@/lib/db";
 import { SQL_COBRADO } from "./cobrado";
+import { sqlAnticipadoFacturaLab } from "./anticipos-saldo-lab";
 import { exigirLab } from "@/lib/contabilidad/reportes/estados-lab";
 import { importe } from "./cuentas-por-cobrar-shared";
 import {
@@ -56,9 +57,7 @@ const FROM = `FROM fact_facturas f
      LEFT JOIN cont_entidades e ON e.empresa_id = f.empresa_id AND e.id = f.entidad_id
      LEFT JOIN (SELECT factura_id, SUM(monto) AS total FROM ${SQL_COBRADO} WHERE empresa_id = ? GROUP BY factura_id) pg ON pg.factura_id = f.id`;
 const COBRADO = "COALESCE(pg.total, 0)";
-const anticipado = () => process.env.MIL06_ESTADOS_LAB === 'si'
-  ? "COALESCE((SELECT SUM(a.monto) FROM fact_anticipo_aplicacion_lab a WHERE a.empresa_id=f.empresa_id AND a.entidad_id=f.entidad_id AND a.factura_id=f.id AND a.moneda=f.moneda AND a.reversado_en IS NULL),0)"
-  : "0";
+const anticipado = () => sqlAnticipadoFacturaLab('f', process.env.MIL06_ESTADOS_LAB === 'si');
 
 function exprs(corteSql: string) {
   const dias = `GREATEST(0, DATEDIFF(${corteSql}, f.fecha_emision))`;

@@ -1,13 +1,14 @@
 import {randomInt,randomUUID} from 'node:crypto';
 import {readFileSync} from 'node:fs';
 import mysql, {type ResultSetHeader,type RowDataPacket} from 'mysql2/promise';
+import Decimal from 'decimal.js';
 import {expect,it,vi} from 'vitest';
 import {getPool} from '@/lib/db';
 import {listarAnticiposLab,registrarAnticipoLab} from '@/lib/facturacion/anticipos-lab';
 import {aplicarAnticipoLab,reversarAplicacionAnticipoLab} from '@/lib/facturacion/aplicaciones-anticipo-lab';
 import {listarCuentasPorCobrar} from '@/lib/facturacion/cuentas-por-cobrar';
 import {listarAntiguedadCxc} from '@/lib/facturacion/antiguedad-cxc';
-import {anularFactura,listarFacturas} from '@/lib/facturacion/facturas';
+import {anularFactura,listarFacturas,resumenFacturasPorMoneda} from '@/lib/facturacion/facturas';
 import {registrarCobro} from '@/lib/facturacion/cobros';
 
 vi.mock('@/lib/auditoria', async original => {
@@ -99,6 +100,27 @@ it('registra una sola vez, verifica aislamiento y conserva trazabilidad en Maria
  const facturaDolar=randomInt(100000000,999999999);
  await root.execute("INSERT INTO fact_facturas(id,empresa_id,entidad_id,cliente_id,numero_factura,fecha_emision,monto_total,estado_admin,moneda) VALUES(?,1,5,1,?,'2026-01-01',100,'Emitida','USD')",[facturaDolar,`FD-${facturaDolar}`]);
  await expect(aplicarAnticipoLab(actor,5,{anticipoId:anticipoCarrera.id,facturaId:facturaDolar,fecha:'2026-01-03',monto:'1',clave:randomUUID()})).rejects.toMatchObject({codigo:'MONEDA_DISTINTA'});
+ const antesResumen=await resumenFacturasPorMoneda(1), facturaIntegral=randomInt(100000000,499999999), facturaUsd=randomInt(500000000,999999999);
+ await root.execute("INSERT INTO fact_facturas(id,empresa_id,entidad_id,cliente_id,numero_factura,fecha_emision,monto_total,estado_admin,moneda,creado_en) VALUES(?,1,5,1,?,'2026-01-01',1000,'Emitida','GTQ',NOW())",[facturaIntegral,`INT-${facturaIntegral}`]);
+ await root.execute("INSERT INTO fact_facturas(id,empresa_id,entidad_id,cliente_id,numero_factura,fecha_emision,monto_total,estado_admin,moneda,creado_en) VALUES(?,1,5,1,?,'2026-01-01',50,'Emitida','USD',NOW())",[facturaUsd,`USD-${facturaUsd}`]);
+ await registrarCobro(actor,5,{clienteId:1,fechaCobro:'2026-01-03',claveIdempotencia:randomUUID(),aplicaciones:[{facturaId:facturaIntegral,monto:'300'}]});
+ const anticipadoIntegral=await registrarAnticipoLab(actor,5,{...entrada,clave:randomUUID(),referencia:randomUUID(),monto:'400'});
+ const aplicadoIntegral=await aplicarAnticipoLab(actor,5,{anticipoId:anticipadoIntegral.id,facturaId:facturaIntegral,fecha:'2026-01-03',monto:'400',clave:randomUUID()});
+ const deltaResumen=async(campo:'valorFacturado'|'cobrado'|'anticipoAplicado'|'pendiente',moneda='GTQ')=>{
+  const actual=(await resumenFacturasPorMoneda(1)).find(x=>x.moneda===moneda)?.[campo]??'0';
+  const inicial=antesResumen.find(x=>x.moneda===moneda)?.[campo]??'0';
+  return new Decimal(actual).minus(inicial).toFixed(2);
+ };
+ expect(await Promise.all(['valorFacturado','cobrado','anticipoAplicado','pendiente'].map(c=>deltaResumen(c as 'valorFacturado'|'cobrado'|'anticipoAplicado'|'pendiente')))).toEqual(['1000.00','300.00','400.00','300.00']);
+ expect((await listarFacturas(1,{clienteId:1,pageSize:100})).items.find(x=>x.id===facturaIntegral)).toMatchObject({totalPagado:300,anticipoAplicado:400,saldo:300});
+ expect((await listarCuentasPorCobrar(1,{vista:'historial',entidad:5,numeroFactura:`INT-${facturaIntegral}`})).filas.find(x=>x.facturaId===facturaIntegral)).toMatchObject({totalPagado:'300.00',anticipoAplicado:'400.00',saldoInformativo:'300.00'});
+ expect((await listarAntiguedadCxc(1,{clienteId:1,entidad:5,pageSize:100},'2026-02-01')).filas.find(x=>x.facturaId===facturaIntegral)).toMatchObject({montoCobrado:'300.00',anticipoAplicado:'400.00',saldoPendiente:'300.00'});
+ expect(await deltaResumen('pendiente','USD')).toBe('50.00');
+ await reversarAplicacionAnticipoLab(actor,5,aplicadoIntegral.id,'Reversión integral');
+ expect(await deltaResumen('pendiente')).toBe('700.00');
+ expect((await listarFacturas(1,{clienteId:1,pageSize:100})).items.find(x=>x.id===facturaIntegral)).toMatchObject({totalPagado:300,anticipoAplicado:0,saldo:700});
+ expect((await listarCuentasPorCobrar(1,{vista:'historial',entidad:5,numeroFactura:`INT-${facturaIntegral}`})).filas.find(x=>x.facturaId===facturaIntegral)).toMatchObject({totalPagado:'300.00',anticipoAplicado:'0.00',saldoInformativo:'700.00'});
+ expect((await listarAntiguedadCxc(1,{clienteId:1,entidad:5,pageSize:100},'2026-02-01')).filas.find(x=>x.facturaId===facturaIntegral)).toMatchObject({montoCobrado:'300.00',anticipoAplicado:'0.00',saldoPendiente:'700.00'});
  const grande=await registrarAnticipoLab(actor,5,{...entrada,clave:randomUUID(),referencia:randomUUID(),monto:'1500.00'}),claveFallida=randomUUID();
  await expect(aplicarAnticipoLab(actor,5,{anticipoId:grande.id,facturaId:facturaDolar,fecha:'2026-01-03',monto:'101',clave:claveFallida})).rejects.toMatchObject({codigo:'MONEDA_DISTINTA'});
  await expect(aplicarAnticipoLab(actor,5,{anticipoId:grande.id,facturaId:factura,fecha:'2026-01-03',monto:'1001',clave:claveFallida})).rejects.toMatchObject({codigo:'SOBREAPLICACION'});

@@ -2,6 +2,11 @@ import Decimal from 'decimal.js';
 import type {PoolConnection,RowDataPacket} from 'mysql2/promise';
 import {exigirLab} from '@/lib/contabilidad/reportes/estados-lab';
 
+/** Alias fijo del llamador: incluye solo aplicaciones vigentes en la moneda de la factura. */
+export function sqlAnticipadoFacturaLab(alias: 'f' | 'fx', lab: boolean): string {
+ return lab ? `COALESCE((SELECT SUM(a.monto) FROM fact_anticipo_aplicacion_lab a WHERE a.empresa_id=${alias}.empresa_id AND a.entidad_id=${alias}.entidad_id AND a.factura_id=${alias}.id AND a.moneda=${alias}.moneda AND a.reversado_en IS NULL),0)` : '0';
+}
+
 /** Se suma al saldo liquidado, nunca al ingreso de efectivo. El caller bloquea la factura. */
 export async function aplicadoAnticiposLab(c:PoolConnection,empresa:number,ids:number[]):Promise<Map<number,Decimal>>{
  const resultado=new Map<number,Decimal>();

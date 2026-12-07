@@ -1,6 +1,6 @@
 import Decimal from "decimal.js";
 import { SQL_COBRADO } from "./cobrado";
-import { aplicadoAnticiposLab } from './anticipos-saldo-lab';
+import { aplicadoAnticiposLab, sqlAnticipadoFacturaLab } from './anticipos-saldo-lab';
 import { exigirLab } from '@/lib/contabilidad/reportes/estados-lab';
 import type { PoolConnection, ResultSetHeader, RowDataPacket } from "mysql2/promise";
 import { getPool, query } from "@/lib/db";
@@ -296,7 +296,7 @@ const FACTURA_SELECT = (lab: boolean) => `
          f.moneda, f.subtotal, f.iva_monto, f.porcentaje_iva, f.precio_incluye_iva,
          f.cliente_nombre_snapshot, f.cliente_nit_snapshot, f.cliente_direccion_snapshot,
          COALESCE(pg.total_pagado, 0) AS total_pagado,
-         ${lab ? "COALESCE((SELECT SUM(a.monto) FROM fact_anticipo_aplicacion_lab a WHERE a.empresa_id=f.empresa_id AND a.entidad_id=f.entidad_id AND a.factura_id=f.id AND a.moneda=f.moneda AND a.reversado_en IS NULL),0)" : "0"} AS anticipo_aplicado
+         ${sqlAnticipadoFacturaLab('f', lab)} AS anticipo_aplicado
   FROM fact_facturas f
   INNER JOIN clientes c ON c.id = f.cliente_id
   LEFT JOIN (
@@ -675,12 +675,25 @@ function condicionesViajesPendientes(
 
 export type KpisFacturacion = {
   viajesPendientes: number;
-  valorPendiente: number;
   facturasEmitidas: number;
-  valorFacturado: number;
-  pendienteCobro: number;
-  cobrado: number;
+  porMoneda: { moneda: string; valorFacturado: string; cobrado: string; anticipoAplicado: string; pendiente: string }[];
 };
+
+/** Saldos actuales, nunca acumulados entre monedas. */
+export async function resumenFacturasPorMoneda(empresaId: number): Promise<KpisFacturacion['porMoneda']> {
+  const c = await getPool().getConnection();
+  try {
+    const lab = process.env.MIL06_ESTADOS_LAB === 'si';
+    if (lab) await exigirLab(c);
+    const anticipado = sqlAnticipadoFacturaLab('f', lab);
+    const [rows] = await c.query<RowDataPacket[]>(`SELECT COALESCE(NULLIF(TRIM(f.moneda),''),'SIN MONEDA') AS moneda,
+      SUM(f.monto_total) AS facturado, SUM(COALESCE(pg.total_pagado,0)) AS cobrado,
+      SUM(${anticipado}) AS anticipo, SUM(f.monto_total-COALESCE(pg.total_pagado,0)-${anticipado}) AS pendiente
+      FROM fact_facturas f LEFT JOIN (SELECT factura_id, SUM(monto) AS total_pagado FROM ${SQL_COBRADO} WHERE empresa_id=? GROUP BY factura_id) pg ON pg.factura_id=f.id
+      WHERE f.empresa_id=? AND f.estado_admin='Emitida' GROUP BY COALESCE(NULLIF(TRIM(f.moneda),''),'SIN MONEDA') ORDER BY moneda`, [empresaId, empresaId]);
+    return rows.map(r => ({moneda:String(r.moneda),valorFacturado:new Decimal(String(r.facturado)).toFixed(2),cobrado:new Decimal(String(r.cobrado)).toFixed(2),anticipoAplicado:new Decimal(String(r.anticipo)).toFixed(2),pendiente:new Decimal(String(r.pendiente)).toFixed(2)}));
+  } finally { c.release(); }
+}
 
 /**
  * FACT-1-UI (Fase C) — KPI agregados con SQL (SUM/COUNT) sobre TODO el
@@ -696,35 +709,28 @@ export async function obtenerKpisFacturacion(empresaId: number): Promise<KpisFac
 
   const { condiciones, params } = condicionesViajesPendientes(empresaId, {});
   const where = condiciones.join(" AND ");
-  const [viajesRows, facturasRows] = await Promise.all([
+  const [viajesRows, facturasRows, porMoneda] = await Promise.all([
     query<RowDataPacket[]>(
-      `SELECT COUNT(*) AS total, COALESCE(SUM(p.tarifa_comercial), 0) AS valor
+      `SELECT COUNT(*) AS total
        FROM tms_planes_viaje p
        LEFT JOIN clientes cli ON cli.tms_cliente_id = p.cliente_id AND cli.empresa_id = p.empresa_id
        WHERE ${where}`,
       params,
     ),
     query<RowDataPacket[]>(
-      `SELECT COUNT(*) AS emitidas, COALESCE(SUM(f.monto_total), 0) AS valor_facturado,
-              COALESCE(SUM(pg.total_pagado), 0) AS cobrado
+      `SELECT COUNT(*) AS emitidas
        FROM fact_facturas f
-       LEFT JOIN (SELECT factura_id, SUM(monto) AS total_pagado FROM ${SQL_COBRADO} GROUP BY factura_id) pg
-         ON pg.factura_id = f.id
        WHERE f.empresa_id = ? AND f.estado_admin = 'Emitida'`,
       [empresaId],
     ),
+    resumenFacturasPorMoneda(empresaId),
   ]);
   const v = viajesRows[0] ?? {};
   const f = facturasRows[0] ?? {};
-  const valorFacturado = Number(f.valor_facturado ?? 0);
-  const cobrado = Number(f.cobrado ?? 0);
   return {
     viajesPendientes: Number(v.total ?? 0),
-    valorPendiente: Number(v.valor ?? 0),
     facturasEmitidas: Number(f.emitidas ?? 0),
-    valorFacturado,
-    pendienteCobro: valorFacturado - cobrado,
-    cobrado,
+    porMoneda,
   };
 }
 

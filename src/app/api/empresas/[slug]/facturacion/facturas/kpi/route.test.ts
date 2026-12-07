@@ -9,8 +9,8 @@ import { GET } from "./route";
 
 const ctx = { params: Promise.resolve({ slug: "prueba" }) };
 const KPI = {
-  viajesPendientes: 3, valorPendiente: 1500, facturasEmitidas: 2,
-  valorFacturado: 5000, pendienteCobro: 1200, cobrado: 3800,
+  viajesPendientes: 3, facturasEmitidas: 2,
+  porMoneda: [{ moneda: 'GTQ', valorFacturado: '5000.00', pendiente: '1200.00', cobrado: '3400.00', anticipoAplicado: '400.00' }],
 };
 
 beforeEach(() => {

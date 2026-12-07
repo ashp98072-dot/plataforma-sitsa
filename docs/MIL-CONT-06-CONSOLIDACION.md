@@ -33,6 +33,8 @@ Continuación 07A.3: el listado y detalle de Facturación muestran por factura e
 | ANT-14 | Pendiente: cartera CxP; definir presentación por moneda sin mezclar GTQ y USD. |
 | ANT-15 a ANT-19 | Pendientes: integridad por proveedor, referencias y collation, recuperación ligada a sesión y permisos. La correspondencia individual de estos identificadores no está acreditada y no se inventa. |
 
+MIL-CONT-07A.3B: el resumen de facturas emitidas presenta totales actuales por moneda, con cobros y anticipos separados. El valor global de viajes pendientes se retiró porque no distinguía monedas; el contador permanece. Las vistas de viajes y cartera CxP todavía no descuentan anticipos de forma consistente y no deben tomarse como conciliadas con este resumen. ANT-20: el panel de Facturación dice «Factura liquidada». ANT-21: su aviso de anulación menciona pagos, cobros y anticipos; falta revisar las demás pantallas. ANT-22 pendiente: la prueba del detalle completo no pudo ejecutarse porque el esquema sintético existente no contiene `fact_factura_viajes`. ANT-23 pendiente: faltan carreras entre anulación y aplicación en ambas carteras. Se conserva el bloqueo de Playwright por la unión de dependencias entre unidades.
+
 Las vistas previas de importación sintética caducan 30 minutos después de crearse y no pueden confirmarse después de su vencimiento. Los registros caducados se conservan actualmente sin purga automática. Las confirmaciones se conservan sin vencimiento para permitir la recuperación idempotente; su recuperación exige el mismo actor, sesión, empresa, entidad, tipo y documento, además de permisos vigentes. No existe todavía una política de eliminación de estos registros ni evidencia de revocación de sesiones en tránsito.
 
 
