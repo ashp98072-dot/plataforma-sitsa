@@ -15,6 +15,21 @@ export function normalizarHora(hora: string | null | undefined): string {
   return (hora ?? "").trim().slice(0, 5);
 }
 
+/**
+ * PS-H12A — hora de carga inicial del formulario. Un viaje NUEVO conserva la sugerencia histórica del TMS (08:00, regla general sin cambios). Un viaje EXISTENTE muestra lo que tiene guardado y, si no tiene hora (p. ej.
+ * nació de una solicitud de cliente que solo trae la fecha o la ventana de ENTREGA, que NO es la hora operativa de salida/carga), queda VACÍO: antes se mostraba 08:00 y el PATCH la persistía como si alguien la hubiera elegido.
+ */
+export function horaCargaInicial(plan: { hora_carga?: string | null } | null | undefined): string {
+  if (!plan) return "08:00";
+  return normalizarHora(plan.hora_carga);
+}
+
+export const MSG_HORA_CARGA_FALTANTE = "Este viaje no tiene hora de salida/carga (la solicitud del cliente no la trae). Elige la hora programada: no se asume ninguna.";
+/** Un viaje existente SIN hora guardada exige una decisión explícita del operador antes de guardar cambios de programación (no aplica en modo solo-notas ni bloqueado, donde la hora no se edita). */
+export function errorHoraCargaFaltante(esEdicion: boolean, horaGuardada: string | null | undefined, horaActual: string): string | null {
+  return esEdicion && !normalizarHora(horaGuardada) && !normalizarHora(horaActual) ? MSG_HORA_CARGA_FALTANTE : null;
+}
+
 /** horaCarga del PATCH: solo si cambió contra lo persistido. Vaciarla no se envía (el viaje conserva su hora). */
 export function cambioHoraCarga(original: string | null | undefined, actual: string): string | undefined {
   const a = normalizarHora(actual);

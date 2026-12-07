@@ -5,6 +5,7 @@ import { isSandboxVerifiedPool } from '@/lib/sandbox-db';
 import { compuertaOperacion, contextoAuditoria, esSinTablas, evaluarEntornoOperacion, type EntornoOperacion } from './entorno';
 import { reconocerVinculacionTx } from './reconocimiento';
 import { sigueLibre } from './indicador-restauracion';
+import { iso, utcIso } from './fechas-utc';
 import { resolveCancellation, CANCELLATION_RESOLUTIONS, NOTE_MAX, type CancellationResolution, type ResolveCancellationResult } from './cancellation-resolution';
 
 export { CANCELLATION_RESOLUTIONS, NOTE_MAX };   // las rutas de Operaciones solo importan ESTE módulo (guardián de límites: contract.test.ts)
@@ -22,7 +23,7 @@ export type ResultadoReconocer = 'OK' | 'YA_RECONOCIDA' | 'NO_ENCONTRADA' | 'DES
 export type ResultadoResolver = Exclude<ResolveCancellationResult, 'BLOCKED'> | 'DESHABILITADO' | 'ESCRITURA_BLOQUEADA';
 
 const schemaOf = () => String(process.env.DB_NAME);
-const iso = (v: unknown) => (v == null ? null : new Date(String(v).includes('T') ? String(v) : `${String(v).replace(' ', 'T')}Z`).toISOString());
+// PS-H14: ver fechas-utc.ts (las fechas DATETIME(6) en UTC las formatea SQL; `iso` rechaza cualquier otra forma).
 const ESTADO = { PENDING: 'PENDIENTE', BLOCKED: 'BLOQUEADA', EXHAUSTED: 'AGOTADA' } as const;
 const compuerta = (acceso: 'LECTURA' | 'ESCRITURA'): Promise<EntornoOperacion> => compuertaOperacion(acceso, process.env, { pool: getPool(), esPoolVerificado: isSandboxVerifiedPool });
 /** Cierre de una ESCRITURA: la marca de restauración (o la incertidumbre sobre ella) se informa aparte; todo lo demás es «no disponible». */
@@ -35,11 +36,11 @@ export function pricesmartBandejaHabilitada(): boolean { return evaluarEntornoOp
 
 /** PS-H08: una cancelación está PENDIENTE mientras ninguna persona la haya resuelto, SIN importar el estado de la solicitud en el TMS: que la solicitud ya figure como rechazada/cancelada NO equivale a una resolución registrada
  *  (quién, cuándo, motivo y auditoría). Ocultarla dejaba a la bandeja en «Sin alertas» mientras el GET seguía informando `resolution: PENDING`. */
-const origenDeFila = (r: RowDataPacket): PriceSmartOrigin => ({ solicitudId: Number(r.solicitud_id), cancelacionSolicitadaEn: iso(r.cancellation_requested_at),
+const origenDeFila = (r: RowDataPacket): PriceSmartOrigin => ({ solicitudId: Number(r.solicitud_id), cancelacionSolicitadaEn: iso(r.cancellation_requested_at_iso),
   cancelacionPendiente: r.cancellation_requested_at != null && r.cancellation_resolution == null,
   cancelacionResolucion: r.cancellation_resolution === 'EXECUTED' || r.cancellation_resolution === 'NOT_EXECUTED' ? r.cancellation_resolution : null,
   estadoSolicitud: String(r.estado ?? ''),
-  cancelacionResueltaPor: r.cancellation_resolved_by == null ? null : String(r.cancellation_resolved_by), cancelacionResueltaEn: iso(r.cancellation_resolved_at) });
+  cancelacionResueltaPor: r.cancellation_resolved_by == null ? null : String(r.cancellation_resolved_by), cancelacionResueltaEn: iso(r.cancellation_resolved_at_iso) });
 
 /**
  * PS-H07: guarda de PROGRAMACIÓN en el servidor, para ejecutarse DENTRO de la transacción de `programarSolicitud` (después de bloquear la solicitud). Bloquea la fila del vínculo (FOR UPDATE), la misma que bloquea
@@ -71,11 +72,11 @@ export async function obtenerBandejaPriceSmart(empresaId: number): Promise<Price
   const s = `\`${schemaOf()}\``; const pool = getPool();
   try {
     const [origen] = await pool.execute<RowDataPacket[]>(
-      `SELECT l.solicitud_id, l.cancellation_requested_at, l.cancellation_resolution, l.cancellation_resolved_by, l.cancellation_resolved_at, sc.estado FROM ${s}.ps_api12_tms_links l
+      `SELECT l.solicitud_id, l.cancellation_requested_at, ${utcIso('l.cancellation_requested_at')}, l.cancellation_resolution, l.cancellation_resolved_by, ${utcIso('l.cancellation_resolved_at')}, sc.estado FROM ${s}.ps_api12_tms_links l
          JOIN tms_solicitudes_cliente sc ON sc.empresa_id = l.empresa_id AND sc.id = l.solicitud_id
         WHERE l.empresa_id = ? AND l.solicitud_id IS NOT NULL`, [empresaId]);
     const [issues] = await pool.execute<RowDataPacket[]>(
-      `SELECT HEX(j.order_id) AS id, j.external_order_id, j.status, j.attempts, j.last_outcome, j.last_detail, j.next_attempt_at, j.ack_by, j.ack_at
+      `SELECT HEX(j.order_id) AS id, j.external_order_id, j.status, j.attempts, j.last_outcome, j.last_detail, ${utcIso('j.next_attempt_at')}, j.ack_by, ${utcIso('j.ack_at')}
          FROM ${s}.ps_api13_link_jobs j
         WHERE j.empresa_id = ? AND (j.status IN ('BLOCKED','EXHAUSTED') OR (j.status = 'PENDING' AND j.attempts > 0))
         ORDER BY j.updated_at DESC LIMIT 200`, [empresaId]);
@@ -84,7 +85,7 @@ export async function obtenerBandejaPriceSmart(empresaId: number): Promise<Price
       origen: origen.map(origenDeFila),
       pendientes: issues.map((r) => ({ id: String(r.id), referencia: Buffer.isBuffer(r.external_order_id) ? r.external_order_id.toString('utf8') : String(r.external_order_id),
         estado: ESTADO[String(r.status) as keyof typeof ESTADO], intentos: Number(r.attempts), ultimoResultado: r.last_outcome == null ? null : String(r.last_outcome),
-        ultimoDetalle: r.last_detail == null ? null : String(r.last_detail), proximoIntento: iso(r.next_attempt_at), reconocidoPor: r.ack_by == null ? null : String(r.ack_by), reconocidoEn: iso(r.ack_at) })),
+        ultimoDetalle: r.last_detail == null ? null : String(r.last_detail), proximoIntento: iso(r.next_attempt_at_iso), reconocidoPor: r.ack_by == null ? null : String(r.ack_by), reconocidoEn: iso(r.ack_at_iso) })),
     };
   } catch (e) { if (esSinTablas(e)) return { enabled: false }; throw e; }
 }

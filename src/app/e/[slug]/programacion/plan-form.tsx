@@ -48,7 +48,10 @@ import {
   descripcionReporteInicial,
   paradasFormularioDesdePlan,
   plantillaDesdeRuta,
+  horaCargaInicial,
+  errorHoraCargaFaltante,
 } from "@/lib/tms/plan-form-cambios";
+import { estadoTrasCarga, MSG_CATALOGOS_CARGANDO, MSG_CATALOGOS_ERROR, puedeGuardarConCatalogos, type EstadoCatalogos } from "@/lib/tms/plan-form-catalogos";
 import { descargaDeParadas } from "@/lib/tms/plan-lugares";
 import { ErroresFormulario } from "@/components/errores-formulario";
 import { leerErroresRespuesta, remapearLineas, type ErrorFormulario } from "@/lib/validacion-formulario";
@@ -397,7 +400,8 @@ export default function PlanForm({
   const [form, setForm] = useState({
     codigo: plan?.codigo ?? "",
     fechaPlan: plan?.fecha_plan ?? fechaSugerida ?? hoy,
-    horaCarga: plan?.hora_carga?.slice(0, 5) ?? "08:00",
+    // PS-H12A: un viaje existente SIN hora guardada queda vacío (antes se inventaba 08:00 y el PATCH la persistía); un viaje nuevo conserva la sugerencia histórica.
+    horaCarga: horaCargaInicial(plan),
     // BUGFIX-PROGRAMACION-CLIENTE-1 — precarga DIRECTA del id persistido (GET ya lo expone en `clienteId`, aditivo
     // junto al nombre `cliente`), nunca por coincidencia de nombre (ver el efecto de fallback más abajo, que solo
     // actúa si por algún motivo clienteId no vino en el payload).
@@ -558,6 +562,10 @@ export default function PlanForm({
   // mismo_plan" devueltas por PATCH /tms/planes.
   const [avisosRechazoPlan, setAvisosRechazoPlan] = useState<string[]>([]);
 
+  // PS-H12B: mientras las consultas de catálogos no terminan, las listas vacías son PROVISIONALES: no se muestran como «0 unidades / Sin pilotos / Sin coincidencia» ni se permite guardar.
+  const [estadoCatalogos, setEstadoCatalogos] = useState<EstadoCatalogos>("cargando");
+  const catalogosCargando = estadoCatalogos === "cargando";
+
   const cargarCatalogos = useCallback(async () => {
     const [resPlanes, cat, ops, viaticosCfg] = await Promise.all([
       fetch(`/api/empresas/${slug}/tms/planes`),
@@ -618,13 +626,16 @@ export default function PlanForm({
       const vc = await viaticosCfg.json();
       setViaticosConfig((vc.config ?? []) as ViaticoConfigOpt[]);
     }
+    return [resPlanes, cat, ops, viaticosCfg].map((r) => ({ status: r.status }));
   }, [slug]);
 
   useEffect(() => {
     let ignore = false;
     (async () => {
-      await cargarCatalogos();
-      if (ignore) return;
+      let estado: EstadoCatalogos;
+      try { estado = estadoTrasCarga({ red: false, respuestas: await cargarCatalogos() }); }
+      catch { estado = estadoTrasCarga({ red: true, respuestas: [] }); }
+      if (!ignore) setEstadoCatalogos(estado);
     })();
     return () => {
       ignore = true;
@@ -1156,6 +1167,11 @@ export default function PlanForm({
     setErrorVehiculo("");
     setMsg("");
     setAvisosRechazoPlan([]);
+    // PS-H12B: nunca se guarda con catálogos a medio cargar (recursos incompletos) ni tras una carga fallida.
+    if (!puedeGuardarConCatalogos(estadoCatalogos)) { setError(catalogosCargando ? MSG_CATALOGOS_CARGANDO : MSG_CATALOGOS_ERROR); return; }
+    // PS-H12A: un viaje sin hora guardada exige una decisión explícita (no se asume 08:00 ni se confunde con la ventana de entrega del cliente).
+    const errorHora = soloNotas ? null : errorHoraCargaFaltante(esEdicion, plan?.hora_carga, form.horaCarga);
+    if (errorHora) { setError(errorHora); return; }
     // VEHÍCULO SOLICITADO OBLIGATORIO (Propio y Tercerizado): no depende solo del `required` HTML. En edición solo se exige donde el campo es editable
     // (Programado/Cargado/pendiente de cierre); un viaje histórico sin dato se puede abrir y consultar, pero para guardar hay que elegir uno.
     const exigeVehiculo = !esEdicion || exigeVehiculoSolicitadoAlEditar(plan!.estado, pendienteCierre);
@@ -1754,6 +1770,7 @@ export default function PlanForm({
 
       <div className={soloNotas || bloqueado ? "pointer-events-none opacity-50" : ""}>
         <ClienteSearch
+          cargando={catalogosCargando}
           clientes={clientesCat}
           valueNombre={form.clienteNombre}
           valueId={form.clienteId}
@@ -1956,6 +1973,7 @@ export default function PlanForm({
               value={form.placa}
               options={unidadesOpciones}
               resumen={resumenFlota}
+              cargando={catalogosCargando}
               inputClassName={inputCls}
               onChange={(placa) => setForm((f) => ({ ...f, placa }))}
               ocupadas={ocupacionUnidades}
@@ -1968,6 +1986,7 @@ export default function PlanForm({
             <PlacaSelect
               value={form.tcPlaca}
               options={tcOpciones}
+              cargando={catalogosCargando}
               inputClassName={inputCls}
               onChange={(tcPlaca) => setForm((f) => ({ ...f, tcPlaca }))}
               ocupadas={ocupacionTcs}
@@ -1979,6 +1998,7 @@ export default function PlanForm({
           <div className={bloqueadoParaPreCierre || bloqueado ? "pointer-events-none opacity-50" : ""}>
             <PilotoSelect
               pilotos={pilotosParaPrincipal}
+              cargando={catalogosCargando}
               empleadoId={form.pilotoEmpleadoId}
               nombre={form.pilotoNombre}
               inputClassName={inputCls}
@@ -2612,16 +2632,18 @@ export default function PlanForm({
         </div>
       ) : null}
 
+      {catalogosCargando ? <p data-testid="catalogos-cargando" className="md:col-span-3 text-xs text-[var(--muted)]">{MSG_CATALOGOS_CARGANDO}</p> : null}
+      {estadoCatalogos === "error" ? <p data-testid="catalogos-error" className="md:col-span-3 text-sm text-amber-300">{MSG_CATALOGOS_ERROR}</p> : null}
       {error ? <p className="md:col-span-3 text-sm text-red-300">{error}</p> : null}
       {errores.length ? <div className="md:col-span-3"><ErroresFormulario errores={errores} /></div> : null}
       {msg ? <p className="md:col-span-3 text-sm text-emerald-300">{msg}</p> : null}
 
       <button
         type="submit"
-        disabled={saving || bloqueado}
+        disabled={saving || bloqueado || !puedeGuardarConCatalogos(estadoCatalogos)}
         className="md:col-span-3 rounded bg-[var(--accent)] px-3 py-1.5 text-sm text-white disabled:opacity-50"
       >
-        {saving ? "Guardando…" : esEdicion ? "Guardar cambios" : "Crear viaje"}
+        {saving ? "Guardando…" : catalogosCargando ? "Cargando catálogos…" : esEdicion ? "Guardar cambios" : "Crear viaje"}
       </button>
     </form>
   );

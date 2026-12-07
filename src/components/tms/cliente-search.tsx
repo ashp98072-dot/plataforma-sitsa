@@ -34,6 +34,8 @@ type Props = {
   onLimpiar?: () => void;
   /** Texto accesible del botón "Limpiar". */
   limpiarAriaLabel?: string;
+  /** PS-H12B: el catálogo (modo local) aún se está cargando; no se avisa «sin coincidencia» porque la lista vacía es provisional. */
+  cargando?: boolean;
 };
 
 /**
@@ -60,6 +62,7 @@ export function ClienteSearch({
   mensajeSinSeleccion = "Selecciona un cliente de la lista.",
   onLimpiar,
   limpiarAriaLabel,
+  cargando = false,
 }: Props) {
   const remoto = Boolean(slug);
   const listId = useId();
@@ -249,6 +252,8 @@ export function ClienteSearch({
           Seleccionado #{valueId}
           {selected.nit ? ` · NIT ${selected.nit}` : ""}
         </span>
+      ) : !remoto && cargando ? (
+        <span className="mt-0.5 block text-[10px]" data-testid="cliente-cargando">Cargando catálogo de clientes…</span>
       ) : valueNombre.trim() ? (
         <span className="mt-0.5 block text-[10px] text-amber-300/90">
           Sin coincidencia exacta: se usará el nombre al guardar

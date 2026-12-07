@@ -158,6 +158,9 @@ describe("Recorrido B — cancelación (H06/H07/H08)", () => {
   it("RB.1 cancelación pendiente: visible en la bandeja y en el GET (PENDING); el SERVIDOR rechaza programar (409), no crea viaje y no cambia la solicitud", async () => {
     const { ref, sol } = await nueva(); await enRevision(sol); expect((await cancel("a", ref)).status).toBe(202); await esperarPedida(Number(sol.id));
     expect(await origenDe(Number(sol.id))).toMatchObject({ cancelacionPendiente: true, cancelacionResolucion: null });
+    // PS-H14: la hora que muestra la bandeja es el instante REAL en UTC aunque el servidor esté en America/Guatemala (UTC-6): antes se veía +6 h (14:33 → 20:33).
+    const pedidaEn = Date.parse(String((await origenDe(Number(sol.id)))?.cancelacionSolicitadaEn));
+    expect(Math.abs(Date.now() - pedidaEn), `cancelacionSolicitadaEn desfasada ${(Date.now() - pedidaEn) / 3600000} h`).toBeLessThan(5 * 60 * 1000);
     expect((await get("a", ref)).json).toMatchObject({ confirmsDelivery: false, cancellation: { requested: true, automatic: false, resolution: "PENDING" } });
     const fresca = await solicitudAhora(Number(sol.id)); const r = await programar(fresca);
     expect(r.status, JSON.stringify(r.json)).toBe(409); expect(String(r.json.error)).toMatch(/cancelación/i);
@@ -170,6 +173,8 @@ describe("Recorrido B — cancelación (H06/H07/H08)", () => {
     const ok = await resolver(Number(sol.id), "NOT_EXECUTED", "El club mantiene el pedido"); expect(ok.status, JSON.stringify(ok.json)).toBe(200);
     expect(await linkRow(Number(sol.id))).toMatchObject({ cancellation_resolution: "NOT_EXECUTED", cancellation_resolved_by: "ops.lab", cancellation_resolution_note: "El club mantiene el pedido" });
     expect((await linkRow(Number(sol.id))).cancellation_resolved_at).not.toBeNull(); expect(await auditorias(Number(sol.id))).toBe(1);
+    const resueltaEn = Date.parse(String((await origenDe(Number(sol.id)))?.cancelacionResueltaEn));   // PS-H14: también la resolución, en UTC real
+    expect(Math.abs(Date.now() - resueltaEn), `cancelacionResueltaEn desfasada ${(Date.now() - resueltaEn) / 3600000} h`).toBeLessThan(5 * 60 * 1000);
     expect((await get("a", ref)).json).toMatchObject({ cancellation: { requested: true, automatic: false, resolution: "NOT_EXECUTED" } });
     expect((await resolver(Number(sol.id), "NOT_EXECUTED", "otro motivo")).status).toBe(409);
     expect((await linkRow(Number(sol.id))).cancellation_resolution_note).toBe("El club mantiene el pedido"); expect(await auditorias(Number(sol.id))).toBe(1);
@@ -311,5 +316,53 @@ describe("Navegador real: menú (H02), advertencia (H06), resolución y programa
     } finally { await context.close().catch(() => undefined); }
     console.log(`[PS-H12-DIAG] ${JSON.stringify(hallazgos)}`);
     expect(hallazgos.planHoraCargaPersistida ?? null).toBeNull();   // la integración no inventa una hora: la orden de PriceSmart no la trae
+  }, 300000);
+
+  it("NB.5 PS-H12A: al abrir el viaje de una orden sin hora de carga el formulario NO muestra ni guarda 08:00; guardar sin elegir hora lo exige y no cambia nada", async () => {
+    const { sol } = await nueva(); const rev = await enRevision(sol); const r = await programar(rev); expect(r.status).toBe(200); const planId = Number(r.json.planId);
+    expect((await ctx.rows("SELECT hora_carga FROM tms_planes_viaje WHERE id = ?", [planId]))[0].hora_carga ?? null).toBeNull();
+    const context = await sesion();
+    try {
+      const page = await context.newPage();
+      await page.goto(`${BASE}/e/${slugA}/programacion?plan=${planId}`, { waitUntil: "domcontentloaded", timeout: 120000 });
+      const guardar = page.getByRole("button", { name: "Guardar cambios" }); await guardar.waitFor({ state: "visible", timeout: 120000 });
+      await page.waitForFunction(() => !document.body.innerText.includes("Cargando catálogos"), null, { timeout: 120000 });
+      const selHora = page.locator('p:has-text("Hora programada de salida/carga") + div select').first();
+      expect(await selHora.inputValue(), "el selector de hora debe quedar vacío (nada de 08:00 inventado)").toBe("");
+      await foto(page, "H12A-hora-vacia");
+      await guardar.click();
+      await page.getByText(/no tiene hora de salida\/carga/).waitFor({ state: "visible", timeout: 30000 }); await foto(page, "H12A-exige-hora");
+      await sleep(1500);   // si hubiera enviado un PATCH, ya habría persistido
+      expect((await ctx.rows("SELECT hora_carga FROM tms_planes_viaje WHERE id = ?", [planId]))[0].hora_carga ?? null, "no se persiste ninguna hora").toBeNull();
+    } finally { await context.close().catch(() => undefined); }
+  }, 300000);
+
+  it("NB.6 PS-H12B: con respuestas LENTAS de la API no hay avisos falsos (0 unidades, sin pilotos, cliente sin coincidencia) ni se puede guardar; al terminar la carga aparecen los catálogos", async () => {
+    const { sol } = await nueva(); const rev = await enRevision(sol); const r = await programar(rev); expect(r.status).toBe(200); const planId = Number(r.json.planId);
+    const context = await sesion();
+    try {
+      const page = await context.newPage();
+      const DEMORA_MS = 6000;
+      await page.route(/\/api\/empresas\/[^/]+\/(tms\/planes(\?.*)?|tms\/catalogos|rrhh\/personal-ops(\?.*)?)$/, async (route: any) => {   // eslint-disable-line @typescript-eslint/no-explicit-any
+        if (route.request().method() !== "GET") return route.continue();
+        await sleep(DEMORA_MS); return route.continue();
+      });
+      await page.goto(`${BASE}/e/${slugA}/programacion?plan=${planId}`, { waitUntil: "domcontentloaded", timeout: 120000 });
+      const boton = page.locator('form button[type="submit"]').last(); await boton.waitFor({ state: "visible", timeout: 120000 });
+      await page.getByTestId("catalogos-cargando").waitFor({ state: "visible", timeout: 60000 });
+      // Muestras repetidas MIENTRAS las consultas siguen pendientes.
+      for (let i = 0; i < 4; i++) {
+        const t: string = await page.evaluate(() => document.body.innerText);
+        expect(t, "aviso falso de cliente").not.toMatch(/Sin coincidencia exacta/); expect(t, "contador falso de unidades").not.toMatch(/\b0 disponibles\b/); expect(t, "aviso falso de pilotos").not.toMatch(/Sin pilotos en RRHH/);
+        expect(await boton.isDisabled(), "guardar debe estar bloqueado mientras cargan los catálogos").toBe(true); expect(await boton.innerText()).toMatch(/Cargando catálogos/);
+        if (i === 0) await foto(page, "H12B-cargando");
+        await sleep(700);
+      }
+      // Terminada la carga: el aviso de «cargando» desaparece y se puede guardar de nuevo.
+      await page.waitForFunction(() => !document.body.innerText.includes("Cargando catálogos"), null, { timeout: 120000 });
+      const t2: string = await page.evaluate(() => document.body.innerText); await foto(page, "H12B-cargado");
+      expect(t2).not.toMatch(/Cargando unidades|Cargando pilotos|Cargando catálogo de clientes/); expect(await boton.isDisabled()).toBe(false);
+      console.log(`[PS-H12B] tras la carga: unidades=${(t2.match(/(\d+) disponibles/) ?? [])[1] ?? "?"}; sinCoincidenciaExacta=${/Sin coincidencia exacta/.test(t2)}; sinPilotos=${/Sin pilotos en RRHH/.test(t2)}`);
+    } finally { await context.close().catch(() => undefined); }
   }, 300000);
 });

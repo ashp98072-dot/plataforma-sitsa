@@ -51,6 +51,8 @@ type Props = {
    * elija una opción el formulario no considera seleccionado a nadie (empleadoId = 0).
    */
   soloCatalogo?: boolean;
+  /** PS-H12B: la planilla de RRHH aún se está cargando; no se muestra «Sin pilotos…» porque la lista vacía es provisional. */
+  cargando?: boolean;
 };
 
 /**
@@ -69,6 +71,7 @@ export function PilotoSelect({
   ocupados,
   etiqueta,
   soloCatalogo,
+  cargando = false,
 }: Props) {
   const listId = useId();
   const rootRef = useRef<HTMLDivElement>(null);
@@ -160,6 +163,8 @@ export function PilotoSelect({
       <span className="mt-0.5 block text-[10px]">
         {empleadoId
           ? `Enlazado a RRHH #${empleadoId}`
+          : cargando
+            ? "Cargando pilotos de RRHH…"
           : soloCatalogo
             ? "Elige un piloto de la lista de RRHH (no se acepta texto libre)"
             : pilotos.length

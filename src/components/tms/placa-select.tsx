@@ -26,6 +26,8 @@ type Props = {
   value: string;
   options: VehiculoOpt[];
   resumen?: { disponibles: number; enTaller: number; enRuta: number };
+  /** PS-H12B: las unidades aún se están cargando; no se muestra «0 disponibles» ni «Sin unidades» porque los ceros son provisionales. */
+  cargando?: boolean;
   inputClassName: string;
   onChange: (placa: string) => void;
   /** Permite escribir placa fuera de lista (solo si no está bloqueada en servidor). */
@@ -69,6 +71,7 @@ export function PlacaSelect({
   label = "Unidad (buscar placa/marca/modelo)",
   ayuda,
   placeholderVacio = "Sin unidades disponibles…",
+  cargando = false,
 }: Props) {
   const listId = useId();
   const rootRef = useRef<HTMLDivElement>(null);
@@ -141,7 +144,7 @@ export function PlacaSelect({
       <input
         id={listId}
         className={`${inputClassName} mt-1 w-full font-mono uppercase`}
-        placeholder={options.length ? "Escribe placa, marca o modelo…" : placeholderVacio}
+        placeholder={options.length ? "Escribe placa, marca o modelo…" : cargando ? "Cargando unidades…" : placeholderVacio}
         value={value}
         autoComplete="off"
         role="combobox"
@@ -173,7 +176,7 @@ export function PlacaSelect({
         }}
       />
       <span className="mt-0.5 block text-[10px]">
-        {ayuda ??
+        {cargando ? "Cargando unidades…" : ayuda ??
           (resumen
             ? `${resumen.disponibles} disponibles · ${resumen.enTaller} taller · ${resumen.enRuta} en ruta`
             : "No se envían unidades en taller o en ruta")}
