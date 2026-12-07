@@ -459,7 +459,7 @@ export function resumenCierre(p: PlanReporte): {
   };
 }
 
-export default function PlanesViajesClient({ modo = "operativo" }: { modo?: ModoPlanesViajes } = {}) {
+export default function PlanesViajesClient({ modo = "operativo", laboratorio = false }: { modo?: ModoPlanesViajes; laboratorio?: boolean } = {}) {
   const slug = String(useParams().slug);
   const searchParams = useSearchParams();
   const { permisos } = useEmpresaSession();
@@ -1114,6 +1114,7 @@ export default function PlanesViajesClient({ modo = "operativo" }: { modo?: Modo
     // valor comercial PROGRAMADO — "Monto fact." es el snapshot real
     // usado en la factura; no siempre coinciden (ver th title).
     "Estado factura", "No. factura",
+    ...(!laboratorio ? ["Monto fact.", "Estado cobro", "Total factura", "Cobrado factura", "Saldo factura"] : []),
     "Acción",
   ];
 
@@ -1335,11 +1336,18 @@ export default function PlanesViajesClient({ modo = "operativo" }: { modo?: Modo
           <div className="grid grid-cols-2 gap-2 sm:grid-cols-3 lg:grid-cols-4">
             <KpiCard label="Viajes pendientes de facturación" value={String(kpi.viajesPendientesFacturacion)} />
             <KpiCard label="Viajes facturados" value={String(kpi.viajesFacturados)} />
+            {!laboratorio && <>
+              <KpiCard label="Valor pendiente de facturación" value={moneda(kpi.valorPendienteFacturacion)} />
+              <KpiCard label="Valor facturado" value={moneda(kpi.valorFacturado)} sub="Suma monto_asignado, solo Emitida" />
+              <KpiCard label="Facturas pendientes de cobro" value={String(kpi.facturasPendientesCobro)} />
+              <KpiCard label="Valor pendiente de cobro" value={moneda(kpi.valorPendienteCobro)} sub="Por factura, no por viaje" />
+              <KpiCard label="Cobrado" value={moneda(kpi.cobrado)} sub="Por factura, no por viaje" />
+            </>}
           </div>
         </section>
       ) : null}
 
-      {esReporte && <FinanzasViajesPanel slug={slug} filtros={filtrosQueryString().toString()} />}
+      {esReporte && laboratorio && <FinanzasViajesPanel slug={slug} filtros={filtrosQueryString().toString()} />}
 
       {error ? <p className="text-sm text-rose-500">{error}</p> : null}
 
@@ -1589,12 +1597,21 @@ export default function PlanesViajesClient({ modo = "operativo" }: { modo?: Modo
                     </td>
                     {(() => {
                       const bFact = badgeFacturacion(p.estadoFacturacion);
+                      const bCobro = badgeCobro(p.estadoFinancieroFactura);
+                      const montoFact = p.montoFacturadoViaje ?? p.montoBorradorViaje;
                       return (
                         <>
                           <td className="px-2 py-1.5 text-xs">
                             <span className={`rounded-full px-2 py-0.5 text-[10px] font-medium text-white ${bFact.clase}`}>{bFact.texto}</span>
                           </td>
                           <td className="px-2 py-1.5 font-mono text-xs">{p.numeroFactura ?? "—"}</td>
+                          {!laboratorio && <>
+                            <td className="whitespace-nowrap px-2 py-1.5 text-xs">{montoFact != null ? moneda(montoFact) : "—"}</td>
+                            <td className="px-2 py-1.5 text-xs"><span className={`rounded-full px-2 py-0.5 text-[10px] font-medium text-white ${bCobro.clase}`}>{bCobro.texto}</span></td>
+                            <td className="whitespace-nowrap px-2 py-1.5 text-xs">{p.totalFactura != null ? moneda(p.totalFactura) : "—"}</td>
+                            <td className="whitespace-nowrap px-2 py-1.5 text-xs">{p.totalPagadoFactura != null ? moneda(p.totalPagadoFactura) : "—"}</td>
+                            <td className="whitespace-nowrap px-2 py-1.5 text-xs">{p.saldoFactura != null ? moneda(p.saldoFactura) : "—"}</td>
+                          </>}
                         </>
                       );
                     })()}
@@ -1862,6 +1879,13 @@ export default function PlanesViajesClient({ modo = "operativo" }: { modo?: Modo
                           <ul className="mt-1 grid gap-x-4 gap-y-0.5 text-xs text-[var(--text)] sm:grid-cols-2 lg:grid-cols-4">
                             <li>Estado: {badgeFacturacion(p.estadoFacturacion).texto}</li>
                             <li>No. factura: {p.numeroFactura ?? "—"}</li>
+                            {!laboratorio && <>
+                              <li>Monto asignado a este viaje: {(p.montoFacturadoViaje ?? p.montoBorradorViaje) != null ? moneda(p.montoFacturadoViaje ?? p.montoBorradorViaje) : "—"}</li>
+                              <li>Estado de cobro: {badgeCobro(p.estadoFinancieroFactura).texto}</li>
+                              <li>Total factura: {p.totalFactura != null ? moneda(p.totalFactura) : "—"}</li>
+                              <li>Total pagado: {p.totalPagadoFactura != null ? moneda(p.totalPagadoFactura) : "—"}</li>
+                              <li>Saldo: {p.saldoFactura != null ? moneda(p.saldoFactura) : "—"}</li>
+                            </>}
                           </ul>
                           {p.facturaId != null ? (
                             <p className="mt-1 text-[11px] text-[var(--muted)]">Los importes de pago y saldo corresponden a la factura completa (puede incluir otros viajes).</p>

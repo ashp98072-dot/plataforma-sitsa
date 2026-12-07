@@ -113,7 +113,8 @@ it("lee el detalle real con dos viajes, cobro y anticipo antes y después de rev
       expect(excel.status).toBe(200);
       const libro = new ExcelJS.Workbook(); await libro.xlsx.load(await excel.arrayBuffer() as never);
       const filaExcel = libro.getWorksheet("Finanzas viajes")!.getRow(2);
-      expect([1, 2, 3, 4, 5, 6].map(i => filaExcel.getCell(i).value)).toEqual(["GTQ", "1", "1000.00", "300.00", "400.00", "300.00"]);
+      expect([1, 2, 3, 4, 5, 6].map(i => filaExcel.getCell(i).value)).toEqual(["GTQ", 1, 1000, 300, 400, 300]);
+      expect(filaExcel.getCell(3).numFmt).toBe("#,##0.00;[Red]-#,##0.00");
       const pdf = await api("formato=pdf");
       expect(pdf.status).toBe(200);
       expect(Buffer.from(await pdf.arrayBuffer()).subarray(0, 4).toString()).toBe("%PDF");
@@ -161,7 +162,7 @@ it("lee el detalle real con dos viajes, cobro y anticipo antes y después de rev
       expect((await (await api(`planId=${plan1}`)).json()).totales[0].pendiente).toBe("700.00");
       const excelReversado = await api("formato=xlsx");
       const libroReversado = new ExcelJS.Workbook(); await libroReversado.xlsx.load(await excelReversado.arrayBuffer() as never);
-      expect(libroReversado.getWorksheet("Finanzas viajes")!.getRow(2).getCell(6).value).toBe("700.00");
+      expect(libroReversado.getWorksheet("Finanzas viajes")!.getRow(2).getCell(6).value).toBe(700);
       const reversado = (await resumenFacturasPorMoneda(1)).find(x => x.moneda === "GTQ")!;
       expect(Number(reversado.pendiente) - Number(inicial?.pendiente ?? 0)).toBe(700);
     } finally { await c.rollback(); }
