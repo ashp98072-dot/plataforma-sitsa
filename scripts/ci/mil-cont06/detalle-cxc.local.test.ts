@@ -9,13 +9,22 @@ const state = vi.hoisted(() => ({ connection: null as Connection | null }));
 vi.mock("@/lib/db", () => ({
   query: async (sql: string, params: unknown[] = []) => (await state.connection!.query(sql, params))[0],
   getPool: () => ({ getConnection: async () => new Proxy(state.connection!, {
-    get(target, key) { if (key === "release") return () => undefined; const value = Reflect.get(target, key, target); return typeof value === "function" ? value.bind(target) : value; },
+    get(target, key) {
+      if (key === "release") return () => undefined;
+      // La instantánea del lector reutiliza la transacción externa de la fixture; no ensaya concurrencia ni aislamiento del lector.
+      if (key === "query") return (sql: string, ...args: unknown[]) => /^(SET TRANSACTION ISOLATION LEVEL|START TRANSACTION WITH CONSISTENT SNAPSHOT|COMMIT$)/i.test(sql)
+        ? Promise.resolve([[], []]) : target.query(sql, ...args as []);
+      const value = Reflect.get(target, key, target); return typeof value === "function" ? value.bind(target) : value;
+    },
   }) }),
 }));
 vi.mock("@/lib/clientes/repository", () => ({ asegurarVinculosTmsClientes: async () => undefined }));
 vi.mock("@/lib/clientes/schema", () => ({ asegurarSchemaClientes: async () => undefined }));
 
 import { listarFacturas, obtenerFactura, obtenerKpisFacturacion, resumenFacturasPorMoneda } from "@/lib/facturacion/facturas";
+import { listarCuentasPorCobrar } from "@/lib/facturacion/cuentas-por-cobrar";
+import { listarAntiguedadCxc } from "@/lib/facturacion/antiguedad-cxc";
+import { consultarFinanzasPlanes } from "@/lib/tms/finanzas-viajes";
 
 it("lee el detalle real con dos viajes, cobro y anticipo antes y después de reversión", async () => {
   if (process.env.MIL06_PRUEBA_ANTICIPOS !== "si" || process.platform !== "win32") throw Error("Prueba reservada al laboratorio sintético.");
@@ -72,16 +81,36 @@ it("lee el detalle real con dos viajes, cobro y anticipo antes y después de rev
       expect(detalle?.pagos).toHaveLength(1);
       expect(await obtenerFactura(2, factura)).toBeNull();
       expect((await listarFacturas(1, { clienteId: 1, pageSize: 100 })).items.find(x => x.id === factura)).toMatchObject({ totalPagado: 300, anticipoAplicado: 400, saldo: 300 });
+      expect((await listarCuentasPorCobrar(1, { vista: "historial", entidad: 5, numeroFactura: `DET-${factura}` })).filas.find(x => x.facturaId === factura)).toMatchObject({ totalPagado: "300.00", anticipoAplicado: "400.00", saldoInformativo: "300.00" });
+      expect((await listarAntiguedadCxc(1, { clienteId: 1, entidad: 5, pageSize: 100 }, "2026-02-01")).filas.find(x => x.facturaId === factura)).toMatchObject({ montoCobrado: "300.00", anticipoAplicado: "400.00", saldoPendiente: "300.00" });
+      const finanzasViajes = () => consultarFinanzasPlanes(1, [plan1, plan2]);
+      expect(await finanzasViajes()).toEqual([{ moneda: "GTQ", facturas: 1, total: "1000.00", cobrado: "300.00", anticipado: "400.00", pendiente: "300.00" }]);
+      expect(await consultarFinanzasPlanes(2, [plan1, plan2])).toEqual([]);
+      expect(await consultarFinanzasPlanes(1, [plan1, plan2], 7)).toEqual([]);
+      expect(await consultarFinanzasPlanes(1, [plan1, plan2], 5)).toEqual(await finanzasViajes());
       const conAnticipo = (await resumenFacturasPorMoneda(1)).find(x => x.moneda === "GTQ")!;
       expect(Number(conAnticipo.pendiente) - Number(inicial?.pendiente ?? 0)).toBe(300);
+      const planesOtrasMonedas: number[] = [];
       for (const [moneda, etiqueta] of [["USD", "USD"], [null, "SIN MONEDA"]] as const) {
         const otroId = randomInt(100000000, 999999999);
+        const viajeId = randomInt(100000000, 999999999);
         await c.execute("INSERT INTO fact_facturas(id,empresa_id,entidad_id,cliente_id,numero_factura,fecha_emision,monto_total,estado_admin,moneda,creado_en) VALUES(?,1,5,1,?,'2026-01-01',50,'Emitida',?,NOW())", [otroId, `DET-${otroId}`, moneda]);
+        await c.execute("INSERT INTO tms_planes_viaje(id,empresa_id,codigo,fecha_plan) VALUES(?,1,?,'2026-01-01')", [viajeId, `OTRO-${viajeId}`]);
+        await c.execute("INSERT INTO fact_factura_viajes(factura_id,plan_id,monto_asignado) VALUES(?,?,50)", [otroId, viajeId]);
+        planesOtrasMonedas.push(viajeId);
         expect((await obtenerFactura(1, otroId))?.factura).toMatchObject({ moneda: etiqueta, totalPagado: 0, anticipoAplicado: 0, saldo: 50 });
       }
+      expect(await consultarFinanzasPlanes(1, [plan1, plan2, ...planesOtrasMonedas])).toEqual([
+        { moneda: "GTQ", facturas: 1, total: "1000.00", cobrado: "300.00", anticipado: "400.00", pendiente: "300.00" },
+        { moneda: "SIN MONEDA", facturas: 1, total: "50.00", cobrado: "0.00", anticipado: "0.00", pendiente: "50.00" },
+        { moneda: "USD", facturas: 1, total: "50.00", cobrado: "0.00", anticipado: "0.00", pendiente: "50.00" },
+      ]);
       await c.execute("UPDATE fact_anticipo_aplicacion_lab SET reversado_por=?,reversado_en=NOW(),motivo_reversion='Prueba sintética' WHERE id=?", [actor, aplicacion.insertId]);
       expect((await obtenerFactura(1, factura))?.factura).toMatchObject({ totalPagado: 300, anticipoAplicado: 0, saldo: 700 });
       expect((await listarFacturas(1, { clienteId: 1, pageSize: 100 })).items.find(x => x.id === factura)).toMatchObject({ totalPagado: 300, anticipoAplicado: 0, saldo: 700 });
+      expect((await listarCuentasPorCobrar(1, { vista: "historial", entidad: 5, numeroFactura: `DET-${factura}` })).filas.find(x => x.facturaId === factura)).toMatchObject({ totalPagado: "300.00", anticipoAplicado: "0.00", saldoInformativo: "700.00" });
+      expect((await listarAntiguedadCxc(1, { clienteId: 1, entidad: 5, pageSize: 100 }, "2026-02-01")).filas.find(x => x.facturaId === factura)).toMatchObject({ montoCobrado: "300.00", anticipoAplicado: "0.00", saldoPendiente: "700.00" });
+      expect(await finanzasViajes()).toEqual([{ moneda: "GTQ", facturas: 1, total: "1000.00", cobrado: "300.00", anticipado: "0.00", pendiente: "700.00" }]);
       const reversado = (await resumenFacturasPorMoneda(1)).find(x => x.moneda === "GTQ")!;
       expect(Number(reversado.pendiente) - Number(inicial?.pendiente ?? 0)).toBe(700);
     } finally { await c.rollback(); }
