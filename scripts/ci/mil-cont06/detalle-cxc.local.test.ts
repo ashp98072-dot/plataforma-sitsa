@@ -1,11 +1,12 @@
 import { randomInt, randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
 import mysql, { type Connection, type ResultSetHeader, type RowDataPacket } from "mysql2/promise";
+import ExcelJS from "exceljs";
 import { expect, it, vi } from "vitest";
 
 // Una sola conexión permite que la aplicación vea las tablas TEMPORARY de esta prueba.
 // Las consultas y la transacción siguen ejecutándose en MariaDB; no se simulan resultados SQL.
-const state = vi.hoisted(() => ({ connection: null as Connection | null }));
+const state = vi.hoisted(() => ({ connection: null as Connection | null, actor: { id: 0, username: "" } }));
 vi.mock("@/lib/db", () => ({
   query: async (sql: string, params: unknown[] = []) => (await state.connection!.query(sql, params))[0],
   getPool: () => ({ getConnection: async () => new Proxy(state.connection!, {
@@ -21,11 +22,17 @@ vi.mock("@/lib/db", () => ({
 }));
 vi.mock("@/lib/clientes/repository", () => ({ asegurarVinculosTmsClientes: async () => undefined }));
 vi.mock("@/lib/clientes/schema", () => ({ asegurarSchemaClientes: async () => undefined }));
+vi.mock("@/lib/tenant", () => ({
+  requireTenantProgramacionOTms: async () => ({ empresa: { id: 1 }, session: state.actor }),
+  requireTenantProgramacionExportar: async () => ({ empresa: { id: 1 }, session: state.actor }),
+}));
 
 import { listarFacturas, obtenerFactura, obtenerKpisFacturacion, resumenFacturasPorMoneda } from "@/lib/facturacion/facturas";
 import { listarCuentasPorCobrar } from "@/lib/facturacion/cuentas-por-cobrar";
 import { listarAntiguedadCxc } from "@/lib/facturacion/antiguedad-cxc";
 import { consultarFinanzasPlanes } from "@/lib/tms/finanzas-viajes";
+import { seleccionarPlanesFinancieros } from "@/lib/tms/reportes-viajes";
+import { GET as finanzasHttp } from "@/app/api/empresas/[slug]/tms/reportes/viajes/finanzas/route";
 
 it("lee el detalle real con dos viajes, cobro y anticipo antes y después de reversión", async () => {
   if (process.env.MIL06_PRUEBA_ANTICIPOS !== "si" || process.platform !== "win32") throw Error("Prueba reservada al laboratorio sintético.");
@@ -60,6 +67,7 @@ it("lee el detalle real con dos viajes, cobro y anticipo antes y después de rev
       const [[usuario]] = await c.query<RowDataPacket[]>("SELECT id FROM usuarios ORDER BY id LIMIT 1");
       const actor = Number(usuario.id), factura = randomInt(100000000, 999999999), plan1 = randomInt(100000000, 499999999), plan2 = randomInt(500000000, 999999999);
       const usuarioFiscal = randomInt(100000000, 999999999), actorFiscal = { usuarioId: usuarioFiscal, usuario: `tms_${usuarioFiscal}` };
+      state.actor = { id: usuarioFiscal, username: actorFiscal.usuario };
       await c.execute("INSERT INTO usuarios(id,username,nombre,rol_global,activo,acceso_todas_empresas) VALUES(?,?,?,'Contabilidad',1,0)", [usuarioFiscal, actorFiscal.usuario, "Fiscal sintético"]);
       await c.execute("INSERT INTO usuario_empresa(usuario_id,empresa_id) VALUES(?,1)", [usuarioFiscal]);
       await c.execute("INSERT INTO usuario_modulo(usuario_id,empresa_id,modulo,puede_ver,puede_crear,puede_editar,puede_eliminar) VALUES(?,NULL,'cxc_cobros',1,0,0,0)", [usuarioFiscal]);
@@ -91,6 +99,25 @@ it("lee el detalle real con dos viajes, cobro y anticipo antes y después de rev
       expect((await listarAntiguedadCxc(1, { clienteId: 1, entidad: 5, pageSize: 100 }, "2026-02-01")).filas.find(x => x.facturaId === factura)).toMatchObject({ montoCobrado: "300.00", anticipoAplicado: "400.00", saldoPendiente: "300.00" });
       const finanzasViajes = () => consultarFinanzasPlanes(1, [plan1, plan2], 5, actorFiscal);
       expect(await finanzasViajes()).toEqual([{ moneda: "GTQ", facturas: 1, total: "1000.00", cobrado: "300.00", anticipado: "400.00", pendiente: "300.00" }]);
+      const porFiltro = (filtro: Parameters<typeof seleccionarPlanesFinancieros>[2]) => consultarFinanzasPlanes(1, [], 5, actorFiscal, conn => seleccionarPlanesFinancieros(conn, 1, filtro));
+      expect(await porFiltro({ id: plan1 })).toEqual(await finanzasViajes());
+      expect(await porFiltro({ id: plan2 })).toEqual(await finanzasViajes());
+      expect(await porFiltro({})).toEqual(await finanzasViajes());
+      expect(await porFiltro({ estadoCobro: "Pago parcial" })).toEqual(await finanzasViajes());
+      const ctx = { params: Promise.resolve({ slug: "sintetica" }) };
+      const api = (query: string) => finanzasHttp(new Request(`http://localhost/x?entidad=5&${query}`), ctx);
+      const respuesta = await api(`planId=${plan1}&page=2`);
+      expect(respuesta.status).toBe(200);
+      expect((await respuesta.json()).totales).toEqual(await finanzasViajes());
+      const excel = await api("formato=xlsx");
+      expect(excel.status).toBe(200);
+      const libro = new ExcelJS.Workbook(); await libro.xlsx.load(await excel.arrayBuffer() as never);
+      const filaExcel = libro.getWorksheet("Finanzas viajes")!.getRow(2);
+      expect([1, 2, 3, 4, 5, 6].map(i => filaExcel.getCell(i).value)).toEqual(["GTQ", "1", "1000.00", "300.00", "400.00", "300.00"]);
+      const pdf = await api("formato=pdf");
+      expect(pdf.status).toBe(200);
+      expect(Buffer.from(await pdf.arrayBuffer()).subarray(0, 4).toString()).toBe("%PDF");
+      expect((await finanzasHttp(new Request("http://localhost/x?entidad=7"), ctx)).status).toBe(403);
       await expect(consultarFinanzasPlanes(2, [plan1, plan2], 5, actorFiscal)).rejects.toThrow("Permiso de CxC no vigente");
       await expect(consultarFinanzasPlanes(1, [plan1, plan2], 7, actorFiscal)).rejects.toThrow("Sin autorización fiscal");
       await expect(consultarFinanzasPlanes(1, [plan1, plan2])).rejects.toThrow("Se requiere actor y entidad");
@@ -98,6 +125,8 @@ it("lee el detalle real con dos viajes, cobro y anticipo antes y después de rev
       expect(await consultarFinanzasPlanes(1, [], 5, actorFiscal)).toEqual([]);
       await c.execute("UPDATE cont_fiscal_autorizacion_lab SET vigente=0 WHERE empresa_id=1 AND entidad_id=5 AND usuario_id=?", [usuarioFiscal]);
       await expect(finanzasViajes()).rejects.toThrow("Sin autorización fiscal");
+      expect((await api("" )).status).toBe(403);
+      expect((await api("formato=xlsx")).status).toBe(403);
       await c.execute("UPDATE cont_fiscal_autorizacion_lab SET vigente=1 WHERE empresa_id=1 AND entidad_id=5 AND usuario_id=?", [usuarioFiscal]);
       await c.execute("UPDATE usuario_modulo SET puede_ver=0 WHERE usuario_id=? AND modulo='cxc_cobros'", [usuarioFiscal]);
       await expect(finanzasViajes()).rejects.toThrow("Permiso de CxC no vigente");
@@ -121,12 +150,18 @@ it("lee el detalle real con dos viajes, cobro y anticipo antes y después de rev
         { moneda: "SIN MONEDA", facturas: 1, total: "50.00", cobrado: "0.00", anticipado: "0.00", pendiente: "50.00" },
         { moneda: "USD", facturas: 1, total: "50.00", cobrado: "0.00", anticipado: "0.00", pendiente: "50.00" },
       ]);
+      expect((await (await api("")).json()).totales.map((f: { moneda: string }) => f.moneda)).toEqual(["GTQ", "SIN MONEDA", "USD"]);
       await c.execute("UPDATE fact_anticipo_aplicacion_lab SET reversado_por=?,reversado_en=NOW(),motivo_reversion='Prueba sintética' WHERE id=?", [actor, aplicacion.insertId]);
       expect((await obtenerFactura(1, factura))?.factura).toMatchObject({ totalPagado: 300, anticipoAplicado: 0, saldo: 700 });
       expect((await listarFacturas(1, { clienteId: 1, pageSize: 100 })).items.find(x => x.id === factura)).toMatchObject({ totalPagado: 300, anticipoAplicado: 0, saldo: 700 });
       expect((await listarCuentasPorCobrar(1, { vista: "historial", entidad: 5, numeroFactura: `DET-${factura}` })).filas.find(x => x.facturaId === factura)).toMatchObject({ totalPagado: "300.00", anticipoAplicado: "0.00", saldoInformativo: "700.00" });
       expect((await listarAntiguedadCxc(1, { clienteId: 1, entidad: 5, pageSize: 100 }, "2026-02-01")).filas.find(x => x.facturaId === factura)).toMatchObject({ montoCobrado: "300.00", anticipoAplicado: "0.00", saldoPendiente: "700.00" });
       expect(await finanzasViajes()).toEqual([{ moneda: "GTQ", facturas: 1, total: "1000.00", cobrado: "300.00", anticipado: "0.00", pendiente: "700.00" }]);
+      expect((await porFiltro({ id: plan1 }))[0].pendiente).toBe("700.00");
+      expect((await (await api(`planId=${plan1}`)).json()).totales[0].pendiente).toBe("700.00");
+      const excelReversado = await api("formato=xlsx");
+      const libroReversado = new ExcelJS.Workbook(); await libroReversado.xlsx.load(await excelReversado.arrayBuffer() as never);
+      expect(libroReversado.getWorksheet("Finanzas viajes")!.getRow(2).getCell(6).value).toBe("700.00");
       const reversado = (await resumenFacturasPorMoneda(1)).find(x => x.moneda === "GTQ")!;
       expect(Number(reversado.pendiente) - Number(inicial?.pendiente ?? 0)).toBe(700);
     } finally { await c.rollback(); }

@@ -1,5 +1,5 @@
 import Decimal from "decimal.js";
-import type { RowDataPacket } from "mysql2/promise";
+import type { PoolConnection, RowDataPacket } from "mysql2/promise";
 import { getPool } from "@/lib/db";
 import { exigirLab } from "@/lib/contabilidad/reportes/estados-lab";
 import { SQL_COBRADO } from "@/lib/facturacion/cobrado";
@@ -54,11 +54,11 @@ export function resumirFacturasViajes(filas: FacturaViajeFinanciera[]): TotalFac
 }
 
 /** Lee exclusivamente facturas de los planes indicados de la empresa; el anticipo solo existe en el laboratorio verificado. */
-export async function consultarFinanzasPlanes(empresaId: number, planIds: number[], entidadId?: number, actor?: { usuarioId: number; usuario: string }): Promise<TotalFacturasPorMoneda[]> {
-  const ids = [...new Set(planIds)];
+export async function consultarFinanzasPlanes(empresaId: number, planIds: number[], entidadId?: number, actor?: { usuarioId: number; usuario: string }, seleccionar?: (c: PoolConnection) => Promise<number[]>): Promise<TotalFacturasPorMoneda[]> {
+  let ids = [...new Set(planIds)];
   if (!Number.isSafeInteger(empresaId) || empresaId <= 0 || ids.some(id => !Number.isSafeInteger(id) || id <= 0) || (entidadId !== undefined && (!Number.isSafeInteger(entidadId) || entidadId <= 0))) throw new Error("Ámbito de viajes inválido.");
   if (ids.length > 20000) throw new Error("La consulta supera el máximo de 20000 viajes; reduce el filtro.");
-  if (!ids.length && process.env.MIL06_ESTADOS_LAB !== "si") return [];
+  if (!ids.length && !seleccionar && process.env.MIL06_ESTADOS_LAB !== "si") return [];
   const c = await getPool().getConnection();
   let transaccion = false;
   let incierta = false;
@@ -70,6 +70,11 @@ export async function consultarFinanzasPlanes(empresaId: number, planIds: number
       await c.query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ");
       incierta = true; await c.beginTransaction(); transaccion = true; incierta = false;
       await exigirAccesoTx(c, { empresaId, usuarioId: actor.usuarioId, usuario: actor.usuario }, entidadId, false);
+    }
+    if (seleccionar) {
+      ids = [...new Set(await seleccionar(c))];
+      if (ids.some(id => !Number.isSafeInteger(id) || id <= 0)) throw new Error("Ámbito de viajes inválido.");
+      if (ids.length > 20000) throw new Error("La consulta supera el máximo de 20000 viajes; reduce el filtro.");
     }
     const todas: FacturaViajeFinanciera[] = [];
     for (let inicio = 0; inicio < ids.length; inicio += 500) {
