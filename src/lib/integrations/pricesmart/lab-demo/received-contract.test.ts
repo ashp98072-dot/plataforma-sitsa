@@ -3,7 +3,7 @@ import { parseBody, type Principal } from '../contracts';
 import { OrderApplication } from '../service';
 import { ModelRepository } from '../__tests__/model-repository';
 import { parseClub } from '../kpi/kpi-model';
-import { labCompatContract, labContract, labOrderSchema, localDateInZone, parseUtcInstant, receivedObservations, receivedRequestSchema, receivedStoredSchema, translateOrderForTms, RECEIVED_SCHEMA_VERSION } from './contract';
+import { labCompatContract, labContract, labOrderSchema, localDateInZone, parseUtcInstant, receivedRequestSchema, receivedStoredSchema, translateOrderForTms, RECEIVED_SCHEMA_VERSION } from './contract';
 
 // PRICESMART API-15 — contrato RECIBIDO (ejemplo de Leticia Mesén). Propuesta de adaptación NO ratificada (D06); estas pruebas fijan lo que SE decidió y lo que queda pendiente.
 const EJEMPLO_LITERAL = { clubId: '6301', contactInfo: { address: 'Santa Bárbara, Heredia, Costa Rica', name: 'Jairo Garcia', phone_number: '12345678' }, latitude: 9.9452915, longitude: -84.16120939999999,
