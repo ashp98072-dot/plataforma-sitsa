@@ -18,6 +18,7 @@ import { detenerApp, registrarHuella } from '../pricesmart-api06a/apagado-verifi
 import { labDdlStatements, splitStatements } from '../pricesmart-api06a/ddl.mjs';
 import { securityDdlStatements, attestationDdlStatements } from '../pricesmart-api11/ddl.mjs';
 import { completarEsquemaOperativo } from './esquema-operativo.mjs';
+import { aplicar as aplicarPersonal, GEOCERCA_SINTETICA, planificar as planificarPersonal } from './personal-sintetico.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const repoRoot = path.resolve(here, '../../..');
@@ -385,6 +386,21 @@ function postman() {
   console.log([r.stdout ?? '', r.stderr ?? ''].join('\n').split('\n').filter((l) => l.trim()).slice(-60).join('\n')); process.exitCode = r.status === 0 ? 0 : 1;
 }
 
+/**
+ * API-15 §4: agrega personal SINTÉTICO (pilotos/auxiliares con acceso al portal del piloto) al laboratorio EXISTENTE, sin tocar órdenes, solicitudes ni al personal actual (solo INSERT, idempotente, una transacción).
+ *   node scripts/ci/pricesmart-demo/demo.mjs add-personal [--empresa=a|b] [--pilotos=3] [--auxiliares=3] [--geocerca]   (--geocerca agrega además una ubicación de marcaje SINTÉTICA para probar «llegada»)
+ * Imprime UNA línea JSON con las credenciales sintéticas generadas (existen solo mientras viva este laboratorio).
+ */
+async function addPersonal() {
+  const state = readState(); const { m } = state; const arg = (n, d) => process.argv.find((a) => a.startsWith(`--${n}=`))?.split('=')[1] ?? d;
+  if (!state.demo?.empresas) fail('Este laboratorio no tiene los datos de demostración (ejecuta prepare antes).');
+  const clave = arg('empresa', 'a'); const empresa = state.demo.empresas[clave]; if (!empresa) fail('--empresa debe ser a o b.');
+  const plan = planificarPersonal({ pilotos: Number(arg('pilotos', 3)), auxiliares: Number(arg('auxiliares', 3)) });
+  const c = await adminConn(m); await c.query(`USE \`${m.schema}\``);
+  try { const r = await aplicarPersonal(c, { empresaId: Number(empresa.empresaId), plan, geocerca: process.argv.includes('--geocerca') ? GEOCERCA_SINTETICA : null }); console.log(JSON.stringify({ empresa: empresa.slug, portal: `http://127.0.0.1:${state.app?.port ?? '?'}/portal/login`, ...r })); }
+  finally { await c.end(); }
+}
+
 function down() {
   const r = cp.spawnSync(process.execPath, [harness, 'down', ...process.argv.slice(3)], { cwd: repoRoot, windowsHide: true, encoding: 'utf8' });
   console.log(r.stdout ?? '', r.stderr ?? '');
@@ -392,7 +408,7 @@ function down() {
 
 const [cmd] = process.argv.slice(2);
 if (process.argv[1] && pathToFileURL(path.resolve(process.argv[1])).href === import.meta.url) {
-  const run = { up, prepare, 'prepare-homologation': prepareHomologation, 'rehearse-homologation': rehearseHomologation, 'restart-app': restartApp, e2e: async () => e2e(), postman: async () => postman(), down: async () => down() }[cmd];
-  if (!run) { console.error('Uso: up | prepare | prepare-homologation | rehearse-homologation | restart-app [--worker-ms=N] | e2e | postman | down [--keep-evidence=<dir>]'); process.exitCode = 2; }
+  const run = { up, prepare, 'add-personal': addPersonal, 'prepare-homologation': prepareHomologation, 'rehearse-homologation': rehearseHomologation, 'restart-app': restartApp, e2e: async () => e2e(), postman: async () => postman(), down: async () => down() }[cmd];
+  if (!run) { console.error('Uso: up | prepare | add-personal [--empresa=a|b] [--pilotos=N] [--auxiliares=N] [--geocerca] | prepare-homologation | rehearse-homologation | restart-app [--worker-ms=N] | e2e | postman | down [--keep-evidence=<dir>]'); process.exitCode = 2; }
   else run().catch((e) => { console.error(e.message); if (e.diagnostic) console.error(JSON.stringify(e.diagnostic).slice(0, 4000)); process.exitCode = 1; });
 }

@@ -8,6 +8,7 @@ import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import * as personalLab from "./personal-sintetico.mjs";
 import { BASE, cancel, connect, day, empresas, get, post, receivedOrder, uid, type Row } from "./e2e-support";
 
 type Pw = { chromium: { launch: (o: Record<string, unknown>) => Promise<any> } };   // eslint-disable-line @typescript-eslint/no-explicit-any
@@ -231,6 +232,48 @@ describe("Recorrido B — cancelación (H06/H07/H08)", () => {
       else { expect(planes).toBe(0); expect(s).toMatchObject({ estado: "EN_REVISION", plan_id: null }); }
     }
   }, 120000);
+});
+
+// ================== Personal sintético y recorrido completo del piloto (API-15 §4) ==================
+describe("Personal sintético adicional (herramienta add-personal) y recorrido del piloto: carga → salida → evidencia → llegada con geocerca → estados por API", () => {
+  const { planificar, aplicar, GEOCERCA_SINTETICA } = personalLab as any;   // eslint-disable-line @typescript-eslint/no-explicit-any
+  let creados: { rol: string; codigo: string; nombre: string; username: string; password: string }[] = []; let omitidosSegunda = -1;
+  const conteos = async () => ({ solicitudes: await ctx.count("SELECT COUNT(*) n FROM tms_solicitudes_cliente"), planes: await ctx.count("SELECT COUNT(*) n FROM tms_planes_viaje"), ordenes: await ctx.count("SELECT COUNT(*) n FROM ps_api01_orders"), empleados: await ctx.count("SELECT COUNT(*) n FROM empleados WHERE empresa_id = ?", [empresas.a.empresaId]) });
+  it("RP.1 la herramienta agrega 1 piloto y 1 auxiliar sintéticos (+ geocerca) SIN perder ni modificar órdenes, solicitudes ni planes existentes, y repetirla no duplica nada", async () => {
+    const antes = await conteos();
+    const r = await aplicar(ctx.db, { empresaId: empresas.a.empresaId, plan: planificar({ pilotos: 1, auxiliares: 1 }), geocerca: GEOCERCA_SINTETICA });
+    creados = r.creados; expect(creados).toHaveLength(2); expect(r.geocercaCreada).toBe(true);
+    const despues = await conteos(); expect({ ...despues, empleados: despues.empleados - 2 }).toEqual(antes);   // solo crecieron los empleados nuevos
+    const otra = await aplicar(ctx.db, { empresaId: empresas.a.empresaId, plan: planificar({ pilotos: 1, auxiliares: 1 }), geocerca: GEOCERCA_SINTETICA });
+    omitidosSegunda = otra.omitidos.length; expect(otra.creados).toEqual([]); expect(otra.omitidos).toHaveLength(3); expect(await conteos()).toEqual(despues);
+    expect(await ctx.count("SELECT COUNT(*) n FROM tms_personal WHERE empresa_id = ? AND codigo IN ('LAB-P01','LAB-A01')", [empresas.a.empresaId])).toBe(2);
+    expect(await ctx.count("SELECT COUNT(*) n FROM tms_personal WHERE empresa_id = ? AND codigo IN ('LAB-P01','LAB-A01')", [empresas.b.empresaId]), "no se crea nada en la otra empresa").toBe(0);
+  });
+  it("RP.2 el piloto sintético recorre el viaje: Programado → Cargado → salida (portal) → evidencia → llegada FUERA de la geocerca rechazada → llegada dentro → viaje cerrado; el estado por API sigue En tránsito y NUNCA confirma entrega (D13)", async () => {
+    expect(omitidosSegunda).toBe(3); const piloto = creados.find((c) => c.rol === "Piloto")!; const aux = creados.find((c) => c.rol === "Auxiliar")!;
+    const { ref, sol } = await nueva(); const rev = await enRevision(sol); const r = await programar(rev); expect(r.status).toBe(200); const planId = Number(r.json.planId);
+    const asig = await app("PATCH", "/api/empresas/{slug}/tms/planes", { id: planId, placa: "LAB-A-CAB", pilotoNombre: piloto.nombre, auxiliarNombre: aux.nombre, motivoCambio: "Asignación inicial (laboratorio)" });
+    expect(asig.status, JSON.stringify(asig.json)).toBe(200);
+    const cargado = await app("PATCH", "/api/empresas/{slug}/tms/planes", { id: planId, estado: "Cargado" }); expect(cargado.status, JSON.stringify(cargado.json)).toBe(200);
+    expect((await get("a", ref)).json).toMatchObject({ proposedStatus: "LOADED", confirmsDelivery: false });
+    const login = await fetch(`${BASE}/api/portal/auth/login`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ username: piloto.username, password: piloto.password }) });
+    expect(login.status, "el piloto sintético entra al portal").toBe(200); const pc = (login.headers.getSetCookie?.() ?? []).map((c) => c.split(";")[0]).join("; ");
+    const salida = await fetch(`${BASE}/api/portal/viajes`, { method: "POST", headers: { cookie: pc, "content-type": "application/json" }, body: JSON.stringify({ accion: "salida", placa: "LAB-A-CAB", kmSalida: 500, planId }) });
+    const sj = (await salida.json()) as Row; expect(salida.status, JSON.stringify(sj)).toBe(200); const viajeId = Number(sj.id);
+    expect((await get("a", ref)).json).toMatchObject({ proposedStatus: "IN_TRANSIT", confirmsDelivery: false });
+    const paradas = await ctx.rows("SELECT id, tipo FROM tms_plan_paradas WHERE plan_id = ? ORDER BY orden", [planId]); const entrega = paradas.find((x) => x.tipo === "Entrega" || x.tipo === "Descarga"); expect(entrega).toBeTruthy();
+    const JPEG = Buffer.from("/9j/4AAQSkZJRgABAQEASABIAAD/2wBDAP//////////////////////////////////////////////////////////////////////////////////////wgALCAABAAEBAREA/8QAFBABAAAAAAAAAAAAAAAAAAAAAP/aAAgBAQABPxA=", "base64");
+    const form = new FormData(); form.set("tipo", "producto"); form.set("paradaId", String(entrega!.id)); form.set("latitud", "14.6349"); form.set("longitud", "-90.5069"); form.append("files", new Blob([JPEG], { type: "image/jpeg" }), "ev_sintetica.jpg");
+    expect((await fetch(`${BASE}/api/portal/viajes/${viajeId}/evidencias`, { method: "POST", headers: { cookie: pc }, body: form })).status).toBe(200);
+    const llegada = (body: Row) => fetch(`${BASE}/api/portal/viajes`, { method: "POST", headers: { cookie: pc, "content-type": "application/json" }, body: JSON.stringify({ accion: "llegada", viajeId, kmLlegada: 530, ...body }) });
+    const lejos = await llegada({ latitud: 0, longitud: 0 }); expect(lejos.status, "fuera de la geocerca sintética no se puede llegar").toBe(409);
+    expect((await ctx.rows("SELECT estado FROM flota_viajes WHERE id = ?", [viajeId]))[0].estado).toBe("abierto");
+    const dentro = await llegada({ latitud: GEOCERCA_SINTETICA.lat, longitud: GEOCERCA_SINTETICA.lng }); expect(dentro.status, await dentro.text()).toBe(200);
+    expect((await ctx.rows("SELECT estado, km_salida, km_llegada FROM flota_viajes WHERE id = ?", [viajeId]))[0]).toMatchObject({ estado: "cerrado", km_salida: 500, km_llegada: 530 });
+    // La llegada del piloto NO cierra ni entrega el servicio: el plan sigue «En ruta» hasta el cierre administrativo (que exige el reporte/liquidación, NO ejercitado aquí) y la API no confirma entrega.
+    expect((await ctx.rows("SELECT estado FROM tms_planes_viaje WHERE id = ?", [planId]))[0].estado).toBe("En ruta");
+    expect((await get("a", ref)).json).toMatchObject({ proposedStatus: "IN_TRANSIT", confirmsDelivery: false });
+  }, 240000);
 });
 
 // ================== Contrato recibido de PriceSmart (API-15) ==================
