@@ -55,7 +55,7 @@ jobs:
           set -euo pipefail
           echo "Base: $(git -C base rev-parse HEAD)  |  Rama: $(git -C head rev-parse HEAD)"
           mkdir -p base/scripts/ci/pricesmart-demo/golden
-          for f in golden-responses.e2e.ts e2e-support.ts run-linux.mjs esquema-operativo.mjs golden/responses.golden.json; do cp "head/scripts/ci/pricesmart-demo/$f" "base/scripts/ci/pricesmart-demo/$f"; done
+          for f in golden-responses.e2e.ts e2e-support.ts run-linux.mjs esquema-operativo.mjs golden-match.ts golden/responses.golden.json; do cp "head/scripts/ci/pricesmart-demo/$f" "base/scripts/ci/pricesmart-demo/$f"; done
           # El código de producción de la base no debe diferir del de la rama por esta superposición: solo se tocó scripts/ci/pricesmart-demo.
           git -C base status --short
 

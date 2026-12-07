@@ -1064,7 +1064,7 @@
               "pm.test('200 OK', function () { pm.response.to.have.status(200); });",
               "const j = pm.response.json();",
               "pm.test('estado propuesto CLOSED_ADMINISTRATIVE (provisional, D08 pendiente) y nunca confirma entrega (D13)', function () { pm.expect(j.proposedStatus).to.eql('CLOSED_ADMINISTRATIVE'); pm.expect(j.confirmsDelivery).to.eql(false); });",
-              "pm.test('cierre administrativo ≠ aceptación oficial: no publicable mientras D13 esté pendiente', function () { pm.expect(j.confirmsDelivery).to.eql(false); pm.expect(j.publishable).to.not.eql(true); if (j.deliveryEvidence) { pm.expect(j.deliveryEvidence.publishable).to.not.eql(true); } });"
+              "pm.test('cierre administrativo ≠ aceptación oficial: no publicable mientras D13 esté pendiente', function () { pm.expect(j.confirmsDelivery).to.eql(false); pm.expect(j.publishable).to.not.eql(true); const ev = j.tms && j.tms.deliveryEvidence; if (ev) { pm.expect(ev.publishable).to.not.eql(true); pm.expect(ev.officialAcceptance).to.eql('NOT_ACCEPTED_BY_PRICESMART'); pm.expect(ev.blockedBy).to.include('D13_PENDING'); } });"
             ]
           }
         }
