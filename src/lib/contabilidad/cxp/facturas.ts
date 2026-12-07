@@ -9,6 +9,9 @@ import { calcularIsrProveedor, type RegimenFiscal, type ResultadoIsr, type Tramo
 import type { EstadoAdminCxp } from "./saldo";
 import { desgloseFacturaLectura, type DesgloseFacturaLectura } from "./saldo-lectura";
 import { documentoNormalizado, fechaIso, idPositivo, importe, textoOpcional } from "./validacion";
+import { exigirLab } from "@/lib/contabilidad/reportes/estados-lab";
+import { joinMonedaCxp, monedaCxpSql } from "./lectura-cxp";
+import type { MonedaCxp } from "./antiguedad-shared";
 
 /**
  * M-3A/M-3B1 — Facturas de proveedor (CxP). Modelo propio (`cxp_facturas`); `cont_cxp` queda como histórico y `fact_facturas`/`fact_pagos` (clientes) no se tocan.
@@ -34,7 +37,7 @@ export type FacturaCxp = {
    * Situación financiera DERIVADA (nunca columna): retención = isrMonto (se resta del total, NO es un pago), montoPagadero = total − retención,
    * pagado = pagos REGISTRADOS aplicados. Ante anomalía, saldo es null y requiere revisión explícita (no es crédito ni cero).
    */
-  anticipoAplicado: string;
+  anticipoAplicado: string; moneda: MonedaCxp;
 } & Omit<DesgloseFacturaLectura, "totalDocumento">;
 
 const TASA_IVA_REFERENCIA = "0.12";
@@ -102,19 +105,29 @@ export async function previsualizarFacturaTx(conn:PoolConnection, empresaId:numb
   return {...calcularFactura(v.baseNeto,v.ivaMonto,cfg.regimenFiscal,cfg.sujetoIsr),proveedorNombre:cfg.nombre};
 }
 
-const SELECT = `SELECT x.id, x.empresa_id, x.entidad_id, x.proveedor_id, p.nombre_comercial, x.tipo_documento, x.serie, x.numero,
+const SELECT = (lab: boolean) => `SELECT x.id, x.empresa_id, x.entidad_id, x.proveedor_id, p.nombre_comercial, x.tipo_documento, x.serie, x.numero,
   DATE_FORMAT(x.fecha_documento,'%Y-%m-%d') AS fecha_documento, DATE_FORMAT(x.fecha_vencimiento,'%Y-%m-%d') AS fecha_vencimiento,
   x.base_neto, x.iva_monto, x.total_documento, x.isr_porcentaje, x.isr_monto, x.total_neto_pagar, x.regla_isr, x.regimen_fiscal_snapshot, x.sujeto_isr_snapshot,
   x.observaciones, x.estado_admin, x.creado_por, DATE_FORMAT(x.creado_en,'%Y-%m-%d %H:%i:%s') AS creado_en, x.anulado_por,
-  DATE_FORMAT(x.anulado_en,'%Y-%m-%d %H:%i:%s') AS anulado_en, x.motivo_anulacion
-  FROM cxp_facturas x JOIN compras_proveedores p ON p.empresa_id = x.empresa_id AND p.id = x.proveedor_id`;
+  DATE_FORMAT(x.anulado_en,'%Y-%m-%d %H:%i:%s') AS anulado_en, x.motivo_anulacion, ${monedaCxpSql(lab)} AS moneda
+  FROM cxp_facturas x JOIN compras_proveedores p ON p.empresa_id = x.empresa_id AND p.id = x.proveedor_id ${joinMonedaCxp(lab)}`;
+
+async function consultarFacturas(cola: string, params: (string | number)[]) {
+  if (process.env.MIL07_CXP_ANTICIPOS_LAB !== "si") return query<RowDataPacket[]>(`${SELECT(false)} ${cola}`, params);
+  const c = await getPool().getConnection();
+  try {
+    await exigirLab(c);
+    const [rows] = await c.query<RowDataPacket[]>(`${SELECT(true)} ${cola}`, params);
+    return rows;
+  } finally { c.release(); }
+}
 
 function mapear(r: RowDataPacket, aplicado = "0.00", anticipo = "0.00"): FacturaCxp {
   const estadoAdmin = String(r.estado_admin) as EstadoAdminCxp;
   const totalNetoPagar = new Decimal(String(r.total_neto_pagar)).toFixed(2);
   const fin = desgloseFacturaLectura(Number(r.id), estadoAdmin, { totalDocumento: String(r.total_documento), isrMonto: String(r.isr_monto), totalNetoPagar }, new Decimal(aplicado).plus(anticipo).toFixed(2));
   return {
-    id: Number(r.id), empresaId: Number(r.empresa_id), entidadId: Number(r.entidad_id), proveedorId: Number(r.proveedor_id), proveedorNombre: String(r.nombre_comercial),
+    id: Number(r.id), empresaId: Number(r.empresa_id), entidadId: Number(r.entidad_id), proveedorId: Number(r.proveedor_id), proveedorNombre: String(r.nombre_comercial), moneda: String(r.moneda ?? "SIN_MONEDA") as MonedaCxp,
     tipoDocumento: String(r.tipo_documento), serie: String(r.serie), numero: String(r.numero), fechaDocumento: String(r.fecha_documento),
     fechaVencimiento: r.fecha_vencimiento == null ? null : String(r.fecha_vencimiento),
     baseNeto: String(r.base_neto), ivaMonto: String(r.iva_monto), totalDocumento: String(r.total_documento), isrPorcentaje: String(r.isr_porcentaje),
@@ -212,7 +225,7 @@ function errorDuplicado() {
 }
 
 export async function obtenerFactura(empresaId: number, entidadId: number, id: number): Promise<FacturaCxp | null> {
-  const rows = await query<RowDataPacket[]>(`${SELECT} WHERE x.empresa_id = ? AND x.entidad_id = ? AND x.id = ?`, [empresaId, entidadId, id]);
+  const rows = await consultarFacturas(`WHERE x.empresa_id = ? AND x.entidad_id = ? AND x.id = ?`, [empresaId, entidadId, id]);
   if (!rows[0]) return null;
   const anticipos = await anticiposLectura(empresaId, entidadId, [id]);
   return mapear(rows[0], (await obtenerAplicado(empresaId, entidadId, [id], undefined, { tolerarSinMigracion: true })).get(id), anticipos.get(id)?.toFixed(2));
@@ -235,7 +248,7 @@ export async function listarFacturas(empresaId: number, entidadId: number, f: Fi
   if (f.q?.trim()) { w.push("(LOCATE(?, x.numero) > 0 OR LOCATE(?, x.serie) > 0 OR LOCATE(?, p.nombre_comercial) > 0)"); const t = f.q.trim().slice(0, 100); p.push(t, t, t); }
   const desde = `FROM cxp_facturas x JOIN compras_proveedores p ON p.empresa_id = x.empresa_id AND p.id = x.proveedor_id WHERE ${w.join(" AND ")}`;
   const [tot] = await query<RowDataPacket[]>(`SELECT COUNT(*) AS n ${desde}`, p);
-  const rows = await query<RowDataPacket[]>(`${SELECT} WHERE ${w.join(" AND ")} ORDER BY x.fecha_documento DESC, x.id DESC LIMIT ? OFFSET ?`, [...p, pageSize, (page - 1) * pageSize]);
+  const rows = await consultarFacturas(`WHERE ${w.join(" AND ")} ORDER BY x.fecha_documento DESC, x.id DESC LIMIT ? OFFSET ?`, [...p, pageSize, (page - 1) * pageSize]);
   const aplicado = await obtenerAplicado(empresaId, entidadId, rows.map(r => Number(r.id)), undefined, { tolerarSinMigracion: true });
   const anticipos = await anticiposLectura(empresaId, entidadId, rows.map(r => Number(r.id)));
   return { total: Number(tot?.n ?? 0), page, pageSize, facturas: rows.map(r => mapear(r, aplicado.get(Number(r.id)), anticipos.get(Number(r.id))?.toFixed(2))) };

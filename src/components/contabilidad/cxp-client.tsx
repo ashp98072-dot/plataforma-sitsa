@@ -9,6 +9,7 @@ import { CxpSituacionFactura } from "@/components/contabilidad/cxp-situacion-fac
 import { CxpPrepararCompra } from "@/components/contabilidad/cxp-preparar-compra";
 import { CxpAnticiposLab } from "@/components/contabilidad/cxp-anticipos-lab";
 import type { DesgloseFacturaLectura } from "@/lib/contabilidad/cxp/saldo-lectura";
+import { formatearImporte } from "@/lib/contabilidad/cxp/antiguedad-shared";
 
 type Entidad = { id: number; codigo: string; nombre: string; activa: number };
 type Config = { regimenFiscal: "GENERAL" | "PEQUENO_CONTRIBUYENTE"; sujetoIsr: boolean; cuentaProveedorId: number | null; cuentaAnticipoId: number | null; cuentaGastoId: number | null; activo: boolean };
@@ -16,7 +17,7 @@ type Proveedor = { id: number; nombre: string; nit: string | null; activo: boole
 type Cuenta = { id: number; codigo: string; nombre: string; tipo: string };
 type Factura = {
   id: number; proveedorId: number; proveedorNombre: string; serie: string; numero: string; fechaDocumento: string; fechaVencimiento: string | null; baseNeto: string; ivaMonto: string;
-  totalDocumento: string; isrMonto: string; isrPorcentaje: string; totalNetoPagar: string; estadoAdmin: string; motivoAnulacion: string | null;
+  totalDocumento: string; isrMonto: string; isrPorcentaje: string; totalNetoPagar: string; moneda: "GTQ" | "USD" | "SIN_MONEDA"; anticipoAplicado: string; estadoAdmin: string; motivoAnulacion: string | null;
 } & Omit<DesgloseFacturaLectura, "totalDocumento">;
 type Calculo = {
   baseNeto: string; ivaMonto: string; totalDocumento: string; isrPorcentaje: string; isrMonto: string; isrTramo: string; isrFijo: string; isrVariable: string;
@@ -29,7 +30,7 @@ type Pago = {
 
 const campo = "rounded border border-[var(--border)] bg-[var(--input)] p-2 text-sm";
 const boton = "rounded border border-[var(--border)] px-3 py-1 text-sm hover:bg-[var(--input)] disabled:opacity-50";
-const q = (n: string) => `Q${Number(n).toLocaleString("es-GT", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+const q = (n: string, moneda = "SIN_MONEDA") => formatearImporte(moneda === "SIN_MONEDA" ? "SIN MONEDA" : moneda, n);
 async function api(url: string, init?: RequestInit) {
   const res = await fetch(url, { cache: "no-store", ...init });
   const data = await res.json().catch(() => ({ error: "Respuesta inválida del servidor." }));
@@ -173,18 +174,18 @@ function Facturas({ slug, entidadId, puedeRegistrar, puedeAnular, laboratorio }:
       <select className={campo} aria-label="Estado" value={estado} onChange={e => setEstado(e.target.value)}><option value="">Todas</option><option value="REGISTRADA">Registradas</option><option value="ANULADA">Anuladas</option></select>
       <input className={campo} placeholder="Buscar proveedor o número" value={texto} onChange={e => setTexto(e.target.value)} />
     </div>
-    <div className="overflow-auto"><table className="w-full text-sm"><thead><tr>{["Fecha", "Proveedor", "Documento", "Valor neto", "IVA", "Total", "Retención ISR", "Monto pagadero", "Pagado", "Saldo", "Situación", ""].map(t => <th key={t} className="p-2 text-left">{t}</th>)}</tr></thead>
+    <div className="overflow-auto"><table className="w-full text-sm"><thead><tr>{["Fecha", "Proveedor", "Documento", "Moneda", "Valor neto", "IVA", "Total", "Retención ISR", "Monto pagadero", "Pagado", "Anticipo aplicado", "Saldo", "Situación", ""].map(t => <th key={t} className="p-2 text-left">{t}</th>)}</tr></thead>
       <tbody>{lista?.facturas.map(x => <tr key={x.id} className="border-t border-[var(--border)] align-top">
         <td className="p-2">{x.fechaDocumento}{x.fechaVencimiento && <small className="block">Vence {x.fechaVencimiento}</small>}</td><td>{x.proveedorNombre}</td><td>{x.serie ? `${x.serie}-` : ""}{x.numero}</td>
-        <td>{q(x.baseNeto)}</td><td>{q(x.ivaMonto)}</td><td>{q(x.totalDocumento)}</td>
-        <td>{q(x.retencionIsr)}{Number(x.isrMonto) > 0 && <small className="block">tasa {x.isrPorcentaje}%</small>}</td><td>{q(x.montoPagadero)}</td>
-        <td>{q(x.pagado)}</td><td className="font-medium">{x.saldo === null ? "Revisión de integridad pendiente" : q(x.saldo)}</td>
+        <td>{x.moneda === "SIN_MONEDA" ? "SIN MONEDA" : x.moneda}</td><td>{q(x.baseNeto, x.moneda)}</td><td>{q(x.ivaMonto, x.moneda)}</td><td>{q(x.totalDocumento, x.moneda)}</td>
+        <td>{q(x.retencionIsr, x.moneda)}{Number(x.isrMonto) > 0 && <small className="block">tasa {x.isrPorcentaje}%</small>}</td><td>{q(x.montoPagadero, x.moneda)}</td>
+        <td>{q(x.pagado, x.moneda)}</td><td>{q(x.anticipoAplicado, x.moneda)}</td><td className="font-medium">{x.saldo === null ? "Revisión de integridad pendiente" : q(x.saldo, x.moneda)}</td>
         <td><CxpSituacionFactura factura={x} />{x.motivoAnulacion && <small className="block">{x.motivoAnulacion}</small>}</td>
         <td>{puedeAnular && x.estadoAdmin === "REGISTRADA" && (anulando === x.id
           ? <span className="flex gap-1"><input className={campo} placeholder="Motivo" value={motivo} onChange={e => setMotivo(e.target.value)} /><button type="button" className={boton} disabled={busy || motivo.trim().length < 3} onClick={() => anular(x.id)}>Confirmar</button><button type="button" className={boton} onClick={() => setAnulando(null)}>Cancelar</button></span>
           : <button type="button" className={boton} onClick={() => { setAnulando(x.id); setMotivo(""); }}>Anular</button>)}</td>
       </tr>)}</tbody></table></div>
-    <p className="text-xs text-[var(--muted)]">{lista ? `${lista.total} facturas.` : "Cargando…"} Saldo = monto pagadero − pagado. La retención de ISR no es un pago al proveedor. Una factura anulada no libera su serie y número.</p>
+    <p className="text-xs text-[var(--muted)]">{lista ? `${lista.total} facturas.` : "Cargando…"} Saldo actual = monto pagadero − pagos ordinarios − anticipos vigentes. La retención de ISR no es un pago al proveedor. Los pagos ordinarios no registran moneda ni tipo de cambio propios. Una factura anulada no libera su serie y número.</p>
   </section>;
 }
 
@@ -258,7 +259,7 @@ function Pagos({ slug, entidadId, puedeRegistrar, puedeReversar }: { slug: strin
       {f.proveedorId && (facturas.length === 0 ? <p className="text-sm">Este proveedor no tiene facturas con saldo pendiente.</p>
         : <table className="w-full text-sm"><thead><tr>{["Documento", "Total", "Retención ISR", "Monto pagadero", "Pagado", "Saldo", "Aplicar a este pago"].map(t => <th key={t} className="p-2 text-left">{t}</th>)}</tr></thead>
           <tbody>{facturas.map(x => <tr key={x.id} className="border-t border-[var(--border)]">
-            <td className="p-2">{x.serie ? `${x.serie}-` : ""}{x.numero}</td><td>{q(x.totalDocumento)}</td><td>{q(x.retencionIsr)}</td><td>{q(x.montoPagadero)}</td><td>{q(x.pagado)}</td><td className="font-medium">{x.saldo === null ? "Revisión de integridad pendiente" : q(x.saldo)}</td>
+            <td className="p-2">{x.serie ? `${x.serie}-` : ""}{x.numero}</td><td>{q(x.totalDocumento, x.moneda)}</td><td>{q(x.retencionIsr, x.moneda)}</td><td>{q(x.montoPagadero, x.moneda)}</td><td>{q(x.pagado, x.moneda)}</td><td className="font-medium">{x.saldo === null ? "Revisión de integridad pendiente" : q(x.saldo, x.moneda)}</td>
             <td><span className="flex gap-1"><input className={`${campo} w-32`} inputMode="decimal" aria-label={`Monto a aplicar a ${x.numero}`} placeholder="0.00" value={montos[x.id] ?? ""} onChange={e => setMontos({ ...montos, [x.id]: e.target.value })} />
               <button type="button" className={boton} disabled={x.saldo === null} onClick={() => { if (x.saldo !== null) setMontos({ ...montos, [x.id]: x.saldo }); }}>Pagar saldo</button></span></td>
           </tr>)}</tbody></table>)}

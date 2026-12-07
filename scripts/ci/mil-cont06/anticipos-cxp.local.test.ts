@@ -59,8 +59,8 @@ it('aplica, reversa y serializa con pagos en MariaDB sintética', async () => {
   await registrarPago(1,5,actor,{proveedorId:3,fechaPago:'2026-01-03',claveIdempotencia:randomUUID(),aplicaciones:[{facturaId:facturaIntegral,monto:'200'}]});
   const anticipoIntegral=await registrarAnticipoCxpLab(1,5,actor,{...registro,monto:'500',referencia:randomUUID(),clave:randomUUID()});
   const aplicacionIntegral=await aplicarAnticipoCxpLab(1,5,actor,{anticipoId:anticipoIntegral.id,facturaId:facturaIntegral,fecha:'2026-01-03',monto:'500',clave:randomUUID()});
-  expect(await obtenerFactura(1,5,facturaIntegral)).toMatchObject({pagado:'200.00',anticipoAplicado:'500.00',saldo:'500.00'});
-  expect((await listarFacturas(1,5,{q:String(facturaIntegral),pageSize:100})).facturas.find(x=>x.id===facturaIntegral)).toMatchObject({pagado:'200.00',anticipoAplicado:'500.00',saldo:'500.00'});
+  expect(await obtenerFactura(1,5,facturaIntegral)).toMatchObject({moneda:'GTQ',pagado:'200.00',anticipoAplicado:'500.00',saldo:'500.00'});
+  expect((await listarFacturas(1,5,{q:String(facturaIntegral),pageSize:100})).facturas.find(x=>x.id===facturaIntegral)).toMatchObject({moneda:'GTQ',pagado:'200.00',anticipoAplicado:'500.00',saldo:'500.00'});
   const reporte=await listarAntiguedadCxpParaExportar(1,5,{proveedorId:3,moneda:'GTQ'},'2026-02-01');
   expect(reporte.ok).toBe(true);
   if(!reporte.ok)throw Error(reporte.error);
@@ -86,6 +86,10 @@ it('aplica, reversa y serializa con pagos en MariaDB sintética', async () => {
   await crearFactura(facturaUsd,'50.00');await crearFactura(facturaSinMoneda,'70.00');await registrarMonedaFacturaCxpLab(1,5,actor,facturaUsd,'USD');
   const anticipoUsd=await registrarAnticipoCxpLab(1,5,actor,{...registro,monto:'25',moneda:'USD',referencia:randomUUID(),clave:randomUUID()});
   await aplicarAnticipoCxpLab(1,5,actor,{anticipoId:anticipoUsd.id,facturaId:facturaUsd,fecha:'2026-01-03',monto:'25',clave:randomUUID()});
+  for (const [id, moneda, anticipoAplicado, saldo] of [[facturaUsd,'USD','25.00','25.00'],[facturaSinMoneda,'SIN_MONEDA','0.00','70.00']] as const) {
+   expect(await obtenerFactura(1,5,id)).toMatchObject({moneda,pagado:'0.00',anticipoAplicado,saldo});
+   expect((await listarFacturas(1,5,{q:String(id),pageSize:100})).facturas.find(x=>x.id===id)).toMatchObject({moneda,pagado:'0.00',anticipoAplicado,saldo});
+  }
   const usd=await listarAntiguedadCxpParaExportar(1,5,{proveedorId:3,moneda:'USD'},'2026-02-01');
   const sin=await listarAntiguedadCxpParaExportar(1,5,{proveedorId:3,moneda:'SIN_MONEDA'},'2026-02-01');
   if(!usd.ok||!sin.ok)throw Error('No se pudieron consultar monedas sintéticas');
@@ -118,8 +122,8 @@ it('aplica, reversa y serializa con pagos en MariaDB sintética', async () => {
   if(!otraEntidad.ok)throw Error(otraEntidad.error);
   expect(otraEntidad.filas.some(x=>x.facturaId===facturaIntegral)).toBe(false);
   await reversarAplicacionCxpLab(1,5,actor,aplicacionIntegral.id,'Reversión integral');
-  expect(await obtenerFactura(1,5,facturaIntegral)).toMatchObject({pagado:'200.00',anticipoAplicado:'0.00',saldo:'1000.00'});
-  expect((await listarFacturas(1,5,{q:String(facturaIntegral),pageSize:100})).facturas.find(x=>x.id===facturaIntegral)).toMatchObject({pagado:'200.00',anticipoAplicado:'0.00',saldo:'1000.00'});
+  expect(await obtenerFactura(1,5,facturaIntegral)).toMatchObject({moneda:'GTQ',pagado:'200.00',anticipoAplicado:'0.00',saldo:'1000.00'});
+  expect((await listarFacturas(1,5,{q:String(facturaIntegral),pageSize:100})).facturas.find(x=>x.id===facturaIntegral)).toMatchObject({moneda:'GTQ',pagado:'200.00',anticipoAplicado:'0.00',saldo:'1000.00'});
   const reversado=await listarAntiguedadCxpParaExportar(1,5,{proveedorId:3,moneda:'GTQ'},'2026-02-01');
   if(!reversado.ok)throw Error(reversado.error);
   expect(reversado.filas.find(x=>x.facturaId===facturaIntegral)).toMatchObject({pagado:'200.00',anticipoAplicado:'0.00',saldo:'1000.00'});
