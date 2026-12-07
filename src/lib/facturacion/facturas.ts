@@ -279,7 +279,7 @@ const mapFactura = (r: RowDataPacket): Factura => {
     anticipoAplicado,
     saldo: new Decimal(String(r.monto_total)).minus(liquidado).toNumber(),
     estadoFinanciero: estadoAdmin === "Emitida" ? estadoFinancieroDe(montoTotal, liquidado.toNumber()) : null,
-    moneda: r.moneda != null ? String(r.moneda) : "GTQ",
+    moneda: r.moneda != null && String(r.moneda).trim() ? String(r.moneda).trim() : "SIN MONEDA",
     subtotal: r.subtotal != null ? Number(r.subtotal) : null,
     iva: r.iva_monto != null ? Number(r.iva_monto) : null,
     porcentajeIva: r.porcentaje_iva != null ? Number(r.porcentaje_iva) : null,
@@ -676,7 +676,7 @@ function condicionesViajesPendientes(
 export type KpisFacturacion = {
   viajesPendientes: number;
   facturasEmitidas: number;
-  porMoneda: { moneda: string; valorFacturado: string; cobrado: string; anticipoAplicado: string; pendiente: string }[];
+  porMoneda: { moneda: string; facturas: number; valorFacturado: string; cobrado: string; anticipoAplicado: string; pendiente: string }[];
 };
 
 /** Saldos actuales, nunca acumulados entre monedas. */
@@ -686,12 +686,12 @@ export async function resumenFacturasPorMoneda(empresaId: number): Promise<KpisF
     const lab = process.env.MIL06_ESTADOS_LAB === 'si';
     if (lab) await exigirLab(c);
     const anticipado = sqlAnticipadoFacturaLab('f', lab);
-    const [rows] = await c.query<RowDataPacket[]>(`SELECT COALESCE(NULLIF(TRIM(f.moneda),''),'SIN MONEDA') AS moneda,
+    const [rows] = await c.query<RowDataPacket[]>(`SELECT COALESCE(NULLIF(TRIM(f.moneda),''),'SIN MONEDA') AS moneda, COUNT(*) AS facturas,
       SUM(f.monto_total) AS facturado, SUM(COALESCE(pg.total_pagado,0)) AS cobrado,
       SUM(${anticipado}) AS anticipo, SUM(f.monto_total-COALESCE(pg.total_pagado,0)-${anticipado}) AS pendiente
       FROM fact_facturas f LEFT JOIN (SELECT factura_id, SUM(monto) AS total_pagado FROM ${SQL_COBRADO} WHERE empresa_id=? GROUP BY factura_id) pg ON pg.factura_id=f.id
       WHERE f.empresa_id=? AND f.estado_admin='Emitida' GROUP BY COALESCE(NULLIF(TRIM(f.moneda),''),'SIN MONEDA') ORDER BY moneda`, [empresaId, empresaId]);
-    return rows.map(r => ({moneda:String(r.moneda),valorFacturado:new Decimal(String(r.facturado)).toFixed(2),cobrado:new Decimal(String(r.cobrado)).toFixed(2),anticipoAplicado:new Decimal(String(r.anticipo)).toFixed(2),pendiente:new Decimal(String(r.pendiente)).toFixed(2)}));
+    return rows.map(r => ({moneda:String(r.moneda),facturas:Number(r.facturas),valorFacturado:new Decimal(String(r.facturado)).toFixed(2),cobrado:new Decimal(String(r.cobrado)).toFixed(2),anticipoAplicado:new Decimal(String(r.anticipo)).toFixed(2),pendiente:new Decimal(String(r.pendiente)).toFixed(2)}));
   } finally { c.release(); }
 }
 
@@ -709,7 +709,7 @@ export async function obtenerKpisFacturacion(empresaId: number): Promise<KpisFac
 
   const { condiciones, params } = condicionesViajesPendientes(empresaId, {});
   const where = condiciones.join(" AND ");
-  const [viajesRows, facturasRows, porMoneda] = await Promise.all([
+  const [viajesRows, porMoneda] = await Promise.all([
     query<RowDataPacket[]>(
       `SELECT COUNT(*) AS total
        FROM tms_planes_viaje p
@@ -717,19 +717,12 @@ export async function obtenerKpisFacturacion(empresaId: number): Promise<KpisFac
        WHERE ${where}`,
       params,
     ),
-    query<RowDataPacket[]>(
-      `SELECT COUNT(*) AS emitidas
-       FROM fact_facturas f
-       WHERE f.empresa_id = ? AND f.estado_admin = 'Emitida'`,
-      [empresaId],
-    ),
     resumenFacturasPorMoneda(empresaId),
   ]);
   const v = viajesRows[0] ?? {};
-  const f = facturasRows[0] ?? {};
   return {
     viajesPendientes: Number(v.total ?? 0),
-    facturasEmitidas: Number(f.emitidas ?? 0),
+    facturasEmitidas: porMoneda.reduce((total, fila) => total + fila.facturas, 0),
     porMoneda,
   };
 }

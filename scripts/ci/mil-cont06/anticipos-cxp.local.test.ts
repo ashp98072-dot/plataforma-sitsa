@@ -4,7 +4,7 @@ import mysql, { type RowDataPacket } from 'mysql2/promise';
 import { expect, it, vi } from 'vitest';
 import { getPool } from '@/lib/db';
 import { aplicarAnticipoCxpLab, listarAnticiposCxpLab, registrarAnticipoCxpLab, registrarMonedaFacturaCxpLab, reversarAplicacionCxpLab } from '@/lib/contabilidad/cxp/anticipos-lab';
-import { anularFactura, obtenerFactura } from '@/lib/contabilidad/cxp/facturas';
+import { anularFactura, listarFacturas, obtenerFactura } from '@/lib/contabilidad/cxp/facturas';
 import { registrarPago } from '@/lib/contabilidad/cxp/pagos';
 
 vi.mock('@/lib/auditoria', async original => {
@@ -49,6 +49,15 @@ it('aplica, reversa y serializa con pagos en MariaDB sintética', async () => {
   const segunda={...entrada,monto:'300',clave:randomUUID()};const a=await aplicarAnticipoCxpLab(1,5,actor,segunda);
   expect(await aplicarAnticipoCxpLab(1,5,actor,segunda)).toMatchObject({id:a.id,repetido:true});expect(await saldo()).toEqual(['0.00','400.00']);
   await reversarAplicacionCxpLab(1,5,actor,a.id,'Corrección sintética');expect(await saldo()).toEqual(['300.00','700.00']);
+  const facturaIntegral=randomInt(100000000,999999999);await crearFactura(facturaIntegral,'1200.00');await registrarMonedaFacturaCxpLab(1,5,actor,facturaIntegral,'GTQ');
+  await registrarPago(1,5,actor,{proveedorId:3,fechaPago:'2026-01-03',claveIdempotencia:randomUUID(),aplicaciones:[{facturaId:facturaIntegral,monto:'200'}]});
+  const anticipoIntegral=await registrarAnticipoCxpLab(1,5,actor,{...registro,monto:'500',referencia:randomUUID(),clave:randomUUID()});
+  const aplicacionIntegral=await aplicarAnticipoCxpLab(1,5,actor,{anticipoId:anticipoIntegral.id,facturaId:facturaIntegral,fecha:'2026-01-03',monto:'500',clave:randomUUID()});
+  expect(await obtenerFactura(1,5,facturaIntegral)).toMatchObject({pagado:'200.00',anticipoAplicado:'500.00',saldo:'500.00'});
+  expect((await listarFacturas(1,5,{q:String(facturaIntegral),pageSize:100})).facturas.find(x=>x.id===facturaIntegral)).toMatchObject({pagado:'200.00',anticipoAplicado:'500.00',saldo:'500.00'});
+  await reversarAplicacionCxpLab(1,5,actor,aplicacionIntegral.id,'Reversión integral');
+  expect(await obtenerFactura(1,5,facturaIntegral)).toMatchObject({pagado:'200.00',anticipoAplicado:'0.00',saldo:'1000.00'});
+  expect((await listarFacturas(1,5,{q:String(facturaIntegral),pageSize:100})).facturas.find(x=>x.id===facturaIntegral)).toMatchObject({pagado:'200.00',anticipoAplicado:'0.00',saldo:'1000.00'});
   expect(await reversarAplicacionCxpLab(1,5,actor,a.id,'Corrección sintética')).toMatchObject({repetido:true});
   await expect(aplicarAnticipoCxpLab(1,5,actor,{...entrada,monto:'301',clave:randomUUID()})).rejects.toMatchObject({codigo:'SOBREAPLICACION'});
   await expect(aplicarAnticipoCxpLab(2,5,actor,{...entrada,clave:randomUUID()})).rejects.toMatchObject({codigo:'ENTIDAD_NO_DISPONIBLE'});

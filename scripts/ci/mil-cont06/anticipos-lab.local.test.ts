@@ -100,9 +100,10 @@ it('registra una sola vez, verifica aislamiento y conserva trazabilidad en Maria
  const facturaDolar=randomInt(100000000,999999999);
  await root.execute("INSERT INTO fact_facturas(id,empresa_id,entidad_id,cliente_id,numero_factura,fecha_emision,monto_total,estado_admin,moneda) VALUES(?,1,5,1,?,'2026-01-01',100,'Emitida','USD')",[facturaDolar,`FD-${facturaDolar}`]);
  await expect(aplicarAnticipoLab(actor,5,{anticipoId:anticipoCarrera.id,facturaId:facturaDolar,fecha:'2026-01-03',monto:'1',clave:randomUUID()})).rejects.toMatchObject({codigo:'MONEDA_DISTINTA'});
- const antesResumen=await resumenFacturasPorMoneda(1), facturaIntegral=randomInt(100000000,499999999), facturaUsd=randomInt(500000000,999999999);
+ const antesResumen=await resumenFacturasPorMoneda(1), facturaIntegral=randomInt(100000000,399999999), facturaUsd=randomInt(400000000,699999999),facturaSinMoneda=randomInt(700000000,999999999);
  await root.execute("INSERT INTO fact_facturas(id,empresa_id,entidad_id,cliente_id,numero_factura,fecha_emision,monto_total,estado_admin,moneda,creado_en) VALUES(?,1,5,1,?,'2026-01-01',1000,'Emitida','GTQ',NOW())",[facturaIntegral,`INT-${facturaIntegral}`]);
  await root.execute("INSERT INTO fact_facturas(id,empresa_id,entidad_id,cliente_id,numero_factura,fecha_emision,monto_total,estado_admin,moneda,creado_en) VALUES(?,1,5,1,?,'2026-01-01',50,'Emitida','USD',NOW())",[facturaUsd,`USD-${facturaUsd}`]);
+ await root.execute("INSERT INTO fact_facturas(id,empresa_id,entidad_id,cliente_id,numero_factura,fecha_emision,monto_total,estado_admin,moneda,creado_en) VALUES(?,1,5,1,?,'2026-01-01',25,'Emitida',NULL,NOW())",[facturaSinMoneda,`SIN-${facturaSinMoneda}`]);
  await registrarCobro(actor,5,{clienteId:1,fechaCobro:'2026-01-03',claveIdempotencia:randomUUID(),aplicaciones:[{facturaId:facturaIntegral,monto:'300'}]});
  const anticipadoIntegral=await registrarAnticipoLab(actor,5,{...entrada,clave:randomUUID(),referencia:randomUUID(),monto:'400'});
  const aplicadoIntegral=await aplicarAnticipoLab(actor,5,{anticipoId:anticipadoIntegral.id,facturaId:facturaIntegral,fecha:'2026-01-03',monto:'400',clave:randomUUID()});
@@ -116,6 +117,9 @@ it('registra una sola vez, verifica aislamiento y conserva trazabilidad en Maria
  expect((await listarCuentasPorCobrar(1,{vista:'historial',entidad:5,numeroFactura:`INT-${facturaIntegral}`})).filas.find(x=>x.facturaId===facturaIntegral)).toMatchObject({totalPagado:'300.00',anticipoAplicado:'400.00',saldoInformativo:'300.00'});
  expect((await listarAntiguedadCxc(1,{clienteId:1,entidad:5,pageSize:100},'2026-02-01')).filas.find(x=>x.facturaId===facturaIntegral)).toMatchObject({montoCobrado:'300.00',anticipoAplicado:'400.00',saldoPendiente:'300.00'});
  expect(await deltaResumen('pendiente','USD')).toBe('50.00');
+ expect(await deltaResumen('pendiente','SIN MONEDA')).toBe('25.00');
+ expect((await listarFacturas(1,{clienteId:1,pageSize:100})).items.find(x=>x.id===facturaSinMoneda)).toMatchObject({moneda:'SIN MONEDA',saldo:25});
+ expect((await resumenFacturasPorMoneda(1)).find(x=>x.moneda==='SIN MONEDA')!.facturas-(antesResumen.find(x=>x.moneda==='SIN MONEDA')?.facturas??0)).toBe(1);
  await reversarAplicacionAnticipoLab(actor,5,aplicadoIntegral.id,'Reversión integral');
  expect(await deltaResumen('pendiente')).toBe('700.00');
  expect((await listarFacturas(1,{clienteId:1,pageSize:100})).items.find(x=>x.id===facturaIntegral)).toMatchObject({totalPagado:300,anticipoAplicado:0,saldo:700});
