@@ -4,6 +4,8 @@ import ts from "typescript";
 import { describe, expect, it, vi } from "vitest";
 import { confirmarPerdida } from "./edicion-rapida-helpers";
 import { exigeVehiculoSolicitadoAlEditar, MSG_VEHICULO_SOLICITADO_OBLIGATORIO } from "@/lib/tms/vehiculo-solicitado";
+import { MSG_CATALOGOS_CARGANDO, MSG_CATALOGOS_ERROR, puedeGuardarConCatalogos } from "@/lib/tms/plan-form-catalogos";
+import { errorHoraCargaFaltante } from "@/lib/tms/plan-form-cambios";
 
 // Harness acotado: ejecuta las ramas JSX y handlers REALES del padre con imports
 // controlados. No simula el negocio de los hijos ni pretende ser QA de navegador.
@@ -219,6 +221,9 @@ describe("PlanForm real: validación/foco conservados al cargar", () => {
       form: { tipoViaje: tipo, vehiculoSolicitadoPerfilId: 0 }, setError: vi.fn(), setErrores: vi.fn(),
       setErrorVehiculo: error, setMsg: vi.fn(), setAvisosRechazoPlan: vi.fn(), vehiculoRef: { current: { focus } },
       exigeVehiculoSolicitadoAlEditar, MSG_VEHICULO_SOLICITADO_OBLIGATORIO, fetch,
+      // API-15/16 (PS-H12A/B): catálogos ya cargados y hora presente → solo se ejercita la validación del vehículo solicitado.
+      estadoCatalogos: "listo", catalogosCargando: false, puedeGuardarConCatalogos, MSG_CATALOGOS_CARGANDO, MSG_CATALOGOS_ERROR,
+      soloNotas: false, errorHoraCargaFaltante, plan: undefined,
     };
     runInNewContext(emitir(submit.getText(formAst) + "\nexport { onSubmit };"), contexto);
     await contexto.exports.onSubmit({ preventDefault });

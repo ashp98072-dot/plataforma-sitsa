@@ -178,3 +178,68 @@ export function plantillaDesdeRuta(
     paradas: paradas.length ? paradas : null,
   };
 }
+
+/**
+ * API-16 H16 — motivo del cambio de recursos.
+ * Una ASIGNACIÓN INICIAL (el plan no tenía piloto, unidad, auxiliares ni piloto extra) no es un reemplazo: se registra como
+ * «Asignación inicial» y NUNCA como «Piloto indispuesto». Cuando sí hay un cambio real, ya no se preselecciona ningún motivo:
+ * el operador debe elegirlo (el servidor lo sigue exigiendo igual; no cambia ninguna regla del TMS).
+ */
+export const MOTIVO_ASIGNACION_INICIAL = "Asignación inicial";
+export const MOTIVO_SIN_SELECCIONAR = "";
+
+export interface RecursosDelPlan {
+  piloto?: string | null;
+  placa?: string | null;
+  auxiliares?: readonly string[] | null;
+  auxiliaresDetalle?: readonly unknown[] | null;
+  pilotoExtraNombre?: string | null;
+}
+
+export function esAsignacionInicial(plan: RecursosDelPlan | null | undefined): boolean {
+  if (!plan) return false;   // plan nuevo: el formulario no pide motivo (cambioSensible exige edición)
+  const vacio = (v: string | null | undefined) => !v || !v.trim();
+  return vacio(plan.piloto) && vacio(plan.placa) && vacio(plan.pilotoExtraNombre)
+    && !(plan.auxiliares?.some((a) => !vacio(a))) && !(plan.auxiliaresDetalle?.length);
+}
+
+/** Motivo efectivo a enviar: preset elegido + detalle; en asignación inicial sin elección explícita, «Asignación inicial». */
+export function motivoCambioEfectivo(preset: string, detalle: string, asignacionInicial: boolean): string {
+  const t = detalle.trim();
+  if (!preset) return asignacionInicial ? [MOTIVO_ASIGNACION_INICIAL, t].filter(Boolean).join(" — ") : "";
+  return preset === "Otro" ? t : [preset, t].filter(Boolean).join(" — ");
+}
+
+/**
+ * API-16 H21 — el aviso «En ruta: no se puede modificar» solo aplica a un viaje En ruta SIN llegada registrada. Con la llegada
+ * registrada (pendiente de cierre) la revisión de cierre SÍ permite corregir tarifa, ruta, recursos y paradas: no se muestran ambos.
+ */
+export const mostrarAvisoEnRutaBloqueado = (soloNotas: boolean, pendienteCierre: boolean): boolean => soloNotas && !pendienteCierre;
+
+/**
+ * API-16 H24/H25 — la confirmación de cierre debe distinguir lo PERSISTIDO de lo editado sin guardar. El servidor cierra con la
+ * tarifa GUARDADA (sin tarifa guardada no cierra; Q0.00 guardada sí cuenta). Nunca se presenta como vigente un valor sin guardar.
+ */
+export interface EstadoTarifaCierre {
+  persistida: string | null;       // texto de la tarifa guardada, o null si no hay
+  editadaSinGuardar: boolean;      // el formulario difiere de lo guardado
+  puedeCerrar: boolean;            // hay tarifa guardada y no hay edición pendiente
+  mensaje: string | null;
+}
+const numeroTarifa = (v: string | number | null | undefined): number | null => {
+  if (v == null) return null; const t = String(v).trim(); if (t === "") return null; const n = Number(t); return Number.isFinite(n) ? n : null;
+};
+export function estadoTarifaCierre(persistida: string | number | null | undefined, enFormulario: string): EstadoTarifaCierre {
+  const p = numeroTarifa(persistida); const f = numeroTarifa(enFormulario);
+  const editada = p !== f;
+  const textoPersistida = p == null ? null : `Q${p}`;
+  if (p == null) {
+    return { persistida: null, editadaSinGuardar: editada, puedeCerrar: false,
+      mensaje: f != null ? `La tarifa Q${f} está escrita pero SIN GUARDAR: guarda el viaje antes de cerrarlo (el cierre exige una tarifa guardada).` : "El viaje no tiene tarifa guardada: asigna y guarda una tarifa antes de cerrarlo." };
+  }
+  if (editada) {
+    return { persistida: textoPersistida, editadaSinGuardar: true, puedeCerrar: false,
+      mensaje: f == null ? `Borraste la tarifa en pantalla (sin guardar). La tarifa guardada es ${textoPersistida}: guarda o descarta el cambio antes de cerrar.` : `La tarifa en pantalla (Q${f}) NO está guardada. La tarifa guardada es ${textoPersistida}: guarda el viaje antes de cerrar.` };
+  }
+  return { persistida: textoPersistida, editadaSinGuardar: false, puedeCerrar: true, mensaje: null };
+}

@@ -18,7 +18,8 @@ import {
   buscarPlanesParaSalida,
   marcarPlanEnRuta,
 } from "@/lib/tms/planes-salida";
-import { paradasPendientesEvidencia } from "@/lib/tms/paradas";
+import { listarParadasDelPlan, paradasPendientesEvidencia } from "@/lib/tms/paradas";
+import { origenDestinoDeParadas } from "@/lib/tms/origen-destino-paradas";
 import { resolverVehiculoDeUnidadTms } from "@/lib/tms/unidad-flota";
 import { validarGeocercaKiosko } from "@/lib/rrhh/geocerca";
 
@@ -239,11 +240,9 @@ export async function POST(req: Request) {
     const planId = planAsignado
       ? Number(planAsignado.id)
       : planesMatch.length === 1 ? planesMatch[0].id : null;
-    const destinoFinal =
-      d.destino?.trim() ||
-      (planAsignado?.destino ? String(planAsignado.destino) : "") ||
-      planesMatch.find((p) => p.id === planId)?.cliente ||
-      null;
+    // API-16 H17: el destino sale de las PARADAS programadas (último destino); el lugar de descarga legado es respaldo. Ya NO se usa el nombre del cliente como destino.
+    const destinoParadas = planId ? origenDestinoDeParadas(await listarParadasDelPlan(planId).catch(() => []), { destino: planAsignado?.destino ? String(planAsignado.destino) : null }).destino : null;
+    const destinoFinal = d.destino?.trim() || destinoParadas || null;
 
     const lockKey = `flota_salida_${empresaId}_${Number(veh.id)}`;
     const lockConn = await getPool().getConnection();

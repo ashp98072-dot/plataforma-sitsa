@@ -50,6 +50,12 @@ import {
   plantillaDesdeRuta,
   horaCargaInicial,
   errorHoraCargaFaltante,
+  esAsignacionInicial,
+  estadoTarifaCierre,
+  mostrarAvisoEnRutaBloqueado,
+  motivoCambioEfectivo,
+  MOTIVO_ASIGNACION_INICIAL,
+  MOTIVO_SIN_SELECCIONAR,
 } from "@/lib/tms/plan-form-cambios";
 import { estadoTrasCarga, MSG_CATALOGOS_CARGANDO, MSG_CATALOGOS_ERROR, puedeGuardarConCatalogos, type EstadoCatalogos } from "@/lib/tms/plan-form-catalogos";
 import { descargaDeParadas } from "@/lib/tms/plan-lugares";
@@ -497,10 +503,11 @@ export default function PlanForm({
     "Piloto indispuesto", "Unidad con falla", "Reasignación operativa",
     "Cambio solicitado por cliente", "Otro",
   ] as const;
-  const [motivoPreset, setMotivoPreset] = useState<string>(MOTIVOS_PRESET[0]);
+  // API-16 H16: sin motivo preseleccionado. Una asignación inicial (plan sin recursos) se registra como «Asignación inicial».
+  const [motivoPreset, setMotivoPreset] = useState<string>(MOTIVO_SIN_SELECCIONAR);
   const [motivoTexto, setMotivoTexto] = useState("");
-  const motivoCambioFinal =
-    motivoPreset === "Otro" ? motivoTexto.trim() : [motivoPreset, motivoTexto.trim()].filter(Boolean).join(" — ");
+  const asignacionInicial = esAsignacionInicial(plan);
+  const motivoCambioFinal = motivoCambioEfectivo(motivoPreset, motivoTexto, asignacionInicial);
 
   // OPS-AJUSTES (sección 7) — "Cancelar viaje" como acción explícita con
   // confirmación, reutilizando la MISMA transición ya soportada por el
@@ -1003,6 +1010,8 @@ export default function PlanForm({
   // Mensaje junto al campo: el de esta validación local o el que devolvió el servidor para ese campo.
   const msgVehiculo = errorVehiculo || errores.find((x) => x.campo === "vehiculoSolicitadoPerfilId")?.mensaje || "";
   const yaCerrado = esEdicion && plan!.estado === "Cerrado";
+  // API-16 H24/H25: el cierre usa la tarifa GUARDADA; la edición sin guardar se señala y no se presenta como vigente.
+  const tarifaCierre = estadoTarifaCierre(esEdicion ? plan!.tarifa_comercial : null, form.tarifaComercial);
   // OPS-3.2b/c/d — reconciliación administrativa pre-cierre: mientras el
   // plan está "En ruta" sin llegada registrada, sigue tan bloqueado como
   // antes (`soloNotas` a secas); con llegada registrada (pendienteCierre)
@@ -1655,7 +1664,7 @@ export default function PlanForm({
           Este viaje está &quot;{plan!.estado}&quot; y ya no admite modificaciones desde Programación.
         </p>
       ) : null}
-      {soloNotas ? (
+      {mostrarAvisoEnRutaBloqueado(soloNotas, pendienteCierre) ? (
         <p className="md:col-span-3 rounded bg-sky-900/30 px-3 py-2 text-xs text-sky-200">
           El viaje está &quot;En ruta&quot;: no se puede modificar desde Programación mientras dura el viaje.
         </p>
@@ -1709,17 +1718,18 @@ export default function PlanForm({
                 <li>Unidad: {form.placa || "—"}</li>
                 <li>Piloto: {form.pilotoNombre || "—"}</li>
                 <li>Auxiliares: {[...form.auxiliarNombres, ...form.auxiliarEmpleadoIds.map((id) => auxiliares.find((a) => a.id === id)?.nombre ?? `#${id}`)].join(", ") || "—"}</li>
-                <li>Tarifa comercial: {form.tarifaComercial ? `Q${form.tarifaComercial}` : "—"}</li>
+                <li>Tarifa comercial (guardada): {tarifaCierre.persistida ?? "— sin tarifa guardada"}{tarifaCierre.editadaSinGuardar ? " · hay una edición SIN GUARDAR en pantalla" : ""}</li>
                 <li>Paradas: {paradasForm.filter((p) => p.lugarNombre.trim()).length}</li>
               </ul>
               <p className="text-[11px] text-[var(--muted)]">
                 Las evidencias del piloto quedan como respaldo — no bloquean este cierre.
               </p>
+              {tarifaCierre.mensaje ? <p data-testid="cierre-tarifa-aviso" className="text-amber-300">{tarifaCierre.mensaje}</p> : null}
               {errorCierre ? <p className="text-red-300">{errorCierre}</p> : null}
               <div className="flex gap-2">
                 <button
                   type="button"
-                  disabled={cerrando}
+                  disabled={cerrando || !tarifaCierre.puedeCerrar}
                   onClick={() => void confirmarCierre()}
                   className="rounded bg-amber-700 px-3 py-1.5 text-xs font-medium text-white disabled:opacity-50"
                 >
@@ -1973,10 +1983,10 @@ export default function PlanForm({
               value={form.placa}
               options={unidadesOpciones}
               resumen={resumenFlota}
-              cargando={catalogosCargando}
               inputClassName={inputCls}
               onChange={(placa) => setForm((f) => ({ ...f, placa }))}
               ocupadas={ocupacionUnidades}
+              cargando={catalogosCargando}
             />
           </div>
           {/* PROGRAMACION-TC-CAJA-REMOLQUE-1 — TC / caja / remolque: recurso distinto de la
@@ -1986,10 +1996,10 @@ export default function PlanForm({
             <PlacaSelect
               value={form.tcPlaca}
               options={tcOpciones}
-              cargando={catalogosCargando}
               inputClassName={inputCls}
               onChange={(tcPlaca) => setForm((f) => ({ ...f, tcPlaca }))}
               ocupadas={ocupacionTcs}
+              cargando={catalogosCargando}
               label="TC (buscar placa/marca/modelo)"
               ayuda="Opcional · solo TC clasificados en Flota"
               placeholderVacio="Sin TC registrados…"
@@ -1998,12 +2008,12 @@ export default function PlanForm({
           <div className={bloqueadoParaPreCierre || bloqueado ? "pointer-events-none opacity-50" : ""}>
             <PilotoSelect
               pilotos={pilotosParaPrincipal}
-              cargando={catalogosCargando}
               empleadoId={form.pilotoEmpleadoId}
               nombre={form.pilotoNombre}
               inputClassName={inputCls}
               onChange={({ empleadoId, nombre }) => setForm((f) => ({ ...f, pilotoEmpleadoId: empleadoId, pilotoNombre: nombre }))}
               ocupados={ocupacionPersonal}
+              cargando={catalogosCargando}
             />
           </div>
 
@@ -2154,6 +2164,7 @@ export default function PlanForm({
               value={motivoPreset}
               onChange={(e) => setMotivoPreset(e.target.value)}
             >
+              <option value="">{asignacionInicial ? `${MOTIVO_ASIGNACION_INICIAL} (primera asignación)` : "Selecciona un motivo…"}</option>
               {MOTIVOS_PRESET.map((m) => <option key={m} value={m}>{m}</option>)}
             </select>
           </label>
