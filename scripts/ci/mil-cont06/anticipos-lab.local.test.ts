@@ -7,6 +7,7 @@ import {listarAnticiposLab,registrarAnticipoLab} from '@/lib/facturacion/anticip
 import {aplicarAnticipoLab,reversarAplicacionAnticipoLab} from '@/lib/facturacion/aplicaciones-anticipo-lab';
 import {listarCuentasPorCobrar} from '@/lib/facturacion/cuentas-por-cobrar';
 import {listarAntiguedadCxc} from '@/lib/facturacion/antiguedad-cxc';
+import {anularFactura,listarFacturas} from '@/lib/facturacion/facturas';
 import {registrarCobro} from '@/lib/facturacion/cobros';
 
 vi.mock('@/lib/auditoria', async original => {
@@ -22,11 +23,11 @@ it('registra una sola vez, verifica aislamiento y conserva trazabilidad en Maria
  const raiz='D:/Desarrollo/Novalvion/Milenium-Laboratorio';
  const password=/^password=([a-f0-9]{64})$/m.exec(readFileSync(`${raiz}/cliente-sintetico.ini`,'utf8'))?.[1];if(!password)throw Error('Credencial sintética no disponible.');
  const root=await mysql.createConnection({host:'127.0.0.1',port:3407,user:'root',password,database:'mil06_sintetico'});
- let fixtureId:number|undefined;
+ const fixtureIds:number[]=[];
  try{
  const [[s]]=await root.query<RowDataPacket[]>('SELECT DATABASE() db,@@datadir dir,@@bind_address binding,@@port port,VERSION() version');
  if(s.db!=='mil06_sintetico'||String(s.dir).replaceAll('\\','/').replace(/\/$/,'').toLowerCase()!==`${raiz}/datos-sinteticos`.toLowerCase()||s.binding!=='127.0.0.1'||Number(s.port)!==3407||!String(s.version).startsWith('11.8.9-MariaDB'))throw Error('Servidor ajeno al laboratorio.');
- const id=randomInt(100000000,999999999),actor={empresaId:1,usuarioId:id,usuario:`prueba_anticipo_${id}`},clave=randomUUID();
+ const id=randomInt(100000000,499999999),id2=randomInt(500000000,999999999),actor={empresaId:1,usuarioId:id,usuario:`prueba_anticipo_${id}`},actor2={empresaId:1,usuarioId:id2,usuario:`prueba_anticipo_${id2}`},clave=randomUUID();
  await root.beginTransaction();
  try{
   await root.execute("INSERT INTO usuarios(id,username,nombre,rol_global,activo,acceso_todas_empresas) VALUES(?,?,?,'Contabilidad',1,0)",[id,actor.usuario,'Prueba sintética anticipos']);
@@ -34,7 +35,11 @@ it('registra una sola vez, verifica aislamiento y conserva trazabilidad en Maria
   await root.execute("INSERT INTO usuario_modulo(usuario_id,empresa_id,modulo,puede_ver,puede_crear,puede_editar,puede_eliminar) VALUES(?,NULL,'cxc_cobros',1,0,1,0)",[id]);
   await root.execute("INSERT INTO usuario_modulo(usuario_id,empresa_id,modulo,puede_ver,puede_crear,puede_editar,puede_eliminar) VALUES(?,NULL,'cxc_anular_cobro',1,0,1,0)",[id]);
   await root.execute('INSERT INTO cont_fiscal_autorizacion_lab(empresa_id,entidad_id,usuario_id,vigente,actualizado_por) VALUES(1,5,?,1,?)',[id,id]);
-  await root.commit();fixtureId=id;
+  await root.execute("INSERT INTO usuarios(id,username,nombre,rol_global,activo,acceso_todas_empresas) VALUES(?,?,?,'Contabilidad',1,0)",[id2,actor2.usuario,'Segundo actor sintético']);
+  await root.execute('INSERT INTO usuario_empresa(usuario_id,empresa_id) VALUES(?,1)',[id2]);
+  await root.execute("INSERT INTO usuario_modulo(usuario_id,empresa_id,modulo,puede_ver,puede_crear,puede_editar,puede_eliminar) VALUES(?,NULL,'cxc_cobros',1,0,1,0)",[id2]);
+  await root.execute('INSERT INTO cont_fiscal_autorizacion_lab(empresa_id,entidad_id,usuario_id,vigente,actualizado_por) VALUES(1,5,?,1,?)',[id2,id2]);
+  await root.commit();fixtureIds.push(id,id2);
  }catch(e){await root.rollback();throw e;}
  const entrada={clienteId:1,fecha:'2026-01-02',monto:'12.34',moneda:'GTQ',referencia:`Prueba sintética ${clave}`,clave};
  const [a,b]=await Promise.all([registrarAnticipoLab(actor,5,entrada),registrarAnticipoLab(actor,5,entrada)]);
@@ -48,6 +53,7 @@ it('registra una sola vez, verifica aislamiento y conserva trazabilidad en Maria
  expect(audit).toHaveLength(1);
  const factura=randomInt(100000000,999999999);
  await root.execute("INSERT INTO fact_facturas(id,empresa_id,entidad_id,cliente_id,numero_factura,fecha_emision,monto_total,estado_admin,moneda) VALUES(?,1,5,1,?,'2026-01-01',1000,'Emitida','GTQ')",[factura,`FA-${factura}`]);
+ await root.execute('UPDATE fact_facturas SET creado_en=NOW() WHERE empresa_id=1 AND id=?',[factura]);
  const anticipo=await registrarAnticipoLab(actor,5,{...entrada,clave:randomUUID(),referencia:randomUUID(),monto:'600.00'});
  const saldos=async()=>{
   const actual=(await listarAnticiposLab(actor,5)).find(x=>x.id===anticipo.id)!;
@@ -57,6 +63,7 @@ it('registra una sola vez, verifica aislamiento y conserva trazabilidad en Maria
  expect(await saldos()).toEqual(['600.00','1000.00']);
  const uno=await aplicarAnticipoLab(actor,5,{anticipoId:anticipo.id,facturaId:factura,fecha:'2026-01-03',monto:'400',clave:randomUUID()});
  expect(uno.repetida).toBe(false);expect(await saldos()).toEqual(['200.00','600.00']);
+ expect(await anularFactura(actor,factura,'Prueba sintética')).toMatchObject({ok:false,status:409});
  const solicitud={anticipoId:anticipo.id,facturaId:factura,fecha:'2026-01-03',monto:'200',clave:randomUUID()};
  await expect(aplicarAnticipoLab(actor,7,{...solicitud,clave:randomUUID()})).rejects.toMatchObject({codigo:'ENTIDAD_NO_DISPONIBLE'});
  await expect(aplicarAnticipoLab(actor,5,{...solicitud,facturaId:2147483647,clave:randomUUID()})).rejects.toMatchObject({codigo:'FACTURA_NO_ENCONTRADA'});
@@ -72,6 +79,8 @@ it('registra una sola vez, verifica aislamiento y conserva trazabilidad en Maria
  expect(cxc.filas.find(x=>x.facturaId===factura)).toMatchObject({totalPagado:'0.00',anticipoAplicado:'400.00',saldoInformativo:'600.00'});
  const antiguedad=await listarAntiguedadCxc(1,{clienteId:1,entidad:5,pageSize:100},'2026-02-01');
  expect(antiguedad.filas.find(x=>x.facturaId===factura)).toMatchObject({montoCobrado:'0.00',anticipoAplicado:'400.00',saldoPendiente:'600.00',moneda:'GTQ'});
+ const facturas=await listarFacturas(1,{clienteId:1,pageSize:100});
+ expect(facturas.items.find(x=>x.id===factura)).toMatchObject({totalPagado:0,anticipoAplicado:400,saldo:600,moneda:'GTQ'});
  const claveRollback=randomUUID(),usuarioRollback=`rollback_cxc_${id}`;
  await expect(aplicarAnticipoLab({...actor,usuario:usuarioRollback},5,{...solicitud,monto:'1',clave:claveRollback})).rejects.toThrow('fallo controlado posterior a escritura');
  const [rollbackAplicacion]=await root.query<RowDataPacket[]>('SELECT id FROM fact_anticipo_aplicacion_lab WHERE empresa_id=1 AND entidad_id=5 AND clave=?',[claveRollback]);
@@ -84,7 +93,7 @@ it('registra una sola vez, verifica aislamiento y conserva trazabilidad en Maria
  const anticipoCarrera=await registrarAnticipoLab(actor,5,{...entrada,clave:randomUUID(),referencia:randomUUID(),monto:'100.00'});
  const carrera=await Promise.allSettled([
   aplicarAnticipoLab(actor,5,{anticipoId:anticipoCarrera.id,facturaId:facturaCarrera,fecha:'2026-01-03',monto:'80',clave:randomUUID()}),
-  registrarCobro(actor,5,{clienteId:1,fechaCobro:'2026-01-03',claveIdempotencia:randomUUID(),aplicaciones:[{facturaId:facturaCarrera,monto:'80'}]}),
+  registrarCobro(actor2,5,{clienteId:1,fechaCobro:'2026-01-03',claveIdempotencia:randomUUID(),aplicaciones:[{facturaId:facturaCarrera,monto:'80'}]}),
  ]);
  expect(carrera.filter(x=>x.status==='fulfilled')).toHaveLength(1);const perdida=carrera.find(x=>x.status==='rejected');expect(perdida).toMatchObject({reason:{codigo:'SOBREAPLICACION'}});
  const facturaDolar=randomInt(100000000,999999999);
@@ -108,5 +117,5 @@ it('registra una sola vez, verifica aislamiento y conserva trazabilidad en Maria
  await root.execute('UPDATE cont_fiscal_autorizacion_lab SET vigente=0 WHERE empresa_id=1 AND entidad_id=5 AND usuario_id=?',[id]);
  await expect(root.execute("INSERT INTO fact_anticipo_lab(empresa_id,entidad_id,cliente_id,fecha,monto,referencia,clave,huella,creado_por,moneda) VALUES(1,5,2147483647,'2026-01-02',1,?,?,?,?, 'GTQ')",[randomUUID(),randomUUID(),'a'.repeat(64),id])).rejects.toMatchObject({code:'ER_NO_REFERENCED_ROW_2'});
  await expect(root.execute("INSERT INTO fact_anticipo_aplicacion_lab(empresa_id,entidad_id,cliente_id,anticipo_id,factura_id,fecha,monto,moneda,clave,huella,creado_por) VALUES(1,5,2147483647,?,1,'2026-01-02',1,'GTQ',?,?,?)",[a.id,randomUUID(),'a'.repeat(64),id])).rejects.toMatchObject({code:'ER_NO_REFERENCED_ROW_2'});
- }finally{if(fixtureId){await root.execute('UPDATE cont_fiscal_autorizacion_lab SET vigente=0 WHERE empresa_id=1 AND entidad_id=5 AND usuario_id=?',[fixtureId]);await root.execute('UPDATE usuarios SET activo=0 WHERE id=?',[fixtureId]);}await root.end();}
+ }finally{for(const fixtureId of fixtureIds){await root.execute('UPDATE cont_fiscal_autorizacion_lab SET vigente=0 WHERE empresa_id=1 AND entidad_id=5 AND usuario_id=?',[fixtureId]);await root.execute('UPDATE usuarios SET activo=0 WHERE id=?',[fixtureId]);}await root.end();}
 });

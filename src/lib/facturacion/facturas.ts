@@ -1,6 +1,7 @@
 import Decimal from "decimal.js";
 import { SQL_COBRADO } from "./cobrado";
 import { aplicadoAnticiposLab } from './anticipos-saldo-lab';
+import { exigirLab } from '@/lib/contabilidad/reportes/estados-lab';
 import type { PoolConnection, ResultSetHeader, RowDataPacket } from "mysql2/promise";
 import { getPool, query } from "@/lib/db";
 import { diferencias, registrarBitacoraFactura } from "./bitacora";
@@ -113,6 +114,7 @@ export type Factura = {
   actualizadoPor: number | null;
   actualizadoEn: string | null;
   totalPagado: number;
+  anticipoAplicado: number;
   saldo: number;
   /** null si la factura no está Emitida (Borrador/Anulada no tienen estado financiero). */
   estadoFinanciero: EstadoFinancieroFactura | null;
@@ -256,6 +258,8 @@ const MENSAJE_FALTA_MIGRACION_FACT3 =
 const mapFactura = (r: RowDataPacket): Factura => {
   const montoTotal = Number(r.monto_total);
   const totalPagado = Number(r.total_pagado ?? 0);
+  const anticipoAplicado = Number(r.anticipo_aplicado ?? 0);
+  const liquidado = new Decimal(String(r.total_pagado ?? 0)).plus(String(r.anticipo_aplicado ?? 0));
   const estadoAdmin = String(r.estado_admin) as EstadoAdminFactura;
   return {
     id: Number(r.id),
@@ -272,8 +276,9 @@ const mapFactura = (r: RowDataPacket): Factura => {
     actualizadoPor: r.actualizado_por != null ? Number(r.actualizado_por) : null,
     actualizadoEn: r.actualizado_en != null ? String(r.actualizado_en) : null,
     totalPagado,
-    saldo: montoTotal - totalPagado,
-    estadoFinanciero: estadoAdmin === "Emitida" ? estadoFinancieroDe(montoTotal, totalPagado) : null,
+    anticipoAplicado,
+    saldo: new Decimal(String(r.monto_total)).minus(liquidado).toNumber(),
+    estadoFinanciero: estadoAdmin === "Emitida" ? estadoFinancieroDe(montoTotal, liquidado.toNumber()) : null,
     moneda: r.moneda != null ? String(r.moneda) : "GTQ",
     subtotal: r.subtotal != null ? Number(r.subtotal) : null,
     iva: r.iva_monto != null ? Number(r.iva_monto) : null,
@@ -284,19 +289,30 @@ const mapFactura = (r: RowDataPacket): Factura => {
   };
 };
 
-const FACTURA_SELECT = `
+const FACTURA_SELECT = (lab: boolean) => `
   SELECT f.id, f.cliente_id, c.nombre AS cliente, f.numero_factura,
          DATE_FORMAT(f.fecha_emision, '%Y-%m-%d') AS fecha_emision, f.monto_total, f.estado_admin, f.observaciones,
          f.creado_por, f.creado_en, f.actualizado_por, f.actualizado_en,
          f.moneda, f.subtotal, f.iva_monto, f.porcentaje_iva, f.precio_incluye_iva,
          f.cliente_nombre_snapshot, f.cliente_nit_snapshot, f.cliente_direccion_snapshot,
-         COALESCE(pg.total_pagado, 0) AS total_pagado
+         COALESCE(pg.total_pagado, 0) AS total_pagado,
+         ${lab ? "COALESCE((SELECT SUM(a.monto) FROM fact_anticipo_aplicacion_lab a WHERE a.empresa_id=f.empresa_id AND a.entidad_id=f.entidad_id AND a.factura_id=f.id AND a.moneda=f.moneda AND a.reversado_en IS NULL),0)" : "0"} AS anticipo_aplicado
   FROM fact_facturas f
   INNER JOIN clientes c ON c.id = f.cliente_id
   LEFT JOIN (
     SELECT factura_id, SUM(monto) AS total_pagado FROM ${SQL_COBRADO} GROUP BY factura_id
   ) pg ON pg.factura_id = f.id
 `;
+
+async function consultarFacturas(sql: string, params: (string | number)[]): Promise<RowDataPacket[]> {
+  const c = await getPool().getConnection();
+  try {
+    const lab = process.env.MIL06_ESTADOS_LAB === 'si';
+    if (lab) await exigirLab(c);
+    const [rows] = await c.query<RowDataPacket[]>(`${FACTURA_SELECT(lab)} ${sql}`, params);
+    return rows;
+  } finally { c.release(); }
+}
 
 export type FiltrosFacturas = {
   clienteId?: number;
@@ -321,8 +337,8 @@ export async function listarFacturas(empresaId: number, filtros: FiltrosFacturas
   const { page, pageSize, offset } = normalizarPaginacion(filtros);
   const where = condiciones.join(" AND ");
   const [rows, countRows] = await Promise.all([
-    query<RowDataPacket[]>(
-      `${FACTURA_SELECT} WHERE ${where} ORDER BY f.creado_en DESC LIMIT ? OFFSET ?`,
+    consultarFacturas(
+      `WHERE ${where} ORDER BY f.creado_en DESC LIMIT ? OFFSET ?`,
       [...params, pageSize, offset],
     ),
     query<RowDataPacket[]>(`SELECT COUNT(*) AS total FROM fact_facturas f WHERE ${where}`, params),
@@ -517,8 +533,8 @@ export async function obtenerFactura(
   lineas: FacturaLineaDetalle[];
   contabilidad: ContabilidadFactura;
 } | null> {
-  const rows = await query<RowDataPacket[]>(
-    `${FACTURA_SELECT} WHERE f.id = ? AND f.empresa_id = ? LIMIT 1`,
+  const rows = await consultarFacturas(
+    `WHERE f.id = ? AND f.empresa_id = ? LIMIT 1`,
     [facturaId, empresaId],
   );
   if (!rows[0]) return null;
@@ -1640,7 +1656,7 @@ async function anularFacturaTx(actor: ActorFacturacion, facturaId: number, motiv
     if (Number(pagosRows[0]?.c ?? 0) + Number(aplicRows[0]?.c ?? 0) > 0 || anticipoAnulacion.gt(0)) {
       return {
         ok: false,
-        error: "No se puede anular una factura con pagos registrados; requiere nota de crédito/reversa (no implementado en esta fase).",
+        error: "No se puede anular una factura con cobros, pagos o anticipos aplicados. Primero deben revertirse las aplicaciones vigentes.",
         status: 409,
       };
     }

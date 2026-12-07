@@ -4,7 +4,7 @@ import mysql, { type RowDataPacket } from 'mysql2/promise';
 import { expect, it, vi } from 'vitest';
 import { getPool } from '@/lib/db';
 import { aplicarAnticipoCxpLab, listarAnticiposCxpLab, registrarAnticipoCxpLab, registrarMonedaFacturaCxpLab, reversarAplicacionCxpLab } from '@/lib/contabilidad/cxp/anticipos-lab';
-import { obtenerFactura } from '@/lib/contabilidad/cxp/facturas';
+import { anularFactura, obtenerFactura } from '@/lib/contabilidad/cxp/facturas';
 import { registrarPago } from '@/lib/contabilidad/cxp/pagos';
 
 vi.mock('@/lib/auditoria', async original => {
@@ -45,6 +45,7 @@ it('aplica, reversa y serializa con pagos en MariaDB sintética', async () => {
   const saldo=async()=>[(await listarAnticiposCxpLab(1,5,actor)).find(x=>x.id===anticipo.id)?.disponible,(await obtenerFactura(1,5,factura))?.saldo];
   expect(await saldo()).toEqual(['800.00','1200.00']);
   await aplicarAnticipoCxpLab(1,5,actor,entrada);expect(await saldo()).toEqual(['300.00','700.00']);
+  await expect(anularFactura(1,5,factura,actor,'Prueba sintética')).rejects.toMatchObject({codigo:'TIENE_PAGOS'});
   const segunda={...entrada,monto:'300',clave:randomUUID()};const a=await aplicarAnticipoCxpLab(1,5,actor,segunda);
   expect(await aplicarAnticipoCxpLab(1,5,actor,segunda)).toMatchObject({id:a.id,repetido:true});expect(await saldo()).toEqual(['0.00','400.00']);
   await reversarAplicacionCxpLab(1,5,actor,a.id,'Corrección sintética');expect(await saldo()).toEqual(['300.00','700.00']);

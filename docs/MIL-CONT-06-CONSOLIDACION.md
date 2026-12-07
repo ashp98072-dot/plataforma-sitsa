@@ -20,6 +20,19 @@ Seguimiento de anticipos: ANT-08 parcial: la antigüedad CxC muestra anticipos v
 
 MIL-CONT-07A.3, avance parcial: la antigüedad CxC fija REPEATABLE READ para leer filas y totales en una instantánea. En MariaDB 11.8.9 sintética se ejecutaron las pruebas locales de anticipos CxC y CxP, incluido el rollback posterior a escritura y las carreras ya existentes; no demuestran concurrencia entre actores independientes. Las regresiones puras seleccionadas pasaron (48 pruebas). La prueba Playwright CxP no llegó al recorrido: el servidor local devolvió 500 al compilar por la resolución de Next a través de la unión de node_modules entre unidades. No se acredita evidencia visual nueva. Facturación, viajes, cartera CxP, permisos efectivos, aislamiento adicional y CI siguen pendientes de implementación o verificación específica.
 
+Continuación 07A.3: el listado y detalle de Facturación muestran por factura el anticipo vigente separado de lo cobrado, y lo descuentan del saldo actual en la misma moneda. No se actualizó el resumen agregado de Facturación ni el reporte de viajes. Se ensayó una carrera CxC entre aplicación y cobro con dos actores, además del rechazo de anulación con aplicación activa en CxC y CxP. El esquema local mínimo necesitó las columnas opcionales documentadas en `sql/mil-cont07a3-facturas-columnas-prueba.sql`; no es una migración productiva. Sigue pendiente una demostración visual del árbol modificado y una prueba equivalente de actores distintos en CxP.
+
+| Hallazgo | Estado y límite |
+| --- | --- |
+| ANT-08 | Parcial: antigüedad CxC actual; saldo histórico pendiente. |
+| ANT-09 | Parcial: listado y detalle de Facturación; resumen y viajes pendientes. |
+| ANT-10 | Ensayado en CxC: fallo posterior a aplicación y auditoría con rollback de ambas. |
+| ANT-11 | Pendiente: revisar y reducir permisos SQL efectivos heredados y probar denegaciones. |
+| ANT-12 | Parcial: carrera CxC con dos actores; ampliar a CxP, aislamiento y otros casos. |
+| ANT-13 | Pendiente: ejecutar pruebas específicas de anticipos en CI con MariaDB 11.8.9. |
+| ANT-14 | Pendiente: cartera CxP; definir presentación por moneda sin mezclar GTQ y USD. |
+| ANT-15 a ANT-19 | Pendientes: integridad por proveedor, referencias y collation, recuperación ligada a sesión y permisos. La correspondencia individual de estos identificadores no está acreditada y no se inventa. |
+
 Las vistas previas de importación sintética caducan 30 minutos después de crearse y no pueden confirmarse después de su vencimiento. Los registros caducados se conservan actualmente sin purga automática. Las confirmaciones se conservan sin vencimiento para permitir la recuperación idempotente; su recuperación exige el mismo actor, sesión, empresa, entidad, tipo y documento, además de permisos vigentes. No existe todavía una política de eliminación de estos registros ni evidencia de revocación de sesiones en tránsito.
 
 
