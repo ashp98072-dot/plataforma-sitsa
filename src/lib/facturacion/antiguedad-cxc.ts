@@ -2,6 +2,7 @@ import type { PoolConnection, RowDataPacket } from "mysql2/promise";
 import Decimal from "decimal.js";
 import { getPool, type SqlValue } from "@/lib/db";
 import { SQL_COBRADO } from "./cobrado";
+import { exigirLab } from "@/lib/contabilidad/reportes/estados-lab";
 import { importe } from "./cuentas-por-cobrar-shared";
 import {
   LIMITE_EXPORTACION_ANT,
@@ -55,6 +56,9 @@ const FROM = `FROM fact_facturas f
      LEFT JOIN cont_entidades e ON e.empresa_id = f.empresa_id AND e.id = f.entidad_id
      LEFT JOIN (SELECT factura_id, SUM(monto) AS total FROM ${SQL_COBRADO} WHERE empresa_id = ? GROUP BY factura_id) pg ON pg.factura_id = f.id`;
 const COBRADO = "COALESCE(pg.total, 0)";
+const anticipado = () => process.env.MIL06_ESTADOS_LAB === 'si'
+  ? "COALESCE((SELECT SUM(a.monto) FROM fact_anticipo_aplicacion_lab a WHERE a.empresa_id=f.empresa_id AND a.entidad_id=f.entidad_id AND a.factura_id=f.id AND a.moneda=f.moneda AND a.reversado_en IS NULL),0)"
+  : "0";
 
 function exprs(corteSql: string) {
   const dias = `GREATEST(0, DATEDIFF(${corteSql}, f.fecha_emision))`;
@@ -63,7 +67,7 @@ function exprs(corteSql: string) {
 }
 
 function condiciones(empresaId: number, f: FiltrosAntiguedad, tramoSql: string) {
-  const w = ["f.empresa_id = ?", "f.estado_admin = 'Emitida'", "f.fecha_emision IS NOT NULL", `f.monto_total > ${COBRADO}`];
+  const w = ["f.empresa_id = ?", "f.estado_admin = 'Emitida'", "f.fecha_emision IS NOT NULL", `f.monto_total > ${COBRADO} + ${anticipado()}`];
   const p: SqlValue[] = [empresaId];
   if (f.clienteId) { w.push("f.cliente_id = ?"); p.push(f.clienteId); }
   if (f.entidad === "sin") w.push("f.entidad_id IS NULL");
@@ -76,17 +80,28 @@ function condiciones(empresaId: number, f: FiltrosAntiguedad, tramoSql: string) 
 
 async function enInstantanea<T>(fn: (c: PoolConnection) => Promise<T>): Promise<T> {
   const c = await getPool().getConnection();
+  let limpia = false;
   try {
+    if (process.env.MIL06_ESTADOS_LAB === 'si') await exigirLab(c);
+    // Las filas y los totales deben observar la misma instantánea aunque la
+    // conexión del pool haya sido usada anteriormente con otro aislamiento.
+    await c.query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ");
     await c.query("START TRANSACTION WITH CONSISTENT SNAPSHOT, READ ONLY");
-    try { return await fn(c); } finally { await c.query("COMMIT"); }
+    const resultado = await fn(c);
+    await c.query("COMMIT");
+    limpia = true;
+    return resultado;
+  } catch (error) {
+    try { await c.rollback(); limpia = true; } catch { /* descartar conexión */ }
+    throw error;
   } finally {
-    c.release();
+    if (limpia) c.release(); else c.destroy();
   }
 }
 
 type FilaSql = RowDataPacket & {
   id: number; cliente_id: number; cliente: string | null; numero_factura: string | null; fecha_emision: string; dias: number | string;
-  monto_total: string; cobrado: string; moneda: string; entidad_id: number | null; entidad_nombre: string | null; tramo: string;
+  monto_total: string; cobrado: string; anticipado: string; moneda: string; entidad_id: number | null; entidad_nombre: string | null; tramo: string;
 };
 
 async function consultar(empresaId: number, filtros: FiltrosAntiguedad, corte: string, limite: { limit: number; offset: number }) {
@@ -96,14 +111,14 @@ async function consultar(empresaId: number, filtros: FiltrosAntiguedad, corte: s
     return await enInstantanea(async (c) => {
       const [filas] = await c.query<FilaSql[]>(
         `SELECT f.id, f.cliente_id, COALESCE(f.cliente_nombre_snapshot, c.nombre) AS cliente, f.numero_factura,
-                DATE_FORMAT(f.fecha_emision, '%Y-%m-%d') AS fecha_emision, ${dias} AS dias, f.monto_total, ${COBRADO} AS cobrado,
+                DATE_FORMAT(f.fecha_emision, '%Y-%m-%d') AS fecha_emision, ${dias} AS dias, f.monto_total, ${COBRADO} AS cobrado, ${anticipado()} AS anticipado,
                 f.moneda, f.entidad_id, e.nombre AS entidad_nombre, ${tramo} AS tramo
            ${FROM} WHERE ${where}
           ORDER BY f.moneda ASC, f.fecha_emision ASC, f.id ASC LIMIT ? OFFSET ?`,
         [...params, limite.limit, limite.offset],
       );
       const [tot] = await c.query<RowDataPacket[]>(
-        `SELECT f.moneda AS moneda, ${tramo} AS tramo, COUNT(*) AS facturas, SUM(f.monto_total - ${COBRADO}) AS saldo
+        `SELECT f.moneda AS moneda, ${tramo} AS tramo, COUNT(*) AS facturas, SUM(f.monto_total - ${COBRADO} - ${anticipado()}) AS saldo
            ${FROM} WHERE ${where} GROUP BY f.moneda, ${tramo} ORDER BY f.moneda ASC`,
         params,
       );
@@ -129,7 +144,8 @@ function aFila(r: FilaSql): FilaAntiguedad {
     diasDesdeEmision: diasN,
     montoOriginal: importe(r.monto_total),
     montoCobrado: importe(r.cobrado),
-    saldoPendiente: saldoExacto(r.monto_total, r.cobrado),
+    anticipoAplicado: importe(r.anticipado),
+    saldoPendiente: saldoExacto(r.monto_total, new Decimal(importe(r.cobrado)).plus(importe(r.anticipado)).toFixed(2)),
     moneda: String(r.moneda),
     entidadId,
     entidad: nombreEntidadAnt(entidadId, r.entidad_nombre),

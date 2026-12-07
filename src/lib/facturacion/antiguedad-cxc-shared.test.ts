@@ -138,6 +138,6 @@ describe("MIL-CXC-ANT-01 · exportación", () => {
       facturaId: 1, clienteId: 2, cliente: "Cli", numeroFactura: "F-1", fechaEmision: "2026-10-01", diasDesdeEmision: 20, montoOriginal: "100.00",
       montoCobrado: "40.00", saldoPendiente: "60.00", moneda: "GTQ", entidadId: null, entidad: "Sin entidad", tramo: "16-30",
     };
-    expect(filaExportacionAnt(f)).toEqual(["Cli", "F-1", "2026-10-01", "20", "16–30 días", "100.00", "40.00", "60.00", "GTQ", "Sin entidad"]);
+    expect(filaExportacionAnt(f)).toEqual(["Cli", "F-1", "2026-10-01", "20", "16–30 días", "100.00", "40.00", "60.00", "GTQ", "Sin entidad", "0.00"]);
   });
 });

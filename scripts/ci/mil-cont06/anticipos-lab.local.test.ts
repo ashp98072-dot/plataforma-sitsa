@@ -1,12 +1,21 @@
 import {randomInt,randomUUID} from 'node:crypto';
 import {readFileSync} from 'node:fs';
 import mysql, {type ResultSetHeader,type RowDataPacket} from 'mysql2/promise';
-import {expect,it} from 'vitest';
+import {expect,it,vi} from 'vitest';
 import {getPool} from '@/lib/db';
 import {listarAnticiposLab,registrarAnticipoLab} from '@/lib/facturacion/anticipos-lab';
 import {aplicarAnticipoLab,reversarAplicacionAnticipoLab} from '@/lib/facturacion/aplicaciones-anticipo-lab';
 import {listarCuentasPorCobrar} from '@/lib/facturacion/cuentas-por-cobrar';
+import {listarAntiguedadCxc} from '@/lib/facturacion/antiguedad-cxc';
 import {registrarCobro} from '@/lib/facturacion/cobros';
+
+vi.mock('@/lib/auditoria', async original => {
+ const actual=await original<typeof import('@/lib/auditoria')>();
+ return {...actual,registrarAuditoriaTx:async (...args:Parameters<typeof actual.registrarAuditoriaTx>)=>{
+  await actual.registrarAuditoriaTx(...args);
+  if(args[1].accion==='cxc_aplicar_anticipo_lab'&&String(args[1].usuario??'').startsWith('rollback_cxc_'))throw Error('fallo controlado posterior a escritura');
+ }};
+});
 
 it('registra una sola vez, verifica aislamiento y conserva trazabilidad en MariaDB sintética',async()=>{
  if(process.env.MIL06_PRUEBA_ANTICIPOS!=='si'||process.platform!=='win32')throw Error('Esta prueba exige laboratorio sintético explícito.');
@@ -61,6 +70,13 @@ it('registra una sola vez, verifica aislamiento y conserva trazabilidad en Maria
  expect(await reversarAplicacionAnticipoLab(actor,5,dos.id,'Corrección sintética')).toMatchObject({repetida:true});expect(await saldos()).toEqual(['200.00','600.00']);
  const cxc=await listarCuentasPorCobrar(1,{vista:'historial',entidad:5,numeroFactura:`FA-${factura}`});
  expect(cxc.filas.find(x=>x.facturaId===factura)).toMatchObject({totalPagado:'0.00',anticipoAplicado:'400.00',saldoInformativo:'600.00'});
+ const antiguedad=await listarAntiguedadCxc(1,{clienteId:1,entidad:5,pageSize:100},'2026-02-01');
+ expect(antiguedad.filas.find(x=>x.facturaId===factura)).toMatchObject({montoCobrado:'0.00',anticipoAplicado:'400.00',saldoPendiente:'600.00',moneda:'GTQ'});
+ const claveRollback=randomUUID(),usuarioRollback=`rollback_cxc_${id}`;
+ await expect(aplicarAnticipoLab({...actor,usuario:usuarioRollback},5,{...solicitud,monto:'1',clave:claveRollback})).rejects.toThrow('fallo controlado posterior a escritura');
+ const [rollbackAplicacion]=await root.query<RowDataPacket[]>('SELECT id FROM fact_anticipo_aplicacion_lab WHERE empresa_id=1 AND entidad_id=5 AND clave=?',[claveRollback]);
+ const [rollbackAuditoria]=await root.query<RowDataPacket[]>('SELECT id FROM auditoria WHERE empresa_id=1 AND usuario=? AND accion=?',[usuarioRollback,'cxc_aplicar_anticipo_lab']);
+ expect(rollbackAplicacion).toHaveLength(0);expect(rollbackAuditoria).toHaveLength(0);expect(await saldos()).toEqual(['200.00','600.00']);
  const carreras=await Promise.allSettled([1,2].map(()=>aplicarAnticipoLab(actor,5,{...solicitud,clave:randomUUID(),monto:'150'})));
  expect(carreras.filter(x=>x.status==='fulfilled')).toHaveLength(1);expect(carreras.filter(x=>x.status==='rejected')).toHaveLength(1);
  const facturaCarrera=randomInt(100000000,999999999);

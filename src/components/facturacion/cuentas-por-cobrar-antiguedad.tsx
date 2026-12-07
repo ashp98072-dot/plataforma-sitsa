@@ -173,7 +173,7 @@ export function AntiguedadCxc({ slug }: { slug: string }) {
                 <tr className="text-left text-xs text-[var(--muted)]">
                   <th className="px-2 py-1.5">Cliente</th><th className="px-2 py-1.5">Factura</th><th className="px-2 py-1.5">Emisión</th>
                   <th className="px-2 py-1.5">Días desde emisión</th><th className="px-2 py-1.5">Tramo</th><th className="px-2 py-1.5">Monto original</th>
-                  <th className="px-2 py-1.5">Cobrado</th><th className="px-2 py-1.5">Saldo pendiente</th><th className="px-2 py-1.5">Moneda</th><th className="px-2 py-1.5">Entidad</th>
+                  <th className="px-2 py-1.5">Cobrado</th><th className="px-2 py-1.5">Anticipo aplicado</th><th className="px-2 py-1.5">Saldo pendiente</th><th className="px-2 py-1.5">Moneda</th><th className="px-2 py-1.5">Entidad</th>
                 </tr>
               </thead>
               <tbody>
@@ -182,10 +182,10 @@ export function AntiguedadCxc({ slug }: { slug: string }) {
                     <td className="px-2 py-1.5">{f.cliente}</td><td className="px-2 py-1.5">{f.numeroFactura ?? "—"}</td><td className="px-2 py-1.5">{f.fechaEmision}</td>
                     <td className="px-2 py-1.5">{f.diasDesdeEmision}</td><td className="px-2 py-1.5">{ETIQUETA_TRAMO[f.tramo]}</td>
                     <td className="px-2 py-1.5">{monto(f.moneda, f.montoOriginal)}</td><td className="px-2 py-1.5">{monto(f.moneda, f.montoCobrado)}</td>
-                    <td className="px-2 py-1.5 font-medium">{monto(f.moneda, f.saldoPendiente)}</td><td className="px-2 py-1.5">{f.moneda}</td><td className="px-2 py-1.5">{f.entidad}</td>
+                    <td className="px-2 py-1.5">{monto(f.moneda, f.anticipoAplicado ?? '0.00')}</td><td className="px-2 py-1.5 font-medium">{monto(f.moneda, f.saldoPendiente)}</td><td className="px-2 py-1.5">{f.moneda}</td><td className="px-2 py-1.5">{f.entidad}</td>
                   </tr>
                 ))}
-                {lista.filas.length === 0 ? <tr><td colSpan={10} className="px-2 py-4 text-center text-[var(--muted)]">Sin resultados.</td></tr> : null}
+                {lista.filas.length === 0 ? <tr><td colSpan={11} className="px-2 py-4 text-center text-[var(--muted)]">Sin resultados.</td></tr> : null}
               </tbody>
             </table>
           </div>

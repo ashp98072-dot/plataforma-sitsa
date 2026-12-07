@@ -16,7 +16,7 @@ import {
  * significativos, lo que cubre todo DECIMAL(14,2)); si no, TEXTO con la cadena exacta del servidor (nunca se redondea en silencio).
  */
 const COL_DIAS = 3;
-const COL_IMPORTES = new Set([5, 6, 7]);
+const COL_IMPORTES = new Set([5, 6, 7, 10]);
 const FORMATO_IMPORTE = "#,##0.00";
 
 export async function antiguedadAExcel(

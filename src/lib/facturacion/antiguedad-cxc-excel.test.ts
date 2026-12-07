@@ -14,6 +14,15 @@ async function leer(buf: Buffer) {
 }
 
 describe("MIL-CXC-ANT-01 · Excel: importes grandes y centavos sin pérdida", () => {
+  it("exporta el anticipo aplicado como importe exacto, separado del cobro", async () => {
+    const wb = await leer(await antiguedadAExcel(
+      [fila({ montoCobrado: "10.00", anticipoAplicado: "123456789012.34" })], [], [], "2026-11-30",
+    ));
+    const row = wb.getWorksheet("Antigüedad")!.getRow(5);
+    expect(row.getCell(7).value).toBe(10);
+    expect((row.getCell(11).value as number).toFixed(2)).toBe("123456789012.34");
+    expect(row.getCell(11).numFmt).toBe("#,##0.00");
+  });
   it("máximo DECIMAL(14,2) y centavos: número EXACTO (ida y vuelta) con formato monetario", async () => {
     const casos = ["999999999999.99", "0.01", "0.30", "123456789012.34", "1999999999999.96", "100.20"];
     const filas = casos.map((v, i) => fila({ facturaId: i + 1, montoOriginal: v, montoCobrado: "0.00", saldoPendiente: v }));
