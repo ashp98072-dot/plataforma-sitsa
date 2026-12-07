@@ -2,7 +2,7 @@
   "info": {
     "name": "PriceSmart <-> Novalvion - API-12 demostracion en laboratorio local",
     "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json",
-    "description": "EJECUTABLE solo contra el laboratorio local (demo.mjs up genera el entorno con baseUrl y la clave del run, fuera del repositorio). Contrato de prueba lab-demo-1; autenticacion de PRUEBA (HMAC). D02/D06/D08/D09/D12 siguen pendientes de PriceSmart."
+    "description": "EJECUTABLE solo contra el laboratorio local (demo.mjs up genera el entorno con baseUrl y la clave del run, fuera del repositorio). Contrato de prueba lab-demo-1; autenticacion de PRUEBA (HMAC). D02/D06/D08/D09/D12 siguen pendientes de PriceSmart. Items 8-9: contrato recibido de PriceSmart (API-15), campos clubId/contactInfo/latitude/longitude/orderId/typeDelivery/deliveryWindowTime/endWindowTime; literales y reglas pendientes marcados en docs/integraciones/pricesmart/contrato-recibido/."
   },
   "variable": [
     {
@@ -15,6 +15,14 @@
     },
     {
       "key": "firstCorrelationId",
+      "value": ""
+    },
+    {
+      "key": "windowStart",
+      "value": ""
+    },
+    {
+      "key": "windowEnd",
       "value": ""
     }
   ],
@@ -488,6 +496,157 @@
             "orders",
             "{{externalOrderId}}"
           ]
+        }
+      }
+    },
+    {
+      "name": "8 - Contrato recibido (API-15): orden con los nombres de PriceSmart -> 202",
+      "event": [
+        {
+          "listen": "prerequest",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.variables.set('keyId', 'a'); pm.variables.set('op', 'orders:create');",
+              "pm.collectionVariables.set('externalOrderId', 'PM' + Math.random().toString(36).slice(2, 10));",
+              "const d = new Date(); d.setDate(d.getDate() + 3); pm.collectionVariables.set('deliveryDate', d.toISOString().slice(0, 10));",
+              "const s = new Date(); s.setUTCDate(s.getUTCDate() + 3); s.setUTCHours(13,0,0,0); const e = new Date(s.getTime() + 3600000); pm.collectionVariables.set('windowStart', s.toISOString().replace('.000Z','Z')); pm.collectionVariables.set('windowEnd', e.toISOString().replace('.000Z','Z')); pm.variables.set('windowStart', pm.collectionVariables.get('windowStart')); pm.variables.set('windowEnd', pm.collectionVariables.get('windowEnd'));",
+              "pm.variables.set('externalOrderId', pm.collectionVariables.get('externalOrderId')); pm.variables.set('deliveryDate', pm.collectionVariables.get('deliveryDate'));",
+              "// --- firma de laboratorio (se ejecuta DESPUÉS de fijar variables de este request) ---",
+              "// LABORATORIO: firma de prueba (HMAC con la clave del run). NO es el mecanismo M2M definitivo (D02 pendiente).",
+              "const keyId = pm.variables.get('keyId');",
+              "if (!keyId) { return; }",
+              "const op = pm.variables.get('op');",
+              "const extId = pm.variables.get('externalOrderId');",
+              "const tenants = { a: pm.environment.get('tenantA'), b: pm.environment.get('tenantB'), ghost: pm.environment.get('tenantA') };",
+              "const raw = pm.request.body && pm.request.body.raw ? pm.variables.replaceIn(pm.request.body.raw) : '';",
+              "if (pm.request.body && pm.request.body.raw) { pm.request.body.raw = raw; }",
+              "const ns = JSON.stringify(['api03', 'sandbox', Number(tenants[keyId]), 1, pm.environment.get('integrationId')]);",
+              "const digest = CryptoJS.SHA256(JSON.stringify(['api03-request-v1', op, ns, pm.environment.get('club'), extId, CryptoJS.SHA256(raw).toString()])).toString();",
+              "const now = Date.now();",
+              "const proof = { id: 'pm' + Math.random().toString(36).slice(2) + now, issuedAtMs: now, expiresAtMs: now + 60000, bindingDigest: digest };",
+              "const b64 = CryptoJS.enc.Base64.stringify(CryptoJS.enc.Utf8.parse(JSON.stringify({ k: keyId, proof: proof }))).replace(/\\+/g, '-').replace(/\\//g, '_').replace(/=+$/, '');",
+              "const sig = CryptoJS.HmacSHA256('api12-lab:' + b64, pm.environment.get('labKey')).toString();",
+              "pm.request.headers.upsert({ key: 'x-lab-evidence', value: b64 + '.' + sig });"
+            ]
+          }
+        },
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "// CONTRATO RECIBIDO de PriceSmart (API-15). Campos y nombres tal como llegaron; typeDelivery individual SAME_DAY o NEXT_DAY (el literal compuesto del ejemplo está PENDIENTE de confirmar).",
+              "pm.test('202 Accepted', function () { pm.response.to.have.status(202); });",
+              "const j = pm.response.json();",
+              "pm.test('recibo de la orden enviada (orderId = externalOrderId), RECEIVED/PENDING', function () { pm.expect(j.externalOrderId).to.eql(pm.variables.get('externalOrderId')); pm.expect(j.provisionalStatus).to.eql('RECEIVED'); pm.expect(j.processingStatus).to.eql('PENDING'); });",
+              "pm.test('no se confirma entrega (D13 pendiente)', function () { pm.expect(j.confirmsDelivery).to.not.eql(true); });"
+            ]
+          }
+        }
+      ],
+      "request": {
+        "method": "POST",
+        "header": [
+          {
+            "key": "Accept",
+            "value": "application/json"
+          },
+          {
+            "key": "Content-Type",
+            "value": "application/json"
+          }
+        ],
+        "url": {
+          "raw": "{{baseUrl}}/api/integrations/pricesmart/v1/orders",
+          "host": [
+            "{{baseUrl}}"
+          ],
+          "path": [
+            "api",
+            "integrations",
+            "pricesmart",
+            "v1",
+            "orders"
+          ]
+        },
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"clubId\": \"{{club}}\",\n  \"contactInfo\": {\n    \"address\": \"Avenida Ficticia 12-34, Zona 10, Ciudad de Guatemala\",\n    \"name\": \"Club Ficticio Zona 10\",\n    \"phone_number\": \"+502 5555-0100\"\n  },\n  \"latitude\": 14.6349,\n  \"longitude\": -90.5069,\n  \"orderId\": \"{{externalOrderId}}\",\n  \"typeDelivery\": \"SAME_DAY\",\n  \"deliveryWindowTime\": \"{{windowStart}}\",\n  \"endWindowTime\": \"{{windowEnd}}\"\n}"
+        }
+      }
+    },
+    {
+      "name": "9 - Contrato recibido: typeDelivery compuesto 'SAME_DAY/NEXT_DAY' (pendiente de confirmar) -> 400",
+      "event": [
+        {
+          "listen": "prerequest",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.variables.set('keyId', 'a'); pm.variables.set('op', 'orders:create');",
+              "pm.collectionVariables.set('externalOrderId', 'PM' + Math.random().toString(36).slice(2, 10));",
+              "const d = new Date(); d.setDate(d.getDate() + 3); pm.collectionVariables.set('deliveryDate', d.toISOString().slice(0, 10));",
+              "const s = new Date(); s.setUTCDate(s.getUTCDate() + 3); s.setUTCHours(13,0,0,0); const e = new Date(s.getTime() + 3600000); pm.collectionVariables.set('windowStart', s.toISOString().replace('.000Z','Z')); pm.collectionVariables.set('windowEnd', e.toISOString().replace('.000Z','Z')); pm.variables.set('windowStart', pm.collectionVariables.get('windowStart')); pm.variables.set('windowEnd', pm.collectionVariables.get('windowEnd'));",
+              "pm.variables.set('externalOrderId', pm.collectionVariables.get('externalOrderId')); pm.variables.set('deliveryDate', pm.collectionVariables.get('deliveryDate'));",
+              "// --- firma de laboratorio (se ejecuta DESPUÉS de fijar variables de este request) ---",
+              "// LABORATORIO: firma de prueba (HMAC con la clave del run). NO es el mecanismo M2M definitivo (D02 pendiente).",
+              "const keyId = pm.variables.get('keyId');",
+              "if (!keyId) { return; }",
+              "const op = pm.variables.get('op');",
+              "const extId = pm.variables.get('externalOrderId');",
+              "const tenants = { a: pm.environment.get('tenantA'), b: pm.environment.get('tenantB'), ghost: pm.environment.get('tenantA') };",
+              "const raw = pm.request.body && pm.request.body.raw ? pm.variables.replaceIn(pm.request.body.raw) : '';",
+              "if (pm.request.body && pm.request.body.raw) { pm.request.body.raw = raw; }",
+              "const ns = JSON.stringify(['api03', 'sandbox', Number(tenants[keyId]), 1, pm.environment.get('integrationId')]);",
+              "const digest = CryptoJS.SHA256(JSON.stringify(['api03-request-v1', op, ns, pm.environment.get('club'), extId, CryptoJS.SHA256(raw).toString()])).toString();",
+              "const now = Date.now();",
+              "const proof = { id: 'pm' + Math.random().toString(36).slice(2) + now, issuedAtMs: now, expiresAtMs: now + 60000, bindingDigest: digest };",
+              "const b64 = CryptoJS.enc.Base64.stringify(CryptoJS.enc.Utf8.parse(JSON.stringify({ k: keyId, proof: proof }))).replace(/\\+/g, '-').replace(/\\//g, '_').replace(/=+$/, '');",
+              "const sig = CryptoJS.HmacSHA256('api12-lab:' + b64, pm.environment.get('labKey')).toString();",
+              "pm.request.headers.upsert({ key: 'x-lab-evidence', value: b64 + '.' + sig });"
+            ]
+          }
+        },
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "// typeDelivery compuesto 'SAME_DAY/NEXT_DAY' NO se acepta hasta que PriceSmart confirme el literal: se rechaza con 400 sin guardar nada.",
+              "pm.test('400 por typeDelivery no confirmado', function () { pm.response.to.have.status(400); });"
+            ]
+          }
+        }
+      ],
+      "request": {
+        "method": "POST",
+        "header": [
+          {
+            "key": "Accept",
+            "value": "application/json"
+          },
+          {
+            "key": "Content-Type",
+            "value": "application/json"
+          }
+        ],
+        "url": {
+          "raw": "{{baseUrl}}/api/integrations/pricesmart/v1/orders",
+          "host": [
+            "{{baseUrl}}"
+          ],
+          "path": [
+            "api",
+            "integrations",
+            "pricesmart",
+            "v1",
+            "orders"
+          ]
+        },
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"clubId\": \"{{club}}\",\n  \"contactInfo\": {\n    \"address\": \"Avenida Ficticia 12-34, Zona 10, Ciudad de Guatemala\",\n    \"name\": \"Club Ficticio Zona 10\",\n    \"phone_number\": \"+502 5555-0100\"\n  },\n  \"latitude\": 14.6349,\n  \"longitude\": -90.5069,\n  \"orderId\": \"{{externalOrderId}}\",\n  \"typeDelivery\": \"SAME_DAY/NEXT_DAY\",\n  \"deliveryWindowTime\": \"{{windowStart}}\",\n  \"endWindowTime\": \"{{windowEnd}}\"\n}"
         }
       }
     }

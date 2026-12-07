@@ -25,8 +25,11 @@ describe("API-12 DDL y colección", () => {
   });
   it("la colección Postman es ejecutable, firma con la clave del ENTORNO (no escrita en el repositorio) y cubre POST, GET, idempotencia, aislamiento, cancelación y 401", () => {
     const text = read("docs/integraciones/pricesmart/api12/postman_collection.json"); const col = JSON.parse(text);
-    expect(col.item).toHaveLength(7); expect(text).toContain("pm.environment.get('labKey')"); expect(text).not.toMatch(/"labKey"\s*:\s*"[0-9a-f]{16,}/);
+    expect(col.item).toHaveLength(9);   // 7 del contrato de laboratorio + 2 del contrato recibido (API-15) expect(text).toContain("pm.environment.get('labKey')"); expect(text).not.toMatch(/"labKey"\s*:\s*"[0-9a-f]{16,}/);
     expect(col.item.map((i: { name: string }) => i.name).join("|")).toMatch(/POST[\s\S]*GET[\s\S]*idempotente[\s\S]*aislamiento[\s\S]*cancelacion[\s\S]*401/);
+    const recibidos = col.item.slice(7); expect(recibidos.map((i: { name: string }) => i.name).join("|")).toMatch(/Contrato recibido[\s\S]*202[\s\S]*Contrato recibido[\s\S]*400/);
+    for (const campo of ["clubId", "contactInfo", "phone_number", "latitude", "longitude", "orderId", "typeDelivery", "deliveryWindowTime", "endWindowTime"]) expect(recibidos[0].request.body.raw, campo).toContain(`"${campo}"`);
+    expect(recibidos[1].request.body.raw).toContain("SAME_DAY/NEXT_DAY");   // el literal compuesto sigue sin aceptarse (pendiente de PriceSmart)
   });
   it("el arnés se niega a usarse fuera del sandbox: la app solo recibe la bandera de laboratorio desde demo.mjs", () => {
     const demo = read("scripts/ci/pricesmart-demo/demo.mjs");
