@@ -21,8 +21,7 @@ type ProveedorOpcion = { id: number; nombre: string };
 const PAGE_SIZE = 25;
 const campo = "rounded border border-[var(--border)] bg-[var(--input)] p-2 text-sm";
 const boton = "rounded border border-[var(--border)] px-3 py-1 text-sm hover:bg-[var(--input)] disabled:opacity-50";
-const vacio = { proveedorId: "", tramo: "", situacion: "" };
-const q = (v: string) => formatearImporte("Q", v);
+const vacio = { proveedorId: "", tramo: "", situacion: "", moneda: "SIN_MONEDA" };
 
 export function CxpAntiguedad({ slug, entidadId }: { slug: string; entidadId: string }) {
   const base = `/api/empresas/${slug}/contabilidad/cxp`;
@@ -41,6 +40,7 @@ export function CxpAntiguedad({ slug, entidadId }: { slug: string; entidadId: st
 
   const params = useCallback((conPagina: boolean) => {
     const sp = new URLSearchParams({ entidad: entidadId });
+    sp.set("moneda", aplicados.moneda);
     if (aplicados.proveedorId) sp.set("proveedorId", aplicados.proveedorId);
     if (aplicados.tramo) sp.set("tramo", aplicados.tramo);
     if (aplicados.situacion) sp.set("situacion", aplicados.situacion);
@@ -99,6 +99,7 @@ export function CxpAntiguedad({ slug, entidadId }: { slug: string; entidadId: st
   const totalPaginas = Math.max(1, Math.ceil((lista?.totalReal ?? 0) / PAGE_SIZE));
   const porTramo = useMemo(() => new Map((lista?.totalesPorTramo ?? []).map(t => [t.tramo, t])), [lista]);
   const th = "p-2 text-left";
+  const q = (v: string) => formatearImporte(lista?.moneda === 'SIN_MONEDA' ? '' : lista?.moneda ?? '', v);
 
   return <div className="space-y-3" data-testid="cxp-antiguedad">
     <p className="rounded border border-[var(--border)] p-3 text-xs text-[var(--muted)]" role="note" data-testid="cxp-antiguedad-rotulo">
@@ -107,6 +108,10 @@ export function CxpAntiguedad({ slug, entidadId }: { slug: string; entidadId: st
     </p>
 
     <div className="flex flex-wrap items-end gap-2">
+      <label className="flex flex-col gap-1 text-xs">Moneda acreditada
+        <select className={campo} value={borrador.moneda} onChange={e => setBorrador({ ...borrador, moneda: e.target.value })}>
+          <option value="SIN_MONEDA">Sin moneda acreditada</option><option value="GTQ">GTQ</option><option value="USD">USD</option>
+        </select></label>
       <label className="flex flex-col gap-1 text-xs">Proveedor
         <select className={campo} value={borrador.proveedorId} onChange={e => setBorrador({ ...borrador, proveedorId: e.target.value })}>
           <option value="">Todos</option>
@@ -136,7 +141,7 @@ export function CxpAntiguedad({ slug, entidadId }: { slug: string; entidadId: st
     {lista && <>
       <div className="overflow-auto">
         <table className="w-full text-sm" data-testid="cxp-antiguedad-totales">
-          <caption className="p-2 text-left text-xs text-[var(--muted)]">Saldo pendiente por tramo (moneda: quetzales)</caption>
+          <caption className="p-2 text-left text-xs text-[var(--muted)]">Saldo pendiente por tramo · {lista.moneda === 'SIN_MONEDA' ? 'sin moneda acreditada' : lista.moneda}</caption>
           <thead><tr>{TRAMOS_ANTIGUEDAD.map(t => <th key={t} className={th}>{ETIQUETA_TRAMO[t]}</th>)}<th className={th}>Total</th></tr></thead>
           <tbody><tr>
             {TRAMOS_ANTIGUEDAD.map(t => { const x = porTramo.get(t); return <td key={t} className="p-2">{x ? q(x.saldo) : "—"}{x ? <span className="text-xs text-[var(--muted)]"> ({x.facturas})</span> : null}</td>; })}
@@ -152,16 +157,16 @@ export function CxpAntiguedad({ slug, entidadId }: { slug: string; entidadId: st
 
       <div className="overflow-auto">
         <table className="w-full text-sm" data-testid="cxp-antiguedad-tabla">
-          <thead><tr>{["Proveedor", "Documento", "Fecha del documento", "Días desde el documento", "Tramo", "Vencimiento", "Días vencidos", "Total", "Retención ISR", "Monto pagadero", "Pagado", "Saldo"].map(t => <th key={t} className={th}>{t}</th>)}</tr></thead>
+          <thead><tr>{["Proveedor", "Documento", "Fecha del documento", "Días desde el documento", "Tramo", "Vencimiento", "Días vencidos", "Total", "Retención ISR", "Monto pagadero", "Pagado", "Anticipo", "Saldo"].map(t => <th key={t} className={th}>{t}</th>)}</tr></thead>
           <tbody>
             {lista.filas.map(f => <tr key={f.facturaId} className="border-t border-[var(--border)]">
               <td className="p-2">{f.proveedor}</td><td className="p-2">{f.serie}-{f.numero}</td><td className="p-2">{f.fechaDocumento}</td>
               <td className="p-2">{f.diasDesdeDocumento}</td><td className="p-2">{ETIQUETA_TRAMO[f.tramo]}</td>
               <td className="p-2">{f.fechaVencimiento ?? "Sin vencimiento"}</td><td className="p-2">{f.diasVencidos == null ? "—" : f.diasVencidos}</td>
-              <td className="p-2">{q(f.totalDocumento)}</td><td className="p-2">{q(f.retencionIsr)}</td><td className="p-2">{q(f.montoPagadero)}</td><td className="p-2">{q(f.pagado)}</td>
+              <td className="p-2">{q(f.totalDocumento)}</td><td className="p-2">{q(f.retencionIsr)}</td><td className="p-2">{q(f.montoPagadero)}</td><td className="p-2">{q(f.pagado)}</td><td className="p-2">{q(f.anticipoAplicado ?? '0.00')}</td>
               <td className="p-2 font-medium">{q(f.saldo)}</td>
             </tr>)}
-            {lista.filas.length === 0 && <tr><td colSpan={12} className="p-4 text-center text-[var(--muted)]">Sin facturas con saldo pendiente para este filtro.</td></tr>}
+            {lista.filas.length === 0 && <tr><td colSpan={13} className="p-4 text-center text-[var(--muted)]">Sin facturas con saldo pendiente para este filtro.</td></tr>}
           </tbody>
         </table>
       </div>

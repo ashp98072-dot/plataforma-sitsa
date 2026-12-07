@@ -25,7 +25,7 @@ export async function estadoCuentaAExcel(d: RespuestaEstadoCuenta): Promise<Buff
   const ws = wb.addWorksheet("Estado de cuenta");
   ws.addRow([ROTULO_ESTADO_CUENTA]);
   ws.addRow([NOTA_EXPORTACION_ESTADO_CUENTA]);
-  ws.addRow([NOTA_MONEDA_ESTADO_CUENTA]);
+  ws.addRow([`${NOTA_MONEDA_ESTADO_CUENTA} Moneda: ${d.moneda}.`]);
   const p = d.proveedor;
   const partes = [`Proveedor: ${p.nombre}`, p.nit ? `NIT: ${p.nit}` : null, p.diasCredito != null ? `Días de crédito: ${p.diasCredito}` : null,
     p.regimenFiscal ? `Régimen: ${p.regimenFiscal === "GENERAL" ? "General" : "Pequeño contribuyente"}` : null].filter(Boolean);
@@ -41,9 +41,9 @@ export async function estadoCuentaAExcel(d: RespuestaEstadoCuenta): Promise<Buff
     const r = ws.addRow([
       f.documento, f.fechaDocumento, f.fechaVencimiento ?? "", f.diasVencidos == null ? "" : f.diasVencidos,
       f.situacion ? ETIQUETA_SITUACION[f.situacion] : "—", textoEstadoDocumento(f, true),
-      celda(f.totalDocumento), celda(f.retencionIsr), celda(f.montoPagadero), celda(f.pagado), celda(f.saldo),
+      celda(f.totalDocumento), celda(f.retencionIsr), celda(f.montoPagadero), celda(f.pagado), celda(f.saldo), celda(f.anticipoAplicado ?? '0.00'),
     ]);
-    conFormato(r, [7, 8, 9, 10, 11]);
+    conFormato(r, [7, 8, 9, 10, 11, 12]);
   }
   ws.columns = COLUMNAS_FACTURAS_ESTADO.map((h) => ({ width: Math.min(46, Math.max(14, h.length + 2)) }));
 
@@ -58,18 +58,19 @@ export async function estadoCuentaAExcel(d: RespuestaEstadoCuenta): Promise<Buff
 
   const wr = wb.addWorksheet("Resumen");
   const t = d.totales;
-  wr.addRow(["Totales del conjunto filtrado (no solo de la página)", "Facturas", "Importe (GTQ)"]).font = { bold: true };
+  wr.addRow(["Totales del conjunto filtrado (no solo de la página)", "Facturas", `Importe (${d.moneda})`]).font = { bold: true };
   const lin = (etq: string, n: number | "", v: string | "") => conFormato(wr.addRow([etq, n, v === "" ? "" : celda(v)]), [3]);
   lin("Total de documentos registrados", t.registradas.facturas, t.registradas.totalDocumento);
   lin("Retención de ISR (no es un pago)", "", t.registradas.retencionIsr);
   lin("Monto pagadero", "", t.registradas.montoPagadero);
   lin("Pagado vigente", "", t.registradas.pagado);
+  lin("Anticipo aplicado", "", t.registradas.anticipoAplicado ?? '0.00');
   lin("Saldo exigible", t.abiertas.facturas, t.registradas.saldoExigible);
   lin("Facturas pagadas (saldo 0.00)", t.pagadas.facturas, "");
   if (t.sobreaplicadas.facturas > 0) lin("Facturas sobreaplicadas (revisar; no cuentan como pagadas)", t.sobreaplicadas.facturas, t.sobreaplicadas.exceso);
   for (const s of t.porSituacion) lin(`Saldo ${ETIQUETA_SITUACION[s.situacion]}`, s.facturas, s.saldo);
   wr.addRow([]);
-  wr.addRow(["Anuladas (informativo; no suman a ningún total, saldo exigible 0.00)", "Facturas", "Importe (GTQ)"]).font = { bold: true };
+  wr.addRow(["Anuladas (informativo; no suman a ningún total, saldo exigible 0.00)", "Facturas", `Importe (${d.moneda})`]).font = { bold: true };
   lin("Total del documento anulado", t.anuladas.facturas, t.anuladas.totalDocumento);
   lin("Monto pagadero anulado", "", t.anuladas.montoPagadero);
   if (!d.pagosVisibles) { wr.addRow([]); wr.addRow([NOTA_SIN_PERMISO_PAGOS]); }

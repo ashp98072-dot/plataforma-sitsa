@@ -49,6 +49,7 @@ describe("MIL-CXP-01 · filtros estrictos", () => {
       "proveedorId=0", "proveedorId=-1", "proveedorId=abc", "proveedorId=1.5", "proveedorId=99999999999", "proveedorId=", "proveedorId=1&proveedorId=2",
       "tramo=x", "tramo=0-15x", "tramo=", "tramo=0-15&tramo=90%2B",
       "situacion=vencida", "situacion=MORA", "situacion=",
+      "moneda=EUR", "moneda=", "moneda=GTQ&moneda=USD",
       "page=0", "page=x", "page=1000001", "page=", "pageSize=0", "pageSize=101", "pageSize=x", "pageSize=",
     ];
     for (const qs of malos) {
@@ -94,7 +95,7 @@ const fila = (o: Partial<FilaAntiguedadCxp> = {}): FilaAntiguedadCxp => ({
 describe("MIL-CXP-01 · exportación", () => {
   it("fila: columnas y orden; sin vencimiento deja vacíos el vencimiento y los días vencidos", () => {
     expect(filaExportacionCxp(fila(), (t) => ETIQUETA_TRAMO[t])).toEqual([
-      "Repuestos Uno", "A-100", "2026-11-02", "28", "16–30 días", "2026-12-02", "0", "Vigente (no vencida)", "35000.00", "1587.50", "33412.50", "10000.00", "23412.50",
+      "Repuestos Uno", "A-100", "2026-11-02", "28", "16–30 días", "2026-12-02", "0", "Vigente (no vencida)", "35000.00", "1587.50", "33412.50", "10000.00", "23412.50", "0.00",
     ]);
     const sin = filaExportacionCxp(fila({ fechaVencimiento: null, diasVencidos: null, situacion: "SIN_VENCIMIENTO" }), (t) => ETIQUETA_TRAMO[t]);
     expect([sin[5], sin[6], sin[7]]).toEqual(["", "", "Sin vencimiento"]);
@@ -127,7 +128,7 @@ describe("MIL-CXP-01 · exportación", () => {
     const ws = wb.getWorksheet("Antigüedad CxP")!;
     expect(String(ws.getRow(2).getCell(1).value)).toMatch(/ACTUALES/);
     expect(String(ws.getRow(2).getCell(1).value)).toMatch(/no representa un saldo histórico/);
-    expect(ws.getRow(3).getCell(1).value).toBe("Fecha de corte: 2026-11-29");
+    expect(ws.getRow(3).getCell(1).value).toBe("Fecha de corte: 2026-11-29 · Moneda: SIN_MONEDA");
   });
 });
 

@@ -25,6 +25,11 @@ export function literalFecha(corte: string): string {
 /** Expresión SQL del importe pagado vigente de la factura `x` (requiere el JOIN de `subPagos`). */
 export const PAGADO = "COALESCE(pg.total, 0)";
 
+/** Solo para consultas cuyo alias de factura sea x y cuyo esquema sintético ya se haya verificado. */
+export const joinMonedaCxp = (lab: boolean) => lab ? 'LEFT JOIN cxp_factura_moneda_lab m ON m.empresa_id=x.empresa_id AND m.entidad_id=x.entidad_id AND m.factura_id=x.id' : '';
+export const monedaCxpSql = (lab: boolean) => lab ? "COALESCE(m.moneda,'SIN_MONEDA')" : "'SIN_MONEDA'";
+export const anticipoCxpSql = (lab: boolean) => lab ? "COALESCE((SELECT SUM(a.monto) FROM cxp_anticipo_aplicacion_lab a WHERE a.empresa_id=x.empresa_id AND a.entidad_id=x.entidad_id AND a.factura_id=x.id AND a.moneda=m.moneda AND a.reversado_en IS NULL),0)" : '0';
+
 /**
  * Subconsulta (con su `ON`) del pagado vigente por factura: aplicaciones de pagos REGISTRADOS (los REVERSADOS no cuentan; la retención de ISR NO es
  * una aplicación) — la MISMA definición de `aplicaciones.ts`. Sin tablas de pagos: subconsulta vacía → pagado 0.00 exacto.
