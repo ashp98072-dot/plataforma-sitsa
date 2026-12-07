@@ -4,6 +4,7 @@ import { getPool } from "@/lib/db";
 import { exigirLab } from "@/lib/contabilidad/reportes/estados-lab";
 import { SQL_COBRADO } from "@/lib/facturacion/cobrado";
 import { sqlAnticipadoFacturaLab } from "@/lib/facturacion/anticipos-saldo-lab";
+import { exigirAccesoTx } from "@/lib/facturacion/anticipos-lab";
 
 /** Importe de una factura completa, repetible en cada viaje vinculado. */
 export type FacturaViajeFinanciera = {
@@ -53,21 +54,43 @@ export function resumirFacturasViajes(filas: FacturaViajeFinanciera[]): TotalFac
 }
 
 /** Lee exclusivamente facturas de los planes indicados de la empresa; el anticipo solo existe en el laboratorio verificado. */
-export async function consultarFinanzasPlanes(empresaId: number, planIds: number[], entidadId?: number): Promise<TotalFacturasPorMoneda[]> {
+export async function consultarFinanzasPlanes(empresaId: number, planIds: number[], entidadId?: number, actor?: { usuarioId: number; usuario: string }): Promise<TotalFacturasPorMoneda[]> {
   const ids = [...new Set(planIds)];
-  if (!ids.length) return [];
   if (!Number.isSafeInteger(empresaId) || empresaId <= 0 || ids.some(id => !Number.isSafeInteger(id) || id <= 0) || (entidadId !== undefined && (!Number.isSafeInteger(entidadId) || entidadId <= 0))) throw new Error("Ámbito de viajes inválido.");
+  if (ids.length > 20000) throw new Error("La consulta supera el máximo de 20000 viajes; reduce el filtro.");
+  if (!ids.length && process.env.MIL06_ESTADOS_LAB !== "si") return [];
   const c = await getPool().getConnection();
+  let transaccion = false;
+  let incierta = false;
   try {
     const lab = process.env.MIL06_ESTADOS_LAB === "si";
-    if (lab) await exigirLab(c);
-    const [filas] = await c.query<RowDataPacket[]>(`SELECT f.empresa_id, f.entidad_id, f.id, f.moneda, f.monto_total,
+    if (lab) {
+      await exigirLab(c);
+      if (!entidadId || !actor || !Number.isSafeInteger(actor.usuarioId) || actor.usuarioId <= 0) throw new Error("Se requiere actor y entidad para consultar anticipos.");
+      await c.query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ");
+      incierta = true; await c.beginTransaction(); transaccion = true; incierta = false;
+      await exigirAccesoTx(c, { empresaId, usuarioId: actor.usuarioId, usuario: actor.usuario }, entidadId, false);
+    }
+    const todas: FacturaViajeFinanciera[] = [];
+    for (let inicio = 0; inicio < ids.length; inicio += 500) {
+      const lote = ids.slice(inicio, inicio + 500);
+      const [filas] = await c.query<RowDataPacket[]>(`SELECT f.empresa_id, f.entidad_id, f.id, f.moneda, f.monto_total,
       COALESCE(pg.total_pagado,0) cobrado, ${sqlAnticipadoFacturaLab("f", lab)} anticipado
       FROM tms_planes_viaje p JOIN fact_factura_viajes ffv ON ffv.plan_id=p.id
       JOIN fact_facturas f ON f.id=ffv.factura_id AND f.empresa_id=p.empresa_id AND f.estado_admin='Emitida'
       LEFT JOIN (SELECT empresa_id,factura_id,SUM(monto) total_pagado FROM ${SQL_COBRADO} GROUP BY empresa_id,factura_id) pg
         ON pg.empresa_id=f.empresa_id AND pg.factura_id=f.id
-      WHERE p.empresa_id=? AND p.id IN (${ids.map(() => "?").join(",")})${entidadId === undefined ? "" : " AND f.entidad_id=?"}`, [empresaId, ...ids, ...(entidadId === undefined ? [] : [entidadId])]);
-    return resumirFacturasViajes(filas.map(f => ({ empresaId: Number(f.empresa_id), entidadId: f.entidad_id == null ? null : Number(f.entidad_id), facturaId: Number(f.id), moneda: f.moneda == null ? null : String(f.moneda), total: String(f.monto_total), cobrado: String(f.cobrado), anticipado: String(f.anticipado) })));
-  } finally { c.release(); }
+      WHERE p.empresa_id=? AND p.id IN (${lote.map(() => "?").join(",")})${entidadId === undefined ? "" : " AND f.entidad_id=?"}`, [empresaId, ...lote, ...(entidadId === undefined ? [] : [entidadId])]);
+      todas.push(...filas.map(f => ({ empresaId: Number(f.empresa_id), entidadId: f.entidad_id == null ? null : Number(f.entidad_id), facturaId: Number(f.id), moneda: f.moneda == null ? null : String(f.moneda), total: String(f.monto_total), cobrado: String(f.cobrado), anticipado: String(f.anticipado) })));
+    }
+    const resumen = resumirFacturasViajes(todas);
+    if (transaccion) { incierta = true; await c.commit(); transaccion = false; incierta = false; }
+    return resumen;
+  } catch (e) {
+    if (transaccion && !incierta) {
+      incierta = true;
+      try { await c.rollback(); incierta = false; } catch { /* descartar la conexión */ }
+    }
+    throw e;
+  } finally { if (incierta) c.destroy(); else c.release(); }
 }

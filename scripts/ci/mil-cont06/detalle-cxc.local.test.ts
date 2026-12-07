@@ -11,6 +11,7 @@ vi.mock("@/lib/db", () => ({
   getPool: () => ({ getConnection: async () => new Proxy(state.connection!, {
     get(target, key) {
       if (key === "release") return () => undefined;
+      if (key === "beginTransaction" || key === "commit" || key === "rollback") return async () => undefined;
       // La instantánea del lector reutiliza la transacción externa de la fixture; no ensaya concurrencia ni aislamiento del lector.
       if (key === "query") return (sql: string, ...args: unknown[]) => /^(SET TRANSACTION ISOLATION LEVEL|START TRANSACTION WITH CONSISTENT SNAPSHOT|COMMIT$)/i.test(sql)
         ? Promise.resolve([[], []]) : target.query(sql, ...args as []);
@@ -58,6 +59,11 @@ it("lee el detalle real con dos viajes, cobro y anticipo antes y después de rev
     try {
       const [[usuario]] = await c.query<RowDataPacket[]>("SELECT id FROM usuarios ORDER BY id LIMIT 1");
       const actor = Number(usuario.id), factura = randomInt(100000000, 999999999), plan1 = randomInt(100000000, 499999999), plan2 = randomInt(500000000, 999999999);
+      const usuarioFiscal = randomInt(100000000, 999999999), actorFiscal = { usuarioId: usuarioFiscal, usuario: `tms_${usuarioFiscal}` };
+      await c.execute("INSERT INTO usuarios(id,username,nombre,rol_global,activo,acceso_todas_empresas) VALUES(?,?,?,'Contabilidad',1,0)", [usuarioFiscal, actorFiscal.usuario, "Fiscal sintético"]);
+      await c.execute("INSERT INTO usuario_empresa(usuario_id,empresa_id) VALUES(?,1)", [usuarioFiscal]);
+      await c.execute("INSERT INTO usuario_modulo(usuario_id,empresa_id,modulo,puede_ver,puede_crear,puede_editar,puede_eliminar) VALUES(?,NULL,'cxc_cobros',1,0,0,0)", [usuarioFiscal]);
+      await c.execute("INSERT INTO cont_fiscal_autorizacion_lab(empresa_id,entidad_id,usuario_id,vigente,actualizado_por) VALUES(1,5,?,1,?)", [usuarioFiscal, usuarioFiscal]);
       const inicial = (await resumenFacturasPorMoneda(1)).find(x => x.moneda === "GTQ");
       await c.execute("INSERT INTO fact_facturas(id,empresa_id,entidad_id,cliente_id,numero_factura,fecha_emision,monto_total,estado_admin,moneda,creado_en) VALUES(?,1,5,1,?,'2026-01-01',1000,'Emitida','GTQ',NOW())", [factura, `DET-${factura}`]);
       for (const id of [plan1, plan2]) {
@@ -83,11 +89,21 @@ it("lee el detalle real con dos viajes, cobro y anticipo antes y después de rev
       expect((await listarFacturas(1, { clienteId: 1, pageSize: 100 })).items.find(x => x.id === factura)).toMatchObject({ totalPagado: 300, anticipoAplicado: 400, saldo: 300 });
       expect((await listarCuentasPorCobrar(1, { vista: "historial", entidad: 5, numeroFactura: `DET-${factura}` })).filas.find(x => x.facturaId === factura)).toMatchObject({ totalPagado: "300.00", anticipoAplicado: "400.00", saldoInformativo: "300.00" });
       expect((await listarAntiguedadCxc(1, { clienteId: 1, entidad: 5, pageSize: 100 }, "2026-02-01")).filas.find(x => x.facturaId === factura)).toMatchObject({ montoCobrado: "300.00", anticipoAplicado: "400.00", saldoPendiente: "300.00" });
-      const finanzasViajes = () => consultarFinanzasPlanes(1, [plan1, plan2]);
+      const finanzasViajes = () => consultarFinanzasPlanes(1, [plan1, plan2], 5, actorFiscal);
       expect(await finanzasViajes()).toEqual([{ moneda: "GTQ", facturas: 1, total: "1000.00", cobrado: "300.00", anticipado: "400.00", pendiente: "300.00" }]);
-      expect(await consultarFinanzasPlanes(2, [plan1, plan2])).toEqual([]);
-      expect(await consultarFinanzasPlanes(1, [plan1, plan2], 7)).toEqual([]);
-      expect(await consultarFinanzasPlanes(1, [plan1, plan2], 5)).toEqual(await finanzasViajes());
+      await expect(consultarFinanzasPlanes(2, [plan1, plan2], 5, actorFiscal)).rejects.toThrow("Permiso de CxC no vigente");
+      await expect(consultarFinanzasPlanes(1, [plan1, plan2], 7, actorFiscal)).rejects.toThrow("Sin autorización fiscal");
+      await expect(consultarFinanzasPlanes(1, [plan1, plan2])).rejects.toThrow("Se requiere actor y entidad");
+      await expect(consultarFinanzasPlanes(1, [], 7, actorFiscal)).rejects.toThrow("Sin autorización fiscal");
+      expect(await consultarFinanzasPlanes(1, [], 5, actorFiscal)).toEqual([]);
+      await c.execute("UPDATE cont_fiscal_autorizacion_lab SET vigente=0 WHERE empresa_id=1 AND entidad_id=5 AND usuario_id=?", [usuarioFiscal]);
+      await expect(finanzasViajes()).rejects.toThrow("Sin autorización fiscal");
+      await c.execute("UPDATE cont_fiscal_autorizacion_lab SET vigente=1 WHERE empresa_id=1 AND entidad_id=5 AND usuario_id=?", [usuarioFiscal]);
+      await c.execute("UPDATE usuario_modulo SET puede_ver=0 WHERE usuario_id=? AND modulo='cxc_cobros'", [usuarioFiscal]);
+      await expect(finanzasViajes()).rejects.toThrow("Permiso de CxC no vigente");
+      await c.execute("UPDATE usuario_modulo SET puede_ver=1 WHERE usuario_id=? AND modulo='cxc_cobros'", [usuarioFiscal]);
+      const planesLote = [plan1, ...Array.from({length: 500}, (_, i) => i + 1), plan2];
+      expect(await consultarFinanzasPlanes(1, planesLote, 5, actorFiscal)).toEqual(await finanzasViajes());
       const conAnticipo = (await resumenFacturasPorMoneda(1)).find(x => x.moneda === "GTQ")!;
       expect(Number(conAnticipo.pendiente) - Number(inicial?.pendiente ?? 0)).toBe(300);
       const planesOtrasMonedas: number[] = [];
@@ -100,7 +116,7 @@ it("lee el detalle real con dos viajes, cobro y anticipo antes y después de rev
         planesOtrasMonedas.push(viajeId);
         expect((await obtenerFactura(1, otroId))?.factura).toMatchObject({ moneda: etiqueta, totalPagado: 0, anticipoAplicado: 0, saldo: 50 });
       }
-      expect(await consultarFinanzasPlanes(1, [plan1, plan2, ...planesOtrasMonedas])).toEqual([
+      expect(await consultarFinanzasPlanes(1, [plan1, plan2, ...planesOtrasMonedas], 5, actorFiscal)).toEqual([
         { moneda: "GTQ", facturas: 1, total: "1000.00", cobrado: "300.00", anticipado: "400.00", pendiente: "300.00" },
         { moneda: "SIN MONEDA", facturas: 1, total: "50.00", cobrado: "0.00", anticipado: "0.00", pendiente: "50.00" },
         { moneda: "USD", facturas: 1, total: "50.00", cobrado: "0.00", anticipado: "0.00", pendiente: "50.00" },
