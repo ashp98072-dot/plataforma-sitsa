@@ -14,6 +14,7 @@ import cp from 'node:child_process';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { validateManifest, buildChildEnv, adminOptions, assertAdminOptions, pickPort, fail } from '../pricesmart-api06a/safety.mjs';
 import { inspectPort } from '../pricesmart-api06a/procinfo.mjs';
+import { detenerApp, registrarHuella } from '../pricesmart-api06a/apagado-verificado.mjs';
 import { labDdlStatements, splitStatements } from '../pricesmart-api06a/ddl.mjs';
 import { securityDdlStatements, attestationDdlStatements } from '../pricesmart-api11/ddl.mjs';
 import { completarEsquemaOperativo } from './esquema-operativo.mjs';
@@ -143,7 +144,7 @@ async function prepare() {
   const next = cp.spawn(process.execPath, [path.join(repoRoot, 'node_modules', 'next', 'dist', 'bin', 'next'), 'dev', '--webpack', '--hostname', '127.0.0.1', '--port', String(port)], {
     cwd: repoRoot, env, windowsHide: true, detached: true, stdio: ['ignore', log, log] });
   fs.closeSync(log); next.unref();
-  state.app = { pid: next.pid, port }; state.demo = demo; writeState(state);
+  state.app = { pid: next.pid, port }; state.demo = demo; state.ident = { ...(state.ident ?? {}), app: await registrarHuella(next.pid) }; writeState(state);   // PS-H13: huella de la app
   const baseUrl = `http://127.0.0.1:${port}`;
   for (let i = 0; i < 240; i++) { try { const r = await fetch(`${baseUrl}/portal/login`, { redirect: 'manual' }); if (r.status < 500) break; } catch { /* aún no */ } await new Promise((r) => setTimeout(r, 1000)); }
   // Entorno de Postman (con la clave del run) en %TEMP%, fuera del repositorio.
@@ -159,7 +160,7 @@ async function prepare() {
 async function restartApp() {
   const state = readState(); const { m } = state;
   const workerMs = Number(process.argv.find((a) => a.startsWith('--worker-ms='))?.split('=')[1] ?? 0);
-  if (state.app?.pid) cp.spawnSync('taskkill', ['/PID', String(state.app.pid), '/T', '/F'], { windowsHide: true });
+  const previa = detenerApp(state); if (!previa.detenida && previa.accion !== 'ya ausente' && previa.accion !== 'sin app') console.log(`[PS-H13] app anterior: ${previa.accion}`);   // solo se detiene un PID demostrado como la app del laboratorio
   const port = pickPort(() => crypto.randomInt(0, 2 ** 31 - 1), (p) => inspectPort(p).state !== 'free');
   const env = buildChildEnv(m, process.env, { NODE_ENV: 'development' });
   delete env.PS06A_APP_PASSWORD; delete env.PS06A_WORKER_PASSWORD;
@@ -170,7 +171,7 @@ async function restartApp() {
   const next = cp.spawn(process.execPath, [path.join(repoRoot, 'node_modules', 'next', 'dist', 'bin', 'next'), 'dev', '--webpack', '--hostname', '127.0.0.1', '--port', String(port)], {
     cwd: repoRoot, env, windowsHide: true, detached: true, stdio: ['ignore', log, log] });
   fs.closeSync(log); next.unref();
-  state.app = { pid: next.pid, port }; writeState(state);
+  state.app = { pid: next.pid, port }; state.ident = { ...(state.ident ?? {}), app: await registrarHuella(next.pid) }; writeState(state);
   const baseUrl = `http://127.0.0.1:${port}`;
   for (let i = 0; i < 240; i++) { try { const r = await fetch(`${baseUrl}/portal/login`, { redirect: 'manual' }); if (r.status < 500) break; } catch { /* aún no */ } await new Promise((r) => setTimeout(r, 1000)); }
   // El primer acceso a la ruta instala la composición (y arranca el trabajador): se dispara una solicitud sin credenciales.

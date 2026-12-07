@@ -25,12 +25,13 @@ export function classifyProcess(r, pid) {
   const p = parseRun(r); if (!p.ok) return { state: 'unknown', reason: p.reason };
   const v = p.value;
   if (v && v.found === false) return { state: 'absent' };
-  if (v && v.found === true && Number(v.pid) === pid && typeof v.exe === 'string' && v.exe && typeof v.cmd === 'string' && v.cmd) return { state: 'present', info: { pid, exe: v.exe, cmd: v.cmd } };
+  // PS-H13: `created` (hora de creación UTC del proceso) es información ADICIONAL al PID para distinguir un PID reutilizado; si la consulta no la trae queda sin definir (no se inventa).
+  if (v && v.found === true && Number(v.pid) === pid && typeof v.exe === 'string' && v.exe && typeof v.cmd === 'string' && v.cmd) return { state: 'present', info: { pid, exe: v.exe, cmd: v.cmd, ...(typeof v.created === 'string' && v.created ? { created: v.created } : {}) } };
   return { state: 'unknown', reason: 'registro de proceso incompleto o inesperado (¿acceso denegado?)' };
 }
 export function inspectProcess(pid, runPs = defaultRunPs) {
   if (!validPid(pid)) return { state: 'unknown', reason: 'PID inválido' };
-  const body = `$p = Get-CimInstance Win32_Process -Filter "ProcessId=${pid}"; if ($null -eq $p) { '{"found":false}' } else { [pscustomobject]@{found=$true;pid=[int]$p.ProcessId;exe=$p.ExecutablePath;cmd=$p.CommandLine} | ConvertTo-Json -Compress }`;
+  const body = `$p = Get-CimInstance Win32_Process -Filter "ProcessId=${pid}"; if ($null -eq $p) { '{"found":false}' } else { [pscustomobject]@{found=$true;pid=[int]$p.ProcessId;exe=$p.ExecutablePath;cmd=$p.CommandLine;created=$(if ($p.CreationDate) { $p.CreationDate.ToUniversalTime().ToString('o') } else { $null })} | ConvertTo-Json -Compress }`;
   return classifyProcess(runPs(wrap(body)), pid);
 }
 
@@ -87,6 +88,13 @@ export function classifyDescendants(r) {
 export function descendantsOf(rootPid, runPs = defaultRunPs) {
   if (!validPid(rootPid)) return { state: 'unknown', reason: 'PID inválido' };
   const body = `$all = @(Get-CimInstance Win32_Process); $ids = @{}; $ids[${rootPid}] = $true; $out = @(); $grew = $true; while ($grew) { $grew = $false; foreach ($q in $all) { if ([int]$q.ProcessId -eq $PID) { continue }; if ($ids.ContainsKey([int]$q.ParentProcessId) -and -not $ids.ContainsKey([int]$q.ProcessId)) { $ids[[int]$q.ProcessId] = $true; $out += [pscustomobject]@{pid=[int]$q.ProcessId;exe=$q.ExecutablePath;cmd=$q.CommandLine}; $grew = $true } } }; [pscustomobject]@{ok=$true;total=$all.Count;procs=$out} | ConvertTo-Json -Compress -Depth 4`;
+  return classifyDescendants(runPs(wrap(body)));
+}
+/** PS-H13: procesos vivos cuya línea de comandos menciona un directorio de ejecución (único y aleatorio por ejecución). none / present / unknown (misma validación de lista global que los descendientes). */
+export function processesReferencing(dir, runPs = defaultRunPs) {
+  if (typeof dir !== 'string' || !/^[A-Za-z]:\\[^'"`$\r\n]{8,240}$/.test(dir)) return { state: 'unknown', reason: 'directorio inválido' };
+  const lit = dir.replace(/'/g, "''");
+  const body = `$all = @(Get-CimInstance Win32_Process); $mine = @($all | Where-Object { [int]$_.ProcessId -ne $PID -and $_.CommandLine -and $_.CommandLine.IndexOf('${lit}', [StringComparison]::OrdinalIgnoreCase) -ge 0 } | ForEach-Object { [pscustomobject]@{pid=[int]$_.ProcessId;exe=$_.ExecutablePath;cmd=$_.CommandLine} }); [pscustomobject]@{ok=$true;total=$all.Count;procs=$mine} | ConvertTo-Json -Compress -Depth 4`;
   return classifyDescendants(runPs(wrap(body)));
 }
 /** Cuenta de procesos por nombre (preflight). */

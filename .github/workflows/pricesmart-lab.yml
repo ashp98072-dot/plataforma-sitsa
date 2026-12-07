@@ -89,7 +89,7 @@ jobs:
         run: npx vitest run --config scripts/ci/pricesmart-demo/vitest.static.config.mts golden-match
 
       - name: Esquema operativo del laboratorio (PS-H09/H10/H11, estático)
-        run: npx vitest run --config scripts/ci/pricesmart-demo/vitest.static.config.mts esquema-operativo
+        run: npx vitest run --config scripts/ci/pricesmart-demo/vitest.static.config.mts esquema-operativo identidad-proceso
 
       - name: Controlador de navegador para la prueba del panel (CIERRE-04)
         run: npm install --prefix "$RUNNER_TEMP/ps-browser" --no-package-lock --ignore-scripts playwright@1.56.1
