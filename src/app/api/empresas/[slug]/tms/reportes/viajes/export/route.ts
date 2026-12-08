@@ -122,6 +122,9 @@ export async function GET(req: Request, ctx: Ctx) {
   if (guard.error) return guard.error;
 
   const url = new URL(req.url);
+  if (process.env.MIL06_ESTADOS_LAB === "si" && (url.searchParams.has("estadoCobro") || url.searchParams.has("estadoFacturacion") || url.searchParams.get("vista") !== "diario")) {
+    return NextResponse.json({ error: "La exportación financiera requiere autorización fiscal y todavía no está disponible en el exportador operativo." }, { status: 403 });
+  }
   const formato = url.searchParams.get("formato") === "pdf" ? "pdf" : "xlsx";
   const vistaDiario = url.searchParams.get("vista") === "diario";
   const filtros = filtrosReporteDesdeUrl(url);

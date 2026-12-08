@@ -35,6 +35,10 @@ export async function GET(req: Request, ctx: Ctx) {
   if (guard.error) return guard.error;
 
   const url = new URL(req.url);
+  const laboratorio = process.env.MIL06_ESTADOS_LAB === "si";
+  if (laboratorio && (url.searchParams.has("estadoCobro") || url.searchParams.has("estadoFacturacion"))) {
+    return NextResponse.json({ error: "Los filtros financieros requieren autorización fiscal y todavía no están disponibles en este listado." }, { status: 403 });
+  }
   const filtros = filtrosReporteDesdeUrl(url);
   const pageRaw = Number(url.searchParams.get("page"));
   const pageSizeRaw = Number(url.searchParams.get("pageSize"));
@@ -50,8 +54,11 @@ export async function GET(req: Request, ctx: Ctx) {
     contarReporteViajes(guard.empresa.id, filtros),
   ]);
 
+  const camposFactura = new Set(["estadoFacturacion", "facturaId", "numeroFactura", "estadoAdminFactura", "estadoFinancieroFactura", "montoFacturadoViaje", "montoBorradorViaje", "totalFactura", "totalPagadoFactura", "saldoFactura"]);
+  const camposKpi = new Set(["viajesPendientesFacturacion", "valorPendienteFacturacion", "viajesFacturados", "valorFacturado", "facturasPendientesCobro", "valorPendienteCobro", "cobrado"]);
+  const sinCampos = (valor: object, campos: Set<string>) => Object.fromEntries(Object.entries(valor).filter(([clave]) => !campos.has(clave)));
   return NextResponse.json(
-    { planes, kpi, totalReal, page, pageSize },
+    { planes: laboratorio ? planes.map(p => sinCampos(p, camposFactura)) : planes, kpi: laboratorio ? sinCampos(kpi, camposKpi) : kpi, totalReal, page, pageSize },
     { headers: { "Cache-Control": "private, no-store" } },
   );
 }

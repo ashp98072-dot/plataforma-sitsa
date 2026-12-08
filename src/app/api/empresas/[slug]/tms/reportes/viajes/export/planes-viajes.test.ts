@@ -1,5 +1,5 @@
 import ExcelJS from "exceljs";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 vi.mock("@/lib/db", () => ({ query: vi.fn(), execute: vi.fn(), getPool: vi.fn() }));
 vi.mock("@/lib/tenant", () => ({ requireTenantProgramacionExportar: vi.fn() }));
@@ -31,6 +31,16 @@ beforeEach(() => {
   vi.mocked(requireTenantProgramacionExportar).mockResolvedValue({ empresa: { id: 7, nombre: "SITSA" }, session: { id: 8, username: "ops1" } } as never);
   vi.mocked(obtenerReporteViajesParaExportar).mockResolvedValue({ ok: true, planes: [planFixture()] });
   vi.mocked(cuadrillaDePlanes).mockResolvedValue(new Map());
+});
+
+afterEach(() => vi.unstubAllEnvs());
+
+it("en laboratorio bloquea exportaciones financieras y filtros de factura antes de consultar", async () => {
+  vi.stubEnv("MIL06_ESTADOS_LAB", "si");
+  expect((await pedir("")).status).toBe(403);
+  expect((await GET(new Request("http://localhost/x?formato=pdf"), ctx)).status).toBe(403);
+  expect((await GET(new Request("http://localhost/x?vista=diario&estadoCobro=Cobrado"), ctx)).status).toBe(403);
+  expect(obtenerReporteViajesParaExportar).not.toHaveBeenCalled();
 });
 
 describe("Exportar Excel de Planes / Viajes — endpoint (server-side, todo el filtro)", () => {

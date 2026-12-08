@@ -1113,7 +1113,7 @@ export default function PlanesViajesClient({ modo = "operativo", laboratorio = f
     // Fase D — Facturación (FACT-1). "Tarifa" (arriba) sigue siendo el
     // valor comercial PROGRAMADO — "Monto fact." es el snapshot real
     // usado en la factura; no siempre coinciden (ver th title).
-    "Estado factura", "No. factura",
+    ...(!laboratorio ? ["Estado factura", "No. factura"] : []),
     ...(!laboratorio ? ["Monto fact.", "Estado cobro", "Total factura", "Cobrado factura", "Saldo factura"] : []),
     "Acción",
   ];
@@ -1208,7 +1208,7 @@ export default function PlanesViajesClient({ modo = "operativo", laboratorio = f
             />
           </label>
           {/* Fase F — estado de FACTURACIÓN (FACT-1), distinto de "pendiente de cierre" (operativo, abajo). */}
-          <label className="text-xs text-[var(--muted)]">Estado facturación
+          {!laboratorio && <><label className="text-xs text-[var(--muted)]">Estado facturación
             <select className={`${inputCls} mt-0.5 block`} value={fEstadoFacturacion} onChange={(e) => setFEstadoFacturacion(e.target.value)}>
               <option value="">Todos</option>
               {ESTADOS_FACTURACION.map((e) => <option key={e} value={e}>{e}</option>)}
@@ -1219,7 +1219,7 @@ export default function PlanesViajesClient({ modo = "operativo", laboratorio = f
               <option value="">Todos</option>
               {ESTADOS_COBRO.map((e) => <option key={e} value={e}>{e}</option>)}
             </select>
-          </label>
+          </label></>}
           <button type="button" className="rounded bg-[var(--accent)] px-3 py-1.5 text-xs font-medium text-white" onClick={buscar}>Buscar</button>
           <button type="button" className="rounded border border-[var(--border)] px-3 py-1.5 text-xs text-[var(--text)]" onClick={limpiarFiltros}>Limpiar filtros</button>
           <button type="button" className="rounded border border-[var(--border)] px-3 py-1.5 text-xs text-[var(--text)]" disabled={loading} onClick={() => void cargar(page)}>{loading ? "Actualizando…" : "Actualizar"}</button>
@@ -1330,7 +1330,7 @@ export default function PlanesViajesClient({ modo = "operativo", laboratorio = f
           valores por factura (pendiente de cobro/cobrado) se cuentan UNA
           sola vez por factura, nunca una vez por viaje (ver
           obtenerKpisReporte, src/lib/tms/reportes-viajes.ts). */}
-      {esReporte && kpi ? (
+      {esReporte && kpi && !laboratorio ? (
         <section>
           <p className="mb-1.5 text-xs font-semibold uppercase tracking-wide text-[var(--muted)]">Facturación (FACT-1)</p>
           <div className="grid grid-cols-2 gap-2 sm:grid-cols-3 lg:grid-cols-4">
@@ -1595,7 +1595,7 @@ export default function PlanesViajesClient({ modo = "operativo", laboratorio = f
                         );
                       })()}
                     </td>
-                    {(() => {
+                    {!laboratorio && (() => {
                       const bFact = badgeFacturacion(p.estadoFacturacion);
                       const bCobro = badgeCobro(p.estadoFinancieroFactura);
                       const montoFact = p.montoFacturadoViaje ?? p.montoBorradorViaje;
@@ -1874,7 +1874,7 @@ export default function PlanesViajesClient({ modo = "operativo", laboratorio = f
                         {/* Fase G/K — Facturación: SOLO lectura, sin
                             botones de emitir/registrar pago/anular (eso
                             vive exclusivamente en Facturación clientes). */}
-                        <div className="mt-3">
+                        {!laboratorio && <div className="mt-3">
                           <p className="text-[11px] font-semibold uppercase tracking-wide text-[var(--muted)]">H. Facturación</p>
                           <ul className="mt-1 grid gap-x-4 gap-y-0.5 text-xs text-[var(--text)] sm:grid-cols-2 lg:grid-cols-4">
                             <li>Estado: {badgeFacturacion(p.estadoFacturacion).texto}</li>
@@ -1890,7 +1890,7 @@ export default function PlanesViajesClient({ modo = "operativo", laboratorio = f
                           {p.facturaId != null ? (
                             <p className="mt-1 text-[11px] text-[var(--muted)]">Los importes de pago y saldo corresponden a la factura completa (puede incluir otros viajes).</p>
                           ) : null}
-                        </div>
+                        </div>}
 
                         <div className="mt-3 grid gap-4 lg:grid-cols-2">
                           <div>
