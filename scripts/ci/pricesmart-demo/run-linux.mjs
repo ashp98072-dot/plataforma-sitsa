@@ -62,7 +62,7 @@ function childEnv(m, extra = {}) {
     ...extra,
   };
   const allowed = new Set(['PATH', 'HOME', 'TMPDIR', 'LANG', 'NODE_ENV', 'NOVALVION_ENV', 'SANDBOX_ID', 'SANDBOX_ROOT', 'NEXT_TELEMETRY_DISABLED', 'DB_HOST', 'DB_PORT', 'DB_NAME', 'DB_USER', 'DB_PASSWORD', 'AUTH_SECRET',
-    'PORTAL_CREDENTIALS_KEY', 'CB2_PUBLIC_ORIGIN', 'EMPRESA_DOMINIOS', 'UPLOAD_DIR', 'PS06A_WORKER_PASSWORD', 'PS06A_APP_PASSWORD', 'PRICESMART_LAB_DEMO', 'PRICESMART_LAB_KEY', 'PRICESMART_LAB_WORKER_MS',
+    'PORTAL_CREDENTIALS_KEY', 'CB2_PUBLIC_ORIGIN', 'EMPRESA_DOMINIOS', 'UPLOAD_DIR', 'PS06A_WORKER_PASSWORD', 'PS06A_APP_PASSWORD', 'PRICESMART_LAB_DEMO', 'PRICESMART_LAB_KEY', 'PRICESMART_LAB_WORKER_MS', 'PRICESMART_LAB_RATE_PER_WINDOW',
     'PS_DEMO_WORKER_USER', 'PS_DEMO_RUNDIR', 'PS_DEMO_OWNER_USER', 'PS_DEMO_OWNER_PASSWORD', 'CI',
     'TZ']);   // API-15 PS-H14: zona horaria del proceso de la app (no es secreto); el E2E la fija en America/Guatemala para revelar desfases de fecha
   const unknown = Object.keys(env).filter((k) => !allowed.has(k));
@@ -473,7 +473,7 @@ function vitest(config, files, env, extra = []) {
 async function startApp(m, demo, workerMs = 0) {
   const port = await freePort();
   // PS-H14: el servidor de la app corre en America/Guatemala (UTC-6, como el laboratorio de Windows) para que un desfase entre UTC y hora local SE NOTE en CI (en UTC puro quedaba oculto). MariaDB y las pruebas siguen en UTC.
-  const env = childEnv(m, { TZ: 'America/Guatemala', NODE_ENV: 'development', PRICESMART_LAB_DEMO: 'SINTETICO-LOCAL-SIN-PRODUCCION', PRICESMART_LAB_KEY: demo.labKey, ...(workerMs ? { PRICESMART_LAB_WORKER_MS: String(workerMs) } : {}) });
+  const env = childEnv(m, { TZ: 'America/Guatemala', NODE_ENV: 'development', PRICESMART_LAB_DEMO: 'SINTETICO-LOCAL-SIN-PRODUCCION', PRICESMART_LAB_KEY: demo.labKey, ...(workerMs ? { PRICESMART_LAB_WORKER_MS: String(workerMs) } : {}), ...(process.env.PS_CAP_RATE ? { PRICESMART_LAB_RATE_PER_WINDOW: String(process.env.PS_CAP_RATE) } : {}) });
   delete env.PS06A_APP_PASSWORD; delete env.PS06A_WORKER_PASSWORD;
   const fd = fs.openSync(path.join(m.runDir, 'next.log'), 'a');
   appProc = cp.spawn(process.execPath, [path.join(repoRoot, 'node_modules', 'next', 'dist', 'bin', 'next'), 'dev', '--webpack', '--hostname', HOST, '--port', String(port)], { cwd: repoRoot, env, detached: true, stdio: ['ignore', fd, fd] });
@@ -735,6 +735,8 @@ async function stopAll(m) {
   log('cierre', JSON.stringify(report));
 }
 
+// E2E que NO corren por defecto: solo cuando se piden con PS_E2E_FILES (carga larga; workflow manual pricesmart-capacidad.yml). La prueba de cobertura exige que estén nombrados aquí.
+const OPT_IN_FILES = ['capacidad'];
 const DEFAULT_FILES = ['demo', 'api13', 'pricesmart-flow', 'outbox-contention', 'golden-responses', 'integracion-completa', 'carga-acotada', 'conexiones', 'conexiones-candado', 'carrera-cancelacion', 'flota-compra-concurrente', 'panel-navegador', 'recorridos-operativos', 'homologacion-externa', 'homologation', 'sandbox-readiness', 'contract-not-mapped', 'cancellation-resolution', 'portal-cliente', 'kpi'].map((f) => `scripts/ci/pricesmart-demo/${f}.e2e.ts`);
 
 async function main() {
@@ -761,7 +763,7 @@ async function main() {
     const dir = 'scripts/ci/pricesmart-demo';
     const only = process.env.PS_E2E_FILES ? process.env.PS_E2E_FILES.split(',').map((f) => f.trim()).filter(Boolean) : null;
     const demoCfg = `${dir}/vitest.demo.config.mts`;
-    const baseEnv = () => { const e = childEnv(m, { PS_DEMO_WORKER_USER: m.workerUser, PS_DEMO_RUNDIR: m.runDir }); delete e.PS06A_APP_PASSWORD; for (const k of ['PLAYWRIGHT_MODULE', 'CHROME_PATH', 'PS_NEWMAN_BIN']) if (process.env[k]) e[k] = process.env[k]; return e; };   // PS_NEWMAN_BIN: HX-03, solo las pruebas lo usan (ejecutor oficial de Postman); CIERRE-04: controlador del navegador (solo las pruebas lo usan; la app no lo recibe)
+    const baseEnv = () => { const e = childEnv(m, { PS_DEMO_WORKER_USER: m.workerUser, PS_DEMO_RUNDIR: m.runDir }); delete e.PS06A_APP_PASSWORD; for (const k of ['PLAYWRIGHT_MODULE', 'CHROME_PATH', 'PS_NEWMAN_BIN', 'PS_CAP_ESCENARIOS', 'PS_CAP_ESCALONES', 'PS_CAP_SEG', 'PS_CAP_CALENT', 'PS_CAP_ENFRIA', 'PS_CAP_REPS', 'PS_CAP_RATE', 'PS_CAP_SALIDA']) if (process.env[k]) e[k] = process.env[k]; return e; };   // PS_NEWMAN_BIN: HX-03, solo las pruebas lo usan (ejecutor oficial de Postman); CIERRE-04: controlador del navegador (solo las pruebas lo usan; la app no lo recibe)
     const phases = [];
     // Fase 1: la app real (`next dev`) con la composición de laboratorio.
     phases.push({ name: 'app de laboratorio', files: DEFAULT_FILES, env: baseEnv, before: null });

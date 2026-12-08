@@ -1,5 +1,7 @@
 # Preparación del sandbox de homologación en Oracle Cloud (ARM64 Ampere A1)
 
+> **Actualización API-18B:** Oracle rechazó los seis intentos de crear la instancia por falta de capacidad. La preparación es independiente del proveedor y de la arquitectura (ARM64 y x86-64): ver `INSTALACION-INDEPENDIENTE-PROVEEDOR.md`. Este documento conserva el detalle específico de Oracle.
+
 Estado: **PREPARADO en el código y verificado en CI; NO instalado.** Según el propietario **ya existe** en Oracle Cloud una instancia `pricesmart-sandbox` (región Ashburn, Ampere A1 ARM64, Ubuntu 24.04, 1 OCPU, 6 GB de RAM). **Claude no ha verificado su disponibilidad ni su configuración actual**: la guía `ORACLE-VERIFICACION-WINDOWS.md` indica cómo comprobarlo por SSH en solo lectura. Claude no creó ninguna cuenta, VM, dominio ni certificado, no se contrató nada y no se tocó Hostinger ni producción. `PRICESMART_RUNTIME_MODE` permanece `DISABLED`. Este documento ordena lo que ya existe y lo que falta; no sustituye a `sandbox-instalador/PRIMERA-INSTALACION.md` (procedimiento) ni a `sandbox-preparacion/README.md` (plantillas y verificación de exposición).
 
 ## 1. Qué está listo (VERIFICADO TÉCNICAMENTE)

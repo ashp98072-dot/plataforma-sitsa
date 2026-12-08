@@ -53,3 +53,4 @@ next-env.d.ts
 # PriceSmart: capturas de los recorridos E2E (se publican como artefacto del CI, no se versionan)
 /ps-capturas/
 /ps-logs/
+/ps-capacidad/

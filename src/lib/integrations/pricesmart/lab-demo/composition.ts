@@ -3,7 +3,7 @@ import { createIsolatedHttpTransport } from '../http-transport';
 import { mariaDbOrderRepository } from '../mariadb-repository';
 import { mariaDbSecurityPorts } from '../security-mariadb';
 import type { PriceSmartHandler } from '../runtime';
-import { LAB_DEMO_FLAG, labDemoGate } from '../lab-gate';
+import { LAB_DEMO_FLAG, labDemoGate, labRatePerWindow } from '../lab-gate';
 import { labCompatContract } from './contract';
 import { labCipher, labEvidencePort, labVerifier } from './lab-crypto';
 import { createLinkRetry, startLinkWorker } from '../tms-link/link-retry';
@@ -25,7 +25,7 @@ export async function createLabDemoHandler(env: Record<string, string | undefine
   // Trabajador de reintentos en el proceso: SOLO si el entorno del laboratorio lo pide (PRICESMART_LAB_WORKER_MS ≥ 1000). Sin él, los reintentos los ejecuta quien invoque `runOnce`.
   const everyMs = Number(env.PRICESMART_LAB_WORKER_MS ?? 0);
   if (everyMs) startLinkWorker(retry, everyMs);
-  const policy = { maxEvidenceBytes: 4096, maxBodyBytes: 8192, requestsPerWindow: 600, windowMs: 60000, maxProofAgeMs: 300000, futureSkewMs: 5000, replayRetentionMs: 400000 };
+  const policy = { maxEvidenceBytes: 4096, maxBodyBytes: 8192, requestsPerWindow: labRatePerWindow(env), windowMs: 60000, maxProofAgeMs: 300000, futureSkewMs: 5000, replayRetentionMs: 400000 };
   const limits = { originClubReference: LAB_CLUB, timeoutMs: 20000, maxHeaderBytes: 8192, maxHeaderCount: 48, maxUrlBytes: 2048, maxBodyChunks: 64 };
   return createIsolatedHttpTransport(
     { evidence: labEvidencePort(), security: { verifier: labVerifier(labKey), catalog: security.catalog, revocation: security.revocation, clock: security.clock, counter: security.counter, replay: security.replay }, repository },
