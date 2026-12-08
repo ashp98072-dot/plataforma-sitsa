@@ -2,7 +2,7 @@ import { NextResponse } from 'next/server';
 import { requireTenantCxc } from '@/lib/tenant';
 import { ambitoDesdeRequest, errorAmbito } from '@/lib/contabilidad/ambito';
 import { ErrorCobro, transaccionCobro } from '@/lib/facturacion/cobros';
-import { exigirAccesoTx, listarAnticiposLab, registrarAnticipoLab } from '@/lib/facturacion/anticipos-lab';
+import { exigirAccesoTx, listarAnticiposLab, listarAnticiposPaginadosLab, registrarAnticipoLab } from '@/lib/facturacion/anticipos-lab';
 import type { RowDataPacket } from 'mysql2/promise';
 import {aplicarAnticipoLab,reversarAplicacionAnticipoLab} from '@/lib/facturacion/aplicaciones-anticipo-lab';
 
@@ -15,11 +15,30 @@ function error(e:unknown){
 export async function GET(req:Request,ctx:{params:Promise<{slug:string}>}){
   const g=await requireTenantCxc((await ctx.params).slug,'cxc_cobros','ver');if(g.error)return g.error;
   try {const a=ambitoDesdeRequest(req,g.session),actor={empresaId:g.empresa.id,usuarioId:g.session.id,usuario:g.session.username};
+    const sp=new URL(req.url).searchParams;
+    if(sp.get('paginado')==='1') {
+      const pagina=Number(sp.get('pagina')??'1'),paginaMovimientos=Number(sp.get('paginaMovimientos')??'1');
+      const fecha=sp.get('fecha')??'',moneda=sp.get('moneda')??'',estado=sp.get('estado')??'';
+      if(!Number.isSafeInteger(pagina)||pagina<1||pagina>100000||!Number.isSafeInteger(paginaMovimientos)||paginaMovimientos<1||paginaMovimientos>100000||(!/^\d{4}-\d{2}-\d{2}$/.test(fecha)&&fecha!=='')||!['','GTQ','USD','SIN_MONEDA'].includes(moneda)||!['','Vigente','Reversado'].includes(estado))throw new ErrorCobro('Filtros inválidos.',400,'DATOS_INVALIDOS');
+      const texto=(nombre:string)=>(sp.get(nombre)??'').trim().slice(0,120);
+      return NextResponse.json(await listarAnticiposPaginadosLab(actor,a.entidadId,{cliente:texto('cliente'),referencia:texto('referencia'),factura:texto('factura'),fecha,moneda,estado,pagina,paginaMovimientos}),{headers});
+    }
     if(new URL(req.url).searchParams.get('opciones')==='1') {
       const datos=await transaccionCobro(async c=>{
         const [libros]=await c.query<RowDataPacket[]>('SELECT id FROM cont_entidades WHERE empresa_id=? AND id=? AND activa=1 FOR UPDATE',[actor.empresaId,a.entidadId]);
         if(libros.length!==1)throw new ErrorCobro('Entidad no disponible.',404,'ENTIDAD_NO_DISPONIBLE');
         await exigirAccesoTx(c,actor,a.entidadId,false);
+        if(sp.get('selectores')==='1') {
+          const paginaCliente=Number(sp.get('paginaCliente')??'1'),paginaFactura=Number(sp.get('paginaFactura')??'1'),cliente=Number(sp.get('clienteId')??'0'),moneda=sp.get('monedaFactura')??'';
+          if(!Number.isSafeInteger(paginaCliente)||paginaCliente<1||paginaCliente>100000||!Number.isSafeInteger(paginaFactura)||paginaFactura<1||paginaFactura>100000||!Number.isSafeInteger(cliente)||cliente<0||cliente>2147483647||!['','GTQ','USD'].includes(moneda))throw new ErrorCobro('Filtros inválidos.',400,'DATOS_INVALIDOS');
+          const buscarCliente=`%${(sp.get('buscarCliente')??'').trim().slice(0,120)}%`,buscarFactura=`%${(sp.get('buscarFactura')??'').trim().slice(0,120)}%`;
+          const [[totalClientes]]=await c.query<RowDataPacket[]>('SELECT COUNT(*) total FROM clientes WHERE empresa_id=? AND nombre LIKE ?',[actor.empresaId,buscarCliente]);
+          const [clientes]=await c.query<RowDataPacket[]>('SELECT id,nombre FROM clientes WHERE empresa_id=? AND nombre LIKE ? ORDER BY nombre,id LIMIT 20 OFFSET ?',[actor.empresaId,buscarCliente,(paginaCliente-1)*20]);
+          const args=[actor.empresaId,a.entidadId,cliente,moneda,buscarFactura];
+          const [[totalFacturas]]=await c.query<RowDataPacket[]>("SELECT COUNT(*) total FROM fact_facturas WHERE empresa_id=? AND entidad_id=? AND cliente_id=? AND moneda=? AND estado_admin='Emitida' AND COALESCE(numero_factura,'') LIKE ?",args);
+          const [facturas]=await c.query<RowDataPacket[]>("SELECT id,cliente_id,numero_factura,moneda FROM fact_facturas WHERE empresa_id=? AND entidad_id=? AND cliente_id=? AND moneda=? AND estado_admin='Emitida' AND COALESCE(numero_factura,'') LIKE ? ORDER BY id DESC LIMIT 20 OFFSET ?",[...args,(paginaFactura-1)*20]);
+          return {clientes,facturas,totalClientes:Number(totalClientes.total),totalFacturas:Number(totalFacturas.total)};
+        }
         const [clientes]=await c.query<RowDataPacket[]>('SELECT id,nombre FROM clientes WHERE empresa_id=? ORDER BY nombre,id LIMIT 501',[actor.empresaId]);
         const [facturas]=await c.query<RowDataPacket[]>("SELECT id,cliente_id,numero_factura,moneda FROM fact_facturas WHERE empresa_id=? AND entidad_id=? AND estado_admin='Emitida' ORDER BY id DESC LIMIT 501",[actor.empresaId,a.entidadId]);
         return {clientes:clientes.slice(0,500),facturas:facturas.slice(0,500),limitado:clientes.length>500||facturas.length>500};});

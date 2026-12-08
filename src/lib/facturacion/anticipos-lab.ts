@@ -60,3 +60,38 @@ export async function listarAnticiposLab(actor: ActorCobro, entidad: number) {
     return rows.map(r=>({id:Number(r.id),clienteId:Number(r.cliente_id),cliente:String(r.nombre),fecha:String(r.fecha),monto:new Decimal(String(r.monto)).toFixed(2),disponible:new Decimal(String(r.monto)).minus(String(r.aplicado)).toFixed(2),moneda:r.moneda==null?null:String(r.moneda),referencia:String(r.referencia),movimientos:movimientos.filter(m=>Number(m.anticipo_id)===Number(r.id)).map(m=>({id:Number(m.id),facturaId:Number(m.factura_id),numeroFactura:m.numero_factura==null?null:String(m.numero_factura),fecha:String(m.fecha),monto:new Decimal(String(m.monto)).toFixed(2),moneda:String(m.moneda),creadoPor:Number(m.creado_por),creadoNombre:m.creado_nombre==null?null:String(m.creado_nombre),reversadoPor:m.reversado_por==null?null:Number(m.reversado_por),reversadoNombre:m.reversado_nombre==null?null:String(m.reversado_nombre),reversadoEn:m.reversado_en==null?null:String(m.reversado_en),motivo:m.motivo_reversion==null?null:String(m.motivo_reversion)}))}));
   });
 }
+
+export type FiltrosAnticiposLab = {cliente:string;referencia:string;factura:string;fecha:string;moneda:string;estado:string;pagina:number;paginaMovimientos:number};
+
+/** Ambas páginas se filtran en SQL sobre el libro autorizado; ninguna se limita al primer centenar. */
+export async function listarAnticiposPaginadosLab(actor:ActorCobro,entidad:number,f:FiltrosAnticiposLab) {
+ return transaccionCobro(async c=>{
+  await exigirLab(c);
+  const [libros]=await c.query<RowDataPacket[]>('SELECT id FROM cont_entidades WHERE empresa_id=? AND id=? AND activa=1 FOR UPDATE',[actor.empresaId,entidad]);
+  if(!libros.length)throw new ErrorCobro('Entidad no disponible.',404,'ENTIDAD_NO_DISPONIBLE');
+  await exigirAccesoTx(c,actor,entidad,false);
+  const condiciones=['a.empresa_id=?','a.entidad_id=?'],params:(string|number)[]=[actor.empresaId,entidad];
+  if(f.cliente){condiciones.push('cl.nombre LIKE ?');params.push(`%${f.cliente}%`);}
+  if(f.referencia){condiciones.push('a.referencia LIKE ?');params.push(`%${f.referencia}%`);}
+  if(f.fecha){condiciones.push('a.fecha=?');params.push(f.fecha);}
+  if(f.moneda==='SIN_MONEDA')condiciones.push("(a.moneda IS NULL OR TRIM(a.moneda)='')");
+  else if(f.moneda){condiciones.push('a.moneda=?');params.push(f.moneda);}
+  const movCond:string[]=[],movParams:string[]=[];
+  if(f.factura){movCond.push('f.numero_factura LIKE ?');movParams.push(`%${f.factura}%`);}
+  if(f.estado)movCond.push(f.estado==='Vigente'?'m.reversado_en IS NULL':'m.reversado_en IS NOT NULL');
+  const movimientoBase=' FROM fact_anticipo_aplicacion_lab m JOIN fact_facturas f ON f.id=m.factura_id AND f.empresa_id=m.empresa_id AND f.entidad_id=m.entidad_id ';
+  const donde=condiciones.join(' AND ');
+  const existe=movCond.length?` AND EXISTS (SELECT 1 ${movimientoBase} WHERE m.empresa_id=a.empresa_id AND m.entidad_id=a.entidad_id AND m.anticipo_id=a.id AND ${movCond.join(' AND ')})`:'';
+  const base=' FROM fact_anticipo_lab a JOIN clientes cl ON cl.empresa_id=a.empresa_id AND cl.id=a.cliente_id ';
+  const [[conteo]]=await c.query<RowDataPacket[]>(`SELECT COUNT(*) total ${base} WHERE ${donde}${existe}`,[...params,...movParams]);
+  const [anticipos]=await c.query<RowDataPacket[]>(`SELECT a.id,a.cliente_id,cl.nombre,DATE_FORMAT(a.fecha,'%Y-%m-%d') fecha,a.monto,a.referencia,a.moneda,
+    COALESCE((SELECT SUM(x.monto) FROM fact_anticipo_aplicacion_lab x WHERE x.empresa_id=a.empresa_id AND x.entidad_id=a.entidad_id AND x.anticipo_id=a.id AND x.reversado_en IS NULL),0) aplicado
+    ${base} WHERE ${donde}${existe} ORDER BY a.id DESC LIMIT 20 OFFSET ?`,[...params,...movParams,(f.pagina-1)*20]);
+  const join=` FROM fact_anticipo_aplicacion_lab m JOIN fact_anticipo_lab a ON a.empresa_id=m.empresa_id AND a.entidad_id=m.entidad_id AND a.id=m.anticipo_id JOIN clientes cl ON cl.empresa_id=a.empresa_id AND cl.id=a.cliente_id JOIN fact_facturas f ON f.id=m.factura_id AND f.empresa_id=m.empresa_id AND f.entidad_id=m.entidad_id `;
+  const filtroMov=movCond.length?` AND ${movCond.join(' AND ')}`:'';
+  const [[conteoMov]]=await c.query<RowDataPacket[]>(`SELECT COUNT(*) total ${join} WHERE ${donde}${filtroMov}`,[...params,...movParams]);
+  const [movimientos]=await c.query<RowDataPacket[]>(`SELECT m.id,m.anticipo_id,m.factura_id,f.numero_factura,a.referencia,DATE_FORMAT(m.fecha,'%Y-%m-%d') fecha,m.monto,m.moneda,m.creado_por,m.reversado_por,DATE_FORMAT(m.reversado_en,'%Y-%m-%d %H:%i:%s') reversado_en,m.motivo_reversion,u.nombre creado_nombre,r.nombre reversado_nombre ${join} LEFT JOIN usuarios u ON u.id=m.creado_por LEFT JOIN usuarios r ON r.id=m.reversado_por WHERE ${donde}${filtroMov} ORDER BY m.id DESC LIMIT 20 OFFSET ?`,[...params,...movParams,(f.paginaMovimientos-1)*20]);
+  return {anticipos:anticipos.map(a=>({id:Number(a.id),clienteId:Number(a.cliente_id),cliente:String(a.nombre),fecha:String(a.fecha),monto:new Decimal(String(a.monto)).toFixed(2),disponible:new Decimal(String(a.monto)).minus(String(a.aplicado)).toFixed(2),moneda:a.moneda==null?null:String(a.moneda),referencia:String(a.referencia)})),total:Number(conteo.total),pagina:f.pagina,
+   movimientos:movimientos.map(m=>({id:Number(m.id),anticipoId:Number(m.anticipo_id),referencia:String(m.referencia),facturaId:Number(m.factura_id),numeroFactura:m.numero_factura==null?null:String(m.numero_factura),fecha:String(m.fecha),monto:new Decimal(String(m.monto)).toFixed(2),moneda:String(m.moneda),creadoPor:Number(m.creado_por),creadoNombre:m.creado_nombre==null?null:String(m.creado_nombre),reversadoPor:m.reversado_por==null?null:Number(m.reversado_por),reversadoNombre:m.reversado_nombre==null?null:String(m.reversado_nombre),reversadoEn:m.reversado_en==null?null:String(m.reversado_en),motivo:m.motivo_reversion==null?null:String(m.motivo_reversion)})),totalMovimientos:Number(conteoMov.total),paginaMovimientos:f.paginaMovimientos};
+ });
+}

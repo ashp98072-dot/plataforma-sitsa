@@ -23,7 +23,16 @@ try{
  const get=path=>fetch(`${base}${path}`,{headers:{cookie},cache:'no-store'});
  const fin='/api/empresas/qa/tms/reportes/viajes/finanzas?entidad=5';
  assert.equal((await get(fin)).status,200);assert.equal((await get(`${fin}&formato=xlsx`)).status,200);assert.equal((await get(`${fin}&formato=pdf`)).status,200);
- assert.equal((await get('/api/empresas/qa/tms/reportes/viajes/finanzas?entidad=999999')).status,403);
+ const listado='/api/empresas/qa/contabilidad/cxc/anticipos-lab?entidad=5&paginado=1';
+ const pag=await get(`${listado}&pagina=2&paginaMovimientos=2`);assert.equal(pag.status,200);const paginas=await pag.json();assert(paginas.total>20);assert.equal(paginas.anticipos.length,20);assert(paginas.movimientos.length<=20);
+ const filtrado=await get(`${listado}&referencia=DEMO-TMS15-ANTICIPO&estado=Vigente&factura=DEMO-TMS15-FACT`);assert.equal(filtrado.status,200);const resultado=await filtrado.json();assert.equal(resultado.total,1);assert.equal(resultado.anticipos[0].referencia,'DEMO-TMS15-ANTICIPO');assert(resultado.movimientos.every(m=>m.referencia==='DEMO-TMS15-ANTICIPO'&&!m.reversadoEn));
+ const opciones=await get('/api/empresas/qa/contabilidad/cxc/anticipos-lab?entidad=5&opciones=1&selectores=1&clienteId=1&monedaFactura=GTQ&buscarFactura=DEMO-TMS15-FACT');assert.equal(opciones.status,200);const catalogoFactura=await opciones.json();assert.equal(catalogoFactura.totalFacturas,1);assert.equal(catalogoFactura.facturas[0].numero_factura,'DEMO-TMS15-FACT');
+ const [otras]=await c.query('SELECT id,empresa_id FROM cont_entidades WHERE activa=1 AND (empresa_id<>1 OR id<>5) ORDER BY empresa_id,id');
+ const misma=otras.find(e=>Number(e.empresa_id)===1),ajena=otras.find(e=>Number(e.empresa_id)!==1);assert(misma&&ajena,'Se necesitan entidades sintéticas distintas para probar aislamiento.');
+ assert.equal((await get(`/api/empresas/qa/tms/reportes/viajes/finanzas?entidad=${misma.id}`)).status,403);
+ assert.equal((await get(`/api/empresas/qa/tms/reportes/viajes/finanzas?entidad=${ajena.id}`)).status,403);
+ const [empresas]=await c.query('SELECT slug FROM empresas WHERE id<>1 ORDER BY id LIMIT 1');assert.equal(empresas.length,1,'Falta empresa sintética ajena.');
+ assert([403,404].includes((await get(`/api/empresas/${encodeURIComponent(empresas[0].slug)}/tms/reportes/viajes/finanzas?entidad=${ajena.id}`)).status));
  assert.equal((await get('/api/empresas/qa/tms/planes?id=1')).status,403);
  await c.execute('UPDATE cont_fiscal_autorizacion_lab SET vigente=0 WHERE empresa_id=1 AND entidad_id=5 AND usuario_id=?',[id]);
  assert.equal((await get(fin)).status,403);assert.equal((await get(`${fin}&formato=xlsx`)).status,403);assert.equal((await get(`${fin}&formato=pdf`)).status,403);
