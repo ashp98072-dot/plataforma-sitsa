@@ -118,12 +118,8 @@ function retornosSinAwait(): string[] {
   }
   return out.sort();
 }
-/** Hallazgos CONOCIDOS y NO corregidos (módulo CB2/Flota ajeno al alcance autorizado). Corregir = añadir `await` y retirar la entrada. Ver API-16-H29-AUDITORIA-CONEXIONES.md. */
-const RETORNOS_ABIERTOS: Record<string, string> = {
-  "src/lib/flota/cb2/service.ts :: return consultarConsumos(c, empresa, limite, despues, filtros);": "F3: causa CONFIRMADA del HTTP 500 de CB2/Consumos en el sandbox («Conexión sandbox liberada.»)",
-  "src/lib/flota/cb2/service.ts :: return revisarNombresTx(c,empresa,datos.map(d=>String(d.textos?.piloto??\"\")),awa": "F4: nombresImportacion (misma clase)",
-  "src/lib/flota/identidad-fisica.ts :: return rows(c,\"SELECT f.id,f.placa_comparable,f.estado FROM flota_identidades_fi": "F5: consultarIdentidadFisica sin id (misma clase)",
-};
+/** F3–F5 fueron CORREGIDOS (añadido `await`; regresión en `flota/cb2/conexion-await.test.ts`): la lista queda vacía y cualquier `return` sin await nuevo hace fallar la prueba. */
+const RETORNOS_ABIERTOS: Record<string, string> = {};
 
 describe("H29 auditoría de adquisición/liberación de conexiones (AST)", () => {
   const sitios = analizar();
@@ -137,7 +133,7 @@ describe("H29 auditoría de adquisición/liberación de conexiones (AST)", () =>
     expect(Object.keys(REVISADOS).filter((k) => !ids.has(k))).toEqual([]); expect(Object.keys(ABIERTOS).filter((k) => !ids.has(k))).toEqual([]);
   });
   it("todo getConnection() está también cubierto por la comprobación de un único constructor de pools (db.ts)", () => { expect(Object.keys(ABIERTOS)).toHaveLength(0); });
-  it("ningún `return llamada(conn)` sin await dentro de try/finally que libera conn, salvo los hallazgos conocidos F3–F5 (use-after-release)", () => {
+  it("ningún `return llamada(conn)` sin await dentro de try/finally que libera conn, (F3–F5 corregidos: use-after-release)", () => {
     const hallados = retornosSinAwait();
     expect(hallados.filter((k) => !(k in RETORNOS_ABIERTOS)), "return sin await nuevo: añade `await`").toEqual([]);
     expect(Object.keys(RETORNOS_ABIERTOS).filter((k) => !hallados.includes(k)), "entrada obsoleta: si se corrigió, retírala").toEqual([]);

@@ -397,7 +397,7 @@ export type FiltrosCB2 = { pilotoExternoId?: number; unidadExternaId?: number; v
 export async function consultar(empresa: number, tipo: "importaciones" | "consumos" | "facturas" | "filas", importacion?: number, limite = 100, despues = 0, filtros: FiltrosCB2 = {}) {
     const c = await getPool().getConnection();
     try {
-        if (tipo === "consumos") return consultarConsumos(c, empresa, limite, despues, filtros);
+        if (tipo === "consumos") return await consultarConsumos(c, empresa, limite, despues, filtros);   // H29 F3: sin await el finally liberaba la conexión antes de consultar
         const table = { importaciones: "flota_cb2_importaciones", consumos: "flota_cb2_consumos", facturas: "flota_cb2_facturas", filas: "flota_cb2_filas" }[tipo];
         const columns = tipo === "importaciones" ? "id,proveedor_id,proveedor_nombre,perfil,archivo_nombre,archivo_sha256,estado,revision,resumen_actual,creado_en" : tipo === "filas" ? "id,importacion_id,revision,tipo,origen_fila_id,consumo_id,hoja_nombre,fila_excel,resultado,datos_origen,decision,motivo,operacion_clave,usuario_id,creado_en" : "*";
         const where = ["empresa_id=?", "id>?"]; const args: (string|number)[] = [empresa, despues];
@@ -433,6 +433,6 @@ export async function nombresImportacion(empresa:number,importacion:number) {
  const [h]=await rows(c,"SELECT id FROM flota_cb2_importaciones WHERE empresa_id=? AND id=?",[empresa,importacion]);if(!h)throw new ErrorCB2("Importación no disponible.",404);
  const origenes=await rows(c,"SELECT datos_origen FROM flota_cb2_filas WHERE empresa_id=? AND importacion_id=? AND tipo='ORIGEN' ORDER BY id",[empresa,importacion]);
  const datos=origenes.map(o=>{try{return JSON.parse(String(o.datos_origen));}catch{throw new ErrorCB2("Evidencia original ilegible.");}});
- return revisarNombresTx(c,empresa,datos.map(d=>String(d.textos?.piloto??"")),await esquemaPilotosReportados(c),datos.map(d=>typeof d.fechaConsumo==="string"?d.fechaConsumo:null));
+ return await revisarNombresTx(c,empresa,datos.map(d=>String(d.textos?.piloto??"")),await esquemaPilotosReportados(c),datos.map(d=>typeof d.fechaConsumo==="string"?d.fechaConsumo:null));
  }finally{c.release();}
 }
