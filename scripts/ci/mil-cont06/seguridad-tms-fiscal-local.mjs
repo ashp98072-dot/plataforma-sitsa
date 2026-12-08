@@ -25,12 +25,16 @@ try{
  assert.equal((await get(fin)).status,200);assert.equal((await get(`${fin}&formato=xlsx`)).status,200);assert.equal((await get(`${fin}&formato=pdf`)).status,200);
  const listado='/api/empresas/qa/contabilidad/cxc/anticipos-lab?entidad=5&paginado=1';
  const pag=await get(`${listado}&pagina=2&paginaMovimientos=2`);assert.equal(pag.status,200);const paginas=await pag.json();assert(paginas.total>20);assert.equal(paginas.anticipos.length,20);assert(paginas.movimientos.length<=20);
+ if(paginas.total>100){const sexta=await get(`${listado}&pagina=6`);assert.equal(sexta.status,200);const datos=await sexta.json();assert(datos.anticipos.length>0);const referencia=datos.anticipos[0].referencia;const busqueda=await get(`${listado}&referencia=${encodeURIComponent(referencia)}`);assert.equal(busqueda.status,200);assert((await busqueda.json()).anticipos.some(x=>x.referencia===referencia));}
  const filtrado=await get(`${listado}&referencia=DEMO-TMS15-ANTICIPO&estado=Vigente&factura=DEMO-TMS15-FACT`);assert.equal(filtrado.status,200);const resultado=await filtrado.json();assert.equal(resultado.total,1);assert.equal(resultado.anticipos[0].referencia,'DEMO-TMS15-ANTICIPO');assert(resultado.movimientos.every(m=>m.referencia==='DEMO-TMS15-ANTICIPO'&&!m.reversadoEn));
  const opciones=await get('/api/empresas/qa/contabilidad/cxc/anticipos-lab?entidad=5&opciones=1&selectores=1&clienteId=1&monedaFactura=GTQ&buscarFactura=DEMO-TMS15-FACT');assert.equal(opciones.status,200);const catalogoFactura=await opciones.json();assert.equal(catalogoFactura.totalFacturas,1);assert.equal(catalogoFactura.facturas[0].numero_factura,'DEMO-TMS15-FACT');
+ const selector='/api/empresas/qa/contabilidad/cxc/anticipos-lab?entidad=5&opciones=1&selectores=1&clienteId=1&monedaFactura=GTQ';
+ const [op1,op2]=await Promise.all([(await get(`${selector}&paginaFactura=1`)).json(),(await get(`${selector}&paginaFactura=2`)).json()]);
+ if(op1.totalFacturas>20){assert.equal(op1.facturas.length,20);assert(op2.facturas.length>0);const ids=new Set(op1.facturas.map(x=>x.id));assert(op2.facturas.every(x=>!ids.has(x.id)));}
+ if(paginas.totalMovimientos>20){const primera=await (await get(`${listado}&paginaMovimientos=1`)).json();assert(primera.movimientos.every(x=>!paginas.movimientos.some(y=>y.id===x.id)));}
  const [otras]=await c.query('SELECT id,empresa_id FROM cont_entidades WHERE activa=1 AND (empresa_id<>1 OR id<>5) ORDER BY empresa_id,id');
  const misma=otras.find(e=>Number(e.empresa_id)===1),ajena=otras.find(e=>Number(e.empresa_id)!==1);assert(misma&&ajena,'Se necesitan entidades sintéticas distintas para probar aislamiento.');
- assert.equal((await get(`/api/empresas/qa/tms/reportes/viajes/finanzas?entidad=${misma.id}`)).status,403);
- assert.equal((await get(`/api/empresas/qa/tms/reportes/viajes/finanzas?entidad=${ajena.id}`)).status,403);
+ for(const entidad of [misma.id,ajena.id]) for(const formato of ['', '&formato=xlsx', '&formato=pdf']) assert.equal((await get(`/api/empresas/qa/tms/reportes/viajes/finanzas?entidad=${entidad}${formato}`)).status,403);
  const [empresas]=await c.query('SELECT slug FROM empresas WHERE id<>1 ORDER BY id LIMIT 1');assert.equal(empresas.length,1,'Falta empresa sintética ajena.');
  assert([403,404].includes((await get(`/api/empresas/${encodeURIComponent(empresas[0].slug)}/tms/reportes/viajes/finanzas?entidad=${ajena.id}`)).status));
  assert.equal((await get('/api/empresas/qa/tms/planes?id=1')).status,403);

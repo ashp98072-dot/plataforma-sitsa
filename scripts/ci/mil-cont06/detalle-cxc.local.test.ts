@@ -55,8 +55,9 @@ it("lee el detalle real con dos viajes, cobro y anticipo antes y después de rev
     await c.query(temporal(readFileSync("sql/schema.sql", "utf8"), "tms_lugares"));
     await c.query(temporal(readFileSync("sql/migrate-2026-08-fact-1-facturas-pagos.sql", "utf8"), "fact_factura_viajes"));
     const [defCliente] = await c.query<RowDataPacket[]>("SHOW CREATE TABLE clientes");
-    await c.query(String(defCliente[0]["Create Table"]).replace("CREATE TABLE", "CREATE TEMPORARY TABLE"));
-    await c.query("ALTER TABLE clientes ADD COLUMN tms_cliente_id INT NULL");
+    const ddlCliente=String(defCliente[0]["Create Table"]);
+    await c.query(ddlCliente.replace("CREATE TABLE", "CREATE TEMPORARY TABLE"));
+    if(!/`tms_cliente_id`/i.test(ddlCliente)) await c.query("ALTER TABLE clientes ADD COLUMN tms_cliente_id INT NULL");
     await c.query("INSERT INTO clientes(id,empresa_id,nombre,tms_cliente_id) VALUES(1,1,'Cliente sintético',1)");
     const migracion = readFileSync("sql/migrate-2026-10-fact-2-borrador-snapshots-iva.sql", "utf8").replace(/^\s*--.*$/gm, "");
     const alter = migracion.match(/ALTER TABLE fact_factura_viajes[\s\S]*?;/)?.[0];

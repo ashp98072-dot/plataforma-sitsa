@@ -31,7 +31,7 @@ try{
  await p.reload({waitUntil:'domcontentloaded'});await p.getByLabel('Entidad').selectOption('5');await p.getByRole('button',{name:'Anticipos sintéticos'}).click();await p.getByRole('button',{name:'Recuperar solicitud'}).click();
  await p.getByRole('status').waitFor();await p.getByRole('row').filter({hasText:ref}).getByText('7.25').first().waitFor();
  const [rows]=await db.execute('SELECT id FROM fact_anticipo_lab WHERE empresa_id=1 AND entidad_id=5 AND referencia=?',[ref]);assert.equal(rows.length,1);
- const anticipo=rows[0].id;await p.getByLabel('Seleccionar anticipo').selectOption(String(anticipo));await p.getByLabel('Factura',{exact:true}).selectOption(String(factura));await p.getByLabel('Fecha de aplicación').fill('2026-01-03');await p.getByLabel('Importe a aplicar').fill('5.25');await p.getByRole('button',{name:'Aplicar anticipo'}).click();
+ const anticipo=rows[0].id;await p.getByLabel('Seleccionar anticipo').selectOption(String(anticipo));await p.getByLabel('Seleccionar factura').selectOption(String(factura));await p.getByLabel('Fecha de aplicación').fill('2026-01-03');await p.getByLabel('Importe a aplicar').fill('5.25');await p.getByRole('button',{name:'Aplicar anticipo'}).click();
  await p.getByRole('row').filter({hasText:`#${factura}`}).getByText('GTQ 5.25').waitFor();
  const linea=p.getByRole('row').filter({hasText:ref});await linea.getByText('2.00',{exact:true}).waitFor();
  await p.getByLabel('Motivo de reversión').fill('Reversión de prueba');p.once('dialog',dialog=>dialog.accept());await p.getByRole('row').filter({hasText:`#${factura}`}).getByRole('button',{name:'Revertir'}).click();
