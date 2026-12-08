@@ -19,6 +19,7 @@ let manifest: Record<string, unknown>;
 function saveManifest() { writeFileSync(join(root, "isolation.json"), JSON.stringify(manifest)); }
 beforeEach(() => {
   vi.resetModules();
+  delete (globalThis as Record<symbol, unknown>)[Symbol.for("novalvion.db.pool")];   // H29: el pool vive en globalThis; cada prueba parte sin pool
   root = mkdtempSync(join(tmpdir(), "novalvion-sandbox-"));
   cwd = join(root, "app");
   mkdirSync(cwd); mkdirSync(join(root, "uploads"));
