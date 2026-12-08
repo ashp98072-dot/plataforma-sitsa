@@ -16,6 +16,13 @@ try {
  const conjunto=await context.request.get(`${base}/api/empresas/qa/tms/reportes/viajes/finanzas?entidad=5&clienteId=${demo.clienteTmsId}`);assert.equal(conjunto.status(),200);
  const totalDosViajes=(await conjunto.json()).totales.find(x=>x.moneda==='GTQ');
  assert.deepEqual(totalDosViajes,{moneda:'GTQ',facturas:1,total:'1000.00',cobrado:'300.00',anticipado:'400.00',pendiente:'300.00'});
+ await page.goto(`${base}/e/qa/reportes/viajes`,{waitUntil:'networkidle',timeout:120000});
+ const cliente=page.locator('label').filter({hasText:/^Cliente/}).locator('select');
+ await cliente.locator(`option[value="${demo.clienteTmsId}"]`).waitFor({state:'attached'});await cliente.selectOption(String(demo.clienteTmsId));
+ const panelConjunto=page.getByRole('region',{name:'Finanzas de viajes'});await panelConjunto.getByLabel('Entidad fiscal').selectOption('5');await panelConjunto.getByRole('button',{name:'Consultar'}).click();
+ const filaConjunto=panelConjunto.getByRole('row').filter({hasText:'GTQ'}).first();await filaConjunto.waitFor();
+ assert.deepEqual(await filaConjunto.locator('td').allTextContents(),['GTQ','1','1000.00','300.00','400.00','300.00']);
+ await page.screenshot({path:`${evidencia}/ambos-viajes.png`,fullPage:true});
  const reportar=async(saldo,anticipado,archivo)=>{
   await page.goto(`${base}/e/qa/reportes/viajes?plan=${planes[0].id}`,{waitUntil:'networkidle',timeout:120000});
   const panel=page.getByRole('region',{name:'Finanzas de viajes'});await panel.getByLabel('Entidad fiscal').selectOption('5');await panel.getByRole('button',{name:'Consultar'}).click();
