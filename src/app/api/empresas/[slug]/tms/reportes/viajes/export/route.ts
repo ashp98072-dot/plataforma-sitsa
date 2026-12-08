@@ -145,11 +145,12 @@ export async function GET(req: Request, ctx: Ctx) {
   if (formato === "pdf") {
     if (vistaDiario) {
       const total = totalValorViajes(planes);
+      const lab = process.env.MIL06_ESTADOS_LAB === "si";
       const buffer = await tablaAPdf({
         title: "Reporte diario de viajes",
-        subtitle: `${guard.empresa.nombre} · ${filtros.fechaDesde ?? "Inicio"} a ${filtros.fechaHasta ?? "Hoy"} · ${planes.length} viaje(s) · Total ${moneda(total)}`,
-        headers: HEADERS_REPORTE_DIARIO,
-        rows: planes.map(filaReporteDiario),
+        subtitle: `${guard.empresa.nombre} · ${filtros.fechaDesde ?? "Inicio"} a ${filtros.fechaHasta ?? "Hoy"} · ${planes.length} viaje(s)${lab ? "" : ` · Total ${moneda(total)}`}`,
+        headers: lab ? HEADERS_REPORTE_DIARIO.slice(0, -1) : HEADERS_REPORTE_DIARIO,
+        rows: planes.map(p => lab ? filaReporteDiario(p).slice(0, -1) : filaReporteDiario(p)),
         layout: "landscape",
         modo: "tabla",
       });
@@ -198,7 +199,8 @@ export async function GET(req: Request, ctx: Ctx) {
   }
 
   if (vistaDiario) {
-    const buffer = await tablaAExcel({ sheetName: "Reporte diario", headers: HEADERS_REPORTE_DIARIO, rows: planes.map(filaReporteDiario) });
+    const lab = process.env.MIL06_ESTADOS_LAB === "si";
+    const buffer = await tablaAExcel({ sheetName: "Reporte diario", headers: lab ? HEADERS_REPORTE_DIARIO.slice(0, -1) : HEADERS_REPORTE_DIARIO, rows: planes.map(p => lab ? filaReporteDiario(p).slice(0, -1) : filaReporteDiario(p)) });
     return new NextResponse(new Uint8Array(buffer), {
       headers: { "Content-Type": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", "Content-Disposition": `attachment; filename="reporte-diario-viajes-${fecha}.xlsx"`, "Cache-Control": "private, no-store" },
     });

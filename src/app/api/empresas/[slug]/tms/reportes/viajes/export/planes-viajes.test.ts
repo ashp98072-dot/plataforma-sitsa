@@ -1,4 +1,6 @@
 import ExcelJS from "exceljs";
+import { PDFDocument, PDFRawStream } from "pdf-lib";
+import { decodePDFRawStream } from "pdf-lib/cjs/core/streams/decode";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 vi.mock("@/lib/db", () => ({ query: vi.fn(), execute: vi.fn(), getPool: vi.fn() }));
@@ -41,6 +43,29 @@ it("en laboratorio bloquea exportaciones financieras y filtros de factura antes 
   expect((await GET(new Request("http://localhost/x?formato=pdf"), ctx)).status).toBe(403);
   expect((await GET(new Request("http://localhost/x?vista=diario&estadoCobro=Cobrado"), ctx)).status).toBe(403);
   expect(obtenerReporteViajesParaExportar).not.toHaveBeenCalled();
+});
+
+it("en laboratorio el diario Excel y PDF conserva operación sin tarifa ni total financiero", async () => {
+  vi.stubEnv("MIL06_ESTADOS_LAB", "si");
+  vi.mocked(obtenerReporteViajesParaExportar).mockResolvedValue({ ok: true, planes: [planFixture({ tarifaComercial: 987654.32 })] });
+  const xlsx = await GET(new Request("http://localhost/x?vista=diario&formato=xlsx"), ctx);
+  expect(xlsx.status).toBe(200);
+  const wb = new ExcelJS.Workbook();
+  await wb.xlsx.load(Buffer.from(await xlsx.arrayBuffer()) as never);
+  const ws = wb.getWorksheet("Reporte diario")!;
+  expect(ws.getRow(1).values).not.toContain("Tarifa comercial / valor del viaje");
+  expect(ws.getRow(2).values).not.toContain("987654.32");
+  const pdf = await GET(new Request("http://localhost/x?vista=diario&formato=pdf"), ctx);
+  expect(pdf.status).toBe(200);
+  const documento = await PDFDocument.load(await pdf.arrayBuffer());
+  const contenido = documento.context.enumerateIndirectObjects().flatMap(([, objeto]) => {
+    if (!(objeto instanceof PDFRawStream)) return [];
+    try { return [Buffer.from(decodePDFRawStream(objeto).decode()).toString("latin1")]; } catch { return []; }
+  }).join(" ");
+  const texto = [...contenido.matchAll(/<([0-9a-f]+)>/gi)].map(m => Buffer.from(m[1], "hex").toString("latin1")).join("");
+  expect(texto).toContain("Reporte diario");
+  expect(texto).not.toContain("987654");
+  expect(texto).not.toContain("Tarifa comercial");
 });
 
 describe("Exportar Excel de Planes / Viajes — endpoint (server-side, todo el filtro)", () => {

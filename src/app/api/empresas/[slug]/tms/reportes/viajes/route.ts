@@ -54,11 +54,17 @@ export async function GET(req: Request, ctx: Ctx) {
     contarReporteViajes(guard.empresa.id, filtros),
   ]);
 
-  const camposFactura = new Set(["estadoFacturacion", "facturaId", "numeroFactura", "estadoAdminFactura", "estadoFinancieroFactura", "montoFacturadoViaje", "montoBorradorViaje", "totalFactura", "totalPagadoFactura", "saldoFactura"]);
-  const camposKpi = new Set(["viajesPendientesFacturacion", "valorPendienteFacturacion", "viajesFacturados", "valorFacturado", "facturasPendientesCobro", "valorPendienteCobro", "cobrado"]);
-  const sinCampos = (valor: object, campos: Set<string>) => Object.fromEntries(Object.entries(valor).filter(([clave]) => !campos.has(clave)));
+  // Contrato cerrado: un campo nuevo no sale hasta que se revise expresamente.
+  const camposOperativos = ["id", "codigo", "fechaPlan", "horaCarga", "estado", "pendienteCierre", "cerradoPor", "cerradoEn", "clienteId", "cliente", "rutaCodigo", "lugarDescargaHistorico", "referenciaCliente", "tipoTraslado", "regresoEstimado", "placa", "unidadTipo", "unidadCapacidad", "tcPlaca", "tcOrigen", "tcVehiculoId", "vehiculoSolicitado", "vehiculoSolicitadoPerfilId", "pilotoId", "piloto", "pilotoExtra", "auxiliares", "paradas", "evidencias", "horaSalida", "horaLlegada", "regresoReal", "cierreManual", "liquidacion", "kmSalida", "kmLlegada", "kmRecorridos", "diasRuta"];
+  const kpiOperativo = ["totalViajes", "cerrados", "pendientesCierre", "enRuta", "cancelados", "totalEvidencias", "totalKmRecorridos"];
+  const soloCampos = (valor: object, campos: string[]) => Object.fromEntries(campos.filter(clave => Object.hasOwn(valor, clave)).map(clave => [clave, (valor as Record<string, unknown>)[clave]]));
+  const planOperativo = (p: typeof planes[number]) => ({
+    ...soloCampos(p, camposOperativos),
+    paradas: p.paradas?.map(parada => soloCampos(parada, ["id", "plan_id", "orden", "lugar_id", "lugar_nombre", "tipo", "requiere_evidencia", "evidencias"])),
+    liquidacion: p.liquidacion ? soloCampos(p.liquidacion, ["estado", "version", "reporteRecibido"]) : null,
+  });
   return NextResponse.json(
-    { planes: laboratorio ? planes.map(p => sinCampos(p, camposFactura)) : planes, kpi: laboratorio ? sinCampos(kpi, camposKpi) : kpi, totalReal, page, pageSize },
+    { planes: laboratorio ? planes.map(planOperativo) : planes, kpi: laboratorio ? soloCampos(kpi, kpiOperativo) : kpi, totalReal, page, pageSize },
     { headers: { "Cache-Control": "private, no-store" } },
   );
 }

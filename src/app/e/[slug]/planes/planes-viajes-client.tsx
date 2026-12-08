@@ -1320,9 +1320,9 @@ export default function PlanesViajesClient({ modo = "operativo", laboratorio = f
           <KpiCard label="Cancelados" value={String(kpi.cancelados)} />
           <KpiCard label="Total evidencias" value={String(kpi.totalEvidencias)} />
           <KpiCard label="Km recorridos" value={kpi.totalKmRecorridos.toLocaleString("es-GT")} />
-          <KpiCard label="Valor de viajes (programado)" value={moneda(kpi.valorProgramado)} sub="Suma tarifa_comercial, no cancelados" />
+          {!laboratorio && <><KpiCard label="Valor de viajes (programado)" value={moneda(kpi.valorProgramado)} sub="Suma tarifa_comercial, no cancelados" />
           <KpiCard label="Valor cerrado" value={moneda(kpi.valorCerrado)} sub="Suma tarifa_comercial, solo Cerrado" />
-          <KpiCard label="Ingreso estimado promedio" value={moneda(kpi.promedioIngresoPorViaje)} sub="Por viaje con tarifa capturada" />
+          <KpiCard label="Ingreso estimado promedio" value={moneda(kpi.promedioIngresoPorViaje)} sub="Por viaje con tarifa capturada" /></>}
         </section>
       ) : null}
 
