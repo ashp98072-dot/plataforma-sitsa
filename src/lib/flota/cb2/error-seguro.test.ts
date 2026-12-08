@@ -21,5 +21,10 @@ describe("diagnosticoErrorSeguro (CB2)", () => {
     const e = new Error("x"); e.stack = "Error: x\n    at consultar (/home/runner/work/app/src/lib/flota/cb2/service.ts:120:15)\n    at /home/runner/work/app/node_modules/mysql2/lib/a.js:1:1\n    at GET (/home/runner/work/app/src/app/api/r/route.ts:9:3)";
     const t = diagnosticoErrorSeguro(e); expect(t).toContain("service.ts:120"); expect(t).toContain("route.ts:9"); expect(t).not.toMatch(/\/home\/runner|node_modules/);
   });
+  it("incluye SOLO los mensajes estáticos de la envoltura sandbox y omite cualquier otro", () => {
+    expect(diagnosticoErrorSeguro(new Error("Conexión sandbox liberada."))).toContain('mensaje="Conexión sandbox liberada."');
+    expect(diagnosticoErrorSeguro(new Error("Operación de conexión no permitida en sandbox."))).toContain("no permitida en sandbox");
+    expect(diagnosticoErrorSeguro(new Error("Conexión sandbox liberada. cliente=ACME"))).not.toMatch(/ACME|mensaje=/);
+  });
   it("valores que no son Error", () => { expect(diagnosticoErrorSeguro("texto con secreto")).toBe("tipo=string"); expect(diagnosticoErrorSeguro(null)).toBe("tipo=object"); });
 });

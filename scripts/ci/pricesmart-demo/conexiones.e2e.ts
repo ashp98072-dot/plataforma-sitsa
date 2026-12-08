@@ -55,7 +55,7 @@ const logDesde = (desde: number) => (existsSync(logApp) ? readFileSync(logApp).s
 /** Causas distintas registradas en el log (líneas de error normalizadas), con su recuento. */
 const causasDelLog = (texto: string) => {
   const m = new Map<string, number>();
-  for (const l of texto.split("\n")) { if (!/⨯|Error|ER_|errno|ECONN|Cannot|not exist|doesn't exist/.test(l)) continue; const k = l.replace(/\x1b\[[0-9;]*m/g, "").replace(/\d{2,}/g, "N").trim().slice(0, 170); if (k) m.set(k, (m.get(k) ?? 0) + 1); }
+  for (const l of texto.split("\n")) { if (!/⨯|Error|ER_|errno|ECONN|Cannot|not exist|doesn't exist/.test(l)) continue; const k = l.replace(/\x1b\[[0-9;]*m/g, "").replace(/\d{2,}/g, "N").trim().slice(0, /combustibles-cb2/.test(l) ? 700 : 170); if (k) m.set(k, (m.get(k) ?? 0) + 1); }
   return [...m.entries()].sort((a, b) => b[1] - a[1]).slice(0, 12);
 };
 /** Indicios de AGOTAMIENTO de conexiones (lo que H29 corrige): no deben aparecer en una carga normal. */
