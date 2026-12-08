@@ -1936,7 +1936,7 @@ export default function PlanForm({
           {opcionesVehiculoSolicitado(vehiculosSolicitables, {
             id: plan?.vehiculo_solicitado_perfil_id ?? null,
             nombre: plan?.vehiculo_solicitado_nombre ?? null,
-          }).map((o) => (
+          }, estadoCatalogos === "listo").map((o) => (
             <option key={o.id} value={o.id}>
               {o.etiqueta}
             </option>

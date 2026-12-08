@@ -275,3 +275,18 @@ describe("migración SQL (preparada, NO ejecutada)", () => {
     expect(schema.replace(/\s+/g, " ")).toContain(ddlFk.replace("tms_cotizacion_costeo_perfiles (", "tms_cotizacion_costeo_perfiles("));
   });
 });
+
+// API-16 H22: texto observado por el propietario en API-15 — «Camión 2.5 t (ficticio) (no activo en el catálogo)» mientras cargaban los catálogos.
+describe("H22 etiqueta «no activo en el catálogo» solo con el catálogo cargado", () => {
+  const actual = { id: 7, nombre: "Camión 2.5 t (ficticio)" };
+  it("catálogo aún cargando (vacío): solo la fotografía guardada, sin marca de inactivo", () => {
+    expect(opcionesVehiculoSolicitado([], actual, false)).toEqual([{ id: 7, etiqueta: "Camión 2.5 t (ficticio)" }]);
+  });
+  it("catálogo cargado y el vehículo ya no está activo: la marca se conserva", () => {
+    expect(opcionesVehiculoSolicitado([{ id: 11, codigo: "A", nombre: "Otro" }], actual, true)[0].etiqueta).toBe("Camión 2.5 t (ficticio) (no activo en el catálogo)");
+    expect(opcionesVehiculoSolicitado([], actual)[0].etiqueta).toContain("(no activo en el catálogo)");
+  });
+  it("catálogo cargado y el vehículo sigue activo: sin duplicar ni marcar", () => {
+    expect(opcionesVehiculoSolicitado([{ id: 7, codigo: "B", nombre: "Camión 2.5 t (ficticio)" }], actual, true)).toEqual([{ id: 7, etiqueta: "Camión 2.5 t (ficticio)" }]);
+  });
+});

@@ -26,14 +26,18 @@ export function textoUnidadUtilizada(placa: string | null | undefined, capacidad
 /**
  * Opciones del selector: perfiles ACTIVOS de la empresa + el valor actual del viaje aunque ya no esté activo (se
  * muestra con su fotografía para no perderlo al editar otros campos).
+ * H22 (API-16): la marca «(no activo en el catálogo)» solo es cierta cuando el catálogo YA cargó; mientras carga (o si falló) el catálogo está vacío
+ * y todo vehículo parecería «no activo». Con `catalogoCargado=false` se muestra solo la fotografía guardada.
  */
 export function opcionesVehiculoSolicitado(
   catalogo: VehiculoSolicitadoOpcion[],
   actual: { id: number | null | undefined; nombre: string | null | undefined },
+  catalogoCargado = true,
 ): { id: number; etiqueta: string }[] {
   const opciones = catalogo.map((o) => ({ id: o.id, etiqueta: o.nombre }));
   if (actual.id != null && actual.id > 0 && !opciones.some((o) => o.id === actual.id)) {
-    opciones.unshift({ id: actual.id, etiqueta: `${textoVehiculoSolicitado(actual.nombre)} (no activo en el catálogo)` });
+    const base = textoVehiculoSolicitado(actual.nombre);
+    opciones.unshift({ id: actual.id, etiqueta: catalogoCargado ? `${base} (no activo en el catálogo)` : base });
   }
   return opciones;
 }
