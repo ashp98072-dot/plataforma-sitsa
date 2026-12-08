@@ -171,6 +171,8 @@ function diasEntre(a: string | null, b: string | null): number | null {
   return Math.max(0, Math.round(ms / 86400000));
 }
 
+const MSG_COMPRA_SIN_VERIFICAR = "No se pudo comprobar si esta compra ya fue registrada. Espera un momento y vuelve a intentarlo.";
+
 export async function POST(req: Request, ctx: Ctx) {
   const { slug } = await ctx.params;
   const guard = await requireTenantFlotaAny(
@@ -344,14 +346,24 @@ export async function POST(req: Request, ctx: Ctx) {
   try {
   if (esCompra && lockKey) {
     lockConn = await adquirirCandado(getPool(), lockKey, 8);
-    const dup = await compraDuplicadaReciente({
-      empresaId: guard.empresa.id,
-      vehiculoId: d.vehiculoId,
-      costo: d.costo,
-      descripcion: desc,
-      fechaServicio,
-      idempotencyKey,
-    });
+    // Política restrictiva (decisión de negocio, alineada con la rama Milenium): sin el candado ACREDITADO no se puede garantizar que no se duplique la compra:
+    // NO se registra, se responde 503 controlado y el reintento es seguro (nada se escribió; la clave de idempotencia sigue valiendo).
+    if (!lockConn) {
+      return NextResponse.json({ error: MSG_COMPRA_SIN_VERIFICAR }, { status: 503 });
+    }
+    let dup: RowDataPacket | null;
+    try {
+      dup = await compraDuplicadaReciente({
+        empresaId: guard.empresa.id,
+        vehiculoId: d.vehiculoId,
+        costo: d.costo,
+        descripcion: desc,
+        fechaServicio,
+        idempotencyKey,
+      });
+    } catch {
+      return NextResponse.json({ error: MSG_COMPRA_SIN_VERIFICAR }, { status: 503 });
+    }
     if (dup) {
       return NextResponse.json({
         id: Number(dup.id),

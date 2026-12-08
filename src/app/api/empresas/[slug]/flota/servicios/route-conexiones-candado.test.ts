@@ -59,22 +59,23 @@ describe("POST /flota/servicios (compra) — F1: candado sin fugas", () => {
     expect(c.release).toHaveBeenCalledTimes(1); expect(c.destroy).not.toHaveBeenCalled();
   });
 
-  it("falla la adquisición de la conexión: la compra continúa sin candado (comportamiento previo) y no hay nada que liberar", async () => {
+  it("sin candado la compra NO se registra: 503 controlado con mensaje claro, nada escrito, reintento seguro", async () => {
     usaPool(new Error("pool agotado"));
     const res = await compra();
-    expect(res.status).toBe(200);
+    expect(res.status).toBe(503); expect((await res.json()).error).toMatch(/No se pudo comprobar si esta compra ya fue registrada/);
+    expect(execute).not.toHaveBeenCalled();
   });
 
-  it("GET_LOCK lanza excepción → la conexión se DESTRUYE (estado incierto), la compra continúa y nunca se devuelve al pool", async () => {
+  it("GET_LOCK lanza excepción → 503, no se registra y la conexión (estado incierto) se DESTRUYE, nunca vuelve al pool", async () => {
     const c = crearCx({ get: () => { throw new Error("conexión perdida"); } }); usaPool(c);
     const res = await compra();
-    expect(res.status).toBe(200);
+    expect(res.status).toBe(503); expect(execute).not.toHaveBeenCalled();
     expect(c.destroy).toHaveBeenCalledTimes(1); expect(c.release).not.toHaveBeenCalled();
   });
 
-  it.each([[0], [null]])("GET_LOCK = %s → la conexión (sin candado) vuelve al pool sin RELEASE_LOCK", async (l) => {
+  it.each([[0], [null]])("GET_LOCK = %s (otra solicitud lo tiene) → 503, no se registra y la conexión (sin candado) vuelve al pool sin RELEASE_LOCK", async (l) => {
     const c = crearCx({ get: () => [[{ l }]] }); usaPool(c);
-    expect((await compra()).status).toBe(200);
+    expect((await compra()).status).toBe(503); expect(execute).not.toHaveBeenCalled();
     expect(liberoLock(c)).toBe(false);
     expect(c.release).toHaveBeenCalledTimes(1); expect(c.destroy).not.toHaveBeenCalled();
   });
@@ -105,11 +106,11 @@ describe("POST /flota/servicios (compra) — F1: candado sin fugas", () => {
     expect(liberoLock(c)).toBe(true); expect(c.release).toHaveBeenCalledTimes(1); expect(c.destroy).not.toHaveBeenCalled();
   });
 
-  it("error SQL de la comprobación de duplicado → se libera el candado (antes se fugaba la conexión)", async () => {
+  it("error SQL en las consultas de la comprobación de duplicado → pase lo que pase, el candado se libera una sola vez (antes se fugaba la conexión)", async () => {
     const c = crearCx(); usaPool(c);
     vi.mocked(query).mockImplementation((async (sql: string) => { if (String(sql).includes("flota_servicios")) throw Object.assign(new Error("deadlock"), { errno: 1213 }); return []; }) as never);
-    await compra().catch(() => undefined);
-    expect(liberoLock(c)).toBe(true); expect(c.release).toHaveBeenCalledTimes(1);
+    await compra().catch(() => undefined);   // `compraDuplicadaReciente` tolera internamente columnas ausentes; lo que importa aquí es la liberación
+    expect(liberoLock(c)).toBe(true); expect(c.release).toHaveBeenCalledTimes(1); expect(c.destroy).not.toHaveBeenCalled();
   });
 
   it("30 solicitudes concurrentes con pool de 5, GET_LOCK/RELEASE_LOCK/INSERT con fallos intermitentes: no queda ninguna conexión en uso", async () => {
