@@ -59,6 +59,7 @@ D13 (entrega confirmada) **no impide** coordinar la reunión inicial ni preparar
 | D09 — cancelación | Ambos | PROPUESTO | N3 |
 | **D13 — entrega confirmada** | Ambos | **PENDIENTE: ningún campo ni estado afirma entrega aceptada** | **N4** |
 | KMS/HSM revisado | Novalvion | NO SELECCIONADO | N2 |
+| **H29 — saturación de conexiones MariaDB (API-16)** | Novalvion | **Causa corregida (pool único por proceso); recuperación funcional Windows APROBADA; ESTABILIDAD PROLONGADA PENDIENTE; 2 fugas de conexión abiertas en otros módulos a la espera de autorización** (`contrato-recibido/API-16-H29-*.md`) | **N2** (exposición externa y homologación ejecutable) |
 | Instancia Oracle `pricesmart-sandbox` (reportada por el propietario) | Propietario | **existe según el propietario; sin verificar por Claude** | N1 |
 | Dominio, TLS público y allowlist de IP de PriceSmart | Propietario / PriceSmart | NO EXISTE | N2 |
 | Aprobación humana de `evaluateSandboxExposure` y autorización expresa de despliegue | Propietario | PENDIENTE | N2 |

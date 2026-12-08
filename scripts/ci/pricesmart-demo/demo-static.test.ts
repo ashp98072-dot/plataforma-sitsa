@@ -60,6 +60,17 @@ describe("HX-03 Newman: copia temporal de laboratorio", () => {
   });
 });
 
+// H29 — presupuesto de conexiones del sandbox (Oracle ARM64): el pool único de la app + el del trabajador de homologación + reserva para administración/respaldo caben en `max-connections` de MariaDB.
+describe("H29 presupuesto de conexiones del sandbox", () => {
+  it("max-connections del sandbox ≥ pool de la app + pool del trabajador + reserva de 10 (administración, respaldo, monitor)", () => {
+    const max = Number(/^max-connections=(\d+)/m.exec(read("infra/pricesmart-sandbox/mariadb.cnf"))?.[1]);
+    const app = Number(/CONEXIONES_MAX_POOL = (\d+)/.exec(read("src/lib/db.ts"))?.[1]);
+    const worker = Number(/connectionLimit: (\d+)/.exec(read("src/lib/integrations/pricesmart/homologation/boot.ts"))?.[1]);
+    expect([max, app, worker].every((n) => Number.isInteger(n) && n > 0), `max=${max} app=${app} worker=${worker}`).toBe(true);
+    expect(app + worker + 10, `${app} + ${worker} + 10 de reserva ≤ ${max}`).toBeLessThanOrEqual(max);
+  });
+});
+
 describe("API-12 DDL y colección", () => {
   it("el DDL propuesto conserva el SIGNAL de bloqueo; la copia de laboratorio tiene 2 tablas, solo RESTRICT y sin sentencias destructivas", () => {
     const text = read("docs/integraciones/pricesmart/api12/staging-tms-link.sql.in");

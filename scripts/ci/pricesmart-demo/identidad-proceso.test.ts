@@ -1,6 +1,7 @@
+import { readFileSync } from "node:fs";
 import { describe, expect, it, vi } from "vitest";
 import { huellaDe, normalizarCreacion, pareceAppDelLaboratorio, verificarIdentidad } from "../pricesmart-api06a/identidad-proceso.mjs";
-import { detenerApp, estadoServidor, registrarHuella } from "../pricesmart-api06a/apagado-verificado.mjs";
+import { acreditarDetencionApp, detenerApp, estadoServidor, registrarHuella } from "../pricesmart-api06a/apagado-verificado.mjs";
 import { classifyProcess, processesReferencing } from "../pricesmart-api06a/procinfo.mjs";
 
 // PS-H13 — reutilización de PID en Windows: el PID 24020 de MariaDB pasó a node_repl.exe (Codex). Estas pruebas son ESTÁTICAS (sin PowerShell ni procesos): las consultas se inyectan.
@@ -103,5 +104,56 @@ describe("PS-H13 consultas de procesos (sin PowerShell real)", () => {
     expect(processesReferencing(dir, () => ok({ ok: true, total: 80, procs: [] }))).toEqual({ state: "none" });
     expect(processesReferencing(dir, () => ok({ ok: true, total: 80, procs: [{ pid: 9, exe: "x.exe", cmd: dir }] })).state).toBe("present");
     expect(processesReferencing(dir, () => ok({ ok: true, total: 2, procs: [] })).state).toBe("unknown");   // lista global sospechosamente corta
+  });
+});
+
+// H29 — `restart-app` no arranca otro servidor si no se acredita la detención del anterior (dos apps a la vez duplican pools y conexiones).
+describe("H29 acreditación de la detención de la app anterior", () => {
+  const state = { app: { pid: 31000, port: 5123 }, ident: { app: huellaApp } };
+  const libre = () => ({ state: "free" }); const ocupado = () => ({ state: "busy", count: 3, timeWait: 0 });
+  const sinDesc = () => ({ state: "none" }); const sinEspera = { wait: async () => undefined, intentos: 3 };
+  const detenida = { accion: "detenida (identidad verificada)", detenida: true };
+  const ausente = () => ({ state: "absent" });
+
+  it("detenida + proceso ausente + sin descendientes + puerto libre → ok", async () => {
+    expect(await acreditarDetencionApp(state, detenida, { ...sinEspera, inspect: ausente, descendants: sinDesc, port: libre })).toMatchObject({ ok: true });
+  });
+  it("el proceso sigue vivo tras la espera → NO ok (no se arranca otro)", async () => {
+    const r = await acreditarDetencionApp(state, detenida, { ...sinEspera, inspect: () => present(APP), descendants: sinDesc, port: libre });
+    expect(r.ok).toBe(false); expect(r.motivo).toMatch(/sigue vivo/);
+  });
+  it("ausente pero el puerto sigue ocupado (hijo huérfano de next dev con el pool abierto) → NO ok", async () => {
+    const r = await acreditarDetencionApp(state, detenida, { ...sinEspera, inspect: ausente, descendants: sinDesc, port: ocupado });
+    expect(r.ok).toBe(false); expect(r.motivo).toMatch(/puerto 5123/);
+  });
+  it("quedan descendientes del PID → NO ok", async () => {
+    const r = await acreditarDetencionApp(state, detenida, { ...sinEspera, inspect: ausente, descendants: () => ({ state: "present", procs: [{ pid: 29924 }] }), port: libre });
+    expect(r.ok).toBe(false); expect(r.motivo).toMatch(/29924/);
+  });
+  it("cualquier consulta que no se pueda completar falla CERRADO (proceso, descendientes o puerto desconocidos)", async () => {
+    for (const d of [{ inspect: () => ({ state: "unknown", reason: "acceso denegado" }), descendants: sinDesc, port: libre }, { inspect: ausente, descendants: () => ({ state: "unknown", reason: "x" }), port: libre }, { inspect: ausente, descendants: sinDesc, port: () => ({ state: "unknown", reason: "x" }) }])
+      expect((await acreditarDetencionApp(state, detenida, { ...sinEspera, ...d })).ok).toBe(false);
+  });
+  it("detenerApp NO detuvo nada (no verificable / PID no demostrado / sin permiso) → NO ok, sin consultar más", async () => {
+    for (const accion of ["no verificable (acceso denegado); NO se detiene", "el PID no se demostró de la app del laboratorio; NO se detiene"]) {
+      const r = await acreditarDetencionApp(state, { accion, detenida: false }, { ...sinEspera, inspect: ausente, descendants: sinDesc, port: libre });
+      expect(r.ok).toBe(false); expect(r.motivo).toMatch(/NO se detuvo/);
+    }
+  });
+  it("«ya ausente» o PID reutilizado solo se aceptan con el puerto registrado LIBRE", async () => {
+    for (const previa of [{ accion: "ya ausente", detenida: false }, { accion: "el PID fue reutilizado por otro proceso; NO se toca", detenida: false, pidReutilizado: true }]) {
+      expect((await acreditarDetencionApp(state, previa, { port: libre })).ok).toBe(true);
+      expect((await acreditarDetencionApp(state, previa, { port: ocupado })).ok).toBe(false);
+      expect((await acreditarDetencionApp(state, previa, { port: () => ({ state: "unknown", reason: "x" }) })).ok).toBe(false);
+    }
+  });
+  it("un PID reutilizado por otro proceso tras taskkill cuenta como «la app original ya no existe»", async () => {
+    expect(await acreditarDetencionApp(state, detenida, { ...sinEspera, inspect: () => present({ ...REPL, pid: 31000 }), descendants: sinDesc, port: libre })).toMatchObject({ ok: true });
+  });
+  it("restart-app invoca la acreditación ANTES de arrancar el servidor nuevo y aborta (fail) si no se acredita", () => {
+    const src = readFileSync("scripts/ci/pricesmart-demo/demo.mjs", "utf8"); const f = src.slice(src.indexOf("async function restartApp()"), src.indexOf("async function addPersonal()"));
+    const iAcredita = f.indexOf("acreditarDetencionApp(state, previa)"); const iFail = f.indexOf("restart-app NO arrancó otra app"); const iSpawn = f.indexOf("cp.spawn(");
+    expect(iAcredita).toBeGreaterThan(0); expect(iFail).toBeGreaterThan(iAcredita); expect(iSpawn).toBeGreaterThan(iFail);
+    expect(f.slice(0, iFail)).not.toMatch(/writeState/);   // no se modifica state.json antes de acreditar
   });
 });

@@ -482,6 +482,9 @@ async function restartApp(m, demo, workerMs) {
     try { process.kill(-appProc.pid, 'SIGTERM'); } catch { /* ya terminó */ }
     for (let i = 0; i < 20 && appProc.exitCode === null; i++) await sleep(250);
     if (appProc.exitCode === null) { try { process.kill(-appProc.pid, 'SIGKILL'); } catch { /* ya terminó */ } }
+    // H29: no se arranca otra app mientras la anterior siga viva (duplicaría pools y conexiones).
+    for (let i = 0; i < 20 && appProc.exitCode === null; i++) await sleep(250);
+    if (appProc.exitCode === null) throw new Error('restart-app: la app anterior sigue viva tras SIGKILL; no se arranca otra.');
   }
   await startApp(m, demo, workerMs);
   // El primer acceso a la ruta instala la composición (y arranca el trabajador).

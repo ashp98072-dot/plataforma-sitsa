@@ -44,8 +44,11 @@ F0–F3 pueden hacerse sin PriceSmart y dejan el sandbox cerrado (503): **D13 no
 | Costos | solo Always Free; NO-GO ante cualquier cargo | confirmar en la consola (propietario) |
 | Datos reales en el sandbox | datos sintéticos y reproducibles; sin respaldo de datos reales | — |
 
-## 5. Autenticación y exposición (D02)
+## 5. Conexiones a MariaDB (H29)
+Con 1 OCPU y 6 GB, `max-connections=40` (`infra/pricesmart-sandbox/mariadb.cnf`). La aplicación usa **un solo pool de 15** por proceso (corrección de H29), el trabajador de homologación 5 y se reservan 10 para administración, respaldo y monitor: **30 ≤ 40** (comprobado por una prueba estática). No se sube `max-connections` para «arreglar» saturaciones: una saturación es un hallazgo. La verificación de la instancia (`ORACLE-VERIFICACION-WINDOWS.md`) no requiere conexiones a la base.
+
+## 6. Autenticación y exposición (D02)
 D02 sigue **pendiente**. La firma de laboratorio (`x-lab-evidence`, HMAC con la clave del run) existe solo para el laboratorio local y para la copia temporal que usa Newman en las pruebas; **nunca** se usa ni se configura en este sandbox ni en cualquier exposición externa. Sin un verificador externo ratificado (`verifier.kind=EXTERNAL`), `evaluateSandboxExposure` no autoriza la exposición y 443 permanece cerrado; la instancia solo puede quedar en `DISABLED` y sin acceso de PriceSmart.
 
-## 6. Lo que este documento no hace
+## 7. Lo que este documento no hace
 No contrata, no provisiona, no abre puertos, no registra DNS y no habilita el runtime. Todo eso requiere autorización expresa del propietario.

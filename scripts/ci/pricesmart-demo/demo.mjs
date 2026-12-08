@@ -14,7 +14,7 @@ import cp from 'node:child_process';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { validateManifest, buildChildEnv, adminOptions, assertAdminOptions, pickPort, fail } from '../pricesmart-api06a/safety.mjs';
 import { inspectPort } from '../pricesmart-api06a/procinfo.mjs';
-import { detenerApp, registrarHuella } from '../pricesmart-api06a/apagado-verificado.mjs';
+import { acreditarDetencionApp, detenerApp, registrarHuella } from '../pricesmart-api06a/apagado-verificado.mjs';
 import { labDdlStatements, splitStatements } from '../pricesmart-api06a/ddl.mjs';
 import { securityDdlStatements, attestationDdlStatements } from '../pricesmart-api11/ddl.mjs';
 import { completarEsquemaOperativo } from './esquema-operativo.mjs';
@@ -162,6 +162,10 @@ async function restartApp() {
   const state = readState(); const { m } = state;
   const workerMs = Number(process.argv.find((a) => a.startsWith('--worker-ms='))?.split('=')[1] ?? 0);
   const previa = detenerApp(state); if (!previa.detenida && previa.accion !== 'ya ausente' && previa.accion !== 'sin app') console.log(`[PS-H13] app anterior: ${previa.accion}`);   // solo se detiene un PID demostrado como la app del laboratorio
+  // H29: NO se arranca otro servidor si no se acredita que el anterior ya no existe (proceso, descendientes y puerto); dos apps a la vez duplicarían pools y conexiones. Falla cerrado y no modifica `state.json`.
+  const acredita = await acreditarDetencionApp(state, previa);
+  if (!acredita.ok) fail(`restart-app NO arrancó otra app: ${acredita.motivo}. La base y el estado siguen intactos; no se detuvo ni se inició nada más. Revise a mano el proceso anterior (PID ${state.app?.pid ?? '?'}, puerto ${state.app?.port ?? '?'}) y repita.`);
+  console.log(`[H29] app anterior acreditada como detenida: ${acredita.evidencia}`);
   const port = pickPort(() => crypto.randomInt(0, 2 ** 31 - 1), (p) => inspectPort(p).state !== 'free');
   const env = buildChildEnv(m, process.env, { NODE_ENV: 'development' });
   delete env.PS06A_APP_PASSWORD; delete env.PS06A_WORKER_PASSWORD;

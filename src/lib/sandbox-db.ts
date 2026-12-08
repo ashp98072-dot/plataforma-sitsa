@@ -4,11 +4,24 @@ import { join } from "node:path";
 import { validateSandboxConfig } from "../../scripts/sandbox-config.mjs";
 
 // H29: el pool es UNO por proceso (`globalThis`, ver db.ts) y lo usan varias copias de este módulo (paquetes de `next dev`, recarga en caliente); el registro de pools verificados debe ser el mismo
-// para todas, o una copia que no creó el pool lo rechazaría (los repositorios de PriceSmart fallan cerrados y las rutas responden DISABLED). Solo `sandboxPool` añade; los pools son objetos sin identificador.
+// para todas, o una copia que no creó el pool lo rechazaría (los repositorios de PriceSmart fallan cerrados y las rutas responden DISABLED). Solo `sandboxPool` añade.
+// Modelo de amenaza: el código del mismo proceso es de confianza (podría llamar a `sandboxPool`); lo que se impide es la SUSTITUCIÓN o MANIPULACIÓN accidental o maliciosa del registro:
+//  · la propiedad se define NO escribible, NO configurable y NO enumerable (no se puede reasignar, borrar ni listar);
+//  · se usan los métodos INTRÍNSECOS de WeakSet capturados al cargar (un `has` sobrescrito en el objeto o en el prototipo no cambia el resultado);
+//  · si al cargar ya existe algo que no sea exactamente un WeakSet intacto bajo esa clave, se FALLA CERRADO (no se adopta ni se reemplaza).
 const CLAVE_VERIFICADOS = Symbol.for("novalvion.db.sandbox-verified-pools");
-const compartido = globalThis as unknown as Record<symbol, WeakSet<object> | undefined>;
-const verifiedPools = (compartido[CLAVE_VERIFICADOS] ??= new WeakSet<object>());
-export function isSandboxVerifiedPool(pool: object): boolean { return verifiedPools.has(pool); }
+const wsHas = WeakSet.prototype.has; const wsAdd = WeakSet.prototype.add;
+/** Obtiene (o crea) el registro compartido en `g`. Exportada solo para probar los casos de manipulación con un objeto global simulado. */
+export function registroVerificados(g: object = globalThis): WeakSet<object> {
+  const d = Object.getOwnPropertyDescriptor(g, CLAVE_VERIFICADOS);
+  if (!d) { const nuevo = Object.freeze(new WeakSet<object>()); Object.defineProperty(g, CLAVE_VERIFICADOS, { value: nuevo, writable: false, configurable: false, enumerable: false }); return nuevo; }
+  const v: unknown = d.value;
+  if (d.writable || d.configurable || d.enumerable || d.get || d.set || typeof v !== "object" || v === null || Object.getPrototypeOf(v) !== WeakSet.prototype || Reflect.ownKeys(v).length > 0)
+    throw new Error("El registro de pools verificados fue alterado; se rechaza.");
+  return v as WeakSet<object>;
+}
+const verifiedPools = registroVerificados();
+export function isSandboxVerifiedPool(pool: object): boolean { return Reflect.apply(wsHas, verifiedPools, [pool]) === true; }
 
 /** Never expose a connection to application SQL before the read-only identity check. */
 export function sandboxPool(raw: Pool): Pool {
@@ -112,6 +125,6 @@ export function sandboxPool(raw: Pool): Pool {
       throw new Error("Operación de pool no permitida en sandbox.");
     },
   });
-  verifiedPools.add(facade);
+  Reflect.apply(wsAdd, verifiedPools, [facade]);
   return facade;
 }

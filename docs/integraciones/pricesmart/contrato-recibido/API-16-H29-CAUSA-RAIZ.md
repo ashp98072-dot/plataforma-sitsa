@@ -1,6 +1,10 @@
 # H29 — Causa raíz de la saturación de conexiones MariaDB (API-16)
 
-Estado: **IMPLEMENTADO**; **VERIFICADO TÉCNICAMENTE** donde se indica (pruebas unitarias y E2E en CI con MariaDB 11.8.9 desechable). **No PROBADO** en el laboratorio Windows activo (c55a493), **no** APROBADO PARA PRODUCCIÓN. Recuperación del laboratorio: `API-16-H29-RECUPERACION-NEXT.md`.
+Estado: **IMPLEMENTADO**; **VERIFICADO TÉCNICAMENTE** (pruebas unitarias y E2E en CI con MariaDB 11.8.9 desechable). **Recuperación funcional Windows APROBADA** (ver abajo), con **estabilidad prolongada PENDIENTE**. **No** APROBADO PARA PRODUCCIÓN.
+
+## Recuperación en el laboratorio Windows (reportada por Walter y ChatGPT; no verificada por Claude)
+Ejecutada sobre el SHA `c4febdecc69ffaaadbe36e51822c39ad1b7b020d` con `restart-app`: MariaDB (PID 23084) conservado con la misma fecha de inicio; procesos Next.js anteriores detenidos; nuevo servidor en el puerto 64595; **liberadas las 400 conexiones anteriores**; navegación autenticada y consulta Postman funcionando con **3 conexiones establecidas**; respaldo SQL de 440 002 bytes (207 `CREATE TABLE`, 41 `INSERT INTO`) con integridad SHA-256 aprobada en sus seis archivos; orden PM8argd3mse6 y PLAN-20261211-001 conservados (dos fotografías, piloto, auxiliar, unidad, kilometraje, tarifa Q1500); cierre administrativo confirmado en pantalla y por API (`proposedStatus=CLOSED_ADMINISTRATIVE`, `PILOT_CONFIRMED_ALL`); `D13_PENDING` mantiene bloqueada la aceptación y la publicación oficial.
+**Clasificación: recuperación funcional Windows APROBADA; ESTABILIDAD PROLONGADA PENDIENTE** (una sesión larga de uso con el monitoreo del paso 7 del procedimiento, sin crecimiento de conexiones). **H29 sigue siendo bloqueante para la exposición externa y la homologación ejecutable con PriceSmart hasta cerrar esa estabilidad.** Recuperación del laboratorio: `API-16-H29-RECUPERACION-NEXT.md`.
 
 ## Síntoma (evidencia del propietario)
 Un único proceso hijo de Next.js (PID 29924) mantenía 400 conexiones TCP a MariaDB, que seguían abiertas al cerrar las pestañas; `Too many connections` repetido; MariaDB y el proceso de Milenium sanos.
@@ -26,7 +30,20 @@ El mismo patrón ya estaba resuelto en otro lugar (`runtime-state.ts`: «Singlet
 | `getConnection()` | 217 usos revisados por conteo `getConnection`/`release`: las diferencias son comentarios o rutas con un único `finally`; revisadas `viaticos.ts` y `requerimientos.ts` (el `getConnection` está dentro del `try`, el `finally` libera) y `db-plazo.ts` (destruye la conexión si falla la preparación). **Sin fuga demostrada** en el código revisado; no se garantiza que no exista en los 217 sitios (revisión por conteo y muestreo, no formal) |
 | Conexión de control del plazo (`createConnection`) | se destruye (`destroy`); acotada por `connectTimeout: 2 s`; **nunca en modo sandbox** |
 | Hot reload / módulos duplicados | causa raíz, corregida |
+| Auditoría completa por AST (209 sitios) | prueba permanente; **2 fugas reales abiertas** (F1, F2), detalle y autorización pendiente en `API-16-H29-AUDITORIA-CONEXIONES.md` |
 | Transacciones/excepciones | los patrones revisados liberan en `finally`; sin cambios |
+
+## Seguridad del registro global de pools verificados (revisada)
+- **Riesgo:** el registro de `isSandboxVerifiedPool` en `globalThis` es accesible por clave (`Symbol.for` es global). Lo que se debe impedir es que se **sustituya** por un objeto que diga «verificado» a todo, o que se manipulen sus métodos.
+- **Endurecimiento:** el registro es un `WeakSet` **congelado** guardado en una propiedad **no escribible, no configurable y no enumerable** (no se reasigna, no se borra, no se lista); las consultas y altas usan los métodos **intrínsecos** de `WeakSet` capturados al cargar (un `has` sobrescrito en el prototipo no cambia el resultado); si al cargar ya existe bajo esa clave algo que no sea exactamente un `WeakSet` íntegro (objeto falso, escribible, configurable, accesor, subclase o con métodos propios), el módulo **falla cerrado** y lanza.
+- **Límite (declarado):** código del mismo proceso que ya pueda llamar a `sandboxPool` puede registrar pools; eso equivale a lo que podía hacer antes. No es una frontera contra código hostil en el proceso (ninguna lo es en Node). Defensa en profundidad que se mantiene: cada repositorio exige además el esquema/cuenta con formato de sandbox y `verifiedConnection` valida la identidad de la base antes de **cada** sentencia.
+- Pruebas: `src/lib/sandbox-registro-verificados.test.ts` (8 manipulaciones simuladas, intrínsecos, reutilización entre copias).
+
+## `restart-app` (laboratorio Windows y Linux)
+Antes: si `detenerApp` no detenía la app anterior (PID no verificable o no demostrado), `restart-app` arrancaba igualmente otro servidor y quedaban **dos apps** con sus pools. Ahora `acreditarDetencionApp` exige **proceso ausente + sin descendientes + puerto anterior libre** (con espera acotada) y **falla cerrado** ante cualquier duda: no arranca nada y no modifica `state.json`. «Ya ausente» o PID reutilizado solo se aceptan con el puerto registrado libre (un hijo huérfano de `next dev` puede seguir escuchando con su pool abierto). El arnés de Linux ya no arranca otra app si la anterior sigue viva tras SIGKILL. Pruebas estáticas con consultas inyectadas (`identidad-proceso.test.ts`, 9 casos) y comprobación de orden en el código (acreditación antes de `spawn`, sin `writeState` antes).
+
+## Presupuesto de conexiones del sandbox Oracle (1 OCPU, 6 GB)
+`max-connections=40` en `infra/pricesmart-sandbox/mariadb.cnf`; producción de sandbox usa `next start` (un paquete): pool de la app 15 + pool del trabajador de homologación 5 + reserva de 10 (administración, respaldo, monitor) = 30 ≤ 40. Lo comprueba `demo-static.test.ts`.
 
 ## Pruebas
 - `src/lib/db-pool-singleton.test.ts` (6): 30 copias del módulo → un solo `createPool` (con el código anterior fallaba: 30 pools); tope/cola/ociosas; control registrado en la copia que no creó el pool; reutilización tras un error; cambio de entorno rechazado; único constructor. Los tests de aislamiento sandbox existentes pasan (se limpia el estado global entre pruebas).
