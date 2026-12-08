@@ -87,12 +87,12 @@ const REVISADOS: Record<string, string> = {
   "src/lib/multas/backend.ts :: const conn = await getPool().getConnection(); #1": "finally `if (!descartada) conn.release()`; `descartada = true` solo junto a `conn.destroy()`",
   "src/lib/tms/vincular-viaje-plan.ts :: const conn: PoolConnection = await getPool().getConnection(); #1": "finally `if (!descartada) conn.release()`; `descartada = true` solo junto a `conn.destroy()`",
   "src/lib/rrhh/vacaciones-sync-estado.ts :: const conn = await getPool().getConnection(); #1": "finally: libera el lock y hace destroy o release (`destruida` solo tras destroy)",
+  "src/app/api/empresas/[slug]/tms/planes/route.ts :: const lockConn = recursosNuevoPlan.length ? await getPool().getConnection() : nu #1": "F2 corregido: entre la adquisición y el try/finally está la SEGUNDA adquisición (`conn`), envuelta en try/catch que hace `lockConn?.release()` antes de propagar; el finally posterior libera con `liberarCandado` (release solo si RELEASE_LOCK = 1 o sin candado; si no, destroy)",
+  "src/app/api/empresas/[slug]/tms/planes/route.ts :: conn = await getPool().getConnection(); #1": "F2: es la propia segunda adquisición; si falla se libera `lockConn` y se propaga; si tiene éxito, el try/finally inmediato siguiente hace `conn.release()` incondicional",
+  "src/lib/db-candado.ts :: conn = await pool.getConnection(); #1": "adquirirCandado: devuelve la conexión SOLO con GET_LOCK = 1 (el llamador la libera con liberarCandado en un finally); si GET_LOCK falla se destruye, si devuelve 0/NULL se hace release; cubierto por db-candado.test.ts",
 };
-/** HALLAZGOS ABIERTOS (fugas reales, NO corregidas: otros módulos; requieren autorización según CLAUDE.md §2). Ver API-16-H29-AUDITORIA-CONEXIONES.md. */
-const ABIERTOS: Record<string, string> = {
-  "src/app/api/empresas/[slug]/flota/servicios/route.ts :: lockConn = await getPool().getConnection(); #1": "lockConn: sin finally; el catch de GET_LOCK anula `lockConn` SIN liberar la conexión adquirida y cualquier excepción posterior (compraDuplicadaReciente, execute) la deja sin liberar",
-  "src/app/api/empresas/[slug]/tms/planes/route.ts :: const lockConn = recursosNuevoPlan.length ? await getPool().getConnection() : nu #1": "si la SEGUNDA adquisición (`conn`) falla (pool agotado o cola llena) `lockConn` queda sin liberar: el try/finally empieza después",
-};
+/** HALLAZGOS ABIERTOS (fugas reales NO corregidas; requieren autorización según CLAUDE.md §2). F1 y F2 fueron corregidos (H29): la lista queda vacía. Ver API-16-H29-AUDITORIA-CONEXIONES.md. */
+const ABIERTOS: Record<string, string> = {};
 
 describe("H29 auditoría de adquisición/liberación de conexiones (AST)", () => {
   const sitios = analizar();
@@ -105,5 +105,5 @@ describe("H29 auditoría de adquisición/liberación de conexiones (AST)", () =>
     const ids = new Set(sitios.filter((s) => s.clase === "REVISAR").map((s) => s.id));
     expect(Object.keys(REVISADOS).filter((k) => !ids.has(k))).toEqual([]); expect(Object.keys(ABIERTOS).filter((k) => !ids.has(k))).toEqual([]);
   });
-  it("todo getConnection() está también cubierto por la comprobación de un único constructor de pools (db.ts)", () => { expect(Object.keys(ABIERTOS)).toHaveLength(2); });
+  it("todo getConnection() está también cubierto por la comprobación de un único constructor de pools (db.ts)", () => { expect(Object.keys(ABIERTOS)).toHaveLength(0); });
 });

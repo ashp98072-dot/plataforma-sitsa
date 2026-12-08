@@ -6,6 +6,7 @@ import { errorRangoProgramacion } from "@/lib/tms/programacion-rango";
 import { z } from "zod";
 import type { RowDataPacket } from "mysql2";
 import { execute, getPool, query, type SqlParams } from "@/lib/db";
+import { liberarCandado } from "@/lib/db-candado";
 import { registrarAuditoria, registrarAuditoriaTx } from "@/lib/auditoria";
 import { requireTenantProgramacion, requireTenantProgramacionOTms } from "@/lib/tenant";
 import { asegurarSchemaFlota } from "@/lib/flota/schema";
@@ -77,7 +78,7 @@ import {
   pilotoExtraDePlanes,
   resolverPilotoExtraDesdeEmpleado,
 } from "@/lib/tms/piloto-extra";
-import type { ResultSetHeader } from "mysql2/promise";
+import type { PoolConnection, ResultSetHeader } from "mysql2/promise";
 
 type Ctx = { params: Promise<{ slug: string }> };
 
@@ -1115,11 +1116,14 @@ export async function POST(req: Request, ctx: Ctx) {
   // medias. `conn` es independiente de `lockConn` (que solo sirve para el
   // candado GET_LOCK/RELEASE_LOCK del chequeo de traslapes, sin relación
   // con la atomicidad de la escritura).
-  const conn = await getPool().getConnection();
+  // H29 (F2): si esta SEGUNDA adquisición falla (pool agotado, cola llena, red), la primera (`lockConn`, sin candado todavía: GET_LOCK ocurre más abajo) se devuelve al pool antes de propagar el error.
+  let conn: PoolConnection;
+  try { conn = await getPool().getConnection(); } catch (e) { lockConn?.release(); throw e; }
   // CORRECCIÓN PR #81: solo true si GET_LOCK devolvió realmente 1 (ver
   // comentario dentro del try) — gatea el RELEASE_LOCK del finally, igual
   // que `lockTraslapeAdquirido` en el PATCH de más abajo.
   let lockTraslapePostAdquirido = false;
+  let lockTraslapeIncierto = false;   // H29: GET_LOCK lanzó una excepción: no se sabe si se tomó → la conexión se destruye
   try {
     if (lockConn && validarDiaNuevo) {
       // CORRECCIÓN PR #81: GET_LOCK() de MySQL NO lanza excepción cuando no
@@ -1136,6 +1140,7 @@ export async function POST(req: Request, ctx: Ctx) {
         );
       } catch {
         lockRows = [];
+        lockTraslapeIncierto = true;
       }
       lockTraslapePostAdquirido = Number(lockRows[0]?.l) === 1;
       if (!lockTraslapePostAdquirido) {
@@ -1292,18 +1297,9 @@ export async function POST(req: Request, ctx: Ctx) {
   } finally {
     conn.release();
     if (lockConn) {
-      // CORRECCIÓN PR #81: RELEASE_LOCK solo si realmente se adquirió
-      // (lockTraslapePostAdquirido) — no llamarlo porque GET_LOCK devolvió
-      // 0/NULL o lanzó excepción, eso liberaría un candado que esta sesión
-      // nunca tuvo (a lo sumo un no-op de MySQL, pero no hay que asumirlo).
-      if (lockTraslapePostAdquirido) {
-        try {
-          await lockConn.query("SELECT RELEASE_LOCK(?) AS l", [lockKey]);
-        } catch {
-          /* ok */
-        }
-      }
-      lockConn.release();
+      // CORRECCIÓN PR #81: RELEASE_LOCK solo si realmente se adquirió (lockTraslapePostAdquirido). H29: la conexión solo vuelve al pool si se
+      // acredita RELEASE_LOCK = 1 (o nunca hubo candado); ante un fallo o un GET_LOCK incierto se DESTRUYE (el servidor libera el candado al cerrar la sesión).
+      await liberarCandado(lockConn, lockKey, { adquirido: lockTraslapePostAdquirido, incierto: lockTraslapeIncierto });
     }
   }
   // Si se llega aquí, el commit fue exitoso: plan + auxiliares + paradas +
