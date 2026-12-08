@@ -77,6 +77,12 @@ describe("H29 conexiones acotadas (MariaDB real, next dev)", () => {
     console.log(`[H29] CX.1 rutas=${rutas.length} peticiones=${[...estados.values()].reduce((a, b) => a + b, 0)} estados=${JSON.stringify(Object.fromEntries(estados))} antes=${antes} pico=${durante.pico} (muestras=${durante.muestras}) duración=${Math.round((Date.now() - t0) / 1000)}s`);
     // H29: causa de CADA 5xx (ruta + cuerpo) y causas distintas del log del servidor durante el recorrido.
     for (const [k, v] of [...cincos.entries()].sort()) console.log(`[H29] CX.1 5xx ${k} :: ${v}`);
+    // Atribución EXACTA: cada ruta con 5xx se repite UNA vez, sola y en serie, y se toma su error del log del servidor (así la causa queda ligada a la ruta, no inferida del agregado).
+    for (const k of [...cincos.keys()].sort()) {
+      const u = k.split(" → ")[0]; const o = tamanoLog(); const v = await visitar(u); await sleep(400);
+      const causa = causasDelLog(logDesde(o)).filter(([l]) => /Error|ER_|errno/.test(l) && !/^N \||^> N \|/.test(l)).slice(0, 2).map(([l]) => l).join(" | ") || "(sin error en el log)";
+      console.log(`[H29] CX.1 causa ${u} → ${v.status} :: ${causa}`);
+    }
     const log = logDesde(log0); for (const [k, n] of causasDelLog(log)) console.log(`[H29] CX.1 log x${n} :: ${k}`);
     expect(log.match(AGOTAMIENTO)?.[0] ?? null, "el log del servidor no debe mostrar agotamiento de conexiones").toBeNull();
     for (const [k, v] of cincos) expect(v, `5xx de ${k}`).not.toMatch(AGOTAMIENTO);

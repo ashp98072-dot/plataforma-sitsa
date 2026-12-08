@@ -33,6 +33,16 @@ El mismo patrón ya estaba resuelto en otro lugar (`runtime-state.ts`: «Singlet
 | Auditoría completa por AST (209 sitios) | prueba permanente; **2 fugas reales abiertas** (F1, F2), detalle y autorización pendiente en `API-16-H29-AUDITORIA-CONEXIONES.md` |
 | Transacciones/excepciones | los patrones revisados liberan en `finally`; sin cambios |
 
+## Las 21 respuestas HTTP 500 del E2E (CX.1): NO son conexiones
+Son **7 rutas × 3 rondas** que fallan siempre igual (determinista), todas por **esquema incompleto del laboratorio** (columnas o tablas que las migraciones del arnés no llegan a crear: el propio log del arnés lista migraciones con sentencias pendientes `DELIMITER`/FK), no por agotamiento de conexiones (`pico = 15`, y el log del servidor no contiene `Too many connections`, `Queue limit reached` ni errores de conexión; la prueba lo exige):
+| Ruta (7) | Error de MariaDB registrado |
+|---|---|
+| `flota/combustible`, `flota/combustible/fondos`, `flota/combustible/cb2/consumos` | `ER_BAD_FIELD_ERROR`: columna `solicitud_fondo_linea_id` inexistente |
+| `flota/combustible/conciliacion-proveedor/vales-sin-reporte` | `ER_BAD_FIELD_ERROR`: columna `carga_vinculada_id` inexistente |
+| `rrhh/entrevistas`, `rrhh/entrevistas/reportes` | `ER_BAD_FIELD_ERROR`: columna `entrevistador_usuario_id` inexistente |
+| `mi-firma/imagen` | `ER_NO_SUCH_TABLE`: tabla `usuario_firmas` inexistente |
+La asignación fila a fila de las tres primeras filas se infiere de los mensajes del log agregado; **desde este SHA la prueba repite cada ruta con 5xx sola y en serie e imprime `[H29] CX.1 causa <ruta> → <estado> :: <error>`** para ligar la causa a la ruta sin inferencia. Son rutas de Combustibles, RRHH y Firmas, ajenas a PriceSmart: **no se corrigen** (alcance); si el laboratorio de Windows tiene el mismo esquema, esas pantallas mostrarán el mismo error. Los 10 + 11 errores 500 de CX.2 son los esperados al matar conexiones desde el servidor (`Connection lost: The server closed the connection` y fallo cerrado de la verificación de identidad sandbox); la app se recuperó en todos los casos.
+
 ## Seguridad del registro global de pools verificados (revisada)
 - **Riesgo:** el registro de `isSandboxVerifiedPool` en `globalThis` es accesible por clave (`Symbol.for` es global). Lo que se debe impedir es que se **sustituya** por un objeto que diga «verificado» a todo, o que se manipulen sus métodos.
 - **Endurecimiento:** el registro es un `WeakSet` **congelado** guardado en una propiedad **no escribible, no configurable y no enumerable** (no se reasigna, no se borra, no se lista); las consultas y altas usan los métodos **intrínsecos** de `WeakSet` capturados al cargar (un `has` sobrescrito en el prototipo no cambia el resultado); si al cargar ya existe bajo esa clave algo que no sea exactamente un `WeakSet` íntegro (objeto falso, escribible, configurable, accesor, subclase o con métodos propios), el módulo **falla cerrado** y lanza.
