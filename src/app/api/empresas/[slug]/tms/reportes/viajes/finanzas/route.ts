@@ -1,8 +1,12 @@
 import { NextResponse } from "next/server";
 import { requireTenantProgramacionExportar, requireTenantProgramacionOTms } from "@/lib/tenant";
 import { filtrosReporteDesdeUrl, seleccionarPlanesFinancieros } from "@/lib/tms/reportes-viajes";
-import { consultarFinanzasPlanes } from "@/lib/tms/finanzas-viajes";
-import { ErrorCobro } from "@/lib/facturacion/cobros";
+import { consultarFinanzasPlanes, type FacturaViajeFinanciera } from "@/lib/tms/finanzas-viajes";
+import Decimal from "decimal.js";
+import { ErrorCobro, transaccionCobro } from "@/lib/facturacion/cobros";
+import { exigirLab } from "@/lib/contabilidad/reportes/estados-lab";
+import { exigirAccesoTx } from "@/lib/facturacion/anticipos-lab";
+import type { RowDataPacket } from "mysql2/promise";
 import ExcelJS from "exceljs";
 import { valorCeldaImporte } from "@/lib/facturacion/antiguedad-cxc-shared";
 import { tablaAPdf } from "@/lib/rrhh/export-files";
@@ -17,14 +21,28 @@ export async function GET(req: Request, ctx: { params: Promise<{ slug: string }>
   const guard = formato ? await requireTenantProgramacionExportar(slug) : await requireTenantProgramacionOTms(slug, "ver");
   if (guard.error) return guard.error;
   if (process.env.MIL06_ESTADOS_LAB !== "si") return NextResponse.json({ error: "Resumen financiero disponible solo en el laboratorio." }, { status: 404 });
+  if (url.searchParams.get("catalogo") === "1") {
+    try {
+      const entidades = await transaccionCobro(async c => {
+        await exigirLab(c);
+        const [rows] = await c.query<RowDataPacket[]>(`SELECT e.id,e.codigo,e.nombre FROM cont_entidades e
+          JOIN cont_fiscal_autorizacion_lab a ON a.empresa_id=e.empresa_id AND a.entidad_id=e.id AND a.usuario_id=? AND a.vigente=1
+          WHERE e.empresa_id=? AND e.activa=1 ORDER BY e.codigo`, [guard.session.id,guard.empresa.id]);
+        for (const e of rows) await exigirAccesoTx(c,{empresaId:guard.empresa.id,usuarioId:guard.session.id,usuario:guard.session.username},Number(e.id),false);
+        return rows.map(e=>({id:Number(e.id),codigo:String(e.codigo),nombre:String(e.nombre)}));
+      });
+      return NextResponse.json({entidades},{headers:{"Cache-Control":"private, no-store"}});
+    } catch(e) {if(e instanceof ErrorCobro)return NextResponse.json({error:e.message},{status:e.status});return NextResponse.json({error:"No se pudieron consultar los libros autorizados."},{status:500});}
+  }
   const entidad = Number(url.searchParams.get("entidad"));
   if (!Number.isSafeInteger(entidad) || entidad <= 0) return NextResponse.json({ error: "Selecciona una entidad fiscal válida." }, { status: 400 });
   const filtros = filtrosReporteDesdeUrl(url);
   try {
+    let facturas:FacturaViajeFinanciera[]=[];
     const totales = await consultarFinanzasPlanes(guard.empresa.id, [], entidad,
       { usuarioId: guard.session.id, usuario: guard.session.username },
-      c => seleccionarPlanesFinancieros(c, guard.empresa.id, filtros));
-    if (!formato) return NextResponse.json({ entidad, totales, nota }, { headers: { "Cache-Control": "private, no-store" } });
+      c => seleccionarPlanesFinancieros(c, guard.empresa.id, filtros), f => { facturas=f; });
+    if (!formato) return NextResponse.json({ entidad, totales, nota, detalleLimitado:facturas.length>500, facturas:facturas.slice(0,500).map(f=>({numero:f.numeroFactura??`Factura #${f.facturaId}`,moneda:f.moneda?.trim()||"SIN MONEDA",total:f.total,cobrado:f.cobrado,anticipado:f.anticipado,pendiente:new Decimal(f.total).minus(f.cobrado).minus(f.anticipado).toFixed(2)})) }, { headers: { "Cache-Control": "private, no-store" } });
     const headers = ["Moneda", "Facturas únicas", "Facturado", "Cobros ordinarios", "Anticipos aplicados", "Saldo pendiente", "Alcance"];
     const rows = totales.map(t => [t.moneda, String(t.facturas), t.total, t.cobrado, t.anticipado, t.pendiente, nota]);
     let buffer: Buffer;

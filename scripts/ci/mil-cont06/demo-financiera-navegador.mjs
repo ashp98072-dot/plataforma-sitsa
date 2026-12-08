@@ -16,7 +16,7 @@ try {
  await page.goto(`${base}/e/qa/reportes/viajes`,{waitUntil:'load',timeout:120000});
  await page.waitForLoadState('networkidle',{timeout:90000});
  const panel=page.getByRole('region',{name:'Finanzas de viajes'});await panel.waitFor();
- await panel.getByLabel('Entidad fiscal').fill('5');await panel.getByRole('button',{name:'Consultar'}).click();
+ await panel.getByLabel('Entidad fiscal').selectOption('5');await panel.getByRole('button',{name:'Consultar'}).click();
  const fila=panel.getByRole('row').filter({hasText:'GTQ'}); await fila.waitFor();
  assert.deepEqual(await fila.locator('td').allTextContents(),['GTQ','1','1000.00','300.00','400.00','300.00']);
  mkdirSync('artifacts/mil-cont07a-tms15',{recursive:true});await panel.scrollIntoViewIfNeeded();
@@ -27,10 +27,11 @@ try {
  await page.goto(`${base}/e/qa/contabilidad/cxc`,{waitUntil:'load',timeout:120000});await page.waitForLoadState('networkidle',{timeout:90000});
  await page.getByLabel('Entidad').selectOption('5');await page.getByRole('button',{name:'Anticipos sintéticos'}).click();
  await page.getByLabel('Motivo de reversión').fill('Reversión autorizada de demostración sintética');
+ page.once('dialog',dialog=>dialog.accept());
  await page.getByRole('row').filter({hasText:`#${demo.facturaId}`}).getByRole('button',{name:'Revertir'}).click();
  await page.getByRole('row').filter({hasText:`#${demo.facturaId}`}).getByText('Reversado',{exact:true}).first().waitFor();
  await page.goto(`${base}/e/qa/reportes/viajes`,{waitUntil:'load',timeout:120000});await page.waitForLoadState('networkidle',{timeout:90000});
- await panel.getByLabel('Entidad fiscal').fill('5');
+ await panel.getByLabel('Entidad fiscal').selectOption('5');
  await panel.getByRole('button',{name:'Consultar'}).click();
  await page.waitForFunction(()=>{const p=document.querySelector('[aria-label="Finanzas de viajes"]');return p?.textContent?.includes('700.00')});
  assert.deepEqual(await fila.locator('td').allTextContents(),['GTQ','1','1000.00','300.00','0.00','700.00']);

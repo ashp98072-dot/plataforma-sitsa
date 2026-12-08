@@ -27,7 +27,16 @@ it("utiliza exclusivamente el actor autenticado y devuelve el resumen completo",
   const res = await GET(new Request("http://localhost/x?entidad=5&usuarioId=999&page=2"), ctx);
   expect(res.status).toBe(200);
   expect(await res.json()).toMatchObject({ entidad: 5, totales: total, nota: expect.stringContaining("no son necesariamente aditivos") });
-  expect(consultarFinanzasPlanes).toHaveBeenCalledWith(1, [], 5, { usuarioId: 9, usuario: "actor" }, expect.any(Function));
+  expect(consultarFinanzasPlanes).toHaveBeenCalledWith(1, [], 5, { usuarioId: 9, usuario: "actor" }, expect.any(Function), expect.any(Function));
+});
+
+it("devuelve el detalle autorizado sin calcular saldos con flotantes", async () => {
+  vi.mocked(consultarFinanzasPlanes).mockImplementationOnce(async (_empresa,_planes,_entidad,_actor,_seleccionar,recibir) => {
+    recibir?.([{empresaId:1,entidadId:5,facturaId:10,numeroFactura:"DEMO",moneda:"GTQ",total:"1000.00",cobrado:"300.00",anticipado:"400.00"}]);
+    return total;
+  });
+  const res=await GET(new Request("http://localhost/x?entidad=5"),ctx);
+  expect((await res.json()).facturas).toEqual([{numero:"DEMO",moneda:"GTQ",total:"1000.00",cobrado:"300.00",anticipado:"400.00",pendiente:"300.00"}]);
 });
 
 it("exige el permiso de exportación y usa la misma lectura fiscal para Excel y PDF", async () => {

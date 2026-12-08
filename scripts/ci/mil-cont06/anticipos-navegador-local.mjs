@@ -23,7 +23,7 @@ try{
  const c=await browser.newContext();c.setDefaultTimeout(30000);assert.equal((await c.request.post('http://127.0.0.1:3159/api/auth/login',{data:{username,password},timeout:90000})).status(),200);
  p=await c.newPage();await p.goto('http://127.0.0.1:3159/e/qa/contabilidad/cxc',{waitUntil:'domcontentloaded',timeout:120000});
  await p.getByLabel('Entidad').selectOption('5');await p.getByRole('button',{name:'Anticipos sintéticos'}).click();
- await p.getByLabel('Id del cliente').fill('1');await p.getByLabel('Fecha',{exact:true}).fill('2026-01-02');await p.getByLabel('Moneda').selectOption('GTQ');await p.getByLabel('Monto',{exact:true}).fill('7.25');
+ await p.getByLabel('Cliente',{exact:true}).selectOption('1');await p.getByLabel('Fecha',{exact:true}).fill('2026-01-02');await p.getByLabel('Moneda',{exact:true}).selectOption('GTQ');await p.getByLabel('Monto',{exact:true}).fill('7.25');
  const ref=`VIS-${randomUUID()}`;await p.getByLabel('Referencia',{exact:true}).fill(ref);
  let terminarInterceptacion;const interceptada=new Promise(resolve=>{terminarInterceptacion=resolve;});
  await p.route('**/anticipos-lab?*',async route=>{if(route.request().method()!=='POST')return route.continue();let estado=0;try{const r=await route.fetch();estado=r.status();}catch{/* La prueba debe fallar si el servidor no confirmó. */}await route.abort('failed');terminarInterceptacion(estado);},{times:1});
@@ -31,10 +31,10 @@ try{
  await p.reload({waitUntil:'domcontentloaded'});await p.getByLabel('Entidad').selectOption('5');await p.getByRole('button',{name:'Anticipos sintéticos'}).click();await p.getByRole('button',{name:'Recuperar solicitud'}).click();
  await p.getByRole('status').waitFor();await p.getByRole('row').filter({hasText:ref}).getByText('7.25').first().waitFor();
  const [rows]=await db.execute('SELECT id FROM fact_anticipo_lab WHERE empresa_id=1 AND entidad_id=5 AND referencia=?',[ref]);assert.equal(rows.length,1);
- const anticipo=rows[0].id;await p.getByLabel('Seleccionar anticipo').selectOption(String(anticipo));await p.getByLabel('Id de factura').fill(String(factura));await p.getByLabel('Fecha de aplicación').fill('2026-01-03');await p.getByLabel('Importe a aplicar').fill('5.25');await p.getByRole('button',{name:'Aplicar anticipo'}).click();
+ const anticipo=rows[0].id;await p.getByLabel('Seleccionar anticipo').selectOption(String(anticipo));await p.getByLabel('Factura',{exact:true}).selectOption(String(factura));await p.getByLabel('Fecha de aplicación').fill('2026-01-03');await p.getByLabel('Importe a aplicar').fill('5.25');await p.getByRole('button',{name:'Aplicar anticipo'}).click();
  await p.getByRole('row').filter({hasText:`#${factura}`}).getByText('GTQ 5.25').waitFor();
  const linea=p.getByRole('row').filter({hasText:ref});await linea.getByText('2.00',{exact:true}).waitFor();
- await p.getByLabel('Motivo de reversión').fill('Reversión de prueba');await p.getByRole('row').filter({hasText:`#${factura}`}).getByRole('button',{name:'Revertir'}).click();
+ await p.getByLabel('Motivo de reversión').fill('Reversión de prueba');p.once('dialog',dialog=>dialog.accept());await p.getByRole('row').filter({hasText:`#${factura}`}).getByRole('button',{name:'Revertir'}).click();
  await p.getByRole('row').filter({hasText:`#${factura}`}).getByText('Reversado',{exact:true}).waitFor();await linea.getByText('7.25',{exact:true}).first().waitFor();
  mkdirSync('artifacts/mil-cont07a',{recursive:true});await p.screenshot({path:'artifacts/mil-cont07a/anticipo-recuperado.png',fullPage:true});
  console.log('Registro recuperado, aplicación y reversión comprobados visualmente en el laboratorio.');

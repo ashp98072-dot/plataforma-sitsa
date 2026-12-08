@@ -1,8 +1,9 @@
 import { NextResponse } from 'next/server';
 import { requireTenantCxc } from '@/lib/tenant';
 import { ambitoDesdeRequest, errorAmbito } from '@/lib/contabilidad/ambito';
-import { ErrorCobro } from '@/lib/facturacion/cobros';
-import { listarAnticiposLab, registrarAnticipoLab } from '@/lib/facturacion/anticipos-lab';
+import { ErrorCobro, transaccionCobro } from '@/lib/facturacion/cobros';
+import { exigirAccesoTx, listarAnticiposLab, registrarAnticipoLab } from '@/lib/facturacion/anticipos-lab';
+import type { RowDataPacket } from 'mysql2/promise';
 import {aplicarAnticipoLab,reversarAplicacionAnticipoLab} from '@/lib/facturacion/aplicaciones-anticipo-lab';
 
 const headers={'Cache-Control':'private, no-store'};
@@ -13,7 +14,18 @@ function error(e:unknown){
 }
 export async function GET(req:Request,ctx:{params:Promise<{slug:string}>}){
   const g=await requireTenantCxc((await ctx.params).slug,'cxc_cobros','ver');if(g.error)return g.error;
-  try {const a=ambitoDesdeRequest(req,g.session);return NextResponse.json({anticipos:await listarAnticiposLab({empresaId:g.empresa.id,usuarioId:g.session.id,usuario:g.session.username},a.entidadId)},{headers});}catch(e){return error(e);}
+  try {const a=ambitoDesdeRequest(req,g.session),actor={empresaId:g.empresa.id,usuarioId:g.session.id,usuario:g.session.username};
+    if(new URL(req.url).searchParams.get('opciones')==='1') {
+      const datos=await transaccionCobro(async c=>{
+        const [libros]=await c.query<RowDataPacket[]>('SELECT id FROM cont_entidades WHERE empresa_id=? AND id=? AND activa=1 FOR UPDATE',[actor.empresaId,a.entidadId]);
+        if(libros.length!==1)throw new ErrorCobro('Entidad no disponible.',404,'ENTIDAD_NO_DISPONIBLE');
+        await exigirAccesoTx(c,actor,a.entidadId,false);
+        const [clientes]=await c.query<RowDataPacket[]>('SELECT id,nombre FROM clientes WHERE empresa_id=? ORDER BY nombre,id LIMIT 501',[actor.empresaId]);
+        const [facturas]=await c.query<RowDataPacket[]>("SELECT id,cliente_id,numero_factura,moneda FROM fact_facturas WHERE empresa_id=? AND entidad_id=? AND estado_admin='Emitida' ORDER BY id DESC LIMIT 501",[actor.empresaId,a.entidadId]);
+        return {clientes:clientes.slice(0,500),facturas:facturas.slice(0,500),limitado:clientes.length>500||facturas.length>500};});
+      return NextResponse.json(datos,{headers});
+    }
+    return NextResponse.json({anticipos:await listarAnticiposLab(actor,a.entidadId)},{headers});}catch(e){return error(e);}
 }
 export async function POST(req:Request,ctx:{params:Promise<{slug:string}>}){
   const g=await requireTenantCxc((await ctx.params).slug,'cxc_cobros','editar');if(g.error)return g.error;
