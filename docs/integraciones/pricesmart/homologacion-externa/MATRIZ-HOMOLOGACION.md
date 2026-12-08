@@ -59,10 +59,24 @@ D13 (entrega confirmada) **no impide** coordinar la reunión inicial ni preparar
 | D09 — cancelación | Ambos | PROPUESTO | N3 |
 | **D13 — entrega confirmada** | Ambos | **PENDIENTE: ningún campo ni estado afirma entrega aceptada** | **N4** |
 | KMS/HSM revisado | Novalvion | NO SELECCIONADO | N2 |
-| **H29 — saturación de conexiones MariaDB (API-16)** | Novalvion | **Causa corregida (pool único por proceso); recuperación funcional Windows APROBADA; ESTABILIDAD PROLONGADA PENDIENTE; fugas F1 (Flota) y F2 (TMS) CORREGIDAS con autorización (IMPLEMENTADO + VERIFICADO TÉCNICAMENTE con conexiones simuladas; no probado contra MariaDB real ni aprobado para producción); causa del 500 de CB2/Consumos DESCONOCIDA y PENDIENTE (no se asume esquema)** (`contrato-recibido/API-16-H29-*.md`) | **N2** (exposición externa y homologación ejecutable) |
+| **H29 — saturación de conexiones MariaDB (API-16)** | Novalvion | **Causa corregida (pool único por proceso); recuperación funcional Windows APROBADA; ESTABILIDAD PROLONGADA PENDIENTE; fugas F1 (Flota) y F2 (TMS) CORREGIDAS con autorización (IMPLEMENTADO + VERIFICADO TÉCNICAMENTE con conexiones simuladas; no probado contra MariaDB real ni aprobado para producción); causa del 500 de CB2/Consumos IDENTIFICADA (F3, `return` sin `await`; no es esquema) y NO corregida: F3–F5 abiertos a la espera de autorización; F1/F2 probados también contra MariaDB real (helper)** (`contrato-recibido/API-16-H29-*.md`) | **N2** (exposición externa y homologación ejecutable) |
 | Instancia Oracle `pricesmart-sandbox` (reportada por el propietario) | Propietario | **existe según el propietario; sin verificar por Claude** | N1 |
 | Dominio, TLS público y allowlist de IP de PriceSmart | Propietario / PriceSmart | NO EXISTE | N2 |
 | Aprobación humana de `evaluateSandboxExposure` y autorización expresa de despliegue | Propietario | PENDIENTE | N2 |
 
 ## 5. Criterio de salida de la homologación (propuesto, sin aprobación de PriceSmart)
 N3 se cierra cuando todas las filas de la sección 1 están ejecutadas por PriceSmart con el resultado esperado y D02/D06/D07/D08/D09 están ratificadas por escrito. Mientras D13 siga pendiente, la homologación solo puede cerrar la **recepción de órdenes y la consulta de estado**, no la confirmación de entregas ni los KPI de entrega aceptada; N4 queda bloqueado.
+
+## 6. Cobertura de los puntos de homologación de API-17 (sin definiciones nuevas)
+| Punto | Estado | Dónde |
+|---|---|---|
+| Contrato OpenAPI | VERIFICADO TÉCNICAMENTE (reflejo del contrato **recibido**; lo no confirmado por PriceSmart no se inventa) | `openapi.pricesmart.json` |
+| Colección Postman + Newman | VERIFICADO TÉCNICAMENTE en CI (copia temporal de laboratorio con firma HMAC propia; nunca en el sandbox externo) | `postman_collection.pricesmart.json`, `newman-lab.mjs` |
+| Credenciales específicas de homologación | PREPARADO (aprovisionamiento API-26 en esquema aparte; cuentas de mínimo privilegio); **emisión real y mecanismo de autenticación externo: D02 PENDIENTE** | `README.md` de esta carpeta, `SANDBOX-ORACLE-ARM64.md` §6 |
+| Aislamiento entre clubes y empresas | VERIFICADO TÉCNICAMENTE (H-05b, H-20, H-21) | HX.2 + E2E |
+| **Aislamiento entre países** | **NO DEFINIDO**: el contrato recibido no tiene el concepto «país» en la API; el catálogo oficial de clubes, país y empresa autorizada es una pregunta pendiente a PriceSmart (`contrato-recibido/README.md`, punto 3). No se implementa ni se supone | pendiente PriceSmart |
+| Recepción idempotente | VERIFICADO TÉCNICAMENTE (H-02, H-03; reenvíos concurrentes en `carga-acotada`) | E2E |
+| Consulta periódica de estados | La consulta la hace **PriceSmart** con `GET /orders/{orderId}` (H-04, H-25, H-26). Frecuencia, ventana y política de reintento del cliente: **no confirmadas por PriceSmart** (sin definir) | E2E; pregunta pendiente |
+| Errores, reintentos y concurrencia | Errores H-08…H-23 y límite de tasa 429 VERIFICADOS TÉCNICAMENTE; concurrencia en `carga-acotada` y `conexiones*`; política de reintentos externa: pendiente de PriceSmart | E2E |
+| Bloqueo de aceptación oficial mientras D13 siga pendiente | **VIGENTE**: sin D13 no hay aceptación oficial ni entrega confirmada (`confirmsDelivery:false`); el KPI no calcula cumplimiento sin ese dato | filas D13 de §4; `KPI-API-DISENO.md` |
+

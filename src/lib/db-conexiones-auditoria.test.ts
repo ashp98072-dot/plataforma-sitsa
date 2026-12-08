@@ -94,6 +94,37 @@ const REVISADOS: Record<string, string> = {
 /** HALLAZGOS ABIERTOS (fugas reales NO corregidas; requieren autorización según CLAUDE.md §2). F1 y F2 fueron corregidos (H29): la lista queda vacía. Ver API-16-H29-AUDITORIA-CONEXIONES.md. */
 const ABIERTOS: Record<string, string> = {};
 
+/** H29 (F3–F5): `return <llamada(conn)>` SIN `await` dentro de un `try` cuyo `finally` libera `conn`: el `finally` corre ANTES de que la llamada termine y sus consultas se ejecutan con la conexión ya devuelta al pool (en el sandbox lanza «Conexión sandbox liberada.»; en un pool normal puede compartir la sesión con otra petición). Clave: archivo :: texto de la sentencia. */
+function retornosSinAwait(): string[] {
+  const out: string[] = [];
+  for (const f of archivos("src")) {
+    const sf = ts.createSourceFile(f, readFileSync(f, "utf8"), ts.ScriptTarget.Latest, true); const rel = f.split(path.sep).join("/");
+    const visitar = (n: ts.Node) => {
+      if (ts.isTryStatement(n) && n.finallyBlock) {
+        const m = /(\w+)\.(release|destroy)\(\)/.exec(n.finallyBlock.getText());
+        if (m) {
+          const v = m[1];
+          const rec = (x: ts.Node) => {
+            if (ts.isFunctionLike(x)) return;
+            if (ts.isReturnStatement(x) && x.expression && !ts.isAwaitExpression(x.expression) && ts.isCallExpression(x.expression) && new RegExp(`\\b${v}\\b`).test(x.expression.getText())) out.push(`${rel} :: ${x.getText().replace(/\s+/g, " ").slice(0, 80)}`);
+            ts.forEachChild(x, rec);
+          };
+          rec(n.tryBlock);
+        }
+      }
+      ts.forEachChild(n, visitar);
+    };
+    visitar(sf);
+  }
+  return out.sort();
+}
+/** Hallazgos CONOCIDOS y NO corregidos (módulo CB2/Flota ajeno al alcance autorizado). Corregir = añadir `await` y retirar la entrada. Ver API-16-H29-AUDITORIA-CONEXIONES.md. */
+const RETORNOS_ABIERTOS: Record<string, string> = {
+  "src/lib/flota/cb2/service.ts :: return consultarConsumos(c, empresa, limite, despues, filtros);": "F3: causa CONFIRMADA del HTTP 500 de CB2/Consumos en el sandbox («Conexión sandbox liberada.»)",
+  "src/lib/flota/cb2/service.ts :: return revisarNombresTx(c,empresa,datos.map(d=>String(d.textos?.piloto??\"\")),awa": "F4: nombresImportacion (misma clase)",
+  "src/lib/flota/identidad-fisica.ts :: return rows(c,\"SELECT f.id,f.placa_comparable,f.estado FROM flota_identidades_fi": "F5: consultarIdentidadFisica sin id (misma clase)",
+};
+
 describe("H29 auditoría de adquisición/liberación de conexiones (AST)", () => {
   const sitios = analizar();
   it("el análisis cubre todos los getConnection() de src (cientos), no una muestra", () => { expect(sitios.length).toBeGreaterThan(190); expect(sitios.filter((s) => s.clase === "FINALLY" || s.clase === "ADYACENTE").length).toBeGreaterThan(180); });
@@ -106,4 +137,9 @@ describe("H29 auditoría de adquisición/liberación de conexiones (AST)", () =>
     expect(Object.keys(REVISADOS).filter((k) => !ids.has(k))).toEqual([]); expect(Object.keys(ABIERTOS).filter((k) => !ids.has(k))).toEqual([]);
   });
   it("todo getConnection() está también cubierto por la comprobación de un único constructor de pools (db.ts)", () => { expect(Object.keys(ABIERTOS)).toHaveLength(0); });
+  it("ningún `return llamada(conn)` sin await dentro de try/finally que libera conn, salvo los hallazgos conocidos F3–F5 (use-after-release)", () => {
+    const hallados = retornosSinAwait();
+    expect(hallados.filter((k) => !(k in RETORNOS_ABIERTOS)), "return sin await nuevo: añade `await`").toEqual([]);
+    expect(Object.keys(RETORNOS_ABIERTOS).filter((k) => !hallados.includes(k)), "entrada obsoleta: si se corrigió, retírala").toEqual([]);
+  });
 });

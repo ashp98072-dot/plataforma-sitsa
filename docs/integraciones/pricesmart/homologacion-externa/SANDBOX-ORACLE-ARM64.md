@@ -50,5 +50,21 @@ Con 1 OCPU y 6 GB, `max-connections=40` (`infra/pricesmart-sandbox/mariadb.cnf`)
 ## 6. Autenticación y exposición (D02)
 D02 sigue **pendiente**. La firma de laboratorio (`x-lab-evidence`, HMAC con la clave del run) existe solo para el laboratorio local y para la copia temporal que usa Newman en las pruebas; **nunca** se usa ni se configura en este sandbox ni en cualquier exposición externa. Sin un verificador externo ratificado (`verifier.kind=EXTERNAL`), `evaluateSandboxExposure` no autoriza la exposición y 443 permanece cerrado; la instancia solo puede quedar en `DISABLED` y sin acceso de PriceSmart.
 
-## 7. Lo que este documento no hace
+## 7. Cobertura de la preparación solicitada (API-17) — estado por requisito
+Estado: **PREPARADO y VERIFICADO TÉCNICAMENTE en CI; NADA ejecutado en la instancia real** (lo ejecuta Walter, F0 solo lectura). «Pendiente VM» = solo comprobable en la instancia Oracle.
+| Requisito | Dónde está | Evidencia hoy | Pendiente VM |
+|---|---|---|---|
+| Recursos disponibles | `ORACLE-VERIFICACION-WINDOWS.md` A3/A7 (RAM ≥ 3500 MB, disco ≥ 15000 MB, swap 2048 recomendado con 6 GB) | `preflight` del instalador (CI) | medir en la VM; confirmar en la consola que sigue dentro de Always Free |
+| Compatibilidad ARM64 | instalador y `verificar` con binarios ARM64 (Node 22 SHA-256 fijado, MariaDB 11.8.9 oficial) | workflow del instalador: x86-64 **y ARM64 nativo** en verde | V1: `aarch64` / Neoverse-N1 |
+| Instalación reproducible de Next.js y MariaDB | `instalar.sh` (`next build` con heap de V8 acotado, `app.sha`, `versiones.env`) y `provision.mjs` | idempotencia y reinstalación verificadas en CI (`app.sha`) | primera instalación real con SHA aprobado; **medir la compilación con 1 OCPU/6 GB** (`medida-next-build.txt`) |
+| HTTPS | `nginx.conf` (TLS 1.2/1.3, 3 rutas, allowlist) | `verify-exposure` (30 reglas) | dominio y certificado públicos (F4; hoy TLS provisional) |
+| Firewall y aislamiento de BD | `nftables.conf`, `isolation.json`, MariaDB solo en loopback, cuentas `app`/`worker`/`monitor` | `provision.mjs` P1–P15 con MariaDB real; convivencia con iptables de Oracle | V3: puertos vistos desde Internet; Security List/NSG de Oracle |
+| Servicios persistentes | unidades systemd endurecidas (`infra/pricesmart-sandbox/systemd`, `host/systemd`) | reinicio simulado y `postcheck` | **reinicio real** (V4) |
+| Monitoreo | `host/monitoreo.mjs` (cuenta `monitor`) | prueba en CI | alertas/cron en la VM |
+| Respaldos | `backup.sh` cifrado con `age`, exportación de solo lectura, `verificar-respaldo` | desastre y recuperación en CI | clave del propietario; primer respaldo y restauración reales (F2) |
+| Procedimiento de recuperación | `ORACLE-VERIFICACION-WINDOWS.md` «Respaldo, recuperación y reversión»; `desbloquear-firewall` por consola serie | evidencia `firewall-*` en CI | probar la consola de emergencia (A8) ANTES de F1 |
+| Instrucciones PowerShell 5.1 para Walter | `ORACLE-VERIFICACION-WINDOWS.md` (Parte A solo lectura; Parte B con autorización) | revisadas sin `&&`, `||` ni `?.` | ejecución por Walter |
+**Límite de capacidad (relevante para el dimensionamiento):** la instancia es de 1 OCPU y 6 GB; es un entorno de homologación y pruebas, **no** de producción definitiva. Las cifras del plan de capacidad (`PLAN-CAPACIDAD-VPS.md`) no se extrapolan a esta instancia.
+
+## 8. Lo que este documento no hace
 No contrata, no provisiona, no abre puertos, no registra DNS y no habilita el runtime. Todo eso requiere autorización expresa del propietario.

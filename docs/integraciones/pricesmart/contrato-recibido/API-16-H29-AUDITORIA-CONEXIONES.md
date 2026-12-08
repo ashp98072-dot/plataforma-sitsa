@@ -31,6 +31,19 @@ Con **un solo pool de 15** por proceso (H29) estas fugas eran MÁS graves que an
 
 **Pruebas** (fallan con el código anterior: F1 7 de 12, F2 6 de 9): `db-candado.test.ts` (helper, incluido tiempo agotado y 200 ciclos concurrentes con pool de 8), `flota/servicios/route-conexiones-candado.test.ts` y `tms/planes/route-conexiones-candado.test.ts` (fallos de `GET_LOCK`, `RELEASE_LOCK` —excepción/0/NULL—, segunda adquisición, error SQL posterior, duplicado, y 30–40 solicitudes concurrentes con pool acotado y fallos intermitentes: al final 0 conexiones en uso y pico ≤ límite). Son pruebas con conexiones simuladas: **no** prueban contra MariaDB real.
 
+## Hallazgos F3–F5 — `return` sin `await` (use-after-release), ABIERTOS
+Descubiertos al diagnosticar el HTTP 500 de CB2/Consumos (autorizado solo como diagnóstico). **No corregidos** (CB2/Flota; «no modificar funcionalidades de CB2 sin autorización adicional»). Patrón: `try { …; return funcion(conn, …) } finally { conn.release() }` — sin `await`, el `finally` libera la conexión antes de que la función termine y esta sigue consultando con una conexión ya devuelta al pool.
+| Id | Sitio | Efecto |
+|---|---|---|
+| **F3** | `src/lib/flota/cb2/service.ts` `consultar()` (tipo `consumos`) | Causa CONFIRMADA del 500 de `GET …/flota/combustible/cb2/consumos` en el sandbox (`Conexión sandbox liberada.`). En un pool normal: consultas sobre una conexión ya reutilizable por otra petición |
+| **F4** | `service.ts` `nombresImportacion()` | Misma clase (`return revisarNombresTx(c, …)`) |
+| **F5** | `src/lib/flota/identidad-fisica.ts` `consultarIdentidadFisica()` sin `id` | Misma clase (`return rows(c, …)`) |
+Corrección propuesta (NO aplicada): `return await …` en los tres. Detección permanente: la prueba `db-conexiones-auditoria.test.ts` busca por AST todo `return llamada(conn)` sin `await` en un `try` con `finally` que libera `conn`; hoy solo permite estos tres (lista `RETORNOS_ABIERTOS`) y falla ante cualquier otro nuevo o si uno se corrige sin retirarlo. Esta clase de defecto NO la detecta el análisis de adquisición/liberación (el `finally` sí libera).
+Diagnóstico seguro incorporado (solo registro; la respuesta HTTP no cambia): `src/lib/flota/cb2/error-seguro.ts` registra nombre, código, errno, sqlState, mensaje de ESQUEMA (columna/tabla) o mensaje estático de la envoltura sandbox, y pila sin rutas ni `node_modules`; nunca valores, parámetros, cuerpo ni mensajes SQL con datos.
+
+## Prueba contra MariaDB real (F1/F2)
+`scripts/ci/pricesmart-demo/conexiones-candado.e2e.ts` (CI, MariaDB 11.8.9): CD.1 liberación acreditada; CD.2 contención; CD.3 `RELEASE_LOCK` fallido → destroy (la sesión desaparece del servidor, el servidor libera el candado, no vuelve al pool, el pool abre otra sesión); CD.4 `GET_LOCK` fallido → destroy; CD.5 segunda adquisición con cola llena; CD.6 150 tareas sobre un pool de 4 (21 destruidas, 3 conexiones libres al final, nunca dos titulares). SHA `3b445f5` y `8d3e918`: workflow E2E en verde. **Alcance:** prueba el helper `db-candado.ts` con un pool real; las rutas HTTP de Flota/TMS siguen cubiertas por pruebas con conexiones simuladas (el esquema del laboratorio es incompleto para esas rutas; ver causa raíz).
+
 ## Coordinación con la rama de Milenium (Codex)
 - Archivos tocados por F1/F2: `src/lib/db-candado.ts` (+ test), `src/app/api/empresas/[slug]/flota/servicios/route.ts`, `src/app/api/empresas/[slug]/tms/planes/route.ts`, dos tests `route-conexiones-candado.test.ts`, `src/lib/db-conexiones-auditoria.test.ts` y estos documentos. Solo se tocaron las zonas de adquisición/liberación de conexión.
 - Si la rama de Milenium modifica esas mismas rutas, conservar el `try/finally` con `liberarCandado` y la envoltura de la segunda adquisición al resolver el conflicto; no volver a `lockConn.release()` directo tras `RELEASE_LOCK`.
