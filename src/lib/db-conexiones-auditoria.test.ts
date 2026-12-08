@@ -89,7 +89,11 @@ const REVISADOS: Record<string, string> = {
   "src/lib/rrhh/vacaciones-sync-estado.ts :: const conn = await getPool().getConnection(); #1": "finally: libera el lock y hace destroy o release (`destruida` solo tras destroy)",
   "src/app/api/empresas/[slug]/tms/planes/route.ts :: const lockConn = recursosNuevoPlan.length ? await getPool().getConnection() : nu #1": "la segunda adquisición libera lockConn en su catch; después el finally libera ambas conexiones",
   "src/app/api/empresas/[slug]/tms/planes/route.ts :: const conn = await getPool().getConnection().catch((error: unknown) => { // La c #1": "si la adquisición falla se libera lockConn; si tiene éxito, el finally libera conn",
+  "src/app/api/empresas/[slug]/tms/planes/route.ts :: const conn = await getPool().getConnection(); #2": "PATCH: finally invoca liberarCandado incondicionalmente; devuelve la conexión o la destruye según el resultado",
   "src/lib/db-candado.ts :: conn = await pool.getConnection(); #1": "GET_LOCK fallido destruye; sin candado devuelve; con candado transfiere al llamador que libera en finally",
+  "src/lib/tms/edicion-rapida-guardar.ts :: const conn = await getPool().getConnection(); #1": "finally incondicional llama liberarCandado con estado acreditado o incierto",
+  "src/lib/tms/programacion-import.ts :: const lockConn = await getPool().getConnection(); #1": "finally incondicional llama liberarCandado con estado acreditado o incierto",
+  "src/lib/tms/programacion-lote.ts :: const lockConn = await getPool().getConnection(); #1": "finally incondicional llama liberarCandado con estado acreditado o incierto",
 };
 /** HALLAZGOS ABIERTOS (fugas reales, NO corregidas: otros módulos; requieren autorización según CLAUDE.md §2). Ver API-16-H29-AUDITORIA-CONEXIONES.md. */
 const ABIERTOS: Record<string, string> = {

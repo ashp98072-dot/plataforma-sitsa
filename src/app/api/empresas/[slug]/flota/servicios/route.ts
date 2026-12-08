@@ -57,8 +57,8 @@ async function compraDuplicadaReciente(opts: {
     );
     return rows[0] ?? null;
   } catch {
-    // Sin columna creado_at aún: no deduplicar por contenido (evitar bloquear compras legítimas).
-    return null;
+    // Sin una lectura válida no se puede demostrar que la compra sea nueva.
+    throw new Error("No se pudo comprobar la compra existente.");
   }
 }
 
@@ -344,14 +344,28 @@ export async function POST(req: Request, ctx: Ctx) {
   try {
   if (esCompra && lockKey) {
     lockConn = await adquirirCandado(getPool(), lockKey, 8);
-    const dup = await compraDuplicadaReciente({
-      empresaId: guard.empresa.id,
-      vehiculoId: d.vehiculoId,
-      costo: d.costo,
-      descripcion: desc,
-      fechaServicio,
-      idempotencyKey,
-    });
+    if (!lockConn) {
+      return NextResponse.json(
+        { error: "No se pudo comprobar si esta compra ya fue registrada. Espera un momento y vuelve a intentarlo." },
+        { status: 503 },
+      );
+    }
+    let dup: RowDataPacket | null;
+    try {
+      dup = await compraDuplicadaReciente({
+        empresaId: guard.empresa.id,
+        vehiculoId: d.vehiculoId,
+        costo: d.costo,
+        descripcion: desc,
+        fechaServicio,
+        idempotencyKey,
+      });
+    } catch {
+      return NextResponse.json(
+        { error: "No se pudo comprobar si esta compra ya fue registrada. Espera un momento y vuelve a intentarlo." },
+        { status: 503 },
+      );
+    }
     if (dup) {
       return NextResponse.json({
         id: Number(dup.id),

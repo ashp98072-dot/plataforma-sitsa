@@ -2104,6 +2104,7 @@ export async function PATCH(req: Request, ctx: Ctx) {
   // OPS-3.3: bandera para liberar el GET_LOCK de traslapes (si se llegó a
   // adquirir) en el `finally` de abajo — ver el bloque VIAT-2 más adelante.
   let lockTraslapeAdquirido = false;
+  let lockTraslapePatchIncierto = false;
   try {
     await conn.beginTransaction();
     // La prelectura solo decide si hace falta el candado; la lectura autoritativa
@@ -2119,6 +2120,7 @@ export async function PATCH(req: Request, ctx: Ctx) {
       const [lockCuadrilla] = await conn.query<RowDataPacket[]>("SELECT GET_LOCK(?, 8) AS l", [`tms_traslape_${empresaId}`]);
       lockTraslapeAdquirido = Number(lockCuadrilla[0]?.l) === 1;
     } catch {
+      lockTraslapePatchIncierto = true;
       lockTraslapeAdquirido = false;
     }
     if (necesitaCandado && !lockTraslapeAdquirido) throw new CuadrillaError("No se pudo validar la disponibilidad de recursos porque hay otra operación en curso. Intenta de nuevo.", 409);
@@ -2186,6 +2188,7 @@ export async function PATCH(req: Request, ctx: Ctx) {
             [`tms_traslape_${empresaId}`],
           );
         } catch {
+          lockTraslapePatchIncierto = true;
           lockRows = [];
         }
         lockTraslapeAdquirido = lockTraslapeAdquirido || Number(lockRows[0]?.l) === 1;
@@ -2479,14 +2482,9 @@ export async function PATCH(req: Request, ctx: Ctx) {
     // vuelve al pool sin liberarlo, el lock queda retenido por esa sesión
     // y podría bloquear indefinidamente futuros traslapes de esta empresa
     // en cuanto esa conexión se reutilice para otra solicitud.
-    if (lockTraslapeAdquirido) {
-      try {
-        await conn.query("SELECT RELEASE_LOCK(?) AS l", [`tms_traslape_${empresaId}`]);
-      } catch {
-        /* ok */
-      }
-    }
-    conn.release();
+    await liberarCandado(conn, `tms_traslape_${empresaId}`, {
+      adquirido: lockTraslapeAdquirido, incierto: lockTraslapePatchIncierto,
+    });
   }
 
   // FONDOS DIARIOS — viaje y viáticos ya confirmados: se sincronizan las solicitudes de fondos del día (nuevo y anterior grupo) en una transacción propia, idempotente y con

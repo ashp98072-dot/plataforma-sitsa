@@ -27,11 +27,11 @@ No se deben inventar pólizas ni reglas de conversión.
 
 ## Conexiones y notificaciones
 
-F1 conserva la política previa de continuar la compra si no se obtiene el
-candado: la deduplicación no tiene exclusión mutua garantizada en ese caso.
-La prueba de dos conexiones acredita el candado de MariaDB, no el recorrido
-concurrente de F1. Cambiar esa política requiere una decisión explícita sobre
-el comportamiento operativo y pruebas del flujo.
+La continuación de 07A.3B.20 cambió explícitamente la política de F1:
+sin candado o sin lectura de duplicados la operación responde 503 y solicita
+un reintento. La prueba del handler usa MariaDB real y solicitudes
+concurrentes, con identidad y acceso al vehículo simulados. Consultar la
+matriz `candados-07a3b20.md` para los demás usos pendientes.
 
 Los registros históricos `logs-visual/83b49d7ab8ef4571bc02325fb4d5960a.stderr.log`
 y `logs-visual/cbaa10b514c34fbabe1c0ffec1fdb5b8.stderr.log` muestran

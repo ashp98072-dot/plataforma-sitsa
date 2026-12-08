@@ -2,6 +2,7 @@ import { resolverUnidadTmsTx } from "@/lib/tms/unidad-canonica";
 
 import type { ResultSetHeader, RowDataPacket } from "mysql2";
 import { getPool, query } from "@/lib/db";
+import { liberarCandado } from "@/lib/db-candado";
 import { registrarAuditoriaTx } from "@/lib/auditoria";
 import { listarDisponibilidadVehiculos } from "@/lib/operaciones/disponibilidad";
 import { asegurarCodigoPlanUnico } from "@/lib/tms/codigo-plan";
@@ -819,6 +820,7 @@ export async function confirmarImportacionProgramacion(
   const lockKey = `tms_traslape_${empresaId}`;
   const lockConn = await getPool().getConnection();
   let lockAdquirido = false;
+  let lockIncierto = false;
   try {
     let lockRows: RowDataPacket[] = [];
     try {
@@ -827,6 +829,7 @@ export async function confirmarImportacionProgramacion(
         [lockKey, LOCK_TIMEOUT_SEGUNDOS],
       );
     } catch {
+      lockIncierto = true;
       lockRows = [];
     }
     lockAdquirido = Number(lockRows[0]?.l) === 1;
@@ -1035,13 +1038,6 @@ export async function confirmarImportacionProgramacion(
 
     return { resultado: "exitoso", filasTotales: filas.length, filasImportadas: planIds.length, planIds };
   } finally {
-    if (lockAdquirido) {
-      try {
-        await lockConn.query("SELECT RELEASE_LOCK(?) AS l", [lockKey]);
-      } catch {
-        /* ok */
-      }
-    }
-    lockConn.release();
+    await liberarCandado(lockConn, lockKey, { adquirido: lockAdquirido, incierto: lockIncierto });
   }
 }
