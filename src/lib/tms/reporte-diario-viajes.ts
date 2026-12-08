@@ -23,6 +23,12 @@ export const HEADERS_REPORTE_DIARIO = [
   "Piloto", "Auxiliar 1", "Auxiliar 2", "Estado", "Tarifa comercial / valor del viaje",
 ];
 
+// Contrato independiente: añadir columnas al reporte general no las expone aquí.
+export const HEADERS_REPORTE_DIARIO_OPERATIVO = [
+  "Día", "Cliente", "Unidad", "Placa", "Ruta", "Hora de salida",
+  "Piloto", "Auxiliar 1", "Auxiliar 2", "Estado",
+];
+
 /**
  * OPERACIONES-HORA-12H-1 (Grupo C) — `horaSalida` (real, cuando ya
  * existe) y `horaCarga` (programada, fallback) tienen formas DISTINTAS:
@@ -51,6 +57,14 @@ export function filaReporteDiario(v: ViajeDiario): string[] {
     v.auxiliares[1] ?? "—",
     v.estado,
     v.tarifaComercial == null ? "—" : String(v.tarifaComercial),
+  ];
+}
+
+export function filaReporteDiarioOperativo(v: ViajeDiario): string[] {
+  return [
+    v.fechaPlan, v.cliente ?? "—", v.unidadTipo ?? "—", v.placa ?? "—",
+    v.rutaCodigo ?? v.lugarDescargaHistorico ?? "—", horaMostrada(v.horaSalida, v.horaCarga),
+    textoPilotos(v.piloto, v.pilotoExtra) || "—", v.auxiliares[0] ?? "—", v.auxiliares[1] ?? "—", v.estado,
   ];
 }
 

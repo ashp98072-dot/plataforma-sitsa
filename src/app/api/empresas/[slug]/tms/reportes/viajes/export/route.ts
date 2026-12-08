@@ -8,7 +8,7 @@ import {
 } from "@/lib/tms/reportes-viajes";
 import { tablaAExcel, tablaAPdf } from "@/lib/rrhh/export-files";
 import { ahoraLocal, formatearTimestampVisible, hoyLocal } from "@/lib/rrhh/dates";
-import { filaReporteDiario, HEADERS_REPORTE_DIARIO, totalValorViajes } from "@/lib/tms/reporte-diario-viajes";
+import { filaReporteDiario, filaReporteDiarioOperativo, HEADERS_REPORTE_DIARIO, HEADERS_REPORTE_DIARIO_OPERATIVO, totalValorViajes } from "@/lib/tms/reporte-diario-viajes";
 import { reporteViajesHistorialPdf } from "@/lib/tms/reporte-viajes-historial-pdf";
 import { ETIQUETA_TC, etiquetaOrigenTc } from "@/lib/tms/tc-viaje-shared";
 import { badgeLiquidacion } from "@/lib/tms/liquidacion-viaje-shared";
@@ -149,8 +149,8 @@ export async function GET(req: Request, ctx: Ctx) {
       const buffer = await tablaAPdf({
         title: "Reporte diario de viajes",
         subtitle: `${guard.empresa.nombre} · ${filtros.fechaDesde ?? "Inicio"} a ${filtros.fechaHasta ?? "Hoy"} · ${planes.length} viaje(s)${lab ? "" : ` · Total ${moneda(total)}`}`,
-        headers: lab ? HEADERS_REPORTE_DIARIO.slice(0, -1) : HEADERS_REPORTE_DIARIO,
-        rows: planes.map(p => lab ? filaReporteDiario(p).slice(0, -1) : filaReporteDiario(p)),
+        headers: lab ? HEADERS_REPORTE_DIARIO_OPERATIVO : HEADERS_REPORTE_DIARIO,
+        rows: planes.map(p => lab ? filaReporteDiarioOperativo(p) : filaReporteDiario(p)),
         layout: "landscape",
         modo: "tabla",
       });
@@ -200,7 +200,7 @@ export async function GET(req: Request, ctx: Ctx) {
 
   if (vistaDiario) {
     const lab = process.env.MIL06_ESTADOS_LAB === "si";
-    const buffer = await tablaAExcel({ sheetName: "Reporte diario", headers: lab ? HEADERS_REPORTE_DIARIO.slice(0, -1) : HEADERS_REPORTE_DIARIO, rows: planes.map(p => lab ? filaReporteDiario(p).slice(0, -1) : filaReporteDiario(p)) });
+    const buffer = await tablaAExcel({ sheetName: "Reporte diario", headers: lab ? HEADERS_REPORTE_DIARIO_OPERATIVO : HEADERS_REPORTE_DIARIO, rows: planes.map(p => lab ? filaReporteDiarioOperativo(p) : filaReporteDiario(p)) });
     return new NextResponse(new Uint8Array(buffer), {
       headers: { "Content-Type": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", "Content-Disposition": `attachment; filename="reporte-diario-viajes-${fecha}.xlsx"`, "Cache-Control": "private, no-store" },
     });

@@ -30,6 +30,9 @@ const c = await mysql.createConnection({ host: '127.0.0.1', port: 3407, user: 'r
 try {
   const [[s]] = await c.query('SELECT DATABASE() db, VERSION() version, @@datadir dir, @@bind_address binding, @@port port');
   if (s.db !== 'mil06_sintetico' || !String(s.version).startsWith('11.8.9-MariaDB') || String(s.dir).replaceAll('\\', '/').replace(/\/$/, '').toLowerCase() !== `${raiz}/datos-sinteticos`.toLowerCase() || s.binding !== '127.0.0.1' || Number(s.port) !== 3407) throw Error('Servidor ajeno al laboratorio.');
+  // La conexión mantiene el bloqueo durante todo el DDL, incluso entre commits implícitos.
+  const [[lock]] = await c.query("SELECT GET_LOCK('mil06_tms_nucleo_instalacion', 0) adquirido");
+  if (Number(lock.adquirido) !== 1) throw Error('Otra instalación del núcleo TMS está en curso.');
   const [existing] = await c.query('SELECT TABLE_NAME nombre FROM information_schema.TABLES WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME IN (?)', [names]);
   const [registry] = await c.query("SELECT TABLE_NAME nombre FROM information_schema.TABLES WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='mil06_tms_nucleo_instalado'");
   if (!registry.length && existing.length) throw Error('Hay tablas preexistentes sin registro del instalador; se requiere revisión, no se modificó ninguna.');
