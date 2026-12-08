@@ -18,6 +18,7 @@ let cwd: string;
 let manifest: Record<string, unknown>;
 function saveManifest() { writeFileSync(join(root, "isolation.json"), JSON.stringify(manifest)); }
 beforeEach(() => {
+  delete (globalThis as Record<symbol, unknown>)[Symbol.for("novalvion.db.pool")];
   vi.resetModules();
   root = mkdtempSync(join(tmpdir(), "novalvion-sandbox-"));
   cwd = join(root, "app");
@@ -45,6 +46,7 @@ beforeEach(() => {
   vi.stubGlobal("fetch", vi.fn(() => { throw new Error("NETWORK FORBIDDEN"); }));
 });
 afterEach(() => {
+  delete (globalThis as Record<symbol, unknown>)[Symbol.for("novalvion.db.pool")];
   vi.restoreAllMocks(); vi.unstubAllEnvs(); vi.unstubAllGlobals();
   rmSync(root, { recursive: true, force: true });
 });

@@ -3,7 +3,10 @@ import { lstatSync } from "node:fs";
 import { join } from "node:path";
 import { validateSandboxConfig } from "../../scripts/sandbox-config.mjs";
 
-const verifiedPools = new WeakSet<object>();
+// Las copias del módulo deben reconocer la fachada compartida entre recargas.
+const claveVerificados = Symbol.for("novalvion.db.sandbox-verified-pools");
+const compartido = globalThis as unknown as Record<symbol, WeakSet<object> | undefined>;
+const verifiedPools = (compartido[claveVerificados] ??= new WeakSet<object>());
 export function isSandboxVerifiedPool(pool: object): boolean { return verifiedPools.has(pool); }
 
 /** Never expose a connection to application SQL before the read-only identity check. */

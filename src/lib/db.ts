@@ -1,4 +1,5 @@
 import mysql, {
+  type ConnectionOptions,
   type Pool,
   type ResultSetHeader,
   type RowDataPacket,
@@ -8,17 +9,21 @@ import { sandboxMode } from "../../scripts/sandbox-config.mjs";
 import { sandboxPool } from "./sandbox-db";
 import { alcanceActual, registrarConfigControl } from "./db-plazo";
 
-let pool: Pool | null = null;
-let poolSandbox: boolean | null = null;
+type EstadoPool = { pool: Pool; sandbox: boolean; control: ConnectionOptions | null };
+const clavePool = Symbol.for("novalvion.db.pool");
+const almacen = globalThis as unknown as Record<symbol, EstadoPool | undefined>;
+export const CONEXIONES_MAX_POOL = 15;
 
 export type SqlValue = string | number | boolean | Date | null;
 export type SqlParams = SqlValue[];
 
 export function getPool(): Pool {
-  if (pool) {
-    if (sandboxMode() !== poolSandbox) throw new Error("No se puede cambiar el entorno de un pool activo.");
+  const existente = almacen[clavePool];
+  if (existente) {
+    if (sandboxMode() !== existente.sandbox) throw new Error("No se puede cambiar el entorno de un pool activo.");
     if (sandboxMode()) loadRuntimeEnv();
-    return pool;
+    registrarConfigControl(existente.control);
+    return existente.pool;
   }
   loadRuntimeEnv();
   const user = process.env.DB_USER;
@@ -36,16 +41,20 @@ export function getPool(): Pool {
     password: process.env.DB_PASSWORD ?? "",
     database,
     waitForConnections: true,
-    connectionLimit: 15,
+    connectionLimit: CONEXIONES_MAX_POOL,
     queueLimit: 50,
     enableKeepAlive: true,
+    maxIdle: 3,
+    idleTimeout: 60_000,
     timezone: "local",
   });
-  poolSandbox = sandboxMode();
-  pool = poolSandbox ? sandboxPool(raw) : raw;
+  const sandbox = sandboxMode();
   // Conexión de CONTROL (KILL QUERY) independiente del pool, solo para cancelar sentencias vencidas (db-plazo). Nunca en modo sandbox.
-  registrarConfigControl(poolSandbox ? null : { host, port: Number(process.env.DB_PORT ?? "3306"), user, password: process.env.DB_PASSWORD ?? "", database });
-  return pool;
+  const control: ConnectionOptions | null = sandbox ? null : { host, port: Number(process.env.DB_PORT ?? "3306"), user, password: process.env.DB_PASSWORD ?? "", database };
+  const estado: EstadoPool = { pool: sandbox ? sandboxPool(raw) : raw, sandbox, control };
+  almacen[clavePool] = estado;
+  registrarConfigControl(control);
+  return estado.pool;
 }
 
 export async function query<T extends RowDataPacket[]>(
