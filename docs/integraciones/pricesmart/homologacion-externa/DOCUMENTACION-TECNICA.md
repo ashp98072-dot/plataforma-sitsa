@@ -50,9 +50,11 @@ La ventana define el **día** de entrega (convertido a `America/Guatemala`, UTC�
 Propuesta: `POST …/cancellation-requests` con `{ "reason": "ORIGIN_REQUEST" | "DUPLICATE" }` → 202 `CANCELLATION_REQUESTED`. Es una **solicitud**: no cancela el viaje por sí sola; Operaciones decide y el resultado se refleja en el GET. Pendiente: ¿POST o DELETE?, ¿hasta qué estado se puede cancelar?, ¿respuesta asíncrona?, motivos válidos, plazos o penalizaciones.
 
 ## 8. Pruebas conjuntas
+Niveles: **N0** coordinación inicial (esta documentación) → **N1** infraestructura cerrada → **N2** pruebas técnicas parciales (requieren D02 y un sandbox accesible) → **N3** homologación funcional (D06–D09 ratificadas) → **N4** aprobación productiva (D13 resuelta). D13 no impide coordinar ni preparar; solo bloquea publicar la entrega como confirmada y el paso a producción. Detalle en `MATRIZ-HOMOLOGACION.md` §3.
+
 1. Novalvion entrega la URL del sandbox y la credencial (cuando existan D02 y la infraestructura).
 2. PriceSmart importa la colección y el environment y completa `baseUrl`, `clubId` y la autenticación.
-3. Ejecuta la colección completa y marca cada fila de `MATRIZ-HOMOLOGACION.md`.
+3. Ejecuta la colección completa (Postman o Newman) y marca cada fila de `MATRIZ-HOMOLOGACION.md`. El aislamiento entre empresas/clubes (H-05b) no se puede probar con una sola credencial: lo demuestra Novalvion con credenciales de laboratorio y, en N2, se repite con dos credenciales reales.
 4. Las diferencias se registran como decisiones (D0x), no como cambios silenciosos del contrato.
 
 ## 9. Datos personales

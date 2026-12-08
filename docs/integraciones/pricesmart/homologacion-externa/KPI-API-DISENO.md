@@ -13,7 +13,7 @@ Estado: **DISEÑO / PROPUESTA — pendiente de aprobación de PriceSmart. No imp
 ## 2. Los 11 KPI y su disponibilidad (de `contrato-recibido/README.md` §5 y `kpi/README.md`)
 | # | KPI | Campo propuesto | Estado | Origen / nota |
 |---|---|---|---|---|
-| 1 | Entrega a tiempo | `onTimeDelivery` (`ON_TIME`/`LATE`/`NOT_CALCULABLE` + `reason`) | Parcial | Hoy por **día**, con base en la fecha comprometida; por hora requiere D07 y la ventana estructurada |
+| 1 | Entrega a tiempo | `onTimeDelivery` (`ON_TIME` / `LATE` / `OUT_OF_TIME` / `NOT_CALCULABLE` + `reason`) | **Parcial: hoy solo existen `ON_TIME`, `LATE` y `NOT_CALCULABLE`** | Ver §2.1: PriceSmart requiere TRES clasificaciones; `OUT_OF_TIME` no se produce hasta que PriceSmart lo defina |
 | 2 | Ventana de entrega | `deliveryWindow.start/end` (UTC) | Necesita desarrollo | Se recibe y se guarda cifrada; falta lectura estructurada |
 | 3 | Fecha/hora real de entrega | `deliveredAtEvidence` | Existe como **evidencia del piloto** | NO es entrega aceptada (D13); la propiedad debe nombrarse como evidencia |
 | 4 | ID de club | `clubId` | Existe (provisional) | Hoy sale de observaciones; con el contrato recibido pasa a `clubId` |
@@ -24,6 +24,23 @@ Estado: **DISEÑO / PROPUESTA — pendiente de aprobación de PriceSmart. No imp
 | 9 | Hora de salida del despacho | `dispatchDepartureAt` | Existe | `MIN(hora_salida)`; marca del piloto, no GPS |
 | 10 | Cantidad de ítems/bultos | `itemCount` | Necesita definición del cliente | el contrato recibido no trae cantidad; `null` + `NO_DISPONIBLE` |
 | 11 | Distancia recorrida | `distanceKm` | Necesita definición del cliente | solo hay odómetro (salida/llegada), no distancia de ruta; si se publica, etiquetarla `ODOMETER_DELTA` |
+
+### 2.1 Clasificación de cumplimiento: a tiempo, tarde y fuera de tiempo (requerida por PriceSmart)
+PriceSmart requiere **tres** clasificaciones. **No se inventan umbrales ni reglas**: lo siguiente es el estado real y lo que falta.
+
+| Clasificación | Valor propuesto | Estado hoy |
+|---|---|---|
+| A tiempo | `ON_TIME` | Implementada en `kpi-model` (`A_TIEMPO`), **por día**: la fecha de la evidencia del piloto ≤ la fecha comprometida (`fecha_solicitada`) |
+| Tarde | `LATE` | Implementada en `kpi-model` (`TARDE`), por día: la fecha de la evidencia > la fecha comprometida |
+| Fuera de tiempo | `OUT_OF_TIME` | **NO implementada y sin regla.** No se sabe si es una categoría distinta de «tarde» (p. ej. una entrega que ya no es útil por superar un margen adicional) ni cuál es el margen; tampoco si se mide contra la ventana horaria (`deliveryWindowTime`–`endWindowTime`) o contra el día |
+| No calculable | `NOT_CALCULABLE` + `reason` | Implementada: sin hora de entrega evidenciada o sin fecha comprometida |
+
+Reglas del diseño hasta que PriceSmart defina lo faltante:
+1. Ninguna entrega se clasifica `OUT_OF_TIME` por inferencia: mientras la regla no exista el API no emite ese valor; el valor existe en el contrato para no tener que cambiarlo después, y se documenta como «reservado».
+2. La base de comparación (día o ventana horaria), la zona horaria de negocio y los márgenes dependen de D07 y de la definición de PriceSmart; hoy no se comparan horas.
+3. La clasificación se calcula sobre la **evidencia del piloto**, no sobre una entrega aceptada (D13): cada fila lleva `officialAcceptance: "NOT_ACCEPTED_BY_PRICESMART"` y `dataQuality: "PILOT_DECLARED"`.
+4. **Preguntas para PriceSmart:** (a) ¿«fuera de tiempo» es una categoría distinta de «tarde»?, ¿con qué criterio y margen?; (b) ¿se mide contra la ventana horaria o solo contra el día?; (c) ¿en qué zona horaria?; (d) ¿qué hora cuenta como entrega (evidencia del piloto, confirmación del cliente, otra)?; (e) ¿las entregas anticipadas son `ON_TIME`?; (f) ¿cómo se tratan las reprogramaciones acordadas?
+5. Cuando se definan: ajustar `kpi-model`, el OpenAPI de KPI y las pruebas, y solo entonces habilitar `OUT_OF_TIME`.
 
 ## 3. Contrato propuesto (REST de solo lectura)
 ```

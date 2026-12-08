@@ -5,7 +5,7 @@ import { execute, getPool, query } from "@/lib/db";
 import { registrarAuditoria, registrarAuditoriaTx } from "@/lib/auditoria";
 import { guardarParadasPlan, type ParadaInput } from "@/lib/tms/paradas";
 import { asegurarCodigoPlanUnico, esDuplicadoCodigoPlan } from "@/lib/tms/codigo-plan";
-import { toIsoDate } from "@/lib/rrhh/dates";
+import { fmtTs, toIsoDate } from "@/lib/rrhh/dates";
 import {
   contarEntregas,
   ESTADOS_SOLICITUD_CLIENTE,
@@ -61,7 +61,7 @@ function mapFilaInterna(r: RowDataPacket): SolicitudClienteInternaFila {
     referenciaCliente: r.referencia_cliente != null ? String(r.referencia_cliente) : null,
     cantidadEntregas: Number(r.cantidad_entregas ?? 0),
     planId: r.plan_id != null ? Number(r.plan_id) : null,
-    creadoEn: String(r.creado_en),
+    creadoEn: fmtTs(r.creado_en as string | Date | null) ?? "",
   };
 }
 
@@ -174,8 +174,8 @@ export async function obtenerSolicitudClienteInterno(
     version: Number(r.version ?? 1),
     creadoPorUsuarioClienteId: Number(r.creado_por_usuario_cliente_id),
     creadoPorNombre: r.creado_por_nombre != null ? String(r.creado_por_nombre) : null,
-    creadoEn: String(r.creado_en),
-    actualizadoEn: String(r.actualizado_en),
+    creadoEn: fmtTs(r.creado_en as string | Date | null) ?? "",
+    actualizadoEn: fmtTs(r.actualizado_en as string | Date | null) ?? "",
     cantidadEntregas: contarEntregas(paradas),
     paradas,
   };

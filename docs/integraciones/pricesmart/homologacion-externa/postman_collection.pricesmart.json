@@ -257,7 +257,7 @@
           }
         },
         {
-          "name": "PS-A5 GET orden inexistente → 404 NOT_FOUND",
+          "name": "PS-A5 GET orden inexistente (nunca recibida) → 404 NOT_FOUND",
           "event": [
             {
               "listen": "test",
@@ -296,7 +296,7 @@
                 "PSnoexiste00000001"
               ]
             },
-            "description": "Una orden de otra empresa/cliente también responde 404."
+            "description": "Solo prueba el caso «no existe». El aislamiento entre empresas y clubes NO se prueba aquí (requiere dos credenciales): ver MATRIZ-HOMOLOGACION H-05b y la prueba E2E HX.2."
           }
         }
       ]

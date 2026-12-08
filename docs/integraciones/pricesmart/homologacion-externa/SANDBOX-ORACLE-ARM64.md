@@ -1,6 +1,6 @@
 # Preparación del sandbox de homologación en Oracle Cloud (ARM64 Ampere A1)
 
-Estado: **PREPARADO en el código y verificado en CI; NO instalado.** No se creó ninguna cuenta, VM, dominio ni certificado, no hay costos, no se tocó Hostinger ni producción. `PRICESMART_RUNTIME_MODE` permanece `DISABLED`. Este documento ordena lo que ya existe y lo que falta; no sustituye a `sandbox-instalador/PRIMERA-INSTALACION.md` (procedimiento) ni a `sandbox-preparacion/README.md` (plantillas y verificación de exposición).
+Estado: **PREPARADO en el código y verificado en CI; NO instalado.** Según el propietario **ya existe** en Oracle Cloud una instancia `pricesmart-sandbox` (región Ashburn, Ampere A1 ARM64, Ubuntu 24.04, 1 OCPU, 6 GB de RAM). **Claude no ha verificado su disponibilidad ni su configuración actual**: la guía `ORACLE-VERIFICACION-WINDOWS.md` indica cómo comprobarlo por SSH en solo lectura. Claude no creó ninguna cuenta, VM, dominio ni certificado, no se contrató nada y no se tocó Hostinger ni producción. `PRICESMART_RUNTIME_MODE` permanece `DISABLED`. Este documento ordena lo que ya existe y lo que falta; no sustituye a `sandbox-instalador/PRIMERA-INSTALACION.md` (procedimiento) ni a `sandbox-preparacion/README.md` (plantillas y verificación de exposición).
 
 ## 1. Qué está listo (VERIFICADO TÉCNICAMENTE)
 | Pieza | Evidencia |
@@ -14,7 +14,7 @@ Estado: **PREPARADO en el código y verificado en CI; NO instalado.** No se cre�
 | Colección Postman, OpenAPI y matriz para la fase conjunta | esta carpeta |
 
 ## 2. Qué NO existe todavía (bloquea las pruebas conjuntas)
-1. **VM Ampere A1** y capacidad Always Free disponible (decisión y cuenta del propietario; sin tarjeta cargada a recursos de pago, ver condición P1).
+1. **Verificar la instancia existente** (identidad, estado *Running*, arquitectura, SO, recursos, servicios y puertos, reglas de seguridad y que siga dentro de lo gratuito): `ORACLE-VERIFICACION-WINDOWS.md`, Parte A. No se crea otra instancia.
 2. **Dominio y certificado TLS públicos** (hoy el instalador usa TLS provisional).
 3. **Allowlist de IP de PriceSmart** (D02-6) en el proxy **y** en la Security List/NSG de Oracle (443 sigue cerrado hasta entonces).
 4. **D02**: mecanismo de autenticación y verificador externo (`evaluateSandboxExposure` exige `verifier.kind=EXTERNAL`; el verificador sintético de laboratorio no se usa para acceso externo).
@@ -25,7 +25,7 @@ Estado: **PREPARADO en el código y verificado en CI; NO instalado.** No se cre�
 ## 3. Secuencia propuesta (cada paso con compuerta; ninguno se ejecuta sin autorización)
 | Fase | Qué | Compuerta de salida |
 |---|---|---|
-| F0 | Autorizar y crear la VM (propietario, consola de Oracle) | V1: `aarch64`, Neoverse-N1 |
+| F0 | **Verificar la instancia existente** (Parte A de `ORACLE-VERIFICACION-WINDOWS.md`, solo lectura) y probar la consola de emergencia | Parte A sin hallazgos; V1: `aarch64`, Neoverse-N1; GO escrito de Walter para F1 |
 | F1 | `preflight` → `instalar` (modo `DISABLED`) → `postcheck` | `"fallas":0`; **reinicio real** y `postcheck` otra vez (V4) |
 | F2 | Respaldo exportado y verificado; claves custodiadas fuera del servidor | `verificar-respaldo` con la clave del propietario |
 | F3 | Verificaciones V1–V10 que el CI no puede hacer (puertos desde Internet, reglas de Oracle intactas, recursos) | todas conformes |
@@ -33,7 +33,7 @@ Estado: **PREPARADO en el código y verificado en CI; NO instalado.** No se cre�
 | F5 | Ratificar D02 (verificador externo) y KMS; aprobación humana de `evaluateSandboxExposure` | sin bloqueantes |
 | F6 | `READ_ONLY` → verificar → `ENABLED` solo con ACK y decisiones ratificadas | matriz de homologación ejecutada con PriceSmart |
 
-F0–F3 pueden hacerse sin PriceSmart y dejan el sandbox cerrado (503). F4–F6 dependen de decisiones externas.
+F0–F3 pueden hacerse sin PriceSmart y dejan el sandbox cerrado (503): **D13 no los bloquea** (ver niveles en `MATRIZ-HOMOLOGACION.md` §3). Cada paso que modifica el servidor (F1 en adelante) requiere autorización expresa de Walter. F4–F6 dependen de decisiones externas.
 
 ## 4. Riesgos y controles
 | Riesgo | Control existente | Pendiente |
@@ -44,5 +44,8 @@ F0–F3 pueden hacerse sin PriceSmart y dejan el sandbox cerrado (503). F4–F6 
 | Costos | solo Always Free; NO-GO ante cualquier cargo | confirmar en la consola (propietario) |
 | Datos reales en el sandbox | datos sintéticos y reproducibles; sin respaldo de datos reales | — |
 
-## 5. Lo que este documento no hace
+## 5. Autenticación y exposición (D02)
+D02 sigue **pendiente**. La firma de laboratorio (`x-lab-evidence`, HMAC con la clave del run) existe solo para el laboratorio local y para la copia temporal que usa Newman en las pruebas; **nunca** se usa ni se configura en este sandbox ni en cualquier exposición externa. Sin un verificador externo ratificado (`verifier.kind=EXTERNAL`), `evaluateSandboxExposure` no autoriza la exposición y 443 permanece cerrado; la instancia solo puede quedar en `DISABLED` y sin acceso de PriceSmart.
+
+## 6. Lo que este documento no hace
 No contrata, no provisiona, no abre puertos, no registra DNS y no habilita el runtime. Todo eso requiere autorización expresa del propietario.
