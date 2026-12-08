@@ -6,6 +6,7 @@ import { errorRangoProgramacion } from "@/lib/tms/programacion-rango";
 import { z } from "zod";
 import type { RowDataPacket } from "mysql2";
 import { execute, getPool, query, type SqlParams } from "@/lib/db";
+import { liberarCandado } from "@/lib/db-candado";
 import { registrarAuditoria, registrarAuditoriaTx } from "@/lib/auditoria";
 import { requireTenantProgramacion, requireTenantProgramacionOTms } from "@/lib/tenant";
 import { asegurarSchemaFlota } from "@/lib/flota/schema";
@@ -1131,6 +1132,7 @@ export async function POST(req: Request, ctx: Ctx) {
   // comentario dentro del try) — gatea el RELEASE_LOCK del finally, igual
   // que `lockTraslapeAdquirido` en el PATCH de más abajo.
   let lockTraslapePostAdquirido = false;
+  let lockTraslapeIncierto = false;
   try {
     if (lockConn && validarDiaNuevo) {
       // CORRECCIÓN PR #81: GET_LOCK() de MySQL NO lanza excepción cuando no
@@ -1146,6 +1148,7 @@ export async function POST(req: Request, ctx: Ctx) {
           [lockKey],
         );
       } catch {
+        lockTraslapeIncierto = true;
         lockRows = [];
       }
       lockTraslapePostAdquirido = Number(lockRows[0]?.l) === 1;
@@ -1302,20 +1305,9 @@ export async function POST(req: Request, ctx: Ctx) {
     );
   } finally {
     conn.release();
-    if (lockConn) {
-      // CORRECCIÓN PR #81: RELEASE_LOCK solo si realmente se adquirió
-      // (lockTraslapePostAdquirido) — no llamarlo porque GET_LOCK devolvió
-      // 0/NULL o lanzó excepción, eso liberaría un candado que esta sesión
-      // nunca tuvo (a lo sumo un no-op de MySQL, pero no hay que asumirlo).
-      if (lockTraslapePostAdquirido) {
-        try {
-          await lockConn.query("SELECT RELEASE_LOCK(?) AS l", [lockKey]);
-        } catch {
-          /* ok */
-        }
-      }
-      lockConn.release();
-    }
+    if (lockConn) await liberarCandado(lockConn, lockKey, {
+      adquirido: lockTraslapePostAdquirido, incierto: lockTraslapeIncierto,
+    });
   }
   // Si se llega aquí, el commit fue exitoso: plan + auxiliares + paradas +
   // viáticos quedaron guardados juntos. Cualquier salida sin eso (conflicto

@@ -2,6 +2,8 @@ import { NextResponse } from "next/server";
 import { z } from "zod";
 import type { RowDataPacket } from "mysql2";
 import { execute, getPool, query } from "@/lib/db";
+import { adquirirCandado, liberarCandado } from "@/lib/db-candado";
+import type { PoolConnection } from "mysql2/promise";
 import { requireTenantFlota, requireTenantFlotaAny } from "@/lib/tenant";
 import {
   asegurarSchemaFlota,
@@ -333,7 +335,7 @@ export async function POST(req: Request, ctx: Ctx) {
     : fechaSalida || d.fechaServicio.slice(0, 10) || hoy;
 
   // Compra: candado + idempotencia (doble clic / reintento Hostinger).
-  let lockConn: { query: (sql: string, params?: unknown[]) => Promise<unknown>; release: () => void; destroy: () => void } | null =
+  let lockConn: PoolConnection | null =
     null;
   const lockKey = esCompra
     ? `flota_compra_${guard.empresa.id}_${d.vehiculoId}`
@@ -341,14 +343,7 @@ export async function POST(req: Request, ctx: Ctx) {
   let result;
   try {
   if (esCompra && lockKey) {
-    try {
-      lockConn = await getPool().getConnection();
-      await lockConn.query("SELECT GET_LOCK(?, 8) AS l", [lockKey]);
-    } catch {
-      // Si falló GET_LOCK no se sabe si el servidor adquirió el candado.
-      lockConn?.destroy();
-      lockConn = null;
-    }
+    lockConn = await adquirirCandado(getPool(), lockKey, 8);
     const dup = await compraDuplicadaReciente({
       empresaId: guard.empresa.id,
       vehiculoId: d.vehiculoId,
@@ -438,14 +433,7 @@ export async function POST(req: Request, ctx: Ctx) {
     }
   }
   } finally {
-  if (lockConn && lockKey) {
-    try {
-      await lockConn.query("SELECT RELEASE_LOCK(?) AS l", [lockKey]);
-      lockConn.release();
-    } catch {
-      lockConn.destroy();
-    }
-  }
+  if (lockConn && lockKey) await liberarCandado(lockConn, lockKey, { adquirido: true });
   }
   const servicioId = Number(result.insertId);
 

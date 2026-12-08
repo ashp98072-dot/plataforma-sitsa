@@ -67,7 +67,9 @@ export async function GET(req: Request, ctx: { params: Promise<{ slug: string }>
       hoja.columns = [16, 18, 18, 18, 18, 18, 70].map(width => ({ width }));
       buffer = Buffer.from(await libro.xlsx.writeBuffer());
     } else {
-      buffer = await tablaAPdf({ title: "Facturas vinculadas a viajes", subtitle: nota, headers, rows, layout: "landscape", modo: "tabla" });
+      // El alcance completo se imprime como subtítulo con ancho de página;
+      // repetirlo en una columna estrecha recorta la advertencia.
+      buffer = await tablaAPdf({ title: "Facturas vinculadas a viajes", subtitle: nota, headers: headers.slice(0, -1), rows: rows.map(row => row.slice(0, -1)), layout: "landscape", modo: "tabla" });
     }
     return new NextResponse(new Uint8Array(buffer), { headers: { "Content-Type": formato === "xlsx" ? "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" : "application/pdf", "Content-Disposition": `attachment; filename="finanzas-viajes.${formato}"`, "Cache-Control": "private, no-store" } });
   } catch (e) {
