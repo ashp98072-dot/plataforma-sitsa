@@ -49,7 +49,7 @@ describe("HX-03 Newman: copia temporal de laboratorio", () => {
     const copy = buildLabCollection(JSON.parse(text)) as { info: { name: string }; item: { item?: unknown[]; event?: { listen: string; script: { exec: string[] } }[] }[] };
     const leaves = (xs: typeof copy.item): typeof copy.item => xs.flatMap((x) => (x.item ? leaves(x.item as typeof copy.item) : [x]));
     const all = leaves(copy.item); expect(all).toHaveLength(18);
-    for (const l of all) { const pre = l.event!.filter((e) => e.listen === "prerequest").map((e) => e.script.exec.join("\n")).join("\n"); expect(pre).toContain(LAB_SIGNING[LAB_SIGNING.length - 1]); expect(pre).toContain("x-lab-evidence"); }
+    for (const l of all) { const pre = l.event!.filter((e) => e.listen === "prerequest").map((e) => e.script.exec.join("\n")).join("\n"); expect(pre).toContain(LAB_SIGNING[LAB_SIGNING.length - 1]); expect(pre).toContain("x-lab-evidence"); expect(pre).toContain("pm.variables.replaceIn(pm.request.url.getPath())"); }
     expect(copy.info.name).toMatch(/COPIA TEMPORAL DE LABORATORIO/); expect(JSON.stringify(original)).toBe(JSON.stringify(JSON.parse(text)));   // la original sigue intacta
     expect(NEWMAN_VERSION).toMatch(/^6\.\d+\.\d+$/);
   });

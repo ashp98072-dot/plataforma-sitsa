@@ -18,7 +18,7 @@ export const COLLECTION = path.resolve(here, '../../../docs/integraciones/prices
 /** Bloque de firma de LABORATORIO (misma construcción que `e2e-support.ts` y la colección interna api12), deducido de la propia petición. */
 export const LAB_SIGNING = [
   '// --- LABORATORIO: firma de prueba (HMAC con la clave del run). NO es el mecanismo M2M definitivo (D02 pendiente). Solo existe en la copia temporal. ---',
-  "const segs = pm.request.url.getPath().split('/').filter(Boolean).slice(5);   // tras api/integrations/pricesmart/v1/orders",
+  "const segs = pm.variables.replaceIn(pm.request.url.getPath()).split('/').filter(Boolean).slice(5);   // variables resueltas (el id viaja en la ruta como {{...}}); tras api/integrations/pricesmart/v1/orders",
   "const raw = pm.request.body && pm.request.body.raw ? pm.variables.replaceIn(pm.request.body.raw) : '';",
   "if (pm.request.body && pm.request.body.raw) { pm.request.body.raw = raw; }",
   "const method = pm.request.method;",
