@@ -36,13 +36,19 @@ export async function GET(req: Request, ctx: { params: Promise<{ slug: string }>
   }
   const entidad = Number(url.searchParams.get("entidad"));
   if (!Number.isSafeInteger(entidad) || entidad <= 0) return NextResponse.json({ error: "Selecciona una entidad fiscal válida." }, { status: 400 });
+  const paginaDetalle = Number(url.searchParams.get("paginaDetalle") ?? "1");
+  if (!Number.isSafeInteger(paginaDetalle) || paginaDetalle < 1 || paginaDetalle > 400) return NextResponse.json({ error: "Página de detalle inválida." }, { status: 400 });
   const filtros = filtrosReporteDesdeUrl(url);
   try {
     let facturas:FacturaViajeFinanciera[]=[];
     const totales = await consultarFinanzasPlanes(guard.empresa.id, [], entidad,
       { usuarioId: guard.session.id, usuario: guard.session.username },
       c => seleccionarPlanesFinancieros(c, guard.empresa.id, filtros), f => { facturas=f; });
-    if (!formato) return NextResponse.json({ entidad, totales, nota, detalleLimitado:facturas.length>500, facturas:facturas.slice(0,500).map(f=>({numero:f.numeroFactura??`Factura #${f.facturaId}`,moneda:f.moneda?.trim()||"SIN MONEDA",total:f.total,cobrado:f.cobrado,anticipado:f.anticipado,pendiente:new Decimal(f.total).minus(f.cobrado).minus(f.anticipado).toFixed(2)})) }, { headers: { "Cache-Control": "private, no-store" } });
+    if (!formato) {
+      facturas.sort((a,b)=>a.facturaId-b.facturaId);
+      const tamanoDetalle=50, totalDetalle=facturas.length;
+      return NextResponse.json({ entidad, totales, nota, paginaDetalle, tamanoDetalle, totalDetalle, facturas:facturas.slice((paginaDetalle-1)*tamanoDetalle,paginaDetalle*tamanoDetalle).map(f=>({numero:f.numeroFactura??`Factura #${f.facturaId}`,moneda:f.moneda?.trim()||"SIN MONEDA",total:f.total,cobrado:f.cobrado,anticipado:f.anticipado,pendiente:new Decimal(f.total).minus(f.cobrado).minus(f.anticipado).toFixed(2)})) }, { headers: { "Cache-Control": "private, no-store" } });
+    }
     const headers = ["Moneda", "Facturas únicas", "Facturado", "Cobros ordinarios", "Anticipos aplicados", "Saldo pendiente", "Alcance"];
     const rows = totales.map(t => [t.moneda, String(t.facturas), t.total, t.cobrado, t.anticipado, t.pendiente, nota]);
     let buffer: Buffer;

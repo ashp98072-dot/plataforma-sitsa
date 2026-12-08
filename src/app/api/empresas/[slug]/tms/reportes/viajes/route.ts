@@ -57,11 +57,16 @@ export async function GET(req: Request, ctx: Ctx) {
   // Contrato cerrado: un campo nuevo no sale hasta que se revise expresamente.
   const camposOperativos = ["id", "codigo", "fechaPlan", "horaCarga", "estado", "pendienteCierre", "cerradoPor", "cerradoEn", "clienteId", "cliente", "rutaCodigo", "lugarDescargaHistorico", "referenciaCliente", "tipoTraslado", "regresoEstimado", "placa", "unidadTipo", "unidadCapacidad", "tcPlaca", "tcOrigen", "tcVehiculoId", "vehiculoSolicitado", "vehiculoSolicitadoPerfilId", "pilotoId", "piloto", "pilotoExtra", "auxiliares", "paradas", "evidencias", "horaSalida", "horaLlegada", "regresoReal", "cierreManual", "liquidacion", "kmSalida", "kmLlegada", "kmRecorridos", "diasRuta"];
   const kpiOperativo = ["totalViajes", "cerrados", "pendientesCierre", "enRuta", "cancelados", "totalEvidencias", "totalKmRecorridos"];
-  const soloCampos = (valor: object, campos: string[]) => Object.fromEntries(campos.filter(clave => Object.hasOwn(valor, clave)).map(clave => [clave, (valor as Record<string, unknown>)[clave]]));
+  const soloCampos = (valor: object, campos: string[]) => Object.fromEntries(campos.filter(clave => {
+    if (!Object.hasOwn(valor, clave)) return false;
+    const v=(valor as Record<string,unknown>)[clave];
+    return v===null || typeof v==="string" || typeof v==="number" || typeof v==="boolean";
+  }).map(clave => [clave, (valor as Record<string, unknown>)[clave]]));
   const planOperativo = (p: typeof planes[number]) => ({
     ...soloCampos(p, camposOperativos),
-    paradas: p.paradas?.map(parada => soloCampos(parada, ["id", "plan_id", "orden", "lugar_id", "lugar_nombre", "tipo", "requiere_evidencia", "evidencias"])),
-    liquidacion: p.liquidacion ? soloCampos(p.liquidacion, ["estado", "version", "reporteRecibido"]) : null,
+    auxiliares: Array.isArray(p.auxiliares) ? p.auxiliares.filter((v):v is string=>typeof v==="string") : [],
+    paradas: Array.isArray(p.paradas) ? p.paradas.filter(v=>v!==null&&typeof v==="object"&&!Array.isArray(v)).map(parada => soloCampos(parada, ["id", "plan_id", "orden", "lugar_id", "lugar_nombre", "tipo", "requiere_evidencia", "evidencias"])) : [],
+    liquidacion: p.liquidacion && typeof p.liquidacion==="object" && !Array.isArray(p.liquidacion) ? soloCampos(p.liquidacion, ["estado", "version", "reporteRecibido"]) : null,
   });
   return NextResponse.json(
     { planes: laboratorio ? planes.map(planOperativo) : planes, kpi: laboratorio ? soloCampos(kpi, kpiOperativo) : kpi, totalReal, page, pageSize },

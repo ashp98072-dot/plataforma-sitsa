@@ -7,7 +7,7 @@ Esta demostración funciona únicamente en el laboratorio local de Milenium. No 
 3. En **Facturas vinculadas · laboratorio**, seleccione el libro autorizado `QA · Libro sintetico` y pulse **Consultar**. La factura `DEMO-TMS15-FACT` está vinculada a ambos viajes y se cuenta una sola vez: GTQ 1,000.00 facturados, 300.00 cobrados, 400.00 aplicados y 300.00 pendientes. El detalle identifica la factura vinculada.
 4. Para revertir manualmente, abra `/e/qa/contabilidad/cxc`, seleccione entidad `5`, pulse **Anticipos sintéticos**, localice `DEMO-TMS15-ANTICIPO`, escriba un motivo de al menos tres caracteres, pulse **Revertir** en la aplicación de la factura y confirme. Regrese al reporte y consulte de nuevo: el anticipo aplicado será 0.00 y el saldo 700.00.
 
-Los clientes administrativos y TMS del escenario pertenecen a catálogos distintos. La base sintética aún no tiene la columna oficial `clientes.tms_cliente_id`, por lo que el vínculo entre ambos no está acreditado; la igualdad de sus identificadores numéricos no demuestra que sean el mismo cliente.
+Los clientes administrativos y TMS del escenario pertenecen a catálogos distintos. La columna oficial `clientes.tms_cliente_id` y su índice único pueden instalarse idempotentemente con `scripts/ci/mil-cont06/instalar-vinculo-clientes-sintetico.mjs`, que comprueba la identidad del laboratorio. El instalador no crea relaciones. El vínculo del escenario sigue sin acreditar: el cliente administrativo es compartido con otras facturas y la igualdad de identificadores numéricos no demuestra identidad.
 
 Para restablecer el saldo a Q300, ejecute en PowerShell desde este repositorio, con MariaDB y el servidor visual funcionando:
 

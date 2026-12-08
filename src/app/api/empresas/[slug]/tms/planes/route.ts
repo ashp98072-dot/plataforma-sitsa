@@ -242,6 +242,13 @@ export async function GET(req: Request, ctx: Ctx) {
   const guard = await requireTenantProgramacionOTms(slug);
   if (guard.error) return guard.error;
 
+  // Los planes heredados incluyen tarifas, fondos y otros objetos anidados sin
+  // ámbito fiscal individual. Hasta disponer de ese ámbito no se exponen en
+  // el laboratorio; el reporte operativo tiene un contrato acotado propio.
+  if (process.env.MIL06_ESTADOS_LAB === "si") {
+    return NextResponse.json({ error: "Planes heredados no disponibles en el laboratorio hasta acreditar autorización fiscal individual." }, { status: 403, headers: { "Cache-Control": "private, no-store" } });
+  }
+
   const url = new URL(req.url);
   if (url.searchParams.get("nextCodigo") === "1") {
     const fecha =

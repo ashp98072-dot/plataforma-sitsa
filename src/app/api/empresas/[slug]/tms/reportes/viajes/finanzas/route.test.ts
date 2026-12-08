@@ -42,6 +42,14 @@ it("devuelve el detalle autorizado sin calcular saldos con flotantes", async () 
   expect((await res.json()).facturas).toEqual([{numero:"DEMO",moneda:"GTQ",total:"1000.00",cobrado:"300.00",anticipado:"400.00",pendiente:"300.00"}]);
 });
 
+it("pagina el detalle completo sin cambiar los totales ni perder facturas después de 500", async () => {
+  const datos=Array.from({length:551},(_,i)=>({empresaId:1,entidadId:5,facturaId:i+1,numeroFactura:`F-${i+1}`,moneda:"GTQ",total:"1.00",cobrado:"0.00",anticipado:"0.00"}));
+  vi.mocked(consultarFinanzasPlanes).mockImplementationOnce(async (_e,_p,_ent,_a,_s,recibir)=>{recibir?.(datos);return total;});
+  const res=await GET(new Request("http://localhost/x?entidad=5&paginaDetalle=11"),ctx);
+  const body=await res.json();expect(body.totalDetalle).toBe(551);expect(body.facturas).toHaveLength(50);expect(body.facturas[0].numero).toBe("F-501");expect(body.totales).toEqual(total);
+  expect((await GET(new Request("http://localhost/x?entidad=5&paginaDetalle=0"),ctx)).status).toBe(400);
+});
+
 it("el catálogo fiscal usa el actor de sesión y rechaza permisos revocados", async () => {
   const conexion={query:vi.fn().mockResolvedValue([[{id:5,codigo:"QA",nombre:"Libro"}]])};
   vi.spyOn(cobros,"transaccionCobro").mockImplementation(async fn=>fn(conexion as never));
