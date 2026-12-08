@@ -13,7 +13,7 @@ Orden `PMjid3eo5w` → plan `PLAN-20261210-001`, unidad `LAB-A-C25`, Piloto/Auxi
 |---|---|---|---|
 | H12A | Guardado sin hora explícita | Prueba negativa de navegador (NB.5, API-15) y pruebas unitarias de `errorHoraCargaFaltante`/`horaCargaInicial`; un plan **nuevo manual** conserva 08:00 (regla existente sin cambio) | VERIFICADO TÉCNICAMENTE; E2E en CI |
 | H12B | Advertencias mientras cargan catálogos | Estado `cargando/listo/error` con guarda de guardado (API-15). **Regresiones propias de API-15 corregidas**: 4 pruebas de `programacion/` estaban rotas (ventana de props de `PilotoSelect/PlacaSelect`, contexto aislado de `onSubmit`) | CORREGIDO; VERIFICADO TÉCNICAMENTE |
-| H22 | Avisos prematuros de «vehículo inactivo»/«datos incompletos» | **No reproducido por lectura de código**: los selectores ya respetan `cargando` y no hay un aviso de «inactivo» calculado en el cliente antes de cargar. Queda mitigado por la guarda de guardado. **Pendiente**: texto exacto o captura del aviso | PENDIENTE de reproducción |
+| H22 | Auxiliar ausente en el resumen de cierre durante la carga inicial; aviso prematuro de vehículo no activo | **Parte 1 corregida (posterior a `ccc0bb9`)**: el resumen de cierre mostraba «Auxiliares: —» hasta que cargaba el catálogo RRHH, porque el formulario solo se precarga con auxiliares después de eso. `auxiliaresParaResumenCierre` muestra los auxiliares guardados del plan mientras `catalogosCargando` y el formulario aún no trae ninguno; con el catálogo cargado manda el formulario (3 pruebas). **Parte 2 (vehículo no activo)**: no se encontró aviso calculado en el cliente antes de la carga (los selectores respetan `cargando`); sigue pendiente de verificación manual con el texto exacto del aviso. Reglas de guardado/cierre sin cambios. |
 | H13 | Identidad de procesos Windows | `processMatches`/`labChildBelongs` usan semántica `path.win32` (idéntica en Windows), por lo que sus pruebas (antes rojas en Linux) ahora pasan en ambos SO; la guarda no se debilitó. PID reutilizado ya cubierto (17 pruebas) | VERIFICADO TÉCNICAMENTE; Windows real sin ejecutar |
 | H14 | Fechas UTC de cancelaciones y reintentos con TZ Guatemala | Cancelación (RB.1/RB.2) y ahora **reintento y reconocimiento** (RC.4b): la bandeja debe coincidir exactamente con el instante UTC guardado y el reconocimiento ser «ahora» ±5 min. App del CI en `TZ=America/Guatemala`. Sin desplazamientos arbitrarios | E2E en CI |
 | H15 | `agregar-personal-lab.ps1` sin TEMP del laboratorio | Fija `TEMP/TMP/TMPDIR` al `tmp` del laboratorio, valida que exista, y **restaura** los valores previos (o los elimina si no existían) en `finally` | IMPLEMENTADO; sin ejecutar en Windows |
@@ -39,9 +39,32 @@ Orden `PMjid3eo5w` → plan `PLAN-20261210-001`, unidad `LAB-A-C25`, Piloto/Auxi
 - `guardarUpload` valida solo extensión (jpg/png/webp/bmp/pdf), tamaño >0 y ≤50 MB y que haya GPS. No valida contenido: una foto negra, vacía o de 1×1 píxel se acepta (el E2E usa un JPEG de 1×1).
 - **Propuesta no bloqueante:** `analizarCalidadFoto` (`src/lib/flota/evidencia-calidad.ts`, probado con imágenes generadas) detecta ilegible, dimensiones <320×240, muy oscura (luminancia media <12) y sin contraste (desv. <6). Sugerido: el portal avisa y pide repetir o confirmar («Usar de todos modos»), y guarda la marca para Operaciones; **no** rechazar. Faltaría decidir umbrales con fotos reales y si se aplica a PDF.
 
+## Resultados de CI por SHA
+Los workflows disparados por `pull_request` para `ccc0bb9` quedaron atascados en cola ~12 h sin crear jobs (incidencia de GitHub; sin cambios en el repositorio) y el dorado de `push` terminó en `startup_failure`. Se relanzaron los mismos workflows con `workflow_dispatch` sobre la rama y el mismo SHA.
+
+| SHA | Qué contiene | Resultado |
+|---|---|---|
+| `636de9e` | API-16 completo | límites ✓, Canecas ✓, Sandbox ✓; E2E MariaDB ✗ (2 pruebas propias: ubicación de `deliveryEvidence`, µs vs ms); dorado ✗ (`esquema-operativo.mjs` ausente de la superposición) |
+| `15728bc` | corrige esas 2 aserciones y añade `golden-match.ts` a la superposición | límites ✓, Canecas ✓, **E2E MariaDB ✓ (122/122)**; dorado ✗ (diferencia real: `estadoSolicitud`) |
+| `ccc0bb9` | el dorado sobre bases antiguas retira solo `estadoSolicitud`; el código de la aplicación es idéntico a `15728bc` | límites ✓, E2E MariaDB ✓, Canecas ✓, **dorado ✓ en las 3 bases**, Sandbox ✓ (todo por `workflow_dispatch`: runs 48066056092, 48066067512, 48066061147, 48066073394 y 48065232793) |
+| posterior | corrección H22 (parte 1) | sin CI al redactar esto; verificado localmente: `tsc --noEmit` limpio, ESLint limpio en los 3 archivos tocados, 26/27 archivos y 448/449 pruebas de Programación (la única falla es la preexistente de exportar imagen) |
+
+## La adaptación de `estadoSolicitud` no oculta regresiones
+- Alcance exacto: el paso del workflow ejecuta `jq` sobre la **copia** del archivo dorado dentro del checkout de la base y borra únicamente la clave `estadoSolicitud` (diferencia verificada: 2 líneas, `campos_de_origen` y `origen_fila_propia`). Todo lo demás (estados, cabeceras, cuerpos, las 31 respuestas) se compara completo.
+- El campo pertenece a la vista interna de la bandeja de Operaciones, no al contrato externo (commit `f493b7b`); las bases antiguas no lo emiten.
+- **HEAD no usa la adaptación**: `golden-responses.e2e.ts` forma parte del E2E de MariaDB y compara las respuestas de HEAD contra el archivo dorado **completo** (con `estadoSolicitud`); pasó en `15728bc`. Si HEAD dejara de emitirlo o cambiara su valor, esa prueba fallaría.
+- Las 3 bases siguen validando que contrato externo y bandeja no cambiaron salvo ese campo aditivo.
+
+## Fallos preexistentes (reproducidos en la base `de3b051`, sin cambios de API-16)
+Reproducción: `git archive de3b051` en un directorio aparte con el mismo `node_modules`.
+- `src/lib/flota` y `src/app/api/portal`: **53 fallos en 9 archivos** (`cb2/http-origin` 3, `cb2/resumen-corte` 2, `cb2/terceros` 2, `combustible-04a-secuencias` 25, `combustible-autorizacion-http` 7, `combustible-estaciones-http` 1, `edicion-vehiculos-multiempresa` 10, `tipo-unidad-flota` 2, `vehiculos-catalogo` 1). Causas observadas: SQL simulado sin previsión para `information_schema.TABLES … flota_cb2_placas_equivalencias`, respuestas 500 y «Faltan DB_USER / DB_NAME en variables de entorno». Con API-16 son los mismos 53.
+- `programacion-exportar-imagen-wiring.test.ts`: 1 falla en la base («solo existe en Programación…»; referencias de cuadrilla, PR #627).
+- `scripts/ci/pricesmart-api06a/netguard.test.ts`: falla en la base con «acceso de red prohibido fuera de 127.0.0.1:<puerto del laboratorio>» en esta máquina. En la base fallaban además `executor.test.ts` y `safety.test.ts` (rutas de Windows en Linux); esas dos **sí** las corrige API-16 (H13).
+No se tocó ninguno de los tres grupos.
+
 ## Pendientes / fuera de alcance
-- Falla preexistente `programacion-exportar-imagen-wiring.test.ts` (referencias en tests de cuadrilla, PR #627): no relacionada, no tocada.
-- Falla preexistente `netguard.test.ts` en esta máquina (Node 22.23.5): guarda de seguridad de red, no tocada.
-- 53 fallos preexistentes en `src/lib/flota` y `src/app/api/portal` (idénticos en la base): no tocados.
-- Decisiones de PriceSmart de API-15 (typeDelivery, orderId, clubes, teléfono, offsets, D13) siguen pendientes.
-- Kit Windows: re-fijar `$Sha` al SHA final y entregarlo tras la verificación en CI.
+- H22 parte 2 (aviso de vehículo no activo): requiere el texto exacto o una captura con el catálogo aún cargando.
+- Sin nueva política de inicio anticipado (H18) ni de rechazo de fotografías: solo propuestas.
+- Decisiones de PriceSmart de API-15 (typeDelivery, orderId, clubes, teléfono, offsets, **D13**) siguen pendientes; no hay aceptación ni homologación oficial acreditada.
+- Kit Windows: `iniciar`/`detener` solo cambian el SHA respecto de API-15; `agregar-personal-lab.ps1` incorpora TEMP/TMP/TMPDIR. Sin ejecutar en Windows. El SHA fijado es `ccc0bb9`.
+- Los 4 workflows de `pull_request` de `ccc0bb9` siguen en cola: no cuentan como evidencia.

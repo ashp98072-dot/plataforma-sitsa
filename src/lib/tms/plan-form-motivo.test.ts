@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { esAsignacionInicial, motivoCambioEfectivo, MOTIVO_ASIGNACION_INICIAL } from "./plan-form-cambios";
+import { auxiliaresParaResumenCierre, esAsignacionInicial, motivoCambioEfectivo, MOTIVO_ASIGNACION_INICIAL } from "./plan-form-cambios";
 
 // API-16 H16: una asignación inicial NUNCA se registra como «Piloto indispuesto».
 describe("H16 motivo del cambio de recursos", () => {
@@ -46,5 +46,19 @@ describe("H24/H25 tarifa en la confirmación de cierre", () => {
   it("valor editado distinto del guardado (o borrado en pantalla) bloquea el cierre y muestra AMBOS valores sin presentar el editado como vigente", () => {
     const e = estadoTarifaCierre(1250, "1500"); expect(e).toMatchObject({ persistida: "Q1250", editadaSinGuardar: true, puedeCerrar: false }); expect(e.mensaje).toMatch(/Q1500.*NO está guardada.*Q1250/);
     expect(estadoTarifaCierre(1250, "").mensaje).toMatch(/Borraste.*Q1250/);
+  });
+});
+
+describe("H22 — auxiliares del resumen de cierre durante la carga del catálogo", () => {
+  it("catálogo cargando y formulario vacío: muestra los auxiliares guardados del plan (no «—»)", () => {
+    expect(auxiliaresParaResumenCierre([], ["Auxiliar Laboratorio 01"], true)).toEqual(["Auxiliar Laboratorio 01"]);
+  });
+  it("catálogo cargado: manda el formulario, aunque el plan tuviera auxiliares (el usuario pudo quitarlos)", () => {
+    expect(auxiliaresParaResumenCierre([], ["Auxiliar Laboratorio 01"], false)).toEqual([]);
+    expect(auxiliaresParaResumenCierre(["Otro"], ["Auxiliar Laboratorio 01"], false)).toEqual(["Otro"]);
+  });
+  it("con el formulario ya precargado no se mezclan fuentes; sin datos devuelve vacío", () => {
+    expect(auxiliaresParaResumenCierre(["A"], ["B"], true)).toEqual(["A"]);
+    expect(auxiliaresParaResumenCierre([], undefined, true)).toEqual([]);
   });
 });

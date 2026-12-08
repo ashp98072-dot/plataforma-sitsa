@@ -52,6 +52,7 @@ import {
   errorHoraCargaFaltante,
   esAsignacionInicial,
   estadoTarifaCierre,
+  auxiliaresParaResumenCierre,
   mostrarAvisoEnRutaBloqueado,
   motivoCambioEfectivo,
   MOTIVO_ASIGNACION_INICIAL,
@@ -1717,7 +1718,7 @@ export default function PlanForm({
                 <li>{ETIQUETA_VEHICULO_SOLICITADO}: {textoVehiculoSolicitado(plan!.vehiculo_solicitado_nombre)}</li>
                 <li>Unidad: {form.placa || "—"}</li>
                 <li>Piloto: {form.pilotoNombre || "—"}</li>
-                <li>Auxiliares: {[...form.auxiliarNombres, ...form.auxiliarEmpleadoIds.map((id) => auxiliares.find((a) => a.id === id)?.nombre ?? `#${id}`)].join(", ") || "—"}</li>
+                <li>Auxiliares: {auxiliaresParaResumenCierre([...form.auxiliarNombres, ...form.auxiliarEmpleadoIds.map((id) => auxiliares.find((a) => a.id === id)?.nombre ?? `#${id}`)], plan!.auxiliares?.length ? plan!.auxiliares : (plan!.auxiliar ? plan!.auxiliar.split(",") : []), catalogosCargando).join(", ") || "—"}</li>
                 <li>Tarifa comercial (guardada): {tarifaCierre.persistida ?? "— sin tarifa guardada"}{tarifaCierre.editadaSinGuardar ? " · hay una edición SIN GUARDAR en pantalla" : ""}</li>
                 <li>Paradas: {paradasForm.filter((p) => p.lugarNombre.trim()).length}</li>
               </ul>

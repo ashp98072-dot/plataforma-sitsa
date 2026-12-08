@@ -243,3 +243,18 @@ export function estadoTarifaCierre(persistida: string | number | null | undefine
   }
   return { persistida: textoPersistida, editadaSinGuardar: false, puedeCerrar: true, mensaje: null };
 }
+
+/**
+ * H22 (API-16): nombres de auxiliares para el RESUMEN de cierre. El formulario se precarga con auxiliares recién cuando el catálogo RRHH termina de cargar;
+ * mientras tanto el resumen mostraba "—" (auxiliar ausente) aunque el plan ya los tuviera guardados. Mientras `cargandoCatalogos` y el formulario aún no trae
+ * ninguno, se muestran los guardados en el plan. Con el catálogo ya cargado manda el formulario (si el usuario quitó a todos, se muestra vacío).
+ */
+export function auxiliaresParaResumenCierre(
+  delFormulario: readonly string[],
+  guardadosEnPlan: readonly string[] | null | undefined,
+  cargandoCatalogos: boolean,
+): string[] {
+  if (delFormulario.length > 0) return [...delFormulario];
+  if (!cargandoCatalogos) return [];
+  return (guardadosEnPlan ?? []).map((n) => n.trim()).filter(Boolean);
+}
