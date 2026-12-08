@@ -17,6 +17,16 @@ beforeEach(() => {
 });
 
 describe("GET /tms/planes/candidatos-cierre — seguridad", () => {
+  it("en laboratorio impide inferencias mediante filtros fiscales y conserva filtros operativos", async () => {
+    vi.stubEnv("MIL06_ESTADOS_LAB", "si");
+    try {
+      for (const filtro of ["estadoFacturacion=Facturado", "estadoCobro=Cobrado", "estadoCobro="]) {
+        expect((await get(`agrupacion=MES&valor=2026-09&${filtro}`)).status).toBe(403);
+        expect(obtenerCandidatosCierre).not.toHaveBeenCalled();
+      }
+      expect((await get("agrupacion=MES&valor=2026-09&clienteId=5")).status).toBe(200);
+    } finally { vi.unstubAllEnvs(); }
+  });
   it("19) exige viajes_cerrar:editar; sin permiso devuelve el error del guard y no consulta nada", async () => {
     vi.mocked(requireTenantViajesCerrar).mockResolvedValue({ error: new Response(null, { status: 403 }) } as never);
     const res = await get("agrupacion=DIA&valor=2026-09-30");

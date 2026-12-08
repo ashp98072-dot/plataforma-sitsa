@@ -96,6 +96,14 @@ beforeEach(() => {
 });
 
 describe("POST — política por intervalos", () => {
+  it("libera la conexión de candado si falla la segunda adquisición", async () => {
+    const adquirir = vi.fn().mockResolvedValueOnce(conexion).mockRejectedValueOnce(new Error("pool agotado"));
+    vi.mocked(getPool).mockReturnValue({ getConnection: adquirir } as never);
+    await expect(crear({ horaCarga: "10:00", regresoEstimado: `${D0}T11:00` })).rejects.toThrow("pool agotado");
+    expect(adquirir).toHaveBeenCalledTimes(2);
+    expect(conexion.release).toHaveBeenCalledOnce();
+    expect(inserts()).toHaveLength(0);
+  });
   it("1) 05:00-08:00 existente + 08:00-11:00 nuevo: PERMITIDO (intervalos semiabiertos)", async () => {
     const res = await crear({ horaCarga: "08:00", regresoEstimado: `${D0}T11:00` });
     expect(res.status).toBe(200);

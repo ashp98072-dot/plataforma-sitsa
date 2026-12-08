@@ -30,6 +30,16 @@ jobs:
       - run: npm ci --no-audit --no-fund
       - name: TypeScript global
         run: npx tsc --noEmit --incremental false
+      - name: Regresión de conexiones y filtros fiscales
+        run: >-
+          npx vitest run --no-file-parallelism
+          src/lib/db-pool-singleton.test.ts
+          src/lib/sandbox-registro-verificados.test.ts
+          src/lib/db-conexiones-auditoria.test.ts
+          'src/app/api/empresas/[slug]/flota/servicios/conexion.test.ts'
+          'src/app/api/empresas/[slug]/tms/planes/disponibilidad-intervalos-a2-1.test.ts'
+          'src/app/api/empresas/[slug]/tms/planes/candidatos-cierre/route.test.ts'
+          'src/app/api/empresas/[slug]/tms/planes/cerrar-masivo-periodo/route.test.ts'
       - name: Pruebas obligatorias sin omisiones
         env:
           MIL04_LAB: aislado-3407

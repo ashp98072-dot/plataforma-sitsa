@@ -333,16 +333,20 @@ export async function POST(req: Request, ctx: Ctx) {
     : fechaSalida || d.fechaServicio.slice(0, 10) || hoy;
 
   // Compra: candado + idempotencia (doble clic / reintento Hostinger).
-  let lockConn: { query: (sql: string, params?: unknown[]) => Promise<unknown>; release: () => void } | null =
+  let lockConn: { query: (sql: string, params?: unknown[]) => Promise<unknown>; release: () => void; destroy: () => void } | null =
     null;
   const lockKey = esCompra
     ? `flota_compra_${guard.empresa.id}_${d.vehiculoId}`
     : null;
+  let result;
+  try {
   if (esCompra && lockKey) {
     try {
       lockConn = await getPool().getConnection();
       await lockConn.query("SELECT GET_LOCK(?, 8) AS l", [lockKey]);
     } catch {
+      // Si falló GET_LOCK no se sabe si el servidor adquirió el candado.
+      lockConn?.destroy();
       lockConn = null;
     }
     const dup = await compraDuplicadaReciente({
@@ -354,14 +358,6 @@ export async function POST(req: Request, ctx: Ctx) {
       idempotencyKey,
     });
     if (dup) {
-      if (lockConn && lockKey) {
-        try {
-          await lockConn.query("SELECT RELEASE_LOCK(?) AS l", [lockKey]);
-        } catch {
-          /* ok */
-        }
-        lockConn.release();
-      }
       return NextResponse.json({
         id: Number(dup.id),
         mensaje: `Compra de ${veh[0].placa} ya estaba registrada (se evitó duplicar).`,
@@ -373,7 +369,6 @@ export async function POST(req: Request, ctx: Ctx) {
   }
 
   const ahora = ahoraLocal();
-  let result;
   try {
     result = await execute(
       `INSERT INTO flota_servicios
@@ -442,13 +437,15 @@ export async function POST(req: Request, ctx: Ctx) {
       );
     }
   }
+  } finally {
   if (lockConn && lockKey) {
     try {
       await lockConn.query("SELECT RELEASE_LOCK(?) AS l", [lockKey]);
+      lockConn.release();
     } catch {
-      /* ok */
+      lockConn.destroy();
     }
-    lockConn.release();
+  }
   }
   const servicioId = Number(result.insertId);
 

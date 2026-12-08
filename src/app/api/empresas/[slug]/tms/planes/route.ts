@@ -1122,7 +1122,11 @@ export async function POST(req: Request, ctx: Ctx) {
   // medias. `conn` es independiente de `lockConn` (que solo sirve para el
   // candado GET_LOCK/RELEASE_LOCK del chequeo de traslapes, sin relación
   // con la atomicidad de la escritura).
-  const conn = await getPool().getConnection();
+  const conn = await getPool().getConnection().catch((error: unknown) => {
+    // La conexión de candado ya fue adquirida, pero el finally aún no empezó.
+    lockConn?.release();
+    throw error;
+  });
   // CORRECCIÓN PR #81: solo true si GET_LOCK devolvió realmente 1 (ver
   // comentario dentro del try) — gatea el RELEASE_LOCK del finally, igual
   // que `lockTraslapeAdquirido` en el PATCH de más abajo.

@@ -3,11 +3,25 @@ import { lstatSync } from "node:fs";
 import { join } from "node:path";
 import { validateSandboxConfig } from "../../scripts/sandbox-config.mjs";
 
-// Las copias del módulo deben reconocer la fachada compartida entre recargas.
 const claveVerificados = Symbol.for("novalvion.db.sandbox-verified-pools");
-const compartido = globalThis as unknown as Record<symbol, WeakSet<object> | undefined>;
-const verifiedPools = (compartido[claveVerificados] ??= new WeakSet<object>());
-export function isSandboxVerifiedPool(pool: object): boolean { return verifiedPools.has(pool); }
+const wsHas = WeakSet.prototype.has;
+const wsAdd = WeakSet.prototype.add;
+// La propiedad no puede sustituirse; una entrada preexistente sospechosa falla cerrada.
+export function registroVerificados(g: object = globalThis): WeakSet<object> {
+  const d = Object.getOwnPropertyDescriptor(g, claveVerificados);
+  if (!d) {
+    const nuevo = Object.freeze(new WeakSet<object>());
+    Object.defineProperty(g, claveVerificados, { value: nuevo, writable: false, configurable: false, enumerable: false });
+    return nuevo;
+  }
+  const v: unknown = d.value;
+  if (d.writable || d.configurable || d.enumerable || d.get || d.set || typeof v !== "object" || v === null || Object.getPrototypeOf(v) !== WeakSet.prototype || !Object.isFrozen(v) || Reflect.ownKeys(v).length > 0)
+    throw new Error("El registro de pools verificados fue alterado; se rechaza.");
+  try { Reflect.apply(wsHas, v, [{}]); } catch { throw new Error("El registro de pools verificados fue alterado; se rechaza."); }
+  return v as WeakSet<object>;
+}
+const verifiedPools = registroVerificados();
+export function isSandboxVerifiedPool(pool: object): boolean { return Reflect.apply(wsHas, verifiedPools, [pool]) === true; }
 
 /** Never expose a connection to application SQL before the read-only identity check. */
 export function sandboxPool(raw: Pool): Pool {
@@ -111,6 +125,6 @@ export function sandboxPool(raw: Pool): Pool {
       throw new Error("Operación de pool no permitida en sandbox.");
     },
   });
-  verifiedPools.add(facade);
+  Reflect.apply(wsAdd, verifiedPools, [facade]);
   return facade;
 }

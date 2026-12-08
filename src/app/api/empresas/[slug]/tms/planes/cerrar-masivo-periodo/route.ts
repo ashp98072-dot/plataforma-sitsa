@@ -56,6 +56,9 @@ export async function POST(req: Request, ctx: Ctx) {
     return NextResponse.json({ error: parsed.error.issues[0]?.message ?? "Datos inválidos." }, { status: 400 });
   }
   const body = parsed.data;
+  if (process.env.MIL06_ESTADOS_LAB === "si" && (body.filtros?.estadoFacturacion !== undefined || body.filtros?.estadoCobro !== undefined)) {
+    return NextResponse.json({ error: "Filtros financieros no disponibles sin autorización fiscal individual." }, { status: 403, headers: { "Cache-Control": "private, no-store" } });
+  }
   const resultado = await cerrarViajesMasivoPorPeriodo({
     empresaId: guard.empresa.id,
     usuario: guard.session.username,
