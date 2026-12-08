@@ -405,6 +405,19 @@ async function rehearseHomologation() {
 // ===== Específico de Linux =====
 let serverProc = null; let appProc = null; let sockDir = '';
 const tailOf = (file, n = 60) => { try { return fs.readFileSync(file, 'utf8').split('\n').slice(-n).join('\n'); } catch { return '(sin registro)'; } };
+/** Conserva los registros del servidor de la app (next*.log, hb*.log) en `ps-logs/` para el artefacto del workflow, con datos sensibles tachados (cookies, autorizaciones, claves, contraseñas, tokens, huellas largas). Se llama SIEMPRE antes de detener la app. */
+const REDACTAR = [[/((?:cookie|set-cookie|authorization|x-lab-evidence|password|passwd|secret|token|api[_-]?key)["']?\s*[:=]\s*)[^\s,;"']+/gi, '$1[TACHADO]'], [/\b[0-9a-f]{40,}\b/gi, '[HEX-TACHADO]'], [/\beyJ[\w-]{10,}\.[\w-]{10,}\.[\w-]{5,}/g, '[JWT-TACHADO]']];
+function conservarLogs(m) {
+  try {
+    const out = path.join(repoRoot, 'ps-logs'); fs.mkdirSync(out, { recursive: true });
+    for (const f of fs.readdirSync(m.runDir)) {
+      if (!/^(next|hb)[\w.-]*\.log$/.test(f)) continue;
+      let t = fs.readFileSync(path.join(m.runDir, f), 'utf8'); for (const [re, to] of REDACTAR) t = t.replace(re, to);
+      fs.writeFileSync(path.join(out, f), t.length > 8_000_000 ? '[... recortado ...]\n' + t.slice(-8_000_000) : t);
+    }
+    log(`registros del servidor conservados en ps-logs/ (${fs.readdirSync(out).join(', ')})`);
+  } catch (e) { console.error(`[ps-linux] no se pudieron conservar los registros: ${e.message}`); }
+}
 
 async function startDb(m) {
   fs.mkdirSync(m.runDir, { mode: 0o700 }); for (const d of [m.tmpDir, m.filesDir, m.sandboxRoot, m.uploadsDir, m.evidenceDir, m.homeDir]) fs.mkdirSync(d);
@@ -722,7 +735,7 @@ async function stopAll(m) {
   log('cierre', JSON.stringify(report));
 }
 
-const DEFAULT_FILES = ['demo', 'api13', 'pricesmart-flow', 'outbox-contention', 'golden-responses', 'integracion-completa', 'carga-acotada', 'conexiones', 'conexiones-candado', 'panel-navegador', 'recorridos-operativos', 'homologacion-externa', 'homologation', 'sandbox-readiness', 'contract-not-mapped', 'cancellation-resolution', 'portal-cliente', 'kpi'].map((f) => `scripts/ci/pricesmart-demo/${f}.e2e.ts`);
+const DEFAULT_FILES = ['demo', 'api13', 'pricesmart-flow', 'outbox-contention', 'golden-responses', 'integracion-completa', 'carga-acotada', 'conexiones', 'conexiones-candado', 'carrera-cancelacion', 'panel-navegador', 'recorridos-operativos', 'homologacion-externa', 'homologation', 'sandbox-readiness', 'contract-not-mapped', 'cancellation-resolution', 'portal-cliente', 'kpi'].map((f) => `scripts/ci/pricesmart-demo/${f}.e2e.ts`);
 
 async function main() {
   const m = createManifest({ randomBytes: crypto.randomBytes, tempRoot }); m.homeDir = path.join(m.runDir, 'home'); validateManifest(m, tempRoot);
@@ -778,7 +791,7 @@ async function main() {
     console.error(`[ps-linux] ERROR: ${e.message}`);
     console.error('--- server.log (cola) ---\n' + tailOf(m.serverLog, 60)); console.error('--- next.log (cola) ---\n' + tailOf(path.join(m.runDir, 'next.log'), 60));
     code = 1;
-  } finally { await stopAll(m); }
+  } finally { conservarLogs(m); await stopAll(m); }
   return code;
 }
 main().then((c) => process.exit(c), (e) => { console.error(e); process.exit(1); });
