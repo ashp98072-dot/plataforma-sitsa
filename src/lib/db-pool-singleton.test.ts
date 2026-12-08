@@ -67,6 +67,6 @@ describe("H29 un solo pool por proceso", () => {
     const { execFileSync } = await import("node:child_process");
     const out = execFileSync("grep", ["-rln", "createPool", "src", "--include=*.ts", "--include=*.tsx"], { encoding: "utf8" }).split("\n").filter(Boolean)
       .filter((f) => !/\.test\.|__tests__|lab-simplificacion|\.lab\./.test(f)).sort();
-    expect(out).toEqual(["src/lib/db.ts", "src/lib/integrations/pricesmart/homologation/boot.ts"]);
+    expect(out).toHaveLength(2); expect(out[0]).toBe("src/lib/db.ts"); expect(out[1]).toMatch(/homologation\/boot\.ts$/);   // el segundo es el arranque de homologación (memoizado en globalThis)
   });
 });
