@@ -23,11 +23,15 @@ const muestra=async fase=>{
 const {chromium}=await import(pathToFileURL(`${raiz}/herramientas-navegador/node_modules/playwright/index.mjs`).href);
 const browser=await chromium.launch({headless:true,executablePath:'C:/Program Files/Google/Chrome/Application/chrome.exe'});
 const contexto=await browser.newContext({viewport:{width:1440,height:900}}); const pagina=await contexto.newPage();
-const base='http://127.0.0.1:3197'; const errores=[]; let rondas=0, muestreando=false, intervalo;
+const base='http://127.0.0.1:3197'; const errores=[]; let rondas=0, renovaciones=0, muestreando=false, intervalo;
 try {
  await muestra('antes');
- const login=await contexto.request.post(`${base}/api/auth/login`,{data:{username:demo.usuario,password:demo.password},timeout:90000}); assert.equal(login.status(),200);
+ const autenticar=async()=>{const login=await contexto.request.post(`${base}/api/auth/login`,{data:{username:demo.usuario,password:demo.password},timeout:90000});assert.equal(login.status(),200);};
+ await autenticar();
+ const lista=await contexto.request.get(`${base}/api/empresas/qa/tms/reportes/viajes?clienteId=1`,{timeout:90000});assert.equal(lista.status(),200);
+ const plan=(await lista.json()).planes.find(p=>p.codigo==='DEMO-TMS15-V1');assert(plan?.id);
  const inicio=Date.now(); const fin=inicio+30*60*1000; let siguienteNavegacion=0;
+ let proximaRenovacion=inicio+20*60*1000;
  intervalo=setInterval(async()=>{
   if(muestreando)return; muestreando=true;
   try { await muestra('concurrente'); } catch(e){ errores.push({fecha:new Date().toISOString(),error:`muestreo: ${String(e)}`}); }
@@ -36,7 +40,8 @@ try {
  while(Date.now()<fin){
   const ronda=Date.now();
   try {
-   const rutas=['/api/empresas/qa/tms/reportes/viajes/finanzas?entidad=5','/api/empresas/qa/contabilidad/cxc/anticipos-lab?entidad=5&paginado=1','/api/empresas/qa/contabilidad/cxc/anticipos-lab?entidad=5&opciones=1&selectores=1&clienteId=1&monedaFactura=GTQ'];
+   if(Date.now()>=proximaRenovacion){await autenticar();renovaciones++;proximaRenovacion=Date.now()+20*60*1000;}
+   const rutas=[`/api/empresas/qa/tms/reportes/viajes/finanzas?entidad=5&planId=${plan.id}`,'/api/empresas/qa/contabilidad/cxc/anticipos-lab?entidad=5&paginado=1','/api/empresas/qa/contabilidad/cxc/anticipos-lab?entidad=5&opciones=1&selectores=1&clienteId=1&monedaFactura=GTQ'];
    const respuestas=await Promise.all(rutas.map(path=>contexto.request.get(base+path,{timeout:90000})));
    for(let i=0;i<rutas.length;i++) if(respuestas[i].status()!==200) throw Error(`${rutas[i]}: HTTP ${respuestas[i].status()}`);
    const finanzas=await respuestas[0].json(); assert.equal(finanzas.totales.find(x=>x.moneda==='GTQ')?.pendiente,'300.00');
@@ -51,7 +56,7 @@ try {
  }
  clearInterval(intervalo); while(muestreando) await new Promise(resolve=>setTimeout(resolve,25));
  await muestra('fin-carga'); await new Promise(resolve=>setTimeout(resolve,65_000)); const posterior=await muestra('recuperacion');
- const resultado={inicio:new Date(inicio).toISOString(),fin:new Date().toISOString(),duracionCargaMs:Date.now()-65_000-inicio,rondas,errores,maxConnections:Number(identidad.maximo),posterior};
+ const resultado={inicio:new Date(inicio).toISOString(),fin:new Date().toISOString(),duracionCargaMs:Date.now()-65_000-inicio,rondas,renovaciones,errores,maxConnections:Number(identidad.maximo),posterior};
  writeFileSync(`${directorio}/resultado.json`,JSON.stringify(resultado,null,2)); console.log(JSON.stringify({directorio,...resultado},null,2));
  if(errores.length) process.exitCode=1;
 } finally { if(intervalo)clearInterval(intervalo); await browser.close(); await c.end(); }

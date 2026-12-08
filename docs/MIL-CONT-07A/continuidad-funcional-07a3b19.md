@@ -22,4 +22,4 @@ El registro global de pools verificados se protege contra sustitución y alterac
 
 ## Identidad de clientes del escenario
 
-`clientes.tms_cliente_id` es el puente oficial; la igualdad numérica de claves de ambos catálogos no demuestra identidad. El cliente administrativo del escenario es compartido por otras facturas sintéticas. Vincularlo sin aislar o justificar esas dependencias alteraría el significado de registros ajenos a DEMO-TMS15; queda pendiente un vínculo explícito que preserve esos registros y su historial.
+`clientes.tms_cliente_id` es el puente oficial; la igualdad numérica de claves de ambos catálogos no demuestra identidad. El cliente administrativo de DEMO-TMS15 es compartido por otras 81 facturas sintéticas y se conserva sin vincular. Por decisión de Walter, DEMO-TMS19 utiliza dos clientes nuevos exclusivos con un vínculo explícito y un registro de auditoría. El preparador compara la huella del escenario anterior y sus facturas compartidas, y nunca elimina ni modifica esos registros.

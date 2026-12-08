@@ -1,0 +1,41 @@
+import assert from 'node:assert/strict';
+import { readFileSync, mkdirSync } from 'node:fs';
+import { pathToFileURL } from 'node:url';
+if(process.platform!=='win32'||process.env.MIL06_LAB_LOCAL!=='si')throw Error('Solo laboratorio sintético explícito.');
+const raiz='D:/Desarrollo/Novalvion/Milenium-Laboratorio';
+const demo=JSON.parse(readFileSync(`${raiz}/demo-financiera-tms19.json`,'utf8'));
+const acceso=JSON.parse(readFileSync(`${raiz}/acceso-demo-financiera-tms15.json`,'utf8'));assert.equal(acceso.usuario,'demo_tms15');
+const evidencia=`${raiz}/evidencias-tms/demo19-${Date.now()}`;mkdirSync(evidencia,{recursive:true});
+const {chromium}=await import(pathToFileURL(`${raiz}/herramientas-navegador/node_modules/playwright/index.mjs`).href);
+const browser=await chromium.launch({headless:true,executablePath:'C:/Program Files/Google/Chrome/Application/chrome.exe'});
+const context=await browser.newContext({viewport:{width:1600,height:1000}});context.setDefaultTimeout(30000);const page=await context.newPage();const base='http://127.0.0.1:3197';
+try {
+ const login=await context.request.post(`${base}/api/auth/login`,{data:{username:acceso.usuario,password:acceso.password},timeout:90000});assert.equal(login.status(),200);
+ const listado=await context.request.get(`${base}/api/empresas/qa/tms/reportes/viajes?clienteId=${demo.clienteTmsId}`);assert.equal(listado.status(),200);
+ const planes=(await listado.json()).planes.filter(p=>p.codigo==='DEMO-TMS19-V1'||p.codigo==='DEMO-TMS19-V2');assert.equal(planes.length,2);
+ const conjunto=await context.request.get(`${base}/api/empresas/qa/tms/reportes/viajes/finanzas?entidad=5&clienteId=${demo.clienteTmsId}`);assert.equal(conjunto.status(),200);
+ const totalDosViajes=(await conjunto.json()).totales.find(x=>x.moneda==='GTQ');
+ assert.deepEqual(totalDosViajes,{moneda:'GTQ',facturas:1,total:'1000.00',cobrado:'300.00',anticipado:'400.00',pendiente:'300.00'});
+ const reportar=async(saldo,anticipado,archivo)=>{
+  await page.goto(`${base}/e/qa/reportes/viajes?plan=${planes[0].id}`,{waitUntil:'networkidle',timeout:120000});
+  const panel=page.getByRole('region',{name:'Finanzas de viajes'});await panel.getByLabel('Entidad fiscal').selectOption('5');await panel.getByRole('button',{name:'Consultar'}).click();
+  const fila=panel.getByRole('row').filter({hasText:'GTQ'}).first();await fila.waitFor();
+  assert.deepEqual(await fila.locator('td').allTextContents(),['GTQ','1','1000.00','300.00',anticipado,saldo]);
+  await page.screenshot({path:`${evidencia}/${archivo}`,fullPage:true});
+ };
+ await reportar('300.00','400.00','saldo-300-inicial.png');
+ await page.goto(`${base}/e/qa/contabilidad/cxc`,{waitUntil:'networkidle',timeout:120000});await page.getByLabel('Entidad',{exact:true}).selectOption('5');await page.getByRole('button',{name:'Anticipos sintéticos'}).click();
+ const seccion=page.locator('section').filter({has:page.getByRole('heading',{name:'Anticipos de clientes — laboratorio'})});
+ await seccion.getByLabel('Filtrar referencia').fill('DEMO-TMS19-ANTICIPO');await seccion.getByText('1 anticipos coinciden con los filtros.').waitFor();
+ const fila=seccion.getByRole('row').filter({hasText:`#${demo.facturaId}`}).filter({hasText:'Vigente'});
+ await seccion.getByLabel('Motivo de reversión').fill('Demostración sintética TMS19');page.once('dialog',dialog=>dialog.accept());await fila.getByRole('button',{name:'Revertir'}).click();
+ await seccion.getByRole('status').filter({hasText:'confirmado'}).waitFor();
+ await reportar('700.00','0.00','saldo-700.png');
+ await page.goto(`${base}/e/qa/contabilidad/cxc`,{waitUntil:'networkidle',timeout:120000});await page.getByLabel('Entidad',{exact:true}).selectOption('5');await page.getByRole('button',{name:'Anticipos sintéticos'}).click();
+ await seccion.getByLabel('Filtrar referencia').fill('DEMO-TMS19-ANTICIPO');await seccion.getByText('1 anticipos coinciden con los filtros.').waitFor();
+ const opt=seccion.getByLabel('Seleccionar anticipo').locator('option').filter({hasText:'DEMO-TMS19-ANTICIPO'});await opt.waitFor({state:'attached'});await seccion.getByLabel('Seleccionar anticipo').selectOption(await opt.getAttribute('value'));
+ const factura=seccion.getByLabel('Seleccionar factura').locator('option').filter({hasText:'DEMO-TMS19-FACT'});await factura.waitFor({state:'attached'});await seccion.getByLabel('Seleccionar factura').selectOption(String(demo.facturaId));
+ await seccion.getByLabel('Fecha de aplicación').fill('2026-01-03');await seccion.getByLabel('Importe a aplicar').fill('400.00');await seccion.getByRole('button',{name:'Aplicar anticipo'}).click();
+ await seccion.getByRole('status').filter({hasText:'confirmado'}).waitFor();await reportar('300.00','400.00','saldo-300-restablecido.png');
+ console.log(JSON.stringify({evidencia,empresa:'qa',entidad:5,cliente:demo.clienteId,clienteTms:demo.clienteTmsId,factura:demo.facturaId,viajes:planes.map(p=>({id:p.id,codigo:p.codigo})),saldos:['300.00','700.00','300.00']}));
+}catch(e){await page.screenshot({path:`${evidencia}/error.png`,fullPage:true}).catch(()=>{});throw e;}finally{await browser.close();}
