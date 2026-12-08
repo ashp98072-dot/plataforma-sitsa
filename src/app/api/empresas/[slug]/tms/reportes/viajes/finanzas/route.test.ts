@@ -8,6 +8,9 @@ vi.mock("@/lib/rrhh/export-files", () => ({ tablaAExcel: vi.fn(async () => Buffe
 import { requireTenantProgramacionOTms, requireTenantProgramacionExportar } from "@/lib/tenant";
 import { consultarFinanzasPlanes } from "@/lib/tms/finanzas-viajes";
 import { ErrorCobro } from "@/lib/facturacion/cobros";
+import * as cobros from "@/lib/facturacion/cobros";
+import * as laboratorio from "@/lib/contabilidad/reportes/estados-lab";
+import * as acceso from "@/lib/facturacion/anticipos-lab";
 import ExcelJS from "exceljs";
 import { GET } from "./route";
 
@@ -21,7 +24,7 @@ beforeEach(() => {
   vi.mocked(requireTenantProgramacionExportar).mockResolvedValue(guard);
   vi.mocked(consultarFinanzasPlanes).mockResolvedValue(total);
 });
-afterEach(() => { vi.clearAllMocks(); vi.unstubAllEnvs(); });
+afterEach(() => { vi.restoreAllMocks(); vi.clearAllMocks(); vi.unstubAllEnvs(); });
 
 it("utiliza exclusivamente el actor autenticado y devuelve el resumen completo", async () => {
   const res = await GET(new Request("http://localhost/x?entidad=5&usuarioId=999&page=2"), ctx);
@@ -37,6 +40,19 @@ it("devuelve el detalle autorizado sin calcular saldos con flotantes", async () 
   });
   const res=await GET(new Request("http://localhost/x?entidad=5"),ctx);
   expect((await res.json()).facturas).toEqual([{numero:"DEMO",moneda:"GTQ",total:"1000.00",cobrado:"300.00",anticipado:"400.00",pendiente:"300.00"}]);
+});
+
+it("el catálogo fiscal usa el actor de sesión y rechaza permisos revocados", async () => {
+  const conexion={query:vi.fn().mockResolvedValue([[{id:5,codigo:"QA",nombre:"Libro"}]])};
+  vi.spyOn(cobros,"transaccionCobro").mockImplementation(async fn=>fn(conexion as never));
+  vi.spyOn(laboratorio,"exigirLab").mockResolvedValue();
+  const permiso=vi.spyOn(acceso,"exigirAccesoTx").mockResolvedValue();
+  const res=await GET(new Request("http://localhost/x?catalogo=1&usuarioId=999"),ctx);
+  expect(await res.json()).toEqual({entidades:[{id:5,codigo:"QA",nombre:"Libro"}]});
+  expect(conexion.query).toHaveBeenCalledWith(expect.any(String),[9,1]);
+  expect(permiso).toHaveBeenCalledWith(conexion,{empresaId:1,usuarioId:9,usuario:"actor"},5,false);
+  permiso.mockRejectedValueOnce(new ErrorCobro("Permiso revocado",403));
+  expect((await GET(new Request("http://localhost/x?catalogo=1"),ctx)).status).toBe(403);
 });
 
 it("exige el permiso de exportación y usa la misma lectura fiscal para Excel y PDF", async () => {

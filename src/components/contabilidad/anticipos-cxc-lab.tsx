@@ -18,7 +18,7 @@ export function AnticiposCxcLab({slug,entidadId,puedeCobrar,puedeReversar,sesion
  const [opciones,setOpciones]=useState<{clientes:{id:number;nombre:string}[];facturas:{id:number;cliente_id:number;numero_factura:string|null;moneda:string|null}[];limitado:boolean}>({clientes:[],facturas:[],limitado:false});
  const [filtro,setFiltro]=useState({cliente:'',referencia:'',factura:'',fecha:'',moneda:'',estado:''}),[pagina,setPagina]=useState(1);
  const bloqueo=useRef(false);
- const campo='rounded-md border border-[var(--border)] bg-[var(--surface)] px-3 py-2 text-[var(--text)]';
+ const campo='rounded-md border border-[var(--border)] bg-[var(--input)] px-3 py-2 text-[var(--text)]';
  const boton='rounded-md border border-[var(--border)] px-3 py-2 font-medium disabled:opacity-50';
  useEffect(()=>{let activo=true;if(storageKey)queueMicrotask(()=>{if(!activo)return;try{const valor=sessionStorage.getItem(storageKey),mov=sessionStorage.getItem(`${storageKey}:mov`);if(valor)setPendiente(JSON.parse(valor));if(mov)setMovPendiente(JSON.parse(mov));setRecuperacionLista(true);}catch{setError('No se pudo recuperar la solicitud pendiente.');}});return()=>{activo=false;};},[storageKey]);
  useEffect(()=>{const ac=new AbortController();fetch(url,{signal:ac.signal,cache:'no-store'}).then(async r=>{const d=await r.json();if(!r.ok)throw Error(d.error);if(!ac.signal.aborted)setFilas(d.anticipos);}).catch(e=>{if(!ac.signal.aborted)setError(e.message);});return()=>ac.abort();},[url,version]);

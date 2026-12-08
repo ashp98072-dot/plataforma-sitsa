@@ -33,7 +33,7 @@ export function FinanzasViajesPanel({ slug, filtros }: { slug: string; filtros: 
   const vigente = resultado?.consulta === consulta ? resultado : null;
   return <section className="space-y-2 rounded border border-[var(--border)] p-3" aria-label="Finanzas de viajes">
     <h3 className="font-semibold">Facturas vinculadas · laboratorio</h3>
-    <label>Entidad fiscal <select className="rounded-md border border-[var(--border)] bg-[var(--surface)] px-3 py-2 text-[var(--text)]" value={entidad} onChange={e => setEntidad(e.target.value)}><option value="">Seleccionar libro autorizado</option>{entidades.map(e=><option key={e.id} value={e.id}>{e.codigo} · {e.nombre}</option>)}</select></label>{" "}
+    <label>Entidad fiscal <select className="rounded-md border border-[var(--border)] bg-[var(--input)] px-3 py-2 text-[var(--text)]" value={entidad} onChange={e => setEntidad(e.target.value)}><option value="">Seleccionar libro autorizado</option>{entidades.map(e=><option key={e.id} value={e.id}>{e.codigo} · {e.nombre}</option>)}</select></label>{" "}
     <button type="button" className="rounded border px-2 py-1" disabled={!entidad || cargando} onClick={cargar}>Consultar</button>
     {error && <p role="alert">{error}</p>}
     {resultado && !vigente && <p>Los filtros cambiaron; consulta de nuevo para actualizar.</p>}
