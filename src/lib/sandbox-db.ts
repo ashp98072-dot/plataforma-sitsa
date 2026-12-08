@@ -3,7 +3,11 @@ import { lstatSync } from "node:fs";
 import { join } from "node:path";
 import { validateSandboxConfig } from "../../scripts/sandbox-config.mjs";
 
-const verifiedPools = new WeakSet<object>();
+// H29: el pool es UNO por proceso (`globalThis`, ver db.ts) y lo usan varias copias de este módulo (paquetes de `next dev`, recarga en caliente); el registro de pools verificados debe ser el mismo
+// para todas, o una copia que no creó el pool lo rechazaría (los repositorios de PriceSmart fallan cerrados y las rutas responden DISABLED). Solo `sandboxPool` añade; los pools son objetos sin identificador.
+const CLAVE_VERIFICADOS = Symbol.for("novalvion.db.sandbox-verified-pools");
+const compartido = globalThis as unknown as Record<symbol, WeakSet<object> | undefined>;
+const verifiedPools = (compartido[CLAVE_VERIFICADOS] ??= new WeakSet<object>());
 export function isSandboxVerifiedPool(pool: object): boolean { return verifiedPools.has(pool); }
 
 /** Never expose a connection to application SQL before the read-only identity check. */

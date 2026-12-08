@@ -55,6 +55,14 @@ describe("H29 un solo pool por proceso", () => {
     expect(mocks.createPool).toHaveBeenCalledTimes(1);
   });
 
+  it("sandbox: un pool verificado por una copia de sandbox-db sigue siéndolo para las OTRAS copias (los repositorios fallan cerrados si no)", async () => {
+    vi.resetModules(); const a = await import("./sandbox-db"); const pool = {} as object;
+    (globalThis as Record<symbol, WeakSet<object>>)[Symbol.for("novalvion.db.sandbox-verified-pools")].add(pool);   // lo que hace sandboxPool al verificar
+    vi.resetModules(); const b = await import("./sandbox-db");
+    expect(a.isSandboxVerifiedPool(pool)).toBe(true); expect(b.isSandboxVerifiedPool(pool)).toBe(true);
+    expect(b.isSandboxVerifiedPool({})).toBe(false);
+  });
+
   it("no se puede cambiar el entorno (sandbox ↔ normal) de un pool activo, tampoco desde otra copia", async () => {
     (await copiaDelModulo()).getPool();
     const otra = await copiaDelModulo();
