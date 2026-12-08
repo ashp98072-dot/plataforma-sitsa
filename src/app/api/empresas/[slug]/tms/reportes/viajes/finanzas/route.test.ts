@@ -8,6 +8,7 @@ vi.mock("@/lib/rrhh/export-files", () => ({ tablaAExcel: vi.fn(async () => Buffe
 import { requireTenantProgramacionOTms, requireTenantProgramacionExportar } from "@/lib/tenant";
 import { consultarFinanzasPlanes } from "@/lib/tms/finanzas-viajes";
 import { ErrorCobro } from "@/lib/facturacion/cobros";
+import ExcelJS from "exceljs";
 import { GET } from "./route";
 
 const ctx = { params: Promise.resolve({ slug: "sintetica" }) };
@@ -52,4 +53,18 @@ it("rechaza el límite y no ejecuta consultas cuando falla el permiso de exporta
   vi.mocked(requireTenantProgramacionExportar).mockResolvedValueOnce({ error: new Response(null, { status: 403 }) } as never);
   expect((await GET(new Request("http://localhost/x?entidad=5&formato=xlsx"), ctx)).status).toBe(403);
   expect(consultarFinanzasPlanes).toHaveBeenCalledTimes(1);
+});
+
+it("exporta celdas numéricas con formato y rechaza importes fuera de la precisión de Excel", async () => {
+  const res = await GET(new Request("http://localhost/x?entidad=5&formato=xlsx"), ctx);
+  expect(res.status).toBe(200);
+  const workbook = new ExcelJS.Workbook();
+  await workbook.xlsx.load(await res.arrayBuffer() as never);
+  const row = workbook.getWorksheet("Finanzas viajes")!.getRow(2);
+  expect([3, 4, 5, 6].map(i => row.getCell(i).value)).toEqual([1000, 300, 400, 300]);
+  expect(row.getCell(3).numFmt).toBe("#,##0.00;[Red]-#,##0.00");
+  vi.mocked(consultarFinanzasPlanes).mockResolvedValueOnce([{ ...total[0], total: "12345678901234.56" }]);
+  const demasiadoGrande = await GET(new Request("http://localhost/x?entidad=5&formato=xlsx"), ctx);
+  expect(demasiadoGrande.status).toBe(422);
+  expect(await demasiadoGrande.json()).toEqual({ error: "El importe excede la precisión numérica de Excel." });
 });
