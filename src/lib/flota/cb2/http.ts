@@ -14,6 +14,7 @@ import { ErrorArchivoProveedor, validarArchivoImportacion } from "../combustible
 import { ErrorCB2, confirmar, seleccion, moneda, reanudar, asociar, id } from "./model";
 import * as service from "./service";
 import { validarOrigenCB2 } from "./origin";
+import { diagnosticoErrorSeguro } from "./error-seguro";
 import { detectarFormatoCB2 } from "./detectar-formato";
 const headers = { "Cache-Control": "private, no-store", "X-Content-Type-Options": "nosniff" };
 export async function bodyAcotado(req: Request, max: number) {
@@ -189,7 +190,7 @@ export async function cb2Http(req: Request, slug: string, accion: Accion, rawId?
             return NextResponse.json({ error: "Datos invalidos. Verifica IDs, campos, precision y limites." }, { status: 400, headers });
         if (e instanceof ErrorCB2 || e instanceof ErrorArchivoProveedor)
             return NextResponse.json({ error: e.message }, { status: e.status, headers });
-        console.error("[combustibles-cb2] Operacion no completada");
+        console.error(`[combustibles-cb2] Operacion no completada accion=${accion} ${diagnosticoErrorSeguro(e)}`);
         return NextResponse.json({ error: "No se pudo completar la operacion CB2." }, { status: 500, headers });
     }
 }
