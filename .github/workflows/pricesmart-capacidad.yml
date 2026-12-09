@@ -10,6 +10,7 @@ on:
   push:
     branches:
       - 'claude/pricesmart-capacidad-ci'
+      - 'claude/pricesmart-capacidad-ci-2'
     paths:
       - 'scripts/ci/pricesmart-demo/capacidad.plan.json'
       - 'scripts/ci/pricesmart-demo/capacidad*.mjs'
