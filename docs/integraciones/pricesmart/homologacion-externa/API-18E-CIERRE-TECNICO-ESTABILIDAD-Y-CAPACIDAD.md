@@ -1,5 +1,7 @@
 # API-18E — Cierre técnico de estabilidad y capacidad (laboratorio, preliminar)
 
+> **Actualización API-18F:** el cierre técnico de PriceSmart y los pendientes clasificados están en [`API-18F-CONGELAMIENTO-DESARROLLO-INTERNO.md`](API-18F-CONGELAMIENTO-DESARROLLO-INTERNO.md). Las cifras de este documento no cambian.
+
 > **Qué es y qué NO es.** Cierre del desarrollo interno de PriceSmart sobre el PR #718 (borrador): corrección de la última adquisición anidada de conexiones, revisión del limitador de vinculaciones, auditoría de caminos de conexión y una última medición de capacidad a 15 rps con regresión a 10 rps. Las cifras son **sintéticas y preliminares** (runners compartidos de GitHub Actions, app en **`next dev`**, generador y MariaDB en la misma máquina, mezcla **hipotética**). **No certifican Hostinger KVM 4**, no son una cota garantizada y los volúmenes reales de PriceSmart **no están confirmados**. D02, D12 y D13 siguen pendientes con PriceSmart. **Nada de esto está aprobado para producción.**
 
 ## 0. Estado de cada afirmación (CLAUDE.md §10)
@@ -43,7 +45,7 @@ Sustituir la llamada de forma mecánica **no es equivalente**: la variante `…T
 | Unicidad | Entre procesos solo la garantiza el índice | Sigue siendo `uq_plan`; el INSERT no cambia |
 | Numeración | `PLAN-YYYYMMDD-###`, máximo de los 40 últimos por `id` + 1 | **Sin cambios** (misma función `generarCodigoPlanCon`) |
 | Aislamiento por empresa | Todas las consultas filtran `empresa_id` | Sin cambios; la serialización es por `empresa_id` |
-| Errores SQL | Solo una colisión real de `uq_plan` se trata como «código repetido»; cualquier otro error se propaga | Sin cambios (`esDuplicadoCodigoPlan`); ER_CHECKREAD / interbloqueo / espera de bloqueo repiten la **transacción completa** (máx. 4, 18C); un error del COMMIT **no** se reintenta (`erroresDeCommit`) |
+| Errores SQL | Solo una colisión real de `uq_plan` se trata como «código repetido»; cualquier otro error se propaga | Sin cambios (`esDuplicadoCodigoPlan`); ER_CHECKREAD / interbloqueo / espera de bloqueo repiten la **transacción completa** (máx. 4, 18C); un error del COMMIT **no** se reintenta (`erroresDeCommit` (renombrado `erroresSinReintento` en 18F, que además cubre el ROLLBACK fallido)) |
 
 ### 2.3 Evidencia con MariaDB real (código corregido)
 Prueba `programacion-concurrente.e2e.ts` (opt-in, mismo pool de 15 y cola de 50 de la app; plazo de 90 s por ráfaga). Casos: 15, 25 y 50 programaciones simultáneas de la misma fecha; las mismas **con 10 vinculaciones (POST) y 10 cancelaciones de otras órdenes a la vez**; y con una **guarda equivalente a PS-H07** (misma consulta `FOR UPDATE` del vínculo; la de producción devuelve `null` en el proceso de pruebas) con **5 cancelaciones sobre las mismas órdenes que se programan**. Runs `48388525036`, `48390691428` y `48392692174`.

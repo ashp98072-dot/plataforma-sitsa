@@ -81,7 +81,7 @@ Artefactos de cada corrida: `pricesmart-capacidad-resultados` (resultados.json c
 - **Memoria de la app:** 1,5–3,2 GB de RSS (incluye el compilador de `next dev`; no extrapolable a producción).
 - **Ilustrativo, no concluyente:** el consumo de CPU/RAM y el pool a 10 rps con 10 000 órdenes (CPU 60 %, BD 47 %) muestran que el siguiente cuello al subir la tasa sería la CPU, pero **no se midió** más allá de 10 rps.
 
-## 8. Hallazgos de la medición (actualizado en API-18E)
+## 8. Hallazgos de la medición (actualizado en API-18F)
 Detalle, tablas por job, histogramas y SHAs en [`API-18D-CAPACIDAD-SOSTENIDA-Y-RAFAGAS.md`](API-18D-CAPACIDAD-SOSTENIDA-Y-RAFAGAS.md) y [`API-18E-CIERRE-TECNICO-ESTABILIDAD-Y-CAPACIDAD.md`](API-18E-CIERRE-TECNICO-ESTABILIDAD-Y-CAPACIDAD.md). Resumen:
 1. **503 por ráfaga > 65 solicitudes simultáneas:** sigue siendo el techo (15 conexiones + 50 de cola); sin cambios de pool ni de cola en esta fase. Los 503 de saturación **no traen `Retry-After`** (D12 pendiente): decisión del propietario.
 2. **Órdenes PENDING de la vía rápida: causa demostrada** (la vinculación retiene una conexión y pide otra; con ≥ 15 simultáneas el pool se atasca). Corregido con un límite de 4 vinculaciones simultáneas por proceso y diagnóstico seguro; ya no hay pendientes tras ráfagas de 25 y 100 POST.
@@ -90,3 +90,4 @@ Detalle, tablas por job, histogramas y SHAs en [`API-18D-CAPACIDAD-SOSTENIDA-Y-R
 5. **Reintentos del cliente:** la política corta falla con ráfagas ≥ 80; la larga (5 reintentos, 0.5 → 8 s, jitter) **no garantiza** el 100 %: 100/100 en 10 de 12 ráfagas de 100 (peor caso 98/100) y 79/80 en una de 80 GET (API-18E §6).
 6. **Programar solicitudes (API-18E):** la adquisición anidada de `asegurarCodigoPlanUnico` se corrigió (código con la conexión transaccional, serialización en memoria por empresa y progreso tras colisión de `uq_plan`); 15/25/50 simultáneas terminan sin bloqueo ni duplicados en MariaDB real. Quedan fuera de alcance dos anidaciones de Programación (importación de Excel y copia en lote).
 7. **Producción:** sin cifras de `next build` + `next start` (§4.1).
+8. **Cierre (API-18F):** **10 rps** queda como referencia preliminar de laboratorio (estricto 5/6; las tres repeticiones posteriores cumplen todo; 6/6 en latencia y errores); 15, 20 y 50 rps no se repiten. Pool 15 y cola 50 sin cambios. El agotamiento de intentos por `LinkBusyError` (trabajo `EXHAUSTED`) exige monitoreo y recuperación operativa, hoy sin reencolado implementado (API-18F §2.1). Desarrollo interno detenido hasta recibir definiciones externas.
