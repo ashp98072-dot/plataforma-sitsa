@@ -1,11 +1,7 @@
 {
-  "files": [
-    "capacidad"
-  ],
-  "escenarios": "100",
-  "escalones": "1,5,10",
-  "segundos": 20,
-  "calentamiento": 5,
-  "enfriamiento": 10,
-  "repeticiones": 1
+  "files": ["capacidad"],
+  "repeticionesIndependientes": 3,
+  "trabajos": [
+    { "id": "programacion-concurrente", "files": ["programacion-concurrente"], "modo": "sostenido", "escenarios": "100", "escalones": "1", "segundos": 1, "calentamiento": 1, "enfriamiento": 1, "timeoutMin": 60 }
+  ]
 }
