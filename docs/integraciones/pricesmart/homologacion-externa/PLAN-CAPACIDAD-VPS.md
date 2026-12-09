@@ -81,8 +81,11 @@ Artefactos de cada corrida: `pricesmart-capacidad-resultados` (resultados.json c
 - **Memoria de la app:** 1,5–3,2 GB de RSS (incluye el compilador de `next dev`; no extrapolable a producción).
 - **Ilustrativo, no concluyente:** el consumo de CPU/RAM y el pool a 10 rps con 10 000 órdenes (CPU 60 %, BD 47 %) muestran que el siguiente cuello al subir la tasa sería la CPU, pero **no se midió** más allá de 10 rps.
 
-## 8. Hallazgos abiertos de la medición
-1. **503 por ráfaga > 65 consultas simultáneas** (arriba): decisión pendiente del propietario (pool/cola, límites del cliente, o aceptar el 503 reintentable).
-2. **Una orden aceptada quedó `PENDING` sin vincular** (1 de 1 379 con 1 000 órdenes; 1 de 10 329 con 10 000) **solo cuando la app de capacidad no tenía el trabajador de reintentos**. Explicación consistente con el código: la vía rápida `attemptNow` puede fallar bajo carga y deja el trabajo para el trabajador (comentario de `lab-demo/composition.ts`). Con el trabajador activo (series con SHA `59cd4bd…`/`423c371…`): 0 sin vincular. **No se identificó la causa exacta del fallo de `attemptNow`** (el servidor no registra el error); conviene confirmar que el runtime de homologación mantiene su consumidor activo, y no depender solo de la vía rápida.
-3. La escalera de 20 y 50 rps y las 3 repeticiones **no se ejecutaron** (regla de saturación y tiempo). Pedirlas requiere una decisión: seguir subiendo con las ráfagas evaluadas por separado del régimen sostenido.
-4. **Producción:** sin cifras de `next build` + `next start` (§4.1).
+## 8. Hallazgos de la medición (actualizado en API-18D)
+Detalle, tablas por job, histogramas y SHAs en [`API-18D-CAPACIDAD-SOSTENIDA-Y-RAFAGAS.md`](API-18D-CAPACIDAD-SOSTENIDA-Y-RAFAGAS.md). Resumen:
+1. **503 por ráfaga > 65 solicitudes simultáneas:** sigue siendo el techo (15 conexiones + 50 de cola); sin cambios de pool ni de cola en esta fase. Los 503 de saturación **no traen `Retry-After`** (D12 pendiente): decisión del propietario.
+2. **Órdenes PENDING de la vía rápida: causa demostrada** (la vinculación retiene una conexión y pide otra; con ≥ 15 simultáneas el pool se atasca). Corregido con un límite de 4 vinculaciones simultáneas por proceso y diagnóstico seguro; ya no hay pendientes tras ráfagas de 25 y 100 POST.
+3. **Sostenido (API-18D):** 20 rps cumple con N = 10 000 (3/3) y **no** con N = 100/1 000 (6/6, por el p99); 50 rps no cumple (75–81 % de 503). Sin explicación demostrada de la diferencia entre N; `next dev` y runner compartido.
+4. **Las cifras de recuperación de 690.8 / 742.7 ms** son un artefacto de la sonda de 20 GET simultáneos (ya en reposo marca 345–702 ms); con GET uno a uno la recuperación iguala la línea base.
+5. **Reintentos del cliente:** la política corta falla con ráfagas ≥ 80; la larga (5 reintentos, 0.5 → 8 s, jitter) recupera el 100 % con 100 concurrentes.
+6. **Producción:** sin cifras de `next build` + `next start` (§4.1).
