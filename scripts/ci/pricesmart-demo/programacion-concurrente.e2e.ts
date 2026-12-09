@@ -5,9 +5,9 @@
 // Nunca reintenta un COMMIT incierto (lo cubre la prueba unitaria); aquí solo se observan resultados. Datos ficticios; laboratorio desechable.
 import { mkdirSync, writeFileSync } from "node:fs";
 import path from "node:path";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { getPool } from "@/lib/db";
-import { crearGuardaProgramacionPriceSmart } from "@/lib/integrations/pricesmart/operacion/ops-view";
+import type { RowDataPacket } from "mysql2";
 import { programarSolicitud, type GuardaProgramacion } from "@/lib/tms/solicitudes-cliente-operaciones";
 import { BASE, cancel, connect, empresas, post, uid, type Row } from "./e2e-support";
 
@@ -56,8 +56,15 @@ async function programar(s: Sol, guarda: GuardaProgramacion | null = null): Prom
 }
 const cuenta = (xs: string[]) => { const m: Record<string, number> = {}; for (const x of xs) m[x] = (m[x] ?? 0) + 1; return m; };
 
+/** Misma consulta con bloqueo que la guarda PS-H07 de producción (`crearGuardaProgramacionPriceSmart` devuelve null en el proceso de pruebas, que no tiene la composición de la app); `antes` permite intercalar un efecto concurrente. */
+const MSG_CANCELACION = "Cancelación pendiente (guarda equivalente a PS-H07).";
+const guardaEquivalente = (antes?: () => Promise<void>): GuardaProgramacion => async (conn, emp, solicitudId) => {
+  const [rows] = await conn.query<RowDataPacket[]>("SELECT cancellation_requested_at, cancellation_resolution FROM ps_api12_tms_links WHERE empresa_id = ? AND solicitud_id = ? FOR UPDATE", [emp, solicitudId]);
+  if (antes) await antes();
+  return rows.length === 1 && rows[0].cancellation_requested_at != null && rows[0].cancellation_resolution == null ? MSG_CANCELACION : null;
+};
 async function caso(nombre: string, n: number, mixto: boolean, conGuarda = false) {
-  const guarda = conGuarda ? await crearGuardaProgramacionPriceSmart() : null;
+  const guarda = conGuarda ? guardaEquivalente() : null;
   const sols = await preparar(n); const ids = sols.map((s) => s.id); const antes = await conexionesBD(); const t0 = Date.now();
   // Operaciones simultáneas ajenas a las programaciones: nuevas vinculaciones (POST) y cancelaciones de OTRAS órdenes ya vinculadas (todas por HTTP, contra el pool de la app).
   const extra: Promise<unknown>[] = [];
@@ -77,7 +84,7 @@ async function caso(nombre: string, n: number, mixto: boolean, conGuarda = false
   const okN = prog.filter((x) => x.tipo === "ok").length;
   // Recuperación: tras la ráfaga el pool debe atender 20 consultas simultáneas sin esperar indefinidamente y sin conexiones retenidas.
   const tr = Date.now(); const rec = await Promise.race([Promise.all(Array.from({ length: 20 }, () => getPool().query("SELECT 1"))).then(() => true), sleep(15_000).then(() => false)]); const recMs = Date.now() - tr;
-  const fila: Row = { caso: nombre, n, mixto, ms, guardaActiva: guarda !== null, resultados: cuenta(prog.map((x) => (x.tipo === "controlado" ? `controlado-${x.status}` : x.tipo))), excepciones: prog.filter((x) => x.tipo === "excepcion").map((x) => x.error).slice(0, 3), bloqueadas,
+  const fila: Row = { caso: nombre, n, mixto, ms, guardaEquivalente: guarda !== null, resultados: cuenta(prog.map((x) => (x.tipo === "controlado" ? `controlado-${x.status}` : x.tipo))), excepciones: prog.filter((x) => x.tipo === "excepcion").map((x) => x.error).slice(0, 3), bloqueadas,
     programadas, planes: planes.length, codigosDuplicados: dup.length, auditorias, otrasOperaciones: cuenta(otras.map((o) => String(o.status))), poolAntes: antes, poolDespues: despues, recuperacionMs: recMs, recuperado: rec };
   resultados.push(fila); console.log(`[PC] ${JSON.stringify(fila)}`);
   writeFileSync(path.join(SALIDA, "programacion-concurrente.json"), JSON.stringify({ generado: new Date().toISOString(), aviso: "Laboratorio sintético; no certifica producción.", resultados }, null, 1));
@@ -109,15 +116,16 @@ describe("API-18E §2: programaciones concurrentes (MariaDB real, pool de 15, co
     const fecha = new Date(sol.fecha_solicitada).toISOString().slice(0, 10); const prefijo = `PLAN-${fecha.replace(/-/g, "")}-`;
     const maximo = async () => (await ctx.rows("SELECT codigo FROM tms_planes_viaje WHERE empresa_id = ? AND codigo LIKE ?", [empresaId, `${prefijo}%`])).reduce((m, r) => Math.max(m, Number(String(r.codigo).match(/-(\d+)$/)?.[1] ?? 0)), 0);
     let ajeno = ""; let disparos = 0;
-    const guarda: GuardaProgramacion = async () => {
+    const guarda = guardaEquivalente(async () => {
       if (disparos++ === 0) { ajeno = `${prefijo}${String((await maximo()) + 1).padStart(3, "0")}`;
         await ctx.db.query("INSERT INTO tms_planes_viaje (empresa_id, codigo, cliente_id, fecha_plan, referencia_cliente, estado) VALUES (?, ?, ?, ?, ?, 'Programado')", [empresaId, ajeno, Number(sol.cliente_id), fecha, `ajeno-${s.ref}`]); }
-      return null;
-    };
+    });
+    const aviso = vi.spyOn(console, "warn");
     const r = await programarSolicitud(empresaId, s.id, s.version, "ops.lab", perfil, guarda);
+    const colision = aviso.mock.calls.some((c) => String(c[0]).includes("colisión de uq_plan")); aviso.mockRestore();
     const propio = (await ctx.rows("SELECT p.codigo FROM tms_planes_viaje p JOIN tms_solicitudes_cliente x ON x.plan_id = p.id AND x.empresa_id = p.empresa_id WHERE x.empresa_id = ? AND x.id = ?", [empresaId, s.id]))[0]?.codigo;
     const dup = await ctx.rows("SELECT codigo, COUNT(*) c FROM tms_planes_viaje WHERE empresa_id = ? GROUP BY codigo HAVING c > 1", [empresaId]);
-    console.log(`[PC] colisión: resultado=${JSON.stringify(r)} ajeno=${ajeno} propio=${propio} guardaLlamadas=${disparos} duplicados=${dup.length}`);
+    console.log(`[PC] colisión: resultado=${JSON.stringify(r)} ajeno=${ajeno} propio=${propio} guardaLlamadas=${disparos} rutaDeColision=${colision} duplicados=${dup.length}`);
     expect(r).toMatchObject({ ok: true }); expect(propio).toBeTruthy(); expect(propio).not.toBe(ajeno); expect(dup.length).toBe(0);
     expect(Number(String(propio).match(/-(\d+)$/)?.[1])).toBeGreaterThan(Number(ajeno.match(/-(\d+)$/)?.[1]));
     expect((await ctx.rows("SELECT 1 FROM tms_planes_viaje WHERE empresa_id = ? AND codigo = ?", [empresaId, ajeno])).length).toBe(1);

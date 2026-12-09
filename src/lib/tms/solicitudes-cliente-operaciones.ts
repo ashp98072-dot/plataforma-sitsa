@@ -489,6 +489,7 @@ async function programarSolicitudUnIntento(
         // función hace el rollback real y devuelve el error verdadero,
         // en vez de esconderlo detrás de un falso "código duplicado".
         if (!esDuplicadoCodigoPlan(err, { empresaId, codigo: codigoFinal })) throw err;
+        console.warn("[programarSolicitud] colisión de uq_plan: la instantánea de la transacción no veía el plan confirmado por otra conexión; el siguiente candidato parte del número que chocó");
         codigoFinal = await siguienteCodigoTrasColisionTx(conn, empresaId, fechaPlan, codigoFinal);
       }
     }
