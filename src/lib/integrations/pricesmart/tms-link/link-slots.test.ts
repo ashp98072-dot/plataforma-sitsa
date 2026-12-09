@@ -41,3 +41,32 @@ describe('createLinkSlots', () => {
     expect(() => createLinkSlots(0)).toThrow(); expect(sharedLinkSlots()).toBe(sharedLinkSlots()); expect(sharedLinkSlots().stats().max).toBe(4);
   });
 });
+
+describe('API-18E §3: plazo máximo de espera y liberación', () => {
+  it('quien agota el plazo sale de la cola SIN ocupar un hueco y no se ejecuta después; el titular y el siguiente siguen normales', async () => {
+    const slots = createLinkSlots(1, 10, 30); let soltar!: () => void; let ejecutado = false;
+    const titular = slots.run(() => new Promise<void>((r) => { soltar = r; }));
+    const impaciente = slots.run(async () => { ejecutado = true; });
+    await expect(impaciente).rejects.toMatchObject({ name: 'LinkBusyError', reason: 'WAIT_TIMEOUT' });
+    expect(slots.stats()).toMatchObject({ active: 1, waiting: 0 });
+    soltar(); await titular; await new Promise((r) => setTimeout(r, 40));
+    expect(ejecutado).toBe(false); expect(slots.stats()).toMatchObject({ active: 0, waiting: 0 });
+    expect(await slots.run(async () => 'libre')).toBe('libre');   // el hueco no quedó retenido
+  });
+  it('un hueco traspasado cancela el temporizador (no hay rechazo tardío) y el orden de llegada se conserva con esperas vencidas en medio', async () => {
+    const slots = createLinkSlots(1, 10, 50); const orden: string[] = []; let soltar!: () => void;
+    const titular = slots.run(() => new Promise<void>((r) => { soltar = r; }));
+    const a = slots.run(async () => { orden.push('a'); }); const b = slots.run(async () => { orden.push('b'); });
+    soltar(); await Promise.all([titular, a, b]); await new Promise((r) => setTimeout(r, 80));
+    expect(orden).toEqual(['a', 'b']); expect(slots.stats()).toMatchObject({ active: 0, waiting: 0 });
+  });
+  it('libera el hueco si la tarea lanza de forma SÍNCRONA o rechaza, y la cola llena sigue lanzando LinkBusyError("QUEUE_FULL")', async () => {
+    const slots = createLinkSlots(1, 1);
+    await expect(slots.run((() => { throw new Error('síncrono'); }) as () => Promise<never>)).rejects.toThrow('síncrono');
+    await expect(slots.run(async () => { throw new Error('async'); })).rejects.toThrow('async');
+    expect(slots.stats()).toMatchObject({ active: 0, waiting: 0 });
+    let soltar!: () => void; const t = slots.run(() => new Promise<void>((r) => { soltar = r; })); const e = slots.run(async () => 1);
+    await expect(slots.run(async () => 2)).rejects.toMatchObject({ reason: 'QUEUE_FULL' }); soltar(); await t; await e;
+  });
+  it('parámetros inválidos del plazo y de la cola', () => { expect(() => createLinkSlots(1, -1)).toThrow(); expect(() => createLinkSlots(1, 1, 0)).toThrow(); expect(sharedLinkSlots().stats().maxWaitMs).toBe(10_000); });
+});
