@@ -21,6 +21,13 @@ const asked = { cancellation_requested_at: new Date(), cancellation_resolution: 
 const input = { empresaId: 1, solicitudId: 7, resolution: 'NOT_EXECUTED' as const, usuario: 'ops.lab', note: 'ya coordinado' };
 
 describe('resolveCancellation', () => {
+  it('no reintenta un COMMIT incierto aunque informe ER_CHECKREAD', async () => {
+    const f = fixture(asked); const error = Object.assign(new Error('commit incierto'), { code: 'ER_CHECKREAD' });
+    f.conn.commit.mockRejectedValueOnce(error as never);
+    await expect(resolveCancellation(f.deps, input)).rejects.toBe(error);
+    expect(f.deps.pool.getConnection).toHaveBeenCalledTimes(1);
+    expect(f.conn.rollback).not.toHaveBeenCalled(); expect(f.conn.destroy).toHaveBeenCalledTimes(1);
+  });
   it('NOT_EXECUTED con nota: actualiza SOLO el vínculo de ESA empresa y solicitud, audita en la misma transacción y confirma; no toca solicitudes ni planes', async () => {
     const f = fixture(asked, 'PROGRAMADA', 'Programado');
     expect(await resolveCancellation(f.deps, input)).toBe('RESOLVED');

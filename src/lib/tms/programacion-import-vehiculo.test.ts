@@ -10,7 +10,7 @@ vi.mock("@/lib/tms/plan-comunes", () => ({ upsertLugar: vi.fn(async () => 1), gu
 vi.mock("@/lib/tms/paradas", () => ({ guardarParadasPlan: vi.fn(async () => ({ ok: true })) }));
 vi.mock("@/lib/tms/viaticos", () => ({ sincronizarViaticosPlan: vi.fn(async () => undefined) }));
 vi.mock("@/lib/tms/ruta-tarifas", () => ({ tarifasActivasDeVariasRutas: vi.fn(async () => new Map()) }));
-vi.mock("@/lib/tms/codigo-plan", () => ({ asegurarCodigoPlanUnico: vi.fn(async () => "PLAN-NUEVO") }));
+vi.mock("@/lib/tms/codigo-plan", () => ({ asegurarCodigoPlanUnicoTx: vi.fn(async () => "PLAN-NUEVO") }));
 
 import { getPool, query } from "@/lib/db";
 import { listarDisponibilidadVehiculos } from "@/lib/operaciones/disponibilidad";

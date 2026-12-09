@@ -203,17 +203,19 @@ export async function registrarFacturaTx(conn: PoolConnection, empresaId: number
 export async function registrarFactura(empresaId: number, entidadId: number, actor: Actor, entrada: EntradaFactura): Promise<{ factura: FacturaCxp; advertencias: string[] }> {
   validar(entrada); // Conservar rechazo antes de adquirir una conexión.
   const conn = await getPool().getConnection();
+  let liberada = false;
   try {
     await conn.query("SET TRANSACTION ISOLATION LEVEL READ COMMITTED");
     // Compatibilidad manual histórica: únicamente este wrapper conserva el IVA omitido como cero.
     const { id, advertencias } = await conTransaccionFactura(conn, () => registrarFacturaTx(conn, empresaId, entidadId, actor, { ...entrada, ivaMonto: entrada.ivaMonto ?? "0" }));
+    conn.release(); liberada = true;
     const factura = (await obtenerFactura(empresaId, entidadId, id))!;
     return { factura, advertencias };
   } catch (e) {
-    try { await conn.rollback(); } catch { /* conserva el error original */ }
+    if (!liberada) try { await conn.rollback(); } catch { /* conserva el error original */ }
     if (esConflictoTransitorio(e)) throw new ErrorCxp("Operación en conflicto. Actualiza y vuelve a intentar.", 409, "CONFLICTO");
     throw e;
-  } finally { conn.release(); }
+  } finally { if (!liberada) conn.release(); }
 }
 
 /**
