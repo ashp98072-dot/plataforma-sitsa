@@ -473,7 +473,7 @@ function vitest(config, files, env, extra = []) {
 async function startApp(m, demo, workerMs = 0) {
   const port = await freePort();
   // PS-H14: el servidor de la app corre en America/Guatemala (UTC-6, como el laboratorio de Windows) para que un desfase entre UTC y hora local SE NOTE en CI (en UTC puro quedaba oculto). MariaDB y las pruebas siguen en UTC.
-  const env = childEnv(m, { TZ: 'America/Guatemala', NODE_ENV: 'development', PRICESMART_LAB_DEMO: 'SINTETICO-LOCAL-SIN-PRODUCCION', PRICESMART_LAB_KEY: demo.labKey, ...(workerMs ? { PRICESMART_LAB_WORKER_MS: String(workerMs) } : {}), ...(process.env.PS_CAP_RATE ? { PRICESMART_LAB_RATE_PER_WINDOW: String(process.env.PS_CAP_RATE) } : {}) });
+  const env = childEnv(m, { TZ: 'America/Guatemala', NODE_ENV: 'development', PRICESMART_LAB_DEMO: 'SINTETICO-LOCAL-SIN-PRODUCCION', PRICESMART_LAB_KEY: demo.labKey, ...((workerMs || Number(process.env.PS_CAP_WORKER_MS ?? 0)) ? { PRICESMART_LAB_WORKER_MS: String(workerMs || Number(process.env.PS_CAP_WORKER_MS)) } : {}), ...(process.env.PS_CAP_RATE ? { PRICESMART_LAB_RATE_PER_WINDOW: String(process.env.PS_CAP_RATE) } : {}) });
   delete env.PS06A_APP_PASSWORD; delete env.PS06A_WORKER_PASSWORD;
   const fd = fs.openSync(path.join(m.runDir, 'next.log'), 'a');
   appProc = cp.spawn(process.execPath, [path.join(repoRoot, 'node_modules', 'next', 'dist', 'bin', 'next'), 'dev', '--webpack', '--hostname', HOST, '--port', String(port)], { cwd: repoRoot, env, detached: true, stdio: ['ignore', fd, fd] });
