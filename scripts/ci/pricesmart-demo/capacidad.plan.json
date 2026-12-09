@@ -1,7 +1,6 @@
 {
   "files": [
-    "rb7-causa",
-    "carrera-cancelacion"
+    "capacidad"
   ],
   "escenarios": "100",
   "escalones": "1,5,10",
