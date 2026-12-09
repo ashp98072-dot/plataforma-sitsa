@@ -3,6 +3,7 @@ import type { Pool, PoolConnection, RowDataPacket, ResultSetHeader } from 'mysql
 import { isSandboxVerifiedPool } from '../../sandbox-db';
 import type { Environment } from './environment';
 import { OrderError, orderSchema, reference, type OrderContractOptions, type Scope, type OrderInput } from './contracts';
+import { safeCause, warnDiagnostic } from './safe-diagnostic';
 import { UniqueOrderCollision, type OrderRepository, type Transaction, type StoredOrder, type Committed } from './ports';
 
 // No default codec: plaintext persistence is deliberately unavailable.
@@ -11,7 +12,8 @@ export interface PayloadCipher {
   open(ciphertext: Buffer, keyReference: string, context: string): Promise<unknown>;
 }
 export class PersistenceError extends Error {
-  constructor(public readonly code: 'UNAVAILABLE' | 'RETRYABLE' | 'COMMIT_UNKNOWN') { super(code); }
+  /** `driverCode`: SOLO para clasificar (ER_CHECKREAD / ER_LOCK_DEADLOCK / ER_LOCK_WAIT_TIMEOUT); nunca el mensaje del motor. */
+  constructor(public readonly code: 'UNAVAILABLE' | 'RETRYABLE' | 'COMMIT_UNKNOWN', public readonly driverCode?: string) { super(code); }
 }
 const uuid = (s: string) => {
   if (!/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i.test(s)) throw new PersistenceError('UNAVAILABLE');
@@ -125,7 +127,11 @@ export function mariaDbOrderRepository(pool: Pool, config: {
         if (committing) { broken = true; throw new PersistenceError('COMMIT_UNKNOWN'); }
         if (error instanceof UniqueOrderCollision || error instanceof OrderError || error instanceof PersistenceError) throw error;
         const code = (error as { code?: string })?.code;
-        throw new PersistenceError(code === 'ER_LOCK_DEADLOCK' || code === 'ER_LOCK_WAIT_TIMEOUT' ? 'RETRYABLE' : 'UNAVAILABLE');
+        // API-18D: ER_CHECKREAD (instantánea de aislamiento de MariaDB 11.8: la fila cambió tras la vista de lectura de esta transacción, p. ej. una cancelación idéntica concurrente) se trata igual que un interbloqueo: la transacción ya revirtió
+        // sin escribir nada y SOLO una transacción nueva puede repetirla (la repite la capa de aplicación, de forma acotada). Se deja un diagnóstico seguro (fase + código), nunca el mensaje del motor.
+        const transient = code === 'ER_LOCK_DEADLOCK' || code === 'ER_LOCK_WAIT_TIMEOUT' || code === 'ER_CHECKREAD';
+        warnDiagnostic('pricesmart-orders', { event: 'tx-failure', phase: 'transaction', cause: safeCause(error), retryable: transient });
+        throw new PersistenceError(transient ? 'RETRYABLE' : 'UNAVAILABLE', transient ? code : undefined);
       } finally {
         if (conn) {
           try { if (broken) conn.destroy(); else conn.release(); }

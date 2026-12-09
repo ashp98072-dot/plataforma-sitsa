@@ -26,7 +26,7 @@ async function ronda(caso: string, lanzar: (id: string) => Promise<{ status: num
     if ((await filas(id)) > 1) duplicadas++;
   }
   const fila: Row = { caso, rondas: RONDAS, concurrencia: CONC, solicitudes: estados.length, estados: cuenta(estados), cincos: estados.filter((x) => x >= 500).length, codigos5xx: codigos, indiciosER_CHECKREAD: checkread, indiciosDeadlock: deadlock, ordenesDuplicadas: duplicadas };
-  resultados.push(fila); console.log(`[CO] ${JSON.stringify(fila)}`); expect(duplicadas, `${caso}: órdenes duplicadas`).toBe(0);
+  resultados.push(fila); console.log(`[CO] ${JSON.stringify(fila)}`); expect(duplicadas, `${caso}: órdenes duplicadas`).toBe(0); expect(fila.cincos, `${caso}: 5xx ${JSON.stringify(codigos)} (con ER_CHECKREAD=${checkread}, deadlock=${deadlock})`).toBe(0);
   writeFileSync(path.join(SALIDA, "concurrencia-orden.json"), JSON.stringify({ generado: new Date().toISOString(), aviso: "Auditoría por medición, laboratorio sintético, `next dev`; no certifica producción.", resultados }, null, 1));
 }
 

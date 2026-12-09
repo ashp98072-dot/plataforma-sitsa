@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto';
-import { cancellationSchema, canTransition, OrderError, orderSchema, parseBody, principalSchema, reference, scopeOf, type OrderContractOptions, type OrderInput, type OrderView, type Principal } from './contracts';
-import { UniqueOrderCollision, type Committed, type IdentityPort, type OrderRepository, type StoredOrder, type Transaction } from './ports';
+import { cancellationSchema, canTransition, OrderError, orderSchema, parseBody, principalSchema, reference, scopeOf, type OrderContractOptions, type Scope, type OrderInput, type OrderView, type Principal } from './contracts';
+import { isReplayableContention, UniqueOrderCollision, type Committed, type IdentityPort, type OrderRepository, type StoredOrder, type Transaction } from './ports';
 
 function hash(value: unknown): string { return createHash('sha256').update(JSON.stringify(value)).digest('hex'); }
 function view(order: StoredOrder): OrderView {
@@ -19,6 +19,14 @@ export class OrderApplication {
       if (!result.data.scopes.includes(scope)) throw new OrderError('FORBIDDEN');
       return result.data;
     } catch (error) { if (error instanceof OrderError) throw error; throw new OrderError('UNAVAILABLE'); }
+  }
+  /** API-18D: repite la transacción en una NUEVA (máx. 3 intentos) SOLO si la anterior revirtió por contención del motor (ER_CHECKREAD / interbloqueo). Es seguro porque la identidad (`principal`) y el cuerpo ya se resolvieron FUERA de la
+   *  transacción y la acción solo usa `tx`; jamás se repite tras un COMMIT de resultado incierto (el repositorio lo señala COMMIT_UNKNOWN, no RETRYABLE). Una cancelación idéntica concurrente espera y repite la respuesta original (idempotencia). */
+  private async atomic<T>(scope: Scope, action: (tx: Transaction) => Promise<T>): Promise<Committed<T>> {
+    for (let attempt = 1; ; attempt++) {
+      try { return await this.repository.runAtomic(scope, action); }
+      catch (error) { if (attempt >= 3 || !isReplayableContention(error)) throw error; }
+    }
   }
   private async safe<T>(action: () => Promise<T>): Promise<T> {
     try { return await action(); }
@@ -43,7 +51,7 @@ export class OrderApplication {
     const correlationId = randomUUID();
     return this.safe(async () => {
       try {
-        return await this.repository.runAtomic(scopeOf(p), async tx => {
+        return await this.atomic(scopeOf(p), async tx => {
           const order: StoredOrder = { id: randomUUID(), input, inputHash, state: 'RECEIVED', version: 1,
             correlationId, receivedAt: new Date().toISOString(), receipt: {} as OrderView,
             cancellationHash: null, cancellationReceipt: null, cancellationReason: null, tmsLinked: false };
@@ -57,7 +65,7 @@ export class OrderApplication {
       } catch (error) {
         if (!(error instanceof UniqueOrderCollision)) throw error;
         // Fresh transaction after the losing transaction has rolled back; read committed winner.
-        return this.repository.runAtomic(scopeOf(p), async tx => {
+        return this.atomic(scopeOf(p), async tx => {
           const order = await tx.findForUpdate(input.externalOrderId);
           if (!order) throw new OrderError('UNAVAILABLE');
           if (order.inputHash !== inputHash) throw new OrderError('CONFLICT');
@@ -69,7 +77,7 @@ export class OrderApplication {
   }
   async get(id: unknown): Promise<Committed<OrderView>> {
     const p = await this.principal('orders:read'); const externalId = this.externalId(id);
-    return this.safe(() => this.repository.runAtomic(scopeOf(p), async tx => {
+    return this.safe(() => this.atomic(scopeOf(p), async tx => {
       const order = await this.owned(tx, p, externalId);
       await tx.appendAudit({ operation: 'READ', result: 'FOUND', orderId: order.id, correlationId: randomUUID() });
       return view(order);
@@ -78,7 +86,7 @@ export class OrderApplication {
   async requestCancellation(id: unknown, body: Uint8Array): Promise<Committed<OrderView>> {
     const p = await this.principal('orders:cancel'); const externalId = this.externalId(id);
     const input = parseBody(body, cancellationSchema); const cancellationHash = hash([input.reason]);
-    return this.safe(() => this.repository.runAtomic(scopeOf(p), async tx => {
+    return this.safe(() => this.atomic(scopeOf(p), async tx => {
       const order = await this.owned(tx, p, externalId); const correlationId = randomUUID();
       if (order.cancellationReceipt) {
         if (order.cancellationHash !== cancellationHash) throw new OrderError('CONFLICT');

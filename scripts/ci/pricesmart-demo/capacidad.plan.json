@@ -1,55 +1,12 @@
 {
-  "files": [
-    "capacidad"
-  ],
-  "repeticionesIndependientes": 1,
+  "files": ["capacidad"],
+  "repeticionesIndependientes": 3,
   "trabajos": [
-    {
-      "id": "humo-sost",
-      "modo": "sostenido",
-      "escenarios": "100",
-      "escalones": "5",
-      "segundos": 20,
-      "calentamiento": 5,
-      "enfriamiento": 10,
-      "timeoutMin": 40
-    },
-    {
-      "id": "humo-raf",
-      "modo": "rafagas",
-      "escenarios": "100",
-      "escalones": "1",
-      "segundos": 1,
-      "calentamiento": 1,
-      "enfriamiento": 10,
-      "rafagas": "25,100",
-      "timeoutMin": 40
-    },
-    {
-      "id": "humo-rei",
-      "modo": "reintentos",
-      "escenarios": "100",
-      "escalones": "1",
-      "segundos": 1,
-      "calentamiento": 1,
-      "enfriamiento": 10,
-      "rafagas": "80,100",
-      "timeoutMin": 40
-    },
-    {
-      "id": "humo-co",
-      "files": [
-        "concurrencia-orden"
-      ],
-      "modo": "sostenido",
-      "escenarios": "100",
-      "escalones": "1",
-      "segundos": 1,
-      "calentamiento": 1,
-      "enfriamiento": 1,
-      "rondas": 5,
-      "concurrencia": 12,
-      "timeoutMin": 40
-    }
+    { "id": "sost-100", "modo": "sostenido", "escenarios": "100", "escalones": "20,50", "segundos": 300, "calentamiento": 300, "enfriamiento": 120, "timeoutMin": 100 },
+    { "id": "sost-1000", "modo": "sostenido", "escenarios": "1000", "escalones": "20,50", "segundos": 300, "calentamiento": 300, "enfriamiento": 120, "timeoutMin": 120 },
+    { "id": "sost-10000", "modo": "sostenido", "escenarios": "10000", "escalones": "20,50", "segundos": 300, "calentamiento": 300, "enfriamiento": 120, "timeoutMin": 170 },
+    { "id": "rafagas", "modo": "rafagas", "escenarios": "1000", "escalones": "1", "segundos": 1, "calentamiento": 1, "enfriamiento": 60, "rafagas": "25,50,65,80,100", "timeoutMin": 120 },
+    { "id": "reintentos", "modo": "reintentos", "escenarios": "1000", "escalones": "1", "segundos": 1, "calentamiento": 1, "enfriamiento": 60, "rafagas": "65,80,100", "timeoutMin": 120 },
+    { "id": "concurrencia-orden", "files": ["concurrencia-orden"], "modo": "sostenido", "escenarios": "100", "escalones": "1", "segundos": 1, "calentamiento": 1, "enfriamiento": 1, "rondas": 20, "concurrencia": 12, "timeoutMin": 60 }
   ]
 }

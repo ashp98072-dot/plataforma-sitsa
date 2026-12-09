@@ -175,7 +175,7 @@ describe("capacidad hipotética (preliminar, GitHub Actions; no certifica Hostin
           const fila: Row = { escenario: N, repeticion: rep, rpsObjetivo: rps, duracionSeg: SEG, emitidas: t.emitidas, objetivoSolicitudes: t.objetivo, saltadasPorGenerador: t.saltadas, rpsLogrado: Math.round((t.emitidas / SEG) * 10) / 10, atrasoMaxMs: t.atraso, ...r, rafaga: { n: rf.n, getP99: rf.getP99, cincos: rf.cincos, inesperados: rf.inesperados }, sistemaCpuMedia: Math.round(cpu), sistemaRamMedia: Math.round(ramU), appCpuMedia: Math.round(media(ser.map((x) => x.appCpu))), appRssMbPico: Math.round(pico(ser.map((x) => x.appRssMb))), dbCpuMedia: Math.round(media(ser.map((x) => x.dbCpu))), dbRssMbPico: Math.round(pico(ser.map((x) => x.dbRssMb))), conexionesPico: con, cumple: motivos.length === 0, motivos };
           fila.colaVinculacion = await colaVinculacion(); escalones.push(fila); console.log(`[CAP] N=${N} rep=${rep} ${rps} rps → ${JSON.stringify(fila)}`);
           if (motivos.length) { saturado = `N=${N} rep=${rep} ${rps} rps: ${motivos.join("; ")}`; console.log(`[CAP] SATURACIÓN detectada, se detiene el incremento: ${saturado}`); if (r.cincos || rf.cincos) { const lr = logDesde(lRafaga).replace(/\x1b\[[0-9;]*m/g, "").split("\n"); const err = lr.filter((x) => /\b5\d\d in\b|Error|error|⨯|ER_|ECONN|timeout/i.test(x)); console.log(`[CAP] causas 5xx (primeras líneas del servidor, tachadas): ${JSON.stringify(err.slice(0, 25).map((x) => x.slice(0, 400)))} total=${err.length}`); } break; }
-          await sleep(ENFRIA * 100);
+          await sleep(ENFRIA * 1000); fila.recuperacionTrasEscalon = (await sondas(c, 10)).secuencial;   // enfriamiento completo y sonda de recuperación (uno a uno) tras CADA escalón
         }
       }
       // enfriamiento y recuperación

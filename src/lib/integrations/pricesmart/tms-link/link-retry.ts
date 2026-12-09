@@ -1,4 +1,4 @@
-import { createHash, randomBytes } from 'node:crypto';
+import { randomBytes } from 'node:crypto';
 import type { Pool, PoolConnection, ResultSetHeader, RowDataPacket } from 'mysql2/promise';
 import type { Scope } from '../contracts';
 import type { LinkResult } from './tms-link';
@@ -55,21 +55,9 @@ function transient(outcome: string, detail: string | null, attemptNo: number, po
 export type LinkPhase = 'enqueue' | 'claim' | 'attempt-started' | 'link' | 'close' | 'attempt-finished' | 'worker-cycle';
 export type LinkDiagnostic = { event: 'link-failure'; phase: LinkPhase; cause: string; attempt?: number; order?: string; worker?: string };
 export type LinkDiagnosticSink = (d: LinkDiagnostic) => void;
-export const safeCause = (error: unknown): string => {
-  const e = error as { code?: unknown; errno?: unknown; name?: unknown; message?: unknown } | null | undefined;
-  if (typeof e?.code === 'string' && /^[A-Z0-9_]{3,60}$/.test(e.code)) return e.code;
-  if (typeof e?.errno === 'number') return `errno ${e.errno}`;
-  if (typeof e?.message === 'string') {
-    // Lista CERRADA de mensajes conocidos (no se copia ningún texto). En modo sandbox, `sandboxPool` reemplaza el fallo de conexión (incluida la cola del pool llena) por un mensaje genérico: la causa de origen no es distinguible desde aquí.
-    if (/Queue limit reached/i.test(e.message)) return 'POOL_QUEUE_LIMIT';
-    if (/^No se pudo conectar a la base sandbox\.?$/.test(e.message)) return 'SANDBOX_CONNECT_FAILED';
-    if (/^No se pudo verificar la identidad de la base sandbox\.?$/.test(e.message)) return 'SANDBOX_IDENTITY_FAILED';
-    if (/Too many connections/i.test(e.message)) return 'TOO_MANY_CONNECTIONS';
-  }
-  return typeof e?.name === 'string' && /^[A-Za-z0-9_]{1,40}$/.test(e.name) ? e.name : 'ERROR';
-};
-export const opaqueOrder = (externalOrderId: string): string => createHash('sha256').update(`pricesmart-diag:${externalOrderId}`).digest('hex').slice(0, 12);
-export const consoleDiagnostic: LinkDiagnosticSink = (d) => { try { console.warn(`[pricesmart-link] ${JSON.stringify(d)}`); } catch { /* el diagnóstico nunca rompe el flujo */ } };
+export { safeCause, opaqueOrder } from '../safe-diagnostic';
+import { safeCause, opaqueOrder, warnDiagnostic } from '../safe-diagnostic';
+export const consoleDiagnostic: LinkDiagnosticSink = (d) => warnDiagnostic('pricesmart-link', d);
 
 export type AttemptSummary = { externalOrderId: string; attemptNo: number; outcome: string; status: JobStatus | 'LEASE_LOST' };
 
