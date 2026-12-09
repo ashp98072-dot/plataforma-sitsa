@@ -106,6 +106,8 @@ const tablas = async () => Number((await ctx.rows("SELECT COALESCE(SUM(data_leng
 const s = scopeFull(KEY);
 const ordenesBD = async () => Number((await ctx.rows("SELECT COUNT(*) n FROM ps_api01_orders WHERE tenant_id = ? AND client_id = ?", [s.tenantId, s.clientId]))[0].n);
 const solicitudesBD = async () => Number((await ctx.rows("SELECT COUNT(*) n FROM tms_solicitudes_cliente WHERE empresa_id = ? AND referencia_cliente LIKE 'PS%'", [empresas.a.empresaId]))[0].n);
+// Estado de los trabajos de vinculación: una orden CANCELADA antes de vincularse NO genera solicitud por diseño (queda BLOQUEADA/ORDER_NOT_ELIGIBLE, API13.12); eso no es una pérdida.
+const trabajos = async () => { const r = await ctx.rows("SELECT status, COALESCE(last_outcome, '') oc, COUNT(*) n FROM ps_api13_link_jobs WHERE empresa_id = ? GROUP BY status, last_outcome", [empresas.a.empresaId]); const m: Record<string, number> = {}; for (const x of r) m[`${x.status}/${x.oc}`] = Number(x.n); return m; };
 const AGOTAMIENTO = /Too many connections|ER_CON_COUNT_ERROR|Queue limit reached|PROTOCOL_CONNECTION_LOST|ECONNREFUSED|connect ETIMEDOUT|ER_LOCK_DEADLOCK/i;
 const tamLog = () => (existsSync(logApp) ? statSync(logApp).size : 0);
 const logDesde = (o: number) => (existsSync(logApp) ? readFileSync(logApp).subarray(o).toString("utf8") : "").replace(/((?:cookie|authorization|x-lab-evidence|password|secret|token)["']?\s*[:=]\s*)[^\s,;"']+/gi, "$1[TACHADO]").replace(/\b[0-9a-f]{40,}\b/gi, "[HEX]");
@@ -124,7 +126,7 @@ describe("capacidad hipotética (preliminar, GitHub Actions; no certifica Hostin
       config: { escenarios: ESCENARIOS, escalones: ESCALONES, segundosEstables: SEG, calentamiento: CALENT, enfriamiento: ENFRIA, repeticiones: REPS, mezcla: { GET: 90, POST: 7, REENVIO: 2, CANCEL: 1 }, umbrales: UMBRAL }, escenarios: [] as Row[] };
     for (const N of ESCENARIOS) {
       const c: Ctx = { aceptadas: [], porCancelar: [], cancelados: new Set(), tot: new Map() }; const log0 = tamLog();
-      const ord0 = await ordenesBD(); const sol0 = await solicitudesBD(); const alm0 = await tablas();
+      const ord0 = await ordenesBD(); const sol0 = await solicitudesBD(); const alm0 = await tablas(); const trab0 = await trabajos();
       const mu = muestreador(); const siembra = await sembrar(c, N);
       console.log(`[CAP] N=${N} siembra ${JSON.stringify(siembra)} (consulta individual por orden cada hora ≈ ${(N / 3600).toFixed(3)} req/s)`);
       const escalones: Escalon[] = []; let saturado: string | null = null;
@@ -156,13 +158,15 @@ describe("capacidad hipotética (preliminar, GitHub Actions; no certifica Hostin
       while (Date.now() - t1 < 120000 && (sol1 - sol0 < aceptadas)) { await sleep(1000); sol1 = await solicitudesBD(); } ord1 = await ordenesBD();
       const dup = Number((await ctx.rows("SELECT COUNT(*) n FROM (SELECT external_order_id FROM ps_api01_orders WHERE tenant_id = ? AND client_id = ? GROUP BY external_order_id HAVING COUNT(*) > 1) d", [s.tenantId, s.clientId]))[0].n);
       const alm1 = await tablas(); const lgAll = logDesde(log0);
-      const integridad = { aceptadasDistintas: aceptadas, ordenesNuevasEnBD: ord1 - ord0, solicitudesNuevasEnTMS: sol1 - sol0, perdidas: aceptadas - (ord1 - ord0), sinVincularAlFinal: aceptadas - (sol1 - sol0), duplicadas: dup, cancelaciones: c.cancelados.size, almacenamientoBytes: alm1 - alm0, bytesPorOrden: Math.round((alm1 - alm0) / Math.max(1, aceptadas)), errores5xxEnElLog: (lgAll.match(/⨯|\b5\d\d\b in/g) ?? []).length, saturacionEnElLog: AGOTAMIENTO.test(lgAll) };
+      const trab1 = await trabajos(); const deltaTrab: Record<string, number> = {}; for (const k of new Set([...Object.keys(trab0), ...Object.keys(trab1)])) { const d = (trab1[k] ?? 0) - (trab0[k] ?? 0); if (d !== 0) deltaTrab[k] = d; }
+      const porCancelacionPrevia = Object.entries(deltaTrab).filter(([k]) => /^(BLOCKED|EXHAUSTED)\/ORDER_NOT_ELIGIBLE/.test(k)).reduce((a, [, v]) => a + v, 0); const sinVincular = aceptadas - (sol1 - sol0);
+      const integridad = { trabajosDelta: deltaTrab, sinVincularPorCancelacionPrevia: porCancelacionPrevia, sinVincularInexplicadas: sinVincular - porCancelacionPrevia, aceptadasDistintas: aceptadas, ordenesNuevasEnBD: ord1 - ord0, solicitudesNuevasEnTMS: sol1 - sol0, perdidas: aceptadas - (ord1 - ord0), sinVincularAlFinal: sinVincular, duplicadas: dup, cancelaciones: c.cancelados.size, almacenamientoBytes: alm1 - alm0, bytesPorOrden: Math.round((alm1 - alm0) / Math.max(1, aceptadas)), errores5xxEnElLog: (lgAll.match(/⨯|\b5\d\d\b in/g) ?? []).length, saturacionEnElLog: AGOTAMIENTO.test(lgAll) };
       const recuperacion = { getP95: recR.getP95, estados: recR.estados, conexionesFinal: conFinal };
       console.log(`[CAP] N=${N} integridad=${JSON.stringify(integridad)} recuperacion=${JSON.stringify(recuperacion)} saturado=${saturado ?? "no"} totales=${JSON.stringify(Object.fromEntries(c.tot))}`);
       (informe.escenarios as Row[]).push({ N, siembra, escalones, saturadoEn: saturado, integridad, recuperacion, totales: Object.fromEntries(c.tot) });
       informe.solicitudesTotales = (informe.escenarios as Row[]).reduce((a, e) => a + (e.escalones as Row[]).reduce((b, f) => b + Number(f.n), 0), 0); informe.duracionTotalSeg = Math.round((Date.now() - inicioMs) / 1000);
       writeFileSync(path.join(SALIDA, "resultados.json"), JSON.stringify(informe, null, 1));
-      expect(integridad.perdidas, `N=${N}: órdenes perdidas`).toBe(0); expect(integridad.duplicadas, `N=${N}: duplicados`).toBe(0);
+      expect(integridad.perdidas, `N=${N}: órdenes perdidas`).toBe(0); expect(integridad.sinVincularInexplicadas, `N=${N}: órdenes aceptadas sin vincular y sin explicación (trabajos ${JSON.stringify(deltaTrab)})`).toBe(0); expect(integridad.duplicadas, `N=${N}: duplicados`).toBe(0);
     }
     const md = ["# Capacidad hipotética — mediciones preliminares (GitHub Actions)", "", String(informe.aviso), "", `Máquina: ${(informe.maquina as Row).vcpu} vCPU, ${(informe.maquina as Row).ramMb} MB.`, "", "| N | rep | rps obj/log | GET p95 | POST p95 | p99 | CPU sis % | RAM sis % | app CPU % | app RSS MB | BD CPU % | BD RSS MB | conex. | 5xx | cumple |", "|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|"];
     for (const e of informe.escenarios as Row[]) for (const f of e.escalones as Row[]) md.push(`| ${f.escenario} | ${f.repeticion} | ${f.rpsObjetivo}/${f.rpsLogrado} | ${f.getP95} | ${f.postP95} | ${f.p99} | ${f.sistemaCpuMedia} | ${f.sistemaRamMedia} | ${f.appCpuMedia} | ${f.appRssMbPico} | ${f.dbCpuMedia} | ${f.dbRssMbPico} | ${f.conexionesPico} | ${f.cincos} | ${f.cumple ? "sí" : "NO: " + (f.motivos as string[]).join("; ")} |`);

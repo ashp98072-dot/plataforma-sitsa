@@ -28,7 +28,7 @@ export function verificar(informe, esperado) {
       if (f.getP95 == null) p.push(`${id}: sin p95 de GET`);
     }
     if (!e.integridad) p.push(`escenario ${N}: sin verificación de integridad`);
-    else { if (e.integridad.perdidas !== 0) p.push(`escenario ${N}: órdenes perdidas ${e.integridad.perdidas}`); if (e.integridad.duplicadas !== 0) p.push(`escenario ${N}: duplicadas ${e.integridad.duplicadas}`); }
+    else { if (e.integridad.sinVincularInexplicadas !== 0) p.push(`escenario ${N}: sin vincular sin explicación ${e.integridad.sinVincularInexplicadas}`); if (e.integridad.perdidas !== 0) p.push(`escenario ${N}: órdenes perdidas ${e.integridad.perdidas}`); if (e.integridad.duplicadas !== 0) p.push(`escenario ${N}: duplicadas ${e.integridad.duplicadas}`); }
     if (!e.recuperacion) p.push(`escenario ${N}: sin medición de recuperación`);
   });
   return p;

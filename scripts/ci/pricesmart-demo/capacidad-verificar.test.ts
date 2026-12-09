@@ -3,7 +3,7 @@ import { verificar, esperadoDeEntorno } from "./capacidad-verificar.mjs";
 
 const h = (n: number) => ({ "<=10ms": n, ">5000ms": 0 });
 const fila = (o: Record<string, unknown> = {}) => ({ rpsObjetivo: 1, repeticion: 1, n: 20, duracionSeg: 20, emitidas: 20, histGet: h(18), histEscritura: h(2), estados: { "200": 18, "202": 2 }, getP95: 12, ...o });
-const esc = (N: number, o: Record<string, unknown> = {}) => ({ N, siembra: { aceptadas: N }, escalones: [fila(), fila({ rpsObjetivo: 5 })], saturadoEn: null, integridad: { perdidas: 0, duplicadas: 0 }, recuperacion: { getP95: 5 }, ...o });
+const esc = (N: number, o: Record<string, unknown> = {}) => ({ N, siembra: { aceptadas: N }, escalones: [fila(), fila({ rpsObjetivo: 5 })], saturadoEn: null, integridad: { perdidas: 0, duplicadas: 0, sinVincularInexplicadas: 0 }, recuperacion: { getP95: 5 }, ...o });
 const bueno = () => ({ solicitudesTotales: 40, duracionTotalSeg: 90, escenarios: [esc(100)] });
 const esperado = { escenarios: [100], escalones: [1, 5], segundos: 20, repeticiones: 1 };
 
@@ -22,8 +22,9 @@ describe("verificación de evidencia de capacidad (falso positivo API-18C)", () 
   });
   it("una saturación declarada admite menos escalones, pero nunca perdidas, duplicadas ni siembra incompleta", () => {
     expect(verificar({ ...bueno(), escenarios: [esc(100, { escalones: [fila()], saturadoEn: "100 / 5 rps" })] }, esperado)).toEqual([]);
-    expect(verificar({ ...bueno(), escenarios: [esc(100, { integridad: { perdidas: 1, duplicadas: 0 } })] }, esperado).join()).toContain("perdidas");
+    expect(verificar({ ...bueno(), escenarios: [esc(100, { integridad: { perdidas: 1, duplicadas: 0, sinVincularInexplicadas: 0 } })] }, esperado).join()).toContain("perdidas");
     expect(verificar({ ...bueno(), escenarios: [esc(100, { siembra: { aceptadas: 90 } })] }, esperado).join()).toContain("siembra incompleta");
+    expect(verificar({ ...bueno(), escenarios: [esc(100, { integridad: { perdidas: 0, duplicadas: 0, sinVincularInexplicadas: 1 } })] }, esperado).join()).toContain("sin vincular sin explicación");
   });
   it("lee lo esperado del entorno", () => { expect(esperadoDeEntorno({ PS_CAP_ESCENARIOS: "100, 500", PS_CAP_ESCALONES: "1,5", PS_CAP_SEG: "20", PS_CAP_REPS: "2" })).toEqual({ escenarios: [100, 500], escalones: [1, 5], segundos: 20, repeticiones: 2 }); });
 });
