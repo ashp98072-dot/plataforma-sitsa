@@ -737,7 +737,7 @@ async function stopAll(m) {
 
 // E2E que NO corren por defecto: solo cuando se piden con PS_E2E_FILES (carga larga; workflow manual pricesmart-capacidad.yml). La prueba de cobertura exige que estén nombrados aquí.
 const OPT_IN_FILES = ['capacidad'];
-const DEFAULT_FILES = ['demo', 'api13', 'pricesmart-flow', 'outbox-contention', 'golden-responses', 'integracion-completa', 'carga-acotada', 'conexiones', 'conexiones-candado', 'carrera-cancelacion', 'flota-compra-concurrente', 'panel-navegador', 'recorridos-operativos', 'homologacion-externa', 'homologation', 'sandbox-readiness', 'contract-not-mapped', 'cancellation-resolution', 'portal-cliente', 'kpi'].map((f) => `scripts/ci/pricesmart-demo/${f}.e2e.ts`);
+const DEFAULT_FILES = ['demo', 'api13', 'pricesmart-flow', 'outbox-contention', 'golden-responses', 'integracion-completa', 'carga-acotada', 'conexiones', 'conexiones-candado', 'carrera-cancelacion', 'rb7-causa', 'flota-compra-concurrente', 'panel-navegador', 'recorridos-operativos', 'homologacion-externa', 'homologation', 'sandbox-readiness', 'contract-not-mapped', 'cancellation-resolution', 'portal-cliente', 'kpi'].map((f) => `scripts/ci/pricesmart-demo/${f}.e2e.ts`);
 
 async function main() {
   const m = createManifest({ randomBytes: crypto.randomBytes, tempRoot }); m.homeDir = path.join(m.runDir, 'home'); validateManifest(m, tempRoot);
@@ -766,7 +766,7 @@ async function main() {
     const baseEnv = () => { const e = childEnv(m, { PS_DEMO_WORKER_USER: m.workerUser, PS_DEMO_RUNDIR: m.runDir }); delete e.PS06A_APP_PASSWORD; for (const k of ['PLAYWRIGHT_MODULE', 'CHROME_PATH', 'PS_NEWMAN_BIN', 'PS_CAP_ESCENARIOS', 'PS_CAP_ESCALONES', 'PS_CAP_SEG', 'PS_CAP_CALENT', 'PS_CAP_ENFRIA', 'PS_CAP_REPS', 'PS_CAP_RATE', 'PS_CAP_SALIDA']) if (process.env[k]) e[k] = process.env[k]; return e; };   // PS_NEWMAN_BIN: HX-03, solo las pruebas lo usan (ejecutor oficial de Postman); CIERRE-04: controlador del navegador (solo las pruebas lo usan; la app no lo recibe)
     const phases = [];
     // Fase 1: la app real (`next dev`) con la composición de laboratorio.
-    phases.push({ name: 'app de laboratorio', files: DEFAULT_FILES, env: baseEnv, before: null });
+    phases.push({ name: 'app de laboratorio', files: DEFAULT_FILES, optIn: OPT_IN_FILES.map((n) => `${dir}/${n}.e2e.ts`), env: baseEnv, before: null });
     // Fase 2: composición de HOMOLOGACIÓN en proceso con las cuentas de MÍNIMO privilegio (aplicación, worker, monitor) generadas por el paquete (`prepare-homologation` + `e2e --as-homolog-app`).
     phases.push({ name: 'composición de homologación (cuentas de mínimo privilegio)', files: [`${dir}/homologation-runtime.e2e.ts`, `${dir}/contract-dictionary.e2e.ts`], before: async () => { await prepareHomologation(); },
       env: () => { const e = baseEnv(); const h = ST.demo.homolog; e.PS_DEMO_OWNER_USER = e.DB_USER; e.PS_DEMO_OWNER_PASSWORD = e.DB_PASSWORD; e.DB_USER = h.app.user; e.DB_PASSWORD = h.app.password; e.SANDBOX_ROOT = h.root; e.UPLOAD_DIR = path.join(h.root, 'uploads'); return e; } });
@@ -777,9 +777,15 @@ async function main() {
     // Fase 5: ARRANQUE REAL del runtime de homologación (instrumentation → boot) por las rutas HTTP reales, con un esquema aprovisionado por el paquete real (por defecto apagado; cerrado sin proveedores/decisiones; abierto y tras reiniciar).
     phases.push({ name: 'arranque real del runtime de homologación (HTTP real)', files: ['scripts/ci/pricesmart-demo/homologation-boot.e2e.ts', ...OPERACION_E2E], run: async () => { await prepareHomologBoot(); return runHomologBootPhase(demoCfg); } });
     code = 0; const results = [];
+    // Un PS_E2E_FILES que no coincide con NINGÚN archivo ya no termina «en verde» sin ejecutar nada (falso positivo de API-18B): cada entrada pedida debe existir en alguna fase.
+    const coincide = (o) => phases.some((ph) => [...ph.files, ...(ph.optIn ?? [])].some((f) => f.endsWith(o) || f === o));
+    const sinCoincidencia = only ? only.filter((o) => !coincide(o)) : [];
+    if (sinCoincidencia.length) throw new Error(`PS_E2E_FILES no coincide con ningún E2E conocido: ${sinCoincidencia.join(', ')}`);
+    const ejecutados = [];
     for (const ph of phases) {
-      const files = only ? ph.files.filter((f) => only.some((o) => f.endsWith(o) || f === o)) : ph.files;
+      const files = only ? [...ph.files, ...(ph.optIn ?? [])].filter((f) => only.some((o) => f.endsWith(o) || f === o)) : ph.files;
       if (!files.length) continue;
+      ejecutados.push(...files);
       log(`=== Fase: ${ph.name} → ${files.join(' ')}`);
       let c = 1;
       try { if (ph.run) c = await ph.run(); else { if (ph.before) await ph.before(); c = vitest(demoCfg, files, ph.env(), ['--reporter=verbose']); } }
@@ -787,6 +793,8 @@ async function main() {
       results.push({ fase: ph.name, archivos: files.length, resultado: c === 0 ? 'OK' : 'FALLO' }); if (c !== 0) code = 1;
     }
     log('RESUMEN', JSON.stringify(results));
+    if (only && !ejecutados.length) { console.error('[ps-linux] ERROR: PS_E2E_FILES no ejecutó ningún archivo'); code = 1; }
+    else if (only) log('E2E EJECUTADOS', JSON.stringify(ejecutados));
     if (code !== 0 && ST.pendingMigrations?.length) for (const r of ST.pendingMigrations.slice(0, 40)) console.error(`[ps-linux] migración con pendientes: ${r.file}: ${r.pendingAtEnd}; ${r.errors[0] ?? ''}`.slice(0, 300));
     if (code !== 0) { console.error('--- next.log (cola) ---\n' + tailOf(path.join(m.runDir, 'next.log'), 80)); }
   } catch (e) {

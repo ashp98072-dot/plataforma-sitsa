@@ -4,7 +4,7 @@
 // Parte 2 (navegador, Chrome del runner): menú lateral (H02), advertencia de cancelación en el detalle (H06), botón bloqueado, resolución desde la interfaz y programación real; guarda capturas en `ps-capturas/`.
 // No confirma entregas (D13 pendiente: `confirmsDelivery` siempre false) ni publica estados externos. Solo se ejecuta desde run-linux.mjs.
 import { randomBytes, scryptSync } from "node:crypto";
-import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync } from "node:fs";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
@@ -16,6 +16,9 @@ let ctx: Awaited<ReturnType<typeof connect>>; let browser: any; let tmpChrome = 
 const slugA = empresas.a.slug; const slugB = empresas.b.slug;
 const SHOTS = path.join(process.cwd(), "ps-capturas");
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+const logApp = path.join(String(process.env.PS_DEMO_RUNDIR), "next.log");
+const tamLogApp = () => (existsSync(logApp) ? statSync(logApp).size : 0);
+const logAppDesde = (o: number) => (existsSync(logApp) ? readFileSync(logApp).subarray(o).toString("utf8") : "").replace(/\x1b\[[0-9;]*m/g, "").replace(/((?:cookie|authorization|x-lab-evidence|password|secret|token)["']?\s*[:=]\s*)[^\s,;"']+/gi, "$1[TACHADO]").replace(/\b[0-9a-f]{40,}\b/gi, "[HEX]");
 
 beforeAll(async () => {
   ctx = await connect(); mkdirSync(SHOTS, { recursive: true });
@@ -223,8 +226,10 @@ describe("Recorrido B — cancelación (H06/H07/H08)", () => {
   });
   it("RB.7 carrera cancelación ↔ programación (5 pedidos): nunca un 500, nunca un viaje sin que la programación haya respondido 200, y si la programación perdió no queda viaje; si ganó, el veredicto es «puede cancelarse el plan»", async () => {
     for (let i = 0; i < 5; i++) {
-      const { ref, sol } = await nueva(); const rev = await enRevision(sol);
+      const { ref, sol } = await nueva(); const rev = await enRevision(sol); const off = tamLogApp();
       const [c, p] = await Promise.all([cancel("a", ref), programar(rev)]);
+      // Diagnóstico (RB.7, API-18C): ante un 5xx se imprime el registro del servidor de ESE instante (tachado) para identificar la causa SQL; no relaja ninguna aserción.
+      if (p.status >= 500 || c.status >= 500) { await sleep(300); console.log(`[RB7-ORIGINAL] 5xx iteración=${i} cancel=${c.status} programar=${p.status} cuerpo=${JSON.stringify(p.json).slice(0, 200)} log=${JSON.stringify(logAppDesde(off).slice(-3500))}`); }
       expect(c.status).toBe(202); expect([200, 409], JSON.stringify(p.json)).toContain(p.status);
       await esperarPedida(Number(sol.id));
       const s = await solicitudAhora(Number(sol.id)); const planes = Number((await ctx.rows("SELECT COUNT(*) n FROM tms_planes_viaje WHERE empresa_id = ? AND referencia_cliente = ?", [empresas.a.empresaId, ref]))[0].n);

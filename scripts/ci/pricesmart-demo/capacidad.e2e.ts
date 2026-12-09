@@ -96,9 +96,11 @@ async function tramo(c: Ctx, rps: number, seg: number): Promise<{ res: Res[]; em
   }
   await Promise.all(pend); return { res, emitidas, objetivo, saltadas, atraso: Math.round(atraso) };
 }
+const CUBOS = [10, 25, 50, 100, 200, 500, 1000, 2000, 5000];
+const histograma = (xs: number[]) => { const h: Record<string, number> = {}; for (const c of CUBOS) h[`<=${c}ms`] = 0; h[`>${CUBOS[CUBOS.length - 1]}ms`] = 0; for (const x of xs) { const c = CUBOS.find((b) => x <= b); h[c === undefined ? `>${CUBOS[CUBOS.length - 1]}ms` : `<=${c}ms`]++; } return h; };
 const resumen = (res: Res[]) => { const por = (op: Op[]) => res.filter((r) => op.includes(r.op)).map((r) => r.ms); const g = por(["GET"]); const po = por(["POST", "REENVIO", "CANCEL"]); const todo = res.map((r) => r.ms);
   const st = new Map<number, number>(); for (const r of res) st.set(r.status, (st.get(r.status) ?? 0) + 1);
-  return { n: res.length, getP50: pct(g, 50), getP95: pct(g, 95), getP99: pct(g, 99), postP50: pct(po, 50), postP95: pct(po, 95), postP99: pct(po, 99), p99: pct(todo, 99), estados: Object.fromEntries(st), cincos: res.filter((r) => r.status >= 500).length, inesperados: res.filter((r) => !r.ok).length, limitadas: res.filter((r) => r.status === 429).length }; };
+  return { n: res.length, histGet: histograma(g), histEscritura: histograma(po), getP50: pct(g, 50), getP95: pct(g, 95), getP99: pct(g, 99), postP50: pct(po, 50), postP95: pct(po, 95), postP99: pct(po, 99), p99: pct(todo, 99), estados: Object.fromEntries(st), cincos: res.filter((r) => r.status >= 500).length, inesperados: res.filter((r) => !r.ok).length, limitadas: res.filter((r) => r.status === 429).length }; };
 
 const tablas = async () => Number((await ctx.rows("SELECT COALESCE(SUM(data_length + index_length), 0) b FROM information_schema.TABLES WHERE table_schema = ? AND (table_name LIKE 'ps\\_%' OR table_name LIKE 'tms\\_solicitud%' OR table_name = 'auditoria')", [schema]))[0].b);
 const s = scopeFull(KEY);
@@ -118,7 +120,7 @@ async function sembrar(c: Ctx, n: number) {
 describe("capacidad hipotética (preliminar, GitHub Actions; no certifica Hostinger KVM 4)", () => {
   it("CAP escenarios, escalones y umbrales", async () => {
     const ram = ramSistema(); const ncpu = readFileSync("/proc/cpuinfo", "utf8").split("\n").filter((l) => l.startsWith("processor")).length;
-    const informe: Row = { generado: new Date().toISOString(), aviso: "Mediciones preliminares sintéticas; escenarios hipotéticos; no es volumen real de PriceSmart ni certificación de Hostinger KVM 4. La app corre en `next dev` (más lento que producción).", maquina: { vcpu: ncpu, ramMb: Math.round(ram.totalKb / 1024), generadorYBdEnLaMismaMaquina: true },
+    const inicioMs = Date.now(); const informe: Row = { generado: new Date().toISOString(), aviso: "Mediciones preliminares sintéticas; escenarios hipotéticos; no es volumen real de PriceSmart ni certificación de Hostinger KVM 4. La app corre en `next dev` (más lento que producción).", maquina: { vcpu: ncpu, ramMb: Math.round(ram.totalKb / 1024), generadorYBdEnLaMismaMaquina: true },
       config: { escenarios: ESCENARIOS, escalones: ESCALONES, segundosEstables: SEG, calentamiento: CALENT, enfriamiento: ENFRIA, repeticiones: REPS, mezcla: { GET: 90, POST: 7, REENVIO: 2, CANCEL: 1 }, umbrales: UMBRAL }, escenarios: [] as Row[] };
     for (const N of ESCENARIOS) {
       const c: Ctx = { aceptadas: [], porCancelar: [], cancelados: new Set(), tot: new Map() }; const log0 = tamLog();
@@ -139,7 +141,7 @@ describe("capacidad hipotética (preliminar, GitHub Actions; no certifica Hostin
           if ((r.p99 ?? 0) > UMBRAL.p99) motivos.push(`p99 ${r.p99} > ${UMBRAL.p99}`); if (cpu > UMBRAL.cpu) motivos.push(`CPU ${cpu.toFixed(0)}% > ${UMBRAL.cpu}`); if (ramU > UMBRAL.ram) motivos.push(`RAM ${ramU.toFixed(0)}% > ${UMBRAL.ram}`);
           if (con > UMBRAL.pool) motivos.push(`conexiones ${con} > ${UMBRAL.pool}`); if (r.cincos || rf.cincos) motivos.push(`HTTP 5xx ${r.cincos}+${rf.cincos}`); if (r.inesperados) motivos.push(`respuestas inesperadas ${r.inesperados}`);
           if (AGOTAMIENTO.test(lg)) motivos.push("indicios de saturación en el log del servidor"); if (t.emitidas < t.objetivo * 0.9) motivos.push(`el generador emitió ${t.emitidas}/${t.objetivo}`);
-          const fila = { escenario: N, repeticion: rep, rpsObjetivo: rps, rpsLogrado: Math.round((t.emitidas / SEG) * 10) / 10, atrasoMaxMs: t.atraso, ...r, rafaga: { n: rf.n, getP99: rf.getP99, cincos: rf.cincos, inesperados: rf.inesperados }, sistemaCpuMedia: Math.round(cpu), sistemaRamMedia: Math.round(ramU), appCpuMedia: Math.round(media(ser.map((x) => x.appCpu))), appRssMbPico: Math.round(pico(ser.map((x) => x.appRssMb))), dbCpuMedia: Math.round(media(ser.map((x) => x.dbCpu))), dbRssMbPico: Math.round(pico(ser.map((x) => x.dbRssMb))), conexionesPico: con, cumple: motivos.length === 0, motivos };
+          const fila = { escenario: N, repeticion: rep, rpsObjetivo: rps, duracionSeg: SEG, emitidas: t.emitidas, objetivoSolicitudes: t.objetivo, saltadasPorGenerador: t.saltadas, rpsLogrado: Math.round((t.emitidas / SEG) * 10) / 10, atrasoMaxMs: t.atraso, ...r, rafaga: { n: rf.n, getP99: rf.getP99, cincos: rf.cincos, inesperados: rf.inesperados }, sistemaCpuMedia: Math.round(cpu), sistemaRamMedia: Math.round(ramU), appCpuMedia: Math.round(media(ser.map((x) => x.appCpu))), appRssMbPico: Math.round(pico(ser.map((x) => x.appRssMb))), dbCpuMedia: Math.round(media(ser.map((x) => x.dbCpu))), dbRssMbPico: Math.round(pico(ser.map((x) => x.dbRssMb))), conexionesPico: con, cumple: motivos.length === 0, motivos };
           escalones.push(fila); console.log(`[CAP] N=${N} rep=${rep} ${rps} rps → ${JSON.stringify(fila)}`);
           if (motivos.length) { saturado = `N=${N} rep=${rep} ${rps} rps: ${motivos.join("; ")}`; console.log(`[CAP] SATURACIÓN detectada, se detiene el incremento: ${saturado}`); if (r.cincos || rf.cincos) console.log(`[CAP] log del servidor (tachado) ${JSON.stringify(logDesde(l0).replace(/\x1b\[[0-9;]*m/g, "").slice(-2500))}`); break; }
           await sleep(ENFRIA * 100);
@@ -157,6 +159,7 @@ describe("capacidad hipotética (preliminar, GitHub Actions; no certifica Hostin
       const recuperacion = { getP95: recR.getP95, estados: recR.estados, conexionesFinal: conFinal };
       console.log(`[CAP] N=${N} integridad=${JSON.stringify(integridad)} recuperacion=${JSON.stringify(recuperacion)} saturado=${saturado ?? "no"} totales=${JSON.stringify(Object.fromEntries(c.tot))}`);
       (informe.escenarios as Row[]).push({ N, siembra, escalones, saturadoEn: saturado, integridad, recuperacion, totales: Object.fromEntries(c.tot) });
+      informe.solicitudesTotales = (informe.escenarios as Row[]).reduce((a, e) => a + (e.escalones as Row[]).reduce((b, f) => b + Number(f.n), 0), 0); informe.duracionTotalSeg = Math.round((Date.now() - inicioMs) / 1000);
       writeFileSync(path.join(SALIDA, "resultados.json"), JSON.stringify(informe, null, 1));
       expect(integridad.perdidas, `N=${N}: órdenes perdidas`).toBe(0); expect(integridad.duplicadas, `N=${N}: duplicados`).toBe(0);
     }

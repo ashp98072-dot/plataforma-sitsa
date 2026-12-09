@@ -1,0 +1,12 @@
+{
+  "files": [
+    "rb7-causa",
+    "recorridos-operativos"
+  ],
+  "escenarios": "100",
+  "escalones": "1,5,10",
+  "segundos": 20,
+  "calentamiento": 5,
+  "enfriamiento": 10,
+  "repeticiones": 1
+}
