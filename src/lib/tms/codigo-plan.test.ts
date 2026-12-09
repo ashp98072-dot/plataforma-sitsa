@@ -2,7 +2,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 const m = vi.hoisted(() => ({ query: vi.fn() }));
 vi.mock("@/lib/db", () => ({ query: m.query }));
 import {
-  asegurarCodigoPlanUnico, asegurarCodigoPlanUnicoTx, esDuplicadoCodigoPlan, generarCodigoPlan, generarCodigoPlanTx, prefijoCodigoPlan,
+  asegurarCodigoPlanUnico, asegurarCodigoPlanUnicoTx, esDuplicadoCodigoPlan, generarCodigoPlan, generarCodigoPlanTx, prefijoCodigoPlan, siguienteCodigoTrasColisionTx,
 } from "./codigo-plan";
 
 const FECHA = "2026-09-28";
@@ -89,5 +89,20 @@ describe("7-8) esDuplicadoCodigoPlan — SOLO la colisión real del índice (emp
     expect(esDuplicadoCodigoPlan(null)).toBe(false);
     expect(esDuplicadoCodigoPlan(undefined)).toBe(false);
     expect(esDuplicadoCodigoPlan("string cualquiera")).toBe(false);
+  });
+});
+
+describe("API-18E — siguienteCodigoTrasColisionTx (progreso tras una colisión de uq_plan con instantánea transaccional obsoleta)", () => {
+  const conn = (visibles: string[]) => ({ query: vi.fn(async (sql: string, params: unknown[]) => [String(sql).includes("LIKE") ? visibles.map((codigo) => ({ codigo })) : visibles.includes(String(params[1])) ? [{ id: 1 }] : [], []]) });
+  it("la instantánea NO ve el plan que acaba de confirmar otra conexión: el candidato parte del número que chocó (+1), nunca repite el mismo", async () => {
+    const c = conn(["PLAN-20260928-001"]);   // la transacción solo ve el 001; el 002 (confirmado por otra conexión) la hizo chocar
+    expect(await siguienteCodigoTrasColisionTx(c as never, 1, FECHA, "PLAN-20260928-002")).toBe("PLAN-20260928-003");
+    expect(m.query).not.toHaveBeenCalled();   // jamás usa el pool
+  });
+  it("si la transacción ya ve códigos mayores que el que chocó, gana el mayor visible; el prefijo y el ancho se conservan", async () => {
+    expect(await siguienteCodigoTrasColisionTx(conn(["PLAN-20260928-007", "PLAN-20260928-003"]) as never, 1, FECHA, "PLAN-20260928-003")).toBe("PLAN-20260928-008");
+  });
+  it("un colisionado con otro formato (sin número del día) cae al siguiente visible", async () => {
+    expect(await siguienteCodigoTrasColisionTx(conn([]) as never, 1, FECHA, "OTRO")).toBe("PLAN-20260928-001");
   });
 });

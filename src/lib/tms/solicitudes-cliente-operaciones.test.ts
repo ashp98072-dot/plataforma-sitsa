@@ -11,13 +11,13 @@ vi.mock("@/lib/tms/vehiculo-solicitado-db", async (importOriginal) => ({
 vi.mock("@/lib/tms/codigo-plan", async () => {
   const actual = await vi.importActual<typeof import("@/lib/tms/codigo-plan")>("@/lib/tms/codigo-plan");
   // esDuplicadoCodigoPlan se mantiene REAL (compartida con programacion-lote.ts) — solo se mockea la generación.
-  return { ...actual, asegurarCodigoPlanUnico: vi.fn() };
+  return { ...actual, asegurarCodigoPlanUnicoTx: vi.fn(), siguienteCodigoTrasColisionTx: vi.fn() };
 });
 
 import { execute, getPool, query } from "@/lib/db";
 import { registrarAuditoria, registrarAuditoriaTx } from "@/lib/auditoria";
 import { guardarParadasPlan } from "@/lib/tms/paradas";
-import { asegurarCodigoPlanUnico } from "@/lib/tms/codigo-plan";
+import { asegurarCodigoPlanUnicoTx, siguienteCodigoTrasColisionTx } from "@/lib/tms/codigo-plan";
 import {
   esContencionTransitoria,
   listarSolicitudesClienteInterno,
@@ -211,7 +211,7 @@ describe("programarSolicitud — conversión a plan (transaccional)", () => {
       if (String(sql).includes("INSERT INTO tms_planes_viaje")) return [{ insertId: 900, affectedRows: 1 }];
       return [{ affectedRows: 1 }];
     });
-    vi.mocked(asegurarCodigoPlanUnico).mockResolvedValue("PLAN-20990115-001");
+    vi.mocked(asegurarCodigoPlanUnicoTx).mockResolvedValue("PLAN-20990115-001"); vi.mocked(siguienteCodigoTrasColisionTx).mockResolvedValue("PLAN-20990115-001");
     vi.mocked(guardarParadasPlan).mockResolvedValue({ ok: true });
   });
 
@@ -407,7 +407,10 @@ describe("programarSolicitud — conversión a plan (transaccional)", () => {
     const r = await programarSolicitud(EMPRESA_ID, SOLICITUD_ID, 3, "operador1", 1);
     expect(r).toEqual({ ok: true, planId: 900, planCodigo: "PLAN-20990115-001" });
     expect(intentos).toBe(3);
-    expect(asegurarCodigoPlanUnico).toHaveBeenCalledTimes(3); // 1 inicial + 2 reintentos
+    expect(asegurarCodigoPlanUnicoTx).toHaveBeenCalledTimes(1); // 1 inicial, con LA MISMA conexión de la transacción (API-18E)
+    expect(siguienteCodigoTrasColisionTx).toHaveBeenCalledTimes(2); // + 2 reintentos tras colisión (parten del código que chocó)
+    expect(vi.mocked(asegurarCodigoPlanUnicoTx).mock.calls[0][0]).toBe(conn); expect(vi.mocked(siguienteCodigoTrasColisionTx).mock.calls[0][3]).toBe("PLAN-20990115-001");
+    expect(query).not.toHaveBeenCalled(); // ninguna consulta del pool dentro de la transacción
     expect(conn.rollback).not.toHaveBeenCalled();
   });
 
@@ -499,7 +502,7 @@ describe("programarSolicitud — contención transitoria (RB.7, API-18C): ER_CHE
     vi.mocked(getPool).mockReturnValue({ getConnection: async () => conn } as unknown as ReturnType<typeof getPool>);
     conn.query.mockImplementation(async (sql: string) => { const q = String(sql); if (q.includes("FOR UPDATE")) return [[filaSolicitud()]]; if (q.includes("FROM tms_clientes")) return [[{ id: 30 }]]; return [[]]; });
     conn.execute.mockImplementation(async (sql: string) => (String(sql).includes("INSERT INTO tms_planes_viaje") ? [{ insertId: 900, affectedRows: 1 }] : [{ affectedRows: 1 }]));
-    vi.mocked(asegurarCodigoPlanUnico).mockResolvedValue("PLAN-20990115-001"); vi.mocked(guardarParadasPlan).mockResolvedValue({ ok: true });
+    vi.mocked(asegurarCodigoPlanUnicoTx).mockResolvedValue("PLAN-20990115-001"); vi.mocked(siguienteCodigoTrasColisionTx).mockResolvedValue("PLAN-20990115-001"); vi.mocked(guardarParadasPlan).mockResolvedValue({ ok: true });
   });
 
   it("reconoce SOLO los tres errores que MariaDB documenta como «reinicie la transacción»", () => {

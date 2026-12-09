@@ -91,6 +91,19 @@ export async function asegurarCodigoPlanUnicoTx(
 }
 
 /**
+ * API-18E (§2) — tras una colisión REAL del UNIQUE `uq_plan` dentro de una transacción: la lectura transaccional (`conn`) puede NO ver el plan recién confirmado por otra conexión (instantánea de la transacción), así que repetir
+ * el mismo cálculo devolvería el MISMO código. El siguiente candidato es el mayor entre «el siguiente que ve la transacción» y «el número siguiente al que chocó» (progreso estrictamente creciente, misma numeración PLAN-YYYYMMDD-###),
+ * y se comprueba que ese candidato esté libre con la propia `conn`. La unicidad final la sigue garantizando `uq_plan` en el INSERT.
+ */
+export async function siguienteCodigoTrasColisionTx(conn: PoolConnection, empresaId: number, fechaPlan: string, colisionado: string): Promise<string> {
+  const prefijo = prefijoCodigoPlan(fechaPlan);
+  const generado = await generarCodigoPlanTx(conn, empresaId, fechaPlan);
+  const num = (c: string) => { const m = c.match(/-(\d+)$/); return m && c.startsWith(prefijo) ? Number(m[1]) || 0 : 0; };
+  const candidato = `${prefijo}${String(Math.max(num(generado), num(colisionado) + 1)).padStart(3, "0")}`;
+  return asegurarCodigoPlanUnicoTx(conn, empresaId, fechaPlan, candidato);
+}
+
+/**
  * SOLO una violación real del UNIQUE KEY (empresa_id, codigo) —`uq_plan`— debe interpretarse como "código duplicado,
  * reintentar con otro". Cualquier otro error del INSERT (FK, dato inválido, trigger, timeout, esquema…, e incluso un
  * ER_DUP_ENTRY de OTRO índice) debe propagarse tal cual — nunca esconderse detrás de un falso "no se pudo generar un

@@ -76,3 +76,21 @@ describe('startLinkWorker', () => {
     } finally { vi.useRealTimers(); delete (globalThis as unknown as Record<symbol, unknown>)[Symbol.for('novalvion.pricesmart.linkworker')]; }
   });
 });
+
+// API-18E (§3) — el limitador de vinculaciones nunca elimina ni cierra trabajos persistidos: si la espera por un hueco vence (LinkBusyError) el trabajo queda PENDING con espera y un intento posterior lo vincula UNA sola vez.
+import { LinkBusyError } from './link-slots';
+describe('API-18E: espera agotada del limitador → trabajo PENDING y recuperable', () => {
+  it('LinkBusyError no marca DONE ni BLOCKED: cierra el intento como PENDING (con espera), y el siguiente intento vincula una sola vez', async () => {
+    const cierres: unknown[][] = []; const out: LinkDiagnostic[] = [];
+    const conn = { query: vi.fn(async () => [[]]), execute: vi.fn(async (sql: string) => (/^\s*SELECT/i.test(sql) ? [[claimRow]] : [{ affectedRows: 1 }])), release: vi.fn(), destroy: vi.fn() };
+    const pool = { execute: vi.fn(async (sql: string, params?: unknown[]) => { if (/SET status=\?/.test(sql)) cierres.push(params ?? []); return [{ affectedRows: 1 }]; }), getConnection: vi.fn(async () => conn) } as never;
+    const link = vi.fn().mockRejectedValueOnce(new LinkBusyError('WAIT_TIMEOUT')).mockResolvedValue({ state: 'LINKED' });
+    const retry = createLinkRetry({ pool, schema: SCHEMA, linker: { link } as never, policy: { baseDelayMs: 0 }, diagnostic: (d) => out.push(d) });
+    await retry.attemptNow(SCOPE, SECRETO);
+    expect(link).toHaveBeenCalledTimes(1); expect(cierres).toHaveLength(1); expect(cierres[0][0]).toBe('PENDING'); expect(cierres[0][2]).toBe('ERROR');   // [status, retraso, outcome, detalle, …]
+    expect(cierres[0][3]).toBe('LinkBusyError');
+    expect(out).toEqual([expect.objectContaining({ event: 'link-failure', phase: 'link', cause: 'LinkBusyError', order: opaqueOrder(SECRETO) })]);   // diagnóstico seguro: sin el identificador real
+    await retry.attemptNow(SCOPE, SECRETO);   // el trabajador/otra vía lo retoma
+    expect(link).toHaveBeenCalledTimes(2); expect(cierres).toHaveLength(2); expect(cierres[1][0]).toBe('DONE');
+  });
+});

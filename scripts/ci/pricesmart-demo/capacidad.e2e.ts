@@ -3,6 +3,7 @@
 // NO son una cota garantizada del rendimiento productivo ni una certificación de Hostinger KVM 4). El volumen real de PriceSmart NO está confirmado: los escenarios son hipotéticos. Ver PLAN-CAPACIDAD-VPS.md.
 // Generador de lazo ABIERTO (la tasa pedida no depende de la latencia), sin reintentos automáticos (un 5xx es un 5xx). Mezcla: 90 % GET, 7 % POST nuevo, 2 % reenvío idéntico, 1 % cancelación.
 import { readdirSync, readFileSync, existsSync, mkdirSync, statSync, writeFileSync } from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { API, connect, empresas, evidence, labOrder, uid, scopeFull, type Key, type Row } from "./e2e-support";
@@ -27,7 +28,7 @@ afterAll(async () => { await ctx.db.end().catch(() => undefined); });
 
 // ---------- solicitudes crudas (SIN el reintento ante HTML de `call`: aquí no se oculta nada) ----------
 type Op = "GET" | "POST" | "REENVIO" | "CANCEL";
-type Res = { op: Op; status: number; ms: number; ok: boolean; retryAfter?: string | null; codigo?: string | null };
+type Res = { op: Op; status: number; ms: number; ok: boolean; retryAfter?: string | null; codigo?: string | null; at?: number };
 async function peticion(op: Op, id: string): Promise<Res> {
   const t0 = performance.now();
   try {
@@ -96,9 +97,19 @@ async function tramo(c: Ctx, rps: number, seg: number): Promise<{ res: Res[]; em
   for (let i = 0; i < objetivo; i++) {
     const due = t0 + (i * 1000) / rps; const w = due - performance.now(); if (w > 1) await sleep(w); atraso = Math.max(atraso, performance.now() - due);
     if (pend.size >= 400) { saltadas++; continue; }   // el generador no puede sostener la tasa: se anota, NO se oculta
-    const p = elegir(c); emitidas++; const h: Promise<void> = peticion(p.op, p.id).then((r) => { res.push(r); aplicar(c, p, r); }).finally(() => pend.delete(h)); pend.add(h);
+    const p = elegir(c); emitidas++; const h: Promise<void> = peticion(p.op, p.id).then((r) => { res.push({ ...r, at: Math.round(due - t0) }); aplicar(c, p, r); }).finally(() => pend.delete(h)); pend.add(h);
   }
   await Promise.all(pend); return { res, emitidas, objetivo, saltadas, atraso: Math.round(atraso) };
+}
+/** API-18E (§4) — instrumentación ACOTADA para explicar las diferencias de p99 entre corridas: ¿las lentas se agrupan en ventanas (paradas del proceso: compilación de `next dev`, GC, planificación del runner) o se reparten? Solo mide y registra. */
+function rssAppMb(): number | null { try { const pgrp = Number((JSON.parse(readFileSync(path.join(String(process.env.PS_DEMO_RUNDIR), "state.json"), "utf8")) as { app: { pid: number } }).app.pid); let kb = 0; for (const d of readdirSync("/proc")) { if (!/^\d+$/.test(d)) continue; try { const st = readFileSync(`/proc/${d}/stat`, "utf8"); const f = st.slice(st.lastIndexOf(")") + 2).split(" "); if (Number(f[2]) === pgrp) kb += Number(readFileSync(`/proc/${d}/statm`, "utf8").split(" ")[1]) * 4; } catch { /* terminó */ } } return Math.round(kb / 1024); } catch { return null; } }
+function diagnosticoEscalon(res: Res[], rss: Array<number | null>) {
+  const ord = [...res].sort((a, b) => b.ms - a.ms); const ventanas = new Map<number, { n: number; max: number; sobre1s: number }>();
+  for (const r of res) { const w = Math.floor((r.at ?? 0) / 10_000); const v = ventanas.get(w) ?? { n: 0, max: 0, sobre1s: 0 }; v.n++; v.max = Math.max(v.max, r.ms); if (r.ms > 1000) v.sobre1s++; ventanas.set(w, v); }
+  const lista = [...ventanas.entries()].sort((a, b) => a[0] - b[0]); const con = lista.filter(([, v]) => v.sobre1s > 0);
+  const vals = rss.filter((x): x is number => x !== null);
+  return { lentas10: ord.slice(0, 10).map((r) => ({ op: r.op, status: r.status, ms: r.ms, atSeg: Math.round((r.at ?? 0) / 1000) })), ventanas10s: lista.length, ventanasConLentas: con.length, sobre1s: res.filter((r) => r.ms > 1000).length,
+    peoresVentanas: con.sort((a, b) => b[1].sobre1s - a[1].sobre1s).slice(0, 5).map(([w, v]) => ({ desdeSeg: w * 10, ...v })), rssAppMb: vals.length ? { min: Math.min(...vals), max: Math.max(...vals), ultimo: vals[vals.length - 1] } : null, loadavg1: Math.round(os.loadavg()[0] * 100) / 100 };
 }
 const CUBOS = [10, 25, 50, 100, 200, 500, 1000, 2000, 5000];
 const histograma = (xs: number[]) => { const h: Record<string, number> = {}; for (const c of CUBOS) h[`<=${c}ms`] = 0; h[`>${CUBOS[CUBOS.length - 1]}ms`] = 0; for (const x of xs) { const c = CUBOS.find((b) => x <= b); h[c === undefined ? `>${CUBOS[CUBOS.length - 1]}ms` : `<=${c}ms`]++; } return h; };
@@ -163,7 +174,7 @@ describe("capacidad hipotética (preliminar, GitHub Actions; no certifica Hostin
       for (let rep = 1; rep <= REPS && !saturado; rep++) {
         for (const rps of ESCALONES) {
           await tramo(c, rps, CALENT);                       // calentamiento (no se mide)
-          const i0 = mu.serie.length; const l0 = tamLog(); const t = await tramo(c, rps, SEG);
+          const i0 = mu.serie.length; const l0 = tamLog(); const rss: Array<number | null> = [rssAppMb()]; const ivRss = setInterval(() => rss.push(rssAppMb()), 5000); const t = await tramo(c, rps, SEG).finally(() => clearInterval(ivRss));
           // API-18D: las ráfagas ya NO se mezclan con el escalón sostenido (modo «rafagas»); aquí solo cuenta el régimen sostenido.
           const lRafaga = tamLog(); const rafaga: Res[] = [];
           const ser = mu.serie.slice(i0); const r = resumen(t.res); const rf = resumen(rafaga);
@@ -174,7 +185,7 @@ describe("capacidad hipotética (preliminar, GitHub Actions; no certifica Hostin
           if (con > UMBRAL.pool) motivos.push(`conexiones ${con} > ${UMBRAL.pool}`); if (r.cincos || rf.cincos) motivos.push(`HTTP 5xx ${r.cincos}+${rf.cincos}`); if (r.inesperados) motivos.push(`respuestas inesperadas ${r.inesperados}`);
           if (AGOTAMIENTO.test(lg)) motivos.push("indicios de saturación en el log del servidor"); if (t.emitidas < t.objetivo * 0.9) motivos.push(`el generador emitió ${t.emitidas}/${t.objetivo}`);
           const fila: Row = { escenario: N, repeticion: rep, rpsObjetivo: rps, duracionSeg: SEG, emitidas: t.emitidas, objetivoSolicitudes: t.objetivo, saltadasPorGenerador: t.saltadas, rpsLogrado: Math.round((t.emitidas / SEG) * 10) / 10, atrasoMaxMs: t.atraso, ...r, rafaga: { n: rf.n, getP99: rf.getP99, cincos: rf.cincos, inesperados: rf.inesperados }, sistemaCpuMedia: Math.round(cpu), sistemaRamMedia: Math.round(ramU), appCpuMedia: Math.round(media(ser.map((x) => x.appCpu))), appRssMbPico: Math.round(pico(ser.map((x) => x.appRssMb))), dbCpuMedia: Math.round(media(ser.map((x) => x.dbCpu))), dbRssMbPico: Math.round(pico(ser.map((x) => x.dbRssMb))), conexionesPico: con, cumple: motivos.length === 0, motivos };
-          fila.colaVinculacion = await colaVinculacion(); escalones.push(fila); console.log(`[CAP] N=${N} rep=${rep} ${rps} rps → ${JSON.stringify(fila)}`);
+          fila.diagnostico = { ...diagnosticoEscalon(t.res, rss), inicioRelSeg: Math.round((Date.now() - inicioMs) / 1000), rssAppMbAntes: rss[0] }; fila.colaVinculacion = await colaVinculacion(); escalones.push(fila); console.log(`[CAP] N=${N} rep=${rep} ${rps} rps → ${JSON.stringify(fila)}`);
           if (motivos.length) { saturado = `N=${N} rep=${rep} ${rps} rps: ${motivos.join("; ")}`; console.log(`[CAP] SATURACIÓN detectada, se detiene el incremento: ${saturado}`); if (r.cincos || rf.cincos) { const lr = logDesde(lRafaga).replace(/\x1b\[[0-9;]*m/g, "").split("\n"); const err = lr.filter((x) => /\b5\d\d in\b|Error|error|⨯|ER_|ECONN|timeout/i.test(x)); console.log(`[CAP] causas 5xx (primeras líneas del servidor, tachadas): ${JSON.stringify(err.slice(0, 25).map((x) => x.slice(0, 400)))} total=${err.length}`); } break; }
           await sleep(ENFRIA * 1000); fila.recuperacionTrasEscalon = (await sondas(c, 10)).secuencial;   // enfriamiento completo y sonda de recuperación (uno a uno) tras CADA escalón
         }

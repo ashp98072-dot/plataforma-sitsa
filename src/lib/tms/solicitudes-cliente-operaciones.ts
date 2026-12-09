@@ -4,7 +4,8 @@ import { MSG_VEHICULO_SOLICITADO_OBLIGATORIO } from "@/lib/tms/vehiculo-solicita
 import { execute, getPool, query } from "@/lib/db";
 import { registrarAuditoria, registrarAuditoriaTx } from "@/lib/auditoria";
 import { guardarParadasPlan, type ParadaInput } from "@/lib/tms/paradas";
-import { asegurarCodigoPlanUnico, esDuplicadoCodigoPlan } from "@/lib/tms/codigo-plan";
+import { asegurarCodigoPlanUnicoTx, esDuplicadoCodigoPlan, siguienteCodigoTrasColisionTx } from "@/lib/tms/codigo-plan";
+import { SerialOcupadoError, serialProgramacion } from "@/lib/tms/serial-por-clave";
 import { fmtTs, toIsoDate } from "@/lib/rrhh/dates";
 import {
   contarEntregas,
@@ -363,8 +364,10 @@ export async function programarSolicitud(
 ): Promise<ResultadoProgramar> {
   for (let intento = 1; ; intento++) {
     try {
-      return await programarSolicitudUnIntento(empresaId, solicitudId, version, usuarioInterno, vehiculoSolicitadoPerfilId, guarda);
+      // API-18E: una programación a la vez por empresa y proceso, esperando EN MEMORIA (sin retener conexión alguna); evita que varias propongan el mismo código de plan. Espera acotada → 503 controlado.
+      return await serialProgramacion().run(empresaId, () => programarSolicitudUnIntento(empresaId, solicitudId, version, usuarioInterno, vehiculoSolicitadoPerfilId, guarda));
     } catch (error) {
+      if (error instanceof SerialOcupadoError) return { ok: false, status: 503, mensaje: MSG_PROGRAMAR_CONTENCION };
       if (!esContencionTransitoria(error)) throw error;
       console.warn(`[programarSolicitud] contención transitoria (${(error as { code?: string }).code ?? "?"}) en el intento ${intento}/${MAX_INTENTOS_PROGRAMAR}: se repite en una transacción nueva`);
       if (intento >= MAX_INTENTOS_PROGRAMAR) return { ok: false, status: 503, mensaje: MSG_PROGRAMAR_CONTENCION };
@@ -454,7 +457,8 @@ async function programarSolicitudUnIntento(
     ).then(([r]) => r);
 
     const fechaPlan = toIsoDate(solicitud.fecha_solicitada as string | Date | null) ?? "";
-    let codigoFinal = await asegurarCodigoPlanUnico(empresaId, fechaPlan, null);
+    // API-18E: el código se calcula con LA MISMA conexión de la transacción (antes `asegurarCodigoPlanUnico` pedía OTRA conexión al pool mientras esta seguía retenida: con ≥ 15 programaciones simultáneas ninguna avanzaba).
+    let codigoFinal = await asegurarCodigoPlanUnicoTx(conn, empresaId, fechaPlan, null);
     let planId = 0;
     for (let attempt = 0; attempt < 5; attempt++) {
       try {
@@ -485,7 +489,7 @@ async function programarSolicitudUnIntento(
         // función hace el rollback real y devuelve el error verdadero,
         // en vez de esconderlo detrás de un falso "código duplicado".
         if (!esDuplicadoCodigoPlan(err, { empresaId, codigo: codigoFinal })) throw err;
-        codigoFinal = await asegurarCodigoPlanUnico(empresaId, fechaPlan, null);
+        codigoFinal = await siguienteCodigoTrasColisionTx(conn, empresaId, fechaPlan, codigoFinal);
       }
     }
     if (!planId) {
