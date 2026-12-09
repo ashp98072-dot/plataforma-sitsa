@@ -11,6 +11,7 @@ import type { Operation } from "../../../src/lib/integrations/pricesmart/securit
 const ESCENARIOS = (process.env.PS_CAP_ESCENARIOS ?? "100").split(",").map((x) => Number(x.trim())).filter((n) => n > 0);
 const ESCALONES = (process.env.PS_CAP_ESCALONES ?? "1,5,10,20").split(",").map((x) => Number(x.trim())).filter((n) => n > 0);
 const SEG = Number(process.env.PS_CAP_SEG ?? 20); const CALENT = Number(process.env.PS_CAP_CALENT ?? 5); const ENFRIA = Number(process.env.PS_CAP_ENFRIA ?? 10); const REPS = Math.max(1, Number(process.env.PS_CAP_REPS ?? 1));
+const RAFAGA = Math.min(300, Math.max(0, Number(process.env.PS_CAP_RAFAGA ?? 0)));   // 0 = 10 × rps (máx. 300); >0 fija el tamaño (diagnóstico del límite de concurrencia)
 const UMBRAL = { getP95: 500, postP95: 1000, p99: 2000, cpu: 70, ram: 75, pool: 15 };
 const SALIDA = path.join(process.cwd(), process.env.PS_CAP_SALIDA ?? "ps-capacidad");
 const KEY: Key = "a"; const LOCALHOST = "127.0.0.1";
@@ -123,7 +124,7 @@ describe("capacidad hipotética (preliminar, GitHub Actions; no certifica Hostin
   it("CAP escenarios, escalones y umbrales", async () => {
     const ram = ramSistema(); const ncpu = readFileSync("/proc/cpuinfo", "utf8").split("\n").filter((l) => l.startsWith("processor")).length;
     const inicioMs = Date.now(); const informe: Row = { generado: new Date().toISOString(), aviso: "Mediciones preliminares sintéticas; escenarios hipotéticos; no es volumen real de PriceSmart ni certificación de Hostinger KVM 4. La app corre en `next dev` (servidor de desarrollo; no es producción).", maquina: { vcpu: ncpu, ramMb: Math.round(ram.totalKb / 1024), generadorYBdEnLaMismaMaquina: true },
-      config: { escenarios: ESCENARIOS, escalones: ESCALONES, segundosEstables: SEG, calentamiento: CALENT, enfriamiento: ENFRIA, repeticiones: REPS, mezcla: { GET: 90, POST: 7, REENVIO: 2, CANCEL: 1 }, umbrales: UMBRAL }, escenarios: [] as Row[] };
+      config: { escenarios: ESCENARIOS, escalones: ESCALONES, segundosEstables: SEG, calentamiento: CALENT, enfriamiento: ENFRIA, repeticiones: REPS, rafaga: RAFAGA || "10 × rps (máx. 300)", mezcla: { GET: 90, POST: 7, REENVIO: 2, CANCEL: 1 }, umbrales: UMBRAL }, escenarios: [] as Row[] };
     for (const N of ESCENARIOS) {
       const c: Ctx = { aceptadas: [], porCancelar: [], cancelados: new Set(), tot: new Map() }; const log0 = tamLog();
       const ord0 = await ordenesBD(); const sol0 = await solicitudesBD(); const alm0 = await tablas(); const trab0 = await trabajos();
@@ -136,7 +137,7 @@ describe("capacidad hipotética (preliminar, GitHub Actions; no certifica Hostin
           const i0 = mu.serie.length; const l0 = tamLog(); const t = await tramo(c, rps, SEG);
           // ráfaga concentrada: 10 × rps consultas simultáneas (máx. 300) tras la meseta
           const lRafaga = tamLog();
-          const rafaga = await Promise.all(Array.from({ length: Math.min(300, rps * 10) }, () => peticion("GET", c.aceptadas[Math.floor(Math.random() * c.aceptadas.length)])));
+          const rafaga = await Promise.all(Array.from({ length: RAFAGA > 0 ? RAFAGA : Math.min(300, rps * 10) }, () => peticion("GET", c.aceptadas[Math.floor(Math.random() * c.aceptadas.length)])));
           const ser = mu.serie.slice(i0); const r = resumen(t.res); const rf = resumen(rafaga);
           const cpu = media(ser.map((x) => x.cpuSis)); const ramU = media(ser.map((x) => x.ramSis)); const con = pico(ser.map((x) => x.conexiones)); const lg = logDesde(l0);
           const motivos: string[] = [];
