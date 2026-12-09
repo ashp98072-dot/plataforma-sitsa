@@ -4,8 +4,8 @@
   ],
   "escenarios": "100",
   "escalones": "1,5,10",
-  "segundos": 20,
-  "calentamiento": 5,
-  "enfriamiento": 10,
+  "segundos": 300,
+  "calentamiento": 30,
+  "enfriamiento": 60,
   "repeticiones": 1
 }
