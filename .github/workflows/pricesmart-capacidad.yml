@@ -1,7 +1,7 @@
 name: Capacidad PriceSmart (preliminar, GitHub Actions)
 
 # Pruebas de CAPACIDAD HIPOTÉTICAS (100 a 10 000 órdenes activas) con carga sintética escalonada contra la app de LABORATORIO y una MariaDB 11.8.9 desechable. Son mediciones PRELIMINARES de ingeniería sobre un runner compartido
-# (app, base y generador en la misma máquina; la app corre en `next dev`, más lenta que producción): NO certifican Hostinger KVM 4 ni representan volumen real de PriceSmart (no confirmado). Objetivos internos, no compromisos.
+# (app, base y generador en la misma máquina; la app corre en `next dev`, servidor de desarrollo, no producción): NO certifican Hostinger KVM 4 ni representan volumen real de PriceSmart (no confirmado). Objetivos internos, no compromisos.
 # Los escenarios grandes se lanzan a mano (workflow_dispatch). En un PR que toque estos archivos solo corre un humo pequeño. No usa secretos ni servicios reales; la cuota se sube SOLO en el laboratorio (PRICESMART_LAB_RATE_PER_WINDOW,
 # protegida por las guardas del sandbox) y no toca ninguna cuota productiva.
 on:

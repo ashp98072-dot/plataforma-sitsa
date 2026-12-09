@@ -1,6 +1,6 @@
 // CAPACIDAD (hipotética) — carga SINTÉTICA escalonada contra la app de laboratorio y MariaDB 11.8.9 desechable. NO se ejecuta con el resto del E2E: solo cuando se pide (PS_E2E_FILES) desde el workflow manual.
-// ESTADO: mediciones PRELIMINARES de ingeniería sobre un runner compartido de GitHub Actions (la app, MariaDB y el generador comparten máquina; la app corre en `next dev`, que es MÁS LENTO que producción: las cifras
-// son un cota pesimista, no una certificación de Hostinger KVM 4). El volumen real de PriceSmart NO está confirmado: los escenarios son hipotéticos. Ver PLAN-CAPACIDAD-VPS.md.
+// ESTADO: mediciones PRELIMINARES de ingeniería sobre un runner compartido de GitHub Actions (la app, MariaDB y el generador comparten máquina; la app corre en `next dev`, servidor de desarrollo de Next.js, NO producción: las cifras
+// NO son una cota garantizada del rendimiento productivo ni una certificación de Hostinger KVM 4). El volumen real de PriceSmart NO está confirmado: los escenarios son hipotéticos. Ver PLAN-CAPACIDAD-VPS.md.
 // Generador de lazo ABIERTO (la tasa pedida no depende de la latencia), sin reintentos automáticos (un 5xx es un 5xx). Mezcla: 90 % GET, 7 % POST nuevo, 2 % reenvío idéntico, 1 % cancelación.
 import { readdirSync, readFileSync, existsSync, mkdirSync, statSync, writeFileSync } from "node:fs";
 import path from "node:path";
@@ -120,7 +120,7 @@ async function sembrar(c: Ctx, n: number) {
 describe("capacidad hipotética (preliminar, GitHub Actions; no certifica Hostinger KVM 4)", () => {
   it("CAP escenarios, escalones y umbrales", async () => {
     const ram = ramSistema(); const ncpu = readFileSync("/proc/cpuinfo", "utf8").split("\n").filter((l) => l.startsWith("processor")).length;
-    const inicioMs = Date.now(); const informe: Row = { generado: new Date().toISOString(), aviso: "Mediciones preliminares sintéticas; escenarios hipotéticos; no es volumen real de PriceSmart ni certificación de Hostinger KVM 4. La app corre en `next dev` (más lento que producción).", maquina: { vcpu: ncpu, ramMb: Math.round(ram.totalKb / 1024), generadorYBdEnLaMismaMaquina: true },
+    const inicioMs = Date.now(); const informe: Row = { generado: new Date().toISOString(), aviso: "Mediciones preliminares sintéticas; escenarios hipotéticos; no es volumen real de PriceSmart ni certificación de Hostinger KVM 4. La app corre en `next dev` (servidor de desarrollo; no es producción).", maquina: { vcpu: ncpu, ramMb: Math.round(ram.totalKb / 1024), generadorYBdEnLaMismaMaquina: true },
       config: { escenarios: ESCENARIOS, escalones: ESCALONES, segundosEstables: SEG, calentamiento: CALENT, enfriamiento: ENFRIA, repeticiones: REPS, mezcla: { GET: 90, POST: 7, REENVIO: 2, CANCEL: 1 }, umbrales: UMBRAL }, escenarios: [] as Row[] };
     for (const N of ESCENARIOS) {
       const c: Ctx = { aceptadas: [], porCancelar: [], cancelados: new Set(), tot: new Map() }; const log0 = tamLog();
