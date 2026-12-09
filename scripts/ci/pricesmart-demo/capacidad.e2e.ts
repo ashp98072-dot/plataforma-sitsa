@@ -108,12 +108,12 @@ const ordenesBD = async () => Number((await ctx.rows("SELECT COUNT(*) n FROM ps_
 const solicitudesBD = async () => Number((await ctx.rows("SELECT COUNT(*) n FROM tms_solicitudes_cliente WHERE empresa_id = ? AND referencia_cliente LIKE 'PS%'", [empresas.a.empresaId]))[0].n);
 const AGOTAMIENTO = /Too many connections|ER_CON_COUNT_ERROR|Queue limit reached|PROTOCOL_CONNECTION_LOST|ECONNREFUSED|connect ETIMEDOUT|ER_LOCK_DEADLOCK/i;
 const tamLog = () => (existsSync(logApp) ? statSync(logApp).size : 0);
-const logDesde = (o: number) => (existsSync(logApp) ? readFileSync(logApp).subarray(o).toString("utf8") : "");
+const logDesde = (o: number) => (existsSync(logApp) ? readFileSync(logApp).subarray(o).toString("utf8") : "").replace(/((?:cookie|authorization|x-lab-evidence|password|secret|token)["']?\s*[:=]\s*)[^\s,;"']+/gi, "$1[TACHADO]").replace(/\b[0-9a-f]{40,}\b/gi, "[HEX]");
 
 type Escalon = Row;
 async function sembrar(c: Ctx, n: number) {
   const t0 = performance.now(); const ids = Array.from({ length: n }, () => uid()); let i = 0; let limitadas = 0; let fallos = 0;
-  await Promise.all(Array.from({ length: 10 }, async () => { for (;;) { const k = i++; if (k >= ids.length) return; for (let intento = 0; intento < 30; intento++) { const r = await peticion("POST", ids[k]); if (r.ok) { c.aceptadas.push(ids[k]); c.porCancelar.push(ids[k]); return; } if (r.status === 429) { limitadas++; await sleep(500); continue; } fallos++; return; } } }));
+  await Promise.all(Array.from({ length: 10 }, async () => { for (;;) { const k = i++; if (k >= ids.length) return; for (let intento = 0; intento < 30; intento++) { const r = await peticion("POST", ids[k]); if (r.ok) { c.aceptadas.push(ids[k]); c.porCancelar.push(ids[k]); break; } if (r.status === 429) { limitadas++; await sleep(500); continue; } fallos++; break; } } }));
   const seg = (performance.now() - t0) / 1000; return { pedidas: n, aceptadas: c.aceptadas.length, segundos: Math.round(seg * 10) / 10, porSegundo: Math.round((c.aceptadas.length / seg) * 10) / 10, limitadas, fallos };
 }
 
@@ -133,6 +133,7 @@ describe("capacidad hipotética (preliminar, GitHub Actions; no certifica Hostin
           await tramo(c, rps, CALENT);                       // calentamiento (no se mide)
           const i0 = mu.serie.length; const l0 = tamLog(); const t = await tramo(c, rps, SEG);
           // ráfaga concentrada: 10 × rps consultas simultáneas (máx. 300) tras la meseta
+          const lRafaga = tamLog();
           const rafaga = await Promise.all(Array.from({ length: Math.min(300, rps * 10) }, () => peticion("GET", c.aceptadas[Math.floor(Math.random() * c.aceptadas.length)])));
           const ser = mu.serie.slice(i0); const r = resumen(t.res); const rf = resumen(rafaga);
           const cpu = media(ser.map((x) => x.cpuSis)); const ramU = media(ser.map((x) => x.ramSis)); const con = pico(ser.map((x) => x.conexiones)); const lg = logDesde(l0);
@@ -143,7 +144,7 @@ describe("capacidad hipotética (preliminar, GitHub Actions; no certifica Hostin
           if (AGOTAMIENTO.test(lg)) motivos.push("indicios de saturación en el log del servidor"); if (t.emitidas < t.objetivo * 0.9) motivos.push(`el generador emitió ${t.emitidas}/${t.objetivo}`);
           const fila = { escenario: N, repeticion: rep, rpsObjetivo: rps, duracionSeg: SEG, emitidas: t.emitidas, objetivoSolicitudes: t.objetivo, saltadasPorGenerador: t.saltadas, rpsLogrado: Math.round((t.emitidas / SEG) * 10) / 10, atrasoMaxMs: t.atraso, ...r, rafaga: { n: rf.n, getP99: rf.getP99, cincos: rf.cincos, inesperados: rf.inesperados }, sistemaCpuMedia: Math.round(cpu), sistemaRamMedia: Math.round(ramU), appCpuMedia: Math.round(media(ser.map((x) => x.appCpu))), appRssMbPico: Math.round(pico(ser.map((x) => x.appRssMb))), dbCpuMedia: Math.round(media(ser.map((x) => x.dbCpu))), dbRssMbPico: Math.round(pico(ser.map((x) => x.dbRssMb))), conexionesPico: con, cumple: motivos.length === 0, motivos };
           escalones.push(fila); console.log(`[CAP] N=${N} rep=${rep} ${rps} rps → ${JSON.stringify(fila)}`);
-          if (motivos.length) { saturado = `N=${N} rep=${rep} ${rps} rps: ${motivos.join("; ")}`; console.log(`[CAP] SATURACIÓN detectada, se detiene el incremento: ${saturado}`); if (r.cincos || rf.cincos) console.log(`[CAP] log del servidor (tachado) ${JSON.stringify(logDesde(l0).replace(/\x1b\[[0-9;]*m/g, "").slice(-2500))}`); break; }
+          if (motivos.length) { saturado = `N=${N} rep=${rep} ${rps} rps: ${motivos.join("; ")}`; console.log(`[CAP] SATURACIÓN detectada, se detiene el incremento: ${saturado}`); if (r.cincos || rf.cincos) { const lr = logDesde(lRafaga).replace(/\x1b\[[0-9;]*m/g, "").split("\n"); const err = lr.filter((x) => /\b5\d\d in\b|Error|error|⨯|ER_|ECONN|timeout/i.test(x)); console.log(`[CAP] causas 5xx (primeras líneas del servidor, tachadas): ${JSON.stringify(err.slice(0, 25).map((x) => x.slice(0, 400)))} total=${err.length}`); } break; }
           await sleep(ENFRIA * 100);
         }
       }
