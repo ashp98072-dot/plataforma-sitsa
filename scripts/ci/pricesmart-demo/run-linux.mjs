@@ -736,7 +736,7 @@ async function stopAll(m) {
 }
 
 // E2E que NO corren por defecto: solo cuando se piden con PS_E2E_FILES (carga larga; workflow manual pricesmart-capacidad.yml). La prueba de cobertura exige que estén nombrados aquí.
-const OPT_IN_FILES = ['capacidad', 'concurrencia-orden'];
+const OPT_IN_FILES = ['capacidad', 'concurrencia-orden', 'programacion-concurrente'];
 const DEFAULT_FILES = ['demo', 'api13', 'pricesmart-flow', 'outbox-contention', 'golden-responses', 'integracion-completa', 'carga-acotada', 'conexiones', 'conexiones-candado', 'carrera-cancelacion', 'rb7-causa', 'flota-compra-concurrente', 'panel-navegador', 'recorridos-operativos', 'homologacion-externa', 'homologation', 'sandbox-readiness', 'contract-not-mapped', 'cancellation-resolution', 'portal-cliente', 'kpi'].map((f) => `scripts/ci/pricesmart-demo/${f}.e2e.ts`);
 
 async function main() {

@@ -2,7 +2,7 @@
 // así ninguna ejecución concentra todas las repeticiones ni supera el límite de CI. Sin `trabajos`, el propio plan es un único trabajo (formato anterior). Modos: «sostenido» (escalones, sin ráfagas), «rafagas», «reintentos».
 // Uso: `--matriz` escribe `matriz=<json>` en GITHUB_OUTPUT; con PS_TRABAJO=<id> exporta las variables del trabajo a GITHUB_ENV.
 import fs from "node:fs";
-const PERMITIDOS = new Set(["capacidad", "concurrencia-orden", "rb7-causa", "carrera-cancelacion", "recorridos-operativos"]);
+const PERMITIDOS = new Set(["capacidad", "concurrencia-orden", "programacion-concurrente", "rb7-causa", "carrera-cancelacion", "recorridos-operativos"]);
 const MODOS = new Set(["sostenido", "rafagas", "reintentos"]);
 const MAX_TRABAJOS = 12, MAX_JOBS = 24;
 const lista = (v, max, tope) => typeof v === "string" && new RegExp(`^[0-9]+(,[0-9]+){0,${max - 1}}$`).test(v) && v.split(",").every((x) => Number(x) > 0 && Number(x) <= tope);
@@ -51,7 +51,7 @@ export function entornoDeTrabajo(plan, trabajoId) {
   const modo = t.modo ?? "sostenido"; const files = t.files ?? plan.files;
   return [`PS_E2E_FILES=${files.map((f) => `scripts/ci/pricesmart-demo/${f}.e2e.ts`).join(",")}`, `PS_PLAN_CAPACIDAD=${files.includes("capacidad") ? "si" : "no"}`, `PS_CAP_MODO=${modo}`, `PS_CAP_ESCENARIOS=${t.escenarios}`, `PS_CAP_ESCALONES=${t.escalones}`,
     `PS_CAP_SEG=${t.segundos}`, `PS_CAP_CALENT=${t.calentamiento}`, `PS_CAP_ENFRIA=${t.enfriamiento}`, `PS_CAP_REPS=${t.repeticiones ?? 1}`, `PS_CAP_RAFAGAS=${t.rafagas ?? "25,50,65,80,100"}`, `PS_CAP_ASENTAR=${t.asentar ?? "60,120,180"}`, `PS_CAP_WORKER_MS=${t.workerMs ?? 1000}`, `PS_CO_RONDAS=${t.rondas ?? 10}`, `PS_CO_CONC=${t.concurrencia ?? 12}`, "PS_CAP_RATE=600000",
-    ...(files.includes("capacidad") || files.includes("concurrencia-orden") ? [`PS_E2E_TIMEOUT_MIN=${Math.max(10, (t.timeoutMin ?? 170) - 25)}`] : [])];
+    ...(files.includes("capacidad") || files.includes("concurrencia-orden") || files.includes("programacion-concurrente") ? [`PS_E2E_TIMEOUT_MIN=${Math.max(10, (t.timeoutMin ?? 170) - 25)}`] : [])];
 }
 if (process.argv[1] && import.meta.url.endsWith(process.argv[1].replace(/\\/g, "/").split("/").pop())) {
   const ruta = process.argv.slice(2).find((a) => !a.startsWith("--")) ?? "scripts/ci/pricesmart-demo/capacidad.plan.json";

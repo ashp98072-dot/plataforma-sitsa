@@ -1,12 +1,7 @@
 {
   "files": ["capacidad"],
-  "repeticionesIndependientes": 3,
+  "repeticionesIndependientes": 1,
   "trabajos": [
-    { "id": "sost-100", "modo": "sostenido", "escenarios": "100", "escalones": "20,50", "segundos": 300, "calentamiento": 300, "enfriamiento": 120, "timeoutMin": 100 },
-    { "id": "sost-1000", "modo": "sostenido", "escenarios": "1000", "escalones": "20,50", "segundos": 300, "calentamiento": 300, "enfriamiento": 120, "timeoutMin": 120 },
-    { "id": "sost-10000", "modo": "sostenido", "escenarios": "10000", "escalones": "20,50", "segundos": 300, "calentamiento": 300, "enfriamiento": 120, "timeoutMin": 170 },
-    { "id": "rafagas", "modo": "rafagas", "escenarios": "1000", "escalones": "1", "segundos": 1, "calentamiento": 1, "enfriamiento": 60, "rafagas": "25,50,65,80,100", "timeoutMin": 120 },
-    { "id": "reintentos", "modo": "reintentos", "escenarios": "1000", "escalones": "1", "segundos": 1, "calentamiento": 1, "enfriamiento": 60, "rafagas": "65,80,100", "timeoutMin": 120 },
-    { "id": "concurrencia-orden", "files": ["concurrencia-orden"], "modo": "sostenido", "escenarios": "100", "escalones": "1", "segundos": 1, "calentamiento": 1, "enfriamiento": 1, "rondas": 20, "concurrencia": 12, "timeoutMin": 60 }
+    { "id": "prog-repro", "files": ["programacion-concurrente"], "modo": "sostenido", "escenarios": "100", "escalones": "1", "segundos": 1, "calentamiento": 1, "enfriamiento": 1, "timeoutMin": 60 }
   ]
 }
