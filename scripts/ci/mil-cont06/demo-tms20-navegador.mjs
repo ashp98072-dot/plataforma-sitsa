@@ -20,6 +20,7 @@ try{
  const panel=page.getByRole("region",{name:"Finanzas de viajes"});await panel.getByLabel("Entidad fiscal").selectOption("5");await panel.getByRole("button",{name:"Consultar"}).click();
  const total=panel.getByRole("row").filter({hasText:"GTQ"}).first();await total.waitFor();
  assert.deepEqual(await total.locator("td").allTextContents(),["GTQ","51","51.00","0.00","0.00","51.00"]);
+ await panel.getByText("Detalle de facturas vinculadas",{exact:true}).click();
  await panel.getByText("Página 1 de 2 · 51 facturas").waitFor();
  await page.screenshot({path:`${evidencia}/pagina-1.png`,fullPage:true});
  await panel.getByRole("button",{name:"Siguiente"}).click();
@@ -28,5 +29,7 @@ try{
  await page.screenshot({path:`${evidencia}/pagina-2.png`,fullPage:true});
  const pdf=await context.request.get(`${base}/api/empresas/qa/tms/reportes/viajes/finanzas?entidad=5&clienteId=${clienteId}&formato=pdf`);assert.equal(pdf.status(),200);
  const bytes=await pdf.body();assert(bytes.subarray(0,5).toString()==="%PDF-");writeFileSync(`${evidencia}/finanzas-tms20.pdf`,bytes);
+ const excel=await context.request.get(`${base}/api/empresas/qa/tms/reportes/viajes/finanzas?entidad=5&clienteId=${clienteId}&formato=xlsx`);assert.equal(excel.status(),200);
+ const xlsx=await excel.body();assert.equal(xlsx.subarray(0,2).toString(),"PK");writeFileSync(`${evidencia}/finanzas-tms20.xlsx`,xlsx);
  console.log(JSON.stringify({evidencia,clienteId,paginas:[50,1],total:"51.00",pdf:"finanzas-tms20.pdf"}));
 }catch(e){await page.screenshot({path:`${evidencia}/error.png`,fullPage:true}).catch(()=>{});throw e;}finally{await browser.close();}
