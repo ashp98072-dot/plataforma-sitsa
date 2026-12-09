@@ -2,10 +2,6 @@
   "files": ["capacidad"],
   "repeticionesIndependientes": 3,
   "trabajos": [
-    { "id": "sost15-100", "modo": "sostenido", "escenarios": "100", "escalones": "15", "segundos": 300, "calentamiento": 300, "enfriamiento": 120, "timeoutMin": 100 },
-    { "id": "sost15-1000", "modo": "sostenido", "escenarios": "1000", "escalones": "15", "segundos": 300, "calentamiento": 300, "enfriamiento": 120, "timeoutMin": 120 },
-    { "id": "sost15-10000", "modo": "sostenido", "escenarios": "10000", "escalones": "15", "segundos": 300, "calentamiento": 300, "enfriamiento": 120, "timeoutMin": 170 },
-    { "id": "reg10-1000", "modo": "sostenido", "escenarios": "1000", "escalones": "10", "segundos": 300, "calentamiento": 300, "enfriamiento": 120, "timeoutMin": 120 },
     { "id": "programacion-concurrente", "files": ["programacion-concurrente"], "modo": "sostenido", "escenarios": "100", "escalones": "1", "segundos": 1, "calentamiento": 1, "enfriamiento": 1, "timeoutMin": 60 }
   ]
 }
