@@ -18,6 +18,9 @@ on:
       - 'src/lib/integrations/pricesmart/tms-link/**'
       - 'scripts/ci/pricesmart-demo/capacidad.e2e.ts'
       - 'scripts/ci/pricesmart-demo/rb7-causa.e2e.ts'
+      - 'scripts/ci/pricesmart-demo/programacion-concurrente.e2e.ts'
+      - 'src/lib/tms/codigo-plan*.ts'
+      - 'src/lib/tms/solicitudes-cliente-operaciones.ts'
       - '.github/workflows/pricesmart-capacidad.yml'
   pull_request:
     paths:
