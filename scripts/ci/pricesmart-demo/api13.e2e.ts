@@ -271,16 +271,16 @@ describe("API-13 reintentos de vinculación y trazabilidad", () => {
     const diag: LinkDiagnostic[] = [];
     const w1 = createLinkRetry({ pool: flaky, schema, linker: createTmsLinker({ pool, schema, repository }), policy: { baseDelayMs: 0, maxAttempts: 6, leaseMs: 60000 }, diagnostic: (d) => diag.push(d) });
     await expect(w1.runOnce("w1-falla-al-cerrar", 1)).rejects.toThrow("Queue limit reached.");   // el error NO se oculta
-    expect(diag).toHaveLength(1); expect(diag[0]).toMatchObject({ event: "link-failure", phase: "close", cause: "POOL_QUEUE_LIMIT", attempt: 1 });
+    expect(diag).toHaveLength(1); expect(diag[0]).toMatchObject({ event: "link-failure", phase: "close", cause: "POOL_QUEUE_LIMIT", attempt: 2 });   // el intento 1 fue el de la vía rápida SIN mapeo (UNMAPPED); este es el 2.º
     expect(JSON.stringify(diag)).not.toContain(id);
     expect(await solicitudes(id)).toHaveLength(1);   // la vinculación SÍ ocurrió (atómica); lo que faltó fue el cierre del intento
     const atascado = (await rows("SELECT status, attempts, lease_until IS NOT NULL AS con_lease, last_outcome FROM ps_api13_link_jobs WHERE external_order_id = ?", [Buffer.from(id)]))[0];
-    expect(atascado).toMatchObject({ status: "PENDING", attempts: 1 }); expect(Number(atascado.con_lease)).toBe(1); expect(atascado.last_outcome).toBeNull();   // el estado observado en la auditoría: PENDING sin resultado
-    expect((await eventsOf(id, empresas.a.empresaId, 3)).map((e) => `${e.attempt_no}:${e.event}`)).toEqual(["1:STARTED"]);
+    expect(atascado).toMatchObject({ status: "PENDING", attempts: 2 }); expect(Number(atascado.con_lease)).toBe(1); expect(atascado.last_outcome).toBe("UNMAPPED");   // PENDING con lease y SIN resultado del intento 2 (solo queda el del intento 1)
+    expect((await eventsOf(id, empresas.a.empresaId, 3)).map((e) => `${e.attempt_no}:${e.event}`)).toEqual(["1:STARTED", "1:FINISHED", "2:STARTED"]);   // el intento 2 quedó iniciado, sin cierre
     expect(await worker().claim(1, { scope: scopeFull("d"), externalOrderId: id })).toHaveLength(0);   // lease vigente: nadie lo toma todavía
     await ctx.db.query("UPDATE ps_api13_link_jobs SET lease_until = DATE_SUB(UTC_TIMESTAMP(6), INTERVAL 1 SECOND) WHERE external_order_id = ?", [Buffer.from(id)]);   // lo que ocurre solo al pasar leaseMs (120 s por omisión)
-    expect(mine(await worker().runOnce("w2-recupera"), id)).toMatchObject([{ attemptNo: 2, status: "DONE" }]);
+    expect(mine(await worker().runOnce("w2-recupera"), id)).toMatchObject([{ attemptNo: 3, status: "DONE" }]);
     expect(await solicitudes(id)).toHaveLength(1);   // idempotente: sigue UNA solicitud
-    expect((await jobsOf(id))[0]).toMatchObject({ status: "DONE", attempts: 2 });
+    expect((await jobsOf(id))[0]).toMatchObject({ status: "DONE", attempts: 3 });
   });
 });
