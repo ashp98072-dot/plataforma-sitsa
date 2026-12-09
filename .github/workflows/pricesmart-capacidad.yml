@@ -58,7 +58,7 @@ jobs:
     timeout-minutes: ${{ matrix.timeout }}
     strategy:
       fail-fast: false
-      max-parallel: 3
+      max-parallel: 9
       matrix: ${{ fromJSON(needs.plan.outputs.matriz) }}
     env:
       PS_TRABAJO: ${{ matrix.trabajo }}
