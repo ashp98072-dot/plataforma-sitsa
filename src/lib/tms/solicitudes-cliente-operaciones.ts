@@ -298,7 +298,8 @@ export type ResultadoProgramar =
   | { ok: true; planId: number; planCodigo: string }
   | { ok: false; status: 400; mensaje: string }
   | { ok: false; status: 404; mensaje: string }
-  | { ok: false; status: 409; mensaje: string };
+  | { ok: false; status: 409; mensaje: string }
+  | { ok: false; status: 503; mensaje: string };
 
 /**
  * Conversión solicitud -> plan. La pieza crítica del ticket.
@@ -337,7 +338,42 @@ export type ResultadoProgramar =
 /** Guarda opcional que la RUTA aporta y que corre DENTRO de la transacción, con la solicitud ya bloqueada (p. ej. cancelación pendiente de PriceSmart). Devuelve un mensaje para rechazar (409) o `null` para continuar. */
 export type GuardaProgramacion = (conn: Awaited<ReturnType<ReturnType<typeof getPool>["getConnection"]>>, empresaId: number, solicitudId: number) => Promise<string | null>;
 
+/**
+ * RB.7 (API-18C) — CAUSA RAÍZ del HTTP 500 intermitente (cuerpo vacío) al programar mientras PriceSmart cancela. La transacción bloquea la solicitud y DESPUÉS la guarda PS-H07 lee con bloqueo la fila del vínculo;
+ * si la constancia de cancelación se confirma entre ambas lecturas, MariaDB 11.8 (innodb_snapshot_isolation=ON) aborta con ER_CHECKREAD (1020) —o un deadlock/espera de bloqueo— y el error salía sin tratar. Reproducido de forma
+ * determinista en `scripts/ci/pricesmart-demo/rb7-causa.e2e.ts` (MariaDB 11.8.9 real). Estos tres errores son los que el servidor documenta como «reinicie la transacción»: ninguno ha escrito nada (se revierte entera), así que se
+ * repite la operación COMPLETA en una transacción NUEVA, que ya ve la constancia y responde 409 «cancelación pendiente». Intentos acotados; agotados, 503 controlado y reintentable. NO se reintenta ante un error del COMMIT.
+ */
+const MAX_INTENTOS_PROGRAMAR = 4;
+export const MSG_PROGRAMAR_CONTENCION = "No se pudo programar la solicitud por actividad simultánea sobre la misma orden. Actualiza la página e inténtalo de nuevo.";
+const erroresDeCommit = new WeakSet<object>();
+export function esContencionTransitoria(error: unknown): boolean {
+  if (typeof error !== "object" || error === null || erroresDeCommit.has(error)) return false;
+  const e = error as { code?: unknown; errno?: unknown };
+  return e.code === "ER_CHECKREAD" || e.code === "ER_LOCK_DEADLOCK" || e.code === "ER_LOCK_WAIT_TIMEOUT" || e.errno === 1020 || e.errno === 1213 || e.errno === 1205;
+}
+
 export async function programarSolicitud(
+  empresaId: number,
+  solicitudId: number,
+  version: number,
+  usuarioInterno: string,
+  vehiculoSolicitadoPerfilId?: number | null,
+  guarda?: GuardaProgramacion | null,
+): Promise<ResultadoProgramar> {
+  for (let intento = 1; ; intento++) {
+    try {
+      return await programarSolicitudUnIntento(empresaId, solicitudId, version, usuarioInterno, vehiculoSolicitadoPerfilId, guarda);
+    } catch (error) {
+      if (!esContencionTransitoria(error)) throw error;
+      console.warn(`[programarSolicitud] contención transitoria (${(error as { code?: string }).code ?? "?"}) en el intento ${intento}/${MAX_INTENTOS_PROGRAMAR}: se repite en una transacción nueva`);
+      if (intento >= MAX_INTENTOS_PROGRAMAR) return { ok: false, status: 503, mensaje: MSG_PROGRAMAR_CONTENCION };
+      await new Promise((r) => setTimeout(r, 15 * intento + Math.floor(Math.random() * 25)));
+    }
+  }
+}
+
+async function programarSolicitudUnIntento(
   empresaId: number,
   solicitudId: number,
   version: number,
@@ -507,7 +543,7 @@ export async function programarSolicitud(
       detalle: `Solicitud #${solicitudId} (cliente #${clienteId}) programada como plan #${planId} (${codigoFinal}).`,
     });
 
-    await conn.commit();
+    try { await conn.commit(); } catch (error) { if (typeof error === "object" && error !== null) erroresDeCommit.add(error); throw error; }
     return { ok: true, planId, planCodigo: codigoFinal };
   } catch (error) {
     await conn.rollback();

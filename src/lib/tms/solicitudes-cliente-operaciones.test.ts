@@ -19,7 +19,9 @@ import { registrarAuditoria, registrarAuditoriaTx } from "@/lib/auditoria";
 import { guardarParadasPlan } from "@/lib/tms/paradas";
 import { asegurarCodigoPlanUnico } from "@/lib/tms/codigo-plan";
 import {
+  esContencionTransitoria,
   listarSolicitudesClienteInterno,
+  MSG_PROGRAMAR_CONTENCION,
   obtenerSolicitudClienteInterno,
   programarSolicitud,
   rechazarSolicitud,
@@ -486,5 +488,57 @@ describe("programarSolicitud — conversión a plan (transaccional)", () => {
     const r = await programarSolicitud(EMPRESA_ID, SOLICITUD_ID, 3, "operador1", 1);
     expect(r).toEqual({ ok: false, status: 409, mensaje: "El cliente de esta solicitud ya no existe." });
     expect(conn.rollback).toHaveBeenCalledOnce();
+  });
+});
+
+describe("programarSolicitud — contención transitoria (RB.7, API-18C): ER_CHECKREAD / deadlock / espera de bloqueo", () => {
+  const conn = { beginTransaction: vi.fn(), query: vi.fn(), execute: vi.fn(), commit: vi.fn(), rollback: vi.fn(), release: vi.fn() };
+  const checkread = () => Object.assign(new Error("Record has changed since last read in table 'ps_api12_tms_links'; try restarting transaction"), { code: "ER_CHECKREAD", errno: 1020 });
+  beforeEach(() => {
+    vi.resetAllMocks(); vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    vi.mocked(getPool).mockReturnValue({ getConnection: async () => conn } as unknown as ReturnType<typeof getPool>);
+    conn.query.mockImplementation(async (sql: string) => { const q = String(sql); if (q.includes("FOR UPDATE")) return [[filaSolicitud()]]; if (q.includes("FROM tms_clientes")) return [[{ id: 30 }]]; return [[]]; });
+    conn.execute.mockImplementation(async (sql: string) => (String(sql).includes("INSERT INTO tms_planes_viaje") ? [{ insertId: 900, affectedRows: 1 }] : [{ affectedRows: 1 }]));
+    vi.mocked(asegurarCodigoPlanUnico).mockResolvedValue("PLAN-20990115-001"); vi.mocked(guardarParadasPlan).mockResolvedValue({ ok: true });
+  });
+
+  it("reconoce SOLO los tres errores que MariaDB documenta como «reinicie la transacción»", () => {
+    expect(esContencionTransitoria(checkread())).toBe(true);
+    expect(esContencionTransitoria({ code: "ER_LOCK_DEADLOCK" })).toBe(true); expect(esContencionTransitoria({ errno: 1205 })).toBe(true);
+    for (const x of [new Error("otro"), { code: "ER_DUP_ENTRY", errno: 1062 }, { code: "ER_NO_SUCH_TABLE" }, null, undefined, "ER_CHECKREAD"]) expect(esContencionTransitoria(x)).toBe(false);
+  });
+
+  it("ER_CHECKREAD en la guarda: revierte, repite en una transacción NUEVA, ve la cancelación y responde 409 (no 500); la conexión se libera en cada intento", async () => {
+    let n = 0; const guarda = vi.fn(async () => { if (n++ === 0) throw checkread(); return "Cancelación pendiente de PriceSmart."; });
+    const r = await programarSolicitud(EMPRESA_ID, SOLICITUD_ID, 3, "operador1", 1, guarda);
+    expect(r).toEqual({ ok: false, status: 409, mensaje: "Cancelación pendiente de PriceSmart." });
+    expect(guarda).toHaveBeenCalledTimes(2); expect(conn.beginTransaction).toHaveBeenCalledTimes(2); expect(conn.rollback).toHaveBeenCalledTimes(2); expect(conn.release).toHaveBeenCalledTimes(2);
+    expect(conn.commit).not.toHaveBeenCalled(); expect(conn.execute.mock.calls.some(([q]) => String(q).includes("INSERT INTO tms_planes_viaje"))).toBe(false);
+  });
+
+  it("si el segundo intento ya no encuentra contención, programa UNA sola vez: un plan, un commit", async () => {
+    let n = 0; const guarda = vi.fn(async () => { if (n++ === 0) throw Object.assign(new Error("deadlock"), { code: "ER_LOCK_DEADLOCK", errno: 1213 }); return null; });
+    const r = await programarSolicitud(EMPRESA_ID, SOLICITUD_ID, 3, "operador1", 1, guarda);
+    expect(r).toEqual({ ok: true, planId: 900, planCodigo: "PLAN-20990115-001" });
+    expect(conn.execute.mock.calls.filter(([q]) => String(q).includes("INSERT INTO tms_planes_viaje"))).toHaveLength(1); expect(conn.commit).toHaveBeenCalledOnce();
+  });
+
+  it("contención que no cede: intentos ACOTADOS y respuesta controlada 503 reintentable (sin plan, sin commit, sin excepción)", async () => {
+    const guarda = vi.fn(async () => { throw checkread(); });
+    const r = await programarSolicitud(EMPRESA_ID, SOLICITUD_ID, 3, "operador1", 1, guarda);
+    expect(r).toEqual({ ok: false, status: 503, mensaje: MSG_PROGRAMAR_CONTENCION });
+    expect(guarda).toHaveBeenCalledTimes(4); expect(conn.release).toHaveBeenCalledTimes(4); expect(conn.commit).not.toHaveBeenCalled();
+  });
+
+  it("un error que NO es contención se propaga tal cual y NO se repite (no se oculta un fallo real)", async () => {
+    const guarda = vi.fn(async () => { throw Object.assign(new Error("Table doesn't exist"), { code: "ER_NO_SUCH_TABLE", errno: 1146 }); });
+    await expect(programarSolicitud(EMPRESA_ID, SOLICITUD_ID, 3, "operador1", 1, guarda)).rejects.toMatchObject({ code: "ER_NO_SUCH_TABLE" });
+    expect(guarda).toHaveBeenCalledTimes(1); expect(conn.release).toHaveBeenCalledTimes(1);
+  });
+
+  it("un error del COMMIT nunca se repite (el resultado sería incierto): se propaga", async () => {
+    conn.commit.mockRejectedValueOnce(checkread());
+    await expect(programarSolicitud(EMPRESA_ID, SOLICITUD_ID, 3, "operador1", 1, null)).rejects.toMatchObject({ code: "ER_CHECKREAD" });
+    expect(conn.beginTransaction).toHaveBeenCalledOnce(); expect(conn.commit).toHaveBeenCalledOnce();
   });
 });
