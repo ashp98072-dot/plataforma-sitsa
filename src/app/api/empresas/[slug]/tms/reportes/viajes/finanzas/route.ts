@@ -41,9 +41,11 @@ export async function GET(req: Request, ctx: { params: Promise<{ slug: string }>
   const filtros = filtrosReporteDesdeUrl(url);
   try {
     let facturas:FacturaViajeFinanciera[]=[];
-    const totales = await consultarFinanzasPlanes(guard.empresa.id, [], entidad,
+    const resultado = await consultarFinanzasPlanes(guard.empresa.id, [], entidad,
       { usuarioId: guard.session.id, usuario: guard.session.username },
       c => seleccionarPlanesFinancieros(c, guard.empresa.id, filtros), f => { facturas=f; });
+    // No propagar propiedades adicionales del lector a ninguna representación.
+    const totales = resultado.map(t => ({ moneda:t.moneda, facturas:t.facturas, total:t.total, cobrado:t.cobrado, anticipado:t.anticipado, pendiente:t.pendiente }));
     if (!formato) {
       facturas.sort((a,b)=>a.facturaId-b.facturaId);
       const tamanoDetalle=50, totalDetalle=facturas.length;

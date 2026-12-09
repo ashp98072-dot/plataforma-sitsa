@@ -12,6 +12,7 @@ import * as cobros from "@/lib/facturacion/cobros";
 import * as laboratorio from "@/lib/contabilidad/reportes/estados-lab";
 import * as acceso from "@/lib/facturacion/anticipos-lab";
 import ExcelJS from "exceljs";
+import { tablaAPdf } from "@/lib/rrhh/export-files";
 import { GET } from "./route";
 
 const ctx = { params: Promise.resolve({ slug: "sintetica" }) };
@@ -40,6 +41,26 @@ it("devuelve el detalle autorizado sin calcular saldos con flotantes", async () 
   });
   const res=await GET(new Request("http://localhost/x?entidad=5"),ctx);
   expect((await res.json()).facturas).toEqual([{numero:"DEMO",moneda:"GTQ",total:"1000.00",cobrado:"300.00",anticipado:"400.00",pendiente:"300.00"}]);
+});
+
+it("no propaga propiedades sensibles del lector a JSON, Excel ni PDF", async () => {
+  const marcador = "SECRETO-INYECTADO-ANT40";
+  vi.mocked(consultarFinanzasPlanes).mockImplementation(async (_empresa,_planes,_entidad,_actor,_seleccionar,recibir) => {
+    recibir?.([{empresaId:1,entidadId:5,facturaId:10,numeroFactura:"DEMO",moneda:"GTQ",total:"1000.00",cobrado:"300.00",anticipado:"400.00", secreto:marcador} as never]);
+    return [{...total[0], secreto:marcador}];
+  });
+  const json = await (await GET(new Request("http://localhost/x?entidad=5"),ctx)).json();
+  expect(json.totales).toEqual(total);
+  expect(json.facturas[0].numero).toBe("DEMO");
+  expect(JSON.stringify(json)).not.toContain(marcador);
+  const excel = await GET(new Request("http://localhost/x?entidad=5&formato=xlsx"),ctx);
+  const workbook = new ExcelJS.Workbook();
+  await workbook.xlsx.load(await excel.arrayBuffer() as never);
+  expect(JSON.stringify(workbook.model)).not.toContain(marcador);
+  expect(workbook.getWorksheet("Finanzas viajes")!.getRow(2).getCell(3).value).toBe(1000);
+  await GET(new Request("http://localhost/x?entidad=5&formato=pdf"),ctx);
+  expect(JSON.stringify(vi.mocked(tablaAPdf).mock.calls)).not.toContain(marcador);
+  expect(vi.mocked(tablaAPdf)).toHaveBeenCalledWith(expect.objectContaining({rows: [["GTQ","1","1000.00","300.00","400.00","300.00"]]}));
 });
 
 it("pagina el detalle completo sin cambiar los totales ni perder facturas después de 500", async () => {
