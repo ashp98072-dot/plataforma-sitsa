@@ -92,9 +92,9 @@ describe('loadKpiRows — consulta acotada', () => {
 describe('separación de la integración operativa', () => {
   const root = path.resolve(__dirname, '..');
   const walk = (dir: string): string[] => readdirSync(dir).flatMap((n) => { const f = path.join(dir, n); return statSync(f).isDirectory() ? walk(f) : /\.ts$/.test(n) && !/\.test\./.test(n) ? [f] : []; });
-  it('ningún módulo operativo (salvo el punto de entrada de laboratorio `lab-demo/kpi-entry.ts`) importa la capa KPI y la capa KPI no importa runtime, transporte, M2M, handlers ni los contratos de la API', () => {
+  it('ningún módulo operativo (salvo el punto de entrada de laboratorio `kpi/kpi-entry.ts`) importa la capa KPI y la capa KPI no importa runtime, transporte, M2M, handlers ni los contratos de la API', () => {
     const kpiDir = path.join(root, 'kpi');
     for (const f of walk(root).filter((x) => !x.startsWith(kpiDir) && path.relative(root, x) !== path.join('lab-demo', 'kpi-entry.ts'))) expect(readFileSync(f, 'utf8'), path.relative(root, f)).not.toMatch(/from ['"][^'"]*\/kpi\//);
-    for (const f of walk(kpiDir)) { const imports = [...readFileSync(f, 'utf8').matchAll(/from ['"]([^'"]+)['"]/g)].map((m) => m[1]); for (const i of imports) expect(i, `${path.basename(f)} → ${i}`).toMatch(/^\.\/|^\.\.\/delivery-evidence$/); }
+    for (const f of walk(kpiDir).filter((x) => path.basename(x) !== 'kpi-entry.ts')) { const imports = [...readFileSync(f, 'utf8').matchAll(/from ['"]([^'"]+)['"]/g)].map((m) => m[1]); for (const i of imports) expect(i, `${path.basename(f)} → ${i}`).toMatch(/^\.\/|^\.\.\/delivery-evidence$/); }
   });
 });

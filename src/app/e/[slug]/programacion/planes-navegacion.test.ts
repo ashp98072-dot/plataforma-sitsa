@@ -65,3 +65,13 @@ describe("plan-form.tsx — solo el cierre marca `cerrado: true`", () => {
     expect(conCerrado).toHaveLength(1);
   });
 });
+
+import { esEnRutaSinLlegada } from "./programacion-client";
+describe("API-16 H23: «En ruta» no cuenta los viajes que ya llegaron", () => {
+  it("En ruta sin llegada cuenta; En ruta con llegada (pendiente de cierre) NO — solo cuenta como Pendiente de cierre", () => {
+    expect(esEnRutaSinLlegada({ estado: "En ruta", pendiente_cierre: 0 })).toBe(true);
+    expect(esEnRutaSinLlegada({ estado: "En ruta", pendiente_cierre: 1 })).toBe(false);
+    expect(esEnRutaSinLlegada({ estado: "En ruta", pendiente_cierre: true })).toBe(false);
+    expect(esEnRutaSinLlegada({ estado: "Programado", pendiente_cierre: 0 })).toBe(false);
+  });
+});

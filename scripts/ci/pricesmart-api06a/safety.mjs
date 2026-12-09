@@ -10,6 +10,8 @@ import {
 export const fail = (message) => { throw new Error(`API-06A: ${message}`); };
 const sha256 = (value) => crypto.createHash('sha256').update(value).digest('hex');
 const norm = (p) => path.resolve(String(p)).replace(/[\\/]+$/, '').toLowerCase();
+// API-16 H13: la identidad de procesos es SIEMPRE de Windows (rutas `C:\\…`, `.exe`). `path.win32` es idéntico a `path` en Windows (sin cambio de conducta) y permite probar la misma lógica en Linux sin anteponer el directorio actual.
+const normWin = (p) => path.win32.resolve(String(p)).replace(/[\\/]+$/, '').toLowerCase();
 
 /** Protección contra ejecución accidental. Se evalúa ANTES de crear cualquier archivo o proceso. */
 export function assertLabGate({ argv, env, platform, branch, envFilesInCwd }) {
@@ -177,9 +179,9 @@ export function validateServerIdentity(r, m, home) {
 /** Proceso identificado por PID: ruta del ejecutable y línea de comandos deben coincidir con el manifiesto. Nunca se actúa por nombre. */
 export function processMatches(info, m, home) {
   if (!info || info.pid !== m.pid || m.pid <= 0) return false;
-  const exe = norm(info.exe ?? '');
+  const exe = normWin(info.exe ?? '');
   const cmd = String(info.cmd ?? '');
-  return exe === norm(path.join(home, 'bin', 'mariadbd.exe')) && cmd.includes(`--datadir=${m.datadir}`) && cmd.includes(`--port=${m.port}`) && cmd.includes(`--socket=${m.pipe}`);
+  return exe === normWin(path.win32.join(home, 'bin', 'mariadbd.exe')) && cmd.includes(`--datadir=${m.datadir}`) && cmd.includes(`--port=${m.port}`) && cmd.includes(`--socket=${m.pipe}`);
 }
 export function parsePidFile(text) { const n = Number(String(text).trim()); return Number.isInteger(n) && n > 0 ? n : 0; }
 /** Todos los sockets en escucha del PID deben ser exactamente 127.0.0.1:<puerto del run>. */
@@ -223,7 +225,7 @@ export function cleanupDecision({ exited, proc, port, strays, evidence }) {
 export function labChildBelongs(info, { nodeExe, vitestRoot, runDir }) {
   if (!info || !info.exe || !info.cmd) return false;
   const cmd = String(info.cmd).toLowerCase();
-  return norm(info.exe) === norm(nodeExe) && (cmd.includes(norm(vitestRoot)) || cmd.includes(norm(runDir)));
+  return normWin(info.exe) === normWin(nodeExe) && (cmd.includes(normWin(vitestRoot)) || cmd.includes(normWin(runDir)));
 }
 /** Solo se continúa a la fase siguiente si TODAS las anteriores dieron PASS (un FAIL o INCOMPLETO detiene). */
 export function canProceed(evaluations) { return evaluations.length > 0 && evaluations.every((e) => e.state === 'PASS'); }

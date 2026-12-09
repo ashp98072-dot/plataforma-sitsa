@@ -1,13 +1,15 @@
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { bootHomologationRuntime, clearHomologationBootMemo, type BootIO, type BootPools, type ShutdownOutcome } from './boot';
 import { REVIEWED_ADAPTERS, resolveHomologationProviders, syntheticProvidersDecision, SYNTHETIC_PROVIDERS_ACK, type HomologationProviders } from './providers';
-import { isPriceSmartHandlerInstalled, installPriceSmartHandler } from '../runtime-state';
+import { isPriceSmartHandlerInstalled, installPriceSmartHandler, registerLabHooks } from '../runtime-state';
+import { registerLab } from '../lab-demo/lab-entry';   // CIERRE-03 E6: los proveedores sintéticos llegan por el gancho registrado al arrancar (aquí lo hace la prueba, como lo hace `instrumentation.ts`)
 import { ENABLE_ACK } from '../runtime-config';
 
 // PRICESMART — arranque real del runtime de homologación: DISABLED por defecto, falla cerrado y NO se activa sin proveedores revisados, decisiones ratificadas, ACK del operador, interruptor en ON y sondas.
 const KEY = 'a'.repeat(64);
+beforeAll(() => registerLab()); afterAll(() => registerLabHooks(null));
 const schema = 'sandbox_api02_homolog_rt1'; const workerUser = 'sandbox_api02_homolog_rt1_w';
 const env = (over: Record<string, string | undefined> = {}) => ({
   NODE_ENV: 'development', NOVALVION_ENV: 'sandbox', SANDBOX_ID: 'homolog-testrt1', DB_HOST: '127.0.0.1', DB_PORT: '3306', DB_NAME: schema, DB_USER: 'sandbox_api02_homolog_rt1_a',
@@ -139,7 +141,7 @@ describe('aislamiento estático del arranque', () => {
   const read = (f: string) => strip(readFileSync(path.join(__dirname, f), 'utf8'));
   it('boot.ts y providers.ts no importan el laboratorio de forma estática ni leen process.env; los proveedores sintéticos solo se cargan de forma diferida desde providers.ts', () => {
     for (const f of ['boot.ts', 'providers.ts']) { const t = read(f); expect(t, f).not.toMatch(/from '\.\.\/lab-demo\/(lab-crypto|composition|gate|autoinstall|lab-key-provider|lab-kms-client)'|labVerifier|labCipher|process\.env|PRICESMART_LAB_/); }
-    expect(read('providers.ts')).toMatch(/import\('\.\/synthetic-providers'\)/); expect(read('providers.ts')).not.toMatch(/from '\.\/synthetic-providers'/); expect(read('boot.ts')).not.toMatch(/synthetic-providers/);
+    expect(read('providers.ts')).toMatch(/state\.hooks\.loadSynthetic\(\)/); expect(read('providers.ts')).not.toMatch(/synthetic-providers/); expect(read('boot.ts')).not.toMatch(/synthetic-providers/);   // CIERRE-03 E6: providers.ts ya no nombra el módulo sintético; lo pide al gancho registrado
   });
   it('las plantillas del sandbox real no mencionan las variables de proveedores sintéticos', async () => {
     const B = await import('../../../../../scripts/ci/pricesmart-homologation/bundle.mjs');

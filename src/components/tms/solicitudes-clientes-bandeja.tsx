@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import {
   ESTADO_SOLICITUD_LABELS,
@@ -16,6 +16,8 @@ import {
   type PriceSmartBandejaUi,
   ETIQUETA_RESOLUCION_CANCELACION,
 } from "@/lib/tms/pricesmart-bandeja-ui";
+import { crearGuardaPeticiones, TICK_RELOJ_MS, TIMEOUT_REFRESCO_MS } from "@/lib/tms/pricesmart-peticiones";
+import { PriceSmartAlertasPanel } from "./pricesmart-alertas-panel";
 
 type SolicitudFila = {
   id: number;
@@ -40,15 +42,43 @@ export function SolicitudesClientesBandeja({ slug }: { slug: string }) {
   const [fechaHasta, setFechaHasta] = useState("");
   // API-13 (laboratorio): anotaciones de PriceSmart. Fuera del laboratorio el servidor responde { enabled: false } y no se muestra nada.
   const [ps, setPs] = useState<PriceSmartBandejaUi>({ enabled: false });
+  const [ahora, setAhora] = useState(() => Date.now());   // reloj del panel de alertas
+  const [okEn, setOkEn] = useState<number | null>(null);   // CIERRE-04: último refresco EXITOSO de las anotaciones
+  const [falloRefresco, setFalloRefresco] = useState(false);
+  const guarda = useRef(crearGuardaPeticiones());   // descarta respuestas de peticiones anteriores o de OTRA empresa
 
   const cargarPriceSmart = useCallback(async () => {
+    const mia = guarda.current.iniciar();
+    const ctl = new AbortController();
+    const temporizador = setTimeout(() => ctl.abort(), TIMEOUT_REFRESCO_MS);   // una petición colgada cuenta como fallo
     try {
-      const res = await fetch(`/api/empresas/${slug}/tms/solicitudes-clientes/pricesmart`);
-      if (res.ok) setPs((await res.json()) as PriceSmartBandejaUi);
+      const res = await fetch(`/api/empresas/${slug}/tms/solicitudes-clientes/pricesmart`, { signal: ctl.signal });
+      if (!guarda.current.vigente(mia)) return;   // llegó tarde: ya hay una petición más nueva o cambió la empresa
+      if (!res.ok) throw new Error(String(res.status));
+      const datos = (await res.json()) as PriceSmartBandejaUi;
+      if (!guarda.current.vigente(mia)) return;
+      setPs(datos); setAhora(Date.now()); setOkEn(Date.now()); setFalloRefresco(false);
     } catch {
-      /* la bandeja funciona igual sin las anotaciones */
+      if (!guarda.current.vigente(mia)) return;
+      setFalloRefresco(true);   // se conserva lo último mostrado, pero marcado como desactualizado
+    } finally {
+      clearTimeout(temporizador);
     }
   }, [slug]);
+
+  // Al cambiar de empresa: se invalida cualquier petición en vuelo y se limpia lo mostrado (nunca se ven datos de la empresa anterior).
+  useEffect(() => {
+    guarda.current.invalidar();
+    // eslint-disable-next-line react-hooks/set-state-in-effect
+    setPs({ enabled: false }); setOkEn(null); setFalloRefresco(false);
+  }, [slug]);
+
+  // Reloj propio del panel: la antigüedad de los datos NO depende de que lleguen respuestas HTTP.
+  useEffect(() => {
+    if (!ps.enabled) return;
+    const t = setInterval(() => setAhora(Date.now()), TICK_RELOJ_MS);
+    return () => clearInterval(t);
+  }, [ps.enabled]);
 
   const reconocer = useCallback(
     async (id: string) => {
@@ -57,7 +87,9 @@ export function SolicitudesClientesBandeja({ slug }: { slug: string }) {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ id }),
       });
-      if (res.ok) await cargarPriceSmart();
+      // CIERRE-02: un rechazo (ya reconocida, escritura bloqueada, no encontrada) se MUESTRA; nunca se ignora en silencio. Se recarga siempre para reflejar el estado real.
+      if (!res.ok) window.alert(((await res.json().catch(() => null)) as { error?: string } | null)?.error ?? "No se pudo reconocer.");
+      await cargarPriceSmart();
     },
     [slug, cargarPriceSmart],
   );
@@ -106,6 +138,13 @@ export function SolicitudesClientesBandeja({ slug }: { slug: string }) {
     void cargar();
     void cargarPriceSmart();
   }, [cargar, cargarPriceSmart]);
+
+  // CIERRE-04: refresco periódico de SOLO las anotaciones de PriceSmart (lectura; 60 s) y solo cuando están habilitadas.
+  useEffect(() => {
+    if (!ps.enabled) return;
+    const t = setInterval(() => void cargarPriceSmart(), 60_000);
+    return () => clearInterval(t);
+  }, [ps.enabled, cargarPriceSmart]);
 
   const origenPorId = useMemo(
     () => new Map((ps.enabled ? ps.origen : []).map((o) => [o.solicitudId, o])),
@@ -160,6 +199,8 @@ export function SolicitudesClientesBandeja({ slug }: { slug: string }) {
       </div>
 
       {error ? <p className="text-sm text-red-500">{error}</p> : null}
+
+      <PriceSmartAlertasPanel bandeja={ps} ahora={ahora} ultimaOkMs={okEn} falloRefresco={falloRefresco} />
 
       {ps.enabled && ps.pendientes.length ? (
         <div className="space-y-2 rounded-xl border border-[var(--border)] bg-[var(--card)] p-3" data-testid="pricesmart-pendientes">
@@ -221,7 +262,9 @@ export function SolicitudesClientesBandeja({ slug }: { slug: string }) {
                     {origenPorId.get(s.id)?.cancelacionPendiente ? (
                       <span className="ml-1 inline-flex gap-1">
                         <button type="button" className="rounded border border-[var(--border)] px-1.5 py-0.5 text-[10px] underline" onClick={() => void resolverCancelacion(s.id, "EXECUTED")}>Ya cancelada en el TMS</button>
-                        <button type="button" className="rounded border border-[var(--border)] px-1.5 py-0.5 text-[10px] underline" onClick={() => void resolverCancelacion(s.id, "NOT_EXECUTED")}>No procede</button>
+                        {s.estado !== "RECHAZADA" && s.estado !== "CANCELADA" ? (
+                          <button type="button" className="rounded border border-[var(--border)] px-1.5 py-0.5 text-[10px] underline" onClick={() => void resolverCancelacion(s.id, "NOT_EXECUTED")}>No procede</button>
+                        ) : null}
                       </span>
                     ) : null}
                     {origenPorId.get(s.id)?.cancelacionResolucion ? (

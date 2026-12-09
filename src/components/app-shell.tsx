@@ -384,6 +384,20 @@ export function AppShell({
       (isAdmin ||
         (modulos.includes("tms") &&
           (tienePermisoBase(permisos, "programacion"))));
+    // PS-H02: la bandeja «Solicitudes de clientes» (solicitudes que llegan del Portal del Cliente o de integraciones como PriceSmart) no tenía NINGUNA entrada en el menú y solo se alcanzaba por URL.
+    // MISMA audiencia que la lectura de la bandeja en el servidor (requireTenantProgramacionOTms: permiso de Programación O de TMS, con el módulo TMS de la empresa); no concede ni cambia permisos.
+    const puedeSolicitudesClientes =
+      rol !== "Piloto" &&
+      (isAdmin ||
+        (modulos.includes("tms") &&
+          (tienePermisoBase(permisos, "programacion") || tienePermisoBase(permisos, "tms"))));
+    if (puedeSolicitudesClientes) {
+      opsLinks.push({
+        href: `${base}/tms/solicitudes-clientes`,
+        label: "Solicitudes de clientes",
+        key: "solicitudes-clientes",
+      });
+    }
     if (puedeProgramacion) {
       opsLinks.push({
         href: `${base}/programacion`,

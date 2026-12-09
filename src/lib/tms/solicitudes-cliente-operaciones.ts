@@ -4,8 +4,9 @@ import { MSG_VEHICULO_SOLICITADO_OBLIGATORIO } from "@/lib/tms/vehiculo-solicita
 import { execute, getPool, query } from "@/lib/db";
 import { registrarAuditoria, registrarAuditoriaTx } from "@/lib/auditoria";
 import { guardarParadasPlan, type ParadaInput } from "@/lib/tms/paradas";
-import { asegurarCodigoPlanUnico, esDuplicadoCodigoPlan } from "@/lib/tms/codigo-plan";
-import { toIsoDate } from "@/lib/rrhh/dates";
+import { asegurarCodigoPlanUnicoTx, esDuplicadoCodigoPlan, siguienteCodigoTrasColisionTx } from "@/lib/tms/codigo-plan";
+import { SerialOcupadoError, serialProgramacion } from "@/lib/tms/serial-por-clave";
+import { fmtTs, toIsoDate } from "@/lib/rrhh/dates";
 import {
   contarEntregas,
   ESTADOS_SOLICITUD_CLIENTE,
@@ -61,7 +62,7 @@ function mapFilaInterna(r: RowDataPacket): SolicitudClienteInternaFila {
     referenciaCliente: r.referencia_cliente != null ? String(r.referencia_cliente) : null,
     cantidadEntregas: Number(r.cantidad_entregas ?? 0),
     planId: r.plan_id != null ? Number(r.plan_id) : null,
-    creadoEn: String(r.creado_en),
+    creadoEn: fmtTs(r.creado_en as string | Date | null) ?? "",
   };
 }
 
@@ -174,8 +175,8 @@ export async function obtenerSolicitudClienteInterno(
     version: Number(r.version ?? 1),
     creadoPorUsuarioClienteId: Number(r.creado_por_usuario_cliente_id),
     creadoPorNombre: r.creado_por_nombre != null ? String(r.creado_por_nombre) : null,
-    creadoEn: String(r.creado_en),
-    actualizadoEn: String(r.actualizado_en),
+    creadoEn: fmtTs(r.creado_en as string | Date | null) ?? "",
+    actualizadoEn: fmtTs(r.actualizado_en as string | Date | null) ?? "",
     cantidadEntregas: contarEntregas(paradas),
     paradas,
   };
@@ -298,7 +299,8 @@ export type ResultadoProgramar =
   | { ok: true; planId: number; planCodigo: string }
   | { ok: false; status: 400; mensaje: string }
   | { ok: false; status: 404; mensaje: string }
-  | { ok: false; status: 409; mensaje: string };
+  | { ok: false; status: 409; mensaje: string }
+  | { ok: false; status: 503; mensaje: string };
 
 /**
  * Conversión solicitud -> plan. La pieza crítica del ticket.
@@ -334,12 +336,60 @@ export type ResultadoProgramar =
  * Cualquier fallo en cualquier paso -> rollback total (nunca queda un
  * plan creado con la solicitud todavía en EN_REVISION).
  */
+/** Guarda opcional que la RUTA aporta y que corre DENTRO de la transacción, con la solicitud ya bloqueada (p. ej. cancelación pendiente de PriceSmart). Devuelve un mensaje para rechazar (409) o `null` para continuar. */
+export type GuardaProgramacion = (conn: Awaited<ReturnType<ReturnType<typeof getPool>["getConnection"]>>, empresaId: number, solicitudId: number) => Promise<string | null>;
+
+/**
+ * RB.7 (API-18C) — CAUSA RAÍZ del HTTP 500 intermitente (cuerpo vacío) al programar mientras PriceSmart cancela. La transacción bloquea la solicitud y DESPUÉS la guarda PS-H07 lee con bloqueo la fila del vínculo;
+ * si la constancia de cancelación se confirma entre ambas lecturas, MariaDB 11.8 (innodb_snapshot_isolation=ON) aborta con ER_CHECKREAD (1020) —o un deadlock/espera de bloqueo— y el error salía sin tratar. Reproducido de forma
+ * determinista en `scripts/ci/pricesmart-demo/rb7-causa.e2e.ts` (MariaDB 11.8.9 real). Estos tres errores son los que el servidor documenta como «reinicie la transacción»: ninguno ha escrito nada (se revierte entera), así que se
+ * repite la operación COMPLETA en una transacción NUEVA, que ya ve la constancia y responde 409 «cancelación pendiente». Intentos acotados; agotados, 503 controlado y reintentable. NO se reintenta ante un error del COMMIT.
+ */
+const MAX_INTENTOS_PROGRAMAR = 4;
+export const MSG_PROGRAMAR_CONTENCION = "No se pudo programar la solicitud por actividad simultánea sobre la misma orden. Actualiza la página e inténtalo de nuevo.";
+/**
+ * API-18F — errores que JAMÁS se reintentan aunque su código sea «transitorio»: (a) el COMMIT falló y su resultado es INCIERTO (pudo confirmarse), (b) el ROLLBACK falló (el estado de la conexión y de la transacción es incierto).
+ * Reintentar entonces podría duplicar la operación. El error ORIGINAL se conserva y se propaga tal cual.
+ */
+const erroresSinReintento = new WeakSet<object>();
+function marcarSinReintento(error: unknown): void {
+  if (typeof error === "object" && error !== null) erroresSinReintento.add(error);
+}
+export function esContencionTransitoria(error: unknown): boolean {
+  if (typeof error !== "object" || error === null || erroresSinReintento.has(error)) return false;
+  const e = error as { code?: unknown; errno?: unknown };
+  return e.code === "ER_CHECKREAD" || e.code === "ER_LOCK_DEADLOCK" || e.code === "ER_LOCK_WAIT_TIMEOUT" || e.errno === 1020 || e.errno === 1213 || e.errno === 1205;
+}
+
 export async function programarSolicitud(
   empresaId: number,
   solicitudId: number,
   version: number,
   usuarioInterno: string,
   vehiculoSolicitadoPerfilId?: number | null,
+  guarda?: GuardaProgramacion | null,
+): Promise<ResultadoProgramar> {
+  for (let intento = 1; ; intento++) {
+    try {
+      // API-18E: una programación a la vez por empresa y proceso, esperando EN MEMORIA (sin retener conexión alguna); evita que varias propongan el mismo código de plan. Espera acotada → 503 controlado.
+      return await serialProgramacion().run(empresaId, () => programarSolicitudUnIntento(empresaId, solicitudId, version, usuarioInterno, vehiculoSolicitadoPerfilId, guarda));
+    } catch (error) {
+      if (error instanceof SerialOcupadoError) return { ok: false, status: 503, mensaje: MSG_PROGRAMAR_CONTENCION };
+      if (!esContencionTransitoria(error)) throw error;
+      console.warn(`[programarSolicitud] contención transitoria (${(error as { code?: string }).code ?? "?"}) en el intento ${intento}/${MAX_INTENTOS_PROGRAMAR}: se repite en una transacción nueva`);
+      if (intento >= MAX_INTENTOS_PROGRAMAR) return { ok: false, status: 503, mensaje: MSG_PROGRAMAR_CONTENCION };
+      await new Promise((r) => setTimeout(r, 15 * intento + Math.floor(Math.random() * 25)));
+    }
+  }
+}
+
+async function programarSolicitudUnIntento(
+  empresaId: number,
+  solicitudId: number,
+  version: number,
+  usuarioInterno: string,
+  vehiculoSolicitadoPerfilId?: number | null,
+  guarda?: GuardaProgramacion | null,
 ): Promise<ResultadoProgramar> {
   // VEHÍCULO SOLICITADO OBLIGATORIO: el viaje que nace de una solicitud es un viaje 'Programado' normal (aparece en Programación y puede avanzar de estado),
   // así que no puede nacer sin él. La solicitud del cliente no lo captura: lo elige Operaciones al programar (catálogo ACTIVO de esta empresa). Se valida
@@ -350,8 +400,19 @@ export async function programarSolicitud(
   const vehiculo = await resolverVehiculoSolicitado(empresaId, vehiculoSolicitadoPerfilId);
   if (!vehiculo) return { ok: false, status: 400, mensaje: MSG_VEHICULO_SOLICITADO_INVALIDO };
   const conn = await getPool().getConnection();
+  // API-18F: `activa` = hay transacción abierta; `confirmando` = el COMMIT está en vuelo (resultado incierto si falla); `rota` = el estado de la conexión es incierto → se DESTRUYE en vez de devolverla al pool.
+  let activa = false;
+  let confirmando = false;
+  let rota = false;
+  // Rollback que NUNCA lanza: si falla, la conexión queda marcada como rota (se destruye) y el llamador conserva su resultado/error original.
+  const revertir = async (): Promise<boolean> => {
+    if (!activa) return true;
+    activa = false;
+    try { await conn.rollback(); return true; } catch { rota = true; return false; }
+  };
   try {
-    await conn.beginTransaction();
+    try { await conn.beginTransaction(); } catch (e) { rota = true; throw e; }
+    activa = true;
 
     const [rows] = await conn.query<RowDataPacket[]>(
       `SELECT id, empresa_id, cliente_id, estado, plan_id, version,
@@ -363,15 +424,15 @@ export async function programarSolicitud(
     );
     const solicitud = rows[0];
     if (!solicitud) {
-      await conn.rollback();
+      await revertir();
       return { ok: false, status: 404, mensaje: "Solicitud no encontrada." };
     }
     if (solicitud.plan_id != null) {
-      await conn.rollback();
+      await revertir();
       return { ok: false, status: 409, mensaje: "La solicitud ya fue programada." };
     }
     if (String(solicitud.estado) !== "EN_REVISION") {
-      await conn.rollback();
+      await revertir();
       return {
         ok: false,
         status: 409,
@@ -379,12 +440,20 @@ export async function programarSolicitud(
       };
     }
     if (Number(solicitud.version) !== version) {
-      await conn.rollback();
+      await revertir();
       return {
         ok: false,
         status: 409,
         mensaje: "La solicitud fue modificada por otra persona. Actualiza la página e inténtalo de nuevo.",
       };
+    }
+
+    if (guarda) {
+      const bloqueo = await guarda(conn, empresaId, solicitudId);
+      if (bloqueo) {
+        await revertir();
+        return { ok: false, status: 409, mensaje: bloqueo };
+      }
     }
 
     const clienteId = Number(solicitud.cliente_id);
@@ -393,7 +462,7 @@ export async function programarSolicitud(
       [clienteId, empresaId],
     );
     if (!clienteRows[0]) {
-      await conn.rollback();
+      await revertir();
       return { ok: false, status: 409, mensaje: "El cliente de esta solicitud ya no existe." };
     }
 
@@ -406,7 +475,8 @@ export async function programarSolicitud(
     ).then(([r]) => r);
 
     const fechaPlan = toIsoDate(solicitud.fecha_solicitada as string | Date | null) ?? "";
-    let codigoFinal = await asegurarCodigoPlanUnico(empresaId, fechaPlan, null);
+    // API-18E: el código se calcula con LA MISMA conexión de la transacción (antes `asegurarCodigoPlanUnico` pedía OTRA conexión al pool mientras esta seguía retenida: con ≥ 15 programaciones simultáneas ninguna avanzaba).
+    let codigoFinal = await asegurarCodigoPlanUnicoTx(conn, empresaId, fechaPlan, null);
     let planId = 0;
     for (let attempt = 0; attempt < 5; attempt++) {
       try {
@@ -437,11 +507,12 @@ export async function programarSolicitud(
         // función hace el rollback real y devuelve el error verdadero,
         // en vez de esconderlo detrás de un falso "código duplicado".
         if (!esDuplicadoCodigoPlan(err, { empresaId, codigo: codigoFinal })) throw err;
-        codigoFinal = await asegurarCodigoPlanUnico(empresaId, fechaPlan, null);
+        console.warn("[programarSolicitud] colisión de uq_plan: la instantánea de la transacción no veía el plan confirmado por otra conexión; el siguiente candidato parte del número que chocó");
+        codigoFinal = await siguienteCodigoTrasColisionTx(conn, empresaId, fechaPlan, codigoFinal);
       }
     }
     if (!planId) {
-      await conn.rollback();
+      await revertir();
       return {
         ok: false,
         status: 409,
@@ -476,7 +547,7 @@ export async function programarSolicitud(
     }));
     const rParadas = await guardarParadasPlan(empresaId, planId, paradasPlan, conn);
     if (!rParadas.ok) {
-      await conn.rollback();
+      await revertir();
       return { ok: false, status: 409, mensaje: rParadas.error };
     }
 
@@ -495,12 +566,23 @@ export async function programarSolicitud(
       detalle: `Solicitud #${solicitudId} (cliente #${clienteId}) programada como plan #${planId} (${codigoFinal}).`,
     });
 
+    confirmando = true;
     await conn.commit();
+    confirmando = false;
+    activa = false;
     return { ok: true, planId, planCodigo: codigoFinal };
   } catch (error) {
-    await conn.rollback();
+    if (confirmando) {
+      // COMMIT de resultado INCIERTO: jamás se reintenta (pudo confirmarse) y la conexión no se reutiliza (se destruye; el servidor revierte lo que siga abierto). Se conserva el error original.
+      marcarSinReintento(error);
+      rota = true;
+      activa = false;
+    } else if (activa) {
+      // Si el rollback falla tampoco se reintenta (estado incierto); el error propagado sigue siendo el ORIGINAL, no el del rollback.
+      if (!(await revertir())) marcarSinReintento(error);
+    }
     throw error;
   } finally {
-    conn.release();
+    if (rota) conn.destroy(); else conn.release();
   }
 }

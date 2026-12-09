@@ -17,6 +17,7 @@ import {
   validateServerIdentity, IDENTITY_QUERY, processMatches, onlyLoopbackListeners, pickPort, safeRemoveRunDir, fail,
 } from '../pricesmart-api06a/safety.mjs';
 import { inspectProcess, listenersOfPid, inspectPort } from '../pricesmart-api06a/procinfo.mjs';
+import { detenerApp, estadoServidor, registrarHuella } from '../pricesmart-api06a/apagado-verificado.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -75,7 +76,8 @@ async function up() {
   await multi.query(`GRANT ALL PRIVILEGES ON ${schema}.* TO ${account}`);
   await multi.end();
   fs.writeFileSync(path.join(m.sandboxRoot, 'isolation.json'), JSON.stringify(isolationJson(m)), { flag: 'wx' });
-  writeState({ m, home: loc.home, repo: loc.repo, engineFiles: engine.files, app: null });
+  // PS-H13: huella del servidor (PID + hora de creación + ejecutable) para distinguirlo de un proceso ajeno que reciba el mismo PID más tarde.
+  writeState({ m, home: loc.home, repo: loc.repo, engineFiles: engine.files, app: null, ident: { db: await registrarHuella(m.pid) } });
   console.log(JSON.stringify({ runDir: m.runDir, db: { host: '127.0.0.1', port: m.port, schema: m.schema, pid: m.pid }, engineFilesVerified: engine.files }));
 }
 
@@ -133,7 +135,7 @@ async function app() {
   const next = cp.spawn(process.execPath, [path.join(repo, 'node_modules', 'next', 'dist', 'bin', 'next'), 'dev', '--webpack', '--hostname', '127.0.0.1', '--port', String(port)], {
     cwd: repo, env, windowsHide: true, detached: true, stdio: ['ignore', log, log] });
   fs.closeSync(log); next.unref();
-  state.app = { pid: next.pid, port }; writeState(state);
+  state.app = { pid: next.pid, port }; state.ident = { ...(state.ident ?? {}), app: await registrarHuella(next.pid) }; writeState(state);
   for (let i = 0; i < 240; i++) {
     try { const r = await fetch(`http://127.0.0.1:${port}/portal/login`, { redirect: 'manual' }); if (r.status < 500) break; } catch { /* aún no */ }
     await sleep(1000);
@@ -149,15 +151,13 @@ async function sqlRead(query) {
 
 async function down(keep) {
   const state = readState(); const { m } = state; const report = { next: 'sin app', db: 'desconocido', removed: false };
-  if (state.app?.pid) {
-    const s = inspectProcess(state.app.pid);
-    if (s.state === 'present') { try { cp.spawnSync('taskkill', ['/PID', String(state.app.pid), '/T', '/F'], { windowsHide: true }); report.next = 'detenida (árbol del PID verificado)'; } catch { report.next = 'no se pudo detener'; } }
-    else report.next = `ya ausente (${s.state})`;
-  }
+  // PS-H13: la app solo se detiene si el PID sigue siendo el suyo (hora de creación + ejecutable); un PID reutilizado por otro proceso NO se toca.
+  const app = detenerApp(state); report.next = app.accion; if (app.pidReutilizado) report.appPidReutilizado = { pid: state.app.pid, ejecutable: app.ejecutableActual };
   let admin = null; try { admin = await adminConn(m); } catch { /* ya caído */ }
   if (admin) { try { await admin.query('SHUTDOWN'); } catch { /* cierra la conexión */ } try { await admin.end(); } catch { /* ok */ } }
-  for (let i = 0; i < 60; i++) { const s = inspectProcess(m.pid); if (s.state !== 'present') { report.db = `detenido (${s.state})`; break; } await sleep(500); }
-  const proc = inspectProcess(m.pid); const portState = inspectPort(m.port, undefined, { ignoreTimeWait: true });   // sockets TIME_WAIT sin dueño no son un servidor vivo (mismo criterio que el laboratorio)
+  // PS-H13: «sigue vivo» exige que el PID siga siendo el del servidor; un PID reutilizado por otro proceso (p. ej. node_repl.exe) no cuenta como servidor vivo SI hay huella que lo demuestre y nadie menciona ya el directorio de ejecución.
+  for (let i = 0; i < 60; i++) { const s = estadoServidor(state); if (s.estado !== 'present') { report.db = s.pidReutilizado ? `detenido (el PID ${m.pid} fue reutilizado por ${s.ejecutableActual}; el servidor original ya no existe)` : `detenido (${s.estado})`; if (s.pidReutilizado) report.dbPidReutilizado = { pid: m.pid, ejecutable: s.ejecutableActual }; break; } await sleep(500); }
+  const proc = { state: estadoServidor(state).estado }; const portState = inspectPort(m.port, undefined, { ignoreTimeWait: true });   // sockets TIME_WAIT sin dueño no son un servidor vivo (mismo criterio que el laboratorio)
   if (keep) { fs.mkdirSync(keep, { recursive: true }); for (const f of ['server.log', 'next.log']) if (fs.existsSync(path.join(m.runDir, f))) fs.copyFileSync(path.join(m.runDir, f), path.join(keep, f)); }
   if (proc.state === 'absent' && portState.state === 'free') { safeRemoveRunDir(m, tempRoot(), fs); report.removed = true; try { fs.rmSync(STATE_NOTE); } catch { /* ok */ } }
   else report.reason = `proceso=${proc.state} puerto=${portState.state}; se conserva el directorio`;

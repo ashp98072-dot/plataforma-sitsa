@@ -1,0 +1,1274 @@
+{
+  "openapi": "3.1.0",
+  "info": {
+    "title": "PriceSmart ↔ Novalvion — API de órdenes (contrato recibido) — pruebas conjuntas de homologación",
+    "version": "homologacion-externa-1",
+    "description": "Describe lo REALMENTE implementado en el sandbox de homologación de Novalvion para el contrato recibido de PriceSmart. NO es un acuerdo contractual ni una aprobación: cada elemento lleva `x-contract-status` (IMPLEMENTED_RECEIVED = implementado según el ejemplo recibido; PROVISIONAL_LAB = implementado pero sin ratificar; PROPOSED_D08/PROPOSED_D09 = propuesta sin aprobación de PriceSmart; PENDING_PRICESMART = sin definir). Dirección de integración (30/10/2026): PriceSmart envía cada orden por POST, consulta el estado por GET y notifica cancelaciones. La autenticación (D02) y la entrega confirmada (D13) siguen PENDIENTES: ningún estado de este documento afirma que una entrega fue aceptada. Este documento NO anuncia un servicio accesible: mientras no exista un sandbox desplegado y autorizado, los endpoints responden 503."
+  },
+  "servers": [],
+  "x-executable": false,
+  "x-default-enabled": false,
+  "x-m2m-required": true,
+  "x-m2m-profile": "UNRESOLVED_D02",
+  "x-auth-evidence-extraction": "TRUSTED_PORT_UNIMPLEMENTED_NO_AUTHENTICATION_SCHEME_SELECTED",
+  "x-max-body-bytes": 65536,
+  "x-strict-format": "POST application/json optionally charset=utf-8 (unquoted); no Content-Encoding or Transfer-Encoding. No query/fragment or percent-encoded IDs. GET has no body. Bounded reader/deadline/headers/URL/chunks. Gateway normalization and raw duplicate headers untested.",
+  "x-runtime-modes": {
+    "status": "PROVISIONAL_LAB",
+    "DISABLED": "every operation answers 503 DISABLED. With a runtime installed in mode DISABLED (and when the kill switch is on) the answer carries Retry-After: 60; with NO runtime installed (the safe default today) it is a plain 503 DISABLED without Retry-After",
+    "READ_ONLY": "GET answers normally; POST create and POST cancellation-requests answer 503 READ_ONLY",
+    "ENABLED": "all operations, only with the explicit acknowledgement and every required decision ratified"
+  },
+  "x-http-idempotency-key": "UNRATIFIED_D10_NOT_IMPLEMENTED",
+  "x-idempotency": "Por `orderId`: el mismo cuerpo vuelve a devolver EXACTAMENTE el mismo recibo (sin crear otra solicitud); un cuerpo distinto con el mismo `orderId` responde 409. No se ha ratificado una cabecera Idempotency-Key (D10).",
+  "x-pending-ratification": {
+    "D01": "dirección ACORDADA en la reunión del 30/10/2026 (POST/GET/cancelación); pendientes: secuencias de acuse y el contrato técnico de cada servicio",
+    "D02": "mecanismo y formato de autenticación M2M, emisor, audiencia, ancla de confianza",
+    "D03": "unicidad y formato de externalOrderId",
+    "D05": "una vs. varias entregas/parciales/reintentos/viaje compartido (modelo 1 pedido = 1 solicitud APROBADO internamente; el contrato de varias entregas NO)",
+    "D06": "diccionario definitivo de campos de la orden",
+    "D07": "zona horaria, ventanas, reprogramación y fechas pasadas",
+    "D08": "estados y transiciones oficiales",
+    "D09": "cancelación: método, path, quién, cuándo, compensaciones",
+    "D10": "Idempotency-Key HTTP, replay, reintentos",
+    "D11": "capacidad, SLA y cuotas",
+    "D12": "GET suficiente, callbacks, acuses y Retry-After",
+    "D13": "Entrega confirmada: ningún estado ni campo afirma entrega aceptada; `confirmsDelivery` es siempre false."
+  },
+  "x-decisions": "D01-D16_PENDING_RATIFICATION",
+  "x-proposed-cancellation": {
+    "ratifiedMethod": null,
+    "isolatedTestCandidate": "POST /api/integrations/pricesmart/v1/orders/{externalOrderId}/cancellation-requests",
+    "status": "UNRATIFIED_D09_D12"
+  },
+  "x-agreed-direction": {
+    "source": "Reunión 30/10/2026 (minuta y transcripción)",
+    "agreed": [
+      "PriceSmart envía cada orden individualmente mediante POST a una API de Mónaco",
+      "PriceSmart consulta mediante GET aproximadamente cada hora el estado de cada orden",
+      "PriceSmart notifica cancelaciones a un endpoint de Mónaco",
+      "Mónaco proporciona API, sandbox, credenciales, colección Postman y documentación"
+    ],
+    "tentativeSchedule": "pruebas conjuntas en diciembre de 2026; salida productiva tentativa en enero de 2027, sujeta a aprobación",
+    "notAgreed": [
+      "D02 autenticación",
+      "D05 varias entregas",
+      "D06 diccionario de la orden",
+      "D07 fechas",
+      "D08 estados oficiales",
+      "D09 método y reglas de cancelación",
+      "D10 idempotencia HTTP",
+      "D11 capacidad",
+      "D12 acuses/errores",
+      "D13 prueba de entrega"
+    ]
+  },
+  "paths": {
+    "/api/integrations/pricesmart/v1/orders": {
+      "post": {
+        "operationId": "receiveOrder",
+        "description": "Recibe una orden con los nombres EXACTOS del ejemplo recibido. El `clubId` debe coincidir con el club autorizado de la credencial (403 si no). Mismo `orderId` + mismo cuerpo = mismo recibo; mismo `orderId` + cuerpo distinto = 409. Una fecha de entrega pasada se acepta (202) y el GET indica REVIEW_REQUIRED/REJECTED_BY_TMS (la ventana define solo el día; nunca la hora de carga).",
+        "responses": {
+          "202": {
+            "description": "PROVISIONAL: confirmed repository DURABLE result required; this document certifies no physical durability",
+            "headers": {
+              "X-Correlation-Id": {
+                "$ref": "#/components/headers/X-Correlation-Id"
+              },
+              "Cache-Control": {
+                "$ref": "#/components/headers/Cache-Control"
+              },
+              "Pragma": {
+                "$ref": "#/components/headers/Pragma"
+              },
+              "X-Content-Type-Options": {
+                "$ref": "#/components/headers/X-Content-Type-Options"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Receipt"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/Error400"
+          },
+          "401": {
+            "$ref": "#/components/responses/Error401"
+          },
+          "403": {
+            "$ref": "#/components/responses/Error403"
+          },
+          "404": {
+            "$ref": "#/components/responses/Error404"
+          },
+          "405": {
+            "$ref": "#/components/responses/Error405"
+          },
+          "406": {
+            "$ref": "#/components/responses/Error406"
+          },
+          "408": {
+            "$ref": "#/components/responses/Error408"
+          },
+          "409": {
+            "$ref": "#/components/responses/Error409"
+          },
+          "413": {
+            "$ref": "#/components/responses/Error413"
+          },
+          "414": {
+            "$ref": "#/components/responses/Error414"
+          },
+          "415": {
+            "$ref": "#/components/responses/Error415"
+          },
+          "429": {
+            "$ref": "#/components/responses/Error429"
+          },
+          "431": {
+            "$ref": "#/components/responses/Error431"
+          },
+          "503": {
+            "$ref": "#/components/responses/Error503"
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ReceivedOrderInput"
+              }
+            }
+          }
+        },
+        "x-contract-status": "IMPLEMENTED_RECEIVED",
+        "x-pending": [
+          "D02",
+          "D05",
+          "D06",
+          "D07",
+          "D10"
+        ],
+        "x-agreed-direction": true,
+        "summary": "Recibir una orden (contrato recibido)"
+      }
+    },
+    "/api/integrations/pricesmart/v1/orders/{externalOrderId}": {
+      "get": {
+        "operationId": "getOrder",
+        "description": "Consulta periódica del estado. Los estados son una PROPUESTA derivada del TMS (D08); `confirmsDelivery` es siempre false (D13).",
+        "responses": {
+          "200": {
+            "description": "PROVISIONAL: confirmed repository DURABLE result required; this document certifies no physical durability",
+            "headers": {
+              "X-Correlation-Id": {
+                "$ref": "#/components/headers/X-Correlation-Id"
+              },
+              "Cache-Control": {
+                "$ref": "#/components/headers/Cache-Control"
+              },
+              "Pragma": {
+                "$ref": "#/components/headers/Pragma"
+              },
+              "X-Content-Type-Options": {
+                "$ref": "#/components/headers/X-Content-Type-Options"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LabOrderStatusView"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/Error400"
+          },
+          "401": {
+            "$ref": "#/components/responses/Error401"
+          },
+          "403": {
+            "$ref": "#/components/responses/Error403"
+          },
+          "404": {
+            "$ref": "#/components/responses/Error404"
+          },
+          "405": {
+            "$ref": "#/components/responses/Error405"
+          },
+          "406": {
+            "$ref": "#/components/responses/Error406"
+          },
+          "408": {
+            "$ref": "#/components/responses/Error408"
+          },
+          "409": {
+            "$ref": "#/components/responses/Error409"
+          },
+          "413": {
+            "$ref": "#/components/responses/Error413"
+          },
+          "414": {
+            "$ref": "#/components/responses/Error414"
+          },
+          "415": {
+            "$ref": "#/components/responses/Error415"
+          },
+          "429": {
+            "$ref": "#/components/responses/Error429"
+          },
+          "431": {
+            "$ref": "#/components/responses/Error431"
+          },
+          "503": {
+            "$ref": "#/components/responses/Error503"
+          }
+        },
+        "parameters": [
+          {
+            "name": "externalOrderId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 120,
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]*$"
+            }
+          }
+        ],
+        "x-contract-status": "PROVISIONAL_LAB",
+        "x-pending": [
+          "D01",
+          "D02",
+          "D08",
+          "D12"
+        ],
+        "x-agreed-direction": true,
+        "summary": "Consultar el estado de una orden"
+      }
+    },
+    "/api/integrations/pricesmart/v1/orders/{externalOrderId}/cancellation-requests": {
+      "post": {
+        "operationId": "requestCancellation",
+        "description": "In-process Request/Response test profile only. No Next route, server, TLS, M2M provider or infrastructure is installed.",
+        "responses": {
+          "202": {
+            "description": "PROVISIONAL: confirmed repository DURABLE result required; this document certifies no physical durability",
+            "headers": {
+              "X-Correlation-Id": {
+                "$ref": "#/components/headers/X-Correlation-Id"
+              },
+              "Cache-Control": {
+                "$ref": "#/components/headers/Cache-Control"
+              },
+              "Pragma": {
+                "$ref": "#/components/headers/Pragma"
+              },
+              "X-Content-Type-Options": {
+                "$ref": "#/components/headers/X-Content-Type-Options"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CancellationReceipt"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/Error400"
+          },
+          "401": {
+            "$ref": "#/components/responses/Error401"
+          },
+          "403": {
+            "$ref": "#/components/responses/Error403"
+          },
+          "404": {
+            "$ref": "#/components/responses/Error404"
+          },
+          "405": {
+            "$ref": "#/components/responses/Error405"
+          },
+          "406": {
+            "$ref": "#/components/responses/Error406"
+          },
+          "408": {
+            "$ref": "#/components/responses/Error408"
+          },
+          "409": {
+            "$ref": "#/components/responses/Error409"
+          },
+          "413": {
+            "$ref": "#/components/responses/Error413"
+          },
+          "414": {
+            "$ref": "#/components/responses/Error414"
+          },
+          "415": {
+            "$ref": "#/components/responses/Error415"
+          },
+          "429": {
+            "$ref": "#/components/responses/Error429"
+          },
+          "431": {
+            "$ref": "#/components/responses/Error431"
+          },
+          "503": {
+            "$ref": "#/components/responses/Error503"
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CancellationInput"
+              }
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "externalOrderId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 120,
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]*$"
+            }
+          }
+        ],
+        "x-contract-status": "PENDING_PRICESMART",
+        "x-pending": [
+          "D09",
+          "D12"
+        ],
+        "x-agreed-direction": true,
+        "x-method-pending": "POST (implementado en laboratorio) vs DELETE (mencionado como ejemplo en la reunión): PENDIENTE de confirmación formal (D09). La cancelación NUNCA elimina físicamente la orden ni cancela automáticamente viajes.",
+        "summary": "Solicitar la cancelación (método PENDIENTE de PriceSmart)"
+      }
+    }
+  },
+  "components": {
+    "schemas": {
+      "ReceivedOrderInput": {
+        "x-contract-status": "IMPLEMENTED_RECEIVED",
+        "x-pending": [
+          "D05",
+          "D06",
+          "D07"
+        ],
+        "type": "object",
+        "additionalProperties": false,
+        "description": "Contrato recibido de PriceSmart (ejemplo de Leticia Mesén). Nombres exactos, incluido `phone_number` en snake_case. Objeto ESTRICTO: un campo desconocido se rechaza (400). Los tipos son los del ejemplo; el formato definitivo de cada campo sigue pendiente de PriceSmart.",
+        "required": [
+          "clubId",
+          "contactInfo",
+          "latitude",
+          "longitude",
+          "orderId",
+          "typeDelivery",
+          "deliveryWindowTime",
+          "endWindowTime"
+        ],
+        "properties": {
+          "clubId": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 64,
+            "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]*$",
+            "description": "Debe coincidir con el club autorizado de la credencial. Catálogo oficial de clubes: pendiente.",
+            "x-pending": [
+              "D06"
+            ]
+          },
+          "contactInfo": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "address",
+              "name",
+              "phone_number"
+            ],
+            "properties": {
+              "address": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 300,
+                "description": "Lugar de entrega. Estructura de la dirección: pendiente."
+              },
+              "name": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 200,
+                "description": "Destinatario."
+              },
+              "phone_number": {
+                "type": "string",
+                "minLength": 3,
+                "maxLength": 32,
+                "pattern": "^[0-9+() -]{3,32}$",
+                "description": "PROVISIONAL: PriceSmart no definió el formato (E.164 o local). Se guarda cifrado; no viaja al TMS.",
+                "x-contract-status": "PROVISIONAL_LAB"
+              }
+            }
+          },
+          "latitude": {
+            "type": "number",
+            "minimum": -90,
+            "maximum": 90,
+            "description": "Número JSON (una cadena se rechaza). Se guarda cifrada; no se usa para la geocerca."
+          },
+          "longitude": {
+            "type": "number",
+            "minimum": -180,
+            "maximum": 180,
+            "description": "Número JSON (una cadena se rechaza)."
+          },
+          "orderId": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 120,
+            "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]*$",
+            "description": "Identificador de la orden. La unicidad se acota por empresa/cliente/integración (no se asume global; pendiente de confirmar).",
+            "x-pending": [
+              "D03"
+            ]
+          },
+          "typeDelivery": {
+            "type": "string",
+            "enum": [
+              "SAME_DAY",
+              "NEXT_DAY"
+            ],
+            "description": "Valor INDIVIDUAL. El ejemplo recibido trae \"SAME_DAY/NEXT_DAY\": ese literal compuesto se RECHAZA (400) hasta que PriceSmart confirme su significado.",
+            "x-pending": [
+              "D06"
+            ]
+          },
+          "deliveryWindowTime": {
+            "type": "string",
+            "pattern": "^\\d{4}-\\d{2}-\\d{2}T([01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(\\.\\d{1,3})?Z$",
+            "description": "Inicio de la ventana de entrega, instante UTC estricto con «Z» (≤ 3 decimales). Los desplazamientos (+06:00) se rechazan. La ventana define el día de entrega; no la hora de carga.",
+            "examples": [
+              "2026-12-10T13:00:00Z"
+            ],
+            "x-pending": [
+              "D07"
+            ]
+          },
+          "endWindowTime": {
+            "type": "string",
+            "pattern": "^\\d{4}-\\d{2}-\\d{2}T([01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(\\.\\d{1,3})?Z$",
+            "description": "Fin de la ventana de entrega; debe ser POSTERIOR al inicio.",
+            "examples": [
+              "2026-12-10T13:00:00Z"
+            ],
+            "x-pending": [
+              "D07"
+            ]
+          }
+        }
+      },
+      "Receipt": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "externalOrderId",
+          "provisionalStatus",
+          "processingStatus",
+          "version",
+          "correlationId"
+        ],
+        "properties": {
+          "externalOrderId": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 120,
+            "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]*$",
+            "description": "Es el `orderId` enviado por PriceSmart."
+          },
+          "provisionalStatus": {
+            "type": "string",
+            "const": "RECEIVED"
+          },
+          "processingStatus": {
+            "type": "string",
+            "const": "PENDING"
+          },
+          "version": {
+            "type": "integer",
+            "const": 1
+          },
+          "correlationId": {
+            "type": "string",
+            "format": "uuid"
+          }
+        },
+        "x-contract-status": "PROVISIONAL_LAB"
+      },
+      "Error": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "code",
+          "correlationId"
+        ],
+        "properties": {
+          "code": {
+            "type": "string",
+            "enum": [
+              "INVALID_INPUT",
+              "TOO_LARGE",
+              "UNAUTHENTICATED",
+              "FORBIDDEN",
+              "NOT_FOUND",
+              "METHOD_NOT_ALLOWED",
+              "NOT_ACCEPTABLE",
+              "UNSUPPORTED_FORMAT",
+              "REQUEST_TIMEOUT",
+              "LIMITED",
+              "REPLAY_REJECTED",
+              "CONFLICT",
+              "UNAVAILABLE",
+              "DISABLED",
+              "READ_ONLY"
+            ]
+          },
+          "correlationId": {
+            "type": "string",
+            "format": "uuid"
+          }
+        },
+        "x-contract-status": "PROVISIONAL_LAB"
+      },
+      "CancellationInput": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "reason"
+        ],
+        "properties": {
+          "reason": {
+            "type": "string",
+            "enum": [
+              "ORIGIN_REQUEST",
+              "DUPLICATE"
+            ]
+          }
+        },
+        "x-contract-status": "PENDING_PRICESMART"
+      },
+      "CancellationReceipt": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "externalOrderId",
+          "provisionalStatus",
+          "processingStatus",
+          "version",
+          "correlationId"
+        ],
+        "properties": {
+          "externalOrderId": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 120,
+            "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]*$",
+            "description": "Es el `orderId` enviado por PriceSmart."
+          },
+          "provisionalStatus": {
+            "type": "string",
+            "const": "CANCELLATION_REQUESTED"
+          },
+          "processingStatus": {
+            "type": "string",
+            "const": "PAUSED"
+          },
+          "version": {
+            "type": "integer",
+            "minimum": 2,
+            "maximum": 9007199254740991
+          },
+          "correlationId": {
+            "type": "string",
+            "format": "uuid"
+          }
+        },
+        "allOf": [
+          {
+            "if": {
+              "properties": {
+                "provisionalStatus": {
+                  "const": "RECEIVED"
+                }
+              }
+            },
+            "then": {
+              "properties": {
+                "processingStatus": {
+                  "const": "PENDING"
+                }
+              }
+            }
+          },
+          {
+            "if": {
+              "properties": {
+                "provisionalStatus": {
+                  "const": "CANCELLED"
+                }
+              }
+            },
+            "then": {
+              "properties": {
+                "processingStatus": {
+                  "const": "CANCELLED"
+                }
+              }
+            }
+          },
+          {
+            "if": {
+              "properties": {
+                "provisionalStatus": {
+                  "enum": [
+                    "REVIEW_REQUIRED",
+                    "CANCELLATION_REQUESTED"
+                  ]
+                }
+              }
+            },
+            "then": {
+              "properties": {
+                "processingStatus": {
+                  "const": "PAUSED"
+                }
+              }
+            }
+          }
+        ],
+        "x-contract-status": "PENDING_PRICESMART"
+      },
+      "LabOrderStatusView": {
+        "x-contract-status": "PROPOSED_D08",
+        "description": "Vista del GET en el laboratorio: OrderView + proyección PROPUESTA del estado del TMS. `confirmsDelivery` es SIEMPRE false: ningún estado afirma entrega (Descargado/Cerrado no prueban entrega aceptada).",
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "externalOrderId",
+          "provisionalStatus",
+          "processingStatus",
+          "version",
+          "correlationId",
+          "labProposal",
+          "proposedStatus",
+          "confirmsDelivery",
+          "tms"
+        ],
+        "properties": {
+          "externalOrderId": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 120,
+            "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]*$",
+            "description": "Es el `orderId` enviado por PriceSmart."
+          },
+          "provisionalStatus": {
+            "type": "string",
+            "enum": [
+              "RECEIVED",
+              "REVIEW_REQUIRED",
+              "CANCELLATION_REQUESTED",
+              "CANCELLED"
+            ]
+          },
+          "processingStatus": {
+            "type": "string",
+            "enum": [
+              "PENDING",
+              "PAUSED",
+              "CANCELLED"
+            ]
+          },
+          "version": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "correlationId": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "labProposal": {
+            "type": "boolean",
+            "const": true
+          },
+          "proposedStatus": {
+            "type": "string",
+            "enum": [
+              "RECEIVED",
+              "IN_REVIEW",
+              "REJECTED",
+              "CANCELLED",
+              "SCHEDULED",
+              "LOADED",
+              "IN_TRANSIT",
+              "UNLOADED_UNCONFIRMED",
+              "CLOSED_ADMINISTRATIVE",
+              "REVIEW_REQUIRED"
+            ]
+          },
+          "confirmsDelivery": {
+            "type": "boolean",
+            "const": false
+          },
+          "tms": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "linked"
+            ],
+            "properties": {
+              "linked": {
+                "type": "boolean"
+              },
+              "requestState": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "enum": [
+                  "SOLICITADA",
+                  "EN_REVISION",
+                  "PROGRAMADA",
+                  "RECHAZADA",
+                  "CANCELADA",
+                  null
+                ]
+              },
+              "scheduled": {
+                "type": "boolean"
+              },
+              "linkIssue": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "status",
+                  "code"
+                ],
+                "properties": {
+                  "status": {
+                    "type": "string",
+                    "enum": [
+                      "BLOCKED",
+                      "EXHAUSTED"
+                    ]
+                  },
+                  "code": {
+                    "type": "string",
+                    "pattern": "^[A-Z][A-Z0-9_]{0,31}$"
+                  }
+                }
+              },
+              "deliveryEvidence": {
+                "description": "Evidencia INTERNA de entrega (confirmaciones del piloto por parada). Informativa: NO confirma entrega ante PriceSmart (D13 pendiente). `UNAVAILABLE` = el TMS aún no tiene la tabla de confirmaciones en este entorno.",
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "level",
+                  "confirmsDelivery",
+                  "publishable",
+                  "blockedBy"
+                ],
+                "properties": {
+                  "level": {
+                    "type": "string",
+                    "enum": [
+                      "NONE",
+                      "PARTIAL",
+                      "PILOT_CONFIRMED_ALL",
+                      "REVIEW_REQUIRED",
+                      "UNAVAILABLE"
+                    ]
+                  },
+                  "deliveryStops": {
+                    "type": "integer",
+                    "minimum": 0
+                  },
+                  "pilotConfirmed": {
+                    "type": "integer",
+                    "minimum": 0
+                  },
+                  "pendingReview": {
+                    "type": "integer",
+                    "minimum": 0
+                  },
+                  "officialAcceptance": {
+                    "type": "string",
+                    "const": "NOT_ACCEPTED_BY_PRICESMART"
+                  },
+                  "confirmsDelivery": {
+                    "type": "boolean",
+                    "const": false
+                  },
+                  "publishable": {
+                    "type": "boolean",
+                    "const": false
+                  },
+                  "blockedBy": {
+                    "type": "array",
+                    "items": {
+                      "type": "string",
+                      "const": "D13_PENDING"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "cancellation": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "requested",
+              "automatic",
+              "assessment"
+            ],
+            "properties": {
+              "requested": {
+                "type": "boolean",
+                "const": true
+              },
+              "automatic": {
+                "type": "boolean",
+                "const": false
+              },
+              "assessment": {
+                "type": "string",
+                "enum": [
+                  "REQUESTED_NOT_LINKED",
+                  "STAFF_REJECTION_BEFORE_SCHEDULING",
+                  "OPERATIONS_MAY_CANCEL_PLAN",
+                  "BLOCKED_IN_EXECUTION",
+                  "BLOCKED_COMPLETED",
+                  "ALREADY_CANCELLED",
+                  "ALREADY_TERMINAL",
+                  "REVIEW_REQUIRED"
+                ]
+              },
+              "resolution": {
+                "type": "string",
+                "enum": [
+                  "PENDING",
+                  "EXECUTED",
+                  "NOT_EXECUTED"
+                ],
+                "description": "PROVISIONAL (D09 pendiente). Resultado de la revisión de Operaciones sobre la solicitud de cancelación: PENDING hasta que una persona la resuelva; EXECUTED solo si el TMS ya refleja la cancelación o el rechazo; NOT_EXECUTED si Operaciones decidió no cancelar (p. ej. viaje iniciado). Presente solo cuando la orden ya está vinculada con el TMS. Nunca expone quién la resolvió ni la nota interna. No es una confirmación de entrega ni de cancelación definitiva acordada con PriceSmart.",
+                "x-contract-status": "PROVISIONAL_LAB"
+              }
+            }
+          }
+        },
+        "x-note": "Vista de consulta de la fase de pruebas conjuntas. `proposedStatus` y `tms` son una PROPUESTA (D08); `confirmsDelivery` y `deliveryEvidence.confirmsDelivery` son siempre false (D13)."
+      }
+    },
+    "headers": {
+      "X-Correlation-Id": {
+        "description": "Generated server-side for each attempt; receipt correlation remains immutable. PROVISIONAL_D12",
+        "schema": {
+          "type": "string",
+          "format": "uuid"
+        }
+      },
+      "Cache-Control": {
+        "schema": {
+          "type": "string",
+          "const": "no-store, private"
+        }
+      },
+      "Pragma": {
+        "schema": {
+          "type": "string",
+          "const": "no-cache"
+        }
+      },
+      "X-Content-Type-Options": {
+        "schema": {
+          "type": "string",
+          "const": "nosniff"
+        }
+      },
+      "Retry-After": {
+        "description": "CONDITIONAL (never guaranteed on a 503). Seconds. Added ONLY by the runtime wrapper when it closes a request (kill switch on, mode DISABLED, or mode READ_ONLY on a POST). NOT sent by the transport's own 503 answers (`UNAVAILABLE`, or `DISABLED` raised by the application) nor by the default closed state (no runtime installed). PROVISIONAL_D12",
+        "schema": {
+          "type": "string",
+          "const": "60"
+        },
+        "required": false,
+        "x-conditional": "ONLY_RUNTIME_WRAPPER_CLOSED"
+      }
+    },
+    "responses": {
+      "Error400": {
+        "description": "PROVISIONAL: Invalid DTO/JSON/UTF-8/BOM/duplicate keys/path/query/length",
+        "headers": {
+          "X-Correlation-Id": {
+            "$ref": "#/components/headers/X-Correlation-Id"
+          },
+          "Cache-Control": {
+            "$ref": "#/components/headers/Cache-Control"
+          },
+          "Pragma": {
+            "$ref": "#/components/headers/Pragma"
+          },
+          "X-Content-Type-Options": {
+            "$ref": "#/components/headers/X-Content-Type-Options"
+          }
+        },
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/Error"
+            }
+          }
+        }
+      },
+      "Error401": {
+        "description": "PROVISIONAL: Evidence absent, unknown, expired, revoked or invalid",
+        "headers": {
+          "X-Correlation-Id": {
+            "$ref": "#/components/headers/X-Correlation-Id"
+          },
+          "Cache-Control": {
+            "$ref": "#/components/headers/Cache-Control"
+          },
+          "Pragma": {
+            "$ref": "#/components/headers/Pragma"
+          },
+          "X-Content-Type-Options": {
+            "$ref": "#/components/headers/X-Content-Type-Options"
+          }
+        },
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/Error"
+            }
+          }
+        }
+      },
+      "Error403": {
+        "description": "PROVISIONAL: Verified identity lacks scope or club/authorization; invalid proof binding",
+        "headers": {
+          "X-Correlation-Id": {
+            "$ref": "#/components/headers/X-Correlation-Id"
+          },
+          "Cache-Control": {
+            "$ref": "#/components/headers/Cache-Control"
+          },
+          "Pragma": {
+            "$ref": "#/components/headers/Pragma"
+          },
+          "X-Content-Type-Options": {
+            "$ref": "#/components/headers/X-Content-Type-Options"
+          }
+        },
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/Error"
+            }
+          }
+        }
+      },
+      "Error404": {
+        "description": "PROVISIONAL: Unknown route or order; missing and foreign order indistinguishable",
+        "headers": {
+          "X-Correlation-Id": {
+            "$ref": "#/components/headers/X-Correlation-Id"
+          },
+          "Cache-Control": {
+            "$ref": "#/components/headers/Cache-Control"
+          },
+          "Pragma": {
+            "$ref": "#/components/headers/Pragma"
+          },
+          "X-Content-Type-Options": {
+            "$ref": "#/components/headers/X-Content-Type-Options"
+          }
+        },
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/Error"
+            }
+          }
+        }
+      },
+      "Error405": {
+        "description": "PROVISIONAL: Method not allowed; Allow contains only the provisional candidate",
+        "headers": {
+          "X-Correlation-Id": {
+            "$ref": "#/components/headers/X-Correlation-Id"
+          },
+          "Cache-Control": {
+            "$ref": "#/components/headers/Cache-Control"
+          },
+          "Pragma": {
+            "$ref": "#/components/headers/Pragma"
+          },
+          "X-Content-Type-Options": {
+            "$ref": "#/components/headers/X-Content-Type-Options"
+          },
+          "Allow": {
+            "description": "Only the provisional GET or POST candidate for the requested path",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "GET",
+                "POST"
+              ]
+            }
+          }
+        },
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/Error"
+            }
+          }
+        }
+      },
+      "Error406": {
+        "description": "PROVISIONAL: Accept outside strict provisional application/json or */*",
+        "headers": {
+          "X-Correlation-Id": {
+            "$ref": "#/components/headers/X-Correlation-Id"
+          },
+          "Cache-Control": {
+            "$ref": "#/components/headers/Cache-Control"
+          },
+          "Pragma": {
+            "$ref": "#/components/headers/Pragma"
+          },
+          "X-Content-Type-Options": {
+            "$ref": "#/components/headers/X-Content-Type-Options"
+          }
+        },
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/Error"
+            }
+          }
+        }
+      },
+      "Error408": {
+        "description": "PROVISIONAL: Body deadline or abort before authentication",
+        "headers": {
+          "X-Correlation-Id": {
+            "$ref": "#/components/headers/X-Correlation-Id"
+          },
+          "Cache-Control": {
+            "$ref": "#/components/headers/Cache-Control"
+          },
+          "Pragma": {
+            "$ref": "#/components/headers/Pragma"
+          },
+          "X-Content-Type-Options": {
+            "$ref": "#/components/headers/X-Content-Type-Options"
+          }
+        },
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/Error"
+            }
+          }
+        }
+      },
+      "Error409": {
+        "description": "PROVISIONAL: Immutable conflict or authenticated request-proof reuse/collision",
+        "headers": {
+          "X-Correlation-Id": {
+            "$ref": "#/components/headers/X-Correlation-Id"
+          },
+          "Cache-Control": {
+            "$ref": "#/components/headers/Cache-Control"
+          },
+          "Pragma": {
+            "$ref": "#/components/headers/Pragma"
+          },
+          "X-Content-Type-Options": {
+            "$ref": "#/components/headers/X-Content-Type-Options"
+          }
+        },
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/Error"
+            }
+          }
+        }
+      },
+      "Error413": {
+        "description": "PROVISIONAL: Body/evidence/chunk count above provisional limits",
+        "headers": {
+          "X-Correlation-Id": {
+            "$ref": "#/components/headers/X-Correlation-Id"
+          },
+          "Cache-Control": {
+            "$ref": "#/components/headers/Cache-Control"
+          },
+          "Pragma": {
+            "$ref": "#/components/headers/Pragma"
+          },
+          "X-Content-Type-Options": {
+            "$ref": "#/components/headers/X-Content-Type-Options"
+          }
+        },
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/Error"
+            }
+          }
+        }
+      },
+      "Error414": {
+        "description": "PROVISIONAL: URL above provisional limit",
+        "headers": {
+          "X-Correlation-Id": {
+            "$ref": "#/components/headers/X-Correlation-Id"
+          },
+          "Cache-Control": {
+            "$ref": "#/components/headers/Cache-Control"
+          },
+          "Pragma": {
+            "$ref": "#/components/headers/Pragma"
+          },
+          "X-Content-Type-Options": {
+            "$ref": "#/components/headers/X-Content-Type-Options"
+          }
+        },
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/Error"
+            }
+          }
+        }
+      },
+      "Error415": {
+        "description": "PROVISIONAL: Unsupported Content-Type/encoding/framing",
+        "headers": {
+          "X-Correlation-Id": {
+            "$ref": "#/components/headers/X-Correlation-Id"
+          },
+          "Cache-Control": {
+            "$ref": "#/components/headers/Cache-Control"
+          },
+          "Pragma": {
+            "$ref": "#/components/headers/Pragma"
+          },
+          "X-Content-Type-Options": {
+            "$ref": "#/components/headers/X-Content-Type-Options"
+          }
+        },
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/Error"
+            }
+          }
+        }
+      },
+      "Error429": {
+        "description": "PROVISIONAL: Verified identity quota exceeded",
+        "headers": {
+          "X-Correlation-Id": {
+            "$ref": "#/components/headers/X-Correlation-Id"
+          },
+          "Cache-Control": {
+            "$ref": "#/components/headers/Cache-Control"
+          },
+          "Pragma": {
+            "$ref": "#/components/headers/Pragma"
+          },
+          "X-Content-Type-Options": {
+            "$ref": "#/components/headers/X-Content-Type-Options"
+          }
+        },
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/Error"
+            }
+          }
+        }
+      },
+      "Error431": {
+        "description": "PROVISIONAL: Headers above provisional count/byte limits",
+        "headers": {
+          "X-Correlation-Id": {
+            "$ref": "#/components/headers/X-Correlation-Id"
+          },
+          "Cache-Control": {
+            "$ref": "#/components/headers/Cache-Control"
+          },
+          "Pragma": {
+            "$ref": "#/components/headers/Pragma"
+          },
+          "X-Content-Type-Options": {
+            "$ref": "#/components/headers/X-Content-Type-Options"
+          }
+        },
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/Error"
+            }
+          }
+        }
+      },
+      "Error503": {
+        "description": "PROVISIONAL: Dependency error/timeout, uncertain COMMIT, simulated or malformed guarantees/results (`UNAVAILABLE`); or the runtime is closed (`DISABLED`: no runtime installed, mode DISABLED or kill switch; `READ_ONLY`: POST create/cancel while GET keeps working). `Retry-After: 60` is CONDITIONAL: only the runtime wrapper's closed answers (kill switch, mode DISABLED, mode READ_ONLY on a POST) carry it; every other 503 omits it.",
+        "headers": {
+          "X-Correlation-Id": {
+            "$ref": "#/components/headers/X-Correlation-Id"
+          },
+          "Cache-Control": {
+            "$ref": "#/components/headers/Cache-Control"
+          },
+          "Pragma": {
+            "$ref": "#/components/headers/Pragma"
+          },
+          "X-Content-Type-Options": {
+            "$ref": "#/components/headers/X-Content-Type-Options"
+          },
+          "Retry-After": {
+            "$ref": "#/components/headers/Retry-After"
+          }
+        },
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/Error"
+            }
+          }
+        }
+      }
+    }
+  }
+}

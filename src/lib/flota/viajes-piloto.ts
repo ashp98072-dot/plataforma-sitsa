@@ -1,6 +1,8 @@
 import type { RowDataPacket } from "mysql2";
 import { query } from "@/lib/db";
 import { toIsoDate } from "@/lib/rrhh/dates";
+import { listarParadasDePlanes, type PlanParada } from "@/lib/tms/paradas";
+import { origenDestinoDeParadas } from "@/lib/tms/origen-destino-paradas";
 
 export type ViajeAbiertoPiloto = {
   id: number;
@@ -111,7 +113,11 @@ export async function listarAsignacionesOperativasEmpleado(
       auxMap.set(Number(r.plan_id), list);
     }
   }
-  return rows.map((r) => ({
+  // API-16 H17: origen/destino reales desde las paradas programadas (el lugar de carga/descarga legado del plan es solo respaldo).
+  const paradasPorPlan = await listarParadasDePlanes(ids).catch(() => new Map<number, PlanParada[]>());
+  return rows.map((r) => {
+  const od = origenDestinoDeParadas(paradasPorPlan.get(Number(r.id)) ?? [], { origen: r.origen ? String(r.origen) : null, destino: r.destino ? String(r.destino) : null });
+  return {
     planId: Number(r.id),
     codigo: String(r.codigo),
     fecha: toIsoDate(r.fecha_plan as string | Date | null) ?? "",
@@ -119,8 +125,8 @@ export async function listarAsignacionesOperativasEmpleado(
     regresoEstimado: r.regreso_estimado ? String(r.regreso_estimado) : null,
     estado: String(r.estado),
     cliente: r.cliente ? String(r.cliente) : null,
-    origen: r.origen ? String(r.origen) : null,
-    destino: r.destino ? String(r.destino) : null,
+    origen: od.origen,
+    destino: od.destino,
     placa: r.placa ? String(r.placa) : null,
     piloto: r.piloto ? String(r.piloto) : null,
     pilotoExtra: extraMap.get(Number(r.id)) ?? null,
@@ -129,7 +135,8 @@ export async function listarAsignacionesOperativasEmpleado(
     viajeEstado: r.viaje_estado ? String(r.viaje_estado) : null,
     kmSalida: r.km_salida != null ? Number(r.km_salida) : null,
     odometroFuncional: Number(r.odometro_funcional ?? 1) === 1,
-  }));
+  };
+  });
 }
 
 /** Autoriza al piloto (principal o extra) o a cualquier auxiliar asignado al plan del viaje. */

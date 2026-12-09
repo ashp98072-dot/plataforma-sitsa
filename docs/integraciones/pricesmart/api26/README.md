@@ -32,7 +32,7 @@ Aislamiento, concurrencia (30 POST y 40 GET simultáneos), idempotencia (8 POST 
 |---|---|---|
 | **D02** autenticación | `HomologationDeps.verifier` y `.evidence`; `PRICESMART_RATIFIED_DECISIONS` debe incluir D02; `evaluateSandboxExposure` exige `verifier.kind=EXTERNAL` | Mecanismo/formato de evidencia, emisor, audiencia, ancla de confianza, rotación (PriceSmart). Hoy: nada que enchufar |
 | **KMS/HSM** | `HomologationDeps.cipher`; `REVIEWED_KMS_ADAPTERS` vacío | Proveedor seleccionado y adaptador revisado |
-| **D06** contrato de la orden | `HomologationDeps.contract` (hoy solo existe el provisional `lab-demo-1`); `lab-demo/tms-link.ts` lee destinatario/dirección/fecha/notas | Diccionario definitivo; adaptar el mapeo a la solicitud del TMS y la validación de entrega múltiple (D05) |
+| **D06** contrato de la orden | `HomologationDeps.contract` (hoy solo existe el provisional `lab-demo-1`); `tms-link/tms-link.ts` lee destinatario/dirección/fecha/notas | Diccionario definitivo; adaptar el mapeo a la solicitud del TMS y la validación de entrega múltiple (D05) |
 | **D09** cancelación | Ruta POST `…/cancellation-requests`; `assessCancellation` solo informa | Método (POST vs DELETE: requeriría un manejador DELETE nuevo), reglas por estado y política para órdenes programadas |
 | **D13** entrega confirmada | `delivery-evidence.ts` (informativo, `confirmsDelivery:false`); `EXTERNAL_STATUSES` sin estado «entregada» | Evidencia mínima, actor autorizado, parciales |
 | Infraestructura | `nginx`/`systemd`/entorno generados como plantillas | Host dedicado, MariaDB local, dominio y certificado TLS, allowlist de IPs de PriceSmart, gestor de secretos, monitoreo/alertas operativos, usuario del sistema |

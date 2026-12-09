@@ -1,7 +1,9 @@
 import { NextResponse } from "next/server";
 import { z } from "zod";
 import type { RowDataPacket } from "mysql2";
+import type { PoolConnection } from "mysql2/promise";
 import { execute, getPool, query } from "@/lib/db";
+import { adquirirCandado, liberarCandado } from "@/lib/db-candado";
 import { requireTenantFlota, requireTenantFlotaAny } from "@/lib/tenant";
 import {
   asegurarSchemaFlota,
@@ -169,6 +171,8 @@ function diasEntre(a: string | null, b: string | null): number | null {
   return Math.max(0, Math.round(ms / 86400000));
 }
 
+const MSG_COMPRA_SIN_VERIFICAR = "No se pudo comprobar si esta compra ya fue registrada. Espera un momento y vuelve a intentarlo.";
+
 export async function POST(req: Request, ctx: Ctx) {
   const { slug } = await ctx.params;
   const guard = await requireTenantFlotaAny(
@@ -332,36 +336,35 @@ export async function POST(req: Request, ctx: Ctx) {
     ? d.fechaServicio.slice(0, 10) || hoy
     : fechaSalida || d.fechaServicio.slice(0, 10) || hoy;
 
-  // Compra: candado + idempotencia (doble clic / reintento Hostinger).
-  let lockConn: { query: (sql: string, params?: unknown[]) => Promise<unknown>; release: () => void } | null =
-    null;
+  // H29 (F1): la conexión del candado se libera SIEMPRE (finally): ante GET_LOCK fallido, return anticipado por duplicado, error SQL del INSERT o cualquier excepción.
+  // Si no se acredita RELEASE_LOCK = 1 la conexión se DESTRUYE (nunca vuelve al pool reteniendo el candado).
+  let lockConn: PoolConnection | null = null;
+  let result;
   const lockKey = esCompra
     ? `flota_compra_${guard.empresa.id}_${d.vehiculoId}`
     : null;
+  try {
   if (esCompra && lockKey) {
-    try {
-      lockConn = await getPool().getConnection();
-      await lockConn.query("SELECT GET_LOCK(?, 8) AS l", [lockKey]);
-    } catch {
-      lockConn = null;
+    lockConn = await adquirirCandado(getPool(), lockKey, 8);
+    // Política restrictiva (decisión de negocio, alineada con la rama Milenium): sin el candado ACREDITADO no se puede garantizar que no se duplique la compra:
+    // NO se registra, se responde 503 controlado y el reintento es seguro (nada se escribió; la clave de idempotencia sigue valiendo).
+    if (!lockConn) {
+      return NextResponse.json({ error: MSG_COMPRA_SIN_VERIFICAR }, { status: 503 });
     }
-    const dup = await compraDuplicadaReciente({
-      empresaId: guard.empresa.id,
-      vehiculoId: d.vehiculoId,
-      costo: d.costo,
-      descripcion: desc,
-      fechaServicio,
-      idempotencyKey,
-    });
+    let dup: RowDataPacket | null;
+    try {
+      dup = await compraDuplicadaReciente({
+        empresaId: guard.empresa.id,
+        vehiculoId: d.vehiculoId,
+        costo: d.costo,
+        descripcion: desc,
+        fechaServicio,
+        idempotencyKey,
+      });
+    } catch {
+      return NextResponse.json({ error: MSG_COMPRA_SIN_VERIFICAR }, { status: 503 });
+    }
     if (dup) {
-      if (lockConn && lockKey) {
-        try {
-          await lockConn.query("SELECT RELEASE_LOCK(?) AS l", [lockKey]);
-        } catch {
-          /* ok */
-        }
-        lockConn.release();
-      }
       return NextResponse.json({
         id: Number(dup.id),
         mensaje: `Compra de ${veh[0].placa} ya estaba registrada (se evitó duplicar).`,
@@ -373,7 +376,6 @@ export async function POST(req: Request, ctx: Ctx) {
   }
 
   const ahora = ahoraLocal();
-  let result;
   try {
     result = await execute(
       `INSERT INTO flota_servicios
@@ -442,13 +444,9 @@ export async function POST(req: Request, ctx: Ctx) {
       );
     }
   }
-  if (lockConn && lockKey) {
-    try {
-      await lockConn.query("SELECT RELEASE_LOCK(?) AS l", [lockKey]);
-    } catch {
-      /* ok */
-    }
-    lockConn.release();
+  } finally {
+    // lockConn solo existe si GET_LOCK devolvió 1 (adquirirCandado): se acredita RELEASE_LOCK o se destruye la conexión.
+    if (lockConn && lockKey) await liberarCandado(lockConn, lockKey, { adquirido: true });
   }
   const servicioId = Number(result.insertId);
 

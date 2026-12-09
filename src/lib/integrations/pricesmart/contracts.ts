@@ -13,6 +13,8 @@ export type OrderInput = z.infer<typeof orderSchema>;
 /** API-12: extensión OPCIONAL (solo composiciones de laboratorio) para aceptar un contrato de orden distinto del borrador API-01. El valor por defecto no cambia nada. */
 export type OrderContractOptions = {
   orderSchema: z.ZodType<{ schemaVersion: string; externalOrderId: string; originClubReference: string }>;
+  /** API-15: esquema del CUERPO que envía el cliente cuando difiere de la forma ALMACENADA (`orderSchema`, también la que se relee de la base): p. ej. nombres de campo del contrato recibido de PriceSmart que se traducen a la forma interna. Ausente = el cuerpo se valida con `orderSchema`. */
+  requestSchema?: z.ZodType<{ schemaVersion: string; externalOrderId: string; originClubReference: string }>;
   /** Datos que definen la identidad de contenido de la orden (idempotencia): dos órdenes con el mismo id pero contenido distinto deben dar CONFLICT. */
   canonicalInput: (input: { schemaVersion: string; externalOrderId: string; originClubReference: string }) => unknown;
 };

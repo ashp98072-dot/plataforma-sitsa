@@ -1,7 +1,7 @@
 import { readdirSync, readFileSync, statSync } from 'node:fs';
 import path from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
-import { createTmsLinker } from './tms-link';
+import { createTmsLinker } from '../tms-link/tms-link';
 import { assessCancellation, EXTERNAL_STATUSES, PLAN_STATES, projectExternalStatus, SOLICITUD_STATES } from '../tms-contract-proposal';
 import { assessDeliveryEvidence } from '../delivery-evidence';
 import { REQUIRED_DECISIONS } from '../runtime-config';

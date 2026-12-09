@@ -1,0 +1,1123 @@
+{
+  "info": {
+    "name": "PriceSmart — pruebas conjuntas de homologación (contrato recibido)",
+    "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json",
+    "description": "Colección EXCLUSIVA para PriceSmart: solo las 3 rutas del contrato (POST orden, GET estado, POST cancelación). Datos FICTICIOS. Sin secretos: la autenticación (D02) NO está definida; cuando se acuerde, defina `authHeaderName`/`authHeaderValue` en el environment (el valor lo entrega Novalvion por un canal seguro; NO lo guarde en el archivo). NO es un acuerdo contractual: los estados son una propuesta (D08), la cancelación está pendiente (D09) y ninguna respuesta confirma una entrega (D13). Requiere un sandbox desplegado y autorizado; sin él los endpoints responden 503."
+  },
+  "event": [
+    {
+      "listen": "prerequest",
+      "script": {
+        "type": "text/javascript",
+        "exec": [
+          "// Autenticación: PENDIENTE (D02). Si el environment define cabecera y valor, se envían; si no, no se agrega ninguna.",
+          "const n = pm.environment.get('authHeaderName'), v = pm.environment.get('authHeaderValue');",
+          "if (n && v) { pm.request.headers.upsert({ key: n, value: v }); }"
+        ]
+      }
+    }
+  ],
+  "variable": [
+    {
+      "key": "orderId",
+      "value": ""
+    },
+    {
+      "key": "windowStart",
+      "value": ""
+    },
+    {
+      "key": "windowEnd",
+      "value": ""
+    },
+    {
+      "key": "firstCorrelationId",
+      "value": ""
+    },
+    {
+      "key": "cancelOrderId",
+      "value": ""
+    }
+  ],
+  "item": [
+    {
+      "name": "A · Orden válida (contrato recibido) [IMPLEMENTED_RECEIVED]",
+      "item": [
+        {
+          "name": "PS-A1 POST orden con los nombres recibidos → 202",
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "// Ventana de entrega: dentro de 3 días, 13:00Z–14:00Z (instante UTC con «Z»). El TMS rechaza fechas pasadas.",
+                  "const s = new Date(); s.setUTCDate(s.getUTCDate() + 3); s.setUTCHours(13, 0, 0, 0); const e = new Date(s.getTime() + 3600000);",
+                  "const ws = s.toISOString().replace('.000Z', 'Z'), we = e.toISOString().replace('.000Z', 'Z');",
+                  "const id = 'PS' + Math.random().toString(36).slice(2, 12);",
+                  "pm.collectionVariables.set('orderId', id); pm.collectionVariables.set('windowStart', ws); pm.collectionVariables.set('windowEnd', we);",
+                  "pm.variables.set('orderId', id); pm.variables.set('windowStart', ws); pm.variables.set('windowEnd', we);"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('HTTP 202', () => pm.response.to.have.status(202));",
+                  "const j = pm.response.json();",
+                  "pm.test('recibo', () => { pm.expect(j.externalOrderId).to.eql(pm.collectionVariables.get('orderId')); pm.expect(j.provisionalStatus).to.eql('RECEIVED'); pm.expect(j.processingStatus).to.eql('PENDING'); pm.expect(j.version).to.eql(1); pm.expect(j.correlationId).to.match(/^[0-9a-f-]{36}$/); });",
+                  "pm.collectionVariables.set('firstCorrelationId', j.correlationId);"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              },
+              {
+                "key": "Accept",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"clubId\": \"{{clubId}}\",\n  \"contactInfo\": {\n    \"address\": \"Avenida Ficticia 56-78, Zona 4, Ciudad de Guatemala\",\n    \"name\": \"Destinatario Ficticio\",\n    \"phone_number\": \"55501234\"\n  },\n  \"latitude\": 14.6349,\n  \"longitude\": -90.5069,\n  \"orderId\": \"{{orderId}}\",\n  \"typeDelivery\": \"SAME_DAY\",\n  \"deliveryWindowTime\": \"{{windowStart}}\",\n  \"endWindowTime\": \"{{windowEnd}}\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "url": {
+              "raw": "{{baseUrl}}/api/integrations/pricesmart/v1/orders",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "integrations",
+                "pricesmart",
+                "v1",
+                "orders"
+              ]
+            },
+            "description": "Orden nueva. `orderId` = `externalOrderId` de la respuesta. Datos FICTICIOS."
+          }
+        },
+        {
+          "name": "PS-A2 POST repetido con el MISMO cuerpo → 202 con el mismo recibo (idempotente)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('HTTP 202', () => pm.response.to.have.status(202));",
+                  "pm.test('mismo recibo', () => { const j = pm.response.json(); pm.expect(j.externalOrderId).to.eql(pm.collectionVariables.get('orderId')); pm.expect(j.correlationId).to.eql(pm.collectionVariables.get('firstCorrelationId')); pm.expect(j.version).to.eql(1); });"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              },
+              {
+                "key": "Accept",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"clubId\": \"{{clubId}}\",\n  \"contactInfo\": {\n    \"address\": \"Avenida Ficticia 56-78, Zona 4, Ciudad de Guatemala\",\n    \"name\": \"Destinatario Ficticio\",\n    \"phone_number\": \"55501234\"\n  },\n  \"latitude\": 14.6349,\n  \"longitude\": -90.5069,\n  \"orderId\": \"{{orderId}}\",\n  \"typeDelivery\": \"SAME_DAY\",\n  \"deliveryWindowTime\": \"{{windowStart}}\",\n  \"endWindowTime\": \"{{windowEnd}}\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "url": {
+              "raw": "{{baseUrl}}/api/integrations/pricesmart/v1/orders",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "integrations",
+                "pricesmart",
+                "v1",
+                "orders"
+              ]
+            },
+            "description": "No crea otra solicitud. La cabecera Idempotency-Key NO está ratificada (D10): la idempotencia es por `orderId`."
+          }
+        },
+        {
+          "name": "PS-A3 POST mismo `orderId` con OTRO cuerpo → 409 CONFLICT",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('HTTP 409', () => pm.response.to.have.status(409));",
+                  "pm.test('code CONFLICT', () => pm.expect(pm.response.json().code).to.eql('CONFLICT'));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              },
+              {
+                "key": "Accept",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"clubId\": \"{{clubId}}\",\n  \"contactInfo\": {\n    \"address\": \"Otra dirección ficticia 9\",\n    \"name\": \"Destinatario Ficticio\",\n    \"phone_number\": \"55501234\"\n  },\n  \"latitude\": 14.6349,\n  \"longitude\": -90.5069,\n  \"orderId\": \"{{orderId}}\",\n  \"typeDelivery\": \"SAME_DAY\",\n  \"deliveryWindowTime\": \"{{windowStart}}\",\n  \"endWindowTime\": \"{{windowEnd}}\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "url": {
+              "raw": "{{baseUrl}}/api/integrations/pricesmart/v1/orders",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "integrations",
+                "pricesmart",
+                "v1",
+                "orders"
+              ]
+            },
+            "description": "Un cuerpo distinto con el mismo `orderId` no sobrescribe la orden."
+          }
+        },
+        {
+          "name": "PS-A4 GET estado de la orden → 200",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('HTTP 200', () => pm.response.to.have.status(200));",
+                  "pm.test('vista de estado', () => { const j = pm.response.json(); pm.expect(j.externalOrderId).to.eql(pm.collectionVariables.get('orderId')); pm.expect(['RECEIVED','REVIEW_REQUIRED','CANCELLATION_REQUESTED','CANCELLED']).to.include(j.provisionalStatus); pm.expect(j.confirmsDelivery).to.eql(false); });",
+                  "pm.test('D13: nada se publica como entrega confirmada', () => { const j = pm.response.json(); const ev = j.tms && j.tms.deliveryEvidence; pm.expect(j.publishable === undefined || j.publishable === false).to.eql(true); if (ev) { pm.expect(ev.confirmsDelivery).to.eql(false); pm.expect(ev.publishable).to.eql(false); pm.expect(ev.blockedBy).to.include('D13_PENDING'); } });"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              },
+              {
+                "key": "Accept",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/integrations/pricesmart/v1/orders/{{orderId}}",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "integrations",
+                "pricesmart",
+                "v1",
+                "orders",
+                "{{orderId}}"
+              ]
+            },
+            "description": "Consulta periódica. Estados = PROPUESTA (D08). `confirmsDelivery` siempre false (D13)."
+          }
+        },
+        {
+          "name": "PS-A5 GET orden inexistente (nunca recibida) → 404 NOT_FOUND",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('HTTP 404', () => pm.response.to.have.status(404));",
+                  "pm.test('code NOT_FOUND', () => pm.expect(pm.response.json().code).to.eql('NOT_FOUND'));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              },
+              {
+                "key": "Accept",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/integrations/pricesmart/v1/orders/PSnoexiste00000001",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "integrations",
+                "pricesmart",
+                "v1",
+                "orders",
+                "PSnoexiste00000001"
+              ]
+            },
+            "description": "Solo prueba el caso «no existe». El aislamiento entre empresas y clubes NO se prueba aquí (requiere dos credenciales): ver MATRIZ-HOMOLOGACION H-05b y la prueba E2E HX.2."
+          }
+        }
+      ]
+    },
+    {
+      "name": "B · Validaciones del cuerpo → 400 INVALID_INPUT [IMPLEMENTED_RECEIVED; formatos PENDIENTES]",
+      "item": [
+        {
+          "name": "PS-B1 typeDelivery «SAME_DAY/NEXT_DAY» (literal compuesto del ejemplo) → 400",
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "// Ventana de entrega: dentro de 3 días, 13:00Z–14:00Z (instante UTC con «Z»). El TMS rechaza fechas pasadas.",
+                  "const s = new Date(); s.setUTCDate(s.getUTCDate() + 3); s.setUTCHours(13, 0, 0, 0); const e = new Date(s.getTime() + 3600000);",
+                  "const ws = s.toISOString().replace('.000Z', 'Z'), we = e.toISOString().replace('.000Z', 'Z');",
+                  "const id = 'PS' + Math.random().toString(36).slice(2, 12);",
+                  "pm.variables.set('negOrderId', id);",
+                  "pm.variables.set('negOrderId', id); pm.variables.set('windowStart', ws); pm.variables.set('windowEnd', we);"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('HTTP 400', () => pm.response.to.have.status(400));",
+                  "pm.test('code INVALID_INPUT', () => pm.expect(pm.response.json().code).to.eql('INVALID_INPUT'));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              },
+              {
+                "key": "Accept",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"clubId\": \"{{clubId}}\",\n  \"contactInfo\": {\n    \"address\": \"Avenida Ficticia 56-78, Zona 4, Ciudad de Guatemala\",\n    \"name\": \"Destinatario Ficticio\",\n    \"phone_number\": \"55501234\"\n  },\n  \"latitude\": 14.6349,\n  \"longitude\": -90.5069,\n  \"orderId\": \"{{negOrderId}}\",\n  \"typeDelivery\": \"SAME_DAY/NEXT_DAY\",\n  \"deliveryWindowTime\": \"{{windowStart}}\",\n  \"endWindowTime\": \"{{windowEnd}}\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "url": {
+              "raw": "{{baseUrl}}/api/integrations/pricesmart/v1/orders",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "integrations",
+                "pricesmart",
+                "v1",
+                "orders"
+              ]
+            },
+            "description": "PENDIENTE de PriceSmart: ¿literal compuesto o dos valores? Hoy solo se acepta SAME_DAY o NEXT_DAY."
+          }
+        },
+        {
+          "name": "PS-B2 typeDelivery «NEXT_DAY» → 202 (valor individual válido)",
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "// Ventana de entrega: dentro de 3 días, 13:00Z–14:00Z (instante UTC con «Z»). El TMS rechaza fechas pasadas.",
+                  "const s = new Date(); s.setUTCDate(s.getUTCDate() + 3); s.setUTCHours(13, 0, 0, 0); const e = new Date(s.getTime() + 3600000);",
+                  "const ws = s.toISOString().replace('.000Z', 'Z'), we = e.toISOString().replace('.000Z', 'Z');",
+                  "const id = 'PS' + Math.random().toString(36).slice(2, 12);",
+                  "pm.variables.set('negOrderId', id);",
+                  "pm.variables.set('negOrderId', id); pm.variables.set('windowStart', ws); pm.variables.set('windowEnd', we);"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('HTTP 202', () => pm.response.to.have.status(202));",
+                  "pm.test('recibo', () => pm.expect(pm.response.json().provisionalStatus).to.eql('RECEIVED'));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              },
+              {
+                "key": "Accept",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"clubId\": \"{{clubId}}\",\n  \"contactInfo\": {\n    \"address\": \"Avenida Ficticia 56-78, Zona 4, Ciudad de Guatemala\",\n    \"name\": \"Destinatario Ficticio\",\n    \"phone_number\": \"55501234\"\n  },\n  \"latitude\": 14.6349,\n  \"longitude\": -90.5069,\n  \"orderId\": \"{{negOrderId}}\",\n  \"typeDelivery\": \"NEXT_DAY\",\n  \"deliveryWindowTime\": \"{{windowStart}}\",\n  \"endWindowTime\": \"{{windowEnd}}\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "url": {
+              "raw": "{{baseUrl}}/api/integrations/pricesmart/v1/orders",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "integrations",
+                "pricesmart",
+                "v1",
+                "orders"
+              ]
+            },
+            "description": "Valor individual válido."
+          }
+        },
+        {
+          "name": "PS-B3 campo desconocido → 400",
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "// Ventana de entrega: dentro de 3 días, 13:00Z–14:00Z (instante UTC con «Z»). El TMS rechaza fechas pasadas.",
+                  "const s = new Date(); s.setUTCDate(s.getUTCDate() + 3); s.setUTCHours(13, 0, 0, 0); const e = new Date(s.getTime() + 3600000);",
+                  "const ws = s.toISOString().replace('.000Z', 'Z'), we = e.toISOString().replace('.000Z', 'Z');",
+                  "const id = 'PS' + Math.random().toString(36).slice(2, 12);",
+                  "pm.variables.set('negOrderId', id);",
+                  "pm.variables.set('negOrderId', id); pm.variables.set('windowStart', ws); pm.variables.set('windowEnd', we);"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('HTTP 400', () => pm.response.to.have.status(400));",
+                  "pm.test('code INVALID_INPUT', () => pm.expect(pm.response.json().code).to.eql('INVALID_INPUT'));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              },
+              {
+                "key": "Accept",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"clubId\": \"{{clubId}}\",\n  \"contactInfo\": {\n    \"address\": \"Avenida Ficticia 56-78, Zona 4, Ciudad de Guatemala\",\n    \"name\": \"Destinatario Ficticio\",\n    \"phone_number\": \"55501234\"\n  },\n  \"latitude\": 14.6349,\n  \"longitude\": -90.5069,\n  \"orderId\": \"{{negOrderId}}\",\n  \"typeDelivery\": \"SAME_DAY\",\n  \"deliveryWindowTime\": \"{{windowStart}}\",\n  \"endWindowTime\": \"{{windowEnd}}\",\n  \"campoExtra\": \"x\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "url": {
+              "raw": "{{baseUrl}}/api/integrations/pricesmart/v1/orders",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "integrations",
+                "pricesmart",
+                "v1",
+                "orders"
+              ]
+            },
+            "description": "El cuerpo es estricto: un campo no definido se rechaza."
+          }
+        },
+        {
+          "name": "PS-B4 fin de ventana igual o anterior al inicio → 400",
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "// Ventana de entrega: dentro de 3 días, 13:00Z–14:00Z (instante UTC con «Z»). El TMS rechaza fechas pasadas.",
+                  "const s = new Date(); s.setUTCDate(s.getUTCDate() + 3); s.setUTCHours(13, 0, 0, 0); const e = new Date(s.getTime() + 3600000);",
+                  "const ws = s.toISOString().replace('.000Z', 'Z'), we = e.toISOString().replace('.000Z', 'Z');",
+                  "const id = 'PS' + Math.random().toString(36).slice(2, 12);",
+                  "pm.variables.set('negOrderId', id);",
+                  "pm.variables.set('negOrderId', id); pm.variables.set('windowStart', ws); pm.variables.set('windowEnd', we);"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('HTTP 400', () => pm.response.to.have.status(400));",
+                  "pm.test('code INVALID_INPUT', () => pm.expect(pm.response.json().code).to.eql('INVALID_INPUT'));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              },
+              {
+                "key": "Accept",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"clubId\": \"{{clubId}}\",\n  \"contactInfo\": {\n    \"address\": \"Avenida Ficticia 56-78, Zona 4, Ciudad de Guatemala\",\n    \"name\": \"Destinatario Ficticio\",\n    \"phone_number\": \"55501234\"\n  },\n  \"latitude\": 14.6349,\n  \"longitude\": -90.5069,\n  \"orderId\": \"{{negOrderId}}\",\n  \"typeDelivery\": \"SAME_DAY\",\n  \"deliveryWindowTime\": \"{{windowStart}}\",\n  \"endWindowTime\": \"{{windowStart}}\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "url": {
+              "raw": "{{baseUrl}}/api/integrations/pricesmart/v1/orders",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "integrations",
+                "pricesmart",
+                "v1",
+                "orders"
+              ]
+            },
+            "description": "El fin debe ser posterior al inicio."
+          }
+        },
+        {
+          "name": "PS-B5 instante con desplazamiento (+06:00) → 400",
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "// Ventana de entrega: dentro de 3 días, 13:00Z–14:00Z (instante UTC con «Z»). El TMS rechaza fechas pasadas.",
+                  "const s = new Date(); s.setUTCDate(s.getUTCDate() + 3); s.setUTCHours(13, 0, 0, 0); const e = new Date(s.getTime() + 3600000);",
+                  "const ws = s.toISOString().replace('.000Z', 'Z'), we = e.toISOString().replace('.000Z', 'Z');",
+                  "const id = 'PS' + Math.random().toString(36).slice(2, 12);",
+                  "pm.variables.set('negOrderId', id);",
+                  "pm.variables.set('negOrderId', id); pm.variables.set('windowStart', ws); pm.variables.set('windowEnd', we);"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('HTTP 400', () => pm.response.to.have.status(400));",
+                  "pm.test('code INVALID_INPUT', () => pm.expect(pm.response.json().code).to.eql('INVALID_INPUT'));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              },
+              {
+                "key": "Accept",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"clubId\": \"{{clubId}}\",\n  \"contactInfo\": {\n    \"address\": \"Avenida Ficticia 56-78, Zona 4, Ciudad de Guatemala\",\n    \"name\": \"Destinatario Ficticio\",\n    \"phone_number\": \"55501234\"\n  },\n  \"latitude\": 14.6349,\n  \"longitude\": -90.5069,\n  \"orderId\": \"{{negOrderId}}\",\n  \"typeDelivery\": \"SAME_DAY\",\n  \"deliveryWindowTime\": \"2031-01-01T13:00:00+06:00\",\n  \"endWindowTime\": \"{{windowEnd}}\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "url": {
+              "raw": "{{baseUrl}}/api/integrations/pricesmart/v1/orders",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "integrations",
+                "pricesmart",
+                "v1",
+                "orders"
+              ]
+            },
+            "description": "Solo se aceptan instantes UTC con «Z». PENDIENTE: ¿PriceSmart enviará offsets? (D07)."
+          }
+        },
+        {
+          "name": "PS-B6 latitud fuera de rango → 400",
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "// Ventana de entrega: dentro de 3 días, 13:00Z–14:00Z (instante UTC con «Z»). El TMS rechaza fechas pasadas.",
+                  "const s = new Date(); s.setUTCDate(s.getUTCDate() + 3); s.setUTCHours(13, 0, 0, 0); const e = new Date(s.getTime() + 3600000);",
+                  "const ws = s.toISOString().replace('.000Z', 'Z'), we = e.toISOString().replace('.000Z', 'Z');",
+                  "const id = 'PS' + Math.random().toString(36).slice(2, 12);",
+                  "pm.variables.set('negOrderId', id);",
+                  "pm.variables.set('negOrderId', id); pm.variables.set('windowStart', ws); pm.variables.set('windowEnd', we);"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('HTTP 400', () => pm.response.to.have.status(400));",
+                  "pm.test('code INVALID_INPUT', () => pm.expect(pm.response.json().code).to.eql('INVALID_INPUT'));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              },
+              {
+                "key": "Accept",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"clubId\": \"{{clubId}}\",\n  \"contactInfo\": {\n    \"address\": \"Avenida Ficticia 56-78, Zona 4, Ciudad de Guatemala\",\n    \"name\": \"Destinatario Ficticio\",\n    \"phone_number\": \"55501234\"\n  },\n  \"latitude\": 91,\n  \"longitude\": -90.5069,\n  \"orderId\": \"{{negOrderId}}\",\n  \"typeDelivery\": \"SAME_DAY\",\n  \"deliveryWindowTime\": \"{{windowStart}}\",\n  \"endWindowTime\": \"{{windowEnd}}\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "url": {
+              "raw": "{{baseUrl}}/api/integrations/pricesmart/v1/orders",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "integrations",
+                "pricesmart",
+                "v1",
+                "orders"
+              ]
+            },
+            "description": "Rango −90..90."
+          }
+        },
+        {
+          "name": "PS-B7 latitud como cadena → 400",
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "// Ventana de entrega: dentro de 3 días, 13:00Z–14:00Z (instante UTC con «Z»). El TMS rechaza fechas pasadas.",
+                  "const s = new Date(); s.setUTCDate(s.getUTCDate() + 3); s.setUTCHours(13, 0, 0, 0); const e = new Date(s.getTime() + 3600000);",
+                  "const ws = s.toISOString().replace('.000Z', 'Z'), we = e.toISOString().replace('.000Z', 'Z');",
+                  "const id = 'PS' + Math.random().toString(36).slice(2, 12);",
+                  "pm.variables.set('negOrderId', id);",
+                  "pm.variables.set('negOrderId', id); pm.variables.set('windowStart', ws); pm.variables.set('windowEnd', we);"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('HTTP 400', () => pm.response.to.have.status(400));",
+                  "pm.test('code INVALID_INPUT', () => pm.expect(pm.response.json().code).to.eql('INVALID_INPUT'));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              },
+              {
+                "key": "Accept",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"clubId\": \"{{clubId}}\",\n  \"contactInfo\": {\n    \"address\": \"Avenida Ficticia 56-78, Zona 4, Ciudad de Guatemala\",\n    \"name\": \"Destinatario Ficticio\",\n    \"phone_number\": \"55501234\"\n  },\n  \"latitude\": \"14.6349\",\n  \"longitude\": -90.5069,\n  \"orderId\": \"{{negOrderId}}\",\n  \"typeDelivery\": \"SAME_DAY\",\n  \"deliveryWindowTime\": \"{{windowStart}}\",\n  \"endWindowTime\": \"{{windowEnd}}\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "url": {
+              "raw": "{{baseUrl}}/api/integrations/pricesmart/v1/orders",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "integrations",
+                "pricesmart",
+                "v1",
+                "orders"
+              ]
+            },
+            "description": "Debe ser número JSON."
+          }
+        },
+        {
+          "name": "PS-B8 teléfono con formato inválido → 400",
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "// Ventana de entrega: dentro de 3 días, 13:00Z–14:00Z (instante UTC con «Z»). El TMS rechaza fechas pasadas.",
+                  "const s = new Date(); s.setUTCDate(s.getUTCDate() + 3); s.setUTCHours(13, 0, 0, 0); const e = new Date(s.getTime() + 3600000);",
+                  "const ws = s.toISOString().replace('.000Z', 'Z'), we = e.toISOString().replace('.000Z', 'Z');",
+                  "const id = 'PS' + Math.random().toString(36).slice(2, 12);",
+                  "pm.variables.set('negOrderId', id);",
+                  "pm.variables.set('negOrderId', id); pm.variables.set('windowStart', ws); pm.variables.set('windowEnd', we);"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('HTTP 400', () => pm.response.to.have.status(400));",
+                  "pm.test('code INVALID_INPUT', () => pm.expect(pm.response.json().code).to.eql('INVALID_INPUT'));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              },
+              {
+                "key": "Accept",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"clubId\": \"{{clubId}}\",\n  \"contactInfo\": {\n    \"address\": \"Avenida Ficticia 56-78\",\n    \"name\": \"Destinatario Ficticio\",\n    \"phone_number\": \"abc\"\n  },\n  \"latitude\": 14.6349,\n  \"longitude\": -90.5069,\n  \"orderId\": \"{{negOrderId}}\",\n  \"typeDelivery\": \"SAME_DAY\",\n  \"deliveryWindowTime\": \"{{windowStart}}\",\n  \"endWindowTime\": \"{{windowEnd}}\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "url": {
+              "raw": "{{baseUrl}}/api/integrations/pricesmart/v1/orders",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "integrations",
+                "pricesmart",
+                "v1",
+                "orders"
+              ]
+            },
+            "description": "Formato PROVISIONAL (3–32 de 0-9 + ( ) espacio guion); PriceSmart no definió el formato."
+          }
+        },
+        {
+          "name": "PS-B9 falta clubId → 400",
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "// Ventana de entrega: dentro de 3 días, 13:00Z–14:00Z (instante UTC con «Z»). El TMS rechaza fechas pasadas.",
+                  "const s = new Date(); s.setUTCDate(s.getUTCDate() + 3); s.setUTCHours(13, 0, 0, 0); const e = new Date(s.getTime() + 3600000);",
+                  "const ws = s.toISOString().replace('.000Z', 'Z'), we = e.toISOString().replace('.000Z', 'Z');",
+                  "const id = 'PS' + Math.random().toString(36).slice(2, 12);",
+                  "pm.variables.set('negOrderId', id);",
+                  "pm.variables.set('negOrderId', id); pm.variables.set('windowStart', ws); pm.variables.set('windowEnd', we);"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('HTTP 400', () => pm.response.to.have.status(400));",
+                  "pm.test('code INVALID_INPUT', () => pm.expect(pm.response.json().code).to.eql('INVALID_INPUT'));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              },
+              {
+                "key": "Accept",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"contactInfo\": {\n    \"address\": \"Avenida Ficticia 56-78, Zona 4, Ciudad de Guatemala\",\n    \"name\": \"Destinatario Ficticio\",\n    \"phone_number\": \"55501234\"\n  },\n  \"latitude\": 14.6349,\n  \"longitude\": -90.5069,\n  \"orderId\": \"{{negOrderId}}\",\n  \"typeDelivery\": \"SAME_DAY\",\n  \"deliveryWindowTime\": \"{{windowStart}}\",\n  \"endWindowTime\": \"{{windowEnd}}\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "url": {
+              "raw": "{{baseUrl}}/api/integrations/pricesmart/v1/orders",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "integrations",
+                "pricesmart",
+                "v1",
+                "orders"
+              ]
+            },
+            "description": "Campo obligatorio."
+          }
+        }
+      ]
+    },
+    {
+      "name": "C · Cancelación [PENDING_PRICESMART — método y reglas D09]",
+      "item": [
+        {
+          "name": "PS-C1 POST orden para cancelar → 202",
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "// Ventana de entrega: dentro de 3 días, 13:00Z–14:00Z (instante UTC con «Z»). El TMS rechaza fechas pasadas.",
+                  "const s = new Date(); s.setUTCDate(s.getUTCDate() + 3); s.setUTCHours(13, 0, 0, 0); const e = new Date(s.getTime() + 3600000);",
+                  "const ws = s.toISOString().replace('.000Z', 'Z'), we = e.toISOString().replace('.000Z', 'Z');",
+                  "const id = 'PS' + Math.random().toString(36).slice(2, 12);",
+                  "pm.collectionVariables.set('cancelOrderId', id);",
+                  "pm.variables.set('cancelOrderId', id); pm.variables.set('windowStart', ws); pm.variables.set('windowEnd', we);"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('HTTP 202', () => pm.response.to.have.status(202));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              },
+              {
+                "key": "Accept",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"clubId\": \"{{clubId}}\",\n  \"contactInfo\": {\n    \"address\": \"Avenida Ficticia 56-78, Zona 4, Ciudad de Guatemala\",\n    \"name\": \"Destinatario Ficticio\",\n    \"phone_number\": \"55501234\"\n  },\n  \"latitude\": 14.6349,\n  \"longitude\": -90.5069,\n  \"orderId\": \"{{cancelOrderId}}\",\n  \"typeDelivery\": \"SAME_DAY\",\n  \"deliveryWindowTime\": \"{{windowStart}}\",\n  \"endWindowTime\": \"{{windowEnd}}\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "url": {
+              "raw": "{{baseUrl}}/api/integrations/pricesmart/v1/orders",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "integrations",
+                "pricesmart",
+                "v1",
+                "orders"
+              ]
+            },
+            "description": "Orden propia de esta carpeta."
+          }
+        },
+        {
+          "name": "PS-C2 POST solicitud de cancelación (ORIGIN_REQUEST) → 202",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('HTTP 202', () => pm.response.to.have.status(202));",
+                  "pm.test('solicitud de cancelación', () => { const j = pm.response.json(); pm.expect(j.provisionalStatus).to.eql('CANCELLATION_REQUESTED'); pm.expect(j.processingStatus).to.eql('PAUSED'); pm.expect(j.version).to.be.at.least(2); });"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              },
+              {
+                "key": "Accept",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"reason\": \"ORIGIN_REQUEST\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "url": {
+              "raw": "{{baseUrl}}/api/integrations/pricesmart/v1/orders/{{cancelOrderId}}/cancellation-requests",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "integrations",
+                "pricesmart",
+                "v1",
+                "orders",
+                "{{cancelOrderId}}",
+                "cancellation-requests"
+              ]
+            },
+            "description": "PROPUESTA aislada (D09/D12). Una solicitud de cancelación NO cancela el viaje por sí sola: la decisión final la toma Operaciones."
+          }
+        },
+        {
+          "name": "PS-C3 cancelación con motivo no definido → 400",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('HTTP 400', () => pm.response.to.have.status(400));",
+                  "pm.test('code INVALID_INPUT', () => pm.expect(pm.response.json().code).to.eql('INVALID_INPUT'));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              },
+              {
+                "key": "Accept",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"reason\": \"OTRO\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "url": {
+              "raw": "{{baseUrl}}/api/integrations/pricesmart/v1/orders/{{cancelOrderId}}/cancellation-requests",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "integrations",
+                "pricesmart",
+                "v1",
+                "orders",
+                "{{cancelOrderId}}",
+                "cancellation-requests"
+              ]
+            },
+            "description": "Motivos propuestos: ORIGIN_REQUEST, DUPLICATE (sin ratificar)."
+          }
+        },
+        {
+          "name": "PS-C4 cancelación de una orden inexistente → 404",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('HTTP 404', () => pm.response.to.have.status(404));",
+                  "pm.test('code NOT_FOUND', () => pm.expect(pm.response.json().code).to.eql('NOT_FOUND'));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              },
+              {
+                "key": "Accept",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"reason\": \"ORIGIN_REQUEST\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "url": {
+              "raw": "{{baseUrl}}/api/integrations/pricesmart/v1/orders/PSnoexiste00000001/cancellation-requests",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "integrations",
+                "pricesmart",
+                "v1",
+                "orders",
+                "PSnoexiste00000001",
+                "cancellation-requests"
+              ]
+            },
+            "description": ""
+          }
+        }
+      ]
+    }
+  ]
+}

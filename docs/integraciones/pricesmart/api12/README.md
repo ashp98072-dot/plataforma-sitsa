@@ -10,7 +10,7 @@ D02, D06, D08, D09 y D12 de PriceSmart siguen PENDIENTES: nada de lo siguiente l
 |---|---|
 | Contrato de PRUEBA `lab-demo-1` (referencia, club, destinatario, dirección, fecha de entrega), separado del borrador `api01-draft-1` | `src/lib/integrations/pricesmart/lab-demo/contract.ts` |
 | Puntos de extensión OPCIONALES (contrato alternativo, campos extra de lectura, acción post-commit); sin ellos el comportamiento es idéntico | `contracts.ts`, `service.ts`, `mariadb-repository.ts`, `http-transport.ts` |
-| Vinculación TMS, estado real y trazado de cancelación | `lab-demo/tms-link.ts` (+ `staging-tms-link.sql.in`: mapeo y vínculos) |
+| Vinculación TMS, estado real y trazado de cancelación | `tms-link/tms-link.ts` (+ `staging-tms-link.sql.in`: mapeo y vínculos) |
 | Composición de laboratorio con autenticación de PRUEBA (HMAC, clave por ejecución en `%TEMP%`) | `lab-demo/composition.ts`, `autoinstall.ts`, `lab-crypto.ts` |
 | Arnés, prueba E2E y colección Postman ejecutable | `scripts/ci/pricesmart-demo/`, `postman_collection.json` |
 

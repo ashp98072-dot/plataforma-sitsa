@@ -1,7 +1,7 @@
 import type { RowDataPacket, ResultSetHeader } from "mysql2";
 import { getPool, query } from "@/lib/db";
 import { registrarAuditoriaTx } from "@/lib/auditoria";
-import { ahoraLocal, hoyLocal, normalizarHora, toIsoDate } from "@/lib/rrhh/dates";
+import { ahoraLocal, fmtTs, hoyLocal, normalizarHora, toIsoDate } from "@/lib/rrhh/dates";
 
 /**
  * AJUSTE PRE-MERGE PR #172 (punto 2) — la validación anterior solo
@@ -403,7 +403,7 @@ function mapResumenRow(r: RowDataPacket): SolicitudClienteResumenFila {
     referenciaCliente: r.referencia_cliente != null ? String(r.referencia_cliente) : null,
     cantidadEntregas: Number(r.cantidad_entregas ?? 0),
     planId: r.plan_id != null ? Number(r.plan_id) : null,
-    creadoEn: String(r.creado_en),
+    creadoEn: fmtTs(r.creado_en as string | Date | null) ?? "",
   };
 }
 
@@ -531,8 +531,8 @@ export async function obtenerSolicitudCliente(
     motivoRechazo: r.motivo_rechazo != null ? String(r.motivo_rechazo) : null,
     planId: r.plan_id != null ? Number(r.plan_id) : null,
     version: Number(r.version ?? 1),
-    creadoEn: String(r.creado_en),
-    actualizadoEn: String(r.actualizado_en),
+    creadoEn: fmtTs(r.creado_en as string | Date | null) ?? "",
+    actualizadoEn: fmtTs(r.actualizado_en as string | Date | null) ?? "",
     paradas,
     cantidadEntregas: contarEntregas(paradas),
   };

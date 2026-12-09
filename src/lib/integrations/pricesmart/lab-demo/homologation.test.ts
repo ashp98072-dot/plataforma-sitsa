@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import { labOrderSchema, labObservations } from './contract';
-import { createTmsLinker, claimMarker } from './tms-link';
+import { createTmsLinker, claimMarker } from '../tms-link/tms-link';
 import { createM2MSecurity, requestBindingDigest } from '../m2m-security';
 import { guardEvidenceVerifier } from '../guarded-evidence-verifier';
 

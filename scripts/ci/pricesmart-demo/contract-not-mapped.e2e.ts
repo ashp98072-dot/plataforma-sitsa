@@ -10,8 +10,8 @@ import { crearSolicitudCliente } from "@/lib/tms/solicitudes-cliente";
 import { mariaDbOrderRepository } from "../../../src/lib/integrations/pricesmart/mariadb-repository";
 import { labContract } from "../../../src/lib/integrations/pricesmart/lab-demo/contract";
 import { labCipher } from "../../../src/lib/integrations/pricesmart/lab-demo/lab-crypto";
-import { createTmsLinker, claimMarker } from "../../../src/lib/integrations/pricesmart/lab-demo/tms-link";
-import { createLinkRetry } from "../../../src/lib/integrations/pricesmart/lab-demo/link-retry";
+import { createTmsLinker, claimMarker } from "../../../src/lib/integrations/pricesmart/tms-link/tms-link";
+import { createLinkRetry } from "../../../src/lib/integrations/pricesmart/tms-link/link-retry";
 import type { OrderRepository } from "../../../src/lib/integrations/pricesmart/ports";
 import { connect, empresas, get, labKey, post, scopeFull, type Key, type Row } from "./e2e-support";
 

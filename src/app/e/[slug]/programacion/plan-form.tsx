@@ -48,7 +48,17 @@ import {
   descripcionReporteInicial,
   paradasFormularioDesdePlan,
   plantillaDesdeRuta,
+  horaCargaInicial,
+  errorHoraCargaFaltante,
+  esAsignacionInicial,
+  estadoTarifaCierre,
+  auxiliaresParaResumenCierre,
+  mostrarAvisoEnRutaBloqueado,
+  motivoCambioEfectivo,
+  MOTIVO_ASIGNACION_INICIAL,
+  MOTIVO_SIN_SELECCIONAR,
 } from "@/lib/tms/plan-form-cambios";
+import { estadoTrasCarga, MSG_CATALOGOS_CARGANDO, MSG_CATALOGOS_ERROR, puedeGuardarConCatalogos, type EstadoCatalogos } from "@/lib/tms/plan-form-catalogos";
 import { descargaDeParadas } from "@/lib/tms/plan-lugares";
 import { ErroresFormulario } from "@/components/errores-formulario";
 import { leerErroresRespuesta, remapearLineas, type ErrorFormulario } from "@/lib/validacion-formulario";
@@ -397,7 +407,8 @@ export default function PlanForm({
   const [form, setForm] = useState({
     codigo: plan?.codigo ?? "",
     fechaPlan: plan?.fecha_plan ?? fechaSugerida ?? hoy,
-    horaCarga: plan?.hora_carga?.slice(0, 5) ?? "08:00",
+    // PS-H12A: un viaje existente SIN hora guardada queda vacío (antes se inventaba 08:00 y el PATCH la persistía); un viaje nuevo conserva la sugerencia histórica.
+    horaCarga: horaCargaInicial(plan),
     // BUGFIX-PROGRAMACION-CLIENTE-1 — precarga DIRECTA del id persistido (GET ya lo expone en `clienteId`, aditivo
     // junto al nombre `cliente`), nunca por coincidencia de nombre (ver el efecto de fallback más abajo, que solo
     // actúa si por algún motivo clienteId no vino en el payload).
@@ -493,10 +504,11 @@ export default function PlanForm({
     "Piloto indispuesto", "Unidad con falla", "Reasignación operativa",
     "Cambio solicitado por cliente", "Otro",
   ] as const;
-  const [motivoPreset, setMotivoPreset] = useState<string>(MOTIVOS_PRESET[0]);
+  // API-16 H16: sin motivo preseleccionado. Una asignación inicial (plan sin recursos) se registra como «Asignación inicial».
+  const [motivoPreset, setMotivoPreset] = useState<string>(MOTIVO_SIN_SELECCIONAR);
   const [motivoTexto, setMotivoTexto] = useState("");
-  const motivoCambioFinal =
-    motivoPreset === "Otro" ? motivoTexto.trim() : [motivoPreset, motivoTexto.trim()].filter(Boolean).join(" — ");
+  const asignacionInicial = esAsignacionInicial(plan);
+  const motivoCambioFinal = motivoCambioEfectivo(motivoPreset, motivoTexto, asignacionInicial);
 
   // OPS-AJUSTES (sección 7) — "Cancelar viaje" como acción explícita con
   // confirmación, reutilizando la MISMA transición ya soportada por el
@@ -558,6 +570,10 @@ export default function PlanForm({
   // mismo_plan" devueltas por PATCH /tms/planes.
   const [avisosRechazoPlan, setAvisosRechazoPlan] = useState<string[]>([]);
 
+  // PS-H12B: mientras las consultas de catálogos no terminan, las listas vacías son PROVISIONALES: no se muestran como «0 unidades / Sin pilotos / Sin coincidencia» ni se permite guardar.
+  const [estadoCatalogos, setEstadoCatalogos] = useState<EstadoCatalogos>("cargando");
+  const catalogosCargando = estadoCatalogos === "cargando";
+
   const cargarCatalogos = useCallback(async () => {
     const [resPlanes, cat, ops, viaticosCfg] = await Promise.all([
       fetch(`/api/empresas/${slug}/tms/planes`),
@@ -618,13 +634,16 @@ export default function PlanForm({
       const vc = await viaticosCfg.json();
       setViaticosConfig((vc.config ?? []) as ViaticoConfigOpt[]);
     }
+    return [resPlanes, cat, ops, viaticosCfg].map((r) => ({ status: r.status }));
   }, [slug]);
 
   useEffect(() => {
     let ignore = false;
     (async () => {
-      await cargarCatalogos();
-      if (ignore) return;
+      let estado: EstadoCatalogos;
+      try { estado = estadoTrasCarga({ red: false, respuestas: await cargarCatalogos() }); }
+      catch { estado = estadoTrasCarga({ red: true, respuestas: [] }); }
+      if (!ignore) setEstadoCatalogos(estado);
     })();
     return () => {
       ignore = true;
@@ -992,6 +1011,8 @@ export default function PlanForm({
   // Mensaje junto al campo: el de esta validación local o el que devolvió el servidor para ese campo.
   const msgVehiculo = errorVehiculo || errores.find((x) => x.campo === "vehiculoSolicitadoPerfilId")?.mensaje || "";
   const yaCerrado = esEdicion && plan!.estado === "Cerrado";
+  // API-16 H24/H25: el cierre usa la tarifa GUARDADA; la edición sin guardar se señala y no se presenta como vigente.
+  const tarifaCierre = estadoTarifaCierre(esEdicion ? plan!.tarifa_comercial : null, form.tarifaComercial);
   // OPS-3.2b/c/d — reconciliación administrativa pre-cierre: mientras el
   // plan está "En ruta" sin llegada registrada, sigue tan bloqueado como
   // antes (`soloNotas` a secas); con llegada registrada (pendienteCierre)
@@ -1156,6 +1177,11 @@ export default function PlanForm({
     setErrorVehiculo("");
     setMsg("");
     setAvisosRechazoPlan([]);
+    // PS-H12B: nunca se guarda con catálogos a medio cargar (recursos incompletos) ni tras una carga fallida.
+    if (!puedeGuardarConCatalogos(estadoCatalogos)) { setError(catalogosCargando ? MSG_CATALOGOS_CARGANDO : MSG_CATALOGOS_ERROR); return; }
+    // PS-H12A: un viaje sin hora guardada exige una decisión explícita (no se asume 08:00 ni se confunde con la ventana de entrega del cliente).
+    const errorHora = soloNotas ? null : errorHoraCargaFaltante(esEdicion, plan?.hora_carga, form.horaCarga);
+    if (errorHora) { setError(errorHora); return; }
     // VEHÍCULO SOLICITADO OBLIGATORIO (Propio y Tercerizado): no depende solo del `required` HTML. En edición solo se exige donde el campo es editable
     // (Programado/Cargado/pendiente de cierre); un viaje histórico sin dato se puede abrir y consultar, pero para guardar hay que elegir uno.
     const exigeVehiculo = !esEdicion || exigeVehiculoSolicitadoAlEditar(plan!.estado, pendienteCierre);
@@ -1639,7 +1665,7 @@ export default function PlanForm({
           Este viaje está &quot;{plan!.estado}&quot; y ya no admite modificaciones desde Programación.
         </p>
       ) : null}
-      {soloNotas ? (
+      {mostrarAvisoEnRutaBloqueado(soloNotas, pendienteCierre) ? (
         <p className="md:col-span-3 rounded bg-sky-900/30 px-3 py-2 text-xs text-sky-200">
           El viaje está &quot;En ruta&quot;: no se puede modificar desde Programación mientras dura el viaje.
         </p>
@@ -1692,18 +1718,19 @@ export default function PlanForm({
                 <li>{ETIQUETA_VEHICULO_SOLICITADO}: {textoVehiculoSolicitado(plan!.vehiculo_solicitado_nombre)}</li>
                 <li>Unidad: {form.placa || "—"}</li>
                 <li>Piloto: {form.pilotoNombre || "—"}</li>
-                <li>Auxiliares: {[...form.auxiliarNombres, ...form.auxiliarEmpleadoIds.map((id) => auxiliares.find((a) => a.id === id)?.nombre ?? `#${id}`)].join(", ") || "—"}</li>
-                <li>Tarifa comercial: {form.tarifaComercial ? `Q${form.tarifaComercial}` : "—"}</li>
+                <li>Auxiliares: {auxiliaresParaResumenCierre([...form.auxiliarNombres, ...form.auxiliarEmpleadoIds.map((id) => auxiliares.find((a) => a.id === id)?.nombre ?? `#${id}`)], plan!.auxiliares?.length ? plan!.auxiliares : (plan!.auxiliar ? plan!.auxiliar.split(",") : []), catalogosCargando).join(", ") || "—"}</li>
+                <li>Tarifa comercial (guardada): {tarifaCierre.persistida ?? "— sin tarifa guardada"}{tarifaCierre.editadaSinGuardar ? " · hay una edición SIN GUARDAR en pantalla" : ""}</li>
                 <li>Paradas: {paradasForm.filter((p) => p.lugarNombre.trim()).length}</li>
               </ul>
               <p className="text-[11px] text-[var(--muted)]">
                 Las evidencias del piloto quedan como respaldo — no bloquean este cierre.
               </p>
+              {tarifaCierre.mensaje ? <p data-testid="cierre-tarifa-aviso" className="text-amber-300">{tarifaCierre.mensaje}</p> : null}
               {errorCierre ? <p className="text-red-300">{errorCierre}</p> : null}
               <div className="flex gap-2">
                 <button
                   type="button"
-                  disabled={cerrando}
+                  disabled={cerrando || !tarifaCierre.puedeCerrar}
                   onClick={() => void confirmarCierre()}
                   className="rounded bg-amber-700 px-3 py-1.5 text-xs font-medium text-white disabled:opacity-50"
                 >
@@ -1754,6 +1781,7 @@ export default function PlanForm({
 
       <div className={soloNotas || bloqueado ? "pointer-events-none opacity-50" : ""}>
         <ClienteSearch
+          cargando={catalogosCargando}
           clientes={clientesCat}
           valueNombre={form.clienteNombre}
           valueId={form.clienteId}
@@ -1908,7 +1936,7 @@ export default function PlanForm({
           {opcionesVehiculoSolicitado(vehiculosSolicitables, {
             id: plan?.vehiculo_solicitado_perfil_id ?? null,
             nombre: plan?.vehiculo_solicitado_nombre ?? null,
-          }).map((o) => (
+          }, estadoCatalogos === "listo").map((o) => (
             <option key={o.id} value={o.id}>
               {o.etiqueta}
             </option>
@@ -1959,6 +1987,7 @@ export default function PlanForm({
               inputClassName={inputCls}
               onChange={(placa) => setForm((f) => ({ ...f, placa }))}
               ocupadas={ocupacionUnidades}
+              cargando={catalogosCargando}
             />
           </div>
           {/* PROGRAMACION-TC-CAJA-REMOLQUE-1 — TC / caja / remolque: recurso distinto de la
@@ -1971,6 +2000,7 @@ export default function PlanForm({
               inputClassName={inputCls}
               onChange={(tcPlaca) => setForm((f) => ({ ...f, tcPlaca }))}
               ocupadas={ocupacionTcs}
+              cargando={catalogosCargando}
               label="TC (buscar placa/marca/modelo)"
               ayuda="Opcional · solo TC clasificados en Flota"
               placeholderVacio="Sin TC registrados…"
@@ -1984,6 +2014,7 @@ export default function PlanForm({
               inputClassName={inputCls}
               onChange={({ empleadoId, nombre }) => setForm((f) => ({ ...f, pilotoEmpleadoId: empleadoId, pilotoNombre: nombre }))}
               ocupados={ocupacionPersonal}
+              cargando={catalogosCargando}
             />
           </div>
 
@@ -2134,6 +2165,7 @@ export default function PlanForm({
               value={motivoPreset}
               onChange={(e) => setMotivoPreset(e.target.value)}
             >
+              <option value="">{asignacionInicial ? `${MOTIVO_ASIGNACION_INICIAL} (primera asignación)` : "Selecciona un motivo…"}</option>
               {MOTIVOS_PRESET.map((m) => <option key={m} value={m}>{m}</option>)}
             </select>
           </label>
@@ -2612,16 +2644,18 @@ export default function PlanForm({
         </div>
       ) : null}
 
+      {catalogosCargando ? <p data-testid="catalogos-cargando" className="md:col-span-3 text-xs text-[var(--muted)]">{MSG_CATALOGOS_CARGANDO}</p> : null}
+      {estadoCatalogos === "error" ? <p data-testid="catalogos-error" className="md:col-span-3 text-sm text-amber-300">{MSG_CATALOGOS_ERROR}</p> : null}
       {error ? <p className="md:col-span-3 text-sm text-red-300">{error}</p> : null}
       {errores.length ? <div className="md:col-span-3"><ErroresFormulario errores={errores} /></div> : null}
       {msg ? <p className="md:col-span-3 text-sm text-emerald-300">{msg}</p> : null}
 
       <button
         type="submit"
-        disabled={saving || bloqueado}
+        disabled={saving || bloqueado || !puedeGuardarConCatalogos(estadoCatalogos)}
         className="md:col-span-3 rounded bg-[var(--accent)] px-3 py-1.5 text-sm text-white disabled:opacity-50"
       >
-        {saving ? "Guardando…" : esEdicion ? "Guardar cambios" : "Crear viaje"}
+        {saving ? "Guardando…" : catalogosCargando ? "Cargando catálogos…" : esEdicion ? "Guardar cambios" : "Crear viaje"}
       </button>
     </form>
   );

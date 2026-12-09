@@ -36,12 +36,19 @@ describe('API-01 static contract and exposure audit (not HTTP acceptance)', () =
             expect(text).not.toMatch(/PRICESMART_ENABLED|OrderApplication|m2m-security|http-transport|createIsolated|process\.env|mysql/);
           } else if (/^src\/app\/api\/empresas\/\[slug\]\/tms\/solicitudes-clientes\/pricesmart\/kpi\/route\.ts$/.test(path.replaceAll('\\','/'))) {
             // KPI (proyecto separado de la integración operativa): la ruta interna SOLO importa el punto de entrada de laboratorio de la capa KPI (que no toca runtime, transporte, M2M ni handlers).
-            expect(text.match(/from "[^"]*pricesmart[^"]*"/g) ?? []).toEqual(['from "@/lib/integrations/pricesmart/lab-demo/kpi-entry"']);
+            expect(text.match(/from "[^"]*pricesmart[^"]*"/g) ?? []).toEqual(['from "@/lib/integrations/pricesmart/kpi/kpi-entry"']);
             expect(text).not.toMatch(/PRICESMART_ENABLED|OrderApplication|m2m-security|http-transport|createIsolated|process\.env|mysql|export async function (POST|PUT|PATCH|DELETE)/);
           } else if (/^src\/app\/api\/empresas\/\[slug\]\/tms\/solicitudes-clientes\/pricesmart\//.test(path.replaceAll('\\','/'))) {
             // API-13: las dos rutas de Operaciones (lectura y «reconocer») solo importan la vista de laboratorio, que se niega a operar fuera del laboratorio ({enabled:false}).
             const imports = text.match(/from "[^"]*pricesmart[^"]*"/g) ?? [];
-            expect(imports).toEqual(['from "@/lib/integrations/pricesmart/lab-demo/ops-view"']);
+            expect(imports).toEqual(['from "@/lib/integrations/pricesmart/operacion/ops-view"']);
+            expect(text).not.toMatch(/PRICESMART_ENABLED|OrderApplication|m2m-security|http-transport|createIsolated|process\.env|mysql/);
+          } else if (/^src\/app\/api\/empresas\/\[slug\]\/tms\/solicitudes-clientes\/\[id\]\/(programar\/)?route(\.test)?\.ts$/.test(path.replaceAll('\\','/'))) {
+            // PS-H07/H08: las dos rutas genéricas de la solicitud (programar y PATCH rechazar) SOLO importan la vista de Operaciones, que se niega a operar fuera del laboratorio/sandbox verificado: la guarda de programación
+            // (cancelación pedida sin resolver) y la resolución al rechazar corren en el SERVIDOR, no solo en la interfaz.
+            // (sus pruebas pueden mencionar ese mismo módulo más de una vez: `vi.mock` + importación).
+            expect([...new Set(text.match(/from "[^"]*pricesmart[^"]*"/g) ?? [])]).toEqual(['from "@/lib/integrations/pricesmart/operacion/ops-view"']);
+            expect([...new Set(text.match(/["'`][^"'`]*integrations\/pricesmart[^"'`]*["'`]/g) ?? [])]).toEqual(['"@/lib/integrations/pricesmart/operacion/ops-view"']);
             expect(text).not.toMatch(/PRICESMART_ENABLED|OrderApplication|m2m-security|http-transport|createIsolated|process\.env|mysql/);
           } else if (path.replaceAll('\\','/') === 'src/app/api/admin/pricesmart/readiness/route.ts') {
             // API-15: diagnóstico administrativo de solo lectura; importa únicamente el módulo de diagnóstico (que no instala handlers ni toca datos).
@@ -49,7 +56,7 @@ describe('API-01 static contract and exposure audit (not HTTP acceptance)', () =
             expect(text).not.toMatch(/PRICESMART_ENABLED|OrderApplication|m2m-security|http-transport|createIsolated|process\.env|mysql|export async function (POST|PUT|PATCH|DELETE)/);
           } else if (path.replaceAll('\\','/') === 'src/instrumentation.ts') {
             // Arranque real del runtime de homologación (PR de cierre): ÚNICA mención permitida fuera del módulo, una importación diferida de `homologation/boot`, solo si el proceso se declara sandbox y pide un modo distinto de DISABLED.
-            expect(text.match(/integrations\/pricesmart[^"'`]*/g) ?? []).toEqual(['integrations/pricesmart/homologation/boot']);
+            expect(text.match(/integrations\/pricesmart[^"'`]*/g) ?? []).toEqual(['integrations/pricesmart/lab-registration', 'integrations/pricesmart/homologation/boot']);   // CIERRE-03 E6: además del arranque de homologación, el registro (solo funciones) de los ganchos de laboratorio
             expect(text).toMatch(/process\.env\.NOVALVION_ENV === "sandbox" && priceSmartMode && priceSmartMode !== "DISABLED"/); expect(text).not.toMatch(/PRICESMART_ENABLED|OrderApplication|lab-demo|labKey|PRICESMART_LAB/);
           } else expect(text).not.toMatch(/integrations\/pricesmart|PRICESMART_ENABLED|OrderApplication/);
         }

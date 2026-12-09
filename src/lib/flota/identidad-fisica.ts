@@ -63,7 +63,7 @@ async function vista(c:PoolConnection,ctx:ContextoFisico,id:number,lock=false) {
 }
 export async function consultarIdentidadFisica(ctx:ContextoFisico,id?:number) {
  const c=await getPool().getConnection();try{await esquema(c);await actor(c,ctx);if(id)return await vista(c,ctx,id);
- return rows(c,"SELECT f.id,f.placa_comparable,f.estado FROM flota_identidades_fisicas f JOIN flota_identidad_empresas e ON e.identidad_id=f.id WHERE e.empresa_id=? ORDER BY f.id DESC LIMIT 100",[ctx.empresaId]);}finally{c.release();}
+ return await rows(c,"SELECT f.id,f.placa_comparable,f.estado FROM flota_identidades_fisicas f JOIN flota_identidad_empresas e ON e.identidad_id=f.id WHERE e.empresa_id=? ORDER BY f.id DESC LIMIT 100",[ctx.empresaId]);}finally{c.release();}
 }
 export async function aprobarIdentidadFisica(ctx:ContextoFisico,op:{id:number;revision:string;evidencia:string}) {
  return transaccion(ctx,async c=>{

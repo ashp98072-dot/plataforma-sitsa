@@ -40,6 +40,8 @@ DIR_SCRIPT="$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")"
 . "$DIR_SCRIPT/versiones.env"
 
 ROOT=/opt/pricesmart-sandbox; APP=$ROOT/app; SBX=$ROOT/sandbox; HOSTDIR=$ROOT/host
+# CIERRE-02B: proceso de OPERACIONES (mismo artefacto $APP; su usuario, su raíz, su cuenta SQL y su puerto, solo loopback; nunca en nginx).
+SBX_OPS=$ROOT/operaciones; U_OPS=pricesmart-ops; G_CODIGO=pricesmart-codigo; OPS_PORT=3101
 ETC=/etc/pricesmart-sandbox; ESTADO=/var/lib/pricesmart-sandbox-instalador; BUILD=/var/lib/pricesmart-build
 RESPALDOS=/var/backups/pricesmart-sandbox; DATADIR=/var/lib/pricesmart-sandbox-mysql; LOGDB=/var/log/pricesmart-sandbox-mysql
 U_APP=pricesmart-sandbox; U_BUILD=pricesmart-build; U_EXPORT=pricesmart-export
@@ -47,6 +49,8 @@ ADMIN_DB=pricesmart_instalador; RESTAURADOR_DB=pricesmart_restaurador; APP_PORT=
 ACK_APROVISIONAR='CONFIRMO-APROVISIONAR-SANDBOX-HOMOLOGACION-AISLADO'
 FIREWALL_NFT=/etc/nftables.d/pricesmart-sandbox.nft
 MARCA_CUENTAS="$ESTADO/cuentas-desbloqueadas"; MARCA_RESTAURACION="$ESTADO/restauracion-en-curso"
+# CIERRE-02C: intención DURADERA de bloquear las cuentas de la app, el worker y Operaciones (se registra ANTES de tocarlas) e indicador PÚBLICO de restauración (de root; lo lee la app).
+MARCA_INTENCION="$ESTADO/cuentas-app-bloqueadas"; ESTADO_PUBLICO=/var/lib/pricesmart-sandbox-estado; INDICADOR="$ESTADO_PUBLICO/restauracion"
 # Exclusión mutua: instalación, respaldo, restauración y operaciones administrativas comparten UN cerrojo (flock). En /run: tras un reinicio nunca queda tomado.
 CERROJO=/run/lock/pricesmart-sandbox.lock
 # Contenido EXACTO de un respaldo (formato 2). Cualquier otro miembro, ruta o tipo de archivo se rechaza.
@@ -85,6 +89,140 @@ recuperar_cuentas() {
   log "AVISO: una ejecución anterior terminó con una cuenta administrativa desbloqueada; se vuelve a bloquear"
   mariadb_activa || systemctl start mariadb
   bloquear_cuentas || fallar "no se pudo volver a bloquear la cuenta administrativa de MariaDB: revisar de inmediato"
+}
+
+# ------------------------------------------------------------------------------------------------ CIERRE-02C: indicador de restauración y bloqueo de las cuentas de ejecución
+# La app NO puede leer el directorio privado (root 0700, que se MANTIENE). Root publica un indicador POSITIVO en un directorio propio (root:root 0755): `ESTADO=LIBRE|EN_CURSO` y
+# `GENERACION=<n>`. La fuente de verdad sigue siendo la marca privada de restauración; el indicador nunca es una entrada de la reconciliación (solo se reutiliza su generación).
+# Toda publicación es atómica (archivo temporal + rename) y DURADERA (fsync del archivo y del directorio) y se hace con el cerrojo tomado.
+cuentas_runtime() { printf '%s\n' "$SCHEMA" "$WORKER_DB" "$OPS_DB"; }
+# SOLO CI: PS_HOST_PUNTO_CORTE=<punto> simula un SIGKILL en ese punto EXACTO de `restaurar` (sin trampas de salida, como un corte real). Inerte si no se define.
+punto_corte() { if [[ "${PS_HOST_PUNTO_CORTE:-}" == "$1" ]]; then log "PRUEBA: corte abrupto en «$1»"; kill -9 $$; fi; return 0; }
+clave_cuenta() {   # contraseña real de cada cuenta de ejecución (solo para PROBAR que no puede conectarse mientras está bloqueada)
+  case "$1" in
+    "$SCHEMA") sed -n 's/^DB_PASSWORD=//p' "$ETC/secretos.env" ;;
+    "$WORKER_DB") cat "$ETC/worker.secret" ;;
+    "$OPS_DB") sed -n 's/^DB_PASSWORD=//p' "$ETC/operaciones-secretos.env" ;;
+  esac
+}
+sync_ruta() { sync -- "$@"; }
+marca_durable() { install -d -m 0700 "$ESTADO"; date -u +%FT%TZ > "$1"; sync_ruta "$1"; sync_ruta "$ESTADO"; }   # el directorio privado conserva 0700
+marca_retirar_durable() { rm -f -- "$1"; sync_ruta "$ESTADO"; }
+estado_privado_ok() { [[ ! -L "$ESTADO" && "$(stat -c '%a %U' "$ESTADO" 2>/dev/null)" == "700 root" ]]; }
+indicador_generacion() { local g=0 l=""; if [[ -f "$INDICADOR" && ! -L "$INDICADOR" ]]; then l=$(sed -n 's/^GENERACION=\([0-9]\{1,12\}\)$/\1/p' "$INDICADOR" | head -n1); [[ -n "$l" ]] && g=$l; fi; echo "$g"; }
+indicador_valido() {   # indicador_valido <LIBRE|EN_CURSO|ANY>: dueño, permisos, enlaces y formato EXACTO (las mismas reglas que el lector de la app)
+  local want=${1:-ANY} c nl re; nl=$'\n'; re="^ESTADO=(LIBRE|EN_CURSO)${nl}GENERACION=[0-9]{1,12}\$"
+  [[ ! -L "$ESTADO_PUBLICO" && ! -L "$INDICADOR" && -f "$INDICADOR" ]] || return 1
+  [[ "$(stat -c '%u %a' "$ESTADO_PUBLICO")" == "0 755" && "$(stat -c '%u %a %h' "$INDICADOR")" == "0 644 1" ]] || return 1
+  c=$(cat "$INDICADOR"); [[ "$c" =~ $re ]] || return 1
+  [[ "$want" == ANY || "$c" == "ESTADO=$want"$'\n'* ]]
+}
+publicar_indicador() {   # publicar_indicador <LIBRE|EN_CURSO>
+  local estado=$1 prev gen now tmp
+  [[ "$estado" == LIBRE || "$estado" == EN_CURSO ]] || fallar "estado de indicador inválido"
+  [[ ! -L "$ESTADO_PUBLICO" ]] || fallar "el directorio del indicador es un enlace simbólico"
+  install -d -o root -g root -m 0755 "$ESTADO_PUBLICO"
+  prev=$(indicador_generacion); now=$(date +%s); gen=$(( prev + 1 )); (( gen < now )) && gen=$now
+  tmp="$ESTADO_PUBLICO/.nuevo"; rm -f -- "$tmp"
+  ( umask 022; printf 'ESTADO=%s\nGENERACION=%s\n' "$estado" "$gen" > "$tmp" ); chown root:root "$tmp"; chmod 0644 "$tmp"
+  sync_ruta "$tmp"; mv -f -- "$tmp" "$INDICADOR"; sync_ruta "$ESTADO_PUBLICO"
+  indicador_valido "$estado" && [[ "$(indicador_generacion)" == "$gen" ]] || fallar "el indicador publicado no pasa la verificación"
+  log "indicador de restauración: $estado (generación $gen)"
+}
+# F717-01: el estado de una cuenta o de las sesiones tiene TRES valores y el tercero (fallo SQL, respuesta inesperada) NUNCA se lee como «desbloqueada»,
+# «ausente» ni «sin sesiones». Códigos: 0 = confirmado sí, 1 = confirmado no, 2 = DESCONOCIDO. Quien decide con ellos trata el 2 como incierto.
+cuenta_existe() {   # 0 = existe, 1 = ausente (confirmado por un COUNT exacto), 2 = desconocido
+  local out; out=$(sql_root -e "SELECT COUNT(*) FROM mysql.global_priv WHERE User='$1' AND Host='127.0.0.1'") || return 2
+  case "$out" in 0) return 1 ;; 1) return 0 ;; *) return 2 ;; esac
+}
+# F717-01B: la definición debe ser EXACTAMENTE la de la cuenta y el host pedidos y estar COMPLETA. Una sola línea que comience por CREATE USER `<cuenta>`@`127.0.0.1` (backticks exactos), seguida de fin de línea o de un espacio,
+# y cuyas cláusulas (tras quitar los literales entre comillas) sean todas conocidas, con las comillas balanceadas y sin terminar en una palabra que exige un complemento (p. ej. «ACCOUNT LO», «IDENTIFIED BY», una cadena sin cerrar).
+# Cualquier otra cosa (otra cuenta, otro host, truncada, varias líneas, vacía, comillas distintas) es DESCONOCIDA (2): se mantiene la denegación y no se retiran las marcas.
+definicion_usuario_completa() {   # <definición> <cuenta>; 0 = es la definición completa de `cuenta`@`127.0.0.1`
+  local out=$1 cab rest sin tok prev="" toks=()
+  cab="CREATE USER \`$2\`@\`127.0.0.1\`"
+  [[ -n "$out" && "$out" != *$'\n'* && "$out" != *$'\r'* ]] || return 1
+  [[ "$out" == "$cab" || "$out" == "$cab "* ]] || return 1
+  rest=${out#"$cab"}
+  sin=$(sed "s/'[^']*'/Q/g" <<< "$rest")
+  [[ "$sin" != *"'"* && "$sin" != *'`'* && "$sin" != *'"'* ]] || return 1
+  read -ra toks <<< "$sin"; for tok in "${toks[@]}"; do
+    case "$tok" in
+      IDENTIFIED|BY|PASSWORD|VIA|USING|OR|REQUIRE|NONE|SSL|X509|CIPHER|ISSUER|SUBJECT|AND|WITH|MAX_*|EXPIRE|NEVER|DEFAULT|INTERVAL|DAY|ACCOUNT|LOCK|UNLOCK|COMMENT|ATTRIBUTE|FAILED_LOGIN_ATTEMPTS|PASSWORD_LOCK_TIME|UNLIMITED|Q|[0-9]*) ;;
+      *) { [[ "$prev" == VIA || "$prev" == OR ]] && [[ "$tok" =~ ^[a-z0-9_]+$ ]]; } || return 1 ;;   # nombre de plugin de autenticación (solo tras VIA/OR)
+    esac
+    prev=$tok
+  done
+  case "$prev" in IDENTIFIED|BY|VIA|USING|OR|REQUIRE|WITH|ACCOUNT|EXPIRE|PASSWORD|INTERVAL|CIPHER|ISSUER|SUBJECT|AND|COMMENT|ATTRIBUTE) return 1 ;; esac   # termina en una palabra que exige un complemento: truncada
+  return 0
+}
+cuenta_bloqueada() {   # 0 = bloqueada, 1 = desbloqueada (definición EXACTA y completa de esa cuenta SIN ACCOUNT LOCK), 2 = desconocido (fallo o definición que no es, exactamente y completa, la de esa cuenta y host)
+  local out; out=$(sql_root -e "SHOW CREATE USER '$1'@'127.0.0.1'") || return 2
+  definicion_usuario_completa "$out" "$1" || return 2
+  if [[ " $out " == *" ACCOUNT LOCK "* ]]; then return 0; fi
+  return 1
+}
+cuenta_confirmada_desbloqueada() { local e=0 b=0; cuenta_existe "$1" || e=$?; [[ $e -eq 0 ]] || return 1; cuenta_bloqueada "$1" || b=$?; [[ $b -eq 1 ]]; }
+cuenta_confirmada_bloqueada() { local e=0 b=0; cuenta_existe "$1" || e=$?; [[ $e -eq 0 ]] || return 1; cuenta_bloqueada "$1" || b=$?; [[ $b -eq 0 ]]; }
+bloquear_cuentas_runtime() { local c; for c in $(cuentas_runtime); do cuenta_existe "$c" || return 1; sql_root -e "ALTER USER '$c'@'127.0.0.1' ACCOUNT LOCK" || return 1; cuenta_confirmada_bloqueada "$c" || return 1; done; }
+desbloquear_cuentas_runtime() { local c; for c in $(cuentas_runtime); do cuenta_existe "$c" || return 1; sql_root -e "ALTER USER '$c'@'127.0.0.1' ACCOUNT UNLOCK" || return 1; cuenta_confirmada_desbloqueada "$c" || return 1; done; }
+sesiones_runtime() {   # imprime los ID (uno por línea). Código 0 = consulta correcta (vacío = CERO sesiones); código 1 = fallo o respuesta inesperada (NO es «sin sesiones»)
+  local out id; out=$(sql_root -e "SELECT ID FROM information_schema.PROCESSLIST WHERE USER IN ('$SCHEMA','$WORKER_DB','$OPS_DB') AND COMMAND <> 'Killed'") || return 1
+  for id in $out; do [[ "$id" =~ ^[0-9]+$ ]] || return 1; done
+  printf '%s
+' $out
+}
+sin_sesiones_runtime() {   # cierra las sesiones que queden (una consulta en curso se revierte; un COMMIT ya iniciado termina atómicamente) y exige CERO CONFIRMADO
+  local id ids; ids=$(sesiones_runtime) || return 1
+  for id in $ids; do sql_root -e "KILL CONNECTION $id" 2>/dev/null || true; done
+  for _ in $(seq 1 "${PS_HOST_ESPERA_SESIONES_S:-30}"); do ids=$(sesiones_runtime) || return 1; [[ -z "$ids" ]] && return 0; sleep 1; done
+  ids=$(sesiones_runtime) || return 1; [[ -z "$ids" ]]
+}
+cuentas_inalcanzables() {   # PRUEBA REAL: cada cuenta intenta conectarse por TCP con su contraseña y debe ser rechazada POR ESTAR BLOQUEADA (no por otro motivo)
+  local c err
+  for c in $(cuentas_runtime); do
+    cuenta_bloqueada "$c" || return 1
+    if err=$(MYSQL_PWD="$(clave_cuenta "$c")" mariadb --protocol=tcp --host=127.0.0.1 --port="$DB_PORT" --user="$c" -e 'SELECT 1' 2>&1 >/dev/null); then return 1; fi
+    grep -qi 'account is locked' <<< "$err" || return 1
+  done
+}
+reconciliar_indicador() {   # con el cerrojo tomado. NUNCA publica LIBRE con una restauración incompleta ni con un estado inconsistente.
+  local motivo="" c locked=0
+  estado_privado_ok || motivo+="directorio-privado "
+  mariadb_activa || motivo+="mariadb-inactiva "
+  if [[ -z "$motivo" ]]; then
+    if [[ -e "$MARCA_RESTAURACION" ]]; then
+      publicar_indicador EN_CURSO
+      systemctl stop pricesmart-sandbox pricesmart-sandbox-ops 2>/dev/null || true   # restauración incompleta: ningún proceso debe seguir escribiendo
+      [[ -e "$MARCA_INTENCION" ]] && { bloquear_cuentas_runtime || fallar "restauración incompleta: no se pudieron bloquear las cuentas de ejecución"; }
+      log "restauración incompleta pendiente: indicador EN_CURSO; repetir «restaurar»"; return 0
+    fi
+    # F717-01: cada cuenta debe estar CONFIRMADA (existente y con estado de bloqueo leído). Ausente o desconocida = incierto: no se retira la intención ni se publica LIBRE.
+    local e b
+    for c in $(cuentas_runtime); do
+      e=0; cuenta_existe "$c" || e=$?
+      if [[ $e -eq 1 ]]; then motivo+="cuenta-ausente:$c "; continue; elif [[ $e -ne 0 ]]; then motivo+="cuenta-desconocida:$c "; continue; fi
+      b=0; cuenta_bloqueada "$c" || b=$?
+      if [[ $b -eq 0 ]]; then locked=1; elif [[ $b -ne 1 ]]; then motivo+="bloqueo-desconocido:$c "; fi
+    done
+    [[ -e "$MARCA_INTENCION" ]] && { [[ -n "$motivo" ]] || { [[ $locked -eq 0 ]] && marca_retirar_durable "$MARCA_INTENCION" || motivo+="intención-con-cuentas-bloqueadas "; }; }   # intención sin restauración: nunca se llegó a bloquear
+    [[ -z "$motivo" && $locked -eq 1 ]] && motivo+="cuentas-bloqueadas-sin-restauración "
+  fi
+  if [[ -n "$motivo" ]]; then indicador_valido EN_CURSO || publicar_indicador EN_CURSO || true; fallar "estado inconsistente ($motivo): indicador EN_CURSO, no se publica LIBRE"; fi
+  publicar_indicador LIBRE
+}
+indicador_coherente() {   # solo lectura (postcheck y monitoreo)
+  indicador_valido ANY || return 1
+  estado_privado_ok || return 1
+  if [[ -e "$MARCA_RESTAURACION" ]]; then indicador_valido EN_CURSO; return; fi
+  [[ ! -e "$MARCA_INTENCION" ]] && indicador_valido LIBRE || return 1
+  local c; for c in $(cuentas_runtime); do cuenta_confirmada_desbloqueada "$c" || return 1; done
+}
+durabilidad_mariadb() {   # configuración EFECTIVA del servidor: commit duradero y, si hay binlog, sync_binlog=1
+  local f dw lb sb fm; read -r f dw lb sb fm <<< "$(sql_root -e 'SELECT @@innodb_flush_log_at_trx_commit, @@innodb_doublewrite, @@log_bin, @@sync_binlog, @@innodb_flush_method')"
+  printf 'durabilidad: innodb_flush_log_at_trx_commit=%s innodb_doublewrite=%s log_bin=%s sync_binlog=%s innodb_flush_method=%s\n' "$f" "$dw" "$lb" "$sb" "$fm" >&2
+  [[ "$f" == 1 ]] || return 1; [[ "$dw" == 1 || "$dw" == ON || "$dw" == fast ]] || return 1
+  if [[ "$lb" == 1 ]]; then [[ "$sb" == 1 ]] || return 1; fi
 }
 LIMPIAR=(); REANUDAR_APP=0; TENGO_CERROJO=0
 al_salir() {   # trampa EXIT: nunca deja una cuenta desbloqueada, ni temporales con datos descifrados, ni la app detenida por un respaldo, aunque el script termine por error o señal
@@ -154,7 +292,7 @@ cargar_config() {
   [[ "$ALLOW" =~ ^[0-9a-fA-F:./,]+$ ]] || fallar "--allow inválido"
   [[ "$CLUB" =~ ^[A-Za-z0-9][A-Za-z0-9._:-]{0,63}$ ]] || fallar "--club inválido"
   if [[ $CI -eq 0 || $FIREWALL_REAL -eq 1 ]]; then [[ "$SSH_DESDE" =~ ^[0-9]{1,3}(\.[0-9]{1,3}){3}/[0-9]{1,2}$ ]] || fallar "--ssh-desde <cidr IPv4> es obligatorio (origen permitido para SSH)"; fi
-  SCHEMA="sandbox_api02_homolog_$N"; SANDBOX_ID="homolog-$N"
+  SCHEMA="sandbox_api02_homolog_$N"; SANDBOX_ID="homolog-$N"; WORKER_DB="sandbox_api02_homolog_w$N"; OPS_DB="sandbox_api02_homolog_o$N"
 }
 guardar_config() {
   install -d -m 0750 "$ETC"
@@ -293,7 +431,15 @@ fase_usuarios() {
   id "$U_APP" >/dev/null 2>&1 || useradd --system --gid "$U_APP" --home-dir /nonexistent --no-create-home --shell /usr/sbin/nologin "$U_APP"
   id "$U_BUILD" >/dev/null 2>&1 || useradd --system --user-group --home-dir "$BUILD" --create-home --shell /usr/sbin/nologin "$U_BUILD"
   getent group "$U_EXPORT" >/dev/null || groupadd --system "$U_EXPORT"
-  install -d -o root -g "$U_APP" -m 0750 "$ROOT" "$APP" "$SBX"
+  # CIERRE-02B: usuario propio del proceso de Operaciones y grupo SOLO de lectura del código (ambos procesos leen $APP; ninguno lee la raíz del otro).
+  getent group "$U_OPS" >/dev/null || groupadd --system "$U_OPS"
+  id "$U_OPS" >/dev/null 2>&1 || useradd --system --gid "$U_OPS" --home-dir /nonexistent --no-create-home --shell /usr/sbin/nologin "$U_OPS"
+  getent group "$G_CODIGO" >/dev/null || groupadd --system "$G_CODIGO"
+  usermod -aG "$G_CODIGO" "$U_APP"; usermod -aG "$G_CODIGO" "$U_OPS"
+  id -nG "$U_OPS" | tr ' ' '\n' | grep -qx "$U_APP" && fallar "el usuario de Operaciones no puede pertenecer al grupo de la aplicación M2M"
+  install -d -o root -g "$G_CODIGO" -m 0750 "$ROOT" "$APP"
+  install -d -o root -g "$U_APP" -m 0750 "$SBX"
+  install -d -o root -g "$U_OPS" -m 0750 "$SBX_OPS"; install -d -o "$U_OPS" -g "$U_OPS" -m 0700 "$SBX_OPS/uploads"
   install -d -o root -g root -m 0755 "$HOSTDIR"
   install -d -o "$U_APP" -g "$U_APP" -m 0700 "$SBX/uploads"
   install -d -o root -g root -m 0750 "$ETC"; install -d -o root -g root -m 0700 "$ETC/tls" "$ESTADO"
@@ -375,13 +521,13 @@ fase_app() {
 # dejar temporales de herramientas (p. ej. node_modules/.vite-temp, creado con permisos amplios: detectado en el CI del host).
 endurecer_app() {
   rm -rf "$APP/node_modules/.vite-temp" "$APP/node_modules/.cache"
-  chown -R root:"$U_APP" "$APP"; chmod -R u=rwX,g=rX,o= "$APP"
+  chown -R root:"$G_CODIGO" "$APP"; chmod -R u=rwX,g=rX,o= "$APP"   # CIERRE-02B: legible por ambos procesos (grupo de código), escribible por nadie
 }
 
 provision() {   # provision.mjs con un entorno MÍNIMO (sin marcas de producción ni de laboratorio)
   local cmd=$1; shift
   ( cd "$APP" && env -i PATH=/usr/bin:/bin HOME=/nonexistent PS_HOMOLOG_ADMIN_USER="$ADMIN_DB" PS_HOMOLOG_ADMIN_PASSWORD="$(cat "$ETC/instalador-admin.secret")" \
-      PS_HOMOLOG_PROVISION_ACK="$ACK_APROVISIONAR" PS_HOMOLOG_APP_PASSWORD="${PS_APP_PW:-}" PS_HOMOLOG_WORKER_PASSWORD="${PS_WORKER_PW:-}" PS_HOMOLOG_MONITOR_PASSWORD="${PS_MONITOR_PW:-}" \
+      PS_HOMOLOG_PROVISION_ACK="$ACK_APROVISIONAR" PS_HOMOLOG_APP_PASSWORD="${PS_APP_PW:-}" PS_HOMOLOG_WORKER_PASSWORD="${PS_WORKER_PW:-}" PS_HOMOLOG_MONITOR_PASSWORD="${PS_MONITOR_PW:-}" PS_HOMOLOG_OPS_PASSWORD="${PS_OPS_PW:-}" PS_HOMOLOG_CORTE_ACTUALIZACION="${PS_HOST_CORTE_ACTUALIZACION:-}" \
       /usr/bin/node scripts/ci/pricesmart-homologation/provision.mjs "$cmd" --n "$N" --db-port "$DB_PORT" "$@" )
 }
 estado_aprov() { provision status | /usr/bin/node -e "let s='';process.stdin.on('data',d=>s+=d).on('end',()=>console.log(JSON.parse(s).state))"; }
@@ -393,17 +539,30 @@ fase_aprovisionar() {
     chown root:"$U_APP" "$SBX/isolation.json"; chmod 0640 "$SBX/isolation.json"
   fi
   for s in worker monitor; do [[ -s "$ETC/$s.secret" ]] || { openssl rand -hex 24 > "$ETC/$s.secret"; chmod 0600 "$ETC/$s.secret"; }; done
-  PS_APP_PW=$(sed -n 's/^DB_PASSWORD=//p' "$ETC/secretos.env"); PS_WORKER_PW=$(cat "$ETC/worker.secret"); PS_MONITOR_PW=$(cat "$ETC/monitor.secret")
+  # CIERRE-02B: secretos y manifiesto PROPIOS del proceso de Operaciones (su contraseña SQL y un AUTH_SECRET distinto del proceso M2M).
+  if [[ ! -f "$ETC/operaciones-secretos.env" ]]; then
+    ( cd "$APP" && env -i PATH=/usr/bin:/bin HOME=/nonexistent /usr/bin/node scripts/ci/pricesmart-homologation/provision.mjs init-ops-secrets --n "$N" --root "$SBX_OPS" --out-env "$ETC/operaciones-secretos.env" --db-port "$DB_PORT" ) >/dev/null
+    chown root:"$U_OPS" "$SBX_OPS/isolation.json"; chmod 0640 "$SBX_OPS/isolation.json"; chown "$U_OPS:$U_OPS" "$SBX_OPS/uploads"; chmod 0700 "$SBX_OPS/uploads"
+  fi
+  PS_APP_PW=$(sed -n 's/^DB_PASSWORD=//p' "$ETC/secretos.env"); PS_WORKER_PW=$(cat "$ETC/worker.secret"); PS_MONITOR_PW=$(cat "$ETC/monitor.secret"); PS_OPS_PW=$(sed -n 's/^DB_PASSWORD=//p' "$ETC/operaciones-secretos.env")
   local st; st=$(con_admin_desbloqueada estado_aprov)
   log "estado del aprovisionamiento: $st"
   case "$st" in
-    COMPLETE) ;;
+    COMPLETE)
+      # Actualización desde una instalación de #709 (tres cuentas) o recuperación de una actualización interrumpida. NO se decide por «la cuenta existe»: upgrade-ops evalúa JUNTOS procedencia (account:ops),
+      # cuenta, CHECK del marcador y privilegios EFECTIVOS exactos, repara lo que falte y rechaza una cuenta sin procedencia. Es idempotente: sin nada que reparar devuelve ALREADY_UPGRADED.
+      local up est
+      up=$(con_admin_desbloqueada provision upgrade-ops) || fallar "upgrade-ops falló: la cuenta de Operaciones o el CHECK del marcador quedaron sin completar (se puede reintentar; una cuenta sin procedencia no se toca)"
+      est=$(printf '%s' "$up" | /usr/bin/node -e "let s='';process.stdin.on('data',d=>s+=d).on('end',()=>{const r=JSON.parse(s);console.log(r.state+' '+(r.reasons||[]).join(','))})") || fallar "respuesta ilegible de upgrade-ops"
+      if [[ "$est" == ALREADY_UPGRADED* ]]; then log "Operaciones: procedencia, cuenta, CHECK y privilegios efectivos verificados (sin cambios)"
+      else log "actualización: cuenta de Operaciones completada por upgrade-ops (${est#UPGRADED })"; fi ;;
     ABSENT) con_admin_desbloqueada provision apply --execute >/dev/null; con_admin_desbloqueada provision finalize --root "$SBX" --secrets-env "$ETC/secretos.env" >/dev/null ;;
     APPLIED) con_admin_desbloqueada provision finalize --root "$SBX" --secrets-env "$ETC/secretos.env" >/dev/null ;;
     *) fallar "aprovisionamiento en estado $st: requiere recuperación manual (ver docs: «Instalación incompleta»); no se destruye nada automáticamente" ;;
   esac
   st=$(con_admin_desbloqueada estado_aprov); [[ "$st" == COMPLETE ]] || fallar "el aprovisionamiento terminó en $st"
-  unset PS_APP_PW PS_WORKER_PW PS_MONITOR_PW
+  [[ "$(sql_root -e "SELECT COUNT(*) FROM mysql.user WHERE User = 'sandbox_api02_homolog_o$N' AND Host = '127.0.0.1'")" == 1 ]] || fallar "falta la cuenta SQL de Operaciones tras el aprovisionamiento o la actualización"
+  unset PS_APP_PW PS_WORKER_PW PS_MONITOR_PW PS_OPS_PW
   endurecer_app
 }
 
@@ -420,6 +579,15 @@ fase_entorno() {
   grep -q '^PRICESMART_RATIFIED_DECISIONS=$' "$tmp" || fallar "la plantilla declara decisiones ratificadas"
   if grep -vE '^#' "$tmp" | grep -q '<'; then fallar "quedan marcadores <...> sin reemplazar en runtime.env"; fi
   install -o root -g root -m 0600 "$tmp" "$ETC/runtime.env"; rm -f "$tmp"
+  # CIERRE-02B: entorno del proceso de Operaciones (0600 root; lo lee systemd). Sin variables del worker, del runtime habilitado ni del laboratorio.
+  local otmp; otmp=$(mktemp); local odb oauth oportal
+  odb=$(sed -n 's/^DB_PASSWORD=//p' "$ETC/operaciones-secretos.env"); oauth=$(sed -n 's/^AUTH_SECRET=//p' "$ETC/operaciones-secretos.env"); oportal=$(sed -n 's/^PORTAL_CREDENTIALS_KEY=//p' "$ETC/operaciones-secretos.env")
+  [[ "$oauth" != "$auth" ]] || fallar "el proceso de Operaciones debe tener un AUTH_SECRET distinto del proceso M2M"
+  awk -v dbpw="$odb" -v auth="$oauth" -v portal="$oportal" '
+    NR==1 && /^#/ { print "# PRICESMART CIERRE-02B — entorno del proceso de Operaciones generado por instalar.sh (0600 root). NO versionar ni copiar."; next }
+    /^DB_PASSWORD=/ { print "DB_PASSWORD=" dbpw; next } /^AUTH_SECRET=/ { print "AUTH_SECRET=" auth; next } /^PORTAL_CREDENTIALS_KEY=/ { print "PORTAL_CREDENTIALS_KEY=" portal; next } { print }' "$plan/operaciones.env.template" > "$otmp"
+  if grep -vE '^#' "$otmp" | grep -q '<'; then fallar "quedan marcadores <...> sin reemplazar en operaciones.env"; fi
+  install -o root -g root -m 0600 "$otmp" "$ETC/operaciones.env"; rm -f "$otmp"
   # Interruptor de emergencia: nace en OFF (el runtime solo opera con «ON» y además sigue en DISABLED).
   [[ -f "$SBX/killswitch" ]] || { echo OFF > "$SBX/killswitch"; chown root:"$U_APP" "$SBX/killswitch"; chmod 0640 "$SBX/killswitch"; }
 }
@@ -437,27 +605,35 @@ fase_servicios() {
   [[ -f "$MARCA_RESTAURACION" ]] && fallar "hay una restauración incompleta ($MARCA_RESTAURACION): ejecutar de nuevo «restaurar» antes de arrancar la aplicación"
   local plan=$ETC/plan
   install -m 0644 "$plan/pricesmart-sandbox.service" /etc/systemd/system/pricesmart-sandbox.service
+  install -m 0644 "$plan/pricesmart-sandbox-ops.service" /etc/systemd/system/pricesmart-sandbox-ops.service   # CIERRE-02B: proceso de Operaciones
   # systemd NO arranca la aplicación mientras exista la marca de restauración incompleta: lo evalúa en cada intento de arranque, también tras reiniciar el servidor.
   install -d -m 0755 /etc/systemd/system/pricesmart-sandbox.service.d
   printf '[Unit]\n# Lo instala instalar.sh: sin aplicación mientras haya una restauración incompleta (volver a ejecutar «restaurar»).\nConditionPathExists=!%s\n' "$MARCA_RESTAURACION" \
     > /etc/systemd/system/pricesmart-sandbox.service.d/10-restauracion-incompleta.conf
   chmod 0644 /etc/systemd/system/pricesmart-sandbox.service.d/10-restauracion-incompleta.conf
+  # CIERRE-02B: la misma condición para el proceso de Operaciones (tampoco arranca con una restauración incompleta).
+  install -d -m 0755 /etc/systemd/system/pricesmart-sandbox-ops.service.d
+  install -m 0644 /etc/systemd/system/pricesmart-sandbox.service.d/10-restauracion-incompleta.conf /etc/systemd/system/pricesmart-sandbox-ops.service.d/10-restauracion-incompleta.conf
   install -m 0644 "$plan/nginx-pricesmart-sandbox.conf" /etc/nginx/sites-available/pricesmart-sandbox.conf
   install -m 0644 "$plan/pricesmart-sandbox-proxy.conf" /etc/nginx/pricesmart-sandbox-proxy.conf
   ln -sfn /etc/nginx/sites-available/pricesmart-sandbox.conf /etc/nginx/sites-enabled/pricesmart-sandbox.conf
   # Solo se retira el sitio POR OMISIÓN del paquete (el preflight ya rechazó servidores con otros sitios): nunca un sitio ajeno.
   [[ -L /etc/nginx/sites-enabled/default && "$(readlink -f /etc/nginx/sites-enabled/default)" == /etc/nginx/sites-available/default ]] && rm -f /etc/nginx/sites-enabled/default
   nginx -t -q || fallar "configuración de nginx inválida"
-  for u in pricesmart-sandbox-respaldo.service pricesmart-sandbox-respaldo.timer pricesmart-sandbox-monitoreo.service pricesmart-sandbox-monitoreo.timer pricesmart-sandbox-cuentas.service; do
+  for u in pricesmart-sandbox-respaldo.service pricesmart-sandbox-respaldo.timer pricesmart-sandbox-monitoreo.service pricesmart-sandbox-monitoreo.timer pricesmart-sandbox-cuentas.service pricesmart-sandbox-indicador.service; do
     install -m 0644 "$HOSTDIR/systemd/$u" "/etc/systemd/system/$u"
   done
   systemctl daemon-reload
   systemctl enable --now nginx >/dev/null; systemctl reload nginx
   systemctl enable pricesmart-sandbox-cuentas.service >/dev/null
+  systemctl enable pricesmart-sandbox-indicador.service >/dev/null   # CIERRE-02C: reconcilia el indicador al arrancar (sin ExecStartPre: evita el interbloqueo con el cerrojo)
+  reconciliar_indicador   # ya con el cerrojo de esta operación (llamada directa, sin proceso hijo)
   systemctl enable pricesmart-sandbox >/dev/null; systemctl restart pricesmart-sandbox
+  systemctl enable pricesmart-sandbox-ops >/dev/null; systemctl restart pricesmart-sandbox-ops
   systemctl enable --now pricesmart-sandbox-monitoreo.timer >/dev/null
   if [[ -s "$ETC/respaldo.recipients" ]]; then systemctl enable --now pricesmart-sandbox-respaldo.timer >/dev/null; else log "AVISO: sin destinatario age (--respaldo-destinatario): respaldo automático NO activado"; fi
   for _ in $(seq 1 60); do curl -fsS -o /dev/null "http://127.0.0.1:$APP_PORT/login" 2>/dev/null && break; sleep 2; done
+  for _ in $(seq 1 60); do curl -fsS -o /dev/null "http://127.0.0.1:$OPS_PORT/login" 2>/dev/null && break; sleep 2; done
 }
 
 # Firewall: tabla PROPIA (inet pricesmart_sandbox) cargada por su PROPIA unidad (pricesmart-sandbox-firewall.service). No se usa nftables.service porque el
@@ -524,6 +700,18 @@ postcheck() {
   chk NODE_VERSION_FIJADA bash -c "[[ \"\$(/usr/bin/node --version)\" == '$PS_HOST_NODE_VERSION' ]]"
   chk SERVICIO_APP_ACTIVO systemctl is-active --quiet pricesmart-sandbox
   chk SERVICIO_APP_NO_ROOT bash -c "[[ \"\$(systemctl show -p User --value pricesmart-sandbox)\" == '$U_APP' ]]"
+  chk INDICADOR_RESTAURACION_COHERENTE indicador_coherente
+  chk DIRECTORIO_PRIVADO_0700 estado_privado_ok
+  chk INDICADOR_UNIDAD_HABILITADA systemctl is-enabled --quiet pricesmart-sandbox-indicador.service
+  chk MARIADB_DURABILIDAD durabilidad_mariadb
+  chk OPS_SERVICIO_ACTIVO systemctl is-active --quiet pricesmart-sandbox-ops
+  chk OPS_USUARIO_PROPIO bash -c "[[ \"\$(systemctl show -p User --value pricesmart-sandbox-ops)\" == '$U_OPS' ]] && ! id -nG '$U_OPS' | tr ' ' '\\n' | grep -qx '$U_APP'"
+  chk OPS_ROL_EN_LA_UNIDAD bash -c "systemctl show -p Environment --value pricesmart-sandbox-ops | tr ' ' '\\n' | grep -qx 'NOVALVION_PROCESS_ROLE=OPERACIONES'"
+  chk OPS_SOLO_LOOPBACK bash -c "ss -ltnH 'sport = :$OPS_PORT' | grep -q '127.0.0.1:$OPS_PORT' && ! ss -ltnH 'sport = :$OPS_PORT' | awk '{print \$4}' | grep -qv '^127.0.0.1:'"
+  chk OPS_SIN_API_M2M bash -c "[[ \"\$(curl -s -o /dev/null -w '%{http_code}' -X POST -H 'Content-Type: application/json' -d '{}' http://127.0.0.1:$OPS_PORT/api/integrations/pricesmart/v1/orders)\" == 404 ]]"
+  chk OPS_FUERA_DE_NGINX bash -c "! grep -q ':$OPS_PORT' /etc/nginx/sites-available/pricesmart-sandbox.conf"
+  chk OPS_ENTORNO_0600_ROOT bash -c "[[ \"\$(stat -c '%a %U' $ETC/operaciones.env)\" == '600 root' ]]"
+  chk M2M_SIN_IDENTIDADES bash -c "! mariadb --protocol=socket -uroot -N -e \"SHOW GRANTS FOR '$SCHEMA'@'127.0.0.1'\" | grep -qE '[.].?(usuarios|empresas|usuario_empresa|usuario_modulo).? TO '"
   chk APP_SOLO_LOOPBACK bash -c "ss -ltnH 'sport = :$APP_PORT' | grep -q '127.0.0.1:$APP_PORT' && ! ss -ltnH 'sport = :$APP_PORT' | awk '{print \$4}' | grep -qv '^127.0.0.1:'"
   chk RUNTIME_DISABLED_503 bash -c "curl -s -o /tmp/ps-resp.json -w '%{http_code}' -X POST -H 'Content-Type: application/json' -d '{}' http://127.0.0.1:$APP_PORT/api/integrations/pricesmart/v1/orders | grep -qx 503 && grep -q '\"code\":\"DISABLED\"' /tmp/ps-resp.json"
   chk ENTORNO_0600_ROOT bash -c "[[ \"\$(stat -c '%a %U' $ETC/runtime.env)\" == '600 root' ]]"
@@ -668,7 +856,7 @@ esperar_app() {
   return 1
 }
 
-privilegios_cuentas() { local c; for c in "$SCHEMA" "sandbox_api02_homolog_w$N" "sandbox_api02_homolog_m$N"; do sql_root -e "SHOW GRANTS FOR '$c'@'127.0.0.1'" | sort; done; }
+privilegios_cuentas() { local c; for c in "$SCHEMA" "sandbox_api02_homolog_w$N" "sandbox_api02_homolog_m$N" "sandbox_api02_homolog_o$N"; do sql_root -e "SHOW GRANTS FOR '$c'@'127.0.0.1'" | sort; done; }
 
 restaurar() {
   exige_root; cargar_config; leer_args_respaldo "$@"
@@ -677,8 +865,18 @@ restaurar() {
   preparar_respaldo "$ARCHIVO" "$IDENTIDAD" "$NUEVO" "$d"   # TODA la validación ocurre antes de detener nada
   local grants_antes; grants_antes=$(privilegios_cuentas)
   log "respaldo válido; deteniendo la aplicación y restaurando $SCHEMA y las cargas"
-  install -d -m 0700 "$ESTADO"; date -u +%FT%TZ > "$MARCA_RESTAURACION"
-  systemctl stop pricesmart-sandbox
+  # CIERRE-02C — orden (cada paso es DURADERO antes del siguiente): indicador EN_CURSO → intención de bloquear → marca de restauración → detener ambos procesos → bloquear las
+  # cuentas de la app, el worker y Operaciones → cero sesiones → PRUEBA de que ninguna puede conectarse. Nada de esto toca los permisos 0700 del directorio privado.
+  publicar_indicador EN_CURSO; punto_corte tras-en-curso
+  marca_durable "$MARCA_INTENCION"; punto_corte tras-intencion
+  marca_durable "$MARCA_RESTAURACION"; punto_corte tras-marca
+  systemctl stop pricesmart-sandbox pricesmart-sandbox-ops   # CIERRE-02B: ningún proceso escribe durante la importación
+  punto_corte tras-parada
+  bloquear_cuentas_runtime || fallar "no se pudieron bloquear las cuentas de ejecución (la marca de restauración incompleta permanece: volver a ejecutar «restaurar»)"
+  punto_corte tras-bloqueo
+  sin_sesiones_runtime || fallar "quedan sesiones de las cuentas de ejecución: no se importa nada (la marca de restauración incompleta permanece)"
+  cuentas_inalcanzables || fallar "una cuenta de ejecución PUDO conectarse estando bloqueada: no se importa nada (la marca de restauración incompleta permanece)"
+  punto_corte tras-verificacion
   # Base: cuenta de restauración (solo el esquema + SET USER), cliente en modo --sandbox (sin comandos de sistema ni de archivos), sobre el esquema explícito.
   # PS_HOST_PAUSA_RESTAURACION: SOLO para la prueba de interrupción del CI (pausa con la cuenta ya desbloqueada); inerte si no se define.
   restaurar_db() { if [[ "${PS_HOST_PAUSA_RESTAURACION:-}" =~ ^[0-9]{1,3}$ ]]; then sleep "$PS_HOST_PAUSA_RESTAURACION"; fi; MYSQL_PWD="$(cat "$ETC/restaurador.secret")" mariadb --sandbox --protocol=tcp --host=127.0.0.1 --port="$DB_PORT" --user="$RESTAURADOR_DB" --batch "$SCHEMA" < "$d/x/db.sql"; }
@@ -690,8 +888,18 @@ restaurar() {
   if [[ -s "$d/x/uploads.sha256" ]]; then ( cd "$d/cargas" && sha256sum -c --quiet "$d/x/uploads.sha256" ) || fallar "las cargas extraídas no coinciden con su manifiesto"; fi
   rsync -a --delete "$d/cargas/uploads/" "$SBX/uploads/"
   chown -R "$U_APP:$U_APP" "$SBX/uploads"; find "$SBX/uploads" -type d -exec chmod 0700 {} +; find "$SBX/uploads" -type f -exec chmod 0600 {} +
-  rm -f "$MARCA_RESTAURACION"
-  systemctl start pricesmart-sandbox
+  sync -f -- "$SBX/uploads"   # las cargas son duraderas ANTES de retirar la marca
+  punto_corte tras-importacion
+  # Tras la importación: las tres cuentas SIGUEN bloqueadas, sin sesiones y sin poder conectarse (nada pudo escribir durante la importación).
+  sin_sesiones_runtime || fallar "aparecieron sesiones de las cuentas de ejecución durante la importación: revisar (la marca permanece)"
+  cuentas_inalcanzables || fallar "las cuentas de ejecución dejaron de estar bloqueadas durante la importación: revisar (la marca permanece)"
+  desbloquear_cuentas_runtime || fallar "no se pudieron desbloquear las cuentas de ejecución (la marca permanece: volver a ejecutar «restaurar»)"
+  punto_corte tras-desbloqueo
+  marca_retirar_durable "$MARCA_INTENCION"; punto_corte tras-retirar-intencion
+  marca_retirar_durable "$MARCA_RESTAURACION"; punto_corte tras-retirar-marca
+  publicar_indicador LIBRE   # solo aquí: base, cargas y cuentas completas; nunca en una ruta de error
+  punto_corte tras-libre
+  systemctl start pricesmart-sandbox pricesmart-sandbox-ops
   esperar_app || fallar "la base y las cargas se restauraron, pero la aplicación NO respondió en ${PS_HOST_ESPERA_APP_S:-120} s: revisar «journalctl -u pricesmart-sandbox» y ejecutar postcheck antes de darla por recuperada"
   log "restauración terminada y aplicación disponible; ejecutar instalar.sh postcheck"
 }
@@ -720,7 +928,7 @@ dependencias() { exige_root; fase_paquetes; verificar_herramientas; }
 cmd=${1:-}; shift || true
 # Toman el cerrojo todas las operaciones que modifican el sandbox. NO lo toman: preflight, postcheck y verificar-respaldo (solo lectura) ni desbloquear-firewall,
 # que es la vía de EMERGENCIA desde la consola y debe funcionar aunque otra operación haya quedado colgada.
-case "$cmd" in instalar|estado|respaldo|restaurar|habilitar-exportacion|bloquear-admin|reactivar-firewall|dependencias) exige_root; tomar_cerrojo "$cmd" ;; esac
+case "$cmd" in instalar|estado|respaldo|restaurar|habilitar-exportacion|bloquear-admin|reactivar-firewall|dependencias|reconciliar-indicador) exige_root; tomar_cerrojo "$cmd" ;; esac
 case "$cmd" in
   preflight) leer_opciones "$@"; exige_root; cargar_config; preflight ;;
   instalar) leer_opciones "$@"; instalar ;;
@@ -734,5 +942,7 @@ case "$cmd" in
   desbloquear-firewall) desbloquear_firewall ;;
   reactivar-firewall) reactivar_firewall ;;
   dependencias) dependencias ;;
+  reconciliar-indicador) cargar_config; reconciliar_indicador ;;
+  indicador-coherente) exige_root; cargar_config; indicador_coherente ;;
   *) sed -n '2,35p' "$0" >&2; exit 2 ;;
 esac

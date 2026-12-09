@@ -51,6 +51,14 @@ export function perteneceAlTableroProgramacion(estado: string): boolean {
 }
 
 /**
+ * API-16 H23 — «En ruta» = el viaje sigue en camino. Un plan que conserva el estado «En ruta» pero YA tiene llegada registrada
+ * (`pendiente_cierre`) está esperando el cierre de Operaciones: se cuenta y filtra SOLO como «Pendiente de cierre», nunca en ambos.
+ */
+export function esEnRutaSinLlegada(p: { estado: string; pendiente_cierre?: number | boolean | null }): boolean {
+  return p.estado === "En ruta" && !p.pendiente_cierre;
+}
+
+/**
  * Operaciones → Programación — pantalla operativa principal para crear y
  * gestionar viajes (antes Fase P3, solo lectura).
  *
@@ -1068,7 +1076,7 @@ export function ProgramacionClient({ slug, hoy, planInicialId = null, rangoInici
       if (filtroRapido === "sin_unidad" && p.placa) return false;
       if (filtroRapido === "sin_auxiliares" && tieneAuxiliaresVista(p)) return false;
       if (filtroRapido === "Programado" && p.estado !== "Programado") return false;
-      if (filtroRapido === "En ruta" && p.estado !== "En ruta") return false;
+      if (filtroRapido === "En ruta" && !esEnRutaSinLlegada(p)) return false;
       // PendienteCierre: baseFiltroRapido ya ES la lista de pendientes.
       if (fPiloto && p.piloto !== fPiloto && p.pilotoExtraNombre !== fPiloto) return false;
       if (fUnidad && p.placa !== fUnidad) return false;
@@ -1081,7 +1089,7 @@ export function ProgramacionClient({ slug, hoy, planInicialId = null, rangoInici
     () => ({
       total: enRango.length,
       programados: enRango.filter((p) => p.estado === "Programado").length,
-      enRuta: enRango.filter((p) => p.estado === "En ruta").length,
+      enRuta: enRango.filter(esEnRutaSinLlegada).length,
       // OPS-2.1: cuenta real y completa (pendientesCierre), no acotada al
       // rango de fechas visible — antes podía mostrar menos de los que
       // en realidad hay pendientes.

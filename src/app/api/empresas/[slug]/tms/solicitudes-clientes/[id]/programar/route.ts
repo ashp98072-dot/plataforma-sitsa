@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import { z } from "zod";
 import { requireTenantProgramacion } from "@/lib/tenant";
 import { programarSolicitud } from "@/lib/tms/solicitudes-cliente-operaciones";
+import { crearGuardaProgramacionPriceSmart } from "@/lib/integrations/pricesmart/operacion/ops-view";
 
 type Ctx = { params: Promise<{ slug: string; id: string }> };
 
@@ -37,6 +38,8 @@ export async function POST(req: Request, ctx: Ctx) {
     parsed.data.version,
     guard.session.username,
     parsed.data.vehiculoSolicitadoPerfilId,
+    // PS-H07: una cancelación pedida por PriceSmart y sin resolver bloquea la programación en el SERVIDOR (dentro de la transacción); la interfaz solo lo anticipa.
+    await crearGuardaProgramacionPriceSmart(),
   );
   if (!r.ok) return NextResponse.json({ error: r.mensaje }, { status: r.status });
   return NextResponse.json({

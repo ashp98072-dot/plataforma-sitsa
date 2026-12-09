@@ -14,8 +14,11 @@ import cp from 'node:child_process';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { validateManifest, buildChildEnv, adminOptions, assertAdminOptions, pickPort, fail } from '../pricesmart-api06a/safety.mjs';
 import { inspectPort } from '../pricesmart-api06a/procinfo.mjs';
+import { acreditarDetencionApp, detenerApp, registrarHuella } from '../pricesmart-api06a/apagado-verificado.mjs';
 import { labDdlStatements, splitStatements } from '../pricesmart-api06a/ddl.mjs';
 import { securityDdlStatements, attestationDdlStatements } from '../pricesmart-api11/ddl.mjs';
+import { completarEsquemaOperativo } from './esquema-operativo.mjs';
+import { aplicar as aplicarPersonal, GEOCERCA_SINTETICA, planificar as planificarPersonal } from './personal-sintetico.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const repoRoot = path.resolve(here, '../../..');
@@ -75,6 +78,8 @@ async function prepare() {
   const state = readState(); const { m } = state;
   const read = (rel) => fs.readFileSync(path.join(repoRoot, rel), 'utf8');
   const c = await adminConn(m); await c.query(`USE \`${m.schema}\``);
+  // API-14 (PS-H09/H10/H11): esquema operativo completo (Viáticos y guardas de identidad física de Flota) con las MISMAS definiciones SQL del repositorio.
+  await completarEsquemaOperativo(async (q, params) => (await c.query(q, params))[0], repoRoot, { log: (...a) => console.log('[esquema]', ...a) });
   for (const sql of [...labDdlStatements(read('docs/integraciones/pricesmart/api01/staging.sql.in')), ...securityDdlStatements(read('docs/integraciones/pricesmart/api11/staging-security.sql.in')),
     ...api12DdlStatements(read('docs/integraciones/pricesmart/api12/staging-tms-link.sql.in')), ...api13DdlStatements(read('docs/integraciones/pricesmart/api13/staging-link-retry.sql.in'))]) await c.query(sql);
   // ---- datos FICTICIOS: 2 empresas, 1 cliente de servicio por empresa (usuario inactivo para el portal), alcances, catálogo M2M y mapeo.
@@ -85,6 +90,15 @@ async function prepare() {
   const demo = { empresas: {} };
   for (const [key, empresa] of [['a', empresa1], ['b', empresa2]]) {
     const cliente = await id("INSERT INTO tms_clientes (empresa_id, nombre) VALUES (?, 'PriceSmart (laboratorio)')", [empresa]);
+    // PS-H03/H04: catálogo FICTICIO de «Vehículo solicitado» (TIPO/categoría, no vehículo físico) de cada empresa, para que Operaciones pueda programar desde la interfaz. Solo datos del laboratorio.
+    for (const [codigo, nombre] of [['LAB_CAMION_2_5T', 'Camión 2.5 t (ficticio)'], ['LAB_CAMION_5T', 'Camión 5 t (ficticio)'], ['LAB_CABEZAL', 'Cabezal (ficticio)']]) {
+      await c.query("INSERT INTO tms_cotizacion_costeo_perfiles (empresa_id, codigo, nombre, dias_operacion_mes, vida_util_aceite_km, vida_util_llantas_km, rendimiento_km_galon) VALUES (?, ?, ?, 26, 5000, 50000, 10)", [empresa, codigo, nombre]);
+    }
+    // PS-H09: unidades FÍSICAS ficticias, válidas y disponibles (Flota + TMS), compatibles con los tipos solicitados. La identidad física no se simula ni se desactiva: son vehículos activos sin identidad propuesta.
+    for (const [placa, tipoUnidad, tipo] of [[`LAB-${key.toUpperCase()}-C25`, 'VEHICULO', 'Camión 2.5 t'], [`LAB-${key.toUpperCase()}-C5T`, 'VEHICULO', 'Camión 5 t'], [`LAB-${key.toUpperCase()}-CAB`, 'CABEZAL', 'Cabezal']]) {
+      const veh = await id("INSERT INTO flota_vehiculos (empresa_id, placa, marca, modelo, tipo_unidad, estado, activo) VALUES (?, ?, 'Marca ficticia', 'Modelo ficticio', ?, 'Activo', 1)", [empresa, placa, tipoUnidad]);
+      await c.query("INSERT INTO tms_unidades (empresa_id, placa, tipo, marca, modelo, flota_vehiculo_id) VALUES (?, ?, ?, 'Marca ficticia', 'Modelo ficticio', ?)", [empresa, placa, tipo, veh]);
+    }
     const h = inactiveHash();
     const usuario = await id("INSERT INTO tms_cliente_usuarios (empresa_id, cliente_id, nombre, email, password_hash, salt, activo, debe_cambiar_password) VALUES (?, ?, 'Integración PriceSmart (laboratorio)', ?, ?, ?, 0, 1)", [empresa, cliente, `integracion-${key}@lab.invalid`, h.hash, h.salt]);
     await c.query("INSERT INTO ps_api01_scopes (environment, tenant_id, client_id, integration_id) VALUES (_binary'sandbox', ?, 1, ?)", [empresa, Buffer.from(LAB_INTEGRATION)]);
@@ -131,7 +145,7 @@ async function prepare() {
   const next = cp.spawn(process.execPath, [path.join(repoRoot, 'node_modules', 'next', 'dist', 'bin', 'next'), 'dev', '--webpack', '--hostname', '127.0.0.1', '--port', String(port)], {
     cwd: repoRoot, env, windowsHide: true, detached: true, stdio: ['ignore', log, log] });
   fs.closeSync(log); next.unref();
-  state.app = { pid: next.pid, port }; state.demo = demo; writeState(state);
+  state.app = { pid: next.pid, port }; state.demo = demo; state.ident = { ...(state.ident ?? {}), app: await registrarHuella(next.pid) }; writeState(state);   // PS-H13: huella de la app
   const baseUrl = `http://127.0.0.1:${port}`;
   for (let i = 0; i < 240; i++) { try { const r = await fetch(`${baseUrl}/portal/login`, { redirect: 'manual' }); if (r.status < 500) break; } catch { /* aún no */ } await new Promise((r) => setTimeout(r, 1000)); }
   // Entorno de Postman (con la clave del run) en %TEMP%, fuera del repositorio.
@@ -147,7 +161,11 @@ async function prepare() {
 async function restartApp() {
   const state = readState(); const { m } = state;
   const workerMs = Number(process.argv.find((a) => a.startsWith('--worker-ms='))?.split('=')[1] ?? 0);
-  if (state.app?.pid) cp.spawnSync('taskkill', ['/PID', String(state.app.pid), '/T', '/F'], { windowsHide: true });
+  const previa = detenerApp(state); if (!previa.detenida && previa.accion !== 'ya ausente' && previa.accion !== 'sin app') console.log(`[PS-H13] app anterior: ${previa.accion}`);   // solo se detiene un PID demostrado como la app del laboratorio
+  // H29: NO se arranca otro servidor si no se acredita que el anterior ya no existe (proceso, descendientes y puerto); dos apps a la vez duplicarían pools y conexiones. Falla cerrado y no modifica `state.json`.
+  const acredita = await acreditarDetencionApp(state, previa);
+  if (!acredita.ok) fail(`restart-app NO arrancó otra app: ${acredita.motivo}. La base y el estado siguen intactos; no se detuvo ni se inició nada más. Revise a mano el proceso anterior (PID ${state.app?.pid ?? '?'}, puerto ${state.app?.port ?? '?'}) y repita.`);
+  console.log(`[H29] app anterior acreditada como detenida: ${acredita.evidencia}`);
   const port = pickPort(() => crypto.randomInt(0, 2 ** 31 - 1), (p) => inspectPort(p).state !== 'free');
   const env = buildChildEnv(m, process.env, { NODE_ENV: 'development' });
   delete env.PS06A_APP_PASSWORD; delete env.PS06A_WORKER_PASSWORD;
@@ -158,7 +176,7 @@ async function restartApp() {
   const next = cp.spawn(process.execPath, [path.join(repoRoot, 'node_modules', 'next', 'dist', 'bin', 'next'), 'dev', '--webpack', '--hostname', '127.0.0.1', '--port', String(port)], {
     cwd: repoRoot, env, windowsHide: true, detached: true, stdio: ['ignore', log, log] });
   fs.closeSync(log); next.unref();
-  state.app = { pid: next.pid, port }; writeState(state);
+  state.app = { pid: next.pid, port }; state.ident = { ...(state.ident ?? {}), app: await registrarHuella(next.pid) }; writeState(state);
   const baseUrl = `http://127.0.0.1:${port}`;
   for (let i = 0; i < 240; i++) { try { const r = await fetch(`${baseUrl}/portal/login`, { redirect: 'manual' }); if (r.status < 500) break; } catch { /* aún no */ } await new Promise((r) => setTimeout(r, 1000)); }
   // El primer acceso a la ruta instala la composición (y arranca el trabajador): se dispara una solicitud sin credenciales.
@@ -372,6 +390,21 @@ function postman() {
   console.log([r.stdout ?? '', r.stderr ?? ''].join('\n').split('\n').filter((l) => l.trim()).slice(-60).join('\n')); process.exitCode = r.status === 0 ? 0 : 1;
 }
 
+/**
+ * API-15 §4: agrega personal SINTÉTICO (pilotos/auxiliares con acceso al portal del piloto) al laboratorio EXISTENTE, sin tocar órdenes, solicitudes ni al personal actual (solo INSERT, idempotente, una transacción).
+ *   node scripts/ci/pricesmart-demo/demo.mjs add-personal [--empresa=a|b] [--pilotos=3] [--auxiliares=3] [--geocerca]   (--geocerca agrega además una ubicación de marcaje SINTÉTICA para probar «llegada»)
+ * Imprime UNA línea JSON con las credenciales sintéticas generadas (existen solo mientras viva este laboratorio).
+ */
+async function addPersonal() {
+  const state = readState(); const { m } = state; const arg = (n, d) => process.argv.find((a) => a.startsWith(`--${n}=`))?.split('=')[1] ?? d;
+  if (!state.demo?.empresas) fail('Este laboratorio no tiene los datos de demostración (ejecuta prepare antes).');
+  const clave = arg('empresa', 'a'); const empresa = state.demo.empresas[clave]; if (!empresa) fail('--empresa debe ser a o b.');
+  const plan = planificarPersonal({ pilotos: Number(arg('pilotos', 3)), auxiliares: Number(arg('auxiliares', 3)) });
+  const c = await adminConn(m); await c.query(`USE \`${m.schema}\``);
+  try { const r = await aplicarPersonal(c, { empresaId: Number(empresa.empresaId), plan, geocerca: process.argv.includes('--geocerca') ? GEOCERCA_SINTETICA : null }); console.log(JSON.stringify({ empresa: empresa.slug, portal: `http://127.0.0.1:${state.app?.port ?? '?'}/portal/login`, ...r })); }
+  finally { await c.end(); }
+}
+
 function down() {
   const r = cp.spawnSync(process.execPath, [harness, 'down', ...process.argv.slice(3)], { cwd: repoRoot, windowsHide: true, encoding: 'utf8' });
   console.log(r.stdout ?? '', r.stderr ?? '');
@@ -379,7 +412,7 @@ function down() {
 
 const [cmd] = process.argv.slice(2);
 if (process.argv[1] && pathToFileURL(path.resolve(process.argv[1])).href === import.meta.url) {
-  const run = { up, prepare, 'prepare-homologation': prepareHomologation, 'rehearse-homologation': rehearseHomologation, 'restart-app': restartApp, e2e: async () => e2e(), postman: async () => postman(), down: async () => down() }[cmd];
-  if (!run) { console.error('Uso: up | prepare | prepare-homologation | rehearse-homologation | restart-app [--worker-ms=N] | e2e | postman | down [--keep-evidence=<dir>]'); process.exitCode = 2; }
+  const run = { up, prepare, 'add-personal': addPersonal, 'prepare-homologation': prepareHomologation, 'rehearse-homologation': rehearseHomologation, 'restart-app': restartApp, e2e: async () => e2e(), postman: async () => postman(), down: async () => down() }[cmd];
+  if (!run) { console.error('Uso: up | prepare | add-personal [--empresa=a|b] [--pilotos=N] [--auxiliares=N] [--geocerca] | prepare-homologation | rehearse-homologation | restart-app [--worker-ms=N] | e2e | postman | down [--keep-evidence=<dir>]'); process.exitCode = 2; }
   else run().catch((e) => { console.error(e.message); if (e.diagnostic) console.error(JSON.stringify(e.diagnostic).slice(0, 4000)); process.exitCode = 1; });
 }
