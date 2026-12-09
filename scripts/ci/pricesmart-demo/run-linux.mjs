@@ -466,7 +466,7 @@ async function bootstrapDb(m) {
 
 /** Ejecuta Vitest (hijo) con un entorno construido desde cero; la salida va directa al registro de CI. */
 function vitest(config, files, env, extra = []) {
-  const r = cp.spawnSync(process.execPath, [path.join(repoRoot, 'node_modules', 'vitest', 'vitest.mjs'), 'run', '--config', config, ...extra, ...files], { cwd: repoRoot, env, stdio: 'inherit', timeout: 40 * 60 * 1000 });
+  const r = cp.spawnSync(process.execPath, [path.join(repoRoot, 'node_modules', 'vitest', 'vitest.mjs'), 'run', '--config', config, ...extra, ...files], { cwd: repoRoot, env, stdio: 'inherit', timeout: Math.max(1, Number(process.env.PS_E2E_TIMEOUT_MIN ?? 40)) * 60 * 1000 });   // por defecto 40 min; las corridas de capacidad lo amplían (API-18C: una corrida larga fue cortada por este límite)
   return r.status ?? 1;
 }
 
