@@ -13,6 +13,11 @@ export type StoredOrder = {
 export type Audit = { operation: 'RECEIVE' | 'REPLAY' | 'READ' | 'CANCEL' | 'CANCEL_REPLAY'; result: 'CREATED' | 'REPLAYED' | 'FOUND' | 'REQUESTED'; orderId: string; correlationId: string };
 export type Event = { orderId: string; version: number; type: 'RECEIVED' | 'CANCELLATION_REQUESTED'; reason: CancellationInput['reason'] | null; correlationId: string };
 export class UniqueOrderCollision extends Error { constructor() { super('UNIQUE_ORDER'); } }
+/** API-18D: ¿el repositorio indica que la transacción revirtió por contención del motor y SOLO una transacción NUEVA puede repetirla? Nunca es verdadero para un COMMIT de resultado incierto ni para ER_LOCK_WAIT_TIMEOUT (ya esperó). */
+export const isReplayableContention = (error: unknown): boolean => {
+  const e = error as { code?: unknown; driverCode?: unknown } | null | undefined;
+  return e?.code === 'RETRYABLE' && (e.driverCode === 'ER_CHECKREAD' || e.driverCode === 'ER_LOCK_DEADLOCK');
+};
 export interface Transaction {
   // Scope fixed by repository before callback. Every query uses ALL Scope fields.
   insert(order: StoredOrder): Promise<void>;

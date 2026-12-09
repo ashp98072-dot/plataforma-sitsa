@@ -13,6 +13,9 @@ on:
     paths:
       - 'scripts/ci/pricesmart-demo/capacidad.plan.json'
       - 'scripts/ci/pricesmart-demo/capacidad*.mjs'
+      - 'scripts/ci/pricesmart-demo/capacidad*.ts'
+      - 'scripts/ci/pricesmart-demo/run-linux.mjs'
+      - 'src/lib/integrations/pricesmart/tms-link/**'
       - 'scripts/ci/pricesmart-demo/capacidad.e2e.ts'
       - 'scripts/ci/pricesmart-demo/rb7-causa.e2e.ts'
       - '.github/workflows/pricesmart-capacidad.yml'
@@ -31,10 +34,34 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  capacidad:
-    name: Capacidad preliminar + MariaDB 11.8.9
+  # API-18D: cada trabajo del plan se repite en jobs INDEPENDIENTES y acotados (matriz); ninguna ejecución concentra todas las repeticiones ni supera el límite de CI. Un fallo no cancela a los demás (se evalúan por separado).
+  plan:
+    name: Plan (validado)
     runs-on: ubuntu-24.04
-    timeout-minutes: 170
+    timeout-minutes: 5
+    outputs:
+      matriz: ${{ steps.m.outputs.matriz }}
+    steps:
+      - uses: actions/checkout@v4.2.2
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4.4.0
+        with:
+          node-version: '22'
+      - id: m
+        run: node scripts/ci/pricesmart-demo/capacidad-plan.mjs --matriz
+
+  capacidad:
+    name: ${{ matrix.id }}
+    needs: plan
+    runs-on: ubuntu-24.04
+    timeout-minutes: ${{ matrix.timeout }}
+    strategy:
+      fail-fast: false
+      max-parallel: 3
+      matrix: ${{ fromJSON(needs.plan.outputs.matriz) }}
+    env:
+      PS_TRABAJO: ${{ matrix.trabajo }}
     steps:
       - uses: actions/checkout@v4.2.2
         with:
@@ -75,7 +102,7 @@ jobs:
         run: node scripts/ci/pricesmart-demo/capacidad-plan.mjs
 
       - name: Pruebas estáticas del verificador de evidencia
-        run: npx vitest run --config scripts/ci/pricesmart-demo/vitest.static.config.mts capacidad-verificar
+        run: npx vitest run --config scripts/ci/pricesmart-demo/vitest.static.config.mts capacidad
 
       - name: Carga escalonada (generador de lazo abierto, sin reintentos automáticos)
         env:
@@ -96,7 +123,7 @@ jobs:
         if: always() && env.PS_PLAN_CAPACIDAD == 'si'
         uses: actions/upload-artifact@v4.6.2
         with:
-          name: pricesmart-capacidad-resultados
+          name: pricesmart-capacidad-resultados-${{ matrix.id }}
           path: ps-capacidad/
           if-no-files-found: error
           retention-days: 30
@@ -105,7 +132,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4.6.2
         with:
-          name: pricesmart-capacidad-registros
+          name: pricesmart-capacidad-registros-${{ matrix.id }}
           path: ps-logs/
           if-no-files-found: warn
           retention-days: 14

@@ -95,9 +95,9 @@ describe('MariaDB adapter protocol (doubles, not real transactions)', () => {
     const f = fixture(); f.fault('COMMIT'); await expect(f.repo().runAtomic(scope, tx => tx.insert(order))).rejects.toThrow('COMMIT_UNKNOWN');
     expect(f.conn.rollback).toHaveBeenCalledOnce(); expect(f.conn.destroy).toHaveBeenCalledOnce(); expect(f.pool.getConnection).toHaveBeenCalledOnce();
   });
-  it.each(['ER_LOCK_DEADLOCK','ER_LOCK_WAIT_TIMEOUT'])('makes %s retryable only through a new transaction', async code => {
+  it.each(['ER_LOCK_DEADLOCK','ER_LOCK_WAIT_TIMEOUT','ER_CHECKREAD'])('makes %s retryable only through a new transaction', async code => {
     const f = fixture(); f.fault('INSERT', { code }); const repo = f.repo();
-    await expect(repo.runAtomic(scope, tx => tx.insert(order))).rejects.toThrow('RETRYABLE'); f.fault('');
+    await expect(repo.runAtomic(scope, tx => tx.insert(order))).rejects.toMatchObject({ code: 'RETRYABLE', driverCode: code }); f.fault('');
     await repo.runAtomic(scope, tx => tx.insert(order)); expect(f.pool.getConnection).toHaveBeenCalledTimes(2); expect(f.conn.beginTransaction).toHaveBeenCalledTimes(2);
   });
   it('updates only the expected version and rejects zero affected rows', async () => {
@@ -150,5 +150,13 @@ describe('MariaDB adapter protocol (doubles, not real transactions)', () => {
   it('does not allow transaction use after callback completion', async () => {
     const f = fixture(); let escaped!: Transaction; await f.repo().runAtomic(scope, async tx => { escaped = tx; });
     await expect(escaped.findForUpdate('Order-A')).rejects.toThrow('UNAVAILABLE');
+  });
+  it('API-18D: ER_CHECKREAD deja un diagnóstico SEGURO (código, sin mensaje del motor) y un COMMIT incierto NUNCA es retryable', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    const f = fixture(); f.fault('INSERT', Object.assign(new Error('SQL SECRET valores'), { code: 'ER_CHECKREAD' }));
+    await expect(f.repo().runAtomic(scope, tx => tx.insert(order))).rejects.toMatchObject({ code: 'RETRYABLE', driverCode: 'ER_CHECKREAD' });
+    const salida = warn.mock.calls.map((c) => String(c[0])).join('\n'); expect(salida).toContain('ER_CHECKREAD'); expect(salida).not.toMatch(/SECRET|valores/);
+    const g = fixture(); g.fault('COMMIT', Object.assign(new Error('x'), { code: 'ER_CHECKREAD' }));
+    await expect(g.repo().runAtomic(scope, async () => undefined)).rejects.toMatchObject({ code: 'COMMIT_UNKNOWN' });
   });
 });

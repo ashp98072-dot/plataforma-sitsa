@@ -8,7 +8,7 @@ import { mariaDbOrderRepository } from "../../../src/lib/integrations/pricesmart
 import { labContract } from "../../../src/lib/integrations/pricesmart/lab-demo/contract";
 import { labCipher } from "../../../src/lib/integrations/pricesmart/lab-demo/lab-crypto";
 import { createTmsLinker, claimMarker } from "../../../src/lib/integrations/pricesmart/tms-link/tms-link";
-import { createLinkRetry, type RetryPolicy } from "../../../src/lib/integrations/pricesmart/tms-link/link-retry";
+import { createLinkRetry, type LinkDiagnostic, type RetryPolicy } from "../../../src/lib/integrations/pricesmart/tms-link/link-retry";
 import { INTEGRATION, API, BASE, cancel, connect, empresas, get, labKey, labOrder, post, scopeFull, uid, type Key, type Row } from "./e2e-support";
 
 let ctx: Awaited<ReturnType<typeof connect>>;
@@ -260,5 +260,27 @@ describe("API-13 reintentos de vinculación y trazabilidad", () => {
     await expect(dup).rejects.toMatchObject({ errno: 1062 });   // ya existe el FINISHED del intento 1
     const badStart = ctx.db.query("INSERT INTO ps_api13_link_attempts (environment, tenant_id, client_id, integration_id, order_id, attempt_no, event, worker_id, outcome, recorded_at) SELECT environment, tenant_id, client_id, integration_id, order_id, 9, 'STARTED', 'x', 'LINKED', UTC_TIMESTAMP(6) FROM ps_api13_link_jobs WHERE external_order_id = ? AND tenant_id = ?", [Buffer.from(id), empresas.a.empresaId]);
     await expect(badStart).rejects.toMatchObject({ errno: 4025 });   // CHECK: un STARTED no puede traer resultado
+  });
+
+  // API-18D (D): causa de las órdenes PENDING que deja la vía rápida. Un fallo de la BD DESPUÉS de vincular y ANTES del cierre del intento (p. ej. desbordamiento de la cola del pool bajo ráfaga) dejaba el trabajo PENDING con el lease vigente
+  // y sin resultado; ahora el fallo queda registrado con un diagnóstico seguro (sin identificador real ni mensaje crudo), NO se oculta (el error se propaga) y otro trabajador lo cierra al vencer el lease sin duplicar la solicitud.
+  it("API13.18 fallo de la BD tras vincular y antes de cerrar el intento: queda PENDING con lease y diagnóstico seguro (no oculto); al vencer el lease otro trabajador lo cierra sin duplicar", async () => {
+    const id = uid(); await unlinked("d", id); await due(id);
+    let usado = false; const flaky = new Proxy(pool, { get(t, p) { const v = Reflect.get(t, p, t); if (p !== "execute") return typeof v === "function" ? v.bind(t) : v;
+      return async (sql: unknown, ...a: unknown[]) => { if (!usado && typeof sql === "string" && /UPDATE\s+\S*ps_api13_link_jobs\S*\s+SET status=/i.test(sql)) { usado = true; throw new Error("Queue limit reached."); } return (v as (...x: unknown[]) => unknown).call(t, sql, ...a); }; } }) as typeof pool;
+    const diag: LinkDiagnostic[] = [];
+    const w1 = createLinkRetry({ pool: flaky, schema, linker: createTmsLinker({ pool, schema, repository }), policy: { baseDelayMs: 0, maxAttempts: 6, leaseMs: 60000 }, diagnostic: (d) => diag.push(d) });
+    await expect(w1.runOnce("w1-falla-al-cerrar", 1)).rejects.toThrow("Queue limit reached.");   // el error NO se oculta
+    expect(diag).toHaveLength(1); expect(diag[0]).toMatchObject({ event: "link-failure", phase: "close", cause: "POOL_QUEUE_LIMIT", attempt: 1 });
+    expect(JSON.stringify(diag)).not.toContain(id);
+    expect(await solicitudes(id)).toHaveLength(1);   // la vinculación SÍ ocurrió (atómica); lo que faltó fue el cierre del intento
+    const atascado = (await rows("SELECT status, attempts, lease_until IS NOT NULL AS con_lease, last_outcome FROM ps_api13_link_jobs WHERE external_order_id = ?", [Buffer.from(id)]))[0];
+    expect(atascado).toMatchObject({ status: "PENDING", attempts: 1 }); expect(Number(atascado.con_lease)).toBe(1); expect(atascado.last_outcome).toBeNull();   // el estado observado en la auditoría: PENDING sin resultado
+    expect((await eventsOf(id, empresas.a.empresaId, 3)).map((e) => `${e.attempt_no}:${e.event}`)).toEqual(["1:STARTED"]);
+    expect(await worker().claim(1, { scope: scopeFull("d"), externalOrderId: id })).toHaveLength(0);   // lease vigente: nadie lo toma todavía
+    await ctx.db.query("UPDATE ps_api13_link_jobs SET lease_until = DATE_SUB(UTC_TIMESTAMP(6), INTERVAL 1 SECOND) WHERE external_order_id = ?", [Buffer.from(id)]);   // lo que ocurre solo al pasar leaseMs (120 s por omisión)
+    expect(mine(await worker().runOnce("w2-recupera"), id)).toMatchObject([{ attemptNo: 2, status: "DONE" }]);
+    expect(await solicitudes(id)).toHaveLength(1);   // idempotente: sigue UNA solicitud
+    expect((await jobsOf(id))[0]).toMatchObject({ status: "DONE", attempts: 2 });
   });
 });

@@ -46,12 +46,30 @@ function transient(outcome: string, detail: string | null, attemptNo: number, po
     : { status: 'PENDING', outcome, detail, delayMs: backoffMs(policy, attemptNo) };
 }
 
+/**
+ * API-18D — diagnóstico SEGURO y estructurado de los fallos de la vía rápida y del trabajador. Antes un error entre el reclamo y el cierre del intento se perdía (el trabajador hacía `.catch(() => undefined)`):
+ * la orden quedaba PENDING con el lease vigente y nadie sabía por qué. Solo se registra la FASE, una causa SEGURA (código MariaDB, errno, o la etiqueta POOL_QUEUE_LIMIT / nombre del error), el número de intento
+ * y un identificador de la orden DERIVADO (SHA-256 truncado): nunca el mensaje crudo del error (puede contener SQL o valores), el cuerpo, credenciales, datos personales ni el identificador real de la orden.
+ * Observar no oculta nada: el error se vuelve a lanzar tal cual.
+ */
+export type LinkPhase = 'enqueue' | 'claim' | 'attempt-started' | 'link' | 'close' | 'attempt-finished' | 'worker-cycle';
+export type LinkDiagnostic = { event: 'link-failure'; phase: LinkPhase; cause: string; attempt?: number; order?: string; worker?: string };
+export type LinkDiagnosticSink = (d: LinkDiagnostic) => void;
+export { safeCause, opaqueOrder } from '../safe-diagnostic';
+import { safeCause, opaqueOrder, warnDiagnostic } from '../safe-diagnostic';
+export const consoleDiagnostic: LinkDiagnosticSink = (d) => warnDiagnostic('pricesmart-link', d);
+
 export type AttemptSummary = { externalOrderId: string; attemptNo: number; outcome: string; status: JobStatus | 'LEASE_LOST' };
 
-export function createLinkRetry(deps: { pool: Pool; schema: string; linker: { link(scope: Scope, externalOrderId: string): Promise<LinkResult> }; policy?: Partial<RetryPolicy> }) {
+export function createLinkRetry(deps: { pool: Pool; schema: string; linker: { link(scope: Scope, externalOrderId: string): Promise<LinkResult> }; policy?: Partial<RetryPolicy>; diagnostic?: LinkDiagnosticSink }) {
   const { pool, schema, linker } = deps;
   if (!/^sandbox_api02_[a-z0-9_]+$/.test(schema)) throw new Error('esquema inválido');
   const policy: RetryPolicy = { ...DEFAULT_RETRY_POLICY, ...deps.policy };
+  const sink = deps.diagnostic ?? consoleDiagnostic;
+  /** Observa un paso: si falla, deja un diagnóstico seguro y RELANZA el mismo error. */
+  async function observed<T>(phase: LinkPhase, ctx: { attempt?: number; order?: string; worker?: string }, fn: () => Promise<T>): Promise<T> {
+    try { return await fn(); } catch (error) { sink({ event: 'link-failure', phase, cause: safeCause(error), ...ctx }); throw error; }
+  }
   const q = (table: string) => `\`${schema}\`.\`${table}\``;
   const J = q('ps_api13_link_jobs'); const A = q('ps_api13_link_attempts'); const O = q('ps_api01_orders'); const L = q('ps_api12_tms_links'); const M = q('ps_api12_tms_mapping');
   const scopeOf = (r: RowDataPacket): Scope => ({ environment: Buffer.from(r.environment).toString() as 'sandbox', tenantId: Number(r.tenant_id), clientId: Number(r.client_id), integrationId: Buffer.from(r.integration_id).toString() });
@@ -107,49 +125,52 @@ export function createLinkRetry(deps: { pool: Pool; schema: string; linker: { li
     const event = (name: 'STARTED' | 'FINISHED', outcome: string | null, detail: string | null) => pool.execute(
       `INSERT INTO ${A} (environment, tenant_id, client_id, integration_id, order_id, attempt_no, event, worker_id, outcome, detail, recorded_at) VALUES (?,?,?,?,?,?,?,?,?,?,UTC_TIMESTAMP(6))`,
       [...k, job.attemptNo, name, workerId.slice(0, 40), outcome, detail]);
-    await event('STARTED', null, null);
+    const dctx = { attempt: job.attemptNo, order: opaqueOrder(job.externalOrderId), worker: workerId.slice(0, 40) };
+    await observed('attempt-started', dctx, () => event('STARTED', null, null));
     let verdict: Classified;
     try {
       const [st] = await pool.execute<RowDataPacket[]>(`SELECT o.state, (SELECT COUNT(*) FROM ${L} l WHERE l.environment=o.environment AND l.tenant_id=o.tenant_id AND l.client_id=o.client_id AND l.integration_id=o.integration_id AND l.order_id=o.id AND l.solicitud_id IS NOT NULL) AS linked
         FROM ${O} o WHERE o.environment=? AND o.tenant_id=? AND o.client_id=? AND o.integration_id=? AND o.id=?`, k);
       if (st.length === 1 && text(st[0].state) !== 'RECEIVED' && Number(st[0].linked) === 0) verdict = { status: 'BLOCKED', outcome: 'ORDER_NOT_ELIGIBLE', detail: 'la orden ya no está en estado RECEIVED y no tiene vínculo', delayMs: 0 };   // p. ej. cancelada antes de vincular: no se crea solicitud
       else verdict = classify(await linker.link(job.scope, job.externalOrderId), job.attemptNo, policy);
-    } catch (thrown) { verdict = classify({ thrown }, job.attemptNo, policy); }
+    } catch (thrown) { sink({ event: 'link-failure', phase: 'link', cause: safeCause(thrown), ...dctx }); verdict = classify({ thrown }, job.attemptNo, policy); }
     // Cierre con fencing: solo quien conserva el lease de ESTE intento puede cerrar el trabajo.
-    const [fin] = await pool.execute<ResultSetHeader>(
+    const [fin] = await observed('close', dctx, () => pool.execute<ResultSetHeader>(
       `UPDATE ${J} SET status=?, next_attempt_at=DATE_ADD(UTC_TIMESTAMP(6), INTERVAL ? MICROSECOND), lease_owner=NULL, lease_until=NULL, last_outcome=?, last_detail=?, updated_at=UTC_TIMESTAMP(6),
               empresa_id=COALESCE(empresa_id, (SELECT m.empresa_id FROM ${M} m WHERE m.environment=${J}.environment AND m.tenant_id=${J}.tenant_id AND m.client_id=${J}.client_id AND m.integration_id=${J}.integration_id))
         WHERE environment=? AND tenant_id=? AND client_id=? AND integration_id=? AND order_id=? AND lease_owner=? AND attempts=?`,
-      [verdict.status, verdict.delayMs * 1000, verdict.outcome, verdict.detail, ...k, job.lease, job.attemptNo]);
+      [verdict.status, verdict.delayMs * 1000, verdict.outcome, verdict.detail, ...k, job.lease, job.attemptNo]));
     const lost = fin.affectedRows !== 1;
-    await event('FINISHED', lost ? 'LEASE_LOST' : verdict.outcome, lost ? 'otro trabajador asumió la orden' : verdict.detail);   // evento nuevo e inmutable; nunca se actualiza el de inicio
+    await observed('attempt-finished', dctx, () => event('FINISHED', lost ? 'LEASE_LOST' : verdict.outcome, lost ? 'otro trabajador asumió la orden' : verdict.detail));   // evento nuevo e inmutable; nunca se actualiza el de inicio
     return { externalOrderId: job.externalOrderId, attemptNo: job.attemptNo, outcome: lost ? 'LEASE_LOST' : verdict.outcome, status: lost ? 'LEASE_LOST' : verdict.status };
   }
 
   /** Un ciclo de trabajo: barrido + reclamo + proceso secuencial. Seguro de ejecutar desde varios procesos a la vez. */
   async function runOnce(workerId: string, limit = policy.batch): Promise<AttemptSummary[]> {
-    await sweep(limit * 5);
+    const dctx = { worker: workerId };
+    await observed('enqueue', dctx, () => sweep(limit * 5));
     const out: AttemptSummary[] = [];
-    for (const job of await claim(limit)) out.push(await process(job, workerId));
+    for (const job of await observed('claim', dctx, () => claim(limit))) out.push(await process(job, workerId));
     return out;
   }
   /** Intento inmediato de UNA orden (vía rápida tras recibirla): encola y la procesa si nadie más la tiene. Si falla, el trabajo queda para el trabajador. */
   async function attemptNow(scope: Scope, externalOrderId: string, workerId = 'inline'): Promise<AttemptSummary[]> {
-    await enqueue(scope, externalOrderId);
+    const dctx = { order: opaqueOrder(externalOrderId), worker: workerId };
+    await observed('enqueue', dctx, () => enqueue(scope, externalOrderId));
     const out: AttemptSummary[] = [];
-    for (const job of await claim(1, { scope, externalOrderId })) out.push(await process(job, workerId));
+    for (const job of await observed('claim', dctx, () => claim(1, { scope, externalOrderId }))) out.push(await process(job, workerId));
     return out;
   }
   return { enqueue, sweep, claim, runOnce, attemptNow, policy };
 }
 
 /** Arranca (una sola vez por proceso) un trabajador periódico. Solo se usa en la composición de laboratorio y SOLO si el entorno lo pide explícitamente. */
-export function startLinkWorker(retry: { runOnce(workerId: string): Promise<AttemptSummary[]> }, everyMs: number): void {
+export function startLinkWorker(retry: { runOnce(workerId: string): Promise<AttemptSummary[]> }, everyMs: number, sink: LinkDiagnosticSink = consoleDiagnostic): void {
   const KEY = Symbol.for('novalvion.pricesmart.linkworker');
   const store = globalThis as unknown as Record<symbol, ReturnType<typeof setInterval> | undefined>;
   if (store[KEY] || !Number.isSafeInteger(everyMs) || everyMs < 1000) return;
   const workerId = `w${randomBytes(6).toString('hex')}`; let running = false;
-  const timer = setInterval(() => { if (running) return; running = true; retry.runOnce(workerId).catch(() => undefined).finally(() => { running = false; }); }, everyMs);
+  const timer = setInterval(() => { if (running) return; running = true; retry.runOnce(workerId).catch((error) => sink({ event: 'link-failure', phase: 'worker-cycle', cause: safeCause(error), worker: workerId })).finally(() => { running = false; }); }, everyMs);
   timer.unref();
   store[KEY] = timer;
 }
