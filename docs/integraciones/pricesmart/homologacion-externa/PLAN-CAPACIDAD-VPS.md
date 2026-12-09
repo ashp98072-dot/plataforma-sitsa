@@ -1,6 +1,6 @@
 # Plan de pruebas de capacidad y dimensionamiento del futuro VPS (hipotético)
 
-Estado: **PREPARADO y AUTORIZADO (API-18B); las primeras mediciones preliminares se publican aparte (`ps-capacidad/resultados.json` del workflow) y se resumen al final de este documento.** Los escenarios son **hipotéticos**: PriceSmart **no ha confirmado** ningún volumen real de órdenes. Ninguna cifra que salga de estas pruebas se presenta como volumen real ni como compromiso de capacidad. Objetivo: aportar evidencia para decidir si Hostinger KVM 4 (4 vCPU, 16 GB de RAM) basta o si hace falta otra configuración. Sin contratación, sin despliegue, sin SQL productivo. Los umbrales y la mezcla son **objetivos internos de ingeniería autorizados por el propietario, no compromisos contractuales de PriceSmart**.
+Estado: **MEDICIONES PRELIMINARES EJECUTADAS (API-18C) en GitHub Actions con `next dev` (§7). No certifican Hostinger KVM 4 ni son volumen real de PriceSmart. No son «aprobado para producción».** Los escenarios son **hipotéticos**: PriceSmart **no ha confirmado** ningún volumen real de órdenes. Ninguna cifra que salga de estas pruebas se presenta como volumen real ni como compromiso de capacidad. Objetivo: aportar evidencia para decidir si Hostinger KVM 4 (4 vCPU, 16 GB de RAM) basta o si hace falta otra configuración. Sin contratación, sin despliegue, sin SQL productivo. Los umbrales y la mezcla son **objetivos internos de ingeniería autorizados por el propietario, no compromisos contractuales de PriceSmart**.
 
 ## 1. Escenarios (órdenes activas simultáneamente en el sistema)
 100 · 500 · 1 000 · 5 000 · 10 000. «Activa» = orden recibida y no terminada (estados `RECEIVED`…`IN_TRANSIT` del contrato recibido). La mezcla de tráfico por escenario también es una **suposición** a ratificar: p. ej. 1 `POST` por orden nueva, N `GET` de estado por orden activa por intervalo de consulta de PriceSmart (frecuencia **sin confirmar**), algunas cancelaciones, reenvíos idénticos (idempotencia).
@@ -41,3 +41,48 @@ Workflow **«Capacidad PriceSmart (preliminar, GitHub Actions)»** (`.github/wor
 
 ## 6. Criterio de lectura
 La conclusión sobre KVM 4 no puede darse con estos datos: son del servidor de desarrollo, en un runner compartido y con una mezcla hipotética. Se informará, por escenario, qué umbrales se cumplieron o no **en esas condiciones**, nunca «soporta N órdenes de PriceSmart».
+
+## 7. Resultados preliminares (API-18C) — SERVIDOR DE DESARROLLO, runner compartido, mezcla hipotética
+**Condiciones:** `next dev` (no producción) + MariaDB 11.8.9 + generador en el mismo runner de GitHub Actions (ubuntu-24.04); datos sintéticos; trabajador de reintentos de la vinculación activo (1 000 ms, como el consumidor del runtime); cuota de laboratorio subida solo en el laboratorio; mezcla 90/7/2/1; 300 s estables por escalón tras 30 s de calentamiento y con 60 s de enfriamiento; **1 repetición** por escenario (las 3 repeticiones no se ejecutaron: 5 escenarios × 3 escalones × 3 repeticiones superan 6 h de CI; se pueden pedir cambiando `repeticiones` en el plan). La escalera se **detuvo en 10 rps** en todos los escenarios (regla de saturación), así que **20 y 50 rps NO se midieron**.
+
+**Corridas (SHA completo del commit ejecutado; workflow «Capacidad PriceSmart (preliminar, GitHub Actions)», rama temporal de pruebas, sin fusionar el PR #718):**
+| Serie | Run | SHA |
+|---|---|---|
+| 100, 500 y 1 000 órdenes | 48340075919 | `59cd4bdcd3746244e1c674b812d013f5c4ecaff9` |
+| 5 000 y 10 000 órdenes | 48340068234 | `423c3715fe63485033fd1335f37330c38a9ec001` |
+| Diagnóstico de ráfaga (80 simultáneas) | 48340130709 | `7346324b9834671f57903ad1889d67bfd9ff635d` |
+| Series anteriores SIN trabajador (referencia; mismas latencias; 1 orden quedó `PENDING`, ver §8) | 48313050294, 48316955635, 48324866928, 48333646548 | `f1d3c597…`, `66d64797…`, `efa6d4b8…`, `9360ab63…` |
+Artefactos de cada corrida: `pricesmart-capacidad-resultados` (resultados.json con histogramas por escalón y resumen.md; el resumen también está en el «Summary» del job) y `pricesmart-capacidad-registros` (registros del servidor tachados).
+
+**Tabla (por escalón; «cumple» evalúa los umbrales de §3):**
+| Órdenes | rps | GET p95 ms | POST p95 ms | p99 ms | CPU sist. % | RAM sist. % | app CPU % | app RSS MB | BD CPU % | conex. pico | 5xx sostenido | 5xx ráfaga | cola vinc. | cumple |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| 100 | 1 | 53.7 | 147 | 112.2 | 12 | 16 | 9 | 1488 | 1 | 10 | 0 | 0/10 | 0 | sí |
+| 100 | 5 | 50.8 | 56 | 84 | 31 | 18 | 19 | 1878 | 3 | 5 | 0 | 0/50 | 0 | sí |
+| 100 | 10 | 71.6 | 85.7 | 259.7 | 44 | 22 | 38 | 2637 | 7 | 15 | 0 | 35/100 | 0 | NO (ráfaga) |
+| 500 | 1 | 59.5 | 45.6 | 88.5 | 12 | 22 | 6 | 2129 | 1 | 3 | 0 | 0/10 | 0 | sí |
+| 500 | 5 | 56.6 | 59 | 111 | 32 | 22 | 20 | 2202 | 4 | 15 | 0 | 0/50 | 0 | sí |
+| 500 | 10 | 71.5 | 82.1 | 182 | 44 | 22 | 37 | 2206 | 7 | 15 | 0 | 35/100 | 0 | NO (ráfaga) |
+| 1000 | 1 | 60.7 | 56.4 | 108.2 | 12 | 22 | 6 | 2115 | 1 | 11 | 0 | 0/10 | 0 | sí |
+| 1000 | 5 | 61.2 | 73.9 | 109.4 | 33 | 22 | 20 | 2200 | 5 | 3 | 0 | 0/50 | 0 | sí |
+| 1000 | 10 | 72.8 | 82.9 | 188 | 43 | 23 | 39 | 2205 | 8 | 15 | 0 | 35/100 | 0 | NO (ráfaga) |
+| 5000 | 1 | 101.3 | 114.1 | 172.4 | 19 | 22 | 10 | 3032 | 3 | 3 | 0 | 0/10 | 0 | sí |
+| 5000 | 5 | 95.4 | 118.4 | 132.2 | 37 | 21 | 27 | 2175 | 9 | 15 | 0 | 0/50 | 0 | sí |
+| 5000 | 10 | 143.5 | 210.1 | 1690.8 | 53 | 24 | 53 | 2956 | 16 | 15 | 0 | 35/100 | 0 | NO (ráfaga) |
+| 10000 | 1 | 130.2 | 136.4 | 145.1 | 20 | 23 | 8 | 2392 | 7 | 4 | 0 | 0/10 | 0 | sí |
+| 10000 | 5 | 115.2 | 132.2 | 155.3 | 39 | 24 | 28 | 2421 | 16 | 15 | 0 | 0/50 | 0 | sí |
+| 10000 | 10 | 188.8 | 274.7 | 433.3 | 60 | 24 | 54 | 2490 | 47 | 15 | 0 | 36/100 | 0 | NO (ráfaga) |
+
+**Lectura:**
+- **Régimen sostenido (1, 5 y 10 rps):** todos los escalones cumplen latencia (GET p95 ≤ 189 ms, POST p95 ≤ 275 ms, p99 ≤ 1 691 ms), CPU del sistema (≤ 60 %), RAM (≤ 24 %), pool (≤ 15) y **cero 5xx sostenidos**, hasta 10 000 órdenes activas. La latencia crece con el volumen de órdenes (GET p95 a 1 rps: ~54 ms con 100 órdenes y ~130 ms con 10 000).
+- **Ráfaga concentrada (único incumplimiento, en TODOS los escenarios a 10 rps):** con 100 `GET` simultáneos, **35 responden 503** (36 en un caso) y los 65 restantes 200. El patrón se repitió en todas las corridas (35 rechazos; 36 en una). **Causa (confirmada por diagnóstico):** el pool de conexiones compartido (`src/lib/db.ts`: `connectionLimit` 15 + `queueLimit` 50) admite 65 operaciones simultáneas; el resto se rechaza con un 503 controlado y sin escribir nada (100 − 65 = 35). Con ráfaga de 80 se obtuvieron 16 rechazos (80 − 64: una conexión la usa el trabajador de reintentos). **No es un HTTP 500 ni una pérdida de datos**, pero incumple «cero errores de saturación» y por eso se detuvo el incremento. Subir `queueLimit`/`connectionLimit` o aplicar espera en el cliente es una **decisión de diseño** (afecta a todo el portal y a la base de datos): no se modificó.
+- **Integridad (todas las corridas con trabajador):** 0 órdenes perdidas, 0 duplicadas, 0 sin vincular sin explicación; cola de vinculación 0 al final de cada escalón; el trabajo de vinculación necesitó como máximo 2 intentos; los reenvíos idempotentes (2 % de la mezcla) respondieron 202 sin duplicar nada. **Recuperación:** tras la carga, GET p95 ≤ 743 ms y las conexiones vuelven a 3–15.
+- **Almacenamiento:** ~5–15 KB por orden (cifra gruesa por el tamaño de página de InnoDB; mejor estimación con 10 000 órdenes: ~4,7–6 KB).
+- **Memoria de la app:** 1,5–3,2 GB de RSS (incluye el compilador de `next dev`; no extrapolable a producción).
+- **Ilustrativo, no concluyente:** el consumo de CPU/RAM y el pool a 10 rps con 10 000 órdenes (CPU 60 %, BD 47 %) muestran que el siguiente cuello al subir la tasa sería la CPU, pero **no se midió** más allá de 10 rps.
+
+## 8. Hallazgos abiertos de la medición
+1. **503 por ráfaga > 65 consultas simultáneas** (arriba): decisión pendiente del propietario (pool/cola, límites del cliente, o aceptar el 503 reintentable).
+2. **Una orden aceptada quedó `PENDING` sin vincular** (1 de 1 379 con 1 000 órdenes; 1 de 10 329 con 10 000) **solo cuando la app de capacidad no tenía el trabajador de reintentos**. Explicación consistente con el código: la vía rápida `attemptNow` puede fallar bajo carga y deja el trabajo para el trabajador (comentario de `lab-demo/composition.ts`). Con el trabajador activo (series con SHA `59cd4bd…`/`423c371…`): 0 sin vincular. **No se identificó la causa exacta del fallo de `attemptNow`** (el servidor no registra el error); conviene confirmar que el runtime de homologación mantiene su consumidor activo, y no depender solo de la vía rápida.
+3. La escalera de 20 y 50 rps y las 3 repeticiones **no se ejecutaron** (regla de saturación y tiempo). Pedirlas requiere una decisión: seguir subiendo con las ráfagas evaluadas por separado del régimen sostenido.
+4. **Producción:** sin cifras de `next build` + `next start` (§4.1).
