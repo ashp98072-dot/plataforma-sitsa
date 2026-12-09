@@ -2,7 +2,7 @@
   "files": [
     "capacidad"
   ],
-  "escenarios": "500,1000",
+  "escenarios": "1000,5000,10000",
   "escalones": "1,5,10",
   "segundos": 300,
   "calentamiento": 30,
