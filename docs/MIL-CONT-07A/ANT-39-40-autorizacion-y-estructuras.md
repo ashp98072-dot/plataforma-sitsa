@@ -12,6 +12,7 @@ El permiso de Operaciones, Programación, TMS o Reportes no acredita autorizaci�
 | `tms/reportes/viajes/export/route.ts` | En laboratorio rechaza filtros financieros y vistas distintas de diario; diario utiliza columnas operativas. | Examinar Excel y PDF y todos los filtros; probar denegaciones e inferencias. |
 | `tms/reportes/viajes/finanzas/route.ts`, `src/lib/tms/finanzas-viajes.ts`, `src/lib/facturacion/anticipos-lab.ts` | Ruta exclusiva de laboratorio; toma empresa y actor de la sesión y verifica permiso CxC y autorización fiscal en transacción. El identificador de entidad recibido se valida contra esa autorización. | Acreditar por API real empresa, entidad, revocación, detalle, totales y ambos formatos con MariaDB; verificar concurrencia. |
 | `tms/planes/route.ts` | GET heredado bloqueado en laboratorio. | Auditar las demás operaciones, expedientes, facturas vinculadas y programación; no retirar la contención. |
+| `tms/planes/[id]/reporte-pdf`, `resumen-liquidacion`, `cargos` y `liquidacion` | Sus lecturas devuelven 403 en laboratorio antes de consultar el viaje: el expediente imprime factura, saldo y tarifa; las otras lecturas incluyen importes o snapshots. | La contención no acredita autorización por entidad; comprobar las demás rutas y mutaciones. |
 | `tms/planes/candidatos-cierre/route.ts`, `cerrar-masivo-periodo/route.ts` | En laboratorio rechazan los dos filtros de estado financiero identificados. | Revisar inferencias por otros filtros, contadores y caminos de cierre. |
 | Otros endpoints heredados de facturación, cobro, reportes y cierre | Inventario incompleto. | Identificar llamadas y consumidores, comprobar ámbito y bloquear las rutas inseguras dentro del alcance de laboratorio. |
 
@@ -34,3 +35,12 @@ Un campo superior permitido puede contener objetos completos con datos financier
 La evidencia y las limitaciones previas están en `continuidad-funcional-07a3b19.md`, `continuidad-funcional-07a3b20.md`, `demo-financiera-tms15.md` y `demo-financiera-tms19.md`. Los ensayos unitarios existentes usan dobles y no sustituyen actores y MariaDB reales. Los intentos de Vitest de esta sesión no produjeron salida y se interrumpieron: no se atribuye éxito a esas ejecuciones.
 
 Faltan el inventario completo de rutas, las correcciones justificadas, la matriz ejecutada con actores y entidades, las pruebas de inyección en todas las estructuras y formatos, evidencia visual y resultados CI del SHA final. Conservar DEMO-TMS15 y DEMO-TMS19. No cerrar ninguno de los dos hallazgos hasta cumplir sus criterios.
+
+En Windows, si `node_modules` es una unión a un directorio fuera del espacio
+de trabajo, el cargador predeterminado de Vite puede fallar con `EPERM` al
+crear `node_modules/.vite-temp`. Sin cambiar permisos, ejecutar por ejemplo
+`node node_modules/vitest/vitest.mjs run --configLoader runner --reporter verbose --maxWorkers 1 src/lib/db-candado.test.ts`.
+El cargador `runner` es experimental según la ayuda de Vitest; si no está
+disponible, usar dependencias físicas autorizadas o CI, sin modificar permisos
+globales. El acceso a MariaDB y a los archivos del laboratorio puede requerir
+autorización separada.

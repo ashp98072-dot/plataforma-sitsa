@@ -38,6 +38,11 @@ try{
  const [empresas]=await c.query('SELECT slug FROM empresas WHERE id<>1 ORDER BY id LIMIT 1');assert.equal(empresas.length,1,'Falta empresa sintética ajena.');
  assert([403,404].includes((await get(`/api/empresas/${encodeURIComponent(empresas[0].slug)}/tms/reportes/viajes/finanzas?entidad=${ajena.id}`)).status));
  assert.equal((await get('/api/empresas/qa/tms/planes?id=1')).status,403);
+ for(const ruta of ['reporte-pdf','resumen-liquidacion','cargos','liquidacion']) {
+  const respuesta=await get(`/api/empresas/qa/tms/planes/1/${ruta}`);
+  assert.equal(respuesta.status,403,`La contención fiscal de ${ruta} debe aplicarse antes de leer el viaje.`);
+  assert.equal(respuesta.headers.get('cache-control'),'private, no-store');
+ }
  await c.execute('UPDATE cont_fiscal_autorizacion_lab SET vigente=0 WHERE empresa_id=1 AND entidad_id=5 AND usuario_id=?',[id]);
  assert.equal((await get(fin)).status,403);assert.equal((await get(`${fin}&formato=xlsx`)).status,403);assert.equal((await get(`${fin}&formato=pdf`)).status,403);
  assert.equal((await get('/api/empresas/qa/contabilidad/cxc/anticipos-lab?entidad=5&opciones=1')).status,403);
