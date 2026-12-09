@@ -78,6 +78,9 @@ function analizar(): Sitio[] {
 
 /** Sitios REVISADOS A MANO: seguros, con la razón. La clave es archivo + inicio de la sentencia (no el número de línea). */
 const REVISADOS: Record<string, string> = {
+  "src/lib/contabilidad/cxp/facturas.ts :: const conn = await getPool().getConnection(); #1": "liberada solo cambia tras release anticipado; el finally libera en todos los dem?s caminos",
+  "src/lib/contabilidad/cxp/pagos.ts :: const conn = await getPool().getConnection(); #1": "liberar es idempotente y el finally lo invoca siempre; las lecturas posteriores ocurren tras release",
+
   "src/lib/admin/limpiar-modulo.ts :: const conn = conexion ?? await getPool().getConnection(); #1": "conexión opcional prestada: el finally hace `if (!conexion) conn.release()` (solo libera la que adquirió)",
   "src/lib/db-plazo.ts :: const pendiente = pool.getConnection(); #1": "`conLimite` devuelve al pool la conexión que llega tarde; la obtenida se cierra en `cerrar()` (release o destroy) desde el finally de `conPlazo`; si falla la preparación se destruye",
   "src/lib/sandbox-db.ts :: conn = await raw.getConnection(); #1": "la conexión se entrega envuelta en un proxy cuyo release/destroy delega en ella; si la verificación de identidad falla se destruye antes de lanzar",
