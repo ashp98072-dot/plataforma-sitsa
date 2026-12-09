@@ -81,11 +81,12 @@ Artefactos de cada corrida: `pricesmart-capacidad-resultados` (resultados.json c
 - **Memoria de la app:** 1,5–3,2 GB de RSS (incluye el compilador de `next dev`; no extrapolable a producción).
 - **Ilustrativo, no concluyente:** el consumo de CPU/RAM y el pool a 10 rps con 10 000 órdenes (CPU 60 %, BD 47 %) muestran que el siguiente cuello al subir la tasa sería la CPU, pero **no se midió** más allá de 10 rps.
 
-## 8. Hallazgos de la medición (actualizado en API-18D)
-Detalle, tablas por job, histogramas y SHAs en [`API-18D-CAPACIDAD-SOSTENIDA-Y-RAFAGAS.md`](API-18D-CAPACIDAD-SOSTENIDA-Y-RAFAGAS.md). Resumen:
+## 8. Hallazgos de la medición (actualizado en API-18E)
+Detalle, tablas por job, histogramas y SHAs en [`API-18D-CAPACIDAD-SOSTENIDA-Y-RAFAGAS.md`](API-18D-CAPACIDAD-SOSTENIDA-Y-RAFAGAS.md) y [`API-18E-CIERRE-TECNICO-ESTABILIDAD-Y-CAPACIDAD.md`](API-18E-CIERRE-TECNICO-ESTABILIDAD-Y-CAPACIDAD.md). Resumen:
 1. **503 por ráfaga > 65 solicitudes simultáneas:** sigue siendo el techo (15 conexiones + 50 de cola); sin cambios de pool ni de cola en esta fase. Los 503 de saturación **no traen `Retry-After`** (D12 pendiente): decisión del propietario.
 2. **Órdenes PENDING de la vía rápida: causa demostrada** (la vinculación retiene una conexión y pide otra; con ≥ 15 simultáneas el pool se atasca). Corregido con un límite de 4 vinculaciones simultáneas por proceso y diagnóstico seguro; ya no hay pendientes tras ráfagas de 25 y 100 POST.
-3. **Sostenido (API-18D):** 20 rps cumple con N = 10 000 (3/3) y **no** con N = 100/1 000 (6/6, por el p99); 50 rps no cumple (75–81 % de 503). Sin explicación demostrada de la diferencia entre N; `next dev` y runner compartido.
+3. **Sostenido (API-18D):** 20 rps cumple con N = 10 000 (3/3) y **no** con N = 100/1 000 (6/6, por el p99); 50 rps no cumple (75–81 % de 503). Sin explicación demostrada de la diferencia entre N; `next dev` y runner compartido. **API-18E:** 15 rps cumple con N = 10 000 (3/3) pero solo 2/3 con N = 100 y 1/3 con N = 1 000 (no se declara estable); **10 rps** (regresión sobre el código corregido) cumple en 6/6 en latencia y errores. Las solicitudes lentas se concentran en 3–5 ventanas de 10 s repetidas cada ≈ 100 s y coinciden con un proceso de ≈ 4 GB de RSS (≈ 2 GB en los jobs que cumplen); causa no demostrada.
 4. **Las cifras de recuperación de 690.8 / 742.7 ms** son un artefacto de la sonda de 20 GET simultáneos (ya en reposo marca 345–702 ms); con GET uno a uno la recuperación iguala la línea base.
-5. **Reintentos del cliente:** la política corta falla con ráfagas ≥ 80; la larga (5 reintentos, 0.5 → 8 s, jitter) recupera el 100 % con 100 concurrentes.
-6. **Producción:** sin cifras de `next build` + `next start` (§4.1).
+5. **Reintentos del cliente:** la política corta falla con ráfagas ≥ 80; la larga (5 reintentos, 0.5 → 8 s, jitter) **no garantiza** el 100 %: 100/100 en 10 de 12 ráfagas de 100 (peor caso 98/100) y 79/80 en una de 80 GET (API-18E §6).
+6. **Programar solicitudes (API-18E):** la adquisición anidada de `asegurarCodigoPlanUnico` se corrigió (código con la conexión transaccional, serialización en memoria por empresa y progreso tras colisión de `uq_plan`); 15/25/50 simultáneas terminan sin bloqueo ni duplicados en MariaDB real. Quedan fuera de alcance dos anidaciones de Programación (importación de Excel y copia en lote).
+7. **Producción:** sin cifras de `next build` + `next start` (§4.1).

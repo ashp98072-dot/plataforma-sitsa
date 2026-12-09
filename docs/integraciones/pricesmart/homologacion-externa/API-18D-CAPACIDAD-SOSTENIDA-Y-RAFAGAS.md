@@ -8,7 +8,7 @@
 |---|---|---|---|---|
 | Límite de vinculaciones simultáneas (`link-slots`) | sí | sí (inanición reproducida y resuelta en prueba determinista) | sí (ráfagas 25/100 POST sin atasco; 3 repeticiones) | no |
 | Diagnóstico seguro de la vía rápida y del trabajador | sí | sí | sí (causas observadas en CI) | no |
-| COMMIT incierto sin reintento (ack, resolución de cancelación, `noteCancellation`) | sí | sí en ack y resolución; `noteCancellation` por revisión de código (mismo patrón, sin prueba unitaria propia) | no específicamente | no |
+| COMMIT incierto sin reintento (ack, resolución de cancelación, `noteCancellation`) | sí | sí en ack, resolución y `noteCancellation` (esta última con prueba propia desde API-18E: `note-cancellation.test.ts`, validada por mutación) | no específicamente | no |
 | ER_CHECKREAD como contención reintentable en transacción NUEVA (órdenes) | sí | sí | sí (2 160 operaciones concurrentes sobre una misma orden, 0 × 5xx; antes 34/60 y 35/60 × 503) | no |
 | Harness sostenido / ráfagas / reintentos / matriz de jobs | sí | sí | sí | n/a |
 | Cifras de capacidad | n/a | n/a | **preliminares**, `next dev`, runner compartido | no |
@@ -196,7 +196,7 @@ Pool de **15** conexiones y cola de **50** sin cambios; `src/lib/db.ts` no se mo
 
 ### 4.3 Reintentos del cliente y contrato
 - Política **A-corta** (4 reintentos, espera exponencial 200 ms → 3 s con jitter completo, plazo 15 s): con 80–100 concurrentes dejó **entre 1 % y 35 % sin respuesta correcta**.
-- Política **B-larga** (5 reintentos, 500 ms → 8 s, plazo 30 s): **100 % con 100 concurrentes en 3/3 repeticiones** (y 79–80/80 con 80), con amplificación de 1.5–2.5 solicitudes por cliente y p95 de 3–9 s en las ráfagas ≥ 80. Los reintentos de POST usan el mismo `externalOrderId` (idempotente).
+- Política **B-larga** (5 reintentos, 500 ms → 8 s, plazo 30 s), **corregido en API-18E**: en la matriz de este documento (`48367874961`) logró 100/100 en las **seis** ráfagas de 100 concurrentes (GET y POST, 3 repeticiones), pero **no es 100 % en general**: con 80 GET concurrentes una repetición (`reintentos-r3`) dejó **79/80**. En la ejecución repetida por API-18E (`48377263918`, mismo código) 10 de 12 ráfagas de 100 dieron 100/100 y dos quedaron en **98/100 (GET) y 99/100 (POST)** en `reintentos-r2`; todas las de 80 dieron 80/80. Resumen de las dos ejecuciones: 100 concurrentes → 10/12 perfectas y el peor caso 98 %; 80 concurrentes → 11/12 perfectas y el peor caso 79/80. Amplificación de 1.5–2.5 solicitudes por cliente y p95 de 3–9 s en las ráfagas ≥ 80. Los reintentos de POST usan el mismo `externalOrderId` (idempotente). Un cliente con esta política **puede** seguir perdiendo una pequeña fracción bajo ráfagas ≥ 80 (el deber de conciliar por GET sigue en pie).
 - El contrato recibido (`GUIA-PRUEBAS-PRICESMART.md`, `DOCUMENTACION-TECNICA.md`, OpenAPI) declara el 503 como reintentable «con espera» y limita `Retry-After: 60` al cierre operativo (`DISABLED`/`READ_ONLY`); D12 (`Retry-After`) está **pendiente con PriceSmart**. El comportamiento de reintento con espera incremental es por tanto **compatible con el contrato**, pero el servidor **no indica cuánto esperar** en los 503 por saturación. Añadir `Retry-After` a esos 503 es un cambio de contrato y **no se hizo**: requiere decisión.
 
 ### 4.4 Recuperación y las cifras de 690.8 / 742.7 ms
@@ -215,7 +215,7 @@ Pool de **15** conexiones y cola de **50** sin cambios; `src/lib/db.ts` no se mo
 | Operación | Hallazgo | Acción |
 |---|---|---|
 | Programar solicitud (`programarSolicitud`) | `FOR UPDATE` de la solicitud: ER_CHECKREAD ante cancelación concurrente (API-18C) | Corregido en 18C (transacción completa repetida, máx. 4) |
-| Programar: `asegurarCodigoPlanUnico` pide una **segunda conexión del pool mientras la transacción retiene la primera** | Misma inanición que la vinculación con ≥ 15 programaciones simultáneas (improbable: la ejecutan personas de Operaciones) | **No corregido**: la variante `…Tx` lee dentro de la transacción y cambia la semántica; requiere decisión |
+| Programar: `asegurarCodigoPlanUnico` pide una **segunda conexión del pool mientras la transacción retiene la primera** | Misma inanición que la vinculación con ≥ 15 programaciones simultáneas (improbable: la ejecutan personas de Operaciones) | **Corregido en API-18E** (ver `API-18E-CIERRE-TECNICO-ESTABILIDAD-Y-CAPACIDAD.md`): en 18D se dejó sin corregir porque la variante `…Tx` lee con la instantánea de la transacción |
 | Cancelación de PriceSmart (`requestCancellation`) y reenvíos | Cancelaciones idénticas simultáneas: 34/60 y 35/60 respondían 503 por ER_CHECKREAD en vez de repetir el recibo | Corregido: ER_CHECKREAD → contención reintentable; la capa de aplicación repite en una transacción **nueva** (máx. 3), la identidad se resuelve una sola vez fuera. 2 160 operaciones concurrentes, 0 × 5xx, 0 duplicadas |
 | `GET` de una orden (`findForUpdate` + auditoría) | Mismo riesgo frente a una cancelación concurrente | Cubierto por el mismo mecanismo |
 | Vinculación (`link` → `runAtomic`) | Conexión anidada (arriba). ER_CHECKREAD en `runAtomic` se propaga como error del intento y lo reintenta el **trabajador** con espera, no en línea | Slots; sin cambio de semántica |
