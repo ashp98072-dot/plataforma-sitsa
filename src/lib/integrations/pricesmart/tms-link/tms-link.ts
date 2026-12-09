@@ -7,6 +7,7 @@ import type { OrderRepository } from '../ports';
 import { assessCancellation, projectExternalStatus } from '../tms-contract-proposal';
 import { assessDeliveryEvidence, deliveryEvidenceUnavailable } from '../delivery-evidence';
 import { translateOrderForTms } from '../lab-demo/contract';
+import { sharedLinkSlots, type LinkSlots } from './link-slots';
 
 // PRICESMART API-12 — vinculación REAL (solo laboratorio) de una orden recibida con UNA solicitud del TMS en estado SOLICITADA.
 // Qué hace: crea la solicitud con crearSolicitudCliente (misma función y validaciones que el Portal del Cliente) para que Operaciones la vea en su bandeja
@@ -34,6 +35,8 @@ export type TmsLinkerDeps = {
   createRequest?: typeof crearSolicitudCliente;
   /** Solo pruebas: sustituye la escritura de la auditoría de cancelación (p. ej. para simular su fallo). Por defecto, `registrarAuditoriaTx` (que, a diferencia de `registrarAuditoria`, NO oculta los errores). */
   auditTx?: typeof registrarAuditoriaTx;
+  /** API-18D: límite de vinculaciones simultáneas del proceso (ver link-slots.ts). Por omisión, el compartido del proceso; las pruebas pueden inyectar uno propio. */
+  slots?: LinkSlots;
 };
 
 const hex = (s: string) => createHash('sha256').update(s).digest('hex');
@@ -44,6 +47,7 @@ export function createTmsLinker(deps: TmsLinkerDeps) {
   const { pool, schema, repository } = deps;
   const createRequest = deps.createRequest ?? crearSolicitudCliente;
   const auditTx = deps.auditTx ?? registrarAuditoriaTx;
+  const slots = deps.slots ?? sharedLinkSlots();
   if (!/^sandbox_api02_[a-z0-9_]+$/.test(schema)) throw new Error('esquema inválido');
   const t = (name: string) => `\`${schema}\`.\`ps_api12_${name}\``;
   const ns = (s: Scope): [Buffer, number, number, Buffer] => [Buffer.from(s.environment), s.tenantId, s.clientId, Buffer.from(s.integrationId)];
@@ -111,7 +115,9 @@ export function createTmsLinker(deps: TmsLinkerDeps) {
 
   /** Serializa por orden con GET_LOCK. Un fallo al liberar el bloqueo NUNCA oculta el error original ni cambia el resultado: se destruye la conexión (el servidor libera el bloqueo al cerrarla)
    *  y, si el trabajo terminó bien, el resultado lleva `warning: 'LOCK_RELEASE_FAILED'`. */
-  async function link(scope: Scope, externalOrderId: string): Promise<LinkResult> {
+  // API-18D: la espera por un hueco es EN MEMORIA y ocurre ANTES de tomar conexión alguna (ver link-slots.ts: `link` retiene una conexión y pide otra).
+  function link(scope: Scope, externalOrderId: string): Promise<LinkResult> { return slots.run(() => linkConLock(scope, externalOrderId)); }
+  async function linkConLock(scope: Scope, externalOrderId: string): Promise<LinkResult> {
     const conn = await pool.getConnection();
     const lockName = `ps12:${hex(JSON.stringify([scope.environment, scope.tenantId, scope.clientId, scope.integrationId, externalOrderId])).slice(0, 48)}`;
     let locked = false; let releaseFailed = false; let outcome: LinkResult | undefined;
@@ -189,7 +195,7 @@ export function createTmsLinker(deps: TmsLinkerDeps) {
     // Contención entre consumidores: InnoDB puede abortar al perdedor con ER_CHECKREAD (instantánea de aislamiento de MariaDB 11.8) o con un deadlock; ninguno ha escrito nada (se revierte). Se reintenta en una transacción NUEVA,
     // que ya ve la constancia confirmada y no hace nada. Cualquier otro error (p. ej. la auditoría) se propaga al consumidor sin reintento local.
     for (let attempt = 1; ; attempt++) {
-      const conn = await pool.getConnection(); let active = false; let broken = false;
+      const conn = await pool.getConnection(); let active = false; let broken = false; let committing = false;
       try {
         await conn.beginTransaction(); active = true;
         // Lectura con bloqueo de la fila del vínculo y UPDATE por clave (sin JOIN: el UPDATE con JOIN fallaba con ER_CHECKREAD bajo concurrencia). El reintento de abajo cubre la contención restante.
@@ -201,10 +207,12 @@ export function createTmsLinker(deps: TmsLinkerDeps) {
           await auditTx(conn, { empresaId: Number(rows[0].empresa_id), usuario: 'integracion:pricesmart-laboratorio', accion: 'pricesmart_cancelacion_solicitada', modulo: 'tms',
             detalle: `PriceSmart solicitó cancelar el pedido ${externalOrderId} (solicitud TMS #${rows[0].solicitud_id}). Sin acción automática: requiere decisión de Operaciones.` });
         }
-        await conn.commit(); active = false;
+        committing = true; await conn.commit(); committing = false; active = false;
         return;
       } catch (error) {
         if (active) { try { await conn.rollback(); } catch { broken = true; } }
+        // API-18D: un COMMIT de resultado INCIERTO jamás se reintenta (pudo haberse confirmado): el error llega al llamador.
+        if (committing) throw error;
         const code = (error as { code?: string })?.code;
         if (attempt < 5 && (code === 'ER_CHECKREAD' || code === 'ER_LOCK_DEADLOCK' || code === 'ER_LOCK_WAIT_TIMEOUT')) continue;
         throw error;

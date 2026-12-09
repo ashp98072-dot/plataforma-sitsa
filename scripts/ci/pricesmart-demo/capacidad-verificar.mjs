@@ -63,5 +63,5 @@ if (process.argv[1] && import.meta.url.endsWith(process.argv[1].replace(/\\/g, "
   let informe; try { informe = JSON.parse(fs.readFileSync(ruta, "utf8")); } catch (e) { console.error(`[capacidad] FALLA: informe ilegible: ${e.message}`); process.exit(1); }
   const problemas = verificar(informe, esperadoDeEntorno(process.env));
   if (problemas.length) { for (const x of problemas) console.error(`[capacidad] FALLA: ${x}`); process.exit(1); }
-  console.log(`[capacidad] evidencia suficiente: ${informe.escenarios.length} escenario(s), ${informe.solicitudesTotales} solicitudes, ${informe.duracionTotalSeg} s`);
+  console.log(`[capacidad] evidencia suficiente (${informe.modo ?? "sostenido"}): ${(informe.escenarios ?? informe.rafagas ?? informe.experimentos).length} elemento(s), ${informe.solicitudesTotales} solicitudes, ${informe.duracionTotalSeg} s`);
 }

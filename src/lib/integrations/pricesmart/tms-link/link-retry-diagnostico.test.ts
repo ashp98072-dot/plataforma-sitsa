@@ -19,6 +19,9 @@ describe('causa segura y orden derivada', () => {
     expect(safeCause({ errno: 1213 })).toBe('errno 1213');
     expect(safeCause(new Error('Queue limit reached.'))).toBe('POOL_QUEUE_LIMIT');
     expect(safeCause(new TypeError('contiene SELECT * FROM t WHERE nombre = "Ana"'))).toBe('TypeError');
+    expect(safeCause(new Error('No se pudo conectar a la base sandbox.'))).toBe('SANDBOX_CONNECT_FAILED');
+    expect(safeCause(new Error('No se pudo verificar la identidad de la base sandbox.'))).toBe('SANDBOX_IDENTITY_FAILED');
+    expect(safeCause(new Error('Too many connections'))).toBe('TOO_MANY_CONNECTIONS');
     expect(safeCause({ code: 'con espacios y datos personales' })).toBe('ERROR');
     expect(safeCause(null)).toBe('ERROR');
   });

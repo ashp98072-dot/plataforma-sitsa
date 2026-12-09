@@ -229,9 +229,9 @@ describe("capacidad hipotética (preliminar, GitHub Actions; no certifica Hostin
   it.skipIf(MODO !== "reintentos")("CAP reintentos del cliente tras 503: espera incremental, jitter y límites; idempotencia en POST", async () => {
     const N = ESCENARIOS[0] ?? 100; const c: Ctx = { aceptadas: [], porCancelar: [], cancelados: new Set(), tot: new Map() };
     const b = await base0(); const mu = muestreador(); const siembra = await sembrar(c, N); await drenar(120); await sleep(ENFRIA * 1000);
-    const POL = { maxReintentos: 4, baseMs: 200, topeMs: 3000, plazoTotalMs: 15000 };   // límites estrictos del cliente simulado
+    const POLITICAS = [{ nombre: "A-corta", maxReintentos: 4, baseMs: 200, topeMs: 3000, plazoTotalMs: 15000 }, { nombre: "B-larga", maxReintentos: 5, baseMs: 500, topeMs: 8000, plazoTotalMs: 30000 }];   // límites ESTRICTOS del cliente simulado (dos políticas, comparadas)
     /** El cliente solo reintenta 503/429/error de red; respeta Retry-After SOLO si viene y no excede el tope; en POST reutiliza el MISMO id (idempotente por externalOrderId). */
-    async function cliente(op: "GET" | "POST", id: string) {
+    async function cliente(op: "GET" | "POST", id: string, POL: (typeof POLITICAS)[number]) {
       const t0 = performance.now(); let intentos = 0; let r: Res; let esperas = 0;
       for (;;) { intentos++; r = await peticion(op, id); if (r.ok || !(r.status === 503 || r.status === 429 || r.status === 0)) break; if (intentos > POL.maxReintentos) break;
         const ra = r.retryAfter && /^\d+$/.test(r.retryAfter) ? Math.min(POL.topeMs, Number(r.retryAfter) * 1000) : 0; const techo = Math.min(POL.topeMs, POL.baseMs * 2 ** (intentos - 1)); const espera = Math.max(ra, Math.random() * techo);
@@ -240,18 +240,19 @@ describe("capacidad hipotética (preliminar, GitHub Actions; no certifica Hostin
     }
     const experimentos: Row[] = [];
     for (const tam of RAFAGAS.filter((t) => t >= 65)) for (const tipo of ["GET", "POST"] as const) {
-      const ids = Array.from({ length: tam }, () => (tipo === "GET" ? alAzar(c) : uid())); const l0 = tamLog();
       // línea base SIN reintentos (mismo tamaño) para medir la amplificación
-      const sin = await Promise.all(ids.map((id) => peticion(tipo, id))); await sleep(5000); const l1 = tamLog();
-      const ids2 = tipo === "GET" ? ids : Array.from({ length: tam }, () => uid()); const con = await Promise.all(ids2.map((id) => cliente(tipo, id))); void l0;   // POST: ids NUEVOS en cada brazo (el reenvío de un id ya aceptado no es comparable)
-      con.forEach((x, i) => { if (tipo === "POST" && x.ok) { c.aceptadas.push(ids2[i]); c.porCancelar.push(ids2[i]); } });
-      const sinOk = sin.filter((x) => x.ok).length; sin.forEach((x, i) => { if (tipo === "POST" && x.ok) { c.aceptadas.push(ids[i]); c.porCancelar.push(ids[i]); } });
-      const total = con.reduce((a, x) => a + x.intentos, 0); const ms = con.map((x) => x.totalMs); const dist: Record<string, number> = {}; for (const x of con) dist[String(x.intentos)] = (dist[String(x.intentos)] ?? 0) + 1;
-      const fila: Row = { tam, tipo, politica: POL, sinReintentos: { ok: sinOk, rechazados: sin.length - sinOk, estados: estadosDe(sin) }, conReintentos: { ok: con.filter((x) => x.ok).length, fallidos: con.filter((x) => !x.ok).length, solicitudesTotales: total, amplificacion: Math.round((total / tam) * 100) / 100, distribucionIntentos: dist, p50: pct(ms, 50), p95: pct(ms, 95), p99: pct(ms, 99), maxMs: Math.round(Math.max(...ms)), histograma: histograma(ms) }, diagnosticosVinculacion: diagnosticosDe(logDesde(l1)) };
-      experimentos.push(fila); console.log(`[CAP-REINTENTOS] ${tam} ${tipo} → ${JSON.stringify(fila)}`); await drenar(120);
+      const ids = Array.from({ length: tam }, () => (tipo === "GET" ? alAzar(c) : uid())); const sin = await Promise.all(ids.map((id) => peticion(tipo, id)));
+      sin.forEach((x, i) => { if (tipo === "POST" && x.ok) { c.aceptadas.push(ids[i]); c.porCancelar.push(ids[i]); } }); const sinOk = sin.filter((x) => x.ok).length; await drenar(120); await sleep(5000);
+      for (const POL of POLITICAS) {
+        const l1 = tamLog(); const ids2 = tipo === "GET" ? Array.from({ length: tam }, () => alAzar(c)) : Array.from({ length: tam }, () => uid());   // POST: ids NUEVOS en cada brazo (el reenvío de un id ya aceptado no es comparable)
+        const con = await Promise.all(ids2.map((id) => cliente(tipo, id, POL))); con.forEach((x, i) => { if (tipo === "POST" && x.ok) { c.aceptadas.push(ids2[i]); c.porCancelar.push(ids2[i]); } });
+        const total = con.reduce((a, x) => a + x.intentos, 0); const ms = con.map((x) => x.totalMs); const dist: Record<string, number> = {}; for (const x of con) dist[String(x.intentos)] = (dist[String(x.intentos)] ?? 0) + 1;
+        const fila: Row = { tam, tipo, politica: POL, sinReintentos: { ok: sinOk, rechazados: sin.length - sinOk, estados: estadosDe(sin) }, conReintentos: { ok: con.filter((x) => x.ok).length, fallidos: con.filter((x) => !x.ok).length, solicitudesTotales: total, amplificacion: Math.round((total / tam) * 100) / 100, distribucionIntentos: dist, p50: pct(ms, 50), p95: pct(ms, 95), p99: pct(ms, 99), maxMs: Math.round(Math.max(...ms)), histograma: histograma(ms) }, diagnosticosVinculacion: diagnosticosDe(logDesde(l1)) };
+        experimentos.push(fila); console.log(`[CAP-REINTENTOS] ${tam} ${tipo} ${POL.nombre} → ${JSON.stringify(fila)}`); await drenar(120); await sleep(5000);
+      }
     }
     const conexionesAsentadas = await asentar(); const integridad = await medirIntegridad(c, b); await mu.detener();
-    const informe: Row = { modo: "reintentos", generado: new Date().toISOString(), aviso: "Experimento separado; los reintentos del cliente se simulan FUERA de la medición base y no la sustituyen. `next dev`; no certifica Hostinger KVM 4.", escenario: N, siembra, politica: POL, experimentos, conexionesAsentadas, integridad, solicitudesTotales: experimentos.reduce((a, f) => a + Number(f.tam) * 2, 0), duracionTotalSeg: 1 };
+    const informe: Row = { modo: "reintentos", generado: new Date().toISOString(), aviso: "Experimento separado; los reintentos del cliente se simulan FUERA de la medición base y no la sustituyen. `next dev`; no certifica Hostinger KVM 4.", escenario: N, siembra, politicas: POLITICAS, experimentos, conexionesAsentadas, integridad, solicitudesTotales: experimentos.reduce((a, f) => a + Number(f.tam) * 2, 0), duracionTotalSeg: 1 };
     writeFileSync(path.join(SALIDA, "resultados.json"), JSON.stringify(informe, null, 1));
     expect(integridad.duplicadas, "duplicados").toBe(0); expect(integridad.sinVincularInexplicadas, `sin vincular sin explicación (${JSON.stringify(integridad.trabajosDelta)})`).toBe(0);
   }, 90 * 60 * 1000);

@@ -68,4 +68,14 @@ describe('resolveCancellation', () => {
   it('si una carrera deja el UPDATE sin filas, devuelve ALREADY_RESOLVED sin auditar', async () => {
     const f = fixture(asked, 'SOLICITADA', null, { affected: 0 }); expect(await resolveCancellation(f.deps, input)).toBe('ALREADY_RESOLVED'); expect(f.audit).not.toHaveBeenCalled(); expect(f.conn.commit).not.toHaveBeenCalled();
   });
+  it('API-18D: si el COMMIT falla (resultado INCIERTO) no se reintenta aunque el código sea transitorio; un ER_CHECKREAD previo al commit sí', async () => {
+    for (const code of ['ER_LOCK_DEADLOCK', 'ER_CHECKREAD']) {
+      const f = fixture(asked, 'PROGRAMADA', 'Programado'); f.conn.commit.mockImplementation(async () => { throw Object.assign(new Error(code), { code }); });
+      await expect(resolveCancellation(f.deps, input)).rejects.toMatchObject({ code });
+      expect(f.conn.beginTransaction).toHaveBeenCalledTimes(1); expect(f.conn.commit).toHaveBeenCalledTimes(1);
+    }
+    const g = fixture(asked, 'PROGRAMADA', 'Programado'); let n = 0; const base = g.conn.execute.getMockImplementation()!;
+    g.conn.execute.mockImplementation(async (q: string, p: unknown[]) => { if (/FOR UPDATE/.test(q) && n++ === 0) throw Object.assign(new Error('x'), { code: 'ER_CHECKREAD' }); return base(q, p); });
+    expect(await resolveCancellation(g.deps, input)).toBe('RESOLVED'); expect(g.conn.beginTransaction).toHaveBeenCalledTimes(2);
+  });
 });

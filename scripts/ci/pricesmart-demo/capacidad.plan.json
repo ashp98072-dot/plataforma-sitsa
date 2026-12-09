@@ -1,9 +1,55 @@
 {
-  "files": ["capacidad"],
+  "files": [
+    "capacidad"
+  ],
   "repeticionesIndependientes": 1,
   "trabajos": [
-    { "id": "humo-sost", "modo": "sostenido", "escenarios": "100", "escalones": "5", "segundos": 20, "calentamiento": 5, "enfriamiento": 10, "timeoutMin": 40 },
-    { "id": "humo-raf", "modo": "rafagas", "escenarios": "100", "escalones": "1", "segundos": 1, "calentamiento": 1, "enfriamiento": 10, "rafagas": "25,100", "timeoutMin": 40 },
-    { "id": "humo-rei", "modo": "reintentos", "escenarios": "100", "escalones": "1", "segundos": 1, "calentamiento": 1, "enfriamiento": 10, "rafagas": "80,100", "timeoutMin": 40 }
+    {
+      "id": "humo-sost",
+      "modo": "sostenido",
+      "escenarios": "100",
+      "escalones": "5",
+      "segundos": 20,
+      "calentamiento": 5,
+      "enfriamiento": 10,
+      "timeoutMin": 40
+    },
+    {
+      "id": "humo-raf",
+      "modo": "rafagas",
+      "escenarios": "100",
+      "escalones": "1",
+      "segundos": 1,
+      "calentamiento": 1,
+      "enfriamiento": 10,
+      "rafagas": "25,100",
+      "timeoutMin": 40
+    },
+    {
+      "id": "humo-rei",
+      "modo": "reintentos",
+      "escenarios": "100",
+      "escalones": "1",
+      "segundos": 1,
+      "calentamiento": 1,
+      "enfriamiento": 10,
+      "rafagas": "80,100",
+      "timeoutMin": 40
+    },
+    {
+      "id": "humo-co",
+      "files": [
+        "concurrencia-orden"
+      ],
+      "modo": "sostenido",
+      "escenarios": "100",
+      "escalones": "1",
+      "segundos": 1,
+      "calentamiento": 1,
+      "enfriamiento": 1,
+      "rondas": 5,
+      "concurrencia": 12,
+      "timeoutMin": 40
+    }
   ]
 }

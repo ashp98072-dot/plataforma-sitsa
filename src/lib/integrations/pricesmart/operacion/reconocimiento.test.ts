@@ -5,7 +5,7 @@ import { reconocerVinculacionTx } from './reconocimiento';
 // PRICESMART-CIERRE-02 (H13) — «Reconocer» transaccional con dobles de conexión: la auditoría va en la MISMA transacción y su fallo revierte el reconocimiento.
 // La prueba contra MariaDB 11.8.9 real (cuenta restringida de la aplicación, concurrencia) está en scripts/ci/pricesmart-demo/operacion-homologacion.e2e.ts.
 type Lock = { ack_at: unknown; reconocible: number } | null;
-function fakePool(opts: { lock?: Lock; affected?: number; failOnce?: string; failAlways?: string } = {}) {
+function fakePool(opts: { lock?: Lock; affected?: number; failOnce?: string; failAlways?: string; failCommit?: string } = {}) {
   const log: string[] = []; let fails = 0;
   const conn = {
     beginTransaction: async () => { log.push('begin'); },
@@ -16,7 +16,7 @@ function fakePool(opts: { lock?: Lock; affected?: number; failOnce?: string; fai
       if (/^\s*UPDATE/.test(sql)) { log.push('update'); return [{ affectedRows: opts.affected ?? 1 }, []]; }
       throw new Error(`SQL inesperado: ${sql}`);
     },
-    commit: async () => { log.push('commit'); }, rollback: async () => { log.push('rollback'); },
+    commit: async () => { log.push('commit'); if (opts.failCommit) throw Object.assign(new Error(opts.failCommit), { code: opts.failCommit }); }, rollback: async () => { log.push('rollback'); },
     release: () => { log.push('release'); }, destroy: () => { log.push('destroy'); },
   };
   return { pool: { getConnection: async () => conn } as unknown as Pool, log };
@@ -69,5 +69,16 @@ describe('CIERRE-02 H13 — reconocimiento transaccional', () => {
       expect(await reconocerVinculacionTx({ pool, schema }, { ...base, ...bad }), JSON.stringify(bad)).toBe('INVALIDO');
     expect(log).toEqual([]);
     await expect(reconocerVinculacionTx({ pool, schema: 'novalvion' }, base)).rejects.toThrow('esquema inválido');
+  });
+  it('API-18D: si el COMMIT falla (resultado INCIERTO), NO se reintenta aunque el código sea transitorio: un solo intento y el error llega al llamador', async () => {
+    for (const code of ['ER_LOCK_DEADLOCK', 'ER_CHECKREAD', 'ER_LOCK_WAIT_TIMEOUT']) {
+      const { pool, log } = fakePool({ failCommit: code });
+      await expect(reconocerVinculacionTx({ pool, schema, auditTx: async () => undefined }, base)).rejects.toMatchObject({ code });
+      expect(log.filter((x) => x === 'begin')).toHaveLength(1); expect(log.filter((x) => x === 'commit')).toHaveLength(1);
+    }
+  });
+  it('API-18D: un ER_CHECKREAD ANTES del commit sí se reintenta en una transacción nueva (la anterior no escribió nada)', async () => {
+    const { pool, log } = fakePool({ failOnce: 'ER_CHECKREAD' });
+    expect(await reconocerVinculacionTx({ pool, schema, auditTx: async () => undefined }, base)).toBe('OK'); expect(log.filter((x) => x === 'begin')).toHaveLength(2);
   });
 });

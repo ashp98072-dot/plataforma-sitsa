@@ -21,7 +21,7 @@ export async function reconocerVinculacionTx(deps: DependenciasReconocimiento, i
   if (!Number.isInteger(input.empresaId) || input.empresaId <= 0 || !/^[0-9A-Fa-f]{32}$/.test(input.orderIdHex) || !usuario) return 'INVALIDO';
   const jobs = `\`${schema}\`.ps_api13_link_jobs`;
   for (let attempt = 1; ; attempt++) {
-    const conn = await pool.getConnection(); let active = false; let broken = false;
+    const conn = await pool.getConnection(); let active = false; let broken = false; let committing = false;
     try {
       await conn.beginTransaction(); active = true;
       const [locked] = await conn.execute<RowDataPacket[]>(
@@ -35,10 +35,12 @@ export async function reconocerVinculacionTx(deps: DependenciasReconocimiento, i
       await auditTx(conn, { empresaId: input.empresaId, usuario, accion: 'pricesmart_vinculacion_reconocida', modulo: 'tms',
         detalle: `Vinculación PriceSmart ${input.orderIdHex.slice(0, 8).toUpperCase()}… reconocida por Operaciones (sin cambios en solicitudes ni planes). ${input.contexto}`.slice(0, 500) });
       if (deps.antesDeConfirmar && !(await deps.antesDeConfirmar())) { await conn.rollback(); active = false; return 'BLOQUEADA'; }   // empezó una restauración: no se confirma nada
-      await conn.commit(); active = false;
+      committing = true; await conn.commit(); committing = false; active = false;
       return 'OK';
     } catch (error) {
       if (active) { try { await conn.rollback(); } catch { broken = true; } }
+      // API-18D: un COMMIT de resultado INCIERTO jamás se reintenta (pudo haberse confirmado): el error llega al llamador.
+      if (committing) throw error;
       const code = (error as { code?: string })?.code;
       if (attempt < 5 && (code === 'ER_CHECKREAD' || code === 'ER_LOCK_DEADLOCK' || code === 'ER_LOCK_WAIT_TIMEOUT')) continue;   // reintento ACOTADO solo por bloqueo del motor (igual que la resolución)
       throw error;
