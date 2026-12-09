@@ -763,7 +763,7 @@ async function main() {
     const dir = 'scripts/ci/pricesmart-demo';
     const only = process.env.PS_E2E_FILES ? process.env.PS_E2E_FILES.split(',').map((f) => f.trim()).filter(Boolean) : null;
     const demoCfg = `${dir}/vitest.demo.config.mts`;
-    const baseEnv = () => { const e = childEnv(m, { PS_DEMO_WORKER_USER: m.workerUser, PS_DEMO_RUNDIR: m.runDir }); delete e.PS06A_APP_PASSWORD; for (const k of ['PLAYWRIGHT_MODULE', 'CHROME_PATH', 'PS_NEWMAN_BIN', 'PS_CAP_ESCENARIOS', 'PS_CAP_ESCALONES', 'PS_CAP_SEG', 'PS_CAP_CALENT', 'PS_CAP_ENFRIA', 'PS_CAP_REPS', 'PS_CAP_RAFAGA', 'PS_CAP_RATE', 'PS_CAP_SALIDA']) if (process.env[k]) e[k] = process.env[k]; return e; };   // PS_NEWMAN_BIN: HX-03, solo las pruebas lo usan (ejecutor oficial de Postman); CIERRE-04: controlador del navegador (solo las pruebas lo usan; la app no lo recibe)
+    const baseEnv = () => { const e = childEnv(m, { PS_DEMO_WORKER_USER: m.workerUser, PS_DEMO_RUNDIR: m.runDir }); delete e.PS06A_APP_PASSWORD; for (const k of ['PLAYWRIGHT_MODULE', 'CHROME_PATH', 'PS_NEWMAN_BIN', 'PS_CAP_ESCENARIOS', 'PS_CAP_ESCALONES', 'PS_CAP_SEG', 'PS_CAP_CALENT', 'PS_CAP_ENFRIA', 'PS_CAP_REPS', 'PS_CAP_RAFAGA', 'PS_CAP_MODO', 'PS_CAP_RAFAGAS', 'PS_CAP_ASENTAR', 'PS_CAP_RATE', 'PS_CAP_SALIDA']) if (process.env[k]) e[k] = process.env[k]; return e; };   // PS_NEWMAN_BIN: HX-03, solo las pruebas lo usan (ejecutor oficial de Postman); CIERRE-04: controlador del navegador (solo las pruebas lo usan; la app no lo recibe)
     const phases = [];
     // Fase 1: la app real (`next dev`) con la composición de laboratorio.
     phases.push({ name: 'app de laboratorio', files: DEFAULT_FILES, optIn: OPT_IN_FILES.map((n) => `${dir}/${n}.e2e.ts`), env: baseEnv, before: null });

@@ -12,7 +12,9 @@ const ESCENARIOS = (process.env.PS_CAP_ESCENARIOS ?? "100").split(",").map((x) =
 const ESCALONES = (process.env.PS_CAP_ESCALONES ?? "1,5,10,20").split(",").map((x) => Number(x.trim())).filter((n) => n > 0);
 const SEG = Number(process.env.PS_CAP_SEG ?? 20); const CALENT = Number(process.env.PS_CAP_CALENT ?? 5); const ENFRIA = Number(process.env.PS_CAP_ENFRIA ?? 10); const REPS = Math.max(1, Number(process.env.PS_CAP_REPS ?? 1));
 const WORKER_MS = Number(process.env.PS_CAP_WORKER_MS ?? 0);   // trabajador de reintentos de la vinculación dentro de la app (como el consumidor del runtime real); 0 = sin trabajador
-const RAFAGA = Math.min(300, Math.max(0, Number(process.env.PS_CAP_RAFAGA ?? 0)));   // 0 = 10 × rps (máx. 300); >0 fija el tamaño (diagnóstico del límite de concurrencia)
+const MODO = (process.env.PS_CAP_MODO ?? "sostenido") as "sostenido" | "rafagas" | "reintentos";   // API-18D: el tráfico sostenido, las ráfagas y los reintentos del cliente se miden POR SEPARADO
+const RAFAGAS = (process.env.PS_CAP_RAFAGAS ?? "25,50,65,80,100").split(",").map((x) => Number(x.trim())).filter((n) => n > 0);
+const ASENTAR = (process.env.PS_CAP_ASENTAR ?? "60,120,180").split(",").map((x) => Number(x.trim())).filter((n) => n > 0);   // segundos tras la carga para medir conexiones activas/inactivas
 const UMBRAL = { getP95: 500, postP95: 1000, p99: 2000, cpu: 70, ram: 75, pool: 15 };
 const SALIDA = path.join(process.cwd(), process.env.PS_CAP_SALIDA ?? "ps-capacidad");
 const KEY: Key = "a"; const LOCALHOST = "127.0.0.1";
@@ -25,7 +27,7 @@ afterAll(async () => { await ctx.db.end().catch(() => undefined); });
 
 // ---------- solicitudes crudas (SIN el reintento ante HTML de `call`: aquí no se oculta nada) ----------
 type Op = "GET" | "POST" | "REENVIO" | "CANCEL";
-type Res = { op: Op; status: number; ms: number; ok: boolean };
+type Res = { op: Op; status: number; ms: number; ok: boolean; retryAfter?: string | null; codigo?: string | null };
 async function peticion(op: Op, id: string): Promise<Res> {
   const t0 = performance.now();
   try {
@@ -34,9 +36,9 @@ async function peticion(op: Op, id: string): Promise<Res> {
     if (op === "CANCEL") { url = `${API}/${id}/cancellation-requests`; method = "POST"; operation = "orders:cancel"; body = { reason: "ORIGIN_REQUEST" }; }
     const bytes = body === undefined ? new Uint8Array(0) : new TextEncoder().encode(JSON.stringify(body));
     const headers: Record<string, string> = { accept: "application/json", "x-lab-evidence": evidence(KEY, operation, id, bytes) }; if (method === "POST") headers["content-type"] = "application/json";
-    const res = await fetch(url, { method, headers, body: method === "POST" ? Buffer.from(bytes) : undefined, signal: AbortSignal.timeout(60000) }); await res.text();
+    const res = await fetch(url, { method, headers, body: method === "POST" ? Buffer.from(bytes) : undefined, signal: AbortSignal.timeout(60000) }); const texto = await res.text(); const codigo = res.ok ? null : ((): string | null => { try { const j = JSON.parse(texto) as { code?: unknown; error?: { code?: unknown } }; const c = j.code ?? j.error?.code; return typeof c === "string" && /^[A-Z0-9_]{2,40}$/.test(c) ? c : null; } catch { return null; } })();
     const esperado = op === "GET" ? [200] : op === "POST" ? [202] : op === "REENVIO" ? [200, 202] : [200, 202, 409];
-    return { op, status: res.status, ms: performance.now() - t0, ok: esperado.includes(res.status) };
+    return { op, status: res.status, ms: performance.now() - t0, ok: esperado.includes(res.status), retryAfter: res.headers.get("retry-after"), codigo };
   } catch { return { op, status: 0, ms: performance.now() - t0, ok: false }; }
 }
 const pct = (xs: number[], p: number) => { if (!xs.length) return null; const s = [...xs].sort((a, b) => a - b); return Math.round(s[Math.min(s.length - 1, Math.ceil((p / 100) * s.length) - 1)] * 10) / 10; };
@@ -122,24 +124,47 @@ async function sembrar(c: Ctx, n: number) {
   const seg = (performance.now() - t0) / 1000; return { pedidas: n, aceptadas: c.aceptadas.length, segundos: Math.round(seg * 10) / 10, porSegundo: Math.round((c.aceptadas.length / seg) * 10) / 10, limitadas, fallos };
 }
 
+const conexionesBD = async () => { const r = await ctx.rows("SELECT COUNT(*) total, COALESCE(SUM(COMMAND <> 'Sleep'), 0) activas FROM information_schema.PROCESSLIST WHERE USER = ? AND ID <> CONNECTION_ID()", [usuario]); const total = Number(r[0].total); const activas = Number(r[0].activas); return { total, activas, inactivas: total - activas }; };
+/** Conexiones activas/inactivas de la app a los 60, 120 y 180 s (contados desde ahora): el pool debe volver a su nivel de reposo (maxIdle 3 + el trabajador). */
+async function asentar(): Promise<Row[]> { const t0 = Date.now(); const out: Row[] = []; for (const seg of ASENTAR) { const w = t0 + seg * 1000 - Date.now(); if (w > 0) await sleep(w); out.push({ trasSeg: seg, ...(await conexionesBD()) }); } return out; }
+const alAzar = (c: Ctx) => c.aceptadas[Math.floor(Math.random() * c.aceptadas.length)];
+const compacto = (r: ReturnType<typeof resumen>) => ({ n: r.n, getP50: r.getP50, getP95: r.getP95, getP99: r.getP99, estados: r.estados, cincos: r.cincos, histGet: r.histGet });
+/** Sondas de recuperación: 20 GET UNO A UNO (latencia de reposo real) y 20 GET SIMULTÁNEOS (cola del pool). Las cifras de 690/742 ms de la auditoría salían de la sonda simultánea. */
+async function sondas(c: Ctx, n = 20) { const sec: Res[] = []; for (let i = 0; i < n; i++) sec.push(await peticion("GET", alAzar(c))); const con = await Promise.all(Array.from({ length: n }, () => peticion("GET", alAzar(c)))); return { secuencial: compacto(resumen(sec)), concurrente: compacto(resumen(con)) }; }
+
+type Base = { ord0: number; sol0: number; alm0: number; trab0: Record<string, number>; log0: number };
+const base0 = async (): Promise<Base> => ({ ord0: await ordenesBD(), sol0: await solicitudesBD(), alm0: await tablas(), trab0: await trabajos(), log0: tamLog() });
+/** Integridad: sin órdenes perdidas ni duplicadas; vinculación al TMS con cota (espera hasta 120 s a que el trabajador termine). */
+async function medirIntegridad(c: Ctx, b: Base) {
+  const { ord0, sol0, alm0, trab0, log0 } = b;
+  const aceptadas = new Set(c.aceptadas).size; const t1 = Date.now(); let ord1 = await ordenesBD(); let sol1 = await solicitudesBD();
+  while (Date.now() - t1 < 120000 && (sol1 - sol0 < aceptadas)) { await sleep(1000); sol1 = await solicitudesBD(); } ord1 = await ordenesBD();
+  const dup = Number((await ctx.rows("SELECT COUNT(*) n FROM (SELECT external_order_id FROM ps_api01_orders WHERE tenant_id = ? AND client_id = ? GROUP BY external_order_id HAVING COUNT(*) > 1) d", [s.tenantId, s.clientId]))[0].n);
+  const alm1 = await tablas(); const lgAll = logDesde(log0);
+  const trab1 = await trabajos(); const deltaTrab: Record<string, number> = {}; for (const k of new Set([...Object.keys(trab0), ...Object.keys(trab1)])) { const d = (trab1[k] ?? 0) - (trab0[k] ?? 0); if (d !== 0) deltaTrab[k] = d; }
+  const porCancelacionPrevia = Object.entries(deltaTrab).filter(([k]) => /^(BLOCKED|EXHAUSTED)\/ORDER_NOT_ELIGIBLE/.test(k)).reduce((a, [, v]) => a + v, 0); const sinVincular = aceptadas - (sol1 - sol0);
+  const integridad = { trabajosDelta: deltaTrab, sinVincularPorCancelacionPrevia: porCancelacionPrevia, sinVincularInexplicadas: sinVincular - porCancelacionPrevia, aceptadasDistintas: aceptadas, ordenesNuevasEnBD: ord1 - ord0, solicitudesNuevasEnTMS: sol1 - sol0, perdidas: aceptadas - (ord1 - ord0), sinVincularAlFinal: sinVincular, duplicadas: dup, cancelaciones: c.cancelados.size, almacenamientoBytes: alm1 - alm0, bytesPorOrden: Math.round((alm1 - alm0) / Math.max(1, aceptadas)), errores5xxEnElLog: (lgAll.match(/⨯|\b5\d\d\b in/g) ?? []).length, saturacionEnElLog: AGOTAMIENTO.test(lgAll) };
+  return integridad;
+}
+
 describe("capacidad hipotética (preliminar, GitHub Actions; no certifica Hostinger KVM 4)", () => {
-  it("CAP escenarios, escalones y umbrales", async () => {
+  it.skipIf(MODO !== "sostenido")("CAP sostenido: escenarios, escalones y umbrales (sin ráfagas)", async () => {
     const ram = ramSistema(); const ncpu = readFileSync("/proc/cpuinfo", "utf8").split("\n").filter((l) => l.startsWith("processor")).length;
     const inicioMs = Date.now(); const informe: Row = { generado: new Date().toISOString(), aviso: "Mediciones preliminares sintéticas; escenarios hipotéticos; no es volumen real de PriceSmart ni certificación de Hostinger KVM 4. La app corre en `next dev` (servidor de desarrollo; no es producción).", maquina: { vcpu: ncpu, ramMb: Math.round(ram.totalKb / 1024), generadorYBdEnLaMismaMaquina: true },
-      config: { escenarios: ESCENARIOS, escalones: ESCALONES, segundosEstables: SEG, calentamiento: CALENT, enfriamiento: ENFRIA, repeticiones: REPS, trabajadorMs: WORKER_MS, rafaga: RAFAGA || "10 × rps (máx. 300)", mezcla: { GET: 90, POST: 7, REENVIO: 2, CANCEL: 1 }, umbrales: UMBRAL }, escenarios: [] as Row[] };
+      config: { escenarios: ESCENARIOS, escalones: ESCALONES, segundosEstables: SEG, calentamiento: CALENT, enfriamiento: ENFRIA, repeticiones: REPS, trabajadorMs: WORKER_MS, modo: MODO, rafagasEnSostenido: false, mezcla: { GET: 90, POST: 7, REENVIO: 2, CANCEL: 1 }, umbrales: UMBRAL }, escenarios: [] as Row[] };
     for (const N of ESCENARIOS) {
       const c: Ctx = { aceptadas: [], porCancelar: [], cancelados: new Set(), tot: new Map() }; const log0 = tamLog();
       const ord0 = await ordenesBD(); const sol0 = await solicitudesBD(); const alm0 = await tablas(); const trab0 = await trabajos();
       const mu = muestreador(); const siembra = await sembrar(c, N);
       console.log(`[CAP] N=${N} siembra ${JSON.stringify(siembra)} (consulta individual por orden cada hora ≈ ${(N / 3600).toFixed(3)} req/s)`);
+      await sleep(ENFRIA * 1000); const sondasBase = await sondas(c);   // línea base en reposo ANTES de cargar
       const escalones: Escalon[] = []; let saturado: string | null = null;
       for (let rep = 1; rep <= REPS && !saturado; rep++) {
         for (const rps of ESCALONES) {
           await tramo(c, rps, CALENT);                       // calentamiento (no se mide)
           const i0 = mu.serie.length; const l0 = tamLog(); const t = await tramo(c, rps, SEG);
-          // ráfaga concentrada: 10 × rps consultas simultáneas (máx. 300) tras la meseta
-          const lRafaga = tamLog();
-          const rafaga = await Promise.all(Array.from({ length: RAFAGA > 0 ? RAFAGA : Math.min(300, rps * 10) }, () => peticion("GET", c.aceptadas[Math.floor(Math.random() * c.aceptadas.length)])));
+          // API-18D: las ráfagas ya NO se mezclan con el escalón sostenido (modo «rafagas»); aquí solo cuenta el régimen sostenido.
+          const lRafaga = tamLog(); const rafaga: Res[] = [];
           const ser = mu.serie.slice(i0); const r = resumen(t.res); const rf = resumen(rafaga);
           const cpu = media(ser.map((x) => x.cpuSis)); const ramU = media(ser.map((x) => x.ramSis)); const con = pico(ser.map((x) => x.conexiones)); const lg = logDesde(l0);
           const motivos: string[] = [];
@@ -154,26 +179,80 @@ describe("capacidad hipotética (preliminar, GitHub Actions; no certifica Hostin
         }
       }
       // enfriamiento y recuperación
-      await sleep(ENFRIA * 1000); const rec = await Promise.all(Array.from({ length: 20 }, () => peticion("GET", c.aceptadas[Math.floor(Math.random() * c.aceptadas.length)]))); const recR = resumen(rec);
+      await sleep(ENFRIA * 1000); const sondasRec = await sondas(c); const recR = sondasRec.concurrente;
+      const conexionesAsentadas = await asentar(); const sondasTras = await sondas(c);
       const serie = await mu.detener(); const conFinal = serie.length ? serie[serie.length - 1].conexiones : null;
-      // integridad: sin órdenes perdidas ni duplicadas; vinculación al TMS con cota
-      const aceptadas = new Set(c.aceptadas).size; const t1 = Date.now(); let ord1 = await ordenesBD(); let sol1 = await solicitudesBD();
-      while (Date.now() - t1 < 120000 && (sol1 - sol0 < aceptadas)) { await sleep(1000); sol1 = await solicitudesBD(); } ord1 = await ordenesBD();
-      const dup = Number((await ctx.rows("SELECT COUNT(*) n FROM (SELECT external_order_id FROM ps_api01_orders WHERE tenant_id = ? AND client_id = ? GROUP BY external_order_id HAVING COUNT(*) > 1) d", [s.tenantId, s.clientId]))[0].n);
-      const alm1 = await tablas(); const lgAll = logDesde(log0);
-      const trab1 = await trabajos(); const deltaTrab: Record<string, number> = {}; for (const k of new Set([...Object.keys(trab0), ...Object.keys(trab1)])) { const d = (trab1[k] ?? 0) - (trab0[k] ?? 0); if (d !== 0) deltaTrab[k] = d; }
-      const porCancelacionPrevia = Object.entries(deltaTrab).filter(([k]) => /^(BLOCKED|EXHAUSTED)\/ORDER_NOT_ELIGIBLE/.test(k)).reduce((a, [, v]) => a + v, 0); const sinVincular = aceptadas - (sol1 - sol0);
-      const integridad = { trabajosDelta: deltaTrab, sinVincularPorCancelacionPrevia: porCancelacionPrevia, sinVincularInexplicadas: sinVincular - porCancelacionPrevia, aceptadasDistintas: aceptadas, ordenesNuevasEnBD: ord1 - ord0, solicitudesNuevasEnTMS: sol1 - sol0, perdidas: aceptadas - (ord1 - ord0), sinVincularAlFinal: sinVincular, duplicadas: dup, cancelaciones: c.cancelados.size, almacenamientoBytes: alm1 - alm0, bytesPorOrden: Math.round((alm1 - alm0) / Math.max(1, aceptadas)), errores5xxEnElLog: (lgAll.match(/⨯|\b5\d\d\b in/g) ?? []).length, saturacionEnElLog: AGOTAMIENTO.test(lgAll) };
-      const recuperacion = { getP95: recR.getP95, estados: recR.estados, conexionesFinal: conFinal };
+      const integridad = await medirIntegridad(c, { ord0, sol0, alm0, trab0, log0 });
+      const recuperacion = { getP95: recR.getP95, estados: recR.estados, conexionesFinal: conFinal, sondasBase, sondasTrasEnfriar: sondasRec, sondasTrasAsentar: sondasTras, conexionesAsentadas };
       console.log(`[CAP] N=${N} integridad=${JSON.stringify(integridad)} recuperacion=${JSON.stringify(recuperacion)} saturado=${saturado ?? "no"} totales=${JSON.stringify(Object.fromEntries(c.tot))}`);
       (informe.escenarios as Row[]).push({ N, siembra, escalones, saturadoEn: saturado, integridad, recuperacion, totales: Object.fromEntries(c.tot) });
       informe.solicitudesTotales = (informe.escenarios as Row[]).reduce((a, e) => a + (e.escalones as Row[]).reduce((b, f) => b + Number(f.n), 0), 0); informe.duracionTotalSeg = Math.round((Date.now() - inicioMs) / 1000);
       writeFileSync(path.join(SALIDA, "resultados.json"), JSON.stringify(informe, null, 1));
-      expect(integridad.perdidas, `N=${N}: órdenes perdidas`).toBe(0); expect(integridad.sinVincularInexplicadas, `N=${N}: órdenes aceptadas sin vincular y sin explicación (trabajos ${JSON.stringify(deltaTrab)})`).toBe(0); expect(integridad.duplicadas, `N=${N}: duplicados`).toBe(0);
+      expect(integridad.perdidas, `N=${N}: órdenes perdidas`).toBe(0); expect(integridad.sinVincularInexplicadas, `N=${N}: órdenes aceptadas sin vincular y sin explicación (trabajos ${JSON.stringify(integridad.trabajosDelta)})`).toBe(0); expect(integridad.duplicadas, `N=${N}: duplicados`).toBe(0);
     }
     const md = ["# Capacidad hipotética — mediciones preliminares (GitHub Actions)", "", String(informe.aviso), "", `Máquina: ${(informe.maquina as Row).vcpu} vCPU, ${(informe.maquina as Row).ramMb} MB.`, "", "| N | rep | rps obj/log | GET p95 | POST p95 | p99 | CPU sis % | RAM sis % | app CPU % | app RSS MB | BD CPU % | BD RSS MB | conex. | 5xx | cola vinc. | cumple |", "|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|"];
     for (const e of informe.escenarios as Row[]) for (const f of e.escalones as Row[]) md.push(`| ${f.escenario} | ${f.repeticion} | ${f.rpsObjetivo}/${f.rpsLogrado} | ${f.getP95} | ${f.postP95} | ${f.p99} | ${f.sistemaCpuMedia} | ${f.sistemaRamMedia} | ${f.appCpuMedia} | ${f.appRssMbPico} | ${f.dbCpuMedia} | ${f.dbRssMbPico} | ${f.conexionesPico} | ${f.cincos} | ${(f.colaVinculacion as Row | undefined)?.pendientes ?? "?"} | ${f.cumple ? "sí" : "NO: " + (f.motivos as string[]).join("; ")} |`);
     writeFileSync(path.join(SALIDA, "resumen.md"), md.join("\n") + "\n"); console.log(md.join("\n"));
     void LOCALHOST; void empresas;
   }, 6 * 60 * 60 * 1000);
+
+  // ---------- API-18D: ráfagas (separadas de los escalones sostenidos) ----------
+  const estadosDe = (res: Res[]) => { const m = new Map<string, number>(); for (const r of res) contar(m, String(r.status)); return Object.fromEntries(m); };
+  const codigosDe = (res: Res[]) => { const m = new Map<string, number>(); for (const r of res) if (r.codigo) contar(m, `${r.status}:${r.codigo}`); return Object.fromEntries(m); };
+  const diagnosticosDe = (texto: string) => { const m = new Map<string, number>(); for (const l of texto.split("\n")) { const x = /\[pricesmart-link\] (\{.*\})/.exec(l); if (!x) continue; try { const d = JSON.parse(x[1]) as { phase?: string; cause?: string }; contar(m, `${d.phase}/${d.cause}`); } catch { /* línea parcial */ } } return Object.fromEntries(m); };
+  /** Espera (máx. `max` s) a que el trabajador deje la cola de vinculación sin pendientes. */
+  async function drenar(max: number) { const t0 = Date.now(); let q = await colaVinculacion(); while (Number(q.pendientes ?? 0) > 0 && Date.now() - t0 < max * 1000) { await sleep(1000); q = await colaVinculacion(); } return { segundos: Math.round((Date.now() - t0) / 100) / 10, pendientesAlFinal: Number(q.pendientes ?? 0) }; }
+
+  it.skipIf(MODO !== "rafagas")("CAP ráfagas simultáneas (GET y POST) con recuperación; no se declara aprobada la que incumpla los umbrales", async () => {
+    const N = ESCENARIOS[0] ?? 100; const c: Ctx = { aceptadas: [], porCancelar: [], cancelados: new Set(), tot: new Map() };
+    const b = await base0(); const mu = muestreador(); const siembra = await sembrar(c, N); await drenar(120); await sleep(ENFRIA * 1000);
+    const sondasBase = await sondas(c); const rafagas: Row[] = [];
+    for (const tam of RAFAGAS) for (const tipo of ["GET", "POST"] as const) {
+      const l0 = tamLog(); const ids = Array.from({ length: tam }, () => (tipo === "GET" ? alAzar(c) : uid())); const t0 = performance.now();
+      const res = await Promise.all(ids.map((id) => peticion(tipo, id))); const dur = Math.round(performance.now() - t0);
+      if (tipo === "POST") ids.forEach((id, i) => { if (res[i].ok) { c.aceptadas.push(id); c.porCancelar.push(id); } }); res.forEach((r) => contar(c.tot, `${r.op}:${r.status}`));
+      const r = resumen(res); const ms = res.map((x) => x.ms); const rech = res.filter((x) => x.status === 503 || x.status === 429 || x.status === 0);
+      const motivos: string[] = []; const p95 = pct(ms, 95) ?? 0; const p99 = pct(ms, 99) ?? 0;
+      if (tipo === "GET" && p95 > UMBRAL.getP95) motivos.push(`GET p95 ${p95} > ${UMBRAL.getP95}`); if (tipo === "POST" && p95 > UMBRAL.postP95) motivos.push(`POST p95 ${p95} > ${UMBRAL.postP95}`); if (p99 > UMBRAL.p99) motivos.push(`p99 ${p99} > ${UMBRAL.p99}`);
+      if (r.cincos) motivos.push(`HTTP 5xx ${r.cincos}`); if (r.inesperados) motivos.push(`respuestas inesperadas ${r.inesperados}`);
+      const lg = logDesde(l0); const recuperacion = await (async () => { await sleep(5000); const sec = await sondas(c, 10); const drenaje = await drenar(120); return { sondas: sec, drenaje }; })();
+      const fila: Row = { tam, tipo, duracionMs: dur, estados: estadosDe(res), codigos: codigosDe(res), rechazos: rech.length, retryAfter503: rech.filter((x) => x.status === 503 && x.retryAfter).length, sinRetryAfter503: rech.filter((x) => x.status === 503 && !x.retryAfter).length, p50: pct(ms, 50), p95, p99, maxMs: Math.round(Math.max(...ms)), histograma: histograma(ms), esperaMediaMs: Math.round(media(ms)), diagnosticosVinculacion: diagnosticosDe(lg), saturacionEnElLog: AGOTAMIENTO.test(lg), cumple: motivos.length === 0, motivos, recuperacion };
+      rafagas.push(fila); console.log(`[CAP-RAFAGA] ${tam} ${tipo} → ${JSON.stringify(fila)}`);
+    }
+    const conexionesAsentadas = await asentar(); const sondasTras = await sondas(c); const integridad = await medirIntegridad(c, b); await mu.detener();
+    const informe: Row = { modo: "rafagas", generado: new Date().toISOString(), aviso: "Mediciones preliminares sintéticas en `next dev`; no certifican Hostinger KVM 4 ni son volumen real de PriceSmart.", escenario: N, siembra, tamanos: RAFAGAS, sondasBase, rafagas, conexionesAsentadas, sondasTras, integridad, solicitudesTotales: rafagas.reduce((a, f) => a + Number(f.tam), 0), duracionTotalSeg: Math.round(rafagas.reduce((a, f) => a + Number(f.duracionMs), 0) / 1000) + 1 };
+    writeFileSync(path.join(SALIDA, "resultados.json"), JSON.stringify(informe, null, 1));
+    expect(integridad.duplicadas, "duplicados").toBe(0); expect(integridad.sinVincularInexplicadas, `sin vincular sin explicación (${JSON.stringify(integridad.trabajosDelta)})`).toBe(0);
+  }, 90 * 60 * 1000);
+
+  // ---------- API-18D: experimento SEPARADO de reintentos del cliente (espera exponencial con jitter completo y límites estrictos) ----------
+  it.skipIf(MODO !== "reintentos")("CAP reintentos del cliente tras 503: espera incremental, jitter y límites; idempotencia en POST", async () => {
+    const N = ESCENARIOS[0] ?? 100; const c: Ctx = { aceptadas: [], porCancelar: [], cancelados: new Set(), tot: new Map() };
+    const b = await base0(); const mu = muestreador(); const siembra = await sembrar(c, N); await drenar(120); await sleep(ENFRIA * 1000);
+    const POL = { maxReintentos: 4, baseMs: 200, topeMs: 3000, plazoTotalMs: 15000 };   // límites estrictos del cliente simulado
+    /** El cliente solo reintenta 503/429/error de red; respeta Retry-After SOLO si viene y no excede el tope; en POST reutiliza el MISMO id (idempotente por externalOrderId). */
+    async function cliente(op: "GET" | "POST", id: string) {
+      const t0 = performance.now(); let intentos = 0; let r: Res; let esperas = 0;
+      for (;;) { intentos++; r = await peticion(op, id); if (r.ok || !(r.status === 503 || r.status === 429 || r.status === 0)) break; if (intentos > POL.maxReintentos) break;
+        const ra = r.retryAfter && /^\d+$/.test(r.retryAfter) ? Math.min(POL.topeMs, Number(r.retryAfter) * 1000) : 0; const techo = Math.min(POL.topeMs, POL.baseMs * 2 ** (intentos - 1)); const espera = Math.max(ra, Math.random() * techo);
+        if (performance.now() - t0 + espera > POL.plazoTotalMs) break; esperas += espera; await sleep(espera); }
+      return { ok: r.ok, intentos, status: r.status, totalMs: performance.now() - t0, esperaMs: esperas };
+    }
+    const experimentos: Row[] = [];
+    for (const tam of RAFAGAS.filter((t) => t >= 65)) for (const tipo of ["GET", "POST"] as const) {
+      const ids = Array.from({ length: tam }, () => (tipo === "GET" ? alAzar(c) : uid())); const l0 = tamLog();
+      // línea base SIN reintentos (mismo tamaño) para medir la amplificación
+      const sin = await Promise.all(ids.map((id) => peticion(tipo, id))); await sleep(5000); const l1 = tamLog();
+      const ids2 = tipo === "GET" ? ids : Array.from({ length: tam }, () => uid()); const con = await Promise.all(ids2.map((id) => cliente(tipo, id))); void l0;   // POST: ids NUEVOS en cada brazo (el reenvío de un id ya aceptado no es comparable)
+      con.forEach((x, i) => { if (tipo === "POST" && x.ok) { c.aceptadas.push(ids2[i]); c.porCancelar.push(ids2[i]); } });
+      const sinOk = sin.filter((x) => x.ok).length; sin.forEach((x, i) => { if (tipo === "POST" && x.ok) { c.aceptadas.push(ids[i]); c.porCancelar.push(ids[i]); } });
+      const total = con.reduce((a, x) => a + x.intentos, 0); const ms = con.map((x) => x.totalMs); const dist: Record<string, number> = {}; for (const x of con) dist[String(x.intentos)] = (dist[String(x.intentos)] ?? 0) + 1;
+      const fila: Row = { tam, tipo, politica: POL, sinReintentos: { ok: sinOk, rechazados: sin.length - sinOk, estados: estadosDe(sin) }, conReintentos: { ok: con.filter((x) => x.ok).length, fallidos: con.filter((x) => !x.ok).length, solicitudesTotales: total, amplificacion: Math.round((total / tam) * 100) / 100, distribucionIntentos: dist, p50: pct(ms, 50), p95: pct(ms, 95), p99: pct(ms, 99), maxMs: Math.round(Math.max(...ms)), histograma: histograma(ms) }, diagnosticosVinculacion: diagnosticosDe(logDesde(l1)) };
+      experimentos.push(fila); console.log(`[CAP-REINTENTOS] ${tam} ${tipo} → ${JSON.stringify(fila)}`); await drenar(120);
+    }
+    const conexionesAsentadas = await asentar(); const integridad = await medirIntegridad(c, b); await mu.detener();
+    const informe: Row = { modo: "reintentos", generado: new Date().toISOString(), aviso: "Experimento separado; los reintentos del cliente se simulan FUERA de la medición base y no la sustituyen. `next dev`; no certifica Hostinger KVM 4.", escenario: N, siembra, politica: POL, experimentos, conexionesAsentadas, integridad, solicitudesTotales: experimentos.reduce((a, f) => a + Number(f.tam) * 2, 0), duracionTotalSeg: 1 };
+    writeFileSync(path.join(SALIDA, "resultados.json"), JSON.stringify(informe, null, 1));
+    expect(integridad.duplicadas, "duplicados").toBe(0); expect(integridad.sinVincularInexplicadas, `sin vincular sin explicación (${JSON.stringify(integridad.trabajosDelta)})`).toBe(0);
+  }, 90 * 60 * 1000);
 });
