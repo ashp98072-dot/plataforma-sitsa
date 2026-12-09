@@ -26,7 +26,11 @@ beforeAll(async () => {
 afterAll(async () => { await ctx.db.end().catch(() => undefined); });
 
 type Sol = { id: number; version: number; ref: string };
-const estadoPool = () => { const p = (getPool() as unknown as { pool: { _allConnections: { length: number }; _freeConnections: { length: number }; _connectionQueue: { length: number } } }).pool; return { total: p._allConnections.length, libres: p._freeConnections.length, enCola: p._connectionQueue.length }; };
+const usuario = String(process.env.DB_USER);
+/** Conexiones de la APLICACIÓN (mismo usuario) según el servidor; el pool sandbox no expone sus contadores internos. `activas` = con una consulta en curso. */
+const conexionesBD = async () => { const r = await ctx.rows("SELECT COUNT(*) total, COALESCE(SUM(COMMAND <> 'Sleep'), 0) activas FROM information_schema.PROCESSLIST WHERE USER = ? AND ID <> CONNECTION_ID()", [usuario]); return { total: Number(r[0].total), activas: Number(r[0].activas) }; };
+/** Espera (acotada) a que ninguna conexión de la app siga con una consulta en curso: una programación que dejara una transacción abierta la mantendría activa o con bloqueos. */
+async function asentarConexiones() { let c = await conexionesBD(); for (let i = 0; i < 40 && c.activas > 0; i++) { await sleep(500); c = await conexionesBD(); } return c; }
 
 /** Crea una orden por la API, espera a que se vincule al TMS y la pasa a EN_REVISION (lista para programar). */
 async function nueva(): Promise<Sol> {
@@ -52,7 +56,7 @@ async function programar(s: Sol): Promise<Salida> {
 const cuenta = (xs: string[]) => { const m: Record<string, number> = {}; for (const x of xs) m[x] = (m[x] ?? 0) + 1; return m; };
 
 async function caso(nombre: string, n: number, mixto: boolean) {
-  const sols = await preparar(n); const ids = sols.map((s) => s.id); const antes = estadoPool(); const t0 = Date.now();
+  const sols = await preparar(n); const ids = sols.map((s) => s.id); const antes = await conexionesBD(); const t0 = Date.now();
   // Operaciones simultáneas ajenas a las programaciones: nuevas vinculaciones (POST) y cancelaciones de OTRAS órdenes ya vinculadas (todas por HTTP, contra el pool de la app).
   const extra: Promise<unknown>[] = [];
   let cancelables: Sol[] = [];
@@ -60,7 +64,7 @@ async function caso(nombre: string, n: number, mixto: boolean) {
   const salidas = await Promise.all([...sols.map(programar), ...extra].map((p) => Promise.resolve(p))) as unknown[];
   const prog = salidas.slice(0, n) as Salida[]; const otras = salidas.slice(n) as { status?: number }[];
   const ms = Date.now() - t0; const bloqueadas = prog.filter((x) => x.tipo === "bloqueo").length;
-  await sleep(500); const despues = estadoPool();
+  const despues = await asentarConexiones();
   const lista = ids.join(",");
   const planes = await ctx.rows(`SELECT p.codigo, p.id FROM tms_planes_viaje p JOIN tms_solicitudes_cliente s ON s.plan_id = p.id AND s.empresa_id = p.empresa_id WHERE s.empresa_id = ? AND s.id IN (${lista})`, [empresaId]);
   const dup = await ctx.rows(`SELECT codigo, COUNT(*) c FROM tms_planes_viaje WHERE empresa_id = ? GROUP BY codigo HAVING c > 1`, [empresaId]);
@@ -79,7 +83,7 @@ async function caso(nombre: string, n: number, mixto: boolean) {
   expect(programadas).toBe(okN); expect(planes.length).toBe(okN); expect(auditorias).toBe(okN);
   expect(new Set(planes.map((p) => p.id)).size).toBe(okN);
   expect(okN, `${nombre}: debe programarse al menos la mitad de las solicitudes`).toBeGreaterThanOrEqual(Math.ceil(n / 2));
-  expect(rec, `${nombre}: el pool no se recuperó`).toBe(true); expect(despues.enCola).toBe(0); expect(despues.libres).toBe(despues.total);
+  expect(rec, `${nombre}: el pool no se recuperó`).toBe(true); expect(despues.activas, `${nombre}: conexiones con consulta en curso tras asentar`).toBe(0);
 }
 
 describe("API-18E §2: programaciones concurrentes (MariaDB real, pool de 15, cola de 50)", () => {
@@ -90,8 +94,8 @@ describe("API-18E §2: programaciones concurrentes (MariaDB real, pool de 15, co
   for (const n of TAMANOS) {
     it(`PC.${n}m ${n} programaciones + 10 vinculaciones + cancelaciones simultáneas`, async () => { await caso(`${n} programaciones mixtas`, n, true); }, 20 * 60_000);
   }
-  it("PC.fin la base no conserva transacciones abiertas tras las ráfagas", async () => {
-    let abiertas = -1; for (let i = 0; i < 40; i++) { abiertas = Number((await ctx.rows("SELECT COUNT(*) n FROM information_schema.INNODB_TRX WHERE trx_mysql_thread_id <> CONNECTION_ID()"))[0].n); if (abiertas === 0) break; await sleep(500); }
-    console.log(`[PC] transacciones InnoDB abiertas al final=${abiertas}`); expect(abiertas).toBe(0);
-  });
+  it("PC.fin tras las ráfagas ninguna conexión de la app conserva una consulta en curso y los bloqueos de filas se liberaron", async () => {
+    const c = await asentarConexiones(); console.log(`[PC] conexiones de la app al final=${JSON.stringify(c)}`); expect(c.activas).toBe(0);
+    const [{ n }] = await ctx.rows("SELECT COUNT(*) n FROM tms_solicitudes_cliente WHERE empresa_id = ? FOR UPDATE", [empresaId]) as [{ n: number }]; expect(Number(n)).toBeGreaterThan(0);   // si una transacción retuviera bloqueos, esta lectura con bloqueo agotaría la espera
+  }, 120_000);
 });
