@@ -347,9 +347,16 @@ export type GuardaProgramacion = (conn: Awaited<ReturnType<ReturnType<typeof get
  */
 const MAX_INTENTOS_PROGRAMAR = 4;
 export const MSG_PROGRAMAR_CONTENCION = "No se pudo programar la solicitud por actividad simultánea sobre la misma orden. Actualiza la página e inténtalo de nuevo.";
-const erroresDeCommit = new WeakSet<object>();
+/**
+ * API-18F — errores que JAMÁS se reintentan aunque su código sea «transitorio»: (a) el COMMIT falló y su resultado es INCIERTO (pudo confirmarse), (b) el ROLLBACK falló (el estado de la conexión y de la transacción es incierto).
+ * Reintentar entonces podría duplicar la operación. El error ORIGINAL se conserva y se propaga tal cual.
+ */
+const erroresSinReintento = new WeakSet<object>();
+function marcarSinReintento(error: unknown): void {
+  if (typeof error === "object" && error !== null) erroresSinReintento.add(error);
+}
 export function esContencionTransitoria(error: unknown): boolean {
-  if (typeof error !== "object" || error === null || erroresDeCommit.has(error)) return false;
+  if (typeof error !== "object" || error === null || erroresSinReintento.has(error)) return false;
   const e = error as { code?: unknown; errno?: unknown };
   return e.code === "ER_CHECKREAD" || e.code === "ER_LOCK_DEADLOCK" || e.code === "ER_LOCK_WAIT_TIMEOUT" || e.errno === 1020 || e.errno === 1213 || e.errno === 1205;
 }
@@ -393,8 +400,19 @@ async function programarSolicitudUnIntento(
   const vehiculo = await resolverVehiculoSolicitado(empresaId, vehiculoSolicitadoPerfilId);
   if (!vehiculo) return { ok: false, status: 400, mensaje: MSG_VEHICULO_SOLICITADO_INVALIDO };
   const conn = await getPool().getConnection();
+  // API-18F: `activa` = hay transacción abierta; `confirmando` = el COMMIT está en vuelo (resultado incierto si falla); `rota` = el estado de la conexión es incierto → se DESTRUYE en vez de devolverla al pool.
+  let activa = false;
+  let confirmando = false;
+  let rota = false;
+  // Rollback que NUNCA lanza: si falla, la conexión queda marcada como rota (se destruye) y el llamador conserva su resultado/error original.
+  const revertir = async (): Promise<boolean> => {
+    if (!activa) return true;
+    activa = false;
+    try { await conn.rollback(); return true; } catch { rota = true; return false; }
+  };
   try {
-    await conn.beginTransaction();
+    try { await conn.beginTransaction(); } catch (e) { rota = true; throw e; }
+    activa = true;
 
     const [rows] = await conn.query<RowDataPacket[]>(
       `SELECT id, empresa_id, cliente_id, estado, plan_id, version,
@@ -406,15 +424,15 @@ async function programarSolicitudUnIntento(
     );
     const solicitud = rows[0];
     if (!solicitud) {
-      await conn.rollback();
+      await revertir();
       return { ok: false, status: 404, mensaje: "Solicitud no encontrada." };
     }
     if (solicitud.plan_id != null) {
-      await conn.rollback();
+      await revertir();
       return { ok: false, status: 409, mensaje: "La solicitud ya fue programada." };
     }
     if (String(solicitud.estado) !== "EN_REVISION") {
-      await conn.rollback();
+      await revertir();
       return {
         ok: false,
         status: 409,
@@ -422,7 +440,7 @@ async function programarSolicitudUnIntento(
       };
     }
     if (Number(solicitud.version) !== version) {
-      await conn.rollback();
+      await revertir();
       return {
         ok: false,
         status: 409,
@@ -433,7 +451,7 @@ async function programarSolicitudUnIntento(
     if (guarda) {
       const bloqueo = await guarda(conn, empresaId, solicitudId);
       if (bloqueo) {
-        await conn.rollback();
+        await revertir();
         return { ok: false, status: 409, mensaje: bloqueo };
       }
     }
@@ -444,7 +462,7 @@ async function programarSolicitudUnIntento(
       [clienteId, empresaId],
     );
     if (!clienteRows[0]) {
-      await conn.rollback();
+      await revertir();
       return { ok: false, status: 409, mensaje: "El cliente de esta solicitud ya no existe." };
     }
 
@@ -494,7 +512,7 @@ async function programarSolicitudUnIntento(
       }
     }
     if (!planId) {
-      await conn.rollback();
+      await revertir();
       return {
         ok: false,
         status: 409,
@@ -529,7 +547,7 @@ async function programarSolicitudUnIntento(
     }));
     const rParadas = await guardarParadasPlan(empresaId, planId, paradasPlan, conn);
     if (!rParadas.ok) {
-      await conn.rollback();
+      await revertir();
       return { ok: false, status: 409, mensaje: rParadas.error };
     }
 
@@ -548,12 +566,23 @@ async function programarSolicitudUnIntento(
       detalle: `Solicitud #${solicitudId} (cliente #${clienteId}) programada como plan #${planId} (${codigoFinal}).`,
     });
 
-    try { await conn.commit(); } catch (error) { if (typeof error === "object" && error !== null) erroresDeCommit.add(error); throw error; }
+    confirmando = true;
+    await conn.commit();
+    confirmando = false;
+    activa = false;
     return { ok: true, planId, planCodigo: codigoFinal };
   } catch (error) {
-    await conn.rollback();
+    if (confirmando) {
+      // COMMIT de resultado INCIERTO: jamás se reintenta (pudo confirmarse) y la conexión no se reutiliza (se destruye; el servidor revierte lo que siga abierto). Se conserva el error original.
+      marcarSinReintento(error);
+      rota = true;
+      activa = false;
+    } else if (activa) {
+      // Si el rollback falla tampoco se reintenta (estado incierto); el error propagado sigue siendo el ORIGINAL, no el del rollback.
+      if (!(await revertir())) marcarSinReintento(error);
+    }
     throw error;
   } finally {
-    conn.release();
+    if (rota) conn.destroy(); else conn.release();
   }
 }
