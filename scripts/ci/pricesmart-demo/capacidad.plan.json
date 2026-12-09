@@ -2,10 +2,11 @@
   "files": [
     "capacidad"
   ],
-  "escenarios": "100,500,1000",
-  "escalones": "1,5,10",
-  "segundos": 300,
-  "calentamiento": 30,
-  "enfriamiento": 60,
-  "repeticiones": 1
+  "escenarios": "100",
+  "escalones": "1",
+  "segundos": 30,
+  "calentamiento": 5,
+  "enfriamiento": 10,
+  "repeticiones": 1,
+  "rafaga": 80
 }
