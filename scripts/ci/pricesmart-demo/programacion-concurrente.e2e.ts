@@ -102,6 +102,26 @@ describe("API-18E §2: programaciones concurrentes (MariaDB real, pool de 15, co
   for (const n of TAMANOS) {
     it(`PC.${n}g ${n} programaciones con la guarda PS-H07 real y cancelaciones sobre las mismas órdenes`, async () => { await caso(`${n} programaciones con guarda y cancelaciones`, n, true, true); }, 20 * 60_000);
   }
+  // El efecto de la instantánea transaccional: otro escritor ajeno a la serialización (alta manual, importación) confirma el MISMO código que esta transacción va a proponer, DESPUÉS de que ella empezó. La transacción no lo ve; el
+  // INSERT choca con `uq_plan` y el siguiente candidato debe partir del número que chocó (no repetir el mismo). Resultado exigido: plan creado con el número siguiente, el del escritor ajeno intacto, sin duplicados ni excepción.
+  it("PC.col un escritor ajeno confirma el código que la transacción iba a usar: progresa al siguiente sin duplicar", async () => {
+    const s = await nueva(); const sol = (await ctx.rows("SELECT cliente_id, fecha_solicitada FROM tms_solicitudes_cliente WHERE empresa_id = ? AND id = ?", [empresaId, s.id]))[0];
+    const fecha = new Date(sol.fecha_solicitada).toISOString().slice(0, 10); const prefijo = `PLAN-${fecha.replace(/-/g, "")}-`;
+    const maximo = async () => (await ctx.rows("SELECT codigo FROM tms_planes_viaje WHERE empresa_id = ? AND codigo LIKE ?", [empresaId, `${prefijo}%`])).reduce((m, r) => Math.max(m, Number(String(r.codigo).match(/-(\d+)$/)?.[1] ?? 0)), 0);
+    let ajeno = ""; let disparos = 0;
+    const guarda: GuardaProgramacion = async () => {
+      if (disparos++ === 0) { ajeno = `${prefijo}${String((await maximo()) + 1).padStart(3, "0")}`;
+        await ctx.db.query("INSERT INTO tms_planes_viaje (empresa_id, codigo, cliente_id, fecha_plan, referencia_cliente, estado) VALUES (?, ?, ?, ?, ?, 'Programado')", [empresaId, ajeno, Number(sol.cliente_id), fecha, `ajeno-${s.ref}`]); }
+      return null;
+    };
+    const r = await programarSolicitud(empresaId, s.id, s.version, "ops.lab", perfil, guarda);
+    const propio = (await ctx.rows("SELECT p.codigo FROM tms_planes_viaje p JOIN tms_solicitudes_cliente x ON x.plan_id = p.id AND x.empresa_id = p.empresa_id WHERE x.empresa_id = ? AND x.id = ?", [empresaId, s.id]))[0]?.codigo;
+    const dup = await ctx.rows("SELECT codigo, COUNT(*) c FROM tms_planes_viaje WHERE empresa_id = ? GROUP BY codigo HAVING c > 1", [empresaId]);
+    console.log(`[PC] colisión: resultado=${JSON.stringify(r)} ajeno=${ajeno} propio=${propio} guardaLlamadas=${disparos} duplicados=${dup.length}`);
+    expect(r).toMatchObject({ ok: true }); expect(propio).toBeTruthy(); expect(propio).not.toBe(ajeno); expect(dup.length).toBe(0);
+    expect(Number(String(propio).match(/-(\d+)$/)?.[1])).toBeGreaterThan(Number(ajeno.match(/-(\d+)$/)?.[1]));
+    expect((await ctx.rows("SELECT 1 FROM tms_planes_viaje WHERE empresa_id = ? AND codigo = ?", [empresaId, ajeno])).length).toBe(1);
+  }, 5 * 60_000);
   it("PC.fin tras las ráfagas ninguna conexión de la app conserva una consulta en curso y los bloqueos de filas se liberaron", async () => {
     const c = await asentarConexiones(); console.log(`[PC] conexiones de la app al final=${JSON.stringify(c)}`); expect(c.activas).toBe(0);
     const [{ n }] = await ctx.rows("SELECT COUNT(*) n FROM tms_solicitudes_cliente WHERE empresa_id = ? FOR UPDATE", [empresaId]) as [{ n: number }]; expect(Number(n)).toBeGreaterThan(0);   // si una transacción retuviera bloqueos, esta lectura con bloqueo agotaría la espera
