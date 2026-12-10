@@ -46,7 +46,8 @@ const esEsquemaPendiente = (e: unknown) => {
 
 const escaparFecha = (corte: string) => {
   // La fecha se interpola como literal (no como parámetro) para reutilizarla en varias expresiones: SOLO tras validarla estrictamente.
-  if (!/^\d{4}-\d{2}-\d{2}$/.test(corte) || new Date(`${corte}T00:00:00Z`).toISOString().slice(0, 10) !== corte) {
+  const fecha = new Date(`${corte}T00:00:00Z`);
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(corte) || !Number.isFinite(fecha.getTime()) || fecha.toISOString().slice(0, 10) !== corte) {
     throw new ErrorAntiguedad("Fecha de corte inválida.", "CORTE_INVALIDO", 400);
   }
   return `'${corte}'`;
