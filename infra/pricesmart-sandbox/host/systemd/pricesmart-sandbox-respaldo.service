@@ -1,7 +1,8 @@
 # PRICESMART — respaldo CIFRADO (age) del sandbox de homologación. Lo instala instalar.sh; solo se activa si hay destinatario configurado.
+# API-18G: tras un arranque (Persistent=true puede lanzarlo enseguida) el respaldo va DESPUÉS de cuentas e indicador: nunca les quita el cerrojo en el arranque (ordenación, no dependencia).
 [Unit]
 Description=Respaldo cifrado del sandbox PriceSmart
-After=mariadb.service
+After=mariadb.service pricesmart-sandbox-cuentas.service pricesmart-sandbox-indicador.service
 Requires=mariadb.service
 
 [Service]

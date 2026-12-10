@@ -181,6 +181,12 @@ jobs:
       - name: Indicador de restauración (CIERRE-02C) — cuentas bloqueadas, cero sesiones, SIGKILL en cada punto, systemd y flock reales, durabilidad
         run: sudo env EV="$EV" bash "$PR/indicador.sh" "$RUNNER_TEMP/respaldo.key"
 
+      - name: "API-18G (H02) — clasificación de la ejecución de unidades oneshot (sin systemd, casos simulados)"
+        run: bash "$PR/estado-oneshot.sh" | tee "$EV/estado-oneshot.txt"
+
+      - name: "API-18G (H01/H02) — arranque (carrera por el cerrojo, fallos deliberados, postcheck negativo, restauración; systemd REAL, sin reinicio de la máquina)"
+        run: sudo env EV="$EV" bash "$PR/arranque.sh" "$RUNNER_TEMP/respaldo.key"
+
       - name: Navegación real de Operaciones, separación de sesiones y credenciales, RAM y CPU simultáneas bajo carga
         run: sudo env EV="$EV" bash "$PR/navegacion.sh"
 
@@ -317,6 +323,88 @@ jobs:
         if: always()
         with:
           name: evidencias-actualizacion-709-${{ matrix.arq }}
+          path: evidencias
+          retention-days: 30
+
+  actualizar-host:
+    name: "Actualización puntual del VPS desde el SHA congelado b0b59eb (${{ matrix.arq }})"
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 240
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { arq: x86-64, runner: ubuntu-24.04 }
+          - { arq: arm64, runner: ubuntu-24.04-arm }
+    defaults:
+      run:
+        shell: bash -Eeuo pipefail {0}
+    env:
+      EV: ${{ github.workspace }}/evidencias
+      # Instalación de partida = el SHA instalado en el VPS real de Hostinger (congelado). La corrección se aplica con `actualizar-host` desde el árbol NUEVO.
+      SHA_VPS: b0b59eb3e7db2a683cd867f67e5a76cda01404fb
+      INST: ${{ github.workspace }}/infra/pricesmart-sandbox/host/instalar.sh
+      OLD_INST: ${{ github.workspace }}/old/infra/pricesmart-sandbox/host/instalar.sh
+      PR: ${{ github.workspace }}/infra/pricesmart-sandbox/host/pruebas
+    steps:
+      - uses: actions/checkout@v4.2.2
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v4.2.2
+        with:
+          ref: b0b59eb3e7db2a683cd867f67e5a76cda01404fb
+          path: old
+          persist-credentials: false
+
+      - name: Datos de la máquina y árboles probados
+        run: |
+          mkdir -p "$EV"
+          printf 'nuevo=%s\nantiguo=%s\nevento=%s\nrun=%s\n' "${{ github.sha }}" "$(git -C old rev-parse HEAD)" "${{ github.event_name }}" "${{ github.run_id }}" | tee "$EV/sha.txt"
+          test "$(git -C old rev-parse HEAD)" = "$SHA_VPS" || { echo "::error::el árbol antiguo no es el SHA congelado"; exit 1; }
+          ! grep -q 'arranque-seguro' "$OLD_INST" || { echo "::error::el SHA congelado ya contiene la corrección"; exit 1; }
+
+      - name: Preparar runner (quita MySQL preinstalado) y herramientas de prueba
+        run: |
+          sudo systemctl stop mysql 2>/dev/null || true
+          sudo DEBIAN_FRONTEND=noninteractive apt-get purge -y -q 'mysql-server*' 'mysql-client*' 'mysql-common' >/dev/null 2>&1 || true
+          sudo rm -rf /var/lib/mysql /etc/mysql
+          sudo apt-get update -q && sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -q age >/dev/null
+
+      - name: Firewall — preparación (igual que la instalación limpia)
+        run: sudo env EV="$EV" bash "$PR/firewall.sh" preparar
+
+      - name: Instalación de PARTIDA con el instalador del SHA congelado (el que tiene el VPS)
+        run: |
+          age-keygen -o "$RUNNER_TEMP/respaldo.key" 2> "$RUNNER_TEMP/respaldo.pub.txt"
+          PUB=$(sed -n 's/^Public key: //p' "$RUNNER_TEMP/respaldo.pub.txt")
+          sudo env PS_HOST_BUILD_LIMITS='CPUQuota=100% MemoryMax=6G MemorySwapMax=0' \
+            bash "$OLD_INST" instalar --ci --firewall-real --ssh-desde 10.201.0.2/32 --n ci1 --hostname sandbox-ci.invalid --allow 127.0.0.1/32 --respaldo-destinatario "$PUB" 2> "$EV/instalacion-antigua.log"
+          sudo bash "$OLD_INST" postcheck | tee "$EV/postcheck-antiguo.json"; grep -q '"fallas":0,' "$EV/postcheck-antiguo.json"
+
+      - name: "Instantánea de lo que NO debe cambiar (configuración, claves, firewall, respaldos, base, procesos)"
+        run: sudo env EV="$EV" bash "$PR/actualizar-host.sh" antes
+
+      - name: "Rechazos de actualizar-host (copia instalada, restauración pendiente) sin efectos"
+        run: sudo env EV="$EV" bash "$PR/actualizar-host.sh" negativo
+
+      - name: "ACTUALIZACIÓN PUNTUAL (actualizar-host desde el árbol nuevo) y verificación contra la instantánea"
+        run: sudo env EV="$EV" bash "$PR/actualizar-host.sh" despues
+
+      - name: "Arranque (carrera, fallos deliberados, postcheck negativo, restauración) en el servidor actualizado"
+        run: sudo env EV="$EV" bash "$PR/arranque.sh" "$RUNNER_TEMP/respaldo.key"
+
+      - name: Registros (sin secretos)
+        if: always()
+        run: |
+          sudo journalctl -u pricesmart-sandbox -o cat --no-pager -n 100 > "$EV/journal-app.txt" 2>&1 || true
+          sudo journalctl -u 'pricesmart-sandbox-cuentas' -u 'pricesmart-sandbox-indicador' -o cat --no-pager -n 200 > "$EV/journal-arranque.txt" 2>&1 || true
+          sudo chown -R "$(id -u)" "$EV" || true
+          if grep -rEq 'sandbox:homolog-ci1:[0-9a-f]{64}|AGE-SECRET-KEY' "$EV"; then echo "::error::evidencia con secretos"; exit 1; fi
+
+      - uses: actions/upload-artifact@v4.6.2
+        if: always()
+        with:
+          name: evidencias-actualizar-host-${{ matrix.arq }}
           path: evidencias
           retention-days: 30
 

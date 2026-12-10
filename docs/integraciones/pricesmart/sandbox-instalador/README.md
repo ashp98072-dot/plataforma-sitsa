@@ -127,6 +127,8 @@ Las plantillas S03 (`infra/pricesmart-sandbox/*.conf`, `systemd/novalvion-ps-*`)
    - No copiar `runtime.env` ni los `.secret` a ningún lado.
    - No ejecutar SQL de producción en esta máquina.
 
+**Arranque del servidor y actualización puntual (API-18G):** el orden de las unidades de arranque, la compuerta que impide arrancar la app con el bloqueo de cuentas fallido, el postcheck por unidad y el procedimiento `actualizar-host` para un VPS ya instalado están en [`API-18G-ARRANQUE-VPS.md`](API-18G-ARRANQUE-VPS.md).
+
 Volver a ejecutar `instalar` es seguro: reanuda lo pendiente y no recompila si el SHA no cambió. Las opciones de la primera instalación (`--n`, `--hostname`, `--allow`, `--ssh-desde`, `--club`) quedan fijadas en `/etc/pricesmart-sandbox/instalador.conf`.
 
 ## Instalación incompleta: recuperación
