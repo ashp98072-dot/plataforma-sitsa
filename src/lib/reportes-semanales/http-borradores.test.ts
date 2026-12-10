@@ -1,6 +1,6 @@
 import { NextResponse } from "next/server";
 import { describe, expect, it, vi } from "vitest";
-import { origenPermitido, responderCrear, responderDetalle, responderLista, responderModificar, type DepsBorradores } from "./http-borradores";
+import { origenPermitido, puedeGestionarBorradores, responderContexto, responderCrear, responderDetalle, responderLista, responderModificar, type DepsBorradores } from "./http-borradores";
 
 const sesion = { id: 7, rol: "Admin" };
 const guardOk = (entidadIds = [5]) => (async () => ({ session: sesion, empresa: { id: 3 }, entidadIds })) as unknown as DepsBorradores["guard"];
@@ -66,5 +66,39 @@ describe("http-borradores", () => {
   it("respuestas sin caché", async () => {
     const { deps } = mk(guardOk());
     expect((await responderLista("e", new URL("http://x/"), deps)).headers.get("cache-control")).toBe("private, no-store");
+  });
+
+  // --- auditoría hallazgo 2: ver_reportes ≠ gestionar_borradores ---
+  /** Guard de un usuario de SOLO LECTURA: puede ver_reportes, pero gestionar_borradores ⇒ 403 SOLO_LECTURA (como el puerto real). */
+  const guardLector = (async (_slug: string, accion: string) => accion === "gestionar_borradores"
+    ? { error: NextResponse.json({ error: "solo lectura", codigo: "SOLO_LECTURA" }, { status: 403 }) }
+    : { session: sesion, empresa: { id: 3 }, entidadIds: [5] }) as unknown as DepsBorradores["guard"];
+  const detalleOk = { ok: true, reporte: { id: 9, entidadId: 5, editable: true } };
+
+  it("lista y detalle: el lector consulta (200) y la respuesta dice permisos.gestionar=false; el gestor recibe true", async () => {
+    const lector = mk(guardLector, { obtenerReporte: vi.fn(async () => detalleOk) as never });
+    const l = await responderLista("e", new URL("http://x/"), lector.deps);
+    expect(l.status).toBe(200);
+    expect((await l.json()).permisos).toEqual({ gestionar: false });
+    const d = await responderDetalle("e", "9", lector.deps);
+    expect(d.status).toBe(200);
+    expect((await d.json()).permisos).toEqual({ gestionar: false });
+    const gestor = mk(guardOk([5]), { obtenerReporte: vi.fn(async () => detalleOk) as never });
+    expect((await (await responderLista("e", new URL("http://x/"), gestor.deps)).json()).permisos).toEqual({ gestionar: true });
+    expect((await (await responderDetalle("e", "9", gestor.deps)).json()).permisos).toEqual({ gestionar: true });
+  });
+  it("detalle: el permiso es sobre la entidad CONCRETA del reporte (gestor de otra entidad ⇒ false)", async () => {
+    const otra = mk(guardOk([6]), { obtenerReporte: vi.fn(async () => detalleOk) as never });
+    expect((await (await responderDetalle("e", "9", otra.deps)).json()).permisos).toEqual({ gestionar: false });
+    expect(await puedeGestionarBorradores("e", guardOk([]))).toBe(false);          // sin entidades gestionables no hay nada que crear
+    expect(await puedeGestionarBorradores("e", (async () => { throw new Error("boom"); }) as never)).toBe(false);   // ante un fallo, se oculta (nunca se muestra por omisión)
+  });
+  it("el lector NO puede escribir: crear/incorporar/retirar/editar ⇒ 403 SOLO_LECTURA y el servicio no se invoca; el contexto tampoco", async () => {
+    const { deps, servicio } = mk(guardLector);
+    for (const r of [await responderCrear("e", post({}), deps), await responderModificar("incorporar", "e", "9", post({}), deps), await responderModificar("retirar", "e", "9", post({}), deps), await responderModificar("editar", "e", "9", post({}), deps), await responderContexto("e", new URL("http://x/?clienteId=1"), deps)]) {
+      expect(r.status).toBe(403);
+      expect((await r.json()).codigo).toBe("SOLO_LECTURA");
+    }
+    for (const f of [servicio.crearBorrador, servicio.incorporarViajes, servicio.retirarLineas, servicio.editarPeriodo, servicio.contextoCliente]) expect(f).not.toHaveBeenCalled();
   });
 });

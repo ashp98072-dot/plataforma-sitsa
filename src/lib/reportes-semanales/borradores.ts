@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import type { Pool, PoolConnection, ResultSetHeader, RowDataPacket } from "mysql2/promise";
 import { aplicarLimitesSesion, restablecerLimitesSesion } from "@/lib/db-limites";
+import { sondearModelo } from "./modelo-requerido";
 import { viajesPorIds, type ViajeRepSem } from "./viajes-consulta";
 
 /**
@@ -88,6 +89,7 @@ async function transaccion<T>(pool: PoolBorradores, fn: (c: PoolConnection) => P
       }
     } catch (e) {
       if (esReintentable(e) && intento < 2) continue;
+      if (esEsquemaIncompleto(e)) return NO_DISPONIBLE() as T;
       throw e;
     } finally {
       try { if (limpia) limpia = await restablecerLimitesSesion(conn, aplicadas); } catch { limpia = false; }
@@ -107,6 +109,9 @@ async function lectura<T>(pool: PoolBorradores, fn: (c: PoolConnection) => Promi
     await conn.query("START TRANSACTION READ ONLY, WITH CONSISTENT SNAPSHOT");
     abierta = true;
     return await fn(conn);
+  } catch (e) {
+    if (esEsquemaIncompleto(e)) return NO_DISPONIBLE() as T;
+    throw e;
   } finally {
     try { if (abierta) await conn.query("ROLLBACK"); } catch { limpia = false; }
     try { if (limpia) limpia = await restablecerLimitesSesion(conn, aplicadas); } catch { limpia = false; }
@@ -114,27 +119,24 @@ async function lectura<T>(pool: PoolBorradores, fn: (c: PoolConnection) => Promi
   }
 }
 
-async function modeloDisponible(c: PoolConnection): Promise<boolean> {
-  const [r] = await c.query<RowDataPacket[]>(
-    `SELECT table_name AS t, column_name AS c FROM information_schema.columns WHERE table_schema = DATABASE() AND (
-       (table_name = 'rep_reportes' AND column_name IN ('numero','version_fila','huella_creacion','clave_envio'))
-       OR (table_name = 'rep_secuencias' AND column_name IN ('empresa_id','clave','ultimo'))
-       OR (table_name = 'rep_reporte_historial' AND column_name IN ('empresa_id','reporte_id','accion','clave','huella','motivo','usuario_id'))
-       OR (table_name = 'rep_reporte_lineas' AND column_name IN ('reporte_id','plan_id','vigente','plan_vigente_id','monto_final')))`);
-  return r.length === 4 + 3 + 7 + 5;
-}
-const NO_DISPONIBLE = () => fallo("BORRADORES_NO_DISPONIBLES", "El modelo de borradores de reportes no está instalado o está incompleto en esta base: no se puede guardar nada. No se asume que los viajes estén libres.");
+/** Un esquema incompleto que se descubre a mitad de una sentencia (tabla o columna inexistente) también es «no disponible», nunca un 500. */
+const esEsquemaIncompleto = (e: unknown) => { const n = (e as { errno?: number } | null)?.errno; return n === 1146 || n === 1054 || n === 1176 || n === 1072; };
+const NO_DISPONIBLE = (faltantes: string[] = []) => fallo("BORRADORES_NO_DISPONIBLES", `El modelo de borradores de reportes no está instalado o está incompleto en esta base: no se puede guardar nada. No se asume que los viajes estén libres.${faltantes.length ? ` Falta: ${faltantes.slice(0, 6).join(", ")}${faltantes.length > 6 ? ` y ${faltantes.length - 6} más` : ""}.` : ""}`);
 
 // --- elegibilidad de viajes -----------------------------------------------------------------------------------------------------------
 
-/** Motivos (por viaje) que impiden ponerlo en un borrador. `reporteActualId`: el propio reporte no cuenta como «ya reportado». */
+/** Motivos (por viaje) que impiden ponerlo en un borrador. `reporteActualId`: permite distinguir «ya en ESTE reporte» de «ya en otro». */
 export function evaluarElegibilidad(planId: number, v: ViajeRepSem | undefined, periodo: { desde: string; hasta: string }, reporteActualId: number | null = null): Rechazo[] {
   if (!v) return [{ planId, codigo: "NO_ENCONTRADO", mensaje: "El viaje no existe para este cliente en esta empresa." }];
   const r: Rechazo[] = [];
   const add = (codigo: string, mensaje: string) => r.push({ planId, codigo, mensaje });
   if (v.estado === "Cancelado") add("CANCELADO", "El viaje está cancelado.");
   if (v.reporte.estado === "DESCONOCIDO") add("REPORTE_NO_VERIFICABLE", "No se puede verificar si ya está en un reporte.");
-  if (v.reporte.estado === "EN_REPORTE" && v.reporte.reporteId !== reporteActualId) add("YA_EN_REPORTE", `Ya está en el reporte ${v.reporte.numero ?? `#${v.reporte.reporteId}`}.`);
+  if (v.reporte.estado === "EN_REPORTE") {
+    // Rechazo funcional EXPLÍCITO también cuando el viaje ya está vigente en el MISMO reporte (no se deja llegar al índice único ni se confunde con un conflicto).
+    if (reporteActualId !== null && v.reporte.reporteId === reporteActualId) add("YA_EN_ESTE_REPORTE", `El viaje ya está en este reporte (${v.reporte.numero ?? `#${v.reporte.reporteId}`}).`);
+    else add("YA_EN_REPORTE", `Ya está en el reporte ${v.reporte.numero ?? `#${v.reporte.reporteId}`}.`);
+  }
   if (v.facturacion === "Vínculo inconsistente") add("VINCULO_INCONSISTENTE", "Tiene un vínculo de facturación inconsistente: requiere revisión.");
   if (v.facturacion === "Facturado") add("FACTURADO", "Ya está facturado.");
   if (v.facturacion === "En borrador de factura") add("EN_BORRADOR_FACTURA", "Está en un borrador de factura.");
@@ -170,7 +172,7 @@ export type Contexto = { plantilla: { id: number; codigo: string; version: numbe
 export async function contextoCliente(pool: PoolBorradores, a: Actor, clienteId: number): Promise<Resultado<{ contexto: Contexto }>> {
   if (!entero(clienteId)) return fallo("VALIDACION", "Cliente no válido.");
   return lectura(pool, async (c) => {
-    if (!(await modeloDisponible(c))) return NO_DISPONIBLE();
+    { const m = await sondearModelo(c); if (!m.completo) return NO_DISPONIBLE(m.faltantes); }
     const [cl] = await c.query<RowDataPacket[]>("SELECT id FROM tms_clientes WHERE empresa_id = ? AND id = ?", [a.empresaId, clienteId]);
     if (cl.length === 0) return fallo("NO_ENCONTRADO", "Cliente no encontrado.");
     const [p] = await c.query<RowDataPacket[]>(
@@ -202,7 +204,7 @@ export async function crearBorrador(pool: PoolBorradores, a: Actor, e: EntradaCr
   const h = huella({ c: e.clienteId, n: e.entidadId, d: e.periodoDesde, h: e.periodoHasta, p: ids });
 
   const intentar = () => transaccion(pool, async (c): Promise<Resultado<{ reporte: ResumenCreado }>> => {
-    if (!(await modeloDisponible(c))) return NO_DISPONIBLE();
+    { const m = await sondearModelo(c); if (!m.completo) return NO_DISPONIBLE(m.faltantes); }
     // Idempotencia: la clave ya usada devuelve el MISMO reporte (si es el mismo contenido) sin tocar nada.
     const previo = await porClave(c, a.empresaId, e.clave);
     if (previo) return replay(c, a, previo, h);
@@ -313,7 +315,7 @@ export async function incorporarViajes(pool: PoolBorradores, a: Actor, reporteId
   if (!motivoValido(e.motivo, false)) return fallo("VALIDACION", "Motivo no válido.");
   const h = huella({ r: reporteId, p: ids });
   const correr = () => transaccion(pool, async (c): Promise<Resultado<{ resultado: Replay & { agregadas: number } }>> => {
-    if (!(await modeloDisponible(c))) return NO_DISPONIBLE();
+    { const m = await sondearModelo(c); if (!m.completo) return NO_DISPONIBLE(m.faltantes); }
     const cg = await cargarParaModificar(c, a, reporteId);
     if ("error" in cg) return cg.error;
     const { cab } = cg;
@@ -345,7 +347,7 @@ export async function retirarLineas(pool: PoolBorradores, a: Actor, reporteId: n
   if (!motivoValido(e.motivo, true)) return fallo("VALIDACION", "El motivo del retiro es obligatorio (mínimo 5 caracteres).");
   const h = huella({ r: reporteId, l: ids, m: e.motivo.trim() });
   const correr = () => transaccion(pool, async (c): Promise<Resultado<{ resultado: Replay & { retiradas: number } }>> => {
-    if (!(await modeloDisponible(c))) return NO_DISPONIBLE();
+    { const m = await sondearModelo(c); if (!m.completo) return NO_DISPONIBLE(m.faltantes); }
     const cg = await cargarParaModificar(c, a, reporteId);
     if ("error" in cg) return cg.error;
     const { cab } = cg;
@@ -376,7 +378,7 @@ export async function editarPeriodo(pool: PoolBorradores, a: Actor, reporteId: n
   if (!motivoValido(e.motivo, true)) return fallo("VALIDACION", "El motivo del cambio es obligatorio (mínimo 5 caracteres).");
   const h = huella({ r: reporteId, d: e.periodoDesde, h: e.periodoHasta, m: e.motivo.trim() });
   const correr = () => transaccion(pool, async (c): Promise<Resultado<{ resultado: Replay }>> => {
-    if (!(await modeloDisponible(c))) return NO_DISPONIBLE();
+    { const m = await sondearModelo(c); if (!m.completo) return NO_DISPONIBLE(m.faltantes); }
     const cg = await cargarParaModificar(c, a, reporteId);
     if ("error" in cg) return cg.error;
     const { cab } = cg;
@@ -418,7 +420,7 @@ export async function listarReportes(pool: PoolBorradores, a: Actor, f: FiltrosL
   const vacio = { ok: true as const, reportes: [], total: 0, page: f.page, pageSize: f.pageSize, totalPaginas: 0 };
   if (permitidas.length === 0) return vacio;
   return lectura(pool, async (c) => {
-    if (!(await modeloDisponible(c))) return NO_DISPONIBLE();
+    { const m = await sondearModelo(c); if (!m.completo) return NO_DISPONIBLE(m.faltantes); }
     const w = ["r.empresa_id = ?", `r.entidad_id IN (${permitidas.map(() => "?").join(",")})`];
     const p: (string | number)[] = [a.empresaId, ...permitidas];
     if (f.clienteId !== undefined) { w.push("r.cliente_tms_id = ?"); p.push(f.clienteId); }
@@ -481,7 +483,7 @@ export async function obtenerReporte(pool: PoolBorradores, a: Actor, reporteId: 
   if (!entero(reporteId)) return fallo("VALIDACION", "Reporte no válido.");
   if (a.entidadIds.length === 0) return fallo("NO_ENCONTRADO", "Reporte no encontrado.");
   return lectura(pool, async (c) => {
-    if (!(await modeloDisponible(c))) return NO_DISPONIBLE();
+    { const m = await sondearModelo(c); if (!m.completo) return NO_DISPONIBLE(m.faltantes); }
     const [r] = await c.query<RowDataPacket[]>(
       `SELECT r.id, r.numero, r.cliente_tms_id, cl.nombre AS cliente, r.entidad_id, en.nombre AS entidad, r.plantilla_id, pl.codigo AS pcodigo, pl.version AS pversion, pl.nombre AS pnombre, r.estado,
               DATE_FORMAT(r.periodo_desde,'%Y-%m-%d') AS d, DATE_FORMAT(r.periodo_hasta,'%Y-%m-%d') AS h, r.version_fila, r.creado_por, DATE_FORMAT(r.creado_en,'%Y-%m-%d %H:%i:%s') AS creado
@@ -526,7 +528,7 @@ export async function historialReporte(pool: PoolBorradores, a: Actor, reporteId
   if (!entero(reporteId)) return fallo("VALIDACION", "Reporte no válido.");
   if (a.entidadIds.length === 0) return fallo("NO_ENCONTRADO", "Reporte no encontrado.");
   return lectura(pool, async (c) => {
-    if (!(await modeloDisponible(c))) return NO_DISPONIBLE();
+    { const m = await sondearModelo(c); if (!m.completo) return NO_DISPONIBLE(m.faltantes); }
     const [r] = await c.query<RowDataPacket[]>("SELECT entidad_id FROM rep_reportes WHERE empresa_id = ? AND id = ?", [a.empresaId, reporteId]);
     if (r.length === 0 || !autorizaEntidad(a, r[0].entidad_id === null ? null : Number(r[0].entidad_id))) return fallo("NO_ENCONTRADO", "Reporte no encontrado.");
     const [h] = await c.query<RowDataPacket[]>("SELECT id, accion, version_resultante, motivo, detalle_json, usuario_id, DATE_FORMAT(creado_en,'%Y-%m-%d %H:%i:%s') AS creado FROM rep_reporte_historial WHERE empresa_id = ? AND reporte_id = ? ORDER BY id", [a.empresaId, reporteId]);

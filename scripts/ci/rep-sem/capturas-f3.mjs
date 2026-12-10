@@ -30,6 +30,15 @@ async function sesion(u, vp = { width: 1440, height: 900 }) {
 // Espera (hasta 15 s) a que la condición asíncrona se cumpla: el aviso de éxito aparece antes de que termine la recarga del detalle.
 async function hasta(fn, ms = 15000) { const t = Date.now(); let v; while (Date.now() - t < ms) { v = await fn(); if (v) return v; await new Promise((r) => setTimeout(r, 250)); } return v; }
 // `next dev` recompila rutas bajo demanda y a veces devuelve un 500 transitorio de manifiesto: se reintenta (solo ante 500) y las rutas se calientan al inicio.
+// Abre el detalle y espera su encabezado; si `next dev` aún compila y la carga falla, recarga (hasta 3 veces) y deja el motivo en el registro.
+async function abrirDetalle(pg, url) {
+  for (let i = 1; i <= 3; i++) {
+    await pg.goto(url, { waitUntil: "networkidle" });
+    try { await pg.getByRole("heading", { name: "Viajes del reporte" }).waitFor({ timeout: 30000 }); return; }
+    catch { console.log(`  (reintento ${i}: ${(await pg.locator("main, body").first().innerText()).replace(/\s+/g, " ").slice(-160)})`); }
+  }
+  await pg.getByRole("heading", { name: "Viajes del reporte" }).waitFor({ timeout: 30000 });
+}
 async function api(fn) { let r; for (let i = 0; i < 4; i++) { r = await fn(); if (r.status() !== 500) return r; await new Promise((x) => setTimeout(x, 2500)); } return r; }
 const antes = checksums();
 
@@ -114,8 +123,12 @@ await lista.getByRole("button", { name: "Buscar viajes disponibles" }).click();
 await lista.getByLabel(/^Agregar /).first().waitFor({ timeout: 20000 });
 await lista.getByLabel(/^Agregar /).first().check(); await lista.getByLabel(/^Agregar /).nth(1).check();
 await lista.screenshot({ path: `${OUT}/09-incorporar-viajes.png`, fullPage: true });
-await lista.getByRole("button", { name: /Incorporar/ }).click();
-await lista.getByText("Viajes incorporados al borrador.").waitFor({ timeout: 20000 });
+// `next dev` puede devolver un 500 transitorio de compilación en la primera llamada a la ruta (SyntaxError de manifiesto, ajeno a la aplicación): se reintenta el clic.
+for (let i = 1; i <= 3; i++) {
+  await lista.getByRole("button", { name: /Incorporar/ }).click();
+  try { await lista.getByText("Viajes incorporados al borrador.").waitFor({ timeout: 15000 }); break; }
+  catch { if (i === 3) throw new Error("la incorporación no se confirmó tras 3 intentos"); console.log(`  (reintento ${i} de la incorporación)`); }
+}
 marca("E2", await hasta(async () => (await lista.locator("section[aria-label='Líneas del reporte'] tbody tr").count()) === 5), "incorporación: 5 líneas vigentes");
 await lista.getByLabel("Hasta").fill("2026-12-14"); await lista.getByLabel(/Motivo \(obligatorio\)/).fill("Ampliar un día para cierre semanal");
 await lista.getByRole("button", { name: "Guardar período" }).click();
@@ -143,8 +156,7 @@ await pagina3.close();
 
 // ---------- 5) Concurrencia: dos pestañas con la misma versión ----------
 const a = await ctx.newPage(); const b = await ctx.newPage();
-await a.goto(urlDetalle, { waitUntil: "networkidle" }); await b.goto(urlDetalle, { waitUntil: "networkidle" });
-await a.getByRole("heading", { name: "Viajes del reporte" }).waitFor({ timeout: 90000 }); await b.getByRole("heading", { name: "Viajes del reporte" }).waitFor({ timeout: 90000 });
+await abrirDetalle(a, urlDetalle); await abrirDetalle(b, urlDetalle);
 await a.getByLabel("Hasta").fill("2026-12-15"); await a.getByLabel(/Motivo \(obligatorio\)/).fill("Cambio desde la pestaña A");
 await a.getByRole("button", { name: "Guardar período" }).click(); await a.getByText("Período actualizado.").waitFor();
 await b.getByLabel("Hasta").fill("2026-12-16"); await b.getByLabel(/Motivo \(obligatorio\)/).fill("Cambio desde la pestaña B");
@@ -173,9 +185,49 @@ const inex = await api(() => ctx.request.get(`${API}/reportes/99999`));
 marca("S5", inex.status() === 404, `reporte inexistente → ${inex.status()}`);
 await sf.close(); await op.close();
 
+// ---------- 6b) Solo lectura: ver_reportes ≠ gestionar_borradores (auditoría hallazgo 2) ----------
+const lec = await sesion(lab.usuarios.lector); const pl = await lec.newPage();
+await pl.goto(`${BASE}/e/${slug}/admin/reportes-semanales`, { waitUntil: "networkidle" });
+await pl.locator("#rs-cliente").click(); await pl.locator("#rs-cliente").fill("Alfa");
+await pl.getByRole("option", { name: /Alfa/ }).first().click();
+await pl.getByLabel("Fecha inicial").fill("2026-12-07"); await pl.getByLabel("Fecha final").fill("2026-12-13");
+await pl.getByRole("button", { name: "Consultar viajes" }).click(); await pl.locator("table").waitFor({ timeout: 30000 });
+const casillasLector = await pl.locator("tbody input[type=checkbox]").count();
+const botonCrearLector = await pl.getByRole("button", { name: /Crear borrador/ }).count();
+marca("L1", casillasLector === 0 && botonCrearLector === 0, `lector: consulta viajes sin casillas de selección (${casillasLector}) ni «Crear borrador» (${botonCrearLector})`);
+await pl.screenshot({ path: `${OUT}/15-lector-consulta-sin-acciones.png` });
+await pl.goto(`${BASE}/e/${slug}/admin/reportes-semanales/reportes`, { waitUntil: "networkidle" });
+const listaLector = await hasta(async () => (await pl.locator("body").innerText()).includes(numero));
+marca("L2", !!listaLector, "lector: ve la lista de reportes guardados");
+await pl.screenshot({ path: `${OUT}/16-lector-lista-reportes.png` });
+await abrirDetalle(pl, urlDetalle);
+const accionesLector = {
+  retirar: await pl.locator("input[type=checkbox]").count(),
+  botonRetirar: await pl.getByRole("button", { name: /Retirar/ }).count(),
+  incorporar: await pl.getByRole("heading", { name: "Incorporar viajes" }).count(),
+  periodo: await pl.getByRole("heading", { name: "Período del reporte" }).count(),
+};
+marca("L3", Object.values(accionesLector).every((n) => n === 0), `lector: detalle sin retirar/incorporar/período (${JSON.stringify(accionesLector)})`);
+await pl.screenshot({ path: `${OUT}/17-lector-detalle-solo-consulta.png`, fullPage: true });
+const idL = Number(sql(`SELECT id FROM rep_reportes ORDER BY id LIMIT 1`));
+const antesL = sql("SELECT COUNT(*), COALESCE(SUM(version_fila),0) FROM rep_reportes") + "|" + sql("SELECT COUNT(*) FROM rep_reporte_lineas") + "|" + sql("SELECT COUNT(*) FROM rep_reporte_historial");
+const escr = [
+  await api(() => lec.request.post(`${API}/reportes`, { data: { clienteId: 1, entidadId: lab.entidades.a, periodoDesde: "2026-12-07", periodoHasta: "2026-12-13", planIds: [1], clave: `lec-${Date.now()}-abcd` } })),
+  await api(() => lec.request.post(`${API}/reportes/${idL}/lineas`, { data: { planIds: [1], clave: `lec-${Date.now()}-inc1`, versionEsperada: 1 } })),
+  await api(() => lec.request.post(`${API}/reportes/${idL}/lineas/retirar`, { data: { lineaIds: [1], motivo: "intento de lector", clave: `lec-${Date.now()}-ret1`, versionEsperada: 1 } })),
+  await api(() => lec.request.patch(`${API}/reportes/${idL}`, { data: { periodoDesde: "2026-12-07", periodoHasta: "2026-12-13", motivo: "intento de lector", clave: `lec-${Date.now()}-per1`, versionEsperada: 1 } })),
+  await api(() => lec.request.get(`${API}/contexto?clienteId=1`)),
+];
+const codigosL = []; for (const r of escr) codigosL.push(`${r.status()} ${(await r.json().catch(() => ({}))).codigo}`);
+const despuesL = sql("SELECT COUNT(*), COALESCE(SUM(version_fila),0) FROM rep_reportes") + "|" + sql("SELECT COUNT(*) FROM rep_reporte_lineas") + "|" + sql("SELECT COUNT(*) FROM rep_reporte_historial");
+marca("L4", codigosL.every((c) => c === "403 SOLO_LECTURA") && antesL === despuesL, `lector: crear/incorporar/retirar/editar/contexto → ${codigosL.join(" · ")}; sin cambios en la base`);
+const lecLista = await api(() => lec.request.get(`${API}/reportes`)); const lecJson = await lecLista.json();
+marca("L5", lecLista.status() === 200 && lecJson.permisos?.gestionar === false, `lector: la lista responde 200 con permisos.gestionar=${lecJson.permisos?.gestionar}`);
+await lec.close();
+
 // ---------- 7) Móvil ----------
 const m = await sesion(lab.usuarios.admin, { width: 390, height: 844 }); const pm = await m.newPage();
-await pm.goto(urlDetalle, { waitUntil: "networkidle" }); await pm.getByRole("heading", { name: "Viajes del reporte" }).waitFor({ timeout: 90000 });
+await abrirDetalle(pm, urlDetalle);
 await pm.screenshot({ path: `${OUT}/14-detalle-movil.png`, fullPage: false });
 await m.close();
 

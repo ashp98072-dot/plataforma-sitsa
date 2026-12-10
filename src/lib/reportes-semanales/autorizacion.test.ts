@@ -112,6 +112,28 @@ describe("Autorización por ENTIDAD fiscal (REP-F2-H02)", () => {
     p.revocar(11, 7);
     expect(await autorizarRepSem(sol("ver_reportes", 4), p)).toEqual({ permitido: false, motivo: "AUTORIZACION_REVOCADA" });
   });
+  it("entidad solicitada y el puerto responde «permitido» sin incluirla (vacía, ausente, otras entidades, valores inválidos) ⇒ DENEGADO", async () => {
+    const casos: unknown[] = [
+      { permitido: true, entidadIds: [] },
+      { permitido: true },
+      { permitido: true, entidadIds: null },
+      { permitido: true, entidadIds: [5, 6] },
+      { permitido: true, entidadIds: ["4", 4.5, -4, 0, null] },
+      { permitido: true, entidadIds: "4" },
+    ];
+    for (const d of casos) {
+      const p: PuertoAutorizacionRepSem = { autorizar: async () => d as never };
+      for (const accion of ["ver_reportes", "gestionar_borradores"] as const) {
+        expect(await autorizarRepSem(sol(accion, 4), p)).toEqual({ permitido: false, motivo: "SIN_AUTORIZACION_ENTIDAD" });
+      }
+    }
+    // la misma respuesta sí vale cuando NO se pidió una entidad concreta (consulta de la lista de entidades gestionables)
+    const vacio: PuertoAutorizacionRepSem = { autorizar: async () => ({ permitido: true, entidadIds: [] }) };
+    expect(await autorizarRepSem(sol("ver_reportes"), vacio)).toEqual({ permitido: true, entidadIds: [] });
+    // y con la entidad incluida se concede solo esa
+    const ok: PuertoAutorizacionRepSem = { autorizar: async () => ({ permitido: true, entidadIds: [4, 9] }) };
+    expect(await autorizarRepSem(sol("ver_reportes", 4), ok)).toEqual({ permitido: true, entidadIds: [4] });
+  });
   it("el puerto no puede ampliar el alcance: con entidad solicitada solo se devuelve esa", async () => {
     const amplio: PuertoAutorizacionRepSem = { autorizar: async () => ({ permitido: true, entidadIds: [3, 4, 5] }) };
     expect(await autorizarRepSem(sol("gestionar_borradores", 4), amplio)).toEqual({ permitido: true, entidadIds: [4] });

@@ -15,6 +15,7 @@ const DB = `${L}/viajes-consulta.db.test.ts`;
 const H = `${L}/viajes-consulta-f2h.db.test.ts`;
 const B = `${L}/borradores.db.test.ts`;
 const HB = `${L}/http-borradores.test.ts`;
+const PA = `${L}/borradores-parcial.db.test.ts`;
 const VC = `${L}/viajes-consulta.ts`;
 const BO = `${L}/borradores.ts`;
 
@@ -68,6 +69,17 @@ const MUTACIONES = [
   { id: "H01", desc: "HTTP: se acepta cualquier origen", archivo: `${L}/http-borradores.ts`, de: `if (req.headers.get("sec-fetch-site") === "cross-site") return false;`, a: ``, pruebas: [HB] },
   { id: "H02", desc: "HTTP: el usuario se toma del cuerpo", archivo: `${L}/http-borradores.ts`, de: `actor: { usuarioId: g.session.id, empresaId: g.empresa.id, entidadIds: g.entidadIds }, cuerpo }`, a: `actor: { usuarioId: Number(cuerpo.usuarioId ?? g.session.id), empresaId: g.empresa.id, entidadIds: g.entidadIds }, cuerpo }`, pruebas: [HB] },
   { id: "H03", desc: "HTTP: la empresa se toma del cuerpo", archivo: `${L}/http-borradores.ts`, de: `actor: { usuarioId: g.session.id, empresaId: g.empresa.id, entidadIds: g.entidadIds }, cuerpo }`, a: `actor: { usuarioId: g.session.id, empresaId: Number(cuerpo.empresaId ?? g.empresa.id), entidadIds: g.entidadIds }, cuerpo }`, pruebas: [HB] },
+  // --- REP-SEM-05 (auditoría independiente): esquema completo, permisos de lectura/gestión, entidad exacta, viaje ya en el mismo reporte ---
+  { id: "I01", desc: "esquema F3: cualquier faltante se da por completo", archivo: `${L}/modelo-requerido.ts`, de: `return { completo: faltantes.length === 0, faltantes };`, a: `return { completo: true, faltantes };`, pruebas: [PA] },
+  { id: "I02", desc: "esquema F3: plan_vigente_id común se acepta como generada", archivo: `${L}/modelo-requerido.ts`, de: `if (gen && !gen.generada) faltantes.push(`, a: `if (false) faltantes.push(`, pruebas: [PA] },
+  { id: "I03", desc: "esquema F3: los índices únicos no se exigen", archivo: `${L}/modelo-requerido.ts`, de: `for (const u of UNICOS_REQUERIDOS) if (!unicos.some(`, a: `for (const u of UNICOS_REQUERIDOS) if (false && !unicos.some(`, pruebas: [PA] },
+  { id: "I04", desc: "autorizarRepSem: permitido sin la entidad solicitada se concede", archivo: `${L}/autorizacion.ts`, de: `if (s.entidadId) return ids.includes(s.entidadId) ?`, a: `if (s.entidadId) return true ?`, pruebas: [`${L}/autorizacion.test.ts`] },
+  { id: "I05", desc: "viaje ya vigente en el MISMO reporte no se rechaza explícitamente", archivo: BO, de: `if (reporteActualId !== null && v.reporte.reporteId === reporteActualId) add(`, a: `if (false) add(`, pruebas: [B] },
+  { id: "I06", desc: "HTTP lista: siempre permite gestionar", archivo: `${L}/http-borradores.ts`, de: `permisos: { gestionar: await puedeGestionarBorradores(slug, deps.guard) } }) : responderFallo(r);`, a: `permisos: { gestionar: true } }) : responderFallo(r);`, pruebas: [HB] },
+  { id: "I07", desc: "HTTP detalle: el permiso no mira la entidad del reporte", archivo: `${L}/http-borradores.ts`, de: `puedeGestionarBorradores(slug, deps.guard, r.reporte.entidadId)`, a: `puedeGestionarBorradores(slug, deps.guard)`, pruebas: [HB] },
+  { id: "I08", desc: "HTTP: el permiso falla abierto ante una excepción", archivo: `${L}/http-borradores.ts`, de: `g.entidadIds.length > 0;\n  } catch { return false; }`, a: `g.entidadIds.length > 0;\n  } catch { return true; }`, pruebas: [HB] },
+  { id: "I09", desc: "HTTP contexto: lo ve quien solo puede leer", archivo: `${L}/http-borradores.ts`, de: `const g = await deps.guard(slug, "gestionar_borradores");\n  if (g.error) return g.error;\n  const a = {`, a: `const g = await deps.guard(slug, "ver_reportes");\n  if (g.error) return g.error;\n  const a = {`, pruebas: [HB] },
+  { id: "I10", desc: "HTTP viajes: siempre permite gestionar", archivo: `${L}/http.ts`, de: `permisos: { gestionar: await puedeGestionarBorradores(slug, deps.guard) }`, a: `permisos: { gestionar: true }`, pruebas: [`${L}/http.test.ts`] },
 ];
 
 const correr = (pruebas) => spawnSync("npx", ["vitest", "run", ...pruebas, "--no-file-parallelism", "--reporter=dot"], { cwd: RAIZ, encoding: "utf8", timeout: 600_000, env: process.env });

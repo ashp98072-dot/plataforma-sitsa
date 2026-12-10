@@ -1,3 +1,4 @@
+import { sondearModelo } from "./modelo-requerido";
 import type { Pool, PoolConnection, RowDataPacket } from "mysql2/promise";
 import { aplicarLimitesSesion, restablecerLimitesSesion } from "@/lib/db-limites";
 import type { FiltrosViajes } from "./validacion";
@@ -109,13 +110,14 @@ async function sondearEsquema(conn: PoolConnection): Promise<Esquema> {
   );
   const tiene = (t: string, c: string) => rows.some((r) => String(r.t).toLowerCase() === t && String(r.c).toLowerCase() === c);
   const todas = (t: string, cs: string[]) => cs.every((c) => tiene(t, c));
+  const reportesOk = todas("rep_reporte_lineas", ["empresa_id", "reporte_id", "plan_vigente_id"]) && todas("rep_reportes", ["id", "empresa_id", "estado"]);
   return {
     vehiculoSolicitado: tiene("tms_planes_viaje", "vehiculo_solicitado_nombre"),
     pilotoExtra: todas("tms_plan_pilotos_adicionales", ["plan_id", "personal_id"]),
     km: todas("flota_viajes", ["plan_id", "empresa_id", "km_salida", "km_llegada", "estado"]),
-    reportes: todas("rep_reporte_lineas", ["empresa_id", "reporte_id", "plan_vigente_id"]) && todas("rep_reportes", ["id", "empresa_id", "estado"]),
-    borradores: todas("rep_reporte_lineas", ["empresa_id", "reporte_id", "plan_vigente_id"]) && todas("rep_reportes", ["id", "empresa_id", "estado", "numero", "version_fila"])
-      && todas("rep_secuencias", ["empresa_id", "clave", "ultimo"]) && todas("rep_reporte_historial", ["empresa_id", "reporte_id", "accion", "clave", "huella"]),
+    reportes: reportesOk,
+    // Mismo criterio EXACTO que el servicio de borradores (columnas + índices únicos): si falta algo, la consulta funciona pero avisa y no ofrece guardar.
+    borradores: reportesOk && (await sondearModelo(conn)).completo,
   };
 }
 

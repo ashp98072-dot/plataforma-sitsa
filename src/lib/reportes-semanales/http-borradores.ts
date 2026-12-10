@@ -41,6 +41,15 @@ async function leerCuerpo(req: Request): Promise<Record<string, unknown> | null>
   } catch { return null; }
 }
 
+/** ¿Puede ESTE usuario gestionar borradores (y, si se indica, sobre esa entidad)? Solo informa a la interfaz qué mostrar: el servidor vuelve a exigirlo en cada escritura. */
+export async function puedeGestionarBorradores(slug: string, guard: DepsBorradores["guard"], entidadId?: number | null): Promise<boolean> {
+  try {
+    const g = await guard(slug, "gestionar_borradores", entidadId ?? null);
+    if (g.error) return false;
+    return entidadId ? g.entidadIds.includes(entidadId) : g.entidadIds.length > 0;
+  } catch { return false; }
+}
+
 async function actorLectura(slug: string, deps: DepsBorradores): Promise<{ actor: Actor } | { error: Response }> {
   const g = await deps.guard(slug, "ver_reportes");
   if (g.error) return { error: g.error };
@@ -56,7 +65,10 @@ async function actorEscritura(slug: string, req: Request, deps: DepsBorradores):
 }
 
 export async function responderContexto(slug: string, url: URL, deps: DepsBorradores): Promise<Response> {
-  const a = await actorLectura(slug, deps); if ("error" in a) return a.error;
+  // El contexto solo sirve para CREAR un borrador: lo ve quien puede gestionarlos (un usuario de solo lectura recibe 403 SOLO_LECTURA).
+  const g = await deps.guard(slug, "gestionar_borradores");
+  if (g.error) return g.error;
+  const a = { actor: { usuarioId: g.session.id, empresaId: g.empresa.id, entidadIds: g.entidadIds } };
   const clienteId = enteroOpc(url.searchParams.get("clienteId"));
   if (clienteId === undefined || Number.isNaN(clienteId)) return json({ error: "Cliente no válido.", codigo: "VALIDACION" }, 400);
   try { const r = await deps.servicio.contextoCliente(deps.pool(), a.actor, clienteId); return r.ok ? json({ contexto: r.contexto }) : responderFallo(r); } catch (e) { return error500("contexto", e); }
@@ -69,14 +81,18 @@ export async function responderLista(slug: string, url: URL, deps: DepsBorradore
   if ([clienteId, entidadId, page, pageSize].some((n) => n !== undefined && Number.isNaN(n))) return json({ error: "Parámetros no válidos.", codigo: "VALIDACION" }, 400);
   try {
     const r = await deps.servicio.listarReportes(deps.pool(), a.actor, { clienteId, entidadId, estado: q.get("estado") || undefined, desde: q.get("desde") || undefined, hasta: q.get("hasta") || undefined, page, pageSize });
-    return r.ok ? json({ reportes: r.reportes, total: r.total, page: r.page, pageSize: r.pageSize, totalPaginas: r.totalPaginas }) : responderFallo(r);
+    return r.ok ? json({ reportes: r.reportes, total: r.total, page: r.page, pageSize: r.pageSize, totalPaginas: r.totalPaginas, permisos: { gestionar: await puedeGestionarBorradores(slug, deps.guard) } }) : responderFallo(r);
   } catch (e) { return error500("lista", e); }
 }
 
 export async function responderDetalle(slug: string, idTxt: string, deps: DepsBorradores): Promise<Response> {
   const a = await actorLectura(slug, deps); if ("error" in a) return a.error;
   const id = idRuta(idTxt); if (id === null) return json({ error: "Reporte no encontrado.", codigo: "NO_ENCONTRADO" }, 404);
-  try { const r = await deps.servicio.obtenerReporte(deps.pool(), a.actor, id); return r.ok ? json({ reporte: r.reporte }) : responderFallo(r); } catch (e) { return error500("detalle", e); }
+  try {
+    const r = await deps.servicio.obtenerReporte(deps.pool(), a.actor, id);
+    // Permiso de gestión sobre la entidad CONCRETA del reporte (la interfaz oculta las acciones si es falso).
+    return r.ok ? json({ reporte: r.reporte, permisos: { gestionar: await puedeGestionarBorradores(slug, deps.guard, r.reporte.entidadId) } }) : responderFallo(r);
+  } catch (e) { return error500("detalle", e); }
 }
 
 export async function responderHistorial(slug: string, idTxt: string, deps: DepsBorradores): Promise<Response> {

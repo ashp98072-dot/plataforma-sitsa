@@ -4,7 +4,7 @@ import { useCallback, useEffect, useState } from "react";
 import { fechaVisible } from "@/lib/reportes-semanales/presentacion";
 
 type Resumen = { id: number; numero: string | null; clienteNombre: string; entidadNombre: string | null; estado: string; periodoDesde: string; periodoHasta: string; lineas: number; noCerrados: number; version: number; actualizadoEn: string };
-type Lista = { reportes: Resumen[]; total: number; page: number; pageSize: number; totalPaginas: number };
+type Lista = { reportes: Resumen[]; total: number; page: number; pageSize: number; totalPaginas: number; permisos?: { gestionar: boolean } };
 type Cliente = { id: number; nombre: string; codigo: string | null };
 const campo = "w-full rounded border border-[var(--border)] bg-[var(--card)] px-2 py-1.5 text-sm text-[var(--text)]";
 const ESTADOS = [["", "Todos"], ["BORRADOR", "Borrador"], ["EN_REVISION", "En revisión"], ["APROBADO", "Aprobado"], ["ANULADO", "Anulado"]];
@@ -60,7 +60,7 @@ export default function ReportesClient({ slug }: { slug: string }) {
       <header>
         <p className="text-xs uppercase tracking-[0.2em] text-[var(--muted)]">Administración</p>
         <h1 className="mt-1 text-2xl font-semibold">Reportes guardados</h1>
-        <p className="text-sm text-[var(--muted)]">Borradores de reportes semanales. Solo ves los de las entidades fiscales que puedes gestionar. <a className="underline" href={base}>← Consultar viajes y crear un borrador</a></p>
+        <p className="text-sm text-[var(--muted)]">Borradores de reportes semanales. Solo ves los de las entidades fiscales que puedes gestionar. <a className="underline" href={base}>{datos?.permisos?.gestionar ? "← Consultar viajes y crear un borrador" : "← Consultar viajes"}</a></p>
       </header>
       <form onSubmit={aplicar} className="grid gap-3 rounded-xl border border-[var(--border)] bg-[var(--card)] p-4 md:grid-cols-2 xl:grid-cols-5" aria-label="Filtros de reportes">
         <div className="relative text-xs text-[var(--muted)]">

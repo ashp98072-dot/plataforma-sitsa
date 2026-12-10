@@ -1,5 +1,5 @@
 {
-  "generado": "2026-12-10T21:36:03.200Z",
+  "generado": "2026-12-10T22:21:50.426Z",
   "baseDatos": "MariaDB local desechable (sintética)",
   "resultados": [
     {
@@ -116,6 +116,31 @@
       "id": "S5",
       "ok": true,
       "detalle": "reporte inexistente → 404"
+    },
+    {
+      "id": "L1",
+      "ok": true,
+      "detalle": "lector: consulta viajes sin casillas de selección (0) ni «Crear borrador» (0)"
+    },
+    {
+      "id": "L2",
+      "ok": true,
+      "detalle": "lector: ve la lista de reportes guardados"
+    },
+    {
+      "id": "L3",
+      "ok": true,
+      "detalle": "lector: detalle sin retirar/incorporar/período ({\"retirar\":0,\"botonRetirar\":0,\"incorporar\":0,\"periodo\":0})"
+    },
+    {
+      "id": "L4",
+      "ok": true,
+      "detalle": "lector: crear/incorporar/retirar/editar/contexto → 403 SOLO_LECTURA · 403 SOLO_LECTURA · 403 SOLO_LECTURA · 403 SOLO_LECTURA · 403 SOLO_LECTURA; sin cambios en la base"
+    },
+    {
+      "id": "L5",
+      "ok": true,
+      "detalle": "lector: la lista responde 200 con permisos.gestionar=false"
     },
     {
       "id": "Z1",

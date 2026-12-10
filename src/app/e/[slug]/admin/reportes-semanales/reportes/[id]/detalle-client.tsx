@@ -16,6 +16,7 @@ export default function DetalleClient({ slug, id }: { slug: string; id: string }
   const api = `/api/empresas/${encodeURIComponent(slug)}/reportes-semanales`;
   const base = `/e/${slug}/admin/reportes-semanales`;
   const [rep, setRep] = useState<DetalleReporte | null>(null);
+  const [puedeGestionar, setPuedeGestionar] = useState(false);   // lo decide el servidor sobre la entidad de ESTE reporte
   const [eventos, setEventos] = useState<EventoHistorial[]>([]);
   const [cargando, setCargando] = useState(true);
   const [error, setError] = useState<{ mensaje: string; noEncontrado: boolean } | null>(null);
@@ -33,8 +34,8 @@ export default function DetalleClient({ slug, id }: { slug: string; id: string }
     try {
       const [r, h] = await Promise.all([fetch(`${api}/reportes/${id}`, { cache: "no-store" }), fetch(`${api}/reportes/${id}/historial`, { cache: "no-store" })]);
       const j = await r.json().catch(() => ({}));
-      if (!r.ok) { setRep(null); setError({ mensaje: j.error ?? "No se pudo abrir el reporte.", noEncontrado: r.status === 404 }); return; }
-      setRep(j.reporte as DetalleReporte); setError(null);
+      if (!r.ok) { setRep(null); setPuedeGestionar(false); setError({ mensaje: j.error ?? "No se pudo abrir el reporte.", noEncontrado: r.status === 404 }); return; }
+      setRep(j.reporte as DetalleReporte); setPuedeGestionar(j.permisos?.gestionar === true); setError(null);
       setPd((j.reporte as DetalleReporte).periodoDesde); setPh((j.reporte as DetalleReporte).periodoHasta);
       setEventos(h.ok ? ((await h.json()).eventos as EventoHistorial[]) : []);
       setMarcadas(new Set());
@@ -82,7 +83,8 @@ export default function DetalleClient({ slug, id }: { slug: string; id: string }
 
   const vigentes = rep.lineas.filter((l) => l.vigente);
   const retiradas = rep.lineas.filter((l) => !l.vigente);
-  const editable = rep.editable;
+  // Acciones de escritura SOLO con permiso de gestión (solo lectura ⇒ consulta sin crear, incorporar, retirar ni modificar) Y estado editable.
+  const editable = rep.editable && puedeGestionar;
   const alternar = (set: Set<number>, n: number) => { const x = new Set(set); if (x.has(n)) x.delete(n); else x.add(n); return x; };
 
   return (
@@ -111,12 +113,12 @@ export default function DetalleClient({ slug, id }: { slug: string; id: string }
         <div className="overflow-x-auto rounded-xl border border-[var(--border)] bg-[var(--card)]">
           <table className="min-w-full text-left text-xs">
             <thead><tr className="border-b border-[var(--border)] text-[11px] font-semibold uppercase tracking-wide text-[var(--muted)]">
-              <th className="px-2 py-2" /><th className="px-2 py-2">Viaje</th><th className="px-2 py-2">Fecha</th><th className="px-2 py-2">Estado al incorporar</th><th className="px-2 py-2">Placa</th><th className="px-2 py-2">Piloto</th><th className="px-2 py-2">Ruta</th><th className="px-2 py-2">Km</th><th className="px-2 py-2">Monto</th><th className="px-2 py-2">Revalidación</th>
+              {editable && <th className="px-2 py-2" />}<th className="px-2 py-2">Viaje</th><th className="px-2 py-2">Fecha</th><th className="px-2 py-2">Estado al incorporar</th><th className="px-2 py-2">Placa</th><th className="px-2 py-2">Piloto</th><th className="px-2 py-2">Ruta</th><th className="px-2 py-2">Km</th><th className="px-2 py-2">Monto</th><th className="px-2 py-2">Revalidación</th>
             </tr></thead>
             <tbody>
               {vigentes.map((l: LineaDetalle) => (
                 <tr key={l.id} className="border-b border-[var(--border)] align-top last:border-0">
-                  <td className="px-2 py-1.5"><input type="checkbox" aria-label={`Marcar ${l.planCodigo} para retirar`} disabled={!editable} checked={marcadas.has(l.id)} onChange={() => setMarcadas(alternar(marcadas, l.id))} /></td>
+                  {editable && <td className="px-2 py-1.5"><input type="checkbox" aria-label={`Marcar ${l.planCodigo} para retirar`} checked={marcadas.has(l.id)} onChange={() => setMarcadas(alternar(marcadas, l.id))} /></td>}
                   <td className="whitespace-nowrap px-2 py-1.5 font-medium">{l.planCodigo}</td>
                   <td className="whitespace-nowrap px-2 py-1.5">{fechaVisible(l.fecha)}</td>
                   <td className="px-2 py-1.5">{l.estadoSnapshot}</td>

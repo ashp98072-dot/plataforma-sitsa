@@ -228,6 +228,24 @@ describe.skipIf(!habilitado)("F3 — borradores persistentes (MariaDB sintética
     expect(h).toEqual(["CREAR", "INCORPORAR"]);
   });
 
+  it("incorporar de nuevo un viaje YA vigente en el MISMO reporte ⇒ rechazo funcional explícito (YA_EN_ESTE_REPORTE), sin tocar nada", async () => {
+    const lineasAntes = Number((await sql("SELECT COUNT(*) n FROM rep_reporte_lineas WHERE reporte_id = ?", [id.R2]))[0].n);
+    const histAntes = Number((await sql("SELECT COUNT(*) n FROM rep_reporte_historial WHERE reporte_id = ?", [id.R2]))[0].n);
+    const r = falla(await incorporarViajes(pool, aEn1, id.R2, { planIds: [id.L30, id.L33], clave: clave("dup"), versionEsperada: 2 }), "VIAJES_NO_ELEGIBLES");
+    expect(r.status).toBe(422);                                                   // rechazo funcional, no «conflicto de concurrencia» (409) ni error interno
+    expect(r.rechazos).toEqual([expect.objectContaining({ planId: id.L30, codigo: "YA_EN_ESTE_REPORTE" })]);
+    expect(r.rechazos?.[0].mensaje).toMatch(/ya está en este reporte/i);
+    // el viaje libre que iba en la misma solicitud tampoco se agrega (todo o nada); versión, líneas e historial intactos
+    expect(await lineasVigentes(id.L33)).toBe(0);
+    expect(await lineasVigentes(id.L30)).toBe(1);
+    expect(Number((await sql("SELECT COUNT(*) n FROM rep_reporte_lineas WHERE reporte_id = ?", [id.R2]))[0].n)).toBe(lineasAntes);
+    expect(Number((await sql("SELECT COUNT(*) n FROM rep_reporte_historial WHERE reporte_id = ?", [id.R2]))[0].n)).toBe(histAntes);
+    expect(Number((await sql("SELECT version_fila v FROM rep_reportes WHERE id = ?", [id.R2]))[0].v)).toBe(2);
+    // un viaje vigente en OTRO reporte sigue distinguiéndose
+    const otro = falla(await incorporarViajes(pool, aEn1, id.R2, { planIds: [id.L1], clave: clave("dup"), versionEsperada: 2 }), "VIAJES_NO_ELEGIBLES");
+    expect(otro.rechazos?.map((x) => x.codigo)).toEqual(["YA_EN_REPORTE"]);
+  });
+
   it("CONCURRENCIA: dos incorporaciones con la misma versión → una gana y la otra recibe conflicto de versión", async () => {
     const [a, b] = await Promise.all([
       incorporarViajes(pool, aEn1, id.R2, { planIds: [id.L33], clave: clave("p"), versionEsperada: 2 }),

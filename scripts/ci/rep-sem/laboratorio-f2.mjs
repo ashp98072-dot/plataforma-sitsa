@@ -40,7 +40,7 @@ try {
   const e2 = await ins("INSERT INTO empresas(codigo,nombre,slug) VALUES (?,?,?)", ["LAB2", "Logística Laboratorio Dos", "lab-dos"]);
 
   // Usuarios SINTÉTICOS: contraseñas aleatorias, solo para esta base.
-  const claves = { admin: `Lab-${aleatorio(6)}`, sinFiscal: `Lab-${aleatorio(6)}`, operador: `Lab-${aleatorio(6)}` };
+  const claves = { admin: `Lab-${aleatorio(6)}`, sinFiscal: `Lab-${aleatorio(6)}`, operador: `Lab-${aleatorio(6)}`, lector: `Lab-${aleatorio(6)}` };
   const usuario = async (username, nombre, rol, clave, todas) => {
     const { salt, hash } = hashScrypt(clave);
     return ins("INSERT INTO usuarios(username,password_hash,salt,nombre,rol_global,activo,acceso_todas_empresas) VALUES (?,?,?,?,?,1,?)", [username, hash, salt, nombre, rol, todas ? 1 : 0]);
@@ -49,6 +49,8 @@ try {
   const sinFiscal = await usuario("lab.admin.sin-fiscal", "Admin SIN autorización fiscal (lab)", "Admin", claves.sinFiscal, true);
   const operador = await usuario("lab.operador", "Operador sin permisos (lab)", "Operaciones", claves.operador, false);
   await c.execute("INSERT INTO usuario_empresa(usuario_id,empresa_id) VALUES (?,?)", [operador, e1]);
+  // Lector: mismo alcance que el admin pero con autorización de SOLO LECTURA (puede ver reportes, no gestionarlos).
+  const lector = await usuario("lab.lector", "Lector de reportes, solo lectura (lab)", "Admin", claves.lector, true);
 
   // Catálogo
   const alfa = await ins("INSERT INTO tms_clientes(empresa_id,nombre) VALUES (?,?)", [e1, "Alfa Distribuidora"]);
@@ -150,8 +152,8 @@ try {
     REP_SEM_LABORATORIO: "SI",
     REP_SEM_LAB_TOKEN: amb.token,
     // formato usuario:empresa:entidades(|):permiso:fiscal[:L]. El admin gestiona LAB-A y LAB-B (no LAB-C); el segundo admin tiene permiso pero NO autorización fiscal.
-    REP_SEM_LAB_AUTORIZADOS: `${admin}:${e1}:${entidad}|${entidad2}:1:1,${sinFiscal}:${e1}:${entidad}:1:0`,
+    REP_SEM_LAB_AUTORIZADOS: `${admin}:${e1}:${entidad}|${entidad2}:1:1,${sinFiscal}:${e1}:${entidad}:1:0,${lector}:${e1}:${entidad}|${entidad2}:1:1:L`,
   };
-  writeFileSync(archivo, JSON.stringify({ token: amb.token, env, usuarios: { admin: { username: "lab.admin", password: claves.admin }, sinFiscal: { username: "lab.admin.sin-fiscal", password: claves.sinFiscal }, operador: { username: "lab.operador", password: claves.operador } }, empresas: { e1: "lab-uno", e2: "lab-dos" }, entidades: { a: entidad, b: entidad2, c: entidad3 }, cliente: "Alfa Distribuidora", rango: ["2026-12-07", "2026-12-13"] }, null, 2), { mode: 0o600 });
+  writeFileSync(archivo, JSON.stringify({ token: amb.token, env, usuarios: { admin: { username: "lab.admin", password: claves.admin }, sinFiscal: { username: "lab.admin.sin-fiscal", password: claves.sinFiscal }, operador: { username: "lab.operador", password: claves.operador }, lector: { username: "lab.lector", password: claves.lector } }, empresas: { e1: "lab-uno", e2: "lab-dos" }, entidades: { a: entidad, b: entidad2, c: entidad3 }, cliente: "Alfa Distribuidora", rango: ["2026-12-07", "2026-12-13"] }, null, 2), { mode: 0o600 });
   console.log(`Laboratorio creado: base ${amb.db}; configuración en ${archivo}`);
 } finally { await c.end(); }

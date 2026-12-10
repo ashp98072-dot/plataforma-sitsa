@@ -95,3 +95,17 @@ describe("responderEmpresas — solo empresas autorizadas", () => {
     expect((await responderEmpresas()).status).toBe(401);
   });
 });
+
+describe("responderViajes — permisos para la interfaz (auditoría hallazgo 2)", () => {
+  const ok = { estado: "OK" as const, cliente: { id: 5, nombre: "A" }, viajes: [], total: 0, page: 1, pageSize: 25, totalPaginas: 0, fuentes: {}, diagnosticos: [] };
+  const guardPorAccion = (gestiona: boolean) => (vi.fn(async (_s: string, accion: string) => accion === "gestionar_borradores" && !gestiona
+    ? { error: new Response(JSON.stringify({ codigo: "SOLO_LECTURA" }), { status: 403 }) }
+    : { session: { id: 11, rol: "Admin" }, empresa: { id: 7 }, entidadIds: [3] })) as unknown as DepsHttp["guard"];
+  it("lector: consulta viajes (200) con permisos.gestionar=false; gestor: true", async () => {
+    const lector = await responderViajes("sitsa", new URL(base), deps({ guard: guardPorAccion(false), consultar: vi.fn(async () => ok) as never }));
+    expect(lector.status).toBe(200);
+    expect((await lector.json()).permisos).toEqual({ gestionar: false });
+    const gestor = await responderViajes("sitsa", new URL(base), deps({ guard: guardPorAccion(true), consultar: vi.fn(async () => ok) as never }));
+    expect((await gestor.json()).permisos).toEqual({ gestionar: true });
+  });
+});

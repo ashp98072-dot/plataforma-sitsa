@@ -14,6 +14,8 @@ type Respuesta = {
   total: number; page: number; pageSize: number; totalPaginas: number;
   fuentes: { reportes: string; borradores?: string; vehiculoSolicitado: string; km: string; pilotoExtra: string };
   diagnosticos?: { codigo: string; mensaje: string }[];
+  /** Lo calcula el servidor (permiso `gestionar_borradores`); sin él NO se muestran acciones de escritura. La escritura se vuelve a exigir en el servidor. */
+  permisos?: { gestionar: boolean };
 };
 type Filtros = { clienteId: number; desde: string; hasta: string; estado: string; reporte: string; facturacion: string; q: string; pageSize: number };
 
@@ -126,6 +128,7 @@ export default function ViajesRepSemClient({ slug }: { slug: string }) {
   const irAPagina = (page: number) => { if (!consulta) return; setConsulta({ ...consulta, page }); void cargar(consulta.filtros, page); };
 
   const alternar = (v: ViajeRepSem) => setSeleccion((s) => { const n = new Map(s); if (n.has(v.id)) n.delete(v.id); else n.set(v.id, v); return n; });
+  const puedeGestionar = datos?.permisos?.gestionar === true;
   const resumen = resumenSeleccion([...seleccion.values()]);
   const seleccionables = datos?.viajes.filter((v) => v.seleccionable) ?? [];
   const todosMarcados = seleccionables.length > 0 && seleccionables.every((v) => seleccion.has(v.id));
@@ -261,7 +264,7 @@ export default function ViajesRepSemClient({ slug }: { slug: string }) {
               <table className="min-w-full text-left">
                 <thead>
                   <tr className="border-b border-[var(--border)] text-[11px] font-semibold uppercase tracking-wide text-[var(--muted)]">
-                    <th className="px-2 py-2"><input type="checkbox" aria-label="Seleccionar todos los elegibles de esta página" checked={todosMarcados} onChange={marcarPagina} disabled={seleccionables.length === 0} /></th>
+                    {puedeGestionar && <th className="px-2 py-2"><input type="checkbox" aria-label="Seleccionar todos los elegibles de esta página" checked={todosMarcados} onChange={marcarPagina} disabled={seleccionables.length === 0} /></th>}
                     <th className="px-2 py-2">Viaje</th><th className="px-2 py-2">Fecha</th><th className="px-2 py-2">Estado</th><th className="px-2 py-2">Placa</th>
                     <th className="px-2 py-2">Piloto / Auxiliares</th><th className="px-2 py-2">Vehículo solicitado</th><th className="px-2 py-2">Ruta y paradas</th>
                     <th className="px-2 py-2">Kilómetros</th><th className="px-2 py-2">Facturación</th><th className="px-2 py-2">Reporte</th>
@@ -272,9 +275,11 @@ export default function ViajesRepSemClient({ slug }: { slug: string }) {
                     const km = textoKm(v.km); const rep = etiquetaReporte(v.reporte);
                     return (
                       <tr key={v.id} className="border-b border-[var(--border)] align-top last:border-0">
+                        {puedeGestionar && (
                         <td className="px-2 py-1.5">
                           <input type="checkbox" aria-label={`Seleccionar viaje ${v.codigo}`} checked={seleccion.has(v.id)} disabled={!v.seleccionable} onChange={() => alternar(v)} title={v.seleccionable ? undefined : v.motivosBloqueo.join(" ")} />
                         </td>
+                        )}
                         <td className="whitespace-nowrap px-2 py-1.5 text-xs font-medium">{v.codigo}{v.tipoTraslado ? <span className="block text-[11px] font-normal text-[var(--muted)]">{v.tipoTraslado}</span> : null}</td>
                         <td className="whitespace-nowrap px-2 py-1.5 text-xs">{fechaVisible(v.fecha)}</td>
                         <td className="px-2 py-1.5 text-xs"><Insignia tono={v.cerrado ? "ok" : "aviso"}>{v.estado}</Insignia>{!v.cerrado && <span className="mt-1 block text-[11px] text-[var(--muted)]">Pendiente de cierre: no facturable</span>}</td>
@@ -315,9 +320,9 @@ export default function ViajesRepSemClient({ slug }: { slug: string }) {
         </section>
       )}
 
-      {creando && datos && consulta && <CrearBorrador slug={slug} cliente={datos.cliente} viajes={[...seleccion.values()]} desde={consulta.filtros.desde} hasta={consulta.filtros.hasta} onCerrar={() => setCreando(false)} />}
-      {seleccion.size > 0 && <div aria-hidden="true" className="h-44" />}
-      {seleccion.size > 0 && (
+      {puedeGestionar && creando && datos && consulta && <CrearBorrador slug={slug} cliente={datos.cliente} viajes={[...seleccion.values()]} desde={consulta.filtros.desde} hasta={consulta.filtros.hasta} onCerrar={() => setCreando(false)} />}
+      {puedeGestionar && seleccion.size > 0 && <div aria-hidden="true" className="h-44" />}
+      {puedeGestionar && seleccion.size > 0 && (
         <aside className="fixed bottom-10 right-4 z-30 w-[min(30rem,calc(100vw-2rem))] rounded-xl border border-[var(--border)] bg-[var(--card)] p-3 text-sm shadow-lg" aria-live="polite" aria-label="Selección preliminar de viajes">
           <p><span className="font-semibold">{resumen.total}</span> viaje{resumen.total === 1 ? "" : "s"} seleccionado{resumen.total === 1 ? "" : "s"} (preliminar) · {resumen.cerrados} cerrado{resumen.cerrados === 1 ? "" : "s"}
             {resumen.noCerrados > 0 && <span className="text-amber-400"> · {resumen.noCerrados} sin cerrar (no se podrán facturar)</span>}</p>

@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server";
 import { requireRepSem, autorizarRepSem } from "./autorizacion";
+import { puedeGestionarBorradores } from "./http-borradores";
 import { buscarClientesPorNombre, consultarViajes, type PoolLectura } from "./viajes-consulta";
 import { validarFiltrosViajes } from "./validacion";
 import { requireSession } from "@/lib/api-guard";
@@ -27,7 +28,8 @@ export async function responderViajes(slug: string, url: URL, deps: DepsHttp): P
     if (r.estado === "CLIENTE_NO_ENCONTRADO") return json({ error: "Cliente no encontrado." }, 404);
     const { estado: _estado, ...cuerpo } = r;
     void _estado;
-    return json(cuerpo);
+    // La interfaz muestra «crear borrador» solo a quien puede gestionarlos; el servidor lo exige igualmente en la escritura.
+    return json({ ...cuerpo, permisos: { gestionar: await puedeGestionarBorradores(slug, deps.guard) } });
   } catch (e) {
     console.error("[reportes-semanales] viajes:", e instanceof Error ? e.message : "error");
     return json({ error: "No se pudo consultar los viajes." }, 500);

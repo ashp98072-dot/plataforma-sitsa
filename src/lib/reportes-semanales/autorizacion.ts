@@ -162,8 +162,10 @@ export async function autorizarRepSem(s: SolicitudAutorizacion, puerto?: PuertoA
     const d = await p.autorizar(s);
     if (d && d.permitido === true) {
       const ids = Array.isArray((d as { entidadIds?: unknown }).entidadIds) ? ((d as { entidadIds: unknown[] }).entidadIds.filter(entero) as number[]) : [];
-      // Con entidad solicitada, el puerto no puede ampliar el alcance: solo esa entidad.
-      return { permitido: true, entidadIds: s.entidadId ? ids.filter((e) => e === s.entidadId) : ids };
+      // Con entidad solicitada, el puerto no puede ampliar el alcance: solo esa entidad. Y si responde «permitido» SIN incluirla (lista vacía, ausente o de otras
+      // entidades) la respuesta no autoriza ESA entidad: se deniega (un puerto defectuoso o malicioso no puede conceder por omisión).
+      if (s.entidadId) return ids.includes(s.entidadId) ? { permitido: true, entidadIds: [s.entidadId] } : { permitido: false, motivo: "SIN_AUTORIZACION_ENTIDAD" };
+      return { permitido: true, entidadIds: ids };
     }
     return { permitido: false, motivo: (d as { motivo?: MotivoDenegacion } | undefined)?.motivo ?? "NO_INTEGRADO" };
   } catch {

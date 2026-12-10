@@ -268,7 +268,7 @@ describe.skipIf(!habilitado)("F2 — recuperación de viajes (MariaDB sintética
     expect(grande.enviadas.length).toBe(chico.enviadas.length);
     expect(grande.enviadas.length).toBeLessThanOrEqual(20);
     const consultasDatos = grande.enviadas.filter((q) => /^\s*SELECT/i.test(q)).length;
-    expect(consultasDatos).toBeLessThanOrEqual(9);
+    expect(consultasDatos).toBeLessThanOrEqual(11);   // tope fijo: 9 + 2 del sondeo exacto del esquema de borradores (columnas e índices); no crece con los viajes
     expect(grande.enviadas.filter((q) => /^\s*(INSERT|UPDATE|DELETE|REPLACE|ALTER|DROP|CREATE|TRUNCATE|GRANT)\b/i.test(q))).toEqual([]);
     // Pool de UNA conexión: si la sesión hubiera quedado en READ ONLY o con límites, se vería aquí.
     const [filas] = await pool.query<RowDataPacket[]>("SELECT @@SESSION.tx_read_only AS ro");

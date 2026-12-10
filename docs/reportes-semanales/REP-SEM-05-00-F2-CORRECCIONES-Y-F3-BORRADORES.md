@@ -35,10 +35,10 @@ UI (diseño NOVALVION): diálogo «Crear borrador» desde la consulta; **Reporte
 |---|---|
 | `tsc --noEmit` global | sin errores |
 | ESLint dirigido | sin errores |
-| Vitest `src/lib/reportes-semanales` | 8 archivos, **128 pruebas**, 0 omitidas |
+| Vitest `src/lib/reportes-semanales` | 9 archivos, **162 pruebas**, 0 omitidas (ronda de auditoría: ver REP-SEM-05-02) |
 | Arnés F1 (stubs / real) | 13/13 · 13/13 |
 | Mutaciones del modelo | 19/19 detectadas |
-| Mutaciones de código (F01–F23, G01–G20, H01–H03) | **46/46 detectadas** |
+| Mutaciones de código (F01–F23, G01–G20, H01–H03, I01–I10) | **56/56 detectadas** |
 | Concurrencia (MariaDB) | 6 envíos distintos con los mismos viajes ⇒ gana 1; 6 reenvíos con la misma clave ⇒ 1 reporte; 6 creaciones ⇒ números únicos y consecutivos; 2 ediciones con la misma versión ⇒ 1 gana; mismo viaje a 2 reportes ⇒ queda en 1 (4 corridas estables) |
 | Autorización / revocación / aislamiento | entidad ajena, sin entidad, entidad no admitida, empresa ajena, entidad de otra empresa con sesión desviada ⇒ rechazado o «no encontrado» |
 | **Cero escrituras en tablas originales** | `CHECKSUM TABLE` de 9 tablas (tms_*, flota_viajes, fact_*) idéntico antes/después, en pruebas DB **y** en el recorrido Chrome |
