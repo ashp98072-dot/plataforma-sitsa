@@ -1,0 +1,137 @@
+// REP-SEM-04 (F2) — LABORATORIO visual con datos SINTÉTICOS. Crea una base desechable (rep_sem_arnes_<12 hex>) con el esquema real de main,
+// el modelo rep_* y datos de ejemplo, más un usuario de BD acotado a ESA base. Nunca toca bases reales ni producción.
+//
+//   REP_ARNES_DESTRUCTIVO=SI REP_DB_SOCKET=/tmp/mdb.sock node scripts/ci/rep-sem/laboratorio-f2.mjs [--accion=crear|eliminar] [--salida=/tmp/rep-lab]
+//
+// `crear` escribe <salida>/laboratorio-f2.json con las variables de entorno para `next dev` (incluye contraseñas SINTÉTICAS aleatorias; el archivo
+// queda fuera del repositorio). `eliminar` borra la base (con todas las guardas del arnés) y el usuario de BD.
+import { randomBytes, scryptSync } from "node:crypto";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { conectar, crearEntorno, eliminarEntorno, fixtures, instalarModelo } from "./lib/entorno.mjs";
+
+const arg = Object.fromEntries(process.argv.slice(2).filter((a) => a.startsWith("--")).map((a) => a.slice(2).split("=")));
+const salida = arg.salida || "/tmp/rep-lab";
+const archivo = `${salida}/laboratorio-f2.json`;
+const accion = arg.accion || "crear";
+const puertoApp = Number(process.env.REP_LAB_DB_PUERTO || 3410);
+
+const hashScrypt = (password) => { const salt = randomBytes(32).toString("hex"); return { salt, hash: scryptSync(password, salt, 64).toString("hex") }; };
+const aleatorio = (n = 12) => randomBytes(n).toString("hex");
+
+if (accion === "eliminar") {
+  if (!existsSync(archivo)) { console.error(`No existe ${archivo}`); process.exit(2); }
+  const lab = JSON.parse(readFileSync(archivo, "utf8"));
+  const c = await conectar(undefined);
+  try { await c.query(`DROP USER IF EXISTS '${lab.env.DB_USER}'@'127.0.0.1'`); } finally { await c.end(); }
+  await eliminarEntorno({ db: lab.env.DB_NAME, token: lab.token });
+  console.log(`Laboratorio eliminado: ${lab.env.DB_NAME}`);
+  process.exit(0);
+}
+
+mkdirSync(salida, { recursive: true });
+const amb = await crearEntorno({ modo: "real", salida });
+instalarModelo(amb.db);
+const c = await conectar(amb.db);
+const fx = fixtures(c, "real");
+const ins = async (sql, p = []) => Number((await c.execute(sql, p))[0].insertId);
+try {
+  // Empresas (códigos/slug legibles)
+  const e1 = await ins("INSERT INTO empresas(codigo,nombre,slug) VALUES (?,?,?)", ["LAB1", "Transportes Laboratorio Uno", "lab-uno"]);
+  const e2 = await ins("INSERT INTO empresas(codigo,nombre,slug) VALUES (?,?,?)", ["LAB2", "Logística Laboratorio Dos", "lab-dos"]);
+
+  // Usuarios SINTÉTICOS: contraseñas aleatorias, solo para esta base.
+  const claves = { admin: `Lab-${aleatorio(6)}`, sinFiscal: `Lab-${aleatorio(6)}`, operador: `Lab-${aleatorio(6)}` };
+  const usuario = async (username, nombre, rol, clave, todas) => {
+    const { salt, hash } = hashScrypt(clave);
+    return ins("INSERT INTO usuarios(username,password_hash,salt,nombre,rol_global,activo,acceso_todas_empresas) VALUES (?,?,?,?,?,1,?)", [username, hash, salt, nombre, rol, todas ? 1 : 0]);
+  };
+  const admin = await usuario("lab.admin", "Admin con autorización fiscal (lab)", "Admin", claves.admin, true);
+  const sinFiscal = await usuario("lab.admin.sin-fiscal", "Admin SIN autorización fiscal (lab)", "Admin", claves.sinFiscal, true);
+  const operador = await usuario("lab.operador", "Operador sin permisos (lab)", "Operaciones", claves.operador, false);
+  await c.execute("INSERT INTO usuario_empresa(usuario_id,empresa_id) VALUES (?,?)", [operador, e1]);
+
+  // Catálogo
+  const alfa = await ins("INSERT INTO tms_clientes(empresa_id,nombre) VALUES (?,?)", [e1, "Alfa Distribuidora"]);
+  const beta = await ins("INSERT INTO tms_clientes(empresa_id,nombre) VALUES (?,?)", [e1, "Beta Logística"]);
+  const gamma = await ins("INSERT INTO tms_clientes(empresa_id,nombre) VALUES (?,?)", [e2, "Gamma Comercial (otra empresa)"]);
+  const alfaComercial = await ins("INSERT INTO clientes(empresa_id,nombre,tms_cliente_id,codigo) VALUES (?,?,?,?)", [e1, "Alfa Distribuidora", alfa, "ALF-01"]);
+  const unidades = [];
+  for (const placa of ["C-101ABC", "C-202DEF", "C-303GHI", "C-404JKL"]) unidades.push(await ins("INSERT INTO tms_unidades(empresa_id,placa,tipo) VALUES (?,?,'Camión')", [e1, placa]));
+  const pilotos = [];
+  for (const n of ["Pedro Ramírez", "Luis Morales", "Carlos Gómez", "Jorge López"]) pilotos.push(await ins("INSERT INTO tms_personal(empresa_id,nombre,tipo) VALUES (?,?,'Piloto')", [e1, n]));
+  const auxiliares = [];
+  for (const n of ["Ana Castillo", "Beto Herrera", "Carmen Ruiz", "Diego Pérez"]) auxiliares.push(await ins("INSERT INTO tms_personal(empresa_id,nombre,tipo) VALUES (?,?,'Auxiliar')", [e1, n]));
+  const vehiculoFlota = await ins("INSERT INTO flota_vehiculos(empresa_id,placa) VALUES (?,?)", [e1, "FLOTA-1"]).catch(() => 1);
+  const rutas = [["R-GUA-XEL", "Quetzaltenango"], ["R-GUA-ESC", "Escuintla"], ["R-GUA-PET", "Santa Elena, Petén"], ["R-GUA-ZAC", "Zacapa"], ["R-GUA-COB", "Cobán"]];
+  const solicitados = ["Camión 10 t", "Camión 5 t", "Furgón 53 pies", "Pick-up", null];
+  const estados = ["Cerrado", "Cerrado", "Cerrado", "Cerrado", "Descargado", "En ruta", "Cargado", "Programado"];
+
+  // 58 viajes de Alfa en la semana 2026-12-07..13 (muestra paginación), con todos los casos de datos
+  const plan = async (codigo, estado, fecha, extra = {}, cliente = alfa, empresa = e1) => {
+    const cols = { empresa_id: empresa, codigo, cliente_id: cliente, estado, fecha_plan: fecha, tarifa_comercial: 1500, ...extra };
+    return ins(`INSERT INTO tms_planes_viaje(${Object.keys(cols).join(",")}) VALUES (${Object.keys(cols).map(() => "?").join(",")})`, Object.values(cols));
+  };
+  const flota = (planId, ks, kl, estado = "cerrado") =>
+    ins("INSERT INTO flota_viajes(empresa_id,vehiculo_id,piloto_nombre,hora_salida,km_salida,km_llegada,estado,plan_id) VALUES (?,?,'Piloto',?,?,?,?,?)", [e1, vehiculoFlota, "2026-12-08 06:00:00", ks, kl, estado, planId]);
+  const planes = [];
+  for (let i = 1; i <= 58; i++) {
+    const dia = 7 + ((i - 1) % 7);
+    const estado = estados[i % estados.length];
+    const [rc, destino] = rutas[i % rutas.length];
+    const conExterno = i % 11 === 0;
+    const id = await plan(`ALF-${String(i).padStart(3, "0")}`, estado, `2026-12-${String(dia).padStart(2, "0")}`, {
+      unidad_id: conExterno ? null : unidades[i % unidades.length], piloto_id: conExterno ? null : pilotos[i % pilotos.length],
+      unidad_externa_placa: conExterno ? `EXT-${100 + i}` : null, piloto_externo_nombre: conExterno ? "Transportista Externo" : null,
+      ruta_codigo_historico: i % 13 === 0 ? null : rc, lugar_descarga_historico: i % 13 === 0 ? null : destino,
+      vehiculo_solicitado_nombre: solicitados[i % solicitados.length], tipo_traslado: i % 2 ? "Nacional" : "Local",
+    });
+    planes.push({ id, i, estado });
+    if (!conExterno && i % 3 !== 0) await ins("INSERT INTO tms_plan_auxiliares(plan_id,personal_id,orden) VALUES (?,?,1)", [id, auxiliares[i % auxiliares.length]]);
+    if (i % 5 === 0) await ins("INSERT INTO tms_plan_auxiliares(plan_id,personal_id,orden) VALUES (?,?,2)", [id, auxiliares[(i + 1) % auxiliares.length]]);
+    await ins("INSERT INTO tms_plan_paradas(plan_id,orden,lugar_nombre,tipo) VALUES (?,1,'Planta Guatemala','Carga'),(?,2,?,'Descarga')", [id, id, `Bodega ${destino}`]);
+    // Kilómetros: casos distintos
+    const caso = i % 9;
+    if (caso === 0) await flota(id, 1000 + i, 1000 + i);                 // 0 km REAL
+    else if (caso === 1) await flota(id, 2000 + i, 2000 + i + 180 + i);   // km normales
+    else if (caso === 2) await flota(id, 3000 + i, null, "abierto");      // incompleto
+    else if (caso === 3) await flota(id, 5000 + i, 4900 + i);             // inconsistente
+    else if (caso === 4 || caso === 5 || caso === 6) await flota(id, 100 * i, 100 * i + 95 + i); // normales
+    // caso 7 y 8: sin registro de km (no se inventa nada)
+  }
+  await plan("ALF-CANCELADO", "Cancelado", "2026-12-09");           // nunca visible
+  await plan("ALF-FUERA-RANGO", "Cerrado", "2026-12-28");           // fuera del rango
+  await plan("BETA-001", "Cerrado", "2026-12-08", { unidad_id: unidades[0] }, beta);
+  await plan("GAMMA-001", "Cerrado", "2026-12-08", { unidad_externa_placa: "OTRA-EMP" }, gamma, e2);
+
+  // Facturación y reportes previos (estados derivados)
+  const entidad = await fx.entidad(e1);
+  const facEmitida = await fx.factura(e1, entidad, alfaComercial, admin);
+  const facBorrador = await fx.factura(e1, entidad, alfaComercial, admin);
+  await c.execute("UPDATE fact_facturas SET estado_admin='Emitida' WHERE id=?", [facEmitida]);
+  const cerrados = planes.filter((p) => p.estado === "Cerrado");
+  await c.execute("INSERT INTO fact_factura_viajes(factura_id,plan_id,monto_asignado) VALUES (?,?,1500),(?,?,1500),(?,?,1500)", [facEmitida, cerrados[0].id, facEmitida, cerrados[1].id, facBorrador, cerrados[2].id]);
+  const plantilla = await fx.plantilla(e1, alfa);
+  const reporte = await fx.reporte({ empresa: e1, cliente: alfa, plantilla, usuario: admin });
+  await fx.linea({ empresa: e1, reporte, cliente: alfa, plantilla, plan: cerrados[3].id, usuario: admin });
+  await fx.linea({ empresa: e1, reporte, cliente: alfa, plantilla, plan: cerrados[4].id, usuario: admin });
+
+  // Usuario de BD acotado a ESTA base (la aplicación de laboratorio no usa root).
+  const dbUser = `rep_lab_${aleatorio(4)}`;
+  const dbPass = `lab${aleatorio(10)}`;
+  const root = await conectar(undefined);
+  try {
+    await root.query(`CREATE USER '${dbUser}'@'127.0.0.1' IDENTIFIED BY '${dbPass}'`);
+    await root.query(`GRANT ALL PRIVILEGES ON \`${amb.db}\`.* TO '${dbUser}'@'127.0.0.1'`);
+  } finally { await root.end(); }
+
+  const authSecret = aleatorio(32);
+  const env = {
+    NODE_ENV: "development", NEXT_TELEMETRY_DISABLED: "1",
+    DB_HOST: "127.0.0.1", DB_PORT: String(puertoApp), DB_NAME: amb.db, DB_USER: dbUser, DB_PASSWORD: dbPass,
+    AUTH_SECRET: authSecret,
+    REP_SEM_LABORATORIO: "SI",
+    REP_SEM_LAB_AUTORIZADOS: `${admin}:${e1}:1:1,${sinFiscal}:${e1}:1:0`,
+  };
+  writeFileSync(archivo, JSON.stringify({ token: amb.token, env, usuarios: { admin: { username: "lab.admin", password: claves.admin }, sinFiscal: { username: "lab.admin.sin-fiscal", password: claves.sinFiscal }, operador: { username: "lab.operador", password: claves.operador } }, empresas: { e1: "lab-uno", e2: "lab-dos" }, cliente: "Alfa Distribuidora", rango: ["2026-12-07", "2026-12-13"] }, null, 2), { mode: 0o600 });
+  console.log(`Laboratorio creado: base ${amb.db}; configuración en ${archivo}`);
+} finally { await c.end(); }

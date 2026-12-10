@@ -115,15 +115,23 @@ const DDL_PARADAS = `CREATE TABLE IF NOT EXISTS tms_plan_paradas (
   lugar_nombre VARCHAR(200) NOT NULL, tipo VARCHAR(40) NOT NULL DEFAULT 'Entrega', requiere_evidencia TINYINT(1) NOT NULL DEFAULT 1,
   INDEX idx_tpp_plan (plan_id)) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`; // copia de src/lib/flota/schema.ts (se crea en tiempo de ejecución)
 
+// Tablas/columnas que la aplicación crea EN TIEMPO DE EJECUCIÓN (src/lib/flota/schema.ts) y que F2 lee. Solo bases sintéticas desechables.
+const DDL_COMPLEMENTO_TMS = [
+  `CREATE TABLE IF NOT EXISTS tms_plan_auxiliares (id INT AUTO_INCREMENT PRIMARY KEY, plan_id INT NOT NULL, personal_id INT NOT NULL,
+    orden TINYINT NOT NULL DEFAULT 1, UNIQUE KEY uq_tpa (plan_id, personal_id), INDEX idx_tpa_plan (plan_id)) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`,
+  `ALTER TABLE flota_viajes ADD COLUMN IF NOT EXISTS plan_id INT NULL`,
+];
+
 const MIGRACIONES_REAL = [
   "sql/migrate-2026-08-clientes-facturacion.sql", "sql/migrate-2026-08-fact-1-facturas-pagos.sql",
   "sql/migrate-2026-10-fact-2-borrador-snapshots-iva.sql", "sql/migrate-2026-10-fact-3-anuladas-historico.sql",
   "sql/migrate-2026-10-fact-4-lineas-contado-retencion.sql", "sql/migrate-2026-10-fel-2a-modelo.sql",
+  "sql/migrate-2026-09-tms-plan-pilotos-adicionales.sql",
 ];
 const REQUERIDOS_REAL = [
   ["tms_planes_viaje", "uq_tmsplanes_empresa_id"], ["tms_clientes", "uq_tmsclientes_empresa_id"],
   ["cont_entidades", "uq_cont_entidad_empresa_id"], ["fact_facturas", "uq_factura_ambito"], ["fact_factura_viajes", "uq_factviaje_plan"],
-  ["clientes", "uq_clientes_tms"], ["tms_plan_paradas", "PRIMARY"],
+  ["clientes", "uq_clientes_tms"], ["tms_plan_paradas", "PRIMARY"], ["tms_plan_auxiliares", "uq_tpa"], ["tms_plan_pilotos_adicionales", "uq_tppa_plan_personal"],
 ];
 
 /** Crea una base NUEVA, escribe su marcador y carga las definiciones (stubs o reales). No instala el modelo. */
@@ -150,7 +158,7 @@ export async function crearEntorno({ modo, salida = "artifacts/rep-sem" }) {
     cargarArchivo(db, resolve(RAIZ, "sql/schema.sql"), { force: true, salidaErrores: errores });
     for (const m of MIGRACIONES_REAL) cargarArchivo(db, resolve(RAIZ, m), { force: false });
     cargarArchivo(db, resolve(RAIZ, "sql/schema.sql"), { force: true, salidaErrores: errores });
-    const c2 = await conectar(db); try { await c2.query(DDL_PARADAS); } finally { await c2.end(); }
+    const c2 = await conectar(db); try { await c2.query(DDL_PARADAS); for (const d of DDL_COMPLEMENTO_TMS) await c2.query(d); } finally { await c2.end(); }
     const c3 = await conectar(db);
     try {
       for (const [t, idx] of REQUERIDOS_REAL) {

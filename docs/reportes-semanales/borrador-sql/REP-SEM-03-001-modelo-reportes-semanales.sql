@@ -18,7 +18,7 @@
 -- Límites que la base NO puede expresar (no existe el UNIQUE destino y no se modifican tablas existentes): que el cliente
 -- del viaje (tms_planes_viaje.cliente_id) sea el del reporte, que fact_facturas.cliente_id corresponda al cliente TMS del
 -- reporte (puente clientes.tms_cliente_id) y la referencia polimórfica de rep_linea_evidencias. Se cubren con el servicio,
--- con las consultas de verificación V7-V9 (docs REP-SEM-02-02 §5 y REP-SEM-03-01) y con pruebas negativas.
+-- con las consultas de verificación V7-V8 (docs REP-SEM-02-02 §5 y REP-SEM-03-00; V9 de evidencias queda PENDIENTE) y con pruebas negativas.
 --
 -- Entidad nula: si una empresa no tiene entidades contables, rep_reportes.entidad_id es NULL y las FKs con entidad no se
 -- evalúan (MATCH SIMPLE). Por eso rep_linea_facturas y rep_operaciones exigen entidad_id NOT NULL: sin entidad no hay vínculo.
@@ -259,7 +259,7 @@ CREATE TABLE IF NOT EXISTS rep_linea_ajustes (
   CONSTRAINT fk_replaj_linea FOREIGN KEY (empresa_id, linea_id) REFERENCES rep_reporte_lineas(empresa_id, id) ON DELETE RESTRICT
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 
--- Referencia polimórfica a evidencias existentes: la base no puede garantizar empresa de origen_id (ver cabecera, V9).
+-- Referencia polimórfica a evidencias existentes: la base no puede garantizar empresa de origen_id (ver cabecera; la verificación V9 queda PENDIENTE hasta implementar evidencias).
 CREATE TABLE IF NOT EXISTS rep_linea_evidencias (
   id INT AUTO_INCREMENT PRIMARY KEY,
   empresa_id INT NOT NULL,

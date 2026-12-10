@@ -29,8 +29,8 @@ Cambios del modelo (`REP-SEM-03-001`):
 ### Límites residuales (la base no puede expresarlos; se detectan con consultas)
 - **V7**: cliente del viaje distinto del cliente del reporte (`tms_planes_viaje` no tiene clave compuesta con cliente utilizable).
 - **V8**: `fact_facturas.cliente_id` vs cliente del reporte (relación vía `clientes.tms_cliente_id`).
-- **V9**: evidencias polimórficas (referencia a tablas distintas).
-Deben ejecutarse en la aplicación al escribir y como alerta periódica. La prueba T14 demuestra que la base permite estas incoherencias y que V7/V8 las detectan.
+- **V9 (PENDIENTE)**: evidencias polimórficas (referencia a tablas distintas). `verificaciones.mjs` contiene hoy solo V1–V8; V9 se incorporará junto con la implementación de evidencias (no antes de F3/F5). Hasta entonces `rep_linea_evidencias` no debe usarse.
+Deben ejecutarse en la aplicación al escribir y como alerta periódica (V9, cuando exista). La prueba T14 demuestra que la base permite estas incoherencias y que V7/V8 las detectan.
 
 ## 3. REP-H03 — Endurecimiento del arnés
 Se reemplazó el script bash por un arnés Node (`scripts/ci/rep-sem/`).
