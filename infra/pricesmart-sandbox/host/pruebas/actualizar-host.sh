@@ -2,7 +2,7 @@
 # PRICESMART API-18G — ACTUALIZACIÓN PUNTUAL del host sobre un VPS ya instalado con el instalador CONGELADO (SHA b0b59eb…): sin reinstalar ni tocar base, configuración, firewall, claves,
 # respaldos ni la aplicación compilada, y sin reiniciar la app. SOLO CI (máquinas desechables).
 #   actualizar-host.sh antes     → instantánea de lo que NO debe cambiar (tras instalar con el instalador antiguo)
-#   actualizar-host.sh negativo  → rechazos de «actualizar-host» (desde la copia instalada; sin instalación; con restauración pendiente)
+#   actualizar-host.sh negativo  → rechazo de «actualizar-host» con restauración pendiente (sin efectos)
 #   actualizar-host.sh despues   → compara con la instantánea y verifica unidades, compuerta, postcheck e idempotencia
 . "$(dirname "${BASH_SOURCE[0]}")/comun.sh"
 N=ci1; SCHEMA=sandbox_api02_homolog_$N; SNAP=${SNAP:-/var/tmp/actualizar-host-snap}; ETC=/etc/pricesmart-sandbox
@@ -33,9 +33,7 @@ antes)
   foto "$SNAP/antes"; ok "instantánea guardada ($(wc -l < "$SNAP/antes/etc.sha") archivos de configuración, $(wc -l < "$SNAP/antes/respaldos.sha") de respaldos, $(wc -l < "$SNAP/antes/tablas.sha") tablas)"
   ;;
 negativo)
-  paso "«actualizar-host» se rechaza desde la copia instalada (hay que usar la copia NUEVA)"
-  if bash /opt/pricesmart-sandbox/host/instalar.sh actualizar-host 2> "$SNAP/neg1.err"; then mal "se ejecutó desde la copia instalada"; fi
-  grep -q 'copia NUEVA' "$SNAP/neg1.err" && ok "rechazado desde la copia instalada" || { cat "$SNAP/neg1.err" >&2; mal "motivo inesperado"; }
+  # (El rechazo «desde la copia instalada» solo es posible tras actualizar: la copia instalada ANTIGUA no conoce el comando. Se prueba en «despues».)
   paso "«actualizar-host» se rechaza con una restauración incompleta pendiente"
   touch "$ESTADO/restauracion-en-curso"
   if bash "$INST" actualizar-host 2> "$SNAP/neg2.err"; then rm -f "$ESTADO/restauracion-en-curso"; mal "actualizó con una restauración pendiente"; fi
@@ -61,6 +59,9 @@ despues)
   [[ -f /run/pricesmart-sandbox-arranque/cuentas-admin-bloqueadas ]] && grep -qx 'ORIGEN=actualizacion' /run/pricesmart-sandbox-arranque/cuentas-admin-bloqueadas && ok "compuerta publicada (ORIGEN=actualizacion)" || mal "sin compuerta"
   bash "$INST" postcheck > "$EV/postcheck-actualizado-host.json" || { cat "$EV/postcheck-actualizado-host.json" >&2; mal "postcheck con fallas tras actualizar"; }
   grep -q '"fallas":0,' "$EV/postcheck-actualizado-host.json" && ok "postcheck: fallas=0 (avisos: $(sed -n 's/.*"avisos":\[\(.*\)\]}/\1/p' "$EV/postcheck-actualizado-host.json"))" || mal "fallas"
+  paso "«actualizar-host» se rechaza desde la copia ya instalada (hay que usar la copia NUEVA del repositorio)"
+  if bash /opt/pricesmart-sandbox/host/instalar.sh actualizar-host 2> "$SNAP/neg1.err"; then mal "se ejecutó desde la copia instalada"; fi
+  grep -q 'copia NUEVA' "$SNAP/neg1.err" && ok "rechazado desde la copia instalada" || { cat "$SNAP/neg1.err" >&2; mal "motivo inesperado"; }
   paso "idempotencia: segunda ejecución sin cambios"
   bash "$INST" actualizar-host 2> "$EV/actualizar-host-2.log" || { cat "$EV/actualizar-host-2.log" >&2; mal "la segunda ejecución falló"; }
   foto "$SNAP/despues2"; diff -r "$SNAP/despues" "$SNAP/despues2" > /dev/null && ok "segunda ejecución idempotente" || { diff -r "$SNAP/despues" "$SNAP/despues2" >&2 || true; mal "la segunda ejecución cambió el servidor"; }

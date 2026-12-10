@@ -86,8 +86,8 @@ mariadb --protocol=socket -uroot -N -e "SELECT COUNT(*) FROM information_schema.
 t0=$(date +%s); G1=$(gen_ind)
 if PS_HOST_ESPERA_CERROJO=3 bash "$INST" reconciliar-indicador 2> "$T/rec.err"; then mal "la reconciliación se ejecutó con otra operación en curso"; fi
 t1=$(date +%s); grep -q 'otra operación del sandbox está en curso' "$T/rec.err" && [[ $((t1 - t0)) -le 12 ]] && ok "reconciliar-indicador directo: espera acotada (≤ 12 s) y rechazo sin publicar" || { cat "$T/rec.err" >&2; mal "reconciliación directa"; }
-t0=$(date +%s); if timeout 90 systemctl start pricesmart-sandbox-indicador.service 2> "$T/unidad.err"; then mal "la unidad de reconciliación terminó bien con la restauración en curso"; fi
-t1=$(date +%s); [[ $((t1 - t0)) -ge 20 && $((t1 - t0)) -le 60 ]] && ok "la unidad real de systemd esperó el cerrojo $((t1 - t0)) s (≈30) y FALLÓ sin publicar: sin interbloqueo" || mal "tiempo anómalo de la unidad de reconciliación: $((t1 - t0)) s"
+t0=$(date +%s); if timeout 150 systemctl start pricesmart-sandbox-indicador.service 2> "$T/unidad.err"; then mal "la unidad de reconciliación terminó bien con la restauración en curso"; fi
+t1=$(date +%s); [[ $((t1 - t0)) -ge 75 && $((t1 - t0)) -le 130 ]] && ok "la unidad real de systemd esperó el cerrojo $((t1 - t0)) s (≈90, API-18G) y FALLÓ sin publicar: sin interbloqueo" || mal "tiempo anómalo de la unidad de reconciliación: $((t1 - t0)) s"
 [[ "$(gen_ind)" == "$G1" && "$(estado_ind)" == EN_CURSO ]] && ok "el indicador no cambió durante los intentos de reconciliar" || mal "la reconciliación tocó el indicador"
 for u in pricesmart-sandbox pricesmart-sandbox-ops; do
   t0=$(date +%s); timeout 60 systemctl start "$u" 2>/dev/null || true; t1=$(date +%s)

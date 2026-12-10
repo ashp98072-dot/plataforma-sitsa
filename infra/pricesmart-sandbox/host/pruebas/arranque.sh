@@ -20,12 +20,18 @@ sql() { mariadb --protocol=socket -uroot -N -e "$1"; }
 prop() { systemctl show -p "$2" --value "$1"; }
 activa() { systemctl is-active --quiet "$1"; }
 limpiar_dropins() { rm -rf "$SYSD/$CUENTAS_U.d/zz-prueba.conf" "$SYSD/$IND_U.d/zz-prueba.conf"; rmdir "$SYSD/$CUENTAS_U.d" "$SYSD/$IND_U.d" 2>/dev/null || true; systemctl daemon-reload; }
-trap 'limpiar_dropins; rm -f "$T"/*.lock 2>/dev/null || true; kill "${HOLD_PID:-0}" 2>/dev/null || true' EXIT
+trap 'limpiar_dropins; rm -f "$SYSD/pricesmart-prueba-arranque.target"; systemctl daemon-reload; kill "${HOLD_PID:-0}" 2>/dev/null || true' EXIT
 # «Arranque» simulado: la compuerta (en /run) no existe, la app y Operaciones están paradas.
 simular_arranque() { systemctl stop pricesmart-sandbox pricesmart-sandbox-ops; rm -f "$COMPUERTA"; }
 esperar_no_activo() { local u; for u in "$@"; do for _ in $(seq 1 60); do [[ "$(prop "$u" ActiveState)" =~ ^(activating|deactivating)$ ]] || break; sleep 1; done; done; }
 # retiene el cerrojo del instalador N segundos, como lo haría una operación en curso (mismo archivo y mismo flock)
-retener_cerrojo() { ( exec 9>>"$CERR"; flock 9; printf 'pid %s · prueba-retenedor · desde %s\n' "$$" "$(date -u +%FT%TZ)" > "$CERR.info"; sleep "$1" ) & HOLD_PID=$!; sleep 1; }
+retener_cerrojo() { ( exec 9>>"$CERR"; flock 9; printf 'pid %s · prueba-retenedor · desde %s\n' "$$" "$(date -u +%FT%TZ)" > "$CERR.info"; exec sleep "$1" ) & HOLD_PID=$!; sleep 1; }
+# Una ÚNICA transacción de systemd, como el arranque real (multi-user.target «quiere» todas las unidades): el orden After=/Before= solo se aplica entre trabajos de la misma transacción.
+TARGET=pricesmart-prueba-arranque.target
+arranque_en_transaccion() {
+  printf '[Unit]\nDescription=Prueba API-18G: arranque en una sola transacción\nWants=%s %s pricesmart-sandbox.service pricesmart-sandbox-ops.service\n' "$CUENTAS_U" "$IND_U" > "$SYSD/$TARGET"
+  systemctl daemon-reload; systemctl start --no-block "$TARGET"
+}
 dropin() { install -d -m 0755 "$SYSD/$1.d"; printf '%b' "$2" > "$SYSD/$1.d/zz-prueba.conf"; systemctl daemon-reload; }
 dropin_indicador_lento() {   # el indicador «reconcilia» reteniendo el cerrojo $1 s (imita la operación que ganó la carrera en el VPS real)
   dropin "$IND_U" "[Service]\nExecStart=\nExecStart=/usr/bin/bash -c 'exec 9>>$CERR; flock 9; sleep $1'\n"
@@ -48,9 +54,10 @@ systemd-analyze verify "$SYSD/$CUENTAS_U" "$SYSD/$IND_U" "$SYSD/pricesmart-sandb
 
 paso "A. CONTROL — configuración ANTERIOR: sin orden ni espera → la carrera reproduce H01"
 simular_arranque
-dropin "$CUENTAS_U" "[Unit]\nAfter=\nAfter=mariadb.service\n[Service]\nEnvironment=PS_HOST_ESPERA_CERROJO=0\n"
+# (ExecStartPre=sleep 1 solo garantiza, de forma determinista, que el indicador toma el cerrojo antes que cuentas, como ocurrió en el VPS real)
+dropin "$CUENTAS_U" "[Unit]\nAfter=\nAfter=mariadb.service\nBefore=\nBefore=pricesmart-sandbox.service\n[Service]\nEnvironment=PS_HOST_ESPERA_CERROJO=0\nExecStartPre=/usr/bin/sleep 1\n"
 dropin "$IND_U" "[Unit]\nAfter=\nAfter=mariadb.service local-fs.target\n[Service]\nExecStart=\nExecStart=/usr/bin/bash -c 'exec 9>>$CERR; flock 9; sleep 6'\n"
-systemctl start --no-block "$IND_U" "$CUENTAS_U" pricesmart-sandbox pricesmart-sandbox-ops || true
+arranque_en_transaccion
 sleep 3
 esperar_no_activo "$CUENTAS_U" "$IND_U"
 journalctl -u "$CUENTAS_U" -o cat --no-pager --since "-2min" > "$EV/h01-control-cuentas.log" 2>&1 || true
@@ -65,7 +72,7 @@ exige_postcheck_limpio "tras el control"
 paso "B. configuración NUEVA — mismo escenario (el indicador retiene el cerrojo 6 s) → orden determinista, ambas terminan, la app arranca"
 simular_arranque
 dropin_indicador_lento 6
-systemctl start --no-block "$IND_U" "$CUENTAS_U" pricesmart-sandbox pricesmart-sandbox-ops
+arranque_en_transaccion
 for _ in $(seq 1 90); do activa pricesmart-sandbox && activa pricesmart-sandbox-ops && break; sleep 1; done
 activa pricesmart-sandbox && activa pricesmart-sandbox-ops && ok "app y Operaciones arrancaron tras cuentas e indicador" || { journalctl -u "$CUENTAS_U" -u "$IND_U" -o cat --no-pager -n 40 >&2; mal "no arrancaron"; }
 for u in "$CUENTAS_U" "$IND_U"; do [[ "$(prop "$u" Result)" == success && "$(prop "$u" ActiveState)" != failed ]] && ok "$u terminó correctamente" || mal "$u no terminó bien"; done
@@ -85,7 +92,7 @@ paso "C. fallo deliberado del bloqueo de cuentas — la app NO arranca y el post
 simular_arranque
 dropin "$CUENTAS_U" "[Service]\nEnvironment=PS_HOST_ESPERA_CERROJO=3\n"
 retener_cerrojo 12
-systemctl start --no-block "$CUENTAS_U" "$IND_U" pricesmart-sandbox pricesmart-sandbox-ops || true
+arranque_en_transaccion
 sleep 6
 esperar_no_activo "$CUENTAS_U" "$IND_U" pricesmart-sandbox pricesmart-sandbox-ops
 [[ "$(prop "$CUENTAS_U" ActiveState)" == failed ]] && ok "cuentas quedó FAILED (cerrojo retenido más que la espera acotada)" || { systemctl status "$CUENTAS_U" --no-pager >&2 || true; mal "cuentas no falló"; }
