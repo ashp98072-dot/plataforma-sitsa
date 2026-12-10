@@ -1,18 +1,19 @@
 # PRICESMART CIERRE-02C — al ARRANCAR el sistema, reconcilia el indicador PÚBLICO de restauración con la marca PRIVADA (fuente de verdad) y el estado de las cuentas de ejecución.
-# Es una unidad INDEPENDIENTE: la unidad de la app no depende de ella (ni Wants, Requires ni ExecStartPre). Si la app dependiera de ella, `restaurar` (que tiene el cerrojo) llamaría a
+# Es una unidad INDEPENDIENTE: la unidad de la app no depende de ella (ni Wants, Requires ni ExecStartPre). API-18G: se ordena DESPUÉS de pricesmart-sandbox-cuentas.service (mismo cerrojo: sin orden, una de las dos perdía la carrera). La espera del cerrojo es ACOTADA (90 s), sin reintentos.
+# Si la app dependiera de ella, `restaurar` (que tiene el cerrojo) llamaría a
 # `systemctl start` y la reconciliación esperaría el mismo cerrojo: interbloqueo. Solo se ordena `Before=` para el arranque del sistema. Nunca publica LIBRE con una restauración
-# incompleta o un estado inconsistente; si no obtiene el cerrojo en 30 s, FALLA sin publicar nada.
+# incompleta o un estado inconsistente; si no obtiene el cerrojo en 90 s, FALLA sin publicar nada.
 [Unit]
 Description=Reconciliación del indicador de restauración del sandbox PriceSmart
-After=mariadb.service local-fs.target
+After=mariadb.service local-fs.target pricesmart-sandbox-cuentas.service
 Wants=mariadb.service
 Before=pricesmart-sandbox.service pricesmart-sandbox-ops.service
 
 [Service]
 Type=oneshot
-Environment=PS_HOST_ESPERA_CERROJO=30
+Environment=PS_HOST_ESPERA_CERROJO=90
 ExecStart=/usr/bin/bash /opt/pricesmart-sandbox/host/instalar.sh reconciliar-indicador
-TimeoutStartSec=90
+TimeoutStartSec=150
 
 [Install]
 WantedBy=multi-user.target

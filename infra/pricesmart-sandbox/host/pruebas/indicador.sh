@@ -48,7 +48,8 @@ for c in "${CUENTAS[@]}"; do conecta_cuenta "$c" >/dev/null && ok "control posit
 systemctl is-enabled --quiet pricesmart-sandbox-indicador.service && ok "unidad de reconciliación habilitada" || mal "unidad de reconciliación no habilitada"
 systemctl show -p Before --value pricesmart-sandbox-indicador.service | grep -q 'pricesmart-sandbox.service' && systemctl show -p Before --value pricesmart-sandbox-indicador.service | grep -q 'pricesmart-sandbox-ops.service' && ok "la unidad se ordena Before= de ambos procesos" || mal "orden de la unidad"
 for u in pricesmart-sandbox pricesmart-sandbox-ops; do systemctl show -p Wants -p Requires -p Requisite -p BindsTo -p PartOf --value "$u" | grep -q 'pricesmart-sandbox-indicador' && mal "$u depende de la unidad de reconciliación (riesgo de interbloqueo)"; done; ok "ni la app ni Operaciones REQUIEREN la reconciliación (sin Wants/Requires/Requisite/BindsTo; el After= es solo el orden inverso de Before=)"
-systemctl cat pricesmart-sandbox pricesmart-sandbox-ops | grep -q '^ExecStartPre=' && mal "una unidad tiene ExecStartPre" || ok "sin ExecStartPre en las unidades de los procesos"
+# API-18G G01: el ÚNICO ExecStartPre permitido es la comprobación de vigencia de la compuerta (solo lectura, sin cerrojo): nada que tome el cerrojo ni dependa de la reconciliación.
+systemctl cat pricesmart-sandbox pricesmart-sandbox-ops | grep '^ExecStartPre=' | grep -vqE '^ExecStartPre=\+/usr/bin/bash /opt/pricesmart-sandbox/host/instalar\.sh compuerta-vigente$' && mal "una unidad tiene un ExecStartPre distinto de compuerta-vigente" || ok "los únicos ExecStartPre de las unidades de los procesos son la comprobación de vigencia (solo lectura, sin cerrojo)"
 
 paso "5. durabilidad efectiva de MariaDB"
 mariadb --protocol=socket -uroot -e 'SELECT @@innodb_flush_log_at_trx_commit AS flush_log_at_trx_commit, @@innodb_doublewrite AS doublewrite, @@log_bin AS log_bin, @@sync_binlog AS sync_binlog, @@innodb_flush_method AS flush_method' | tee "$EV/durabilidad-mariadb.txt" >&2
@@ -68,7 +69,7 @@ unset -f dur
 
 paso "2. restauración pausada: cuentas bloqueadas, cero sesiones, rechazo REAL, systemd y flock sin interbloqueo"
 G0=$(gen_ind)
-PS_HOST_PAUSA_RESTAURACION=80 setsid bash "$INST" restaurar "$R" --identidad "$KEY" > "$T/pausada.log" 2>&1 &
+PS_HOST_PAUSA_RESTAURACION=130 setsid bash "$INST" restaurar "$R" --identidad "$KEY" > "$T/pausada.log" 2>&1 &
 PID=$!
 for _ in $(seq 1 90); do [[ -e "$ESTADO/restauracion-en-curso" && -e "$ESTADO/cuentas-desbloqueadas" ]] && break; sleep 1; done
 [[ -e "$ESTADO/restauracion-en-curso" ]] || { cat "$T/pausada.log" >&2; mal "la restauración no llegó a la importación"; }
@@ -86,14 +87,18 @@ mariadb --protocol=socket -uroot -N -e "SELECT COUNT(*) FROM information_schema.
 t0=$(date +%s); G1=$(gen_ind)
 if PS_HOST_ESPERA_CERROJO=3 bash "$INST" reconciliar-indicador 2> "$T/rec.err"; then mal "la reconciliación se ejecutó con otra operación en curso"; fi
 t1=$(date +%s); grep -q 'otra operación del sandbox está en curso' "$T/rec.err" && [[ $((t1 - t0)) -le 12 ]] && ok "reconciliar-indicador directo: espera acotada (≤ 12 s) y rechazo sin publicar" || { cat "$T/rec.err" >&2; mal "reconciliación directa"; }
-t0=$(date +%s); if timeout 90 systemctl start pricesmart-sandbox-indicador.service 2> "$T/unidad.err"; then mal "la unidad de reconciliación terminó bien con la restauración en curso"; fi
-t1=$(date +%s); [[ $((t1 - t0)) -ge 20 && $((t1 - t0)) -le 60 ]] && ok "la unidad real de systemd esperó el cerrojo $((t1 - t0)) s (≈30) y FALLÓ sin publicar: sin interbloqueo" || mal "tiempo anómalo de la unidad de reconciliación: $((t1 - t0)) s"
+t0=$(date +%s); if timeout 150 systemctl start pricesmart-sandbox-indicador.service 2> "$T/unidad.err"; then mal "la unidad de reconciliación terminó bien con la restauración en curso"; fi
+t1=$(date +%s); [[ $((t1 - t0)) -ge 75 && $((t1 - t0)) -le 130 ]] && ok "la unidad real de systemd esperó el cerrojo $((t1 - t0)) s (≈90, API-18G) y FALLÓ sin publicar: sin interbloqueo" || mal "tiempo anómalo de la unidad de reconciliación: $((t1 - t0)) s"
 [[ "$(gen_ind)" == "$G1" && "$(estado_ind)" == EN_CURSO ]] && ok "el indicador no cambió durante los intentos de reconciliar" || mal "la reconciliación tocó el indicador"
 for u in pricesmart-sandbox pricesmart-sandbox-ops; do
   t0=$(date +%s); timeout 60 systemctl start "$u" 2>/dev/null || true; t1=$(date +%s)
   [[ $((t1 - t0)) -le 20 ]] && ! activa "$u" && systemctl show -p ConditionResult --value "$u" | grep -qx no && ok "systemctl start $u con el cerrojo tomado: vuelve en $((t1 - t0)) s, sin arrancar (ConditionPathExists) y sin interbloqueo" || mal "$u: arranque anómalo durante la restauración"
 done
 wait "$PID" && ok "la restauración pausada terminó bien" || { cat "$T/pausada.log" >&2; mal "la restauración pausada falló"; }
+# API-18G (H02): la prueba de arriba hizo FALLAR a propósito la unidad de reconciliación (cerrojo retenido). El postcheck ya no lo pasa por alto: la unidad se recupera
+# volviéndola a ejecutar con el cerrojo libre (una ejecución correcta sustituye el estado fallido; no se usa reset-failed).
+[[ "$(postcheck_fallas || true)" != 0 ]] && ok "el postcheck detecta la unidad de reconciliación fallida (ya no basta con que esté habilitada)" || mal "el postcheck no detectó la unidad fallida"
+reconciliar_unidad && ok "relanzada con el cerrojo libre, la unidad termina bien y sustituye el estado fallido" || { cat "$T/unidad.err" >&2; mal "la unidad no se recuperó"; }
 exacto LIBRE 0 0 ninguna si "tras la restauración completa"
 for c in "${CUENTAS[@]}"; do conecta_cuenta "$c" >/dev/null && ok "$c vuelve a conectarse tras desbloquearse" || mal "$c no se conecta tras la restauración"; done
 exige_postcheck_limpio "tras la restauración pausada"

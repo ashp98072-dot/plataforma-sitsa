@@ -108,7 +108,7 @@ describe('instalador del host: invariantes de seguridad', () => {
   });
   it('exclusión mutua: un cerrojo flock en /run/lock para instalar, estado, respaldo, restaurar, exportación, bloqueo de cuentas, firewall, dependencias y la reconciliación del indicador; desbloquear-firewall queda libre (emergencia)', () => {
     expect(instalar).toMatch(/^CERROJO=\/run\/lock\/pricesmart-sandbox\.lock$/m); expect(instalar).toMatch(/flock -w "\$espera" 9 \|\| fallar "otra operación del sandbox está en curso/);
-    expect(instalar).toMatch(/case "\$cmd" in instalar\|estado\|respaldo\|restaurar\|habilitar-exportacion\|bloquear-admin\|reactivar-firewall\|dependencias\|reconciliar-indicador\) exige_root; tomar_cerrojo "\$cmd" ;; esac/);
+    expect(instalar).toMatch(/case "\$cmd" in instalar\|estado\|respaldo\|restaurar\|habilitar-exportacion\|bloquear-admin\|reactivar-firewall\|dependencias\|reconciliar-indicador\|actualizar-host\|revertir-host\) exige_root; tomar_cerrojo "\$cmd" ;; esac/);
     expect(codigo).toMatch(/if mariadb_activa && ! operacion_en_curso; then recuperar_cuentas; fi/);
     expect(codigo).toMatch(/if \[\[ \$TENGO_CERROJO -eq 1 && -f "\$MARCA_CUENTAS" \]\] && mariadb_activa; then bloquear_cuentas/);   // un comando rechazado no toca las cuentas de otra operación
     expect(leer('systemd/pricesmart-sandbox-respaldo.service')).toMatch(/ReadWritePaths=.*\/run\/lock/); expect(leer('monitoreo.mjs')).toMatch(/operacion_en_curso/);
@@ -143,8 +143,64 @@ describe('CIERRE-02C indicador de restauración y bloqueo de las cuentas de ejec
     expect(r).not.toMatch(/chmod [0-7]+ "\$ESTADO"( |$)/m);
   });
   it('H16: la unidad de la app NO depende de la reconciliación (sin Wants, Requires ni ExecStartPre hacia ella); la unidad del indicador solo se ordena Before=', () => {
-    const u = leer('systemd/pricesmart-sandbox-indicador.service'); expect(u).toMatch(/^Before=pricesmart-sandbox\.service pricesmart-sandbox-ops\.service$/m); expect(u).toMatch(/^Environment=PS_HOST_ESPERA_CERROJO=30$/m);
-    const r = leer('instalar.sh'); expect(r).not.toMatch(/ExecStartPre=/); expect(r).not.toMatch(/(Wants|Requires)=pricesmart-sandbox-indicador/); expect(leer('systemd/pricesmart-sandbox-indicador.service')).not.toMatch(/^ExecStartPre=/m);
+    const u = leer('systemd/pricesmart-sandbox-indicador.service'); expect(u).toMatch(/^Before=pricesmart-sandbox\.service pricesmart-sandbox-ops\.service$/m); expect(u).toMatch(/^Environment=PS_HOST_ESPERA_CERROJO=90$/m);   // API-18G: espera acotada (antes 30 s)
+    const r = leer('instalar.sh'); const pre = r.split('\n').filter((l) => !/^\s*#/.test(l) && /ExecStartPre=/.test(l)); expect(pre.length).toBe(2); for (const l of pre) expect(l).toContain('compuerta-vigente');   // el drop-in y su comprobación en el postcheck expect(r).toContain('ExecStartPre=+/usr/bin/bash %s/instalar.sh compuerta-vigente');   // API-18G G01: única, de SOLO LECTURA y sin cerrojo
+    expect(r).toMatch(/compuerta-vigente\) exige_root; cargar_config; compuerta_vigente ;;/); expect(r).not.toMatch(/compuerta-vigente.*tomar_cerrojo/); expect(r).not.toMatch(/(Wants|Requires)=pricesmart-sandbox-indicador/); expect(leer('systemd/pricesmart-sandbox-indicador.service')).not.toMatch(/^ExecStartPre=/m);
+  });
+  it('API-18G (H01): orden determinista mariadb → cuentas → indicador → app/ops → respaldo; espera ACOTADA del cerrojo; sin reintentos ni errores ocultos', () => {
+    const c = leer('systemd/pricesmart-sandbox-cuentas.service'), i = leer('systemd/pricesmart-sandbox-indicador.service'), r = leer('systemd/pricesmart-sandbox-respaldo.service');
+    expect(c).toMatch(/^Before=pricesmart-sandbox\.service pricesmart-sandbox-ops\.service pricesmart-sandbox-indicador\.service pricesmart-sandbox-respaldo\.service$/m);
+    expect(c).toMatch(/^Environment=PS_HOST_ESPERA_CERROJO=90 PS_HOST_ORIGEN_ARRANQUE=unidad$/m); expect(c).toMatch(/^TimeoutStartSec=150$/m);
+    expect(i).toMatch(/^After=mariadb\.service local-fs\.target pricesmart-sandbox-cuentas\.service$/m);
+    expect(r).toMatch(/^After=mariadb\.service pricesmart-sandbox-cuentas\.service pricesmart-sandbox-indicador\.service$/m);
+    for (const u of [c, i]) {
+      expect(u).toMatch(/^Type=oneshot$/m); expect(u).not.toMatch(/^RemainAfterExit=/m); expect(u).not.toMatch(/^Restart=/m);
+      expect(u).not.toMatch(/^ExecStart=-/m); expect(u).not.toMatch(/^ExecStartPre=/m); expect(u).not.toMatch(/PS_HOST_ESPERA_CERROJO=(0|infinity|[0-9]{4,})\b/);
+    }
+    const sh = leer('instalar.sh'); expect(sh).not.toMatch(/reset-failed/);
+    for (const u of ['cuentas', 'indicador']) expect(leer(`systemd/pricesmart-sandbox-${u}.service`)).not.toMatch(/^(Requires|BindsTo|PartOf)=pricesmart-sandbox(-ops)?\.service/m);
+  });
+  it('API-18G (H01): la app y Operaciones llevan una ASERCIÓN (no una dependencia) sobre la compuerta de /run, publicada solo tras verificar las cuentas administrativas', () => {
+    const r = leer('instalar.sh');
+    expect(r).toContain("ARRANQUE_DIR=/run/pricesmart-sandbox-arranque; ARRANQUE_OK=\"$ARRANQUE_DIR/cuentas-admin-bloqueadas\"");
+    expect(r).toContain('AssertPathExists=%s\\n[Service]');
+    expect(r).not.toMatch(/(Requires|Wants|BindsTo)=pricesmart-sandbox-cuentas/);
+    const f = r.slice(r.indexOf('publicar_arranque_seguro() {'), r.indexOf('arranque_seguro_valido() {'));
+    expect(f.indexOf('retirar_arranque_seguro')).toBeGreaterThan(-1); expect(f.indexOf('retirar_arranque_seguro')).toBeLessThan(f.indexOf('admin_bloqueadas_confirmadas ||'));
+    expect(f.indexOf('admin_bloqueadas_confirmadas ||')).toBeLessThan(f.indexOf('mv -f'));
+    const cmd = r.slice(r.indexOf('  bloquear-admin)'), r.indexOf('  actualizar-host)'));
+    expect(cmd.indexOf('retirar_arranque_seguro')).toBeLessThan(cmd.indexOf('bloquear_cuentas ||')); expect(cmd.indexOf('bloquear_cuentas ||')).toBeLessThan(cmd.indexOf('publicar_arranque_seguro'));
+  });
+  it('API-18G (H02): el postcheck distingue habilitada, sin fallo, ejecución correcta y estado efectivo; is-enabled ya no basta', () => {
+    const r = leer('instalar.sh');
+    expect(r).not.toMatch(/chk BLOQUEO_CUENTAS_AL_ARRANCAR systemctl is-enabled/);
+    for (const id of ['BLOQUEO_CUENTAS_UNIDAD_HABILITADA', 'INDICADOR_UNIDAD_HABILITADA']) expect(r).toContain(`chk ${id} systemctl is-enabled`);
+    for (const id of ['BLOQUEO_CUENTAS_UNIDAD_EJECUCION pricesmart-sandbox-cuentas.service', 'INDICADOR_UNIDAD_EJECUCION pricesmart-sandbox-indicador.service']) expect(r).toContain(`chk_oneshot ${id}`);
+    for (const id of ['UNIDADES_SEGURIDAD_SIN_FALLO', 'ARRANQUE_SEGURO_COMPUERTA_VALIDA', 'ARRANQUE_SEGURO_APP_CONDICIONADA', 'ORDEN_ARRANQUE_CUENTAS_ANTES_QUE_INDICADOR', 'CUENTAS_ADMIN_BLOQUEADAS', 'INDICADOR_RESTAURACION_COHERENTE', 'FIREWALL_UNIDAD_ACTIVA', 'MONITOREO_TIMER_ACTIVO']) expect(r).toContain(`chk ${id} `);
+    expect(r).toMatch(/\*\) res\+=\(.*"ok\\":false.*fallas=\$\(\(fallas\+1\)\)/);   // fallida o en curso: FALLA, nunca aviso
+  });
+  it('API-18G: actualizar-host toma el cerrojo, exige instalación completa y no toca base, configuración, claves, firewall, respaldos ni la app', () => {
+    const r = leer('instalar.sh'); const f = r.slice(r.indexOf('actualizar_host() {'), r.indexOf('cmd=${1:-}; shift'));
+    expect(f).toContain('hecho instalacion'); expect(f).toContain('[[ ! -e "$MARCA_RESTAURACION" ]]'); expect(f).toContain('copia NUEVA');
+    for (const prohibido of ['systemctl restart', 'systemctl stop', 'fase_', 'sql_root', 'guardar_config', 'nft ', 'respaldo ', 'provision', 'openssl', 'ALTER', 'DROP']) expect(f).not.toContain(prohibido);
+  });
+  it('API-18G G01: la compuerta se retira ANTES de desbloquear y se republica solo tras bloquear y verificar; el arranque re-verifica el estado efectivo sin cerrojo', () => {
+    const r = leer('instalar.sh'); const f = r.slice(r.indexOf('con_cuenta_desbloqueada() {'), r.indexOf('con_admin_desbloqueada() {'));
+    expect(f.indexOf('retirar_arranque_seguro')).toBeGreaterThan(-1); expect(f.indexOf('retirar_arranque_seguro')).toBeLessThan(f.indexOf('ACCOUNT UNLOCK'));
+    expect(f.indexOf('bloquear_cuentas ||')).toBeLessThan(f.indexOf('publicar_arranque_seguro operacion')); expect(f).not.toMatch(/tomar_cerrojo|flock/);
+    const v = r.slice(r.indexOf('admin_bloqueadas_confirmadas() {'), r.indexOf('publicar_arranque_seguro() {'));
+    for (const t of ['MARCA_CUENTAS', 'cuenta_existe', 'cuenta_bloqueada', 'sesiones_admin']) expect(v).toContain(t);
+    expect(v).not.toMatch(/tomar_cerrojo|flock|retirar_arranque_seguro|mv -f/);   // solo lectura
+    expect(r).toContain('compuerta_vigente() { arranque_seguro_valido');
+    expect(r).toMatch(/if \[\[ \$TENGO_CERROJO -eq 1 \]\]; then publicar_arranque_seguro recuperacion/);   // recuperar_cuentas republica solo con el cerrojo
+  });
+  it('API-18G G03: revertir-host captura con manifiesto, verifica antes y después, toma el cerrojo y solo toca scripts y unidades del host', () => {
+    const r = leer('instalar.sh'); const f = r.slice(r.indexOf('revertir_host() {'), r.indexOf('cmd=${1:-}; shift'));
+    expect(f.indexOf('sha256sum -c --quiet manifiesto.sha256')).toBeLessThan(f.indexOf('rsync -a --delete')); expect(f).toContain('validación posterior'); expect(f).toContain('daemon-reload');
+    for (const prohibido of ['systemctl restart', 'systemctl stop', 'sql_root', 'guardar_config', 'nft ', 'openssl', 'ALTER', 'DROP', '$ETC', '$APP', '$DATADIR', '$RESPALDOS']) expect(f).not.toContain(prohibido);
+    expect(r).toMatch(/\|revertir-host\) exige_root; tomar_cerrojo/); expect(r).toContain('revertir-host) revertir_host "$@"; exit $? ;;');
+    const a = r.slice(r.indexOf('actualizar_host() {'), r.indexOf('revertir_host() {'));
+    expect(a.indexOf('capturar_host')).toBeLessThan(a.indexOf('rsync -a --delete')); expect(a.indexOf('HOST_ACT_ENCURSO"; sync_ruta')).toBeLessThan(a.indexOf('rsync -a --delete'));
   });
   it('el corte de prueba (SIGKILL en un punto exacto) existe solo como gancho inerte de CI y sus puntos cubren cada bloqueo, desbloqueo y publicación', () => {
     const r = leer('instalar.sh'); expect(r).toContain('punto_corte() { if [[ "${PS_HOST_PUNTO_CORTE:-}" == "$1" ]]; then');
