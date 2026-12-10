@@ -31,7 +31,7 @@ CAP=${CAPS[0]}
 [[ "$(stat -c '%U %a' "$CAP")" == "root 700" ]] && ok "la captura es de root y 0700" || mal "permisos de la captura"
 ( cd "$CAP" && sha256sum -c --quiet manifiesto.sha256 ) && ok "el manifiesto SHA-256 de la captura verifica ($(wc -l < "$CAP/manifiesto.sha256") archivos)" || mal "manifiesto inválido"
 grep -qx 'etc/systemd/system/pricesmart-sandbox.service.d/20-arranque-seguro.conf' "$CAP/ausentes.txt" && ok "la captura anota los drop-ins que NO existían" || mal "ausentes.txt incompleto"
-find "$CAP" -type f | grep -q 'runtime.env\|\.secret\|\.key' && mal "la captura contiene configuración o secretos" || ok "la captura NO contiene configuración, claves ni secretos"
+[[ -z "$(find "$CAP" -type f | grep -E 'runtime\.env|\.secret|\.key|secretos' || true)" ]] && ok "la captura NO contiene configuración, claves ni secretos" || mal "la captura contiene configuración o secretos"
 foto "$SNAP/pre-revertir"
 
 paso "1. rechazos sin efectos: nombre inválido, captura inexistente, manifiesto ALTERADO, captura con permisos laxos"
@@ -98,6 +98,7 @@ foto "$SNAP/post-repetida"; sin_host "$SNAP/pre-revertir" "$SNAP/post-repetida" 
 paso "7. estado final: ACTUALIZADO, arrancable y con la reversión disponible"
 bash "$INST" actualizar-host 2> "$T/final.err" || { cat "$T/final.err" >&2; mal "la actualización final falló"; }
 estado_nuevo "final" final
-systemctl restart pricesmart-sandbox pricesmart-sandbox-ops; sleep 2
+systemctl restart pricesmart-sandbox pricesmart-sandbox-ops
+for _ in $(seq 1 60); do systemctl is-active --quiet pricesmart-sandbox && systemctl is-active --quiet pricesmart-sandbox-ops && break; sleep 1; done
 systemctl is-active --quiet pricesmart-sandbox && systemctl is-active --quiet pricesmart-sandbox-ops && ok "la app y Operaciones arrancan con la compuerta vigente" || mal "no arrancan"
 exige_postcheck_limpio "final tras reversión y actualización"

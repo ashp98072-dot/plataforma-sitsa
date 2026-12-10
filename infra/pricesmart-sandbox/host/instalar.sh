@@ -1055,8 +1055,9 @@ host_ya_actualizado() {   # 0 si los scripts y unidades instalados ya son los de
 }
 capturar_host() {   # captura ATÓMICA (se arma en un directorio temporal y se renombra al final) con manifiesto SHA-256
   local ts dest tmp r
-  ts=$(date -u +%Y%m%dT%H%M%SZ); dest="$HOST_PREVIO/$ts"; tmp="$HOST_PREVIO/.tmp-$ts"
-  install -d -m 0700 "$HOST_PREVIO"; rm -rf -- "$tmp"; install -d -m 0700 "$tmp/host"
+  ts=$(date -u +%Y%m%dT%H%M%SZ); while [[ -e "$HOST_PREVIO/$ts" ]]; do sleep 1; ts=$(date -u +%Y%m%dT%H%M%SZ); done   # nombre único (resolución de 1 s)
+  dest="$HOST_PREVIO/$ts"; tmp="$HOST_PREVIO/.tmp-$ts"
+  install -d -m 0700 "$HOST_PREVIO"; rm -rf -- "$tmp"; install -d -m 0700 "$tmp/host"; chmod 0700 "$tmp"   # install -d no aplica -m a los directorios intermedios
   rsync -a "$HOSTDIR/" "$tmp/host/"
   : > "$tmp/ausentes.txt"
   while read -r r; do
