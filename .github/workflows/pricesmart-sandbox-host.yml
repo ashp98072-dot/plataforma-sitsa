@@ -187,6 +187,12 @@ jobs:
       - name: "API-18G (H01/H02) — arranque (carrera por el cerrojo, fallos deliberados, postcheck negativo, restauración; systemd REAL, sin reinicio de la máquina)"
         run: sudo env EV="$EV" bash "$PR/arranque.sh" "$RUNNER_TEMP/respaldo.key"
 
+      - name: "API-18G (G01) — vigencia de la compuerta (cuenta desbloqueada, sesión abierta, fallo de consulta, restauración, SIGKILL)"
+        run: sudo env EV="$EV" bash "$PR/compuerta.sh" "$RUNNER_TEMP/respaldo.key"
+
+      - name: "API-18G (G02) — una reconciliación fallida del indicador no autoriza operaciones inseguras (pruebas negativas reales)"
+        run: sudo env EV="$EV" bash "$PR/reconciliacion-fallida.sh" "$RUNNER_TEMP/respaldo.key"
+
       - name: Navegación real de Operaciones, separación de sesiones y credenciales, RAM y CPU simultáneas bajo carga
         run: sudo env EV="$EV" bash "$PR/navegacion.sh"
 
@@ -392,6 +398,15 @@ jobs:
 
       - name: "Arranque (carrera, fallos deliberados, postcheck negativo, restauración) en el servidor actualizado"
         run: sudo env EV="$EV" bash "$PR/arranque.sh" "$RUNNER_TEMP/respaldo.key"
+
+      - name: "API-18G (G01) — vigencia de la compuerta en el servidor actualizado"
+        run: sudo env EV="$EV" bash "$PR/compuerta.sh" "$RUNNER_TEMP/respaldo.key"
+
+      - name: "API-18G (G02) — una reconciliación fallida del indicador no autoriza operaciones inseguras (pruebas negativas reales)"
+        run: sudo env EV="$EV" bash "$PR/reconciliacion-fallida.sh" "$RUNNER_TEMP/respaldo.key"
+
+      - name: "API-18G (G03) — REVERSIÓN PUNTUAL del host, actualización a medias y ida y vuelta (sin restaurar el VPS)"
+        run: sudo env EV="$EV" OLD_INST="$OLD_INST" bash "$PR/revertir-host.sh"
 
       - name: Registros (sin secretos)
         if: always()

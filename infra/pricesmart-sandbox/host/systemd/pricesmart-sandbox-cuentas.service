@@ -1,8 +1,8 @@
 # PRICESMART — al ARRANCAR el sistema, vuelve a bloquear las cuentas administrativas de MariaDB del sandbox (instalador y restaurador) y, SOLO si queda verificado, publica la
 # compuerta de arranque seguro (/run/pricesmart-sandbox-arranque/cuentas-admin-bloqueadas). La app y Operaciones llevan AssertPathExists= sobre esa compuerta: si esta unidad falla,
 # systemd NO las arranca. Cubre una interrupción abrupta (corte de energía, kill -9) que haya dejado una cuenta desbloqueada.
-# API-18G — ORDEN DETERMINISTA DE ARRANQUE: mariadb → cuentas → indicador → (app, Operaciones) → respaldo. El instalador y la reconciliación comparten UN cerrojo; sin orden entre
-# ellas, `cuentas` (que no esperaba) perdía la carrera y quedaba «failed» (hallazgo H01 del primer arranque real). Ahora `indicador` e `respaldo` se ordenan DESPUÉS de esta unidad.
+# API-18G — ORDEN DE ARRANQUE: mariadb → cuentas → indicador. La app y Operaciones van DESPUÉS de cuentas (Before=); el respaldo va DESPUÉS de cuentas e indicador (NO espera a la app ni a
+# Operaciones). El instalador y la reconciliación comparten UN cerrojo: sin orden entre ellas, `cuentas` perdía la carrera y quedaba «failed» (hallazgo H01 del primer arranque real).
 # Espera ACOTADA del cerrojo (90 s; ni infinita ni reintentos): si otra operación lo retiene, FALLA con un mensaje claro y la app no arranca (cierra en falso). Sin Restart=: un
 # fallo queda en `systemctl --failed` hasta que se corrija la causa; no se usa reset-failed. Es Type=oneshot SIN RemainAfterExit: `systemctl start` la vuelve a ejecutar.
 # No es Requires= de la app (la app lleva la aserción): una dependencia haría que `restaurar` (con el cerrojo) arrancando la app lanzara esta unidad, que espera ese mismo cerrojo.

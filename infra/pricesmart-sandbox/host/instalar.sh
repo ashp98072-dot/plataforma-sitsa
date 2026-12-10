@@ -19,6 +19,8 @@
 #   instalar.sh habilitar-exportacion --clave-ssh "<ssh-ed25519 ...>"   cuenta SSH de SOLO LECTURA (rrsync -ro) para copiar los respaldos fuera del servidor
 #   instalar.sh bloquear-admin          vuelve a bloquear la cuenta administrativa de MariaDB (lo hace también una unidad al arrancar) y publica la compuerta de arranque seguro
 #   instalar.sh actualizar-host         actualiza SOLO scripts del host y unidades systemd de un sandbox ya instalado (sin tocar base, configuración, claves, firewall, respaldos ni app)
+#   instalar.sh revertir-host [<captura>]  restaura scripts y unidades a como estaban ANTES de actualizar-host (captura con manifiesto SHA-256); no restaura el servidor
+#   instalar.sh compuerta-vigente       solo lectura: ¿la compuerta de arranque sigue siendo válida (cuentas administrativas bloqueadas, sin sesiones)? La ejecutan la app y Operaciones al arrancar
 #   instalar.sh desbloquear-firewall    RECUPERACIÓN: retira la tabla de firewall del sandbox (usar desde la consola si SSH quedó bloqueado)
 #   instalar.sh reactivar-firewall      vuelve a cargar el firewall del sandbox
 #   instalar.sh dependencias            solo instala y verifica los paquetes del sistema (prueba de dependencias sobre una imagen mínima)
@@ -94,34 +96,45 @@ recuperar_cuentas() {
   log "AVISO: una ejecución anterior terminó con una cuenta administrativa desbloqueada; se vuelve a bloquear"
   mariadb_activa || systemctl start mariadb
   bloquear_cuentas || fallar "no se pudo volver a bloquear la cuenta administrativa de MariaDB: revisar de inmediato"
+  # G01: la interrupción retiró la compuerta antes de desbloquear. Con el cerrojo (instalar, estado, actualizar-host) y ya verificadas las cuentas se vuelve a publicar; sin el cerrojo
+  # (postcheck) no se publica nada.
+  if [[ $TENGO_CERROJO -eq 1 ]]; then publicar_arranque_seguro recuperacion || log "AVISO: la compuerta de arranque no se pudo republicar (ver «pricesmart-sandbox bloquear-admin»)"; fi
 }
 
 # ------------------------------------------------------------------------------------------------ API-18G: compuerta de arranque seguro
 # Se publica SOLO tras VERIFICAR (no se confía en quien llama) que cada cuenta administrativa existente está bloqueada, que no queda la marca de «desbloqueada» y que no hay
 # sesiones administrativas. Con el cerrojo tomado. Un fallo al VERIFICAR retira la compuerta (cierra en falso); no poder obtener el cerrojo NO la toca (no prueba nada).
 retirar_arranque_seguro() { rm -f -- "$ARRANQUE_OK"; }
-publicar_arranque_seguro() {   # publicar_arranque_seguro <unidad|instalador|actualizacion|manual>
-  local origen=${1:-manual} c e b ids tmp
-  [[ "$origen" =~ ^(unidad|instalador|actualizacion|manual)$ ]] || origen=manual
-  retirar_arranque_seguro   # primero se retira: mientras se verifica, la compuerta no puede estar abierta
-  [[ ! -e "$MARCA_CUENTAS" ]] || { log "compuerta de arranque NO publicada: marca de cuentas desbloqueadas presente"; return 1; }
+admin_bloqueadas_confirmadas() {   # solo lectura (sin cerrojo): ninguna marca de «desbloqueada», cada cuenta administrativa EXISTENTE confirmada como bloqueada y CERO sesiones administrativas
+  local c e b ids
+  [[ ! -e "$MARCA_CUENTAS" ]] || { log "marca de cuentas desbloqueadas presente"; return 1; }
   for c in "$ADMIN_DB" "$RESTAURADOR_DB"; do
     e=0; cuenta_existe "$c" || e=$?
-    if [[ $e -eq 1 ]]; then continue; elif [[ $e -ne 0 ]]; then log "compuerta de arranque NO publicada: no se pudo confirmar si existe $c"; return 1; fi
+    if [[ $e -eq 1 ]]; then continue; elif [[ $e -ne 0 ]]; then log "no se pudo confirmar si existe $c"; return 1; fi
     b=0; cuenta_bloqueada "$c" || b=$?
-    [[ $b -eq 0 ]] || { log "compuerta de arranque NO publicada: $c no está confirmada como bloqueada"; return 1; }
+    [[ $b -eq 0 ]] || { log "$c no está confirmada como bloqueada"; return 1; }
   done
-  ids=$(sesiones_admin) || { log "compuerta de arranque NO publicada: no se pudieron consultar las sesiones administrativas"; return 1; }
-  [[ -z "$ids" ]] || { log "compuerta de arranque NO publicada: hay sesiones administrativas abiertas"; return 1; }
+  ids=$(sesiones_admin) || { log "no se pudieron consultar las sesiones administrativas"; return 1; }
+  [[ -z "$ids" ]] || { log "hay sesiones administrativas abiertas"; return 1; }
+}
+publicar_arranque_seguro() {   # publicar_arranque_seguro <unidad|instalador|actualizacion|operacion|recuperacion|manual>; con el cerrojo tomado
+  local origen=${1:-manual} tmp
+  [[ "$origen" =~ ^(unidad|instalador|actualizacion|operacion|recuperacion|manual)$ ]] || origen=manual
+  retirar_arranque_seguro   # primero se retira: mientras se verifica, la compuerta no puede estar abierta
+  admin_bloqueadas_confirmadas || { log "compuerta de arranque NO publicada"; return 1; }
   install -d -o root -g root -m 0755 "$ARRANQUE_DIR"
   tmp=$(mktemp "$ARRANQUE_DIR/.tmp.XXXXXX")
   printf 'ORIGEN=%s\nGENERADO=%s\nBOOT_ID=%s\n' "$origen" "$(date -u +%FT%TZ)" "$(cat /proc/sys/kernel/random/boot_id)" > "$tmp"
   chown root:root "$tmp"; chmod 0644 "$tmp"; mv -f -- "$tmp" "$ARRANQUE_OK"
 }
+# VIGENCIA (G01): la compuerta publicada NO basta. Antes de CADA arranque de la app y de Operaciones (ExecStartPre= de solo lectura, SIN cerrojo: no puede interbloquearse con
+# `restaurar`) se exige la compuerta del arranque actual Y se vuelve a verificar el estado EFECTIVO de las cuentas. Una compuerta antigua no autoriza nada si hoy hay una cuenta
+# desbloqueada, una marca de «desbloqueada» o una sesión administrativa.
+compuerta_vigente() { arranque_seguro_valido || { log "sin compuerta de arranque válida de este arranque"; return 1; }; admin_bloqueadas_confirmadas; }
 arranque_seguro_valido() {   # solo lectura: de root, sin enlaces, formato exacto y del arranque ACTUAL (la compuerta de otro arranque no vale)
   [[ -f "$ARRANQUE_OK" && ! -L "$ARRANQUE_OK" && "$(stat -c '%u %a' "$ARRANQUE_OK")" == "0 644" ]] || return 1
   local c nl re; nl=$'\n'; c=$(cat "$ARRANQUE_OK"; printf x); c=${c%x}
-  re="^ORIGEN=(unidad|instalador|actualizacion|manual)${nl}GENERADO=[0-9TZ:-]{20}${nl}BOOT_ID=([0-9a-f-]{36})${nl}\$"
+  re="^ORIGEN=(unidad|instalador|actualizacion|operacion|recuperacion|manual)${nl}GENERADO=[0-9TZ:-]{20}${nl}BOOT_ID=([0-9a-f-]{36})${nl}\$"
   [[ "$c" =~ $re ]] && [[ "${BASH_REMATCH[2]}" == "$(cat /proc/sys/kernel/random/boot_id)" ]]
 }
 # Resultado de la ÚLTIMA ejecución de una unidad oneshot en este arranque (no basta con `is-enabled`): 0 = se ejecutó y terminó bien; 1 = falló (o su resultado no es «success»);
@@ -285,10 +298,14 @@ trap al_salir EXIT
 trap 'exit 130' INT TERM HUP
 con_cuenta_desbloqueada() {   # con_cuenta_desbloqueada <cuenta> <comando...>
   local cuenta=$1; shift
+  # G01: la compuerta se RETIRA ANTES de desbloquear (una interrupción abrupta, que no ejecuta la trampa, la deja retirada) y se REPUBLICA solo tras bloquear y VERIFICAR.
+  # No toma el cerrojo (ya lo tiene el proceso): sin adquisiciones anidadas.
+  retirar_arranque_seguro
   install -d -m 0700 "$ESTADO"; : > "$MARCA_CUENTAS"
   sql_root -e "ALTER USER '$cuenta'@'127.0.0.1' ACCOUNT UNLOCK"
   local rc=0; "$@" || rc=$?
   bloquear_cuentas || fallar "la cuenta $cuenta NO quedó bloqueada tras su uso: revisar de inmediato"
+  publicar_arranque_seguro operacion || log "AVISO: la compuerta de arranque no se pudo republicar tras usar $cuenta: la app no podrá arrancar hasta «pricesmart-sandbox bloquear-admin»"
   return "$rc"
 }
 con_admin_desbloqueada() { con_cuenta_desbloqueada "$ADMIN_DB" "$@"; }
@@ -655,7 +672,7 @@ instalar_unidades_host() {
   # dependencia (Requires=): una dependencia haría que `restaurar` (que tiene el cerrojo) arrancando la app lanzara la unidad de cuentas, que espera el mismo cerrojo.
   for d in pricesmart-sandbox pricesmart-sandbox-ops; do
     install -d -m 0755 "/etc/systemd/system/$d.service.d"
-    printf '[Unit]\n# Lo instala instalar.sh (API-18G): sin la compuerta de arranque seguro no se inicia (ver pricesmart-sandbox-cuentas.service).\nAssertPathExists=%s\n' "$ARRANQUE_OK" \
+    printf '[Unit]\n# Lo instala instalar.sh (API-18G): sin la compuerta de arranque seguro no se inicia (ver pricesmart-sandbox-cuentas.service).\nAssertPathExists=%s\n[Service]\n# G01: vigencia. Verificación de SOLO LECTURA y SIN cerrojo del estado efectivo de las cuentas administrativas, como root (+), en cada arranque.\nExecStartPre=+/usr/bin/bash %s/instalar.sh compuerta-vigente\n' "$ARRANQUE_OK" "$HOSTDIR" \
       > "/etc/systemd/system/$d.service.d/20-arranque-seguro.conf"
     chmod 0644 "/etc/systemd/system/$d.service.d/20-arranque-seguro.conf"
   done
@@ -787,6 +804,9 @@ postcheck() {
   chk UNIDADES_SEGURIDAD_SIN_FALLO unidades_seguridad_sin_fallo
   chk ARRANQUE_SEGURO_COMPUERTA_VALIDA arranque_seguro_valido
   chk ARRANQUE_SEGURO_APP_CONDICIONADA bash -c "systemctl cat pricesmart-sandbox | grep -qx 'AssertPathExists=$ARRANQUE_OK' && systemctl cat pricesmart-sandbox-ops | grep -qx 'AssertPathExists=$ARRANQUE_OK'"
+  chk COMPUERTA_NO_VIGENTE_SI_CUENTA_DESBLOQUEADA bash -c "! [[ -e '$ARRANQUE_OK' ]] || [[ ! -e '$MARCA_CUENTAS' ]]"
+  chk ARRANQUE_SEGURO_VERIFICA_VIGENCIA bash -c "systemctl cat pricesmart-sandbox | grep -qx 'ExecStartPre=+/usr/bin/bash $HOSTDIR/instalar.sh compuerta-vigente' && systemctl cat pricesmart-sandbox-ops | grep -qx 'ExecStartPre=+/usr/bin/bash $HOSTDIR/instalar.sh compuerta-vigente'"
+  chk ACTUALIZACION_HOST_SIN_PENDIENTES test ! -e "$HOST_ACT_ENCURSO"
   chk ORDEN_ARRANQUE_CUENTAS_ANTES_QUE_INDICADOR bash -c "systemctl show -p After --value pricesmart-sandbox-indicador.service | tr ' ' '\n' | grep -qx pricesmart-sandbox-cuentas.service"
   chk MARIADB_DURABILIDAD durabilidad_mariadb
   chk OPS_SERVICIO_ACTIVO systemctl is-active --quiet pricesmart-sandbox-ops
@@ -1017,8 +1037,38 @@ habilitar_exportacion() {
 
 dependencias() { exige_root; fase_paquetes; verificar_herramientas; }
 
-# API-18G — actualización PUNTUAL del host ya instalado: solo scripts del host, unidades systemd y compuerta de arranque. NO toca la base de datos, /etc/pricesmart-sandbox
-# (configuración, secretos y claves), el firewall, los respaldos ni la aplicación compilada, y NO reinicia la app ni Operaciones. Debe ejecutarse desde la copia NUEVA del repositorio.
+# ------------------------------------------------------------------------------------------------ API-18G: actualización y reversión PUNTUALES del host
+# Alcance (lo único que se captura, se cambia y se revierte): los scripts de $HOSTDIR, las unidades systemd del host, los drop-ins de la compuerta y el enlace
+# /usr/local/sbin/pricesmart-sandbox. NUNCA: base de datos, /etc/pricesmart-sandbox (configuración, secretos y claves), firewall, respaldos ni la aplicación compilada.
+HOST_PREVIO="$ESTADO/host-previo"; HOST_ACT_ENCURSO="$ESTADO/host-actualizacion-en-curso"; ENLACE_HOST=/usr/local/sbin/pricesmart-sandbox
+rutas_host_afectadas() {   # rutas ABSOLUTAS, fuera de $HOSTDIR, que la actualización puede crear o cambiar
+  local u d
+  for u in "${UNIDADES_HOST[@]}"; do echo "/etc/systemd/system/$u"; done
+  for d in pricesmart-sandbox pricesmart-sandbox-ops; do echo "/etc/systemd/system/$d.service.d/20-arranque-seguro.conf"; done
+}
+ruta_viva() { case "$1" in host/*) echo "$HOSTDIR/${1#host/}" ;; *) echo "/$1" ;; esac; }   # ruta dentro de la captura → ruta real
+host_ya_actualizado() {   # 0 si los scripts y unidades instalados ya son los de esta copia del repositorio
+  local f u
+  diff -rq "$DIR_SCRIPT" "$HOSTDIR" >/dev/null 2>&1 || return 1
+  for u in "${UNIDADES_HOST[@]}"; do cmp -s "$DIR_SCRIPT/systemd/$u" "/etc/systemd/system/$u" || return 1; done
+  for f in pricesmart-sandbox pricesmart-sandbox-ops; do [[ -f "/etc/systemd/system/$f.service.d/20-arranque-seguro.conf" ]] || return 1; done
+}
+capturar_host() {   # captura ATÓMICA (se arma en un directorio temporal y se renombra al final) con manifiesto SHA-256
+  local ts dest tmp r
+  ts=$(date -u +%Y%m%dT%H%M%SZ); dest="$HOST_PREVIO/$ts"; tmp="$HOST_PREVIO/.tmp-$ts"
+  install -d -m 0700 "$HOST_PREVIO"; rm -rf -- "$tmp"; install -d -m 0700 "$tmp/host"
+  rsync -a "$HOSTDIR/" "$tmp/host/"
+  : > "$tmp/ausentes.txt"
+  while read -r r; do
+    if [[ -e "$r" ]]; then install -D -m 0644 "$r" "$tmp${r}"; else printf '%s\n' "${r#/}" >> "$tmp/ausentes.txt"; fi
+  done < <(rutas_host_afectadas)
+  readlink "$ENLACE_HOST" > "$tmp/enlace.txt" 2>/dev/null || : > "$tmp/enlace.txt"
+  ( cd "$tmp" && { find host etc -type f -print0 2>/dev/null || true; } | sort -z | xargs -0 -r sha256sum > manifiesto.sha256 )
+  [[ -s "$tmp/manifiesto.sha256" ]] || { rm -rf -- "$tmp"; fallar "la captura previa quedó vacía: no se actualiza"; }
+  ( cd "$tmp" && sha256sum -c --quiet manifiesto.sha256 ) || { rm -rf -- "$tmp"; fallar "la captura previa no verifica: no se actualiza"; }
+  sync -- "$tmp" 2>/dev/null || true; mv -- "$tmp" "$dest"; sync_ruta "$HOST_PREVIO"
+  log "captura previa: $dest ($(wc -l < "$dest/manifiesto.sha256") archivos, manifiesto SHA-256)"
+}
 actualizar_host() {
   exige_root; cargar_config
   hecho instalacion || fallar "no hay una instalación completa de este sandbox: «actualizar-host» solo actualiza un host ya instalado"
@@ -1027,19 +1077,57 @@ actualizar_host() {
   [[ ! -e "$MARCA_RESTAURACION" ]] || fallar "hay una restauración incompleta: ejecutar de nuevo «restaurar» antes de actualizar"
   mariadb_activa || fallar "MariaDB no está activa"
   recuperar_cuentas
+  # Captura SOLO si hay algo que cambiar y no hay una actualización a medias (si la hay, la captura de esa ejecución ya existe y el estado vivo es mixto: no se vuelve a capturar).
+  if [[ -e "$HOST_ACT_ENCURSO" ]]; then log "AVISO: una actualización anterior quedó a medias: se completa (la captura previa de esa ejecución se conserva; «revertir-host» la restaura)"
+  elif host_ya_actualizado; then log "el host ya tiene esta versión: sin captura nueva (se verifican la compuerta y el indicador)"
+  else capturar_host; : > "$HOST_ACT_ENCURSO"; sync_ruta "$ESTADO"; fi
+  punto_corte act-capturado
   log "actualización del host: scripts y unidades (base, configuración, claves, firewall, respaldos y aplicación NO se tocan)"
   rsync -a --delete "$DIR_SCRIPT/" "$HOSTDIR/"; chown -R root:root "$HOSTDIR"; chmod -R go-w "$HOSTDIR"; chmod 0755 "$HOSTDIR/instalar.sh"
-  ln -sfn "$HOSTDIR/instalar.sh" /usr/local/sbin/pricesmart-sandbox
+  ln -sfn "$HOSTDIR/instalar.sh" "$ENLACE_HOST"
+  punto_corte act-hostdir
   instalar_unidades_host
+  punto_corte act-unidades
   reconciliar_indicador
   publicar_arranque_seguro actualizacion || fallar "las cuentas administrativas no están confirmadas como bloqueadas: ejecutar «pricesmart-sandbox bloquear-admin» y revisar"
+  rm -f -- "$HOST_ACT_ENCURSO"; sync_ruta "$ESTADO"
   log "host actualizado. La app y Operaciones siguen como estaban (sin reinicio). Siguiente paso: instalar.sh postcheck"
+}
+revertir_host() {   # revertir_host [<captura>]: restaura scripts y unidades a su estado PREVIO a «actualizar-host». Con el cerrojo; sin tocar nada más.
+  exige_root; cargar_config
+  hecho instalacion || fallar "no hay una instalación completa de este sandbox"
+  local nombre=${1:-} cap p sha vivo n=0 ausentes=() r
+  if [[ -n "$nombre" ]]; then [[ "$nombre" =~ ^[0-9]{8}T[0-9]{6}Z$ ]] || fallar "nombre de captura inválido"; cap="$HOST_PREVIO/$nombre"
+  else cap=$(find "$HOST_PREVIO" -mindepth 1 -maxdepth 1 -type d -name '2*' 2>/dev/null | sort | tail -n 1); fi
+  [[ -n "$cap" && -d "$cap" ]] || fallar "no hay captura previa en $HOST_PREVIO: nada que revertir"
+  [[ ! -L "$cap" && "$(stat -c '%u %a' "$cap")" == "0 700" ]] || fallar "la captura $cap no es de root con permisos 0700: no se usa"
+  ( cd "$cap" && sha256sum -c --quiet manifiesto.sha256 ) || fallar "la captura $cap NO coincide con su manifiesto SHA-256 (alterada o dañada): no se revierte nada"
+  log "reversión puntual desde $cap (solo scripts y unidades del host)"
+  : > "$HOST_ACT_ENCURSO"; sync_ruta "$ESTADO"
+  rsync -a --delete "$cap/host/" "$HOSTDIR/"; chown -R root:root "$HOSTDIR"; chmod -R go-w "$HOSTDIR"
+  punto_corte rev-hostdir
+  while read -r r; do
+    if grep -qxF "${r#/}" "$cap/ausentes.txt"; then rm -f -- "$r"; else install -D -m 0644 "$cap${r}" "$r"; fi
+  done < <(rutas_host_afectadas)
+  if [[ -s "$cap/enlace.txt" ]]; then ln -sfn "$(cat "$cap/enlace.txt")" "$ENLACE_HOST"; else rm -f -- "$ENLACE_HOST"; fi
+  systemctl daemon-reload
+  retirar_arranque_seguro   # las unidades anteriores no usan la compuerta
+  # Validación posterior: cada archivo capturado, byte a byte (SHA-256), y nada de más en $HOSTDIR ni en las rutas afectadas.
+  while read -r sha p; do
+    vivo=$(ruta_viva "$p"); [[ -f "$vivo" && "$(sha256sum "$vivo" | cut -d' ' -f1)" == "$sha" ]] || fallar "validación posterior: $vivo no coincide con la captura"
+    n=$((n+1))
+  done < "$cap/manifiesto.sha256"
+  mapfile -t ausentes < "$cap/ausentes.txt"
+  for r in "${ausentes[@]}"; do [[ -z "$r" || ! -e "/$r" ]] || fallar "validación posterior: /$r debería estar ausente"; done
+  [[ "$(find "$HOSTDIR" -type f | wc -l)" == "$(grep -c ' host/' "$cap/manifiesto.sha256")" ]] || fallar "validación posterior: $HOSTDIR tiene archivos que la captura no tiene"
+  rm -f -- "$HOST_ACT_ENCURSO"; sync_ruta "$ESTADO"
+  log "reversión completa: $n archivos verificados contra el manifiesto. La app y Operaciones siguen como estaban (sin reinicio). Siguiente paso: postcheck de la versión anterior"
 }
 
 cmd=${1:-}; shift || true
 # Toman el cerrojo todas las operaciones que modifican el sandbox. NO lo toman: preflight, postcheck y verificar-respaldo (solo lectura) ni desbloquear-firewall,
 # que es la vía de EMERGENCIA desde la consola y debe funcionar aunque otra operación haya quedado colgada.
-case "$cmd" in instalar|estado|respaldo|restaurar|habilitar-exportacion|bloquear-admin|reactivar-firewall|dependencias|reconciliar-indicador|actualizar-host) exige_root; tomar_cerrojo "$cmd" ;; esac
+case "$cmd" in instalar|estado|respaldo|restaurar|habilitar-exportacion|bloquear-admin|reactivar-firewall|dependencias|reconciliar-indicador|actualizar-host|revertir-host) exige_root; tomar_cerrojo "$cmd" ;; esac
 case "$cmd" in
   preflight) leer_opciones "$@"; exige_root; cargar_config; preflight ;;
   instalar) leer_opciones "$@"; instalar ;;
@@ -1057,10 +1145,12 @@ case "$cmd" in
     publicar_arranque_seguro "${PS_HOST_ORIGEN_ARRANQUE:-manual}" || fallar "el bloqueo no quedó verificado: la aplicación no podrá arrancar"
     log "cuentas administrativas bloqueadas y sin sesiones abiertas (compuerta de arranque publicada)" ;;
   actualizar-host) actualizar_host ;;
+  revertir-host) revertir_host "$@"; exit $? ;;   # `exit` ya leído: el rsync reemplaza este archivo (rename), pero el shell no debe seguir leyéndolo
+  compuerta-vigente) exige_root; cargar_config; compuerta_vigente ;;
   desbloquear-firewall) desbloquear_firewall ;;
   reactivar-firewall) reactivar_firewall ;;
   dependencias) dependencias ;;
   reconciliar-indicador) cargar_config; reconciliar_indicador ;;
   indicador-coherente) exige_root; cargar_config; indicador_coherente ;;
-  *) sed -n '2,35p' "$0" >&2; exit 2 ;;
+  *) sed -n '2,37p' "$0" >&2; exit 2 ;;
 esac

@@ -19,6 +19,12 @@ foto() {   # foto <directorio>
   { mainpid pricesmart-sandbox; mainpid pricesmart-sandbox-ops; } > "$d/pids.txt"
   sql "SELECT User,Host FROM mysql.user WHERE User LIKE 'pricesmart%' OR User LIKE 'sandbox_api02%' ORDER BY 1,2" > "$d/cuentas.txt"
   for c in pricesmart_instalador pricesmart_restaurador; do sql "SHOW CREATE USER '$c'@'127.0.0.1'" | grep -c 'ACCOUNT LOCK'; done > "$d/bloqueos.txt"
+  huella_host > "$d/host.sha"   # lo ÚNICO que «actualizar-host» y «revertir-host» pueden cambiar (se compara aparte, no en «despues»)
+}
+huella_host() {   # scripts del host, unidades, drop-ins, enlace y habilitación de las unidades del host
+  hashes /opt/pricesmart-sandbox/host /etc/systemd/system/pricesmart-sandbox*.service /etc/systemd/system/pricesmart-sandbox*.timer /etc/systemd/system/pricesmart-sandbox*.service.d
+  readlink /usr/local/sbin/pricesmart-sandbox || echo sin-enlace
+  for u in respaldo.timer monitoreo.timer cuentas.service indicador.service; do printf '%s %s\n' "$u" "$(systemctl is-enabled "pricesmart-sandbox-$u" 2>&1 || true)"; done
 }
 RESPALDOS=/var/backups/pricesmart-sandbox
 case "${1:-}" in
@@ -73,5 +79,7 @@ despues)
   exige_postcheck_limpio "tras el arranque simulado del host actualizado"
   [[ "$(cat /opt/pricesmart-sandbox/sandbox/killswitch)" == OFF ]] && grep -qx 'PRICESMART_RUNTIME_MODE=DISABLED' "$ETC/runtime.env" && ok "runtime DISABLED y killswitch OFF" || mal "runtime o killswitch cambiaron"
   ;;
-*) echo "uso: actualizar-host.sh antes|negativo|despues" >&2; exit 2 ;;
+foto) foto "${2:?directorio}" ;;   # lo usa revertir-host.sh
+huella) huella_host ;;
+*) echo "uso: actualizar-host.sh antes|negativo|despues|foto <dir>|huella" >&2; exit 2 ;;
 esac
