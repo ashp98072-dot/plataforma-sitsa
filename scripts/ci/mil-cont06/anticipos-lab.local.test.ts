@@ -9,7 +9,8 @@ import {aplicarAnticipoLab,reversarAplicacionAnticipoLab} from '@/lib/facturacio
 import {listarCuentasPorCobrar} from '@/lib/facturacion/cuentas-por-cobrar';
 import {listarAntiguedadCxc} from '@/lib/facturacion/antiguedad-cxc';
 import {anularFactura,listarFacturas,resumenFacturasPorMoneda} from '@/lib/facturacion/facturas';
-import {registrarCobro} from '@/lib/facturacion/cobros';
+import {registrarCobro,anularCobro} from '@/lib/facturacion/cobros';
+import {parsearEvento} from '@/lib/facturacion/bitacora';
 
 vi.mock('@/lib/auditoria', async original => {
  const actual=await original<typeof import('@/lib/auditoria')>();
@@ -99,6 +100,15 @@ it('registra una sola vez, verifica aislamiento y conserva trazabilidad en Maria
  expect(carrera.filter(x=>x.status==='fulfilled')).toHaveLength(1);const perdida=carrera.find(x=>x.status==='rejected');expect(perdida).toMatchObject({reason:{codigo:'SOBREAPLICACION'}});
  const facturaDolar=randomInt(100000000,999999999);
  await root.execute("INSERT INTO fact_facturas(id,empresa_id,entidad_id,cliente_id,numero_factura,fecha_emision,monto_total,estado_admin,moneda) VALUES(?,1,5,1,?,'2026-01-01',100,'Emitida','USD')",[facturaDolar,`FD-${facturaDolar}`]);
+ const cobroUsd=await registrarCobro(actor,5,{clienteId:1,fechaCobro:'2026-01-03',claveIdempotencia:randomUUID(),aplicaciones:[{facturaId:facturaDolar,monto:'30'}]});
+ expect(cobroUsd.cobro.moneda).toBe('USD');
+ const [registroUsd]=await root.query<RowDataPacket[]>("SELECT id,usuario,accion,detalle FROM auditoria WHERE empresa_id=1 AND accion='registrar_cobro_multiple' AND detalle LIKE ?",[`Factura #${facturaDolar} %`]);
+ expect(registroUsd).toHaveLength(1);
+ expect(parsearEvento({...registroUsd[0],creado_en:''}).resumen).toContain('USD 30.00');
+ await expect(registrarCobro(actor,5,{clienteId:1,fechaCobro:'2026-01-03',claveIdempotencia:randomUUID(),aplicaciones:[{facturaId:facturaDolar,monto:'71'}]})).rejects.toThrow('USD 70.00');
+ await anularCobro(actor,5,cobroUsd.cobro.id,'Reversión sintética');
+ const [detalleUsd]=await root.query<RowDataPacket[]>("SELECT detalle FROM auditoria WHERE empresa_id=1 AND accion='anular_cobro_multiple' AND detalle LIKE ?",[`Factura #${facturaDolar} %`]);
+ expect(String(detalleUsd[0].detalle)).toContain('saldo restaurado USD 100.00');
  await expect(aplicarAnticipoLab(actor,5,{anticipoId:anticipoCarrera.id,facturaId:facturaDolar,fecha:'2026-01-03',monto:'1',clave:randomUUID()})).rejects.toMatchObject({codigo:'MONEDA_DISTINTA'});
  const antesResumen=await resumenFacturasPorMoneda(1), facturaIntegral=randomInt(100000000,399999999), facturaUsd=randomInt(400000000,699999999),facturaSinMoneda=randomInt(700000000,999999999);
  await root.execute("INSERT INTO fact_facturas(id,empresa_id,entidad_id,cliente_id,numero_factura,fecha_emision,monto_total,estado_admin,moneda,creado_en) VALUES(?,1,5,1,?,'2026-01-01',1000,'Emitida','GTQ',NOW())",[facturaIntegral,`INT-${facturaIntegral}`]);

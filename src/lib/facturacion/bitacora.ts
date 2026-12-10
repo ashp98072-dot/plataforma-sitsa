@@ -20,6 +20,7 @@ export type DatosBitacora = {
   numero?: string | null;
   entidadId?: number | null;
   monto?: string | null;
+  moneda?: string | null;
   medioPago?: string | null;
   referencia?: string | null;
   motivo?: string | null;
@@ -54,7 +55,7 @@ export function diferencias(antes: Record<string, unknown>, despues: Record<stri
 export function formatearDetalle(texto: string, datos: DatosBitacora): string {
   const limpio = {
     v: 1, facturaId: datos.facturaId, usuarioId: datos.usuarioId, numero: acotar(datos.numero, 60), entidadId: datos.entidadId ?? null,
-    monto: acotar(datos.monto, 20), medioPago: acotar(datos.medioPago, 40), referencia: acotar(datos.referencia, 120), motivo: acotar(datos.motivo, 500),
+    monto: acotar(datos.monto, 20), moneda: acotar(datos.moneda, 10), medioPago: acotar(datos.medioPago, 40), referencia: acotar(datos.referencia, 120), motivo: acotar(datos.motivo, 500),
     cambios: (datos.cambios ?? []).slice(0, 30),
   };
   return `${texto}${MARCA_BIT}${JSON.stringify(limpio)}`;
@@ -86,7 +87,10 @@ export function parsearEvento(r: RowDataPacket | { id: unknown; usuario: unknown
   const doc = datos.numero ?? null;
   const partes = [`${etiqueta}${doc ? ` ${doc}` : Number.isFinite(facturaId) ? ` #${facturaId}` : ""}`];
   if (accion === "registrar_pago" || accion === "registrar_cobro_multiple") {
-    if (datos.monto) partes.push(`Q${Number(datos.monto).toLocaleString("es-GT", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`);
+    if (datos.monto) {
+      const importe = Number(datos.monto).toLocaleString("es-GT", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+      partes.push(datos.moneda ? `${datos.moneda} ${importe}` : accion === 'registrar_pago' ? `Q${importe}` : importe);
+    }
     if (datos.medioPago) partes.push(datos.medioPago);
     if (datos.referencia) partes.push(datos.referencia);
   } else if (datos.motivo) partes.push(`Motivo: ${datos.motivo}`);

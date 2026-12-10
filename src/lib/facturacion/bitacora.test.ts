@@ -6,6 +6,12 @@ import { fechaHoraBitacora, lineaBitacora } from "./bitacora-formato";
 const fila = (accion: string, detalle: string, usuario = "admin") => ({ id: 1, usuario, accion, detalle, creado_en: "2026-10-19 10:38:00" });
 
 describe("formato de la bitácora", () => {
+  it('representa la moneda registrada de un cobro múltiple sin inventarla para eventos antiguos', () => {
+    const actual = parsearEvento(fila('registrar_cobro_multiple', formatearDetalle('Factura #5 cobro', { facturaId:5, usuarioId:1, monto:'300.00', moneda:'USD' })));
+    expect(actual.resumen).toContain('USD 300.00');
+    const anterior = parsearEvento(fila('registrar_cobro_multiple', formatearDetalle('Factura #5 cobro', { facturaId:5, usuarioId:1, monto:'300.00' })));
+    expect(anterior.resumen).not.toContain('Q300');
+  });
   it("línea visible: fecha/hora · usuario · acción y documento", () => {
     const e = parsearEvento(fila("emitir_factura", formatearDetalle("Factura #5 emitida · número TEST-CXC-001", { facturaId: 5, usuarioId: 1, numero: "TEST-CXC-001", entidadId: 2 })));
     expect(lineaBitacora(e)).toBe("19/10/2026 10:38 · admin · Emitió factura TEST-CXC-001");

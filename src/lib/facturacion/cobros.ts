@@ -144,7 +144,7 @@ export async function registrarCobro(actor: ActorCobro, entidadId: number, entra
       for (const a of v.aplicaciones) {
         const f = facturas.find((x) => Number(x.id) === a.facturaId)!;
         const saldo = new Decimal(String(f.monto_total)).minus(cobrado.get(a.facturaId) ?? 0);
-        if (new Decimal(a.monto).gt(saldo)) throw new ErrorCobro(`El monto aplicado a la factura ${doc(f)} (Q${a.monto}) supera su saldo pendiente (Q${saldo.toFixed(2)}).`, 409, "SOBREAPLICACION");
+        if (new Decimal(a.monto).gt(saldo)) throw new ErrorCobro(`El monto aplicado a la factura ${doc(f)} (${moneda} ${a.monto}) supera su saldo pendiente (${moneda} ${saldo.toFixed(2)}).`, 409, "SOBREAPLICACION");
         saldos.set(a.facturaId, saldo);
       }
 
@@ -164,8 +164,8 @@ export async function registrarCobro(actor: ActorCobro, entidadId: number, entra
         const f = facturas.find((x) => Number(x.id) === a.facturaId)!;
         const antes = saldos.get(a.facturaId)!, despues = antes.minus(a.monto);
         await registrarBitacoraFactura(c, actor, "registrar_cobro_multiple",
-          `Factura #${a.facturaId} · cobro #${cobroId} · aplicado Q${a.monto} · saldo restante Q${despues.toFixed(2)}${v.referencia ? ` · ref. ${v.referencia}` : ""}`,
-          { facturaId: a.facturaId, numero: f.numero_factura != null ? String(f.numero_factura) : null, entidadId, monto: a.monto, medioPago: v.medioPago, referencia: v.referencia,
+          `Factura #${a.facturaId} · cobro #${cobroId} · aplicado ${moneda} ${a.monto} · saldo restante ${moneda} ${despues.toFixed(2)}${v.referencia ? ` · ref. ${v.referencia}` : ""}`,
+          { facturaId: a.facturaId, numero: f.numero_factura != null ? String(f.numero_factura) : null, entidadId, monto: a.monto, moneda, medioPago: v.medioPago, referencia: v.referencia,
             cambios: [{ campo: "saldo", antes: antes.toFixed(2), despues: despues.toFixed(2) }, { campo: "cobro", antes: null, despues: `#${cobroId}` }] });
       }
       await registrarAuditoriaTx(c, {
@@ -214,8 +214,8 @@ export async function anularCobro(actor: ActorCobro, entidadId: number, cobroId:
       const f = facs.find((x) => Number(x.id) === a.facturaId)!;
       const despues = new Decimal(String(f.monto_total)).minus(cobrado.get(a.facturaId) ?? 0), antes = despues.minus(a.monto);
       await registrarBitacoraFactura(c, actor, "anular_cobro_multiple",
-        `Factura #${a.facturaId} · cobro #${cobroId} anulado · Q${a.monto} · saldo restaurado Q${despues.toFixed(2)}`,
-        { facturaId: a.facturaId, numero: f.numero_factura != null ? String(f.numero_factura) : null, entidadId, monto: a.monto, motivo,
+        `Factura #${a.facturaId} · cobro #${cobroId} anulado · ${detalle!.moneda} ${a.monto} · saldo restaurado ${detalle!.moneda} ${despues.toFixed(2)}`,
+        { facturaId: a.facturaId, numero: f.numero_factura != null ? String(f.numero_factura) : null, entidadId, monto: a.monto, moneda: detalle!.moneda, motivo,
           cambios: [{ campo: "saldo", antes: antes.toFixed(2), despues: despues.toFixed(2) }, { campo: "cobro", antes: `#${cobroId}`, despues: "anulado" }] });
     }
     await registrarAuditoriaTx(c, {
