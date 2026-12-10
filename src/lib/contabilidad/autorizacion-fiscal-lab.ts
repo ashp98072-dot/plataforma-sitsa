@@ -35,7 +35,14 @@ export async function asignarFiscalLab(empresa:number,ambito:AmbitoContable,acto
 /** El llamador mantiene la transacción abierta hasta terminar la operación protegida. */
 export async function autorizacionFiscalLabTx(c:PoolConnection,empresa:number,entidad:number,usuario:number) {
   await exigirLab(c);
-  const [r]=await c.query<RowDataPacket[]>('SELECT vigente FROM cont_fiscal_autorizacion_lab WHERE empresa_id=? AND entidad_id=? AND usuario_id=? FOR UPDATE',[empresa,entidad,usuario]);
+  if (![empresa,entidad,usuario].every(id=>Number.isSafeInteger(id)&&id>0)) return false;
+  // La asignación por sí sola no sobrevive a la baja del usuario, su desvinculación
+  // de la empresa ni la desactivación de la entidad. El rol no concede excepción.
+  const [r]=await c.query<RowDataPacket[]>(`SELECT a.vigente FROM cont_fiscal_autorizacion_lab a
+    JOIN usuarios u ON u.id=a.usuario_id AND u.activo=1
+    JOIN usuario_empresa ue ON ue.usuario_id=a.usuario_id AND ue.empresa_id=a.empresa_id
+    JOIN cont_entidades e ON e.empresa_id=a.empresa_id AND e.id=a.entidad_id AND e.activa=1
+    WHERE a.empresa_id=? AND a.entidad_id=? AND a.usuario_id=? FOR UPDATE`,[empresa,entidad,usuario]);
   return r.length===1 && Number(r[0].vigente)===1;
 }
 export async function consultarFiscalPropiaLab(empresa:number,ambito:AmbitoContable) {

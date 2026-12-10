@@ -28,4 +28,11 @@ describe('autoridad fiscal sintética',()=>{
     await expect(autorizacionFiscalLabTx(m as never,1,5,94)).resolves.toBe(false);
     expect(m.query).toHaveBeenCalledWith(expect.stringContaining('FOR UPDATE'),[1,5,94]);
   });
+  it('valida el ámbito y exige usuario activo, pertenencia y entidad activa sin excepción de administrador',async()=>{
+    await expect(autorizacionFiscalLabTx(m as never,1,5,0)).resolves.toBe(false);
+    expect(m.query).not.toHaveBeenCalled();
+    m.query.mockResolvedValueOnce([[{vigente:1}]]);
+    await expect(autorizacionFiscalLabTx(m as never,1,5,94)).resolves.toBe(true);
+    expect(m.query).toHaveBeenCalledWith(expect.stringMatching(/u\.activo=1[\s\S]*usuario_empresa[\s\S]*e\.activa=1[\s\S]*FOR UPDATE/),[1,5,94]);
+  });
 });
