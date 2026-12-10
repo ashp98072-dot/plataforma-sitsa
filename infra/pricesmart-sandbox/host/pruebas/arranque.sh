@@ -42,7 +42,7 @@ exige_postcheck_limpio "estado de partida"
 [[ -f "$COMPUERTA" ]] && ok "la compuerta de arranque existe tras la instalación" || mal "no existe la compuerta de arranque"
 
 paso "F. guardas estáticas (no ocultar errores)"
-if grep -rnE 'reset-failed|ExecStart=-|Restart=(always|on-failure)|--ignore|\|\| true' "$HOSTSRC/systemd"/pricesmart-sandbox-{cuentas,indicador}.service; then mal "las unidades de arranque ocultan errores o reintentan"; fi
+if grep -hvE '^[[:space:]]*#' "$HOSTSRC/systemd"/pricesmart-sandbox-{cuentas,indicador}.service | grep -nE 'reset-failed|ExecStart=-|Restart=|--ignore|\|\| true'; then mal "las unidades de arranque ocultan errores o reintentan"; fi
 if grep -n 'reset-failed' "$INST"; then mal "el instalador usa reset-failed"; fi
 grep -qx 'AssertPathExists=/run/pricesmart-sandbox-arranque/cuentas-admin-bloqueadas' <(systemctl cat pricesmart-sandbox) && grep -qx 'AssertPathExists=/run/pricesmart-sandbox-arranque/cuentas-admin-bloqueadas' <(systemctl cat pricesmart-sandbox-ops) && ok "la app y Operaciones llevan la aserción de arranque seguro" || mal "falta la aserción"
 systemctl show -p After --value "$IND_U" | tr ' ' '\n' | grep -qx "$CUENTAS_U" && ok "indicador va DESPUÉS de cuentas" || mal "sin orden indicador→cuentas"

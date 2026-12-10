@@ -68,7 +68,7 @@ unset -f dur
 
 paso "2. restauración pausada: cuentas bloqueadas, cero sesiones, rechazo REAL, systemd y flock sin interbloqueo"
 G0=$(gen_ind)
-PS_HOST_PAUSA_RESTAURACION=80 setsid bash "$INST" restaurar "$R" --identidad "$KEY" > "$T/pausada.log" 2>&1 &
+PS_HOST_PAUSA_RESTAURACION=130 setsid bash "$INST" restaurar "$R" --identidad "$KEY" > "$T/pausada.log" 2>&1 &
 PID=$!
 for _ in $(seq 1 90); do [[ -e "$ESTADO/restauracion-en-curso" && -e "$ESTADO/cuentas-desbloqueadas" ]] && break; sleep 1; done
 [[ -e "$ESTADO/restauracion-en-curso" ]] || { cat "$T/pausada.log" >&2; mal "la restauración no llegó a la importación"; }
