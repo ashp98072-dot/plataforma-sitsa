@@ -57,16 +57,16 @@ PATH="$SH:$PATH" bash "$INST" reconciliar-indicador 2>/dev/null && mal "tuvo éx
 printf 'basura\n' > "$IND"; ve "indicador corrupto" INCIERTO
 restablecer; ve "recuperado" LIBRE
 
-R=$(bash "$INST" respaldo 2> "$T/respaldo.err") || { cat "$T/respaldo.err" >&2; journalctl -u pricesmart-sandbox -o cat --no-pager -n 40 >&2 || true; ls -l /run/pricesmart-sandbox-arranque >&2 || true; bash "$INST" compuerta-vigente >&2 || true; mal "el respaldo falló (diagnóstico arriba)"; }
+sleep 11; R=$(bash "$INST" respaldo 2> "$T/respaldo.err") || { cat "$T/respaldo.err" >&2; journalctl -u pricesmart-sandbox -o cat --no-pager -n 40 >&2 || true; ls -l /run/pricesmart-sandbox-arranque >&2 || true; bash "$INST" compuerta-vigente >&2 || true; mal "el respaldo falló (diagnóstico arriba)"; }
 cp "$R" "$R.sha256" "$T/"; R="$T/$(basename "$R")"
 paso "4. restauración interrumpida (SIGKILL) SIN reconciliar: EN_CURSO desde antes de tocar nada; la app y Operaciones se niegan a arrancar"
 rc=0; PS_HOST_PUNTO_CORTE=tras-bloqueo bash "$INST" restaurar "$R" --identidad "$KEY" > "$T/corte.log" 2>&1 || rc=$?
 [[ $rc -eq 137 ]] && ok "restauración cortada con SIGKILL tras bloquear las cuentas" || { cat "$T/corte.log" >&2; mal "no se cortó (rc=$rc)"; }
 ve "interrumpida, sin reconciliar" EN_CURSO
 [[ -e "$ESTADO/restauracion-en-curso" ]] && ok "marca de restauración incompleta presente" || mal "sin marca"
-systemctl restart pricesmart-sandbox pricesmart-sandbox-ops 2>/dev/null || true; sleep 2
+sleep 11; systemctl restart pricesmart-sandbox pricesmart-sandbox-ops 2>/dev/null || true; sleep 2   # espaciado: StartLimitBurst de systemd
 { activa pricesmart-sandbox || activa pricesmart-sandbox-ops; } && mal "la app u Operaciones arrancaron con una restauración incompleta" || ok "la app y Operaciones NO arrancan (condición de la marca de restauración incompleta)"
-bash "$INST" restaurar "$R" --identidad "$KEY" > "$T/fin.log" 2>&1 || { cat "$T/fin.log" >&2; mal "repetir «restaurar» falló"; }
+sleep 11; bash "$INST" restaurar "$R" --identidad "$KEY" > "$T/fin.log" 2>&1 || { cat "$T/fin.log" >&2; mal "repetir «restaurar» falló"; }
 ve "restauración completada" LIBRE; activa pricesmart-sandbox && activa pricesmart-sandbox-ops && ok "la app y Operaciones arrancaron tras completar" || mal "no arrancaron"
 
 paso "5. el runtime M2M y el interruptor no cambiaron en ningún caso"

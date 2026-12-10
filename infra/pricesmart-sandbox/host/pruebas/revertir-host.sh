@@ -98,7 +98,7 @@ foto "$SNAP/post-repetida"; sin_host "$SNAP/pre-revertir" "$SNAP/post-repetida" 
 paso "7. estado final: ACTUALIZADO, arrancable y con la reversión disponible"
 bash "$INST" actualizar-host 2> "$T/final.err" || { cat "$T/final.err" >&2; mal "la actualización final falló"; }
 estado_nuevo "final" final
-systemctl restart pricesmart-sandbox pricesmart-sandbox-ops
+sleep 11; systemctl restart pricesmart-sandbox pricesmart-sandbox-ops   # espaciado: StartLimitBurst de systemd
 for _ in $(seq 1 60); do systemctl is-active --quiet pricesmart-sandbox && systemctl is-active --quiet pricesmart-sandbox-ops && break; sleep 1; done
 systemctl is-active --quiet pricesmart-sandbox && systemctl is-active --quiet pricesmart-sandbox-ops && ok "la app y Operaciones arrancan con la compuerta vigente" || mal "no arrancan"
 exige_postcheck_limpio "final tras reversión y actualización"

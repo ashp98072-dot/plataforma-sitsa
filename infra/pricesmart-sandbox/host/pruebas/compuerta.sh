@@ -13,9 +13,12 @@ sql() { mariadb --protocol=socket -uroot -N -e "$1"; }
 activa() { systemctl is-active --quiet "$1"; }
 bloqueada() { sql "SHOW CREATE USER '$1'@'127.0.0.1'" | grep -q 'ACCOUNT LOCK'; }
 hay_compuerta() { [[ -e "$COMPUERTA" ]]; }
-arranca_app() { systemctl restart pricesmart-sandbox pricesmart-sandbox-ops; }
+# systemd limita los arranques rápidos de una unidad (StartLimitBurst=5 en 10 s, por defecto; «start-limit-hit»): la prueba espacia sus intentos para medir la compuerta y no ese límite
+# (el límite no se desactiva ni se reinicia con reset-failed).
+espacia() { sleep 11; }
+arranca_app() { espacia; systemctl restart pricesmart-sandbox pricesmart-sandbox-ops; }
 niega_arranque() { # niega_arranque <etiqueta>: tras pedir el arranque la app NO queda activa (una condición no cumplida devuelve 0 pero no arranca: se mide el resultado, no el código)
-  systemctl restart pricesmart-sandbox 2> "$T/arr.err" || true; sleep 1
+  espacia; systemctl restart pricesmart-sandbox 2> "$T/arr.err" || true; sleep 1
   if activa pricesmart-sandbox; then mal "$1: la app ARRANCÓ"; fi
   ok "$1: la app NO arrancó"
 }
@@ -71,7 +74,7 @@ niega_arranque "c3"
 bash "$INST" bloquear-admin 2>/dev/null && hay_compuerta && ok "sin el fallo, bloquear-admin republica" || mal "no se recuperó"
 arranca_app; exige_postcheck_limpio "tras los fallos de consulta"
 
-R=$(bash "$INST" respaldo 2> "$T/respaldo.err") || { cat "$T/respaldo.err" >&2; journalctl -u pricesmart-sandbox -o cat --no-pager -n 40 >&2 || true; ls -l /run/pricesmart-sandbox-arranque >&2 || true; bash "$INST" compuerta-vigente >&2 || true; mal "el respaldo falló (diagnóstico arriba)"; }
+espacia; R=$(bash "$INST" respaldo 2> "$T/respaldo.err") || { cat "$T/respaldo.err" >&2; journalctl -u pricesmart-sandbox -o cat --no-pager -n 40 >&2 || true; ls -l /run/pricesmart-sandbox-arranque >&2 || true; bash "$INST" compuerta-vigente >&2 || true; mal "el respaldo falló (diagnóstico arriba)"; }
 cp "$R" "$R.sha256" "$T/"; R="$T/$(basename "$R")"
 paso "d. operación que desbloquea (restauración pausada): la compuerta desaparece mientras dura y se republica tras verificar"
 hay_compuerta || mal "sin compuerta de partida"
@@ -99,6 +102,6 @@ bash "$INST" estado 2> "$T/estado.err" || true
 bloqueada pricesmart_restaurador && [[ ! -e "$ESTADO/cuentas-desbloqueadas" ]] && ok "la siguiente operación con cerrojo (estado) volvió a bloquear y retiró la marca" || mal "no se recuperó"
 hay_compuerta && grep -Eqx 'ORIGEN=(recuperacion|operacion)' "$COMPUERTA" && ok "compuerta republicada por la recuperación con cerrojo ($(sed -n 's/^ORIGEN=//p' "$COMPUERTA"))" || mal "la recuperación con cerrojo no republicó la compuerta"
 [[ -e "$ESTADO/restauracion-en-curso" ]] && ok "la restauración quedó incompleta (marca presente): la app no arranca por su condición propia" || ok "sin marca de restauración"
-bash "$INST" restaurar "$R" --identidad "$KEY" > "$T/rest3.log" 2>&1 && ok "repetir «restaurar» completa la recuperación" || { cat "$T/rest3.log" >&2; mal "no se completó"; }
+espacia; bash "$INST" restaurar "$R" --identidad "$KEY" > "$T/rest3.log" 2>&1 && ok "repetir «restaurar» completa la recuperación" || { cat "$T/rest3.log" >&2; mal "no se completó"; }
 hay_compuerta && activa pricesmart-sandbox && activa pricesmart-sandbox-ops && ok "compuerta publicada y app arrancada tras recuperar" || mal "estado final inesperado"
 exige_postcheck_limpio "tras la interrupción abrupta y su recuperación"
