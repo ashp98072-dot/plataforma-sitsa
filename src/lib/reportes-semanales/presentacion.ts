@@ -10,11 +10,19 @@ export function textoKm(km: ViajeRepSem["km"]): { principal: string; detalle: st
       return { principal: "Km incompletos", detalle: km.salida !== null ? `Solo salida ${formatearNumero(km.salida)}` : `Solo llegada ${formatearNumero(km.llegada as number)}`, tono: "aviso" };
     case "INCONSISTENTE":
       return { principal: "Km inconsistentes", detalle: `Salida ${formatearNumero(km.salida as number)} · Llegada ${formatearNumero(km.llegada as number)}`, tono: "aviso" };
+    case "MULTIPLE":
+      return { principal: "Varios registros de Flota", detalle: "No se usan kilómetros hasta corregir los registros duplicados.", tono: "aviso" };
     case "NO_DISPONIBLE":
       return { principal: "Km no disponibles", detalle: "Esta instalación no vincula kilómetros a viajes.", tono: "neutro" };
     default:
       return { principal: "Sin registro", detalle: "No se registraron kilómetros.", tono: "neutro" };
   }
+}
+
+/** Fecha ISO (AAAA-MM-DD, interna) → DD/MM/AAAA para mostrar. Valores no ISO se devuelven tal cual (no se inventa nada). */
+export function fechaVisible(iso: string | null | undefined): string {
+  const m = /^(\d{4})-(\d{2})-(\d{2})/.exec(String(iso ?? ""));
+  return m ? `${m[3]}/${m[2]}/${m[1]}` : String(iso ?? "");
 }
 
 export function formatearNumero(n: number): string {
@@ -28,7 +36,7 @@ export function etiquetaReporte(r: ViajeRepSem["reporte"]): { texto: string; ton
 }
 
 export function tonoFacturacion(f: EstadoFacturacion): "ok" | "aviso" | "neutro" {
-  if (f === "Facturado" || f === "En borrador de factura") return "aviso";
+  if (f === "Facturado" || f === "En borrador de factura" || f === "Vínculo inconsistente") return "aviso";
   if (f === "Pendiente de facturación") return "ok";
   return "neutro";
 }

@@ -153,7 +153,7 @@ describe.skipIf(!habilitado)("F2 — recuperación de viajes (MariaDB sintética
   it("ya reportado: EN_REPORTE y no seleccionable; el resto, SIN_REPORTE", async () => {
     const r = await consultar();
     const rep = porCodigo(r, "V-REP");
-    expect(rep.reporte).toEqual({ estado: "EN_REPORTE", reporteId: ids.REP, estadoReporte: "BORRADOR" });
+    expect(rep.reporte).toEqual({ estado: "EN_REPORTE", reporteId: ids.REP, estadoReporte: "BORRADOR", numero: null });
     expect(rep).toMatchObject({ seleccionable: false, facturable: false });
     expect(porCodigo(r, "V-KM").reporte.estado).toBe("SIN_REPORTE");
     expect(ok(r).fuentes.reportes).toBe("DISPONIBLE");

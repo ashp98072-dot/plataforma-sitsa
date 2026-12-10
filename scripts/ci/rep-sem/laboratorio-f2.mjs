@@ -1,4 +1,4 @@
-// REP-SEM-04 (F2) — LABORATORIO visual con datos SINTÉTICOS. Crea una base desechable (rep_sem_arnes_<12 hex>) con el esquema real de main,
+// REP-SEM-04/05 (F2 + F3) — LABORATORIO visual con datos SINTÉTICOS. Crea una base desechable (rep_sem_arnes_<12 hex>) con el esquema real de main,
 // el modelo rep_* y datos de ejemplo, más un usuario de BD acotado a ESA base. Nunca toca bases reales ni producción.
 //
 //   REP_ARNES_DESTRUCTIVO=SI REP_DB_SOCKET=/tmp/mdb.sock node scripts/ci/rep-sem/laboratorio-f2.mjs [--accion=crear|eliminar] [--salida=/tmp/rep-lab]
@@ -104,16 +104,34 @@ try {
   await plan("GAMMA-001", "Cerrado", "2026-12-08", { unidad_externa_placa: "OTRA-EMP" }, gamma, e2);
 
   // Facturación y reportes previos (estados derivados)
-  const entidad = await fx.entidad(e1);
+  const entidad = await ins("INSERT INTO cont_entidades(empresa_id,codigo,nombre) VALUES (?,?,?)", [e1, "LAB-A", "Transportes Laboratorio, S.A."]);
+  const entidad2 = await ins("INSERT INTO cont_entidades(empresa_id,codigo,nombre) VALUES (?,?,?)", [e1, "LAB-B", "Servicios Laboratorio, S.A."]);
+  const entidad3 = await ins("INSERT INTO cont_entidades(empresa_id,codigo,nombre) VALUES (?,?,?)", [e1, "LAB-C", "Entidad sin autorización (lab)"]);
   const facEmitida = await fx.factura(e1, entidad, alfaComercial, admin);
   const facBorrador = await fx.factura(e1, entidad, alfaComercial, admin);
   await c.execute("UPDATE fact_facturas SET estado_admin='Emitida' WHERE id=?", [facEmitida]);
   const cerrados = planes.filter((p) => p.estado === "Cerrado");
   await c.execute("INSERT INTO fact_factura_viajes(factura_id,plan_id,monto_asignado) VALUES (?,?,1500),(?,?,1500),(?,?,1500)", [facEmitida, cerrados[0].id, facEmitida, cerrados[1].id, facBorrador, cerrados[2].id]);
+  // Casos de integridad: vínculo con una factura de OTRA empresa (H04) y dos registros de Flota para el mismo viaje.
+  const entidadE2 = await ins("INSERT INTO cont_entidades(empresa_id,codigo,nombre) VALUES (?,?,?)", [e2, "LAB-X", "Entidad de la otra empresa"]);
+  const ccE2 = await ins("INSERT INTO clientes(empresa_id,nombre) VALUES (?,?)", [e2, "Cliente comercial otra empresa"]);
+  const facAjena = await fx.factura(e2, entidadE2, ccE2, admin);
+  const vinculo = await plan("ALF-VINCULO", "Cerrado", "2026-12-10", { unidad_id: unidades[0], piloto_id: pilotos[0], ruta_codigo_historico: "R-GUA-XEL", lugar_descarga_historico: "Quetzaltenango" });
+  await c.execute("INSERT INTO fact_factura_viajes(factura_id,plan_id,monto_asignado) VALUES (?,?,1500)", [facAjena, vinculo]);
+  const multi = await plan("ALF-MULTI-KM", "Cerrado", "2026-12-11", { unidad_id: unidades[1], piloto_id: pilotos[1], ruta_codigo_historico: "R-GUA-ESC", lugar_descarga_historico: "Escuintla" });
+  await flota(multi, 100, 160); await flota(multi, 160, 230);
+  // Plantilla VIGENTE del cliente (admite dos entidades) y un reporte guardado de ejemplo con número.
   const plantilla = await fx.plantilla(e1, alfa);
-  const reporte = await fx.reporte({ empresa: e1, cliente: alfa, plantilla, usuario: admin });
+  await c.execute("UPDATE rep_plantillas SET estado='VIGENTE', nombre='Reporte semanal Alfa' WHERE id=?", [plantilla]);
+  await fx.plantillaEntidad(e1, plantilla, entidad);
+  await fx.plantillaEntidad(e1, plantilla, entidad2);
+  const reporte = await fx.reporte({ empresa: e1, cliente: alfa, plantilla, usuario: admin, entidad });
+  await c.execute("UPDATE rep_reportes SET numero='RS-2026-000001', clave_envio=? WHERE id=?", [`lab-${aleatorio(8)}`, reporte]);
+  await c.execute("INSERT INTO rep_secuencias(empresa_id,clave,ultimo) VALUES (?,?,1)", [e1, "REPORTE-2026"]);
   await fx.linea({ empresa: e1, reporte, cliente: alfa, plantilla, plan: cerrados[3].id, usuario: admin });
   await fx.linea({ empresa: e1, reporte, cliente: alfa, plantilla, plan: cerrados[4].id, usuario: admin });
+  await c.execute("UPDATE rep_reporte_lineas SET modo_calculo=NULL, monto_calculado=NULL, monto_final=NULL WHERE reporte_id=?", [reporte]);
+  await c.execute("INSERT INTO rep_reporte_historial(empresa_id,reporte_id,accion,clave,huella,version_resultante,motivo,detalle_json,usuario_id) VALUES (?,?,'CREAR',NULL,NULL,1,'Reporte de ejemplo del laboratorio','{}',?)", [e1, reporte, admin]);
 
   // Usuario de BD acotado a ESTA base (la aplicación de laboratorio no usa root).
   const dbUser = `rep_lab_${aleatorio(4)}`;
@@ -130,8 +148,10 @@ try {
     DB_HOST: "127.0.0.1", DB_PORT: String(puertoApp), DB_NAME: amb.db, DB_USER: dbUser, DB_PASSWORD: dbPass,
     AUTH_SECRET: authSecret,
     REP_SEM_LABORATORIO: "SI",
-    REP_SEM_LAB_AUTORIZADOS: `${admin}:${e1}:1:1,${sinFiscal}:${e1}:1:0`,
+    REP_SEM_LAB_TOKEN: amb.token,
+    // formato usuario:empresa:entidades(|):permiso:fiscal[:L]. El admin gestiona LAB-A y LAB-B (no LAB-C); el segundo admin tiene permiso pero NO autorización fiscal.
+    REP_SEM_LAB_AUTORIZADOS: `${admin}:${e1}:${entidad}|${entidad2}:1:1,${sinFiscal}:${e1}:${entidad}:1:0`,
   };
-  writeFileSync(archivo, JSON.stringify({ token: amb.token, env, usuarios: { admin: { username: "lab.admin", password: claves.admin }, sinFiscal: { username: "lab.admin.sin-fiscal", password: claves.sinFiscal }, operador: { username: "lab.operador", password: claves.operador } }, empresas: { e1: "lab-uno", e2: "lab-dos" }, cliente: "Alfa Distribuidora", rango: ["2026-12-07", "2026-12-13"] }, null, 2), { mode: 0o600 });
+  writeFileSync(archivo, JSON.stringify({ token: amb.token, env, usuarios: { admin: { username: "lab.admin", password: claves.admin }, sinFiscal: { username: "lab.admin.sin-fiscal", password: claves.sinFiscal }, operador: { username: "lab.operador", password: claves.operador } }, empresas: { e1: "lab-uno", e2: "lab-dos" }, entidades: { a: entidad, b: entidad2, c: entidad3 }, cliente: "Alfa Distribuidora", rango: ["2026-12-07", "2026-12-13"] }, null, 2), { mode: 0o600 });
   console.log(`Laboratorio creado: base ${amb.db}; configuración en ${archivo}`);
 } finally { await c.end(); }

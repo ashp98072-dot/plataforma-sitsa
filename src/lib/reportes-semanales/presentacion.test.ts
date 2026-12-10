@@ -22,9 +22,9 @@ describe("kilómetros: cero real ≠ no registrado", () => {
 
 describe("etiquetas", () => {
   it("reporte: en reporte / sin reporte / no verificable", () => {
-    expect(etiquetaReporte({ estado: "EN_REPORTE", reporteId: 4, estadoReporte: "BORRADOR" }).texto).toBe("En reporte #4 (borrador)");
-    expect(etiquetaReporte({ estado: "SIN_REPORTE", reporteId: null, estadoReporte: null }).texto).toBe("Sin reporte");
-    expect(etiquetaReporte({ estado: "DESCONOCIDO", reporteId: null, estadoReporte: null }).texto).toBe("No verificable");
+    expect(etiquetaReporte({ estado: "EN_REPORTE", reporteId: 4, estadoReporte: "BORRADOR", numero: null }).texto).toBe("En reporte #4 (borrador)");
+    expect(etiquetaReporte({ estado: "SIN_REPORTE", reporteId: null, estadoReporte: null, numero: null }).texto).toBe("Sin reporte");
+    expect(etiquetaReporte({ estado: "DESCONOCIDO", reporteId: null, estadoReporte: null, numero: null }).texto).toBe("No verificable");
   });
   it("tono de facturación", () => {
     expect(tonoFacturacion("Facturado")).toBe("aviso");

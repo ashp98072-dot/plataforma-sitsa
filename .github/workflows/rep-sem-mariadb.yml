@@ -1,5 +1,5 @@
 name: REP-SEM MariaDB 11.8.9
-# Validación del modelo de reportes semanales (REP-SEM-03, F1) en una MariaDB descartable, sintética e independiente.
+# Validación del modelo de reportes semanales (REP-SEM-03, F1) y de las fases F2/F3 (consulta y borradores persistentes) en una MariaDB descartable, sintética e independiente.
 # No toca ninguna base real ni ejecuta SQL productivo. Solo cambia con rutas del módulo.
 on:
   push:
@@ -66,12 +66,12 @@ jobs:
         run: npx tsc --noEmit --incremental false
       - name: F2 — ESLint dirigido
         run: npx eslint src/lib/reportes-semanales src/app/api/reportes-semanales "src/app/api/empresas/[slug]/reportes-semanales" "src/app/e/[slug]/admin/reportes-semanales"
-      - name: F2 — pruebas unitarias y de MariaDB 11.8.9 (sin omitidas)
+      - name: F2/F3 — pruebas unitarias y de MariaDB 11.8.9 (sin omitidas; los 3 archivos DB completos)
         run: |
           mkdir -p artifacts/rep-sem
           npx vitest run src/lib/reportes-semanales --no-file-parallelism --reporter=default --reporter=json --outputFile=artifacts/rep-sem/f2-vitest.json
-          node -e "const r=JSON.parse(require('fs').readFileSync('artifacts/rep-sem/f2-vitest.json','utf8')); if(r.numFailedTests||r.numPendingTests||r.numTodoTests) throw Error('pruebas fallidas u omitidas: '+JSON.stringify({f:r.numFailedTests,p:r.numPendingTests,t:r.numTodoTests})); const db=r.testResults.find(x=>x.name.endsWith('viajes-consulta.db.test.ts')); if(!db||db.assertionResults.length<19) throw Error('la prueba contra MariaDB no se ejecutó completa'); console.log('F2 OK:', r.numPassedTests, 'pruebas, DB:', db.assertionResults.length)"
-      - name: F2 — mutaciones del código de aplicación
+          node -e "const r=JSON.parse(require('fs').readFileSync('artifacts/rep-sem/f2-vitest.json','utf8')); if(r.numFailedTests||r.numPendingTests||r.numTodoTests) throw Error('pruebas fallidas u omitidas: '+JSON.stringify({f:r.numFailedTests,p:r.numPendingTests,t:r.numTodoTests})); const minimo={'viajes-consulta.db.test.ts':20,'viajes-consulta-f2h.db.test.ts':6,'borradores.db.test.ts':23}; for(const [n,m] of Object.entries(minimo)){const db=r.testResults.find(x=>x.name.endsWith(n)); if(!db||db.assertionResults.length<m||db.assertionResults.some(a=>a.status!=='passed')) throw Error('la prueba contra MariaDB '+n+' no se ejecutó completa')} console.log('F2/F3 OK:', r.numPassedTests, 'pruebas')"
+      - name: F2/F3 — mutaciones del código de aplicación (44)
         run: node scripts/ci/rep-sem/mutaciones-f2.mjs --salida=artifacts/rep-sem
       - name: Conservar evidencia
         if: always()

@@ -1,4 +1,4 @@
-// REP-SEM-04 (F2) — pruebas de MUTACIÓN del código de aplicación. Cada sabotaje deliberado de un archivo de src/lib/reportes-semanales DEBE
+// REP-SEM-04/05 (F2 + F3) — pruebas de MUTACIÓN del código de aplicación. Cada sabotaje deliberado de un archivo de src/lib/reportes-semanales DEBE
 // hacer fallar las pruebas; si una mutación «sobrevive», las pruebas no protegen esa regla. El archivo se restaura SIEMPRE (try/finally).
 // Pensado para CI (checkout desechable) y para laboratorio local. Requiere el mismo entorno que las pruebas DB (REP_ARNES_DESTRUCTIVO, REP_DB_*).
 //   REP_ARNES_DESTRUCTIVO=SI REP_DB_SOCKET=/tmp/mdb.sock node scripts/ci/rep-sem/mutaciones-f2.mjs [--salida=artifacts/rep-sem] [--solo=F01,F02]
@@ -12,13 +12,18 @@ const salida = arg.salida || "artifacts/rep-sem";
 const solo = arg.solo ? arg.solo.split(",") : null;
 const L = "src/lib/reportes-semanales";
 const DB = `${L}/viajes-consulta.db.test.ts`;
+const H = `${L}/viajes-consulta-f2h.db.test.ts`;
+const B = `${L}/borradores.db.test.ts`;
+const HB = `${L}/http-borradores.test.ts`;
+const VC = `${L}/viajes-consulta.ts`;
+const BO = `${L}/borradores.ts`;
 
 // archivo, texto exacto a reemplazar, reemplazo, pruebas a ejecutar
 const MUTACIONES = [
   { id: "F01", desc: "incluir viajes cancelados", archivo: `${L}/viajes-consulta.ts`, de: `"p.estado <> 'Cancelado'"]`, a: `"1 = 1"]`, pruebas: [DB] },
   { id: "F02", desc: "cliente sin validar contra la empresa", archivo: `${L}/viajes-consulta.ts`, de: "WHERE id = ? AND empresa_id = ? LIMIT 1", a: "WHERE id = ? AND ? > 0 LIMIT 1", pruebas: [DB] },
   { id: "F03", desc: "unidad de otra empresa visible", archivo: `${L}/viajes-consulta.ts`, de: "AND u.empresa_id = p.empresa_id", a: "", pruebas: [DB] },
-  { id: "F04", desc: "km ausentes mostrados como 0", archivo: `${L}/viajes-consulta.ts`, de: "numOrNull(k?.km_salida), numOrNull(k?.km_llegada), Boolean(k))", a: "numOrNull(k?.km_salida) ?? 0, numOrNull(k?.km_llegada) ?? 0, true)", pruebas: [DB] },
+  { id: "F04", desc: "km ausentes mostrados como 0", archivo: `${L}/viajes-consulta.ts`, de: "numOrNull(k?.fila.km_salida), numOrNull(k?.fila.km_llegada), Boolean(k), k?.registros ?? 0)", a: "numOrNull(k?.fila.km_salida) ?? 0, numOrNull(k?.fila.km_llegada) ?? 0, true, 1)", pruebas: [DB] },
   { id: "F05", desc: "consultarViajes sin sesión de solo lectura", archivo: `${L}/viajes-consulta.ts`, de: "aplicarLimitesSesion(conn, LIMITE_SENTENCIA_MS, { soloLectura: true })", a: "aplicarLimitesSesion(conn, LIMITE_SENTENCIA_MS, { soloLectura: false })", pruebas: [DB] },
   { id: "F06", desc: "viajes sin filtro de empresa", archivo: `${L}/viajes-consulta.ts`, de: `"p.empresa_id = ?", "p.cliente_id = ?"`, a: `"? > 0", "p.cliente_id = ?"`, pruebas: [DB] },
   { id: "F07", desc: "tarifa expuesta en la salida", archivo: `${L}/viajes-consulta.ts`, de: "        seleccionable,\n        facturable: seleccionable && cerrado,", a: "        seleccionable, tarifa: 1,\n        facturable: seleccionable && cerrado,", pruebas: [DB] },
@@ -33,6 +38,33 @@ const MUTACIONES = [
   { id: "F16", desc: "empresa tomada de la URL", archivo: `${L}/http.ts`, de: "await deps.consultar(deps.pool(), guard.empresa.id, v.filtros)", a: "await deps.consultar(deps.pool(), Number(url.searchParams.get(\"empresaId\") ?? guard.empresa.id), v.filtros)", pruebas: [`${L}/http.test.ts`] },
   { id: "F17", desc: "consultar sin pasar por el guard", archivo: `${L}/http.ts`, de: `  const guard = await deps.guard(slug, "ver_viajes");\n  if (guard.error) return guard.error;\n  const v = validarFiltrosViajes`, a: `  const guard = await deps.guard(slug, "ver_viajes");\n  const v = validarFiltrosViajes`, pruebas: [`${L}/http.test.ts`] },
   { id: "F18", desc: "mensaje SQL filtrado al cliente", archivo: `${L}/http.ts`, de: `return json({ error: "No se pudo consultar los viajes." }, 500);`, a: `return json({ error: e instanceof Error ? e.message : "x" }, 500);`, pruebas: [`${L}/http.test.ts`] },
+  // --- REP-SEM-05: correcciones F2 (H01, H03, H04, km múltiple) ---
+  { id: "F19", desc: "H01: sin modelo rep_* el estado pasa a SIN_REPORTE", archivo: VC, de: `!esq.reportes ? "DESCONOCIDO" :`, a: `!esq.reportes ? "SIN_REPORTE" :`, pruebas: [H] },
+  { id: "F20", desc: "H03: conteo y página sin instantánea común", archivo: VC, de: `await conn.query("START TRANSACTION READ ONLY, WITH CONSISTENT SNAPSHOT");`, a: `await conn.query("SELECT 1");`, pruebas: [H] },
+  { id: "F21", desc: "H04: «sin facturar» incluye vínculos de otra empresa", archivo: VC, de: `"f.id IS NULL AND fx.id IS NULL"`, a: `"f.id IS NULL"`, pruebas: [H] },
+  { id: "F22", desc: "H04: el vínculo ajeno se interpreta como «sin factura»", archivo: VC, de: `if (vinculoAjeno) return "Vínculo inconsistente";`, a: ``, pruebas: [H] },
+  { id: "F23", desc: "km múltiple: se toma uno de los registros", archivo: VC, de: `if (registros > 1) return`, a: `if (registros > 99) return`, pruebas: [H] },
+  // --- REP-SEM-05: borradores (F3) ---
+  { id: "G01", desc: "crear sin comprobar la entidad autorizada", archivo: BO, de: `if (!autorizaEntidad(a, e.entidadId)) return fallo("NO_AUTORIZADO_ENTIDAD"`, a: `if (false) return fallo("NO_AUTORIZADO_ENTIDAD"`, pruebas: [B] },
+  { id: "G02", desc: "idempotencia: misma clave con otro contenido se acepta", archivo: BO, de: `if (String(fila.huella_creacion) !== h) return`, a: `if (false) return`, pruebas: [B] },
+  { id: "G03", desc: "crear aunque haya viajes no elegibles (no es todo o nada)", archivo: BO, de: `if (rechazos.length > 0) return fallo("VIAJES_NO_ELEGIBLES", "Hay viajes que no pueden incorporarse; no se creó el reporte."`, a: `if (false) return fallo("VIAJES_NO_ELEGIBLES", "x"`, pruebas: [B] },
+  { id: "G04", desc: "sin control de versión optimista", archivo: BO, de: `: cab.version !== esperada ?`, a: `: false ?`, pruebas: [B] },
+  { id: "G05", desc: "un reporte no borrador sigue editable", archivo: BO, de: `cab.estado !== "BORRADOR" ? fallo("ESTADO_NO_EDITABLE"`, a: `false ? fallo("ESTADO_NO_EDITABLE"`, pruebas: [B] },
+  { id: "G06", desc: "autorización por entidad siempre verdadera", archivo: BO, de: `entidadId !== null && a.entidadIds.includes(entidadId);`, a: `true;`, pruebas: [B] },
+  { id: "G07", desc: "la lista no filtra por entidades autorizadas", archivo: BO, de: "`r.entidad_id IN (${permitidas.map(() => \"?\").join(\",\")})`", a: `"1 = 1"`, pruebas: [B] },
+  { id: "G08", desc: "la lista no filtra por empresa", archivo: BO, de: `const w = ["r.empresa_id = ?", `, a: `const w = ["? > 0", `, pruebas: [B] },
+  { id: "G09", desc: "numeración repetida", archivo: BO, de: `ultimo = LAST_INSERT_ID(ultimo + 1)`, a: `ultimo = LAST_INSERT_ID(1)`, pruebas: [B] },
+  { id: "G10", desc: "retirar sin motivo obligatorio", archivo: BO, de: `s.trim().length >= (obligatorio ? 5 : 0)`, a: `s.trim().length >= 0`, pruebas: [B] },
+  { id: "G11", desc: "retirar todas las líneas permitido", archivo: BO, de: `if (Number(restantes[0].n) === ids.length)`, a: `if (false)`, pruebas: [B] },
+  { id: "G12", desc: "el retiro no queda en el historial con su acción", archivo: BO, de: `accion: "RETIRAR"`, a: `accion: "INCORPORAR"`, pruebas: [B] },
+  { id: "G13", desc: "escribe en Programación al crear (viola solo-lectura de originales)", archivo: BO, de: "    const noCerrados = ids.filter((id) => !porId.get(id)!.cerrado).length;\n    await historial(c, { empresaId: a.empresaId, reporteId, accion: \"CREAR\"", a: "    await c.query(`UPDATE tms_planes_viaje SET estado = 'Cerrado' WHERE empresa_id = ? AND id IN (${ids.map(() => \"?\").join(\",\")})`, [a.empresaId, ...ids]);\n    const noCerrados = ids.filter((id) => !porId.get(id)!.cerrado).length;\n    await historial(c, { empresaId: a.empresaId, reporteId, accion: \"CREAR\"", pruebas: [B] },
+  { id: "G14", desc: "viaje cancelado aceptado en un borrador", archivo: BO, de: `if (v.estado === "Cancelado") add("CANCELADO"`, a: `if (false) add("CANCELADO"`, pruebas: [B] },
+  { id: "G15", desc: "la fecha fuera del período se acepta", archivo: BO, de: `if (v.fecha < periodo.desde || v.fecha > periodo.hasta) add(`, a: `if (false) add(`, pruebas: [B] },
+  { id: "G16", desc: "el vínculo inconsistente no bloquea", archivo: BO, de: `if (v.facturacion === "Vínculo inconsistente") add("VINCULO_INCONSISTENTE"`, a: `if (false) add("VINCULO_INCONSISTENTE"`, pruebas: [B] },
+  { id: "G17", desc: "un viaje no cerrado se considera facturable", archivo: BO, de: `facturable: vigentes.length > 0 && bloqueos === 0 && noCerrados === 0`, a: `facturable: vigentes.length > 0 && bloqueos === 0`, pruebas: [B] },
+  { id: "H01", desc: "HTTP: se acepta cualquier origen", archivo: `${L}/http-borradores.ts`, de: `if (req.headers.get("sec-fetch-site") === "cross-site") return false;`, a: ``, pruebas: [HB] },
+  { id: "H02", desc: "HTTP: el usuario se toma del cuerpo", archivo: `${L}/http-borradores.ts`, de: `actor: { usuarioId: g.session.id, empresaId: g.empresa.id, entidadIds: g.entidadIds }, cuerpo }`, a: `actor: { usuarioId: Number(cuerpo.usuarioId ?? g.session.id), empresaId: g.empresa.id, entidadIds: g.entidadIds }, cuerpo }`, pruebas: [HB] },
+  { id: "H03", desc: "HTTP: la empresa se toma del cuerpo", archivo: `${L}/http-borradores.ts`, de: `actor: { usuarioId: g.session.id, empresaId: g.empresa.id, entidadIds: g.entidadIds }, cuerpo }`, a: `actor: { usuarioId: g.session.id, empresaId: Number(cuerpo.empresaId ?? g.empresa.id), entidadIds: g.entidadIds }, cuerpo }`, pruebas: [HB] },
 ];
 
 const correr = (pruebas) => spawnSync("npx", ["vitest", "run", ...pruebas, "--no-file-parallelism", "--reporter=dot"], { cwd: RAIZ, encoding: "utf8", timeout: 600_000, env: process.env });
@@ -60,5 +92,5 @@ else {
 for (const r of informe) console.log(`${r.ok ? "OK   " : "FALLA"} ${r.id} ${r.desc} — ${r.detalle}`);
 writeFileSync(`${salida}/mutaciones-f2.json`, JSON.stringify(informe, null, 2));
 const malas = informe.filter((r) => !r.ok);
-console.log(`\nMutaciones F2: ${informe.length - malas.length} correctas, ${malas.length} fallas`);
+console.log(`\nMutaciones F2/F3: ${informe.length - malas.length} correctas, ${malas.length} fallas`);
 process.exitCode = malas.length ? 1 : 0;

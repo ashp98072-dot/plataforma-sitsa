@@ -1,0 +1,110 @@
+import { NextResponse } from "next/server";
+import type { requireRepSem } from "./autorizacion";
+import * as servicio from "./borradores";
+import type { Actor, Fallo, PoolBorradores } from "./borradores";
+
+/** REP-SEM-05 (F3) — respuestas HTTP de los borradores. Autorización y conexión inyectables para probar sin sesión ni base. */
+export type DepsBorradores = {
+  guard: typeof requireRepSem;
+  pool: () => PoolBorradores;
+  servicio: Pick<typeof servicio, "contextoCliente" | "crearBorrador" | "incorporarViajes" | "retirarLineas" | "editarPeriodo" | "listarReportes" | "obtenerReporte" | "historialReporte">;
+};
+
+const NO_STORE = { "Cache-Control": "private, no-store" };
+const json = (cuerpo: unknown, status = 200) => NextResponse.json(cuerpo, { status, headers: NO_STORE });
+const MAX_CUERPO = 64 * 1024;
+
+const responderFallo = (f: Fallo) => json({ error: f.mensaje, codigo: f.codigo, ...(f.rechazos ? { rechazos: f.rechazos } : {}), ...(f.versionActual !== undefined ? { versionActual: f.versionActual } : {}) }, f.status);
+const error500 = (etiqueta: string, e: unknown) => { console.error(`[reportes-semanales] ${etiqueta}:`, e instanceof Error ? e.message : "error"); return json({ error: "No se pudo completar la operación." }, 500); };
+const idRuta = (s: string) => (/^[1-9]\d{0,9}$/.test(s) ? Number(s) : null);
+const enteroOpc = (s: string | null) => (s === null || s === "" ? undefined : /^[1-9]\d{0,9}$/.test(s) ? Number(s) : NaN);
+
+/** Defensa de origen para las escrituras (además de la cookie de sesión): rechaza peticiones de otro sitio. */
+export function origenPermitido(req: Request): boolean {
+  if (req.headers.get("sec-fetch-site") === "cross-site") return false;
+  const origen = req.headers.get("origin");
+  if (!origen) return true;
+  try {
+    const host = req.headers.get("x-forwarded-host") ?? req.headers.get("host");
+    return host !== null && new URL(origen).host === host;
+  } catch { return false; }
+}
+
+async function leerCuerpo(req: Request): Promise<Record<string, unknown> | null> {
+  const largo = Number(req.headers.get("content-length") ?? 0);
+  if (largo > MAX_CUERPO) return null;
+  try {
+    const t = await req.text();
+    if (t.length > MAX_CUERPO) return null;
+    const v = JSON.parse(t) as unknown;
+    return v !== null && typeof v === "object" && !Array.isArray(v) ? (v as Record<string, unknown>) : null;
+  } catch { return null; }
+}
+
+async function actorLectura(slug: string, deps: DepsBorradores): Promise<{ actor: Actor } | { error: Response }> {
+  const g = await deps.guard(slug, "ver_reportes");
+  if (g.error) return { error: g.error };
+  return { actor: { usuarioId: g.session.id, empresaId: g.empresa.id, entidadIds: g.entidadIds } };
+}
+async function actorEscritura(slug: string, req: Request, deps: DepsBorradores): Promise<{ actor: Actor; cuerpo: Record<string, unknown> } | { error: Response }> {
+  if (!origenPermitido(req)) return { error: json({ error: "Origen no permitido." }, 403) };
+  const g = await deps.guard(slug, "gestionar_borradores");
+  if (g.error) return { error: g.error };
+  const cuerpo = await leerCuerpo(req);
+  if (!cuerpo) return { error: json({ error: "Cuerpo de la petición no válido.", codigo: "VALIDACION" }, 400) };
+  return { actor: { usuarioId: g.session.id, empresaId: g.empresa.id, entidadIds: g.entidadIds }, cuerpo };
+}
+
+export async function responderContexto(slug: string, url: URL, deps: DepsBorradores): Promise<Response> {
+  const a = await actorLectura(slug, deps); if ("error" in a) return a.error;
+  const clienteId = enteroOpc(url.searchParams.get("clienteId"));
+  if (clienteId === undefined || Number.isNaN(clienteId)) return json({ error: "Cliente no válido.", codigo: "VALIDACION" }, 400);
+  try { const r = await deps.servicio.contextoCliente(deps.pool(), a.actor, clienteId); return r.ok ? json({ contexto: r.contexto }) : responderFallo(r); } catch (e) { return error500("contexto", e); }
+}
+
+export async function responderLista(slug: string, url: URL, deps: DepsBorradores): Promise<Response> {
+  const a = await actorLectura(slug, deps); if ("error" in a) return a.error;
+  const q = url.searchParams;
+  const clienteId = enteroOpc(q.get("clienteId")), entidadId = enteroOpc(q.get("entidadId")), page = enteroOpc(q.get("page")) ?? 1, pageSize = enteroOpc(q.get("pageSize")) ?? 25;
+  if ([clienteId, entidadId, page, pageSize].some((n) => n !== undefined && Number.isNaN(n))) return json({ error: "Parámetros no válidos.", codigo: "VALIDACION" }, 400);
+  try {
+    const r = await deps.servicio.listarReportes(deps.pool(), a.actor, { clienteId, entidadId, estado: q.get("estado") || undefined, desde: q.get("desde") || undefined, hasta: q.get("hasta") || undefined, page, pageSize });
+    return r.ok ? json({ reportes: r.reportes, total: r.total, page: r.page, pageSize: r.pageSize, totalPaginas: r.totalPaginas }) : responderFallo(r);
+  } catch (e) { return error500("lista", e); }
+}
+
+export async function responderDetalle(slug: string, idTxt: string, deps: DepsBorradores): Promise<Response> {
+  const a = await actorLectura(slug, deps); if ("error" in a) return a.error;
+  const id = idRuta(idTxt); if (id === null) return json({ error: "Reporte no encontrado.", codigo: "NO_ENCONTRADO" }, 404);
+  try { const r = await deps.servicio.obtenerReporte(deps.pool(), a.actor, id); return r.ok ? json({ reporte: r.reporte }) : responderFallo(r); } catch (e) { return error500("detalle", e); }
+}
+
+export async function responderHistorial(slug: string, idTxt: string, deps: DepsBorradores): Promise<Response> {
+  const a = await actorLectura(slug, deps); if ("error" in a) return a.error;
+  const id = idRuta(idTxt); if (id === null) return json({ error: "Reporte no encontrado.", codigo: "NO_ENCONTRADO" }, 404);
+  try { const r = await deps.servicio.historialReporte(deps.pool(), a.actor, id); return r.ok ? json({ eventos: r.eventos }) : responderFallo(r); } catch (e) { return error500("historial", e); }
+}
+
+export async function responderCrear(slug: string, req: Request, deps: DepsBorradores): Promise<Response> {
+  const a = await actorEscritura(slug, req, deps); if ("error" in a) return a.error;
+  const b = a.cuerpo;
+  try {
+    // El actor sale de la SESIÓN; del cuerpo solo se toman los datos del reporte.
+    const r = await deps.servicio.crearBorrador(deps.pool(), a.actor, { clienteId: b.clienteId, entidadId: b.entidadId, periodoDesde: b.periodoDesde, periodoHasta: b.periodoHasta, planIds: b.planIds, clave: b.clave, motivo: b.motivo } as never);
+    return r.ok ? json({ reporte: r.reporte }, r.reporte.repetido ? 200 : 201) : responderFallo(r);
+  } catch (e) { return error500("crear", e); }
+}
+
+type Op = "incorporar" | "retirar" | "editar";
+export async function responderModificar(op: Op, slug: string, idTxt: string, req: Request, deps: DepsBorradores): Promise<Response> {
+  const a = await actorEscritura(slug, req, deps); if ("error" in a) return a.error;
+  const id = idRuta(idTxt); if (id === null) return json({ error: "Reporte no encontrado.", codigo: "NO_ENCONTRADO" }, 404);
+  const b = a.cuerpo;
+  try {
+    const s = deps.servicio, p = deps.pool();
+    const r = op === "incorporar" ? await s.incorporarViajes(p, a.actor, id, { planIds: b.planIds, clave: b.clave, versionEsperada: b.versionEsperada, motivo: b.motivo } as never)
+      : op === "retirar" ? await s.retirarLineas(p, a.actor, id, { lineaIds: b.lineaIds, clave: b.clave, versionEsperada: b.versionEsperada, motivo: b.motivo } as never)
+        : await s.editarPeriodo(p, a.actor, id, { periodoDesde: b.periodoDesde, periodoHasta: b.periodoHasta, clave: b.clave, versionEsperada: b.versionEsperada, motivo: b.motivo } as never);
+    return r.ok ? json({ resultado: r.resultado }) : responderFallo(r);
+  } catch (e) { return error500(op, e); }
+}

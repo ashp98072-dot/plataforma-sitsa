@@ -3,33 +3,33 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 vi.mock("@/lib/tenant", () => ({ requireTenant: vi.fn() }));
 import { requireTenant } from "@/lib/tenant";
 import {
-  autorizarRepSem, crearPuertoSintetico, fijarPuertoParaPruebas, laboratorioActivo, parsearConcesionesLab, puertoActivo, puertoBloqueado, requireRepSem,
-  type PuertoAutorizacionRepSem,
+  autorizarRepSem, crearPuertoSintetico, fijarPuertoParaPruebas, laboratorioVerificado, parsearConcesionesLab, puertoBloqueado, requireRepSem, resolverPuertoActivo,
+  type ConcesionSintetica, type PuertoAutorizacionRepSem,
 } from "./autorizacion";
 
 const empresa = { id: 7, slug: "sitsa", nombre: "SITSA", codigo: "S", activa: true, logoUrl: null, modulos: [] };
 const comoSesion = (rol: string, id = 11) => ({ session: { id, username: "u", rol }, empresa }) as unknown as Awaited<ReturnType<typeof requireTenant>>;
+const concesion = (o: Partial<ConcesionSintetica> = {}): ConcesionSintetica => ({ usuarioId: 11, empresaId: 7, entidadIds: [], permisoExplicito: true, autorizacionFiscal: true, ...o });
+const TOKEN = "0123456789abcdef0123456789abcdef";
 
 beforeEach(() => { vi.resetAllMocks(); fijarPuertoParaPruebas(null); });
 afterEach(() => { vi.unstubAllEnvs(); fijarPuertoParaPruebas(null); });
 
 describe("Puerto de autorización — producción bloqueada (D-SEG-1)", () => {
   it("por defecto el puerto activo es el BLOQUEADO y deniega aunque el rol sea Admin", async () => {
-    expect(puertoActivo()).toBe(puertoBloqueado);
+    expect(await resolverPuertoActivo(async () => [])).toBe(puertoBloqueado);
     vi.mocked(requireTenant).mockResolvedValue(comoSesion("Admin"));
     const g = await requireRepSem("sitsa");
     expect(g.error?.status).toBe(403);
     expect(await g.error?.json()).toMatchObject({ codigo: "NO_INTEGRADO" });
   });
-
   it("usa requireTenant en modo solo lectura (no reescribe la cookie de sesión)", async () => {
     vi.mocked(requireTenant).mockResolvedValue(comoSesion("Admin"));
     await requireRepSem("sitsa");
     expect(requireTenant).toHaveBeenCalledWith("sitsa", { soloLectura: true });
   });
-
-  it("si requireTenant rechaza (sin sesión / sin acceso a la empresa) se propaga ese error sin consultar el puerto", async () => {
-    const puerto: PuertoAutorizacionRepSem = { autorizar: vi.fn(async () => ({ permitido: true as const })) };
+  it("si requireTenant rechaza se propaga ese error sin consultar el puerto", async () => {
+    const puerto: PuertoAutorizacionRepSem = { autorizar: vi.fn(async () => ({ permitido: true as const, entidadIds: [] })) };
     fijarPuertoParaPruebas(puerto);
     vi.mocked(requireTenant).mockResolvedValue({ error: new Response(null, { status: 403 }) } as Awaited<ReturnType<typeof requireTenant>>);
     const g = await requireRepSem("otra");
@@ -40,49 +40,94 @@ describe("Puerto de autorización — producción bloqueada (D-SEG-1)", () => {
 
 describe("Puerto sintético — permiso explícito + autorización fiscal individual", () => {
   it("autoriza solo con permiso explícito Y autorización fiscal para ESA empresa", async () => {
-    fijarPuertoParaPruebas(crearPuertoSintetico([{ usuarioId: 11, empresaId: 7, permisoExplicito: true, autorizacionFiscal: true }]));
+    fijarPuertoParaPruebas(crearPuertoSintetico([concesion()]));
     vi.mocked(requireTenant).mockResolvedValue(comoSesion("Contabilidad"));
     const g = await requireRepSem("sitsa");
     expect(g.error).toBeUndefined();
     expect(g.empresa?.id).toBe(7);
   });
-
   it("un Admin SIN concesión explícita es rechazado (no hay excepción por rol)", async () => {
-    fijarPuertoParaPruebas(crearPuertoSintetico([{ usuarioId: 99, empresaId: 7, permisoExplicito: true, autorizacionFiscal: true }]));
+    fijarPuertoParaPruebas(crearPuertoSintetico([concesion({ usuarioId: 99 })]));
     vi.mocked(requireTenant).mockResolvedValue(comoSesion("Admin", 11));
     const g = await requireRepSem("sitsa");
     expect(g.error?.status).toBe(403);
     expect(await g.error?.json()).toMatchObject({ codigo: "SIN_PERMISO_EXPLICITO" });
   });
-
   it("Admin con permiso pero sin autorización fiscal individual: rechazado", async () => {
-    fijarPuertoParaPruebas(crearPuertoSintetico([{ usuarioId: 11, empresaId: 7, permisoExplicito: true, autorizacionFiscal: false }]));
+    fijarPuertoParaPruebas(crearPuertoSintetico([concesion({ autorizacionFiscal: false })]));
     vi.mocked(requireTenant).mockResolvedValue(comoSesion("Admin"));
-    const g = await requireRepSem("sitsa");
-    expect(await g.error?.json()).toMatchObject({ codigo: "SIN_AUTORIZACION_FISCAL" });
+    expect(await (await requireRepSem("sitsa")).error?.json()).toMatchObject({ codigo: "SIN_AUTORIZACION_FISCAL" });
   });
-
   it("autorización fiscal sin permiso explícito: rechazado", async () => {
-    fijarPuertoParaPruebas(crearPuertoSintetico([{ usuarioId: 11, empresaId: 7, permisoExplicito: false, autorizacionFiscal: true }]));
+    fijarPuertoParaPruebas(crearPuertoSintetico([concesion({ permisoExplicito: false })]));
     vi.mocked(requireTenant).mockResolvedValue(comoSesion("Contabilidad"));
     expect((await requireRepSem("sitsa")).error?.status).toBe(403);
   });
-
   it("la concesión de una empresa NO vale para otra", async () => {
-    fijarPuertoParaPruebas(crearPuertoSintetico([{ usuarioId: 11, empresaId: 8, permisoExplicito: true, autorizacionFiscal: true }]));
+    fijarPuertoParaPruebas(crearPuertoSintetico([concesion({ empresaId: 8 })]));
     vi.mocked(requireTenant).mockResolvedValue(comoSesion("Contabilidad"));
     expect((await requireRepSem("sitsa")).error?.status).toBe(403);
   });
-
   it("revocación: tras revocar, la SIGUIENTE petición se rechaza (no se cachea la decisión)", async () => {
-    const puerto = crearPuertoSintetico([{ usuarioId: 11, empresaId: 7, permisoExplicito: true, autorizacionFiscal: true }]);
+    const puerto = crearPuertoSintetico([concesion({ entidadIds: [3] })]);
     fijarPuertoParaPruebas(puerto);
     vi.mocked(requireTenant).mockResolvedValue(comoSesion("Contabilidad"));
-    expect((await requireRepSem("sitsa")).error).toBeUndefined();
+    expect((await requireRepSem("sitsa", "ver_reportes")).error).toBeUndefined();
     puerto.revocar(11, 7);
-    const g = await requireRepSem("sitsa");
+    const g = await requireRepSem("sitsa", "ver_reportes");
     expect(g.error?.status).toBe(403);
     expect(await g.error?.json()).toMatchObject({ codigo: "AUTORIZACION_REVOCADA" });
+  });
+});
+
+describe("Autorización por ENTIDAD fiscal (REP-F2-H02)", () => {
+  const sol = (accion: "ver_reportes" | "gestionar_borradores" | "ver_viajes", entidadId?: number | null) => ({ usuarioId: 11, rol: "Admin", empresaId: 7, accion, entidadId });
+  it("ver_viajes solo exige la empresa; ver_reportes sin entidad devuelve las autorizadas", async () => {
+    const p = crearPuertoSintetico([concesion({ entidadIds: [3, 4] })]);
+    expect(await autorizarRepSem(sol("ver_viajes"), p)).toEqual({ permitido: true, entidadIds: [] });
+    expect(await autorizarRepSem(sol("ver_reportes"), p)).toEqual({ permitido: true, entidadIds: [3, 4] });
+  });
+  it("una entidad no concedida se rechaza; una concedida se acota a ESA entidad", async () => {
+    const p = crearPuertoSintetico([concesion({ entidadIds: [3, 4] })]);
+    expect(await autorizarRepSem(sol("ver_reportes", 9), p)).toEqual({ permitido: false, motivo: "SIN_AUTORIZACION_ENTIDAD" });
+    expect(await autorizarRepSem(sol("gestionar_borradores", 4), p)).toEqual({ permitido: true, entidadIds: [4] });
+  });
+  it("gestionar devuelve solo las entidades concedidas, rechaza entidades no concedidas y la solo lectura", async () => {
+    const p = crearPuertoSintetico([concesion({ entidadIds: [3] }), concesion({ usuarioId: 12, entidadIds: [3], soloLectura: true })]);
+    expect(await autorizarRepSem(sol("gestionar_borradores"), p)).toEqual({ permitido: true, entidadIds: [3] });
+    expect(await autorizarRepSem(sol("gestionar_borradores", 9), p)).toEqual({ permitido: false, motivo: "SIN_AUTORIZACION_ENTIDAD" });
+    expect(await autorizarRepSem({ ...sol("gestionar_borradores"), usuarioId: 12 }, p)).toEqual({ permitido: false, motivo: "SOLO_LECTURA" });
+    expect(await autorizarRepSem(sol("gestionar_borradores"), crearPuertoSintetico([concesion()]))).toEqual({ permitido: false, motivo: "SIN_AUTORIZACION_ENTIDAD" });
+    expect(await autorizarRepSem({ ...sol("gestionar_borradores", 3), usuarioId: 12 }, p)).toEqual({ permitido: false, motivo: "SOLO_LECTURA" });
+    expect((await autorizarRepSem({ ...sol("ver_reportes", 3), usuarioId: 12 }, p)).permitido).toBe(true);
+  });
+  it("sin ninguna entidad concedida, ver_reportes se rechaza", async () => {
+    expect(await autorizarRepSem(sol("ver_reportes"), crearPuertoSintetico([concesion()]))).toEqual({ permitido: false, motivo: "SIN_AUTORIZACION_ENTIDAD" });
+  });
+  it("revocar una entidad no afecta a las demás; revocar todo bloquea todo", async () => {
+    const p = crearPuertoSintetico([concesion({ entidadIds: [3, 4] })]);
+    p.revocar(11, 7, 3);
+    expect((await autorizarRepSem(sol("ver_reportes", 3), p)).permitido).toBe(false);
+    expect((await autorizarRepSem(sol("ver_reportes", 4), p)).permitido).toBe(true);
+    p.revocar(11, 7);
+    expect(await autorizarRepSem(sol("ver_reportes", 4), p)).toEqual({ permitido: false, motivo: "AUTORIZACION_REVOCADA" });
+  });
+  it("el puerto no puede ampliar el alcance: con entidad solicitada solo se devuelve esa", async () => {
+    const amplio: PuertoAutorizacionRepSem = { autorizar: async () => ({ permitido: true, entidadIds: [3, 4, 5] }) };
+    expect(await autorizarRepSem(sol("gestionar_borradores", 4), amplio)).toEqual({ permitido: true, entidadIds: [4] });
+  });
+  it("una entidad no entera no llega al puerto", async () => {
+    const puerto = { autorizar: vi.fn(async () => ({ permitido: true as const, entidadIds: [] })) };
+    expect((await autorizarRepSem(sol("ver_reportes", 1.5), puerto)).permitido).toBe(false);
+    expect((await autorizarRepSem(sol("ver_reportes", -2), puerto)).permitido).toBe(false);
+    expect(puerto.autorizar).not.toHaveBeenCalled();
+  });
+  it("requireRepSem pasa la entidad al puerto y devuelve las entidades autorizadas", async () => {
+    fijarPuertoParaPruebas(crearPuertoSintetico([concesion({ entidadIds: [3, 4] })]));
+    vi.mocked(requireTenant).mockResolvedValue(comoSesion("Contabilidad"));
+    const g = await requireRepSem("sitsa", "ver_reportes");
+    expect(g.error ? null : g.entidadIds).toEqual([3, 4]);
+    expect((await requireRepSem("sitsa", "gestionar_borradores", 9)).error?.status).toBe(403);
   });
 });
 
@@ -96,57 +141,78 @@ describe("autorizarRepSem — falla cerrado", () => {
     expect((await autorizarRepSem(sol, { autorizar: async () => undefined as never })).permitido).toBe(false);
   });
   it("ids no válidos no llegan al puerto", async () => {
-    const puerto = { autorizar: vi.fn(async () => ({ permitido: true as const })) };
+    const puerto = { autorizar: vi.fn(async () => ({ permitido: true as const, entidadIds: [] })) };
     expect((await autorizarRepSem({ ...sol, usuarioId: 0 }, puerto)).permitido).toBe(false);
     expect((await autorizarRepSem({ ...sol, empresaId: 1.5 }, puerto)).permitido).toBe(false);
     expect(puerto.autorizar).not.toHaveBeenCalled();
   });
 });
 
-describe("Laboratorio — el proveedor sintético solo existe en laboratorio", () => {
-  it("REP_SEM_LABORATORIO=SI sin modo sandbox NO activa el laboratorio", () => {
-    vi.stubEnv("REP_SEM_LABORATORIO", "SI");
-    vi.stubEnv("NOVALVION_ENV", "production");
-    expect(laboratorioActivo()).toBe(false);
-    expect(puertoActivo()).toBe(puertoBloqueado);
+describe("Laboratorio — el proveedor sintético exige PRUEBA de identidad de la base (REP-F2-H02)", () => {
+  const entornoLab = (over: Record<string, string> = {}) => {
+    const e: Record<string, string> = { REP_SEM_LABORATORIO: "SI", NODE_ENV: "development", DB_NAME: "rep_sem_arnes_0123456789ab", REP_SEM_LAB_TOKEN: TOKEN, ...over };
+    for (const [k, v] of Object.entries(e)) vi.stubEnv(k, v);
+  };
+  const marcador = (t: string[]) => async () => t;
+  it("todo correcto: bandera + base del arnés + token igual al marcador de ESA base ⇒ verificado", async () => {
+    entornoLab();
+    expect(await laboratorioVerificado(marcador([TOKEN]))).toBe(true);
   });
-  it("base sintética del arnés + REP_SEM_LABORATORIO=SI activa el laboratorio; una base real o parecida no", () => {
+  it("solo la bandera NO basta", async () => {
     vi.stubEnv("REP_SEM_LABORATORIO", "SI");
-    vi.stubEnv("NOVALVION_ENV", "production");
+    expect(await laboratorioVerificado(marcador([TOKEN]))).toBe(false);
+  });
+  it("solo el nombre de la base NO basta (ni sin bandera ni con ella sin token)", async () => {
     vi.stubEnv("DB_NAME", "rep_sem_arnes_0123456789ab");
-    expect(laboratorioActivo()).toBe(true);
+    expect(await laboratorioVerificado(marcador([TOKEN]))).toBe(false);
+    vi.stubEnv("REP_SEM_LABORATORIO", "SI");
+    vi.stubEnv("NODE_ENV", "development");
+    expect(await laboratorioVerificado(marcador([TOKEN]))).toBe(false);
+  });
+  it("bandera + base correcta pero SIN marcador en la base (una base real) ⇒ no verificado", async () => {
+    entornoLab();
+    expect(await laboratorioVerificado(marcador([]))).toBe(false);
+  });
+  it("token distinto, marcador duplicado o mal formado ⇒ no verificado", async () => {
+    entornoLab();
+    expect(await laboratorioVerificado(marcador(["f".repeat(32)]))).toBe(false);
+    expect(await laboratorioVerificado(marcador([TOKEN, TOKEN]))).toBe(false);
+    expect(await laboratorioVerificado(marcador(["zz"]))).toBe(false);
+    entornoLab({ REP_SEM_LAB_TOKEN: "corto" });
+    expect(await laboratorioVerificado(marcador(["corto"]))).toBe(false);
+  });
+  it("NODE_ENV=production nunca verifica, aunque todo lo demás coincida", async () => {
+    entornoLab({ NODE_ENV: "production" });
+    expect(await laboratorioVerificado(marcador([TOKEN]))).toBe(false);
+  });
+  it("una base real o de nombre parecido no verifica", async () => {
     for (const nombre of ["novalvion", "rep_sem_arnes_0123456789abc", "rep_sem_arnes_ZZZZZZZZZZZZ", "x_rep_sem_arnes_0123456789ab", ""]) {
-      vi.stubEnv("DB_NAME", nombre);
-      expect(laboratorioActivo()).toBe(false);
+      entornoLab({ DB_NAME: nombre });
+      expect(await laboratorioVerificado(marcador([TOKEN]))).toBe(false);
     }
   });
-  it("base sintética SIN REP_SEM_LABORATORIO no activa nada", () => {
-    vi.stubEnv("DB_NAME", "rep_sem_arnes_0123456789ab");
-    expect(laboratorioActivo()).toBe(false);
+  it("si leer el marcador falla, no verifica (falla cerrado)", async () => {
+    entornoLab();
+    expect(await laboratorioVerificado(async () => { throw new Error("sin tabla"); })).toBe(false);
   });
-  it("modo sandbox sin REP_SEM_LABORATORIO tampoco", () => {
-    vi.stubEnv("NOVALVION_ENV", "sandbox");
-    expect(laboratorioActivo()).toBe(false);
-  });
-  it("configuración contradictoria de entorno ⇒ falla cerrado", () => {
-    vi.stubEnv("REP_SEM_LABORATORIO", "SI");
-    vi.stubEnv("NOVALVION_ENV", "production");
-    vi.stubEnv("SANDBOX_ID", "x");
-    expect(laboratorioActivo()).toBe(false);
-  });
-  it("ambos indicadores activan el proveedor sintético con las concesiones explícitas del entorno", async () => {
+  it("el modo sandbox del proyecto YA NO activa el laboratorio", async () => {
     vi.stubEnv("REP_SEM_LABORATORIO", "SI");
     vi.stubEnv("NOVALVION_ENV", "sandbox");
-    vi.stubEnv("REP_SEM_LAB_AUTORIZADOS", "11:7:1:1, 12:7:1:0, basura, 13:7:2:1");
-    expect(laboratorioActivo()).toBe(true);
-    const p = puertoActivo();
+    expect(await resolverPuertoActivo(marcador([]))).toBe(puertoBloqueado);
+  });
+  it("verificado: el puerto activo es el sintético con las concesiones explícitas del entorno", async () => {
+    entornoLab({ REP_SEM_LAB_AUTORIZADOS: "11:7:3|4:1:1, 12:7::1:0, basura, 13:7:2:1" });
+    const p = await resolverPuertoActivo(marcador([TOKEN]));
     expect(p).not.toBe(puertoBloqueado);
-    expect((await p.autorizar({ usuarioId: 11, rol: "Admin", empresaId: 7, accion: "ver_viajes" })).permitido).toBe(true);
+    expect(await p.autorizar({ usuarioId: 11, rol: "Admin", empresaId: 7, accion: "ver_reportes" })).toEqual({ permitido: true, entidadIds: [3, 4] });
     expect((await p.autorizar({ usuarioId: 12, rol: "Admin", empresaId: 7, accion: "ver_viajes" })).permitido).toBe(false);
     expect((await p.autorizar({ usuarioId: 13, rol: "Admin", empresaId: 7, accion: "ver_viajes" })).permitido).toBe(false);
   });
-  it("parsearConcesionesLab ignora entradas mal formadas (denegar por defecto)", () => {
-    expect(parsearConcesionesLab("1:2:1:1,x,1:2:3:1,,1:2:1")).toEqual([{ usuarioId: 1, empresaId: 2, permisoExplicito: true, autorizacionFiscal: true }]);
+  it("parsearConcesionesLab: formas válidas, solo lectura y entradas mal formadas (denegar por defecto)", () => {
+    expect(parsearConcesionesLab("1:2:3|4:1:1:L,5:6:1:0,x,1:2:1,1:2:|:1:1")).toEqual([
+      { usuarioId: 1, empresaId: 2, entidadIds: [3, 4], permisoExplicito: true, autorizacionFiscal: true, soloLectura: true },
+      { usuarioId: 5, empresaId: 6, entidadIds: [], permisoExplicito: true, autorizacionFiscal: false },
+    ]);
     expect(parsearConcesionesLab(undefined)).toEqual([]);
   });
   it("fijarPuertoParaPruebas no existe fuera de NODE_ENV=test", () => {

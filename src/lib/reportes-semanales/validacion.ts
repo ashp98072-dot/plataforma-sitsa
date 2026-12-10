@@ -5,7 +5,7 @@
  */
 export const ESTADOS_FILTRABLES = ["Programado", "Cargado", "En ruta", "Descargado", "Cerrado"] as const;
 export const FILTROS_REPORTE = ["todos", "sin_reporte", "en_reporte"] as const;
-export const FILTROS_FACTURACION = ["todos", "sin_facturar", "borrador", "facturado"] as const;
+export const FILTROS_FACTURACION = ["todos", "sin_facturar", "borrador", "facturado", "inconsistente"] as const;
 export const MAX_DIAS_RANGO = 92;
 export const PAGE_SIZE_DEFECTO = 25;
 export const PAGE_SIZE_MAXIMO = 100;

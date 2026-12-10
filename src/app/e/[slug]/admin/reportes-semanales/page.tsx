@@ -8,5 +8,5 @@ type Props = { params: Promise<{ slug: string }> };
  */
 export default async function ReportesSemanalesPage({ params }: Props) {
   const { slug } = await params;
-  return <ViajesRepSemClient slug={slug} />;
+  return <ViajesRepSemClient key={slug} slug={slug} />;
 }

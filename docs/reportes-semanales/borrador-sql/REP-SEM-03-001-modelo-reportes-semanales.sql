@@ -142,6 +142,8 @@ CREATE TABLE IF NOT EXISTS rep_reportes (
   periodo_hasta DATE NOT NULL,
   estado ENUM('BORRADOR','EN_REVISION','APROBADO','ANULADO') NOT NULL DEFAULT 'BORRADOR',
   reemplaza_reporte_id INT NULL,
+  -- REP-SEM-05 (F3): número visible y único por empresa, asignado desde rep_secuencias en la misma transacción que crea el reporte. NULL solo para filas anteriores a F3.
+  numero VARCHAR(30) NULL,
   version_fila INT NOT NULL DEFAULT 1,
   aprobado_total DECIMAL(14,2) NULL,
   aprobado_huella CHAR(64) NULL,
@@ -157,6 +159,7 @@ CREATE TABLE IF NOT EXISTS rep_reportes (
   creado_en DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
   actualizado_en DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
   UNIQUE KEY uq_reprep_clave (empresa_id, clave_envio),
+  UNIQUE KEY uq_reprep_numero (empresa_id, numero),
   UNIQUE KEY uq_reprep_empresa_id (empresa_id, id),
   UNIQUE KEY uq_reprep_ambito_entidad (empresa_id, entidad_id, id),
   UNIQUE KEY uq_reprep_ambito_cliente (empresa_id, cliente_tms_id, id),
@@ -212,12 +215,13 @@ CREATE TABLE IF NOT EXISTS rep_reporte_lineas (
   tamano_codigo VARCHAR(20) NULL,
   categoria_id INT NULL,
   km_final INT NULL,
-  modo_calculo ENUM('TARIFA_FIJA','POR_KM','MANUAL_AUTORIZADO') NOT NULL,
+  -- REP-SEM-05 (F3): NULL = «sin tarifar». Un borrador NO inventa tarifas ni montos; los CHECK de abajo se cumplen con NULL.
+  modo_calculo ENUM('TARIFA_FIJA','POR_KM','MANUAL_AUTORIZADO') NULL,
   tarifa_origen ENUM('REP_TARIFA','TARIFA_COMERCIAL_PLAN','MANUAL') NULL,
   tarifa_id INT NULL,
   tarifa_unitaria DECIMAL(14,4) NULL,
-  monto_calculado DECIMAL(14,2) NOT NULL,
-  monto_final DECIMAL(14,2) NOT NULL,
+  monto_calculado DECIMAL(14,2) NULL,
+  monto_final DECIMAL(14,2) NULL,
   moneda CHAR(3) NOT NULL DEFAULT 'GTQ',
   precio_incluye_iva TINYINT(1) NULL,
   ajustada TINYINT(1) NOT NULL DEFAULT 0,
@@ -340,4 +344,37 @@ CREATE TABLE IF NOT EXISTS rep_linea_facturas (
   CONSTRAINT fk_replf_factura FOREIGN KEY (empresa_id, entidad_id, factura_id) REFERENCES fact_facturas(empresa_id, entidad_id, id) ON DELETE RESTRICT,
   -- La operación (si existe) es de la misma empresa y entidad.
   CONSTRAINT fk_replf_operacion FOREIGN KEY (empresa_id, entidad_id, operacion_id) REFERENCES rep_operaciones(empresa_id, entidad_id, id) ON DELETE RESTRICT
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
+-- ---------------------------------------------------------------------------------------------------------------------
+-- 7. REP-SEM-05 (F3) · Numeración y historial de cambios de los reportes (borradores)
+-- ---------------------------------------------------------------------------------------------------------------------
+-- Secuencia por empresa y año: se incrementa con `INSERT ... ON DUPLICATE KEY UPDATE ultimo = LAST_INSERT_ID(ultimo + 1)` dentro de la transacción que
+-- crea el reporte (si la transacción se revierte, el número no se consume).
+CREATE TABLE IF NOT EXISTS rep_secuencias (
+  empresa_id INT NOT NULL,
+  clave VARCHAR(20) NOT NULL,
+  ultimo INT NOT NULL DEFAULT 0,
+  PRIMARY KEY (empresa_id, clave),
+  CONSTRAINT fk_repsec_empresa FOREIGN KEY (empresa_id) REFERENCES empresas(id) ON DELETE RESTRICT
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
+-- Historial APPEND-ONLY de cambios del reporte (usuario, fecha y motivo). `clave` + `huella` dan idempotencia a incorporar/retirar/editar: la misma clave con la
+-- misma huella devuelve el resultado ya registrado; con otra huella es un conflicto.
+CREATE TABLE IF NOT EXISTS rep_reporte_historial (
+  id BIGINT AUTO_INCREMENT PRIMARY KEY,
+  empresa_id INT NOT NULL,
+  reporte_id INT NOT NULL,
+  accion ENUM('CREAR','INCORPORAR','RETIRAR','EDITAR_PERIODO') NOT NULL,
+  clave VARCHAR(64) NULL,
+  huella CHAR(64) NULL,
+  version_resultante INT NOT NULL,
+  motivo VARCHAR(300) NOT NULL,
+  detalle_json JSON NULL,
+  usuario_id INT NOT NULL,
+  creado_en DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  UNIQUE KEY uq_rephis_clave (empresa_id, reporte_id, clave),
+  KEY idx_rephis_reporte (empresa_id, reporte_id, id),
+  CONSTRAINT ck_rephis_json CHECK (detalle_json IS NULL OR JSON_VALID(detalle_json)),
+  CONSTRAINT fk_rephis_reporte FOREIGN KEY (empresa_id, reporte_id) REFERENCES rep_reportes(empresa_id, id) ON DELETE RESTRICT
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;

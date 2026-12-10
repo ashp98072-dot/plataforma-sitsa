@@ -1,0 +1,126 @@
+{
+  "generado": "2026-12-10T21:19:14.903Z",
+  "baseDatos": "MariaDB local desechable (sintética)",
+  "resultados": [
+    {
+      "id": "C1",
+      "ok": true,
+      "detalle": "la consulta muestra el vínculo inconsistente y el km múltiple"
+    },
+    {
+      "id": "C2",
+      "ok": true,
+      "detalle": "fechas visibles en DD/MM/AAAA"
+    },
+    {
+      "id": "C3",
+      "ok": true,
+      "detalle": "ALF-VINCULO (factura de otra empresa) no es seleccionable"
+    },
+    {
+      "id": "C4",
+      "ok": true,
+      "detalle": "seleccionados ALF-015, ALF-043, ALF-050, ALF-057 (uno sin cerrar)"
+    },
+    {
+      "id": "C5",
+      "ok": true,
+      "detalle": "la barra flotante no oculta la paginación"
+    },
+    {
+      "id": "A1",
+      "ok": true,
+      "detalle": "entidades ofrecidas: Selecciona… | Servicios Laboratorio, S.A. | Transportes Laboratorio, S.A. (la no autorizada no aparece)"
+    },
+    {
+      "id": "D1",
+      "ok": true,
+      "detalle": "borrador creado: RS-2026-000002 (2)"
+    },
+    {
+      "id": "D2",
+      "ok": true,
+      "detalle": "montos «sin tarifar» y aviso de no facturable por el viaje sin cerrar"
+    },
+    {
+      "id": "R1",
+      "ok": true,
+      "detalle": "el borrador se recupera desde la lista con los mismos viajes"
+    },
+    {
+      "id": "R2",
+      "ok": true,
+      "detalle": "4 líneas recuperadas"
+    },
+    {
+      "id": "E1",
+      "ok": true,
+      "detalle": "retiro con motivo: quedan 3 líneas vigentes"
+    },
+    {
+      "id": "E2",
+      "ok": true,
+      "detalle": "incorporación: 5 líneas vigentes"
+    },
+    {
+      "id": "E3",
+      "ok": true,
+      "detalle": "período editado y mostrado DD/MM/AAAA"
+    },
+    {
+      "id": "H1",
+      "ok": true,
+      "detalle": "historial con acción, versión, fecha, usuario y motivo"
+    },
+    {
+      "id": "P1",
+      "ok": true,
+      "detalle": "intento de duplicar un viaje: 422 YA_EN_REPORTE"
+    },
+    {
+      "id": "P2",
+      "ok": true,
+      "detalle": "en la consulta el viaje ya aparece «En reporte» con su número"
+    },
+    {
+      "id": "K1",
+      "ok": true,
+      "detalle": "la segunda pestaña recibe el conflicto de versión y se recarga"
+    },
+    {
+      "id": "K2",
+      "ok": true,
+      "detalle": "tras el conflicto se muestra el estado real (período de la pestaña A)"
+    },
+    {
+      "id": "S1",
+      "ok": true,
+      "detalle": "crear en una entidad NO autorizada → 403 NO_AUTORIZADO_ENTIDAD"
+    },
+    {
+      "id": "S2",
+      "ok": true,
+      "detalle": "POST con Origin ajeno → 403"
+    },
+    {
+      "id": "S3",
+      "ok": true,
+      "detalle": "admin sin autorización fiscal → detalle 403"
+    },
+    {
+      "id": "S4",
+      "ok": true,
+      "detalle": "operador sin permiso → lista 403"
+    },
+    {
+      "id": "S5",
+      "ok": true,
+      "detalle": "reporte inexistente → 404"
+    },
+    {
+      "id": "Z1",
+      "ok": true,
+      "detalle": "las tablas de Programación, Flota y Facturación no cambiaron durante todo el recorrido"
+    }
+  ]
+}

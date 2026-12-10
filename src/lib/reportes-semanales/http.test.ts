@@ -81,7 +81,7 @@ describe("responderEmpresas — solo empresas autorizadas", () => {
       { id: 8, slug: "otra", nombre: "Otra", codigo: "O", activa: true, logoUrl: null, modulos: [] },
       { id: 9, slug: "inactiva", nombre: "Inactiva", codigo: "I", activa: false, logoUrl: null, modulos: [] },
     ]);
-    fijarPuertoParaPruebas(crearPuertoSintetico([{ usuarioId: 11, empresaId: 7, permisoExplicito: true, autorizacionFiscal: true }, { usuarioId: 11, empresaId: 9, permisoExplicito: true, autorizacionFiscal: true }]));
+    fijarPuertoParaPruebas(crearPuertoSintetico([{ usuarioId: 11, empresaId: 7, entidadIds: [], permisoExplicito: true, autorizacionFiscal: true }, { usuarioId: 11, empresaId: 9, entidadIds: [], permisoExplicito: true, autorizacionFiscal: true }]));
     const j = await (await responderEmpresas()).json();
     expect(j.empresas).toEqual([{ slug: "sitsa", nombre: "SITSA", codigo: "S" }]);
   });

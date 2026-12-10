@@ -3,7 +3,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import type { ViajeRepSem } from "@/lib/reportes-semanales/viajes-consulta";
-import { estadoAcceso, etiquetaReporte, hoyGuatemala, rangoMostrado, resumenSeleccion, semanaDe, textoKm, tonoFacturacion } from "@/lib/reportes-semanales/presentacion";
+import CrearBorrador from "./crear-borrador";
+import { estadoAcceso, etiquetaReporte, fechaVisible, hoyGuatemala, rangoMostrado, resumenSeleccion, semanaDe, textoKm, tonoFacturacion } from "@/lib/reportes-semanales/presentacion";
 
 type ClienteOpcion = { id: number; nombre: string; codigo: string | null };
 type EmpresaOpcion = { slug: string; nombre: string; codigo: string };
@@ -11,7 +12,8 @@ type Respuesta = {
   cliente: { id: number; nombre: string };
   viajes: ViajeRepSem[];
   total: number; page: number; pageSize: number; totalPaginas: number;
-  fuentes: { reportes: string; vehiculoSolicitado: string; km: string; pilotoExtra: string };
+  fuentes: { reportes: string; borradores?: string; vehiculoSolicitado: string; km: string; pilotoExtra: string };
+  diagnosticos?: { codigo: string; mensaje: string }[];
 };
 type Filtros = { clienteId: number; desde: string; hasta: string; estado: string; reporte: string; facturacion: string; q: string; pageSize: number };
 
@@ -52,7 +54,10 @@ export default function ViajesRepSemClient({ slug }: { slug: string }) {
   const [expandidos, setExpandidos] = useState<Set<number>>(new Set());
   // Selección PRELIMINAR: solo en memoria de esta pantalla; no se guarda ni genera nada.
   const [seleccion, setSeleccion] = useState<Map<number, ViajeRepSem>>(new Map());
+  const [creando, setCreando] = useState(false);
   const abortar = useRef<AbortController | null>(null);
+
+  // Al cambiar de empresa nada de la consulta anterior sobrevive (ni datos, ni cliente, ni selección): la página remonta este componente con `key={slug}`.
 
   // Empresas autorizadas (el servidor solo lista aquellas para las que el usuario tiene acceso y autorización).
   useEffect(() => {
@@ -111,6 +116,8 @@ export default function ViajesRepSemClient({ slug }: { slug: string }) {
   const consultar = (e?: React.FormEvent) => {
     e?.preventDefault();
     if (!cliente) { setError({ mensaje: "Selecciona un cliente de la lista.", bloqueado: false }); return; }
+    // Una selección de otro cliente nunca se arrastra a la consulta nueva.
+    if (!consulta || consulta.filtros.clienteId !== cliente.id) setSeleccion(new Map());
     const filtros: Filtros = { clienteId: cliente.id, desde, hasta, estado, reporte, facturacion, q: q.trim(), pageSize };
     setConsulta({ filtros, page: 1 });
     setExpandidos(new Set());
@@ -153,7 +160,8 @@ export default function ViajesRepSemClient({ slug }: { slug: string }) {
       <header>
         <p className="text-xs uppercase tracking-[0.2em] text-[var(--muted)]">Administración</p>
         <h1 className="mt-1 text-2xl font-semibold">Reportes semanales</h1>
-        <p className="text-sm text-[var(--muted)]">Consulta los viajes de Programación de un cliente en un rango de fechas para preparar su reporte. Esta pantalla solo consulta: no modifica viajes ni genera reportes.</p>
+        <p className="text-sm text-[var(--muted)]">Consulta los viajes de Programación de un cliente en un rango de fechas para preparar su reporte. Desde aquí puedes guardar un borrador de reporte con los viajes elegibles; nunca se modifican los viajes ni se emiten facturas.</p>
+        <p className="mt-1 text-sm"><a className="underline" href={`/e/${slug}/admin/reportes-semanales/reportes`}>Ver reportes guardados →</a></p>
       </header>
 
       <form onSubmit={consultar} className="grid gap-3 rounded-xl border border-[var(--border)] bg-[var(--card)] p-4 md:grid-cols-2 xl:grid-cols-4" aria-label="Filtros de consulta">
@@ -168,7 +176,7 @@ export default function ViajesRepSemClient({ slug }: { slug: string }) {
           <input id="rs-cliente" className={`${campo} mt-1`} autoComplete="off" role="combobox" aria-expanded={abierto} aria-controls="rs-clientes-lista"
             placeholder="Escribe el nombre del cliente" value={cliente ? cliente.nombre : clienteTexto}
             onFocus={() => setAbierto(true)}
-            onChange={(e) => { setCliente(null); setClienteTexto(e.target.value); setAbierto(true); }}
+            onChange={(e) => { setCliente(null); setClienteTexto(e.target.value); setAbierto(true); setSeleccion(new Map()); }}
             onBlur={() => setTimeout(() => setAbierto(false), 150)} />
           {abierto && (
             <ul id="rs-clientes-lista" role="listbox" className="absolute z-20 mt-1 max-h-56 w-full overflow-auto rounded border border-[var(--border)] bg-[var(--card)] text-sm text-[var(--text)] shadow-lg">
@@ -210,7 +218,7 @@ export default function ViajesRepSemClient({ slug }: { slug: string }) {
         </label>
         <label className="block text-xs text-[var(--muted)]">Facturación
           <select className={`${campo} mt-1`} value={facturacion} onChange={(e) => setFacturacion(e.target.value)}>
-            <option value="todos">Todos</option><option value="sin_facturar">Sin facturar</option><option value="borrador">En borrador de factura</option><option value="facturado">Facturados</option>
+            <option value="todos">Todos</option><option value="sin_facturar">Sin facturar</option><option value="borrador">En borrador de factura</option><option value="facturado">Facturados</option><option value="inconsistente">Vínculo inconsistente</option>
           </select>
         </label>
         <label className="block text-xs text-[var(--muted)]">Buscar (código, ruta, placa, piloto)
@@ -243,8 +251,8 @@ export default function ViajesRepSemClient({ slug }: { slug: string }) {
         <section className="space-y-3" aria-busy={cargando}>
           <div className="flex flex-wrap items-center justify-between gap-2">
             <p className="text-sm"><span className="font-semibold">{datos.cliente.nombre}</span> · {rangoMostrado(datos.page, datos.pageSize, datos.total)} viajes</p>
-            {datos.fuentes.reportes === "NO_DISPONIBLE" && <Insignia tono="neutro">Aún no hay reportes semanales guardados: «Reporte» no se puede verificar</Insignia>}
           </div>
+          {(datos.diagnosticos ?? []).map((d) => <p key={d.codigo} role="alert" className="rounded-xl border border-amber-700/60 bg-amber-950/20 p-3 text-xs text-amber-300">{d.mensaje}</p>)}
 
           {datos.viajes.length === 0 ? (
             <p className="rounded-xl border border-dashed border-[var(--border)] p-6 text-center text-sm text-[var(--muted)]">No hay viajes que coincidan con estos filtros.</p>
@@ -268,7 +276,7 @@ export default function ViajesRepSemClient({ slug }: { slug: string }) {
                           <input type="checkbox" aria-label={`Seleccionar viaje ${v.codigo}`} checked={seleccion.has(v.id)} disabled={!v.seleccionable} onChange={() => alternar(v)} title={v.seleccionable ? undefined : v.motivosBloqueo.join(" ")} />
                         </td>
                         <td className="whitespace-nowrap px-2 py-1.5 text-xs font-medium">{v.codigo}{v.tipoTraslado ? <span className="block text-[11px] font-normal text-[var(--muted)]">{v.tipoTraslado}</span> : null}</td>
-                        <td className="whitespace-nowrap px-2 py-1.5 text-xs">{v.fecha}</td>
+                        <td className="whitespace-nowrap px-2 py-1.5 text-xs">{fechaVisible(v.fecha)}</td>
                         <td className="px-2 py-1.5 text-xs"><Insignia tono={v.cerrado ? "ok" : "aviso"}>{v.estado}</Insignia>{!v.cerrado && <span className="mt-1 block text-[11px] text-[var(--muted)]">Pendiente de cierre: no facturable</span>}</td>
                         <td className="whitespace-nowrap px-2 py-1.5 text-xs">{v.placa ? <>{v.placa.valor}{v.placa.origen === "EXTERNA" && <span className="block text-[11px] text-[var(--muted)]">Externa</span>}</> : <span className="text-[var(--muted)]">Sin dato</span>}</td>
                         <td className="px-2 py-1.5 text-xs">
@@ -307,13 +315,17 @@ export default function ViajesRepSemClient({ slug }: { slug: string }) {
         </section>
       )}
 
-      {seleccion.size > 0 && <div aria-hidden="true" className="h-32" />}
+      {creando && datos && consulta && <CrearBorrador slug={slug} cliente={datos.cliente} viajes={[...seleccion.values()]} desde={consulta.filtros.desde} hasta={consulta.filtros.hasta} onCerrar={() => setCreando(false)} />}
+      {seleccion.size > 0 && <div aria-hidden="true" className="h-44" />}
       {seleccion.size > 0 && (
         <aside className="fixed bottom-10 right-4 z-30 w-[min(30rem,calc(100vw-2rem))] rounded-xl border border-[var(--border)] bg-[var(--card)] p-3 text-sm shadow-lg" aria-live="polite" aria-label="Selección preliminar de viajes">
           <p><span className="font-semibold">{resumen.total}</span> viaje{resumen.total === 1 ? "" : "s"} seleccionado{resumen.total === 1 ? "" : "s"} (preliminar) · {resumen.cerrados} cerrado{resumen.cerrados === 1 ? "" : "s"}
             {resumen.noCerrados > 0 && <span className="text-amber-400"> · {resumen.noCerrados} sin cerrar (no se podrán facturar)</span>}</p>
-          <p className="mt-1 text-xs text-[var(--muted)]">La selección solo existe en esta pantalla. La generación del reporte semanal todavía no está habilitada.</p>
-          <button type="button" className="mt-2 rounded border border-[var(--border)] px-3 py-1 text-xs" onClick={() => setSeleccion(new Map())}>Limpiar selección</button>
+          <p className="mt-1 text-xs text-[var(--muted)]">La selección solo existe en esta pantalla hasta que crees el borrador.</p>
+          <div className="mt-2 flex flex-wrap gap-2">
+            <button type="button" className="rounded bg-[var(--accent)] px-3 py-1 text-xs font-medium text-white disabled:opacity-50" disabled={!datos || (datos.diagnosticos ?? []).some((d) => d.codigo === "BORRADORES_NO_DISPONIBLES")} title={(datos?.diagnosticos ?? []).length ? "El modelo de reportes no está disponible: no se puede guardar." : undefined} onClick={() => setCreando(true)}>Crear borrador con la selección</button>
+            <button type="button" className="rounded border border-[var(--border)] px-3 py-1 text-xs" onClick={() => setSeleccion(new Map())}>Limpiar selección</button>
+          </div>
         </aside>
       )}
     </div>
