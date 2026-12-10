@@ -57,7 +57,8 @@ PATH="$SH:$PATH" bash "$INST" reconciliar-indicador 2>/dev/null && mal "tuvo éx
 printf 'basura\n' > "$IND"; ve "indicador corrupto" INCIERTO
 restablecer; ve "recuperado" LIBRE
 
-R=$(bash "$INST" respaldo); cp "$R" "$R.sha256" "$T/"; R="$T/$(basename "$R")"
+R=$(bash "$INST" respaldo 2> "$T/respaldo.err") || { cat "$T/respaldo.err" >&2; journalctl -u pricesmart-sandbox -o cat --no-pager -n 40 >&2 || true; ls -l /run/pricesmart-sandbox-arranque >&2 || true; bash "$INST" compuerta-vigente >&2 || true; mal "el respaldo falló (diagnóstico arriba)"; }
+cp "$R" "$R.sha256" "$T/"; R="$T/$(basename "$R")"
 paso "4. restauración interrumpida (SIGKILL) SIN reconciliar: EN_CURSO desde antes de tocar nada; la app y Operaciones se niegan a arrancar"
 rc=0; PS_HOST_PUNTO_CORTE=tras-bloqueo bash "$INST" restaurar "$R" --identidad "$KEY" > "$T/corte.log" 2>&1 || rc=$?
 [[ $rc -eq 137 ]] && ok "restauración cortada con SIGKILL tras bloquear las cuentas" || { cat "$T/corte.log" >&2; mal "no se cortó (rc=$rc)"; }

@@ -71,7 +71,8 @@ niega_arranque "c3"
 bash "$INST" bloquear-admin 2>/dev/null && hay_compuerta && ok "sin el fallo, bloquear-admin republica" || mal "no se recuperó"
 arranca_app; exige_postcheck_limpio "tras los fallos de consulta"
 
-R=$(bash "$INST" respaldo); cp "$R" "$R.sha256" "$T/"; R="$T/$(basename "$R")"
+R=$(bash "$INST" respaldo 2> "$T/respaldo.err") || { cat "$T/respaldo.err" >&2; journalctl -u pricesmart-sandbox -o cat --no-pager -n 40 >&2 || true; ls -l /run/pricesmart-sandbox-arranque >&2 || true; bash "$INST" compuerta-vigente >&2 || true; mal "el respaldo falló (diagnóstico arriba)"; }
+cp "$R" "$R.sha256" "$T/"; R="$T/$(basename "$R")"
 paso "d. operación que desbloquea (restauración pausada): la compuerta desaparece mientras dura y se republica tras verificar"
 hay_compuerta || mal "sin compuerta de partida"
 PS_HOST_PAUSA_RESTAURACION=20 setsid bash "$INST" restaurar "$R" --identidad "$KEY" > "$T/rest.log" 2>&1 &
