@@ -22,8 +22,8 @@ export async function leerAsignacionFiscalTx(c: PoolConnection, a: AmbitoFuenteF
  * autenticada, nunca del cuerpo HTTP. El bloqueo de empresa serializa estos cambios.
  * Las bajas y desvinculaciones todavía no participan en este protocolo: no activar en producción.
  */
-export async function cambiarAsignacionFiscalTx(c: PoolConnection, empresaId: number, entidadId: number, actorId: number, usuarioId: number, vigente: boolean, motivo: string): Promise<void> {
-  if (![empresaId,entidadId,actorId,usuarioId].every(idValido) || typeof vigente !== 'boolean' || typeof motivo !== 'string' || motivo.trim().length < 3 || motivo.trim().length > 500) throw new Error('Solicitud fiscal inválida.');
+export async function cambiarAsignacionFiscalTx(c: PoolConnection, empresaId: number, entidadId: number, actorId: number, usuarioId: number, vigente: boolean, motivo: string, versionEsperada: number): Promise<number> {
+  if (![empresaId,entidadId,actorId,usuarioId].every(idValido) || !Number.isSafeInteger(versionEsperada) || versionEsperada < 0 || versionEsperada >= 4294967295 || typeof vigente !== 'boolean' || typeof motivo !== 'string' || motivo.trim().length < 3 || motivo.trim().length > 500) throw new Error('Solicitud fiscal inválida.');
   if (vigente && actorId === usuarioId) throw new Error('Autoasignación fiscal no permitida.');
   const [empresa] = await c.query<RowDataPacket[]>('SELECT id FROM empresas WHERE id=? FOR UPDATE',[empresaId]);
   if (empresa.length !== 1) throw new Error('Acceso fiscal denegado.');
@@ -39,11 +39,14 @@ export async function cambiarAsignacionFiscalTx(c: PoolConnection, empresaId: nu
       WHERE u.id=? AND u.activo=1 AND ue.empresa_id=? FOR UPDATE`,[usuarioId,empresaId]);
     if (destino.length !== 1) throw new Error('Acceso fiscal denegado.');
   }
-  const [anterior] = await c.query<RowDataPacket[]>('SELECT vigente FROM cont_fiscal_asignaciones WHERE empresa_id=? AND entidad_id=? AND usuario_id=? FOR UPDATE',[empresaId,entidadId,usuarioId]);
+  const [anterior] = await c.query<RowDataPacket[]>('SELECT vigente,version FROM cont_fiscal_asignaciones WHERE empresa_id=? AND entidad_id=? AND usuario_id=? FOR UPDATE',[empresaId,entidadId,usuarioId]);
   const previo = anterior.length === 1 && Number(anterior[0].vigente) === 1;
-  if (previo === vigente) return;
-  await c.execute(`INSERT INTO cont_fiscal_asignaciones (empresa_id,entidad_id,usuario_id,vigente,actualizado_por) VALUES (?,?,?,?,?)
-    ON DUPLICATE KEY UPDATE vigente=VALUES(vigente),actualizado_por=VALUES(actualizado_por)`,[empresaId,entidadId,usuarioId,vigente ? 1 : 0,actorId]);
+  const version = anterior.length === 1 ? Number(anterior[0].version) : 0;
+  if (version !== versionEsperada) throw new Error('Versión fiscal desactualizada.');
+  if (previo === vigente) return version;
+  await c.execute(`INSERT INTO cont_fiscal_asignaciones (empresa_id,entidad_id,usuario_id,vigente,actualizado_por,version) VALUES (?,?,?,?,?,?)
+    ON DUPLICATE KEY UPDATE vigente=VALUES(vigente),actualizado_por=VALUES(actualizado_por),version=VALUES(version)`,[empresaId,entidadId,usuarioId,vigente ? 1 : 0,actorId,version+1]);
   await c.execute(`INSERT INTO cont_fiscal_eventos (empresa_id,entidad_id,usuario_id,actor_id,vigente_anterior,vigente_nuevo,motivo)
     VALUES (?,?,?,?,?,?,?)`,[empresaId,entidadId,usuarioId,actorId,previo ? 1 : 0,vigente ? 1 : 0,motivo.trim()]);
+  return version + 1;
 }
