@@ -35,10 +35,10 @@ UI (diseño NOVALVION): diálogo «Crear borrador» desde la consulta; **Reporte
 |---|---|
 | `tsc --noEmit` global | sin errores |
 | ESLint dirigido | sin errores |
-| Vitest `src/lib/reportes-semanales` | 8 archivos, **126 pruebas**, 0 omitidas |
+| Vitest `src/lib/reportes-semanales` | 8 archivos, **128 pruebas**, 0 omitidas |
 | Arnés F1 (stubs / real) | 13/13 · 13/13 |
 | Mutaciones del modelo | 19/19 detectadas |
-| Mutaciones de código (F01–F23, G01–G17, H01–H03) | **44/44 detectadas** |
+| Mutaciones de código (F01–F23, G01–G20, H01–H03) | **46/46 detectadas** |
 | Concurrencia (MariaDB) | 6 envíos distintos con los mismos viajes ⇒ gana 1; 6 reenvíos con la misma clave ⇒ 1 reporte; 6 creaciones ⇒ números únicos y consecutivos; 2 ediciones con la misma versión ⇒ 1 gana; mismo viaje a 2 reportes ⇒ queda en 1 (4 corridas estables) |
 | Autorización / revocación / aislamiento | entidad ajena, sin entidad, entidad no admitida, empresa ajena, entidad de otra empresa con sesión desviada ⇒ rechazado o «no encontrado» |
 | **Cero escrituras en tablas originales** | `CHECKSUM TABLE` de 9 tablas (tms_*, flota_viajes, fact_*) idéntico antes/después, en pruebas DB **y** en el recorrido Chrome |
@@ -49,6 +49,9 @@ Workflow: `.github/workflows/rep-sem-mariadb.yml` (MariaDB **11.8.9**): exige lo
 
 ## 4. Hallazgo propio durante la validación
 El recorrido en Chrome reveló que el puerto denegaba `gestionar_borradores` sin entidad concreta (las pruebas con guard simulado no lo detectaban). Corregido: sin entidad devuelve las concedidas y el servicio exige la entidad exacta de cada reporte; la prueba de autorización se actualizó.
+
+## 4b. Hallazgos que solo apareció en MariaDB 11.8.9 (CI)
+La primera ejecución en CI (SHA `49141644…`) falló 3 pruebas de concurrencia que localmente (10.11) pasaban: MariaDB ≥ 11.6.2 activa `innodb_snapshot_isolation` y rechaza con **error 1020 «Record has changed since last read»** el contador de numeración cuando otra transacción lo confirmó después de abrirse la instantánea. Corrección: las transacciones de escritura corren en **READ COMMITTED** (protegidas por bloqueos explícitos, `UNIQUE` y versión optimista) y un 1020 o deadlock se **reintenta** hasta 2 veces. Al cambiar el aislamiento apareció otra carrera (un reenvío con la misma clave veía sus viajes ya tomados por el envío original y recibía un rechazo): ahora, antes de rechazar, se vuelve a buscar la clave y se devuelve el reporte guardado. Cubierto por pruebas deterministas (inyección de 1020, ventana de carrera simulada) y mutaciones G18–G20.
 
 ## 5. Limitaciones y pendientes
 1. La base local de laboratorio es **MariaDB 10.11**; la validación en **11.8.9** la da el CI del SHA publicado.

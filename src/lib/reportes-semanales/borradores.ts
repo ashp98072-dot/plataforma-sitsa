@@ -61,9 +61,14 @@ const motivoValido = (s: unknown, obligatorio: boolean): s is string | undefined
 // --- infraestructura ------------------------------------------------------------------------------------------------------------------
 
 const esDuplicado = (e: unknown) => (e as { errno?: number } | null)?.errno === 1062;
-const esDeadlock = (e: unknown) => (e as { errno?: number } | null)?.errno === 1213;
+/** 1213 = deadlock; 1020 = «Record has changed since last read» (MariaDB ≥ 11.6.2 con `innodb_snapshot_isolation`). Ambos se resuelven reintentando la transacción. */
+const esReintentable = (e: unknown) => { const n = (e as { errno?: number } | null)?.errno; return n === 1213 || n === 1020; };
 
-/** Transacción de escritura con límites de sesión; un deadlock se reintenta una vez. La conexión nunca vuelve al pool con la sesión alterada. */
+/**
+ * Transacción de escritura con límites de sesión. Corre en READ COMMITTED: las escrituras de F3 se protegen con bloqueos explícitos, `UNIQUE` y versión optimista, y así
+ * MariaDB ≥ 11.6.2 (snapshot isolation por defecto) no rechaza con 1020 un contador que otra transacción acaba de confirmar. Un deadlock o 1020 se reintenta hasta 2 veces.
+ * La conexión nunca vuelve al pool con la sesión alterada.
+ */
 async function transaccion<T>(pool: PoolBorradores, fn: (c: PoolConnection) => Promise<T>): Promise<T> {
   for (let intento = 0; ; intento++) {
     const conn = await pool.getConnection();
@@ -71,6 +76,7 @@ async function transaccion<T>(pool: PoolBorradores, fn: (c: PoolConnection) => P
     let limpia = true;
     try {
       aplicadas = await aplicarLimitesSesion(conn, 15_000);
+      await conn.query("SET TRANSACTION ISOLATION LEVEL READ COMMITTED");   // solo para la próxima transacción: no queda en la sesión
       await conn.query("START TRANSACTION");
       try {
         const r = await fn(conn);
@@ -81,7 +87,7 @@ async function transaccion<T>(pool: PoolBorradores, fn: (c: PoolConnection) => P
         throw e;
       }
     } catch (e) {
-      if (esDeadlock(e) && intento === 0) continue;
+      if (esReintentable(e) && intento < 2) continue;
       throw e;
     } finally {
       try { if (limpia) limpia = await restablecerLimitesSesion(conn, aplicadas); } catch { limpia = false; }
@@ -198,8 +204,8 @@ export async function crearBorrador(pool: PoolBorradores, a: Actor, e: EntradaCr
   const intentar = () => transaccion(pool, async (c): Promise<Resultado<{ reporte: ResumenCreado }>> => {
     if (!(await modeloDisponible(c))) return NO_DISPONIBLE();
     // Idempotencia: la clave ya usada devuelve el MISMO reporte (si es el mismo contenido) sin tocar nada.
-    const [previo] = await c.query<RowDataPacket[]>("SELECT id, numero, version_fila, huella_creacion, entidad_id FROM rep_reportes WHERE empresa_id = ? AND clave_envio = ?", [a.empresaId, e.clave]);
-    if (previo.length > 0) return replay(c, a, previo[0], h);
+    const previo = await porClave(c, a.empresaId, e.clave);
+    if (previo) return replay(c, a, previo, h);
 
     const [cl] = await c.query<RowDataPacket[]>("SELECT id FROM tms_clientes WHERE empresa_id = ? AND id = ?", [a.empresaId, e.clienteId]);
     if (cl.length === 0) return fallo("NO_ENCONTRADO", "Cliente no encontrado.");
@@ -212,7 +218,13 @@ export async function crearBorrador(pool: PoolBorradores, a: Actor, e: EntradaCr
     const { viajes } = await viajesPorIds(c, a.empresaId, e.clienteId, ids, "compartido");
     const porId = new Map(viajes.map((v) => [v.id, v]));
     const rechazos = ids.flatMap((id) => evaluarElegibilidad(id, porId.get(id), { desde: e.periodoDesde, hasta: e.periodoHasta }));
-    if (rechazos.length > 0) return fallo("VIAJES_NO_ELEGIBLES", "Hay viajes que no pueden incorporarse; no se creó el reporte.", { rechazos });
+    if (rechazos.length > 0) {
+      // Un reenvío simultáneo con la MISMA clave puede haber confirmado el reporte mientras esta transacción validaba: en ese caso los viajes «ya están en reporte» porque ya los
+      // tomó ESTE mismo envío, y la respuesta correcta es el reporte guardado, no un rechazo.
+      const ya = await porClave(c, a.empresaId, e.clave);
+      if (ya) return replay(c, a, ya, h);
+      return fallo("VIAJES_NO_ELEGIBLES", "Hay viajes que no pueden incorporarse; no se creó el reporte.", { rechazos });
+    }
 
     const numero = await siguienteNumero(c, a.empresaId, e.periodoDesde.slice(0, 4));
     const [ins] = await c.query<ResultSetHeader>(
@@ -236,6 +248,11 @@ export async function crearBorrador(pool: PoolBorradores, a: Actor, e: EntradaCr
       throw e2;
     }
   }
+}
+
+async function porClave(c: PoolConnection, empresaId: number, clave: string): Promise<RowDataPacket | null> {
+  const [r] = await c.query<RowDataPacket[]>("SELECT id, numero, version_fila, huella_creacion, entidad_id FROM rep_reportes WHERE empresa_id = ? AND clave_envio = ?", [empresaId, clave]);
+  return r[0] ?? null;
 }
 
 async function replay(c: PoolConnection, a: Actor, fila: RowDataPacket, h: string): Promise<Resultado<{ reporte: ResumenCreado }>> {

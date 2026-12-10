@@ -1,5 +1,5 @@
 import { join } from "node:path";
-import mysql, { type Pool, type RowDataPacket } from "mysql2/promise";
+import mysql, { type Pool, type PoolConnection, type RowDataPacket } from "mysql2/promise";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { contextoCliente, crearBorrador, editarPeriodo, historialReporte, incorporarViajes, listarReportes, obtenerReporte, retirarLineas, type Actor, type Resultado } from "./borradores";
 
@@ -363,6 +363,54 @@ describe.skipIf(!habilitado)("F3 — borradores persistentes (MariaDB sintética
     falla(await obtenerReporte(pool, desviado, rE2.reporteId), "NO_ENCONTRADO");
     falla(await incorporarViajes(pool, desviado, rE2.reporteId, { planIds: [id.L58], clave: clave("d"), versionEsperada: 1 }), "NO_ENCONTRADO");
     expect(await lineasVigentes(id.L58)).toBe(0);
+  });
+
+  it("MariaDB ≥ 11.6.2: la transacción de escritura corre en READ COMMITTED y un 1020 («Record has changed since last read») se reintenta sin saltar números", async () => {
+    const consultas: string[] = [];
+    let inyectado = false;
+    const espia = { async getConnection() {
+      const conn = await pool.getConnection();
+      return new Proxy(conn, { get(t, p, r) {
+        if (p === "query") return async (...a: unknown[]) => {
+          const q = typeof a[0] === "string" ? a[0] : "";
+          consultas.push(q);
+          if (!inyectado && /INSERT INTO rep_secuencias/.test(q)) { inyectado = true; throw Object.assign(new Error("Record has changed since last read in table 'rep_secuencias'"), { errno: 1020, code: "ER_CHECKREAD" }); }
+          return (t.query as (...x: unknown[]) => Promise<unknown>)(...a);
+        };
+        const v = Reflect.get(t, p, r); return typeof v === "function" ? v.bind(t) : v;
+      } }) as PoolConnection;
+    } };
+    const base = Number((await sql("SELECT ultimo FROM rep_secuencias WHERE empresa_id = ? AND clave = 'REPORTE-2026'", [id.E1]))[0].ultimo);
+    const r = exito(await crearBorrador(espia, aEn1, { clienteId: id.A, entidadId: id.EN1, periodoDesde: D.desde, periodoHasta: D.hasta, planIds: [id.L59], clave: clave("r1020") }));
+    expect(inyectado).toBe(true);
+    expect(r.reporte.numero).toBe(`RS-2026-${String(base + 1).padStart(6, "0")}`);   // el intento fallido no consumió número
+    const iAislamiento = consultas.findIndex((q) => /SET TRANSACTION ISOLATION LEVEL READ COMMITTED/.test(q));
+    const iInicio = consultas.findIndex((q) => /^START TRANSACTION$/.test(q));
+    expect(iAislamiento).toBeGreaterThanOrEqual(0);
+    expect(iAislamiento).toBeLessThan(iInicio);
+    expect(await lineasVigentes(id.L59)).toBe(1);
+  });
+
+  it("DETERMINISTA: un reenvío con la misma clave que ve sus viajes ya tomados por el envío original recibe el reporte guardado, no un rechazo", async () => {
+    const k = clave("carrera");
+    const original = exito(await crear(aEn1, [id.L8, id.L9], { clave: k })).reporte;
+    // simula la ventana de la carrera: la primera consulta por clave «no ve» todavía el reporte (aún no estaba confirmado), pero los viajes ya figuran en él
+    let ocultado = false;
+    const ciego = { async getConnection() {
+      const conn = await pool.getConnection();
+      return new Proxy(conn, { get(t, p, r) {
+        if (p === "query") return async (...a: unknown[]) => {
+          if (!ocultado && typeof a[0] === "string" && /FROM rep_reportes WHERE empresa_id = \? AND clave_envio = \?/.test(a[0])) { ocultado = true; return [[], []]; }
+          return (t.query as (...x: unknown[]) => Promise<unknown>)(...a);
+        };
+        const v = Reflect.get(t, p, r); return typeof v === "function" ? v.bind(t) : v;
+      } }) as PoolConnection;
+    } };
+    const r = exito(await crearBorrador(ciego, aEn1, { clienteId: id.A, entidadId: id.EN1, periodoDesde: D.desde, periodoHasta: D.hasta, planIds: [id.L8, id.L9], clave: k }));
+    expect(ocultado).toBe(true);
+    expect(r.reporte).toMatchObject({ reporteId: original.reporteId, numero: original.numero, repetido: true });
+    // con OTRA clave y los mismos viajes sigue siendo un rechazo (no se confunde con un reenvío)
+    falla(await crear(aEn1, [id.L8, id.L9]), "VIAJES_NO_ELEGIBLES");
   });
 
   it("CERO escrituras en Programación, Flota y Facturación: las tablas originales no cambiaron", async () => {

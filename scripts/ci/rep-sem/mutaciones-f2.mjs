@@ -47,7 +47,7 @@ const MUTACIONES = [
   // --- REP-SEM-05: borradores (F3) ---
   { id: "G01", desc: "crear sin comprobar la entidad autorizada", archivo: BO, de: `if (!autorizaEntidad(a, e.entidadId)) return fallo("NO_AUTORIZADO_ENTIDAD"`, a: `if (false) return fallo("NO_AUTORIZADO_ENTIDAD"`, pruebas: [B] },
   { id: "G02", desc: "idempotencia: misma clave con otro contenido se acepta", archivo: BO, de: `if (String(fila.huella_creacion) !== h) return`, a: `if (false) return`, pruebas: [B] },
-  { id: "G03", desc: "crear aunque haya viajes no elegibles (no es todo o nada)", archivo: BO, de: `if (rechazos.length > 0) return fallo("VIAJES_NO_ELEGIBLES", "Hay viajes que no pueden incorporarse; no se creó el reporte."`, a: `if (false) return fallo("VIAJES_NO_ELEGIBLES", "x"`, pruebas: [B] },
+  { id: "G03", desc: "crear aunque haya viajes no elegibles (no es todo o nada)", archivo: BO, de: "    if (rechazos.length > 0) {\n      // Un reenvío", a: "    if (false) {\n      // Un reenvío", pruebas: [B] },
   { id: "G04", desc: "sin control de versión optimista", archivo: BO, de: `: cab.version !== esperada ?`, a: `: false ?`, pruebas: [B] },
   { id: "G05", desc: "un reporte no borrador sigue editable", archivo: BO, de: `cab.estado !== "BORRADOR" ? fallo("ESTADO_NO_EDITABLE"`, a: `false ? fallo("ESTADO_NO_EDITABLE"`, pruebas: [B] },
   { id: "G06", desc: "autorización por entidad siempre verdadera", archivo: BO, de: `entidadId !== null && a.entidadIds.includes(entidadId);`, a: `true;`, pruebas: [B] },
@@ -62,6 +62,9 @@ const MUTACIONES = [
   { id: "G15", desc: "la fecha fuera del período se acepta", archivo: BO, de: `if (v.fecha < periodo.desde || v.fecha > periodo.hasta) add(`, a: `if (false) add(`, pruebas: [B] },
   { id: "G16", desc: "el vínculo inconsistente no bloquea", archivo: BO, de: `if (v.facturacion === "Vínculo inconsistente") add("VINCULO_INCONSISTENTE"`, a: `if (false) add("VINCULO_INCONSISTENTE"`, pruebas: [B] },
   { id: "G17", desc: "un viaje no cerrado se considera facturable", archivo: BO, de: `facturable: vigentes.length > 0 && bloqueos === 0 && noCerrados === 0`, a: `facturable: vigentes.length > 0 && bloqueos === 0`, pruebas: [B] },
+  { id: "G20", desc: "un reenvío simultáneo con la misma clave recibe un rechazo en vez del reporte guardado", archivo: BO, de: `      if (ya) return replay(c, a, ya, h);\n      return fallo("VIAJES_NO_ELEGIBLES"`, a: `      return fallo("VIAJES_NO_ELEGIBLES"`, pruebas: [B] },
+  { id: "G18", desc: "un 1020 de MariaDB 11.8 no se reintenta", archivo: BO, de: `return n === 1213 || n === 1020; };`, a: `return n === 1213; };`, pruebas: [B] },
+  { id: "G19", desc: "la escritura no corre en READ COMMITTED", archivo: BO, de: `await conn.query("SET TRANSACTION ISOLATION LEVEL READ COMMITTED");`, a: ``, pruebas: [B] },
   { id: "H01", desc: "HTTP: se acepta cualquier origen", archivo: `${L}/http-borradores.ts`, de: `if (req.headers.get("sec-fetch-site") === "cross-site") return false;`, a: ``, pruebas: [HB] },
   { id: "H02", desc: "HTTP: el usuario se toma del cuerpo", archivo: `${L}/http-borradores.ts`, de: `actor: { usuarioId: g.session.id, empresaId: g.empresa.id, entidadIds: g.entidadIds }, cuerpo }`, a: `actor: { usuarioId: Number(cuerpo.usuarioId ?? g.session.id), empresaId: g.empresa.id, entidadIds: g.entidadIds }, cuerpo }`, pruebas: [HB] },
   { id: "H03", desc: "HTTP: la empresa se toma del cuerpo", archivo: `${L}/http-borradores.ts`, de: `actor: { usuarioId: g.session.id, empresaId: g.empresa.id, entidadIds: g.entidadIds }, cuerpo }`, a: `actor: { usuarioId: g.session.id, empresaId: Number(cuerpo.empresaId ?? g.empresa.id), entidadIds: g.entidadIds }, cuerpo }`, pruebas: [HB] },

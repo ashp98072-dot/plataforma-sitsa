@@ -70,8 +70,8 @@ jobs:
         run: |
           mkdir -p artifacts/rep-sem
           npx vitest run src/lib/reportes-semanales --no-file-parallelism --reporter=default --reporter=json --outputFile=artifacts/rep-sem/f2-vitest.json
-          node -e "const r=JSON.parse(require('fs').readFileSync('artifacts/rep-sem/f2-vitest.json','utf8')); if(r.numFailedTests||r.numPendingTests||r.numTodoTests) throw Error('pruebas fallidas u omitidas: '+JSON.stringify({f:r.numFailedTests,p:r.numPendingTests,t:r.numTodoTests})); const minimo={'viajes-consulta.db.test.ts':20,'viajes-consulta-f2h.db.test.ts':6,'borradores.db.test.ts':23}; for(const [n,m] of Object.entries(minimo)){const db=r.testResults.find(x=>x.name.endsWith(n)); if(!db||db.assertionResults.length<m||db.assertionResults.some(a=>a.status!=='passed')) throw Error('la prueba contra MariaDB '+n+' no se ejecutó completa')} console.log('F2/F3 OK:', r.numPassedTests, 'pruebas')"
-      - name: F2/F3 — mutaciones del código de aplicación (44)
+          node -e "const r=JSON.parse(require('fs').readFileSync('artifacts/rep-sem/f2-vitest.json','utf8')); if(r.numFailedTests||r.numPendingTests||r.numTodoTests) throw Error('pruebas fallidas u omitidas: '+JSON.stringify({f:r.numFailedTests,p:r.numPendingTests,t:r.numTodoTests})); const minimo={'viajes-consulta.db.test.ts':20,'viajes-consulta-f2h.db.test.ts':6,'borradores.db.test.ts':25}; for(const [n,m] of Object.entries(minimo)){const db=r.testResults.find(x=>x.name.endsWith(n)); if(!db||db.assertionResults.length<m||db.assertionResults.some(a=>a.status!=='passed')) throw Error('la prueba contra MariaDB '+n+' no se ejecutó completa')} console.log('F2/F3 OK:', r.numPassedTests, 'pruebas')"
+      - name: F2/F3 — mutaciones del código de aplicación (46)
         run: node scripts/ci/rep-sem/mutaciones-f2.mjs --salida=artifacts/rep-sem
       - name: Conservar evidencia
         if: always()
