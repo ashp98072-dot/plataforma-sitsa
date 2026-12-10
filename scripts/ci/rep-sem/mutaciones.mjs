@@ -35,7 +35,7 @@ export async function ejecutarMutaciones({ salida = "artifacts/rep-sem", solo } 
   const base = await crearEntorno({ modo: "stubs", salida }); instalarModelo(base.db);
   const rb = await ejecutarPruebas({ ...base, modo: "stubs" }); await eliminarEntorno(base);
   const baseMala = rb.filter((r) => !r.ok);
-  informe.push({ id: "BASE", desc: "sin mutación", ok: baseMala.length === 0, detalle: baseMala.map((r) => r.id).join(",") });
+  informe.push({ id: "BASE", desc: "sin mutación", ok: baseMala.length === 0, detalle: baseMala.map((r) => `${r.id}: ${r.detalle ?? ""}`).join(" | ") });
   for (const m of MUTACIONES) {
     if (solo && !solo.includes(m.id)) continue;
     const e = await crearEntorno({ modo: "stubs", salida });

@@ -123,7 +123,7 @@ prueba("T2", "Referencias entre empresas rechazadas por la base", async (c, E) =
 // T3 — vigencias de tarifa
 prueba("T3", "Vigencias de tarifa: contiguas, traslape, cierre y apertura", async (c, E) => {
   const T = (ruta, tam, modo, monto, d, h) => ["INSERT INTO rep_tarifas(empresa_id,cliente_tms_id,ruta_id,tamano_codigo,modo,monto,vigente_desde,vigente_hasta_excl) VALUES (?,?,?,?,?,?,?,?)", [E.A, E.cliA1, ruta, tam, modo, monto, d, h]];
-  const r = 900 + Math.floor(Math.random() * 90000);
+  const r = 900; // determinista (fuera del rango 80000+ que usa T8)
   await exito(c, ...T(r, "5T", "FIJA", 1320, "2026-01-01", "2026-09-28"));
   await exito(c, ...T(r, "5T", "FIJA", 1425, "2026-09-28", "9999-12-31"));
   await errorEsperado(c, { errno: 1062, objeto: "uq_reptar_sin_traslape" }, ...T(r, "5T", "FIJA", 1500, "2026-12-01", "2027-01-01"));
@@ -256,7 +256,7 @@ prueba("T7", "Carreras por el mismo viaje: una línea vigente, errores admitidos
 // T8 — vigencias concurrentes
 prueba("T8", "Inserciones de tarifa traslapadas simultáneas: una sola gana (1062)", async (c, E, ctx) => {
   for (let i = 0; i < 10; i++) {
-    const ruta = 80000 + i + Math.floor(Math.random() * 1000);
+    const ruta = 80000 + i; // determinista: una ruta distinta por ronda (el azar podía repetir ruta y dejar a ambas sesiones sin ganadora)
     const ins = (monto) => async (s) => { await s.beginTransaction(); try { await s.execute("INSERT INTO rep_tarifas(empresa_id,cliente_tms_id,ruta_id,tamano_codigo,modo,monto,vigente_desde) VALUES (?,?,?,'5T','FIJA',?,'2026-12-01')", [E.A, E.cliA1, ruta, monto]); await s.query("DO SLEEP(0.1)"); await s.commit(); return { ok: true, monto }; } catch (e) { await s.rollback().catch(() => {}); throw e; } };
     const rs = await carrera(ctx.db, [["t100", ins(100)], ["t200", ins(200)]]);
     soloErrno(rs, [1062]); igual(rs.filter((r) => r.ok).length, 1, `ronda ${i}: ganadoras (${resumen(rs)})`);
