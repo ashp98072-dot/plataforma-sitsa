@@ -26,7 +26,8 @@ try {
  const login=await contexto.request.post(`${base}/api/auth/login`,{data:{username,password:clave}}); assert.equal(login.status(),200);
  await page.goto(`${base}/e/qa/reportes/viajes`,{waitUntil:'networkidle',timeout:120000});
  const panel=page.getByRole('region',{name:'Finanzas de viajes'});await panel.getByLabel('Entidad fiscal').selectOption('5');await panel.getByRole('button',{name:'Consultar'}).click();
- await panel.getByText('300.00',{exact:true}).first().waitFor();await page.screenshot({path:`${evidencia}/autorizado.png`,fullPage:true});
+ await panel.getByText('Detalle de facturas vinculadas',{exact:true}).click();
+ await panel.locator('td:visible').filter({hasText:/^300\.00$/}).first().waitFor();await page.screenshot({path:`${evidencia}/autorizado.png`,fullPage:true});
  await c.execute('UPDATE cont_fiscal_autorizacion_lab SET vigente=0 WHERE empresa_id=1 AND entidad_id=5 AND usuario_id=?',[id]);
  for(const formato of ['','&formato=xlsx','&formato=pdf']) assert.equal((await contexto.request.get(`${base}/api/empresas/qa/tms/reportes/viajes/finanzas?entidad=5${formato}`)).status(),403);
  await page.reload({waitUntil:'networkidle',timeout:120000});

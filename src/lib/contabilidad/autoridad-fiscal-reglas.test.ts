@@ -3,6 +3,9 @@ import { decidirCambioFiscal, type AutoridadFiscal } from './autoridad-fiscal-re
 
 const autoridad: AutoridadFiscal = { usuarioId: 1, activa: true, usuarioActivo: true, miembroEmpresa: true };
 describe('reglas de autoridad fiscal', () => {
+  it.each(['otra', '', null, undefined, {}, 1])('deniega la acción desconocida %s', (accion) => {
+    expect(decidirCambioFiscal(1, 2, accion, [autoridad], true)).toEqual({ permitido: false, motivo: 'ACCION_INVALIDA' });
+  });
   it('exige autoridad activa y pertenencia sin privilegio implícito', () => {
     expect(decidirCambioFiscal(1, 2, 'conceder_consulta', [{ ...autoridad, miembroEmpresa: false }], true)).toEqual({ permitido: false, motivo: 'ACTOR_NO_AUTORIZADO' });
     expect(decidirCambioFiscal(3, 2, 'conceder_consulta', [autoridad], true)).toEqual({ permitido: false, motivo: 'ACTOR_NO_AUTORIZADO' });
