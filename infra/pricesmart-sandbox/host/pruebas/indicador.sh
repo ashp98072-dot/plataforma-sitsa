@@ -94,6 +94,10 @@ for u in pricesmart-sandbox pricesmart-sandbox-ops; do
   [[ $((t1 - t0)) -le 20 ]] && ! activa "$u" && systemctl show -p ConditionResult --value "$u" | grep -qx no && ok "systemctl start $u con el cerrojo tomado: vuelve en $((t1 - t0)) s, sin arrancar (ConditionPathExists) y sin interbloqueo" || mal "$u: arranque anómalo durante la restauración"
 done
 wait "$PID" && ok "la restauración pausada terminó bien" || { cat "$T/pausada.log" >&2; mal "la restauración pausada falló"; }
+# API-18G (H02): la prueba de arriba hizo FALLAR a propósito la unidad de reconciliación (cerrojo retenido). El postcheck ya no lo pasa por alto: la unidad se recupera
+# volviéndola a ejecutar con el cerrojo libre (una ejecución correcta sustituye el estado fallido; no se usa reset-failed).
+[[ "$(postcheck_fallas || true)" != 0 ]] && ok "el postcheck detecta la unidad de reconciliación fallida (ya no basta con que esté habilitada)" || mal "el postcheck no detectó la unidad fallida"
+reconciliar_unidad && ok "relanzada con el cerrojo libre, la unidad termina bien y sustituye el estado fallido" || { cat "$T/unidad.err" >&2; mal "la unidad no se recuperó"; }
 exacto LIBRE 0 0 ninguna si "tras la restauración completa"
 for c in "${CUENTAS[@]}"; do conecta_cuenta "$c" >/dev/null && ok "$c vuelve a conectarse tras desbloquearse" || mal "$c no se conecta tras la restauración"; done
 exige_postcheck_limpio "tras la restauración pausada"

@@ -52,22 +52,32 @@ ok "ninguna unidad de arranque es Requires= de la app (no hay interbloqueo con r
 systemd-analyze verify "$SYSD/$CUENTAS_U" "$SYSD/$IND_U" "$SYSD/pricesmart-sandbox-respaldo.service" 2> "$T/verify.err" || { cat "$T/verify.err" >&2; mal "systemd-analyze verify rechazó las unidades"; }
 ! grep -E "$CUENTAS_U|$IND_U" "$T/verify.err" && ok "systemd-analyze verify sin observaciones sobre las unidades de arranque" || { cat "$T/verify.err" >&2; mal "observaciones de systemd-analyze"; }
 
-paso "A. CONTROL — configuración ANTERIOR: sin orden ni espera → la carrera reproduce H01"
+paso "A. CONTROL — configuración ANTERIOR (cuentas SIN espera de cerrojo): cualquier operación que tenga el cerrojo la hace fallar (H01)"
+# En el VPS real esa operación era la reconciliación del indicador, que ganó la carrera. Aquí el cerrojo lo retiene una operación equivalente (mismo archivo y mismo flock).
 simular_arranque
-# (ExecStartPre=sleep 1 solo garantiza, de forma determinista, que el indicador toma el cerrojo antes que cuentas, como ocurrió en el VPS real)
-dropin "$CUENTAS_U" "[Unit]\nAfter=\nAfter=mariadb.service\nBefore=\nBefore=pricesmart-sandbox.service\n[Service]\nEnvironment=PS_HOST_ESPERA_CERROJO=0\nExecStartPre=/usr/bin/sleep 1\n"
-dropin "$IND_U" "[Unit]\nAfter=\nAfter=mariadb.service local-fs.target\n[Service]\nExecStart=\nExecStart=/usr/bin/bash -c 'exec 9>>$CERR; flock 9; sleep 6'\n"
+dropin "$CUENTAS_U" "[Service]\nEnvironment=PS_HOST_ESPERA_CERROJO=0\n"
+retener_cerrojo 6
+if systemctl start "$CUENTAS_U" 2> "$T/h01.err"; then mal "CONTROL: cuentas terminó bien con el cerrojo retenido y espera 0: la prueba no distingue lo corregido"; fi
+journalctl -u "$CUENTAS_U" -o cat --no-pager --since "-2min" > "$EV/h01-control-cuentas.log" 2>&1 || true
+[[ "$(prop "$CUENTAS_U" ActiveState)" == failed ]] && grep -q 'otra operación del sandbox está en curso' "$EV/h01-control-cuentas.log" && ok "CONTROL: sin espera, cuentas FALLA con «otra operación … en curso» (el estado exacto de H01)" || { cat "$EV/h01-control-cuentas.log" >&2; mal "el control no reprodujo H01"; }
 arranque_en_transaccion
 sleep 3
+activa pricesmart-sandbox && mal "CONTROL: la app arrancó sin la compuerta" || ok "CONTROL: con cuentas fallida la app NO arranca (aserción de la compuerta)"
+wait "$HOLD_PID" 2>/dev/null || true
 esperar_no_activo "$CUENTAS_U" "$IND_U"
-journalctl -u "$CUENTAS_U" -o cat --no-pager --since "-2min" > "$EV/h01-control-cuentas.log" 2>&1 || true
-if [[ "$(prop "$CUENTAS_U" ActiveState)" == failed ]] && grep -q 'otra operación del sandbox está en curso' "$EV/h01-control-cuentas.log"; then ok "CONTROL: sin orden ni espera, cuentas FALLA con «otra operación … en curso» (H01 reproducido)"; else cat "$EV/h01-control-cuentas.log" >&2; mal "el control no reprodujo H01: la prueba no distingue lo corregido"; fi
-activa pricesmart-sandbox && mal "CONTROL: la app arrancó sin la compuerta" || ok "CONTROL: aun con la configuración anterior de las unidades, la app NO arranca sin la compuerta (aserción)"
 limpiar_dropins
 # Recuperación SIN reset-failed: una ejecución correcta limpia el estado fallido por sí sola.
 systemctl start "$CUENTAS_U"; [[ "$(prop "$CUENTAS_U" ActiveState)" != failed && "$(prop "$CUENTAS_U" Result)" == success ]] && ok "una ejecución correcta de cuentas sustituye el estado fallido (sin reset-failed)" || mal "cuentas no se recuperó"
 systemctl start "$IND_U" pricesmart-sandbox pricesmart-sandbox-ops
 exige_postcheck_limpio "tras el control"
+
+paso "A2. misma situación con la configuración NUEVA: cuentas ESPERA el cerrojo (acotado) y termina bien"
+simular_arranque
+retener_cerrojo 6
+systemctl start "$CUENTAS_U" && ok "cuentas esperó a que se liberara el cerrojo y terminó bien (espera acotada de 90 s)" || { journalctl -u "$CUENTAS_U" -o cat --no-pager -n 20 >&2; mal "cuentas falló pese a la espera"; }
+wait "$HOLD_PID" 2>/dev/null || true
+systemctl start "$IND_U" pricesmart-sandbox pricesmart-sandbox-ops
+exige_postcheck_limpio "tras la espera del cerrojo"
 
 paso "B. configuración NUEVA — mismo escenario (el indicador retiene el cerrojo 6 s) → orden determinista, ambas terminan, la app arranca"
 simular_arranque
@@ -79,7 +89,7 @@ for u in "$CUENTAS_U" "$IND_U"; do [[ "$(prop "$u" Result)" == success && "$(pro
 C_EXIT=$(mono "$CUENTAS_U" ExecMainExitTimestampMonotonic); I_START=$(mono "$IND_U" ExecMainStartTimestampMonotonic); I_EXIT=$(mono "$IND_U" ExecMainExitTimestampMonotonic)
 A_ACT=$(mono pricesmart-sandbox ActiveEnterTimestampMonotonic); O_ACT=$(mono pricesmart-sandbox-ops ActiveEnterTimestampMonotonic)
 printf 'cuentas_fin=%s indicador_inicio=%s indicador_fin=%s app_activa=%s ops_activa=%s (µs monotónicos)\n' "$C_EXIT" "$I_START" "$I_EXIT" "$A_ACT" "$O_ACT" | tee "$EV/arranque-orden.txt" >&2
-[[ "$I_START" -ge "$C_EXIT" ]] && ok "indicador empezó DESPUÉS de que cuentas terminó" || mal "indicador empezó antes de que cuentas terminara"
+[[ "$I_START" -ge "$C_EXIT" ]] && ok "indicador empezó DESPUÉS de que cuentas terminó" || { systemctl show -p After -p Before "$CUENTAS_U" "$IND_U" >&2; mal "indicador empezó antes de que cuentas terminara"; }
 [[ "$A_ACT" -ge "$I_EXIT" && "$O_ACT" -ge "$I_EXIT" ]] && ok "app y Operaciones se activaron DESPUÉS de cuentas e indicador" || mal "la app arrancó antes de terminar las unidades de arranque"
 limpiar_dropins
 [[ -f "$COMPUERTA" ]] && grep -qx 'ORIGEN=unidad' "$COMPUERTA" && ok "la compuerta la publicó la unidad (ORIGEN=unidad)" || mal "la compuerta no la publicó la unidad"

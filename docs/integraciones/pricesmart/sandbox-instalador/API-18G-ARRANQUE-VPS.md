@@ -41,7 +41,7 @@ Otras comprobaciones de systemd auditadas: `FIREWALL_PERSISTENTE` (solo `is-enab
 | Prueba | Qué demuestra |
 |---|---|
 | `estado-oneshot.sh` | Clasificación de la última ejecución (ok / fallida / no ejecutada / en curso / sin respuesta) con salidas simuladas de `systemctl`. |
-| `arranque.sh` A (control) | Con la configuración **anterior** (sin orden ni espera) el escenario **reproduce H01** (`cuentas` falla «otra operación … en curso»). La prueba distingue lo corregido. |
+| `arranque.sh` A (control) y A2 | A: con la espera de la configuración **anterior** (0 s) y el cerrojo retenido por una operación equivalente a la reconciliación, `cuentas` falla «otra operación … en curso» (el estado exacto de H01) y la app no arranca. A2: con la configuración nueva la misma situación termina bien (espera acotada). La carrera literal unidad-contra-unidad no se reproduce de forma determinista en CI; se cubre con el orden (B) y con este par. |
 | `arranque.sh` B | Mismo escenario con la configuración nueva: ambas terminan, en orden (marcas monotónicas), la app y Operaciones arrancan después; compuerta con `ORIGEN=unidad`; postcheck sin fallas. |
 | `arranque.sh` C | Fallo deliberado del bloqueo (cerrojo retenido más que la espera): `cuentas` `failed`, **la app NO arranca** (`AssertResult=no`), **postcheck NEGATIVO** (con la unidad aún *habilitada*), recuperación sin `reset-failed`. |
 | `arranque.sh` D | Fallo deliberado de la reconciliación (estado inconsistente): unidad `failed`, indicador `EN_CURSO` (nunca `LIBRE`), postcheck negativo, recuperación. |
