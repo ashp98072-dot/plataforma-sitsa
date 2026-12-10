@@ -16,6 +16,7 @@ export async function GET(req: Request, ctx: Ctx) {
   const { slug } = await ctx.params;
   const guard = await requireTenantProgramacionOTms(slug, "ver");
   if (guard.error) return guard.error;
+  if (process.env.MIL06_ESTADOS_LAB === "si") return NextResponse.json({ error: "Resumen financiero no disponible sin autorización fiscal individual." }, { status: 403, headers: { "Cache-Control": "private, no-store" } });
 
   const bruto = new URL(req.url).searchParams.get("ids") ?? "";
   const ids = bruto.split(",").map((s) => Number(s.trim())).filter((n) => Number.isInteger(n) && n > 0);

@@ -14,6 +14,7 @@ El permiso de Operaciones, Programación, TMS o Reportes no acredita autorizaci�
 | `tms/planes/route.ts` | GET heredado bloqueado en laboratorio. | Auditar las demás operaciones, expedientes, facturas vinculadas y programación; no retirar la contención. |
 | `tms/planes/[id]/reporte-pdf`, `resumen-liquidacion`, `cargos` y `liquidacion` | Sus lecturas devuelven 403 en laboratorio antes de consultar el viaje: el expediente imprime factura, saldo y tarifa; las otras lecturas incluyen importes o snapshots. | La contención no acredita autorización por entidad; comprobar las demás rutas y mutaciones. |
 | `tms/planes/candidatos-cierre/route.ts`, `cerrar-masivo-periodo/route.ts` | En laboratorio rechazan los dos filtros de estado financiero identificados. | Revisar inferencias por otros filtros, contadores y caminos de cierre. |
+| `tms/planes/cargos-resumen` y `cargos-cerrados-pendientes` | El primero consulta cantidad, importe y moneda de cargos por viaje; el segundo expone tarifa comercial, totales y estado de liquidación. Ambos comprueban permiso operativo, no autorización fiscal individual. Se bloquean sus GET en laboratorio antes de consultar. | Acreditar autorización individual y revocación antes de habilitarlos; revisar consumidores y demás rutas. |
 | Otros endpoints heredados de facturación, cobro, reportes y cierre | Inventario incompleto. | Identificar llamadas y consumidores, comprobar ámbito y bloquear las rutas inseguras dentro del alcance de laboratorio. |
 
 ### Matriz de autorización y aceptación
