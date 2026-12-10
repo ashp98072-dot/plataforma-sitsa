@@ -1,0 +1,66 @@
+name: REP-SEM MariaDB 11.8.9
+# Validación del modelo de reportes semanales (REP-SEM-03, F1) en una MariaDB descartable, sintética e independiente.
+# No toca ninguna base real ni ejecuta SQL productivo. Solo cambia con rutas del módulo.
+on:
+  push:
+    branches:
+      - 'claude/reportes-semanales-auditoria'
+    paths:
+      - 'docs/reportes-semanales/borrador-sql/**'
+      - 'scripts/ci/rep-sem/**'
+      - '.github/workflows/rep-sem-mariadb.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  rep-sem:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    services:
+      mariadb:
+        image: mariadb:11.8.9
+        env:
+          MARIADB_ALLOW_EMPTY_ROOT_PASSWORD: '1'
+          MARIADB_ROOT_HOST: '%'
+        ports:
+          - 3417:3306
+        options: >-
+          --health-cmd="healthcheck.sh --connect --innodb_initialized"
+          --health-interval=5s --health-timeout=5s --health-retries=20
+    env:
+      REP_DB_HOST: '127.0.0.1'
+      REP_DB_PORT: '3417'
+      REP_DB_USER: 'root'
+      REP_ARNES_DESTRUCTIVO: 'SI'
+      REP_VERSION_ESPERADA: '11.8.9'
+    steps:
+      - uses: actions/checkout@v4.2.2
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4.4.0
+        with:
+          node-version: '22'
+          cache: npm
+      - name: Cliente mariadb
+        run: |
+          sudo apt-get update -y
+          sudo apt-get install -y --no-install-recommends mariadb-client
+          mariadb --version
+      - run: npm ci --no-audit --no-fund
+      - name: Compatibilidad del servidor y guardas (stubs)
+        run: node scripts/ci/rep-sem/compat.mjs --modo=stubs --salida=artifacts/rep-sem
+      - name: Compatibilidad con esquema real de main (sintético)
+        run: node scripts/ci/rep-sem/compat.mjs --modo=real --salida=artifacts/rep-sem
+      - name: Arnés de pruebas (stubs)
+        run: node scripts/ci/rep-sem/arnes.mjs --modo=stubs --salida=artifacts/rep-sem
+      - name: Arnés de pruebas (esquema real de main, sintético)
+        run: node scripts/ci/rep-sem/arnes.mjs --modo=real --salida=artifacts/rep-sem
+      - name: Mutaciones (el arnés debe fallar al sabotear el modelo)
+        run: node scripts/ci/rep-sem/mutaciones.mjs --salida=artifacts/rep-sem
+      - name: Conservar evidencia
+        if: always()
+        uses: actions/upload-artifact@v4.6.2
+        with:
+          name: rep-sem-mariadb-evidencia
+          path: artifacts/rep-sem/
+          if-no-files-found: warn
