@@ -4,6 +4,7 @@ import { aplicadoAnticiposLab, sqlAnticipadoFacturaLab } from './anticipos-saldo
 import { exigirLab } from '@/lib/contabilidad/reportes/estados-lab';
 import type { PoolConnection, ResultSetHeader, RowDataPacket } from "mysql2/promise";
 import { getPool, query } from "@/lib/db";
+import { conexionFiscalActual } from "@/lib/contabilidad/conexion-fiscal-contexto";
 import { autorizarFiscalB1Tx } from "@/lib/contabilidad/autorizacion-fiscal-b1";
 import { diferencias, registrarBitacoraFactura } from "./bitacora";
 import { asegurarVinculosTmsClientes } from "@/lib/clientes/repository";
@@ -306,13 +307,14 @@ const FACTURA_SELECT = (lab: boolean) => `
 `;
 
 async function consultarFacturas(sql: string, params: (string | number)[]): Promise<RowDataPacket[]> {
-  const c = await getPool().getConnection();
+  const actual = conexionFiscalActual();
+  const c = actual ?? await getPool().getConnection();
   try {
     const lab = process.env.MIL06_ESTADOS_LAB === 'si';
     if (lab) await exigirLab(c);
     const [rows] = await c.query<RowDataPacket[]>(`${FACTURA_SELECT(lab)} ${sql}`, params);
     return rows;
-  } finally { c.release(); }
+  } finally { if (!actual) c.release(); }
 }
 
 export type FiltrosFacturas = {
@@ -693,7 +695,8 @@ export type KpisFacturacion = {
 /** Saldos actuales, nunca acumulados entre monedas. */
 export async function resumenFacturasPorMoneda(empresaId: number, entidades?: readonly number[]): Promise<KpisFacturacion['porMoneda']> {
   if (entidades && (entidades.length === 0 || entidades.some(id => !Number.isSafeInteger(id) || id <= 0))) return [];
-  const c = await getPool().getConnection();
+  const actual = conexionFiscalActual();
+  const c = actual ?? await getPool().getConnection();
   try {
     const lab = process.env.MIL06_ESTADOS_LAB === 'si';
     if (lab) await exigirLab(c);
@@ -705,7 +708,7 @@ export async function resumenFacturasPorMoneda(empresaId: number, entidades?: re
       WHERE f.empresa_id=? AND f.estado_admin='Emitida' ${entidades ? `AND f.entidad_id IN (${entidades.map(() => '?').join(',')})` : ''} GROUP BY f.entidad_id, COALESCE(NULLIF(TRIM(f.moneda),''),'SIN MONEDA') ORDER BY f.entidad_id, moneda`, [empresaId, empresaId, ...(entidades ?? [])]);
     const valor = (v: unknown) => v == null ? null : new Decimal(String(v)).toFixed(2);
     return rows.map(r => ({entidadId:r.entidad_id == null ? null : Number(r.entidad_id),moneda:String(r.moneda),facturas:Number(r.facturas),valorFacturado:valor(r.facturado),cobrado:valor(r.cobrado),anticipoAplicado:valor(r.anticipo),pendiente:valor(r.pendiente)}));
-  } finally { c.release(); }
+  } finally { if (!actual) c.release(); }
 }
 
 /** Los viajes sin entidad fiscal acreditable no se incorporan al KPI fiscal. */

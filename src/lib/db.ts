@@ -8,6 +8,7 @@ import { loadRuntimeEnv } from "./load-env";
 import { sandboxMode } from "../../scripts/sandbox-config.mjs";
 import { sandboxPool } from "./sandbox-db";
 import { alcanceActual, registrarConfigControl } from "./db-plazo";
+import { conexionFiscalActual } from "./contabilidad/conexion-fiscal-contexto";
 
 type EstadoPool = { pool: Pool; sandbox: boolean; control: ConnectionOptions | null };
 const clavePool = Symbol.for("novalvion.db.pool");
@@ -63,6 +64,9 @@ export async function query<T extends RowDataPacket[]>(
 ): Promise<T> {
   // Dentro de `conPlazo` (db-plazo.ts) la sentencia pasa por la conexión dedicada de esa operación (con plazo y cancelación); fuera, igual que siempre.
   const alcance = alcanceActual();
+  const fiscal = conexionFiscalActual();
+  if (fiscal && alcance) throw new Error("No se puede combinar un plazo SQL con una transacción fiscal.");
+  if (fiscal) return (await fiscal.query<T>(sql, params))[0];
   if (alcance) return ((await alcance.consultar(sql, params, "query")) as [T, unknown])[0];
   const [rows] = await getPool().query<T>(sql, params);
   return rows;
@@ -73,6 +77,9 @@ export async function execute(
   params: SqlParams = [],
 ): Promise<ResultSetHeader> {
   const alcance = alcanceActual();
+  const fiscal = conexionFiscalActual();
+  if (fiscal && alcance) throw new Error("No se puede combinar un plazo SQL con una transacción fiscal.");
+  if (fiscal) return (await fiscal.execute<ResultSetHeader>(sql, params))[0];
   if (alcance) return ((await alcance.consultar(sql, params, "execute")) as [ResultSetHeader, unknown])[0];
   const [result] = await getPool().execute<ResultSetHeader>(sql, params);
   return result;

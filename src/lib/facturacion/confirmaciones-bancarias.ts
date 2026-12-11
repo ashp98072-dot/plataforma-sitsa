@@ -3,6 +3,7 @@ import { createHash } from "crypto";
 import Decimal from "decimal.js";
 import type { PoolConnection, ResultSetHeader, RowDataPacket } from "mysql2/promise";
 import { getPool } from "@/lib/db";
+import { conexionFiscalActual } from "@/lib/contabilidad/conexion-fiscal-contexto";
 import { autorizarFiscalB1Tx } from "@/lib/contabilidad/autorizacion-fiscal-b1";
 import { registrarBitacoraFactura } from "./bitacora";
 import { confirmacionBancariaSchema, motivoBloqueoBancario, BLOQUEO_MONEDA, type ConfirmacionBancariaInput } from "./confirmacion-bancaria-schema";
@@ -135,10 +136,11 @@ export async function listarConfirmacionesBancarias(empresaId: number, facturaId
   return conexion ? leer(conexion) : transaccion(leer);
 }
 export async function evidenciaConfirmacionBancaria(empresaId: number, facturaId: number, id: number) {
-  const c = await getPool().getConnection();
+  const actual = conexionFiscalActual();
+  const c = actual ?? await getPool().getConnection();
   try {
     const [r] = await c.query<RowDataPacket[]>("SELECT p.evidencia_ruta,p.evidencia_mime,p.evidencia_sha256 FROM fact_pago_confirmaciones p JOIN fact_facturas f ON f.id=p.factura_id AND f.empresa_id=p.empresa_id AND f.entidad_id=p.entidad_id WHERE p.empresa_id=? AND p.factura_id=? AND p.id=?", [empresaId, facturaId, id]);
     if (!r[0]?.evidencia_ruta) throw new ErrorConfirmacionBancaria("Evidencia no encontrada.", 404);
     return r[0];
-  } finally { c.release(); }
+  } finally { if (!actual) c.release(); }
 }

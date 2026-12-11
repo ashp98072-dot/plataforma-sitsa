@@ -1,5 +1,6 @@
 import type { PoolConnection, RowDataPacket } from "mysql2/promise";
 import { getPool } from "@/lib/db";
+import { conConexionFiscal, conexionFiscalActual } from "./conexion-fiscal-contexto";
 
 /** El alcance de usuario y empresa debe proceder de la sesión autenticada. */
 export type AccionFiscalB1 = "consulta" | "gestion" | "aprobacion";
@@ -60,13 +61,15 @@ export class AccesoFiscalB1 extends Error {
 
 /** Mantiene bloqueada la concesión hasta que finalice la consulta protegida. */
 export async function conAccionFiscalB1<T>(solicitud: SolicitudFiscalB1, consultar: (entidadIds: number[], conn: PoolConnection) => Promise<T>): Promise<T> {
+  if (conexionFiscalActual()) throw new Error("No se permiten operaciones fiscales anidadas.");
   const c = await getPool().getConnection();
   let limpio = false;
   try {
+    await c.query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ");
     await c.beginTransaction();
     const permiso = await autorizarFiscalB1Tx(c, solicitud);
     if (!permiso.permitido) throw new AccesoFiscalB1();
-    const valor = await consultar(permiso.entidadIds, c);
+    const valor = await conConexionFiscal(c, () => consultar(permiso.entidadIds, c));
     await c.commit();
     limpio = true;
     return valor;

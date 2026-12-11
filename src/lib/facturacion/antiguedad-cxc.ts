@@ -1,6 +1,7 @@
 import type { PoolConnection, RowDataPacket } from "mysql2/promise";
 import Decimal from "decimal.js";
 import { getPool, type SqlValue } from "@/lib/db";
+import { conexionFiscalActual } from "@/lib/contabilidad/conexion-fiscal-contexto";
 import { SQL_COBRADO } from "./cobrado";
 import { sqlAnticipadoFacturaLab } from "./anticipos-saldo-lab";
 import { exigirLab } from "@/lib/contabilidad/reportes/estados-lab";
@@ -86,6 +87,11 @@ function condiciones(empresaId: number, f: FiltrosAntiguedad, tramoSql: string) 
 }
 
 async function enInstantanea<T>(fn: (c: PoolConnection) => Promise<T>): Promise<T> {
+  const actual = conexionFiscalActual();
+  if (actual) {
+    if (process.env.MIL06_ESTADOS_LAB === 'si') await exigirLab(actual);
+    return fn(actual);
+  }
   const c = await getPool().getConnection();
   let limpia = false;
   try {
