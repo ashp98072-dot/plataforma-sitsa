@@ -56,6 +56,8 @@ export function hoyGuatemala(ahora: Date = new Date()): string {
 
 export type FiltroEntidadAnt = number | "sin";
 export type FiltrosAntiguedad = {
+  /** Alcance calculado en el servidor; nunca se obtiene de la petición. */
+  entidadesPermitidas?: readonly number[];
   clienteId?: number;
   entidad?: FiltroEntidadAnt;
   moneda?: string;
@@ -189,8 +191,8 @@ export type FilaAntiguedad = {
   tramo: TramoAntiguedad;
 };
 
-export type TotalAntiguedad = { moneda: string; tramo: TramoAntiguedad; facturas: number; saldo: string };
-export type TotalMoneda = { moneda: string; facturas: number; saldo: string };
+export type TotalAntiguedad = { entidadId: number | null; entidad: string; moneda: string; tramo: TramoAntiguedad; facturas: number; saldo: string | null };
+export type TotalMoneda = { entidadId: number | null; entidad: string; moneda: string; facturas: number; saldo: string | null };
 
 export type RespuestaAntiguedad = {
   filas: FilaAntiguedad[];

@@ -1,9 +1,11 @@
 import { readFileSync } from "node:fs";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-const m = vi.hoisted(() => ({ guard: vi.fn(), documentos: vi.fn(), cobros: vi.fn(), cobrar: vi.fn(), bitacora: vi.fn() }));
+const m = vi.hoisted(() => ({ guard: vi.fn(), documentos: vi.fn(), cobros: vi.fn(), cobrar: vi.fn(), bitacora: vi.fn(), fiscal: vi.fn() }));
 vi.mock("@/lib/tenant", () => ({ requireTenantCxc: m.guard }));
 vi.mock("./cxc", () => ({ listarDocumentosCxc: m.documentos, listarCobrosCxc: m.cobros, registrarCobroCxc: m.cobrar, listarBitacoraCxcLibro: m.bitacora }));
+vi.mock("@/lib/contabilidad/autorizacion-fiscal-b1", async (original) => ({ ...await original<typeof import("@/lib/contabilidad/autorizacion-fiscal-b1")>(), conConsultaFiscalB1: m.fiscal }));
+import { AccesoFiscalB1 } from "@/lib/contabilidad/autorizacion-fiscal-b1";
 import { listarBitacoraHttp, listarCobrosHttp, listarDocumentosHttp, registrarCobroHttp } from "./http";
 
 const OK = { empresa: { id: 7 }, session: { id: 91, username: "conta", rol: "Contabilidad" } };
@@ -14,6 +16,7 @@ const cuerpo = { facturaId: 5, fechaPago: "2026-10-05", monto: 100, medioPago: "
 beforeEach(() => {
   vi.resetAllMocks();
   m.guard.mockResolvedValue(OK);
+  m.fiscal.mockImplementation(async (_solicitud, fn) => fn());
   m.documentos.mockResolvedValue({ filas: [], totalReal: 0, page: 1, pageSize: 25, porEntidad: [], rotulo: "x" });
   m.cobros.mockResolvedValue({ cobros: [], totalReal: 0, totalCobrado: "0.00", page: 1, pageSize: 25 });
   m.cobrar.mockResolvedValue({ ok: true });
@@ -21,6 +24,12 @@ beforeEach(() => {
 });
 
 describe("permisos de los endpoints de CxC (fila + acción, fail-closed)", () => {
+  it("la falta de autorización fiscal deniega antes de consultar documentos", async () => {
+    m.fiscal.mockRejectedValue(new AccesoFiscalB1());
+    expect((await listarDocumentosHttp(get(), "e")).status).toBe(403);
+    expect(m.documentos).not.toHaveBeenCalled();
+    expect(m.fiscal.mock.calls[0][0]).toEqual({ empresaId: 7, usuarioId: 91, entidadId: 1 });
+  });
   it.each([
     ["documentos", () => listarDocumentosHttp(get(), "e"), ["cxc_cuentas", "ver"]],
     ["cobros (lista)", () => listarCobrosHttp(get(), "e"), ["cxc_cuentas", "ver"]],

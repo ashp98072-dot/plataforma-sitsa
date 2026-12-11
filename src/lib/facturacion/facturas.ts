@@ -4,6 +4,7 @@ import { aplicadoAnticiposLab, sqlAnticipadoFacturaLab } from './anticipos-saldo
 import { exigirLab } from '@/lib/contabilidad/reportes/estados-lab';
 import type { PoolConnection, ResultSetHeader, RowDataPacket } from "mysql2/promise";
 import { getPool, query } from "@/lib/db";
+import { autorizarFiscalB1Tx } from "@/lib/contabilidad/autorizacion-fiscal-b1";
 import { diferencias, registrarBitacoraFactura } from "./bitacora";
 import { asegurarVinculosTmsClientes } from "@/lib/clientes/repository";
 import { asegurarSchemaClientes } from "@/lib/clientes/schema";
@@ -675,25 +676,33 @@ function condicionesViajesPendientes(
 
 export type KpisFacturacion = {
   viajesPendientes: number;
-  viajesPendientesPorMoneda: { moneda: string; viajes: number; importe: string }[];
+  viajesPendientesPorMoneda: { moneda: string; viajes: number; importe: string | null }[];
   facturasEmitidas: number;
-  porMoneda: { moneda: string; facturas: number; valorFacturado: string; cobrado: string; anticipoAplicado: string; pendiente: string }[];
+  porMoneda: { entidadId: number | null; moneda: string; facturas: number; valorFacturado: string | null; cobrado: string | null; anticipoAplicado: string | null; pendiente: string | null }[];
 };
 
 /** Saldos actuales, nunca acumulados entre monedas. */
-export async function resumenFacturasPorMoneda(empresaId: number): Promise<KpisFacturacion['porMoneda']> {
+export async function resumenFacturasPorMoneda(empresaId: number, entidades?: readonly number[]): Promise<KpisFacturacion['porMoneda']> {
+  if (entidades && (entidades.length === 0 || entidades.some(id => !Number.isSafeInteger(id) || id <= 0))) return [];
   const c = await getPool().getConnection();
   try {
     const lab = process.env.MIL06_ESTADOS_LAB === 'si';
     if (lab) await exigirLab(c);
     const anticipado = sqlAnticipadoFacturaLab('f', lab);
-    const [rows] = await c.query<RowDataPacket[]>(`SELECT COALESCE(NULLIF(TRIM(f.moneda),''),'SIN MONEDA') AS moneda, COUNT(*) AS facturas,
-      SUM(f.monto_total) AS facturado, SUM(COALESCE(pg.total_pagado,0)) AS cobrado,
-      SUM(${anticipado}) AS anticipo, SUM(f.monto_total-COALESCE(pg.total_pagado,0)-${anticipado}) AS pendiente
+    const [rows] = await c.query<RowDataPacket[]>(`SELECT f.entidad_id, COALESCE(NULLIF(TRIM(f.moneda),''),'SIN MONEDA') AS moneda, COUNT(*) AS facturas,
+      SUM(CASE WHEN NULLIF(TRIM(f.moneda),'') IS NOT NULL THEN f.monto_total END) AS facturado, SUM(CASE WHEN NULLIF(TRIM(f.moneda),'') IS NOT NULL THEN COALESCE(pg.total_pagado,0) END) AS cobrado,
+      SUM(CASE WHEN NULLIF(TRIM(f.moneda),'') IS NOT NULL THEN ${anticipado} END) AS anticipo, SUM(CASE WHEN NULLIF(TRIM(f.moneda),'') IS NOT NULL THEN f.monto_total-COALESCE(pg.total_pagado,0)-${anticipado} END) AS pendiente
       FROM fact_facturas f LEFT JOIN (SELECT factura_id, SUM(monto) AS total_pagado FROM ${SQL_COBRADO} WHERE empresa_id=? GROUP BY factura_id) pg ON pg.factura_id=f.id
-      WHERE f.empresa_id=? AND f.estado_admin='Emitida' GROUP BY COALESCE(NULLIF(TRIM(f.moneda),''),'SIN MONEDA') ORDER BY moneda`, [empresaId, empresaId]);
-    return rows.map(r => ({moneda:String(r.moneda),facturas:Number(r.facturas),valorFacturado:new Decimal(String(r.facturado)).toFixed(2),cobrado:new Decimal(String(r.cobrado)).toFixed(2),anticipoAplicado:new Decimal(String(r.anticipo)).toFixed(2),pendiente:new Decimal(String(r.pendiente)).toFixed(2)}));
+      WHERE f.empresa_id=? AND f.estado_admin='Emitida' ${entidades ? `AND f.entidad_id IN (${entidades.map(() => '?').join(',')})` : ''} GROUP BY f.entidad_id, COALESCE(NULLIF(TRIM(f.moneda),''),'SIN MONEDA') ORDER BY f.entidad_id, moneda`, [empresaId, empresaId, ...(entidades ?? [])]);
+    const valor = (v: unknown) => v == null ? null : new Decimal(String(v)).toFixed(2);
+    return rows.map(r => ({entidadId:r.entidad_id == null ? null : Number(r.entidad_id),moneda:String(r.moneda),facturas:Number(r.facturas),valorFacturado:valor(r.facturado),cobrado:valor(r.cobrado),anticipoAplicado:valor(r.anticipo),pendiente:valor(r.pendiente)}));
   } finally { c.release(); }
+}
+
+/** Los viajes sin entidad fiscal acreditable no se incorporan al KPI fiscal. */
+export async function obtenerKpisFacturacionFiscal(empresaId: number, entidades: readonly number[]) {
+  const porMoneda = await resumenFacturasPorMoneda(empresaId, entidades);
+  return { viajesPendientes: null, viajesPendientesPorMoneda: [], facturasEmitidas: porMoneda.reduce((n, r) => n + r.facturas, 0), porMoneda };
 }
 
 /**
@@ -714,7 +723,7 @@ export async function obtenerKpisFacturacion(empresaId: number): Promise<KpisFac
     query<RowDataPacket[]>(
       `SELECT CASE WHEN UPPER(TRIM(p.tarifa_moneda_historico)) IN ('Q','QTZ','GTQ') THEN 'GTQ'
                    ELSE COALESCE(NULLIF(UPPER(TRIM(p.tarifa_moneda_historico)),''),'SIN MONEDA') END AS moneda,
-              COUNT(*) AS total, SUM(p.tarifa_comercial) AS importe
+              COUNT(*) AS total, SUM(CASE WHEN NULLIF(TRIM(p.tarifa_moneda_historico),'') IS NOT NULL THEN p.tarifa_comercial END) AS importe
        FROM tms_planes_viaje p
        LEFT JOIN clientes cli ON cli.tms_cliente_id = p.cliente_id AND cli.empresa_id = p.empresa_id
        WHERE ${where}
@@ -723,7 +732,7 @@ export async function obtenerKpisFacturacion(empresaId: number): Promise<KpisFac
     ),
     resumenFacturasPorMoneda(empresaId),
   ]);
-  const viajesPendientesPorMoneda = viajesRows.map(r => ({ moneda: String(r.moneda), viajes: Number(r.total), importe: new Decimal(String(r.importe)).toFixed(2) }));
+  const viajesPendientesPorMoneda = viajesRows.map(r => ({ moneda: String(r.moneda), viajes: Number(r.total), importe: r.importe == null ? null : new Decimal(String(r.importe)).toFixed(2) }));
   return {
     viajesPendientes: viajesPendientesPorMoneda.reduce((total, fila) => total + fila.viajes, 0),
     viajesPendientesPorMoneda,
@@ -1721,17 +1730,24 @@ async function anularFacturaTx(actor: ActorFacturacion, facturaId: number, motiv
 
 export type PagoInput = { fechaPago: string; monto: number; referencia?: string | null; medioPago?: string | null; observaciones?: string | null };
 
-export async function registrarPago(actor: ActorFacturacion, facturaId: number, input: PagoInput): Promise<ResultadoSimple> {
+export async function registrarPago(actor: ActorFacturacion, facturaId: number, input: PagoInput, entidadEsperada?: number): Promise<ResultadoSimple> {
   if (!Number.isFinite(input.monto) || input.monto <= 0) {
     return { ok: false, error: "El monto del pago debe ser mayor que cero.", status: 400 };
   }
   return tx(async (conn) => {
+    const [ambitoRows] = entidadEsperada == null ? await conn.query<RowDataPacket[]>(
+      "SELECT entidad_id FROM fact_facturas WHERE id = ? AND empresa_id = ? LIMIT 1", [facturaId, actor.empresaId],
+    ) : [[]];
+    const entidadId = entidadEsperada ?? Number(ambitoRows[0]?.entidad_id);
+    const fiscal = await autorizarFiscalB1Tx(conn, { empresaId: actor.empresaId, usuarioId: actor.usuarioId, entidadId, accion: "gestion" });
+    if (!fiscal.permitido) return { ok: false, error: "Sin autorización fiscal para la entidad.", status: 403 };
     const [facturaRows] = await conn.query<RowDataPacket[]>(
-      `SELECT id, estado_admin, monto_total, numero_factura FROM fact_facturas WHERE id = ? AND empresa_id = ? LIMIT 1 FOR UPDATE`,
-      [facturaId, actor.empresaId],
+      `SELECT id, estado_admin, monto_total, numero_factura, moneda FROM fact_facturas WHERE id = ? AND empresa_id = ? AND entidad_id = ? LIMIT 1 FOR UPDATE`,
+      [facturaId, actor.empresaId, entidadId],
     );
     const factura = facturaRows[0];
     if (!factura) return { ok: false, error: "Factura no encontrada.", status: 404 };
+    if (!factura.moneda || !String(factura.moneda).trim()) return { ok: false, error: "La factura no tiene moneda registrada.", status: 409 };
     if (String(factura.estado_admin) !== "Emitida") {
       return { ok: false, error: "Solo se pueden registrar pagos contra una factura Emitida.", status: 409 };
     }
@@ -1748,7 +1764,7 @@ export async function registrarPago(actor: ActorFacturacion, facturaId: number, 
     if (new Decimal(String(input.monto)).gt(saldoExacto)) {
       return {
         ok: false,
-        error: `El pago (Q${input.monto}) excede el saldo pendiente (Q${saldo}).`,
+        error: `El pago (${factura.moneda} ${input.monto}) excede el saldo pendiente (${factura.moneda} ${saldo}).`,
         status: 409,
       };
     }
@@ -1765,15 +1781,15 @@ export async function registrarPago(actor: ActorFacturacion, facturaId: number, 
     const nuevoSaldo = saldo - input.monto;
     const ctxPago = await leerContextoFact4(conn, actor.empresaId, facturaId);
     await registrarBitacoraFactura(conn, actor, "registrar_pago",
-      `Factura #${facturaId} · pago Q${input.monto} · saldo restante Q${nuevoSaldo}${input.referencia ? ` · ref. ${input.referencia}` : ""}`,
+      `Factura #${facturaId} · pago ${factura.moneda} ${input.monto} · saldo restante ${factura.moneda} ${nuevoSaldo}${input.referencia ? ` · ref. ${input.referencia}` : ""}`,
       {
-        facturaId, numero: factura.numero_factura != null ? String(factura.numero_factura) : null, entidadId: ctxPago.entidadId, monto: dos(input.monto),
+        facturaId, numero: factura.numero_factura != null ? String(factura.numero_factura) : null, entidadId: ctxPago.entidadId, monto: dos(input.monto), moneda: String(factura.moneda),
         medioPago: input.medioPago ?? null, referencia: input.referencia ?? null,
         cambios: [{ campo: "saldo", antes: dos(saldo), despues: dos(nuevoSaldo) }],
       });
 
     return { ok: true };
-  });
+  }, { readCommitted: true });
 }
 
 export async function listarPagos(empresaId: number, facturaId: number): Promise<PagoFactura[]> {

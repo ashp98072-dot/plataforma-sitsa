@@ -8,16 +8,16 @@ import { AnticiposCxcLab } from '@/components/contabilidad/anticipos-cxc-lab';
 
 type Entidad = { id: number; codigo: string; nombre: string; activa: number };
 type Documento = {
-  facturaId: number; clienteId: number; cliente: string; numeroFactura: string | null; fechaEmision: string | null; estadoAdmin: "Emitida" | "Anulada";
+  moneda: string | null; facturaId: number; clienteId: number; cliente: string; numeroFactura: string | null; fechaEmision: string | null; estadoAdmin: "Emitida" | "Anulada";
   estadoFinanciero: "SIN_PAGOS" | "PARCIAL" | "PAGADA" | "ANULADA"; montoOriginal: string; totalPagado: string; anticipoAplicado?:string; saldoInformativo: string | null; cantidadPagos: number;
 };
-type Totales = { cantidad: number; montoOriginal: string; totalPagado: string; saldoInformativo: string };
-type Cobro = { id: number; facturaId: number; numeroFactura: string | null; cliente: string; fechaPago: string; monto: string; medioPago: string | null; referencia: string | null; observaciones: string | null };
+type Totales = { moneda: string | null; cantidad: number; montoOriginal: string | null; totalPagado: string | null; saldoInformativo: string | null };
+type Cobro = { moneda: string | null; id: number; facturaId: number; numeroFactura: string | null; cliente: string; fechaPago: string; monto: string; medioPago: string | null; referencia: string | null; observaciones: string | null };
 type Legado = { id: number; cliente: string; documento: string | null; fecha: string; vencimiento: string | null; monto: string; saldo: string; estado: string };
 
 const campo = "rounded border border-[var(--border)] bg-[var(--input)] p-2 text-sm";
 const boton = "rounded border border-[var(--border)] px-3 py-1 text-sm hover:bg-[var(--input)] disabled:opacity-50";
-const q = (n: string) => `Q${Number(n).toLocaleString("es-GT", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+const q = (n: string | null, moneda: string | null = null) => n == null ? "—" : `${moneda ?? "Moneda no registrada"} ${Number(n).toLocaleString("es-GT", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
 const SITUACION: Record<Documento["estadoFinanciero"], string> = { SIN_PAGOS: "Sin liquidar", PARCIAL: "Parcial", PAGADA: "Liquidada", ANULADA: "Anulada" };
 const hoy = () => new Date().toLocaleDateString("en-CA", { timeZone: "America/Guatemala" });
 async function api(url: string, init?: RequestInit) {
@@ -104,7 +104,6 @@ function Documentos({ slug, entidadId, puedeCobrar }: { slug: string; entidadId:
       setMsg("Cobro registrado."); setCobrando(null); setC({ fechaPago: hoy(), monto: "", medioPago: "", referencia: "", observaciones: "" }); setVersion(v => v + 1);
     } catch (e) { setError(e instanceof Error ? e.message : "Error"); setVersion(v => v + 1); } finally { setBusy(false); }
   }
-  const tot = lista?.porEntidad[0];
   const paginas = lista ? Math.max(1, Math.ceil(lista.totalReal / lista.pageSize)) : 1;
 
   return <section className="space-y-4">
@@ -118,19 +117,20 @@ function Documentos({ slug, entidadId, puedeCobrar }: { slug: string; entidadId:
       <label className="text-xs">Desde<input type="date" className={`${campo} block`} value={f.fechaDesde} onChange={cambiar("fechaDesde")} /></label>
       <label className="text-xs">Hasta<input type="date" className={`${campo} block`} value={f.fechaHasta} onChange={cambiar("fechaHasta")} /></label>
     </div>
-    {tot && <dl className="grid max-w-xl grid-cols-2 gap-x-4 text-sm sm:grid-cols-4" aria-label="Totales del filtro">
-      <div><dt className="text-xs text-[var(--muted)]">Facturado</dt><dd>{q(tot.montoOriginal)}</dd></div>
-      <div><dt className="text-xs text-[var(--muted)]">Cobrado</dt><dd>{q(tot.totalPagado)}</dd></div>
-      <div><dt className="text-xs text-[var(--muted)]">Saldo</dt><dd className="font-semibold">{q(tot.saldoInformativo)}</dd></div>
+    {lista?.porEntidad.map((tot, i) => <dl key={i} className="grid max-w-xl grid-cols-2 gap-x-4 text-sm sm:grid-cols-4" aria-label={`Totales del filtro: ${tot.moneda ?? "moneda no registrada"}`}>
+      {tot.moneda == null && <div className="col-span-full">Moneda pendiente de clasificación; importes excluidos de los totales.</div>}
+      <div><dt className="text-xs text-[var(--muted)]">Facturado</dt><dd>{q(tot.montoOriginal, tot.moneda)}</dd></div>
+      <div><dt className="text-xs text-[var(--muted)]">Cobrado</dt><dd>{q(tot.totalPagado, tot.moneda)}</dd></div>
+      <div><dt className="text-xs text-[var(--muted)]">Saldo</dt><dd className="font-semibold">{q(tot.saldoInformativo, tot.moneda)}</dd></div>
       <div><dt className="text-xs text-[var(--muted)]">Documentos</dt><dd>{tot.cantidad}</dd></div>
-    </dl>}
+    </dl>)}
     <div className="overflow-auto"><table className="w-full text-sm"><thead><tr>{["Fecha", "Cliente", "Documento", "Total", "Cobrado", "Anticipo aplicado", "Saldo", "Situación", ""].map(t => <th key={t} className="p-2 text-left">{t}</th>)}</tr></thead>
       <tbody>{lista?.filas.map(x => <tr key={x.facturaId} className="border-t border-[var(--border)] align-top">
-        <td className="p-2">{x.fechaEmision ?? "—"}</td><td>{x.cliente}</td><td>{x.numeroFactura ?? `#${x.facturaId}`}</td><td>{q(x.montoOriginal)}</td><td>{q(x.totalPagado)}</td><td>{q(x.anticipoAplicado??'0')}</td>
-        <td className="font-medium">{x.saldoInformativo == null ? "—" : q(x.saldoInformativo)}</td><td>{SITUACION[x.estadoFinanciero]}</td>
+        <td className="p-2">{x.fechaEmision ?? "—"}</td><td>{x.cliente}</td><td>{x.numeroFactura ?? `#${x.facturaId}`}</td><td>{q(x.montoOriginal, x.moneda)}</td><td>{q(x.totalPagado, x.moneda)}</td><td>{q(x.anticipoAplicado??'0', x.moneda)}</td>
+        <td className="font-medium">{x.saldoInformativo == null ? "—" : q(x.saldoInformativo, x.moneda)}</td><td>{SITUACION[x.estadoFinanciero]}</td>
         <td>{puedeCobrar && x.estadoAdmin === "Emitida" && Number(x.saldoInformativo) > 0 && (cobrando === x.facturaId
           ? <div className="flex max-w-xs flex-col gap-1">
-            <input type="date" className={campo} aria-label="Fecha del cobro" value={c.fechaPago} onChange={e => setC({ ...c, fechaPago: e.target.value })} />
+            <span>Moneda: {x.moneda ?? "no registrada"}</span><input type="date" className={campo} aria-label="Fecha del cobro" value={c.fechaPago} onChange={e => setC({ ...c, fechaPago: e.target.value })} />
             <span className="flex gap-1"><input className={`${campo} w-28`} inputMode="decimal" aria-label="Monto del cobro" placeholder="0.00" value={c.monto} onChange={e => setC({ ...c, monto: e.target.value })} />
               <button type="button" className={boton} onClick={() => setC({ ...c, monto: x.saldoInformativo ?? "" })}>Cobrar saldo</button></span>
             <input className={campo} placeholder="Medio (transferencia, cheque…)" value={c.medioPago} onChange={e => setC({ ...c, medioPago: e.target.value })} />
@@ -154,7 +154,7 @@ function Cobros({ slug, entidadId }: { slug: string; entidadId: string }) {
   const base = `/api/empresas/${slug}/contabilidad/cxc`;
   const [f, setF] = useState({ textoCliente: "", numeroFactura: "", fechaDesde: "", fechaHasta: "" });
   const [page, setPage] = useState(1);
-  const [lista, setLista] = useState<{ cobros: Cobro[]; totalReal: number; totalCobrado: string; pageSize: number } | null>(null);
+  const [lista, setLista] = useState<{ cobros: Cobro[]; totalReal: number; totalesPorMoneda: { moneda: string | null; total: string }[]; cobrosSinMoneda?: number; pageSize: number } | null>(null);
   const [error, setError] = useState("");
   useEffect(() => {
     const ac = new AbortController();
@@ -175,10 +175,11 @@ function Cobros({ slug, entidadId }: { slug: string; entidadId: string }) {
       <label className="text-xs">Desde<input type="date" className={`${campo} block`} value={f.fechaDesde} onChange={cambiar("fechaDesde")} /></label>
       <label className="text-xs">Hasta<input type="date" className={`${campo} block`} value={f.fechaHasta} onChange={cambiar("fechaHasta")} /></label>
     </div>
-    {lista && <p className="text-sm">Total cobrado en este filtro: <strong>{q(lista.totalCobrado)}</strong></p>}
+    {lista?.totalesPorMoneda.map((t, i) => <p key={i} className="text-sm">Total cobrado en este filtro: <strong>{q(t.total, t.moneda)}</strong></p>)}
+    {!!lista?.cobrosSinMoneda && <p className="text-sm">Cobros de documentos sin moneda registrada: {lista.cobrosSinMoneda}. Se muestran individualmente y se excluyen de los totales.</p>}
     <div className="overflow-auto"><table className="w-full text-sm"><thead><tr>{["Fecha", "Cliente", "Documento", "Monto cobrado", "Medio", "Referencia", "Observaciones"].map(t => <th key={t} className="p-2 text-left">{t}</th>)}</tr></thead>
       <tbody>{lista?.cobros.map(x => <tr key={x.id} className="border-t border-[var(--border)]">
-        <td className="p-2">{x.fechaPago}</td><td>{x.cliente}</td><td>{x.numeroFactura ?? `#${x.facturaId}`}</td><td>{q(x.monto)}</td><td>{x.medioPago ?? "—"}</td><td>{x.referencia ?? "—"}</td><td>{x.observaciones ?? "—"}</td>
+        <td className="p-2">{x.fechaPago}</td><td>{x.cliente}</td><td>{x.numeroFactura ?? `#${x.facturaId}`}</td><td>{q(x.monto, x.moneda)}</td><td>{x.medioPago ?? "—"}</td><td>{x.referencia ?? "—"}</td><td>{x.observaciones ?? "—"}</td>
       </tr>)}</tbody></table></div>
     {lista && lista.cobros.length === 0 && <p className="text-sm">No hay cobros para este filtro en el libro seleccionado.</p>}
     <div className="flex items-center gap-2 text-xs text-[var(--muted)]">

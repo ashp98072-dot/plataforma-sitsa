@@ -1,4 +1,5 @@
 import type { PoolConnection, RowDataPacket } from 'mysql2/promise';
+import { autorizarFiscalB1Tx } from './autorizacion-fiscal-b1';
 
 /** Fuente preparada: no conectada a rutas operativas ni habilitada por esta migración. */
 export type AmbitoFuenteFiscal = { empresaId: number; entidadId: number; usuarioId: number };
@@ -6,15 +7,7 @@ const idValido = (n: number) => Number.isSafeInteger(n) && n > 0 && n <= 2147483
 
 /** El llamador conserva la transacción y la conexión hasta terminar la lectura protegida. */
 export async function leerAsignacionFiscalTx(c: PoolConnection, a: AmbitoFuenteFiscal): Promise<boolean> {
-  if (![a.empresaId,a.entidadId,a.usuarioId].every(idValido)) return false;
-  try {
-    const [r] = await c.query<RowDataPacket[]>(`SELECT x.vigente FROM cont_fiscal_asignaciones x
-      JOIN usuarios u ON u.id=x.usuario_id AND u.activo=1
-      JOIN usuario_empresa ue ON ue.empresa_id=x.empresa_id AND ue.usuario_id=x.usuario_id
-      JOIN cont_entidades e ON e.empresa_id=x.empresa_id AND e.id=x.entidad_id AND e.activa=1
-      WHERE x.empresa_id=? AND x.entidad_id=? AND x.usuario_id=? FOR UPDATE`, [a.empresaId,a.entidadId,a.usuarioId]);
-    return r.length === 1 && Number(r[0].vigente) === 1;
-  } catch { return false; }
+  return (await autorizarFiscalB1Tx(c, { ...a, accion: 'consulta' })).permitido;
 }
 
 /**

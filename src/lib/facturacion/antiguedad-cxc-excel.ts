@@ -41,12 +41,12 @@ export async function antiguedadAExcel(
   ws.columns = COLUMNAS_EXPORTACION_ANT.map((h, i) => ({ width: Math.min(48, Math.max(12, h.length + 2, ...matriz.map((r) => String(r[i] ?? "").length + 2))) }));
 
   const wt = wb.addWorksheet("Totales");
-  wt.addRow(["Moneda", "Tramo", "Facturas", "Saldo pendiente"]);
+  wt.addRow(["Entidad", "Moneda", "Tramo", "Facturas", "Saldo pendiente"]);
   wt.getRow(1).font = { bold: true };
-  const conFormato = (fila: ExcelJS.Row) => { if (typeof fila.getCell(4).value === "number") fila.getCell(4).numFmt = FORMATO_IMPORTE; };
-  for (const t of totalesPorTramo) conFormato(wt.addRow([t.moneda, ETIQUETA_TRAMO[t.tramo], t.facturas, valorCeldaImporte(t.saldo)]));
+  const conFormato = (fila: ExcelJS.Row) => { if (typeof fila.getCell(5).value === "number") fila.getCell(5).numFmt = FORMATO_IMPORTE; };
+  for (const t of totalesPorTramo) conFormato(wt.addRow([t.entidad, t.moneda, ETIQUETA_TRAMO[t.tramo], t.facturas, t.saldo == null ? "Pendiente de clasificación" : valorCeldaImporte(t.saldo)]));
   wt.addRow([]);
-  for (const t of totalesPorMoneda) conFormato(wt.addRow([t.moneda, "Total de la moneda", t.facturas, valorCeldaImporte(t.saldo)]));
-  wt.columns = [{ width: 10 }, { width: 22 }, { width: 12 }, { width: 18 }];
+  for (const t of totalesPorMoneda) conFormato(wt.addRow([t.entidad, t.moneda, "Total de la moneda", t.facturas, t.saldo == null ? "Pendiente de clasificación" : valorCeldaImporte(t.saldo)]));
+  wt.columns = [{ width: 24 }, { width: 24 }, { width: 22 }, { width: 12 }, { width: 28 }];
   return Buffer.from(await wb.xlsx.writeBuffer());
 }

@@ -4,6 +4,7 @@ vi.mock("@/lib/db", () => ({ getPool: vi.fn(), query: vi.fn() }));
 vi.mock("@/lib/auditoria", () => ({ registrarAuditoriaTx: vi.fn() }));
 vi.mock("@/lib/clientes/repository", () => ({ asegurarVinculosTmsClientes: vi.fn() }));
 vi.mock("@/lib/clientes/schema", () => ({ asegurarSchemaClientes: vi.fn() }));
+vi.mock("@/lib/contabilidad/autorizacion-fiscal-b1", () => ({ autorizarFiscalB1Tx: vi.fn(async () => ({ permitido: true, entidadIds: [1] })) }));
 
 import { getPool, query } from "@/lib/db";
 import { registrarAuditoriaTx } from "@/lib/auditoria";
@@ -74,7 +75,7 @@ function mockConnQuery(o: Overrides = {}) {
       return [o.vinculoExistente ? [o.vinculoExistente] : []];
     }
     if (sql.includes("FROM fact_facturas WHERE id = ? AND empresa_id = ?")) {
-      return [o.factura === undefined ? [{ id: 1, estado_admin: "Borrador", cliente_id: 20, numero_factura: null, fecha_emision: null, monto_total: 1000 }] : o.factura ? [o.factura] : []];
+      return [o.factura === undefined ? [{ id: 1, estado_admin: "Borrador", cliente_id: 20, numero_factura: null, fecha_emision: null, monto_total: 1000, moneda: "GTQ", entidad_id: 1 }] : o.factura ? [{ moneda: "GTQ", entidad_id: 1, ...o.factura }] : []];
     }
     if (sql.includes("SELECT COUNT(*) AS c FROM fact_pagos")) {
       return [[{ c: o.pagosCount ?? 0 }]];

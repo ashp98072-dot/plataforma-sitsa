@@ -23,6 +23,7 @@ import {
   resumenCliente,
 } from "./cuentas-por-cobrar";
 import { cuentasPorCobrarAExcel } from "./cuentas-por-cobrar-excel";
+import { resumenFacturasPorMoneda } from "./facturas";
 import { NOTA_EXPORTACION, ROTULO_SALDO_INFORMATIVO, type FiltrosCxc } from "./cuentas-por-cobrar-shared";
 
 /**
@@ -81,7 +82,7 @@ describe.skipIf(!port)("CxC informativa (M-2a) / MariaDB 11.8.9 SOLO LOCAL", () 
         CREATE TABLE clientes(id INT PRIMARY KEY, empresa_id INT NOT NULL, nombre VARCHAR(200) NOT NULL, razon_social VARCHAR(250) NULL, nit VARCHAR(40) NULL) ENGINE=InnoDB;
         CREATE TABLE cont_entidades(id INT PRIMARY KEY, empresa_id INT NOT NULL, codigo VARCHAR(20) NOT NULL, nombre VARCHAR(200) NOT NULL, activa TINYINT(1) NOT NULL DEFAULT 1) ENGINE=InnoDB;
         CREATE TABLE fact_facturas(id INT PRIMARY KEY, empresa_id INT NOT NULL, cliente_id INT NOT NULL, numero_factura VARCHAR(60) NULL,
-          fecha_emision DATE NULL, monto_total DECIMAL(14,2) NOT NULL DEFAULT 0, estado_admin ENUM('Borrador','Emitida','Anulada') NOT NULL DEFAULT 'Borrador',
+          fecha_emision DATE NULL, moneda VARCHAR(3) NULL DEFAULT 'GTQ', monto_total DECIMAL(14,2) NOT NULL DEFAULT 0, estado_admin ENUM('Borrador','Emitida','Anulada') NOT NULL DEFAULT 'Borrador',
           cliente_nombre_snapshot VARCHAR(250) NULL, entidad_id INT NULL, condicion_pago VARCHAR(10) NULL,
           retencion_iva_pct TINYINT UNSIGNED NOT NULL DEFAULT 0, retencion_iva_monto DECIMAL(14,2) NOT NULL DEFAULT 0,
           KEY idx_f_emp (empresa_id, estado_admin)) ENGINE=InnoDB;
@@ -144,6 +145,28 @@ describe.skipIf(!port)("CxC informativa (M-2a) / MariaDB 11.8.9 SOLO LOCAL", () 
     expect(ids(c.filas)).toEqual([1, 2, 5, 7]);
   });
 
+  it("indicadores separan entidad y moneda y no agregan importes desconocidos", async () => {
+    await factura({ id: 91, cliente: 1, numero: "KPI-SIN-1", monto: "11.00" });
+    await factura({ id: 92, cliente: 1, numero: "KPI-SIN-2", monto: "17.00" });
+    await factura({ id: 93, cliente: 1, numero: "KPI-USD-1", monto: "21.00" });
+    await factura({ id: 94, cliente: 1, numero: "KPI-USD-2", monto: "31.00", entidad: MON });
+    await holder.pool!.execute("UPDATE fact_facturas SET moneda=NULL WHERE id=91 AND empresa_id=?", [E]);
+    await holder.pool!.execute("UPDATE fact_facturas SET moneda='' WHERE id=92 AND empresa_id=?", [E]);
+    await holder.pool!.execute("UPDATE fact_facturas SET moneda='USD' WHERE id IN (93,94) AND empresa_id=?", [E]);
+    const grupos = await resumenFacturasPorMoneda(E);
+    expect(grupos.find(x => x.entidadId === KT && x.moneda === "SIN MONEDA")).toMatchObject({ facturas: 2, valorFacturado: null, cobrado: null, pendiente: null });
+    expect(grupos.filter(x => x.moneda === "GTQ").map(x => x.entidadId)).toEqual([null, KT, MON]);
+    expect(grupos.filter(x => x.moneda === "USD").map(x => [x.entidadId, x.valorFacturado])).toEqual([[KT, "21.00"], [MON, "31.00"]]);
+    const limitado = await resumenFacturasPorMoneda(E, [KT]);
+    expect(limitado.every(x => x.entidadId === KT)).toBe(true);
+    expect(limitado.find(x => x.moneda === "USD")?.valorFacturado).toBe("21.00");
+    expect(await resumenFacturasPorMoneda(E, [])).toEqual([]);
+    expect((await resumenFacturasPorMoneda(OTRA)).every(x => x.valorFacturado !== "28.00")).toBe(true);
+    const lista = await listarCuentasPorCobrar(E, historial({ numeroFactura: "KPI-SIN" }));
+    expect(lista.porEntidad[0]).toMatchObject({ cantidad: 2, montoOriginal: null, totalPagado: null, saldoInformativo: null });
+    await holder.pool!.execute("DELETE FROM fact_facturas WHERE id IN (91,92,93,94) AND empresa_id=?", [E]);
+  });
+
   it("B. estados derivados, incluyendo ANULADA (sin saldo cobrable) e histórica sin entidad", async () => {
     const h = await listarCuentasPorCobrar(E, historial());
     expect(h.filas.find((x) => x.facturaId === 4)).toMatchObject({ estadoFinanciero: "ANULADA", saldoInformativo: null, estadoAdmin: "Anulada" });
@@ -159,6 +182,16 @@ describe.skipIf(!port)("CxC informativa (M-2a) / MariaDB 11.8.9 SOLO LOCAL", () 
     const propia = await listarCuentasPorCobrar(E, historial());
     expect(ids(propia.filas)).not.toContain(8);
 
+    const alcance = await listarCuentasPorCobrar(E, historial({ entidadesPermitidas: [KT] }));
+    expect(alcance.filas.every(f => f.entidadId === KT)).toBe(true);
+    expect(alcance.porEntidad.every(f => f.entidadId === KT)).toBe(true);
+    const negado = await listarCuentasPorCobrar(E, historial({ entidad: MON, entidadesPermitidas: [KT] }));
+    expect(negado.totalReal).toBe(0);
+    const vacio = await listarCuentasPorCobrar(E, historial({ entidadesPermitidas: [] }));
+    expect(vacio.totalReal).toBe(0);
+    const exportacion = await listarParaExportar(E, historial({ entidadesPermitidas: [KT] }));
+    if (!exportacion.ok) throw new Error(exportacion.error);
+    expect(exportacion.filas.every(f => f.entidadId === KT)).toBe(true);
     const kt = await listarCuentasPorCobrar(E, historial({ entidad: KT }));
     expect(ids(kt.filas)).toEqual([1, 2, 4, 7]);
     expect(kt.filas.every((f) => f.entidad === "KuiqTrans")).toBe(true);
@@ -296,7 +329,7 @@ describe.skipIf(!port)("CxC informativa (M-2a) / MariaDB 11.8.9 SOLO LOCAL", () 
     const ws = wb.getWorksheet("Cuentas por cobrar")!;
     expect(ws.getRow(1).getCell(1).value).toBe(ROTULO_SALDO_INFORMATIVO);
     expect(ws.getRow(2).getCell(1).value).toBe(NOTA_EXPORTACION);
-    expect(ws.getRow(4).values).toEqual([undefined, "Cliente", "Factura", "Entidad", "Fecha emisión", "Monto original", "Total pagado", "Saldo informativo", "Estado", "Condición de pago", "Retención esperada", "Neto esperado", "Último pago", "Referencia"]);
+    expect(ws.getRow(4).values).toEqual([undefined, "Cliente", "Factura", "Entidad", "Fecha emisión", "Monto original", "Total pagado", "Saldo informativo", "Estado", "Condición de pago", "Retención esperada", "Neto esperado", "Último pago", "Referencia", "Moneda"]);
     expect(ws.rowCount).toBe(4 + 3);
     expect(typeof ws.getRow(5).getCell(7).value).toBe("number");
   });
@@ -313,5 +346,24 @@ describe.skipIf(!port)("CxC informativa (M-2a) / MariaDB 11.8.9 SOLO LOCAL", () 
     await listarParaExportar(E, historial());
     expect(await huella()).toBe(antes);
     expect(holder.log.some((s) => /\b(INSERT|UPDATE|DELETE|ALTER|DROP|TRUNCATE|CREATE)\b/i.test(s))).toBe(false);
+  });
+  it("cliente, cartera y Excel conservan entidad y moneda sin sumar GTQ con USD", async () => {
+    await factura({ id: 90, cliente: 1, numero: "USD-90", monto: "100.00" });
+    await holder.pool!.execute("UPDATE fact_facturas SET moneda='USD' WHERE id=90 AND empresa_id=?", [E]);
+    await pago(90, "25.00", "2026-10-05");
+    const resumen = await resumenCliente(E, 1, KT);
+    expect(resumen?.porEntidad.find(t => t.moneda === "USD")).toMatchObject({ entidadId: KT, totalFacturadoRegistrado: "100.00", totalPagadoRegistrado: "25.00", saldoInformativoAbierto: "75.00" });
+    expect(resumen?.porEntidad.some(t => t.moneda === "GTQ")).toBe(true);
+    const clientes = await listarClientesCxc(E, { entidad: KT });
+    expect(clientes.filas.find(f => f.clienteId === 1 && f.moneda === "USD")).toMatchObject({ saldoInformativoAbierto: "75.00" });
+    const datos = await listarParaExportar(E, cartera({ entidad: KT, numeroFactura: "USD-90" }));
+    expect(datos.ok).toBe(true);
+    if (!datos.ok) return;
+    const wb = new ExcelJS.Workbook();
+    await wb.xlsx.load(await cuentasPorCobrarAExcel(datos.filas) as unknown as ArrayBuffer);
+    const fila = wb.getWorksheet("Cuentas por cobrar")!.getRow(5);
+    expect(fila.getCell(14).value).toBe("USD");
+    expect(fila.getCell(5).value).toBe(100);
+    expect(fila.getCell(7).value).toBe(75);
   });
 });

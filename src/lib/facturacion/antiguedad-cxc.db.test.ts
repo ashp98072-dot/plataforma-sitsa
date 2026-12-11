@@ -82,6 +82,10 @@ describe.skipIf(!port)("MIL-CXC-ANT-01 antigüedad de saldos CxC / MariaDB 11.8.
     KT = (await admin.query<mysql.ResultSetHeader>("INSERT INTO cont_entidades (empresa_id, codigo, nombre) VALUES (?, 'KT', 'Kuiqtrans')", [E1]))[0].insertId;
     MON = (await admin.query<mysql.ResultSetHeader>("INSERT INTO cont_entidades (empresa_id, codigo, nombre) VALUES (?, 'MON', 'Mónaco')", [E1]))[0].insertId;
     OTRA = (await admin.query<mysql.ResultSetHeader>("INSERT INTO cont_entidades (empresa_id, codigo, nombre) VALUES (?, 'OTR', 'Otra')", [E2]))[0].insertId;
+    await admin.query('CREATE TABLE usuario_empresa(empresa_id INT NOT NULL, usuario_id INT NOT NULL, PRIMARY KEY(empresa_id,usuario_id)) ENGINE=InnoDB');
+    await admin.query(`INSERT INTO usuario_empresa VALUES (${E1},31)`);
+    for (const f of ['migrate-2026-12-fiscal-fuente-preparada','migrate-2026-12-fiscal-version-asignacion','migrate-2026-12-fiscal-permisos-b1']) await admin.query(leer(`sql/${f}.sql`));
+    await admin.query(`INSERT INTO cont_fiscal_asignaciones(empresa_id,entidad_id,usuario_id,vigente,actualizado_por,puede_consultar,puede_gestionar) VALUES (${E1},${KT},31,1,31,1,1),(${E1},${MON},31,1,31,1,1)`);
   }, 120000);
   afterAll(async () => {
     await holder.pool?.end();
@@ -97,6 +101,30 @@ describe.skipIf(!port)("MIL-CXC-ANT-01 antigüedad de saldos CxC / MariaDB 11.8.
     expect(r.totalesPorTramo.map((t) => [t.tramo, t.facturas])).toEqual([["0-15", 2], ["16-30", 2], ["31-60", 2], ["61-90", 2], ["90+", 1]]);
   });
 
+  it("separa entidad y moneda, cuenta documentos sin moneda y conserva sus filas", async () => {
+    const c = await nuevoCliente();
+    const a = await factura({ cliente: c, entidad: KT, moneda: "USD", monto: "10.00", dias: 20 });
+    await factura({ cliente: c, entidad: MON, moneda: "USD", monto: "20.00", dias: 40 });
+    const desconocida = await factura({ cliente: c, entidad: KT, moneda: "GTQ", monto: "30.00", dias: 20 });
+    await admin.query("UPDATE fact_facturas SET moneda='' WHERE id=?", [desconocida]);
+    const r = await listar({ clienteId: c });
+    expect(r.totalReal).toBe(3);
+    expect(r.totalesPorMoneda).toContainEqual({ entidadId: KT, entidad: "Kuiqtrans", moneda: "USD", facturas: 1, saldo: "10.00" });
+    expect(r.totalesPorMoneda).toContainEqual({ entidadId: MON, entidad: "Mónaco", moneda: "USD", facturas: 1, saldo: "20.00" });
+    expect(r.totalesPorMoneda).toContainEqual({ entidadId: KT, entidad: "Kuiqtrans", moneda: "Sin moneda registrada", facturas: 1, saldo: null });
+    expect(r.filas.find(f => f.facturaId === desconocida)?.moneda).toBe("Sin moneda registrada");
+    expect((await listar({ clienteId: c, entidad: KT })).filas.map(f => f.facturaId)).toContain(a);
+    expect((await listar({ clienteId: c }, E2)).totalReal).toBe(0);
+    const ex = await listarAntiguedadParaExportar(E1, { clienteId: c }, CORTE);
+    if (!ex.ok) throw new Error(ex.error);
+    const wb = new ExcelJS.Workbook();
+    await wb.xlsx.load(await antiguedadAExcel(ex.filas, ex.totales, ex.totalesPorMoneda, ex.fechaCorte) as never);
+    const totalesExcel: unknown[][] = [];
+    wb.getWorksheet("Totales")!.eachRow(row => totalesExcel.push(row.values as unknown[]));
+    expect(totalesExcel.some(row => row.includes("Kuiqtrans") && row.includes("Sin moneda registrada") && row.includes("Pendiente de clasificación"))).toBe(true);
+    expect(totalesExcel.some(row => row.includes("Mónaco") && row.includes("USD") && row.includes(20))).toBe(true);
+  });
+
   it("filtro por tramo devuelve solo ese tramo y los totales respetan el filtro", async () => {
     const c = await nuevoCliente();
     await factura({ cliente: c, dias: 5, monto: "10.00" });
@@ -104,7 +132,7 @@ describe.skipIf(!port)("MIL-CXC-ANT-01 antigüedad de saldos CxC / MariaDB 11.8.
     await factura({ cliente: c, dias: 200, monto: "30.00" });
     const r = await listar({ clienteId: c, tramo: "31-60" });
     expect(r.filas.map((f) => f.saldoPendiente)).toEqual(["20.00"]);
-    expect(r.totalesPorMoneda).toEqual([{ moneda: "GTQ", facturas: 1, saldo: "20.00" }]);
+    expect(r.totalesPorMoneda).toEqual([{ entidadId: 1, entidad: "Kuiqtrans", moneda: "GTQ", facturas: 1, saldo: "20.00" }]);
   });
 
   it("pagos parciales y totales; centavos exactos con pago legado + cobro multifactura (sin duplicar)", async () => {
@@ -122,7 +150,7 @@ describe.skipIf(!port)("MIL-CXC-ANT-01 antigüedad de saldos CxC / MariaDB 11.8.
     expect(porId.get(a)).toMatchObject({ montoOriginal: "100.10", montoCobrado: "0.10", saldoPendiente: "100.00" });
     expect(porId.get(b)).toMatchObject({ montoOriginal: "0.30", montoCobrado: "0.10", saldoPendiente: "0.20" });
     expect(porId.has(pagada)).toBe(false); // totalmente pagada: fuera
-    expect(r.totalesPorMoneda).toEqual([{ moneda: "GTQ", facturas: 2, saldo: "100.20" }]);
+    expect(r.totalesPorMoneda).toEqual([{ entidadId: 1, entidad: "Kuiqtrans", moneda: "GTQ", facturas: 2, saldo: "100.20" }]);
     expect(suma(r.filas.map((f) => f.saldoPendiente))).toBe(r.totalesPorMoneda[0].saldo);
   });
 
@@ -134,7 +162,7 @@ describe.skipIf(!port)("MIL-CXC-ANT-01 antigüedad de saldos CxC / MariaDB 11.8.
     await pagoLegado(f, "2.50"); // sobrepago insertado a mano (el servicio lo impediría)
     const r = await listar({ clienteId: c });
     expect(r.filas.map((x) => x.facturaId)).toEqual([ok]);
-    expect(r.totalesPorMoneda).toEqual([{ moneda: "GTQ", facturas: 1, saldo: "5.00" }]);
+    expect(r.totalesPorMoneda).toEqual([{ entidadId: 1, entidad: "Kuiqtrans", moneda: "GTQ", facturas: 1, saldo: "5.00" }]);
   });
 
   it("cobro anulado deja de contar: el saldo se restaura; un cobro vigente sí reduce", async () => {
@@ -161,11 +189,11 @@ describe.skipIf(!port)("MIL-CXC-ANT-01 antigüedad de saldos CxC / MariaDB 11.8.
     await factura({ cliente: c, monto: "100.00", moneda: "USD", dias: 40 });
     await factura({ cliente: c, monto: "25.50", moneda: "USD", dias: 41 });
     const r = await listar({ clienteId: c });
-    expect(r.totalesPorMoneda).toEqual([{ moneda: "GTQ", facturas: 1, saldo: "100.00" }, { moneda: "USD", facturas: 2, saldo: "125.50" }]);
+    expect(r.totalesPorMoneda).toEqual([{ entidadId: 1, entidad: "Kuiqtrans", moneda: "GTQ", facturas: 1, saldo: "100.00" }, { entidadId: 1, entidad: "Kuiqtrans", moneda: "USD", facturas: 2, saldo: "125.50" }]);
     expect(r.totalesPorTramo.every((t) => ["GTQ", "USD"].includes(t.moneda))).toBe(true);
     const usd = await listar({ clienteId: c, moneda: "USD" });
     expect(usd.filas.every((f) => f.moneda === "USD")).toBe(true);
-    expect(usd.totalesPorMoneda).toEqual([{ moneda: "USD", facturas: 2, saldo: "125.50" }]);
+    expect(usd.totalesPorMoneda).toEqual([{ entidadId: 1, entidad: "Kuiqtrans", moneda: "USD", facturas: 2, saldo: "125.50" }]);
   });
 
   it("entidad: KT, MON y «Sin entidad» (NULL) se filtran por separado; entidad de OTRA empresa no devuelve nada", async () => {
@@ -193,6 +221,22 @@ describe.skipIf(!port)("MIL-CXC-ANT-01 antigüedad de saldos CxC / MariaDB 11.8.
     expect((await listar({ clienteId: c1 }, E2)).totalReal).toBe(0);
   });
 
+  it("el alcance fiscal limita filas, totales y exportación incluso con un filtro ajeno", async () => {
+    const c = await nuevoCliente();
+    const permitida = await factura({ cliente: c, entidad: KT, monto: "11.00" });
+    await factura({ cliente: c, entidad: MON, monto: "22.00", moneda: "USD" });
+    await factura({ cliente: c, entidad: null, monto: "33.00" });
+    const alcance = { clienteId: c, entidadesPermitidas: [KT] };
+    const lista = await listar(alcance);
+    expect(lista.filas.map(x => x.facturaId)).toEqual([permitida]);
+    expect(lista.totalesPorMoneda.map(x => x.entidadId)).toEqual([KT]);
+    const exportacion = await listarAntiguedadParaExportar(E1, alcance, CORTE);
+    if (!exportacion.ok) throw new Error(exportacion.error);
+    expect(exportacion.filas).toEqual(lista.filas);
+    expect((await listar({ ...alcance, entidad: MON })).totalReal).toBe(0);
+    expect((await listar({ ...alcance, entidadesPermitidas: [] })).totalReal).toBe(0);
+  });
+
   it("paginación: totalReal y totales no dependen de la página; las páginas suman exactamente el total", async () => {
     const c = await nuevoCliente();
     for (let i = 0; i < 23; i++) await factura({ cliente: c, monto: "10.01", dias: i * 5 });
@@ -200,7 +244,7 @@ describe.skipIf(!port)("MIL-CXC-ANT-01 antigüedad de saldos CxC / MariaDB 11.8.
     for (let p = 1; p <= 3; p++) paginas.push(await listarAntiguedadCxc(E1, { clienteId: c, page: p, pageSize: 10 }, CORTE));
     expect(paginas.map((p) => p.filas.length)).toEqual([10, 10, 3]);
     expect(new Set(paginas.map((p) => p.totalReal))).toEqual(new Set([23]));
-    expect(new Set(paginas.map((p) => JSON.stringify(p.totalesPorMoneda)))).toEqual(new Set([JSON.stringify([{ moneda: "GTQ", facturas: 23, saldo: "230.23" }])]));
+    expect(new Set(paginas.map((p) => JSON.stringify(p.totalesPorMoneda)))).toEqual(new Set([JSON.stringify([{ entidadId: 1, entidad: "Kuiqtrans", moneda: "GTQ", facturas: 23, saldo: "230.23" }])]));
     const ids = paginas.flatMap((p) => p.filas.map((f) => f.facturaId));
     expect(new Set(ids).size).toBe(23); // sin repetidos entre páginas
     expect(suma(paginas.flatMap((p) => p.filas.map((f) => f.saldoPendiente)))).toBe("230.23");
@@ -233,7 +277,7 @@ describe.skipIf(!port)("MIL-CXC-ANT-01 antigüedad de saldos CxC / MariaDB 11.8.
     const porId = new Map(r.filas.map((f) => [f.facturaId, f]));
     expect(porId.get(a)).toMatchObject({ montoOriginal: MAX, montoCobrado: "0.01", saldoPendiente: "999999999999.98" });
     expect(porId.get(b)).toMatchObject({ montoOriginal: MAX, montoCobrado: "0.00", saldoPendiente: MAX });
-    expect(r.totalesPorMoneda).toEqual([{ moneda: "GTQ", facturas: 2, saldo: "1999999999999.97" }]);
+    expect(r.totalesPorMoneda).toEqual([{ entidadId: 1, entidad: "Kuiqtrans", moneda: "GTQ", facturas: 2, saldo: "1999999999999.97" }]);
     const ex = await listarAntiguedadParaExportar(E1, { clienteId: c }, CORTE);
     if (!ex.ok) throw new Error(ex.error);
     const xlsx = await antiguedadAExcel(ex.filas, ex.totales, ex.totalesPorMoneda, ex.fechaCorte);
@@ -242,7 +286,7 @@ describe.skipIf(!port)("MIL-CXC-ANT-01 antigüedad de saldos CxC / MariaDB 11.8.
     const ws = wb.getWorksheet("Antigüedad")!;
     const saldos = [5, 6].map((n) => (ws.getRow(n).getCell(8).value as number).toFixed(2)).sort();
     expect(saldos).toEqual(["999999999999.98", MAX]);
-    expect((wb.getWorksheet("Totales")!.getRow(4).getCell(4).value as number).toFixed(2)).toBe("1999999999999.97");
+    expect((wb.getWorksheet("Totales")!.getRow(4).getCell(5).value as number).toFixed(2)).toBe("1999999999999.97");
   });
 
   it("corte conservado en la exportación: cambia solo los días/tramos, no el saldo (sigue siendo el actual)", async () => {

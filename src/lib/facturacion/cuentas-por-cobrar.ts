@@ -58,13 +58,20 @@ function joins(ctx: Ctx): string {
 
 const PAGADO = "COALESCE(pg.total_pagado, 0)";
 // Los anticipos liquidan la factura pero no son una nueva entrada de efectivo.
-const ANTICIPADO = process.env.MIL06_ESTADOS_LAB==='si' ? "COALESCE((SELECT SUM(aa.monto) FROM fact_anticipo_aplicacion_lab aa WHERE aa.empresa_id=f.empresa_id AND aa.entidad_id=f.entidad_id AND aa.factura_id=f.id AND aa.reversado_en IS NULL),0)" : '0';
+const ANTICIPADO = process.env.MIL06_ESTADOS_LAB==='si' ? "COALESCE((SELECT SUM(aa.monto) FROM fact_anticipo_aplicacion_lab aa WHERE aa.empresa_id=f.empresa_id AND aa.entidad_id=f.entidad_id AND aa.factura_id=f.id AND aa.moneda=f.moneda AND aa.reversado_en IS NULL),0)" : '0';
 const LIQUIDADO = `(${PAGADO} + ${ANTICIPADO})`;
 
 /** WHERE + parámetros (empresa primero). `pagosEmpresa` es el `?` de la subconsulta de pagos. */
 function dondeDe(f: FiltrosCxc, empresaId: number, ctx: Ctx): { where: string; params: SqlValue[] } {
   const w: string[] = ["f.empresa_id = ?"];
   const p: SqlValue[] = [empresaId];
+  if (f.entidadesPermitidas != null) {
+    if (!ctx.fact4 || !f.entidadesPermitidas.length) w.push("1 = 0");
+    else {
+      w.push(`f.entidad_id IN (${f.entidadesPermitidas.map(() => "?").join(",")})`);
+      p.push(...f.entidadesPermitidas);
+    }
+  }
 
   const adminPermitidos: EstadoAdminCxc[] = f.estadoAdmin ? [f.estadoAdmin] : ["Emitida", "Anulada"];
   if (f.vista === "cartera") {
@@ -165,13 +172,13 @@ const nombreEntidad = (id: number | null, nombre: unknown) =>
   id == null ? TEXTO_SIN_ENTIDAD : nombre != null && String(nombre).trim() ? String(nombre) : `Entidad #${id}`;
 
 type FilaSql = RowDataPacket & {
-  id: number; cliente_id: number; cliente: string; numero_factura: string | null; entidad_id?: number | null;
+  id: number; cliente_id: number; cliente: string; numero_factura: string | null; moneda: string | null; entidad_id?: number | null;
   entidad_nombre?: string | null; fecha_emision: string | null; monto_total: string; estado_admin: string;
   condicion_pago?: string | null; retencion_iva_pct?: number | null; retencion_iva_monto?: string | null;
   total_pagado: string; anticipo_aplicado: string; cantidad_pagos: number; ultima_fecha: string | null;
 };
 
-const COLUMNAS_BASE = `f.id, f.cliente_id, COALESCE(f.cliente_nombre_snapshot, c.nombre) AS cliente, f.numero_factura,
+const COLUMNAS_BASE = `f.id, f.cliente_id, COALESCE(f.cliente_nombre_snapshot, c.nombre) AS cliente, f.numero_factura, f.moneda,
        DATE_FORMAT(f.fecha_emision, '%Y-%m-%d') AS fecha_emision, f.monto_total, f.estado_admin,
        ${PAGADO} AS total_pagado, ${ANTICIPADO} AS anticipo_aplicado, COALESCE(pg.cantidad_pagos, 0) AS cantidad_pagos,
        DATE_FORMAT(pg.ultima_fecha, '%Y-%m-%d') AS ultima_fecha`;
@@ -258,6 +265,7 @@ function aFila(
     clienteId: Number(r.cliente_id),
     cliente: String(r.cliente),
     numeroFactura: r.numero_factura != null ? String(r.numero_factura) : null,
+    moneda: (r.moneda != null ? String(r.moneda).trim() : "") || null,
     entidadId,
     entidad: nombreEntidad(entidadId, r.entidad_nombre),
     fechaEmision: r.fecha_emision != null ? String(r.fecha_emision) : null,
@@ -310,15 +318,15 @@ async function consultaPrincipal(
 
 async function totalesPorEntidad(empresaId: number, f: FiltrosCxc, ctx: Ctx): Promise<{ total: number; porEntidad: TotalesPorEntidad[] }> {
   const { where, params } = dondeDe(f, empresaId, ctx);
-  const sql = `SELECT ${ctx.fact4 ? "f.entidad_id, MAX(e.nombre) AS entidad_nombre," : "NULL AS entidad_id, NULL AS entidad_nombre,"}
+  const sql = `SELECT ${ctx.fact4 ? "f.entidad_id, MAX(e.nombre) AS entidad_nombre," : "NULL AS entidad_id, NULL AS entidad_nombre,"} NULLIF(TRIM(f.moneda), '') AS moneda,
          COUNT(*) AS cantidad,
-         COALESCE(SUM(CASE WHEN f.estado_admin = 'Emitida' THEN f.monto_total ELSE 0 END), 0) AS monto_original,
-         COALESCE(SUM(CASE WHEN f.estado_admin = 'Emitida' THEN ${PAGADO} ELSE 0 END), 0) AS total_pagado,
-         COALESCE(SUM(CASE WHEN f.estado_admin = 'Emitida' AND f.monto_total > ${LIQUIDADO} THEN f.monto_total - ${LIQUIDADO} ELSE 0 END), 0) AS saldo
+         COALESCE(SUM(CASE WHEN NULLIF(TRIM(f.moneda), '') IS NOT NULL AND f.estado_admin = 'Emitida' THEN f.monto_total ELSE NULL END), 0) AS monto_original,
+         COALESCE(SUM(CASE WHEN NULLIF(TRIM(f.moneda), '') IS NOT NULL AND f.estado_admin = 'Emitida' THEN ${PAGADO} ELSE NULL END), 0) AS total_pagado,
+         COALESCE(SUM(CASE WHEN NULLIF(TRIM(f.moneda), '') IS NOT NULL AND f.estado_admin = 'Emitida' AND f.monto_total > ${LIQUIDADO} THEN f.monto_total - ${LIQUIDADO} ELSE NULL END), 0) AS saldo
        ${joins(ctx)}
       WHERE ${where}
-      GROUP BY ${ctx.fact4 ? "f.entidad_id" : "1"}
-      ORDER BY ${ctx.fact4 ? "f.entidad_id IS NULL, f.entidad_id" : "1"}`;
+      GROUP BY ${ctx.fact4 ? "f.entidad_id, " : ""}NULLIF(TRIM(f.moneda), '')
+      ORDER BY ${ctx.fact4 ? "f.entidad_id IS NULL, f.entidad_id, " : ""}NULLIF(TRIM(f.moneda), '')`;
   const rows = await query<RowDataPacket[]>(sql, conPagos(empresaId, params));
   let total = 0;
   const porEntidad: TotalesPorEntidad[] = (rows ?? []).map((r) => {
@@ -327,10 +335,11 @@ async function totalesPorEntidad(empresaId: number, f: FiltrosCxc, ctx: Ctx): Pr
     return {
       entidadId: id,
       entidad: nombreEntidad(id, r.entidad_nombre),
+      moneda: (r.moneda != null ? String(r.moneda).trim() : "") || null,
       cantidad: Number(r.cantidad),
-      montoOriginal: importe(r.monto_original),
-      totalPagado: importe(r.total_pagado),
-      saldoInformativo: importe(r.saldo),
+      montoOriginal: r.moneda == null ? null : importe(r.monto_original),
+      totalPagado: r.moneda == null ? null : importe(r.total_pagado),
+      saldoInformativo: r.moneda == null ? null : importe(r.saldo),
     };
   });
   return { total, porEntidad };
@@ -381,9 +390,9 @@ export async function listarParaExportar(
 // ─────────────────────────────────────── por cliente ───────────────────────────────────────
 
 const AGREGADOS_CLIENTE = `COUNT(*) AS cantidad,
-         COALESCE(SUM(CASE WHEN f.estado_admin = 'Emitida' THEN f.monto_total ELSE 0 END), 0) AS facturado,
-         COALESCE(SUM(CASE WHEN f.estado_admin = 'Emitida' THEN ${PAGADO} ELSE 0 END), 0) AS pagado,
-         COALESCE(SUM(CASE WHEN f.estado_admin = 'Emitida' AND f.monto_total > ${LIQUIDADO} THEN f.monto_total - ${LIQUIDADO} ELSE 0 END), 0) AS saldo,
+         COALESCE(SUM(CASE WHEN NULLIF(TRIM(f.moneda), '') IS NOT NULL AND f.estado_admin = 'Emitida' THEN f.monto_total ELSE NULL END), 0) AS facturado,
+         COALESCE(SUM(CASE WHEN NULLIF(TRIM(f.moneda), '') IS NOT NULL AND f.estado_admin = 'Emitida' THEN ${PAGADO} ELSE NULL END), 0) AS pagado,
+         COALESCE(SUM(CASE WHEN NULLIF(TRIM(f.moneda), '') IS NOT NULL AND f.estado_admin = 'Emitida' AND f.monto_total > ${LIQUIDADO} THEN f.monto_total - ${LIQUIDADO} ELSE NULL END), 0) AS saldo,
          COALESCE(SUM(CASE WHEN f.estado_admin = 'Emitida' AND f.monto_total > ${LIQUIDADO} THEN 1 ELSE 0 END), 0) AS abiertas,
          COALESCE(SUM(CASE WHEN f.estado_admin = 'Emitida' AND ${LIQUIDADO} >= f.monto_total THEN 1 ELSE 0 END), 0) AS pagadas,
          COALESCE(SUM(CASE WHEN f.estado_admin = 'Anulada' THEN 1 ELSE 0 END), 0) AS anuladas`;
@@ -395,6 +404,7 @@ export async function resumenCliente(
   empresaId: number,
   clienteId: number,
   entidad?: FiltrosCxc["entidad"],
+  entidadesPermitidas?: readonly number[],
 ): Promise<ResumenClienteCxc | null> {
   const ctx = await contexto();
   const [c] = (await query<RowDataPacket[]>(
@@ -402,15 +412,16 @@ export async function resumenCliente(
     [empresaId, clienteId],
   )) ?? [];
   if (!c) return null;
-  const { where, params } = dondeDe({ ...base(), clienteId, entidad }, empresaId, ctx);
+  const { where, params } = dondeDe({ ...base(), clienteId, entidad, entidadesPermitidas }, empresaId, ctx);
   const rows = await query<RowDataPacket[]>(
-    `SELECT ${ctx.fact4 ? "f.entidad_id, MAX(e.nombre) AS entidad_nombre," : "NULL AS entidad_id, NULL AS entidad_nombre,"} ${AGREGADOS_CLIENTE}
+    `SELECT ${ctx.fact4 ? "f.entidad_id, MAX(e.nombre) AS entidad_nombre," : "NULL AS entidad_id, NULL AS entidad_nombre,"} NULLIF(TRIM(f.moneda), '') AS moneda, ${AGREGADOS_CLIENTE}
        ${joins(ctx)}
       WHERE ${where}
-      GROUP BY ${ctx.fact4 ? "f.entidad_id" : "1"}
-      ORDER BY ${ctx.fact4 ? "f.entidad_id IS NULL, f.entidad_id" : "1"}`,
+      GROUP BY ${ctx.fact4 ? "f.entidad_id, " : ""}NULLIF(TRIM(f.moneda), '')
+      ORDER BY ${ctx.fact4 ? "f.entidad_id IS NULL, f.entidad_id, " : ""}NULLIF(TRIM(f.moneda), '')`,
     conPagos(empresaId, params),
   );
+  if (entidadesPermitidas != null && !rows?.length) return null;
   return {
     clienteId: Number(c.id),
     cliente: String(c.razon_social ?? c.nombre),
@@ -420,9 +431,10 @@ export async function resumenCliente(
       return {
         entidadId: id,
         entidad: nombreEntidad(id, r.entidad_nombre),
-        totalFacturadoRegistrado: importe(r.facturado),
-        totalPagadoRegistrado: importe(r.pagado),
-        saldoInformativoAbierto: importe(r.saldo),
+        moneda: (r.moneda != null ? String(r.moneda).trim() : "") || null,
+        totalFacturadoRegistrado: r.moneda == null ? null : importe(r.facturado),
+        totalPagadoRegistrado: r.moneda == null ? null : importe(r.pagado),
+        saldoInformativoAbierto: r.moneda == null ? null : importe(r.saldo),
         cantidadFacturas: Number(r.cantidad),
         abiertas: Number(r.abiertas),
         pagadas: Number(r.pagadas),
@@ -436,19 +448,19 @@ export async function resumenCliente(
 /** Índice de clientes (una fila por cliente × entidad), ordenado por saldo informativo abierto. */
 export async function listarClientesCxc(
   empresaId: number,
-  filtros: Pick<FiltrosCxc, "entidad" | "textoCliente" | "page" | "pageSize">,
+  filtros: Pick<FiltrosCxc, "entidad" | "textoCliente" | "page" | "pageSize" | "entidadesPermitidas">,
 ): Promise<{ filas: FilaClienteCxc[]; totalReal: number; page: number; pageSize: number; rotulo: typeof ROTULO_SALDO_INFORMATIVO }> {
   const { page, pageSize, offset } = paginacionEfectiva(filtros);
   const ctx = await contexto();
-  const { where, params } = dondeDe({ ...base(), entidad: filtros.entidad, textoCliente: filtros.textoCliente }, empresaId, ctx);
-  const grupo = ctx.fact4 ? "f.cliente_id, f.entidad_id" : "f.cliente_id";
+  const { where, params } = dondeDe({ ...base(), entidad: filtros.entidad, textoCliente: filtros.textoCliente, entidadesPermitidas: filtros.entidadesPermitidas }, empresaId, ctx);
+  const grupo = ctx.fact4 ? "f.cliente_id, f.entidad_id, NULLIF(TRIM(f.moneda), '')" : "f.cliente_id, NULLIF(TRIM(f.moneda), '')";
   const [conteo] = (await query<RowDataPacket[]>(
     `SELECT COUNT(*) AS total FROM (SELECT 1 ${joins(ctx)} WHERE ${where} GROUP BY ${grupo}) g`,
     conPagos(empresaId, params),
   )) ?? [];
   const rows = await query<RowDataPacket[]>(
     `SELECT f.cliente_id, MAX(COALESCE(f.cliente_nombre_snapshot, c.nombre)) AS cliente,
-            ${ctx.fact4 ? "f.entidad_id, MAX(e.nombre) AS entidad_nombre," : "NULL AS entidad_id, NULL AS entidad_nombre,"} ${AGREGADOS_CLIENTE}
+            ${ctx.fact4 ? "f.entidad_id, MAX(e.nombre) AS entidad_nombre," : "NULL AS entidad_id, NULL AS entidad_nombre,"} NULLIF(TRIM(f.moneda), '') AS moneda, ${AGREGADOS_CLIENTE}
        ${joins(ctx)}
       WHERE ${where}
       GROUP BY ${grupo}
@@ -464,13 +476,14 @@ export async function listarClientesCxc(
         cliente: String(r.cliente),
         entidadId: id,
         entidad: nombreEntidad(id, r.entidad_nombre),
+        moneda: (r.moneda != null ? String(r.moneda).trim() : "") || null,
         cantidadFacturas: Number(r.cantidad),
         abiertas: Number(r.abiertas),
         pagadas: Number(r.pagadas),
         anuladas: Number(r.anuladas),
-        totalFacturadoRegistrado: importe(r.facturado),
-        totalPagadoRegistrado: importe(r.pagado),
-        saldoInformativoAbierto: importe(r.saldo),
+        totalFacturadoRegistrado: r.moneda == null ? null : importe(r.facturado),
+        totalPagadoRegistrado: r.moneda == null ? null : importe(r.pagado),
+        saldoInformativoAbierto: r.moneda == null ? null : importe(r.saldo),
       };
     }),
     totalReal: Number(conteo?.total ?? 0),
@@ -480,19 +493,26 @@ export async function listarClientesCxc(
   };
 }
 
-export type PagoClienteFila = PagoResumen & { facturaId: number; numeroFactura: string | null; entidad: string };
-export type ConfirmacionClienteFila = ConfirmacionBancariaResumen & { facturaId: number; numeroFactura: string | null; entidad: string };
+export type PagoClienteFila = PagoResumen & { facturaId: number; numeroFactura: string | null; entidad: string; moneda: string | null };
+export type ConfirmacionClienteFila = ConfirmacionBancariaResumen & { facturaId: number; numeroFactura: string | null; entidad: string; moneda: string | null };
+
+function limitarEntidades(w: string[], params: SqlValue[], ctx: Ctx, ids?: readonly number[]) {
+  if (ids == null) return;
+  if (!ctx.fact4 || !ids.length) w.push("1 = 0");
+  else { w.push(`f.entidad_id IN (${ids.map(() => "?").join(",")})`); params.push(...ids); }
+}
 
 /** Pagos de las facturas del cliente (paginado, acotado por empresa y entidad opcional). */
 export async function listarPagosCliente(
   empresaId: number,
   clienteId: number,
-  opciones: { entidad?: FiltrosCxc["entidad"]; page?: number; pageSize?: number } = {},
+  opciones: { entidad?: FiltrosCxc["entidad"]; entidadesPermitidas?: readonly number[]; page?: number; pageSize?: number } = {},
 ): Promise<{ filas: PagoClienteFila[]; totalReal: number; page: number; pageSize: number }> {
   const { page, pageSize, offset } = paginacionEfectiva(opciones);
   const ctx = await contexto();
   const w = ["p.empresa_id = ?", "f.cliente_id = ?"];
   const params: SqlValue[] = [empresaId, clienteId];
+  limitarEntidades(w, params, ctx, opciones.entidadesPermitidas);
   if (opciones.entidad === "sin") w.push(ctx.fact4 ? "f.entidad_id IS NULL" : "1 = 1");
   else if (typeof opciones.entidad === "number") {
     w.push(ctx.fact4 ? "f.entidad_id = ?" : "1 = 0");
@@ -504,7 +524,7 @@ export async function listarPagosCliente(
       WHERE ${w.join(" AND ")}`;
   const [conteo] = (await query<RowDataPacket[]>(`SELECT COUNT(*) AS total ${desde}`, params)) ?? [];
   const rows = await query<RowDataPacket[]>(
-    `SELECT p.id, p.factura_id, f.numero_factura, ${ctx.fact4 ? "f.entidad_id, e.nombre AS entidad_nombre," : "NULL AS entidad_id, NULL AS entidad_nombre,"}
+    `SELECT p.id, p.factura_id, f.numero_factura, f.moneda, ${ctx.fact4 ? "f.entidad_id, e.nombre AS entidad_nombre," : "NULL AS entidad_id, NULL AS entidad_nombre,"}
             DATE_FORMAT(p.fecha_pago, '%Y-%m-%d') AS fecha_pago, p.monto, p.referencia, p.medio_pago
        ${desde}
       ORDER BY p.fecha_pago DESC, p.id DESC
@@ -516,6 +536,7 @@ export async function listarPagosCliente(
       id: Number(r.id),
       facturaId: Number(r.factura_id),
       numeroFactura: r.numero_factura != null ? String(r.numero_factura) : null,
+      moneda: (r.moneda != null ? String(r.moneda).trim() : "") || null,
       entidad: nombreEntidad(r.entidad_id != null ? Number(r.entidad_id) : null, r.entidad_nombre),
       fechaPago: String(r.fecha_pago),
       monto: importe(r.monto),
@@ -532,12 +553,13 @@ export async function listarPagosCliente(
 export async function listarConfirmacionesCliente(
   empresaId: number,
   clienteId: number,
-  opciones: { entidad?: FiltrosCxc["entidad"]; page?: number; pageSize?: number } = {},
+  opciones: { entidad?: FiltrosCxc["entidad"]; entidadesPermitidas?: readonly number[]; page?: number; pageSize?: number } = {},
 ): Promise<{ filas: ConfirmacionClienteFila[]; totalReal: number; page: number; pageSize: number }> {
   const { page, pageSize, offset } = paginacionEfectiva(opciones);
   const ctx = await contexto();
   const w = ["p.empresa_id = ?", "f.cliente_id = ?"];
   const params: SqlValue[] = [empresaId, clienteId];
+  limitarEntidades(w, params, ctx, opciones.entidadesPermitidas);
   if (opciones.entidad === "sin") w.push(ctx.fact4 ? "f.entidad_id IS NULL" : "1 = 1");
   else if (typeof opciones.entidad === "number") {
     w.push(ctx.fact4 ? "f.entidad_id = ?" : "1 = 0");
@@ -551,7 +573,7 @@ export async function listarConfirmacionesCliente(
         WHERE ${w.join(" AND ")}`;
     const [conteo] = (await query<RowDataPacket[]>(`SELECT COUNT(*) AS total ${desde}`, params)) ?? [];
     const rows = await query<RowDataPacket[]>(
-      `SELECT p.id, p.factura_id, f.numero_factura, ${ctx.fact4 ? "f.entidad_id, e.nombre AS entidad_nombre," : "NULL AS entidad_id, NULL AS entidad_nombre,"}
+      `SELECT p.id, p.factura_id, f.numero_factura, f.moneda, ${ctx.fact4 ? "f.entidad_id, e.nombre AS entidad_nombre," : "NULL AS entidad_id, NULL AS entidad_nombre,"}
               p.estado, p.monto, DATE_FORMAT(p.fecha_acreditacion, '%Y-%m-%d') AS fecha_acreditacion, p.referencia, b.banco, b.alias
          ${desde}
         ORDER BY p.fecha_acreditacion DESC, p.id DESC
@@ -563,6 +585,7 @@ export async function listarConfirmacionesCliente(
         id: Number(r.id),
         facturaId: Number(r.factura_id),
         numeroFactura: r.numero_factura != null ? String(r.numero_factura) : null,
+        moneda: (r.moneda != null ? String(r.moneda).trim() : "") || null,
         entidad: nombreEntidad(r.entidad_id != null ? Number(r.entidad_id) : null, r.entidad_nombre),
         estado: String(r.estado) === "ANULADA" ? ("ANULADA" as const) : ("CONFIRMADA" as const),
         monto: importe(r.monto),

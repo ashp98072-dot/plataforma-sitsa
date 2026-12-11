@@ -1,4 +1,5 @@
 import { randomUUID } from "crypto";
+import { readFileSync } from "node:fs";
 import mysql, { type Pool, type RowDataPacket } from "mysql2/promise";
 import { SQL_TABLAS_COBROS_MINIMAS } from "@/lib/facturacion/cobros-test-util";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
@@ -45,10 +46,14 @@ describe.skipIf(!port)("Contabilidad → CxC / MariaDB 11.8.9 SOLO LOCAL", () =>
       await c.query(`CREATE DATABASE ${database} CHARACTER SET utf8mb4 COLLATE utf8mb4_uca1400_ai_ci`);
       await c.query(`USE ${database}`);
       await c.query(`
+        CREATE TABLE empresas(id INT PRIMARY KEY) ENGINE=InnoDB;
+        CREATE TABLE usuarios(id INT PRIMARY KEY, activo TINYINT NOT NULL) ENGINE=InnoDB;
+        CREATE TABLE usuario_empresa(empresa_id INT NOT NULL, usuario_id INT NOT NULL, PRIMARY KEY(empresa_id,usuario_id)) ENGINE=InnoDB;
+        INSERT INTO empresas VALUES (7),(8); INSERT INTO usuarios VALUES (91,1); INSERT INTO usuario_empresa VALUES (7,91),(8,91);
         CREATE TABLE clientes(id INT PRIMARY KEY, empresa_id INT NOT NULL, nombre VARCHAR(200) NOT NULL, razon_social VARCHAR(250) NULL, nit VARCHAR(40) NULL) ENGINE=InnoDB;
-        CREATE TABLE cont_entidades(id INT PRIMARY KEY, empresa_id INT NOT NULL, codigo VARCHAR(20) NOT NULL, nombre VARCHAR(200) NOT NULL, activa TINYINT(1) NOT NULL DEFAULT 1) ENGINE=InnoDB;
+        CREATE TABLE cont_entidades(id INT PRIMARY KEY, empresa_id INT NOT NULL, codigo VARCHAR(20) NOT NULL, nombre VARCHAR(200) NOT NULL, activa TINYINT(1) NOT NULL DEFAULT 1, UNIQUE KEY(empresa_id,id)) ENGINE=InnoDB;
         CREATE TABLE fact_facturas(id INT PRIMARY KEY, empresa_id INT NOT NULL, cliente_id INT NOT NULL, numero_factura VARCHAR(60) NULL,
-          fecha_emision DATE NULL, monto_total DECIMAL(14,2) NOT NULL DEFAULT 0, estado_admin ENUM('Borrador','Emitida','Anulada') NOT NULL DEFAULT 'Borrador',
+          fecha_emision DATE NULL, moneda VARCHAR(3) NULL DEFAULT 'GTQ', monto_total DECIMAL(14,2) NOT NULL DEFAULT 0, estado_admin ENUM('Borrador','Emitida','Anulada') NOT NULL DEFAULT 'Borrador',
           cliente_nombre_snapshot VARCHAR(250) NULL, entidad_id INT NULL, condicion_pago VARCHAR(10) NULL,
           retencion_iva_pct TINYINT UNSIGNED NOT NULL DEFAULT 0, retencion_iva_monto DECIMAL(14,2) NOT NULL DEFAULT 0, KEY idx_f_emp (empresa_id, estado_admin)) ENGINE=InnoDB;
         CREATE TABLE fact_pagos(id INT AUTO_INCREMENT PRIMARY KEY, empresa_id INT NOT NULL, factura_id INT NOT NULL, fecha_pago DATE NOT NULL,
@@ -64,6 +69,8 @@ describe.skipIf(!port)("Contabilidad → CxC / MariaDB 11.8.9 SOLO LOCAL", () =>
         INSERT INTO clientes VALUES (1, 7, 'Cliente Alfa', 'Alfa, S.A.', '1111111'), (2, 7, 'Cliente Beta', NULL, '2222222'), (9, 8, 'Cliente Otro', NULL, '9999999');
         INSERT INTO cont_entidades VALUES (1, 7, 'KT', 'KuiqTrans', 1), (2, 7, 'MON', 'Logiservicios Monaco', 1), (3, 8, 'OTR', 'Otra empresa', 1), (4, 7, 'OFF', 'Inactiva', 0);
       `);
+      for (const f of ['migrate-2026-12-fiscal-fuente-preparada','migrate-2026-12-fiscal-version-asignacion','migrate-2026-12-fiscal-permisos-b1']) await c.query(readFileSync(`sql/${f}.sql`, 'utf8'));
+      await c.query(`INSERT INTO cont_fiscal_asignaciones(empresa_id,entidad_id,usuario_id,vigente,actualizado_por,puede_consultar,puede_gestionar) VALUES (7,1,91,1,91,1,1),(7,2,91,1,91,1,1),(8,3,91,1,91,1,1)`);
     } finally { await c.end(); }
     holder.pool = mysql.createPool({ host: "127.0.0.1", port, user: "root", password: "", database, connectionLimit: 8 });
     // F1 KT sin cobros · F2 KT parcial (400) · F3 MON pagada · F4 KT anulada · F5 histórica sin entidad · F6 borrador · F7 KT · F8 otra empresa
@@ -161,7 +168,7 @@ describe.skipIf(!port)("Contabilidad → CxC / MariaDB 11.8.9 SOLO LOCAL", () =>
       for (const id of [3, 5, 8, 999]) expect(await cobro(id, 1), String(id)).toMatchObject({ ok: false, status: 404 });
       expect(await cobro(3, 1, MON)).toMatchObject({ ok: false, status: 409 }); // en SU libro existe, pero ya está pagada
       expect(await cobro(6, 1)).toMatchObject({ ok: false, status: 409 }); // borrador: no cobrable
-      await expect(cobro(8, 1, ENT_OTRA)).rejects.toMatchObject({ status: 404 }); // entidad de otra empresa para esta sesión
+      expect(await cobro(8, 1, ENT_OTRA)).toMatchObject({ ok: false, status: 403 }); // entidad de otra empresa para esta sesión
       expect(await cobro(8, 1, ENT_OTRA, { ...actor, empresaId: OTRA })).toMatchObject({ ok: true }); // la otra empresa sí cobra lo suyo
       expect((await sql("SELECT COUNT(*) n FROM fact_pagos"))[0].n).toBe(Number(antes) + 1);
       expect((await sql("SELECT COUNT(*) n FROM fact_pagos WHERE factura_id IN (3,5,6)"))[0].n).toBe(2); // solo los 2 cobros originales de F3
@@ -204,5 +211,55 @@ describe.skipIf(!port)("Contabilidad → CxC / MariaDB 11.8.9 SOLO LOCAL", () =>
     expect(await sql("SELECT COUNT(*) n FROM cont_cxc")).toEqual([{ n: 2 }]);
     expect(await huellaLegado()).toContain("5555"); // la cifra del legado (saldo 5555) nunca afectó el saldo real
     expect((await fila(KT, 1)).montoOriginal).toBe("1000.00");
+  });
+  it("separa documentos y cobros GTQ y USD en el mismo libro y no expone un total mixto", async () => {
+    await factura({ id: 90, cliente: 1, numero: "USD-90", monto: "100.00" });
+    await holder.pool!.execute("UPDATE fact_facturas SET moneda='USD' WHERE id=90 AND empresa_id=?", [E]);
+    await pagoDirecto(90, "25.00", "2026-10-05");
+    const documentos = await docs(KT);
+    expect(documentos.filas.find(f => f.facturaId === 90)).toMatchObject({ moneda: "USD", saldoInformativo: "75.00" });
+    expect(documentos.porEntidad.find(t => t.moneda === "USD")).toMatchObject({ montoOriginal: "100.00", totalPagado: "25.00", saldoInformativo: "75.00" });
+    expect(documentos.porEntidad.some(t => t.moneda === "GTQ")).toBe(true);
+    const primera = await docs(KT, { page: 1, pageSize: 1 });
+    const segunda = await docs(KT, { page: 2, pageSize: 1 });
+    expect(primera.porEntidad).toEqual(segunda.porEntidad);
+    expect(primera.totalReal).toBe(segunda.totalReal);
+    const filtro = await docs(KT, { numeroFactura: "USD-90" });
+    expect(filtro.porEntidad).toHaveLength(1);
+    expect(filtro.porEntidad[0]).toMatchObject({ moneda: "USD", saldoInformativo: "75.00" });
+    const cobros = await listarCobrosCxc(E, KT);
+    expect(cobros.totalCobrado).toBeNull();
+    expect(cobros.totalesPorMoneda).toContainEqual({ moneda: "USD", total: "25.00" });
+    expect(cobros.cobros.find(c => c.facturaId === 90)).toMatchObject({ moneda: "USD", monto: "25.00" });
+    expect((await listarCobrosCxc(OTRA, ENT_OTRA)).cobros.some(c => c.facturaId === 90)).toBe(false);
+  });
+  it("documento histórico sin moneda no se incorpora a GTQ ni USD", async () => {
+    await factura({ id: 91, cliente: 1, numero: "SIN-MONEDA-91", monto: "10.00" });
+    await holder.pool!.execute("UPDATE fact_facturas SET moneda=NULL WHERE id=91 AND empresa_id=?", [E]);
+    await factura({ id: 92, cliente: 1, numero: "SIN-MONEDA-92", monto: "5.00" });
+    await holder.pool!.execute("UPDATE fact_facturas SET moneda='' WHERE id=92 AND empresa_id=?", [E]);
+    const documentos = await docs(KT);
+    expect(documentos.filas.find(f => f.facturaId === 91)).toMatchObject({ moneda: null, saldoInformativo: "10.00" });
+    expect(documentos.porEntidad.filter(t => t.moneda === null)).toHaveLength(1);
+    expect(documentos.porEntidad.find(t => t.moneda === null)).toMatchObject({ cantidad: 2, montoOriginal: null, totalPagado: null, saldoInformativo: null });
+    await pagoDirecto(91, "2.00", "2026-10-05");
+    await pagoDirecto(92, "3.00", "2026-10-05");
+    const cobros = await listarCobrosCxc(E, KT, { numeroFactura: "SIN-MONEDA" });
+    expect(cobros.cobrosSinMoneda).toBe(2);
+    expect(cobros.totalesPorMoneda).toEqual([]);
+    expect(cobros.totalCobrado).toBeNull();
+    expect(cobros.cobros.map(c => c.monto).sort()).toEqual(["2.00", "3.00"]);
+    expect((await cobro(91, 1)).ok).toBe(false);
+  });
+  it("la revocación de gestión bloquea el pago individual sin escribir", async () => {
+    await factura({ id: 93, cliente: 1, numero: "REVOCADA-93", monto: "10.00" });
+    await holder.pool!.execute('UPDATE cont_fiscal_asignaciones SET puede_gestionar=0 WHERE empresa_id=? AND entidad_id=? AND usuario_id=?', [E, KT, actor.usuarioId]);
+    try {
+      expect(await cobro(93, 1)).toMatchObject({ ok: false, status: 403 });
+      expect(await cobro(9999, 1)).toMatchObject({ ok: false, status: 403 });
+      expect((await sql('SELECT COUNT(*) n FROM fact_pagos WHERE factura_id=93'))[0].n).toBe(0);
+    } finally {
+      await holder.pool!.execute('UPDATE cont_fiscal_asignaciones SET puede_gestionar=1 WHERE empresa_id=? AND entidad_id=? AND usuario_id=?', [E, KT, actor.usuarioId]);
+    }
   });
 });

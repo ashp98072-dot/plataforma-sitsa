@@ -97,7 +97,7 @@ export function AntiguedadCxc({ slug }: { slug: string }) {
       setExportando(false);
     }
   }, [base, lista, params]);
-  const monedas = useMemo(() => [...new Set((lista?.totalesPorMoneda ?? []).map((t) => t.moneda))], [lista]);
+  const grupos = useMemo(() => lista?.totalesPorMoneda ?? [], [lista]);
 
   return (
     <div className="space-y-3" data-testid="cxc-antiguedad">
@@ -142,11 +142,11 @@ export function AntiguedadCxc({ slug }: { slug: string }) {
       {lista ? (
         <>
           <section className="space-y-2" aria-label="Totales por tramo y moneda">
-            {monedas.length === 0 ? <p className="text-sm text-[var(--muted)]">Sin facturas con saldo pendiente para este filtro.</p> : null}
-            {monedas.map((m) => (
-              <div key={m} className="overflow-x-auto rounded-xl border border-[var(--border)] bg-[var(--card)]">
-                <table className="w-full text-sm" data-testid={`cxc-antiguedad-totales-${m}`}>
-                  <caption className="px-2 py-1 text-left text-xs text-[var(--muted)]">Moneda {m}</caption>
+            {grupos.length === 0 ? <p className="text-sm text-[var(--muted)]">Sin facturas con saldo pendiente para este filtro.</p> : null}
+            {grupos.map((g) => (
+              <div key={`${g.entidadId ?? "sin"}-${g.moneda}`} className="overflow-x-auto rounded-xl border border-[var(--border)] bg-[var(--card)]">
+                <table className="w-full text-sm" data-testid={`cxc-antiguedad-totales-${g.moneda}`}>
+                  <caption className="px-2 py-1 text-left text-xs text-[var(--muted)]">{g.entidad} · {g.moneda}{g.saldo == null ? ` · ${g.facturas} documento(s) pendientes de clasificación; importes excluidos` : ""}</caption>
                   <thead>
                     <tr className="text-left text-xs text-[var(--muted)]">
                       {TRAMOS_ANTIGUEDAD.map((t) => <th key={t} className="px-2 py-1.5">{ETIQUETA_TRAMO[t]}</th>)}
@@ -156,10 +156,10 @@ export function AntiguedadCxc({ slug }: { slug: string }) {
                   <tbody>
                     <tr>
                       {TRAMOS_ANTIGUEDAD.map((t) => {
-                        const x = lista.totalesPorTramo.find((z) => z.moneda === m && z.tramo === t);
-                        return <td key={t} className="px-2 py-1.5">{x ? monto(m, x.saldo) : "—"}{x ? <span className="text-xs text-[var(--muted)]"> ({x.facturas})</span> : null}</td>;
+                        const x = lista.totalesPorTramo.find((z) => z.entidadId === g.entidadId && z.moneda === g.moneda && z.tramo === t);
+                        return <td key={t} className="px-2 py-1.5">{x?.saldo != null ? monto(g.moneda, x.saldo) : "—"}{x ? <span className="text-xs text-[var(--muted)]"> ({x.facturas})</span> : null}</td>;
                       })}
-                      <td className="px-2 py-1.5 font-medium">{monto(m, lista.totalesPorMoneda.find((z) => z.moneda === m)?.saldo ?? "0.00")}</td>
+                      <td className="px-2 py-1.5 font-medium">{g.saldo == null ? "—" : monto(g.moneda, g.saldo)}</td>
                     </tr>
                   </tbody>
                 </table>

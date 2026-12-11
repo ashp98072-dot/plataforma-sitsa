@@ -41,6 +41,8 @@ export type AlcanceHistorial = (typeof ALCANCES_HISTORIAL)[number];
 export type FiltroEntidad = number | "sin";
 
 export type FiltrosCxc = {
+  /** Alcance fiscal calculado en el servidor, nunca suministrado por la petición. */
+  entidadesPermitidas?: readonly number[];
   vista: VistaCxc;
   alcance?: AlcanceHistorial;
   clienteId?: number;
@@ -164,6 +166,7 @@ export type ConfirmacionBancariaResumen = {
 export type PagoResumen = { id: number; fechaPago: string; monto: string; referencia: string | null; medioPago: string | null };
 
 export type FilaCxc = {
+  moneda: string | null;
   anticipoAplicado?: string;
   facturaId: number;
   clienteId: number;
@@ -198,12 +201,13 @@ export type FilaCxc = {
 };
 
 export type TotalesPorEntidad = {
+  moneda: string | null;
   entidadId: number | null;
   entidad: string;
   cantidad: number;
-  montoOriginal: string;
-  totalPagado: string;
-  saldoInformativo: string;
+  montoOriginal: string | null;
+  totalPagado: string | null;
+  saldoInformativo: string | null;
 };
 
 export type RespuestaListaCxc = {
@@ -211,7 +215,7 @@ export type RespuestaListaCxc = {
   totalReal: number;
   page: number;
   pageSize: number;
-  /** Totales SEPARADOS por entidad: KT y Mónaco no se mezclan. */
+  /** Una fila por entidad y moneda; una entidad puede aparecer varias veces. null significa moneda no registrada. */
   porEntidad: TotalesPorEntidad[];
   rotulo: typeof ROTULO_SALDO_INFORMATIVO;
 };
@@ -220,13 +224,14 @@ export type ResumenClienteCxc = {
   clienteId: number;
   cliente: string;
   nit: string | null;
-  /** Una fila por entidad: nunca se suman entidades distintas. */
+  /** Una fila por entidad y moneda; no se suman entidades ni monedas distintas. */
   porEntidad: {
+    moneda: string | null;
     entidadId: number | null;
     entidad: string;
-    totalFacturadoRegistrado: string;
-    totalPagadoRegistrado: string;
-    saldoInformativoAbierto: string;
+    totalFacturadoRegistrado: string | null;
+    totalPagadoRegistrado: string | null;
+    saldoInformativoAbierto: string | null;
     cantidadFacturas: number;
     abiertas: number;
     pagadas: number;
@@ -236,6 +241,7 @@ export type ResumenClienteCxc = {
 };
 
 export type FilaClienteCxc = {
+  moneda: string | null;
   clienteId: number;
   cliente: string;
   entidadId: number | null;
@@ -244,9 +250,9 @@ export type FilaClienteCxc = {
   abiertas: number;
   pagadas: number;
   anuladas: number;
-  totalFacturadoRegistrado: string;
-  totalPagadoRegistrado: string;
-  saldoInformativoAbierto: string;
+  totalFacturadoRegistrado: string | null;
+  totalPagadoRegistrado: string | null;
+  saldoInformativoAbierto: string | null;
 };
 
 export const COLUMNAS_EXPORTACION = [
@@ -263,6 +269,7 @@ export const COLUMNAS_EXPORTACION = [
   "Neto esperado",
   "Último pago",
   "Referencia",
+  "Moneda",
 ] as const;
 
 /** Una fila exportable, en el orden de `COLUMNAS_EXPORTACION`. */
@@ -281,5 +288,6 @@ export function filaExportacion(f: FilaCxc): string[] {
     f.netoEsperado ?? "—",
     f.ultimaFechaPago ?? "—",
     f.ultimaReferenciaPago ?? f.confirmacionBancaria.ultima?.referencia ?? "—",
+    f.moneda ?? "Sin moneda registrada",
   ];
 }

@@ -69,6 +69,13 @@ function exprs(corteSql: string) {
 function condiciones(empresaId: number, f: FiltrosAntiguedad, tramoSql: string) {
   const w = ["f.empresa_id = ?", "f.estado_admin = 'Emitida'", "f.fecha_emision IS NOT NULL", `f.monto_total > ${COBRADO} + ${anticipado()}`];
   const p: SqlValue[] = [empresaId];
+  if (f.entidadesPermitidas != null) {
+    if (!f.entidadesPermitidas.length) w.push("1 = 0");
+    else {
+      w.push(`f.entidad_id IN (${f.entidadesPermitidas.map(() => "?").join(",")})`);
+      p.push(...f.entidadesPermitidas);
+    }
+  }
   if (f.clienteId) { w.push("f.cliente_id = ?"); p.push(f.clienteId); }
   if (f.entidad === "sin") w.push("f.entidad_id IS NULL");
   else if (typeof f.entidad === "number") { w.push("f.entidad_id = ?"); p.push(f.entidad); }
@@ -118,8 +125,9 @@ async function consultar(empresaId: number, filtros: FiltrosAntiguedad, corte: s
         [...params, limite.limit, limite.offset],
       );
       const [tot] = await c.query<RowDataPacket[]>(
-        `SELECT f.moneda AS moneda, ${tramo} AS tramo, COUNT(*) AS facturas, SUM(f.monto_total - ${COBRADO} - ${anticipado()}) AS saldo
-           ${FROM} WHERE ${where} GROUP BY f.moneda, ${tramo} ORDER BY f.moneda ASC`,
+        `SELECT f.entidad_id, MAX(e.nombre) AS entidad_nombre, NULLIF(TRIM(f.moneda), '') AS moneda, ${tramo} AS tramo, COUNT(*) AS facturas,
+                SUM(CASE WHEN NULLIF(TRIM(f.moneda), '') IS NOT NULL THEN f.monto_total - ${COBRADO} - ${anticipado()} END) AS saldo
+           ${FROM} WHERE ${where} GROUP BY f.entidad_id, NULLIF(TRIM(f.moneda), ''), ${tramo} ORDER BY f.entidad_id, moneda ASC`,
         params,
       );
       return { filas, tot };
@@ -146,7 +154,7 @@ function aFila(r: FilaSql): FilaAntiguedad {
     montoCobrado: importe(r.cobrado),
     anticipoAplicado: importe(r.anticipado),
     saldoPendiente: saldoExacto(r.monto_total, new Decimal(importe(r.cobrado)).plus(importe(r.anticipado)).toFixed(2)),
-    moneda: String(r.moneda),
+    moneda: (r.moneda != null ? String(r.moneda).trim() : "") || "Sin moneda registrada",
     entidadId,
     entidad: nombreEntidadAnt(entidadId, r.entidad_nombre),
     tramo: String(r.tramo) as TramoAntiguedad,
@@ -154,16 +162,17 @@ function aFila(r: FilaSql): FilaAntiguedad {
 }
 
 function totales(tot: RowDataPacket[]) {
-  const porTramo: TotalAntiguedad[] = tot.map((t) => ({ moneda: String(t.moneda), tramo: String(t.tramo) as TramoAntiguedad, facturas: Number(t.facturas), saldo: importe(t.saldo) }));
-  porTramo.sort((a, b) => a.moneda.localeCompare(b.moneda) || TRAMOS_ANTIGUEDAD.indexOf(a.tramo) - TRAMOS_ANTIGUEDAD.indexOf(b.tramo));
-  const mapa = new Map<string, { facturas: number; saldo: Decimal }>();
+  const porTramo: TotalAntiguedad[] = tot.map((t) => { const entidadId = t.entidad_id == null ? null : Number(t.entidad_id); return { entidadId, entidad: nombreEntidadAnt(entidadId, t.entidad_nombre), moneda: t.moneda == null ? "Sin moneda registrada" : String(t.moneda), tramo: String(t.tramo) as TramoAntiguedad, facturas: Number(t.facturas), saldo: t.moneda == null ? null : importe(t.saldo) }; });
+  porTramo.sort((a, b) => (a.entidadId ?? -1) - (b.entidadId ?? -1) || a.moneda.localeCompare(b.moneda) || TRAMOS_ANTIGUEDAD.indexOf(a.tramo) - TRAMOS_ANTIGUEDAD.indexOf(b.tramo));
+  const mapa = new Map<string, { entidadId: number | null; entidad: string; moneda: string; facturas: number; saldo: Decimal | null }>();
   for (const t of porTramo) {
-    const acc = mapa.get(t.moneda) ?? { facturas: 0, saldo: new Decimal(0) };
+    const clave = JSON.stringify([t.entidadId, t.moneda]);
+    const acc = mapa.get(clave) ?? { entidadId: t.entidadId, entidad: t.entidad, moneda: t.moneda, facturas: 0, saldo: t.saldo == null ? null : new Decimal(0) };
     acc.facturas += t.facturas;
-    acc.saldo = acc.saldo.plus(t.saldo);
-    mapa.set(t.moneda, acc);
+    if (acc.saldo != null && t.saldo != null) acc.saldo = acc.saldo.plus(t.saldo);
+    mapa.set(clave, acc);
   }
-  const porMoneda: TotalMoneda[] = [...mapa.entries()].map(([moneda, v]) => ({ moneda, facturas: v.facturas, saldo: v.saldo.toFixed(2) }));
+  const porMoneda: TotalMoneda[] = [...mapa.values()].map((v) => ({ entidadId: v.entidadId, entidad: v.entidad, moneda: v.moneda, facturas: v.facturas, saldo: v.saldo?.toFixed(2) ?? null }));
   return { porTramo, porMoneda, totalReal: porTramo.reduce((n, t) => n + t.facturas, 0) };
 }
 

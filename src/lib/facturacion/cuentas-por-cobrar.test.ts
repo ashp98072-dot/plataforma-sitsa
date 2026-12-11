@@ -23,7 +23,7 @@ describe("M-2a · modelo base (sin FACT-4)", () => {
       if (/FROM fact_facturas f/.test(s) && /LIMIT \? OFFSET \?/.test(s)) {
         return [{ id: 1, cliente_id: 3, cliente: "Alfa", numero_factura: "F-1", fecha_emision: "2026-09-01", monto_total: "1000.00", estado_admin: "Emitida", total_pagado: "400.00", cantidad_pagos: 1, ultima_fecha: "2026-09-02" }];
       }
-      if (/GROUP BY 1/.test(s)) return [{ entidad_id: null, entidad_nombre: null, cantidad: 1, monto_original: "1000.00", total_pagado: "400.00", saldo: "600.00" }];
+      if (/GROUP BY NULLIF\(TRIM\(f\.moneda\)/.test(s)) return [{ entidad_id: null, entidad_nombre: null, cantidad: 1, monto_original: "1000.00", total_pagado: "400.00", saldo: "600.00" }];
       return [];
     }) as never);
     const r = await listarCuentasPorCobrar(7, { vista: "cartera" });
