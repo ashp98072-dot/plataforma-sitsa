@@ -183,6 +183,8 @@ export const SQL_TARIFAS = resolve(RAIZ, "docs/reportes-semanales/borrador-sql/R
 export function instalarTarifas(db) { return cargarArchivo(db, SQL_TARIFAS); }
 export const SQL_ECONOMIA = resolve(RAIZ, "docs/reportes-semanales/borrador-sql/REP-SEM-06-002-economia-lineas-aditivo.sql");
 export function instalarEconomia(db) { return cargarArchivo(db, SQL_ECONOMIA); }
+export const SQL_EXPORTACIONES = resolve(RAIZ, "docs/reportes-semanales/borrador-sql/REP-SEM-06-003-exportaciones-aditivo.sql");
+export function instalarExportaciones(db) { return cargarArchivo(db, SQL_EXPORTACIONES); }
 
 // ------------------------------------------------------------------------------------------------------------------
 // Huella de estructura (para detectar esquemas preexistentes incompatibles)

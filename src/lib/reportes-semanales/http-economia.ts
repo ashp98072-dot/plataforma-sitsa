@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import type { requireRepSem, AccionRepSem } from "./autorizacion";
 import { origenPermitido } from "./http-borradores";
+import { actorInterseccion, puedeEnEntidad } from "./http-actor";
 import * as servicio from "./economia";
 import type { ActorEco, FalloEco } from "./economia";
 import type { PoolInfra } from "./infra-servicio";
@@ -34,15 +35,9 @@ async function leerCuerpo(req: Request): Promise<Record<string, unknown> | null>
   } catch { return null; }
 }
 
-/** Exige TODAS las acciones indicadas (cada una por su propio guard); el actor sale de la sesión. */
+/** Exige TODAS las acciones; el alcance de entidades es la INTERSECCIÓN de las de cada permiso (ver http-actor.ts). */
 async function actorCon(slug: string, acciones: AccionRepSem[], deps: DepsEconomia): Promise<{ actor: ActorEco } | { error: Response }> {
-  let actor: ActorEco | null = null;
-  for (const accion of acciones) {
-    const g = await deps.guard(slug, accion);
-    if (g.error) return { error: g.error };
-    actor = { usuarioId: g.session.id, empresaId: g.empresa.id, entidadIds: g.entidadIds };
-  }
-  return { actor: actor as ActorEco };
+  return actorInterseccion(slug, acciones, deps.guard);
 }
 async function escritura(slug: string, acciones: AccionRepSem[], req: Request, deps: DepsEconomia): Promise<{ actor: ActorEco; cuerpo: Record<string, unknown> } | { error: Response }> {
   if (!origenPermitido(req)) return { error: json({ error: "Origen no permitido." }, 403) };
@@ -51,17 +46,15 @@ async function escritura(slug: string, acciones: AccionRepSem[], req: Request, d
   if (!cuerpo) return { error: json({ error: "Cuerpo de la petición no válido.", codigo: "VALIDACION" }, 400) };
   return { actor: a.actor, cuerpo };
 }
-async function puede(slug: string, accion: AccionRepSem, guard: DepsEconomia["guard"]): Promise<boolean> {
-  try { const g = await guard(slug, accion); return !g.error && g.entidadIds.length > 0; } catch { return false; }
-}
-
 export async function responderEconomia(slug: string, idTxt: string, deps: DepsEconomia): Promise<Response> {
   const a = await actorCon(slug, ["ver_reportes", "ver_tarifas"], deps); if ("error" in a) return a.error;
   const id = idRuta(idTxt); if (id === null) return json({ error: "Reporte no encontrado.", codigo: "NO_ENCONTRADO" }, 404);
   try {
     const r = await deps.servicio.obtenerEconomia(deps.pool(), a.actor, id);
     if (!r.ok) return responderFallo(r);
-    const permisos = { calcular: await puede(slug, "gestionar_tarifas", deps.guard) && await puede(slug, "gestionar_borradores", deps.guard), ajustar: await puede(slug, "ajustar_montos", deps.guard) && await puede(slug, "gestionar_borradores", deps.guard) };
+    // Indicadores sobre la entidad CONCRETA del reporte (no sobre «alguna» entidad del usuario).
+    const ent = r.economia.entidadId;
+    const permisos = { calcular: await puedeEnEntidad(slug, ["gestionar_borradores", "gestionar_tarifas"], ent, deps.guard), ajustar: await puedeEnEntidad(slug, ["gestionar_borradores", "ajustar_montos"], ent, deps.guard) };
     return json({ economia: r.economia, permisos });
   } catch (e) { return error500("economia", e); }
 }

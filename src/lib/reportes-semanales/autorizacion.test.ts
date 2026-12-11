@@ -287,4 +287,18 @@ describe("REP-SEM-06 — permisos de tarifas (ver < gestionar < adoptar)", () =>
     const r = parsearConcesionesLab("11:7:5:1:1:T2:A,12:7:5:1:1:L:T3:A,13:7:5:1:1:A");
     expect(r.map((x) => [x.usuarioId, x.nivelTarifas ?? 0, x.ajustesEconomicos ?? false])).toEqual([[11, 2, true], [12, 3, true], [13, 0, true]]);
   });
+  it("exportar_reportes exige el permiso expreso E además de ver tarifas; configurar_plantillas exige P, ver tarifas y no es de solo lectura; ninguno se infiere de otro nivel", async () => {
+    expect(await decide({ nivelTarifas: 3, ajustesEconomicos: true }, "exportar_reportes")).toMatchObject({ permitido: false, motivo: "SIN_PERMISO_EXPLICITO" });
+    expect(await decide({ exportaciones: true }, "exportar_reportes")).toMatchObject({ permitido: false, motivo: "SIN_PERMISO_EXPLICITO" });                       // sin ver tarifas
+    expect((await decide({ nivelTarifas: 1, exportaciones: true }, "exportar_reportes")).permitido).toBe(true);
+    expect((await decide({ nivelTarifas: 1, exportaciones: true, soloLectura: true }, "exportar_reportes")).permitido).toBe(true);                                // exportar no modifica datos de negocio
+    expect(await decide({ nivelTarifas: 1, exportaciones: true, autorizacionFiscal: false }, "exportar_reportes")).toMatchObject({ permitido: false, motivo: "SIN_AUTORIZACION_FISCAL" });
+    expect(await decide({ nivelTarifas: 1, exportaciones: true }, "exportar_reportes", 99)).toMatchObject({ permitido: false, motivo: "SIN_AUTORIZACION_ENTIDAD" });
+    expect(await decide({ nivelTarifas: 3, exportaciones: true }, "configurar_plantillas")).toMatchObject({ permitido: false, motivo: "SIN_PERMISO_EXPLICITO" });
+    expect(await decide({ nivelTarifas: 1, configuraPlantillas: true, soloLectura: true }, "configurar_plantillas")).toMatchObject({ permitido: false, motivo: "SOLO_LECTURA" });
+    expect((await decide({ nivelTarifas: 1, configuraPlantillas: true }, "configurar_plantillas")).permitido).toBe(true);
+    const r = parsearConcesionesLab("11:7:5:1:1:T1:E,12:7:5:1:1:T2:A:E:P,13:7:5:1:1:P");
+    expect(r.map((x) => [x.usuarioId, x.exportaciones ?? false, x.configuraPlantillas ?? false])).toEqual([[11, true, false], [12, true, true], [13, false, true]]);
+    expect(parsearConcesionesLab("14:7:5:1:1:E:T1")).toEqual([]);                                                                                                  // orden incorrecto ⇒ se ignora (denegar)
+  });
 });

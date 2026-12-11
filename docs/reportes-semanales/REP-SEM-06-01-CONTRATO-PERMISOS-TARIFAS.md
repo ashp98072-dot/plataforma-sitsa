@@ -9,6 +9,7 @@ Estado: **propuesto, sin integrar**. Este documento NO modifica ramas de Codex n
 | `ver_tarifas` | Consultar tarifas, vigencias, historial (los montos son información comercial/fiscal) | 1 |
 | `gestionar_tarifas` | Crear, reemplazar y cerrar tarifas | 2 |
 | `adoptar_tarifas` | Ver la vista previa de Programación y adoptar tarifas (individual o masivo) | 3 |
+| `exportar_reportes` / `configurar_plantillas` | F5: ver `REP-SEM-07-02` (exportar a Excel y configurar columnas/formato por cliente) | Permiso EXPRESO + `ver_tarifas` |
 | `ajustar_montos` | Ajustes manuales autorizados de las líneas del reporte: monto, cortesía (cero), revertir, corregir km/tamaño, confirmar moneda | Autorización EXPRESA (`ajustesEconomicos`), independiente del nivel; exige además nivel ≥ 1 |
 
 Reglas que el proveedor real (Milenium) debe respetar:
@@ -23,7 +24,7 @@ Reglas que el proveedor real (Milenium) debe respetar:
 
 ## Formato del puerto sintético de laboratorio
 
-`usuario:empresa:entidades(|):permiso:fiscal[:L][:T1|:T2|:T3][:A]` — `T` = nivel de tarifas; `A` = ajustes económicos autorizados. Solo para laboratorio (`REP_SEM_LABORATORIO=SI` + token); producción sigue bloqueada (`NO_INTEGRADO`).
+`usuario:empresa:entidades(|):permiso:fiscal[:L][:T1|:T2|:T3][:A][:E][:P]` — `T` = nivel de tarifas; `A` = ajustes económicos autorizados; `E` = exportar reportes y `P` = configurar plantillas de exportación (F5, ver `REP-SEM-07-02`). Solo para laboratorio (`REP_SEM_LABORATORIO=SI` + token); producción sigue bloqueada (`NO_INTEGRADO`).
 
 ## Pendiente con Milenium
 

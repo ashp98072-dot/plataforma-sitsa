@@ -5,6 +5,7 @@ import type { DetalleReporte, EventoHistorial, LineaDetalle } from "@/lib/report
 import type { ViajeRepSem } from "@/lib/reportes-semanales/viajes-consulta";
 import { fechaVisible } from "@/lib/reportes-semanales/presentacion";
 import EconomiaPanel from "./economia-panel";
+import ExportarPanel from "./exportar-panel";
 
 type Rechazo = { planId: number; codigo: string; mensaje: string };
 type Aviso = { tipo: "ok" | "error"; mensaje: string; rechazos?: Rechazo[] };
@@ -99,7 +100,9 @@ export default function DetalleClient({ slug, id }: { slug: string; id: string }
       <div className="grid gap-2 text-xs md:grid-cols-3">
         <p className="rounded-xl border border-[var(--border)] bg-[var(--card)] p-3"><span className="text-lg font-semibold">{rep.vigentes}</span> viajes vigentes · el borrador no inventa tarifas: el cálculo es una acción explícita (ver «Economía del reporte»)</p>
         <p className={`rounded-xl border p-3 ${rep.bloqueos > 0 ? SEV.BLOQUEO : "border-[var(--border)] bg-[var(--card)]"}`}><span className="text-lg font-semibold">{rep.bloqueos}</span> bloqueo{rep.bloqueos === 1 ? "" : "s"} detectado{rep.bloqueos === 1 ? "" : "s"} al revalidar con Programación y Facturación</p>
-        <p className={`rounded-xl border p-3 ${rep.facturable ? "border-emerald-700/50 bg-emerald-950/20 text-emerald-400" : SEV.RESTRICCION}`}>{rep.facturable ? "Sin restricciones para facturar en el futuro." : `No facturable todavía: ${rep.noCerrados > 0 ? `${rep.noCerrados} viaje(s) sin cerrar` : ""}${rep.noCerrados > 0 && rep.bloqueos > 0 ? " y " : ""}${rep.bloqueos > 0 ? "bloqueos pendientes" : ""}.`}</p>
+        <p className={`rounded-xl border p-3 ${rep.facturable ? "border-emerald-700/50 bg-emerald-950/20 text-emerald-400" : SEV.RESTRICCION}`}>{rep.facturable
+          ? "Sin impedimentos detectados para facturar en el futuro. El reporte sigue siendo PRELIMINAR: la revisión y la aprobación son etapas posteriores."
+          : `No facturable todavía: ${[rep.noCerrados > 0 ? `${rep.noCerrados} viaje(s) sin cerrar` : "", rep.sinImporte > 0 ? `${rep.sinImporte} viaje(s) sin importe registrado (sin calcular, sin tarifa, sin km o con moneda no determinada)` : "", rep.bloqueos > 0 ? "bloqueos pendientes" : "", rep.vigentes === 0 ? "no hay viajes vigentes" : ""].filter(Boolean).join("; ")}.`}</p>
       </div>
 
       {aviso && (
@@ -187,6 +190,8 @@ export default function DetalleClient({ slug, id }: { slug: string; id: string }
       )}
 
       <EconomiaPanel slug={slug} id={id} editable={editable} onCambio={() => void cargar()} />
+
+      <ExportarPanel key={rep.version} slug={slug} id={id} />
 
       <section aria-label="Historial" className="space-y-2">
         <h2 className="text-base font-semibold">Historial de cambios</h2>

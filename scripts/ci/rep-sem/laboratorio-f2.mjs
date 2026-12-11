@@ -7,7 +7,7 @@
 // queda fuera del repositorio). `eliminar` borra la base (con todas las guardas del arnés) y el usuario de BD.
 import { randomBytes, scryptSync } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
-import { conectar, crearEntorno, eliminarEntorno, fixtures, instalarModelo, instalarTarifas, instalarEconomia } from "./lib/entorno.mjs";
+import { conectar, crearEntorno, eliminarEntorno, fixtures, instalarModelo, instalarTarifas, instalarEconomia, instalarExportaciones } from "./lib/entorno.mjs";
 
 const arg = Object.fromEntries(process.argv.slice(2).filter((a) => a.startsWith("--")).map((a) => a.slice(2).split("=")));
 const salida = arg.salida || "/tmp/rep-lab";
@@ -30,7 +30,7 @@ if (accion === "eliminar") {
 
 mkdirSync(salida, { recursive: true });
 const amb = await crearEntorno({ modo: "real", salida });
-instalarModelo(amb.db); instalarTarifas(amb.db); instalarEconomia(amb.db);
+instalarModelo(amb.db); instalarTarifas(amb.db); instalarEconomia(amb.db); instalarExportaciones(amb.db);
 const c = await conectar(amb.db);
 const fx = fixtures(c, "real");
 const ins = async (sql, p = []) => Number((await c.execute(sql, p))[0].insertId);
@@ -58,7 +58,7 @@ try {
   const unaEntidad = await usuario("lab.una-entidad", "Autorizado solo para una de dos entidades (lab)", "Admin", claves.unaEntidad, true);
 
   // Catálogo
-  const alfa = await ins("INSERT INTO tms_clientes(empresa_id,nombre) VALUES (?,?)", [e1, "Alfa Distribuidora"]);
+  const alfa = await ins("INSERT INTO tms_clientes(empresa_id,nombre,nit,direccion) VALUES (?,?,?,?)", [e1, "Alfa Distribuidora", "1234567-8", "Dirección sintética, Zona 1"]);
   const beta = await ins("INSERT INTO tms_clientes(empresa_id,nombre) VALUES (?,?)", [e1, "Beta Logística"]);
   const gamma = await ins("INSERT INTO tms_clientes(empresa_id,nombre) VALUES (?,?)", [e2, "Gamma Comercial (otra empresa)"]);
   const alfaComercial = await ins("INSERT INTO clientes(empresa_id,nombre,tms_cliente_id,codigo) VALUES (?,?,?,?)", [e1, "Alfa Distribuidora", alfa, "ALF-01"]);
@@ -165,8 +165,8 @@ try {
     AUTH_SECRET: authSecret,
     REP_SEM_LABORATORIO: "SI",
     REP_SEM_LAB_TOKEN: amb.token,
-    // formato usuario:empresa:entidades(|):permiso:fiscal[:L][:T1|2|3][:A]. El admin gestiona LAB-A y LAB-B (no LAB-C); el segundo admin tiene permiso pero NO autorización fiscal.
-    REP_SEM_LAB_AUTORIZADOS: `${admin}:${e1}:${entidad}|${entidad2}:1:1:T3:A,${sinFiscal}:${e1}:${entidad}:1:0,${lector}:${e1}:${entidad}|${entidad2}:1:1:L,${gestor}:${e1}:${entidad}|${entidad2}:1:1:T2,${consultor}:${e1}:${entidad}|${entidad2}:1:1:T1,${unaEntidad}:${e1}:${entidad}:1:1:T3:A`,
+    // formato usuario:empresa:entidades(|):permiso:fiscal[:L][:T1|2|3][:A][:E][:P]. E = exportar reportes; P = configurar plantillas de exportación. El admin gestiona LAB-A y LAB-B (no LAB-C); el segundo admin tiene permiso pero NO autorización fiscal.
+    REP_SEM_LAB_AUTORIZADOS: `${admin}:${e1}:${entidad}|${entidad2}:1:1:T3:A:E:P,${sinFiscal}:${e1}:${entidad}:1:0,${lector}:${e1}:${entidad}|${entidad2}:1:1:L,${gestor}:${e1}:${entidad}|${entidad2}:1:1:T2,${consultor}:${e1}:${entidad}|${entidad2}:1:1:T1:E,${unaEntidad}:${e1}:${entidad}:1:1:T3:A`,
   };
   writeFileSync(archivo, JSON.stringify({ token: amb.token, env, usuarios: { admin: { username: "lab.admin", password: claves.admin }, sinFiscal: { username: "lab.admin.sin-fiscal", password: claves.sinFiscal }, operador: { username: "lab.operador", password: claves.operador }, lector: { username: "lab.lector", password: claves.lector }, gestor: { username: "lab.gestor", password: claves.gestor }, consultor: { username: "lab.consultor", password: claves.consultor }, unaEntidad: { username: "lab.una-entidad", password: claves.unaEntidad } }, empresas: { e1: "lab-uno", e2: "lab-dos" }, entidades: { a: entidad, b: entidad2, c: entidad3 }, cliente: "Alfa Distribuidora", rango: ["2026-12-07", "2026-12-13"] }, null, 2), { mode: 0o600 });
   console.log(`Laboratorio creado: base ${amb.db}; configuración en ${archivo}`);

@@ -458,7 +458,9 @@ export type LineaDetalle = {
 export type DetalleReporte = {
   id: number; numero: string | null; clienteId: number; clienteNombre: string; entidadId: number | null; entidadNombre: string | null; plantilla: { id: number; codigo: string; version: number; nombre: string };
   estado: string; periodoDesde: string; periodoHasta: string; version: number; creadoPor: number; creadoEn: string; lineas: LineaDetalle[]; vigentes: number; noCerrados: number; bloqueos: number;
-  /** Solo un borrador sin bloqueos y con TODOS los viajes cerrados sería facturable en el futuro. F3 no factura. */
+  /** F5: viajes vigentes SIN importe registrado (sin calcular, sin tarifa, sin km o con moneda no determinada). Cuentas, nunca montos. */
+  sinImporte: number;
+  /** Solo un borrador sin bloqueos, con TODOS los viajes cerrados y TODOS con importe registrado sería facturable en el futuro (y aun así es PRELIMINAR hasta la aprobación de F6). F5 no factura. */
   facturable: boolean; editable: boolean;
 };
 
@@ -512,13 +514,14 @@ export async function obtenerReporte(pool: PoolBorradores, a: Actor, reporteId: 
     });
     const bloqueos = lineas.reduce((n, l) => n + l.inconsistencias.filter((i) => i.severidad === "BLOQUEO").length, 0);
     const noCerrados = lineas.filter((l) => l.vigente && l.inconsistencias.some((i) => i.codigo === "NO_CERRADO")).length;
+    const sinImporte = lineas.filter((l) => l.vigente && l.sinTarifar).length;
     const estado = String(x.estado);
     return {
       ok: true as const,
       reporte: {
         id: Number(x.id), numero: txt(x.numero), clienteId: Number(x.cliente_tms_id), clienteNombre: String(x.cliente), entidadId: x.entidad_id === null ? null : Number(x.entidad_id), entidadNombre: txt(x.entidad),
         plantilla: { id: Number(x.plantilla_id), codigo: String(x.pcodigo), version: Number(x.pversion), nombre: String(x.pnombre) }, estado, periodoDesde: String(x.d), periodoHasta: String(x.h), version: Number(x.version_fila),
-        creadoPor: Number(x.creado_por), creadoEn: String(x.creado), lineas, vigentes: vigentes.length, noCerrados, bloqueos, facturable: vigentes.length > 0 && bloqueos === 0 && noCerrados === 0, editable: estado === "BORRADOR",
+        creadoPor: Number(x.creado_por), creadoEn: String(x.creado), lineas, vigentes: vigentes.length, noCerrados, bloqueos, sinImporte, facturable: vigentes.length > 0 && bloqueos === 0 && noCerrados === 0 && sinImporte === 0, editable: estado === "BORRADOR",
       },
     };
   });

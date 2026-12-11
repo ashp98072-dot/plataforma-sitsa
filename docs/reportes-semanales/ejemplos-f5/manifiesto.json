@@ -1,0 +1,396 @@
+{
+  "version": 1,
+  "sintetico": true,
+  "archivos": [
+    {
+      "archivo": "quedely-cliente-preliminar.xlsx",
+      "nombreSugerido": "RS-2026-900001-PRELIMINAR.xlsx",
+      "formato": "QUEDELY",
+      "audiencia": "CLIENTE",
+      "estado": "BORRADOR",
+      "preliminar": true,
+      "cabeceras": [
+        "FECHA",
+        "PLACA",
+        "NOMBRE PILOTO",
+        "NOMBRE AUXILIAR",
+        "PUNTO QUE VISITA",
+        "KILOMETROS",
+        "PRECIO X KMS",
+        "COSTO"
+      ],
+      "claves": [
+        "fecha",
+        "placa",
+        "piloto",
+        "auxiliar",
+        "puntos",
+        "km",
+        "precio_unitario",
+        "monto"
+      ],
+      "lineas": 6,
+      "incluidas": 4,
+      "noIncluidas": 2,
+      "indicesNoIncluidos": [
+        4,
+        5
+      ],
+      "totalMonto": "15229.91",
+      "totalCalculado": "15168.86",
+      "totalKm": 1568,
+      "totalesKm": true,
+      "etiquetaMonto": "Costo Total de la Semana",
+      "montosFinales": [
+        "5856.25",
+        "4853.66",
+        "1320.00",
+        "3200.00",
+        null,
+        null
+      ],
+      "montosCalculados": [
+        "5856.25",
+        "4853.66",
+        "1320.00",
+        "3138.95",
+        null,
+        null
+      ],
+      "ivaTratamiento": "POR_LINEA",
+      "hojas": [
+        "Reporte"
+      ],
+      "leyendas": [],
+      "firma": null,
+      "titulo": "REPORTE DE SERVICIOS DE FLETE",
+      "titulosCatalogo": {
+        "numero": "No.",
+        "fecha": "FECHA",
+        "viaje": "VIAJE",
+        "placa": "PLACA",
+        "piloto": "NOMBRE DE PILOTO",
+        "auxiliar": "NOMBRE DEL AUXILIAR",
+        "puntos": "PUNTO QUE VISITA",
+        "ruta": "RUTA",
+        "tamano": "TAMAÑO DE CAMIÓN",
+        "km": "KILÓMETROS",
+        "precio_unitario": "PRECIO X KM / TARIFA",
+        "monto": "COSTO",
+        "monto_calculado": "MONTO CALCULADO",
+        "monto_ajustado": "MONTO AJUSTADO",
+        "estado_economico": "ESTADO ECONÓMICO"
+      }
+    },
+    {
+      "archivo": "quedely-interno-preliminar.xlsx",
+      "nombreSugerido": "RS-2026-900002-PRELIMINAR-INTERNO.xlsx",
+      "formato": "QUEDELY",
+      "audiencia": "INTERNO",
+      "estado": "BORRADOR",
+      "preliminar": true,
+      "cabeceras": [
+        "FECHA",
+        "PLACA",
+        "NOMBRE PILOTO",
+        "NOMBRE AUXILIAR",
+        "PUNTO QUE VISITA",
+        "KILOMETROS",
+        "PRECIO X KMS",
+        "COSTO"
+      ],
+      "claves": [
+        "fecha",
+        "placa",
+        "piloto",
+        "auxiliar",
+        "puntos",
+        "km",
+        "precio_unitario",
+        "monto"
+      ],
+      "lineas": 6,
+      "incluidas": 4,
+      "noIncluidas": 2,
+      "indicesNoIncluidos": [
+        4,
+        5
+      ],
+      "totalMonto": "15229.91",
+      "totalCalculado": "15168.86",
+      "totalKm": 1568,
+      "totalesKm": true,
+      "etiquetaMonto": "Costo Total de la Semana",
+      "montosFinales": [
+        "5856.25",
+        "4853.66",
+        "1320.00",
+        "3200.00",
+        null,
+        null
+      ],
+      "montosCalculados": [
+        "5856.25",
+        "4853.66",
+        "1320.00",
+        "3138.95",
+        null,
+        null
+      ],
+      "ivaTratamiento": "POR_LINEA",
+      "hojas": [
+        "Reporte",
+        "Conciliación"
+      ],
+      "leyendas": [],
+      "firma": null,
+      "titulo": "REPORTE DE SERVICIOS DE FLETE",
+      "titulosCatalogo": {
+        "numero": "No.",
+        "fecha": "FECHA",
+        "viaje": "VIAJE",
+        "placa": "PLACA",
+        "piloto": "NOMBRE DE PILOTO",
+        "auxiliar": "NOMBRE DEL AUXILIAR",
+        "puntos": "PUNTO QUE VISITA",
+        "ruta": "RUTA",
+        "tamano": "TAMAÑO DE CAMIÓN",
+        "km": "KILÓMETROS",
+        "precio_unitario": "PRECIO X KM / TARIFA",
+        "monto": "COSTO",
+        "monto_calculado": "MONTO CALCULADO",
+        "monto_ajustado": "MONTO AJUSTADO",
+        "estado_economico": "ESTADO ECONÓMICO"
+      }
+    },
+    {
+      "archivo": "ultrus-cliente-aprobado.xlsx",
+      "nombreSugerido": "RS-2026-900003.xlsx",
+      "formato": "ULTRUS",
+      "audiencia": "CLIENTE",
+      "estado": "APROBADO",
+      "preliminar": false,
+      "cabeceras": [
+        "No.",
+        "FECHA DE MOVIMIENTO",
+        "TIENDAS O ZONA VISITADAS",
+        "TAMAÑO DE CAMIÓN",
+        "PILOTO",
+        "PLACA",
+        "TARIFA"
+      ],
+      "claves": [
+        "numero",
+        "fecha",
+        "puntos",
+        "tamano",
+        "piloto",
+        "placa",
+        "monto"
+      ],
+      "lineas": 5,
+      "incluidas": 5,
+      "noIncluidas": 0,
+      "indicesNoIncluidos": [],
+      "totalMonto": "12418.83",
+      "totalCalculado": "12418.83",
+      "totalKm": 0,
+      "totalesKm": false,
+      "etiquetaMonto": "MONTO TOTAL",
+      "montosFinales": [
+        "2850.45",
+        "1750.00",
+        "3217.93",
+        "1750.00",
+        "2850.45"
+      ],
+      "montosCalculados": [
+        "2850.45",
+        "1750.00",
+        "3217.93",
+        "1750.00",
+        "2850.45"
+      ],
+      "ivaTratamiento": "INCLUIDO",
+      "hojas": [
+        "Reporte"
+      ],
+      "leyendas": [
+        "ATENCIÓN: A este reporte debe adjuntarle la hoja de liquidación de ruta firmada de cada movimiento reportado.",
+        "Si existe diferencia en una tarifa descrita en este detalle el reporte no se aceptará hasta que presente su corrección."
+      ],
+      "firma": "Revisado por: COORDINADOR DE TRANSPORTE",
+      "titulo": "ORDEN DE SERVICIO TRANSPORTE",
+      "titulosCatalogo": {
+        "numero": "No.",
+        "fecha": "FECHA",
+        "viaje": "VIAJE",
+        "placa": "PLACA",
+        "piloto": "NOMBRE DE PILOTO",
+        "auxiliar": "NOMBRE DEL AUXILIAR",
+        "puntos": "PUNTO QUE VISITA",
+        "ruta": "RUTA",
+        "tamano": "TAMAÑO DE CAMIÓN",
+        "km": "KILÓMETROS",
+        "precio_unitario": "PRECIO X KM / TARIFA",
+        "monto": "COSTO",
+        "monto_calculado": "MONTO CALCULADO",
+        "monto_ajustado": "MONTO AJUSTADO",
+        "estado_economico": "ESTADO ECONÓMICO"
+      }
+    },
+    {
+      "archivo": "ultrus-interno-aprobado.xlsx",
+      "nombreSugerido": "RS-2026-900004-INTERNO.xlsx",
+      "formato": "ULTRUS",
+      "audiencia": "INTERNO",
+      "estado": "APROBADO",
+      "preliminar": false,
+      "cabeceras": [
+        "No.",
+        "FECHA DE MOVIMIENTO",
+        "TIENDAS O ZONA VISITADAS",
+        "TAMAÑO DE CAMIÓN",
+        "PILOTO",
+        "PLACA",
+        "TARIFA"
+      ],
+      "claves": [
+        "numero",
+        "fecha",
+        "puntos",
+        "tamano",
+        "piloto",
+        "placa",
+        "monto"
+      ],
+      "lineas": 5,
+      "incluidas": 5,
+      "noIncluidas": 0,
+      "indicesNoIncluidos": [],
+      "totalMonto": "12418.83",
+      "totalCalculado": "12418.83",
+      "totalKm": 0,
+      "totalesKm": false,
+      "etiquetaMonto": "MONTO TOTAL",
+      "montosFinales": [
+        "2850.45",
+        "1750.00",
+        "3217.93",
+        "1750.00",
+        "2850.45"
+      ],
+      "montosCalculados": [
+        "2850.45",
+        "1750.00",
+        "3217.93",
+        "1750.00",
+        "2850.45"
+      ],
+      "ivaTratamiento": "INCLUIDO",
+      "hojas": [
+        "Reporte",
+        "Conciliación"
+      ],
+      "leyendas": [
+        "ATENCIÓN: A este reporte debe adjuntarle la hoja de liquidación de ruta firmada de cada movimiento reportado.",
+        "Si existe diferencia en una tarifa descrita en este detalle el reporte no se aceptará hasta que presente su corrección."
+      ],
+      "firma": "Revisado por: COORDINADOR DE TRANSPORTE",
+      "titulo": "ORDEN DE SERVICIO TRANSPORTE",
+      "titulosCatalogo": {
+        "numero": "No.",
+        "fecha": "FECHA",
+        "viaje": "VIAJE",
+        "placa": "PLACA",
+        "piloto": "NOMBRE DE PILOTO",
+        "auxiliar": "NOMBRE DEL AUXILIAR",
+        "puntos": "PUNTO QUE VISITA",
+        "ruta": "RUTA",
+        "tamano": "TAMAÑO DE CAMIÓN",
+        "km": "KILÓMETROS",
+        "precio_unitario": "PRECIO X KM / TARIFA",
+        "monto": "COSTO",
+        "monto_calculado": "MONTO CALCULADO",
+        "monto_ajustado": "MONTO AJUSTADO",
+        "estado_economico": "ESTADO ECONÓMICO"
+      }
+    },
+    {
+      "archivo": "ultrus-cliente-preliminar-pendiente.xlsx",
+      "nombreSugerido": "RS-2026-900005-PRELIMINAR.xlsx",
+      "formato": "ULTRUS",
+      "audiencia": "CLIENTE",
+      "estado": "EN_REVISION",
+      "preliminar": true,
+      "cabeceras": [
+        "No.",
+        "FECHA DE MOVIMIENTO",
+        "TIENDAS O ZONA VISITADAS",
+        "TAMAÑO DE CAMIÓN",
+        "PILOTO",
+        "PLACA",
+        "TARIFA"
+      ],
+      "claves": [
+        "numero",
+        "fecha",
+        "puntos",
+        "tamano",
+        "piloto",
+        "placa",
+        "monto"
+      ],
+      "lineas": 4,
+      "incluidas": 3,
+      "noIncluidas": 1,
+      "indicesNoIncluidos": [
+        3
+      ],
+      "totalMonto": "7818.38",
+      "totalCalculado": "7818.38",
+      "totalKm": 0,
+      "totalesKm": false,
+      "etiquetaMonto": "MONTO TOTAL",
+      "montosFinales": [
+        "2850.45",
+        "1750.00",
+        "3217.93",
+        null
+      ],
+      "montosCalculados": [
+        "2850.45",
+        "1750.00",
+        "3217.93",
+        null
+      ],
+      "ivaTratamiento": "POR_LINEA",
+      "hojas": [
+        "Reporte"
+      ],
+      "leyendas": [
+        "ATENCIÓN: A este reporte debe adjuntarle la hoja de liquidación de ruta firmada de cada movimiento reportado.",
+        "Si existe diferencia en una tarifa descrita en este detalle el reporte no se aceptará hasta que presente su corrección."
+      ],
+      "firma": "Revisado por: COORDINADOR DE TRANSPORTE",
+      "titulo": "ORDEN DE SERVICIO TRANSPORTE",
+      "titulosCatalogo": {
+        "numero": "No.",
+        "fecha": "FECHA",
+        "viaje": "VIAJE",
+        "placa": "PLACA",
+        "piloto": "NOMBRE DE PILOTO",
+        "auxiliar": "NOMBRE DEL AUXILIAR",
+        "puntos": "PUNTO QUE VISITA",
+        "ruta": "RUTA",
+        "tamano": "TAMAÑO DE CAMIÓN",
+        "km": "KILÓMETROS",
+        "precio_unitario": "PRECIO X KM / TARIFA",
+        "monto": "COSTO",
+        "monto_calculado": "MONTO CALCULADO",
+        "monto_ajustado": "MONTO AJUSTADO",
+        "estado_economico": "ESTADO ECONÓMICO"
+      }
+    }
+  ]
+}

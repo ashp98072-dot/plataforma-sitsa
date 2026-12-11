@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import type { requireRepSem, AccionRepSem } from "./autorizacion";
 import { origenPermitido } from "./http-borradores";
+import { actorInterseccion } from "./http-actor";
 import * as servicio from "./tarifas";
 import type { ActorTarifas, FalloTarifa, ResultadoTarifa } from "./tarifas";
 import type { PoolInfra } from "./infra-servicio";
@@ -110,8 +111,7 @@ export async function responderCerrar(slug: string, idTxt: string, req: Request,
 
 /** Vista previa de adopción: solo lectura (GET). Muestra montos de Programación ⇒ exige ADOPTAR **y** VER tarifas. */
 export async function responderPreviaAdopcion(slug: string, url: URL, deps: DepsTarifas): Promise<Response> {
-  const a = await actorDe(slug, "adoptar_tarifas", deps); if ("error" in a) return a.error;
-  const v = await actorDe(slug, "ver_tarifas", deps); if ("error" in v) return v.error;
+  const a = await actorInterseccion(slug, ["adoptar_tarifas", "ver_tarifas"], deps.guard); if ("error" in a) return a.error;
   const clienteId = enteroOpc(url.searchParams.get("clienteId"));
   if (!clienteId) return json({ error: "Cliente no válido.", codigo: "VALIDACION" }, 400);
   return responder("previa", () => deps.servicio.previaAdopcion(deps.pool(), a.actor, clienteId), (r) => json({ items: r.items, truncado: r.truncado }));

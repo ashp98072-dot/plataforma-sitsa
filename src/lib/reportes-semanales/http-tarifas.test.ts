@@ -113,4 +113,13 @@ describe("http-tarifas — permisos por acción y sin montos a no autorizados", 
     const v = mk(guard(["adoptar_tarifas", "ver_tarifas"]).g);
     expect((await responderPreviaAdopcion("e", url("clienteId=1"), v.deps)).status).toBe(200);
   });
+
+  it("vista previa de adopción: adoptar y ver sobre entidades distintas ⇒ 403 (sin coincidencia) y el servicio recibe solo la intersección si es parcial", async () => {
+    const porAccion = (mapa: Record<string, number[]>) => (async (_s: string, a: string) => (mapa[a]?.length ? { session: { id: 7, rol: "Admin" }, empresa: { id: 3 }, entidadIds: mapa[a] } : { error: NextResponse.json({ error: "no" }, { status: 403 }) })) as unknown as DepsTarifas["guard"];
+    const sin = mk(porAccion({ adoptar_tarifas: [5], ver_tarifas: [6] }));
+    expect((await responderPreviaAdopcion("e", url("clienteId=1"), sin.deps)).status).toBe(403); expect(sin.servicio.previaAdopcion).not.toHaveBeenCalled();
+    const par = mk(porAccion({ adoptar_tarifas: [5, 6], ver_tarifas: [6, 7] }));
+    expect((await responderPreviaAdopcion("e", url("clienteId=1"), par.deps)).status).toBe(200);
+    expect(((par.servicio.previaAdopcion as unknown as { mock: { calls: unknown[][] } }).mock.calls[0][1] as { entidadIds: number[] }).entidadIds).toEqual([6]);
+  });
 });

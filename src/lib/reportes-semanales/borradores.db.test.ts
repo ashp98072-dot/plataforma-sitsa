@@ -119,6 +119,9 @@ describe.skipIf(!habilitado)("F3 — borradores persistentes (MariaDB sintética
     const d = exito(await obtenerReporte(pool, aEn1, r.reporte.reporteId)).reporte;
     expect(d.facturable).toBe(false);                      // hay un viaje no cerrado
     expect(d.noCerrados).toBe(1);
+    // aislado: aunque TODOS los viajes tengan importe registrado, un viaje no cerrado impide «sin impedimentos»
+    await sql("UPDATE rep_reporte_lineas SET monto_calculado = 100, monto_final = 100 WHERE reporte_id = ?", [r.reporte.reporteId]);
+    expect(exito(await obtenerReporte(pool, aEn1, r.reporte.reporteId)).reporte).toMatchObject({ sinImporte: 0, noCerrados: 1, bloqueos: 0, facturable: false });
     expect(d.lineas.find((l) => l.planCodigo === "V-PROG")?.inconsistencias.map((i) => i.codigo)).toContain("NO_CERRADO");
     id.R1 = r.reporte.reporteId;
   });
@@ -437,7 +440,14 @@ describe.skipIf(!habilitado)("F3 — borradores persistentes (MariaDB sintética
 
   it("revalidación en el detalle: cancelado, facturado, vínculo de otra empresa y cambios posteriores se marcan; el reporte deja de ser facturable", async () => {
     const r = exito(await crear(aEn1, [id.L52, id.L53, id.L54, id.L55])).reporte;
-    expect(exito(await obtenerReporte(pool, aEn1, r.reporteId)).reporte.facturable).toBe(true);   // todos cerrados, sin bloqueos
+    // F5: cerrados y sin bloqueos NO bastan: con viajes sin importe registrado no hay «sin restricciones»
+    const previo = exito(await obtenerReporte(pool, aEn1, r.reporteId)).reporte;
+    expect(previo).toMatchObject({ bloqueos: 0, noCerrados: 0, sinImporte: 4, facturable: false });
+    await sql("UPDATE rep_reporte_lineas SET monto_calculado = 100, monto_final = 100 WHERE reporte_id = ?", [r.reporteId]);
+    expect(exito(await obtenerReporte(pool, aEn1, r.reporteId)).reporte).toMatchObject({ sinImporte: 0, facturable: true });   // todos cerrados, sin bloqueos y con importe
+    await sql("UPDATE rep_reporte_lineas SET monto_calculado = NULL, monto_final = NULL WHERE reporte_id = ? AND plan_id = ?", [r.reporteId, id.L55]);
+    expect(exito(await obtenerReporte(pool, aEn1, r.reporteId)).reporte).toMatchObject({ sinImporte: 1, facturable: false });
+    await sql("UPDATE rep_reporte_lineas SET monto_calculado = 100, monto_final = 100 WHERE reporte_id = ?", [r.reporteId]);
     await sql("UPDATE tms_planes_viaje SET estado='Cancelado' WHERE id=?", [id.L52]);
     await sql("UPDATE tms_planes_viaje SET fecha_plan='2026-12-09' WHERE id=?", [id.L55]);
     const fx = ent.fixtures(admin, "real");

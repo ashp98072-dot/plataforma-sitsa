@@ -178,3 +178,17 @@ export const PERFIL_ECONOMIA: PerfilModelo = {
     { tabla: "rep_linea_economia", columnas: ["empresa_id", "linea_id"], para: "un único estado económico por línea" },
   ],
 };
+
+/** F5 — exportaciones: lo de economía (lectura de líneas) + trazabilidad append-only de exportaciones y del historial de configuración por plantilla. */
+export const PERFIL_EXPORTACION: PerfilModelo = {
+  columnas: {
+    ...PERFIL_ECONOMIA.columnas,
+    rep_plantillas: ["id", "empresa_id", "cliente_tms_id", "codigo", "version", "nombre", "estado", "iva_tratamiento", "columnas_json", "formato_exportacion"],
+    rep_exportaciones: ["id", "empresa_id", "codigo", "reporte_id", "audiencia", "formato", "estado_reporte", "version_reporte", "preliminar", "lineas", "incluidas", "pendientes", "total", "huella_datos", "huella_archivo", "config_json", "nombre_archivo", "bytes", "usuario_id", "creado_en"],
+    rep_plantilla_exportacion_historial: ["id", "empresa_id", "plantilla_id", "formato_anterior", "formato_nuevo", "config_anterior_json", "config_nueva_json", "motivo", "usuario_id", "creado_en"],
+  },
+  unicos: [
+    ...PERFIL_ECONOMIA.unicos,
+    { tabla: "rep_exportaciones", columnas: ["empresa_id", "codigo"], para: "código único de cada exportación" },
+  ],
+};

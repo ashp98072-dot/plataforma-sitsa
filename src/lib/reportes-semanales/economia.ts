@@ -299,7 +299,7 @@ export type LineaEconomia = {
   montoCalculado: string | null; montoFinal: string | null; ajustada: boolean; cortesia: boolean; monedaConfirmada: string | null; diferencia: { hayDiferencia: boolean; delta: string | null };
   desfase: { desfasada: boolean; motivos: MotivoDesfase[] }; resultadoActual: { estado: string; mensaje?: string; montoCalculado?: string };
 };
-export type EconomiaReporte = { reporteId: number; version: number; editable: boolean; lineas: LineaEconomia[]; totales: { final: string; calculado: string; conMonto: number; sinMonto: number; ajustadas: number; cortesias: number; desfasadas: number } };
+export type EconomiaReporte = { reporteId: number; entidadId: number; version: number; editable: boolean; lineas: LineaEconomia[]; totales: { final: string; calculado: string; conMonto: number; sinMonto: number; ajustadas: number; cortesias: number; desfasadas: number } };
 
 /** Economía del reporte con detección de desfase (compara entradas y catálogo actuales con lo persistido). Contiene MONTOS: la capa HTTP exige `ver_tarifas`. */
 export async function obtenerEconomia(pool: PoolInfra, a: ActorEco, reporteId: number): Promise<ResultadoEco<{ economia: EconomiaReporte }>> {
@@ -329,7 +329,7 @@ export async function obtenerEconomia(pool: PoolInfra, a: ActorEco, reporteId: n
     });
     const t = totalesReporte(out.map((x) => ({ montoFinal: x.montoFinal })));
     const calc = totalesReporte(out.map((x) => ({ montoFinal: x.montoCalculado })));
-    return { ok: true as const, economia: { reporteId, version: Number(rep[0].version_fila), editable: String(rep[0].estado) === "BORRADOR", lineas: out,
+    return { ok: true as const, economia: { reporteId, entidadId: Number(rep[0].entidad_id), version: Number(rep[0].version_fila), editable: String(rep[0].estado) === "BORRADOR", lineas: out,
       totales: { final: t.total, calculado: calc.total, conMonto: t.conMonto, sinMonto: t.sinMonto, ajustadas: out.filter((x) => x.ajustada).length, cortesias: out.filter((x) => x.cortesia).length, desfasadas: out.filter((x) => x.desfase.desfasada).length } } };
   });
 }

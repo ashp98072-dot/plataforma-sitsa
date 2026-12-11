@@ -31,10 +31,18 @@ const MO = `${L}/moneda.ts`;
 const MT = `${L}/modelo-tarifas.test.ts`;
 const EC = `${L}/economia.ts`;
 const ED = `${L}/economia.db.test.ts`;
+const HAC = `${L}/http-actor.ts`;
 const HE = `${L}/http-economia.ts`;
 const HET = `${L}/http-economia.test.ts`;
 const HBT = `${L}/http-borradores.test.ts`;
 const HBO = `${L}/http-borradores.ts`;
+const XC = `${L}/exportacion-config.ts`;
+const XE = `${L}/exportacion-excel.ts`;
+const XS = `${L}/exportacion.ts`;
+const XT = `${L}/exportacion.test.ts`;
+const XD = `${L}/exportacion.db.test.ts`;
+const HX = `${L}/http-exportacion.ts`;
+const HXT = `${L}/http-exportacion.test.ts`;
 
 // archivo, texto exacto a reemplazar, reemplazo, pruebas a ejecutar
 const MUTACIONES = [
@@ -117,7 +125,7 @@ const MUTACIONES = [
   { id: "K01", desc: "permisos: sin nivel de tarifas se permite ver", archivo: AU, de: `if ((c.nivelTarifas ?? 0) < nivel) return`, a: `if (false) return`, pruebas: [AUT] },
   { id: "K02", desc: "permisos: gestionar se permite con nivel 1", archivo: AU, de: `ver_tarifas: 1, gestionar_tarifas: 2, adoptar_tarifas: 3`, a: `ver_tarifas: 1, gestionar_tarifas: 1, adoptar_tarifas: 1`, pruebas: [AUT] },
   { id: "K03", desc: "permisos: solo lectura puede gestionar tarifas", archivo: AU, de: `if (nivel >= 2 && c.soloLectura) return`, a: `if (false) return`, pruebas: [AUT] },
-  { id: "K04", desc: "HTTP: la vista previa de adopción solo exige gestionar", archivo: HTP, de: `const a = await actorDe(slug, "adoptar_tarifas", deps); if ("error" in a) return a.error;\n  const v = `, a: `const a = await actorDe(slug, "gestionar_tarifas", deps); if ("error" in a) return a.error;\n  const v = `, pruebas: [HTT] },
+  { id: "K04", desc: "HTTP: la vista previa de adopción solo exige gestionar", archivo: HTP, de: `actorInterseccion(slug, ["adoptar_tarifas", "ver_tarifas"], deps.guard)`, a: `actorInterseccion(slug, ["gestionar_tarifas", "ver_tarifas"], deps.guard)`, pruebas: [HTT] },
   { id: "K05", desc: "HTTP: crear tarifa solo exige ver", archivo: HTP, de: `const a = await actorEscritura(slug, "gestionar_tarifas", req, deps); if ("error" in a) return a.error;\n  const b = a.cuerpo;\n  const ver = await verMonto(slug, deps);\n  return responder("crear"`, a: `const a = await actorEscritura(slug, "ver_tarifas", req, deps); if ("error" in a) return a.error;\n  const b = a.cuerpo;\n  const ver = await verMonto(slug, deps);\n  return responder("crear"`, pruebas: [HTT] },
   { id: "K06", desc: "HTTP: sin defensa de origen en escrituras", archivo: HTP, de: `if (!origenPermitido(req)) return { error: json({ error: "Origen no permitido." }, 403) };`, a: ``, pruebas: [HTT] },
   { id: "K07", desc: "HTTP: la lista siempre informa que puede gestionar", archivo: HTP, de: `const permisos = { gestionar: await puede(slug, "gestionar_tarifas", deps.guard), adoptar`, a: `const permisos = { gestionar: true, adoptar`, pruebas: [HTT] },
@@ -164,7 +172,7 @@ const MUTACIONES = [
   { id: "K43", desc: "HTTP: crear devuelve montos aunque no pueda ver tarifas", archivo: HTP, de: `json({ tarifa: ver ? r.tarifa : sinMonto(r.tarifa), repetido: r.repetido }, r.repetido ? 200 : 201)`, a: `json({ tarifa: r.tarifa, repetido: r.repetido }, r.repetido ? 200 : 201)`, pruebas: [HTT] },
   { id: "K44", desc: "HTTP: reemplazar devuelve montos aunque no pueda ver tarifas", archivo: HTP, de: `nueva: ver ? r.nueva : sinMonto(r.nueva)`, a: `nueva: r.nueva`, pruebas: [HTT] },
   { id: "K45", desc: "HTTP: cerrar devuelve montos aunque no pueda ver tarifas", archivo: HTP, de: `json({ tarifa: ver ? r.tarifa : sinMonto(r.tarifa), repetido: r.repetido }))`, a: `json({ tarifa: r.tarifa, repetido: r.repetido }))`, pruebas: [HTT] },
-  { id: "K46", desc: "HTTP: la vista previa no exige ver tarifas", archivo: HTP, de: `const v = await actorDe(slug, "ver_tarifas", deps); if ("error" in v) return v.error;`, a: ``, pruebas: [HTT] },
+  { id: "K46", desc: "HTTP: la vista previa no exige ver tarifas", archivo: HTP, de: `actorInterseccion(slug, ["adoptar_tarifas", "ver_tarifas"], deps.guard)`, a: `actorInterseccion(slug, ["adoptar_tarifas"], deps.guard)`, pruebas: [HTT] },
   // --- F4c: economía de las líneas ---
   { id: "L01", desc: "el recálculo pisa el monto final de una línea ajustada (calculado)", archivo: EC, de: "monto_final = IF(ajustada = 1, monto_final, ?), version_fila = version_fila + 1 WHERE empresa_id = ? AND id = ?", a: "monto_final = ?, version_fila = version_fila + 1 WHERE empresa_id = ? AND id = ?", pruebas: [ED] },
   { id: "L02", desc: "el recálculo borra un ajuste manual al quedar sin monto calculable", archivo: EC, de: "monto_final = IF(ajustada = 1, monto_final, NULL), version_fila", a: "monto_final = NULL, version_fila", pruebas: [ED] },
@@ -189,6 +197,42 @@ const MUTACIONES = [
   { id: "M08", desc: "detalle del reporte: los montos se piden siempre al servicio", archivo: HBO, de: "{ incluirMontos: conMontos.length > 0 }", a: "{ incluirMontos: true }", pruebas: [HBT] },
   { id: "M09", desc: "detalle del reporte: no se redactan montos de otra entidad", archivo: HBO, de: "if (r.ok && !(r.reporte.entidadId !== null && conMontos.includes(r.reporte.entidadId))) r.reporte.lineas = r.reporte.lineas.map((l) => ({ ...l, monto: null }));", a: "", pruebas: [HBT] },
   { id: "M10", desc: "rutas del cliente: no exigen autorización sobre todas las entidades", archivo: TS, de: "    if (!(await clienteAutorizado(c, a, clienteId))) return NO_ENC_CLIENTE();\n    const [r] = await c.query<RowDataPacket[]>(\"SELECT id, codigo, nombre FROM tms_cliente_rutas", a: "    const [r] = await c.query<RowDataPacket[]>(\"SELECT id, codigo, nombre FROM tms_cliente_rutas", pruebas: [TD] },
+  // --- residual F4: intersección de entidades entre permisos ---
+  { id: "N01", desc: "el alcance es el del último permiso evaluado (sin intersección)", archivo: HAC, de: "alcance = alcance === null ? propias : new Set([...alcance].filter((e) => propias.has(e)));", a: "alcance = propias;", pruebas: [HET] },
+  { id: "N02", desc: "se concede con intersección vacía", archivo: HAC, de: "if (!base || entidadIds.length === 0) return", a: "if (!base) return", pruebas: [HET] },
+  { id: "N03", desc: "indicadores de la interfaz sin comprobar la entidad del reporte", archivo: HAC, de: "if (g.error || !g.entidadIds.includes(entidadId)) return false;", a: "if (g.error) return false;", pruebas: [HET] },
+  { id: "N04", desc: "indicadores de la interfaz: solo el primer permiso", archivo: HAC, de: "for (const accion of acciones) {\n      const g = await guard(slug, accion, entidadId);", a: "for (const accion of acciones.slice(0, 1)) {\n      const g = await guard(slug, accion, entidadId);", pruebas: [HET] },
+  { id: "N05", desc: "vista previa de adopción sin intersección (solo adoptar)", archivo: HTP, de: "actorInterseccion(slug, [\"adoptar_tarifas\", \"ver_tarifas\"], deps.guard)", a: "actorInterseccion(slug, [\"adoptar_tarifas\"], deps.guard)", pruebas: [HTT] },
+
+  // --- REP-SEM-06 (F5): plantillas y exportaciones ---
+  { id: "P01", desc: "lista blanca de columnas admite costos operativos", archivo: XC, de: "export const CLAVES_COLUMNA = [", a: "export const CLAVES_COLUMNA = [\"costo_operativo\", ", pruebas: [XT] },
+  { id: "P02", desc: "el cliente recibe las columnas internas", archivo: XC, de: 'filter((c) => audiencia === "INTERNO" || !c.def.soloInterna)', a: "filter(() => true)", pruebas: [XT] },
+  { id: "P03", desc: "validarConfig admite claves no permitidas", archivo: XC, de: "if (!permitidas.has(k)) e.push(", a: "if (false) e.push(", pruebas: [XT] },
+  { id: "P04", desc: "el total incluye viajes pendientes o sin moneda", archivo: XE, de: "const inc = d.lineas.filter((l) => l.incluida);", a: "const inc = d.lineas;", pruebas: [XT] },
+  { id: "P05", desc: "los km de viajes fuera del total se suman", archivo: XE, de: "km: inc.reduce(", a: "km: d.lineas.reduce(", pruebas: [XT] },
+  { id: "P06", desc: "se exporta el importe de un viaje con moneda no determinada", archivo: XE, de: "return incluida ? NUM(l.montoFinal) : (", a: "return NUM(l.montoFinal) ?? (", pruebas: [XT] },
+  { id: "P07", desc: "sin banner de reporte preliminar", archivo: XE, de: "REPORTE PRELIMINAR — NO FACTURABLE", a: "REPORTE", pruebas: [XT] },
+  { id: "P08", desc: "la nota de IVA asume un tratamiento", archivo: XE, de: "Tratamiento de IVA pendiente de definición", a: "IVA incluido en los importes", pruebas: [XT] },
+  { id: "P09", desc: "el archivo del cliente incluye la hoja de conciliación", archivo: XE, de: 'if (d.audiencia === "INTERNO") {', a: "if (true) {", pruebas: [XT] },
+  { id: "P10", desc: "la fórmula del total no abarca la última fila", archivo: XE, de: "formula: `SUM(${LETRA(c)}${primera}:${LETRA(c)}${ultima})`, result: Number(resumen.total)", a: "formula: `SUM(${LETRA(c)}${primera}:${LETRA(c)}${ultima - 1})`, result: Number(resumen.total)", pruebas: [XT] },
+  { id: "P11", desc: "se exporta el monto calculado en vez del final", archivo: XS, de: "montoCalculado: nul(x.monto_calculado), montoFinal: monto,", a: "montoCalculado: nul(x.monto_calculado), montoFinal: nul(x.monto_calculado),", pruebas: [XD] },
+  { id: "P12", desc: "se asume moneda determinada (se incluye aunque no lo esté)", archivo: XS, de: 'const sinMoneda = estado === "MONEDA_NO_DETERMINADA" && monedaConfirmada === null;', a: "const sinMoneda = false;", pruebas: [XD] },
+  { id: "P13", desc: "un viaje sin importe entra al total", archivo: XS, de: 'const incluida = monto !== null && !sinMoneda && String(x.moneda) === "GTQ";', a: "const incluida = !sinMoneda;", pruebas: [XD] },
+  { id: "P14", desc: "un reporte anulado entre la lectura y el registro se exporta igual", archivo: XS, de: 'if (String(v[0].estado) === "ANULADO") return fallo("ESTADO_NO_EXPORTABLE", "Un reporte anulado no se exporta.");', a: "", pruebas: [XD] },
+  { id: "P15", desc: "no se reconfirma la versión antes de registrar", archivo: XS, de: "if (Number(v[0].version_fila) !== lect.datos.versionReporte) return", a: "if (false) return", pruebas: [XD] },
+  { id: "P16", desc: "la traza guarda una huella distinta a la del archivo", archivo: XS, de: "huellaDatos, huellaArchivo, JSON.stringify(lect.config)", a: "huellaDatos, huellaDatos, JSON.stringify(lect.config)", pruebas: [XD] },
+  { id: "P17", desc: "el historial de exportaciones sin validar el cliente completo", archivo: XS, de: "|| !(await clienteAutorizado(c, a, Number(rep[0].cliente_tms_id)))) return NO_ENC_REP();\n    const [r] = await c.query<RowDataPacket[]>(`SELECT codigo", a: ") return NO_ENC_REP();\n    const [r] = await c.query<RowDataPacket[]>(`SELECT codigo", pruebas: [XD] },
+  { id: "P18", desc: "configurar una plantilla sin validar el cliente", archivo: XS, de: "|| !(await clienteAutorizado(c, a, Number(p[0].cliente_tms_id)))) return NO_ENC_PLT();", a: ") return NO_ENC_PLT();", pruebas: [XD] },
+  { id: "P19", desc: "configurar sin comprobar la huella (pisa cambios ajenos)", archivo: XS, de: "if (actual.huella !== e.huellaEsperada)", a: "if (false)", pruebas: [XD] },
+  { id: "P20", desc: "la configuración cambia sin dejar historial", archivo: XS, de: "await c.query(`INSERT INTO rep_plantilla_exportacion_historial(", a: "await c.query(`SELECT 1 /* INSERT INTO rep_plantilla_exportacion_historial(", pruebas: [XD] },
+  { id: "P21", desc: "exportar para el cliente sin el permiso exportar_reportes", archivo: HX, de: 'ACCIONES_EXPORTAR_CLIENTE: AccionRepSem[] = ["ver_reportes", "exportar_reportes", "ver_tarifas"]', a: 'ACCIONES_EXPORTAR_CLIENTE: AccionRepSem[] = ["ver_reportes", "ver_tarifas"]', pruebas: [HXT] },
+  { id: "P22", desc: "el archivo interno se concede con los permisos de cliente", archivo: HX, de: 'cuerpo.audiencia === "INTERNO" ? ACCIONES_EXPORTAR_INTERNO : ACCIONES_EXPORTAR_CLIENTE', a: "ACCIONES_EXPORTAR_CLIENTE", pruebas: [HXT] },
+  { id: "P23", desc: "la descarga se puede almacenar en caché", archivo: HX, de: '...NO_STORE, "Content-Type": XLSX', a: '"Content-Type": XLSX', pruebas: [HXT] },
+  { id: "P24", desc: "la descarga no es un adjunto", archivo: HX, de: '`attachment; filename="${x.nombreArchivo}"`', a: '`inline; filename="${x.nombreArchivo}"`', pruebas: [HXT] },
+  { id: "P25", desc: "configurar plantillas sin permiso propio (solo ver_tarifas)", archivo: HX, de: 'ACCIONES_CONFIGURAR: AccionRepSem[] = ["configurar_plantillas", "ver_tarifas"]', a: 'ACCIONES_CONFIGURAR: AccionRepSem[] = ["ver_tarifas"]', pruebas: [HXT] },
+  { id: "P26", desc: "exportar_reportes se concede sin ver tarifas", archivo: AU, de: 'if (c.exportaciones !== true || (c.nivelTarifas ?? 0) < 1)', a: "if (c.exportaciones !== true)", pruebas: [AUT] },
+  { id: "P27", desc: "configurar_plantillas se concede a una concesión de solo lectura", archivo: AU, de: 'if (s.accion === "configurar_plantillas") {\n        if (c.soloLectura) return { permitido: false, motivo: "SOLO_LECTURA" };', a: 'if (s.accion === "configurar_plantillas") {', pruebas: [AUT] },
+  { id: "P28", desc: "el reporte es «sin restricciones» aunque falten importes", archivo: BO, de: "noCerrados === 0 && sinImporte === 0,", a: "noCerrados === 0,", pruebas: [B] },
 ];
 
 const correr = (pruebas) => spawnSync("npx", ["vitest", "run", ...pruebas, "--no-file-parallelism", "--reporter=dot"], { cwd: RAIZ, encoding: "utf8", timeout: 600_000, env: process.env });

@@ -10,7 +10,7 @@ const mk = (guard: DepsEconomia["guard"]) => {
   const servicio = {
     calcularReporte: vi.fn(async () => ({ ok: true, resumen: { reporteId: 1, version: 2, evaluadas: 1, calculadas: 1, sinCambios: 0, tarifadas: 1, sinMonto: 0, conAjuste: 0, repetido: false } })),
     corregirLinea: vi.fn(async () => ({ ok: true, resumen: { reporteId: 1, version: 3, lineaId: 4, tipo: "AJUSTE_MONTO", repetido: false } })),
-    obtenerEconomia: vi.fn(async () => ({ ok: true, economia: { reporteId: 1, lineas: [], totales: {} } })),
+    obtenerEconomia: vi.fn(async () => ({ ok: true, economia: { reporteId: 1, entidadId: 5, lineas: [], totales: {} } })),
     historialEconomico: vi.fn(async () => ({ ok: true, eventos: [] })),
   };
   return { deps: { guard, pool: () => ({}) as never, servicio: servicio as never } satisfies DepsEconomia, servicio };
@@ -86,5 +86,53 @@ describe("http-economia", () => {
     expect((await (await responderEconomia("e", "1", todo.deps)).json()).permisos).toEqual({ calcular: true, ajustar: true });
     const solo = mk(guardCon(["ver_reportes", "ver_tarifas", "gestionar_borradores", "ajustar_montos"]));
     expect((await (await responderEconomia("e", "1", solo.deps)).json()).permisos).toEqual({ calcular: false, ajustar: true });
+  });
+
+  // --- intersección de entidades entre permisos (el alcance NO es el del último permiso evaluado) ---
+  /** Guard con alcance por acción: sin entidad concreta devuelve su lista; con entidad concreta solo si está en la lista. */
+  const guardPorAccion = (mapa: Record<string, number[]>) => (async (_s: string, accion?: string, entidadId?: number | null) => {
+    const l = mapa[accion ?? ""];
+    if (!l || l.length === 0 || (entidadId != null && !l.includes(entidadId))) return { error: NextResponse.json({ error: "no", codigo: "SIN_AUTORIZACION_ENTIDAD" }, { status: 403 }) };
+    return { session: sesion, empresa: { id: 3 }, entidadIds: entidadId != null ? [entidadId] : l };
+  }) as unknown as DepsEconomia["guard"];
+  const actorDe = (m: { servicio: Record<string, unknown> }, fn: string) => ((m.servicio[fn] as unknown as { mock: { calls: unknown[][] } }).mock.calls[0][1]) as { entidadIds: number[] };
+
+  it("lectura: permisos sobre entidades DISTINTAS (sin coincidencia) ⇒ 403 y el servicio no se invoca, sin importar el orden de los permisos", async () => {
+    for (const [a, b] of [[[5], [6]], [[6], [5]]]) {
+      const m = mk(guardPorAccion({ ver_reportes: a, ver_tarifas: b }));
+      const r = await responderEconomia("e", "1", m.deps);
+      expect(r.status).toBe(403); expect((await r.json()).codigo).toBe("SIN_AUTORIZACION_ENTIDAD");
+      expect((await responderHistorialEco("e", "1", "4", m.deps)).status).toBe(403);
+      expect(m.servicio.obtenerEconomia).not.toHaveBeenCalled(); expect(m.servicio.historialEconomico).not.toHaveBeenCalled();
+    }
+  });
+  it("lectura: coincidencia PARCIAL ⇒ el servicio recibe solo la intersección (nunca las entidades del último permiso)", async () => {
+    const m = mk(guardPorAccion({ ver_reportes: [5, 6], ver_tarifas: [6, 7] }));
+    expect((await responderEconomia("e", "1", m.deps)).status).toBe(200);
+    expect(actorDe(m, "obtenerEconomia").entidadIds).toEqual([6]);
+    const inv = mk(guardPorAccion({ ver_reportes: [6, 7], ver_tarifas: [5, 6] }));         // orden invertido: mismo resultado
+    await responderEconomia("e", "1", inv.deps); expect(actorDe(inv, "obtenerEconomia").entidadIds).toEqual([6]);
+  });
+  it("escrituras: calcular y ajustar usan la intersección; sin coincidencia ⇒ 403 sin invocar el servicio", async () => {
+    const sinC = mk(guardPorAccion({ gestionar_borradores: [5], gestionar_tarifas: [6], ajustar_montos: [6] }));
+    expect((await responderCalcular("e", "1", post({ clave: "abcdefgh", version: 1 }), sinC.deps)).status).toBe(403);
+    expect((await responderCorregir("e", "1", "4", post({ tipo: "CORTESIA", motivo: "mmmmm", clave: "abcdefgh", version: 1 }), sinC.deps)).status).toBe(403);
+    expect(sinC.servicio.calcularReporte).not.toHaveBeenCalled(); expect(sinC.servicio.corregirLinea).not.toHaveBeenCalled();
+    const par = mk(guardPorAccion({ gestionar_borradores: [5, 6], gestionar_tarifas: [6, 7], ajustar_montos: [5, 6] }));
+    expect((await responderCalcular("e", "1", post({ clave: "abcdefgh", version: 1 }), par.deps)).status).toBe(201);
+    expect(actorDe(par, "calcularReporte").entidadIds).toEqual([6]);
+    expect((await responderCorregir("e", "1", "4", post({ tipo: "CORTESIA", motivo: "mmmmm", clave: "abcdefgh", version: 1 }), par.deps)).status).toBe(201);
+    expect(actorDe(par, "corregirLinea").entidadIds).toEqual([5, 6]);
+  });
+  it("indicadores de la interfaz: se calculan sobre la entidad del REPORTE (5), no sobre «alguna» entidad del usuario", async () => {
+    const perm = async (mapa: Record<string, number[]>) => (await (await responderEconomia("e", "1", mk(guardPorAccion({ ver_reportes: [5], ver_tarifas: [5], ...mapa })).deps)).json()).permisos;
+    expect(await perm({ gestionar_borradores: [5], gestionar_tarifas: [5], ajustar_montos: [5] })).toEqual({ calcular: true, ajustar: true });
+    expect(await perm({ gestionar_borradores: [5], gestionar_tarifas: [6], ajustar_montos: [6] })).toEqual({ calcular: false, ajustar: false });   // puede gestionar tarifas, pero de OTRA entidad
+    expect(await perm({ gestionar_borradores: [6], gestionar_tarifas: [5], ajustar_montos: [5] })).toEqual({ calcular: false, ajustar: false });   // puede gestionar borradores, pero de OTRA entidad
+    expect(await perm({ gestionar_borradores: [5, 6], gestionar_tarifas: [5, 6], ajustar_montos: [6] })).toEqual({ calcular: true, ajustar: false });
+    expect(await perm({})).toEqual({ calcular: false, ajustar: false });
+    // un proveedor que IGNORA la entidad pedida y devuelve otras: nunca se concede el indicador (defensa ante accesos cruzados de la futura integración)
+    const ignora = (async (_s: string, a?: string) => (["ver_reportes", "ver_tarifas"].includes(a ?? "") ? { session: sesion, empresa: { id: 3 }, entidadIds: [5] } : { session: sesion, empresa: { id: 3 }, entidadIds: [6] })) as unknown as DepsEconomia["guard"];
+    expect((await (await responderEconomia("e", "1", mk(ignora).deps)).json()).permisos).toEqual({ calcular: false, ajustar: false });
   });
 });
