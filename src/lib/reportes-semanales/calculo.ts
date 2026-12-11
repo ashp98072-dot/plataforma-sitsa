@@ -1,5 +1,5 @@
 import Decimal from "decimal.js";
-import { MONEDA_SOPORTADA, normalizarMoneda } from "@/lib/facturacion/borrador-calculo";
+import { clasificarMoneda, esGtqExplicito } from "./moneda";
 
 /**
  * REP-SEM F4a — MOTOR PURO de cálculo económico de una línea de reporte. Sin base de datos, sin reloj, sin efectos: la misma entrada da siempre la misma salida.
@@ -45,7 +45,7 @@ export type EntradaCalculo = {
   tamano: string | null;
   /** YYYY-MM-DD: fecha de servicio del viaje (D2). */
   fechaServicio: string;
-  /** Moneda tal como está en el viaje (null/«Q» equivalen a GTQ, como en Facturación). */
+  /** Moneda tal como está en el viaje (solo una moneda REGISTRADA equivalente a GTQ cuenta; null/vacío = NO determinada, nunca GTQ). */
   monedaViaje: string | null;
   /** Km efectivos (entero no negativo en cadena) o null si no hay. */
   km: string | null;
@@ -57,6 +57,7 @@ export type CodigoSinMonto =
   | "SIN_KM"
   | "AMBIGUA"
   | "MONEDA_NO_SOPORTADA"
+  | "MONEDA_NO_DETERMINADA"
   | "MONTO_CERO"
   | "ENTRADA_INVALIDA";
 
@@ -110,7 +111,7 @@ export function tarifasAplicables(e: EntradaCalculo, candidatas: readonly Tarifa
   return candidatas.filter((t) => {
     if (t.empresaId !== e.empresaId || t.clienteId !== e.clienteId) return false;
     if (t.modo !== e.modo) return false;
-    if (normalizarMoneda(t.moneda) !== MONEDA_SOPORTADA) return false;
+    if (!esGtqExplicito(t.moneda)) return false;
     if (!(t.vigenteDesde <= e.fechaServicio && e.fechaServicio < t.vigenteHastaExcl)) return false;
     if (t.rutaId !== 0 && t.rutaId !== e.rutaId) return false;
     if (t.tamano !== "" && t.tamano !== e.tamano) return false;
@@ -124,7 +125,9 @@ export function calcularLinea(e: EntradaCalculo, candidatas: readonly TarifaCand
   if (e.modo !== "FIJA" && e.modo !== "POR_KM") return invalida("Modo de cálculo no soportado.");
   if (e.rutaId !== null && (!Number.isInteger(e.rutaId) || e.rutaId <= 0)) return invalida("Ruta inválida.");
   if (e.km !== null && !KM_ENTERO.test(e.km)) return invalida("Los km deben ser un entero no negativo (no se truncan ni se redondean).");
-  if (normalizarMoneda(e.monedaViaje) !== MONEDA_SOPORTADA) return { estado: "MONEDA_NO_SOPORTADA", mensaje: "Solo se calcula en GTQ; el viaje tiene otra moneda." };
+  const mon = clasificarMoneda(e.monedaViaje);
+  if (mon.tipo === "NO_DETERMINADA") return { estado: "MONEDA_NO_DETERMINADA", mensaje: "El viaje no tiene moneda registrada: no se asume GTQ. Regístrala en Programación para calcular." };
+  if (mon.tipo === "OTRA") return { estado: "MONEDA_NO_SOPORTADA", mensaje: "Solo se calcula en GTQ; el viaje tiene otra moneda." };
 
   const aplicables = tarifasAplicables(e, candidatas);
   if (aplicables.length === 0) {
@@ -171,4 +174,29 @@ export function clasificarDiferencia(calculado: string | null, final: string | n
   if (calculado === null || final === null) return { hayDiferencia: calculado !== final, delta: null };
   const d = new D(final).minus(new D(calculado));
   return { hayDiferencia: !d.isZero(), delta: d.toFixed(2) };
+}
+
+const PRIORIDAD_SIN_MONTO: CodigoSinMonto[] = ["ENTRADA_INVALIDA", "MONEDA_NO_DETERMINADA", "MONEDA_NO_SOPORTADA", "AMBIGUA", "MONTO_CERO", "SIN_KM", "SIN_TARIFA"];
+
+/**
+ * Cálculo cuando el MODO no está predeterminado: se evalúan FIJA y POR_KM sobre el catálogo del cliente. Si solo una modalidad es aplicable se usa; si lo son ambas (o una es ambigua) el
+ * resultado es AMBIGUA (no se elige); si ninguna produce monto, se informa el motivo más específico. Nunca se inventa un modo.
+ */
+export function calcularLineaAuto(e: Omit<EntradaCalculo, "modo">, candidatas: readonly TarifaCandidata[]): ResultadoCalculo {
+  const fija = calcularLinea({ ...e, modo: "FIJA" }, candidatas);
+  const porKm = calcularLinea({ ...e, modo: "POR_KM" }, candidatas);
+  if (fija.estado === "TARIFADA" && porKm.estado === "TARIFADA") return { estado: "AMBIGUA", mensaje: "Hay una tarifa FIJA y otra POR_KM aplicables; no se elige ninguna.", tarifaIds: [fija.tarifaId, porKm.tarifaId].sort((a, b) => a - b) };
+  if (fija.estado === "TARIFADA" || porKm.estado === "TARIFADA") {
+    const ok = fija.estado === "TARIFADA" ? fija : porKm as Extract<ResultadoCalculo, { estado: "TARIFADA" }>;
+    const otra = fija.estado === "TARIFADA" ? porKm : fija;
+    // La otra modalidad aplicaría pero no puede calcularse (SIN_KM) o es ambigua: también es una ambigüedad de modo.
+    if (otra.estado === "SIN_KM" || otra.estado === "AMBIGUA") {
+      const ids = [ok.tarifaId, ...(("tarifaIds" in otra && otra.tarifaIds) || [])].sort((a, b) => a - b);
+      return { estado: "AMBIGUA", mensaje: "Aplican tarifas de dos modalidades (FIJA y POR_KM) y no se puede elegir entre ellas.", tarifaIds: ids };
+    }
+    return ok;
+  }
+  const candidatos = [fija, porKm] as Extract<ResultadoCalculo, { estado: CodigoSinMonto }>[];
+  for (const c of PRIORIDAD_SIN_MONTO) { const r = candidatos.find((x) => x.estado === c); if (r) return r; }
+  return fija;
 }

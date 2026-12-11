@@ -273,8 +273,8 @@ async function siguienteNumero(c: PoolConnection, empresaId: number, anio: strin
 
 // --- cargar reporte para modificar ------------------------------------------------------------------------------------------------------
 
-type Cabecera = { id: number; clienteId: number; plantillaId: number; entidadId: number | null; desde: string; hasta: string; estado: string; version: number; numero: string | null };
-async function cargarParaModificar(c: PoolConnection, a: Actor, reporteId: number): Promise<{ cab: Cabecera } | { error: Fallo }> {
+export type Cabecera = { id: number; clienteId: number; plantillaId: number; entidadId: number | null; desde: string; hasta: string; estado: string; version: number; numero: string | null };
+export async function cargarParaModificar(c: PoolConnection, a: Actor, reporteId: number): Promise<{ cab: Cabecera } | { error: Fallo }> {
   const [r] = await c.query<RowDataPacket[]>(
     `SELECT id, cliente_tms_id, plantilla_id, entidad_id, DATE_FORMAT(periodo_desde,'%Y-%m-%d') AS d, DATE_FORMAT(periodo_hasta,'%Y-%m-%d') AS h, estado, version_fila, numero
        FROM rep_reportes WHERE empresa_id = ? AND id = ? FOR UPDATE`, [a.empresaId, reporteId]);
@@ -293,11 +293,11 @@ async function buscarClave(c: PoolConnection, a: Actor, cab: Cabecera, clave: st
   return { ok: true as const, resultado: { reporteId: cab.id, version: Number(r[0].version_resultante), repetido: true } };
 }
 
-const verificaEditable = (cab: Cabecera, esperada: number): Fallo | null =>
+export const verificaEditable = (cab: Cabecera, esperada: number): Fallo | null =>
   cab.estado !== "BORRADOR" ? fallo("ESTADO_NO_EDITABLE", `El reporte está en estado ${cab.estado}; solo un borrador puede modificarse.`)
     : cab.version !== esperada ? fallo("CONFLICTO_VERSION", "El reporte cambió desde que lo abriste. Recarga para ver la versión actual.", { versionActual: cab.version }) : null;
 
-async function subeVersion(c: PoolConnection, a: Actor, cab: Cabecera, extra = "", params: (string | number)[] = []): Promise<number> {
+export async function subeVersion(c: PoolConnection, a: Actor, cab: Cabecera, extra = "", params: (string | number)[] = []): Promise<number> {
   const [u] = await c.query<ResultSetHeader>(`UPDATE rep_reportes SET version_fila = version_fila + 1${extra} WHERE empresa_id = ? AND id = ? AND version_fila = ?`, [...params, a.empresaId, cab.id, cab.version]);
   if (u.affectedRows !== 1) throw Object.assign(new Error("version"), { errno: 1062 });
   return cab.version + 1;
@@ -479,7 +479,8 @@ export function inconsistenciasDeLinea(snap: { fecha: string; estado: string }, 
   return r;
 }
 
-export async function obtenerReporte(pool: PoolBorradores, a: Actor, reporteId: number): Promise<Resultado<{ reporte: DetalleReporte }>> {
+/** `incluirMontos` (por omisión false): el monto de la línea es información económica; solo se devuelve si quien llama acredita `ver_tarifas`. */
+export async function obtenerReporte(pool: PoolBorradores, a: Actor, reporteId: number, opciones: { incluirMontos?: boolean } = {}): Promise<Resultado<{ reporte: DetalleReporte }>> {
   if (!entero(reporteId)) return fallo("VALIDACION", "Reporte no válido.");
   if (a.entidadIds.length === 0) return fallo("NO_ENCONTRADO", "Reporte no encontrado.");
   return lectura(pool, async (c) => {
@@ -504,7 +505,7 @@ export async function obtenerReporte(pool: PoolBorradores, a: Actor, reporteId: 
       const vig = Number(l.vigente) === 1;
       return {
         id: Number(l.id), planId: Number(l.plan_id), planCodigo: String(l.plan_codigo), fecha: String(l.fecha), estadoSnapshot: String(l.estado_viaje), placa: txt(l.placa), piloto: txt(l.piloto_nombre), auxiliares: txt(l.auxiliar_nombre),
-        ruta: txt(l.ruta_codigo), origen: txt(l.origen), destino: txt(l.destino), kmSnapshot: l.km_origen === null ? null : Number(l.km_origen), sinTarifar: l.monto_final === null, monto: l.monto_final === null ? null : String(l.monto_final),
+        ruta: txt(l.ruta_codigo), origen: txt(l.origen), destino: txt(l.destino), kmSnapshot: l.km_origen === null ? null : Number(l.km_origen), sinTarifar: l.monto_final === null, monto: opciones.incluirMontos === true && l.monto_final !== null ? String(l.monto_final) : null,
         vigente: vig, retiradaMotivo: txt(l.retirada_motivo), retiradaEn: txt(l.retirada_en), sincronizadaEn: String(l.sinc),
         inconsistencias: vig ? inconsistenciasDeLinea({ fecha: String(l.fecha), estado: String(l.estado_viaje) }, porId.get(Number(l.plan_id)), reporteId) : [],
       };

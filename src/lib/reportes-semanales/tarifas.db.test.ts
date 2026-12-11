@@ -1,7 +1,7 @@
 import { join } from "node:path";
 import mysql, { type Pool, type RowDataPacket } from "mysql2/promise";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { adoptarTarifas, cerrarTarifa, crearTarifa, historialTarifa, listarTarifas, obtenerTarifa, previaAdopcion, reemplazarTarifa, type ActorTarifas } from "./tarifas";
+import { adoptarTarifas, cerrarTarifa, crearTarifa, historialTarifa, listarRutasCliente, listarTarifas, obtenerTarifa, previaAdopcion, reemplazarTarifa, type ActorTarifas } from "./tarifas";
 
 /**
  * REP-SEM-06 (F4b) — catálogo de tarifas y adopción controlada contra MariaDB DESECHABLE (modelo REAL de main + REP-SEM-03-001 + REP-SEM-06-001).
@@ -245,6 +245,45 @@ describe.skipIf(!habilitado)("F4b — catálogo de tarifas y adopción (MariaDB 
     mal(await crearTarifa(p.pool, otraEntidad, e), "NO_ENCONTRADO");
   }, 120_000);
 
+  it("Obs. 2 — cliente con plantillas de DOS entidades y usuario autorizado para UNA: no hay acceso económico (consulta, alta, cambio, historial, previa, adopción, replay); con ambas sí", async () => {
+    const p = await preparar();
+    const CM = await p.fx.clienteTms(p.E as never);
+    const ruta = Number((await p.admin.query("INSERT INTO tms_cliente_rutas(empresa_id,cliente_id,codigo) VALUES (?,?,?)", [p.E, CM, "RM"]) as unknown as [{ insertId: number }])[0].insertId);
+    await p.fx.plantillaEntidad(p.E as never, (await p.fx.plantilla(p.E as never, CM as never)) as never, p.EN as never);       // plantilla 1 → EN
+    await p.fx.plantillaEntidad(p.E as never, (await p.fx.plantilla(p.E as never, CM as never)) as never, p.EN2 as never);      // plantilla 2 → EN2
+    const ambas: ActorTarifas = { ...p.act, entidadIds: [p.EN, p.EN2] };
+    const unaSola: ActorTarifas = { ...p.act, entidadIds: [p.EN] };
+    const otraSola: ActorTarifas = { ...p.act, entidadIds: [p.EN2] };
+    const origen = await p.origen({ ruta, monto: "50.00", desde: "2026-01-01" });
+    const t = ok(await crearTarifa(p.pool, ambas, p.nueva({ clienteId: CM, rutaId: ruta }))).tarifa;
+    const e = p.nueva({ clienteId: CM, tamano: "5T" });
+    ok(await crearTarifa(p.pool, ambas, e));
+    const pr = ok(await previaAdopcion(p.pool, ambas, CM));
+    const antes = [await cuenta(p, "rep_tarifas"), await cuenta(p, "rep_tarifa_historial"), await cuenta(p, "rep_tarifa_operaciones"), await cuenta(p, "rep_tarifa_adopciones")];
+    for (const a of [unaSola, otraSola]) {
+      mal(await listarTarifas(p.pool, a, { clienteId: CM }), "NO_ENCONTRADO");
+      mal(await listarRutasCliente(p.pool, a, CM), "NO_ENCONTRADO");          // el listado de rutas también respeta el alcance por cliente
+      mal(await obtenerTarifa(p.pool, a, t.id), "NO_ENCONTRADO");
+      mal(await historialTarifa(p.pool, a, t.id), "NO_ENCONTRADO");
+      mal(await crearTarifa(p.pool, a, p.nueva({ clienteId: CM, tamano: "10T" })), "NO_ENCONTRADO");
+      mal(await crearTarifa(p.pool, a, e), "NO_ENCONTRADO");          // replay de una clave ya usada por quien sí estaba autorizado
+      mal(await reemplazarTarifa(p.pool, a, t.id, { monto: "99", vigenteDesde: "2027-01-01", motivo: "sin entidad completa", clave: p.clave() }), "NO_ENCONTRADO");
+      mal(await cerrarTarifa(p.pool, a, t.id, { vigenteHastaExcl: "2027-01-01", motivo: "sin entidad completa", clave: p.clave() }), "NO_ENCONTRADO");
+      mal(await previaAdopcion(p.pool, a, CM), "NO_ENCONTRADO");
+      mal(await adoptarTarifas(p.pool, a, { clienteId: CM, motivo: "sin entidad completa", clave: p.clave(), items: [{ origenId: origen, tamano: "", huella: pr.items[0].huella }] }), "NO_ENCONTRADO");
+    }
+    expect([await cuenta(p, "rep_tarifas"), await cuenta(p, "rep_tarifa_historial"), await cuenta(p, "rep_tarifa_operaciones"), await cuenta(p, "rep_tarifa_adopciones")]).toEqual(antes);
+    ok(await listarTarifas(p.pool, ambas, { clienteId: CM }));
+    const rs = ok(await listarRutasCliente(p.pool, ambas, CM)).rutas;
+    expect(rs).toEqual([{ id: ruta, codigo: "RM", nombre: null }]);
+    expect(JSON.stringify(rs)).not.toMatch(/monto/i);                         // las rutas no llevan montos
+    mal(await listarRutasCliente(p.pool, ambas, 0), "VALIDACION");
+    mal(await listarRutasCliente(p.pool, { ...ambas, empresaId: p.E + 999 }, CM), "NO_ENCONTRADO");
+    // una plantilla RETIRADA ya no cuenta: con EN2 retirada, quien tiene solo EN accede
+    await p.q("UPDATE rep_plantillas p JOIN rep_plantilla_entidades pe ON pe.empresa_id = p.empresa_id AND pe.plantilla_id = p.id SET p.estado = 'RETIRADA' WHERE p.empresa_id = ? AND p.cliente_tms_id = ? AND pe.entidad_id = ?", [p.E, CM, p.EN2]);
+    ok(await listarTarifas(p.pool, unaSola, { clienteId: CM }));
+  }, 120_000);
+
   it("la tarifa de otra empresa con el mismo id no es alcanzable aunque el actor la adivine", async () => {
     const p = await preparar();
     const fx = p.fx; const ENx = Number((await p.q("SELECT id FROM cont_entidades WHERE empresa_id = ?", [p.E2]))[0].id);
@@ -285,6 +324,22 @@ describe.skipIf(!habilitado)("F4b — catálogo de tarifas y adopción (MariaDB 
       expect(pr.items[1]).toMatchObject({ hasta: null, hastaExcl: null });
       for (const t of ["rep_tarifas", "rep_tarifa_adopciones", "rep_tarifa_historial", "rep_tarifa_operaciones"]) expect(await cuenta(p, t), t).toBe(0);
       expect(await p.q("SELECT * FROM tms_ruta_tarifas ORDER BY id")).toEqual(antes);
+    }, 120_000);
+
+    it("Obs. 1 — moneda de Programación: vacía/en blanco ⇒ MONEDA_NO_DETERMINADA (no se asume GTQ); «q»/«QTZ» registradas ⇒ adoptables como GTQ con el valor original en la procedencia", async () => {
+      const p = await preparar();
+      const vacia = await p.origen({ ruta: p.R, monto: "10.00", desde: "2026-01-01", hasta: "2026-01-31", moneda: "" });
+      const blanco = await p.origen({ ruta: p.R, monto: "11.00", desde: "2026-02-01", hasta: "2026-02-28", moneda: "  " });
+      const q = await p.origen({ ruta: p.R, monto: "12.00", desde: "2026-03-01", hasta: "2026-03-31", moneda: "q" });
+      const otra = await p.origen({ ruta: p.R, monto: "13.00", desde: "2026-04-01", hasta: "2026-04-30", moneda: "USD" });
+      const pr = ok(await previaAdopcion(p.pool, p.act, p.C));
+      expect(Object.fromEntries(pr.items.map((i) => [i.origenId, i.estado]))).toEqual({ [vacia]: "MONEDA_NO_DETERMINADA", [blanco]: "MONEDA_NO_DETERMINADA", [q]: "ADOPTABLE", [otra]: "MONEDA_NO_SOPORTADA" });
+      const h = (id: number) => pr.items.find((i) => i.origenId === id)!.huella;
+      const r = await adoptarTarifas(p.pool, p.act, { clienteId: p.C, motivo: "con moneda no determinada", clave: p.clave(), items: [{ origenId: q, tamano: "", huella: h(q) }, { origenId: vacia, tamano: "", huella: h(vacia) }] });
+      mal(r, "ADOPCION_RECHAZADA"); expect(await cuenta(p, "rep_tarifas")).toBe(0);
+      ok(await adoptarTarifas(p.pool, p.act, { clienteId: p.C, motivo: "solo la explícita", clave: p.clave(), items: [{ origenId: q, tamano: "", huella: h(q) }] }));
+      expect((await p.q("SELECT moneda FROM rep_tarifas"))[0].moneda).toBe("GTQ");
+      expect((await p.q("SELECT origen_moneda m FROM rep_tarifa_adopciones"))[0].m).toBe("q");
     }, 120_000);
 
     it("adoptar: crea tarifas FIJA/GTQ con la vigencia exclusiva, guarda procedencia e historial con autorizador, es idempotente y no repite el origen", async () => {
@@ -429,6 +484,41 @@ describe.skipIf(!habilitado)("F4b — catálogo de tarifas y adopción (MariaDB 
       await p.admin.query("ALTER TABLE rep_tarifas DROP INDEX uq_reptar_sin_traslape");
       await p.admin.query("ALTER TABLE rep_tarifas ADD UNIQUE KEY uq_reptar_sin_traslape (empresa_id, cliente_tms_id, ruta_id, tamano_codigo, modo, moneda, vigente_desde, vigente_hasta_excl)");
       exigir(await salidas(p));
+    }, 120_000);
+    const sinIndice = async (p: P) => { await p.admin.query("ALTER TABLE rep_tarifas DROP INDEX uq_reptar_sin_traslape"); };
+    const quitaCheck = async (p: P, n: string) => { await p.admin.query(`ALTER TABLE rep_tarifas DROP CONSTRAINT ${n}`); };
+    it("Obs. 3 — CHECK de monto incorrecto (>= 0) o ausente ⇒ NO_DISPONIBLE", async () => {
+      const p = await preparar(); await quitaCheck(p, "ck_reptar_monto"); await p.admin.query("ALTER TABLE rep_tarifas ADD CONSTRAINT ck_reptar_monto CHECK (monto >= 0)");
+      exigir(await salidas(p));
+      const q = await preparar(); await quitaCheck(q, "ck_reptar_monto");
+      exigir(await salidas(q));
+    }, 120_000);
+    it("Obs. 3 — CHECK del período invertido (>=) o ausente ⇒ NO_DISPONIBLE", async () => {
+      const p = await preparar(); await quitaCheck(p, "ck_reptar_periodo"); await p.admin.query("ALTER TABLE rep_tarifas ADD CONSTRAINT ck_reptar_periodo CHECK (vigente_hasta_excl >= vigente_desde)");
+      exigir(await salidas(p));
+      const q = await preparar(); await quitaCheck(q, "ck_reptar_periodo"); await q.admin.query("ALTER TABLE rep_tarifas ADD CONSTRAINT ck_reptar_periodo CHECK (vigente_desde > vigente_hasta_excl)");
+      exigir(await salidas(q));
+    }, 120_000);
+    it("Obs. 3 — PERIOD con otro nombre (el índice WITHOUT OVERLAPS lo usa) ⇒ NO_DISPONIBLE", async () => {
+      const p = await preparar(); await sinIndice(p); await p.admin.query("ALTER TABLE rep_tarifas DROP PERIOD FOR vigencia");
+      await p.admin.query("ALTER TABLE rep_tarifas ADD PERIOD FOR otra (vigente_desde, vigente_hasta_excl)");
+      await p.admin.query("ALTER TABLE rep_tarifas ADD UNIQUE KEY uq_reptar_sin_traslape (empresa_id, cliente_tms_id, ruta_id, tamano_codigo, modo, moneda, otra WITHOUT OVERLAPS)");
+      exigir(await salidas(p));
+    }, 120_000);
+    it("Obs. 3 — PERIOD sobre otras columnas de fecha (creado_en / vigente_hasta_excl) ⇒ NO_DISPONIBLE", async () => {
+      const p = await preparar(); await sinIndice(p); await p.admin.query("ALTER TABLE rep_tarifas DROP PERIOD FOR vigencia");
+      await p.admin.query("ALTER TABLE rep_tarifas ADD COLUMN otro_fin DATE NOT NULL DEFAULT '9999-12-31'");
+      await p.admin.query("ALTER TABLE rep_tarifas ADD PERIOD FOR vigencia (vigente_desde, otro_fin)");
+      await p.admin.query("ALTER TABLE rep_tarifas ADD UNIQUE KEY uq_reptar_sin_traslape (empresa_id, cliente_tms_id, ruta_id, tamano_codigo, modo, moneda, vigencia WITHOUT OVERLAPS)");
+      exigir(await salidas(p));
+    }, 120_000);
+    it("Obs. 3 — WITHOUT OVERLAPS en un índice de OTRO alcance (más estrecho o más amplio) ⇒ NO_DISPONIBLE", async () => {
+      const p = await preparar(); await sinIndice(p);
+      await p.admin.query("ALTER TABLE rep_tarifas ADD UNIQUE KEY uq_reptar_sin_traslape (empresa_id, cliente_tms_id, vigencia WITHOUT OVERLAPS)");
+      exigir(await salidas(p));
+      const q = await preparar(); await sinIndice(q);
+      await q.admin.query("ALTER TABLE rep_tarifas ADD UNIQUE KEY uq_reptar_sin_traslape (empresa_id, cliente_tms_id, ruta_id, tamano_codigo, modo, moneda, creado_por, vigencia WITHOUT OVERLAPS)");
+      exigir(await salidas(q));
     }, 120_000);
     it("con el PERIOD de vigencia eliminado (aunque quede un UNIQUE común)", async () => {
       const p = await preparar();

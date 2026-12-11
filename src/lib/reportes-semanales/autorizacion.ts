@@ -20,14 +20,14 @@ import type { Empresa } from "@/lib/empresas";
  * Acciones: `ver_viajes` (empresa); `ver_reportes` (sin entidad: devuelve las entidades autorizadas; con entidad: debe estar entre ellas);
  * `gestionar_borradores` (entidad obligatoria y concesión que no sea de solo lectura).
  */
-export type AccionRepSem = "ver_viajes" | "ver_reportes" | "gestionar_borradores" | "ver_tarifas" | "gestionar_tarifas" | "adoptar_tarifas";
+export type AccionRepSem = "ver_viajes" | "ver_reportes" | "gestionar_borradores" | "ver_tarifas" | "gestionar_tarifas" | "adoptar_tarifas" | "ajustar_montos";
 
 /**
  * REP-SEM-06 (F4b) — acciones de TARIFAS (los montos son información fiscal/comercial): `ver_tarifas` (consultar tarifas e historial), `gestionar_tarifas` (crear, reemplazar,
  * cerrar) y `adoptar_tarifas` (vista previa y adopción desde Programación). Cada una exige permiso explícito de ESE nivel (no se infiere de `gestionar_borradores`) y autorización
  * fiscal por entidad; las dos de escritura se deniegan a una concesión de solo lectura. Quien solo puede ver reportes NO ve montos de tarifas.
  */
-export const ACCIONES_TARIFAS: readonly AccionRepSem[] = ["ver_tarifas", "gestionar_tarifas", "adoptar_tarifas"];
+export const ACCIONES_TARIFAS: readonly AccionRepSem[] = ["ver_tarifas", "gestionar_tarifas", "adoptar_tarifas", "ajustar_montos"];
 const NIVEL_REQUERIDO: Partial<Record<AccionRepSem, 1 | 2 | 3>> = { ver_tarifas: 1, gestionar_tarifas: 2, adoptar_tarifas: 3 };
 
 export type MotivoDenegacion =
@@ -61,7 +61,7 @@ export const puertoBloqueado: PuertoAutorizacionRepSem = {
   async autorizar() { return { permitido: false, motivo: "NO_INTEGRADO" }; },
 };
 
-export type ConcesionSintetica = { usuarioId: number; empresaId: number; entidadIds: number[]; permisoExplicito: boolean; autorizacionFiscal: boolean; soloLectura?: boolean; revocada?: boolean; /** 0 = sin acceso a tarifas (por defecto), 1 = ver, 2 = gestionar, 3 = adoptar. */ nivelTarifas?: 0 | 1 | 2 | 3 };
+export type ConcesionSintetica = { usuarioId: number; empresaId: number; entidadIds: number[]; permisoExplicito: boolean; autorizacionFiscal: boolean; soloLectura?: boolean; revocada?: boolean; /** 0 = sin acceso a tarifas (por defecto), 1 = ver, 2 = gestionar, 3 = adoptar. */ nivelTarifas?: 0 | 1 | 2 | 3; /** Autorización EXPRESA para ajustes económicos manuales (montos, cortesías, correcciones de km/tamaño/moneda). Independiente del nivel; exige además ver tarifas (nivel ≥ 1). */ ajustesEconomicos?: boolean };
 
 /**
  * Proveedor SINTÉTICO (solo laboratorio). Concesiones explícitas por usuario, empresa y entidad: un `Admin` sin concesión se rechaza igual.
@@ -83,6 +83,10 @@ export function crearPuertoSintetico(concesiones: ConcesionSintetica[]): PuertoA
       } else if (entidades.length === 0) return { permitido: false, motivo: "SIN_AUTORIZACION_ENTIDAD" };
       // Sin entidad concreta se devuelven TODAS las que puede gestionar; el servicio de borradores vuelve a exigir la entidad exacta de cada reporte.
       if (s.accion === "gestionar_borradores" && c.soloLectura) return { permitido: false, motivo: "SOLO_LECTURA" };
+      if (s.accion === "ajustar_montos") {
+        if (c.soloLectura) return { permitido: false, motivo: "SOLO_LECTURA" };
+        if (c.ajustesEconomicos !== true || (c.nivelTarifas ?? 0) < 1) return { permitido: false, motivo: "SIN_PERMISO_EXPLICITO" };
+      }
       const nivel = NIVEL_REQUERIDO[s.accion];
       if (nivel !== undefined) {
         if ((c.nivelTarifas ?? 0) < nivel) return { permitido: false, motivo: "SIN_PERMISO_EXPLICITO" };
@@ -101,14 +105,14 @@ export function crearPuertoSintetico(concesiones: ConcesionSintetica[]): PuertoA
 
 /**
  * `usuarioId:empresaId:entidades:permiso:fiscal[:L]` separados por coma; entidades = ids separados por «|» (puede ir vacío); permiso/fiscal = 1|0;
- * `L` = solo lectura; `T1|T2|T3` = nivel de tarifas (ver | gestionar | adoptar; sin él, ningún acceso a tarifas). Los sufijos opcionales van en el orden `:L:T2`. La forma antigua de 4 campos (`usuario:empresa:permiso:fiscal`) se admite sin entidades. Entradas mal formadas se ignoran (= denegar).
+ * `L` = solo lectura; `T1|T2|T3` = nivel de tarifas (ver | gestionar | adoptar; sin él, ningún acceso a tarifas). Los sufijos opcionales van en el orden `:L:T2:A` (`A` = ajustes económicos autorizados). La forma antigua de 4 campos (`usuario:empresa:permiso:fiscal`) se admite sin entidades. Entradas mal formadas se ignoran (= denegar).
  */
 export function parsearConcesionesLab(texto: string | undefined): ConcesionSintetica[] {
   const out: ConcesionSintetica[] = [];
   for (const parte of String(texto ?? "").split(",")) {
     const t = parte.trim();
-    let m = t.match(/^(\d+):(\d+):((?:\d+(?:\|\d+)*)?):([01]):([01])(:L)?(?::T([123]))?$/);
-    if (m) { out.push({ usuarioId: Number(m[1]), empresaId: Number(m[2]), entidadIds: m[3] ? m[3].split("|").map(Number) : [], permisoExplicito: m[4] === "1", autorizacionFiscal: m[5] === "1", soloLectura: Boolean(m[6]), ...(m[7] ? { nivelTarifas: Number(m[7]) as 1 | 2 | 3 } : {}) }); continue; }
+    let m = t.match(/^(\d+):(\d+):((?:\d+(?:\|\d+)*)?):([01]):([01])(:L)?(?::T([123]))?(:A)?$/);
+    if (m) { out.push({ usuarioId: Number(m[1]), empresaId: Number(m[2]), entidadIds: m[3] ? m[3].split("|").map(Number) : [], permisoExplicito: m[4] === "1", autorizacionFiscal: m[5] === "1", soloLectura: Boolean(m[6]), ...(m[7] ? { nivelTarifas: Number(m[7]) as 1 | 2 | 3 } : {}), ...(m[8] ? { ajustesEconomicos: true } : {}) }); continue; }
     m = t.match(/^(\d+):(\d+):([01]):([01])$/);
     if (m) out.push({ usuarioId: Number(m[1]), empresaId: Number(m[2]), entidadIds: [], permisoExplicito: m[3] === "1", autorizacionFiscal: m[4] === "1" });
   }

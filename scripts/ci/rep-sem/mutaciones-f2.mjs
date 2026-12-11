@@ -27,6 +27,14 @@ const HTT = `${L}/http-tarifas.test.ts`;
 const AU = `${L}/autorizacion.ts`;
 const AUT = `${L}/autorizacion.test.ts`;
 const MR = `${L}/modelo-requerido.ts`;
+const MO = `${L}/moneda.ts`;
+const MT = `${L}/modelo-tarifas.test.ts`;
+const EC = `${L}/economia.ts`;
+const ED = `${L}/economia.db.test.ts`;
+const HE = `${L}/http-economia.ts`;
+const HET = `${L}/http-economia.test.ts`;
+const HBT = `${L}/http-borradores.test.ts`;
+const HBO = `${L}/http-borradores.ts`;
 
 // archivo, texto exacto a reemplazar, reemplazo, pruebas a ejecutar
 const MUTACIONES = [
@@ -100,7 +108,7 @@ const MUTACIONES = [
   { id: "J05", desc: "ambigüedad: se elige la primera en vez de rechazar", archivo: CA, de: `  if (ganadoras.length > 1) {`, a: `  if (false) {`, pruebas: [CT] },
   { id: "J06", desc: "km ausente se toma como 0", archivo: CA, de: `if (e.km === null) return { estado: "SIN_KM"`, a: `if (false) return { estado: "SIN_KM"`, pruebas: [CT] },
   { id: "J07", desc: "un importe en cero se acepta", archivo: CA, de: `if (monto.lte(0)) return { estado: "MONTO_CERO"`, a: `if (false) return { estado: "MONTO_CERO"`, pruebas: [CT] },
-  { id: "J08", desc: "otras monedas se calculan como GTQ", archivo: CA, de: `if (normalizarMoneda(t.moneda) !== MONEDA_SOPORTADA) return false;`, a: ``, pruebas: [CT] },
+  { id: "J08", desc: "otras monedas se calculan como GTQ", archivo: CA, de: `if (!esGtqExplicito(t.moneda)) return false;`, a: ``, pruebas: [CT] },
   { id: "J09", desc: "tarifas de otro cliente aplican", archivo: CA, de: `if (t.empresaId !== e.empresaId || t.clienteId !== e.clienteId) return false;`, a: `if (t.empresaId !== e.empresaId) return false;`, pruebas: [CT] },
   { id: "J10", desc: "tarifas de otra empresa aplican", archivo: CA, de: `if (t.empresaId !== e.empresaId || t.clienteId !== e.clienteId) return false;`, a: `if (t.clienteId !== e.clienteId) return false;`, pruebas: [CT] },
   { id: "J11", desc: "km con decimales se aceptan (truncarían)", archivo: CA, de: `const KM_ENTERO = /^\\d{1,9}$/;`, a: `const KM_ENTERO = /^\\d{1,9}(\\.\\d+)?$/;`, pruebas: [CT] },
@@ -109,14 +117,14 @@ const MUTACIONES = [
   { id: "K01", desc: "permisos: sin nivel de tarifas se permite ver", archivo: AU, de: `if ((c.nivelTarifas ?? 0) < nivel) return`, a: `if (false) return`, pruebas: [AUT] },
   { id: "K02", desc: "permisos: gestionar se permite con nivel 1", archivo: AU, de: `ver_tarifas: 1, gestionar_tarifas: 2, adoptar_tarifas: 3`, a: `ver_tarifas: 1, gestionar_tarifas: 1, adoptar_tarifas: 1`, pruebas: [AUT] },
   { id: "K03", desc: "permisos: solo lectura puede gestionar tarifas", archivo: AU, de: `if (nivel >= 2 && c.soloLectura) return`, a: `if (false) return`, pruebas: [AUT] },
-  { id: "K04", desc: "HTTP: la vista previa de adopción solo exige gestionar", archivo: HTP, de: `const a = await actorDe(slug, "adoptar_tarifas", deps); if ("error" in a) return a.error;\n  const clienteId`, a: `const a = await actorDe(slug, "gestionar_tarifas", deps); if ("error" in a) return a.error;\n  const clienteId`, pruebas: [HTT] },
-  { id: "K05", desc: "HTTP: crear tarifa solo exige ver", archivo: HTP, de: `const a = await actorEscritura(slug, "gestionar_tarifas", req, deps); if ("error" in a) return a.error;\n  const b = a.cuerpo;\n  return responder("crear"`, a: `const a = await actorEscritura(slug, "ver_tarifas", req, deps); if ("error" in a) return a.error;\n  const b = a.cuerpo;\n  return responder("crear"`, pruebas: [HTT] },
+  { id: "K04", desc: "HTTP: la vista previa de adopción solo exige gestionar", archivo: HTP, de: `const a = await actorDe(slug, "adoptar_tarifas", deps); if ("error" in a) return a.error;\n  const v = `, a: `const a = await actorDe(slug, "gestionar_tarifas", deps); if ("error" in a) return a.error;\n  const v = `, pruebas: [HTT] },
+  { id: "K05", desc: "HTTP: crear tarifa solo exige ver", archivo: HTP, de: `const a = await actorEscritura(slug, "gestionar_tarifas", req, deps); if ("error" in a) return a.error;\n  const b = a.cuerpo;\n  const ver = await verMonto(slug, deps);\n  return responder("crear"`, a: `const a = await actorEscritura(slug, "ver_tarifas", req, deps); if ("error" in a) return a.error;\n  const b = a.cuerpo;\n  const ver = await verMonto(slug, deps);\n  return responder("crear"`, pruebas: [HTT] },
   { id: "K06", desc: "HTTP: sin defensa de origen en escrituras", archivo: HTP, de: `if (!origenPermitido(req)) return { error: json({ error: "Origen no permitido." }, 403) };`, a: ``, pruebas: [HTT] },
   { id: "K07", desc: "HTTP: la lista siempre informa que puede gestionar", archivo: HTP, de: `const permisos = { gestionar: await puede(slug, "gestionar_tarifas", deps.guard), adoptar`, a: `const permisos = { gestionar: true, adoptar`, pruebas: [HTT] },
   { id: "K08", desc: "HTTP: el historial se lee con ver_reportes (sin permiso de tarifas)", archivo: HTP, de: `const a = await actorDe(slug, "ver_tarifas", deps); if ("error" in a) return a.error;\n  const id = idRuta(idTxt); if (id === null) return json({ error: "Tarifa no encontrada.", codigo: "NO_ENCONTRADO" }, 404);\n  return responder("historial"`, a: `const a = await actorDe(slug, "ver_reportes", deps); if ("error" in a) return a.error;\n  const id = idRuta(idTxt); if (id === null) return json({ error: "Tarifa no encontrada.", codigo: "NO_ENCONTRADO" }, 404);\n  return responder("historial"`, pruebas: [HTT] },
   // --- REP-SEM-06 F4b: servicio de tarifas ---
-  { id: "K09", desc: "tarifas: el acceso al cliente no mira las entidades autorizadas", archivo: TS, de: `JOIN rep_plantilla_entidades pe ON pe.empresa_id = p.empresa_id AND pe.plantilla_id = p.id AND pe.entidad_id IN (\${a.entidadIds.map(() => "?").join(",")})`, a: `JOIN rep_plantilla_entidades pe ON pe.empresa_id = p.empresa_id AND pe.plantilla_id = p.id AND ? IS NOT NULL`, pruebas: [TD] },
-  { id: "K10", desc: "tarifas: cliente sin validar contra la empresa", archivo: TS, de: `WHERE cl.empresa_id = ? AND cl.id = ? LIMIT 1\`, [...a.entidadIds, a.empresaId, clienteId]`, a: `WHERE ? > 0 AND cl.id = ? LIMIT 1\`, [...a.entidadIds, a.empresaId, clienteId]`, pruebas: [TD] },
+  { id: "K09", desc: "tarifas: el acceso al cliente no mira las entidades autorizadas", archivo: TS, de: `WHEN pe.entidad_id IN (`, a: `WHEN 1 = 1 OR pe.entidad_id IN (`, pruebas: [TD] },
+  { id: "K10", desc: "tarifas: cliente sin validar contra la empresa", archivo: TS, de: `WHERE cl.empresa_id = ? AND cl.id = ?\`, [...a.entidadIds, a.empresaId, clienteId]`, a: `WHERE ? > 0 AND cl.id = ?\`, [...a.entidadIds, a.empresaId, clienteId]`, pruebas: [TD] },
   { id: "K11", desc: "tarifas: la tarifa por id no verifica el cliente/entidad autorizados", archivo: TS, de: `  if (!(await clienteAutorizado(c, a, t.clienteId))) return { error: fallo("NO_ENCONTRADO", "Tarifa no encontrada.") };`, a: ``, pruebas: [TD] },
   { id: "K12", desc: "tarifas: se admite un monto numérico (float)", archivo: TS, de: `typeof m === "string" && MONTO.test(m)`, a: `(typeof m === "number" || typeof m === "string") && MONTO.test(String(m))`, pruebas: [TD] },
   { id: "K13", desc: "tarifas: monto cero permitido", archivo: TS, de: `&& /[1-9]/.test(m)`, a: ``, pruebas: [TD] },
@@ -133,16 +141,54 @@ const MUTACIONES = [
   { id: "K24", desc: "adopción: no exige que la previa coincida (huella)", archivo: TS, de: `if (o.huella !== it.huella) return fallo("PREVIA_OBSOLETA"`, a: `if (false) return fallo("PREVIA_OBSOLETA"`, pruebas: [TD] },
   { id: "K25", desc: "adopción: un origen ya adoptado se vuelve a adoptar", archivo: TS, de: `if (ctx.adoptados.has(o.origenId)) return "YA_ADOPTADA";`, a: ``, pruebas: [TD] },
   { id: "K26", desc: "adopción: no es todo o nada (ignora los rechazos)", archivo: TS, de: `if (rechazos.length > 0) return fallo("ADOPCION_RECHAZADA"`, a: `if (false) return fallo("ADOPCION_RECHAZADA"`, pruebas: [TD] },
-  { id: "K27", desc: "adopción: acepta otras monedas", archivo: TS, de: `if (normalizarMoneda(o.moneda) !== "GTQ") return "MONEDA_NO_SOPORTADA";`, a: ``, pruebas: [TD] },
+  { id: "K27", desc: "adopción: acepta otras monedas", archivo: TS, de: `if (mon.tipo === "OTRA") return "MONEDA_NO_SOPORTADA";`, a: ``, pruebas: [TD] },
   { id: "K28", desc: "adopción: acepta montos en cero", archivo: TS, de: `if (!montoValido(o.monto)) return "MONTO_INVALIDO";`, a: ``, pruebas: [TD] },
   { id: "K29", desc: "adopción: ignora conflictos con tarifas existentes", archivo: TS, de: `if (ctx.existentes.some(`, a: `if (false && ctx.existentes.some(`, pruebas: [TD] },
   { id: "K30", desc: "adopción: la previa lista tarifas inactivas", archivo: TS, de: `AND t.activa = 1 ORDER BY`, a: `ORDER BY`, pruebas: [TD] },
   { id: "K31", desc: "adopción: la previa no acota las rutas al cliente", archivo: TS, de: `WHERE t.empresa_id = ? AND r.cliente_id = ? AND t.activa = 1`, a: `WHERE t.empresa_id = ? AND ? > 0 AND t.activa = 1`, pruebas: [TD] },
   { id: "K32", desc: "adopción: sin tope de ítems", archivo: TS, de: `export const MAX_ITEMS_ADOPCION = 200;`, a: `export const MAX_ITEMS_ADOPCION = 2000;`, pruebas: [TD] },
-  { id: "K33", desc: "tarifas: el esquema sin WITHOUT OVERLAPS se acepta", archivo: MR, de: `!/WITHOUT\\s+OVERLAPS/i.test(ddlRepTarifas) || `, a: ``, pruebas: [TD] },
-  { id: "K34", desc: "tarifas: se admite cualquier moneda", archivo: TS, de: `if (e.moneda !== "GTQ" || normalizarMoneda(e.moneda) !== "GTQ")`, a: `if (false)`, pruebas: [TD] },
+  { id: "K33", desc: "tarifas: el esquema sin WITHOUT OVERLAPS se acepta", archivo: MR, de: `/^vigencia\\s+WITHOUT\\s+OVERLAPS$/i.test(`, a: `/^vigente|^vigencia/i.test(`, pruebas: [TD, MT] },
+  { id: "K34", desc: "tarifas: se admite cualquier moneda", archivo: TS, de: `if (e.moneda !== "GTQ") return fallo("VALIDACION", "Solo se admite GTQ.");`, a: ``, pruebas: [TD] },
   { id: "K35", desc: "tarifas: la ruta no se valida contra el cliente", archivo: TS, de: `WHERE empresa_id = ? AND cliente_id = ? AND id = ?", [a.empresaId, clienteId, rutaId]`, a: `WHERE empresa_id = ? AND ? > 0 AND id = ?", [a.empresaId, clienteId, rutaId]`, pruebas: [TD] },
   { id: "K36", desc: "tarifas: el replay se entrega a quien ya no está autorizado", archivo: TS, de: `if (!(await clienteAutorizado(c, a, r.clienteId))) return NO_ENC_CLIENTE();\n          return { ...r`, a: `return { ...r`, pruebas: [TD] },
+  // --- REP-SEM-06 observaciones de la revisión 11:09 ---
+  { id: "J13", desc: "moneda del viaje ausente se toma como GTQ", archivo: CA, de: `if (mon.tipo === "NO_DETERMINADA") return { estado: "MONEDA_NO_DETERMINADA"`, a: `if (false) return { estado: "MONEDA_NO_DETERMINADA"`, pruebas: [CT] },
+  { id: "J14", desc: "moneda vacía se clasifica como otra moneda en vez de no determinada", archivo: MO, de: `if (m === "") return { tipo: "NO_DETERMINADA" };`, a: ``, pruebas: [CT] },
+  { id: "J15", desc: "una tarifa sin moneda se acepta", archivo: CA, de: `if (!esGtqExplicito(t.moneda)) return false;`, a: `if (clasificarMoneda(t.moneda).tipo === "OTRA") return false;`, pruebas: [CT] },
+  { id: "K37", desc: "adopción: moneda de Programación vacía se adopta como GTQ", archivo: TS, de: `if (mon.tipo === "NO_DETERMINADA") return "MONEDA_NO_DETERMINADA";`, a: ``, pruebas: [TD] },
+  { id: "K38", desc: "catálogo: basta una entidad autorizada de las del cliente", archivo: TS, de: `return total > 0 && total === Number(r[0]?.propias ?? 0);`, a: `return total > 0 && Number(r[0]?.propias ?? 0) > 0;`, pruebas: [TD] },
+  { id: "K39", desc: "esquema: no se exige el CHECK monto > 0", archivo: MR, de: `if (!plano.includes("checkmonto>0"))`, a: `if (false)`, pruebas: [TD] },
+  { id: "K40", desc: "esquema: no se exige el CHECK fin > inicio", archivo: MR, de: `if (!plano.includes("checkvigente_hasta_excl>vigente_desde"))`, a: `if (false)`, pruebas: [TD] },
+  { id: "K41", desc: "esquema: el PERIOD puede tener otro nombre o columnas", archivo: MR, de: `if (!periodo || periodo[1].toLowerCase() !== "vigencia" || periodo[2].toLowerCase() !== "vigente_desde" || periodo[3].toLowerCase() !== "vigente_hasta_excl")`, a: `if (!periodo)`, pruebas: [MT] },
+  { id: "K42", desc: "esquema: el WITHOUT OVERLAPS puede estar en un índice de otro alcance", archivo: MR, de: `&& cols.slice(0, -1).map((c) => c.toLowerCase()).sort().join(",") === esperadas);`, a: `);`, pruebas: [MT] },
+  { id: "K43", desc: "HTTP: crear devuelve montos aunque no pueda ver tarifas", archivo: HTP, de: `json({ tarifa: ver ? r.tarifa : sinMonto(r.tarifa), repetido: r.repetido }, r.repetido ? 200 : 201)`, a: `json({ tarifa: r.tarifa, repetido: r.repetido }, r.repetido ? 200 : 201)`, pruebas: [HTT] },
+  { id: "K44", desc: "HTTP: reemplazar devuelve montos aunque no pueda ver tarifas", archivo: HTP, de: `nueva: ver ? r.nueva : sinMonto(r.nueva)`, a: `nueva: r.nueva`, pruebas: [HTT] },
+  { id: "K45", desc: "HTTP: cerrar devuelve montos aunque no pueda ver tarifas", archivo: HTP, de: `json({ tarifa: ver ? r.tarifa : sinMonto(r.tarifa), repetido: r.repetido }))`, a: `json({ tarifa: r.tarifa, repetido: r.repetido }))`, pruebas: [HTT] },
+  { id: "K46", desc: "HTTP: la vista previa no exige ver tarifas", archivo: HTP, de: `const v = await actorDe(slug, "ver_tarifas", deps); if ("error" in v) return v.error;`, a: ``, pruebas: [HTT] },
+  // --- F4c: economía de las líneas ---
+  { id: "L01", desc: "el recálculo pisa el monto final de una línea ajustada (calculado)", archivo: EC, de: "monto_final = IF(ajustada = 1, monto_final, ?), version_fila = version_fila + 1 WHERE empresa_id = ? AND id = ?", a: "monto_final = ?, version_fila = version_fila + 1 WHERE empresa_id = ? AND id = ?", pruebas: [ED] },
+  { id: "L02", desc: "el recálculo borra un ajuste manual al quedar sin monto calculable", archivo: EC, de: "monto_final = IF(ajustada = 1, monto_final, NULL), version_fila", a: "monto_final = NULL, version_fila", pruebas: [ED] },
+  { id: "L03", desc: "economía: líneas ajenas al reporte sin comprobar cliente/entidades (calcular)", archivo: EC, de: "if (!(await clienteAutorizado(c, a, cab.clienteId))) return fallo(\"NO_ENCONTRADO\", \"Reporte no encontrado.\");", a: "", pruebas: [ED] },
+  { id: "L04", desc: "economía: lectura sin comprobar el alcance del catálogo por cliente", archivo: EC, de: "    if (!(await clienteAutorizado(c, a, clienteId))) return fallo(\"NO_ENCONTRADO\", \"Reporte no encontrado.\");", a: "", pruebas: [ED] },
+  { id: "L05", desc: "economía: se permite operar sobre reportes no editables", archivo: EC, de: "const bloq = verificaEditable(cab, versionEsperada); if (bloq) return deBorradores(bloq);", a: "", pruebas: [ED] },
+  { id: "L06", desc: "economía: la operación no sube la versión del reporte", archivo: EC, de: "const version = await subeVersion(c, a, cab);", a: "const version = cab.version;", pruebas: [ED] },
+  { id: "L07", desc: "ajuste: el monto igual al calculado ya no se rechaza", archivo: EC, de: "if (l.montoCalculado !== null && canon2(l.montoCalculado) === canon2(v as string) && l.eco?.cortesia !== true) return fallo(\"SIN_CAMBIO\"", a: "if (false) return fallo(\"SIN_CAMBIO\"", pruebas: [ED] },
+  { id: "L08", desc: "cortesía no marca la bandera de cortesía", archivo: EC, de: "UPDATE rep_linea_economia SET cortesia = 1, version_fila", a: "UPDATE rep_linea_economia SET cortesia = 0, version_fila", pruebas: [ED] },
+  { id: "L09", desc: "revertir un ajuste deja el monto final en el valor ajustado", archivo: EC, de: "\"monto_final = monto_calculado, ajustada = 0\"", a: "\"monto_final = monto_final, ajustada = 0\"", pruebas: [ED] },
+  { id: "L10", desc: "el desfase por cambio de catálogo no se detecta", archivo: EC, de: "else if (l.eco.estado !== res.estado || (res.estado === \"TARIFADA\" && claveGuardada(l) !== claveResultado(res))) motivos.push(\"CATALOGO_CAMBIO\");", a: "", pruebas: [ED] },
+  { id: "L11", desc: "el desfase por cambio de entradas no se detecta", archivo: EC, de: "else if (l.eco.huella !== huella) motivos.push(\"ENTRADA_CAMBIO\");", a: "", pruebas: [ED] },
+  { id: "L12", desc: "el historial económico no ordena cronológicamente", archivo: EC, de: "DATE_FORMAT(creado_en,'%Y-%m-%d %H:%i:%s.%f') AS c", a: "DATE_FORMAT(creado_en,'%Y-%m-%d %H:%i:%s') AS c", pruebas: [ED] },
+  { id: "L13", desc: "el reintento por 1062 en carrera de la misma clave se elimina", archivo: EC, de: "if (esDuplicado(e)) { if (intento === 0) continue;", a: "if (esDuplicado(e)) { if (false) continue;", pruebas: [ED] },
+  // --- F4c/F4d: HTTP de economía y detalle sin montos ---
+  { id: "M01", desc: "HTTP economía: leer solo exige ver_reportes (sin ver_tarifas)", archivo: HE, de: "async function responderEconomia(slug: string, idTxt: string, deps: DepsEconomia): Promise<Response> {\n  const a = await actorCon(slug, [\"ver_reportes\", \"ver_tarifas\"], deps);", a: "async function responderEconomia(slug: string, idTxt: string, deps: DepsEconomia): Promise<Response> {\n  const a = await actorCon(slug, [\"ver_reportes\"], deps);", pruebas: [HET] },
+  { id: "M02", desc: "HTTP economía: ajustar no exige ajustar_montos (basta gestionar_tarifas)", archivo: HE, de: "[\"gestionar_borradores\", \"ajustar_montos\"]", a: "[\"gestionar_borradores\", \"gestionar_tarifas\"]", pruebas: [HET] },
+  { id: "M03", desc: "HTTP economía: calcular no exige gestionar_tarifas", archivo: HE, de: "[\"gestionar_borradores\", \"gestionar_tarifas\"]", a: "[\"gestionar_borradores\"]", pruebas: [HET] },
+  { id: "M04", desc: "HTTP economía: el historial no exige ver_tarifas", archivo: HE, de: "async function responderHistorialEco(slug: string, idTxt: string, lineaTxt: string, deps: DepsEconomia): Promise<Response> {\n  const a = await actorCon(slug, [\"ver_reportes\", \"ver_tarifas\"], deps);", a: "async function responderHistorialEco(slug: string, idTxt: string, lineaTxt: string, deps: DepsEconomia): Promise<Response> {\n  const a = await actorCon(slug, [\"ver_reportes\"], deps);", pruebas: [HET] },
+  { id: "M05", desc: "HTTP economía: se acepta origen cross-site", archivo: HE, de: "if (!origenPermitido(req)) return { error: json({ error: \"Origen no permitido.\" }, 403) };", a: "", pruebas: [HET] },
+  { id: "M07", desc: "HTTP economía: un error interno filtra su mensaje", archivo: HE, de: "return json({ error: \"No se pudo completar la operación.\" }, 500); };", a: "return json({ error: e instanceof Error ? e.message : \"x\" }, 500); };", pruebas: [HET] },
+  { id: "M08", desc: "detalle del reporte: los montos se piden siempre al servicio", archivo: HBO, de: "{ incluirMontos: conMontos.length > 0 }", a: "{ incluirMontos: true }", pruebas: [HBT] },
+  { id: "M09", desc: "detalle del reporte: no se redactan montos de otra entidad", archivo: HBO, de: "if (r.ok && !(r.reporte.entidadId !== null && conMontos.includes(r.reporte.entidadId))) r.reporte.lineas = r.reporte.lineas.map((l) => ({ ...l, monto: null }));", a: "", pruebas: [HBT] },
+  { id: "M10", desc: "rutas del cliente: no exigen autorización sobre todas las entidades", archivo: TS, de: "    if (!(await clienteAutorizado(c, a, clienteId))) return NO_ENC_CLIENTE();\n    const [r] = await c.query<RowDataPacket[]>(\"SELECT id, codigo, nombre FROM tms_cliente_rutas", a: "    const [r] = await c.query<RowDataPacket[]>(\"SELECT id, codigo, nombre FROM tms_cliente_rutas", pruebas: [TD] },
 ];
 
 const correr = (pruebas) => spawnSync("npx", ["vitest", "run", ...pruebas, "--no-file-parallelism", "--reporter=dot"], { cwd: RAIZ, encoding: "utf8", timeout: 600_000, env: process.env });

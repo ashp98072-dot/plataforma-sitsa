@@ -7,12 +7,12 @@ import type { PoolInfra } from "./infra-servicio";
 
 /**
  * REP-SEM-06 (F4b) — respuestas HTTP del catálogo de tarifas. Cada acción exige SU permiso (`ver_tarifas`, `gestionar_tarifas`, `adoptar_tarifas`); la empresa y el actor salen de la
- * SESIÓN, nunca del cuerpo. Los montos solo viajan en respuestas que pasaron por `ver_tarifas` como mínimo. Sin guardado en caché.
+ * SESIÓN, nunca del cuerpo. Los montos solo viajan si el actor tiene `ver_tarifas`: las respuestas de crear/reemplazar/cerrar los omiten si solo tiene `gestionar_tarifas`; la adopción no devuelve montos. Sin guardado en caché.
  */
 export type DepsTarifas = {
   guard: typeof requireRepSem;
   pool: () => PoolInfra;
-  servicio: Pick<typeof servicio, "listarTarifas" | "obtenerTarifa" | "historialTarifa" | "crearTarifa" | "reemplazarTarifa" | "cerrarTarifa" | "previaAdopcion" | "adoptarTarifas">;
+  servicio: Pick<typeof servicio, "listarTarifas" | "listarRutasCliente" | "obtenerTarifa" | "historialTarifa" | "crearTarifa" | "reemplazarTarifa" | "cerrarTarifa" | "previaAdopcion" | "adoptarTarifas">;
 };
 const NO_STORE = { "Cache-Control": "private, no-store" };
 const json = (cuerpo: unknown, status = 200) => NextResponse.json(cuerpo, { status, headers: NO_STORE });
@@ -48,6 +48,9 @@ async function puede(slug: string, accion: AccionRepSem, guard: DepsTarifas["gua
   try { const g = await guard(slug, accion); return !g.error && g.entidadIds.length > 0; } catch { return false; }
 }
 type Ok<T> = Extract<ResultadoTarifa<T>, { ok: true }>;
+/** Las respuestas de escritura devuelven la tarifa completa SOLO si el actor además puede VER tarifas (un proveedor puede conceder «gestionar» sin «ver»): si no, se omiten los montos. */
+const sinMonto = <T extends { monto?: unknown }>(t: T): Omit<T, "monto"> => { const { monto: _omitido, ...resto } = t; void _omitido; return resto; };
+const verMonto = async (slug: string, deps: DepsTarifas) => puede(slug, "ver_tarifas", deps.guard);
 async function responder<T>(etiqueta: string, f: () => Promise<ResultadoTarifa<T>>, exito: (r: Ok<T>) => Response): Promise<Response> {
   try { const r = await f(); return r.ok ? exito(r as Ok<T>) : responderFallo(r); } catch (e) { return error500(etiqueta, e); }
 }
@@ -59,6 +62,13 @@ export async function responderLista(slug: string, url: URL, deps: DepsTarifas):
   if (!clienteId || Number.isNaN(rutaId as number)) return json({ error: "Parámetros no válidos.", codigo: "VALIDACION" }, 400);
   const permisos = { gestionar: await puede(slug, "gestionar_tarifas", deps.guard), adoptar: await puede(slug, "adoptar_tarifas", deps.guard) };
   return responder("lista", () => deps.servicio.listarTarifas(deps.pool(), a.actor, { clienteId, rutaId, fecha }), (r) => json({ tarifas: r.tarifas, permisos }));
+}
+
+export async function responderRutas(slug: string, url: URL, deps: DepsTarifas): Promise<Response> {
+  const a = await actorDe(slug, "ver_tarifas", deps); if ("error" in a) return a.error;
+  const clienteId = enteroOpc(url.searchParams.get("clienteId"));
+  if (!clienteId) return json({ error: "Cliente no válido.", codigo: "VALIDACION" }, 400);
+  return responder("rutas", () => deps.servicio.listarRutasCliente(deps.pool(), a.actor, clienteId), (r) => json({ rutas: r.rutas }));
 }
 
 export async function responderDetalle(slug: string, idTxt: string, deps: DepsTarifas): Promise<Response> {
@@ -76,28 +86,32 @@ export async function responderHistorial(slug: string, idTxt: string, deps: Deps
 export async function responderCrear(slug: string, req: Request, deps: DepsTarifas): Promise<Response> {
   const a = await actorEscritura(slug, "gestionar_tarifas", req, deps); if ("error" in a) return a.error;
   const b = a.cuerpo;
+  const ver = await verMonto(slug, deps);
   return responder("crear", () => deps.servicio.crearTarifa(deps.pool(), a.actor, { clienteId: b.clienteId, rutaId: b.rutaId ?? 0, tamano: b.tamano ?? "", modo: b.modo, monto: b.monto, moneda: b.moneda ?? "GTQ", vigenteDesde: b.vigenteDesde, vigenteHastaExcl: b.vigenteHastaExcl, motivo: b.motivo, clave: b.clave } as never),
-    (r) => json({ tarifa: r.tarifa, repetido: r.repetido }, r.repetido ? 200 : 201));
+    (r) => json({ tarifa: ver ? r.tarifa : sinMonto(r.tarifa), repetido: r.repetido }, r.repetido ? 200 : 201));
 }
 
 export async function responderReemplazar(slug: string, idTxt: string, req: Request, deps: DepsTarifas): Promise<Response> {
   const a = await actorEscritura(slug, "gestionar_tarifas", req, deps); if ("error" in a) return a.error;
   const id = idRuta(idTxt); if (id === null) return json({ error: "Tarifa no encontrada.", codigo: "NO_ENCONTRADO" }, 404);
   const b = a.cuerpo;
+  const ver = await verMonto(slug, deps);
   return responder("reemplazar", () => deps.servicio.reemplazarTarifa(deps.pool(), a.actor, id, { monto: b.monto, vigenteDesde: b.vigenteDesde, motivo: b.motivo, clave: b.clave } as never),
-    (r) => json({ anterior: r.anterior, nueva: r.nueva, repetido: r.repetido }, r.repetido ? 200 : 201));
+    (r) => json({ anterior: ver ? r.anterior : sinMonto(r.anterior), nueva: ver ? r.nueva : sinMonto(r.nueva), repetido: r.repetido }, r.repetido ? 200 : 201));
 }
 
 export async function responderCerrar(slug: string, idTxt: string, req: Request, deps: DepsTarifas): Promise<Response> {
   const a = await actorEscritura(slug, "gestionar_tarifas", req, deps); if ("error" in a) return a.error;
   const id = idRuta(idTxt); if (id === null) return json({ error: "Tarifa no encontrada.", codigo: "NO_ENCONTRADO" }, 404);
   const b = a.cuerpo;
-  return responder("cerrar", () => deps.servicio.cerrarTarifa(deps.pool(), a.actor, id, { vigenteHastaExcl: b.vigenteHastaExcl, motivo: b.motivo, clave: b.clave } as never), (r) => json({ tarifa: r.tarifa, repetido: r.repetido }));
+  const ver = await verMonto(slug, deps);
+  return responder("cerrar", () => deps.servicio.cerrarTarifa(deps.pool(), a.actor, id, { vigenteHastaExcl: b.vigenteHastaExcl, motivo: b.motivo, clave: b.clave } as never), (r) => json({ tarifa: ver ? r.tarifa : sinMonto(r.tarifa), repetido: r.repetido }));
 }
 
-/** Vista previa de adopción: solo lectura (GET), pero exige el permiso de ADOPTAR porque muestra montos de Programación. */
+/** Vista previa de adopción: solo lectura (GET). Muestra montos de Programación ⇒ exige ADOPTAR **y** VER tarifas. */
 export async function responderPreviaAdopcion(slug: string, url: URL, deps: DepsTarifas): Promise<Response> {
   const a = await actorDe(slug, "adoptar_tarifas", deps); if ("error" in a) return a.error;
+  const v = await actorDe(slug, "ver_tarifas", deps); if ("error" in v) return v.error;
   const clienteId = enteroOpc(url.searchParams.get("clienteId"));
   if (!clienteId) return json({ error: "Cliente no válido.", codigo: "VALIDACION" }, 400);
   return responder("previa", () => deps.servicio.previaAdopcion(deps.pool(), a.actor, clienteId), (r) => json({ items: r.items, truncado: r.truncado }));

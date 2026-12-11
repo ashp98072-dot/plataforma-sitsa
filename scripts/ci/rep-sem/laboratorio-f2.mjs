@@ -7,7 +7,7 @@
 // queda fuera del repositorio). `eliminar` borra la base (con todas las guardas del arnés) y el usuario de BD.
 import { randomBytes, scryptSync } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
-import { conectar, crearEntorno, eliminarEntorno, fixtures, instalarModelo } from "./lib/entorno.mjs";
+import { conectar, crearEntorno, eliminarEntorno, fixtures, instalarModelo, instalarTarifas, instalarEconomia } from "./lib/entorno.mjs";
 
 const arg = Object.fromEntries(process.argv.slice(2).filter((a) => a.startsWith("--")).map((a) => a.slice(2).split("=")));
 const salida = arg.salida || "/tmp/rep-lab";
@@ -30,7 +30,7 @@ if (accion === "eliminar") {
 
 mkdirSync(salida, { recursive: true });
 const amb = await crearEntorno({ modo: "real", salida });
-instalarModelo(amb.db);
+instalarModelo(amb.db); instalarTarifas(amb.db); instalarEconomia(amb.db);
 const c = await conectar(amb.db);
 const fx = fixtures(c, "real");
 const ins = async (sql, p = []) => Number((await c.execute(sql, p))[0].insertId);
@@ -40,7 +40,7 @@ try {
   const e2 = await ins("INSERT INTO empresas(codigo,nombre,slug) VALUES (?,?,?)", ["LAB2", "Logística Laboratorio Dos", "lab-dos"]);
 
   // Usuarios SINTÉTICOS: contraseñas aleatorias, solo para esta base.
-  const claves = { admin: `Lab-${aleatorio(6)}`, sinFiscal: `Lab-${aleatorio(6)}`, operador: `Lab-${aleatorio(6)}`, lector: `Lab-${aleatorio(6)}` };
+  const claves = { admin: `Lab-${aleatorio(6)}`, sinFiscal: `Lab-${aleatorio(6)}`, operador: `Lab-${aleatorio(6)}`, lector: `Lab-${aleatorio(6)}`, gestor: `Lab-${aleatorio(6)}`, consultor: `Lab-${aleatorio(6)}`, unaEntidad: `Lab-${aleatorio(6)}` };
   const usuario = async (username, nombre, rol, clave, todas) => {
     const { salt, hash } = hashScrypt(clave);
     return ins("INSERT INTO usuarios(username,password_hash,salt,nombre,rol_global,activo,acceso_todas_empresas) VALUES (?,?,?,?,?,1,?)", [username, hash, salt, nombre, rol, todas ? 1 : 0]);
@@ -51,6 +51,11 @@ try {
   await c.execute("INSERT INTO usuario_empresa(usuario_id,empresa_id) VALUES (?,?)", [operador, e1]);
   // Lector: mismo alcance que el admin pero con autorización de SOLO LECTURA (puede ver reportes, no gestionarlos).
   const lector = await usuario("lab.lector", "Lector de reportes, solo lectura (lab)", "Admin", claves.lector, true);
+
+  // F4d: usuarios con permisos económicos DIFERENCIADOS (consulta / gestión / ajustes / alcance parcial de entidades).
+  const gestor = await usuario("lab.gestor", "Gestor de tarifas sin ajustes (lab)", "Admin", claves.gestor, true);
+  const consultor = await usuario("lab.consultor", "Consulta de tarifas (lab)", "Admin", claves.consultor, true);
+  const unaEntidad = await usuario("lab.una-entidad", "Autorizado solo para una de dos entidades (lab)", "Admin", claves.unaEntidad, true);
 
   // Catálogo
   const alfa = await ins("INSERT INTO tms_clientes(empresa_id,nombre) VALUES (?,?)", [e1, "Alfa Distribuidora"]);
@@ -133,6 +138,15 @@ try {
   await fx.linea({ empresa: e1, reporte, cliente: alfa, plantilla, plan: cerrados[3].id, usuario: admin });
   await fx.linea({ empresa: e1, reporte, cliente: alfa, plantilla, plan: cerrados[4].id, usuario: admin });
   await c.execute("UPDATE rep_reporte_lineas SET modo_calculo=NULL, monto_calculado=NULL, monto_final=NULL WHERE reporte_id=?", [reporte]);
+  // F4d: rutas del cliente, tarifas de PROGRAMACIÓN (origen de la adopción) y datos económicos de las líneas del reporte de ejemplo.
+  const rutaXel = await ins("INSERT INTO tms_cliente_rutas(empresa_id,cliente_id,codigo,nombre) VALUES (?,?,?,?)", [e1, alfa, "R-GUA-XEL", "Guatemala – Quetzaltenango"]);
+  const rutaEsc = await ins("INSERT INTO tms_cliente_rutas(empresa_id,cliente_id,codigo,nombre) VALUES (?,?,?,?)", [e1, alfa, "R-GUA-ESC", "Guatemala – Escuintla"]);
+  await ins("INSERT INTO tms_cliente_rutas(empresa_id,cliente_id,codigo,nombre) VALUES (?,?,?,?)", [e1, alfa, "R-GUA-PET", "Guatemala – Petén"]);
+  await c.execute("INSERT INTO tms_ruta_tarifas(empresa_id,ruta_id,nombre,monto,moneda,vigente_desde,activa) VALUES (?,?,?,?,?,?,1),(?,?,?,?,?,?,1)", [e1, rutaXel, "Tarifa XEL (Programación)", "1425.00", "GTQ", "2026-01-01", e1, rutaEsc, "Tarifa ESC (Programación)", "980.50", "Q", "2026-01-01"]);
+  const lineasEj = (await c.query("SELECT id, plan_id FROM rep_reporte_lineas WHERE reporte_id=? ORDER BY id", [reporte]))[0];
+  await c.execute("UPDATE rep_reporte_lineas SET ruta_codigo='R-GUA-XEL', km_origen=335, fecha_servicio='2026-12-08' WHERE id=?", [lineasEj[0].id]);
+  await c.execute("UPDATE rep_reporte_lineas SET ruta_codigo='R-GUA-ESC', km_origen=60, fecha_servicio='2026-12-09' WHERE id=?", [lineasEj[1].id]);
+  await c.execute("UPDATE tms_planes_viaje SET tarifa_moneda_historico='GTQ' WHERE id=?", [lineasEj[0].plan_id]);   // la 2.ª línea queda con moneda NO determinada (no se asume GTQ)
   await c.execute("INSERT INTO rep_reporte_historial(empresa_id,reporte_id,accion,clave,huella,version_resultante,motivo,detalle_json,usuario_id) VALUES (?,?,'CREAR',NULL,NULL,1,'Reporte de ejemplo del laboratorio','{}',?)", [e1, reporte, admin]);
 
   // Usuario de BD acotado a ESTA base (la aplicación de laboratorio no usa root).
@@ -151,9 +165,9 @@ try {
     AUTH_SECRET: authSecret,
     REP_SEM_LABORATORIO: "SI",
     REP_SEM_LAB_TOKEN: amb.token,
-    // formato usuario:empresa:entidades(|):permiso:fiscal[:L]. El admin gestiona LAB-A y LAB-B (no LAB-C); el segundo admin tiene permiso pero NO autorización fiscal.
-    REP_SEM_LAB_AUTORIZADOS: `${admin}:${e1}:${entidad}|${entidad2}:1:1,${sinFiscal}:${e1}:${entidad}:1:0,${lector}:${e1}:${entidad}|${entidad2}:1:1:L`,
+    // formato usuario:empresa:entidades(|):permiso:fiscal[:L][:T1|2|3][:A]. El admin gestiona LAB-A y LAB-B (no LAB-C); el segundo admin tiene permiso pero NO autorización fiscal.
+    REP_SEM_LAB_AUTORIZADOS: `${admin}:${e1}:${entidad}|${entidad2}:1:1:T3:A,${sinFiscal}:${e1}:${entidad}:1:0,${lector}:${e1}:${entidad}|${entidad2}:1:1:L,${gestor}:${e1}:${entidad}|${entidad2}:1:1:T2,${consultor}:${e1}:${entidad}|${entidad2}:1:1:T1,${unaEntidad}:${e1}:${entidad}:1:1:T3:A`,
   };
-  writeFileSync(archivo, JSON.stringify({ token: amb.token, env, usuarios: { admin: { username: "lab.admin", password: claves.admin }, sinFiscal: { username: "lab.admin.sin-fiscal", password: claves.sinFiscal }, operador: { username: "lab.operador", password: claves.operador }, lector: { username: "lab.lector", password: claves.lector } }, empresas: { e1: "lab-uno", e2: "lab-dos" }, entidades: { a: entidad, b: entidad2, c: entidad3 }, cliente: "Alfa Distribuidora", rango: ["2026-12-07", "2026-12-13"] }, null, 2), { mode: 0o600 });
+  writeFileSync(archivo, JSON.stringify({ token: amb.token, env, usuarios: { admin: { username: "lab.admin", password: claves.admin }, sinFiscal: { username: "lab.admin.sin-fiscal", password: claves.sinFiscal }, operador: { username: "lab.operador", password: claves.operador }, lector: { username: "lab.lector", password: claves.lector }, gestor: { username: "lab.gestor", password: claves.gestor }, consultor: { username: "lab.consultor", password: claves.consultor }, unaEntidad: { username: "lab.una-entidad", password: claves.unaEntidad } }, empresas: { e1: "lab-uno", e2: "lab-dos" }, entidades: { a: entidad, b: entidad2, c: entidad3 }, cliente: "Alfa Distribuidora", rango: ["2026-12-07", "2026-12-13"] }, null, 2), { mode: 0o600 });
   console.log(`Laboratorio creado: base ${amb.db}; configuración en ${archivo}`);
 } finally { await c.end(); }

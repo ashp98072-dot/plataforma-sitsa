@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import type { PoolConnection, ResultSetHeader, RowDataPacket } from "mysql2/promise";
-import { normalizarMoneda } from "@/lib/facturacion/borrador-calculo";
+import { clasificarMoneda } from "./moneda";
 import { esDuplicado, lectura, transaccion, type PoolInfra } from "./infra-servicio";
 import { PERFIL_ADOPCION, PERFIL_TARIFAS, sondearPerfil, type PerfilModelo } from "./modelo-requerido";
 
@@ -13,7 +13,7 @@ import { PERFIL_ADOPCION, PERFIL_TARIFAS, sondearPerfil, type PerfilModelo } fro
  *  - No hay traslapes: lo garantiza `WITHOUT OVERLAPS` en la base (aquí solo se traduce el error a TARIFA_TRASLAPE). Una tarifa ya usada por una línea no puede cerrarse antes de la
  *    última fecha de servicio que prició: el historial de reportes aprobados no cambia.
  *  - Dinero solo como CADENA decimal (nunca number/float). Solo GTQ. Monto > 0 (nunca 0 automático).
- *  - Aislamiento: empresa SIEMPRE de la sesión; el cliente debe pertenecer a la empresa Y tener una plantilla BORRADOR/VIGENTE con alguna entidad que el actor tiene autorizada.
+ *  - Aislamiento: empresa SIEMPRE de la sesión; el cliente debe pertenecer a la empresa y el actor debe estar autorizado para TODAS las entidades de sus plantillas BORRADOR/VIGENTE (catálogo por cliente).
  *    Si no, 404 (no se revela que existe). Los montos solo se devuelven a quien tiene permiso de tarifas (lo exige la capa HTTP por acción).
  *  - Adopción desde Programación (`tms_ruta_tarifas`): NUNCA automática. Vista previa (solo lectura, no escribe) → adopción explícita por ítems, con motivo, clave idempotente y
  *    huella de lo previsualizado (si Programación cambió ⇒ 409 PREVIA_OBSOLETA). Todo o nada. Programación solo se LEE.
@@ -58,15 +58,22 @@ const canon = (m: string) => { const [e, f = ""] = m.split("."); return `${e.rep
 
 // --- acceso ---------------------------------------------------------------------------------------------------------------------------
 
-/** El cliente es de la empresa y tiene plantilla BORRADOR/VIGENTE con una entidad que el actor tiene autorizada. Cualquier otro caso es «no encontrado». */
-async function clienteAutorizado(c: PoolConnection, a: ActorTarifas, clienteId: number): Promise<boolean> {
+/**
+ * ALCANCE DEL CATÁLOGO (decisión de seguridad, REP-SEM-06-03): una tarifa es del CLIENTE (no tiene entidad fiscal) y se aplica a los reportes de TODAS las entidades fiscales que atienden
+ * a ese cliente. Por eso el acceso económico (consultar, crear, reemplazar, cerrar, historial, previa y adopción) exige autorización fiscal sobre CADA entidad vinculada a alguna plantilla
+ * BORRADOR/VIGENTE del cliente: si el usuario solo está autorizado para una de dos, NO ve ni modifica nada (404, sin revelar que existe). Un cliente sin entidades vinculadas tampoco se
+ * concede. Nunca se concede acceso económico por omisión.
+ */
+export async function clienteAutorizado(c: PoolConnection, a: ActorTarifas, clienteId: number): Promise<boolean> {
   if (a.entidadIds.length === 0) return false;
   const [r] = await c.query<RowDataPacket[]>(
-    `SELECT 1 FROM tms_clientes cl
+    `SELECT COUNT(DISTINCT pe.entidad_id) AS total, COUNT(DISTINCT CASE WHEN pe.entidad_id IN (${a.entidadIds.map(() => "?").join(",")}) THEN pe.entidad_id END) AS propias
+       FROM tms_clientes cl
        JOIN rep_plantillas p ON p.empresa_id = cl.empresa_id AND p.cliente_tms_id = cl.id AND p.estado IN ('BORRADOR','VIGENTE')
-       JOIN rep_plantilla_entidades pe ON pe.empresa_id = p.empresa_id AND pe.plantilla_id = p.id AND pe.entidad_id IN (${a.entidadIds.map(() => "?").join(",")})
-      WHERE cl.empresa_id = ? AND cl.id = ? LIMIT 1`, [...a.entidadIds, a.empresaId, clienteId]);
-  return r.length > 0;
+       JOIN rep_plantilla_entidades pe ON pe.empresa_id = p.empresa_id AND pe.plantilla_id = p.id
+      WHERE cl.empresa_id = ? AND cl.id = ?`, [...a.entidadIds, a.empresaId, clienteId]);
+  const total = Number(r[0]?.total ?? 0);
+  return total > 0 && total === Number(r[0]?.propias ?? 0);
 }
 const NO_ENC_CLIENTE = () => fallo("NO_ENCONTRADO", "Cliente no encontrado.");
 async function rutaDeCliente(c: PoolConnection, a: ActorTarifas, clienteId: number, rutaId: number): Promise<boolean> {
@@ -152,6 +159,18 @@ export async function listarTarifas(pool: PoolInfra, a: ActorTarifas, f: FiltroT
   });
 }
 
+/** Rutas del cliente (código y nombre) para elegir la ruta de una tarifa; solo con autorización sobre TODAS las entidades del cliente. No contiene montos. */
+export type RutaCliente = { id: number; codigo: string; nombre: string | null };
+export async function listarRutasCliente(pool: PoolInfra, a: ActorTarifas, clienteId: number): Promise<ResultadoTarifa<{ rutas: RutaCliente[] }>> {
+  if (!entero(clienteId)) return fallo("VALIDACION", "Cliente no válido.");
+  return lectura<ResultadoTarifa<{ rutas: RutaCliente[] }>>(pool, () => NO_DISP(), async (c) => {
+    const nd = await sondear(c, PERFIL_TARIFAS); if (nd) return nd;
+    if (!(await clienteAutorizado(c, a, clienteId))) return NO_ENC_CLIENTE();
+    const [r] = await c.query<RowDataPacket[]>("SELECT id, codigo, nombre FROM tms_cliente_rutas WHERE empresa_id = ? AND cliente_id = ? ORDER BY codigo LIMIT 500", [a.empresaId, clienteId]);
+    return { ok: true as const, rutas: r.map((x) => ({ id: Number(x.id), codigo: String(x.codigo), nombre: x.nombre === null ? null : String(x.nombre) })) };
+  });
+}
+
 async function cargarTarifa(c: PoolConnection, a: ActorTarifas, id: number, bloquear: boolean): Promise<{ t: Tarifa } | { error: FalloTarifa }> {
   const [r] = await c.query<RowDataPacket[]>(`SELECT ${COLS_T} FROM rep_tarifas t WHERE t.empresa_id = ? AND t.id = ?${bloquear ? " FOR UPDATE" : ""}`, [a.empresaId, id]);
   if (r.length === 0) return { error: fallo("NO_ENCONTRADO", "Tarifa no encontrada.") };
@@ -192,7 +211,7 @@ export async function crearTarifa(pool: PoolInfra, a: ActorTarifas, e: EntradaCr
   if (typeof e.tamano !== "string" || (e.tamano !== "" && !TAMANO.test(e.tamano))) return fallo("VALIDACION", "El tamaño de vehículo no es válido (vacío o código en mayúsculas).");
   if (e.modo !== "FIJA" && e.modo !== "POR_KM") return fallo("VALIDACION", "El modo debe ser FIJA o POR_KM.");
   if (!montoValido(e.monto)) return fallo("VALIDACION", "El monto debe ser una cadena decimal positiva (hasta 4 decimales); un monto en cero no se admite.");
-  if (e.moneda !== "GTQ" || normalizarMoneda(e.moneda) !== "GTQ") return fallo("VALIDACION", "Solo se admite GTQ.");
+  if (e.moneda !== "GTQ") return fallo("VALIDACION", "Solo se admite GTQ.");
   if (!fechaIso(e.vigenteDesde) || !fechaIso(hasta) || hasta <= e.vigenteDesde) return fallo("VALIDACION", "La vigencia no es válida: la fecha fin (exclusiva) debe ser posterior al inicio.");
   const h = sha({ t: "CREAR", c: e.clienteId, r: e.rutaId, z: e.tamano, m: e.modo, v: canon(e.monto), mo: e.moneda, d: e.vigenteDesde, h: hasta });
   return operar(pool, a, PERFIL_TARIFAS, "CREAR", e.clave, h, async (c) => {
@@ -261,7 +280,7 @@ export async function cerrarTarifa(pool: PoolInfra, a: ActorTarifas, id: number,
 
 // --- adopción controlada desde Programación -----------------------------------------------------------------------------------------------
 
-export type EstadoOrigen = "ADOPTABLE" | "YA_ADOPTADA" | "CONFLICTO_TARIFA_EXISTENTE" | "CONFLICTO_ENTRE_ORIGENES" | "MONEDA_NO_SOPORTADA" | "MONTO_INVALIDO" | "VIGENCIA_INVALIDA";
+export type EstadoOrigen = "ADOPTABLE" | "YA_ADOPTADA" | "CONFLICTO_TARIFA_EXISTENTE" | "CONFLICTO_ENTRE_ORIGENES" | "MONEDA_NO_SOPORTADA" | "MONEDA_NO_DETERMINADA" | "MONTO_INVALIDO" | "VIGENCIA_INVALIDA";
 export type Origen = { origenId: number; rutaId: number; rutaCodigo: string; nombre: string; monto: string; moneda: string; desde: string; hasta: string | null; hastaExcl: string | null; huella: string };
 export type RechazoAdopcion = { origenId: number; estado: EstadoOrigen; mensaje: string };
 export type ItemPrevia = Origen & { estado: EstadoOrigen };
@@ -270,7 +289,7 @@ export type ItemPrevia = Origen & { estado: EstadoOrigen };
 export const huellaOrigen = (o: Pick<Origen, "origenId" | "rutaId" | "monto" | "moneda" | "desde" | "hasta">) => sha({ i: o.origenId, r: o.rutaId, m: o.monto, mo: o.moneda, d: o.desde, h: o.hasta });
 const MSG: Record<EstadoOrigen, string> = {
   ADOPTABLE: "Se puede adoptar.", YA_ADOPTADA: "Esta tarifa de Programación ya fue adoptada.", CONFLICTO_TARIFA_EXISTENTE: "Ya existe una tarifa de reportes vigente en ese rango para la misma ruta y tamaño.",
-  CONFLICTO_ENTRE_ORIGENES: "Otra tarifa de Programación de la misma ruta (y tamaño) se traslapa con esta.", MONEDA_NO_SOPORTADA: "Solo se admite GTQ.", MONTO_INVALIDO: "El monto debe ser mayor que cero.", VIGENCIA_INVALIDA: "La vigencia no es válida.",
+  CONFLICTO_ENTRE_ORIGENES: "Otra tarifa de Programación de la misma ruta (y tamaño) se traslapa con esta.", MONEDA_NO_SOPORTADA: "Solo se admite GTQ.", MONEDA_NO_DETERMINADA: "La tarifa de Programación no tiene moneda registrada: no se asume GTQ.", MONTO_INVALIDO: "El monto debe ser mayor que cero.", VIGENCIA_INVALIDA: "La vigencia no es válida.",
 };
 
 async function leerOrigenes(c: PoolConnection, a: ActorTarifas, clienteId: number, bloquear: boolean): Promise<{ origenes: Origen[]; truncado: boolean }> {
@@ -289,7 +308,9 @@ async function leerOrigenes(c: PoolConnection, a: ActorTarifas, clienteId: numbe
 /** Evaluación pura de un origen para un tamaño dado. `otros` = los demás orígenes del mismo lote/ruta; `existentes` = tarifas de reportes del cliente. */
 export function evaluarOrigen(o: Origen, tamano: string, ctx: { adoptados: ReadonlySet<number>; existentes: readonly { rutaId: number; tamano: string; modo: string; moneda: string; desde: string; hastaExcl: string }[]; otros: readonly Origen[] }): EstadoOrigen {
   if (ctx.adoptados.has(o.origenId)) return "YA_ADOPTADA";
-  if (normalizarMoneda(o.moneda) !== "GTQ") return "MONEDA_NO_SOPORTADA";
+  const mon = clasificarMoneda(o.moneda);
+  if (mon.tipo === "NO_DETERMINADA") return "MONEDA_NO_DETERMINADA";
+  if (mon.tipo === "OTRA") return "MONEDA_NO_SOPORTADA";
   if (!montoValido(o.monto)) return "MONTO_INVALIDO";
   const fin = o.hastaExcl ?? FIN_ABIERTO;
   if (!fechaIso(o.desde) || !fechaIso(fin) || fin <= o.desde) return "VIGENCIA_INVALIDA";

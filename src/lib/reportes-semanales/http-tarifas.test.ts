@@ -1,7 +1,7 @@
 import { NextResponse } from "next/server";
 import { describe, expect, it, vi } from "vitest";
 import type { AccionRepSem } from "./autorizacion";
-import { responderAdoptar, responderCerrar, responderCrear, responderDetalle, responderHistorial, responderLista, responderPreviaAdopcion, responderReemplazar, type DepsTarifas } from "./http-tarifas";
+import { responderAdoptar, responderCerrar, responderCrear, responderDetalle, responderHistorial, responderLista, responderPreviaAdopcion, responderReemplazar, responderRutas, type DepsTarifas } from "./http-tarifas";
 
 /** Guard que concede solo las acciones indicadas y registra cuáles se pidieron. */
 const guard = (concede: AccionRepSem[], entidadIds = [5]) => {
@@ -15,7 +15,7 @@ const guard = (concede: AccionRepSem[], entidadIds = [5]) => {
 const TARIFA = { id: 1, clienteId: 1, monto: "9.3700" };
 const mk = (g: DepsTarifas["guard"]) => {
   const servicio = {
-    listarTarifas: vi.fn(async () => ({ ok: true, tarifas: [TARIFA] })), obtenerTarifa: vi.fn(async () => ({ ok: true, tarifa: TARIFA })), historialTarifa: vi.fn(async () => ({ ok: true, eventos: [] })),
+    listarTarifas: vi.fn(async () => ({ ok: true, tarifas: [TARIFA] })), listarRutasCliente: vi.fn(async () => ({ ok: true, rutas: [{ id: 3, codigo: "R", nombre: null }] })), obtenerTarifa: vi.fn(async () => ({ ok: true, tarifa: TARIFA })), historialTarifa: vi.fn(async () => ({ ok: true, eventos: [] })),
     crearTarifa: vi.fn(async () => ({ ok: true, tarifa: TARIFA, clienteId: 1, repetido: false })), reemplazarTarifa: vi.fn(async () => ({ ok: true, anterior: TARIFA, nueva: TARIFA, clienteId: 1, repetido: false })),
     cerrarTarifa: vi.fn(async () => ({ ok: true, tarifa: TARIFA, clienteId: 1, repetido: false })), previaAdopcion: vi.fn(async () => ({ ok: true, items: [], truncado: false })),
     adoptarTarifas: vi.fn(async () => ({ ok: true, adoptadas: [], clienteId: 1, repetido: false })),
@@ -31,6 +31,14 @@ describe("http-tarifas — permisos por acción y sin montos a no autorizados", 
     const m = mk(g);
     for (const r of [await responderLista("e", url("clienteId=1"), m.deps), await responderDetalle("e", "1", m.deps), await responderHistorial("e", "1", m.deps)]) { expect(r.status).toBe(403); expect(JSON.stringify(await r.json())).not.toContain("9.37"); }
     expect(m.servicio.listarTarifas).not.toHaveBeenCalled(); expect(m.servicio.obtenerTarifa).not.toHaveBeenCalled(); expect(m.servicio.historialTarifa).not.toHaveBeenCalled();
+  });
+  it("rutas del cliente: exige ver_tarifas (403 sin él y el servicio no se invoca); cliente inválido → 400; con permiso, 200 sin montos", async () => {
+    const sin = mk(guard(["ver_reportes"]).g);
+    expect((await responderRutas("e", url("clienteId=1"), sin.deps)).status).toBe(403); expect(sin.servicio.listarRutasCliente).not.toHaveBeenCalled();
+    const con = mk(guard(["ver_tarifas"]).g);
+    expect((await responderRutas("e", url("clienteId=abc"), con.deps)).status).toBe(400); expect((await responderRutas("e", url(""), con.deps)).status).toBe(400);
+    const r = await responderRutas("e", url("clienteId=1"), con.deps);
+    expect(r.status).toBe(200); expect(await r.json()).toEqual({ rutas: [{ id: 3, codigo: "R", nombre: null }] });
   });
   it("escrituras exigen gestionar_tarifas; quien solo ve tarifas recibe 403 y el servicio no se invoca", async () => {
     const m = mk(guard(["ver_tarifas"]).g);
@@ -85,5 +93,24 @@ describe("http-tarifas — permisos por acción y sin montos a no autorizados", 
     m.servicio.listarTarifas.mockRejectedValueOnce(new Error("SELECT secreto FROM x"));
     const e = await responderLista("e", url("clienteId=1"), m.deps);
     expect(e.status).toBe(500); expect(JSON.stringify(await e.json())).not.toContain("secreto");
+  });
+
+  it("Obs. 4 — con «gestionar» pero SIN «ver», crear/reemplazar/cerrar no devuelven montos; con «ver» sí", async () => {
+    const solo = mk(guard(["gestionar_tarifas"]).g);
+    for (const r of [await responderCrear("e", post({ clienteId: 1 }), solo.deps), await responderReemplazar("e", "1", post({}), solo.deps), await responderCerrar("e", "1", post({}), solo.deps)]) {
+      expect(r.status).toBeLessThan(300);
+      const t = await r.text(); expect(t).not.toContain("monto"); expect(t).not.toContain("9.37");
+    }
+    const con = mk(guard(["gestionar_tarifas", "ver_tarifas"]).g);
+    for (const r of [await responderCrear("e", post({ clienteId: 1 }), con.deps), await responderReemplazar("e", "1", post({}), con.deps), await responderCerrar("e", "1", post({}), con.deps)]) expect(await r.text()).toContain("9.3700");
+  });
+  it("Obs. 4 — la adopción no devuelve montos; la vista previa (con montos) exige además ver_tarifas", async () => {
+    const m = mk(guard(["adoptar_tarifas"]).g);
+    const r = await responderAdoptar("e", post({ clienteId: 1 }), m.deps);
+    expect(r.status).toBe(201); expect(await r.text()).not.toMatch(/monto|9\.37/);
+    expect((await responderPreviaAdopcion("e", url("clienteId=1"), m.deps)).status).toBe(403);
+    expect(m.servicio.previaAdopcion).not.toHaveBeenCalled();
+    const v = mk(guard(["adoptar_tarifas", "ver_tarifas"]).g);
+    expect((await responderPreviaAdopcion("e", url("clienteId=1"), v.deps)).status).toBe(200);
   });
 });

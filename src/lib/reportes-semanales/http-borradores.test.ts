@@ -73,22 +73,34 @@ describe("http-borradores", () => {
   const guardLector = (async (_slug: string, accion: string) => accion === "gestionar_borradores"
     ? { error: NextResponse.json({ error: "solo lectura", codigo: "SOLO_LECTURA" }, { status: 403 }) }
     : { session: sesion, empresa: { id: 3 }, entidadIds: [5] }) as unknown as DepsBorradores["guard"];
-  const detalleOk = { ok: true, reporte: { id: 9, entidadId: 5, editable: true } };
+  const detalleOk = () => ({ ok: true, reporte: { id: 9, entidadId: 5, editable: true, lineas: [{ id: 1, monto: "100.00" }] } });
 
   it("lista y detalle: el lector consulta (200) y la respuesta dice permisos.gestionar=false; el gestor recibe true", async () => {
-    const lector = mk(guardLector, { obtenerReporte: vi.fn(async () => detalleOk) as never });
+    const lector = mk(guardLector, { obtenerReporte: vi.fn(async () => detalleOk()) as never });
     const l = await responderLista("e", new URL("http://x/"), lector.deps);
     expect(l.status).toBe(200);
     expect((await l.json()).permisos).toEqual({ gestionar: false });
     const d = await responderDetalle("e", "9", lector.deps);
     expect(d.status).toBe(200);
     expect((await d.json()).permisos).toEqual({ gestionar: false });
-    const gestor = mk(guardOk([5]), { obtenerReporte: vi.fn(async () => detalleOk) as never });
+    const gestor = mk(guardOk([5]), { obtenerReporte: vi.fn(async () => detalleOk()) as never });
     expect((await (await responderLista("e", new URL("http://x/"), gestor.deps)).json()).permisos).toEqual({ gestionar: true });
     expect((await (await responderDetalle("e", "9", gestor.deps)).json()).permisos).toEqual({ gestionar: true });
   });
+  it("detalle: los montos solo salen con `ver_tarifas` sobre la entidad del reporte; sin él, monto=null y el servicio ni siquiera los pide", async () => {
+    const guardSin = (async (_s: string, accion: string) => accion === "ver_tarifas" ? { error: NextResponse.json({ error: "no" }, { status: 403 }) } : { session: sesion, empresa: { id: 3 }, entidadIds: [5] }) as unknown as DepsBorradores["guard"];
+    const sin = mk(guardSin, { obtenerReporte: vi.fn(async () => detalleOk()) as never });
+    const rs = await (await responderDetalle("e", "9", sin.deps)).json();
+    expect(rs.reporte.lineas[0].monto).toBeNull();
+    expect((sin.servicio.obtenerReporte as unknown as { mock: { calls: unknown[][] } }).mock.calls[0][3]).toEqual({ incluirMontos: false });
+    const con = mk(guardOk([5]), { obtenerReporte: vi.fn(async () => detalleOk()) as never });
+    expect((await (await responderDetalle("e", "9", con.deps)).json()).reporte.lineas[0].monto).toBe("100.00");
+    // ver_tarifas sobre OTRA entidad: aunque el servicio los devolviera, se redactan
+    const ajena = mk((async (_s: string, a?: string) => (a === "ver_tarifas" ? { session: sesion, empresa: { id: 3 }, entidadIds: [6] } : { session: sesion, empresa: { id: 3 }, entidadIds: [5] }) as never) as unknown as DepsBorradores["guard"], { obtenerReporte: vi.fn(async () => detalleOk()) as never });
+    expect((await (await responderDetalle("e", "9", ajena.deps)).json()).reporte.lineas[0].monto).toBeNull();
+  });
   it("detalle: el permiso es sobre la entidad CONCRETA del reporte (gestor de otra entidad ⇒ false)", async () => {
-    const otra = mk(guardOk([6]), { obtenerReporte: vi.fn(async () => detalleOk) as never });
+    const otra = mk(guardOk([6]), { obtenerReporte: vi.fn(async () => detalleOk()) as never });
     expect((await (await responderDetalle("e", "9", otra.deps)).json()).permisos).toEqual({ gestionar: false });
     expect(await puedeGestionarBorradores("e", guardOk([]))).toBe(false);          // sin entidades gestionables no hay nada que crear
     expect(await puedeGestionarBorradores("e", (async () => { throw new Error("boom"); }) as never)).toBe(false);   // ante un fallo, se oculta (nunca se muestra por omisión)

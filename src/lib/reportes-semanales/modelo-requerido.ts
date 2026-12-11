@@ -106,6 +106,28 @@ export const PERFIL_ADOPCION: PerfilModelo = {
   ],
 };
 
+const sinAdornos = (t: string) => t.toLowerCase().replace(/[`()\s]+/g, "");
+const ID = "`?([A-Za-z0-9_]+)`?";
+/**
+ * Pura: el DDL de rep_tarifas debe declarar EXACTAMENTE (a) `PERIOD FOR vigencia (vigente_desde, vigente_hasta_excl)`, (b) un UNIQUE cuyo último componente sea `vigencia WITHOUT OVERLAPS` y
+ * cuyas columnas previas sean empresa/cliente/ruta/tamaño/modo/moneda (como conjunto), y (c) los CHECK de monto > 0 y fin > inicio. Un PERIOD sobre otras columnas, otro nombre, un
+ * WITHOUT OVERLAPS en un índice de otro alcance o un CHECK distinto (>=, invertido) NO cumplen.
+ */
+export function evaluarDdlTarifas(ddl: string | null): string[] {
+  if (!ddl) return ["rep_tarifas: no se pudo leer su definición (SHOW CREATE TABLE)"];
+  const f: string[] = [];
+  const periodo = ddl.match(new RegExp(`PERIOD\\s+FOR\\s+${ID}\\s*\\(\\s*${ID}\\s*,\\s*${ID}\\s*\\)`, "i"));
+  if (!periodo || periodo[1].toLowerCase() !== "vigencia" || periodo[2].toLowerCase() !== "vigente_desde" || periodo[3].toLowerCase() !== "vigente_hasta_excl") f.push("rep_tarifas: debe tener PERIOD FOR vigencia (vigente_desde, vigente_hasta_excl)");
+  const esperadas = ["empresa_id", "cliente_tms_id", "ruta_id", "tamano_codigo", "modo", "moneda"].sort().join(",");
+  const indices = [...ddl.matchAll(/UNIQUE\s+KEY\s+`?[A-Za-z0-9_]+`?\s*\(([^)]*)\)/gi)].map((m) => m[1].split(",").map((x) => x.trim().replace(/`/g, "")));
+  const ok = indices.some((cols) => /^vigencia\s+WITHOUT\s+OVERLAPS$/i.test(cols[cols.length - 1] ?? "") && cols.slice(0, -1).map((c) => c.toLowerCase()).sort().join(",") === esperadas);
+  if (!ok) f.push("rep_tarifas: falta un UNIQUE (empresa_id, cliente_tms_id, ruta_id, tamano_codigo, modo, moneda, vigencia WITHOUT OVERLAPS)");
+  const plano = sinAdornos(ddl);
+  if (!plano.includes("checkmonto>0")) f.push("rep_tarifas: falta el CHECK monto > 0");
+  if (!plano.includes("checkvigente_hasta_excl>vigente_desde")) f.push("rep_tarifas: falta el CHECK vigente_hasta_excl > vigente_desde");
+  return f;
+}
+
 /** Pura: compara columnas e índices únicos (como CONJUNTOS de columnas) y la marca «WITHOUT OVERLAPS» del DDL de rep_tarifas. */
 export function evaluarPerfil(perfil: PerfilModelo, columnas: { tabla: string; columna: string }[], unicos: { tabla: string; columnas: string }[], ddlRepTarifas: string | null): ResultadoModelo {
   const faltantes: string[] = [];
@@ -117,7 +139,7 @@ export function evaluarPerfil(perfil: PerfilModelo, columnas: { tabla: string; c
     if (!conjuntos.some((x) => x.tabla === u.tabla && x.set === buscado)) faltantes.push(`UNIQUE ${u.tabla}(${u.columnas.join(",")})`);
   }
   if (perfil.columnas.rep_tarifas && cols.has("rep_tarifas.id")) {
-    if (!ddlRepTarifas || !/WITHOUT\s+OVERLAPS/i.test(ddlRepTarifas) || !/PERIOD\s+FOR/i.test(ddlRepTarifas)) faltantes.push("rep_tarifas: la vigencia debe ser PERIOD FOR … WITHOUT OVERLAPS");
+    faltantes.push(...evaluarDdlTarifas(ddlRepTarifas));
   }
   return { completo: faltantes.length === 0, faltantes };
 }
@@ -136,3 +158,23 @@ export async function sondearPerfil(conn: Pick<PoolConnection, "query">, perfil:
   }
   return evaluarPerfil(perfil, cols.map((r) => ({ tabla: String(r.t), columna: String(r.c) })), idx.map((r) => ({ tabla: String(r.t), columnas: String(r.cs) })), ddl);
 }
+
+/** F4c — persistencia económica de las líneas: columnas que lee/escribe `economia.ts`, las 4 tablas laterales y sus únicos. */
+export const PERFIL_ECONOMIA: PerfilModelo = {
+  columnas: {
+    ...COLS_TARIFAS,
+    rep_reporte_lineas: ["id", "empresa_id", "reporte_id", "cliente_tms_id", "plan_id", "orden", "vigente", "ruta_codigo", "fecha_servicio", "km_origen", "km_final", "tamano_sugerido", "tamano_codigo", "modo_calculo", "tarifa_origen", "tarifa_id",
+      "tarifa_unitaria", "monto_calculado", "monto_final", "moneda", "precio_incluye_iva", "ajustada", "version_fila"],
+    rep_reportes: ["id", "empresa_id", "cliente_tms_id", "entidad_id", "estado", "version_fila"],
+    tms_planes_viaje: ["id", "empresa_id", "tarifa_moneda_historico"],
+    rep_eco_operaciones: ["id", "empresa_id", "clave", "tipo", "reporte_id", "huella", "resultado_json", "usuario_id", "creado_en"],
+    rep_linea_economia: ["id", "empresa_id", "linea_id", "estado_calculo", "detalle_json", "huella_entrada", "calculo_id", "calculada_en", "cortesia", "moneda_confirmada", "moneda_confirmada_motivo", "moneda_confirmada_por", "version_fila"],
+    rep_linea_calculos: ["id", "empresa_id", "linea_id", "operacion_clave", "estado", "modo", "tarifa_id", "tarifa_unitaria", "km", "monto_calculado", "moneda", "huella_entrada", "entrada_json", "detalle_json", "usuario_id", "creado_en"],
+    rep_linea_eco_historial: ["id", "empresa_id", "linea_id", "tipo", "monto_calculado_ref", "valor_anterior", "valor_nuevo", "motivo", "usuario_id", "autorizado_por", "operacion_clave", "creado_en"],
+  },
+  unicos: [
+    ...UNICOS_TARIFAS,
+    { tabla: "rep_eco_operaciones", columnas: ["empresa_id", "clave"], para: "idempotencia de las operaciones económicas" },
+    { tabla: "rep_linea_economia", columnas: ["empresa_id", "linea_id"], para: "un único estado económico por línea" },
+  ],
+};

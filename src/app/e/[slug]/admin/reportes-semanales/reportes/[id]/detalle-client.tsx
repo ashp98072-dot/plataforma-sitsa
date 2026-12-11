@@ -4,6 +4,7 @@ import { useCallback, useEffect, useState } from "react";
 import type { DetalleReporte, EventoHistorial, LineaDetalle } from "@/lib/reportes-semanales/borradores";
 import type { ViajeRepSem } from "@/lib/reportes-semanales/viajes-consulta";
 import { fechaVisible } from "@/lib/reportes-semanales/presentacion";
+import EconomiaPanel from "./economia-panel";
 
 type Rechazo = { planId: number; codigo: string; mensaje: string };
 type Aviso = { tipo: "ok" | "error"; mensaje: string; rechazos?: Rechazo[] };
@@ -96,7 +97,7 @@ export default function DetalleClient({ slug, id }: { slug: string; id: string }
       </header>
 
       <div className="grid gap-2 text-xs md:grid-cols-3">
-        <p className="rounded-xl border border-[var(--border)] bg-[var(--card)] p-3"><span className="text-lg font-semibold">{rep.vigentes}</span> viajes vigentes · montos <span className="font-medium">sin tarifar</span> (el borrador no inventa tarifas)</p>
+        <p className="rounded-xl border border-[var(--border)] bg-[var(--card)] p-3"><span className="text-lg font-semibold">{rep.vigentes}</span> viajes vigentes · el borrador no inventa tarifas: el cálculo es una acción explícita (ver «Economía del reporte»)</p>
         <p className={`rounded-xl border p-3 ${rep.bloqueos > 0 ? SEV.BLOQUEO : "border-[var(--border)] bg-[var(--card)]"}`}><span className="text-lg font-semibold">{rep.bloqueos}</span> bloqueo{rep.bloqueos === 1 ? "" : "s"} detectado{rep.bloqueos === 1 ? "" : "s"} al revalidar con Programación y Facturación</p>
         <p className={`rounded-xl border p-3 ${rep.facturable ? "border-emerald-700/50 bg-emerald-950/20 text-emerald-400" : SEV.RESTRICCION}`}>{rep.facturable ? "Sin restricciones para facturar en el futuro." : `No facturable todavía: ${rep.noCerrados > 0 ? `${rep.noCerrados} viaje(s) sin cerrar` : ""}${rep.noCerrados > 0 && rep.bloqueos > 0 ? " y " : ""}${rep.bloqueos > 0 ? "bloqueos pendientes" : ""}.`}</p>
       </div>
@@ -126,7 +127,7 @@ export default function DetalleClient({ slug, id }: { slug: string; id: string }
                   <td className="px-2 py-1.5">{l.piloto ?? <span className="text-[var(--muted)]">Sin piloto</span>}</td>
                   <td className="px-2 py-1.5">{[l.ruta, l.destino].filter(Boolean).join(" → ") || <span className="text-[var(--muted)]">Sin ruta</span>}</td>
                   <td className="px-2 py-1.5">{l.kmSnapshot ?? <span className="text-[var(--muted)]">—</span>}</td>
-                  <td className="px-2 py-1.5">{l.sinTarifar ? <span className="text-[var(--muted)]">Sin tarifar</span> : l.monto}</td>
+                  <td className="px-2 py-1.5">{l.sinTarifar ? <span className="text-[var(--muted)]">Sin tarifar</span> : (l.monto ?? <span className="text-[var(--muted)]">Con monto (oculto)</span>)}</td>
                   <td className="px-2 py-1.5">
                     {l.inconsistencias.length === 0 ? <span className="text-emerald-400">Sin hallazgos</span> : (
                       <ul className="space-y-1">{l.inconsistencias.map((i) => <li key={i.codigo} className={`rounded border px-1.5 py-0.5 text-[11px] ${SEV[i.severidad]}`}>{i.mensaje}</li>)}</ul>
@@ -184,6 +185,8 @@ export default function DetalleClient({ slug, id }: { slug: string; id: string }
           </form>
         </section>
       )}
+
+      <EconomiaPanel slug={slug} id={id} editable={editable} onCambio={() => void cargar()} />
 
       <section aria-label="Historial" className="space-y-2">
         <h2 className="text-base font-semibold">Historial de cambios</h2>

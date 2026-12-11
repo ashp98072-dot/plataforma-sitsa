@@ -50,6 +50,11 @@ export async function puedeGestionarBorradores(slug: string, guard: DepsBorrador
   } catch { return false; }
 }
 
+/** Entidades sobre las que el usuario puede VER montos (`ver_tarifas`); vacío si no tiene el permiso o el proveedor lo deniega. */
+async function entidadesConMontos(slug: string, guard: DepsBorradores["guard"]): Promise<number[]> {
+  try { const g = await guard(slug, "ver_tarifas"); return g.error ? [] : g.entidadIds; } catch { return []; }
+}
+
 async function actorLectura(slug: string, deps: DepsBorradores): Promise<{ actor: Actor } | { error: Response }> {
   const g = await deps.guard(slug, "ver_reportes");
   if (g.error) return { error: g.error };
@@ -89,7 +94,10 @@ export async function responderDetalle(slug: string, idTxt: string, deps: DepsBo
   const a = await actorLectura(slug, deps); if ("error" in a) return a.error;
   const id = idRuta(idTxt); if (id === null) return json({ error: "Reporte no encontrado.", codigo: "NO_ENCONTRADO" }, 404);
   try {
-    const r = await deps.servicio.obtenerReporte(deps.pool(), a.actor, id);
+    const conMontos = await entidadesConMontos(slug, deps.guard);
+    const r = await deps.servicio.obtenerReporte(deps.pool(), a.actor, id, { incluirMontos: conMontos.length > 0 });
+    // Defensa en profundidad: los montos solo salen si `ver_tarifas` cubre la entidad CONCRETA del reporte.
+    if (r.ok && !(r.reporte.entidadId !== null && conMontos.includes(r.reporte.entidadId))) r.reporte.lineas = r.reporte.lineas.map((l) => ({ ...l, monto: null }));
     // Permiso de gestión sobre la entidad CONCRETA del reporte (la interfaz oculta las acciones si es falso).
     return r.ok ? json({ reporte: r.reporte, permisos: { gestionar: await puedeGestionarBorradores(slug, deps.guard, r.reporte.entidadId) } }) : responderFallo(r);
   } catch (e) { return error500("detalle", e); }

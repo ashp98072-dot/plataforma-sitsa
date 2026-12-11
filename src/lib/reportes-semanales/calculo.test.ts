@@ -1,6 +1,6 @@
 import Decimal from "decimal.js";
 import { describe, expect, it } from "vitest";
-import { calcularLinea, clasificarDiferencia, fechaIsoValida, tarifasAplicables, totalesReporte, type EntradaCalculo, type TarifaCandidata } from "./calculo";
+import { calcularLinea, calcularLineaAuto, clasificarDiferencia, fechaIsoValida, tarifasAplicables, totalesReporte, type EntradaCalculo, type TarifaCandidata } from "./calculo";
 
 const ABIERTO = "9999-12-31";
 let seq = 0;
@@ -75,10 +75,13 @@ describe("F4a — aislamiento, modo y moneda", () => {
     expect(calcularLinea(ent({ modo: "FIJA" }), [tar({ modo: "POR_KM", monto: "9.37" })]).estado).toBe("SIN_TARIFA");
     expect(calcularLinea(ent({ modo: "POR_KM", km: "10" }), [tar({ modo: "FIJA" })]).estado).toBe("SIN_TARIFA");
   });
-  it("moneda: viaje en USD ⇒ MONEDA_NO_SOPORTADA; «Q», vacío y null equivalen a GTQ; una tarifa en USD se ignora", () => {
+  it("moneda: USD ⇒ NO_SOPORTADA; null, vacía o en blanco ⇒ NO_DETERMINADA (nunca GTQ); «Q», «qtz», « gtq » registradas ⇒ GTQ; una tarifa sin moneda o en USD se ignora", () => {
     expect(calcularLinea(ent({ monedaViaje: "USD" }), [tar()]).estado).toBe("MONEDA_NO_SOPORTADA");
-    for (const m of ["Q", "qtz", "", null, " gtq "]) expect(calcularLinea(ent({ monedaViaje: m }), [tar()]).estado).toBe("TARIFADA");
+    for (const m of ["", " ", "\t", null, undefined as never]) expect(calcularLinea(ent({ monedaViaje: m }), [tar()]).estado, String(m)).toBe("MONEDA_NO_DETERMINADA");
+    for (const m of ["Q", "qtz", " gtq ", "GTQ"]) expect(calcularLinea(ent({ monedaViaje: m }), [tar()]).estado, m).toBe("TARIFADA");
     expect(calcularLinea(ent(), [tar({ moneda: "USD" })]).estado).toBe("SIN_TARIFA");
+    expect(calcularLinea(ent(), [tar({ moneda: "" })]).estado).toBe("SIN_TARIFA");
+    expect(calcularLinea(ent(), [tar({ moneda: null as never })]).estado).toBe("SIN_TARIFA");
   });
 });
 
@@ -167,5 +170,25 @@ describe("F4a — totales y diferencias", () => {
     expect(clasificarDiferencia("3138.95", "890.15")).toEqual({ hayDiferencia: true, delta: "-2248.80" });
     expect(clasificarDiferencia(null, "10.00")).toEqual({ hayDiferencia: true, delta: null });
     expect(clasificarDiferencia(null, null)).toEqual({ hayDiferencia: false, delta: null });
+  });
+});
+
+describe("F4c — modo automático (FIJA o POR_KM según el catálogo)", () => {
+  const e = (o: Partial<EntradaCalculo> = {}) => { const { modo: _m, ...r } = ent(o); void _m; return r; };
+  it("solo FIJA aplicable ⇒ FIJA; solo POR_KM aplicable ⇒ POR_KM con km", () => {
+    expect(calcularLineaAuto(e(), [tar({ modo: "FIJA", monto: "1425.00" })])).toMatchObject({ estado: "TARIFADA", modo: "FIJA", montoCalculado: "1425.00" });
+    expect(calcularLineaAuto(e({ km: "335" }), [tar({ modo: "POR_KM", monto: "9.37" })])).toMatchObject({ estado: "TARIFADA", modo: "POR_KM", montoCalculado: "3138.95" });
+  });
+  it("ambas modalidades aplicables (incluso si la POR_KM no tiene km) ⇒ AMBIGUA con los ids; nunca se elige", () => {
+    const a = tar({ modo: "FIJA", monto: "100" }), b = tar({ modo: "POR_KM", monto: "9.37" });
+    expect(calcularLineaAuto(e({ km: "10" }), [a, b])).toMatchObject({ estado: "AMBIGUA", tarifaIds: [a.id, b.id].sort((x, y) => x - y) });
+    expect(calcularLineaAuto(e({ km: null }), [a, b]).estado).toBe("AMBIGUA");
+  });
+  it("sin tarifa ⇒ SIN_TARIFA; POR_KM sin km ⇒ SIN_KM; moneda no determinada gana sobre lo demás; orden de entrada irrelevante", () => {
+    expect(calcularLineaAuto(e(), []).estado).toBe("SIN_TARIFA");
+    expect(calcularLineaAuto(e({ km: null }), [tar({ modo: "POR_KM" })]).estado).toBe("SIN_KM");
+    expect(calcularLineaAuto(e({ monedaViaje: null }), [tar()]).estado).toBe("MONEDA_NO_DETERMINADA");
+    const a = tar({ modo: "FIJA" }), b = tar({ modo: "POR_KM" });
+    expect(calcularLineaAuto(e({ km: "1" }), [b, a])).toEqual(calcularLineaAuto(e({ km: "1" }), [a, b]));
   });
 });

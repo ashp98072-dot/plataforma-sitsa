@@ -277,4 +277,14 @@ describe("REP-SEM-06 — permisos de tarifas (ver < gestionar < adoptar)", () =>
     expect(parsearConcesionesLab("11:7:5:1:1:T4")).toEqual([]);
     expect(parsearConcesionesLab("11:7:5:1:1:T0")).toEqual([]);
   });
+  it("ajustar_montos exige la autorización expresa A, además de ver tarifas; no se infiere de ningún nivel ni de gestionar_borradores; solo lectura lo deniega", async () => {
+    expect(await decide({ nivelTarifas: 3 }, "ajustar_montos")).toMatchObject({ permitido: false, motivo: "SIN_PERMISO_EXPLICITO" });
+    expect(await decide({ ajustesEconomicos: true }, "ajustar_montos")).toMatchObject({ permitido: false, motivo: "SIN_PERMISO_EXPLICITO" });          // sin ver tarifas
+    expect((await decide({ nivelTarifas: 1, ajustesEconomicos: true }, "ajustar_montos")).permitido).toBe(true);
+    expect(await decide({ nivelTarifas: 3, ajustesEconomicos: true, soloLectura: true }, "ajustar_montos")).toMatchObject({ permitido: false, motivo: "SOLO_LECTURA" });
+    expect(await decide({ nivelTarifas: 3, ajustesEconomicos: true, autorizacionFiscal: false }, "ajustar_montos")).toMatchObject({ permitido: false, motivo: "SIN_AUTORIZACION_FISCAL" });
+    expect(await decide({ nivelTarifas: 3, ajustesEconomicos: true }, "ajustar_montos", 99)).toMatchObject({ permitido: false, motivo: "SIN_AUTORIZACION_ENTIDAD" });
+    const r = parsearConcesionesLab("11:7:5:1:1:T2:A,12:7:5:1:1:L:T3:A,13:7:5:1:1:A");
+    expect(r.map((x) => [x.usuarioId, x.nivelTarifas ?? 0, x.ajustesEconomicos ?? false])).toEqual([[11, 2, true], [12, 3, true], [13, 0, true]]);
+  });
 });
