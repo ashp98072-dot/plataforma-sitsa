@@ -59,14 +59,14 @@ export class AccesoFiscalB1 extends Error {
 }
 
 /** Mantiene bloqueada la concesión hasta que finalice la consulta protegida. */
-export async function conConsultaFiscalB1<T>(solicitud: Omit<SolicitudFiscalB1, "accion">, consultar: (entidadIds: number[]) => Promise<T>): Promise<T> {
+export async function conAccionFiscalB1<T>(solicitud: SolicitudFiscalB1, consultar: (entidadIds: number[], conn: PoolConnection) => Promise<T>): Promise<T> {
   const c = await getPool().getConnection();
   let limpio = false;
   try {
     await c.beginTransaction();
-    const permiso = await autorizarFiscalB1Tx(c, { ...solicitud, accion: "consulta" });
+    const permiso = await autorizarFiscalB1Tx(c, solicitud);
     if (!permiso.permitido) throw new AccesoFiscalB1();
-    const valor = await consultar(permiso.entidadIds);
+    const valor = await consultar(permiso.entidadIds, c);
     await c.commit();
     limpio = true;
     return valor;
@@ -74,4 +74,8 @@ export async function conConsultaFiscalB1<T>(solicitud: Omit<SolicitudFiscalB1, 
     try { await c.rollback(); limpio = true; } catch { /* descartar conexión */ }
     throw e;
   } finally { if (limpio) c.release(); else c.destroy(); }
+}
+
+export async function conConsultaFiscalB1<T>(solicitud: Omit<SolicitudFiscalB1, "accion">, consultar: (entidadIds: number[]) => Promise<T>): Promise<T> {
+  return conAccionFiscalB1({ ...solicitud, accion: "consulta" }, ids => consultar(ids));
 }

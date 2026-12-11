@@ -24,7 +24,8 @@ describe.skipIf(!port)("PR B / MariaDB 11.8.9 SOLO LOCAL",()=>{
       const [v]=await c.query<RowDataPacket[]>("SELECT VERSION() AS v");expect(v[0].v).toContain("11.8.9");
       await c.query("CREATE DATABASE "+database+" CHARACTER SET utf8mb4 COLLATE utf8mb4_uca1400_ai_ci");await c.query("USE "+database);
       await c.query(`CREATE TABLE empresas(id INT PRIMARY KEY) ENGINE=InnoDB;
-        CREATE TABLE usuarios(id INT PRIMARY KEY,username VARCHAR(100)) ENGINE=InnoDB;
+        CREATE TABLE usuarios(id INT PRIMARY KEY,username VARCHAR(100),activo TINYINT DEFAULT 1) ENGINE=InnoDB;
+        CREATE TABLE usuario_empresa(empresa_id INT,usuario_id INT,PRIMARY KEY(empresa_id,usuario_id)) ENGINE=InnoDB;
         CREATE TABLE cont_entidades(id INT PRIMARY KEY,empresa_id INT,activa TINYINT,UNIQUE(empresa_id,id)) ENGINE=InnoDB;
         CREATE TABLE cont_cuentas(id INT PRIMARY KEY,empresa_id INT,entidad_id INT,activa TINYINT,UNIQUE(empresa_id,entidad_id,id)) ENGINE=InnoDB;
         CREATE TABLE cont_cuentas_bancarias(id INT PRIMARY KEY,empresa_id INT,entidad_id INT,cuenta_id INT,activa TINYINT,moneda CHAR(3),banco VARCHAR(120),alias VARCHAR(120),UNIQUE(empresa_id,entidad_id,id)) ENGINE=InnoDB;
@@ -33,16 +34,26 @@ describe.skipIf(!port)("PR B / MariaDB 11.8.9 SOLO LOCAL",()=>{
         CREATE TABLE auditoria(id INT AUTO_INCREMENT PRIMARY KEY,empresa_id INT,usuario VARCHAR(100),accion VARCHAR(100),modulo VARCHAR(100),detalle TEXT) ENGINE=InnoDB;
         CREATE TABLE cont_asientos(id INT PRIMARY KEY) ENGINE=InnoDB;
         CREATE TABLE cont_eventos(id INT PRIMARY KEY) ENGINE=InnoDB;
-        INSERT INTO empresas VALUES(7),(8); INSERT INTO usuarios VALUES(4,'fixture');
+        INSERT INTO empresas VALUES(7),(8); INSERT INTO usuarios(id,username) VALUES(4,'fixture'); INSERT INTO usuario_empresa VALUES(7,4);
         INSERT INTO cont_entidades VALUES(9,7,1),(10,7,1),(11,8,1);
         INSERT INTO cont_cuentas VALUES(1,7,9,1),(2,7,10,1),(3,8,11,1),(4,7,9,0);
         INSERT INTO cont_cuentas_bancarias VALUES(1,7,9,1,1,'GTQ','Banco','Alias'),(2,7,10,2,1,'GTQ','Banco','Otra entidad'),(3,8,11,3,1,'GTQ','Banco','Otra empresa'),(4,7,9,1,0,'GTQ','Banco','Inactiva'),(5,7,9,4,1,'GTQ','Banco','Contable inactiva'),(6,7,9,1,1,'USD','Banco','USD');`);
       await c.query(readFileSync("sql/migrate-2026-10-confirmaciones-bancarias.sql","utf8"));
       await c.query(readFileSync("sql/migrate-2026-10-confirmaciones-bancarias.sql","utf8"));
+      for(const f of ["migrate-2026-12-fiscal-fuente-preparada","migrate-2026-12-fiscal-version-asignacion","migrate-2026-12-fiscal-permisos-b1"]) await c.query(readFileSync(`sql/${f}.sql`,"utf8"));
+      await c.query("INSERT INTO cont_fiscal_asignaciones(empresa_id,entidad_id,usuario_id,vigente,actualizado_por,puede_consultar,puede_gestionar) VALUES(7,9,4,1,4,1,1),(7,10,4,1,4,1,1)");
     }finally{await c.end();}
     holder.pool=mysql.createPool({host:"127.0.0.1",port,user:"root",password:"",database,connectionLimit:6});
   });
   afterAll(async()=>{await holder.pool?.end();}); // No DROP, datos sintéticos recuperables.
+  it("revocación fiscal impide confirmación idempotente y anulación en la sesión activa",async()=>{
+    const f=await factura(); const i=input("10"); const r=await confirmarIngresoBancario(actor,f,i);
+    await holder.pool!.query("UPDATE cont_fiscal_asignaciones SET vigente=0 WHERE empresa_id=7 AND entidad_id=9 AND usuario_id=4");
+    try {
+      await expect(confirmarIngresoBancario(actor,f,i)).rejects.toMatchObject({status:404});
+      await expect(anularConfirmacionBancaria(actor,f,r.id,"Error")).rejects.toMatchObject({status:404});
+    } finally { await holder.pool!.query("UPDATE cont_fiscal_asignaciones SET vigente=1 WHERE empresa_id=7 AND entidad_id=9 AND usuario_id=4"); }
+  });
   it("total, pago NULL y sin asientos/eventos",async()=>{
     const f=await factura();await confirmarIngresoBancario(actor,f,input());
     const d=await listarConfirmacionesBancarias(7,f);expect(d.totalConfirmadoActivo).toBe("10000.00");expect(d.saldoPendiente).toBe("0.00");expect(d.confirmaciones[0].pago_id).toBeNull();

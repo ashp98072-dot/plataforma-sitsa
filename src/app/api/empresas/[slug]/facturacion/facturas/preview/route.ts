@@ -3,6 +3,8 @@ import { z } from "zod";
 import { requireTenantFacturacion } from "@/lib/tenant";
 import { previsualizarFactura } from "@/lib/facturacion/facturas";
 import { fact4CamposSchema, resolverEntradaFact4 } from "@/lib/facturacion/entrada-fact4";
+import { listarCuentasBancarias } from "@/lib/facturacion/contexto-factura";
+import { AccesoFiscalB1, conAccionFiscalB1 } from "@/lib/contabilidad/autorizacion-fiscal-b1";
 
 type Ctx = { params: Promise<{ slug: string }> };
 
@@ -38,6 +40,8 @@ export async function POST(req: Request, ctx: Ctx) {
     return NextResponse.json({ error: "Datos inválidos." }, { status: 400 });
   }
 
+  try {
+  return await conAccionFiscalB1({ empresaId: guard.empresa.id, usuarioId: guard.session.id, accion: "gestion" }, async ids => {
   const fact4 = await resolverEntradaFact4({
     slug,
     empresaId: guard.empresa.id,
@@ -45,6 +49,9 @@ export async function POST(req: Request, ctx: Ctx) {
     entrada: parsed.data,
   });
   if (!fact4.ok) return NextResponse.json({ error: fact4.error }, { status: fact4.status });
+  const destino = fact4.datos.entidadId ?? (fact4.datos.cuentaBancariaId == null ? null :
+    (await listarCuentasBancarias(guard.empresa.id)).find(c => c.id === fact4.datos.cuentaBancariaId)?.entidadId ?? null);
+  if (destino == null || !ids.includes(destino)) throw new AccesoFiscalB1();
 
   const resultado = await previsualizarFactura(
     { empresaId: guard.empresa.id, usuarioId: guard.session.id, usuario: guard.session.username },
@@ -54,4 +61,9 @@ export async function POST(req: Request, ctx: Ctx) {
     return NextResponse.json({ error: resultado.error }, { status: resultado.status });
   }
   return NextResponse.json(resultado.preview, { headers: { "Cache-Control": "private, no-store" } });
+  });
+  } catch (e) {
+    if (e instanceof AccesoFiscalB1) return NextResponse.json({ error: "Sin autorización fiscal." }, { status: 403 });
+    return NextResponse.json({ error: "No se pudo generar la vista previa." }, { status: 503 });
+  }
 }

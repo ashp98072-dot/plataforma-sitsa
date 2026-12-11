@@ -1,10 +1,18 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+const fiscal = vi.hoisted(() => ({ ids: [1] }));
+vi.mock("@/lib/contabilidad/autorizacion-fiscal-b1", () => ({
+  AccesoFiscalB1: class extends Error {},
+  conConsultaFiscalB1: async (_s: unknown, fn: (ids: number[]) => Promise<unknown>) => fn([1]),
+  conAccionFiscalB1: async (_s: unknown, fn: (ids: number[]) => Promise<unknown>) => fn(fiscal.ids),
+}));
+
 vi.mock("@/lib/tenant", () => ({ requireTenantFacturacion: vi.fn() }));
 vi.mock("@/lib/facturacion/contexto-factura", () => ({
   fact4Disponible: vi.fn(),
   leerRetencionIvaCliente: vi.fn(),
   listarEntidadesEmisoras: vi.fn(),
+  listarCuentasBancarias: vi.fn(),
   MENSAJE_FALTA_MIGRACION_FACT4: "Falta aplicar la migración FACT-4.",
 }));
 vi.mock("@/lib/facturacion/facturas", () => ({
@@ -33,6 +41,7 @@ async function fact4Listo() {
 }
 
 beforeEach(async () => {
+  fiscal.ids = [1];
   vi.resetAllMocks();
   await fact4Listo();
   vi.mocked(requireTenantFacturacion).mockResolvedValue(
@@ -54,6 +63,7 @@ describe("GET /facturacion/facturas — 26) permisos: facturacion:ver", () => {
     expect(res.status).toBe(200);
     expect(requireTenantFacturacion).toHaveBeenCalledWith("prueba", "ver");
     expect(listarFacturas).toHaveBeenCalledWith(7, expect.anything());
+    expect(listarFacturas).toHaveBeenCalledWith(7, expect.objectContaining({ entidadesPermitidas: [1] }));
   });
 
   it("responde con totalReal/page/pageSize independientes del contenido de la página (paginación)", async () => {
@@ -66,6 +76,11 @@ describe("GET /facturacion/facturas — 26) permisos: facturacion:ver", () => {
 });
 
 describe("POST /facturacion/facturas — 26) permisos: facturacion:crear", () => {
+  it("rechaza el destino fiscal ajeno antes de crear", async () => {
+    const res = await POST(new Request("http://localhost/x", { method: "POST", body: JSON.stringify({ clienteId: 1, planes: [{ planId: 1, precioIncluyeIva: true }], ...F4, entidadId: 2 }) }), ctx);
+    expect(res.status).toBe(403);
+    expect(crearFactura).not.toHaveBeenCalled();
+  });
   it("exige facturacion:crear ANTES de tocar la DB", async () => {
     vi.mocked(requireTenantFacturacion).mockResolvedValue({ error: new Response(null, { status: 403 }) } as Awaited<ReturnType<typeof requireTenantFacturacion>>);
     const res = await POST(new Request("http://localhost/x", { method: "POST", body: JSON.stringify({ clienteId: 1, planes: [{ planId: 1, precioIncluyeIva: true }] }) }), ctx);

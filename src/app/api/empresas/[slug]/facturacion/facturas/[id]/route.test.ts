@@ -1,5 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+vi.mock("@/lib/facturacion/factura-autorizacion-fiscal", () => ({ conFacturaFiscalConsulta: async (_s: unknown, fn: () => Promise<unknown>) => fn() }));
+vi.mock("@/lib/contabilidad/autorizacion-fiscal-b1", () => ({ AccesoFiscalB1: class extends Error {}, conAccionFiscalB1: async (_s: unknown, fn: (ids: number[]) => Promise<unknown>) => fn([1]) }));
+
 vi.mock("@/lib/tenant", () => ({ requireTenantFacturacion: vi.fn() }));
 vi.mock("@/lib/facturacion/facturas", () => ({
   obtenerFactura: vi.fn(),
@@ -10,6 +13,7 @@ vi.mock("@/lib/facturacion/contexto-factura", () => ({
   fact4Disponible: vi.fn(),
   leerRetencionIvaCliente: vi.fn(),
   listarEntidadesEmisoras: vi.fn(),
+  listarCuentasBancarias: vi.fn(),
   MENSAJE_FALTA_MIGRACION_FACT4: "Falta aplicar la migración FACT-4.",
 }));
 

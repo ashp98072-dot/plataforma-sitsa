@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 import Decimal from 'decimal.js';
 import type { PoolConnection, ResultSetHeader, RowDataPacket } from 'mysql2/promise';
 import { exigirLab } from '@/lib/contabilidad/reportes/estados-lab';
-import { autorizacionFiscalLabTx } from '@/lib/contabilidad/autorizacion-fiscal-lab';
+import { autorizarFiscalB1Tx } from '@/lib/contabilidad/autorizacion-fiscal-b1';
 import { registrarAuditoriaTx } from '@/lib/auditoria';
 import { ErrorCobro, transaccionCobro, type ActorCobro } from './cobros';
 
@@ -13,7 +13,8 @@ export async function exigirAccesoTx(c:PoolConnection,actor:ActorCobro,entidad:n
  const [empresas]=await c.query<RowDataPacket[]>('SELECT usuario_id FROM usuario_empresa WHERE usuario_id=? AND empresa_id=? FOR UPDATE',[actor.usuarioId,actor.empresaId]);
  const [permisos]=await c.query<RowDataPacket[]>("SELECT puede_ver,puede_editar FROM usuario_modulo WHERE usuario_id=? AND empresa_id IS NULL AND modulo=? FOR UPDATE",[actor.usuarioId,modulo]);
  if(usuarios.length!==1||empresas.length!==1||permisos.length!==1||Number(permisos[0].puede_ver)!==1||(editar&&Number(permisos[0].puede_editar)!==1))throw new ErrorCobro('Permiso de CxC no vigente.',403,'SIN_PERMISO');
- if(!await autorizacionFiscalLabTx(c,actor.empresaId,entidad,actor.usuarioId))throw new ErrorCobro('Sin autorización fiscal sintética vigente.',403,'SIN_AUTORIZACION_FISCAL');
+ const fiscal=await autorizarFiscalB1Tx(c,{empresaId:actor.empresaId,usuarioId:actor.usuarioId,entidadId:entidad,accion:editar?'gestion':'consulta'});
+ if(!fiscal.permitido)throw new ErrorCobro('Sin autorización fiscal vigente.',403,'SIN_AUTORIZACION_FISCAL');
 }
 function validar(e: Entrada, entidad: number) {
   const fecha = new Date(`${e.fecha}T00:00:00Z`);

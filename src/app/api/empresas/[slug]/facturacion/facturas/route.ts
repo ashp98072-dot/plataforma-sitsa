@@ -3,6 +3,9 @@ import { z } from "zod";
 import { requireTenantFacturacion } from "@/lib/tenant";
 import { crearFactura, listarFacturas, type EstadoAdminFactura } from "@/lib/facturacion/facturas";
 import { fact4CamposSchema, resolverEntradaFact4 } from "@/lib/facturacion/entrada-fact4";
+import { AccesoFiscalB1, conAccionFiscalB1, conConsultaFiscalB1 } from "@/lib/contabilidad/autorizacion-fiscal-b1";
+import { filtroEntidadFiscal } from "@/lib/facturacion/filtro-entidad-fiscal";
+import { listarCuentasBancarias } from "@/lib/facturacion/contexto-factura";
 
 type Ctx = { params: Promise<{ slug: string }> };
 
@@ -33,22 +36,30 @@ export async function GET(req: Request, ctx: Ctx) {
   if (guard.error) return guard.error;
 
   const p = new URL(req.url).searchParams;
+  const entidad = filtroEntidadFiscal(p);
+  if (!entidad.ok) return NextResponse.json({ error: "Entidad inválida o sin autorización fiscal." }, { status: entidad.status });
   const clienteId = Number(p.get("clienteId"));
   const estadoAdmin = p.get("estadoAdmin");
   const page = Number(p.get("page"));
   const pageSize = Number(p.get("pageSize"));
-  const resultado = await listarFacturas(guard.empresa.id, {
+  try {
+  const resultado = await conConsultaFiscalB1({ empresaId: guard.empresa.id, usuarioId: guard.session.id, entidadId: entidad.entidadId }, ids => listarFacturas(guard.empresa.id, {
+    entidadesPermitidas: ids,
     clienteId: Number.isInteger(clienteId) && clienteId > 0 ? clienteId : undefined,
     estadoAdmin: estadoAdmin && (ESTADOS as string[]).includes(estadoAdmin) ? (estadoAdmin as EstadoAdminFactura) : undefined,
     fechaDesde: p.get("fechaDesde") && FECHA_RE.test(p.get("fechaDesde")!) ? p.get("fechaDesde")! : undefined,
     fechaHasta: p.get("fechaHasta") && FECHA_RE.test(p.get("fechaHasta")!) ? p.get("fechaHasta")! : undefined,
     page: Number.isInteger(page) && page > 0 ? page : undefined,
     pageSize: Number.isInteger(pageSize) && pageSize > 0 ? pageSize : undefined,
-  });
+  }));
   return NextResponse.json(
     { facturas: resultado.items, totalReal: resultado.totalReal, page: resultado.page, pageSize: resultado.pageSize },
     { headers: { "Cache-Control": "private, no-store" } },
   );
+  } catch (e) {
+    if (e instanceof AccesoFiscalB1) return NextResponse.json({ error: e.message, codigo: "SIN_AUTORIZACION_FISCAL" }, { status: 403 });
+    return NextResponse.json({ error: "No se pudo consultar las facturas." }, { status: 503 });
+  }
 }
 
 /** Crea SIEMPRE como Borrador. facturacion:crear. */
@@ -63,7 +74,20 @@ export async function POST(req: Request, ctx: Ctx) {
   }
   const d = parsed.data;
 
-  const fact4 = await resolverEntradaFact4({ slug, empresaId: guard.empresa.id, clienteId: d.clienteId, entrada: d });
+  let fact4: Awaited<ReturnType<typeof resolverEntradaFact4>>;
+  try {
+    fact4 = await conAccionFiscalB1({ empresaId: guard.empresa.id, usuarioId: guard.session.id, accion: "gestion" }, async ids => {
+      const r = await resolverEntradaFact4({ slug, empresaId: guard.empresa.id, clienteId: d.clienteId, entrada: d });
+      if (!r.ok) return r;
+      const destino = r.datos.entidadId ?? (r.datos.cuentaBancariaId == null ? null :
+        (await listarCuentasBancarias(guard.empresa.id)).find(c => c.id === r.datos.cuentaBancariaId)?.entidadId ?? null);
+      if (destino == null || !ids.includes(destino)) throw new AccesoFiscalB1();
+      return r;
+    });
+  } catch (e) {
+    if (e instanceof AccesoFiscalB1) return NextResponse.json({ error: "Sin autorización fiscal." }, { status: 403 });
+    return NextResponse.json({ error: "No se pudo preparar la factura." }, { status: 503 });
+  }
   if (!fact4.ok) return NextResponse.json({ error: fact4.error }, { status: fact4.status });
 
   const resultado = await crearFactura(

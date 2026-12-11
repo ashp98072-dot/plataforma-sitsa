@@ -15,7 +15,7 @@ vi.mock("@/lib/db", () => ({
 }));
 
 import { asegurarSchemaClientes } from "@/lib/clientes/schema";
-import { registrarPago, anularFactura } from "./facturas";
+import { registrarPago, anularFactura, emitirFactura } from "./facturas";
 import { anularCobro, clientesConSaldo, facturasPendientesCliente, listarCobros, obtenerCobro, registrarCobro, type ActorCobro } from "./cobros";
 import { anularConfirmacionBancaria, confirmarIngresoBancario } from "./confirmaciones-bancarias";
 import { listarBitacoraFactura } from "./bitacora";
@@ -117,6 +117,20 @@ describe.skipIf(!port)("CxC-1 cobro multi-factura / MariaDB 11.8.9 SOLO LOCAL", 
       await expect(registrarCobro(ana, KT, e)).rejects.toMatchObject({ status: 403, codigo: 'SIN_AUTORIZACION_FISCAL' });
       await expect(registrarCobro(ana, KT, entrada([[f, '1.00']]))).rejects.toMatchObject({ status: 403, codigo: 'SIN_AUTORIZACION_FISCAL' });
       await expect(anularCobro(ana, KT, creado.cobro.id, 'Prueba revocación')).rejects.toMatchObject({ status: 403, codigo: 'SIN_AUTORIZACION_FISCAL' });
+    } finally {
+      await admin.query('UPDATE cont_fiscal_asignaciones SET puede_gestionar=1 WHERE empresa_id=? AND entidad_id=? AND usuario_id=?', [E1, KT, ana.usuarioId]);
+    }
+  });
+
+  it("no permite emitir ni anular facturas de entidad revocada o empresa ajena", async () => {
+    const f = await factura();
+    await admin.query('UPDATE cont_fiscal_asignaciones SET puede_gestionar=0 WHERE empresa_id=? AND entidad_id=? AND usuario_id=?', [E1, KT, ana.usuarioId]);
+    try {
+      expect(await anularFactura(ana, f, "sin alcance")).toMatchObject({ ok: false, status: 404 });
+      expect(await emitirFactura(ana, f)).toMatchObject({ ok: false, status: 404 });
+      expect(await anularFactura({ ...ana, empresaId: E2 }, f, "empresa ajena")).toMatchObject({ ok: false, status: 403 });
+      const [rows] = await admin.query<RowDataPacket[]>("SELECT estado_admin FROM fact_facturas WHERE id=?", [f]);
+      expect(rows[0].estado_admin).toBe("Emitida");
     } finally {
       await admin.query('UPDATE cont_fiscal_asignaciones SET puede_gestionar=1 WHERE empresa_id=? AND entidad_id=? AND usuario_id=?', [E1, KT, ana.usuarioId]);
     }

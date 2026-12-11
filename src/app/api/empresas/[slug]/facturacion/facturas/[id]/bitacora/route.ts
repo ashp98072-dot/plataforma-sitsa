@@ -1,6 +1,8 @@
 import { NextResponse } from "next/server";
 import { requireTenantFacturacion } from "@/lib/tenant";
 import { listarBitacoraFactura } from "@/lib/facturacion/bitacora";
+import { conFacturaFiscalConsulta } from "@/lib/facturacion/factura-autorizacion-fiscal";
+import { AccesoFiscalB1 } from "@/lib/contabilidad/autorizacion-fiscal-b1";
 
 type Ctx = { params: Promise<{ slug: string; id: string }> };
 
@@ -12,9 +14,10 @@ export async function GET(_req: Request, ctx: Ctx) {
   const facturaId = Number(id);
   if (!Number.isInteger(facturaId) || facturaId <= 0) return NextResponse.json({ error: "ID inválido." }, { status: 400 });
   try {
-    const eventos = await listarBitacoraFactura(guard.empresa.id, facturaId);
+    const eventos = await conFacturaFiscalConsulta({ empresaId: guard.empresa.id, usuarioId: guard.session.id, facturaId }, () => listarBitacoraFactura(guard.empresa.id, facturaId));
     return NextResponse.json({ eventos }, { headers: { "Cache-Control": "private, no-store" } });
-  } catch {
+  } catch (e) {
+    if (e instanceof AccesoFiscalB1) return NextResponse.json({ error: "Factura no disponible." }, { status: 403 });
     return NextResponse.json({ error: "No se pudo consultar la bitácora." }, { status: 500 });
   }
 }
