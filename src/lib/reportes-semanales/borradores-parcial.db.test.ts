@@ -3,7 +3,7 @@ import mysql, { type Pool, type RowDataPacket } from "mysql2/promise";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { contextoCliente, crearBorrador, editarPeriodo, historialReporte, incorporarViajes, listarReportes, obtenerReporte, retirarLineas, type Actor } from "./borradores";
 import { consultarViajes } from "./viajes-consulta";
-import { COLUMNAS_REQUERIDAS, UNICOS_REQUERIDOS, evaluarModelo, sondearModelo } from "./modelo-requerido";
+import { COLUMNAS_REQUERIDAS, EXPRESION_PLAN_VIGENTE, UNICOS_REQUERIDOS, evaluarModelo, normalizarExpresion, sondearModelo } from "./modelo-requerido";
 
 /**
  * REP-SEM-05 (auditoría, hallazgo 1) — INSTALACIONES PARCIALES del modelo de borradores contra MariaDB DESECHABLE. Cada caso instala el modelo completo, le quita UN
@@ -75,8 +75,40 @@ const CASOS: Caso[] = [
   } },
 ];
 
+/** `plan_vigente_id` generada pero con una expresión que NO preserva «un viaje, un único reporte vigente» (auditoría: observación residual). */
+const conExpresion = (nombre: string, expresion: string): Caso => ({
+  nombre: `plan_vigente_id generada con expresión incorrecta: ${nombre}`,
+  romper: async (q, indices) => {
+    await liberar(q, "rep_reporte_lineas");
+    const ix = await indices("rep_reporte_lineas", "plan_vigente_id");
+    if (ix) await q(`ALTER TABLE rep_reporte_lineas DROP INDEX \`${ix}\``);
+    await q("ALTER TABLE rep_reporte_lineas DROP COLUMN plan_vigente_id");
+    await q(`ALTER TABLE rep_reporte_lineas ADD COLUMN plan_vigente_id INT AS (${expresion}) PERSISTENT, ADD UNIQUE KEY uq_replin_plan_vigente (plan_vigente_id)`);
+  },
+});
+CASOS.push(
+  conExpresion("el viaje siempre (retirar y reincorporar chocaría)", "plan_id"),
+  conExpresion("invierte la condición (vigente = 0)", "CASE WHEN vigente = 0 THEN plan_id ELSE NULL END"),
+  conExpresion("usa otra columna (reporte_id)", "CASE WHEN vigente = 1 THEN reporte_id ELSE NULL END"),
+  conExpresion("las retiradas valen 0 (colisionan entre sí)", "CASE WHEN vigente = 1 THEN plan_id ELSE 0 END"),
+  conExpresion("también vigente = 2 (más permisiva)", "CASE WHEN vigente >= 1 THEN plan_id ELSE NULL END"),
+);
+
 describe("modelo-requerido: evaluación pura", () => {
-  const completas = Object.entries(COLUMNAS_REQUERIDAS).flatMap(([tabla, cs]) => cs.map((columna) => ({ tabla, columna, generada: columna === "plan_vigente_id" })));
+  it("la expresión se compara normalizada (comillas, paréntesis, mayúsculas, espacios) y solo acepta la exacta", () => {
+    const n = normalizarExpresion;
+    expect(n("case when `vigente` = 1 then `plan_id` else NULL end")).toBe(n(EXPRESION_PLAN_VIGENTE));
+    expect(n("CASE WHEN (`vigente` = 1) THEN `plan_id` ELSE NULL END")).toBe(n(EXPRESION_PLAN_VIGENTE));
+    for (const mala of ["plan_id", "case when vigente = 0 then plan_id else null end", "case when vigente = 1 then plan_id else 0 end", "case when vigente = 1 then plan_id end ", "if(vigente=1,plan_id,null)"]) expect(n(mala)).not.toBe(n(EXPRESION_PLAN_VIGENTE));
+    const completas = Object.entries(COLUMNAS_REQUERIDAS).flatMap(([tabla, cs]) => cs.map((columna) => ({ tabla, columna, generada: columna === "plan_vigente_id", expresion: columna === "plan_vigente_id" ? "case when `vigente` = 1 then `plan_id` else NULL end" : null })));
+    const unicos = UNICOS_REQUERIDOS.map((u) => ({ tabla: u.tabla, indice: "x", columnas: u.columnas }));
+    expect(evaluarModelo(completas, unicos).completo).toBe(true);
+    const mala = evaluarModelo(completas.map((c) => (c.columna === "plan_vigente_id" ? { ...c, expresion: "plan_id" } : c)), unicos);
+    expect(mala.completo).toBe(false);
+    expect(mala.faltantes.join(" ")).toMatch(/expresión distinta/);
+    expect(evaluarModelo(completas.map((c) => (c.columna === "plan_vigente_id" ? { ...c, expresion: null } : c)), unicos).completo).toBe(false);
+  });
+  const completas = Object.entries(COLUMNAS_REQUERIDAS).flatMap(([tabla, cs]) => cs.map((columna) => ({ tabla, columna, generada: columna === "plan_vigente_id", expresion: columna === "plan_vigente_id" ? EXPRESION_PLAN_VIGENTE : null })));
   const unicos = UNICOS_REQUERIDOS.map((u) => ({ tabla: u.tabla, indice: "x", columnas: u.columnas }));
   it("completo ⇒ sin faltantes; cada columna o índice que falte se nombra", () => {
     expect(evaluarModelo(completas, unicos)).toEqual({ completo: true, faltantes: [] });

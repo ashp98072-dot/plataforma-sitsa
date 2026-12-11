@@ -242,3 +242,39 @@ describe("Laboratorio — el proveedor sintético exige PRUEBA de identidad de l
     expect(() => fijarPuertoParaPruebas(puertoBloqueado)).toThrow();
   });
 });
+
+describe("REP-SEM-06 — permisos de tarifas (ver < gestionar < adoptar)", () => {
+  const decide = (c: Partial<ConcesionSintetica>, accion: Parameters<typeof autorizarRepSem>[0]["accion"], entidadId?: number) =>
+    autorizarRepSem({ usuarioId: 11, rol: "Admin", empresaId: 7, accion, entidadId }, crearPuertoSintetico([concesion({ entidadIds: [5], ...c })]));
+  it("sin nivel de tarifas NINGUNA acción de tarifas se permite (aunque pueda gestionar borradores)", async () => {
+    for (const a of ["ver_tarifas", "gestionar_tarifas", "adoptar_tarifas"] as const) expect(await decide({}, a)).toMatchObject({ permitido: false, motivo: "SIN_PERMISO_EXPLICITO" });
+    expect(await decide({}, "gestionar_borradores")).toMatchObject({ permitido: true });
+  });
+  it("cada nivel habilita su acción y las inferiores, nunca las superiores", async () => {
+    const mat: [0 | 1 | 2 | 3, boolean, boolean, boolean][] = [[0, false, false, false], [1, true, false, false], [2, true, true, false], [3, true, true, true]];
+    for (const [n, ver, ges, ado] of mat) {
+      expect((await decide({ nivelTarifas: n }, "ver_tarifas")).permitido).toBe(ver);
+      expect((await decide({ nivelTarifas: n }, "gestionar_tarifas")).permitido).toBe(ges);
+      expect((await decide({ nivelTarifas: n }, "adoptar_tarifas")).permitido).toBe(ado);
+    }
+  });
+  it("el nivel de tarifas no concede ver_reportes ni gestionar_borradores por sí mismo: siguen su propio permiso", async () => {
+    expect(await decide({ nivelTarifas: 3, permisoExplicito: false }, "ver_tarifas")).toMatchObject({ permitido: false });
+  });
+  it("solo lectura permite ver tarifas pero deniega gestionar y adoptar (SOLO_LECTURA)", async () => {
+    expect((await decide({ nivelTarifas: 3, soloLectura: true }, "ver_tarifas")).permitido).toBe(true);
+    expect(await decide({ nivelTarifas: 3, soloLectura: true }, "gestionar_tarifas")).toMatchObject({ permitido: false, motivo: "SOLO_LECTURA" });
+    expect(await decide({ nivelTarifas: 3, soloLectura: true }, "adoptar_tarifas")).toMatchObject({ permitido: false, motivo: "SOLO_LECTURA" });
+  });
+  it("sin autorización fiscal o revocada se deniegan, y la entidad pedida debe ser una de las autorizadas", async () => {
+    expect(await decide({ nivelTarifas: 3, autorizacionFiscal: false }, "ver_tarifas")).toMatchObject({ permitido: false, motivo: "SIN_AUTORIZACION_FISCAL" });
+    expect(await decide({ nivelTarifas: 3, revocada: true }, "gestionar_tarifas")).toMatchObject({ permitido: false, motivo: "AUTORIZACION_REVOCADA" });
+    expect(await decide({ nivelTarifas: 3 }, "ver_tarifas", 99)).toMatchObject({ permitido: false, motivo: "SIN_AUTORIZACION_ENTIDAD" });
+  });
+  it("el formato de laboratorio acepta :T1|:T2|:T3 (con o sin :L) y rechaza otros niveles", () => {
+    const r = parsearConcesionesLab("11:7:5:1:1:T2,12:7:5:1:1:L:T3");
+    expect(r.map((x) => [x.usuarioId, x.soloLectura ?? false, x.nivelTarifas])).toEqual([[11, false, 2], [12, true, 3]]);
+    expect(parsearConcesionesLab("11:7:5:1:1:T4")).toEqual([]);
+    expect(parsearConcesionesLab("11:7:5:1:1:T0")).toEqual([]);
+  });
+});

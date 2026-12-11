@@ -18,6 +18,15 @@ const HB = `${L}/http-borradores.test.ts`;
 const PA = `${L}/borradores-parcial.db.test.ts`;
 const VC = `${L}/viajes-consulta.ts`;
 const BO = `${L}/borradores.ts`;
+const CA = `${L}/calculo.ts`;
+const CT = `${L}/calculo.test.ts`;
+const TS = `${L}/tarifas.ts`;
+const TD = `${L}/tarifas.db.test.ts`;
+const HTP = `${L}/http-tarifas.ts`;
+const HTT = `${L}/http-tarifas.test.ts`;
+const AU = `${L}/autorizacion.ts`;
+const AUT = `${L}/autorizacion.test.ts`;
+const MR = `${L}/modelo-requerido.ts`;
 
 // archivo, texto exacto a reemplazar, reemplazo, pruebas a ejecutar
 const MUTACIONES = [
@@ -80,6 +89,60 @@ const MUTACIONES = [
   { id: "I08", desc: "HTTP: el permiso falla abierto ante una excepción", archivo: `${L}/http-borradores.ts`, de: `g.entidadIds.length > 0;\n  } catch { return false; }`, a: `g.entidadIds.length > 0;\n  } catch { return true; }`, pruebas: [HB] },
   { id: "I09", desc: "HTTP contexto: lo ve quien solo puede leer", archivo: `${L}/http-borradores.ts`, de: `const g = await deps.guard(slug, "gestionar_borradores");\n  if (g.error) return g.error;\n  const a = {`, a: `const g = await deps.guard(slug, "ver_reportes");\n  if (g.error) return g.error;\n  const a = {`, pruebas: [HB] },
   { id: "I10", desc: "HTTP viajes: siempre permite gestionar", archivo: `${L}/http.ts`, de: `permisos: { gestionar: await puedeGestionarBorradores(slug, deps.guard) }`, a: `permisos: { gestionar: true }`, pruebas: [`${L}/http.test.ts`] },
+
+  // --- REP-SEM-06 F3 residual: la expresión de plan_vigente_id ---
+  { id: "I11", desc: "el sondeo ya no compara la expresión de plan_vigente_id", archivo: MR, de: `else if (gen && normalizarExpresion(gen.expresion ?? "") !== EXPRESION_PLAN_VIGENTE_NORMALIZADA)`, a: `else if (false)`, pruebas: [PA] },
+  // --- REP-SEM-06 F4a: motor de cálculo puro ---
+  { id: "J01", desc: "redondeo hacia abajo en vez de mitad hacia arriba", archivo: CA, de: `return d.toDecimalPlaces(2, Decimal.ROUND_HALF_UP);`, a: `return d.toDecimalPlaces(2, Decimal.ROUND_DOWN);`, pruebas: [CT] },
+  { id: "J02", desc: "la vigencia incluye el día de fin (exclusivo → inclusivo)", archivo: CA, de: `e.fechaServicio < t.vigenteHastaExcl`, a: `e.fechaServicio <= t.vigenteHastaExcl`, pruebas: [CT] },
+  { id: "J03", desc: "la vigencia excluye el día de inicio", archivo: CA, de: `t.vigenteDesde <= e.fechaServicio`, a: `t.vigenteDesde < e.fechaServicio`, pruebas: [CT] },
+  { id: "J04", desc: "precedencia: la tarifa general gana a la de ruta+tamaño", archivo: CA, de: `{ RUTA_Y_TAMANO: 3, RUTA: 2, TAMANO: 1, GENERAL: 0 }`, a: `{ RUTA_Y_TAMANO: 0, RUTA: 1, TAMANO: 2, GENERAL: 3 }`, pruebas: [CT] },
+  { id: "J05", desc: "ambigüedad: se elige la primera en vez de rechazar", archivo: CA, de: `  if (ganadoras.length > 1) {`, a: `  if (false) {`, pruebas: [CT] },
+  { id: "J06", desc: "km ausente se toma como 0", archivo: CA, de: `if (e.km === null) return { estado: "SIN_KM"`, a: `if (false) return { estado: "SIN_KM"`, pruebas: [CT] },
+  { id: "J07", desc: "un importe en cero se acepta", archivo: CA, de: `if (monto.lte(0)) return { estado: "MONTO_CERO"`, a: `if (false) return { estado: "MONTO_CERO"`, pruebas: [CT] },
+  { id: "J08", desc: "otras monedas se calculan como GTQ", archivo: CA, de: `if (normalizarMoneda(t.moneda) !== MONEDA_SOPORTADA) return false;`, a: ``, pruebas: [CT] },
+  { id: "J09", desc: "tarifas de otro cliente aplican", archivo: CA, de: `if (t.empresaId !== e.empresaId || t.clienteId !== e.clienteId) return false;`, a: `if (t.empresaId !== e.empresaId) return false;`, pruebas: [CT] },
+  { id: "J10", desc: "tarifas de otra empresa aplican", archivo: CA, de: `if (t.empresaId !== e.empresaId || t.clienteId !== e.clienteId) return false;`, a: `if (t.clienteId !== e.clienteId) return false;`, pruebas: [CT] },
+  { id: "J11", desc: "km con decimales se aceptan (truncarían)", archivo: CA, de: `const KM_ENTERO = /^\\d{1,9}$/;`, a: `const KM_ENTERO = /^\\d{1,9}(\\.\\d+)?$/;`, pruebas: [CT] },
+  { id: "J12", desc: "el modo no se compara (FIJA y POR_KM se mezclan)", archivo: CA, de: `if (t.modo !== e.modo) return false;`, a: ``, pruebas: [CT] },
+  // --- REP-SEM-06 F4b: permisos de tarifas ---
+  { id: "K01", desc: "permisos: sin nivel de tarifas se permite ver", archivo: AU, de: `if ((c.nivelTarifas ?? 0) < nivel) return`, a: `if (false) return`, pruebas: [AUT] },
+  { id: "K02", desc: "permisos: gestionar se permite con nivel 1", archivo: AU, de: `ver_tarifas: 1, gestionar_tarifas: 2, adoptar_tarifas: 3`, a: `ver_tarifas: 1, gestionar_tarifas: 1, adoptar_tarifas: 1`, pruebas: [AUT] },
+  { id: "K03", desc: "permisos: solo lectura puede gestionar tarifas", archivo: AU, de: `if (nivel >= 2 && c.soloLectura) return`, a: `if (false) return`, pruebas: [AUT] },
+  { id: "K04", desc: "HTTP: la vista previa de adopción solo exige gestionar", archivo: HTP, de: `const a = await actorDe(slug, "adoptar_tarifas", deps); if ("error" in a) return a.error;\n  const clienteId`, a: `const a = await actorDe(slug, "gestionar_tarifas", deps); if ("error" in a) return a.error;\n  const clienteId`, pruebas: [HTT] },
+  { id: "K05", desc: "HTTP: crear tarifa solo exige ver", archivo: HTP, de: `const a = await actorEscritura(slug, "gestionar_tarifas", req, deps); if ("error" in a) return a.error;\n  const b = a.cuerpo;\n  return responder("crear"`, a: `const a = await actorEscritura(slug, "ver_tarifas", req, deps); if ("error" in a) return a.error;\n  const b = a.cuerpo;\n  return responder("crear"`, pruebas: [HTT] },
+  { id: "K06", desc: "HTTP: sin defensa de origen en escrituras", archivo: HTP, de: `if (!origenPermitido(req)) return { error: json({ error: "Origen no permitido." }, 403) };`, a: ``, pruebas: [HTT] },
+  { id: "K07", desc: "HTTP: la lista siempre informa que puede gestionar", archivo: HTP, de: `const permisos = { gestionar: await puede(slug, "gestionar_tarifas", deps.guard), adoptar`, a: `const permisos = { gestionar: true, adoptar`, pruebas: [HTT] },
+  { id: "K08", desc: "HTTP: el historial se lee con ver_reportes (sin permiso de tarifas)", archivo: HTP, de: `const a = await actorDe(slug, "ver_tarifas", deps); if ("error" in a) return a.error;\n  const id = idRuta(idTxt); if (id === null) return json({ error: "Tarifa no encontrada.", codigo: "NO_ENCONTRADO" }, 404);\n  return responder("historial"`, a: `const a = await actorDe(slug, "ver_reportes", deps); if ("error" in a) return a.error;\n  const id = idRuta(idTxt); if (id === null) return json({ error: "Tarifa no encontrada.", codigo: "NO_ENCONTRADO" }, 404);\n  return responder("historial"`, pruebas: [HTT] },
+  // --- REP-SEM-06 F4b: servicio de tarifas ---
+  { id: "K09", desc: "tarifas: el acceso al cliente no mira las entidades autorizadas", archivo: TS, de: `JOIN rep_plantilla_entidades pe ON pe.empresa_id = p.empresa_id AND pe.plantilla_id = p.id AND pe.entidad_id IN (\${a.entidadIds.map(() => "?").join(",")})`, a: `JOIN rep_plantilla_entidades pe ON pe.empresa_id = p.empresa_id AND pe.plantilla_id = p.id AND ? IS NOT NULL`, pruebas: [TD] },
+  { id: "K10", desc: "tarifas: cliente sin validar contra la empresa", archivo: TS, de: `WHERE cl.empresa_id = ? AND cl.id = ? LIMIT 1\`, [...a.entidadIds, a.empresaId, clienteId]`, a: `WHERE ? > 0 AND cl.id = ? LIMIT 1\`, [...a.entidadIds, a.empresaId, clienteId]`, pruebas: [TD] },
+  { id: "K11", desc: "tarifas: la tarifa por id no verifica el cliente/entidad autorizados", archivo: TS, de: `  if (!(await clienteAutorizado(c, a, t.clienteId))) return { error: fallo("NO_ENCONTRADO", "Tarifa no encontrada.") };`, a: ``, pruebas: [TD] },
+  { id: "K12", desc: "tarifas: se admite un monto numérico (float)", archivo: TS, de: `typeof m === "string" && MONTO.test(m)`, a: `(typeof m === "number" || typeof m === "string") && MONTO.test(String(m))`, pruebas: [TD] },
+  { id: "K13", desc: "tarifas: monto cero permitido", archivo: TS, de: `&& /[1-9]/.test(m)`, a: ``, pruebas: [TD] },
+  { id: "K14", desc: "tarifas: la clave idempotente no compara el contenido", archivo: TS, de: `if (String(prev[0].huella) !== h || String(prev[0].tipo) !== tipo)`, a: `if (false)`, pruebas: [TD] },
+  { id: "K15", desc: "tarifas: el traslape se traduce a error genérico / no se reintenta la carrera", archivo: TS, de: `        if (intento === 0) continue;\n`, a: ``, pruebas: [TD] },
+  { id: "K16", desc: "tarifas: reemplazar ignora las líneas ya calculadas", archivo: TS, de: `if (usada !== null && e.vigenteDesde <= usada) return fallo("VIGENCIA_USADA"`, a: `if (false) return fallo("VIGENCIA_USADA"`, pruebas: [TD] },
+  { id: "K17", desc: "tarifas: cerrar ignora las líneas ya calculadas", archivo: TS, de: `if (usada !== null && e.vigenteHastaExcl <= usada) return fallo("VIGENCIA_USADA"`, a: `if (false) return fallo("VIGENCIA_USADA"`, pruebas: [TD] },
+  { id: "K18", desc: "tarifas: cerrar puede ampliar la vigencia", archivo: TS, de: `if (e.vigenteHastaExcl >= t.vigenteHastaExcl) return fallo("VALIDACION"`, a: `if (false) return fallo("VALIDACION"`, pruebas: [TD] },
+  { id: "K19", desc: "tarifas: reemplazar con el mismo monto se acepta", archivo: TS, de: `if (canon(e.monto) === canon(t.monto)) return fallo("SIN_CAMBIO"`, a: `if (false) return fallo("SIN_CAMBIO"`, pruebas: [TD] },
+  { id: "K20", desc: "tarifas: reemplazar no exige que la tarifa esté abierta", archivo: TS, de: `if (!t.abierta) return fallo("VIGENCIA_NO_ABIERTA"`, a: `if (false) return fallo("VIGENCIA_NO_ABIERTA"`, pruebas: [TD] },
+  { id: "K21", desc: "tarifas: reemplazar sin bloquear la fila de la tarifa", archivo: TS, de: `const cur = await cargarTarifa(c, a, id, true); if ("error" in cur) return cur.error;\n    const t = cur.t;\n    if (!t.abierta)`, a: `const cur = await cargarTarifa(c, a, id, false); if ("error" in cur) return cur.error;\n    const t = cur.t;\n    if (!t.abierta)`, pruebas: [TD] },
+  { id: "K22", desc: "tarifas: el historial de reemplazo no registra el cierre", archivo: TS, de: `accion: "REEMPLAZAR_CIERRE"`, a: `accion: "CERRAR"`, pruebas: [TD] },
+  { id: "K23", desc: "adopción: el fin inclusivo no se convierte en exclusivo", archivo: TS, de: `const hastaExcl = base.hasta ? sumarDias(base.hasta, 1) : null;`, a: `const hastaExcl = base.hasta ?? null;`, pruebas: [TD] },
+  { id: "K24", desc: "adopción: no exige que la previa coincida (huella)", archivo: TS, de: `if (o.huella !== it.huella) return fallo("PREVIA_OBSOLETA"`, a: `if (false) return fallo("PREVIA_OBSOLETA"`, pruebas: [TD] },
+  { id: "K25", desc: "adopción: un origen ya adoptado se vuelve a adoptar", archivo: TS, de: `if (ctx.adoptados.has(o.origenId)) return "YA_ADOPTADA";`, a: ``, pruebas: [TD] },
+  { id: "K26", desc: "adopción: no es todo o nada (ignora los rechazos)", archivo: TS, de: `if (rechazos.length > 0) return fallo("ADOPCION_RECHAZADA"`, a: `if (false) return fallo("ADOPCION_RECHAZADA"`, pruebas: [TD] },
+  { id: "K27", desc: "adopción: acepta otras monedas", archivo: TS, de: `if (normalizarMoneda(o.moneda) !== "GTQ") return "MONEDA_NO_SOPORTADA";`, a: ``, pruebas: [TD] },
+  { id: "K28", desc: "adopción: acepta montos en cero", archivo: TS, de: `if (!montoValido(o.monto)) return "MONTO_INVALIDO";`, a: ``, pruebas: [TD] },
+  { id: "K29", desc: "adopción: ignora conflictos con tarifas existentes", archivo: TS, de: `if (ctx.existentes.some(`, a: `if (false && ctx.existentes.some(`, pruebas: [TD] },
+  { id: "K30", desc: "adopción: la previa lista tarifas inactivas", archivo: TS, de: `AND t.activa = 1 ORDER BY`, a: `ORDER BY`, pruebas: [TD] },
+  { id: "K31", desc: "adopción: la previa no acota las rutas al cliente", archivo: TS, de: `WHERE t.empresa_id = ? AND r.cliente_id = ? AND t.activa = 1`, a: `WHERE t.empresa_id = ? AND ? > 0 AND t.activa = 1`, pruebas: [TD] },
+  { id: "K32", desc: "adopción: sin tope de ítems", archivo: TS, de: `export const MAX_ITEMS_ADOPCION = 200;`, a: `export const MAX_ITEMS_ADOPCION = 2000;`, pruebas: [TD] },
+  { id: "K33", desc: "tarifas: el esquema sin WITHOUT OVERLAPS se acepta", archivo: MR, de: `!/WITHOUT\\s+OVERLAPS/i.test(ddlRepTarifas) || `, a: ``, pruebas: [TD] },
+  { id: "K34", desc: "tarifas: se admite cualquier moneda", archivo: TS, de: `if (e.moneda !== "GTQ" || normalizarMoneda(e.moneda) !== "GTQ")`, a: `if (false)`, pruebas: [TD] },
+  { id: "K35", desc: "tarifas: la ruta no se valida contra el cliente", archivo: TS, de: `WHERE empresa_id = ? AND cliente_id = ? AND id = ?", [a.empresaId, clienteId, rutaId]`, a: `WHERE empresa_id = ? AND ? > 0 AND id = ?", [a.empresaId, clienteId, rutaId]`, pruebas: [TD] },
+  { id: "K36", desc: "tarifas: el replay se entrega a quien ya no está autorizado", archivo: TS, de: `if (!(await clienteAutorizado(c, a, r.clienteId))) return NO_ENC_CLIENTE();\n          return { ...r`, a: `return { ...r`, pruebas: [TD] },
 ];
 
 const correr = (pruebas) => spawnSync("npx", ["vitest", "run", ...pruebas, "--no-file-parallelism", "--reporter=dot"], { cwd: RAIZ, encoding: "utf8", timeout: 600_000, env: process.env });
@@ -107,5 +170,5 @@ else {
 for (const r of informe) console.log(`${r.ok ? "OK   " : "FALLA"} ${r.id} ${r.desc} — ${r.detalle}`);
 writeFileSync(`${salida}/mutaciones-f2.json`, JSON.stringify(informe, null, 2));
 const malas = informe.filter((r) => !r.ok);
-console.log(`\nMutaciones F2/F3: ${informe.length - malas.length} correctas, ${malas.length} fallas`);
+console.log(`\nMutaciones F2/F3/F4: ${informe.length - malas.length} correctas, ${malas.length} fallas`);
 process.exitCode = malas.length ? 1 : 0;

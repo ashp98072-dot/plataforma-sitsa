@@ -178,6 +178,9 @@ export async function eliminarEntorno({ db, token }) {
 
 /** Instala el modelo (idempotente). */
 export function instalarModelo(db) { return cargarArchivo(db, SQL_MODELO); }
+/** REP-SEM-06 (F4b): propuesta SQL ADITIVA de tarifas/adopción (solo tablas nuevas); exige instalarModelo antes. Solo para bases desechables. */
+export const SQL_TARIFAS = resolve(RAIZ, "docs/reportes-semanales/borrador-sql/REP-SEM-06-001-tarifas-adopcion-aditivo.sql");
+export function instalarTarifas(db) { return cargarArchivo(db, SQL_TARIFAS); }
 
 // ------------------------------------------------------------------------------------------------------------------
 // Huella de estructura (para detectar esquemas preexistentes incompatibles)
