@@ -72,6 +72,8 @@ describe("http-aprobacion", () => {
     expect((m.servicio.autorizarAjustes as unknown as { mock: { calls: unknown[][] } }).mock.calls[0][4]).toEqual({ historialIds: [1, 2], motivo: "Autorizado por prueba" });
     expect((await responderAutorizarAjustes("e", "1", post({}, { origin: "https://evil.test" }), m.deps)).status).toBe(403);
     expect((await responderReemplazo("e", "1", post({ clave: "clave-0001", motivo: "Reemplazo de prueba" }), m.deps)).status).toBe(201);
+    // REP-SEM-09: el reemplazo (que crea un borrador) lleva el puerto fiscal en el actor; antes iba sin él y la atribución no se comprobaba
+    expect(((m.servicio.crearReemplazo as unknown as { mock: { calls: unknown[][] } }).mock.calls[0][1] as { fiscal?: unknown }).fiscal).toBe(proveedorFiscalBloqueado);
     expect((await responderReemplazo("e", "1", post("{no"), m.deps)).status).toBe(400);
   });
   it("política: ver exige ver_reportes (e indica si puede configurar); configurar exige configurar_politica y origen propio", async () => {

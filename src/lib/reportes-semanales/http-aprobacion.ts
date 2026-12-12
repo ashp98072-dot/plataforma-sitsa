@@ -39,7 +39,7 @@ async function actorDeReporte(slug: string, idTxt: string, deps: DepsAprobacion)
   const id = idRuta(idTxt); if (id === null) return { error: json({ error: "Reporte no encontrado.", codigo: "NO_ENCONTRADO" }, 404) };
   const entidadId = await deps.servicio.entidadDelReporte(deps.pool(), base.empresa.id, base.entidadIds, id);
   if (entidadId === null) return { error: json({ error: "Reporte no encontrado.", codigo: "NO_ENCONTRADO" }, 404) };
-  return { id, actor: { usuarioId: base.session.id, empresaId: base.empresa.id, entidadIds: [entidadId], alcanceEntidadIds: base.entidadIds, permisos: await permisosEnEntidad(slug, entidadId, deps.guard) } };
+  return { id, actor: { usuarioId: base.session.id, empresaId: base.empresa.id, entidadIds: [entidadId], alcanceEntidadIds: base.entidadIds, fiscal: await deps.fiscal(), permisos: await permisosEnEntidad(slug, entidadId, deps.guard) } };
 }
 
 export async function responderRevision(slug: string, idTxt: string, deps: DepsAprobacion): Promise<Response> {

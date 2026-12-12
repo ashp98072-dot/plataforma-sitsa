@@ -1,3 +1,4 @@
+import { proveedorFiscalBloqueado } from "./fiscal-tx";
 import { NextResponse } from "next/server";
 import { describe, expect, it, vi } from "vitest";
 import { responderConfigurar, responderExportar, responderHistorialExportaciones, responderPlantillasCliente, type DepsExportacion } from "./http-exportacion";
@@ -43,7 +44,7 @@ describe("http-exportacion", () => {
     expect(r.headers.get("x-exportacion-codigo")).toBe("c-1"); expect(r.headers.get("x-exportacion-preliminar")).toBe("1"); expect(r.headers.get("content-length")).toBe(String(Buffer.from("PK-xlsx").length));
     expect(Buffer.from(await r.arrayBuffer()).toString()).toBe("PK-xlsx");
     const [, actor, id, ent] = (m.servicio.exportarReporte as unknown as { mock: { calls: unknown[][] } }).mock.calls[0] as unknown as [unknown, unknown, number, unknown];
-    expect(actor).toEqual({ usuarioId: 7, empresaId: 3, entidadIds: [5] }); expect(id).toBe(1); expect(ent).toEqual({ audiencia: "INTERNO" });
+    expect(actor).toEqual({ usuarioId: 7, empresaId: 3, entidadIds: [5], fiscal: proveedorFiscalBloqueado }); expect(id).toBe(1); expect(ent).toEqual({ audiencia: "INTERNO" });
   });
   it("permisos sobre entidades DISTINTAS o sin coincidencia ⇒ 403 sin invocar; parcial ⇒ el servicio recibe solo la intersección", async () => {
     let m = mk(guardPorAccion({ ver_reportes: [5], exportar_reportes: [6], ver_tarifas: [5] }));
@@ -51,7 +52,7 @@ describe("http-exportacion", () => {
     expect(r.status).toBe(403); expect((await r.json()).codigo).toBe("SIN_AUTORIZACION_ENTIDAD"); expect(m.servicio.exportarReporte).not.toHaveBeenCalled();
     m = mk(guardPorAccion({ ver_reportes: [5, 6], exportar_reportes: [6, 7], ver_tarifas: [6, 5] }));
     expect((await responderExportar("e", "1", post({ audiencia: "CLIENTE" }), m.deps)).status).toBe(200);
-    expect((m.servicio.exportarReporte as unknown as { mock: { calls: unknown[][] } }).mock.calls[0][1]).toEqual({ usuarioId: 7, empresaId: 3, entidadIds: [6] });
+    expect((m.servicio.exportarReporte as unknown as { mock: { calls: unknown[][] } }).mock.calls[0][1]).toEqual({ usuarioId: 7, empresaId: 3, entidadIds: [6], fiscal: proveedorFiscalBloqueado });
   });
   it("origen ajeno ⇒ 403; cuerpo inválido/enorme o audiencia inválida ⇒ 400; id inválido ⇒ 404; el servicio no se invoca", async () => {
     const m = mk(guardCon(INT));
@@ -88,7 +89,7 @@ describe("http-exportacion", () => {
     const m = mk(guardCon(CFG));
     const put = (b: unknown, h: Record<string, string> = {}) => new Request("http://x", { method: "PUT", headers: { "content-type": "application/json", host: "app.test", ...h }, body: typeof b === "string" ? b : JSON.stringify(b) });
     expect((await responderConfigurar("e", "1", put({ formato: "QUEDELY", motivo: "mmmmm", huella: "a".repeat(64), empresaId: 999 }), m.deps)).status).toBe(200);
-    expect((m.servicio.configurarPlantilla as unknown as { mock: { calls: unknown[][] } }).mock.calls[0].slice(1)).toEqual([{ usuarioId: 7, empresaId: 3, entidadIds: [5] }, 1, { formato: "QUEDELY", config: undefined, motivo: "mmmmm", huellaEsperada: "a".repeat(64) }]);
+    expect((m.servicio.configurarPlantilla as unknown as { mock: { calls: unknown[][] } }).mock.calls[0].slice(1)).toEqual([{ usuarioId: 7, empresaId: 3, entidadIds: [5], fiscal: proveedorFiscalBloqueado }, 1, { formato: "QUEDELY", config: undefined, motivo: "mmmmm", huellaEsperada: "a".repeat(64) }]);
     expect((await responderConfigurar("e", "1", put({}, { origin: "https://evil.test" }), m.deps)).status).toBe(403);
     expect((await responderConfigurar("e", "1", put("{x"), m.deps)).status).toBe(400);
     expect((await responderConfigurar("e", "abc", put({}), m.deps)).status).toBe(404);

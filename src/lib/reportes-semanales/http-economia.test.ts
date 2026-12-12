@@ -1,3 +1,4 @@
+import { proveedorFiscalBloqueado } from "./fiscal-tx";
 import { NextResponse } from "next/server";
 import { describe, expect, it, vi } from "vitest";
 import { responderCalcular, responderCorregir, responderEconomia, responderHistorialEco, type DepsEconomia } from "./http-economia";
@@ -46,7 +47,7 @@ describe("http-economia", () => {
     const r = await responderCalcular("e", "1", post({ clave: "abcdefgh", version: 1, lineaIds: [4], usuarioId: 999, empresaId: 999, entidadIds: [999], monto: "1" }), m.deps);
     expect(r.status).toBe(201);
     const [, actor, id, ent] = (m.servicio.calcularReporte as unknown as { mock: { calls: unknown[][] } }).mock.calls[0] as unknown as [unknown, unknown, number, Record<string, unknown>];
-    expect(actor).toEqual({ usuarioId: 7, empresaId: 3, entidadIds: [5] }); expect(id).toBe(1); expect(ent).toEqual({ clave: "abcdefgh", versionEsperada: 1, lineaIds: [4] });
+    expect(actor).toEqual({ usuarioId: 7, empresaId: 3, entidadIds: [5], fiscal: proveedorFiscalBloqueado }); expect(id).toBe(1); expect(ent).toEqual({ clave: "abcdefgh", versionEsperada: 1, lineaIds: [4] });
     expect(JSON.stringify(await r.json())).not.toMatch(/\d+\.\d{2}|"monto"/i);
     const c = await responderCorregir("e", "1", "4", post({ tipo: "AJUSTE_MONTO", valor: "150.00", motivo: "acuerdo", clave: "abcdefgh", version: 2 }), m.deps);
     expect(c.status).toBe(201); expect(JSON.stringify(await c.json())).not.toMatch(/150|"monto"/i);

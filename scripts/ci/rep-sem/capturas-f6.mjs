@@ -183,6 +183,9 @@ pg = await abrir(apr);
 await pg.getByTestId("aprobacion").waitFor({ timeout: 30000 });
 const tAp = await panel(pg).getByTestId("aprobacion").innerText();
 marca("A1", /COINCIDEN/.test(tAp) && /no equivale necesariamente a la base imponible/.test(tAp), "aprobado: importe congelado, huella visible, integridad COINCIDE, sin asumir IVA");
+{ await pg.waitForFunction(() => /Reporte APROBADO: la huella/.test(document.body.innerText) || /PRELIMINAR: el reporte figura/.test(document.body.innerText), null, { timeout: 15000 }).catch(() => undefined);
+  const cuerpo = await pg.locator("body").innerText();
+  marca("A1b", /Reporte APROBADO: la huella y la integridad del contenido aprobado están verificadas/.test(cuerpo) && !/sigue siendo PRELIMINAR/.test(cuerpo), "REP-SEM-09: el aviso PRELIMINAR desaparece SOLO con huella e integridad verificadas"); }
 await pg.screenshot({ path: `${OUT}/08-aprobado-congelado.png`, fullPage: true });
 const trA = sqlFalla(`UPDATE rep_reporte_lineas SET monto_final=1 WHERE reporte_id=${id}`);
 const trB = sqlFalla(`UPDATE rep_reportes SET periodo_hasta='2026-12-01' WHERE id=${id}`);
@@ -195,6 +198,8 @@ marca("A3", reenv.status() === 403 || reenv.status() === 409, `no se reenvía ni
 sql(`UPDATE rep_lab_fiscal_atribucion SET entidad_id=${entB} WHERE plan_id=${plan1}`);
 await pg.reload({ waitUntil: "networkidle" }); await panel(pg).getByTestId("aprobacion").waitFor({ timeout: 30000 });
 marca("A4", /DIFIERE/.test(await panel(pg).getByTestId("aprobacion").innerText()), "si cambia la atribución fiscal de un viaje aprobado, la huella DIFIERE y se advierte");
+{ await pg.waitForFunction(() => /PRELIMINAR: el reporte figura/.test(document.body.innerText), null, { timeout: 15000 }).catch(() => undefined);
+  marca("A4b", /PRELIMINAR: el reporte figura como aprobado, pero su huella o integridad NO pudo verificarse/.test(await pg.locator("body").innerText()), "REP-SEM-09: con la huella distinta el reporte vuelve a mostrarse PRELIMINAR y no facturable"); }
 await pg.screenshot({ path: `${OUT}/09-integridad-difiere.png`, fullPage: true });
 sql(`UPDATE rep_lab_fiscal_atribucion SET entidad_id=${entA} WHERE plan_id=${plan1}`);
 // quien no tiene permiso de anular aprobados no puede
