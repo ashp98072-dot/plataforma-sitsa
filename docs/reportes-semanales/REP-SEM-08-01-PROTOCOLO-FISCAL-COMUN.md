@@ -31,3 +31,21 @@ Aprobar ‖ reclasificar (ambos órdenes de llegada); anular ‖ asignar entidad
 
 ## 5. Cambios necesarios para F7
 Importes diferenciados (servicio aprobado / base / IVA / total) — ver `REP-SEM-07-01 §5`; adquisición en orden común; solo **borradores** de factura; verificación de huella y atribución dentro de la misma transacción; idempotencia (empresa, clave); no se implementa hasta publicar y validar el helper de Codex y cerrar F6.
+
+## 6. Actualización tras el SHA `907bf7d8` de Codex (helper `conTransaccionFiscal` + primer consumidor)
+Autorizado por la coordinación: se adaptaron **todas** las operaciones de escritura de Reportes al orden compartido sin crear otro proveedor ni otro helper (`protocolo-viajes.ts` solo ordena bloqueos de Programación y consulta el puerto `ProveedorFiscalTx`):
+
+| Operación | Ahora |
+|---|---|
+| Crear (y reemplazo) | viajes `FOR UPDATE` ascendente → (cabecera del original) → elegibilidad **+ atribución fiscal bajo bloqueo**: sin atribución ⇒ `ATRIBUCION_PENDIENTE`, otra entidad ⇒ `ENTIDAD_INCOMPATIBLE` (`VIAJES_NO_ELEGIBLES`, no se crea nada) |
+| Incorporar | viajes → cabecera → elegibilidad + atribución (mismas reglas) |
+| Retirar | candidatos sin bloqueo → viajes → cabecera |
+| Editar período | candidatos → viajes → cabecera → revalidar conjunto (si cambió ⇒ `CONFLICTO_CONCURRENCIA`) |
+| Calcular / corregir importes | candidatos → viajes → cabecera → revalidar (reintento ×2) |
+| Enviar, devolver, aprobar, anular, autorizar ajustes (F6) | autorización viva → viajes → cabecera → revalidar |
+
+El actor HTTP de escritura lleva `fiscal` = proveedor de producción (**bloqueado**, `NO_INTEGRADO`): hasta la integración real ningún viaje es elegible. Comprobación de empresa/cliente: los viajes se leen con `empresa_id` y `cliente_id` del reporte (otro cliente/empresa ⇒ `NO_ENCONTRADO`).
+
+Pruebas (MariaDB, proveedor sintético): atribución en crear/incorporar (pendiente, incompatible, correcta, proveedor bloqueado), **reclasificación vs incorporar y vs crear** (el viaje bloqueado por la reclasificación hace esperar; al confirmarse se ve la nueva entidad y se rechaza), orden con la cabecera libre (`NOWAIT`) en retirar/período/economía/incorporar/aprobar/anular, cruce con retirar sin 500. Mutaciones Q40, Q43–Q49, Q58 detectadas.
+
+**Pendiente (con Codex)**: reemplazar el cuerpo transaccional de estas operaciones por `conTransaccionFiscal` (hoy cada servicio abre su transacción con el mismo orden de bloqueos); prueba conjunta contra MariaDB 11.8.9 con ambos esquemas reales (ver rama de integración); la carrera inversa (Reportes mantiene el viaje y la reclasificación espera) depende de que la reclasificación use el mismo bloqueo, que ya hace `asignarEntidadFiscalViaje`.

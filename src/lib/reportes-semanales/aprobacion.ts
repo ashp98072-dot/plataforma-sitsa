@@ -5,6 +5,7 @@ import { totalesReporte } from "./calculo";
 import { esDuplicado, transaccion, type PoolInfra } from "./infra-servicio";
 import { PERFIL_APROBACION, sondearModelo, sondearPerfil } from "./modelo-requerido";
 import { clienteAutorizado } from "./tarifas";
+import { bloquearViajes, planesVigentesDeReporte, ReintentoProtocolo } from "./protocolo-viajes";
 import { viajesPorIds } from "./viajes-consulta";
 import type { ProveedorFiscalTx } from "./fiscal-tx";
 import {
@@ -151,8 +152,6 @@ async function registrar(c: PoolConnection, a: ActorAprob, cab: { id: number; es
 }
 
 // --- protocolo común de bloqueo (Milenium–Reportes, MIL-CONT-07A @71ade2ac) -----------------------------------------------------------------
-/** Los candidatos leídos sin bloqueo cambiaron antes de bloquear la cabecera: rollback y reintento acotado. */
-class ReintentoProtocolo extends Error {}
 /**
  * Orden común: (1) permiso y autorización fiscal VIVOS en la misma transacción, (2) TODOS los viajes del reporte `FOR UPDATE` en orden ascendente de id, (3) la cabecera del reporte, y solo
  * entonces líneas y vínculos; los candidatos (entidad, estado y conjunto de viajes) se leen sin bloqueo, se bloquean los viajes y la cabecera, y se REVALIDAN: si cambiaron ⇒ rollback y reintento.
@@ -169,9 +168,9 @@ async function adquirirEnOrdenComun(c: PoolConnection, a: ActorAprob, fiscal: Pr
   if (permisosDe(estadoCand).some((p) => !a.permisos.has(p))) return { fallo: fallo("SIN_PERMISO_ACCION", mensajePermiso) };
   if (!fiscal.integrado) return { fallo: fallo("NO_INTEGRADO", "La autorización fiscal de Reportes semanales aún no está integrada en este entorno.") };
   if (!(await fiscal.autorizadoTx(c, a.empresaId, entidadCand, a.usuarioId))) return { fallo: fallo("AUTORIZACION_FISCAL_DENEGADA", "No cuentas con autorización fiscal vigente para la entidad de este reporte.") };
-  const planes = async () => { const [l] = await c.query<RowDataPacket[]>("SELECT plan_id FROM rep_reporte_lineas WHERE empresa_id = ? AND reporte_id = ? AND vigente = 1 ORDER BY plan_id", [a.empresaId, reporteId]); return l.map((x) => Number(x.plan_id)); };
+  const planes = () => planesVigentesDeReporte(c, a.empresaId, reporteId);
   const candidatos = await planes();
-  if (candidatos.length > 0) await c.query(`SELECT id FROM tms_planes_viaje WHERE empresa_id = ? AND id IN (${candidatos.map(() => "?").join(",")}) ORDER BY id FOR UPDATE`, [a.empresaId, ...candidatos]);
+  await bloquearViajes(c, a.empresaId, candidatos);
   const cur = await cargarParaModificar(c, a, reporteId);
   if ("error" in cur) return NO_ENC;
   const reales = await planes();

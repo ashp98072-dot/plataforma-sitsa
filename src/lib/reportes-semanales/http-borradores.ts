@@ -1,3 +1,4 @@
+import { resolverProveedorFiscal } from "./fiscal-tx";
 import { NextResponse } from "next/server";
 import type { requireRepSem } from "./autorizacion";
 import * as servicio from "./borradores";
@@ -66,7 +67,8 @@ async function actorEscritura(slug: string, req: Request, deps: DepsBorradores):
   if (g.error) return { error: g.error };
   const cuerpo = await leerCuerpo(req);
   if (!cuerpo) return { error: json({ error: "Cuerpo de la petición no válido.", codigo: "VALIDACION" }, 400) };
-  return { actor: { usuarioId: g.session.id, empresaId: g.empresa.id, entidadIds: g.entidadIds }, cuerpo };
+  // Protocolo común con Milenium: la atribución fiscal de los viajes se valida bajo su bloqueo con el puerto fiscal (producción: bloqueado ⇒ ningún viaje es elegible hasta la integración real).
+  return { actor: { usuarioId: g.session.id, empresaId: g.empresa.id, entidadIds: g.entidadIds, fiscal: await resolverProveedorFiscal() }, cuerpo };
 }
 
 export async function responderContexto(slug: string, url: URL, deps: DepsBorradores): Promise<Response> {

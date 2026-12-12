@@ -5,7 +5,7 @@ import { autorizarAjustes, configurarPolitica, crearReemplazo, estadoRevision, o
 import { huellaContenido, type ContenidoCongelado } from "./aprobacion-huella";
 import { calcularReporte, corregirLinea } from "./economia";
 import { crearProveedorFiscalMemoria, proveedorFiscalBloqueado, proveedorFiscalSinteticoBd, type ProveedorFiscalTx } from "./fiscal-tx";
-import { editarPeriodo, incorporarViajes, retirarLineas } from "./borradores";
+import { crearBorrador, editarPeriodo, incorporarViajes, retirarLineas } from "./borradores";
 import { crearTarifa, type ActorTarifas } from "./tarifas";
 
 /**
@@ -61,6 +61,14 @@ describe.skipIf(!habilitado)("F6 — revisión y aprobación (MariaDB sintética
       if (opts.fiscalBd) { await admin.query("INSERT INTO rep_lab_fiscal_atribucion(empresa_id,plan_id,entidad_id) VALUES (?,?,?)", [E, plan, at]); } else fiscal.atribuir(E, plan, at);
       return { id: Number(r.insertId), plan };
     };
+    /** Viaje cerrado de la fecha del período con su atribución fiscal SINTÉTICA (undefined ⇒ entidad del reporte; null ⇒ sin atribución). */
+    const viaje = async (o: { atribuir?: number | null } = {}) => {
+      const plan = await fx.plan(E as never, C as never, "Cerrado" as never);
+      await admin.query("UPDATE tms_planes_viaje SET tarifa_moneda_historico = 'GTQ' WHERE id = ?", [plan]);
+      const at = o.atribuir === undefined ? EN : o.atribuir;
+      if (opts.fiscalBd) await admin.query("INSERT INTO rep_lab_fiscal_atribucion(empresa_id,plan_id,entidad_id) VALUES (?,?,?)", [E, plan, at]); else fiscal.atribuir(E, plan, at);
+      return Number(plan);
+    };
     const version = async (rep: number) => Number((await q("SELECT version_fila v FROM rep_reportes WHERE id = ?", [rep]))[0].v);
     const estado = async (rep: number) => String((await q("SELECT estado e FROM rep_reportes WHERE id = ?", [rep]))[0].e);
     const calc = async (rep: number, u = U) => ok(await calcularReporte(pool, { usuarioId: u, empresaId: E, entidadIds: [EN] }, rep, { clave: clave("c"), versionEsperada: await version(rep) }));
@@ -73,7 +81,7 @@ describe.skipIf(!habilitado)("F6 — revisión y aprobación (MariaDB sintética
       const rep = await reporte(); const a = await linea(rep, { ruta: "RUTA-A" }); const b = await linea(rep, { ruta: "RUTA-B" }); await calc(rep); return { rep, a, b };
     };
     const enRevision = async () => { const x = await listo(); ok(await op(x.rep, "ENVIAR", U)); return x; };
-    return { pool, admin, q, E, EN, EN2, C, PL, U, V, W, X, R, R2, clave, fiscal, proveedor, actor, tarifa, reporte, linea, version, estado, calc, op, listo, enRevision, db: amb.db };
+    return { viaje, pool, admin, q, E, EN, EN2, C, PL, U, V, W, X, R, R2, clave, fiscal, proveedor, actor, tarifa, reporte, linea, version, estado, calc, op, listo, enRevision, db: amb.db };
   }
   type P = Awaited<ReturnType<typeof preparar>>;
   const ok = <T extends { ok: boolean }>(r: T) => { expect(r.ok, JSON.stringify(r)).toBe(true); return r as Extract<T, { ok: true }>; };
@@ -484,6 +492,75 @@ describe.skipIf(!habilitado)("F6 — revisión y aprobación (MariaDB sintética
         expect(r.ok || ["CONFLICTO_VERSION", "ESTADO_NO_EDITABLE", "CONFLICTO_CONCURRENCIA"].includes((r as { codigo: string }).codigo)).toBe(true);
       }
     }, 180_000);
+
+    it("ATRIBUCIÓN bajo bloqueo en CREAR e INCORPORAR: sin atribución ⇒ ATRIBUCION_PENDIENTE; otra entidad fiscal ⇒ ENTIDAD_INCOMPATIBLE; con la del reporte ⇒ se incorpora; con el puerto de producción (bloqueado) ⇒ nada es elegible", async () => {
+      const p = await preparar({ fiscalBd: true }); const ok1 = await p.viaje(), sin = await p.viaje({ atribuir: null }), otra = await p.viaje({ atribuir: p.EN2 });
+      const act = { usuarioId: p.U, empresaId: p.E, entidadIds: [p.EN], fiscal: proveedorFiscalSinteticoBd };
+      const crea = (planIds: number[], extra: object = {}, a: object = act) => crearBorrador(p.pool, a as never, { clienteId: p.C, entidadId: p.EN, periodoDesde: "2026-12-07", periodoHasta: "2026-12-13", planIds, clave: p.clave("c"), ...extra });
+      const rs = await crea([sin, otra]); mal(rs, "VIAJES_NO_ELEGIBLES");
+      expect((rs as unknown as { rechazos: { planId: number; codigo: string }[] }).rechazos.map((r) => `${r.planId}:${r.codigo}`).sort()).toEqual([`${otra}:ENTIDAD_INCOMPATIBLE`, `${sin}:ATRIBUCION_PENDIENTE`].sort());
+      expect(Number((await p.q("SELECT COUNT(*) n FROM rep_reportes"))[0].n)).toBe(0);
+      mal(await crea([ok1], {}, { ...act, fiscal: proveedorFiscalBloqueado }), "VIAJES_NO_ELEGIBLES");   // deny por defecto
+      const c1 = await crea([ok1]); expect(c1.ok, JSON.stringify(c1)).toBe(true);
+      const rep = (c1 as unknown as { reporte: { reporteId: number } }).reporte.reporteId; const v = await p.version(rep);
+      mal(await incorporarViajes(p.pool, act as never, rep, { planIds: [sin], clave: p.clave("i"), versionEsperada: v }), "VIAJES_NO_ELEGIBLES");
+      mal(await incorporarViajes(p.pool, act as never, rep, { planIds: [otra], clave: p.clave("i"), versionEsperada: v }), "VIAJES_NO_ELEGIBLES");
+      mal(await incorporarViajes(p.pool, { ...act, fiscal: proveedorFiscalBloqueado } as never, rep, { planIds: [await p.viaje()], clave: p.clave("i"), versionEsperada: v }), "VIAJES_NO_ELEGIBLES");
+      const buenos = [await p.viaje(), await p.viaje()];
+      const inc = await incorporarViajes(p.pool, act as never, rep, { planIds: buenos, clave: p.clave("i"), versionEsperada: v }); expect(inc.ok, JSON.stringify(inc)).toBe(true);
+      expect(Number((await p.q("SELECT COUNT(*) n FROM rep_reporte_lineas WHERE reporte_id = ? AND vigente = 1", [rep]))[0].n)).toBe(3);
+    }, 90_000);
+
+    it("RECLASIFICACIÓN vs INCORPORACIÓN: el viaje se bloquea; una reclasificación confirmada antes ⇒ la incorporación la ve y se rechaza (nunca entra a una entidad distinta)", async () => {
+      const p = await preparar({ fiscalBd: true }); const base = await p.viaje(); const objetivo = await p.viaje();
+      const act = { usuarioId: p.U, empresaId: p.E, entidadIds: [p.EN], fiscal: proveedorFiscalSinteticoBd };
+      const c1 = await crearBorrador(p.pool, act as never, { clienteId: p.C, entidadId: p.EN, periodoDesde: "2026-12-07", periodoHasta: "2026-12-13", planIds: [base], clave: p.clave("c") }); expect(c1.ok).toBe(true);
+      const rep = (c1 as unknown as { reporte: { reporteId: number } }).reporte.reporteId; const v = await p.version(rep);
+      const t1 = await p.pool.getConnection();
+      try {
+        await t1.query("START TRANSACTION"); await t1.query("SELECT id FROM tms_planes_viaje WHERE id = ? FOR UPDATE", [objetivo]);
+        let fin = false; const pendiente = incorporarViajes(p.pool, act as never, rep, { planIds: [objetivo], clave: p.clave("i"), versionEsperada: v }).then((r) => { fin = true; return r; });
+        await esperar(1000); expect(fin).toBe(false);
+        const t2 = await p.pool.getConnection();
+        try { await t2.query("START TRANSACTION"); const [libre] = await t2.query<RowDataPacket[]>("SELECT id FROM rep_reportes WHERE id = ? FOR UPDATE NOWAIT", [rep]); expect(libre).toHaveLength(1); await t2.query("ROLLBACK"); } finally { t2.release(); }   // la cabecera sigue libre: el viaje se bloqueó primero
+        await t1.query("UPDATE rep_lab_fiscal_atribucion SET entidad_id = ? WHERE plan_id = ?", [p.EN2, objetivo]); await t1.query("COMMIT");
+        const r = await pendiente; mal(r, "VIAJES_NO_ELEGIBLES");
+        expect(Number((await p.q("SELECT COUNT(*) n FROM rep_reporte_lineas WHERE reporte_id = ? AND plan_id = ?", [rep, objetivo]))[0].n)).toBe(0);
+      } finally { t1.release(); }
+    }, 60_000);
+
+    it("RECLASIFICACIÓN vs CREAR: crear un reporte con un viaje bloqueado por una reclasificación espera y, al confirmarse, la ve ⇒ ENTIDAD_INCOMPATIBLE y no se crea nada", async () => {
+      const p = await preparar({ fiscalBd: true }); const objetivo = await p.viaje();
+      const act = { usuarioId: p.U, empresaId: p.E, entidadIds: [p.EN], fiscal: proveedorFiscalSinteticoBd };
+      const t1 = await p.pool.getConnection();
+      try {
+        await t1.query("START TRANSACTION"); await t1.query("SELECT id FROM tms_planes_viaje WHERE id = ? FOR UPDATE", [objetivo]);
+        const pendiente = crearBorrador(p.pool, act as never, { clienteId: p.C, entidadId: p.EN, periodoDesde: "2026-12-07", periodoHasta: "2026-12-13", planIds: [objetivo], clave: p.clave("c") });
+        await esperar(1000);
+        await t1.query("UPDATE rep_lab_fiscal_atribucion SET entidad_id = ? WHERE plan_id = ?", [p.EN2, objetivo]); await t1.query("COMMIT");
+        mal(await pendiente, "VIAJES_NO_ELEGIBLES"); expect(Number((await p.q("SELECT COUNT(*) n FROM rep_reportes"))[0].n)).toBe(0);
+      } finally { t1.release(); }
+    }, 60_000);
+
+    it("ORDEN en RETIRAR, EDITAR PERÍODO y ECONOMÍA: esperan el bloqueo del viaje con la cabecera libre", async () => {
+      const p = await preparar({ fiscalBd: true }); await p.tarifa({ rutaId: p.R, monto: "10.00" }); const rep = await p.reporte(); const a = await p.linea(rep, { ruta: "RUTA-A" }); await p.linea(rep, { ruta: "RUTA-B" });
+      const act = { usuarioId: p.U, empresaId: p.E, entidadIds: [p.EN] };
+      const casos: [string, () => Promise<unknown>][] = [
+        ["período", async () => editarPeriodo(p.pool, act, rep, { periodoDesde: "2026-12-07", periodoHasta: "2026-12-14", motivo: "cambio con viaje bloqueado", clave: p.clave("e"), versionEsperada: await p.version(rep) })],
+        ["economía", async () => calcularReporte(p.pool, act, rep, { clave: p.clave("k"), versionEsperada: await p.version(rep) })],
+        ["retirar", async () => retirarLineas(p.pool, act, rep, { lineaIds: [a.id], motivo: "retiro con viaje bloqueado", clave: p.clave("r"), versionEsperada: await p.version(rep) })],
+      ];  // retirar va al final: retira el viaje bloqueado
+      for (const [nombre, f] of casos) {
+        const t1 = await p.pool.getConnection(); const t2 = await p.pool.getConnection();
+        try {
+          await t1.query("START TRANSACTION"); await t1.query("SELECT id FROM tms_planes_viaje WHERE id = ? FOR UPDATE", [a.plan]);
+          let fin = false; const pendiente = f().then((r) => { fin = true; return r; }); await esperar(800);
+          expect(fin, `${nombre}: debe esperar el bloqueo del viaje`).toBe(false);
+          await t2.query("START TRANSACTION"); const [libre] = await t2.query<RowDataPacket[]>("SELECT id FROM rep_reportes WHERE id = ? FOR UPDATE NOWAIT", [rep]); expect(libre, nombre).toHaveLength(1); await t2.query("ROLLBACK");
+          await t1.query("COMMIT"); const r = await pendiente as { ok: boolean; codigo?: string }; expect(r.ok || ["SIN_LINEAS"].includes(r.codigo ?? ""), `${nombre}: ${JSON.stringify(r)}`).toBe(true);
+        } finally { t1.release(); t2.release(); }
+      }
+    }, 120_000);
 
     it("ANULAR un aprobado serializa con un bloqueo externo del viaje: espera y luego libera los viajes", async () => {
       const p = await preparar({ fiscalBd: true }); const { rep, a } = await p.enRevision(); ok(await p.op(rep, "APROBAR", p.V));

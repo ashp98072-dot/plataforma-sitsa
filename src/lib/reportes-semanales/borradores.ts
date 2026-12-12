@@ -1,3 +1,5 @@
+import type { ProveedorFiscalTx } from "./fiscal-tx";
+import { bloquearViajes, planesVigentesDeReporte, ReintentoProtocolo, rechazosDeAtribucion, revalidarConjunto } from "./protocolo-viajes";
 import { createHash } from "node:crypto";
 import type { Pool, PoolConnection, ResultSetHeader, RowDataPacket } from "mysql2/promise";
 import { aplicarLimitesSesion, restablecerLimitesSesion } from "@/lib/db-limites";
@@ -18,7 +20,7 @@ import { viajesPorIds, type ViajeRepSem } from "./viajes-consulta";
  */
 
 export type PoolBorradores = Pick<Pool, "getConnection">;
-export type Actor = { usuarioId: number; empresaId: number; entidadIds: readonly number[] };
+export type Actor = { usuarioId: number; empresaId: number; entidadIds: readonly number[]; /** Puerto fiscal transaccional: con él se valida la atribución fiscal de los viajes bajo su bloqueo (protocolo común con Milenium). */ fiscal?: ProveedorFiscalTx };
 
 export type CodigoError =
   | "VALIDACION" | "NO_AUTORIZADO_ENTIDAD" | "NO_ENCONTRADO" | "CONFLICTO_VERSION" | "CLAVE_REUTILIZADA" | "VIAJES_NO_ELEGIBLES"
@@ -210,6 +212,7 @@ export async function crearBorrador(pool: PoolBorradores, a: Actor, e: EntradaCr
     const previo = await porClave(c, a.empresaId, e.clave);
     if (previo) return replay(c, a, previo, h);
 
+    await bloquearViajes(c, a.empresaId, ids);   // protocolo común: viajes FOR UPDATE (ascendente) antes de cualquier cabecera
     const [cl] = await c.query<RowDataPacket[]>("SELECT id FROM tms_clientes WHERE empresa_id = ? AND id = ?", [a.empresaId, e.clienteId]);
     if (cl.length === 0) return fallo("NO_ENCONTRADO", "Cliente no encontrado.");
     const [pl] = await c.query<RowDataPacket[]>("SELECT id FROM rep_plantillas WHERE empresa_id = ? AND cliente_tms_id = ? AND estado = 'VIGENTE' ORDER BY version DESC, id DESC LIMIT 1 LOCK IN SHARE MODE", [a.empresaId, e.clienteId]);
@@ -228,7 +231,7 @@ export async function crearBorrador(pool: PoolBorradores, a: Actor, e: EntradaCr
     }
     const { viajes } = await viajesPorIds(c, a.empresaId, e.clienteId, ids, "compartido");
     const porId = new Map(viajes.map((v) => [v.id, v]));
-    const rechazos = ids.flatMap((id) => evaluarElegibilidad(id, porId.get(id), { desde: e.periodoDesde, hasta: e.periodoHasta }));
+    const rechazos: Rechazo[] = [...ids.flatMap((id) => evaluarElegibilidad(id, porId.get(id), { desde: e.periodoDesde, hasta: e.periodoHasta })), ...(await rechazosDeAtribucion(c, a.fiscal, { empresaId: a.empresaId, entidadId: e.entidadId, planIds: ids }))];
     if (rechazos.length > 0) {
       // Un reenvío simultáneo con la MISMA clave puede haber confirmado el reporte mientras esta transacción validaba: en ese caso los viajes «ya están en reporte» porque ya los
       // tomó ESTE mismo envío, y la respuesta correcta es el reporte guardado, no un rechazo.
@@ -325,6 +328,7 @@ export async function incorporarViajes(pool: PoolBorradores, a: Actor, reporteId
   const h = huella({ r: reporteId, p: ids });
   const correr = () => transaccion(pool, async (c): Promise<Resultado<{ resultado: Replay & { agregadas: number } }>> => {
     { const m = await sondearModelo(c); if (!m.completo) return NO_DISPONIBLE(m.faltantes); }
+    await bloquearViajes(c, a.empresaId, ids);   // protocolo común: los viajes (ids del cliente) se bloquean ANTES que la cabecera
     const cg = await cargarParaModificar(c, a, reporteId);
     if ("error" in cg) return cg.error;
     const { cab } = cg;
@@ -334,7 +338,7 @@ export async function incorporarViajes(pool: PoolBorradores, a: Actor, reporteId
     if (bloqueo) return bloqueo;
     const { viajes } = await viajesPorIds(c, a.empresaId, cab.clienteId, ids, "compartido");
     const porId = new Map(viajes.map((v) => [v.id, v]));
-    const rechazos = ids.flatMap((id) => evaluarElegibilidad(id, porId.get(id), { desde: cab.desde, hasta: cab.hasta }, cab.id));
+    const rechazos: Rechazo[] = [...ids.flatMap((id) => evaluarElegibilidad(id, porId.get(id), { desde: cab.desde, hasta: cab.hasta }, cab.id)), ...(cab.entidadId === null ? [{ planId: ids[0], codigo: "ATRIBUCION_PENDIENTE", mensaje: "El reporte no tiene entidad fiscal." }] : await rechazosDeAtribucion(c, a.fiscal, { empresaId: a.empresaId, entidadId: cab.entidadId, planIds: ids }))];
     if (rechazos.length > 0) return fallo("VIAJES_NO_ELEGIBLES", "Hay viajes que no pueden incorporarse; no se agregó ninguno.", { rechazos });
     const [mx] = await c.query<RowDataPacket[]>("SELECT COALESCE(MAX(orden), 0) AS m FROM rep_reporte_lineas WHERE empresa_id = ? AND reporte_id = ?", [a.empresaId, cab.id]);
     let orden = Number(mx[0].m);
@@ -357,6 +361,8 @@ export async function retirarLineas(pool: PoolBorradores, a: Actor, reporteId: n
   const h = huella({ r: reporteId, l: ids, m: e.motivo.trim() });
   const correr = () => transaccion(pool, async (c): Promise<Resultado<{ resultado: Replay & { retiradas: number } }>> => {
     { const m = await sondearModelo(c); if (!m.completo) return NO_DISPONIBLE(m.faltantes); }
+    const candidatos = await planesVigentesDeReporte(c, a.empresaId, reporteId, ids);   // candidatos SIN bloqueo
+    await bloquearViajes(c, a.empresaId, candidatos);                                   // viajes antes que la cabecera
     const cg = await cargarParaModificar(c, a, reporteId);
     if ("error" in cg) return cg.error;
     const { cab } = cg;
@@ -388,9 +394,12 @@ export async function editarPeriodo(pool: PoolBorradores, a: Actor, reporteId: n
   const h = huella({ r: reporteId, d: e.periodoDesde, h: e.periodoHasta, m: e.motivo.trim() });
   const correr = () => transaccion(pool, async (c): Promise<Resultado<{ resultado: Replay }>> => {
     { const m = await sondearModelo(c); if (!m.completo) return NO_DISPONIBLE(m.faltantes); }
+    const candidatos = await planesVigentesDeReporte(c, a.empresaId, reporteId);
+    await bloquearViajes(c, a.empresaId, candidatos);
     const cg = await cargarParaModificar(c, a, reporteId);
     if ("error" in cg) return cg.error;
     const { cab } = cg;
+    await revalidarConjunto(c, a.empresaId, reporteId, candidatos);
     const rep = await buscarClave(c, a, cab, e.clave, h);
     if (rep) return rep;
     const bloqueo = verificaEditable(cab, e.versionEsperada);
@@ -409,6 +418,7 @@ export async function editarPeriodo(pool: PoolBorradores, a: Actor, reporteId: n
 /** Una violación de unicidad (otro reporte tomó el viaje, o la versión cambió) se informa como conflicto de concurrencia, nunca como error 500. */
 async function conCarrera<T extends Resultado<object>>(f: () => Promise<T>): Promise<T | Fallo> {
   try { return await f(); } catch (e) {
+    if (e instanceof ReintentoProtocolo) return fallo("CONFLICTO_CONCURRENCIA", "Los viajes del reporte cambiaron mientras se bloqueaban; recarga e inténtalo de nuevo.");
     if (esDuplicado(e)) return fallo("CONFLICTO_CONCURRENCIA", "Otra operación modificó el reporte o los mismos viajes al mismo tiempo; recarga e inténtalo de nuevo.");
     throw e;
   }

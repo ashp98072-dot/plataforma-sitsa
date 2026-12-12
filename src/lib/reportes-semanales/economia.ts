@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import type { PoolConnection, ResultSetHeader, RowDataPacket } from "mysql2/promise";
 import { calcularLineaAuto, clasificarDiferencia, totalesReporte, type ResultadoCalculo, type TarifaCandidata } from "./calculo";
+import { bloquearViajes, planesVigentesDeReporte, ReintentoProtocolo, revalidarConjunto } from "./protocolo-viajes";
 import { cargarParaModificar, subeVersion, verificaEditable, type Actor, type Cabecera } from "./borradores";
 import { esDuplicado, lectura, transaccion, type PoolInfra } from "./infra-servicio";
 import { clasificarMoneda } from "./moneda";
@@ -119,8 +120,11 @@ async function operar<T extends Cuerpo>(pool: PoolInfra, a: ActorEco, reporteId:
       return await transaccion<ResultadoEco<T & { repetido: boolean }>>(pool, () => NO_DISP(), async (c) => {
         const nd = await sondear(c); if (nd) return nd;
         if (a.entidadIds.length === 0) return fallo("NO_ENCONTRADO", "Reporte no encontrado.");
+        const candidatos = await planesVigentesDeReporte(c, a.empresaId, reporteId);   // protocolo común: viajes antes que la cabecera
+        await bloquearViajes(c, a.empresaId, candidatos);
         const cur = await cargarParaModificar(c, a, reporteId); if ("error" in cur) return deBorradores(cur.error);
         const cab = cur.cab;
+        await revalidarConjunto(c, a.empresaId, reporteId, candidatos);
         if (!(await clienteAutorizado(c, a, cab.clienteId))) return fallo("NO_ENCONTRADO", "Reporte no encontrado.");
         const [prev] = await c.query<RowDataPacket[]>("SELECT tipo, reporte_id, huella, resultado_json FROM rep_eco_operaciones WHERE empresa_id = ? AND clave = ?", [a.empresaId, clave]);
         if (prev.length > 0) {
@@ -137,6 +141,7 @@ async function operar<T extends Cuerpo>(pool: PoolInfra, a: ActorEco, reporteId:
         return { ...cuerpo, repetido: false };
       });
     } catch (e) {
+      if (e instanceof ReintentoProtocolo) { if (intento < 2) continue; return fallo("CONFLICTO_CONCURRENCIA", "Los viajes del reporte cambiaron mientras se bloqueaban; recarga e inténtalo de nuevo."); }
       if (esDuplicado(e)) { if (intento === 0) continue; return fallo("CONFLICTO_CONCURRENCIA", "Otra operación modificó el reporte al mismo tiempo; recarga e inténtalo de nuevo."); }
       throw e;
     }

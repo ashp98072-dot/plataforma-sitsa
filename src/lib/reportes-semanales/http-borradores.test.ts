@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server";
 import { describe, expect, it, vi } from "vitest";
+import { proveedorFiscalBloqueado } from "./fiscal-tx";
 import { origenPermitido, puedeGestionarBorradores, responderContexto, responderCrear, responderDetalle, responderLista, responderModificar, type DepsBorradores } from "./http-borradores";
 
 const sesion = { id: 7, rol: "Admin" };
@@ -28,7 +29,8 @@ describe("http-borradores", () => {
     const r = await responderCrear("e", post({ clienteId: 1, entidadId: 5, planIds: [1], usuarioId: 999, empresaId: 999, entidadIds: [999], clave: "abcdefgh" }), deps);
     expect(r.status).toBe(201);
     const [, actor] = (servicio.crearBorrador as unknown as { mock: { calls: unknown[][] } }).mock.calls[0] as unknown as [unknown, { usuarioId: number; empresaId: number; entidadIds: number[] }];
-    expect(actor).toEqual({ usuarioId: 7, empresaId: 3, entidadIds: [5] });
+    // identidad y alcance SOLO de la sesión; y el puerto fiscal con el que se valida la atribución bajo bloqueo es el de producción: bloqueado (deny por defecto, NO_INTEGRADO).
+    expect(actor).toEqual({ usuarioId: 7, empresaId: 3, entidadIds: [5], fiscal: proveedorFiscalBloqueado });
   });
   it("crear: sin autorización fiscal → 403 y el servicio no se invoca; origen ajeno → 403; cuerpo inválido → 400", async () => {
     const no = mk(guardNo);

@@ -36,6 +36,7 @@ const HE = `${L}/http-economia.ts`;
 const HET = `${L}/http-economia.test.ts`;
 const HBT = `${L}/http-borradores.test.ts`;
 const HBO = `${L}/http-borradores.ts`;
+const PV = `${L}/protocolo-viajes.ts`;
 const AH = `${L}/aprobacion-huella.ts`;
 const AHT = `${L}/aprobacion-huella.test.ts`;
 const AP = `${L}/aprobacion.ts`;
@@ -283,7 +284,14 @@ const MUTACIONES = [
   { id: "Q55", desc: "F6 SQL: se agregan líneas a un reporte que no es borrador", archivo: SQL8, de: "IF v IS NOT NULL AND v <> 'BORRADOR' THEN", a: "IF FALSE THEN", pruebas: [APD] },
   { id: "Q56", desc: "F6 SQL: se puede autorizar el propio ajuste (CHECK)", archivo: SQL8A, de: "CHECK (autorizado_por <> autor_id)", a: "CHECK (1=1)", pruebas: [APD] },
   { id: "Q57", desc: "F6 SQL: el historial de operaciones deja de ser solo-anexar", archivo: SQL8, de: "'REP_APPEND_ONLY: rep_aprobaciones no se modifica'", a: "'x: rep_aprobaciones no se modifica'", pruebas: [APD] },
-  { id: "Q40", desc: "F6 protocolo: los viajes dejan de bloquearse antes que la cabecera", archivo: AP, de: "if (candidatos.length > 0) await c.query(", a: "if (false as boolean) await c.query(", pruebas: [APD] },
+  { id: "Q40", desc: "F6 protocolo: la aprobación no bloquea los viajes antes que la cabecera", archivo: AP, de: "await bloquearViajes(c, a.empresaId, candidatos);", a: "", pruebas: [APD] },
+  { id: "Q43", desc: "protocolo: retirar viajes no bloquea los viajes antes que la cabecera", archivo: BO, de: "await bloquearViajes(c, a.empresaId, candidatos);                                   // viajes antes que la cabecera", a: "", pruebas: [APD] },
+  { id: "Q44", desc: "protocolo: la economía no bloquea los viajes antes que la cabecera", archivo: EC, de: "await bloquearViajes(c, a.empresaId, candidatos);", a: "", pruebas: [APD] },
+  { id: "Q45", desc: "protocolo: incorporar no bloquea los viajes antes que la cabecera", archivo: BO, de: "await bloquearViajes(c, a.empresaId, ids);   // protocolo común: los viajes (ids del cliente) se bloquean ANTES que la cabecera", a: "", pruebas: [APD] },
+  { id: "Q47", desc: "protocolo: un viaje sin atribución fiscal es elegible", archivo: PV, de: "if (x === null) out.push", a: "if (false as boolean) out.push", pruebas: [APD] },
+  { id: "Q48", desc: "protocolo: un viaje de otra entidad fiscal es elegible", archivo: PV, de: "else if (x !== e.entidadId)", a: "else if (false as boolean)", pruebas: [APD] },
+  { id: "Q49", desc: "protocolo: crear no valida la atribución fiscal", archivo: BO, de: ", ...(await rechazosDeAtribucion(c, a.fiscal, { empresaId: a.empresaId, entidadId: e.entidadId, planIds: ids }))", a: "", pruebas: [APD] },
+  { id: "Q58", desc: "protocolo: incorporar no valida la atribución fiscal", archivo: BO, de: ", ...(cab.entidadId === null ? [{ planId: ids[0], codigo: \"ATRIBUCION_PENDIENTE\", mensaje: \"El reporte no tiene entidad fiscal.\" }] : await rechazosDeAtribucion(c, a.fiscal, { empresaId: a.empresaId, entidadId: cab.entidadId, planIds: ids }))", a: "", pruebas: [APD] },
 ];
 
 const correr = (pruebas) => spawnSync("npx", ["vitest", "run", ...pruebas, "--no-file-parallelism", "--reporter=dot"], { cwd: RAIZ, encoding: "utf8", timeout: 600_000, env: process.env });
