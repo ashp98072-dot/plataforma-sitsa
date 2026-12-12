@@ -7,6 +7,7 @@ import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 const m = vi.hoisted(() => ({ pool: null as Pool | null }));
 vi.mock("@/lib/db", () => ({ getPool: () => m.pool }));
 import { asignarEntidadFiscalViaje } from "@/lib/tms/atribucion-fiscal-viaje";
+import { registrarEstadoReportesFiscalTx } from "@/lib/contabilidad/estado-reportes-fiscal";
 import { conTransaccionFiscal } from "@/lib/contabilidad/fiscal-transaccion";
 import { crearBorrador, incorporarViajes } from "./borradores";
 import { adaptadorMileniumLab } from "./fiscal-milenium-lab";
@@ -22,14 +23,14 @@ type Entorno = {
   instalarModelo(db: string): unknown; instalarTarifas(db: string): unknown; instalarEconomia(db: string): unknown; instalarExportaciones(db: string): unknown; instalarAprobacion(db: string): unknown; instalarInmutabilidad(db: string): unknown;
   configuracion(): { socketPath?: string; host: string; port: number; user: string; password: string }; fixtures(c: unknown, modo: string): Record<string, (...a: unknown[]) => Promise<number>>;
 };
-const MIGRACIONES = ["fiscal-fuente-preparada", "fiscal-permisos-b1", "fiscal-version-asignacion", "tms-atribucion-fiscal"].map((x) => `sql/migrate-2026-12-${x}.sql`);
+const MIGRACIONES = ["fiscal-fuente-preparada", "fiscal-permisos-b1", "fiscal-version-asignacion", "fiscal-estado-reportes","tms-atribucion-fiscal"].map((x) => `sql/migrate-2026-12-${x}.sql`);
 
 describe.skipIf(!habilitado)("Reportes ↔ Milenium: protocolo fiscal común (esquemas reales, helper real de Codex)", { timeout: 120_000 }, () => {
   let ent: Entorno; let amb: { db: string; token: string; modo: string }; let pool: Pool;
   let E = 0, U = 0, C = 0, EN = 0, EN2 = 0, PL = 0;
   const esperar = (ms: number) => new Promise((r) => setTimeout(r, ms));
   const q = async (s: string, p: unknown[] = []) => (await pool.query<RowDataPacket[]>(s, p))[0];
-  const adapt = adaptadorMileniumLab("gestion");
+  const adapt = adaptadorMileniumLab;
   const act = () => ({ usuarioId: U, empresaId: E, entidadIds: [EN, EN2], fiscal: adapt });
   let n = 0; const clave = () => `ij-${String(++n).padStart(6, "0")}-${Math.random().toString(36).slice(2, 8)}`;
 
@@ -52,6 +53,8 @@ describe.skipIf(!habilitado)("Reportes ↔ Milenium: protocolo fiscal común (es
       await pool.query("INSERT INTO cont_fiscal_asignaciones(empresa_id,entidad_id,usuario_id,vigente,actualizado_por,puede_consultar,puede_gestionar,puede_aprobar) VALUES (?,?,?,1,?,1,1,1)", [E, en, U, U]);
       await pool.query("INSERT INTO tms_cliente_entidad_fiscal(empresa_id,cliente_id,entidad_id,vigente) VALUES (?,?,?,1)", [E, C, en]);
     }
+    await pool.query("INSERT INTO cont_fiscal_autoridades(empresa_id,usuario_id,activa) VALUES (?,?,1) ON DUPLICATE KEY UPDATE activa=1", [E, U]);
+    await pool.query("INSERT INTO cont_fiscal_estado_reportes(empresa_id,estado,version,actualizado_por) VALUES (?,?,1,?)", [E, "HABILITADO", U]);
     (globalThis as { __fx?: unknown }).__fx = fx;
   }, 180_000);
   afterAll(async () => { await pool?.end().catch(() => undefined); if (amb) await ent.eliminarEntorno(amb); }, 120_000);
@@ -103,5 +106,52 @@ describe.skipIf(!habilitado)("Reportes ↔ Milenium: protocolo fiscal común (es
     const entidad = Number((await q("SELECT entidad_fiscal_id e FROM tms_planes_viaje WHERE id = ?", [objetivo]))[0].e);
     // Resultado coherente en cualquier orden de llegada: o entró a la entidad del reporte (y la reclasificación falló), o la reclasificación ganó y la incorporación fue rechazada. Nunca línea en una entidad distinta.
     if (entro) { expect(entidad).toBe(EN); expect(rec.status).toBe("rejected"); } else { expect(entidad).toBe(EN2); expect(i.status === "fulfilled" && i.value.ok === false).toBe(true); }
+  });
+
+  it("AUTORIZACIÓN VIVA al crear: sin `puede_gestionar` sobre la entidad del reporte (aunque haya otra entidad autorizada) no se crea nada", async () => {
+    const buen = await viaje(null);   // sin clasificar: el helper lo deja pasar (`permitirSinEntidad`); solo la autorización viva sobre la entidad del reporte debe frenar
+    await pool.query("UPDATE cont_fiscal_asignaciones SET puede_gestionar = 0, version = version + 1 WHERE empresa_id = ? AND usuario_id = ? AND entidad_id = ?", [E, U, EN]);
+    const antes = Number((await q("SELECT COUNT(*) n FROM rep_reportes"))[0].n);
+    const r = await crea([buen]); expect(r.ok).toBe(false); expect((r as { codigo?: string }).codigo).toBe("NO_AUTORIZADO_ENTIDAD");
+    expect(Number((await q("SELECT COUNT(*) n FROM rep_reportes"))[0].n)).toBe(antes);
+    await pool.query("UPDATE cont_fiscal_asignaciones SET puede_gestionar = 1, version = version + 1 WHERE empresa_id = ? AND usuario_id = ? AND entidad_id = ?", [E, U, EN]);
+  });
+
+  it("ESTADO DEL MÓDULO también en la transacción PROPIA de Reportes (sin helper): DESHABILITADO ⇒ no se crea nada; HABILITADO ⇒ se crea", async () => {
+    const local = { ...adapt, conTransaccion: undefined };       // misma lectura/bloqueo del estado, sin `conTransaccionFiscal`
+    const a = await viaje(EN); const actorLocal = () => ({ ...act(), fiscal: local });
+    await pool.query("UPDATE cont_fiscal_estado_reportes SET estado='DESHABILITADO' WHERE empresa_id=?", [E]);
+    const antes = Number((await q("SELECT COUNT(*) n FROM rep_reportes"))[0].n);
+    const d = await crearBorrador(pool, actorLocal() as never, { clienteId: C, entidadId: EN, periodoDesde: "2026-12-07", periodoHasta: "2026-12-13", planIds: [a], clave: clave() });
+    expect(d.ok).toBe(false); expect((d as { codigo?: string }).codigo).toBe("BORRADORES_NO_DISPONIBLES"); expect(Number((await q("SELECT COUNT(*) n FROM rep_reportes"))[0].n)).toBe(antes);
+    await pool.query("UPDATE cont_fiscal_estado_reportes SET estado='HABILITADO' WHERE empresa_id=?", [E]);
+    const h = await crearBorrador(pool, actorLocal() as never, { clienteId: C, entidadId: EN, periodoDesde: "2026-12-07", periodoHasta: "2026-12-13", planIds: [a], clave: clave() }); expect(h.ok, JSON.stringify(h)).toBe(true);
+  });
+
+  it("ESTADO DEL MÓDULO (c560c73d): DESHABILITADO o ilegible ⇒ Reportes falla cerrado en crear/incorporar; HABILITADO restablece; la transición administrativa espera a la operación y viceversa", async () => {
+    const a = await viaje(EN);
+    await pool.query("UPDATE cont_fiscal_estado_reportes SET estado='DESHABILITADO' WHERE empresa_id=?", [E]);
+    const d = await crea([a]); expect(d.ok).toBe(false); expect(JSON.stringify(d)).toContain("BORRADORES_NO_DISPONIBLES");
+    await pool.query("UPDATE cont_fiscal_estado_reportes SET estado='HABILITADO' WHERE empresa_id=?", [E]);
+    const [rp] = await q("SELECT id, version_fila v FROM rep_reportes ORDER BY id LIMIT 1");
+    // fila ausente ⇒ no verificable (nunca se interpreta como deshabilitado ni como habilitado)
+    const respaldo = (await q("SELECT * FROM cont_fiscal_estado_reportes WHERE empresa_id=?", [E]))[0]; await pool.query("DELETE FROM cont_fiscal_estado_reportes WHERE empresa_id=?", [E]);
+    const nv = await incorporarViajes(pool, act() as never, Number(rp.id), { planIds: [a], clave: clave(), versionEsperada: Number(rp.v) }); expect(nv.ok).toBe(false); expect(JSON.stringify(nv)).toContain("BORRADORES_NO_DISPONIBLES");
+    await pool.query("INSERT INTO cont_fiscal_estado_reportes(empresa_id,estado,version,actualizado_por) VALUES (?,?,?,?)", [E, respaldo.estado, respaldo.version, respaldo.actualizado_por]);
+    expect(Number((await q("SELECT COUNT(*) n FROM rep_reporte_lineas WHERE plan_id=?", [a]))[0].n)).toBe(0);
+
+    // Una operación de Reportes retiene el estado hasta el final: la transición administrativa espera y luego ve la existencia de reportes (CONFLICTO al deshabilitar).
+    let entrar!: () => void, seguir!: () => void; const dentro = new Promise<void>((r) => { entrar = r; }); const puerta = new Promise<void>((r) => { seguir = r; });
+    const ret = await viaje(null);
+    const retenedor = conTransaccionFiscal({ empresaId: E, usuarioId: U, accion: "gestion", viajes: [ret], cabeceras: [], permitirSinEntidad: true }, async () => { entrar(); await puerta; });
+    await dentro;
+    const cn = await pool.getConnection(); let transicion = false;
+    try {
+      await cn.beginTransaction(); await cn.query("SET SESSION innodb_lock_wait_timeout = 20");
+      const p = registrarEstadoReportesFiscalTx(cn as never, { empresaId: E, actorId: U, estado: "DESHABILITADO", versionEsperada: 1, motivo: "Prueba de transición" }).then(() => { transicion = true; }, (e) => { transicion = true; return e; });
+      await esperar(800); expect(transicion).toBe(false);
+      seguir(); await retenedor; const err = await p; expect(err).toMatchObject({ codigo: "CONFLICTO" }); await cn.rollback();
+    } finally { cn.release(); }
+    expect((await q("SELECT estado FROM cont_fiscal_estado_reportes WHERE empresa_id=?", [E]))[0].estado).toBe("HABILITADO");
   });
 });

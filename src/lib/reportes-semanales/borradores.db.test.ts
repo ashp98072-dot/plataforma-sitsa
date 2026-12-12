@@ -1,3 +1,4 @@
+import { fiscalPruebas } from "./fiscal-pruebas";
 import { join } from "node:path";
 import mysql, { type Pool, type PoolConnection, type RowDataPacket } from "mysql2/promise";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
@@ -70,10 +71,10 @@ describe.skipIf(!habilitado)("F3 — borradores persistentes (MariaDB sintética
     await fx.plantillaEntidad(id.E1 as never, id.PL as never, id.EN1 as never);
     await fx.plantillaEntidad(id.E1 as never, id.PL as never, id.EN2 as never);
     id.PLB = await fx.plantilla(id.E1 as never, id.B as never); await sql("UPDATE rep_plantillas SET estado='VIGENTE' WHERE id=?", [id.PLB]);
-    aEn1 = { usuarioId: id.U, empresaId: id.E1, entidadIds: [id.EN1] };
-    aEn2 = { usuarioId: id.U, empresaId: id.E1, entidadIds: [id.EN2] };
-    aSin = { usuarioId: id.U, empresaId: id.E1, entidadIds: [] };
-    aE2 = { usuarioId: id.U, empresaId: id.E2, entidadIds: [id.ENX] };
+    aEn1 = { usuarioId: id.U, empresaId: id.E1, entidadIds: [id.EN1], fiscal: fiscalPruebas(id.EN1) };
+    aEn2 = { usuarioId: id.U, empresaId: id.E1, entidadIds: [id.EN2], fiscal: fiscalPruebas(id.EN2) };
+    aSin = { usuarioId: id.U, empresaId: id.E1, entidadIds: [], fiscal: fiscalPruebas(0) };
+    aE2 = { usuarioId: id.U, empresaId: id.E2, entidadIds: [id.ENX], fiscal: fiscalPruebas(id.ENX) };
 
     // 60 viajes cerrados del cliente A libres (lunes a domingo de la semana) + casos especiales.
     for (let i = 1; i <= 60; i++) id[`L${i}`] = await plan(`L-${i}`, "Cerrado", `2026-12-${String(7 + (i % 7)).padStart(2, "0")}`);
@@ -160,7 +161,7 @@ describe.skipIf(!habilitado)("F3 — borradores persistentes (MariaDB sintética
   it("autorización por entidad: sin entidad, entidad ajena, no admitida y empresa ajena", async () => {
     falla(await crear(aSin, [id.L4]), "NO_AUTORIZADO_ENTIDAD");
     falla(await crear(aEn2, [id.L4], { entidadId: id.EN1 }), "NO_AUTORIZADO_ENTIDAD");
-    const aEn3: Actor = { ...aEn1, entidadIds: [id.EN3] };
+    const aEn3: Actor = { ...aEn1, entidadIds: [id.EN3], fiscal: fiscalPruebas(id.EN3) };
     falla(await crear(aEn3, [id.L4], { entidadId: id.EN3 }), "ENTIDAD_NO_ADMITIDA");
     falla(await crear(aE2, [id.L4], { entidadId: id.ENX }), "NO_ENCONTRADO");
     expect(await lineasVigentes(id.L4)).toBe(0);
@@ -334,7 +335,7 @@ describe.skipIf(!habilitado)("F3 — borradores persistentes (MariaDB sintética
     falla(await obtenerReporte(pool, aEn1, r.reporteId), "NO_ENCONTRADO");
     exito(await obtenerReporte(pool, aEn2, r.reporteId));
     // Se revoca EN2 para el actor: ya no ve el suyo.
-    falla(await obtenerReporte(pool, { ...aEn2, entidadIds: [] }, r.reporteId), "NO_ENCONTRADO");
+    falla(await obtenerReporte(pool, { ...aEn2, entidadIds: [], fiscal: fiscalPruebas(0) }, r.reporteId), "NO_ENCONTRADO");
   });
 
   it("lista: filtrada por entidades autorizadas, cliente, estado y período; paginación coherente; vacío sin `IN ()`", async () => {
@@ -379,7 +380,7 @@ describe.skipIf(!habilitado)("F3 — borradores persistentes (MariaDB sintética
     antes = await checksums();   // la preparación escribió en tms_* a propósito; desde aquí solo escribe el servicio
     const rE2 = exito(await crearBorrador(pool, aE2, { clienteId: id.C, entidadId: id.ENX, periodoDesde: D.desde, periodoHasta: D.hasta, planIds: [tripE2], clave: clave("e2") })).reporte;
     expect(exito(await listarReportes(pool, aE2, { page: 1, pageSize: 10 })).total).toBe(1);
-    const desviado: Actor = { usuarioId: id.U, empresaId: id.E1, entidadIds: [id.ENX] };       // entidad de E2 con sesión de E1
+    const desviado: Actor = { usuarioId: id.U, empresaId: id.E1, entidadIds: [id.ENX], fiscal: fiscalPruebas(id.ENX) };       // entidad de E2 con sesión de E1
     expect(exito(await listarReportes(pool, desviado, { page: 1, pageSize: 10 })).total).toBe(0);
     falla(await obtenerReporte(pool, desviado, rE2.reporteId), "NO_ENCONTRADO");
     falla(await incorporarViajes(pool, desviado, rE2.reporteId, { planIds: [id.L58], clave: clave("d"), versionEsperada: 1 }), "NO_ENCONTRADO");
@@ -477,7 +478,7 @@ describe.skipIf(!habilitado)("F3 — borradores persistentes (MariaDB sintética
       const fx = ent.fixtures(p2, "real");
       const e = await fx.empresa();
       const [cl] = await p2.query("INSERT INTO tms_clientes(empresa_id,nombre) VALUES (?,?)", [e, "Sin modelo"]) as unknown as [{ insertId: number }];
-      const act: Actor = { usuarioId: 1, empresaId: e, entidadIds: [1] };
+      const act: Actor = { usuarioId: 1, empresaId: e, entidadIds: [1], fiscal: fiscalPruebas(1) };
       falla(await contextoCliente(p2, act, cl.insertId), "BORRADORES_NO_DISPONIBLES");
       falla(await crearBorrador(p2, act, { clienteId: cl.insertId, entidadId: 1, periodoDesde: D.desde, periodoHasta: D.hasta, planIds: [1], clave: clave("v") }), "BORRADORES_NO_DISPONIBLES");
       falla(await listarReportes(p2, act, { page: 1, pageSize: 10 }), "BORRADORES_NO_DISPONIBLES");

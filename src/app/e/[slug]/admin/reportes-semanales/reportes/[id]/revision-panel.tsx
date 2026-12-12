@@ -21,7 +21,7 @@ const corta = (h: string | null) => (h ? `${h.slice(0, 12)}…` : "—");
  * Revisión y aprobación (REP-SEM-08, F6). Todo lo que se muestra o se habilita lo decide el SERVIDOR sobre la entidad fiscal de ESTE reporte; los botones solo son indicadores: el servidor
  * vuelve a exigir permiso, autorización fiscal, versión, estado, impedimentos, segregación y huella en cada operación. Un reporte aprobado es inmutable: se corrige anulando y creando un reemplazo.
  */
-export default function RevisionPanel({ slug, id, onCambio }: { slug: string; id: string; onCambio: () => void }) {
+export default function RevisionPanel({ slug, id, onCambio, onVerificacion }: { slug: string; id: string; onCambio: () => void; /** REP-SEM-09: informa si el reporte está APROBADO con huella e integridad verificadas (única condición para dejar de mostrarlo como PRELIMINAR). */ onVerificacion?: (verificada: boolean) => void }) {
   const api = `/api/empresas/${encodeURIComponent(slug)}/reportes-semanales/reportes/${id}`;
   const base = `/e/${slug}/admin/reportes-semanales`;
   const router = useRouter();
@@ -37,11 +37,12 @@ export default function RevisionPanel({ slug, id, onCambio }: { slug: string; id
   const cargar = useCallback(async () => {
     try {
       const r = await fetch(`${api}/revision`, { cache: "no-store" }); const j = await r.json().catch(() => ({}));
-      if (r.status === 403 || r.status === 404) { setSinAcceso(true); setRev(null); return; }
+      if (r.status === 403 || r.status === 404) { setSinAcceso(true); setRev(null); onVerificacion?.(false); return; }
       if (!r.ok) { setAviso({ tipo: "error", mensaje: j.error ?? "No se pudo consultar la revisión." }); return; }
       setSinAcceso(false); setRev(j.revision as EstadoRevision); setPermisos(j.permisos as Permisos);
-    } catch { setAviso({ tipo: "error", mensaje: "No se pudo conectar con el servidor." }); }
-  }, [api]);
+      const rv = j.revision as EstadoRevision; onVerificacion?.(rv.estado === "APROBADO" && rv.aprobacion?.integridad === "COINCIDE");
+    } catch { setAviso({ tipo: "error", mensaje: "No se pudo conectar con el servidor." }); onVerificacion?.(false); }
+  }, [api, onVerificacion]);
   // eslint-disable-next-line react-hooks/set-state-in-effect
   useEffect(() => { void cargar(); }, [cargar]);
 

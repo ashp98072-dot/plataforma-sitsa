@@ -1,3 +1,4 @@
+import { fiscalPruebas } from "./fiscal-pruebas";
 import { join } from "node:path";
 import mysql, { type Pool, type RowDataPacket } from "mysql2/promise";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
@@ -135,7 +136,7 @@ describe.skipIf(!habilitado)("F3 — instalaciones parciales del modelo (MariaDB
     const E = await fx.empresa(); const U = await fx.usuario(); const EN = await fx.entidad(E as never);
     const [c] = await admin.query("INSERT INTO tms_clientes(empresa_id,nombre) VALUES (?,?)", [E, "Alfa"]) as unknown as [{ insertId: number }];
     const [p] = await admin.query("INSERT INTO tms_planes_viaje(empresa_id,codigo,cliente_id,estado,fecha_plan) VALUES (?,?,?,?,?)", [E, "P-1", c.insertId, "Cerrado", "2026-12-08"]) as unknown as [{ insertId: number }];
-    const act: Actor = { usuarioId: U, empresaId: E, entidadIds: [EN] };
+    const act: Actor = { usuarioId: U, empresaId: E, entidadIds: [EN], fiscal: fiscalPruebas(EN) };
     return { pool, admin, E, EN, cliente: c.insertId, plan: p.insertId, act };
   }
   const indiceUnico = (admin: Pool) => async (tabla: string, cols: string) => {

@@ -2,6 +2,8 @@ import { createHash, randomUUID } from "node:crypto";
 import type { PoolConnection, ResultSetHeader, RowDataPacket } from "mysql2/promise";
 import type { Actor } from "./borradores";
 import { obtenerEconomia } from "./economia";
+import { aprobacionVerificada } from "./aprobacion";
+import { resolverProveedorFiscal } from "./fiscal-tx";
 import { FORMATOS, PRESETS, configEfectiva, validarConfig, type ConfigExportacion, type FormatoExportacion } from "./exportacion-config";
 import { construirLibro, type DatosExport, type LineaExport, type ResumenExport } from "./exportacion-excel";
 import { esDuplicado, lectura, transaccion, type PoolInfra } from "./infra-servicio";
@@ -73,6 +75,7 @@ export async function exportarReporte(pool: PoolInfra, a: Actor, reporteId: numb
   // 1) Autorización de entidad/cliente y mapa de información desfasada (solo para marcar PRELIMINAR; sus importes NO se usan).
   const eco = await obtenerEconomia(pool, a, reporteId);
   if (!eco.ok) return eco.codigo === "NO_ENCONTRADO" ? NO_ENC_REP() : fallo("EXPORTACION_NO_DISPONIBLE", eco.mensaje);
+  const verificada = await aprobacionVerificada(pool, a, a.fiscal ?? await resolverProveedorFiscal(), reporteId);   // REP-SEM-09: solo un APROBADO verificado deja de ser PRELIMINAR
   const desfases = new Map(eco.economia.lineas.map((l) => [l.lineaId, l.desfase.motivos as string[]]));
   // 2) Lectura de lo REGISTRADO (instantánea consistente).
   const lect = await lectura<ResultadoExp<{ datos: Omit<DatosExport, "codigo" | "generadoEn" | "huellaDatos">; config: ConfigExportacion; formato: FormatoExportacion }>>(pool, () => NO_DISP(), async (c) => {
@@ -91,7 +94,7 @@ export async function exportarReporte(pool: PoolInfra, a: Actor, reporteId: numb
     return { ok: true as const, config: cfg.config, formato: cfg.formato, datos: {
       numero: nul(r.numero), estado: String(r.estado), periodoDesde: String(r.desde), periodoHasta: String(r.hasta), empresa: String(r.empresa_nombre), entidad: nul(r.entidad_nombre),
       cliente: { nombre: String(r.cliente_nombre), nit: nul(r.cliente_nit), direccion: nul(r.cliente_dir) }, ivaTratamiento: String(r.iva_tratamiento) as DatosExport["ivaTratamiento"],
-      lineas: ln.map((x) => aLineaExport(x, desfases.get(Number(x.id)) ?? [])), audiencia: e.audiencia, formato: cfg.formato, versionReporte: Number(r.version_fila),
+      lineas: ln.map((x) => aLineaExport(x, desfases.get(Number(x.id)) ?? [])), audiencia: e.audiencia, formato: cfg.formato, versionReporte: Number(r.version_fila), aprobacionVerificada: verificada,
     } };
   });
   if (!lect.ok) return lect;

@@ -3,7 +3,10 @@
 -- NO se aplica a ninguna base real sin autorización explícita (requiere el privilegio TRIGGER). Requiere REP-SEM-08-001.
 -- Efecto: un reporte EN_REVISION/APROBADO/ANULADO y sus líneas no pueden modificarse con SQL directo; un APROBADO solo puede pasar a ANULADO; al ANULAR, las líneas solo pueden pasar a
 -- vigente = 0 (liberan los viajes) sin tocar ningún dato económico. Las tablas de trazabilidad son APPEND-ONLY.
--- Limitación declarada: dentro de una transacción ajena, el disparador lee el estado del reporte sin bloqueo; la exclusión entre operaciones la da la aplicación (bloqueo de la fila del reporte).
+-- Concurrencia (REP-SEM-09): los disparadores de líneas/economía leen el estado del reporte con LOCK IN SHARE MODE. Una modificación directa concurrente con una aprobación/anulación (que retiene
+-- la fila del reporte FOR UPDATE) ESPERA y, al confirmarse la otra transacción, ve el estado vigente y es rechazada; nunca decide con un estado anterior. Las operaciones de la aplicación ya
+-- retienen la cabecera (bloqueo propio compatible). Limitación residual: SQL directo bloquea primero la línea y después la cabecera (orden inverso al protocolo común, que no puede cambiarse
+-- desde un disparador); frente a una operación de la aplicación puede producirse un interbloqueo que InnoDB resuelve abortando UNA de las dos (la aplicación reintenta acotadamente y falla cerrada).
 
 DELIMITER //
 
@@ -50,7 +53,7 @@ DROP TRIGGER IF EXISTS trg_replin_bi//
 CREATE TRIGGER trg_replin_bi BEFORE INSERT ON rep_reporte_lineas FOR EACH ROW
 BEGIN
   DECLARE v VARCHAR(20);
-  SELECT estado INTO v FROM rep_reportes WHERE empresa_id = NEW.empresa_id AND id = NEW.reporte_id;
+  SELECT estado INTO v FROM rep_reportes WHERE empresa_id = NEW.empresa_id AND id = NEW.reporte_id LOCK IN SHARE MODE;
   IF v IS NOT NULL AND v <> 'BORRADOR' THEN
     SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'REP_INMUTABLE: no se agregan lineas a un reporte que no es borrador';
   END IF;
@@ -60,7 +63,7 @@ DROP TRIGGER IF EXISTS trg_replin_bu//
 CREATE TRIGGER trg_replin_bu BEFORE UPDATE ON rep_reporte_lineas FOR EACH ROW
 BEGIN
   DECLARE v VARCHAR(20);
-  SELECT estado INTO v FROM rep_reportes WHERE empresa_id = OLD.empresa_id AND id = OLD.reporte_id;
+  SELECT estado INTO v FROM rep_reportes WHERE empresa_id = OLD.empresa_id AND id = OLD.reporte_id LOCK IN SHARE MODE;
   IF v IN ('EN_REVISION','APROBADO') THEN
     SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'REP_INMUTABLE: las lineas de un reporte en revision o aprobado no se modifican';
   END IF;
@@ -78,7 +81,7 @@ DROP TRIGGER IF EXISTS trg_replin_bd//
 CREATE TRIGGER trg_replin_bd BEFORE DELETE ON rep_reporte_lineas FOR EACH ROW
 BEGIN
   DECLARE v VARCHAR(20);
-  SELECT estado INTO v FROM rep_reportes WHERE empresa_id = OLD.empresa_id AND id = OLD.reporte_id;
+  SELECT estado INTO v FROM rep_reportes WHERE empresa_id = OLD.empresa_id AND id = OLD.reporte_id LOCK IN SHARE MODE;
   IF v IS NOT NULL AND v <> 'BORRADOR' THEN
     SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'REP_INMUTABLE: no se eliminan lineas de un reporte que no es borrador';
   END IF;
@@ -88,7 +91,7 @@ DROP TRIGGER IF EXISTS trg_replineco_bi//
 CREATE TRIGGER trg_replineco_bi BEFORE INSERT ON rep_linea_economia FOR EACH ROW
 BEGIN
   DECLARE v VARCHAR(20);
-  SELECT r.estado INTO v FROM rep_reporte_lineas l JOIN rep_reportes r ON r.empresa_id = l.empresa_id AND r.id = l.reporte_id WHERE l.empresa_id = NEW.empresa_id AND l.id = NEW.linea_id;
+  SELECT r.estado INTO v FROM rep_reporte_lineas l JOIN rep_reportes r ON r.empresa_id = l.empresa_id AND r.id = l.reporte_id WHERE l.empresa_id = NEW.empresa_id AND l.id = NEW.linea_id LOCK IN SHARE MODE;
   IF v IS NOT NULL AND v <> 'BORRADOR' THEN
     SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'REP_INMUTABLE: la economia de un reporte que no es borrador no se modifica';
   END IF;
@@ -98,7 +101,7 @@ DROP TRIGGER IF EXISTS trg_replineco_bu//
 CREATE TRIGGER trg_replineco_bu BEFORE UPDATE ON rep_linea_economia FOR EACH ROW
 BEGIN
   DECLARE v VARCHAR(20);
-  SELECT r.estado INTO v FROM rep_reporte_lineas l JOIN rep_reportes r ON r.empresa_id = l.empresa_id AND r.id = l.reporte_id WHERE l.empresa_id = OLD.empresa_id AND l.id = OLD.linea_id;
+  SELECT r.estado INTO v FROM rep_reporte_lineas l JOIN rep_reportes r ON r.empresa_id = l.empresa_id AND r.id = l.reporte_id WHERE l.empresa_id = OLD.empresa_id AND l.id = OLD.linea_id LOCK IN SHARE MODE;
   IF v IS NOT NULL AND v <> 'BORRADOR' THEN
     SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'REP_INMUTABLE: la economia de un reporte que no es borrador no se modifica';
   END IF;
@@ -108,7 +111,7 @@ DROP TRIGGER IF EXISTS trg_replineco_bd//
 CREATE TRIGGER trg_replineco_bd BEFORE DELETE ON rep_linea_economia FOR EACH ROW
 BEGIN
   DECLARE v VARCHAR(20);
-  SELECT r.estado INTO v FROM rep_reporte_lineas l JOIN rep_reportes r ON r.empresa_id = l.empresa_id AND r.id = l.reporte_id WHERE l.empresa_id = OLD.empresa_id AND l.id = OLD.linea_id;
+  SELECT r.estado INTO v FROM rep_reporte_lineas l JOIN rep_reportes r ON r.empresa_id = l.empresa_id AND r.id = l.reporte_id WHERE l.empresa_id = OLD.empresa_id AND l.id = OLD.linea_id LOCK IN SHARE MODE;
   IF v IS NOT NULL AND v <> 'BORRADOR' THEN
     SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'REP_INMUTABLE: la economia de un reporte que no es borrador no se elimina';
   END IF;

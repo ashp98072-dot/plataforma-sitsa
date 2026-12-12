@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from "node:async_hooks";
 import type { PoolConnection, RowDataPacket } from "mysql2/promise";
 
 /**
@@ -144,7 +145,11 @@ export function evaluarPerfil(perfil: PerfilModelo, columnas: { tabla: string; c
   return { completo: faltantes.length === 0, faltantes };
 }
 
+/** El sondeo del modelo YA se verificó (con una conexión propia) antes de abrir la transacción del helper fiscal compartido, cuya conexión restringida no admite `SHOW CREATE TABLE`. Solo lo activa `viaFiscal`. */
+export const sondeoPrevio = new AsyncLocalStorage<true>();
+
 export async function sondearPerfil(conn: Pick<PoolConnection, "query">, perfil: PerfilModelo): Promise<ResultadoModelo> {
+  if (sondeoPrevio.getStore()) return { completo: true, faltantes: [] };
   const tablas = Object.keys(perfil.columnas);
   const marcas = tablas.map(() => "?").join(",");
   const [cols] = await conn.query<RowDataPacket[]>(`SELECT table_name AS t, column_name AS c FROM information_schema.columns WHERE table_schema = DATABASE() AND table_name IN (${marcas})`, tablas);

@@ -31,13 +31,13 @@ Orden de comprobaciones dentro de la transacción (reporte bloqueado `FOR UPDATE
 
 ## 5. Integración con Milenium (Codex) — sin duplicar su mecanismo
 - `ProveedorFiscalTx.autorizadoTx(c, empresa, entidad, usuario)` tiene la misma firma y semántica que `autorizacionFiscalLabTx` de la rama de Codex (transaccional, bloquea la fila de autorización; el llamador mantiene la transacción). Un proveedor real solo implementa la interfaz.
-- `entidadAcreditadaTx` y `atribucionViajesTx` son **contratos propuestos** por este lado, pendientes de revisar los contratos publicados de Codex para atribución fiscal de viajes. El laboratorio usa tablas sintéticas `rep_lab_fiscal_*` (no forman parte de ningún SQL de entrega). Ramas de Codex, PriceSmart y PR #719: sin tocar.
+- `entidadAcreditadaTx` y `atribucionViajesTx` son contratos de este lado que la rama de integración implementa sobre las primitivas publicadas de Codex (`tms_planes_viaje.entidad_fiscal_id`, `cont_entidades.activa`); ver `REP-SEM-08-01`. El laboratorio usa tablas sintéticas `rep_lab_fiscal_*` (no forman parte de ningún SQL de entrega). Ramas de Codex, PriceSmart y PR #719: sin tocar.
 - La atribución fiscal de cada viaje forma parte de la huella aprobada.
 
 ## 6. Limitaciones y riesgos conocidos
-- Los triggers leen el estado del reporte padre sin bloqueo propio; la integridad se apoya en que el servicio ya bloquea el reporte.
+- Triggers de inmutabilidad: leen el estado del reporte con `LOCK IN SHARE MODE` (REP-SEM-09); una modificación directa concurrente con una aprobación espera y es rechazada. Residual: el SQL directo bloquea línea→cabecera (orden inverso) y frente a la aplicación puede haber un interbloqueo resuelto por InnoDB (ver `REP-SEM-08-01 §5`).
 - Los usuarios se muestran como `usuario #id` (no hay búsqueda de nombres en este módulo).
-- El texto F5 «el reporte sigue siendo PRELIMINAR» del detalle no distingue todavía el estado APROBADO (cosmético; se corrige al integrar F7).
+- El aviso PRELIMINAR solo desaparece en un reporte aprobado con huella e integridad verificadas (REP-SEM-09; `REP-SEM-08-01 §4`).
 - La huella protege el contenido guardado y la atribución al momento de consultar; no sustituye la validación de negocio.
 - Requiere aplicar `08-001` y `08-002` en cada base real con **autorización explícita**; sin ellos el servicio responde 503 (no opera a medias).
 

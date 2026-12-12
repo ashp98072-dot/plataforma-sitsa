@@ -19,6 +19,7 @@ export default function DetalleClient({ slug, id }: { slug: string; id: string }
   const api = `/api/empresas/${encodeURIComponent(slug)}/reportes-semanales`;
   const base = `/e/${slug}/admin/reportes-semanales`;
   const [rep, setRep] = useState<DetalleReporte | null>(null);
+  const [aprobacionVerificada, setAprobacionVerificada] = useState(false);   // REP-SEM-09: APROBADO + huella e integridad verificadas (única condición para quitar el aviso PRELIMINAR)
   const [puedeGestionar, setPuedeGestionar] = useState(false);   // lo decide el servidor sobre la entidad de ESTE reporte
   const [eventos, setEventos] = useState<EventoHistorial[]>([]);
   const [cargando, setCargando] = useState(true);
@@ -101,7 +102,9 @@ export default function DetalleClient({ slug, id }: { slug: string; id: string }
       <div className="grid gap-2 text-xs md:grid-cols-3">
         <p className="rounded-xl border border-[var(--border)] bg-[var(--card)] p-3"><span className="text-lg font-semibold">{rep.vigentes}</span> viajes vigentes · el borrador no inventa tarifas: el cálculo es una acción explícita (ver «Economía del reporte»)</p>
         <p className={`rounded-xl border p-3 ${rep.bloqueos > 0 ? SEV.BLOQUEO : "border-[var(--border)] bg-[var(--card)]"}`}><span className="text-lg font-semibold">{rep.bloqueos}</span> bloqueo{rep.bloqueos === 1 ? "" : "s"} detectado{rep.bloqueos === 1 ? "" : "s"} al revalidar con Programación y Facturación</p>
-        <p className={`rounded-xl border p-3 ${rep.facturable ? "border-emerald-700/50 bg-emerald-950/20 text-emerald-400" : SEV.RESTRICCION}`}>{rep.facturable
+        <p className={`rounded-xl border p-3 ${rep.estado === "APROBADO" ? (aprobacionVerificada ? "border-emerald-700/50 bg-emerald-950/20 text-emerald-400" : SEV.BLOQUEO) : rep.facturable ? "border-emerald-700/50 bg-emerald-950/20 text-emerald-400" : SEV.RESTRICCION}`}>{rep.estado === "APROBADO"
+          ? (aprobacionVerificada ? "Reporte APROBADO: la huella y la integridad del contenido aprobado están verificadas." : "PRELIMINAR: el reporte figura como aprobado, pero su huella o integridad NO pudo verificarse. No lo uses para facturar.")
+          : rep.facturable
           ? "Sin impedimentos detectados para facturar en el futuro. El reporte sigue siendo PRELIMINAR: la revisión y la aprobación son etapas posteriores."
           : `No facturable todavía: ${[rep.noCerrados > 0 ? `${rep.noCerrados} viaje(s) sin cerrar` : "", rep.sinImporte > 0 ? `${rep.sinImporte} viaje(s) sin importe registrado (sin calcular, sin tarifa, sin km o con moneda no determinada)` : "", rep.bloqueos > 0 ? "bloqueos pendientes" : "", rep.vigentes === 0 ? "no hay viajes vigentes" : ""].filter(Boolean).join("; ")}.`}</p>
       </div>
@@ -190,7 +193,7 @@ export default function DetalleClient({ slug, id }: { slug: string; id: string }
         </section>
       )}
 
-      <RevisionPanel slug={slug} id={id} onCambio={() => void cargar()} />
+      <RevisionPanel slug={slug} id={id} onCambio={() => void cargar()} onVerificacion={setAprobacionVerificada} />
 
       <EconomiaPanel slug={slug} id={id} editable={editable} onCambio={() => void cargar()} />
 

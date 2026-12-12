@@ -14,12 +14,26 @@ import { esEsquemaIncompleto } from "./infra-servicio";
  * Falla CERRADO: cualquier error, esquema ausente o respuesta ambigua equivale a denegar / sin atribución. Producción usa `proveedorFiscalBloqueado` (NO_INTEGRADO) hasta que exista la integración
  * real. La implementación sintética solo se resuelve en un laboratorio verificado (misma prueba de identidad de base que el puerto de autorización).
  */
+export type AccionPuerto = "consulta" | "gestion" | "aprobacion";
+/** Lo que Reportes pide al helper transaccional compartido (Milenium `conTransaccionFiscal`): viajes (ya conocidos) y cabecera de reporte; el proveedor abre, bloquea en el orden común y confirma. */
+export type SolicitudTxFiscal = { empresaId: number; usuarioId: number; accion: AccionPuerto; entidadId?: number; viajes: readonly number[]; reporteId?: number };
 export interface ProveedorFiscalTx {
   /** false ⇒ el proveedor real aún no existe: todo se deniega con motivo NO_INTEGRADO. */
   readonly integrado: boolean;
-  autorizadoTx(c: PoolConnection, empresaId: number, entidadId: number, usuarioId: number): Promise<boolean>;
+  /** `accion` (opcional) concreta el permiso fiscal exigido (consulta/gestión/aprobación); por defecto el del proveedor. */
+  autorizadoTx(c: PoolConnection, empresaId: number, entidadId: number, usuarioId: number, accion?: AccionPuerto): Promise<boolean>;
   entidadAcreditadaTx(c: PoolConnection, empresaId: number, entidadId: number): Promise<boolean>;
   atribucionViajesTx(c: PoolConnection, empresaId: number, planIds: readonly number[]): Promise<Map<number, number | null>>;
+  /**
+   * Contrato de Milenium (MIL-FISCAL-ESTADO-BLOQUEO): bloquea `cont_fiscal_estado_reportes` de la empresa (`bloquearEstadoReportesFiscalTx`) DESPUÉS de la autorización viva y ANTES de los viajes, y lo mantiene hasta
+   * el final de la transacción. Reportes solo opera con `HABILITADO`; `DESHABILITADO` y `NO_VERIFICABLE` (fila ausente, valor inválido, esquema incompleto) fallan cerrados. OBLIGATORIO: un proveedor sin esta capacidad no puede operar Reportes.
+   */
+  /**
+   * OPCIONAL. Ejecuta `fn` DENTRO de la transacción del helper compartido de Milenium (una sola conexión, sin anidar ni abrir otra): autorización viva → estado del módulo → viajes ↑ id → vínculos → cabecera → ...
+   * Lanza `DenegacionFiscal` si la autorización o la cabecera no están disponibles. Sin esta capacidad, Reportes usa su propia transacción con los mismos pasos en el mismo orden (laboratorio/pruebas).
+   */
+  conTransaccion?<T>(s: SolicitudTxFiscal, fn: (c: PoolConnection) => Promise<T>): Promise<T>;
+  estadoModuloTx(c: PoolConnection, empresaId: number): Promise<"HABILITADO" | "DESHABILITADO" | "NO_VERIFICABLE">;
 }
 
 /** Producción: deniega siempre y no atribuye nada. */
@@ -27,6 +41,7 @@ export const proveedorFiscalBloqueado: ProveedorFiscalTx = {
   integrado: false,
   async autorizadoTx() { return false; },
   async entidadAcreditadaTx() { return false; },
+  async estadoModuloTx() { return "NO_VERIFICABLE" as const; },
   async atribucionViajesTx(_c, _e, planIds) { return new Map(planIds.map((p) => [p, null] as [number, number | null])); },
 };
 
@@ -39,6 +54,7 @@ export function crearProveedorFiscalMemoria(init: { autorizaciones: { empresaId:
     integrado: true,
     async autorizadoTx(_c, e, ent, u) { return aut.has(`${e}:${ent}:${u}`); },
     async entidadAcreditadaTx(_c, e, ent) { return acr.has(`${e}:${ent}`); },
+    async estadoModuloTx() { return "HABILITADO" as const; },
     async atribucionViajesTx(_c, e, ids) { return new Map(ids.map((p) => [p, atr.get(`${e}:${p}`) ?? null] as [number, number | null])); },
     revocar(e, ent, u) { aut.delete(`${e}:${ent}:${u}`); },
     desacreditar(e, ent) { acr.delete(`${e}:${ent}`); },
@@ -64,6 +80,7 @@ export const proveedorFiscalSinteticoBd: ProveedorFiscalTx = {
       return r.length === 1 && Number(r[0].acreditada) === 1;
     } catch (err) { if (esEsquemaIncompleto(err)) return false; throw err; }
   },
+  async estadoModuloTx() { return "HABILITADO" as const; },   // laboratorio sintético: el estado real lo gobierna `cont_fiscal_estado_reportes` en la integración con Milenium
   async atribucionViajesTx(c, e, ids) {
     const out = new Map(ids.map((p) => [p, null] as [number, number | null]));
     if (ids.length === 0) return out;

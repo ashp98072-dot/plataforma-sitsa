@@ -1,6 +1,6 @@
 # REP-SEM-07-02 — Coordinación con el proveedor de autorización fiscal de Milenium (Codex)
 
-Estado: **propuesta de contrato, sin integrar.** No se tocó la rama de Codex (CxC monetaria; proveedor fiscal centralizado A+B1) ni PriceSmart. Se revisa en conjunto cuando Codex lo indique; las funciones independientes de Milenium irán en una rama exclusiva con contratos compatibles.
+Estado: **integración de laboratorio en la rama `claude/reportes-integracion-milenium` (REP-SEM-09; ver `REP-SEM-08-01`); producción sin integrar y A+B1 NO APROBADO.** No se tocó la rama de Codex (CxC monetaria; proveedor fiscal centralizado A+B1) ni PriceSmart. Se revisa en conjunto cuando Codex lo indique; las funciones independientes de Milenium irán en una rama exclusiva con contratos compatibles.
 
 ## 1. Acciones que Reportes semanales agrega al puerto `PuertoAutorizacionRepSem` (F5)
 | Acción | Habilita | Requisitos |

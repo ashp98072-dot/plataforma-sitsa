@@ -121,13 +121,13 @@ async function sondearEsquema(conn: PoolConnection): Promise<Esquema> {
   };
 }
 
+// REP-F2-H04: `fx` es el vínculo a una factura de OTRA empresa (solo se usa su existencia; ningún dato de esa factura sale de la consulta). El SQL no lleva comentarios: la conexión del helper fiscal los rechaza.
 function construirFrom(esq: Esquema): string {
   return `FROM tms_planes_viaje p
     LEFT JOIN tms_unidades u ON u.id = p.unidad_id AND u.empresa_id = p.empresa_id
     LEFT JOIN tms_personal pil ON pil.id = p.piloto_id AND pil.empresa_id = p.empresa_id
     LEFT JOIN fact_factura_viajes ffv ON ffv.plan_id = p.id
     LEFT JOIN fact_facturas f ON f.id = ffv.factura_id AND f.empresa_id = p.empresa_id AND f.estado_admin <> 'Anulada'
-    -- REP-F2-H04: vínculo a una factura de OTRA empresa (solo se usa su existencia; ningún dato de esa factura sale de la consulta).
     LEFT JOIN fact_facturas fx ON fx.id = ffv.factura_id AND fx.empresa_id <> p.empresa_id
     ${esq.reportes ? `LEFT JOIN rep_reporte_lineas rl ON rl.empresa_id = p.empresa_id AND rl.plan_vigente_id = p.id
     LEFT JOIN rep_reportes rr ON rr.id = rl.reporte_id AND rr.empresa_id = rl.empresa_id` : ""}`;

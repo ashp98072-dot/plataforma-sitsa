@@ -54,7 +54,10 @@ describe("exportacion-excel (constructor puro, lectura de vuelta con exceljs)", 
       L({ viaje: "D", montoFinal: "999.00", incluida: false, motivoExclusion: "MONEDA_NO_DETERMINADA", estadoCalculo: "MONEDA_NO_DETERMINADA" })] });
     expect(r).toMatchObject({ total: "0.30", incluidas: 2, pendientes: 1, sinMoneda: 1, preliminar: true, km: 200 });   // los km de viajes fuera del total tampoco se suman   // 0.1+0.2 = 0.30 exacto
     expect(r.motivosPreliminar.join(" ")).toMatch(/aún no está aprobado[\s\S]*pendiente[\s\S]*moneda no determinada/);
-    expect(resumir({ estado: "APROBADO", lineas: [L({ viaje: "A" })] }).preliminar).toBe(false);
+    expect(resumir({ estado: "APROBADO", aprobacionVerificada: true, lineas: [L({ viaje: "A" })] }).preliminar).toBe(false);
+    // REP-SEM-09: «aprobado» sin huella/integridad verificadas (o sin informar) sigue siendo PRELIMINAR
+    const sinVerificar = resumir({ estado: "APROBADO", lineas: [L({ viaje: "A" })] }); expect(sinVerificar.preliminar).toBe(true); expect(sinVerificar.motivosPreliminar.join(" ")).toContain("no pudo verificarse");
+    expect(resumir({ estado: "APROBADO", aprobacionVerificada: false, lineas: [L({ viaje: "A" })] }).preliminar).toBe(true);
   });
   it("hoja del cliente: cabeceras del formato Quedely, valores finales, total = fórmula SUM con resultado, banner preliminar y nota de IVA sin asumir", async () => {
     const d = D([L({ viaje: "V1", kmOrigen: 625 , montoFinal: "5856.25", montoCalculado: "5856.25" }), L({ viaje: "V2", fecha: "2026-12-09", kmOrigen: 85, montoFinal: "1320.00", montoCalculado: "796.45", ajustada: true, modo: "TARIFA_FIJA" })]);
@@ -106,7 +109,7 @@ describe("exportacion-excel (constructor puro, lectura de vuelta con exceljs)", 
   });
   it("ningún documento contiene costos operativos, márgenes ni rentabilidad; reporte aprobado sin pendientes no lleva banner; vacío no lanza", async () => {
     for (const aud of ["CLIENTE", "INTERNO"] as const) {
-      const { buffer } = await construirLibro(D([L({ viaje: "A" })], { audiencia: aud, estado: "APROBADO" }), PRESETS.GENERICO);
+      const { buffer } = await construirLibro(D([L({ viaje: "A" })], { audiencia: aud, estado: "APROBADO", aprobacionVerificada: true }), PRESETS.GENERICO);
       const wb = await leer(buffer); const todo = wb.worksheets.map(texto).join("\n");
       expect(todo).not.toMatch(/margen|rentabilidad|costo operativo|utilidad|ganancia/i); expect(todo).not.toMatch(/PRELIMINAR/);
     }

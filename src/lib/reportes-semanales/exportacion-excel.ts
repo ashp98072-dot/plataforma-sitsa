@@ -16,6 +16,8 @@ export type LineaExport = {
 export type DatosExport = {
   numero: string | null; estado: string; periodoDesde: string; periodoHasta: string; empresa: string; entidad: string | null; cliente: { nombre: string; nit: string | null; direccion: string | null };
   ivaTratamiento: "INCLUIDO" | "AGREGADO" | "POR_LINEA"; lineas: LineaExport[]; generadoEn: string; huellaDatos: string; codigo: string; audiencia: "CLIENTE" | "INTERNO"; formato: string; versionReporte: number;
+  /** REP-SEM-09: el reporte está APROBADO y su huella e integridad se verificaron (recalculadas ahora contra lo aprobado). Ausente o false ⇒ sigue PRELIMINAR (falla cerrada). */
+  aprobacionVerificada?: boolean;
 };
 export type ResumenExport = { total: string; km: number; incluidas: number; pendientes: number; sinMoneda: number; ajustadas: number; cortesias: number; desfasadas: number; preliminar: boolean; motivosPreliminar: string[]; totalCalculado: string };
 
@@ -27,13 +29,14 @@ const fmtFecha = (f: string) => `${f.slice(8, 10)}/${f.slice(5, 7)}/${f.slice(0,
 const ESTADO_TXT: Record<string, string> = { TARIFADA: "Tarifada", SIN_TARIFA: "Sin tarifa", SIN_KM: "Sin kilómetros", AMBIGUA: "Tarifa ambigua", MONEDA_NO_DETERMINADA: "Moneda no determinada", MONEDA_NO_SOPORTADA: "Moneda no soportada", MONTO_CERO: "Monto en cero", ENTRADA_INVALIDA: "Entrada no válida", SIN_CALCULAR: "Sin calcular" };
 
 /** Resumen y totales: se calculan en centavos enteros (sin errores de coma flotante) SOLO con las líneas incluidas. */
-export function resumir(d: Pick<DatosExport, "lineas" | "estado">): ResumenExport {
+export function resumir(d: Pick<DatosExport, "lineas" | "estado" | "aprobacionVerificada">): ResumenExport {
   const inc = d.lineas.filter((l) => l.incluida);
   const pendientes = d.lineas.filter((l) => !l.incluida && l.motivoExclusion !== "MONEDA_NO_DETERMINADA").length;
   const sinMoneda = d.lineas.filter((l) => l.motivoExclusion === "MONEDA_NO_DETERMINADA").length;
   const desfasadas = d.lineas.filter((l) => l.desfase.length > 0).length;
   const motivos: string[] = [];
   if (d.estado !== "APROBADO") motivos.push("El reporte aún no está aprobado.");
+  else if (d.aprobacionVerificada !== true) motivos.push("La huella o la integridad de la aprobación no pudo verificarse.");
   if (pendientes > 0) motivos.push(`${pendientes} viaje(s) con importe pendiente: no incluidos en el total.`);
   if (sinMoneda > 0) motivos.push(`${sinMoneda} viaje(s) con moneda no determinada: no incluidos en el total.`);
   if (desfasadas > 0) motivos.push(`${desfasadas} viaje(s) con información desfasada respecto al catálogo o a los datos del viaje.`);

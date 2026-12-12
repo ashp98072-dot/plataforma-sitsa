@@ -1,3 +1,4 @@
+import { fiscalPruebas } from "./fiscal-pruebas";
 import { createHash } from "node:crypto";
 import { join } from "node:path";
 import ExcelJS from "exceljs";
@@ -44,7 +45,7 @@ describe.skipIf(!habilitado)("F5 — exportaciones Excel (MariaDB sintética)", 
     const ruta = async (codigo: string) => Number((await admin.query("INSERT INTO tms_cliente_rutas(empresa_id,cliente_id,codigo) VALUES (?,?,?)", [E, C, codigo]) as unknown as [{ insertId: number }])[0].insertId);
     const R = await ruta("RUTA-A"), R2 = await ruta("RUTA-B");
     const q = async (s: string, p: unknown[] = []) => (await admin.query<RowDataPacket[]>(s, p))[0];
-    const act: ActorTarifas = { usuarioId: U, empresaId: E, entidadIds: [EN] };
+    const act: ActorTarifas = { usuarioId: U, empresaId: E, entidadIds: [EN], fiscal: fiscalPruebas(EN) };
     let n = 0; const clave = (k = "e") => `${k}-${String(++n).padStart(6, "0")}-${Math.random().toString(36).slice(2, 8)}`;
     const reporte = async () => Number(await fx.reporte({ empresa: E, cliente: C, plantilla: PL, entidad: EN, usuario: U } as never));
     const linea = async (rep: number, o: { fecha?: string; ruta?: string | null; km?: number | null; tamano?: string | null; moneda?: string | null } = {}) => {
@@ -130,8 +131,8 @@ describe.skipIf(!habilitado)("F5 — exportaciones Excel (MariaDB sintética)", 
   it("aislamiento: otra entidad, otra empresa, entidad sin autorizar sobre TODO el catálogo del cliente y reporte inexistente ⇒ NO_ENCONTRADO sin generar archivo ni traza", async () => {
     const p = await preparar(); const { rep } = await escenario(p);
     const antes = Number((await p.q("SELECT COUNT(*) n FROM rep_exportaciones"))[0].n);
-    mal(await exp(p, rep, "CLIENTE", { ...p.act, entidadIds: [p.EN2] }), "NO_ENCONTRADO");
-    mal(await exp(p, rep, "CLIENTE", { ...p.act, entidadIds: [] }), "NO_ENCONTRADO");
+    mal(await exp(p, rep, "CLIENTE", { ...p.act, entidadIds: [p.EN2], fiscal: fiscalPruebas(p.EN2) }), "NO_ENCONTRADO");
+    mal(await exp(p, rep, "CLIENTE", { ...p.act, entidadIds: [], fiscal: fiscalPruebas(0) }), "NO_ENCONTRADO");
     mal(await exp(p, rep, "CLIENTE", { ...p.act, empresaId: p.E + 999 }), "NO_ENCONTRADO");
     mal(await exp(p, rep + 12345), "NO_ENCONTRADO");
     mal(await exportarReporte(p.pool, p.act, rep, { audiencia: "X" as never }), "VALIDACION");
@@ -155,7 +156,7 @@ describe.skipIf(!habilitado)("F5 — exportaciones Excel (MariaDB sintética)", 
     expect(fila).toMatchObject({ reporte_id: rep, audiencia: "INTERNO", usuario_id: p.U, incluidas: 2, pendientes: 1, preliminar: 1, version_reporte: r.exportacion.versionReporte, bytes: r.buffer.length });
     expect(String(fila.total)).toBe("4563.95"); expect(fila.huella_archivo).toBe(createHash("sha256").update(r.buffer).digest("hex")); expect(fila.huella_archivo).toBe(r.exportacion.huellaArchivo);
     const h = ok(await historialExportaciones(p.pool, p.act, rep)); expect(h.exportaciones[0]).toMatchObject({ codigo: r.exportacion.codigo, audiencia: "INTERNO", total: "4563.95", usuarioId: p.U });
-    mal(await historialExportaciones(p.pool, { ...p.act, entidadIds: [p.EN2] }, rep), "NO_ENCONTRADO");
+    mal(await historialExportaciones(p.pool, { ...p.act, entidadIds: [p.EN2], fiscal: fiscalPruebas(p.EN2) }, rep), "NO_ENCONTRADO");
     const tandas = await Promise.all(Array.from({ length: 8 }, (_, i) => exp(p, rep, i % 2 ? "CLIENTE" : "INTERNO")));
     for (const t of tandas) ok(t);
     expect(new Set(tandas.map((t) => (t as { resultado: { exportacion: { codigo: string } } }).resultado.exportacion.codigo)).size).toBe(8);
@@ -177,7 +178,7 @@ describe.skipIf(!habilitado)("F5 — exportaciones Excel (MariaDB sintética)", 
   it("configuración por cliente: el preset se aplica al exportar; cambiar columnas deja historial con motivo y usuario; huella desactualizada ⇒ CONFLICTO_CONFIG; configuración con claves de costos/márgenes ⇒ VALIDACION sin cambios; otra entidad ⇒ NO_ENCONTRADO", async () => {
     const p = await preparar(); const { rep } = await escenario(p);
     const lista = ok(await listarPlantillasCliente(p.pool, p.act, p.C)).plantillas; expect(lista).toHaveLength(1); expect(lista[0]).toMatchObject({ origen: "PRESET", formato: "GENERICO" });
-    mal(await listarPlantillasCliente(p.pool, { ...p.act, entidadIds: [p.EN2] }, p.C), "NO_ENCONTRADO");
+    mal(await listarPlantillasCliente(p.pool, { ...p.act, entidadIds: [p.EN2], fiscal: fiscalPruebas(p.EN2) }, p.C), "NO_ENCONTRADO");
     const nuevo = ok(await configurarPlantilla(p.pool, p.act, p.PL, { formato: "QUEDELY", motivo: "formato original de Quedely", huellaEsperada: lista[0].huella })).plantilla;
     expect(nuevo).toMatchObject({ formato: "QUEDELY", origen: "GUARDADA" });
     expect(await p.q("SELECT formato_nuevo, motivo, usuario_id FROM rep_plantilla_exportacion_historial WHERE plantilla_id = ?", [p.PL])).toEqual([{ formato_nuevo: "QUEDELY", motivo: "formato original de Quedely", usuario_id: p.U }]);
@@ -187,7 +188,7 @@ describe.skipIf(!habilitado)("F5 — exportaciones Excel (MariaDB sintética)", 
     mal(await configurarPlantilla(p.pool, p.act, p.PL, { formato: "QUEDELY", config: dañada, motivo: "intento con margen", huellaEsperada: nuevo.huella }), "VALIDACION");
     mal(await configurarPlantilla(p.pool, p.act, p.PL, { formato: "QUEDELY", motivo: "x", huellaEsperada: nuevo.huella }), "VALIDACION");
     mal(await configurarPlantilla(p.pool, p.act, p.PL, { formato: "OTRO", motivo: "formato inexistente", huellaEsperada: nuevo.huella }), "VALIDACION");
-    mal(await configurarPlantilla(p.pool, { ...p.act, entidadIds: [p.EN2] }, p.PL, { formato: "ULTRUS", motivo: "otra entidad intenta", huellaEsperada: nuevo.huella }), "NO_ENCONTRADO");
+    mal(await configurarPlantilla(p.pool, { ...p.act, entidadIds: [p.EN2], fiscal: fiscalPruebas(p.EN2) }, p.PL, { formato: "ULTRUS", motivo: "otra entidad intenta", huellaEsperada: nuevo.huella }), "NO_ENCONTRADO");
     mal(await configurarPlantilla(p.pool, p.act, p.PL + 999, { formato: "ULTRUS", motivo: "plantilla inexistente", huellaEsperada: nuevo.huella }), "NO_ENCONTRADO");
     expect(Number((await p.q("SELECT COUNT(*) n FROM rep_plantilla_exportacion_historial"))[0].n)).toBe(1);
     // concurrencia: dos cambios con la misma huella ⇒ uno gana, el otro CONFLICTO_CONFIG

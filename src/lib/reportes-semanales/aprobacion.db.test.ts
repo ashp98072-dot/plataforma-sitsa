@@ -1,7 +1,9 @@
+import { fiscalPruebas } from "./fiscal-pruebas";
+import { rechazosDeAtribucion } from "./protocolo-viajes";
 import { join } from "node:path";
 import mysql, { type Pool, type RowDataPacket } from "mysql2/promise";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { autorizarAjustes, configurarPolitica, crearReemplazo, estadoRevision, obtenerPolitica, operarReporte, type ActorAprob, type Operacion } from "./aprobacion";
+import { aprobacionVerificada, autorizarAjustes, configurarPolitica, crearReemplazo, estadoRevision, obtenerPolitica, operarReporte, type ActorAprob, type Operacion } from "./aprobacion";
 import { huellaContenido, type ContenidoCongelado } from "./aprobacion-huella";
 import { calcularReporte, corregirLinea } from "./economia";
 import { crearProveedorFiscalMemoria, proveedorFiscalBloqueado, proveedorFiscalSinteticoBd, type ProveedorFiscalTx } from "./fiscal-tx";
@@ -48,8 +50,8 @@ describe.skipIf(!habilitado)("F6 — revisión y aprobación (MariaDB sintética
       for (const u of [U, V, W, X]) await admin.query("INSERT INTO rep_lab_fiscal_autorizacion(empresa_id,entidad_id,usuario_id,vigente) VALUES (?,?,?,1)", [E, EN, u]);
       await admin.query("INSERT INTO rep_lab_fiscal_entidad(empresa_id,entidad_id,acreditada) VALUES (?,?,1)", [E, EN]);
     }
-    const actor = (usuario: number, permisos: string[] = TODOS, entidades: number[] = [EN], empresa = E): ActorAprob => ({ usuarioId: usuario, empresaId: empresa, entidadIds: entidades, permisos: new Set(permisos) });
-    const actTar: ActorTarifas = { usuarioId: U, empresaId: E, entidadIds: [EN] };
+    const actor = (usuario: number, permisos: string[] = TODOS, entidades: number[] = [EN], empresa = E): ActorAprob => ({ usuarioId: usuario, empresaId: empresa, entidadIds: entidades, fiscal: fiscalPruebas(entidades[0] ?? 0), permisos: new Set(permisos) });
+    const actTar: ActorTarifas = { usuarioId: U, empresaId: E, entidadIds: [EN], fiscal: fiscalPruebas(EN) };
     const tarifa = async (o: { rutaId: number; monto: string; desde?: string }) => { const r = await crearTarifa(pool, actTar, { clienteId: C, rutaId: o.rutaId, tamano: "", modo: "FIJA", monto: o.monto, moneda: "GTQ", vigenteDesde: o.desde ?? "2026-01-01", motivo: "alta de prueba", clave: clave("t") }); expect(r.ok, JSON.stringify(r)).toBe(true); };
     const reporte = async (usuario = U) => Number(await fx.reporte({ empresa: E, cliente: C, plantilla: PL, entidad: EN, usuario } as never));
     const linea = async (rep: number, o: { ruta?: string; moneda?: string | null; atribuir?: number | null; estado?: string } = {}) => {
@@ -71,7 +73,7 @@ describe.skipIf(!habilitado)("F6 — revisión y aprobación (MariaDB sintética
     };
     const version = async (rep: number) => Number((await q("SELECT version_fila v FROM rep_reportes WHERE id = ?", [rep]))[0].v);
     const estado = async (rep: number) => String((await q("SELECT estado e FROM rep_reportes WHERE id = ?", [rep]))[0].e);
-    const calc = async (rep: number, u = U) => ok(await calcularReporte(pool, { usuarioId: u, empresaId: E, entidadIds: [EN] }, rep, { clave: clave("c"), versionEsperada: await version(rep) }));
+    const calc = async (rep: number, u = U) => ok(await calcularReporte(pool, { usuarioId: u, empresaId: E, entidadIds: [EN], fiscal: fiscalPruebas(EN) }, rep, { clave: clave("c"), versionEsperada: await version(rep) }));
     const proveedor: ProveedorFiscalTx = opts.fiscalBd ? proveedorFiscalSinteticoBd : fiscal;
     const op = async (rep: number, o: Operacion, u: number, extra: { motivo?: string; permisos?: string[]; version?: number; clave?: string; fiscalX?: ProveedorFiscalTx } = {}) =>
       operarReporte(pool, actor(u, extra.permisos), extra.fiscalX ?? proveedor, rep, o, { clave: extra.clave ?? clave("o"), versionEsperada: extra.version ?? (await version(rep)), motivo: extra.motivo });
@@ -186,11 +188,11 @@ describe.skipIf(!habilitado)("F6 — revisión y aprobación (MariaDB sintética
     });
     it("el que ajustó importes tampoco aprueba (rol AJUSTO_IMPORTES)", async () => {
       const p = await preparar(); const { rep, a } = await p.listo();
-      ok(await corregirLinea(p.pool, { usuarioId: p.X, empresaId: p.E, entidadIds: [p.EN] }, rep, a.id, { tipo: "AJUSTE_MONTO", valor: "1500.00", motivo: "ajuste por prueba", clave: p.clave("j"), versionEsperada: await p.version(rep) }));
+      ok(await corregirLinea(p.pool, { usuarioId: p.X, empresaId: p.E, entidadIds: [p.EN], fiscal: fiscalPruebas(p.EN) }, rep, a.id, { tipo: "AJUSTE_MONTO", valor: "1500.00", motivo: "ajuste por prueba", clave: p.clave("j"), versionEsperada: await p.version(rep) }));
       ok(await p.op(rep, "ENVIAR", p.W)); mal(await p.op(rep, "APROBAR", p.X), "SEGREGACION_FUNCIONES");
     });
     it("AJUSTES Y CORTESÍAS exigen autorización independiente: sin ella no se aprueba; el autor no puede autorizar los suyos; otro usuario con permiso sí", async () => {
-      const p = await preparar(); const { rep, a, b } = await p.listo(); const actX = { usuarioId: p.X, empresaId: p.E, entidadIds: [p.EN] };
+      const p = await preparar(); const { rep, a, b } = await p.listo(); const actX = { usuarioId: p.X, empresaId: p.E, entidadIds: [p.EN], fiscal: fiscalPruebas(p.EN) };
       ok(await corregirLinea(p.pool, actX, rep, a.id, { tipo: "AJUSTE_MONTO", valor: "1500.00", motivo: "ajuste por prueba", clave: p.clave("j"), versionEsperada: await p.version(rep) }));
       ok(await corregirLinea(p.pool, actX, rep, b.id, { tipo: "CORTESIA", motivo: "cortesía por prueba", clave: p.clave("j"), versionEsperada: await p.version(rep) }));
       ok(await p.op(rep, "ENVIAR", p.W));
@@ -206,7 +208,7 @@ describe.skipIf(!habilitado)("F6 — revisión y aprobación (MariaDB sintética
     });
     it("la autorización de ajustes solo se otorga EN_REVISION", async () => {
       const p = await preparar(); const { rep, a } = await p.listo();
-      ok(await corregirLinea(p.pool, { usuarioId: p.X, empresaId: p.E, entidadIds: [p.EN] }, rep, a.id, { tipo: "AJUSTE_MONTO", valor: "1500.00", motivo: "ajuste por prueba", clave: p.clave("j"), versionEsperada: await p.version(rep) }));
+      ok(await corregirLinea(p.pool, { usuarioId: p.X, empresaId: p.E, entidadIds: [p.EN], fiscal: fiscalPruebas(p.EN) }, rep, a.id, { tipo: "AJUSTE_MONTO", valor: "1500.00", motivo: "ajuste por prueba", clave: p.clave("j"), versionEsperada: await p.version(rep) }));
       const [h] = await p.q("SELECT id FROM rep_linea_eco_historial WHERE linea_id = ?", [a.id]);
       mal(await autorizarAjustes(p.pool, p.actor(p.W), p.proveedor, rep, { historialIds: [Number(h.id)], motivo: "demasiado pronto" }), "TRANSICION_INVALIDA");
     });
@@ -280,7 +282,7 @@ describe.skipIf(!habilitado)("F6 — revisión y aprobación (MariaDB sintética
 
   describe("inmutabilidad", () => {
     const intentos = async (p: P, rep: number, linea: number) => {
-      const act = { usuarioId: p.U, empresaId: p.E, entidadIds: [p.EN] }; const v = await p.version(rep); const k = p.clave("x");
+      const act = { usuarioId: p.U, empresaId: p.E, entidadIds: [p.EN], fiscal: fiscalPruebas(p.EN) }; const v = await p.version(rep); const k = p.clave("x");
       mal(await calcularReporte(p.pool, act, rep, { clave: k, versionEsperada: v }), "ESTADO_NO_EDITABLE");
       mal(await corregirLinea(p.pool, act, rep, linea, { tipo: "AJUSTE_MONTO", valor: "5.00", motivo: "intento de ajuste", clave: p.clave("x"), versionEsperada: v }), "ESTADO_NO_EDITABLE");
       mal(await incorporarViajes(p.pool, act, rep, { planIds: [1], clave: p.clave("x"), versionEsperada: v }), "ESTADO_NO_EDITABLE");
@@ -330,7 +332,7 @@ describe.skipIf(!habilitado)("F6 — revisión y aprobación (MariaDB sintética
       const p = await preparar(); const { rep, a } = await p.listo(); mal(await p.op(rep, "ANULAR", p.U, { motivo: "no" }), "VALIDACION");
       ok(await p.op(rep, "ANULAR", p.U, { motivo: "Se creó por error" })); expect(await p.estado(rep)).toBe("ANULADO");
       expect((await p.q("SELECT vigente, retirada_motivo m FROM rep_reporte_lineas WHERE reporte_id = ?", [rep])).every((l) => Number(l.vigente) === 0 && /Reporte anulado/.test(String(l.m)))).toBe(true);
-      const r2 = await p.reporte(); ok(await incorporarViajes(p.pool, { usuarioId: p.U, empresaId: p.E, entidadIds: [p.EN] }, r2, { planIds: [a.plan], clave: p.clave("i"), versionEsperada: await p.version(r2) }));    // el viaje quedó libre
+      const r2 = await p.reporte(); ok(await incorporarViajes(p.pool, { usuarioId: p.U, empresaId: p.E, entidadIds: [p.EN], fiscal: fiscalPruebas(p.EN) }, r2, { planIds: [a.plan], clave: p.clave("i"), versionEsperada: await p.version(r2) }));    // el viaje quedó libre
       const q = await preparar(); const x = await q.listo(); ok(await q.op(x.rep, "ENVIAR", q.U)); const ap = ok(await q.op(x.rep, "APROBAR", q.V)).resumen;
       ok(await q.op(x.rep, "ANULAR", q.W, { motivo: "Error de tarifa detectado" }));
       const [row] = await q.q("SELECT estado, anulado_por, anulado_motivo, CAST(aprobado_total AS CHAR) t, aprobado_huella h FROM rep_reportes WHERE id = ?", [x.rep]); expect(row).toMatchObject({ estado: "ANULADO", anulado_por: q.W, anulado_motivo: "Error de tarifa detectado", t: "2405.50", h: ap.huella });
@@ -384,7 +386,7 @@ describe.skipIf(!habilitado)("F6 — revisión y aprobación (MariaDB sintética
       mal(await autorizarAjustes(p.pool, act(p.W), p.proveedor, rep, { historialIds: [1], motivo: "entidad ajena" }), "NO_ENCONTRADO");
       mal(await crearReemplazo(p.pool, act(p.U), rep, { clave: p.clave("r") }), "NO_ENCONTRADO");
       // misma base, otra empresa: un actor de otra empresa con la entidad del reporte en su lista no ve el reporte
-      const E2 = Number(await ent.fixtures(p.admin, "real").empresa()); mal(await operarReporte(p.pool, { usuarioId: p.U, empresaId: E2, entidadIds: [p.EN], permisos: new Set(TODOS) }, p.proveedor, rep, "ENVIAR", { clave: p.clave("o"), versionEsperada: 1 }), "NO_ENCONTRADO");
+      const E2 = Number(await ent.fixtures(p.admin, "real").empresa()); mal(await operarReporte(p.pool, { usuarioId: p.U, empresaId: E2, entidadIds: [p.EN], fiscal: fiscalPruebas(p.EN), permisos: new Set(TODOS) }, p.proveedor, rep, "ENVIAR", { clave: p.clave("o"), versionEsperada: 1 }), "NO_ENCONTRADO");
       expect(await p.estado(rep)).toBe("BORRADOR");
     });
     it("DENEGACIÓN POR DEFECTO: con el proveedor fiscal bloqueado (producción) nada se envía ni se aprueba (NO_INTEGRADO)", async () => {
@@ -413,7 +415,14 @@ describe.skipIf(!habilitado)("F6 — revisión y aprobación (MariaDB sintética
     it("INTEGRIDAD: tras aprobar, un cambio de la atribución fiscal del viaje hace que la verificación de integridad DIFIERA de la huella aprobada", async () => {
       const p = await preparar(); const { rep, a } = await p.listo(); ok(await p.op(rep, "ENVIAR", p.U)); ok(await p.op(rep, "APROBAR", p.V));
       expect(ok(await estadoRevision(p.pool, p.actor(p.V), p.proveedor, rep)).revision.aprobacion?.integridad).toBe("COINCIDE");
+      expect(await aprobacionVerificada(p.pool, p.actor(p.V), p.proveedor, rep)).toBe(true);
+      expect(await aprobacionVerificada(p.pool, p.actor(p.V), undefined, rep)).toBe(false);          // sin proveedor: no se puede verificar ⇒ sigue PRELIMINAR
       p.fiscal.atribuir(p.E, a.plan, p.EN2); expect(ok(await estadoRevision(p.pool, p.actor(p.V), p.proveedor, rep)).revision.aprobacion?.integridad).toBe("DIFIERE");
+      expect(await aprobacionVerificada(p.pool, p.actor(p.V), p.proveedor, rep)).toBe(false);          // huella/integridad no coinciden ⇒ PRELIMINAR
+    });
+    it("aprobacionVerificada: un reporte que NO está aprobado nunca se considera verificado", async () => {
+      const p = await preparar(); const { rep } = await p.listo(); expect(await aprobacionVerificada(p.pool, p.actor(p.V), p.proveedor, rep)).toBe(false);
+      ok(await p.op(rep, "ENVIAR", p.U)); expect(await aprobacionVerificada(p.pool, p.actor(p.V), p.proveedor, rep)).toBe(false);
     });
     it("los importes solo se devuelven a quien puede ver tarifas", async () => {
       const p = await preparar(); const { rep } = await p.enRevision();
@@ -440,6 +449,31 @@ describe.skipIf(!habilitado)("F6 — revisión y aprobación (MariaDB sintética
     const [ck] = await p.q("SELECT CHECK_CLAUSE c FROM information_schema.CHECK_CONSTRAINTS WHERE CONSTRAINT_SCHEMA = DATABASE() AND CONSTRAINT_NAME = 'ck_repaju_distinto'");
     expect(String(ck?.c)).toMatch(/autorizado_por.*<>.*autor_id/);
   });
+
+  it("INMUTABILIDAD CONCURRENTE (REP-SEM-09): una modificación DIRECTA de línea, economía o cabecera concurrente con una aprobación no decide con un estado anterior: espera, y al confirmarse la aprobación es rechazada; el reporte aprobado queda intacto", async () => {
+    const esperar = (ms: number) => new Promise((r) => setTimeout(r, ms));
+    const sentencias = [
+      "UPDATE rep_reporte_lineas SET km_final = COALESCE(km_final, 0) + 5 WHERE id = ?",
+      "DELETE FROM rep_reporte_lineas WHERE id = ?",
+      "UPDATE rep_linea_economia SET cortesia = 1 - cortesia WHERE linea_id = ?",
+    ];
+    for (const sql of sentencias) {
+      const p = await preparar(); const rep2 = (await p.enRevision()).rep; const [l2] = await p.q("SELECT id FROM rep_reporte_lineas WHERE reporte_id = ? ORDER BY id LIMIT 1", [rep2]);
+      if (sql.includes("rep_linea_economia")) expect((await p.q("SELECT 1 FROM rep_linea_economia WHERE linea_id = ?", [l2.id])).length, "la línea debe tener economía").toBe(1);
+      const a = await p.pool.getConnection(); const b = await p.pool.getConnection();
+      try {
+        await a.query("START TRANSACTION"); await a.query("SELECT id FROM rep_reportes WHERE id = ? FOR UPDATE", [rep2]);   // «aprobación» en curso: retiene la cabecera
+        await a.query("UPDATE rep_reportes SET estado = 'APROBADO', aprobado_total = '0.00', aprobado_huella = 'h', aprobado_por = ?, aprobado_en = NOW() WHERE id = ?", [p.V, rep2]);
+        await b.query("SET SESSION innodb_lock_wait_timeout = 30"); let fin = false;
+        const directa = b.query(sql.replace(/\?/, String(l2.id))).then(() => { fin = true; return null; }, (e: Error) => { fin = true; return e; });
+        await esperar(900); expect(fin, `debe esperar la aprobación: ${sql}`).toBe(false);
+        await a.query("COMMIT"); const err = await directa;
+        expect(String((err as Error | null)?.message ?? "SIN ERROR"), sql).toMatch(/REP_INMUTABLE/);
+      } finally { a.release(); b.release(); }
+      const [chk] = await p.q("SELECT (SELECT COUNT(*) FROM rep_reporte_lineas WHERE id = ?) n, (SELECT estado FROM rep_reportes WHERE id = ?) e", [l2.id, rep2]);
+      expect(Number(chk.n)).toBe(1); expect(String(chk.e)).toBe("APROBADO");
+    }
+  }, 120_000);
 
   describe("PROTOCOLO COMÚN de bloqueo con Milenium (viajes primero, luego cabecera) — contratos y proveedor SINTÉTICOS", () => {
     const esperar = (ms: number) => new Promise((r) => setTimeout(r, ms));
@@ -481,7 +515,7 @@ describe.skipIf(!habilitado)("F6 — revisión y aprobación (MariaDB sintética
     it("CRUCE con una operación que aún adquiere la cabecera primero (retirar viajes, F3): sin 500, sin estados a medias; el envío congelado coincide siempre con las líneas vigentes", async () => {
       for (let i = 0; i < 4; i++) {
         const p = await preparar({ fiscalBd: true }); const { rep, a } = await p.listo(); const v = await p.version(rep);
-        const act = { usuarioId: p.U, empresaId: p.E, entidadIds: [p.EN] };
+        const act = { usuarioId: p.U, empresaId: p.E, entidadIds: [p.EN], fiscal: fiscalPruebas(p.EN) };
         const [e, r] = await Promise.all([p.op(rep, "ENVIAR", p.U, { version: v }), retirarLineas(p.pool, act, rep, { lineaIds: [a.id], motivo: "retiro concurrente", clave: p.clave("r"), versionEsperada: v })]);
         const vigentes = Number((await p.q("SELECT COUNT(*) n FROM rep_reporte_lineas WHERE reporte_id = ? AND vigente = 1", [rep]))[0].n);
         if (e.ok) {
@@ -500,12 +534,16 @@ describe.skipIf(!habilitado)("F6 — revisión y aprobación (MariaDB sintética
       const rs = await crea([sin, otra]); mal(rs, "VIAJES_NO_ELEGIBLES");
       expect((rs as unknown as { rechazos: { planId: number; codigo: string }[] }).rechazos.map((r) => `${r.planId}:${r.codigo}`).sort()).toEqual([`${otra}:ENTIDAD_INCOMPATIBLE`, `${sin}:ATRIBUCION_PENDIENTE`].sort());
       expect(Number((await p.q("SELECT COUNT(*) n FROM rep_reportes"))[0].n)).toBe(0);
-      mal(await crea([ok1], {}, { ...act, fiscal: proveedorFiscalBloqueado }), "VIAJES_NO_ELEGIBLES");   // deny por defecto
+      mal(await crea([ok1], {}, { ...act, fiscal: proveedorFiscalBloqueado }), "BORRADORES_NO_DISPONIBLES");   // deny por defecto: el estado del módulo no es verificable
+      mal(await crea([ok1], {}, { ...act, fiscal: undefined }), "BORRADORES_NO_DISPONIBLES");   // REP-SEM-09: SIN proveedor fiscal falla cerrada (antes se omitía la atribución)
+      expect(Number((await p.q("SELECT COUNT(*) n FROM rep_reportes"))[0].n)).toBe(0);
+      const conn = await p.pool.getConnection(); try { expect((await rechazosDeAtribucion(conn, undefined, { empresaId: p.E, entidadId: p.EN, planIds: [ok1, sin] })).map((r) => r.codigo)).toEqual(["PROVEEDOR_FISCAL_AUSENTE", "PROVEEDOR_FISCAL_AUSENTE"]); } finally { conn.release(); }
       const c1 = await crea([ok1]); expect(c1.ok, JSON.stringify(c1)).toBe(true);
       const rep = (c1 as unknown as { reporte: { reporteId: number } }).reporte.reporteId; const v = await p.version(rep);
       mal(await incorporarViajes(p.pool, act as never, rep, { planIds: [sin], clave: p.clave("i"), versionEsperada: v }), "VIAJES_NO_ELEGIBLES");
       mal(await incorporarViajes(p.pool, act as never, rep, { planIds: [otra], clave: p.clave("i"), versionEsperada: v }), "VIAJES_NO_ELEGIBLES");
-      mal(await incorporarViajes(p.pool, { ...act, fiscal: proveedorFiscalBloqueado } as never, rep, { planIds: [await p.viaje()], clave: p.clave("i"), versionEsperada: v }), "VIAJES_NO_ELEGIBLES");
+      mal(await incorporarViajes(p.pool, { ...act, fiscal: proveedorFiscalBloqueado } as never, rep, { planIds: [await p.viaje()], clave: p.clave("i"), versionEsperada: v }), "BORRADORES_NO_DISPONIBLES");
+      mal(await incorporarViajes(p.pool, { ...act, fiscal: undefined } as never, rep, { planIds: [await p.viaje()], clave: p.clave("i"), versionEsperada: v }), "BORRADORES_NO_DISPONIBLES");
       const buenos = [await p.viaje(), await p.viaje()];
       const inc = await incorporarViajes(p.pool, act as never, rep, { planIds: buenos, clave: p.clave("i"), versionEsperada: v }); expect(inc.ok, JSON.stringify(inc)).toBe(true);
       expect(Number((await p.q("SELECT COUNT(*) n FROM rep_reporte_lineas WHERE reporte_id = ? AND vigente = 1", [rep]))[0].n)).toBe(3);
@@ -544,7 +582,7 @@ describe.skipIf(!habilitado)("F6 — revisión y aprobación (MariaDB sintética
 
     it("ORDEN en RETIRAR, EDITAR PERÍODO y ECONOMÍA: esperan el bloqueo del viaje con la cabecera libre", async () => {
       const p = await preparar({ fiscalBd: true }); await p.tarifa({ rutaId: p.R, monto: "10.00" }); const rep = await p.reporte(); const a = await p.linea(rep, { ruta: "RUTA-A" }); await p.linea(rep, { ruta: "RUTA-B" });
-      const act = { usuarioId: p.U, empresaId: p.E, entidadIds: [p.EN] };
+      const act = { usuarioId: p.U, empresaId: p.E, entidadIds: [p.EN], fiscal: fiscalPruebas(p.EN) };
       const casos: [string, () => Promise<unknown>][] = [
         ["período", async () => editarPeriodo(p.pool, act, rep, { periodoDesde: "2026-12-07", periodoHasta: "2026-12-14", motivo: "cambio con viaje bloqueado", clave: p.clave("e"), versionEsperada: await p.version(rep) })],
         ["economía", async () => calcularReporte(p.pool, act, rep, { clave: p.clave("k"), versionEsperada: await p.version(rep) })],

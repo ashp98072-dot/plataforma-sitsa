@@ -1,3 +1,4 @@
+import { fiscalPruebas } from "./fiscal-pruebas";
 import { join } from "node:path";
 import mysql, { type Pool, type RowDataPacket } from "mysql2/promise";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
@@ -41,7 +42,7 @@ describe.skipIf(!habilitado)("F4c — economía de las líneas (MariaDB sintéti
     const ruta = async (codigo: string) => Number((await admin.query("INSERT INTO tms_cliente_rutas(empresa_id,cliente_id,codigo) VALUES (?,?,?)", [E, C, codigo]) as unknown as [{ insertId: number }])[0].insertId);
     const R = await ruta("RUTA-A"), R2 = await ruta("RUTA-B");
     const q = async (s: string, p: unknown[] = []) => (await admin.query<RowDataPacket[]>(s, p))[0];
-    const act: ActorTarifas = { usuarioId: U, empresaId: E, entidadIds: [EN] };
+    const act: ActorTarifas = { usuarioId: U, empresaId: E, entidadIds: [EN], fiscal: fiscalPruebas(EN) };
     let n = 0; const clave = (k = "e") => `${k}-${String(++n).padStart(6, "0")}-${Math.random().toString(36).slice(2, 8)}`;
     const reporte = async () => Number(await fx.reporte({ empresa: E, cliente: C, plantilla: PL, entidad: EN, usuario: U } as never));
     const linea = async (rep: number, o: { fecha?: string; ruta?: string | null; km?: number | null; tamano?: string | null; moneda?: string | null } = {}) => {
@@ -265,7 +266,7 @@ describe.skipIf(!habilitado)("F4c — economía de las líneas (MariaDB sintéti
     ok(await calc(p, rep, await p.version(rep)));
     const v = await p.version(rep);
     const antes = [await cuenta(p, "rep_linea_calculos"), await cuenta(p, "rep_linea_eco_historial"), await cuenta(p, "rep_eco_operaciones")];
-    const otraEntidad: ActorTarifas = { ...p.act, entidadIds: [p.EN2] }, sinEntidad: ActorTarifas = { ...p.act, entidadIds: [] }, otraEmpresa: ActorTarifas = { ...p.act, empresaId: p.E + 999 };
+    const otraEntidad: ActorTarifas = { ...p.act, entidadIds: [p.EN2], fiscal: fiscalPruebas(p.EN2) }, sinEntidad: ActorTarifas = { ...p.act, entidadIds: [], fiscal: fiscalPruebas(0) }, otraEmpresa: ActorTarifas = { ...p.act, empresaId: p.E + 999 };
     for (const a of [otraEntidad, sinEntidad, otraEmpresa]) {
       mal(await calcularReporte(p.pool, a, rep, { clave: p.clave(), versionEsperada: v }), "NO_ENCONTRADO");
       mal(await corregirLinea(p.pool, a, rep, l.id, { tipo: "CORTESIA", motivo: "intruso", clave: p.clave(), versionEsperada: v }), "NO_ENCONTRADO");
@@ -276,7 +277,7 @@ describe.skipIf(!habilitado)("F4c — economía de las líneas (MariaDB sintéti
     await p.fx.plantillaEntidad(p.E as never, (await p.fx.plantilla(p.E as never, p.C as never)) as never, p.EN2 as never);
     mal(await obtenerEconomia(p.pool, p.act, rep), "NO_ENCONTRADO");
     mal(await calc(p, rep, v), "NO_ENCONTRADO");
-    ok(await obtenerEconomia(p.pool, { ...p.act, entidadIds: [p.EN, p.EN2] }, rep));
+    ok(await obtenerEconomia(p.pool, { ...p.act, entidadIds: [p.EN, p.EN2], fiscal: fiscalPruebas(p.EN) }, rep));
     expect([await cuenta(p, "rep_linea_calculos"), await cuenta(p, "rep_linea_eco_historial"), await cuenta(p, "rep_eco_operaciones")]).toEqual(antes);
   }, 180_000);
 

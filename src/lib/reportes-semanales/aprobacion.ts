@@ -5,9 +5,9 @@ import { totalesReporte } from "./calculo";
 import { esDuplicado, transaccion, type PoolInfra } from "./infra-servicio";
 import { PERFIL_APROBACION, sondearModelo, sondearPerfil } from "./modelo-requerido";
 import { clienteAutorizado } from "./tarifas";
-import { bloquearViajes, planesVigentesDeReporte, ReintentoProtocolo } from "./protocolo-viajes";
+import { candidatosDeReporte, viaFiscal, motivoEstadoModulo, bloquearViajes, planesVigentesDeReporte, ReintentoProtocolo } from "./protocolo-viajes";
 import { viajesPorIds } from "./viajes-consulta";
-import type { ProveedorFiscalTx } from "./fiscal-tx";
+import type { AccionPuerto, ProveedorFiscalTx } from "./fiscal-tx";
 import {
   ajustesSinAutorizar, canonico, evaluarImpedimentos, evaluarSegregacion, huellaContenido, huellaSolicitud, POLITICA_PROPUESTA, VERSION_HUELLA,
   type ContenidoCongelado, type Impedimento, type LineaCongelada, type LineaEvaluable, type PoliticaAprobacion, type RolPreparacion,
@@ -158,7 +158,7 @@ async function registrar(c: PoolConnection, a: ActorAprob, cab: { id: number; es
  * Nunca se adquiere la cabecera antes que un viaje. Este paso es el punto de enchufe del helper transaccional definitivo de Codex (autorizarViajeFiscalTx); aquí solo se bloquea y se consulta
  * por el puerto `ProveedorFiscalTx`, sin duplicar su validación fiscal.
  */
-async function adquirirEnOrdenComun(c: PoolConnection, a: ActorAprob, fiscal: ProveedorFiscalTx, reporteId: number, permisosDe: (estado: string) => string[], mensajePermiso: string):
+async function adquirirEnOrdenComun(c: PoolConnection, a: ActorAprob, fiscal: ProveedorFiscalTx, reporteId: number, accionFiscal: AccionPuerto, permisosDe: (estado: string) => string[], mensajePermiso: string):
   Promise<{ fallo: FalloApr } | { cab: Awaited<ReturnType<typeof cargarParaModificar>> extends infer R ? R extends { cab: infer C } ? C : never : never; planIds: number[] }> {
   const NO_ENC = { fallo: fallo("NO_ENCONTRADO", "Reporte no encontrado.") };
   const [cand] = await c.query<RowDataPacket[]>("SELECT entidad_id, estado, cliente_tms_id FROM rep_reportes WHERE empresa_id = ? AND id = ?", [a.empresaId, reporteId]);
@@ -167,7 +167,8 @@ async function adquirirEnOrdenComun(c: PoolConnection, a: ActorAprob, fiscal: Pr
   if (!(await clienteAutorizado(c, alcance(a), Number(cand[0].cliente_tms_id)))) return NO_ENC;
   if (permisosDe(estadoCand).some((p) => !a.permisos.has(p))) return { fallo: fallo("SIN_PERMISO_ACCION", mensajePermiso) };
   if (!fiscal.integrado) return { fallo: fallo("NO_INTEGRADO", "La autorización fiscal de Reportes semanales aún no está integrada en este entorno.") };
-  if (!(await fiscal.autorizadoTx(c, a.empresaId, entidadCand, a.usuarioId))) return { fallo: fallo("AUTORIZACION_FISCAL_DENEGADA", "No cuentas con autorización fiscal vigente para la entidad de este reporte.") };
+  if (!(await fiscal.autorizadoTx(c, a.empresaId, entidadCand, a.usuarioId, accionFiscal))) return { fallo: fallo("AUTORIZACION_FISCAL_DENEGADA", "No cuentas con autorización fiscal vigente para la entidad de este reporte.") };
+  { const em = await motivoEstadoModulo(c, fiscal, a.empresaId); if (em) return { fallo: fallo("NO_INTEGRADO", em) }; }   // estado del módulo: tras la autorización viva, antes de los viajes
   const planes = () => planesVigentesDeReporte(c, a.empresaId, reporteId);
   const candidatos = await planes();
   await bloquearViajes(c, a.empresaId, candidatos);
@@ -190,10 +191,11 @@ export async function operarReporte(pool: PoolInfra, a: ActorAprob, fiscal: Prov
 
   for (let intento = 0; ; intento++) {
     try {
-      return await transaccion<ResultadoApr<{ resumen: ResumenOperacion }>>(pool, () => NO_DISP(), async (c) => {
+      return await viaFiscal<ResultadoApr<{ resumen: ResumenOperacion }>>(pool, { ...a, fiscal }, { accion: op === "ENVIAR" ? "gestion" : "aprobacion", viajes: () => candidatosDeReporte(pool, a.empresaId, reporteId), reporteId },
+        (cuerpo) => transaccion<ResultadoApr<{ resumen: ResumenOperacion }>>(pool, () => NO_DISP(), cuerpo), { noDisp: () => NO_DISP(), sondeo: (c0) => sondear(c0), denegado: () => fallo("AUTORIZACION_FISCAL_DENEGADA", "No cuentas con autorización fiscal vigente para la entidad de este reporte.") }, async (c) => {
         const nd = await sondear(c); if (nd) return nd;
         if (a.entidadIds.length === 0) return fallo("NO_ENCONTRADO", "Reporte no encontrado.");
-        const ad = await adquirirEnOrdenComun(c, a, fiscal, reporteId, (estado) => permisosRequeridos(op, estado), "No tienes el permiso expreso para esta operación sobre la entidad fiscal de este reporte.");
+        const ad = await adquirirEnOrdenComun(c, a, fiscal, reporteId, op === "ENVIAR" ? "gestion" : "aprobacion", (estado) => permisosRequeridos(op, estado), "No tienes el permiso expreso para esta operación sobre la entidad fiscal de este reporte.");
         if ("fallo" in ad) return ad.fallo;
         const cab = ad.cab;
         if (cab.entidadId === null) return fallo("NO_ENCONTRADO", "Reporte no encontrado.");
@@ -269,10 +271,11 @@ export async function autorizarAjustes(pool: PoolInfra, a: ActorAprob, fiscal: P
   if (!motivoOk(e.motivo)) return fallo("VALIDACION", "El motivo es obligatorio (mínimo 5 caracteres).");
   const ids = [...new Set(e.historialIds)].sort((x, y) => x - y);
   for (let intento = 0; ; intento++) try {
-    return await transaccion<ResultadoApr<{ autorizados: number; repetidos: number }>>(pool, () => NO_DISP(), async (c) => {
+    return await viaFiscal<ResultadoApr<{ autorizados: number; repetidos: number }>>(pool, { ...a, fiscal }, { accion: "aprobacion", viajes: () => candidatosDeReporte(pool, a.empresaId, reporteId), reporteId },
+      (cuerpo) => transaccion<ResultadoApr<{ autorizados: number; repetidos: number }>>(pool, () => NO_DISP(), cuerpo), { noDisp: () => NO_DISP(), sondeo: (c0) => sondear(c0), denegado: () => fallo("AUTORIZACION_FISCAL_DENEGADA", "No cuentas con autorización fiscal vigente para la entidad de este reporte.") }, async (c) => {
       const nd = await sondear(c); if (nd) return nd;
       if (a.entidadIds.length === 0) return fallo("NO_ENCONTRADO", "Reporte no encontrado.");
-      const ad = await adquirirEnOrdenComun(c, a, fiscal, reporteId, () => ["autorizar_ajustes", "ver_tarifas"], "No tienes el permiso expreso para autorizar ajustes sobre la entidad fiscal de este reporte.");
+      const ad = await adquirirEnOrdenComun(c, a, fiscal, reporteId, "aprobacion", () => ["autorizar_ajustes", "ver_tarifas"], "No tienes el permiso expreso para autorizar ajustes sobre la entidad fiscal de este reporte.");
       if ("fallo" in ad) return ad.fallo;
       const cab = ad.cab;
       if (cab.estado !== "EN_REVISION") return fallo("TRANSICION_INVALIDA", "Los ajustes se autorizan mientras el reporte está en revisión.");
@@ -308,6 +311,15 @@ export type EstadoRevision = {
   reemplazaA: number | null; reemplazadoPor: number | null; operaciones: OperacionRegistrada[];
 };
 const fmt = "'%Y-%m-%d %H:%i:%s'";
+
+/** REP-SEM-09: ¿el reporte está APROBADO y el contenido, la atribución fiscal y la configuración actuales COINCIDEN con la huella aprobada? Cualquier duda ⇒ false (nunca se quita el aviso PRELIMINAR por defecto). */
+export async function aprobacionVerificada(pool: PoolInfra, a: Actor, fiscal: ProveedorFiscalTx | undefined, reporteId: number): Promise<boolean> {
+  if (!fiscal) return false;
+  try {
+    const r = await estadoRevision(pool, { ...a, permisos: new Set<string>() }, fiscal, reporteId);
+    return r.ok && r.revision.estado === "APROBADO" && r.revision.aprobacion?.integridad === "COINCIDE";
+  } catch { return false; }
+}
 
 /** Vista previa y trazabilidad de la revisión. Verifica con la MISMA lógica que enviar/aprobar (sin escribir). Los importes (total) solo se devuelven si el actor tiene `ver_tarifas`. */
 export async function estadoRevision(pool: PoolInfra, a: ActorAprob, fiscal: ProveedorFiscalTx, reporteId: number): Promise<ResultadoApr<{ revision: EstadoRevision }>> {

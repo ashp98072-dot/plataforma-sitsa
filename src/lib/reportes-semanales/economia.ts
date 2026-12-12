@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import type { PoolConnection, ResultSetHeader, RowDataPacket } from "mysql2/promise";
 import { calcularLineaAuto, clasificarDiferencia, totalesReporte, type ResultadoCalculo, type TarifaCandidata } from "./calculo";
-import { bloquearViajes, planesVigentesDeReporte, ReintentoProtocolo, revalidarConjunto } from "./protocolo-viajes";
+import { candidatosDeReporte, viaFiscal, motivoEstadoModulo, bloquearViajes, planesVigentesDeReporte, ReintentoProtocolo, revalidarConjunto } from "./protocolo-viajes";
 import { cargarParaModificar, subeVersion, verificaEditable, type Actor, type Cabecera } from "./borradores";
 import { esDuplicado, lectura, transaccion, type PoolInfra } from "./infra-servicio";
 import { clasificarMoneda } from "./moneda";
@@ -117,9 +117,10 @@ async function operar<T extends Cuerpo>(pool: PoolInfra, a: ActorEco, reporteId:
   fn: (c: PoolConnection, cab: Cabecera) => Promise<ResultadoEco<Omit<T, "reporteId" | "version">>>): Promise<ResultadoEco<T & { repetido: boolean }>> {
   for (let intento = 0; ; intento++) {
     try {
-      return await transaccion<ResultadoEco<T & { repetido: boolean }>>(pool, () => NO_DISP(), async (c) => {
+      return await viaFiscal<ResultadoEco<T & { repetido: boolean }>>(pool, a, { accion: "gestion", viajes: () => candidatosDeReporte(pool, a.empresaId, reporteId), reporteId }, (cuerpo) => transaccion<ResultadoEco<T & { repetido: boolean }>>(pool, () => NO_DISP(), cuerpo), { noDisp: () => NO_DISP(), sondeo: (c0) => sondear(c0) }, async (c) => {
         const nd = await sondear(c); if (nd) return nd;
         if (a.entidadIds.length === 0) return fallo("NO_ENCONTRADO", "Reporte no encontrado.");
+        { const em = await motivoEstadoModulo(c, a.fiscal, a.empresaId); if (em) return NO_DISP([em]); }
         const candidatos = await planesVigentesDeReporte(c, a.empresaId, reporteId);   // protocolo común: viajes antes que la cabecera
         await bloquearViajes(c, a.empresaId, candidatos);
         const cur = await cargarParaModificar(c, a, reporteId); if ("error" in cur) return deBorradores(cur.error);

@@ -1,5 +1,5 @@
 import type { ProveedorFiscalTx } from "./fiscal-tx";
-import { bloquearViajes, planesVigentesDeReporte, ReintentoProtocolo, rechazosDeAtribucion, revalidarConjunto } from "./protocolo-viajes";
+import { candidatosDeReporte, viaFiscal, motivoEstadoModulo, bloquearViajes, planesVigentesDeReporte, ReintentoProtocolo, rechazosDeAtribucion, revalidarConjunto } from "./protocolo-viajes";
 import { createHash } from "node:crypto";
 import type { Pool, PoolConnection, ResultSetHeader, RowDataPacket } from "mysql2/promise";
 import { aplicarLimitesSesion, restablecerLimitesSesion } from "@/lib/db-limites";
@@ -206,12 +206,14 @@ export async function crearBorrador(pool: PoolBorradores, a: Actor, e: EntradaCr
   if (e.reemplazaReporteId !== undefined && !entero(e.reemplazaReporteId)) return fallo("VALIDACION", "Reporte a reemplazar no válido.");
   const h = huella({ c: e.clienteId, n: e.entidadId, d: e.periodoDesde, h: e.periodoHasta, p: ids, ...(e.reemplazaReporteId !== undefined ? { x: e.reemplazaReporteId } : {}) });
 
-  const intentar = () => transaccion(pool, async (c): Promise<Resultado<{ reporte: ResumenCreado }>> => {
+  const intentar = () => viaFiscal<Resultado<{ reporte: ResumenCreado }>>(pool, a, { accion: "gestion", viajes: ids }, (cuerpo) => transaccion(pool, cuerpo), { noDisp: () => NO_DISPONIBLE(), sondeo: async (c0) => { const m = await sondearModelo(c0); return m.completo ? null : NO_DISPONIBLE(m.faltantes); } }, async (c): Promise<Resultado<{ reporte: ResumenCreado }>> => {
     { const m = await sondearModelo(c); if (!m.completo) return NO_DISPONIBLE(m.faltantes); }
     // Idempotencia: la clave ya usada devuelve el MISMO reporte (si es el mismo contenido) sin tocar nada.
     const previo = await porClave(c, a.empresaId, e.clave);
     if (previo) return replay(c, a, previo, h);
 
+    { const em = await motivoEstadoModulo(c, a.fiscal, a.empresaId); if (em) return fallo("BORRADORES_NO_DISPONIBLES", em); }   // estado del módulo antes que viajes
+    if (a.fiscal && !(await a.fiscal.autorizadoTx(c, a.empresaId, e.entidadId, a.usuarioId, "gestion"))) return fallo("NO_AUTORIZADO_ENTIDAD", "No tienes autorización fiscal vigente para gestionar reportes de esa entidad.");   // autorización VIVA sobre la entidad del reporte, bajo el mismo bloqueo
     await bloquearViajes(c, a.empresaId, ids);   // protocolo común: viajes FOR UPDATE (ascendente) antes de cualquier cabecera
     const [cl] = await c.query<RowDataPacket[]>("SELECT id FROM tms_clientes WHERE empresa_id = ? AND id = ?", [a.empresaId, e.clienteId]);
     if (cl.length === 0) return fallo("NO_ENCONTRADO", "Cliente no encontrado.");
@@ -326,8 +328,9 @@ export async function incorporarViajes(pool: PoolBorradores, a: Actor, reporteId
   if (!claveValida(e.clave)) return fallo("VALIDACION", "Clave de idempotencia no válida.");
   if (!motivoValido(e.motivo, false)) return fallo("VALIDACION", "Motivo no válido.");
   const h = huella({ r: reporteId, p: ids });
-  const correr = () => transaccion(pool, async (c): Promise<Resultado<{ resultado: Replay & { agregadas: number } }>> => {
+  const correr = () => viaFiscal<Resultado<{ resultado: Replay & { agregadas: number } }>>(pool, a, { accion: "gestion", viajes: ids, reporteId }, (cuerpo) => transaccion(pool, cuerpo), { noDisp: () => NO_DISPONIBLE(), sondeo: async (c0) => { const m = await sondearModelo(c0); return m.completo ? null : NO_DISPONIBLE(m.faltantes); } }, async (c): Promise<Resultado<{ resultado: Replay & { agregadas: number } }>> => {
     { const m = await sondearModelo(c); if (!m.completo) return NO_DISPONIBLE(m.faltantes); }
+    { const em = await motivoEstadoModulo(c, a.fiscal, a.empresaId); if (em) return fallo("BORRADORES_NO_DISPONIBLES", em); }
     await bloquearViajes(c, a.empresaId, ids);   // protocolo común: los viajes (ids del cliente) se bloquean ANTES que la cabecera
     const cg = await cargarParaModificar(c, a, reporteId);
     if ("error" in cg) return cg.error;
@@ -359,8 +362,9 @@ export async function retirarLineas(pool: PoolBorradores, a: Actor, reporteId: n
   if (!claveValida(e.clave)) return fallo("VALIDACION", "Clave de idempotencia no válida.");
   if (!motivoValido(e.motivo, true)) return fallo("VALIDACION", "El motivo del retiro es obligatorio (mínimo 5 caracteres).");
   const h = huella({ r: reporteId, l: ids, m: e.motivo.trim() });
-  const correr = () => transaccion(pool, async (c): Promise<Resultado<{ resultado: Replay & { retiradas: number } }>> => {
+  const correr = () => viaFiscal<Resultado<{ resultado: Replay & { retiradas: number } }>>(pool, a, { accion: "gestion", viajes: () => candidatosDeReporte(pool, a.empresaId, reporteId, ids), reporteId }, (cuerpo) => transaccion(pool, cuerpo), { noDisp: () => NO_DISPONIBLE(), sondeo: async (c0) => { const m = await sondearModelo(c0); return m.completo ? null : NO_DISPONIBLE(m.faltantes); } }, async (c): Promise<Resultado<{ resultado: Replay & { retiradas: number } }>> => {
     { const m = await sondearModelo(c); if (!m.completo) return NO_DISPONIBLE(m.faltantes); }
+    { const em = await motivoEstadoModulo(c, a.fiscal, a.empresaId); if (em) return fallo("BORRADORES_NO_DISPONIBLES", em); }
     const candidatos = await planesVigentesDeReporte(c, a.empresaId, reporteId, ids);   // candidatos SIN bloqueo
     await bloquearViajes(c, a.empresaId, candidatos);                                   // viajes antes que la cabecera
     const cg = await cargarParaModificar(c, a, reporteId);
@@ -392,8 +396,9 @@ export async function editarPeriodo(pool: PoolBorradores, a: Actor, reporteId: n
   if (!claveValida(e.clave)) return fallo("VALIDACION", "Clave de idempotencia no válida.");
   if (!motivoValido(e.motivo, true)) return fallo("VALIDACION", "El motivo del cambio es obligatorio (mínimo 5 caracteres).");
   const h = huella({ r: reporteId, d: e.periodoDesde, h: e.periodoHasta, m: e.motivo.trim() });
-  const correr = () => transaccion(pool, async (c): Promise<Resultado<{ resultado: Replay }>> => {
+  const correr = () => viaFiscal<Resultado<{ resultado: Replay }>>(pool, a, { accion: "gestion", viajes: () => candidatosDeReporte(pool, a.empresaId, reporteId), reporteId }, (cuerpo) => transaccion(pool, cuerpo), { noDisp: () => NO_DISPONIBLE(), sondeo: async (c0) => { const m = await sondearModelo(c0); return m.completo ? null : NO_DISPONIBLE(m.faltantes); } }, async (c): Promise<Resultado<{ resultado: Replay }>> => {
     { const m = await sondearModelo(c); if (!m.completo) return NO_DISPONIBLE(m.faltantes); }
+    { const em = await motivoEstadoModulo(c, a.fiscal, a.empresaId); if (em) return fallo("BORRADORES_NO_DISPONIBLES", em); }
     const candidatos = await planesVigentesDeReporte(c, a.empresaId, reporteId);
     await bloquearViajes(c, a.empresaId, candidatos);
     const cg = await cargarParaModificar(c, a, reporteId);

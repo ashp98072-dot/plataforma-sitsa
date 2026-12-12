@@ -1,3 +1,4 @@
+import type { ProveedorFiscalTx } from "./fiscal-tx";
 import { createHash } from "node:crypto";
 import type { PoolConnection, ResultSetHeader, RowDataPacket } from "mysql2/promise";
 import { clasificarMoneda } from "./moneda";
@@ -20,7 +21,7 @@ import { PERFIL_ADOPCION, PERFIL_TARIFAS, sondearPerfil, type PerfilModelo } fro
  *  - Idempotencia por (empresa, clave): misma clave + mismo contenido = misma respuesta; otro contenido = 409.
  */
 
-export type ActorTarifas = { usuarioId: number; empresaId: number; entidadIds: readonly number[] };
+export type ActorTarifas = { usuarioId: number; empresaId: number; entidadIds: readonly number[]; /** Puerto fiscal transaccional (protocolo común con Milenium): obligatorio en la práctica para operar; ausente ⇒ falla cerrada. */ fiscal?: ProveedorFiscalTx };
 export type CodigoTarifa =
   | "VALIDACION" | "NO_ENCONTRADO" | "CLAVE_REUTILIZADA" | "TARIFA_TRASLAPE" | "TARIFAS_NO_DISPONIBLES" | "VIGENCIA_NO_ABIERTA" | "VIGENCIA_USADA"
   | "SIN_CAMBIO" | "PREVIA_OBSOLETA" | "ADOPCION_RECHAZADA" | "CONFLICTO_CONCURRENCIA";

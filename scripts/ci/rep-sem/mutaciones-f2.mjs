@@ -41,6 +41,8 @@ const AH = `${L}/aprobacion-huella.ts`;
 const AHT = `${L}/aprobacion-huella.test.ts`;
 const AP = `${L}/aprobacion.ts`;
 const APD = `${L}/aprobacion.db.test.ts`;
+const JM1 = `${L}/integracion-milenium.db.test.ts`;
+const JM = `${L}/integracion-milenium-aprobacion.db.test.ts`;
 const SQL8 = "docs/reportes-semanales/borrador-sql/REP-SEM-08-002-inmutabilidad-triggers.sql";
 const SQL8A = "docs/reportes-semanales/borrador-sql/REP-SEM-08-001-aprobacion-aditivo.sql";
 const XC = `${L}/exportacion-config.ts`;
@@ -292,6 +294,16 @@ const MUTACIONES = [
   { id: "Q48", desc: "protocolo: un viaje de otra entidad fiscal es elegible", archivo: PV, de: "else if (x !== e.entidadId)", a: "else if (false as boolean)", pruebas: [APD] },
   { id: "Q49", desc: "protocolo: crear no valida la atribución fiscal", archivo: BO, de: ", ...(await rechazosDeAtribucion(c, a.fiscal, { empresaId: a.empresaId, entidadId: e.entidadId, planIds: ids }))", a: "", pruebas: [APD] },
   { id: "Q58", desc: "protocolo: incorporar no valida la atribución fiscal", archivo: BO, de: ", ...(cab.entidadId === null ? [{ planId: ids[0], codigo: \"ATRIBUCION_PENDIENTE\", mensaje: \"El reporte no tiene entidad fiscal.\" }] : await rechazosDeAtribucion(c, a.fiscal, { empresaId: a.empresaId, entidadId: cab.entidadId, planIds: ids }))", a: "", pruebas: [APD] },
+  // --- REP-SEM-09: estado del módulo, proveedor fiscal fail-closed, PRELIMINAR, triggers concurrentes, helper compartido ---
+  { id: "R01", desc: "protocolo: sin proveedor fiscal se OMITE la atribución", archivo: `${L}/protocolo-viajes.ts`, de: "  if (!fiscal) return ids.map(", a: "  if (!fiscal) return []; ids.map(", pruebas: [APD] },
+  { id: "R02", desc: "protocolo: sin proveedor fiscal se opera igual (estado del módulo)", archivo: `${L}/protocolo-viajes.ts`, de: 'if (!fiscal) return "No hay proveedor fiscal', a: 'if (!fiscal) return null; if (false) return "No hay proveedor fiscal', pruebas: [APD] },
+  { id: "R03", desc: "protocolo: el estado del módulo no se exige HABILITADO", archivo: `${L}/protocolo-viajes.ts`, de: 'if (estado === "HABILITADO") return null;', a: "return null;", pruebas: [JM1] },
+  { id: "R04", desc: "protocolo: la operación no corre dentro del helper compartido", archivo: `${L}/protocolo-viajes.ts`, de: "if (!conTx) return local(cuerpo);", a: "return local(cuerpo);", pruebas: [JM] },
+  { id: "R05", desc: "aprobación: «verificada» sin comprobar la integridad", archivo: `${L}/aprobacion.ts`, de: 'return r.ok && r.revision.estado === "APROBADO" && r.revision.aprobacion?.integridad === "COINCIDE";', a: "return r.ok;", pruebas: [APD] },
+  { id: "R06", desc: "Excel: un aprobado sin verificar deja de ser PRELIMINAR", archivo: `${L}/exportacion-excel.ts`, de: '  else if (d.aprobacionVerificada !== true) motivos.push("La huella o la integridad de la aprobación no pudo verificarse.");', a: "", pruebas: [`${L}/exportacion.test.ts`] },
+  { id: "R07", desc: "SQL: el trigger de líneas lee el estado sin bloqueo", archivo: SQL8, de: "WHERE empresa_id = OLD.empresa_id AND id = OLD.reporte_id LOCK IN SHARE MODE;\n  IF v IN ('EN_REVISION','APROBADO') THEN", a: "WHERE empresa_id = OLD.empresa_id AND id = OLD.reporte_id;\n  IF v IN ('EN_REVISION','APROBADO') THEN", pruebas: [APD] },
+  { id: "R08", desc: "SQL: el trigger de economía lee el estado sin bloqueo", archivo: SQL8, de: "AND l.id = OLD.linea_id LOCK IN SHARE MODE;\n  IF v IS NOT NULL AND v <> 'BORRADOR' THEN\n    SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'REP_INMUTABLE: la economia de un reporte que no es borrador no se modifica'", a: "AND l.id = OLD.linea_id;\n  IF v IS NOT NULL AND v <> 'BORRADOR' THEN\n    SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'REP_INMUTABLE: la economia de un reporte que no es borrador no se modifica'", pruebas: [APD] },
+  { id: "R09", desc: "borradores: crear sin autorización fiscal viva sobre la entidad", archivo: BO, de: 'if (a.fiscal && !(await a.fiscal.autorizadoTx(c, a.empresaId, e.entidadId, a.usuarioId, "gestion")))', a: "if (false)", pruebas: [JM1] },
 ];
 
 const correr = (pruebas) => spawnSync("npx", ["vitest", "run", ...pruebas, "--no-file-parallelism", "--reporter=dot"], { cwd: RAIZ, encoding: "utf8", timeout: 600_000, env: process.env });

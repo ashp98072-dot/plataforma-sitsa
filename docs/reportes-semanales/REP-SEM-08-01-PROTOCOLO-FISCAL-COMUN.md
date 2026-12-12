@@ -1,51 +1,39 @@
-# REP-SEM-08-01 — Adaptación de Reportes Semanales al protocolo fiscal común (Milenium)
+# REP-SEM-08-01 — Protocolo fiscal común con Milenium: estado vigente (REP-SEM-09)
 
-Referencia (solo lectura): `docs/MIL-CONT-07A/COORDINACION-REPORTES-CHECKPOINT.md` de Milenium en `71ade2ac5eeaa4138f5401d1937bfac7901eabc3`. Ese documento está marcado «desarrollo incompleto; A+B1 NO APROBADO». Este documento **no** implementa otro proveedor fiscal ni duplica `autorizarFiscalB1Tx`, `autorizarViajeFiscalTx` ni `asignarEntidadFiscalViajeTx`: prepara a Reportes para consumirlos con contratos y pruebas **sintéticas**, y conserva la denegación por defecto (`NO_INTEGRADO`).
+Este documento **reemplaza** las versiones anteriores (que describían un diseño previo y operaciones «pendientes de adaptar»). Describe lo que el código hace hoy en la rama de integración `claude/reportes-integracion-milenium`.
 
-## 1. Protocolo y hallazgo
-Orden común acordado en el punto de control: (1) permiso y autorización fiscal vivos en la misma transacción; (2) bloquear **todos los viajes** (`tms_planes_viaje … FOR UPDATE`) en orden ascendente de id; (3) bloquear cabeceras (reporte/factura) en orden determinista; (4) líneas y vínculos, releyendo bajo bloqueo; candidatos leídos sin bloqueo se **revalidan** tras bloquear (si cambian: rollback y reintento acotado); (5) mantener el bloqueo hasta escribir y confirmar. Nunca cabecera antes que viaje.
+Referencias exactas (solo lectura; la rama de Codex no se modifica): Milenium `c560c73dbd6a917a83d8577ce4edc329a0adb939` (contratos `MIL-FISCAL-TX-01A.md`, `MIL-FISCAL-ESTADO-BLOQUEO.md`, `MIL-FISCAL-TX-01B-ESTADO.md`); Reportes `1db1b880…` + los cambios de REP-SEM-09 de esta rama. **A+B1 sigue NO APROBADO y la producción sigue denegada** (el proveedor de producción es `proveedorFiscalBloqueado`; el adaptador de Milenium solo existe en laboratorio y no está conectado a `resolverProveedorFiscal`).
 
-Hallazgo confirmado: F3/F4 (ya acreditados) bloquean la **cabecera primero** (`cargarParaModificar`, `FOR UPDATE`) y los viajes después, solo en modo compartido (`LOCK IN SHARE MODE`). Mezclado con un llamador viaje→cabecera, puede producir deadlock (InnoDB elige víctima; `transaccion` reintenta ×2 en 1213/1020) o, peor, una lectura fiscal sobre un viaje no serializado.
+## 1. Orden común de bloqueo (único, vigente)
+En la misma conexión y transacción: **(1)** autorización fiscal viva (`autorizarFiscalB1Tx`, `FOR UPDATE` de la asignación) → **(2)** estado del módulo Reportes (`bloquearEstadoReportesFiscalTx`, `FOR UPDATE`; solo opera `HABILITADO`; ausente, inválido o esquema incompleto ⇒ falla cerrada) → **(3)** viajes `tms_planes_viaje FOR UPDATE` por id ascendente → **(4)** vínculos cliente-entidad → **(5)** cabeceras (facturas, luego reportes) por id → **(6)** `fact_factura_viajes` → **(7)** `rep_reporte_lineas` por viaje → **(8)** `rep_linea_facturas` → revalidación y escritura → commit/rollback. Los candidatos leídos sin bloqueo se **revalidan** tras bloquear; si cambiaron ⇒ `ReintentoProtocolo` (rollback y hasta 2 reintentos; luego `CONFLICTO_CONCURRENCIA`). Nunca cabecera antes que viaje.
 
-## 2. Qué ya hace F6 (implementado)
-`aprobacion.ts › adquirirEnOrdenComun` (usado por **enviar, devolver, aprobar, anular y autorizar ajustes**): lee candidatos sin bloqueo → permisos y `autorizadoTx` (transaccional) → bloquea los viajes del reporte `FOR UPDATE` ordenados por id → bloquea la cabecera → revalida entidad, estado y conjunto de viajes (si cambian, `ReintentoProtocolo`: rollback y hasta 2 reintentos; luego `CONFLICTO_CONCURRENCIA`). La atribución fiscal se lee (puerto `atribucionViajesTx`) **después** de tener los viajes bloqueados. Es el único punto a reemplazar por el helper definitivo de Codex.
+## 2. Cómo lo aplica Reportes
+`protocolo-viajes.ts › viaFiscal` es el único punto de enchufe. Si el proveedor ofrece `conTransaccion` (adaptador de laboratorio ⇒ `conTransaccionFiscal` de Codex) la operación corre **dentro de esa transacción** (una conexión, sin anidar, sin abrir otra): los viajes candidatos se leen antes con una conexión propia que se libera, el sondeo del modelo se hace antes (la conexión del helper solo admite SELECT/INSERT/UPDATE/DELETE sin `;` ni comentarios) y el cuerpo revalida bajo bloqueo. Sin esa capacidad (pruebas unitarias/sintéticas) se usa la transacción propia con los mismos pasos y el mismo orden.
 
-Pruebas sintéticas (MariaDB, proveedor `rep_lab_fiscal_*`): ORDEN (la cabecera sigue libre mientras la operación espera un viaje, `NOWAIT`), RECLASIFICACIÓN concurrente (viaje→atribución de Codex: la aprobación espera y ve `ENTIDAD_INCOMPATIBLE`), SIN DEADLOCK con llamador viaje→cabecera, CRUCE con retirar viajes (F3) sin 500 ni estados a medias, ANULAR serializado con un bloqueo externo del viaje. Mutaciones Q40/Q41 detectan quitar el bloqueo de viajes o su orden.
+| Operación | Acción fiscal | Orden |
+|---|---|---|
+| Crear (y reemplazo) | gestión | viajes → elegibilidad + **atribución bajo bloqueo** → inserta |
+| Incorporar | gestión | viajes → cabecera → elegibilidad + atribución |
+| Retirar / editar período | gestión | candidatos → viajes → cabecera → revalidar conjunto |
+| Calcular / corregir importes | gestión | candidatos → viajes → cabecera → revalidar |
+| Enviar | gestión | autorización → estado → viajes → cabecera → revalidar |
+| Devolver, aprobar, anular, autorizar ajustes | aprobación | ídem |
+| Exportar | (lectura) | verifica huella e integridad para quitar PRELIMINAR (§4) |
+| F7 (no implementada) | — | nacerá con este mismo orden; solo **borradores** de factura |
 
-## 3. Operaciones que requieren adaptación (pendientes; no se modificó código acreditado sin autorización)
-| Operación | Archivo | Orden actual | Adaptación necesaria |
-|---|---|---|---|
-| Crear borrador | `borradores.ts › crearBorrador` | plantilla → (reemplazo: cabecera original `FOR UPDATE`) → viajes `SHARE` → inserta cabecera y líneas | bloquear viajes `FOR UPDATE` ordenados **antes** de cualquier cabecera (incl. la del original en un reemplazo); validar atribución/entidad por el helper común antes de insertar líneas |
-| Incorporar viajes | `incorporarViajes` | cabecera `FOR UPDATE` → viajes `SHARE` | los ids vienen del cliente: bloquear viajes `FOR UPDATE` ascendente y después la cabecera; validar entidad fiscal del viaje = entidad del reporte (hoy no se valida) |
-| Retirar viajes | `retirarLineas` | cabecera → líneas | candidatos de líneas sin bloqueo → viajes → cabecera → revalidar |
-| Editar período | `editarPeriodo` | cabecera → viajes (revalidación) | idem; los viajes del período se descubren: leer candidatos, bloquear, revalidar el conjunto |
-| Calcular / corregir importes | `economia.ts` | cabecera → líneas | los ajustes de monto, cortesías, moneda y km/tamaño no cambian la atribución, pero deben ejecutarse bajo el mismo orden para no cruzarse con una reclasificación; bloquear viajes de la línea primero |
-| Exportar | `exportacion.ts` | lectura `LOCK IN SHARE MODE` de cabecera | solo lectura; sin cambio salvo exigir estado/huella íntegros |
-| Reemplazo tras anulación | `aprobacion.ts › crearReemplazo` | cabecera original → `crearBorrador` | hereda lo de «Crear borrador» |
-| **F7** facturar desde aprobado | (no implementada) | — | nacerá con el protocolo: autorización → viajes `FOR UPDATE` → reporte → factura/vínculos → revalidar hash y atribución; vínculos reporte↔factura (`rep_linea_facturas`/`rep_reporte_facturas`) y `fact_factura_viajes.UNIQUE(plan_id)` como defensa final |
+Atribución bajo bloqueo (`rechazosDeAtribucion`): sin atribución ⇒ `ATRIBUCION_PENDIENTE`; otra entidad ⇒ `ENTIDAD_INCOMPATIBLE`; **sin proveedor fiscal ⇒ `PROVEEDOR_FISCAL_AUSENTE` (rechaza todo)**. `estadoModuloTx` es obligatorio del puerto: sin proveedor, o con el de producción, no se opera.
 
-Además, la **reclasificación fiscal** de Codex debe rechazar (bajo su bloqueo de viaje) si el viaje tiene línea vigente en un reporte EN_REVISION/APROBADO o vínculo de factura; hoy Reportes solo detecta el cambio a posteriori (huella DIFIERE / `ENTIDAD_INCOMPATIBLE`). Falta o esquema incompleto de tablas fiscales ⇒ desconocido: **falla cerrado**.
+## 3. Reclasificación (Codex) y Reportes
+`asignarEntidadFiscalViaje` rechaza (409) reclasificar un viaje con línea vigente de Reportes o vínculo de factura; una reclasificación en curso retiene el viaje y hace esperar a Reportes, que al continuar ve la entidad nueva y rechaza (`ENTIDAD_INCOMPATIBLE`). Tras **anular**, las líneas se liberan y la reclasificación vuelve a ser posible. Probado en ambos órdenes (§6).
 
-## 4. Pruebas de concurrencia cruzada pendientes (cuando exista el helper publicado y validado)
-Aprobar ‖ reclasificar (ambos órdenes de llegada); anular ‖ asignar entidad inicial; incorporar ‖ reclasificar; crear borrador ‖ reclasificar; facturar (F7) ‖ anular; revocación de permiso en cada transacción; reintentos por deadlock con 3+ participantes; rollback sin vínculos huérfanos; todo en MariaDB 11.8.9.
+## 4. Aviso PRELIMINAR
+Solo desaparece en un reporte **APROBADO cuya huella e integridad se verifican en ese momento** (`aprobacionVerificada`: recalcula contenido, atribución fiscal y configuración y los compara con lo aprobado). Aprobado sin verificar (huella distinta, sin proveedor, error) ⇒ sigue PRELIMINAR en el Excel y en la pantalla, que además indica «no lo uses para facturar».
 
-## 5. Cambios necesarios para F7
-Importes diferenciados (servicio aprobado / base / IVA / total) — ver `REP-SEM-07-01 §5`; adquisición en orden común; solo **borradores** de factura; verificación de huella y atribución dentro de la misma transacción; idempotencia (empresa, clave); no se implementa hasta publicar y validar el helper de Codex y cerrar F6.
+## 5. Inmutabilidad en la base (triggers `08-002`)
+Los triggers de líneas y economía leen el estado del reporte con `LOCK IN SHARE MODE`: una modificación directa concurrente con una aprobación/anulación **espera** y, al confirmarse esta, es rechazada (`REP_INMUTABLE`). Las operaciones de la aplicación ya retienen la cabecera (compatible). **Limitación residual**: el SQL directo toma primero la fila de la línea y luego la cabecera (orden inverso al protocolo; un disparador no puede cambiarlo), de modo que frente a una operación de la aplicación puede haber un interbloqueo que InnoDB resuelve abortando una de las dos (la aplicación reintenta de forma acotada y falla cerrada; nunca queda un estado a medias).
 
-## 6. Actualización tras el SHA `907bf7d8` de Codex (helper `conTransaccionFiscal` + primer consumidor)
-Autorizado por la coordinación: se adaptaron **todas** las operaciones de escritura de Reportes al orden compartido sin crear otro proveedor ni otro helper (`protocolo-viajes.ts` solo ordena bloqueos de Programación y consulta el puerto `ProveedorFiscalTx`):
+## 6. Pruebas (MariaDB desechable, esquemas reales + helper real de Codex)
+`integracion-milenium.db.test.ts` (5) e `integracion-milenium-aprobacion.db.test.ts` (7): flujo enviar→aprobar→anular con huella verificada; reclasificación vs crear/incorporar/aprobar/anular en ambos órdenes; 409 de Codex con línea vigente; revocación de autorización (previa y concurrente); transiciones del estado del módulo (deshabilitado, fila ausente, restablecido; la transición administrativa espera a la operación); rollback a mitad de aprobar (trigger de fallo) sin residuo; integridad económica (total = suma de líneas, huella recalculada); dos aprobaciones simultáneas ⇒ una; modificación directa concurrente rechazada. Además `aprobacion.db.test.ts` (inmutabilidad concurrente con los triggers). Las mutaciones del código de aplicación (226 + las de REP-SEM-09) se ejecutan en CI con MariaDB 11.8.9.
 
-| Operación | Ahora |
-|---|---|
-| Crear (y reemplazo) | viajes `FOR UPDATE` ascendente → (cabecera del original) → elegibilidad **+ atribución fiscal bajo bloqueo**: sin atribución ⇒ `ATRIBUCION_PENDIENTE`, otra entidad ⇒ `ENTIDAD_INCOMPATIBLE` (`VIAJES_NO_ELEGIBLES`, no se crea nada) |
-| Incorporar | viajes → cabecera → elegibilidad + atribución (mismas reglas) |
-| Retirar | candidatos sin bloqueo → viajes → cabecera |
-| Editar período | candidatos → viajes → cabecera → revalidar conjunto (si cambió ⇒ `CONFLICTO_CONCURRENCIA`) |
-| Calcular / corregir importes | candidatos → viajes → cabecera → revalidar (reintento ×2) |
-| Enviar, devolver, aprobar, anular, autorizar ajustes (F6) | autorización viva → viajes → cabecera → revalidar |
-
-El actor HTTP de escritura lleva `fiscal` = proveedor de producción (**bloqueado**, `NO_INTEGRADO`): hasta la integración real ningún viaje es elegible. Comprobación de empresa/cliente: los viajes se leen con `empresa_id` y `cliente_id` del reporte (otro cliente/empresa ⇒ `NO_ENCONTRADO`).
-
-Pruebas (MariaDB, proveedor sintético): atribución en crear/incorporar (pendiente, incompatible, correcta, proveedor bloqueado), **reclasificación vs incorporar y vs crear** (el viaje bloqueado por la reclasificación hace esperar; al confirmarse se ve la nueva entidad y se rechaza), orden con la cabecera libre (`NOWAIT`) en retirar/período/economía/incorporar/aprobar/anular, cruce con retirar sin 500. Mutaciones Q40, Q43–Q49, Q58 detectadas.
-
-**Pendiente (con Codex)**: reemplazar el cuerpo transaccional de estas operaciones por `conTransaccionFiscal` (hoy cada servicio abre su transacción con el mismo orden de bloqueos); prueba conjunta contra MariaDB 11.8.9 con ambos esquemas reales (ver rama de integración); la carrera inversa (Reportes mantiene el viaje y la reclasificación espera) depende de que la reclasificación use el mismo bloqueo, que ya hace `asignarEntidadFiscalViaje`.
+## 7. Pendiente
+Ratificación administrativa de la segregación de funciones; proveedor fiscal real y su aprobación (A+B1); IVA configurable por Contabilidad para F7; aplicar `08-001`/`08-002` y las migraciones de Milenium a una base real (autorización explícita); acreditar los escritores de **Facturación** con el helper compartido (Codex).
