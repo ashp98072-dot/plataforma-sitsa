@@ -1,5 +1,6 @@
 import type { PoolConnection, RowDataPacket } from "mysql2/promise";
 import { autorizarFiscalB1Tx, type AccionFiscalB1 } from "@/lib/contabilidad/autorizacion-fiscal-b1";
+import { conTransaccionFiscal } from "@/lib/contabilidad/fiscal-transaccion";
 
 export class ErrorAtribucionFiscalViaje extends Error {
   constructor(message: string, readonly status: number) { super(message); }
@@ -7,6 +8,29 @@ export class ErrorAtribucionFiscalViaje extends Error {
 
 type Solicitud = { empresaId: number; usuarioId: number; planId: number; entidadId: number; motivo: string };
 const idValido = (n: number) => Number.isSafeInteger(n) && n > 0 && n <= 2147483647;
+
+/** Consumidor del protocolo compartido: clasificación y auditoría en una sola transacción. */
+export async function asignarEntidadFiscalViaje(s: Solicitud): Promise<void> {
+  if (![s.empresaId, s.usuarioId, s.planId, s.entidadId].every(idValido) || typeof s.motivo !== "string" || !s.motivo.trim() || s.motivo.trim().length > 500) {
+    throw new ErrorAtribucionFiscalViaje("Datos de atribución inválidos.", 400);
+  }
+  await conTransaccionFiscal({ empresaId: s.empresaId, usuarioId: s.usuarioId, accion: "gestion", viajes: [s.planId], cabeceras: [], permitirSinEntidad: true }, async ({ conexion, entidades, viajes }) => {
+    const viaje = viajes[0];
+    if (!entidades.includes(s.entidadId)) throw new ErrorAtribucionFiscalViaje("Sin autorización fiscal.", 403);
+    if (viaje.entidadId === s.entidadId) return;
+    const [vinculo] = await conexion.query<RowDataPacket[]>(`SELECT v.entidad_id FROM tms_cliente_entidad_fiscal v
+      JOIN tms_clientes cl ON cl.empresa_id=v.empresa_id AND cl.id=v.cliente_id
+      JOIN cont_entidades e ON e.empresa_id=v.empresa_id AND e.id=v.entidad_id AND e.activa=1
+      WHERE v.empresa_id=? AND v.cliente_id=? AND v.entidad_id=? AND v.vigente=1 FOR UPDATE`, [s.empresaId, viaje.clienteId, s.entidadId]);
+    if (!vinculo.length) throw new ErrorAtribucionFiscalViaje("No existe vínculo vigente del cliente con la entidad.", 409);
+    const [facturas] = await conexion.query<RowDataPacket[]>("SELECT plan_id FROM fact_factura_viajes WHERE plan_id=? UNION ALL SELECT plan_id FROM fact_factura_viajes_anuladas WHERE plan_id=? LIMIT 1", [s.planId, s.planId]);
+    if (facturas.length) throw new ErrorAtribucionFiscalViaje("El viaje tiene una vinculación de facturación; requiere corrección formal.", 409);
+    const [reportes] = await conexion.query<RowDataPacket[]>("SELECT id FROM rep_reporte_lineas WHERE empresa_id=? AND plan_id=? AND vigente=1 LIMIT 1 FOR UPDATE", [s.empresaId, s.planId]);
+    if (reportes.length) throw new ErrorAtribucionFiscalViaje("El viaje pertenece a un reporte económico; requiere resolución controlada.", 409);
+    await conexion.query("UPDATE tms_planes_viaje SET entidad_fiscal_id=? WHERE empresa_id=? AND id=?", [s.entidadId, s.empresaId, s.planId]);
+    await conexion.query("INSERT INTO tms_viaje_atribucion_fiscal_historial (empresa_id,plan_id,entidad_anterior_id,entidad_nueva_id,motivo,usuario_id) VALUES(?,?,?,?,?,?)", [s.empresaId, s.planId, viaje.entidadId, s.entidadId, s.motivo.trim(), s.usuarioId]);
+  });
+}
 
 /** Autoriza y bloquea el viaje; no determina por sí sola su elegibilidad comercial. */
 export async function autorizarViajeFiscalTx(c: PoolConnection, s: { empresaId: number; usuarioId: number; planId: number; accion: AccionFiscalB1 }): Promise<{ entidadId: number; clienteId: number }> {

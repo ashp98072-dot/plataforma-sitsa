@@ -8,7 +8,7 @@ import { conTransaccionFiscal, ErrorTransaccionFiscal } from "./fiscal-transacci
 
 const solicitud = { empresaId: 7, usuarioId: 3, accion: "gestion" as const, viajes: [9, 2, 9], cabeceras: [{ tipo: "reporte" as const, id: 7 }, { tipo: "factura" as const, id: 3 }] };
 function conexion() {
-  const c = { query: vi.fn(async (sql: string, _params?: unknown[]) => {
+  const c = { query: vi.fn(async (sql: string, _params?: unknown[]): Promise<unknown[][]> => {
     void _params;
     if (sql.includes("FROM tms_planes_viaje")) return [[{ cliente_id: 11, entidad_fiscal_id: 5 }]];
     if (sql.includes("FROM tms_cliente_entidad_fiscal")) return [[{ entidad_id: 5 }]];
