@@ -5,7 +5,7 @@ import { exigirLab } from '@/lib/contabilidad/reportes/estados-lab';
 import type { PoolConnection, ResultSetHeader, RowDataPacket } from "mysql2/promise";
 import { getPool, query } from "@/lib/db";
 import { conConexionFiscalLectura } from "@/lib/contabilidad/conexion-fiscal-lectura";
-import { autorizarFiscalB1Tx } from "@/lib/contabilidad/autorizacion-fiscal-b1";
+import { autorizarFiscalB1Tx, conConsultaFiscalB1 } from "@/lib/contabilidad/autorizacion-fiscal-b1";
 import { diferencias, registrarBitacoraFactura } from "./bitacora";
 import { asegurarVinculosTmsClientes } from "@/lib/clientes/repository";
 import { asegurarSchemaClientes } from "@/lib/clientes/schema";
@@ -751,7 +751,7 @@ export async function obtenerKpisFacturacion(empresaId: number): Promise<KpisFac
 
 export async function listarViajesPendientes(
   empresaId: number,
-  filtros: { clienteId?: number; fechaDesde?: string; fechaHasta?: string; ruta?: string } & Paginacion,
+  filtros: { clienteId?: number; fechaDesde?: string; fechaHasta?: string; ruta?: string; entidadesPermitidas?: readonly number[] } & Paginacion,
 ): Promise<ResultadoPaginado<ViajePendiente>> {
   // Asegura el puente clientes.tms_cliente_id antes de leer — mismo
   // criterio ya usado por la pantalla de Facturación existente
@@ -761,11 +761,21 @@ export async function listarViajesPendientes(
   // vínculo, la DB o los permisos fallan, la operación completa debe
   // fallar explícitamente, nunca degradar a "cliente sin vínculo" ni a
   // una lista incompleta de viajes.
-  await asegurarSchemaClientes();
-  await asegurarVinculosTmsClientes(empresaId);
+  // El ámbito fiscal se consulta dentro de la transacción de autorización:
+  // no ejecutar inicialización de esquema ni DDL sobre esa conexión.
+  if (!filtros.entidadesPermitidas) {
+    await asegurarSchemaClientes();
+    await asegurarVinculosTmsClientes(empresaId);
+  }
 
   const { condiciones, params } = condicionesViajesPendientes(empresaId, filtros);
   const { page, pageSize, offset } = normalizarPaginacion(filtros);
+  if (filtros.entidadesPermitidas) {
+    if (!filtros.entidadesPermitidas.length || filtros.entidadesPermitidas.some(id => !Number.isSafeInteger(id) || id <= 0)) return { items: [], totalReal: 0, page, pageSize };
+    condiciones.push(`p.entidad_fiscal_id IN (${filtros.entidadesPermitidas.map(() => "?").join(",")})`);
+    params.push(...filtros.entidadesPermitidas);
+    condiciones.push(`EXISTS (SELECT 1 FROM tms_cliente_entidad_fiscal vf JOIN cont_entidades ef ON ef.empresa_id=vf.empresa_id AND ef.id=vf.entidad_id AND ef.activa=1 WHERE vf.empresa_id=p.empresa_id AND vf.cliente_id=p.cliente_id AND vf.entidad_id=p.entidad_fiscal_id AND vf.vigente=1)`);
+  }
   const where = condiciones.join(" AND ");
   const from = `FROM tms_planes_viaje p
      LEFT JOIN clientes cli ON cli.tms_cliente_id = p.cliente_id AND cli.empresa_id = p.empresa_id`;
@@ -821,6 +831,14 @@ export async function listarViajesPendientes(
     page,
     pageSize,
   };
+}
+
+/** Obtiene el ámbito fiscal de la sesión y lo mantiene bloqueado durante la lectura. */
+export async function listarViajesPendientesFiscal(
+  actor: { empresaId: number; usuarioId: number; entidadId?: number },
+  filtros: { clienteId?: number; fechaDesde?: string; fechaHasta?: string; ruta?: string } & Paginacion,
+): Promise<ResultadoPaginado<ViajePendiente>> {
+  return conConsultaFiscalB1(actor, ids => listarViajesPendientes(actor.empresaId, { ...filtros, entidadesPermitidas: ids }));
 }
 
 export type LineaFacturaInput = {
