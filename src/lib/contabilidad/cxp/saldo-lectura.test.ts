@@ -48,7 +48,7 @@ describe("presentación de integridad en facturas", () => {
   });
   it("el listado no formatea null como Q0 y no ofrece Pagar saldo sobre null", () => {
     const source = readFileSync("src/components/contabilidad/cxp-client.tsx", "utf8");
-    expect(source).toContain('x.saldo === null ? "Revisión de integridad pendiente" : q(x.saldo)');
+    expect(source).toContain('x.saldo === null ? "Revisión de integridad pendiente" : q(x.saldo, x.moneda)');
     expect(source).toContain("<CxpSituacionFactura factura={x} />");
     expect(source).toContain("x.saldo !== null && Number(x.saldo) > 0");
     expect(source).toContain("disabled={x.saldo === null}");

@@ -47,7 +47,7 @@ export async function exportarAntiguedadCxpHttp(req: Request, slug: string) {
     if (!parsed.ok) return NextResponse.json({ error: parsed.error, codigo: "FILTRO_INVALIDO" }, { status: 400 });
     const r = await listarAntiguedadCxpParaExportar(g.empresa.id, entidadId, parsed.filtros, parsed.corte);
     if (!r.ok) return NextResponse.json({ error: r.error }, { status: 400 });
-    const buffer = await antiguedadCxpAExcel(r.filas, r.totalesPorTramo, r.totalesPorSituacion, r.saldoTotal, r.fechaCorte);
+    const buffer = await antiguedadCxpAExcel(r.filas, r.totalesPorTramo, r.totalesPorSituacion, r.saldoTotal, r.fechaCorte, parsed.filtros.moneda ?? 'SIN_MONEDA');
     return new NextResponse(new Uint8Array(buffer), {
       headers: {
         "Content-Type": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",

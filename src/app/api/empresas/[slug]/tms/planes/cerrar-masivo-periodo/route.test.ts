@@ -18,6 +18,16 @@ beforeEach(() => {
 });
 
 describe("POST /tms/planes/cerrar-masivo-periodo — seguridad", () => {
+  it("en laboratorio bloquea filtros fiscales antes de ejecutar el cierre", async () => {
+    vi.stubEnv("MIL06_ESTADOS_LAB", "si");
+    try {
+      for (const filtros of [{estadoFacturacion:"Facturado"}, {estadoCobro:"Cobrado"}]) {
+        expect((await post({tipo:"NORMAL",agrupacion:"MES",valor:"2026-09",filtros})).status).toBe(403);
+        expect(cerrarViajesMasivoPorPeriodo).not.toHaveBeenCalled();
+      }
+      expect((await post({tipo:"NORMAL",agrupacion:"MES",valor:"2026-09",filtros:{clienteId:5}})).status).toBe(200);
+    } finally { vi.unstubAllEnvs(); }
+  });
   it("exige viajes_cerrar:editar; sin permiso devuelve el error del guard y no cierra nada", async () => {
     vi.mocked(requireTenantViajesCerrar).mockResolvedValue({ error: new Response(null, { status: 403 }) } as never);
     expect((await post({ tipo: "NORMAL", agrupacion: "MES", valor: "2026-09" })).status).toBe(403);

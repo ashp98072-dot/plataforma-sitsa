@@ -1,6 +1,7 @@
 import { beforeEach,it,expect,vi } from "vitest";
 import { createHash } from "crypto";
 const m=vi.hoisted(()=>({guard:vi.fn(),list:vi.fn(),confirm:vi.fn(),annul:vi.fn(),evidence:vi.fn(),upload:vi.fn(),path:vi.fn(),read:vi.fn(),unlink:vi.fn()}));
+vi.mock("./factura-autorizacion-fiscal",()=>({conFacturaFiscalConsulta:async (_s:unknown,fn:(c:unknown)=>Promise<unknown>)=>fn({})}));
 vi.mock("@/lib/tenant",()=>({requireTenantFacturacion:m.guard}));
 vi.mock("@/lib/uploads",()=>({guardarUpload:m.upload,validarRutaArchivoEmpresa:m.path}));
 vi.mock("fs/promises",()=>({readFile:m.read,unlink:m.unlink}));
@@ -13,7 +14,7 @@ const params={slug:"tenant",id:"5",confirmacionId:"10"};
 const valid={pagoId:null,cuentaBancariaId:1,monto:"10.00",fechaAcreditacion:"2026-10-13",referencia:"R",observaciones:null,idempotencyKey:"idempotencia-123456"};
 const req=(d:unknown)=>new Request("http://local",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(d)});
 beforeEach(()=>{vi.clearAllMocks();m.guard.mockResolvedValue({empresa:{id:7},session:{id:4,username:"actor"}});m.list.mockResolvedValue({confirmaciones:[]});m.confirm.mockResolvedValue({id:10,idempotente:false});m.annul.mockResolvedValue({id:10});m.path.mockReturnValue(null);m.unlink.mockResolvedValue(undefined);});
-it("GET exige permiso propio y toma tenant del guard",async()=>{expect((await confirmacionesGet(params)).status).toBe(200);expect(m.guard).toHaveBeenCalledWith("tenant","ver_confirmaciones_bancarias");expect(m.list).toHaveBeenCalledWith(7,5);});
+it("GET exige permiso propio y toma tenant del guard",async()=>{expect((await confirmacionesGet(params)).status).toBe(200);expect(m.guard).toHaveBeenCalledWith("tenant","ver_confirmaciones_bancarias");expect(m.list).toHaveBeenCalledWith(7,5,{});});
 it("POST exige confirmar_banco, no pagos; actor y tenant server-side",async()=>{expect((await confirmacionesPost(req(valid),params)).status).toBe(201);expect(m.guard).toHaveBeenCalledWith("tenant","confirmar_banco");expect(m.confirm).toHaveBeenCalledWith({empresaId:7,usuarioId:4,usuario:"actor"},5,{...valid,cobroId:null},null);});
 it("anular exige permiso específico y motivo obligatorio",async()=>{expect((await confirmacionAnular(req({motivo:"Error"}),params)).status).toBe(200);expect(m.guard).toHaveBeenCalledWith("tenant","anular_confirmacion");expect((await confirmacionAnular(req({motivo:" "}),params)).status).toBe(400);expect(m.annul).toHaveBeenCalledTimes(1);});
 it.each(["get","post","anular","evidencia"])("%s sin permiso no consulta ni escribe",async mode=>{m.guard.mockResolvedValue({error:Response.json({error:"Sin permiso"},{status:403})});const res=mode==="get"?await confirmacionesGet(params):mode==="post"?await confirmacionesPost(req(valid),params):mode==="anular"?await confirmacionAnular(req({motivo:"Error"}),params):await confirmacionEvidencia(params);expect(res.status).toBe(403);expect(m.list).not.toHaveBeenCalled();expect(m.confirm).not.toHaveBeenCalled();expect(m.annul).not.toHaveBeenCalled();expect(m.evidence).not.toHaveBeenCalled();});

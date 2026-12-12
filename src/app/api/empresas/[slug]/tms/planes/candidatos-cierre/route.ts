@@ -29,6 +29,10 @@ export async function GET(req: Request, ctx: Ctx) {
   if (guard.error) return guard.error;
 
   const sp = new URL(req.url).searchParams;
+  // Los conteos por estado financiero pueden revelar datos fiscales por inferencia.
+  if (process.env.MIL06_ESTADOS_LAB === "si" && (sp.has("estadoFacturacion") || sp.has("estadoCobro"))) {
+    return NextResponse.json({ error: "Filtros financieros no disponibles sin autorización fiscal individual." }, { status: 403, headers: { "Cache-Control": "private, no-store" } });
+  }
   const agrupacion = sp.get("agrupacion") ?? "";
   if (!AGRUPACIONES_VALIDAS.has(agrupacion)) {
     return NextResponse.json({ error: "Agrupación inválida: debe ser DIA, SEMANA o MES." }, { status: 400 });

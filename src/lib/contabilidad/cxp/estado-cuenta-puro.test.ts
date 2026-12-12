@@ -23,9 +23,9 @@ describe("MIL-CXP-02 · rótulo obligatorio y moneda", () => {
   it("el rótulo es EXACTAMENTE el aprobado", () => {
     expect(ROTULO_ESTADO_CUENTA).toBe("Estado de cuenta de documentos registrados en Novalvion. Saldos actuales, no históricos. No incluye necesariamente documentos pendientes de migración desde Milenium.");
   });
-  it("la moneda se documenta como GTQ sin afirmar un dato por factura", () => {
-    expect(NOTA_MONEDA_ESTADO_CUENTA).toMatch(/GTQ/);
-    expect(NOTA_MONEDA_ESTADO_CUENTA).toMatch(/no guarda moneda por factura/);
+  it("la moneda se documenta como seleccionada y no se inventa cuando falta", () => {
+    expect(NOTA_MONEDA_ESTADO_CUENTA).toMatch(/moneda seleccionada/);
+    expect(NOTA_MONEDA_ESTADO_CUENTA).toMatch(/sin acreditación/);
   });
 });
 
@@ -45,6 +45,7 @@ describe("MIL-CXP-02 · filtros estrictos", () => {
     const malos = [
       "proveedorId=0", "proveedorId=-1", "proveedorId=abc", "proveedorId=1.5", "proveedorId=99999999999", "proveedorId=", "proveedorId=1&proveedorId=2",
       "proveedorId=3&incluirPagadas=true", "proveedorId=3&incluirPagadas=2", "proveedorId=3&incluirPagadas=", "proveedorId=3&incluirAnuladas=si", "proveedorId=3&incluirAnuladas=1&incluirAnuladas=0",
+      "proveedorId=3&moneda=EUR", "proveedorId=3&moneda=", "proveedorId=3&moneda=GTQ&moneda=USD",
       "proveedorId=3&desde=2026-02-30", "proveedorId=3&desde=30/11/2026", "proveedorId=3&hasta=x", "proveedorId=3&desde=", "proveedorId=3&desde=2026-11-30&hasta=2026-11-29",
       "proveedorId=3&page=0", "proveedorId=3&page=x", "proveedorId=3&page=1000001", "proveedorId=3&pageSize=0", "proveedorId=3&pageSize=101", "proveedorId=3&pageSize=",
     ];
@@ -185,7 +186,7 @@ describe("MIL-CXP-02 · Excel propio de Novalvion", () => {
     expect(ws.getRow(1).getCell(1).value).toBe(ROTULO_ESTADO_CUENTA);
     expect(String(ws.getRow(2).getCell(1).value)).toMatch(/ACTUALES/);
     expect(String(ws.getRow(2).getCell(1).value)).toMatch(/no representa un saldo histórico/);
-    expect(ws.getRow(3).getCell(1).value).toBe(NOTA_MONEDA_ESTADO_CUENTA);
+    expect(ws.getRow(3).getCell(1).value).toBe(`${NOTA_MONEDA_ESTADO_CUENTA} Moneda: GTQ.`);
     expect(ws.getRow(4).getCell(1).value).toBe("Proveedor: Repuestos Uno"); // sin NIT/crédito/régimen si no hay datos registrados
     expect(todoElTexto(wb)).not.toMatch(/banco|cuenta bancaria|titular/i);
   });

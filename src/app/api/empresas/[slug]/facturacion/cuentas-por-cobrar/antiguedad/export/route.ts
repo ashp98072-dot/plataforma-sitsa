@@ -3,6 +3,7 @@ import { requireTenantFacturacion } from "@/lib/tenant";
 import { ErrorAntiguedad, listarAntiguedadParaExportar } from "@/lib/facturacion/antiguedad-cxc";
 import { antiguedadAExcel } from "@/lib/facturacion/antiguedad-cxc-excel";
 import { filtrosAntiguedadDesdeParams } from "@/lib/facturacion/antiguedad-cxc-shared";
+import { AccesoFiscalB1, conConsultaFiscalB1 } from "@/lib/contabilidad/autorizacion-fiscal-b1";
 
 type Ctx = { params: Promise<{ slug: string }> };
 
@@ -15,7 +16,9 @@ export async function GET(req: Request, ctx: Ctx) {
   const parsed = filtrosAntiguedadDesdeParams(new URL(req.url).searchParams, { permitirCorte: true });
   if (!parsed.ok) return NextResponse.json({ error: parsed.error, codigo: "FILTRO_INVALIDO" }, { status: 400 });
   try {
-    const r = await listarAntiguedadParaExportar(guard.empresa.id, parsed.filtros, parsed.corte);
+    if (parsed.filtros.entidad === "sin") throw new AccesoFiscalB1();
+    const r = await conConsultaFiscalB1({ empresaId: guard.empresa.id, usuarioId: guard.session.id, entidadId: parsed.filtros.entidad },
+      ids => listarAntiguedadParaExportar(guard.empresa.id, { ...parsed.filtros, entidadesPermitidas: ids }, parsed.corte));
     if (!r.ok) return NextResponse.json({ error: r.error }, { status: 400 });
     const buffer = await antiguedadAExcel(r.filas, r.totales, r.totalesPorMoneda, r.fechaCorte);
     return new NextResponse(new Uint8Array(buffer), {
@@ -26,6 +29,7 @@ export async function GET(req: Request, ctx: Ctx) {
       },
     });
   } catch (e) {
+    if (e instanceof AccesoFiscalB1) return NextResponse.json({ error: e.message, codigo: "SIN_AUTORIZACION_FISCAL" }, { status: 403 });
     if (e instanceof ErrorAntiguedad) return NextResponse.json({ error: e.message, codigo: e.codigo }, { status: e.status });
     console.error("[cxc-antiguedad-export]", { code: (e as { code?: string })?.code ?? "desconocido" });
     return NextResponse.json({ error: "No se pudo generar el reporte. Intenta nuevamente." }, { status: 500 });

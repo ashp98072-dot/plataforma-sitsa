@@ -1,4 +1,6 @@
 import { SQL_COBRADO } from "@/lib/facturacion/cobrado";
+import { sqlAnticipadoFacturaLab } from "@/lib/facturacion/anticipos-saldo-lab";
+import type { PoolConnection } from "mysql2/promise";
 import type { RowDataPacket } from "mysql2";
 import { query } from "@/lib/db";
 import { planesConCierreManual } from "@/lib/tms/cierre-manual-planes";
@@ -529,6 +531,21 @@ function construirCondiciones(
     }
   }
   return { condiciones, params };
+}
+
+/** Selecciona todo el filtro en la misma instantánea del lector financiero, con límite explícito. */
+export async function seleccionarPlanesFinancieros(c: PoolConnection, empresaId: number, filtros: FiltrosReporteViajes): Promise<number[]> {
+  const { condiciones, params } = construirCondiciones(empresaId, { ...filtros, estadoCobro: undefined });
+  if (filtros.estadoCobro) {
+    const liquidado = `(COALESCE(pg.total_pagado,0)+${sqlAnticipadoFacturaLab("f", true)})`;
+    condiciones.push("f.estado_admin = 'Emitida'");
+    if (filtros.estadoCobro === "Sin pagos") condiciones.push(`${liquidado} <= 0`);
+    else if (filtros.estadoCobro === "Pago parcial") condiciones.push(`${liquidado} > 0 AND ${liquidado} < f.monto_total`);
+    else if (filtros.estadoCobro === "Cobrado") condiciones.push(`${liquidado} >= f.monto_total`);
+  }
+  const [filas] = await c.query<RowDataPacket[]>(`SELECT p.id FROM tms_planes_viaje p ${JOIN_FACTURACION} WHERE ${condiciones.join(" AND ")} ORDER BY p.id LIMIT 20001`, params);
+  if (filas.length > 20000) throw new Error("La consulta supera el máximo de 20000 viajes; reduce el filtro.");
+  return filas.map(f => Number(f.id));
 }
 
 /** true si el filtro reduce razonablemente el volumen (nunca "todo el histórico sin acotar"). */

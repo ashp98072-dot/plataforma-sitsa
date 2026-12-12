@@ -5,6 +5,8 @@ import { getPool, query } from "@/lib/db";
 import { registrarAuditoriaTx } from "@/lib/auditoria";
 import { registrarBitacoraFactura } from "./bitacora";
 import { SQL_COBRADO } from "./cobrado";
+import { aplicadoAnticiposLab } from './anticipos-saldo-lab';
+import { autorizarFiscalB1Tx } from '@/lib/contabilidad/autorizacion-fiscal-b1';
 
 /**
  * CxC-1 — Cobro multi-factura (cabecera `fact_cobros` + aplicaciones `fact_cobro_aplicaciones`) y su anulación.
@@ -23,6 +25,11 @@ export class ErrorCobro extends Error {
   constructor(message: string, public status = 409, public codigo = "CONFLICTO") { super(message); }
 }
 export type ActorCobro = { empresaId: number; usuarioId: number; usuario: string };
+
+async function exigirGestionFiscal(c: PoolConnection, actor: ActorCobro, entidadId: number): Promise<void> {
+  const permiso = await autorizarFiscalB1Tx(c, { empresaId: actor.empresaId, usuarioId: actor.usuarioId, entidadId, accion: 'gestion' });
+  if (!permiso.permitido) throw new ErrorCobro('Sin autorización fiscal para gestionar esta entidad.', 403, 'SIN_AUTORIZACION_FISCAL');
+}
 
 const MONTO = /^(?:0|[1-9]\d{0,11})(?:\.\d{1,2})?$/;
 const CLAVE = /^[a-zA-Z0-9_-]{16,80}$/;
@@ -70,29 +77,40 @@ export function validarCobro(e: EntradaCobro, empresaId: number, entidadId: numb
   return { clienteId: e.clienteId, fechaCobro: e.fechaCobro, medioPago, referencia, observaciones, clave: e.claveIdempotencia, aplicaciones, total: total.toFixed(2), huella };
 }
 
-async function transaccion<T>(fn: (c: PoolConnection) => Promise<T>): Promise<T> {
+export async function transaccionCobro<T>(fn: (c: PoolConnection) => Promise<T>): Promise<T> {
   const c = await getPool().getConnection();
+  let estado: 'incierto' | 'activo' | 'limpio' = 'incierto';
   try {
     await c.query("SET TRANSACTION ISOLATION LEVEL READ COMMITTED");
     await c.beginTransaction();
+    estado = 'activo';
     const r = await fn(c);
+    estado = 'incierto';
     await c.commit();
+    estado = 'limpio';
     return r;
   } catch (e) {
-    try { await c.rollback(); } catch { /* conserva el error original */ }
+    if (estado === 'activo') {
+      estado = 'incierto';
+      try { await c.rollback(); estado = 'limpio'; } catch { /* conservar el error y descartar conexión */ }
+    }
     const code = (e as { code?: string })?.code;
     if (code === "ER_LOCK_DEADLOCK" || code === "ER_LOCK_WAIT_TIMEOUT") throw new ErrorCobro("Operación en conflicto. Actualiza y vuelve a intentar.", 409, "CONFLICTO");
     throw e;
-  } finally { c.release(); }
+  } finally { if (estado === 'limpio') c.release(); else c.destroy(); }
 }
 
 /** Cobrado vigente (pagos legados + aplicaciones vigentes) por factura, leído sobre la conexión que ya bloqueó las facturas. */
-async function cobradoPorFactura(c: PoolConnection, ids: number[]): Promise<Map<number, Decimal>> {
+async function cobradoPorFactura(c: PoolConnection, ids: number[], empresaId:number): Promise<Map<number, Decimal>> {
   const [rows] = await c.query<RowDataPacket[]>(`SELECT factura_id, SUM(monto) AS total FROM ${SQL_COBRADO} WHERE factura_id IN (${ids.map(() => "?").join(",")}) GROUP BY factura_id`, ids);
-  return new Map(rows.map((r) => [Number(r.factura_id), new Decimal(String(r.total))]));
+  const totales=new Map(rows.map((r) => [Number(r.factura_id), new Decimal(String(r.total))]));
+  const anticipos=await aplicadoAnticiposLab(c,empresaId,ids);
+  for(const [id,monto] of anticipos)totales.set(id,(totales.get(id)??new Decimal(0)).plus(monto));
+  return totales;
 }
 
 const num = (v: unknown) => new Decimal(String(v ?? 0)).toFixed(2);
+const ANTICIPO_LECTURA = process.env.MIL06_ESTADOS_LAB==='si' ? "COALESCE((SELECT SUM(aa.monto) FROM fact_anticipo_aplicacion_lab aa WHERE aa.empresa_id=f.empresa_id AND aa.entidad_id=f.entidad_id AND aa.factura_id=f.id AND aa.moneda=f.moneda AND aa.reversado_en IS NULL),0)" : '0';
 
 /* ------------------------------------------------------------------ registrar ------------------------------------------------------------------ */
 export async function registrarCobro(actor: ActorCobro, entidadId: number, entrada: EntradaCobro): Promise<{ cobro: CobroDetalle; repetido: boolean }> {
@@ -101,16 +119,17 @@ export async function registrarCobro(actor: ActorCobro, entidadId: number, entra
     const r = await leer("SELECT id, huella FROM fact_cobros WHERE empresa_id = ? AND entidad_id = ? AND clave_idempotencia = ?", [actor.empresaId, entidadId, v.clave]);
     return r[0] ? { id: Number(r[0].id), huella: String(r[0].huella) } : null;
   };
-  const repetido = async (e: { id: number; huella: string }) => {
+  const repetido = async (e: { id: number; huella: string }, c?: PoolConnection) => {
     if (e.huella !== v.huella) throw new ErrorCobro("Esta clave de operación ya se usó con otro contenido. Recarga la pantalla e intenta de nuevo.", 409, "CLAVE_REUTILIZADA");
-    return { cobro: (await obtenerCobro(actor.empresaId, entidadId, e.id))!, repetido: true };
+    return { cobro: (await (c ? leerCobro(c, actor.empresaId, entidadId, e.id) : obtenerCobro(actor.empresaId, entidadId, e.id)))!, repetido: true };
   };
   try {
-    return await transaccion(async (c) => {
+    return await transaccionCobro(async (c) => {
+      await exigirGestionFiscal(c, actor, entidadId);
       const [ent] = await c.query<RowDataPacket[]>("SELECT activa FROM cont_entidades WHERE empresa_id = ? AND id = ? LOCK IN SHARE MODE", [actor.empresaId, entidadId]);
       if (!ent[0] || Number(ent[0].activa) !== 1) throw new ErrorCobro("Entidad no disponible.", 404, "ENTIDAD_NO_DISPONIBLE");
       const previo = await existente(deConexion(c));
-      if (previo) return await repetido(previo);
+      if (previo) return await repetido(previo, c);
 
       const ids = v.aplicaciones.map((a) => a.facturaId);
       // Bloqueo en orden de id: dos cobros concurrentes sobre las mismas facturas se serializan sin interbloqueo y el segundo ve lo cobrado por el primero.
@@ -120,19 +139,20 @@ export async function registrarCobro(actor: ActorCobro, entidadId: number, entra
       if (facturas.length !== ids.length) throw new ErrorCobro("Alguna de las facturas indicadas no existe en esta empresa.", 404, "FACTURA_NO_ENCONTRADA");
       const doc = (f: RowDataPacket) => String(f.numero_factura ?? `#${f.id}`);
       for (const f of facturas) {
-        if (f.entidad_id == null || Number(f.entidad_id) !== entidadId) throw new ErrorCobro(`La factura ${doc(f)} no pertenece a esta entidad (libro contable).`, 409, "ENTIDAD_DISTINTA");
-        if (Number(f.cliente_id) !== v.clienteId) throw new ErrorCobro(`La factura ${doc(f)} pertenece a otro cliente: un cobro se aplica a facturas de un solo cliente.`, 409, "CLIENTE_DISTINTO");
+        if (f.entidad_id == null || Number(f.entidad_id) !== entidadId) throw new ErrorCobro("Una factura no pertenece a esta entidad (libro contable).", 409, "ENTIDAD_DISTINTA");
+        if (Number(f.cliente_id) !== v.clienteId) throw new ErrorCobro("Una factura pertenece a otro cliente: un cobro se aplica a facturas de un solo cliente.", 409, "CLIENTE_DISTINTO");
         if (String(f.estado_admin) !== "Emitida") throw new ErrorCobro(`La factura ${doc(f)} no está Emitida y no admite cobros.`, 409, "FACTURA_NO_EMITIDA");
       }
-      const monedas = new Set(facturas.map((f) => String(f.moneda ?? "GTQ")));
+      if (facturas.some(f => !f.moneda || !String(f.moneda).trim())) throw new ErrorCobro("Una factura no tiene moneda registrada.", 409, "MONEDA_NO_REGISTRADA");
+      const monedas = new Set(facturas.map((f) => String(f.moneda)));
       if (monedas.size !== 1) throw new ErrorCobro("Las facturas de un cobro deben estar en la misma moneda.", 409, "MONEDA_DISTINTA");
       const moneda = [...monedas][0];
-      const cobrado = await cobradoPorFactura(c, ids);
+      const cobrado = await cobradoPorFactura(c, ids, actor.empresaId);
       const saldos = new Map<number, Decimal>();
       for (const a of v.aplicaciones) {
         const f = facturas.find((x) => Number(x.id) === a.facturaId)!;
         const saldo = new Decimal(String(f.monto_total)).minus(cobrado.get(a.facturaId) ?? 0);
-        if (new Decimal(a.monto).gt(saldo)) throw new ErrorCobro(`El monto aplicado a la factura ${doc(f)} (Q${a.monto}) supera su saldo pendiente (Q${saldo.toFixed(2)}).`, 409, "SOBREAPLICACION");
+        if (new Decimal(a.monto).gt(saldo)) throw new ErrorCobro(`El monto aplicado a la factura ${doc(f)} (${moneda} ${a.monto}) supera su saldo pendiente (${moneda} ${saldo.toFixed(2)}).`, 409, "SOBREAPLICACION");
         saldos.set(a.facturaId, saldo);
       }
 
@@ -152,8 +172,8 @@ export async function registrarCobro(actor: ActorCobro, entidadId: number, entra
         const f = facturas.find((x) => Number(x.id) === a.facturaId)!;
         const antes = saldos.get(a.facturaId)!, despues = antes.minus(a.monto);
         await registrarBitacoraFactura(c, actor, "registrar_cobro_multiple",
-          `Factura #${a.facturaId} · cobro #${cobroId} · aplicado Q${a.monto} · saldo restante Q${despues.toFixed(2)}${v.referencia ? ` · ref. ${v.referencia}` : ""}`,
-          { facturaId: a.facturaId, numero: f.numero_factura != null ? String(f.numero_factura) : null, entidadId, monto: a.monto, medioPago: v.medioPago, referencia: v.referencia,
+          `Factura #${a.facturaId} · cobro #${cobroId} · aplicado ${moneda} ${a.monto} · saldo restante ${moneda} ${despues.toFixed(2)}${v.referencia ? ` · ref. ${v.referencia}` : ""}`,
+          { facturaId: a.facturaId, numero: f.numero_factura != null ? String(f.numero_factura) : null, entidadId, monto: a.monto, moneda, medioPago: v.medioPago, referencia: v.referencia,
             cambios: [{ campo: "saldo", antes: antes.toFixed(2), despues: despues.toFixed(2) }, { campo: "cobro", antes: null, despues: `#${cobroId}` }] });
       }
       await registrarAuditoriaTx(c, {
@@ -165,9 +185,12 @@ export async function registrarCobro(actor: ActorCobro, entidadId: number, entra
     });
   } catch (e) {
     if (e instanceof ErrorCobro && e.codigo === "DUP_CLAVE") {
-      const ganador = await existente((sql, params) => query<RowDataPacket[]>(sql, params as never));
-      if (ganador) return await repetido(ganador);
-      throw new ErrorCobro("Operación en conflicto. Actualiza y vuelve a intentar.", 409, "CONFLICTO");
+      return await transaccionCobro(async (c) => {
+        await exigirGestionFiscal(c, actor, entidadId);
+        const ganador = await existente(async (sql, params) => (await c.query<RowDataPacket[]>(sql, params as never))[0]);
+        if (ganador) return repetido(ganador, c);
+        throw new ErrorCobro("Operación en conflicto. Actualiza y vuelve a intentar.", 409, "CONFLICTO");
+      });
     }
     throw e;
   }
@@ -179,7 +202,8 @@ export async function anularCobro(actor: ActorCobro, entidadId: number, cobroId:
   const motivo = String(motivoEntrada ?? "").trim();
   if (motivo.length < 3) throw new ErrorCobro("Indica el motivo de la anulación (mínimo 3 caracteres).", 400, "MOTIVO_REQUERIDO");
   if (motivo.length > 500) throw new ErrorCobro("El motivo no puede exceder 500 caracteres.", 400, "DATOS_INVALIDOS");
-  return transaccion(async (c) => {
+  return transaccionCobro(async (c) => {
+    await exigirGestionFiscal(c, actor, entidadId);
     // Mismo orden de bloqueo que registrar y que la confirmación bancaria: primero las FACTURAS (por id), después el cobro.
     const [apl] = await c.query<RowDataPacket[]>("SELECT factura_id FROM fact_cobro_aplicaciones WHERE empresa_id = ? AND entidad_id = ? AND cobro_id = ? ORDER BY factura_id", [actor.empresaId, entidadId, cobroId]);
     if (!apl.length) throw new ErrorCobro("Cobro no encontrado.", 404, "NO_ENCONTRADO");
@@ -196,14 +220,14 @@ export async function anularCobro(actor: ActorCobro, entidadId: number, cobroId:
       [actor.usuarioId, motivo, actor.empresaId, entidadId, cobroId]);
     if (r.affectedRows !== 1) throw new ErrorCobro("El cobro ya está anulado.", 409, "YA_ANULADO");
     const detalle = await leerCobro(c, actor.empresaId, entidadId, cobroId);
-    const cobrado = await cobradoPorFactura(c, ids); // ya sin este cobro
+    const cobrado = await cobradoPorFactura(c, ids, actor.empresaId); // ya sin este cobro
     const [facs] = await c.query<RowDataPacket[]>(`SELECT id, monto_total, numero_factura FROM fact_facturas WHERE empresa_id = ? AND id IN (${ids.map(() => "?").join(",")})`, [actor.empresaId, ...ids]);
     for (const a of detalle!.aplicaciones) {
       const f = facs.find((x) => Number(x.id) === a.facturaId)!;
       const despues = new Decimal(String(f.monto_total)).minus(cobrado.get(a.facturaId) ?? 0), antes = despues.minus(a.monto);
       await registrarBitacoraFactura(c, actor, "anular_cobro_multiple",
-        `Factura #${a.facturaId} · cobro #${cobroId} anulado · Q${a.monto} · saldo restaurado Q${despues.toFixed(2)}`,
-        { facturaId: a.facturaId, numero: f.numero_factura != null ? String(f.numero_factura) : null, entidadId, monto: a.monto, motivo,
+        `Factura #${a.facturaId} · cobro #${cobroId} anulado · ${detalle!.moneda} ${a.monto} · saldo restaurado ${detalle!.moneda} ${despues.toFixed(2)}`,
+        { facturaId: a.facturaId, numero: f.numero_factura != null ? String(f.numero_factura) : null, entidadId, monto: a.monto, moneda: detalle!.moneda, motivo,
           cambios: [{ campo: "saldo", antes: antes.toFixed(2), despues: despues.toFixed(2) }, { campo: "cobro", antes: `#${cobroId}`, despues: "anulado" }] });
     }
     await registrarAuditoriaTx(c, {
@@ -276,24 +300,24 @@ export async function listarCobros(empresaId: number, entidadId: number, f: Filt
 /** Clientes del libro con facturas Emitidas con saldo (para elegir a quién se le aplica el cobro). */
 export async function clientesConSaldo(empresaId: number, entidadId: number) {
   const rows = await query<RowDataPacket[]>(
-    `SELECT f.cliente_id, COALESCE(MAX(f.cliente_nombre_snapshot), MAX(cl.nombre)) AS cliente, COUNT(*) AS facturas, SUM(f.monto_total - COALESCE(pg.total, 0)) AS saldo
+    `SELECT f.cliente_id, NULLIF(TRIM(f.moneda), '') AS moneda, COALESCE(MAX(f.cliente_nombre_snapshot), MAX(cl.nombre)) AS cliente, COUNT(*) AS facturas, SUM(f.monto_total - COALESCE(pg.total, 0) - ${ANTICIPO_LECTURA}) AS saldo
        FROM fact_facturas f JOIN clientes cl ON cl.id = f.cliente_id AND cl.empresa_id = f.empresa_id
        LEFT JOIN (SELECT factura_id, SUM(monto) AS total FROM ${SQL_COBRADO} WHERE empresa_id = ? GROUP BY factura_id) pg ON pg.factura_id = f.id
-      WHERE f.empresa_id = ? AND f.entidad_id = ? AND f.estado_admin = 'Emitida' AND f.monto_total > COALESCE(pg.total, 0)
-      GROUP BY f.cliente_id ORDER BY cliente`, [empresaId, empresaId, entidadId]);
-  return rows.map((r) => ({ clienteId: Number(r.cliente_id), cliente: String(r.cliente ?? ""), facturas: Number(r.facturas), saldo: num(r.saldo) }));
+      WHERE f.empresa_id = ? AND f.entidad_id = ? AND f.estado_admin = 'Emitida' AND f.monto_total > COALESCE(pg.total, 0) + ${ANTICIPO_LECTURA}
+      GROUP BY f.cliente_id, NULLIF(TRIM(f.moneda), '') ORDER BY cliente, moneda`, [empresaId, empresaId, entidadId]);
+  return rows.map((r) => ({ clienteId: Number(r.cliente_id), moneda: (r.moneda != null ? String(r.moneda).trim() : "") || null, cliente: String(r.cliente ?? ""), facturas: Number(r.facturas), saldo: num(r.saldo) }));
 }
 
 /** Facturas Emitidas del cliente y libro con saldo > 0: total, cobrado (pagos + aplicaciones vigentes) y saldo. */
 export async function facturasPendientesCliente(empresaId: number, entidadId: number, clienteId: number) {
   const rows = await query<RowDataPacket[]>(
-    `SELECT f.id, f.numero_factura, DATE_FORMAT(f.fecha_emision, '%Y-%m-%d') AS fecha_emision, f.moneda, f.monto_total, COALESCE(pg.total, 0) AS cobrado
+    `SELECT f.id, f.numero_factura, DATE_FORMAT(f.fecha_emision, '%Y-%m-%d') AS fecha_emision, f.moneda, f.monto_total, COALESCE(pg.total, 0) AS cobrado, ${ANTICIPO_LECTURA} AS anticipado
        FROM fact_facturas f
        LEFT JOIN (SELECT factura_id, SUM(monto) AS total FROM ${SQL_COBRADO} WHERE empresa_id = ? GROUP BY factura_id) pg ON pg.factura_id = f.id
-      WHERE f.empresa_id = ? AND f.entidad_id = ? AND f.cliente_id = ? AND f.estado_admin = 'Emitida' AND f.monto_total > COALESCE(pg.total, 0)
+      WHERE f.empresa_id = ? AND f.entidad_id = ? AND f.cliente_id = ? AND f.estado_admin = 'Emitida' AND f.monto_total > COALESCE(pg.total, 0) + ${ANTICIPO_LECTURA}
       ORDER BY f.fecha_emision, f.id LIMIT 200`, [empresaId, empresaId, entidadId, clienteId]);
   return rows.map((r) => ({
-    facturaId: Number(r.id), numeroFactura: r.numero_factura != null ? String(r.numero_factura) : null, fechaEmision: String(r.fecha_emision), moneda: String(r.moneda ?? "GTQ"),
-    total: num(r.monto_total), cobrado: num(r.cobrado), saldo: new Decimal(String(r.monto_total)).minus(String(r.cobrado)).toFixed(2),
+    facturaId: Number(r.id), numeroFactura: r.numero_factura != null ? String(r.numero_factura) : null, fechaEmision: String(r.fecha_emision), moneda: (r.moneda != null ? String(r.moneda).trim() : "") || null,
+    total: num(r.monto_total), cobrado: num(r.cobrado), anticipado:num(r.anticipado), saldo: new Decimal(String(r.monto_total)).minus(String(r.cobrado)).minus(String(r.anticipado)).toFixed(2),
   }));
 }

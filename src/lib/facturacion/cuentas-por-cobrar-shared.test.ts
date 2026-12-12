@@ -72,10 +72,10 @@ describe("M-2a · saldo informativo y estados derivados (lógica pura)", () => {
   it("exportación: columnas exactas y fila coherente con la lista", () => {
     expect([...COLUMNAS_EXPORTACION]).toEqual([
       "Cliente", "Factura", "Entidad", "Fecha emisión", "Monto original", "Total pagado", "Saldo informativo",
-      "Estado", "Condición de pago", "Retención esperada", "Neto esperado", "Último pago", "Referencia",
+      "Estado", "Condición de pago", "Retención esperada", "Neto esperado", "Último pago", "Referencia", "Moneda",
     ]);
     const fila: FilaCxc = {
-      facturaId: 1, clienteId: 1, cliente: "Alfa", numeroFactura: "FE-1", entidadId: null, entidad: "Sin entidad", fechaEmision: "2026-09-01",
+      moneda: "USD", facturaId: 1, clienteId: 1, cliente: "Alfa", numeroFactura: "FE-1", entidadId: null, entidad: "Sin entidad", fechaEmision: "2026-09-01",
       estadoAdmin: "Emitida", estadoFinanciero: "PARCIAL", condicionPago: null, montoOriginal: "1000.00", totalPagado: "400.00",
       saldoInformativo: "600.00", retencionEsperada: { porcentaje: 15, monto: "160.71" }, netoEsperado: "839.29", cantidadPagos: 1,
       ultimaFechaPago: "2026-09-20", ultimaReferenciaPago: null,
@@ -84,7 +84,7 @@ describe("M-2a · saldo informativo y estados derivados (lógica pura)", () => {
     };
     const r = filaExportacion(fila);
     expect(r).toHaveLength(COLUMNAS_EXPORTACION.length);
-    expect(r).toEqual(["Alfa", "FE-1", "Sin entidad", "2026-09-01", "1000.00", "400.00", "600.00", "Pago parcial", "—", "15% · 160.71", "839.29", "2026-09-20", "DEP-1"]);
+    expect(r).toEqual(["Alfa", "FE-1", "Sin entidad", "2026-09-01", "1000.00", "400.00", "600.00", "Pago parcial", "—", "15% · 160.71", "839.29", "2026-09-20", "DEP-1", "USD"]);
   });
 
   it("rótulos obligatorios (texto exacto)", () => {

@@ -4,10 +4,14 @@ import { getPool, query } from "@/lib/db";
 import { registrarAuditoriaTx } from "@/lib/auditoria";
 import { ErrorCxp, esConflictoTransitorio, esErrorDuplicado } from "./errores";
 import { obtenerAplicado } from "./aplicaciones";
+import { anticiposAplicadosLab } from "./anticipos-saldo-lab";
 import { calcularIsrProveedor, type RegimenFiscal, type ResultadoIsr, type TramoIsr } from "./isr-proveedor";
 import type { EstadoAdminCxp } from "./saldo";
 import { desgloseFacturaLectura, type DesgloseFacturaLectura } from "./saldo-lectura";
 import { documentoNormalizado, fechaIso, idPositivo, importe, textoOpcional } from "./validacion";
+import { exigirLab } from "@/lib/contabilidad/reportes/estados-lab";
+import { joinMonedaCxp, monedaCxpSql } from "./lectura-cxp";
+import type { MonedaCxp } from "./antiguedad-shared";
 
 /**
  * M-3A/M-3B1 — Facturas de proveedor (CxP). Modelo propio (`cxp_facturas`); `cont_cxp` queda como histórico y `fact_facturas`/`fact_pagos` (clientes) no se tocan.
@@ -33,6 +37,7 @@ export type FacturaCxp = {
    * Situación financiera DERIVADA (nunca columna): retención = isrMonto (se resta del total, NO es un pago), montoPagadero = total − retención,
    * pagado = pagos REGISTRADOS aplicados. Ante anomalía, saldo es null y requiere revisión explícita (no es crédito ni cero).
    */
+  anticipoAplicado: string; moneda: MonedaCxp;
 } & Omit<DesgloseFacturaLectura, "totalDocumento">;
 
 const TASA_IVA_REFERENCIA = "0.12";
@@ -94,20 +99,35 @@ export async function previsualizarFactura(empresaId: number, entidadId: number,
   const cfg = await cargarConfigProveedor({ query: (s: string, p?: unknown[]) => getPool().query(s, p) } as Conexion, empresaId, entidadId, v.proveedorId, "");
   return { ...calcularFactura(v.baseNeto, v.ivaMonto, cfg.regimenFiscal, cfg.sujetoIsr), proveedorNombre: cfg.nombre };
 }
+export async function previsualizarFacturaTx(conn:PoolConnection, empresaId:number, entidadId:number, entrada:EntradaFactura):Promise<Calculo & {proveedorNombre:string}> {
+  const v=validar(entrada);
+  const cfg=await cargarConfigProveedor(conn,empresaId,entidadId,v.proveedorId,' LOCK IN SHARE MODE');
+  return {...calcularFactura(v.baseNeto,v.ivaMonto,cfg.regimenFiscal,cfg.sujetoIsr),proveedorNombre:cfg.nombre};
+}
 
-const SELECT = `SELECT x.id, x.empresa_id, x.entidad_id, x.proveedor_id, p.nombre_comercial, x.tipo_documento, x.serie, x.numero,
+const SELECT = (lab: boolean) => `SELECT x.id, x.empresa_id, x.entidad_id, x.proveedor_id, p.nombre_comercial, x.tipo_documento, x.serie, x.numero,
   DATE_FORMAT(x.fecha_documento,'%Y-%m-%d') AS fecha_documento, DATE_FORMAT(x.fecha_vencimiento,'%Y-%m-%d') AS fecha_vencimiento,
   x.base_neto, x.iva_monto, x.total_documento, x.isr_porcentaje, x.isr_monto, x.total_neto_pagar, x.regla_isr, x.regimen_fiscal_snapshot, x.sujeto_isr_snapshot,
   x.observaciones, x.estado_admin, x.creado_por, DATE_FORMAT(x.creado_en,'%Y-%m-%d %H:%i:%s') AS creado_en, x.anulado_por,
-  DATE_FORMAT(x.anulado_en,'%Y-%m-%d %H:%i:%s') AS anulado_en, x.motivo_anulacion
-  FROM cxp_facturas x JOIN compras_proveedores p ON p.empresa_id = x.empresa_id AND p.id = x.proveedor_id`;
+  DATE_FORMAT(x.anulado_en,'%Y-%m-%d %H:%i:%s') AS anulado_en, x.motivo_anulacion, ${monedaCxpSql(lab)} AS moneda
+  FROM cxp_facturas x JOIN compras_proveedores p ON p.empresa_id = x.empresa_id AND p.id = x.proveedor_id ${joinMonedaCxp(lab)}`;
 
-function mapear(r: RowDataPacket, aplicado = "0.00"): FacturaCxp {
+async function consultarFacturas(cola: string, params: (string | number)[]) {
+  if (process.env.MIL07_CXP_ANTICIPOS_LAB !== "si") return query<RowDataPacket[]>(`${SELECT(false)} ${cola}`, params);
+  const c = await getPool().getConnection();
+  try {
+    await exigirLab(c);
+    const [rows] = await c.query<RowDataPacket[]>(`${SELECT(true)} ${cola}`, params);
+    return rows;
+  } finally { c.release(); }
+}
+
+function mapear(r: RowDataPacket, aplicado = "0.00", anticipo = "0.00"): FacturaCxp {
   const estadoAdmin = String(r.estado_admin) as EstadoAdminCxp;
   const totalNetoPagar = new Decimal(String(r.total_neto_pagar)).toFixed(2);
-  const fin = desgloseFacturaLectura(Number(r.id), estadoAdmin, { totalDocumento: String(r.total_documento), isrMonto: String(r.isr_monto), totalNetoPagar }, aplicado);
+  const fin = desgloseFacturaLectura(Number(r.id), estadoAdmin, { totalDocumento: String(r.total_documento), isrMonto: String(r.isr_monto), totalNetoPagar }, new Decimal(aplicado).plus(anticipo).toFixed(2));
   return {
-    id: Number(r.id), empresaId: Number(r.empresa_id), entidadId: Number(r.entidad_id), proveedorId: Number(r.proveedor_id), proveedorNombre: String(r.nombre_comercial),
+    id: Number(r.id), empresaId: Number(r.empresa_id), entidadId: Number(r.entidad_id), proveedorId: Number(r.proveedor_id), proveedorNombre: String(r.nombre_comercial), moneda: String(r.moneda ?? "SIN_MONEDA") as MonedaCxp,
     tipoDocumento: String(r.tipo_documento), serie: String(r.serie), numero: String(r.numero), fechaDocumento: String(r.fecha_documento),
     fechaVencimiento: r.fecha_vencimiento == null ? null : String(r.fecha_vencimiento),
     baseNeto: String(r.base_neto), ivaMonto: String(r.iva_monto), totalDocumento: String(r.total_documento), isrPorcentaje: String(r.isr_porcentaje),
@@ -115,7 +135,7 @@ function mapear(r: RowDataPacket, aplicado = "0.00"): FacturaCxp {
     sujetoIsr: Number(r.sujeto_isr_snapshot) === 1, observaciones: r.observaciones == null ? null : String(r.observaciones), estadoAdmin,
     creadoPor: Number(r.creado_por), creadoEn: String(r.creado_en), anuladoPor: r.anulado_por == null ? null : Number(r.anulado_por),
     anuladoEn: r.anulado_en == null ? null : String(r.anulado_en), motivoAnulacion: r.motivo_anulacion == null ? null : String(r.motivo_anulacion),
-    retencionIsr: fin.retencionIsr, montoPagadero: fin.montoPagadero, pagado: fin.pagado, saldo: fin.saldo, estadoFinanciero: fin.estadoFinanciero,
+    retencionIsr: fin.retencionIsr, montoPagadero: fin.montoPagadero, pagado: new Decimal(aplicado).toFixed(2), anticipoAplicado: anticipo, saldo: fin.saldo, estadoFinanciero: fin.estadoFinanciero,
     excesoAplicado: fin.excesoAplicado, advertenciasIntegridad: fin.advertenciasIntegridad,
   };
 }
@@ -183,17 +203,19 @@ export async function registrarFacturaTx(conn: PoolConnection, empresaId: number
 export async function registrarFactura(empresaId: number, entidadId: number, actor: Actor, entrada: EntradaFactura): Promise<{ factura: FacturaCxp; advertencias: string[] }> {
   validar(entrada); // Conservar rechazo antes de adquirir una conexión.
   const conn = await getPool().getConnection();
+  let liberada = false;
   try {
     await conn.query("SET TRANSACTION ISOLATION LEVEL READ COMMITTED");
     // Compatibilidad manual histórica: únicamente este wrapper conserva el IVA omitido como cero.
     const { id, advertencias } = await conTransaccionFactura(conn, () => registrarFacturaTx(conn, empresaId, entidadId, actor, { ...entrada, ivaMonto: entrada.ivaMonto ?? "0" }));
+    conn.release(); liberada = true;
     const factura = (await obtenerFactura(empresaId, entidadId, id))!;
     return { factura, advertencias };
   } catch (e) {
-    try { await conn.rollback(); } catch { /* conserva el error original */ }
+    if (!liberada) try { await conn.rollback(); } catch { /* conserva el error original */ }
     if (esConflictoTransitorio(e)) throw new ErrorCxp("Operación en conflicto. Actualiza y vuelve a intentar.", 409, "CONFLICTO");
     throw e;
-  } finally { conn.release(); }
+  } finally { if (!liberada) conn.release(); }
 }
 
 /**
@@ -205,9 +227,16 @@ function errorDuplicado() {
 }
 
 export async function obtenerFactura(empresaId: number, entidadId: number, id: number): Promise<FacturaCxp | null> {
-  const rows = await query<RowDataPacket[]>(`${SELECT} WHERE x.empresa_id = ? AND x.entidad_id = ? AND x.id = ?`, [empresaId, entidadId, id]);
+  const rows = await consultarFacturas(`WHERE x.empresa_id = ? AND x.entidad_id = ? AND x.id = ?`, [empresaId, entidadId, id]);
   if (!rows[0]) return null;
-  return mapear(rows[0], (await obtenerAplicado(empresaId, entidadId, [id], undefined, { tolerarSinMigracion: true })).get(id));
+  const anticipos = await anticiposLectura(empresaId, entidadId, [id]);
+  return mapear(rows[0], (await obtenerAplicado(empresaId, entidadId, [id], undefined, { tolerarSinMigracion: true })).get(id), anticipos.get(id)?.toFixed(2));
+}
+
+async function anticiposLectura(empresaId: number, entidadId: number, ids: number[]) {
+  if (process.env.MIL07_CXP_ANTICIPOS_LAB !== 'si' || !ids.length) return new Map<number, Decimal>();
+  const c = await getPool().getConnection();
+  try { return await anticiposAplicadosLab(c, empresaId, entidadId, ids); } finally { c.release(); }
 }
 
 export type FiltrosFacturas = { proveedorId?: number; estado?: EstadoAdminCxp; desde?: string; hasta?: string; q?: string; page?: number; pageSize?: number };
@@ -221,9 +250,10 @@ export async function listarFacturas(empresaId: number, entidadId: number, f: Fi
   if (f.q?.trim()) { w.push("(LOCATE(?, x.numero) > 0 OR LOCATE(?, x.serie) > 0 OR LOCATE(?, p.nombre_comercial) > 0)"); const t = f.q.trim().slice(0, 100); p.push(t, t, t); }
   const desde = `FROM cxp_facturas x JOIN compras_proveedores p ON p.empresa_id = x.empresa_id AND p.id = x.proveedor_id WHERE ${w.join(" AND ")}`;
   const [tot] = await query<RowDataPacket[]>(`SELECT COUNT(*) AS n ${desde}`, p);
-  const rows = await query<RowDataPacket[]>(`${SELECT} WHERE ${w.join(" AND ")} ORDER BY x.fecha_documento DESC, x.id DESC LIMIT ? OFFSET ?`, [...p, pageSize, (page - 1) * pageSize]);
+  const rows = await consultarFacturas(`WHERE ${w.join(" AND ")} ORDER BY x.fecha_documento DESC, x.id DESC LIMIT ? OFFSET ?`, [...p, pageSize, (page - 1) * pageSize]);
   const aplicado = await obtenerAplicado(empresaId, entidadId, rows.map(r => Number(r.id)), undefined, { tolerarSinMigracion: true });
-  return { total: Number(tot?.n ?? 0), page, pageSize, facturas: rows.map(r => mapear(r, aplicado.get(Number(r.id)))) };
+  const anticipos = await anticiposLectura(empresaId, entidadId, rows.map(r => Number(r.id)));
+  return { total: Number(tot?.n ?? 0), page, pageSize, facturas: rows.map(r => mapear(r, aplicado.get(Number(r.id)), anticipos.get(Number(r.id))?.toFixed(2))) };
 }
 
 /** Anulación con motivo. Sin borrados: la fila queda (ANULADA) y su clave de documento sigue reservada (confirmado). Se rechaza si tiene pagos aplicados vigentes: primero se reversan. */
@@ -240,7 +270,8 @@ export async function anularFactura(empresaId: number, entidadId: number, id: un
     if (String(rows[0].estado_admin) === "ANULADA") throw new ErrorCxp("La factura ya está anulada.", 409, "YA_ANULADA");
     // La factura ya está bloqueada (FOR UPDATE): un pago concurrente espera su bloqueo, así que este pagado es definitivo. Pagos REVERSADOS no cuentan.
     const aplicado = (await obtenerAplicado(empresaId, entidadId, [facturaId], conn, { tolerarSinMigracion: true })).get(facturaId) ?? "0.00";
-    if (!new Decimal(aplicado).isZero()) throw new ErrorCxp("La factura tiene pagos aplicados: reversa los pagos antes de anularla.", 409, "TIENE_PAGOS");
+    const anticipos = (await anticiposAplicadosLab(conn, empresaId, entidadId, [facturaId])).get(facturaId) ?? new Decimal(0);
+    if (!new Decimal(aplicado).plus(anticipos).isZero()) throw new ErrorCxp("La factura tiene pagos o anticipos aplicados: revérsalos antes de anularla.", 409, "TIENE_PAGOS");
     await conn.execute("UPDATE cxp_facturas SET estado_admin = 'ANULADA', anulado_por = ?, anulado_en = NOW(), motivo_anulacion = ? WHERE empresa_id = ? AND entidad_id = ? AND id = ?",
       [actor.id, motivo, empresaId, entidadId, facturaId]);
     await registrarAuditoriaTx(conn, {

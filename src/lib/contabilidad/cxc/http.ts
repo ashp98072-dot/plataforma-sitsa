@@ -5,6 +5,7 @@ import { ambitoDesdeRequest, errorAmbito } from "@/lib/contabilidad/ambito";
 import { filtrosDesdeParams } from "@/lib/facturacion/cuentas-por-cobrar-shared";
 import { ACCIONES_BITACORA, type AccionBitacora } from "@/lib/facturacion/bitacora";
 import { listarBitacoraCxcLibro, listarCobrosCxc, listarDocumentosCxc, registrarCobroCxc } from "./cxc";
+import { AccesoFiscalB1, conConsultaFiscalB1 } from "@/lib/contabilidad/autorizacion-fiscal-b1";
 
 const NO_STORE = { "Cache-Control": "private, no-store" };
 type Guard = Awaited<ReturnType<typeof requireTenantCxc>>;
@@ -12,6 +13,7 @@ type Ok = Exclude<Guard, { error: NextResponse }>;
 const json = (data: unknown, status = 200) => NextResponse.json(data, { status, headers: NO_STORE });
 
 function responderError(e: unknown) {
+  if (e instanceof AccesoFiscalB1) return json({ error: e.message, codigo: "SIN_AUTORIZACION_FISCAL" }, 403);
   const ambito = errorAmbito(e);
   if (ambito) return ambito;
   const code = (e as { code?: string })?.code;
@@ -19,8 +21,11 @@ function responderError(e: unknown) {
   console.error("[cxc]", { code: code ?? "desconocido" });
   return json({ error: "No se pudo completar la operación. Intenta nuevamente." }, 500);
 }
-async function conAmbito(req: Request, g: Ok, fn: (entidadId: number) => Promise<NextResponse>) {
-  try { return await fn(ambitoDesdeRequest(req, g.session).entidadId); } catch (e) { return responderError(e); }
+async function conAmbito(req: Request, g: Ok, fn: (entidadId: number) => Promise<NextResponse>, lectura = true) {
+  try {
+    const entidadId = ambitoDesdeRequest(req, g.session).entidadId;
+    return lectura ? await conConsultaFiscalB1({ empresaId: g.empresa.id, usuarioId: g.session.id, entidadId }, () => fn(entidadId)) : await fn(entidadId);
+  } catch (e) { return responderError(e); }
 }
 
 /** Documentos (facturas Emitidas/Anuladas) del libro. Permiso cxc_cuentas:ver. */
@@ -65,7 +70,7 @@ export async function registrarCobroHttp(req: Request, slug: string) {
     if (!parsed.success) return json({ error: "Datos de cobro inválidos." }, 400);
     const r = await registrarCobroCxc({ empresaId: g.empresa.id, usuarioId: g.session.id, usuario: g.session.username }, entidadId, parsed.data);
     return r.ok ? json({ mensaje: "Cobro registrado." }, 201) : json({ error: r.error }, r.status);
-  });
+  }, false);
 }
 
 /** Bitácora de movimientos de CxC del libro. Permiso PROPIO cxc_bitacora:ver (ver documentos no basta; tampoco Facturación). */

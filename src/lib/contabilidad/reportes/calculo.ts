@@ -8,7 +8,7 @@ export type Centavos = bigint;
 export function aCentavos(valor: unknown): Centavos {
   if (valor === null || valor === undefined || valor === "") return BigInt(0);
   const t = String(valor).trim();
-  const m = /^(-?)(\d+)(?:\.(\d{1,2})\d*)?$/.exec(t);
+  const m = /^(-?)(\d+)(?:\.(\d{1,2}))?$/.exec(t);
   if (!m) throw new Error(`Importe contable inválido: ${t}`);
   const c = BigInt(m[2]) * BigInt(100) + BigInt((m[3] ?? "").padEnd(2, "0") || "0");
   return m[1] ? -c : c;
@@ -19,6 +19,14 @@ export function deCentavos(c: Centavos): string {
   const neg = c < BigInt(0);
   const abs = neg ? -c : c;
   return `${neg ? "-" : ""}${abs / BigInt(100)}.${String(abs % BigInt(100)).padStart(2, "0")}`;
+}
+
+/** Presentación exacta sin convertir el importe a punto flotante. */
+export function formatearImporte(valor: string): string {
+  const canonico = deCentavos(aCentavos(valor));
+  const negativo = canonico.startsWith("-");
+  const [entero, decimal] = (negativo ? canonico.slice(1) : canonico).split(".");
+  return `${negativo ? "-" : ""}${BigInt(entero).toLocaleString("es-GT")}.${decimal}`;
 }
 
 export type Linea = { debe: unknown; haber: unknown };

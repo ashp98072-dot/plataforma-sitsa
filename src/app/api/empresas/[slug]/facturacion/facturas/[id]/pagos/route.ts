@@ -2,6 +2,8 @@ import { NextResponse } from "next/server";
 import { z } from "zod";
 import { requireTenantFacturacion } from "@/lib/tenant";
 import { listarPagos, registrarPago } from "@/lib/facturacion/facturas";
+import { conFacturaFiscalConsulta } from "@/lib/facturacion/factura-autorizacion-fiscal";
+import { AccesoFiscalB1 } from "@/lib/contabilidad/autorizacion-fiscal-b1";
 
 type Ctx = { params: Promise<{ slug: string; id: string }> };
 const FECHA_RE = /^\d{4}-\d{2}-\d{2}$/;
@@ -26,8 +28,13 @@ export async function GET(_req: Request, ctx: Ctx) {
   const facturaId = idValido(id);
   if (!facturaId) return NextResponse.json({ error: "ID inválido." }, { status: 400 });
 
-  const pagos = await listarPagos(guard.empresa.id, facturaId);
+  try {
+  const pagos = await conFacturaFiscalConsulta({ empresaId: guard.empresa.id, usuarioId: guard.session.id, facturaId }, () => listarPagos(guard.empresa.id, facturaId));
   return NextResponse.json({ pagos }, { headers: { "Cache-Control": "private, no-store" } });
+  } catch (e) {
+    if (e instanceof AccesoFiscalB1) return NextResponse.json({ error: "Factura no disponible." }, { status: 403 });
+    return NextResponse.json({ error: "No se pudo consultar los pagos." }, { status: 503 });
+  }
 }
 
 /** Solo contra factura Emitida. Rechaza sobrepago (monto > saldo). facturacion:crear. */

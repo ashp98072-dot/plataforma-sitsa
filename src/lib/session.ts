@@ -15,6 +15,7 @@ import {
 
 export const SESSION_COOKIE = "sitsa_session";
 const SESSION_HOURS = 12;
+const SESSION_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 
 export type SessionPayload = Partial<SessionTimes> & {
   id: number;
@@ -25,6 +26,7 @@ export type SessionPayload = Partial<SessionTimes> & {
   empresaSlug?: string | null;
   empresaNombre?: string | null;
   accesoTodas?: boolean;
+  sessionId?: string;
 };
 
 function getSecret(): Uint8Array {
@@ -40,7 +42,7 @@ export async function createSessionToken(
   const lastActivityAt = options.renewActivity
     ? now
     : (user.lastActivityAt ?? now);
-  return new SignJWT({ ...user, authAt, lastActivityAt })
+  return new SignJWT({ ...user, sessionId: user.sessionId && SESSION_ID.test(user.sessionId) ? user.sessionId : crypto.randomUUID(), authAt, lastActivityAt })
     .setProtectedHeader({ alg: "HS256" })
     .setIssuedAt(now)
     .setExpirationTime(sessionAbsoluteExpiresAt(authAt))
@@ -61,6 +63,7 @@ export async function verifySessionToken(
     return {
       id,
       ...times,
+      sessionId: typeof payload.sessionId === 'string' && SESSION_ID.test(payload.sessionId) ? payload.sessionId : undefined,
       username,
       rol,
       nombre: payload.nombre ? String(payload.nombre) : undefined,

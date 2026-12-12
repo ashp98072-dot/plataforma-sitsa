@@ -3,6 +3,7 @@ import { resolverUnidadTmsTx } from "@/lib/tms/unidad-canonica";
 import type { RowDataPacket } from "mysql2";
 import type { ResultSetHeader } from "mysql2/promise";
 import { getPool } from "@/lib/db";
+import { liberarCandado } from "@/lib/db-candado";
 import { registrarAuditoriaTx } from "@/lib/auditoria";
 import { guardarAuxiliaresPlan } from "@/lib/tms/plan-comunes";
 import { sincronizarViaticosPlan } from "@/lib/tms/viaticos";
@@ -69,12 +70,14 @@ export async function guardarEdicionRapida(empresaId: number, usuario: string, d
   const lockKey = `tms_traslape_${empresaId}`;
   const conn = await getPool().getConnection();
   let lockAdquirido = false;
+  let lockIncierto = false;
   try {
     // 1) candado por empresa (el mismo de POST/PATCH/importación/lote): en una conexión dedicada
     let lockRows: RowDataPacket[] = [];
     try {
       [lockRows] = await conn.query<RowDataPacket[]>("SELECT GET_LOCK(?, ?) AS l", [lockKey, LOCK_TIMEOUT_SEGUNDOS]);
     } catch {
+      lockIncierto = true;
       lockRows = [];
     }
     lockAdquirido = Number(lockRows[0]?.l) === 1;
@@ -161,10 +164,7 @@ export async function guardarEdicionRapida(empresaId: number, usuario: string, d
     console.error("guardarEdicionRapida (rollback total)", e);
     return { ok: false, status: 500, error: "No se pudo guardar la edición rápida. No se modificó ningún viaje." };
   } finally {
-    if (lockAdquirido) {
-      try { await conn.query("SELECT RELEASE_LOCK(?) AS l", [lockKey]); } catch { /* ok */ }
-    }
-    conn.release();
+    await liberarCandado(conn, lockKey, { adquirido: lockAdquirido, incierto: lockIncierto });
   }
 }
 

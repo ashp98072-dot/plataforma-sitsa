@@ -6,6 +6,7 @@ import { errorRangoProgramacion } from "@/lib/tms/programacion-rango";
 import { z } from "zod";
 import type { RowDataPacket } from "mysql2";
 import { execute, getPool, query, type SqlParams } from "@/lib/db";
+import { liberarCandado } from "@/lib/db-candado";
 import { registrarAuditoria, registrarAuditoriaTx } from "@/lib/auditoria";
 import { requireTenantProgramacion, requireTenantProgramacionOTms } from "@/lib/tenant";
 import { asegurarSchemaFlota } from "@/lib/flota/schema";
@@ -241,6 +242,13 @@ export async function GET(req: Request, ctx: Ctx) {
   // programacion:ver O tms:ver (nunca exige ambos).
   const guard = await requireTenantProgramacionOTms(slug);
   if (guard.error) return guard.error;
+
+  // Los planes heredados incluyen tarifas, fondos y otros objetos anidados sin
+  // ámbito fiscal individual. Hasta disponer de ese ámbito no se exponen en
+  // el laboratorio; el reporte operativo tiene un contrato acotado propio.
+  if (process.env.MIL06_ESTADOS_LAB === "si") {
+    return NextResponse.json({ error: "Planes heredados no disponibles en el laboratorio hasta acreditar autorización fiscal individual." }, { status: 403, headers: { "Cache-Control": "private, no-store" } });
+  }
 
   const url = new URL(req.url);
   if (url.searchParams.get("nextCodigo") === "1") {
@@ -1115,11 +1123,16 @@ export async function POST(req: Request, ctx: Ctx) {
   // medias. `conn` es independiente de `lockConn` (que solo sirve para el
   // candado GET_LOCK/RELEASE_LOCK del chequeo de traslapes, sin relación
   // con la atomicidad de la escritura).
-  const conn = await getPool().getConnection();
+  const conn = await getPool().getConnection().catch((error: unknown) => {
+    // La conexión de candado ya fue adquirida, pero el finally aún no empezó.
+    lockConn?.release();
+    throw error;
+  });
   // CORRECCIÓN PR #81: solo true si GET_LOCK devolvió realmente 1 (ver
   // comentario dentro del try) — gatea el RELEASE_LOCK del finally, igual
   // que `lockTraslapeAdquirido` en el PATCH de más abajo.
   let lockTraslapePostAdquirido = false;
+  let lockTraslapeIncierto = false;
   try {
     if (lockConn && validarDiaNuevo) {
       // CORRECCIÓN PR #81: GET_LOCK() de MySQL NO lanza excepción cuando no
@@ -1135,6 +1148,7 @@ export async function POST(req: Request, ctx: Ctx) {
           [lockKey],
         );
       } catch {
+        lockTraslapeIncierto = true;
         lockRows = [];
       }
       lockTraslapePostAdquirido = Number(lockRows[0]?.l) === 1;
@@ -1291,20 +1305,9 @@ export async function POST(req: Request, ctx: Ctx) {
     );
   } finally {
     conn.release();
-    if (lockConn) {
-      // CORRECCIÓN PR #81: RELEASE_LOCK solo si realmente se adquirió
-      // (lockTraslapePostAdquirido) — no llamarlo porque GET_LOCK devolvió
-      // 0/NULL o lanzó excepción, eso liberaría un candado que esta sesión
-      // nunca tuvo (a lo sumo un no-op de MySQL, pero no hay que asumirlo).
-      if (lockTraslapePostAdquirido) {
-        try {
-          await lockConn.query("SELECT RELEASE_LOCK(?) AS l", [lockKey]);
-        } catch {
-          /* ok */
-        }
-      }
-      lockConn.release();
-    }
+    if (lockConn) await liberarCandado(lockConn, lockKey, {
+      adquirido: lockTraslapePostAdquirido, incierto: lockTraslapeIncierto,
+    });
   }
   // Si se llega aquí, el commit fue exitoso: plan + auxiliares + paradas +
   // viáticos quedaron guardados juntos. Cualquier salida sin eso (conflicto
@@ -2101,6 +2104,7 @@ export async function PATCH(req: Request, ctx: Ctx) {
   // OPS-3.3: bandera para liberar el GET_LOCK de traslapes (si se llegó a
   // adquirir) en el `finally` de abajo — ver el bloque VIAT-2 más adelante.
   let lockTraslapeAdquirido = false;
+  let lockTraslapePatchIncierto = false;
   try {
     await conn.beginTransaction();
     // La prelectura solo decide si hace falta el candado; la lectura autoritativa
@@ -2116,6 +2120,7 @@ export async function PATCH(req: Request, ctx: Ctx) {
       const [lockCuadrilla] = await conn.query<RowDataPacket[]>("SELECT GET_LOCK(?, 8) AS l", [`tms_traslape_${empresaId}`]);
       lockTraslapeAdquirido = Number(lockCuadrilla[0]?.l) === 1;
     } catch {
+      lockTraslapePatchIncierto = true;
       lockTraslapeAdquirido = false;
     }
     if (necesitaCandado && !lockTraslapeAdquirido) throw new CuadrillaError("No se pudo validar la disponibilidad de recursos porque hay otra operación en curso. Intenta de nuevo.", 409);
@@ -2183,6 +2188,7 @@ export async function PATCH(req: Request, ctx: Ctx) {
             [`tms_traslape_${empresaId}`],
           );
         } catch {
+          lockTraslapePatchIncierto = true;
           lockRows = [];
         }
         lockTraslapeAdquirido = lockTraslapeAdquirido || Number(lockRows[0]?.l) === 1;
@@ -2476,14 +2482,9 @@ export async function PATCH(req: Request, ctx: Ctx) {
     // vuelve al pool sin liberarlo, el lock queda retenido por esa sesión
     // y podría bloquear indefinidamente futuros traslapes de esta empresa
     // en cuanto esa conexión se reutilice para otra solicitud.
-    if (lockTraslapeAdquirido) {
-      try {
-        await conn.query("SELECT RELEASE_LOCK(?) AS l", [`tms_traslape_${empresaId}`]);
-      } catch {
-        /* ok */
-      }
-    }
-    conn.release();
+    await liberarCandado(conn, `tms_traslape_${empresaId}`, {
+      adquirido: lockTraslapeAdquirido, incierto: lockTraslapePatchIncierto,
+    });
   }
 
   // FONDOS DIARIOS — viaje y viáticos ya confirmados: se sincronizan las solicitudes de fondos del día (nuevo y anterior grupo) en una transacción propia, idempotente y con

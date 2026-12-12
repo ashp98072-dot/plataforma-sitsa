@@ -42,6 +42,7 @@ type Factura = {
   estadoAdmin: EstadoAdmin;
   observaciones: string | null;
   totalPagado: number;
+  anticipoAplicado: number;
   saldo: number;
   estadoFinanciero: EstadoFinanciero | null;
   // FACT-2 — desglose congelado (null en facturas anteriores a FACT-2).
@@ -347,10 +348,11 @@ export function FacturasPanel({ slug, puedeEditar, puedeEmitir, puedeAnular, pue
               <th className="px-2 py-2">Cliente</th>
               <th className="px-2 py-2">Fecha emisión</th>
               <th className="px-2 py-2">Monto total</th>
-              <th className="px-2 py-2">Total pagado</th>
+              <th className="px-2 py-2">Cobrado</th>
+              <th className="px-2 py-2">Anticipo aplicado</th>
               <th className="px-2 py-2">Saldo</th>
               <th className="px-2 py-2">Estado</th>
-              <th className="px-2 py-2">Cobro</th>
+              <th className="px-2 py-2">Liquidación</th>
               <th className="px-2 py-2" />
             </tr>
           </thead>
@@ -363,14 +365,15 @@ export function FacturasPanel({ slug, puedeEditar, puedeEmitir, puedeAnular, pue
                   <td className="whitespace-nowrap px-2 py-1.5 text-xs">{f.fechaEmision ?? "—"}</td>
                   <td className="whitespace-nowrap px-2 py-1.5 text-xs">{formatearMonto(f.montoTotal, f.moneda)}</td>
                   <td className="whitespace-nowrap px-2 py-1.5 text-xs">{formatearMonto(f.totalPagado, f.moneda)}</td>
+                  <td className="whitespace-nowrap px-2 py-1.5 text-xs">{formatearMonto(f.anticipoAplicado, f.moneda)}</td>
                   <td className="whitespace-nowrap px-2 py-1.5 text-xs">{formatearMonto(f.saldo, f.moneda)}</td>
                   <td className="px-2 py-1.5"><span className={`rounded-full px-2 py-0.5 text-[10px] font-medium text-white ${badgeAdminClase(f.estadoAdmin)}`}>{f.estadoAdmin}</span></td>
-                  <td className="px-2 py-1.5"><span className={`rounded-full px-2 py-0.5 text-[10px] font-medium text-white ${badgeFinancieroClase(f.estadoFinanciero)}`}>{f.estadoFinanciero ?? "—"}</span></td>
+                  <td className="px-2 py-1.5"><span className={`rounded-full px-2 py-0.5 text-[10px] font-medium text-white ${badgeFinancieroClase(f.estadoFinanciero)}`}>{f.estadoFinanciero === "Cobrado" ? "Liquidada" : f.estadoFinanciero === "Pago parcial" ? "Parcial" : f.estadoFinanciero === "Sin pagos" ? "Sin liquidar" : "—"}</span></td>
                   <td className="px-2 py-1.5"><button type="button" className={linkCls} onClick={() => void abrirDetalle(f.id)}>{expandido === f.id ? "Cerrar" : "Ver detalle"}</button></td>
                 </tr>
                 {expandido === f.id ? (
                   <tr className="border-t border-[var(--border)] bg-[var(--panel)]">
-                    <td colSpan={9} className="px-3 py-3">
+                    <td colSpan={10} className="px-3 py-3">
                       {cargandoDetalle ? (
                         <p className="text-xs text-[var(--muted)]">Cargando…</p>
                       ) : errorDetalle ? (
@@ -444,9 +447,10 @@ export function FacturasPanel({ slug, puedeEditar, puedeEmitir, puedeAnular, pue
                                   </li>
                                 ) : null}
                                 <li>Monto total: {formatearMonto(detalle.factura.montoTotal, detalle.factura.moneda)}</li>
-                                <li>Total pagado: {formatearMonto(detalle.factura.totalPagado, detalle.factura.moneda)}</li>
+                                <li>Cobrado: {formatearMonto(detalle.factura.totalPagado, detalle.factura.moneda)}</li>
+                                <li>Anticipo aplicado: {formatearMonto(detalle.factura.anticipoAplicado, detalle.factura.moneda)}</li>
                                 <li>Saldo: {formatearMonto(detalle.factura.saldo, detalle.factura.moneda)}</li>
-                                <li>Estado financiero: {detalle.factura.estadoFinanciero ?? "—"}</li>
+                                <li>Estado de liquidación: {detalle.factura.estadoFinanciero === "Cobrado" ? "Liquidada" : detalle.factura.estadoFinanciero === "Pago parcial" ? "Parcial" : detalle.factura.estadoFinanciero === "Sin pagos" ? "Sin liquidar" : "—"}</li>
                                 <li>Observaciones: {detalle.factura.observaciones ?? "—"}</li>
                               </ul>
                               {puedeEditar && esBorrador(detalle.factura.estadoAdmin) ? (
@@ -574,7 +578,7 @@ export function FacturasPanel({ slug, puedeEditar, puedeEmitir, puedeAnular, pue
                           {/* Fase J: pagos — solo Emitida. HOTFIX PR #114
                               (Hallazgo 3): con saldo 0 no se ofrece registrar
                               otro pago (acción imposible) — se informa
-                              "Factura cobrada" en su lugar. */}
+                              "Factura liquidada" en su lugar. */}
                           {esEmitida(detalle.factura.estadoAdmin) ? (
                             <div>
                               <p className="mb-1 text-xs text-[var(--muted)]">Saldo actual: <span className="font-medium text-[var(--text)]">{formatearMonto(detalle.factura.saldo, detalle.factura.moneda)}</span></p>
@@ -600,7 +604,7 @@ export function FacturasPanel({ slug, puedeEditar, puedeEmitir, puedeAnular, pue
                                   <button type="button" className="rounded bg-emerald-600 px-2.5 py-1 text-xs font-medium text-white" onClick={() => setMostrarPago(true)}>Registrar pago</button>
                                 )
                               ) : detalle.factura.saldo <= 0 ? (
-                                <span className="rounded-full bg-emerald-600 px-2 py-0.5 text-[10px] font-medium text-white">Factura cobrada</span>
+                                <span className="rounded-full bg-emerald-600 px-2 py-0.5 text-[10px] font-medium text-white">Factura liquidada</span>
                               ) : null}
                             </div>
                           ) : null}
@@ -610,7 +614,7 @@ export function FacturasPanel({ slug, puedeEditar, puedeEmitir, puedeAnular, pue
                             confirmandoAnular ? (
                               <div className="space-y-1.5 rounded border border-rose-700/60 bg-rose-950/10 p-2 text-xs">
                                 <p className="font-semibold text-rose-600">Confirmar: {etiquetaAnular(detalle.factura.estadoAdmin).toLowerCase()}</p>
-                                <p>Si la factura no tiene pagos, los viajes quedarán libres para volver a facturarse y la factura anulada conservará su detalle.</p>
+                                <p>Si la factura no tiene pagos, cobros ni anticipos aplicados, los viajes quedarán libres para volver a facturarse y la factura anulada conservará su detalle.</p>
                                 <input type="text" maxLength={500} value={motivoAnular} onChange={(e) => setMotivoAnular(e.target.value)} placeholder="Motivo de la anulación (opcional, queda en la bitácora)" aria-label="Motivo de la anulación" className="w-full rounded border border-[var(--border)] bg-[var(--input)] p-1.5" />
                                 {errorAnular ? <p className="text-rose-500">{errorAnular}</p> : null}
                                 <div className="flex gap-2 pt-1">
@@ -632,7 +636,7 @@ export function FacturasPanel({ slug, puedeEditar, puedeEmitir, puedeAnular, pue
               </Fragment>
             ))}
             {!facturas.length && !loading ? (
-              <tr><td colSpan={9} className="px-3 py-4 text-center text-sm text-[var(--muted)]">Sin facturas con estos filtros.</td></tr>
+              <tr><td colSpan={10} className="px-3 py-4 text-center text-sm text-[var(--muted)]">Sin facturas con estos filtros.</td></tr>
             ) : null}
           </tbody>
         </table>

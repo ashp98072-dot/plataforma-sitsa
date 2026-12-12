@@ -3,6 +3,7 @@ import { resolverUnidadTmsSoloLectura, resolverUnidadTmsTx } from "@/lib/tms/uni
 import { abrirLectorVistaPrevia, errorVistaPrevia, PRESUPUESTO_VISTA_PREVIA_MS, type LectorVistaPrevia } from "@/lib/tms/lector-vista-previa";
 import { ErrorPlazoOperacion, plazoRestanteMs } from "@/lib/db-plazo";
 import { ErrorCB2 } from "@/lib/flota/cb2/model";
+import { liberarCandado } from "@/lib/db-candado";
 
 import type { ResultSetHeader, RowDataPacket } from "mysql2";
 import type { PoolConnection } from "mysql2/promise";
@@ -664,11 +665,13 @@ export async function confirmarLote(
   const lockKey = `tms_traslape_${empresaId}`;
   const lockConn = await getPool().getConnection();
   let lockAdquirido = false;
+  let lockIncierto = false;
   try {
     let lockRows: RowDataPacket[] = [];
     try {
       [lockRows] = await lockConn.query<RowDataPacket[]>("SELECT GET_LOCK(?, ?) AS l", [lockKey, LOCK_TIMEOUT_SEGUNDOS]);
     } catch {
+      lockIncierto = true;
       lockRows = [];
     }
     lockAdquirido = Number(lockRows[0]?.l) === 1;
@@ -834,9 +837,6 @@ export async function confirmarLote(
     }
     return { ok: true, planIds, codigos };
   } finally {
-    if (lockAdquirido) {
-      try { await lockConn.query("SELECT RELEASE_LOCK(?) AS l", [lockKey]); } catch { /* ok */ }
-    }
-    lockConn.release();
+    await liberarCandado(lockConn, lockKey, { adquirido: lockAdquirido, incierto: lockIncierto });
   }
 }

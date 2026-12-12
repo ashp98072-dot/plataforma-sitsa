@@ -190,7 +190,7 @@ export function createTmsLinker(deps: TmsLinkerDeps) {
     // Contención entre consumidores: InnoDB puede abortar al perdedor con ER_CHECKREAD (instantánea de aislamiento de MariaDB 11.8) o con un deadlock; ninguno ha escrito nada (se revierte). Se reintenta en una transacción NUEVA,
     // que ya ve la constancia confirmada y no hace nada. Cualquier otro error (p. ej. la auditoría) se propaga al consumidor sin reintento local.
     for (let attempt = 1; ; attempt++) {
-      const conn = await pool.getConnection(); let active = false; let broken = false;
+      const conn = await pool.getConnection(); let active = false; let broken = false; let committing = false;
       try {
         await conn.beginTransaction(); active = true;
         // Lectura con bloqueo de la fila del vínculo y UPDATE por clave (sin JOIN: el UPDATE con JOIN fallaba con ER_CHECKREAD bajo concurrencia). El reintento de abajo cubre la contención restante.
@@ -202,12 +202,12 @@ export function createTmsLinker(deps: TmsLinkerDeps) {
           await auditTx(conn, { empresaId: Number(rows[0].empresa_id), usuario: 'integracion:pricesmart-laboratorio', accion: 'pricesmart_cancelacion_solicitada', modulo: 'tms',
             detalle: `PriceSmart solicitó cancelar el pedido ${externalOrderId} (solicitud TMS #${rows[0].solicitud_id}). Sin acción automática: requiere decisión de Operaciones.` });
         }
-        await conn.commit(); active = false;
+        committing = true; await conn.commit(); active = false;
         return;
       } catch (error) {
-        if (active) { try { await conn.rollback(); } catch { broken = true; } }
+        if (committing) { broken = true; } else if (active) { try { await conn.rollback(); } catch { broken = true; } }
         const code = (error as { code?: string })?.code;
-        if (attempt < 5 && (code === 'ER_CHECKREAD' || code === 'ER_LOCK_DEADLOCK' || code === 'ER_LOCK_WAIT_TIMEOUT')) continue;
+        if (!committing && !broken && attempt < 5 && (code === 'ER_CHECKREAD' || code === 'ER_LOCK_DEADLOCK' || code === 'ER_LOCK_WAIT_TIMEOUT')) continue;
         throw error;
       } finally { if (broken) conn.destroy(); else conn.release(); }
     }

@@ -2,6 +2,8 @@ import { NextResponse } from "next/server";
 import { z } from "zod";
 import type { RowDataPacket } from "mysql2";
 import { execute, getPool, query } from "@/lib/db";
+import { adquirirCandado, liberarCandado } from "@/lib/db-candado";
+import type { PoolConnection } from "mysql2/promise";
 import { requireTenantFlota, requireTenantFlotaAny } from "@/lib/tenant";
 import {
   asegurarSchemaFlota,
@@ -55,8 +57,8 @@ async function compraDuplicadaReciente(opts: {
     );
     return rows[0] ?? null;
   } catch {
-    // Sin columna creado_at aún: no deduplicar por contenido (evitar bloquear compras legítimas).
-    return null;
+    // Sin una lectura válida no se puede demostrar que la compra sea nueva.
+    throw new Error("No se pudo comprobar la compra existente.");
   }
 }
 
@@ -333,35 +335,38 @@ export async function POST(req: Request, ctx: Ctx) {
     : fechaSalida || d.fechaServicio.slice(0, 10) || hoy;
 
   // Compra: candado + idempotencia (doble clic / reintento Hostinger).
-  let lockConn: { query: (sql: string, params?: unknown[]) => Promise<unknown>; release: () => void } | null =
+  let lockConn: PoolConnection | null =
     null;
   const lockKey = esCompra
     ? `flota_compra_${guard.empresa.id}_${d.vehiculoId}`
     : null;
+  let result;
+  try {
   if (esCompra && lockKey) {
-    try {
-      lockConn = await getPool().getConnection();
-      await lockConn.query("SELECT GET_LOCK(?, 8) AS l", [lockKey]);
-    } catch {
-      lockConn = null;
+    lockConn = await adquirirCandado(getPool(), lockKey, 8);
+    if (!lockConn) {
+      return NextResponse.json(
+        { error: "No se pudo comprobar si esta compra ya fue registrada. Espera un momento y vuelve a intentarlo." },
+        { status: 503 },
+      );
     }
-    const dup = await compraDuplicadaReciente({
-      empresaId: guard.empresa.id,
-      vehiculoId: d.vehiculoId,
-      costo: d.costo,
-      descripcion: desc,
-      fechaServicio,
-      idempotencyKey,
-    });
+    let dup: RowDataPacket | null;
+    try {
+      dup = await compraDuplicadaReciente({
+        empresaId: guard.empresa.id,
+        vehiculoId: d.vehiculoId,
+        costo: d.costo,
+        descripcion: desc,
+        fechaServicio,
+        idempotencyKey,
+      });
+    } catch {
+      return NextResponse.json(
+        { error: "No se pudo comprobar si esta compra ya fue registrada. Espera un momento y vuelve a intentarlo." },
+        { status: 503 },
+      );
+    }
     if (dup) {
-      if (lockConn && lockKey) {
-        try {
-          await lockConn.query("SELECT RELEASE_LOCK(?) AS l", [lockKey]);
-        } catch {
-          /* ok */
-        }
-        lockConn.release();
-      }
       return NextResponse.json({
         id: Number(dup.id),
         mensaje: `Compra de ${veh[0].placa} ya estaba registrada (se evitó duplicar).`,
@@ -373,7 +378,6 @@ export async function POST(req: Request, ctx: Ctx) {
   }
 
   const ahora = ahoraLocal();
-  let result;
   try {
     result = await execute(
       `INSERT INTO flota_servicios
@@ -442,13 +446,8 @@ export async function POST(req: Request, ctx: Ctx) {
       );
     }
   }
-  if (lockConn && lockKey) {
-    try {
-      await lockConn.query("SELECT RELEASE_LOCK(?) AS l", [lockKey]);
-    } catch {
-      /* ok */
-    }
-    lockConn.release();
+  } finally {
+  if (lockConn && lockKey) await liberarCandado(lockConn, lockKey, { adquirido: true });
   }
   const servicioId = Number(result.insertId);
 

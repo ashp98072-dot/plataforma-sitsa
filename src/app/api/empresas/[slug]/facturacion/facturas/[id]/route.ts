@@ -3,6 +3,9 @@ import { z } from "zod";
 import { requireTenantFacturacion } from "@/lib/tenant";
 import { actualizarFacturaBorrador, obtenerFactura } from "@/lib/facturacion/facturas";
 import { fact4CamposSchema, resolverEntradaFact4, retencionVigenteParaEdicion } from "@/lib/facturacion/entrada-fact4";
+import { conFacturaFiscalConsulta } from "@/lib/facturacion/factura-autorizacion-fiscal";
+import { AccesoFiscalB1, conAccionFiscalB1 } from "@/lib/contabilidad/autorizacion-fiscal-b1";
+import { listarCuentasBancarias } from "@/lib/facturacion/contexto-factura";
 
 type Ctx = { params: Promise<{ slug: string; id: string }> };
 
@@ -36,9 +39,14 @@ export async function GET(_req: Request, ctx: Ctx) {
   const facturaId = idValido(id);
   if (!facturaId) return NextResponse.json({ error: "ID inválido." }, { status: 400 });
 
-  const detalle = await obtenerFactura(guard.empresa.id, facturaId);
+  try {
+  const detalle = await conFacturaFiscalConsulta({ empresaId: guard.empresa.id, usuarioId: guard.session.id, facturaId }, () => obtenerFactura(guard.empresa.id, facturaId));
   if (!detalle) return NextResponse.json({ error: "Factura no encontrada." }, { status: 404 });
   return NextResponse.json(detalle, { headers: { "Cache-Control": "private, no-store" } });
+  } catch (e) {
+    if (e instanceof AccesoFiscalB1) return NextResponse.json({ error: "Factura no disponible." }, { status: 403 });
+    return NextResponse.json({ error: "No se pudo consultar la factura." }, { status: 503 });
+  }
 }
 
 /** Solo estado_admin='Borrador' — reaplica TODAS las validaciones (ver src/lib/facturacion/facturas.ts). */
@@ -59,16 +67,27 @@ export async function PATCH(req: Request, ctx: Ctx) {
   // Reenviar la retención que el borrador ya tiene congelada no exige el permiso de cambio (lo exige cambiarla), pero solo
   // mientras el cliente sea el MISMO: si cambia de cliente se compara contra la configuración del cliente nuevo.
   let retencionVigente: number | null = null;
-  if (d.retencionIvaPct != null) {
-    retencionVigente = retencionVigenteParaEdicion(await obtenerFactura(guard.empresa.id, facturaId), d.clienteId);
+  try {
+    retencionVigente = await conFacturaFiscalConsulta({ empresaId: guard.empresa.id, usuarioId: guard.session.id, facturaId, accion: "gestion" }, async () =>
+      d.retencionIvaPct != null ? retencionVigenteParaEdicion(await obtenerFactura(guard.empresa.id, facturaId), d.clienteId) : null);
+  } catch (e) {
+    if (e instanceof AccesoFiscalB1) return NextResponse.json({ error: "Factura no disponible." }, { status: 403 });
+    return NextResponse.json({ error: "No se pudo consultar la factura." }, { status: 503 });
   }
-  const fact4 = await resolverEntradaFact4({
-    slug,
-    empresaId: guard.empresa.id,
-    clienteId: d.clienteId,
-    entrada: d,
-    retencionVigente,
-  });
+  let fact4: Awaited<ReturnType<typeof resolverEntradaFact4>>;
+  try {
+    fact4 = await conAccionFiscalB1({ empresaId: guard.empresa.id, usuarioId: guard.session.id, accion: "gestion" }, async ids => {
+      const r = await resolverEntradaFact4({ slug, empresaId: guard.empresa.id, clienteId: d.clienteId, entrada: d, retencionVigente });
+      if (!r.ok) return r;
+      const destino = r.datos.entidadId ?? (r.datos.cuentaBancariaId == null ? null :
+        (await listarCuentasBancarias(guard.empresa.id)).find(c => c.id === r.datos.cuentaBancariaId)?.entidadId ?? null);
+      if (destino == null || !ids.includes(destino)) throw new AccesoFiscalB1();
+      return r;
+    });
+  } catch (e) {
+    if (e instanceof AccesoFiscalB1) return NextResponse.json({ error: "Sin autorización fiscal." }, { status: 403 });
+    return NextResponse.json({ error: "No se pudo preparar la factura." }, { status: 503 });
+  }
   if (!fact4.ok) return NextResponse.json({ error: fact4.error }, { status: fact4.status });
 
   const resultado = await actualizarFacturaBorrador(

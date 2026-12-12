@@ -11,7 +11,7 @@ import {
 /**
  * MIL-CXP-01 — Antigüedad de saldos y estado de cuenta de PROVEEDORES (Cuentas por pagar). Módulo PURO (seguro para el cliente).
  *
- * Qué mide: saldo ACTUAL de cada factura de proveedor REGISTRADA = monto pagadero (total − retención de ISR) − pagos REGISTRADOS
+ * Qué mide: saldo ACTUAL de cada factura de proveedor REGISTRADA = monto pagadero (total − retención de ISR) − pagos REGISTRADOS − anticipos vigentes
  * (los reversados no cuentan; la retención NO es un pago). La ANTIGÜEDAD se cuenta desde la FECHA DEL DOCUMENTO. Los «días vencidos» solo
  * existen cuando la factura tiene fecha de vencimiento (hoy se captura a mano y es opcional): nunca se infiere ni se inventa un vencimiento.
  * Comparte con CxC los helpers neutrales de tramos/fechas/formato (no se duplican).
@@ -30,7 +30,7 @@ export {
 export { LIMITE_EXPORTACION_ANT, PAGE_SIZE_ANT_MAXIMO };
 
 export const ROTULO_ANTIGUEDAD_CXP =
-  "Antigüedad desde la fecha del documento del proveedor, a la fecha de corte indicada. Los días vencidos se calculan solo cuando la factura tiene fecha de vencimiento (se captura a mano); sin vencimiento se muestra «Sin vencimiento». Saldo actual = monto pagadero (total menos retención de ISR) menos los pagos registrados. Importes en quetzales (la moneda no se registra en CxP). Informativo: no sustituye a Milenium.";
+  "Antigüedad desde la fecha del documento del proveedor. Saldo actual = monto pagadero menos pagos registrados y anticipos vigentes. Los totales corresponden solo a la moneda seleccionada. Los pagos ordinarios no registran moneda ni tipo de cambio propios; se muestran los importes aplicados a la factura. La fecha de corte calcula días, no un saldo histórico.";
 export const NOTA_EXPORTACION_CXP =
   "Saldos ACTUALES al momento de generar el archivo (pueden variar si se registraron pagos después de la consulta en pantalla). La fecha de corte solo fija el cálculo de días; no representa un saldo histórico.";
 
@@ -50,12 +50,14 @@ export function situacionVencimiento(fechaVencimiento: string | null, corte: str
 }
 
 export type FiltrosAntiguedadCxp = {
+  moneda?: MonedaCxp;
   proveedorId?: number;
   tramo?: TramoAntiguedad;
   situacion?: SituacionVencimiento;
   page?: number;
   pageSize?: number;
 };
+export type MonedaCxp = 'GTQ' | 'USD' | 'SIN_MONEDA';
 
 const INT_MAX = 2_147_483_647;
 const PAGE_MAX = 1_000_000;
@@ -78,6 +80,13 @@ export function filtrosAntiguedadCxpDesdeParams(p: URLSearchParams, opciones: { 
   };
   const malo = (k: string, d: string) => ({ ok: false as const, error: `Valor inválido en «${k}»: ${d}.` });
   const f: FiltrosAntiguedadCxp = {};
+
+  const moneda = leer("moneda");
+  if (moneda !== null) {
+    if (typeof moneda !== "string") return { ok: false, error: moneda.error };
+    if (moneda !== 'GTQ' && moneda !== 'USD' && moneda !== 'SIN_MONEDA') return malo("moneda", "use GTQ, USD o SIN_MONEDA");
+    f.moneda = moneda;
+  }
 
   const prov = leer("proveedorId");
   if (prov !== null) {
@@ -145,6 +154,7 @@ export type FilaAntiguedadCxp = {
   retencionIsr: string;
   montoPagadero: string;
   pagado: string;
+  anticipoAplicado?: string;
   saldo: string;
   tramo: TramoAntiguedad;
 };
@@ -156,7 +166,7 @@ export type RespuestaAntiguedadCxp = {
   page: number;
   pageSize: number;
   fechaCorte: string;
-  moneda: "GTQ";
+  moneda: MonedaCxp;
   totalesPorTramo: TotalTramoCxp[];
   totalesPorSituacion: TotalSituacionCxp[];
   saldoTotal: string;
@@ -168,13 +178,13 @@ export const saldoCxp = (montoPagadero: unknown, pagado: unknown): string => new
 
 export const COLUMNAS_EXPORTACION_CXP = [
   "Proveedor", "Documento", "Fecha del documento", "Días desde el documento", "Tramo", "Vencimiento", "Días vencidos", "Situación",
-  "Total del documento", "Retención ISR", "Monto pagadero", "Pagado", "Saldo",
+  "Total del documento", "Retención ISR", "Monto pagadero", "Pagado", "Saldo", "Anticipo aplicado",
 ] as const;
 
 export function filaExportacionCxp(f: FilaAntiguedadCxp, etiquetaTramo: (t: TramoAntiguedad) => string): string[] {
   return [
     f.proveedor, `${f.serie}-${f.numero}`, f.fechaDocumento, String(f.diasDesdeDocumento), etiquetaTramo(f.tramo), f.fechaVencimiento ?? "",
-    f.diasVencidos == null ? "" : String(f.diasVencidos), ETIQUETA_SITUACION[f.situacion], f.totalDocumento, f.retencionIsr, f.montoPagadero, f.pagado, f.saldo,
+    f.diasVencidos == null ? "" : String(f.diasVencidos), ETIQUETA_SITUACION[f.situacion], f.totalDocumento, f.retencionIsr, f.montoPagadero, f.pagado, f.saldo, f.anticipoAplicado ?? "0.00",
   ];
 }
 

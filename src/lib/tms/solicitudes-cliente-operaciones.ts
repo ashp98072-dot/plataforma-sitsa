@@ -4,7 +4,7 @@ import { MSG_VEHICULO_SOLICITADO_OBLIGATORIO } from "@/lib/tms/vehiculo-solicita
 import { execute, getPool, query } from "@/lib/db";
 import { registrarAuditoria, registrarAuditoriaTx } from "@/lib/auditoria";
 import { guardarParadasPlan, type ParadaInput } from "@/lib/tms/paradas";
-import { asegurarCodigoPlanUnico, esDuplicadoCodigoPlan } from "@/lib/tms/codigo-plan";
+import { asegurarCodigoPlanUnicoTx, esDuplicadoCodigoPlan } from "@/lib/tms/codigo-plan";
 import { toIsoDate } from "@/lib/rrhh/dates";
 import {
   contarEntregas,
@@ -406,7 +406,7 @@ export async function programarSolicitud(
     ).then(([r]) => r);
 
     const fechaPlan = toIsoDate(solicitud.fecha_solicitada as string | Date | null) ?? "";
-    let codigoFinal = await asegurarCodigoPlanUnico(empresaId, fechaPlan, null);
+    let codigoFinal = await asegurarCodigoPlanUnicoTx(conn, empresaId, fechaPlan, null);
     let planId = 0;
     for (let attempt = 0; attempt < 5; attempt++) {
       try {
@@ -437,7 +437,7 @@ export async function programarSolicitud(
         // función hace el rollback real y devuelve el error verdadero,
         // en vez de esconderlo detrás de un falso "código duplicado".
         if (!esDuplicadoCodigoPlan(err, { empresaId, codigo: codigoFinal })) throw err;
-        codigoFinal = await asegurarCodigoPlanUnico(empresaId, fechaPlan, null);
+        codigoFinal = await asegurarCodigoPlanUnicoTx(conn, empresaId, fechaPlan, null);
       }
     }
     if (!planId) {

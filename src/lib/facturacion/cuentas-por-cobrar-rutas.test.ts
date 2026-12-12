@@ -29,6 +29,14 @@ vi.mock("@/lib/facturacion/cuentas-por-cobrar", () => ({
   listarParaExportar: m.exportar,
 }));
 vi.mock("@/lib/facturacion/contexto-factura", () => ({ listarEntidadesEmisoras: m.entidades }));
+const fiscal = vi.hoisted(() => ({ denegar: false }));
+vi.mock("@/lib/contabilidad/autorizacion-fiscal-b1", () => ({
+  AccesoFiscalB1: class extends Error {},
+  conConsultaFiscalB1: async (s: { entidadId?: number }, fn: (ids: number[]) => Promise<unknown>) => {
+    if (fiscal.denegar || (s.entidadId != null && s.entidadId !== 1)) throw new (await import("@/lib/contabilidad/autorizacion-fiscal-b1")).AccesoFiscalB1();
+    return fn([1]);
+  },
+}));
 
 import { GET as getLista } from "../../app/api/empresas/[slug]/facturacion/cuentas-por-cobrar/route";
 import { GET as getClientes } from "../../app/api/empresas/[slug]/facturacion/cuentas-por-cobrar/clientes/route";
@@ -40,6 +48,7 @@ const ctxCliente = (id: string) => ({ params: Promise.resolve({ slug: "acme", cl
 const req = (qs = "") => new Request(`http://x/api?${qs}`);
 
 beforeEach(() => {
+  fiscal.denegar = false;
   m.verOk = true;
   m.listar.mockReset().mockResolvedValue({ filas: [], totalReal: 0, page: 1, pageSize: 25, porEntidad: [], rotulo: "r" });
   m.clientes.mockReset().mockResolvedValue({ filas: [], totalReal: 0, page: 1, pageSize: 25, rotulo: "r" });
@@ -66,11 +75,22 @@ describe("M-2a · endpoints GET de solo lectura (permiso, tenant, filtros)", () 
   });
 
   it("pasa los filtros validados y devuelve las entidades para el selector", async () => {
-    const r = await getLista(req("vista=historial&alcance=pagadas&clienteId=3&entidad=sin&estado=PAGADA&page=2&pageSize=10"), ctx);
+    const r = await getLista(req("vista=historial&alcance=pagadas&clienteId=3&entidad=1&estado=PAGADA&page=2&pageSize=10"), ctx);
     expect(r.status).toBe(200);
-    expect(m.listar).toHaveBeenCalledWith(7, expect.objectContaining({ vista: "historial", alcance: "pagadas", clienteId: 3, entidad: "sin", estadoDerivado: "PAGADA", page: 2, pageSize: 10 }));
+    expect(m.listar).toHaveBeenCalledWith(7, expect.objectContaining({ vista: "historial", alcance: "pagadas", clienteId: 3, entidad: 1, entidadesPermitidas: [1], estadoDerivado: "PAGADA", page: 2, pageSize: 10 }));
     const j = await r.json();
     expect(j.entidades).toEqual([{ id: 1, codigo: "KT", nombre: "KuiqTrans" }]);
+  });
+
+  it("deniega filtros inválidos o ajenos y revocación antes de leer o exportar", async () => {
+    for (const q of ["entidad=sin", "entidad=2", "entidad=1&entidad=2", "entidad=x"]) {
+      expect((await getLista(req(q), ctx)).status).toBeGreaterThanOrEqual(400);
+      expect((await getExport(req(q), ctx)).status).toBeGreaterThanOrEqual(400);
+    }
+    fiscal.denegar = true;
+    expect((await getLista(req(), ctx)).status).toBe(403);
+    expect((await getExport(req(), ctx)).status).toBe(403);
+    expect(m.listar).not.toHaveBeenCalled(); expect(m.exportar).not.toHaveBeenCalled();
   });
 
   it("cliente: id inválido = 400; inexistente en la empresa = 404; válido = resumen + pagos + confirmaciones", async () => {
@@ -78,10 +98,10 @@ describe("M-2a · endpoints GET de solo lectura (permiso, tenant, filtros)", () 
     expect((await getCliente(req(), ctxCliente("0"))).status).toBe(400);
     m.resumen.mockResolvedValueOnce(null);
     expect((await getCliente(req(), ctxCliente("5"))).status).toBe(404);
-    const ok = await getCliente(req("entidad=2"), ctxCliente("5"));
+    const ok = await getCliente(req("entidad=1"), ctxCliente("5"));
     expect(ok.status).toBe(200);
-    expect(m.resumen).toHaveBeenLastCalledWith(7, 5, 2);
-    expect(m.pagos).toHaveBeenCalledWith(7, 5, expect.objectContaining({ entidad: 2 }));
+    expect(m.resumen).toHaveBeenLastCalledWith(7, 5, 1, [1]);
+    expect(m.pagos).toHaveBeenCalledWith(7, 5, expect.objectContaining({ entidad: 1, entidadesPermitidas: [1] }));
     expect(Object.keys(await ok.json())).toEqual(["resumen", "pagos", "confirmaciones"]);
   });
 

@@ -13,10 +13,10 @@ async function leer(url: string, init?: RequestInit) {
   if (!r.ok) throw new Error(data.error || "No se pudo completar la consulta.");
   return data;
 }
-export function CxpPrepararCompra({ slug, entidadId }: { slug: string; entidadId: string }) {
-  return <Preparacion key={JSON.stringify([slug, entidadId])} slug={slug} entidadId={entidadId} />;
+export function CxpPrepararCompra({ slug, entidadId, laboratorio=false, onRegistrada }: { slug: string; entidadId: string; laboratorio?:boolean; onRegistrada?:()=>void }) {
+  return <Preparacion key={JSON.stringify([slug, entidadId])} slug={slug} entidadId={entidadId} laboratorio={laboratorio} onRegistrada={onRegistrada} />;
 }
-function Preparacion({ slug, entidadId }: { slug: string; entidadId: string }) {
+function Preparacion({ slug, entidadId, laboratorio, onRegistrada }: { slug: string; entidadId: string; laboratorio:boolean; onRegistrada?:()=>void }) {
   const [confirmada, setConfirmada] = useState(false);
   const [opciones, setOpciones] = useState<Opcion[]>([]);
   const [busqueda, setBusqueda] = useState("");
@@ -28,6 +28,7 @@ function Preparacion({ slug, entidadId }: { slug: string; entidadId: string }) {
   const [resultado, setResultado] = useState<Resultado | null>(null);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
+  const [mensaje, setMensaje] = useState('');
   const secuencia = useRef(0);
   const secuenciaLista = useRef(0);
   const base = `/api/empresas/${encodeURIComponent(slug)}/contabilidad/cxp/origen-compra`;
@@ -64,11 +65,19 @@ function Preparacion({ slug, entidadId }: { slug: string; entidadId: string }) {
     } catch (e) { if (id === secuencia.current) setError(e instanceof Error ? e.message : "No se pudo calcular."); }
     finally { if (id === secuencia.current) setBusy(false); }
   }
+  async function registrar() {
+    if(!laboratorio||!origen||!resultado||busy)return;
+    if(!confirm('Registrar esta factura sintética en CxP. ¿Continuar?'))return;
+    setBusy(true);setError('');setMensaje('');
+    try {const r=await leer(`${base}/${origen.requerimientoId}/${origen.lineaId}/registrar-lab${ambito}`,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(campos)});setMensaje(`Factura sintética registrada: #${r.id}.`);setResultado(null);onRegistrada?.();}
+    catch(e){setError(e instanceof Error?e.message:'No se confirmó la factura.');}
+    finally{setBusy(false);}
+  }
   return <details className="rounded border border-[var(--border)] p-4">
     <summary className="cursor-pointer font-semibold">Preparar factura desde Compras</summary>
     <div className="mt-3 space-y-3">
-      <p className="text-sm font-semibold">Preparación bloqueada hasta aprobar la autorización individual por entidad.</p>
-      <p className="text-sm text-[var(--muted)]">Revisa los datos de una línea de compra. Esta preparación no registra la factura ni crea un vínculo.</p>
+      <p className="text-sm font-semibold">{laboratorio?'Laboratorio sintético: requiere autorización fiscal individual vigente.':'Preparación bloqueada hasta aprobar la autorización individual por entidad.'}</p>
+      <p className="text-sm text-[var(--muted)]">{laboratorio?'Revisa y registra una factura sintética vinculada a la línea seleccionada.':'Revisa los datos de una línea de compra. Esta preparación no registra la factura ni crea un vínculo.'}</p>
       <label className="flex items-center gap-2 text-sm"><input type="checkbox" checked={confirmada} onChange={e => { invalidar(); secuenciaLista.current++; setConfirmada(e.target.checked); setSeleccion(""); setOrigen(null); setCampos(vacio); setOpciones([]); setError(""); }} />Seleccionar la entidad para esta revisión no concede autorización</label>
       {confirmada && <><label className="block text-sm">Buscar requerimiento, proveedor, serie o número<input className={campo} value={busqueda} maxLength={100} onChange={e => { secuenciaLista.current++; limpiarSeleccion(); setBusqueda(e.target.value); setPagina(1); }} /></label><label className="block text-sm">Línea de compra
         <select className={campo} value={seleccion} onChange={e => void elegir(e.target.value)}><option value="">Seleccionar requerimiento y línea</option>{opciones.map(o => <option key={`${o.requerimientoId}/${o.lineaId}`} value={`${o.requerimientoId}/${o.lineaId}`}>{o.codigo} · {o.proveedor} · {o.descripcion} · {o.serie || "sin serie"}/{o.numero || "sin número"} · {o.estado}</option>)}</select></label>
@@ -82,11 +91,13 @@ function Preparacion({ slug, entidadId }: { slug: string; entidadId: string }) {
         <button type="button" className={boton} onClick={() => void calcular()} disabled={busy || !campos.numero || !campos.fechaDocumento || !campos.baseNeto || !campos.ivaMonto}>Previsualizar factura</button>
       </>}
       {error && <p role="alert" className="text-sm text-red-500">{error}</p>}
+      {mensaje && <p role="status">{mensaje}</p>}
       {resultado && <section aria-label="Previsualización" className="space-y-2 rounded bg-[var(--input)] p-3 text-sm">
         <p className="font-semibold">Previsualización · {resultado.calculo.proveedorNombre}</p>
         <dl className="grid max-w-md grid-cols-2 gap-1"><dt>Base neta</dt><dd>Q{resultado.calculo.baseNeto}</dd><dt>IVA</dt><dd>Q{resultado.calculo.ivaMonto}</dd><dt>ISR retenido</dt><dd>Q{resultado.calculo.isrMonto}</dd><dt>Total de factura</dt><dd>Q{resultado.calculo.totalDocumento}</dd><dt>Monto neto a pagar</dt><dd>Q{resultado.calculo.totalNetoPagar}</dd></dl>
         <p role="status" className="text-[var(--muted)]">Diferencia numérica informativa frente a Compras: {resultado.diferencia}. La moneda de origen no está confirmada; este dato no implica conciliación.</p>
         {resultado.calculo.advertencias.map(a => <p key={a}>{a}</p>)}
+        {laboratorio && <button type="button" className={boton} disabled={busy} onClick={()=>void registrar()}>Registrar factura sintética</button>}
       </section>}
     </div>
   </details>;

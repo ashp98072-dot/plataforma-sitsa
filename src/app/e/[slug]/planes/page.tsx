@@ -1,5 +1,3 @@
-"use client";
-
 import { Suspense } from "react";
 import PlanesViajesClient from "./planes-viajes-client";
 
@@ -13,7 +11,7 @@ export default function PlanesPage() {
     <Suspense
       fallback={<p className="text-sm text-[var(--muted)]">Cargando planes…</p>}
     >
-      <PlanesViajesClient modo="operativo" />
+      <PlanesViajesClient modo="operativo" laboratorio={process.env.MIL06_ESTADOS_LAB === "si"} />
     </Suspense>
   );
 }

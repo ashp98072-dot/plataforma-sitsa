@@ -4,15 +4,18 @@ import { join } from "node:path";
 import mysql, { type Connection, type Pool, type RowDataPacket } from "mysql2/promise";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 
-const holder = vi.hoisted(() => ({ pool: null as Pool | null }));
+const holder = vi.hoisted(() => ({ pool: null as Pool | null, perderCommit: false, descartadas: 0 }));
 vi.mock("@/lib/db", () => ({
-  getPool: () => holder.pool,
+  getPool: () => holder.perderCommit ? new Proxy(holder.pool!, { get(target,prop) {
+    if(prop==='getConnection') return async () => { holder.perderCommit=false;const c=await target.getConnection();return new Proxy(c,{get(conn,key){if(key==='commit')return async()=>{await conn.commit();throw Error('RESPUESTA_COMMIT_PERDIDA');};if(key==='destroy')return ()=>{holder.descartadas++;conn.destroy();};const value=Reflect.get(conn,key,conn);return typeof value==='function'?value.bind(conn):value;}});};
+    const value=Reflect.get(target,prop,target);return typeof value==='function'?value.bind(target):value;
+  } }) : holder.pool,
   query: async (sql: string, params: unknown[] = []) => (await holder.pool!.query(sql, params))[0],
   execute: async (sql: string, params: unknown[] = []) => (await holder.pool!.execute(sql, params as never))[0],
 }));
 
 import { asegurarSchemaClientes } from "@/lib/clientes/schema";
-import { registrarPago, anularFactura } from "./facturas";
+import { registrarPago, anularFactura, emitirFactura } from "./facturas";
 import { anularCobro, clientesConSaldo, facturasPendientesCliente, listarCobros, obtenerCobro, registrarCobro, type ActorCobro } from "./cobros";
 import { anularConfirmacionBancaria, confirmarIngresoBancario } from "./confirmaciones-bancarias";
 import { listarBitacoraFactura } from "./bitacora";
@@ -85,6 +88,11 @@ describe.skipIf(!port)("CxC-1 cobro multi-factura / MariaDB 11.8.9 SOLO LOCAL", 
     KT = (await admin.query<mysql.ResultSetHeader>("INSERT INTO cont_entidades (empresa_id, codigo, nombre) VALUES (?, 'KT', 'Kuiqtrans')", [E1]))[0].insertId;
     MON = (await admin.query<mysql.ResultSetHeader>("INSERT INTO cont_entidades (empresa_id, codigo, nombre) VALUES (?, 'MON', 'Mónaco')", [E1]))[0].insertId;
     OTRA = (await admin.query<mysql.ResultSetHeader>("INSERT INTO cont_entidades (empresa_id, codigo, nombre) VALUES (?, 'OTR', 'Otra')", [E2]))[0].insertId;
+    await admin.query('CREATE TABLE usuario_empresa(empresa_id INT NOT NULL, usuario_id INT NOT NULL, PRIMARY KEY(empresa_id,usuario_id)) ENGINE=InnoDB');
+    await admin.query(`INSERT INTO usuario_empresa VALUES (${E1},31),(${E1},32),(${E2},99)`);
+    for (const f of ['migrate-2026-12-fiscal-fuente-preparada','migrate-2026-12-fiscal-version-asignacion','migrate-2026-12-fiscal-permisos-b1']) await admin.query(leer(`sql/${f}.sql`));
+    await admin.query(`INSERT INTO cont_fiscal_asignaciones(empresa_id,entidad_id,usuario_id,vigente,actualizado_por,puede_consultar,puede_gestionar) VALUES
+      (${E1},${KT},31,1,31,1,1),(${E1},${KT},32,1,31,1,1),(${E1},${MON},31,1,31,1,1),(${E1},${MON},32,1,31,1,1),(${E2},${OTRA},99,1,99,1,1)`);
   }, 120000);
   afterAll(async () => {
     await holder.pool?.end();
@@ -98,6 +106,34 @@ describe.skipIf(!port)("CxC-1 cobro multi-factura / MariaDB 11.8.9 SOLO LOCAL", 
     const mig = leer("sql/migrate-2026-10-cxc-cobros-multifactura.sql"), sch = leer("sql/schema.sql");
     const lf = (t: string) => t.split(String.fromCharCode(13)).join("");
     for (const t of ["fact_cobros", "fact_cobro_aplicaciones"]) expect(lf(extraerCreate(sch, t))).toBe(lf(extraerCreate(mig, t)));
+  });
+
+  it("la revocación de gestión bloquea nuevos cobros, repetición y anulación en la misma sesión", async () => {
+    const f = await factura();
+    const e = entrada([[f, "1.00"]]);
+    const creado = await registrarCobro(ana, KT, e);
+    await admin.query('UPDATE cont_fiscal_asignaciones SET puede_gestionar=0 WHERE empresa_id=? AND entidad_id=? AND usuario_id=?', [E1, KT, ana.usuarioId]);
+    try {
+      await expect(registrarCobro(ana, KT, e)).rejects.toMatchObject({ status: 403, codigo: 'SIN_AUTORIZACION_FISCAL' });
+      await expect(registrarCobro(ana, KT, entrada([[f, '1.00']]))).rejects.toMatchObject({ status: 403, codigo: 'SIN_AUTORIZACION_FISCAL' });
+      await expect(anularCobro(ana, KT, creado.cobro.id, 'Prueba revocación')).rejects.toMatchObject({ status: 403, codigo: 'SIN_AUTORIZACION_FISCAL' });
+    } finally {
+      await admin.query('UPDATE cont_fiscal_asignaciones SET puede_gestionar=1 WHERE empresa_id=? AND entidad_id=? AND usuario_id=?', [E1, KT, ana.usuarioId]);
+    }
+  });
+
+  it("no permite emitir ni anular facturas de entidad revocada o empresa ajena", async () => {
+    const f = await factura();
+    await admin.query('UPDATE cont_fiscal_asignaciones SET puede_gestionar=0 WHERE empresa_id=? AND entidad_id=? AND usuario_id=?', [E1, KT, ana.usuarioId]);
+    try {
+      expect(await anularFactura(ana, f, "sin alcance")).toMatchObject({ ok: false, status: 404 });
+      expect(await emitirFactura(ana, f)).toMatchObject({ ok: false, status: 404 });
+      expect(await anularFactura({ ...ana, empresaId: E2 }, f, "empresa ajena")).toMatchObject({ ok: false, status: 403 });
+      const [rows] = await admin.query<RowDataPacket[]>("SELECT estado_admin FROM fact_facturas WHERE id=?", [f]);
+      expect(rows[0].estado_admin).toBe("Emitida");
+    } finally {
+      await admin.query('UPDATE cont_fiscal_asignaciones SET puede_gestionar=1 WHERE empresa_id=? AND entidad_id=? AND usuario_id=?', [E1, KT, ana.usuarioId]);
+    }
   });
 
   describe("registrar", () => {
@@ -131,8 +167,8 @@ describe.skipIf(!port)("CxC-1 cobro multi-factura / MariaDB 11.8.9 SOLO LOCAL", 
       await expect(registrarCobro(ana, KT, entrada([[fx, "10.00"], [fy, "10.00"]]))).rejects.toMatchObject({ codigo: "CLIENTE_DISTINTO" });
       await expect(registrarCobro(ana, KT, entrada([[fm, "10.00"]]))).rejects.toMatchObject({ codigo: "ENTIDAD_DISTINTA" });
       await expect(registrarCobro(ana, KT, entrada([[fz, "10.00"]], { clienteId: 30 }))).rejects.toMatchObject({ codigo: "FACTURA_NO_ENCONTRADA", status: 404 }); // factura de OTRA empresa
-      await expect(registrarCobro(zeta, KT, entrada([[fx, "10.00"]]))).rejects.toMatchObject({ status: 404 }); // empresa 8 con la entidad de la empresa 7
-      await expect(registrarCobro(ana, OTRA, entrada([[fx, "10.00"]]))).rejects.toMatchObject({ status: 404 }); // entidad de otra empresa
+      await expect(registrarCobro(zeta, KT, entrada([[fx, "10.00"]]))).rejects.toMatchObject({ status: 403, codigo: "SIN_AUTORIZACION_FISCAL" }); // empresa 8 con la entidad de la empresa 7
+      await expect(registrarCobro(ana, OTRA, entrada([[fx, "10.00"]]))).rejects.toMatchObject({ status: 403, codigo: "SIN_AUTORIZACION_FISCAL" }); // entidad de otra empresa
       await expect(registrarCobro(ana, KT, entrada([[fb, "10.00"]]))).rejects.toMatchObject({ codigo: "FACTURA_NO_EMITIDA" });
       await expect(registrarCobro(ana, KT, entrada([[fa, "10.00"]]))).rejects.toMatchObject({ codigo: "FACTURA_NO_EMITIDA" });
       await expect(registrarCobro(ana, KT, entrada([[fx, "10.00"], [fusd, "10.00"]]))).rejects.toMatchObject({ codigo: "MONEDA_DISTINTA" });
@@ -154,6 +190,34 @@ describe.skipIf(!port)("CxC-1 cobro multi-factura / MariaDB 11.8.9 SOLO LOCAL", 
       expect(await saldo(f)).toBe("60.00");
       await expect(registrarCobro(ana, KT, { ...e, aplicaciones: [{ facturaId: f, monto: "41.00" }] })).rejects.toMatchObject({ codigo: "CLAVE_REUTILIZADA" });
       expect(Number((await filas("SELECT COUNT(*) n FROM fact_cobros WHERE clave_idempotencia = ?", [e.claveIdempotencia]))[0].n)).toBe(1);
+    });
+    it("pool de una conexión: reintentos concurrentes terminan sin duplicados ni conexiones retenidas", async () => {
+      const f = await factura({ monto: "100.00" }), e = entrada([[f, "40.00"]]);
+      const anterior = holder.pool!;
+      const limitado = mysql.createPool({ host: "127.0.0.1", port, user: "root", password: "", database, connectionLimit: 1 });
+      holder.pool = limitado;
+      try {
+        const primero = await registrarCobro(ana, KT, e);
+        const resultados = await Promise.all(Array.from({ length: 6 }, () => registrarCobro(ana, KT, e)));
+        expect(resultados.every((r) => r.repetido && r.cobro.id === primero.cobro.id)).toBe(true);
+        expect(Number((await filas("SELECT COUNT(*) n FROM fact_cobros WHERE clave_idempotencia = ?", [e.claveIdempotencia]))[0].n)).toBe(1);
+        expect(await saldo(f)).toBe("60.00");
+        const c = await limitado.getConnection(); c.release();
+      } finally { holder.pool = anterior; await limitado.end(); }
+    }, 15000);
+    it("errores de ámbito no divulgan números de facturas ajenas", async () => {
+      const otraEntidad = await factura({ entidad: MON }), otroCliente = await factura({ cliente: 21 });
+      for (const id of [otraEntidad, otroCliente]) {
+        try { await registrarCobro(ana, KT, entrada([[id, "1.00"]])); throw new Error("se esperaba rechazo"); }
+        catch (e) { expect((e as Error).message).not.toContain(`F-${id}`); expect((e as { codigo?: string }).codigo).toMatch(/ENTIDAD_DISTINTA|CLIENTE_DISTINTO/); }
+      }
+    });
+    it("commit confirmado con respuesta perdida recupera el cobro sin duplicar y descarta la conexión", async () => {
+      const f=await factura({monto:'100.00'}),e=entrada([[f,'40.00']]);const antes=holder.descartadas;holder.perderCommit=true;
+      await expect(registrarCobro(ana,KT,e)).rejects.toThrow('RESPUESTA_COMMIT_PERDIDA');
+      expect(holder.descartadas).toBe(antes+1);const r=await registrarCobro(ana,KT,e);
+      expect(r.repetido).toBe(true);expect(await saldo(f)).toBe('60.00');
+      expect(Number((await filas('SELECT COUNT(*) n FROM fact_cobros WHERE clave_idempotencia=?',[e.claveIdempotencia]))[0].n)).toBe(1);
     });
     it("concurrencia: dos cobros simultáneos que juntos sobrepasan el saldo → exactamente uno se aplica", async () => {
       const f = await factura({ monto: "1000.00" });
@@ -373,6 +437,19 @@ describe.skipIf(!port)("CxC-1 cobro multi-factura / MariaDB 11.8.9 SOLO LOCAL", 
       await anularCobro(ana, KT, cobro.id, "Sin póliza");
       expect(await conteo("fact_pagos")).toBe(pagos);
       expect(Number((await filas("SELECT COUNT(*) n FROM auditoria WHERE accion LIKE '%asiento%'"))[0].n)).toBe(0);
+    });
+    it("escenario sintético de reemplazo, no registro 57: USD parcial, concurrencia y reversión", async () => {
+      const a = await factura({ moneda: "USD", monto: "100.00" });
+      const b = await factura({ moneda: "USD", monto: "50.00" });
+      const { cobro } = await registrarCobro(ana, KT, entrada([[a, "30.00"], [b, "20.00"]]));
+      expect(cobro.moneda).toBe("USD");
+      await expect(registrarCobro(ana, KT, entrada([[a, "70.01"]]))).rejects.toMatchObject({ codigo: "SOBREAPLICACION" });
+      const carrera = await Promise.allSettled([registrarCobro(ana, KT, entrada([[a, "50.00"]])), registrarCobro(beto, KT, entrada([[a, "50.00"]]))]);
+      expect(carrera.filter(r => r.status === "fulfilled")).toHaveLength(1);
+      expect(carrera.filter(r => r.status === "rejected")).toHaveLength(1);
+      await anularCobro(ana, KT, cobro.id, "Reversión sintética USD");
+      expect((await listarBitacoraFactura(E1, b))[0]).toMatchObject({ accion: "anular_cobro_multiple", moneda: "USD", monto: "20.00" });
+      expect(await saldo(b)).toBe("50.00");
     });
     it("postcheck: ninguna inconsistencia (ámbito, sumas, sobreaplicación, confirmaciones de cobros anulados)", async () => {
       const sql = leer("sql/postcheck-2026-10-cxc-cobros-multifactura.sql");

@@ -33,19 +33,19 @@ describe("GET /facturacion/viajes-pendientes — 27) Facturador no necesita perm
     expect(listarViajesPendientes).not.toHaveBeenCalled();
   });
 
-  it("responde 200 con los viajes del tenant del guard, con los filtros parseados", async () => {
+  it("deniega datos financieros hasta acreditar la entidad fiscal de cada viaje", async () => {
     const res = await GET(new Request("http://localhost/x?clienteId=5&fechaDesde=2026-08-01"), ctx);
-    expect(res.status).toBe(200);
-    expect(listarViajesPendientes).toHaveBeenCalledWith(7, {
-      clienteId: 5, fechaDesde: "2026-08-01", fechaHasta: undefined, ruta: undefined, page: undefined, pageSize: undefined,
-    });
+    expect(res.status).toBe(503);
+    expect(listarViajesPendientes).not.toHaveBeenCalled();
   });
 
-  it("responde con totalReal/page/pageSize independientes del contenido de la página (paginación)", async () => {
+  it("no revela cantidades ni datos mediante paginación", async () => {
     vi.mocked(listarViajesPendientes).mockResolvedValue({ items: [], totalReal: 812, page: 3, pageSize: 200 });
     const res = await GET(new Request("http://localhost/x?page=3&pageSize=200"), ctx);
     const body = await res.json();
-    expect(body).toEqual({ viajes: [], totalReal: 812, page: 3, pageSize: 200 });
-    expect(listarViajesPendientes).toHaveBeenCalledWith(7, expect.objectContaining({ page: 3, pageSize: 200 }));
+    expect(res.status).toBe(503);
+    expect(body).not.toHaveProperty("viajes");
+    expect(body).not.toHaveProperty("totalReal");
+    expect(listarViajesPendientes).not.toHaveBeenCalled();
   });
 });

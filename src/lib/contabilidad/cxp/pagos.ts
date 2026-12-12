@@ -4,6 +4,7 @@ import type { PoolConnection, ResultSetHeader, RowDataPacket } from "mysql2/prom
 import { getPool, query } from "@/lib/db";
 import { registrarAuditoriaTx } from "@/lib/auditoria";
 import { obtenerAplicado } from "./aplicaciones";
+import { anticiposAplicadosLab } from "./anticipos-saldo-lab";
 import { ErrorCxp, esConflictoTransitorio, esErrorDuplicado } from "./errores";
 import { calcularSaldo } from "./saldo";
 import { fechaIso, idPositivo, importe, textoOpcional } from "./validacion";
@@ -131,6 +132,8 @@ async function pagoPorClave(c: Conexion, empresaId: number, entidadId: number, c
 export async function registrarPago(empresaId: number, entidadId: number, actor: Actor, entrada: EntradaPago): Promise<{ pago: PagoCxp; repetido: boolean }> {
   const v = validarPago(entrada);
   const conn = await getPool().getConnection();
+  let liberada = false;
+  const liberar = () => { if (!liberada) { conn.release(); liberada = true; } };
   const respuestaRepetida = async (existente: { id: number; huella: string }) => {
     if (existente.huella !== v.huella) throw new ErrorCxp("Esta clave de operación ya se usó con otro contenido. Recarga la pantalla e intenta de nuevo.", 409, "CLAVE_REUTILIZADA");
     return { pago: (await obtenerPago(empresaId, entidadId, existente.id))!, repetido: true };
@@ -142,7 +145,7 @@ export async function registrarPago(empresaId: number, entidadId: number, actor:
     if (!entidad[0] || Number(entidad[0].activa) !== 1) throw new ErrorCxp("Entidad no disponible.", 404, "ENTIDAD_NO_DISPONIBLE");
 
     const previo = await pagoPorClave(conn, empresaId, entidadId, v.clave);
-    if (previo) { await conn.rollback(); return await respuestaRepetida(previo); }
+    if (previo) { await conn.rollback(); liberar(); return await respuestaRepetida(previo); }
 
     const ids = v.aplicaciones.map(a => a.facturaId);
     // Bloqueo en orden de id: dos pagos concurrentes sobre las mismas facturas se serializan (sin interbloqueo) y el segundo ve el pagado del primero.
@@ -151,13 +154,15 @@ export async function registrarPago(empresaId: number, entidadId: number, actor:
         WHERE empresa_id = ? AND entidad_id = ? AND id IN (${ids.map(() => "?").join(",")}) ORDER BY id FOR UPDATE`, [empresaId, entidadId, ...ids]);
     if (facturas.length !== ids.length) throw new ErrorCxp("Alguna de las facturas indicadas no existe en esta entidad.", 404, "FACTURA_NO_ENCONTRADA");
     const aplicado = await obtenerAplicado(empresaId, entidadId, ids, conn);
+    const anticipos = await anticiposAplicadosLab(conn, empresaId, entidadId, ids);
     const porId = new Map(facturas.map(f => [Number(f.id), f]));
     for (const a of v.aplicaciones) {
       const f = porId.get(a.facturaId)!;
       const doc = `${f.serie ? `${f.serie}-` : ""}${f.numero}`;
       if (Number(f.proveedor_id) !== v.proveedorId) throw new ErrorCxp(`La factura ${doc} pertenece a otro proveedor: un pago se aplica a facturas de un solo proveedor.`, 409, "PROVEEDOR_DISTINTO");
       if (String(f.estado_admin) !== "REGISTRADA") throw new ErrorCxp(`La factura ${doc} está anulada y no admite pagos.`, 409, "FACTURA_ANULADA");
-      const saldo = calcularSaldo({ totalNetoPagar: String(f.total_neto_pagar) }, aplicado.get(a.facturaId) ?? "0.00");
+      const liquidado = new Decimal(aplicado.get(a.facturaId) ?? "0.00").plus(anticipos.get(a.facturaId) ?? 0).toFixed(2);
+      const saldo = calcularSaldo({ totalNetoPagar: String(f.total_neto_pagar) }, liquidado);
       if (new Decimal(a.monto).gt(saldo)) {
         throw new ErrorCxp(`El monto aplicado a la factura ${doc} (Q${a.monto}) supera su saldo pendiente (Q${saldo}).`, 409, "SOBREAPLICACION");
       }
@@ -174,7 +179,8 @@ export async function registrarPago(empresaId: number, entidadId: number, actor:
       if (esErrorDuplicado(e)) {
         // Carrera con un envío idéntico: el otro ya confirmó. Se resuelve como repetido (o 409 si el contenido difiere).
         await conn.rollback();
-        const ganador = await pagoPorClave({ query: (s: string, p?: unknown[]) => getPool().query(s, p) } as Conexion, empresaId, entidadId, v.clave);
+        const ganador = await pagoPorClave(conn, empresaId, entidadId, v.clave);
+        liberar();
         if (ganador) return await respuestaRepetida(ganador);
       }
       throw e;
@@ -189,12 +195,13 @@ export async function registrarPago(empresaId: number, entidadId: number, actor:
         aplicaciones: v.aplicaciones.map(a => { const f = porId.get(a.facturaId)!; return { ...a, documento: `${f.serie ? `${f.serie}-` : ""}${f.numero}` }; }) }),
     });
     await conn.commit();
+    liberar();
     return { pago: (await obtenerPago(empresaId, entidadId, pagoId))!, repetido: false };
   } catch (e) {
-    try { await conn.rollback(); } catch { /* conserva el error original */ }
+    if (!liberada) { try { await conn.rollback(); } catch { /* conserva el error original */ } }
     if (esConflictoTransitorio(e)) throw new ErrorCxp("Operación en conflicto. Actualiza y vuelve a intentar.", 409, "CONFLICTO");
     throw e;
-  } finally { conn.release(); }
+  } finally { liberar(); }
 }
 
 /** Reversa el pago COMPLETO (no hay reversa parcial en esta fase): queda REVERSADO con motivo, usuario y fecha; sus aplicaciones dejan de contar. */

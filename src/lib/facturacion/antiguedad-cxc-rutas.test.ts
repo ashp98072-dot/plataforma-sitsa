@@ -6,6 +6,14 @@ vi.mock("./../empresas", () => ({ obtenerEmpresaPorSlug: vi.fn(), empresasParaUs
 vi.mock("./../permisos", async (original) => ({ ...(await original<typeof import("../permisos")>()), permisosEfectivos: vi.fn() }));
 
 const m = vi.hoisted(() => ({ listar: vi.fn(), exportar: vi.fn(), entidades: vi.fn() }));
+const fiscal = vi.hoisted(() => ({ ids: [1, 2], denegar: false }));
+vi.mock("@/lib/contabilidad/autorizacion-fiscal-b1", () => ({
+  AccesoFiscalB1: class extends Error {},
+  conConsultaFiscalB1: async (s: { entidadId?: number }, fn: (ids: number[]) => Promise<unknown>) => {
+    if (fiscal.denegar || (s.entidadId != null && !fiscal.ids.includes(s.entidadId))) throw new (await import("@/lib/contabilidad/autorizacion-fiscal-b1")).AccesoFiscalB1();
+    return fn(s.entidadId == null ? fiscal.ids : [s.entidadId]);
+  },
+}));
 vi.mock("@/lib/facturacion/antiguedad-cxc", async (original) => ({
   ...(await original<typeof import("./antiguedad-cxc")>()),
   listarAntiguedadCxc: m.listar,
@@ -28,6 +36,7 @@ const vacia = { filas: [], totalReal: 0, page: 1, pageSize: 25, fechaCorte: "202
 
 beforeEach(() => {
   vi.resetAllMocks();
+  fiscal.ids = [1, 2]; fiscal.denegar = false;
   vi.mocked(getSession).mockResolvedValue({ id: 3, rol: "Contabilidad", username: "conta", empresaId: 7 } as never);
   vi.mocked(obtenerEmpresaPorSlug).mockResolvedValue(empresa as never);
   vi.mocked(empresasParaUsuario).mockResolvedValue([empresa] as never);
@@ -39,10 +48,20 @@ beforeEach(() => {
 
 describe("MIL-CXC-ANT-01 · permisos y ámbito de las rutas", () => {
   it("no Admin con facturacion:ver: lista y exporta; la empresa sale de la sesión, no de la query", async () => {
-    expect((await getLista(req("empresaId=999&entidad=sin&moneda=gtq"), ctx)).status).toBe(200);
-    expect(m.listar).toHaveBeenCalledWith(7, { entidad: "sin", moneda: "GTQ" });
+    expect((await getLista(req("empresaId=999&entidad=1&moneda=gtq"), ctx)).status).toBe(200);
+    expect(m.listar).toHaveBeenCalledWith(7, { entidad: 1, moneda: "GTQ", entidadesPermitidas: [1] });
     expect((await getExport(req("empresa_id=999"), ctx)).status).toBe(200);
-    expect(m.exportar).toHaveBeenCalledWith(7, {}, undefined);
+    expect(m.exportar).toHaveBeenCalledWith(7, { entidadesPermitidas: [1, 2] }, undefined);
+  });
+  it("deniega entidad ajena, sin entidad y revocación antes de consultar o exportar", async () => {
+    for (const q of ["entidad=3", "entidad=sin"]) {
+      expect((await getLista(req(q), ctx)).status).toBe(403);
+      expect((await getExport(req(q), ctx)).status).toBe(403);
+    }
+    fiscal.denegar = true;
+    expect((await getLista(req(), ctx)).status).toBe(403);
+    expect((await getExport(req(), ctx)).status).toBe(403);
+    expect(m.listar).not.toHaveBeenCalled(); expect(m.exportar).not.toHaveBeenCalled();
   });
   it("Admin de la empresa: permitido", async () => {
     vi.mocked(getSession).mockResolvedValue({ id: 1, rol: "Admin", username: "root", empresaId: 7 } as never);
@@ -136,9 +155,9 @@ describe("MIL-CXC-ANT-01 · fecha de corte conservada al exportar", () => {
 
   it("corte de hoy o de ayer: se pasa tal cual a la exportación junto con los filtros", async () => {
     expect((await getExport(req("moneda=usd&corte=2026-11-29"), ctx)).status).toBe(200);
-    expect(m.exportar).toHaveBeenLastCalledWith(7, { moneda: "USD" }, "2026-11-29");
+    expect(m.exportar).toHaveBeenLastCalledWith(7, { moneda: "USD", entidadesPermitidas: [1, 2] }, "2026-11-29");
     expect((await getExport(req("corte=2026-11-30"), ctx)).status).toBe(200);
-    expect(m.exportar).toHaveBeenLastCalledWith(7, {}, "2026-11-30");
+    expect(m.exportar).toHaveBeenLastCalledWith(7, { entidadesPermitidas: [1, 2] }, "2026-11-30");
   });
   it("corte histórico, futuro o mal formado: 400 y no se genera nada", async () => {
     for (const c of ["2026-11-28", "2026-12-01", "2026-02-30", "30-11-2026", "x", ""]) {

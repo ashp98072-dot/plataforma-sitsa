@@ -14,6 +14,7 @@ export async function GET(_req: Request, ctx: Ctx) {
   const { slug, id } = await ctx.params;
   const guard = await requireTenantProgramacionOTms(slug, "ver");
   if (guard.error) return guard.error;
+  if (process.env.MIL06_ESTADOS_LAB === "si") return NextResponse.json({ error: "Cargos financieros no disponibles sin autorización fiscal individual." }, { status: 403, headers: { "Cache-Control": "private, no-store" } });
   const planId = Number(id);
   if (!Number.isInteger(planId) || planId <= 0) return NextResponse.json({ error: "ID inválido." }, { status: 400 });
   try {

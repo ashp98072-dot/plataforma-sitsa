@@ -25,6 +25,15 @@ afterEach(() => {
 });
 
 describe("session tokens with idle and absolute lifetime", () => {
+  it('distingue sesiones nuevas y conserva su identificador al renovar', async () => {
+    const user = { id: 1, username: 'qa', rol: 'Contabilidad' as const };
+    const first = await verifySessionToken(await createSessionToken(user));
+    const second = await verifySessionToken(await createSessionToken(user));
+    expect(first?.sessionId).toMatch(/^[0-9a-f-]{36}$/i);
+    expect(second?.sessionId).not.toBe(first?.sessionId);
+    const renewed = await verifySessionToken(await createSessionToken(first!, {renewActivity:true}));
+    expect(renewed?.sessionId).toBe(first?.sessionId);
+  });
   it("staff, colaborador y cliente nacen con tiempos controlados por servidor", async () => {
     const tokens = await Promise.all([
       createSessionToken({ id: 1, username: "admin", rol: "Admin" }),

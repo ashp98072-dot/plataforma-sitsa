@@ -11,13 +11,13 @@ vi.mock("@/lib/tms/vehiculo-solicitado-db", async (importOriginal) => ({
 vi.mock("@/lib/tms/codigo-plan", async () => {
   const actual = await vi.importActual<typeof import("@/lib/tms/codigo-plan")>("@/lib/tms/codigo-plan");
   // esDuplicadoCodigoPlan se mantiene REAL (compartida con programacion-lote.ts) — solo se mockea la generación.
-  return { ...actual, asegurarCodigoPlanUnico: vi.fn() };
+  return { ...actual, asegurarCodigoPlanUnicoTx: vi.fn() };
 });
 
 import { execute, getPool, query } from "@/lib/db";
 import { registrarAuditoria, registrarAuditoriaTx } from "@/lib/auditoria";
 import { guardarParadasPlan } from "@/lib/tms/paradas";
-import { asegurarCodigoPlanUnico } from "@/lib/tms/codigo-plan";
+import { asegurarCodigoPlanUnicoTx } from "@/lib/tms/codigo-plan";
 import {
   listarSolicitudesClienteInterno,
   obtenerSolicitudClienteInterno,
@@ -209,13 +209,15 @@ describe("programarSolicitud — conversión a plan (transaccional)", () => {
       if (String(sql).includes("INSERT INTO tms_planes_viaje")) return [{ insertId: 900, affectedRows: 1 }];
       return [{ affectedRows: 1 }];
     });
-    vi.mocked(asegurarCodigoPlanUnico).mockResolvedValue("PLAN-20990115-001");
+    vi.mocked(asegurarCodigoPlanUnicoTx).mockResolvedValue("PLAN-20990115-001");
     vi.mocked(guardarParadasPlan).mockResolvedValue({ ok: true });
   });
 
   it("éxito: FOR UPDATE + INSERT plan + copia N paradas EN EL MISMO ORDEN + UPDATE solicitud + auditoría + commit (nunca rollback)", async () => {
     const r = await programarSolicitud(EMPRESA_ID, SOLICITUD_ID, 3, "operador1", 1);
     expect(r).toEqual({ ok: true, planId: 900, planCodigo: "PLAN-20990115-001" });
+
+    expect(asegurarCodigoPlanUnicoTx).toHaveBeenCalledWith(conn, EMPRESA_ID, expect.any(String), null);
 
     // SELECT ... FOR UPDATE de la solicitud.
     expect(conn.query.mock.calls.some(([sql]) => String(sql).includes("FOR UPDATE"))).toBe(true);
@@ -379,7 +381,7 @@ describe("programarSolicitud — conversión a plan (transaccional)", () => {
     const r = await programarSolicitud(EMPRESA_ID, SOLICITUD_ID, 3, "operador1", 1);
     expect(r).toEqual({ ok: true, planId: 900, planCodigo: "PLAN-20990115-001" });
     expect(intentos).toBe(3);
-    expect(asegurarCodigoPlanUnico).toHaveBeenCalledTimes(3); // 1 inicial + 2 reintentos
+    expect(asegurarCodigoPlanUnicoTx).toHaveBeenCalledTimes(3); // 1 inicial + 2 reintentos
     expect(conn.rollback).not.toHaveBeenCalled();
   });
 

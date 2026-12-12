@@ -1,6 +1,7 @@
 import ExcelJS from "exceljs";
 import type { TipoReporte } from "./http";
 import type { balanceComprobacion, libroDiario, libroMayor } from "./reportes";
+import { aCentavos, deCentavos } from "./calculo";
 
 /** Excel de los reportes contables. Módulo cargado BAJO DEMANDA (import dinámico desde http.ts): ExcelJS no entra en la carga inicial. */
 type Diario = Awaited<ReturnType<typeof libroDiario>>;
@@ -20,11 +21,18 @@ function encabezado(ws: ExcelJS.Worksheet, columnas: string[]) {
   r.font = { bold: true, color: { argb: "FFFFFFFF" } };
   r.fill = { type: "pattern", pattern: "solid", fgColor: { argb: "FF1F4E78" } };
 }
-const num = (v: string) => Number(v);
-
+// Excel conserva como máximo 15 cifras significativas. Los valores mayores
+// quedan como texto exacto, evitando que la exportación cambie centavos.
 export async function exportarXlsx(tipo: TipoReporte, datos: unknown): Promise<Buffer> {
   const wb = new ExcelJS.Workbook();
   const ws = wb.addWorksheet(tipo === "diario" ? "Libro Diario" : tipo === "mayor" ? "Libro Mayor" : "Balance de comprobación");
+  let importesComoTexto = false;
+  const num = (v: string): number | string => {
+    const exacto = deCentavos(aCentavos(v));
+    const cifras = exacto.replace(/[-.]/g, "").replace(/^0+/, "");
+    if (cifras.length > 15) { importesComoTexto = true; return exacto; }
+    return Number(exacto);
+  };
   if (tipo === "diario") {
     const d = datos as Diario;
     cabecera(ws, "Libro Diario", d.entidad, d.desde, d.hasta, d.totalAsientos > d.asientos.length ? `Página ${d.page}: ${d.asientos.length} de ${d.totalAsientos} asientos.` : undefined);
@@ -43,8 +51,8 @@ export async function exportarXlsx(tipo: TipoReporte, datos: unknown): Promise<B
     cabecera(ws, `Libro Mayor — ${d.cuenta.codigo} ${d.cuenta.nombre}`, d.entidad, d.desde, d.hasta, d.nota);
     encabezado(ws, ["Fecha", "Asiento", "Glosa", "Debe", "Haber", "Saldo acumulado"]);
     ws.addRow(["Saldo inicial calculado", "", "", "", "", num(d.saldoInicial ?? "0.00")]);
-    if(d.calculoSaldo) ws.addRow(["Historia anterior: Debe / Haber / lineas", d.calculoSaldo.debeAnterior, d.calculoSaldo.haberAnterior, d.calculoSaldo.lineasAnteriores]);
-    ws.addRow(["Saldo propio del rango", d.saldoRango]);
+    if(d.calculoSaldo) ws.addRow(["Historia anterior: Debe / Haber / lineas", num(d.calculoSaldo.debeAnterior), num(d.calculoSaldo.haberAnterior), d.calculoSaldo.lineasAnteriores]);
+    ws.addRow(["Saldo propio del rango", num(d.saldoRango)]);
     for (const m of d.movimientos) ws.addRow([m.fecha, m.numero, m.glosa ?? "", num(m.debe), num(m.haber), num(m.saldo)]);
     ws.addRow(["Totales", "", "", num(d.totales.debe), num(d.totales.haber), num(d.totales.saldoFinal)]).font = { bold: true };
     for (const c of [4, 5, 6]) ws.getColumn(c).numFmt = moneda;
@@ -70,6 +78,12 @@ export async function exportarXlsx(tipo: TipoReporte, datos: unknown): Promise<B
   if(trazabilidad){
     ws.addRow([]);ws.addRow(['Generado en',trazabilidad.generadoEn]);ws.addRow([trazabilidad.alcance]);
     for(const p of trazabilidad.revisiones)ws.addRow([`Período #${p.id}`,p.estado,`versión ${p.version}`,`revisión de cierre ${p.revision_cierre}`]);
+  }
+  if (importesComoTexto) {
+    ws.spliceRows(2, 0, ["ADVERTENCIA: hay importes monetarios como texto para conservar centavos. Excel puede excluirlos de SUMA; no confíe en sumas automáticas sin conciliación exacta."]);
+    const aviso = ws.getRow(2); aviso.font = { bold: true, color: { argb: "FF9C0006" } };
+    aviso.fill = { type: "pattern", pattern: "solid", fgColor: { argb: "FFFFEB9C" } }; aviso.height = 36;
+    ws.mergeCells(2, 1, 2, tipo === "mayor" ? 6 : 8); aviso.getCell(1).alignment = { wrapText: true, vertical: "middle" };
   }
   return Buffer.from(await wb.xlsx.writeBuffer());
 }

@@ -13,8 +13,7 @@ type ProveedorOpcion = { id: number; nombre: string };
 const PAGE_SIZE = 25;
 const campo = "rounded border border-[var(--border)] bg-[var(--input)] p-2 text-sm";
 const boton = "rounded border border-[var(--border)] px-3 py-1 text-sm hover:bg-[var(--input)] disabled:opacity-50";
-const vacio = { proveedorId: "", incluirPagadas: false, incluirAnuladas: false, desde: "", hasta: "" };
-const q = (v: string) => formatearImporte("Q", v);
+const vacio = { proveedorId: "", incluirPagadas: false, incluirAnuladas: false, desde: "", hasta: "", moneda: "SIN_MONEDA" };
 const reductor = reducirCargaAntiguedad<RespuestaEstadoCuenta>;
 
 export function CxpEstadoCuenta({ slug, entidadId, proveedorInicial }: { slug: string; entidadId: string; proveedorInicial?: number }) {
@@ -36,6 +35,7 @@ export function CxpEstadoCuenta({ slug, entidadId, proveedorInicial }: { slug: s
 
   const params = useCallback((conPagina: boolean) => {
     const sp = new URLSearchParams({ entidad: entidadId, proveedorId: aplicados.proveedorId });
+    sp.set('moneda', aplicados.moneda);
     if (aplicados.incluirPagadas) sp.set("incluirPagadas", "1");
     if (aplicados.incluirAnuladas) sp.set("incluirAnuladas", "1");
     if (aplicados.desde) sp.set("desde", aplicados.desde);
@@ -96,15 +96,20 @@ export function CxpEstadoCuenta({ slug, entidadId, proveedorInicial }: { slug: s
   const totalPaginas = Math.max(1, Math.ceil((lista?.totalReal ?? 0) / PAGE_SIZE));
   const th = "p-2 text-left";
   const t = lista?.totales;
+  const q = (v: string) => formatearImporte(lista?.moneda === 'SIN_MONEDA' ? '' : lista?.moneda ?? '', v);
 
   return <div className="space-y-3" data-testid="cxp-estado-cuenta">
     <p className="rounded border border-[var(--border)] p-3 text-xs text-[var(--muted)]" role="note" data-testid="cxp-estado-rotulo">
       {lista?.rotulo ?? "Estado de cuenta de documentos registrados en Novalvion. Saldos actuales, no históricos. No incluye necesariamente documentos pendientes de migración desde Milenium."}
-      {" "}{lista?.notaMoneda ?? "Importes en quetzales (GTQ): CxP no guarda moneda por factura."}
+      {" "}{lista?.notaMoneda ?? "Importes separados por moneda acreditada."} {lista ? `Moneda: ${lista.moneda}.` : null}
       {lista ? <> Fecha de corte: <strong>{lista.fechaCorte}</strong>.</> : null}
     </p>
 
     <div className="flex flex-wrap items-end gap-2">
+      <label className="flex flex-col gap-1 text-xs">Moneda acreditada
+        <select className={campo} value={borrador.moneda} onChange={e => setBorrador({ ...borrador, moneda: e.target.value })}>
+          <option value="SIN_MONEDA">Sin moneda acreditada</option><option value="GTQ">GTQ</option><option value="USD">USD</option>
+        </select></label>
       <label className="flex flex-col gap-1 text-xs">Proveedor
         <select className={campo} value={borrador.proveedorId} onChange={e => setBorrador({ ...borrador, proveedorId: e.target.value })} aria-label="Proveedor del estado de cuenta">
           <option value="">Seleccione un proveedor</option>
@@ -145,40 +150,40 @@ export function CxpEstadoCuenta({ slug, entidadId, proveedorInicial }: { slug: s
       <div className="overflow-auto">
         <table className="w-full text-sm" data-testid="cxp-estado-totales">
           <caption className="p-2 text-left text-xs text-[var(--muted)]">Totales del conjunto filtrado ({t.registradas.facturas} factura(s) registradas)</caption>
-          <thead><tr>{["Total de documentos", "Retención ISR", "Monto pagadero", "Pagado vigente", "Saldo exigible"].map(h => <th key={h} className={th}>{h}</th>)}</tr></thead>
+          <thead><tr>{["Total de documentos", "Retención ISR", "Monto pagadero", "Pagado vigente", "Anticipo aplicado", "Saldo exigible"].map(h => <th key={h} className={th}>{h}</th>)}</tr></thead>
           <tbody><tr>
             <td className="p-2">{q(t.registradas.totalDocumento)}</td><td className="p-2">{q(t.registradas.retencionIsr)}</td><td className="p-2">{q(t.registradas.montoPagadero)}</td>
-            <td className="p-2">{q(t.registradas.pagado)}</td><td className="p-2 font-medium">{q(t.registradas.saldoExigible)}</td>
+            <td className="p-2">{q(t.registradas.pagado)}</td><td className="p-2">{q(t.registradas.anticipoAplicado ?? '0.00')}</td><td className="p-2 font-medium">{q(t.registradas.saldoExigible)}</td>
           </tr></tbody>
         </table>
         <p className="p-2 text-xs text-[var(--muted)]" data-testid="cxp-estado-resumen">
           Abiertas: {t.abiertas.facturas} · Pagadas: {t.pagadas.facturas}
           {t.sobreaplicadas.facturas > 0 ? <span> · Sobreaplicadas (revisar): {t.sobreaplicadas.facturas}, exceso aplicado {q(t.sobreaplicadas.exceso)}</span> : null}
           {t.porSituacion.map(s => <span key={s.situacion}> · {ETIQUETA_SITUACION[s.situacion]}: {q(s.saldo)} ({s.facturas})</span>)}
-          {t.anuladas.facturas > 0 ? <span> · Anuladas (informativo, no suman; saldo exigible Q 0.00): {t.anuladas.facturas}, monto pagadero {q(t.anuladas.montoPagadero)}</span> : null}
+          {t.anuladas.facturas > 0 ? <span> · Anuladas (informativo, no suman; saldo exigible 0.00): {t.anuladas.facturas}, monto pagadero {q(t.anuladas.montoPagadero)}</span> : null}
         </p>
       </div>
       {!lista.pagosVisibles && <p className="text-xs text-[var(--muted)]" data-testid="cxp-estado-sin-pagos">{NOTA_SIN_PERMISO_PAGOS}</p>}
 
       <div className="overflow-auto">
         <table className="w-full text-sm" data-testid="cxp-estado-tabla">
-          <thead><tr>{["Documento", "Fecha del documento", "Vencimiento", "Días vencidos", "Estado", "Total", "Retención ISR", "Monto pagadero", "Pagado vigente", "Saldo exigible"].map(h => <th key={h} className={th}>{h}</th>)}</tr></thead>
+          <thead><tr>{["Documento", "Fecha del documento", "Vencimiento", "Días vencidos", "Estado", "Total", "Retención ISR", "Monto pagadero", "Pagado vigente", "Anticipo aplicado", "Saldo exigible"].map(h => <th key={h} className={th}>{h}</th>)}</tr></thead>
           <tbody>
             {lista.filas.map(f => <Fragment key={f.facturaId}>
               <tr className={`border-t border-[var(--border)] ${f.estado === "ANULADA" ? "opacity-60" : ""}`} data-estado={f.estado}>
                 <td className="p-2">{f.documento}</td><td className="p-2">{f.fechaDocumento}</td><td className="p-2">{f.fechaVencimiento ?? "Sin vencimiento"}</td>
                 <td className="p-2">{f.diasVencidos == null ? "—" : f.diasVencidos}</td>
                 <td className={`p-2 ${f.estado === "SOBREAPLICADA" ? "font-medium text-amber-600" : ""}`}>{textoEstadoDocumento(f)}</td>
-                <td className="p-2">{q(f.totalDocumento)}</td><td className="p-2">{q(f.retencionIsr)}</td><td className="p-2">{q(f.montoPagadero)}</td><td className="p-2">{q(f.pagado)}</td>
+                <td className="p-2">{q(f.totalDocumento)}</td><td className="p-2">{q(f.retencionIsr)}</td><td className="p-2">{q(f.montoPagadero)}</td><td className="p-2">{q(f.pagado)}</td><td className="p-2">{q(f.anticipoAplicado ?? '0.00')}</td>
                 <td className="p-2 font-medium">{q(f.saldo)}</td>
               </tr>
               {f.pagos?.map(l => <tr key={`${f.facturaId}-${l.pagoId}`} className="text-xs text-[var(--muted)]" data-linea-pago={l.estado}>
                 <td className="p-2 pl-6" colSpan={2}>↳ Pago #{l.pagoId} · {l.fechaPago}</td><td className="p-2" colSpan={2}>{l.medioPago} {l.referencia ? `· ${l.referencia}` : ""}</td>
                 <td className="p-2" colSpan={4}>{l.vigente ? "Registrado (suma al pagado vigente)" : `Reversado${l.reversadoEn ? ` el ${l.reversadoEn}` : ""}${l.motivoReversion ? ` · ${l.motivoReversion}` : ""} (solo información; no suma)`}</td>
-                <td className="p-2">{q(l.monto)}</td><td />
+                <td className="p-2">{q(l.monto)}</td><td colSpan={2} />
               </tr>)}
             </Fragment>)}
-            {lista.filas.length === 0 && <tr><td colSpan={10} className="p-4 text-center text-[var(--muted)]">Sin facturas para este filtro.</td></tr>}
+            {lista.filas.length === 0 && <tr><td colSpan={11} className="p-4 text-center text-[var(--muted)]">Sin facturas para este filtro.</td></tr>}
           </tbody>
         </table>
       </div>

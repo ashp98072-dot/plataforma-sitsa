@@ -9,7 +9,7 @@ import { getPool } from "@/lib/db";
 import { registrarAuditoriaTx } from "@/lib/auditoria";
 import { registrarAsiento } from "./asientos";
 
-const conn = { beginTransaction: vi.fn(), query: vi.fn(), execute: vi.fn(), commit: vi.fn(), rollback: vi.fn(), release: vi.fn() };
+const conn = { beginTransaction: vi.fn(), query: vi.fn(), execute: vi.fn(), commit: vi.fn(), rollback: vi.fn(), release: vi.fn(), destroy: vi.fn() };
 const datos = () => ({ numero: "PRUEBA-1", fecha: "2026-08-28", lineas: [{ cuentaId: 2, debe: 0.3 }, { cuentaId: 1, haber: 0.1 }, { cuentaId: 1, haber: 0.2 }] });
 beforeEach(() => {
   vi.resetAllMocks();
@@ -70,6 +70,16 @@ it("preserva el error de número duplicado y revierte", async () => {
   conn.execute.mockRejectedValueOnce({ code: "ER_DUP_ENTRY" });
   await expect(registrarAsiento(7, "prueba", datos(), ambito)).rejects.toMatchObject({ code: "ER_DUP_ENTRY" });
   expect(conn.rollback).toHaveBeenCalledOnce();
+});
+it.each(['beginTransaction', 'commit'] as const)("descarta la conexión con estado incierto al fallar %s", async (metodo) => {
+  conn[metodo].mockRejectedValueOnce(new Error('estado incierto'));
+  await expect(registrarAsiento(7, 'prueba', datos(), ambito)).rejects.toThrow('estado incierto');
+  expect(conn.destroy).toHaveBeenCalledOnce(); expect(conn.release).not.toHaveBeenCalled(); expect(conn.rollback).not.toHaveBeenCalled();
+});
+it('descarta la conexión si falla rollback y conserva el error original', async () => {
+  conn.execute.mockRejectedValueOnce(new Error('operación')); conn.rollback.mockRejectedValueOnce(new Error('rollback'));
+  await expect(registrarAsiento(7, 'prueba', datos(), ambito)).rejects.toThrow('operación');
+  expect(conn.destroy).toHaveBeenCalledOnce(); expect(conn.release).not.toHaveBeenCalled();
 });
 it("acepta totales mayores al entero seguro sin perder centavos", async () => {
   const lineas = Array.from({ length: 250 }, () => [

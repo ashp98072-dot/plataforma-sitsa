@@ -3,6 +3,8 @@ import { requireTenantFacturacion } from "@/lib/tenant";
 import { listarCuentasPorCobrar } from "@/lib/facturacion/cuentas-por-cobrar";
 import { filtrosDesdeParams } from "@/lib/facturacion/cuentas-por-cobrar-shared";
 import { listarEntidadesEmisoras } from "@/lib/facturacion/contexto-factura";
+import { AccesoFiscalB1, conConsultaFiscalB1 } from "@/lib/contabilidad/autorizacion-fiscal-b1";
+import { filtroEntidadFiscal } from "@/lib/facturacion/filtro-entidad-fiscal";
 
 type Ctx = { params: Promise<{ slug: string }> };
 
@@ -15,10 +17,18 @@ export async function GET(req: Request, ctx: Ctx) {
   const { slug } = await ctx.params;
   const guard = await requireTenantFacturacion(slug, "ver");
   if (guard.error) return guard.error;
-  const filtros = filtrosDesdeParams(new URL(req.url).searchParams);
-  const [resultado, entidades] = await Promise.all([
-    listarCuentasPorCobrar(guard.empresa.id, filtros),
-    listarEntidadesEmisoras(guard.empresa.id),
-  ]);
-  return NextResponse.json({ ...resultado, entidades }, { headers: { "Cache-Control": "private, no-store" } });
+  const params = new URL(req.url).searchParams;
+  const entidad = filtroEntidadFiscal(params);
+  if (!entidad.ok) return NextResponse.json({ error: "Entidad inválida o sin autorización fiscal." }, { status: entidad.status });
+  const filtros = filtrosDesdeParams(params);
+  try {
+    const [resultado, entidades] = await conConsultaFiscalB1({ empresaId: guard.empresa.id, usuarioId: guard.session.id, entidadId: entidad.entidadId }, async ids => {
+      const [datos, todas] = await Promise.all([listarCuentasPorCobrar(guard.empresa.id, { ...filtros, entidadesPermitidas: ids }), listarEntidadesEmisoras(guard.empresa.id)]);
+      return [datos, todas.filter(e => ids.includes(e.id))] as const;
+    });
+    return NextResponse.json({ ...resultado, entidades }, { headers: { "Cache-Control": "private, no-store" } });
+  } catch (e) {
+    if (e instanceof AccesoFiscalB1) return NextResponse.json({ error: e.message, codigo: "SIN_AUTORIZACION_FISCAL" }, { status: 403 });
+    return NextResponse.json({ error: "No se pudo consultar la cartera." }, { status: 503 });
+  }
 }

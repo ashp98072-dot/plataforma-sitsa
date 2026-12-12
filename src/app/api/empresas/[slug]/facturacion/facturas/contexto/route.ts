@@ -7,6 +7,7 @@ import {
   listarEntidadesEmisoras,
 } from "@/lib/facturacion/contexto-factura";
 import { RETENCIONES_IVA_PERMITIDAS } from "@/lib/facturacion/lineas-factura";
+import { AccesoFiscalB1, conAccionFiscalB1 } from "@/lib/contabilidad/autorizacion-fiscal-b1";
 
 type Ctx = { params: Promise<{ slug: string }> };
 
@@ -27,6 +28,8 @@ export async function GET(req: Request, ctx: Ctx) {
     return NextResponse.json({ error: "clienteId inválido." }, { status: 400 });
   }
 
+  try {
+  return await conAccionFiscalB1({ empresaId: guard.empresa.id, usuarioId: guard.session.id, accion: "gestion" }, async ids => {
   const disponible = await fact4Disponible();
   if (!disponible) {
     return NextResponse.json(
@@ -44,12 +47,17 @@ export async function GET(req: Request, ctx: Ctx) {
   return NextResponse.json(
     {
       fact4Disponible: true,
-      entidades,
-      cuentasBancarias,
+      entidades: entidades.filter(e => ids.includes(e.id)),
+      cuentasBancarias: cuentasBancarias.filter(c => ids.includes(c.entidadId)),
       retencionIvaClientePct,
       puedeCambiarRetencion: !permisoRetencion.error,
       retencionesPermitidas: RETENCIONES_IVA_PERMITIDAS,
     },
     { headers: { "Cache-Control": "private, no-store" } },
   );
+  });
+  } catch (e) {
+    if (e instanceof AccesoFiscalB1) return NextResponse.json({ error: "Sin autorización fiscal." }, { status: 403 });
+    return NextResponse.json({ error: "No se pudo consultar el contexto fiscal." }, { status: 503 });
+  }
 }

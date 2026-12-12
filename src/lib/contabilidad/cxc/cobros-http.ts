@@ -4,6 +4,7 @@ import { requireTenantCxc } from "@/lib/tenant";
 import { ambitoDesdeRequest, errorAmbito } from "@/lib/contabilidad/ambito";
 import { ErrorCobro, anularCobro, clientesConSaldo, facturasPendientesCliente, listarCobros, registrarCobro } from "@/lib/facturacion/cobros";
 import { exigirEntidadActiva } from "./cxc";
+import { AccesoFiscalB1, conConsultaFiscalB1 } from "@/lib/contabilidad/autorizacion-fiscal-b1";
 
 /**
  * CxC-1 — HTTP del cobro multi-factura. Empresa y usuario salen de la sesión; la entidad, de `?entidad=` (obligatoria y única, validada activa y de la empresa).
@@ -15,6 +16,7 @@ type Ok = Exclude<Guard, { error: NextResponse }>;
 const json = (data: unknown, status = 200) => NextResponse.json(data, { status, headers: NO_STORE });
 
 function responderError(e: unknown) {
+  if (e instanceof AccesoFiscalB1) return json({ error: e.message, codigo: "SIN_AUTORIZACION_FISCAL" }, 403);
   if (e instanceof ErrorCobro) return json({ error: e.message, codigo: e.codigo }, e.status);
   const ambito = errorAmbito(e);
   if (ambito) return ambito;
@@ -24,8 +26,11 @@ function responderError(e: unknown) {
   console.error("[cxc-cobros]", { code: code ?? "desconocido" });
   return json({ error: "No se pudo completar la operación. Intenta nuevamente." }, 500);
 }
-async function conAmbito(req: Request, g: Ok, fn: (entidadId: number) => Promise<NextResponse>) {
-  try { return await fn(ambitoDesdeRequest(req, g.session).entidadId); } catch (e) { return responderError(e); }
+async function conAmbito(req: Request, g: Ok, fn: (entidadId: number) => Promise<NextResponse>, lectura = true) {
+  try {
+    const entidadId = ambitoDesdeRequest(req, g.session).entidadId;
+    return lectura ? await conConsultaFiscalB1({ empresaId: g.empresa.id, usuarioId: g.session.id, entidadId }, () => fn(entidadId)) : await fn(entidadId);
+  } catch (e) { return responderError(e); }
 }
 const entero = (v: string | null) => (v && /^[1-9]\d{0,9}$/.test(v) && Number(v) <= 2147483647 ? Number(v) : undefined);
 const fecha = (v: string | null) => (v && /^\d{4}-\d{2}-\d{2}$/.test(v) ? v : undefined);
@@ -64,7 +69,7 @@ export async function registrarCobroAplicadoHttp(req: Request, slug: string) {
     if (!parsed.success) return json({ error: "Datos de cobro inválidos.", codigo: "DATOS_INVALIDOS" }, 400);
     const r = await registrarCobro({ empresaId: g.empresa.id, usuarioId: g.session.id, usuario: g.session.username }, entidadId, parsed.data);
     return json({ cobro: r.cobro, repetido: r.repetido, mensaje: r.repetido ? "Este cobro ya estaba registrado; no se duplicó." : "Cobro registrado." }, r.repetido ? 200 : 201);
-  });
+  }, false);
 }
 
 /** Anula el cobro COMPLETO con motivo. Permiso PROPIO cxc_anular_cobro:editar. */
@@ -77,7 +82,7 @@ export async function anularCobroAplicadoHttp(req: Request, slug: string, id: st
     if (!b || typeof b !== "object" || Array.isArray(b)) return json({ error: "Cuerpo de la solicitud inválido." }, 400);
     const cobro = await anularCobro({ empresaId: g.empresa.id, usuarioId: g.session.id, usuario: g.session.username }, entidadId, Number(id), (b as { motivo?: unknown }).motivo);
     return json({ cobro, mensaje: "Cobro anulado: los saldos se restauraron." });
-  });
+  }, false);
 }
 
 /** Clientes del libro con saldo pendiente (para elegir a quién se cobra). Permiso cxc_cobros:editar. */

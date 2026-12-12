@@ -1,6 +1,8 @@
 import { NextResponse } from "next/server";
 import { requireTenantFacturacion } from "@/lib/tenant";
 import { generarPdfFacturaDemo } from "@/lib/facturacion/factura-demo-pdf";
+import { conFacturaFiscalConsulta } from "@/lib/facturacion/factura-autorizacion-fiscal";
+import { AccesoFiscalB1 } from "@/lib/contabilidad/autorizacion-fiscal-b1";
 
 type Ctx = { params: Promise<{ slug: string; id: string }> };
 
@@ -20,10 +22,11 @@ export async function GET(_req: Request, ctx: Ctx) {
     return NextResponse.json({ error: "ID inválido." }, { status: 400 });
   }
 
-  const resultado = await generarPdfFacturaDemo(
+  try {
+  const resultado = await conFacturaFiscalConsulta({ empresaId: guard.empresa.id, usuarioId: guard.session.id, facturaId }, () => generarPdfFacturaDemo(
     { id: guard.empresa.id, nombre: guard.empresa.nombre, logoUrl: guard.empresa.logoUrl },
     facturaId,
-  );
+  ));
   if (!resultado.ok) {
     return NextResponse.json({ error: resultado.error }, { status: resultado.status });
   }
@@ -34,4 +37,8 @@ export async function GET(_req: Request, ctx: Ctx) {
       "Cache-Control": "private, no-store",
     },
   });
+  } catch (e) {
+    if (e instanceof AccesoFiscalB1) return NextResponse.json({ error: "Factura no disponible." }, { status: 403 });
+    return NextResponse.json({ error: "No se pudo generar el documento." }, { status: 503 });
+  }
 }

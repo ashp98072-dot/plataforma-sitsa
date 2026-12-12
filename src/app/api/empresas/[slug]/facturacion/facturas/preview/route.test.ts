@@ -1,11 +1,18 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+const fiscal = vi.hoisted(() => ({ ids: [1] }));
+vi.mock("@/lib/contabilidad/autorizacion-fiscal-b1", () => ({
+  AccesoFiscalB1: class extends Error {},
+  conAccionFiscalB1: async (_s: unknown, fn: (ids: number[]) => Promise<unknown>) => fn(fiscal.ids),
+}));
+
 vi.mock("@/lib/tenant", () => ({ requireTenantFacturacion: vi.fn() }));
 vi.mock("@/lib/facturacion/facturas", () => ({ previsualizarFactura: vi.fn() }));
 vi.mock("@/lib/facturacion/contexto-factura", () => ({
   fact4Disponible: vi.fn(),
   leerRetencionIvaCliente: vi.fn(),
   listarEntidadesEmisoras: vi.fn(),
+  listarCuentasBancarias: vi.fn(),
   MENSAJE_FALTA_MIGRACION_FACT4: "Falta aplicar la migración FACT-4.",
 }));
 
@@ -45,6 +52,7 @@ const PREVIEW = {
 };
 
 beforeEach(async () => {
+  fiscal.ids = [1];
   vi.resetAllMocks();
   vi.mocked(requireTenantFacturacion).mockResolvedValue(guardOk);
   await fact4Listo();
@@ -53,6 +61,11 @@ beforeEach(async () => {
 afterEach(() => vi.restoreAllMocks());
 
 describe("POST /facturacion/facturas/preview — permisos", () => {
+  it("rechaza una entidad sin gestión fiscal antes de calcular la vista previa", async () => {
+    const res = await post({ clienteId: 20, planes: [{ planId: 1, precioIncluyeIva: true }], ...F4, entidadId: 2 });
+    expect(res.status).toBe(403);
+    expect(previsualizarFactura).not.toHaveBeenCalled();
+  });
   it("15) exige el permiso de CREAR borrador (facturacion:crear) y lo exige ANTES de leer nada", async () => {
     vi.mocked(requireTenantFacturacion).mockResolvedValue({ error: new Response(null, { status: 403 }) } as Awaited<ReturnType<typeof requireTenantFacturacion>>);
     const res = await post({ clienteId: 20, planes: [{ planId: 1, precioIncluyeIva: true }] });

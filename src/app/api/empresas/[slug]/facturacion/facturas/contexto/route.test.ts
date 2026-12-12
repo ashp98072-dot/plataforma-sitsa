@@ -1,5 +1,14 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
+const fiscal = vi.hoisted(() => ({ denegar: false }));
+vi.mock("@/lib/contabilidad/autorizacion-fiscal-b1", () => ({
+  AccesoFiscalB1: class extends Error {},
+  conAccionFiscalB1: async (_s: unknown, fn: (ids: number[]) => Promise<unknown>) => {
+    if (fiscal.denegar) throw new (await import("@/lib/contabilidad/autorizacion-fiscal-b1")).AccesoFiscalB1();
+    return fn([1]);
+  },
+}));
+
 vi.mock("@/lib/tenant", () => ({ requireTenantFacturacion: vi.fn() }));
 vi.mock("@/lib/facturacion/contexto-factura", () => ({
   fact4Disponible: vi.fn(),
@@ -23,6 +32,7 @@ const NO = { error: new Response(null, { status: 403 }) } as Awaited<ReturnType<
 const get = (q = "?clienteId=20") => GET(new Request(`http://localhost/x${q}`), ctx);
 
 beforeEach(() => {
+  fiscal.denegar = false;
   vi.resetAllMocks();
   vi.mocked(requireTenantFacturacion).mockResolvedValue(OK);
   vi.mocked(fact4Disponible).mockResolvedValue(true);
@@ -34,6 +44,17 @@ beforeEach(() => {
 });
 
 describe("GET /facturacion/facturas/contexto", () => {
+  it("deniega sin gestión fiscal antes de consultar datos", async () => {
+    fiscal.denegar = true;
+    expect((await get()).status).toBe(403);
+    expect(listarEntidadesEmisoras).not.toHaveBeenCalled();
+  });
+  it("oculta entidades y cuentas fuera de la concesión", async () => {
+    vi.mocked(listarEntidadesEmisoras).mockResolvedValue([{ id: 1, codigo: "A", nombre: "A" }, { id: 2, codigo: "B", nombre: "B" }]);
+    vi.mocked(listarCuentasBancarias).mockResolvedValue([{ id: 4, entidadId: 2, entidadNombre: "B", banco: "Banco", alias: "B", referencia: null, moneda: "GTQ" }]);
+    const b = await (await get()).json();
+    expect(b.entidades.map((e: {id:number}) => e.id)).toEqual([1]); expect(b.cuentasBancarias).toEqual([]);
+  });
   it("exige facturacion:crear ANTES de leer nada", async () => {
     vi.mocked(requireTenantFacturacion).mockResolvedValue(NO);
     const res = await get();

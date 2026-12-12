@@ -2,9 +2,10 @@ import { resolverUnidadTmsTx } from "@/lib/tms/unidad-canonica";
 
 import type { ResultSetHeader, RowDataPacket } from "mysql2";
 import { getPool, query } from "@/lib/db";
+import { liberarCandado } from "@/lib/db-candado";
 import { registrarAuditoriaTx } from "@/lib/auditoria";
 import { listarDisponibilidadVehiculos } from "@/lib/operaciones/disponibilidad";
-import { asegurarCodigoPlanUnico } from "@/lib/tms/codigo-plan";
+import { asegurarCodigoPlanUnicoTx } from "@/lib/tms/codigo-plan";
 import { CodigoPlanAgotadoError, insertarPlanConCodigoUnico } from "@/lib/tms/codigo-plan-colision";
 import { personalDesdeEmpleado } from "@/lib/tms/personal-resolucion";
 import { upsertLugar, guardarAuxiliaresPlan } from "@/lib/tms/plan-comunes";
@@ -819,6 +820,7 @@ export async function confirmarImportacionProgramacion(
   const lockKey = `tms_traslape_${empresaId}`;
   const lockConn = await getPool().getConnection();
   let lockAdquirido = false;
+  let lockIncierto = false;
   try {
     let lockRows: RowDataPacket[] = [];
     try {
@@ -827,6 +829,7 @@ export async function confirmarImportacionProgramacion(
         [lockKey, LOCK_TIMEOUT_SEGUNDOS],
       );
     } catch {
+      lockIncierto = true;
       lockRows = [];
     }
     lockAdquirido = Number(lockRows[0]?.l) === 1;
@@ -912,13 +915,8 @@ export async function confirmarImportacionProgramacion(
           moneda: tarifaPredeterminada?.moneda ?? "GTQ",
         };
 
-        // asegurarCodigoPlanUnico sigue leyendo por el pool global (no
-        // recibe `conn`) — no hace falta cambiarlo: es un SELECT puro
-        // para PROPONER un código, y el bucle de reintento de abajo ya
-        // absorbe una colisión real (incluso contra una fila anterior de
-        // este mismo lote, todavía sin commit) reintentando con uno
-        // nuevo ante el error de UNIQUE KEY del propio INSERT.
-        const codigoInicial = await asegurarCodigoPlanUnico(empresaId, filaOriginal.fechaSalidaExcel as string, null);
+        // La propuesta usa la conexi?n de la transacci?n y ve los planes insertados en este lote.
+        const codigoInicial = await asegurarCodigoPlanUnicoTx(conn, empresaId, filaOriginal.fechaSalidaExcel as string, null);
         // URGENTE — SOLO una colisión real del UNIQUE (empresa_id, codigo) reintenta con otro código. Cualquier otro error
         // del INSERT (columna inexistente, FK, trigger, timeout…) se propaga al catch transaccional con su error verdadero.
         let planId = 0;
@@ -926,7 +924,7 @@ export async function confirmarImportacionProgramacion(
           const alta = await insertarPlanConCodigoUnico({
             empresaId,
             codigoInicial,
-            siguienteCodigo: () => asegurarCodigoPlanUnico(empresaId, filaOriginal.fechaSalidaExcel as string, null),
+            siguienteCodigo: () => asegurarCodigoPlanUnicoTx(conn, empresaId, filaOriginal.fechaSalidaExcel as string, null),
             intentarInsertar: async (codigoIntento) => {
                 const [result] = await conn.execute<ResultSetHeader>(
                   `INSERT INTO tms_planes_viaje
@@ -1035,13 +1033,6 @@ export async function confirmarImportacionProgramacion(
 
     return { resultado: "exitoso", filasTotales: filas.length, filasImportadas: planIds.length, planIds };
   } finally {
-    if (lockAdquirido) {
-      try {
-        await lockConn.query("SELECT RELEASE_LOCK(?) AS l", [lockKey]);
-      } catch {
-        /* ok */
-      }
-    }
-    lockConn.release();
+    await liberarCandado(lockConn, lockKey, { adquirido: lockAdquirido, incierto: lockIncierto });
   }
 }

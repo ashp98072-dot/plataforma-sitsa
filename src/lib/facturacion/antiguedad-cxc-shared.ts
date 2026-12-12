@@ -9,7 +9,7 @@ import { TEXTO_SIN_ENTIDAD, importe } from "./cuentas-por-cobrar-shared";
  */
 
 export const ROTULO_ANTIGUEDAD =
-  "Antigüedad desde la fecha de emisión, a la fecha de corte indicada. No indica morosidad ni vencimiento (la plataforma no guarda fecha de vencimiento). Saldo actual informativo; no sustituye la cartera legal de Milenium.";
+  "Antigüedad desde la fecha de emisión, a la fecha de corte indicada. No indica morosidad ni vencimiento (la plataforma no guarda fecha de vencimiento). Saldo actual informativo, no histórico; no sustituye la cartera legal de Milenium.";
 export const NOTA_EXPORTACION_ANTIGUEDAD =
   "Saldos ACTUALES al momento de generar el archivo (pueden variar si se registraron cobros después de la consulta en pantalla). La fecha de corte solo fija el cálculo de días desde emisión; no representa un saldo histórico. Importes en la moneda de cada factura; nunca se suman monedas distintas.";
 export const TEXTO_DIAS_VENCIDOS_NO_DISPONIBLE = "No disponible";
@@ -56,6 +56,8 @@ export function hoyGuatemala(ahora: Date = new Date()): string {
 
 export type FiltroEntidadAnt = number | "sin";
 export type FiltrosAntiguedad = {
+  /** Alcance calculado en el servidor; nunca se obtiene de la petición. */
+  entidadesPermitidas?: readonly number[];
   clienteId?: number;
   entidad?: FiltroEntidadAnt;
   moneda?: string;
@@ -181,6 +183,7 @@ export type FilaAntiguedad = {
   diasDesdeEmision: number;
   montoOriginal: string;
   montoCobrado: string;
+  anticipoAplicado?: string;
   saldoPendiente: string;
   moneda: string;
   entidadId: number | null;
@@ -188,8 +191,8 @@ export type FilaAntiguedad = {
   tramo: TramoAntiguedad;
 };
 
-export type TotalAntiguedad = { moneda: string; tramo: TramoAntiguedad; facturas: number; saldo: string };
-export type TotalMoneda = { moneda: string; facturas: number; saldo: string };
+export type TotalAntiguedad = { entidadId: number | null; entidad: string; moneda: string; tramo: TramoAntiguedad; facturas: number; saldo: string | null };
+export type TotalMoneda = { entidadId: number | null; entidad: string; moneda: string; facturas: number; saldo: string | null };
 
 export type RespuestaAntiguedad = {
   filas: FilaAntiguedad[];
@@ -209,13 +212,13 @@ export const nombreEntidadAnt = (id: number | null, nombre: unknown) =>
 export const saldoExacto = (monto: unknown, cobrado: unknown): string => new Decimal(importe(monto)).minus(importe(cobrado)).toFixed(2);
 
 export const COLUMNAS_EXPORTACION_ANT = [
-  "Cliente", "Factura", "Fecha de emisión", "Días desde emisión", "Tramo", "Monto original", "Monto cobrado", "Saldo pendiente", "Moneda", "Entidad",
+  "Cliente", "Factura", "Fecha de emisión", "Días desde emisión", "Tramo", "Monto original", "Monto cobrado", "Saldo pendiente", "Moneda", "Entidad", "Anticipo aplicado",
 ] as const;
 
 export function filaExportacionAnt(f: FilaAntiguedad): string[] {
   return [
     f.cliente, f.numeroFactura ?? "", f.fechaEmision, String(f.diasDesdeEmision), ETIQUETA_TRAMO[f.tramo],
-    f.montoOriginal, f.montoCobrado, f.saldoPendiente, f.moneda, f.entidad,
+    f.montoOriginal, f.montoCobrado, f.saldoPendiente, f.moneda, f.entidad, f.anticipoAplicado ?? "0.00",
   ];
 }
 

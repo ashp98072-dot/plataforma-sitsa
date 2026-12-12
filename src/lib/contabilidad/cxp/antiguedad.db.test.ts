@@ -107,7 +107,7 @@ describe.skipIf(!port)("MIL-CXP-01 antigüedad de saldos CxP / MariaDB 11.8.9 SO
     expect(r.filas).toHaveLength(1);
     expect(r.filas[0]).toMatchObject({ totalDocumento: "35000.00", retencionIsr: "1587.50", montoPagadero: "33412.50", pagado: "10000.00", saldo: "23412.50", tramo: "16-30" });
     expect(r.saldoTotal).toBe("23412.50");
-    expect(r.moneda).toBe("GTQ");
+    expect(r.moneda).toBe("SIN_MONEDA");
   });
 
   it("pago total sale del reporte; pago REVERSADO vuelve a contar; factura ANULADA no adeuda", async () => {

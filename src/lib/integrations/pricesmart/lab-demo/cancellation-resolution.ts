@@ -25,7 +25,7 @@ export async function resolveCancellation(deps: ResolveCancellationDeps, input: 
   if (input.resolution === 'NOT_EXECUTED' && (note == null || note.length < 3)) return 'NOTE_REQUIRED';
   const links = `\`${schema}\`.ps_api12_tms_links`;
   for (let attempt = 1; ; attempt++) {
-    const conn = await pool.getConnection(); let active = false; let broken = false;
+    const conn = await pool.getConnection(); let active = false; let broken = false; let committing = false;
     try {
       await conn.beginTransaction(); active = true;
       const [locked] = await conn.execute<RowDataPacket[]>(`SELECT cancellation_requested_at, cancellation_resolution FROM ${links} WHERE empresa_id=? AND solicitud_id=? FOR UPDATE`, [input.empresaId, input.solicitudId]);
@@ -44,12 +44,12 @@ export async function resolveCancellation(deps: ResolveCancellationDeps, input: 
       if (done.affectedRows !== 1) { await conn.rollback(); active = false; return 'ALREADY_RESOLVED'; }
       await auditTx(conn, { empresaId: input.empresaId, usuario, accion: 'pricesmart_cancelacion_resuelta', modulo: 'tms',
         detalle: `Operaciones resolvió la cancelación pedida por PriceSmart de la solicitud TMS #${input.solicitudId}: ${input.resolution === 'EXECUTED' ? 'ejecutada (el TMS ya la refleja)' : 'NO ejecutada'}.` });
-      await conn.commit(); active = false;
+      committing = true; await conn.commit(); active = false;
       return 'RESOLVED';
     } catch (error) {
-      if (active) { try { await conn.rollback(); } catch { broken = true; } }
+      if (committing) { broken = true; } else if (active) { try { await conn.rollback(); } catch { broken = true; } }
       const code = (error as { code?: string })?.code;
-      if (attempt < 5 && (code === 'ER_CHECKREAD' || code === 'ER_LOCK_DEADLOCK' || code === 'ER_LOCK_WAIT_TIMEOUT')) continue;
+      if (!committing && !broken && attempt < 5 && (code === 'ER_CHECKREAD' || code === 'ER_LOCK_DEADLOCK' || code === 'ER_LOCK_WAIT_TIMEOUT')) continue;
       throw error;
     } finally { if (broken) conn.destroy(); else conn.release(); }
   }

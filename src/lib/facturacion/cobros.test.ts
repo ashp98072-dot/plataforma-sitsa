@@ -1,7 +1,10 @@
 import { readFileSync } from "node:fs";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-const m = vi.hoisted(() => ({ guard: vi.fn(), registrar: vi.fn(), anular: vi.fn(), listar: vi.fn(), clientes: vi.fn(), facturas: vi.fn(), entidad: vi.fn() }));
+const m = vi.hoisted(() => ({ guard: vi.fn(), registrar: vi.fn(), anular: vi.fn(), listar: vi.fn(), clientes: vi.fn(), facturas: vi.fn(), entidad: vi.fn(), fiscal: vi.fn() }));
+vi.mock("@/lib/contabilidad/autorizacion-fiscal-b1", async (orig) => ({
+  ...(await orig<typeof import("@/lib/contabilidad/autorizacion-fiscal-b1")>()), conConsultaFiscalB1: m.fiscal,
+}));
 vi.mock("@/lib/tenant", () => ({ requireTenantCxc: m.guard }));
 vi.mock("@/lib/facturacion/cobros", async (orig) => ({
   ...(await orig<typeof import("@/lib/facturacion/cobros")>()),
@@ -48,6 +51,7 @@ describe("HTTP del cobro multi-factura: permisos propios, ámbito y cuerpo estri
   beforeEach(() => {
     vi.resetAllMocks();
     m.guard.mockResolvedValue(OK); m.entidad.mockResolvedValue(undefined);
+    m.fiscal.mockImplementation(async (_solicitud, fn) => fn([5]));
     m.registrar.mockResolvedValue({ cobro: { id: 1 }, repetido: false }); m.anular.mockResolvedValue({ id: 1, estado: "ANULADO" });
     m.listar.mockResolvedValue({ cobros: [] }); m.clientes.mockResolvedValue([]); m.facturas.mockResolvedValue([]);
   });
@@ -102,6 +106,12 @@ describe("HTTP del cobro multi-factura: permisos propios, ámbito y cuerpo estri
     expect((await facturasPendientesHttp(get("entidad=5"), "e")).status).toBe(400);
     expect(m.facturas).not.toHaveBeenCalled();
   });
+  it("deniega la lectura si la autorización fiscal fue revocada", async () => {
+    const { AccesoFiscalB1 } = await import("@/lib/contabilidad/autorizacion-fiscal-b1");
+    m.fiscal.mockRejectedValueOnce(new AccesoFiscalB1());
+    expect((await listarCobrosAplicadosHttp(get(), "e")).status).toBe(403);
+    expect(m.listar).not.toHaveBeenCalled();
+  });
 });
 
 describe("permisos", () => {
@@ -117,12 +127,14 @@ describe("permisos", () => {
 
 describe("arquitectura", () => {
   const leer = (p: string) => readFileSync(p, "utf8");
-  it("cobros.ts: sin DELETE ni UPDATE de aplicaciones/cabecera salvo marcar ANULADO; sin pólizas, retención, notas de crédito ni anticipos", () => {
+  it("cobros.ts lee anticipos sin crear movimientos ni pólizas adicionales", () => {
     const src = leer("src/lib/facturacion/cobros.ts").replace(/\/\*[\s\S]*?\*\//g, "").replace(/\/\/[^\n]*/g, "");
     expect(src).not.toMatch(/DELETE\s+FROM|TRUNCATE|DROP\s/i);
     expect(src.match(/UPDATE\s+\w+/gi)).toEqual(["UPDATE fact_cobros"]);
     expect(src).toContain("SET estado = 'ANULADO'");
-    expect(src).not.toMatch(/cont_asientos|cont_eventos|poliza|asiento|registrarAsiento|nota_credito|anticipo/i);
+    expect(src).not.toMatch(/cont_asientos|cont_eventos|poliza|asiento|registrarAsiento|nota_credito/i);
+    expect(src).toContain('aplicadoAnticiposLab');
+    expect(src).not.toMatch(/(?:INSERT\s+INTO|UPDATE|DELETE\s+FROM)\s+fact_anticipo/i);
     expect(src).not.toMatch(/fact_pagos/); // el modelo nuevo no extiende ni escribe fact_pagos (solo lo lee vía SQL_COBRADO)
   });
   it("toda lectura de «cobrado» usa SQL_COBRADO (una sola definición); ningún saldo suma solo fact_pagos", () => {

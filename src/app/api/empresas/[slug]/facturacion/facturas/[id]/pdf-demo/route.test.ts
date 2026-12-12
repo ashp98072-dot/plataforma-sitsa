@@ -1,5 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+vi.mock("@/lib/facturacion/factura-autorizacion-fiscal", () => ({ conFacturaFiscalConsulta: async (_s: unknown, fn: () => Promise<unknown>) => fn() }));
+
 vi.mock("@/lib/tenant", () => ({ requireTenantFacturacion: vi.fn() }));
 vi.mock("@/lib/facturacion/factura-demo-pdf", () => ({ generarPdfFacturaDemo: vi.fn() }));
 

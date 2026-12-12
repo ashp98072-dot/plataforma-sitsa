@@ -5,6 +5,7 @@ import {
   validarCorte,
   paginacionCxp,
   type SituacionVencimiento,
+  type MonedaCxp,
 } from "./antiguedad-shared";
 import type { EstadoFinancieroCxp } from "./saldo";
 
@@ -12,15 +13,15 @@ import type { EstadoFinancieroCxp } from "./saldo";
  * MIL-CXP-02 — Estado de cuenta por proveedor (Cuentas por pagar). Módulo PURO (seguro para el cliente).
  *
  * Es un estado de cuenta ACTUAL: documentos registrados en Novalvion con su saldo de HOY. NO es histórico (no reconstruye saldos a una fecha
- * ni por fecha contable), y no incluye notas de crédito, anticipos ni otros movimientos sin implementación y reglas contables confirmadas.
- * Reutiliza las definiciones de CxP: saldo = monto pagadero (total − retención de ISR) − pagos REGISTRADOS; la retención NO es un pago;
+ * ni por fecha contable), y no incluye notas de crédito ni otros movimientos sin implementación y reglas contables confirmadas.
+ * Saldo = monto pagadero (total − retención de ISR) − pagos REGISTRADOS − anticipos vigentes; la retención NO es un pago;
  * los pagos REVERSADOS se muestran (solo con permiso de Pagos) pero NO suman al pagado vigente.
  */
 export { LIMITE_EXPORTACION_ANT, PAGE_SIZE_ANT_MAXIMO, paginacionCxp };
 
 export const ROTULO_ESTADO_CUENTA =
   "Estado de cuenta de documentos registrados en Novalvion. Saldos actuales, no históricos. No incluye necesariamente documentos pendientes de migración desde Milenium.";
-export const NOTA_MONEDA_ESTADO_CUENTA = "Importes en quetzales (GTQ): CxP no guarda moneda por factura.";
+export const NOTA_MONEDA_ESTADO_CUENTA = "Los importes corresponden exclusivamente a la moneda seleccionada; sin acreditación se muestra sin moneda. Los pagos ordinarios no registran moneda ni tipo de cambio propios; se muestran los importes aplicados a la factura.";
 export const NOTA_EXPORTACION_ESTADO_CUENTA =
   "Saldos ACTUALES al momento de generar el archivo (pueden variar si se registraron pagos después de la consulta en pantalla). La fecha de corte solo fija el cálculo de días; no representa un saldo histórico. Las facturas anuladas muestran sus importes solo como información: su saldo exigible es cero y no suman a los totales.";
 export const NOTA_SIN_PERMISO_PAGOS = "El detalle de pagos (líneas, referencias, medios y reversos) requiere además el permiso de Pagos de CxP.";
@@ -45,6 +46,7 @@ export function textoEstadoDocumento(f: { estado: EstadoDocumento; estadoFinanci
 }
 
 export type FiltrosEstadoCuenta = {
+  moneda?: MonedaCxp;
   proveedorId: number;
   incluirPagadas: boolean;
   incluirAnuladas: boolean;
@@ -85,6 +87,13 @@ export function filtrosEstadoCuentaDesdeParams(p: URLSearchParams, opciones: { p
   const proveedorId = entero(prov, INT_MAX);
   if (!proveedorId) return malo("proveedorId", "se espera un entero positivo");
   const f: FiltrosEstadoCuenta = { proveedorId, incluirPagadas: false, incluirAnuladas: false };
+
+  const moneda = leer('moneda');
+  if (moneda !== null) {
+    if (typeof moneda !== 'string') return { ok: false, error: moneda.error };
+    if (moneda !== 'GTQ' && moneda !== 'USD' && moneda !== 'SIN_MONEDA') return malo('moneda', 'use GTQ, USD o SIN_MONEDA');
+    f.moneda = moneda;
+  }
 
   for (const [k, destino] of [["incluirPagadas", "incluirPagadas"], ["incluirAnuladas", "incluirAnuladas"]] as const) {
     const v = leer(k);
@@ -158,6 +167,7 @@ export type FilaEstadoCuenta = {
   montoPagadero: string;
   /** Pagado VIGENTE (aplicaciones de pagos REGISTRADOS). Los reversados no suman. */
   pagado: string;
+  anticipoAplicado?: string;
   /** Saldo EXIGIBLE: monto pagadero − pagado vigente en registradas; "0.00" en anuladas (sus importes arriba son solo informativos). */
   saldo: string;
   motivoAnulacion: string | null;
@@ -170,7 +180,7 @@ export type AdvertenciaIntegridad = { codigo: CodigoAdvertencia; mensaje: string
 
 export type TotalesEstadoCuenta = {
   /** Facturas REGISTRADAS (abiertas + pagadas + sobreaplicadas) del filtro. */
-  registradas: { facturas: number; totalDocumento: string; retencionIsr: string; montoPagadero: string; pagado: string; saldoExigible: string };
+  registradas: { facturas: number; totalDocumento: string; retencionIsr: string; montoPagadero: string; pagado: string; anticipoAplicado?: string; saldoExigible: string };
   abiertas: { facturas: number; saldo: string };
   pagadas: { facturas: number };
   /** Registradas con pagado > pagadero: NO cuentan como pagadas; `exceso` = Σ (pagado − pagadero) solo informativo (no compensa saldos exigibles). */
@@ -198,7 +208,7 @@ export type RespuestaEstadoCuenta = {
   page: number;
   pageSize: number;
   fechaCorte: string;
-  moneda: "GTQ";
+  moneda: MonedaCxp;
   totales: TotalesEstadoCuenta;
   advertencias: AdvertenciaIntegridad[];
   advertenciasOmitidas: number;
@@ -220,6 +230,6 @@ export function claseDocumento(estadoAdmin: "REGISTRADA" | "ANULADA", montoPagad
 }
 
 export const COLUMNAS_FACTURAS_ESTADO = [
-  "Documento", "Fecha del documento", "Vencimiento", "Días vencidos", "Situación", "Estado", "Total del documento", "Retención ISR", "Monto pagadero", "Pagado vigente", "Saldo exigible",
+  "Documento", "Fecha del documento", "Vencimiento", "Días vencidos", "Situación", "Estado", "Total del documento", "Retención ISR", "Monto pagadero", "Pagado vigente", "Saldo exigible", "Anticipo aplicado",
 ] as const;
 export const COLUMNAS_PAGOS_ESTADO = ["Documento", "Fecha del pago", "Medio", "Referencia", "Monto aplicado", "Estado del pago", "Suma al pagado vigente", "Reversado en", "Motivo del reverso"] as const;

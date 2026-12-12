@@ -28,10 +28,10 @@ type ListaConEntidades = RespuestaListaCxc & { entidades: Entidad[] };
 const PAGE_SIZE = 25;
 const inputCls = "rounded border border-[var(--border)] bg-[var(--bg)] px-2 py-1.5 text-xs text-[var(--text)]";
 
-function q(n: string | number | null | undefined): string {
+function q(n: string | number | null | undefined, moneda: string | null): string {
   if (n == null || n === "") return "—";
   const v = Number(n);
-  return Number.isFinite(v) ? `Q${v.toLocaleString("es-GT", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}` : "—";
+  return Number.isFinite(v) ? `${moneda ?? "Moneda no registrada"} ${v.toLocaleString("es-GT", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}` : "—";
 }
 
 const ESTADO_CLASE: Record<string, string> = {
@@ -232,8 +232,8 @@ export function CuentasPorCobrarPanel({ slug }: { slug: string }) {
           {lista.porEntidad.length ? (
             <div className="flex flex-wrap gap-2 text-xs text-[var(--muted)]" data-testid="cxc-totales">
               {lista.porEntidad.map((t) => (
-                <span key={`${t.entidadId ?? "sin"}`} className="rounded border border-[var(--border)] px-2 py-1">
-                  <strong className="text-[var(--text)]">{t.entidad}</strong> · {t.cantidad} doc. · original {q(t.montoOriginal)} · pagado {q(t.totalPagado)} · saldo informativo {q(t.saldoInformativo)}
+                <span key={`${t.entidadId ?? "sin"}-${t.moneda ?? "sin"}`} className="rounded border border-[var(--border)] px-2 py-1">
+                  <strong className="text-[var(--text)]">{t.entidad}</strong> · {t.cantidad} doc. · {t.moneda == null ? "Moneda pendiente de clasificación; importes excluidos de los totales" : <>original {q(t.montoOriginal, t.moneda)} · pagado {q(t.totalPagado, t.moneda)} · saldo informativo {q(t.saldoInformativo, t.moneda)}</>}
                 </span>
               ))}
             </div>
@@ -271,20 +271,20 @@ export function CuentasPorCobrarPanel({ slug }: { slug: string }) {
                     <td className="px-2 py-1.5 text-xs">{f.entidad}</td>
                     <td className="whitespace-nowrap px-2 py-1.5 text-xs">{f.fechaEmision ?? "—"}</td>
                     <td className="px-2 py-1.5 text-xs text-[var(--muted)]">{TEXTO_VENCIMIENTO_NO_DISPONIBLE}</td>
-                    <td className="whitespace-nowrap px-2 py-1.5 text-xs">{q(f.montoOriginal)}</td>
-                    <td className="whitespace-nowrap px-2 py-1.5 text-xs">{q(f.totalPagado)}</td>
-                    <td className="whitespace-nowrap px-2 py-1.5 text-xs font-medium" data-testid="cxc-saldo">{f.saldoInformativo == null ? "—" : q(f.saldoInformativo)}</td>
+                    <td className="whitespace-nowrap px-2 py-1.5 text-xs">{q(f.montoOriginal, f.moneda)}</td>
+                    <td className="whitespace-nowrap px-2 py-1.5 text-xs">{q(f.totalPagado, f.moneda)}</td>
+                    <td className="whitespace-nowrap px-2 py-1.5 text-xs font-medium" data-testid="cxc-saldo">{f.saldoInformativo == null ? "—" : q(f.saldoInformativo, f.moneda)}</td>
                     <td className="px-2 py-1.5 text-xs">
                       <span className={`rounded-full px-2 py-0.5 text-[10px] font-medium text-white ${ESTADO_CLASE[f.estadoFinanciero]}`}>{ETIQUETA_ESTADO_DERIVADO[f.estadoFinanciero]}</span>
                     </td>
                     <td className="px-2 py-1.5 text-xs">{f.condicionPago ?? "—"}</td>
-                    <td className="whitespace-nowrap px-2 py-1.5 text-xs">{f.retencionEsperada ? `${f.retencionEsperada.porcentaje}% · ${q(f.retencionEsperada.monto)}` : "—"}</td>
-                    <td className="whitespace-nowrap px-2 py-1.5 text-xs">{f.netoEsperado ? q(f.netoEsperado) : "—"}</td>
+                    <td className="whitespace-nowrap px-2 py-1.5 text-xs">{f.retencionEsperada ? `${f.retencionEsperada.porcentaje}% · ${q(f.retencionEsperada.monto, f.moneda)}` : "—"}</td>
+                    <td className="whitespace-nowrap px-2 py-1.5 text-xs">{f.netoEsperado ? q(f.netoEsperado, f.moneda) : "—"}</td>
                     <td className="whitespace-nowrap px-2 py-1.5 text-xs">{f.ultimaFechaPago ?? "—"}</td>
                     <td className="px-2 py-1.5 text-xs">{f.ultimaReferenciaPago ?? "—"}</td>
                     <td className="px-2 py-1.5 text-xs">
                       {f.confirmacionBancaria.ultima
-                        ? `${f.confirmacionBancaria.ultima.estado === "ANULADA" ? "Anulada" : "Confirmada"} · ${q(f.confirmacionBancaria.ultima.monto)} · ${f.confirmacionBancaria.ultima.fechaAcreditacion}`
+                        ? `${f.confirmacionBancaria.ultima.estado === "ANULADA" ? "Anulada" : "Confirmada"} · ${q(f.confirmacionBancaria.ultima.monto, f.moneda)} · ${f.confirmacionBancaria.ultima.fechaAcreditacion}`
                         : "—"}
                     </td>
                   </tr>
@@ -309,16 +309,16 @@ export function CuentasPorCobrarPanel({ slug }: { slug: string }) {
               {clientes.filas.length === 0 ? (
                 <tr><td colSpan={9} className="px-3 py-4 text-sm text-[var(--muted)]">{loading ? "Cargando…" : "Sin clientes con facturas registradas."}</td></tr>
               ) : clientes.filas.map((c) => (
-                <tr key={`${c.clienteId}-${c.entidadId ?? "sin"}`} className="border-t border-[var(--border)]">
+                <tr key={`${c.clienteId}-${c.entidadId ?? "sin"}-${c.moneda ?? "sin"}`} className="border-t border-[var(--border)]">
                   <td className="px-2 py-1.5 text-xs"><button type="button" className="underline" onClick={() => abrirCliente(c.clienteId, c.entidadId == null ? "sin" : String(c.entidadId))}>{c.cliente}</button></td>
                   <td className="px-2 py-1.5 text-xs">{c.entidad}</td>
                   <td className="px-2 py-1.5 text-xs">{c.cantidadFacturas}</td>
                   <td className="px-2 py-1.5 text-xs">{c.abiertas}</td>
                   <td className="px-2 py-1.5 text-xs">{c.pagadas}</td>
                   <td className="px-2 py-1.5 text-xs">{c.anuladas}</td>
-                  <td className="whitespace-nowrap px-2 py-1.5 text-xs">{q(c.totalFacturadoRegistrado)}</td>
-                  <td className="whitespace-nowrap px-2 py-1.5 text-xs">{q(c.totalPagadoRegistrado)}</td>
-                  <td className="whitespace-nowrap px-2 py-1.5 text-xs font-medium">{q(c.saldoInformativoAbierto)}</td>
+                  <td className="whitespace-nowrap px-2 py-1.5 text-xs">{q(c.totalFacturadoRegistrado, c.moneda)}</td>
+                  <td className="whitespace-nowrap px-2 py-1.5 text-xs">{q(c.totalPagadoRegistrado, c.moneda)}</td>
+                  <td className="whitespace-nowrap px-2 py-1.5 text-xs font-medium">{q(c.saldoInformativoAbierto, c.moneda)}</td>
                 </tr>
               ))}
             </tbody>
@@ -334,12 +334,12 @@ export function CuentasPorCobrarPanel({ slug }: { slug: string }) {
           </div>
           <div className="grid gap-2 md:grid-cols-2">
             {detalle.resumen.porEntidad.map((r) => (
-              <div key={r.entidadId ?? "sin"} className="rounded-xl border border-[var(--border)] bg-[var(--card)] p-3 text-xs">
+              <div key={`${r.entidadId ?? "sin"}-${r.moneda ?? "sin"}`} className="rounded-xl border border-[var(--border)] bg-[var(--card)] p-3 text-xs">
                 <p className="font-semibold text-[var(--text)]">{r.entidad}</p>
                 <dl className="mt-1 grid grid-cols-2 gap-x-3 gap-y-0.5 text-[var(--muted)]">
-                  <dt>Total facturado registrado</dt><dd className="text-right text-[var(--text)]">{q(r.totalFacturadoRegistrado)}</dd>
-                  <dt>Total pagado registrado</dt><dd className="text-right text-[var(--text)]">{q(r.totalPagadoRegistrado)}</dd>
-                  <dt>Saldo informativo abierto</dt><dd className="text-right font-medium text-[var(--text)]">{q(r.saldoInformativoAbierto)}</dd>
+                  <dt>Total facturado registrado</dt><dd className="text-right text-[var(--text)]">{q(r.totalFacturadoRegistrado, r.moneda)}</dd>
+                  <dt>Total pagado registrado</dt><dd className="text-right text-[var(--text)]">{q(r.totalPagadoRegistrado, r.moneda)}</dd>
+                  <dt>Saldo informativo abierto</dt><dd className="text-right font-medium text-[var(--text)]">{q(r.saldoInformativoAbierto, r.moneda)}</dd>
                   <dt>Facturas</dt><dd className="text-right text-[var(--text)]">{r.cantidadFacturas} ({r.abiertas} abiertas · {r.pagadas} pagadas · {r.anuladas} anuladas)</dd>
                 </dl>
               </div>
@@ -355,7 +355,7 @@ export function CuentasPorCobrarPanel({ slug }: { slug: string }) {
                   {facturasCliente.length === 0 ? <tr><td colSpan={7} className="px-3 py-3 text-[var(--muted)]">Sin facturas.</td></tr> : facturasCliente.map((f) => (
                     <tr key={f.facturaId} className="border-t border-[var(--border)]">
                       <td className="px-2 py-1.5 font-mono">{f.numeroFactura ?? "—"}</td><td className="px-2 py-1.5">{f.entidad}</td><td className="px-2 py-1.5">{f.fechaEmision ?? "—"}</td>
-                      <td className="px-2 py-1.5">{q(f.montoOriginal)}</td><td className="px-2 py-1.5">{q(f.totalPagado)}</td><td className="px-2 py-1.5">{f.saldoInformativo == null ? "—" : q(f.saldoInformativo)}</td>
+                      <td className="px-2 py-1.5">{q(f.montoOriginal, f.moneda)}</td><td className="px-2 py-1.5">{q(f.totalPagado, f.moneda)}</td><td className="px-2 py-1.5">{f.saldoInformativo == null ? "—" : q(f.saldoInformativo, f.moneda)}</td>
                       <td className="px-2 py-1.5">{ETIQUETA_ESTADO_DERIVADO[f.estadoFinanciero]}</td>
                     </tr>
                   ))}
@@ -371,7 +371,7 @@ export function CuentasPorCobrarPanel({ slug }: { slug: string }) {
                 <thead className="bg-[var(--thead)] uppercase text-[var(--muted)]"><tr><th className="px-2 py-2">Fecha</th><th className="px-2 py-2">Factura</th><th className="px-2 py-2">Entidad</th><th className="px-2 py-2">Monto</th><th className="px-2 py-2">Medio</th><th className="px-2 py-2">Referencia</th></tr></thead>
                 <tbody>
                   {detalle.pagos.filas.length === 0 ? <tr><td colSpan={6} className="px-3 py-3 text-[var(--muted)]">Sin pagos registrados.</td></tr> : detalle.pagos.filas.map((p) => (
-                    <tr key={p.id} className="border-t border-[var(--border)]"><td className="px-2 py-1.5">{p.fechaPago}</td><td className="px-2 py-1.5 font-mono">{p.numeroFactura ?? "—"}</td><td className="px-2 py-1.5">{p.entidad}</td><td className="px-2 py-1.5">{q(p.monto)}</td><td className="px-2 py-1.5">{p.medioPago ?? "—"}</td><td className="px-2 py-1.5">{p.referencia ?? "—"}</td></tr>
+                    <tr key={p.id} className="border-t border-[var(--border)]"><td className="px-2 py-1.5">{p.fechaPago}</td><td className="px-2 py-1.5 font-mono">{p.numeroFactura ?? "—"}</td><td className="px-2 py-1.5">{p.entidad}</td><td className="px-2 py-1.5">{q(p.monto, p.moneda)}</td><td className="px-2 py-1.5">{p.medioPago ?? "—"}</td><td className="px-2 py-1.5">{p.referencia ?? "—"}</td></tr>
                   ))}
                 </tbody>
               </table>
@@ -385,7 +385,7 @@ export function CuentasPorCobrarPanel({ slug }: { slug: string }) {
                 <thead className="bg-[var(--thead)] uppercase text-[var(--muted)]"><tr><th className="px-2 py-2">Acreditación</th><th className="px-2 py-2">Factura</th><th className="px-2 py-2">Cuenta</th><th className="px-2 py-2">Monto confirmado</th><th className="px-2 py-2">Referencia</th><th className="px-2 py-2">Estado</th></tr></thead>
                 <tbody>
                   {detalle.confirmaciones.filas.length === 0 ? <tr><td colSpan={6} className="px-3 py-3 text-[var(--muted)]">Sin confirmaciones.</td></tr> : detalle.confirmaciones.filas.map((c) => (
-                    <tr key={c.id} className="border-t border-[var(--border)]"><td className="px-2 py-1.5">{c.fechaAcreditacion}</td><td className="px-2 py-1.5 font-mono">{c.numeroFactura ?? "—"}</td><td className="px-2 py-1.5">{c.banco ? `${c.banco}${c.alias ? ` · ${c.alias}` : ""}` : "—"}</td><td className="px-2 py-1.5">{q(c.monto)}</td><td className="px-2 py-1.5">{c.referencia || "—"}</td><td className="px-2 py-1.5">{c.estado === "ANULADA" ? "Anulada" : "Confirmada"}</td></tr>
+                    <tr key={c.id} className="border-t border-[var(--border)]"><td className="px-2 py-1.5">{c.fechaAcreditacion}</td><td className="px-2 py-1.5 font-mono">{c.numeroFactura ?? "—"}</td><td className="px-2 py-1.5">{c.banco ? `${c.banco}${c.alias ? ` · ${c.alias}` : ""}` : "—"}</td><td className="px-2 py-1.5">{q(c.monto, c.moneda)}</td><td className="px-2 py-1.5">{c.referencia || "—"}</td><td className="px-2 py-1.5">{c.estado === "ANULADA" ? "Anulada" : "Confirmada"}</td></tr>
                   ))}
                 </tbody>
               </table>

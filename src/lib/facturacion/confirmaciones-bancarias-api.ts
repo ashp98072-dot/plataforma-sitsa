@@ -6,11 +6,14 @@ import { guardarUpload, validarRutaArchivoEmpresa } from "@/lib/uploads";
 import { confirmacionBancariaSchema, anulacionBancariaSchema } from "./confirmacion-bancaria-schema";
 import { validarEvidenciaBancaria, MAX_EVIDENCIA_BANCARIA } from "./confirmacion-bancaria-evidencia";
 import { confirmarIngresoBancario, anularConfirmacionBancaria, listarConfirmacionesBancarias, evidenciaConfirmacionBancaria, ErrorConfirmacionBancaria, type EvidenciaBancaria } from "./confirmaciones-bancarias";
+import { conFacturaFiscalConsulta } from "./factura-autorizacion-fiscal";
+import { AccesoFiscalB1 } from "@/lib/contabilidad/autorizacion-fiscal-b1";
 
 type Params = { slug: string; id: string; confirmacionId?: string };
 const headers = { "Cache-Control": "private, no-store" };
 function id(s?: string) { return s && /^\d+$/.test(s) && Number.isSafeInteger(Number(s)) && Number(s)>0 ? Number(s) : null; }
 export function errorBancario(e: unknown) {
+  if (e instanceof AccesoFiscalB1) return NextResponse.json({ error: "Factura no disponible." }, { status: 403, headers });
   if (e instanceof ErrorConfirmacionBancaria) return NextResponse.json({ error: e.message }, { status: e.status, headers });
   const code = (e as { code?: string })?.code;
   if (code === "ER_NO_SUCH_TABLE" || code === "ER_BAD_FIELD_ERROR") return NextResponse.json({ error: "Falta aplicar la migración de confirmaciones bancarias." }, { status: 503, headers });
@@ -21,7 +24,7 @@ export function errorBancario(e: unknown) {
 export async function confirmacionesGet(p: Params) {
   const g = await requireTenantFacturacion(p.slug,"ver_confirmaciones_bancarias"); if (g.error) return g.error;
   const facturaId=id(p.id); if (!facturaId) return NextResponse.json({ error:"ID inválido." },{status:400});
-  try { return NextResponse.json(await listarConfirmacionesBancarias(g.empresa.id,facturaId),{headers}); } catch(e) { return errorBancario(e); }
+  try { return NextResponse.json(await conFacturaFiscalConsulta({empresaId:g.empresa.id,usuarioId:g.session.id,facturaId}, (c) => listarConfirmacionesBancarias(g.empresa.id,facturaId,c)),{headers}); } catch(e) { return errorBancario(e); }
 }
 export async function confirmacionesPost(req: Request,p: Params) {
   const g=await requireTenantFacturacion(p.slug,"confirmar_banco"); if(g.error) return g.error;
@@ -29,6 +32,8 @@ export async function confirmacionesPost(req: Request,p: Params) {
   let evidencia: EvidenciaBancaria|null=null;
   let conservar=false;
   try {
+    // La escritura vuelve a comprobar gestión en su propia transacción; esta comprobación evita subir archivos sin alcance fiscal.
+    await conFacturaFiscalConsulta({empresaId:g.empresa.id,usuarioId:g.session.id,facturaId,accion:"gestion"}, async () => null);
     // multipart materializa memoria: límite de transporte antes de parsear cuando esté disponible.
     const longitud=Number(req.headers.get("content-length"));
     if (longitud>MAX_EVIDENCIA_BANCARIA+65536) throw new ErrorConfirmacionBancaria("La solicitud supera el máximo permitido.",413);
@@ -73,6 +78,7 @@ export async function confirmacionEvidencia(p:Params) {
   const facturaId=id(p.id),confirmacionId=id(p.confirmacionId);
   if(!facturaId||!confirmacionId) return NextResponse.json({error:"ID inválido."},{status:400});
   try {
+    return await conFacturaFiscalConsulta({empresaId:g.empresa.id,usuarioId:g.session.id,facturaId}, async () => {
     const e=await evidenciaConfirmacionBancaria(g.empresa.id,facturaId,confirmacionId);
     const ruta=validarRutaArchivoEmpresa(g.empresa.id,e.evidencia_ruta);
     if(!ruta) throw new ErrorConfirmacionBancaria("Evidencia no encontrada.",404);
@@ -81,5 +87,6 @@ export async function confirmacionEvidencia(p:Params) {
     const mime=String(e.evidencia_mime);
     if(!["application/pdf","image/png","image/jpeg"].includes(mime)) throw new ErrorConfirmacionBancaria("Formato de evidencia inválido.",409);
     return new Response(new Uint8Array(buffer),{headers:{...headers,"Content-Type":mime,"Content-Disposition":"attachment; filename=\"evidencia-bancaria\"","X-Content-Type-Options":"nosniff","Content-Security-Policy":"sandbox"}});
+    });
   } catch(e) {return errorBancario(e);}
 }

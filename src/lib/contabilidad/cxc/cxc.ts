@@ -34,6 +34,7 @@ export async function listarBitacoraCxcLibro(empresaId: number, entidadId: numbe
 }
 
 export type CobroCxc = {
+  moneda: string | null;
   id: number; facturaId: number; numeroFactura: string | null; clienteId: number; cliente: string; fechaPago: string; monto: string;
   medioPago: string | null; referencia: string | null; observaciones: string | null; estadoFactura: string;
 };
@@ -58,19 +59,22 @@ export async function listarCobrosCxc(empresaId: number, entidadId: number, f: F
   }
   const desde = `FROM fact_pagos p JOIN fact_facturas f ON f.id = p.factura_id
      INNER JOIN clientes c ON c.id = f.cliente_id AND c.empresa_id = f.empresa_id WHERE ${w.join(" AND ")}`;
-  const [tot] = await query<RowDataPacket[]>(`SELECT COUNT(*) AS n, COALESCE(SUM(p.monto), 0) AS suma ${desde}`, params);
+  const totales = await query<RowDataPacket[]>(`SELECT NULLIF(TRIM(f.moneda), '') AS moneda, COUNT(*) AS n, SUM(CASE WHEN NULLIF(TRIM(f.moneda), '') IS NOT NULL THEN p.monto ELSE NULL END) AS suma ${desde} GROUP BY NULLIF(TRIM(f.moneda), '') ORDER BY moneda`, params);
   const rows = await query<RowDataPacket[]>(
-    `SELECT p.id, p.factura_id, f.numero_factura, f.cliente_id, COALESCE(f.cliente_nombre_snapshot, c.nombre) AS cliente,
+    `SELECT p.id, p.factura_id, f.numero_factura, f.moneda, f.cliente_id, COALESCE(f.cliente_nombre_snapshot, c.nombre) AS cliente,
             DATE_FORMAT(p.fecha_pago, '%Y-%m-%d') AS fecha_pago, p.monto, p.medio_pago, p.referencia, p.observaciones, f.estado_admin
        ${desde} ORDER BY p.fecha_pago DESC, p.id DESC LIMIT ? OFFSET ?`,
     [...params, pageSize, offset]);
   const cobros: CobroCxc[] = rows.map((r) => ({
-    id: Number(r.id), facturaId: Number(r.factura_id), numeroFactura: r.numero_factura != null ? String(r.numero_factura) : null, clienteId: Number(r.cliente_id),
+    id: Number(r.id), facturaId: Number(r.factura_id), numeroFactura: r.numero_factura != null ? String(r.numero_factura) : null, moneda: (r.moneda != null ? String(r.moneda).trim() : "") || null, clienteId: Number(r.cliente_id),
     cliente: String(r.cliente), fechaPago: String(r.fecha_pago), monto: importe(r.monto), medioPago: r.medio_pago != null ? String(r.medio_pago) : null,
     referencia: r.referencia != null && String(r.referencia).trim() ? String(r.referencia) : null,
     observaciones: r.observaciones != null && String(r.observaciones).trim() ? String(r.observaciones) : null, estadoFactura: String(r.estado_admin),
   }));
-  return { cobros, totalReal: Number(tot?.n ?? 0), totalCobrado: importe(tot?.suma), page, pageSize };
+  const totalesPorMoneda = totales.filter(t => t.moneda != null).map(t => ({ moneda: String(t.moneda).trim(), total: importe(t.suma) }));
+  const cobrosSinMoneda = totales.filter(t => t.moneda == null).reduce((n, t) => n + Number(t.n), 0);
+  // Campo legado solo es válido si no se agregan monedas distintas.
+  return { cobros, totalReal: totales.reduce((n, t) => n + Number(t.n), 0), totalCobrado: cobrosSinMoneda === 0 && totalesPorMoneda.length <= 1 ? importe(totalesPorMoneda[0]?.total) : null, totalesPorMoneda, cobrosSinMoneda, page, pageSize };
 }
 
 export type EntradaCobro = { facturaId: number; fechaPago: string; monto: number; referencia?: string | null; medioPago?: string | null; observaciones?: string | null };
@@ -80,10 +84,7 @@ export type EntradaCobro = { facturaId: number; fechaPago: string; monto: number
  * Antes comprueba que la factura sea de la empresa Y del libro seleccionado: un id de otra entidad/empresa responde 404 sin tocar nada.
  */
 export async function registrarCobroCxc(actor: ActorCxc, entidadId: number, entrada: EntradaCobro): Promise<{ ok: true } | { ok: false; error: string; status: number }> {
-  await exigirEntidadActiva(actor.empresaId, entidadId);
-  const rows = await query<RowDataPacket[]>("SELECT id FROM fact_facturas WHERE id = ? AND empresa_id = ? AND entidad_id = ? LIMIT 1", [entrada.facturaId, actor.empresaId, entidadId]);
-  if (!rows[0]) return { ok: false, error: "Factura no encontrada en este libro contable.", status: 404 };
   return registrarPago(actor, entrada.facturaId, {
     fechaPago: entrada.fechaPago, monto: entrada.monto, referencia: entrada.referencia ?? null, medioPago: entrada.medioPago ?? null, observaciones: entrada.observaciones ?? null,
-  });
+  }, entidadId);
 }

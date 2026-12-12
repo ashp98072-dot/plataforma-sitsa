@@ -27,7 +27,46 @@ beforeEach(() => {
   vi.mocked(obtenerReporteViajes).mockResolvedValue([]);
   vi.mocked(contarReporteViajes).mockResolvedValue(0);
 });
-afterEach(() => vi.restoreAllMocks());
+afterEach(() => { vi.restoreAllMocks(); vi.unstubAllEnvs(); });
+
+it("en laboratorio conserva el viaje operativo y omite datos y agregados de facturas", async () => {
+  vi.stubEnv("MIL06_ESTADOS_LAB", "si");
+  vi.mocked(obtenerReporteViajes).mockResolvedValue([{ id: 1, codigo: "V-1", facturaId: 22, numeroFactura: "F-22", estadoFacturacion: "Facturado", totalFactura: 1000, saldoFactura: 300, futuroDatoSensible: 91234, tarifaComercial: 500, paradas: [{ id: 4, lugar_nombre: "Destino", futuroDatoSensible: 1 }], liquidacion: { estado: "LIQUIDADO", version: 1, futuroDatoSensible: 2 } }] as never);
+  vi.mocked(obtenerKpisReporte).mockResolvedValue({ totalViajes: 1, valorFacturado: 1000, cobrado: 300, facturasPendientesCobro: 1, futuroAgregado: 91234, valorProgramado: 500 } as never);
+  const res = await GET(new Request("http://localhost/x"), ctx);
+  expect(await res.json()).toMatchObject({ planes: [{ id: 1, codigo: "V-1" }], kpi: { totalViajes: 1 } });
+  const body = await (await GET(new Request("http://localhost/x"), ctx)).json();
+  expect(body.planes[0]).not.toHaveProperty("facturaId");
+  expect(body.planes[0]).not.toHaveProperty("totalFactura");
+  expect(body.planes[0]).not.toHaveProperty("estadoFacturacion");
+  expect(body.planes[0]).not.toHaveProperty("futuroDatoSensible");
+  expect(body.planes[0]).not.toHaveProperty("tarifaComercial");
+  expect(body.planes[0].paradas[0]).not.toHaveProperty("futuroDatoSensible");
+  expect(body.planes[0].liquidacion).not.toHaveProperty("futuroDatoSensible");
+  expect(body.kpi).not.toHaveProperty("valorFacturado");
+  expect(body.kpi).not.toHaveProperty("facturasPendientesCobro");
+  expect(body.kpi).not.toHaveProperty("futuroAgregado");
+  expect(body.kpi).not.toHaveProperty("valorProgramado");
+});
+
+it("en laboratorio rechaza filtros que permitan inferir estados de factura", async () => {
+  vi.stubEnv("MIL06_ESTADOS_LAB", "si");
+  for (const filtro of ["estadoCobro=Cobrado", "estadoFacturacion=Facturado", "estadoCobro="]) {
+    expect((await GET(new Request(`http://localhost/x?${filtro}`), ctx)).status).toBe(403);
+  }
+  expect(obtenerReporteViajes).not.toHaveBeenCalled();
+  expect(contarReporteViajes).not.toHaveBeenCalled();
+});
+
+it("no deja pasar estructuras anidadas inesperadas bajo campos operativos permitidos", async () => {
+  vi.stubEnv("MIL06_ESTADOS_LAB","si");
+  vi.mocked(obtenerReporteViajes).mockResolvedValue([{id:1,codigo:"V-1",pilotoExtra:{factura:"secreto"},auxiliares:["Operador",{importe:999}],paradas:[{id:4,lugar_nombre:{saldo:999},evidencias:1}],liquidacion:{estado:{saldo:999},version:1}}] as never);
+  vi.mocked(obtenerKpisReporte).mockResolvedValue({totalViajes:1} as never);
+  const body=await (await GET(new Request("http://localhost/x"),ctx)).json();
+  expect(body.planes[0].pilotoExtra).toBeUndefined();expect(body.planes[0].auxiliares).toEqual(["Operador"]);
+  expect(body.planes[0].paradas).toEqual([{id:4,evidencias:1}]);expect(body.planes[0].liquidacion).toEqual({version:1});
+  expect(JSON.stringify(body)).not.toContain("999");
+});
 
 describe("GET /tms/reportes/viajes — lectura: mismo permiso que TMS/Programación, sin permiso nuevo", () => {
   it("11) exige permiso ANTES de tocar la DB", async () => {

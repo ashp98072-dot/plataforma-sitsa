@@ -8,7 +8,7 @@ import {
 } from "@/lib/tms/reportes-viajes";
 import { tablaAExcel, tablaAPdf } from "@/lib/rrhh/export-files";
 import { ahoraLocal, formatearTimestampVisible, hoyLocal } from "@/lib/rrhh/dates";
-import { filaReporteDiario, HEADERS_REPORTE_DIARIO, totalValorViajes } from "@/lib/tms/reporte-diario-viajes";
+import { filaReporteDiario, filaReporteDiarioOperativo, HEADERS_REPORTE_DIARIO, HEADERS_REPORTE_DIARIO_OPERATIVO, totalValorViajes } from "@/lib/tms/reporte-diario-viajes";
 import { reporteViajesHistorialPdf } from "@/lib/tms/reporte-viajes-historial-pdf";
 import { ETIQUETA_TC, etiquetaOrigenTc } from "@/lib/tms/tc-viaje-shared";
 import { badgeLiquidacion } from "@/lib/tms/liquidacion-viaje-shared";
@@ -122,6 +122,9 @@ export async function GET(req: Request, ctx: Ctx) {
   if (guard.error) return guard.error;
 
   const url = new URL(req.url);
+  if (process.env.MIL06_ESTADOS_LAB === "si" && (url.searchParams.has("estadoCobro") || url.searchParams.has("estadoFacturacion") || url.searchParams.get("vista") !== "diario")) {
+    return NextResponse.json({ error: "La exportación financiera requiere autorización fiscal y todavía no está disponible en el exportador operativo." }, { status: 403 });
+  }
   const formato = url.searchParams.get("formato") === "pdf" ? "pdf" : "xlsx";
   const vistaDiario = url.searchParams.get("vista") === "diario";
   const filtros = filtrosReporteDesdeUrl(url);
@@ -142,11 +145,12 @@ export async function GET(req: Request, ctx: Ctx) {
   if (formato === "pdf") {
     if (vistaDiario) {
       const total = totalValorViajes(planes);
+      const lab = process.env.MIL06_ESTADOS_LAB === "si";
       const buffer = await tablaAPdf({
         title: "Reporte diario de viajes",
-        subtitle: `${guard.empresa.nombre} · ${filtros.fechaDesde ?? "Inicio"} a ${filtros.fechaHasta ?? "Hoy"} · ${planes.length} viaje(s) · Total ${moneda(total)}`,
-        headers: HEADERS_REPORTE_DIARIO,
-        rows: planes.map(filaReporteDiario),
+        subtitle: `${guard.empresa.nombre} · ${filtros.fechaDesde ?? "Inicio"} a ${filtros.fechaHasta ?? "Hoy"} · ${planes.length} viaje(s)${lab ? "" : ` · Total ${moneda(total)}`}`,
+        headers: lab ? HEADERS_REPORTE_DIARIO_OPERATIVO : HEADERS_REPORTE_DIARIO,
+        rows: planes.map(p => lab ? filaReporteDiarioOperativo(p) : filaReporteDiario(p)),
         layout: "landscape",
         modo: "tabla",
       });
@@ -195,7 +199,8 @@ export async function GET(req: Request, ctx: Ctx) {
   }
 
   if (vistaDiario) {
-    const buffer = await tablaAExcel({ sheetName: "Reporte diario", headers: HEADERS_REPORTE_DIARIO, rows: planes.map(filaReporteDiario) });
+    const lab = process.env.MIL06_ESTADOS_LAB === "si";
+    const buffer = await tablaAExcel({ sheetName: "Reporte diario", headers: lab ? HEADERS_REPORTE_DIARIO_OPERATIVO : HEADERS_REPORTE_DIARIO, rows: planes.map(p => lab ? filaReporteDiarioOperativo(p) : filaReporteDiario(p)) });
     return new NextResponse(new Uint8Array(buffer), {
       headers: { "Content-Type": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", "Content-Disposition": `attachment; filename="reporte-diario-viajes-${fecha}.xlsx"`, "Cache-Control": "private, no-store" },
     });

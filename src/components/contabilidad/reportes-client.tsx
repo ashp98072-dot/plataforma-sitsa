@@ -3,7 +3,7 @@
 import { useEffect, useState } from "react";
 import {SelectorPeriodoReporte,ResumenPeriodoReporte,type OpcionPeriodo} from "./reporte-periodo";
 import type {PeriodoReporte} from "@/lib/contabilidad/reportes/periodo";
-import { NOTA_SALDO_ACUMULADO } from "@/lib/contabilidad/reportes/calculo";
+import { NOTA_SALDO_ACUMULADO, formatearImporte } from "@/lib/contabilidad/reportes/calculo";
 
 type Entidad = { id: number; codigo: string; nombre: string; activa: number };
 type Cuenta = { id: number; codigo: string; nombre: string };
@@ -24,7 +24,7 @@ export function urlReporteContable(base:string,entidadId:string,vista:Vista,f:Fi
 
 const campo = "min-h-11 w-full rounded-lg border border-[var(--border)] bg-[var(--input)] p-2 text-sm text-[var(--text)] disabled:opacity-60 focus-visible:outline-2 focus-visible:outline-[var(--accent)]";
 const boton = "rounded border border-[var(--border)] px-3 py-1 text-sm hover:bg-[var(--input)] disabled:opacity-50";
-const q = (n: string) => Number(n).toLocaleString("es-GT", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+const q = formatearImporte;
 
 type DiarioApi = {
   totalAsientos: number; page: number; pageSize: number;
