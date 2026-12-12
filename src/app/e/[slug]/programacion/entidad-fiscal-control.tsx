@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 
 type Entidad = { id: number; nombre: string };
 type Evento = { entidad_anterior_id: number | null; entidad_nueva_id: number | null; motivo: string; usuario_id: number; creado_en: string };
@@ -17,6 +17,7 @@ export function EntidadFiscalControl({ slug, clienteId, planId }: { slug: string
   const [mostrarHistorial, setMostrarHistorial] = useState(false);
   const [mensaje, setMensaje] = useState("");
   const [guardando, setGuardando] = useState(false);
+  const secuenciaConsulta = useRef(0);
   const url = `/api/empresas/${encodeURIComponent(slug)}/tms/planes/${planId}/entidad-fiscal`;
 
   useEffect(() => {
@@ -30,14 +31,21 @@ export function EntidadFiscalControl({ slug, clienteId, planId }: { slug: string
 
   const consultar = useCallback(async () => {
     if (!planId) return;
+    const secuencia = ++secuenciaConsulta.current;
     try {
       const r = await fetch(url); const data = await r.json().catch(() => ({}));
-      if (!r.ok) { setMensaje(r.status === 403 ? "No tienes permiso para consultar la atribución fiscal." : "No se pudo consultar la atribución fiscal. Intenta nuevamente."); return; }
+      if (secuencia !== secuenciaConsulta.current) return;
+      if (!r.ok) {
+        setActual(null); setHistorial([]); setHistorialLeido(false);
+        if (r.status === 403) { setAcceso(false); setEntidades([]); setElegida(0); setMotivo(""); }
+        setMensaje(r.status === 403 ? "No tienes permiso para consultar la atribución fiscal." : "No se pudo consultar la atribución fiscal. Intenta nuevamente."); return;
+      }
       setActual(data.entidadId ?? null); setHistorial(Array.isArray(data.historial) ? data.historial : []); setHistorialLeido(true);
-    } catch { setMensaje("No se pudo consultar la atribución fiscal. Intenta nuevamente."); }
+    } catch { if (secuencia === secuenciaConsulta.current) { setActual(null); setHistorial([]); setHistorialLeido(false); setMensaje("No se pudo consultar la atribución fiscal. Intenta nuevamente."); } }
   }, [planId, url]);
 
   useEffect(() => { if (acceso && planId) void Promise.resolve().then(consultar); }, [acceso, planId, consultar]);
+  useEffect(() => () => { secuenciaConsulta.current++; }, []);
 
   async function asignar() {
     if (!planId || !elegida || !motivo.trim()) { setMensaje("Selecciona una entidad e indica el motivo."); return; }
@@ -46,7 +54,7 @@ export function EntidadFiscalControl({ slug, clienteId, planId }: { slug: string
       const r = await fetch(url, { method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ entidadId: elegida, motivo: motivo.trim() }) });
       const data = await r.json().catch(() => ({}));
       if (r.ok) { setMensaje("Atribución fiscal actualizada."); setMotivo(""); await consultar(); }
-      else if (r.status === 403) setMensaje("No tienes permiso para asignar esta entidad.");
+      else if (r.status === 403) { secuenciaConsulta.current++; setAcceso(false); setEntidades([]); setActual(null); setHistorial([]); setHistorialLeido(false); setElegida(0); setMotivo(""); setMensaje("No tienes permiso para asignar esta entidad."); }
       else if (r.status === 409) setMensaje(data.error ?? "La atribución entra en conflicto con un documento vinculado.");
       else if (r.status === 503) setMensaje("La asignación fiscal no está disponible. El viaje puede continuar pendiente.");
       else setMensaje("No se pudo actualizar la atribución fiscal.");
