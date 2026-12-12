@@ -27,11 +27,12 @@ describe("protocolo fiscal transaccional", () => {
       if (sql.includes("FROM tms_cliente_entidad_fiscal")) return [[{ entidad_id: 5 }]];
       if (sql.includes("SELECT entidad_id FROM")) { orden.push(sql.includes("fact_facturas") ? "factura" : "reporte"); return [[{ entidad_id: 5 }]]; }
       if (sql.includes("fact_factura_viajes")) orden.push(`vínculo factura ${params?.[0]}`);
-      if (sql.includes("rep_reporte_lineas")) orden.push(`vínculo reporte ${params?.[1]}`);
+      if (sql.includes("rep_reporte_lineas")) { orden.push(`vínculo reporte ${params?.[1]}`); return [[{ id: Number(params?.[1]) + 100 }]]; }
+      if (sql.includes("rep_linea_facturas")) orden.push(`línea factura ${params?.[1]}`);
       return [[]];
     });
-    const result = await conTransaccionFiscal(solicitud, async ctx => { expect(ctx.conexion).toBe(c); orden.push("revalidar y escribir"); return 42; });
-    expect(result).toBe(42); expect(orden).toEqual(["autorizar", "viaje 2", "viaje 9", "factura", "reporte", "vínculo factura 2", "vínculo reporte 2", "vínculo factura 9", "vínculo reporte 9", "revalidar y escribir"]);
+    const result = await conTransaccionFiscal(solicitud, async ctx => { expect(ctx.conexion).not.toBe(c); orden.push("revalidar y escribir"); return 42; });
+    expect(result).toBe(42); expect(orden).toEqual(["autorizar", "viaje 2", "viaje 9", "factura", "reporte", "vínculo factura 2", "vínculo factura 9", "vínculo reporte 2", "vínculo reporte 9", "línea factura 102", "línea factura 109", "revalidar y escribir"]);
     expect(c.commit).toHaveBeenCalledOnce(); expect(c.release).toHaveBeenCalledOnce(); expect(c.destroy).not.toHaveBeenCalled();
   });
   it("revierte y libera cuando falla la revalidación", async () => {
@@ -84,5 +85,14 @@ describe("protocolo fiscal transaccional", () => {
     conexiones.forEach(c => m.adquirir.mockResolvedValueOnce(c));
     await expect(conTransaccionFiscal(solicitud, async () => 1)).rejects.toThrow("deadlock");
     expect(m.adquirir).toHaveBeenCalledTimes(3); conexiones.forEach(c => { expect(c.rollback).toHaveBeenCalledOnce(); expect(c.release).toHaveBeenCalledOnce(); });
+  });
+  it.each(["COMMIT", "CREATE TABLE t (x int)", "UPDATE x SET y=1; COMMIT", "/*!40101 SET autocommit=1 */ SELECT 1", "CALL cambiar_estado()"])("deniega SQL incompatible: %s", async sql => {
+    const c = conexion(); m.adquirir.mockResolvedValue(c);
+    await expect(conTransaccionFiscal(solicitud, async ({ conexion }) => conexion.query(sql))).rejects.toMatchObject({ codigo: "ENTRADA_INVALIDA" });
+    expect(c.rollback).toHaveBeenCalledOnce(); expect(c.commit).not.toHaveBeenCalled();
+  });
+  it("no entrega métodos de control transaccional", async () => {
+    const c = conexion(); m.adquirir.mockResolvedValue(c);
+    await conTransaccionFiscal(solicitud, async ({ conexion }) => { expect("commit" in conexion).toBe(false); expect("release" in conexion).toBe(false); });
   });
 });

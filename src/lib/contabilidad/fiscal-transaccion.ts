@@ -6,7 +6,8 @@ import { conConexionFiscal, conexionFiscalActual } from "./conexion-fiscal-conte
 export type CabeceraFiscal = { tipo: "factura" | "reporte"; id: number };
 export type SolicitudTransaccionFiscal = SolicitudFiscalB1 & { viajes: readonly number[]; cabeceras: readonly CabeceraFiscal[]; permitirSinEntidad?: boolean };
 export type ViajeFiscalBloqueado = { id: number; clienteId: number; entidadId: number | null };
-export type ContextoTransaccionFiscal = { conexion: PoolConnection; entidades: readonly number[]; viajes: readonly ViajeFiscalBloqueado[]; cabeceras: readonly CabeceraFiscal[] };
+export type ConexionFiscalRestringida = Pick<PoolConnection, "query" | "execute">;
+export type ContextoTransaccionFiscal = { conexion: ConexionFiscalRestringida; entidades: readonly number[]; viajes: readonly ViajeFiscalBloqueado[]; cabeceras: readonly CabeceraFiscal[] };
 export class ErrorTransaccionFiscal extends Error {
   constructor(readonly codigo: "ENTRADA_INVALIDA" | "NO_AUTORIZADO" | "CONFLICTO" | "ANIDADA" | "COMMIT_INCIERTO", mensaje: string) { super(mensaje); }
 }
@@ -14,6 +15,19 @@ export class ErrorTransaccionFiscal extends Error {
 const idValido = (id: number) => Number.isSafeInteger(id) && id > 0 && id <= 2147483647;
 const ordenar = (ids: readonly number[]) => [...new Set(ids)].sort((a, b) => a - b);
 const esConflictoSql = (e: unknown) => ["ER_LOCK_DEADLOCK", "ER_LOCK_WAIT_TIMEOUT"].includes((e as { code?: string })?.code ?? "");
+
+/** API cerrada: no expone commit, release, configuración de sesión ni acceso al pool. */
+function conexionRestringida(c: PoolConnection): ConexionFiscalRestringida {
+  const validar = (sql: unknown) => {
+    if (typeof sql !== "string" || /;|\/\*|--|#/.test(sql) || !/^\s*(?:SELECT|INSERT|UPDATE|DELETE)\b/i.test(sql)) {
+      throw new ErrorTransaccionFiscal("ENTRADA_INVALIDA", "Sentencia no permitida en la transacción fiscal.");
+    }
+  };
+  return {
+    query: ((sql: string, ...args: unknown[]) => { validar(sql); return (c.query as (...a: unknown[]) => unknown).call(c, sql, ...args); }) as PoolConnection["query"],
+    execute: ((sql: string, ...args: unknown[]) => { validar(sql); return (c.execute as (...a: unknown[]) => unknown).call(c, sql, ...args); }) as PoolConnection["execute"],
+  };
+}
 
 /**
  * Una transacción dueña de la conexión. El callback DEBE revalidar versiones,
@@ -62,9 +76,17 @@ export async function conTransaccionFiscal<T>(
       // serializa altas futuras únicamente si TODOS los escritores usan este protocolo.
       for (const id of viajes) {
         await c.query("SELECT plan_id FROM fact_factura_viajes WHERE plan_id=? FOR UPDATE", [id]);
-        await c.query("SELECT id FROM rep_reporte_lineas WHERE empresa_id=? AND plan_id=? AND vigente=1 ORDER BY id FOR UPDATE", [solicitud.empresaId, id]);
       }
-      const resultado = await conConexionFiscal(c, () => revalidarYEscribir({ conexion: c, entidades: permiso.entidadIds, viajes: bloqueados, cabeceras }));
+      const lineas: number[] = [];
+      for (const id of viajes) {
+        const [filas] = await c.query<RowDataPacket[]>("SELECT id FROM rep_reporte_lineas WHERE empresa_id=? AND plan_id=? AND vigente=1 ORDER BY id FOR UPDATE", [solicitud.empresaId, id]);
+        lineas.push(...filas.map(fila => Number(fila.id)));
+      }
+      // Incluso sin líneas se consulta el esquema: una tabla ausente no significa ausencia de vínculos.
+      if (!lineas.length) await c.query("SELECT id FROM rep_linea_facturas WHERE empresa_id=? AND 1=0 FOR UPDATE", [solicitud.empresaId]);
+      for (const id of ordenar(lineas)) await c.query("SELECT id FROM rep_linea_facturas WHERE empresa_id=? AND linea_id=? ORDER BY id FOR UPDATE", [solicitud.empresaId, id]);
+      const restringida = conexionRestringida(c);
+      const resultado = await conConexionFiscal(restringida as PoolConnection, () => revalidarYEscribir({ conexion: restringida, entidades: permiso.entidadIds, viajes: bloqueados, cabeceras }));
       confirmando = true;
       await c.commit();
       limpia = true;
