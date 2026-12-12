@@ -7,7 +7,7 @@
 // queda fuera del repositorio). `eliminar` borra la base (con todas las guardas del arnés) y el usuario de BD.
 import { randomBytes, scryptSync } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
-import { conectar, crearEntorno, eliminarEntorno, fixtures, instalarModelo, instalarTarifas, instalarEconomia, instalarExportaciones } from "./lib/entorno.mjs";
+import { conectar, crearEntorno, eliminarEntorno, fixtures, instalarModelo, instalarTarifas, instalarEconomia, instalarExportaciones, instalarAprobacion, instalarInmutabilidad, instalarFiscalLab } from "./lib/entorno.mjs";
 
 const arg = Object.fromEntries(process.argv.slice(2).filter((a) => a.startsWith("--")).map((a) => a.slice(2).split("=")));
 const salida = arg.salida || "/tmp/rep-lab";
@@ -30,7 +30,7 @@ if (accion === "eliminar") {
 
 mkdirSync(salida, { recursive: true });
 const amb = await crearEntorno({ modo: "real", salida });
-instalarModelo(amb.db); instalarTarifas(amb.db); instalarEconomia(amb.db); instalarExportaciones(amb.db);
+instalarModelo(amb.db); instalarTarifas(amb.db); instalarEconomia(amb.db); instalarExportaciones(amb.db); instalarAprobacion(amb.db); instalarInmutabilidad(amb.db); instalarFiscalLab(amb.db);
 const c = await conectar(amb.db);
 const fx = fixtures(c, "real");
 const ins = async (sql, p = []) => Number((await c.execute(sql, p))[0].insertId);
@@ -40,7 +40,7 @@ try {
   const e2 = await ins("INSERT INTO empresas(codigo,nombre,slug) VALUES (?,?,?)", ["LAB2", "Logística Laboratorio Dos", "lab-dos"]);
 
   // Usuarios SINTÉTICOS: contraseñas aleatorias, solo para esta base.
-  const claves = { admin: `Lab-${aleatorio(6)}`, sinFiscal: `Lab-${aleatorio(6)}`, operador: `Lab-${aleatorio(6)}`, lector: `Lab-${aleatorio(6)}`, gestor: `Lab-${aleatorio(6)}`, consultor: `Lab-${aleatorio(6)}`, unaEntidad: `Lab-${aleatorio(6)}` };
+  const claves = { admin: `Lab-${aleatorio(6)}`, sinFiscal: `Lab-${aleatorio(6)}`, operador: `Lab-${aleatorio(6)}`, lector: `Lab-${aleatorio(6)}`, gestor: `Lab-${aleatorio(6)}`, consultor: `Lab-${aleatorio(6)}`, unaEntidad: `Lab-${aleatorio(6)}`, aprobador: `Lab-${aleatorio(6)}`, revisor: `Lab-${aleatorio(6)}`, politica: `Lab-${aleatorio(6)}` };
   const usuario = async (username, nombre, rol, clave, todas) => {
     const { salt, hash } = hashScrypt(clave);
     return ins("INSERT INTO usuarios(username,password_hash,salt,nombre,rol_global,activo,acceso_todas_empresas) VALUES (?,?,?,?,?,1,?)", [username, hash, salt, nombre, rol, todas ? 1 : 0]);
@@ -56,6 +56,11 @@ try {
   const gestor = await usuario("lab.gestor", "Gestor de tarifas sin ajustes (lab)", "Admin", claves.gestor, true);
   const consultor = await usuario("lab.consultor", "Consulta de tarifas (lab)", "Admin", claves.consultor, true);
   const unaEntidad = await usuario("lab.una-entidad", "Autorizado solo para una de dos entidades (lab)", "Admin", claves.unaEntidad, true);
+
+  // F6: aprobador independiente del preparador (admin), autorizador de ajustes/revisor y administrador de política (sin permiso de tarifas).
+  const aprobador = await usuario("lab.aprobador", "Aprobador independiente (lab)", "Admin", claves.aprobador, true);
+  const revisor = await usuario("lab.revisor", "Revisor que devuelve, sin aprobar (lab)", "Admin", claves.revisor, true);
+  const politica = await usuario("lab.politica", "Administrador de la política (lab)", "Admin", claves.politica, true);
 
   // Catálogo
   const alfa = await ins("INSERT INTO tms_clientes(empresa_id,nombre,nit,direccion) VALUES (?,?,?,?)", [e1, "Alfa Distribuidora", "1234567-8", "Dirección sintética, Zona 1"]);
@@ -149,6 +154,11 @@ try {
   await c.execute("UPDATE tms_planes_viaje SET tarifa_moneda_historico='GTQ' WHERE id=?", [lineasEj[0].plan_id]);   // la 2.ª línea queda con moneda NO determinada (no se asume GTQ)
   await c.execute("INSERT INTO rep_reporte_historial(empresa_id,reporte_id,accion,clave,huella,version_resultante,motivo,detalle_json,usuario_id) VALUES (?,?,'CREAR',NULL,NULL,1,'Reporte de ejemplo del laboratorio','{}',?)", [e1, reporte, admin]);
 
+  // F6: proveedor fiscal SINTÉTICO (el real es de Codex/Milenium y sigue NO_INTEGRADO): autorización por usuario+entidad, entidades acreditadas (LAB-A y LAB-B; LAB-C no) y atribución fiscal de los viajes de Alfa a LAB-A.
+  for (const u of [admin, aprobador, revisor, unaEntidad, gestor, consultor]) for (const en of [entidad, entidad2]) await c.execute("INSERT INTO rep_lab_fiscal_autorizacion(empresa_id,entidad_id,usuario_id,vigente) VALUES (?,?,?,1)", [e1, en, u]);
+  for (const en of [entidad, entidad2]) await c.execute("INSERT INTO rep_lab_fiscal_entidad(empresa_id,entidad_id,acreditada) VALUES (?,?,1)", [e1, en]);
+  await c.execute("INSERT INTO rep_lab_fiscal_atribucion(empresa_id,plan_id,entidad_id) SELECT empresa_id,id,? FROM tms_planes_viaje WHERE empresa_id=? AND cliente_id=?", [entidad, e1, alfa]);
+
   // Usuario de BD acotado a ESTA base (la aplicación de laboratorio no usa root).
   const dbUser = `rep_lab_${aleatorio(4)}`;
   const dbPass = `lab${aleatorio(10)}`;
@@ -165,9 +175,9 @@ try {
     AUTH_SECRET: authSecret,
     REP_SEM_LABORATORIO: "SI",
     REP_SEM_LAB_TOKEN: amb.token,
-    // formato usuario:empresa:entidades(|):permiso:fiscal[:L][:T1|2|3][:A][:E][:P]. E = exportar reportes; P = configurar plantillas de exportación. El admin gestiona LAB-A y LAB-B (no LAB-C); el segundo admin tiene permiso pero NO autorización fiscal.
-    REP_SEM_LAB_AUTORIZADOS: `${admin}:${e1}:${entidad}|${entidad2}:1:1:T3:A:E:P,${sinFiscal}:${e1}:${entidad}:1:0,${lector}:${e1}:${entidad}|${entidad2}:1:1:L,${gestor}:${e1}:${entidad}|${entidad2}:1:1:T2,${consultor}:${e1}:${entidad}|${entidad2}:1:1:T1:E,${unaEntidad}:${e1}:${entidad}:1:1:T3:A`,
+    // formato usuario:empresa:entidades(|):permiso:fiscal[:L][:T1|2|3][:A][:E][:P][:W][:R][:V][:N][:J][:C]. W=enviar a revisión; R=revisar/devolver; V=aprobar; N=anular aprobados; J=autorizar ajustes; C=configurar política. E = exportar reportes; P = configurar plantillas de exportación. El admin gestiona LAB-A y LAB-B (no LAB-C); el segundo admin tiene permiso pero NO autorización fiscal.
+    REP_SEM_LAB_AUTORIZADOS: `${admin}:${e1}:${entidad}|${entidad2}:1:1:T3:A:E:P:W,${sinFiscal}:${e1}:${entidad}:1:0,${lector}:${e1}:${entidad}|${entidad2}:1:1:L,${gestor}:${e1}:${entidad}|${entidad2}:1:1:T2,${consultor}:${e1}:${entidad}|${entidad2}:1:1:T1:E,${unaEntidad}:${e1}:${entidad}:1:1:T3:A,${aprobador}:${e1}:${entidad}|${entidad2}:1:1:T3:R:V:N:J,${revisor}:${e1}:${entidad}|${entidad2}:1:1:T3:R,${politica}:${e1}:${entidad}|${entidad2}:1:1:C`,
   };
-  writeFileSync(archivo, JSON.stringify({ token: amb.token, env, usuarios: { admin: { username: "lab.admin", password: claves.admin }, sinFiscal: { username: "lab.admin.sin-fiscal", password: claves.sinFiscal }, operador: { username: "lab.operador", password: claves.operador }, lector: { username: "lab.lector", password: claves.lector }, gestor: { username: "lab.gestor", password: claves.gestor }, consultor: { username: "lab.consultor", password: claves.consultor }, unaEntidad: { username: "lab.una-entidad", password: claves.unaEntidad } }, empresas: { e1: "lab-uno", e2: "lab-dos" }, entidades: { a: entidad, b: entidad2, c: entidad3 }, cliente: "Alfa Distribuidora", rango: ["2026-12-07", "2026-12-13"] }, null, 2), { mode: 0o600 });
+  writeFileSync(archivo, JSON.stringify({ token: amb.token, env, usuarios: { admin: { username: "lab.admin", password: claves.admin }, sinFiscal: { username: "lab.admin.sin-fiscal", password: claves.sinFiscal }, operador: { username: "lab.operador", password: claves.operador }, lector: { username: "lab.lector", password: claves.lector }, gestor: { username: "lab.gestor", password: claves.gestor }, consultor: { username: "lab.consultor", password: claves.consultor }, unaEntidad: { username: "lab.una-entidad", password: claves.unaEntidad }, aprobador: { username: "lab.aprobador", password: claves.aprobador }, revisor: { username: "lab.revisor", password: claves.revisor }, politica: { username: "lab.politica", password: claves.politica } }, empresas: { e1: "lab-uno", e2: "lab-dos" }, entidades: { a: entidad, b: entidad2, c: entidad3 }, cliente: "Alfa Distribuidora", rango: ["2026-12-07", "2026-12-13"] }, null, 2), { mode: 0o600 });
   console.log(`Laboratorio creado: base ${amb.db}; configuración en ${archivo}`);
 } finally { await c.end(); }

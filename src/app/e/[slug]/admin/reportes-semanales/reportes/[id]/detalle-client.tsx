@@ -6,6 +6,7 @@ import type { ViajeRepSem } from "@/lib/reportes-semanales/viajes-consulta";
 import { fechaVisible } from "@/lib/reportes-semanales/presentacion";
 import EconomiaPanel from "./economia-panel";
 import ExportarPanel from "./exportar-panel";
+import RevisionPanel from "./revision-panel";
 
 type Rechazo = { planId: number; codigo: string; mensaje: string };
 type Aviso = { tipo: "ok" | "error"; mensaje: string; rechazos?: Rechazo[] };
@@ -188,6 +189,8 @@ export default function DetalleClient({ slug, id }: { slug: string; id: string }
           </form>
         </section>
       )}
+
+      <RevisionPanel slug={slug} id={id} onCambio={() => void cargar()} />
 
       <EconomiaPanel slug={slug} id={id} editable={editable} onCambio={() => void cargar()} />
 

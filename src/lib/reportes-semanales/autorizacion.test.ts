@@ -302,3 +302,31 @@ describe("REP-SEM-06 — permisos de tarifas (ver < gestionar < adoptar)", () =>
     expect(parsearConcesionesLab("14:7:5:1:1:E:T1")).toEqual([]);                                                                                                  // orden incorrecto ⇒ se ignora (denegar)
   });
 });
+
+describe("F6 — permisos de revisión y aprobación (proveedor sintético)", () => {
+  const base = { usuarioId: 1, empresaId: 1, entidadIds: [5], permisoExplicito: true, autorizacionFiscal: true, nivelTarifas: 1 as const };
+  const pide = (c: Parameters<typeof crearPuertoSintetico>[0][number], accion: Parameters<ReturnType<typeof crearPuertoSintetico>["autorizar"]>[0]["accion"], entidadId = 5) => crearPuertoSintetico([c]).autorizar({ usuarioId: 1, rol: "Admin", empresaId: 1, accion, entidadId });
+  const casos: [string, string, Record<string, boolean>][] = [["enviar_revision", "envioRevision", {}], ["revisar_reportes", "revisor", {}], ["aprobar_reportes", "aprobador", {}], ["anular_aprobados", "anulaAprobados", {}], ["autorizar_ajustes", "autorizaAjustes", {}]];
+  for (const [accion, flag] of casos) {
+    it(`${accion}: exige su permiso expreso, ver tarifas y no ser de solo lectura (no se infiere de ningún otro)`, async () => {
+      const a = accion as never;
+      expect(await pide({ ...base }, a)).toEqual({ permitido: false, motivo: "SIN_PERMISO_EXPLICITO" });
+      expect(await pide({ ...base, [flag]: true, nivelTarifas: 0 }, a)).toEqual({ permitido: false, motivo: "SIN_PERMISO_EXPLICITO" });
+      expect(await pide({ ...base, [flag]: true, soloLectura: true }, a)).toEqual({ permitido: false, motivo: "SOLO_LECTURA" });
+      expect(await pide({ ...base, [flag]: true }, a)).toEqual({ permitido: true, entidadIds: [5] });
+      expect(await pide({ ...base, [flag]: true }, a, 6)).toEqual({ permitido: false, motivo: "SIN_AUTORIZACION_ENTIDAD" });
+      expect(await pide({ ...base, [flag]: true, revocada: true }, a)).toEqual({ permitido: false, motivo: "AUTORIZACION_REVOCADA" });
+      expect(await pide({ ...base, [flag]: true, autorizacionFiscal: false }, a)).toEqual({ permitido: false, motivo: "SIN_AUTORIZACION_FISCAL" });
+    });
+  }
+  it("configurar_politica es administrativo: no exige ver tarifas, pero sí permiso expreso y no solo lectura; un Admin sin concesión se deniega", async () => {
+    expect(await pide({ ...base, nivelTarifas: 0, configuraPolitica: true }, "configurar_politica" as never)).toEqual({ permitido: true, entidadIds: [5] });
+    expect(await pide({ ...base }, "configurar_politica" as never)).toEqual({ permitido: false, motivo: "SIN_PERMISO_EXPLICITO" });
+    expect(await crearPuertoSintetico([]).autorizar({ usuarioId: 1, rol: "Admin", empresaId: 1, accion: "aprobar_reportes" as never, entidadId: 5 })).toEqual({ permitido: false, motivo: "SIN_PERMISO_EXPLICITO" });
+  });
+  it("el producto bloqueado deniega las acciones nuevas (NO_INTEGRADO) y el formato de laboratorio acepta los sufijos :W :R :V :N :J :C", async () => {
+    for (const a of ["enviar_revision", "revisar_reportes", "aprobar_reportes", "anular_aprobados", "autorizar_ajustes", "configurar_politica"]) expect(await puertoBloqueado.autorizar({ usuarioId: 1, rol: "Admin", empresaId: 1, accion: a as never, entidadId: 5 })).toEqual({ permitido: false, motivo: "NO_INTEGRADO" });
+    expect(parsearConcesionesLab("3:1:5|6:1:1:T2:A:E:P:W:R:V:N:J:C")[0]).toMatchObject({ usuarioId: 3, nivelTarifas: 2, ajustesEconomicos: true, exportaciones: true, configuraPlantillas: true, envioRevision: true, revisor: true, aprobador: true, anulaAprobados: true, autorizaAjustes: true, configuraPolitica: true });
+    expect(parsearConcesionesLab("3:1:5:1:1:T1:V")[0]).toMatchObject({ aprobador: true }); expect(parsearConcesionesLab("3:1:5:1:1:T1:V")[0].revisor).toBeUndefined(); expect(parsearConcesionesLab("3:1:5:1:1:T1:Z")).toEqual([]);
+  });
+});

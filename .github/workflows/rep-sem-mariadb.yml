@@ -70,7 +70,7 @@ jobs:
         run: |
           mkdir -p artifacts/rep-sem
           npx vitest run src/lib/reportes-semanales --no-file-parallelism --reporter=default --reporter=json --outputFile=artifacts/rep-sem/f2-vitest.json
-          node -e "const r=JSON.parse(require('fs').readFileSync('artifacts/rep-sem/f2-vitest.json','utf8')); if(r.numFailedTests||r.numPendingTests||r.numTodoTests) throw Error('pruebas fallidas u omitidas: '+JSON.stringify({f:r.numFailedTests,p:r.numPendingTests,t:r.numTodoTests})); const minimo={'viajes-consulta.db.test.ts':20,'viajes-consulta-f2h.db.test.ts':6,'borradores.db.test.ts':26,'borradores-parcial.db.test.ts':34,'tarifas.db.test.ts':36,'economia.db.test.ts':26,'exportacion.db.test.ts':12}; for(const [n,m] of Object.entries(minimo)){const db=r.testResults.find(x=>x.name.endsWith(n)); if(!db||db.assertionResults.length<m||db.assertionResults.some(a=>a.status!=='passed')) throw Error('la prueba contra MariaDB '+n+' no se ejecutó completa')} console.log('F2/F3/F4/F5 OK:', r.numPassedTests, 'pruebas')"
+          node -e "const r=JSON.parse(require('fs').readFileSync('artifacts/rep-sem/f2-vitest.json','utf8')); if(r.numFailedTests||r.numPendingTests||r.numTodoTests) throw Error('pruebas fallidas u omitidas: '+JSON.stringify({f:r.numFailedTests,p:r.numPendingTests,t:r.numTodoTests})); const minimo={'viajes-consulta.db.test.ts':20,'viajes-consulta-f2h.db.test.ts':6,'borradores.db.test.ts':26,'borradores-parcial.db.test.ts':34,'tarifas.db.test.ts':36,'economia.db.test.ts':26,'exportacion.db.test.ts':12,'aprobacion.db.test.ts':50}; for(const [n,m] of Object.entries(minimo)){const db=r.testResults.find(x=>x.name.endsWith(n)); if(!db||db.assertionResults.length<m||db.assertionResults.some(a=>a.status!=='passed')) throw Error('la prueba contra MariaDB '+n+' no se ejecutó completa')} console.log('F2/F3/F4/F5 OK:', r.numPassedTests, 'pruebas')"
       - name: F5 — Excel sintéticos de ejemplo + validación INDEPENDIENTE (openpyxl, sin código de la aplicación)
         run: |
           python3 -m venv /tmp/venv-xlsx
@@ -91,7 +91,7 @@ jobs:
           wb = openpyxl.load_workbook(d + 'ultrus-cliente-aprobado.xlsx'); wb['Reporte']['A25'] = 'margen de utilidad 12%'; wb.save(d + 'ultrus-cliente-aprobado.xlsx')
           PY
           if /tmp/venv-xlsx/bin/python -I scripts/ci/rep-sem/validar-excel-f5.py artifacts/rep-sem/ejemplos-f5-manipulados; then echo 'El validador NO detectó la manipulación'; exit 1; fi
-      - name: F2/F3/F4/F5 — mutaciones del código de aplicación (173)
+      - name: F2–F6 — mutaciones del código de aplicación (218)
         run: node scripts/ci/rep-sem/mutaciones-f2.mjs --salida=artifacts/rep-sem
       - name: Conservar evidencia
         if: always()

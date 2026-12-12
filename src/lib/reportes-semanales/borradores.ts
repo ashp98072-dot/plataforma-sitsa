@@ -22,7 +22,7 @@ export type Actor = { usuarioId: number; empresaId: number; entidadIds: readonly
 
 export type CodigoError =
   | "VALIDACION" | "NO_AUTORIZADO_ENTIDAD" | "NO_ENCONTRADO" | "CONFLICTO_VERSION" | "CLAVE_REUTILIZADA" | "VIAJES_NO_ELEGIBLES"
-  | "ESTADO_NO_EDITABLE" | "CONFLICTO_CONCURRENCIA" | "SIN_PLANTILLA" | "ENTIDAD_NO_ADMITIDA" | "BORRADORES_NO_DISPONIBLES" | "FUERA_DE_PERIODO" | "SIN_LINEAS";
+  | "ESTADO_NO_EDITABLE" | "CONFLICTO_CONCURRENCIA" | "SIN_PLANTILLA" | "ENTIDAD_NO_ADMITIDA" | "BORRADORES_NO_DISPONIBLES" | "FUERA_DE_PERIODO" | "SIN_LINEAS" | "REEMPLAZO_INVALIDO" | "YA_REEMPLAZADO";
 export type Rechazo = { planId: number; codigo: string; mensaje: string };
 export type Fallo = { ok: false; codigo: CodigoError; status: number; mensaje: string; rechazos?: Rechazo[]; versionActual?: number };
 export type Exito<T> = { ok: true } & T;
@@ -30,7 +30,7 @@ export type Resultado<T> = Exito<T> | Fallo;
 
 const STATUS: Record<CodigoError, number> = {
   VALIDACION: 400, NO_AUTORIZADO_ENTIDAD: 403, NO_ENCONTRADO: 404, CONFLICTO_VERSION: 409, CLAVE_REUTILIZADA: 409, VIAJES_NO_ELEGIBLES: 422,
-  ESTADO_NO_EDITABLE: 409, CONFLICTO_CONCURRENCIA: 409, SIN_PLANTILLA: 422, ENTIDAD_NO_ADMITIDA: 422, BORRADORES_NO_DISPONIBLES: 503, FUERA_DE_PERIODO: 422, SIN_LINEAS: 422,
+  ESTADO_NO_EDITABLE: 409, CONFLICTO_CONCURRENCIA: 409, SIN_PLANTILLA: 422, ENTIDAD_NO_ADMITIDA: 422, BORRADORES_NO_DISPONIBLES: 503, FUERA_DE_PERIODO: 422, SIN_LINEAS: 422, REEMPLAZO_INVALIDO: 422, YA_REEMPLAZADO: 409,
 };
 const fallo = (codigo: CodigoError, mensaje: string, extra: Partial<Fallo> = {}): Fallo => ({ ok: false, codigo, status: STATUS[codigo], mensaje, ...extra });
 
@@ -189,7 +189,7 @@ export async function contextoCliente(pool: PoolBorradores, a: Actor, clienteId:
 
 // --- crear ----------------------------------------------------------------------------------------------------------------------------
 
-export type EntradaCrear = { clienteId: number; entidadId: number; periodoDesde: string; periodoHasta: string; planIds: number[]; clave: string; motivo?: string };
+export type EntradaCrear = { clienteId: number; entidadId: number; periodoDesde: string; periodoHasta: string; planIds: number[]; clave: string; motivo?: string; /** F6: el reporte nuevo reemplaza a este reporte ANULADO (mismo cliente y entidad; uno solo vigente). */ reemplazaReporteId?: number };
 export type ResumenCreado = { reporteId: number; numero: string; version: number; lineas: number; noCerrados: number; repetido: boolean };
 
 export async function crearBorrador(pool: PoolBorradores, a: Actor, e: EntradaCrear): Promise<Resultado<{ reporte: ResumenCreado }>> {
@@ -201,7 +201,8 @@ export async function crearBorrador(pool: PoolBorradores, a: Actor, e: EntradaCr
   if (!claveValida(e.clave)) return fallo("VALIDACION", "Clave de idempotencia no válida.");
   if (!motivoValido(e.motivo, false)) return fallo("VALIDACION", "Motivo no válido.");
   if (!autorizaEntidad(a, e.entidadId)) return fallo("NO_AUTORIZADO_ENTIDAD", "No tienes autorización para gestionar reportes de esa entidad.");
-  const h = huella({ c: e.clienteId, n: e.entidadId, d: e.periodoDesde, h: e.periodoHasta, p: ids });
+  if (e.reemplazaReporteId !== undefined && !entero(e.reemplazaReporteId)) return fallo("VALIDACION", "Reporte a reemplazar no válido.");
+  const h = huella({ c: e.clienteId, n: e.entidadId, d: e.periodoDesde, h: e.periodoHasta, p: ids, ...(e.reemplazaReporteId !== undefined ? { x: e.reemplazaReporteId } : {}) });
 
   const intentar = () => transaccion(pool, async (c): Promise<Resultado<{ reporte: ResumenCreado }>> => {
     { const m = await sondearModelo(c); if (!m.completo) return NO_DISPONIBLE(m.faltantes); }
@@ -217,6 +218,14 @@ export async function crearBorrador(pool: PoolBorradores, a: Actor, e: EntradaCr
     const [adm] = await c.query<RowDataPacket[]>("SELECT 1 FROM rep_plantilla_entidades WHERE empresa_id = ? AND plantilla_id = ? AND entidad_id = ?", [a.empresaId, plantillaId, e.entidadId]);
     if (adm.length === 0) return fallo("ENTIDAD_NO_ADMITIDA", "La plantilla vigente del cliente no admite esa entidad.");
 
+    if (e.reemplazaReporteId !== undefined) {
+      // F6: se bloquea el reporte original (serializa dos reemplazos simultáneos) y se exige que esté ANULADO, sea del mismo cliente y entidad y no tenga ya un reemplazo vigente.
+      const [o] = await c.query<RowDataPacket[]>("SELECT estado, cliente_tms_id, entidad_id FROM rep_reportes WHERE empresa_id = ? AND id = ? FOR UPDATE", [a.empresaId, e.reemplazaReporteId]);
+      if (o.length === 0 || !autorizaEntidad(a, o[0].entidad_id === null ? null : Number(o[0].entidad_id))) return fallo("REEMPLAZO_INVALIDO", "El reporte a reemplazar no existe.");
+      if (String(o[0].estado) !== "ANULADO" || Number(o[0].cliente_tms_id) !== e.clienteId || Number(o[0].entidad_id) !== e.entidadId) return fallo("REEMPLAZO_INVALIDO", "Solo se reemplaza un reporte ANULADO del mismo cliente y entidad.");
+      const [ya] = await c.query<RowDataPacket[]>("SELECT id FROM rep_reportes WHERE empresa_id = ? AND reemplaza_reporte_id = ? AND estado <> 'ANULADO' LIMIT 1", [a.empresaId, e.reemplazaReporteId]);
+      if (ya.length > 0) return fallo("YA_REEMPLAZADO", "El reporte ya tiene un reemplazo vigente.");
+    }
     const { viajes } = await viajesPorIds(c, a.empresaId, e.clienteId, ids, "compartido");
     const porId = new Map(viajes.map((v) => [v.id, v]));
     const rechazos = ids.flatMap((id) => evaluarElegibilidad(id, porId.get(id), { desde: e.periodoDesde, hasta: e.periodoHasta }));
@@ -230,13 +239,13 @@ export async function crearBorrador(pool: PoolBorradores, a: Actor, e: EntradaCr
 
     const numero = await siguienteNumero(c, a.empresaId, e.periodoDesde.slice(0, 4));
     const [ins] = await c.query<ResultSetHeader>(
-      `INSERT INTO rep_reportes (empresa_id, cliente_tms_id, plantilla_id, entidad_id, periodo_desde, periodo_hasta, numero, clave_envio, huella_creacion, creado_por)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, [a.empresaId, e.clienteId, plantillaId, e.entidadId, e.periodoDesde, e.periodoHasta, numero, e.clave, h, a.usuarioId]);
+      `INSERT INTO rep_reportes (empresa_id, cliente_tms_id, plantilla_id, entidad_id, periodo_desde, periodo_hasta, numero, clave_envio, huella_creacion, creado_por, reemplaza_reporte_id)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, [a.empresaId, e.clienteId, plantillaId, e.entidadId, e.periodoDesde, e.periodoHasta, numero, e.clave, h, a.usuarioId, e.reemplazaReporteId ?? null]);
     const reporteId = ins.insertId;
     let orden = 0;
     for (const id of ids) { const l = insertarLinea(a.empresaId, reporteId, e.clienteId, plantillaId, ++orden, porId.get(id)!, a.usuarioId); await c.query(l.sql, l.params); }
     const noCerrados = ids.filter((id) => !porId.get(id)!.cerrado).length;
-    await historial(c, { empresaId: a.empresaId, reporteId, accion: "CREAR", clave: e.clave, huella: h, version: 1, motivo: e.motivo?.trim() || "Creación del borrador", detalle: { planIds: ids, noCerrados, numero }, usuarioId: a.usuarioId });
+    await historial(c, { empresaId: a.empresaId, reporteId, accion: "CREAR", clave: e.clave, huella: h, version: 1, motivo: e.motivo?.trim() || "Creación del borrador", detalle: { planIds: ids, noCerrados, numero, ...(e.reemplazaReporteId !== undefined ? { reemplazaReporteId: e.reemplazaReporteId } : {}) }, usuarioId: a.usuarioId });
     return { ok: true as const, reporte: { reporteId, numero, version: 1, lineas: ids.length, noCerrados, repetido: false } };
   });
 

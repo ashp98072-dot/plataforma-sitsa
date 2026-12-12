@@ -192,3 +192,23 @@ export const PERFIL_EXPORTACION: PerfilModelo = {
     { tabla: "rep_exportaciones", columnas: ["empresa_id", "codigo"], para: "código único de cada exportación" },
   ],
 };
+
+/** F6 — revisión y aprobación: lo de economía + diario append-only de operaciones, autorizaciones independientes de ajustes y política de segregación (con su historial). */
+export const PERFIL_APROBACION: PerfilModelo = {
+  columnas: {
+    ...PERFIL_ECONOMIA.columnas,
+    rep_reportes: ["id", "empresa_id", "cliente_tms_id", "plantilla_id", "entidad_id", "periodo_desde", "periodo_hasta", "estado", "version_fila", "numero", "creado_por", "reemplaza_reporte_id", "aprobado_total", "aprobado_huella", "aprobado_por", "aprobado_en", "anulado_por", "anulado_en", "anulado_motivo"],
+    rep_reporte_lineas: [...(PERFIL_ECONOMIA.columnas.rep_reporte_lineas ?? []), "orden", "estado_viaje", "moneda", "precio_incluye_iva", "retirada_motivo", "retirada_por", "retirada_en"],
+    rep_plantillas: ["id", "empresa_id", "cliente_tms_id", "codigo", "version", "nombre", "estado", "iva_tratamiento", "modo_calculo_defecto", "segregacion_funciones"],
+    rep_aprobaciones: ["id", "empresa_id", "reporte_id", "accion", "clave", "huella_solicitud", "estado_antes", "estado_despues", "version_antes", "version_despues", "huella_contenido", "total", "lineas", "contenido_json", "politica_json", "motivo", "resultado_json", "usuario_id", "creado_en"],
+    rep_ajuste_autorizaciones: ["id", "empresa_id", "reporte_id", "linea_id", "historial_id", "autor_id", "autorizado_por", "motivo", "creado_en"],
+    rep_politica_aprobacion: ["id", "empresa_id", "segregar_preparador_aprobador", "ajustes_autorizacion_independiente", "ratificada", "ratificada_por", "ratificada_en", "version", "actualizado_por"],
+    rep_politica_aprobacion_historial: ["id", "empresa_id", "version_resultante", "antes_json", "despues_json", "motivo", "usuario_id", "creado_en"],
+  },
+  unicos: [
+    ...PERFIL_ECONOMIA.unicos,
+    { tabla: "rep_aprobaciones", columnas: ["empresa_id", "clave"], para: "idempotencia de las operaciones de aprobación" },
+    { tabla: "rep_ajuste_autorizaciones", columnas: ["empresa_id", "historial_id"], para: "un ajuste se autoriza una sola vez" },
+    { tabla: "rep_politica_aprobacion", columnas: ["empresa_id"], para: "una política por empresa" },
+  ],
+};

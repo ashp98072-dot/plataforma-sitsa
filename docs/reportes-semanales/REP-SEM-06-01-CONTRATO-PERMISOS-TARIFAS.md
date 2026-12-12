@@ -31,3 +31,6 @@ Reglas que el proveedor real (Milenium) debe respetar:
 - Mapeo de los tres niveles a roles/permisos reales de Contabilidad.
 - Mapear `ajustar_montos` (¿Contabilidad? ¿Gerencia?) y si la cortesía requiere un segundo aprobador.
 - Definir quién autoriza la adopción masiva (hoy `autorizado_por` = el actor con nivel 3).
+
+## Actualización F6 (REP-SEM-08)
+Sufijos adicionales del puerto sintético, en este orden tras `[:A][:E][:P]`: `:W` enviar a revisión, `:R` revisar/devolver, `:V` aprobar, `:N` anular aprobados, `:J` autorizar ajustes, `:C` configurar política (administrativa; no requiere nivel de tarifas). Todos, salvo `:C`, exigen `ver_tarifas` ≥ 1 y no solo-lectura. Ninguno se infiere de otro.

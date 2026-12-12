@@ -311,27 +311,36 @@ export async function obtenerEconomia(pool: PoolInfra, a: ActorEco, reporteId: n
     if (rep.length === 0 || rep[0].entidad_id === null || !a.entidadIds.includes(Number(rep[0].entidad_id))) return fallo("NO_ENCONTRADO", "Reporte no encontrado.");
     const clienteId = Number(rep[0].cliente_tms_id);
     if (!(await clienteAutorizado(c, a, clienteId))) return fallo("NO_ENCONTRADO", "Reporte no encontrado.");
-    const lineas = await cargarLineas(c, a.empresaId, reporteId, null, false);
-    const tarifas = await cargarTarifas(c, a.empresaId, clienteId);
-    const ext = await entradasExternas(c, a.empresaId, clienteId, lineas);
-    const out: LineaEconomia[] = lineas.map((l) => {
-      const { res, huella } = evaluar(l, { empresaId: a.empresaId, clienteId, tarifas, ext });
-      const motivos: MotivoDesfase[] = [];
-      if (l.eco === null || l.eco.huella === null) motivos.push("SIN_CALCULAR");
-      else if (l.eco.huella !== huella) motivos.push("ENTRADA_CAMBIO");
-      else if (l.eco.estado !== res.estado || (res.estado === "TARIFADA" && claveGuardada(l) !== claveResultado(res))) motivos.push("CATALOGO_CAMBIO");
-      return {
-        lineaId: l.id, planCodigo: l.planCodigo, fecha: l.fecha, km: l.kmFinal ?? l.kmOrigen, tamano: l.tamanoCodigo ?? l.tamanoSugerido, estadoCalculo: l.eco?.estado ?? "SIN_CALCULAR", modo: l.modo, tarifaId: l.tarifaId,
-        tarifaUnitaria: l.tarifaUnitaria, montoCalculado: l.montoCalculado, montoFinal: l.montoFinal, ajustada: l.ajustada, cortesia: l.eco?.cortesia === true, monedaConfirmada: l.eco?.monedaConfirmada ?? null,
-        diferencia: clasificarDiferencia(l.montoCalculado, l.montoFinal), desfase: { desfasada: motivos.length > 0, motivos },
-        resultadoActual: res.estado === "TARIFADA" ? { estado: res.estado, montoCalculado: res.montoCalculado } : { estado: res.estado, mensaje: res.mensaje },
-      };
-    });
-    const t = totalesReporte(out.map((x) => ({ montoFinal: x.montoFinal })));
-    const calc = totalesReporte(out.map((x) => ({ montoFinal: x.montoCalculado })));
-    return { ok: true as const, economia: { reporteId, entidadId: Number(rep[0].entidad_id), version: Number(rep[0].version_fila), editable: String(rep[0].estado) === "BORRADOR", lineas: out,
-      totales: { final: t.total, calculado: calc.total, conMonto: t.conMonto, sinMonto: t.sinMonto, ajustadas: out.filter((x) => x.ajustada).length, cortesias: out.filter((x) => x.cortesia).length, desfasadas: out.filter((x) => x.desfase.desfasada).length } } };
+    const ev = await evaluarEconomia(c, a.empresaId, reporteId, clienteId, false);
+    return { ok: true as const, economia: { reporteId, entidadId: Number(rep[0].entidad_id), version: Number(rep[0].version_fila), editable: String(rep[0].estado) === "BORRADOR", lineas: ev.lineas.map((x) => { const { planId, ...resto } = x; void planId; return resto; }), totales: ev.totales } };
   });
+}
+
+export type LineaEconomiaInterna = LineaEconomia & { planId: number };
+/**
+ * Evaluación económica de las líneas vigentes de un reporte en una conexión YA abierta (misma lógica que `obtenerEconomia`, sin duplicarla). La usa F6 dentro de su transacción
+ * (`bloquear` = FOR UPDATE sobre las líneas) para verificar desfase, diferencias y totales exactamente como los ve la pantalla.
+ */
+export async function evaluarEconomia(c: PoolConnection, empresaId: number, reporteId: number, clienteId: number, bloquear: boolean): Promise<{ lineas: LineaEconomiaInterna[]; totales: EconomiaReporte["totales"] }> {
+  const lineas = await cargarLineas(c, empresaId, reporteId, null, bloquear);
+  const tarifas = await cargarTarifas(c, empresaId, clienteId);
+  const ext = await entradasExternas(c, empresaId, clienteId, lineas);
+  const out: LineaEconomiaInterna[] = lineas.map((l) => {
+    const { res, huella } = evaluar(l, { empresaId, clienteId, tarifas, ext });
+    const motivos: MotivoDesfase[] = [];
+    if (l.eco === null || l.eco.huella === null) motivos.push("SIN_CALCULAR");
+    else if (l.eco.huella !== huella) motivos.push("ENTRADA_CAMBIO");
+    else if (l.eco.estado !== res.estado || (res.estado === "TARIFADA" && claveGuardada(l) !== claveResultado(res))) motivos.push("CATALOGO_CAMBIO");
+    return {
+      planId: l.planId, lineaId: l.id, planCodigo: l.planCodigo, fecha: l.fecha, km: l.kmFinal ?? l.kmOrigen, tamano: l.tamanoCodigo ?? l.tamanoSugerido, estadoCalculo: l.eco?.estado ?? "SIN_CALCULAR", modo: l.modo, tarifaId: l.tarifaId,
+      tarifaUnitaria: l.tarifaUnitaria, montoCalculado: l.montoCalculado, montoFinal: l.montoFinal, ajustada: l.ajustada, cortesia: l.eco?.cortesia === true, monedaConfirmada: l.eco?.monedaConfirmada ?? null,
+      diferencia: clasificarDiferencia(l.montoCalculado, l.montoFinal), desfase: { desfasada: motivos.length > 0, motivos },
+      resultadoActual: res.estado === "TARIFADA" ? { estado: res.estado, montoCalculado: res.montoCalculado } : { estado: res.estado, mensaje: res.mensaje },
+    };
+  });
+  const t = totalesReporte(out.map((x) => ({ montoFinal: x.montoFinal })));
+  const calc = totalesReporte(out.map((x) => ({ montoFinal: x.montoCalculado })));
+  return { lineas: out, totales: { final: t.total, calculado: calc.total, conMonto: t.conMonto, sinMonto: t.sinMonto, ajustadas: out.filter((x) => x.ajustada).length, cortesias: out.filter((x) => x.cortesia).length, desfasadas: out.filter((x) => x.desfase.desfasada).length } };
 }
 
 export type EventoEconomico = { origen: "CALCULO" | "AJUSTE"; id: number; tipo: string; creadoEn: string; usuarioId: number; autorizadoPor: number | null; motivo: string | null; detalle: Record<string, unknown> };

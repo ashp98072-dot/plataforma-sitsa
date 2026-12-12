@@ -185,6 +185,17 @@ export const SQL_ECONOMIA = resolve(RAIZ, "docs/reportes-semanales/borrador-sql/
 export function instalarEconomia(db) { return cargarArchivo(db, SQL_ECONOMIA); }
 export const SQL_EXPORTACIONES = resolve(RAIZ, "docs/reportes-semanales/borrador-sql/REP-SEM-06-003-exportaciones-aditivo.sql");
 export function instalarExportaciones(db) { return cargarArchivo(db, SQL_EXPORTACIONES); }
+export const SQL_APROBACION = resolve(RAIZ, "docs/reportes-semanales/borrador-sql/REP-SEM-08-001-aprobacion-aditivo.sql");
+export const SQL_INMUTABILIDAD = resolve(RAIZ, "docs/reportes-semanales/borrador-sql/REP-SEM-08-002-inmutabilidad-triggers.sql");
+export function instalarAprobacion(db) { return cargarArchivo(db, SQL_APROBACION); }
+export function instalarInmutabilidad(db) { return cargarArchivo(db, SQL_INMUTABILIDAD); }
+/** Tablas del PROVEEDOR FISCAL SINTÉTICO (solo bases desechables; no forman parte de ningún SQL de entrega): autorización por usuario+entidad, entidad acreditada y atribución fiscal de viajes. */
+const DDL_FISCAL_LAB = [
+  "CREATE TABLE IF NOT EXISTS rep_lab_fiscal_autorizacion (empresa_id INT NOT NULL, entidad_id INT NOT NULL, usuario_id INT NOT NULL, vigente TINYINT(1) NOT NULL DEFAULT 1, PRIMARY KEY (empresa_id, entidad_id, usuario_id)) ENGINE=InnoDB",
+  "CREATE TABLE IF NOT EXISTS rep_lab_fiscal_entidad (empresa_id INT NOT NULL, entidad_id INT NOT NULL, acreditada TINYINT(1) NOT NULL DEFAULT 1, PRIMARY KEY (empresa_id, entidad_id)) ENGINE=InnoDB",
+  "CREATE TABLE IF NOT EXISTS rep_lab_fiscal_atribucion (empresa_id INT NOT NULL, plan_id INT NOT NULL, entidad_id INT NULL, PRIMARY KEY (empresa_id, plan_id)) ENGINE=InnoDB",
+];
+export async function instalarFiscalLab(db) { const c = await conectar(db); try { for (const d of DDL_FISCAL_LAB) await c.query(d); } finally { await c.end(); } }
 
 // ------------------------------------------------------------------------------------------------------------------
 // Huella de estructura (para detectar esquemas preexistentes incompatibles)

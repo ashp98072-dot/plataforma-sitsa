@@ -81,3 +81,23 @@ Factura con importes aprobados exactos (golden, total = `aprobado_total`); doble
 
 ## 4. Orden propuesto
 F6a (máquina de estados, huella, `rep_aprobaciones`, permisos y pruebas) → revisión → F6b (UI y recorrido) → revisión conjunta con Codex del contrato de importes → F7. **No se avanza a la siguiente fase sin autorización expresa.**
+
+---
+
+## 5. Actualización tras F6 (2026-12-12)
+
+**F6 está IMPLEMENTADA y VERIFICADA TÉCNICAMENTE** (ver `REP-SEM-08-00`). Lo descrito en §1 se materializó con estas precisiones: seis permisos expresos e independientes por entidad fiscal; política de segregación configurable, propuesta y **pendiente de ratificación**; la huella cubre además la **atribución fiscal** de cada viaje; las correcciones de un aprobado son anulación + reemplazo trazable.
+
+### 5.1 F7 — importes que NO deben confundirse (diseño actualizado)
+El importe aprobado del reporte es el **importe del servicio** (`aprobado_total`). F7 **no** asume que sea el total con IVA. El diseño distingue cuatro magnitudes, cada una con su origen:
+
+| Magnitud | Origen | Nota |
+|---|---|---|
+| Importe aprobado del servicio | `aprobado_total` (congelado en F6) | lo que Reportes aprueba |
+| Base imponible | derivada del importe aprobado según el tratamiento de IVA | si el precio **incluye** IVA, base = importe / (1 + tasa); si **se agrega**, base = importe |
+| IVA | tasa vigente que define Contabilidad | nunca se infiere; sin definición ⇒ `IVA_NO_DEFINIDO` |
+| Total de la factura | base + IVA | no necesariamente igual al importe aprobado |
+
+Sustituye la regla anterior «el total de la factura debe igualar `aprobado_total`» (§2.3, última viñeta) por: *la base imponible calculada o el importe aprobado (según el tratamiento) debe reconciliarse con la suma de las líneas del borrador, con redondeo exacto en DECIMAL(14,2), y el total de factura se calcula con la tasa definida por Contabilidad.*
+
+F7 solo crea **borradores** en Facturación: no emite, no certifica, no firma. **No se implementa** hasta revisar los contratos publicados por Codex (atribución fiscal, proveedor de autorización, CxC) y cerrar F6.

@@ -31,7 +31,7 @@ export const ACCIONES_EXPORTAR_CLIENTE: AccionRepSem[] = ["ver_reportes", "expor
 export const ACCIONES_EXPORTAR_INTERNO: AccionRepSem[] = ["ver_reportes", "exportar_reportes", "ver_tarifas", "ajustar_montos"];
 export const ACCIONES_CONFIGURAR: AccionRepSem[] = ["configurar_plantillas", "ver_tarifas"];
 
-async function leerCuerpo(req: Request): Promise<Record<string, unknown> | null> {
+export async function leerCuerpo(req: Request): Promise<Record<string, unknown> | null> {
   if (Number(req.headers.get("content-length") ?? 0) > MAX_CUERPO) return null;
   try {
     const t = await req.text(); if (t.length > MAX_CUERPO) return null;

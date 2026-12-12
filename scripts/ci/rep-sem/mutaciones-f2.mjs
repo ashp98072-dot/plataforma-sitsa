@@ -36,6 +36,12 @@ const HE = `${L}/http-economia.ts`;
 const HET = `${L}/http-economia.test.ts`;
 const HBT = `${L}/http-borradores.test.ts`;
 const HBO = `${L}/http-borradores.ts`;
+const AH = `${L}/aprobacion-huella.ts`;
+const AHT = `${L}/aprobacion-huella.test.ts`;
+const AP = `${L}/aprobacion.ts`;
+const APD = `${L}/aprobacion.db.test.ts`;
+const SQL8 = "docs/reportes-semanales/borrador-sql/REP-SEM-08-002-inmutabilidad-triggers.sql";
+const SQL8A = "docs/reportes-semanales/borrador-sql/REP-SEM-08-001-aprobacion-aditivo.sql";
 const XC = `${L}/exportacion-config.ts`;
 const XE = `${L}/exportacion-excel.ts`;
 const XS = `${L}/exportacion.ts`;
@@ -233,6 +239,51 @@ const MUTACIONES = [
   { id: "P26", desc: "exportar_reportes se concede sin ver tarifas", archivo: AU, de: 'if (c.exportaciones !== true || (c.nivelTarifas ?? 0) < 1)', a: "if (c.exportaciones !== true)", pruebas: [AUT] },
   { id: "P27", desc: "configurar_plantillas se concede a una concesión de solo lectura", archivo: AU, de: 'if (s.accion === "configurar_plantillas") {\n        if (c.soloLectura) return { permitido: false, motivo: "SOLO_LECTURA" };', a: 'if (s.accion === "configurar_plantillas") {', pruebas: [AUT] },
   { id: "P28", desc: "el reporte es «sin restricciones» aunque falten importes", archivo: BO, de: "noCerrados === 0 && sinImporte === 0,", a: "noCerrados === 0,", pruebas: [B] },
+  { id: "Q01", desc: "F6: viaje no cerrado ya no impide aprobar", archivo: AH, de: "if (tiene(\"NO_CERRADO\")) out.push(imp(\"VIAJE_NO_CERRADO\", l));", a: "", pruebas: [AHT] },
+  { id: "Q02", desc: "F6: viaje bloqueado ya no impide aprobar", archivo: AH, de: "if (l.inconsistencias.some((i) => i.severidad === \"BLOQUEO\")) out.push(imp(\"VIAJE_BLOQUEADO\", l));", a: "", pruebas: [AHT] },
+  { id: "Q03", desc: "F6: cambio de fecha ya no impide aprobar", archivo: AH, de: "if (tiene(\"CAMBIO_FECHA\")) out.push(imp(\"VIAJE_CAMBIO_FECHA\", l));", a: "", pruebas: [AHT] },
+  { id: "Q04", desc: "F6: moneda no soportada deja de ser desconocida", archivo: AH, de: " || l.estadoCalculo === \"MONEDA_NO_SOPORTADA\"", a: "", pruebas: [AHT] },
+  { id: "Q05", desc: "F6: importe pendiente ya no impide aprobar", archivo: AH, de: "else if (l.montoFinal === null) out.push(imp(\"IMPORTE_PENDIENTE\", l));", a: "", pruebas: [AHT] },
+  { id: "Q06", desc: "F6: información desfasada ya no impide aprobar", archivo: AH, de: "if (l.desfasada) out.push(imp(\"INFORMACION_DESFASADA\", l));", a: "", pruebas: [AHT] },
+  { id: "Q07", desc: "F6: ajuste sin autorización independiente ya no impide aprobar", archivo: AH, de: "(e.politica.ajustesAutorizacionIndependiente && !l.ajustesAutorizados)", a: "false", pruebas: [AHT] },
+  { id: "Q08", desc: "F6: viaje sin atribución fiscal ya no impide aprobar", archivo: AH, de: "if (l.entidadFiscalId === null) out.push(imp(\"ATRIBUCION_PENDIENTE\", l));", a: "if (false as boolean) out.push(imp(\"ATRIBUCION_PENDIENTE\", l));", pruebas: [AHT] },
+  { id: "Q09", desc: "F6: viaje de otra entidad fiscal ya no impide aprobar", archivo: AH, de: "else if (l.entidadFiscalId !== e.entidadId)", a: "else if (false as boolean)", pruebas: [AHT] },
+  { id: "Q10", desc: "F6: entidad no acreditada ya no impide aprobar", archivo: AH, de: "if (!e.entidadAcreditada) out.push(imp(\"ENTIDAD_NO_ACREDITADA\"));", a: "", pruebas: [AHT] },
+  { id: "Q11", desc: "F6: reporte sin líneas ya no impide aprobar", archivo: AH, de: "if (e.lineas.length === 0) out.push(imp(\"SIN_LINEAS\"));", a: "", pruebas: [AHT] },
+  { id: "Q12", desc: "F6: la política desactivada y activa dan lo mismo (segregación ignorada)", archivo: AH, de: "if (!e.politica.segregarPreparadorAprobador) return { permitido: true };", a: "", pruebas: [AHT] },
+  { id: "Q13", desc: "F6: el preparador puede aprobar su propio reporte", archivo: AH, de: "roles && roles.size > 0 ? {", a: "false ? {", pruebas: [AHT] },
+  { id: "Q14", desc: "F6: la huella canónica depende del orden de las claves", archivo: AH, de: "Object.keys(o).filter((k) => o[k] !== undefined).sort()", a: "Object.keys(o).filter((k) => o[k] !== undefined)", pruebas: [AHT] },
+  { id: "Q15", desc: "F6: la política propuesta deja de segregar", archivo: AH, de: "segregarPreparadorAprobador: true, ajustesAutorizacionIndependiente: true, ratificada: false", a: "segregarPreparadorAprobador: false, ajustesAutorizacionIndependiente: true, ratificada: false", pruebas: [AHT] },
+  { id: "Q16", desc: "F6: la política propuesta aparece ratificada", archivo: AH, de: "ajustesAutorizacionIndependiente: true, ratificada: false, version: 0", a: "ajustesAutorizacionIndependiente: true, ratificada: true, version: 0", pruebas: [AHT] },
+  { id: "Q20", desc: "F6: producción (NO_INTEGRADO) deja de denegar", archivo: AP, de: "if (!fiscal.integrado) return { fallo:", a: "if (false as boolean) return { fallo:", pruebas: [APD] },
+  { id: "Q21", desc: "F6: la autorización fiscal transaccional se ignora al operar", archivo: AP, de: "if (!(await fiscal.autorizadoTx(c, a.empresaId, entidadCand, a.usuarioId))) return", a: "if (false as boolean) return", pruebas: [APD] },
+  { id: "Q22", desc: "F6: los permisos expresos se ignoran al operar", archivo: AP, de: "if (permisosDe(estadoCand).some((p) => !a.permisos.has(p))) return", a: "if (false as boolean) return", pruebas: [APD] },
+  { id: "Q23", desc: "F6: la versión esperada deja de exigirse", archivo: AP, de: "if (cab.version !== e.versionEsperada) return fallo(\"CONFLICTO_VERSION\"", a: "if (false as boolean) return fallo(\"CONFLICTO_VERSION\"", pruebas: [APD] },
+  { id: "Q24", desc: "F6: se admiten transiciones de estado inválidas", archivo: AP, de: "if (!ORIGEN[op].includes(cab.estado)) return", a: "if (false as boolean) return", pruebas: [APD] },
+  { id: "Q25", desc: "F6: la segregación de funciones no se aplica al aprobar", archivo: AP, de: "if (!seg.permitido) return fallo(\"SEGREGACION_FUNCIONES\"", a: "if (false as boolean) return fallo(\"SEGREGACION_FUNCIONES\"", pruebas: [APD] },
+  { id: "Q26", desc: "F6: aprobar ya no compara la huella enviada a revisión", archivo: AP, de: "if (v.huella !== String(ult[0].huella_contenido)) return fallo(\"CONTENIDO_CAMBIADO\"", a: "if (false as boolean) return fallo(\"CONTENIDO_CAMBIADO\"", pruebas: [APD] },
+  { id: "Q27", desc: "F6: se aprueba con impedimentos", archivo: AP, de: "if (v.impedimentos.length > 0) return fallo(\"NO_APROBABLE\", \"No se puede aprobar", a: "if (false as boolean) return fallo(\"NO_APROBABLE\", \"No se puede aprobar", pruebas: [APD] },
+  { id: "Q28", desc: "F6: se envía a revisión con impedimentos", archivo: AP, de: "if (v.impedimentos.length > 0) return fallo(\"NO_APROBABLE\", \"No se puede enviar", a: "if (false as boolean) return fallo(\"NO_APROBABLE\", \"No se puede enviar", pruebas: [APD] },
+  { id: "Q29", desc: "F6: el autor de un ajuste puede autorizarlo", archivo: AP, de: "if (ev.some((x) => Number(x.usuario_id) === a.usuarioId)) return fallo(\"SEGREGACION_FUNCIONES\"", a: "if (false as boolean) return fallo(\"SEGREGACION_FUNCIONES\"", pruebas: [APD] },
+  { id: "Q30", desc: "F6: una clave reutilizada con otro contenido se acepta", archivo: AP, de: "String(prev[0].huella_solicitud) !== hSol ||", a: "false ||", pruebas: [APD] },
+  { id: "Q31", desc: "F6: el reintento idempotente no se marca como repetido", archivo: AP, de: "resumen: { ...r, repetido: true } };", a: "resumen: { ...r, repetido: false } };", pruebas: [APD] },
+  { id: "Q32", desc: "F6: se anula un aprobado con viajes facturados", archivo: AP, de: "if (viajes.some((v) => v.facturacion === \"Facturado\" || v.facturacion === \"En borrador de factura\")) return fallo(\"REPORTE_FACTURADO\"", a: "if (false as boolean) return fallo(\"REPORTE_FACTURADO\"", pruebas: [APD] },
+  { id: "Q33", desc: "F6: anular no libera los viajes", archivo: AP, de: "UPDATE rep_reporte_lineas SET vigente = 0, retirada_motivo = ?", a: "UPDATE rep_reporte_lineas SET vigente = 1, retirada_motivo = ?", pruebas: [APD] },
+  { id: "Q34", desc: "F6: aprobar exige el permiso de revisar y no el de aprobar", archivo: AP, de: "if (op === \"APROBAR\") return [\"aprobar_reportes\", \"ver_tarifas\"];", a: "if (op === \"APROBAR\") return [\"revisar_reportes\", \"ver_tarifas\"];", pruebas: [APD] },
+  { id: "Q35", desc: "F6: anular aprobados no exige su permiso expreso", archivo: AP, de: "return [\"anular_aprobados\", \"ver_tarifas\"];", a: "return [\"revisar_reportes\", \"ver_tarifas\"];", pruebas: [APD] },
+  { id: "Q36", desc: "F6: cambiar una regla no anula la ratificación", archivo: AP, de: "reglasIguales ? actual!.ratificada : false;", a: "actual?.ratificada ?? false;", pruebas: [APD] },
+  { id: "Q37", desc: "F6: la política admite versiones desfasadas", archivo: AP, de: "if ((actual?.version ?? 0) !== e.versionEsperada) return fallo(\"CONFLICTO_VERSION\"", a: "if (false as boolean) return fallo(\"CONFLICTO_VERSION\"", pruebas: [APD] },
+  { id: "Q38", desc: "F6: configurar la política no exige su permiso expreso", archivo: AP, de: "|| !a.permisos.has(\"configurar_politica\")) return", a: "|| false) return", pruebas: [APD] },
+  { id: "Q39", desc: "F6: se reemplaza un reporte que no está anulado", archivo: AP, de: "if (String(r[0].estado) !== \"ANULADO\") return fallo(\"TRANSICION_INVALIDA\", \"Solo se reemplaza", a: "if (false as boolean) return fallo(\"TRANSICION_INVALIDA\", \"Solo se reemplaza", pruebas: [APD] },
+  { id: "Q50", desc: "F6 SQL: un reporte ANULADO se puede modificar", archivo: SQL8, de: "IF OLD.estado = 'ANULADO' THEN", a: "IF FALSE THEN", pruebas: [APD] },
+  { id: "Q51", desc: "F6 SQL: la identidad de un reporte en revisión se puede cambiar", archivo: SQL8, de: "IF OLD.estado IN ('EN_REVISION','APROBADO') THEN", a: "IF FALSE THEN", pruebas: [APD] },
+  { id: "Q52", desc: "F6 SQL: un aprobado admite cualquier transición", archivo: SQL8, de: "IF NEW.estado <> 'ANULADO' THEN", a: "IF FALSE THEN", pruebas: [APD] },
+  { id: "Q53", desc: "F6 SQL: se puede borrar un reporte que no es borrador", archivo: SQL8, de: "IF OLD.estado <> 'BORRADOR' THEN", a: "IF FALSE THEN", pruebas: [APD] },
+  { id: "Q54", desc: "F6 SQL: las líneas de un reporte en revisión/aprobado se modifican", archivo: SQL8, de: "IF v IN ('EN_REVISION','APROBADO') THEN", a: "IF FALSE THEN", pruebas: [APD] },
+  { id: "Q55", desc: "F6 SQL: se agregan líneas a un reporte que no es borrador", archivo: SQL8, de: "IF v IS NOT NULL AND v <> 'BORRADOR' THEN", a: "IF FALSE THEN", pruebas: [APD] },
+  { id: "Q56", desc: "F6 SQL: se puede autorizar el propio ajuste (CHECK)", archivo: SQL8A, de: "CHECK (autorizado_por <> autor_id)", a: "CHECK (1=1)", pruebas: [APD] },
+  { id: "Q57", desc: "F6 SQL: el historial de operaciones deja de ser solo-anexar", archivo: SQL8, de: "'REP_APPEND_ONLY: rep_aprobaciones no se modifica'", a: "'x: rep_aprobaciones no se modifica'", pruebas: [APD] },
+  { id: "Q40", desc: "F6 protocolo: los viajes dejan de bloquearse antes que la cabecera", archivo: AP, de: "if (candidatos.length > 0) await c.query(", a: "if (false as boolean) await c.query(", pruebas: [APD] },
 ];
 
 const correr = (pruebas) => spawnSync("npx", ["vitest", "run", ...pruebas, "--no-file-parallelism", "--reporter=dot"], { cwd: RAIZ, encoding: "utf8", timeout: 600_000, env: process.env });

@@ -24,3 +24,16 @@ Estado: **propuesta de contrato, sin integrar.** No se tocó la rama de Codex (C
 
 ## 4. Pendiente de la revisión conjunta
 Mapeo de los permisos nuevos a roles reales; semántica de «autorización fiscal individual vigente» por entidad; contrato de importes decimales/redondeo con CxC antes de F7.
+
+---
+
+## 5. Protocolo transaccional y F6 (2026-12-12)
+
+- **Firma compatible**: `ProveedorFiscalTx.autorizadoTx(c, empresa, entidad, usuario)` replica `autorizacionFiscalLabTx` (transacción abierta por el llamador, bloqueo `FOR UPDATE` de la fila de autorización). Producción usa un proveedor que **deniega todo** (`NO_INTEGRADO`) hasta la integración real; ninguna rama de Codex fue modificada.
+- **Contratos propuestos, pendientes de revisión conjunta**: `entidadAcreditadaTx(c, empresa, entidad)` y `atribucionViajesTx(c, empresa, planIds)` (entidad fiscal atribuida por viaje; `null` = sin atribución). Si el mecanismo publicado de Codex difiere, solo cambia el adaptador, no el servicio.
+- **Acciones nuevas en el puerto de Reportes**: `enviar_revision`, `revisar_reportes`, `aprobar_reportes`, `anular_aprobados`, `autorizar_ajustes`, `configurar_politica` (formato de laboratorio `…[:W][:R][:V][:N][:J][:C]`). Todas con alcance por entidad; las que tocan importes exigen `ver_tarifas`.
+- **Huella**: la atribución fiscal de cada viaje y la configuración económica relevante (plantilla y versión, IVA, modo de cálculo, tarifa y moneda) forman parte de la huella aprobada; si cambian, la integridad aparece como DIFIERE.
+- **Pendiente**: revisión del protocolo transaccional compartido (orden de bloqueos reporte → autorización → atribución) y de los contratos de atribución publicados.
+
+## 6. Punto de control de Codex `71ade2ac` (2026-12-12)
+Se leyó (solo lectura) `COORDINACION-REPORTES-CHECKPOINT.md`. Reportes adopta el orden común viajes → cabecera en todas las operaciones de F6 y documenta en `REP-SEM-08-01` las operaciones de F3/F4 que aún requieren adaptación y las pruebas de concurrencia cruzada pendientes. No se implementa proveedor fiscal propio ni se duplica el helper transaccional; `ProveedorFiscalTx` sigue siendo un contrato sintético con denegación por defecto.
