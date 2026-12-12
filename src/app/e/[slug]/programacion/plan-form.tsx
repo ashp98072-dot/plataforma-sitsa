@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
 import Link from "next/link";
+import { EntidadFiscalControl } from "./entidad-fiscal-control";
 import { ClienteSearch } from "@/components/tms/cliente-search";
 import { PlacaSelect, type VehiculoOpt } from "@/components/tms/placa-select";
 import { PilotoSelect, type OcupacionRecurso } from "@/components/tms/piloto-select";
@@ -1922,6 +1923,8 @@ export default function PlanForm({
         ) : null}
         {msgVehiculo ? <span id="error-vehiculo-solicitado" role="alert" className="mt-0.5 block text-[11px] font-medium text-red-500">{msgVehiculo}</span> : null}
       </label>
+
+      <EntidadFiscalControl key={`${form.clienteId}-${plan?.id ?? "nuevo"}`} slug={slug} clienteId={form.clienteId} planId={plan?.id} />
 
       {/* FONDOS DIARIOS — empresa requirente del viaje: agrupa los viáticos en UNA solicitud de fondos por fecha y empresa requirente. Opcional; sin ella el viaje no genera solicitud. */}
       {fondosDiarios ? (
