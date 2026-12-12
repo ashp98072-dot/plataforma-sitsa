@@ -63,7 +63,7 @@ describe("protocolo fiscal transaccional", () => {
     await expect(conTransaccionFiscal(solicitud, async () => 1)).rejects.toBeInstanceOf(ErrorTransaccionFiscal);
     expect(c.query.mock.calls.some(([sql]) => sql.includes("tms_planes_viaje"))).toBe(false); expect(c.rollback).toHaveBeenCalledOnce();
   });
-  it.each([[[]], [[{ estado: "DESHABILITADO", version: 1 }]], [[{ estado: "HABILITADO", version: 0 }]]])("deniega estado no acreditado antes de bloquear viajes", async filas => {
+  it.each([[[]], [[{ estado: "HABILITADO", version: 0 }]]])("deniega estado no acreditado antes de bloquear viajes", async filas => {
     const c = conexion(); m.adquirir.mockResolvedValue(c);
     const base = c.query.getMockImplementation()!;
     c.query.mockImplementation(async (sql: string, params?: unknown[]) => sql.includes("FROM cont_fiscal_estado_reportes") ? [filas] : base(sql, params));

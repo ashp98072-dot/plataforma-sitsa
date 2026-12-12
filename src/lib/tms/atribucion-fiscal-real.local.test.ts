@@ -30,7 +30,7 @@ describe.skipIf(!archivo)("atribución fiscal en esquema real MariaDB desechable
     const [r] = await m.pool!.query<RowDataPacket[]>("SELECT p.entidad_fiscal_id, h.entidad_anterior_id, h.entidad_nueva_id FROM tms_planes_viaje p JOIN tms_viaje_atribucion_fiscal_historial h ON h.plan_id=p.id AND h.empresa_id=p.empresa_id WHERE p.empresa_id=? AND p.id=?", [e.empresa, e.plan]);
     expect(r).toHaveLength(1); expect(r[0]).toMatchObject({ entidad_fiscal_id: e.entidad, entidad_anterior_id: null, entidad_nueva_id: e.entidad });
   });
-  it("serializa la transición de estado con el consumidor fiscal y deniega deshabilitado", async () => {
+  it("serializa la transición y permite operar deshabilitado sin reportes ni vínculos", async () => {
     let entrar!: () => void, continuar!: () => void;
     const dentro = new Promise<void>(resolve => { entrar = resolve; });
     const puerta = new Promise<void>(resolve => { continuar = resolve; });
@@ -41,7 +41,14 @@ describe.skipIf(!archivo)("atribución fiscal en esquema real MariaDB desechable
     try {
       await new Promise(resolve => setTimeout(resolve, 200)); expect(terminado).toBe(false);
       continuar(); await activa; await transicion;
-      await expect(asignarEntidadFiscalViaje({ empresaId: e.empresa, usuarioId: e.usuario, planId: e.plan, entidadId: e.entidad, motivo: "Intento deshabilitado" })).rejects.toMatchObject({ codigo: "NO_VERIFICABLE" });
+      const [nueva] = await m.pool!.query<ResultSetHeader>("INSERT INTO cont_entidades(empresa_id,codigo,nombre) VALUES (?, 'TXALT', 'Alternativa sintética')", [e.empresa]);
+      const alternativa = Number(nueva.insertId);
+      await m.pool!.query("INSERT INTO cont_fiscal_asignaciones(empresa_id,entidad_id,usuario_id,vigente,actualizado_por,puede_consultar,puede_gestionar,puede_aprobar) VALUES(?,?,?,1,?,1,1,1)", [e.empresa, alternativa, e.usuario, e.usuario]);
+      await m.pool!.query("INSERT INTO tms_cliente_entidad_fiscal(empresa_id,cliente_id,entidad_id,vigente) VALUES(?,?,?,1)", [e.empresa, e.cliente, alternativa]);
+      await asignarEntidadFiscalViaje({ empresaId: e.empresa, usuarioId: e.usuario, planId: e.plan, entidadId: alternativa, motivo: "Operación sintética" });
+      const [estado] = await m.pool!.query<RowDataPacket[]>("SELECT entidad_fiscal_id FROM tms_planes_viaje WHERE empresa_id=? AND id=?", [e.empresa, e.plan]);
+      expect(Number(estado[0].entidad_fiscal_id)).toBe(alternativa);
+      await asignarEntidadFiscalViaje({ empresaId: e.empresa, usuarioId: e.usuario, planId: e.plan, entidadId: e.entidad, motivo: "Restauración sintética" });
     } finally {
       continuar(); await activa.catch(() => undefined); await transicion.catch(() => undefined);
       const c = await m.pool!.getConnection(); try { await c.beginTransaction(); await registrarEstadoReportesFiscalTx(c, { empresaId: e.empresa, actorId: e.usuario, estado: "HABILITADO", versionEsperada: 2, motivo: "Restaurar laboratorio" }); await c.commit(); } finally { c.release(); }
@@ -65,6 +72,12 @@ describe.skipIf(!archivo)("atribución fiscal en esquema real MariaDB desechable
     await expect(asignarEntidadFiscalViaje({ empresaId: e.empresa, usuarioId: e.usuario, planId: e.plan, entidadId: destino, motivo: "Reclasificación sintética" })).rejects.toMatchObject({ status: 409 });
     const [p] = await m.pool!.query<RowDataPacket[]>("SELECT entidad_fiscal_id FROM tms_planes_viaje WHERE empresa_id=? AND id=?", [e.empresa, e.plan]);
     expect(Number(p[0].entidad_fiscal_id)).toBe(e.entidad);
+  });
+  it("rechaza estado deshabilitado si existen reportes, aun con una declaración inconsistente", async () => {
+    await m.pool!.query("UPDATE cont_fiscal_estado_reportes SET estado='DESHABILITADO' WHERE empresa_id=?", [e.empresa]);
+    try {
+      await expect(asignarEntidadFiscalViaje({ empresaId: e.empresa, usuarioId: e.usuario, planId: e.plan, entidadId: e.entidad, motivo: "Estado inconsistente" })).rejects.toMatchObject({ codigo: "CONFLICTO" });
+    } finally { await m.pool!.query("UPDATE cont_fiscal_estado_reportes SET estado='HABILITADO' WHERE empresa_id=?", [e.empresa]); }
   });
   it("revocación impide la siguiente operación", async () => {
     await m.pool!.query("UPDATE cont_fiscal_asignaciones SET vigente=0 WHERE empresa_id=? AND entidad_id=? AND usuario_id=?", [e.empresa, e.entidad, e.usuario]);
