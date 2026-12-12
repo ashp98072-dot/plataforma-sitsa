@@ -34,6 +34,9 @@ try{
  INSERT INTO cont_asiento_detalle VALUES(1,1,5,1,51,100.10,0),(2,1,5,1,52,0,100.10);
  CREATE TABLE auditoria(id INT AUTO_INCREMENT PRIMARY KEY,empresa_id INT,usuario VARCHAR(100),accion VARCHAR(100),modulo VARCHAR(100),detalle TEXT) ENGINE=InnoDB;
  `);
+ await c.query(fs.readFileSync('sql/migrate-2026-12-fiscal-fuente-preparada.sql','utf8'));
+ await c.query(fs.readFileSync('sql/migrate-2026-12-fiscal-permisos-b1.sql','utf8'));
+ await c.query('INSERT INTO cont_fiscal_asignaciones(empresa_id,entidad_id,usuario_id,vigente,actualizado_por,puede_consultar,puede_gestionar,puede_aprobar) VALUES(1,5,93,1,93,1,1,0)');
  await c.query(fs.readFileSync('sql/migrate-2026-10-cxc-cobros-multifactura.sql','utf8'));
  for(const file of ['migrate-2026-11-cxp-m3a-base.sql','migrate-2026-11-cxp-m3b1-pagos.sql'])for(const sql of statements(fs.readFileSync(`sql/${file}`,'utf8')))await c.query(sql);
  await c.query("INSERT INTO cxp_proveedor_fiscal(empresa_id,entidad_id,proveedor_id,regimen_fiscal,sujeto_isr,creado_por,actualizado_por) VALUES(1,5,3,'GENERAL',0,93,93)");
