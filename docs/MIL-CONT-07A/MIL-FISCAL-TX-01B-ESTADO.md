@@ -1,0 +1,9 @@
+# TX-01B: persistencia propuesta del estado de Reportes
+
+**WIP; no habilita operaciones ni permite omitir comprobaciones.** `sql/migrate-2026-12-fiscal-estado-reportes.sql` propone el estado explícito por empresa y un historial de cambios. La ausencia de fila no significa deshabilitado. No ejecutar la migración en producción.
+
+`registrarEstadoReportesFiscalTx(conn, { empresaId, actorId, estado, versionEsperada, motivo })` requiere una transacción abierta, identidad de sesión y autoridad fiscal activa de esa empresa. Bloquea empresa, autoridad y estado; verifica versión y, para registrar deshabilitación, comprueba que no existan reportes, líneas ni vínculos en las tablas reales. La falta de una tabla produce error y revierte; los cambios de estado e historial se confirman o revierten juntos. `leerEstadoReportesFiscalTx` rechaza una fila ausente. El servicio no expone ruta pública.
+
+**La fila `DESHABILITADO` todavía no es una certificación de ausencia de vínculos.** Los escritores de Reportes y Facturación aún no bloquean ni respetan este estado, y podrían crear relaciones después de registrarlo. Ningún consumidor debe usarlo para omitir consultas de Reportes. Para completar TX-01B deben integrarse todos los escritores con un mismo bloqueo de estado, definir la transición de habilitación y acreditar carreras y revocación en MariaDB. F6 de Claude mantiene su proveedor cerrado en producción y sus operaciones F3/F4 todavía requieren adaptación al orden común.
+
+En MariaDB 11.8.9 desechable con los esquemas reales, seis pruebas comprobaron ausencia de estado, registro e historial, rollback/versiones, rechazo si existen reportes, rechazo de actores sin autoridad fiscal y detección de un estado contradictorio. No prueban carreras con escritores no integrados ni habilitan producción.

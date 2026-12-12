@@ -1,0 +1,13 @@
+# Contrato de bloqueo del estado de Reportes (integración pendiente)
+
+Base de laboratorio: Milenium `86edc505c526d1c77f91979167a54af3bed11b79` y Reportes `a2ab4839040694fa856751e21b0544c8d0e8e37c`. La composición no constituye aprobación de los escritores de Reportes.
+
+## Orden para escritores económicos
+
+En la misma conexión y transacción: autorización fiscal vigente; `bloquearEstadoReportesFiscalTx(conexion, empresaId)`; viajes por ID ascendente; relaciones vigentes cliente-entidad; cabeceras de factura por ID ascendente; cabeceras de reporte por ID ascendente; vínculos factura-viaje; líneas de reporte; vínculos línea-factura, todos por ID ascendente; revalidación y escritura; commit o rollback. Mantener el bloqueo del estado hasta el final de la transacción. El escritor debe verificar que el estado sea `HABILITADO`; `DESHABILITADO` no es todavía una autorización para omitir consultas de Reportes. El registro ausente, un valor inválido o un esquema incompleto deben fallar cerrados.
+
+`bloquearEstadoReportesFiscalTx` devuelve `{ estado, version }` y lanza `ErrorEstadoReportes` con `DATOS_INVALIDOS` o `NO_VERIFICABLE`. No abre ni confirma transacciones. No sustituye autorización, comprobación del esquema, revalidación ni gestión de la conexión. No utilizar `leerEstadoReportesFiscalTx` como bloqueo previo a viajes: también consulta vínculos y altera el orden. `conTransaccionFiscal` aplica el bloqueo a sus consumidores y rechaza el estado deshabilitado mientras la integración no esté acreditada.
+
+La transición administrativa `registrarEstadoReportesFiscalTx` adquiere empresa, autorización de autoridad y estado; a continuación examina reportes y vínculos y registra estado e historial en la misma transacción. La ausencia de fila permite inicializar con versión esperada cero bajo el bloqueo de empresa; no habilita escrituras económicas. La deshabilitación falla si existen reportes o vínculos. El bloqueo compartido serializa transiciones únicamente con escritores que lo adopten. No debe activarse la operación productiva hasta adaptar y acreditar todos los escritores, incluidos los de Reportes y Facturación.
+
+El consumidor debe controlar pertenencia, entidad, cliente, conjunto de viajes y versiones después de los bloqueos. El escritor de Reportes es responsable de adaptar creación, incorporación, retiro, aprobación y facturación a este orden. F6 en el SHA indicado aún no adquiere este estado; otros escritores tampoco están acreditados. Evitar transacciones que bloqueen primero una cabecera y luego viajes. Los conflictos, rollback y reintentos deben conservarse en la conexión propietaria; un commit incierto nunca se reintenta automáticamente.
