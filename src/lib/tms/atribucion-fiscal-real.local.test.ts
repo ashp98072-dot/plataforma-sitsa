@@ -6,6 +6,7 @@ const m = vi.hoisted(() => ({ pool: null as Pool | null }));
 vi.mock("@/lib/db", () => ({ getPool: () => m.pool }));
 import { asignarEntidadFiscalViaje } from "./atribucion-fiscal-viaje";
 import { conTransaccionFiscal } from "@/lib/contabilidad/fiscal-transaccion";
+import { registrarEstadoReportesFiscalTx } from "@/lib/contabilidad/estado-reportes-fiscal";
 
 const archivo = process.env.MIL_FISCAL_TX_LAB;
 type Entorno = { db: string; token: string; empresa: number; usuario: number; cliente: number; entidad: number; plan: number };
@@ -17,12 +18,34 @@ describe.skipIf(!archivo)("atribución fiscal en esquema real MariaDB desechable
     m.pool = mysql.createPool({ host: "127.0.0.1", port: 3407, user: "root", password: "", database: e.db, connectionLimit: 2 });
     const [rows] = await m.pool.query<RowDataPacket[]>("SELECT VERSION() version, @@datadir datadir, token FROM rep_arnes_identidad");
     if (!String(rows[0]?.version).startsWith("11.8.9-") || !String(rows[0]?.datadir).includes("mil-fiscal-tx01-mariadb") || rows[0]?.token !== e.token) throw new Error("Servidor o base no autorizados");
+    for (const sql of readFileSync("sql/migrate-2026-12-fiscal-estado-reportes.sql", "utf8").split(";").map(x => x.trim()).filter(Boolean)) await m.pool.query(sql);
+    await m.pool.query("INSERT INTO cont_fiscal_autoridades(empresa_id,usuario_id,activa) VALUES(?,?,1) ON DUPLICATE KEY UPDATE activa=1", [e.empresa, e.usuario]);
+    const c = await m.pool.getConnection();
+    try { await c.beginTransaction(); await registrarEstadoReportesFiscalTx(c, { empresaId: e.empresa, actorId: e.usuario, estado: "HABILITADO", versionEsperada: 0, motivo: "Laboratorio sintético" }); await c.commit(); }
+    catch (error) { await c.rollback(); throw error; } finally { c.release(); }
   });
   afterAll(async () => { await m.pool?.end(); });
   it("asigna un viaje sin clasificar y escribe historial", async () => {
     await asignarEntidadFiscalViaje({ empresaId: e.empresa, usuarioId: e.usuario, planId: e.plan, entidadId: e.entidad, motivo: "Clasificación sintética" });
     const [r] = await m.pool!.query<RowDataPacket[]>("SELECT p.entidad_fiscal_id, h.entidad_anterior_id, h.entidad_nueva_id FROM tms_planes_viaje p JOIN tms_viaje_atribucion_fiscal_historial h ON h.plan_id=p.id AND h.empresa_id=p.empresa_id WHERE p.empresa_id=? AND p.id=?", [e.empresa, e.plan]);
     expect(r).toHaveLength(1); expect(r[0]).toMatchObject({ entidad_fiscal_id: e.entidad, entidad_anterior_id: null, entidad_nueva_id: e.entidad });
+  });
+  it("serializa la transición de estado con el consumidor fiscal y deniega deshabilitado", async () => {
+    let entrar!: () => void, continuar!: () => void;
+    const dentro = new Promise<void>(resolve => { entrar = resolve; });
+    const puerta = new Promise<void>(resolve => { continuar = resolve; });
+    const activa = conTransaccionFiscal({ empresaId: e.empresa, usuarioId: e.usuario, accion: "gestion", viajes: [e.plan], cabeceras: [] }, async () => { entrar(); await puerta; });
+    await dentro;
+    let terminado = false;
+    const transicion = (async () => { const c = await m.pool!.getConnection(); try { await c.beginTransaction(); await registrarEstadoReportesFiscalTx(c, { empresaId: e.empresa, actorId: e.usuario, estado: "DESHABILITADO", versionEsperada: 1, motivo: "Cambio sintético" }); await c.commit(); terminado = true; } catch (error) { await c.rollback(); throw error; } finally { c.release(); } })();
+    try {
+      await new Promise(resolve => setTimeout(resolve, 200)); expect(terminado).toBe(false);
+      continuar(); await activa; await transicion;
+      await expect(asignarEntidadFiscalViaje({ empresaId: e.empresa, usuarioId: e.usuario, planId: e.plan, entidadId: e.entidad, motivo: "Intento deshabilitado" })).rejects.toMatchObject({ codigo: "NO_VERIFICABLE" });
+    } finally {
+      continuar(); await activa.catch(() => undefined); await transicion.catch(() => undefined);
+      const c = await m.pool!.getConnection(); try { await c.beginTransaction(); await registrarEstadoReportesFiscalTx(c, { empresaId: e.empresa, actorId: e.usuario, estado: "HABILITADO", versionEsperada: 2, motivo: "Restaurar laboratorio" }); await c.commit(); } finally { c.release(); }
+    }
   });
   it("revierte la escritura y devuelve la conexión al pool", async () => {
     await expect(conTransaccionFiscal({ empresaId: e.empresa, usuarioId: e.usuario, accion: "gestion", viajes: [e.plan], cabeceras: [] }, async ({ conexion }) => {

@@ -6,6 +6,20 @@ export class ErrorEstadoReportes extends Error {
 }
 const idValido = (n: number) => Number.isSafeInteger(n) && n > 0 && n <= 2147483647;
 
+/** Bloquear después de la autorización y antes de viajes o documentos económicos. */
+export async function bloquearEstadoReportesFiscalTx(c: PoolConnection, empresaId: number): Promise<{ estado: EstadoReportesFiscal; version: number }> {
+  if (!idValido(empresaId)) throw new ErrorEstadoReportes("DATOS_INVALIDOS", "Empresa inválida.");
+  try {
+    const [filas] = await c.query<RowDataPacket[]>("SELECT estado, version FROM cont_fiscal_estado_reportes WHERE empresa_id=? FOR UPDATE", [empresaId]);
+    const version = Number(filas[0]?.version);
+    if (filas.length !== 1 || !["HABILITADO", "DESHABILITADO"].includes(String(filas[0].estado)) || !Number.isSafeInteger(version) || version < 1) throw new ErrorEstadoReportes("NO_VERIFICABLE", "Estado de Reportes no verificable.");
+    return { estado: filas[0].estado as EstadoReportesFiscal, version };
+  } catch (e) {
+    if (["ER_NO_SUCH_TABLE", "ER_BAD_FIELD_ERROR"].includes((e as { code?: string })?.code ?? "")) throw new ErrorEstadoReportes("NO_VERIFICABLE", "Esquema de estado de Reportes incompleto.");
+    throw e;
+  }
+}
+
 async function existenReportesOVinculos(c: PoolConnection, empresaId: number): Promise<boolean> {
   try {
     // Las tres consultas se ejecutan incluso cuando la primera ya encontró filas.

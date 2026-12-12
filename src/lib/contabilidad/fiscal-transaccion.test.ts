@@ -10,6 +10,7 @@ const solicitud = { empresaId: 7, usuarioId: 3, accion: "gestion" as const, viaj
 function conexion() {
   const c = { query: vi.fn(async (sql: string, _params?: unknown[]): Promise<unknown[][]> => {
     void _params;
+    if (sql.includes("FROM cont_fiscal_estado_reportes")) return [[{ estado: "HABILITADO", version: 1 }]];
     if (sql.includes("FROM tms_planes_viaje")) return [[{ cliente_id: 11, entidad_fiscal_id: 5 }]];
     if (sql.includes("FROM tms_cliente_entidad_fiscal")) return [[{ entidad_id: 5 }]];
     if (sql.includes("SELECT entidad_id FROM")) return [[{ entidad_id: 5 }]];
@@ -23,6 +24,7 @@ describe("protocolo fiscal transaccional", () => {
     const c = conexion(); m.adquirir.mockResolvedValue(c); const orden: string[] = [];
     m.autorizar.mockImplementation(async conn => { expect(conn).toBe(c); orden.push("autorizar"); return { permitido: true, entidadIds: [5] }; });
     c.query.mockImplementation(async (sql: string, params?: unknown[]) => {
+      if (sql.includes("FROM cont_fiscal_estado_reportes")) { orden.push("estado"); return [[{ estado: "HABILITADO", version: 1 }]]; }
       if (sql.includes("FROM tms_planes_viaje")) { orden.push(`viaje ${params?.[1]}`); return [[{ cliente_id: 11, entidad_fiscal_id: 5 }]]; }
       if (sql.includes("FROM tms_cliente_entidad_fiscal")) return [[{ entidad_id: 5 }]];
       if (sql.includes("SELECT entidad_id FROM")) { orden.push(sql.includes("fact_facturas") ? "factura" : "reporte"); return [[{ entidad_id: 5 }]]; }
@@ -32,7 +34,7 @@ describe("protocolo fiscal transaccional", () => {
       return [[]];
     });
     const result = await conTransaccionFiscal(solicitud, async ctx => { expect(ctx.conexion).not.toBe(c); orden.push("revalidar y escribir"); return 42; });
-    expect(result).toBe(42); expect(orden).toEqual(["autorizar", "viaje 2", "viaje 9", "factura", "reporte", "vínculo factura 2", "vínculo factura 9", "vínculo reporte 2", "vínculo reporte 9", "línea factura 102", "línea factura 109", "revalidar y escribir"]);
+    expect(result).toBe(42); expect(orden).toEqual(["autorizar", "estado", "viaje 2", "viaje 9", "factura", "reporte", "vínculo factura 2", "vínculo factura 9", "vínculo reporte 2", "vínculo reporte 9", "línea factura 102", "línea factura 109", "revalidar y escribir"]);
     expect(c.commit).toHaveBeenCalledOnce(); expect(c.release).toHaveBeenCalledOnce(); expect(c.destroy).not.toHaveBeenCalled();
   });
   it("revierte y libera cuando falla la revalidación", async () => {
@@ -60,6 +62,15 @@ describe("protocolo fiscal transaccional", () => {
     const c = conexion(); m.adquirir.mockResolvedValue(c); m.autorizar.mockResolvedValue({ permitido: false });
     await expect(conTransaccionFiscal(solicitud, async () => 1)).rejects.toBeInstanceOf(ErrorTransaccionFiscal);
     expect(c.query.mock.calls.some(([sql]) => sql.includes("tms_planes_viaje"))).toBe(false); expect(c.rollback).toHaveBeenCalledOnce();
+  });
+  it.each([[[]], [[{ estado: "DESHABILITADO", version: 1 }]], [[{ estado: "HABILITADO", version: 0 }]]])("deniega estado no acreditado antes de bloquear viajes", async filas => {
+    const c = conexion(); m.adquirir.mockResolvedValue(c);
+    const base = c.query.getMockImplementation()!;
+    c.query.mockImplementation(async (sql: string, params?: unknown[]) => sql.includes("FROM cont_fiscal_estado_reportes") ? [filas] : base(sql, params));
+    const escribir = vi.fn();
+    await expect(conTransaccionFiscal(solicitud, escribir)).rejects.toMatchObject({ codigo: "NO_VERIFICABLE" });
+    expect(escribir).not.toHaveBeenCalled(); expect(c.rollback).toHaveBeenCalledOnce();
+    expect(c.query.mock.calls.some(([sql]) => sql.includes("tms_planes_viaje"))).toBe(false);
   });
   it("rechaza una cabecera de otra entidad antes de ejecutar el callback", async () => {
     const c = conexion(); m.adquirir.mockResolvedValue(c);

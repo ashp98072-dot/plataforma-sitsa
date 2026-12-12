@@ -2,6 +2,7 @@ import type { PoolConnection, RowDataPacket } from "mysql2/promise";
 import { getPool } from "@/lib/db";
 import { autorizarFiscalB1Tx, type SolicitudFiscalB1 } from "./autorizacion-fiscal-b1";
 import { conConexionFiscal, conexionFiscalActual } from "./conexion-fiscal-contexto";
+import { bloquearEstadoReportesFiscalTx, ErrorEstadoReportes } from "./estado-reportes-fiscal";
 
 export type CabeceraFiscal = { tipo: "factura" | "reporte"; id: number };
 export type SolicitudTransaccionFiscal = SolicitudFiscalB1 & { viajes: readonly number[]; cabeceras: readonly CabeceraFiscal[]; permitirSinEntidad?: boolean };
@@ -53,6 +54,10 @@ export async function conTransaccionFiscal<T>(
       await c.beginTransaction();
       const permiso = await autorizarFiscalB1Tx(c, solicitud);
       if (!permiso.permitido) throw new ErrorTransaccionFiscal("NO_AUTORIZADO", "Autorización fiscal no disponible.");
+      const estadoReportes = await bloquearEstadoReportesFiscalTx(c, solicitud.empresaId);
+      // Aún no están acreditados todos los escritores de Reportes: deshabilitado
+      // no autoriza a omitir la comprobación de sus vinculaciones.
+      if (estadoReportes.estado !== "HABILITADO") throw new ErrorEstadoReportes("NO_VERIFICABLE", "Reportes deshabilitado sin integración acreditada.");
       const bloqueados: ViajeFiscalBloqueado[] = [];
       for (const id of viajes) {
         const [filas] = await c.query<RowDataPacket[]>("SELECT cliente_id, entidad_fiscal_id FROM tms_planes_viaje WHERE empresa_id=? AND id=? FOR UPDATE", [solicitud.empresaId, id]);
