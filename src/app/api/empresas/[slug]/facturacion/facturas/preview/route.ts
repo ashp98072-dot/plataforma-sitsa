@@ -55,7 +55,7 @@ export async function POST(req: Request, ctx: Ctx) {
 
   const resultado = await previsualizarFactura(
     { empresaId: guard.empresa.id, usuarioId: guard.session.id, usuario: guard.session.username },
-    { clienteId: parsed.data.clienteId, planes: parsed.data.planes, ...fact4.datos },
+    { clienteId: parsed.data.clienteId, planes: parsed.data.planes, ...fact4.datos, entidadId: destino },
   );
   if (!resultado.ok) {
     return NextResponse.json({ error: resultado.error }, { status: resultado.status });

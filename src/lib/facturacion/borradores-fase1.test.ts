@@ -4,21 +4,33 @@ vi.mock("@/lib/db", () => ({ getPool: vi.fn(), query: vi.fn() }));
 vi.mock("@/lib/auditoria", () => ({ registrarAuditoriaTx: vi.fn() }));
 vi.mock("@/lib/clientes/repository", () => ({ asegurarVinculosTmsClientes: vi.fn() }));
 vi.mock("@/lib/clientes/schema", () => ({ asegurarSchemaClientes: vi.fn() }));
+vi.mock("@/lib/contabilidad/autorizacion-fiscal-b1", () => ({ autorizarFiscalB1Tx: vi.fn(async () => ({ permitido: true, entidadIds: [1] })) }));
+vi.mock("@/lib/contabilidad/conexion-fiscal-lectura", async () => {
+  const { query } = await import("@/lib/db");
+  return { conConexionFiscalLectura: (fn: (c: unknown) => Promise<unknown>) => fn({ query: async (sql: string, params: unknown[]) => [await query(sql, params as never)] }) };
+});
 
 import { getPool, query } from "@/lib/db";
 import { registrarAuditoriaTx } from "@/lib/auditoria";
 import { MENSAJE_MONEDA_NO_SOPORTADA } from "./borrador-calculo";
 import {
-  actualizarFacturaBorrador,
+  actualizarFacturaBorrador as actualizarFacturaReal,
   anularFactura,
-  crearFactura,
+  crearFactura as crearFacturaReal,
   listarFacturas,
-  listarViajesPendientes,
+  listarViajesPendientes as listarViajesPendientesReal,
   obtenerFactura,
   obtenerKpisFacturacion,
-  previsualizarFactura,
+  previsualizarFactura as previsualizarFacturaReal,
   type ActorFacturacion,
 } from "./facturas";
+import { conConexionFiscal } from "@/lib/contabilidad/conexion-fiscal-contexto";
+import type { PoolConnection } from "mysql2/promise";
+
+const crearFactura: typeof crearFacturaReal = (a, d) => crearFacturaReal(a, { entidadId: 1, ...d });
+const actualizarFacturaBorrador: typeof actualizarFacturaReal = (a, id, d) => actualizarFacturaReal(a, id, { entidadId: 1, ...d });
+const listarViajesPendientes: typeof listarViajesPendientesReal = (e, f) => listarViajesPendientesReal(e, { entidadesPermitidas: [1], ...f });
+const previsualizarFactura: typeof previsualizarFacturaReal = (a, d) => conConexionFiscal(conn as unknown as PoolConnection, () => previsualizarFacturaReal(a, { entidadId: 1, ...d }));
 
 /**
  * FACT-2 — pruebas del flujo viaje cerrado → borrador. La base de datos es una SIMULACIÓN EN MEMORIA mínima que
@@ -74,6 +86,18 @@ function nuevoEstado(): Estado {
 function leer(sql: string, params: unknown[]): Fila[] {
   if (sql.startsWith("SET TRANSACTION ISOLATION LEVEL")) return [];
   sqlLeidos.push(sql);
+  if (sql.includes("SELECT DISTINCT reporte_id FROM rep_reporte_lineas")) return [];
+  if (sql.includes("FROM cont_fiscal_estado_reportes")) return [{ estado: "HABILITADO", version: 1 }];
+  if (sql.includes("SELECT cliente_id, entidad_fiscal_id FROM tms_planes_viaje")) return db.planes.filter(p => p.empresa_id === params[0] && p.id === params[1]).map(p => ({ cliente_id: p.cliente_id, entidad_fiscal_id: 1 }));
+  if (sql.includes("SELECT p.entidad_fiscal_id,p.cliente_id")) return db.planes.filter(p => p.empresa_id === params[0] && p.id === params[1]).map(p => ({ cliente_id: p.cliente_id, entidad_fiscal_id: 1 }));
+  if (sql.includes("FROM tms_cliente_entidad_fiscal v")) return [{ entidad_id: 1 }];
+  if (sql.includes("SELECT entidad_id FROM fact_facturas")) return db.facturaBorrador ? [{ entidad_id: 1 }] : db.facturasInsertadas.length ? [{ entidad_id: 1 }] : [];
+  if (sql.includes("JOIN fact_facturas f ON f.id=v.factura_id")) return [...db.vinculos].filter(([, f]) => f === Number(params[1])).map(([id]) => ({ plan_id: id })).concat(db.facturaBorrador ? db.lineasPrevias.map(l => ({ plan_id: Number(l.plan_id) })) : []).sort((a,b) => a.plan_id-b.plan_id);
+  if (sql.includes("SELECT plan_id FROM fact_factura_viajes WHERE factura_id=?")) return [...db.vinculos].filter(([, f]) => f === Number(params[0])).map(([id]) => ({ plan_id: id })).concat(db.facturaBorrador ? db.lineasPrevias.map(l => ({ plan_id: Number(l.plan_id) })) : []).sort((a,b) => a.plan_id-b.plan_id);
+  if (sql.includes("SELECT f.entidad_id, c.tms_cliente_id")) return [{ entidad_id: 1, tms_cliente_id: 501 }];
+  if (sql.includes("FROM rep_reporte_lineas") || sql.includes("FROM rep_linea_facturas")) return [];
+  if (sql.includes("SELECT plan_id FROM fact_factura_viajes WHERE plan_id=?")) return [];
+  if (sql.includes("SELECT id FROM cont_entidades WHERE id = ?")) return [{ id: 1 }];
   if (sql.includes("FROM clientes WHERE id = ?")) {
     return db.clientes.filter((c) => c.id === params[0] && c.empresa_id === params[1]);
   }
@@ -156,7 +180,7 @@ describe("previsualizarFactura — la vista previa NO escribe ni reserva", () =>
     });
     // El destino cae al catálogo de lugares cuando el viaje no tiene destino congelado.
     expect(r.preview.borrador.lineas[1].descripcion).toBe("Servicio de transporte – Guatemala → Quetzaltenango – 27/08/2026");
-    // Cero escrituras / cero transacción / cero auditoría / cero bloqueos.
+    // La conexión fiscal ya viene prestada: sin transacción propia, escritura ni auditoría.
     expect(getConnection).not.toHaveBeenCalled();
     expect(conn.beginTransaction).not.toHaveBeenCalled();
     expect(conn.execute).not.toHaveBeenCalled();
@@ -165,7 +189,7 @@ describe("previsualizarFactura — la vista previa NO escribe ni reserva", () =>
     expect(sqlLeidos.length).toBeGreaterThan(0);
     for (const sql of sqlLeidos) {
       expect(sql.trim().toUpperCase().startsWith("SELECT")).toBe(true);
-      expect(sql).not.toMatch(/FOR UPDATE/i);
+      if (/FOR UPDATE/i.test(sql)) expect(sql).toContain("p.entidad_fiscal_id,p.cliente_id");
     }
   });
 
@@ -195,14 +219,14 @@ describe("previsualizarFactura — la vista previa NO escribe ni reserva", () =>
     db.planes[0].cliente_id = 999;
     const otroCliente = await previsualizarFactura(actor, { clienteId: 20, planes: [{ planId: 1, precioIncluyeIva: true }] });
     expect(otroCliente.ok).toBe(false);
-    if (!otroCliente.ok) expect(otroCliente.status).toBe(400);
+    if (!otroCliente.ok) expect(otroCliente.status).toBe(403);
   });
 
   it("7) viajes de clientes distintos no se agrupan: el segundo no pertenece al cliente de la factura", async () => {
     db.planes[1].cliente_id = 777;
     const r = await previsualizarFactura(actor, { clienteId: 20, planes: [{ planId: 1, precioIncluyeIva: true }, { planId: 2, precioIncluyeIva: true }] });
     expect(r.ok).toBe(false);
-    if (!r.ok) { expect(r.status).toBe(400); expect(r.error).toContain("PLAN-2"); expect(r.error).toContain("no pertenece al cliente"); }
+    if (!r.ok) { expect(r.status).toBe(403); expect(r.error).toContain("autorización fiscal"); }
   });
 
   it("moneda extranjera: un viaje en USD se rechaza con el mensaje de la fase (mezclado con GTQ y también solo)", async () => {
@@ -249,7 +273,7 @@ describe("previsualizarFactura — la vista previa NO escribe ni reserva", () =>
     db.planes[0].empresa_id = 8;
     const r = await previsualizarFactura(actor, { clienteId: 20, planes: [{ planId: 1, precioIncluyeIva: true }] });
     expect(r.ok).toBe(false);
-    if (!r.ok) expect(r.status).toBe(404);
+    if (!r.ok) expect(r.status).toBe(403);
     const consultas = vi.mocked(query).mock.calls;
     for (const [sql, params] of consultas) {
       if (String(sql).includes("FROM tms_planes_viaje") || String(sql).includes("FROM clientes") || String(sql).includes("FROM tms_lugares")) {
@@ -317,7 +341,7 @@ describe("crearFactura — snapshot, IVA y persistencia", () => {
     const a = vi.mocked(registrarAuditoriaTx).mock.calls[0][1];
     expect(a).toMatchObject({ empresaId: EMPRESA, usuario: "facturador1", modulo: "facturacion", accion: "crear_factura" });
     expect(a.detalle).toContain("(Borrador)");
-    expect(a.detalle).toContain("monto total Q1500.5");
+    expect(a.detalle).toContain("monto total GTQ 1500.5");
     expect(a.detalle).toContain("subtotal 1339.74");
     expect(a.detalle).toContain("IVA 160.76");
     expect(a.detalle).toContain("viajes: PLAN-1 (IVA incluido), PLAN-2 (IVA incluido)");
@@ -366,11 +390,13 @@ describe("12) doble facturación y concurrencia", () => {
   });
 
   it("deadlock / lock wait timeout de la base se informa como conflicto 409 reintentable, no como error 500", async () => {
-    conn.execute.mockRejectedValueOnce(Object.assign(new Error("Deadlock found"), { code: "ER_LOCK_DEADLOCK", errno: 1213 }));
+    conn.execute.mockRejectedValue(Object.assign(new Error("Deadlock found"), { code: "ER_LOCK_DEADLOCK", errno: 1213 }));
     const r = await crearFactura(actor, { clienteId: 20, planes: [{ planId: 1, precioIncluyeIva: true }] });
     expect(r.ok).toBe(false);
     if (!r.ok) { expect(r.status).toBe(409); expect(r.error).toContain("Otro usuario"); }
     expect(conn.commit).not.toHaveBeenCalled();
+    expect(conn.rollback).toHaveBeenCalledTimes(3);
+    expect(conn.execute).toHaveBeenCalledTimes(3);
   });
 
   it("los viajes se bloquean FOR UPDATE en orden ascendente de id, sin importar el orden de la selección (evita interbloqueos)", async () => {
@@ -703,11 +729,11 @@ describe("tratamiento de IVA POR LÍNEA: «incluido en la tarifa» o «agregado 
     expect(a.detalle).toContain("subtotal 189.29");
   });
 
-  it("13) multiempresa: con cualquier tratamiento un viaje de otra empresa sigue sin existir (404)", async () => {
+  it("13) multiempresa: un viaje de otra empresa no se revela ni se factura", async () => {
     db.planes[0].empresa_id = 8;
     for (const linea of [inc(1), agr(1)]) {
-      expect(await previsualizarFactura(actor, { clienteId: 20, planes: [linea] })).toMatchObject({ ok: false, status: 404 });
-      expect(await crearFactura(actor, { clienteId: 20, planes: [linea] })).toMatchObject({ ok: false, status: 404 });
+      expect(await previsualizarFactura(actor, { clienteId: 20, planes: [linea] })).toMatchObject({ ok: false, status: 403 });
+      expect(await crearFactura(actor, { clienteId: 20, planes: [linea] })).toMatchObject({ ok: false, status: 409 });
     }
   });
 

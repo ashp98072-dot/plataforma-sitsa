@@ -1,3 +1,4 @@
+import { modoLaboratorioSintetico } from '@/lib/contabilidad/reportes/modo-laboratorio';
 import { NextResponse } from "next/server";
 import { requireTenantCxp } from "@/lib/tenant";
 import { requireComprasRequerimientos } from "@/lib/compras/acceso";
@@ -21,7 +22,7 @@ async function acceso(slug: string): Promise<Awaited<ReturnType<typeof requireTe
   const compras = await requireComprasRequerimientos(slug, "ver");
   if (compras.error) return compras;
   if (cxp.empresa.id !== compras.empresa.id || cxp.session.id !== compras.session.id) return { error: json({ error: "Acceso denegado." }, 403) };
-  if(process.env.MIL06_ESTADOS_LAB === 'si') return cxp;
+  if(modoLaboratorioSintetico()) return cxp;
   // Fuera del laboratorio permanece bloqueado sin bypass.
   return { error: json({ error: "Preparación no disponible: falta aprobar la autorización individual por entidad.", codigo: "AUTORIZACION_ENTIDAD_PENDIENTE" }, 503) };
 }

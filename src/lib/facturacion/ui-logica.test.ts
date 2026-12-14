@@ -198,6 +198,10 @@ describe("Fase M — cada estado_admin tiene su propio color (relleno sólido)",
 });
 
 describe("FACT-2 — una factura admite una sola moneda al seleccionar", () => {
+  it("rechaza mezclar viajes de distintas entidades fiscales", () => {
+    const primero = { planId: 1, clienteId: 20, entidadId: 1 };
+    expect(evaluarSeleccion({ planId: 2, clienteId: 20, entidadId: 2 }, new Map([[1, primero]]))).toMatchObject({ accion: "rechazar" });
+  });
   type Sel = { planId: number; clienteId: number; cliente: string; moneda?: string };
   const Q1: Sel = { planId: 1, clienteId: 20, cliente: "Cliente A", moneda: "GTQ" };
   const Q2: Sel = { planId: 2, clienteId: 20, cliente: "Cliente A", moneda: "GTQ" };

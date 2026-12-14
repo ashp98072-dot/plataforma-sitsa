@@ -1,3 +1,4 @@
+import { modoLaboratorioSintetico } from '@/lib/contabilidad/reportes/modo-laboratorio';
 import { SQL_COBRADO } from "./cobrado";
 import type { RowDataPacket } from "mysql2/promise";
 import { query, type SqlValue } from "@/lib/db";
@@ -58,7 +59,7 @@ function joins(ctx: Ctx): string {
 
 const PAGADO = "COALESCE(pg.total_pagado, 0)";
 // Los anticipos liquidan la factura pero no son una nueva entrada de efectivo.
-const ANTICIPADO = process.env.MIL06_ESTADOS_LAB==='si' ? "COALESCE((SELECT SUM(aa.monto) FROM fact_anticipo_aplicacion_lab aa WHERE aa.empresa_id=f.empresa_id AND aa.entidad_id=f.entidad_id AND aa.factura_id=f.id AND aa.moneda=f.moneda AND aa.reversado_en IS NULL),0)" : '0';
+const ANTICIPADO = modoLaboratorioSintetico() ? "COALESCE((SELECT SUM(aa.monto) FROM fact_anticipo_aplicacion_lab aa WHERE aa.empresa_id=f.empresa_id AND aa.entidad_id=f.entidad_id AND aa.factura_id=f.id AND aa.moneda=f.moneda AND aa.reversado_en IS NULL),0)" : '0';
 const LIQUIDADO = `(${PAGADO} + ${ANTICIPADO})`;
 
 /** WHERE + parámetros (empresa primero). `pagosEmpresa` es el `?` de la subconsulta de pagos. */

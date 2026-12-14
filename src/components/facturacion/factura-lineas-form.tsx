@@ -186,13 +186,14 @@ export function FacturaLineasForm({
     setCargandoPendientes(true);
     try {
       const p = new URLSearchParams({ clienteId: String(clienteId), pageSize: "200" });
+      if (entidadId != null) p.set("entidad", String(entidadId));
       const res = await fetch(`/api/empresas/${slug}/facturacion/viajes-pendientes?${p.toString()}`);
       const data = await res.json().catch(() => ({}));
       if (res.ok) setPendientesCliente((data.viajes ?? []) as ViajePendienteApi[]);
     } finally {
       setCargandoPendientes(false);
     }
-  }, [slug, clienteId]);
+  }, [slug, clienteId, entidadId]);
 
   function abrirAgregar() {
     setMostrarAgregar(true);

@@ -15,7 +15,7 @@
 export type EstadoAdmin = "Borrador" | "Emitida" | "Anulada";
 export type EstadoFinanciero = "Sin pagos" | "Pago parcial" | "Cobrado";
 
-type ViajeConCliente = { planId: number; clienteId: number | null; cliente?: string | null; moneda?: string | null };
+type ViajeConCliente = { planId: number; clienteId: number | null; cliente?: string | null; moneda?: string | null; entidadId?: number | null };
 
 /**
  * Fase D — un viaje solo puede agregarse a la selección si no hay
@@ -33,6 +33,9 @@ export function evaluarSeleccion<T extends ViajeConCliente>(
       accion: "rechazar",
       mensaje: `Ya seleccionaste viajes de "${primero.cliente ?? "otro cliente"}". Solo puedes facturar viajes de un mismo cliente a la vez — deselecciona esos viajes primero.`,
     };
+  }
+  if (primero && primero.entidadId != null && viaje.entidadId != null && primero.entidadId !== viaje.entidadId) {
+    return { accion: "rechazar", mensaje: "Selecciona viajes de una misma entidad fiscal." };
   }
   // FACT-2: una factura admite una sola moneda. Si el dato falta en alguno se deja pasar: el servidor decide.
   if (primero && primero.moneda && viaje.moneda && primero.moneda !== viaje.moneda) {

@@ -1,3 +1,4 @@
+import { modoLaboratorioSintetico } from '@/lib/contabilidad/reportes/modo-laboratorio';
 import Decimal from "decimal.js";
 import { SQL_COBRADO } from "./cobrado";
 import { aplicadoAnticiposLab, sqlAnticipadoFacturaLab } from './anticipos-saldo-lab';
@@ -5,6 +6,10 @@ import { exigirLab } from '@/lib/contabilidad/reportes/estados-lab';
 import type { PoolConnection, ResultSetHeader, RowDataPacket } from "mysql2/promise";
 import { getPool, query } from "@/lib/db";
 import { conConexionFiscalLectura } from "@/lib/contabilidad/conexion-fiscal-lectura";
+import { conexionFiscalActual } from "@/lib/contabilidad/conexion-fiscal-contexto";
+import { autorizarViajeFiscalTx, ErrorAtribucionFiscalViaje } from "@/lib/tms/atribucion-fiscal-viaje";
+import { conTransaccionFiscal, ErrorTransaccionFiscal, type ContextoTransaccionFiscal } from "@/lib/contabilidad/fiscal-transaccion";
+import { ErrorEstadoReportes } from "@/lib/contabilidad/estado-reportes-fiscal";
 import { autorizarFiscalB1Tx, conConsultaFiscalB1 } from "@/lib/contabilidad/autorizacion-fiscal-b1";
 import { diferencias, registrarBitacoraFactura } from "./bitacora";
 import { asegurarVinculosTmsClientes } from "@/lib/clientes/repository";
@@ -83,6 +88,7 @@ export type ViajePendiente = {
    * real vinculado. Un viaje sin bridge simplemente no aparece.
    */
   clienteId: number;
+  entidadId?: number;
   cliente: string;
   /**
    * Unidad que se muestra (ya resuelta): placa interna en viajes propios; placa externa —o «Tercerizado»— en viajes
@@ -308,7 +314,7 @@ const FACTURA_SELECT = (lab: boolean) => `
 
 async function consultarFacturas(sql: string, params: (string | number)[]): Promise<RowDataPacket[]> {
   return conConexionFiscalLectura(async c => {
-    const lab = process.env.MIL06_ESTADOS_LAB === 'si';
+    const lab = modoLaboratorioSintetico();
     if (lab) await exigirLab(c);
     const [rows] = await c.query<RowDataPacket[]>(`${FACTURA_SELECT(lab)} ${sql}`, params);
     return rows;
@@ -694,7 +700,7 @@ export type KpisFacturacion = {
 export async function resumenFacturasPorMoneda(empresaId: number, entidades?: readonly number[]): Promise<KpisFacturacion['porMoneda']> {
   if (entidades && (entidades.length === 0 || entidades.some(id => !Number.isSafeInteger(id) || id <= 0))) return [];
   return conConexionFiscalLectura(async c => {
-    const lab = process.env.MIL06_ESTADOS_LAB === 'si';
+    const lab = modoLaboratorioSintetico();
     if (lab) await exigirLab(c);
     const anticipado = sqlAnticipadoFacturaLab('f', lab);
     const [rows] = await c.query<RowDataPacket[]>(`SELECT f.entidad_id, COALESCE(NULLIF(TRIM(f.moneda),''),'SIN MONEDA') AS moneda, COUNT(*) AS facturas,
@@ -753,29 +759,23 @@ export async function listarViajesPendientes(
   empresaId: number,
   filtros: { clienteId?: number; fechaDesde?: string; fechaHasta?: string; ruta?: string; entidadesPermitidas?: readonly number[] } & Paginacion,
 ): Promise<ResultadoPaginado<ViajePendiente>> {
-  // Asegura el puente clientes.tms_cliente_id antes de leer — mismo
-  // criterio ya usado por la pantalla de Facturación existente
-  // (GET /facturacion/catalogos) para no depender de que alguien haya
-  // abierto Programación primero. HOTFIX PRE-MERGE PR #113 (Hallazgo 1):
-  // esto NUNCA se silencia — es información financiera. Si el schema, el
-  // vínculo, la DB o los permisos fallan, la operación completa debe
-  // fallar explícitamente, nunca degradar a "cliente sin vínculo" ni a
-  // una lista incompleta de viajes.
-  // El ámbito fiscal se consulta dentro de la transacción de autorización:
-  // no ejecutar inicialización de esquema ni DDL sobre esa conexión.
-  if (!filtros.entidadesPermitidas) {
+  // Conectar el puente antes de comenzar la transacción fiscal: el DDL puede
+  // confirmar implícitamente. Los llamadores transaccionales lo preparan antes.
+  if (!conexionFiscalActual()) {
     await asegurarSchemaClientes();
     await asegurarVinculosTmsClientes(empresaId);
   }
-
   const { condiciones, params } = condicionesViajesPendientes(empresaId, filtros);
   const { page, pageSize, offset } = normalizarPaginacion(filtros);
-  if (filtros.entidadesPermitidas) {
-    if (!filtros.entidadesPermitidas.length || filtros.entidadesPermitidas.some(id => !Number.isSafeInteger(id) || id <= 0)) return { items: [], totalReal: 0, page, pageSize };
-    condiciones.push(`p.entidad_fiscal_id IN (${filtros.entidadesPermitidas.map(() => "?").join(",")})`);
-    params.push(...filtros.entidadesPermitidas);
-    condiciones.push(`EXISTS (SELECT 1 FROM tms_cliente_entidad_fiscal vf JOIN cont_entidades ef ON ef.empresa_id=vf.empresa_id AND ef.id=vf.entidad_id AND ef.activa=1 WHERE vf.empresa_id=p.empresa_id AND vf.cliente_id=p.cliente_id AND vf.entidad_id=p.entidad_fiscal_id AND vf.vigente=1)`);
+  const entidades = filtros.entidadesPermitidas ?? [];
+  if (!entidades.length || entidades.some(id => !Number.isSafeInteger(id) || id <= 0)) {
+    return { items: [], totalReal: 0, page, pageSize };
   }
+  condiciones.push(`p.entidad_fiscal_id IN (${entidades.map(() => "?").join(",")})`);
+  params.push(...entidades);
+  condiciones.push(`EXISTS (SELECT 1 FROM tms_cliente_entidad_fiscal vf
+    JOIN cont_entidades ef ON ef.empresa_id=vf.empresa_id AND ef.id=vf.entidad_id AND ef.activa=1
+    WHERE vf.empresa_id=p.empresa_id AND vf.cliente_id=p.cliente_id AND vf.entidad_id=p.entidad_fiscal_id AND vf.vigente=1)`);
   const where = condiciones.join(" AND ");
   const from = `FROM tms_planes_viaje p
      LEFT JOIN clientes cli ON cli.tms_cliente_id = p.cliente_id AND cli.empresa_id = p.empresa_id`;
@@ -784,7 +784,7 @@ export async function listarViajesPendientes(
   // Los JOIN extra filtran por empresa_id: nunca se une un catálogo de otra empresa.
   const [rows, countRows] = await Promise.all([
     query<RowDataPacket[]>(
-      `SELECT p.id, p.codigo, DATE_FORMAT(p.fecha_plan, '%Y-%m-%d') AS fecha_plan,
+      `SELECT p.id, p.codigo, p.entidad_fiscal_id, DATE_FORMAT(p.fecha_plan, '%Y-%m-%d') AS fecha_plan,
               cli.id AS cliente_id, cli.nombre AS cliente, u.placa AS placa_interna, p.tipo_viaje,
               p.unidad_externa_placa, p.tarifa_comercial,
               DATE_FORMAT(p.cerrado_en, '%Y-%m-%dT%H:%i') AS cerrado_en,
@@ -810,7 +810,7 @@ export async function listarViajesPendientes(
     // para que un cambio futuro que rompa esa garantía falle ruidosamente
     // (NaN/"null") en vez de colar silenciosamente un `null`.
     items: rows.map((r) => ({
-      planId: Number(r.id), codigo: String(r.codigo), fechaPlan: String(r.fecha_plan),
+      planId: Number(r.id), codigo: String(r.codigo), fechaPlan: String(r.fecha_plan), entidadId: Number(r.entidad_fiscal_id),
       clienteId: Number(r.cliente_id),
       cliente: String(r.cliente),
       placa: resolverUnidadViaje({
@@ -1282,9 +1282,21 @@ export async function previsualizarFactura(
 ): Promise<{ ok: true; preview: PreviewFactura } | { ok: false; error: string; status: number }> {
   if (datos.lineas == null && !tratamientosIvaValidos(datos.planes)) return ERROR_TRATAMIENTO_IVA_REQUERIDO;
   try {
+    const conn = conexionFiscalActual();
+    if (!conn || datos.entidadId == null) return { ok: false, error: "Se requiere autorización fiscal transaccional.", status: 403 };
     const cliente = await leerClienteFactura(lectorPool, actor.empresaId, datos.clienteId);
     if (!cliente) return { ok: false, error: "Cliente no encontrado.", status: 404 };
     if (cliente.tmsClienteId == null) return { ok: false, error: MENSAJE_CLIENTE_SIN_TMS, status: 409 };
+
+    for (const planId of [...new Set(datos.planes.map(p => p.planId))].sort((a, b) => a - b)) {
+      try {
+        const viaje = await autorizarViajeFiscalTx(conn, { empresaId: actor.empresaId, usuarioId: actor.usuarioId, planId, accion: "gestion" });
+        if (viaje.entidadId !== datos.entidadId || viaje.clienteId !== cliente.tmsClienteId) return ERROR_FISCAL;
+      } catch (err) {
+        if (err instanceof ErrorAtribucionFiscalViaje) return ERROR_FISCAL;
+        throw err;
+      }
+    }
 
     const validacion = await validarPlanesParaFactura(
       lectorPool, actor.empresaId, cliente.tmsClienteId, datos.planes, null, false,
@@ -1343,11 +1355,6 @@ async function leerContextoFact4(conn: PoolConnection, empresaId: number, factur
 const dos = (v: unknown) => (v == null || v === "" ? null : Number(v).toFixed(2));
 const ERROR_FISCAL = { ok: false, error: "Sin autorización fiscal para la entidad.", status: 403 } as const;
 
-/** Bloquea primero las concesiones, antes de bloquear cualquier factura de la transacción. */
-async function alcanceGestion(conn: PoolConnection, actor: ActorFacturacion): Promise<number[]> {
-  const r = await autorizarFiscalB1Tx(conn, { empresaId: actor.empresaId, usuarioId: actor.usuarioId, accion: "gestion" });
-  return r.permitido ? r.entidadIds : [];
-}
 async function entidadSolicitada(conn: PoolConnection, empresaId: number, datos: DatosFactura): Promise<number | null> {
   if (datos.entidadId != null) return datos.entidadId;
   if (datos.cuentaBancariaId == null) return null;
@@ -1355,16 +1362,91 @@ async function entidadSolicitada(conn: PoolConnection, empresaId: number, datos:
   return rows[0]?.entidad_id == null ? null : Number(rows[0].entidad_id);
 }
 
+// Los candidatos se revalidan bajo los bloqueos del helper; no autorizan la operación.
+class CambioConjuntoFactura extends Error {}
+class RechazoFactura extends Error {
+  constructor(readonly resultado: { ok: false; error: string; status: number }) { super(resultado.error); }
+}
+async function viajesFacturaCandidatos(empresaId: number, facturaId: number): Promise<number[]> {
+  const rows = await query<RowDataPacket[]>(`SELECT v.plan_id FROM fact_factura_viajes v
+    JOIN fact_facturas f ON f.id=v.factura_id WHERE f.empresa_id=? AND f.id=? ORDER BY v.plan_id`, [empresaId, facturaId]);
+  return rows.map(r => Number(r.plan_id));
+}
+async function conEscrituraFiscalFactura<T extends { ok: boolean }>(
+  actor: ActorFacturacion, nuevos: readonly number[], facturaId: number | null,
+  fn: (conn: PoolConnection, ctx: ContextoTransaccionFiscal) => Promise<T>,
+): Promise<T> {
+  for (let intento = 0; intento < 3; intento++) {
+    const anteriores = facturaId == null ? [] : await viajesFacturaCandidatos(actor.empresaId, facturaId);
+    const viajes = [...new Set([...anteriores, ...nuevos])];
+    if (!viajes.length) throw new RechazoFactura({ ok: false, error: "La factura no tiene viajes vinculados.", status: 409 });
+    const reportes = await query<RowDataPacket[]>(`SELECT DISTINCT reporte_id FROM rep_reporte_lineas
+      WHERE empresa_id=? AND vigente=1 AND plan_id IN (${viajes.map(() => "?").join(",")}) ORDER BY reporte_id`, [actor.empresaId, ...viajes]);
+    const reportesIds = reportes.map(r => Number(r.reporte_id));
+    try {
+      return await conTransaccionFiscal({ empresaId: actor.empresaId, usuarioId: actor.usuarioId, accion: "gestion", viajes,
+        cabeceras: [...(facturaId == null ? [] : [{ tipo: "factura" as const, id: facturaId }]), ...reportesIds.map(id => ({ tipo: "reporte" as const, id }))] }, async ctx => {
+        const conn = ctx.conexion as PoolConnection;
+        const [lineasReporte] = await conn.query<RowDataPacket[]>(`SELECT l.plan_id, l.reporte_id, r.entidad_id, r.cliente_tms_id
+          FROM rep_reporte_lineas l JOIN rep_reportes r ON r.empresa_id=l.empresa_id AND r.id=l.reporte_id
+          WHERE l.empresa_id=? AND l.vigente=1 AND l.plan_id IN (${viajes.map(() => "?").join(",")})`, [actor.empresaId, ...viajes]);
+        const actuales = [...new Set(lineasReporte.map(r => Number(r.reporte_id)))].sort((a, b) => a - b);
+        if (actuales.length !== reportesIds.length || actuales.some((id, i) => id !== reportesIds[i])) throw new CambioConjuntoFactura();
+        for (const linea of lineasReporte) {
+          const viaje = ctx.viajes.find(v => v.id === Number(linea.plan_id));
+          if (!viaje || viaje.entidadId !== Number(linea.entidad_id) || viaje.clienteId !== Number(linea.cliente_tms_id)) {
+            throw new RechazoFactura({ ok: false, error: "El viaje tiene un reporte fiscal incompatible.", status: 409 });
+          }
+        }
+        if (facturaId != null) {
+          const [rows] = await conn.query<RowDataPacket[]>("SELECT plan_id FROM fact_factura_viajes WHERE factura_id=? ORDER BY plan_id", [facturaId]);
+          const actual = rows.map(r => Number(r.plan_id));
+          if (actual.length !== anteriores.length || actual.some((id, i) => id !== anteriores[i])) throw new CambioConjuntoFactura();
+          const [cabeceras] = await conn.query<RowDataPacket[]>(`SELECT f.entidad_id, c.tms_cliente_id FROM fact_facturas f
+            JOIN clientes c ON c.id=f.cliente_id AND c.empresa_id=f.empresa_id WHERE f.empresa_id=? AND f.id=?`, [actor.empresaId, facturaId]);
+          const cabecera = cabeceras[0];
+          if (!cabecera || cabecera.entidad_id == null || cabecera.tms_cliente_id == null ||
+              !viajesCoinciden(ctx, actual, Number(cabecera.entidad_id), Number(cabecera.tms_cliente_id))) {
+            throw new RechazoFactura(ERROR_FISCAL);
+          }
+        }
+        const resultado = await fn(conn, ctx);
+        // El helper confirma todo retorno: un rechazo debe forzar rollback.
+        if (esResultadoFallido(resultado)) throw new RechazoFactura(resultado as unknown as { ok: false; error: string; status: number });
+        return resultado;
+      });
+    } catch (e) {
+      if (e instanceof CambioConjuntoFactura && intento < 2) continue;
+      if (e instanceof CambioConjuntoFactura) throw new RechazoFactura(ERROR_CONCURRENCIA);
+      throw e;
+    }
+  }
+  throw new RechazoFactura(ERROR_CONCURRENCIA);
+}
+function resultadoErrorFiscal(err: unknown): { ok: false; error: string; status: number } | null {
+  if (err instanceof RechazoFactura) return err.resultado;
+  if (err instanceof ErrorEstadoReportes) return { ok: false, error: "No se pudo verificar el estado fiscal de Reportes.", status: 503 };
+  if (err instanceof ErrorTransaccionFiscal && err.codigo === "NO_AUTORIZADO") return ERROR_FISCAL;
+  if (err instanceof ErrorTransaccionFiscal && err.codigo === "CONFLICTO") return ERROR_CONCURRENCIA;
+  return null;
+}
+function viajesCoinciden(ctx: ContextoTransaccionFiscal, ids: readonly number[], entidadId: number, clienteId: number): boolean {
+  const seleccion = new Set(ids);
+  return ctx.viajes.filter(v => seleccion.has(v.id)).length === seleccion.size &&
+    ctx.viajes.filter(v => seleccion.has(v.id)).every(v => v.entidadId === entidadId && v.clienteId === clienteId);
+}
+
 export async function crearFactura(actor: ActorFacturacion, datos: DatosFactura): Promise<ResultadoFactura> {
   if (datos.lineas == null && !tratamientosIvaValidos(datos.planes)) return ERROR_TRATAMIENTO_IVA_REQUERIDO;
+  if (new Set(datos.planes.map(p => p.planId)).size !== datos.planes.length) return { ok: false, error: "Hay viajes repetidos en la selección.", status: 400 };
   // HOTFIX PRE-MERGE PR #113 (Hallazgo 1) — nunca silenciado: un fallo de
   // schema/vínculo/DB/permisos aquí debe rechazar la operación completa,
   // no dejar pasar una factura que "parece válida" con un puente roto.
   await asegurarSchemaClientes();
   await asegurarVinculosTmsClientes(actor.empresaId);
   try {
-    return await tx(async (conn) => {
-      const entidades = await alcanceGestion(conn, actor);
+    return await conEscrituraFiscalFactura(actor, datos.planes.map(p => p.planId), null, async (conn, fiscal) => {
+      const entidades = fiscal.entidades;
       const destino = await entidadSolicitada(conn, actor.empresaId, datos);
       if (destino == null || !entidades.includes(destino)) return ERROR_FISCAL;
       const cliente = await leerClienteFactura(lectorTx(conn), actor.empresaId, datos.clienteId);
@@ -1375,6 +1457,7 @@ export async function crearFactura(actor: ActorFacturacion, datos: DatosFactura)
         return { ok: false, error: MENSAJE_CLIENTE_SIN_TMS, status: 409 };
       }
 
+      if (!viajesCoinciden(fiscal, datos.planes.map(p => p.planId), destino, cliente.tmsClienteId)) return ERROR_FISCAL;
       const validacion = await validarPlanesParaFactura(lectorTx(conn), actor.empresaId, cliente.tmsClienteId, datos.planes, null, true);
       if (!validacion.ok) return validacion;
       const modelo = datos.lineas != null;
@@ -1426,8 +1509,10 @@ export async function crearFactura(actor: ActorFacturacion, datos: DatosFactura)
         { facturaId, numero: datos.numeroFactura ?? null, entidadId: ctx && ctx.ok ? ctx.entidadId : null, monto: dos(b.total) });
 
       return { ok: true, facturaId };
-    }, { readCommitted: true });
+    });
   } catch (err) {
+    const fiscal = resultadoErrorFiscal(err);
+    if (fiscal) return fiscal;
     if (esConflictoConcurrencia(err)) return ERROR_CONCURRENCIA;
     if (usaFact4(datos) && esEsquemaPendiente(err)) return { ok: false, error: MENSAJE_FALTA_MIGRACION_FACT4, status: 503 };
     throw err;
@@ -1451,13 +1536,14 @@ export async function actualizarFacturaBorrador(
   datos: DatosFactura,
 ): Promise<ResultadoFactura> {
   if (datos.lineas == null && !tratamientosIvaValidos(datos.planes)) return ERROR_TRATAMIENTO_IVA_REQUERIDO;
+  if (new Set(datos.planes.map(p => p.planId)).size !== datos.planes.length) return { ok: false, error: "Hay viajes repetidos en la selección.", status: 400 };
   // HOTFIX PRE-MERGE PR #113 (Hallazgo 1) — igual que en crearFactura:
   // nunca silenciado.
   await asegurarSchemaClientes();
   await asegurarVinculosTmsClientes(actor.empresaId);
   try {
-    return await tx(async (conn) => {
-      const entidades = await alcanceGestion(conn, actor);
+    return await conEscrituraFiscalFactura(actor, datos.planes.map(p => p.planId), facturaId, async (conn, fiscal) => {
+      const entidades = fiscal.entidades;
       const destino = await entidadSolicitada(conn, actor.empresaId, datos);
       if (destino == null || !entidades.includes(destino)) return ERROR_FISCAL;
       const [facturaRows] = await conn.query<RowDataPacket[]>(
@@ -1485,6 +1571,7 @@ export async function actualizarFacturaBorrador(
       if (!cliente) return { ok: false, error: "Cliente no encontrado.", status: 404 };
       if (cliente.tmsClienteId == null) return { ok: false, error: MENSAJE_CLIENTE_SIN_TMS, status: 409 };
 
+      if (!viajesCoinciden(fiscal, datos.planes.map(p => p.planId), destino, cliente.tmsClienteId)) return ERROR_FISCAL;
       const validacion = await validarPlanesParaFactura(lectorTx(conn), actor.empresaId, cliente.tmsClienteId, datos.planes, facturaId, true);
       if (!validacion.ok) return validacion;
 
@@ -1581,8 +1668,10 @@ export async function actualizarFacturaBorrador(
         { facturaId, numero: datos.numeroFactura ?? (factura.numero_factura != null ? String(factura.numero_factura) : null), entidadId: ctx && ctx.ok ? ctx.entidadId : ctxAntes.entidadId, monto: dos(b.total), cambios });
 
       return { ok: true, facturaId };
-    }, { readCommitted: true });
+    });
   } catch (err) {
+    const fiscal = resultadoErrorFiscal(err);
+    if (fiscal) return fiscal;
     if (esConflictoConcurrencia(err)) return ERROR_CONCURRENCIA;
     if (usaFact4(datos) && esEsquemaPendiente(err)) return { ok: false, error: MENSAJE_FALTA_MIGRACION_FACT4, status: 503 };
     throw err;
@@ -1596,8 +1685,9 @@ export async function emitirFactura(
   facturaId: number,
   input: EmitirInput = {},
 ): Promise<ResultadoSimple> {
-  return tx(async (conn) => {
-    const entidades = await alcanceGestion(conn, actor);
+  try {
+  return await conEscrituraFiscalFactura(actor, [], facturaId, async (conn, fiscal) => {
+    const entidades = fiscal.entidades;
     if (!entidades.length) return ERROR_FISCAL;
     const [facturaRows] = await conn.query<RowDataPacket[]>(
       `SELECT id, estado_admin, numero_factura, DATE_FORMAT(fecha_emision, '%Y-%m-%d') AS fecha_emision, monto_total, moneda
@@ -1670,6 +1760,12 @@ export async function emitirFactura(
 
     return { ok: true };
   });
+  } catch (err) {
+    const fiscal = resultadoErrorFiscal(err);
+    if (fiscal) return fiscal;
+    if (esConflictoConcurrencia(err)) return ERROR_CONCURRENCIA;
+    throw err;
+  }
 }
 
 const ERROR_CONCURRENCIA_ANULAR: { ok: false; error: string; status: number } = {
@@ -1688,14 +1784,16 @@ export async function anularFactura(actor: ActorFacturacion, facturaId: number, 
   try {
     return await anularFacturaTx(actor, facturaId, motivo?.replace(/\s+/g, " ").trim().slice(0, 500) || null);
   } catch (err) {
+    const fiscal = resultadoErrorFiscal(err);
+    if (fiscal) return fiscal;
     if (esConflictoConcurrencia(err)) return ERROR_CONCURRENCIA_ANULAR;
     throw err;
   }
 }
 
 async function anularFacturaTx(actor: ActorFacturacion, facturaId: number, motivo: string | null): Promise<ResultadoSimple> {
-  return tx(async (conn) => {
-    const entidades = await alcanceGestion(conn, actor);
+  return conEscrituraFiscalFactura(actor, [], facturaId, async (conn, fiscal) => {
+    const entidades = fiscal.entidades;
     if (!entidades.length) return ERROR_FISCAL;
     const [facturaRows] = await conn.query<RowDataPacket[]>(
       `SELECT id, estado_admin, numero_factura, monto_total FROM fact_facturas WHERE id = ? AND empresa_id = ? AND entidad_id IN (${entidades.map(() => "?").join(",")}) LIMIT 1 FOR UPDATE`,
@@ -1777,7 +1875,7 @@ async function anularFacturaTx(actor: ActorFacturacion, facturaId: number, motiv
       });
 
     return { ok: true };
-  }, { readCommitted: true });
+  });
 }
 
 export type PagoInput = { fechaPago: string; monto: number; referencia?: string | null; medioPago?: string | null; observaciones?: string | null };

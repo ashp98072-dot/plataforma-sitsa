@@ -13,6 +13,7 @@ import { conConsultaFiscalB1 } from "@/lib/contabilidad/autorizacion-fiscal-b1";
 import { listarFacturas } from "./facturas";
 import { exigirAccesoTx } from "./anticipos-lab";
 import { query } from "@/lib/db";
+import { instalarDependenciasFiscales } from "./fixture-fiscal-db";
 
 const port = Number(process.env.LIQ_TEST_DB_PORT ?? 0);
 const database = `fact_fiscal_${randomUUID().replaceAll("-", "")}`;
@@ -44,7 +45,7 @@ describe.skipIf(!port)("lectura fiscal de factura en MariaDB local", { timeout: 
       INSERT INTO cont_entidades VALUES(1,7,1),(2,7,1),(3,8,1);
       INSERT INTO clientes VALUES(31,7,'Sintético'),(32,8,'Ajeno');
       INSERT INTO fact_facturas(id,empresa_id,entidad_id,cliente_id,numero_factura) VALUES(11,7,1,31,'A'),(12,7,2,31,'B'),(13,8,3,32,'C'),(14,7,NULL,31,'D'),(15,7,1,32,'CLIENTE-AJENO');`);
-    for (const f of ["migrate-2026-12-fiscal-fuente-preparada", "migrate-2026-12-fiscal-version-asignacion", "migrate-2026-12-fiscal-permisos-b1"]) await admin.query(readFileSync(`sql/${f}.sql`, "utf8"));
+    await instalarDependenciasFiscales(async archivo => { await admin.query(readFileSync(archivo, "utf8")); });
     await admin.query("INSERT INTO cont_fiscal_asignaciones(empresa_id,entidad_id,usuario_id,vigente,actualizado_por,puede_consultar) VALUES(7,1,3,1,4,1)");
     holder.pool = mysql.createPool({ host: "127.0.0.1", port, user: "root", password: "", database, connectionLimit: 5 });
   });
