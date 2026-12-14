@@ -53,15 +53,30 @@ describe.skipIf(!habilitado)("B1: conflictos de concurrencia vs. denegación rea
     } finally { dueño.release(); espera.release(); }
   });
 
-  it("deadlock real: la víctima recibe el error de concurrencia, jamás una denegación; la otra sesión sigue autorizada", async () => {
+  it("orden de bloqueo fijo: el ciclo que antes producía el deadlock (entidad → asignación frente a B1) YA NO existe; B espera y termina autorizado", async () => {
+    for (let ronda = 0; ronda < 15; ronda++) {
+      const a = await pool.getConnection(), b = await pool.getConnection();
+      try {
+        await a.beginTransaction(); await b.beginTransaction();
+        await a.query("SELECT 1 FROM cont_entidades WHERE empresa_id=7 AND id=1 FOR UPDATE");                // A: entidad (mismo orden que B1)
+        const pb = autorizarFiscalB1Tx(b, S).then(r => r, e => e);                                              // B1: espera en la entidad
+        await new Promise(r => setTimeout(r, 150));
+        await a.query("SELECT 1 FROM cont_fiscal_asignaciones WHERE empresa_id=7 AND usuario_id=3 FOR UPDATE"); // A: asignación, después de la entidad ⇒ sin ciclo
+        await a.commit();
+        expect(await pb, `ronda ${ronda}`).toMatchObject({ permitido: true });
+      } finally { await a.rollback().catch(() => undefined); await b.rollback().catch(() => undefined); a.release(); b.release(); }
+    }
+  });
+
+  it("deadlock real (ciclo ajeno a B1): la víctima recibe el error de concurrencia, jamás una denegación; la otra sesión sigue autorizada", async () => {
     for (let ronda = 0; ronda < 15; ronda++) {
       const a = await pool.getConnection(), b = await pool.getConnection();
       try {
         await a.beginTransaction(); await b.beginTransaction();
         await a.query("SELECT 1 FROM cont_entidades WHERE empresa_id=7 AND id=1 FOR UPDATE");          // A: entidad
-        const pb = autorizarFiscalB1Tx(b, S).then(r => r, e => e);                                          // B: toma la asignación y espera la entidad
+        const pb = autorizarFiscalB1Tx(b, S).then(r => r, e => e);                                          // B1: toma usuarios/usuario_empresa y espera la entidad
         await new Promise(r => setTimeout(r, 150));
-        const pa = a.query("SELECT 1 FROM cont_fiscal_asignaciones WHERE empresa_id=7 AND usuario_id=3 FOR UPDATE").then(() => "ok", (e: unknown) => e);   // A: asignación ⇒ ciclo
+        const pa = a.query("SELECT 1 FROM usuarios WHERE id=3 FOR UPDATE").then(() => "ok", (e: unknown) => e);   // A pide lo que B1 ya tiene ⇒ ciclo
         const [rb, ra] = await Promise.all([pb, pa]);
         const bDenegada = typeof rb === "object" && rb !== null && "permitido" in rb && (rb as { permitido: boolean }).permitido === false;
         expect(bDenegada, `ronda ${ronda}: una víctima de deadlock no puede devolverse como denegación`).toBe(false);

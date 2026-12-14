@@ -23,13 +23,23 @@ export async function autorizarFiscalB1Tx(conn: PoolConnection, solicitud: Solic
     return { permitido: false, motivo: "SIN_AUTORIZACION_FISCAL" };
   }
   try {
+    // ORDEN DE BLOQUEO FIJO, una sentencia por tabla: usuarios → usuario_empresa → cont_entidades (por id) → cont_fiscal_asignaciones (por entidad).
+    // Un único SELECT … JOIN … FOR UPDATE dejaba el orden de los bloqueos al optimizador: dos sesiones podían recorrer el JOIN en sentido contrario
+    // (asignaciones→entidades frente a entidades→asignaciones) y provocar un deadlock real de InnoDB (visto en MariaDB 11.8.9).
+    const [us] = await conn.query<RowDataPacket[]>("SELECT id FROM usuarios WHERE id=? AND activo=1 FOR UPDATE", [usuarioId]);
+    if (us.length === 0) return { permitido: false, motivo: entidadId == null ? "SIN_AUTORIZACION_FISCAL" : "SIN_AUTORIZACION_ENTIDAD" };
+    const [ue] = await conn.query<RowDataPacket[]>("SELECT usuario_id FROM usuario_empresa WHERE empresa_id=? AND usuario_id=? FOR UPDATE", [empresaId, usuarioId]);
+    if (ue.length === 0) return { permitido: false, motivo: entidadId == null ? "SIN_AUTORIZACION_FISCAL" : "SIN_AUTORIZACION_ENTIDAD" };
+    const filtro = `empresa_id=? AND usuario_id=? AND vigente=1 AND ${columna[accion]}=1${entidadId == null ? "" : " AND entidad_id=?"}`;
     const params = entidadId == null ? [empresaId, usuarioId] : [empresaId, usuarioId, entidadId];
-    const [rows] = await conn.query<RowDataPacket[]>(`SELECT x.entidad_id FROM cont_fiscal_asignaciones x
-      JOIN usuarios u ON u.id=x.usuario_id AND u.activo=1
-      JOIN usuario_empresa ue ON ue.empresa_id=x.empresa_id AND ue.usuario_id=x.usuario_id
-      JOIN cont_entidades e ON e.empresa_id=x.empresa_id AND e.id=x.entidad_id AND e.activa=1
-      WHERE x.empresa_id=? AND x.usuario_id=? AND x.vigente=1 AND x.${columna[accion]}=1${entidadId == null ? "" : " AND x.entidad_id=?"}
-      ORDER BY x.entidad_id FOR UPDATE`, params);
+    const [cand] = await conn.query<RowDataPacket[]>(`SELECT DISTINCT entidad_id FROM cont_fiscal_asignaciones WHERE ${filtro} ORDER BY entidad_id`, params);
+    const candidatas = cand.map(r => Number(r.entidad_id)).filter(idValido);
+    if (candidatas.length === 0) return { permitido: false, motivo: entidadId == null ? "SIN_AUTORIZACION_FISCAL" : "SIN_AUTORIZACION_ENTIDAD" };
+    const [ents] = await conn.query<RowDataPacket[]>("SELECT id FROM cont_entidades WHERE empresa_id=? AND activa=1 AND id IN (?) ORDER BY id FOR UPDATE", [empresaId, candidatas]);
+    const activas = ents.map(r => Number(r.id)).filter(idValido);
+    if (activas.length === 0) return { permitido: false, motivo: entidadId == null ? "SIN_AUTORIZACION_FISCAL" : "SIN_AUTORIZACION_ENTIDAD" };
+    // Relectura con bloqueo: la concesión queda bloqueada hasta el final y la revocación concurrente se serializa contra este mismo registro.
+    const [rows] = await conn.query<RowDataPacket[]>(`SELECT entidad_id FROM cont_fiscal_asignaciones WHERE ${filtro} AND entidad_id IN (?) ORDER BY entidad_id FOR UPDATE`, [...params, activas]);
     const entidadIds = [...new Set(rows.map(r => Number(r.entidad_id)).filter(id => idValido(id) && (entidadId == null || id === entidadId)))];
     if (entidadIds.length === 0) return { permitido: false, motivo: entidadId == null ? "SIN_AUTORIZACION_FISCAL" : "SIN_AUTORIZACION_ENTIDAD" };
     return { permitido: true, entidadIds };
