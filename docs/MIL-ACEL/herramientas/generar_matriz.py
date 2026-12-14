@@ -496,6 +496,39 @@ CAMBIOS += [
 ]
 
 
+# ── MIL-ACEL-08 (2026-12-14): monedas, centros de costo, reportes fiscales por entidad, preparación de migración (todo en laboratorio) ──
+_A8 = {
+ "A03": (3, "Catálogo de monedas por entidad (decimales 0–4, funcional/operativa) implementado en laboratorio, 7 pruebas MariaDB. Falta decidir la moneda funcional por entidad y migrar datos reales", 1,
+         dict(arch="src/lib/contabilidad/monedas/monedas.ts;sql/lab-2026-12-monedas-migrate.sql;docs/MIL-ACEL/MIL-ACEL-08-02-CONTRATO-MULTIMONEDA.md", tablas="cont_monedas;cont_moneda_config", pruebas="monedas.db.test.ts")),
+ "A04": (3, "Tipos de cambio por fecha inmutables (versiones), con fuente obligatoria y política de fecha explícita (EXACTA|ANTERIOR+maxDias), sin inversión automática; solo tasas sintéticas en pruebas. Falta fuente oficial y cadencia", 2,
+         dict(arch="src/lib/contabilidad/monedas/monedas.ts;src/lib/contabilidad/monedas/aritmetica.ts", tablas="cont_tipos_cambio;cont_conversiones", pruebas="monedas.db.test.ts;aritmetica.test.ts")),
+ "B19": (3, "Conversión trazable con redondeo validado (aritmética BigInt) y cálculo de diferencia cambiaria con regla explícita; NO contabiliza ni convierte solo. Falta integrar con CxC/CxP (contrato publicado, escritores de Codex) y aprobar política", 5,
+         dict(arch="src/lib/contabilidad/monedas/monedas.ts;docs/MIL-ACEL/MIL-ACEL-08-02-CONTRATO-MULTIMONEDA.md", tablas="cont_conversiones;cont_dif_cambio_reglas", pruebas="monedas.db.test.ts;aritmetica.test.ts")),
+ "A06": (3, "Centros de costo contables en laboratorio: catálogo jerárquico (6 niveles), activo/inactivo, distribuciones al 100 % exacto, asignación a líneas, aislamiento por entidad; 10 pruebas MariaDB. Sin modificar RRHH. Falta política (cuentas a distribuir, reasignación en períodos cerrados)", 3,
+         dict(arch="src/lib/contabilidad/centros-costo/centros.ts;sql/lab-2026-12-centros-costo-migrate.sql", tablas="cont_centros_costo;cont_cc_distribuciones;cont_cc_distribucion_lineas;cont_cc_asignaciones", pruebas="centros.db.test.ts")),
+ "N06": (3, "Reporte por centro con acumulación jerárquica, «sin asignar» y conciliación exacta con el Estado de Resultados (laboratorio). Falta ruta HTTP/UI y política", 3,
+         dict(arch="src/lib/contabilidad/centros-costo/centros.ts", pruebas="centros.db.test.ts")),
+ "O01": (3, "Libro de ventas por ENTIDAD fiscal con autorización B1 (los sin entidad se cuentan aparte), CSV, resumen de IVA, retenciones y conciliación documento↔partida; formato interno, NO ASISTE LIBROS ni homologado. Falta especificación oficial", 5,
+         dict(arch="src/lib/contabilidad/libros-fiscales.ts;src/lib/contabilidad/reportes-fiscales.ts", api="contabilidad/reportes-fiscales/ventas", pruebas="reportes-fiscales.db.test.ts;libros-fiscales.db.test.ts")),
+ "O02": (3, "Libro de compras por entidad con autorización B1 y resumen de IVA (débito − crédito − retenciones); formato interno, NO ASISTE LIBROS. Falta especificación oficial", 5,
+         dict(arch="src/lib/contabilidad/libros-fiscales.ts;src/lib/contabilidad/reportes-fiscales.ts", api="contabilidad/reportes-fiscales/compras", pruebas="reportes-fiscales.db.test.ts;libros-fiscales.db.test.ts")),
+ "S02": (3, "Extractor/importador sobre formatos SINTÉTICOS: inventario, mapeo, previsualización, duplicados, rechazos, importación idempotente, conciliación y reversión controlada (9 pruebas MariaDB). NO conoce formatos reales de Milenium; ejecución real pendiente de autorización", 5,
+         dict(arch="src/lib/contabilidad/migracion/importador.ts;src/lib/contabilidad/migracion/csv.ts;sql/lab-2026-12-migracion-migrate.sql;docs/MIL-ACEL/MIL-ACEL-08-03-PREPARACION-MIGRACION.md", tablas="cont_mig_lotes;cont_mig_registros", pruebas="importador.db.test.ts")),
+}
+for _f in FILAS:
+    if _f["id"] in _A8:
+        c, pend, esf, extra = _A8[_f["id"]]
+        _f["clase"], _f["pend"], _f["esf"] = c, pend, esf
+        _f.update(extra)
+CAMBIOS += [
+  ("2026-12-14", "A03,A04,B19", "MIL-ACEL-08 §6: infraestructura multimoneda de laboratorio (catálogo, tipos de cambio inmutables, conversión trazable, regla de diferencia cambiaria); sin conversión automática; contrato para CxC/CxP"),
+  ("2026-12-14", "A06,N06", "MIL-ACEL-08 §5: centros de costo contables (catálogo, jerarquía, distribuciones, asignación, reporte conciliado con el Estado de Resultados); 10 pruebas MariaDB"),
+  ("2026-12-14", "O01,O02", "MIL-ACEL-08 §7: reportes fiscales por entidad (ventas, compras, IVA, retenciones, conciliación documento↔partida) con autorización B1; NO ASISTE LIBROS"),
+  ("2026-12-14", "S02,B21", "MIL-ACEL-08 §8: importador sintético con previsualización, conciliación y reversión; sin formatos reales de Milenium"),
+  ("2026-12-14", "B18", "MIL-ACEL-08 §1: B1 toma bloqueos en orden fijo (corrige el deadlock real que producía el 403 intermitente en J/L)"),
+]
+
+
 def _verificar_rutas():
     faltan = []
     for f in FILAS:
