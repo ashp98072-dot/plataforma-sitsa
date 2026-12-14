@@ -1,9 +1,10 @@
 // MIL-ACEL-07 (F7) — recorrido con Playwright + Chrome real desde la INTERFAZ: reporte aprobado → borrador de factura → Facturación. Datos SINTÉTICOS; proveedor fiscal sintético de laboratorio.
 // Se ejecuta DESPUÉS de capturas-f6 (deja el reporte APROBADO) con el mismo laboratorio:  node capturas-f7.mjs [--salida=docs/MIL-ACEL/evidencia-f7]   (ver recorrido-f7.sh)
 import { createRequire } from "node:module";
+import { conexionCli } from "./lib/cli.mjs";
 import { execFileSync } from "node:child_process";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
-const require = createRequire("/opt/npm-tools/node_modules/");
+const require = createRequire(process.env.PW_NODE_MODULES || "/opt/npm-tools/node_modules/");
 const { chromium } = require("playwright");
 const arg = Object.fromEntries(process.argv.slice(2).filter((a) => a.startsWith("--")).map((a) => a.slice(2).split("=")));
 const OUT = arg.salida || "docs/MIL-ACEL/evidencia-f7";
@@ -14,7 +15,7 @@ const slug = lab.empresas.e1;
 const SOCK = process.env.REP_DB_SOCKET || "/tmp/mdb.sock";
 const resultados = [];
 const marca = (id, ok, detalle = "") => { resultados.push({ id, ok, detalle }); console.log(`${ok ? "OK   " : "FALLA"} ${id} ${detalle}`); };
-const mdb = (q, input) => execFileSync("mariadb", ["--no-defaults", "-S", SOCK, "-uroot", "-N", "-B", lab.env.DB_NAME, ...(q ? ["-e", q] : [])], { encoding: "utf8", input }).trim();
+const mdb = (q, input) => execFileSync("mariadb", [...conexionCli(), "-uroot", "-N", "-B", lab.env.DB_NAME, ...(q ? ["-e", q] : [])], { encoding: "utf8", input }).trim();
 const sql = (q) => mdb(q);
 const hasta = async (fn, ms = 30000) => { const t = Date.now(); while (Date.now() - t < ms) { if (await fn()) return true; await new Promise((x) => setTimeout(x, 400)); } return false; };
 async function api(fn) { let r; for (let i = 0; i < 4; i++) { r = await fn(); if (r.status() !== 500) return r; await new Promise((x) => setTimeout(x, 2500)); } return r; }
@@ -35,7 +36,7 @@ sql(`INSERT INTO tms_cliente_entidad_fiscal(empresa_id,cliente_id,entidad_id,vig
 sql(`INSERT IGNORE INTO cont_fiscal_estado_reportes(empresa_id,estado,version,actualizado_por) VALUES (${e1},'HABILITADO',1,${adminId})`);
 sql(`UPDATE tms_planes_viaje SET entidad_fiscal_id=${entA} WHERE id IN (SELECT plan_id FROM rep_reporte_lineas WHERE reporte_id=${id} AND vigente=1)`);
 
-const browser = await chromium.launch({ executablePath: "/usr/bin/google-chrome", args: ["--no-sandbox"] });
+const browser = await chromium.launch({ executablePath: process.env.CHROME_BIN || "/usr/bin/google-chrome", args: ["--no-sandbox"] });
 async function sesion(u) {
   const ctx = await browser.newContext({ viewport: { width: 1440, height: 900 } });
   const r = await ctx.request.post(`${BASE}/api/auth/login`, { data: { username: u.username, password: u.password } });
@@ -128,6 +129,72 @@ await fz.getByRole("button", { name: "Confirmar anulación" }).click();
 marca("F13", await hasta(async () => sql(`SELECT estado_admin FROM fact_facturas WHERE id=${fid2}`) === "Anulada") && sql(`SELECT COUNT(*) FROM rep_linea_facturas WHERE factura_id=${fid2} AND vigente=1`) === "0", "desde la pantalla: Emitida → Anulada, el reporte queda libre (vínculos cerrados)");
 await fz.screenshot({ path: `${OUT}/09-facturacion-anulada.png`, fullPage: true });
 await fz.close();
+
+// 7) Anulación de factura CERTIFICADA (documento fiscal SIMULADO sembrado en el laboratorio): la anulación interna se rechaza; la solicitud fiscal simulada la completa; una respuesta incierta deja la factura pendiente.
+const yaFel = sql("SELECT COUNT(*) FROM information_schema.tables WHERE table_schema=DATABASE() AND table_name='fel_documentos'") === "1";
+if (!yaFel) mdb(null, readFileSync("sql/migrate-2026-10-fel-2a-modelo.sql"));
+sql(`INSERT IGNORE INTO fel_emisores(empresa_id,entidad_id,modo) VALUES (${e1},${entA},'TEST')`);
+const emisor = Number(sql(`SELECT id FROM fel_emisores WHERE empresa_id=${e1} AND entidad_id=${entA}`));
+sql(`INSERT IGNORE INTO fel_emisor_ambientes(empresa_id,emisor_id,ambiente,proveedor,nit_emisor,nombre_fiscal) VALUES (${e1},${emisor},'TEST','MOCK','NIT-PRUEBA','Emisor de prueba')`);
+let secuenciaFel = 0;
+function sembrarCertificada(facturaId, ref) {
+  secuenciaFel++;
+  sql(`INSERT INTO fel_documentos(empresa_id,factura_id,emisor_id,entidad_id,ambiente,proveedor,tipo_documento,estado,referencia_emisor,huella_dto,dto_json,autorizacion,serie,numero,fecha_certificacion,creado_por)
+       VALUES (${e1},${facturaId},${emisor},${entA},'TEST','MOCK','FACTURA','CERTIFICADO','${ref}','${"a".repeat(63)}${secuenciaFel}','{}','MOCK-LAB-${secuenciaFel}','MOCK','${secuenciaFel}0001',NOW(),${adminId})`);
+}
+async function nuevoBorrador() {
+  const p2 = await abrir(prep);
+  await p2.getByTestId("factura-generar").waitFor({ timeout: 30000 });
+  await p2.getByTestId("factura-generar").click();
+  const ok = await hasta(async () => nFact() === 1);
+  await p2.close();
+  return ok ? Number(sql("SELECT id FROM fact_facturas ORDER BY id DESC LIMIT 1")) : 0;
+}
+// 7a) certificada y anulable por la vía fiscal
+const fidA = await nuevoBorrador();
+sembrarCertificada(fidA, "11111111-1111-4111-8111-111111111111");
+const fa = await prep.newPage();
+async function filaEstado(pagina, estado) {
+  for (let i = 0; i < 3; i++) { await pagina.goto(`${BASE}/e/${slug}/facturacion`, { waitUntil: "networkidle" }); if (await pagina.locator("tbody tr", { hasText: estado }).first().isVisible().catch(() => false)) break; await new Promise((x) => setTimeout(x, 3000)); }
+  await pagina.locator("tbody tr", { hasText: estado }).filter({ hasText: /2,480\.50/ }).first().getByRole("button", { name: "Ver detalle" }).click();
+}
+async function emitirEn(pagina, facturaId, numero) {
+  await filaEstado(pagina, "Borrador");
+  await pagina.getByRole("button", { name: "Emitir factura" }).click();
+  await pagina.getByPlaceholder("Requerido").fill(numero);
+  await pagina.locator('input[type="date"]').last().fill("2026-12-14");
+  await pagina.getByRole("button", { name: "Confirmar emisión" }).click();
+  return hasta(async () => sql(`SELECT estado_admin FROM fact_facturas WHERE id=${facturaId}`) === "Emitida");
+}
+marca("F14", fidA > 0 && await emitirEn(fa, fidA, "A-0002"), "factura con documento fiscal simulado CERTIFICADO: se emite desde la pantalla");
+await filaEstado(fa, "Emitida");
+await fa.getByRole("button", { name: "Anular factura" }).first().click();
+await fa.getByLabel(/Motivo de la anula/).fill("Error en el documento original");
+await fa.getByRole("button", { name: "Confirmar anulación" }).click();
+await fa.getByTestId("anulacion-fiscal-solicitar").waitFor({ timeout: 30000 });
+marca("F15", sql(`SELECT estado_admin FROM fact_facturas WHERE id=${fidA}`) === "Emitida" && /ANULACION_FISCAL_REQUERIDA/.test(await fa.getByTestId("anular-error").innerText()), "anulación interna de una factura certificada: rechazada; la pantalla ofrece solicitar la anulación fiscal");
+await fa.screenshot({ path: `${OUT}/10-anulacion-certificada-requerida.png`, fullPage: true });
+await fa.getByTestId("anulacion-fiscal-solicitar").click();
+marca("F16", await hasta(async () => sql(`SELECT estado_admin FROM fact_facturas WHERE id=${fidA}`) === "Anulada") && sql(`SELECT COUNT(*) FROM fel_intentos WHERE tipo='ANULAR'`) === "1", "solicitud fiscal simulada confirmada: la factura queda Anulada (una sola solicitud externa)");
+await fa.screenshot({ path: `${OUT}/11-anulacion-certificada-completada.png`, fullPage: true });
+// 7b) respuesta fiscal incierta: queda pendiente y NO se anula ni se reenvía
+const fidB = await nuevoBorrador();
+sembrarCertificada(fidB, "99999999-9999-4999-8999-999999999999");
+marca("F17", fidB > 0 && fidB !== fidA && await emitirEn(fa, fidB, "A-0003"), "segunda factura certificada se emite desde la pantalla");
+await filaEstado(fa, "Emitida");
+await fa.getByRole("button", { name: "Anular factura" }).first().click();
+await fa.getByLabel(/Motivo de la anula/).fill("Anulación con respuesta incierta");
+await fa.getByRole("button", { name: "Confirmar anulación" }).click();
+await fa.getByTestId("anulacion-fiscal-solicitar").waitFor({ timeout: 30000 });
+await fa.getByTestId("anulacion-fiscal-solicitar").click();
+await fa.getByTestId("anulacion-fiscal-pendiente").waitFor({ timeout: 30000 });
+const intentosTrasPrimera = sql(`SELECT COUNT(*) FROM fel_intentos WHERE tipo='ANULAR'`);
+marca("F18", sql(`SELECT estado_admin FROM fact_facturas WHERE id=${fidB}`) === "Emitida" && sql(`SELECT estado FROM fel_documentos WHERE factura_id=${fidB}`) === "CERTIFICADO", "respuesta fiscal incierta: la factura sigue Emitida y el documento CERTIFICADO (pendiente de confirmación, sin anular)");
+await fa.screenshot({ path: `${OUT}/12-anulacion-certificada-incierta.png`, fullPage: true });
+await fa.getByTestId("anulacion-fiscal-solicitar").click();
+await new Promise((x) => setTimeout(x, 2500));
+marca("F19", sql(`SELECT COUNT(*) FROM fel_intentos WHERE tipo='ANULAR'`) === intentosTrasPrimera && sql(`SELECT estado_admin FROM fact_facturas WHERE id=${fidB}`) === "Emitida", "reintentar la solicitud incierta no reenvía la anulación ni la completa");
+await fa.close();
 
 // (El bloqueo por IVA sin definir se acredita en desde-reporte.db.test.ts y http-factura.test.ts: el tratamiento de IVA forma parte de la huella aprobada y no puede cambiarse después de aprobar.)
 

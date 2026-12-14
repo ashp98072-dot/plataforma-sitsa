@@ -7,6 +7,7 @@
  */
 import type { RowDataPacket } from "mysql2/promise";
 import { query } from "@/lib/db";
+import { conAccionFiscalB1, AccesoFiscalB1 } from "@/lib/contabilidad/autorizacion-fiscal-b1";
 import { anularFactura, type ActorFacturacion, type ResultadoSimple } from "./facturas";
 
 /** Contrato estructural mínimo del servicio FEL (se INYECTA: Facturación no importa el módulo FEL; la guarda de arquitectura FEL-2A lo exige). */
@@ -23,10 +24,10 @@ export type ResultadoAnulacionCertificada =
 const rechazo = (error: string, status = 409): ResultadoAnulacionCertificada => ({ estado: "RECHAZADA", error, status });
 
 async function leer(empresaId: number, facturaId: number) {
-  const [f] = await query<RowDataPacket[]>("SELECT estado_admin FROM fact_facturas WHERE empresa_id=? AND id=?", [empresaId, facturaId]);
+  const [f] = await query<RowDataPacket[]>("SELECT estado_admin, entidad_id FROM fact_facturas WHERE empresa_id=? AND id=?", [empresaId, facturaId]);
   if (!f) return null;
   const [d] = await query<RowDataPacket[]>("SELECT id, estado FROM fel_documentos WHERE empresa_id=? AND factura_id=? AND tipo_documento='FACTURA' ORDER BY id DESC LIMIT 1", [empresaId, facturaId]);
-  return { estadoAdmin: String(f.estado_admin), docId: d ? Number(d.id) : null, docEstado: d ? String(d.estado) : null };
+  return { estadoAdmin: String(f.estado_admin), entidadId: f.entidad_id == null ? null : Number(f.entidad_id), docId: d ? Number(d.id) : null, docEstado: d ? String(d.estado) : null };
 }
 
 /** Cierra localmente una factura cuya anulación fiscal YA está confirmada. Idempotente: si ya estaba anulada devuelve COMPLETADA sin repetir nada. */
@@ -45,6 +46,10 @@ export async function solicitarAnulacionFactura(actor: ActorFacturacion, factura
   if (est.estadoAdmin === "Anulada") return { estado: "COMPLETADA", reanudada: true };
   if (est.docId === null || !["CERTIFICADO", "ANULADO"].includes(est.docEstado ?? "")) return rechazo("La factura no está certificada: usa la anulación normal.", 409);
   if (est.docEstado === "ANULADO") return completar(actor, facturaId, m, true);
+  // La anulación fiscal es IRREVERSIBLE: se verifica la autorización fiscal vigente (gestión de la entidad de la factura) ANTES de la llamada externa, en una transacción corta que no queda abierta durante ella.
+  if (est.entidadId == null) return rechazo("Sin autorización fiscal para la entidad.", 403);
+  try { await conAccionFiscalB1({ usuarioId: actor.usuarioId, empresaId: actor.empresaId, entidadId: est.entidadId, accion: "gestion" }, async () => undefined); }
+  catch (e) { if (e instanceof AccesoFiscalB1) return rechazo("Sin autorización fiscal para la entidad.", 403); throw e; }
   try {
     // Llamada externa SIN transacciones ni bloqueos de Facturación abiertos; la clave determinista hace idempotentes los reintentos.
     const r = await fel.anularDocumento({ empresaId: actor.empresaId, usuarioId: actor.usuarioId, usuario: actor.usuario }, { documentoId: est.docId, motivo: m, claveSolicitud: `anulacion-factura-${facturaId}` });

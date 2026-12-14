@@ -175,6 +175,7 @@ try {
     DB_HOST: "127.0.0.1", DB_PORT: String(puertoApp), DB_NAME: amb.db, DB_USER: dbUser, DB_PASSWORD: dbPass,
     AUTH_SECRET: authSecret,
     REP_SEM_LABORATORIO: "SI",
+    FEL_ANULACION_SIMULADA: "LABORATORIO",   // MIL-ACEL-08: servicio de anulación fiscal SIMULADO, solo en este entorno aislado (nunca en producción)
     REP_SEM_LAB_TOKEN: amb.token,
     // formato usuario:empresa:entidades(|):permiso:fiscal[:L][:T1|2|3][:A][:E][:P][:W][:R][:V][:N][:J][:C][:G]. G=generar borrador de factura (F7). W=enviar a revisión; R=revisar/devolver; V=aprobar; N=anular aprobados; J=autorizar ajustes; C=configurar política. E = exportar reportes; P = configurar plantillas de exportación. El admin gestiona LAB-A y LAB-B (no LAB-C); el segundo admin tiene permiso pero NO autorización fiscal.
     REP_SEM_LAB_AUTORIZADOS: `${admin}:${e1}:${entidad}|${entidad2}:1:1:T3:A:E:P:W:G,${sinFiscal}:${e1}:${entidad}:1:0,${lector}:${e1}:${entidad}|${entidad2}:1:1:L,${gestor}:${e1}:${entidad}|${entidad2}:1:1:T2,${consultor}:${e1}:${entidad}|${entidad2}:1:1:T1:E,${unaEntidad}:${e1}:${entidad}:1:1:T3:A,${aprobador}:${e1}:${entidad}|${entidad2}:1:1:T3:R:V:N:J,${revisor}:${e1}:${entidad}|${entidad2}:1:1:T3:R,${politica}:${e1}:${entidad}|${entidad2}:1:1:C`,

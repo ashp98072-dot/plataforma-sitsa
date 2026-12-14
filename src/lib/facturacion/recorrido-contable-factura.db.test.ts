@@ -267,4 +267,26 @@ describe.skipIf(!habilitado)("Facturación → motor contable → Mayor → esta
     expect(await conteo("cont_asientos", "numero=?", [`FE-${f.facturaId}`])).toBe(1);
     for (const x of res.slice(1)) expect(["CONTABILIZADA", "BLOQUEADA"].includes((x as { estado?: string }).estado ?? "") || x instanceof Error).toBe(true);
   });
+
+  it("13. revocación de permisos: sin autorización fiscal vigente NO se llama al certificador (la anulación fiscal es irreversible) ni se anula ni se revierte; al restituirla, el mismo flujo completa", async () => {
+    const f = await facturaEmitida("2026-12-18");
+    await contabilizar(f.facturaId);
+    const llamadas = () => mock.llamadas.anular;
+    const base = llamadas();
+    // usuario sin asignación fiscal
+    expect(await solicitarAnulacionFactura({ ...actor(), usuarioId: otroUsuario }, f.facturaId, "Intento sin autorización", fel())).toMatchObject({ estado: "RECHAZADA", status: 403 });
+    // autorización revocada a mitad de camino
+    await pool.query("UPDATE cont_fiscal_asignaciones SET vigente=0 WHERE empresa_id=? AND entidad_id=? AND usuario_id=?", [empresa, entidad, usuario]);
+    try {
+      expect(await solicitarAnulacionFactura(actor(), f.facturaId, "Intento con permiso revocado", fel())).toMatchObject({ estado: "RECHAZADA", status: 403 });
+      expect((await anularFactura(actor(), f.facturaId, "Directa con permiso revocado")).ok).toBe(false);
+    } finally {
+      await pool.query("UPDATE cont_fiscal_asignaciones SET vigente=1 WHERE empresa_id=? AND entidad_id=? AND usuario_id=?", [empresa, entidad, usuario]);
+    }
+    expect(llamadas()).toBe(base);
+    expect(String((await q("SELECT estado_admin e FROM fact_facturas WHERE id=?", [f.facturaId]))[0].e)).toBe("Emitida");
+    expect(await conteo("cont_eventos", "tipo_evento='REVERSO' AND factura_id=?", [f.facturaId])).toBe(0);
+    expect(await solicitarAnulacionFactura(actor(), f.facturaId, "Anulación autorizada", fel())).toMatchObject({ estado: "COMPLETADA", contabilizacion: { estado: "REVERTIDA" } });
+    expect(llamadas()).toBe(base + 1);
+  });
 });

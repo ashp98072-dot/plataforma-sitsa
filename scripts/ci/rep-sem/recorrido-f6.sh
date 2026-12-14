@@ -3,7 +3,7 @@
 # Requiere: MariaDB local en REP_DB_SOCKET, Playwright en /opt/npm-tools y google-chrome. Nunca usa una base real.
 set -euo pipefail
 cd "$(dirname "$0")/../../.."
-export REP_ARNES_DESTRUCTIVO=SI REP_DB_SOCKET="${REP_DB_SOCKET:-/tmp/mdb.sock}"
+export REP_ARNES_DESTRUCTIVO=SI; [ -n "${REP_DB_PORT:-}" ] || export REP_DB_SOCKET="${REP_DB_SOCKET:-/tmp/mdb.sock}"
 LAB=/tmp/rep-lab; mkdir -p "$LAB"
 [ -f "$LAB/next.pid" ] && kill "$(cat "$LAB/next.pid")" 2>/dev/null || true
 pkill -f "next dev --webpack -p 3111" 2>/dev/null || true

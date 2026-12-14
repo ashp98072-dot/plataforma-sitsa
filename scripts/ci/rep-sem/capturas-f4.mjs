@@ -3,9 +3,10 @@
 //   2) con las variables del laboratorio: npx next dev --webpack -p 3111 -H 127.0.0.1
 //   3) node scripts/ci/rep-sem/capturas-f4.mjs [--salida=docs/reportes-semanales/evidencia-f4]
 import { createRequire } from "node:module";
+import { conexionCli } from "./lib/cli.mjs";
 import { execFileSync } from "node:child_process";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
-const require = createRequire("/opt/npm-tools/node_modules/");
+const require = createRequire(process.env.PW_NODE_MODULES || "/opt/npm-tools/node_modules/");
 const { chromium } = require("playwright");
 const arg = Object.fromEntries(process.argv.slice(2).filter((a) => a.startsWith("--")).map((a) => a.slice(2).split("=")));
 const OUT = arg.salida || "docs/reportes-semanales/evidencia-f4";
@@ -16,11 +17,11 @@ const slug = lab.empresas.e1;
 const API = `${BASE}/api/empresas/${slug}/reportes-semanales`;
 const resultados = [];
 const marca = (id, ok, detalle = "") => { resultados.push({ id, ok, detalle }); console.log(`${ok ? "OK   " : "FALLA"} ${id} ${detalle}`); };
-const sql = (q) => execFileSync("mariadb", ["--no-defaults", "-S", process.env.REP_DB_SOCKET || "/tmp/mdb.sock", "-uroot", "-N", "-B", lab.env.DB_NAME, "-e", q], { encoding: "utf8" }).trim();
+const sql = (q) => execFileSync("mariadb", [...conexionCli(), "-uroot", "-N", "-B", lab.env.DB_NAME, "-e", q], { encoding: "utf8" }).trim();
 const PROG = ["tms_planes_viaje", "tms_ruta_tarifas", "tms_cliente_rutas", "flota_viajes", "fact_facturas", "fact_factura_viajes"];
 const checksums = () => JSON.stringify(Object.fromEntries(PROG.map((t) => [t, sql(`CHECKSUM TABLE ${t}`).split("\t")[1]])));
 const antesProg = checksums();
-const browser = await chromium.launch({ executablePath: "/usr/bin/google-chrome", args: ["--no-sandbox"] });
+const browser = await chromium.launch({ executablePath: process.env.CHROME_BIN || "/usr/bin/google-chrome", args: ["--no-sandbox"] });
 async function sesion(u, vp = { width: 1440, height: 900 }) {
   const ctx = await browser.newContext({ viewport: vp });
   const r = await ctx.request.post(`${BASE}/api/auth/login`, { data: { username: u.username, password: u.password } });

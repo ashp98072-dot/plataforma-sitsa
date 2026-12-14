@@ -11,6 +11,13 @@ export async function register() {
     );
     verificarAuthSecretAlArrancar();
 
+    // ANULACIÓN FISCAL SIMULADA — SOLO entorno aislado de pruebas: nunca en producción (NODE_ENV=production la ignora) y solo con la bandera explícita. Sin ella la ruta responde 503.
+    if (process.env.NODE_ENV !== "production" && process.env.FEL_ANULACION_SIMULADA === "LABORATORIO") {
+      const { servicioAnulacionSimulado } = await import("./lib/fel/anulacion-laboratorio");
+      const { registrarServicioAnulacionFiscal } = await import("./lib/facturacion/servicio-anulacion-fiscal");
+      registrarServicioAnulacionFiscal(servicioAnulacionSimulado());
+    }
+
     // PRICESMART — arranque real del runtime de homologación. SOLO en un proceso que se declara sandbox y pide un modo distinto de DISABLED; en cualquier otro caso (producción, laboratorio, sin modo) no se importa
     // nada de PriceSmart. El arranque falla cerrado: si falta cualquier requisito deja las rutas en 503 DISABLED y el proceso sigue sirviendo el resto de la aplicación.
     const priceSmartMode = process.env.PRICESMART_RUNTIME_MODE;

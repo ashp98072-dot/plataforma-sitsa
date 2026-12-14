@@ -1,9 +1,10 @@
 // REP-SEM-08 (F6) — recorrido con Playwright + Chrome real: revisión, autorización y aprobación de reportes. Datos SINTÉTICOS; proveedor fiscal SINTÉTICO (el real sigue NO_INTEGRADO).
 // Reproducible con scripts/ci/rep-sem/recorrido-f6.sh.  node capturas-f6.mjs [--salida=docs/reportes-semanales/evidencia-f6]
 import { createRequire } from "node:module";
+import { conexionCli } from "./lib/cli.mjs";
 import { execFileSync } from "node:child_process";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
-const require = createRequire("/opt/npm-tools/node_modules/");
+const require = createRequire(process.env.PW_NODE_MODULES || "/opt/npm-tools/node_modules/");
 const { chromium } = require("playwright");
 const arg = Object.fromEntries(process.argv.slice(2).filter((a) => a.startsWith("--")).map((a) => a.slice(2).split("=")));
 const OUT = arg.salida || "docs/reportes-semanales/evidencia-f6";
@@ -14,12 +15,12 @@ const slug = lab.empresas.e1;
 const API = `${BASE}/api/empresas/${slug}/reportes-semanales`;
 const resultados = [];
 const marca = (id, ok, detalle = "") => { resultados.push({ id, ok, detalle }); console.log(`${ok ? "OK   " : "FALLA"} ${id} ${detalle}`); };
-const sql = (q) => execFileSync("mariadb", ["--no-defaults", "-S", process.env.REP_DB_SOCKET || "/tmp/mdb.sock", "-uroot", "-N", "-B", lab.env.DB_NAME, "-e", q], { encoding: "utf8" }).trim();
+const sql = (q) => execFileSync("mariadb", [...conexionCli(), "-uroot", "-N", "-B", lab.env.DB_NAME, "-e", q], { encoding: "utf8" }).trim();
 const sqlFalla = (q) => { try { sql(q); return null; } catch (e) { return String(e.stderr || e.message); } };
 const PROG = ["tms_planes_viaje", "tms_ruta_tarifas", "tms_cliente_rutas", "flota_viajes", "fact_facturas", "fact_factura_viajes"];
 const checksums = () => JSON.stringify(Object.fromEntries(PROG.map((t) => [t, sql(`CHECKSUM TABLE ${t}`).split("\t")[1]])));
 const antesProg = checksums();
-const browser = await chromium.launch({ executablePath: "/usr/bin/google-chrome", args: ["--no-sandbox"] });
+const browser = await chromium.launch({ executablePath: process.env.CHROME_BIN || "/usr/bin/google-chrome", args: ["--no-sandbox"] });
 async function sesion(u, vp = { width: 1440, height: 900 }) {
   const ctx = await browser.newContext({ viewport: vp });
   const r = await ctx.request.post(`${BASE}/api/auth/login`, { data: { username: u.username, password: u.password } });

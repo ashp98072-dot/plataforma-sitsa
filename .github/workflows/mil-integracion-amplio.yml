@@ -106,7 +106,7 @@ jobs:
         run: |
           mkdir -p artifacts/fiscal-fact
           npx vitest run src/lib/facturacion/fiscal-cierre.db.test.ts src/lib/facturacion/integracion-vigente.db.test.ts src/lib/facturacion/recorrido-contable-factura.db.test.ts src/lib/facturacion/desde-reporte.db.test.ts --no-file-parallelism --reporter=default --reporter=json --outputFile=artifacts/fiscal-fact/vigente.json
-          node -e "const r=require('./artifacts/fiscal-fact/vigente.json'); if(r.numFailedTests || r.numPendingTests || r.numPassedTests < 103) throw Error('Pruebas incompletas: '+JSON.stringify([r.numPassedTests,r.numFailedTests,r.numPendingTests]))"
+          node -e "const r=require('./artifacts/fiscal-fact/vigente.json'); if(r.numFailedTests || r.numPendingTests || r.numPassedTests < 104) throw Error('Pruebas incompletas: '+JSON.stringify([r.numPassedTests,r.numFailedTests,r.numPendingTests]))"
       - name: Concurrencia fiscal repetida (J/K) en MariaDB 11.8.9 — sin 403 espurios
         env:
           REP_ARNES_DESTRUCTIVO: 'SI'
@@ -186,4 +186,51 @@ jobs:
         with:
           name: contabilidad-cierre-navegador
           path: artifacts/contabilidad-cierre-navegador
+          if-no-files-found: warn
+
+  facturacion-f7-navegador:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    services:
+      mariadb:
+        image: mariadb:11.8.9
+        env:
+          MARIADB_ALLOW_EMPTY_ROOT_PASSWORD: '1'
+          MARIADB_ROOT_HOST: '%'
+        ports: ['3414:3306']
+        options: >-
+          --health-cmd="healthcheck.sh --connect --innodb_initialized"
+          --health-interval=5s --health-timeout=5s --health-retries=20
+    steps:
+      - uses: actions/checkout@v4.2.2
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4.4.0
+        with:
+          node-version: '22'
+          cache: npm
+      - run: npm ci --no-audit --no-fund
+      - name: Cliente mariadb y Playwright fuera del repositorio
+        run: |
+          sudo apt-get update -qq && sudo apt-get install -y -qq mariadb-client
+          mkdir -p "$RUNNER_TEMP/pw" && cd "$RUNNER_TEMP/pw"
+          npm init -y >/dev/null && npm install --no-audit --no-fund --ignore-scripts playwright
+      - name: Recorrido de navegador F6→F7→Facturación→anulación fiscal simulada (base desechable, MariaDB 11.8.9)
+        env:
+          REP_ARNES_DESTRUCTIVO: 'SI'
+          REP_DB_HOST: '127.0.0.1'
+          REP_DB_PORT: '3414'
+          REP_LAB_DB_PUERTO: '3414'
+          REP_LAB_SIN_TLS: 'SI'
+          CHROME_BIN: /usr/bin/google-chrome
+        run: |
+          export PW_NODE_MODULES="$RUNNER_TEMP/pw/node_modules/"
+          bash scripts/ci/rep-sem/recorrido-f7.sh --salida=artifacts/evidencia-f7
+      - uses: actions/upload-artifact@v4.6.2
+        if: always()
+        with:
+          name: facturacion-f7-navegador
+          path: |
+            artifacts/evidencia-f7
+            /tmp/rep-lab/next.log
           if-no-files-found: warn
