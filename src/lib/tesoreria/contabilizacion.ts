@@ -21,6 +21,9 @@ export const REGLAS_TES_SINTETICAS = {
   [TIPO_EMITIDO]: [{ rol: "PROVEEDORES", lado: "DEBE" as const, concepto: "MONTO" }, { rol: "TRANSITO_BANCARIO", lado: "HABER" as const, concepto: "MONTO" }],
   [TIPO_LIQUIDADO]: [{ rol: "TRANSITO_BANCARIO", lado: "DEBE" as const, concepto: "MONTO" }, { rol: "BANCOS", lado: "HABER" as const, concepto: "MONTO" }],
 };
+/** Ingreso por devolución de proveedor (anticipo CxP): Dr BANCOS / Cr PROVEEDORES (sintético; la cuenta definitiva la aprueba Contabilidad). */
+export const TIPO_INGRESO_DEVOLUCION = "TES_INGRESO_DEVOLUCION_CXP";
+export const REGLA_INGRESO_SINTETICA = [{ rol: "BANCOS", lado: "DEBE" as const, concepto: "MONTO" }, { rol: "PROVEEDORES", lado: "HABER" as const, concepto: "MONTO" }];
 export type ResultadoContTes = { eventoId: number; asientoId: number; reutilizado: boolean } | null;
 
 /** El motor y el calendario hablan sus propios errores; aquí se traducen a los de Tesorería (sin filtrar detalles internos). */
@@ -58,4 +61,13 @@ export async function reversarHecho(c: PoolConnection, a: AmbitoTes, actor: Acto
   const hoy = new Date(Date.now() - 6 * 3600000).toISOString().slice(0, 10);
   const fecha = h.fecha ?? (hoy > ev[0].f ? hoy : ev[0].f);
   try { return { ...(await reversarEventoTx(c, a.empresaId, await usuario(c, actor), ambitoC(a, actor), { eventoId: Number(ev[0].id), fecha, motivo: h.motivo })) }; } catch (e) { return traducir(e); }
+}
+
+/** Evento TES_INGRESO_DEVOLUCION_CXP del ingreso (origen = la devolución de CxP). Idempotente: el motor reconoce el hecho ya contabilizado. */
+export async function contabilizarIngreso(c: PoolConnection, a: AmbitoTes, actor: ActorTes, h: { origenTipo: string; origenId: number; fecha: string; moneda: string; monto: string }): Promise<ResultadoContTes> {
+  const politica = await obtenerPoliticaTx(c, a);
+  if (!politica.contabilizacion) return null;
+  try {
+    return await contabilizarTx(c, a.empresaId, await usuario(c, actor), ambitoC(a, actor), { tipo: TIPO_INGRESO_DEVOLUCION, origen: { tipo: h.origenTipo, id: h.origenId }, fecha: h.fecha, moneda: h.moneda, importes: { MONTO: dosDec(h.monto) } }, { laboratorio: politica.contabilizacion === "LABORATORIO" });
+  } catch (e) { return traducir(e); }
 }

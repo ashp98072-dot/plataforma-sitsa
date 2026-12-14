@@ -1,0 +1,35 @@
+# MIL-ACEL-07 §4 — Respuesta de Tesorería al contrato MIL-CONT-07A (devolución de anticipo CxP)
+
+Estado: **IMPLEMENTADO y VERIFICADO TÉCNICAMENTE en laboratorio** (MariaDB desechable). NO conectado al escritor de Codex (`anticipos-lab.ts` no se modificó). NO aprobado para producción; A+B1 sigue NO APROBADO.
+
+## Protocolo elegido
+Opción A del contrato: la operación **recibe la conexión de la transacción del escritor de CxP** (no abre ni confirma transacciones, sin llamadas externas). Devolución + ingreso + evento + asiento se confirman o deshacen juntos.
+
+- `registrarIngresoDevolucionTx(conn, {empresaId, entidadId}, actor, {origenTipo:'CXP_DEVOLUCION_ANTICIPO', origenId, cuentaBancariaId, fecha, moneda, monto, referencia})`
+- `reversarIngresoDevolucionTx(conn, ambito, actor, {origenTipo, origenId, motivo, fecha?})`
+- Código: `src/lib/tesoreria/ingresos-devolucion.ts`; SQL de laboratorio `src/lib/tesoreria/sql/tes-t5-ingresos-laboratorio.sql` (tabla `tes_ingresos_lab`, solo bases desechables).
+
+## Garantías
+| Requisito del contrato | Cómo se cumple |
+|---|---|
+| Identificar el ingreso por `(empresaId, entidadId, origenTipo, origenId)` | `UNIQUE (empresa_id, entidad_id, origen_tipo, origen_id)`; origen = id de `cxp_anticipo_devolucion_lab` |
+| Idempotencia | Reintento devuelve el mismo ingreso (`reutilizado:true`); mismo origen con contenido distinto → 409 `INGRESO_DISTINTO`; el motor reconoce el evento ya contabilizado (un asiento) |
+| Aislamiento por entidad | Cuenta bancaria validada por `(empresa, entidad, id)`; otra entidad → 404 `CUENTA_NO_DISPONIBLE` |
+| Moneda original sin conversión | La moneda debe coincidir con la de la cuenta (409 `MONEDA_DISTINTA`); USD no se convierte y el libro GTQ lo rechaza (todo se deshace) |
+| Conciliación | Campo `conciliacion` PENDIENTE/CONCILIADO; un ingreso conciliado no se revierte (`INGRESO_CONCILIADO`). Parser real de extractos sigue pendiente |
+| Vínculo al evento contable único | `evento_id`; evento `TES_INGRESO_DEVOLUCION_CXP` (Dr BANCOS / Cr PROVEEDORES, regla sintética) |
+| Anulación | Un solo contra-asiento vinculado del motor; ingreso `REVERTIDO`; no se puede volver a registrar. CxP debe restaurar el saldo **solo después** de recibir el resultado del reverso en la misma transacción |
+| Rollback integral, período cerrado, revocación | Probados: sin regla, período cerrado, actor sin autorización fiscal → sin ingreso, evento, asiento ni bitácora |
+
+## Orden global de bloqueos propuesto
+empresa → entidad → usuario/permisos/autorización fiscal → anticipo → devolución → cuenta bancaria → ingreso → motor (regla, período, cuentas, evento/asiento) → bitácora.
+
+Puntos que el escritor de CxP debe respetar al conectarse (hoy `transaccion()` toma `cont_entidades FOR UPDATE` sin tomar antes `empresas`):
+1. Tomar `empresas` antes que la entidad (usar `bloquearAmbito`) o el motor invertirá el orden empresa/entidad.
+2. Llamar a Tesorería al final, después de bloquear anticipo y devolución.
+3. Propagar el error de Tesorería para que revierta la devolución completa.
+
+## Pendiente (no inventado)
+- Reglas y cuentas definitivas (hoy sintéticas) — decisión de Contabilidad.
+- Conexión efectiva en `anticipos-lab.ts` (escritor de Codex): requiere cambio de su lado.
+- Contabilización de devoluciones en USD requiere decisión sobre moneda/tipo de cambio.
