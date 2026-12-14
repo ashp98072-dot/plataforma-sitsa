@@ -3,7 +3,7 @@
 import { useCallback, useEffect, useState, useSyncExternalStore } from 'react';
 
 type Movimiento = { id:number; facturaId:number; fecha:string; monto:string; moneda:string; reversadoEn:string|null; motivo:string|null };
-type Anticipo = { id:number; proveedorId:number; proveedor:string; fecha:string; monto:string; disponible:string; devuelto:string; moneda:string; referencia:string; movimientos:Movimiento[]; devoluciones:{id:number;fecha:string;monto:string;moneda:string;referencia:string}[] };
+type Anticipo = { id:number; proveedorId:number; proveedor:string; fecha:string; monto:string; disponible:string; devuelto:string; moneda:string; referencia:string; movimientos:Movimiento[]; devoluciones:{id:number;fecha:string;monto:string;moneda:string;referencia:string;reversadoEn:string|null;motivo:string|null}[] };
 type Solicitud = { method:'POST'|'PATCH'; body:Record<string,unknown> };
 const campo='rounded border border-[var(--border)] bg-[var(--input)] p-2 text-sm';
 const boton='rounded border border-[var(--border)] px-3 py-1 text-sm disabled:opacity-50';
@@ -58,7 +58,7 @@ export function CxpAnticiposLab({slug,entidadId,usuarioId,puedeEditar,puedeRever
   </fieldset>}
   <label>Motivo de reversión <input className={campo} value={motivo} onChange={e=>setMotivo(e.target.value)} /></label>
   {filas.map(a=><article key={a.id} className="rounded border p-3"><p>Anticipo #{a.id} — {a.proveedor} (#{a.proveedorId}) — {a.fecha} — {a.moneda} {a.monto}; disponible {a.disponible}; devuelto {a.devuelto} — {a.referencia}</p>
-   {a.devoluciones.map(d=><p key={`devolucion-${d.id}`}>Devolución #{d.id}, {d.fecha}: {d.moneda} {d.monto} — {d.referencia}</p>)}
+   {a.devoluciones.map(d=><p key={`devolucion-${d.id}`}>Devolución #{d.id}, {d.fecha}: {d.moneda} {d.monto} — {d.referencia} {d.reversadoEn?`— reversada ${d.reversadoEn}: ${d.motivo}`:puedeReversar&&<button className={boton} disabled={busy||!!pendiente} onClick={()=>enviar({method:'PATCH',body:{accion:'devolucion',id:d.id,motivo}})}>Reversar devolución</button>}</p>)}
    {a.movimientos.map(m=><p key={m.id}>Aplicación #{m.id}, factura #{m.facturaId}, {m.fecha}: {m.moneda} {m.monto} {m.reversadoEn?`— reversada ${m.reversadoEn}: ${m.motivo}`:puedeReversar&&<button className={boton} disabled={busy||!!pendiente} onClick={()=>enviar({method:'PATCH',body:{id:m.id,motivo}})}>Reversar</button>}</p>)}
   </article>)}
  </section>;
