@@ -1,0 +1,183 @@
+"use client";
+import { useCallback, useEffect, useState } from "react";
+import { libroUnicoActivo } from "@/lib/contabilidad/seleccion-libro";
+import { Aviso, CLASE_BOTON, CLASE_CAMPO, CLASE_TABLA, leer, nuevaClave, type Entidad } from "./tesoreria-comun";
+
+type Cuenta = { id: number; cuentaContableId: number; banco: string; alias: string; referencia: string | null; moneda: string; activa: boolean };
+type Chequera = { id: number; cuentaBancariaId: number; serie: string; numeroInicial: number; numeroFinal: number; siguienteNumero: number; disponibles: number; estado: string; version: number };
+type Numero = { id: number; numero: number; estado: string; referencia: string | null; motivo: string | null };
+type Evento = { id: number; objeto: string; objetoId: number; accion: string; anterior: string | null; nuevo: string | null; usuarioId: number; motivo: string | null; creadoEn: string };
+type Politica = { configurada: boolean; numeracionCheque: string | null; provisional: boolean };
+const TABS = ["Cuentas bancarias", "Chequeras y numeración", "Política", "Historial"] as const;
+
+export function TesoreriaClient({ slug, extra }: { slug: string; extra?: (c: { base: string; entidad: string; cuentas: Cuenta[] }) => React.ReactNode }) {
+  const [entidades, setEntidades] = useState<Entidad[] | null>(null), [entidad, setEntidad] = useState(""), [error, setError] = useState("");
+  const [tab, setTab] = useState<string>(TABS[0]);
+  const raiz = `/api/empresas/${encodeURIComponent(slug)}/contabilidad`;
+  useEffect(() => {
+    const ac = new AbortController();
+    fetch(`${raiz}/bancos`, { cache: "no-store", signal: ac.signal }).then(leer).then(d => { if (!ac.signal.aborted) { setEntidades(d.entidades); setEntidad(libroUnicoActivo(d.entidades)); } })
+      .catch(e => { if (!ac.signal.aborted) setError(e.message); });
+    return () => ac.abort();
+  }, [raiz]);
+  const base = `${raiz}/tesoreria`;
+  return <div className="space-y-4">
+    <h1 className="text-2xl font-semibold">Tesorería</h1>
+    <p>Cuentas bancarias, chequeras y control de numeración. <strong>Laboratorio:</strong> la política de numeración es provisional y no sustituye las reglas que apruebe Contabilidad.</p>
+    <a className="underline" href={`/e/${encodeURIComponent(slug)}/contabilidad`}>Volver a Contabilidad</a>
+    {error ? <p role="alert">{error}</p> : entidades === null ? <p role="status">Cargando entidades…</p> : !entidades.length ? <p>No hay entidades disponibles.</p> : <>
+      <label>Entidad contable <select aria-label="Entidad contable" value={entidad} onChange={e => setEntidad(e.target.value)} className={CLASE_CAMPO}>
+        <option value="">Seleccionar entidad</option>
+        {entidades.map(e => <option key={e.id} value={e.id}>{e.codigo} — {e.nombre}</option>)}
+      </select></label>
+      {entidad && <Panel key={`${base}:${entidad}`} base={base} entidad={entidad} raiz={raiz} tab={tab} setTab={setTab} extra={extra} />}
+    </>}
+  </div>;
+}
+
+function Panel({ base, entidad, raiz, tab, setTab, extra }: { base: string; entidad: string; raiz: string; tab: string; setTab: (t: string) => void; extra?: Parameters<typeof TesoreriaClient>[0]["extra"] }) {
+  const [cuentas, setCuentas] = useState<Cuenta[] | null>(null), [error, setError] = useState("");
+  const q = `?entidad=${entidad}`;
+  const cargar = useCallback(() => fetch(`${base}/cuentas${q}`, { cache: "no-store" }).then(leer).then(d => setCuentas(d.cuentas)).catch(e => setError(e.message)), [base, q]);
+  useEffect(() => { cargar(); }, [cargar]);
+  const tabs = extra ? [...TABS, "Desembolsos y cheques"] : [...TABS];
+  return <div className="space-y-4">
+    <div role="tablist" aria-label="Secciones de Tesorería" className="flex flex-wrap gap-2">
+      {tabs.map(t => <button key={t} role="tab" aria-selected={tab === t} className={`${CLASE_BOTON} ${tab === t ? "font-semibold underline" : ""}`} onClick={() => setTab(t)}>{t}</button>)}
+    </div>
+    {error && <p role="alert">{error}</p>}
+    {cuentas === null ? (error ? null : <p role="status">Cargando…</p>) : <>
+      {tab === TABS[0] && <PanelCuentas base={base} q={q} raiz={raiz} entidad={entidad} cuentas={cuentas} recargar={cargar} />}
+      {tab === TABS[1] && <PanelChequeras base={base} q={q} cuentas={cuentas} />}
+      {tab === TABS[2] && <PanelPolitica base={base} q={q} />}
+      {tab === TABS[3] && <PanelHistorial base={base} q={q} />}
+      {tab === "Desembolsos y cheques" && extra?.({ base, entidad, cuentas })}
+    </>}
+  </div>;
+}
+
+function PanelCuentas({ base, q, raiz, entidad, cuentas, recargar }: { base: string; q: string; raiz: string; entidad: string; cuentas: Cuenta[]; recargar: () => void }) {
+  const [contables, setContables] = useState<{ id: number; codigo: string; nombre: string; activa: number }[]>([]);
+  const [f, setF] = useState({ cuentaContableId: "", banco: "", alias: "", moneda: "GTQ", referencia: "" }), [error, setError] = useState(""), [ok, setOk] = useState("");
+  useEffect(() => { fetch(`${raiz}/cuentas?entidad=${entidad}`, { cache: "no-store" }).then(leer).then(d => setContables(d.cuentas)).catch(() => setContables([])); }, [raiz, entidad]);
+  const usadas = new Set(cuentas.map(c => c.cuentaContableId));
+  async function enviar(url: string, method: string, body: unknown, mensaje: string) {
+    setError(""); setOk("");
+    try { await fetch(url, { method, headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) }).then(leer); setOk(mensaje); recargar(); }
+    catch (e) { setError((e as Error).message); }
+  }
+  return <div className="space-y-4">
+    <div className={CLASE_TABLA}><table className="w-full text-left text-sm"><caption className="pb-2 text-left">Cuentas bancarias de la entidad</caption>
+      <thead><tr>{["Banco", "Alias", "Moneda", "Referencia", "Estado", "Acción"].map(h => <th key={h} scope="col" className="p-2">{h}</th>)}</tr></thead>
+      <tbody>{cuentas.map(c => <tr key={c.id} className="border-t border-[var(--border)]"><td className="p-2">{c.banco}</td><td className="p-2">{c.alias}</td><td className="p-2">{c.moneda}</td><td className="p-2">{c.referencia ?? "—"}</td>
+        <td className="p-2">{c.activa ? "Activa" : "Inactiva"}</td>
+        <td className="p-2"><button className={CLASE_BOTON} onClick={() => enviar(`${base}/cuentas/${c.id}${q}`, "PATCH", { activa: !c.activa }, c.activa ? "Cuenta desactivada." : "Cuenta activada.")}>{c.activa ? "Desactivar" : "Activar"} {c.alias}</button></td></tr>)}
+        {!cuentas.length && <tr><td className="p-2" colSpan={6}>No hay cuentas bancarias registradas.</td></tr>}</tbody></table></div>
+    <form className="grid max-w-2xl gap-2" onSubmit={e => { e.preventDefault(); enviar(`${base}/cuentas${q}`, "POST", { ...f, cuentaContableId: Number(f.cuentaContableId), referencia: f.referencia || null }, "Cuenta bancaria creada.").then(() => setF({ ...f, banco: "", alias: "", referencia: "" })); }}>
+      <h2 className="font-semibold">Nueva cuenta bancaria</h2>
+      <label>Cuenta contable <select required aria-label="Cuenta contable" className={CLASE_CAMPO} value={f.cuentaContableId} onChange={e => setF({ ...f, cuentaContableId: e.target.value })}><option value="">Seleccionar</option>
+        {contables.filter(c => Number(c.activa) === 1 && !usadas.has(c.id)).map(c => <option key={c.id} value={c.id}>{c.codigo} — {c.nombre}</option>)}</select></label>
+      <label>Banco <input required aria-label="Banco" className={CLASE_CAMPO} value={f.banco} onChange={e => setF({ ...f, banco: e.target.value })} /></label>
+      <label>Alias <input required aria-label="Alias" className={CLASE_CAMPO} value={f.alias} onChange={e => setF({ ...f, alias: e.target.value })} /></label>
+      <label>Moneda <input required aria-label="Moneda" maxLength={3} className={CLASE_CAMPO} value={f.moneda} onChange={e => setF({ ...f, moneda: e.target.value.toUpperCase() })} /></label>
+      <label>Referencia <input aria-label="Referencia" className={CLASE_CAMPO} value={f.referencia} onChange={e => setF({ ...f, referencia: e.target.value })} /></label>
+      <button className={CLASE_BOTON} type="submit">Crear cuenta bancaria</button>
+    </form>
+    <Aviso error={error} ok={ok} />
+  </div>;
+}
+
+function PanelChequeras({ base, q, cuentas }: { base: string; q: string; cuentas: Cuenta[] }) {
+  const [cuenta, setCuenta] = useState(""), [chequeras, setChequeras] = useState<Chequera[]>([]), [sel, setSel] = useState<number | null>(null);
+  const [f, setF] = useState({ serie: "", numeroInicial: "", numeroFinal: "" }), [error, setError] = useState(""), [ok, setOk] = useState(""), [ocupado, setOcupado] = useState(false);
+  const recargar = useCallback(() => { if (cuenta) fetch(`${base}/chequeras${q}&cuenta=${cuenta}`, { cache: "no-store" }).then(leer).then(d => setChequeras(d.chequeras)).catch(e => setError(e.message)); }, [base, q, cuenta]);
+  useEffect(() => { recargar(); }, [recargar]);
+  async function enviar(url: string, method: string, body: unknown, mensaje: string) {
+    if (ocupado) return false;
+    setOcupado(true); setError(""); setOk("");
+    try { await fetch(url, { method, headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) }).then(leer); setOk(mensaje); recargar(); return true; }
+    catch (e) { setError((e as Error).message); return false; }
+    finally { setOcupado(false); }
+  }
+  return <div className="space-y-4">
+    <label>Cuenta bancaria <select aria-label="Cuenta bancaria" className={CLASE_CAMPO} value={cuenta} onChange={e => { setCuenta(e.target.value); setSel(null); }}><option value="">Seleccionar</option>
+      {cuentas.filter(c => c.activa).map(c => <option key={c.id} value={c.id}>{c.banco} — {c.alias} ({c.moneda})</option>)}</select></label>
+    {cuenta && <>
+      <div className={CLASE_TABLA}><table className="w-full text-left text-sm"><caption className="pb-2 text-left">Chequeras de la cuenta</caption>
+        <thead><tr>{["Serie", "Rango", "Siguiente", "Disponibles", "Estado", "Acciones"].map(h => <th key={h} scope="col" className="p-2">{h}</th>)}</tr></thead>
+        <tbody>{chequeras.map(c => <tr key={c.id} className="border-t border-[var(--border)]"><td className="p-2">{c.serie || "—"}</td><td className="p-2">{c.numeroInicial}–{c.numeroFinal}</td>
+          <td className="p-2">{c.siguienteNumero}</td><td className="p-2">{c.disponibles}</td><td className="p-2">{c.estado}</td>
+          <td className="flex flex-wrap gap-1 p-2"><button className={CLASE_BOTON} onClick={() => setSel(c.id)}>Numeración de {c.serie || "chequera"} {c.numeroInicial}</button>
+            {c.estado === "ACTIVA" && <button disabled={ocupado} className={CLASE_BOTON} onClick={() => enviar(`${base}/chequeras/${c.id}/estado${q}`, "POST", { accion: "SUSPENDER", version: c.version, motivo: "Suspensión desde la pantalla" }, "Chequera suspendida.")}>Suspender {c.numeroInicial}</button>}
+            {c.estado === "SUSPENDIDA" && <button disabled={ocupado} className={CLASE_BOTON} onClick={() => enviar(`${base}/chequeras/${c.id}/estado${q}`, "POST", { accion: "REACTIVAR", version: c.version }, "Chequera reactivada.")}>Reactivar {c.numeroInicial}</button>}
+            {c.estado !== "CERRADA" && <button disabled={ocupado} className={CLASE_BOTON} onClick={() => enviar(`${base}/chequeras/${c.id}/estado${q}`, "POST", { accion: "CERRAR", version: c.version, motivo: "Cierre desde la pantalla" }, "Chequera cerrada.")}>Cerrar {c.numeroInicial}</button>}</td></tr>)}
+          {!chequeras.length && <tr><td className="p-2" colSpan={6}>No hay chequeras en esta cuenta.</td></tr>}</tbody></table></div>
+      <form className="grid max-w-md gap-2" onSubmit={e => { e.preventDefault(); enviar(`${base}/chequeras${q}`, "POST", { cuentaBancariaId: Number(cuenta), serie: f.serie, numeroInicial: Number(f.numeroInicial), numeroFinal: Number(f.numeroFinal) }, "Chequera creada."); }}>
+        <h2 className="font-semibold">Nueva chequera</h2>
+        <label>Serie (opcional) <input aria-label="Serie" className={CLASE_CAMPO} value={f.serie} onChange={e => setF({ ...f, serie: e.target.value })} /></label>
+        <label>Número inicial <input required inputMode="numeric" aria-label="Número inicial" className={CLASE_CAMPO} value={f.numeroInicial} onChange={e => setF({ ...f, numeroInicial: e.target.value })} /></label>
+        <label>Número final <input required inputMode="numeric" aria-label="Número final" className={CLASE_CAMPO} value={f.numeroFinal} onChange={e => setF({ ...f, numeroFinal: e.target.value })} /></label>
+        <button disabled={ocupado} className={CLASE_BOTON} type="submit">Crear chequera</button>
+      </form>
+      {sel !== null && <Numeracion key={sel} base={base} q={q} chequeraId={sel} alCambiar={recargar} />}
+    </>}
+    <Aviso error={error} ok={ok} />
+  </div>;
+}
+
+function Numeracion({ base, q, chequeraId, alCambiar }: { base: string; q: string; chequeraId: number; alCambiar: () => void }) {
+  const [numeros, setNumeros] = useState<Numero[]>([]), [motivo, setMotivo] = useState(""), [error, setError] = useState(""), [ok, setOk] = useState(""), [ocupado, setOcupado] = useState(false);
+  const url = `${base}/chequeras/${chequeraId}/numeros${q}`;
+  const recargar = useCallback(() => fetch(url, { cache: "no-store" }).then(leer).then(d => setNumeros(d.numeros)).catch(e => setError(e.message)), [url]);
+  useEffect(() => { recargar(); }, [recargar]);
+  async function enviar(u: string, body: unknown, mensaje: string) {
+    if (ocupado) return;
+    setOcupado(true); setError(""); setOk("");
+    try { await fetch(u, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) }).then(leer); setOk(mensaje); setMotivo(""); await recargar(); alCambiar(); }
+    catch (e) { setError((e as Error).message); }
+    finally { setOcupado(false); }
+  }
+  return <section className="space-y-2" aria-label="Numeración de la chequera">
+    <h2 className="font-semibold">Numeración (política provisional de laboratorio)</h2>
+    <div className="flex flex-wrap items-end gap-2">
+      <button disabled={ocupado} className={CLASE_BOTON} onClick={() => enviar(url, { accion: "CONSUMIR", claveIdempotencia: nuevaClave("ui") }, "Número consumido.")}>Consumir siguiente número</button>
+      <label>Motivo <input aria-label="Motivo" className={CLASE_CAMPO} value={motivo} onChange={e => setMotivo(e.target.value)} /></label>
+      <button disabled={ocupado} className={CLASE_BOTON} onClick={() => enviar(url, { accion: "INUTILIZAR", motivo }, "Número inutilizado.")}>Inutilizar siguiente número</button>
+    </div>
+    <div className={CLASE_TABLA}><table className="w-full text-left text-sm"><caption className="pb-2 text-left">Números de la chequera (más recientes primero)</caption>
+      <thead><tr>{["Número", "Estado", "Referencia", "Motivo", "Acción"].map(h => <th key={h} scope="col" className="p-2">{h}</th>)}</tr></thead>
+      <tbody>{numeros.map(n => <tr key={n.id} className="border-t border-[var(--border)]"><td className="p-2">{n.numero}</td><td className="p-2">{n.estado}</td><td className="p-2">{n.referencia ?? "—"}</td><td className="p-2">{n.motivo ?? "—"}</td>
+        <td className="p-2">{n.estado === "CONSUMIDO" && <button disabled={ocupado} className={CLASE_BOTON} onClick={() => enviar(`${base}/numeros/${n.id}/anular${q}`, { motivo: motivo || "Anulación desde la pantalla" }, "Número anulado.")}>Anular {n.numero}</button>}</td></tr>)}
+        {!numeros.length && <tr><td className="p-2" colSpan={5}>Todavía no se ha consumido ningún número.</td></tr>}</tbody></table></div>
+    <Aviso error={error} ok={ok} />
+  </section>;
+}
+
+function PanelPolitica({ base, q }: { base: string; q: string }) {
+  const [p, setP] = useState<Politica | null>(null), [valor, setValor] = useState(""), [error, setError] = useState(""), [ok, setOk] = useState("");
+  useEffect(() => { fetch(`${base}/politica${q}`, { cache: "no-store" }).then(leer).then(d => { setP(d.politica); setValor(d.politica.numeracionCheque ?? ""); }).catch(e => setError(e.message)); }, [base, q]);
+  async function guardar() {
+    setError(""); setOk("");
+    try { const d = await fetch(`${base}/politica${q}`, { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ numeracionCheque: valor || null }) }).then(leer); setP(d.politica); setOk("Política guardada (provisional)."); }
+    catch (e) { setError((e as Error).message); }
+  }
+  return <div className="space-y-2">
+    <h2 className="font-semibold">Política de Tesorería de la entidad</h2>
+    <p>{p === null ? "Cargando…" : p.configurada ? `Numeración de cheques: ${p.numeracionCheque ?? "no configurada"}${p.provisional ? " (provisional, pendiente de Contabilidad)" : ""}.` : "Sin política configurada: la numeración de cheques está bloqueada."}</p>
+    <label>Momento de numeración <select aria-label="Momento de numeración" className={CLASE_CAMPO} value={valor} onChange={e => setValor(e.target.value)}><option value="">No configurada (bloquea la numeración)</option><option value="AL_EMITIR">Al emitir (provisional de laboratorio)</option></select></label>
+    <div><button className={CLASE_BOTON} onClick={guardar}>Guardar política</button></div>
+    <Aviso error={error} ok={ok} />
+  </div>;
+}
+
+function PanelHistorial({ base, q }: { base: string; q: string }) {
+  const [ev, setEv] = useState<Evento[] | null>(null), [error, setError] = useState("");
+  useEffect(() => { fetch(`${base}/eventos${q}`, { cache: "no-store" }).then(leer).then(d => setEv(d.eventos)).catch(e => setError(e.message)); }, [base, q]);
+  if (error) return <p role="alert">{error}</p>;
+  if (ev === null) return <p role="status">Cargando historial…</p>;
+  return <div className={CLASE_TABLA}><table className="w-full text-left text-sm"><caption className="pb-2 text-left">Historial de Tesorería (solo lectura)</caption>
+    <thead><tr>{["Fecha", "Objeto", "Acción", "Estado", "Usuario", "Motivo"].map(h => <th key={h} scope="col" className="p-2">{h}</th>)}</tr></thead>
+    <tbody>{ev.map(e => <tr key={e.id} className="border-t border-[var(--border)]"><td className="p-2">{e.creadoEn}</td><td className="p-2">{e.objeto} #{e.objetoId}</td><td className="p-2">{e.accion}</td>
+      <td className="p-2">{e.anterior ?? "—"} → {e.nuevo ?? "—"}</td><td className="p-2">{e.usuarioId}</td><td className="p-2">{e.motivo ?? "—"}</td></tr>)}
+      {!ev.length && <tr><td className="p-2" colSpan={6}>Sin movimientos.</td></tr>}</tbody></table></div>;
+}

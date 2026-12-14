@@ -1,4 +1,4 @@
-import type { ResultSetHeader, RowDataPacket } from "mysql2/promise";
+import type { PoolConnection, ResultSetHeader, RowDataPacket } from "mysql2/promise";
 import { getPool } from "@/lib/db";
 import { ErrorTes, ErroresTes } from "./errores";
 import { bloquear, conTxTes, entero, registrarEvento, texto, type ActorTes, type AmbitoTes } from "./nucleo";
@@ -74,38 +74,43 @@ async function tomarNumero(a: AmbitoTes, actor: ActorTes, chequeraId: number, es
   if (clave !== null && !/^[A-Za-z0-9._:-]{8,64}$/.test(clave)) throw new ErrorTes("Clave de idempotencia inválida.", 400, "CAMPO_INVALIDO");
   const referencia = texto(d.referencia, "Referencia", 60, false);
   const motivo = texto(d.motivo, "Motivo", 500, estado === "ANULADO");
-  return conTxTes(a, actor, async c => {
-    const cur = await bloquear(c, `SELECT ${COLS} FROM tes_chequeras WHERE empresa_id=? AND entidad_id=? AND id=? FOR UPDATE`, [a.empresaId, a.entidadId, id]);
-    if (!cur.length) throw ErroresTes.noEncontrado("Chequera");
-    const ch = chq(cur[0]);
-    if (clave) {
-      const previo = await bloquear(c, `SELECT ${NCOLS} FROM tes_cheque_numeros WHERE empresa_id=? AND entidad_id=? AND clave_idempotencia=?`, [a.empresaId, a.entidadId, clave]);
-      if (previo.length) {
-        if (Number(previo[0].chequera_id) !== id || (previo[0].referencia ?? null) !== (referencia ?? null)) throw new ErrorTes("La clave ya se usó con otra solicitud.", 409, "IDEMPOTENCIA_CONFLICTO");
-        return { numero: num(previo[0]), chequera: ch, repetido: true };
-      }
-    }
-    const politica = await obtenerPoliticaTx(c, a);
-    if (politica.numeracionCheque !== "AL_EMITIR") throw ErroresTes.politica();
-    const cuenta = await bloquear(c, "SELECT activa FROM cont_cuentas_bancarias WHERE empresa_id=? AND entidad_id=? AND id=?", [a.empresaId, a.entidadId, ch.cuentaBancariaId]);
-    if (!cuenta.length || Number(cuenta[0].activa) !== 1) throw new ErrorTes("La cuenta bancaria está inactiva.", 409, "CUENTA_INACTIVA");
-    if (ch.estado !== "ACTIVA") throw new ErrorTes(`La chequera está ${ch.estado}.`, 409, "CHEQUERA_NO_ACTIVA");
-    if (ch.siguienteNumero > ch.numeroFinal) throw new ErrorTes("La chequera no tiene números disponibles.", 409, "CHEQUERA_AGOTADA");
-    const numero = ch.siguienteNumero;
-    const [r] = await c.query<ResultSetHeader>(
-      `INSERT INTO tes_cheque_numeros (empresa_id, entidad_id, cuenta_bancaria_id, chequera_id, serie, numero, estado, referencia, clave_idempotencia, motivo, usuario_id, anulado_por, anulado_en)
-       VALUES (?,?,?,?,?,?,?,?,?,?,?,${estado === "ANULADO" ? "?, CURRENT_TIMESTAMP(3)" : "NULL, NULL"})`,
-      estado === "ANULADO"
-        ? [a.empresaId, a.entidadId, ch.cuentaBancariaId, id, ch.serie, numero, estado, referencia, clave, motivo, actor.id, actor.id]
-        : [a.empresaId, a.entidadId, ch.cuentaBancariaId, id, ch.serie, numero, estado, referencia, clave, motivo, actor.id]);
-    const agotada = numero === ch.numeroFinal;
-    await c.query("UPDATE tes_chequeras SET siguiente_numero=siguiente_numero+1, estado=?, version=version+1 WHERE empresa_id=? AND entidad_id=? AND id=?", [agotada ? "AGOTADA" : "ACTIVA", a.empresaId, a.entidadId, id]);
-    await registrarEvento(c, a, actor, { objeto: "NUMERO", objetoId: r.insertId, accion: estado === "CONSUMIDO" ? "CONSUMIR" : "INUTILIZAR", nuevo: estado, motivo, detalle: { chequeraId: id, serie: ch.serie, numero, referencia } });
-    if (agotada) await registrarEvento(c, a, actor, { objeto: "CHEQUERA", objetoId: id, accion: "AGOTAR", anterior: "ACTIVA", nuevo: "AGOTADA" });
-    return { numero: { id: r.insertId, chequeraId: id, cuentaBancariaId: ch.cuentaBancariaId, serie: ch.serie, numero, estado, referencia, motivo } as NumeroCheque,
-      chequera: { ...ch, siguienteNumero: numero + 1, disponibles: Math.max(0, ch.numeroFinal - numero), estado: agotada ? "AGOTADA" as const : "ACTIVA" as const, version: ch.version + 1 }, repetido: false };
-  });
+  return conTxTes(a, actor, c => tomarNumeroTx(c, a, actor, id, estado, clave, referencia, motivo));
 }
+
+/** Variante para usar DENTRO de otra transacción de Tesorería (p. ej. emitir un cheque): mismo orden de bloqueos. */
+export async function tomarNumeroTx(c: PoolConnection, a: AmbitoTes, actor: ActorTes, id: number, estado: "CONSUMIDO" | "ANULADO", clave: string | null, referencia: string | null, motivo: string | null) {
+  const cur = await bloquear(c, `SELECT ${COLS} FROM tes_chequeras WHERE empresa_id=? AND entidad_id=? AND id=? FOR UPDATE`, [a.empresaId, a.entidadId, id]);
+  if (!cur.length) throw ErroresTes.noEncontrado("Chequera");
+  const ch = chq(cur[0]);
+  if (clave) {
+    const previo = await bloquear(c, `SELECT ${NCOLS} FROM tes_cheque_numeros WHERE empresa_id=? AND entidad_id=? AND clave_idempotencia=?`, [a.empresaId, a.entidadId, clave]);
+    if (previo.length) {
+      if (Number(previo[0].chequera_id) !== id || (previo[0].referencia ?? null) !== (referencia ?? null)) throw new ErrorTes("La clave ya se usó con otra solicitud.", 409, "IDEMPOTENCIA_CONFLICTO");
+      return { numero: num(previo[0]), chequera: ch, repetido: true };
+    }
+  }
+  const politica = await obtenerPoliticaTx(c, a);
+  if (politica.numeracionCheque !== "AL_EMITIR") throw ErroresTes.politica();
+  const cuenta = await bloquear(c, "SELECT activa FROM cont_cuentas_bancarias WHERE empresa_id=? AND entidad_id=? AND id=?", [a.empresaId, a.entidadId, ch.cuentaBancariaId]);
+  if (!cuenta.length || Number(cuenta[0].activa) !== 1) throw new ErrorTes("La cuenta bancaria está inactiva.", 409, "CUENTA_INACTIVA");
+  if (ch.estado !== "ACTIVA") throw new ErrorTes(`La chequera está ${ch.estado}.`, 409, "CHEQUERA_NO_ACTIVA");
+  if (ch.siguienteNumero > ch.numeroFinal) throw new ErrorTes("La chequera no tiene números disponibles.", 409, "CHEQUERA_AGOTADA");
+  const numero = ch.siguienteNumero;
+  const [r] = await c.query<ResultSetHeader>(
+    `INSERT INTO tes_cheque_numeros (empresa_id, entidad_id, cuenta_bancaria_id, chequera_id, serie, numero, estado, referencia, clave_idempotencia, motivo, usuario_id, anulado_por, anulado_en)
+     VALUES (?,?,?,?,?,?,?,?,?,?,?,${estado === "ANULADO" ? "?, CURRENT_TIMESTAMP(3)" : "NULL, NULL"})`,
+    estado === "ANULADO"
+      ? [a.empresaId, a.entidadId, ch.cuentaBancariaId, id, ch.serie, numero, estado, referencia, clave, motivo, actor.id, actor.id]
+      : [a.empresaId, a.entidadId, ch.cuentaBancariaId, id, ch.serie, numero, estado, referencia, clave, motivo, actor.id]);
+  const agotada = numero === ch.numeroFinal;
+  await c.query("UPDATE tes_chequeras SET siguiente_numero=siguiente_numero+1, estado=?, version=version+1 WHERE empresa_id=? AND entidad_id=? AND id=?", [agotada ? "AGOTADA" : "ACTIVA", a.empresaId, a.entidadId, id]);
+  await registrarEvento(c, a, actor, { objeto: "NUMERO", objetoId: r.insertId, accion: estado === "CONSUMIDO" ? "CONSUMIR" : "INUTILIZAR", nuevo: estado, motivo, detalle: { chequeraId: id, serie: ch.serie, numero, referencia } });
+  if (agotada) await registrarEvento(c, a, actor, { objeto: "CHEQUERA", objetoId: id, accion: "AGOTAR", anterior: "ACTIVA", nuevo: "AGOTADA" });
+  return { numero: { id: r.insertId, chequeraId: id, cuentaBancariaId: ch.cuentaBancariaId, serie: ch.serie, numero, estado, referencia, motivo } as NumeroCheque,
+    chequera: { ...ch, siguienteNumero: numero + 1, disponibles: Math.max(0, ch.numeroFinal - numero), estado: agotada ? "AGOTADA" as const : "ACTIVA" as const, version: ch.version + 1 }, repetido: false };
+
+}
+
 /** Política provisional de laboratorio: el número se asigna AL EMITIR. Nunca se reutiliza ni se renumera. */
 export const consumirNumero = (a: AmbitoTes, actor: ActorTes, chequeraId: number, d: Record<string, unknown>) => tomarNumero(a, actor, chequeraId, "CONSUMIDO", d);
 /** Cheque dañado o inutilizado antes de emitirse: el correlativo queda ANULADO con motivo, sin cheque asociado. */

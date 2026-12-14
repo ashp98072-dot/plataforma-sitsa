@@ -1,0 +1,216 @@
+// MIL-ACEL-03 — Recorrido de navegador de Tesorería T1 (cuentas, chequeras, numeración, política, historial).
+// Solo bases DESECHABLES. Local:  TES_E2E=SI TES_DB_PORT=3410 PLAYWRIGHT_MODULE=/tmp/pw/node_modules/playwright/index.mjs node scripts/ci/integracion/tesoreria-navegador.mjs
+// CI:     TES_E2E=SI TES_DB_PORT=3411 TES_EXIGIR_11_8_9=SI CI=true ...
+import assert from 'node:assert/strict';
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import { spawn } from 'node:child_process';
+import { pathToFileURL } from 'node:url';
+import os from 'node:os';
+import path from 'node:path';
+import mysql from 'mysql2/promise';
+import { SignJWT } from 'jose';
+
+if (process.env.TES_E2E !== 'SI') throw Error('Solo con TES_E2E=SI contra una base desechable');
+const conf = { host: '127.0.0.1', port: Number(process.env.TES_DB_PORT) };
+assert(conf.port, 'Falta TES_DB_PORT (la aplicación se conecta por TCP; laboratorio local: 3410, CI: 3411)');
+const { chromium } = await import(pathToFileURL(process.env.PLAYWRIGHT_MODULE).href);
+// Se escribe FUERA del repositorio mientras corre `next dev` (escribir dentro dispara recargas y aborta peticiones en vuelo);
+// al terminar se copia a TES_E2E_OUT (por omisión artifacts/tesoreria-navegador).
+const destino = process.env.TES_E2E_OUT || 'artifacts/tesoreria-navegador';
+const out = fs.mkdtempSync(path.join(os.tmpdir(), 'tes-e2e-'));
+const PORT = process.env.TES_E2E_PORT || '3161', BASE = `http://127.0.0.1:${PORT}`;
+const db = `tes_e2e_${crypto.randomBytes(10).toString('hex')}`, secret = crypto.randomBytes(32).toString('hex');
+const c = await mysql.createConnection({ ...conf, user: 'root', password: '', multipleStatements: true });
+const result = { ok: false, version: null, tests: [], screenshots: [] };
+let next, browser, page, nextLog = '';
+const check = (n, cond) => { assert.ok(cond, n); result.tests.push(n); };
+const tablaNum = () => page.getByRole('table', { name: /Números de la chequera/ });
+const foto = async n => { await page.screenshot({ path: `${out}/${n}.png`, fullPage: true }); result.screenshots.push(`${n}.png`); };
+
+try {
+  const [[v]] = await c.query('SELECT VERSION() v'); result.version = v.v;
+  if (process.env.TES_EXIGIR_11_8_9 === 'SI') assert.match(v.v, /^11\.8\.9-MariaDB/);
+  await c.query(`CREATE DATABASE \`${db}\` CHARACTER SET utf8mb4 COLLATE utf8mb4_uca1400_ai_ci`).catch(() => c.query(`CREATE DATABASE \`${db}\` CHARACTER SET utf8mb4`));
+  await c.query(`USE \`${db}\``);
+  await c.query(`
+    CREATE TABLE empresas(id INT PRIMARY KEY,codigo VARCHAR(40),nombre VARCHAR(100),slug VARCHAR(80),logo_url VARCHAR(255),activa TINYINT,modulos_json TEXT) ENGINE=InnoDB;
+    INSERT INTO empresas VALUES(1,'QA','Empresa sintetica','qa',NULL,1,'["contabilidad"]'),(2,'QB','Empresa ajena','qb',NULL,1,'["contabilidad"]');
+    CREATE TABLE usuarios(id INT PRIMARY KEY,username VARCHAR(80),nombre VARCHAR(100),rol_global VARCHAR(80),activo TINYINT,acceso_todas_empresas TINYINT) ENGINE=InnoDB;
+    INSERT INTO usuarios VALUES(93,'tes_qa','Tesorero sintetico','Contabilidad',1,0),(94,'limitado_qa','Sin permisos de Tesoreria','Contabilidad',1,0);
+    CREATE TABLE usuario_empresa(usuario_id INT,empresa_id INT,PRIMARY KEY(usuario_id,empresa_id)) ENGINE=InnoDB;INSERT INTO usuario_empresa VALUES(93,1),(94,1);
+    CREATE TABLE usuario_modulo(usuario_id INT,empresa_id INT NULL,modulo VARCHAR(100),puede_ver TINYINT,puede_crear TINYINT,puede_editar TINYINT,puede_eliminar TINYINT) ENGINE=InnoDB;
+    INSERT INTO usuario_modulo VALUES(93,NULL,'contabilidad',1,0,0,0),(94,NULL,'contabilidad',1,0,0,0),
+      (93,NULL,'tes_bancos',1,0,1,0),(93,NULL,'tes_chequeras',1,0,1,0),(93,NULL,'tes_numeros',1,0,1,0),(93,NULL,'tes_politica',1,0,1,0),(93,NULL,'tes_bitacora',1,0,0,0);
+    CREATE TABLE cont_entidades(id INT PRIMARY KEY,empresa_id INT NOT NULL,codigo VARCHAR(20),nombre VARCHAR(200),activa TINYINT NOT NULL DEFAULT 1,UNIQUE KEY(empresa_id,id)) ENGINE=InnoDB;
+    INSERT INTO cont_entidades VALUES(5,1,'E5','Entidad sintetica',1),(7,2,'E7','Entidad ajena',1);
+    CREATE TABLE cont_cuentas(id INT AUTO_INCREMENT PRIMARY KEY,empresa_id INT NOT NULL,entidad_id INT NOT NULL,codigo VARCHAR(40) NOT NULL,nombre VARCHAR(200) NOT NULL,tipo VARCHAR(40) NOT NULL DEFAULT 'Activo',nivel INT DEFAULT 1,activa TINYINT NOT NULL DEFAULT 1,
+      UNIQUE KEY uq_cc(empresa_id,entidad_id,id),CONSTRAINT fk_cc FOREIGN KEY(empresa_id,entidad_id) REFERENCES cont_entidades(empresa_id,id)) ENGINE=InnoDB;
+    INSERT INTO cont_cuentas(empresa_id,entidad_id,codigo,nombre) VALUES(1,5,'1101','Banco sintetico A'),(1,5,'1102','Banco sintetico B'),(2,7,'1101','Banco ajeno');
+    CREATE TABLE cont_cuentas_bancarias (id INT AUTO_INCREMENT PRIMARY KEY, empresa_id INT NOT NULL, entidad_id INT NOT NULL, cuenta_id INT NOT NULL, banco VARCHAR(120) NOT NULL, alias VARCHAR(120) NOT NULL,
+      referencia VARCHAR(60) NULL DEFAULT NULL, moneda CHAR(3) NOT NULL DEFAULT 'GTQ', activa TINYINT(1) NOT NULL DEFAULT 1, creado_en DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+      UNIQUE KEY uq_cont_cuenta_bancaria (empresa_id, entidad_id, cuenta_id), UNIQUE KEY uq_cont_cb_ambito (empresa_id, entidad_id, id),
+      CONSTRAINT fk_cont_cb_entidad FOREIGN KEY (empresa_id, entidad_id) REFERENCES cont_entidades(empresa_id, id) ON DELETE RESTRICT,
+      CONSTRAINT fk_cont_cb_cuenta FOREIGN KEY (empresa_id, entidad_id, cuenta_id) REFERENCES cont_cuentas(empresa_id, entidad_id, id) ON DELETE RESTRICT) ENGINE=InnoDB;
+    CREATE TABLE auditoria(id INT AUTO_INCREMENT PRIMARY KEY,empresa_id INT,usuario VARCHAR(100),accion VARCHAR(100),modulo VARCHAR(100),detalle TEXT) ENGINE=InnoDB;
+  `);
+  await c.query(fs.readFileSync('src/lib/tesoreria/sql/tes-t1-laboratorio.sql', 'utf8'));
+
+  const env = { ...process.env, DB_HOST: '127.0.0.1', DB_PORT: String(conf.port), DB_USER: 'root', DB_PASSWORD: '', DB_NAME: db, AUTH_SECRET: secret, NEXT_TELEMETRY_DISABLED: '1' };
+  next = spawn(process.execPath, ['node_modules/next/dist/bin/next', 'dev', '--hostname', '127.0.0.1', '--port', PORT, ...(process.env.TES_E2E_WEBPACK === 'SI' ? ['--webpack'] : [])], { env, stdio: ['ignore', 'pipe', 'pipe'] });
+  next.stdout.on('data', d => { nextLog += d; }); next.stderr.on('data', d => { nextLog += d; });
+  let ready = false;
+  for (let i = 0; i < 120; i++) { if (next.exitCode !== null) throw Error('Next finalizó'); try { await fetch(`${BASE}/login`); ready = true; break; } catch { await new Promise(r => setTimeout(r, 1000)); } }
+  assert(ready, 'Next no arrancó');
+
+  const now = Math.floor(Date.now() / 1000);
+  const token = (id, username) => new SignJWT({ id, username, rol: 'Contabilidad', accesoTodas: false, empresaId: 1, empresaSlug: 'qa', empresaNombre: 'Empresa sintetica', authAt: now, lastActivityAt: now })
+    .setProtectedHeader({ alg: 'HS256' }).setIssuedAt(now).setExpirationTime(now + 3600).sign(new TextEncoder().encode(secret));
+  browser = await chromium.launch({ headless: true, executablePath: process.env.CHROME_BIN || '/usr/bin/google-chrome', args: ['--no-sandbox'] });
+  const context = await browser.newContext({ viewport: { width: 1440, height: 1000 } });
+  await context.addCookies([{ name: 'sitsa_session', value: await token(93, 'tes_qa'), url: BASE }]);
+  page = await context.newPage();
+  const T = 120000;
+  if (process.env.TES_E2E_TRAZA) page.on('request', r => { if (r.method() !== 'GET') console.error('REQ', Date.now() % 100000, r.method(), r.url().split('/tesoreria/')[1], r.postData()); });
+
+  // 0) Calentamiento: el servidor de desarrollo compila cada ruta en su primer uso y puede recargar la página a mitad de una
+  //    acción. Se compilan antes con peticiones sin efecto (cuerpos inválidos → 4xx; no escriben nada).
+  const API = `${BASE}/api/empresas/qa/contabilidad/tesoreria`;
+  for (const u of ['cuentas?entidad=5', 'chequeras?entidad=5&cuenta=0', 'politica?entidad=5', 'eventos?entidad=5', 'chequeras/0/numeros?entidad=5']) await context.request.get(`${API}/${u}`, { timeout: T });
+  for (const [m, u] of [['post', 'cuentas?entidad=5'], ['patch', 'cuentas/0?entidad=5'], ['post', 'chequeras?entidad=5'], ['post', 'chequeras/0/estado?entidad=5'], ['post', 'chequeras/0/numeros?entidad=5'], ['post', 'numeros/0/anular?entidad=5'], ['put', 'politica?entidad=5']])
+    await context.request[m](`${API}/${u}`, { data: m === 'put' ? { numeracionCheque: 'INVALIDA' } : {}, timeout: T });
+  const [[previo]] = await c.query('SELECT (SELECT COUNT(*) FROM cont_cuentas_bancarias)+(SELECT COUNT(*) FROM tes_chequeras)+(SELECT COUNT(*) FROM tes_cheque_numeros)+(SELECT COUNT(*) FROM tes_politica_entidad) n');
+  check('calentamiento sin efectos', previo.n === 0);
+  await page.goto(`${BASE}/e/qa/contabilidad`, { waitUntil: 'domcontentloaded', timeout: T });
+  await page.goto(`${BASE}/e/qa/contabilidad/tesoreria`, { waitUntil: 'domcontentloaded', timeout: T });
+  await page.getByLabel('Entidad contable').waitFor({ timeout: 60000 });
+
+  // 1) Acceso desde Contabilidad
+  await page.goto(`${BASE}/e/qa/contabilidad`, { waitUntil: 'domcontentloaded', timeout: T });
+  await page.getByRole('link', { name: /Tesorería/ }).click();
+  await page.getByRole('heading', { name: 'Tesorería' }).waitFor({ timeout: 60000 });
+  await page.getByLabel('Entidad contable').waitFor({ timeout: 60000 });
+  check('enlace desde Contabilidad y pantalla', true);
+  await page.getByLabel('Entidad contable').selectOption('5');
+  await page.getByText('No hay cuentas bancarias registradas.').waitFor({ timeout: 60000 });
+  await foto('01-cuentas-vacio');
+
+  // 2) Alta de cuenta bancaria y duplicado
+  await page.getByLabel('Cuenta contable').selectOption({ label: '1101 — Banco sintetico A' });
+  await page.getByLabel('Banco', { exact: true }).fill('Banco Sintetico');
+  await page.getByLabel('Alias').fill('Operativa');
+  await page.getByRole('button', { name: 'Crear cuenta bancaria' }).click();
+  await page.getByRole('status').filter({ hasText: 'Cuenta bancaria creada.' }).waitFor({ timeout: 30000 });
+  await page.getByRole('cell', { name: 'Operativa', exact: true }).waitFor();
+  const [[cb]] = await c.query('SELECT COUNT(*) n FROM cont_cuentas_bancarias WHERE empresa_id=1 AND entidad_id=5');
+  check('cuenta bancaria persistida', cb.n === 1);
+  check('cuenta contable usada ya no se ofrece', (await page.getByLabel('Cuenta contable').locator('option', { hasText: '1101' }).count()) === 0);
+  await foto('02-cuenta-creada');
+
+  // 3) Política: sin configurar bloquea; configurar provisional
+  await page.getByRole('tab', { name: 'Política' }).click();
+  await page.getByText(/Sin política configurada/).waitFor({ timeout: 30000 });
+  await foto('03-politica-sin-configurar');
+
+  // 4) Chequera
+  await page.getByRole('tab', { name: 'Chequeras y numeración' }).click();
+  await page.getByLabel('Cuenta bancaria').selectOption({ label: 'Banco Sintetico — Operativa (GTQ)' });
+  await page.getByText('No hay chequeras en esta cuenta.').waitFor({ timeout: 30000 });
+  await page.getByLabel('Número inicial').fill('100');
+  await page.getByLabel('Número final').fill('103');
+  await page.getByRole('button', { name: 'Crear chequera' }).click();
+  await page.getByRole('status').filter({ hasText: 'Chequera creada.' }).waitFor({ timeout: 30000 });
+  await page.getByRole('cell', { name: '100–103' }).waitFor();
+  // traslape rechazado
+  await page.getByLabel('Número inicial').fill('102'); await page.getByLabel('Número final').fill('110');
+  await page.getByRole('button', { name: 'Crear chequera' }).click();
+  await page.locator('p[role="alert"]').waitFor({ timeout: 30000 });
+  const [[ch]] = await c.query('SELECT COUNT(*) n FROM tes_chequeras');
+  check('rango traslapado rechazado y visible', ch.n === 1);
+  await foto('04-chequera-traslape-rechazado');
+
+  // 5) Numeración falla cerrado sin política
+  await page.getByRole('button', { name: /Numeración de/ }).click();
+  await page.getByText('Todavía no se ha consumido ningún número.').waitFor({ timeout: 30000 });
+  const [rBloq] = await Promise.all([page.waitForResponse(r => r.url().includes('/numeros?') && r.request().method() === 'POST', { timeout: 60000 }), page.getByRole('button', { name: 'Consumir siguiente número' }).click()]);
+  check('numerar sin política responde 409 POLITICA_NO_CONFIGURADA', rBloq.status() === 409 && (await rBloq.json()).codigo === 'POLITICA_NO_CONFIGURADA');
+  await page.locator('p[role="alert"]').filter({ hasText: /\S/ }).last().waitFor({ timeout: 30000 });
+  const [[sinPol]] = await c.query('SELECT COUNT(*) n FROM tes_cheque_numeros');
+  check('sin política no se consume ningún número', sinPol.n === 0);
+  await foto('05-numeracion-bloqueada-sin-politica');
+
+  // 6) Configurar política provisional y numerar
+  await page.getByRole('tab', { name: 'Política' }).click();
+  await page.getByLabel('Momento de numeración').selectOption('AL_EMITIR');
+  await page.getByRole('button', { name: 'Guardar política' }).click();
+  await page.getByRole('status').filter({ hasText: 'Política guardada' }).waitFor({ timeout: 30000 });
+  await foto('06-politica-provisional');
+  await page.getByRole('tab', { name: 'Chequeras y numeración' }).click();
+  await page.getByLabel('Cuenta bancaria').selectOption({ label: 'Banco Sintetico — Operativa (GTQ)' });
+  await page.getByRole('cell', { name: '100–103' }).waitFor({ timeout: 30000 });
+  await page.getByRole('button', { name: /Numeración de/ }).click();
+  const consumir = async n => { await page.getByRole('button', { name: 'Consumir siguiente número' }).click(); await page.getByRole('status').filter({ hasText: 'Número consumido.' }).waitFor({ timeout: 30000 }); await tablaNum().getByRole('cell', { name: String(n), exact: true }).waitFor({ timeout: 30000 }); await page.getByRole('button', { name: 'Consumir siguiente número' }).isEnabled(); };
+  await consumir(100);
+  await consumir(101);
+  const [nums] = await c.query('SELECT numero,estado FROM tes_cheque_numeros ORDER BY numero');
+  check('numeración consecutiva 100,101', nums.length === 2 && nums[0].numero === 100 && nums[1].numero === 101);
+  await foto('07-numeros-consumidos');
+
+  // 7) Inutilizar y anular: el número nunca se reutiliza
+  await page.getByLabel('Motivo').fill('Cheque dañado en impresión');
+  await page.getByRole('button', { name: 'Anular 100' }).click();
+  await tablaNum().getByRole('cell', { name: 'ANULADO', exact: true }).waitFor({ timeout: 30000 });
+  await consumir(102);
+  await page.waitForTimeout(1500);
+  const [nums2] = await c.query('SELECT numero,estado FROM tes_cheque_numeros ORDER BY numero');
+  check('número anulado no se reutiliza (siguiente es 102)', nums2.length === 3 && nums2[0].estado === 'ANULADO' && nums2[2].numero === 102);
+  await foto('08-numero-anulado-no-reutilizado');
+
+  // 8) Suspender chequera
+  await page.getByRole('button', { name: 'Suspender 100' }).click();
+  await page.getByRole('status').filter({ hasText: 'Chequera suspendida.' }).waitFor({ timeout: 30000 });
+  const [rSusp] = await Promise.all([page.waitForResponse(r => r.url().includes('/numeros?') && r.request().method() === 'POST', { timeout: 60000 }), page.getByRole('button', { name: 'Consumir siguiente número' }).click()]);
+  check('chequera suspendida responde 409', rSusp.status() === 409);
+  const [[tras]] = await c.query('SELECT COUNT(*) n FROM tes_cheque_numeros');
+  check('chequera suspendida no numera', tras.n === 3);
+  await foto('09-chequera-suspendida');
+
+  // 9) Historial
+  await page.getByRole('tab', { name: 'Historial' }).click();
+  await page.getByRole('cell', { name: /CHEQUERA #/ }).first().waitFor({ timeout: 30000 });
+  const [[ev]] = await c.query('SELECT COUNT(*) n FROM tes_eventos WHERE empresa_id=1 AND entidad_id=5');
+  check('historial con eventos persistidos', ev.n >= 6);
+  await foto('10-historial');
+
+  // 10) Aislamiento y permisos
+  const rQb = await context.request.get(`${BASE}/api/empresas/qb/contabilidad/tesoreria/cuentas?entidad=7`); console.error('QB', rQb.status(), (await rQb.text()).slice(0, 200));
+  check('empresa ajena denegada (API)', rQb.status() === 403);
+  await c.query("INSERT INTO cont_cuentas_bancarias(empresa_id,entidad_id,cuenta_id,banco,alias,moneda) SELECT 2,7,id,'Banco AJENO','Cuenta ajena','GTQ' FROM cont_cuentas WHERE empresa_id=2");
+  const ajena = await context.request.get(`${BASE}/api/empresas/qa/contabilidad/tesoreria/cuentas?entidad=7`);
+  check('entidad de otra empresa: la lectura no expone datos ajenos', ajena.status() !== 200 || !JSON.stringify(await ajena.json()).includes('AJENO'));
+  const escAjena = await context.request.post(`${BASE}/api/empresas/qa/contabilidad/tesoreria/cuentas?entidad=7`, { data: { cuentaContableId: 3, banco: 'x', alias: 'x', moneda: 'GTQ' } });
+  check('entidad de otra empresa: la escritura se rechaza', escAjena.status() >= 400);
+  const [[ajenaFilas]] = await c.query("SELECT COUNT(*) n FROM cont_cuentas_bancarias WHERE empresa_id=2 AND banco<>'Banco AJENO'");
+  check('entidad de otra empresa: nada escrito', ajenaFilas.n === 0);
+  const lim = await browser.newContext(); await lim.addCookies([{ name: 'sitsa_session', value: await token(94, 'limitado_qa'), url: BASE }]);
+  check('usuario sin permisos tes_* denegado (API)', (await lim.request.get(`${BASE}/api/empresas/qa/contabilidad/tesoreria/cuentas?entidad=5`)).status() === 403);
+  check('escritura denegada sin permiso', (await lim.request.post(`${BASE}/api/empresas/qa/contabilidad/tesoreria/cuentas?entidad=5`, { data: { cuentaContableId: 2, banco: 'x', alias: 'x', moneda: 'GTQ' } })).status() === 403);
+  const lp = await lim.newPage(); await lp.goto(`${BASE}/e/qa/contabilidad/tesoreria`, { waitUntil: 'domcontentloaded', timeout: T });
+  await lp.locator('p[role="alert"]').first().waitFor({ timeout: 60000 }).catch(() => {});
+  await lp.screenshot({ path: `${out}/11-sin-permiso.png`, fullPage: true }); result.screenshots.push('11-sin-permiso.png');
+  result.ok = true;
+} catch (e) {
+  result.error = String(e?.stack || e);
+  try { result.dump = { numeros: (await c.query('SELECT * FROM tes_cheque_numeros ORDER BY id'))[0], eventos: (await c.query('SELECT * FROM tes_eventos ORDER BY id'))[0] }; } catch (x) { result.dumpError = String(x); }
+  if (page) await page.screenshot({ path: `${out}/error.png`, fullPage: true }).catch(() => {});
+  process.exitCode = 1;
+} finally {
+  if (browser) await browser.close();
+  if (next) next.kill('SIGTERM');
+  if (/^tes_e2e_[a-f0-9]{20}$/.test(db)) await c.query(`DROP DATABASE IF EXISTS \`${db}\``);
+  await c.end();
+  if (!result.ok) result.next_log_tail = nextLog.slice(-3000);
+  fs.writeFileSync(`${out}/resultado.json`, JSON.stringify(result, null, 2));
+  fs.mkdirSync(destino, { recursive: true }); fs.cpSync(out, destino, { recursive: true });
+  console.log(JSON.stringify({ ok: result.ok, pruebas: result.tests.length, capturas: result.screenshots.length, error: result.error?.split('\n')[0] }));
+}
