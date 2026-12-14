@@ -151,6 +151,7 @@ describe.skipIf(!habilitado)("Saldos iniciales / MariaDB desechable", () => {
     try {
       await c.beginTransaction(); await c.query("SELECT 1 FROM empresas WHERE id=1 FOR UPDATE");
       const imp = importarSaldos(1, "t", amb(SOLO_GEST), arch(BUENO, { fechaCorte: "2025-01-01" }));
+      imp.catch(() => undefined); // el rechazo puede ocurrir antes de que `codigo` lo observe (más rápido en 11.8.9): evita un rechazo no manejado
       await new Promise(r => setTimeout(r, 300));
       await c.query("UPDATE cont_fiscal_asignaciones SET vigente=0, actualizado_por=8 WHERE usuario_id=6"); await c.commit();
       await codigo(imp, "SIN_AUTORIZACION_FISCAL");
