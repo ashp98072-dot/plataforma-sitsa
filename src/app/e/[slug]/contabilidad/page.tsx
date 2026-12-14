@@ -53,6 +53,7 @@ function SeleccionContable({ slug }: { slug: string }) {
     </select></label> : entidad && <p>Libro contable: {entidad.codigo} — {entidad.nombre}</p>}
     {entidades.length > 1 && <p className="text-sm">Cada libro es independiente. KT y Mónaco no comparten cuentas ni partidas.</p>}
     {!entidades.length && !error && <p className="text-sm">Si no hay libros disponibles, Admin debe configurarlos. No se crean ni reasignan datos automáticamente.</p>}
+    <a className="underline" href={`/e/${encodeURIComponent(slug)}/contabilidad/estados`}>Estados financieros, cierre y saldos iniciales (laboratorio)</a>
     {admin && <a className="text-sm underline" href={`/e/${slug}/contabilidad/entidades`}>Configurar libros contables</a>}
     {error && <p role="alert" className="text-red-500">{error}</p>}
     {idempotenciaLab && !sesionLab && <p role="alert">Inicia sesión nuevamente para habilitar la recuperación segura de partidas.</p>}

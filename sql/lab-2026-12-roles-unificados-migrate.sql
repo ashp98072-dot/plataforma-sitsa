@@ -2,7 +2,7 @@
 -- 1) cont_cuentas_rol admite PROVEEDORES y BANCOS (los dos roles del motor); 2) las filas de cont_cuentas_rol_motor se copian y la tabla queda CONGELADA (no se borra: se retira en otra decisión);
 -- 3) cont_motor_laboratorio existe VACÍA en toda base; una regla SINTETICA solo se puede crear/volver a estado SINTETICA si la tabla tiene su fila (la inserta únicamente el script de marca de laboratorio).
 ALTER TABLE cont_cuentas_rol DROP CONSTRAINT IF EXISTS ck_cont_rol_valido;
-ALTER TABLE cont_cuentas_rol ADD CONSTRAINT ck_cont_rol_valido CHECK (rol IN ('CLIENTES','IVA_POR_PAGAR','VENTAS_SERVICIOS','RETENCION_IVA','TRANSITO_BANCARIO','ANTICIPOS','DEVOLUCIONES_VENTAS','VENTAS_BIENES','PROVEEDORES','BANCOS'));
+ALTER TABLE cont_cuentas_rol ADD CONSTRAINT ck_cont_rol_valido CHECK (rol IN ('CLIENTES','IVA_POR_PAGAR','VENTAS_SERVICIOS','RETENCION_IVA','TRANSITO_BANCARIO','ANTICIPOS','DEVOLUCIONES_VENTAS','VENTAS_BIENES','PROVEEDORES','BANCOS','RESULTADO_EJERCICIO'));
 
 DROP TRIGGER IF EXISTS trg_cont_rol_motor_sin_insert;
 DROP TRIGGER IF EXISTS trg_cont_rol_motor_sin_update;
