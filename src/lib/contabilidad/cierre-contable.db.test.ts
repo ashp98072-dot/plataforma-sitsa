@@ -190,6 +190,7 @@ describe.skipIf(!habilitado)("Cierre contable y apertura / MariaDB desechable", 
       await c.beginTransaction();
       await c.query("SELECT 1 FROM empresas WHERE id=1 FOR UPDATE");                                   // quien revoca tiene el ámbito
       const cierre = cerrarMes(1, "t", amb(GEST), { desde: "2026-02-01", hasta: "2026-02-28" });
+      cierre.catch(() => undefined);                                                                   // el rechazo puede llegar antes de que `codigo` lo espere: sin esto Vitest lo reporta como «Unhandled Rejection»; la aserción sigue abajo
       await new Promise(r => setTimeout(r, 300));
       await c.query("UPDATE cont_fiscal_asignaciones SET vigente=0, actualizado_por=8 WHERE usuario_id=4"); await c.commit();
       await codigo(cierre, "SIN_AUTORIZACION_FISCAL");
