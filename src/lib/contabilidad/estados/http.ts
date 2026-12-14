@@ -3,6 +3,8 @@ import { requireTenantContReporte } from "@/lib/tenant";
 import { ambitoDesdeRequest, errorAmbito } from "../ambito";
 import { auxiliarCuenta, compararEstado, consultarEstado, generarEstado, guardarClasificacion, leerClasificacion, leerEstado, listarEstados, verificarEstado, ErrorEstados } from "./estados";
 import { EstadoInvalido } from "./calculo";
+import { cerrarEjercicio, cerrarMes, listarCierres, precierre, registrarAjuste, revertirCierre, saldosApertura, verificarApertura } from "../cierre-contable";
+import { conciliarLote, importarSaldos, leerLote, listarLotes, previsualizarSaldos, revertirLote } from "../saldos-iniciales";
 
 const NO_STORE = { "Cache-Control": "private, no-store" };
 const MSG = "Sin permiso para ver los estados financieros.";
@@ -38,9 +40,28 @@ export async function estadosHttp(req: Request, slug: string, ruta: string[]) {
       if (m === "GET" && b && ruta.length === 2) return json(sp.get("verificar") === "1" ? await verificarEstado(empresaId, ambito.entidadId, id(b)) : await leerEstado(empresaId, ambito.entidadId, id(b)));
       if (m === "POST" && !b) { const body = await req.json().catch(() => null); return json(await generarEstado(empresaId, usuario, ambito, { tipo: body?.tipo, desde: body?.desde, hasta: body?.hasta }), 201); }
     }
+    const body = async () => (await req.json().catch(() => null)) ?? {};
+    if (a === "cierre") {
+      if (m === "GET" && b === "precierre") return json(await precierre(empresaId, ambito.entidadId, { tipo: sp.get("tipo"), desde: sp.get("desde"), hasta: sp.get("hasta") }));
+      if (m === "GET" && b === "lista") return json({ cierres: await listarCierres(empresaId, ambito.entidadId) });
+      if (m === "GET" && b === "apertura") return json(await saldosApertura(empresaId, ambito.entidadId, sp.get("fecha")));
+      if (m === "GET" && ruta[2] === "verificar") return json(await verificarApertura(empresaId, ambito.entidadId, id(b)));
+      if (m === "POST" && b === "mensual") { const x = await body(); return json(await cerrarMes(empresaId, usuario, ambito, { desde: x.desde, hasta: x.hasta }), 201); }
+      if (m === "POST" && b === "anual") { const x = await body(); return json(await cerrarEjercicio(empresaId, usuario, ambito, { desde: x.desde, hasta: x.hasta }), 201); }
+      if (m === "POST" && b === "ajuste") { const x = await body(); return json(await registrarAjuste(empresaId, usuario, ambito, { fecha: x.fecha, motivo: x.motivo, lineas: x.lineas }), 201); }
+      if (m === "POST" && ruta[2] === "revertir") return json(await revertirCierre(empresaId, usuario, ambito, id(b), (await body()).motivo));
+    }
+    if (a === "saldos") {
+      if (m === "GET" && b === "lotes" && ruta.length === 2) return json({ lotes: await listarLotes(empresaId, ambito.entidadId) });
+      if (m === "GET" && b === "lotes" && ruta.length === 3) return json(await leerLote(empresaId, ambito.entidadId, id(ruta[2])));
+      if (m === "GET" && b === "lotes" && ruta[3] === "conciliar") return json(await conciliarLote(empresaId, ambito.entidadId, id(ruta[2])));
+      if (m === "POST" && b === "previsualizar") return json(await previsualizarSaldos(empresaId, ambito.entidadId, (await body()).contenido));
+      if (m === "POST" && b === "importar") { const x = await body(); return json(await importarSaldos(empresaId, usuario, ambito, x.contenido, { aceptarRechazadas: x.aceptarRechazadas === true }), 201); }
+      if (m === "POST" && b === "lotes" && ruta[3] === "revertir") return json(await revertirLote(empresaId, usuario, ambito, id(ruta[2]), (await body()).motivo));
+    }
     return json({ error: "Ruta no encontrada." }, 404);
   } catch (e) {
-    if (e instanceof ErrorEstados) return NextResponse.json({ error: e.message, codigo: e.codigo }, { status: e.status, headers: NO_STORE });
+    if (e instanceof ErrorEstados) return NextResponse.json({ error: e.message, codigo: e.codigo, detalle: (e as { detalle?: unknown }).detalle }, { status: e.status, headers: NO_STORE });
     if (e instanceof EstadoInvalido) return json({ error: e.message, codigo: e.codigo }, 409);
     const acceso = errorAmbito(e);
     if (acceso) return acceso;

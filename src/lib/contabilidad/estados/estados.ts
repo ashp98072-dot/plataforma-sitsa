@@ -24,7 +24,7 @@ function rango(d: { desde: unknown; hasta: unknown }) { const desde = fecha(d.de
 const contenidoBC = (b: { filas: unknown; totales: unknown; totalesContinuidad: unknown }) => JSON.parse(JSON.stringify({ filas: b.filas, totales: b.totales, totalesContinuidad: b.totalesContinuidad }));
 const sha = (x: unknown) => createHash("sha256").update(JSON.stringify(x)).digest("hex");
 
-async function exigirEntidadYOrigen(c: PoolConnection, empresaId: number, entidadId: number, hasta: string) {
+export async function exigirEntidadYOrigen(c: PoolConnection, empresaId: number, entidadId: number, hasta: string) {
   const [e] = await c.query<RowDataPacket[]>("SELECT id, codigo, nombre FROM cont_entidades WHERE empresa_id=? AND id=? AND activa=1", [empresaId, entidadId]);
   if (e.length !== 1) throw new ErrorEstados("Entidad no disponible.", "ENTIDAD_NO_DISPONIBLE", 404);
   const [d] = await c.query<RowDataPacket[]>(`SELECT a.id FROM cont_asientos a LEFT JOIN cont_asiento_detalle d ON d.empresa_id=a.empresa_id AND d.entidad_id=a.entidad_id AND d.asiento_id=a.id
@@ -36,7 +36,7 @@ async function configuracion(c: PoolConnection, empresaId: number, entidadId: nu
   const [k] = await c.query<RowDataPacket[]>("SELECT cuenta_id, grupo, seccion, orden, es_efectivo, flujo_categoria FROM cont_estado_clasificacion WHERE empresa_id=? AND entidad_id=? ORDER BY cuenta_id", [empresaId, entidadId]);
   return { huella: sha(k.map(r => [r.cuenta_id, r.grupo, r.seccion, r.orden, r.es_efectivo, r.flujo_categoria])), filas: k.length };
 }
-async function cargarFilas(c: PoolConnection, empresaId: number, entidadId: number, desde: string, hasta: string): Promise<FilaCuenta[]> {
+export async function cargarFilas(c: PoolConnection, empresaId: number, entidadId: number, desde: string, hasta: string): Promise<FilaCuenta[]> {
   const s = (cond: string) => `CAST(COALESCE(SUM(CASE WHEN ${cond} THEN d.%L ELSE 0 END),0) AS CHAR)`;
   const col = (cond: string, l: "debe" | "haber") => s(cond).replace("%L", l);
   const [rows] = await c.query<RowDataPacket[]>(`SELECT cu.id, cu.codigo, cu.nombre, k.grupo, k.seccion, k.orden, k.es_efectivo,
@@ -81,7 +81,7 @@ export async function calcularEstadoTx(c: PoolConnection, empresaId: number, ent
   const cfg = await configuracion(c, empresaId, entidadId);
   return { tipo, desde: rg.desde, hasta: rg.hasta, entidad, configHuella: cfg.huella, configurada: cfg.filas > 0, etiqueta: "Clasificación y presentación CONFIGURABLES de laboratorio: no homologadas con Milenium ni aprobadas por Contabilidad.", resultado };
 }
-async function lectura<T>(fn: (c: PoolConnection) => Promise<T>): Promise<T> {
+export async function lectura<T>(fn: (c: PoolConnection) => Promise<T>): Promise<T> {
   const c = await getPool().getConnection(); let st: "incierto" | "activo" | "limpio" = "incierto";
   try { await c.query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ"); await c.query("START TRANSACTION READ ONLY"); st = "activo"; const r = await fn(c); st = "incierto"; await c.commit(); st = "limpio"; return r; }
   catch (e) { if (st === "activo") { st = "incierto"; try { await c.rollback(); st = "limpio"; } catch { /* conexión descartada */ } } throw e; }
@@ -131,7 +131,7 @@ export async function leerClasificacion(empresaId: number, entidadId: number) {
     return { cuentas: r.map(x => ({ ...x, esEfectivo: Number(x.esEfectivo) === 1 })), huella: (await configuracion(c, empresaId, entidadId)).huella };
   });
 }
-async function conTx<T>(fn: (c: PoolConnection) => Promise<T>): Promise<T> {
+export async function conTx<T>(fn: (c: PoolConnection) => Promise<T>): Promise<T> {
   const c = await getPool().getConnection(); let st: "incierto" | "activo" | "limpio" = "incierto";
   try { await c.beginTransaction(); st = "activo"; const r = await fn(c); st = "incierto"; await c.commit(); st = "limpio"; return r; }
   catch (e) { if (st === "activo") { st = "incierto"; try { await c.rollback(); st = "limpio"; } catch { /* descartar */ } } throw e; }
