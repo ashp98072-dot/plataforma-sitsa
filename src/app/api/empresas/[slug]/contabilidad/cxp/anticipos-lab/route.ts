@@ -2,7 +2,7 @@ import { NextResponse } from 'next/server';
 import { requireTenantCxp } from '@/lib/tenant';
 import { ambitoDesdeRequest, errorAmbito } from '@/lib/contabilidad/ambito';
 import { ErrorCxp } from '@/lib/contabilidad/cxp/errores';
-import { aplicarAnticipoCxpLab, listarAnticiposCxpLab, registrarAnticipoCxpLab, registrarMonedaFacturaCxpLab, reversarAplicacionCxpLab } from '@/lib/contabilidad/cxp/anticipos-lab';
+import { aplicarAnticipoCxpLab, devolverAnticipoCxpLab, listarAnticiposCxpLab, registrarAnticipoCxpLab, registrarMonedaFacturaCxpLab, reversarAplicacionCxpLab } from '@/lib/contabilidad/cxp/anticipos-lab';
 
 const headers = { 'Cache-Control': 'private, no-store' };
 function error(e: unknown) {
@@ -19,6 +19,7 @@ export async function POST(req:Request,ctx:{params:Promise<{slug:string}>}) {
   if(!b||typeof b!=='object'||Array.isArray(b))return NextResponse.json({error:'Solicitud inválida.'},{status:400,headers});
   if(b.accion==='moneda'){await registrarMonedaFacturaCxpLab(g.empresa.id,a.entidadId,actor,b.facturaId,b.moneda);return NextResponse.json({ok:true},{headers});}
   if(b.accion==='aplicar'){const r=await aplicarAnticipoCxpLab(g.empresa.id,a.entidadId,actor,{anticipoId:b.anticipoId,facturaId:b.facturaId,fecha:b.fecha,monto:b.monto,clave:b.clave});return NextResponse.json(r,{status:r.repetido?200:201,headers});}
+  if(b.accion==='devolver'){const r=await devolverAnticipoCxpLab(g.empresa.id,a.entidadId,actor,{anticipoId:b.anticipoId,fecha:b.fecha,monto:b.monto,referencia:b.referencia,clave:b.clave});return NextResponse.json(r,{status:r.repetido?200:201,headers});}
   if(b.accion!==undefined)return NextResponse.json({error:'Acción inválida.'},{status:400,headers});
   const r=await registrarAnticipoCxpLab(g.empresa.id,a.entidadId,actor,{proveedorId:b.proveedorId,fecha:b.fecha,monto:b.monto,moneda:b.moneda,referencia:b.referencia,clave:b.clave});
   return NextResponse.json(r,{status:r.repetido?200:201,headers});

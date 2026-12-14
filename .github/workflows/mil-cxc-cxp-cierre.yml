@@ -33,4 +33,4 @@ jobs:
       - name: Estado de cuenta con MariaDB 11.8.9
         env:
           LIQ_TEST_DB_PORT: '3407'
-        run: npx vitest run src/lib/contabilidad/cxp/estado-cuenta.db.test.ts --no-file-parallelism
+        run: npx vitest run src/lib/contabilidad/cxp/estado-cuenta.db.test.ts src/lib/contabilidad/cxp/anticipos-devolucion.db.test.ts --no-file-parallelism
