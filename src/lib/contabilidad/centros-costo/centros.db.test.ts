@@ -193,7 +193,10 @@ describe.skipIf(!habilitado)("Centros de costo contables / MariaDB desechable", 
     for (const r of rs) expect((r as { code?: string }).code ?? "", String(r)).not.toBe("ER_LOCK_DEADLOCK");
     expect((await q("SELECT SUM(monto) s FROM cont_cc_asignaciones WHERE detalle_id=?", [p.ids[1]]))[0].s).toBe("90.00");
     const dd = await Promise.all([actualizarCentro(1, CA, sur, { padreId: norte }).then(x => x, e => e), actualizarCentro(1, CA, norte, { padreId: sur }).then(x => x, e => e)]);
-    expect(dd.filter(x => (x as { codigo?: string }).codigo === "CICLO").length).toBeGreaterThanOrEqual(1);              // nunca ambos: no hay ciclo posible
+    // El orden en que se serializan decide el motivo del rechazo (CICLO si la otra ya colgó, NIVEL_EXCEDIDO si la subida pasaría de 6 niveles): lo invariable es que NUNCA ganan las dos.
+    const rechazos = dd.filter(x => ["CICLO", "NIVEL_EXCEDIDO"].includes(String((x as { codigo?: string }).codigo)));
+    expect(rechazos.length, JSON.stringify(dd.map(x => (x as { codigo?: string; code?: string }).codigo ?? (x as { code?: string }).code ?? "ok"))).toBe(1);
+    expect(dd.some(x => (x as { code?: string }).code === "ER_LOCK_DEADLOCK")).toBe(false);
     expect(await conteo("cont_centros_costo", "empresa_id=1 AND entidad_id=10 AND padre_id=id")).toBe(0);
   });
 });
