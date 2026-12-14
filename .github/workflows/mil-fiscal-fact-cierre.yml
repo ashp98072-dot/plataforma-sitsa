@@ -46,6 +46,10 @@ jobs:
         env:
           LIQ_TEST_DB_PORT: '3407'
         run: npx vitest run src/lib/facturacion/factura-autorizacion-fiscal.db.test.ts --no-file-parallelism
+      - name: Integración histórica de Facturación en MariaDB desechable
+        env:
+          FACT_TEST_DB_PORT: '3407'
+        run: npx vitest run src/lib/facturacion/integracion-mariadb.test.ts --no-file-parallelism --reporter=json --outputFile=artifacts/fiscal-fact/historica-mariadb.json
       - uses: actions/upload-artifact@v4.6.2
         if: always()
         with:

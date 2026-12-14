@@ -1,13 +1,13 @@
 ﻿# Contrato de coordinación: eventos contables y Facturación
 
-Estado: propuesta de transferencia; la aceptación corresponde a Claude. No autoriza habilitar procesos productivos ni modifica el estado NO APROBADO de A+B1.
+Estado: transferencia formalizada por autorización del responsable del proyecto el 14 de diciembre de 2026. Claude asume el motor contable según este contrato. No autoriza habilitar procesos productivos ni modifica el estado NO APROBADO de A+B1.
 
 ## Base verificable
 
 - Rama fiscal: `codex/mil-fiscal-fact-cierre-01`, base de esta transferencia `60d488978f483e56795648d2745053febccebd9c`.
 - Rama de integración de Claude consultada: `claude/milenium-integracion-principal`, `c8badbd4831fd0c108f69e7cfc117ddb94ebf692`.
 - `src/lib/contabilidad/eventos.ts` y `src/lib/contabilidad/evento-snapshot.ts` son idénticos en ambas bases; su último cambio en la rama fiscal es `9f73cb78b268626fe977ae23113d3d2437e85d14`. No hay cambios locales en esos archivos en los worktrees fiscal y `mil-cont06-integrado`.
-- Claude asume esos dos archivos, la generalización de origen de eventos, reversos y contra-asientos. El trabajo fiscal no los modifica a partir de esta propuesta. Facturación, autorización fiscal B1, CxC y CxP permanecen bajo responsabilidad fiscal. Coordinar cualquier cambio de interfaz antes de conectar consumidores; no crear un segundo servicio de eventos.
+- Claude asume esos dos archivos, la generalización de origen de eventos, reversos y contra-asientos. El trabajo fiscal no modifica esos componentes. Facturación, autorización fiscal B1, CxC y CxP permanecen bajo responsabilidad fiscal. Coordinar cualquier cambio de interfaz antes de conectar consumidores; no crear un segundo servicio de eventos.
 
 ## Contrato existente
 

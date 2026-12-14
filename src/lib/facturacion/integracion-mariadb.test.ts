@@ -26,6 +26,7 @@ const DB_NAME = "fact_test_fase1";
 
 vi.mock("@/lib/db", async () => {
   const m = await import("mysql2/promise");
+  const { conexionFiscalActual } = await import("@/lib/contabilidad/conexion-fiscal-contexto");
   const puerto = Number(process.env.FACT_TEST_DB_PORT ?? 0);
   let pool: Pool | null = null;
   const getPool = (): Pool => {
@@ -38,8 +39,8 @@ vi.mock("@/lib/db", async () => {
   };
   return {
     getPool,
-    query: async (sql: string, params: unknown[] = []) => (await getPool().query(sql, params))[0],
-    execute: async (sql: string, params: unknown[] = []) => (await getPool().execute(sql, params as never))[0],
+    query: async (sql: string, params: unknown[] = []) => (await (conexionFiscalActual() ?? getPool()).query(sql, params))[0],
+    execute: async (sql: string, params: unknown[] = []) => (await (conexionFiscalActual() ?? getPool()).execute(sql, params as never))[0],
   };
 });
 
@@ -137,13 +138,17 @@ beforeAll(async () => {
 
   const schema = sqlArchivo("sql/schema.sql");
   // cont_entidades / cont_cuentas (C2B ya aplicado en producción): FACT-4 les referencia con FKs compuestas.
-  for (const t of ["empresas", "auditoria", "tms_clientes", "tms_lugares", "tms_unidades", "tms_personal", "tms_planes_viaje", "clientes", "cont_entidades", "cont_cuentas"]) {
+  for (const t of ["empresas", "usuarios", "usuario_empresa", "auditoria", "tms_clientes", "tms_lugares", "tms_unidades", "tms_personal", "tms_planes_viaje", "clientes", "cont_entidades", "cont_cuentas"]) {
     await admin.query(extraerCreate(schema, t));
   }
   // El código de la app completa columnas de `clientes` (rtu, condicion_credito…) con su propio asegurador.
   await asegurarSchemaClientes();
   // fact_* tal como existe hoy en producción (migración de FACT-1, ya aplicada allí).
   await ejecutarArchivo("sql/migrate-2026-08-fact-1-facturas-pagos.sql");
+  // Las lecturas actuales de saldos incluyen aplicaciones CxC, también para facturas históricas.
+  // Crear sus dos tablas desde la migración real, sin adelantar FACT-2/3/4 ni la migración de confirmaciones.
+  const cxc = sqlArchivo("sql/migrate-2026-10-cxc-cobros-multifactura.sql");
+  for (const t of ["fact_cobros", "fact_cobro_aplicaciones"]) await admin.query(extraerCreate(cxc, t));
 
   await admin.query(`INSERT INTO empresas (id, codigo, nombre, slug) VALUES (${E1}, 'E7', 'Empresa 7', 'e7'), (${E2}, 'E8', 'Empresa 8', 'e8')`);
   await admin.query(`INSERT INTO tms_clientes (id, empresa_id, nombre) VALUES (501, ${E1}, 'Cliente X'), (502, ${E1}, 'Cliente Y'), (601, ${E2}, 'Cliente Z')`);
