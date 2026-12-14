@@ -273,7 +273,9 @@ describe("FEL-2A · arquitectura: sin contabilidad, sin UI productiva, sin tocar
     } catch (e) {
       if ((e as { status?: number }).status !== 1) throw e; // 1 = sin coincidencias
     }
-    const importadores = salida.split("\n").filter(Boolean).filter((p) => !p.startsWith("src/lib/fel/"));
+    const importadores = salida.split("\n").filter(Boolean).filter((p) => !p.startsWith("src/lib/fel/"))
+      // MIL-ACEL-06 §3: el recorrido de laboratorio (prueba, nunca producción) certifica con el MockFelProvider antes de contabilizar. Ningún módulo NO-prueba puede importarlo.
+      .filter((p) => !/\.test\.tsx?$/.test(p) || p !== "src/lib/facturacion/recorrido-contable-factura.db.test.ts");
     expect(importadores).toEqual([]);
   });
 
