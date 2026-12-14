@@ -411,6 +411,22 @@ ACTUALIZACIONES = {
               arch="scripts/ci/integracion/comparar-baseline.mjs;.github/workflows/mil-integracion-amplio.yml", pruebas="ci/integracion/fallas-conocidas.tsv"),
   "B04": dict(pend="Hallazgo: ya existe cont_eventos/registrarEventoContableTx (Codex) atada a facturas y sin llamadores. Generalizar el origen (contrato C-02, doc MIL-ACEL-02-02); no se creó un segundo mecanismo",
               arch="src/lib/contabilidad/eventos.ts;src/lib/contabilidad/evento-snapshot.ts;src/lib/facturacion/poliza-venta.ts", tablas="cont_eventos"),
+  "H03": dict(esf=1, clase=3, pend="Implementada en laboratorio (T2): preparar→solicitar→autorizar con segregación y segunda firma por umbral (política provisional) y voucher consecutivo; UI y recorrido de navegador. Falta migración real y reglas aprobadas por Contabilidad",
+              arch="src/lib/tesoreria/desembolsos.ts;src/components/contabilidad/tesoreria-pagos.tsx", tablas="tes_desembolsos;tes_desembolso_firmas", api="contabilidad/tesoreria/desembolsos", pruebas="tesoreria-t2t3.db.test.ts;http-t2t3.test.ts"),
+  "H04": dict(esf=1, clase=3, pend="Emisión e impresión en laboratorio con formato SINTÉTICO (SINTETICO-LAB-1, sin validez bancaria); reimpresión con motivo e historial. Falta el formato real del banco (requiere muestra)",
+              arch="src/lib/tesoreria/cheques.ts;src/lib/tesoreria/cheque-pdf.ts", tablas="tes_cheques;tes_impresiones", api="contabilidad/tesoreria/cheques/[id]/imprimir", pruebas="tesoreria-t2t3.db.test.ts;tesoreria-navegador.mjs"),
+  "H06": dict(esf=1, clase=3, pend="Entrega (con quien recibe) y cobro (COBRADO por conciliación) en laboratorio. Falta regla de cheque posfechado/caducado definitiva",
+              arch="src/lib/tesoreria/cheques.ts;src/lib/tesoreria/conciliacion.ts", tablas="tes_cheques", pruebas="tesoreria-t2t3.db.test.ts;tesoreria-t4.db.test.ts"),
+  "H10": dict(esf=1, clase=3, pend="Conciliación persistente (T4) con extractos en formato SINTÉTICO: importación idempotente y cuadrada, cruce automático por monto+referencia, manual, deshacer con historial, resumen con partidas en tránsito; UI y navegador. Falta parser de extractos reales y política de tolerancias",
+              arch="src/lib/tesoreria/conciliacion.ts;src/components/contabilidad/tesoreria-conciliacion.tsx", tablas="tes_extractos;tes_extracto_lineas;tes_conciliaciones", api="contabilidad/tesoreria/extractos;contabilidad/tesoreria/conciliaciones", pruebas="tesoreria-t4.db.test.ts;http-t4.test.ts;tesoreria-navegador.mjs"),
+  "D25": dict(esf=1, clase=3, pend="FEL-3a en laboratorio: tabla fel_artefactos (solo inserción por trigger, sha256, idempotente, verificación de integridad al leer) con proveedor MOCK. Falta INFILE real y respaldo/retención",
+              arch="src/lib/fel/artefactos.ts;src/lib/fel/servicio.ts;src/lib/fel/sql/fel-3a-laboratorio.sql", tablas="fel_artefactos", pruebas="fel3.db.test.ts"),
+  "D11": dict(pend="FEL-3b en laboratorio: reconciliarPendientes consulta (nunca reenvía) PENDIENTE/INCIERTO y certificados sin XML, aísla fallas y empresas; MOCK. Falta ejecución programada y proveedor real",
+              arch="src/lib/fel/servicio.ts", pruebas="fel3.db.test.ts"),
+  "O01": dict(esf=1, clase=3, pend="Consulta y CSV interno sintético (INTERNO-SINTETICO-1) con datos de facturas; NO es ASISTE LIBROS ni está homologado. Falta especificación oficial y validación",
+              arch="src/lib/contabilidad/libros-fiscales.ts", api="contabilidad/libros-fiscales/ventas", pruebas="libros-fiscales.db.test.ts"),
+  "O02": dict(esf=1, clase=3, pend="Igual que O01 sobre cxp_facturas por entidad (anuladas en cero, factura especial marcada). Falta especificación oficial ASISTE LIBROS",
+              arch="src/lib/contabilidad/libros-fiscales.ts", api="contabilidad/libros-fiscales/compras", pruebas="libros-fiscales.db.test.ts"),
   "D07": dict(pend="Solicitud técnica a INFILE redactada (MIL-ACEL-02-03); adaptador bloqueado hasta recibir documentación y sandbox. No se inventan endpoints"),
 }
 CAMBIOS = [
@@ -418,6 +434,11 @@ CAMBIOS = [
   ("2026-12-14", "A15", "Permisos tes_* y requireTenantTes con 4 pruebas dedicadas y 137 pruebas de permisos/tenant en verde"),
   ("2026-12-14", "R12", "CI amplio publicado; baseline medido: 84 fallas heredadas de main y 46 de Codex"),
   ("2026-12-14", "B04,D07,D25", "Hallazgos nuevos: cont_eventos ya existe; solicitud INFILE; falta almacén de XML/PDF (fila D25 nueva)"),
+  ("2026-12-14", "H03,H04,H06", "MIL-ACEL-03: T2/T3 (desembolsos, vouchers, cheques) con UI y recorrido de navegador; CI en verde"),
+  ("2026-12-14", "H10", "MIL-ACEL-03: T4 conciliación persistente con extractos sintéticos (5 pruebas DB, 7 HTTP, recorrido de navegador)"),
+  ("2026-12-14", "D25,D11", "MIL-ACEL-03: FEL-3a/3b (artefactos con hash y reconciliación por lote, MOCK; 8 pruebas DB)"),
+  ("2026-12-14", "O01,O02", "MIL-ACEL-03: libros de ventas/compras en formato interno sintético (NO ASISTE LIBROS)"),
+  ("2026-12-14", "B04", "MIL-ACEL-03: cont_eventos no admite eventos sin factura (factura_id NOT NULL + FK + CHECK de tipos): la tabla puente sola no basta; ver MIL-ACEL-03-02"),
 ]
 for _f in FILAS:
     u = ACTUALIZACIONES.get(_f["id"])

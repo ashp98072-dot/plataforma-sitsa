@@ -3,11 +3,11 @@
   "por_clase": {
     "1": 24,
     "2": 46,
-    "3": 7,
+    "3": 14,
     "4": 4,
-    "5": 28,
-    "6": 36,
-    "7": 10,
+    "5": 24,
+    "6": 35,
+    "7": 8,
     "8": 19,
     "9": 1,
     "10": 21
@@ -19,15 +19,15 @@
     "P2": 22
   },
   "esfuerzo_por_prioridad_abierto": {
-    "P0": 419.5,
+    "P0": 394.5,
     "P1": 194.0,
     "P3": 22.0,
     "P2": 119.0
   },
-  "esfuerzo_total_abierto": 754.5,
+  "esfuerzo_total_abierto": 729.5,
   "esfuerzo_por_responsable": {
     "Contabilidad": 185.0,
-    "Claude": 326.0,
+    "Claude": 301.0,
     "Codex": 188.5,
     "Administración/Negocio": 64.0,
     "TI/Hostinger": 11.0
@@ -36,18 +36,18 @@
     "A Configuración": 42.0,
     "B Contabilidad general": 79.0,
     "C Compras": 50.0,
-    "D Facturación y ventas": 117.0,
+    "D Facturación y ventas": 114.0,
     "E Cuentas por cobrar": 40.0,
     "F Cuentas por pagar": 32.0,
     "G Bancos y Tesorería": 65.0,
-    "H Cheques y chequeras": 35.0,
+    "H Cheques y chequeras": 23.0,
     "I Vouchers y comprobantes": 15.0,
     "J Caja y gastos": 24.0,
     "K Activos fijos": 22.0,
     "L Inventarios y costos": 15.0,
     "M Presupuestos y control": 15.0,
     "N Estados financieros y reportes": 45.0,
-    "O Obligaciones fiscales": 45.0,
+    "O Obligaciones fiscales": 35.0,
     "P Planillas e integración SKAS": 25.0,
     "Q Integración con módulos NOVALVION": 22.0,
     "R Transversales": 42.5,
@@ -56,14 +56,14 @@
   "clases_por_prioridad": {
     "P0": {
       "1": 17,
-      "5": 22,
+      "5": 18,
       "2": 33,
       "8": 7,
-      "6": 18,
-      "3": 5,
+      "6": 17,
+      "3": 12,
       "4": 3,
       "10": 2,
-      "7": 5
+      "7": 3
     },
     "P1": {
       "2": 12,
