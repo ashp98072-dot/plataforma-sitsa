@@ -1,10 +1,10 @@
 {
   "criterio_esfuerzo": "esfuerzo_por_prioridad_filas = suma directa de TODAS las filas; esfuerzo_por_prioridad_abierto = filas con clase distinta de 1 y 9; esfuerzo_mantenimiento = filas clase 1 y 9 (mantener/verificar). filas = abierto + mantenimiento.",
   "esfuerzo_por_prioridad_filas": {
-    "P0": 402.5,
-    "P1": 198.0,
+    "P0": 393.5,
+    "P1": 197.0,
     "P3": 22.0,
-    "P2": 119.0
+    "P2": 115.0
   },
   "esfuerzo_mantenimiento_por_prioridad": {
     "P0": 16.0,
@@ -15,13 +15,13 @@
   "total": 196,
   "por_clase": {
     "1": 24,
-    "2": 45,
-    "3": 16,
+    "2": 43,
+    "3": 23,
     "4": 4,
-    "5": 24,
-    "6": 34,
+    "5": 22,
+    "6": 33,
     "7": 8,
-    "8": 19,
+    "8": 17,
     "9": 1,
     "10": 21
   },
@@ -32,22 +32,22 @@
     "P2": 22
   },
   "esfuerzo_por_prioridad_abierto": {
-    "P0": 386.5,
-    "P1": 194.0,
+    "P0": 377.5,
+    "P1": 193.0,
     "P3": 22.0,
-    "P2": 119.0
+    "P2": 115.0
   },
-  "esfuerzo_total_abierto": 721.5,
+  "esfuerzo_total_abierto": 707.5,
   "esfuerzo_por_responsable": {
-    "Contabilidad": 185.0,
-    "Claude": 299.0,
+    "Contabilidad": 175.0,
+    "Claude": 295.0,
     "Codex": 182.5,
     "Administración/Negocio": 64.0,
     "TI/Hostinger": 11.0
   },
   "esfuerzo_por_modulo": {
     "A Configuración": 42.0,
-    "B Contabilidad general": 71.0,
+    "B Contabilidad general": 62.0,
     "C Compras": 50.0,
     "D Facturación y ventas": 114.0,
     "E Cuentas por cobrar": 40.0,
@@ -59,7 +59,7 @@
     "K Activos fijos": 22.0,
     "L Inventarios y costos": 15.0,
     "M Presupuestos y control": 15.0,
-    "N Estados financieros y reportes": 45.0,
+    "N Estados financieros y reportes": 40.0,
     "O Obligaciones fiscales": 35.0,
     "P Planillas e integración SKAS": 25.0,
     "Q Integración con módulos NOVALVION": 22.0,
@@ -69,25 +69,25 @@
   "clases_por_prioridad": {
     "P0": {
       "1": 17,
-      "5": 18,
-      "2": 32,
-      "8": 7,
+      "5": 16,
+      "2": 31,
+      "8": 5,
       "6": 16,
-      "3": 14,
+      "3": 19,
       "4": 3,
       "10": 2,
       "7": 3
     },
     "P1": {
-      "2": 12,
+      "2": 11,
       "8": 7,
       "7": 3,
       "6": 13,
+      "3": 3,
       "1": 5,
       "5": 4,
       "4": 1,
-      "10": 7,
-      "3": 2
+      "10": 7
     },
     "P3": {
       "10": 7,
@@ -97,10 +97,11 @@
       "8": 5,
       "10": 5,
       "5": 2,
-      "6": 5,
+      "6": 4,
       "7": 2,
       "2": 1,
-      "1": 2
+      "1": 2,
+      "3": 1
     }
   },
   "p0_total": 112,

@@ -476,6 +476,25 @@ for _f in FILAS:
     if u: _f.update(u)
 
 # ───────────── fin de filas ─────────────
+# ── MIL-ACEL-05: avances demostrados (código + pruebas MariaDB + recorrido de navegador, SOLO laboratorio) ──
+_A5 = {
+ "N01": (3, "Balance general persistente y consultable (clasificación configurable, comparación, Excel, impresión); falta clasificación aprobada y homologación con Milenium", 6),
+ "N02": (3, "Estado de resultados persistente y consultable; falta homologación (centro de costo no incluido)", 3),
+ "N03": (3, "Flujo de efectivo (método directo por contrapartida) y cambios en el patrimonio implementados; categorías de flujo sin aprobar", 4),
+ "B12": (3, "Cierre mensual de laboratorio con precierre, constancia (estados guardados) e idempotencia; el cierre del período lo opera Codex (operarPeriodo)", 3),
+ "B13": (3, "Cierre anual de laboratorio: asiento de cierre, traslado a RESULTADO_EJERCICIO, reapertura con contra-asiento; reglas definitivas sin aprobar", 3),
+ "B16": (3, "Importador SINTETICO-SALDOS-1 (vista previa, rechazos, idempotente, conciliación, reverso); falta el formato real de Milenium", 4),
+ "B17": (3, "Apertura del ejercicio como saldos derivados verificables (el libro es acumulativo); decisión pendiente de Contabilidad", 1),
+}
+for _f in FILAS:
+    if _f["id"] in _A5:
+        _f["clase"], _f["pend"], _f["esf"] = _A5[_f["id"]]
+CAMBIOS += [
+  ("2026-12-14", "B04,B20", "MIL-ACEL-05: roles unificados en cont_cuentas_rol (tabla del motor congelada), reglas sintéticas imposibles sin la marca de laboratorio de la base, autorización fiscal vigente dentro de la transacción y orden global de bloqueos (se corrigió un deadlock real); revocación previa y concurrente probadas"),
+  ("2026-12-14", "N01,N02,N03", "MIL-ACEL-05: estados financieros persistentes (balance, resultados, patrimonio, flujo), comparación, auxiliar, Excel/impresión; pruebas DB y recorrido de navegador (32 verificaciones)"),
+  ("2026-12-14", "B12,B13,B16,B17", "MIL-ACEL-05: cierre mensual/anual, reapertura, apertura derivada e importación de saldos iniciales, solo laboratorio; recorrido integral de 10 pasos en MariaDB"),
+]
+
 
 def _verificar_rutas():
     faltan = []
