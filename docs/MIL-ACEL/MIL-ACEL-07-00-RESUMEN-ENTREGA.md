@@ -18,7 +18,7 @@ Rama: `claude/milenium-integracion-principal`. A+B1 sigue **NO APROBADO**. Todo 
 - Certificación real, reconciliación FEL-3 y política de anulación certificada: dependen de homologación fiscal.
 - `actualizarFacturaBorrador` para borradores de origen reporte todavía aplica la regla de tarifa de viaje.
 - Usuarios Admin-global necesitan `usuario_empresa` explícito para la autorización B1.
-- En el CI de `716b5e67` falló una vez `facturacion-fiscal-mariadb` (umbral de 103); no se reprodujo local ni en `0c1cc588` (verde). Causa no determinada (el artefacto no era descargable): posible prueba intermitente, a vigilar.
+- En el CI de `716b5e67` falló una vez `facturacion-fiscal-mariadb` (umbral de 103); no se reprodujo local ni en `0c1cc588` (verde). En `46f2ecce` (solo documentación; mismo código que `dc1d5174`, verde) volvió a fallar `integracion-vigente.db.test.ts` J) y L) con `expected 403 to be 409` / `ronda 22: Sin autorización fiscal para la entidad.`: dos sesiones concurrentes sobre el mismo viaje reciben 403 en vez de 409/éxito. Es INTERMITENTE en 11.8.9 (no reproducido en 6 corridas locales en 10.11) y esos escritores (`crearFactura`) no cambiaron en lógica de bloqueo en este tramo; **causa raíz sin determinar** — se trata como defecto abierto de concurrencia (posible `NO_AUTORIZADO` espurio bajo contención), no como prueba aceptable. No se enmascaró con reintentos.
 
 ## SHA relevantes
 `6835b759` F7 (CI verde) · `716b5e67` §1/§2 · `f047e7e1` Tesorería §4 · `0c1cc588` CI detallado (verde) · `dc1d5174` anulación fiscal UI/ruta + recorrido.
