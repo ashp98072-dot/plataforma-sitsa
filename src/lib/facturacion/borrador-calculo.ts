@@ -61,7 +61,7 @@ export function esMonedaSoportada(raw: string | null | undefined): boolean {
  */
 export function evaluarPlanFacturable(
   plan: PlanParaFactura,
-  ctx: { empresaId: number; tmsClienteId: number; vinculoFacturaId: number | null; facturaIdExcluir: number | null },
+  ctx: { empresaId: number; tmsClienteId: number; vinculoFacturaId: number | null; facturaIdExcluir: number | null; /** POLÍTICA DE LABORATORIO pendiente de ratificación (MIL-ACEL-07 §3): si el importe proviene del monto autorizado de un reporte aprobado, la tarifa comercial del viaje no interviene y no se exige. */ importeDeReporteAprobado?: boolean },
 ): ResultadoValidacion {
   if (plan.empresaId !== ctx.empresaId) {
     return { ok: false, error: `Viaje #${plan.id} no encontrado.`, status: 404 };
@@ -78,7 +78,7 @@ export function evaluarPlanFacturable(
   if (!esMonedaSoportada(plan.monedaRaw)) {
     return { ok: false, error: MENSAJE_MONEDA_NO_SOPORTADA, status: 409 };
   }
-  if (plan.tarifaComercial == null || !Number.isFinite(plan.tarifaComercial) || plan.tarifaComercial <= 0) {
+  if (!ctx.importeDeReporteAprobado && (plan.tarifaComercial == null || !Number.isFinite(plan.tarifaComercial) || plan.tarifaComercial <= 0)) {
     return { ok: false, error: `El viaje ${plan.codigo} no tiene una tarifa comercial válida (mayor que cero).`, status: 409 };
   }
   if (!plan.rutaCodigo?.trim() && !plan.destino?.trim()) {

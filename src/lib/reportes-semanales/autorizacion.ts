@@ -21,16 +21,18 @@ import type { Empresa } from "@/lib/empresas";
  * `gestionar_borradores` (entidad obligatoria y concesión que no sea de solo lectura).
  */
 export type AccionRepSem = "ver_viajes" | "ver_reportes" | "gestionar_borradores" | "ver_tarifas" | "gestionar_tarifas" | "adoptar_tarifas" | "ajustar_montos" | "exportar_reportes" | "configurar_plantillas"
-  | "enviar_revision" | "revisar_reportes" | "aprobar_reportes" | "anular_aprobados" | "autorizar_ajustes" | "configurar_politica";
+  | "enviar_revision" | "revisar_reportes" | "aprobar_reportes" | "anular_aprobados" | "autorizar_ajustes" | "configurar_politica"
+  /** MIL-ACEL-07 (F7): generar el BORRADOR de factura de un reporte aprobado (nunca emite ni certifica). */
+  | "facturar_reportes";
 
 /**
  * REP-SEM-06 (F4b) — acciones de TARIFAS (los montos son información fiscal/comercial): `ver_tarifas` (consultar tarifas e historial), `gestionar_tarifas` (crear, reemplazar,
  * cerrar) y `adoptar_tarifas` (vista previa y adopción desde Programación). Cada una exige permiso explícito de ESE nivel (no se infiere de `gestionar_borradores`) y autorización
  * fiscal por entidad; las dos de escritura se deniegan a una concesión de solo lectura. Quien solo puede ver reportes NO ve montos de tarifas.
  */
-export const ACCIONES_TARIFAS: readonly AccionRepSem[] = ["ver_tarifas", "gestionar_tarifas", "adoptar_tarifas", "ajustar_montos", "exportar_reportes", "configurar_plantillas", "enviar_revision", "revisar_reportes", "aprobar_reportes", "anular_aprobados", "autorizar_ajustes"];
+export const ACCIONES_TARIFAS: readonly AccionRepSem[] = ["ver_tarifas", "gestionar_tarifas", "adoptar_tarifas", "ajustar_montos", "exportar_reportes", "configurar_plantillas", "enviar_revision", "revisar_reportes", "aprobar_reportes", "anular_aprobados", "autorizar_ajustes", "facturar_reportes"];
 /** F6: acciones de revisión/aprobación que EXIGEN además ver importes (nivel de tarifas ≥ 1). `configurar_politica` es administrativa y no expone importes. */
-export const ACCIONES_F6: readonly AccionRepSem[] = ["enviar_revision", "revisar_reportes", "aprobar_reportes", "anular_aprobados", "autorizar_ajustes", "configurar_politica"];
+export const ACCIONES_F6: readonly AccionRepSem[] = ["enviar_revision", "revisar_reportes", "aprobar_reportes", "anular_aprobados", "autorizar_ajustes", "configurar_politica", "facturar_reportes"];
 const NIVEL_REQUERIDO: Partial<Record<AccionRepSem, 1 | 2 | 3>> = { ver_tarifas: 1, gestionar_tarifas: 2, adoptar_tarifas: 3 };
 
 export type MotivoDenegacion =
@@ -64,7 +66,7 @@ export const puertoBloqueado: PuertoAutorizacionRepSem = {
   async autorizar() { return { permitido: false, motivo: "NO_INTEGRADO" }; },
 };
 
-export type ConcesionSintetica = { /** F6: permisos EXPRESOS e independientes de revisión/aprobación. */ envioRevision?: boolean; revisor?: boolean; aprobador?: boolean; anulaAprobados?: boolean; autorizaAjustes?: boolean; configuraPolitica?: boolean; /** F5: permiso EXPRESO para exportar reportes a Excel. */ exportaciones?: boolean; /** F5: permiso EXPRESO para configurar columnas/formato de exportación por cliente. */ configuraPlantillas?: boolean; usuarioId: number; empresaId: number; entidadIds: number[]; permisoExplicito: boolean; autorizacionFiscal: boolean; soloLectura?: boolean; revocada?: boolean; /** 0 = sin acceso a tarifas (por defecto), 1 = ver, 2 = gestionar, 3 = adoptar. */ nivelTarifas?: 0 | 1 | 2 | 3; /** Autorización EXPRESA para ajustes económicos manuales (montos, cortesías, correcciones de km/tamaño/moneda). Independiente del nivel; exige además ver tarifas (nivel ≥ 1). */ ajustesEconomicos?: boolean };
+export type ConcesionSintetica = { /** F6: permisos EXPRESOS e independientes de revisión/aprobación. */ envioRevision?: boolean; revisor?: boolean; aprobador?: boolean; anulaAprobados?: boolean; autorizaAjustes?: boolean; configuraPolitica?: boolean; /** F7: permiso EXPRESO para generar el borrador de factura desde un reporte aprobado. */ facturaReportes?: boolean; /** F5: permiso EXPRESO para exportar reportes a Excel. */ exportaciones?: boolean; /** F5: permiso EXPRESO para configurar columnas/formato de exportación por cliente. */ configuraPlantillas?: boolean; usuarioId: number; empresaId: number; entidadIds: number[]; permisoExplicito: boolean; autorizacionFiscal: boolean; soloLectura?: boolean; revocada?: boolean; /** 0 = sin acceso a tarifas (por defecto), 1 = ver, 2 = gestionar, 3 = adoptar. */ nivelTarifas?: 0 | 1 | 2 | 3; /** Autorización EXPRESA para ajustes económicos manuales (montos, cortesías, correcciones de km/tamaño/moneda). Independiente del nivel; exige además ver tarifas (nivel ≥ 1). */ ajustesEconomicos?: boolean };
 
 /**
  * Proveedor SINTÉTICO (solo laboratorio). Concesiones explícitas por usuario, empresa y entidad: un `Admin` sin concesión se rechaza igual.
@@ -98,7 +100,7 @@ export function crearPuertoSintetico(concesiones: ConcesionSintetica[]): PuertoA
         if (c.soloLectura) return { permitido: false, motivo: "SOLO_LECTURA" };
         if (c.configuraPlantillas !== true || (c.nivelTarifas ?? 0) < 1) return { permitido: false, motivo: "SIN_PERMISO_EXPLICITO" };
       }
-      const f6: Partial<Record<AccionRepSem, boolean | undefined>> = { enviar_revision: c.envioRevision, revisar_reportes: c.revisor, aprobar_reportes: c.aprobador, anular_aprobados: c.anulaAprobados, autorizar_ajustes: c.autorizaAjustes, configurar_politica: c.configuraPolitica };
+      const f6: Partial<Record<AccionRepSem, boolean | undefined>> = { enviar_revision: c.envioRevision, revisar_reportes: c.revisor, aprobar_reportes: c.aprobador, anular_aprobados: c.anulaAprobados, autorizar_ajustes: c.autorizaAjustes, configurar_politica: c.configuraPolitica, facturar_reportes: c.facturaReportes };
       if (s.accion in f6) {
         // F6: cada permiso es expreso; escribir exige no ser de solo lectura y, salvo la política (administrativa), poder ver importes (nivel ≥ 1). Nunca se infiere de otro permiso.
         if (c.soloLectura) return { permitido: false, motivo: "SOLO_LECTURA" };
@@ -124,16 +126,16 @@ export function crearPuertoSintetico(concesiones: ConcesionSintetica[]): PuertoA
  * `usuarioId:empresaId:entidades:permiso:fiscal[:L]` separados por coma; entidades = ids separados por «|» (puede ir vacío); permiso/fiscal = 1|0;
  * `L` = solo lectura; `T1|T2|T3` = nivel de tarifas (ver | gestionar | adoptar; sin él, ningún acceso a tarifas). Los sufijos opcionales van en el orden `:L:T2:A:E:P` (`A` = ajustes económicos autorizados; `E` = exportar reportes; `P` = configurar plantillas de exportación). La forma antigua de 4 campos (`usuario:empresa:permiso:fiscal`) se admite sin entidades. Entradas mal formadas se ignoran (= denegar).
  */
-/** F6: sufijos `:W` enviar a revisión, `:R` devolver (revisor), `:V` aprobar, `:N` anular aprobados, `:J` autorizar ajustes, `:C` configurar política. */
+/** F6: sufijos `:W` enviar a revisión, `:R` devolver (revisor), `:V` aprobar, `:N` anular aprobados, `:J` autorizar ajustes, `:C` configurar política, `:G` generar borrador de factura (F7). */
 function f6Sufijos(t: string | undefined): Partial<ConcesionSintetica> {
   const s = t ?? "";
-  return { ...(s.includes(":W") ? { envioRevision: true } : {}), ...(s.includes(":R") ? { revisor: true } : {}), ...(s.includes(":V") ? { aprobador: true } : {}), ...(s.includes(":N") ? { anulaAprobados: true } : {}), ...(s.includes(":J") ? { autorizaAjustes: true } : {}), ...(s.includes(":C") ? { configuraPolitica: true } : {}) };
+  return { ...(s.includes(":W") ? { envioRevision: true } : {}), ...(s.includes(":R") ? { revisor: true } : {}), ...(s.includes(":V") ? { aprobador: true } : {}), ...(s.includes(":N") ? { anulaAprobados: true } : {}), ...(s.includes(":J") ? { autorizaAjustes: true } : {}), ...(s.includes(":C") ? { configuraPolitica: true } : {}), ...(s.includes(":G") ? { facturaReportes: true } : {}) };
 }
 export function parsearConcesionesLab(texto: string | undefined): ConcesionSintetica[] {
   const out: ConcesionSintetica[] = [];
   for (const parte of String(texto ?? "").split(",")) {
     const t = parte.trim();
-    let m = t.match(/^(\d+):(\d+):((?:\d+(?:\|\d+)*)?):([01]):([01])(:L)?(?::T([123]))?(:A)?(:E)?(:P)?((?::[RVNJCW])*)$/);
+    let m = t.match(/^(\d+):(\d+):((?:\d+(?:\|\d+)*)?):([01]):([01])(:L)?(?::T([123]))?(:A)?(:E)?(:P)?((?::[RVNJCWG])*)$/);
     if (m) { out.push({ usuarioId: Number(m[1]), empresaId: Number(m[2]), entidadIds: m[3] ? m[3].split("|").map(Number) : [], permisoExplicito: m[4] === "1", autorizacionFiscal: m[5] === "1", soloLectura: Boolean(m[6]), ...(m[7] ? { nivelTarifas: Number(m[7]) as 1 | 2 | 3 } : {}), ...(m[8] ? { ajustesEconomicos: true } : {}), ...(m[9] ? { exportaciones: true } : {}), ...(m[10] ? { configuraPlantillas: true } : {}), ...f6Sufijos(m[11]) }); continue; }
     m = t.match(/^(\d+):(\d+):([01]):([01])$/);
     if (m) out.push({ usuarioId: Number(m[1]), empresaId: Number(m[2]), entidadIds: [], permisoExplicito: m[3] === "1", autorizacionFiscal: m[4] === "1" });

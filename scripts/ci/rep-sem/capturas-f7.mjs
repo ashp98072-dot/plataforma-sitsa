@@ -1,0 +1,115 @@
+// MIL-ACEL-07 (F7) — recorrido con Playwright + Chrome real desde la INTERFAZ: reporte aprobado → borrador de factura → Facturación. Datos SINTÉTICOS; proveedor fiscal sintético de laboratorio.
+// Se ejecuta DESPUÉS de capturas-f6 (deja el reporte APROBADO) con el mismo laboratorio:  node capturas-f7.mjs [--salida=docs/MIL-ACEL/evidencia-f7]   (ver recorrido-f7.sh)
+import { createRequire } from "node:module";
+import { execFileSync } from "node:child_process";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+const require = createRequire("/opt/npm-tools/node_modules/");
+const { chromium } = require("playwright");
+const arg = Object.fromEntries(process.argv.slice(2).filter((a) => a.startsWith("--")).map((a) => a.slice(2).split("=")));
+const OUT = arg.salida || "docs/MIL-ACEL/evidencia-f7";
+mkdirSync(OUT, { recursive: true });
+const lab = JSON.parse(readFileSync(arg.lab || "/tmp/rep-lab/laboratorio-f2.json", "utf8"));
+const BASE = arg.base || "http://127.0.0.1:3111";
+const slug = lab.empresas.e1;
+const SOCK = process.env.REP_DB_SOCKET || "/tmp/mdb.sock";
+const resultados = [];
+const marca = (id, ok, detalle = "") => { resultados.push({ id, ok, detalle }); console.log(`${ok ? "OK   " : "FALLA"} ${id} ${detalle}`); };
+const mdb = (q, input) => execFileSync("mariadb", ["--no-defaults", "-S", SOCK, "-uroot", "-N", "-B", lab.env.DB_NAME, ...(q ? ["-e", q] : [])], { encoding: "utf8", input }).trim();
+const sql = (q) => mdb(q);
+const hasta = async (fn, ms = 30000) => { const t = Date.now(); while (Date.now() - t < ms) { if (await fn()) return true; await new Promise((x) => setTimeout(x, 400)); } return false; };
+async function api(fn) { let r; for (let i = 0; i < 4; i++) { r = await fn(); if (r.status() !== 500) return r; await new Promise((x) => setTimeout(x, 2500)); } return r; }
+
+const id = Number(sql("SELECT id FROM rep_reportes ORDER BY id LIMIT 1"));
+marca("P0", sql(`SELECT estado FROM rep_reportes WHERE id=${id}`) === "APROBADO", "precondición: el reporte del laboratorio quedó APROBADO por el recorrido F6");
+
+// ---------- Preparación de Facturación en el laboratorio (migraciones fiscales de Milenium + atribución; sin tocar el reporte) ----------
+const e1 = Number(sql(`SELECT id FROM empresas WHERE slug='${slug}'`)), entA = lab.entidades.a;
+const adminId = Number(sql("SELECT id FROM usuarios WHERE username='lab.admin'"));
+const clienteTms = Number(sql(`SELECT cliente_tms_id FROM rep_reportes WHERE id=${id}`));
+const yaMigrado = sql("SELECT COUNT(*) FROM information_schema.tables WHERE table_schema=DATABASE() AND table_name='cont_fiscal_asignaciones'") === "1";
+if (!yaMigrado) for (const f of ["fiscal-fuente-preparada", "fiscal-permisos-b1", "fiscal-version-asignacion", "fiscal-estado-reportes", "tms-atribucion-fiscal"]) mdb(null, readFileSync(`sql/migrate-2026-12-${f}.sql`));
+sql(`INSERT IGNORE INTO usuario_empresa(usuario_id,empresa_id) VALUES (${adminId},${e1})`);   // la autorización fiscal B1 exige vínculo explícito usuario↔empresa (no basta acceso_todas_empresas)
+sql(`INSERT IGNORE INTO cont_fiscal_autoridades(empresa_id,usuario_id,activa) VALUES (${e1},${adminId},1)`);
+sql(`INSERT INTO cont_fiscal_asignaciones(empresa_id,entidad_id,usuario_id,vigente,actualizado_por,puede_consultar,puede_gestionar,puede_aprobar) VALUES (${e1},${entA},${adminId},1,${adminId},1,1,1) ON DUPLICATE KEY UPDATE vigente=1,puede_consultar=1,puede_gestionar=1,puede_aprobar=1`);
+sql(`INSERT INTO tms_cliente_entidad_fiscal(empresa_id,cliente_id,entidad_id,vigente) VALUES (${e1},${clienteTms},${entA},1) ON DUPLICATE KEY UPDATE vigente=1`);
+sql(`INSERT IGNORE INTO cont_fiscal_estado_reportes(empresa_id,estado,version,actualizado_por) VALUES (${e1},'HABILITADO',1,${adminId})`);
+sql(`UPDATE tms_planes_viaje SET entidad_fiscal_id=${entA} WHERE id IN (SELECT plan_id FROM rep_reporte_lineas WHERE reporte_id=${id} AND vigente=1)`);
+
+const browser = await chromium.launch({ executablePath: "/usr/bin/google-chrome", args: ["--no-sandbox"] });
+async function sesion(u) {
+  const ctx = await browser.newContext({ viewport: { width: 1440, height: 900 } });
+  const r = await ctx.request.post(`${BASE}/api/auth/login`, { data: { username: u.username, password: u.password } });
+  if (!r.ok()) throw new Error(`login ${u.username}: ${r.status()}`);
+  return ctx;
+}
+const prep = await sesion(lab.usuarios.admin);            // :G generar borrador de factura
+const lector = await sesion(lab.usuarios.lector);         // sin :G
+const URL_R = `${BASE}/e/${slug}/admin/reportes-semanales/reportes/${id}`;
+const facturaPanel = (pg) => pg.getByTestId("factura-panel");
+async function abrir(ctx) {
+  const pg = await ctx.newPage();
+  for (let i = 0; i < 3; i++) { await pg.goto(URL_R, { waitUntil: "networkidle" }); try { await facturaPanel(pg).waitFor({ timeout: 40000 }); break; } catch { /* next dev compila bajo demanda */ } }
+  return pg;
+}
+const nFact = () => Number(sql("SELECT COUNT(*) FROM fact_facturas WHERE estado_admin<>'Anulada' AND id IN (SELECT factura_id FROM rep_linea_facturas)"));
+
+// 1) Sin permiso :G el botón no existe y el POST directo se rechaza
+let pg = await abrir(lector);
+marca("F0", (await pg.getByTestId("factura-generar").count()) === 0, "un usuario sin permiso F7 no ve el botón de generar");
+await pg.screenshot({ path: `${OUT}/01-sin-permiso.png`, fullPage: true }); await pg.close();
+const sinPerm = await api(() => lector.request.post(`${BASE}/api/empresas/${slug}/reportes-semanales/reportes/${id}/factura`, { data: {} }));
+marca("F1", [403, 404].includes(sinPerm.status()) && nFact() === 0, `POST directo sin permiso: ${sinPerm.status()} y sin facturas`);
+
+// 2) Generar desde la pantalla
+pg = await abrir(prep);
+await pg.getByTestId("factura-vacio").waitFor({ timeout: 30000 });
+await pg.screenshot({ path: `${OUT}/02-reporte-aprobado-sin-factura.png`, fullPage: true });
+await pg.getByTestId("factura-generar").click();
+const aparecio = await hasta(async () => nFact() === 1);
+marca("F2", aparecio, "clic en «Generar borrador de factura»: se crea UNA factura");
+await pg.getByTestId("factura-tabla").waitFor({ timeout: 30000 });
+await pg.screenshot({ path: `${OUT}/03-borrador-generado.png`, fullPage: true });
+const fila = sql(`SELECT CONCAT(f.estado_admin,'|',f.entidad_id,'|',f.monto_total,'|',(SELECT COUNT(*) FROM rep_linea_facturas WHERE factura_id=f.id AND vigente=1)) FROM fact_facturas f WHERE f.id IN (SELECT factura_id FROM rep_linea_facturas) LIMIT 1`).split("|");
+const totalReporte = sql(`SELECT aprobado_total FROM rep_reportes WHERE id=${id}`);
+marca("F3", fila[0] === "Borrador" && Number(fila[1]) === entA && Number(fila[3]) === Number(sql(`SELECT COUNT(*) FROM rep_reporte_lineas WHERE reporte_id=${id} AND vigente=1`)), `estado ${fila[0]}, entidad ${fila[1]}, ${fila[3]} vínculos vigentes`);
+marca("F4", Number(fila[2]) >= Number(totalReporte) && Number(fila[2]) <= Number(totalReporte) * 1.0001 + 0.01, `importe de la factura ${fila[2]} = total aprobado del reporte ${totalReporte} (IVA definido por línea: incluido)`);
+marca("F5", sql("SELECT COUNT(*) FROM fel_documentos") === "0" && sql("SELECT COUNT(*) FROM fact_facturas WHERE estado_admin='Emitida' AND id IN (SELECT factura_id FROM rep_linea_facturas)") === "0", "no se emitió ni certificó nada");
+
+// 3) Recargar: ya no ofrece generar (idempotencia en pantalla) y el reintento por API devuelve la MISMA factura
+await pg.reload({ waitUntil: "networkidle" }); await facturaPanel(pg).waitFor({ timeout: 40000 });
+marca("F6", (await pg.getByTestId("factura-generar").count()) === 0 && (await pg.getByTestId("factura-tabla").count()) === 1, "tras recargar se muestra la factura vinculada y no se ofrece generar otra");
+await pg.close();
+const antes = sql("SELECT MIN(factura_id) FROM rep_linea_facturas");
+const rs = await Promise.all([1, 2, 3, 4].map(() => api(() => prep.request.post(`${BASE}/api/empresas/${slug}/reportes-semanales/reportes/${id}/factura`, { data: {} }))));
+const cuerpos = await Promise.all(rs.map((r) => r.json()));
+marca("F7", rs.every((r) => r.status() === 200) && cuerpos.every((c) => String(c.facturaId) === antes && c.reutilizada === true) && nFact() === 1, "4 reintentos simultáneos: la misma factura, sin duplicar");
+
+// 4) La factura es visible en Facturación como Borrador
+const fp = await prep.newPage();
+for (let i = 0; i < 3; i++) { await fp.goto(`${BASE}/e/${slug}/facturacion`, { waitUntil: "networkidle" }); if (await fp.locator("tbody tr", { hasText: "Borrador" }).first().isVisible().catch(() => false)) break; await new Promise((x) => setTimeout(x, 3000)); }
+await fp.screenshot({ path: `${OUT}/04-facturacion-borrador.png`, fullPage: true });
+const filaUi = fp.locator("tbody tr", { hasText: "Borrador" }).filter({ hasText: /2,480\.50/ });
+marca("F8", (await filaUi.count()) >= 1, "la pantalla de Facturación lista el borrador creado (Borrador · Q2,480.50)");
+await fp.close();
+
+// 5) Anular la factura libera las líneas: se puede generar otra y queda historial
+const fid = Number(antes);
+const an = await api(() => prep.request.post(`${BASE}/api/empresas/${slug}/facturacion/facturas/${fid}/anular`, { data: { motivo: "Prueba F7 del recorrido" } }));
+marca("F9", an.status() === 200 && sql(`SELECT COUNT(*) FROM rep_linea_facturas WHERE factura_id=${fid} AND vigente=0`) !== "0", `anular el borrador cierra los vínculos (${an.status()})`);
+pg = await abrir(prep);
+await pg.getByTestId("factura-generar").waitFor({ timeout: 30000 });
+await pg.screenshot({ path: `${OUT}/05-tras-anular-puede-regenerar.png`, fullPage: true });
+await pg.getByTestId("factura-generar").click();
+marca("F10", await hasta(async () => nFact() === 1 && sql("SELECT COUNT(DISTINCT factura_id) FROM rep_linea_facturas") === "2"), "tras anular se genera una factura nueva; el vínculo anterior se conserva cerrado");
+await pg.getByTestId("factura-tabla").waitFor({ timeout: 30000 });
+await pg.screenshot({ path: `${OUT}/06-historial-vinculos.png`, fullPage: true });
+await pg.close();
+
+// (El bloqueo por IVA sin definir se acredita en desde-reporte.db.test.ts y http-factura.test.ts: el tratamiento de IVA forma parte de la huella aprobada y no puede cambiarse después de aprobar.)
+
+for (const c of [prep, lector]) await c.close();
+await browser.close();
+const fallas = resultados.filter((r) => !r.ok);
+writeFileSync(`${OUT}/resultados.json`, JSON.stringify({ total: resultados.length, fallas: fallas.length, resultados }, null, 2));
+console.log(`\nF7: ${resultados.length - fallas.length}/${resultados.length} verificaciones correctas`);
+process.exit(fallas.length ? 1 : 0);

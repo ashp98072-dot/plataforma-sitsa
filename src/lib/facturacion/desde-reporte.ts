@@ -87,3 +87,14 @@ export async function generarBorradorDesdeReporte(actor: ActorFacturacion, repor
   if (despues.vinculadas === despues.lineas && despues.facturas.length === 1) return { estado: "REUTILIZADA", facturaId: despues.facturas[0], lineas: despues.lineas };
   return bloqueo("RECHAZADA", r.error, r.status);
 }
+
+export type FacturaVinculada = { facturaId: number; estadoAdmin: string; numero: string | null; total: string; vigente: boolean; lineas: number; cerradoMotivo: string | null };
+
+/** Facturas vinculadas al reporte (vigentes e históricas). Solo lectura; el caller ya autorizó empresa/entidad. */
+export async function consultarFacturasDeReporte(empresaId: number, reporteId: number): Promise<FacturaVinculada[]> {
+  const [r] = await getPool().query<RowDataPacket[]>(
+    `SELECT f.id, f.estado_admin, f.numero_factura, CAST(f.monto_total AS CHAR) AS total, lf.vigente, COUNT(*) AS lineas, MAX(lf.cerrado_motivo) AS motivo
+       FROM rep_linea_facturas lf JOIN fact_facturas f ON f.empresa_id = lf.empresa_id AND f.id = lf.factura_id
+      WHERE lf.empresa_id = ? AND lf.reporte_id = ? GROUP BY f.id, f.estado_admin, f.numero_factura, f.monto_total, lf.vigente ORDER BY f.id DESC`, [empresaId, reporteId]);
+  return r.map((x) => ({ facturaId: Number(x.id), estadoAdmin: String(x.estado_admin), numero: x.numero_factura == null ? null : String(x.numero_factura), total: String(x.total), vigente: Number(x.vigente) === 1, lineas: Number(x.lineas), cerradoMotivo: x.motivo == null ? null : String(x.motivo) }));
+}

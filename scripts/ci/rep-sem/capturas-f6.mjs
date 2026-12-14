@@ -206,6 +206,15 @@ sql(`UPDATE rep_lab_fiscal_atribucion SET entidad_id=${entA} WHERE plan_id=${pla
 const anRev = await op(revi, "ANULAR", (await rev(apr)).revision.version, { motivo: "Intento sin permiso de anular" });
 marca("A5", anRev.status() === 403 && estado() === "APROBADO", `revisor sin «anular aprobados»: ${anRev.status()}`);
 
+// MIL-ACEL-07: con --detener=aprobado el recorrido termina aquí y deja el reporte APROBADO (lo reutiliza capturas-f7).
+if (arg.detener === "aprobado") {
+  for (const c of [prep, apr, revi]) await c.close();
+  await browser.close();
+  const fallasP = resultados.filter((r) => !r.ok);
+  writeFileSync(`${OUT}/resultados-parcial.json`, JSON.stringify({ total: resultados.length, fallas: fallasP.length, resultados }, null, 2));
+  console.log(`\nF6 (parcial hasta APROBADO): ${resultados.length - fallasP.length}/${resultados.length}`);
+  process.exit(fallasP.length ? 1 : 0);
+}
 // ---------- 9) Anulación controlada y reemplazo trazable ----------
 await pg.reload({ waitUntil: "networkidle" }); await panel(pg).waitFor({ timeout: 30000 });
 const lineasAntes = sql(`SELECT COUNT(*) FROM rep_reporte_lineas WHERE reporte_id=${id} AND vigente=1`);

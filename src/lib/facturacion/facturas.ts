@@ -989,6 +989,7 @@ async function validarPlanesParaFactura(
   planes: LineaFacturaInput[],
   facturaIdExcluir: number | null,
   bloquear: boolean,
+  importeDeReporteAprobado = false,
 ): Promise<{ ok: true; lineas: PlanValidado[] } | { ok: false; error: string; status: number }> {
   if (!planes.length) {
     return { ok: false, error: "Selecciona al menos un viaje.", status: 400 };
@@ -1019,8 +1020,11 @@ async function validarPlanesParaFactura(
       tmsClienteId,
       vinculoFacturaId: vinculoRows[0] ? Number(vinculoRows[0].factura_id) : null,
       facturaIdExcluir,
+      importeDeReporteAprobado,
     });
     if (!evaluacion.ok) return evaluacion;
+    // Con importe de reporte el monto es OBLIGATORIO y explícito (nunca se cae a la tarifa del viaje).
+    if (importeDeReporteAprobado && (linea.montoAsignado == null || !(Number(linea.montoAsignado) > 0))) return { ok: false, error: `El viaje ${plan.codigo} no trae el monto autorizado del reporte.`, status: 400 };
 
     const montoAsignado = linea.montoAsignado != null ? Number(linea.montoAsignado) : (plan.tarifaComercial ?? 0);
     if (!Number.isFinite(montoAsignado) || montoAsignado < 0) {
@@ -1467,7 +1471,7 @@ export async function crearFactura(actor: ActorFacturacion, datos: DatosFactura)
       }
 
       if (!viajesCoinciden(fiscal, datos.planes.map(p => p.planId), destino, cliente.tmsClienteId)) return ERROR_FISCAL;
-      const validacion = await validarPlanesParaFactura(lectorTx(conn), actor.empresaId, cliente.tmsClienteId, datos.planes, null, true);
+      const validacion = await validarPlanesParaFactura(lectorTx(conn), actor.empresaId, cliente.tmsClienteId, datos.planes, null, true, Boolean(datos.reporte));
       if (!validacion.ok) return validacion;
       const modelo = datos.lineas != null;
       const calculo = construirBorrador(modelo ? validacion.lineas.map((l) => ({ ...l, precioIncluyeIva: true })) : validacion.lineas);

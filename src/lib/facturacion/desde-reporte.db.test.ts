@@ -84,8 +84,8 @@ describe.skipIf(!habilitado)("F7 — borrador de factura desde Reporte Semanal a
       const rep = Number(await fx.reporte({ empresa: E, cliente: C, plantilla: PL, entidad: EN, usuario: U } as never)); const planes: number[] = [];
       for (const ruta of ["RUTA-A", "RUTA-B"]) {
         const plan = await viaje(); planes.push(plan);
-        // Regla vigente de Facturación (borrador-calculo): el viaje debe tener tarifa_comercial > 0 y ruta/destino identificables; el importe FACTURADO es el monto_final del reporte (montoAsignado).
-        await pool.query("UPDATE tms_planes_viaje SET tarifa_comercial = 1, ruta_codigo_historico = ?, lugar_descarga_historico = 'Destino sintético' WHERE id = ?", [`RUTA-${plan}`, plan]);
+        // Política de laboratorio (MIL-ACEL-07 §3): el importe sale SOLO del monto autorizado del reporte; la tarifa comercial del viaje (0 aquí) no se exige. Se conservan ruta/destino.
+        await pool.query("UPDATE tms_planes_viaje SET tarifa_comercial = 0, ruta_codigo_historico = ?, lugar_descarga_historico = 'Destino sintético' WHERE id = ?", [`RUTA-${plan}`, plan]);
         await pool.query("INSERT INTO rep_reporte_lineas(empresa_id,reporte_id,cliente_tms_id,plantilla_id,plan_id,plan_codigo,fecha_servicio,estado_viaje,sincronizada_en,creado_por,ruta_codigo) VALUES (?,?,?,?,?,?,'2026-12-07','Cerrado',NOW(),?,?)", [E, rep, C, PL, plan, `V${plan}`, U, ruta]);
       }
       ok(await calcularReporte(pool, { usuarioId: U, empresaId: E, entidadIds: [EN], fiscal: adaptadorMileniumLab }, rep, { clave: clave("c"), versionEsperada: await version(rep) }));

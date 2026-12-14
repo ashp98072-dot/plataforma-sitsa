@@ -23,7 +23,7 @@ const json = (cuerpo: unknown, status = 200) => NextResponse.json(cuerpo, { stat
 const idRuta = (s: string) => (/^[1-9]\d{0,9}$/.test(s) ? Number(s) : null);
 const responderFallo = (f: FalloApr) => json({ error: f.mensaje, codigo: f.codigo, ...(f.versionActual !== undefined ? { versionActual: f.versionActual } : {}), ...(f.impedimentos ? { impedimentos: f.impedimentos } : {}), ...(f.roles ? { roles: f.roles } : {}) }, f.status);
 const error500 = (etiqueta: string, e: unknown) => { console.error(`[reportes-semanales/aprobacion] ${etiqueta}:`, e instanceof Error ? e.message : "error"); return json({ error: "No se pudo completar la operación." }, 500); };
-export const ACCIONES_F6_REPORTE = ["ver_reportes", "ver_tarifas", "gestionar_borradores", "enviar_revision", "revisar_reportes", "aprobar_reportes", "anular_aprobados", "autorizar_ajustes", "configurar_politica"] as const;
+export const ACCIONES_F6_REPORTE = ["ver_reportes", "ver_tarifas", "gestionar_borradores", "enviar_revision", "revisar_reportes", "aprobar_reportes", "anular_aprobados", "autorizar_ajustes", "configurar_politica", "facturar_reportes"] as const;
 
 /** Acciones que el usuario tiene SOBRE ESA ENTIDAD (cada una la decide el puerto de autorización en esta petición; nunca se cachea). */
 export async function permisosEnEntidad(slug: string, entidadId: number, guard: typeof requireRepSem): Promise<Set<string>> {

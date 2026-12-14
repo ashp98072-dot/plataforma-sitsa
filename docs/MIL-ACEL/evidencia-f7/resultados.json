@@ -1,0 +1,66 @@
+{
+  "total": 12,
+  "fallas": 0,
+  "resultados": [
+    {
+      "id": "P0",
+      "ok": true,
+      "detalle": "precondición: el reporte del laboratorio quedó APROBADO por el recorrido F6"
+    },
+    {
+      "id": "F0",
+      "ok": true,
+      "detalle": "un usuario sin permiso F7 no ve el botón de generar"
+    },
+    {
+      "id": "F1",
+      "ok": true,
+      "detalle": "POST directo sin permiso: 403 y sin facturas"
+    },
+    {
+      "id": "F2",
+      "ok": true,
+      "detalle": "clic en «Generar borrador de factura»: se crea UNA factura"
+    },
+    {
+      "id": "F3",
+      "ok": true,
+      "detalle": "estado Borrador, entidad 1, 2 vínculos vigentes"
+    },
+    {
+      "id": "F4",
+      "ok": true,
+      "detalle": "importe de la factura 2480.50 = total aprobado del reporte 2480.50 (IVA definido por línea: incluido)"
+    },
+    {
+      "id": "F5",
+      "ok": true,
+      "detalle": "no se emitió ni certificó nada"
+    },
+    {
+      "id": "F6",
+      "ok": true,
+      "detalle": "tras recargar se muestra la factura vinculada y no se ofrece generar otra"
+    },
+    {
+      "id": "F7",
+      "ok": true,
+      "detalle": "4 reintentos simultáneos: la misma factura, sin duplicar"
+    },
+    {
+      "id": "F8",
+      "ok": true,
+      "detalle": "la pantalla de Facturación lista el borrador creado (Borrador · Q2,480.50)"
+    },
+    {
+      "id": "F9",
+      "ok": true,
+      "detalle": "anular el borrador cierra los vínculos (200)"
+    },
+    {
+      "id": "F10",
+      "ok": true,
+      "detalle": "tras anular se genera una factura nueva; el vínculo anterior se conserva cerrado"
+    }
+  ]
+}
