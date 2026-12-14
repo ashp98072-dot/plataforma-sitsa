@@ -1,0 +1,922 @@
+diff --git a/docs/MIL-CONT-07A/CONTRATO-ATRIBUCION-FISCAL-VIAJE.md b/docs/MIL-CONT-07A/CONTRATO-ATRIBUCION-FISCAL-VIAJE.md
+index 127243761..14649f9df 100644
+--- a/docs/MIL-CONT-07A/CONTRATO-ATRIBUCION-FISCAL-VIAJE.md
++++ b/docs/MIL-CONT-07A/CONTRATO-ATRIBUCION-FISCAL-VIAJE.md
+@@ -14,4 +14,8 @@ La propuesta `sql/migrate-2026-12-tms-atribucion-fiscal.sql` es aditiva, no rell
+ 
+ ## Trabajo pendiente para F6/F7 y Facturación
+ 
+-Los consumidores deben tomar el bloqueo del viaje en la misma transacción y en el mismo orden que la asignación antes de verificar o crear vínculos de reportes y facturas. Hasta demostrar ese protocolo con pruebas concurrentes, la comprobación de `rep_reporte_lineas` no garantiza que una inserción simultánea de Reportes quede serializada. También faltan el manejo explícito de instalaciones sin Reportes Semanales, la administración del vínculo, la selección en Programación, las rutas HTTP y la validación de los caminos directos e indirectos de Facturación. Por ello, este documento no constituye todavía el contrato definitivo solicitado.
++El orden obligatorio dentro de una misma transacción es: (1) bloquear las asignaciones fiscales mediante `autorizarFiscalB1Tx`; (2) ordenar los ID de viaje ascendentemente y usar `autorizarViajeFiscalTx` para bloquear y validar cada viaje; (3) verificar la entidad esperada y las reglas de elegibilidad propias del proceso; (4) leer y escribir los vínculos económicos; y (5) confirmar o revertir. Los datos económicos no deben leerse antes de acreditar su ámbito. Una revocación que actualice la misma concesión espera a las operaciones activas; la siguiente operación debe volver a autorizarse.
++
++Facturación utiliza `autorizarViajeFiscalTx` al validar las líneas de la vista previa, creación y edición, y comprueba que el cliente y entidad coincidan. Su listado intersecta los permisos fiscales con los vínculos vigentes. La interfaz de Programación envía la entidad elegida al crear; para una asignación posterior usa `PATCH /tms/planes/:id/entidad-fiscal`. El servicio exige que el cliente y la entidad tengan un vínculo explícito, por lo que todavía se necesita una administración autorizada y auditable de esos vínculos.
++
++Hasta demostrar el protocolo con pruebas concurrentes junto con Reportes Semanales, comprobar `rep_reporte_lineas` no garantiza que una inserción simultánea de Reportes quede serializada. La tabla debe existir para asignar: cuando falta se rechaza la operación, incluso si Reportes aún no está instalado. Faltan resolver esa dependencia sin presumir ausencia de reportes, completar los accesos operativos sin datos económicos y validar el recorrido visual. Por ello, este documento sigue sujeto a auditoría y no habilita producción.
+diff --git a/src/app/api/empresas/[slug]/facturacion/facturas/preview/route.ts b/src/app/api/empresas/[slug]/facturacion/facturas/preview/route.ts
+index 57c5a6703..3733471fd 100644
+--- a/src/app/api/empresas/[slug]/facturacion/facturas/preview/route.ts
++++ b/src/app/api/empresas/[slug]/facturacion/facturas/preview/route.ts
+@@ -55,7 +55,7 @@ export async function POST(req: Request, ctx: Ctx) {
+ 
+   const resultado = await previsualizarFactura(
+     { empresaId: guard.empresa.id, usuarioId: guard.session.id, usuario: guard.session.username },
+-    { clienteId: parsed.data.clienteId, planes: parsed.data.planes, ...fact4.datos },
++    { clienteId: parsed.data.clienteId, planes: parsed.data.planes, ...fact4.datos, entidadId: destino },
+   );
+   if (!resultado.ok) {
+     return NextResponse.json({ error: resultado.error }, { status: resultado.status });
+diff --git a/src/app/api/empresas/[slug]/facturacion/viajes-pendientes/route.test.ts b/src/app/api/empresas/[slug]/facturacion/viajes-pendientes/route.test.ts
+index a321f256b..82aa100ff 100644
+--- a/src/app/api/empresas/[slug]/facturacion/viajes-pendientes/route.test.ts
++++ b/src/app/api/empresas/[slug]/facturacion/viajes-pendientes/route.test.ts
+@@ -4,6 +4,14 @@ vi.mock("@/lib/tenant", () => ({ requireTenantFacturacion: vi.fn() }));
+ vi.mock("@/lib/facturacion/facturas", () => ({
+   listarViajesPendientes: vi.fn(() => Promise.resolve({ items: [], totalReal: 0, page: 1, pageSize: 50 })),
+ }));
++const fiscal = vi.hoisted(() => ({ ids: [1, 2], denegar: false }));
++vi.mock("@/lib/contabilidad/autorizacion-fiscal-b1", () => {
++  class AccesoFiscalB1 extends Error {}
++  return { AccesoFiscalB1, conConsultaFiscalB1: async (s: { entidadId?: number }, fn: (ids: number[]) => Promise<unknown>) => {
++    if (fiscal.denegar || (s.entidadId && !fiscal.ids.includes(s.entidadId))) throw new AccesoFiscalB1();
++    return fn(s.entidadId ? [s.entidadId] : fiscal.ids);
++  } };
++});
+ 
+ import { requireTenantFacturacion } from "@/lib/tenant";
+ import { listarViajesPendientes } from "@/lib/facturacion/facturas";
+@@ -13,6 +21,8 @@ const ctx = { params: Promise.resolve({ slug: "prueba" }) };
+ 
+ beforeEach(() => {
+   vi.resetAllMocks();
++  fiscal.ids = [1, 2]; fiscal.denegar = false;
++  vi.mocked(listarViajesPendientes).mockResolvedValue({ items: [], totalReal: 0, page: 1, pageSize: 50 });
+   vi.mocked(requireTenantFacturacion).mockResolvedValue(
+     { empresa: { id: 7 }, session: { id: 3, username: "facturador1" } } as Awaited<ReturnType<typeof requireTenantFacturacion>>,
+   );
+@@ -33,19 +43,24 @@ describe("GET /facturacion/viajes-pendientes — 27) Facturador no necesita perm
+     expect(listarViajesPendientes).not.toHaveBeenCalled();
+   });
+ 
+-  it("deniega datos financieros hasta acreditar la entidad fiscal de cada viaje", async () => {
++  it("limita el listado al alcance del proveedor fiscal", async () => {
+     const res = await GET(new Request("http://localhost/x?clienteId=5&fechaDesde=2026-08-01"), ctx);
+-    expect(res.status).toBe(503);
+-    expect(listarViajesPendientes).not.toHaveBeenCalled();
++    expect(res.status).toBe(200);
++    expect(listarViajesPendientes).toHaveBeenCalledWith(7, expect.objectContaining({ entidadesPermitidas: [1, 2], clienteId: 5, fechaDesde: "2026-08-01" }));
+   });
+ 
+-  it("no revela cantidades ni datos mediante paginación", async () => {
++  it("conserva el total y limita también la página al alcance fiscal", async () => {
+     vi.mocked(listarViajesPendientes).mockResolvedValue({ items: [], totalReal: 812, page: 3, pageSize: 200 });
+     const res = await GET(new Request("http://localhost/x?page=3&pageSize=200"), ctx);
+     const body = await res.json();
+-    expect(res.status).toBe(503);
+-    expect(body).not.toHaveProperty("viajes");
+-    expect(body).not.toHaveProperty("totalReal");
++    expect(res.status).toBe(200);
++    expect(body).toEqual({ viajes: [], totalReal: 812, page: 3, pageSize: 200 });
++    expect(listarViajesPendientes).toHaveBeenCalledWith(7, expect.objectContaining({ entidadesPermitidas: [1, 2], page: 3, pageSize: 200 }));
++  });
++
++  it("deniega filtros de otra entidad antes de consultar", async () => {
++    const res = await GET(new Request("http://localhost/x?entidad=9"), ctx);
++    expect(res.status).toBe(403);
+     expect(listarViajesPendientes).not.toHaveBeenCalled();
+   });
+ });
+diff --git a/src/app/api/empresas/[slug]/facturacion/viajes-pendientes/route.ts b/src/app/api/empresas/[slug]/facturacion/viajes-pendientes/route.ts
+index fe08f9753..c67125639 100644
+--- a/src/app/api/empresas/[slug]/facturacion/viajes-pendientes/route.ts
++++ b/src/app/api/empresas/[slug]/facturacion/viajes-pendientes/route.ts
+@@ -1,17 +1,32 @@
+ import { NextResponse } from "next/server";
+ import { requireTenantFacturacion } from "@/lib/tenant";
++import { listarViajesPendientes } from "@/lib/facturacion/facturas";
++import { AccesoFiscalB1, conConsultaFiscalB1 } from "@/lib/contabilidad/autorizacion-fiscal-b1";
+ 
+ type Ctx = { params: Promise<{ slug: string }> };
+ 
+-/** Cerrada hasta que el viaje tenga una entidad fiscal verificable. */
+-export async function GET(_req: Request, ctx: Ctx) {
++/** Solo devuelve viajes con atribución fiscal vigente dentro del alcance autorizado. */
++export async function GET(req: Request, ctx: Ctx) {
+   const { slug } = await ctx.params;
+   const guard = await requireTenantFacturacion(slug, "ver");
+   if (guard.error) return guard.error;
+ 
+-  // La pertenencia a la empresa no acredita la entidad fiscal del viaje.
+-  return NextResponse.json(
+-    { error: "La consulta de viajes facturables requiere atribución y autorización fiscal por entidad." },
+-    { status: 503, headers: { "Cache-Control": "private, no-store" } },
+-  );
++  const p = new URL(req.url).searchParams;
++  const entero = (nombre: string) => { const n = Number(p.get(nombre)); return Number.isSafeInteger(n) && n > 0 ? n : undefined; };
++  const entidad = entero("entidad");
++  if (p.has("entidad") && !entidad) return NextResponse.json({ error: "Entidad fiscal inválida." }, { status: 400 });
++  const fecha = (nombre: string) => { const v = p.get(nombre); return v && /^\d{4}-\d{2}-\d{2}$/.test(v) ? v : undefined; };
++  try {
++    return await conConsultaFiscalB1({ empresaId: guard.empresa.id, usuarioId: guard.session.id, entidadId: entidad }, async entidadesPermitidas => {
++      const resultado = await listarViajesPendientes(guard.empresa.id, {
++        entidadesPermitidas, clienteId: entero("clienteId"), fechaDesde: fecha("fechaDesde"), fechaHasta: fecha("fechaHasta"),
++        ruta: p.get("ruta")?.trim().slice(0, 80) || undefined, page: entero("page"), pageSize: entero("pageSize"),
++      });
++      return NextResponse.json({ viajes: resultado.items, totalReal: resultado.totalReal, page: resultado.page, pageSize: resultado.pageSize },
++        { headers: { "Cache-Control": "private, no-store" } });
++    });
++  } catch (error) {
++    if (error instanceof AccesoFiscalB1) return NextResponse.json({ error: "Sin autorización fiscal." }, { status: 403 });
++    return NextResponse.json({ error: "No se pudo consultar los viajes facturables." }, { status: 503 });
++  }
+ }
+diff --git a/src/app/api/empresas/[slug]/tms/planes/route.ts b/src/app/api/empresas/[slug]/tms/planes/route.ts
+index 078b6f07d..545028f47 100644
+--- a/src/app/api/empresas/[slug]/tms/planes/route.ts
++++ b/src/app/api/empresas/[slug]/tms/planes/route.ts
+@@ -1,5 +1,6 @@
+ import { resolverUnidadTms,resolverUnidadTmsTx } from "@/lib/tms/unidad-canonica";
+ import { ErrorCB2 } from "@/lib/flota/cb2/model";
++import { asignarEntidadFiscalViajeTx, ErrorAtribucionFiscalViaje } from "@/lib/tms/atribucion-fiscal-viaje";
+ 
+ import { NextResponse } from "next/server";
+ import { errorRangoProgramacion } from "@/lib/tms/programacion-rango";
+@@ -588,6 +589,8 @@ export async function GET(req: Request, ctx: Ctx) {
+ }
+ 
+ const schema = z.object({
++  entidadFiscalId: z.number().int().positive().optional(),
++  motivoFiscal: z.string().trim().min(1).max(500).optional(),
+   cuadrilla: cuadrillaSchema.optional(),
+   codigo: z.string().optional(),
+   fechaPlan: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
+@@ -733,6 +736,7 @@ export async function POST(req: Request, ctx: Ctx) {
+     return respuestaErroresPrograma(parsed.error, body);
+   }
+   const d = parsed.data;
++  if (d.entidadFiscalId != null && !d.motivoFiscal) return NextResponse.json({ error: "Indica el motivo de la atribución fiscal." }, { status: 400 });
+   const empresaId = guard.empresa.id;
+   // VEHÍCULO SOLICITADO OBLIGATORIO (Propio y Tercerizado): todo viaje nuevo nace con el tipo/capacidad que pidió el cliente. Se valida ANTES de
+   // cualquier otra regla o escritura; la validez del perfil (de ESTA empresa y activo) se verifica más abajo.
+@@ -1253,6 +1257,9 @@ export async function POST(req: Request, ctx: Ctx) {
+         { status: 409 },
+       );
+     }
++    if (d.entidadFiscalId != null) await asignarEntidadFiscalViajeTx(conn, {
++      empresaId, usuarioId: guard.session.id, planId, entidadId: d.entidadFiscalId, motivo: d.motivoFiscal!,
++    });
+     await guardarAuxiliaresPlan(planId, auxPersonalIds, conn);
+     if (cuadrilla.length) {
+       await guardarCuadrillaPlan(empresaId, planId, cuadrilla, conn);
+@@ -1295,6 +1302,7 @@ export async function POST(req: Request, ctx: Ctx) {
+     await conn.commit();
+   } catch (e) {
+     await conn.rollback();
++    if (e instanceof ErrorAtribucionFiscalViaje) return NextResponse.json({ error: e.message }, { status: e.status });
+     if (e instanceof CuadrillaError) return NextResponse.json({ error: e.message }, { status: e.status });
+     if (e instanceof ErrorDominioFormulario) return NextResponse.json({ error: e.message }, { status: e.status });
+     console.error("POST tms/planes (transacción de alta)", e);
+diff --git a/src/app/e/[slug]/programacion/plan-form.tsx b/src/app/e/[slug]/programacion/plan-form.tsx
+index 8e11da362..49f9efb35 100644
+--- a/src/app/e/[slug]/programacion/plan-form.tsx
++++ b/src/app/e/[slug]/programacion/plan-form.tsx
+@@ -2,6 +2,7 @@
+ 
+ import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
+ import Link from "next/link";
++import { EntidadFiscalControl } from "./entidad-fiscal-control";
+ import { ClienteSearch } from "@/components/tms/cliente-search";
+ import { PlacaSelect, type VehiculoOpt } from "@/components/tms/placa-select";
+ import { PilotoSelect, type OcupacionRecurso } from "@/components/tms/piloto-select";
+@@ -342,6 +343,7 @@ export default function PlanForm({
+   onCancel?: () => void;
+ }) {
+   const esEdicion = plan != null;
++  const [atribucionFiscal, setAtribucionFiscal] = useState({ clienteId: 0, entidadId: 0, motivo: "" });
+ 
+   const [clientesCat, setClientesCat] = useState<ClienteCat[]>([]);
+   // PROGRAMACION-VEHICULO-SOLICITADO — perfiles activos de costeo (Cotizaciones) de la empresa, vía GET /tms/catalogos.
+@@ -1254,6 +1256,8 @@ export default function PlanForm({
+             vehiculoSolicitadoPerfilId: form.vehiculoSolicitadoPerfilId,
+             // FONDOS DIARIOS — solo si hay migración y se eligió una empresa requirente.
+             entidadRequirenteId: fondosDiarios && form.entidadRequirenteId > 0 ? form.entidadRequirenteId : undefined,
++            entidadFiscalId: atribucionFiscal.clienteId === form.clienteId && atribucionFiscal.entidadId > 0 ? atribucionFiscal.entidadId : undefined,
++            motivoFiscal: atribucionFiscal.clienteId === form.clienteId && atribucionFiscal.entidadId > 0 ? atribucionFiscal.motivo : undefined,
+             otrosFondos: otrosCatalogo && form.entidadRequirenteId > 0 && otrosFondos.length ? otrosFondosParaEnviar(otrosFondos) : undefined,
+             // PROGRAMACION-REPORTES-FILTROS-1: costo operativo de referencia,
+             // referencia del cliente y observaciones ya no se capturan desde
+@@ -1923,6 +1927,9 @@ export default function PlanForm({
+         {msgVehiculo ? <span id="error-vehiculo-solicitado" role="alert" className="mt-0.5 block text-[11px] font-medium text-red-500">{msgVehiculo}</span> : null}
+       </label>
+ 
++      <EntidadFiscalControl key={`${form.clienteId}-${plan?.id ?? "nuevo"}`} slug={slug} clienteId={form.clienteId} planId={plan?.id}
++        onCambio={(entidadId, motivo) => setAtribucionFiscal({ clienteId: form.clienteId, entidadId, motivo })} />
++
+       {/* FONDOS DIARIOS — empresa requirente del viaje: agrupa los viáticos en UNA solicitud de fondos por fecha y empresa requirente. Opcional; sin ella el viaje no genera solicitud. */}
+       {fondosDiarios ? (
+         <label className={`text-xs text-[var(--muted)] ${bloqueadoParaPreCierre || bloqueado ? "pointer-events-none opacity-50" : ""}`}>
+diff --git a/src/components/facturacion/factura-lineas-form.tsx b/src/components/facturacion/factura-lineas-form.tsx
+index a70799ec7..fa09532c9 100644
+--- a/src/components/facturacion/factura-lineas-form.tsx
++++ b/src/components/facturacion/factura-lineas-form.tsx
+@@ -186,13 +186,14 @@ export function FacturaLineasForm({
+     setCargandoPendientes(true);
+     try {
+       const p = new URLSearchParams({ clienteId: String(clienteId), pageSize: "200" });
++      if (entidadId != null) p.set("entidad", String(entidadId));
+       const res = await fetch(`/api/empresas/${slug}/facturacion/viajes-pendientes?${p.toString()}`);
+       const data = await res.json().catch(() => ({}));
+       if (res.ok) setPendientesCliente((data.viajes ?? []) as ViajePendienteApi[]);
+     } finally {
+       setCargandoPendientes(false);
+     }
+-  }, [slug, clienteId]);
++  }, [slug, clienteId, entidadId]);
+ 
+   function abrirAgregar() {
+     setMostrarAgregar(true);
+diff --git a/src/components/facturacion/viajes-pendientes-panel.tsx b/src/components/facturacion/viajes-pendientes-panel.tsx
+index 10f97a5ef..6abf2f683 100644
+--- a/src/components/facturacion/viajes-pendientes-panel.tsx
++++ b/src/components/facturacion/viajes-pendientes-panel.tsx
+@@ -21,6 +21,7 @@ type ViajePendiente = {
+   // cli.id IS NOT NULL para todo viaje que llega aquí (ver
+   // listarViajesPendientes/condicionesViajesPendientes) — nunca null.
+   clienteId: number;
++  entidadId: number;
+   cliente: string;
+   placa: string | null;
+   tarifaComercial: number | null;
+diff --git a/src/lib/facturacion/facturas.test.ts b/src/lib/facturacion/facturas.test.ts
+index 4eb7e7867..a7e2cef67 100644
+--- a/src/lib/facturacion/facturas.test.ts
++++ b/src/lib/facturacion/facturas.test.ts
+@@ -59,6 +59,7 @@ type Overrides = {
+ function mockConnQuery(o: Overrides = {}) {
+   conn.query.mockImplementation(async (sql: string) => {
+     if (sql.startsWith("SET TRANSACTION ISOLATION LEVEL")) return [[]];
++    if (sql.includes("SELECT p.entidad_fiscal_id,p.cliente_id")) return [[{ entidad_fiscal_id: 1, cliente_id: 501 }]];
+     if (sql.includes("SELECT id FROM cont_entidades WHERE id = ?")) return [[{ id: 1 }]];
+     if (sql.includes("FROM clientes WHERE id = ?")) {
+       return [o.cliente === undefined ? [CLIENTE] : o.cliente ? [o.cliente] : []];
+@@ -587,7 +588,7 @@ describe("[22/23/24] listarViajesPendientes — estado derivado del viaje", () =
+       id: 1, codigo: "PLAN-1", fecha_plan: "2026-08-27", cliente_id: 20, cliente: "Cliente X",
+       placa_interna: "C-034BXR", tarifa_comercial: 1000, cerrado_en: "2026-08-27T18:00",
+     }], 1);
+-    const { items: viajes, totalReal } = await listarViajesPendientes(7, {});
++    const { items: viajes, totalReal } = await listarViajesPendientes(7, { entidadesPermitidas: [1] });
+     expect(viajes).toHaveLength(1);
+     expect(totalReal).toBe(1);
+     const [sql] = vi.mocked(query).mock.calls[0];
+@@ -596,18 +597,18 @@ describe("[22/23/24] listarViajesPendientes — estado derivado del viaje", () =
+ 
+   it("23) un viaje ya en un Borrador (fila viva en fact_factura_viajes) YA NO aparece como pendiente", async () => {
+     mockQuery([]); // NOT EXISTS excluye cualquier viaje con fila viva, sea Borrador o Emitida
+-    const { items: viajes } = await listarViajesPendientes(7, {});
++    const { items: viajes } = await listarViajesPendientes(7, { entidadesPermitidas: [1] });
+     expect(viajes).toEqual([]);
+   });
+ 
+   it("24) un viaje Emitido tampoco aparece como pendiente (mismo mecanismo que Borrador)", async () => {
+     mockQuery([]);
+-    const { items: viajes } = await listarViajesPendientes(7, {});
++    const { items: viajes } = await listarViajesPendientes(7, { entidadesPermitidas: [1] });
+     expect(viajes).toEqual([]);
+   });
+ 
+   it("FACT-2: expone SOLO el nombre del piloto — nunca auxiliares/evidencias/paradas/GPS", async () => {
+-    await listarViajesPendientes(7, {});
++    await listarViajesPendientes(7, { entidadesPermitidas: [1] });
+     const [sql] = vi.mocked(query).mock.calls[0];
+     expect(sql).not.toMatch(/auxiliar|evidencia|parada|latitud|longitud/i);
+     expect(sql).toContain("pil.nombre");
+@@ -617,7 +618,7 @@ describe("[22/23/24] listarViajesPendientes — estado derivado del viaje", () =
+ 
+   it("filtra por clienteId vía el puente clientes.tms_cliente_id (nunca compara IDs de espacios distintos)", async () => {
+     mockQuery([]);
+-    await listarViajesPendientes(7, { clienteId: 20 });
++    await listarViajesPendientes(7, { clienteId: 20, entidadesPermitidas: [1] });
+     const [sql, params] = vi.mocked(query).mock.calls[0];
+     expect(sql).toContain("cli.id = ?");
+     expect(sql).toContain("cli.tms_cliente_id = p.cliente_id");
+@@ -628,7 +629,7 @@ describe("[22/23/24] listarViajesPendientes — estado derivado del viaje", () =
+ describe("HOTFIX PRE-MERGE PR #114 — Hallazgo 1: un viaje sin cliente vinculado NUNCA es facturable", () => {
+   it("1/2) el WHERE del listado Y el del COUNT exigen cli.id IS NOT NULL — un viaje sin bridge no aparece ni se cuenta", async () => {
+     mockQuery([], 0);
+-    await listarViajesPendientes(7, {});
++    await listarViajesPendientes(7, { entidadesPermitidas: [1] });
+     const [sqlListado] = vi.mocked(query).mock.calls[0] ?? [];
+     const [sqlCount] = vi.mocked(query).mock.calls[1] ?? [];
+     expect(sqlListado).toContain("cli.id IS NOT NULL");
+@@ -640,7 +641,7 @@ describe("HOTFIX PRE-MERGE PR #114 — Hallazgo 1: un viaje sin cliente vinculad
+       id: 1, codigo: "PLAN-1", fecha_plan: "2026-08-27", cliente_id: 20, cliente: "Cliente X",
+       placa_interna: "C-034BXR", tarifa_comercial: 1000, cerrado_en: "2026-08-27T18:00",
+     }], 1);
+-    const { items } = await listarViajesPendientes(7, {});
++    const { items } = await listarViajesPendientes(7, { entidadesPermitidas: [1] });
+     expect(items).toHaveLength(1);
+     expect(items[0]?.clienteId).toBe(20);
+     expect(items[0]?.cliente).toBe("Cliente X");
+@@ -651,7 +652,7 @@ describe("HOTFIX PRE-MERGE PR #114 — Hallazgo 1: un viaje sin cliente vinculad
+       id: 1, codigo: "PLAN-1", fecha_plan: "2026-08-27", cliente_id: 20, cliente: "Cliente X",
+       placa_interna: null, tarifa_comercial: null, cerrado_en: null,
+     }], 1);
+-    const { items } = await listarViajesPendientes(7, {});
++    const { items } = await listarViajesPendientes(7, { entidadesPermitidas: [1] });
+     expect(items[0]?.clienteId).not.toBeNull();
+     expect(items[0]?.cliente).not.toBeNull();
+     expect(typeof items[0]?.clienteId).toBe("number");
+@@ -670,10 +671,11 @@ describe("HOTFIX PRE-MERGE PR #114 — Hallazgo 1: un viaje sin cliente vinculad
+ });
+ 
+ describe("HOTFIX PRE-MERGE PR #113 — Hallazgo 1: el puente clientes↔TMS nunca se silencia", () => {
+-  it("1) asegurarVinculosTmsClientes falla → listarViajesPendientes rechaza (nunca degrada a lista incompleta)", async () => {
+-    vi.mocked(asegurarVinculosTmsClientes).mockRejectedValue(new Error("ER_LOCK_WAIT_TIMEOUT"));
+-    await expect(listarViajesPendientes(7, {})).rejects.toThrow("ER_LOCK_WAIT_TIMEOUT");
+-    expect(query).not.toHaveBeenCalled();
++  it("el listado no ejecuta DDL y propaga errores del puente existente", async () => {
++    vi.mocked(query).mockRejectedValue(new Error("ER_LOCK_WAIT_TIMEOUT"));
++    await expect(listarViajesPendientes(7, { entidadesPermitidas: [1] })).rejects.toThrow("ER_LOCK_WAIT_TIMEOUT");
++    expect(asegurarSchemaClientes).not.toHaveBeenCalled();
++    expect(asegurarVinculosTmsClientes).not.toHaveBeenCalled();
+   });
+ 
+   it("2) asegurarVinculosTmsClientes falla → crearFactura rechaza (nunca crea una factura con el puente roto)", async () => {
+@@ -688,9 +690,10 @@ describe("HOTFIX PRE-MERGE PR #113 — Hallazgo 1: el puente clientes↔TMS nunc
+     expect(getConnection).not.toHaveBeenCalled();
+   });
+ 
+-  it("asegurarSchemaClientes falla → listarViajesPendientes también rechaza (no solo el vínculo)", async () => {
+-    vi.mocked(asegurarSchemaClientes).mockRejectedValue(new Error("ER_BAD_DB_ERROR"));
+-    await expect(listarViajesPendientes(7, {})).rejects.toThrow("ER_BAD_DB_ERROR");
++  it("si falta el esquema el listado falla sin intentar crearlo", async () => {
++    vi.mocked(query).mockRejectedValue(new Error("ER_BAD_DB_ERROR"));
++    await expect(listarViajesPendientes(7, { entidadesPermitidas: [1] })).rejects.toThrow("ER_BAD_DB_ERROR");
++    expect(asegurarSchemaClientes).not.toHaveBeenCalled();
+   });
+ });
+ 
+diff --git a/src/lib/facturacion/facturas.ts b/src/lib/facturacion/facturas.ts
+index 9f7449e19..d6f8b8d54 100644
+--- a/src/lib/facturacion/facturas.ts
++++ b/src/lib/facturacion/facturas.ts
+@@ -5,6 +5,7 @@ import { exigirLab } from '@/lib/contabilidad/reportes/estados-lab';
+ import type { PoolConnection, ResultSetHeader, RowDataPacket } from "mysql2/promise";
+ import { getPool, query } from "@/lib/db";
+ import { conexionFiscalActual } from "@/lib/contabilidad/conexion-fiscal-contexto";
++import { autorizarViajeFiscalTx, ErrorAtribucionFiscalViaje } from "@/lib/tms/atribucion-fiscal-viaje";
+ import { autorizarFiscalB1Tx } from "@/lib/contabilidad/autorizacion-fiscal-b1";
+ import { diferencias, registrarBitacoraFactura } from "./bitacora";
+ import { asegurarVinculosTmsClientes } from "@/lib/clientes/repository";
+@@ -83,6 +84,7 @@ export type ViajePendiente = {
+    * real vinculado. Un viaje sin bridge simplemente no aparece.
+    */
+   clienteId: number;
++  entidadId?: number;
+   cliente: string;
+   /**
+    * Unidad que se muestra (ya resuelta): placa interna en viajes propios; placa externa —o «Tercerizado»— en viajes
+@@ -755,21 +757,22 @@ export async function obtenerKpisFacturacion(empresaId: number): Promise<KpisFac
+ 
+ export async function listarViajesPendientes(
+   empresaId: number,
+-  filtros: { clienteId?: number; fechaDesde?: string; fechaHasta?: string; ruta?: string } & Paginacion,
++  filtros: { clienteId?: number; fechaDesde?: string; fechaHasta?: string; ruta?: string; entidadesPermitidas?: readonly number[] } & Paginacion,
+ ): Promise<ResultadoPaginado<ViajePendiente>> {
+-  // Asegura el puente clientes.tms_cliente_id antes de leer — mismo
+-  // criterio ya usado por la pantalla de Facturación existente
+-  // (GET /facturacion/catalogos) para no depender de que alguien haya
+-  // abierto Programación primero. HOTFIX PRE-MERGE PR #113 (Hallazgo 1):
+-  // esto NUNCA se silencia — es información financiera. Si el schema, el
+-  // vínculo, la DB o los permisos fallan, la operación completa debe
+-  // fallar explícitamente, nunca degradar a "cliente sin vínculo" ni a
+-  // una lista incompleta de viajes.
+-  await asegurarSchemaClientes();
+-  await asegurarVinculosTmsClientes(empresaId);
+-
++  // El puente debe existir antes de entrar al proveedor fiscal: ejecutar
++  // DDL aquí confirmaría implícitamente la transacción y liberaría bloqueos.
+   const { condiciones, params } = condicionesViajesPendientes(empresaId, filtros);
+   const { page, pageSize, offset } = normalizarPaginacion(filtros);
++  // El permiso procede exclusivamente del proveedor, nunca del filtro HTTP.
++  const entidades = filtros.entidadesPermitidas ?? [];
++  if (!entidades.length || entidades.some(id => !Number.isSafeInteger(id) || id <= 0)) {
++    return { items: [], totalReal: 0, page, pageSize };
++  }
++  condiciones.push(`p.entidad_fiscal_id IN (${entidades.map(() => "?").join(",")})`);
++  params.push(...entidades);
++  condiciones.push(`EXISTS (SELECT 1 FROM tms_cliente_entidad_fiscal vf
++    JOIN cont_entidades ef ON ef.empresa_id=vf.empresa_id AND ef.id=vf.entidad_id AND ef.activa=1
++    WHERE vf.empresa_id=p.empresa_id AND vf.cliente_id=p.cliente_id AND vf.entidad_id=p.entidad_fiscal_id AND vf.vigente=1)`);
+   const where = condiciones.join(" AND ");
+   const from = `FROM tms_planes_viaje p
+      LEFT JOIN clientes cli ON cli.tms_cliente_id = p.cliente_id AND cli.empresa_id = p.empresa_id`;
+@@ -778,7 +781,7 @@ export async function listarViajesPendientes(
+   // Los JOIN extra filtran por empresa_id: nunca se une un catálogo de otra empresa.
+   const [rows, countRows] = await Promise.all([
+     query<RowDataPacket[]>(
+-      `SELECT p.id, p.codigo, DATE_FORMAT(p.fecha_plan, '%Y-%m-%d') AS fecha_plan,
++      `SELECT p.id, p.codigo, p.entidad_fiscal_id, DATE_FORMAT(p.fecha_plan, '%Y-%m-%d') AS fecha_plan,
+               cli.id AS cliente_id, cli.nombre AS cliente, u.placa AS placa_interna, p.tipo_viaje,
+               p.unidad_externa_placa, p.tarifa_comercial,
+               DATE_FORMAT(p.cerrado_en, '%Y-%m-%dT%H:%i') AS cerrado_en,
+@@ -804,7 +807,7 @@ export async function listarViajesPendientes(
+     // para que un cambio futuro que rompa esa garantía falle ruidosamente
+     // (NaN/"null") en vez de colar silenciosamente un `null`.
+     items: rows.map((r) => ({
+-      planId: Number(r.id), codigo: String(r.codigo), fechaPlan: String(r.fecha_plan),
++      planId: Number(r.id), codigo: String(r.codigo), fechaPlan: String(r.fecha_plan), entidadId: Number(r.entidad_fiscal_id),
+       clienteId: Number(r.cliente_id),
+       cliente: String(r.cliente),
+       placa: resolverUnidadViaje({
+@@ -972,6 +975,9 @@ async function validarPlanesParaFactura(
+   planes: LineaFacturaInput[],
+   facturaIdExcluir: number | null,
+   bloquear: boolean,
++  entidadId: number | null,
++  actor: ActorFacturacion,
++  conn: PoolConnection,
+ ): Promise<{ ok: true; lineas: PlanValidado[] } | { ok: false; error: string; status: number }> {
+   if (!planes.length) {
+     return { ok: false, error: "Selecciona al menos un viaje.", status: 400 };
+@@ -989,6 +995,14 @@ async function validarPlanesParaFactura(
+   const ordenadas = [...planes].sort((a, b) => a.planId - b.planId);
+   const lineas: PlanValidado[] = [];
+   for (const linea of ordenadas) {
++    if (entidadId == null) return { ok: false, error: "Entidad fiscal requerida para el viaje.", status: 403 };
++    try {
++      const fiscal = await autorizarViajeFiscalTx(conn, { empresaId, usuarioId: actor.usuarioId, planId: linea.planId, accion: "gestion" });
++      if (fiscal.entidadId !== entidadId || fiscal.clienteId !== tmsClienteId) return { ok: false, error: "Viaje sin atribución fiscal autorizada.", status: 403 };
++    } catch (e) {
++      if (e instanceof ErrorAtribucionFiscalViaje) return { ok: false, error: "Viaje sin atribución fiscal autorizada.", status: 403 };
++      throw e;
++    }
+     const plan = await leerPlanParaFactura(leer, empresaId, linea.planId, bloquear);
+     if (!plan) {
+       return { ok: false, error: `Viaje #${linea.planId} no encontrado.`, status: 404 };
+@@ -1268,12 +1282,14 @@ export async function previsualizarFactura(
+ ): Promise<{ ok: true; preview: PreviewFactura } | { ok: false; error: string; status: number }> {
+   if (datos.lineas == null && !tratamientosIvaValidos(datos.planes)) return ERROR_TRATAMIENTO_IVA_REQUERIDO;
+   try {
++    const conn = conexionFiscalActual();
++    if (!conn) return { ok: false, error: "Se requiere autorización fiscal transaccional.", status: 403 };
+     const cliente = await leerClienteFactura(lectorPool, actor.empresaId, datos.clienteId);
+     if (!cliente) return { ok: false, error: "Cliente no encontrado.", status: 404 };
+     if (cliente.tmsClienteId == null) return { ok: false, error: MENSAJE_CLIENTE_SIN_TMS, status: 409 };
+ 
+     const validacion = await validarPlanesParaFactura(
+-      lectorPool, actor.empresaId, cliente.tmsClienteId, datos.planes, null, false,
++      lectorPool, actor.empresaId, cliente.tmsClienteId, datos.planes, null, false, datos.entidadId ?? null, actor, conn,
+     );
+     if (!validacion.ok) return validacion;
+     const modelo = datos.lineas != null;
+@@ -1361,7 +1377,7 @@ export async function crearFactura(actor: ActorFacturacion, datos: DatosFactura)
+         return { ok: false, error: MENSAJE_CLIENTE_SIN_TMS, status: 409 };
+       }
+ 
+-      const validacion = await validarPlanesParaFactura(lectorTx(conn), actor.empresaId, cliente.tmsClienteId, datos.planes, null, true);
++      const validacion = await validarPlanesParaFactura(lectorTx(conn), actor.empresaId, cliente.tmsClienteId, datos.planes, null, true, destino, actor, conn);
+       if (!validacion.ok) return validacion;
+       const modelo = datos.lineas != null;
+       const calculo = construirBorrador(modelo ? validacion.lineas.map((l) => ({ ...l, precioIncluyeIva: true })) : validacion.lineas);
+@@ -1471,7 +1487,7 @@ export async function actualizarFacturaBorrador(
+       if (!cliente) return { ok: false, error: "Cliente no encontrado.", status: 404 };
+       if (cliente.tmsClienteId == null) return { ok: false, error: MENSAJE_CLIENTE_SIN_TMS, status: 409 };
+ 
+-      const validacion = await validarPlanesParaFactura(lectorTx(conn), actor.empresaId, cliente.tmsClienteId, datos.planes, facturaId, true);
++      const validacion = await validarPlanesParaFactura(lectorTx(conn), actor.empresaId, cliente.tmsClienteId, datos.planes, facturaId, true, destino, actor, conn);
+       if (!validacion.ok) return validacion;
+ 
+       // Editar el borrador NO refresca lo ya congelado: las líneas que siguen en el borrador conservan su
+@@ -1586,7 +1602,7 @@ export async function emitirFactura(
+     const entidades = await alcanceGestion(conn, actor);
+     if (!entidades.length) return ERROR_FISCAL;
+     const [facturaRows] = await conn.query<RowDataPacket[]>(
+-      `SELECT id, estado_admin, numero_factura, DATE_FORMAT(fecha_emision, '%Y-%m-%d') AS fecha_emision, monto_total, moneda
++      `SELECT id, estado_admin, cliente_id, entidad_id, numero_factura, DATE_FORMAT(fecha_emision, '%Y-%m-%d') AS fecha_emision, monto_total, moneda
+        FROM fact_facturas WHERE id = ? AND empresa_id = ? AND entidad_id IN (${entidades.map(() => "?").join(",")}) LIMIT 1 FOR UPDATE`,
+       [facturaId, actor.empresaId, ...entidades],
+     );
+@@ -1612,12 +1628,23 @@ export async function emitirFactura(
+       `SELECT ffv.plan_id, p.codigo, p.estado
+        FROM fact_factura_viajes ffv
+        INNER JOIN tms_planes_viaje p ON p.id = ffv.plan_id
+-       WHERE ffv.factura_id = ? FOR UPDATE`,
++       WHERE ffv.factura_id = ? ORDER BY p.id FOR UPDATE`,
+       [facturaId],
+     );
+     if (!lineasRows.length) {
+       return { ok: false, error: "La factura no tiene viajes vinculados.", status: 400 };
+     }
++    const cliente = await leerClienteFactura(lectorTx(conn), actor.empresaId, Number(factura.cliente_id));
++    if (!cliente?.tmsClienteId || factura.entidad_id == null) return ERROR_FISCAL;
++    for (const linea of lineasRows) {
++      try {
++        const fiscal = await autorizarViajeFiscalTx(conn, { empresaId: actor.empresaId, usuarioId: actor.usuarioId, planId: Number(linea.plan_id), accion: "gestion" });
++        if (fiscal.entidadId !== Number(factura.entidad_id) || fiscal.clienteId !== cliente.tmsClienteId) return ERROR_FISCAL;
++      } catch (e) {
++        if (e instanceof ErrorAtribucionFiscalViaje) return ERROR_FISCAL;
++        throw e;
++      }
++    }
+     const noCerrados = lineasRows.filter((r) => String(r.estado) !== "Cerrado");
+     if (noCerrados.length) {
+       return {
+diff --git a/src/lib/facturacion/ui-logica.test.ts b/src/lib/facturacion/ui-logica.test.ts
+index 8e2fb5122..660bff53e 100644
+--- a/src/lib/facturacion/ui-logica.test.ts
++++ b/src/lib/facturacion/ui-logica.test.ts
+@@ -198,6 +198,10 @@ describe("Fase M — cada estado_admin tiene su propio color (relleno sólido)",
+ });
+ 
+ describe("FACT-2 — una factura admite una sola moneda al seleccionar", () => {
++  it("rechaza mezclar viajes de distintas entidades fiscales", () => {
++    const primero = { planId: 1, clienteId: 20, entidadId: 1 };
++    expect(evaluarSeleccion({ planId: 2, clienteId: 20, entidadId: 2 }, new Map([[1, primero]]))).toMatchObject({ accion: "rechazar" });
++  });
+   type Sel = { planId: number; clienteId: number; cliente: string; moneda?: string };
+   const Q1: Sel = { planId: 1, clienteId: 20, cliente: "Cliente A", moneda: "GTQ" };
+   const Q2: Sel = { planId: 2, clienteId: 20, cliente: "Cliente A", moneda: "GTQ" };
+diff --git a/src/lib/facturacion/ui-logica.ts b/src/lib/facturacion/ui-logica.ts
+index 37d6aa24f..5b4948ea0 100644
+--- a/src/lib/facturacion/ui-logica.ts
++++ b/src/lib/facturacion/ui-logica.ts
+@@ -15,7 +15,7 @@
+ export type EstadoAdmin = "Borrador" | "Emitida" | "Anulada";
+ export type EstadoFinanciero = "Sin pagos" | "Pago parcial" | "Cobrado";
+ 
+-type ViajeConCliente = { planId: number; clienteId: number | null; cliente?: string | null; moneda?: string | null };
++type ViajeConCliente = { planId: number; clienteId: number | null; cliente?: string | null; moneda?: string | null; entidadId?: number | null };
+ 
+ /**
+  * Fase D — un viaje solo puede agregarse a la selección si no hay
+@@ -34,6 +34,9 @@ export function evaluarSeleccion<T extends ViajeConCliente>(
+       mensaje: `Ya seleccionaste viajes de "${primero.cliente ?? "otro cliente"}". Solo puedes facturar viajes de un mismo cliente a la vez — deselecciona esos viajes primero.`,
+     };
+   }
++  if (primero && primero.entidadId != null && viaje.entidadId != null && primero.entidadId !== viaje.entidadId) {
++    return { accion: "rechazar", mensaje: "Selecciona viajes de una misma entidad fiscal." };
++  }
+   // FACT-2: una factura admite una sola moneda. Si el dato falta en alguno se deja pasar: el servidor decide.
+   if (primero && primero.moneda && viaje.moneda && primero.moneda !== viaje.moneda) {
+     return {
+diff --git a/src/lib/tms/solicitudes-cliente-operaciones.test.ts b/src/lib/tms/solicitudes-cliente-operaciones.test.ts
+index ff634b59f..3c9791fcc 100644
+--- a/src/lib/tms/solicitudes-cliente-operaciones.test.ts
++++ b/src/lib/tms/solicitudes-cliente-operaciones.test.ts
+@@ -379,7 +379,8 @@ describe("programarSolicitud — conversión a plan (transaccional)", () => {
+       return [{ affectedRows: 1 }];
+     });
+     const r = await programarSolicitud(EMPRESA_ID, SOLICITUD_ID, 3, "operador1", 1);
+-    expect(r).toEqual({ ok: true, planId: 900, planCodigo: "PLAN-20990115-001" });
++    expect(r).toEqual({ ok: true, planId: 900, planCodigo: "PLAN-20990115-003" });
++    expect(conn.execute.mock.calls.filter(([sql]) => String(sql).includes("INSERT INTO tms_planes_viaje")).map(([, params]) => params[1])).toEqual(["PLAN-20990115-001", "PLAN-20990115-002", "PLAN-20990115-003"]);
+     expect(intentos).toBe(3);
+     expect(asegurarCodigoPlanUnicoTx).toHaveBeenCalledTimes(3); // 1 inicial + 2 reintentos
+     expect(conn.rollback).not.toHaveBeenCalled();
+diff --git a/src/lib/tms/solicitudes-cliente-operaciones.ts b/src/lib/tms/solicitudes-cliente-operaciones.ts
+index dc753c8d3..b825df190 100644
+--- a/src/lib/tms/solicitudes-cliente-operaciones.ts
++++ b/src/lib/tms/solicitudes-cliente-operaciones.ts
+@@ -4,7 +4,8 @@ import { MSG_VEHICULO_SOLICITADO_OBLIGATORIO } from "@/lib/tms/vehiculo-solicita
+ import { execute, getPool, query } from "@/lib/db";
+ import { registrarAuditoria, registrarAuditoriaTx } from "@/lib/auditoria";
+ import { guardarParadasPlan, type ParadaInput } from "@/lib/tms/paradas";
+-import { asegurarCodigoPlanUnicoTx, esDuplicadoCodigoPlan } from "@/lib/tms/codigo-plan";
++import { asegurarCodigoPlanUnicoTx } from "@/lib/tms/codigo-plan";
++import { CodigoPlanAgotadoError, insertarPlanConCodigoUnico } from "@/lib/tms/codigo-plan-colision";
+ import { toIsoDate } from "@/lib/rrhh/dates";
+ import {
+   contarEntregas,
+@@ -406,47 +407,40 @@ export async function programarSolicitud(
+     ).then(([r]) => r);
+ 
+     const fechaPlan = toIsoDate(solicitud.fecha_solicitada as string | Date | null) ?? "";
+-    let codigoFinal = await asegurarCodigoPlanUnicoTx(conn, empresaId, fechaPlan, null);
+-    let planId = 0;
+-    for (let attempt = 0; attempt < 5; attempt++) {
+-      try {
+-        const [insertResult] = await conn.execute<ResultSetHeader>(
+-          `INSERT INTO tms_planes_viaje
+-             (empresa_id, codigo, cliente_id, fecha_plan, hora_carga,
+-              referencia_cliente, notas, estado, vehiculo_solicitado_perfil_id, vehiculo_solicitado_nombre)
+-           VALUES (?, ?, ?, ?, ?, ?, ?, 'Programado', ?, ?)`,
+-          [
+-            empresaId,
+-            codigoFinal,
+-            clienteId,
+-            fechaPlan,
+-            solicitud.hora_solicitada != null ? String(solicitud.hora_solicitada) : null,
+-            solicitud.referencia_cliente != null ? String(solicitud.referencia_cliente) : null,
+-            solicitud.observaciones != null ? String(solicitud.observaciones) : null,
+-            vehiculo.id,
+-            vehiculo.nombre,
+-          ],
+-        );
+-        planId = Number(insertResult.insertId);
+-        break;
+-      } catch (err) {
+-        // AJUSTE PRE-MERGE PR #173 (punto 1): SOLO un choque real del
+-        // UNIQUE KEY (empresa_id, codigo) reintenta con otro código. Un
+-        // error de cualquier otro tipo (FK, dato inválido, timeout,
+-        // esquema…) se propaga tal cual — el catch exterior de la
+-        // función hace el rollback real y devuelve el error verdadero,
+-        // en vez de esconderlo detrás de un falso "código duplicado".
+-        if (!esDuplicadoCodigoPlan(err, { empresaId, codigo: codigoFinal })) throw err;
+-        codigoFinal = await asegurarCodigoPlanUnicoTx(conn, empresaId, fechaPlan, null);
+-      }
+-    }
+-    if (!planId) {
++    const codigoInicial = await asegurarCodigoPlanUnicoTx(conn, empresaId, fechaPlan, null);
++    let planId: number;
++    let codigoFinal: string;
++    try {
++      const alta = await insertarPlanConCodigoUnico({
++        empresaId, codigoInicial,
++        siguienteCodigo: () => asegurarCodigoPlanUnicoTx(conn, empresaId, fechaPlan, null),
++        intentarInsertar: async (codigo) => {
++          const [insertResult] = await conn.execute<ResultSetHeader>(
++            `INSERT INTO tms_planes_viaje
++               (empresa_id, codigo, cliente_id, fecha_plan, hora_carga,
++                referencia_cliente, notas, estado, vehiculo_solicitado_perfil_id, vehiculo_solicitado_nombre)
++             VALUES (?, ?, ?, ?, ?, ?, ?, 'Programado', ?, ?)`,
++            [
++              empresaId,
++              codigo,
++              clienteId,
++              fechaPlan,
++              solicitud.hora_solicitada != null ? String(solicitud.hora_solicitada) : null,
++              solicitud.referencia_cliente != null ? String(solicitud.referencia_cliente) : null,
++              solicitud.observaciones != null ? String(solicitud.observaciones) : null,
++              vehiculo.id,
++              vehiculo.nombre,
++            ],
++          );
++          return Number(insertResult.insertId);
++        },
++      });
++      planId = alta.planId;
++      codigoFinal = alta.codigo;
++    } catch (err) {
++      if (!(err instanceof CodigoPlanAgotadoError)) throw err;
+       await conn.rollback();
+-      return {
+-        ok: false,
+-        status: 409,
+-        mensaje: "No se pudo generar un código de plan único. Intenta de nuevo.",
+-      };
++      return { ok: false, status: 409, mensaje: "No se pudo generar un código de plan único. Intenta de nuevo." };
+     }
+ 
+     // AJUSTE PRE-MERGE PR #173 (punto 2): copia EXACTA — lugar_nombre,
+diff --git a/src/app/api/empresas/[slug]/tms/entidades-fiscales/route.ts b/src/app/api/empresas/[slug]/tms/entidades-fiscales/route.ts
+new file mode 100644
+--- /dev/null
++++ b/src/app/api/empresas/[slug]/tms/entidades-fiscales/route.ts
+@@ -0,0 +1,26 @@
++import { NextResponse } from "next/server";
++import type { RowDataPacket } from "mysql2/promise";
++import { requireTenantProgramacion } from "@/lib/tenant";
++import { AccesoFiscalB1, conAccionFiscalB1 } from "@/lib/contabilidad/autorizacion-fiscal-b1";
++
++type Ctx = { params: Promise<{ slug: string }> };
++export async function GET(req: Request, ctx: Ctx) {
++  const { slug } = await ctx.params;
++  const guard = await requireTenantProgramacion(slug, "ver");
++  if (guard.error) return guard.error;
++  const cliente = Number(new URL(req.url).searchParams.get("clienteId"));
++  if (!Number.isSafeInteger(cliente) || cliente <= 0) return NextResponse.json({ error: "Cliente inválido." }, { status: 400 });
++  try {
++    return await conAccionFiscalB1({ empresaId: guard.empresa.id, usuarioId: guard.session.id, accion: "gestion" }, async (ids, conn) => {
++      const [rows] = await conn.query<RowDataPacket[]>(`SELECT e.id,e.nombre FROM tms_cliente_entidad_fiscal v
++        JOIN tms_clientes c ON c.empresa_id=v.empresa_id AND c.id=v.cliente_id
++        JOIN cont_entidades e ON e.empresa_id=v.empresa_id AND e.id=v.entidad_id AND e.activa=1
++        WHERE v.empresa_id=? AND v.cliente_id=? AND v.vigente=1 AND v.entidad_id IN (${ids.map(() => "?").join(",")}) ORDER BY e.nombre,e.id`,
++      [guard.empresa.id, cliente, ...ids]);
++      return NextResponse.json({ entidades: rows.map(r => ({ id: Number(r.id), nombre: String(r.nombre) })) }, { headers: { "Cache-Control": "private, no-store" } });
++    });
++  } catch (e) {
++    if (e instanceof AccesoFiscalB1) return NextResponse.json({ error: "Sin autorización fiscal." }, { status: 403 });
++    return NextResponse.json({ error: "No se pudo consultar la atribución fiscal." }, { status: 503 });
++  }
++}
+diff --git a/src/app/api/empresas/[slug]/tms/planes/[id]/entidad-fiscal/route.test.ts b/src/app/api/empresas/[slug]/tms/planes/[id]/entidad-fiscal/route.test.ts
+new file mode 100644
+--- /dev/null
++++ b/src/app/api/empresas/[slug]/tms/planes/[id]/entidad-fiscal/route.test.ts
+@@ -0,0 +1,30 @@
++import { beforeEach, describe, expect, it, vi } from "vitest";
++const m = vi.hoisted(() => ({ guard: vi.fn(), fiscal: vi.fn(), asignar: vi.fn(), query: vi.fn() }));
++vi.mock("@/lib/tenant", () => ({ requireTenantProgramacion: m.guard }));
++vi.mock("@/lib/contabilidad/autorizacion-fiscal-b1", () => ({ AccesoFiscalB1: class extends Error {}, conAccionFiscalB1: m.fiscal }));
++vi.mock("@/lib/tms/atribucion-fiscal-viaje", () => ({ asignarEntidadFiscalViajeTx: m.asignar, ErrorAtribucionFiscalViaje: class extends Error { status = 403; } }));
++import { GET, PATCH } from "./route";
++
++const ctx = { params: Promise.resolve({ slug: "prueba", id: "11" }) };
++beforeEach(() => {
++  vi.resetAllMocks();
++  m.guard.mockResolvedValue({ empresa: { id: 7 }, session: { id: 3 } });
++  m.fiscal.mockImplementation(async (_s, fn) => fn([1], { query: m.query }));
++});
++describe("atribución fiscal HTTP", () => {
++  it("asigna usando identidad de sesión y transacción del proveedor", async () => {
++    const r = await PATCH(new Request("http://localhost/x", { method: "PATCH", body: JSON.stringify({ entidadId: 1, motivo: "corrección", empresaId: 8, usuarioId: 9 }) }), ctx);
++    expect(r.status).toBe(200);
++    expect(m.fiscal.mock.calls[0][0]).toEqual({ empresaId: 7, usuarioId: 3, accion: "gestion" });
++    expect(m.asignar).toHaveBeenCalledWith(expect.anything(), { empresaId: 7, usuarioId: 3, planId: 11, entidadId: 1, motivo: "corrección" });
++  });
++  it("rechaza asignación sin motivo antes de entrar al proveedor", async () => {
++    const r = await PATCH(new Request("http://localhost/x", { method: "PATCH", body: JSON.stringify({ entidadId: 1, motivo: " " }) }), ctx);
++    expect(r.status).toBe(400); expect(m.fiscal).not.toHaveBeenCalled();
++  });
++  it("no revela historial de una entidad no autorizada", async () => {
++    m.query.mockResolvedValueOnce([[{ entidad_fiscal_id: 2 }]]);
++    const r = await GET(new Request("http://localhost/x"), ctx);
++    expect(r.status).toBe(403); expect(m.query).toHaveBeenCalledTimes(1);
++  });
++});
+diff --git a/src/app/api/empresas/[slug]/tms/planes/[id]/entidad-fiscal/route.ts b/src/app/api/empresas/[slug]/tms/planes/[id]/entidad-fiscal/route.ts
+new file mode 100644
+--- /dev/null
++++ b/src/app/api/empresas/[slug]/tms/planes/[id]/entidad-fiscal/route.ts
+@@ -0,0 +1,50 @@
++import { NextResponse } from "next/server";
++import { z } from "zod";
++import type { RowDataPacket } from "mysql2/promise";
++import { requireTenantProgramacion } from "@/lib/tenant";
++import { AccesoFiscalB1, conAccionFiscalB1 } from "@/lib/contabilidad/autorizacion-fiscal-b1";
++import { asignarEntidadFiscalViajeTx, ErrorAtribucionFiscalViaje } from "@/lib/tms/atribucion-fiscal-viaje";
++
++type Ctx = { params: Promise<{ slug: string; id: string }> };
++const esquema = z.object({ entidadId: z.number().int().positive(), motivo: z.string().trim().min(1).max(500) });
++
++export async function PATCH(req: Request, ctx: Ctx) {
++  const { slug, id } = await ctx.params;
++  const guard = await requireTenantProgramacion(slug, "editar");
++  if (guard.error) return guard.error;
++  const planId = Number(id), parsed = esquema.safeParse(await req.json().catch(() => null));
++  if (!Number.isSafeInteger(planId) || planId <= 0 || !parsed.success) return NextResponse.json({ error: "Datos inválidos." }, { status: 400 });
++  try {
++    return await conAccionFiscalB1({ empresaId: guard.empresa.id, usuarioId: guard.session.id, accion: "gestion" }, async (_ids, conn) => {
++      await asignarEntidadFiscalViajeTx(conn, { empresaId: guard.empresa.id, usuarioId: guard.session.id, planId, ...parsed.data });
++      return NextResponse.json({ ok: true }, { headers: { "Cache-Control": "private, no-store" } });
++    });
++  } catch (e) {
++    if (e instanceof AccesoFiscalB1) return NextResponse.json({ error: "Sin autorización fiscal." }, { status: 403 });
++    if (e instanceof ErrorAtribucionFiscalViaje) return NextResponse.json({ error: e.message }, { status: e.status });
++    return NextResponse.json({ error: "No se pudo asignar la entidad fiscal." }, { status: 503 });
++  }
++}
++
++export async function GET(_req: Request, ctx: Ctx) {
++  const { slug, id } = await ctx.params;
++  const guard = await requireTenantProgramacion(slug, "ver");
++  if (guard.error) return guard.error;
++  const planId = Number(id);
++  if (!Number.isSafeInteger(planId) || planId <= 0) return NextResponse.json({ error: "Viaje inválido." }, { status: 400 });
++  try {
++    return await conAccionFiscalB1({ empresaId: guard.empresa.id, usuarioId: guard.session.id, accion: "gestion" }, async (ids, conn) => {
++      const [planes] = await conn.query<RowDataPacket[]>("SELECT entidad_fiscal_id FROM tms_planes_viaje WHERE empresa_id=? AND id=? FOR UPDATE", [guard.empresa.id, planId]);
++      if (!planes.length || (planes[0].entidad_fiscal_id != null && !ids.includes(Number(planes[0].entidad_fiscal_id)))) throw new AccesoFiscalB1();
++      const marcadores = ids.map(() => "?").join(",");
++      const [historial] = await conn.query<RowDataPacket[]>(`SELECT entidad_anterior_id,entidad_nueva_id,motivo,usuario_id,creado_en
++        FROM tms_viaje_atribucion_fiscal_historial WHERE empresa_id=? AND plan_id=?
++        AND (entidad_anterior_id IS NULL OR entidad_anterior_id IN (${marcadores}))
++        AND (entidad_nueva_id IS NULL OR entidad_nueva_id IN (${marcadores})) ORDER BY id DESC`, [guard.empresa.id, planId, ...ids, ...ids]);
++      return NextResponse.json({ entidadId: planes[0].entidad_fiscal_id, historial }, { headers: { "Cache-Control": "private, no-store" } });
++    });
++  } catch (e) {
++    if (e instanceof AccesoFiscalB1) return NextResponse.json({ error: "Sin autorización fiscal." }, { status: 403 });
++    return NextResponse.json({ error: "No se pudo consultar la atribución fiscal." }, { status: 503 });
++  }
++}
+diff --git a/src/app/e/[slug]/programacion/entidad-fiscal-control.tsx b/src/app/e/[slug]/programacion/entidad-fiscal-control.tsx
+new file mode 100644
+--- /dev/null
++++ b/src/app/e/[slug]/programacion/entidad-fiscal-control.tsx
+@@ -0,0 +1,61 @@
++"use client";
++
++import { useEffect, useState } from "react";
++
++type Entidad = { id: number; nombre: string };
++type Evento = { entidad_anterior_id: number | null; entidad_nueva_id: number | null; motivo: string; usuario_id: number; creado_en: string };
++
++export function EntidadFiscalControl({ slug, clienteId, planId, onCambio }: {
++  slug: string; clienteId: number; planId?: number; onCambio: (entidadId: number, motivo: string) => void;
++}) {
++  const [entidades, setEntidades] = useState<Entidad[]>([]);
++  const [entidad, setEntidad] = useState(0);
++  const [motivo, setMotivo] = useState("");
++  const [actual, setActual] = useState<number | null>(null);
++  const [historial, setHistorial] = useState<Evento[]>([]);
++  const [mensaje, setMensaje] = useState("");
++  const [acceso, setAcceso] = useState(false);
++
++  useEffect(() => {
++    let vigente = true;
++    if (clienteId <= 0) return;
++    void fetch(`/api/empresas/${slug}/tms/entidades-fiscales?clienteId=${clienteId}`)
++      .then(async r => ({ ok: r.ok, data: await r.json() }))
++      .then(r => { if (vigente) { setAcceso(r.ok); setEntidades(r.ok ? r.data.entidades : []); } })
++      .catch(() => { if (vigente) setAcceso(false); });
++    return () => { vigente = false; };
++  }, [slug, clienteId]);
++
++  async function consultar() {
++    if (!planId) return;
++    const r = await fetch(`/api/empresas/${slug}/tms/planes/${planId}/entidad-fiscal`);
++    const data = await r.json().catch(() => ({}));
++    if (r.ok) { setActual(data.entidadId); setHistorial(data.historial); }
++    else setMensaje(data.error ?? "No se pudo consultar la atribución fiscal.");
++  }
++
++  async function asignar() {
++    if (!planId || !entidad || !motivo.trim()) { setMensaje("Selecciona una entidad e indica el motivo."); return; }
++    const r = await fetch(`/api/empresas/${slug}/tms/planes/${planId}/entidad-fiscal`, {
++      method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ entidadId: entidad, motivo }),
++    });
++    const data = await r.json().catch(() => ({}));
++    setMensaje(r.ok ? "Atribución fiscal actualizada." : data.error ?? "No se pudo actualizar la atribución fiscal.");
++    if (r.ok) await consultar();
++  }
++
++  if (!acceso || clienteId <= 0) return null;
++  return <fieldset className="rounded border border-[var(--border)] p-3">
++    <legend className="text-sm font-medium">Entidad fiscal del viaje</legend>
++    <p className="text-xs">Opcional para programar. Se requiere antes de facturar.</p>
++    <select aria-label="Entidad fiscal" className="mt-2 w-full rounded border border-[var(--border)] bg-[var(--input)] p-2" value={entidad} onChange={e => { const id = Number(e.target.value); setEntidad(id); onCambio(id, motivo); }}>
++      <option value={0}>Pendiente de clasificación</option>
++      {entidades.map(e => <option key={e.id} value={e.id}>{e.nombre}</option>)}
++    </select>
++    {entidad > 0 && <label className="mt-2 block text-xs">Motivo de la asignación<input className="mt-1 w-full rounded border border-[var(--border)] bg-[var(--input)] p-2" value={motivo} onChange={e => { setMotivo(e.target.value); onCambio(entidad, e.target.value); }} /></label>}
++    {planId && <div className="mt-2 flex gap-2"><button type="button" onClick={() => void asignar()}>Asignar entidad</button><button type="button" onClick={() => void consultar()}>Consultar historial</button></div>}
++    {actual != null && <p className="mt-1 text-xs">Entidad actual: {entidades.find(e => e.id === actual)?.nombre ?? `#${actual}`}</p>}
++    {historial.map((h, i) => <p key={i} className="mt-1 text-xs">{String(h.creado_en)} · {h.entidad_anterior_id ?? "Sin entidad"} → {h.entidad_nueva_id ?? "Sin entidad"} · {h.motivo} · usuario #{h.usuario_id}</p>)}
++    {mensaje && <p role="status" className="mt-1 text-xs">{mensaje}</p>}
++  </fieldset>;
++}
+diff --git a/src/lib/facturacion/viajes-pendientes-fiscal.db.test.ts b/src/lib/facturacion/viajes-pendientes-fiscal.db.test.ts
+new file mode 100644
+--- /dev/null
++++ b/src/lib/facturacion/viajes-pendientes-fiscal.db.test.ts
+@@ -0,0 +1,60 @@
++import { randomUUID } from "node:crypto";
++import mysql, { type Connection, type Pool } from "mysql2/promise";
++import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
++
++const holder = vi.hoisted(() => ({ pool: null as Pool | null }));
++vi.mock("@/lib/db", () => ({ getPool: () => holder.pool, query: async (sql: string, params: unknown[] = []) => {
++  const { conexionFiscalActual } = await import("@/lib/contabilidad/conexion-fiscal-contexto");
++  return (await (conexionFiscalActual() ?? holder.pool!).query(sql, params))[0];
++} }));
++import { conConsultaFiscalB1 } from "@/lib/contabilidad/autorizacion-fiscal-b1";
++import { listarViajesPendientes } from "./facturas";
++
++const port = Number(process.env.LIQ_TEST_DB_PORT ?? 0);
++const nombre = `viajes_fact_${randomUUID().replaceAll("-", "")}`;
++let admin: Connection;
++
++describe.skipIf(!port)("viajes facturables por entidad fiscal: MariaDB", { timeout: 60000 }, () => {
++  beforeAll(async () => {
++    if (![3399, 3407].includes(port)) throw new Error("Puerto de laboratorio no permitido");
++    admin = await mysql.createConnection({ host: "127.0.0.1", port, user: "root", password: "", multipleStatements: true });
++    const [v] = await admin.query<mysql.RowDataPacket[]>("SELECT VERSION() AS version");
++    expect(String(v[0].version)).toContain("11.8.9");
++    await admin.query(`CREATE DATABASE ${nombre}`); await admin.query(`USE ${nombre}`);
++    await admin.query(`CREATE TABLE usuarios(id INT PRIMARY KEY,activo TINYINT) ENGINE=InnoDB;
++      CREATE TABLE usuario_empresa(empresa_id INT,usuario_id INT,PRIMARY KEY(empresa_id,usuario_id)) ENGINE=InnoDB;
++      CREATE TABLE cont_entidades(empresa_id INT,id INT,activa TINYINT,PRIMARY KEY(empresa_id,id)) ENGINE=InnoDB;
++      CREATE TABLE cont_fiscal_asignaciones(empresa_id INT,entidad_id INT,usuario_id INT,vigente TINYINT,puede_consultar TINYINT,PRIMARY KEY(empresa_id,entidad_id,usuario_id)) ENGINE=InnoDB;
++      CREATE TABLE tms_cliente_entidad_fiscal(empresa_id INT,cliente_id INT,entidad_id INT,vigente TINYINT,PRIMARY KEY(empresa_id,cliente_id,entidad_id)) ENGINE=InnoDB;
++      CREATE TABLE clientes(id INT,empresa_id INT,tms_cliente_id INT,nombre VARCHAR(80),PRIMARY KEY(empresa_id,id)) ENGINE=InnoDB;
++      CREATE TABLE tms_planes_viaje(id INT PRIMARY KEY,empresa_id INT,cliente_id INT,entidad_fiscal_id INT NULL,codigo VARCHAR(30),fecha_plan DATE,estado VARCHAR(30),tarifa_comercial DECIMAL(10,2),tarifa_moneda_historico VARCHAR(10),ruta_codigo_historico VARCHAR(40),lugar_descarga_historico VARCHAR(80),lugar_carga_id INT,lugar_descarga_id INT,unidad_id INT,piloto_id INT,tipo_viaje VARCHAR(30),unidad_externa_placa VARCHAR(30),piloto_externo_nombre VARCHAR(80),cerrado_en DATETIME) ENGINE=InnoDB;
++      CREATE TABLE fact_factura_viajes(plan_id INT) ENGINE=InnoDB;
++      CREATE TABLE tms_lugares(id INT,empresa_id INT,nombre VARCHAR(80)) ENGINE=InnoDB;
++      CREATE TABLE tms_unidades(id INT,empresa_id INT,placa VARCHAR(30)) ENGINE=InnoDB;
++      CREATE TABLE tms_personal(id INT,empresa_id INT,nombre VARCHAR(80)) ENGINE=InnoDB;
++      INSERT INTO usuarios VALUES(3,1); INSERT INTO usuario_empresa VALUES(7,3);
++      INSERT INTO cont_entidades VALUES(7,1,1),(7,2,1),(8,3,1);
++      INSERT INTO cont_fiscal_asignaciones VALUES(7,1,3,1,1);
++      INSERT INTO clientes VALUES(31,7,11,'Cliente sintético'),(32,8,12,'Empresa ajena');
++      INSERT INTO tms_cliente_entidad_fiscal VALUES(7,11,1,1),(7,11,2,1),(8,12,3,1);
++      INSERT INTO tms_planes_viaje(id,empresa_id,cliente_id,entidad_fiscal_id,codigo,fecha_plan,estado,tarifa_comercial,tarifa_moneda_historico,ruta_codigo_historico,tipo_viaje) VALUES
++        (101,7,11,1,'A','2026-12-01','Cerrado',100,'GTQ','R','Propio'),
++        (102,7,11,1,'B','2026-12-02','Cerrado',200,'GTQ','R','Propio'),
++        (103,7,11,2,'C','2026-12-03','Cerrado',300,'GTQ','R','Propio'),
++        (104,7,11,NULL,'SIN','2026-12-04','Cerrado',400,'GTQ','R','Propio'),
++        (105,8,12,3,'AJENO','2026-12-05','Cerrado',500,'GTQ','R','Propio');`);
++    holder.pool = mysql.createPool({ host: "127.0.0.1", port, user: "root", password: "", database: nombre, connectionLimit: 2 });
++  });
++  afterAll(async () => {
++    await holder.pool?.end();
++    if (admin) { if (!/^viajes_fact_[a-f0-9]{32}$/.test(nombre)) throw new Error("Base no desechable"); await admin.query(`DROP DATABASE ${nombre}`); await admin.end(); }
++  });
++  it("aísla empresa y entidad, excluye NULL y conserva el total entre páginas", async () => {
++    const leer = (page: number) => conConsultaFiscalB1({ empresaId: 7, usuarioId: 3 }, ids => listarViajesPendientes(7, { entidadesPermitidas: ids, page, pageSize: 1 }));
++    const a = await leer(1), b = await leer(2);
++    expect(a.totalReal).toBe(2); expect(b.totalReal).toBe(2);
++    expect([a.items[0].planId, b.items[0].planId].sort()).toEqual([101, 102]);
++    expect((await listarViajesPendientes(7, { page: 1 })).totalReal).toBe(0);
++    await expect(conConsultaFiscalB1({ empresaId: 7, usuarioId: 3, entidadId: 2 }, async () => true)).rejects.toThrow();
++  });
++});
