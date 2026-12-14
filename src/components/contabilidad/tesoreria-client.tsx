@@ -1,16 +1,17 @@
 "use client";
 import { useCallback, useEffect, useState } from "react";
 import { libroUnicoActivo } from "@/lib/contabilidad/seleccion-libro";
+import { PanelCheques, PanelDesembolsos } from "./tesoreria-pagos";
 import { Aviso, CLASE_BOTON, CLASE_CAMPO, CLASE_TABLA, leer, nuevaClave, type Entidad } from "./tesoreria-comun";
 
 type Cuenta = { id: number; cuentaContableId: number; banco: string; alias: string; referencia: string | null; moneda: string; activa: boolean };
 type Chequera = { id: number; cuentaBancariaId: number; serie: string; numeroInicial: number; numeroFinal: number; siguienteNumero: number; disponibles: number; estado: string; version: number };
 type Numero = { id: number; numero: number; estado: string; referencia: string | null; motivo: string | null };
 type Evento = { id: number; objeto: string; objetoId: number; accion: string; anterior: string | null; nuevo: string | null; usuarioId: number; motivo: string | null; creadoEn: string };
-type Politica = { configurada: boolean; numeracionCheque: string | null; provisional: boolean };
-const TABS = ["Cuentas bancarias", "Chequeras y numeración", "Política", "Historial"] as const;
+type Politica = { configurada: boolean; numeracionCheque: string | null; voucherPrefijo: string | null; segregacionModo: string; segundaFirmaDesde: string | null; vigenciaChequeDias: number | null; provisional: boolean };
+const TABS = ["Cuentas bancarias", "Chequeras y numeración", "Desembolsos", "Cheques", "Política", "Historial"] as const;
 
-export function TesoreriaClient({ slug, extra }: { slug: string; extra?: (c: { base: string; entidad: string; cuentas: Cuenta[] }) => React.ReactNode }) {
+export function TesoreriaClient({ slug }: { slug: string }) {
   const [entidades, setEntidades] = useState<Entidad[] | null>(null), [entidad, setEntidad] = useState(""), [error, setError] = useState("");
   const [tab, setTab] = useState<string>(TABS[0]);
   const raiz = `/api/empresas/${encodeURIComponent(slug)}/contabilidad`;
@@ -30,28 +31,29 @@ export function TesoreriaClient({ slug, extra }: { slug: string; extra?: (c: { b
         <option value="">Seleccionar entidad</option>
         {entidades.map(e => <option key={e.id} value={e.id}>{e.codigo} — {e.nombre}</option>)}
       </select></label>
-      {entidad && <Panel key={`${base}:${entidad}`} base={base} entidad={entidad} raiz={raiz} tab={tab} setTab={setTab} extra={extra} />}
+      {entidad && <Panel key={`${base}:${entidad}`} base={base} entidad={entidad} raiz={raiz} tab={tab} setTab={setTab} />}
     </>}
   </div>;
 }
 
-function Panel({ base, entidad, raiz, tab, setTab, extra }: { base: string; entidad: string; raiz: string; tab: string; setTab: (t: string) => void; extra?: Parameters<typeof TesoreriaClient>[0]["extra"] }) {
+function Panel({ base, entidad, raiz, tab, setTab }: { base: string; entidad: string; raiz: string; tab: string; setTab: (t: string) => void }) {
   const [cuentas, setCuentas] = useState<Cuenta[] | null>(null), [error, setError] = useState("");
   const q = `?entidad=${entidad}`;
-  const cargar = useCallback(() => fetch(`${base}/cuentas${q}`, { cache: "no-store" }).then(leer).then(d => setCuentas(d.cuentas)).catch(e => setError(e.message)), [base, q]);
+  const cargar = useCallback(() => fetch(`${base}/cuentas${q}`, { cache: "no-store" }).then(leer).then(d => setCuentas(d.cuentas)).catch(e => { setCuentas([]); setError(e.message); }), [base, q]);   // sin permiso de cuentas: las demás pestañas (p. ej. autorizar) siguen disponibles
   useEffect(() => { cargar(); }, [cargar]);
-  const tabs = extra ? [...TABS, "Desembolsos y cheques"] : [...TABS];
+  const tabs = [...TABS];
   return <div className="space-y-4">
     <div role="tablist" aria-label="Secciones de Tesorería" className="flex flex-wrap gap-2">
       {tabs.map(t => <button key={t} role="tab" aria-selected={tab === t} className={`${CLASE_BOTON} ${tab === t ? "font-semibold underline" : ""}`} onClick={() => setTab(t)}>{t}</button>)}
     </div>
-    {error && <p role="alert">{error}</p>}
+    {error && (tab === TABS[0] || tab === TABS[1]) && <p role="alert">{error}</p>}
     {cuentas === null ? (error ? null : <p role="status">Cargando…</p>) : <>
       {tab === TABS[0] && <PanelCuentas base={base} q={q} raiz={raiz} entidad={entidad} cuentas={cuentas} recargar={cargar} />}
       {tab === TABS[1] && <PanelChequeras base={base} q={q} cuentas={cuentas} />}
-      {tab === TABS[2] && <PanelPolitica base={base} q={q} />}
-      {tab === TABS[3] && <PanelHistorial base={base} q={q} />}
-      {tab === "Desembolsos y cheques" && extra?.({ base, entidad, cuentas })}
+      {tab === "Desembolsos" && <PanelDesembolsos base={base} q={q} cuentas={cuentas} />}
+      {tab === "Cheques" && <PanelCheques base={base} q={q} />}
+      {tab === "Política" && <PanelPolitica base={base} q={q} />}
+      {tab === "Historial" && <PanelHistorial base={base} q={q} />}
     </>}
   </div>;
 }
@@ -154,18 +156,30 @@ function Numeracion({ base, q, chequeraId, alCambiar }: { base: string; q: strin
 }
 
 function PanelPolitica({ base, q }: { base: string; q: string }) {
-  const [p, setP] = useState<Politica | null>(null), [valor, setValor] = useState(""), [error, setError] = useState(""), [ok, setOk] = useState("");
-  useEffect(() => { fetch(`${base}/politica${q}`, { cache: "no-store" }).then(leer).then(d => { setP(d.politica); setValor(d.politica.numeracionCheque ?? ""); }).catch(e => setError(e.message)); }, [base, q]);
+  const [p, setP] = useState<Politica | null>(null), [error, setError] = useState(""), [ok, setOk] = useState("");
+  const [f, setF] = useState({ numeracionCheque: "", voucherPrefijo: "", segregacionModo: "ESTRICTA", segundaFirmaDesde: "", vigenciaChequeDias: "" });
+  const aForm = (d: Politica) => setF({ numeracionCheque: d.numeracionCheque ?? "", voucherPrefijo: d.voucherPrefijo ?? "", segregacionModo: d.segregacionModo, segundaFirmaDesde: d.segundaFirmaDesde ?? "", vigenciaChequeDias: d.vigenciaChequeDias == null ? "" : String(d.vigenciaChequeDias) });
+  useEffect(() => { fetch(`${base}/politica${q}`, { cache: "no-store" }).then(leer).then(d => { setP(d.politica); aForm(d.politica); }).catch(e => setError(e.message)); }, [base, q]);
   async function guardar() {
     setError(""); setOk("");
-    try { const d = await fetch(`${base}/politica${q}`, { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ numeracionCheque: valor || null }) }).then(leer); setP(d.politica); setOk("Política guardada (provisional)."); }
-    catch (e) { setError((e as Error).message); }
+    try {
+      const d = await fetch(`${base}/politica${q}`, { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify({
+        numeracionCheque: f.numeracionCheque || null, voucherPrefijo: f.voucherPrefijo || null, segregacionModo: f.segregacionModo,
+        segundaFirmaDesde: f.segundaFirmaDesde || null, vigenciaChequeDias: f.vigenciaChequeDias ? Number(f.vigenciaChequeDias) : null }) }).then(leer);
+      setP(d.politica); aForm(d.politica); setOk("Política guardada (provisional).");
+    } catch (e) { setError((e as Error).message); }
   }
   return <div className="space-y-2">
     <h2 className="font-semibold">Política de Tesorería de la entidad</h2>
-    <p>{p === null ? "Cargando…" : p.configurada ? `Numeración de cheques: ${p.numeracionCheque ?? "no configurada"}${p.provisional ? " (provisional, pendiente de Contabilidad)" : ""}.` : "Sin política configurada: la numeración de cheques está bloqueada."}</p>
-    <label>Momento de numeración <select aria-label="Momento de numeración" className={CLASE_CAMPO} value={valor} onChange={e => setValor(e.target.value)}><option value="">No configurada (bloquea la numeración)</option><option value="AL_EMITIR">Al emitir (provisional de laboratorio)</option></select></label>
-    <div><button className={CLASE_BOTON} onClick={guardar}>Guardar política</button></div>
+    <p>{p === null ? "Cargando…" : p.configurada ? `Política provisional de laboratorio${p.provisional ? " — pendiente de aprobación de Contabilidad" : ""}.` : "Sin política configurada: la numeración de cheques y la autorización de desembolsos (voucher) están bloqueadas."}</p>
+    {p !== null && <><div className="grid max-w-xl gap-2">
+      <label>Momento de numeración <select aria-label="Momento de numeración" className={CLASE_CAMPO} value={f.numeracionCheque} onChange={e => setF({ ...f, numeracionCheque: e.target.value })}><option value="">No configurada (bloquea la numeración)</option><option value="AL_EMITIR">Al emitir (provisional de laboratorio)</option></select></label>
+      <label>Prefijo de voucher <input aria-label="Prefijo de voucher" maxLength={10} className={CLASE_CAMPO} value={f.voucherPrefijo} onChange={e => setF({ ...f, voucherPrefijo: e.target.value.toUpperCase() })} placeholder="Vacío = bloquea la autorización" /></label>
+      <label>Segregación de funciones <select aria-label="Segregación de funciones" className={CLASE_CAMPO} value={f.segregacionModo} onChange={e => setF({ ...f, segregacionModo: e.target.value })}><option value="ESTRICTA">Estricta (quien prepara no autoriza)</option><option value="CONFIGURADA">Configurada (permite al preparador autorizar)</option></select></label>
+      <label>Segunda firma desde (monto) <input aria-label="Segunda firma desde" inputMode="decimal" className={CLASE_CAMPO} value={f.segundaFirmaDesde} onChange={e => setF({ ...f, segundaFirmaDesde: e.target.value })} placeholder="Vacío = una sola firma" /></label>
+      <label>Vigencia del cheque (días) <input aria-label="Vigencia del cheque" inputMode="numeric" className={CLASE_CAMPO} value={f.vigenciaChequeDias} onChange={e => setF({ ...f, vigenciaChequeDias: e.target.value })} placeholder="Vacío = sin vencimiento" /></label>
+    </div>
+    <div><button className={CLASE_BOTON} onClick={guardar}>Guardar política</button></div></>}
     <Aviso error={error} ok={ok} />
   </div>;
 }
