@@ -175,6 +175,8 @@ describe("snapshot y huella", () => {
 
 describe("INERTE: el evaluador no está conectado a ningún flujo productivo", () => {
   const RAIZ = process.cwd();
+  /** MIL-ACEL-06 §3: ÚNICO adaptador autorizado (laboratorio, vía `contabilizarFacturaTx`; no lo invoca ninguna ruta, pantalla ni `emitirFactura`). Cualquier otro importador sigue siendo un fallo. */
+  const ADAPTADOR_AUTORIZADO = ["src/lib/facturacion/contabilizacion.ts"];
   const fuentes = (dir: string): string[] => readdirSync(dir).flatMap((n) => {
     const p = join(dir, n);
     if (statSync(p).isDirectory()) return n === "node_modules" || n === ".next" ? [] : fuentes(p);
@@ -185,8 +187,8 @@ describe("INERTE: el evaluador no está conectado a ningún flujo productivo", (
     const usuarios = fuentes(join(RAIZ, "src"))
       .filter((p) => !p.endsWith(join("contabilidad", "factura-emitida.ts")))
       .filter((p) => /factura-emitida["']/.test(readFileSync(p, "utf8")))
-      .map((p) => relative(RAIZ, p));
-    expect(usuarios).toEqual([]);
+      .map((p) => relative(RAIZ, p).replace(/\\/g, "/"));
+    expect(usuarios).toEqual(ADAPTADOR_AUTORIZADO);
   });
 
   it("emitirFactura (estado administrativo) no registra eventos ni asientos contables", () => {
@@ -199,6 +201,14 @@ describe("INERTE: el evaluador no está conectado a ningún flujo productivo", (
       .filter((p) => !/src[\\/]lib[\\/]contabilidad[\\/]eventos\.ts$/.test(p))
       .filter((p) => /registrarEventoContableTx\s*\(/.test(readFileSync(p, "utf8")))
       .map((p) => relative(RAIZ, p).replace(/\\/g, "/"));
-    expect(llamadores).toEqual([]);
+    expect(llamadores).toEqual(ADAPTADOR_AUTORIZADO);
+  });
+
+  it("el adaptador autorizado solo lo invocan pruebas: ninguna ruta, pantalla ni módulo de producción llama a contabilizarFacturaTx/reversarFacturaTx", () => {
+    const invocadores = fuentes(join(RAIZ, "src"))
+      .filter((p) => !p.endsWith(join("facturacion", "contabilizacion.ts")))
+      .filter((p) => /(contabilizarFacturaTx|reversarFacturaTx)\s*\(/.test(readFileSync(p, "utf8")))
+      .map((p) => relative(RAIZ, p).replace(/\\/g, "/"));
+    expect(invocadores).toEqual([]);
   });
 });

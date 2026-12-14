@@ -872,9 +872,12 @@ export type DatosFacturaFact4 = {
   retencionIvaClientePct?: number | null;
 };
 
+/** F7: trazabilidad reporte↔factura. SOLO la fija el servicio interno (nunca el borde HTTP): se verifica y registra dentro de la misma transacción fiscal. */
+export type VinculoReporteFactura = { reporteId: number; lineas: { lineaId: number; planId: number; monto: string }[] };
 export type DatosFactura = {
   clienteId: number;
   planes: LineaFacturaInput[];
+  reporte?: VinculoReporteFactura;
 
   numeroFactura?: string | null;
   fechaEmision?: string | null;
@@ -1509,6 +1512,10 @@ export async function crearFactura(actor: ActorFacturacion, datos: DatosFactura)
 
       if (!(await insertarLineasBorrador(conn, facturaId, b, !modelo))) return ERROR_VIAJE_YA_VINCULADO;
       if (lc && lc.ok) await insertarLineasFactura(conn, facturaId, lc, new Map(b.lineas.map((l) => [l.planId, l.codigo])));
+      if (datos.reporte) {
+        const rechazo = await vincularReporteFactura(conn, actor, facturaId, Number(datos.entidadId), Number(cliente.tmsClienteId), datos.reporte);
+        if (rechazo) return rechazo;
+      }
 
       await registrarBitacoraFactura(conn, actor, "crear_factura",
         `Factura #${facturaId} (Borrador) · cliente ${cliente.nombre} · ${calculo.borrador.lineas.length} viaje(s) · monto total ${b.moneda} ${b.total}${detalleLineas(lc && lc.ok ? lc : null, ctx && ctx.ok ? ctx : null)}${lc && lc.ok ? detalleViajesLineas(b) : detalleBorrador(calculo.borrador)}${detalleAjustesMonto(calculo.borrador.lineas, b.moneda)}`,
@@ -1523,6 +1530,33 @@ export async function crearFactura(actor: ActorFacturacion, datos: DatosFactura)
     if (usaFact4(datos) && esEsquemaPendiente(err)) return { ok: false, error: MENSAJE_FALTA_MIGRACION_FACT4, status: 503 };
     throw err;
   }
+}
+
+/**
+ * F7 — vincula las líneas VIGENTES de un reporte APROBADO con la factura recién creada, en la MISMA transacción (todo o nada).
+ * Revalida bajo bloqueo: reporte aprobado, de la misma entidad y cliente, con exactamente el conjunto y los importes que
+ * el generador leyó. El UNIQUE de línea vigente (rep_linea_facturas) impide facturar dos veces la misma línea.
+ */
+async function vincularReporteFactura(conn: PoolConnection, actor: ActorFacturacion, facturaId: number, entidadId: number, tmsClienteId: number, v: VinculoReporteFactura): Promise<{ ok: false; error: string; status: number } | null> {
+  const cambio = { ok: false as const, error: "El reporte cambió mientras se generaba la factura. Vuelve a intentarlo.", status: 409 };
+  const [rep] = await conn.query<RowDataPacket[]>(
+    "SELECT estado, entidad_id, cliente_tms_id FROM rep_reportes WHERE empresa_id=? AND id=? FOR UPDATE", [actor.empresaId, v.reporteId]);
+  if (!rep.length || String(rep[0].estado) !== "APROBADO" || Number(rep[0].entidad_id) !== entidadId || Number(rep[0].cliente_tms_id) !== tmsClienteId) return cambio;
+  const [lineas] = await conn.query<RowDataPacket[]>(
+    "SELECT id, plan_id, CAST(monto_final AS CHAR) AS monto FROM rep_reporte_lineas WHERE empresa_id=? AND reporte_id=? AND vigente=1 ORDER BY id FOR UPDATE", [actor.empresaId, v.reporteId]);
+  const esperadas = [...v.lineas].sort((a, b) => a.lineaId - b.lineaId);
+  if (lineas.length !== esperadas.length || lineas.some((l, i) => Number(l.id) !== esperadas[i].lineaId || Number(l.plan_id) !== esperadas[i].planId || new Decimal(String(l.monto)).cmp(new Decimal(esperadas[i].monto)) !== 0)) return cambio;
+  try {
+    for (const l of esperadas) {
+      await conn.execute(
+        "INSERT INTO rep_linea_facturas (empresa_id, entidad_id, reporte_id, linea_id, factura_id, monto_facturado, creado_por) VALUES (?, ?, ?, ?, ?, ?, ?)",
+        [actor.empresaId, entidadId, v.reporteId, l.lineaId, facturaId, l.monto, actor.usuarioId]);
+    }
+  } catch (err) {
+    if ((err as { code?: string })?.code === "ER_DUP_ENTRY") return { ok: false, error: "Alguna línea del reporte ya está facturada.", status: 409 };
+    throw err;
+  }
+  return null;
 }
 
 /** ¿La factura ya guarda líneas (FACT-4)? Tolera que el esquema aún no exista. */
@@ -1871,6 +1905,10 @@ async function anularFacturaTx(actor: ActorFacturacion, facturaId: number, motiv
       // No debería ocurrir (la factura está bloqueada FOR UPDATE); si ocurre, se deshace todo: nunca liberar sin copiar.
       throw new Error(`Anulación inconsistente de la factura #${facturaId}: ${copiadas} línea(s) copiadas y ${del.affectedRows} borradas.`);
     }
+
+    // F7: la anulación cierra (no borra) los vínculos con reportes: las líneas del reporte vuelven a poder facturarse y queda la trazabilidad.
+    await conn.execute(
+      "UPDATE rep_linea_facturas SET vigente=0, cerrado_motivo='Factura anulada', cerrado_en=NOW() WHERE empresa_id=? AND factura_id=? AND vigente=1", [actor.empresaId, facturaId]);
 
     const ctxAnulacion = await leerContextoFact4(conn, actor.empresaId, facturaId);
     await registrarBitacoraFactura(conn, actor, "anular_factura",
