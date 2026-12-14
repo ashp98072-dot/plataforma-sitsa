@@ -119,6 +119,13 @@ const ultimoDeadlock = async (): Promise<string> => {
   return texto.slice(i, j > i ? j : i + 4000);
 };
 
+/** Diagnóstico (MIL-ACEL-08): si InnoDB detectó un deadlock nuevo, se imprime su informe completo antes de fallar. No cambia lo que se exige. */
+const sinDeadlockNuevo = async (antes: string, mensaje?: string) => {
+  const ahora = await ultimoDeadlock();
+  if (ahora !== antes) console.error(`DEADLOCK-INFORME\n${ahora}`);
+  expect(ahora, mensaje).toBe(antes);
+};
+
 let ENT = 0, ENT2 = 0;
 let amb: { db: string; token: string };
 type Entorno = {
@@ -741,7 +748,7 @@ describe.skipIf(!PUERTO)("MariaDB real — J/K: dos sesiones, mismo viaje y viaj
       expect(await conteo("SELECT COUNT(*) AS n FROM fact_factura_viajes WHERE plan_id IN (?, ?, ?)", [a, b, c])).toBe(3);
     }
     await invariantes();
-    expect(await ultimoDeadlock(), "InnoDB no debe haber detectado ningún deadlock nuevo durante K").toBe(deadlocksAntes);
+    await sinDeadlockNuevo(deadlocksAntes, "InnoDB no debe haber detectado ningún deadlock nuevo durante K");
   }, 60_000);
 
   it("K2) selecciones que SOLO se traslapan (A=[a,b], B=[b,c], 10 rondas): una gana; el viaje no compartido de la perdedora NO queda vinculado", async () => {
@@ -764,7 +771,7 @@ describe.skipIf(!PUERTO)("MariaDB real — J/K: dos sesiones, mismo viaje y viaj
       }
     }
     await invariantes();
-    expect(await ultimoDeadlock(), "InnoDB no debe haber detectado ningún deadlock nuevo durante K2").toBe(deadlocksAntes);
+    await sinDeadlockNuevo(deadlocksAntes, "InnoDB no debe haber detectado ningún deadlock nuevo durante K2");
   }, 60_000);
 
   it("L) sesiones con viajes DISTINTOS y contiguos no se estorban (30 rondas): ambas terminan bien, sin falsos conflictos ni deadlocks", async () => {
@@ -778,7 +785,7 @@ describe.skipIf(!PUERTO)("MariaDB real — J/K: dos sesiones, mismo viaje y viaj
       expect(r1.ok, `ronda ${i}: ${r1.ok ? "" : r1.error}`).toBe(true);
       expect(r2.ok, `ronda ${i}: ${r2.ok ? "" : r2.error}`).toBe(true);
     }
-    expect(await ultimoDeadlock()).toBe(antes);
+    await sinDeadlockNuevo(antes);
     await invariantes();
   }, 60_000);
 
@@ -1152,7 +1159,7 @@ describe.skipIf(!PUERTO)("MariaDB real — FACT-3: la factura anulada conserva s
       }
     }
     expect(creadasDespues + rechazadas).toBe(20);
-    expect(await ultimoDeadlock()).toBe(deadlockAntes);
+    await sinDeadlockNuevo(deadlockAntes);
   });
 
   it("14c) anular vs editar el mismo borrador en paralelo: o se anula con el detalle completo, o la edición gana y se anula después; nunca queda a medias", async () => {
