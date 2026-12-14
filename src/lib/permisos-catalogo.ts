@@ -183,7 +183,12 @@ agregar("contabilidad",
   { ...accion("tes_numeros","tes_numerar_cheques","Consumir, inutilizar y anular números de cheque (Tesorería)",E), requiere: "tes_ver_chequeras", grupo: "Tesorería" },
   { ...accion("tes_politica","tes_ver_politica","Ver política de Tesorería","puedeVer"), grupo: "Tesorería" },
   { ...accion("tes_politica","tes_editar_politica","Editar política de Tesorería",E), requiere: "tes_ver_politica", grupo: "Tesorería" },
-  { ...accion("tes_bitacora","tes_ver_bitacora","Ver historial de Tesorería","puedeVer"), grupo: "Tesorería" });
+  { ...accion("tes_bitacora","tes_ver_bitacora","Ver historial de Tesorería","puedeVer"), grupo: "Tesorería" },
+  { ...accion("tes_desembolsos","tes_ver_desembolsos","Ver desembolsos (Tesorería)","puedeVer"), grupo: "Tesorería" },
+  { ...accion("tes_desembolsos","tes_preparar_desembolsos","Preparar y solicitar desembolsos (Tesorería)",E), requiere: "tes_ver_desembolsos", grupo: "Tesorería" },
+  { ...accion("tes_autorizar","tes_autorizar_desembolsos","Autorizar desembolsos (Tesorería)",E), requiere: "tes_ver_desembolsos", grupo: "Tesorería" },
+  { ...accion("tes_cheques","tes_ver_cheques","Ver cheques (Tesorería)","puedeVer"), grupo: "Tesorería" },
+  { ...accion("tes_cheques","tes_gestionar_cheques","Emitir, imprimir, entregar y anular cheques (Tesorería)",E), requiere: "tes_ver_cheques", grupo: "Tesorería" });
 // FLOTA-EDITAR-VEHICULOS-OTRAS-EMPRESAS: acción especializada de Vehículos (fila propia `flota_vehiculos_otras_empresas`, flag editar). Activarla implica
 // «Ver vehículos» y quitar «Ver vehículos» la limpia (mismas dependencias que el resto de acciones, ver cambiarAccion). No es acceso global: solo habilita editar
 // vehículos de otras empresas que sean ACCESIBLES desde la empresa activa (propios o compartidos con ella); no amplía las operaciones solo-dueña.

@@ -5,17 +5,17 @@ import { conTxTes, registrarEvento, type ActorTes, type AmbitoTes } from "./nucl
 
 export type PoliticaTes = {
   configurada: boolean; segregacionModo: "ESTRICTA" | "CONFIGURADA"; segundaFirmaDesde: string | null; vigenciaChequeDias: number | null;
-  numeracionCheque: "AL_EMITIR" | null; provisional: boolean;
+  numeracionCheque: "AL_EMITIR" | null; voucherPrefijo: string | null; provisional: boolean;
 };
-const SIN_POLITICA: PoliticaTes = { configurada: false, segregacionModo: "ESTRICTA", segundaFirmaDesde: null, vigenciaChequeDias: null, numeracionCheque: null, provisional: true };
+const SIN_POLITICA: PoliticaTes = { configurada: false, segregacionModo: "ESTRICTA", segundaFirmaDesde: null, vigenciaChequeDias: null, numeracionCheque: null, voucherPrefijo: null, provisional: true };
 
 export async function obtenerPolitica(a: AmbitoTes): Promise<PoliticaTes> {
   const [rows] = await getPool().query<RowDataPacket[]>(
-    "SELECT segregacion_modo, segunda_firma_desde, vigencia_cheque_dias, numeracion_cheque, politica_provisional FROM tes_politica_entidad WHERE empresa_id=? AND entidad_id=?", [a.empresaId, a.entidadId]);
+    "SELECT segregacion_modo, segunda_firma_desde, vigencia_cheque_dias, numeracion_cheque, voucher_prefijo, politica_provisional FROM tes_politica_entidad WHERE empresa_id=? AND entidad_id=?", [a.empresaId, a.entidadId]);
   if (!rows.length) return SIN_POLITICA;
   const r = rows[0];
   return { configurada: true, segregacionModo: r.segregacion_modo, segundaFirmaDesde: r.segunda_firma_desde == null ? null : String(r.segunda_firma_desde),
-    vigenciaChequeDias: r.vigencia_cheque_dias == null ? null : Number(r.vigencia_cheque_dias), numeracionCheque: r.numeracion_cheque, provisional: Number(r.politica_provisional) === 1 };
+    vigenciaChequeDias: r.vigencia_cheque_dias == null ? null : Number(r.vigencia_cheque_dias), numeracionCheque: r.numeracion_cheque, voucherPrefijo: r.voucher_prefijo ?? null, provisional: Number(r.politica_provisional) === 1 };
 }
 
 /** Los valores no enviados quedan en NULL = «no configurado»; las operaciones que dependen de ellos fallan cerradas. */
@@ -29,22 +29,24 @@ export async function guardarPolitica(a: AmbitoTes, actor: ActorTes, d: Record<s
   if (vig !== null && (!Number.isInteger(vig) || vig < 1 || vig > 3650)) throw new ErrorTes("Vigencia de cheque inválida.", 400, "CAMPO_INVALIDO");
   const num = d.numeracionCheque == null || d.numeracionCheque === "" ? null : d.numeracionCheque;
   if (num !== null && num !== "AL_EMITIR") throw new ErrorTes("Política de numeración no soportada.", 400, "CAMPO_INVALIDO");
+  const vp = d.voucherPrefijo == null || d.voucherPrefijo === "" ? null : d.voucherPrefijo;
+  if (vp !== null && (typeof vp !== "string" || !/^[A-Z0-9-]{1,10}$/.test(vp))) throw new ErrorTes("Prefijo de voucher inválido (A-Z, 0-9 y guion, hasta 10).", 400, "CAMPO_INVALIDO");
   return conTxTes(a, actor, async c => {
     const antes = await obtenerPoliticaTx(c, a);
     await c.query(
-      `INSERT INTO tes_politica_entidad (empresa_id, entidad_id, segregacion_modo, segunda_firma_desde, vigencia_cheque_dias, numeracion_cheque, politica_provisional, actualizado_por)
-       VALUES (?,?,?,?,?,?,1,?) ON DUPLICATE KEY UPDATE segregacion_modo=VALUES(segregacion_modo), segunda_firma_desde=VALUES(segunda_firma_desde),
-       vigencia_cheque_dias=VALUES(vigencia_cheque_dias), numeracion_cheque=VALUES(numeracion_cheque), politica_provisional=1, actualizado_por=VALUES(actualizado_por), actualizado_en=CURRENT_TIMESTAMP`,
-      [a.empresaId, a.entidadId, modo, firma, vig, num, actor.id]);
-    await registrarEvento(c, a, actor, { objeto: "POLITICA", objetoId: a.entidadId, accion: "GUARDAR", detalle: { antes, despues: { modo, firma, vig, num } } });
+      `INSERT INTO tes_politica_entidad (empresa_id, entidad_id, segregacion_modo, segunda_firma_desde, vigencia_cheque_dias, numeracion_cheque, voucher_prefijo, politica_provisional, actualizado_por)
+       VALUES (?,?,?,?,?,?,?,1,?) ON DUPLICATE KEY UPDATE segregacion_modo=VALUES(segregacion_modo), segunda_firma_desde=VALUES(segunda_firma_desde),
+       vigencia_cheque_dias=VALUES(vigencia_cheque_dias), numeracion_cheque=VALUES(numeracion_cheque), voucher_prefijo=VALUES(voucher_prefijo), politica_provisional=1, actualizado_por=VALUES(actualizado_por), actualizado_en=CURRENT_TIMESTAMP`,
+      [a.empresaId, a.entidadId, modo, firma, vig, num, vp, actor.id]);
+    await registrarEvento(c, a, actor, { objeto: "POLITICA", objetoId: a.entidadId, accion: "GUARDAR", detalle: { antes, despues: { modo, firma, vig, num, vp } } });
     return obtenerPoliticaTx(c, a);
   });
 }
 export async function obtenerPoliticaTx(c: import("mysql2/promise").PoolConnection, a: AmbitoTes): Promise<PoliticaTes> {
   const [rows] = await c.query<RowDataPacket[]>(
-    "SELECT segregacion_modo, segunda_firma_desde, vigencia_cheque_dias, numeracion_cheque, politica_provisional FROM tes_politica_entidad WHERE empresa_id=? AND entidad_id=? FOR UPDATE", [a.empresaId, a.entidadId]);
+    "SELECT segregacion_modo, segunda_firma_desde, vigencia_cheque_dias, numeracion_cheque, voucher_prefijo, politica_provisional FROM tes_politica_entidad WHERE empresa_id=? AND entidad_id=? FOR UPDATE", [a.empresaId, a.entidadId]);
   if (!rows.length) return SIN_POLITICA;
   const r = rows[0];
   return { configurada: true, segregacionModo: r.segregacion_modo, segundaFirmaDesde: r.segunda_firma_desde == null ? null : String(r.segunda_firma_desde),
-    vigenciaChequeDias: r.vigencia_cheque_dias == null ? null : Number(r.vigencia_cheque_dias), numeracionCheque: r.numeracion_cheque, provisional: Number(r.politica_provisional) === 1 };
+    vigenciaChequeDias: r.vigencia_cheque_dias == null ? null : Number(r.vigencia_cheque_dias), numeracionCheque: r.numeracion_cheque, voucherPrefijo: r.voucher_prefijo ?? null, provisional: Number(r.politica_provisional) === 1 };
 }

@@ -5,6 +5,8 @@ import { ErrorTes } from "./errores";
 import { actualizarCuentaBancaria, crearCuentaBancaria, listarCuentasBancarias } from "./cuentas";
 import { anularNumero, cambiarEstadoChequera, consumirNumero, crearChequera, inutilizarNumero, listarChequeras, listarEventos, listarNumeros } from "./chequeras";
 import { guardarPolitica, obtenerPolitica } from "./politica";
+import { anularDesembolso, autorizarDesembolso, crearDesembolso, devolverDesembolso, emitirTransferencia, listarDesembolsos, obtenerDesembolso, solicitarDesembolso } from "./desembolsos";
+import { anularCheque, emitirCheque, entregarCheque, imprimirCheque, listarCheques } from "./cheques";
 import { entero } from "./nucleo";
 
 const NO_STORE = { "Cache-Control": "private, no-store" };
@@ -60,6 +62,39 @@ export const obtenerPoliticaHttp = (req: Request, slug: string) => proteger(req,
 export const guardarPoliticaHttp = (req: Request, slug: string) => proteger(req, slug, "tes_politica", "editar", async c => json({ politica: await guardarPolitica(amb(c), c.actor, await cuerpo(req)) }));
 export const listarEventosHttp = (req: Request, slug: string) => proteger(req, slug, "tes_bitacora", "ver", async c => {
   const objeto = c.sp.get("objeto"), oid = c.sp.get("id");
-  if (objeto && !["CUENTA", "POLITICA", "CHEQUERA", "NUMERO"].includes(objeto)) throw new ErrorTes("Objeto inválido.", 400, "CAMPO_INVALIDO");
+  if (objeto && !["CUENTA", "POLITICA", "CHEQUERA", "NUMERO", "DESEMBOLSO", "CHEQUE"].includes(objeto)) throw new ErrorTes("Objeto inválido.", 400, "CAMPO_INVALIDO");
   return json({ eventos: await listarEventos(amb(c), { objeto: objeto ?? undefined, objetoId: oid ? entero(oid, "Id") : undefined }) });
 });
+
+// ── T2: desembolsos ──────────────────────────────────────────────────────────
+export const listarDesembolsosHttp = (req: Request, slug: string) => proteger(req, slug, "tes_desembolsos", "ver", async c => {
+  const cuenta = c.sp.get("cuenta");
+  return json({ desembolsos: await listarDesembolsos(amb(c), { estado: c.sp.get("estado") ?? undefined, cuentaBancariaId: cuenta ? entero(cuenta, "Cuenta bancaria") : undefined }) });
+});
+export const crearDesembolsoHttp = (req: Request, slug: string) => proteger(req, slug, "tes_desembolsos", "editar", async c => {
+  const r = await crearDesembolso(amb(c), c.actor, await cuerpo(req));
+  return json({ desembolso: r, repetido: r.repetido }, r.repetido ? 200 : 201);
+});
+export const obtenerDesembolsoHttp = (req: Request, slug: string, id: string) => proteger(req, slug, "tes_desembolsos", "ver", async c => json({ desembolso: await obtenerDesembolso(amb(c), entero(id, "Desembolso")) }));
+export const solicitarDesembolsoHttp = (req: Request, slug: string, id: string) => proteger(req, slug, "tes_desembolsos", "editar", async c => json({ desembolso: await solicitarDesembolso(amb(c), c.actor, entero(id, "Desembolso"), await cuerpo(req)) }));
+export const devolverDesembolsoHttp = (req: Request, slug: string, id: string) => proteger(req, slug, "tes_autorizar", "editar", async c => json({ desembolso: await devolverDesembolso(amb(c), c.actor, entero(id, "Desembolso"), await cuerpo(req)) }));
+export const autorizarDesembolsoHttp = (req: Request, slug: string, id: string) => proteger(req, slug, "tes_autorizar", "editar", async c => json({ desembolso: await autorizarDesembolso(amb(c), c.actor, entero(id, "Desembolso"), await cuerpo(req)) }));
+export const anularDesembolsoHttp = (req: Request, slug: string, id: string) => proteger(req, slug, "tes_desembolsos", "editar", async c => json({ desembolso: await anularDesembolso(amb(c), c.actor, entero(id, "Desembolso"), await cuerpo(req)) }));
+/** Emitir es una operación de tesorería (tes_cheques): cheque → número + registro de cheque; transferencia → referencia bancaria. */
+export const emitirDesembolsoHttp = (req: Request, slug: string, id: string) => proteger(req, slug, "tes_cheques", "editar", async c => {
+  const did = entero(id, "Desembolso"), b = await cuerpo(req), d = await obtenerDesembolso(amb(c), did);
+  if (d.instrumento === "CHEQUE") return json({ cheque: await emitirCheque(amb(c), c.actor, did, b) }, 201);
+  return json({ desembolso: await emitirTransferencia(amb(c), c.actor, did, b) });
+});
+// ── T3: cheques ──────────────────────────────────────────────────────────────
+export const listarChequesHttp = (req: Request, slug: string) => proteger(req, slug, "tes_cheques", "ver", async c => {
+  const cuenta = c.sp.get("cuenta");
+  return json({ cheques: await listarCheques(amb(c), { estado: c.sp.get("estado") ?? undefined, cuentaBancariaId: cuenta ? entero(cuenta, "Cuenta bancaria") : undefined }) });
+});
+export const imprimirChequeHttp = (req: Request, slug: string, id: string) => proteger(req, slug, "tes_cheques", "editar", async c => {
+  const r = await imprimirCheque(amb(c), c.actor, entero(id, "Cheque"), await cuerpo(req));
+  return new NextResponse(new Uint8Array(r.pdf), { status: 200, headers: { ...NO_STORE, "Content-Type": "application/pdf", "Content-Disposition": `inline; filename="cheque-${r.cheque.numero}-sintetico.pdf"`,
+    "X-Impresion-Secuencia": String(r.secuencia), "X-Impresion-Huella": r.huella, "X-Cheque-Version": String(r.cheque.version) } });
+});
+export const entregarChequeHttp = (req: Request, slug: string, id: string) => proteger(req, slug, "tes_cheques", "editar", async c => json({ cheque: await entregarCheque(amb(c), c.actor, entero(id, "Cheque"), await cuerpo(req)) }));
+export const anularChequeHttp = (req: Request, slug: string, id: string) => proteger(req, slug, "tes_cheques", "editar", async c => json({ cheque: await anularCheque(amb(c), c.actor, entero(id, "Cheque"), await cuerpo(req)) }));

@@ -45,7 +45,7 @@ describe("permisos propios de Tesorería (MIL-TES-01 T1)", () => {
     expect((await requireTenantTes("kt", "tes_bancos", "ver")).error?.status).toBe(403);
   });
   it("catálogo: filas registradas en Contabilidad, ningún rol las trae por defecto, editar exige ver", () => {
-    expect(PERMISOS_TES).toEqual(["tes_bancos", "tes_chequeras", "tes_numeros", "tes_politica", "tes_bitacora"]);
+    expect(PERMISOS_TES).toEqual(["tes_bancos", "tes_chequeras", "tes_numeros", "tes_politica", "tes_bitacora", "tes_desembolsos", "tes_autorizar", "tes_cheques"]);
     for (const p of PERMISOS_TES) {
       expect(PLATAFORMA_PERMISIBLES).toContain(p);
       expect(moduloEmpresaDelPermiso(p)).toBe("contabilidad");
@@ -53,7 +53,9 @@ describe("permisos propios de Tesorería (MIL-TES-01 T1)", () => {
     }
     const acciones = CATALOGO_PERMISOS.find(x => x.id === "contabilidad")!.acciones;
     expect(acciones.map(a => a.id)).toEqual(expect.arrayContaining(["tes_ver_bancos", "tes_editar_bancos", "tes_ver_chequeras", "tes_editar_chequeras", "tes_numerar_cheques", "tes_ver_politica", "tes_editar_politica", "tes_ver_bitacora"]));
+    expect(acciones.map(a => a.id)).toEqual(expect.arrayContaining(["tes_ver_desembolsos", "tes_preparar_desembolsos", "tes_autorizar_desembolsos", "tes_ver_cheques", "tes_gestionar_cheques"]));
     expect(acciones.find(a => a.id === "tes_editar_chequeras")).toMatchObject({ requiere: "tes_ver_chequeras" });
+    expect(acciones.find(a => a.id === "tes_autorizar_desembolsos")).toMatchObject({ requiere: "tes_ver_desembolsos" });   // autorizar no se confunde con preparar
     expect(new Set(acciones.map(a => a.id)).size).toBe(acciones.length);
   });
 });

@@ -197,8 +197,11 @@ const LABEL_PERMISO_CXP: Record<PermisoCxp, string> = {
  *   - tes_numeros: consumir, inutilizar o anular números de cheque (permiso aparte de administrar la chequera).
  *   - tes_politica: ver / editar la política de Tesorería de la entidad (campos pendientes de Contabilidad).
  *   - tes_bitacora: ver el historial append-only de Tesorería.
+ *   - tes_desembolsos (T2): preparar, solicitar y anular desembolsos antes de autorizarlos.
+ *   - tes_autorizar (T2): firmar/autorizar desembolsos (separado de prepararlos; la segregación de funciones la aplica la política de la entidad).
+ *   - tes_cheques (T3): emitir, imprimir, entregar y anular cheques.
  */
-export const PERMISOS_TES = ["tes_bancos", "tes_chequeras", "tes_numeros", "tes_politica", "tes_bitacora"] as const;
+export const PERMISOS_TES = ["tes_bancos", "tes_chequeras", "tes_numeros", "tes_politica", "tes_bitacora", "tes_desembolsos", "tes_autorizar", "tes_cheques"] as const;
 export type PermisoTes = (typeof PERMISOS_TES)[number];
 export function esPermisoTes(m: string): m is PermisoTes {
   return (PERMISOS_TES as readonly string[]).includes(m);
@@ -209,6 +212,9 @@ const LABEL_PERMISO_TES: Record<PermisoTes, string> = {
   tes_numeros: "Tesorería: numeración de cheques",
   tes_politica: "Tesorería: política de la entidad",
   tes_bitacora: "Tesorería: historial de movimientos",
+  tes_desembolsos: "Tesorería: desembolsos (preparar y solicitar)",
+  tes_autorizar: "Tesorería: autorizar desembolsos",
+  tes_cheques: "Tesorería: cheques (emitir, imprimir, entregar, anular)",
 };
 
 /**
