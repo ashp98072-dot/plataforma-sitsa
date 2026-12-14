@@ -1859,7 +1859,7 @@ async function anularFacturaTx(actor: ActorFacturacion, facturaId: number, motiv
     if (String(factura.estado_admin) === "Anulada") {
       return { ok: false, error: "Esta factura ya está anulada.", status: 409 };
     }
-    // MIL-ACEL-07 §2: la anulación interna exige que no haya una certificación vigente o sin resolver (flujo explícito en anulacion-certificada.ts).
+    // MIL-ACEL-07 §2: la anulación interna exige que no haya una certificación vigente o sin resolver (flujo explícito en anulacion-fiscal-solicitada.ts).
     const rechazoFiscal = rechazoAnulacionPorEstadoFiscal(await estadoFiscalFactura(conn, actor.empresaId, facturaId));
     if (rechazoFiscal) return rechazoFiscal;
 

@@ -15,7 +15,7 @@ export type ResultadoFelAnulacion =
   | { resultado: "ANULACION_INCIERTA"; mensaje: string }
   | { resultado: "ERROR_CONFIG"; mensaje: string }
   | { resultado: "BLOQUEADO" };
-export type ServicioFelAnulacion = { anularDocumento(actor: { empresaId: number; usuarioId: number; usuario: string }, entrada: { documentoId: number; motivo: string; claveSolicitud: string }): Promise<ResultadoFelAnulacion> };
+export type ServicioAnulacionFiscal = { anularDocumento(actor: { empresaId: number; usuarioId: number; usuario: string }, entrada: { documentoId: number; motivo: string; claveSolicitud: string }): Promise<ResultadoFelAnulacion> };
 export type ResultadoAnulacionCertificada =
   | { estado: "COMPLETADA"; contabilizacion?: { estado: string; eventoId?: number; asientoId?: number; motivo?: string }; reanudada: boolean }
   | { estado: "PENDIENTE_CONFIRMACION"; mensaje: string }
@@ -37,7 +37,7 @@ async function completar(actor: ActorFacturacion, facturaId: number, motivo: str
   return rechazo(r.error, r.status);
 }
 
-export async function solicitarAnulacionFactura(actor: ActorFacturacion, facturaId: number, motivo: string, fel: ServicioFelAnulacion): Promise<ResultadoAnulacionCertificada> {
+export async function solicitarAnulacionFactura(actor: ActorFacturacion, facturaId: number, motivo: string, fel: ServicioAnulacionFiscal): Promise<ResultadoAnulacionCertificada> {
   const m = motivo.replace(/\s+/g, " ").trim();
   if (m.length < 5 || m.length > 500) return rechazo("El motivo de anulación debe tener entre 5 y 500 caracteres.", 400);
   const est = await leer(actor.empresaId, facturaId);

@@ -1,5 +1,5 @@
 {
-  "total": 12,
+  "total": 15,
   "fallas": 0,
   "resultados": [
     {
@@ -61,6 +61,21 @@
       "id": "F10",
       "ok": true,
       "detalle": "tras anular se genera una factura nueva; el vínculo anterior se conserva cerrado"
+    },
+    {
+      "id": "F11",
+      "ok": true,
+      "detalle": "desde la pantalla: Borrador → Emitida con número y fecha"
+    },
+    {
+      "id": "F12",
+      "ok": true,
+      "detalle": "sin certificación ni marca de laboratorio la emisión no genera evento ni partida"
+    },
+    {
+      "id": "F13",
+      "ok": true,
+      "detalle": "desde la pantalla: Emitida → Anulada, el reporte queda libre (vínculos cerrados)"
     }
   ]
 }

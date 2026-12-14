@@ -168,6 +168,8 @@ export function FacturasPanel({ slug, puedeEditar, puedeEmitir, puedeAnular, pue
   const [motivoAnular, setMotivoAnular] = useState("");
   const [anulando, setAnulando] = useState(false);
   const [errorAnular, setErrorAnular] = useState("");
+  const [requiereAnulacionFiscal, setRequiereAnulacionFiscal] = useState(false);
+  const [avisoAnulacionFiscal, setAvisoAnulacionFiscal] = useState("");
   const [mostrarPago, setMostrarPago] = useState(false);
   const [pagoFecha, setPagoFecha] = useState("");
   const [pagoMonto, setPagoMonto] = useState("");
@@ -212,7 +214,7 @@ export function FacturasPanel({ slug, puedeEditar, puedeEmitir, puedeAnular, pue
     setExpandido(facturaId);
     setEditandoBorrador(false);
     setConfirmandoEmitir(false);
-    setConfirmandoAnular(false);
+    setConfirmandoAnular(false); setRequiereAnulacionFiscal(false); setAvisoAnulacionFiscal("");
     setMostrarPago(false);
     setErrorEmitir(""); setErrorAnular(""); setErrorPago("");
     await cargarDetalle(facturaId);
@@ -268,9 +270,29 @@ export function FacturasPanel({ slug, puedeEditar, puedeEmitir, puedeAnular, pue
     try {
       const res = await fetch(`/api/empresas/${slug}/facturacion/facturas/${facturaId}/anular`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ motivo: motivoAnular.trim() || undefined }) });
       const data = await res.json().catch(() => ({}));
-      if (!res.ok) { setErrorAnular(interpretarError(data, "No se pudo anular la factura.")); return; }
+      if (!res.ok) {
+        const msg = interpretarError(data, "No se pudo anular la factura.");
+        setRequiereAnulacionFiscal(/ANULACION_FISCAL_REQUERIDA/.test(msg));
+        setErrorAnular(msg); return;
+      }
       setConfirmandoAnular(false);
       setMotivoAnular("");
+      await refrescarDetalle(facturaId);
+    } finally {
+      setAnulando(false);
+    }
+  }
+
+  async function solicitarAnulacionFiscal(facturaId: number) {
+    if (motivoAnular.trim().length < 5) { setErrorAnular("La anulación fiscal exige un motivo de al menos 5 caracteres."); return; }
+    setAnulando(true);
+    setErrorAnular(""); setAvisoAnulacionFiscal("");
+    try {
+      const res = await fetch(`/api/empresas/${slug}/facturacion/facturas/${facturaId}/anulacion-fiscal`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ motivo: motivoAnular.trim() }) });
+      const data = await res.json().catch(() => ({}));
+      if (res.status === 202) { setAvisoAnulacionFiscal(String((data as { mensaje?: string }).mensaje ?? "Anulación fiscal pendiente de confirmación.")); return; }
+      if (!res.ok) { setErrorAnular(interpretarError(data, "No se pudo solicitar la anulación fiscal.")); return; }
+      setConfirmandoAnular(false); setRequiereAnulacionFiscal(false); setMotivoAnular("");
       await refrescarDetalle(facturaId);
     } finally {
       setAnulando(false);
@@ -616,8 +638,14 @@ export function FacturasPanel({ slug, puedeEditar, puedeEmitir, puedeAnular, pue
                                 <p className="font-semibold text-rose-600">Confirmar: {etiquetaAnular(detalle.factura.estadoAdmin).toLowerCase()}</p>
                                 <p>Si la factura no tiene pagos, cobros ni anticipos aplicados, los viajes quedarán libres para volver a facturarse y la factura anulada conservará su detalle.</p>
                                 <input type="text" maxLength={500} value={motivoAnular} onChange={(e) => setMotivoAnular(e.target.value)} placeholder="Motivo de la anulación (opcional, queda en la bitácora)" aria-label="Motivo de la anulación" className="w-full rounded border border-[var(--border)] bg-[var(--input)] p-1.5" />
-                                {errorAnular ? <p className="text-rose-500">{errorAnular}</p> : null}
+                                {errorAnular ? <p className="text-rose-500" data-testid="anular-error">{errorAnular}</p> : null}
+                                {avisoAnulacionFiscal ? <p className="text-amber-500" data-testid="anulacion-fiscal-pendiente">{avisoAnulacionFiscal}</p> : null}
                                 <div className="flex gap-2 pt-1">
+                                  {requiereAnulacionFiscal ? (
+                                    <button type="button" data-testid="anulacion-fiscal-solicitar" disabled={anulando} className="rounded bg-amber-600 px-2.5 py-1 font-medium text-white disabled:opacity-50" onClick={() => void solicitarAnulacionFiscal(f.id)}>
+                                      {anulando ? "Solicitando…" : "Solicitar anulación fiscal"}
+                                    </button>
+                                  ) : null}
                                   <button type="button" disabled={anulando} className="rounded bg-rose-600 px-2.5 py-1 font-medium text-white disabled:opacity-50" onClick={() => void anular(f.id)}>
                                     {anulando ? "Anulando…" : "Confirmar anulación"}
                                   </button>

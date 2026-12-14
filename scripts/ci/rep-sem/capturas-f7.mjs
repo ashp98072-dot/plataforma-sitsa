@@ -105,6 +105,30 @@ await pg.getByTestId("factura-tabla").waitFor({ timeout: 30000 });
 await pg.screenshot({ path: `${OUT}/06-historial-vinculos.png`, fullPage: true });
 await pg.close();
 
+// 6) Recorrido de Facturación desde la pantalla: Borrador → Emitida → Anulada (sin certificación: no hay partida; el flujo certificado se acredita en recorrido-contable-factura.db.test.ts)
+const fid2 = Number(sql("SELECT id FROM fact_facturas ORDER BY id DESC LIMIT 1"));
+const fz = await prep.newPage();
+async function abrirFila(estado) {
+  for (let i = 0; i < 3; i++) { await fz.goto(`${BASE}/e/${slug}/facturacion`, { waitUntil: "networkidle" }); if (await fz.locator("tbody tr", { hasText: estado }).first().isVisible().catch(() => false)) break; await new Promise((x) => setTimeout(x, 3000)); }
+  await fz.locator("tbody tr", { hasText: estado }).filter({ hasText: /2,480\.50/ }).first().getByRole("button", { name: "Ver detalle" }).click();
+}
+await abrirFila("Borrador");
+await fz.getByRole("button", { name: "Emitir factura" }).click();
+await fz.getByPlaceholder("Requerido").fill("A-0001");
+await fz.locator('input[type="date"]').last().fill("2026-12-14");
+await fz.screenshot({ path: `${OUT}/07-facturacion-confirmar-emision.png`, fullPage: true });
+await fz.getByRole("button", { name: "Confirmar emisión" }).click();
+marca("F11", await hasta(async () => sql(`SELECT estado_admin FROM fact_facturas WHERE id=${fid2}`) === "Emitida"), "desde la pantalla: Borrador → Emitida con número y fecha");
+marca("F12", sql("SELECT COUNT(*) FROM information_schema.tables WHERE table_schema=DATABASE() AND table_name='cont_eventos'") === "0" || sql("SELECT COUNT(*) FROM cont_eventos") === "0", "sin certificación ni marca de laboratorio la emisión no genera evento ni partida");
+await fz.screenshot({ path: `${OUT}/08-facturacion-emitida.png`, fullPage: true });
+await abrirFila("Emitida");
+await fz.getByRole("button", { name: /Anular factura/ }).first().click();
+await fz.getByLabel(/Motivo de la anula/).fill("Prueba del recorrido de Facturación");
+await fz.getByRole("button", { name: "Confirmar anulación" }).click();
+marca("F13", await hasta(async () => sql(`SELECT estado_admin FROM fact_facturas WHERE id=${fid2}`) === "Anulada") && sql(`SELECT COUNT(*) FROM rep_linea_facturas WHERE factura_id=${fid2} AND vigente=1`) === "0", "desde la pantalla: Emitida → Anulada, el reporte queda libre (vínculos cerrados)");
+await fz.screenshot({ path: `${OUT}/09-facturacion-anulada.png`, fullPage: true });
+await fz.close();
+
 // (El bloqueo por IVA sin definir se acredita en desde-reporte.db.test.ts y http-factura.test.ts: el tratamiento de IVA forma parte de la huella aprobada y no puede cambiarse después de aprobar.)
 
 for (const c of [prep, lector]) await c.close();

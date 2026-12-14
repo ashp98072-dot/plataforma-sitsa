@@ -17,7 +17,7 @@ vi.mock("@/lib/db", async () => {
 vi.mock("@/lib/clientes/schema", () => ({ asegurarSchemaClientes: async () => {} }));
 vi.mock("@/lib/clientes/repository", () => ({ asegurarVinculosTmsClientes: async () => {} }));
 import { crearFactura, emitirFactura, anularFactura } from "./facturas";
-import { solicitarAnulacionFactura, completarAnulacionConfirmada } from "./anulacion-certificada";
+import { solicitarAnulacionFactura, completarAnulacionConfirmada } from "./anulacion-fiscal-solicitada";
 import { instalarDependenciasFiscales } from "./fixture-fiscal-db";
 import { contabilizarFacturaTx, reversarFacturaTx } from "./contabilizacion";
 import { crearServicioFel } from "@/lib/fel/servicio";
