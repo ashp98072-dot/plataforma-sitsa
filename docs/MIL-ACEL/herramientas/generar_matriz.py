@@ -22,11 +22,17 @@ ESTADOS = {  # (implementación, integración)
     4: ("Completa", "Bloqueada"), 5: ("No (diseño o laboratorio)", "No"), 6: ("No", "No"),
     7: ("No", "No"), 8: ("Sin definir", "Sin definir"), 9: ("No aplica", "No aplica"), 10: ("Desconocida", "Desconocida"),
 }
+# Criterio ÚNICO y mecánico (no opinión): la verificación técnica sale de la clase de la fila; NINGUNA fila tiene aprobación de negocio registrada
+# (A+B1 sigue NO APROBADO y Contabilidad no ha ratificado reglas, formatos ni políticas). Aprobación de negocio solo cambia con evidencia firmada.
+VERIF_TEC = {1: "Sí (código + pruebas)", 2: "Parcial (laboratorio/CI)", 3: "Parcial (laboratorio/CI)", 4: "Sí (bloqueada)", 5: "No (solo diseño o laboratorio sin operación)",
+             6: "No", 7: "No", 8: "No", 9: "No aplica", 10: "No verificable"}
+APROB_NEG = {1: "Sin aprobación registrada", 2: "Sin aprobación registrada", 3: "Sin aprobación registrada", 4: "Sin aprobación registrada", 5: "Sin aprobación registrada",
+             6: "Sin aprobación registrada", 7: "Pendiente de definición", 8: "Pendiente de definición", 9: "No aplica", 10: "Sin evidencia"}
 CAMPOS = ["ID", "Módulo", "Funcionalidad", "Descripción del proceso", "Evidencia en Milenium", "En NOVALVION",
           "Archivos de implementación", "Tablas", "Rutas API", "Interfaz", "Pruebas existentes", "Dependencias",
           "Estado de implementación", "Estado de integración", "Validación de negocio", "Riesgos", "Trabajo pendiente",
           "Prioridad", "Responsable recomendado", "Esfuerzo estimado (días-persona)", "Criterio verificable de finalización",
-          "Clase", "Clasificación"]
+          "Clase", "Clasificación", "Verificación técnica", "Aprobación de negocio"]
 
 FILAS = []
 
@@ -444,6 +450,31 @@ for _f in FILAS:
     u = ACTUALIZACIONES.get(_f["id"])
     if u: _f.update(u)
 
+# ── MIL-ACEL-04 (2026-12-14): motor contable, cont_eventos generalizada, recorrido Tesorería → asiento → Mayor → balance ──
+_M="src/lib/contabilidad/motor.ts;src/lib/contabilidad/eventos.ts;src/lib/contabilidad/evento-snapshot.ts"
+_T="src/lib/tesoreria/contabilizacion.ts"
+ACTUALIZACIONES.update({
+  "B04": dict(clase=3, esf=8, pend="Motor implementado en laboratorio (reglas versionadas, roles, período, moneda, idempotencia) con un recorrido completo: Tesorería. Faltan reglas APROBADAS por Contabilidad y los escritores de ventas, cobros, compras y planilla (Codex; contratos MIL-ACEL-04-02); migración real con autorización",
+              arch=_M+";sql/lab-2026-12-motor-contable-migrate.sql", tablas="cont_eventos;cont_reglas;cont_regla_lineas;cont_cuentas_rol_motor", pruebas="motor.db.test.ts;tesoreria-motor.db.test.ts"),
+  "B15": dict(clase=3, esf=2, pend="Contra-asiento vinculado, exacto, uno por evento, sin tocar el original (laboratorio, 11.8.9 en CI) y usado por anulación de cheque/desembolso y deshacer conciliación. Falta política de fecha de reverso aprobada y los demás módulos",
+              arch=_M, pruebas="motor.db.test.ts;tesoreria-motor.db.test.ts"),
+  "B20": dict(clase=3, esf=2, pend="Cada evento guarda origen tipado (tipo+id), regla/versión y snapshot con huella; la revisión de origen de asientos existente se mantiene. Falta enlazar los escritores de Codex",
+              arch=_M, tablas="cont_eventos", pruebas="motor.db.test.ts"),
+  "H03": dict(pend="Implementada en laboratorio (T2) con segregación y segunda firma por umbral (política provisional) y voucher; la autorización NO genera asiento (decisión explícita). Falta migración real y reglas aprobadas"),
+  "H04": dict(pend="Emisión en laboratorio: con política de contabilización la emisión del cheque genera su asiento en la misma transacción (regla inexistente o período cerrado deshacen todo). Formato SINTÉTICO sin validez bancaria; falta el formato real del banco"),
+  "C12": dict(pend="Ninguna factura CxP genera asiento. Contrato publicado para Codex (MIL-ACEL-04-02: CXP_OBLIGACION, una sola transacción del escritor); falta regla aprobada y escritor"),
+  "D17": dict(pend="Propuesta de partida lista; no se registra. Contrato publicado para Codex (MIL-ACEL-04-02); la integración de escritores espera la acreditación conjunta"),
+})
+CAMBIOS += [
+  ("2026-12-14", "B04,B15,B20", "MIL-ACEL-04: cont_eventos generalizada (ALTER controlado, solo laboratorio, con precheck/postcheck/rollback), motor contable y 10 pruebas DB (11.8.9 en CI); traspaso formal documentado"),
+  ("2026-12-14", "B04,B15,B20,H03,H04", "MIL-ACEL-04: recorrido Tesorería (emisión → liquidación bancaria → reversos) → asiento → Mayor → balance de comprobación, 10 pruebas DB: éxito, reintento, concurrencia, regla inexistente, período cerrado, rollback, reverso, aislamiento"),
+  ("2026-12-14", "C12,D17", "MIL-ACEL-04: contratos de contabilización para Codex (MIL-ACEL-04-02) y composición aislada con be2e9c9a (sin fallas nuevas, 1 conflicto resuelto en laboratorio)"),
+  ("2026-12-14", "Resumen", "Corregido el resumen de esfuerzo: P0 suma de filas 410.5 = abierto 394.5 + mantenimiento (clases 1 y 9) 16; se agregan columnas Verificación técnica y Aprobación de negocio con criterio único"),
+]
+for _f in FILAS:
+    u = ACTUALIZACIONES.get(_f["id"])
+    if u: _f.update(u)
+
 # ───────────── fin de filas ─────────────
 
 def _verificar_rutas():
@@ -480,7 +511,7 @@ def main():
               8: "Sin definir", 9: "No aplica", 10: "Sin evidencia"}[f["clase"]]
         filas.append([f["id"], f["mod"], f["nombre"], f["desc"], f["mil"], en, f["arch"], f["tablas"], f["api"], f["ui"], f["pruebas"],
                       f["deps"], impl, integ, f["neg"], f["riesgo"], f["pend"], f["prio"], f["resp"], f["esf"], f["crit"],
-                      f["clase"], CLASES[f["clase"]]])
+                      f["clase"], CLASES[f["clase"]], VERIF_TEC[f["clase"]], APROB_NEG[f["clase"]]])
     with open(os.path.join(SALIDA, "MIL-ACEL-01-02-MATRIZ-COBERTURA.csv"), "w", newline="", encoding="utf-8-sig") as fh:
         w = csv.writer(fh); w.writerow(CAMPOS); w.writerows(filas)
     # resumen
@@ -494,7 +525,15 @@ def main():
     abiertas = [f for f in FILAS if f["clase"] != 1 and f["clase"] != 9]
     esf_abierto = defaultdict(float)
     for f in abiertas: esf_abierto[f["prio"]] += f["esf"]
+    esf_filas = defaultdict(float); esf_mant = defaultdict(float)
+    for f in FILAS:
+        esf_filas[f["prio"]] += f["esf"]
+        if f["clase"] in (1, 9): esf_mant[f["prio"]] += f["esf"]
+    for pr in esf_filas:   # control: suma directa de filas = abierto + mantenimiento (clases 1 y 9); si no cuadra, el generador falla
+        assert abs(esf_filas[pr] - (esf_abierto[pr] + esf_mant[pr])) < 1e-9, pr
     resumen = {
+        "criterio_esfuerzo": "esfuerzo_por_prioridad_filas = suma directa de TODAS las filas; esfuerzo_por_prioridad_abierto = filas con clase distinta de 1 y 9; esfuerzo_mantenimiento = filas clase 1 y 9 (mantener/verificar). filas = abierto + mantenimiento.",
+        "esfuerzo_por_prioridad_filas": dict(esf_filas), "esfuerzo_mantenimiento_por_prioridad": dict(esf_mant),
         "total": len(FILAS), "por_clase": {str(k): por_clase.get(k, 0) for k in CLASES}, "por_prioridad": dict(por_prio),
         "esfuerzo_por_prioridad_abierto": dict(esf_abierto), "esfuerzo_total_abierto": sum(esf_abierto.values()),
         "esfuerzo_por_responsable": dict(esf_resp), "esfuerzo_por_modulo": dict(esf_mod),
@@ -513,7 +552,7 @@ def main():
         for c in ws[1]:
             c.font = Font(bold=True, color="FFFFFF"); c.fill = PatternFill("solid", fgColor="1F3864"); c.alignment = Alignment(wrap_text=True, vertical="top")
         ws.freeze_panes = "D2"; ws.auto_filter.ref = ws.dimensions
-        for col, ancho in zip("ABCDEFGHIJKLMNOPQRSTUVW", [7, 22, 40, 36, 38, 14, 40, 26, 26, 22, 30, 20, 16, 16, 28, 28, 46, 9, 18, 10, 38, 6, 30]):
+        for col, ancho in zip("ABCDEFGHIJKLMNOPQRSTUVWXY", [7, 22, 40, 36, 38, 14, 40, 26, 26, 22, 30, 20, 16, 16, 28, 28, 46, 9, 18, 10, 38, 6, 30, 26, 26]):
             ws.column_dimensions[col].width = ancho
         ws3 = wb.create_sheet("Cambios")
         ws3.append(["Fecha", "Filas", "Evidencia del avance"])
@@ -521,8 +560,9 @@ def main():
         ws2 = wb.create_sheet("Resumen")
         ws2.append(["Clase", "Clasificación", "Cantidad"])
         for k, v in CLASES.items(): ws2.append([k, v, por_clase.get(k, 0)])
-        ws2.append([]); ws2.append(["Prioridad", "Funcionalidades", "Esfuerzo abierto (días-persona)"])
-        for p in ("P0", "P1", "P2", "P3"): ws2.append([p, por_prio.get(p, 0), esf_abierto.get(p, 0)])
+        ws2.append([]); ws2.append(["Prioridad", "Funcionalidades", "Esfuerzo suma de filas (d-p)", "Esfuerzo abierto (clases 2-8 y 10)", "Mantenimiento (clases 1 y 9)"])
+        for p in ("P0", "P1", "P2", "P3"): ws2.append([p, por_prio.get(p, 0), esf_filas.get(p, 0), esf_abierto.get(p, 0), esf_mant.get(p, 0)])
+        ws2.append(["Nota: suma de filas = abierto + mantenimiento. «Verificación técnica» y «Aprobación de negocio» son columnas separadas: ninguna fila tiene aprobación de negocio registrada."])
         wb.save(os.path.join(SALIDA, "MIL-ACEL-01-02-MATRIZ-COBERTURA.xlsx"))
     except ImportError:
         print("openpyxl no disponible: solo CSV")

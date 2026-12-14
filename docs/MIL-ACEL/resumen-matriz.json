@@ -1,12 +1,25 @@
 {
+  "criterio_esfuerzo": "esfuerzo_por_prioridad_filas = suma directa de TODAS las filas; esfuerzo_por_prioridad_abierto = filas con clase distinta de 1 y 9; esfuerzo_mantenimiento = filas clase 1 y 9 (mantener/verificar). filas = abierto + mantenimiento.",
+  "esfuerzo_por_prioridad_filas": {
+    "P0": 402.5,
+    "P1": 198.0,
+    "P3": 22.0,
+    "P2": 119.0
+  },
+  "esfuerzo_mantenimiento_por_prioridad": {
+    "P0": 16.0,
+    "P1": 4.0,
+    "P2": 0.0,
+    "P3": 0.0
+  },
   "total": 196,
   "por_clase": {
     "1": 24,
-    "2": 46,
-    "3": 14,
+    "2": 45,
+    "3": 16,
     "4": 4,
     "5": 24,
-    "6": 35,
+    "6": 34,
     "7": 8,
     "8": 19,
     "9": 1,
@@ -19,22 +32,22 @@
     "P2": 22
   },
   "esfuerzo_por_prioridad_abierto": {
-    "P0": 394.5,
+    "P0": 386.5,
     "P1": 194.0,
     "P3": 22.0,
     "P2": 119.0
   },
-  "esfuerzo_total_abierto": 729.5,
+  "esfuerzo_total_abierto": 721.5,
   "esfuerzo_por_responsable": {
     "Contabilidad": 185.0,
-    "Claude": 301.0,
-    "Codex": 188.5,
+    "Claude": 299.0,
+    "Codex": 182.5,
     "Administración/Negocio": 64.0,
     "TI/Hostinger": 11.0
   },
   "esfuerzo_por_modulo": {
     "A Configuración": 42.0,
-    "B Contabilidad general": 79.0,
+    "B Contabilidad general": 71.0,
     "C Compras": 50.0,
     "D Facturación y ventas": 114.0,
     "E Cuentas por cobrar": 40.0,
@@ -57,10 +70,10 @@
     "P0": {
       "1": 17,
       "5": 18,
-      "2": 33,
+      "2": 32,
       "8": 7,
-      "6": 17,
-      "3": 12,
+      "6": 16,
+      "3": 14,
       "4": 3,
       "10": 2,
       "7": 3
