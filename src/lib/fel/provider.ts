@@ -35,15 +35,22 @@ export type SolicitudAnular = { contexto: ContextoProveedor; referenciaEmisor: s
 
 type Detalle = { codigo?: string; mensaje?: string };
 
+/**
+ * Representaciones del documento CERTIFICADO que el certificador entrega junto con la identidad fiscal (FEL-3a). NEUTRAL: no asume el
+ * formato de ningún certificador; el servicio solo exige que el XML sea texto con apertura de etiqueta y que el PDF empiece por «%PDF-».
+ * Opcional: un certificador que no las devuelva en la respuesta deberá consultarse aparte (ver recuperación de artefactos).
+ */
+export type ArtefactosProveedor = { xml?: string; pdf?: Uint8Array };
+
 export type ResultadoCertificar =
-  | ({ tipo: "CERTIFICADO" } & IdentidadFiscal)
+  | ({ tipo: "CERTIFICADO"; artefactos?: ArtefactosProveedor } & IdentidadFiscal)
   | ({ tipo: "RECHAZADO" } & Detalle)
   | ({ tipo: "PENDIENTE" } & Detalle)
   | ({ tipo: "INCIERTO" } & Detalle)
   | ({ tipo: "ERROR_CONFIG" } & Detalle);
 
 export type ResultadoConsulta =
-  | ({ tipo: "CERTIFICADO" } & IdentidadFiscal)
+  | ({ tipo: "CERTIFICADO"; artefactos?: ArtefactosProveedor } & IdentidadFiscal)
   | ({ tipo: "RECHAZADO" } & Detalle)
   | ({ tipo: "PENDIENTE" } & Detalle)
   | ({ tipo: "NO_ENCONTRADO" } & Detalle)

@@ -79,7 +79,8 @@ export type CodigoErrorFel =
   | "NO_ENCONTRADO"
   | "ESTADO_NO_PERMITE"
   | "ORIGEN_INVALIDO"
-  | "SOLICITUD_INVALIDA";
+  | "SOLICITUD_INVALIDA"
+  | "INTEGRIDAD_ARTEFACTO";
 
 /** Error de dominio FEL seguro de mostrar (sin secretos ni detalles internos). */
 export class ErrorFel extends ErrorDominioFormulario {

@@ -5,6 +5,7 @@ import { registrarAuditoriaTx } from "@/lib/auditoria";
 import { CLAVE_ENVIO_REGEX } from "@/lib/idempotencia/clave-envio";
 import { ErrorConfigFel, descifrarSecretoFel } from "./credenciales";
 import { estadoIntentoDe, estadoTrasResultado, type OrigenResultado, type ResultadoProveedorEstado } from "./estados";
+import { artefactosDeProveedor, certificadosSinXml, guardarArtefactosTx } from "./artefactos";
 import { huellaDe } from "./huella";
 import { construirDtoCorrectivo, construirDtoFactura, type FacturaParaFel, type ImportesCorrectivo } from "./mapper";
 import type {
@@ -441,8 +442,31 @@ export function crearServicioFel(opciones: OpcionesServicioFel) {
         await cambiarEstado(c, actor.empresaId, doc, destino, { codigo: detalle.codigo ?? null, mensaje: detalle.mensaje ?? null });
       }
       const final = (await cargarDoc(c, actor.empresaId, plan.documentoId, false))!;
+      if (resultado.tipo === "CERTIFICADO") await conservarArtefactos(c, actor, final, resultado);
       return { resultado: "DOCUMENTO", documento: resumen(final), idempotente: plan.idempotente, enProceso: false };
     });
+  }
+
+  /**
+   * FEL-3a: guarda el XML/PDF que el proveedor entregó junto con una certificación CONFIRMADA, en la MISMA transacción que el cambio de estado.
+   * Nunca deshace la certificación: si los artefactos son inválidos, discrepan de lo ya guardado o la identidad no coincide, se AUDITA
+   * (fel_artefacto_*) y el documento queda detectable con certificadosSinXml() para recuperarlo por consulta.
+   */
+  async function conservarArtefactos(c: PoolConnection, actor: ActorFel, doc: FilaDoc, resultado: ResultadoCertificar | ResultadoConsulta): Promise<void> {
+    if (resultado.tipo !== "CERTIFICADO") return;
+    const entradas = artefactosDeProveedor(resultado.artefactos);
+    if (!entradas.length) return;
+    if (doc.estado !== "CERTIFICADO" || doc.autorizacion !== resultado.autorizacion) {
+      await auditar(c, actor, "fel_artefacto_identidad_discrepante", { documentoId: doc.id, estado: doc.estado });
+      return;
+    }
+    try {
+      const r = await guardarArtefactosTx(c, actor.empresaId, Number(doc.id), entradas, doc.proveedor === "MOCK" ? "MOCK" : "PROVEEDOR");
+      if (r.guardados) await auditar(c, actor, "fel_artefactos_guardados", { documentoId: doc.id, guardados: r.guardados, repetidos: r.repetidos });
+    } catch (e) {
+      if (!(e instanceof ErrorFel)) throw e;
+      await auditar(c, actor, "fel_artefacto_rechazado", { documentoId: doc.id, codigo: e.codigoFel });
+    }
   }
 
   async function ejecutar(actor: ActorFel, plan: Plan): Promise<ResultadoFel> {
@@ -655,12 +679,16 @@ export function crearServicioFel(opciones: OpcionesServicioFel) {
     return ejecutarPlan(actor, (c) => prepararFactura(c, actor, entrada.facturaId, entrada.claveSolicitud, huella, null));
   }
 
-  /** Consulta al proveedor un documento incierto/pendiente/no encontrado (nunca reenvía por sí misma). */
+  const tieneXml = async (c: PoolConnection, empresaId: number, documentoId: number) =>
+    ((await c.query<RowDataPacket[]>("SELECT 1 FROM fel_artefactos WHERE empresa_id=? AND documento_id=? AND tipo='XML' LIMIT 1", [empresaId, documentoId]))[0]).length > 0;
+
+  /** Consulta al proveedor un documento incierto/pendiente/no encontrado, o recupera los artefactos de uno CERTIFICADO que no los conserva (nunca reenvía por sí misma). */
   async function reconciliarDocumento(actor: ActorFel, documentoId: number): Promise<ResultadoFel> {
     return ejecutarPlan(actor, async (c) => {
       const doc = await cargarDoc(c, actor.empresaId, documentoId);
       if (!doc) throw new ErrorFel("NO_ENCONTRADO", "Documento FEL no encontrado.", 404);
-      if (doc.estado === "CERTIFICADO" || doc.estado === "ANULADO" || doc.estado === "RECHAZADO") return devolver(doc, true);
+      const certificadoSinXml = doc.estado === "CERTIFICADO" && !(await tieneXml(c, actor.empresaId, Number(doc.id)));
+      if ((doc.estado === "CERTIFICADO" && !certificadoSinXml) || doc.estado === "ANULADO" || doc.estado === "RECHAZADO") return devolver(doc, true);
       if (doc.estado === "PENDIENTE") {
         const abierto = await intentoAbierto(c, actor.empresaId, Number(doc.id));
         if (abierto && !abierto.vencido) return devolver(doc, true, true);
@@ -818,9 +846,51 @@ export function crearServicioFel(opciones: OpcionesServicioFel) {
     });
   }
 
-  return { solicitarCertificacion, reconciliarDocumento, reintentarDocumento, anularDocumento, solicitarDocumentoCorrectivo, solicitarRefacturacion };
+  /**
+   * FEL-3b — Reconciliación por lote (para una tarea programada o un botón de «Reconciliar»): CONSULTA, jamás reenvía.
+   * Candidatos: documentos PENDIENTE o INCIERTO (cualquier edad: reconciliarDocumento respeta la ventana de un envío aún en vuelo) y CERTIFICADOS
+   * sin XML conservado. Un fallo en un documento no detiene a los demás. Las anulaciones con resultado desconocido no se resuelven aquí: se cuentan
+   * para revisión (el contrato neutral no define una consulta de anulación).
+   */
+  async function reconciliarPendientes(actor: ActorFel, opc: { limite?: number } = {}): Promise<ResumenReconciliacion> {
+    const limite = Math.min(Math.max(1, opc.limite ?? 50), 200);
+    const [cand] = await getPool().query<RowDataPacket[]>(
+      `SELECT id FROM fel_documentos WHERE empresa_id = ? AND estado IN ('PENDIENTE','INCIERTO') ORDER BY id LIMIT ?`, [actor.empresaId, limite]);
+    const ids = cand.map(r => Number(r.id));
+    const sinXml = (await certificadosSinXml(actor.empresaId, limite)).filter(id => !ids.includes(id));
+    const resumen: ResumenReconciliacion = { revisados: 0, certificados: 0, rechazados: 0, siguenPendientes: 0, siguenInciertos: 0, noEncontrados: 0, artefactosRecuperados: 0, enProceso: 0, errores: 0, anulacionesInciertas: 0 };
+    for (const id of [...ids, ...sinXml]) {
+      resumen.revisados++;
+      const antes = sinXml.includes(id);
+      try {
+        const r = await reconciliarDocumento(actor, id);
+        if (r.resultado !== "DOCUMENTO") { resumen.errores++; continue; }
+        if (r.enProceso) { resumen.enProceso++; continue; }
+        switch (r.documento.estado) {
+          case "CERTIFICADO": if (antes) resumen.artefactosRecuperados += (await tieneXmlPool(actor.empresaId, id)) ? 1 : 0; else resumen.certificados++; break;
+          case "RECHAZADO": resumen.rechazados++; break;
+          case "PENDIENTE": resumen.siguenPendientes++; break;
+          case "INCIERTO": resumen.siguenInciertos++; break;
+          case "NO_ENCONTRADO": resumen.noEncontrados++; break;
+          default: break;
+        }
+      } catch { resumen.errores++; }
+    }
+    const [anul] = await getPool().query<RowDataPacket[]>(
+      `SELECT COUNT(DISTINCT documento_id) AS n FROM fel_intentos WHERE empresa_id = ? AND tipo = 'ANULAR' AND estado IN ('ENVIANDO','INCIERTO','ERROR_CONFIG')`, [actor.empresaId]);
+    resumen.anulacionesInciertas = Number(anul[0].n);
+    return resumen;
+  }
+  const tieneXmlPool = async (empresaId: number, documentoId: number) =>
+    ((await getPool().query<RowDataPacket[]>("SELECT 1 FROM fel_artefactos WHERE empresa_id=? AND documento_id=? AND tipo='XML' LIMIT 1", [empresaId, documentoId]))[0]).length > 0;
+
+  return { solicitarCertificacion, reconciliarDocumento, reconciliarPendientes, reintentarDocumento, anularDocumento, solicitarDocumentoCorrectivo, solicitarRefacturacion };
 }
 
+export type ResumenReconciliacion = {
+  revisados: number; certificados: number; rechazados: number; siguenPendientes: number; siguenInciertos: number; noEncontrados: number;
+  artefactosRecuperados: number; enProceso: number; errores: number; anulacionesInciertas: number;
+};
 export type ServicioFel = ReturnType<typeof crearServicioFel>;
 
 // ───────────────────────────── lecturas (para PR C y para la futura UI; sin escritura) ─────────────────────────────

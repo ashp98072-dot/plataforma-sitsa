@@ -41,6 +41,10 @@ export type OpcionesMockFel = {
   /** Si false, un reenvío de una referencia ya certificada crea OTRA certificación (peor caso: lo que NO se debe permitir). */
   remotoIdempotente?: boolean;
   ahora?: () => Date;
+  /** FEL-3a: si true, un CERTIFICADO trae XML y PDF SINTÉTICOS (marcados MOCK, sin validez fiscal). Por omisión false. */
+  conArtefactos?: boolean;
+  /** FEL-3a: si true, `certificar` devuelve la identidad SIN artefactos (los entrega solo `consultar`): simula un certificador que no los incluye en la respuesta. */
+  artefactosSoloEnConsulta?: boolean;
 };
 
 function resolver<T>(v: Programable<T>, referencia: string, llamada: number): T {
@@ -61,6 +65,8 @@ export class MockFelProvider implements FelProvider {
   private anularEsc: Programable<EscenarioAnular>;
   private readonly remotoIdempotente: boolean;
   private readonly ahora: () => Date;
+  private readonly conArtefactos: boolean;
+  private readonly soloEnConsulta: boolean;
   private secuencia = 0;
 
   constructor(opciones: OpcionesMockFel = {}) {
@@ -69,6 +75,15 @@ export class MockFelProvider implements FelProvider {
     this.anularEsc = opciones.anular ?? "ANULA";
     this.remotoIdempotente = opciones.remotoIdempotente ?? true;
     this.ahora = opciones.ahora ?? (() => new Date("2026-10-13T12:00:00.000Z"));
+    this.conArtefactos = opciones.conArtefactos ?? false;
+    this.soloEnConsulta = opciones.artefactosSoloEnConsulta ?? false;
+  }
+
+  /** XML y PDF sintéticos y deterministas (mismo documento → mismos bytes). NO son un DTE de la SAT. */
+  artefactos(referencia: string, identidad: IdentidadFiscal) {
+    const xml = `<?xml version="1.0" encoding="UTF-8"?><MOCK-DTE sinValidezFiscal="true" referencia="${referencia}" autorizacion="${identidad.autorizacion}" serie="${identidad.serie}" numero="${identidad.numero}"/>`;
+    const pdf = new TextEncoder().encode(`%PDF-1.4\n% MOCK — DOCUMENTO NO FISCAL\n1 0 obj<</Type/Catalog>>endobj\ntrailer<</Root 1 0 R>>\n%%EOF\n% ${referencia} ${identidad.autorizacion}\n`);
+    return { xml, pdf };
   }
 
   /** Cambia el escenario de las siguientes llamadas. */
@@ -109,7 +124,7 @@ export class MockFelProvider implements FelProvider {
     switch (escenario) {
       case "CERTIFICA": {
         const r = this.registrar(s.referenciaEmisor, "CERTIFICADO");
-        return { tipo: "CERTIFICADO", ...r.identidad };
+        return { tipo: "CERTIFICADO", ...r.identidad, ...(this.conArtefactos && !this.soloEnConsulta ? { artefactos: this.artefactos(s.referenciaEmisor, r.identidad) } : {}) };
       }
       case "RECHAZA":
         return { tipo: "RECHAZADO", codigo: "MOCK_RECHAZO", mensaje: "Documento rechazado por el proveedor simulado." };
@@ -137,7 +152,7 @@ export class MockFelProvider implements FelProvider {
     const r = this.remoto.get(s.referenciaEmisor);
     if (!r) return { tipo: "NO_ENCONTRADO", codigo: "MOCK_NO_EXISTE", mensaje: "El proveedor simulado no tiene ese documento." };
     if (r.estado === "PENDIENTE") return { tipo: "PENDIENTE", codigo: "MOCK_EN_PROCESO", mensaje: "Documento en proceso (simulado)." };
-    return { tipo: "CERTIFICADO", ...r.identidad };
+    return { tipo: "CERTIFICADO", ...r.identidad, ...(this.conArtefactos ? { artefactos: this.artefactos(s.referenciaEmisor, r.identidad) } : {}) };
   }
 
   async anular(s: SolicitudAnular): Promise<ResultadoAnulacion> {
