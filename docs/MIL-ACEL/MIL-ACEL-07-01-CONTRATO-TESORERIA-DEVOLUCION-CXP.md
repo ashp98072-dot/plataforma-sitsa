@@ -33,3 +33,19 @@ Puntos que el escritor de CxP debe respetar al conectarse (hoy `transaccion()` t
 - Reglas y cuentas definitivas (hoy sintéticas) — decisión de Contabilidad.
 - Conexión efectiva en `anticipos-lab.ts` (escritor de Codex): requiere cambio de su lado.
 - Contabilización de devoluciones en USD requiere decisión sobre moneda/tipo de cambio.
+
+## MIL-ACEL-08 §4 — Guía de integración para el escritor de CxP (Codex)
+Pruebas ejecutables del contrato: `src/lib/tesoreria/ingresos-devolucion.db.test.ts` (bloque «integración con un escritor de devoluciones»), con un escritor SINTÉTICO que replica la forma esperada. El escritor real conserva su responsabilidad y **no fue modificado**.
+
+Devolución (dentro de SU transacción):
+1. `bloquearAmbito(conn, empresa, {entidadId, usuarioId, admin:false}, true)` — empresa → entidad **antes** de usuario/permisos/autorización fiscal (hoy `transaccion()` toma solo `cont_entidades`; debe tomar `empresas` antes).
+2. Permisos CxP, autorización fiscal, **anticipo FOR UPDATE**, devolución.
+3. `registrarIngresoDevolucionTx(conn, {empresaId, entidadId}, {id: actor}, {origenTipo:'CXP_DEVOLUCION_ANTICIPO', origenId: <id de cxp_anticipo_devolucion_lab>, cuentaBancariaId, fecha, moneda, monto:'NNN.NN', referencia})`.
+4. Descontar la disponibilidad **solo si `reutilizado === false`** y después de que la llamada regresó sin error. Cualquier excepción ⇒ rollback de TODO.
+
+Reversión:
+1. Mismos bloqueos; leer devolución y anticipo FOR UPDATE.
+2. `reversarIngresoDevolucionTx(conn, ambito, actor, {origenTipo, origenId, motivo})`.
+3. Restaurar disponibilidad y marcar la devolución revertida **solo si `reutilizado === false`** y sin excepción. Si el ingreso está conciliado, el período cerrado o falta la regla, la llamada lanza y la disponibilidad NO se restaura.
+
+Códigos relevantes: `INGRESO_DISTINTO` (409), `INGRESO_REVERTIDO` (409), `INGRESO_CONCILIADO` (409), `CUENTA_NO_DISPONIBLE` (404), `MONEDA_DISTINTA` (409), `CONTAB_*` (409). Pruebas: un solo evento/asiento con 5 reintentos concurrentes, sin deadlock con devolver/devolver y devolver/revertir.

@@ -6,6 +6,7 @@ import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 const state = vi.hoisted(() => ({ pool: null as Pool | null }));
 vi.mock("@/lib/db", () => ({ getPool: () => state.pool, query: async (s: string, p: never[] = []) => (await state.pool!.query(s, p))[0], execute: async (s: string, p: never[] = []) => (await state.pool!.execute(s, p))[0] }));
 import { crearCuentaBancaria } from "./cuentas";
+import { bloquearAmbito } from "@/lib/contabilidad/ambito";
 import { guardarPolitica } from "./politica";
 import { TIPO_INGRESO_DEVOLUCION, REGLA_INGRESO_SINTETICA } from "./contabilizacion";
 import { registrarIngresoDevolucionTx, reversarIngresoDevolucionTx, ORIGEN_DEVOLUCION_CXP } from "./ingresos-devolucion";
@@ -158,5 +159,74 @@ describe.skipIf(!habilitado)("Tesorería: ingreso por devolución de anticipo Cx
     await rechaza(tx(c => registrarIngresoDevolucionTx(c, A, U, E(1))), /INGRESO_REVERTIDO/);
     const b = await q("SELECT COALESCE(SUM(d.debe),0) d, COALESCE(SUM(d.haber),0) h FROM cont_asiento_detalle d");
     expect(Number(b[0].d)).toBe(Number(b[0].h));
+  });
+
+  /**
+   * Escritor SINTÉTICO con la forma del contrato MIL-CONT-07A (el escritor real de CxP es de Codex y no se toca aquí): empresa → entidad → anticipo → devolución → Tesorería (cuenta → ingreso → motor).
+   * Demuestra atomicidad y orden de bloqueos: la disponibilidad del anticipo cambia SOLO si el ingreso y el asiento (o su reverso) se confirmaron en la misma transacción.
+   */
+  describe("integración con un escritor de devoluciones (contrato de atomicidad y orden de bloqueos)", () => {
+    const disp = async (id: number) => Number((await q("SELECT disponible d FROM sint_anticipo WHERE id=?", [id]))[0].d);
+    const devolver = (anticipo: number, dev: number, monto = "100.00", fecha = "2026-12-10") => tx(async c => {
+      await bloquearAmbito(c, 1, CA, true);                                                                    // empresa → entidad (primero, como exige el contrato)
+      const [a] = await c.query<RowDataPacket[]>("SELECT disponible FROM sint_anticipo WHERE id=? FOR UPDATE", [anticipo]);   // anticipo
+      if (Number(a[0].disponible) < Number(monto)) throw new Error("SIN_DISPONIBLE");
+      await c.query("INSERT IGNORE INTO sint_devolucion (id, anticipo_id, monto, estado) VALUES (?,?,?, 'ACTIVA')", [dev, anticipo, monto]);   // devolución
+      const ing = await registrarIngresoDevolucionTx(c, A, U, E(dev, { monto, fecha }));                      // Tesorería: cuenta → ingreso → motor
+      if (!ing.reutilizado) await c.query("UPDATE sint_anticipo SET disponible = disponible - ? WHERE id=?", [monto, anticipo]);
+      return ing;
+    });
+    const revertir = (anticipo: number, dev: number, motivo = "Devolución revertida") => tx(async c => {
+      await bloquearAmbito(c, 1, CA, true);
+      const [d] = await c.query<RowDataPacket[]>("SELECT monto, estado FROM sint_devolucion WHERE id=? FOR UPDATE", [dev]);
+      await c.query("SELECT disponible FROM sint_anticipo WHERE id=? FOR UPDATE", [anticipo]);
+      const r = await reversarIngresoDevolucionTx(c, A, U, { origenTipo: ORIGEN_DEVOLUCION_CXP, origenId: dev, motivo });
+      if (!r.reutilizado) { await c.query("UPDATE sint_anticipo SET disponible = disponible + ? WHERE id=?", [d[0].monto, anticipo]); await c.query("UPDATE sint_devolucion SET estado='REVERTIDA' WHERE id=?", [dev]); }
+      return r;
+    });
+    beforeAll(async () => {
+      await state.pool!.query("CREATE TABLE sint_anticipo (id INT PRIMARY KEY, disponible DECIMAL(14,2) NOT NULL) ENGINE=InnoDB; CREATE TABLE sint_devolucion (id INT PRIMARY KEY, anticipo_id INT NOT NULL, monto DECIMAL(14,2) NOT NULL, estado VARCHAR(10) NOT NULL) ENGINE=InnoDB; INSERT INTO sint_anticipo VALUES (1,1000.00),(2,1000.00),(3,1000.00)");
+    });
+
+    it("devolver: disponibilidad, devolución, ingreso, evento y asiento cambian juntos; el reintento no descuenta ni contabiliza dos veces", async () => {
+      const ev0 = await conteo("cont_eventos"), as0 = await conteo("cont_asientos");
+      await devolver(1, 101);
+      expect(await disp(1)).toBe(900); expect(await conteo("cont_eventos")).toBe(ev0 + 1); expect(await conteo("cont_asientos")).toBe(as0 + 1);
+      await devolver(1, 101);
+      expect(await disp(1)).toBe(900); expect(await conteo("cont_eventos")).toBe(ev0 + 1); expect(await conteo("tes_ingresos_lab", "origen_id=101")).toBe(1);
+    });
+
+    it("si falla el ingreso o el asiento (período cerrado), NO se descuenta la disponibilidad ni queda devolución", async () => {
+      const antes = { d: await disp(2), dev: await conteo("sint_devolucion"), ing: await conteo("tes_ingresos_lab"), ev: await conteo("cont_eventos") };
+      await rechaza(devolver(2, 102, "100.00", "2026-11-15"), /CONTAB_|PERIODO|cerrado/i);
+      await rechaza(devolver(2, 103, "100.00", "2026-12-10").then(() => tx(c => registrarIngresoDevolucionTx(c, A, U, E(104, { cuentaBancariaId: 999 })))), /CUENTA_NO_DISPONIBLE/);
+      expect(await disp(2)).toBe(antes.d - 100);              // la 103 sí se devolvió; la 102 y la 104 no dejaron rastro
+      expect(await conteo("sint_devolucion", "id IN (102,104)")).toBe(0);
+      expect(await conteo("tes_ingresos_lab", "origen_id IN (102,104)")).toBe(0);
+    });
+
+    it("revertir: la disponibilidad se restaura SOLO si el contra-asiento se registra; si el reverso falla (ingreso conciliado) todo se deshace", async () => {
+      await devolver(3, 301);
+      const d0 = await disp(3), ev0 = await conteo("cont_eventos");
+      await state.pool!.query("UPDATE tes_ingresos_lab SET conciliacion='CONCILIADO' WHERE origen_id=301");
+      await rechaza(revertir(3, 301), /INGRESO_CONCILIADO/);
+      expect(await disp(3)).toBe(d0); expect((await q("SELECT estado FROM sint_devolucion WHERE id=301"))[0].estado).toBe("ACTIVA"); expect(await conteo("cont_eventos")).toBe(ev0);
+      await state.pool!.query("UPDATE tes_ingresos_lab SET conciliacion='PENDIENTE' WHERE origen_id=301");
+      await revertir(3, 301);
+      expect(await disp(3)).toBe(d0 + 100); expect(await conteo("cont_eventos")).toBe(ev0 + 1);          // un solo contra-asiento
+      await revertir(3, 301);                                                                              // reintento: nada cambia
+      expect(await disp(3)).toBe(d0 + 100); expect(await conteo("cont_eventos")).toBe(ev0 + 1);
+    });
+
+    it("concurrencia: devoluciones iguales y distintas, y devolución contra reversión, sin deadlock ni doble descuento ni doble asiento", async () => {
+      await state.pool!.query("INSERT INTO sint_anticipo VALUES (4, 1000.00)");
+      await devolver(4, 401);
+      const rs = await Promise.all([...Array.from({ length: 5 }, () => devolver(4, 402).then(x => x, e => e)), ...Array.from({ length: 3 }, (_, k) => devolver(4, 410 + k).then(x => x, e => e)), revertir(4, 401).then(x => x, e => e)]);
+      for (const r of rs) expect((r as { codigo?: string; code?: string }).code ?? "", String(r)).not.toBe("ER_LOCK_DEADLOCK");
+      expect(await conteo("tes_ingresos_lab", "origen_id=402")).toBe(1);
+      // 1000 - 100 (401) - 100 (402) - 300 (410..412) + 100 (401 revertida) = 600
+      expect(await disp(4)).toBe(600);
+      expect(await conteo("cont_eventos", "origen_id=402 AND tipo_evento='TES_INGRESO_DEVOLUCION_CXP'")).toBe(1);
+    });
   });
 });
