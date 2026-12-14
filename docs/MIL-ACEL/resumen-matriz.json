@@ -1,0 +1,95 @@
+{
+  "total": 195,
+  "por_clase": {
+    "1": 24,
+    "2": 43,
+    "3": 5,
+    "4": 4,
+    "5": 32,
+    "6": 36,
+    "7": 10,
+    "8": 19,
+    "9": 1,
+    "10": 21
+  },
+  "por_prioridad": {
+    "P0": 111,
+    "P1": 54,
+    "P3": 8,
+    "P2": 22
+  },
+  "esfuerzo_por_prioridad_abierto": {
+    "P0": 424.0,
+    "P1": 194.0,
+    "P3": 22.0,
+    "P2": 119.0
+  },
+  "esfuerzo_total_abierto": 759.0,
+  "esfuerzo_por_responsable": {
+    "Contabilidad": 185.0,
+    "Claude": 330.0,
+    "Codex": 189.0,
+    "Administración/Negocio": 64.0,
+    "TI/Hostinger": 11.0
+  },
+  "esfuerzo_por_modulo": {
+    "A Configuración": 42.0,
+    "B Contabilidad general": 79.0,
+    "C Compras": 50.0,
+    "D Facturación y ventas": 113.0,
+    "E Cuentas por cobrar": 40.0,
+    "F Cuentas por pagar": 32.0,
+    "G Bancos y Tesorería": 67.0,
+    "H Cheques y chequeras": 41.0,
+    "I Vouchers y comprobantes": 15.0,
+    "J Caja y gastos": 24.0,
+    "K Activos fijos": 22.0,
+    "L Inventarios y costos": 15.0,
+    "M Presupuestos y control": 15.0,
+    "N Estados financieros y reportes": 45.0,
+    "O Obligaciones fiscales": 45.0,
+    "P Planillas e integración SKAS": 25.0,
+    "Q Integración con módulos NOVALVION": 22.0,
+    "R Transversales": 43.0,
+    "S Migración de Milenium": 44.0
+  },
+  "clases_por_prioridad": {
+    "P0": {
+      "1": 17,
+      "5": 26,
+      "2": 30,
+      "8": 7,
+      "6": 18,
+      "3": 3,
+      "4": 3,
+      "10": 2,
+      "7": 5
+    },
+    "P1": {
+      "2": 12,
+      "8": 7,
+      "7": 3,
+      "6": 13,
+      "1": 5,
+      "5": 4,
+      "4": 1,
+      "10": 7,
+      "3": 2
+    },
+    "P3": {
+      "10": 7,
+      "9": 1
+    },
+    "P2": {
+      "8": 5,
+      "10": 5,
+      "5": 2,
+      "6": 5,
+      "7": 2,
+      "2": 1,
+      "1": 2
+    }
+  },
+  "p0_total": 111,
+  "p0_clase1": 17
+}

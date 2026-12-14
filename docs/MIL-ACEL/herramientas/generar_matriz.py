@@ -1,0 +1,475 @@
+#!/usr/bin/env python3
+"""Genera la matriz de cobertura MIL-ACEL-01 (CSV + XLSX + resumen JSON).
+
+Uso (desde la raíz del repo):  python3 docs/MIL-ACEL/herramientas/generar_matriz.py
+Fuente de verdad: la lista FILAS de este archivo (clasificación hecha a mano con la evidencia citada).
+El script verifica que cada ruta citada exista en el árbol y falla si no (evita evidencias inventadas).
+"""
+import csv, json, os, re, sys
+from collections import Counter, defaultdict
+
+RAIZ = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", ".."))
+SALIDA = os.path.join(RAIZ, "docs", "MIL-ACEL")
+
+CLASES = {
+    1: "Implementada y verificada", 2: "Implementada parcialmente", 3: "Implementada pero no integrada",
+    4: "Implementada pero bloqueada", 5: "Diseñada sin implementación", 6: "No desarrollada",
+    7: "Omitida en planes anteriores", 8: "Pendiente de decisión de negocio", 9: "No aplicable",
+    10: "No verificable por falta de evidencia",
+}
+ESTADOS = {  # (implementación, integración)
+    1: ("Completa", "Integrada"), 2: ("Parcial", "Parcial"), 3: ("Completa o parcial", "No integrada"),
+    4: ("Completa", "Bloqueada"), 5: ("No (diseño o laboratorio)", "No"), 6: ("No", "No"),
+    7: ("No", "No"), 8: ("Sin definir", "Sin definir"), 9: ("No aplica", "No aplica"), 10: ("Desconocida", "Desconocida"),
+}
+CAMPOS = ["ID", "Módulo", "Funcionalidad", "Descripción del proceso", "Evidencia en Milenium", "En NOVALVION",
+          "Archivos de implementación", "Tablas", "Rutas API", "Interfaz", "Pruebas existentes", "Dependencias",
+          "Estado de implementación", "Estado de integración", "Validación de negocio", "Riesgos", "Trabajo pendiente",
+          "Prioridad", "Responsable recomendado", "Esfuerzo estimado (días-persona)", "Criterio verificable de finalización",
+          "Clase", "Clasificación"]
+
+FILAS = []
+
+def r(id, mod, nombre, mil, clase, pend, prio, resp, esf, crit, desc="", arch="", tablas="", api="", ui="", pruebas="",
+      deps="", riesgo="", neg="Pendiente: sin validación de Contabilidad"):
+    FILAS.append(dict(id=id, mod=mod, nombre=nombre, mil=mil, clase=clase, pend=pend, prio=prio, resp=resp, esf=esf,
+                      crit=crit, desc=desc or nombre, arch=arch, tablas=tablas, api=api, ui=ui, pruebas=pruebas,
+                      deps=deps, riesgo=riesgo, neg=neg))
+
+AUD = "AUDITORIA-MILENIUM-CONTABILIDAD-FACTURACION"
+M1B = "MILENIUM-M1B-CALIBRACION-PROCESOS"
+MC5 = "MIL-CONT-05-INVENTARIO-PLAN-SUSTITUCION"
+SOL = "Solicitado en MIL-ACEL-01 §3; sin evidencia directa de uso en Milenium"
+NOEV = "Sin evidencia"
+CX = "Codex"; CL = "Claude"; CT = "Contabilidad"; NG = "Administración/Negocio"; TI = "TI/Hostinger"
+
+# ───────────── A. Configuración general ─────────────
+S = "A Configuración"
+r("A01", S, "Empresas y entidades fiscales", f"{AUD} §2.2 (12 carpetas de empresa; KT y Mónaco con FEL)", 1,
+  "Confirmar lista final de empresas/entidades a migrar", "P0", CT, 1, "Lista aprobada cargada; cuentas y bancos por entidad",
+  arch="src/lib/contabilidad/entidades.ts;src/lib/contabilidad/ambito.ts", tablas="cont_entidades",
+  api="contabilidad/entidades", ui="contabilidad/entidades", pruebas="entidades.test.ts;ambito.test.ts")
+r("A02", S, "Sucursales y establecimientos fiscales", f"{AUD} §7.2 (establecimiento 1 en f50)", 5,
+  "Modelar establecimiento y dirección fiscal por emisor FEL (hoy fel_emisores solo guarda el modo)", "P0", CL, 3,
+  "Emisor con establecimiento/dirección validado contra datos de Milenium", tablas="fel_emisores", arch="sql/migrate-2026-10-fel-2a-modelo.sql")
+r("A03", S, "Catálogo de monedas", f"{AUD} §4.1 (g01 con 175 monedas; todo se factura en GTQ)", 2,
+  "Hoy solo GTQ/USD como CHAR(3) por documento; sin catálogo ni validación central", "P1", CX, 2,
+  "Catálogo de monedas por empresa con vigencia", tablas="cont_cuentas_bancarias;fact_facturas", arch="docs/MIL-CONT-07A/CXC-MONEDAS-ESTADO.md")
+r("A04", S, "Tipos de cambio", f"{AUD} §4.1 (g02 sin tasas útiles; todo GTQ)", 8,
+  "Decidir si habrá operación en USD (Codex ya maneja cobros USD en CxC) y quién publica la tasa; sin tabla de tasas", "P1", NG, 4,
+  "Política de tasa documentada y tabla de tasas con vigencia y auditoría", riesgo="Conflicto: Milenium solo en GTQ pero NOVALVION ya registra USD")
+r("A05", S, "Usuarios, roles y permisos granulares", "Plataforma propia (no es función de Milenium)", 1,
+  "Mantener; añadir permisos tes_* y de cierre al catálogo cuando se aprueben", "P0", CL, 1, "Permisos nuevos en catálogo con pruebas",
+  arch="src/lib/permisos-catalogo.ts;src/lib/permisos.ts", tablas="usuarios", pruebas="permisos-catalogo.test.ts;permisos-shared.test.ts")
+r("A06", S, "Centros de costo en contabilidad", f"{AUD} §9 (partidas con centro de costo y proyecto; estado de resultados por centro)", 7,
+  "Los asientos de NOVALVION no tienen centro de costo ni proyecto (solo existe centros_costo en RRHH). Confirmar con Contabilidad si se usan", "P1", CT, 6,
+  "Centro de costo en detalle de asiento + reporte por centro, o decisión documentada de no usarlo", tablas="centros_costo (solo RRHH)",
+  arch="src/lib/rrhh/centros-costo.ts", riesgo="Facturación de Milenium envía CodigoCentroCosto en la adenda")
+r("A07", S, "Departamentos y proyectos", f"{AUD} §5 (Ejecución de proyectos y Proyectos de ventas sin datos)", 10,
+  "Verificar si alguna empresa del grupo usa estos módulos", "P3", CT, 0, "Declaración de uso/no uso por empresa")
+r("A08", S, "Numeraciones y correlativos contables (pólizas, vouchers, documentos)", f"{AUD} §4.1 (f12/f12a series, co02 tipos de póliza)", 2,
+  "El número de asiento es texto libre; falta política por entidad, tipo y ejercicio, y la numeración de vouchers/cheques", "P0", CT, 3,
+  "Política aprobada e implementada con unicidad por entidad", arch="src/lib/contabilidad/asientos.ts", tablas="cont_asientos")
+r("A09", S, "Configuración contable: cuentas por rol", f"{M1B} (póliza automática f10)", 2,
+  "Roles hoy: 7 de ventas/anticipos/tránsito; falta VENTAS_BIENES y los roles de compras, pagos, bancos, planilla", "P0", CT, 3,
+  "Roles completos por entidad con carga idempotente", arch="src/lib/contabilidad/cuentas-rol.ts;docs/CONTABILIDAD-PARAMETRIZACION-ROLES-BANCOS.md",
+  tablas="cont_cuentas_rol", neg="Parcial: mapeo de 7 roles confirmado por Contabilidad (KT y Mónaco)")
+r("A10", S, "Configuración fiscal por entidad (IVA, retenciones, ISR proveedor)", f"{AUD} §4.1 (cc17 rangos; IVA 12 % incluido)", 2,
+  "ISR proveedor M3B1_V1 confirmado; falta IVA/redondeo de ventas y retención de IVA como configuración explícita", "P0", CT, 3,
+  "Configuración fiscal completa con vigencias", arch="src/lib/contabilidad/cxp/isr-proveedor.ts;src/lib/facturacion/impuestos.ts",
+  tablas="cxp_proveedor_fiscal;fact_entidad_config", neg="Parcial: ISR proveedor y redondeo confirmados por Contabilidad")
+r("A11", S, "Parámetros por empresa", "Plataforma propia", 2, "Inventariar parámetros requeridos por cada módulo contable", "P1", CL, 2,
+  "Pantalla de parámetros con auditoría", tablas="fact_empresa_perfil", api="facturacion/empresa")
+r("A12", S, "Catálogo maestro de clientes", f"{AUD} §4.1 (cc01 con 214 clientes, 52 campos)", 2,
+  "Homologar clientes de Milenium; Codex aún debe decidir si clientes/empresa requieren autorización fiscal por entidad", "P0", CX, 4,
+  "Clientes migrados sin duplicados y con NIT validado", arch="src/lib/clientes;src/lib/facturacion/acceso.ts", tablas="fact_cliente_perfil",
+  api="facturacion/clientes", ui="facturacion", deps="CXC-AUTORIZACION-PENDIENTE.md")
+r("A13", S, "Catálogo maestro de proveedores", f"{AUD} §4.1 (cc02); {MC5}", 2,
+  "Homologar código, NIT, cuentas y duplicados con Contabilidad", "P0", CT, 3, "Proveedores migrados y configuración fiscal completa",
+  arch="src/lib/compras/proveedores.ts;src/lib/contabilidad/cxp/proveedor-fiscal.ts", tablas="compras_proveedores;cxp_proveedor_fiscal",
+  api="contabilidad/cxp/proveedores", ui="compras;contabilidad/cxp")
+r("A14", S, "Segregación de funciones transversal", f"{M1B} (HECHOP/REVP/AUTP en bancos)", 8,
+  "Hay controles parciales (F6, CxP); falta una política única ratificada por la administración", "P0", NG, 2, "Política ratificada y aplicada por módulo")
+r("A15", S, "Flujos de autorización contable", f"{M1B}; b03 HECHOP/REVP/AUTP", 2,
+  "Existen autorizaciones de períodos (C3C-11); faltan pagos, cheques y partidas", "P0", CL, 5, "Flujo por tipo de documento con pruebas de revocación",
+  arch="src/lib/contabilidad/politicas-autorizacion.ts", tablas="cont_regularizacion_politicas")
+
+# ───────────── B. Contabilidad general ─────────────
+S = "B Contabilidad general"
+r("B01", S, "Catálogo de cuentas", f"{AUD} §9 (co01: 658 cuentas, estructura configurable)", 2,
+  "Importar las 658 cuentas por entidad; hoy hay 18 homologadas (10 KT, 8 Mónaco) según el documento de homologación", "P0", CT, 3,
+  "Catálogo completo cargado y conciliado con co01", arch="src/lib/contabilidad/ambito.ts;docs/CONTABILIDAD-HOMOLOGACION-MILENIUM-KT-MONACO.md",
+  tablas="cont_cuentas", api="contabilidad/cuentas", ui="contabilidad/configuracion")
+r("B02", S, "Estructura jerárquica de cuentas (padre/hijo, imputabilidad)", f"{AUD} §9 (multinivel)", 6,
+  "El catálogo solo tiene nivel; el código lo reconoce como pendiente (cuenta-resultado.ts)", "P0", CL, 3,
+  "Jerarquía e imputabilidad definidas; reportes por nivel", arch="src/lib/contabilidad/cuenta-resultado.ts")
+r("B03", S, "Partidas manuales con cuadre", f"{AUD} §9 (co02/co03)", 1, "Mantener; añadir numeración y centro de costo si se decide", "P0", CL, 1,
+  "Cuadre exacto, período abierto, auditoría", arch="src/lib/contabilidad/asientos.ts", tablas="cont_asientos;cont_asiento_detalle",
+  api="contabilidad/asientos", ui="contabilidad", pruebas="asientos.test.ts;captura.test.ts")
+r("B04", S, "Partidas automáticas (ventas, cobros, pagos, compras, bancos, planilla)", f"{AUD} §9 (f10 póliza automática)", 3,
+  "Solo existe la propuesta de partida de venta; ningún flujo registra el asiento automáticamente", "P0", CX, 12,
+  "Cada evento económico genera su asiento idempotente y trazable", arch="src/lib/facturacion/poliza-venta.ts;src/lib/contabilidad/factura-emitida.ts",
+  pruebas="poliza-venta.test.ts;factura-emitida.test.ts", riesgo="Doble efecto contable si se mezclan fuentes")
+r("B05", S, "Partidas recurrentes", SOL, 10, "Confirmar con Contabilidad si se usan", "P3", CT, 0, "Declaración de uso")
+r("B06", S, "Libro Diario", f"{AUD} §14", 1, "Homologar formato con Contabilidad", "P0", CL, 1, "Comparación contra casos aprobados",
+  arch="src/lib/contabilidad/reportes/reportes.ts", api="contabilidad/reportes/diario", ui="contabilidad/reportes",
+  pruebas="reportes.test.ts;reportes.db.test.ts")
+r("B07", S, "Libro Mayor", f"{AUD} §14", 1, "Homologar formato con Contabilidad", "P0", CL, 1, "Comparación contra casos aprobados",
+  arch="src/lib/contabilidad/reportes/reportes.ts", api="contabilidad/reportes/mayor", ui="contabilidad/reportes", pruebas="reportes.db.test.ts")
+r("B08", S, "Auxiliares contables por tercero (clientes, proveedores, bancos)", f"{AUD} §14", 6,
+  "No hay auxiliares por tercero conciliados con el Mayor", "P1", CX, 6, "Auxiliar CxC/CxP/Bancos cuadra a centavo con el Mayor")
+r("B09", S, "Balance de comprobación", f"{AUD} §14", 1, "Homologar formato con Contabilidad", "P0", CL, 1, "Comparación contra casos aprobados",
+  arch="src/lib/contabilidad/reportes/reportes.ts", api="contabilidad/reportes/balance", pruebas="reportes.db.test.ts;periodos-reportes.test.ts")
+r("B10", S, "Calendario y períodos contables", f"{AUD} §9 (coperiodoscontables)", 1, "Cargar calendario 2027 y verificar permisos", "P0", CT, 1,
+  "Ejercicio 2027 con 12 períodos abiertos", arch="src/lib/contabilidad/calendario.ts;src/lib/contabilidad/periodos.ts",
+  tablas="cont_periodos_cierres;cont_periodos_historial", api="contabilidad/ejercicios", ui="contabilidad/calendario;contabilidad/periodos",
+  pruebas="calendario.test.ts;periodos.test.ts")
+r("B11", S, "Apertura y cierre de períodos", f"{AUD} §9 (reportes tipo cierre)", 2,
+  "Control y diagnóstico existen; cierre definitivo no está acreditado (C3C-13)", "P0", CL, 5, "Cierre mensual ensayado con escritores concurrentes",
+  arch="src/lib/contabilidad/periodos-control.ts;src/lib/contabilidad/cierre-diagnostico.ts", api="contabilidad/periodos-control")
+r("B12", S, "Cierre mensual (precontable, expediente, evidencia)", f"{AUD} §9", 2, "Falta la ejecución definitiva y su aceptación", "P1", CL, 4,
+  "Expediente de cierre aprobado por Contabilidad", arch="src/lib/contabilidad/precontable.ts;src/lib/contabilidad/expediente.ts",
+  tablas="cont_control_diagnosticos", pruebas="expediente.integration.test.ts")
+r("B13", S, "Cierre anual y regularización de resultados", f"{AUD} §9 (partidas de cierre, administrador financiero)", 2,
+  "Simulación y propuesta existen; falta ejecución, apertura y cuentas de resultado aprobadas", "P0", CT, 8,
+  "Cierre 2026 y apertura 2027 ejecutados y cuadrados en ensayo", arch="src/lib/contabilidad/regularizacion.ts;src/lib/contabilidad/propuesta-regularizacion.ts",
+  tablas="cont_regularizacion_borradores;cont_regularizacion_decisiones", riesgo="Sin esto no hay saldos de apertura confiables")
+r("B14", S, "Ajustes contables", f"{AUD} §9", 2, "Solo vía partida manual; sin tipo de póliza de ajuste", "P1", CL, 2, "Tipo de ajuste con motivo y reverso")
+r("B15", S, "Reversiones y anulaciones de partidas", f"{AUD} §9", 6, "No hay contra-asiento ni anulación de partidas", "P0", CL, 4,
+  "Contra-asiento vinculado al original, idempotente", riesgo="Necesario para anular pagos y cheques")
+r("B16", S, "Saldos iniciales", f"{M1B}; {MC5} P2", 5, "Existe un laboratorio de importación sin operación; falta el procedimiento definitivo", "P0", CL, 5,
+  "Saldos 2027 importados y conciliados con Milenium", arch="src/lib/contabilidad/importacion-lab.ts", ui="contabilidad/importacion-lab")
+r("B17", S, "Traslado de saldos entre ejercicios", f"{AUD} §9", 5, "Ligado a cierre anual B13 y apertura B16", "P0", CL, 3, "Arrastre verificado", deps="B13;B16")
+r("B18", S, "Contabilidad por empresa y entidad (libros)", f"{AUD} §2.2", 1, "Ratificar política de acceso por entidad (#555)", "P0", CX, 1,
+  "Aislamiento verificado por pruebas", arch="src/lib/contabilidad/ambito.ts;src/lib/contabilidad/seleccion-libro.ts")
+r("B19", S, "Multimoneda y diferencias cambiarias en partidas", f"{AUD} §9 (sin uso real)", 8,
+  "Depende de la decisión A04", "P2", NG, 8, "Política y asientos de diferencia cambiaria probados", deps="A04")
+r("B20", S, "Trazabilidad de documento de origen", f"{AUD} §9", 2, "Existe revisión de origen de asientos; falta enlazar cada evento económico", "P0", CX, 4,
+  "Cada asiento automático referencia su documento", tablas="cont_asientos_origen;cont_asientos_origen_revisiones",
+  arch="src/lib/contabilidad/origen-revisiones.ts")
+r("B21", S, "Importación masiva de partidas y cuentas desde Excel", f"{AUD} §9 y §15", 5, "Laboratorio sin persistencia; define el formato propio, no el de Milenium", "P0", CL, 6,
+  "Importación idempotente con rechazos detallados y conciliación", arch="src/lib/contabilidad/importacion-lab.ts", deps="S01")
+
+# ───────────── C. Compras ─────────────
+S = "C Compras"
+r("C01", S, "Requerimientos/solicitudes de compra", f"{AUD} §5 (módulo Requisiciones y órdenes de compra)", 1,
+  "Validar que el flujo cubre el uso real", "P1", CL, 1, "Flujo aprobado por Compras", arch="src/lib/compras/requerimientos.ts",
+  tablas="compras_requerimientos;compras_requerimiento_lineas", ui="compras", pruebas="requerimientos.test.ts")
+r("C02", S, "Órdenes de compra", f"{AUD} §5 (menú existe, uso no medido)", 10, "Confirmar si Milenium emite OC y su volumen", "P2", CT, 5, "Decisión y, si aplica, OC con aprobación")
+r("C03", S, "Recepciones de mercancía/servicio", "MIL-CONT-04 laboratorio congelado", 5, "Esperar decisiones de Bodega", "P2", CX, 8, "Recepción vinculada a factura", arch="src/lib/compras/recepcion-nucleo-laboratorio.ts")
+r("C04", S, "Gastos y servicios sin recepción (factura manual CxP)", f"{MC5}", 1, "Mantener", "P0", CL, 1, "Registro con duplicados bloqueados",
+  arch="src/lib/contabilidad/cxp/facturas.ts", tablas="cxp_facturas", api="contabilidad/cxp/facturas", ui="contabilidad/cxp", pruebas="cxp-m3a.db.test.ts")
+r("C05", S, "Compras al crédito y al contado", f"{M1B} CXP-01", 2, "El contado no tiene flujo propio (pago inmediato)", "P1", CX, 3, "Contado registra factura y pago atómicos")
+r("C06", S, "Devoluciones de compra", SOL, 6, "No existen", "P2", CX, 5, "Devolución con ajuste de CxP")
+r("C07", S, "Notas de crédito/débito de proveedor", f"{MC5} (no identificadas)", 6, "No existe el flujo", "P1", CX, 6, "NC reduce saldo y reversa impuestos")
+r("C08", S, "Anticipos a proveedores", f"{MC5}", 5, "Laboratorio sin operación", "P1", CX, 6, "Anticipo aplicado y devuelto con trazabilidad",
+  arch="src/lib/contabilidad/cxp/anticipos-lab.ts", tablas="cxp_anticipo_lab")
+r("C09", S, "Retención ISR a proveedores", f"{AUD} §4.1 (cc17)", 1, "Constancias de retención (ver O05)", "P0", CL, 1, "Regla M3B1_V1 vigente",
+  arch="src/lib/contabilidad/cxp/isr-proveedor.ts", pruebas="cxp-puro.test.ts", neg="Confirmado por Contabilidad (fórmula y redondeo)")
+r("C10", S, "Retención de IVA a proveedores (agente retenedor)", SOL, 8, "Decidir si aplica a alguna entidad", "P1", CT, 4, "Regla documentada con fuente verificable")
+r("C11", S, "Integración Compras → CxP (preparar factura desde Compras)", f"{MC5}", 4,
+  "Responde 503 AUTORIZACION_ENTIDAD_PENDIENTE hasta resolver la autorización por entidad", "P1", CX, 3, "Flujo completo con usuario real",
+  arch="src/lib/contabilidad/cxp/origen-compra.ts", api="contabilidad/cxp/origen-compra", deps="O11")
+r("C12", S, "Integración contable de compras", f"{M1B} (P/*)", 6, "Ninguna factura CxP genera asiento", "P0", CX, 6, "Factura CxP genera asiento idempotente", deps="B04;A09")
+r("C13", S, "Control de documentos duplicados de proveedor", f"{AUD}", 1, "Mantener", "P0", CL, 0, "UNIQUE por proveedor/serie/número",
+  arch="src/lib/compras/facturas-duplicadas.ts", tablas="cxp_facturas")
+r("C14", S, "Anulación y autorización de facturas de proveedor", f"{M1B}", 1, "Definir autorizador", "P0", CL, 1, "Anulación con motivo y sin pagos",
+  api="contabilidad/cxp/facturas/[id]/anular", pruebas="cxp-m3b1.db.test.ts")
+
+# ───────────── D. Facturación y ventas ─────────────
+S = "D Facturación y ventas"
+r("D01", S, "Facturación manual con líneas (borrador)", f"{AUD} §6", 2, "Corregir 46 pruebas unitarias rotas de Facturación en la rama de Codex", "P0", CX, 4,
+  "Pruebas de borrador y factura en verde", arch="src/lib/facturacion/facturas.ts;src/lib/facturacion/lineas-factura.ts",
+  tablas="fact_facturas;fact_factura_lineas", api="facturacion/facturas", ui="facturacion",
+  pruebas="facturas.test.ts;borradores-fase1.test.ts (FALLAN en rama Codex)", riesgo="Regresión no cubierta por ningún workflow de CI")
+r("D02", S, "Facturación de viajes (viaje cerrado → factura)", f"{AUD} §6 (Milenium no lo hace)", 4,
+  "viajes-pendientes responde 503 hasta verificar entidad fiscal; falta cerrar el recorrido", "P0", CX, 8,
+  "Viaje atribuido → borrador → factura, con usuario y entidad reales", arch="src/lib/tms/atribucion-fiscal-viaje.ts",
+  api="facturacion/viajes-pendientes", tablas="fact_factura_viajes", deps="O11;C. fiscal TX-01", riesgo="Bloquea el proceso principal de ingresos")
+r("D03", S, "Facturación consolidada (varios viajes por factura)", f"{AUD} §6", 2, "Revisar con el cierre de D02", "P0", CX, 2, "Una factura con N viajes",
+  tablas="fact_factura_viajes;fact_factura_linea_viajes")
+r("D04", S, "Facturación recurrente/automática por cliente", f"{AUD} §6 (Generar facturación automática)", 7,
+  "Milenium la tiene; falta medir uso real", "P2", CT, 5, "Decisión de uso; si aplica, programación recurrente")
+r("D05", S, "Facturas al contado y crédito", f"{AUD} §6 (7 021 de 12 529 a crédito)", 2, "Contado exige confirmación bancaria; falta recorrido con póliza", "P0", CX, 3,
+  "Ambos recorridos con cobro y asiento", arch="src/lib/facturacion/cobros.ts")
+r("D06", S, "Dominio FEL (estados, intentos, huella, redacción de secretos, credenciales cifradas)", f"{AUD} §7; FEL-INFILE-PLAN FEL-2", 2,
+  "Modelo y máquina de estados sin red; falta proveedor real", "P0", CL, 3, "Pruebas de dominio y base verdes",
+  arch="src/lib/fel/estados.ts;src/lib/fel/dominio.test.ts", tablas="fel_documentos;fel_intentos;fel_emisores", pruebas="fel.db.test.ts")
+r("D07", S, "Certificación FEL real con INFILE (factura cambiaria FCAM)", f"{AUD} §7; FEL-INFILE-DATOS-FALTANTES", 5,
+  "Solo existe el proveedor simulado; faltan documentación y credenciales de pruebas de INFILE, esquema XML y piloto", "P0", CL, 20,
+  "Documento certificado en sandbox, luego piloto en un emisor", arch="src/lib/fel/provider.ts;src/lib/fel/providers/mock.ts",
+  deps="Credenciales y documentación INFILE (Contabilidad/TI)", riesgo="Ruta crítica: sin FEL no se factura legalmente")
+r("D08", S, "Notas de crédito, abono y débito electrónicas (NCRE, NABN)", f"{AUD} §8 (series NF y NA)", 5, "FEL-5 sin iniciar", "P0", CL, 8,
+  "NC certificada y aplicada a cartera", deps="D07")
+r("D09", S, "Factura especial (FESP)", f"{AUD} §8", 6, "No existe", "P1", CL, 5, "FESP certificada", deps="D07")
+r("D10", S, "Anulación de factura", f"{AUD} §7", 2, "Anula en base interna; sin anulación fiscal FEL", "P0", CL, 3, "Anulación certificada",
+  api="facturacion/facturas/[id]/anular", deps="D07")
+r("D11", S, "Recuperación ante fallas de certificación (respuesta perdida)", f"{AUD} §7.5 (Milenium no lo resuelve)", 5, "Diseñado en FEL §7; falta implementarlo", "P0", CL, 5,
+  "Reconsulta idempotente sin doble certificación", deps="D07")
+r("D12", S, "Numeraciones fiscales (series FEL)", f"{AUD} §4.1 (f12, f50)", 5, "Series y correlativos del certificador no modelados", "P0", CL, 2, "Serie por emisor", deps="A02;D07")
+r("D13", S, "IVA y tratamiento de impuestos en facturas", f"{AUD} §6 (12 % incluido)", 2, "Falta configuración explícita ratificada (IVA y redondeo)", "P0", CT, 3,
+  "Reglas de IVA aprobadas y probadas", arch="src/lib/facturacion/impuestos.ts")
+r("D14", S, "Retenciones sobre ventas (IVA/ISR que retiene el cliente)", f"{AUD} §6 (campos existen sin uso)", 2, "Cálculo existe; confirmar uso", "P2", CT, 2,
+  "Regla aprobada", arch="src/lib/facturacion/poliza-venta.ts")
+r("D15", S, "Facturación en moneda extranjera", f"{AUD} §6 (siempre GTQ)", 8, "Depende de A04", "P2", NG, 4, "Decisión", deps="A04")
+r("D16", S, "Integración factura ↔ CxC", f"{AUD} §6", 2, "Cartera deriva de facturas; verificar rutas indirectas B1", "P0", CX, 3, "Recorrido factura→cobro", tablas="fact_facturas;fact_cobros")
+r("D17", S, "Integración contable de ventas (póliza automática)", f"{AUD} §6", 3, "Propuesta de partida lista; no se registra", "P0", CX, 5,
+  "Factura emitida genera asiento", arch="src/lib/contabilidad/factura-emitida.ts", deps="B04;A09")
+r("D18", S, "Integración con Programación (atribución fiscal del viaje)", "No existe en Milenium", 2, "Helper transaccional y escritores pendientes", "P0", CX, 10,
+  "Todos los escritores usan el protocolo", arch="src/lib/contabilidad/fiscal-transaccion.ts;docs/MIL-CONT-07A/MIL-FISCAL-TX-01A.md", riesgo="WIP; A+B1 no aprobado")
+r("D19", S, "Reportes Semanales F1–F6 (control de facturación por cliente)", "No existe en Milenium", 1, "Integrar con el proveedor fiscal real cuando exista", "P1", CL, 3,
+  "Recorrido con proveedor real", arch="claude/reportes-integracion-milenium", pruebas="CI 11.8.9 con 235 mutaciones")
+r("D20", S, "Borradores de factura desde Reportes Semanales (F7)", "No existe en Milenium", 5, "Pendiente de escritores de Facturación e IVA", "P2", CL, 8, "Borrador con IVA configurado", deps="D13;D18")
+r("D21", S, "Prevención de facturación duplicada", f"{AUD} §6", 1, "Mantener", "P0", CL, 0, "UNIQUE(plan_id) y bloqueo ordenado", tablas="fact_factura_viajes")
+r("D22", S, "Consulta, PDF y exportación de documentos fiscales", f"{AUD} §6 (FRX → PDF)", 2, "Existe PDF de demostración; falta PDF oficial del DTE", "P0", CL, 4,
+  "PDF oficial con QR/datos del certificador", arch="src/lib/facturacion/factura-demo-pdf.ts", api="facturacion/facturas/[id]/pdf-demo")
+r("D23", S, "Bitácora de facturas", f"{AUD} §4.1", 1, "Mantener", "P1", CL, 0, "Bitácora completa", api="facturacion/facturas/[id]/bitacora", arch="src/lib/facturacion/bitacora.ts")
+r("D24", S, "Envío de documentos por correo", f"{AUD} §15 (SMTP)", 6, "No existe", "P2", CL, 3, "Envío con adjunto y registro")
+
+# ───────────── E. Cuentas por cobrar ─────────────
+S = "E Cuentas por cobrar"
+r("E01", S, "Cartera y saldos por cliente", f"{AUD} §10", 2, "Verificar rutas indirectas y carga con volumen", "P0", CX, 3, "Cartera cuadra con Milenium", arch="src/lib/facturacion/cuentas-por-cobrar.ts", api="facturacion/cuentas-por-cobrar", ui="contabilidad/cxc")
+r("E02", S, "Antigüedad de saldos", f"{AUD} §10", 2, "Homologar tramos con Contabilidad", "P0", CX, 2, "Reporte cuadra con Milenium", arch="src/lib/facturacion/antiguedad-cxc.ts", api="facturacion/cuentas-por-cobrar/antiguedad")
+r("E03", S, "Vencimientos y condiciones de crédito", f"{AUD} §10 (DIASCR)", 2, "Validar plazos atípicos", "P1", CT, 2, "Vencimiento calculado conforme a la política")
+r("E04", S, "Límite de crédito por cliente", f"{AUD} §4.1 (LIMCRE y vista por límite)", 7, "Milenium lo tiene; no está en los planes", "P2", CT, 3, "Alerta/bloqueo según política")
+r("E05", S, "Cobros parciales, totales y multifactura", f"{AUD} §10", 2, "Pendiente la protección fiscal completa de rutas", "P0", CX, 3, "Cobro con aplicación y reverso",
+  arch="src/lib/facturacion/cobros.ts", tablas="fact_cobros;fact_cobro_aplicaciones", api="contabilidad/cxc/cobros", pruebas="cobros.db.test.ts;cxc.db.test.ts")
+r("E06", S, "Anticipos de clientes", f"{AUD} §10 (tipo A)", 5, "Laboratorio", "P1", CX, 5, "Anticipo aplicable a facturas", arch="src/lib/facturacion/anticipos-lab.ts")
+r("E07", S, "Notas de crédito/débito en cartera", f"{AUD} §10 (tipos C)", 6, "No existen sobre cartera", "P0", CX, 5, "NC liquida factura", deps="D08")
+r("E08", S, "Compensaciones", SOL, 10, "Confirmar uso", "P3", CT, 0, "Declaración de uso")
+r("E09", S, "Estados de cuenta de clientes", f"{AUD} §14", 2, "Detalle por cliente existe; formato oficial pendiente", "P0", CX, 2, "Estado de cuenta aprobado", api="facturacion/cuentas-por-cobrar/clientes/[clienteId]")
+r("E10", S, "Reversión/anulación de cobros", f"{AUD} §10", 2, "Existe; falta contra-asiento", "P0", CX, 2, "Cobro anulado revierte saldo y asiento", api="contabilidad/cxc/cobros-aplicados/[id]/anular")
+r("E11", S, "Cheques recibidos y posfechados (consignación, rechazo)", f"{AUD} §10 (cc30; 95 en Mónaco)", 7, "No contemplado en ningún plan", "P1", CT, 6, "Ciclo cheque recibido→depósito→rechazo")
+r("E12", S, "Diferencias cambiarias en cartera", f"{AUD}", 8, "Depende de A04", "P2", NG, 3, "Decisión", deps="A04")
+r("E13", S, "Contratos en cuotas e historial de cobranza", f"{AUD} §10", 10, "Medir uso", "P3", CT, 0, "Declaración de uso")
+r("E14", S, "Integración bancaria y contable del cobro", f"{M1B} CXC-15", 3, "Confirmación bancaria existe; el asiento D Banco / H Clientes no", "P0", CX, 4, "Cobro confirmado genera asiento", deps="G10;B04")
+r("E15", S, "Bitácora de CxC", "Plataforma propia", 1, "Mantener", "P2", CL, 0, "Bitácora con moneda y usuario", api="contabilidad/cxc/bitacora")
+
+# ───────────── F. Cuentas por pagar ─────────────
+S = "F Cuentas por pagar"
+r("F01", S, "Saldos y estado de cuenta por proveedor", f"{MC5}", 1, "Homologar formato", "P0", CL, 1, "Estado de cuenta cuadra", arch="src/lib/contabilidad/cxp/estado-cuenta.ts", api="contabilidad/cxp/estado-cuenta", pruebas="estado-cuenta.db.test.ts")
+r("F02", S, "Antigüedad de saldos y vencimientos", f"{MC5}", 1, "Homologar tramos", "P0", CL, 1, "Reporte cuadra", arch="src/lib/contabilidad/cxp/antiguedad.ts", api="contabilidad/cxp/antiguedad", pruebas="antiguedad.db.test.ts")
+r("F03", S, "Pagos parciales y totales", f"{M1B}", 1, "Vincular a instrumento bancario (MIL-TES-01)", "P0", CL, 1, "Pago idempotente con reverso", arch="src/lib/contabilidad/cxp/pagos.ts", tablas="cxp_pagos;cxp_pago_aplicaciones", api="contabilidad/cxp/pagos", pruebas="cxp-m3b1.db.test.ts")
+r("F04", S, "Reversión de pagos", f"{M1B} CXP-07", 1, "Debe respetar cheques emitidos (contrato con Tesorería)", "P0", CX, 2, "Reverso bloqueado si hay cheque entregado", api="contabilidad/cxp/pagos/[id]/reversar")
+r("F05", S, "Programación de pagos", f"{AUD} §9 (Bancos)", 6, "No existe", "P1", CL, 5, "Calendario de pagos con aprobación")
+r("F06", S, "Solicitudes y autorización de pago, contraseñas de pago", f"{M1B} CXP-Q08", 8, "Decidir flujo y evidencia", "P0", NG, 3, "Política aprobada")
+r("F07", S, "Notas de crédito/débito de proveedor y compensaciones", f"{MC5}", 6, "No existen", "P1", CX, 6, "NC aplicada", deps="C07")
+r("F08", S, "Integridad y exportación CxP", f"MIL-CXP-06..08", 1, "Mantener", "P1", CX, 0, "Verificación en CI", arch="src/lib/contabilidad/cxp/integridad.ts")
+r("F09", S, "Bitácora CxP", "Plataforma propia", 1, "Mantener", "P2", CL, 0, "Completa", arch="src/lib/contabilidad/cxp/bitacora.ts", api="contabilidad/cxp/bitacora")
+r("F10", S, "Integración de CxP con Tesorería", "MIL-TES-01", 5, "Autorizar T1–T3", "P0", CL, 4, "Pago CxP respaldado por cheque o transferencia", arch="docs/MIL-TES/MIL-TES-01-02-DISENO-TECNICO.md")
+r("F11", S, "Integración contable de CxP (asiento de factura y de pago)", f"{M1B}", 6, "Ni facturas ni pagos generan asiento", "P0", CX, 6, "Asientos idempotentes", deps="A09;B04")
+r("F12", S, "Histórico cont_cxp legado", f"{MC5}", 2, "Separado del modelo nuevo; migración pendiente", "P1", CX, 3, "Sin doble conteo", tablas="cont_cxp")
+
+# ───────────── G. Bancos y tesorería ─────────────
+S = "G Bancos y Tesorería"
+r("G01", S, "Catálogo de bancos y cuentas bancarias", f"{AUD} §4.1; INV b01/b02", 2, "Solo lectura; falta alta, edición y vigencia", "P0", CL, 3, "CRUD con auditoría", arch="src/lib/contabilidad/bancos.ts", tablas="cont_cuentas_bancarias", api="contabilidad/bancos", ui="contabilidad/bancos", pruebas="bancos.db.test.ts")
+r("G02", S, "Saldos iniciales bancarios", f"INV b06", 6, "Definir apertura por cuenta", "P0", CT, 2, "Saldo inicial conciliado", deps="B16")
+r("G03", S, "Movimientos bancarios (libro de bancos)", f"INV b03 (29 366 movimientos)", 5, "Solo el Mayor de la cuenta; semántica TIPOTR pendiente", "P0", CL, 8, "Libro de bancos con tipos aprobados", arch="src/lib/contabilidad/bancos-mayor.ts", api="contabilidad/bancos/[bancoId]/mayor")
+r("G04", S, "Depósitos y traslados en tránsito", f"{M1B} BAN-01", 6, "No existe el flujo recibo→tránsito→depósito", "P0", CL, 5, "Depósito cierra el tránsito", deps="A09")
+r("G05", S, "Transferencias y pagos bancarios (egresos)", f"{M1B} BAN-03", 5, "Diseño MIL-TES-01", "P0", CL, 6, "Transferencia con referencia y evidencia")
+r("G06", S, "Ingresos y egresos varios (notas bancarias)", f"INV b03", 6, "No existen", "P1", CL, 4, "Notas D/C aprobadas")
+r("G07", S, "Transferencias entre cuentas propias", SOL, 6, "No existen", "P1", CL, 3, "Doble asiento atómico")
+r("G08", S, "Comisiones, intereses y ajustes bancarios", SOL, 6, "No existen", "P1", CL, 3, "Reglas de contabilización aprobadas")
+r("G09", S, "Confirmaciones bancarias de cobro", "PR B (propio)", 2, "Falta integración contable y protección fiscal completa", "P0", CX, 2, "Confirmación genera asiento", arch="src/lib/facturacion/confirmaciones-bancarias.ts", tablas="fact_pago_confirmaciones", api="facturacion/facturas/[id]/confirmaciones-bancarias")
+r("G10", S, "Conciliación bancaria persistente", f"{AUD} §9", 5, "Núcleo comparador existe; falta persistencia, cierre y formato de extracto", "P0", CL, 12, "Conciliación mensual cerrada y deshacible", arch="src/lib/contabilidad/conciliacion-sintetica.ts;src/lib/contabilidad/conciliacion-lab.ts", ui="contabilidad/conciliacion-lab")
+r("G11", S, "Importación de extractos bancarios", f"{AUD} §15 (extractos .XLS en carpeta)", 10, "Formato real de cada banco no disponible", "P1", CT, 5, "Muestras anonimizadas por banco")
+r("G12", S, "Partidas en tránsito", f"{M1B} BAN-06", 5, "Rol TRANSITO_BANCARIO existe; falta lógica", "P0", CL, 3, "Reporte de tránsito", arch="src/lib/contabilidad/cuentas-rol.ts")
+r("G13", S, "Disponibilidad bancaria", f"{AUD} §14", 6, "No existe", "P1", CL, 3, "Reporte cuadra con libro")
+r("G14", S, "Flujo de efectivo y proyección de pagos", SOL, 6, "No existen", "P2", CL, 8, "Proyección con cartera y obligaciones")
+
+# ───────────── H. Cheques ─────────────
+S = "H Cheques y chequeras"
+for id_, nm, ef in [("H01", "Administración de chequeras y rangos", 3), ("H02", "Correlativos sin duplicados y disponibilidad", 3),
+                   ("H03", "Preparación y autorización de cheques", 4), ("H04", "Emisión e impresión de cheques", 6),
+                   ("H05", "Reimpresión controlada", 2), ("H06", "Entrega y cobro de cheques", 3),
+                   ("H07", "Cheques pendientes de entrega y cobro", 2), ("H08", "Anulación con motivo e historial", 2),
+                   ("H09", "Historial y auditoría de cheques", 2), ("H10", "Conciliación de cheques", 3),
+                   ("H11", "Vinculación con obligaciones y partidas", 4)]:
+    r(id_, S, nm, f"{AUD} §9 y §2.1; {M1B} BAN-03/04", 5, "Autorizar MIL-TES-01 T1–T2; faltan muestras físicas de cheque", "P0", CL, ef,
+      "Prueba concurrente de correlativos y recorrido completo", arch="docs/MIL-TES/MIL-TES-01-02-DISENO-TECNICO.md;docs/MIL-TES/borrador-sql/TES-01-propuesta-esquema.sql")
+r("H12", S, "Formatos de impresión por banco", f"{AUD} §2.1 (imp01–imp06 con coordenadas)", 5, "Necesita un cheque físico de muestra por banco", "P0", CT, 4, "Formato calibrado y aprobado por otra persona")
+r("H13", S, "Cheques posfechados emitidos, rechazados y reposición", SOL, 8, "Decidir reglas", "P2", CT, 3, "Política aprobada")
+
+# ───────────── I. Vouchers ─────────────
+S = "I Vouchers y comprobantes"
+r("I01", S, "Voucher/comprobante de egreso", f"{AUD} §9", 5, "Diseño MIL-TES-01 T3", "P0", CL, 6, "PDF con numeración y trazabilidad", arch="docs/MIL-TES/MIL-TES-01-02-DISENO-TECNICO.md")
+r("I02", S, "Voucher/recibo de ingreso", f"{M1B} (recibo R, depósito)", 6, "Recibos de cobro existen sin documento imprimible", "P0", CL, 4, "Recibo impreso vinculado a cobro")
+r("I03", S, "Documentos de respaldo y adjuntos", f"{AUD} §15", 2, "Patrón de evidencia con hash existe en confirmaciones", "P1", CL, 3, "Adjuntos en voucher", arch="src/lib/facturacion/confirmacion-bancaria-evidencia.ts")
+r("I04", S, "Numeración y anulación de vouchers", f"{M1B}", 8, "Regla de numeración pendiente (D-04)", "P0", CT, 2, "Regla aprobada")
+
+# ───────────── J. Caja y gastos ─────────────
+S = "J Caja y gastos"
+r("J01", S, "Caja general y caja chica", f"{AUD} (cuenta 11101001 sin uso desde 2023-06)", 10, "Confirmar uso actual", "P1", CT, 0, "Declaración de uso")
+r("J02", S, "Fondos y solicitudes de fondos (módulo propio)", "Plataforma propia", 3, "Operativo pero sin partida contable", "P1", CX, 6, "Entrega y liquidación generan asiento", arch="src/lib/tms/fondos.ts", api="tms/fondos", ui="fondos")
+r("J03", S, "Viáticos y liquidaciones", "Plataforma propia", 3, "Operativo; sin integración contable", "P1", CX, 6, "Viático por pagar integrado con Tesorería", ui="viaticos", api="tms/viaticos/por-pagar")
+r("J04", S, "Anticipos a colaboradores, reembolsos y reposición", SOL, 10, "Confirmar procesos reales", "P2", CT, 4, "Procesos definidos")
+r("J05", S, "Arqueos de caja", SOL, 10, "Confirmar uso", "P3", CT, 2, "Declaración de uso")
+r("J06", S, "Integración contable de gastos operativos (TMS)", "Plataforma propia", 8, "Decidir qué gastos generan partida", "P1", NG, 6, "Matriz de eventos aprobada")
+
+# ───────────── K. Activos fijos ─────────────
+S = "K Activos fijos"
+r("K01", S, "Registro, clasificación y ubicación de activos", f"{AUD} §4.1/§9 (módulo existe; 4 ubicaciones, uso mínimo en KT)", 10, "Verificar uso en las otras 11 empresas", "P2", CT, 12, "Decisión: usar o archivar; si se usa, módulo básico")
+r("K02", S, "Depreciación, mejoras, traslados, bajas y ventas", f"{AUD} §9", 10, "Igual a K01", "P2", CT, 10, "Cálculo aprobado y asiento mensual")
+
+# ───────────── L. Inventarios y costos ─────────────
+S = "L Inventarios y costos"
+r("L01", S, "Inventarios, kárdex, valuación y costos", f"{AUD} §9 (sin uso en KT; servicios)", 10, "Verificar uso en otras empresas", "P3", CT, 15, "Decisión de uso")
+r("L02", S, "Inventario de RRHH (uniformes, etc.)", "Plataforma propia", 9, "Independiente; no sustituye a Milenium", "P3", CL, 0, "N/A", tablas="inventario_rrhh")
+
+# ───────────── M. Presupuestos ─────────────
+S = "M Presupuestos y control"
+r("M01", S, "Presupuestos, ejecución y comparativos", f"{AUD} §9 (menú existe)", 10, "Medir uso real", "P2", CT, 10, "Decisión de uso")
+r("M02", S, "Rentabilidad e indicadores", SOL, 10, "Definir indicadores", "P3", NG, 5, "Indicadores aprobados")
+
+# ───────────── N. Estados financieros y reportes ─────────────
+S = "N Estados financieros y reportes"
+r("N01", S, "Balance general", f"{AUD} §14", 8, "Existe versión provisional de laboratorio; falta clasificación aprobada por Contabilidad", "P0", CT, 6, "Balance coincide con Milenium", arch="src/lib/contabilidad/reportes/estados-provisionales.ts", ui="contabilidad/estados-lab")
+r("N02", S, "Estado de resultados (incl. por centro de costo)", f"{AUD} §14", 8, "Igual a N01", "P0", CT, 4, "Estado coincide con Milenium", arch="src/lib/contabilidad/reportes/estados-lab.ts")
+r("N03", S, "Flujo de efectivo y cambios en el patrimonio", f"{AUD} §14 (origen y aplicación de fondos)", 6, "No existen", "P2", CT, 8, "Estado aprobado")
+r("N04", S, "Reportes comparativos y por moneda", f"{AUD} §14", 6, "No existen", "P1", CL, 4, "Comparativo por período")
+r("N05", S, "Reportes consolidados entre empresas", SOL, 6, "No existen", "P2", CL, 6, "Consolidación con eliminaciones aprobadas")
+r("N06", S, "Reportes por centro de costo", f"{AUD} §9", 6, "Depende de A06", "P1", CL, 3, "Reporte por centro", deps="A06")
+r("N07", S, "Reportes bancarios (libro de bancos, listado de cheques)", f"{AUD} §14", 6, "Depende de G03/H", "P0", CL, 4, "Reportes cuadran", deps="G03;H07")
+r("N08", S, "Exportación a Excel y PDF de reportes", f"{AUD} §14 (XLS/PDF)", 1, "Mantener", "P1", CL, 0, "Exportación con control de importes grandes", arch="src/lib/contabilidad/reportes/exportar.ts")
+r("N09", S, "Reportes personalizados utilizados por Contabilidad", f"{AUD} §4.1 (diccionario rcr 317 y rcf 447 reportes)", 10, "Obtener lista de reportes realmente usados", "P0", CT, 10, "Lista priorizada y reproducida", riesgo="Brecha potencialmente grande")
+
+# ───────────── O. Fiscal ─────────────
+S = "O Obligaciones fiscales"
+r("O01", S, "Libro de ventas (con resoluciones autorizadas)", f"{AUD} §9/§14", 7, "No existe", "P0", CL, 6, "Libro coincide con Milenium", riesgo="Obligación mensual desde febrero")
+r("O02", S, "Libro de compras", f"{AUD} §9/§14", 7, "No existe", "P0", CL, 6, "Libro coincide con Milenium")
+r("O03", S, "Archivo ASISTE LIBROS de la SAT", f"{AUD} §9/§14", 7, "No existe; formato oficial vigente por verificar", "P0", CL, 5, "Archivo aceptado por la plataforma de la SAT", riesgo="Requiere fuente oficial")
+r("O04", S, "Cuadre de IVA y gastos no deducibles", f"{AUD} §9", 7, "No existe", "P1", CL, 4, "Cuadre aprobado")
+r("O05", S, "Constancias de retención (ISR/IVA)", SOL, 6, "No existen", "P1", CL, 4, "Constancia emitida y registrada")
+r("O06", S, "Declaraciones y pagos de impuestos", SOL, 10, "Confirmar si se preparan desde Milenium", "P1", CT, 0, "Procedimiento definido")
+r("O07", S, "Vigencias de configuración fiscal e historial", "Plataforma propia", 2, "Existen eventos y autoridades fiscales", "P1", CX, 2, "Historial con vigencia", tablas="cont_fiscal_autoridades;cont_fiscal_eventos")
+r("O08", S, "Conservación de XML y documentos certificados históricos", f"{AUD} §4.1 (f61 es el único respaldo local de lo certificado)", 7, "Hay que preservar f61 y los XML", "P0", TI, 3, "Archivo verificado con hash")
+r("O09", S, "Autorización fiscal por entidad (B1) en rutas financieras", "Plataforma propia", 4, "WIP: A+B1 no aprobado; algunas rutas cerradas con 503", "P0", CX, 15, "Todas las rutas protegidas y probadas con 11.8.9", arch="src/lib/contabilidad/autorizacion-fiscal-b1.ts;docs/MIL-CONT-07A/CXC-AUTORIZACION-PENDIENTE.md")
+
+# ───────────── P. Planillas / SKAS ─────────────
+S = "P Planillas e integración SKAS"
+r("P01", S, "Importación de resultados de SKAS", f"{MC5}; {M1B} PLA-Q13/Q14", 10, "Formato y canal desconocidos", "P1", CT, 6, "Muestra anonimizada y contrato")
+r("P02", S, "Obligaciones con colaboradores y pagos (cheques/transferencias)", f"{M1B}", 5, "MIL-TES-01 T6", "P1", CL, 6, "Pago por lote conciliado", deps="P01;F10")
+r("P03", S, "Partidas contables de planilla, prestaciones y retenciones", f"{M1B} (tipo de póliza PLA)", 10, "Depende de P01", "P1", CT, 5, "Partida por planilla", deps="P01")
+r("P04", S, "Conciliación, duplicidad, reprocesamiento e historial de importaciones", SOL, 5, "Diseño en MIL-TES-01 §10", "P1", CL, 4, "Reproceso idempotente", deps="P01")
+r("P05", S, "Distribución por empresa y centro de costo", SOL, 10, "Depende de A06 y P01", "P1", CT, 3, "Distribución aprobada", deps="A06;P01")
+r("P06", S, "Módulo RRHH de planillas existente en NOVALVION (devengo, ISR/IGSS 2026, autorización)", "Plataforma propia", 8, "Definir su papel frente a SKAS para no duplicar el cálculo", "P0", NG, 1, "Decisión documentada", arch="src/lib/rrhh/planillas.ts;src/lib/rrhh/planilla-fiscal-2026.ts", tablas="rrhh_planilla_lineas", riesgo="Posible duplicación con SKAS")
+
+# ───────────── Q. Integración con otros módulos ─────────────
+S = "Q Integración con módulos NOVALVION"
+r("Q01", S, "TMS: ingresos por viajes", "No existe en Milenium", 4, "Ver D02", "P0", CX, 0, "Ver D02", deps="D02")
+r("Q02", S, "TMS y Flota: gastos operativos y mantenimiento", "No existe en Milenium", 8, "Decidir qué genera partida", "P1", NG, 6, "Matriz de eventos")
+r("Q03", S, "Combustibles (consumos, fondos, conciliación con proveedor)", "No existe en Milenium", 8, "Decidir si se contabiliza por consumo o por factura", "P1", NG, 6, "Matriz de eventos")
+r("Q04", S, "Gestión de Canecas (ventas, compras, comprobante)", "No existe en Milenium", 8, "Decidir si factura por FEL y cómo contabiliza", "P1", NG, 6, "Matriz de eventos")
+r("Q05", S, "Recursos Humanos (nómina, prestaciones, inventario)", "No existe en Milenium", 8, "Ver P06", "P1", NG, 0, "Ver P06")
+r("Q06", S, "Compras, Reciclaje y Tarimas", "No existe en Milenium", 8, "Decidir qué genera partida", "P2", NG, 4, "Matriz de eventos")
+
+# ───────────── R. Transversales ─────────────
+S = "R Transversales"
+r("R01", S, "Seguridad de sesiones y autenticación", "Plataforma propia", 2, "PR de límite de intentos de login abierto (#708)", "P0", CL, 2, "Controles revisados", arch="src/lib/session.ts;src/lib/auth.ts")
+r("R02", S, "Aislamiento entre empresas y entidades", "CLAUDE.md §5", 2, "Codex contuvo endpoints financieros sin auditar en laboratorio", "P0", CX, 5, "Revisión de fuga cruzada por módulo")
+r("R03", S, "Permisos por entidad fiscal individual (#555)", f"{MC5}", 8, "Decisión transversal sin resolver", "P0", NG, 3, "Política ratificada")
+r("R04", S, "Auditoría de operaciones y accesos", f"{AUD} §4.1 (Milenium solo usuario y hora)", 2, "Existe auditoría por módulo; falta bitácora de accesos", "P1", CL, 3, "Bitácora consultable", arch="src/lib/auditoria.ts")
+r("R05", S, "Búsquedas, filtros y paginación en reportes", "Plataforma propia", 2, "Revisar volumen: 196 mil líneas de póliza solo en KT", "P1", CL, 3, "Respuesta aceptable con volumen real")
+r("R06", S, "Documentos adjuntos", "Plataforma propia", 2, "Patrón existe", "P1", CL, 2, "Adjuntos con hash", arch="src/lib/uploads-constants.ts")
+r("R07", S, "Idempotencia, duplicados y concurrencia", "CLAUDE.md §4", 2, "Helper fiscal TX-01 en WIP; escritores pendientes", "P0", CX, 8, "Orden común de bloqueos probado")
+r("R08", S, "Rendimiento con volumen de Milenium", f"{AUD} §2.2", 10, "Sin pruebas de carga con volúmenes reales", "P1", CL, 3, "Pruebas de carga con datos sintéticos de igual tamaño")
+r("R09", S, "Copias de seguridad y restauración recuperable", "CLAUDE.md §9", 10, "No hay evidencia de restauración ensayada", "P0", TI, 3, "Restauración ensayada con evidencia")
+r("R10", S, "Compatibilidad con Hostinger y MariaDB 11.8.9", "CLAUDE.md", 2, "CI en 11.8.9; falta confirmar versión y privilegios (TRIGGER) del hosting", "P0", TI, 2, "Preflight en el entorno real")
+r("R11", S, "Operación diaria con usuarios reales (UAT y capacitación)", f"{AUD} §19", 6, "No planificada", "P0", CT, 8, "Acta de aceptación por área")
+r("R12", S, "Pruebas automatizadas de Facturación en CI", "Hallazgo MIL-ACEL-01", 6, "Ningún workflow ejecuta facturas.test.ts ni borradores-fase1.test.ts", "P0", CX, 1, "Workflow que corre todas las pruebas sin base de datos")
+
+# ───────────── S. Migración ─────────────
+S = "S Migración de Milenium"
+r("S01", S, "Extracción de las tablas DBF a un formato neutral con inventario", f"{AUD} §2 (VFP9, sin código fuente)", 6, "Herramienta de extracción de solo lectura y diccionario de datos", "P0", CL, 6, "Inventario de tablas y conteos por empresa")
+r("S02", S, "Migración de catálogo de cuentas, clientes, proveedores y centros", f"{AUD} §4.1", 6, "Mapeo, validación y carga idempotente", "P0", CL, 6, "Catálogos conciliados 1:1", deps="S01")
+r("S03", S, "Saldos contables y apertura 2027", f"{MC5} P2", 6, "Balance de comprobación al cierre 2026 importado", "P0", CL, 5, "Cuadre a centavo con Milenium", deps="S01;B13")
+r("S04", S, "CxC y CxP pendientes, anticipos y notas", f"{MC5}", 6, "Cartera y obligaciones por documento", "P0", CL, 6, "Totales por tercero iguales", deps="S01")
+r("S05", S, "Bancos, cheques pendientes y última conciliación", f"{AUD} §4.1", 6, "Saldos y cheques en tránsito", "P0", CL, 4, "Conciliación inicial cuadra", deps="S01;H")
+r("S06", S, "Partidas históricas (archivo consultable)", f"{AUD} §4.1 (196 mil líneas en KT)", 6, "Decidir operativo vs archivo", "P1", CT, 5, "Consulta histórica o archivo verificado")
+r("S07", S, "Documentos FEL históricos (XML de f61) y respaldos", f"{AUD} §7", 7, "Preservar y hacerlos consultables", "P0", TI, 3, "Hash por documento", deps="O08")
+r("S08", S, "Ensayos de migración, corte y reversión", f"{AUD} §17", 6, "Al menos dos ensayos completos", "P0", CL, 6, "Ensayo con reversión probada")
+r("S09", S, "Plan de contingencia y operación en paralelo", f"{AUD} §17", 6, "Definir periodo de paralelo y control de doble facturación", "P0", NG, 3, "Plan aprobado")
+
+# ───────────── fin de filas ─────────────
+
+def _verificar_rutas():
+    faltan = []
+    for f in FILAS:
+        for campo in ("arch", "pruebas"):
+            for t in re.split(r"[;]", f[campo]):
+                t = re.sub(r"\s*\(.*\)$", "", t.strip())
+                if not t or " " in t:
+                    continue
+                if "/" in t or t.endswith((".ts", ".tsx", ".sql", ".md", ".yml")):
+                    cand = [os.path.join(RAIZ, t)]
+                    if "/" not in t:
+                        # nombre de archivo suelto: buscar en src/
+                        encontrado = False
+                        for d, _, fs in os.walk(os.path.join(RAIZ, "src")):
+                            if t in fs:
+                                encontrado = True; break
+                        if encontrado: continue
+                    if not any(os.path.exists(c) for c in cand) and not t.startswith("claude/"):
+                        faltan.append((f["id"], t))
+    return faltan
+
+def main():
+    faltan = _verificar_rutas()
+    if faltan:
+        print("RUTAS CITADAS QUE NO EXISTEN:", faltan); sys.exit(1)
+    ids = [f["id"] for f in FILAS]
+    assert len(ids) == len(set(ids)), "IDs duplicados"
+    filas = []
+    for f in FILAS:
+        impl, integ = ESTADOS[f["clase"]]
+        en = {1: "Sí", 2: "Parcial", 3: "Parcial", 4: "Sí (bloqueada)", 5: "No (solo diseño/laboratorio)", 6: "No", 7: "No",
+              8: "Sin definir", 9: "No aplica", 10: "Sin evidencia"}[f["clase"]]
+        filas.append([f["id"], f["mod"], f["nombre"], f["desc"], f["mil"], en, f["arch"], f["tablas"], f["api"], f["ui"], f["pruebas"],
+                      f["deps"], impl, integ, f["neg"], f["riesgo"], f["pend"], f["prio"], f["resp"], f["esf"], f["crit"],
+                      f["clase"], CLASES[f["clase"]]])
+    with open(os.path.join(SALIDA, "MIL-ACEL-01-02-MATRIZ-COBERTURA.csv"), "w", newline="", encoding="utf-8-sig") as fh:
+        w = csv.writer(fh); w.writerow(CAMPOS); w.writerows(filas)
+    # resumen
+    por_clase = Counter(f["clase"] for f in FILAS)
+    por_prio = Counter(f["prio"] for f in FILAS)
+    esf_prio = defaultdict(float); esf_resp = defaultdict(float); esf_mod = defaultdict(float)
+    pend_clase_prio = defaultdict(lambda: Counter())
+    for f in FILAS:
+        esf_prio[f["prio"]] += f["esf"]; esf_resp[f["resp"]] += f["esf"]; esf_mod[f["mod"]] += f["esf"]
+        pend_clase_prio[f["prio"]][f["clase"]] += 1
+    abiertas = [f for f in FILAS if f["clase"] != 1 and f["clase"] != 9]
+    esf_abierto = defaultdict(float)
+    for f in abiertas: esf_abierto[f["prio"]] += f["esf"]
+    resumen = {
+        "total": len(FILAS), "por_clase": {str(k): por_clase.get(k, 0) for k in CLASES}, "por_prioridad": dict(por_prio),
+        "esfuerzo_por_prioridad_abierto": dict(esf_abierto), "esfuerzo_total_abierto": sum(esf_abierto.values()),
+        "esfuerzo_por_responsable": dict(esf_resp), "esfuerzo_por_modulo": dict(esf_mod),
+        "clases_por_prioridad": {p: dict(c) for p, c in pend_clase_prio.items()},
+        "p0_total": sum(1 for f in FILAS if f["prio"] == "P0"),
+        "p0_clase1": sum(1 for f in FILAS if f["prio"] == "P0" and f["clase"] == 1),
+    }
+    with open(os.path.join(SALIDA, "resumen-matriz.json"), "w", encoding="utf-8") as fh:
+        json.dump(resumen, fh, ensure_ascii=False, indent=2)
+    try:
+        import openpyxl
+        from openpyxl.styles import Font, PatternFill, Alignment
+        wb = openpyxl.Workbook(); ws = wb.active; ws.title = "Matriz"
+        ws.append(CAMPOS)
+        for fila in filas: ws.append(fila)
+        for c in ws[1]:
+            c.font = Font(bold=True, color="FFFFFF"); c.fill = PatternFill("solid", fgColor="1F3864"); c.alignment = Alignment(wrap_text=True, vertical="top")
+        ws.freeze_panes = "D2"; ws.auto_filter.ref = ws.dimensions
+        for col, ancho in zip("ABCDEFGHIJKLMNOPQRSTUVW", [7, 22, 40, 36, 38, 14, 40, 26, 26, 22, 30, 20, 16, 16, 28, 28, 46, 9, 18, 10, 38, 6, 30]):
+            ws.column_dimensions[col].width = ancho
+        ws2 = wb.create_sheet("Resumen")
+        ws2.append(["Clase", "Clasificación", "Cantidad"])
+        for k, v in CLASES.items(): ws2.append([k, v, por_clase.get(k, 0)])
+        ws2.append([]); ws2.append(["Prioridad", "Funcionalidades", "Esfuerzo abierto (días-persona)"])
+        for p in ("P0", "P1", "P2", "P3"): ws2.append([p, por_prio.get(p, 0), esf_abierto.get(p, 0)])
+        wb.save(os.path.join(SALIDA, "MIL-ACEL-01-02-MATRIZ-COBERTURA.xlsx"))
+    except ImportError:
+        print("openpyxl no disponible: solo CSV")
+    print(json.dumps(resumen, ensure_ascii=False, indent=1))
+
+if __name__ == "__main__":
+    main()
