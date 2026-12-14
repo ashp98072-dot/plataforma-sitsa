@@ -1,0 +1,133 @@
+# Fallas CONOCIDAS de la suite sin base de datos (origen: main = ya fallaban en main 8266dac0; codex = solo fallan con los cambios de Codex f9a46189).
+# Se miden el 2026-12-14. Una falla que no esté aquí hace fallar el CI. Al corregir una, retírala de esta lista.
+# Formato: origen<TAB>archivo<TAB>prueba
+main	src/app/api/empresas/[slug]/tms/gastos/catalogos/route.test.ts	GET catálogos de Gastos/Fondos incluye cualquier empleado activo de la empresa sin filtrar por puesto o vínculo TMS
+main	src/app/api/empresas/[slug]/tms/gastos/catalogos/route.test.ts	GET catálogos de Gastos/Fondos incluye el catálogo de categorías (mismo que ya usa Gastos, con Bonificación y Reintegro de gastos)
+main	src/app/api/empresas/[slug]/tms/gastos/catalogos/route.test.ts	GET catálogos de Gastos/Fondos incluye el catálogo de métodos de pago (mismo que ya usa Gastos)
+main	src/app/api/empresas/[slug]/tms/gastos/catalogos/route.test.ts	GET catálogos de Gastos/Fondos mantiene empresa_id del tenant en todas las consultas
+main	src/app/api/empresas/[slug]/tms/gastos/catalogos/route.test.ts	GET catálogos de Gastos/Fondos retorna empleados, vehículos, clientes, planes, usuarios y solicitantes con sus datos
+main	src/app/api/empresas/[slug]/tms/gastos/catalogos/route.test.ts	GET catálogos — vehículos propios + compartidos A/B: incluye el vehículo propio y el compartido, con dueña y bandera `compartido`
+main	src/app/api/empresas/[slug]/tms/gastos/catalogos/route.test.ts	GET catálogos — vehículos propios + compartidos E: los vehículos inactivos no son seleccionables (aunque sean propios o compartidos)
+main	src/app/api/empresas/[slug]/tms/gastos/catalogos/route.test.ts	GET catálogos — vehículos propios + compartidos L: sin duplicados (un vehículo propio también presente como acceso aparece una sola vez)
+main	src/app/api/empresas/[slug]/tms/gastos/catalogos/route.test.ts	sirve Viaticos una sola vez para los dos formularios y los filtros
+main	src/app/api/empresas/[slug]/tms/planes/catalogos/route.test.ts	Planes — proyección equivalente al GET real de /tms/catalogos mide JSON y queries con 104 elementos sintéticos por catálogo
+main	src/app/api/empresas/[slug]/tms/planes/programacion-tc.test.ts	PATCH — TC de un viaje TERCERIZADO y cambio de tipo edición conserva/actualiza el snapshot externo (tcExternoPlaca en mayúsculas) sin tocar el catálogo interno
+main	src/app/api/empresas/[slug]/tms/planes/programacion-tc.test.ts	PATCH — editar el TC de un viaje PROPIO cambiar a un TC ya asignado ese día a OTRO plan -> 409 (backend, no solo UI)
+main	src/app/api/empresas/[slug]/tms/planes/programacion-tc.test.ts	PATCH — editar el TC de un viaje PROPIO cambiar de TC valida el nuevo (acceso + clasificación) y reescribe id + fotografía
+main	src/app/api/empresas/[slug]/tms/planes/programacion-tc.test.ts	PATCH — editar el TC de un viaje PROPIO cambiar la fecha del plan revalida el TC contra la NUEVA fecha
+main	src/app/api/empresas/[slug]/tms/planes/programacion-tc.test.ts	PATCH — editar el TC de un viaje PROPIO editar OTROS campos conserva el TC (no reescribe las columnas TC) y el propio plan se autoexcluye de la validación
+main	src/app/api/empresas/[slug]/tms/planes/programacion-tc.test.ts	PATCH — editar el TC de un viaje PROPIO el mismo TC enviado de nuevo no se re-valida (ni por taller) ni se reescribe
+main	src/app/api/empresas/[slug]/tms/planes/programacion-tc.test.ts	PATCH — editar el TC de un viaje PROPIO tcVehiculoId: null quita el TC
+main	src/app/api/empresas/[slug]/tms/planes/programacion-viajes-tercerizados.test.ts	PATCH /tms/planes — patchTipoViaje: cambio de tipo aislado un PATCH sin tipoViaje sigue el flujo normal (no entra a patchTipoViaje, no dispara su SELECT dedicado)
+main	src/app/api/empresas/[slug]/tms/planes/regreso-opcional.test.ts	PATCH /tms/planes — editar y dejar el regreso estimado en null al editar sin regreso estimado, se valida la fecha efectiva
+main	src/app/api/empresas/[slug]/tms/planes/regreso-opcional.test.ts	PATCH /tms/planes — editar y dejar el regreso estimado en null editar y conflicto con un viaje abierto de OTRO plan del mismo piloto: 409
+main	src/app/api/empresas/[slug]/tms/planes/regreso-opcional.test.ts	PATCH /tms/planes — editar y dejar el regreso estimado en null editar y dejar null conserva la validación por empresa y excluye al propio plan
+main	src/app/api/empresas/[slug]/tms/planes/regreso-opcional.test.ts	PATCH /tms/planes — editar y dejar el regreso estimado en null regresoEstimado: null con piloto asignado no da 400 y guarda NULL (sin inventar una hora)
+main	src/app/api/empresas/[slug]/tms/planes/regreso-opcional.test.ts	PATCH /tms/planes — editar y dejar el regreso estimado en null un plan que ya no tenía regreso estimado se puede seguir editando sin exigirlo
+main	src/app/api/empresas/[slug]/tms/planes/regreso-opcional.test.ts	identidad de personal por empleado — POST y PATCH usan la misma regla PATCH: al mover el viaje, el piloto (personal 12, empleado 55) choca con un viaje donde el mismo empleado es Auxiliar (personal 10): 409
+main	src/app/e/[slug]/programacion/programacion-exportar-imagen-wiring.test.ts	programacion-client.tsx — Exportar imagen «Exportar imagen» solo existe en Programación — ningún otro módulo importa programacion-exportar-imagen ni programacion-imagen
+main	src/components/app-shell-navegacion-pendiente.test.ts	AppShell real — cambio de pestaña de Flota (mismo pathname) menús y permisos iguales salvo traslado aprobado de Combustibles a Operaciones
+main	src/lib/compras/contratos.test.ts	no modifica RRHH, credenciales ni esquema SQL
+main	src/lib/compras/requerimiento-ui.test.ts	ajuste transversal sin SQL, RRHH, programación ni credenciales
+codex	src/lib/contabilidad/cxp/facturas-integridad.dom.test.ts	el listado montado muestra factura normal y sobreaplicada sin saldo ficticio ni detalle de pagos
+codex	src/lib/facturacion/borradores-fase1.test.ts	12) doble facturación y concurrencia carrera: si otra transacción se coló entre validar e insertar, el UNIQUE(plan_id) lo frena → 409 y rollback
+codex	src/lib/facturacion/borradores-fase1.test.ts	12) doble facturación y concurrencia deadlock / lock wait timeout de la base se informa como conflicto 409 reintentable, no como error 500
+codex	src/lib/facturacion/borradores-fase1.test.ts	12) doble facturación y concurrencia el mismo viaje no entra a dos borradores: el segundo usuario recibe 409 y no se crea nada
+codex	src/lib/facturacion/borradores-fase1.test.ts	12) doble facturación y concurrencia el mismo viaje repetido en la selección se rechaza antes de tocar la base
+codex	src/lib/facturacion/borradores-fase1.test.ts	12) doble facturación y concurrencia los viajes se bloquean FOR UPDATE en orden ascendente de id, sin importar el orden de la selección (evita interbloqueos)
+codex	src/lib/facturacion/borradores-fase1.test.ts	13) cancelar el borrador libera los viajes anular un Borrador borra sus vínculos y los viajes vuelven a ser facturables
+codex	src/lib/facturacion/borradores-fase1.test.ts	14) snapshots: lo congelado no cambia aunque cambie el cliente, la ruta o la tarifa al LEER una factura se muestra lo congelado (nombre, NIT, descripción, desglose), no el dato vivo
+codex	src/lib/facturacion/borradores-fase1.test.ts	14) snapshots: lo congelado no cambia aunque cambie el cliente, la ruta o la tarifa editar el borrador conserva descripción/ruta/origen/destino/fecha de la línea y el nombre/NIT/dirección del cliente
+codex	src/lib/facturacion/borradores-fase1.test.ts	14) snapshots: lo congelado no cambia aunque cambie el cliente, la ruta o la tarifa si el borrador cambia de cliente, ahora SÍ se fotografía el cliente nuevo
+codex	src/lib/facturacion/borradores-fase1.test.ts	14) snapshots: lo congelado no cambia aunque cambie el cliente, la ruta o la tarifa una factura anterior a FACT-2 se lee sin desglose (null) y con el nombre vivo — sin romper
+codex	src/lib/facturacion/borradores-fase1.test.ts	14) snapshots: lo congelado no cambia aunque cambie el cliente, la ruta o la tarifa una línea anterior a FACT-2 (sin descripción) se fotografía ahora con los datos vigentes
+codex	src/lib/facturacion/borradores-fase1.test.ts	crearFactura — snapshot, IVA y persistencia 11) crea el borrador: cabecera con desglose y snapshot del cliente + una línea congelada por viaje
+codex	src/lib/facturacion/borradores-fase1.test.ts	crearFactura — snapshot, IVA y persistencia 11b) el total del borrador es la suma exacta de las líneas (sin céntimos perdidos)
+codex	src/lib/facturacion/borradores-fase1.test.ts	crearFactura — snapshot, IVA y persistencia 15) la auditoría registra usuario, empresa, totales, política de IVA y los viajes incluidos — sin datos fiscales del cliente
+codex	src/lib/facturacion/borradores-fase1.test.ts	crearFactura — snapshot, IVA y persistencia el nombre fiscal cae al nombre comercial cuando no hay razón social
+codex	src/lib/facturacion/borradores-fase1.test.ts	crearFactura — snapshot, IVA y persistencia moneda extranjera → 409 y NO se escribe nada (la protección es del servidor, no de la UI)
+codex	src/lib/facturacion/borradores-fase1.test.ts	fecha_emision llega como YYYY-MM-DD (nunca «Thu Aug 27») 2026-08-27 se lee como «2026-08-27» (listado y detalle); NULL sigue siendo null
+codex	src/lib/facturacion/borradores-fase1.test.ts	fecha_emision llega como YYYY-MM-DD (nunca «Thu Aug 27») el SELECT formatea la fecha EN SQL (sin depender de cómo el driver materializa DATE ni de la zona horaria)
+codex	src/lib/facturacion/borradores-fase1.test.ts	listarViajesPendientes — «viajes por facturar»: SOLO elegibles (se deriva, sin columna «facturable») destino de catálogo: solo cuenta si existe un tms_lugares de la MISMA empresa con nombre — igual en listado, conteo y KPI
+codex	src/lib/facturacion/borradores-fase1.test.ts	listarViajesPendientes — «viajes por facturar»: SOLO elegibles (se deriva, sin columna «facturable») moneda: el listado, el conteo y el KPI excluyen todo lo que no sea GTQ (vacío/NULL, Q, QTZ, GTQ)
+codex	src/lib/facturacion/borradores-fase1.test.ts	tratamiento de IVA POR LÍNEA: «incluido en la tarifa» o «agregado a la tarifa», incluso mezclados 12) doble facturación sin cambios: dos usuarios con tratamientos DISTINTOS sobre el mismo viaje → solo uno gana, el otro 409
+codex	src/lib/facturacion/borradores-fase1.test.ts	tratamiento de IVA POR LÍNEA: «incluido en la tarifa» o «agregado a la tarifa», incluso mezclados 13) multiempresa: con cualquier tratamiento un viaje de otra empresa sigue sin existir (404)
+codex	src/lib/facturacion/borradores-fase1.test.ts	tratamiento de IVA POR LÍNEA: «incluido en la tarifa» o «agregado a la tarifa», incluso mezclados 5/11) crear la mixta persiste la política y el % de CADA línea, los importes calculados, y deja el resumen del encabezado en NULL
+codex	src/lib/facturacion/borradores-fase1.test.ts	tratamiento de IVA POR LÍNEA: «incluido en la tarifa» o «agregado a la tarifa», incluso mezclados editar un borrador 10) una factura EMITIDA no puede cambiar el tratamiento de ninguna línea: 409 y NINGUNA escritura
+codex	src/lib/facturacion/borradores-fase1.test.ts	tratamiento de IVA POR LÍNEA: «incluido en la tarifa» o «agregado a la tarifa», incluso mezclados editar un borrador 6) editar SIN cambiar tratamientos conserva la política de cada línea, los importes y los textos congelados
+codex	src/lib/facturacion/borradores-fase1.test.ts	tratamiento de IVA POR LÍNEA: «incluido en la tarifa» o «agregado a la tarifa», incluso mezclados editar un borrador 7) cambiar SOLO una línea recalcula esa línea y los totales; la otra queda igual (y el resumen del encabezado se actualiza)
+codex	src/lib/facturacion/borradores-fase1.test.ts	tratamiento de IVA POR LÍNEA: «incluido en la tarifa» o «agregado a la tarifa», incluso mezclados editar un borrador una factura ANULADA tampoco se puede editar (ni el tratamiento de sus líneas)
+codex	src/lib/facturacion/borradores-fase1.test.ts	tratamiento de IVA POR LÍNEA: «incluido en la tarifa» o «agregado a la tarifa», incluso mezclados editar un borrador una línea de un borrador anterior a esta versión (sin tratamiento congelado) se edita eligiendo explícitamente el tratamiento
+codex	src/lib/facturacion/borradores-fase1.test.ts	tratamiento de IVA POR LÍNEA: «incluido en la tarifa» o «agregado a la tarifa», incluso mezclados encabezado: con TODAS las líneas iguales el resumen es 1 (incluido) o 0 (agregado); con mezcla NULL
+codex	src/lib/facturacion/borradores-fase1.test.ts	tratamiento de IVA POR LÍNEA: «incluido en la tarifa» o «agregado a la tarifa», incluso mezclados la auditoría resume el tratamiento de cada viaje de la factura mixta
+codex	src/lib/facturacion/borradores-fase1.test.ts	tratamiento de IVA POR LÍNEA: «incluido en la tarifa» o «agregado a la tarifa», incluso mezclados la vista previa y crear producen EXACTAMENTE los mismos importes por línea y de documento (todas las combinaciones)
+codex	src/lib/facturacion/cuentas-por-cobrar-shared.test.ts	M-2a · arquitectura: fuente única, solo lectura y sin vencimiento inventado D. ningún archivo de M-2a usa `cont_cxc` ni contabilidad, FEL o INFILE
+codex	src/lib/facturacion/facturas.test.ts	FACT-1-UI — obtenerKpisFacturacion: agregado SQL sobre TODO el universo, nunca sobre una página pendienteCobro = valorFacturado - cobrado (nunca guardado, siempre derivado)
+codex	src/lib/facturacion/facturas.test.ts	FACT-1-UI — obtenerKpisFacturacion: agregado SQL sobre TODO el universo, nunca sobre una página usa EXACTAMENTE la misma condición que listarViajesPendientes (Cerrado + NOT EXISTS fact_factura_viajes)
+codex	src/lib/facturacion/facturas.test.ts	FACT-3 — obtenerFactura: una Anulada se lee de su histórico, nunca de datos vivos Anulada anterior a FACT-3 (sin líneas conservadas): viajes vacíos, sin inventar nada
+codex	src/lib/facturacion/facturas.test.ts	FACT-3 — obtenerFactura: una Anulada se lee de su histórico, nunca de datos vivos Anulada: las líneas salen del histórico (todas, con base/IVA/total) y se informa quién y cuándo anuló
+codex	src/lib/facturacion/facturas.test.ts	FACT-3 — obtenerFactura: una Anulada se lee de su histórico, nunca de datos vivos Borrador/Emitida: sigue leyendo los vínculos activos (y no consulta el histórico ni la auditoría de anulación)
+codex	src/lib/facturacion/facturas.test.ts	FACT-3 — obtenerFactura: una Anulada se lee de su histórico, nunca de datos vivos multiempresa: la factura se busca por empresa_id y, si es de otra empresa, no se lee ningún histórico
+codex	src/lib/facturacion/facturas.test.ts	FACT-3 — obtenerFactura: una Anulada se lee de su histórico, nunca de datos vivos si la tabla histórica aún no existe (código desplegado antes de la migración) la lectura NO falla: queda sin detalle
+codex	src/lib/facturacion/facturas.test.ts	HOTFIX PRE-MERGE PR #113 — Hallazgo 2: paginación server-side, nunca LIMIT fijo silencioso el COUNT(*) usa EXACTAMENTE los mismos parámetros de filtro que el listado (solo sin LIMIT/OFFSET)
+codex	src/lib/facturacion/facturas.test.ts	HOTFIX PRE-MERGE PR #113 — Hallazgo 2: paginación server-side, nunca LIMIT fijo silencioso listarFacturas: page/pageSize inválidos (<=0) caen al default en vez de romper la consulta
+codex	src/lib/facturacion/facturas.test.ts	HOTFIX PRE-MERGE PR #113 — Hallazgo 2: paginación server-side, nunca LIMIT fijo silencioso listarFacturas: sin page/pageSize usa el default (page=1, pageSize=50) y devuelve totalReal vía COUNT(*) independiente
+codex	src/lib/facturacion/facturas.test.ts	HOTFIX PRE-MERGE PR #114 — Hallazgo 1: un viaje sin cliente vinculado NUNCA es facturable la misma condición (cli.id IS NOT NULL) aplica también al KPI de viajes pendientes (obtenerKpisFacturacion reutiliza condicionesViajesPendientes)
+codex	src/lib/facturacion/facturas.test.ts	anularFactura 21) anular CON pagos registrados se rechaza (requiere nota de crédito futura)
+codex	src/lib/facturacion/sin-fel-fase1.test.ts	Fase 1 NO usa FEL: ni INFILE, ni SAT, ni credenciales, ni HTTP externo ningún código lee variables de entorno ni secretos
+main	src/lib/flota/cb2/http-origin.test.ts	HTTP CB2: origen y guard de los nueve endpoints preview 'HALEL' detrás de proxy: 'cuatro hojas representativas de audit…', parser y recibo reales con conexión simulada
+main	src/lib/flota/cb2/http-origin.test.ts	HTTP CB2: origen y guard de los nueve endpoints preview 'HALEL' detrás de proxy: 'fixture anterior', parser y recibo reales con conexión simulada
+main	src/lib/flota/cb2/http-origin.test.ts	HTTP CB2: origen y guard de los nueve endpoints preview 'SHELL' detrás de proxy: 'tres hojas mensuales sintéticas', parser y recibo reales con conexión simulada
+main	src/lib/flota/cb2/resumen-corte.test.ts	corte temporal del resumen integrado resumenIntegrado conserva el ámbito de empresa 7 y los cortes mediante consultas simuladas
+main	src/lib/flota/cb2/resumen-corte.test.ts	corte temporal del resumen integrado resumenIntegrado conserva el ámbito de empresa 8 y los cortes mediante consultas simuladas
+main	src/lib/flota/cb2/terceros.test.ts	persistencia y confirmación: servicios reales con adaptadores mock; no motor real primera alta pendiente, revisión independiente y segunda importación reconocida sin recrear identidades
+main	src/lib/flota/cb2/terceros.test.ts	persistencia y confirmación: servicios reales con adaptadores mock; no motor real revocar después del preview impide confirmar aunque se conserve el ID
+main	src/lib/flota/combustible-04a-secuencias.test.ts	04A secuencias reales sobre adaptador SQL en memoria, no garantía DB C2B no revalida callback de autorización del servicio CB2: deuda de contrato, no permiso aprobado
+main	src/lib/flota/combustible-04a-secuencias.test.ts	04A secuencias reales sobre adaptador SQL en memoria, no garantía DB C2B reclasificación posterior al preview exige nuevo recibo antes del upload
+main	src/lib/flota/combustible-04a-secuencias.test.ts	04A secuencias reales sobre adaptador SQL en memoria, no garantía DB C2B repetido devuelve 409, no recupera resultado idempotente CB2
+main	src/lib/flota/combustible-04a-secuencias.test.ts	04A secuencias reales sobre adaptador SQL en memoria, no garantía DB C2B token vencido aun con archivo confirmado no recupera recibo previo
+main	src/lib/flota/combustible-04a-secuencias.test.ts	04A secuencias reales sobre adaptador SQL en memoria, no garantía DB C2B → CB2 bloquea candidato y conserva evidencia original; no crea consumo
+main	src/lib/flota/combustible-04a-secuencias.test.ts	04A secuencias reales sobre adaptador SQL en memoria, no garantía DB CB2 mismo vale en archivo nuevo reutiliza consumo y deja el vale interno intacto
+main	src/lib/flota/combustible-04a-secuencias.test.ts	04A secuencias reales sobre adaptador SQL en memoria, no garantía DB CB2 → C2B guarda consumo y reporte coexistentes sin consultar CB2 desde C2B ni alterar vale interno
+main	src/lib/flota/combustible-04a-secuencias.test.ts	04A secuencias reales sobre adaptador SQL en memoria, no garantía DB carga interna del mismo vale bloquea preview y confirmación CB2, conservando evidencia sin contabilizar dos veces
+main	src/lib/flota/combustible-04a-secuencias.test.ts	04A secuencias reales sobre adaptador SQL en memoria, no garantía DB clave CB2 reutilizada con actor diferente rechaza recuperación
+main	src/lib/flota/combustible-04a-secuencias.test.ts	04A secuencias reales sobre adaptador SQL en memoria, no garantía DB clave CB2 reutilizada con contenido diferente rechaza recuperación
+main	src/lib/flota/combustible-04a-secuencias.test.ts	04A secuencias reales sobre adaptador SQL en memoria, no garantía DB diario CB2 incompleto impide recuperar y no certifica otra importación
+main	src/lib/flota/combustible-04a-secuencias.test.ts	04A secuencias reales sobre adaptador SQL en memoria, no garantía DB misma clave recupera antes de token vencido; no duplica evidencia ni auditoría
+main	src/lib/flota/combustible-04a-secuencias.test.ts	04A secuencias reales sobre adaptador SQL en memoria, no garantía DB mismo archivo CB2 con clave nueva requiere reanudación en vez de crear otra cabecera
+main	src/lib/flota/combustible-04a-secuencias.test.ts	04A secuencias reales sobre adaptador SQL en memoria, no garantía DB mismo vale con monto distinto bloquea nueva aparición, sin sobrescribir consumo previo
+main	src/lib/flota/combustible-04a-secuencias.test.ts	04A secuencias reales sobre adaptador SQL en memoria, no garantía DB token vencido sin operación previa no sube evidencia
+main	src/lib/flota/combustible-04a-secuencias.test.ts	04A transacción CB2 y conservación de evidencia comparada C2B COMMIT confirmado conserva evidencia
+main	src/lib/flota/combustible-04a-secuencias.test.ts	04A transacción CB2 y conservación de evidencia comparada C2B COMMIT incierto conserva evidencia potencialmente referenciada
+main	src/lib/flota/combustible-04a-secuencias.test.ts	04A transacción CB2 y conservación de evidencia comparada C2B rollback antes de COMMIT compensa solo evidencia nueva
+main	src/lib/flota/combustible-04a-secuencias.test.ts	04A transacción CB2 y conservación de evidencia comparada CB2 COMMIT confirmado conserva evidencia
+main	src/lib/flota/combustible-04a-secuencias.test.ts	04A transacción CB2 y conservación de evidencia comparada CB2 COMMIT incierto conserva evidencia potencialmente referenciada
+main	src/lib/flota/combustible-04a-secuencias.test.ts	04A transacción CB2 y conservación de evidencia comparada CB2 rollback antes de COMMIT compensa solo evidencia nueva
+main	src/lib/flota/combustible-04a-secuencias.test.ts	04A transacción CB2 y conservación de evidencia comparada CB2 rollback fallido clasifica resultado incierto y conserva archivo preparado
+main	src/lib/flota/combustible-04a-secuencias.test.ts	04A transacción CB2 y conservación de evidencia comparada catálogo empleado revocado después del preview impide consumo
+main	src/lib/flota/combustible-04a-secuencias.test.ts	04A transacción CB2 y conservación de evidencia comparada catálogo proveedor revocado después del preview impide consumo
+main	src/lib/flota/combustible-04a-secuencias.test.ts	04A transacción CB2 y conservación de evidencia comparada catálogo vehiculo revocado después del preview impide consumo
+main	src/lib/flota/combustible-autorizacion-http.test.ts	rutas HTTP con guard real, no guard simulado Ver + conciliar permite únicamente su acción
+main	src/lib/flota/combustible-autorizacion-http.test.ts	rutas HTTP con guard real, no guard simulado Ver + editar_pendientes permite únicamente su acción
+main	src/lib/flota/combustible-autorizacion-http.test.ts	rutas HTTP con guard real, no guard simulado Ver + gestionar_estaciones permite únicamente su acción
+main	src/lib/flota/combustible-autorizacion-http.test.ts	rutas HTTP con guard real, no guard simulado Ver + registrar permite únicamente su acción
+main	src/lib/flota/combustible-autorizacion-http.test.ts	rutas HTTP con guard real, no guard simulado Ver + revisar permite únicamente su acción
+main	src/lib/flota/combustible-autorizacion-http.test.ts	rutas HTTP con guard real, no guard simulado Ver + ver permite únicamente su acción
+main	src/lib/flota/combustible-autorizacion-http.test.ts	rutas HTTP con guard real, no guard simulado registrar consume estaciones activas sin habilitar mantenimiento y usa tenant del servidor
+main	src/lib/flota/combustible-estaciones-http.test.ts	ver consume catálogo sin exigir editar
+main	src/lib/flota/edicion-vehiculos-multiempresa.test.ts	PATCH /flota/vehiculos — backend 2. usuario de Taller SIN acceso directo a la propietaria: edita el vehículo de Frescofresh compartido y visible en Mónaco (basta con que Mónaco lo vea)
+main	src/lib/flota/edicion-vehiculos-multiempresa.test.ts	PATCH /flota/vehiculos — backend 6. la edición transversal no transfiere la propiedad: el vehículo sigue siendo de Frescofresh (empresa_id intacto, sin tocar los accesos compartidos)
+main	src/lib/flota/edicion-vehiculos-multiempresa.test.ts	PATCH /flota/vehiculos — backend 7. (G) lo que solo define la empresa dueña NO se abre con el permiso: compartición, tipo de unidad y limpiar kilometraje siguen siendo 403
+main	src/lib/flota/edicion-vehiculos-multiempresa.test.ts	PATCH /flota/vehiculos — backend A. propietaria normal: edita; el UPDATE va acotado por la empresa propietaria
+main	src/lib/flota/edicion-vehiculos-multiempresa.test.ts	PATCH /flota/vehiculos — backend B2. la operación de taller de un vehículo compartido sigue disponible sin el permiso transversal (cada acción conserva su permiso)
+main	src/lib/flota/edicion-vehiculos-multiempresa.test.ts	PATCH /flota/vehiculos — backend C. otra empresa CON permiso transversal: edita todos los campos normales, filtros incluidos, y la propiedad NO cambia
+main	src/lib/flota/edicion-vehiculos-multiempresa.test.ts	PATCH /flota/vehiculos — backend C2. un empresa_id enviado por el cliente se ignora: manda la propietaria leída de la BD
+main	src/lib/flota/edicion-vehiculos-multiempresa.test.ts	PATCH /flota/vehiculos — backend D. Encargado de Taller (rol no administrador, permiso asignado): edita los vehículos compartidos en Mónaco de cualquier empresa propietaria
+main	src/lib/flota/edicion-vehiculos-multiempresa.test.ts	PATCH /flota/vehiculos — backend E. Admin General: el bypass administrativo existente sigue funcionando (la capacidad es verdadera) y accesoTodas cubre las empresas
+main	src/lib/flota/edicion-vehiculos-multiempresa.test.ts	PATCH /flota/vehiculos — backend auditoría: solo la edición transversal se registra (vehículo, empresa propietaria, usuario, empresa activa), una sola vez
+main	src/lib/flota/tipo-unidad-flota.test.ts	listarDisponibilidadVehiculos — tipoUnidad con fallback SIN la columna (migración pendiente): reintenta con la consulta de siempre — conserva las unidades compartidas y todo cae a VEHICULO
+main	src/lib/flota/tipo-unidad-flota.test.ts	listarDisponibilidadVehiculos — tipoUnidad con fallback con la columna migrada: expone tipoUnidad normalizado (TC / CABEZAL / VEHICULO)
+main	src/lib/flota/vehiculos-catalogo.test.ts	catálogo diagnostica exclusivamente filas accesibles, parametriza tenant y no consulta otros vehículos
+main	src/lib/tms/programacion-dependencias-livianas.test.ts	Equivalencia con BASE exacta (requiere objeto Git) src/app/e/[slug]/programacion/edicion-rapida-helpers.ts: fuera de imports no cambia ninguna instrucción
+main	src/next-config-build-workers.test.ts	Hostinger — límite de build verificado en Next 16.4.1 la versión fijada y el esquema OFICIAL aceptan cpus=1 sin opciones desconocidas
+main	src/next-config-build-workers.test.ts	Hostinger — límite de build verificado en Next 16.4.1 mantiene loaders, servidor, headers/compresión y comando de build

@@ -1,0 +1,65 @@
+name: MIL integración amplia
+# Corre TODA la suite sin base de datos (incluye lo que los workflows especializados no ejecutan)
+# y la compara contra ci/integracion/fallas-conocidas.tsv: falla ante cualquier falla NUEVA.
+# Los workflows especializados (mil-cont05*, mil-fiscal-fuente, rep-sem-mariadb) se conservan.
+on:
+  push:
+    branches: ['claude/milenium-integracion-principal']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  suite-completa:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4.2.2
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4.4.0
+        with:
+          node-version: '22'
+          cache: npm
+      - run: npm ci --no-audit --no-fund
+      - run: npx tsc --noEmit
+      - name: Suite completa sin base de datos
+        run: >-
+          npx vitest run --exclude '**/*.db.test.ts' --exclude '**/*.local.test.ts'
+          --exclude '**/*.integration.test.ts' --exclude 'node_modules/**'
+          --reporter=json --outputFile=vitest-completo.json || true
+      - name: Comparar contra fallas conocidas
+        run: node scripts/ci/integracion/comparar-baseline.mjs vitest-completo.json ci/integracion/fallas-conocidas.tsv
+      - uses: actions/upload-artifact@v4.6.2
+        if: always()
+        with:
+          name: vitest-completo
+          path: vitest-completo.json
+          if-no-files-found: warn
+  tesoreria-mariadb:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    services:
+      mariadb:
+        image: mariadb:11.8.9
+        env:
+          MARIADB_ALLOW_EMPTY_ROOT_PASSWORD: '1'
+          MARIADB_ROOT_HOST: '%'
+        ports: ['3411:3306']
+        options: >-
+          --health-cmd="healthcheck.sh --connect --innodb_initialized"
+          --health-interval=5s --health-timeout=5s --health-retries=20
+    steps:
+      - uses: actions/checkout@v4.2.2
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4.4.0
+        with:
+          node-version: '22'
+          cache: npm
+      - run: npm ci --no-audit --no-fund
+      - name: Tesorería T1 en MariaDB 11.8.9 aislada
+        env:
+          TES_ARNES_DESTRUCTIVO: 'SI'
+          TES_DB_HOST: '127.0.0.1'
+          TES_DB_PORT: '3411'
+        run: npx vitest run src/lib/tesoreria --no-file-parallelism

@@ -798,6 +798,39 @@ export async function requireTenantCxp(
   return { session, empresa };
 }
 
+
+/** Tesorería (MIL-TES-01 T1): mismo contrato que requireTenantCxp (módulo Contabilidad + fila propia; sin fallback a contabilidad:editar). */
+export async function requireTenantTes(
+  slug: string,
+  fila: "tes_bancos" | "tes_chequeras" | "tes_numeros" | "tes_politica" | "tes_bitacora",
+  accion: AccionPermiso,
+  mensajeSinPermiso = "Sin permiso para Tesorería.",
+): Promise<Ok | Fail> {
+  const tenant = await requireTenant(slug);
+  if (tenant.error) return tenant;
+
+  const { session, empresa } = tenant;
+  if (session.rol === "Admin") return { session, empresa };
+
+  const empresaMods = empresa.modulos.length
+    ? empresa.modulos
+    : modulosPorRol(session.rol);
+  if (empresaMods.length && !empresaMods.includes("contabilidad")) {
+    return {
+      error: NextResponse.json(
+        { error: "Esta empresa no tiene el módulo Contabilidad." },
+        { status: 403 },
+      ),
+    };
+  }
+
+  const perms = await permisosEfectivos(session.id, session.rol as RolGlobal);
+  if (!tienePermiso(perms, fila, accion)) {
+    return { error: NextResponse.json({ error: mensajeSinPermiso }, { status: 403 }) };
+  }
+  return { session, empresa };
+}
+
 /**
  * Corrección de matriz de permisos — Programación deja de depender
  * exclusivamente de "tms": mismo patrón que requireTenantViajesCerrar

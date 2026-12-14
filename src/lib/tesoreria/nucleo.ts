@@ -1,0 +1,52 @@
+import type { PoolConnection, RowDataPacket } from "mysql2/promise";
+import { getPool } from "@/lib/db";
+import { bloquearAmbito } from "@/lib/contabilidad/ambito";
+import { ErrorTes } from "./errores";
+
+export type ActorTes = { id: number };
+export type AmbitoTes = { empresaId: number; entidadId: number };
+
+/** Orden de bloqueos de Tesorería: empresa → entidad (bloquearAmbito) → cuenta bancaria → chequera → números → eventos. Nunca al revés. */
+export async function conTxTes<T>(ambito: AmbitoTes, actor: ActorTes, fn: (c: PoolConnection) => Promise<T>): Promise<T> {
+  const c = await getPool().getConnection();
+  try {
+    await c.beginTransaction();
+    await bloquearAmbito(c, ambito.empresaId, { entidadId: ambito.entidadId, usuarioId: actor.id, admin: false }, true);
+    const r = await fn(c);
+    await c.commit();
+    return r;
+  } catch (e) {
+    try { await c.rollback(); } catch { /* conexión ya caída */ }
+    if (esConflictoBloqueo(e)) throw new ErrorTes("Conflicto de concurrencia. Reintenta la operación.", 409, "CONFLICTO_CONCURRENCIA");
+    throw e;
+  } finally { c.release(); }
+}
+function esConflictoBloqueo(e: unknown) {
+  const code = (e as { code?: string })?.code;
+  return code === "ER_LOCK_DEADLOCK" || code === "ER_LOCK_WAIT_TIMEOUT";
+}
+
+export type ObjetoEvento = "CUENTA" | "POLITICA" | "CHEQUERA" | "NUMERO";
+export async function registrarEvento(c: PoolConnection, a: AmbitoTes, actor: ActorTes, e: {
+  objeto: ObjetoEvento; objetoId: number; accion: string; anterior?: string | null; nuevo?: string | null; motivo?: string | null; detalle?: Record<string, unknown>;
+}) {
+  await c.query(
+    `INSERT INTO tes_eventos (empresa_id, entidad_id, objeto, objeto_id, accion, estado_anterior, estado_nuevo, usuario_id, motivo, detalle)
+     VALUES (?,?,?,?,?,?,?,?,?,?)`,
+    [a.empresaId, a.entidadId, e.objeto, e.objetoId, e.accion, e.anterior ?? null, e.nuevo ?? null, actor.id, e.motivo ?? null, e.detalle ? JSON.stringify(e.detalle) : null],
+  );
+}
+
+export const entero = (v: unknown, campo: string, max = 2147483647): number => {
+  const n = typeof v === "string" && /^[1-9]\d*$/.test(v) ? Number(v) : v;
+  if (typeof n !== "number" || !Number.isSafeInteger(n) || n < 1 || n > max) throw new ErrorTes(`${campo} inválido.`, 400, "CAMPO_INVALIDO");
+  return n;
+};
+export const texto = (v: unknown, campo: string, max: number, requerido = true): string | null => {
+  if (v == null || (typeof v === "string" && !v.trim())) { if (requerido) throw new ErrorTes(`${campo} es obligatorio.`, 400, "CAMPO_INVALIDO"); return null; }
+  if (typeof v !== "string") throw new ErrorTes(`${campo} inválido.`, 400, "CAMPO_INVALIDO");
+  const t = v.trim();
+  if (t.length > max) throw new ErrorTes(`${campo} excede ${max} caracteres.`, 400, "CAMPO_INVALIDO");
+  return t;
+};
+export const bloquear = async (c: PoolConnection, sql: string, params: unknown[]) => (await c.query<RowDataPacket[]>(sql, params))[0];

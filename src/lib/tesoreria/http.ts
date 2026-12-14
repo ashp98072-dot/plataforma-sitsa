@@ -1,0 +1,65 @@
+import { NextResponse } from "next/server";
+import { requireTenantTes } from "@/lib/tenant";
+import { ambitoDesdeRequest, errorAmbito } from "@/lib/contabilidad/ambito";
+import { ErrorTes } from "./errores";
+import { actualizarCuentaBancaria, crearCuentaBancaria, listarCuentasBancarias } from "./cuentas";
+import { anularNumero, cambiarEstadoChequera, consumirNumero, crearChequera, inutilizarNumero, listarChequeras, listarEventos, listarNumeros } from "./chequeras";
+import { guardarPolitica, obtenerPolitica } from "./politica";
+import { entero } from "./nucleo";
+
+const NO_STORE = { "Cache-Control": "private, no-store" };
+type Fila = Parameters<typeof requireTenantTes>[1];
+type Contexto = { req: Request; empresaId: number; entidadId: number; actor: { id: number }; sp: URLSearchParams };
+
+const json = (data: unknown, status = 200) => NextResponse.json(data, { status, headers: NO_STORE });
+function responderError(e: unknown) {
+  if (e instanceof ErrorTes) return NextResponse.json({ error: e.message, codigo: e.codigo }, { status: e.status, headers: NO_STORE });
+  const ambito = errorAmbito(e);
+  if (ambito) return ambito;
+  const code = (e as { code?: string })?.code;
+  if (code === "ER_NO_SUCH_TABLE" || code === "ER_BAD_FIELD_ERROR") {
+    return NextResponse.json({ error: "Esquema de Tesorería pendiente. Aplica la migración de Tesorería antes de usar el módulo.", codigo: "MIGRACION_PENDIENTE" }, { status: 503, headers: NO_STORE });
+  }
+  console.error("[tesoreria]", { code: code ?? "desconocido" });
+  return NextResponse.json({ error: "No se pudo completar la operación. Intenta nuevamente." }, { status: 500, headers: NO_STORE });
+}
+const cuerpo = async (req: Request) => {
+  const b = await req.json().catch(() => null);
+  if (!b || typeof b !== "object" || Array.isArray(b)) throw new ErrorTes("Cuerpo de la solicitud inválido.", 400, "CUERPO_INVALIDO");
+  return b as Record<string, unknown>;
+};
+/** Identidad, empresa y permisos salen de la sesión del servidor; el único dato del cliente es la entidad pedida, que se valida contra la empresa de la sesión. */
+async function proteger(req: Request, slug: string, fila: Fila, accion: "ver" | "editar", fn: (c: Contexto) => Promise<NextResponse>) {
+  const g = await requireTenantTes(slug, fila, accion, "Sin permiso para esta operación de Tesorería.");
+  if (g.error) return g.error;
+  try {
+    const { entidadId } = ambitoDesdeRequest(req, g.session);
+    return await fn({ req, empresaId: g.empresa.id, entidadId, actor: { id: g.session.id }, sp: new URL(req.url).searchParams });
+  } catch (e) { return responderError(e); }
+}
+const amb = (c: Contexto) => ({ empresaId: c.empresaId, entidadId: c.entidadId });
+
+export const listarCuentasHttp = (req: Request, slug: string) => proteger(req, slug, "tes_bancos", "ver", async c => json({ cuentas: await listarCuentasBancarias(amb(c)) }));
+export const crearCuentaHttp = (req: Request, slug: string) => proteger(req, slug, "tes_bancos", "editar", async c => json({ cuenta: await crearCuentaBancaria(amb(c), c.actor, await cuerpo(req)) }, 201));
+export const actualizarCuentaHttp = (req: Request, slug: string, id: string) => proteger(req, slug, "tes_bancos", "editar", async c => json({ cuenta: await actualizarCuentaBancaria(amb(c), c.actor, entero(id, "Cuenta bancaria"), await cuerpo(req)) }));
+export const listarChequerasHttp = (req: Request, slug: string) => proteger(req, slug, "tes_chequeras", "ver", async c => {
+  const cuenta = c.sp.get("cuenta");
+  return json({ chequeras: await listarChequeras(amb(c), cuenta ? entero(cuenta, "Cuenta bancaria") : undefined) });
+});
+export const crearChequeraHttp = (req: Request, slug: string) => proteger(req, slug, "tes_chequeras", "editar", async c => json({ chequera: await crearChequera(amb(c), c.actor, await cuerpo(req)) }, 201));
+export const estadoChequeraHttp = (req: Request, slug: string, id: string) => proteger(req, slug, "tes_chequeras", "editar", async c => json({ chequera: await cambiarEstadoChequera(amb(c), c.actor, entero(id, "Chequera"), await cuerpo(req)) }));
+export const listarNumerosHttp = (req: Request, slug: string, id: string) => proteger(req, slug, "tes_chequeras", "ver", async c => json({ numeros: await listarNumeros(amb(c), entero(id, "Chequera")) }));
+export const numerarHttp = (req: Request, slug: string, id: string) => proteger(req, slug, "tes_numeros", "editar", async c => {
+  const b = await cuerpo(req);
+  if (b.accion === "CONSUMIR") return json(await consumirNumero(amb(c), c.actor, entero(id, "Chequera"), b), 201);
+  if (b.accion === "INUTILIZAR") return json(await inutilizarNumero(amb(c), c.actor, entero(id, "Chequera"), b), 201);
+  throw new ErrorTes("Acción inválida.", 400, "CAMPO_INVALIDO");
+});
+export const anularNumeroHttp = (req: Request, slug: string, id: string) => proteger(req, slug, "tes_numeros", "editar", async c => json({ numero: await anularNumero(amb(c), c.actor, entero(id, "Número"), await cuerpo(req)) }));
+export const obtenerPoliticaHttp = (req: Request, slug: string) => proteger(req, slug, "tes_politica", "ver", async c => json({ politica: await obtenerPolitica(amb(c)) }));
+export const guardarPoliticaHttp = (req: Request, slug: string) => proteger(req, slug, "tes_politica", "editar", async c => json({ politica: await guardarPolitica(amb(c), c.actor, await cuerpo(req)) }));
+export const listarEventosHttp = (req: Request, slug: string) => proteger(req, slug, "tes_bitacora", "ver", async c => {
+  const objeto = c.sp.get("objeto"), oid = c.sp.get("id");
+  if (objeto && !["CUENTA", "POLITICA", "CHEQUERA", "NUMERO"].includes(objeto)) throw new ErrorTes("Objeto inválido.", 400, "CAMPO_INVALIDO");
+  return json({ eventos: await listarEventos(amb(c), { objeto: objeto ?? undefined, objetoId: oid ? entero(oid, "Id") : undefined }) });
+});

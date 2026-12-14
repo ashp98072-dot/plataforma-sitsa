@@ -174,6 +174,16 @@ agregar("contabilidad",
   { ...accion("cxp_pagos","cxp_registrar_pago","Registrar pagos a proveedores (CxP)",E), requiere: "cxp_ver_pagos", grupo: "Cuentas por pagar" },
   { ...accion("cxp_reversar_pago","cxp_reversar_pago","Reversar pagos a proveedores (CxP)",E), grupo: "Cuentas por pagar" },
   { ...accion("cxp_bitacora","cxp_ver_bitacora","Ver bitácora de movimientos de CxP","puedeVer"), requiere: "cxp_ver", grupo: "Cuentas por pagar" });
+// TESORERÍA (MIL-TES-01 T1): filas propias (ver PERMISOS_TES en permisos-shared.ts), sin equivalencia por rol.
+agregar("contabilidad",
+  { ...accion("tes_bancos","tes_ver_bancos","Ver cuentas bancarias (Tesorería)","puedeVer"), grupo: "Tesorería" },
+  { ...accion("tes_bancos","tes_editar_bancos","Administrar cuentas bancarias (Tesorería)",E), requiere: "tes_ver_bancos", grupo: "Tesorería" },
+  { ...accion("tes_chequeras","tes_ver_chequeras","Ver chequeras (Tesorería)","puedeVer"), grupo: "Tesorería" },
+  { ...accion("tes_chequeras","tes_editar_chequeras","Administrar chequeras y rangos (Tesorería)",E), requiere: "tes_ver_chequeras", grupo: "Tesorería" },
+  { ...accion("tes_numeros","tes_numerar_cheques","Consumir, inutilizar y anular números de cheque (Tesorería)",E), requiere: "tes_ver_chequeras", grupo: "Tesorería" },
+  { ...accion("tes_politica","tes_ver_politica","Ver política de Tesorería","puedeVer"), grupo: "Tesorería" },
+  { ...accion("tes_politica","tes_editar_politica","Editar política de Tesorería",E), requiere: "tes_ver_politica", grupo: "Tesorería" },
+  { ...accion("tes_bitacora","tes_ver_bitacora","Ver historial de Tesorería","puedeVer"), grupo: "Tesorería" });
 // FLOTA-EDITAR-VEHICULOS-OTRAS-EMPRESAS: acción especializada de Vehículos (fila propia `flota_vehiculos_otras_empresas`, flag editar). Activarla implica
 // «Ver vehículos» y quitar «Ver vehículos» la limpia (mismas dependencias que el resto de acciones, ver cambiarAccion). No es acceso global: solo habilita editar
 // vehículos de otras empresas que sean ACCESIBLES desde la empresa activa (propios o compartidos con ella); no amplía las operaciones solo-dueña.

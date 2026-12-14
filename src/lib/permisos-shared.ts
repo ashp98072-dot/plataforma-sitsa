@@ -191,6 +191,27 @@ const LABEL_PERMISO_CXP: Record<PermisoCxp, string> = {
 };
 
 /**
+ * TESORERÍA (MIL-TES-01 T1): filas propias dentro de "contabilidad" (mismo patrón que PERMISOS_CXP). NINGUNA se concede por rol; Admin las recibe por catálogo.
+ *   - tes_bancos: ver / administrar cuentas bancarias (alta, edición, activación).
+ *   - tes_chequeras: ver / administrar chequeras y rangos de correlativos.
+ *   - tes_numeros: consumir, inutilizar o anular números de cheque (permiso aparte de administrar la chequera).
+ *   - tes_politica: ver / editar la política de Tesorería de la entidad (campos pendientes de Contabilidad).
+ *   - tes_bitacora: ver el historial append-only de Tesorería.
+ */
+export const PERMISOS_TES = ["tes_bancos", "tes_chequeras", "tes_numeros", "tes_politica", "tes_bitacora"] as const;
+export type PermisoTes = (typeof PERMISOS_TES)[number];
+export function esPermisoTes(m: string): m is PermisoTes {
+  return (PERMISOS_TES as readonly string[]).includes(m);
+}
+const LABEL_PERMISO_TES: Record<PermisoTes, string> = {
+  tes_bancos: "Tesorería: cuentas bancarias",
+  tes_chequeras: "Tesorería: chequeras y rangos",
+  tes_numeros: "Tesorería: numeración de cheques",
+  tes_politica: "Tesorería: política de la entidad",
+  tes_bitacora: "Tesorería: historial de movimientos",
+};
+
+/**
  * CUENTAS POR COBRAR (Contabilidad → CxC): filas propias dentro de "contabilidad" (mismo patrón que PERMISOS_CXP). NINGUNA se concede por rol
  * (Admin las recibe por catálogo). NO dan acceso a Facturación: la pantalla de CxC lee fact_facturas/fact_pagos por su propio guard.
  *   - cxc_cuentas: ver documentos (facturas emitidas/anuladas) y cobros de CxC.
@@ -397,6 +418,8 @@ export const PLATAFORMA_PERMISIBLES = [
   ...PERMISOS_LIQUIDACION_VIAJE,
   // CUENTAS POR PAGAR (M-3A): ver PERMISOS_CXP arriba (ningún rol por defecto).
   ...PERMISOS_CXP,
+  // TESORERÍA (MIL-TES-01 T1): ver PERMISOS_TES arriba (ningún rol por defecto).
+  ...PERMISOS_TES,
   // CUENTAS POR COBRAR (Contabilidad): ver PERMISOS_CXC arriba (ningún rol por defecto).
   ...PERMISOS_CXC,
   // REPORTES CONTABLES (M-4): ver PERMISOS_CONT_REPORTES arriba (ningún rol por defecto).
@@ -497,6 +520,7 @@ export function moduloEmpresaDelPermiso(m: string): Modulo | null {
   if (esPermisoEntrega(m)) return "tms";
   if (esPermisoLiquidacionViaje(m)) return "tms";
   if (esPermisoCxp(m)) return "contabilidad";
+  if (esPermisoTes(m)) return "contabilidad";
   if (esPermisoCxc(m)) return "contabilidad";
   if (esPermisoContReporte(m) || esPermisoContCalendario(m) || esPermisoContPeriodos(m)) return "contabilidad";
   if (m === "flota_combustible") return "tms";
@@ -557,6 +581,7 @@ export function labelPermiso(modulo: string): string {
   if (esPermisoEntrega(modulo)) return LABEL_PERMISO_ENTREGA[modulo];
   if (esPermisoLiquidacionViaje(modulo)) return LABEL_PERMISO_LIQUIDACION_VIAJE[modulo];
   if (esPermisoCxp(modulo)) return LABEL_PERMISO_CXP[modulo];
+  if (esPermisoTes(modulo)) return LABEL_PERMISO_TES[modulo];
   if (esPermisoCxc(modulo)) return LABEL_PERMISO_CXC[modulo];
   if (esPermisoContReporte(modulo)) return LABEL_PERMISO_CONT_REPORTE[modulo];
   if (modulo === "contabilidad_calendario_ver") return "Contabilidad: ver calendario";
@@ -656,7 +681,7 @@ export const GRUPOS_PERMISOS: {
     id: "contabilidad",
     titulo: "Permisos Contabilidad / Facturación",
     descripcion: "Cuentas, asientos, cartera y facturación de la empresa.",
-    modulos: ["contabilidad", "facturacion", ...PERMISOS_CXC, ...PERMISOS_CXP, ...PERMISOS_CONT_REPORTES, ...PERMISOS_CONT_CALENDARIO, ...PERMISOS_CONT_PERIODOS],
+    modulos: ["contabilidad", "facturacion", ...PERMISOS_CXC, ...PERMISOS_CXP, ...PERMISOS_TES, ...PERMISOS_CONT_REPORTES, ...PERMISOS_CONT_CALENDARIO, ...PERMISOS_CONT_PERIODOS],
   },
   {
     id: "otros",
@@ -1018,6 +1043,7 @@ export function modulosPlataformaDesdePermisos(
       !esPermisoEntrega(p.modulo) &&
       !esPermisoLiquidacionViaje(p.modulo) &&
       !esPermisoCxp(p.modulo) &&
+      !esPermisoTes(p.modulo) &&
       !esPermisoCxc(p.modulo) &&
       !esPermisoContReporte(p.modulo) &&
       !esPermisoContCalendario(p.modulo) && !esPermisoContPeriodos(p.modulo)
