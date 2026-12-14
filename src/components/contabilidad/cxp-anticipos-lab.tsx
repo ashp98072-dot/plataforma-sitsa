@@ -18,6 +18,7 @@ export function CxpAnticiposLab({slug,entidadId,usuarioId,puedeEditar,puedeRever
  let pendiente:Solicitud|null=null;try{if(raw)pendiente=JSON.parse(raw) as Solicitud;}catch{/* datos no recuperables */}
  const [proveedor,setProveedor]=useState(''),[fecha,setFecha]=useState(''),[monto,setMonto]=useState(''),[moneda,setMoneda]=useState(''),[referencia,setReferencia]=useState('');
  const [anticipo,setAnticipo]=useState(''),[factura,setFactura]=useState(''),[importe,setImporte]=useState(''),[motivo,setMotivo]=useState('');
+ const [cuentaBancaria,setCuentaBancaria]=useState('');
  const cargar=useCallback(async(signal?:AbortSignal)=>{const r=await fetch(url,{cache:'no-store',signal});const d=await r.json();if(!r.ok)throw Error(d.error||'No se pudieron consultar los anticipos.');setFilas(d.anticipos);},[url]);
  useEffect(()=>{const ac=new AbortController();fetch(url,{cache:'no-store',signal:ac.signal}).then(async r=>({ok:r.ok,data:await r.json()})).then(({ok,data})=>{if(ac.signal.aborted)return;if(!ok)throw Error(data.error||'No se pudieron consultar los anticipos.');setFilas(data.anticipos);}).catch(e=>{if(!ac.signal.aborted)setError(e.message);});return()=>ac.abort();},[url]);
  async function enviar(s:Solicitud) {
@@ -44,10 +45,11 @@ export function CxpAnticiposLab({slug,entidadId,usuarioId,puedeEditar,puedeRever
   </fieldset>}
   {puedeEditar&&<fieldset disabled={busy||!!pendiente} className="space-y-2"><legend>Registrar devolución del proveedor</legend>
    <label>Anticipo ID <input className={campo} value={anticipo} onChange={e=>setAnticipo(e.target.value)} inputMode="numeric" /></label>{' '}
+   <label>Cuenta bancaria ID <input className={campo} value={cuentaBancaria} onChange={e=>setCuentaBancaria(e.target.value)} inputMode="numeric" /></label>{' '}
    <label>Fecha <input className={campo} type="date" value={fecha} onChange={e=>setFecha(e.target.value)} /></label>{' '}
    <label>Importe <input className={campo} value={importe} onChange={e=>setImporte(e.target.value)} inputMode="decimal" /></label>{' '}
    <label>Referencia <input className={campo} value={referencia} onChange={e=>setReferencia(e.target.value)} /></label>{' '}
-   <button className={boton} type="button" onClick={()=>nueva({accion:'devolver',anticipoId:anticipo,fecha,monto:importe,referencia})}>Registrar devolución</button>
+   <button className={boton} type="button" onClick={()=>nueva({accion:'devolver',anticipoId:anticipo,cuentaBancariaId:cuentaBancaria,fecha,monto:importe,referencia})}>Registrar devolución</button>
   </fieldset>}
   {puedeEditar&&<fieldset disabled={busy||!!pendiente} className="space-y-2"><legend>Aplicar anticipo</legend>
    <label>Anticipo ID <input className={campo} value={anticipo} onChange={e=>setAnticipo(e.target.value)} inputMode="numeric" /></label>{' '}

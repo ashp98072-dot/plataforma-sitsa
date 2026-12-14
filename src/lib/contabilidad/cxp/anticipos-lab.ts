@@ -9,11 +9,13 @@ import { obtenerAplicado } from './aplicaciones';
 import { anticiposAplicadosLab } from './anticipos-saldo-lab';
 import { ErrorCxp } from './errores';
 import { fechaIso, idPositivo, importe, textoOpcional } from './validacion';
+import { bloquearAmbito } from '@/lib/contabilidad/ambito';
+import { ORIGEN_DEVOLUCION_CXP, registrarIngresoDevolucionTx, reversarIngresoDevolucionTx } from '@/lib/tesoreria/ingresos-devolucion';
 
 export type ActorAnticipoCxp = { id: number; username: string };
 type EntradaRegistro = { proveedorId: unknown; fecha: unknown; monto: unknown; moneda: unknown; referencia: unknown; clave: unknown };
 type EntradaAplicacion = { anticipoId: unknown; facturaId: unknown; fecha: unknown; monto: unknown; clave: unknown };
-type EntradaDevolucion = { anticipoId: unknown; fecha: unknown; monto: unknown; referencia: unknown; clave: unknown };
+type EntradaDevolucion = { anticipoId: unknown; cuentaBancariaId: unknown; fecha: unknown; monto: unknown; referencia: unknown; clave: unknown };
 const monedaValida = (x: unknown) => { if (x !== 'GTQ' && x !== 'USD') throw new ErrorCxp('Moneda inválida.',400,'MONEDA_INVALIDA'); return x; };
 const claveValida = (x: unknown) => { if (typeof x !== 'string' || !/^[A-Za-z0-9_-]{16,80}$/.test(x)) throw new ErrorCxp('Clave inválida.',400,'CLAVE_INVALIDA'); return x; };
 const hash = (v: unknown) => createHash('sha256').update(JSON.stringify(v)).digest('hex');
@@ -25,8 +27,7 @@ async function transaccion<T>(empresa: number, entidad: number, actor: ActorAnti
     await c.query('SET TRANSACTION ISOLATION LEVEL READ COMMITTED'); await c.beginTransaction(); estado = 'activo';
     await exigirLab(c);
     // Serializa las solicitudes idempotentes de esta entidad antes de adquirir facturas.
-    const [libros] = await c.query<RowDataPacket[]>('SELECT id FROM cont_entidades WHERE empresa_id=? AND id=? AND activa=1 FOR UPDATE',[empresa,entidad]);
-    if (libros.length !== 1) throw new ErrorCxp('Entidad no disponible.',404,'ENTIDAD_NO_DISPONIBLE');
+    await bloquearAmbito(c,empresa,{entidadId:entidad,usuarioId:actor.id,admin:false},editar);
     const [u] = await c.query<RowDataPacket[]>('SELECT id FROM usuarios WHERE id=? AND activo=1 FOR UPDATE',[actor.id]);
     const [e] = await c.query<RowDataPacket[]>('SELECT usuario_id FROM usuario_empresa WHERE usuario_id=? AND empresa_id=? FOR UPDATE',[actor.id,empresa]);
     const modulos = revertir ? ['cxp_pagos','cxp_reversar_pago'] : ['cxp_pagos'];
@@ -100,21 +101,33 @@ export async function aplicarAnticipoCxpLab(empresa:number,entidad:number,actor:
 /** Recibe la devolución del proveedor sin crear un segundo pago ni un asiento no aprobado. */
 export async function devolverAnticipoCxpLab(empresa:number,entidad:number,actor:ActorAnticipoCxp,entrada:EntradaDevolucion) {
   const anticipo=idPositivo(entrada.anticipoId,'Anticipo'),fecha=fechaIso(entrada.fecha,'Fecha'),monto=importe(entrada.monto,'Monto');
+  const cuenta=idPositivo(entrada.cuentaBancariaId,'Cuenta bancaria');
   const referencia=textoOpcional(entrada.referencia,120,'Referencia'),clave=claveValida(entrada.clave);
   if (!referencia) throw new ErrorCxp('Referencia requerida.',400,'REFERENCIA_REQUERIDA');
-  const huella=hash([empresa,entidad,actor.id,anticipo,fecha,monto,referencia]);
+  const huella=hash([empresa,entidad,actor.id,anticipo,cuenta,fecha,monto,referencia]);
   return transaccion(empresa,entidad,actor,true,false,async c=>{
     const [previos]=await c.query<RowDataPacket[]>('SELECT id,huella FROM cxp_anticipo_devolucion_lab WHERE empresa_id=? AND entidad_id=? AND clave=?',[empresa,entidad,clave]);
-    if(previos.length){if(previos[0].huella!==huella)throw new ErrorCxp('Clave ya usada con otro contenido.',409,'CLAVE_REUTILIZADA');return {id:Number(previos[0].id),repetido:true};}
     const [rows]=await c.query<RowDataPacket[]>("SELECT monto,moneda,DATE_FORMAT(fecha,'%Y-%m-%d') fecha FROM cxp_anticipo_lab WHERE empresa_id=? AND entidad_id=? AND id=? FOR UPDATE",[empresa,entidad,anticipo]);
     if(!rows.length)throw new ErrorCxp('Anticipo no disponible.',404,'ANTICIPO_NO_ENCONTRADO');
     const a=rows[0];
+    if(previos.length){
+      if(previos[0].huella!==huella)throw new ErrorCxp('Clave ya usada con otro contenido.',409,'CLAVE_REUTILIZADA');
+      const [devolucion]=await c.query<RowDataPacket[]>('SELECT id,reversado_en FROM cxp_anticipo_devolucion_lab WHERE empresa_id=? AND entidad_id=? AND id=? FOR UPDATE',[empresa,entidad,previos[0].id]);
+      if(!devolucion.length||devolucion[0].reversado_en)throw new ErrorCxp('Devolución no disponible.',409,'YA_REVERSADA');
+      await c.query('SELECT id FROM cont_cuentas_bancarias WHERE empresa_id=? AND entidad_id=? AND id=? FOR UPDATE',[empresa,entidad,cuenta]);
+      const ingreso=await registrarIngresoDevolucionTx(c,{empresaId:empresa,entidadId:entidad},actor,{origenTipo:ORIGEN_DEVOLUCION_CXP,origenId:Number(previos[0].id),cuentaBancariaId:cuenta,fecha,moneda:String(a.moneda),monto,referencia});
+      if(!ingreso.contabilizacion)throw new ErrorCxp('La contabilización de Tesorería no está disponible.',503,'CONTABILIZACION_NO_DISPONIBLE');
+      return {id:Number(previos[0].id),repetido:true};
+    }
     if(fecha<String(a.fecha))throw new ErrorCxp('La fecha precede al anticipo.',409,'FECHA_INVALIDA');
     const [aplicados]=await c.query<RowDataPacket[]>('SELECT COALESCE(SUM(monto),0) total FROM cxp_anticipo_aplicacion_lab WHERE empresa_id=? AND entidad_id=? AND anticipo_id=? AND reversado_en IS NULL',[empresa,entidad,anticipo]);
     const [devueltos]=await c.query<RowDataPacket[]>('SELECT COALESCE(SUM(monto),0) total FROM cxp_anticipo_devolucion_lab WHERE empresa_id=? AND entidad_id=? AND anticipo_id=? AND reversado_en IS NULL',[empresa,entidad,anticipo]);
     const disponible=new Decimal(String(a.monto)).minus(String(aplicados[0].total)).minus(String(devueltos[0].total));
     if(new Decimal(monto).gt(disponible))throw new ErrorCxp('La devolución supera el anticipo disponible.',409,'SOBREAPLICACION');
-    const [r]=await c.execute<ResultSetHeader>('INSERT INTO cxp_anticipo_devolucion_lab(empresa_id,entidad_id,anticipo_id,fecha,monto,moneda,referencia,clave,huella,creado_por) VALUES(?,?,?,?,?,?,?,?,?,?)',[empresa,entidad,anticipo,fecha,monto,a.moneda,referencia,clave,huella,actor.id]);
+    const [r]=await c.execute<ResultSetHeader>('INSERT INTO cxp_anticipo_devolucion_lab(empresa_id,entidad_id,anticipo_id,fecha,monto,moneda,referencia,clave,huella,creado_por,cuenta_bancaria_id) VALUES(?,?,?,?,?,?,?,?,?,?,?)',[empresa,entidad,anticipo,fecha,monto,a.moneda,referencia,clave,huella,actor.id,cuenta]);
+    await c.query('SELECT id FROM cont_cuentas_bancarias WHERE empresa_id=? AND entidad_id=? AND id=? FOR UPDATE',[empresa,entidad,cuenta]);
+    const ingreso=await registrarIngresoDevolucionTx(c,{empresaId:empresa,entidadId:entidad},actor,{origenTipo:ORIGEN_DEVOLUCION_CXP,origenId:Number(r.insertId),cuentaBancariaId:cuenta,fecha,moneda:String(a.moneda),monto,referencia});
+    if(!ingreso.contabilizacion)throw new ErrorCxp('La contabilización de Tesorería no está disponible.',503,'CONTABILIZACION_NO_DISPONIBLE');
     await registrarAuditoriaTx(c,{empresaId:empresa,usuario:actor.username,modulo:'contabilidad',accion:'cxp_devolver_anticipo_lab',detalle:JSON.stringify({entidad,anticipo,devolucionId:r.insertId,fecha,monto,moneda:a.moneda,referencia})});
     return {id:Number(r.insertId),repetido:false};
   });
@@ -129,9 +142,14 @@ export async function reversarDevolucionCxpLab(empresa:number,entidad:number,act
     if(!refs.length)throw new ErrorCxp('Devolución no disponible.',404,'NO_ENCONTRADA');
     const [anticipos]=await c.query<RowDataPacket[]>('SELECT id FROM cxp_anticipo_lab WHERE empresa_id=? AND entidad_id=? AND id=? FOR UPDATE',[empresa,entidad,refs[0].anticipo_id]);
     if(!anticipos.length)throw new ErrorCxp('Anticipo no disponible.',404,'ANTICIPO_NO_ENCONTRADO');
-    const [rows]=await c.query<RowDataPacket[]>('SELECT reversado_por,reversado_en,motivo_reversion FROM cxp_anticipo_devolucion_lab WHERE empresa_id=? AND entidad_id=? AND id=? FOR UPDATE',[empresa,entidad,id]);
+    const [rows]=await c.query<RowDataPacket[]>('SELECT reversado_por,reversado_en,motivo_reversion,cuenta_bancaria_id FROM cxp_anticipo_devolucion_lab WHERE empresa_id=? AND entidad_id=? AND id=? FOR UPDATE',[empresa,entidad,id]);
     if(!rows.length)throw new ErrorCxp('Devolución no disponible.',404,'NO_ENCONTRADA');
     if(rows[0].reversado_en){if(Number(rows[0].reversado_por)===actor.id&&rows[0].motivo_reversion===motivo)return {id,repetido:true};throw new ErrorCxp('Devolución ya reversada.',409,'YA_REVERSADA');}
+    const cuenta=Number(rows[0].cuenta_bancaria_id);
+    if(!Number.isSafeInteger(cuenta)||cuenta<=0)throw new ErrorCxp('Devolución sin ingreso contable acreditado.',409,'INGRESO_NO_ACREDITADO');
+    await c.query('SELECT id FROM cont_cuentas_bancarias WHERE empresa_id=? AND entidad_id=? AND id=? FOR UPDATE',[empresa,entidad,cuenta]);
+    const reverso=await reversarIngresoDevolucionTx(c,{empresaId:empresa,entidadId:entidad},actor,{origenTipo:ORIGEN_DEVOLUCION_CXP,origenId:id,motivo});
+    if(!reverso.reverso)throw new ErrorCxp('El contra-asiento de Tesorería no está disponible.',409,'REVERSO_NO_ACREDITADO');
     await c.execute('UPDATE cxp_anticipo_devolucion_lab SET reversado_por=?,reversado_en=NOW(),motivo_reversion=? WHERE empresa_id=? AND entidad_id=? AND id=?',[actor.id,motivo,empresa,entidad,id]);
     await registrarAuditoriaTx(c,{empresaId:empresa,usuario:actor.username,modulo:'contabilidad',accion:'cxp_reversar_devolucion_lab',detalle:JSON.stringify({entidad,devolucionId:id,motivo})});
     return {id,repetido:false};

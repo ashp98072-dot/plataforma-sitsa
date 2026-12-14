@@ -1,7 +1,7 @@
 ﻿name: MIL CxC CxP cierre
 on:
   push:
-    branches: ['codex/milenium-cxc-cxp-cierre']
+    branches: ['codex/milenium-cxc-cxp-tes-composicion']
   workflow_dispatch:
 permissions:
   contents: read
@@ -33,4 +33,7 @@ jobs:
       - name: Estado de cuenta con MariaDB 11.8.9
         env:
           LIQ_TEST_DB_PORT: '3407'
-        run: npx vitest run src/lib/contabilidad/cxp/estado-cuenta.db.test.ts src/lib/contabilidad/cxp/anticipos-devolucion.db.test.ts --no-file-parallelism
+          TES_DB_PORT: '3407'
+          TES_ARNES_DESTRUCTIVO: 'SI'
+          TES_EXIGIR_11_8_9: 'SI'
+        run: npx vitest run src/lib/contabilidad/cxp/estado-cuenta.db.test.ts src/lib/contabilidad/cxp/anticipos-devolucion.db.test.ts src/lib/contabilidad/cxp/devolucion-tesoreria.db.test.ts --no-file-parallelism

@@ -2,17 +2,19 @@
 
 const m=vi.hoisted(()=>({ query:vi.fn(),execute:vi.fn(),beginTransaction:vi.fn(),commit:vi.fn(),rollback:vi.fn(),release:vi.fn(),destroy:vi.fn(),audit:vi.fn(),exigir:vi.fn(),autorizar:vi.fn() }));
 vi.mock('@/lib/db',()=>({getPool:()=>({getConnection:async()=>m})}));
+vi.mock('@/lib/tesoreria/ingresos-devolucion',()=>({ORIGEN_DEVOLUCION_CXP:'CXP_DEVOLUCION_ANTICIPO',registrarIngresoDevolucionTx:async()=>({contabilizacion:{eventoId:1,asientoId:1}}),reversarIngresoDevolucionTx:async()=>({reverso:{eventoId:2,asientoId:2}})}));
 vi.mock('@/lib/auditoria',()=>({registrarAuditoriaTx:m.audit}));
 vi.mock('@/lib/contabilidad/reportes/estados-lab',()=>({exigirLab:m.exigir}));
 vi.mock('@/lib/contabilidad/autorizacion-fiscal-lab',()=>({autorizacionFiscalLabTx:m.autorizar}));
 import { devolverAnticipoCxpLab } from './anticipos-lab';
 
 const actor={id:3,username:'usuario'};
-const datos={anticipoId:9,fecha:'2026-12-12',monto:'25.00',referencia:'REC-1',clave:'clave-devolucion-01'};
+const datos={anticipoId:9,cuentaBancariaId:1,fecha:'2026-12-12',monto:'25.00',referencia:'REC-1',clave:'clave-devolucion-01'};
 beforeEach(()=>{
  vi.clearAllMocks();vi.stubEnv('MIL07_CXP_ANTICIPOS_LAB','si');m.autorizar.mockResolvedValue(true);
  m.query.mockImplementation(async(sql:string)=>{
-  if(sql.includes('FROM cont_entidades'))return [[{id:5}]];
+  if(sql.includes('FROM empresas'))return [[{id:7}]];
+  if(sql.includes('FROM cont_entidades'))return [[{id:5,activa:1}]];
   if(sql.includes('FROM usuarios'))return [[{id:3}]];
   if(sql.includes('FROM usuario_empresa'))return [[{usuario_id:3}]];
   if(sql.includes('FROM usuario_modulo'))return [[{puede_ver:1,puede_editar:1}]];
