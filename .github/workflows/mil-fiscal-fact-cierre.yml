@@ -1,0 +1,49 @@
+name: MIL fiscal Facturación MariaDB
+on:
+  push:
+    branches: ['codex/mil-fiscal-fact-cierre-01']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  facturacion:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    services:
+      mariadb:
+        image: mariadb:11.8.9
+        env:
+          MARIADB_ALLOW_EMPTY_ROOT_PASSWORD: '1'
+          MARIADB_ROOT_HOST: '%'
+        ports: ['3419:3306']
+        options: >-
+          --health-cmd="healthcheck.sh --connect --innodb_initialized"
+          --health-interval=5s --health-timeout=5s --health-retries=20
+    env:
+      REP_DB_HOST: '127.0.0.1'
+      REP_DB_PORT: '3419'
+      REP_DB_USER: root
+      REP_ARNES_DESTRUCTIVO: 'SI'
+    steps:
+      - uses: actions/checkout@v4.2.2
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4.4.0
+        with:
+          node-version: '22'
+          cache: npm
+      - run: sudo apt-get update -y && sudo apt-get install -y --no-install-recommends mariadb-client
+      - run: npm ci --no-audit --no-fund
+      - run: npx tsc --noEmit --incremental false
+      - name: Protocolo y selección fiscal
+        run: npx vitest run src/lib/contabilidad/fiscal-transaccion.test.ts src/lib/facturacion/facturas.test.ts src/lib/facturacion/ui-logica.test.ts 'src/app/api/empresas/[slug]/facturacion/viajes-pendientes/route.test.ts' --no-file-parallelism
+      - name: Escritores reales en MariaDB 11.8.9
+        run: |
+          npx vitest run src/lib/facturacion/fiscal-cierre.db.test.ts --no-file-parallelism --reporter=json --outputFile=artifacts/fiscal-fact/resultados.json
+          node -e "const r=require('./artifacts/fiscal-fact/resultados.json'); if(r.numFailedTests || r.numPendingTests || r.numPassedTests < 5) throw Error('Pruebas incompletas')"
+      - uses: actions/upload-artifact@v4.6.2
+        if: always()
+        with:
+          name: fiscal-fact-mariadb
+          path: artifacts/fiscal-fact/
+          if-no-files-found: warn

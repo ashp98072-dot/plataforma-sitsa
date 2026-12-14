@@ -1,6 +1,12 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 vi.mock("@/lib/db", () => ({ getPool: vi.fn(), query: vi.fn() }));
+// Las lecturas usan una conexión prestada; conservar los dobles de consulta de
+// esta suite sin simular una segunda conexión durante transacciones fiscales.
+vi.mock("@/lib/contabilidad/conexion-fiscal-lectura", async () => {
+  const { query } = await import("@/lib/db");
+  return { conConexionFiscalLectura: (fn: (c: unknown) => Promise<unknown>) => fn({ query: async (sql: string, params: unknown[]) => [await query(sql, params as never)] }) };
+});
 vi.mock("@/lib/auditoria", () => ({ registrarAuditoriaTx: vi.fn() }));
 vi.mock("@/lib/clientes/repository", () => ({ asegurarVinculosTmsClientes: vi.fn() }));
 vi.mock("@/lib/clientes/schema", () => ({ asegurarSchemaClientes: vi.fn() }));
@@ -59,6 +65,14 @@ type Overrides = {
 function mockConnQuery(o: Overrides = {}) {
   conn.query.mockImplementation(async (sql: string) => {
     if (sql.startsWith("SET TRANSACTION ISOLATION LEVEL")) return [[]];
+    if (sql.includes("FROM cont_fiscal_estado_reportes")) return [[{ estado: "HABILITADO", version: 1 }]];
+    if (sql.includes("SELECT cliente_id, entidad_fiscal_id FROM tms_planes_viaje")) return [[{ cliente_id: 501, entidad_fiscal_id: 1 }]];
+    if (sql.includes("FROM tms_cliente_entidad_fiscal v")) return [[{ entidad_id: 1 }]];
+    if (sql.includes("SELECT entidad_id FROM fact_facturas")) return [[{ entidad_id: 1 }]];
+    if (sql.includes("SELECT plan_id FROM fact_factura_viajes WHERE factura_id=?")) return [[{ plan_id: 1 }]];
+    if (sql.includes("SELECT f.entidad_id, c.tms_cliente_id")) return [[{ entidad_id: 1, tms_cliente_id: 501 }]];
+    if (sql.includes("SELECT plan_id FROM fact_factura_viajes WHERE plan_id=?")) return [[]];
+    if (sql.includes("rep_reporte_lineas") || sql.includes("rep_linea_facturas")) return [[]];
     if (sql.includes("SELECT id FROM cont_entidades WHERE id = ?")) return [[{ id: 1 }]];
     if (sql.includes("FROM clientes WHERE id = ?")) {
       return [o.cliente === undefined ? [CLIENTE] : o.cliente ? [o.cliente] : []];
@@ -105,6 +119,8 @@ function mockConnQuery(o: Overrides = {}) {
  */
 function mockQuery(rows: Record<string, unknown>[] = [], total = rows.length) {
   vi.mocked(query).mockImplementation(async (sql: string) => {
+    if (sql.includes("JOIN fact_facturas f ON f.id=v.factura_id")) return [{ plan_id: 1 }] as unknown as Awaited<ReturnType<typeof query>>;
+    if (sql.includes("SELECT DISTINCT reporte_id FROM rep_reporte_lineas")) return [] as unknown as Awaited<ReturnType<typeof query>>;
     if (sql.includes("COUNT(*)")) return [{ total }] as unknown as Awaited<ReturnType<typeof query>>;
     return rows as unknown as Awaited<ReturnType<typeof query>>;
   });
@@ -406,7 +422,7 @@ describe("anularFactura", () => {
     mockConnQuery({ factura: { id: 1, estado_admin: "Emitida" }, pagosCount: 2 });
     const r = await anularFactura(actor, 1);
     expect(r.ok).toBe(false);
-    if (!r.ok) { expect(r.status).toBe(409); expect(r.error).toContain("nota de crédito"); }
+    if (!r.ok) { expect(r.status).toBe(409); expect(r.error).toContain("revertirse las aplicaciones"); }
     expect(conn.execute).not.toHaveBeenCalledWith(expect.stringContaining("DELETE FROM fact_factura_viajes"), expect.anything());
   });
 
@@ -587,7 +603,7 @@ describe("[22/23/24] listarViajesPendientes — estado derivado del viaje", () =
       id: 1, codigo: "PLAN-1", fecha_plan: "2026-08-27", cliente_id: 20, cliente: "Cliente X",
       placa_interna: "C-034BXR", tarifa_comercial: 1000, cerrado_en: "2026-08-27T18:00",
     }], 1);
-    const { items: viajes, totalReal } = await listarViajesPendientes(7, {});
+    const { items: viajes, totalReal } = await listarViajesPendientes(7, { entidadesPermitidas: [1] });
     expect(viajes).toHaveLength(1);
     expect(totalReal).toBe(1);
     const [sql] = vi.mocked(query).mock.calls[0];
@@ -596,18 +612,18 @@ describe("[22/23/24] listarViajesPendientes — estado derivado del viaje", () =
 
   it("23) un viaje ya en un Borrador (fila viva en fact_factura_viajes) YA NO aparece como pendiente", async () => {
     mockQuery([]); // NOT EXISTS excluye cualquier viaje con fila viva, sea Borrador o Emitida
-    const { items: viajes } = await listarViajesPendientes(7, {});
+    const { items: viajes } = await listarViajesPendientes(7, { entidadesPermitidas: [1] });
     expect(viajes).toEqual([]);
   });
 
   it("24) un viaje Emitido tampoco aparece como pendiente (mismo mecanismo que Borrador)", async () => {
     mockQuery([]);
-    const { items: viajes } = await listarViajesPendientes(7, {});
+    const { items: viajes } = await listarViajesPendientes(7, { entidadesPermitidas: [1] });
     expect(viajes).toEqual([]);
   });
 
   it("FACT-2: expone SOLO el nombre del piloto — nunca auxiliares/evidencias/paradas/GPS", async () => {
-    await listarViajesPendientes(7, {});
+    await listarViajesPendientes(7, { entidadesPermitidas: [1] });
     const [sql] = vi.mocked(query).mock.calls[0];
     expect(sql).not.toMatch(/auxiliar|evidencia|parada|latitud|longitud/i);
     expect(sql).toContain("pil.nombre");
@@ -617,7 +633,7 @@ describe("[22/23/24] listarViajesPendientes — estado derivado del viaje", () =
 
   it("filtra por clienteId vía el puente clientes.tms_cliente_id (nunca compara IDs de espacios distintos)", async () => {
     mockQuery([]);
-    await listarViajesPendientes(7, { clienteId: 20 });
+    await listarViajesPendientes(7, { clienteId: 20, entidadesPermitidas: [1] });
     const [sql, params] = vi.mocked(query).mock.calls[0];
     expect(sql).toContain("cli.id = ?");
     expect(sql).toContain("cli.tms_cliente_id = p.cliente_id");
@@ -628,7 +644,7 @@ describe("[22/23/24] listarViajesPendientes — estado derivado del viaje", () =
 describe("HOTFIX PRE-MERGE PR #114 — Hallazgo 1: un viaje sin cliente vinculado NUNCA es facturable", () => {
   it("1/2) el WHERE del listado Y el del COUNT exigen cli.id IS NOT NULL — un viaje sin bridge no aparece ni se cuenta", async () => {
     mockQuery([], 0);
-    await listarViajesPendientes(7, {});
+    await listarViajesPendientes(7, { entidadesPermitidas: [1] });
     const [sqlListado] = vi.mocked(query).mock.calls[0] ?? [];
     const [sqlCount] = vi.mocked(query).mock.calls[1] ?? [];
     expect(sqlListado).toContain("cli.id IS NOT NULL");
@@ -640,7 +656,7 @@ describe("HOTFIX PRE-MERGE PR #114 — Hallazgo 1: un viaje sin cliente vinculad
       id: 1, codigo: "PLAN-1", fecha_plan: "2026-08-27", cliente_id: 20, cliente: "Cliente X",
       placa_interna: "C-034BXR", tarifa_comercial: 1000, cerrado_en: "2026-08-27T18:00",
     }], 1);
-    const { items } = await listarViajesPendientes(7, {});
+    const { items } = await listarViajesPendientes(7, { entidadesPermitidas: [1] });
     expect(items).toHaveLength(1);
     expect(items[0]?.clienteId).toBe(20);
     expect(items[0]?.cliente).toBe("Cliente X");
@@ -651,7 +667,7 @@ describe("HOTFIX PRE-MERGE PR #114 — Hallazgo 1: un viaje sin cliente vinculad
       id: 1, codigo: "PLAN-1", fecha_plan: "2026-08-27", cliente_id: 20, cliente: "Cliente X",
       placa_interna: null, tarifa_comercial: null, cerrado_en: null,
     }], 1);
-    const { items } = await listarViajesPendientes(7, {});
+    const { items } = await listarViajesPendientes(7, { entidadesPermitidas: [1] });
     expect(items[0]?.clienteId).not.toBeNull();
     expect(items[0]?.cliente).not.toBeNull();
     expect(typeof items[0]?.clienteId).toBe("number");
@@ -672,7 +688,7 @@ describe("HOTFIX PRE-MERGE PR #114 — Hallazgo 1: un viaje sin cliente vinculad
 describe("HOTFIX PRE-MERGE PR #113 — Hallazgo 1: el puente clientes↔TMS nunca se silencia", () => {
   it("1) asegurarVinculosTmsClientes falla → listarViajesPendientes rechaza (nunca degrada a lista incompleta)", async () => {
     vi.mocked(asegurarVinculosTmsClientes).mockRejectedValue(new Error("ER_LOCK_WAIT_TIMEOUT"));
-    await expect(listarViajesPendientes(7, {})).rejects.toThrow("ER_LOCK_WAIT_TIMEOUT");
+    await expect(listarViajesPendientes(7, { entidadesPermitidas: [1] })).rejects.toThrow("ER_LOCK_WAIT_TIMEOUT");
     expect(query).not.toHaveBeenCalled();
   });
 
@@ -690,15 +706,15 @@ describe("HOTFIX PRE-MERGE PR #113 — Hallazgo 1: el puente clientes↔TMS nunc
 
   it("asegurarSchemaClientes falla → listarViajesPendientes también rechaza (no solo el vínculo)", async () => {
     vi.mocked(asegurarSchemaClientes).mockRejectedValue(new Error("ER_BAD_DB_ERROR"));
-    await expect(listarViajesPendientes(7, {})).rejects.toThrow("ER_BAD_DB_ERROR");
+    await expect(listarViajesPendientes(7, { entidadesPermitidas: [1] })).rejects.toThrow("ER_BAD_DB_ERROR");
   });
 });
 
 describe("FACT-1-UI — obtenerKpisFacturacion: agregado SQL sobre TODO el universo, nunca sobre una página", () => {
   function mockKpiQuery(viajes: { total: number; valor: number }, facturas: { emitidas: number; valor_facturado: number; cobrado: number }) {
     vi.mocked(query).mockImplementation(async (sql: string) => {
-      if (sql.includes("FROM tms_planes_viaje")) return [{ total: viajes.total, valor: viajes.valor }] as unknown as Awaited<ReturnType<typeof query>>;
-      if (sql.includes("FROM fact_facturas")) return [facturas] as unknown as Awaited<ReturnType<typeof query>>;
+      if (sql.includes("FROM tms_planes_viaje")) return [{ total: viajes.total, importe: viajes.valor, moneda: "GTQ" }] as unknown as Awaited<ReturnType<typeof query>>;
+      if (sql.includes("FROM fact_facturas")) return [{ entidad_id: 1, moneda: "GTQ", facturas: facturas.emitidas, facturado: facturas.valor_facturado, cobrado: facturas.cobrado, anticipo: 0, pendiente: facturas.valor_facturado - facturas.cobrado }] as unknown as Awaited<ReturnType<typeof query>>;
       throw new Error(`Consulta KPI inesperada: ${sql}`);
     });
   }
@@ -707,8 +723,8 @@ describe("FACT-1-UI — obtenerKpisFacturacion: agregado SQL sobre TODO el unive
     mockKpiQuery({ total: 3, valor: 1500 }, { emitidas: 2, valor_facturado: 5000, cobrado: 3800 });
     const kpi = await obtenerKpisFacturacion(7);
     expect(kpi).toEqual({
-      viajesPendientes: 3, valorPendiente: 1500, facturasEmitidas: 2,
-      valorFacturado: 5000, pendienteCobro: 1200, cobrado: 3800,
+      viajesPendientes: 3, viajesPendientesPorMoneda: [{ moneda: "GTQ", viajes: 3, importe: "1500.00" }], facturasEmitidas: 2,
+      porMoneda: [{ entidadId: 1, moneda: "GTQ", facturas: 2, valorFacturado: "5000.00", pendiente: "1200.00", cobrado: "3800.00", anticipoAplicado: "0.00" }],
     });
   });
 
@@ -743,7 +759,7 @@ describe("HOTFIX PRE-MERGE PR #113 — Hallazgo 2: paginación server-side, nunc
 
   it("listarViajesPendientes: pageSize solicitado por encima del máximo se recorta a 200", async () => {
     mockQuery([], 900);
-    const r = await listarViajesPendientes(7, { pageSize: 999999 });
+    const r = await listarViajesPendientes(7, { pageSize: 999999, entidadesPermitidas: [1] });
     expect(r.pageSize).toBe(200);
   });
 

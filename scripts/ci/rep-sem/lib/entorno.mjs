@@ -8,7 +8,7 @@
 //  * No se usa TRUNCATE ni DELETE masivo: cada corrida trabaja sobre su propia base recién creada.
 import { spawnSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
-import { mkdirSync, appendFileSync, writeFileSync, readFileSync } from "node:fs";
+import { mkdirSync, appendFileSync, writeFileSync, readFileSync, openSync, closeSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import mysql from "mysql2/promise";
@@ -89,6 +89,7 @@ export async function exigirEntornoDesechable(db, token) {
 function cliBase(db) {
   const cfg = configuracion();
   const a = ["--no-defaults", "-u", cfg.user];
+  if (process.env.REP_LAB_SIN_TLS === "SI") { exigirDestinoLocal(cfg); a.push("--skip-ssl"); }
   if (cfg.password) a.push(`--password=${cfg.password}`);
   if (cfg.socketPath) a.push("-S", cfg.socketPath); else a.push("-h", cfg.host, "-P", String(cfg.port), "--protocol=TCP");
   if (db) a.push(db);
@@ -97,9 +98,13 @@ function cliBase(db) {
 
 export function cargarArchivo(db, archivo, { force = false, salidaErrores } = {}) {
   const args = cliBase(db); if (force) args.splice(1, 0, "--force");
-  const r = spawnSync(process.env.REP_MARIADB_CLI || "mariadb", args, {
-    input: readFileSync(archivo), timeout: 180000, encoding: "utf8", maxBuffer: 64 * 1024 * 1024,
-  });
+  const entrada = openSync(archivo, "r");
+  let r;
+  try {
+    r = spawnSync(process.env.REP_MARIADB_CLI || "mariadb", args, {
+      stdio: [entrada, "pipe", "pipe"], timeout: 180000, encoding: "utf8", maxBuffer: 64 * 1024 * 1024,
+    });
+  } finally { closeSync(entrada); }
   const errores = (r.stderr || "").split("\n").filter((l) => /^ERROR /.test(l));
   if (salidaErrores && errores.length) appendFileSync(salidaErrores, `# ${archivo}\n${errores.join("\n")}\n`);
   if (r.error) throw r.error;

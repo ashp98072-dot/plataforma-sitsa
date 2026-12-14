@@ -21,6 +21,7 @@ type ViajePendiente = {
   // cli.id IS NOT NULL para todo viaje que llega aquí (ver
   // listarViajesPendientes/condicionesViajesPendientes) — nunca null.
   clienteId: number;
+  entidadId: number;
   cliente: string;
   placa: string | null;
   tarifaComercial: number | null;
