@@ -1,6 +1,6 @@
 "use client";
 import { useCallback, useEffect, useState } from "react";
-import { Aviso, CLASE_BOTON, CLASE_CAMPO, CLASE_TABLA, leer } from "./tesoreria-comun";
+import { Aviso, CLASE_BOTON, CLASE_CAMPO, CLASE_TABLA, CLASE_TH, leer } from "./tesoreria-comun";
 import type { CuentaBanc } from "./tesoreria-pagos";
 
 type Extracto = { id: number; cuentaBancariaId: number; periodoDesde: string; periodoHasta: string; saldoInicial: string; saldoFinal: string; lineas: number; pendientes: number };
@@ -67,7 +67,7 @@ export function PanelConciliacion({ base, q, cuentas }: { base: string; q: strin
       <button disabled={ocupado || !f.cuentaBancariaId || !f.saldoInicial || !f.saldoFinal} className={CLASE_BOTON} onClick={importar}>Importar extracto</button>
     </div>
     <div className={CLASE_TABLA}><table className="w-full text-left text-sm"><caption className="pb-2 text-left">Extractos importados</caption>
-      <thead><tr>{["Id", "Período", "Saldo final", "Líneas", "Pendientes", ""].map(h => <th key={h} scope="col" className="p-2">{h}</th>)}</tr></thead>
+      <thead><tr>{["Id", "Período", "Saldo final", "Líneas", "Pendientes", ""].map(h => <th key={h} scope="col" className={CLASE_TH}>{h}</th>)}</tr></thead>
       <tbody>{(extractos ?? []).map(e => <tr key={e.id} className="border-t border-[var(--border)]"><td className="p-2">{e.id}</td><td className="p-2">{e.periodoDesde} a {e.periodoHasta}</td><td className="p-2">{e.saldoFinal}</td><td className="p-2">{e.lineas}</td><td className="p-2">{e.pendientes}</td>
         <td className="p-2"><button className={CLASE_BOTON} aria-pressed={sel === e.id} onClick={() => setSel(e.id)}>Abrir extracto {e.id}</button></td></tr>)}
         {extractos && !extractos.length && <tr><td className="p-2" colSpan={6}>No hay extractos.</td></tr>}</tbody></table></div>
@@ -76,7 +76,7 @@ export function PanelConciliacion({ base, q, cuentas }: { base: string; q: strin
       <div className="flex flex-wrap items-center gap-3"><button disabled={ocupado} className={CLASE_BOTON} onClick={auto}>Conciliar automáticamente</button>
         <label>Motivo para deshacer <input aria-label="Motivo para deshacer" className={CLASE_CAMPO} value={motivo} onChange={e => setMotivo(e.target.value)} /></label></div>
       <div className={CLASE_TABLA}><table className="w-full text-left text-sm" aria-label="Líneas del extracto"><caption className="pb-2 text-left">Líneas del extracto {sel}</caption>
-        <thead><tr>{["#", "Fecha", "Descripción", "Referencia", "Monto", "Estado", "Acción"].map(h => <th key={h} scope="col" className="p-2">{h}</th>)}</tr></thead>
+        <thead><tr>{["#", "Fecha", "Descripción", "Referencia", "Monto", "Estado", "Acción"].map(h => <th key={h} scope="col" className={CLASE_TH}>{h}</th>)}</tr></thead>
         <tbody>{lineas.map(l => <tr key={l.id} className="border-t border-[var(--border)]"><td className="p-2">{l.lineaNo}</td><td className="p-2">{l.fecha}</td><td className="p-2">{l.descripcion}</td><td className="p-2">{l.referencia ?? "—"}</td><td className="p-2">{l.monto}</td>
           <td className="p-2">{l.estado}{l.desembolsoId ? ` (desembolso ${l.desembolsoId})` : ""}</td>
           <td className="flex flex-wrap gap-1 p-2">

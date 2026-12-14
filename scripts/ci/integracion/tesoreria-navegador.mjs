@@ -345,6 +345,18 @@ try {
   const [[ev]] = await c.query('SELECT COUNT(*) n FROM tes_eventos WHERE empresa_id=1 AND entidad_id=5');
   check('historial con eventos persistidos', ev.n >= 6);
   await foto('10-historial');
+  // Pulido §3: el filtro del historial acota las filas y muestra el mensaje cuando nada coincide; al limpiarlo vuelve todo.
+  const totalFilas = await page.getByRole('cell', { name: /CHEQUERA #/ }).count();
+  await page.getByLabel('Filtrar historial').fill('zzz-no-existe');
+  await page.getByText('Ningún movimiento coincide con el filtro.').waitFor({ timeout: 10000 });
+  check('historial: filtro sin coincidencias muestra el mensaje', true);
+  await page.getByLabel('Filtrar historial').fill('');
+  await page.getByRole('cell', { name: /CHEQUERA #/ }).first().waitFor({ timeout: 10000 });
+  check('historial: al limpiar el filtro vuelven todas las filas', (await page.getByRole('cell', { name: /CHEQUERA #/ }).count()) === totalFilas);
+  // Importes con separador de miles en las tablas (el cheque de 1234.56 se muestra como 1,234.56).
+  await page.getByRole('tab', { name: 'Cheques' }).click();
+  await page.getByRole('cell', { name: /GTQ 1,234\.56/ }).first().waitFor({ timeout: 30000 });
+  check('importes con separador de miles en la tabla de cheques', true);
 
   // 10) Aislamiento y permisos
   const rQb = await context.request.get(`${BASE}/api/empresas/qb/contabilidad/tesoreria/cuentas?entidad=7`); console.error('QB', rQb.status(), (await rQb.text()).slice(0, 200));

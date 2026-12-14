@@ -1,6 +1,6 @@
 "use client";
 import { useCallback, useEffect, useState } from "react";
-import { Aviso, CLASE_BOTON, CLASE_CAMPO, CLASE_TABLA, leer, nuevaClave } from "./tesoreria-comun";
+import { Aviso, CLASE_BOTON, CLASE_CAMPO, CLASE_TABLA, CLASE_TH, fmtMonto, leer, nuevaClave } from "./tesoreria-comun";
 
 export type CuentaBanc = { id: number; banco: string; alias: string; moneda: string; activa: boolean };
 type Desembolso = { id: number; cuentaBancariaId: number; instrumento: "CHEQUE" | "TRANSFERENCIA"; numeroVoucher: string | null; moneda: string; monto: string; fechaDocumento: string; beneficiarioNombre: string; concepto: string; estado: string; referenciaPago: string | null; version: number; firmas: number; firmasRequeridas: number | null };
@@ -40,9 +40,9 @@ export function PanelDesembolsos({ base, q, cuentas }: { base: string; q: string
   return <div className="space-y-4">
     <p>Flujo de laboratorio: preparar → solicitar → autorizar (otra persona; segunda firma según la política) → emitir. El voucher se asigna al autorizar.</p>
     <div className={CLASE_TABLA}><table className="w-full text-left text-sm"><caption className="pb-2 text-left">Desembolsos de la entidad</caption>
-      <thead><tr>{["Id", "Voucher", "Beneficiario", "Instrumento", "Monto", "Estado", "Acciones"].map(h => <th key={h} scope="col" className="p-2">{h}</th>)}</tr></thead>
-      <tbody>{(lista ?? []).map(d => <tr key={d.id} className="border-t border-[var(--border)]"><td className="p-2">{d.id}</td><td className="p-2">{d.numeroVoucher ?? "—"}</td><td className="p-2">{d.beneficiarioNombre}</td>
-        <td className="p-2">{d.instrumento}</td><td className="p-2">{d.moneda} {d.monto}</td>
+      <thead><tr>{["Id", "Voucher", "Beneficiario", "Instrumento", "Monto", "Estado", "Acciones"].map(h => <th key={h} scope="col" className={CLASE_TH}>{h}</th>)}</tr></thead>
+      <tbody>{(lista ?? []).map(d => <tr key={d.id} className="border-t border-[var(--border)] hover:bg-[var(--input)]"><td className="p-2">{d.id}</td><td className="p-2">{d.numeroVoucher ?? "—"}</td><td className="p-2">{d.beneficiarioNombre}</td>
+        <td className="p-2">{d.instrumento}</td><td className="p-2">{d.moneda} {fmtMonto(d.monto)}</td>
         <td className="p-2">{d.estado}{d.estado === "SOLICITADO" && d.firmas > 0 ? ` (${d.firmas} firma)` : ""}</td>
         <td className="flex flex-wrap gap-1 p-2">
           {d.estado === "BORRADOR" && <button disabled={ocupado} className={CLASE_BOTON} onClick={() => accion(d, "solicitar", {}, `Desembolso ${d.id} solicitado.`)}>Solicitar {d.id}</button>}
@@ -97,9 +97,9 @@ export function PanelCheques({ base, q }: { base: string; q: string }) {
   return <div className="space-y-4">
     <p>Los cheques se emiten desde un desembolso autorizado. El formato de impresión es <strong>sintético de laboratorio</strong> y no tiene validez bancaria.</p>
     <div className={CLASE_TABLA}><table className="w-full text-left text-sm"><caption className="pb-2 text-left">Cheques de la entidad</caption>
-      <thead><tr>{["Número", "Voucher", "Beneficiario", "Monto", "Fecha", "Vence", "Impresiones", "Estado", "Acciones"].map(h => <th key={h} scope="col" className="p-2">{h}</th>)}</tr></thead>
+      <thead><tr>{["Número", "Voucher", "Beneficiario", "Monto", "Fecha", "Vence", "Impresiones", "Estado", "Acciones"].map(h => <th key={h} scope="col" className={CLASE_TH}>{h}</th>)}</tr></thead>
       <tbody>{(lista ?? []).map(c => <tr key={c.id} className="border-t border-[var(--border)]"><td className="p-2">{c.serie ? `${c.serie}-` : ""}{c.numero}</td><td className="p-2">{c.voucher ?? "—"}</td><td className="p-2">{c.beneficiario}</td>
-        <td className="p-2">{c.moneda} {c.monto}</td><td className="p-2">{c.fechaCheque}</td><td className="p-2">{c.fechaVence ?? "—"}</td><td className="p-2">{c.impresiones}</td><td className="p-2">{c.estado}</td>
+        <td className="p-2">{c.moneda} {fmtMonto(c.monto)}</td><td className="p-2">{c.fechaCheque}</td><td className="p-2">{c.fechaVence ?? "—"}</td><td className="p-2">{c.impresiones}</td><td className="p-2">{c.estado}</td>
         <td className="flex flex-wrap gap-1 p-2">
           {(c.estado === "EMITIDO" || c.estado === "ENTREGADO") && <button disabled={ocupado || (c.impresiones > 0 && !motivo)} className={CLASE_BOTON} onClick={() => imprimir(c)}>{c.impresiones > 0 ? "Reimprimir" : "Imprimir"} cheque {c.numero}</button>}
           {c.estado === "EMITIDO" && <button disabled={ocupado || !recibe} className={CLASE_BOTON} onClick={() => accion(c, "entregar", { recibidoPorNombre: recibe }, `Cheque ${c.numero} entregado.`, () => setRecibe(""))}>Entregar cheque {c.numero}</button>}

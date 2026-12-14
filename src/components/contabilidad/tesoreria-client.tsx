@@ -3,7 +3,7 @@ import { useCallback, useEffect, useState } from "react";
 import { libroUnicoActivo } from "@/lib/contabilidad/seleccion-libro";
 import { PanelCheques, PanelDesembolsos } from "./tesoreria-pagos";
 import { PanelConciliacion } from "./tesoreria-conciliacion";
-import { Aviso, CLASE_BOTON, CLASE_CAMPO, CLASE_TABLA, leer, nuevaClave, type Entidad } from "./tesoreria-comun";
+import { Aviso, CLASE_BOTON, CLASE_CAMPO, CLASE_TABLA, CLASE_TH, leer, nuevaClave, type Entidad } from "./tesoreria-comun";
 
 type Cuenta = { id: number; cuentaContableId: number; banco: string; alias: string; referencia: string | null; moneda: string; activa: boolean };
 type Chequera = { id: number; cuentaBancariaId: number; serie: string; numeroInicial: number; numeroFinal: number; siguienteNumero: number; disponibles: number; estado: string; version: number };
@@ -26,7 +26,7 @@ export function TesoreriaClient({ slug }: { slug: string }) {
   return <div className="space-y-4">
     <h1 className="text-2xl font-semibold">Tesorería</h1>
     <p>Cuentas bancarias, chequeras y control de numeración. <strong>Laboratorio:</strong> la política de numeración es provisional y no sustituye las reglas que apruebe Contabilidad.</p>
-    <a className="underline" href={`/e/${encodeURIComponent(slug)}/contabilidad`}>Volver a Contabilidad</a>
+    <a className="underline print:hidden" href={`/e/${encodeURIComponent(slug)}/contabilidad`}>Volver a Contabilidad</a>
     {error ? <p role="alert">{error}</p> : entidades === null ? <p role="status">Cargando entidades…</p> : !entidades.length ? <p>No hay entidades disponibles.</p> : <>
       <label>Entidad contable <select aria-label="Entidad contable" value={entidad} onChange={e => setEntidad(e.target.value)} className={CLASE_CAMPO}>
         <option value="">Seleccionar entidad</option>
@@ -44,8 +44,8 @@ function Panel({ base, entidad, raiz, tab, setTab }: { base: string; entidad: st
   useEffect(() => { cargar(); }, [cargar]);
   const tabs = [...TABS];
   return <div className="space-y-4">
-    <div role="tablist" aria-label="Secciones de Tesorería" className="flex flex-wrap gap-2">
-      {tabs.map(t => <button key={t} role="tab" aria-selected={tab === t} className={`${CLASE_BOTON} ${tab === t ? "font-semibold underline" : ""}`} onClick={() => setTab(t)}>{t}</button>)}
+    <div role="tablist" aria-label="Secciones de Tesorería" className="flex flex-wrap gap-2 border-b border-[var(--border)] pb-2 print:hidden">
+      {tabs.map(t => <button key={t} role="tab" aria-selected={tab === t} className={`${CLASE_BOTON} ${tab === t ? "border-b-2 border-b-current font-semibold underline" : ""}`} onClick={() => setTab(t)}>{t}</button>)}
     </div>
     {error && (tab === TABS[0] || tab === TABS[1]) && <p role="alert">{error}</p>}
     {cuentas === null ? (error ? null : <p role="status">Cargando…</p>) : <>
@@ -72,12 +72,12 @@ function PanelCuentas({ base, q, raiz, entidad, cuentas, recargar }: { base: str
   }
   return <div className="space-y-4">
     <div className={CLASE_TABLA}><table className="w-full text-left text-sm"><caption className="pb-2 text-left">Cuentas bancarias de la entidad</caption>
-      <thead><tr>{["Banco", "Alias", "Moneda", "Referencia", "Estado", "Acción"].map(h => <th key={h} scope="col" className="p-2">{h}</th>)}</tr></thead>
-      <tbody>{cuentas.map(c => <tr key={c.id} className="border-t border-[var(--border)]"><td className="p-2">{c.banco}</td><td className="p-2">{c.alias}</td><td className="p-2">{c.moneda}</td><td className="p-2">{c.referencia ?? "—"}</td>
+      <thead><tr>{["Banco", "Alias", "Moneda", "Referencia", "Estado", "Acción"].map(h => <th key={h} scope="col" className={CLASE_TH}>{h}</th>)}</tr></thead>
+      <tbody>{cuentas.map(c => <tr key={c.id} className="border-t border-[var(--border)] hover:bg-[var(--input)]"><td className="p-2">{c.banco}</td><td className="p-2">{c.alias}</td><td className="p-2">{c.moneda}</td><td className="p-2">{c.referencia ?? "—"}</td>
         <td className="p-2">{c.activa ? "Activa" : "Inactiva"}</td>
         <td className="p-2"><button className={CLASE_BOTON} onClick={() => enviar(`${base}/cuentas/${c.id}${q}`, "PATCH", { activa: !c.activa }, c.activa ? "Cuenta desactivada." : "Cuenta activada.")}>{c.activa ? "Desactivar" : "Activar"} {c.alias}</button></td></tr>)}
         {!cuentas.length && <tr><td className="p-2" colSpan={6}>No hay cuentas bancarias registradas.</td></tr>}</tbody></table></div>
-    <form className="grid max-w-2xl gap-2" onSubmit={e => { e.preventDefault(); enviar(`${base}/cuentas${q}`, "POST", { ...f, cuentaContableId: Number(f.cuentaContableId), referencia: f.referencia || null }, "Cuenta bancaria creada.").then(() => setF({ ...f, banco: "", alias: "", referencia: "" })); }}>
+    <form className="grid max-w-2xl gap-2 print:hidden" onSubmit={e => { e.preventDefault(); enviar(`${base}/cuentas${q}`, "POST", { ...f, cuentaContableId: Number(f.cuentaContableId), referencia: f.referencia || null }, "Cuenta bancaria creada.").then(() => setF({ ...f, banco: "", alias: "", referencia: "" })); }}>
       <h2 className="font-semibold">Nueva cuenta bancaria</h2>
       <label>Cuenta contable <select required aria-label="Cuenta contable" className={CLASE_CAMPO} value={f.cuentaContableId} onChange={e => setF({ ...f, cuentaContableId: e.target.value })}><option value="">Seleccionar</option>
         {contables.filter(c => Number(c.activa) === 1 && !usadas.has(c.id)).map(c => <option key={c.id} value={c.id}>{c.codigo} — {c.nombre}</option>)}</select></label>
@@ -108,15 +108,15 @@ function PanelChequeras({ base, q, cuentas }: { base: string; q: string; cuentas
       {cuentas.filter(c => c.activa).map(c => <option key={c.id} value={c.id}>{c.banco} — {c.alias} ({c.moneda})</option>)}</select></label>
     {cuenta && <>
       <div className={CLASE_TABLA}><table className="w-full text-left text-sm"><caption className="pb-2 text-left">Chequeras de la cuenta</caption>
-        <thead><tr>{["Serie", "Rango", "Siguiente", "Disponibles", "Estado", "Acciones"].map(h => <th key={h} scope="col" className="p-2">{h}</th>)}</tr></thead>
-        <tbody>{chequeras.map(c => <tr key={c.id} className="border-t border-[var(--border)]"><td className="p-2">{c.serie || "—"}</td><td className="p-2">{c.numeroInicial}–{c.numeroFinal}</td>
+        <thead><tr>{["Serie", "Rango", "Siguiente", "Disponibles", "Estado", "Acciones"].map(h => <th key={h} scope="col" className={CLASE_TH}>{h}</th>)}</tr></thead>
+        <tbody>{chequeras.map(c => <tr key={c.id} className="border-t border-[var(--border)] hover:bg-[var(--input)]"><td className="p-2">{c.serie || "—"}</td><td className="p-2">{c.numeroInicial}–{c.numeroFinal}</td>
           <td className="p-2">{c.siguienteNumero}</td><td className="p-2">{c.disponibles}</td><td className="p-2">{c.estado}</td>
           <td className="flex flex-wrap gap-1 p-2"><button className={CLASE_BOTON} onClick={() => setSel(c.id)}>Numeración de {c.serie || "chequera"} {c.numeroInicial}</button>
             {c.estado === "ACTIVA" && <button disabled={ocupado} className={CLASE_BOTON} onClick={() => enviar(`${base}/chequeras/${c.id}/estado${q}`, "POST", { accion: "SUSPENDER", version: c.version, motivo: "Suspensión desde la pantalla" }, "Chequera suspendida.")}>Suspender {c.numeroInicial}</button>}
             {c.estado === "SUSPENDIDA" && <button disabled={ocupado} className={CLASE_BOTON} onClick={() => enviar(`${base}/chequeras/${c.id}/estado${q}`, "POST", { accion: "REACTIVAR", version: c.version }, "Chequera reactivada.")}>Reactivar {c.numeroInicial}</button>}
             {c.estado !== "CERRADA" && <button disabled={ocupado} className={CLASE_BOTON} onClick={() => enviar(`${base}/chequeras/${c.id}/estado${q}`, "POST", { accion: "CERRAR", version: c.version, motivo: "Cierre desde la pantalla" }, "Chequera cerrada.")}>Cerrar {c.numeroInicial}</button>}</td></tr>)}
           {!chequeras.length && <tr><td className="p-2" colSpan={6}>No hay chequeras en esta cuenta.</td></tr>}</tbody></table></div>
-      <form className="grid max-w-md gap-2" onSubmit={e => { e.preventDefault(); enviar(`${base}/chequeras${q}`, "POST", { cuentaBancariaId: Number(cuenta), serie: f.serie, numeroInicial: Number(f.numeroInicial), numeroFinal: Number(f.numeroFinal) }, "Chequera creada."); }}>
+      <form className="grid max-w-md gap-2 print:hidden" onSubmit={e => { e.preventDefault(); enviar(`${base}/chequeras${q}`, "POST", { cuentaBancariaId: Number(cuenta), serie: f.serie, numeroInicial: Number(f.numeroInicial), numeroFinal: Number(f.numeroFinal) }, "Chequera creada."); }}>
         <h2 className="font-semibold">Nueva chequera</h2>
         <label>Serie (opcional) <input aria-label="Serie" className={CLASE_CAMPO} value={f.serie} onChange={e => setF({ ...f, serie: e.target.value })} /></label>
         <label>Número inicial <input required inputMode="numeric" aria-label="Número inicial" className={CLASE_CAMPO} value={f.numeroInicial} onChange={e => setF({ ...f, numeroInicial: e.target.value })} /></label>
@@ -149,7 +149,7 @@ function Numeracion({ base, q, chequeraId, alCambiar }: { base: string; q: strin
       <button disabled={ocupado} className={CLASE_BOTON} onClick={() => enviar(url, { accion: "INUTILIZAR", motivo }, "Número inutilizado.")}>Inutilizar siguiente número</button>
     </div>
     <div className={CLASE_TABLA}><table className="w-full text-left text-sm"><caption className="pb-2 text-left">Números de la chequera (más recientes primero)</caption>
-      <thead><tr>{["Número", "Estado", "Referencia", "Motivo", "Acción"].map(h => <th key={h} scope="col" className="p-2">{h}</th>)}</tr></thead>
+      <thead><tr>{["Número", "Estado", "Referencia", "Motivo", "Acción"].map(h => <th key={h} scope="col" className={CLASE_TH}>{h}</th>)}</tr></thead>
       <tbody>{numeros.map(n => <tr key={n.id} className="border-t border-[var(--border)]"><td className="p-2">{n.numero}</td><td className="p-2">{n.estado}</td><td className="p-2">{n.referencia ?? "—"}</td><td className="p-2">{n.motivo ?? "—"}</td>
         <td className="p-2">{n.estado === "CONSUMIDO" && <button disabled={ocupado} className={CLASE_BOTON} onClick={() => enviar(`${base}/numeros/${n.id}/anular${q}`, { motivo: motivo || "Anulación desde la pantalla" }, "Número anulado.")}>Anular {n.numero}</button>}</td></tr>)}
         {!numeros.length && <tr><td className="p-2" colSpan={5}>Todavía no se ha consumido ningún número.</td></tr>}</tbody></table></div>
@@ -188,13 +188,15 @@ function PanelPolitica({ base, q }: { base: string; q: string }) {
 }
 
 function PanelHistorial({ base, q }: { base: string; q: string }) {
-  const [ev, setEv] = useState<Evento[] | null>(null), [error, setError] = useState("");
+  const [ev, setEv] = useState<Evento[] | null>(null), [error, setError] = useState(""), [filtro, setFiltro] = useState("");
   useEffect(() => { fetch(`${base}/eventos${q}`, { cache: "no-store" }).then(leer).then(d => setEv(d.eventos)).catch(e => setError(e.message)); }, [base, q]);
   if (error) return <p role="alert">{error}</p>;
   if (ev === null) return <p role="status">Cargando historial…</p>;
-  return <div className={CLASE_TABLA}><table className="w-full text-left text-sm"><caption className="pb-2 text-left">Historial de Tesorería (solo lectura)</caption>
-    <thead><tr>{["Fecha", "Objeto", "Acción", "Estado", "Usuario", "Motivo"].map(h => <th key={h} scope="col" className="p-2">{h}</th>)}</tr></thead>
-    <tbody>{ev.map(e => <tr key={e.id} className="border-t border-[var(--border)]"><td className="p-2">{e.creadoEn}</td><td className="p-2">{e.objeto} #{e.objetoId}</td><td className="p-2">{e.accion}</td>
+  const t = filtro.trim().toLowerCase(), visibles = t ? ev.filter(e => [e.objeto, e.accion, e.anterior, e.nuevo, e.motivo, String(e.usuarioId), `#${e.objetoId}`].some(x => (x ?? "").toLowerCase().includes(t))) : ev;
+  return <div className="space-y-2"><label className="block print:hidden">Filtrar historial <input aria-label="Filtrar historial" className={CLASE_CAMPO} value={filtro} onChange={e => setFiltro(e.target.value)} placeholder="Objeto, acción, usuario o motivo" /></label>
+  <div className={CLASE_TABLA}><table className="w-full text-left text-sm"><caption className="pb-2 text-left">Historial de Tesorería (solo lectura){t ? ` — ${visibles.length} de ${ev.length}` : ""}</caption>
+    <thead><tr>{["Fecha", "Objeto", "Acción", "Estado", "Usuario", "Motivo"].map(h => <th key={h} scope="col" className={CLASE_TH}>{h}</th>)}</tr></thead>
+    <tbody>{visibles.map(e => <tr key={e.id} className="border-t border-[var(--border)] hover:bg-[var(--input)]"><td className="p-2">{e.creadoEn}</td><td className="p-2">{e.objeto} #{e.objetoId}</td><td className="p-2">{e.accion}</td>
       <td className="p-2">{e.anterior ?? "—"} → {e.nuevo ?? "—"}</td><td className="p-2">{e.usuarioId}</td><td className="p-2">{e.motivo ?? "—"}</td></tr>)}
-      {!ev.length && <tr><td className="p-2" colSpan={6}>Sin movimientos.</td></tr>}</tbody></table></div>;
+      {!ev.length ? <tr><td className="p-2" colSpan={6}>Sin movimientos.</td></tr> : !visibles.length && <tr><td className="p-2" colSpan={6}>Ningún movimiento coincide con el filtro.</td></tr>}</tbody></table></div></div>;
 }
