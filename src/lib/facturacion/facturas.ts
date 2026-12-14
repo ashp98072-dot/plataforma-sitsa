@@ -1379,7 +1379,13 @@ async function conEscrituraFiscalFactura<T extends { ok: boolean }>(
   for (let intento = 0; intento < 3; intento++) {
     const anteriores = facturaId == null ? [] : await viajesFacturaCandidatos(actor.empresaId, facturaId);
     const viajes = [...new Set([...anteriores, ...nuevos])];
-    if (!viajes.length) throw new RechazoFactura({ ok: false, error: "La factura no tiene viajes vinculados.", status: 409 });
+    if (!viajes.length) {
+      // Una factura que no existe para ESTA empresa es 404 (no se distingue de una ajena); solo una existente sin viajes es 409.
+      if (facturaId != null && !(await query<RowDataPacket[]>("SELECT 1 FROM fact_facturas WHERE empresa_id=? AND id=? LIMIT 1", [actor.empresaId, facturaId])).length) {
+        throw new RechazoFactura({ ok: false, error: "Factura no encontrada.", status: 404 });
+      }
+      throw new RechazoFactura({ ok: false, error: "La factura no tiene viajes vinculados.", status: 409 });
+    }
     const reportes = await query<RowDataPacket[]>(`SELECT DISTINCT reporte_id FROM rep_reporte_lineas
       WHERE empresa_id=? AND vigente=1 AND plan_id IN (${viajes.map(() => "?").join(",")}) ORDER BY reporte_id`, [actor.empresaId, ...viajes]);
     const reportesIds = reportes.map(r => Number(r.reporte_id));

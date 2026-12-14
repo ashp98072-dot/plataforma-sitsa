@@ -20,7 +20,7 @@ const database = `fact_fiscal_${randomUUID().replaceAll("-", "")}`;
 let admin: Connection;
 describe.skipIf(!port)("lectura fiscal de factura en MariaDB local", { timeout: 60000 }, () => {
   beforeAll(async () => {
-    if (![3399, 3407].includes(port)) throw new Error("Puerto no permitido");
+    if (![3399, 3407, 3410, 3411, 3413].includes(port)) throw new Error("Puerto no permitido");
     admin = await mysql.createConnection({ host: "127.0.0.1", port, user: "root", password: "", multipleStatements: true });
     const [version] = await admin.query<mysql.RowDataPacket[]>("SELECT VERSION() AS v");
     expect(String(version[0].v)).toContain("11.8.9");

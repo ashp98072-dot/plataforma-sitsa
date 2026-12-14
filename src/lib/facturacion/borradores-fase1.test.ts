@@ -733,7 +733,7 @@ describe("tratamiento de IVA POR LÍNEA: «incluido en la tarifa» o «agregado 
     db.planes[0].empresa_id = 8;
     for (const linea of [inc(1), agr(1)]) {
       expect(await previsualizarFactura(actor, { clienteId: 20, planes: [linea] })).toMatchObject({ ok: false, status: 403 });
-      expect(await crearFactura(actor, { clienteId: 20, planes: [linea] })).toMatchObject({ ok: false, status: 409 });
+      expect(await crearFactura(actor, { clienteId: 20, planes: [linea] })).toMatchObject({ ok: false, status: 403 }); // viaje ajeno = sin autorización (antes 409 por «carrera», engañoso)
     }
   });
 

@@ -58,7 +58,8 @@ export async function conTransaccionFiscal<T>(
       const bloqueados: ViajeFiscalBloqueado[] = [];
       for (const id of viajes) {
         const [filas] = await c.query<RowDataPacket[]>("SELECT cliente_id, entidad_fiscal_id FROM tms_planes_viaje WHERE empresa_id=? AND id=? FOR UPDATE", [solicitud.empresaId, id]);
-        if (!filas.length) throw new ErrorTransaccionFiscal("CONFLICTO", "Viaje no disponible.");
+        // Un viaje inexistente o de otra empresa es indistinguible de uno sin autorización: no es una carrera de concurrencia.
+        if (!filas.length) throw new ErrorTransaccionFiscal("NO_AUTORIZADO", "Viaje no disponible.");
         const entidadId = filas[0].entidad_fiscal_id == null ? null : Number(filas[0].entidad_fiscal_id);
         if (entidadId === null && !solicitud.permitirSinEntidad || entidadId !== null && !permiso.entidadIds.includes(entidadId)) throw new ErrorTransaccionFiscal("NO_AUTORIZADO", "Viaje sin autorización fiscal.");
         bloqueados.push({ id, clienteId: Number(filas[0].cliente_id), entidadId });

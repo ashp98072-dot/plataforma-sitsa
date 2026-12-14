@@ -71,6 +71,59 @@ jobs:
           FEL3_EXIGIR_11_8_9: 'SI'
         run: npx vitest run src/lib/fel/fel3.db.test.ts --no-file-parallelism
 
+  facturacion-fiscal-mariadb:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    services:
+      mariadb:
+        image: mariadb:11.8.9
+        env:
+          MARIADB_ALLOW_EMPTY_ROOT_PASSWORD: '1'
+          MARIADB_ROOT_HOST: '%'
+        ports: ['3413:3306']
+        options: >-
+          --health-cmd="healthcheck.sh --connect --innodb_initialized"
+          --health-interval=5s --health-timeout=5s --health-retries=20
+    env:
+      REP_DB_HOST: '127.0.0.1'
+      REP_DB_PORT: '3413'
+      REP_DB_USER: root
+    steps:
+      - uses: actions/checkout@v4.2.2
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4.4.0
+        with:
+          node-version: '22'
+          cache: npm
+      - run: sudo apt-get update -y && sudo apt-get install -y --no-install-recommends mariadb-client
+      - run: npm ci --no-audit --no-fund
+      - name: Suite unitaria de Facturación y protocolo fiscal
+        run: npx vitest run src/lib/contabilidad/fiscal-transaccion.test.ts src/lib/contabilidad/factura-emitida.test.ts src/lib/contabilidad/reportes/estados-lab.test.ts src/components/app-shell-facturacion-permisos.test.ts src/lib/facturacion src/components/facturacion 'src/app/api/empresas/[slug]/facturacion' --no-file-parallelism
+      - name: Facturación vigente y escritores fiscales en MariaDB 11.8.9 (arnés desechable)
+        env:
+          REP_ARNES_DESTRUCTIVO: 'SI'
+        run: |
+          mkdir -p artifacts/fiscal-fact
+          npx vitest run src/lib/facturacion/fiscal-cierre.db.test.ts src/lib/facturacion/integracion-vigente.db.test.ts --no-file-parallelism --reporter=json --outputFile=artifacts/fiscal-fact/vigente.json
+          node -e "const r=require('./artifacts/fiscal-fact/vigente.json'); if(r.numFailedTests || r.numPendingTests || r.numPassedTests < 90) throw Error('Pruebas incompletas: '+JSON.stringify([r.numPassedTests,r.numFailedTests,r.numPendingTests]))"
+      - name: Autorización fiscal de lectura en MariaDB 11.8.9
+        env:
+          LIQ_TEST_DB_PORT: '3413'
+        run: npx vitest run src/lib/facturacion/factura-autorizacion-fiscal.db.test.ts --no-file-parallelism
+      - name: Migraciones históricas de Facturación (FACT-1..4) en MariaDB desechable
+        env:
+          FACT_TEST_DB_PORT: '3413'
+        run: |
+          npx vitest run src/lib/facturacion/integracion-mariadb.test.ts --no-file-parallelism --reporter=json --outputFile=artifacts/fiscal-fact/migraciones.json
+          node -e "const r=require('./artifacts/fiscal-fact/migraciones.json'); if(r.numFailedTests || r.numPendingTests || r.numPassedTests < 16) throw Error('Pruebas incompletas')"
+      - uses: actions/upload-artifact@v4.6.2
+        if: always()
+        with:
+          name: fiscal-fact-mariadb
+          path: artifacts/fiscal-fact/
+          if-no-files-found: warn
+
   tesoreria-navegador:
     runs-on: ubuntu-24.04
     timeout-minutes: 30
