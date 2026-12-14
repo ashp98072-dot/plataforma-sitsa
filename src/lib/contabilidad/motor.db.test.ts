@@ -39,7 +39,8 @@ describe.skipIf(!habilitado)("Motor contable + cont_eventos generalizado / Maria
     const schema = readFileSync("sql/schema.sql", "utf8");
     const tabla = (n: string) => { const i = schema.indexOf(`CREATE TABLE IF NOT EXISTS ${n} (`); if (i < 0) throw new Error(n); return schema.slice(i, schema.indexOf(";", i) + 1); };
     await state.pool.query(`CREATE TABLE empresas (id INT PRIMARY KEY) ENGINE=InnoDB; INSERT INTO empresas VALUES (1),(2);
-      CREATE TABLE usuarios (id INT PRIMARY KEY) ENGINE=InnoDB; INSERT INTO usuarios VALUES (4);
+      CREATE TABLE usuarios (id INT PRIMARY KEY, activo TINYINT NOT NULL DEFAULT 1) ENGINE=InnoDB; INSERT INTO usuarios (id) VALUES (4),(8);
+      CREATE TABLE usuario_empresa (empresa_id INT NOT NULL, usuario_id INT NOT NULL, PRIMARY KEY (empresa_id, usuario_id)) ENGINE=InnoDB; INSERT INTO usuario_empresa VALUES (1,4),(2,4),(1,8);
       CREATE TABLE fact_facturas (id INT PRIMARY KEY, empresa_id INT NOT NULL, entidad_id INT NULL) ENGINE=InnoDB; INSERT INTO fact_facturas VALUES (900,1,5);
       CREATE TABLE auditoria (id INT AUTO_INCREMENT PRIMARY KEY, empresa_id INT, usuario VARCHAR(100), accion VARCHAR(100), modulo VARCHAR(100), detalle TEXT, creado_en DATETIME DEFAULT CURRENT_TIMESTAMP) ENGINE=InnoDB;`);
     for (const t of ["cont_entidades", "cont_cuentas", "cont_asientos", "cont_asiento_detalle", "cont_cxc", "cont_cxp", "cont_cuentas_rol", "cont_eventos"]) await state.pool.query(tabla(t));
@@ -47,6 +48,8 @@ describe.skipIf(!habilitado)("Motor contable + cont_eventos generalizado / Maria
       INSERT INTO cont_cuentas (id, empresa_id, entidad_id, codigo, nombre, tipo) VALUES (${C.prov},1,5,'2101','Proveedores (sintética)','Pasivo'),(${C.trans},1,5,'1105','Banco en tránsito (sintética)','Activo'),(${C.banco},1,5,'1101','Banco (sintética)','Activo'),
         (${C.provB},1,6,'2101','Proveedores B','Pasivo'),(${C.otra},2,7,'2101','Proveedores X','Pasivo');
       CREATE TABLE cont_control_libro (empresa_id INT NOT NULL, entidad_id INT NOT NULL, estado VARCHAR(20) NOT NULL DEFAULT 'NO_ACTIVADO', version INT NOT NULL DEFAULT 0, cambios BIGINT NOT NULL DEFAULT 0, operadores_version INT NOT NULL DEFAULT 0, activado_en DATETIME NULL, PRIMARY KEY (empresa_id, entidad_id)) ENGINE=InnoDB;`);
+    for (const f of ["migrate-2026-12-fiscal-fuente-preparada.sql", "migrate-2026-12-fiscal-version-asignacion.sql", "migrate-2026-12-fiscal-permisos-b1.sql"]) await state.pool.query(sqlf(f));
+    await state.pool.query("INSERT INTO cont_fiscal_asignaciones (empresa_id,entidad_id,usuario_id,vigente,actualizado_por,puede_consultar,puede_gestionar,puede_aprobar) VALUES (1,5,4,1,8,1,1,1),(1,6,4,1,8,1,1,1),(2,7,4,1,8,1,1,1)");
   }, 120000);
   afterAll(async () => { await state.pool?.end(); if (admin) { if (!/^motor_[a-f0-9]{32}$/.test(db)) throw Error("BD no desechable"); await admin.query(`DROP DATABASE IF EXISTS ${db}`); await admin.end(); } });
 
@@ -58,6 +61,18 @@ describe.skipIf(!habilitado)("Motor contable + cont_eventos generalizado / Maria
     const antes = await tx(c => registrarEventoContableTx(c, 1, "legado", A, { facturaId: 900, tipo: "FACTURA_EMITIDA", snapshot: snap, asiento: { numero: "LEG-1", fecha: "2026-12-01", lineas: [{ cuentaId: C.prov, debe: 10 }, { cuentaId: C.banco, haber: 10 }] } }));
     await state.pool!.query(sqlf("lab-2026-12-motor-contable-migrate.sql"));
     await state.pool!.query(sqlf("lab-2026-12-motor-contable-migrate.sql"));   // repetible
+    // MIL-ACEL-05: roles unificados + guarda de reglas sintéticas (la fila legada del motor se copia y la tabla queda congelada)
+    await state.pool!.query("INSERT INTO cont_cuentas_rol_motor (empresa_id,entidad_id,rol,cuenta_id) VALUES (1,6,'PROVEEDORES',?)", [C.provB]);
+    expect((await q(sqlf("lab-2026-12-roles-unificados-precheck.sql")))[0]).toMatchObject({ estado: "LISTO" });
+    await state.pool!.query(sqlf("lab-2026-12-roles-unificados-migrate.sql"));
+    await state.pool!.query(sqlf("lab-2026-12-roles-unificados-migrate.sql"));
+    expect((await q(sqlf("lab-2026-12-roles-unificados-postcheck.sql"))).filter(r => Number(r.ok) !== 1).map(r => r.control)).toEqual([]);
+    expect((await q(sqlf("lab-2026-12-roles-unificados-precheck.sql")))[0]).toMatchObject({ estado: "YA_APLICADA" });
+    expect(await conteo("cont_cuentas_rol", `entidad_id=6 AND rol='PROVEEDORES' AND cuenta_id=${C.provB}`)).toBe(1);
+    await rechaza(state.pool!.query("INSERT INTO cont_cuentas_rol_motor (empresa_id,entidad_id,rol,cuenta_id) VALUES (1,5,'BANCOS',53)"), /congelada/);
+    await state.pool!.query("DELETE FROM cont_cuentas_rol WHERE entidad_id=6 AND rol='PROVEEDORES'");      // la prueba de reglas/roles lo vuelve a configurar
+    await rechaza(state.pool!.query("INSERT INTO cont_reglas (empresa_id,entidad_id,tipo_evento,version,estado,moneda,creado_por) VALUES (1,5,'SINT_NO_LAB',1,'SINTETICA','GTQ',4)"), /no está marcada como laboratorio/);
+    await state.pool!.query(sqlf("lab-2026-12-motor-marca-laboratorio.sql"));
     const post = await q(sqlf("lab-2026-12-motor-contable-postcheck.sql"));
     expect(post.filter(r => Number(r.ok) !== 1).map(r => r.control)).toEqual([]);
     expect((await q(sqlf("lab-2026-12-motor-contable-precheck.sql")))[0]).toMatchObject({ estado: "YA_APLICADA" });
@@ -81,7 +96,7 @@ describe.skipIf(!habilitado)("Motor contable + cont_eventos generalizado / Maria
   });
 
   it("reglas: versionadas, de solo inserción, y la sintética solo vale en laboratorio", async () => {
-    await state.pool!.query(`INSERT INTO cont_cuentas_rol_motor (empresa_id,entidad_id,rol,cuenta_id) VALUES (1,5,'PROVEEDORES',${C.prov}),(1,5,'BANCOS',${C.banco})`);
+    await state.pool!.query(`INSERT INTO cont_cuentas_rol (empresa_id,entidad_id,rol,cuenta_id) VALUES (1,5,'PROVEEDORES',${C.prov}),(1,5,'BANCOS',${C.banco})`);
     const r1 = await tx(c => definirReglaTx(c, 1, A, { tipo: "SINT_DESEMBOLSO", moneda: "GTQ", estado: "SINTETICA", lineas: [{ rol: "PROVEEDORES", lado: "DEBE", concepto: "MONTO" }, { rol: "TRANSITO_BANCARIO", lado: "HABER", concepto: "MONTO" }] }));
     expect(r1.version).toBe(1);
     await rechaza(tx(c => definirReglaTx(c, 1, A, { tipo: "FACTURA_EMITIDA", moneda: "GTQ", estado: "SINTETICA", lineas: [{ rol: "A", lado: "DEBE", concepto: "M" }, { rol: "B", lado: "HABER", concepto: "M" }] })), /Estado|reservado|invalid|regex|pattern/i);
@@ -176,9 +191,9 @@ describe.skipIf(!habilitado)("Motor contable + cont_eventos generalizado / Maria
 
   it("aislamiento: el evento de A no existe para B ni para otra empresa; la clave se repite sin chocar entre entidades", async () => {
     expect(await conteo("cont_eventos", "entidad_id=6")).toBe(0);
-    await state.pool!.query(`INSERT INTO cont_cuentas_rol_motor (empresa_id,entidad_id,rol,cuenta_id) VALUES (1,6,'PROVEEDORES',${C.provB})`);
+    await state.pool!.query(`INSERT INTO cont_cuentas_rol (empresa_id,entidad_id,rol,cuenta_id) VALUES (1,6,'PROVEEDORES',${C.provB})`);
     await state.pool!.query(`INSERT INTO cont_cuentas (id,empresa_id,entidad_id,codigo,nombre,tipo) VALUES (62,1,6,'1101','Banco B','Activo')`);
-    await state.pool!.query(`INSERT INTO cont_cuentas_rol_motor (empresa_id,entidad_id,rol,cuenta_id) VALUES (1,6,'BANCOS',62)`);
+    await state.pool!.query(`INSERT INTO cont_cuentas_rol (empresa_id,entidad_id,rol,cuenta_id) VALUES (1,6,'BANCOS',62)`);
     const b = await tx(c => contabilizarTx(c, 1, "t", B, ev(1), LAB));                                                         // mismo tipo y origen que A#1, otra entidad
     expect(b.reutilizado).toBe(false);
     expect(await conteo("cont_eventos", "tipo_evento='SINT_DESEMBOLSO' AND origen_id=1")).toBe(2);

@@ -46,7 +46,8 @@ describe.skipIf(!habilitado)("Tesorería → motor contable: recorrido completo 
     const schema = readFileSync("sql/schema.sql", "utf8");
     const tabla = (n: string) => { const i = schema.indexOf(`CREATE TABLE IF NOT EXISTS ${n} (`); if (i < 0) throw new Error(n); return schema.slice(i, schema.indexOf(";", i) + 1); };
     await state.pool.query(`CREATE TABLE empresas (id INT PRIMARY KEY) ENGINE=InnoDB; INSERT INTO empresas VALUES (1),(2);
-      CREATE TABLE usuarios (id INT PRIMARY KEY, username VARCHAR(50) NULL) ENGINE=InnoDB; INSERT INTO usuarios VALUES (91,'u91'),(92,'u92'),(93,'u93');
+      CREATE TABLE usuarios (id INT PRIMARY KEY, username VARCHAR(50) NULL, activo TINYINT NOT NULL DEFAULT 1) ENGINE=InnoDB; INSERT INTO usuarios (id, username) VALUES (91,'u91'),(92,'u92'),(93,'u93');
+      CREATE TABLE usuario_empresa (empresa_id INT NOT NULL, usuario_id INT NOT NULL, PRIMARY KEY (empresa_id, usuario_id)) ENGINE=InnoDB; INSERT INTO usuario_empresa VALUES (1,91),(1,92),(1,93),(2,91);
       CREATE TABLE fact_facturas (id INT PRIMARY KEY, empresa_id INT NOT NULL, entidad_id INT NULL) ENGINE=InnoDB;
       CREATE TABLE auditoria (id INT AUTO_INCREMENT PRIMARY KEY, empresa_id INT, usuario VARCHAR(100), accion VARCHAR(100), modulo VARCHAR(100), detalle TEXT, creado_en DATETIME DEFAULT CURRENT_TIMESTAMP) ENGINE=InnoDB;`);
     for (const t of ["cont_entidades", "cont_cuentas", "cont_asientos", "cont_asiento_detalle", "cont_cxc", "cont_cxp", "cont_cuentas_rol", "cont_eventos"]) await state.pool.query(tabla(t));
@@ -68,6 +69,8 @@ describe.skipIf(!habilitado)("Tesorería → motor contable: recorrido completo 
     await state.pool.query(readFileSync("src/lib/tesoreria/sql/tes-t2t3-laboratorio.sql", "utf8"));
     await state.pool.query(readFileSync("src/lib/tesoreria/sql/tes-t4-laboratorio.sql", "utf8"));
     await state.pool.query(readFileSync("sql/lab-2026-12-motor-contable-migrate.sql", "utf8"));
+    for (const f of ["lab-2026-12-roles-unificados-migrate.sql", "lab-2026-12-motor-marca-laboratorio.sql", "migrate-2026-12-fiscal-fuente-preparada.sql", "migrate-2026-12-fiscal-version-asignacion.sql", "migrate-2026-12-fiscal-permisos-b1.sql"]) await state.pool.query(readFileSync(`sql/${f}`, "utf8"));
+    await state.pool.query("INSERT INTO cont_fiscal_asignaciones (empresa_id,entidad_id,usuario_id,vigente,actualizado_por,puede_consultar,puede_gestionar,puede_aprobar) VALUES (1,10,91,1,92,1,1,1),(1,11,91,1,92,1,1,1),(2,20,91,1,92,1,1,1)");
   }, 120000);
   afterAll(async () => { await state.pool?.end(); if (admin) { if (!/^tes_motor_[a-f0-9]{32}$/.test(db)) throw Error("BD no desechable"); await admin.query(`DROP DATABASE IF EXISTS ${db}`); await admin.end(); } });
 
@@ -205,6 +208,30 @@ describe.skipIf(!habilitado)("Tesorería → motor contable: recorrido completo 
     await anularDesembolso(A, U, d.id, { version: act, motivo: "Anulación posterior" });
     expect(await conteo("cont_eventos", `tipo_evento='REVERSO' AND origen_id=${d.id}`)).toBe(1);
     await guardarPolitica(A, U, { voucherPrefijo: "EGR", numeracionCheque: "AL_EMITIR", contabilizacion: "LABORATORIO" });
+  });
+
+  it("REVOCACIÓN REAL en Tesorería: con la autorización fiscal revocada (antes o durante) la emisión falla completa y el desembolso sigue AUTORIZADO", async () => {
+    await guardarPolitica(A, U, { voucherPrefijo: "EGR", numeracionCheque: "AL_EMITIR", contabilizacion: "LABORATORIO" });
+    const revocar = (v: number) => state.pool!.query("UPDATE cont_fiscal_asignaciones SET vigente=?, version=version+1 WHERE empresa_id=1 AND entidad_id=10 AND usuario_id=91", [v]);
+    const d = await autorizado({ monto: "9.00" });
+    await revocar(0);
+    const antes = await estado();
+    await rechaza(emitirTransferencia(A, U, d.id, { version: d.version, referenciaPago: "TRF-REV" }), /SIN_AUTORIZACION_FISCAL/);
+    expect(await estado()).toEqual(antes);
+    await revocar(1);
+    // concurrente: la revocación se confirma mientras la emisión espera el bloqueo de la asignación
+    const c = await state.pool!.getConnection();
+    try {
+      await c.beginTransaction();
+      await c.query("UPDATE cont_fiscal_asignaciones SET vigente=0, version=version+1 WHERE empresa_id=1 AND entidad_id=10 AND usuario_id=91");
+      const emision = emitirTransferencia(A, U, d.id, { version: d.version, referenciaPago: "TRF-REV2" }); emision.catch(() => undefined);
+      let fin = false; emision.then(() => { fin = true; }, () => { fin = true; }); await new Promise(r => setTimeout(r, 400));
+      expect(fin).toBe(false);
+      await c.commit();
+      await rechaza(emision, /SIN_AUTORIZACION_FISCAL/);
+    } finally { c.release(); await revocar(1); }
+    expect(await estado()).toEqual(antes);
+    expect((await q("SELECT estado FROM tes_desembolsos WHERE id=?", [d.id]))[0].estado).toBe("AUTORIZADO");
   });
 
   it("aislamiento: la entidad B (misma empresa) y otra empresa no ven ni generan eventos de A; sus reglas son propias", async () => {

@@ -25,7 +25,7 @@ export type ResultadoContTes = { eventoId: number; asientoId: number; reutilizad
 
 /** El motor y el calendario hablan sus propios errores; aquí se traducen a los de Tesorería (sin filtrar detalles internos). */
 function traducir(e: unknown): never {
-  if (e instanceof MotorContableError) throw new ErrorTes(`Contabilización: ${e.message}`, e.status === 400 ? 400 : 409, `CONTAB_${e.codigo}`);
+  if (e instanceof MotorContableError) throw new ErrorTes(`Contabilización: ${e.message}`, e.status === 400 || e.status === 403 ? e.status : 409, `CONTAB_${e.codigo}`);
   if (e instanceof ErrorPeriodo) throw new ErrorTes(`Contabilización: ${e.message}`, 409, `CONTAB_${(e as { codigo?: string }).codigo ?? "PERIODO"}`);
   if (e instanceof AccesoContable) throw new ErrorTes(`Contabilización: ${e.message}`, 409, "CONTAB_AMBITO");
   const m = (e as { message?: string })?.message ?? "";

@@ -6,6 +6,7 @@ import { ROLES_CONTABLES, resolverCuentaPorRol } from "./cuentas-rol";
 import { ORIGEN_TIPO, ROLES_MOTOR, TIPO_GENERAL, claveEventoGeneral, type RolSnapshot } from "./evento-snapshot";
 import { registrarEventoGeneralTx } from "./eventos";
 import { registrarAuditoriaTx } from "@/lib/auditoria";
+import { autorizarFiscalB1Tx, type AccionFiscalB1 } from "./autorizacion-fiscal-b1";
 
 /**
  * Motor de contabilización automática (MIL-ACEL-04). Reutiliza el núcleo existente: roles (`resolverCuentaPorRol`), asiento (`registrarAsientoTx`: período abierto, cuentas
@@ -18,10 +19,32 @@ export class MotorContableError extends Error {
   constructor(message: string, readonly codigo: string, readonly status = 409) { super(message); }
 }
 export const MONEDA_LIBRO = "GTQ";
+/**
+ * ORDEN GLOBAL DE BLOQUEOS (todo escritor que use el motor debe respetarlo; invertirlo permite interbloqueos):
+ *   1. filas del documento propio del módulo (desembolso, cuenta bancaria, chequera, política…)
+ *   2. empresa y entidad (bloquearAmbito)
+ *   3. autorización fiscal del actor (autorizarFiscalB1Tx bloquea usuarios, usuario_empresa, cont_entidades y cont_fiscal_asignaciones: va DESPUÉS de empresa→entidad;
+ *      hacerlo antes invierte el orden de bloquearAmbito y produce interbloqueos reales, demostrados en motor-endurecimiento.db.test.ts)
+ *   4. reglas y roles del motor
+ *   5. control del libro y período (comprobarPeriodoAsiento)
+ *   6. cuentas del asiento (por id ascendente) y escritura de asiento/evento
+ */
+export const ORDEN_BLOQUEOS = ["documento", "empresa_entidad", "autorizacion_fiscal", "reglas_roles", "control_periodo", "cuentas_asiento_evento"] as const;
 export type EventoEconomico = { tipo: string; origen: { tipo: string; id: number }; fecha: string; moneda: string; importes: Record<string, string> };
 export type ResultadoContabilizacion = { eventoId: number; asientoId: number; reutilizado: boolean; reglaId: number | null };
 export type LineaRegla = { rol: string; lado: "DEBE" | "HABER"; concepto: string };
 export type EstadoRegla = "SINTETICA" | "PROPUESTA" | "APROBADA" | "RETIRADA";
+
+/** Autorización fiscal VIGENTE del actor, leída y bloqueada dentro de la transacción del llamador (sin caché, sin bypass de Admin). Falla cerrada. */
+async function exigirAutorizacionTx(conn: PoolConnection, empresaId: number, ambito: AmbitoContable, accion: AccionFiscalB1) {
+  const r = await autorizarFiscalB1Tx(conn, { usuarioId: ambito.usuarioId, empresaId, entidadId: ambito.entidadId, accion });
+  if (!r.permitido) throw new MotorContableError("El usuario no tiene autorización fiscal vigente para contabilizar en esta entidad.", `SIN_AUTORIZACION_FISCAL`, 403);
+}
+/** El modo laboratorio lo decide la BASE (tabla cont_motor_laboratorio con su fila), nunca un parámetro, variable de entorno o bandera del llamador. */
+export async function esLaboratorioTx(conn: PoolConnection): Promise<boolean> {
+  try { const [r] = await conn.query<RowDataPacket[]>("SELECT COUNT(*) AS n FROM cont_motor_laboratorio"); return Number(r[0].n) > 0; }
+  catch (e) { if ((e as { code?: string }).code === "ER_NO_SUCH_TABLE") return false; throw e; }
+}
 
 const importe = z.string().regex(/^\d{1,12}\.\d{2}$/);
 const c100 = (m: string) => { const [e, f] = m.split("."); return BigInt(e) * BigInt(100) + BigInt(f); };
@@ -34,6 +57,7 @@ export async function definirReglaTx(conn: PoolConnection, empresaId: number, am
   if (d.lineas.length < 2 || d.lineas.length > 50) throw new MotorContableError("Una regla necesita entre 2 y 50 líneas.", "REGLA_INVALIDA", 400);
   if (!d.lineas.some(l => l.lado === "DEBE") || !d.lineas.some(l => l.lado === "HABER")) throw new MotorContableError("Una regla necesita al menos una línea al DEBE y una al HABER.", "REGLA_INVALIDA", 400);
   await bloquearAmbito(conn, empresaId, ambito, true);
+  await exigirAutorizacionTx(conn, empresaId, ambito, "gestion");
   const [v] = await conn.query<RowDataPacket[]>("SELECT COALESCE(MAX(version),0) AS v FROM cont_reglas WHERE empresa_id=? AND entidad_id=? AND tipo_evento=? FOR UPDATE", [empresaId, ambito.entidadId, tipo]);
   const version = Number(v[0].v) + 1;
   const [r] = await conn.execute<ResultSetHeader>("INSERT INTO cont_reglas (empresa_id, entidad_id, tipo_evento, version, estado, moneda, creado_por) VALUES (?,?,?,?,?,?,?)", [empresaId, ambito.entidadId, tipo, version, d.estado, moneda, ambito.usuarioId]);
@@ -44,21 +68,27 @@ export async function definirReglaTx(conn: PoolConnection, empresaId: number, am
 /** Transición de estado de una regla (p. ej. SINTETICA→APROBADA al aprobarla Contabilidad, o RETIRADA). Las líneas no cambian. */
 export async function cambiarEstadoReglaTx(conn: PoolConnection, empresaId: number, ambito: AmbitoContable, reglaId: number, estado: EstadoRegla) {
   await bloquearAmbito(conn, empresaId, ambito, true);
+  await exigirAutorizacionTx(conn, empresaId, ambito, estado === "APROBADA" ? "aprobacion" : "gestion");   // aprobar una regla exige la capacidad de aprobación, no solo la de gestión
   const [r] = await conn.execute<ResultSetHeader>("UPDATE cont_reglas SET estado=? WHERE empresa_id=? AND entidad_id=? AND id=?", [estado, empresaId, ambito.entidadId, reglaId]);
   if (r.affectedRows !== 1) throw new MotorContableError("Regla no encontrada en este ámbito.", "REGLA_INEXISTENTE", 404);
 }
+/** Configura un rol del motor en la ÚNICA fuente de roles (cont_cuentas_rol). La cuenta debe ser activa y del mismo ámbito (FK compuesta). */
 export async function asignarRolMotorTx(conn: PoolConnection, empresaId: number, ambito: AmbitoContable, rol: (typeof ROLES_MOTOR)[number], cuentaId: number) {
+  if (!(ROLES_MOTOR as readonly string[]).includes(rol)) throw new MotorContableError(`Rol contable desconocido: ${rol}.`, "ROL_DESCONOCIDO", 400);
   await bloquearAmbito(conn, empresaId, ambito, true);
-  await conn.execute("INSERT INTO cont_cuentas_rol_motor (empresa_id, entidad_id, rol, cuenta_id) VALUES (?,?,?,?) ON DUPLICATE KEY UPDATE cuenta_id=VALUES(cuenta_id), activa=1", [empresaId, ambito.entidadId, rol, cuentaId]);
+  await exigirAutorizacionTx(conn, empresaId, ambito, "gestion");
+  await conn.execute("INSERT INTO cont_cuentas_rol (empresa_id, entidad_id, rol, cuenta_id) VALUES (?,?,?,?) ON DUPLICATE KEY UPDATE cuenta_id=VALUES(cuenta_id), activa=1", [empresaId, ambito.entidadId, rol, cuentaId]);
 }
 
 async function resolverRol(conn: PoolConnection, empresaId: number, entidadId: number, rol: string) {
   if ((ROLES_CONTABLES as readonly string[]).includes(rol)) return (await resolverCuentaPorRol({ empresaId, entidadId, rol: rol as (typeof ROLES_CONTABLES)[number] }, conn)).id;
   if (!(ROLES_MOTOR as readonly string[]).includes(rol)) throw new MotorContableError(`Rol contable desconocido: ${rol}.`, "ROL_DESCONOCIDO");
   const [r] = await conn.query<RowDataPacket[]>(
-    `SELECT c.id, c.activa FROM cont_cuentas_rol_motor m INNER JOIN cont_cuentas c ON c.empresa_id=m.empresa_id AND c.entidad_id=m.entidad_id AND c.id=m.cuenta_id
-     WHERE m.empresa_id=? AND m.entidad_id=? AND m.rol=? AND m.activa=1 FOR UPDATE`, [empresaId, entidadId, rol]);
-  if (r.length !== 1 || Number(r[0].activa) !== 1) throw new MotorContableError(`No hay una cuenta activa configurada para el rol ${rol} en esta entidad.`, "ROL_SIN_CUENTA");
+    `SELECT c.id, c.activa, ro.activa AS rol_activo, e.activa AS entidad_activa FROM cont_cuentas_rol ro
+     INNER JOIN cont_cuentas c ON c.empresa_id=ro.empresa_id AND c.entidad_id=ro.entidad_id AND c.id=ro.cuenta_id
+     INNER JOIN cont_entidades e ON e.empresa_id=ro.empresa_id AND e.id=ro.entidad_id
+     WHERE ro.empresa_id=? AND ro.entidad_id=? AND ro.rol=? FOR UPDATE`, [empresaId, entidadId, rol]);
+  if (r.length !== 1 || Number(r[0].activa) !== 1 || Number(r[0].rol_activo) !== 1 || Number(r[0].entidad_activa) !== 1) throw new MotorContableError(`No hay una cuenta activa configurada para el rol ${rol} en esta entidad.`, "ROL_SIN_CUENTA");
   return Number(r[0].id);
 }
 
@@ -77,7 +107,20 @@ export async function contabilizarTx(conn: PoolConnection, empresaId: number, us
   TIPO_GENERAL.parse(ev.tipo); ORIGEN_TIPO.parse(ev.origen.tipo);
   if (ev.moneda !== MONEDA_LIBRO) throw new MotorContableError(`El libro contable es de una sola moneda (${MONEDA_LIBRO}); no se contabiliza ${ev.moneda}.`, "MONEDA_NO_SOPORTADA");
   await bloquearAmbito(conn, empresaId, ambito, true);
-  const regla = await reglaVigenteTx(conn, empresaId, ambito.entidadId, ev.tipo, !!opciones.laboratorio);
+  await exigirAutorizacionTx(conn, empresaId, ambito, "gestion");
+  // Reintento: el hecho ya contabilizado se reconoce por su CONTENIDO ECONÓMICO (fecha, moneda, importes), no por la versión de regla: aprobar o retirar reglas después no rompe un reintento legítimo.
+  const claveEv = claveEventoGeneral(ev.tipo, ev.origen.tipo, ev.origen.id);
+  const [ya] = await conn.query<RowDataPacket[]>("SELECT id, asiento_id, regla_id, moneda, DATE_FORMAT(fecha_contable,'%Y-%m-%d') AS f, datos_snapshot FROM cont_eventos WHERE empresa_id=? AND entidad_id=? AND clave_evento=? FOR UPDATE", [empresaId, ambito.entidadId, claveEv]);
+  if (ya.length) {
+    const snap = typeof ya[0].datos_snapshot === "string" ? JSON.parse(ya[0].datos_snapshot) : ya[0].datos_snapshot;
+    const guardados = new Map<string, string>((snap.importes as { concepto: string; monto: string }[]).map(x => [x.concepto, x.monto]));
+    const mismos = ya[0].f === ev.fecha && ya[0].moneda === ev.moneda && guardados.size === Object.keys(ev.importes).length
+      && Object.entries(ev.importes).every(([k, v]) => guardados.get(k) !== undefined && c100(guardados.get(k)!) === c100(importe.parse(v)));
+    if (!mismos) throw new MotorContableError("Este hecho económico ya se contabilizó con contenido diferente.", "EVENTO_DISTINTO");
+    return { eventoId: Number(ya[0].id), asientoId: Number(ya[0].asiento_id), reutilizado: true, reglaId: ya[0].regla_id == null ? null : Number(ya[0].regla_id) };
+  }
+  const laboratorio = !!opciones.laboratorio && await esLaboratorioTx(conn);   // la bandera solo SOLICITA laboratorio; la base decide
+  const regla = await reglaVigenteTx(conn, empresaId, ambito.entidadId, ev.tipo, laboratorio);
   if (regla.moneda !== ev.moneda) throw new MotorContableError("La moneda del evento no coincide con la de la regla.", "MONEDA_DISTINTA");
   const montos = new Map<string, bigint>();
   for (const [k, v] of Object.entries(ev.importes)) montos.set(k, c100(importe.parse(v)));
@@ -110,6 +153,7 @@ export async function reversarEventoTx(conn: PoolConnection, empresaId: number, 
   const motivo = z.string().trim().min(3).max(300).safeParse(d.motivo);
   if (!motivo.success) throw new MotorContableError("El reverso exige un motivo (3 a 300 caracteres).", "MOTIVO_REQUERIDO", 400);
   await bloquearAmbito(conn, empresaId, ambito, true);
+  await exigirAutorizacionTx(conn, empresaId, ambito, "gestion");
   const [o] = await conn.query<RowDataPacket[]>(
     "SELECT id, tipo_evento, asiento_id, factura_id, origen_tipo, origen_id, moneda, DATE_FORMAT(fecha_contable,'%Y-%m-%d') AS f FROM cont_eventos WHERE empresa_id=? AND entidad_id=? AND id=? FOR UPDATE", [empresaId, ambito.entidadId, d.eventoId]);
   if (o.length !== 1) throw new MotorContableError("Evento no encontrado en este ámbito.", "EVENTO_INEXISTENTE", 404);
