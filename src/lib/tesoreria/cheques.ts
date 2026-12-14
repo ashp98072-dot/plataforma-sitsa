@@ -40,6 +40,7 @@ async function cargarCheque(c: PoolConnection, a: AmbitoTes, id: number) {
 }
 const leerCheque = async (c: PoolConnection, a: AmbitoTes, id: number) => chk((await bloquear(c, `SELECT ${COLS} ${FROM} WHERE k.empresa_id=? AND k.entidad_id=? AND k.id=?`, [a.empresaId, a.entidadId, id]))[0]);
 
+import { contabilizarDesembolso, reversarHecho, TIPO_EMITIDO } from "./contabilizacion";
 export async function emitirCheque(a: AmbitoTes, actor: ActorTes, desembolsoId: number, d: Record<string, unknown>): Promise<Cheque> {
   const v = versionEsperada(d.version), did = entero(desembolsoId, "Desembolso"), chequeraId = entero(d.chequeraId, "Chequera");
   return conTxTes(a, actor, async c => {
@@ -62,6 +63,7 @@ export async function emitirCheque(a: AmbitoTes, actor: ActorTes, desembolsoId: 
     await c.query("UPDATE tes_desembolsos SET estado='EMITIDO', version=version+1 WHERE empresa_id=? AND entidad_id=? AND id=?", [a.empresaId, a.entidadId, did]);
     await registrarEvento(c, a, actor, { objeto: "DESEMBOLSO", objetoId: did, accion: "EMITIR", anterior: "AUTORIZADO", nuevo: "EMITIDO", detalle: { chequeId: ins.insertId, serie: n.serie, numero: n.numero } });
     await registrarEvento(c, a, actor, { objeto: "CHEQUE", objetoId: ins.insertId, accion: "EMITIR", nuevo: "EMITIDO", detalle: { desembolsoId: did, serie: n.serie, numero: n.numero } });
+    await contabilizarDesembolso(c, a, actor, { tipo: TIPO_EMITIDO, origen: { tipo: "TES_DESEMBOLSO", id: did }, fecha, moneda: r.moneda, monto: r.monto });
     return leerCheque(c, a, ins.insertId);
   });
 }
@@ -110,6 +112,7 @@ export async function anularCheque(a: AmbitoTes, actor: ActorTes, id: number, d:
     await registrarEvento(c, a, actor, { objeto: "NUMERO", objetoId: Number(fila.numero_id), accion: "ANULAR", anterior: "CONSUMIDO", nuevo: "ANULADO", motivo });
     await registrarEvento(c, a, actor, { objeto: "CHEQUE", objetoId: cid, accion: "ANULAR", anterior: fila.estado, nuevo: "ANULADO", motivo });
     await registrarEvento(c, a, actor, { objeto: "DESEMBOLSO", objetoId: Number(des.id), accion: "ANULAR", anterior: "EMITIDO", nuevo: "ANULADO", motivo, detalle: { porAnulacionDeCheque: cid } });
+    await reversarHecho(c, a, actor, { tipo: TIPO_EMITIDO, origen: { tipo: "TES_DESEMBOLSO", id: Number(des.id) }, motivo, fecha: typeof d.fechaReverso === "string" ? d.fechaReverso : null });
     return leerCheque(c, a, cid);
   });
 }

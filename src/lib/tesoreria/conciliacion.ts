@@ -118,6 +118,7 @@ async function candidatosTx(c: PoolConnection, a: AmbitoTes, cuentaId: number) {
 const normal = (s: unknown) => String(s ?? "").trim().toUpperCase();
 const referenciasDe = (d: RowDataPacket) => [d.numero_voucher, d.referencia_pago, d.numero != null ? String(d.numero) : null, d.numero != null ? `${d.serie}${d.numero}` : null].filter(Boolean).map(normal);
 
+import { contabilizarDesembolso, reversarHecho, TIPO_LIQUIDADO } from "./contabilizacion";
 async function aplicarTx(c: PoolConnection, a: AmbitoTes, actor: ActorTes, linea: RowDataPacket, d: RowDataPacket, tipo: "AUTOMATICA" | "MANUAL", regla: string | null) {
   if (d.instrumento === "CHEQUE") {
     if (!d.cheque_id) throw new ErrorTes("El desembolso con cheque no tiene un cheque vigente.", 409, "TRANSICION_INVALIDA");
@@ -128,6 +129,9 @@ async function aplicarTx(c: PoolConnection, a: AmbitoTes, actor: ActorTes, linea
   await c.query("UPDATE tes_extracto_lineas SET estado='CONCILIADA' WHERE empresa_id=? AND entidad_id=? AND id=?", [a.empresaId, a.entidadId, linea.id]);
   const [ins] = await c.query<ResultSetHeader>("INSERT INTO tes_conciliaciones (empresa_id, entidad_id, linea_id, desembolso_id, tipo, regla, conciliado_por) VALUES (?,?,?,?,?,?,?)", [a.empresaId, a.entidadId, linea.id, d.id, tipo, regla, actor.id]);
   await registrarEvento(c, a, actor, { objeto: "CONCILIACION", objetoId: Number(ins.insertId), accion: tipo === "AUTOMATICA" ? "CONCILIAR_AUTO" : "CONCILIAR", anterior: "EMITIDO", nuevo: "LIQUIDADO", detalle: { lineaId: Number(linea.id), desembolsoId: Number(d.id), regla, monto: String(linea.monto) } });
+  const fechaLinea = linea.fecha instanceof Date ? new Date(linea.fecha.getTime() - linea.fecha.getTimezoneOffset() * 60000).toISOString().slice(0, 10) : String(linea.fecha).slice(0, 10);
+  const [dd] = await c.query<RowDataPacket[]>("SELECT moneda, monto FROM tes_desembolsos WHERE empresa_id=? AND entidad_id=? AND id=?", [a.empresaId, a.entidadId, d.id]);
+  await contabilizarDesembolso(c, a, actor, { tipo: TIPO_LIQUIDADO, origen: { tipo: "TES_CONCILIACION", id: Number(ins.insertId) }, fecha: fechaLinea, moneda: dd[0].moneda, monto: dd[0].monto });
   return Number(ins.insertId);
 }
 
@@ -203,6 +207,7 @@ export async function deshacerConciliacion(a: AmbitoTes, actor: ActorTes, id: nu
     await c.query("UPDATE tes_desembolsos SET estado='EMITIDO', version=version+1 WHERE empresa_id=? AND entidad_id=? AND id=?", [a.empresaId, a.entidadId, des.id]);
     if (des.instrumento === "CHEQUE") await c.query("UPDATE tes_cheques SET estado='ENTREGADO', version=version+1 WHERE empresa_id=? AND entidad_id=? AND desembolso_id=? AND estado='COBRADO'", [a.empresaId, a.entidadId, des.id]);
     await registrarEvento(c, a, actor, { objeto: "CONCILIACION", objetoId: cid, accion: "DESHACER", anterior: "LIQUIDADO", nuevo: "EMITIDO", motivo, detalle: { lineaId: Number(k.linea_id), desembolsoId: Number(des.id) } });
+    await reversarHecho(c, a, actor, { tipo: TIPO_LIQUIDADO, origen: { tipo: "TES_CONCILIACION", id: cid }, motivo, fecha: typeof d.fechaReverso === "string" ? d.fechaReverso : null });
   });
 }
 

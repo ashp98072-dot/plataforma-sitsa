@@ -13,6 +13,7 @@ CREATE TABLE tes_politica_entidad (
   numeracion_cheque VARCHAR(12) NULL,
   voucher_prefijo VARCHAR(10) CHARACTER SET ascii COLLATE ascii_bin NULL,   -- NULL = no configurado → autorizar falla cerrado (T2)
   voucher_siguiente INT NOT NULL DEFAULT 1,
+  contabilizacion VARCHAR(12) NULL,   -- MIL-ACEL-04: NULL = no contabiliza; LABORATORIO = reglas sintéticas; PRODUCCION = solo reglas APROBADAS
   politica_provisional TINYINT(1) NOT NULL DEFAULT 1,
   actualizado_por INT NOT NULL, actualizado_en DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
   PRIMARY KEY (empresa_id, entidad_id),
@@ -22,6 +23,7 @@ CREATE TABLE tes_politica_entidad (
   CONSTRAINT ck_tes_pol_firma CHECK (segunda_firma_desde IS NULL OR segunda_firma_desde > 0),
   CONSTRAINT ck_tes_pol_vig CHECK (vigencia_cheque_dias IS NULL OR vigencia_cheque_dias > 0),
   CONSTRAINT ck_tes_pol_voucher CHECK (voucher_prefijo IS NULL OR voucher_prefijo REGEXP '^[A-Z0-9-]{1,10}$'),
+  CONSTRAINT ck_tes_pol_cont CHECK (contabilizacion IS NULL OR contabilizacion IN ('LABORATORIO','PRODUCCION')),
   CONSTRAINT ck_tes_pol_num CHECK (numeracion_cheque IS NULL OR numeracion_cheque IN ('AL_EMITIR'))
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 

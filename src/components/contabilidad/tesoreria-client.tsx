@@ -9,7 +9,7 @@ type Cuenta = { id: number; cuentaContableId: number; banco: string; alias: stri
 type Chequera = { id: number; cuentaBancariaId: number; serie: string; numeroInicial: number; numeroFinal: number; siguienteNumero: number; disponibles: number; estado: string; version: number };
 type Numero = { id: number; numero: number; estado: string; referencia: string | null; motivo: string | null };
 type Evento = { id: number; objeto: string; objetoId: number; accion: string; anterior: string | null; nuevo: string | null; usuarioId: number; motivo: string | null; creadoEn: string };
-type Politica = { configurada: boolean; numeracionCheque: string | null; voucherPrefijo: string | null; segregacionModo: string; segundaFirmaDesde: string | null; vigenciaChequeDias: number | null; provisional: boolean };
+type Politica = { configurada: boolean; numeracionCheque: string | null; voucherPrefijo: string | null; contabilizacion?: string | null; segregacionModo: string; segundaFirmaDesde: string | null; vigenciaChequeDias: number | null; provisional: boolean };
 const TABS = ["Cuentas bancarias", "Chequeras y numeración", "Desembolsos", "Cheques", "Conciliación", "Política", "Historial"] as const;
 
 export function TesoreriaClient({ slug }: { slug: string }) {
@@ -159,14 +159,14 @@ function Numeracion({ base, q, chequeraId, alCambiar }: { base: string; q: strin
 
 function PanelPolitica({ base, q }: { base: string; q: string }) {
   const [p, setP] = useState<Politica | null>(null), [error, setError] = useState(""), [ok, setOk] = useState("");
-  const [f, setF] = useState({ numeracionCheque: "", voucherPrefijo: "", segregacionModo: "ESTRICTA", segundaFirmaDesde: "", vigenciaChequeDias: "" });
-  const aForm = (d: Politica) => setF({ numeracionCheque: d.numeracionCheque ?? "", voucherPrefijo: d.voucherPrefijo ?? "", segregacionModo: d.segregacionModo, segundaFirmaDesde: d.segundaFirmaDesde ?? "", vigenciaChequeDias: d.vigenciaChequeDias == null ? "" : String(d.vigenciaChequeDias) });
+  const [f, setF] = useState({ numeracionCheque: "", voucherPrefijo: "", contabilizacion: "", segregacionModo: "ESTRICTA", segundaFirmaDesde: "", vigenciaChequeDias: "" });
+  const aForm = (d: Politica) => setF({ numeracionCheque: d.numeracionCheque ?? "", voucherPrefijo: d.voucherPrefijo ?? "", contabilizacion: d.contabilizacion ?? "", segregacionModo: d.segregacionModo, segundaFirmaDesde: d.segundaFirmaDesde ?? "", vigenciaChequeDias: d.vigenciaChequeDias == null ? "" : String(d.vigenciaChequeDias) });
   useEffect(() => { fetch(`${base}/politica${q}`, { cache: "no-store" }).then(leer).then(d => { setP(d.politica); aForm(d.politica); }).catch(e => setError(e.message)); }, [base, q]);
   async function guardar() {
     setError(""); setOk("");
     try {
       const d = await fetch(`${base}/politica${q}`, { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify({
-        numeracionCheque: f.numeracionCheque || null, voucherPrefijo: f.voucherPrefijo || null, segregacionModo: f.segregacionModo,
+        numeracionCheque: f.numeracionCheque || null, voucherPrefijo: f.voucherPrefijo || null, contabilizacion: f.contabilizacion || null, segregacionModo: f.segregacionModo,
         segundaFirmaDesde: f.segundaFirmaDesde || null, vigenciaChequeDias: f.vigenciaChequeDias ? Number(f.vigenciaChequeDias) : null }) }).then(leer);
       setP(d.politica); aForm(d.politica); setOk("Política guardada (provisional).");
     } catch (e) { setError((e as Error).message); }
@@ -177,6 +177,7 @@ function PanelPolitica({ base, q }: { base: string; q: string }) {
     {p !== null && <><div className="grid max-w-xl gap-2">
       <label>Momento de numeración <select aria-label="Momento de numeración" className={CLASE_CAMPO} value={f.numeracionCheque} onChange={e => setF({ ...f, numeracionCheque: e.target.value })}><option value="">No configurada (bloquea la numeración)</option><option value="AL_EMITIR">Al emitir (provisional de laboratorio)</option></select></label>
       <label>Prefijo de voucher <input aria-label="Prefijo de voucher" maxLength={10} className={CLASE_CAMPO} value={f.voucherPrefijo} onChange={e => setF({ ...f, voucherPrefijo: e.target.value.toUpperCase() })} placeholder="Vacío = bloquea la autorización" /></label>
+      <label>Contabilización automática <select aria-label="Contabilización automática" className={CLASE_CAMPO} value={f.contabilizacion} onChange={e => setF({ ...f, contabilizacion: e.target.value })}><option value="">No contabiliza</option><option value="LABORATORIO">Laboratorio (reglas sintéticas)</option><option value="PRODUCCION">Producción (solo reglas aprobadas)</option></select></label>
       <label>Segregación de funciones <select aria-label="Segregación de funciones" className={CLASE_CAMPO} value={f.segregacionModo} onChange={e => setF({ ...f, segregacionModo: e.target.value })}><option value="ESTRICTA">Estricta (quien prepara no autoriza)</option><option value="CONFIGURADA">Configurada (permite al preparador autorizar)</option></select></label>
       <label>Segunda firma desde (monto) <input aria-label="Segunda firma desde" inputMode="decimal" className={CLASE_CAMPO} value={f.segundaFirmaDesde} onChange={e => setF({ ...f, segundaFirmaDesde: e.target.value })} placeholder="Vacío = una sola firma" /></label>
       <label>Vigencia del cheque (días) <input aria-label="Vigencia del cheque" inputMode="numeric" className={CLASE_CAMPO} value={f.vigenciaChequeDias} onChange={e => setF({ ...f, vigenciaChequeDias: e.target.value })} placeholder="Vacío = sin vencimiento" /></label>
