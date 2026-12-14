@@ -13,6 +13,7 @@ vi.mock("@/lib/clientes/schema", () => ({ asegurarSchemaClientes: async () => {}
 vi.mock("@/lib/clientes/repository", () => ({ asegurarVinculosTmsClientes: async () => {} }));
 import { crearFactura, actualizarFacturaBorrador, emitirFactura, anularFactura } from "./facturas";
 import { asignarEntidadFiscalViaje } from "@/lib/tms/atribucion-fiscal-viaje";
+import { instalarDependenciasFiscales } from "./fixture-fiscal-db";
 
 const habilitado = process.env.REP_ARNES_DESTRUCTIVO === "SI" && Boolean(process.env.REP_DB_PORT || process.env.REP_DB_SOCKET);
 type Entorno = {
@@ -43,12 +44,11 @@ describe.skipIf(!habilitado)("Facturación fiscal: escritores reales en MariaDB 
     amb = await ent.crearEntorno({ modo: "real", salida: "artifacts/fiscal-fact" });
     ent.instalarModelo(amb.db); ent.instalarTarifas(amb.db); ent.instalarEconomia(amb.db); ent.instalarExportaciones(amb.db);
     const cfg = ent.configuracion();
-    for (const nombre of ["fiscal-fuente-preparada", "fiscal-permisos-b1", "fiscal-version-asignacion", "fiscal-estado-reportes", "tms-atribucion-fiscal"]) {
-      const archivo = `sql/migrate-2026-12-${nombre}.sql`;
+    await instalarDependenciasFiscales(async archivo => {
       const args = ["--no-defaults", ...(process.env.REP_LAB_SIN_TLS === "SI" ? ["--skip-ssl"] : []), ...(cfg.socketPath ? ["-S", cfg.socketPath] : ["-h", cfg.host, "-P", String(cfg.port)]), `-u${cfg.user}`, ...(cfg.password ? [`-p${cfg.password}`] : []), amb.db];
       const r = spawnSync(process.env.REP_MARIADB_CLI || "mariadb", args, { input: readFileSync(archivo), encoding: "utf8" });
       if (r.status !== 0) throw new Error(`${archivo}: ${r.stderr}`);
-    }
+    }, { reportes: true, atribucionViaje: true });
     pool = mysql.createPool({ host: cfg.host, port: cfg.port, socketPath: cfg.socketPath, user: cfg.user, password: cfg.password, database: amb.db, connectionLimit: 10 });
     m.pool = pool; fx = ent.fixtures(pool, "real");
     empresa = await fx.empresa(); usuario = await fx.usuario(); clienteTms = await fx.clienteTms(empresa); cliente = await fx.clienteComercial(empresa, clienteTms);

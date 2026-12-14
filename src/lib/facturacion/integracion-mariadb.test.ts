@@ -67,6 +67,7 @@ import { fact4Disponible, guardarRetencionIvaCliente, leerRetencionIvaCliente } 
 import { resolverEntradaFact4, retencionVigenteParaEdicion } from "./entrada-fact4";
 import { requireTenantFacturacion } from "@/lib/tenant";
 import { proponerPartidaVenta } from "./poliza-venta";
+import { instalarDependenciasFiscales, instalarTablasCxcParaLectura } from "./fixture-fiscal-db";
 
 const RAIZ = process.cwd();
 const E1 = 7; // empresa de la sesión
@@ -147,8 +148,8 @@ beforeAll(async () => {
   await ejecutarArchivo("sql/migrate-2026-08-fact-1-facturas-pagos.sql");
   // Las lecturas actuales de saldos incluyen aplicaciones CxC, también para facturas históricas.
   // Crear sus dos tablas desde la migración real, sin adelantar FACT-2/3/4 ni la migración de confirmaciones.
-  const cxc = sqlArchivo("sql/migrate-2026-10-cxc-cobros-multifactura.sql");
-  for (const t of ["fact_cobros", "fact_cobro_aplicaciones"]) await admin.query(extraerCreate(cxc, t));
+  await instalarTablasCxcParaLectura(async sql => { await admin.query(sql); });
+  await instalarDependenciasFiscales(async archivo => { await ejecutarArchivo(archivo); }, { reportes: true, atribucionViaje: true });
 
   await admin.query(`INSERT INTO empresas (id, codigo, nombre, slug) VALUES (${E1}, 'E7', 'Empresa 7', 'e7'), (${E2}, 'E8', 'Empresa 8', 'e8')`);
   await admin.query(`INSERT INTO tms_clientes (id, empresa_id, nombre) VALUES (501, ${E1}, 'Cliente X'), (502, ${E1}, 'Cliente Y'), (601, ${E2}, 'Cliente Z')`);
