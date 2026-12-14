@@ -2,6 +2,11 @@ import { createHash } from "node:crypto";
 import { z } from "zod";
 import { ROLES_CONTABLES } from "./cuentas-rol";
 
+/** Roles propios del motor (MIL-ACEL-04): viven en cont_cuentas_rol_motor porque cont_cuentas_rol está limitada por CHECK a los ocho roles de Facturación. */
+export const ROLES_MOTOR = ["PROVEEDORES", "BANCOS"] as const;
+export const ROLES_SNAPSHOT = [...ROLES_CONTABLES, ...ROLES_MOTOR] as const;
+export type RolSnapshot = typeof ROLES_SNAPSHOT[number];
+
 const id = z.number().int().positive().max(2147483647);
 const codigo = z.string().regex(/^[A-Z][A-Z0-9_]{0,39}$/);
 const importe = z.string().regex(/^\d{1,12}\.\d{2}$/);
@@ -10,7 +15,7 @@ export const snapshotContableSchema = z.object({
   version: z.literal(1),
   versionCalculo: codigo,
   origen: z.object({ tipo: codigo, id }).strict(),
-  cuentas: z.array(z.object({ cuentaId: id, rol: z.enum(ROLES_CONTABLES) }).strict()).max(500),
+  cuentas: z.array(z.object({ cuentaId: id, rol: z.enum(ROLES_SNAPSHOT) }).strict()).max(500),
   importes: z.array(z.object({ concepto: codigo, monto: importe }).strict()).max(500),
   impuestos: z.array(z.object({ concepto: codigo, monto: importe }).strict()).max(100),
 }).strict();
@@ -32,7 +37,15 @@ export function huellaContable(input: unknown): string {
 }
 export const TIPOS_EVENTO = ["FACTURA_EMITIDA", "COBRO_CONFIRMADO", "RETENCION_NO_EMITIDA"] as const;
 export type TipoEvento = typeof TIPOS_EVENTO[number];
+/** Tipos generalizados (MIL-ACEL-04): cualquier código en mayúsculas que NO sea uno de los de factura; los valida el CHECK de cont_eventos y las reglas versionadas. */
+export const TIPO_GENERAL = z.string().regex(/^[A-Z][A-Z0-9_]{2,39}$/).refine(t => !(TIPOS_EVENTO as readonly string[]).includes(t), "Tipo reservado para eventos de factura.");
+export const ORIGEN_TIPO = z.string().regex(/^[A-Z][A-Z0-9_]{2,39}$/);
 export function claveEventoContable(tipo: TipoEvento, origenId: number): string {
   z.enum(TIPOS_EVENTO).parse(tipo); id.parse(origenId);
   return `${tipo}:${origenId}`;
+}
+/** Clave de idempotencia de un evento generalizado: tipo + origen tipado. Un mismo hecho económico produce siempre la misma clave. */
+export function claveEventoGeneral(tipo: string, origenTipo: string, origenId: number): string {
+  TIPO_GENERAL.parse(tipo); ORIGEN_TIPO.parse(origenTipo); z.number().int().positive().max(Number.MAX_SAFE_INTEGER).parse(origenId);
+  return `${tipo}:${origenTipo}:${origenId}`;
 }
