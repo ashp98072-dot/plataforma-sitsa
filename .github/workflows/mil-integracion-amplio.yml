@@ -105,7 +105,7 @@ jobs:
           REP_ARNES_DESTRUCTIVO: 'SI'
         run: |
           mkdir -p artifacts/fiscal-fact
-          npx vitest run src/lib/facturacion/fiscal-cierre.db.test.ts src/lib/facturacion/integracion-vigente.db.test.ts src/lib/facturacion/recorrido-contable-factura.db.test.ts src/lib/facturacion/desde-reporte.db.test.ts --no-file-parallelism --reporter=json --outputFile=artifacts/fiscal-fact/vigente.json
+          npx vitest run src/lib/facturacion/fiscal-cierre.db.test.ts src/lib/facturacion/integracion-vigente.db.test.ts src/lib/facturacion/recorrido-contable-factura.db.test.ts src/lib/facturacion/desde-reporte.db.test.ts --no-file-parallelism --reporter=default --reporter=json --outputFile=artifacts/fiscal-fact/vigente.json
           node -e "const r=require('./artifacts/fiscal-fact/vigente.json'); if(r.numFailedTests || r.numPendingTests || r.numPassedTests < 103) throw Error('Pruebas incompletas: '+JSON.stringify([r.numPassedTests,r.numFailedTests,r.numPendingTests]))"
       - name: Autorización fiscal de lectura en MariaDB 11.8.9
         env:
