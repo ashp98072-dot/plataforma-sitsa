@@ -17,7 +17,7 @@ const port = 3419;
 await new Promise((resolve, reject) => { const s = net.createServer(); s.once("error", reject); s.listen(port, "127.0.0.1", () => s.close(resolve)); });
 const dir = fs.mkdtempSync(path.join(os.tmpdir(), "mil-fact-fiscal-"));
 const data = path.join(dir, "data"), ini = path.join(dir, "init.ini");
-const env = { ...process.env, PATH: `${path.join(basedir, "bin")};${process.env.PATH}`, REP_DB_HOST: "127.0.0.1", REP_DB_PORT: String(port), REP_DB_USER: "root", REP_DB_PASSWORD: "", REP_ARNES_DESTRUCTIVO: "SI", REP_LAB_SIN_TLS: "SI", REP_MARIADB_CLI: path.join(basedir, "bin/mariadb.exe") };
+const env = { ...process.env, PATH: `${path.join(basedir, "bin")};${process.env.PATH}`, REP_DB_HOST: "127.0.0.1", REP_DB_PORT: String(port), REP_DB_USER: "root", REP_DB_PASSWORD: "", REP_ARNES_DESTRUCTIVO: "SI", REP_LAB_SIN_TLS: "SI", REP_MARIADB_CLI: path.join(basedir, "bin/mariadb.exe"), MIL_FISCAL_NEXT_LOG: path.join(dir, "next.log") };
 fs.writeFileSync(ini, "[mysqld]\r\nskip-networking=ON\r\n", { flag: "wx" });
 const init = cp.spawnSync(path.join(basedir, "bin/mariadb-install-db.exe"), [`--datadir=${data}`, "--skip-networking", `--config=${ini}`], { cwd: dir, env, encoding: "utf8", windowsHide: true, timeout: 120000 });
 if (init.status !== 0) throw Error(`INICIALIZACION_FALLIDA: ${init.stderr}`);
@@ -37,6 +37,11 @@ try {
   process.stdout.write(test.stdout ?? ""); process.stderr.write(test.stderr ?? "");
   if (test.status !== 0) throw Error(`TESTS_FALLIDOS_${test.status}`);
   console.log(`Motor ${r[0].version}; SHA256 ${hash}`);
+  if (process.env.MIL_FISCAL_PLAYWRIGHT_DIR && process.env.MIL_FISCAL_CHROME) {
+    const visual = cp.spawnSync(process.execPath, ["scripts/ci/mil-cont06/fact-fiscal-playwright.mjs"], { cwd: process.cwd(), env, encoding: "utf8", windowsHide: true, timeout: 360000 });
+    process.stdout.write(visual.stdout ?? ""); process.stderr.write(visual.stderr ?? "");
+    if (visual.status !== 0) throw Error(`RECORRIDO_FALLIDO_${visual.status}`);
+  }
 } finally {
   if (c && verified) { try { await c.query("SHUTDOWN"); } catch { /* cierre de conexión esperado */ } }
   c?.destroy();

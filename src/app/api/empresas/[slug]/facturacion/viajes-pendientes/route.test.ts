@@ -29,9 +29,15 @@ beforeEach(() => {
     { empresa: { id: 7 }, session: { id: 3, username: "facturador1" } } as Awaited<ReturnType<typeof requireTenantFacturacion>>,
   );
 });
-afterEach(() => vi.restoreAllMocks());
+afterEach(() => { vi.unstubAllEnvs(); vi.restoreAllMocks(); });
 
 describe("GET /facturacion/viajes-pendientes — 27) Facturador no necesita permiso TMS", () => {
+  it("mantiene la contención productiva mientras A+B1 no esté aprobado", async () => {
+    vi.stubEnv("NODE_ENV", "production");
+    const res = await GET(new Request("http://localhost/x"), ctx);
+    expect(res.status).toBe(503);
+    expect(listarViajesPendientes).not.toHaveBeenCalled();
+  });
   it("usa EXCLUSIVAMENTE requireTenantFacturacion(slug, 'ver') — nunca un guard de tms", async () => {
     await GET(new Request("http://localhost/x"), ctx);
     expect(requireTenantFacturacion).toHaveBeenCalledWith("prueba", "ver");

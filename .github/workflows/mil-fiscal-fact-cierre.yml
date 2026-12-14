@@ -40,7 +40,7 @@ jobs:
       - name: Escritores reales en MariaDB 11.8.9
         run: |
           npx vitest run src/lib/facturacion/fiscal-cierre.db.test.ts --no-file-parallelism --reporter=json --outputFile=artifacts/fiscal-fact/resultados.json
-          node -e "const r=require('./artifacts/fiscal-fact/resultados.json'); if(r.numFailedTests || r.numPendingTests || r.numPassedTests < 5) throw Error('Pruebas incompletas')"
+          node -e "const r=require('./artifacts/fiscal-fact/resultados.json'); if(r.numFailedTests || r.numPendingTests || r.numPassedTests < 7) throw Error('Pruebas incompletas')"
       - uses: actions/upload-artifact@v4.6.2
         if: always()
         with:

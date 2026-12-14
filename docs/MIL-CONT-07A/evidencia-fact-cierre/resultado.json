@@ -1,0 +1,11 @@
+{
+  "ok": true,
+  "pasos": [
+    "login",
+    "selección",
+    "vista previa",
+    "creación",
+    "edición",
+    "persistencia"
+  ]
+}

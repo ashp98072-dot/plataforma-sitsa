@@ -12,6 +12,11 @@ export async function GET(req: Request, ctx: Ctx) {
   const { slug } = await ctx.params;
   const guard = await requireTenantFacturacion(slug, "ver");
   if (guard.error) return guard.error;
+  // La apertura de esta lectura aún no está aprobada para producción (A+B1).
+  if (process.env.NODE_ENV === "production") return NextResponse.json(
+    { error: "La consulta de viajes facturables requiere atribución y autorización fiscal por entidad." },
+    { status: 503, headers: { "Cache-Control": "private, no-store" } },
+  );
 
   const p = new URL(req.url).searchParams;
   const entero = (nombre: string) => { const n = Number(p.get(nombre)); return Number.isSafeInteger(n) && n > 0 ? n : undefined; };
