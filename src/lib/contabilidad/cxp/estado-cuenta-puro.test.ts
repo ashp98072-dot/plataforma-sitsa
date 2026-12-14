@@ -46,7 +46,7 @@ describe("MIL-CXP-02 · filtros estrictos", () => {
       "proveedorId=0", "proveedorId=-1", "proveedorId=abc", "proveedorId=1.5", "proveedorId=99999999999", "proveedorId=", "proveedorId=1&proveedorId=2",
       "proveedorId=3&incluirPagadas=true", "proveedorId=3&incluirPagadas=2", "proveedorId=3&incluirPagadas=", "proveedorId=3&incluirAnuladas=si", "proveedorId=3&incluirAnuladas=1&incluirAnuladas=0",
       "proveedorId=3&moneda=EUR", "proveedorId=3&moneda=", "proveedorId=3&moneda=GTQ&moneda=USD",
-      "proveedorId=3&desde=2026-02-30", "proveedorId=3&desde=30/11/2026", "proveedorId=3&hasta=x", "proveedorId=3&desde=", "proveedorId=3&desde=2026-11-30&hasta=2026-11-29",
+      "proveedorId=3&desde=2026-02-30", "proveedorId=3&desde=2026-99-99", "proveedorId=3&hasta=2026-00-00", "proveedorId=3&desde=30/11/2026", "proveedorId=3&hasta=x", "proveedorId=3&desde=", "proveedorId=3&desde=2026-11-30&hasta=2026-11-29",
       "proveedorId=3&page=0", "proveedorId=3&page=x", "proveedorId=3&page=1000001", "proveedorId=3&pageSize=0", "proveedorId=3&pageSize=101", "proveedorId=3&pageSize=",
     ];
     for (const qs of malos) {
