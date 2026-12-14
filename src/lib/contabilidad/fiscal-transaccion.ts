@@ -105,6 +105,7 @@ export async function conTransaccionFiscal<T>(
       if (confirmando) throw new ErrorTransaccionFiscal("COMMIT_INCIERTO", "No se pudo confirmar el resultado; no reintentar automáticamente.");
       try { await c.rollback(); limpia = true; } catch { /* conexión incierta: destruir */ }
       if (limpia && esConflictoSql(e) && intento < 2) continue;
+      if (esConflictoSql(e)) throw new ErrorTransaccionFiscal("CONFLICTO", "Conflicto de concurrencia.");   // agotados los intentos: conflicto (409), nunca autorización
       throw e;
     } finally { if (limpia) c.release(); else c.destroy(); }
   }

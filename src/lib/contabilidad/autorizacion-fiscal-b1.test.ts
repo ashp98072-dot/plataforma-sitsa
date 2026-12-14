@@ -34,6 +34,15 @@ describe("proveedor fiscal B1", () => {
     query.mockResolvedValueOnce([[{ entidad_id: 9 }]]);
     expect(await autorizarFiscalB1Tx(conn, { ...solicitud, entidadId: 8 })).toEqual({ permitido: false, motivo: "SIN_AUTORIZACION_ENTIDAD" });
   });
+  it("un deadlock o una espera de bloqueo agotada se PROPAGAN (no son una denegación); otros fallos siguen fallando cerrado", async () => {
+    const { conn, query } = conexion();
+    for (const code of ["ER_LOCK_DEADLOCK", "ER_LOCK_WAIT_TIMEOUT"]) {
+      query.mockRejectedValueOnce(Object.assign(new Error(code), { code }));
+      await expect(autorizarFiscalB1Tx(conn, solicitud)).rejects.toMatchObject({ code });
+    }
+    query.mockRejectedValueOnce(Object.assign(new Error("no table"), { code: "ER_NO_SUCH_TABLE" }));
+    expect(await autorizarFiscalB1Tx(conn, solicitud)).toEqual({ permitido: false, motivo: "NO_INTEGRADO" });
+  });
   it("consulta de nuevo en cada operación y respeta la revocación", async () => {
     const { conn, query } = conexion([{ entidad_id: 5 }]);
     expect((await autorizarFiscalB1Tx(conn, solicitud)).permitido).toBe(true);

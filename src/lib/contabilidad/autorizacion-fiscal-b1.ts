@@ -33,10 +33,16 @@ export async function autorizarFiscalB1Tx(conn: PoolConnection, solicitud: Solic
     const entidadIds = [...new Set(rows.map(r => Number(r.entidad_id)).filter(id => idValido(id) && (entidadId == null || id === entidadId)))];
     if (entidadIds.length === 0) return { permitido: false, motivo: entidadId == null ? "SIN_AUTORIZACION_FISCAL" : "SIN_AUTORIZACION_ENTIDAD" };
     return { permitido: true, entidadIds };
-  } catch {
+  } catch (e) {
+    // Un conflicto de concurrencia (deadlock / espera de bloqueo agotada) NO es una denegación: el usuario puede estar perfectamente autorizado. Se propaga para que el protocolo
+    // transaccional lo reintente o lo informe como conflicto (409); convertirlo en «no autorizado» producía 403 espurios bajo contención. Cualquier otro fallo (esquema ausente,
+    // conexión) sigue fallando cerrado.
+    if (esConflictoDeConcurrencia(e)) throw e;
     return { permitido: false, motivo: "NO_INTEGRADO" };
   }
 }
+
+export const esConflictoDeConcurrencia = (e: unknown): boolean => ["ER_LOCK_DEADLOCK", "ER_LOCK_WAIT_TIMEOUT"].includes((e as { code?: string })?.code ?? "");
 
 /** Adaptador de vocabulario para el puerto de Reportes Semanales; no habilita su ruta productiva. */
 export function accionFiscalRepSem(accion: string): AccionFiscalB1 | null {

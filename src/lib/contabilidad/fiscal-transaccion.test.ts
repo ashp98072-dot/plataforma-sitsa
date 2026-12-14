@@ -94,7 +94,7 @@ describe("protocolo fiscal transaccional", () => {
   it("limita los reintentos a tres transacciones", async () => {
     const conexiones = Array.from({ length: 3 }, () => { const c = conexion(); c.query.mockRejectedValueOnce(Object.assign(new Error("deadlock"), { code: "ER_LOCK_DEADLOCK" })); return c; });
     conexiones.forEach(c => m.adquirir.mockResolvedValueOnce(c));
-    await expect(conTransaccionFiscal(solicitud, async () => 1)).rejects.toThrow("deadlock");
+    await expect(conTransaccionFiscal(solicitud, async () => 1)).rejects.toMatchObject({ codigo: "CONFLICTO" })   // MIL-ACEL-08: agotados los intentos el conflicto sale como CONFLICTO (409), no como error crudo;
     expect(m.adquirir).toHaveBeenCalledTimes(3); conexiones.forEach(c => { expect(c.rollback).toHaveBeenCalledOnce(); expect(c.release).toHaveBeenCalledOnce(); });
   });
   it.each(["COMMIT", "CREATE TABLE t (x int)", "UPDATE x SET y=1; COMMIT", "/*!40101 SET autocommit=1 */ SELECT 1", "CALL cambiar_estado()"])("deniega SQL incompatible: %s", async sql => {
@@ -105,5 +105,22 @@ describe("protocolo fiscal transaccional", () => {
   it("no entrega métodos de control transaccional", async () => {
     const c = conexion(); m.adquirir.mockResolvedValue(c);
     await conTransaccionFiscal(solicitud, async ({ conexion }) => { expect("commit" in conexion).toBe(false); expect("release" in conexion).toBe(false); });
+  });
+  it("un deadlock en la autorización se reintenta y, si persiste, termina como CONFLICTO (nunca como NO_AUTORIZADO)", async () => {
+    const deadlock = () => Object.assign(new Error("deadlock"), { code: "ER_LOCK_DEADLOCK" });
+    let c = conexion(); m.adquirir.mockResolvedValue(c);
+    m.autorizar.mockRejectedValueOnce(deadlock());
+    expect(await conTransaccionFiscal(solicitud, async () => 7)).toBe(7);
+    expect(c.rollback).toHaveBeenCalledOnce(); expect(m.autorizar).toHaveBeenCalledTimes(2);
+    vi.resetAllMocks(); m.contexto.mockImplementation((_c, fn) => fn()); c = conexion(); m.adquirir.mockResolvedValue(c);
+    m.autorizar.mockRejectedValue(deadlock());
+    const e = await conTransaccionFiscal(solicitud, async () => 1).then(() => null, x => x);
+    expect(e).toBeInstanceOf(ErrorTransaccionFiscal); expect((e as ErrorTransaccionFiscal).codigo).toBe("CONFLICTO");
+    expect(m.autorizar).toHaveBeenCalledTimes(3);
+  });
+  it("un usuario realmente no autorizado sigue siendo NO_AUTORIZADO y no se reintenta", async () => {
+    const c = conexion(); m.adquirir.mockResolvedValue(c); m.autorizar.mockResolvedValue({ permitido: false, motivo: "SIN_AUTORIZACION_ENTIDAD" });
+    const e = await conTransaccionFiscal(solicitud, async () => 1).then(() => null, x => x);
+    expect((e as ErrorTransaccionFiscal).codigo).toBe("NO_AUTORIZADO"); expect(m.autorizar).toHaveBeenCalledTimes(1);
   });
 });
