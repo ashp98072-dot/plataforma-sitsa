@@ -62,4 +62,5 @@ jobs:
           TES_ARNES_DESTRUCTIVO: 'SI'
           TES_DB_HOST: '127.0.0.1'
           TES_DB_PORT: '3411'
+          TES_EXIGIR_11_8_9: 'SI'
         run: npx vitest run src/lib/tesoreria --no-file-parallelism

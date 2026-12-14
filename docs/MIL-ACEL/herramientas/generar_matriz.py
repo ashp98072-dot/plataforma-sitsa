@@ -390,6 +390,39 @@ r("S07", S, "Documentos FEL históricos (XML de f61) y respaldos", f"{AUD} §7",
 r("S08", S, "Ensayos de migración, corte y reversión", f"{AUD} §17", 6, "Al menos dos ensayos completos", "P0", CL, 6, "Ensayo con reversión probada")
 r("S09", S, "Plan de contingencia y operación en paralelo", f"{AUD} §17", 6, "Definir periodo de paralelo y control de doble facturación", "P0", NG, 3, "Plan aprobado")
 
+# ───────────── Actualización MIL-ACEL-02 (2026-12-14): solo avances DEMOSTRADOS ─────────────
+r("D25", "D Facturación y ventas", "Conservación de XML/PDF certificados (almacén con hash y consulta)", "AUDITORIA §7 (f61 es el único respaldo local)", 6,
+  "Hallazgo MIL-ACEL-02: fel_documentos no guarda XML ni PDF; diseñar tabla de archivos con hash y verificación (FEL-3a)", "P0", CL, 4,
+  "Documento certificado de prueba almacenado, recuperable y con hash verificado", arch="docs/MIL-ACEL/MIL-ACEL-02-03-SOLICITUD-TECNICA-INFILE.md", tablas="fel_documentos", deps="D07")
+ACTUALIZACIONES = {
+  "G01": dict(esf=1, pend="T1 implementó el backend de alta/edición/desactivación con historial (lab, 9 pruebas DB). Falta pantalla, preflight y migración real (autorización)",
+              arch="src/lib/tesoreria/cuentas.ts;src/lib/contabilidad/bancos.ts", api="contabilidad/tesoreria/cuentas", pruebas="tesoreria-t1.db.test.ts;http.test.ts;tenant-tes.test.ts", tablas="cont_cuentas_bancarias;tes_eventos"),
+  "H01": dict(esf=1, clase=3, pend="Implementada en laboratorio (rangos sin traslape, estados, versión). Falta UI, migración real y vínculo con desembolsos (T2/T3)",
+              arch="src/lib/tesoreria/chequeras.ts;src/lib/tesoreria/sql/tes-t1-laboratorio.sql", tablas="tes_chequeras", api="contabilidad/tesoreria/chequeras", pruebas="tesoreria-t1.db.test.ts"),
+  "H02": dict(esf=1, clase=3, pend="Implementada en laboratorio: UNIQUE por cuenta+serie+número, 60 emisiones concurrentes sin duplicados, nunca se reutiliza. Política AL_EMITIR provisional; falta UI y vínculo con cheque (T3)",
+              arch="src/lib/tesoreria/chequeras.ts;src/lib/tesoreria/sql/tes-t1-laboratorio.sql", tablas="tes_cheque_numeros", api="contabilidad/tesoreria/chequeras/[id]/numeros", pruebas="tesoreria-t1.db.test.ts"),
+  "H08": dict(esf=1, clase=2, pend="Anulación/inutilización de números con motivo e historial (lab). Falta anulación del cheque completo (T3)",
+              arch="src/lib/tesoreria/chequeras.ts", tablas="tes_cheque_numeros;tes_eventos", pruebas="tesoreria-t1.db.test.ts"),
+  "H09": dict(esf=1, clase=2, pend="Historial append-only de cuentas, política, chequeras y números (lab). Falta historial de cheques y vouchers (T2/T3) y trigger de inmutabilidad (requiere TRIGGER)",
+              arch="src/lib/tesoreria/nucleo.ts;src/lib/tesoreria/chequeras.ts", tablas="tes_eventos", pruebas="tesoreria-t1.db.test.ts"),
+  "A15": dict(pend="Permisos tes_* (sin concesión por rol) y requireTenantTes implementados con pruebas; faltan flujos de autorización de pagos, cheques y partidas",
+              arch="src/lib/permisos-shared.ts;src/lib/permisos-catalogo.ts;src/lib/tenant.ts", pruebas="tenant-tes.test.ts"),
+  "R12": dict(esf=0.5, clase=2, pend="CI amplio implementado (suite completa sin BD con lista de fallas conocidas); falta corregir las 46 pruebas de Codex y retirar las 84 heredadas de main",
+              arch="scripts/ci/integracion/comparar-baseline.mjs;.github/workflows/mil-integracion-amplio.yml", pruebas="ci/integracion/fallas-conocidas.tsv"),
+  "B04": dict(pend="Hallazgo: ya existe cont_eventos/registrarEventoContableTx (Codex) atada a facturas y sin llamadores. Generalizar el origen (contrato C-02, doc MIL-ACEL-02-02); no se creó un segundo mecanismo",
+              arch="src/lib/contabilidad/eventos.ts;src/lib/contabilidad/evento-snapshot.ts;src/lib/facturacion/poliza-venta.ts", tablas="cont_eventos"),
+  "D07": dict(pend="Solicitud técnica a INFILE redactada (MIL-ACEL-02-03); adaptador bloqueado hasta recibir documentación y sandbox. No se inventan endpoints"),
+}
+CAMBIOS = [
+  ("2026-12-14", "G01,H01,H02,H08,H09", "Tesorería T1 en laboratorio: 9 pruebas contra MariaDB desechable (10.11 local; 11.8.9 en el job tesoreria-mariadb del CI: 28 pruebas en verde), 19 pruebas HTTP y 4 de permisos"),
+  ("2026-12-14", "A15", "Permisos tes_* y requireTenantTes con 4 pruebas dedicadas y 137 pruebas de permisos/tenant en verde"),
+  ("2026-12-14", "R12", "CI amplio publicado; baseline medido: 84 fallas heredadas de main y 46 de Codex"),
+  ("2026-12-14", "B04,D07,D25", "Hallazgos nuevos: cont_eventos ya existe; solicitud INFILE; falta almacén de XML/PDF (fila D25 nueva)"),
+]
+for _f in FILAS:
+    u = ACTUALIZACIONES.get(_f["id"])
+    if u: _f.update(u)
+
 # ───────────── fin de filas ─────────────
 
 def _verificar_rutas():
@@ -461,6 +494,9 @@ def main():
         ws.freeze_panes = "D2"; ws.auto_filter.ref = ws.dimensions
         for col, ancho in zip("ABCDEFGHIJKLMNOPQRSTUVW", [7, 22, 40, 36, 38, 14, 40, 26, 26, 22, 30, 20, 16, 16, 28, 28, 46, 9, 18, 10, 38, 6, 30]):
             ws.column_dimensions[col].width = ancho
+        ws3 = wb.create_sheet("Cambios")
+        ws3.append(["Fecha", "Filas", "Evidencia del avance"])
+        for c in CAMBIOS: ws3.append(list(c))
         ws2 = wb.create_sheet("Resumen")
         ws2.append(["Clase", "Clasificación", "Cantidad"])
         for k, v in CLASES.items(): ws2.append([k, v, por_clase.get(k, 0)])
