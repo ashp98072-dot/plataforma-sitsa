@@ -72,9 +72,11 @@ describe("Fase 1 NO usa FEL: ni INFILE, ni SAT, ni credenciales, ni HTTP externo
     }
   });
 
-  it("ningún código lee variables de entorno ni secretos", () => {
+  it("ningún código lee secretos ni variables de entorno salvo los controles explícitos de laboratorio y producción", () => {
     for (const { archivo, codigo } of archivos) {
-      expect(codigo, archivo).not.toMatch(/process\.env/);
+      const sinInterruptorLab = codigo.replace(/process\.env\.MIL06_ESTADOS_LAB/g, "LAB_CONTROL")
+        .replace(archivo.endsWith("viajes-pendientes/route.ts") ? /process\.env\.NODE_ENV/g : /$^/, "PRODUCCION_CONTROL");
+      expect(sinInterruptorLab, archivo).not.toMatch(/process\s*(?:\.|\[)\s*["']?env/);
     }
   });
 

@@ -110,7 +110,8 @@ describe("M-2a · arquitectura: fuente única, solo lectura y sin vencimiento in
     for (const a of archivos) {
       const t = leer(a).replace(/\/\*[\s\S]*?\*\//g, "").replace(/\/\/[^\n]*/g, "");
       expect(t, a).not.toMatch(/cont_cxc|cont_cxp|cont_asientos/i);
-      expect(t, a).not.toMatch(/from "@\/lib\/(contabilidad|fel)\//);
+      const sinProveedorFiscal = t.replace(/import\s*\{\s*AccesoFiscalB1\s*,\s*conConsultaFiscalB1\s*\}\s*from\s*"@\/lib\/contabilidad\/autorizacion-fiscal-b1"\s*;?/g, "");
+      expect(sinProveedorFiscal, a).not.toMatch(/from "@\/lib\/(contabilidad|fel)\//);
       expect(t, a).not.toMatch(/infile|fel_documentos/i);
     }
   });

@@ -1429,6 +1429,7 @@ function viajesCoinciden(ctx: ContextoTransaccionFiscal, ids: readonly number[],
 
 export async function crearFactura(actor: ActorFacturacion, datos: DatosFactura): Promise<ResultadoFactura> {
   if (datos.lineas == null && !tratamientosIvaValidos(datos.planes)) return ERROR_TRATAMIENTO_IVA_REQUERIDO;
+  if (new Set(datos.planes.map(p => p.planId)).size !== datos.planes.length) return { ok: false, error: "Hay viajes repetidos en la selección.", status: 400 };
   // HOTFIX PRE-MERGE PR #113 (Hallazgo 1) — nunca silenciado: un fallo de
   // schema/vínculo/DB/permisos aquí debe rechazar la operación completa,
   // no dejar pasar una factura que "parece válida" con un puente roto.
@@ -1526,6 +1527,7 @@ export async function actualizarFacturaBorrador(
   datos: DatosFactura,
 ): Promise<ResultadoFactura> {
   if (datos.lineas == null && !tratamientosIvaValidos(datos.planes)) return ERROR_TRATAMIENTO_IVA_REQUERIDO;
+  if (new Set(datos.planes.map(p => p.planId)).size !== datos.planes.length) return { ok: false, error: "Hay viajes repetidos en la selección.", status: 400 };
   // HOTFIX PRE-MERGE PR #113 (Hallazgo 1) — igual que en crearFactura:
   // nunca silenciado.
   await asegurarSchemaClientes();
