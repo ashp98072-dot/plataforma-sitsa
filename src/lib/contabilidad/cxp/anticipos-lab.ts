@@ -87,7 +87,7 @@ export async function aplicarAnticipoCxpLab(empresa:number,entidad:number,actor:
     if(!monedas.length||monedas[0].moneda!==a.moneda)throw new ErrorCxp('Moneda desconocida o incompatible.',409,'MONEDA_DISTINTA');
     if(fecha<String(f.fecha)||fecha<String(a.fecha))throw new ErrorCxp('La fecha precede a la factura o al anticipo.',409,'FECHA_INVALIDA');
     const [usados]=await c.query<RowDataPacket[]>('SELECT COALESCE(SUM(monto),0) total FROM cxp_anticipo_aplicacion_lab WHERE empresa_id=? AND entidad_id=? AND anticipo_id=? AND reversado_en IS NULL',[empresa,entidad,anticipo]);
-    const [devueltos]=await c.query<RowDataPacket[]>('SELECT COALESCE(SUM(monto),0) total FROM cxp_anticipo_devolucion_lab WHERE empresa_id=? AND entidad_id=? AND anticipo_id=?',[empresa,entidad,anticipo]);
+    const [devueltos]=await c.query<RowDataPacket[]>('SELECT COALESCE(SUM(monto),0) total FROM cxp_anticipo_devolucion_lab WHERE empresa_id=? AND entidad_id=? AND anticipo_id=? AND reversado_en IS NULL',[empresa,entidad,anticipo]);
     const pagado=(await obtenerAplicado(empresa,entidad,[factura],c)).get(factura)??'0';
     const aplicado=(await anticiposAplicadosLab(c,empresa,entidad,[factura])).get(factura)??new Decimal(0);
     if(new Decimal(monto).gt(new Decimal(String(a.monto)).minus(String(usados[0].total)).minus(String(devueltos[0].total)))||new Decimal(monto).gt(new Decimal(String(f.total_neto_pagar)).minus(pagado).minus(aplicado)))throw new ErrorCxp('El monto supera el anticipo disponible o el saldo de la factura.',409,'SOBREAPLICACION');
@@ -111,12 +111,30 @@ export async function devolverAnticipoCxpLab(empresa:number,entidad:number,actor
     const a=rows[0];
     if(fecha<String(a.fecha))throw new ErrorCxp('La fecha precede al anticipo.',409,'FECHA_INVALIDA');
     const [aplicados]=await c.query<RowDataPacket[]>('SELECT COALESCE(SUM(monto),0) total FROM cxp_anticipo_aplicacion_lab WHERE empresa_id=? AND entidad_id=? AND anticipo_id=? AND reversado_en IS NULL',[empresa,entidad,anticipo]);
-    const [devueltos]=await c.query<RowDataPacket[]>('SELECT COALESCE(SUM(monto),0) total FROM cxp_anticipo_devolucion_lab WHERE empresa_id=? AND entidad_id=? AND anticipo_id=?',[empresa,entidad,anticipo]);
+    const [devueltos]=await c.query<RowDataPacket[]>('SELECT COALESCE(SUM(monto),0) total FROM cxp_anticipo_devolucion_lab WHERE empresa_id=? AND entidad_id=? AND anticipo_id=? AND reversado_en IS NULL',[empresa,entidad,anticipo]);
     const disponible=new Decimal(String(a.monto)).minus(String(aplicados[0].total)).minus(String(devueltos[0].total));
     if(new Decimal(monto).gt(disponible))throw new ErrorCxp('La devolución supera el anticipo disponible.',409,'SOBREAPLICACION');
     const [r]=await c.execute<ResultSetHeader>('INSERT INTO cxp_anticipo_devolucion_lab(empresa_id,entidad_id,anticipo_id,fecha,monto,moneda,referencia,clave,huella,creado_por) VALUES(?,?,?,?,?,?,?,?,?,?)',[empresa,entidad,anticipo,fecha,monto,a.moneda,referencia,clave,huella,actor.id]);
     await registrarAuditoriaTx(c,{empresaId:empresa,usuario:actor.username,modulo:'contabilidad',accion:'cxp_devolver_anticipo_lab',detalle:JSON.stringify({entidad,anticipo,devolucionId:r.insertId,fecha,monto,moneda:a.moneda,referencia})});
     return {id:Number(r.insertId),repetido:false};
+  });
+}
+
+/** Reversión sintética; la integración con Tesorería requiere su propio contramovimiento. */
+export async function reversarDevolucionCxpLab(empresa:number,entidad:number,actor:ActorAnticipoCxp,identificador:unknown,entrada:unknown) {
+  const id=idPositivo(identificador,'Devolución'),motivo=textoOpcional(entrada,500,'Motivo');
+  if(motivo.length<3)throw new ErrorCxp('Motivo requerido.',400,'MOTIVO_REQUERIDO');
+  return transaccion(empresa,entidad,actor,true,true,async c=>{
+    const [refs]=await c.query<RowDataPacket[]>('SELECT anticipo_id FROM cxp_anticipo_devolucion_lab WHERE empresa_id=? AND entidad_id=? AND id=?',[empresa,entidad,id]);
+    if(!refs.length)throw new ErrorCxp('Devolución no disponible.',404,'NO_ENCONTRADA');
+    const [anticipos]=await c.query<RowDataPacket[]>('SELECT id FROM cxp_anticipo_lab WHERE empresa_id=? AND entidad_id=? AND id=? FOR UPDATE',[empresa,entidad,refs[0].anticipo_id]);
+    if(!anticipos.length)throw new ErrorCxp('Anticipo no disponible.',404,'ANTICIPO_NO_ENCONTRADO');
+    const [rows]=await c.query<RowDataPacket[]>('SELECT reversado_por,reversado_en,motivo_reversion FROM cxp_anticipo_devolucion_lab WHERE empresa_id=? AND entidad_id=? AND id=? FOR UPDATE',[empresa,entidad,id]);
+    if(!rows.length)throw new ErrorCxp('Devolución no disponible.',404,'NO_ENCONTRADA');
+    if(rows[0].reversado_en){if(Number(rows[0].reversado_por)===actor.id&&rows[0].motivo_reversion===motivo)return {id,repetido:true};throw new ErrorCxp('Devolución ya reversada.',409,'YA_REVERSADA');}
+    await c.execute('UPDATE cxp_anticipo_devolucion_lab SET reversado_por=?,reversado_en=NOW(),motivo_reversion=? WHERE empresa_id=? AND entidad_id=? AND id=?',[actor.id,motivo,empresa,entidad,id]);
+    await registrarAuditoriaTx(c,{empresaId:empresa,usuario:actor.username,modulo:'contabilidad',accion:'cxp_reversar_devolucion_lab',detalle:JSON.stringify({entidad,devolucionId:id,motivo})});
+    return {id,repetido:false};
   });
 }
 
@@ -140,11 +158,11 @@ export async function listarAnticiposCxpLab(empresa:number,entidad:number,actor:
   return transaccion(empresa,entidad,actor,false,false,async c=>{
     const [rows]=await c.query<RowDataPacket[]>(`SELECT a.id,a.proveedor_id,p.nombre_comercial,DATE_FORMAT(a.fecha,'%Y-%m-%d') fecha,a.monto,a.moneda,a.referencia,
       COALESCE((SELECT SUM(x.monto) FROM cxp_anticipo_aplicacion_lab x WHERE x.empresa_id=a.empresa_id AND x.entidad_id=a.entidad_id AND x.anticipo_id=a.id AND x.reversado_en IS NULL),0) aplicado,
-      COALESCE((SELECT SUM(d.monto) FROM cxp_anticipo_devolucion_lab d WHERE d.empresa_id=a.empresa_id AND d.entidad_id=a.entidad_id AND d.anticipo_id=a.id),0) devuelto
+      COALESCE((SELECT SUM(d.monto) FROM cxp_anticipo_devolucion_lab d WHERE d.empresa_id=a.empresa_id AND d.entidad_id=a.entidad_id AND d.anticipo_id=a.id AND d.reversado_en IS NULL),0) devuelto
       FROM cxp_anticipo_lab a JOIN compras_proveedores p ON p.empresa_id=a.empresa_id AND p.id=a.proveedor_id WHERE a.empresa_id=? AND a.entidad_id=? ORDER BY a.id DESC LIMIT 100`,[empresa,entidad]);
     const ids=rows.map(r=>Number(r.id));
     const [movimientos]=ids.length?await c.query<RowDataPacket[]>(`SELECT id,anticipo_id,factura_id,DATE_FORMAT(fecha,'%Y-%m-%d') fecha,monto,moneda,creado_por,reversado_por,DATE_FORMAT(reversado_en,'%Y-%m-%d %H:%i:%s') reversado_en,motivo_reversion FROM cxp_anticipo_aplicacion_lab WHERE empresa_id=? AND entidad_id=? AND anticipo_id IN (${ids.map(()=>'?').join(',')}) ORDER BY id`,[empresa,entidad,...ids]):[[]];
-    const [devoluciones]=ids.length?await c.query<RowDataPacket[]>(`SELECT id,anticipo_id,DATE_FORMAT(fecha,'%Y-%m-%d') fecha,monto,moneda,referencia,creado_por FROM cxp_anticipo_devolucion_lab WHERE empresa_id=? AND entidad_id=? AND anticipo_id IN (${ids.map(()=>'?').join(',')}) ORDER BY id`,[empresa,entidad,...ids]):[[]];
-    return rows.map(r=>({id:Number(r.id),proveedorId:Number(r.proveedor_id),proveedor:String(r.nombre_comercial),fecha:String(r.fecha),monto:new Decimal(String(r.monto)).toFixed(2),disponible:new Decimal(String(r.monto)).minus(String(r.aplicado)).minus(String(r.devuelto)).toFixed(2),devuelto:new Decimal(String(r.devuelto)).toFixed(2),moneda:String(r.moneda),referencia:String(r.referencia),devoluciones:devoluciones.filter(d=>Number(d.anticipo_id)===Number(r.id)).map(d=>({id:Number(d.id),fecha:String(d.fecha),monto:new Decimal(String(d.monto)).toFixed(2),moneda:String(d.moneda),referencia:String(d.referencia),creadoPor:Number(d.creado_por)})),movimientos:movimientos.filter(m=>Number(m.anticipo_id)===Number(r.id)).map(m=>({id:Number(m.id),facturaId:Number(m.factura_id),fecha:String(m.fecha),monto:String(m.monto),moneda:String(m.moneda),creadoPor:Number(m.creado_por),reversadoPor:m.reversado_por==null?null:Number(m.reversado_por),reversadoEn:m.reversado_en==null?null:String(m.reversado_en),motivo:m.motivo_reversion==null?null:String(m.motivo_reversion)}))}));
+    const [devoluciones]=ids.length?await c.query<RowDataPacket[]>(`SELECT id,anticipo_id,DATE_FORMAT(fecha,'%Y-%m-%d') fecha,monto,moneda,referencia,creado_por,DATE_FORMAT(reversado_en,'%Y-%m-%d %H:%i:%s') reversado_en,motivo_reversion FROM cxp_anticipo_devolucion_lab WHERE empresa_id=? AND entidad_id=? AND anticipo_id IN (${ids.map(()=>'?').join(',')}) ORDER BY id`,[empresa,entidad,...ids]):[[]];
+    return rows.map(r=>({id:Number(r.id),proveedorId:Number(r.proveedor_id),proveedor:String(r.nombre_comercial),fecha:String(r.fecha),monto:new Decimal(String(r.monto)).toFixed(2),disponible:new Decimal(String(r.monto)).minus(String(r.aplicado)).minus(String(r.devuelto)).toFixed(2),devuelto:new Decimal(String(r.devuelto)).toFixed(2),moneda:String(r.moneda),referencia:String(r.referencia),devoluciones:devoluciones.filter(d=>Number(d.anticipo_id)===Number(r.id)).map(d=>({id:Number(d.id),fecha:String(d.fecha),monto:new Decimal(String(d.monto)).toFixed(2),moneda:String(d.moneda),referencia:String(d.referencia),creadoPor:Number(d.creado_por),reversadoEn:d.reversado_en==null?null:String(d.reversado_en),motivo:d.motivo_reversion==null?null:String(d.motivo_reversion)})),movimientos:movimientos.filter(m=>Number(m.anticipo_id)===Number(r.id)).map(m=>({id:Number(m.id),facturaId:Number(m.factura_id),fecha:String(m.fecha),monto:String(m.monto),moneda:String(m.moneda),creadoPor:Number(m.creado_por),reversadoPor:m.reversado_por==null?null:Number(m.reversado_por),reversadoEn:m.reversado_en==null?null:String(m.reversado_en),motivo:m.motivo_reversion==null?null:String(m.motivo_reversion)}))}));
   });
 }

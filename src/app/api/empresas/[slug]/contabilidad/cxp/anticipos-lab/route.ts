@@ -2,7 +2,7 @@ import { NextResponse } from 'next/server';
 import { requireTenantCxp } from '@/lib/tenant';
 import { ambitoDesdeRequest, errorAmbito } from '@/lib/contabilidad/ambito';
 import { ErrorCxp } from '@/lib/contabilidad/cxp/errores';
-import { aplicarAnticipoCxpLab, devolverAnticipoCxpLab, listarAnticiposCxpLab, registrarAnticipoCxpLab, registrarMonedaFacturaCxpLab, reversarAplicacionCxpLab } from '@/lib/contabilidad/cxp/anticipos-lab';
+import { aplicarAnticipoCxpLab, devolverAnticipoCxpLab, listarAnticiposCxpLab, registrarAnticipoCxpLab, registrarMonedaFacturaCxpLab, reversarAplicacionCxpLab, reversarDevolucionCxpLab } from '@/lib/contabilidad/cxp/anticipos-lab';
 
 const headers = { 'Cache-Control': 'private, no-store' };
 function error(e: unknown) {
@@ -28,5 +28,9 @@ export async function POST(req:Request,ctx:{params:Promise<{slug:string}>}) {
 export async function PATCH(req:Request,ctx:{params:Promise<{slug:string}>}) {
  const slug=(await ctx.params).slug,g=await requireTenantCxp(slug,'cxp_pagos','editar');if(g.error)return g.error;
  const rev=await requireTenantCxp(slug,'cxp_reversar_pago','editar');if(rev.error)return rev.error;
- try {const a=ambitoDesdeRequest(req,g.session),b=await req.json();return NextResponse.json(await reversarAplicacionCxpLab(g.empresa.id,a.entidadId,{id:g.session.id,username:g.session.username},b?.id,b?.motivo),{headers});}catch(e){return error(e);}
+ try {const a=ambitoDesdeRequest(req,g.session),b=await req.json(),actor={id:g.session.id,username:g.session.username};
+  if(b?.accion==='devolucion')return NextResponse.json(await reversarDevolucionCxpLab(g.empresa.id,a.entidadId,actor,b?.id,b?.motivo),{headers});
+  if(b?.accion!==undefined)return NextResponse.json({error:'Acción inválida.'},{status:400,headers});
+  return NextResponse.json(await reversarAplicacionCxpLab(g.empresa.id,a.entidadId,actor,b?.id,b?.motivo),{headers});
+ }catch(e){return error(e);}
 }

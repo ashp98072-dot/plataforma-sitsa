@@ -29,7 +29,7 @@ jobs:
           cache: npm
       - run: npm ci --no-audit --no-fund
       - name: Suite CxP
-        run: npx vitest run src/lib/contabilidad/cxp --no-file-parallelism
+        run: npx vitest run src/lib/contabilidad/cxp src/components/contabilidad/cxp-anticipos-lab.dom.test.ts --no-file-parallelism
       - name: Estado de cuenta con MariaDB 11.8.9
         env:
           LIQ_TEST_DB_PORT: '3407'
