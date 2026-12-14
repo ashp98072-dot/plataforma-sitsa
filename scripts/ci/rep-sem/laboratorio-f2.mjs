@@ -14,6 +14,8 @@ const salida = arg.salida || "/tmp/rep-lab";
 const archivo = `${salida}/laboratorio-f2.json`;
 const accion = arg.accion || "crear";
 const puertoApp = Number(process.env.REP_LAB_DB_PUERTO || 3410);
+// En CI la base corre en un contenedor: las conexiones llegan desde la pasarela de Docker, no desde 127.0.0.1.
+const HOST_USUARIO = process.env.REP_DB_HOST ? "%" : "127.0.0.1";
 
 const hashScrypt = (password) => { const salt = randomBytes(32).toString("hex"); return { salt, hash: scryptSync(password, salt, 64).toString("hex") }; };
 const aleatorio = (n = 12) => randomBytes(n).toString("hex");
@@ -22,7 +24,7 @@ if (accion === "eliminar") {
   if (!existsSync(archivo)) { console.error(`No existe ${archivo}`); process.exit(2); }
   const lab = JSON.parse(readFileSync(archivo, "utf8"));
   const c = await conectar(undefined);
-  try { await c.query(`DROP USER IF EXISTS '${lab.env.DB_USER}'@'127.0.0.1'`); } finally { await c.end(); }
+  try { await c.query(`DROP USER IF EXISTS '${lab.env.DB_USER}'@'${HOST_USUARIO}'`); } finally { await c.end(); }
   await eliminarEntorno({ db: lab.env.DB_NAME, token: lab.token });
   console.log(`Laboratorio eliminado: ${lab.env.DB_NAME}`);
   process.exit(0);
@@ -165,8 +167,8 @@ try {
   const dbPass = `lab${aleatorio(10)}`;
   const root = await conectar(undefined);
   try {
-    await root.query(`CREATE USER '${dbUser}'@'127.0.0.1' IDENTIFIED BY '${dbPass}'`);
-    await root.query(`GRANT ALL PRIVILEGES ON \`${amb.db}\`.* TO '${dbUser}'@'127.0.0.1'`);
+    await root.query(`CREATE USER '${dbUser}'@'${HOST_USUARIO}' IDENTIFIED BY '${dbPass}'`);
+    await root.query(`GRANT ALL PRIVILEGES ON \`${amb.db}\`.* TO '${dbUser}'@'${HOST_USUARIO}'`);
   } finally { await root.end(); }
 
   const authSecret = aleatorio(32);
