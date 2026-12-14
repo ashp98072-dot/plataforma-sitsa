@@ -1,0 +1,241 @@
+{
+  "total": 47,
+  "fallas": 0,
+  "resultados": [
+    {
+      "id": "R0",
+      "ok": true,
+      "detalle": "los datos de ejemplo traen un hallazgo REAL: la fecha de dos viajes cambió desde que se incorporaron (VIAJE_CAMBIO_FECHA,VIAJE_CAMBIO_FECHA) y bloquea el envío"
+    },
+    {
+      "id": "R0b",
+      "ok": true,
+      "detalle": "tras alinear las fechas y recalcular: sin impedimentos (ninguno)"
+    },
+    {
+      "id": "R1",
+      "ok": true,
+      "detalle": "impedimentos: ENTIDAD_NO_ACREDITADA, VIAJE_NO_CERRADO, ATRIBUCION_PENDIENTE"
+    },
+    {
+      "id": "R1b",
+      "ok": true,
+      "detalle": "la interfaz deshabilita «Enviar a revisión» mientras haya impedimentos"
+    },
+    {
+      "id": "R1c",
+      "ok": true,
+      "detalle": "el servidor rechaza enviar aunque se fuerce la API (422)"
+    },
+    {
+      "id": "R1d",
+      "ok": true,
+      "detalle": "viaje atribuido a otra entidad fiscal: ENTIDAD_INCOMPATIBLE"
+    },
+    {
+      "id": "R1e",
+      "ok": true,
+      "detalle": "restablecido: sin impedimentos"
+    },
+    {
+      "id": "P1",
+      "ok": true,
+      "detalle": "consulta de tarifas sin permisos de revisión: la interfaz no ofrece ninguna operación"
+    },
+    {
+      "id": "P2",
+      "ok": true,
+      "detalle": "consulta no puede enviar (403)"
+    },
+    {
+      "id": "P3",
+      "ok": true,
+      "detalle": "operador sin permisos ni entidades: 403"
+    },
+    {
+      "id": "P4",
+      "ok": true,
+      "detalle": "autorización fiscal REVOCADA en el momento: la operación se deniega (403)"
+    },
+    {
+      "id": "PO1",
+      "ok": true,
+      "detalle": "la política aparece como PROPUESTA pendiente de ratificación"
+    },
+    {
+      "id": "W1",
+      "ok": true,
+      "detalle": "clic en «Enviar a revisión»: estado EN_REVISION"
+    },
+    {
+      "id": "W2",
+      "ok": true,
+      "detalle": "ENVIAR guardó huella canónica y total (32ec16bdf92457b5b3…)"
+    },
+    {
+      "id": "W3",
+      "ok": true,
+      "detalle": "retirar viajes de un reporte EN_REVISION se rechaza (409)"
+    },
+    {
+      "id": "W4",
+      "ok": true,
+      "detalle": "el trigger bloquea cambiar importes de un reporte EN_REVISION directamente en la base"
+    },
+    {
+      "id": "S1",
+      "ok": true,
+      "detalle": "el preparador no puede aprobar su propio reporte (interfaz)"
+    },
+    {
+      "id": "S2",
+      "ok": true,
+      "detalle": "preparador intenta aprobar por API: 403"
+    },
+    {
+      "id": "J0",
+      "ok": true,
+      "detalle": "el ajuste registrado por el preparador está pendiente de autorización independiente (3)"
+    },
+    {
+      "id": "J1",
+      "ok": true,
+      "detalle": "no se aprueba con ajustes sin autorizar (422)"
+    },
+    {
+      "id": "J2",
+      "ok": true,
+      "detalle": "el autor del ajuste no puede autorizarlo (403)"
+    },
+    {
+      "id": "J3",
+      "ok": true,
+      "detalle": "revisor sin permiso «autorizar ajustes» no puede autorizar (403)"
+    },
+    {
+      "id": "J4",
+      "ok": true,
+      "detalle": "el aprobador independiente autoriza el ajuste desde la interfaz"
+    },
+    {
+      "id": "D1",
+      "ok": true,
+      "detalle": "devolver sin motivo se rechaza (400)"
+    },
+    {
+      "id": "D2",
+      "ok": true,
+      "detalle": "devuelto a BORRADOR con motivo registrado"
+    },
+    {
+      "id": "D3",
+      "ok": true,
+      "detalle": "reenvío a revisión (200); la autorización del ajuste se conserva (3)"
+    },
+    {
+      "id": "C1",
+      "ok": true,
+      "detalle": "dos aprobaciones simultáneas: 200/409; exactamente una quedó registrada"
+    },
+    {
+      "id": "C2",
+      "ok": true,
+      "detalle": "reintento con la misma clave: respuesta idéntica sin duplicar (200)"
+    },
+    {
+      "id": "A1",
+      "ok": true,
+      "detalle": "aprobado: importe congelado, huella visible, integridad COINCIDE, sin asumir IVA"
+    },
+    {
+      "id": "A1b",
+      "ok": true,
+      "detalle": "REP-SEM-09: el aviso PRELIMINAR desaparece SOLO con huella e integridad verificadas"
+    },
+    {
+      "id": "A2",
+      "ok": true,
+      "detalle": "reporte APROBADO: importes, período y borrado bloqueados; el historial de operaciones es solo-anexar"
+    },
+    {
+      "id": "A3",
+      "ok": true,
+      "detalle": "no se reenvía ni se edita un aprobado (403)"
+    },
+    {
+      "id": "A4",
+      "ok": true,
+      "detalle": "si cambia la atribución fiscal de un viaje aprobado, la huella DIFIERE y se advierte"
+    },
+    {
+      "id": "A4b",
+      "ok": true,
+      "detalle": "REP-SEM-09: con la huella distinta el reporte vuelve a mostrarse PRELIMINAR y no facturable"
+    },
+    {
+      "id": "A5",
+      "ok": true,
+      "detalle": "revisor sin «anular aprobados»: 403"
+    },
+    {
+      "id": "N1",
+      "ok": true,
+      "detalle": "anulado con motivo: 2 viajes liberados"
+    },
+    {
+      "id": "N2",
+      "ok": true,
+      "detalle": "el historial conserva todas las operaciones (enviar, devolver, enviar, aprobar, anular)"
+    },
+    {
+      "id": "N3",
+      "ok": true,
+      "detalle": "reemplazo trazable creado como BORRADOR (#2) con los mismos viajes"
+    },
+    {
+      "id": "N4",
+      "ok": true,
+      "detalle": "un anulado ya reemplazado no admite otro reemplazo (409)"
+    },
+    {
+      "id": "L1",
+      "ok": true,
+      "detalle": "política por defecto: pendiente de ratificación"
+    },
+    {
+      "id": "L2",
+      "ok": true,
+      "detalle": "el administrador ratifica la política (con motivo e historial)"
+    },
+    {
+      "id": "L3",
+      "ok": true,
+      "detalle": "quien prepara reportes no puede relajar la política (403)"
+    },
+    {
+      "id": "L4",
+      "ok": true,
+      "detalle": "cambiar una regla anula la ratificación (vuelve a pendiente)"
+    },
+    {
+      "id": "L5",
+      "ok": true,
+      "detalle": "versión desfasada de la política: 409"
+    },
+    {
+      "id": "I1",
+      "ok": true,
+      "detalle": "autorizado solo en una de las dos entidades de la plantilla del cliente: el reporte no se consulta (404), igual que la economía (F4d)"
+    },
+    {
+      "id": "I2",
+      "ok": true,
+      "detalle": "el mismo reporte consultado desde otra empresa: 403"
+    },
+    {
+      "id": "Z1",
+      "ok": true,
+      "detalle": "Programación (viajes, tarifas, rutas), Flota y Facturación no cambiaron"
+    }
+  ]
+}

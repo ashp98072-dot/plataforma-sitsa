@@ -1,0 +1,131 @@
+{
+  "generado": "2026-12-11T17:50:34.178Z",
+  "baseDatos": "MariaDB local desechable (sintética)",
+  "resultados": [
+    {
+      "id": "T1",
+      "ok": true,
+      "detalle": "consulta: ve el catálogo, sin formulario de alta ni adopción"
+    },
+    {
+      "id": "T2",
+      "ok": true,
+      "detalle": "consulta: la vista previa de adopción y el alta responden 403/403 (403)"
+    },
+    {
+      "id": "T3",
+      "ok": true,
+      "detalle": "gestión: puede registrar tarifas pero NO adoptar desde Programación"
+    },
+    {
+      "id": "E1",
+      "ok": true,
+      "detalle": "una de dos entidades: la interfaz niega el catálogo y la API responde 404/404/404 (404, sin conceder acceso económico por omisión)"
+    },
+    {
+      "id": "A1",
+      "ok": true,
+      "detalle": "la vista previa no escribió nada en rep_tarifas"
+    },
+    {
+      "id": "A2",
+      "ok": true,
+      "detalle": "adopción explícita: 2 tarifas en el catálogo interno (la «Q» de Programación se guarda como GTQ) y Programación intacta"
+    },
+    {
+      "id": "A3",
+      "ok": true,
+      "detalle": "alta de una tarifa por kilómetro desde la interfaz"
+    },
+    {
+      "id": "A4",
+      "ok": true,
+      "detalle": "monto cero rechazado: «»"
+    },
+    {
+      "id": "K1",
+      "ok": true,
+      "detalle": "cálculo: R-GUA-XEL = 1425.00; la línea con moneda ausente queda «Moneda no determinada» (no se asume GTQ)"
+    },
+    {
+      "id": "K2",
+      "ok": true,
+      "detalle": "tras confirmar la moneda (auditado) y recalcular, la línea toma 980.50"
+    },
+    {
+      "id": "K3",
+      "ok": true,
+      "detalle": "ajuste manual visible: calculado 1425.00, final 1500.00, etiqueta «ajustado»"
+    },
+    {
+      "id": "K4",
+      "ok": true,
+      "detalle": "histórico protegido: no se puede reemplazar una tarifa ya usada hacia atrás (422)"
+    },
+    {
+      "id": "K4b",
+      "ok": true,
+      "detalle": "catálogo: tarifa específica XEL/10T = 1600.00 (201)"
+    },
+    {
+      "id": "K5",
+      "ok": true,
+      "detalle": "detección de información desfasada: «cambiaron los datos del viaje (hoy daría 1600.00)»"
+    },
+    {
+      "id": "K6",
+      "ok": true,
+      "detalle": "recalcular NO pisa el ajuste: calculado 1600.00, final 1500.00 (1600.00|1500.00|1)"
+    },
+    {
+      "id": "K7",
+      "ok": true,
+      "detalle": "historial: valor original y ajustado, con motivo y usuario"
+    },
+    {
+      "id": "K8",
+      "ok": true,
+      "detalle": "IVA no asumido: precio_incluye_iva sigue NULL y la pantalla lo declara"
+    },
+    {
+      "id": "P1",
+      "ok": true,
+      "detalle": "consulta de tarifas: ve la economía"
+    },
+    {
+      "id": "P2",
+      "ok": true,
+      "detalle": "consulta: sin botones de calcular ni de ajustar"
+    },
+    {
+      "id": "P3",
+      "ok": true,
+      "detalle": "consulta (ver_tarifas): el detalle sí trae montos"
+    },
+    {
+      "id": "P4",
+      "ok": true,
+      "detalle": "gestor de tarifas (sin ajustes): puede calcular, no ajustar"
+    },
+    {
+      "id": "P5",
+      "ok": true,
+      "detalle": "gestor sin «ajustar_montos»: la API rechaza el ajuste (403)"
+    },
+    {
+      "id": "P6",
+      "ok": true,
+      "detalle": "lector sin tarifas: detalle sin montos (200), economía 403, ningún monto en pantalla"
+    },
+    {
+      "id": "P7",
+      "ok": true,
+      "detalle": "administrador SIN autorización fiscal: catálogo denegado (403)"
+    },
+    {
+      "id": "Z1",
+      "ok": true,
+      "detalle": "Programación (viajes, tarifas, rutas), Flota y Facturación no cambiaron durante todo el recorrido"
+    }
+  ]
+}

@@ -1,0 +1,101 @@
+{
+  "generado": "2026-12-11T21:21:25.987Z",
+  "baseDatos": "MariaDB local desechable (sintética)",
+  "resultados": [
+    {
+      "id": "L1",
+      "ok": true,
+      "detalle": "con todos los viajes con importe: «Sin impedimentos detectados… sigue siendo PRELIMINAR» (ya no dice «Sin restricciones para facturar»)"
+    },
+    {
+      "id": "L2",
+      "ok": true,
+      "detalle": "con un viaje sin importe: «No facturable todavía: 1 viaje(s) sin importe registrado…»"
+    },
+    {
+      "id": "D1",
+      "ok": true,
+      "detalle": "descarga efectiva: RS-2026-000001-PRELIMINAR.xlsx (8344 bytes, ZIP válido, 1 hoja)"
+    },
+    {
+      "id": "D2",
+      "ok": true,
+      "detalle": "lectura independiente: total en caché 2480.5 = suma 2480.5 (1500.00 + 980.50); 1 viaje PENDIENTE fuera del total; banner de preliminar; sin textos prohibidos"
+    },
+    {
+      "id": "D3",
+      "ok": true,
+      "detalle": "nota «IVA pendiente de definición… sin asumir» presente y sin hoja de conciliación para el cliente"
+    },
+    {
+      "id": "T1",
+      "ok": true,
+      "detalle": "trazabilidad: la exportación quedó registrada con la huella SHA-256 EXACTA del archivo descargado (98444a0a93b4…)"
+    },
+    {
+      "id": "D4",
+      "ok": true,
+      "detalle": "descarga interna: RS-2026-000001-PRELIMINAR-INTERNO.xlsx con hoja «Conciliación» (calculado 1600.00 / final 1500.00 / ajustado)"
+    },
+    {
+      "id": "S1",
+      "ok": true,
+      "detalle": "tras cambiar el catálogo a 9999.00 el archivo sigue con los importes registrados (2480.50); el viaje pendiente NO fue calculado por la exportación"
+    },
+    {
+      "id": "C1",
+      "ok": true,
+      "detalle": "plantilla configurada como Quedely desde la interfaz, con historial (motivo y usuario)"
+    },
+    {
+      "id": "Q1",
+      "ok": true,
+      "detalle": "Quedely: cabeceras idénticas al formato original (FECHA | PLACA | NOMBRE PILOTO | NOMBRE AUXILIAR | PUNTO QUE VISITA | KILOMETROS | PRECIO X KMS | COSTO)"
+    },
+    {
+      "id": "U1",
+      "ok": true,
+      "detalle": "Ultrus: cabeceras idénticas al formato original (No. | FECHA DE MOVIMIENTO | TIENDAS O ZONA VISITADAS | TAMAÑO DE CAMIÓN | PILOTO | PLACA | TARIFA)"
+    },
+    {
+      "id": "P1",
+      "ok": true,
+      "detalle": "consulta con permiso de exportar: ve «para el cliente» pero NO «uso interno»; la API interna responde 403"
+    },
+    {
+      "id": "P2",
+      "ok": true,
+      "detalle": "consulta sin «configurar_plantillas»: listado y cambio de plantilla 403/403"
+    },
+    {
+      "id": "P3",
+      "ok": true,
+      "detalle": "gestor de tarifas sin «exportar_reportes»: exportar 403, historial 403 y el panel no aparece"
+    },
+    {
+      "id": "P4",
+      "ok": true,
+      "detalle": "lector (sin tarifas) 403 y administrador sin autorización fiscal 403: no exportan"
+    },
+    {
+      "id": "P5",
+      "ok": true,
+      "detalle": "usuario con una sola de las dos entidades del cliente: no exporta (403)"
+    },
+    {
+      "id": "P6",
+      "ok": true,
+      "detalle": "audiencia inválida 400, origen ajeno 403"
+    },
+    {
+      "id": "P7",
+      "ok": true,
+      "detalle": "las 6 exportaciones del recorrido están registradas; los intentos denegados no dejaron registro"
+    },
+    {
+      "id": "Z1",
+      "ok": true,
+      "detalle": "Programación (tarifas, rutas), Flota y Facturación no cambiaron durante el recorrido (solo se agregó/quitó un viaje de prueba en el laboratorio)"
+    }
+  ]
+}
