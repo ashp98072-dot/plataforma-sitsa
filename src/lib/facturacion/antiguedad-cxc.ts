@@ -1,3 +1,4 @@
+import { modoLaboratorioSintetico } from '@/lib/contabilidad/reportes/modo-laboratorio';
 import type { PoolConnection, RowDataPacket } from "mysql2/promise";
 import Decimal from "decimal.js";
 import { getPool, type SqlValue } from "@/lib/db";
@@ -59,7 +60,7 @@ const FROM = `FROM fact_facturas f
      LEFT JOIN cont_entidades e ON e.empresa_id = f.empresa_id AND e.id = f.entidad_id
      LEFT JOIN (SELECT factura_id, SUM(monto) AS total FROM ${SQL_COBRADO} WHERE empresa_id = ? GROUP BY factura_id) pg ON pg.factura_id = f.id`;
 const COBRADO = "COALESCE(pg.total, 0)";
-const anticipado = () => sqlAnticipadoFacturaLab('f', process.env.MIL06_ESTADOS_LAB === 'si');
+const anticipado = () => sqlAnticipadoFacturaLab('f', modoLaboratorioSintetico());
 
 function exprs(corteSql: string) {
   const dias = `GREATEST(0, DATEDIFF(${corteSql}, f.fecha_emision))`;
@@ -89,13 +90,13 @@ function condiciones(empresaId: number, f: FiltrosAntiguedad, tramoSql: string) 
 async function enInstantanea<T>(fn: (c: PoolConnection) => Promise<T>): Promise<T> {
   const actual = conexionFiscalActual();
   if (actual) {
-    if (process.env.MIL06_ESTADOS_LAB === 'si') await exigirLab(actual);
+    if (modoLaboratorioSintetico()) await exigirLab(actual);
     return fn(actual);
   }
   const c = await getPool().getConnection();
   let limpia = false;
   try {
-    if (process.env.MIL06_ESTADOS_LAB === 'si') await exigirLab(c);
+    if (modoLaboratorioSintetico()) await exigirLab(c);
     // Las filas y los totales deben observar la misma instantánea aunque la
     // conexión del pool haya sido usada anteriormente con otro aislamiento.
     await c.query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ");

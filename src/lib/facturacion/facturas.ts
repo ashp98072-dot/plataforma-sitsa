@@ -1,3 +1,4 @@
+import { modoLaboratorioSintetico } from '@/lib/contabilidad/reportes/modo-laboratorio';
 import Decimal from "decimal.js";
 import { SQL_COBRADO } from "./cobrado";
 import { aplicadoAnticiposLab, sqlAnticipadoFacturaLab } from './anticipos-saldo-lab';
@@ -313,7 +314,7 @@ const FACTURA_SELECT = (lab: boolean) => `
 
 async function consultarFacturas(sql: string, params: (string | number)[]): Promise<RowDataPacket[]> {
   return conConexionFiscalLectura(async c => {
-    const lab = process.env.MIL06_ESTADOS_LAB === 'si';
+    const lab = modoLaboratorioSintetico();
     if (lab) await exigirLab(c);
     const [rows] = await c.query<RowDataPacket[]>(`${FACTURA_SELECT(lab)} ${sql}`, params);
     return rows;
@@ -699,7 +700,7 @@ export type KpisFacturacion = {
 export async function resumenFacturasPorMoneda(empresaId: number, entidades?: readonly number[]): Promise<KpisFacturacion['porMoneda']> {
   if (entidades && (entidades.length === 0 || entidades.some(id => !Number.isSafeInteger(id) || id <= 0))) return [];
   return conConexionFiscalLectura(async c => {
-    const lab = process.env.MIL06_ESTADOS_LAB === 'si';
+    const lab = modoLaboratorioSintetico();
     if (lab) await exigirLab(c);
     const anticipado = sqlAnticipadoFacturaLab('f', lab);
     const [rows] = await c.query<RowDataPacket[]>(`SELECT f.entidad_id, COALESCE(NULLIF(TRIM(f.moneda),''),'SIN MONEDA') AS moneda, COUNT(*) AS facturas,

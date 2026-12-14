@@ -1,17 +1,25 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const m=vi.hoisted(()=>({query:vi.fn(),execute:vi.fn(),beginTransaction:vi.fn(),commit:vi.fn(),rollback:vi.fn(),release:vi.fn(),destroy:vi.fn(),audit:vi.fn()}));
 vi.mock('@/lib/db',()=>({getPool:()=>({getConnection:async()=>m})}));
 vi.mock('@/lib/auditoria',()=>({registrarAuditoriaTx:m.audit}));
 import { clasificarLab, consultarEstadosLab } from './estados-lab';
+import { modoLaboratorioSintetico } from './modo-laboratorio';
 
 const server={db:'mil06_sintetico',datadir:'D:\\Desarrollo\\Novalvion\\Milenium-Laboratorio\\datos-sinteticos\\',binding:'127.0.0.1',port:3407,version:'11.8.9-MariaDB'};
+afterEach(()=>vi.unstubAllEnvs());
 beforeEach(()=>{
   vi.clearAllMocks();
   vi.stubEnv('MIL06_ESTADOS_LAB','si');vi.stubEnv('DB_USER','mil06_app');vi.stubEnv('DB_NAME','mil06_sintetico');vi.stubEnv('DB_HOST','127.0.0.1');vi.stubEnv('DB_PORT','3407');
   m.query.mockReset();m.execute.mockReset();
 });
 describe('estados del laboratorio',()=>{
+  it('no habilita el laboratorio en producción aunque se configure el interruptor',async()=>{
+    vi.stubEnv('NODE_ENV','production');
+    expect(modoLaboratorioSintetico()).toBe(false);
+    await expect(consultarEstadosLab(1,5,1)).rejects.toThrow('Laboratorio no disponible');
+    expect(m.query).not.toHaveBeenCalled();
+  });
   it('deniega por defecto antes de consultar datos',async()=>{
     vi.stubEnv('MIL06_ESTADOS_LAB','');
     await expect(consultarEstadosLab(1,5,1)).rejects.toThrow('Laboratorio no disponible');

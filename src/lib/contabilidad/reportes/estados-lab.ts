@@ -1,3 +1,4 @@
+import { modoLaboratorioSintetico } from '@/lib/contabilidad/reportes/modo-laboratorio';
 import type { PoolConnection, RowDataPacket } from 'mysql2/promise';
 import { getPool } from '@/lib/db';
 import { registrarAuditoriaTx } from '@/lib/auditoria';
@@ -6,7 +7,7 @@ import { AccesoContable, bloquearAmbito } from '../ambito';
 
 const grupos = ['ACTIVO','PASIVO','PATRIMONIO','INGRESO','GASTO'] as const;
 export async function exigirLab(c: PoolConnection) {
-  if (process.env.MIL06_ESTADOS_LAB !== 'si' || process.env.DB_USER !== 'mil06_app' || process.env.DB_NAME !== 'mil06_sintetico' || process.env.DB_HOST !== '127.0.0.1' || process.env.DB_PORT !== '3407') throw new AccesoContable('Laboratorio no disponible.',404);
+  if (!modoLaboratorioSintetico() || process.env.DB_USER !== 'mil06_app' || process.env.DB_NAME !== 'mil06_sintetico' || process.env.DB_HOST !== '127.0.0.1' || process.env.DB_PORT !== '3407') throw new AccesoContable('Laboratorio no disponible.',404);
   const [rows] = await c.query<RowDataPacket[]>('SELECT DATABASE() db, @@datadir datadir, @@bind_address binding, @@port port, VERSION() version');
   const r = rows[0];
   if (r?.db !== 'mil06_sintetico' || String(r.datadir).replaceAll('\\','/').replace(/\/$/,'').toLowerCase() !== 'd:/desarrollo/novalvion/milenium-laboratorio/datos-sinteticos' || r.binding !== '127.0.0.1' || Number(r.port) !== 3407 || !String(r.version).startsWith('11.8.9-MariaDB')) throw new AccesoContable('Laboratorio no disponible.',404);
