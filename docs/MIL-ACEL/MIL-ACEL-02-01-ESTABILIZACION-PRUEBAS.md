@@ -38,3 +38,7 @@ Verificación del diagnóstico: aprobando la autorización en los simulacros (si
 2. Actualizar aserciones de la clase C (mensaje, KPIs por moneda, anticipos) y confirmar que la UI muestra bien los importes por moneda.
 3. Decidir y documentar la clase D: eliminar `MIL06_ESTADOS_LAB` de `facturas.ts` (o moverlo a un módulo de laboratorio) y actualizar la regla M-2a.
 4. Retirar de `ci/integracion/fallas-conocidas.tsv` cada prueba corregida (el CI las señala).
+
+## 5. Primera corrida real del CI amplio (GitHub, corrida 49300369626, `5a4be099`)
+
+16 475 pruebas · 16 184 pasan · **128 fallan** (82 de origen `main` + 46 de Codex) · 163 omitidas · **sin fallas nuevas** (job en verde). Dos de las 84 fallas heredadas **pasan en el CI** y fallan en el laboratorio local (dependen del entorno); el comparador las reporta como «corregidas» pero **no se retiran** de la lista hasta confirmar que no dependen del entorno. Job `tesoreria-mariadb` (MariaDB 11.8.9): 28/28 en verde.
