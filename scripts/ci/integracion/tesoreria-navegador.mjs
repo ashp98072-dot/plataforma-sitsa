@@ -42,7 +42,7 @@ try {
     CREATE TABLE usuario_modulo(usuario_id INT,empresa_id INT NULL,modulo VARCHAR(100),puede_ver TINYINT,puede_crear TINYINT,puede_editar TINYINT,puede_eliminar TINYINT) ENGINE=InnoDB;
     INSERT INTO usuario_modulo VALUES(93,NULL,'contabilidad',1,0,0,0),(94,NULL,'contabilidad',1,0,0,0),
       (93,NULL,'tes_bancos',1,0,1,0),(93,NULL,'tes_chequeras',1,0,1,0),(93,NULL,'tes_numeros',1,0,1,0),(93,NULL,'tes_politica',1,0,1,0),(93,NULL,'tes_bitacora',1,0,0,0),
-      (93,NULL,'tes_desembolsos',1,0,1,0),(93,NULL,'tes_cheques',1,0,1,0),
+      (93,NULL,'tes_desembolsos',1,0,1,0),(93,NULL,'tes_cheques',1,0,1,0),(93,NULL,'tes_conciliacion',1,0,1,0),
       (95,NULL,'contabilidad',1,0,0,0),(95,NULL,'tes_desembolsos',1,0,0,0),(95,NULL,'tes_autorizar',1,0,1,0),
       (96,NULL,'contabilidad',1,0,0,0),(96,NULL,'tes_desembolsos',1,0,1,0),(96,NULL,'tes_autorizar',1,0,1,0);
     CREATE TABLE cont_entidades(id INT PRIMARY KEY,empresa_id INT NOT NULL,codigo VARCHAR(20),nombre VARCHAR(200),activa TINYINT NOT NULL DEFAULT 1,UNIQUE KEY(empresa_id,id)) ENGINE=InnoDB;
@@ -59,6 +59,7 @@ try {
   `);
   await c.query(fs.readFileSync('src/lib/tesoreria/sql/tes-t1-laboratorio.sql', 'utf8'));
   await c.query(fs.readFileSync('src/lib/tesoreria/sql/tes-t2t3-laboratorio.sql', 'utf8'));
+  await c.query(fs.readFileSync('src/lib/tesoreria/sql/tes-t4-laboratorio.sql', 'utf8'));
 
   const env = { ...process.env, DB_HOST: '127.0.0.1', DB_PORT: String(conf.port), DB_USER: 'root', DB_PASSWORD: '', DB_NAME: db, AUTH_SECRET: secret, NEXT_TELEMETRY_DISABLED: '1' };
   next = spawn(process.execPath, ['node_modules/next/dist/bin/next', 'dev', '--hostname', '127.0.0.1', '--port', PORT, ...(process.env.TES_E2E_WEBPACK === 'SI' ? ['--webpack'] : [])], { env, stdio: ['ignore', 'pipe', 'pipe'] });
@@ -290,6 +291,53 @@ try {
   const aut = await ctxAmbos.request.post(`${API}/desembolsos/${idSeg}/autorizar?entidad=5`, { data: { version: 2 } });
   check('segregación: el mismo usuario no autoriza lo que preparó (403)', sol.status() === 200 && aut.status() === 403 && (await aut.json()).codigo === 'SEGREGACION_FUNCIONES');
   await pAut.close(); await ctxAut.close(); await ctxAmbos.close();
+
+  // 8b) T4 — conciliación con un extracto SINTÉTICO: importar, cruce automático, deshacer, conciliación manual
+  const [[d1m]] = await c.query('SELECT monto FROM tes_desembolsos WHERE id=1');
+  const montoD1 = String(d1m.monto);
+  const saldoFin = (1000 - Number(montoD1) - 9.99 + 500).toFixed(2);
+  await page.getByRole('tab', { name: 'Conciliación' }).click();
+  await page.getByLabel('Cuenta del extracto').selectOption({ label: 'Banco Sintetico · Operativa (GTQ)' });
+  await page.getByLabel('Saldo inicial del extracto').fill('1000.00');
+  await page.getByLabel('Saldo final del extracto').fill(saldoFin);
+  await page.getByLabel('Contenido del extracto').fill(['fecha,descripcion,referencia,monto', `2026-12-11,Transferencia TRF-0001,TRF-0001,-${montoD1}`, '2026-12-11,Débito sin dueño,,-9.99', '2026-12-12,Depósito sintético,DEP-1,500.00'].join('\n'));
+  await page.getByRole('button', { name: 'Importar extracto' }).click();
+  await page.getByRole('status').filter({ hasText: 'importado con 3 líneas' }).waitFor({ timeout: 30000 });
+  await page.getByRole('button', { name: 'Importar extracto' }).click();
+  await page.getByRole('status').filter({ hasText: 'ya estaba importado' }).waitFor({ timeout: 30000 });
+  const [[nExt]] = await c.query('SELECT COUNT(*) n FROM tes_extractos');
+  check('importar dos veces el mismo extracto no lo duplica', nExt.n === 1);
+  await page.getByLabel('Contenido del extracto').fill('fecha,descripcion,referencia,monto\n2026-12-11,x,,-1.00');
+  await page.getByLabel('Saldo final del extracto').fill('1.00');
+  const rBad = page.waitForResponse(r => r.url().includes('/tesoreria/extractos') && r.request().method() === 'POST');
+  await page.getByRole('button', { name: 'Importar extracto' }).click();
+  check('un extracto que no cuadra se rechaza (400 EXTRACTO_DESCUADRADO)', (await (await rBad).json()).codigo === 'EXTRACTO_DESCUADRADO');
+  await page.getByRole('button', { name: 'Abrir extracto 1' }).click();
+  await page.getByRole('table', { name: 'Líneas del extracto' }).waitFor({ timeout: 30000 });
+  await foto('17-extracto-importado');
+  await page.getByRole('button', { name: 'Conciliar automáticamente' }).click();
+  await page.getByRole('status').filter({ hasText: '1 conciliadas' }).waitFor({ timeout: 30000 });
+  const [[d1c]] = await c.query('SELECT estado FROM tes_desembolsos WHERE id=1');
+  const [[lin1]] = await c.query('SELECT estado FROM tes_extracto_lineas WHERE linea_no=1');
+  check('la conciliación automática liquida el desembolso y la línea (monto + referencia)', d1c.estado === 'LIQUIDADO' && lin1.estado === 'CONCILIADA');
+  await foto('18-conciliacion-automatica');
+  await page.getByLabel('Motivo para deshacer').fill('Prueba de reversa de laboratorio');
+  await page.getByRole('button', { name: 'Deshacer línea 1' }).click();
+  await page.getByRole('status').filter({ hasText: 'Conciliación de la línea 1 deshecha.' }).waitFor({ timeout: 30000 });
+  const [[d1d]] = await c.query('SELECT estado FROM tes_desembolsos WHERE id=1');
+  const [[hist]] = await c.query('SELECT COUNT(*) n, SUM(activa IS NULL) deshechas FROM tes_conciliaciones');
+  check('deshacer libera desembolso y línea y conserva el historial', d1d.estado === 'EMITIDO' && hist.n === 1 && Number(hist.deshechas) === 1);
+  await page.getByLabel('Desembolso para la línea 1').selectOption('1');
+  await page.getByRole('button', { name: 'Conciliar línea 1' }).click();
+  await page.getByRole('status').filter({ hasText: 'Línea 1 conciliada.' }).waitFor({ timeout: 30000 });
+  const [[d1e]] = await c.query('SELECT estado FROM tes_desembolsos WHERE id=1');
+  check('la conciliación manual vuelve a liquidar el desembolso', d1e.estado === 'LIQUIDADO');
+  await foto('19-conciliacion-manual');
+  const limC = await browser.newContext(); await limC.addCookies([{ name: 'sitsa_session', value: await token(94, 'limitado_qa'), url: BASE }]);
+  check('conciliación sin permiso: lectura y escritura denegadas (403)', (await limC.request.get(`${API}/extractos?entidad=5`)).status() === 403 && (await limC.request.post(`${API}/extractos/1/conciliar-auto?entidad=5`, { data: {} })).status() === 403);
+  const exAjeno = await context.request.get(`${API}/extractos?entidad=7`);
+  check('conciliación: una entidad de otra empresa no expone extractos', exAjeno.status() !== 200 || (await exAjeno.json()).extractos.length === 0);
+  await limC.close();
 
   // 9) Historial
   await page.getByRole('tab', { name: 'Historial' }).click();

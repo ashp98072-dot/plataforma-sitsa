@@ -7,6 +7,7 @@ import { anularNumero, cambiarEstadoChequera, consumirNumero, crearChequera, inu
 import { guardarPolitica, obtenerPolitica } from "./politica";
 import { anularDesembolso, autorizarDesembolso, crearDesembolso, devolverDesembolso, emitirTransferencia, listarDesembolsos, obtenerDesembolso, solicitarDesembolso } from "./desembolsos";
 import { anularCheque, emitirCheque, entregarCheque, imprimirCheque, listarCheques } from "./cheques";
+import { conciliarAutomatico, conciliarManual, deshacerConciliacion, importarExtracto, listarExtractos, listarLineas, obtenerExtracto, resumenConciliacion } from "./conciliacion";
 import { entero } from "./nucleo";
 
 const NO_STORE = { "Cache-Control": "private, no-store" };
@@ -98,3 +99,19 @@ export const imprimirChequeHttp = (req: Request, slug: string, id: string) => pr
 });
 export const entregarChequeHttp = (req: Request, slug: string, id: string) => proteger(req, slug, "tes_cheques", "editar", async c => json({ cheque: await entregarCheque(amb(c), c.actor, entero(id, "Cheque"), await cuerpo(req)) }));
 export const anularChequeHttp = (req: Request, slug: string, id: string) => proteger(req, slug, "tes_cheques", "editar", async c => json({ cheque: await anularCheque(amb(c), c.actor, entero(id, "Cheque"), await cuerpo(req)) }));
+// ── T4: extractos y conciliación (formato SINTÉTICO) ──────────────────────────
+export const listarExtractosHttp = (req: Request, slug: string) => proteger(req, slug, "tes_conciliacion", "ver", async c => {
+  const cuenta = c.sp.get("cuenta");
+  return json({ extractos: await listarExtractos(amb(c), { cuentaBancariaId: cuenta ? entero(cuenta, "Cuenta bancaria") : undefined }) });
+});
+export const importarExtractoHttp = (req: Request, slug: string) => proteger(req, slug, "tes_conciliacion", "editar", async c => {
+  const r = await importarExtracto(amb(c), c.actor, await cuerpo(req));
+  return json({ extracto: r, repetido: r.repetido }, r.repetido ? 200 : 201);
+});
+export const obtenerExtractoHttp = (req: Request, slug: string, id: string) => proteger(req, slug, "tes_conciliacion", "ver", async c => {
+  const eid = entero(id, "Extracto");
+  return json({ extracto: await obtenerExtracto(amb(c), eid), lineas: await listarLineas(amb(c), eid, { estado: c.sp.get("estado") ?? undefined }), resumen: await resumenConciliacion(amb(c), eid) });
+});
+export const conciliarAutomaticoHttp = (req: Request, slug: string, id: string) => proteger(req, slug, "tes_conciliacion", "editar", async c => json({ resultado: await conciliarAutomatico(amb(c), c.actor, entero(id, "Extracto")) }));
+export const conciliarManualHttp = (req: Request, slug: string) => proteger(req, slug, "tes_conciliacion", "editar", async c => json(await conciliarManual(amb(c), c.actor, await cuerpo(req)), 201));
+export const deshacerConciliacionHttp = (req: Request, slug: string, id: string) => proteger(req, slug, "tes_conciliacion", "editar", async c => { await deshacerConciliacion(amb(c), c.actor, entero(id, "Conciliación"), await cuerpo(req)); return json({ ok: true }); });

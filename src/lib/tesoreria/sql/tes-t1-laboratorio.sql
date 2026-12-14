@@ -96,5 +96,5 @@ CREATE TABLE tes_eventos (
   KEY idx_tes_ev_objeto (empresa_id, entidad_id, objeto, objeto_id, id),
   CONSTRAINT fk_tes_ev_entidad FOREIGN KEY (empresa_id, entidad_id) REFERENCES cont_entidades(empresa_id, id) ON DELETE RESTRICT,
   CONSTRAINT fk_tes_ev_usuario FOREIGN KEY (usuario_id) REFERENCES usuarios(id),
-  CONSTRAINT ck_tes_ev_objeto CHECK (objeto IN ('CUENTA','POLITICA','CHEQUERA','NUMERO','FORMATO','DESEMBOLSO','CHEQUE'))
+  CONSTRAINT ck_tes_ev_objeto CHECK (objeto IN ('CUENTA','POLITICA','CHEQUERA','NUMERO','FORMATO','DESEMBOLSO','CHEQUE','EXTRACTO','CONCILIACION'))
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;

@@ -802,7 +802,7 @@ export async function requireTenantCxp(
 /** Tesorería (MIL-TES-01 T1): mismo contrato que requireTenantCxp (módulo Contabilidad + fila propia; sin fallback a contabilidad:editar). */
 export async function requireTenantTes(
   slug: string,
-  fila: "tes_bancos" | "tes_chequeras" | "tes_numeros" | "tes_politica" | "tes_bitacora" | "tes_desembolsos" | "tes_autorizar" | "tes_cheques",
+  fila: "tes_bancos" | "tes_chequeras" | "tes_numeros" | "tes_politica" | "tes_bitacora" | "tes_desembolsos" | "tes_autorizar" | "tes_cheques" | "tes_conciliacion",
   accion: AccionPermiso,
   mensajeSinPermiso = "Sin permiso para Tesorería.",
 ): Promise<Ok | Fail> {
