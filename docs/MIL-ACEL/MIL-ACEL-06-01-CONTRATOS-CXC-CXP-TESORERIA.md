@@ -36,3 +36,8 @@ Regla de oro: **CxP no registra pagos**; solicita un desembolso a Tesorería (`c
 
 ## 5. Pendiente de decisión (Contabilidad)
 Cuentas y reglas definitivas de cada recorrido; política de fecha de reverso; tratamiento de retenciones; si la certificación separa asiento (se recomienda NO).
+
+## Actualización (entrega MIL-ACEL-06)
+- Facturación y autorización fiscal son ahora responsabilidad de Claude (traspaso aceptado); Codex conserva CxC y CxP.
+- Adaptador de contabilización de facturas: `src/lib/facturacion/contabilizacion.ts` (`contabilizarFacturaTx`, `reversarFacturaTx`); solo laboratorio. CxC debe consumir el evento `FACTURA_EMITIDA`/asiento `FE-<facturaId>` sin recontabilizar; el cobro (pago) lo contabiliza CxC/Tesorería, no Facturación.
+- Observación abierta: anular una factura certificada hoy no exige anulación FEL previa.

@@ -184,15 +184,15 @@ r("C14", S, "Anulación y autorización de facturas de proveedor", f"{M1B}", 1, 
 
 # ───────────── D. Facturación y ventas ─────────────
 S = "D Facturación y ventas"
-r("D01", S, "Facturación manual con líneas (borrador)", f"{AUD} §6", 2, "Corregir 46 pruebas unitarias rotas de Facturación en la rama de Codex", "P0", CX, 4,
+r("D01", S, "Facturación manual con líneas (borrador)", f"{AUD} §6", 2, "MIL-ACEL-06: asumida por Claude; las 70 pruebas históricas se separaron en migración (16) y comportamiento vigente (83, MariaDB real); falta aprobación de negocio y prueba de navegador del flujo", "P0", CL, 2,
   "Pruebas de borrador y factura en verde", arch="src/lib/facturacion/facturas.ts;src/lib/facturacion/lineas-factura.ts",
   tablas="fact_facturas;fact_factura_lineas", api="facturacion/facturas", ui="facturacion",
-  pruebas="facturas.test.ts;borradores-fase1.test.ts (FALLAN en rama Codex)", riesgo="Regresión no cubierta por ningún workflow de CI")
+  pruebas="facturas.test.ts;borradores-fase1.test.ts;integracion-vigente.db.test.ts (83);integracion-mariadb.test.ts (16); job CI facturacion-fiscal-mariadb 11.8.9", riesgo="Cobertura de CI ya existente; falta validación de negocio")
 r("D02", S, "Facturación de viajes (viaje cerrado → factura)", f"{AUD} §6 (Milenium no lo hace)", 4,
-  "viajes-pendientes responde 503 hasta verificar entidad fiscal; falta cerrar el recorrido", "P0", CX, 8,
+  "MIL-ACEL-06: protocolo fiscal transaccional de Codex adoptado y probado (fiscal-cierre 7, vigente 83); falta recorrido de navegador y regla de anulación de factura certificada", "P0", CL, 3,
   "Viaje atribuido → borrador → factura, con usuario y entidad reales", arch="src/lib/tms/atribucion-fiscal-viaje.ts",
   api="facturacion/viajes-pendientes", tablas="fact_factura_viajes", deps="O11;C. fiscal TX-01", riesgo="Bloquea el proceso principal de ingresos")
-r("D03", S, "Facturación consolidada (varios viajes por factura)", f"{AUD} §6", 2, "Revisar con el cierre de D02", "P0", CX, 2, "Una factura con N viajes",
+r("D03", S, "Facturación consolidada (varios viajes por factura)", f"{AUD} §6", 2, "Cubierta por integracion-vigente.db.test.ts (varios viajes por factura); pendiente de aprobación de negocio", "P0", CL, 1, "Una factura con N viajes",
   tablas="fact_factura_viajes;fact_factura_linea_viajes")
 r("D04", S, "Facturación recurrente/automática por cliente", f"{AUD} §6 (Generar facturación automática)", 7,
   "Milenium la tiene; falta medir uso real", "P2", CT, 5, "Decisión de uso; si aplica, programación recurrente")
@@ -225,8 +225,8 @@ r("D18", S, "Integración con Programación (atribución fiscal del viaje)", "No
   "Todos los escritores usan el protocolo", arch="src/lib/contabilidad/fiscal-transaccion.ts;docs/MIL-CONT-07A/MIL-FISCAL-TX-01A.md", riesgo="WIP; A+B1 no aprobado")
 r("D19", S, "Reportes Semanales F1–F6 (control de facturación por cliente)", "No existe en Milenium", 1, "Integrar con el proveedor fiscal real cuando exista", "P1", CL, 3,
   "Recorrido con proveedor real", arch="claude/reportes-integracion-milenium", pruebas="CI 11.8.9 con 235 mutaciones")
-r("D20", S, "Borradores de factura desde Reportes Semanales (F7)", "No existe en Milenium", 5, "Pendiente de escritores de Facturación e IVA", "P2", CL, 8, "Borrador con IVA configurado", deps="D13;D18")
-r("D21", S, "Prevención de facturación duplicada", f"{AUD} §6", 1, "Mantener", "P0", CL, 0, "UNIQUE(plan_id) y bloqueo ordenado", tablas="fact_factura_viajes")
+r("D20", S, "Borradores de factura desde Reportes Semanales (F7)", "No existe en Milenium", 5, "MIL-ACEL-06 F7: borrador desde reporte aprobado (huella verificada, idempotente, vínculo por línea, IVA por plantilla con bloqueo si falta); nunca emite ni certifica. Falta pantalla/ruta de generación y aprobación de negocio del tratamiento de IVA", "P1", CL, 3, "Borrador con IVA configurado", deps="D13;D18", arch="src/lib/facturacion/desde-reporte.ts", pruebas="desde-reporte.db.test.ts (5, MariaDB real)", tablas="rep_linea_facturas;fact_facturas")
+r("D21", S, "Prevención de facturación duplicada", f"{AUD} §6", 1, "Mantener; F7 añade UNIQUE de línea de reporte vigente y revalidación bajo bloqueo (prueba concurrente 5 llamadas → 1 factura)", "P0", CL, 0, "UNIQUE(plan_id) y bloqueo ordenado", tablas="fact_factura_viajes;rep_linea_facturas")
 r("D22", S, "Consulta, PDF y exportación de documentos fiscales", f"{AUD} §6 (FRX → PDF)", 2, "Existe PDF de demostración; falta PDF oficial del DTE", "P0", CL, 4,
   "PDF oficial con QR/datos del certificador", arch="src/lib/facturacion/factura-demo-pdf.ts", api="facturacion/facturas/[id]/pdf-demo")
 r("D23", S, "Bitácora de facturas", f"{AUD} §4.1", 1, "Mantener", "P1", CL, 0, "Bitácora completa", api="facturacion/facturas/[id]/bitacora", arch="src/lib/facturacion/bitacora.ts")
@@ -382,7 +382,7 @@ r("R08", S, "Rendimiento con volumen de Milenium", f"{AUD} §2.2", 10, "Sin prue
 r("R09", S, "Copias de seguridad y restauración recuperable", "CLAUDE.md §9", 10, "No hay evidencia de restauración ensayada", "P0", TI, 3, "Restauración ensayada con evidencia")
 r("R10", S, "Compatibilidad con Hostinger y MariaDB 11.8.9", "CLAUDE.md", 2, "CI en 11.8.9; falta confirmar versión y privilegios (TRIGGER) del hosting", "P0", TI, 2, "Preflight en el entorno real")
 r("R11", S, "Operación diaria con usuarios reales (UAT y capacitación)", f"{AUD} §19", 6, "No planificada", "P0", CT, 8, "Acta de aceptación por área")
-r("R12", S, "Pruebas automatizadas de Facturación en CI", "Hallazgo MIL-ACEL-01", 6, "Ningún workflow ejecuta facturas.test.ts ni borradores-fase1.test.ts", "P0", CX, 1, "Workflow que corre todas las pruebas sin base de datos")
+r("R12", S, "Pruebas automatizadas de Facturación en CI", "Hallazgo MIL-ACEL-01", 6, "Resuelto en MIL-ACEL-06: job facturacion-fiscal-mariadb (11.8.9) y suite amplia con comparación de línea base", "P1", CL, 0, "Workflow que corre todas las pruebas sin base de datos")
 
 # ───────────── S. Migración ─────────────
 S = "S Migración de Milenium"
