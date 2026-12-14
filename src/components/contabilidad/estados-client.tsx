@@ -59,8 +59,27 @@ export function EstadosClient({ slug }: { slug: string }) {
   const revertirLoteUi = async (id: number) => { const motivo = window.prompt("Motivo del reverso (obligatorio):") ?? ""; const d = await post(`saldos/lotes/${id}/revertir`, { motivo }); if (d) { await listarLotes(); setMsg(`Lote #${id} revertido.`); } };
   const edit = (id: number, p: Partial<Cuenta>) => setCuentas(cs => cs.map(c => c.cuentaId === id ? { ...c, ...p } : c));
   const lista = entidades.filter(e => e.activa);
-  return <main className="space-y-4 p-4" data-testid="estados-main"><style>{`@media print{nav,header,.no-imprimir{display:none!important}} .num{text-align:right;font-variant-numeric:tabular-nums} table{border-collapse:collapse} td,th{padding:2px 8px}`}</style>
+  return <main className="est space-y-4 p-4" data-testid="estados-main"><style>{`
+    .est table{border-collapse:collapse;width:100%;max-width:960px;font-size:.875rem}
+    .est td,.est th{padding:.3rem .6rem;border-bottom:1px solid var(--border);text-align:left}
+    .est thead th{background:var(--thead);color:var(--muted);font-weight:600}
+    .est th[colspan]{text-align:right}
+    .est .num{text-align:right;font-variant-numeric:tabular-nums;white-space:nowrap}
+    .est tr:has(> th) td,.est tr > th{font-weight:700}
+    .est button,.est a.btn{border:1px solid var(--border);background:var(--panel);color:var(--text);border-radius:.5rem;padding:.3rem .8rem;cursor:pointer;text-decoration:none;font-size:.875rem}
+    .est button:hover:not(:disabled),.est a.btn:hover{background:var(--fila-hover)}
+    .est button:disabled{opacity:.45;cursor:not-allowed}
+    .est button[aria-pressed="true"]{background:var(--accent);border-color:var(--accent);color:#fff}
+    .est button[data-primario],.est a.btn[data-primario]{background:var(--accent);border-color:var(--accent);color:#fff}
+    .est button[data-peligro]{border-color:#ef4444;color:#ef4444}
+    .est [role="alert"]{border:1px solid var(--danger);border-radius:.5rem;padding:.4rem .7rem}
+    .est [role="status"]{border:1px solid var(--accent);border-radius:.5rem;padding:.4rem .7rem}
+    .est .vacio{color:var(--muted);font-style:italic}
+    .est h3{margin-top:1rem;font-weight:700} .est h4{margin-top:.5rem;color:var(--muted);font-weight:600}
+    @media print{nav,header,aside,.no-imprimir{display:none!important} .est{color:#000;background:#fff} .est td,.est th{border-bottom:1px solid #999;color:#000} .est thead th{background:#eee;color:#000}}
+  `}</style>
     <h1 className="text-2xl font-semibold">Estados financieros</h1>
+    {!entidad && <p className="vacio">Selecciona una entidad para consultar estados, cierre y saldos iniciales.</p>}
     <p className="text-sm no-imprimir">Clasificación y presentación configurables, de laboratorio: no están homologadas con Milenium ni aprobadas por Contabilidad.</p>
     <div className="no-imprimir flex flex-wrap gap-2 items-end">
       <label>Entidad <select data-testid="entidad" value={entidad} onChange={e => { setEntidad(e.target.value); setEstado(null); setCmp(null); }}><option value="">Seleccionar</option>{lista.map(e => <option key={e.id} value={e.id}>{e.codigo} — {e.nombre}</option>)}</select></label>
@@ -71,40 +90,41 @@ export function EstadosClient({ slug }: { slug: string }) {
       <label>Estado <select data-testid="tipo" value={tipo} onChange={e => { setTipo(e.target.value); setEstado(null); }}>{TIPOS.map(([v, n]) => <option key={v} value={v}>{n}</option>)}</select></label>
       <label>Desde <input data-testid="desde" type="date" value={desde} onChange={e => setDesde(e.target.value)} /></label>
       <label>Hasta <input data-testid="hasta" type="date" value={hasta} onChange={e => setHasta(e.target.value)} /></label>
-      {tab === "comparar" && <><label>Comparar con desde <input data-testid="bdesde" type="date" value={bd} onChange={e => setBd(e.target.value)} /></label><label>hasta <input data-testid="bhasta" type="date" value={bh} onChange={e => setBh(e.target.value)} /></label><button type="button" data-testid="comparar" disabled={ocupado} onClick={comparar}>Comparar</button></>}
-      {tab === "estados" && <><button type="button" data-testid="consultar" disabled={ocupado || !desde || !hasta} onClick={consultar}>Consultar</button>
-        {estado && <><a data-testid="xlsx" href={`${base}/estados/vivo?${q(`tipo=${tipo}&desde=${desde}&hasta=${hasta}&formato=xlsx`)}`}>Excel</a><button type="button" data-testid="imprimir" onClick={() => window.print()}>Imprimir</button><button type="button" data-testid="guardar-estado" disabled={ocupado} onClick={guardar}>Guardar estado</button></>}</>}
+      {tab === "comparar" && <><label>Comparar con desde <input data-testid="bdesde" type="date" value={bd} onChange={e => setBd(e.target.value)} /></label><label>hasta <input data-testid="bhasta" type="date" value={bh} onChange={e => setBh(e.target.value)} /></label><button type="button" data-testid="comparar" data-primario="" disabled={ocupado} onClick={comparar}>Comparar</button></>}
+      {tab === "estados" && <><button type="button" data-testid="consultar" data-primario="" disabled={ocupado || !desde || !hasta} onClick={consultar}>Consultar</button>
+        {estado && <><a className="btn" data-testid="xlsx" href={`${base}/estados/vivo?${q(`tipo=${tipo}&desde=${desde}&hasta=${hasta}&formato=xlsx`)}`}>Excel</a><button type="button" data-testid="imprimir" onClick={() => window.print()}>Imprimir</button><button type="button" data-testid="guardar-estado" data-primario="" disabled={ocupado} onClick={guardar}>Guardar estado</button></>}</>}
     </div>}
     {tab === "estados" && estado && <VistaEstado e={estado} />}
     {tab === "comparar" && cmp && <table data-testid="comparacion"><thead><tr><th>Concepto</th><th>Período A</th><th>Período B</th><th>Diferencia</th><th>%</th></tr></thead><tbody>{cmp.map(l => <tr key={l.clave}><td>{l.clave}</td><td className="num">{mon(l.a)}</td><td className="num">{mon(l.b)}</td><td className="num">{mon(l.diferencia)}</td><td className="num">{l.porcentaje ?? "—"}</td></tr>)}</tbody></table>}
-    {tab === "guardados" && entidad && <table data-testid="guardados"><thead><tr><th>#</th><th>Estado</th><th>Período</th><th>Huella</th><th>Integridad</th></tr></thead><tbody>{guardados.map(g => <tr key={g.id}><td>{g.id}</td><td>{g.tipo}</td><td>{g.desde} a {g.hasta}</td><td title={g.huella}>{g.huella.slice(0, 10)}…</td><td><button type="button" data-testid={`verificar-${g.id}`} onClick={() => verificar(g.id)}>Verificar</button> <span data-testid={`integridad-${g.id}`}>{verif[g.id] ?? ""}</span></td></tr>)}</tbody></table>}
+    {tab === "guardados" && entidad && guardados.length === 0 && <p className="vacio">Todavía no hay estados guardados para esta entidad.</p>}
+    {tab === "guardados" && entidad && guardados.length > 0 && <table data-testid="guardados"><thead><tr><th>#</th><th>Estado</th><th>Período</th><th>Huella</th><th>Integridad</th></tr></thead><tbody>{guardados.map(g => <tr key={g.id}><td>{g.id}</td><td>{g.tipo}</td><td>{g.desde} a {g.hasta}</td><td title={g.huella}>{g.huella.slice(0, 10)}…</td><td><button type="button" data-testid={`verificar-${g.id}`} onClick={() => verificar(g.id)}>Verificar</button> <span data-testid={`integridad-${g.id}`}>{verif[g.id] ?? ""}</span></td></tr>)}</tbody></table>}
 
     {tab === "cierre" && entidad && <div data-testid="panel-cierre" className="space-y-2">
       <p className="text-sm">Cierre contable de laboratorio: las reglas definitivas las aprueba Contabilidad. El cierre del período (estado) lo opera el control de períodos.</p>
       <div className="flex flex-wrap gap-2 items-end"><label>Tipo <select data-testid="tipo-cierre" value={tipoCierre} onChange={e => { setTipoCierre(e.target.value); setPre(null); }}><option value="ANUAL">Anual</option><option value="MENSUAL">Mensual</option></select></label>
         <label>Desde <input data-testid="cdesde" type="date" value={desde} onChange={e => setDesde(e.target.value)} /></label><label>Hasta <input data-testid="chasta" type="date" value={hasta} onChange={e => setHasta(e.target.value)} /></label>
-        <button type="button" data-testid="precierre" disabled={ocupado || !desde || !hasta} onClick={verPre}>Validar precierre</button>
-        <button type="button" data-testid="ejecutar-cierre" disabled={ocupado || !pre?.puedeCerrar} onClick={cerrar}>Ejecutar cierre</button>
+        <button type="button" data-testid="precierre" data-primario="" disabled={ocupado || !desde || !hasta} onClick={verPre}>Validar precierre</button>
+        <button type="button" data-testid="ejecutar-cierre" data-primario="" disabled={ocupado || !pre?.puedeCerrar} onClick={cerrar}>Ejecutar cierre</button>
         {tipoCierre === "ANUAL" && <button type="button" data-testid="ver-apertura" disabled={ocupado || !hasta} onClick={verApertura}>Ver saldos de apertura</button>}</div>
       {pre && <div data-testid="precierre-resultado"><p>Resultado del período: <strong data-testid="precierre-resultado-importe">{mon(pre.resultado)}</strong>{pre.yaCerrado ? " · ya cerrado" : ""}</p>
         {pre.bloqueantes.map(b => <p key={b.codigo + b.mensaje} role="alert" data-testid={`bloqueante-${b.codigo}`}>⛔ {b.mensaje}</p>)}{pre.advertencias.map(b => <p key={b.codigo} data-testid={`advertencia-${b.codigo}`}>⚠ {b.mensaje}</p>)}
         {pre.bloqueantes.length === 0 && !pre.yaCerrado && <p data-testid="precierre-ok">Sin hallazgos bloqueantes.</p>}</div>}
       {apertura && <div data-testid="apertura"><h3>Saldos de apertura del ejercicio siguiente (derivados)</h3>{apertura.cierreId === null ? <p>No hay un cierre anual vigente que abra esa fecha.</p> : <><table><tbody>{apertura.saldos.map(l => <tr key={l.codigo}><td>{l.codigo} {l.nombre}</td><td className="num">{mon(l.debe)}</td><td className="num">{mon(l.haber)}</td></tr>)}<tr><th>Total</th><th className="num" data-testid="apertura-debe">{mon(apertura.totalDebe)}</th><th className="num" data-testid="apertura-haber">{mon(apertura.totalHaber)}</th></tr></tbody></table>
         <button type="button" data-testid="verificar-apertura" onClick={verifApertura}>Verificar contra el libro</button> <span data-testid="apertura-verificacion">{verifAp}</span></>}</div>}
-      <table data-testid="cierres"><thead><tr><th>#</th><th>Tipo</th><th>Período</th><th>Estado</th><th>Resultado</th><th /></tr></thead><tbody>{cierres.map(c => <tr key={c.id}><td>{c.id}</td><td>{c.tipo}</td><td>{c.desde} a {c.hasta}</td><td data-testid={`cierre-estado-${c.id}`}>{c.estado}</td><td className="num">{c.resultado ? mon(c.resultado) : "—"}</td><td>{c.estado === "EJECUTADO" && <button type="button" data-testid={`revertir-cierre-${c.id}`} onClick={() => revertir(c.id)}>Reabrir (revertir)</button>}</td></tr>)}</tbody></table></div>}
+      {cierres.length === 0 && <p className="vacio">Esta entidad todavía no tiene cierres.</p>}<table data-testid="cierres"><thead><tr><th>#</th><th>Tipo</th><th>Período</th><th>Estado</th><th>Resultado</th><th /></tr></thead><tbody>{cierres.map(c => <tr key={c.id}><td>{c.id}</td><td>{c.tipo}</td><td>{c.desde} a {c.hasta}</td><td data-testid={`cierre-estado-${c.id}`}>{c.estado}</td><td className="num">{c.resultado ? mon(c.resultado) : "—"}</td><td>{c.estado === "EJECUTADO" && <button type="button" data-peligro="" data-testid={`revertir-cierre-${c.id}`} onClick={() => revertir(c.id)}>Reabrir (revertir)</button>}</td></tr>)}</tbody></table></div>}
     {tab === "saldos" && entidad && <div data-testid="panel-saldos" className="space-y-2">
       <p className="text-sm">Formato sintético de laboratorio «SINTETICO-SALDOS-1» (JSON). No es el formato de Milenium.</p>
       <textarea data-testid="archivo-saldos" rows={8} cols={90} value={archivo} onChange={e => { setArchivo(e.target.value); setPrev(null); }} placeholder='{"formato":"SINTETICO-SALDOS-1","entidad":"A","moneda":"GTQ","fechaCorte":"2026-01-01","lineas":[{"cuenta":"1101","debe":"100.00","haber":"0"}]}' />
-      <div className="flex gap-2"><button type="button" data-testid="previsualizar" disabled={ocupado || !archivo.trim()} onClick={vistaPrevia}>Vista previa</button><button type="button" data-testid="importar" disabled={ocupado || !prev?.puedeImportar} onClick={importar}>Importar</button></div>
+      <div className="flex gap-2"><button type="button" data-testid="previsualizar" data-primario="" disabled={ocupado || !archivo.trim()} onClick={vistaPrevia}>Vista previa</button><button type="button" data-testid="importar" data-primario="" disabled={ocupado || !prev?.puedeImportar} onClick={importar}>Importar</button></div>
       {prev && <div data-testid="vista-previa"><p>Aceptadas {prev.aceptadas} · rechazadas <span data-testid="prev-rechazadas">{prev.rechazadas}</span> · debe {mon(prev.totalDebe)} · haber {mon(prev.totalHaber)}{prev.yaImportado ? " · YA IMPORTADO" : ""}</p>{prev.bloqueantes.map(b => <p key={b.codigo} role="alert">⛔ {b.mensaje}</p>)}
         <table><thead><tr><th>#</th><th>Cuenta</th><th>Mapeo</th><th>Debe</th><th>Haber</th><th>Estado</th></tr></thead><tbody>{prev.lineas.map(l => <tr key={l.n}><td>{l.n}</td><td>{l.cuenta}</td><td>{l.nombre ?? "—"}</td><td className="num">{l.debe}</td><td className="num">{l.haber}</td><td>{l.estado}{l.motivo ? ` · ${l.motivo}` : ""}</td></tr>)}</tbody></table></div>}
-      <table data-testid="lotes"><thead><tr><th>Lote</th><th>Corte</th><th>Estado</th><th>Líneas</th><th>Rechazadas</th><th>Total</th><th /></tr></thead><tbody>{lotes.map(l => <tr key={l.id}><td>{l.id}</td><td>{l.fechaCorte}</td><td data-testid={`lote-estado-${l.id}`}>{l.estado}</td><td>{l.lineas}</td><td>{l.rechazadas}</td><td className="num">{mon(l.totalDebe)}</td>
-        <td><button type="button" data-testid={`conciliar-${l.id}`} onClick={() => conciliar(l.id)}>Conciliar</button> <span data-testid={`conciliacion-${l.id}`}>{conc[l.id] ?? ""}</span>{l.estado === "IMPORTADO" && <button type="button" data-testid={`revertir-lote-${l.id}`} onClick={() => revertirLoteUi(l.id)}>Revertir</button>}</td></tr>)}</tbody></table></div>}
+      {lotes.length === 0 && <p className="vacio">Todavía no se han importado saldos iniciales.</p>}<table data-testid="lotes"><thead><tr><th>Lote</th><th>Corte</th><th>Estado</th><th>Líneas</th><th>Rechazadas</th><th>Total</th><th /></tr></thead><tbody>{lotes.map(l => <tr key={l.id}><td>{l.id}</td><td>{l.fechaCorte}</td><td data-testid={`lote-estado-${l.id}`}>{l.estado}</td><td>{l.lineas}</td><td>{l.rechazadas}</td><td className="num">{mon(l.totalDebe)}</td>
+        <td><button type="button" data-testid={`conciliar-${l.id}`} onClick={() => conciliar(l.id)}>Conciliar</button> <span data-testid={`conciliacion-${l.id}`}>{conc[l.id] ?? ""}</span>{l.estado === "IMPORTADO" && <button type="button" data-peligro="" data-testid={`revertir-lote-${l.id}`} onClick={() => revertirLoteUi(l.id)}>Revertir</button>}</td></tr>)}</tbody></table></div>}
     {tab === "clasificacion" && entidad && <div><table data-testid="clasificacion"><thead><tr><th>Cuenta</th><th>Grupo</th><th>Sección</th><th>Efectivo</th><th>Categoría de flujo</th></tr></thead><tbody>{cuentas.map(c => <tr key={c.cuentaId}><td>{c.codigo} {c.nombre}</td>
       <td><select data-testid={`grupo-${c.codigo}`} value={c.grupo ?? ""} onChange={e => edit(c.cuentaId, { grupo: e.target.value || null })}><option value="">—</option>{GRUPOS.map(g => <option key={g}>{g}</option>)}</select></td>
       <td><input data-testid={`seccion-${c.codigo}`} value={c.seccion ?? ""} onChange={e => edit(c.cuentaId, { seccion: e.target.value })} /></td>
       <td><input type="checkbox" checked={c.esEfectivo} onChange={e => edit(c.cuentaId, { esEfectivo: e.target.checked })} /></td>
       <td><select value={c.flujoCategoria ?? ""} onChange={e => edit(c.cuentaId, { flujoCategoria: e.target.value || null })}>{FLUJOS.map(f => <option key={f} value={f}>{f || "—"}</option>)}</select></td></tr>)}</tbody></table>
-      <button type="button" data-testid="guardar-clasificacion" disabled={ocupado} onClick={guardarClas}>Guardar clasificación</button></div>}
+      <button type="button" data-testid="guardar-clasificacion" data-primario="" disabled={ocupado} onClick={guardarClas}>Guardar clasificación</button></div>}
   </main>;
 }
