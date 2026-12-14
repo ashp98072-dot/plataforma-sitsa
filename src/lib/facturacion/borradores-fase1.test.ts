@@ -115,6 +115,10 @@ function leer(sql: string, params: unknown[]): Fila[] {
   if (sql.includes("FROM fact_facturas WHERE id = ? AND empresa_id = ?")) return db.facturaBorrador ? [db.facturaBorrador] : [];
   // FACT-4: ¿el borrador ya guarda líneas? Estos casos son el modelo anterior (una línea implícita por viaje).
   if (sql.includes("SELECT modelo_lineas FROM fact_facturas")) return [{ modelo_lineas: 0 }];
+  // MIL-ACEL-07: estado fiscal (FEL) de la factura al anular; estas pruebas son de facturas sin certificación.
+  if (sql.includes("FROM fel_documentos")) return [];
+  // Sin marca de laboratorio (la tabla no existe): la contabilización integrada no aplica.
+  if (sql.includes("cont_motor_laboratorio")) throw Object.assign(new Error("no such table"), { code: "ER_NO_SUCH_TABLE" });
   throw new Error(`Consulta inesperada: ${sql}`);
 }
 

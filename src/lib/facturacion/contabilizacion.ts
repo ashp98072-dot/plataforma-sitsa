@@ -5,6 +5,7 @@ import { ConfiguracionContableInvalida, resolverCuentaPorRol, type RolContable }
 import { evaluarContabilizacionFactura, construirSnapshotFacturaEmitida, type CodigoBloqueoFactura, type FacturaContabilizable } from "@/lib/contabilidad/factura-emitida";
 import { registrarEventoContableTx } from "@/lib/contabilidad/eventos";
 import { esLaboratorioTx, reversarEventoTx, MotorContableError } from "@/lib/contabilidad/motor";
+import { query } from "@/lib/db";
 import type { ClasificacionLinea, CondicionPago } from "./lineas-factura";
 
 /**
@@ -46,6 +47,26 @@ export async function contabilizarFacturaTx(conn: PoolConnection, actor: ActorCo
   const entidadId = await entidadDeFactura(conn, actor.empresaId, facturaId);
   if (entidadId == null) return bloqueada(entidadId === null && (await existe(conn, actor.empresaId, facturaId)) ? "ENTIDAD_NO_ASIGNADA" : "FACTURA_INEXISTENTE", "Factura sin entidad contable o inexistente en esta empresa.");
   const ambito = await entrar(conn, actor, entidadId);
+  return contabilizarFacturaBloqueadaTx(conn, actor, facturaId, entidadId, ambito);
+}
+
+/** ¿Opera el motor en laboratorio para esta factura? Devuelve su entidad contable (solo lectura, sin bloqueos) o null. Lo usan emisión y anulación para integrar la contabilización en SU transacción. */
+export async function entidadContableDeLaboratorio(empresaId: number, facturaId: number): Promise<number | null> {
+  try {
+    const [m] = await query<RowDataPacket[]>("SELECT COUNT(*) AS n FROM cont_motor_laboratorio");
+    if (!Number(m?.n ?? 0)) return null;
+  } catch (e) { if ((e as { code?: string }).code === "ER_NO_SUCH_TABLE") return null; throw e; }
+  const f = await query<RowDataPacket[]>("SELECT entidad_id FROM fact_facturas WHERE empresa_id=? AND id=?", [empresaId, facturaId]);
+  return f[0]?.entidad_id == null ? null : Number(f[0].entidad_id);
+}
+/** Bloqueos de empresa y entidad (primer eslabón del orden global); la autorización fiscal ya la toma el protocolo fiscal DESPUÉS. */
+export async function bloquearAmbitoFactura(conn: PoolConnection, empresaId: number, usuarioId: number, entidadId: number): Promise<void> {
+  await bloquearAmbito(conn, empresaId, { entidadId, usuarioId, admin: false }, true);
+}
+export const ambitoFactura = (usuarioId: number, entidadId: number): AmbitoContable => ({ entidadId, usuarioId, admin: false });
+
+/** Núcleo: el llamador YA tiene los bloqueos de empresa/entidad y la autorización fiscal vigente (contabilizarFacturaTx o el protocolo fiscal de emisión). */
+export async function contabilizarFacturaBloqueadaTx(conn: PoolConnection, actor: ActorContFactura, facturaId: number, entidadId: number, ambito: AmbitoContable): Promise<ResultadoContFactura> {
   if (!(await esLaboratorioTx(conn))) return bloqueada("SOLO_LABORATORIO", "La contabilización de facturas solo opera en laboratorio hasta que Contabilidad apruebe las reglas.");
   const [f] = await conn.query<RowDataPacket[]>(
     `SELECT estado_admin, entidad_id, moneda, condicion_pago, retencion_iva_pct, DATE_FORMAT(fecha_emision,'%Y-%m-%d') AS fecha, monto_total
@@ -88,6 +109,9 @@ export async function reversarFacturaTx(conn: PoolConnection, actor: ActorContFa
   const entidadId = await entidadDeFactura(conn, actor.empresaId, facturaId);
   if (entidadId == null) return bloqueada("FACTURA_INEXISTENTE", "Factura sin entidad contable o inexistente en esta empresa.");
   const ambito = await entrar(conn, actor, entidadId);
+  return reversarFacturaBloqueadaTx(conn, actor, facturaId, entidadId, ambito, d);
+}
+export async function reversarFacturaBloqueadaTx(conn: PoolConnection, actor: ActorContFactura, facturaId: number, entidadId: number, ambito: AmbitoContable, d: { fecha: string; motivo: string }): Promise<ResultadoContFactura> {
   if (!(await esLaboratorioTx(conn))) return bloqueada("SOLO_LABORATORIO", "El reverso de facturas solo opera en laboratorio.");
   const [f] = await conn.query<RowDataPacket[]>("SELECT estado_admin FROM fact_facturas WHERE empresa_id=? AND id=? FOR UPDATE", [actor.empresaId, facturaId]);
   if (String(f[0]?.estado_admin) !== "Anulada") return bloqueada("FACTURA_NO_ANULADA", "Solo una factura anulada se revierte contablemente.");
@@ -95,6 +119,30 @@ export async function reversarFacturaTx(conn: PoolConnection, actor: ActorContFa
   if (!ev.length) return bloqueada("SIN_EVENTO", "La factura nunca se contabilizó: no hay nada que revertir.");
   const [ya] = await conn.query<RowDataPacket[]>("SELECT id, asiento_id FROM cont_eventos WHERE empresa_id=? AND entidad_id=? AND tipo_evento='REVERSO' AND reverso_de_id=?", [actor.empresaId, entidadId, Number(ev[0].id)]);
   if (ya.length) return { estado: "CONTABILIZADA", eventoId: Number(ya[0].id), asientoId: Number(ya[0].asiento_id), reutilizado: true };
-  const r = await reversarEventoTx(conn, actor.empresaId, actor.usuario, ambito, { eventoId: Number(ev[0].id), fecha: d.fecha, motivo: d.motivo });
+  // El reverso nunca puede ser anterior al asiento original: se usa la fecha pedida, o la del asiento si ésta es posterior.
+  const [as] = await conn.query<RowDataPacket[]>("SELECT DATE_FORMAT(fecha,'%Y-%m-%d') AS f FROM cont_asientos WHERE empresa_id=? AND entidad_id=? AND id=?", [actor.empresaId, entidadId, Number(ev[0].asiento_id)]);
+  const fechaOriginal = as[0]?.f == null ? d.fecha : String(as[0].f);
+  const r = await reversarEventoTx(conn, actor.empresaId, actor.usuario, ambito, { eventoId: Number(ev[0].id), fecha: d.fecha < fechaOriginal ? fechaOriginal : d.fecha, motivo: d.motivo });
   return { estado: "CONTABILIZADA", eventoId: r.eventoId, asientoId: r.asientoId, reutilizado: r.reutilizado };
+}
+
+/**
+ * Integración con la EMISIÓN (laboratorio): corre en la MISMA transacción que confirma el hecho local, sin llamadas externas.
+ *  - factura certificada + reglas completas → un único evento/asiento (reintentos: el mismo);
+ *  - factura sin certificar → NO_APLICA (la emisión continúa; no hay hecho fiscal que contabilizar);
+ *  - cualquier otro bloqueo → la emisión se deshace por completo (nunca queda Emitida sin su partida en laboratorio).
+ */
+export type ResultadoEmisionContable = { ok: true; contabilizacion: { estado: "CONTABILIZADA" | "NO_APLICA"; eventoId?: number; asientoId?: number; motivo?: string } } | { ok: false; error: string; status: number };
+export async function contabilizarAlEmitirTx(conn: PoolConnection, actor: ActorContFactura, facturaId: number, entidadId: number): Promise<ResultadoEmisionContable> {
+  const r = await contabilizarFacturaBloqueadaTx(conn, actor, facturaId, entidadId, ambitoFactura(actor.usuarioId, entidadId));
+  if (r.estado === "CONTABILIZADA") return { ok: true, contabilizacion: { estado: "CONTABILIZADA", eventoId: r.eventoId, asientoId: r.asientoId } };
+  if (r.codigo === "FACTURA_NO_CERTIFICADA") return { ok: true, contabilizacion: { estado: "NO_APLICA", motivo: r.mensaje } };
+  return { ok: false, error: `No se emitió: la partida contable de laboratorio no pudo generarse (${r.mensaje})`, status: 409 };
+}
+/** Integración con la ANULACIÓN: tras confirmarse la anulación fiscal, un único reverso vinculado en la misma transacción. Sin evento previo no hay nada que revertir. */
+export async function revertirAlAnularTx(conn: PoolConnection, actor: ActorContFactura, facturaId: number, entidadId: number, d: { fecha: string; motivo: string }): Promise<{ ok: true; contabilizacion: { estado: "REVERTIDA" | "NO_APLICA"; eventoId?: number; asientoId?: number; motivo?: string } } | { ok: false; error: string; status: number }> {
+  const r = await reversarFacturaBloqueadaTx(conn, actor, facturaId, entidadId, ambitoFactura(actor.usuarioId, entidadId), d);
+  if (r.estado === "CONTABILIZADA") return { ok: true, contabilizacion: { estado: "REVERTIDA", eventoId: r.eventoId, asientoId: r.asientoId } };
+  if (r.codigo === "SIN_EVENTO") return { ok: true, contabilizacion: { estado: "NO_APLICA", motivo: r.mensaje } };
+  return { ok: false, error: `No se anuló: el reverso contable de laboratorio no pudo generarse (${r.mensaje})`, status: 409 };
 }

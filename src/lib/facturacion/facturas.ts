@@ -8,6 +8,8 @@ import { getPool, query } from "@/lib/db";
 import { conConexionFiscalLectura } from "@/lib/contabilidad/conexion-fiscal-lectura";
 import { conexionFiscalActual } from "@/lib/contabilidad/conexion-fiscal-contexto";
 import { autorizarViajeFiscalTx, ErrorAtribucionFiscalViaje } from "@/lib/tms/atribucion-fiscal-viaje";
+import { entidadContableDeLaboratorio, bloquearAmbitoFactura, contabilizarAlEmitirTx, revertirAlAnularTx } from "./contabilizacion";
+import { estadoFiscalFactura, rechazoAnulacionPorEstadoFiscal } from "./estado-fiscal-factura";
 import { conTransaccionFiscal, ErrorTransaccionFiscal, type ContextoTransaccionFiscal } from "@/lib/contabilidad/fiscal-transaccion";
 import { ErrorEstadoReportes } from "@/lib/contabilidad/estado-reportes-fiscal";
 import { autorizarFiscalB1Tx, conConsultaFiscalB1 } from "@/lib/contabilidad/autorizacion-fiscal-b1";
@@ -74,7 +76,7 @@ export type ResultadoFactura =
   | { ok: false; error: string; status: number };
 
 export type ResultadoSimple =
-  | { ok: true }
+  | { ok: true; /** Contabilización de laboratorio integrada en la transacción (solo con la marca de laboratorio). */ contabilizacion?: { estado: "CONTABILIZADA" | "REVERTIDA" | "NO_APLICA"; eventoId?: number; asientoId?: number; motivo?: string } }
   | { ok: false; error: string; status: number };
 
 export type ViajePendiente = {
@@ -1382,6 +1384,7 @@ async function viajesFacturaCandidatos(empresaId: number, facturaId: number): Pr
 async function conEscrituraFiscalFactura<T extends { ok: boolean }>(
   actor: ActorFacturacion, nuevos: readonly number[], facturaId: number | null,
   fn: (conn: PoolConnection, ctx: ContextoTransaccionFiscal) => Promise<T>,
+  antesDeAutorizar?: (conn: PoolConnection) => Promise<void>,
 ): Promise<T> {
   for (let intento = 0; intento < 3; intento++) {
     const anteriores = facturaId == null ? [] : await viajesFacturaCandidatos(actor.empresaId, facturaId);
@@ -1397,7 +1400,7 @@ async function conEscrituraFiscalFactura<T extends { ok: boolean }>(
       WHERE empresa_id=? AND vigente=1 AND plan_id IN (${viajes.map(() => "?").join(",")}) ORDER BY reporte_id`, [actor.empresaId, ...viajes]);
     const reportesIds = reportes.map(r => Number(r.reporte_id));
     try {
-      return await conTransaccionFiscal({ empresaId: actor.empresaId, usuarioId: actor.usuarioId, accion: "gestion", viajes,
+      return await conTransaccionFiscal({ empresaId: actor.empresaId, usuarioId: actor.usuarioId, accion: "gestion", viajes, antesDeAutorizar,
         cabeceras: [...(facturaId == null ? [] : [{ tipo: "factura" as const, id: facturaId }]), ...reportesIds.map(id => ({ tipo: "reporte" as const, id }))] }, async ctx => {
         const conn = ctx.conexion as PoolConnection;
         const [lineasReporte] = await conn.query<RowDataPacket[]>(`SELECT l.plan_id, l.reporte_id, r.entidad_id, r.cliente_tms_id
@@ -1730,6 +1733,8 @@ export async function emitirFactura(
   input: EmitirInput = {},
 ): Promise<ResultadoSimple> {
   try {
+  // Laboratorio: la partida contable se registra en ESTA transacción; los bloqueos de empresa/entidad se toman antes que la autorización fiscal (orden global).
+  const entidadLab = await entidadContableDeLaboratorio(actor.empresaId, facturaId);
   return await conEscrituraFiscalFactura(actor, [], facturaId, async (conn, fiscal) => {
     const entidades = fiscal.entidades;
     if (!entidades.length) return ERROR_FISCAL;
@@ -1802,8 +1807,13 @@ export async function emitirFactura(
         cambios: diferencias({ numero: factura.numero_factura, fecha: factura.fecha_emision, estado: "Borrador" }, { numero: numeroFinal, fecha: fechaFinal, estado: "Emitida" }),
       });
 
+    if (entidadLab != null && ctxEmision.entidadId === entidadLab) {
+      const cont = await contabilizarAlEmitirTx(conn, { empresaId: actor.empresaId, usuarioId: actor.usuarioId, usuario: actor.usuario || "sistema" }, facturaId, entidadLab);
+      if (!cont.ok) return cont;
+      return { ok: true, contabilizacion: cont.contabilizacion };
+    }
     return { ok: true };
-  });
+  }, entidadLab == null ? undefined : (c) => bloquearAmbitoFactura(c, actor.empresaId, actor.usuarioId, entidadLab));
   } catch (err) {
     const fiscal = resultadoErrorFiscal(err);
     if (fiscal) return fiscal;
@@ -1836,6 +1846,7 @@ export async function anularFactura(actor: ActorFacturacion, facturaId: number, 
 }
 
 async function anularFacturaTx(actor: ActorFacturacion, facturaId: number, motivo: string | null): Promise<ResultadoSimple> {
+  const entidadLab = await entidadContableDeLaboratorio(actor.empresaId, facturaId);
   return conEscrituraFiscalFactura(actor, [], facturaId, async (conn, fiscal) => {
     const entidades = fiscal.entidades;
     if (!entidades.length) return ERROR_FISCAL;
@@ -1848,6 +1859,9 @@ async function anularFacturaTx(actor: ActorFacturacion, facturaId: number, motiv
     if (String(factura.estado_admin) === "Anulada") {
       return { ok: false, error: "Esta factura ya está anulada.", status: 409 };
     }
+    // MIL-ACEL-07 §2: la anulación interna exige que no haya una certificación vigente o sin resolver (flujo explícito en anulacion-certificada.ts).
+    const rechazoFiscal = rechazoAnulacionPorEstadoFiscal(await estadoFiscalFactura(conn, actor.empresaId, facturaId));
+    if (rechazoFiscal) return rechazoFiscal;
 
     const [pagosRows] = await conn.query<RowDataPacket[]>(
       `SELECT COUNT(*) AS c FROM fact_pagos WHERE factura_id = ? FOR UPDATE`,
@@ -1922,8 +1936,15 @@ async function anularFacturaTx(actor: ActorFacturacion, facturaId: number, motiv
         cambios: diferencias({ estado: String(factura.estado_admin) }, { estado: "Anulada" }),
       });
 
+    // Laboratorio: con la anulación fiscal CONFIRMADA, el reverso contable (uno solo) va en la misma transacción. Sin evento previo no hay nada que revertir.
+    if (entidadLab != null && ctxAnulacion.entidadId === entidadLab) {
+      const rev = await revertirAlAnularTx(conn, { empresaId: actor.empresaId, usuarioId: actor.usuarioId, usuario: actor.usuario || "sistema" }, facturaId, entidadLab,
+        { fecha: new Date().toISOString().slice(0, 10), motivo: motivo ?? "Anulación de factura" });
+      if (!rev.ok) return rev;
+      return { ok: true, contabilizacion: rev.contabilizacion };
+    }
     return { ok: true };
-  });
+  }, entidadLab == null ? undefined : (c) => bloquearAmbitoFactura(c, actor.empresaId, actor.usuarioId, entidadLab));
 }
 
 export type PagoInput = { fechaPago: string; monto: number; referencia?: string | null; medioPago?: string | null; observaciones?: string | null };

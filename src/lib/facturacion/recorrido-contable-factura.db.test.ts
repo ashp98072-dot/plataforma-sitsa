@@ -17,6 +17,7 @@ vi.mock("@/lib/db", async () => {
 vi.mock("@/lib/clientes/schema", () => ({ asegurarSchemaClientes: async () => {} }));
 vi.mock("@/lib/clientes/repository", () => ({ asegurarVinculosTmsClientes: async () => {} }));
 import { crearFactura, emitirFactura, anularFactura } from "./facturas";
+import { solicitarAnulacionFactura, completarAnulacionConfirmada } from "./anulacion-certificada";
 import { instalarDependenciasFiscales } from "./fixture-fiscal-db";
 import { contabilizarFacturaTx, reversarFacturaTx } from "./contabilizacion";
 import { crearServicioFel } from "@/lib/fel/servicio";
@@ -75,13 +76,13 @@ describe.skipIf(!habilitado)("Facturación → motor contable → Mayor → esta
     expect(e.ok, JSON.stringify(e)).toBe(true);
   };
   /** El FEL certifica el BORRADOR (proveedor simulado) y después se emite: el hito contable es Emitida + certificada. */
-  const certificar = async (facturaId: number) => {
-    const r = await fel().solicitarCertificacion({ empresaId: empresa, usuarioId: usuario, usuario: "contador-lab" }, { facturaId, claveSolicitud: `clave-${facturaId}-${Math.random().toString(16).slice(2)}`.padEnd(24, "0") });
+  const certificar = async (facturaId: number, servicio: ReturnType<typeof fel> = fel()) => {
+    const r = await servicio.solicitarCertificacion({ empresaId: empresa, usuarioId: usuario, usuario: "contador-lab" }, { facturaId, claveSolicitud: `clave-${facturaId}-${Math.random().toString(16).slice(2)}`.padEnd(24, "0") });
     expect(JSON.stringify(r)).toMatch(/CERTIFICADO/);
   };
-  const facturaEmitida = async (fecha = "2026-12-10", certificada = true) => {
+  const facturaEmitida = async (fecha = "2026-12-10", certificada = true, servicio: ReturnType<typeof fel> = fel()) => {
     const f = await facturaBorrador(fecha);
-    if (certificada) await certificar(f.facturaId);
+    if (certificada) await certificar(f.facturaId, servicio);
     await emitir(f.facturaId);
     return f;
   };
@@ -143,8 +144,11 @@ describe.skipIf(!habilitado)("Facturación → motor contable → Mayor → esta
 
   it("4-6. certificación simulada → evento económico → partida Dr Clientes 1120 / Cr Ventas 1000 / Cr IVA 120", async () => {
     const f = await facturaEmitida("2026-12-11");
+    // MIL-ACEL-07 §1: la partida se registró EN LA TRANSACCIÓN DE LA EMISIÓN (sin invocar el adaptador aparte).
+    expect(await conteo("cont_eventos", "factura_id=? AND tipo_evento='FACTURA_EMITIDA'", [f.facturaId])).toBe(1);
+    expect(await conteo("cont_asientos", "numero=?", [`FE-${f.facturaId}`])).toBe(1);
     const r = await contabilizar(f.facturaId);
-    expect(r).toMatchObject({ estado: "CONTABILIZADA", reutilizado: false });
+    expect(r).toMatchObject({ estado: "CONTABILIZADA", reutilizado: true });
     if (r.estado !== "CONTABILIZADA") return;
     const det = await q("SELECT cuenta_id, CAST(debe AS CHAR) debe, CAST(haber AS CHAR) haber FROM cont_asiento_detalle WHERE asiento_id=? ORDER BY cuenta_id", [r.asientoId]);
     const por = (id: number) => det.find(d => Number(d.cuenta_id) === id);
@@ -169,23 +173,31 @@ describe.skipIf(!habilitado)("Facturación → motor contable → Mayor → esta
     expect(JSON.stringify(bg)).toContain("1120.00");
   });
 
-  it("8. rollback y bloqueos: sin cuenta de rol, sin autorización fiscal o fuera de laboratorio no queda nada a medias", async () => {
-    const f = await facturaEmitida("2026-12-12");
-    // sin autorización fiscal del actor: rechazo y cero escrituras
+  it("8. rollback y bloqueos: sin cuenta de rol la EMISIÓN se deshace completa; sin autorización fiscal no se escribe; sin marca de laboratorio la emisión no contabiliza y la contabilización tardía es la única", async () => {
+    const f = await facturaBorrador("2026-12-12"); await certificar(f.facturaId);
+    // rol IVA sin cuenta: la emisión NO queda a medias (sigue Borrador, cero eventos/asientos)
+    await pool.query("UPDATE cont_cuentas_rol SET activa=0 WHERE empresa_id=? AND entidad_id=? AND rol='IVA_POR_PAGAR'", [empresa, entidad]);
+    const mal = await emitirFactura(actor(), f.facturaId, { numeroFactura: `F-${++n}` });
+    expect(mal.ok).toBe(false); if (!mal.ok) expect(mal.error).toMatch(/partida contable/i);
+    expect(String((await q("SELECT estado_admin e FROM fact_facturas WHERE id=?", [f.facturaId]))[0].e)).toBe("Borrador");
+    expect(await conteo("cont_eventos", "factura_id=?", [f.facturaId])).toBe(0);
+    await pool.query("UPDATE cont_cuentas_rol SET activa=1 WHERE empresa_id=? AND entidad_id=? AND rol='IVA_POR_PAGAR'", [empresa, entidad]);
+    await emitir(f.facturaId);
+    expect(await conteo("cont_eventos", "factura_id=?", [f.facturaId])).toBe(1);
+    // sin autorización fiscal del actor: el adaptador rechaza y no escribe nada más
     const e = await contabilizar(f.facturaId, { empresaId: empresa, usuarioId: otroUsuario, usuario: "sin-permiso" }).then(() => null, x => x as Error & { codigo?: string });
     expect(e, "debía rechazar").not.toBeNull();
     expect(String(e!.codigo ?? e!.message)).toMatch(/SIN_AUTORIZACION_FISCAL|autorización fiscal/i);
-    expect(await conteo("cont_eventos", "factura_id=?", [f.facturaId])).toBe(0);
-    // rol IVA sin cuenta: bloqueo explícito (sin fallback) y cero escrituras
-    await pool.query("UPDATE cont_cuentas_rol SET activa=0 WHERE empresa_id=? AND entidad_id=? AND rol='IVA_POR_PAGAR'", [empresa, entidad]);
-    expect(await contabilizar(f.facturaId)).toMatchObject({ estado: "BLOQUEADA", codigo: "CUENTA_NO_CONFIGURADA" });
-    await pool.query("UPDATE cont_cuentas_rol SET activa=1 WHERE empresa_id=? AND entidad_id=? AND rol='IVA_POR_PAGAR'", [empresa, entidad]);
-    expect(await conteo("cont_eventos", "factura_id=?", [f.facturaId])).toBe(0);
-    // sin marca de laboratorio: no contabiliza
+    expect(await conteo("cont_eventos", "factura_id=?", [f.facturaId])).toBe(1);
+    // sin marca de laboratorio: la emisión continúa SIN contabilizar y el adaptador se niega; con la marca restaurada se contabiliza una sola vez
+    const g = await facturaBorrador("2026-12-12"); await certificar(g.facturaId);
     await pool.query("DELETE FROM cont_motor_laboratorio");
-    expect(await contabilizar(f.facturaId)).toMatchObject({ estado: "BLOQUEADA", codigo: "SOLO_LABORATORIO" });
+    await emitir(g.facturaId);
+    expect(await conteo("cont_eventos", "factura_id=?", [g.facturaId])).toBe(0);
+    expect(await contabilizar(g.facturaId)).toMatchObject({ estado: "BLOQUEADA", codigo: "SOLO_LABORATORIO" });
     await pool.query("INSERT IGNORE INTO cont_motor_laboratorio (id) VALUES (1)");
-    expect(await contabilizar(f.facturaId)).toMatchObject({ estado: "CONTABILIZADA", reutilizado: false });
+    expect(await contabilizar(g.facturaId)).toMatchObject({ estado: "CONTABILIZADA", reutilizado: false });
+    expect(await contabilizar(g.facturaId)).toMatchObject({ estado: "CONTABILIZADA", reutilizado: true });
   });
 
   it("9. factura de otra empresa/entidad o inexistente no se contabiliza", async () => {
@@ -195,22 +207,64 @@ describe.skipIf(!habilitado)("Facturación → motor contable → Mayor → esta
     expect(ajeno).toMatchObject({ estado: "BLOQUEADA", codigo: "FACTURA_INEXISTENTE" });
   });
 
-  it("10. anulación: un solo reverso vinculado; el Mayor y el resultado vuelven a cero para esa factura y la guarda de ejercicio cerrado sigue vigente", async () => {
+  it("10. factura certificada: la anulación directa se rechaza; solicitud → anulación fiscal simulada → anulación local + UN reverso vinculado en la misma transacción; reintentos idempotentes", async () => {
     const f = await facturaEmitida("2026-12-14");
     const alta = await contabilizar(f.facturaId);
-    expect(alta).toMatchObject({ estado: "CONTABILIZADA" });
+    expect(alta).toMatchObject({ estado: "CONTABILIZADA", reutilizado: true });
     const antes = (await consultarEstado(empresa, entidad, { tipo: "ESTADO_RESULTADOS", ...R })).resultado as unknown as { resultado: string };
     expect(await tx(c => reversarFacturaTx(c, actor(), f.facturaId, { fecha: "2026-12-15", motivo: "prueba" }))).toMatchObject({ estado: "BLOQUEADA", codigo: "FACTURA_NO_ANULADA" });
-    const a = await anularFactura(actor(), f.facturaId, "Anulación de laboratorio");
-    // la factura certificada no se anula sin pasar por anulación FEL: si el escritor la rechaza se documenta, no se fuerza
-    console.log("ANULAR", JSON.stringify(a));
-    if (!a.ok) { expect(a.status).toBeGreaterThanOrEqual(400); return; }
-    const rev = await tx(c => reversarFacturaTx(c, actor(), f.facturaId, { fecha: "2026-12-15", motivo: "Anulación de laboratorio" }));
-    expect(rev).toMatchObject({ estado: "CONTABILIZADA", reutilizado: false });
-    const rev2 = await tx(c => reversarFacturaTx(c, actor(), f.facturaId, { fecha: "2026-12-15", motivo: "Anulación de laboratorio" }));
-    expect(rev2).toMatchObject({ estado: "CONTABILIZADA", reutilizado: true });
+    // un cambio de estado interno NO anula una factura certificada
+    const directa = await anularFactura(actor(), f.facturaId, "Anulación directa");
+    expect(directa.ok).toBe(false); if (!directa.ok) expect(directa.error).toMatch(/ANULACION_FISCAL_REQUERIDA/);
+    expect(String((await q("SELECT estado_admin e FROM fact_facturas WHERE id=?", [f.facturaId]))[0].e)).toBe("Emitida");
+    expect(await conteo("cont_eventos", "tipo_evento='REVERSO'", [])).toBe(0);
+    const r = await solicitarAnulacionFactura(actor(), f.facturaId, "Anulación de laboratorio", fel());
+    expect(r, JSON.stringify(r)).toMatchObject({ estado: "COMPLETADA", contabilizacion: { estado: "REVERTIDA" }, reanudada: false });
+    expect(String((await q("SELECT estado_admin e FROM fact_facturas WHERE id=?", [f.facturaId]))[0].e)).toBe("Anulada");
+    expect(await conteo("cont_eventos", "tipo_evento='REVERSO' AND reverso_de_id=?", [(alta as { eventoId: number }).eventoId])).toBe(1);
+    // reintentos: ya completada, sin segundo reverso
+    expect(await solicitarAnulacionFactura(actor(), f.facturaId, "Anulación de laboratorio", fel())).toMatchObject({ estado: "COMPLETADA" });
+    expect(await completarAnulacionConfirmada(actor(), f.facturaId, "Anulación de laboratorio")).toMatchObject({ estado: "COMPLETADA" });
+    expect(await tx(c => reversarFacturaTx(c, actor(), f.facturaId, { fecha: "2026-12-15", motivo: "x" }))).toMatchObject({ estado: "CONTABILIZADA", reutilizado: true });
     expect(await conteo("cont_eventos", "tipo_evento='REVERSO' AND reverso_de_id=?", [(alta as { eventoId: number }).eventoId])).toBe(1);
     const despues = (await consultarEstado(empresa, entidad, { tipo: "ESTADO_RESULTADOS", ...R })).resultado as unknown as { resultado: string };
     expect(Number(despues.resultado)).toBe(Number(antes.resultado) - 1000);
+  });
+
+  it("11. confirmación fiscal incierta: queda PENDIENTE (Emitida, FEL CERTIFICADO, sin reverso); reintentos no reenvían; al confirmarse por la vía FEL se completa UNA vez", async () => {
+    const incierto = new MockFelProvider({ certificar: "CERTIFICA", anular: "INCIERTO" });
+    const felInc = () => crearServicioFel({ proveedores: nombre => (nombre === incierto.nombre ? incierto : null) });
+    const f = await facturaEmitida("2026-12-16", true, felInc());
+    const alta = await contabilizar(f.facturaId);
+    const p1 = await solicitarAnulacionFactura(actor(), f.facturaId, "Anulación con respuesta incierta", felInc());
+    expect(p1, JSON.stringify(p1)).toMatchObject({ estado: "PENDIENTE_CONFIRMACION" });
+    const p2 = await solicitarAnulacionFactura(actor(), f.facturaId, "Anulación con respuesta incierta", felInc());
+    expect(p2).toMatchObject({ estado: "PENDIENTE_CONFIRMACION" });
+    expect(await completarAnulacionConfirmada(actor(), f.facturaId, "Anulación con respuesta incierta")).toMatchObject({ estado: "PENDIENTE_CONFIRMACION" });
+    expect(String((await q("SELECT estado_admin e FROM fact_facturas WHERE id=?", [f.facturaId]))[0].e)).toBe("Emitida");
+    expect(String((await q("SELECT estado e FROM fel_documentos WHERE factura_id=?", [f.facturaId]))[0].e)).toBe("CERTIFICADO");
+    expect(await conteo("cont_eventos", "tipo_evento='REVERSO' AND reverso_de_id=?", [(alta as { eventoId: number }).eventoId])).toBe(0);
+    // la anulación directa sigue prohibida mientras la certificación esté vigente
+    const directa = await anularFactura(actor(), f.facturaId, "Intento directo");
+    expect(directa.ok).toBe(false);
+    // la confirmación llega por la vía FEL (conciliación externa simulada): el documento figura ANULADO
+    await pool.query("UPDATE fel_documentos SET estado='ANULADO', anulado_en=NOW(), anulado_por=?, motivo_anulacion='Confirmada (simulada)' WHERE factura_id=?", [usuario, f.facturaId]);
+    const fin = await completarAnulacionConfirmada(actor(), f.facturaId, "Anulación con respuesta incierta");
+    expect(fin, JSON.stringify(fin)).toMatchObject({ estado: "COMPLETADA", contabilizacion: { estado: "REVERTIDA" } });
+    expect(await completarAnulacionConfirmada(actor(), f.facturaId, "Anulación con respuesta incierta")).toMatchObject({ estado: "COMPLETADA" });
+    expect(await conteo("cont_eventos", "tipo_evento='REVERSO' AND reverso_de_id=?", [(alta as { eventoId: number }).eventoId])).toBe(1);
+  });
+
+  it("12. concurrencia: emisión y contabilización manual a la vez (sin interbloqueo) dejan UN evento y UN asiento", async () => {
+    const f = await facturaBorrador("2026-12-17"); await certificar(f.facturaId);
+    const res = await Promise.all([
+      emitirFactura(actor(), f.facturaId, { numeroFactura: `F-${++n}` }),
+      contabilizar(f.facturaId).catch(e => e as Error),
+      contabilizar(f.facturaId).catch(e => e as Error),
+    ]);
+    expect((res[0] as { ok: boolean }).ok, JSON.stringify(res[0])).toBe(true);
+    expect(await conteo("cont_eventos", "factura_id=? AND tipo_evento='FACTURA_EMITIDA'", [f.facturaId])).toBe(1);
+    expect(await conteo("cont_asientos", "numero=?", [`FE-${f.facturaId}`])).toBe(1);
+    for (const x of res.slice(1)) expect(["CONTABILIZADA", "BLOQUEADA"].includes((x as { estado?: string }).estado ?? "") || x instanceof Error).toBe(true);
   });
 });

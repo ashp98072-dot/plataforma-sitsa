@@ -107,6 +107,8 @@ function mockConnQuery(o: Overrides = {}) {
     }
     // FACT-4: ¿el borrador ya guarda líneas? En estos casos es el modelo anterior (una línea implícita por viaje).
     if (sql.includes("SELECT modelo_lineas FROM fact_facturas")) return [[{ modelo_lineas: 0 }]];
+    // MIL-ACEL-07: estado fiscal (FEL) de la factura al anular; estas pruebas son de facturas sin certificación.
+    if (sql.includes("FROM fel_documentos")) return [[]];
     throw new Error(`Consulta inesperada: ${sql}`);
   });
 }

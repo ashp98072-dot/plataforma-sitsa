@@ -5,7 +5,9 @@ import { conConexionFiscal, conexionFiscalActual } from "./conexion-fiscal-conte
 import { bloquearEstadoReportesFiscalTx, leerEstadoReportesFiscalTx } from "./estado-reportes-fiscal";
 
 export type CabeceraFiscal = { tipo: "factura" | "reporte"; id: number };
-export type SolicitudTransaccionFiscal = SolicitudFiscalB1 & { viajes: readonly number[]; cabeceras: readonly CabeceraFiscal[]; permitirSinEntidad?: boolean };
+export type SolicitudTransaccionFiscal = SolicitudFiscalB1 & { viajes: readonly number[]; cabeceras: readonly CabeceraFiscal[]; permitirSinEntidad?: boolean;
+  /** Orden global de bloqueos: permite tomar ANTES de la autorización fiscal los bloqueos de empresa/entidad (contabilidad integrada, solo laboratorio). Corre con la conexión de la transacción, sin llamadas externas. */
+  antesDeAutorizar?: (conexion: PoolConnection) => Promise<void> };
 export type ViajeFiscalBloqueado = { id: number; clienteId: number; entidadId: number | null };
 export type ConexionFiscalRestringida = Pick<PoolConnection, "query" | "execute">;
 export type ContextoTransaccionFiscal = { conexion: ConexionFiscalRestringida; entidades: readonly number[]; viajes: readonly ViajeFiscalBloqueado[]; cabeceras: readonly CabeceraFiscal[] };
@@ -52,6 +54,7 @@ export async function conTransaccionFiscal<T>(
     try {
       await c.query("SET TRANSACTION ISOLATION LEVEL READ COMMITTED");
       await c.beginTransaction();
+      if (solicitud.antesDeAutorizar) await solicitud.antesDeAutorizar(c);
       const permiso = await autorizarFiscalB1Tx(c, solicitud);
       if (!permiso.permitido) throw new ErrorTransaccionFiscal("NO_AUTORIZADO", "Autorización fiscal no disponible.");
       const estadoReportes = await bloquearEstadoReportesFiscalTx(c, solicitud.empresaId);
