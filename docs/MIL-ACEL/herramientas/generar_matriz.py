@@ -574,6 +574,47 @@ CAMBIOS += [
   ("2026-12-15", "K01,K02,M01", "MIL-ACEL-09 §6: activos fijos básicos y presupuestos informativos en laboratorio; reglas de depreciación configurables NO aprobadas, sin asientos"),
 ]
 
+# ── MIL-ACEL-10 (2026-12-15): operaciones empresariales → Contabilidad (laboratorio, reglas SINTÉTICAS, sin aprobación de negocio) ──
+_OP = "src/lib/contabilidad/operaciones/catalogo.ts;src/lib/contabilidad/operaciones/operaciones.ts;src/lib/contabilidad/operaciones/http.ts;src/components/contabilidad/operaciones-pantalla.tsx;sql/lab-2026-12-operaciones-migrate.sql"
+_OPT = dict(api="contabilidad/operaciones/contabilizar", ui="contabilidad/operaciones", tablas="cont_op_habilitadas;cont_op_atribuciones", pruebas="operaciones.db.test.ts;contabilidad-laboratorio-navegador.mjs")
+_A10 = {
+ "C03": (3, "Recepción de BIEN aceptado contabilizada en laboratorio contra «recepciones por facturar» (un asiento por línea, idempotente, reversible, B1, período, centro); servicios y rechazos sin política. La recepción de compras sigue deshabilitada en producción (RECEPCION_HABILITADA=false) y Bodega no decidió", 5,
+         dict(arch=_OP + ";src/lib/contabilidad/operaciones/compras.ts", **_OPT)),
+ "C12": (3, "Adaptador de recepción y trazabilidad solicitud→autorizada→recepción→documento→obligación→Tesorería (solo lectura); el gasto se reconoce una vez. Falta que CxP (Codex) escriba CXP_OBLIGACION con el contrato MIL-ACEL-10-06 y la política de IVA/diferencias", 5,
+         dict(arch=_OP + ";src/lib/contabilidad/operaciones/compras.ts;docs/MIL-ACEL/MIL-ACEL-10-06-CONTRATO-COMPRAS-CXP-PARA-CODEX.md", **_OPT)),
+ "J02": (3, "Solicitud de fondos: solo la LIQUIDADA es hecho económico (Debe gasto / Haber obligaciones operativas, reglas SINTÉTICAS); solicitada/autorizada/rechazada no generan partida. Falta decidir cuenta por categoría y atribución de entidad cuando la solicitud no la trae", 4,
+         dict(arch=_OP, **_OPT)),
+ "J03": (3, "Viáticos y requerimientos de viáticos: solo LIQUIDADO es hecho económico; programado/autorizado son reserva y ENTREGADO es efectivo de Tesorería. Falta decidir anticipo vs gasto y entidad (tms_viaticos no la tiene)", 4,
+         dict(arch=_OP, **_OPT)),
+ "Q04": (3, "Recepción de canecas confirmada contabilizada con el costo de la capa (centavos exactos; sin costo o en USD se rechaza); movimientos son administrativos y la venta queda BLOQUEADA hasta decidir FEL/costeo. Falta método de costeo y facturación", 6,
+         dict(arch=_OP, **_OPT)),
+ "K01": (3, "Registro, traslados, mejoras y bajas con historial inmutable más conciliación registro↔Mayor (costo y depreciación acumulada por entidad) en laboratorio; las altas las contabiliza CxP/Tesorería, no este módulo", 6,
+         dict(arch="src/lib/contabilidad/activos-presupuestos/activos.ts;src/lib/contabilidad/activos-presupuestos/contabilidad-activos.ts;src/components/contabilidad/operaciones-pantalla.tsx", pruebas="operaciones.db.test.ts;contabilidad-laboratorio-navegador.mjs")),
+ "K02": (3, "Depreciación mensual contabilizada con reglas SINTÉTICAS aprobadas solo para laboratorio (B1 de aprobación): delta exacto por período, idempotente, revisión tras reverso, período cerrado rechazado, centro de costo; baja con tres variantes (con/sin depreciación) y conciliación con el Mayor en cero. Método definitivo, mes de baja, venta y revaluación pendientes de decisión", 5,
+         dict(arch="src/lib/contabilidad/activos-presupuestos/activos.ts;src/lib/contabilidad/activos-presupuestos/contabilidad-activos.ts;src/lib/contabilidad/operaciones/catalogo.ts;sql/lab-2026-12-operaciones-migrate.sql", api="contabilidad/operaciones/activos/depreciar", ui="contabilidad/operaciones", tablas="cont_af_reglas;cont_op_atribuciones", pruebas="operaciones.db.test.ts;contabilidad-laboratorio-navegador.mjs")),
+ "M01": (3, "Presupuesto con comparativo por cuenta, período, centro de costo y entidad fiscal (solo entidades con B1), variación absoluta y porcentual exacta, CSV; informativo: superar el presupuesto NO bloquea operaciones. Falta decisión de uso y método presupuestario", 5,
+         dict(arch="src/lib/contabilidad/activos-presupuestos/presupuestos.ts;src/lib/contabilidad/activos-presupuestos/http.ts;src/components/contabilidad/activos-presupuestos-pantalla.tsx", api="contabilidad/activos-presupuestos/presupuestos/:id/variaciones", pruebas="operaciones.db.test.ts;contabilidad-laboratorio-navegador.mjs")),
+ "B04": (3, "Motor con adaptadores de operaciones (fondos, viáticos, canecas, compras recibidas, depreciación y bajas) probados: idempotencia, un asiento por hecho, reversos, B1, aislamiento por entidad/empresa, período abierto, centros, importe/moneda, trazabilidad y rollback integral; reglas SINTÉTICAS sin aprobación de Contabilidad", 4,
+         dict(arch=_OP + ";src/lib/contabilidad/motor.ts", **_OPT)),
+ "Q03": (8, "Clasificado: vale/consumo son administrativos y la factura del proveedor es obligación de CxP; sin adaptador hasta decidir consumo vs factura y redondeo 6→2 decimales (REDONDEO_NO_DEFINIDO)", 4,
+         dict(arch="src/lib/contabilidad/operaciones/catalogo.ts")),
+ "J06": (8, "Clasificado: el gasto operativo TMS no tiene estado de liquidación y se mantiene administrativo; sin adaptador hasta decidir qué gastos generan partida", 4,
+         dict(arch="src/lib/contabilidad/operaciones/catalogo.ts")),
+}
+_PREV10 = {f["id"]: dict(f) for f in FILAS}
+for _f in FILAS:
+    if _f["id"] in _A10:
+        c, pend, esf, extra = _A10[_f["id"]]
+        _f["clase"], _f["pend"], _f["esf"] = c, pend, esf
+        _f.update(extra)
+CAMBIOS += [
+  ("2026-12-15", "C03,C12", "MIL-ACEL-10 §1: recepción de bienes contabilizada y trazabilidad de compras; obligación CxP queda a Codex (contrato 10-06)"),
+  ("2026-12-15", "J02,J03,Q04,B04", "MIL-ACEL-10 §2–§3: adaptadores de fondos, viáticos y canecas con reglas SINTÉTICAS; motor acreditado (idempotencia, reversos, B1, entidad, período, centros, rollback)"),
+  ("2026-12-15", "Q03,J06", "MIL-ACEL-10 §2: clasificados como administrativos/obligación CxP; sin adaptador hasta decisión de negocio"),
+  ("2026-12-15", "K01,K02", "MIL-ACEL-10 §4: depreciación y baja contabilizadas con reglas aprobadas solo para laboratorio; conciliación con el Mayor"),
+  ("2026-12-15", "M01", "MIL-ACEL-10 §5: comparativos por cuenta/período/centro/entidad con variaciones exactas; presupuesto informativo"),
+]
+
 
 def _verificar_rutas():
     faltan = []
@@ -655,6 +696,26 @@ def main():
         "aprobacion_empresarial": {"filas": 0, "porcentaje": 0.0, "criterio": "requiere aprobación registrada de Contabilidad/Gerencia; ninguna fila la tiene"},
         "preparacion_productiva": {"filas": 0, "porcentaje": 0.0, "criterio": "A+B1 NO APROBADO; requiere aprobación, homologación, migración ensayada y autorización de despliegue"},
         "advertencia": "Los porcentajes de implementación/verificación miden código de laboratorio con datos sintéticos; NO son un porcentaje de preparación para producción.",
+    }
+
+    # ── MIL-ACEL-10 §8: mismas dimensiones + listas explícitas ──
+    def _ids(pred): return sorted(f["id"] for f in util if pred(f))
+    _subieron = sorted(i for i in _A10 if _PREV10[i]["clase"] != next(f for f in FILAS if f["id"] == i)["clase"])
+    resumen["mil_acel_10_dimensiones"] = {
+        "universo": f"{n} filas (se excluye clase 9)",
+        "implementacion_en_laboratorio_o_produccion": {"filas": d_impl, "porcentaje": round(100 * d_impl / n, 1)},
+        "implementacion_completa": {"filas": d_impl_c, "porcentaje": round(100 * d_impl_c / n, 1), "nota": "clase 1 o 4; no sube por laboratorio con reglas sintéticas"},
+        "verificacion_tecnica": {"filas": d_ver, "porcentaje": round(100 * d_ver / n, 1)},
+        "integracion": {"filas": d_integ, "porcentaje": round(100 * d_integ / n, 1)},
+        "homologacion_contra_milenium": {"filas": 0, "porcentaje": 0.0}, "aprobacion_empresarial": {"filas": 0, "porcentaje": 0.0}, "preparacion_productiva": {"filas": 0, "porcentaje": 0.0},
+        "filas_que_cambian_de_clase_en_mil_acel_10": _subieron,
+        "requisitos_totalmente_terminados": _ids(lambda f: f["clase"] == 1),
+        "implementados_parcialmente_o_en_laboratorio": _ids(lambda f: f["clase"] in (2, 3)),
+        "integrados": _ids(lambda f: f["clase"] == 1),
+        "dependen_de_decision_de_negocio": _ids(lambda f: f["clase"] == 8),
+        "bloqueados_por_terceros_o_externos": _ids(lambda f: f["clase"] == 4),
+        "pendientes_de_homologacion": _ids(lambda f: f["clase"] in (1, 2, 3, 4)),
+        "advertencia": "Un componente solo de diseño o documentación NO sube de clase. A+B1 sigue NO APROBADO.",
     }
     with open(os.path.join(SALIDA, "resumen-matriz.json"), "w", encoding="utf-8") as fh:
         json.dump(resumen, fh, ensure_ascii=False, indent=2)
