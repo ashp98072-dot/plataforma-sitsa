@@ -60,7 +60,7 @@ try {
     INSERT INTO cont_control_libro (empresa_id,entidad_id,estado,activado_en) VALUES (1,5,'ACTIVO',NOW());
     CREATE TABLE cont_cuentas_bancarias (id INT AUTO_INCREMENT PRIMARY KEY, empresa_id INT NOT NULL, entidad_id INT NOT NULL, cuenta_id INT NOT NULL, banco VARCHAR(120) NOT NULL, alias VARCHAR(120) NOT NULL, referencia VARCHAR(60) NULL DEFAULT NULL, moneda CHAR(3) NOT NULL DEFAULT 'GTQ', activa TINYINT(1) NOT NULL DEFAULT 1, creado_en DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP, UNIQUE KEY uq_cont_cuenta_bancaria (empresa_id, entidad_id, cuenta_id), UNIQUE KEY uq_cont_cb_ambito (empresa_id, entidad_id, id), CONSTRAINT fk_cont_cb_entidad FOREIGN KEY (empresa_id, entidad_id) REFERENCES cont_entidades(empresa_id, id) ON DELETE RESTRICT, CONSTRAINT fk_cont_cb_cuenta FOREIGN KEY (empresa_id, entidad_id, cuenta_id) REFERENCES cont_cuentas(empresa_id, entidad_id, id) ON DELETE RESTRICT) ENGINE=InnoDB;`);
   await c.query("CREATE TABLE centros_costo (id INT AUTO_INCREMENT PRIMARY KEY, empresa_id INT NOT NULL, codigo VARCHAR(30) NOT NULL, nombre VARCHAR(150) NOT NULL, activo TINYINT(1) NOT NULL DEFAULT 1) ENGINE=InnoDB");
-  for (const f of ['migrate-2026-12-fiscal-fuente-preparada.sql', 'migrate-2026-12-fiscal-version-asignacion.sql', 'migrate-2026-12-fiscal-permisos-b1.sql', 'lab-2026-12-motor-contable-migrate.sql', 'lab-2026-12-roles-unificados-migrate.sql', 'lab-2026-12-estados-cierre-migrate.sql', 'lab-2026-12-cierre-guarda-migrate.sql', 'lab-2026-12-motor-marca-laboratorio.sql', 'lab-2026-12-centros-costo-migrate.sql', 'lab-2026-12-monedas-migrate.sql', 'lab-2026-12-migracion-migrate.sql']) await c.query(sqlf(f));
+  for (const f of ['migrate-2026-12-fiscal-fuente-preparada.sql', 'migrate-2026-12-fiscal-version-asignacion.sql', 'migrate-2026-12-fiscal-permisos-b1.sql', 'lab-2026-12-motor-contable-migrate.sql', 'lab-2026-12-roles-unificados-migrate.sql', 'lab-2026-12-estados-cierre-migrate.sql', 'lab-2026-12-cierre-guarda-migrate.sql', 'lab-2026-12-motor-marca-laboratorio.sql', 'lab-2026-12-centros-costo-migrate.sql', 'lab-2026-12-monedas-migrate.sql', 'lab-2026-12-migracion-migrate.sql', 'lab-2026-12-activos-presupuestos-migrate.sql']) await c.query(sqlf(f));
   await c.query('INSERT INTO cont_fiscal_asignaciones (empresa_id,entidad_id,usuario_id,vigente,actualizado_por,puede_consultar,puede_gestionar,puede_aprobar) VALUES (1,5,93,1,99,1,1,1),(1,5,94,1,99,1,0,0),(1,5,96,1,99,1,1,0)');
   const id = async cod => (await c.query('SELECT id FROM cont_cuentas WHERE empresa_id=1 AND entidad_id=5 AND codigo=?', [cod]))[0][0].id;
   for (const [cod, g] of [['4101', 'INGRESO'], ['5101', 'GASTO'], ['1201', 'ACTIVO'], ['1101', 'ACTIVO'], ['4201', 'INGRESO'], ['5201', 'GASTO']]) await c.query('INSERT INTO cont_estado_clasificacion (empresa_id,entidad_id,cuenta_id,grupo,seccion) VALUES (1,5,?,?,?)', [await id(cod), g, 'Operación']);
@@ -99,9 +99,9 @@ try {
 
   // 0) Calentamiento: el servidor de desarrollo compila cada ruta en su primer uso. Peticiones sin efecto (cuerpos inválidos → 4xx).
   for (const u of ['centros-costo/centros?entidad=5', 'centros-costo/distribuciones?entidad=5', 'centros-costo/lineas?entidad=5&desde=2026-01-01&hasta=2026-01-02', 'centros-costo/reporte?entidad=5&desde=2026-01-01&hasta=2026-01-02',
-    'monedas/catalogo?entidad=5', 'monedas/tasas?entidad=5', 'monedas/conversiones?entidad=5', 'monedas/diferencia-cambio?entidad=5', 'monedas/historial?entidad=5', 'monedas/reporte?entidad=5&desde=2026-01-01&hasta=2026-01-02', 'monedas/consulta?entidad=5&origen=USD&destino=GTQ&fecha=2026-01-01', 'bancos', ...['ventas', 'compras', 'iva', 'retenciones', 'conciliacion'].map(r => `reportes-fiscales/${r}?entidad=5&desde=2026-01-01&hasta=2026-01-02`), 'reportes-fiscales/ventas?entidad=5&desde=2026-01-01&hasta=2026-01-02&formato=csv', 'migracion/formatos', 'migracion/lotes?entidad=5', 'migracion/lotes/999999?entidad=5', 'migracion/lotes/999999/rechazos?entidad=5&formato=csv', 'migracion/lotes/999999/conciliacion?entidad=5']) await context.request.get(`${API}/${u}`, { timeout: T });
-  for (const u of ['centros-costo/centros?entidad=5', 'centros-costo/distribuciones?entidad=5', 'monedas/catalogo?entidad=5', 'monedas/tasas?entidad=5', 'monedas/conversiones?entidad=5', 'migracion/inventario?entidad=5', 'migracion/previsualizar?entidad=5', 'migracion/lotes/999999/importar?entidad=5', 'migracion/lotes/999999/revertir?entidad=5']) await context.request.post(`${API}/${u}`, { data: {}, timeout: T });
-  for (const [u, d] of [['centros-costo/lineas/1?entidad=5', {}], ['centros-costo/centros/1?entidad=5', {}], ['centros-costo/distribuciones/1/activa?entidad=5', {}], ['monedas/configuracion?entidad=5', {}], ['monedas/diferencia-cambio?entidad=5', {}]]) await context.request.put(`${API}/${u}`, { data: d, timeout: T });
+    'monedas/catalogo?entidad=5', 'monedas/tasas?entidad=5', 'monedas/conversiones?entidad=5', 'monedas/diferencia-cambio?entidad=5', 'monedas/historial?entidad=5', 'monedas/reporte?entidad=5&desde=2026-01-01&hasta=2026-01-02', 'monedas/consulta?entidad=5&origen=USD&destino=GTQ&fecha=2026-01-01', 'bancos', ...['ventas', 'compras', 'iva', 'retenciones', 'conciliacion'].map(r => `reportes-fiscales/${r}?entidad=5&desde=2026-01-01&hasta=2026-01-02`), 'reportes-fiscales/ventas?entidad=5&desde=2026-01-01&hasta=2026-01-02&formato=csv', 'migracion/formatos', 'migracion/lotes?entidad=5', 'migracion/lotes/999999?entidad=5', 'migracion/lotes/999999/rechazos?entidad=5&formato=csv', 'migracion/lotes/999999/conciliacion?entidad=5', 'activos-presupuestos/activos?entidad=5', 'activos-presupuestos/activos/reglas?entidad=5', 'activos-presupuestos/activos/depreciacion?entidad=5&hasta=2026-01-01', 'activos-presupuestos/activos/depreciacion?entidad=5&hasta=2026-01-01&formato=csv', 'activos-presupuestos/presupuestos?entidad=5', 'activos-presupuestos/presupuestos/999999/lineas?entidad=5', 'activos-presupuestos/presupuestos/999999/ejecucion?entidad=5&mes=1']) await context.request.get(`${API}/${u}`, { timeout: T });
+  for (const u of ['centros-costo/centros?entidad=5', 'centros-costo/distribuciones?entidad=5', 'monedas/catalogo?entidad=5', 'monedas/tasas?entidad=5', 'monedas/conversiones?entidad=5', 'migracion/inventario?entidad=5', 'migracion/previsualizar?entidad=5', 'migracion/lotes/999999/importar?entidad=5', 'migracion/lotes/999999/revertir?entidad=5', 'activos-presupuestos/activos?entidad=5', 'activos-presupuestos/activos/999999/traslado?entidad=5', 'activos-presupuestos/activos/999999/mejora?entidad=5', 'activos-presupuestos/activos/999999/baja?entidad=5', 'activos-presupuestos/presupuestos?entidad=5']) await context.request.post(`${API}/${u}`, { data: {}, timeout: T });
+  for (const [u, d] of [['centros-costo/lineas/1?entidad=5', {}], ['centros-costo/centros/1?entidad=5', {}], ['centros-costo/distribuciones/1/activa?entidad=5', {}], ['monedas/configuracion?entidad=5', {}], ['monedas/diferencia-cambio?entidad=5', {}], ['activos-presupuestos/activos/reglas?entidad=5', {}], ['activos-presupuestos/presupuestos/999999/lineas?entidad=5', {}], ['activos-presupuestos/presupuestos/999999/estado?entidad=5', {}]]) await context.request.put(`${API}/${u}`, { data: d, timeout: T });
   await page.goto(`${BASE}/e/qa/contabilidad`, { waitUntil: 'domcontentloaded', timeout: T });
   await page.goto(`${BASE}/e/qa/contabilidad/centros-costo`, { waitUntil: 'domcontentloaded', timeout: T });
   await page.getByLabel('Entidad fiscal').waitFor({ timeout: 60000 });
@@ -110,6 +110,8 @@ try {
   await page.goto(`${BASE}/e/qa/contabilidad/reportes-fiscales`, { waitUntil: 'domcontentloaded', timeout: T });
   await page.getByLabel('Entidad fiscal').waitFor({ timeout: 60000 });
   await page.goto(`${BASE}/e/qa/contabilidad/migracion`, { waitUntil: 'domcontentloaded', timeout: T });
+  await page.getByLabel('Entidad fiscal').waitFor({ timeout: 60000 });
+  await page.goto(`${BASE}/e/qa/contabilidad/activos-presupuestos`, { waitUntil: 'domcontentloaded', timeout: T });
   await page.getByLabel('Entidad fiscal').waitFor({ timeout: 60000 });
   check('calentamiento sin efectos', (await n1('SELECT (SELECT COUNT(*) FROM cont_centros_costo)+(SELECT COUNT(*) FROM cont_monedas)+(SELECT COUNT(*) FROM cont_tipos_cambio)+(SELECT COUNT(*) FROM cont_moneda_historial) n')) === 0);
 
@@ -317,6 +319,54 @@ try {
   check('historial de lotes y reapertura de un lote', true);
   await foto('18-migracion-historial');
   check('sin autorización fiscal B1: 403 en historial y previsualización; entidad ajena inalcanzable', (await ctx95.request.get(`${API}/migracion/lotes?entidad=5`)).status() === 403 && (await ctx95.request.post(`${API}/migracion/previsualizar?entidad=5`, { data: { formato: 'SINT-CUENTAS-1', texto: 'COD,N,T\n1,a,Activo', mapeo: { codigo: 'COD', nombre: 'N', tipo: 'T' } } })).status() === 403 && [403, 404].includes((await context.request.get(`${API}/migracion/lotes?entidad=7`)).status()) && (await ctx94.request.post(`${API}/migracion/inventario?entidad=5`, { data: { texto: 'a\n1' } })).status() === 403);
+
+  // ───────────── Activos fijos y presupuestos ─────────────
+  await page.goto(`${BASE}/e/qa/contabilidad`, { waitUntil: 'domcontentloaded', timeout: T });
+  await page.getByRole('link', { name: /Activos fijos y presupuestos/ }).click();
+  await page.getByRole('heading', { name: 'Activos fijos y presupuestos' }).waitFor({ timeout: 60000 });
+  await page.getByText('Sin activos registrados.').waitFor({ timeout: W });
+  check('advertencia: reglas no aprobadas, sin asientos, presupuesto informativo', (await page.getByText(/NO están aprobadas/).count()) === 1);
+  const asientosAntes = await n1('SELECT COUNT(*) n FROM cont_asientos');
+  await page.getByLabel('Código del activo', { exact: true }).fill('af-1'); await page.getByLabel('Descripción', { exact: true }).fill('Vehículo sintético'); await page.getByLabel('Categoría', { exact: true }).fill('Vehículos');
+  await page.getByLabel('Ubicación', { exact: true }).fill('Bodega 1'); await page.getByLabel('Costo', { exact: true }).fill('12000.00'); await page.getByLabel('Fecha de adquisición', { exact: true }).fill('2026-01-15');
+  await page.getByRole('button', { name: 'Registrar activo' }).click(); await estado(/Activo AF-1 registrado/);
+  await page.getByRole('cell', { name: 'AF-1', exact: true }).waitFor({ timeout: W });
+  await page.getByLabel('Activo del movimiento', { exact: true }).selectOption({ label: 'AF-1' }); await page.getByLabel('Nueva ubicación', { exact: true }).fill('Bodega 2');
+  await page.getByRole('button', { name: 'Trasladar' }).click(); await estado(/Traslado registrado/);
+  await page.getByRole('cell', { name: 'Bodega 2', exact: true }).waitFor({ timeout: W });
+  await page.getByLabel('Monto de la mejora', { exact: true }).fill('0.10'); await page.getByLabel('Motivo o descripción', { exact: true }).fill('Llantas');
+  await page.getByRole('button', { name: 'Registrar mejora' }).click(); await estado(/Mejora registrada/);
+  await page.getByRole('cell', { name: '12000.10', exact: true }).waitFor({ timeout: W });
+  check('activo: alta, traslado y mejora con historial inmutable', (await n1("SELECT COUNT(*) n FROM cont_af_movimientos")) === 3);
+  await foto('19-activos');
+  await page.getByRole('tab', { name: 'Depreciación' }).click();
+  await page.getByLabel('Categoría', { exact: true }).fill('Vehículos'); await page.getByLabel('Vida útil en meses', { exact: true }).fill('60');
+  await page.getByRole('button', { name: 'Guardar regla' }).click(); await estado(/no aprobada/);
+  await page.getByLabel('Fecha de corte', { exact: true }).fill('2026-12-31'); await page.getByRole('button', { name: 'Calcular depreciación' }).click();
+  await page.getByRole('cell', { name: '2400.02', exact: true }).first().waitFor({ timeout: W });
+  check('depreciación de laboratorio exacta (⌊12000.10×12÷60⌋ = 2400.02), sin asientos ni cambio de costo', (await n1('SELECT COUNT(*) n FROM cont_asientos')) === asientosAntes && (await n1("SELECT CAST(costo*100 AS UNSIGNED) n FROM cont_af_activos WHERE codigo='AF-1'")) === 1200010 && (await n1('SELECT COUNT(*) n FROM cont_af_reglas WHERE aprobada=0')) === 1);
+  const csvD = await context.request.get(`${BASE}${await page.getByRole('link', { name: 'Exportar CSV' }).getAttribute('href')}`);
+  check('exportación CSV de depreciación con aviso de laboratorio', csvD.status() === 200 && /NO aprobadas/.test(await csvD.text()));
+  await foto('20-depreciacion');
+  await page.getByRole('tab', { name: 'Presupuestos' }).click();
+  await page.getByLabel('Código del presupuesto', { exact: true }).fill('p-26'); await page.getByLabel('Nombre del presupuesto', { exact: true }).fill('Presupuesto sintético'); await page.getByLabel('Ejercicio', { exact: true }).fill('2026');
+  await page.getByRole('button', { name: 'Crear presupuesto' }).click(); await estado(/creado en borrador/);
+  const gasto = await n1("SELECT id n FROM cont_cuentas WHERE empresa_id=1 AND entidad_id=5 AND codigo='5101'");
+  await page.getByLabel('Presupuesto de las líneas', { exact: true }).selectOption({ label: 'P-26' }); await page.getByLabel('Id de cuenta (ingreso/gasto)', { exact: true }).fill(String(gasto));
+  await page.getByLabel('Mes', { exact: true }).fill('1'); await page.getByLabel('Monto presupuestado', { exact: true }).fill('100.10');
+  await page.getByRole('button', { name: 'Reemplazar líneas' }).click(); await estado(/total 100\.10/);
+  await page.getByRole('button', { name: 'Dejar vigente P-26' }).click(); await estado(/VIGENTE/);
+  check('presupuesto: líneas validadas y estado vigente persistido', (await n1("SELECT COUNT(*) n FROM cont_pres_presupuestos WHERE estado='VIGENTE'")) === 1 && (await n1('SELECT COUNT(*) n FROM cont_pres_lineas')) === 1);
+  await page.getByLabel('Id de cuenta (ingreso/gasto)', { exact: true }).fill('1').catch(() => {});
+  await foto('21-presupuestos');
+  await page.getByRole('tab', { name: 'Ejecución' }).click();
+  await page.getByLabel('Presupuesto a comparar', { exact: true }).selectOption({ label: 'P-26' }); await page.getByRole('button', { name: 'Comparar' }).click();
+  await page.getByRole('status').filter({ hasText: /no bloquea operaciones/ }).waitFor({ timeout: W });
+  check('comparativo informativo con totales presupuestados exactos', (await page.getByRole('cell', { name: '100.10', exact: true }).count()) >= 1);
+  const csvEj = await context.request.get(`${BASE}${await page.getByRole('link', { name: 'Exportar CSV' }).getAttribute('href')}`);
+  check('exportación CSV de ejecución presupuestaria', csvEj.status() === 200 && /TOTAL/.test(await csvEj.text()));
+  await foto('22-ejecucion');
+  check('sin autorización fiscal B1: 403 en activos y presupuestos', (await ctx95.request.get(`${API}/activos-presupuestos/activos?entidad=5`)).status() === 403 && (await ctx95.request.get(`${API}/activos-presupuestos/presupuestos?entidad=5`)).status() === 403 && (await ctx94.request.post(`${API}/activos-presupuestos/activos?entidad=5`, { data: {} })).status() === 403);
 
   // @@EXTENSIONES@@
   result.ok = true;
