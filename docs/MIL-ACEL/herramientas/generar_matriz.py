@@ -528,6 +528,52 @@ CAMBIOS += [
   ("2026-12-14", "B18", "MIL-ACEL-08 §1: B1 toma bloqueos en orden fijo (corrige el deadlock real que producía el 403 intermitente en J/L)"),
 ]
 
+# ── MIL-ACEL-09 (2026-12-15): interfaces y consolidación funcional (todo en laboratorio, datos sintéticos) ──
+_A9 = {
+ "A03": (3, "Catálogo de monedas con API (/monedas) y pantalla propia, historial insert-only; 12 pruebas MariaDB + recorrido de navegador. Falta decidir moneda funcional por entidad y migrar datos reales", 1,
+         dict(api="contabilidad/monedas/catalogo", ui="contabilidad/monedas", arch="src/lib/contabilidad/monedas/monedas.ts;src/lib/contabilidad/monedas/http.ts;src/components/contabilidad/monedas-pantalla.tsx;docs/MIL-ACEL/MIL-ACEL-09-02-CONTRATOS-MULTIMONEDA-DEFINITIVOS.md")),
+ "A04": (3, "Tipos de cambio por fecha con fuente, API y pantalla; historial y autorizaciones; sin tasas inventadas. Falta fuente oficial y cadencia (decisión de Contabilidad)", 2,
+         dict(api="contabilidad/monedas/tasas", ui="contabilidad/monedas", arch="src/lib/contabilidad/monedas/http.ts;src/components/contabilidad/monedas-pantalla.tsx")),
+ "B19": (3, "Conversión trazable, diferencia cambiaria y reporte monetario con API/pantalla/CSV; contratos definitivos publicados para los escritores de Codex; NO convierte obligaciones. Falta integrar escritores CxC/CxP (Codex) y política", 4,
+         dict(api="contabilidad/monedas/conversiones", ui="contabilidad/monedas", arch="docs/MIL-ACEL/MIL-ACEL-09-02-CONTRATOS-MULTIMONEDA-DEFINITIVOS.md;src/lib/contabilidad/composicion/contrato.ts")),
+ "A06": (3, "Centros de costo con API, pantalla (catálogo, distribuciones, asignación por línea, reporte), CSV e impresión; 11 pruebas MariaDB + recorrido de navegador. Sin tocar RRHH. Falta política de distribución/reasignación", 2,
+         dict(api="contabilidad/centros-costo/centros", ui="contabilidad/centros-costo", arch="src/lib/contabilidad/centros-costo/http.ts;src/components/contabilidad/centros-costo-pantalla.tsx")),
+ "N06": (3, "Reporte por centro con API, pantalla, CSV e impresión, conciliado con el Estado de Resultados (laboratorio). Falta política y validación de Contabilidad", 2,
+         dict(api="contabilidad/centros-costo/reporte", ui="contabilidad/centros-costo", arch="src/lib/contabilidad/centros-costo/http.ts")),
+ "N04": (3, "Reporte monetario por moneda (API/pantalla/CSV) en laboratorio; falta comparativo por período y formato aprobado", 3,
+         dict(api="contabilidad/monedas/reporte", ui="contabilidad/monedas", arch="src/lib/contabilidad/monedas/monedas.ts;src/lib/contabilidad/monedas/http.ts")),
+ "O01": (3, "Libro de ventas por entidad con pantalla, CSV e impresión (B1); formato interno, NO ASISTE LIBROS ni homologado", 4,
+         dict(ui="contabilidad/reportes-fiscales", arch="src/lib/contabilidad/libros-fiscales.ts;src/lib/contabilidad/reportes-fiscales.ts;src/components/contabilidad/reportes-fiscales-pantalla.tsx")),
+ "O02": (3, "Libro de compras por entidad con pantalla, CSV e impresión (B1); formato interno, NO ASISTE LIBROS ni homologado", 4,
+         dict(ui="contabilidad/reportes-fiscales", arch="src/lib/contabilidad/libros-fiscales.ts;src/lib/contabilidad/reportes-fiscales.ts;src/components/contabilidad/reportes-fiscales-pantalla.tsx")),
+ "O04": (3, "Resumen de IVA (débito − crédito − retenciones) y conciliación documento↔partida con pantalla; falta tratamiento de gastos no deducibles y validación de Contabilidad", 4,
+         dict(ui="contabilidad/reportes-fiscales", arch="src/lib/contabilidad/reportes-fiscales.ts;src/components/contabilidad/reportes-fiscales-pantalla.tsx")),
+ "S02": (3, "Recorrido completo de migración sintética en pantalla (archivo → inventario → mapeo → validación → vista previa → autorización B1 → importación → conciliación → reversión), totales de control, historial y exportación de rechazos; 10 pruebas MariaDB. NO conoce formatos reales de Milenium; ejecución real pendiente", 4,
+         dict(ui="contabilidad/migracion", arch="src/lib/contabilidad/migracion/http.ts;src/components/contabilidad/migracion-pantalla.tsx;src/lib/contabilidad/migracion/importador.ts")),
+ "K01": (3, "Registro, ubicación, traslados, mejoras y bajas con historial inmutable (laboratorio, datos sintéticos, B1); sin contabilización. Falta decidir si se usa y cargar datos reales", 8,
+         dict(api="contabilidad/activos-presupuestos/activos", ui="contabilidad/activos-presupuestos", arch="src/lib/contabilidad/activos-presupuestos/activos.ts;src/lib/contabilidad/activos-presupuestos/http.ts;src/components/contabilidad/activos-presupuestos-pantalla.tsx;sql/lab-2026-12-activos-presupuestos-migrate.sql", tablas="cont_af_activos;cont_af_movimientos", pruebas="activos-presupuestos.db.test.ts")),
+ "K02": (3, "Depreciación en línea recta como regla CONFIGURABLE y NO APROBADA (centavos exactos, sin asientos, sin tocar el costo); mejoras, traslados y bajas registrados. Método definitivo, revaluación, venta y asiento mensual pendientes de decisión contable", 8,
+         dict(api="contabilidad/activos-presupuestos/activos/depreciacion", ui="contabilidad/activos-presupuestos", arch="src/lib/contabilidad/activos-presupuestos/activos.ts", tablas="cont_af_reglas", pruebas="activos-presupuestos.db.test.ts")),
+ "M01": (3, "Presupuesto por cuenta de ingreso/gasto y mes, estados BORRADOR/VIGENTE/CERRADO y comparativo informativo contra partidas registradas (laboratorio; no bloquea operaciones). Falta decisión de uso y método presupuestario", 7,
+         dict(api="contabilidad/activos-presupuestos/presupuestos", ui="contabilidad/activos-presupuestos", arch="src/lib/contabilidad/activos-presupuestos/presupuestos.ts;src/lib/contabilidad/activos-presupuestos/http.ts", tablas="cont_pres_presupuestos;cont_pres_lineas", pruebas="activos-presupuestos.db.test.ts")),
+ "B18": (1, "B1 con orden de bloqueos global (entidad → usuarios → …) verificado: 0/96 conflictos del mismo usuario frente a 72/96 antes; contrato de composición con CxC/CxP publicado", 0,
+         dict(arch="src/lib/contabilidad/autorizacion-fiscal-b1.ts;src/lib/contabilidad/composicion/contrato.ts;docs/MIL-ACEL/MIL-ACEL-09-05-COMPOSICION-CXC-CXP.md", pruebas="composicion.db.test.ts;autorizacion-fiscal-b1-conflicto.db.test.ts")),
+}
+_PREV9 = {f["id"]: f for f in FILAS}
+for _f in FILAS:
+    if _f["id"] in _A9:
+        c, pend, esf, extra = _A9[_f["id"]]
+        _f["clase"], _f["pend"], _f["esf"] = c, pend, esf
+        _f.update(extra)
+CAMBIOS += [
+  ("2026-12-15", "A06,N06", "MIL-ACEL-09 §1: API, pantalla, asignación por línea, CSV/impresión y recorrido de navegador de centros de costo"),
+  ("2026-12-15", "A03,A04,B19,N04", "MIL-ACEL-09 §2: API y pantalla de multimoneda, historial insert-only, reporte monetario y contratos definitivos para Codex"),
+  ("2026-12-15", "O01,O02,O04", "MIL-ACEL-09 §3: pantallas de libros de ventas/compras, IVA, retenciones y conciliación; NO ASISTE LIBROS"),
+  ("2026-12-15", "S02", "MIL-ACEL-09 §4: recorrido completo de migración sintética con B1 de aprobación, totales de control, historial y reversión"),
+  ("2026-12-15", "B18", "MIL-ACEL-09 §5: B1 toma primero la entidad (alineado con escritores y bloquearAmbito); composición con CxC/CxP probada"),
+  ("2026-12-15", "K01,K02,M01", "MIL-ACEL-09 §6: activos fijos básicos y presupuestos informativos en laboratorio; reglas de depreciación configurables NO aprobadas, sin asientos"),
+]
+
 
 def _verificar_rutas():
     faltan = []
@@ -592,6 +638,23 @@ def main():
         "clases_por_prioridad": {p: dict(c) for p, c in pend_clase_prio.items()},
         "p0_total": sum(1 for f in FILAS if f["prio"] == "P0"),
         "p0_clase1": sum(1 for f in FILAS if f["prio"] == "P0" and f["clase"] == 1),
+    }
+
+    # ── MIL-ACEL-09 §7: dimensiones separadas (criterios mecánicos y explícitos; NO es un porcentaje de preparación productiva) ──
+    util = [f for f in FILAS if f["clase"] != 9]
+    n = len(util)
+    d_impl = sum(1 for f in util if f["clase"] in (1, 2, 3, 4)); d_impl_c = sum(1 for f in util if f["clase"] in (1, 4))
+    d_ver = sum(1 for f in util if f["clase"] in (1, 2, 3, 4)); d_integ = sum(1 for f in util if f["clase"] == 1)
+    resumen["mil_acel_09_dimensiones"] = {
+        "universo": f"{n} filas (se excluye clase 9, no aplicable)",
+        "implementacion_en_laboratorio_o_produccion": {"filas": d_impl, "porcentaje": round(100 * d_impl / n, 1), "criterio": "clase 1–4: existe código (completo o parcial) con evidencia citada"},
+        "implementacion_completa": {"filas": d_impl_c, "porcentaje": round(100 * d_impl_c / n, 1), "criterio": "clase 1 o 4"},
+        "verificacion_tecnica": {"filas": d_ver, "porcentaje": round(100 * d_ver / n, 1), "criterio": "clase 1–4: código con pruebas citadas (MariaDB/CI/navegador) — no equivale a prueba funcional con Contabilidad"},
+        "integracion": {"filas": d_integ, "porcentaje": round(100 * d_integ / n, 1), "criterio": "solo clase 1 (integrada con el resto del sistema y verificada)"},
+        "homologacion_contra_milenium": {"filas": 0, "porcentaje": 0.0, "criterio": "requiere comparación firmada contra Milenium; ninguna fila la tiene"},
+        "aprobacion_empresarial": {"filas": 0, "porcentaje": 0.0, "criterio": "requiere aprobación registrada de Contabilidad/Gerencia; ninguna fila la tiene"},
+        "preparacion_productiva": {"filas": 0, "porcentaje": 0.0, "criterio": "A+B1 NO APROBADO; requiere aprobación, homologación, migración ensayada y autorización de despliegue"},
+        "advertencia": "Los porcentajes de implementación/verificación miden código de laboratorio con datos sintéticos; NO son un porcentaje de preparación para producción.",
     }
     with open(os.path.join(SALIDA, "resumen-matriz.json"), "w", encoding="utf-8") as fh:
         json.dump(resumen, fh, ensure_ascii=False, indent=2)
