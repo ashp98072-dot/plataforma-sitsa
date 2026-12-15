@@ -1,0 +1,50 @@
+import { randomUUID } from 'node:crypto';
+import { readFileSync } from 'node:fs';
+import mysql, { type Connection, type Pool, type RowDataPacket } from 'mysql2/promise';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+const s=vi.hoisted(()=>({pool:null as Pool|null}));
+vi.mock('@/lib/db',()=>({getPool:()=>s.pool}));
+import { acreditarVencimiento, guardarCondicion } from './condiciones';
+const port=Number(process.env.CXC_TEST_DB_PORT||0), db=`cxc_cond_${randomUUID().replaceAll('-','')}`;
+let admin:Connection;
+const a={entidadId:5,usuarioId:9,admin:false};
+describe.skipIf(!port)('condiciones CxC en MariaDB desechable',()=>{
+ beforeAll(async()=>{
+  if(process.env.CI!=='true'||port!==3407)throw Error('Solo CI desechable');
+  admin=await mysql.createConnection({host:'127.0.0.1',port,user:'root',password:'',multipleStatements:true});
+  const [v]=await admin.query<RowDataPacket[]>('SELECT VERSION() v');expect(String(v[0].v)).toMatch(/^11\.8\.9-MariaDB/);
+  await admin.query(`CREATE DATABASE \`${db}\``);
+  s.pool=mysql.createPool({host:'127.0.0.1',port,user:'root',password:'',database:db,connectionLimit:12,multipleStatements:true,dateStrings:true});
+  await s.pool.query(`CREATE TABLE empresas(id INT PRIMARY KEY); INSERT INTO empresas VALUES(1),(2);
+   CREATE TABLE cont_entidades(empresa_id INT,id INT,activa TINYINT,PRIMARY KEY(empresa_id,id)); INSERT INTO cont_entidades VALUES(1,5,1),(1,6,1),(2,7,1);
+   CREATE TABLE usuarios(id INT PRIMARY KEY,activo TINYINT); INSERT INTO usuarios VALUES(9,1);
+   CREATE TABLE usuario_empresa(empresa_id INT,usuario_id INT,PRIMARY KEY(empresa_id,usuario_id)); INSERT INTO usuario_empresa VALUES(1,9);
+   CREATE TABLE cont_fiscal_asignaciones(empresa_id INT,entidad_id INT,usuario_id INT,vigente TINYINT,puede_consultar TINYINT,puede_gestionar TINYINT,puede_aprobar TINYINT,PRIMARY KEY(empresa_id,entidad_id,usuario_id)); INSERT INTO cont_fiscal_asignaciones VALUES(1,5,9,1,1,1,1);
+   CREATE TABLE cont_motor_laboratorio(id INT PRIMARY KEY); INSERT INTO cont_motor_laboratorio VALUES(1);
+   CREATE TABLE clientes(id INT,empresa_id INT,PRIMARY KEY(empresa_id,id)); INSERT INTO clientes VALUES(4,1),(4,2);
+   CREATE TABLE fact_facturas(id INT,empresa_id INT,entidad_id INT,cliente_id INT,fecha_emision DATE,estado_admin VARCHAR(20),PRIMARY KEY(empresa_id,entidad_id,id)); INSERT INTO fact_facturas VALUES(11,1,5,4,'2026-01-01','Emitida'),(12,1,6,4,'2026-01-01','Emitida');`);
+  await s.pool.query(readFileSync('sql/mil-cxc-condiciones-lab.sql','utf8'));
+  await s.pool.query(readFileSync('sql/mil-cxc-condiciones-idempotencia-lab.sql','utf8'));
+ },60000);
+ afterAll(async()=>{await s.pool?.end();if(admin){if(!/^cxc_cond_[a-f0-9]{32}$/.test(db))throw Error('Nombre no desechable');await admin.query(`DROP DATABASE \`${db}\``);await admin.end();}});
+ it('serializa reintentos y rechaza una clave con otro contenido',async()=>{
+  const x={clienteId:4,tipo:'CREDITO',dias:30,procedencia:'Contrato sintético',clave:'condicion-clave-0001'};
+  const r=await Promise.all(Array.from({length:8},()=>guardarCondicion(1,a,x)));
+  expect(r.filter(x=>!x.repetido)).toHaveLength(1);
+  await expect(guardarCondicion(1,a,{...x,dias:31})).rejects.toMatchObject({status:409});
+  const [rows]=await s.pool!.query<RowDataPacket[]>('SELECT COUNT(*) n FROM cxc_condicion_lab');expect(Number(rows[0].n)).toBe(1);
+ });
+ it('aísla entidad y empresa y no escribe ante revocación',async()=>{
+  const x={facturaId:11,fechaVencimiento:'2026-02-01',procedencia:'Contrato sintético',clave:'vencimiento-clave-01'};
+  await expect(acreditarVencimiento(1,a,{...x,facturaId:12})).rejects.toMatchObject({status:404});
+  await expect(acreditarVencimiento(2,{...a,entidadId:7},x)).rejects.toMatchObject({status:403});
+  await s.pool!.query('UPDATE cont_fiscal_asignaciones SET vigente=0 WHERE empresa_id=1 AND entidad_id=5 AND usuario_id=9');
+  try{await expect(acreditarVencimiento(1,a,x)).rejects.toMatchObject({status:403});}finally{await s.pool!.query('UPDATE cont_fiscal_asignaciones SET vigente=1 WHERE empresa_id=1 AND entidad_id=5 AND usuario_id=9');}
+  const [rows]=await s.pool!.query<RowDataPacket[]>('SELECT COUNT(*) n FROM cxc_vencimiento_lab');expect(Number(rows[0].n)).toBe(0);
+ });
+ it('reintenta el vencimiento y conserva un único registro',async()=>{
+  const x={facturaId:11,fechaVencimiento:'2026-02-01',procedencia:'Contrato sintético',clave:'vencimiento-clave-01'};
+  const r=await Promise.all(Array.from({length:6},()=>acreditarVencimiento(1,a,x)));expect(r.filter(x=>!x.repetido)).toHaveLength(1);
+  const [rows]=await s.pool!.query<RowDataPacket[]>('SELECT COUNT(*) n FROM cxc_vencimiento_lab');expect(Number(rows[0].n)).toBe(1);
+ });
+});
