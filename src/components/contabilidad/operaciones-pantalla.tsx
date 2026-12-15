@@ -64,7 +64,7 @@ function Configuracion({ ctx }: { ctx: ContextoLab }) {
       <button type="button" className={CLASE_BOTON} onClick={run(() => api(`${base}/habilitar?${ctx.q}`, { method: "PUT", body: { tipoEvento: tipo, habilitada: false } }), "Operación deshabilitada.")}>Deshabilitar</button>
     </div>
     <form className="grid max-w-xl gap-2 print:hidden" aria-label="Asignar cuenta a rol" onSubmit={e => { e.preventDefault(); run(() => api(`${base}/roles/${f.rol}?${ctx.q}`, { method: "PUT", body: { cuentaId: Number(f.cuentaId) } }), `Rol ${f.rol} asignado.`)(); }}>
-      <label>Rol <select className={CLASE_CAMPO} value={f.rol} onChange={e => setF({ ...f, rol: e.target.value })}>{roles.map(r => <option key={r.rol}>{r.rol}</option>)}</select></label>
+      <label>Rol <select aria-label="Rol" className={CLASE_CAMPO} value={f.rol} onChange={e => setF({ ...f, rol: e.target.value })}>{roles.map(r => <option key={r.rol}>{r.rol}</option>)}</select></label>
       <label>Id de la cuenta <input className={CLASE_CAMPO} value={f.cuentaId} onChange={e => setF({ ...f, cuentaId: e.target.value })} required /></label>
       <button className={CLASE_BOTON} type="submit">Asignar cuenta</button></form>
     <div className={CLASE_TABLA}><table className="w-full text-left text-sm"><caption className="pb-2 text-left">Roles contables de operaciones</caption>

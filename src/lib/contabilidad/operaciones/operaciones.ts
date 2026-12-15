@@ -115,7 +115,9 @@ export async function contabilizarOperacion(empresaId: number, ambito: AmbitoCon
   if (!p || !LECTORES[tipo]) throw new ErrorOperaciones("Tipo de operación sin adaptador contable.", "TIPO_NO_SOPORTADO", 400);
   const origenId = idv(d.origenId, "Documento"), centroId = d.centroId == null || d.centroId === "" ? null : idv(d.centroId, "Centro de costo");
   return conTx(async c => {
-    const hecho = await LECTORES[tipo](c, empresaId, origenId);
+    let hecho: Hecho;
+    try { hecho = await LECTORES[tipo](c, empresaId, origenId); }
+    catch (e) { if (e instanceof ErrorOperaciones) await exigirGestionTx(c, empresaId, ambito, "gestion"); throw e; }   // quien no está autorizado recibe 403, no el estado del documento (orden de bloqueos: documento → ámbito)
     return postearHechoTx(c, empresaId, ambito, { tipoEvento: tipo, origenTipo: p.adaptador!.origenTipo, origenId, hecho, centroId, confirmarEntidad: d.confirmarEntidad === true });
   });
 }

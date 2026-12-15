@@ -171,6 +171,8 @@ describe.skipIf(!habilitado)("Operaciones → Contabilidad / MariaDB desechable"
     await rechaza(contabilizarOperacion(1, C92, { tipoEvento: "OP_FONDO_LIQUIDADO", origenId: fB }), /SIN_AUTORIZACION_FISCAL/);
     await rechaza(contabilizarOperacion(2, CO, { tipoEvento: "OP_FONDO_LIQUIDADO", origenId: fB }), /DOCUMENTO_NO_ENCONTRADO/);   // documento de la empresa 1 no existe en la empresa 2
     await rechaza(listarDocumentos(1, C92, "OP_FONDO_LIQUIDADO"), /SIN_AUTORIZACION_FISCAL/);
+    await rechaza(contabilizarOperacion(1, C92, { tipoEvento: "OP_FONDO_LIQUIDADO", origenId: await fondo("Pendiente", "5.00", 10, null) }), /SIN_AUTORIZACION_FISCAL/);   // sin autorización no se revela ni el estado del documento
+    await rechaza(contabilizarOperacion(1, C92, { tipoEvento: "OP_FONDO_LIQUIDADO", origenId: 987654 }), /SIN_AUTORIZACION_FISCAL/);
   });
 
   it("viáticos y canecas: estados, redondeo no definido, costo no definido, moneda, importes exactos", async () => {

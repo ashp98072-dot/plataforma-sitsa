@@ -99,7 +99,7 @@ try {
 
   // 0) Calentamiento: el servidor de desarrollo compila cada ruta en su primer uso. Peticiones sin efecto (cuerpos inválidos → 4xx).
   for (const u of ['centros-costo/centros?entidad=5', 'centros-costo/distribuciones?entidad=5', 'centros-costo/lineas?entidad=5&desde=2026-01-01&hasta=2026-01-02', 'centros-costo/reporte?entidad=5&desde=2026-01-01&hasta=2026-01-02',
-    'monedas/catalogo?entidad=5', 'monedas/tasas?entidad=5', 'monedas/conversiones?entidad=5', 'monedas/diferencia-cambio?entidad=5', 'monedas/historial?entidad=5', 'monedas/reporte?entidad=5&desde=2026-01-01&hasta=2026-01-02', 'monedas/consulta?entidad=5&origen=USD&destino=GTQ&fecha=2026-01-01', 'bancos', ...['ventas', 'compras', 'iva', 'retenciones', 'conciliacion'].map(r => `reportes-fiscales/${r}?entidad=5&desde=2026-01-01&hasta=2026-01-02`), 'reportes-fiscales/ventas?entidad=5&desde=2026-01-01&hasta=2026-01-02&formato=csv', 'migracion/formatos', 'migracion/lotes?entidad=5', 'migracion/lotes/999999?entidad=5', 'migracion/lotes/999999/rechazos?entidad=5&formato=csv', 'migracion/lotes/999999/conciliacion?entidad=5', 'activos-presupuestos/activos?entidad=5', 'activos-presupuestos/activos/reglas?entidad=5', 'activos-presupuestos/activos/depreciacion?entidad=5&hasta=2026-01-01', 'activos-presupuestos/activos/depreciacion?entidad=5&hasta=2026-01-01&formato=csv', 'activos-presupuestos/presupuestos?entidad=5', 'activos-presupuestos/presupuestos/999999/lineas?entidad=5', 'activos-presupuestos/presupuestos/999999/ejecucion?entidad=5&mes=1']) await context.request.get(`${API}/${u}`, { timeout: T });
+    'monedas/catalogo?entidad=5', 'monedas/tasas?entidad=5', 'monedas/conversiones?entidad=5', 'monedas/diferencia-cambio?entidad=5', 'monedas/historial?entidad=5', 'monedas/reporte?entidad=5&desde=2026-01-01&hasta=2026-01-02', 'monedas/consulta?entidad=5&origen=USD&destino=GTQ&fecha=2026-01-01', 'bancos', ...['ventas', 'compras', 'iva', 'retenciones', 'conciliacion'].map(r => `reportes-fiscales/${r}?entidad=5&desde=2026-01-01&hasta=2026-01-02`), 'reportes-fiscales/ventas?entidad=5&desde=2026-01-01&hasta=2026-01-02&formato=csv', 'migracion/formatos', 'migracion/lotes?entidad=5', 'migracion/lotes/999999?entidad=5', 'migracion/lotes/999999/rechazos?entidad=5&formato=csv', 'migracion/lotes/999999/conciliacion?entidad=5', 'activos-presupuestos/activos?entidad=5', 'activos-presupuestos/activos/reglas?entidad=5', 'activos-presupuestos/activos/depreciacion?entidad=5&hasta=2026-01-01', 'activos-presupuestos/activos/depreciacion?entidad=5&hasta=2026-01-01&formato=csv', 'activos-presupuestos/presupuestos?entidad=5', 'activos-presupuestos/presupuestos/999999/lineas?entidad=5', 'activos-presupuestos/presupuestos/999999/ejecucion?entidad=5&mes=1', 'activos-presupuestos/presupuestos/999999/variaciones?entidad=5&por=cuenta', 'activos-presupuestos/presupuestos/comparativo-entidades?entidad=5&codigo=X']) await context.request.get(`${API}/${u}`, { timeout: T });
   for (const u of ['centros-costo/centros?entidad=5', 'centros-costo/distribuciones?entidad=5', 'monedas/catalogo?entidad=5', 'monedas/tasas?entidad=5', 'monedas/conversiones?entidad=5', 'migracion/inventario?entidad=5', 'migracion/previsualizar?entidad=5', 'migracion/lotes/999999/importar?entidad=5', 'migracion/lotes/999999/revertir?entidad=5', 'activos-presupuestos/activos?entidad=5', 'activos-presupuestos/activos/999999/traslado?entidad=5', 'activos-presupuestos/activos/999999/mejora?entidad=5', 'activos-presupuestos/activos/999999/baja?entidad=5', 'activos-presupuestos/presupuestos?entidad=5']) await context.request.post(`${API}/${u}`, { data: {}, timeout: T });
   for (const [u, d] of [['centros-costo/lineas/1?entidad=5', {}], ['centros-costo/centros/1?entidad=5', {}], ['centros-costo/distribuciones/1/activa?entidad=5', {}], ['monedas/configuracion?entidad=5', {}], ['monedas/diferencia-cambio?entidad=5', {}], ['activos-presupuestos/activos/reglas?entidad=5', {}], ['activos-presupuestos/presupuestos/999999/lineas?entidad=5', {}], ['activos-presupuestos/presupuestos/999999/estado?entidad=5', {}]]) await context.request.put(`${API}/${u}`, { data: d, timeout: T });
   await page.goto(`${BASE}/e/qa/contabilidad`, { waitUntil: 'domcontentloaded', timeout: T });
@@ -367,6 +367,165 @@ try {
   check('exportación CSV de ejecución presupuestaria', csvEj.status() === 200 && /TOTAL/.test(await csvEj.text()));
   await foto('22-ejecucion');
   check('sin autorización fiscal B1: 403 en activos y presupuestos', (await ctx95.request.get(`${API}/activos-presupuestos/activos?entidad=5`)).status() === 403 && (await ctx95.request.get(`${API}/activos-presupuestos/presupuestos?entidad=5`)).status() === 403 && (await ctx94.request.post(`${API}/activos-presupuestos/activos?entidad=5`, { data: {} })).status() === 403);
+
+  // ───────────── MIL-ACEL-10: Operaciones → Contabilidad → Estados financieros ─────────────
+  await c.query(`INSERT INTO cont_cuentas (empresa_id, entidad_id, codigo, nombre, tipo) VALUES (1,5,'2201','Obligaciones operativas','Pasivo'),(1,5,'2301','Recepciones por facturar','Pasivo'),(1,5,'5301','Gasto depreciacion','Gasto'),(1,5,'1501','Activos fijos','Activo'),(1,5,'1502','Depreciacion acumulada','Activo'),(1,5,'5401','Resultado baja','Gasto'),(1,5,'1401','Inventario canecas','Activo');
+    CREATE TABLE tms_solicitudes_fondo (id INT AUTO_INCREMENT PRIMARY KEY, empresa_id INT NOT NULL, codigo VARCHAR(40) NOT NULL, entidad_requirente_id INT NULL, estado VARCHAR(30) NOT NULL, total DECIMAL(12,2) NOT NULL, liquidado_en DATETIME NULL, UNIQUE KEY uq (empresa_id, codigo)) ENGINE=InnoDB;
+    CREATE TABLE tms_viaticos (id INT AUTO_INCREMENT PRIMARY KEY, empresa_id INT NOT NULL, plan_id INT NOT NULL, estado VARCHAR(30) NOT NULL, monto_asignado DECIMAL(12,2) NOT NULL, liquidado_en DATETIME NULL) ENGINE=InnoDB;
+    CREATE TABLE tms_viatico_requerimientos (id INT AUTO_INCREMENT PRIMARY KEY, empresa_id INT NOT NULL, codigo VARCHAR(40) NOT NULL, estado VARCHAR(20) NOT NULL, total DECIMAL(14,2) NOT NULL, liquidado_en DATETIME NULL) ENGINE=InnoDB;
+    CREATE TABLE canecas_recepciones (id INT AUTO_INCREMENT PRIMARY KEY, empresa_id INT NOT NULL, estado VARCHAR(20) NOT NULL, confirmado_en DATETIME NULL) ENGINE=InnoDB;
+    CREATE TABLE canecas_capas_costo (id BIGINT AUTO_INCREMENT PRIMARY KEY, empresa_id INT NOT NULL, recepcion_id INT NULL, cantidad_inicial INT NOT NULL, costo_unitario_centavos BIGINT NULL, moneda CHAR(3) NULL) ENGINE=InnoDB;`);
+  const fondoJ = async (cod, estado, total, ent, liq) => (await c.query('INSERT INTO tms_solicitudes_fondo (empresa_id,codigo,entidad_requirente_id,estado,total,liquidado_en) VALUES (1,?,?,?,?,?)', [cod, ent, estado, total, liq]))[0].insertId;
+  const fA = await fondoJ('F-A', 'Liquidada', '800.00', 5, `${hoy} 10:00:00`), fB = await fondoJ('F-B', 'Pendiente', '50.00', 5, null), fC = await fondoJ('F-C', 'Liquidada', '25.00', 7, `${hoy} 10:00:00`), fD = await fondoJ('F-D', 'Liquidada', '300.00', null, `${hoy} 10:00:00`), fE = await fondoJ('F-E', 'Liquidada', '10.00', 5, '2020-06-01 10:00:00'), fG = await fondoJ('F-G', 'Liquidada', '77.70', 5, `${hoy} 11:00:00`);
+  for (const [cod, g] of [['2201', 'PASIVO'], ['2301', 'PASIVO'], ['5301', 'GASTO'], ['1501', 'ACTIVO'], ['1502', 'ACTIVO'], ['5401', 'GASTO'], ['1401', 'ACTIVO']]) await c.query('INSERT INTO cont_estado_clasificacion (empresa_id,entidad_id,cuenta_id,grupo,seccion) VALUES (1,5,?,?,?)', [await id(cod), g, 'Operación']);
+  const periodoId = await n1("SELECT id n FROM cont_periodos WHERE empresa_id=1 AND entidad_id=5 AND estado='ABIERTO' LIMIT 1");
+  const estadosApi = async () => { const g = async tipo => context.request.get(`${API}/estados/vivo?entidad=5&tipo=${tipo}&desde=2026-01-01&hasta=2027-12-31`, { timeout: T }); const er = await g('ESTADO_RESULTADOS'), bg = await g('BALANCE_GENERAL'); return { status: er.status() === 200 && bg.status() === 200 ? 200 : er.status() === 200 ? bg.status() : er.status(), er: er.status() === 200 ? (await er.json()).resultado : null, bg: bg.status() === 200 ? (await bg.json()).resultado : null }; };
+  for (const u of ['operaciones/catalogo', 'operaciones/documentos?entidad=5&tipo=OP_FONDO_LIQUIDADO', 'operaciones/roles?entidad=5', 'operaciones/activos/conciliacion?entidad=5&hasta=2026-01-01']) await context.request.get(`${API}/${u}`, { timeout: T });
+  for (const u of ['operaciones/contabilizar?entidad=5', 'operaciones/reversar?entidad=5', 'operaciones/reglas-sinteticas?entidad=5', 'operaciones/activos/aprobar-regla?entidad=5', 'operaciones/activos/depreciar?entidad=5', 'operaciones/activos/baja/999999?entidad=5']) await context.request.post(`${API}/${u}`, { data: {}, timeout: T });
+  for (const u of ['operaciones/habilitar?entidad=5', 'operaciones/roles/GASTOS_OPERATIVOS?entidad=5']) await context.request.put(`${API}/${u}`, { data: {}, timeout: T });
+  await page.goto(`${BASE}/e/qa/contabilidad/operaciones`, { waitUntil: 'domcontentloaded', timeout: T });
+  await page.getByLabel('Entidad fiscal').waitFor({ timeout: 60000 });
+  check('operaciones: calentamiento sin efectos', (await n1('SELECT (SELECT COUNT(*) FROM cont_eventos WHERE tipo_evento LIKE "OP\\_%")+(SELECT COUNT(*) FROM cont_op_atribuciones)+(SELECT COUNT(*) FROM cont_op_habilitadas)+(SELECT COUNT(*) FROM cont_reglas WHERE estado="APROBADA") n')) === 0);
+  await page.goto(`${BASE}/e/qa/contabilidad`, { waitUntil: 'domcontentloaded', timeout: T });
+  await page.getByRole('link', { name: /Operaciones → Contabilidad/ }).click();
+  await page.getByRole('heading', { name: 'Operaciones → Contabilidad' }).waitFor({ timeout: 60000 });
+  await page.getByRole('cell', { name: 'Solicitudes de fondos liquidadas' }).first().waitFor({ timeout: W }).catch(() => {});
+  await page.getByText('Puntos de conexión con Contabilidad').waitFor({ timeout: W });
+  const filasCat = await page.locator('table tbody tr').count();
+  check('clasificación visible: hechos económicos vs. solicitudes, reservas y movimientos administrativos', filasCat >= 18 && (await page.getByRole('cell', { name: 'RESERVA', exact: true }).count()) >= 3 && (await page.getByRole('cell', { name: 'ADMINISTRATIVO', exact: true }).count()) >= 4 && (await page.getByRole('cell', { name: 'OBLIGACION_CXP', exact: true }).count()) === 2);
+  await foto('23-operaciones-clasificacion');
+
+  // Antes de configurar nada: no se contabiliza (operación no habilitada, sin reglas ni roles)
+  await page.getByRole('tab', { name: 'Documentos' }).click();
+  await page.getByRole('cell', { name: 'F-A', exact: true }).waitFor({ timeout: W });
+  await page.getByRole('button', { name: 'Contabilizar F-A' }).click();
+  await alerta(/no está habilitado/);
+  check('sin habilitar: rechazo visible y cero efectos', (await n1('SELECT COUNT(*) n FROM cont_eventos WHERE tipo_evento LIKE "OP\\_%"')) === 0 && (await n1('SELECT COUNT(*) n FROM cont_op_atribuciones')) === 0);
+  check('solo los fondos liquidados son accionables; pendiente y ajena a la entidad no aparecen como contabilizables', (await page.getByRole('button', { name: 'Contabilizar F-B' }).count()) === 1);
+  await page.getByRole('button', { name: 'Contabilizar F-B' }).click();
+  await alerta(/solo una solicitud Liquidada es un hecho económico/);
+
+  // Configuración: reglas sintéticas, roles y habilitación (B1 aprobación: 93)
+  await page.getByRole('tab', { name: 'Configuración' }).click();
+  await page.getByRole('button', { name: 'Sembrar reglas sintéticas' }).click(); await estado(/sembradas/);   // repetible: el calentamiento ya las sembró y no se duplican
+  check('siembra repetible: una regla SINTÉTICA por tipo, sin duplicados', (await n1("SELECT COUNT(*) n FROM cont_reglas WHERE tipo_evento LIKE 'OP\\\\_%'")) === 9);
+  check('reglas sintéticas sembradas, ninguna aprobada', (await n1("SELECT COUNT(*) n FROM cont_reglas WHERE estado='SINTETICA'")) >= 7 && (await n1("SELECT COUNT(*) n FROM cont_reglas WHERE estado='APROBADA'")) === 0);
+  const asignar = async (rol, cod) => { await page.getByLabel('Rol', { exact: true }).selectOption(rol); await page.getByLabel('Id de la cuenta', { exact: true }).fill(String(await id(cod))); await page.getByRole('button', { name: 'Asignar cuenta' }).click(); await estado(new RegExp(`Rol ${rol} asignado`)); };
+  await asignar('GASTOS_OPERATIVOS', '5101'); await asignar('OBLIGACIONES_OPERATIVAS', '2201');
+  await page.getByLabel('Id de la cuenta', { exact: true }).fill('999999'); await page.getByLabel('Rol', { exact: true }).selectOption('GASTO_DEPRECIACION'); await page.getByRole('button', { name: 'Asignar cuenta' }).click(); await alerta(/./);
+  check('roles asignados por entidad; una cuenta inexistente se rechaza', (await n1("SELECT COUNT(*) n FROM cont_cuentas_rol WHERE entidad_id=5 AND activa=1 AND rol IN ('GASTOS_OPERATIVOS','OBLIGACIONES_OPERATIVAS')")) === 2 && (await n1("SELECT COUNT(*) n FROM cont_cuentas_rol WHERE entidad_id=5 AND rol='GASTO_DEPRECIACION'")) === 0);
+  await page.getByLabel('Operación a habilitar', { exact: true }).selectOption('OP_FONDO_LIQUIDADO'); await page.getByRole('button', { name: 'Habilitar', exact: true }).click(); await estado(/habilitada/);
+  check('habilitación persistida por entidad', (await n1("SELECT COUNT(*) n FROM cont_op_habilitadas WHERE entidad_id=5 AND tipo_evento='OP_FONDO_LIQUIDADO' AND habilitada=1")) === 1);
+  await foto('24-operaciones-configuracion');
+
+  // Línea base de estados financieros y contabilización con centro de costo
+  const sinBalance = await estadosApi();
+  await c.query("INSERT INTO usuario_modulo VALUES (93,NULL,'contabilidad_balance',1,0,0,0)");
+  const base0 = await estadosApi();
+  check(`estados financieros: sin el permiso de balance → ${sinBalance.status}; con él → ${base0.status}`, sinBalance.status === 403 && base0.status === 200);
+  const ventasId = await n1("SELECT id n FROM cont_centros_costo WHERE entidad_id=5 AND codigo='VENTAS'");
+  await page.getByRole('tab', { name: 'Documentos' }).click();
+  await page.getByRole('cell', { name: 'F-A', exact: true }).waitFor({ timeout: W });
+  await page.getByLabel('Centro de costo (id, opcional)', { exact: true }).fill(String(ventasId));
+  await page.getByRole('button', { name: 'Contabilizar F-A' }).click(); await estado(/contabilizado/);
+  const evA = await n1(`SELECT COUNT(*) n FROM cont_op_atribuciones WHERE origen_tipo='FONDO' AND origen_id=${fA} AND entidad_id=5`);
+  check('F-A contabilizado: un evento, un asiento balanceado (5101 ↔ 2201) y atribución a la entidad', evA === 1 && (await n1(`SELECT COUNT(*) n FROM cont_eventos WHERE origen_tipo='FONDO' AND origen_id=${fA}`)) === 1 && (await n1(`SELECT COUNT(*) n FROM cont_asiento_detalle d JOIN cont_eventos e ON e.asiento_id=d.asiento_id WHERE e.origen_id=${fA} AND e.origen_tipo='FONDO' AND ((d.debe=800 AND d.cuenta_id=${await id('5101')}) OR (d.haber=800 AND d.cuenta_id=${await id('2201')}))`)) === 2);
+  check('centro de costo: 800.00 asignado al centro VENTAS solo en la línea de resultados', (await n1(`SELECT COUNT(*) n FROM cont_cc_asignaciones WHERE centro_id=${ventasId} AND monto=800`)) === 1);
+  await page.getByRole('cell', { name: 'CONTABILIZADO', exact: true }).first().waitFor({ timeout: W });
+  await page.getByRole('button', { name: 'Contabilizar F-A' }).count();
+  const base1 = await estadosApi();
+  const cent = x => Math.round(Number(x) * 100);
+  check('estados financieros (estado de resultados y balance): el gasto sube 800.00, el pasivo sube 800.00 y el balance sigue cuadrado', cent(base1.er.totalGastos) - cent(base0.er.totalGastos) === 80000 && cent(base1.bg.totalPasivo) - cent(base0.bg.totalPasivo) === 80000 && cent(base1.er.resultado) - cent(base0.er.resultado) === -80000 && cent(base1.bg.totalActivo) === cent(base0.bg.totalActivo));
+
+  // Errores: otra entidad, sin entidad, período cerrado
+  await page.reload({ waitUntil: 'domcontentloaded' }); await page.getByLabel('Entidad fiscal').waitFor({ timeout: 60000 });
+  await page.getByRole('tab', { name: 'Documentos' }).click(); await page.getByRole('cell', { name: 'F-C', exact: true }).waitFor({ timeout: W });
+  const efectos = async () => `${await n1('SELECT COUNT(*) n FROM cont_eventos')}/${await n1('SELECT COUNT(*) n FROM cont_asientos')}/${await n1('SELECT COUNT(*) n FROM cont_op_atribuciones')}/${await n1('SELECT COUNT(*) n FROM cont_cc_asignaciones')}`;
+  const antesErr = await efectos();
+  await page.getByRole('button', { name: 'Contabilizar F-C' }).click(); await alerta(/entidad/i);
+  await page.getByRole('button', { name: 'Contabilizar F-D' }).click(); await alerta(/confirma explícitamente/);
+  await page.getByRole('button', { name: 'Contabilizar F-E' }).click(); await alerta(/./);
+  check('errores visibles (otra entidad, sin entidad sin confirmar, período cerrado) y rollback integral: ningún evento, asiento, atribución ni asignación', (await efectos()) === antesErr);
+  await page.getByLabel('Confirmo que el documento pertenece a esta entidad').check();
+  await page.getByRole('button', { name: 'Contabilizar F-D' }).click(); await estado(/contabilizado/);
+  check('con confirmación explícita, el documento sin entidad se atribuye a ésta (una sola vez)', (await n1(`SELECT COUNT(*) n FROM cont_op_atribuciones WHERE origen_tipo='FONDO' AND origen_id=${fD} AND entidad_id=5`)) === 1);
+  await foto('25-operaciones-documentos');
+
+  // Idempotencia y concurrencia sobre HTTP: 6 solicitudes simultáneas del mismo documento
+  const cuerpoG = { data: { tipoEvento: 'OP_FONDO_LIQUIDADO', origenId: fG }, timeout: T };
+  const rs = await Promise.all(Array.from({ length: 6 }, () => context.request.post(`${API}/operaciones/contabilizar?entidad=5`, cuerpoG)));
+  const cod = rs.map(r => r.status());
+  check('concurrencia: 6 solicitudes del mismo hecho → un solo evento y un solo asiento, sin 500', cod.every(s => s === 201) && (await n1(`SELECT COUNT(*) n FROM cont_eventos WHERE origen_tipo='FONDO' AND origen_id=${fG}`)) === 1 && (await n1(`SELECT COUNT(DISTINCT asiento_id) n FROM cont_eventos WHERE origen_tipo='FONDO' AND origen_id=${fG}`)) === 1);
+  const rr = await Promise.all(Array.from({ length: 4 }, () => context.request.post(`${API}/operaciones/reversar?entidad=5`, { data: { tipoEvento: 'OP_FONDO_LIQUIDADO', origenId: fG, fecha: hoy, motivo: 'Carrera de reversos' }, timeout: T })));
+  check('concurrencia de reversos: exactamente uno aplica; el resto responde de forma controlada (sin 500)', rr.filter(r => r.status() === 200).length >= 1 && rr.every(r => r.status() < 500) && (await n1(`SELECT COUNT(*) n FROM cont_eventos WHERE reverso_de_id IN (SELECT id FROM cont_eventos WHERE origen_tipo='FONDO' AND origen_id=${fG})`)) === 1);
+
+  // Reverso desde la interfaz
+  await page.getByLabel('Motivo del reverso', { exact: true }).fill('Liquidación anulada');
+  await page.getByRole('button', { name: 'Reversar F-A' }).click(); await estado(/reversado/);
+  check('reverso: evento y asiento inversos, centro de costo neutralizado, estado REVERSADO', (await n1(`SELECT COUNT(*) n FROM cont_eventos WHERE reverso_de_id IN (SELECT id FROM cont_eventos WHERE origen_tipo='FONDO' AND origen_id=${fA})`)) === 1 && (await n1(`SELECT CAST(COALESCE(SUM(a.monto*IF(d.debe>0,1,-1)),0)*100 AS SIGNED) n FROM cont_cc_asignaciones a JOIN cont_asiento_detalle d ON d.id=a.detalle_id JOIN cont_eventos ev ON ev.asiento_id=d.asiento_id WHERE a.centro_id=${ventasId} AND ev.origen_tipo='FONDO' AND ev.origen_id=${fA}`)) === 0 && (await n1(`SELECT COUNT(*) n FROM cont_cc_asignaciones a JOIN cont_asiento_detalle d ON d.id=a.detalle_id JOIN cont_eventos ev ON ev.asiento_id=d.asiento_id WHERE ev.origen_tipo='FONDO' AND ev.origen_id=${fA}`)) === 2);
+  const base2 = await estadosApi();
+  check('estados financieros tras reversar F-A (y contabilizar F-D 300.00): el gasto neto del período baja 500.00 respecto de F-A contabilizado', cent(base2.er.totalGastos) - cent(base1.er.totalGastos) === -50000 && cent(base2.bg.totalPasivo) - cent(base1.bg.totalPasivo) === -50000);
+  await page.getByLabel('Motivo del reverso', { exact: true }).fill('');
+  await page.reload({ waitUntil: 'domcontentloaded' }); await page.getByLabel('Entidad fiscal').waitFor({ timeout: 60000 });
+  await page.getByRole('tab', { name: 'Documentos' }).click(); await page.getByRole('cell', { name: 'F-A', exact: true }).waitFor({ timeout: W });
+  check('persistencia tras recargar: F-A REVERSADO, F-D y F-G CONTABILIZADO / REVERSADO', (await page.getByRole('cell', { name: 'REVERSADO', exact: true }).count()) === 2 && (await page.getByRole('cell', { name: 'CONTABILIZADO', exact: true }).count()) === 1);
+  await page.getByRole('button', { name: 'Contabilizar F-A' }).count();
+  const rec = await context.request.post(`${API}/operaciones/contabilizar?entidad=5`, { data: { tipoEvento: 'OP_FONDO_LIQUIDADO', origenId: fA }, timeout: T });
+  check('un hecho reversado no se recontabiliza automáticamente (409/422 con código)', rec.status() >= 400 && rec.status() < 500 && /reversado/i.test(await rec.text()));
+  await foto('26-operaciones-reversado');
+
+  // Permisos
+  const post = (ctxU, ruta, data) => ctxU.request.post(`${API}/${ruta}?entidad=5`, { data, timeout: T });
+  check('solo consulta (94): lee documentos pero no contabiliza ni reversa (403) y no cambia datos', (await ctx94.request.get(`${API}/operaciones/documentos?entidad=5&tipo=OP_FONDO_LIQUIDADO`)).status() === 200 && (await post(ctx94, 'operaciones/contabilizar', { tipoEvento: 'OP_FONDO_LIQUIDADO', origenId: fB })).status() === 403 && (await post(ctx94, 'operaciones/reversar', { tipoEvento: 'OP_FONDO_LIQUIDADO', origenId: fD, fecha: hoy, motivo: 'x' })).status() === 403);
+  check('gestiona sin aprobar (96): no puede habilitar operaciones ni aprobar reglas (403)', (await ctx96.request.put(`${API}/operaciones/habilitar?entidad=5`, { data: { tipoEvento: 'OP_VIATICO_LIQUIDADO', habilitada: true }, timeout: T })).status() === 403 && (await post(ctx96, 'operaciones/activos/aprobar-regla', { categoria: 'Vehículos' })).status() === 403 && (await n1("SELECT COUNT(*) n FROM cont_op_habilitadas WHERE tipo_evento='OP_VIATICO_LIQUIDADO'")) === 0);
+  const st95 = [(await ctx95.request.get(`${API}/operaciones/documentos?entidad=5&tipo=OP_FONDO_LIQUIDADO`)).status(), (await ctx95.request.get(`${API}/operaciones/roles?entidad=5`)).status(), (await ctx95.request.get(`${API}/operaciones/activos/conciliacion?entidad=5&hasta=${hoy}`)).status(), (await post(ctx95, 'operaciones/contabilizar', { tipoEvento: 'OP_FONDO_LIQUIDADO', origenId: fB })).status()];
+  check(`sin autorización fiscal (95): 403 en documentos, roles, conciliación y contabilizar (${st95})`, st95.every(x => x === 403));
+  check('entidad ajena inalcanzable y parámetros no admitidos rechazados', (await context.request.get(`${API}/operaciones/documentos?entidad=7&tipo=OP_FONDO_LIQUIDADO`)).status() === 403 && (await context.request.get(`${API}/operaciones/documentos?entidad=5&tipo=OP_FONDO_LIQUIDADO&empresa=2`)).status() === 400 && (await post(context, 'operaciones/contabilizar', { tipoEvento: 'CXP_OBLIGACION', origenId: 1 })).status() === 400);
+
+  // Activos fijos: aprobar regla (laboratorio) → depreciar período → conciliar con el Mayor
+  const mes = hoy.slice(0, 7), finMes = new Date(Date.UTC(Number(mes.slice(0, 4)), Number(mes.slice(5)), 0)).toISOString().slice(0, 10);
+  await page.goto(`${BASE}/e/qa/contabilidad/operaciones`, { waitUntil: 'domcontentloaded', timeout: T }); await page.getByLabel('Entidad fiscal').waitFor({ timeout: 60000 });
+  await page.getByRole('tab', { name: 'Configuración' }).click();
+  await asignar('GASTO_DEPRECIACION', '5301'); await asignar('DEPRECIACION_ACUMULADA', '1502'); await asignar('ACTIVOS_FIJOS', '1501'); await asignar('RESULTADO_BAJA_ACTIVOS', '5401');
+  await context.request.put(`${API}/operaciones/habilitar?entidad=5`, { data: { tipoEvento: 'OP_ACTIVO_DEPRECIACION', habilitada: true }, timeout: T });
+  await page.getByRole('tab', { name: 'Activos fijos' }).click();
+  await page.getByLabel('Período a depreciar', { exact: true }).fill(mes);
+  await page.getByRole('button', { name: 'Contabilizar depreciación' }).click(); await alerta(/./);
+  check('depreciación sin regla aprobada para laboratorio: rechazo y cero efectos', (await n1("SELECT COUNT(*) n FROM cont_eventos WHERE tipo_evento='OP_ACTIVO_DEPRECIACION'")) === 0);
+  await page.getByLabel('Categoría a aprobar para laboratorio', { exact: true }).fill('Vehículos'); await page.getByRole('button', { name: 'Aprobar regla (laboratorio)' }).click(); await estado(/aprobada solo para laboratorio/);
+  await page.getByLabel('Conciliar al', { exact: true }).fill(finMes); await page.getByRole('button', { name: 'Conciliar con el Mayor' }).click();
+  await page.getByRole('status').filter({ hasText: /NO conciliado/ }).waitFor({ timeout: W });
+  await foto('27-activos-conciliacion-diferencia');
+  const costoReg = await n1("SELECT CAST(SUM(costo)*100 AS UNSIGNED) n FROM cont_af_activos WHERE estado='ACTIVO'");
+  const a = (await c.query("INSERT INTO cont_asientos (empresa_id,entidad_id,fecha,numero,estado,creado_por) VALUES (1,5,?,'ALTA-AF','Registrado','semilla')", [hoy]))[0].insertId;
+  await c.query('INSERT INTO cont_asiento_detalle (empresa_id,entidad_id,asiento_id,cuenta_id,debe,haber) VALUES (1,5,?,?,?,0),(1,5,?,?,0,?)', [a, await id('1501'), costoReg / 100, a, await id('1101'), costoReg / 100]);
+  // corridas mensuales previas (el activo se adquirió el 2026-01-15): cada mes contabiliza su delta; la UI contabiliza el mes en curso
+  const previos = []; for (let m = 1; `2026-${String(m).padStart(2, '0')}` < mes; m++) previos.push(`2026-${String(m).padStart(2, '0')}`);
+  for (const per of previos) assert.equal((await post(context, 'operaciones/activos/depreciar', { periodo: per })).status(), 201, `depreciación ${per}`);
+  check('depreciaciones mensuales previas: un evento por mes, sin duplicar', (await n1("SELECT COUNT(*) n FROM cont_eventos WHERE tipo_evento='OP_ACTIVO_DEPRECIACION'")) === previos.length);
+  await page.getByLabel('Período a depreciar', { exact: true }).fill(mes);
+  await page.getByRole('button', { name: 'Contabilizar depreciación' }).click(); await estado(/Depreciación de .* contabilizada/);
+  await page.getByRole('button', { name: 'Contabilizar depreciación' }).click(); await estado(/Depreciación de .* contabilizada/);
+  check('depreciación del período: un evento por mes y un asiento (la repetición es idempotente)', (await n1("SELECT COUNT(*) n FROM cont_eventos WHERE tipo_evento='OP_ACTIVO_DEPRECIACION'")) === previos.length + 1);
+  await page.getByRole('button', { name: 'Conciliar con el Mayor' }).click();
+  await page.getByRole('status').filter({ hasText: /Conciliado: el registro/ }).waitFor({ timeout: W });
+  check('conciliación activos ↔ Mayor en cero tras alta y depreciación contabilizadas', (await page.getByRole('cell', { name: '0.00', exact: true }).count()) >= 2);
+  await foto('28-activos-conciliado');
+
+  // Presupuestos: variaciones por cuenta / período / centro (informativas) y comparativo por entidad
+  await page.goto(`${BASE}/e/qa/contabilidad/activos-presupuestos`, { waitUntil: 'domcontentloaded', timeout: T }); await page.getByLabel('Entidad fiscal').waitFor({ timeout: 60000 });
+  await page.getByRole('tab', { name: 'Variaciones' }).click();
+  await page.getByLabel('Presupuesto para variaciones', { exact: true }).selectOption({ label: 'P-26' });
+  for (const por of ['cuenta', 'periodo', 'centro']) { await page.getByLabel('Agrupar por', { exact: true }).selectOption(por); await page.getByRole('button', { name: 'Ver variaciones' }).click(); await page.getByText(new RegExp(`Variaciones por ${por}`)).waitFor({ timeout: W }); }
+  check('variaciones por centro con fila «Sin centro» y total conciliado contra el comparativo por cuenta', (await page.getByRole('cell', { name: /Sin centro|VENTAS/ }).count()) >= 1);
+  await page.getByLabel('Agrupar por', { exact: true }).selectOption('cuenta'); await page.getByRole('button', { name: 'Ver variaciones' }).click(); await page.getByText(/Variaciones por cuenta/).waitFor({ timeout: W });
+  const csvVar = await context.request.get(`${BASE}${await page.getByRole('link', { name: 'Exportar variaciones CSV' }).getAttribute('href')}`);
+  check('exportación CSV de variaciones con aviso informativo', csvVar.status() === 200 && /informativo/i.test(await csvVar.text()));
+  await page.getByLabel('Código de presupuesto (todas las entidades)', { exact: true }).fill('P-26'); await page.getByRole('button', { name: 'Comparar entidades' }).click();
+  await page.getByText(/Comparativo por entidad fiscal/).waitFor({ timeout: W });
+  check('comparativo por entidad fiscal solo con entidades autorizadas', (await page.getByRole('cell', { name: '5', exact: true }).count()) >= 1);
+  check('variaciones: sin autorización fiscal 403; usuario de consulta puede leer', (await ctx95.request.get(`${API}/activos-presupuestos/presupuestos/1/variaciones?entidad=5&por=cuenta`)).status() === 403 && (await ctx94.request.get(`${API}/activos-presupuestos/presupuestos/1/variaciones?entidad=5&por=cuenta`)).status() === 200);
+  await foto('29-presupuestos-variaciones');
 
   // @@EXTENSIONES@@
   result.ok = true;

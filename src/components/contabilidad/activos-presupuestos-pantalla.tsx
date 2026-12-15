@@ -141,11 +141,11 @@ function Ejecucion({ ctx }: { ctx: ContextoLab }) {
 }
 
 type Fila = { etiqueta: string; presupuestado: string; registrado: string; variacion: string; variacionPct: string | null; desfavorable: boolean };
-type Var = { aviso?: string; filas: Fila[]; totales: { presupuestado: string; registrado: string; variacion: string } };
+type Var = { por: string; aviso?: string; filas: Fila[]; totales: { presupuestado: string; registrado: string; variacion: string } };
 function Variaciones({ ctx }: { ctx: ContextoLab }) {
   const { base, l, error: e0 } = usePres(ctx), [id, setId] = useState(""), [por, setPor] = useState("cuenta"), [r, setR] = useState<Var | null>(null), [error, setError] = useState("");
   const [ent, setEnt] = useState<{ filas: { entidadId: number; presupuestado: string; registrado: string; variacion: string; variacionPct: string | null }[]; entidadesSinAcceso: number } | null>(null), [codigo, setCodigo] = useState("");
-  const ver = async () => { setError(""); try { const d = await api(`${base}/${id}/variaciones?por=${por}&${ctx.q}`); setR(d.variaciones ?? d); } catch (x) { setError(msg(x)); } };
+  const ver = async () => { setError(""); try { const d = await api(`${base}/${id}/variaciones?por=${por}&${ctx.q}`); setR({ ...(d.variaciones ?? d), por }); } catch (x) { setError(msg(x)); } };
   const comparar = async () => { setError(""); try { const d = await api(`${base}/comparativo-entidades?codigo=${encodeURIComponent(codigo)}&${ctx.q}`); setEnt(d.comparativo ?? d); } catch (x) { setError(msg(x)); } };
   return <div className="space-y-4">
     <Aviso error={error || e0} ok="" />
@@ -154,7 +154,7 @@ function Variaciones({ ctx }: { ctx: ContextoLab }) {
       <label>Agrupar por <select aria-label="Agrupar por" className={CLASE_CAMPO} value={por} onChange={e => setPor(e.target.value)}><option value="cuenta">Cuenta</option><option value="periodo">Período</option><option value="centro">Centro de costo</option></select></label>
       <button type="button" className={CLASE_BOTON} disabled={!id} onClick={ver}>Ver variaciones</button>
       {id && <a className={CLASE_BOTON} href={`${base}/${id}/variaciones?por=${por}&formato=csv&${ctx.q}`}>Exportar variaciones CSV</a>}</div>
-    {r && <div className={CLASE_TABLA}><table className="w-full text-left text-sm"><caption className="pb-2 text-left">Variaciones por {por} (informativo; no bloquea operaciones)</caption>
+    {r && <div className={CLASE_TABLA}><table className="w-full text-left text-sm"><caption className="pb-2 text-left">Variaciones por {r.por} (informativo; no bloquea operaciones)</caption>
       <thead><tr>{["Dimensión", "Presupuestado", "Registrado", "Variación", "%"].map(h => <th key={h} scope="col" className={CLASE_TH}>{h}</th>)}</tr></thead>
       <tbody>{r.filas.map(x => <tr key={x.etiqueta} className="border-t border-[var(--border)]"><td className="p-2">{x.etiqueta}{x.desfavorable ? " (desfavorable)" : ""}</td><td className={`p-2 ${CLASE_NUM}`}>{x.presupuestado}</td><td className={`p-2 ${CLASE_NUM}`}>{x.registrado}</td><td className={`p-2 ${CLASE_NUM}`}>{x.variacion}</td><td className={`p-2 ${CLASE_NUM}`}>{x.variacionPct ?? "—"}</td></tr>)}</tbody>
       <tfoot><tr className="border-t font-semibold"><td className="p-2">Total</td><td className={`p-2 ${CLASE_NUM}`}>{r.totales.presupuestado}</td><td className={`p-2 ${CLASE_NUM}`}>{r.totales.registrado}</td><td className={`p-2 ${CLASE_NUM}`}>{r.totales.variacion}</td><td /></tr></tfoot></table></div>}
