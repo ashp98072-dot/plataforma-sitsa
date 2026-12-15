@@ -18,6 +18,7 @@ export type Desembolso = {
   beneficiarioTipo: "PROVEEDOR" | "EMPLEADO" | "OTRO"; beneficiarioRef: number | null; beneficiarioNombre: string; concepto: string; estado: EstadoDesembolso;
   referenciaPago: string | null; version: number; preparadoPor: number; autorizadoPor: number | null; firmas: number; firmasRequeridas: number | null; motivoAnulacion: string | null;
 };
+import { reversarPagoVinculadoTx } from "@/lib/contabilidad/cxp/pago-tesoreria";
 import { contabilizarDesembolso, reversarHecho, TIPO_EMITIDO } from "./contabilizacion";
 const COLS = `d.id, d.cuenta_bancaria_id, d.instrumento, d.numero_voucher, d.moneda, d.monto, DATE_FORMAT(d.fecha_documento,'%Y-%m-%d') AS fecha_documento, d.beneficiario_tipo, d.beneficiario_ref,
   d.beneficiario_nombre, d.concepto, d.estado, d.referencia_pago, d.version, d.preparado_por, d.autorizado_por, d.motivo_anulacion, d.huella, d.clave_idempotencia,
@@ -149,6 +150,7 @@ export async function anularDesembolso(a: AmbitoTes, actor: ActorTes, id: number
     await c.query("UPDATE tes_desembolsos SET estado='ANULADO', anulado_por=?, anulado_en=CURRENT_TIMESTAMP, motivo_anulacion=?, version=version+1 WHERE empresa_id=? AND entidad_id=? AND id=?", [actor.id, motivo, a.empresaId, a.entidadId, did]);
     await registrarEvento(c, a, actor, { objeto: "DESEMBOLSO", objetoId: did, accion: "ANULAR", anterior: r.estado, nuevo: "ANULADO", motivo, detalle: { voucher: r.numero_voucher ?? null } });
     if (r.estado === "EMITIDO") await reversarHecho(c, a, actor, { tipo: TIPO_EMITIDO, origen: { tipo: "TES_DESEMBOLSO", id: did }, motivo, fecha: typeof d.fechaReverso === "string" ? d.fechaReverso : null });
+    await reversarPagoVinculadoTx(c, a.empresaId, a.entidadId, actor.id, did, motivo);   // MIL-ACEL-11: el pago de CxP aplicado se reversa en el mismo acto
     return des(await cargarBloqueado(c, a, did));
   });
 }

@@ -7,6 +7,7 @@ import { obtenerAplicado } from "./aplicaciones";
 import { anticiposAplicadosLab } from "./anticipos-saldo-lab";
 import { ErrorCxp, esConflictoTransitorio, esErrorDuplicado } from "./errores";
 import { calcularSaldo } from "./saldo";
+import { desembolsoVigenteDePagoTx } from "./pago-tesoreria";
 import { fechaIso, idPositivo, importe, textoOpcional } from "./validacion";
 
 /**
@@ -216,6 +217,9 @@ export async function reversarPago(empresaId: number, entidadId: number, id: unk
     const [rows] = await conn.query<RowDataPacket[]>("SELECT id, estado, monto_total, proveedor_id, DATE_FORMAT(fecha_pago,'%Y-%m-%d') AS fecha_pago, medio_pago, referencia FROM cxp_pagos WHERE empresa_id = ? AND entidad_id = ? AND id = ? FOR UPDATE", [empresaId, entidadId, pagoId]);
     if (!rows[0]) throw new ErrorCxp("Pago no encontrado.", 404, "NO_ENCONTRADO");
     if (String(rows[0].estado) === "REVERSADO") throw new ErrorCxp("El pago ya está reversado.", 409, "YA_REVERSADO");
+    // MIL-ACEL-11: un pago aplicado desde un desembolso de Tesorería se reversa anulando ese desembolso (Tesorería contabiliza el reverso y reversa este pago en el mismo acto).
+    const vinc = await desembolsoVigenteDePagoTx(conn, empresaId, entidadId, pagoId);
+    if (vinc) throw new ErrorCxp(`El pago está aplicado al desembolso ${vinc.id} (${vinc.estado}): anula el desembolso en Tesorería.`, 409, "PAGO_CON_DESEMBOLSO_VIGENTE");
     const [apl] = await conn.query<RowDataPacket[]>("SELECT a.factura_id, a.monto, f.serie, f.numero FROM cxp_pago_aplicaciones a JOIN cxp_facturas f ON f.empresa_id = a.empresa_id AND f.entidad_id = a.entidad_id AND f.id = a.factura_id WHERE a.empresa_id = ? AND a.entidad_id = ? AND a.pago_id = ? ORDER BY a.factura_id", [empresaId, entidadId, pagoId]);
     await conn.execute("UPDATE cxp_pagos SET estado = 'REVERSADO', reversado_por = ?, reversado_en = NOW(), motivo_reversion = ? WHERE empresa_id = ? AND entidad_id = ? AND id = ?", [actor.id, motivo, empresaId, entidadId, pagoId]);
     await registrarAuditoriaTx(conn, {
