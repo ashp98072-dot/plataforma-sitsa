@@ -8,7 +8,7 @@ function conexion(asig: unknown[] = [], o: { usuario?: boolean; membresia?: bool
   const query = vi.fn(async (sql: string, params?: unknown[]) => {
     if (/FROM usuarios /.test(sql)) return [o.usuario === false ? [] : [{ id: 3 }]];
     if (/FROM usuario_empresa /.test(sql)) return [o.membresia === false ? [] : [{ usuario_id: 3 }]];
-    if (/FROM cont_entidades /.test(sql)) return [o.entidades === false ? [] : (params?.[1] as number[]).map(id => ({ id }))];
+    if (/FROM cont_entidades /.test(sql)) return [o.entidades === false ? [] : (Array.isArray(params?.[1]) ? (params?.[1] as number[]) : [params?.[1] as number]).map(id => ({ id }))];
     if (/FROM cont_fiscal_asignaciones /.test(sql)) return [asig];
     throw new Error("consulta inesperada: " + sql);
   });
@@ -32,8 +32,10 @@ describe("proveedor fiscal B1", () => {
     for (const [accion, campo] of [["gestion", "puede_gestionar"], ["aprobacion", "puede_aprobar"]] as const) {
       const { conn, query } = conexion([{ entidad_id: 5 }]);
       expect(await autorizarFiscalB1Tx(conn, { ...solicitud, entidadId: 5, accion })).toEqual({ permitido: true, entidadIds: [5] });
-      expect(sqls(query)[2]).toContain(`${campo}=1`);
-      expect(query.mock.calls[2][1]).toEqual([7, 3, 5]);
+      expect(sqls(query)[3]).toContain(`${campo}=1`);                // [0] entidad, [1] usuarios, [2] usuario_empresa, [3] candidatas
+      expect(query.mock.calls[3][1]).toEqual([7, 3, 5]);
+      // con entidad concreta la entidad se bloquea PRIMERO (orden global empresa → entidad → autorización), igual que los escritores
+      expect(sqls(query).map(x => /FROM (\w+)/.exec(x)![1] + (x.includes("FOR UPDATE") ? "*" : ""))).toEqual(["cont_entidades*", "usuarios*", "usuario_empresa*", "cont_fiscal_asignaciones", "cont_entidades*", "cont_fiscal_asignaciones*"]);
     }
   });
   it("deniega ámbitos inválidos, ausentes o fallos de la fuente", async () => {
@@ -77,7 +79,7 @@ describe("proveedor fiscal B1", () => {
   it("adapta las acciones del contrato sin ampliar la entidad solicitada", async () => {
     const { conn, query } = conexion([{ entidad_id: 5 }]);
     expect(await autorizarRepSemB1Tx(conn, { usuarioId: 3, empresaId: 7, entidadId: 5, accion: "gestionar_borradores" })).toEqual({ permitido: true, entidadIds: [5] });
-    expect(sqls(query)[2]).toContain("puede_gestionar=1");
+    expect(sqls(query)[3]).toContain("puede_gestionar=1");
     expect(await autorizarRepSemB1Tx(conn, { usuarioId: 3, empresaId: 7, accion: "aprobar_inventado" })).toEqual({ permitido: false, motivo: "NO_INTEGRADO" });
   });
 });

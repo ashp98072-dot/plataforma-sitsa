@@ -23,9 +23,15 @@ export async function autorizarFiscalB1Tx(conn: PoolConnection, solicitud: Solic
     return { permitido: false, motivo: "SIN_AUTORIZACION_FISCAL" };
   }
   try {
-    // ORDEN DE BLOQUEO FIJO, una sentencia por tabla: usuarios → usuario_empresa → cont_entidades (por id) → cont_fiscal_asignaciones (por entidad).
+    // ORDEN DE BLOQUEO FIJO, una sentencia por tabla: [cont_entidades si hay entidad concreta →] usuarios → usuario_empresa → cont_entidades (candidatas, por id) → cont_fiscal_asignaciones (por entidad).
     // Un único SELECT … JOIN … FOR UPDATE dejaba el orden de los bloqueos al optimizador: dos sesiones podían recorrer el JOIN en sentido contrario
     // (asignaciones→entidades frente a entidades→asignaciones) y provocar un deadlock real de InnoDB (visto en MariaDB 11.8.9).
+    // Con entidad concreta, la entidad se bloquea PRIMERO (orden global: empresa → entidad → autorización fiscal). Los escritores (bloquearAmbito, y los de CxP publicados por Codex) toman
+    // la entidad antes que el usuario; si aquí se tomara al revés (usuario → entidad) dos solicitudes del mismo usuario formaban un ciclo y se abortaban (MIL-ACEL-09 §5).
+    if (entidadId != null) {
+      const [e0] = await conn.query<RowDataPacket[]>("SELECT id FROM cont_entidades WHERE empresa_id=? AND id=? AND activa=1 FOR UPDATE", [empresaId, entidadId]);
+      if (e0.length === 0) return { permitido: false, motivo: "SIN_AUTORIZACION_ENTIDAD" };
+    }
     const [us] = await conn.query<RowDataPacket[]>("SELECT id FROM usuarios WHERE id=? AND activo=1 FOR UPDATE", [usuarioId]);
     if (us.length === 0) return { permitido: false, motivo: entidadId == null ? "SIN_AUTORIZACION_FISCAL" : "SIN_AUTORIZACION_ENTIDAD" };
     const [ue] = await conn.query<RowDataPacket[]>("SELECT usuario_id FROM usuario_empresa WHERE empresa_id=? AND usuario_id=? FOR UPDATE", [empresaId, usuarioId]);

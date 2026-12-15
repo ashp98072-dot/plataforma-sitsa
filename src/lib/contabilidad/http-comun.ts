@@ -14,6 +14,8 @@ export async function cuerpo(req: Request): Promise<Record<string, unknown>> {
 /** Errores de dominio (con `codigo`), de ámbito/autorización y de esquema; cualquier otro → 500 sin detalles. */
 export function manejarError(e: unknown, etiqueta: string): NextResponse {
   if (e instanceof AccesoContable) return NextResponse.json({ error: e.message, codigo: (e as { codigo?: string }).codigo }, { status: e.status, headers: NO_STORE });
+  // Un interbloqueo o espera agotada NUNCA es una denegación: se informa como conflicto reintentable.
+  if (["ER_LOCK_DEADLOCK", "ER_LOCK_WAIT_TIMEOUT"].includes((e as { code?: string })?.code ?? "")) return NextResponse.json({ error: "Conflicto de concurrencia; reintenta la operación.", codigo: "CONFLICTO" }, { status: 409, headers: NO_STORE });
   const acceso = errorAmbito(e);
   if (acceso) { acceso.headers.set("Cache-Control", NO_STORE["Cache-Control"]); return acceso; }
   console.error(`[${etiqueta}]`, { code: (e as { code?: string })?.code ?? "desconocido" });
