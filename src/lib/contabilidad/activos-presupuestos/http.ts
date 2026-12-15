@@ -3,7 +3,7 @@ import { requireTenantModulo } from "@/lib/tenant";
 import { AccesoContable, ambitoDesdeRequest } from "../ambito";
 import { csv, cuerpo, idRuta, json, manejarError, NO_STORE } from "../http-comun";
 import { calcularDepreciacion, crearActivo, csvDepreciacion, darDeBajaActivo, definirReglaDepreciacion, historialActivo, listarActivos, listarReglasDepreciacion, mejorarActivo, trasladarActivo } from "./activos";
-import { avanzarPresupuesto, crearPresupuesto, csvEjecucion, definirLineasPresupuesto, ejecucionPresupuesto, lineasPresupuesto, listarPresupuestos } from "./presupuestos";
+import { avanzarPresupuesto, comparativoPorEntidad, crearPresupuesto, csvDimension, csvEjecucion, definirLineasPresupuesto, ejecucionPorDimension, ejecucionPresupuesto, lineasPresupuesto, listarPresupuestos } from "./presupuestos";
 
 /** Activos fijos básicos y presupuestos informativos (MIL-ACEL-09 §6, laboratorio). Empresa y usuario salen de la sesión; lecturas B1 consulta, escrituras B1 gestión dentro de la transacción. */
 export async function activosPresupuestosHttp(req: Request, slug: string, ruta: string[]): Promise<NextResponse> {
@@ -11,7 +11,7 @@ export async function activosPresupuestosHttp(req: Request, slug: string, ruta: 
   if (g.error) { g.error.headers.set("Cache-Control", NO_STORE["Cache-Control"]); return g.error as NextResponse; }
   try {
     const sp = new URL(req.url).searchParams;
-    for (const k of sp.keys()) if (!["entidad", "hasta", "mes", "formato"].includes(k)) throw new AccesoContable("Parámetro no admitido.", 400);
+    for (const k of sp.keys()) if (!["entidad", "hasta", "mes", "formato", "por", "mesDesde", "mesHasta", "cuenta", "centro", "codigo"].includes(k)) throw new AccesoContable("Parámetro no admitido.", 400);
     const ambito = ambitoDesdeRequest(req, g.session), e = g.empresa.id, u = g.session.id, [a, b, c] = ruta, f = sp.get("formato");
     if (f != null && f !== "csv") throw new AccesoContable("Formato no admitido.", 400);
     if (a === "activos") {
@@ -31,6 +31,8 @@ export async function activosPresupuestosHttp(req: Request, slug: string, ruta: 
       if (m === "GET" && b && c === "lineas") return json({ lineas: await lineasPresupuesto(e, ambito, idRuta(b)) });
       if (m === "PUT" && b && c === "lineas") { const x = await cuerpo(req); return json(await definirLineasPresupuesto(e, ambito, idRuta(b), x.lineas)); }
       if (m === "PUT" && b && c === "estado") { const x = await cuerpo(req); return json(await avanzarPresupuesto(e, ambito, idRuta(b), x.estado)); }
+      if (m === "GET" && b === "comparativo-entidades" && !c) return json({ comparativo: await comparativoPorEntidad(e, u, { codigo: sp.get("codigo"), mesHasta: sp.get("mesHasta") }) });
+      if (m === "GET" && b && c === "variaciones") { const r = await ejecucionPorDimension(e, ambito, idRuta(b), { por: sp.get("por") ?? "cuenta", mesDesde: sp.get("mesDesde"), mesHasta: sp.get("mesHasta"), cuentaId: sp.get("cuenta"), centroId: sp.get("centro") }); return f === "csv" ? csv(csvDimension(r), "variaciones-presupuesto-laboratorio.csv") : json({ variaciones: r }); }
       if (m === "GET" && b && c === "ejecucion") { const r = await ejecucionPresupuesto(e, ambito, idRuta(b), sp.get("mes")); return f === "csv" ? csv(csvEjecucion(r), "ejecucion-presupuesto-laboratorio.csv") : json({ ejecucion: r }); }
     }
     return json({ error: "Ruta no encontrada." }, 404);

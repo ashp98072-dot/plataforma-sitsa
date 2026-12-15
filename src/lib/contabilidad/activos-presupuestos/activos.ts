@@ -79,7 +79,7 @@ export const definirReglaDepreciacion = async (empresaId: number, usuarioId: num
   if (!(INICIOS as readonly string[]).includes(inicio)) throw new ErrorActivos("Inicio de depreciación inválido.", "CAMPO_INVALIDO", 400);
   if (!Number.isInteger(vida) || vida < 1 || vida > 1200) throw new ErrorActivos("Vida útil inválida (1–1200 meses).", "CAMPO_INVALIDO", 400);
   return escritor(empresaId, ambito, async c => {
-    await c.query("INSERT INTO cont_af_reglas (empresa_id, entidad_id, categoria, metodo, vida_meses, residual, inicio_en, aprobada, actualizado_por) VALUES (?,?,?,?,?,?,?,0,?) ON DUPLICATE KEY UPDATE metodo=VALUES(metodo), vida_meses=VALUES(vida_meses), residual=VALUES(residual), inicio_en=VALUES(inicio_en), aprobada=0, actualizado_por=VALUES(actualizado_por)", [empresaId, ambito.entidadId, categoria, metodo, vida, dec(residual), inicio, usuarioId]);
+    await c.query("INSERT INTO cont_af_reglas (empresa_id, entidad_id, categoria, metodo, vida_meses, residual, inicio_en, aprobada, actualizado_por) VALUES (?,?,?,?,?,?,?,0,?) ON DUPLICATE KEY UPDATE metodo=VALUES(metodo), vida_meses=VALUES(vida_meses), residual=VALUES(residual), inicio_en=VALUES(inicio_en), aprobada=0, aprobada_por=NULL, aprobada_en=NULL, actualizado_por=VALUES(actualizado_por)", [empresaId, ambito.entidadId, categoria, metodo, vida, dec(residual), inicio, usuarioId]);
     return { categoria, metodo, vidaMeses: vida, residual: dec(residual), inicioEn: inicio, aprobada: false };
   });
 };
@@ -88,6 +88,20 @@ export const listarReglasDepreciacion = (empresaId: number, ambito: AmbitoContab
   return r.map(x => ({ categoria: String(x.categoria), metodo: String(x.metodo), vidaMeses: Number(x.vida_meses), residual: String(x.residual), inicioEn: String(x.inicio_en), aprobada: Number(x.aprobada) === 1 }));
 });
 
+export type ParamDep = { costo: bigint; residual: bigint; metodo: string; vidaMeses: number; inicioEn: string; fechaAdquisicion: string };
+/** Último día del mes de una fecha AAAA-MM-DD. */
+export const finDeMes = (f: string) => { const [y, m] = f.split("-").map(Number); return new Date(Date.UTC(y, m, 0)).toISOString().slice(0, 10); };
+/** Último día del mes ANTERIOR al de la fecha. */
+export const finMesAnterior = (f: string) => { const [y, m] = f.split("-").map(Number); return new Date(Date.UTC(y, m - 1, 0)).toISOString().slice(0, 10); };
+/** Depreciación acumulada en línea recta al corte `hasta`, en centavos exactos: ⌊(costo − residual) × meses ÷ vida⌋, sin pasar de la base. Función PURA y única (reporte, corrida mensual y baja la comparten). */
+export function acumuladaAl(p: ParamDep, hasta: string): { meses: number; acumulada: bigint } {
+  const base = p.costo > p.residual ? p.costo - p.residual : BigInt(0);
+  const [ya, ma] = p.fechaAdquisicion.split("-").map(Number), [yh, mh] = hasta.split("-").map(Number);
+  let meses = (yh - ya) * 12 + (mh - ma) + (p.inicioEn === "MES_ADQUISICION" ? 1 : 0);
+  if (meses < 0) meses = 0;
+  if (meses > p.vidaMeses) meses = p.vidaMeses;
+  return { meses, acumulada: p.metodo === "SIN_DEPRECIACION" ? BigInt(0) : meses >= p.vidaMeses ? base : (base * BigInt(meses)) / BigInt(p.vidaMeses) };
+}
 /**
  * Depreciación de LABORATORIO al cierre de `hasta`: por activo no dado de baja antes de esa fecha y con regla configurada para su categoría. Línea recta en centavos exactos:
  * acumulada = ⌊(costo − residual) × meses ÷ vida⌋ (sin pasar de la base depreciable). Activos sin regla se informan aparte; nada se contabiliza ni se persiste.
@@ -104,11 +118,8 @@ export const calcularDepreciacion = async (empresaId: number, ambito: AmbitoCont
       const a = fila(x), r = reglas.get(a.categoria);
       if (!r) { sinRegla.push({ activoId: a.id, codigo: a.codigo, categoria: a.categoria }); continue; }
       const costo = BigInt(a.costo.replace(".", "")), residual = BigInt(String(r.residual).replace(".", "")), base = costo > residual ? costo - residual : BigInt(0);
-      const [ya, ma] = a.fechaAdquisicion.split("-").map(Number), [yh, mh] = hasta.split("-").map(Number);
-      let meses = (yh - ya) * 12 + (mh - ma) + (String(r.inicio_en) === "MES_ADQUISICION" ? 1 : 0);
-      if (meses < 0) meses = 0;
-      const vida = Number(r.vida_meses), acum = String(r.metodo) === "SIN_DEPRECIACION" ? BigInt(0) : meses >= vida ? base : (base * BigInt(meses)) / BigInt(vida);
-      lineas.push({ activoId: a.id, codigo: a.codigo, categoria: a.categoria, moneda: a.moneda, costo: a.costo, baseDepreciable: dec(base), mesesTranscurridos: Math.min(meses, vida), depreciacionAcumulada: dec(acum), valorEnLibros: dec(costo - acum) });
+      const { meses, acumulada: acum } = acumuladaAl({ costo, residual, metodo: String(r.metodo), vidaMeses: Number(r.vida_meses), inicioEn: String(r.inicio_en), fechaAdquisicion: a.fechaAdquisicion }, hasta);
+      lineas.push({ activoId: a.id, codigo: a.codigo, categoria: a.categoria, moneda: a.moneda, costo: a.costo, baseDepreciable: dec(base), mesesTranscurridos: meses, depreciacionAcumulada: dec(acum), valorEnLibros: dec(costo - acum) });
       const t = totales.get(a.moneda) ?? { costo: BigInt(0), acumulada: BigInt(0) }; t.costo += costo; t.acumulada += acum; totales.set(a.moneda, t);
     }
     return { hasta, aviso: "Cálculo de laboratorio con reglas configurables NO aprobadas: no es el método definitivo, no se contabiliza y no modifica el costo.", lineas, sinRegla, totalesPorMoneda: [...totales].map(([moneda, t]) => ({ moneda, costo: dec(t.costo), depreciacionAcumulada: dec(t.acumulada), valorEnLibros: dec(t.costo - t.acumulada) })) };

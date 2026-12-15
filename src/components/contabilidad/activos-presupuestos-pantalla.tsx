@@ -3,7 +3,7 @@ import { useCallback, useEffect, useState } from "react";
 import { Aviso, CLASE_BOTON, CLASE_CAMPO, CLASE_NUM, CLASE_TABLA, CLASE_TH } from "./tesoreria-comun";
 import { api, LabShell, type ContextoLab } from "./lab-shell";
 
-const TABS = ["Activos", "Depreciación", "Presupuestos", "Ejecución"] as const;
+const TABS = ["Activos", "Depreciación", "Presupuestos", "Ejecución", "Variaciones"] as const;
 const hoy = () => new Date().toISOString().slice(0, 10);
 type Activo = { id: number; codigo: string; descripcion: string; categoria: string; ubicacion: string; fechaAdquisicion: string; costo: string; moneda: string; estado: string };
 type Presupuesto = { id: number; codigo: string; nombre: string; ejercicio: number; estado: string; control: string; total: string };
@@ -11,7 +11,7 @@ const msg = (x: unknown) => (x as Error).message;
 
 export function ActivosPresupuestosPantalla({ slug }: { slug: string }) {
   return <LabShell slug={slug} titulo="Activos fijos y presupuestos" tabs={TABS} descripcion="Laboratorio con datos sintéticos. Las reglas de depreciación son configurables y NO están aprobadas; el cálculo no genera asientos. El presupuesto es informativo y no bloquea operaciones.">
-    {(ctx, tab) => tab === "Activos" ? <Activos ctx={ctx} /> : tab === "Depreciación" ? <Depreciacion ctx={ctx} /> : tab === "Presupuestos" ? <Presupuestos ctx={ctx} /> : <Ejecucion ctx={ctx} />}
+    {(ctx, tab) => tab === "Activos" ? <Activos ctx={ctx} /> : tab === "Depreciación" ? <Depreciacion ctx={ctx} /> : tab === "Presupuestos" ? <Presupuestos ctx={ctx} /> : tab === "Ejecución" ? <Ejecucion ctx={ctx} /> : <Variaciones ctx={ctx} />}
   </LabShell>;
 }
 
@@ -137,5 +137,30 @@ function Ejecucion({ ctx }: { ctx: ContextoLab }) {
         <thead><tr>{["Cuenta", "Grupo", "Presupuestado", "Registrado", "Diferencia"].map(h => <th key={h} scope="col" className={CLASE_TH}>{h}</th>)}</tr></thead>
         <tbody>{r.lineas.map(x => <tr key={x.cuenta} className="border-t border-[var(--border)]"><td className="p-2">{x.cuenta}</td><td className="p-2">{x.grupo}</td><td className={`p-2 ${CLASE_NUM}`}>{x.presupuestado}</td><td className={`p-2 ${CLASE_NUM}`}>{x.registrado}</td><td className={`p-2 ${CLASE_NUM}`}>{x.diferencia}</td></tr>)}</tbody>
         <tfoot><tr className="border-t font-semibold"><td className="p-2" colSpan={2}>Total</td><td className={`p-2 ${CLASE_NUM}`}>{r.totales.presupuestado}</td><td className={`p-2 ${CLASE_NUM}`}>{r.totales.registrado}</td><td className={`p-2 ${CLASE_NUM}`}>{r.totales.diferencia}</td></tr></tfoot></table></div></div>}
+  </div>;
+}
+
+type Fila = { etiqueta: string; presupuestado: string; registrado: string; variacion: string; variacionPct: string | null; desfavorable: boolean };
+type Var = { aviso?: string; filas: Fila[]; totales: { presupuestado: string; registrado: string; variacion: string } };
+function Variaciones({ ctx }: { ctx: ContextoLab }) {
+  const { base, l, error: e0 } = usePres(ctx), [id, setId] = useState(""), [por, setPor] = useState("cuenta"), [r, setR] = useState<Var | null>(null), [error, setError] = useState("");
+  const [ent, setEnt] = useState<{ filas: { entidadId: number; presupuestado: string; registrado: string; variacion: string; variacionPct: string | null }[]; entidadesSinAcceso: number } | null>(null), [codigo, setCodigo] = useState("");
+  const ver = async () => { setError(""); try { const d = await api(`${base}/${id}/variaciones?por=${por}&${ctx.q}`); setR(d.variaciones ?? d); } catch (x) { setError(msg(x)); } };
+  const comparar = async () => { setError(""); try { const d = await api(`${base}/comparativo-entidades?codigo=${encodeURIComponent(codigo)}&${ctx.q}`); setEnt(d.comparativo ?? d); } catch (x) { setError(msg(x)); } };
+  return <div className="space-y-4">
+    <Aviso error={error || e0} ok="" />
+    <div className="flex flex-wrap items-end gap-2 print:hidden">
+      <label>Presupuesto para variaciones <select aria-label="Presupuesto para variaciones" className={CLASE_CAMPO} value={id} onChange={e => setId(e.target.value)}><option value="">Seleccionar</option>{l.map(p => <option key={p.id} value={p.id}>{p.codigo}</option>)}</select></label>
+      <label>Agrupar por <select aria-label="Agrupar por" className={CLASE_CAMPO} value={por} onChange={e => setPor(e.target.value)}><option value="cuenta">Cuenta</option><option value="periodo">Período</option><option value="centro">Centro de costo</option></select></label>
+      <button type="button" className={CLASE_BOTON} disabled={!id} onClick={ver}>Ver variaciones</button>
+      {id && <a className={CLASE_BOTON} href={`${base}/${id}/variaciones?por=${por}&formato=csv&${ctx.q}`}>Exportar variaciones CSV</a>}</div>
+    {r && <div className={CLASE_TABLA}><table className="w-full text-left text-sm"><caption className="pb-2 text-left">Variaciones por {por} (informativo; no bloquea operaciones)</caption>
+      <thead><tr>{["Dimensión", "Presupuestado", "Registrado", "Variación", "%"].map(h => <th key={h} scope="col" className={CLASE_TH}>{h}</th>)}</tr></thead>
+      <tbody>{r.filas.map(x => <tr key={x.etiqueta} className="border-t border-[var(--border)]"><td className="p-2">{x.etiqueta}{x.desfavorable ? " (desfavorable)" : ""}</td><td className={`p-2 ${CLASE_NUM}`}>{x.presupuestado}</td><td className={`p-2 ${CLASE_NUM}`}>{x.registrado}</td><td className={`p-2 ${CLASE_NUM}`}>{x.variacion}</td><td className={`p-2 ${CLASE_NUM}`}>{x.variacionPct ?? "—"}</td></tr>)}</tbody>
+      <tfoot><tr className="border-t font-semibold"><td className="p-2">Total</td><td className={`p-2 ${CLASE_NUM}`}>{r.totales.presupuestado}</td><td className={`p-2 ${CLASE_NUM}`}>{r.totales.registrado}</td><td className={`p-2 ${CLASE_NUM}`}>{r.totales.variacion}</td><td /></tr></tfoot></table></div>}
+    <div className="flex flex-wrap items-end gap-2 print:hidden"><label>Código de presupuesto (todas las entidades) <input className={CLASE_CAMPO} value={codigo} onChange={e => setCodigo(e.target.value)} /></label><button type="button" className={CLASE_BOTON} disabled={!codigo} onClick={comparar}>Comparar entidades</button></div>
+    {ent && <div className={CLASE_TABLA}><table className="w-full text-left text-sm"><caption className="pb-2 text-left">Comparativo por entidad fiscal ({ent.entidadesSinAcceso} sin acceso)</caption>
+      <thead><tr>{["Entidad", "Presupuestado", "Registrado", "Variación", "%"].map(h => <th key={h} scope="col" className={CLASE_TH}>{h}</th>)}</tr></thead>
+      <tbody>{ent.filas.map(x => <tr key={x.entidadId} className="border-t border-[var(--border)]"><td className="p-2">{x.entidadId}</td><td className={`p-2 ${CLASE_NUM}`}>{x.presupuestado}</td><td className={`p-2 ${CLASE_NUM}`}>{x.registrado}</td><td className={`p-2 ${CLASE_NUM}`}>{x.variacion}</td><td className={`p-2 ${CLASE_NUM}`}>{x.variacionPct ?? "—"}</td></tr>)}</tbody></table></div>}
   </div>;
 }
