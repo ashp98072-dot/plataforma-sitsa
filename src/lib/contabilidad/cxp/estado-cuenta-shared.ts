@@ -62,7 +62,11 @@ const PAGE_MAX = 1_000_000;
 const ENTERO_RE = /^[0-9]{1,10}$/;
 const entero = (v: string, max: number): number | undefined => (ENTERO_RE.test(v) && Number(v) >= 1 && Number(v) <= max ? Number(v) : undefined);
 const FECHA_RE = /^\d{4}-\d{2}-\d{2}$/;
-const fechaReal = (v: string): boolean => FECHA_RE.test(v) && new Date(`${v}T00:00:00Z`).toISOString().slice(0, 10) === v;
+const fechaReal = (v: string): boolean => {
+  if (!FECHA_RE.test(v)) return false;
+  const fecha = new Date(`${v}T00:00:00Z`);
+  return Number.isFinite(fecha.getTime()) && fecha.toISOString().slice(0, 10) === v;
+};
 
 export type ResultadoFiltrosEstado = { ok: true; filtros: FiltrosEstadoCuenta; corte?: string } | { ok: false; error: string };
 

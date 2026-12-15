@@ -71,6 +71,38 @@ jobs:
           FEL3_EXIGIR_11_8_9: 'SI'
         run: npx vitest run src/lib/fel/fel3.db.test.ts --no-file-parallelism
 
+  cxp-mariadb:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    services:
+      mariadb:
+        image: mariadb:11.8.9
+        env:
+          MARIADB_ALLOW_EMPTY_ROOT_PASSWORD: '1'
+          MARIADB_ROOT_HOST: '%'
+        ports: ['3407:3306']
+        options: >-
+          --health-cmd="healthcheck.sh --connect --innodb_initialized"
+          --health-interval=5s --health-timeout=5s --health-retries=20
+    steps:
+      - uses: actions/checkout@v4.2.2
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4.4.0
+        with:
+          node-version: '22'
+          cache: npm
+      - run: npm ci --no-audit --no-fund
+      - name: Suite CxP (propiedad de la línea de integración desde MIL-ACEL-11)
+        run: npx vitest run src/lib/contabilidad/cxp src/components/contabilidad/cxp-anticipos-lab.dom.test.ts --no-file-parallelism
+      - name: CxP con MariaDB 11.8.9 (estado de cuenta, anticipos, devolución)
+        env:
+          LIQ_TEST_DB_PORT: '3407'
+          TES_DB_PORT: '3407'
+          TES_ARNES_DESTRUCTIVO: 'SI'
+          TES_EXIGIR_11_8_9: 'SI'
+        run: npx vitest run src/lib/contabilidad/cxp/estado-cuenta.db.test.ts src/lib/contabilidad/cxp/anticipos-devolucion.db.test.ts src/lib/contabilidad/cxp/devolucion-tesoreria.db.test.ts --no-file-parallelism
+
   facturacion-fiscal-mariadb:
     runs-on: ubuntu-24.04
     timeout-minutes: 30
