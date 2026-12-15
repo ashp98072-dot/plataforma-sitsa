@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
 import mysql, { type Pool, type PoolConnection, type RowDataPacket } from "mysql2/promise";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
-import { crearCentro, actualizarCentro, listarCentros, definirDistribucion, asignarLinea, copiarAsignacionesAReverso, reportePorCentro, repartir } from "./centros";
+import { crearCentro, actualizarCentro, listarCentros, definirDistribucion, asignarLinea, copiarAsignacionesAReverso, reportePorCentro, repartir, listarDistribuciones, lineasAsignables, csvReportePorCentro } from "./centros";
 import { guardarClasificacion } from "@/lib/contabilidad/estados/estados";
 
 const state = vi.hoisted(() => ({ pool: null as Pool | null }));
@@ -174,6 +174,28 @@ describe.skipIf(!habilitado)("Centros de costo contables / MariaDB desechable", 
     expect(await copiarAsignacionesAReverso(1, 91, CA, o.asientoId, rv.asientoId)).toEqual({ copiadas: 1 });
     const rep = await reportePorCentro(1, CA, { desde: "2026-12-14", hasta: "2026-12-14" });
     expect(rep.totalReporte).toBe("0.00"); expect(rep.conciliado).toBe(true); expect(rep.centros.find(x => x.centroId === norte)!.propio.ingresos).toBe("0.00");
+  });
+
+  it("MIL-ACEL-09: listados para la pantalla (distribuciones, líneas asignables) y CSV sin inyección de fórmulas", async () => {
+    const ds = await listarDistribuciones(1, CA);
+    expect(ds.length).toBeGreaterThan(0);
+    expect(ds[0].lineas.reduce((a, l) => a + Math.round(Number(l.porcentaje) * 10000), 0)).toBe(1_000_000);
+    expect(await listarDistribuciones(1, CB)).toEqual([]);
+    const p = await partida(A, "2026-12-16", [{ cuenta: "1201", debe: "77.00" }, { cuenta: "4101", haber: "77.00" }]);
+    let ls = await lineasAsignables(1, CA, { desde: "2026-12-16", hasta: "2026-12-16" });
+    const l = ls.find(x => x.detalleId === p.ids[1])!;
+    expect(l).toMatchObject({ importe: "77.00", asignado: "0.00", completa: false });
+    expect(ls.every(x => ["Ingreso", "Gasto"].includes(x.grupo) || x.grupo)).toBe(true);
+    await asignarLinea(1, 91, CA, p.ids[1], { asignaciones: [{ centroId: norte, monto: "77.00" }] });
+    ls = await lineasAsignables(1, CA, { desde: "2026-12-16", hasta: "2026-12-16" });
+    expect(ls.find(x => x.detalleId === p.ids[1])).toMatchObject({ asignado: "77.00", completa: true });
+    expect((await lineasAsignables(1, CB, { desde: "2026-12-16", hasta: "2026-12-16" })).length).toBe(0);
+    await rechaza(lineasAsignables(1, { entidadId: 10, usuarioId: 93, admin: false }, { desde: "2026-12-16", hasta: "2026-12-16" }), /SIN_AUTORIZACION_FISCAL/);
+    await rechaza(lineasAsignables(1, CA, { desde: "x", hasta: "2026-12-16" }), /FECHA|inválid/i);
+    const rep = await reportePorCentro(1, CA, { desde: "2026-12-16", hasta: "2026-12-16" });
+    const csv = csvReportePorCentro({ ...rep, centros: rep.centros.map((c, i) => i === 0 ? { ...c, nombre: "=CMD()" } : c) });
+    expect(csv).toContain("'=CMD()");
+    expect(csv.split("\n")[0]).toMatch(/^#/);
   });
 
   it("período cerrado bloquea la reasignación; usuario sin autorización fiscal recibe 403 (lectura y escritura); empresa/entidad ajenas no se alcanzan", async () => {

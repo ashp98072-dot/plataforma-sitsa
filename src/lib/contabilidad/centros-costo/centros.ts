@@ -233,3 +233,36 @@ export async function reportePorCentro(empresaId: number, ambito: AmbitoContable
       etiqueta: "Distribución y criterios de laboratorio: no son una política empresarial aprobada." };
   });
 }
+
+export async function listarDistribuciones(empresaId: number, ambito: AmbitoContable) {
+  return lector(empresaId, ambito, async c => {
+    const [ds] = await c.query<RowDataPacket[]>("SELECT id, codigo, nombre, activa FROM cont_cc_distribuciones WHERE empresa_id=? AND entidad_id=? ORDER BY codigo", [empresaId, ambito.entidadId]);
+    const [ls] = await c.query<RowDataPacket[]>("SELECT l.distribucion_id, l.centro_id, l.porcentaje, k.codigo FROM cont_cc_distribucion_lineas l JOIN cont_centros_costo k ON k.empresa_id=l.empresa_id AND k.entidad_id=l.entidad_id AND k.id=l.centro_id WHERE l.empresa_id=? AND l.entidad_id=? ORDER BY l.distribucion_id, k.codigo", [empresaId, ambito.entidadId]);
+    return ds.map(d => ({ id: Number(d.id), codigo: String(d.codigo), nombre: String(d.nombre), activa: Number(d.activa) === 1,
+      lineas: ls.filter(l => Number(l.distribucion_id) === Number(d.id)).map(l => ({ centroId: Number(l.centro_id), codigo: String(l.codigo), porcentaje: String(l.porcentaje) })) }));
+  });
+}
+
+/** Líneas de ingreso/gasto de partidas REGISTRADAS del rango (sin partidas de cierre) con su importe y lo ya asignado a centros. Base de la pantalla de asignación. */
+export async function lineasAsignables(empresaId: number, ambito: AmbitoContable, d: { desde: unknown; hasta: unknown }) {
+  const f = (v: unknown) => { if (typeof v !== "string" || !/^[1-9]\d{3}-\d{2}-\d{2}$/.test(v)) throw new ErrorCentros("Fecha inválida (AAAA-MM-DD).", "FECHA_INVALIDA", 400); return v; };
+  const desde = f(d.desde), hasta = f(d.hasta); if (desde > hasta) throw new ErrorCentros("«desde» no puede ser posterior a «hasta».", "FECHA_INVALIDA", 400);
+  return lector(empresaId, ambito, async c => {
+    const [r] = await c.query<RowDataPacket[]>(`SELECT d.id detalle, a.numero, DATE_FORMAT(a.fecha,'%Y-%m-%d') fecha, cu.codigo cuenta, cu.nombre cuenta_nombre, k.grupo, d.debe, d.haber,
+        (SELECT COALESCE(SUM(s.monto),0) FROM cont_cc_asignaciones s WHERE s.detalle_id=d.id) asignado
+      FROM cont_asientos a JOIN cont_asiento_detalle d ON d.empresa_id=a.empresa_id AND d.entidad_id=a.entidad_id AND d.asiento_id=a.id
+      JOIN cont_cuentas cu ON cu.empresa_id=d.empresa_id AND cu.entidad_id=d.entidad_id AND cu.id=d.cuenta_id
+      JOIN cont_estado_clasificacion k ON k.empresa_id=d.empresa_id AND k.entidad_id=d.entidad_id AND k.cuenta_id=d.cuenta_id AND k.grupo IN ('INGRESO','GASTO')
+      LEFT JOIN cont_cierres ci ON ci.empresa_id=a.empresa_id AND ci.entidad_id=a.entidad_id AND (ci.asiento_cierre_id=a.id OR ci.asiento_reverso_id=a.id)
+      WHERE a.empresa_id=? AND a.entidad_id=? AND a.estado='Registrado' AND a.fecha BETWEEN ? AND ? AND ci.id IS NULL ORDER BY a.fecha, a.id, d.id LIMIT 500`, [empresaId, ambito.entidadId, desde, hasta]);
+    return r.map(x => { const debito = Number(x.debe) > 0, importe = dec(cent(String(debito ? x.debe : x.haber))); return { detalleId: Number(x.detalle), asiento: String(x.numero), fecha: String(x.fecha), cuenta: `${x.cuenta} ${x.cuenta_nombre}`, grupo: String(x.grupo), lado: debito ? "DEBE" : "HABER", importe, asignado: dec(cent(String(x.asignado))), completa: cent(String(x.asignado)) === cent(importe) }; });
+  });
+}
+
+const celdaCsv = (v: string) => { const t = /^[=+\-@\t\r]/.test(v) ? `'${v}` : v; return /[",\n\r]/.test(t) ? `"${t.replaceAll('"', '""')}"` : t; };
+export function csvReportePorCentro(r: Awaited<ReturnType<typeof reportePorCentro>>) {
+  const fila = (x: string[]) => x.map(celdaCsv).join(",");
+  return [`# ${r.etiqueta}`, `# reporte=centros-de-costo desde=${r.desde} hasta=${r.hasta} conciliado=${r.conciliado ? "SI" : "NO"}`, "codigo,nombre,ingresos_propios,gastos_propios,resultado_propio,ingresos_acumulados,gastos_acumulados,resultado_acumulado",
+    ...r.centros.map(x => fila([x.codigo, x.nombre, x.propio.ingresos, x.propio.gastos, x.propio.resultado, x.acumulado.ingresos, x.acumulado.gastos, x.acumulado.resultado])),
+    fila(["(sin asignar)", "", r.sinAsignar.ingresos, r.sinAsignar.gastos, r.sinAsignar.resultado, "", "", ""]), fila(["TOTAL REPORTE", "", "", "", r.totalReporte, "", "", ""]), fila(["RESULTADO ESTADO", "", "", "", r.resultadoEstado, "", "", ""])].join("\n") + "\n";
+}

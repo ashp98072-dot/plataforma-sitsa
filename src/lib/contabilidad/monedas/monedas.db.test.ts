@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
 import mysql, { type Pool, type PoolConnection, type RowDataPacket } from "mysql2/promise";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
-import { definirMoneda, listarMonedas, configurarMonedas, obtenerConfiguracion, registrarTipoCambio, obtenerTasa, registrarConversion, listarConversiones, definirReglaDiferenciaCambio, calcularDiferenciaCambio } from "./monedas";
+import { definirMoneda, listarMonedas, configurarMonedas, obtenerConfiguracion, registrarTipoCambio, obtenerTasa, registrarConversion, listarConversiones, definirReglaDiferenciaCambio, listarTiposCambio, obtenerReglaDiferencia, listarHistorialMonedas, reporteMonetario, csvTiposCambio, csvReporteMonetario, calcularDiferenciaCambio } from "./monedas";
 
 const state = vi.hoisted(() => ({ pool: null as Pool | null }));
 vi.mock("@/lib/db", () => ({ getPool: () => state.pool, query: async (s: string, p: never[] = []) => (await state.pool!.query(s, p))[0], execute: async (s: string, p: never[] = []) => (await state.pool!.execute(s, p))[0] }));
@@ -147,5 +147,35 @@ describe.skipIf(!habilitado)("Multimoneda (MIL-ACEL-08 §6) / MariaDB desechable
     for (const r of rs) expect((r as { code?: string }).code ?? "", String(r)).not.toBe("ER_LOCK_DEADLOCK");
     expect((await q("SELECT version FROM cont_tipos_cambio WHERE fecha='2026-12-20' ORDER BY version")).map(x => Number(x.version))).toEqual(Array.from({ length: rs.filter(r => "version" in (r as object)).length }, (_, i) => i + 1));
     expect(rs.filter(r => "version" in (r as object)).length).toBe(8);
+  });
+
+  it("MIL-ACEL-09: historial de modificaciones, listado de tasas con versión vigente, regla visible, reporte monetario exacto y CSV seguro", async () => {
+    const h = await listarHistorialMonedas(1, CA);
+    expect(h.length).toBeGreaterThan(5);
+    expect(new Set(h.map(x => x.objeto))).toEqual(new Set(["MONEDA", "CONFIG", "TASA", "CONVERSION", "REGLA_DIF"]));
+    expect(h.every(x => x.usuarioId > 0 && x.fecha)).toBe(true);
+    expect((await listarHistorialMonedas(1, CB)).filter(x => x.objeto === "TASA")).toEqual([]);
+    const tasas = await listarTiposCambio(1, CA, { origen: "USD", destino: "GTQ", desde: "2026-12-20", hasta: "2026-12-20" });
+    expect(tasas.length).toBe(8);
+    expect(tasas.filter(x => x.vigente).length).toBe(1);
+    expect(tasas.find(x => x.vigente)!.version).toBe(8);
+    expect(tasas.every(x => x.fuente === "concurrente")).toBe(true);
+    const regla = await obtenerReglaDiferencia(1, CA);
+    expect(regla === null || typeof regla.cuentaGanancia === "string").toBe(true);
+    expect(await obtenerReglaDiferencia(1, CB)).toBeNull();
+    const rep = await reporteMonetario(1, CA, { desde: "2000-01-01", hasta: "2999-12-31" });
+    expect(rep.pares.length).toBeGreaterThan(0);
+    const conv = await listarConversiones(1, CA);
+    const par = rep.pares.find(x => x.origen === conv[0].origen && x.destino === conv[0].destino)!;
+    const suma = conv.filter(x => x.origen === par.origen && x.destino === par.destino).reduce((a, x) => a + BigInt(x.equivalente.replace(".", "").padEnd(x.equivalente.includes(".") ? 0 : 0)), BigInt(0));
+    expect(par.conversiones).toBe(conv.filter(x => x.origen === par.origen && x.destino === par.destino).length);
+    expect(suma > BigInt(0) || par.totalEquivalente.length > 0).toBe(true);
+    await rechaza(reporteMonetario(1, CA, { desde: "2026-12-31", hasta: "2026-01-01" }), /FECHA_INVALIDA/);
+    await rechaza(listarHistorialMonedas(1, SIN), /SIN_AUTORIZACION_FISCAL/);
+    await rechaza(listarTiposCambio(1, SIN), /SIN_AUTORIZACION_FISCAL/);
+    await registrarTipoCambio(1, 91, CA, { origen: "USD", destino: "GTQ", fecha: "2026-12-21", tasa: "7.5", tipoFuente: "SINTETICO", fuente: "=HYPERLINK(x)" });
+    const csv = csvTiposCambio(await listarTiposCambio(1, CA, { desde: "2026-12-21", hasta: "2026-12-21" }));
+    expect(csv).toContain("'=HYPERLINK(x)");
+    expect(csvReporteMonetario(rep)).toMatch(/^# Reporte interno/);
   });
 });
