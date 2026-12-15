@@ -19,11 +19,17 @@ it('filtra y pagina usando exclusivamente el actor y la empresa de la sesión',a
 });
 it('rechaza páginas y filtros no válidos antes de consultar',async()=>{
  vi.mocked(requireTenantCxc).mockResolvedValue({empresa:{id:1},session:{id:9,username:'actor'}} as never);
- for(const p of ['pagina=0','pagina=1.5','moneda=EUR','estado=inventado'])expect((await GET(new Request(`http://localhost/x?entidad=5&paginado=1&${p}`),ctx)).status).toBe(400);
+ for(const p of ['pagina=0','pagina=1.5','moneda=EUR','estado=inventado','fecha=2026-02-29','fecha=2026-04-31','fecha=2026-13-01'])expect((await GET(new Request(`http://localhost/x?entidad=5&paginado=1&${p}`),ctx)).status).toBe(400);
  expect(listarAnticiposPaginadosLab).not.toHaveBeenCalled();
 });
 it('no ejecuta consultas si se revoca el permiso de CxC',async()=>{
  vi.mocked(requireTenantCxc).mockResolvedValue({error:new Response(null,{status:403})} as never);
  expect((await GET(new Request('http://localhost/x?entidad=5&paginado=1'),ctx)).status).toBe(403);
  expect(listarAnticiposPaginadosLab).not.toHaveBeenCalled();
+});
+it('acepta fechas existentes, incluido el día bisiesto',async()=>{
+ vi.mocked(requireTenantCxc).mockResolvedValue({empresa:{id:1},session:{id:9,username:'actor'}} as never);
+ vi.mocked(listarAnticiposPaginadosLab).mockResolvedValue({anticipos:[],movimientos:[],total:0,totalMovimientos:0,pagina:1,paginaMovimientos:1});
+ expect((await GET(new Request('http://localhost/x?entidad=5&paginado=1&fecha=2024-02-29'),ctx)).status).toBe(200);
+ expect(listarAnticiposPaginadosLab).toHaveBeenCalledWith(expect.anything(),5,expect.objectContaining({fecha:'2024-02-29'}));
 });
