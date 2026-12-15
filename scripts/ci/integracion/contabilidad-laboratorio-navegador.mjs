@@ -527,6 +527,79 @@ try {
   check('variaciones: sin autorización fiscal 403; usuario de consulta puede leer', (await ctx95.request.get(`${API}/activos-presupuestos/presupuestos/1/variaciones?entidad=5&por=cuenta`)).status() === 403 && (await ctx94.request.get(`${API}/activos-presupuestos/presupuestos/1/variaciones?entidad=5&por=cuenta`)).status() === 200);
   await foto('29-presupuestos-variaciones');
 
+
+  // ───────────── CxP completo (MIL-ACEL-11): obligación → nota de crédito → pago por desembolso de Tesorería ─────────────
+  // Base: tablas CxP/Tesorería de laboratorio sobre los stand-ins del recorrido; el desembolso EMITIDO se SIEMBRA (la emisión y su asiento real se prueban en pagos-tesoreria.db.test.ts).
+  await c.query(`ALTER TABLE cxp_facturas ADD COLUMN IF NOT EXISTS serie_norm VARCHAR(100) NOT NULL DEFAULT '', ADD COLUMN IF NOT EXISTS numero_norm VARCHAR(100) NOT NULL DEFAULT '', ADD COLUMN IF NOT EXISTS isr_monto DECIMAL(14,2) NOT NULL DEFAULT 0, ADD COLUMN IF NOT EXISTS total_neto_pagar DECIMAL(14,2) NULL, ADD UNIQUE KEY uq_cxp_ambito (empresa_id, entidad_id, id)`);
+  await c.query("UPDATE cxp_facturas SET serie_norm=UPPER(serie), numero_norm=UPPER(numero), total_neto_pagar=total_documento");
+  await c.query(`CREATE TABLE IF NOT EXISTS compras_requerimientos (id INT AUTO_INCREMENT PRIMARY KEY, empresa_id INT NOT NULL, estado VARCHAR(20) NOT NULL, entidad_requirente_id INT NULL) ENGINE=InnoDB; CREATE TABLE IF NOT EXISTS compras_requerimiento_lineas (id INT AUTO_INCREMENT PRIMARY KEY, empresa_id INT NOT NULL, requerimiento_id INT NOT NULL, proveedor_id INT NOT NULL, serie_factura VARCHAR(100) NULL, numero_factura VARCHAR(100) NULL, total DECIMAL(12,2) NOT NULL) ENGINE=InnoDB;`);
+  await c.query("CREATE TABLE cxp_proveedor_fiscal(empresa_id INT,entidad_id INT,proveedor_id INT,activo TINYINT,PRIMARY KEY(empresa_id,entidad_id,proveedor_id)) ENGINE=InnoDB; INSERT INTO cxp_proveedor_fiscal VALUES(1,5,1,1)");
+  await c.query(fs.readFileSync('scripts/cxp-m3b1-ddl.sql', 'utf8'));
+  for (const f of ['mil-cont07-anticipos-cxp-lab.sql', 'lab-2026-12-cxp-complemento-migrate.sql']) await c.query(sqlf(f));
+  for (const f of ['src/lib/tesoreria/sql/tes-t1-laboratorio.sql', 'src/lib/tesoreria/sql/tes-t2t3-laboratorio.sql', 'src/lib/tesoreria/sql/tes-t4-laboratorio.sql']) await c.query(fs.readFileSync(f, 'utf8'));
+  await c.query("INSERT INTO cont_cuentas (empresa_id, entidad_id, codigo, nombre, tipo) VALUES (1,5,'2101','Proveedores','Pasivo')");
+  await c.query('INSERT INTO cont_estado_clasificacion (empresa_id,entidad_id,cuenta_id,grupo,seccion) VALUES (1,5,?,?,?)', [await id('2101'), 'PASIVO', 'Operación']);
+  await c.query("INSERT INTO cont_cuentas_rol (empresa_id,entidad_id,cuenta_id,rol) VALUES (1,5,?,'PROVEEDORES')", [await id('2101')]);
+  const fac = async (num, total) => Number((await c.query("INSERT INTO cxp_facturas (empresa_id,entidad_id,proveedor_id,tipo_documento,serie,numero,serie_norm,numero_norm,fecha_documento,base_neto,iva_monto,total_documento,total_neto_pagar,estado_admin) VALUES (1,5,1,'FACTURA','B',?,'B',?,?,?,0,?,?,'REGISTRADA')", [num, num, hoy, total, total, total]))[0].insertId);
+  const fB1 = await fac('201', '600.00'), fB2 = await fac('202', '400.00');
+  for (const f of [fB1, fB2]) await c.query("INSERT INTO cxp_factura_moneda_lab (empresa_id,entidad_id,factura_id,moneda,creado_por) VALUES (1,5,?,'GTQ',93)", [f]);
+  await c.query("INSERT IGNORE INTO cont_cuentas_bancarias (empresa_id, entidad_id, cuenta_id, banco, alias, moneda) VALUES (1,5,?,'Banco QA','Operativa','GTQ')", [await id('1101')]);
+  const cb = (await c.query("SELECT id FROM cont_cuentas_bancarias WHERE empresa_id=1 AND entidad_id=5 LIMIT 1"))[0][0].id;
+  const des = Number((await c.query("INSERT INTO tes_desembolsos (empresa_id,entidad_id,cuenta_bancaria_id,instrumento,numero_voucher,moneda,monto,fecha_documento,beneficiario_tipo,beneficiario_ref,beneficiario_nombre,concepto,estado,referencia_pago,clave_idempotencia,huella,preparado_por,autorizado_por,autorizado_en) VALUES (1,5,?,'TRANSFERENCIA','EGR-QA-1','GTQ',300.00,?,'PROVEEDOR',1,'Proveedor uno','Pago sintético','EMITIDO','TRF-QA-1','journey-des-0001',REPEAT('b',64),93,93,NOW())", [cb, hoy]))[0].insertId);
+  const baseCxp = await estadosApi(); const revBase = await n1("SELECT COUNT(*) n FROM cont_eventos WHERE reverso_de_id IS NOT NULL");
+
+  await page.goto(`${BASE}/e/qa/contabilidad/operaciones`, { waitUntil: 'domcontentloaded', timeout: T }); await page.getByLabel('Entidad fiscal').waitFor({ timeout: 60000 });
+  await page.getByRole('tab', { name: 'Configuración' }).click();
+  await page.getByRole('button', { name: 'Sembrar reglas sintéticas' }).click(); await estado(/sembradas/);
+  await asignar('GASTOS_OPERATIVOS', '5101');
+  for (const [lbl, tipo] of [['CxP: obligación sin recepción', 'CXP_OBLIGACION_DIRECTA'], ['CxP: nota de crédito del proveedor', 'CXP_NOTA_CREDITO_DIRECTA']]) { await page.getByLabel('Operación a habilitar', { exact: true }).selectOption({ label: lbl }); await page.getByRole('button', { name: 'Habilitar', exact: true }).click(); await estado(/Operación habilitada/); check(`habilitación por entidad de ${tipo}`, (await n1(`SELECT COUNT(*) n FROM cont_op_habilitadas WHERE tipo_evento='${tipo}' AND habilitada=1`)) === 1); }
+  check('las reglas de retención quedan SINTÉTICAS y sin habilitar (decisión #7 pendiente)', (await n1("SELECT COUNT(*) n FROM cont_reglas WHERE tipo_evento IN ('CXP_OBLIGACION_RET','CXP_OBLIGACION_DIRECTA_RET') AND estado='SINTETICA'")) === 2 && (await n1("SELECT COUNT(*) n FROM cont_op_habilitadas WHERE tipo_evento LIKE 'CXP_OBLIGACION%RET' AND habilitada=1")) === 0);
+  await page.getByRole('tab', { name: 'Cuentas por pagar' }).click();
+  await page.getByRole('cell', { name: 'B-201', exact: true }).waitFor({ timeout: W });
+  await foto('30-cxp-operaciones-inicial');
+  await page.getByRole('button', { name: 'Contabilizar obligación B-201' }).click(); await alerta(/sin recepción/i);
+  check('sin recepción y sin confirmación explícita: se bloquea y no deja efectos', (await n1("SELECT COUNT(*) n FROM cont_eventos WHERE tipo_evento LIKE 'CXP_%'")) === 0);
+  await page.getByLabel('Confirmo que la factura es un gasto o servicio sin recepción').check();
+  await page.getByRole('button', { name: 'Contabilizar obligación B-201' }).click(); await estado(/Obligación de B-201 contabilizada/);
+  await page.getByRole('button', { name: 'Contabilizar obligación B-202' }).click(); await estado(/Obligación de B-202 contabilizada/);
+  check('obligaciones: un evento y un asiento cuadrado por factura (Dr Gastos / Cr Proveedores)', (await n1("SELECT COUNT(*) n FROM cont_eventos WHERE tipo_evento='CXP_OBLIGACION_DIRECTA'")) === 2 && (await n1(`SELECT COUNT(*) n FROM cont_asiento_detalle d JOIN cont_eventos e ON e.asiento_id=d.asiento_id WHERE e.tipo_evento='CXP_OBLIGACION_DIRECTA' AND d.cuenta_id=${await id('2101')} AND d.haber>0`)) === 2);
+  check('situación CONTABILIZADO visible tras contabilizar', (await page.getByRole('cell', { name: 'CONTABILIZADO', exact: true }).count()) === 2);
+  // Nota de crédito (reduce la factura vinculada)
+  const llenarNota = async (monto, num) => { await page.getByLabel('Id de la factura', { exact: true }).fill(String(fB2)); await page.getByLabel('Monto de la nota', { exact: true }).fill(monto); await page.getByLabel('Serie de la nota', { exact: true }).fill('NC'); await page.getByLabel('Número de la nota', { exact: true }).fill(num); await page.getByLabel('Motivo de la nota', { exact: true }).fill('Descuento acordado'); await page.getByRole('button', { name: 'Registrar nota de crédito' }).click(); };
+  await llenarNota('150.00', '1'); await estado(/Nota de crédito registrada/);
+  check('nota de crédito: un evento (Dr Proveedores / Cr Gastos) y la fila VIGENTE', (await n1("SELECT COUNT(*) n FROM cont_eventos WHERE tipo_evento='CXP_NOTA_CREDITO_DIRECTA'")) === 1 && (await n1("SELECT COUNT(*) n FROM cxp_nota_credito_lab WHERE reversado_en IS NULL AND monto=150.00")) === 1);
+  await llenarNota('150.00', '1'); await alerta(/Ya existe una nota de crédito/);
+  await llenarNota('400.00', '2'); await alerta(/supera el saldo/);
+  check('duplicado y exceso de saldo: rechazados sin efectos (decisión #6 B pendiente)', (await n1("SELECT COUNT(*) n FROM cont_eventos WHERE tipo_evento='CXP_NOTA_CREDITO_DIRECTA'")) === 1 && (await n1('SELECT COUNT(*) n FROM cxp_nota_credito_lab')) === 1);
+  await foto('31-cxp-nota-de-credito');
+  // Pago: aplicar el desembolso EMITIDO de Tesorería (no crea asientos)
+  const evAntes = await n1('SELECT COUNT(*) n FROM cont_eventos');
+  await page.getByLabel('Id del desembolso', { exact: true }).fill(String(des)); await page.getByLabel('Factura 1 (id)', { exact: true }).fill(String(fB1)); await page.getByLabel('Monto 1', { exact: true }).fill('300.00');
+  await page.getByRole('button', { name: 'Aplicar desembolso' }).click(); await estado(/Desembolso aplicado/);
+  check('pago por desembolso: vínculo desembolso ⇄ pago, aplicación de 300.00 y NINGÚN asiento nuevo', (await n1(`SELECT COUNT(*) n FROM tes_desembolsos WHERE id=${des} AND cxp_pago_id IS NOT NULL`)) === 1 && (await n1(`SELECT COUNT(*) n FROM cxp_pago_aplicaciones WHERE factura_id=${fB1} AND monto=300.00`)) === 1 && (await n1('SELECT COUNT(*) n FROM cont_eventos')) === evAntes);
+  await page.getByRole('button', { name: 'Aplicar desembolso' }).click(); await alerta(/ya está aplicado/);
+  check('el mismo desembolso no se aplica dos veces', (await n1('SELECT COUNT(*) n FROM cxp_pagos')) === 1);
+  await page.getByLabel('Motivo del reverso', { exact: true }).fill('Prueba de orden de reversos');
+  await page.getByRole('button', { name: 'Reversar obligación B-201' }).click(); await alerta(/pagos o anticipos aplicados/);
+  check('no se reversa una obligación con pagos aplicados (orden de reversos)', (await n1("SELECT COUNT(*) n FROM cont_eventos WHERE reverso_de_id IS NOT NULL")) === revBase);
+  await page.getByRole('button', { name: 'Reversar obligación B-202' }).click(); await alerta(/pagos o anticipos aplicados/);
+  check('con una nota vigente tampoco se reversa la obligación', (await n1("SELECT COUNT(*) n FROM cont_eventos WHERE reverso_de_id IS NOT NULL")) === revBase);
+  await page.getByRole('button', { name: 'Reversar nota NC-1' }).click(); await estado(/Nota NC-1 reversada/);
+  await page.getByRole('button', { name: 'Reversar obligación B-202' }).click(); await estado(/Obligación de B-202 reversada/);
+  check('reversos en orden: nota y luego obligación; cada uno con su contra-asiento', (await n1("SELECT COUNT(*) n FROM cont_eventos WHERE reverso_de_id IS NOT NULL")) === revBase + 2 && (await n1('SELECT COUNT(*) n FROM cxp_nota_credito_lab WHERE reversado_en IS NOT NULL')) === 1);
+  const finCxp = await estadosApi();
+  check('estados financieros: solo B-201 permanece (gastos +600.00, pasivo +600.00); nota y B-202 quedaron neutralizados', finCxp.status === 200 && cent(finCxp.er.totalGastos) - cent(baseCxp.er.totalGastos) === 60000 && cent(finCxp.bg.totalPasivo) - cent(baseCxp.bg.totalPasivo) === 60000);
+  await page.reload({ waitUntil: 'domcontentloaded' }); await page.getByLabel('Entidad fiscal').waitFor({ timeout: 60000 });
+  await page.getByRole('tab', { name: 'Cuentas por pagar' }).click(); await page.getByRole('cell', { name: 'B-201', exact: true }).waitFor({ timeout: W });
+  check('persistencia tras recargar: B-201 CONTABILIZADO, B-202 REVERSADO y la nota REVERSADA', (await page.getByRole('cell', { name: 'CONTABILIZADO', exact: true }).count()) === 1 && (await page.getByRole('cell', { name: 'REVERSADO', exact: true }).count()) === 1 && (await page.getByRole('cell', { name: 'REVERSADA', exact: true }).count()) === 1);
+  await foto('32-cxp-reversos-y-pago');
+  // Permisos y aislamiento
+  const g94 = (await ctx94.request.get(`${API}/operaciones/cxp/obligaciones?entidad=5`)).status(), g95 = (await ctx95.request.get(`${API}/operaciones/cxp/obligaciones?entidad=5`)).status();
+  check(`consulta (94) lee obligaciones (200) pero no registra notas ni aplica desembolsos (403); sin B1 (95) recibe 403 (${g94}/${g95})`, g94 === 200 && g95 === 403 && (await post(ctx94, 'operaciones/cxp/nota-credito', { facturaId: fB1, fecha: hoy, monto: '1.00', numero: '9', motivo: 'sin permiso', claveIdempotencia: 'perm-clave-0001' })).status() === 403 && (await post(ctx94, 'operaciones/cxp/pago-desembolso', { desembolsoId: des, aplicaciones: [{ facturaId: fB1, monto: '300.00' }], claveIdempotencia: 'perm-clave-0002' })).status() === 403);
+  check('entidad ajena inalcanzable y sin efectos en cxp_nota_credito_lab', (await context.request.get(`${API}/operaciones/cxp/obligaciones?entidad=7`)).status() === 403 && (await n1('SELECT COUNT(*) n FROM cxp_nota_credito_lab')) === 1);
+  const idem = await Promise.all(Array.from({ length: 6 }, () => post(context, 'operaciones/cxp/obligacion', { facturaId: fB2, sinRecepcion: true })));
+  check('concurrencia: 6 contabilizaciones simultáneas de una factura reversada responden de forma controlada (sin 500) y no crean eventos nuevos', idem.every(r => r.status() < 500) && (await n1("SELECT COUNT(*) n FROM cont_eventos WHERE tipo_evento='CXP_OBLIGACION_DIRECTA'")) === 2);
+
   // @@EXTENSIONES@@
   result.ok = true;
 } catch (e) {
