@@ -35,3 +35,10 @@ CREATE TABLE IF NOT EXISTS cont_dif_cambio_reglas (
   actualizado_por INT NOT NULL, actualizado_en DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
   PRIMARY KEY (empresa_id, entidad_id)
 ) ENGINE=InnoDB;
+-- Historial de modificaciones (solo inserciones): quién cambió qué y cuándo en catálogo, configuración, tasas, conversiones y regla de diferencia cambiaria.
+CREATE TABLE IF NOT EXISTS cont_moneda_historial (
+  id BIGINT NOT NULL AUTO_INCREMENT PRIMARY KEY, empresa_id INT NOT NULL, entidad_id INT NOT NULL,
+  objeto VARCHAR(20) NOT NULL, referencia VARCHAR(60) NOT NULL, accion VARCHAR(20) NOT NULL, detalle JSON NOT NULL,
+  usuario_id INT NOT NULL, creado_en DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  KEY ix_mon_hist (empresa_id, entidad_id, id)
+) ENGINE=InnoDB;

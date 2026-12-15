@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
 import mysql, { type Pool, type PoolConnection, type RowDataPacket } from "mysql2/promise";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
-import { inventarioFuente, previsualizar, importarLote, conciliarLote, revertirLote, rechazosDelLote, consultarLote } from "./importador";
+import { inventarioFuente, previsualizar, importarLote, conciliarLote, revertirLote, rechazosDelLote, consultarLote, listarLotes, csvRechazos, camposDeFormato } from "./importador";
 
 const state = vi.hoisted(() => ({ pool: null as Pool | null }));
 vi.mock("@/lib/db", () => ({ getPool: () => state.pool, query: async (s: string, p: never[] = []) => (await state.pool!.query(s, p))[0], execute: async (s: string, p: never[] = []) => (await state.pool!.execute(s, p))[0] }));
@@ -184,5 +184,34 @@ describe.skipIf(!habilitado)("Migración sintética (MIL-ACEL-08 §8) / MariaDB 
     for (const r of rs) expect((r as { code?: string }).code ?? "", String(r)).not.toBe("ER_LOCK_DEADLOCK");
     expect(rs.filter(r => "repetido" in (r as object) && (r as { repetido: boolean }).repetido === false).length).toBe(1);
     expect(await n("cont_cuentas", "codigo LIKE '500%'")).toBe(4);
+  });
+
+  it("MIL-ACEL-09: autorización separada (gestionar prepara, aprobar importa/revierte), historial, totales de control, trazabilidad y CSV de errores sin inyección", async () => {
+    await state.pool!.query("INSERT INTO cont_fiscal_asignaciones (empresa_id,entidad_id,usuario_id,vigente,actualizado_por,puede_consultar,puede_gestionar,puede_aprobar) VALUES (1,10,92,1,91,1,1,0)");
+    const CG = { entidadId: 10, usuarioId: 92, admin: false };
+    const texto = "COD,DESCRIPCION,CLASE\n=6001,Fórmula,A\n6002,Válida,A\n6002,Repetida,A\n";
+    const p = await previsualizar(1, 92, CG, { formato: "SINT-CUENTAS-1", texto, mapeo: MAPA_C, mapaTipos: TIPOS, nombreOrigen: "fuente-sintetica.csv" });
+    expect(p).toMatchObject({ aceptados: 1, rechazados: 2, repetido: false });
+    await rechaza(importarLote(1, 92, CG, p.loteId), /SIN_AUTORIZACION|autorizaci|aprob/i);
+    await rechaza(revertirLote(1, 92, CG, p.loteId), /SIN_AUTORIZACION|autorizaci|aprob/i);
+    expect(await n("cont_cuentas", "codigo='6002'")).toBe(0);
+    expect((await consultarLote(1, CG, p.loteId)).estado).toBe("PREVISUALIZADO");
+    expect(await previsualizar(1, 92, CG, { formato: "SINT-CUENTAS-1", texto, mapeo: MAPA_C, mapaTipos: TIPOS })).toMatchObject({ loteId: p.loteId, repetido: true });
+    expect(await importarLote(1, 91, CA, p.loteId)).toMatchObject({ repetido: false });
+    expect(await importarLote(1, 91, CA, p.loteId)).toMatchObject({ repetido: true });
+    const d = await consultarLote(1, CG, p.loteId);
+    expect(d).toMatchObject({ estado: "IMPORTADO", nombreOrigen: "fuente-sintetica.csv", control: { registros: 1 }, trazabilidad: { creadoPor: 92, importadoPor: 91, revertidoPor: null } });
+    expect(d.conciliacion?.conciliado).toBe(true);
+    expect(d.origen.columnas).toEqual(["COD", "DESCRIPCION", "CLASE"]);
+    const h = await listarLotes(1, CA);
+    expect(h[0]).toMatchObject({ loteId: p.loteId, estado: "IMPORTADO", rechazados: 2 });
+    expect(h.length).toBeGreaterThan(3);
+    expect(await listarLotes(1, CB)).toEqual([]);
+    await rechaza(listarLotes(1, SIN), /SIN_AUTORIZACION_FISCAL/);
+    const csv = csvRechazos(p.loteId, await rechazosDelLote(1, CG, p.loteId));
+    expect(csv).toMatch(/^# Rechazos/); expect(csv).toContain("'=6001"); expect(csv).toContain("Código repetido");
+    expect(camposDeFormato("SINT-PARTIDAS-1").obligatorios).toContain("documento");
+    expect(await revertirLote(1, 91, CA, p.loteId)).toMatchObject({ eliminados: 1 });
+    expect((await consultarLote(1, CG, p.loteId)).trazabilidad).toMatchObject({ revertidoPor: 91 });
   });
 });

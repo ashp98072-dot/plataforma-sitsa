@@ -23,7 +23,9 @@ const lector = <T>(e: number, a: AmbitoContable, fn: (c: PoolConnection) => Prom
   if (!r.permitido) throw new ErrorMigracion("El usuario no tiene autorización fiscal vigente para esta entidad.", "SIN_AUTORIZACION_FISCAL", 403);
   return fn(c);
 });
-const escritor = <T>(e: number, a: AmbitoContable, fn: (c: PoolConnection) => Promise<T>) => conTx(async c => { await exigirGestionTx(c, e, a, "gestion"); return fn(c); });
+const escritor = <T>(e: number, a: AmbitoContable, fn: (c: PoolConnection) => Promise<T>, accion: "gestion" | "aprobacion" = "gestion") => conTx(async c => { await exigirGestionTx(c, e, a, accion); return fn(c); });
+/** Campos destino de cada formato sintético (para que la pantalla ofrezca el mapeo). */
+export const camposDeFormato = (f: Formato) => CAMPOS[f];
 const cent = (v: string): bigint | null => { const t = v.trim(); if (!/^\d{1,12}(\.\d{1,2})?$/.test(t)) return null; const [e, f = ""] = t.split("."); return BigInt(e) * BigInt(100) + BigInt((f + "00").slice(0, 2)); };
 const dec = (c: bigint) => `${c / BigInt(100)}.${String(c % BigInt(100)).padStart(2, "0")}`;
 const fechaOk = (s: string) => /^\d{4}-\d{2}-\d{2}$/.test(s) && !Number.isNaN(Date.parse(s + "T00:00:00Z")) && new Date(s + "T00:00:00Z").toISOString().slice(0, 10) === s;
@@ -132,7 +134,21 @@ async function resumenLote(c: PoolConnection, e: number, a: number, id: number) 
   const l = await lote(c, e, a, id);
   return { loteId: Number(l.id), formato: String(l.formato) as Formato, estado: String(l.estado), totalFilas: Number(l.total_filas), aceptados: Number(l.aceptados), rechazados: Number(l.rechazados), duplicados: Number(l.duplicados) };
 }
-export const consultarLote = (empresaId: number, ambito: AmbitoContable, loteId: number) => lector(empresaId, ambito, c => resumenLote(c, empresaId, ambito.entidadId, loteId));
+/** Detalle del lote: conteos, totales de control de los registros aceptados (debe/haber para partidas) y trazabilidad (quién y cuándo). */
+export const consultarLote = (empresaId: number, ambito: AmbitoContable, loteId: number) => lector(empresaId, ambito, async c => {
+  const base = await resumenLote(c, empresaId, ambito.entidadId, loteId), conc = await conciliacion(c, empresaId, ambito.entidadId, loteId);
+  const [t] = await c.query<RowDataPacket[]>("SELECT nombre_origen, resumen_origen, creado_por, DATE_FORMAT(creado_en,'%Y-%m-%d %H:%i:%s') creado, importado_por, DATE_FORMAT(importado_en,'%Y-%m-%d %H:%i:%s') importado, revertido_por, DATE_FORMAT(revertido_en,'%Y-%m-%d %H:%i:%s') revertido FROM cont_mig_lotes WHERE empresa_id=? AND entidad_id=? AND id=?", [empresaId, ambito.entidadId, loteId]);
+  const o = typeof t[0].resumen_origen === "string" ? JSON.parse(t[0].resumen_origen) : t[0].resumen_origen;
+  return { ...base, nombreOrigen: t[0].nombre_origen == null ? null : String(t[0].nombre_origen), control: conc.esperado, conciliacion: conc.estado === "IMPORTADO" ? conc : null, origen: { columnas: o.columnas, filas: o.filas, huellaFuente: String(o.huellaFuente ?? "").slice(0, 16) },
+    trazabilidad: { creadoPor: Number(t[0].creado_por), creadoEn: String(t[0].creado), importadoPor: t[0].importado_por == null ? null : Number(t[0].importado_por), importadoEn: t[0].importado == null ? null : String(t[0].importado), revertidoPor: t[0].revertido_por == null ? null : Number(t[0].revertido_por), revertidoEn: t[0].revertido == null ? null : String(t[0].revertido) } };
+});
+/** Historial de lotes de la entidad (más recientes primero). */
+export const listarLotes = (empresaId: number, ambito: AmbitoContable) => lector(empresaId, ambito, async c => {
+  const [r] = await c.query<RowDataPacket[]>("SELECT id, formato, estado, nombre_origen, total_filas, aceptados, rechazados, duplicados, creado_por, DATE_FORMAT(creado_en,'%Y-%m-%d %H:%i:%s') creado FROM cont_mig_lotes WHERE empresa_id=? AND entidad_id=? ORDER BY id DESC LIMIT 200", [empresaId, ambito.entidadId]);
+  return r.map(x => ({ loteId: Number(x.id), formato: String(x.formato), estado: String(x.estado), nombreOrigen: x.nombre_origen == null ? null : String(x.nombre_origen), totalFilas: Number(x.total_filas), aceptados: Number(x.aceptados), rechazados: Number(x.rechazados), duplicados: Number(x.duplicados), creadoPor: Number(x.creado_por), creadoEn: String(x.creado) }));
+});
+const celdaCsv = (v: string) => { const t = /^[=+\-@\t\r]/.test(v) ? `'${v}` : v; return /[",\n\r]/.test(t) ? `"${t.replaceAll('"', '""')}"` : t; };
+export const csvRechazos = (loteId: number, l: { clave: string; filas: string; estado: string; motivo: string }[]) => [`# Rechazos y duplicados del lote ${loteId} (migración sintética de laboratorio)`, "clave_origen,filas,estado,motivo", ...l.map(x => [x.clave, x.filas, x.estado, x.motivo].map(celdaCsv).join(","))].join("\n") + "\n";
 /** Registros rechazados y duplicados con su motivo (para corregir la fuente). */
 export const rechazosDelLote = (empresaId: number, ambito: AmbitoContable, loteId: number) => lector(empresaId, ambito, async c => {
   await lote(c, empresaId, ambito.entidadId, loteId);
@@ -191,8 +207,9 @@ export async function importarLote(empresaId: number, usuarioId: number, ambito:
     const conc = await conciliacion(c, empresaId, ambito.entidadId, loteId);
     await c.query("UPDATE cont_mig_lotes SET conciliacion=? WHERE id=?", [JSON.stringify(conc), loteId]);
     if (!conc.conciliado) throw new ErrorMigracion("La conciliación no cuadra; se deshizo la importación.", "CONCILIACION_FALLIDA");
+    await c.query("UPDATE cont_mig_lotes SET importado_por=? WHERE id=?", [usuarioId, loteId]);
     return { loteId, repetido: false, conciliacion: conc };
-  });
+  }, "aprobacion");
 }
 
 /**
@@ -200,7 +217,6 @@ export async function importarLote(empresaId: number, usuarioId: number, ambito:
  * REVERTIDO con su historial (los registros se conservan para trazabilidad) y la misma fuente puede previsualizarse de nuevo.
  */
 export async function revertirLote(empresaId: number, usuarioId: number, ambito: AmbitoContable, loteId: number) {
-  void usuarioId;
   return escritor(empresaId, ambito, async c => {
     const l = await lote(c, empresaId, ambito.entidadId, loteId, true);
     if (String(l.estado) === "REVERTIDO") return { loteId, repetido: true, eliminados: 0 };
@@ -219,7 +235,7 @@ export async function revertirLote(empresaId: number, usuarioId: number, ambito:
         await c.query("DELETE FROM cont_asientos WHERE empresa_id=? AND entidad_id=? AND id IN (?)", [empresaId, ambito.entidadId, ids]);
       }
     }
-    await c.query("UPDATE cont_mig_lotes SET estado='REVERTIDO', revertido_en=NOW() WHERE id=?", [loteId]);
+    await c.query("UPDATE cont_mig_lotes SET estado='REVERTIDO', revertido_en=NOW(), revertido_por=? WHERE id=?", [usuarioId, loteId]);
     return { loteId, repetido: false, eliminados: ids.length };
-  });
+  }, "aprobacion");
 }
