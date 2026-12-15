@@ -3,7 +3,7 @@ import { z } from "zod";
 import { ROLES_CONTABLES } from "./cuentas-rol";
 
 /** Roles propios del motor (MIL-ACEL-04): viven en cont_cuentas_rol_motor porque cont_cuentas_rol está limitada por CHECK a los ocho roles de Facturación. */
-export const ROLES_MOTOR = ["PROVEEDORES", "BANCOS", "GASTOS_OPERATIVOS", "OBLIGACIONES_OPERATIVAS", "RECEPCIONES_POR_FACTURAR", "INVENTARIO_CANECAS", "GASTO_DEPRECIACION", "DEPRECIACION_ACUMULADA", "ACTIVOS_FIJOS", "RESULTADO_BAJA_ACTIVOS"] as const;   // MIL-ACEL-10: los ocho últimos son roles SINTÉTICOS de laboratorio (sql/lab-2026-12-operaciones-migrate.sql)
+export const ROLES_MOTOR = ["PROVEEDORES", "BANCOS", "GASTOS_OPERATIVOS", "OBLIGACIONES_OPERATIVAS", "RECEPCIONES_POR_FACTURAR", "INVENTARIO_CANECAS", "GASTO_DEPRECIACION", "DEPRECIACION_ACUMULADA", "ACTIVOS_FIJOS", "RESULTADO_BAJA_ACTIVOS", "RETENCIONES_PROVEEDOR_POR_PAGAR"] as const;   // MIL-ACEL-10: los ocho últimos son roles SINTÉTICOS de laboratorio (sql/lab-2026-12-operaciones-migrate.sql)
 export const ROLES_SNAPSHOT = [...ROLES_CONTABLES, ...ROLES_MOTOR] as const;
 export type RolSnapshot = typeof ROLES_SNAPSHOT[number];
 

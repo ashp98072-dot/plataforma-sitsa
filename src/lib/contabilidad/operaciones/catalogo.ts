@@ -60,6 +60,11 @@ export const EVENTOS_BAJA_VARIANTES = [
 export const EVENTOS_CXP: { tipoEvento: string; lineas: LineaSemilla[] }[] = [
   { tipoEvento: "CXP_OBLIGACION", lineas: [{ rol: "RECEPCIONES_POR_FACTURAR", lado: "DEBE", concepto: "MONTO" }, { rol: "PROVEEDORES", lado: "HABER", concepto: "MONTO" }] },
   { tipoEvento: "CXP_OBLIGACION_DIRECTA", lineas: [{ rol: "GASTOS_OPERATIVOS", lado: "DEBE", concepto: "MONTO" }, { rol: "PROVEEDORES", lado: "HABER", concepto: "MONTO" }] },
+  // Retención al registrar la factura (decisión #7, alternativa A, SOLO regla sintética de laboratorio): bruto = neto a pagar + retención.
+  { tipoEvento: "CXP_OBLIGACION_RET", lineas: [{ rol: "RECEPCIONES_POR_FACTURAR", lado: "DEBE", concepto: "BRUTO" }, { rol: "PROVEEDORES", lado: "HABER", concepto: "NETO" }, { rol: "RETENCIONES_PROVEEDOR_POR_PAGAR", lado: "HABER", concepto: "RETENCION" }] },
+  { tipoEvento: "CXP_OBLIGACION_DIRECTA_RET", lineas: [{ rol: "GASTOS_OPERATIVOS", lado: "DEBE", concepto: "BRUTO" }, { rol: "PROVEEDORES", lado: "HABER", concepto: "NETO" }, { rol: "RETENCIONES_PROVEEDOR_POR_PAGAR", lado: "HABER", concepto: "RETENCION" }] },
+  // Nota de crédito del proveedor sobre una obligación DIRECTA (decisión #6 A): refleja en espejo el gasto reconocido. Sobre obligaciones por recepción: bloqueado (contrapartida sin política).
+  { tipoEvento: "CXP_NOTA_CREDITO_DIRECTA", lineas: [{ rol: "PROVEEDORES", lado: "DEBE", concepto: "MONTO" }, { rol: "GASTOS_OPERATIVOS", lado: "HABER", concepto: "MONTO" }] },
 ];
 export const SEMILLAS_REGLAS: { tipoEvento: string; lineas: LineaSemilla[] }[] = [
   ...CATALOGO.filter(p => p.adaptador).map(p => ({ tipoEvento: p.adaptador!.tipoEvento, lineas: p.adaptador!.lineas })), ...EVENTOS_BAJA_VARIANTES, ...EVENTOS_CXP,

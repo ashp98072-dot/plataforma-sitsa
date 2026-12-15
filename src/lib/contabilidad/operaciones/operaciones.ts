@@ -13,7 +13,7 @@ import { conTx, exigirGestionTx } from "@/lib/contabilidad/estados/estados";
 import { MotorContableError, MONEDA_LIBRO, asignarRolMotorTx, contabilizarTx, definirReglaTx, reversarEventoTx, type EstadoRegla } from "@/lib/contabilidad/motor";
 import { claveEventoGeneral, ROLES_MOTOR } from "@/lib/contabilidad/evento-snapshot";
 import { CATALOGO, SEMILLAS_REGLAS, TIPOS_OPERACION } from "./catalogo";
-import { aplicacionesVigentesTx, lineasDeFacturaTx, obligacionDeFacturaTx, ORIGEN_FACTURA_CXP } from "./vinculos-compra";
+import { aplicacionesVigentesTx, lineasDeFacturaTx, obligacionDeFacturaTx, ORIGEN_FACTURA_CXP, ORIGEN_NOTA_CREDITO_CXP } from "./vinculos-compra";
 
 export class ErrorOperaciones extends AccesoContable { constructor(message: string, readonly codigo: string, status = 409) { super(message, status); } }
 export type Hecho = { fecha: string; importes: Record<string, string>; entidadFuente: number | null; referencia: string };
@@ -125,12 +125,16 @@ export async function contabilizarOperacion(empresaId: number, ambito: AmbitoCon
 
 /** Reverso del hecho contabilizado: contra-asiento exacto del motor + copia de las asignaciones a centros. Uno por evento. */
 export async function reversarOperacion(empresaId: number, ambito: AmbitoContable, d: { tipoEvento: unknown; origenId: unknown; fecha: unknown; motivo: unknown }) {
-  const tipo = String(d.tipoEvento), origenTipoCat = [...CATALOGO.map(x => x.adaptador).filter(Boolean)].find(a => a!.tipoEvento === tipo)?.origenTipo ?? (tipo.startsWith("OP_ACTIVO_BAJA") ? "ACTIVO" : tipo.startsWith("CXP_OBLIGACION") ? ORIGEN_FACTURA_CXP : null);
+  const tipo = String(d.tipoEvento), origenTipoCat = [...CATALOGO.map(x => x.adaptador).filter(Boolean)].find(a => a!.tipoEvento === tipo)?.origenTipo ?? (tipo.startsWith("OP_ACTIVO_BAJA") ? "ACTIVO" : tipo.startsWith("CXP_OBLIGACION") ? ORIGEN_FACTURA_CXP : tipo === "CXP_NOTA_CREDITO_DIRECTA" ? ORIGEN_NOTA_CREDITO_CXP : null);
   if (!origenTipoCat) throw new ErrorOperaciones("Tipo de operación desconocido.", "TIPO_NO_SOPORTADO", 400);
   const origenId = idv(d.origenId, "Documento"), fecha = typeof d.fecha === "string" && /^\d{4}-\d{2}-\d{2}$/.test(d.fecha) ? d.fecha : falta("Fecha inválida (AAAA-MM-DD).", "FECHA_INVALIDA", 400);
   return conTx(async c => {
     // Documento primero (orden global): la factura de la obligación se bloquea antes del ámbito; la recepción se protege con su atribución.
     if (origenTipoCat === ORIGEN_FACTURA_CXP) await c.query("SELECT id FROM cxp_facturas WHERE empresa_id=? AND entidad_id=? AND id=? FOR UPDATE", [empresaId, ambito.entidadId, origenId]).catch(e => { if ((e as { code?: string }).code !== "ER_NO_SUCH_TABLE") throw e; });
+    if (origenTipoCat === ORIGEN_NOTA_CREDITO_CXP) {   // nota de crédito: factura → nota (documentos) antes del ámbito
+      const [n] = await c.query<RowDataPacket[]>("SELECT factura_id FROM cxp_nota_credito_lab WHERE empresa_id=? AND entidad_id=? AND id=?", [empresaId, ambito.entidadId, origenId]).catch(e => { if ((e as { code?: string }).code !== "ER_NO_SUCH_TABLE") throw e; return [[] as RowDataPacket[]]; });
+      if (n.length) { await c.query("SELECT id FROM cxp_facturas WHERE empresa_id=? AND entidad_id=? AND id=? FOR UPDATE", [empresaId, ambito.entidadId, n[0].factura_id]); await c.query("SELECT id FROM cxp_nota_credito_lab WHERE empresa_id=? AND entidad_id=? AND id=? FOR UPDATE", [empresaId, ambito.entidadId, origenId]); }
+    }
     await exigirGestionTx(c, empresaId, ambito, "gestion");   // empresa → entidad → B1 ANTES de la atribución (mismo orden que contabilizar; evita interbloqueo)
     const [at] = await c.query<RowDataPacket[]>("SELECT entidad_id, evento_id FROM cont_op_atribuciones WHERE empresa_id=? AND tipo_evento=? AND origen_tipo=? AND origen_id=? FOR UPDATE", [empresaId, tipo, origenTipoCat, origenId]);
     if (!at.length || Number(at[0].entidad_id) !== ambito.entidadId) throw new ErrorOperaciones("No hay un hecho contabilizado para este documento en esta entidad.", "OPERACION_NO_CONTABILIZADA", 404);
@@ -149,6 +153,7 @@ export async function reversarOperacion(empresaId: number, ambito: AmbitoContabl
     const r = await reversarEventoTx(c, empresaId, usuarioTxt(ambito), ambito, { eventoId: Number(at[0].evento_id), fecha, motivo: String(d.motivo ?? "") });
     const [lo] = await c.query<RowDataPacket[]>("SELECT id FROM cont_asiento_detalle WHERE empresa_id=? AND entidad_id=? AND asiento_id=? ORDER BY id", [empresaId, ambito.entidadId, orig[0].asiento_id]);
     const [lr] = await c.query<RowDataPacket[]>("SELECT id FROM cont_asiento_detalle WHERE empresa_id=? AND entidad_id=? AND asiento_id=? ORDER BY id", [empresaId, ambito.entidadId, r.asientoId]);
+    if (origenTipoCat === ORIGEN_NOTA_CREDITO_CXP) await c.query("UPDATE cxp_nota_credito_lab SET reversado_por=?, reversado_en=NOW(), motivo_reversion=? WHERE empresa_id=? AND entidad_id=? AND id=? AND reversado_en IS NULL", [ambito.usuarioId, String(d.motivo ?? "").slice(0, 500) || "reverso", empresaId, ambito.entidadId, origenId]);
     for (let i = 0; i < lo.length && i < lr.length; i++) {
       const [as] = await c.query<RowDataPacket[]>("SELECT centro_id, monto FROM cont_cc_asignaciones WHERE empresa_id=? AND entidad_id=? AND detalle_id=? FOR UPDATE", [empresaId, ambito.entidadId, lo[i].id]);
       for (const x of as) await c.query("INSERT INTO cont_cc_asignaciones (empresa_id, entidad_id, detalle_id, centro_id, monto, creado_por) VALUES (?,?,?,?,?,?)", [empresaId, ambito.entidadId, lr[i].id, x.centro_id, x.monto, ambito.usuarioId]);

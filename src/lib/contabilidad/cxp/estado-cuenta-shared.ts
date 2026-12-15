@@ -172,6 +172,7 @@ export type FilaEstadoCuenta = {
   /** Pagado VIGENTE (aplicaciones de pagos REGISTRADOS). Los reversados no suman. */
   pagado: string;
   anticipoAplicado?: string;
+  notaCreditoAplicada?: string;
   /** Saldo EXIGIBLE: monto pagadero − pagado vigente en registradas; "0.00" en anuladas (sus importes arriba son solo informativos). */
   saldo: string;
   motivoAnulacion: string | null;

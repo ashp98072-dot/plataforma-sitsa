@@ -2,7 +2,7 @@ import type { RowDataPacket } from "mysql2/promise";
 import Decimal from "decimal.js";
 import type { SqlValue } from "@/lib/db";
 import { exigirLab } from "@/lib/contabilidad/reportes/estados-lab";
-import { PAGADO, anticipoCxpSql as anticipoSql, joinMonedaCxp, monedaCxpSql, conLecturaCxp, enInstantanea, exigirEntidadEnEmpresa, exprsVencimiento as exprs, literalFecha, paramsPagos, subPagos } from "./lectura-cxp";
+import { PAGADO, anticipoCxpSql as anticipoSql, creditoCxpSql as creditoSql, joinMonedaCxp, monedaCxpSql, conLecturaCxp, enInstantanea, exigirEntidadEnEmpresa, exprsVencimiento as exprs, literalFecha, paramsPagos, subPagos } from "./lectura-cxp";
 import {
   LIMITE_EXPORTACION_ANT,
   ROTULO_ANTIGUEDAD_CXP,
@@ -39,7 +39,7 @@ function from(conPagos: boolean, lab: boolean) {
 }
 
 function condiciones(empresaId: number, entidadId: number, f: FiltrosAntiguedadCxp, conPagos: boolean, ex: ReturnType<typeof exprs>, lab: boolean) {
-  const w = ["x.empresa_id = ?", "x.entidad_id = ?", "x.estado_admin = 'REGISTRADA'", `x.total_neto_pagar > ${PAGADO} + ${anticipoSql(lab)}`, `${monedaCxpSql(lab)} = ?`];
+  const w = ["x.empresa_id = ?", "x.entidad_id = ?", "x.estado_admin = 'REGISTRADA'", `x.total_neto_pagar > ${PAGADO} + ${anticipoSql(lab)} + ${creditoSql(lab)}`, `${monedaCxpSql(lab)} = ?`];
   const p: SqlValue[] = [empresaId, entidadId, f.moneda ?? 'SIN_MONEDA'];
   if (f.proveedorId) { w.push("x.proveedor_id = ?"); p.push(f.proveedorId); }
   if (f.tramo) { w.push(`${ex.tramo} = ?`); p.push(f.tramo); }
@@ -51,7 +51,7 @@ function condiciones(empresaId: number, entidadId: number, f: FiltrosAntiguedadC
 type FilaSql = RowDataPacket & {
   id: number; proveedor_id: number; proveedor: string; serie: string; numero: string; fecha_documento: string; fecha_vencimiento: string | null;
   dias: number | string; dias_vencidos: number | string | null; situacion: string; total_documento: string; isr_monto: string; total_neto_pagar: string;
-  pagado: string; anticipo: string; tramo: string;
+  pagado: string; anticipo: string; credito?: string; tramo: string;
 };
 
 async function consultarUnaVez(empresaId: number, entidadId: number, filtros: FiltrosAntiguedadCxp, corte: string, limite: { limit: number; offset: number }, conPagos: boolean) {
@@ -66,13 +66,13 @@ async function consultarUnaVez(empresaId: number, entidadId: number, filtros: Fi
       `SELECT x.id, x.proveedor_id, p.nombre_comercial AS proveedor, x.serie, x.numero,
               DATE_FORMAT(x.fecha_documento, '%Y-%m-%d') AS fecha_documento, DATE_FORMAT(x.fecha_vencimiento, '%Y-%m-%d') AS fecha_vencimiento,
               ${ex.dias} AS dias, CASE WHEN x.fecha_vencimiento IS NULL THEN NULL ELSE GREATEST(0, DATEDIFF(${literalFecha(corte)}, x.fecha_vencimiento)) END AS dias_vencidos,
-              ${ex.situacion} AS situacion, x.total_documento, x.isr_monto, x.total_neto_pagar, ${PAGADO} AS pagado, ${anticipoSql(lab)} AS anticipo, ${ex.tramo} AS tramo
+              ${ex.situacion} AS situacion, x.total_documento, x.isr_monto, x.total_neto_pagar, ${PAGADO} AS pagado, ${anticipoSql(lab)} AS anticipo, ${creditoSql(lab)} AS credito, ${ex.tramo} AS tramo
          ${FROM} WHERE ${where}
         ORDER BY p.nombre_comercial ASC, x.fecha_documento ASC, x.id ASC LIMIT ? OFFSET ?`,
       [...params, limite.limit, limite.offset],
     );
     const [tot] = await c.query<RowDataPacket[]>(
-      `SELECT ${ex.tramo} AS tramo, ${ex.situacion} AS situacion, COUNT(*) AS facturas, SUM(x.total_neto_pagar - ${PAGADO} - ${anticipoSql(lab)}) AS saldo
+      `SELECT ${ex.tramo} AS tramo, ${ex.situacion} AS situacion, COUNT(*) AS facturas, SUM(x.total_neto_pagar - ${PAGADO} - ${anticipoSql(lab)} - ${creditoSql(lab)}) AS saldo
          ${FROM} WHERE ${where} GROUP BY ${ex.tramo}, ${ex.situacion}`,
       params,
     );
@@ -101,7 +101,7 @@ function aFila(r: FilaSql): FilaAntiguedadCxp {
     montoPagadero: new Decimal(String(r.total_neto_pagar)).toFixed(2),
     pagado: new Decimal(String(r.pagado ?? "0")).toFixed(2),
     anticipoAplicado: new Decimal(String(r.anticipo ?? "0")).toFixed(2),
-    saldo: saldoCxp(r.total_neto_pagar, new Decimal(String(r.pagado ?? '0')).plus(String(r.anticipo ?? '0')).toFixed(2)),
+    saldo: saldoCxp(r.total_neto_pagar, new Decimal(String(r.pagado ?? '0')).plus(String(r.anticipo ?? '0')).plus(String(r.credito ?? '0')).toFixed(2)),
     tramo: String(r.tramo) as TramoAntiguedad,
   };
 }

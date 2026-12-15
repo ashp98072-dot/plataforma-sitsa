@@ -3,7 +3,7 @@ import Decimal from "decimal.js";
 import type { SqlValue } from "@/lib/db";
 import { exigirLab } from "@/lib/contabilidad/reportes/estados-lab";
 import { ErrorCxp } from "./errores";
-import { PAGADO, anticipoCxpSql, joinMonedaCxp, monedaCxpSql, conLecturaCxp, enInstantanea, exigirEntidadEnEmpresa, exprsVencimiento, literalFecha, paramsPagos, subPagos } from "./lectura-cxp";
+import { PAGADO, anticipoCxpSql, creditoCxpSql, joinMonedaCxp, monedaCxpSql, conLecturaCxp, enInstantanea, exigirEntidadEnEmpresa, exprsVencimiento, literalFecha, paramsPagos, subPagos } from "./lectura-cxp";
 import { desgloseFinanciero } from "./saldo";
 import { SITUACIONES_VENCIMIENTO, hoyGuatemala, type SituacionVencimiento } from "./antiguedad-shared";
 import {
@@ -39,11 +39,11 @@ const MAX_ADVERTENCIAS = 50;
 
 type FilaSql = RowDataPacket & {
   id: number; serie: string; numero: string; fecha_documento: string; fecha_vencimiento: string | null; dias: number | string; dias_vencidos: number | string | null;
-  situacion: string; total_documento: string; isr_monto: string; total_neto_pagar: string; estado_admin: "REGISTRADA" | "ANULADA"; motivo_anulacion: string | null; pagado: string; anticipo: string;
+  situacion: string; total_documento: string; isr_monto: string; total_neto_pagar: string; estado_admin: "REGISTRADA" | "ANULADA"; motivo_anulacion: string | null; pagado: string; anticipo: string; credito?: string;
 };
 
 function condiciones(empresaId: number, entidadId: number, f: FiltrosEstadoCuenta, conPagos: boolean, lab: boolean) {
-  const liquidado = `(${PAGADO} + ${anticipoCxpSql(lab)})`;
+  const liquidado = `(${PAGADO} + ${anticipoCxpSql(lab)} + ${creditoCxpSql(lab)})`;
   const w = ["x.empresa_id = ?", "x.entidad_id = ?", "x.proveedor_id = ?", `${monedaCxpSql(lab)} = ?`];
   const p: SqlValue[] = [empresaId, entidadId, f.proveedorId, f.moneda ?? 'SIN_MONEDA'];
   if (f.desde) { w.push("x.fecha_documento >= ?"); p.push(f.desde); }
@@ -57,7 +57,7 @@ function condiciones(empresaId: number, entidadId: number, f: FiltrosEstadoCuent
 }
 
 const FROM = (conPagos: boolean, lab: boolean) => `FROM cxp_facturas x LEFT JOIN ${subPagos(conPagos)} ${joinMonedaCxp(lab)}`;
-const claseSql = (lab: boolean) => { const liquidado = `(${PAGADO} + ${anticipoCxpSql(lab)})`; return `CASE WHEN x.estado_admin = 'ANULADA' THEN 'ANULADA' WHEN ${liquidado} > x.total_neto_pagar THEN 'SOBREAPLICADA' WHEN x.total_neto_pagar > ${liquidado} THEN 'ABIERTA' ELSE 'PAGADA' END`; };
+const claseSql = (lab: boolean) => { const liquidado = `(${PAGADO} + ${anticipoCxpSql(lab)} + ${creditoCxpSql(lab)})`; return `CASE WHEN x.estado_admin = 'ANULADA' THEN 'ANULADA' WHEN ${liquidado} > x.total_neto_pagar THEN 'SOBREAPLICADA' WHEN x.total_neto_pagar > ${liquidado} THEN 'ABIERTA' ELSE 'PAGADA' END`; };
 const dec = (v: unknown) => new Decimal(String(v ?? "0"));
 
 async function proveedor(c: PoolConnection, empresaId: number, entidadId: number, proveedorId: number, verFiscal: boolean): Promise<ProveedorEstado> {
@@ -79,7 +79,7 @@ async function proveedor(c: PoolConnection, empresaId: number, entidadId: number
 function aFila(r: FilaSql, lineas: LineaPagoEstado[] | undefined, advertencias: AdvertenciaIntegridad[]): FilaEstadoCuenta {
   const anulada = r.estado_admin === "ANULADA";
   const importes = { totalDocumento: String(r.total_documento), isrMonto: String(r.isr_monto), totalNetoPagar: String(r.total_neto_pagar) };
-  const liquidado = dec(r.pagado).plus(dec(r.anticipo)).toFixed(2);
+  const liquidado = dec(r.pagado).plus(dec(r.anticipo)).plus(dec(r.credito)).toFixed(2);
   let estadoFinanciero: EstadoFinancieroFila, saldo: string;
   try {
     // Misma lógica que Facturas/Pagos. Lanza RangeError si hay sobreaplicación (no representable): se informa y NO se normaliza.
@@ -97,7 +97,7 @@ function aFila(r: FilaSql, lineas: LineaPagoEstado[] | undefined, advertencias: 
     diasDesdeDocumento: Number(r.dias), diasVencidos: anulada || r.dias_vencidos == null ? null : Number(r.dias_vencidos),
     situacion: anulada ? null : (String(r.situacion) as SituacionVencimiento), estado: claseDocumento(r.estado_admin, r.total_neto_pagar, liquidado), estadoFinanciero,
     totalDocumento: dec(r.total_documento).toFixed(2), retencionIsr: dec(r.isr_monto).toFixed(2), montoPagadero: dec(r.total_neto_pagar).toFixed(2),
-    pagado: dec(r.pagado).toFixed(2), anticipoAplicado: dec(r.anticipo).toFixed(2), saldo, motivoAnulacion: r.motivo_anulacion == null ? null : String(r.motivo_anulacion),
+    pagado: dec(r.pagado).toFixed(2), anticipoAplicado: dec(r.anticipo).toFixed(2), notaCreditoAplicada: dec(r.credito).toFixed(2), saldo, motivoAnulacion: r.motivo_anulacion == null ? null : String(r.motivo_anulacion),
   };
   if (lineas) {
     fila.pagos = lineas;
@@ -201,7 +201,7 @@ async function consultarUnaVez(empresaId: number, entidadId: number, f: FiltrosE
   const ex = exprsVencimiento(literalFecha(corte));
   const lab = process.env.MIL07_CXP_ANTICIPOS_LAB === 'si';
   const { where, params } = condiciones(empresaId, entidadId, f, conPagos, lab);
-  const clase = claseSql(lab), liquidado = `(${PAGADO} + ${anticipoCxpSql(lab)})`;
+  const clase = claseSql(lab), liquidado = `(${PAGADO} + ${anticipoCxpSql(lab)} + ${creditoCxpSql(lab)})`;
   return enInstantanea(async (c) => {
     if (lab) await exigirLab(c);
     await exigirEntidadEnEmpresa(c, empresaId, entidadId);
@@ -209,13 +209,13 @@ async function consultarUnaVez(empresaId: number, entidadId: number, f: FiltrosE
     const [filas] = await c.query<FilaSql[]>(
       `SELECT x.id, x.serie, x.numero, DATE_FORMAT(x.fecha_documento, '%Y-%m-%d') AS fecha_documento, DATE_FORMAT(x.fecha_vencimiento, '%Y-%m-%d') AS fecha_vencimiento,
               ${ex.dias} AS dias, ${ex.diasVencidos} AS dias_vencidos, ${ex.situacion} AS situacion, x.total_documento, x.isr_monto, x.total_neto_pagar,
-              x.estado_admin, x.motivo_anulacion, ${PAGADO} AS pagado, ${anticipoCxpSql(lab)} AS anticipo
+              x.estado_admin, x.motivo_anulacion, ${PAGADO} AS pagado, ${anticipoCxpSql(lab)} AS anticipo, ${creditoCxpSql(lab)} AS credito
          ${FROM(conPagos, lab)} WHERE ${where} ORDER BY x.fecha_documento ASC, x.id ASC LIMIT ? OFFSET ?`,
       [...params, limite.limit, limite.offset],
     );
     const [tot] = await c.query<RowDataPacket[]>(
       `SELECT ${clase} AS clase, ${ex.situacion} AS situacion, COUNT(*) AS n, SUM(x.total_documento) AS td, SUM(x.isr_monto) AS isr, SUM(x.total_neto_pagar) AS pag,
-              SUM(${PAGADO}) AS pagado, SUM(${anticipoCxpSql(lab)}) AS anticipo, SUM(GREATEST(x.total_neto_pagar - ${liquidado}, 0)) AS saldo_pos,
+              SUM(${PAGADO}) AS pagado, SUM(${anticipoCxpSql(lab)}) AS anticipo, SUM(${creditoCxpSql(lab)}) AS credito, SUM(GREATEST(x.total_neto_pagar - ${liquidado}, 0)) AS saldo_pos,
               SUM(GREATEST(${liquidado} - x.total_neto_pagar, 0)) AS exceso
          ${FROM(conPagos, lab)} WHERE ${where} GROUP BY ${clase}, ${ex.situacion}`,
       params,

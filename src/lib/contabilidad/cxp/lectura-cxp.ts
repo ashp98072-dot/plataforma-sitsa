@@ -29,6 +29,8 @@ export const PAGADO = "COALESCE(pg.total, 0)";
 /** Solo para consultas cuyo alias de factura sea x y cuyo esquema sintético ya se haya verificado. */
 export const joinMonedaCxp = (lab: boolean) => lab ? 'LEFT JOIN cxp_factura_moneda_lab m ON m.empresa_id=x.empresa_id AND m.entidad_id=x.entidad_id AND m.factura_id=x.id' : '';
 export const monedaCxpSql = (lab: boolean) => lab ? "COALESCE(m.moneda,'SIN_MONEDA')" : "'SIN_MONEDA'";
+/** Notas de crédito vigentes del proveedor aplicadas a la factura `x` (misma moneda). */
+export const creditoCxpSql = (lab: boolean) => lab ? "COALESCE((SELECT SUM(n.monto) FROM cxp_nota_credito_lab n WHERE n.empresa_id=x.empresa_id AND n.entidad_id=x.entidad_id AND n.factura_id=x.id AND n.moneda=m.moneda AND n.reversado_en IS NULL),0)" : '0';
 export const anticipoCxpSql = (lab: boolean) => lab ? "COALESCE((SELECT SUM(a.monto) FROM cxp_anticipo_aplicacion_lab a WHERE a.empresa_id=x.empresa_id AND a.entidad_id=x.entidad_id AND a.factura_id=x.id AND a.moneda=m.moneda AND a.reversado_en IS NULL),0)" : '0';
 
 /**

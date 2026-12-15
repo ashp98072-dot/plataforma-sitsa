@@ -100,7 +100,7 @@ describe.skipIf(!habilitado)("Operaciones → Contabilidad / MariaDB desechable"
       CREATE TABLE compras_requerimientos (id INT AUTO_INCREMENT PRIMARY KEY, empresa_id INT NOT NULL, codigo VARCHAR(40) NOT NULL, fecha_requerimiento DATE NOT NULL, entidad_requirente_id INT NULL, estado VARCHAR(20) NOT NULL, autorizado_en DATETIME NULL) ENGINE=InnoDB;
       CREATE TABLE compras_requerimiento_lineas (id INT AUTO_INCREMENT PRIMARY KEY, empresa_id INT NOT NULL, requerimiento_id INT NOT NULL, proveedor_id INT NOT NULL, serie_factura VARCHAR(100) NULL, numero_factura VARCHAR(100) NULL, total DECIMAL(12,2) NOT NULL) ENGINE=InnoDB;
       CREATE TABLE mil04_eventos_lab (id BIGINT AUTO_INCREMENT PRIMARY KEY, empresa_id INT NOT NULL, requerimiento_id INT NOT NULL, linea_id INT NOT NULL, tipo VARCHAR(30) NOT NULL, registrado_en DATETIME(6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6)) ENGINE=InnoDB;
-      CREATE TABLE cxp_facturas (id INT AUTO_INCREMENT PRIMARY KEY, empresa_id INT NOT NULL, entidad_id INT NOT NULL, proveedor_id INT NOT NULL, serie VARCHAR(40) NOT NULL DEFAULT '', numero VARCHAR(60) NOT NULL DEFAULT '', serie_norm VARCHAR(100) NOT NULL, numero_norm VARCHAR(100) NOT NULL, fecha_documento DATE NOT NULL DEFAULT '2026-12-07', estado_admin VARCHAR(20) NOT NULL DEFAULT 'REGISTRADA', iva_monto DECIMAL(14,2) NOT NULL DEFAULT 0, isr_monto DECIMAL(14,2) NOT NULL DEFAULT 0, total_documento DECIMAL(14,2) NOT NULL) ENGINE=InnoDB;
+      CREATE TABLE cxp_facturas (id INT AUTO_INCREMENT PRIMARY KEY, empresa_id INT NOT NULL, entidad_id INT NOT NULL, proveedor_id INT NOT NULL, serie VARCHAR(40) NOT NULL DEFAULT '', numero VARCHAR(60) NOT NULL DEFAULT '', serie_norm VARCHAR(100) NOT NULL, numero_norm VARCHAR(100) NOT NULL, fecha_documento DATE NOT NULL DEFAULT '2026-12-07', estado_admin VARCHAR(20) NOT NULL DEFAULT 'REGISTRADA', iva_monto DECIMAL(14,2) NOT NULL DEFAULT 0, isr_monto DECIMAL(14,2) NOT NULL DEFAULT 0, total_neto_pagar DECIMAL(14,2) AS (total_documento - isr_monto) STORED, total_documento DECIMAL(14,2) NOT NULL) ENGINE=InnoDB;
       CREATE TABLE cxp_factura_moneda_lab (empresa_id INT NOT NULL, entidad_id INT NOT NULL, factura_id INT NOT NULL, moneda CHAR(3) NOT NULL, PRIMARY KEY (empresa_id, entidad_id, factura_id)) ENGINE=InnoDB;
       CREATE TABLE cxp_pagos (id INT AUTO_INCREMENT PRIMARY KEY, empresa_id INT NOT NULL, entidad_id INT NOT NULL, estado VARCHAR(20) NOT NULL DEFAULT 'REGISTRADO') ENGINE=InnoDB;
       CREATE TABLE cxp_pago_aplicaciones (id INT AUTO_INCREMENT PRIMARY KEY, empresa_id INT NOT NULL, entidad_id INT NOT NULL, pago_id INT NOT NULL, factura_id INT NOT NULL, monto DECIMAL(14,2) NOT NULL) ENGINE=InnoDB;
@@ -108,7 +108,7 @@ describe.skipIf(!habilitado)("Operaciones → Contabilidad / MariaDB desechable"
       INSERT INTO cont_centros_costo (empresa_id, entidad_id, codigo, nombre, nivel, activo, creado_por) VALUES (1,10,'OP-1','Operaciones',1,1,91),(1,10,'OP-2','Administración',1,1,91),(1,10,'OP-X','Inactivo',1,0,91),(1,11,'B-1','Centro de B',1,1,91);`);
     await guardarClasificacion(1, "t", CA, await Promise.all([["5101", "GASTO"], ["5201", "GASTO"], ["5301", "GASTO"], ["4101", "INGRESO"], ["2201", "PASIVO"], ["2301", "PASIVO"], ["2101", "PASIVO"], ["1401", "ACTIVO"], ["1501", "ACTIVO"], ["1502", "ACTIVO"], ["1101", "ACTIVO"]].map(async ([k, g]) => ({ cuentaId: await cc(A, k), grupo: g, seccion: "Operación" }))));
     for (const [rol, cod] of [["GASTOS_OPERATIVOS", "5101"], ["OBLIGACIONES_OPERATIVAS", "2201"], ["RECEPCIONES_POR_FACTURAR", "2301"], ["INVENTARIO_CANECAS", "1401"], ["GASTO_DEPRECIACION", "5201"], ["DEPRECIACION_ACUMULADA", "1502"], ["ACTIVOS_FIJOS", "1501"], ["RESULTADO_BAJA_ACTIVOS", "5301"], ["PROVEEDORES", "2101"]]) await configurarRol(1, CA, rol, await cc(A, cod));
-    expect((await sembrarReglasSinteticas(1, CA)).creadas.length).toBe(11);
+    expect((await sembrarReglasSinteticas(1, CA)).creadas.length).toBe(14);
     expect((await sembrarReglasSinteticas(1, CA)).creadas.length).toBe(0);   // repetible
     expect(Number((await q("SELECT COUNT(*) n FROM cont_reglas WHERE estado='APROBADA'"))[0].n)).toBe(0);   // nunca crea reglas aprobadas
   });
@@ -453,7 +453,7 @@ describe.skipIf(!habilitado)("Operaciones → Contabilidad / MariaDB desechable"
     await rechaza(contabilizarObligacionCxp(1, CA, { facturaId: await facX("7002", "100.00") }), /RECEPCION_NO_CONTABILIZADA/);
     const rA = await reqX(); await linX(rA, "50.00", "7003"); await linX(rA, "50.00", "7003");
     await rechaza(contabilizarObligacionCxp(1, CA, { facturaId: await facX("7003", "100.00") }), /MULTIPLES_LINEAS/);
-    await rechaza(contabilizarObligacionCxp(1, CA, { facturaId: await facX("7004", "100.00", { isr: "5.00" }) }), /RETENCION_SIN_POLITICA/);
+    await rechaza(contabilizarObligacionCxp(1, CA, { facturaId: await facX("7004", "100.00", { isr: "5.00" }), sinRecepcion: true }), /OPERACION_NO_HABILITADA/);
     await rechaza(contabilizarObligacionCxp(1, CA, { facturaId: await facX("7005", "100.00", { moneda: "USD" }) }), /MONEDA_NO_SOPORTADA/);
     await rechaza(contabilizarObligacionCxp(1, CA, { facturaId: await facX("7006", "100.00", { moneda: null }) }), /MONEDA_DESCONOCIDA/);
     await rechaza(contabilizarObligacionCxp(1, CA, { facturaId: await facX("7007", "100.00", { estado: "ANULADA" }) }), /FACTURA_ANULADA/);
