@@ -16,7 +16,8 @@ export const mencionaPagos = (e: unknown) => /cxp_pago/i.test(String((e as { sql
 
 /** Fecha AAAA-MM-DD como literal SQL (se reutiliza en varias expresiones) SOLO tras validarla estrictamente. */
 export function literalFecha(corte: string): string {
-  if (!/^\d{4}-\d{2}-\d{2}$/.test(corte) || new Date(`${corte}T00:00:00Z`).toISOString().slice(0, 10) !== corte) {
+  const fecha = new Date(`${corte}T00:00:00Z`);
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(corte) || !Number.isFinite(fecha.getTime()) || fecha.toISOString().slice(0, 10) !== corte) {
     throw new ErrorCxp("Fecha de corte inválida.", 400, "CORTE_INVALIDO");
   }
   return `'${corte}'`;
