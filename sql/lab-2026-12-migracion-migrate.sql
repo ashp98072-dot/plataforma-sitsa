@@ -6,7 +6,7 @@ CREATE TABLE IF NOT EXISTS cont_mig_lotes (
   formato VARCHAR(40) NOT NULL, huella CHAR(64) CHARACTER SET ascii COLLATE ascii_bin NOT NULL, nombre_origen VARCHAR(200) NULL,
   estado VARCHAR(16) NOT NULL DEFAULT 'PREVISUALIZADO', total_filas INT NOT NULL, aceptados INT NOT NULL, rechazados INT NOT NULL, duplicados INT NOT NULL,
   resumen_origen JSON NOT NULL, conciliacion JSON NULL,
-  creado_por INT NOT NULL, creado_en DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP, importado_en DATETIME NULL, revertido_en DATETIME NULL,
+  creado_por INT NOT NULL, creado_en DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP, importado_en DATETIME NULL, importado_por INT NULL, revertido_en DATETIME NULL, revertido_por INT NULL,
   CONSTRAINT ck_mig_estado CHECK (estado IN ('PREVISUALIZADO','IMPORTADO','REVERTIDO')),
   KEY ix_mig_lote (empresa_id, entidad_id, formato, huella)
 ) ENGINE=InnoDB;

@@ -68,6 +68,21 @@ try {
   await asiento('SEM-1', hoy, [['1201', '1000.00', '0'], ['4101', '0', '1000.00']]);
   await asiento('SEM-2', hoy, [['5101', '400.00', '0'], ['1201', '0', '400.00']]);
 
+  // Documentos fiscales sintéticos (F-1 con partida, F-2 con retención y partida, F-3 sin partida; una compra; un documento de otra empresa)
+  await c.query(`ALTER TABLE fact_facturas ADD COLUMN numero_factura VARCHAR(60) NULL, ADD COLUMN fecha_emision DATE NULL, ADD COLUMN estado_admin VARCHAR(10) NOT NULL DEFAULT 'Borrador', ADD COLUMN cliente_nit_snapshot VARCHAR(40) NULL, ADD COLUMN cliente_nombre_snapshot VARCHAR(250) NULL,
+    ADD COLUMN moneda CHAR(3) NOT NULL DEFAULT 'GTQ', ADD COLUMN subtotal DECIMAL(14,2) NULL, ADD COLUMN iva_monto DECIMAL(14,2) NULL, ADD COLUMN monto_total DECIMAL(14,2) NOT NULL DEFAULT 0, ADD COLUMN retencion_iva_pct TINYINT UNSIGNED NOT NULL DEFAULT 0, ADD COLUMN retencion_iva_monto DECIMAL(14,2) NOT NULL DEFAULT 0`);
+  await c.query(`INSERT INTO fact_facturas (id, empresa_id, entidad_id, numero_factura, fecha_emision, estado_admin, cliente_nit_snapshot, cliente_nombre_snapshot, subtotal, iva_monto, monto_total, retencion_iva_pct, retencion_iva_monto) VALUES
+    (1,1,5,'F-1','${hoy}','Emitida','111','Cliente uno',100.00,12.00,112.00,0,0),(2,1,5,'F-2','${hoy}','Emitida','222','Cliente dos',200.00,24.00,224.00,15,3.60),(3,1,5,'F-3','${hoy}','Emitida','333','Sin partida',10.00,1.20,11.20,0,0),(4,2,7,'X-1','${hoy}','Emitida','000','OTRA EMPRESA',7.00,0.84,7.84,0,0)`);
+  await c.query(`CREATE TABLE compras_proveedores (id INT PRIMARY KEY, empresa_id INT NOT NULL, nit VARCHAR(30) NULL, nombre VARCHAR(200) NOT NULL); INSERT INTO compras_proveedores VALUES (1,1,'7654321-0','Proveedor uno');
+    CREATE TABLE cxp_facturas (id INT AUTO_INCREMENT PRIMARY KEY, empresa_id INT NOT NULL, entidad_id INT NOT NULL, proveedor_id INT NOT NULL, tipo_documento VARCHAR(20) NOT NULL, serie VARCHAR(40) NOT NULL DEFAULT '', numero VARCHAR(60) NOT NULL, fecha_documento DATE NOT NULL, base_neto DECIMAL(14,2) NOT NULL, iva_monto DECIMAL(14,2) NOT NULL, total_documento DECIMAL(14,2) NOT NULL, estado_admin VARCHAR(12) NOT NULL DEFAULT 'REGISTRADA');
+    INSERT INTO cxp_facturas (empresa_id,entidad_id,proveedor_id,tipo_documento,serie,numero,fecha_documento,base_neto,iva_monto,total_documento,estado_admin) VALUES (1,5,1,'FACTURA','A','100','${hoy}',200.00,24.00,224.00,'REGISTRADA')`);
+  const eventoFact = async (fid, monto, num) => {
+    const [a] = await c.query("INSERT INTO cont_asientos (empresa_id,entidad_id,fecha,numero,estado,creado_por) VALUES (1,5,?,?,'Registrado','semilla')", [hoy, num]);
+    await c.query('INSERT INTO cont_asiento_detalle (empresa_id,entidad_id,asiento_id,cuenta_id,debe,haber) VALUES (1,5,?,?,?,0),(1,5,?,?,0,?)', [a.insertId, await id('1201'), monto, a.insertId, await id('1101'), monto]);
+    await c.query("INSERT INTO cont_eventos (empresa_id,entidad_id,factura_id,tipo_evento,asiento_id,clave_evento,huella,fecha_contable,datos_snapshot,creado_por) VALUES (1,5,?, 'FACTURA_EMITIDA', ?, ?, REPEAT('a',64), ?, '{\"version\":1}', 99)", [fid, a.insertId, `ev-${fid}`, hoy]);
+  };
+  await eventoFact(1, '112.00', 'FEV-1'); await eventoFact(2, '224.00', 'FEV-2');
+
   const env = { ...process.env, DB_HOST: '127.0.0.1', DB_PORT: String(conf.port), DB_USER: 'root', DB_PASSWORD: '', DB_NAME: db, AUTH_SECRET: secret, NEXT_TELEMETRY_DISABLED: '1' };
   next = spawn(process.execPath, ['node_modules/next/dist/bin/next', 'dev', '--hostname', '127.0.0.1', '--port', PORT, ...(process.env.TES_E2E_WEBPACK === 'SI' ? ['--webpack'] : [])], { env, stdio: ['ignore', 'pipe', 'pipe'] });
   next.stdout.on('data', d => { nextLog += d; }); next.stderr.on('data', d => { nextLog += d; });
@@ -84,13 +99,17 @@ try {
 
   // 0) Calentamiento: el servidor de desarrollo compila cada ruta en su primer uso. Peticiones sin efecto (cuerpos inválidos → 4xx).
   for (const u of ['centros-costo/centros?entidad=5', 'centros-costo/distribuciones?entidad=5', 'centros-costo/lineas?entidad=5&desde=2026-01-01&hasta=2026-01-02', 'centros-costo/reporte?entidad=5&desde=2026-01-01&hasta=2026-01-02',
-    'monedas/catalogo?entidad=5', 'monedas/tasas?entidad=5', 'monedas/conversiones?entidad=5', 'monedas/diferencia-cambio?entidad=5', 'monedas/historial?entidad=5', 'monedas/reporte?entidad=5&desde=2026-01-01&hasta=2026-01-02', 'monedas/consulta?entidad=5&origen=USD&destino=GTQ&fecha=2026-01-01', 'bancos']) await context.request.get(`${API}/${u}`, { timeout: T });
-  for (const u of ['centros-costo/centros?entidad=5', 'centros-costo/distribuciones?entidad=5', 'monedas/catalogo?entidad=5', 'monedas/tasas?entidad=5', 'monedas/conversiones?entidad=5']) await context.request.post(`${API}/${u}`, { data: {}, timeout: T });
+    'monedas/catalogo?entidad=5', 'monedas/tasas?entidad=5', 'monedas/conversiones?entidad=5', 'monedas/diferencia-cambio?entidad=5', 'monedas/historial?entidad=5', 'monedas/reporte?entidad=5&desde=2026-01-01&hasta=2026-01-02', 'monedas/consulta?entidad=5&origen=USD&destino=GTQ&fecha=2026-01-01', 'bancos', ...['ventas', 'compras', 'iva', 'retenciones', 'conciliacion'].map(r => `reportes-fiscales/${r}?entidad=5&desde=2026-01-01&hasta=2026-01-02`), 'reportes-fiscales/ventas?entidad=5&desde=2026-01-01&hasta=2026-01-02&formato=csv', 'migracion/formatos', 'migracion/lotes?entidad=5', 'migracion/lotes/999999?entidad=5', 'migracion/lotes/999999/rechazos?entidad=5&formato=csv', 'migracion/lotes/999999/conciliacion?entidad=5']) await context.request.get(`${API}/${u}`, { timeout: T });
+  for (const u of ['centros-costo/centros?entidad=5', 'centros-costo/distribuciones?entidad=5', 'monedas/catalogo?entidad=5', 'monedas/tasas?entidad=5', 'monedas/conversiones?entidad=5', 'migracion/inventario?entidad=5', 'migracion/previsualizar?entidad=5', 'migracion/lotes/999999/importar?entidad=5', 'migracion/lotes/999999/revertir?entidad=5']) await context.request.post(`${API}/${u}`, { data: {}, timeout: T });
   for (const [u, d] of [['centros-costo/lineas/1?entidad=5', {}], ['centros-costo/centros/1?entidad=5', {}], ['centros-costo/distribuciones/1/activa?entidad=5', {}], ['monedas/configuracion?entidad=5', {}], ['monedas/diferencia-cambio?entidad=5', {}]]) await context.request.put(`${API}/${u}`, { data: d, timeout: T });
   await page.goto(`${BASE}/e/qa/contabilidad`, { waitUntil: 'domcontentloaded', timeout: T });
   await page.goto(`${BASE}/e/qa/contabilidad/centros-costo`, { waitUntil: 'domcontentloaded', timeout: T });
   await page.getByLabel('Entidad fiscal').waitFor({ timeout: 60000 });
   await page.goto(`${BASE}/e/qa/contabilidad/monedas`, { waitUntil: 'domcontentloaded', timeout: T });
+  await page.getByLabel('Entidad fiscal').waitFor({ timeout: 60000 });
+  await page.goto(`${BASE}/e/qa/contabilidad/reportes-fiscales`, { waitUntil: 'domcontentloaded', timeout: T });
+  await page.getByLabel('Entidad fiscal').waitFor({ timeout: 60000 });
+  await page.goto(`${BASE}/e/qa/contabilidad/migracion`, { waitUntil: 'domcontentloaded', timeout: T });
   await page.getByLabel('Entidad fiscal').waitFor({ timeout: 60000 });
   check('calentamiento sin efectos', (await n1('SELECT (SELECT COUNT(*) FROM cont_centros_costo)+(SELECT COUNT(*) FROM cont_monedas)+(SELECT COUNT(*) FROM cont_tipos_cambio)+(SELECT COUNT(*) FROM cont_moneda_historial) n')) === 0);
 
@@ -151,6 +170,7 @@ try {
 
   // Permisos: solo lectura → no escribe; sin autorización fiscal → no lee ni escribe; ámbito ajeno
   const ctx94 = await browser.newContext({ viewport: { width: 1200, height: 900 } }); await ctx94.addCookies([{ name: 'sitsa_session', value: await token(94, 'solo_lectura_qa'), url: BASE }]);
+  const ctx96 = await browser.newContext({ viewport: { width: 1200, height: 900 } }); await ctx96.addCookies([{ name: 'sitsa_session', value: await token(96, 'gestiona_qa'), url: BASE }]);
   const ctx95 = await browser.newContext({ viewport: { width: 1200, height: 900 } }); await ctx95.addCookies([{ name: 'sitsa_session', value: await token(95, 'sin_fiscal_qa'), url: BASE }]);
   const antes = await n1('SELECT COUNT(*) n FROM cont_centros_costo');
   check('usuario de solo consulta: lee, pero la escritura se rechaza (403) sin cambiar datos', (await ctx94.request.get(`${API}/centros-costo/centros?entidad=5`)).status() === 200 && (await ctx94.request.post(`${API}/centros-costo/centros?entidad=5`, { data: { codigo: 'X', nombre: 'x' } })).status() === 403 && (await n1('SELECT COUNT(*) n FROM cont_centros_costo')) === antes);
@@ -220,6 +240,83 @@ try {
   check('exportación CSV del reporte monetario', csvM.status() === 200 && (await csvM.text()).includes('USD,GTQ'));
   await foto('12-reporte-monetario');
   check('sin autorización fiscal: monedas rechazadas (403)', (await ctx95.request.get(`${API}/monedas/catalogo?entidad=5`)).status() === 403 && (await ctx94.request.post(`${API}/monedas/catalogo?entidad=5`, { data: { codigo: 'EUR', nombre: 'Euro' } })).status() === 403);
+
+  // ───────────── Reportes fiscales ─────────────
+  await page.goto(`${BASE}/e/qa/contabilidad`, { waitUntil: 'domcontentloaded', timeout: T });
+  await page.getByRole('link', { name: /Reportes fiscales/ }).click();
+  await page.getByRole('heading', { name: 'Reportes fiscales' }).waitFor({ timeout: 60000 });
+  await page.getByRole('tab', { name: 'Libro de ventas' }).waitFor({ timeout: 60000 });
+  check('advertencia visible: NO es declaración ni ASISTE LIBROS homologado', (await page.getByText(/NO es una declaración ni el formato ASISTE LIBROS, que no está homologado/).count()) === 1);
+  await page.getByLabel('Desde').fill(hoy); await page.getByLabel('Hasta').fill(hoy);
+  await page.getByRole('button', { name: /Generar libro de ventas/ }).click();
+  await page.getByRole('cell', { name: 'F-2', exact: true }).waitFor({ timeout: W });
+  check('libro de ventas de la entidad: 3 documentos y totales exactos; la otra empresa no aparece', (await page.getByRole('status').filter({ hasText: /Totales/ }).innerText()).includes('base 310.00 · IVA 37.20 · total 347.20') && (await page.getByText('X-1').count()) === 0);
+  const csvV = await context.request.get(`${BASE}${await page.getByRole('link', { name: 'Exportar CSV' }).getAttribute('href')}`);
+  check('exportación CSV del libro con aviso de formato interno', csvV.status() === 200 && /ASISTE LIBROS/.test(await csvV.text()));
+  await foto('13-libro-ventas');
+  await page.getByRole('tab', { name: 'Libro de compras' }).click();
+  await page.getByRole('button', { name: /Generar libro de compras/ }).click();
+  await page.getByRole('cell', { name: /A-100|A100|100/ }).first().waitFor({ timeout: W });
+  check('libro de compras de la entidad con su total', (await page.getByRole('status').filter({ hasText: /Totales/ }).innerText()).includes('total 224.00'));
+  await page.getByRole('tab', { name: 'Resumen de IVA' }).click();
+  await page.getByRole('button', { name: /Generar resumen de iva/i }).click();
+  await page.getByRole('cell', { name: 'IVA por pagar después de retenciones' }).waitFor({ timeout: W });
+  check('resumen de IVA: IVA por pagar 37.20 − 24.00 − retención 3.60 = 9.60 (sin CSV)', (await page.getByRole('row').filter({ hasText: 'después de retenciones' }).innerText()).includes('9.60') && (await page.getByRole('link', { name: 'Exportar CSV' }).count()) === 0);
+  await foto('14-resumen-iva');
+  await page.getByRole('tab', { name: 'Retenciones' }).click();
+  await page.getByRole('button', { name: /Generar retenciones/ }).click();
+  await page.getByRole('cell', { name: 'F-2', exact: true }).waitFor({ timeout: W });
+  check('retenciones: solo F-2 con 3.60', (await page.getByRole('cell', { name: '3.60', exact: true }).count()) === 1 && (await page.getByRole('cell', { name: 'F-1', exact: true }).count()) === 0);
+  await page.getByRole('tab', { name: 'Conciliación' }).click();
+  await page.getByRole('button', { name: /Generar conciliación/ }).click();
+  await page.getByRole('cell', { name: 'SIN_ASIENTO' }).waitFor({ timeout: W });
+  check('conciliación documento↔partida: 2 conciliados y 1 sin asiento detectado', (await page.getByRole('status').filter({ hasText: /sin conciliar/ }).innerText()).includes('CONCILIADO: 2') && (await page.getByRole('cell', { name: 'CONCILIADO', exact: true }).count()) === 2);
+  const csvC = await context.request.get(`${BASE}${await page.getByRole('link', { name: 'Exportar CSV' }).getAttribute('href')}`);
+  check('exportación CSV de la conciliación', csvC.status() === 200 && (await csvC.text()).includes('SIN_ASIENTO'));
+  await foto('15-conciliacion');
+  check('sin autorización fiscal B1: 403 en los cinco reportes; entidad ajena inalcanzable', (await Promise.all(['ventas', 'compras', 'iva', 'retenciones', 'conciliacion'].map(r => ctx95.request.get(`${API}/reportes-fiscales/${r}?entidad=5&desde=${hoy}&hasta=${hoy}`)))).every(r => r.status() === 403) && [403, 404].includes((await context.request.get(`${API}/reportes-fiscales/ventas?entidad=7&desde=${hoy}&hasta=${hoy}`)).status()));
+
+  // ───────────── Herramientas de migración ─────────────
+  await page.goto(`${BASE}/e/qa/contabilidad`, { waitUntil: 'domcontentloaded', timeout: T });
+  await page.getByRole('link', { name: /Herramientas de migración/ }).click();
+  await page.getByRole('heading', { name: 'Herramientas de migración' }).waitFor({ timeout: 60000 });
+  await page.getByLabel('Contenido del archivo de origen').waitFor({ timeout: 60000 });
+  check('advertencia: solo formatos sintéticos, sin formatos reales de Milenium ni datos productivos', (await page.getByText(/no se conocen ni se inventan formatos reales de Milenium/).count()) >= 1);
+  await page.getByLabel('Contenido del archivo de origen').fill('COD,DESCRIPCION,CLASE\n7001,Caja sintética,A\n7002,Ventas sintéticas,I\n7002,Repetida,I\n7003,Tipo raro,Z\n');
+  await page.getByRole('button', { name: 'Inventariar archivo' }).click();
+  await page.getByRole('status', { name: 'Inventario de la fuente' }).filter({ hasText: /COD · DESCRIPCION · CLASE/ }).waitFor({ timeout: W });
+  check('inventario: columnas, 4 filas y huella', (await page.getByRole('status', { name: 'Inventario de la fuente' }).innerText()).includes('4 fila(s)'));
+  await page.getByLabel('Mapeo del campo codigo').selectOption('COD'); await page.getByLabel('Mapeo del campo nombre').selectOption('DESCRIPCION'); await page.getByLabel('Mapeo del campo tipo').selectOption('CLASE');
+  await page.getByLabel('Equivalencia de tipos').fill('A=Activo,I=Ingreso');
+  await page.getByRole('button', { name: 'Validar y previsualizar' }).click();
+  await page.getByRole('status', { name: 'Resumen del lote' }).filter({ hasText: /Aceptados: 2/ }).waitFor({ timeout: W });
+  check('vista previa: 2 aceptados, 2 rechazados con motivo; la contabilidad no se tocó', (await page.getByRole('status', { name: 'Resumen del lote' }).innerText()).includes('Rechazados: 2') && (await page.getByRole('cell', { name: /Código repetido/ }).count()) === 1 && (await n1("SELECT COUNT(*) n FROM cont_cuentas WHERE codigo LIKE '700%'")) === 0);
+  await foto('16-migracion-vista-previa');
+  await page.getByRole('button', { name: 'Validar y previsualizar' }).click();
+  await estado(/ya tenían el lote/);
+  check('protección contra carga repetida: misma fuente y mapeo no crean otro lote', (await n1('SELECT COUNT(*) n FROM cont_mig_lotes')) === 1);
+  const csvE = await context.request.get(`${BASE}${await page.getByRole('link', { name: /Exportar errores/ }).getAttribute('href')}`);
+  check('exportación CSV de errores', csvE.status() === 200 && /Código repetido/.test(await csvE.text()));
+  const lid = await n1('SELECT MAX(id) n FROM cont_mig_lotes');
+  const r96 = await ctx96.request.post(`${API}/migracion/lotes/${lid}/importar?entidad=5`, { data: {} });
+  check('quien solo gestiona NO puede importar (autorización B1 de aprobación)', r96.status() === 403 && (await n1("SELECT COUNT(*) n FROM cont_cuentas WHERE codigo LIKE '700%'")) === 0);
+  await page.getByRole('button', { name: 'Autorizar e importar lote' }).click();
+  await estado(/Lote importado y conciliado/);
+  await page.getByRole('status', { name: 'Conciliación del lote' }).filter({ hasText: /COINCIDE/ }).waitFor({ timeout: W });
+  check('importación: cuentas creadas, totales de control y conciliación', (await n1("SELECT COUNT(*) n FROM cont_cuentas WHERE codigo IN ('7001','7002')")) === 2 && (await page.getByRole('status', { name: 'Totales de control' }).innerText()).includes('2 registro(s)'));
+  const r2 = await context.request.post(`${API}/migracion/lotes/${lid}/importar?entidad=5`, { data: {} });
+  check('importar de nuevo es idempotente (no duplica)', r2.status() === 200 && (await r2.json()).repetido === true && (await n1("SELECT COUNT(*) n FROM cont_cuentas WHERE codigo IN ('7001','7002')")) === 2);
+  await foto('17-migracion-importado');
+  await page.getByRole('button', { name: 'Revertir lote' }).click();
+  await estado(/Lote revertido \(2 registro/);
+  check('reversión: cuentas eliminadas, lote REVERTIDO con su trazabilidad conservada', (await n1("SELECT COUNT(*) n FROM cont_cuentas WHERE codigo LIKE '700%'")) === 0 && (await n1("SELECT COUNT(*) n FROM cont_mig_lotes WHERE estado='REVERTIDO' AND importado_por=93 AND revertido_por=93")) === 1 && (await n1('SELECT COUNT(*) n FROM cont_mig_registros')) === 4);
+  await page.getByRole('tab', { name: 'Historial de lotes' }).click();
+  await page.getByRole('cell', { name: 'REVERTIDO' }).waitFor({ timeout: W });
+  await page.getByRole('button', { name: `Abrir lote ${lid}` }).click();
+  await page.getByRole('status', { name: 'Resumen del lote' }).filter({ hasText: /REVERTIDO/ }).waitFor({ timeout: W });
+  check('historial de lotes y reapertura de un lote', true);
+  await foto('18-migracion-historial');
+  check('sin autorización fiscal B1: 403 en historial y previsualización; entidad ajena inalcanzable', (await ctx95.request.get(`${API}/migracion/lotes?entidad=5`)).status() === 403 && (await ctx95.request.post(`${API}/migracion/previsualizar?entidad=5`, { data: { formato: 'SINT-CUENTAS-1', texto: 'COD,N,T\n1,a,Activo', mapeo: { codigo: 'COD', nombre: 'N', tipo: 'T' } } })).status() === 403 && [403, 404].includes((await context.request.get(`${API}/migracion/lotes?entidad=7`)).status()) && (await ctx94.request.post(`${API}/migracion/inventario?entidad=5`, { data: { texto: 'a\n1' } })).status() === 403);
 
   // @@EXTENSIONES@@
   result.ok = true;

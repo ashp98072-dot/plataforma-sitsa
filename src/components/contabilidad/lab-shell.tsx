@@ -8,7 +8,7 @@ export type ContextoLab = { slug: string; entidad: string; raiz: string; q: stri
  * Carcasa común de las pantallas de laboratorio de Contabilidad (MIL-ACEL-09): título, entidad fiscal, pestañas y reglas de impresión.
  * La entidad se valida en el servidor; aquí solo se elige entre las disponibles para el usuario.
  */
-export function LabShell({ slug, titulo, descripcion, tabs, children }: { slug: string; titulo: string; descripcion: string; tabs: readonly string[]; children: (ctx: ContextoLab, tab: string) => ReactNode }) {
+export function LabShell({ slug, titulo, descripcion, tabs, children }: { slug: string; titulo: string; descripcion: string; tabs: readonly string[]; children: (ctx: ContextoLab, tab: string, irA: (t: string) => void) => ReactNode }) {
   const [entidades, setEntidades] = useState<Entidad[] | null>(null), [entidad, setEntidad] = useState(""), [error, setError] = useState(""), [tab, setTab] = useState<string>(tabs[0]);
   const raiz = `/api/empresas/${encodeURIComponent(slug)}/contabilidad`;
   useEffect(() => {
@@ -28,7 +28,7 @@ export function LabShell({ slug, titulo, descripcion, tabs, children }: { slug: 
         <div role="tablist" aria-label={`Secciones de ${titulo}`} className="flex flex-wrap gap-2 border-b border-[var(--border)] pb-2 print:hidden">
           {tabs.map(t => <button key={t} role="tab" aria-selected={tab === t} className={`${CLASE_BOTON} ${tab === t ? "border-b-2 border-b-current font-semibold underline" : ""}`} onClick={() => setTab(t)}>{t}</button>)}
         </div>
-        {children({ slug, entidad, raiz, q: `entidad=${entidad}` }, tab)}
+        {children({ slug, entidad, raiz, q: `entidad=${entidad}` }, tab, setTab)}
       </div>}
     </>}
   </div>;
