@@ -9,6 +9,7 @@ import { calcularIsrProveedor, type RegimenFiscal, type ResultadoIsr, type Tramo
 import type { EstadoAdminCxp } from "./saldo";
 import { desgloseFacturaLectura, type DesgloseFacturaLectura } from "./saldo-lectura";
 import { documentoNormalizado, fechaIso, idPositivo, importe, textoOpcional } from "./validacion";
+import { obligacionDeFacturaTx } from "@/lib/contabilidad/operaciones/vinculos-compra";
 import { exigirLab } from "@/lib/contabilidad/reportes/estados-lab";
 import { joinMonedaCxp, monedaCxpSql } from "./lectura-cxp";
 import type { MonedaCxp } from "./antiguedad-shared";
@@ -274,8 +275,8 @@ export async function anularFactura(empresaId: number, entidadId: number, id: un
     if (!new Decimal(aplicado).plus(anticipos).isZero()) throw new ErrorCxp("La factura tiene pagos o anticipos aplicados: revérsalos antes de anularla.", 409, "TIENE_PAGOS");
     // MIL-ACEL-11: una obligación contabilizada y vigente debe reversarse antes (tolera bases sin las tablas de Operaciones).
     try {
-      const [ob] = await conn.query<RowDataPacket[]>("SELECT a.evento_id, (SELECT COUNT(*) FROM cont_eventos r WHERE r.empresa_id=a.empresa_id AND r.entidad_id=a.entidad_id AND r.reverso_de_id=a.evento_id) rev FROM cont_op_atribuciones a WHERE a.empresa_id=? AND a.origen_tipo='CXP_FACTURA' AND a.origen_id=? AND a.tipo_evento IN ('CXP_OBLIGACION','CXP_OBLIGACION_DIRECTA')", [empresaId, facturaId]);
-      if (ob.length && Number(ob[0].rev) === 0) throw new ErrorCxp("La obligación de la factura está contabilizada: reversa primero su asiento.", 409, "OBLIGACION_CONTABILIZADA");
+      const ob = await obligacionDeFacturaTx(conn, empresaId, facturaId, false);
+      if (ob?.vigente) throw new ErrorCxp("La obligación de la factura está contabilizada: reversa primero su asiento.", 409, "OBLIGACION_CONTABILIZADA");
     } catch (e) { if (e instanceof ErrorCxp) throw e; if ((e as { code?: string }).code !== "ER_NO_SUCH_TABLE") throw e; }
     await conn.execute("UPDATE cxp_facturas SET estado_admin = 'ANULADA', anulado_por = ?, anulado_en = NOW(), motivo_anulacion = ? WHERE empresa_id = ? AND entidad_id = ? AND id = ?",
       [actor.id, motivo, empresaId, entidadId, facturaId]);

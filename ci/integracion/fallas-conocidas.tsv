@@ -28,7 +28,6 @@ main	src/app/api/empresas/[slug]/tms/planes/regreso-opcional.test.ts	identidad d
 main	src/app/e/[slug]/programacion/programacion-exportar-imagen-wiring.test.ts	programacion-client.tsx — Exportar imagen «Exportar imagen» solo existe en Programación — ningún otro módulo importa programacion-exportar-imagen ni programacion-imagen
 main	src/lib/compras/contratos.test.ts	no modifica RRHH, credenciales ni esquema SQL
 main	src/lib/compras/requerimiento-ui.test.ts	ajuste transversal sin SQL, RRHH, programación ni credenciales
-codex	src/lib/contabilidad/cxp/facturas-integridad.dom.test.ts	el listado montado muestra factura normal y sobreaplicada sin saldo ficticio ni detalle de pagos
 codex	src/lib/facturacion/borradores-fase1.test.ts	tratamiento de IVA POR LÍNEA: «incluido en la tarifa» o «agregado a la tarifa», incluso mezclados 13) multiempresa: con cualquier tratamiento un viaje de otra empresa sigue sin existir (404)
 codex	src/lib/facturacion/sin-fel-fase1.test.ts	Fase 1 NO usa FEL: ni INFILE, ni SAT, ni credenciales, ni HTTP externo ningún código lee variables de entorno ni secretos
 main	src/lib/flota/cb2/http-origin.test.ts	HTTP CB2: origen y guard de los nueve endpoints preview 'HALEL' detrás de proxy: 'cuatro hojas representativas de audit…', parser y recibo reales con conexión simulada
