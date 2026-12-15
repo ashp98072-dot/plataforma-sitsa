@@ -7,6 +7,8 @@ import { contabilizarObligacionCxp } from "./obligacion";
 import { aplicarAnticipoCxpLab, registrarAnticipoCxpLab } from "./anticipos-lab";
 import { pagarFacturasConDesembolsoCxp } from "./pago-tesoreria";
 import { registrarNotaCreditoCxp, listarNotasCreditoCxp } from "./nota-credito";
+import { obtenerEstadoCuentaCxp } from "./estado-cuenta";
+import { listarAntiguedadCxp } from "./antiguedad";
 import { reversarPago } from "./pagos";
 import { reversarOperacion, contabilizarOperacion } from "@/lib/contabilidad/operaciones/operaciones";
 import { crearCuentaBancaria } from "@/lib/tesoreria/cuentas";
@@ -113,7 +115,8 @@ describe.skipIf(!habilitado)("Operaciones → Contabilidad / MariaDB desechable"
     await state.pool!.query(`CREATE TABLE usuario_modulo(usuario_id INT,empresa_id INT NULL,modulo VARCHAR(80),puede_ver TINYINT,puede_editar TINYINT) ENGINE=InnoDB;
       INSERT INTO usuario_modulo VALUES(91,NULL,'cxp_pagos',1,1),(91,NULL,'cxp_reversar_pago',1,1);
       CREATE TABLE cxp_proveedor_fiscal(empresa_id INT,entidad_id INT,proveedor_id INT,activo TINYINT,PRIMARY KEY(empresa_id,entidad_id,proveedor_id)) ENGINE=InnoDB; INSERT INTO cxp_proveedor_fiscal VALUES(1,10,5,1);
-      CREATE TABLE cxp_facturas (id INT AUTO_INCREMENT PRIMARY KEY, empresa_id INT NOT NULL, entidad_id INT NOT NULL, proveedor_id INT NOT NULL, serie VARCHAR(40) NOT NULL DEFAULT '', numero VARCHAR(60) NOT NULL DEFAULT '', serie_norm VARCHAR(100) NOT NULL, numero_norm VARCHAR(100) NOT NULL, fecha_documento DATE NOT NULL DEFAULT '2026-12-07', estado_admin VARCHAR(20) NOT NULL DEFAULT 'REGISTRADA', iva_monto DECIMAL(14,2) NOT NULL DEFAULT 0, isr_monto DECIMAL(14,2) NOT NULL DEFAULT 0, total_documento DECIMAL(14,2) NOT NULL, total_neto_pagar DECIMAL(14,2) NOT NULL, UNIQUE KEY uq_ambito (empresa_id, entidad_id, id)) ENGINE=InnoDB;
+      CREATE TABLE cxp_facturas (id INT AUTO_INCREMENT PRIMARY KEY, empresa_id INT NOT NULL, entidad_id INT NOT NULL, proveedor_id INT NOT NULL, serie VARCHAR(40) NOT NULL DEFAULT '', numero VARCHAR(60) NOT NULL DEFAULT '', serie_norm VARCHAR(100) NOT NULL, numero_norm VARCHAR(100) NOT NULL, fecha_documento DATE NOT NULL DEFAULT '2026-12-07', estado_admin VARCHAR(20) NOT NULL DEFAULT 'REGISTRADA', fecha_vencimiento DATE NULL, motivo_anulacion VARCHAR(500) NULL, iva_monto DECIMAL(14,2) NOT NULL DEFAULT 0, isr_monto DECIMAL(14,2) NOT NULL DEFAULT 0, total_documento DECIMAL(14,2) NOT NULL, total_neto_pagar DECIMAL(14,2) NOT NULL, UNIQUE KEY uq_ambito (empresa_id, entidad_id, id)) ENGINE=InnoDB;
+      CREATE TABLE compras_proveedores (id INT PRIMARY KEY, empresa_id INT NOT NULL, nombre_comercial VARCHAR(200) NOT NULL, nit VARCHAR(30) NULL, dias_credito INT NULL) ENGINE=InnoDB; INSERT INTO compras_proveedores VALUES (5,1,'Proveedor 5','7654321-0',30);
       CREATE TABLE compras_requerimientos (id INT AUTO_INCREMENT PRIMARY KEY, empresa_id INT NOT NULL, estado VARCHAR(20) NOT NULL, entidad_requirente_id INT NULL) ENGINE=InnoDB;
       CREATE TABLE compras_requerimiento_lineas (id INT AUTO_INCREMENT PRIMARY KEY, empresa_id INT NOT NULL, requerimiento_id INT NOT NULL, proveedor_id INT NOT NULL, serie_factura VARCHAR(100) NULL, numero_factura VARCHAR(100) NULL, total DECIMAL(12,2) NOT NULL) ENGINE=InnoDB;`);
     await state.pool!.query(readFileSync("scripts/cxp-m3b1-ddl.sql", "utf8"));
@@ -142,9 +145,11 @@ describe.skipIf(!habilitado)("Operaciones → Contabilidad / MariaDB desechable"
   const netoCentro = async () => Number((await q("SELECT COALESCE(SUM(a.monto*IF(d.debe>0,1,-1)),0) s FROM cont_cc_asignaciones a JOIN cont_asiento_detalle d ON d.id=a.detalle_id WHERE a.centro_id=?", [await centro()]))[0].s);
   const nc = (facturaId: number, monto: string, numero: string, extra: Record<string, unknown> = {}) => registrarNotaCreditoCxp(1, CA, { facturaId, fecha: "2026-12-12", monto, serie: "NC", numero, motivo: "Descuento acordado", claveIdempotencia: `nc-${numero}-clave-001`, ...extra });
 
-  it("laboratorio: sin la bandera no se escribe", async () => {
+  it("laboratorio: si la base no está marcada como laboratorio no se escribe", async () => {
     const f = await nuevaFactura("190", "10.00");
+    await state.pool!.query("RENAME TABLE cont_motor_laboratorio TO cont_motor_laboratorio_oculta");   // la base deja de estar marcada como laboratorio
     await rechaza(registrarNotaCreditoCxp(1, CA, { facturaId: f, fecha: "2026-12-12", monto: "1.00", numero: "L0", motivo: "sin lab", claveIdempotencia: "nc-sinlab-0001" }), /LABORATORIO_NO_DISPONIBLE/);
+    await state.pool!.query("RENAME TABLE cont_motor_laboratorio_oculta TO cont_motor_laboratorio");
     vi.stubEnv("MIL07_CXP_ANTICIPOS_LAB", "si");
   });
 
@@ -190,6 +195,20 @@ describe.skipIf(!habilitado)("Operaciones → Contabilidad / MariaDB desechable"
     const d = await emitido("500.00");
     await pagarFacturasConDesembolsoCxp(1, CA, { desembolsoId: d.id, aplicaciones: [{ facturaId: f, monto: "500.00" }], claveIdempotencia: "nc-pago-0001" });   // 600 − 100 = 500 pagaderos
     await rechaza(nc(f, "1.00", "2"), /NC_EXCEDE_SALDO/);   // factura saldada: otra nota generaría saldo a favor (decisión #6 B)
+  });
+
+  it("estado de cuenta y antigüedad: la nota vigente reduce el saldo y se muestra aparte; al reversarla el saldo se restituye", async () => {
+    const f = await nuevaFactura("330", "900.00"); await contabilizarObligacionCxp(1, CA, { facturaId: f, sinRecepcion: true });
+    const filaEc = async () => (await obtenerEstadoCuentaCxp(1, 10, { proveedorId: 5, moneda: "GTQ", incluirPagadas: true, incluirAnuladas: false }, { verPagos: true, verFiscal: false }, "2026-12-31")).filas.find(x => x.documento?.includes("330") || x.numero === "330");
+    const antig = async () => (await listarAntiguedadCxp(1, 10, { moneda: "GTQ", proveedorId: 5 } as never, "2026-12-31")).filas.find(x => JSON.stringify(x).includes("330"));
+    expect(Number((await filaEc())?.saldo)).toBe(900);
+    const n = await nc(f, "250.00", "E1");
+    const ec = await filaEc();
+    expect(ec).toMatchObject({ saldo: "650.00", notaCreditoAplicada: "250.00" });
+    expect(Number((await antig())?.saldo)).toBe(650);
+    await reversarOperacion(1, CA, { tipoEvento: "CXP_NOTA_CREDITO_DIRECTA", origenId: n.notaId, fecha: "2026-12-12", motivo: "se anula la nota" });
+    expect(Number((await filaEc())?.saldo)).toBe(900);
+    expect(Number((await antig())?.saldo)).toBe(900);
   });
 
   it("nota de crédito: bloqueos sin efectos (recepción sin política, USD, anulada, fecha anterior, sin obligación, sin B1) y reverso en orden", async () => {

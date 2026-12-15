@@ -2,8 +2,9 @@
 import { useCallback, useEffect, useState } from "react";
 import { Aviso, CLASE_BOTON, CLASE_CAMPO, CLASE_NUM, CLASE_TABLA, CLASE_TH } from "./tesoreria-comun";
 import { api, LabShell, type ContextoLab } from "./lab-shell";
+import { CxpOperacionesPanel } from "./cxp-operaciones-panel";
 
-const TABS = ["Clasificación", "Documentos", "Configuración", "Compras", "Activos fijos"] as const;
+const TABS = ["Clasificación", "Documentos", "Configuración", "Compras", "Cuentas por pagar", "Activos fijos"] as const;
 const msg = (x: unknown) => (x as Error).message;
 const hoy = () => new Date().toISOString().slice(0, 10);
 type Punto = { id: string; modulo: string; nombre: string; clase: string; fuente: string; disparador: string; motivo: string; tipoEvento: string | null; decisionPendiente: string | null };
@@ -13,7 +14,7 @@ type Conc = { hasta: string; aviso: string; costo: { registro: string; mayor: st
 
 export function OperacionesPantalla({ slug }: { slug: string }) {
   return <LabShell slug={slug} titulo="Operaciones → Contabilidad" tabs={TABS} descripcion="Laboratorio con reglas SINTÉTICAS pendientes de aprobación del negocio. Solo los hechos económicos se contabilizan, uno por documento; solicitudes, reservas y movimientos administrativos no generan partida. Bloqueado fuera del laboratorio.">
-    {(ctx, tab) => tab === "Clasificación" ? <Clasificacion ctx={ctx} /> : tab === "Documentos" ? <Documentos ctx={ctx} /> : tab === "Configuración" ? <Configuracion ctx={ctx} /> : tab === "Compras" ? <Compras ctx={ctx} /> : <ActivosFijos ctx={ctx} />}
+    {(ctx, tab) => tab === "Clasificación" ? <Clasificacion ctx={ctx} /> : tab === "Documentos" ? <Documentos ctx={ctx} /> : tab === "Configuración" ? <Configuracion ctx={ctx} /> : tab === "Compras" ? <Compras ctx={ctx} /> : tab === "Cuentas por pagar" ? <CxpOperacionesPanel ctx={ctx} /> : <ActivosFijos ctx={ctx} />}
   </LabShell>;
 }
 
@@ -27,6 +28,7 @@ function Clasificacion({ ctx }: { ctx: ContextoLab }) {
 }
 
 const TIPOS = [["OP_FONDO_LIQUIDADO", "Solicitudes de fondos liquidadas"], ["OP_VIATICO_LIQUIDADO", "Viáticos liquidados"], ["OP_VIATICO_REQ_LIQUIDADO", "Requerimientos de viáticos liquidados"], ["OP_CANECA_RECEPCION", "Recepciones de canecas"], ["OP_COMPRA_RECEPCION", "Compras recibidas"]] as const;
+const TIPOS_CXP = [["CXP_OBLIGACION", "CxP: obligación con recepción"], ["CXP_OBLIGACION_DIRECTA", "CxP: obligación sin recepción"], ["CXP_OBLIGACION_RET", "CxP: obligación con retención (recepción, sintética)"], ["CXP_OBLIGACION_DIRECTA_RET", "CxP: obligación con retención (directa, sintética)"], ["CXP_NOTA_CREDITO_DIRECTA", "CxP: nota de crédito del proveedor"]] as const;
 function Documentos({ ctx }: { ctx: ContextoLab }) {
   const base = `${ctx.raiz}/operaciones`, [tipo, setTipo] = useState<string>(TIPOS[0][0]), [d, setD] = useState<{ habilitada: boolean; documentos: Doc[] } | null>(null), [error, setError] = useState(""), [ok, setOk] = useState("");
   const [centro, setCentro] = useState(""), [motivo, setMotivo] = useState(""), [fecha, setFecha] = useState(hoy()), [confirmar, setConfirmar] = useState(false);
@@ -59,7 +61,7 @@ function Configuracion({ ctx }: { ctx: ContextoLab }) {
   return <div className="space-y-4"><Aviso error={error} ok={ok} />
     <div className="flex flex-wrap items-end gap-2 print:hidden">
       <button type="button" className={CLASE_BOTON} onClick={run(() => api(`${base}/reglas-sinteticas?${ctx.q}`, { method: "POST", body: {} }), "Reglas sintéticas sembradas (no aprobadas).")}>Sembrar reglas sintéticas</button>
-      <label>Operación <select aria-label="Operación a habilitar" className={CLASE_CAMPO} value={tipo} onChange={e => setTipo(e.target.value)}>{TIPOS.map(([k, t]) => <option key={k} value={k}>{t}</option>)}</select></label>
+      <label>Operación <select aria-label="Operación a habilitar" className={CLASE_CAMPO} value={tipo} onChange={e => setTipo(e.target.value)}>{[...TIPOS, ...TIPOS_CXP].map(([k, t]) => <option key={k} value={k}>{t}</option>)}</select></label>
       <button type="button" className={CLASE_BOTON} onClick={run(() => api(`${base}/habilitar?${ctx.q}`, { method: "PUT", body: { tipoEvento: tipo, habilitada: true } }), "Operación habilitada.")}>Habilitar</button>
       <button type="button" className={CLASE_BOTON} onClick={run(() => api(`${base}/habilitar?${ctx.q}`, { method: "PUT", body: { tipoEvento: tipo, habilitada: false } }), "Operación deshabilitada.")}>Deshabilitar</button>
     </div>

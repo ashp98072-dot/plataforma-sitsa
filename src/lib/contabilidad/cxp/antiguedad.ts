@@ -2,7 +2,7 @@ import type { RowDataPacket } from "mysql2/promise";
 import Decimal from "decimal.js";
 import type { SqlValue } from "@/lib/db";
 import { exigirLab } from "@/lib/contabilidad/reportes/estados-lab";
-import { PAGADO, anticipoCxpSql as anticipoSql, creditoCxpSql as creditoSql, joinMonedaCxp, monedaCxpSql, conLecturaCxp, enInstantanea, exigirEntidadEnEmpresa, exprsVencimiento as exprs, literalFecha, paramsPagos, subPagos } from "./lectura-cxp";
+import { PAGADO, anticipoCxpSql as anticipoSql, creditoCxpSql as creditoSql, precalentarNotasCredito, joinMonedaCxp, monedaCxpSql, conLecturaCxp, enInstantanea, exigirEntidadEnEmpresa, exprsVencimiento as exprs, literalFecha, paramsPagos, subPagos } from "./lectura-cxp";
 import {
   LIMITE_EXPORTACION_ANT,
   ROTULO_ANTIGUEDAD_CXP,
@@ -55,6 +55,7 @@ type FilaSql = RowDataPacket & {
 };
 
 async function consultarUnaVez(empresaId: number, entidadId: number, filtros: FiltrosAntiguedadCxp, corte: string, limite: { limit: number; offset: number }, conPagos: boolean) {
+  await precalentarNotasCredito();
   const ex = exprs(literalFecha(corte));
   const lab = process.env.MIL07_CXP_ANTICIPOS_LAB === 'si';
   const { where, params } = condiciones(empresaId, entidadId, filtros, conPagos, ex, lab);

@@ -3,7 +3,7 @@ import Decimal from "decimal.js";
 import type { SqlValue } from "@/lib/db";
 import { exigirLab } from "@/lib/contabilidad/reportes/estados-lab";
 import { ErrorCxp } from "./errores";
-import { PAGADO, anticipoCxpSql, creditoCxpSql, joinMonedaCxp, monedaCxpSql, conLecturaCxp, enInstantanea, exigirEntidadEnEmpresa, exprsVencimiento, literalFecha, paramsPagos, subPagos } from "./lectura-cxp";
+import { PAGADO, anticipoCxpSql, creditoCxpSql, precalentarNotasCredito, joinMonedaCxp, monedaCxpSql, conLecturaCxp, enInstantanea, exigirEntidadEnEmpresa, exprsVencimiento, literalFecha, paramsPagos, subPagos } from "./lectura-cxp";
 import { desgloseFinanciero } from "./saldo";
 import { SITUACIONES_VENCIMIENTO, hoyGuatemala, type SituacionVencimiento } from "./antiguedad-shared";
 import {
@@ -198,6 +198,7 @@ function totalizar(tot: RowDataPacket[]): TotalesEstadoCuenta {
 }
 
 async function consultarUnaVez(empresaId: number, entidadId: number, f: FiltrosEstadoCuenta, op: OpcionesEstado, corte: string, limite: { limit: number; offset: number }, conPagos: boolean) {
+  await precalentarNotasCredito();
   const ex = exprsVencimiento(literalFecha(corte));
   const lab = process.env.MIL07_CXP_ANTICIPOS_LAB === 'si';
   const { where, params } = condiciones(empresaId, entidadId, f, conPagos, lab);

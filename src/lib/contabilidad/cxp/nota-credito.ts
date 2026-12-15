@@ -14,7 +14,7 @@ import { autorizarFiscalB1Tx } from "@/lib/contabilidad/autorizacion-fiscal-b1";
 import { conTx, exigirGestionTx } from "@/lib/contabilidad/estados/estados";
 import { ErrorOperaciones, postearHechoTx } from "@/lib/contabilidad/operaciones/operaciones";
 import { obligacionDeFacturaTx, ORIGEN_NOTA_CREDITO_CXP } from "@/lib/contabilidad/operaciones/vinculos-compra";
-import { exigirLab } from "@/lib/contabilidad/reportes/estados-lab";
+import { esLaboratorioTx } from "@/lib/contabilidad/motor";
 import { obtenerAplicado } from "./aplicaciones";
 import { anticiposAplicadosLab } from "./anticipos-saldo-lab";
 import { calcularSaldo } from "./saldo";
@@ -31,11 +31,11 @@ export async function registrarNotaCreditoCxp(empresaId: number, ambito: AmbitoC
   const monto = monto2(d.monto), serie = typeof d.serie === "string" ? d.serie.trim().slice(0, 40) : "", numero = txt(d.numero, "Número de la nota", 1, 60), motivo = txt(d.motivo, "Motivo", 3, 500);
   const clave = txt(d.claveIdempotencia, "Clave de operación", 8, 64); if (!/^[A-Za-z0-9_-]{8,64}$/.test(clave)) throw new ErrorOperaciones("Clave de operación inválida.", "CAMPO_INVALIDO", 400);
   const huella = createHash("sha256").update(JSON.stringify([facturaId, fecha, monto, norm(serie), norm(numero), motivo, centroId])).digest("hex");
-  if (process.env.MIL07_CXP_ANTICIPOS_LAB !== "si") throw new ErrorOperaciones("Funcionalidad de laboratorio no disponible en este entorno.", "LABORATORIO_NO_DISPONIBLE", 404);
   return conTx(async c => {
-    await exigirLab(c);   // solo bases marcadas como laboratorio
     const [fs] = await c.query<RowDataPacket[]>("SELECT id, proveedor_id, estado_admin, total_neto_pagar, isr_monto, DATE_FORMAT(fecha_documento,'%Y-%m-%d') fecha FROM cxp_facturas WHERE empresa_id=? AND entidad_id=? AND id=? FOR UPDATE", [empresaId, ambito.entidadId, facturaId]);
     await exigirGestionTx(c, empresaId, ambito, "gestion");   // sin autorización no se revela el estado de la factura
+    // Ninguna lectura consistente antes del bloqueo de la factura: la instantánea REPEATABLE READ nace en la primera lectura no bloqueante y los créditos previos deben verse frescos.
+    if (!(await esLaboratorioTx(c))) throw new ErrorOperaciones("Funcionalidad de laboratorio: la base no está marcada como laboratorio.", "LABORATORIO_NO_DISPONIBLE", 404);   // lo decide la BASE, no una bandera
     const f = fs[0];
     if (!f) throw new ErrorOperaciones("Factura no encontrada en esta entidad.", "DOCUMENTO_NO_ENCONTRADO", 404);
     const [previa] = await c.query<RowDataPacket[]>("SELECT id, huella FROM cxp_nota_credito_lab WHERE empresa_id=? AND entidad_id=? AND clave=?", [empresaId, ambito.entidadId, clave]);
