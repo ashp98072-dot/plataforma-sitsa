@@ -13,6 +13,7 @@ import { conTx, exigirGestionTx } from "@/lib/contabilidad/estados/estados";
 import { MotorContableError, MONEDA_LIBRO, asignarRolMotorTx, contabilizarTx, definirReglaTx, reversarEventoTx, type EstadoRegla } from "@/lib/contabilidad/motor";
 import { claveEventoGeneral, ROLES_MOTOR } from "@/lib/contabilidad/evento-snapshot";
 import { CATALOGO, SEMILLAS_REGLAS, TIPOS_OPERACION } from "./catalogo";
+import { aplicacionesVigentesTx, lineasDeFacturaTx, obligacionDeFacturaTx, ORIGEN_FACTURA_CXP } from "./vinculos-compra";
 
 export class ErrorOperaciones extends AccesoContable { constructor(message: string, readonly codigo: string, status = 409) { super(message, status); } }
 export type Hecho = { fecha: string; importes: Record<string, string>; entidadFuente: number | null; referencia: string };
@@ -124,15 +125,26 @@ export async function contabilizarOperacion(empresaId: number, ambito: AmbitoCon
 
 /** Reverso del hecho contabilizado: contra-asiento exacto del motor + copia de las asignaciones a centros. Uno por evento. */
 export async function reversarOperacion(empresaId: number, ambito: AmbitoContable, d: { tipoEvento: unknown; origenId: unknown; fecha: unknown; motivo: unknown }) {
-  const tipo = String(d.tipoEvento), origenTipoCat = [...CATALOGO.map(x => x.adaptador).filter(Boolean)].find(a => a!.tipoEvento === tipo)?.origenTipo ?? (tipo.startsWith("OP_ACTIVO_BAJA") ? "ACTIVO" : null);
+  const tipo = String(d.tipoEvento), origenTipoCat = [...CATALOGO.map(x => x.adaptador).filter(Boolean)].find(a => a!.tipoEvento === tipo)?.origenTipo ?? (tipo.startsWith("OP_ACTIVO_BAJA") ? "ACTIVO" : tipo.startsWith("CXP_OBLIGACION") ? ORIGEN_FACTURA_CXP : null);
   if (!origenTipoCat) throw new ErrorOperaciones("Tipo de operación desconocido.", "TIPO_NO_SOPORTADO", 400);
   const origenId = idv(d.origenId, "Documento"), fecha = typeof d.fecha === "string" && /^\d{4}-\d{2}-\d{2}$/.test(d.fecha) ? d.fecha : falta("Fecha inválida (AAAA-MM-DD).", "FECHA_INVALIDA", 400);
   return conTx(async c => {
+    // Documento primero (orden global): la factura de la obligación se bloquea antes del ámbito; la recepción se protege con su atribución.
+    if (origenTipoCat === ORIGEN_FACTURA_CXP) await c.query("SELECT id FROM cxp_facturas WHERE empresa_id=? AND entidad_id=? AND id=? FOR UPDATE", [empresaId, ambito.entidadId, origenId]).catch(e => { if ((e as { code?: string }).code !== "ER_NO_SUCH_TABLE") throw e; });
     await exigirGestionTx(c, empresaId, ambito, "gestion");   // empresa → entidad → B1 ANTES de la atribución (mismo orden que contabilizar; evita interbloqueo)
     const [at] = await c.query<RowDataPacket[]>("SELECT entidad_id, evento_id FROM cont_op_atribuciones WHERE empresa_id=? AND tipo_evento=? AND origen_tipo=? AND origen_id=? FOR UPDATE", [empresaId, tipo, origenTipoCat, origenId]);
     if (!at.length || Number(at[0].entidad_id) !== ambito.entidadId) throw new ErrorOperaciones("No hay un hecho contabilizado para este documento en esta entidad.", "OPERACION_NO_CONTABILIZADA", 404);
     const [ya] = await c.query<RowDataPacket[]>("SELECT id, asiento_id FROM cont_eventos WHERE empresa_id=? AND entidad_id=? AND reverso_de_id=? FOR UPDATE", [empresaId, ambito.entidadId, at[0].evento_id]);
     if (ya.length) throw new ErrorOperaciones("El hecho ya fue reversado.", "OPERACION_REVERSADA");
+    if (origenTipoCat === ORIGEN_FACTURA_CXP && (await aplicacionesVigentesTx(c, empresaId, ambito.entidadId, origenId)) > 0) throw new ErrorOperaciones("La factura tiene pagos o anticipos aplicados: reviértelos antes de reversar la obligación.", "FACTURA_CON_APLICACIONES");
+    if (tipo === "OP_COMPRA_RECEPCION") {   // decisión de negocio pendiente (MIL-ACEL-11-02 #3): no se reversa una recepción ya facturada
+      const [l] = await c.query<RowDataPacket[]>("SELECT l.proveedor_id, l.serie_factura, l.numero_factura FROM compras_requerimiento_lineas l WHERE l.empresa_id=? AND l.id=?", [empresaId, origenId]);
+      const sn = (v: unknown) => String(v ?? "").trim().toUpperCase().replace(/[^A-Z0-9]/g, "");
+      if (l.length && sn(l[0].numero_factura)) {
+        const [f] = await c.query<RowDataPacket[]>("SELECT id FROM cxp_facturas WHERE empresa_id=? AND entidad_id=? AND proveedor_id=? AND serie_norm=? AND numero_norm=?", [empresaId, ambito.entidadId, l[0].proveedor_id, sn(l[0].serie_factura), sn(l[0].numero_factura)]).catch(() => [[]] as unknown as [RowDataPacket[]]);
+        for (const x of f) { const o = await obligacionDeFacturaTx(c, empresaId, Number(x.id), false); if (o?.vigente) throw new ErrorOperaciones("La recepción ya fue facturada y contabilizada en CxP: reversa primero la obligación.", "RECEPCION_FACTURADA"); }
+      }
+    }
     const [orig] = await c.query<RowDataPacket[]>("SELECT asiento_id FROM cont_eventos WHERE empresa_id=? AND entidad_id=? AND id=?", [empresaId, ambito.entidadId, at[0].evento_id]);
     const r = await reversarEventoTx(c, empresaId, usuarioTxt(ambito), ambito, { eventoId: Number(at[0].evento_id), fecha, motivo: String(d.motivo ?? "") });
     const [lo] = await c.query<RowDataPacket[]>("SELECT id FROM cont_asiento_detalle WHERE empresa_id=? AND entidad_id=? AND asiento_id=? ORDER BY id", [empresaId, ambito.entidadId, orig[0].asiento_id]);
@@ -215,3 +227,4 @@ export async function listarDocumentos(empresaId: number, ambito: AmbitoContable
 }
 export function catalogoPublico() { return CATALOGO.map(p => ({ id: p.id, modulo: p.modulo, nombre: p.nombre, clase: p.clase, fuente: p.fuente, disparador: p.disparador, motivo: p.motivo, tipoEvento: p.adaptador?.tipoEvento ?? null, decisionPendiente: p.adaptador?.decisionPendiente ?? null })); }
 export { claveEventoGeneral, MotorContableError };
+export { lineasDeFacturaTx };

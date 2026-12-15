@@ -3,6 +3,7 @@ import { readFileSync } from "node:fs";
 import mysql, { type Pool, type PoolConnection, type RowDataPacket } from "mysql2/promise";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { contabilizarOperacion, reversarOperacion, habilitarOperacion, sembrarReglasSinteticas, configurarRol, listarDocumentos, catalogoPublico } from "./operaciones";
+import { contabilizarObligacionCxp } from "@/lib/contabilidad/cxp/obligacion";
 import { trazabilidadCompra } from "./compras";
 import { crearActivo, darDeBajaActivo, definirReglaDepreciacion, mejorarActivo } from "../activos-presupuestos/activos";
 import { aprobarReglaLaboratorio, depreciarPeriodo, contabilizarBaja, conciliarActivos } from "../activos-presupuestos/contabilidad-activos";
@@ -99,28 +100,27 @@ describe.skipIf(!habilitado)("Operaciones → Contabilidad / MariaDB desechable"
       CREATE TABLE compras_requerimientos (id INT AUTO_INCREMENT PRIMARY KEY, empresa_id INT NOT NULL, codigo VARCHAR(40) NOT NULL, fecha_requerimiento DATE NOT NULL, entidad_requirente_id INT NULL, estado VARCHAR(20) NOT NULL, autorizado_en DATETIME NULL) ENGINE=InnoDB;
       CREATE TABLE compras_requerimiento_lineas (id INT AUTO_INCREMENT PRIMARY KEY, empresa_id INT NOT NULL, requerimiento_id INT NOT NULL, proveedor_id INT NOT NULL, serie_factura VARCHAR(100) NULL, numero_factura VARCHAR(100) NULL, total DECIMAL(12,2) NOT NULL) ENGINE=InnoDB;
       CREATE TABLE mil04_eventos_lab (id BIGINT AUTO_INCREMENT PRIMARY KEY, empresa_id INT NOT NULL, requerimiento_id INT NOT NULL, linea_id INT NOT NULL, tipo VARCHAR(30) NOT NULL, registrado_en DATETIME(6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6)) ENGINE=InnoDB;
-      CREATE TABLE cxp_facturas (id INT AUTO_INCREMENT PRIMARY KEY, empresa_id INT NOT NULL, entidad_id INT NOT NULL, proveedor_id INT NOT NULL, serie_norm VARCHAR(100) NOT NULL, numero_norm VARCHAR(100) NOT NULL, estado_admin VARCHAR(20) NOT NULL DEFAULT 'REGISTRADA', total_documento DECIMAL(14,2) NOT NULL) ENGINE=InnoDB;
-      CREATE TABLE cxp_pagos (id INT AUTO_INCREMENT PRIMARY KEY, empresa_id INT NOT NULL, entidad_id INT NOT NULL) ENGINE=InnoDB;
+      CREATE TABLE cxp_facturas (id INT AUTO_INCREMENT PRIMARY KEY, empresa_id INT NOT NULL, entidad_id INT NOT NULL, proveedor_id INT NOT NULL, serie VARCHAR(40) NOT NULL DEFAULT '', numero VARCHAR(60) NOT NULL DEFAULT '', serie_norm VARCHAR(100) NOT NULL, numero_norm VARCHAR(100) NOT NULL, fecha_documento DATE NOT NULL DEFAULT '2026-12-07', estado_admin VARCHAR(20) NOT NULL DEFAULT 'REGISTRADA', iva_monto DECIMAL(14,2) NOT NULL DEFAULT 0, isr_monto DECIMAL(14,2) NOT NULL DEFAULT 0, total_documento DECIMAL(14,2) NOT NULL) ENGINE=InnoDB;
+      CREATE TABLE cxp_factura_moneda_lab (empresa_id INT NOT NULL, entidad_id INT NOT NULL, factura_id INT NOT NULL, moneda CHAR(3) NOT NULL, PRIMARY KEY (empresa_id, entidad_id, factura_id)) ENGINE=InnoDB;
+      CREATE TABLE cxp_pagos (id INT AUTO_INCREMENT PRIMARY KEY, empresa_id INT NOT NULL, entidad_id INT NOT NULL, estado VARCHAR(20) NOT NULL DEFAULT 'REGISTRADO') ENGINE=InnoDB;
       CREATE TABLE cxp_pago_aplicaciones (id INT AUTO_INCREMENT PRIMARY KEY, empresa_id INT NOT NULL, entidad_id INT NOT NULL, pago_id INT NOT NULL, factura_id INT NOT NULL, monto DECIMAL(14,2) NOT NULL) ENGINE=InnoDB;
       CREATE TABLE tes_desembolsos (id INT AUTO_INCREMENT PRIMARY KEY, empresa_id INT NOT NULL, entidad_id INT NOT NULL, estado VARCHAR(12) NOT NULL, cxp_pago_id INT NULL) ENGINE=InnoDB;
       INSERT INTO cont_centros_costo (empresa_id, entidad_id, codigo, nombre, nivel, activo, creado_por) VALUES (1,10,'OP-1','Operaciones',1,1,91),(1,10,'OP-2','Administración',1,1,91),(1,10,'OP-X','Inactivo',1,0,91),(1,11,'B-1','Centro de B',1,1,91);`);
     await guardarClasificacion(1, "t", CA, await Promise.all([["5101", "GASTO"], ["5201", "GASTO"], ["5301", "GASTO"], ["4101", "INGRESO"], ["2201", "PASIVO"], ["2301", "PASIVO"], ["2101", "PASIVO"], ["1401", "ACTIVO"], ["1501", "ACTIVO"], ["1502", "ACTIVO"], ["1101", "ACTIVO"]].map(async ([k, g]) => ({ cuentaId: await cc(A, k), grupo: g, seccion: "Operación" }))));
     for (const [rol, cod] of [["GASTOS_OPERATIVOS", "5101"], ["OBLIGACIONES_OPERATIVAS", "2201"], ["RECEPCIONES_POR_FACTURAR", "2301"], ["INVENTARIO_CANECAS", "1401"], ["GASTO_DEPRECIACION", "5201"], ["DEPRECIACION_ACUMULADA", "1502"], ["ACTIVOS_FIJOS", "1501"], ["RESULTADO_BAJA_ACTIVOS", "5301"], ["PROVEEDORES", "2101"]]) await configurarRol(1, CA, rol, await cc(A, cod));
-    expect((await sembrarReglasSinteticas(1, CA)).creadas.length).toBe(9);
+    expect((await sembrarReglasSinteticas(1, CA)).creadas.length).toBe(11);
     expect((await sembrarReglasSinteticas(1, CA)).creadas.length).toBe(0);   // repetible
     expect(Number((await q("SELECT COUNT(*) n FROM cont_reglas WHERE estado='APROBADA'"))[0].n)).toBe(0);   // nunca crea reglas aprobadas
-    await tx(c => definirReglaTxLocal(c));
   });
-  const definirReglaTxLocal = async (c: PoolConnection) => { const { definirReglaTx } = await import("@/lib/contabilidad/motor"); await definirReglaTx(c, 1, CA, { tipo: "CXP_OBLIGACION", moneda: "GTQ", estado: "SINTETICA", lineas: [{ rol: "RECEPCIONES_POR_FACTURAR", lado: "DEBE", concepto: "MONTO" }, { rol: "PROVEEDORES", lado: "HABER", concepto: "MONTO" }] }); };
 
   it("clasificación: solo los hechos económicos tienen adaptador; solicitudes, reservas y movimientos no se contabilizan", async () => {
     const cat = catalogoPublico(), con = cat.filter(x => x.tipoEvento).map(x => x.id).sort();
     expect(con).toEqual(["ACTIVO_BAJA", "ACTIVO_DEPRECIACION", "CANECA_RECEPCION", "COMPRA_RECEPCION", "FONDO_LIQUIDADO", "VIATICO_LIQUIDADO", "VIATICO_REQ_LIQUIDADO"]);
     for (const id of ["COMPRA_SOLICITUD", "COMPRA_AUTORIZADA", "FONDO_SOLICITUD", "FONDO_AUTORIZADO", "VIATICO_RESERVA", "VIATICO_ENTREGADO", "GASTO_OPERATIVO", "COMBUSTIBLE_VALE", "CANECA_MOVIMIENTO", "LIQUIDACION_VIAJE", "ACTIVO_REGISTRO"]) expect(cat.find(x => x.id === id)!.tipoEvento).toBeNull();
-    expect(cat.filter(x => x.clase === "OBLIGACION_CXP").map(x => x.id).sort()).toEqual(["COMBUSTIBLE_FACTURA", "COMPRA_DOCUMENTO"]);
+    expect(cat.filter(x => x.clase === "OBLIGACION_CXP").map(x => x.id).sort()).toEqual(["COMBUSTIBLE_FACTURA", "COMPRA_DOCUMENTO"]);   // su escritor es cxp/obligacion.ts, no el catálogo de adaptadores
     const antes = await huella();
     await rechaza(contabilizarOperacion(1, CA, { tipoEvento: "OP_GASTO_OPERATIVO", origenId: 1 }), /TIPO_NO_SOPORTADO/);
-    await rechaza(contabilizarOperacion(1, CA, { tipoEvento: "CXP_OBLIGACION", origenId: 1 }), /TIPO_NO_SOPORTADO/);   // la obligación es de CxP (Codex)
+    await rechaza(contabilizarOperacion(1, CA, { tipoEvento: "CXP_OBLIGACION", origenId: 1 }), /TIPO_NO_SOPORTADO/);   // la obligación se contabiliza solo desde CxP (contabilizarObligacionCxp)
     expect(await huella()).toEqual(antes);
   });
 
@@ -129,8 +129,8 @@ describe.skipIf(!habilitado)("Operaciones → Contabilidad / MariaDB desechable"
     await rechaza(contabilizarOperacion(1, CA, { tipoEvento: "OP_FONDO_LIQUIDADO", origenId: f }), /OPERACION_NO_HABILITADA/);
     await rechaza(habilitarOperacion(1, C94, "OP_FONDO_LIQUIDADO", true), /SIN_AUTORIZACION_FISCAL/);   // 94 gestiona pero no aprueba
     await rechaza(habilitarOperacion(1, C92, "OP_FONDO_LIQUIDADO", true), /SIN_AUTORIZACION_FISCAL/);
-    for (const t of ["OP_FONDO_LIQUIDADO", "OP_VIATICO_LIQUIDADO", "OP_VIATICO_REQ_LIQUIDADO", "OP_CANECA_RECEPCION", "OP_COMPRA_RECEPCION", "OP_ACTIVO_DEPRECIACION", "OP_ACTIVO_BAJA", "OP_ACTIVO_BAJA_DEPRECIADA", "OP_ACTIVO_BAJA_SIN_DEP"]) await habilitarOperacion(1, CA, t, true);
-    expect(await conteo("cont_op_habilitadas", "habilitada=1")).toBe(9);
+    for (const t of ["OP_FONDO_LIQUIDADO", "OP_VIATICO_LIQUIDADO", "OP_VIATICO_REQ_LIQUIDADO", "OP_CANECA_RECEPCION", "OP_COMPRA_RECEPCION", "OP_ACTIVO_DEPRECIACION", "OP_ACTIVO_BAJA", "OP_ACTIVO_BAJA_DEPRECIADA", "OP_ACTIVO_BAJA_SIN_DEP", "CXP_OBLIGACION", "CXP_OBLIGACION_DIRECTA"]) await habilitarOperacion(1, CA, t, true);
+    expect(await conteo("cont_op_habilitadas", "habilitada=1")).toBe(11);
     expect((await listarDocumentos(1, CA, "OP_FONDO_LIQUIDADO")).habilitada).toBe(true);
   });
 
@@ -272,11 +272,14 @@ describe.skipIf(!habilitado)("Operaciones → Contabilidad / MariaDB desechable"
     expect(rc.reutilizado).toBe(false);
     t = await trazabilidadCompra(1, CA, lA);
     expect(t.etapas.map(e => `${e.etapa}:${e.estado}`)).toEqual(["Solicitud de compra:COMPLETA", "Compra autorizada:COMPLETA", "Recepción:COMPLETA", "Contabilización de la recepción:COMPLETA", "Documento del proveedor:PENDIENTE", "Obligación CxP contabilizada:PENDIENTE", "Tesorería:PENDIENTE"]);
-    // Codex registra la factura y escribe CXP_OBLIGACION con el contrato publicado (aquí emulado con el MISMO motor)
-    const fac = Number((await state.pool!.query<mysql.ResultSetHeader>("INSERT INTO cxp_facturas (empresa_id, entidad_id, proveedor_id, serie_norm, numero_norm, total_documento) VALUES (1,10,5,'A','9001',1120.00)"))[0].insertId);
+    // CxP: factura registrada y obligación contabilizada por el escritor REAL (sin emulación)
+    const fac = Number((await state.pool!.query<mysql.ResultSetHeader>("INSERT INTO cxp_facturas (empresa_id, entidad_id, proveedor_id, serie, numero, serie_norm, numero_norm, total_documento) VALUES (1,10,5,'A','9001','A','9001',1120.00)"))[0].insertId);
     t = await trazabilidadCompra(1, CA, lA);
     expect(t.etapas[4].estado).toBe("COMPLETA");
-    await tx(async c => { await contabilizarTx(c, 1, "codex", CA, { tipo: "CXP_OBLIGACION", origen: { tipo: "CXP_FACTURA", id: fac }, fecha: "2026-12-07", moneda: "GTQ", importes: { MONTO: "1120.00" } }, { laboratorio: true }); });
+    await rechaza(contabilizarObligacionCxp(1, CA, { facturaId: fac }), /MONEDA_DESCONOCIDA/);
+    await state.pool!.query("INSERT INTO cxp_factura_moneda_lab VALUES (1,10,?,'GTQ')", [fac]);
+    const ob = await contabilizarObligacionCxp(1, CA, { facturaId: fac });
+    expect(ob.reutilizado).toBe(false);
     t = await trazabilidadCompra(1, CA, lA);
     expect(t.etapas[5].estado).toBe("COMPLETA");
     const pago = Number((await state.pool!.query<mysql.ResultSetHeader>("INSERT INTO cxp_pagos (empresa_id, entidad_id) VALUES (1,10)"))[0].insertId);
@@ -434,5 +437,78 @@ describe.skipIf(!habilitado)("Operaciones → Contabilidad / MariaDB desechable"
     const sin = await comparativoPorEntidad(1, 93, { codigo: "PRES-OP" });
     expect(sin.filas).toEqual([]); expect(sin.entidadesSinAcceso).toBe(2);   // no se nombran las entidades sin acceso
     await rechaza(comparativoPorEntidad(1, 91, { codigo: "x y" }), /CAMPO_INVALIDO/);
+  });
+
+  // ───────────── Obligación CxP: escritor REAL (MIL-ACEL-11) ─────────────
+  const reqX = async () => Number((await state.pool!.query<mysql.ResultSetHeader>("INSERT INTO compras_requerimientos (empresa_id, codigo, fecha_requerimiento, entidad_requirente_id, estado, autorizado_en) VALUES (1,?,'2026-12-01',10,'Autorizada','2026-12-02 08:00:00')", [`RX-${Math.random().toString(36).slice(2, 8)}`]))[0].insertId);
+  const linX = async (r: number, total: string, num: string, prov = 5) => Number((await state.pool!.query<mysql.ResultSetHeader>("INSERT INTO compras_requerimiento_lineas (empresa_id, requerimiento_id, proveedor_id, serie_factura, numero_factura, total) VALUES (1,?,?,'B',?,?)", [r, prov, num, total]))[0].insertId);
+  const recibida = async (total: string, num: string, contabilizar = true) => { const r = await reqX(), l = await linX(r, total, num); await state.pool!.query("INSERT INTO mil04_eventos_lab (empresa_id, requerimiento_id, linea_id, tipo, registrado_en) VALUES (1,?,?,'BIEN_ACEPTADO','2026-12-05 09:00:00')", [r, l]); if (contabilizar) await contabilizarOperacion(1, CA, { tipoEvento: "OP_COMPRA_RECEPCION", origenId: l }); return l; };
+  const facX = async (num: string, total: string, o: { moneda?: string | null; isr?: string; estado?: string; fecha?: string; prov?: number } = {}) => { const id = Number((await state.pool!.query<mysql.ResultSetHeader>("INSERT INTO cxp_facturas (empresa_id, entidad_id, proveedor_id, serie, numero, serie_norm, numero_norm, fecha_documento, estado_admin, isr_monto, total_documento) VALUES (1,10,?,'B',?,'B',?,?,?,?,?)", [o.prov ?? 5, num, num, o.fecha ?? "2026-12-07", o.estado ?? "REGISTRADA", o.isr ?? "0", total]))[0].insertId); if (o.moneda !== null) await state.pool!.query("INSERT INTO cxp_factura_moneda_lab VALUES (1,10,?,?)", [id, o.moneda ?? "GTQ"]); return id; };
+
+  it("obligación CxP: sin política aprobada se BLOQUEA (diferencias, varias líneas, retención, moneda, anulada, recepción ausente) y no deja efectos", async () => {
+    const l1 = await recibida("500.00", "7001"), f1 = await facX("7001", "560.00");
+    const antes = await huella();
+    await rechaza(contabilizarObligacionCxp(1, CA, { facturaId: f1 }), /DIFERENCIA_RECEPCION_FACTURA/);   // IVA / descuento / parcial
+    await recibida("100.00", "7002", false);
+    await rechaza(contabilizarObligacionCxp(1, CA, { facturaId: await facX("7002", "100.00") }), /RECEPCION_NO_CONTABILIZADA/);
+    const rA = await reqX(); await linX(rA, "50.00", "7003"); await linX(rA, "50.00", "7003");
+    await rechaza(contabilizarObligacionCxp(1, CA, { facturaId: await facX("7003", "100.00") }), /MULTIPLES_LINEAS/);
+    await rechaza(contabilizarObligacionCxp(1, CA, { facturaId: await facX("7004", "100.00", { isr: "5.00" }) }), /RETENCION_SIN_POLITICA/);
+    await rechaza(contabilizarObligacionCxp(1, CA, { facturaId: await facX("7005", "100.00", { moneda: "USD" }) }), /MONEDA_NO_SOPORTADA/);
+    await rechaza(contabilizarObligacionCxp(1, CA, { facturaId: await facX("7006", "100.00", { moneda: null }) }), /MONEDA_DESCONOCIDA/);
+    await rechaza(contabilizarObligacionCxp(1, CA, { facturaId: await facX("7007", "100.00", { estado: "ANULADA" }) }), /FACTURA_ANULADA/);
+    await rechaza(contabilizarObligacionCxp(1, CA, { facturaId: await facX("7008", "100.00") }), /SIN_RECEPCION_CONFIRMACION/);
+    await rechaza(contabilizarObligacionCxp(1, CA, { facturaId: await facX("7009", "100.00", { fecha: "2026-11-10" }), sinRecepcion: true }), /PERIODO|cerrado/i);   // período cerrado: rollback
+    await rechaza(contabilizarObligacionCxp(1, CA, { facturaId: 987654 }), /DOCUMENTO_NO_ENCONTRADO/);
+    expect(await huella()).toEqual(antes);
+    await state.pool!.query("UPDATE cxp_facturas SET total_documento=500.00 WHERE id=?", [f1]);
+    const ok = await contabilizarObligacionCxp(1, CA, { facturaId: f1 });
+    expect(ok.reutilizado).toBe(false);
+    const d = await q("SELECT cu.codigo, d.debe, d.haber FROM cont_asiento_detalle d JOIN cont_cuentas cu ON cu.id=d.cuenta_id WHERE d.asiento_id=? ORDER BY d.id", [ok.asientoId]);
+    expect(d.map(x => `${x.codigo}:${x.debe}:${x.haber}`)).toEqual(["2301:500.00:0.00", "2101:0.00:500.00"]);
+    expect((await contabilizarObligacionCxp(1, CA, { facturaId: f1 })).eventoId).toBe(ok.eventoId);
+    expect((await q("SELECT COUNT(*) n FROM cont_eventos WHERE tipo_evento='CXP_OBLIGACION' AND origen_id=?", [f1]))[0].n).toBe(1);
+    void l1;
+  });
+
+  it("obligación CxP: ruta directa con confirmación, aislamiento, autorización y 8 reintentos concurrentes → un solo evento", async () => {
+    const fd = await facX("7100", "250.00");
+    const d = await contabilizarObligacionCxp(1, CA, { facturaId: fd, sinRecepcion: true });
+    const as = await q("SELECT cu.codigo, d.debe, d.haber FROM cont_asiento_detalle d JOIN cont_cuentas cu ON cu.id=d.cuenta_id WHERE d.asiento_id=? ORDER BY d.id", [d.asientoId]);
+    expect(as.map(x => `${x.codigo}:${x.debe}:${x.haber}`)).toEqual(["5101:250.00:0.00", "2101:0.00:250.00"]);
+    await rechaza(contabilizarObligacionCxp(1, CB, { facturaId: fd, sinRecepcion: true }), /DOCUMENTO_NO_ENCONTRADO/);   // otra entidad
+    await rechaza(contabilizarObligacionCxp(1, C92, { facturaId: fd }), /SIN_AUTORIZACION_FISCAL/);
+    await rechaza(contabilizarObligacionCxp(1, C92, { facturaId: 987654 }), /SIN_AUTORIZACION_FISCAL/);   // no revela si existe
+    const nuevo = await facX("7101", "75.00"), antes = await huella();
+    const rs = await Promise.allSettled(Array.from({ length: 8 }, () => contabilizarObligacionCxp(1, CA, { facturaId: nuevo, sinRecepcion: true })));
+    expect(rs.filter(r => r.status === "rejected").map(r => String((r as PromiseRejectedResult).reason?.codigo))).toEqual([]);
+    expect(new Set(rs.map(r => (r as PromiseFulfilledResult<{ eventoId: number }>).value.eventoId)).size).toBe(1);
+    expect(await huella()).toMatchObject({ ev: antes.ev + 1, as: antes.as + 1, at: antes.at + 1 });
+    // la misma factura no se contabiliza con otra regla (aunque aparezca una recepción después)
+    const rr = await reqX(); await linX(rr, "75.00", "7101");
+    await rechaza(contabilizarObligacionCxp(1, CA, { facturaId: nuevo }), /RECEPCION_NO_CONTABILIZADA|OBLIGACION_OTRA_REGLA/);
+  });
+
+  it("obligación CxP: reversos consistentes (con pagos aplicados, recepción facturada, orden de reversos y disponibilidad restaurada)", async () => {
+    const l = await recibida("300.00", "7200"), f = await facX("7200", "300.00");
+    const ob = await contabilizarObligacionCxp(1, CA, { facturaId: f });
+    await rechaza(reversarOperacion(1, CA, { tipoEvento: "OP_COMPRA_RECEPCION", origenId: l, fecha: "2026-12-20", motivo: "intento" }), /RECEPCION_FACTURADA/);
+    const pago = Number((await state.pool!.query<mysql.ResultSetHeader>("INSERT INTO cxp_pagos (empresa_id, entidad_id) VALUES (1,10)"))[0].insertId);
+    await state.pool!.query("INSERT INTO cxp_pago_aplicaciones (empresa_id, entidad_id, pago_id, factura_id, monto) VALUES (1,10,?,?,300.00)", [pago, f]);
+    const antes = await huella();
+    await rechaza(reversarOperacion(1, CA, { tipoEvento: "CXP_OBLIGACION", origenId: f, fecha: "2026-12-20", motivo: "con pago" }), /FACTURA_CON_APLICACIONES/);
+    await rechaza(reversarOperacion(1, C94, { tipoEvento: "CXP_OBLIGACION", origenId: f, fecha: "2026-12-20", motivo: "x" }), /FACTURA_CON_APLICACIONES|SIN_AUTORIZACION/);
+    expect(await huella()).toEqual(antes);
+    await state.pool!.query("UPDATE cxp_pagos SET estado='REVERSADO' WHERE id=?", [pago]);
+    const rv = await reversarOperacion(1, CA, { tipoEvento: "CXP_OBLIGACION", origenId: f, fecha: "2026-12-20", motivo: "Corrección de factura" });
+    expect(rv.reutilizado).toBe(false);
+    const d = await q("SELECT cu.codigo, d.debe, d.haber FROM cont_asiento_detalle d JOIN cont_cuentas cu ON cu.id=d.cuenta_id WHERE d.asiento_id=? ORDER BY d.id", [rv.reversoAsientoId]);
+    expect(d.map(x => `${x.codigo}:${x.debe}:${x.haber}`)).toEqual(["2301:0.00:300.00", "2101:300.00:0.00"]);
+    await rechaza(contabilizarObligacionCxp(1, CA, { facturaId: f }), /OPERACION_REVERSADA/);
+    const rr = await reversarOperacion(1, CA, { tipoEvento: "OP_COMPRA_RECEPCION", origenId: l, fecha: "2026-12-21", motivo: "Recepción anulada" });   // ahora sí: la obligación ya no está vigente
+    expect(rr.reutilizado).toBe(false);
+    const asientoRec = Number((await q("SELECT e.asiento_id n FROM cont_op_atribuciones a JOIN cont_eventos e ON e.id=a.evento_id WHERE a.tipo_evento='OP_COMPRA_RECEPCION' AND a.origen_id=?", [l]))[0].n);
+    const neto = async (cuenta: string) => Number((await q("SELECT COALESCE(SUM(debe-haber),0) n FROM cont_asiento_detalle WHERE cuenta_id=? AND asiento_id IN (?,?,?,?)", [await cc(A, cuenta), asientoRec, rr.reversoAsientoId, ob.asientoId, rv.reversoAsientoId]))[0].n);
+    expect([await neto("5101"), await neto("2301"), await neto("2101")]).toEqual([0, 0, 0]);   // toda la cadena (recepción, obligación y reversos) queda en cero
   });
 });

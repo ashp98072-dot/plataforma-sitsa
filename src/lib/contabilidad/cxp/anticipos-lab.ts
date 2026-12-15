@@ -20,13 +20,14 @@ const monedaValida = (x: unknown) => { if (x !== 'GTQ' && x !== 'USD') throw new
 const claveValida = (x: unknown) => { if (typeof x !== 'string' || !/^[A-Za-z0-9_-]{16,80}$/.test(x)) throw new ErrorCxp('Clave inválida.',400,'CLAVE_INVALIDA'); return x; };
 const hash = (v: unknown) => createHash('sha256').update(JSON.stringify(v)).digest('hex');
 
-async function transaccion<T>(empresa: number, entidad: number, actor: ActorAnticipoCxp, editar: boolean, revertir: boolean, fn: (c: PoolConnection) => Promise<T>) {
+async function transaccion<T>(empresa: number, entidad: number, actor: ActorAnticipoCxp, editar: boolean, revertir: boolean, fn: (c: PoolConnection) => Promise<T>, documentos?: (c: PoolConnection) => Promise<void>) {
   if (process.env.MIL07_CXP_ANTICIPOS_LAB !== 'si') throw new ErrorCxp('Laboratorio no disponible.',404,'NO_DISPONIBLE');
   const c = await getPool().getConnection(); let estado: 'incierto' | 'activo' | 'limpio' = 'incierto';
   try {
     await c.query('SET TRANSACTION ISOLATION LEVEL READ COMMITTED'); await c.beginTransaction(); estado = 'activo';
     await exigirLab(c);
-    // Serializa las solicitudes idempotentes de esta entidad antes de adquirir facturas.
+    // Orden global de bloqueos (MIL-ACEL-09/10): DOCUMENTO → empresa → entidad → B1 → … Los documentos se bloquean primero, sin revelar nada al llamador.
+    if (documentos) await documentos(c);
     await bloquearAmbito(c,empresa,{entidadId:entidad,usuarioId:actor.id,admin:false},editar);
     const fiscal = await autorizarFiscalB1Tx(c,{usuarioId:actor.id,empresaId:empresa,entidadId:entidad,accion:revertir?'aprobacion':editar?'gestion':'consulta'});
     if (!fiscal.permitido) throw new ErrorCxp('Sin autorización fiscal vigente.',403,'SIN_AUTORIZACION_FISCAL');
@@ -66,7 +67,7 @@ export async function registrarMonedaFacturaCxpLab(empresa:number,entidad:number
     if(previo.length){if(previo[0].moneda!==moneda)throw new ErrorCxp('La moneda ya fue registrada; requiere revisión.',409,'MONEDA_REGISTRADA');return;}
     await c.execute('INSERT INTO cxp_factura_moneda_lab(empresa_id,entidad_id,factura_id,moneda,creado_por) VALUES(?,?,?,?,?)',[empresa,entidad,factura,moneda,actor.id]);
     await registrarAuditoriaTx(c,{empresaId:empresa,usuario:actor.username,modulo:'contabilidad',accion:'cxp_moneda_factura_lab',detalle:JSON.stringify({entidad,factura,moneda})});
-  });
+  },async c=>{await c.query('SELECT id FROM cxp_facturas WHERE empresa_id=? AND entidad_id=? AND id=? FOR UPDATE',[empresa,entidad,factura]);});
 }
 
 export async function aplicarAnticipoCxpLab(empresa:number,entidad:number,actor:ActorAnticipoCxp,entrada:EntradaAplicacion) {
@@ -94,7 +95,7 @@ export async function aplicarAnticipoCxpLab(empresa:number,entidad:number,actor:
     const [r]=await c.execute<ResultSetHeader>('INSERT INTO cxp_anticipo_aplicacion_lab(empresa_id,entidad_id,anticipo_id,factura_id,fecha,monto,moneda,clave,huella,creado_por) VALUES(?,?,?,?,?,?,?,?,?,?)',[empresa,entidad,anticipo,factura,fecha,monto,a.moneda,clave,huella,actor.id]);
     await registrarAuditoriaTx(c,{empresaId:empresa,usuario:actor.username,modulo:'contabilidad',accion:'cxp_aplicar_anticipo_lab',detalle:JSON.stringify({entidad,anticipo,factura,aplicacionId:r.insertId,monto,moneda:a.moneda})});
     return {id:Number(r.insertId),repetido:false};
-  });
+  },async c=>{await c.query('SELECT id FROM cxp_facturas WHERE empresa_id=? AND entidad_id=? AND id=? FOR UPDATE',[empresa,entidad,factura]);await c.query('SELECT id FROM cxp_anticipo_lab WHERE empresa_id=? AND entidad_id=? AND id=? FOR UPDATE',[empresa,entidad,anticipo]);});
 }
 
 /** Recibe la devolución del proveedor sin crear un segundo pago ni un asiento no aprobado. */
@@ -129,7 +130,7 @@ export async function devolverAnticipoCxpLab(empresa:number,entidad:number,actor
     if(!ingreso.contabilizacion)throw new ErrorCxp('La contabilización de Tesorería no está disponible.',503,'CONTABILIZACION_NO_DISPONIBLE');
     await registrarAuditoriaTx(c,{empresaId:empresa,usuario:actor.username,modulo:'contabilidad',accion:'cxp_devolver_anticipo_lab',detalle:JSON.stringify({entidad,anticipo,devolucionId:r.insertId,fecha,monto,moneda:a.moneda,referencia})});
     return {id:Number(r.insertId),repetido:false};
-  });
+  },async c=>{await c.query('SELECT id FROM cxp_anticipo_lab WHERE empresa_id=? AND entidad_id=? AND id=? FOR UPDATE',[empresa,entidad,anticipo]);});
 }
 
 /** Reversión sintética; la integración con Tesorería requiere su propio contramovimiento. */
@@ -152,6 +153,9 @@ export async function reversarDevolucionCxpLab(empresa:number,entidad:number,act
     await c.execute('UPDATE cxp_anticipo_devolucion_lab SET reversado_por=?,reversado_en=NOW(),motivo_reversion=? WHERE empresa_id=? AND entidad_id=? AND id=?',[actor.id,motivo,empresa,entidad,id]);
     await registrarAuditoriaTx(c,{empresaId:empresa,usuario:actor.username,modulo:'contabilidad',accion:'cxp_reversar_devolucion_lab',detalle:JSON.stringify({entidad,devolucionId:id,motivo})});
     return {id,repetido:false};
+  },async c=>{
+    const [refs]=await c.query<RowDataPacket[]>('SELECT anticipo_id FROM cxp_anticipo_devolucion_lab WHERE empresa_id=? AND entidad_id=? AND id=?',[empresa,entidad,id]);
+    if(refs.length){await c.query('SELECT id FROM cxp_anticipo_lab WHERE empresa_id=? AND entidad_id=? AND id=? FOR UPDATE',[empresa,entidad,refs[0].anticipo_id]);await c.query('SELECT id FROM cxp_anticipo_devolucion_lab WHERE empresa_id=? AND entidad_id=? AND id=? FOR UPDATE',[empresa,entidad,id]);}
   });
 }
 
@@ -168,6 +172,9 @@ export async function reversarAplicacionCxpLab(empresa:number,entidad:number,act
     await c.execute('UPDATE cxp_anticipo_aplicacion_lab SET reversado_por=?,reversado_en=NOW(),motivo_reversion=? WHERE empresa_id=? AND entidad_id=? AND id=?',[actor.id,motivo,empresa,entidad,id]);
     await registrarAuditoriaTx(c,{empresaId:empresa,usuario:actor.username,modulo:'contabilidad',accion:'cxp_reversar_anticipo_lab',detalle:JSON.stringify({entidad,aplicacionId:id,motivo})});
     return {id,repetido:false};
+  },async c=>{
+    const [refs]=await c.query<RowDataPacket[]>('SELECT factura_id,anticipo_id FROM cxp_anticipo_aplicacion_lab WHERE empresa_id=? AND entidad_id=? AND id=?',[empresa,entidad,id]);
+    if(refs.length){await c.query('SELECT id FROM cxp_facturas WHERE empresa_id=? AND entidad_id=? AND id=? FOR UPDATE',[empresa,entidad,refs[0].factura_id]);await c.query('SELECT id FROM cxp_anticipo_lab WHERE empresa_id=? AND entidad_id=? AND id=? FOR UPDATE',[empresa,entidad,refs[0].anticipo_id]);await c.query('SELECT id FROM cxp_anticipo_aplicacion_lab WHERE empresa_id=? AND entidad_id=? AND id=? FOR UPDATE',[empresa,entidad,id]);}
   });
 }
 

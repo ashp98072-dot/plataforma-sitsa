@@ -56,8 +56,13 @@ export const EVENTOS_BAJA_VARIANTES = [
   { tipoEvento: "OP_ACTIVO_BAJA_SIN_DEP", lineas: [{ rol: "RESULTADO_BAJA_ACTIVOS", lado: "DEBE", concepto: "PERDIDA" }, { rol: "ACTIVOS_FIJOS", lado: "HABER", concepto: "COSTO" }] as LineaSemilla[] },
 ];
 /** Todas las semillas de regla (tipo → líneas) para sembrar/aprobar en laboratorio. */
+/** Escritor real de la obligación CxP (propiedad de CxP desde MIL-ACEL-11; contrato MIL-ACEL-10-06). Reglas SINTÉTICAS. */
+export const EVENTOS_CXP: { tipoEvento: string; lineas: LineaSemilla[] }[] = [
+  { tipoEvento: "CXP_OBLIGACION", lineas: [{ rol: "RECEPCIONES_POR_FACTURAR", lado: "DEBE", concepto: "MONTO" }, { rol: "PROVEEDORES", lado: "HABER", concepto: "MONTO" }] },
+  { tipoEvento: "CXP_OBLIGACION_DIRECTA", lineas: [{ rol: "GASTOS_OPERATIVOS", lado: "DEBE", concepto: "MONTO" }, { rol: "PROVEEDORES", lado: "HABER", concepto: "MONTO" }] },
+];
 export const SEMILLAS_REGLAS: { tipoEvento: string; lineas: LineaSemilla[] }[] = [
-  ...CATALOGO.filter(p => p.adaptador).map(p => ({ tipoEvento: p.adaptador!.tipoEvento, lineas: p.adaptador!.lineas })), ...EVENTOS_BAJA_VARIANTES,
+  ...CATALOGO.filter(p => p.adaptador).map(p => ({ tipoEvento: p.adaptador!.tipoEvento, lineas: p.adaptador!.lineas })), ...EVENTOS_BAJA_VARIANTES, ...EVENTOS_CXP,
 ];
 export const TIPOS_OPERACION = SEMILLAS_REGLAS.map(s => s.tipoEvento);
 export const RESUMEN_CLASES = (): Record<Clase, number> => CATALOGO.reduce((a, p) => { a[p.clase] = (a[p.clase] ?? 0) + 1; return a; }, {} as Record<Clase, number>);

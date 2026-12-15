@@ -3,6 +3,7 @@ import { requireTenantModulo } from "@/lib/tenant";
 import { AccesoContable, ambitoDesdeRequest } from "../ambito";
 import { aprobarReglaLaboratorio, conciliarActivos, contabilizarBaja, depreciarPeriodo } from "../activos-presupuestos/contabilidad-activos";
 import { cuerpo, idRuta, json, manejarError, NO_STORE } from "../http-comun";
+import { contabilizarObligacionCxp, listarObligacionesCxp } from "../cxp/obligacion";
 import { trazabilidadCompra } from "./compras";
 import { catalogoPublico, configurarRol, contabilizarOperacion, habilitarOperacion, listarDocumentos, reversarOperacion, rolesRequeridos, sembrarReglasSinteticas } from "./operaciones";
 
@@ -24,6 +25,8 @@ export async function operacionesHttp(req: Request, slug: string, ruta: string[]
     if (a === "roles" && m === "GET") return json({ roles: await rolesRequeridos(e, ambito) });
     if (a === "roles" && m === "PUT" && b) { const x = await cuerpo(req); return json(await configurarRol(e, ambito, b, x.cuentaId)); }
     if (a === "compras" && b === "trazabilidad" && m === "GET") return json({ trazabilidad: await trazabilidadCompra(e, ambito, sp.get("linea")) });
+    if (a === "cxp" && b === "obligaciones" && m === "GET") return json({ obligaciones: await listarObligacionesCxp(e, ambito) });
+    if (a === "cxp" && b === "obligacion" && m === "POST") { const x = await cuerpo(req); return json(await contabilizarObligacionCxp(e, ambito, { facturaId: x.facturaId, centroId: x.centroId, sinRecepcion: x.sinRecepcion }), 201); }
     if (a === "activos") {
       if (b === "aprobar-regla" && m === "POST") { const x = await cuerpo(req); return json(await aprobarReglaLaboratorio(e, ambito, x.categoria)); }
       if (b === "depreciar" && m === "POST") { const x = await cuerpo(req); return json(await depreciarPeriodo(e, ambito, { periodo: x.periodo, centroId: x.centroId, confirmarEntidad: x.confirmarEntidad }), 201); }
