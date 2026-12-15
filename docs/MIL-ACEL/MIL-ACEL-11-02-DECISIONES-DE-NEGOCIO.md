@@ -16,5 +16,12 @@ Ninguna se asume ni se aprueba en nombre de Contabilidad. Hasta que respondan, e
 | 10 | Depreciación: método, mes de baja, venta y revaluación | A) Línea recta con inicio en mes de adquisición; B) Mes siguiente; C) Otro | Cambia el gasto mensual y el saldo | Reglas «aprobadas para laboratorio» |
 | 11 | Canecas: costeo y facturación de ventas | A) Capa FIFO; B) Promedio; C) FEL por venta | Define costo de ventas y IVA débito | Venta bloqueada |
 | 12 | Combustibles: ¿consumo o factura? Redondeo de 6 a 2 decimales | A) Por consumo; B) Por factura; redondeo comercial o truncado | Define el mes del gasto y diferencias de centavos | Sin adaptador |
+| 13 | Nota de crédito de proveedor sobre una obligación nacida de una recepción: ¿contra qué cuenta se acredita el valor devuelto? | A) Contra la cuenta de recepciones por facturar; B) Contra gastos; C) Contra inventario/costo según el tipo de recepción | Cada alternativa mueve el costo en períodos y cuentas distintas | Bloqueada (`NC_CONTRAPARTIDA_SIN_POLITICA`); solo se acepta sobre obligaciones directas (sin recepción) con Dr Proveedores / Cr Gastos SINTÉTICO |
+
+### Notas de implementación del laboratorio (MIL-ACEL-11)
+- #6: solo la alternativa A (reduce la factura vinculada). Una nota que excede el saldo se rechaza (`NC_EXCEDE_SALDO`); el saldo a favor y la compensación entre documentos quedan bloqueados.
+- #7: las reglas `CXP_OBLIGACION_RET` / `CXP_OBLIGACION_DIRECTA_RET` existen como SINTÉTICAS, deshabilitadas por defecto; con retención, el pago de Tesorería se limita al neto. Facturas con retención no admiten nota de crédito (`NC_FACTURA_CON_RETENCION`).
+- #8: USD se registra y aplica en su moneda (anticipos), pero no se contabiliza, paga ni acredita (`MONEDA_NO_SOPORTADA`); no se inventan tasas ni conversiones.
+- Limitación conocida: los lectores de anticipos con `MIL07_CXP_ANTICIPOS_LAB=si` dependen de `exigirLab` (laboratorio fijo en Windows) y no corren en CI; las notas de crédito no dependen de esa marca.
 
 Cada respuesta debe registrarse con fecha y responsable antes de convertirse en regla APROBADA.

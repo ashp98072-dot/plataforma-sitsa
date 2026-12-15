@@ -2,7 +2,7 @@
   "criterio_esfuerzo": "esfuerzo_por_prioridad_filas = suma directa de TODAS las filas; esfuerzo_por_prioridad_abierto = filas con clase distinta de 1 y 9; esfuerzo_mantenimiento = filas clase 1 y 9 (mantener/verificar). filas = abierto + mantenimiento.",
   "esfuerzo_por_prioridad_filas": {
     "P0": 383.0,
-    "P1": 183.5,
+    "P1": 182.5,
     "P3": 22.0,
     "P2": 84.0
   },
@@ -16,10 +16,10 @@
   "por_clase": {
     "1": 24,
     "2": 42,
-    "3": 37,
+    "3": 38,
     "4": 4,
     "5": 21,
-    "6": 29,
+    "6": 28,
     "7": 6,
     "8": 14,
     "9": 1,
@@ -33,22 +33,22 @@
   },
   "esfuerzo_por_prioridad_abierto": {
     "P0": 368.0,
-    "P1": 179.5,
+    "P1": 178.5,
     "P3": 22.0,
     "P2": 84.0
   },
-  "esfuerzo_total_abierto": 653.5,
+  "esfuerzo_total_abierto": 652.5,
   "esfuerzo_por_responsable": {
     "Contabilidad": 155.0,
     "Claude": 298.5,
-    "Codex": 154.0,
+    "Codex": 153.0,
     "Administración/Negocio": 54.0,
     "TI/Hostinger": 11.0
   },
   "esfuerzo_por_modulo": {
     "A Configuración": 35.0,
     "B Contabilidad general": 53.0,
-    "C Compras": 46.0,
+    "C Compras": 45.0,
     "D Facturación y ventas": 101.0,
     "E Cuentas por cobrar": 40.0,
     "F Cuentas por pagar": 32.0,
@@ -79,9 +79,9 @@
       "7": 3
     },
     "P1": {
-      "3": 10,
+      "3": 11,
       "2": 11,
-      "6": 11,
+      "6": 10,
       "1": 5,
       "5": 5,
       "8": 5,
@@ -108,8 +108,8 @@
   "mil_acel_09_dimensiones": {
     "universo": "195 filas (se excluye clase 9, no aplicable)",
     "implementacion_en_laboratorio_o_produccion": {
-      "filas": 107,
-      "porcentaje": 54.9,
+      "filas": 108,
+      "porcentaje": 55.4,
       "criterio": "clase 1–4: existe código (completo o parcial) con evidencia citada"
     },
     "implementacion_completa": {
@@ -118,8 +118,8 @@
       "criterio": "clase 1 o 4"
     },
     "verificacion_tecnica": {
-      "filas": 107,
-      "porcentaje": 54.9,
+      "filas": 108,
+      "porcentaje": 55.4,
       "criterio": "clase 1–4: código con pruebas citadas (MariaDB/CI/navegador) — no equivale a prueba funcional con Contabilidad"
     },
     "integracion": {
@@ -147,8 +147,8 @@
   "mil_acel_10_dimensiones": {
     "universo": "195 filas (se excluye clase 9)",
     "implementacion_en_laboratorio_o_produccion": {
-      "filas": 107,
-      "porcentaje": 54.9
+      "filas": 108,
+      "porcentaje": 55.4
     },
     "implementacion_completa": {
       "filas": 28,
@@ -156,8 +156,8 @@
       "nota": "clase 1 o 4; no sube por laboratorio con reglas sintéticas"
     },
     "verificacion_tecnica": {
-      "filas": 107,
-      "porcentaje": 54.9
+      "filas": 108,
+      "porcentaje": 55.4
     },
     "integracion": {
       "filas": 24,
@@ -230,6 +230,7 @@
       "B20",
       "C03",
       "C05",
+      "C07",
       "C12",
       "D01",
       "D03",
@@ -369,6 +370,7 @@
       "C03",
       "C04",
       "C05",
+      "C07",
       "C09",
       "C11",
       "C12",

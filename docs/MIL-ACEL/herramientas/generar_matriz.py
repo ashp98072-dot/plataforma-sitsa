@@ -615,6 +615,23 @@ CAMBIOS += [
   ("2026-12-15", "M01", "MIL-ACEL-10 §5: comparativos por cuenta/período/centro/entidad con variaciones exactas; presupuesto informativo"),
 ]
 
+# ── MIL-ACEL-11 (2026-12-15): CxP con escritores reales (laboratorio, reglas SINTÉTICAS, sin aprobación de negocio) ──
+_CXP11 = "src/lib/contabilidad/cxp/obligacion.ts;src/lib/contabilidad/cxp/nota-credito.ts;src/lib/contabilidad/cxp/pago-tesoreria.ts;src/lib/contabilidad/operaciones/vinculos-compra.ts;src/components/contabilidad/cxp-operaciones-panel.tsx"
+_A11 = {
+ "C07": (3, "Nota de crédito del proveedor que reduce la factura vinculada: un evento por nota, idempotente, reversible en orden, con B1, período y centro; excedente de saldo, retención y obligación por recepción se bloquean (preguntas #6 y #13). Solo laboratorio con regla SINTÉTICA; sin nota de débito ni saldo a favor", 5,
+         dict(arch=_CXP11, api="contabilidad/operaciones/cxp/nota-credito", ui="contabilidad/operaciones", tablas="cxp_nota_credito_lab", pruebas="nc-retencion.db.test.ts;contabilidad-laboratorio-navegador.mjs")),
+ "C12": (3, "Escritor real CXP_OBLIGACION (directa o por recepción, con variante de retención SINTÉTICA) más pago por desembolso de Tesorería sin duplicar asientos; diferencias de IVA/descuento/facturación parcial bloqueadas; reversos en cascada Tesorería→pago. Sin aprobación de política; solo GTQ", 5,
+         dict(arch=_CXP11, api="contabilidad/operaciones/cxp/obligacion;contabilidad/operaciones/cxp/pago-desembolso", ui="contabilidad/operaciones", tablas="cxp_pagos;cxp_pago_aplicaciones", pruebas="obligacion-bloqueos.db.test.ts;pagos-tesoreria.db.test.ts;contabilidad-laboratorio-navegador.mjs")),
+}
+for _f in FILAS:
+    if _f["id"] in _A11:
+        c, pend, esf, extra = _A11[_f["id"]]
+        _f["clase"], _f["pend"], _f["esf"] = c, pend, esf
+        _f.update(extra)
+CAMBIOS += [
+  ("2026-12-15", "C07,C12", "MIL-ACEL-11: escritor real de obligación CxP, nota de crédito y pago vía Tesorería en laboratorio; políticas de IVA, retención, multimoneda y contrapartida de NC siguen bloqueadas (decisiones #6, #7, #8, #13)"),
+]
+
 
 def _verificar_rutas():
     faltan = []
