@@ -4,7 +4,7 @@ import type { PoolConnection, ResultSetHeader, RowDataPacket } from 'mysql2/prom
 import { getPool } from '@/lib/db';
 import { registrarAuditoriaTx } from '@/lib/auditoria';
 import { exigirLab } from '@/lib/contabilidad/reportes/estados-lab';
-import { autorizacionFiscalLabTx } from '@/lib/contabilidad/autorizacion-fiscal-lab';
+import { autorizarFiscalB1Tx } from '@/lib/contabilidad/autorizacion-fiscal-b1';
 import { obtenerAplicado } from './aplicaciones';
 import { anticiposAplicadosLab } from './anticipos-saldo-lab';
 import { ErrorCxp } from './errores';
@@ -28,14 +28,13 @@ async function transaccion<T>(empresa: number, entidad: number, actor: ActorAnti
     await exigirLab(c);
     // Serializa las solicitudes idempotentes de esta entidad antes de adquirir facturas.
     await bloquearAmbito(c,empresa,{entidadId:entidad,usuarioId:actor.id,admin:false},editar);
-    const [u] = await c.query<RowDataPacket[]>('SELECT id FROM usuarios WHERE id=? AND activo=1 FOR UPDATE',[actor.id]);
-    const [e] = await c.query<RowDataPacket[]>('SELECT usuario_id FROM usuario_empresa WHERE usuario_id=? AND empresa_id=? FOR UPDATE',[actor.id,empresa]);
+    const fiscal = await autorizarFiscalB1Tx(c,{usuarioId:actor.id,empresaId:empresa,entidadId:entidad,accion:revertir?'aprobacion':editar?'gestion':'consulta'});
+    if (!fiscal.permitido) throw new ErrorCxp('Sin autorización fiscal vigente.',403,'SIN_AUTORIZACION_FISCAL');
     const modulos = revertir ? ['cxp_pagos','cxp_reversar_pago'] : ['cxp_pagos'];
     for (const modulo of modulos) {
       const [p] = await c.query<RowDataPacket[]>('SELECT puede_ver,puede_editar FROM usuario_modulo WHERE usuario_id=? AND empresa_id IS NULL AND modulo=? FOR UPDATE',[actor.id,modulo]);
-      if (u.length !== 1 || e.length !== 1 || p.length !== 1 || Number(p[0].puede_ver)!==1 || (editar && Number(p[0].puede_editar)!==1)) throw new ErrorCxp('Permiso de CxP no vigente.',403,'SIN_PERMISO');
+      if (p.length !== 1 || Number(p[0].puede_ver)!==1 || (editar && Number(p[0].puede_editar)!==1)) throw new ErrorCxp('Permiso de CxP no vigente.',403,'SIN_PERMISO');
     }
-    if (!await autorizacionFiscalLabTx(c,empresa,entidad,actor.id)) throw new ErrorCxp('Sin autorización fiscal sintética vigente.',403,'SIN_AUTORIZACION_FISCAL');
     const r = await fn(c); estado='incierto'; await c.commit(); estado='limpio'; return r;
   } catch (error) { if (estado==='activo') { estado='incierto'; try { await c.rollback(); estado='limpio'; } catch { /* descartar conexión */ } } throw error; }
   finally { if (estado==='limpio') c.release(); else c.destroy(); }

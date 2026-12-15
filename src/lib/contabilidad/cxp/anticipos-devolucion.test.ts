@@ -5,13 +5,13 @@ vi.mock('@/lib/db',()=>({getPool:()=>({getConnection:async()=>m})}));
 vi.mock('@/lib/tesoreria/ingresos-devolucion',()=>({ORIGEN_DEVOLUCION_CXP:'CXP_DEVOLUCION_ANTICIPO',registrarIngresoDevolucionTx:async()=>({contabilizacion:{eventoId:1,asientoId:1}}),reversarIngresoDevolucionTx:async()=>({reverso:{eventoId:2,asientoId:2}})}));
 vi.mock('@/lib/auditoria',()=>({registrarAuditoriaTx:m.audit}));
 vi.mock('@/lib/contabilidad/reportes/estados-lab',()=>({exigirLab:m.exigir}));
-vi.mock('@/lib/contabilidad/autorizacion-fiscal-lab',()=>({autorizacionFiscalLabTx:m.autorizar}));
+vi.mock('@/lib/contabilidad/autorizacion-fiscal-b1',()=>({autorizarFiscalB1Tx:m.autorizar}));
 import { devolverAnticipoCxpLab } from './anticipos-lab';
 
 const actor={id:3,username:'usuario'};
 const datos={anticipoId:9,cuentaBancariaId:1,fecha:'2026-12-12',monto:'25.00',referencia:'REC-1',clave:'clave-devolucion-01'};
 beforeEach(()=>{
- vi.clearAllMocks();vi.stubEnv('MIL07_CXP_ANTICIPOS_LAB','si');m.autorizar.mockResolvedValue(true);
+ vi.clearAllMocks();vi.stubEnv('MIL07_CXP_ANTICIPOS_LAB','si');m.autorizar.mockResolvedValue({permitido:true,entidadIds:[5]});
  m.query.mockImplementation(async(sql:string)=>{
   if(sql.includes('FROM empresas'))return [[{id:7}]];
   if(sql.includes('FROM cont_entidades'))return [[{id:5,activa:1}]];
@@ -37,7 +37,7 @@ describe('devolución sintética de anticipo CxP',()=>{
   expect(m.execute).not.toHaveBeenCalled();expect(m.rollback).toHaveBeenCalledOnce();
  });
  it('deniega si la autorización fiscal fue revocada',async()=>{
-  m.autorizar.mockResolvedValue(false);
+  m.autorizar.mockResolvedValue({permitido:false,motivo:'SIN_AUTORIZACION_ENTIDAD'});
   await expect(devolverAnticipoCxpLab(7,5,actor,datos)).rejects.toMatchObject({codigo:'SIN_AUTORIZACION_FISCAL'});
   expect(m.execute).not.toHaveBeenCalled();expect(m.rollback).toHaveBeenCalledOnce();
  });
