@@ -1,9 +1,15 @@
 import { createHash } from 'node:crypto';
-import type { RowDataPacket } from 'mysql2/promise';
+import type { PoolConnection, RowDataPacket } from 'mysql2/promise';
+import { getPool } from '@/lib/db';
 import { AccesoContable, bloquearAmbito, type AmbitoContable } from '../ambito';
 import { autorizarFiscalB1Tx } from '../autorizacion-fiscal-b1';
 import { esLaboratorioTx } from '../motor';
-import { conTx } from '../estados/estados';
+async function conTx<T>(fn:(c:PoolConnection)=>Promise<T>):Promise<T> {
+  const c=await getPool().getConnection(); let estado:'incierto'|'activo'|'limpio'='incierto';
+  try { await c.query('SET TRANSACTION ISOLATION LEVEL READ COMMITTED');await c.beginTransaction();estado='activo';const r=await fn(c);estado='incierto';await c.commit();estado='limpio';return r; }
+  catch(e) { if(estado==='activo'){estado='incierto';try{await c.rollback();estado='limpio';}catch{/* descartar */}}throw e; }
+  finally { if(estado==='limpio')c.release();else c.destroy(); }
+}
 
 const id = (v: unknown) => { const n = Number(v); if (!Number.isSafeInteger(n) || n < 1 || n > 2147483647) throw new AccesoContable('Identificador inválido.', 400); return n; };
 const origen = (v: unknown) => { const s = typeof v === 'string' ? v.trim() : ''; if (s.length < 3 || s.length > 250) throw new AccesoContable('Indica la procedencia (3 a 250 caracteres).', 400); return s; };

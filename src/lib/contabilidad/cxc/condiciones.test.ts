@@ -1,6 +1,6 @@
 import { beforeEach, expect, it, vi } from 'vitest';
-const m=vi.hoisted(()=>({query:vi.fn(),execute:vi.fn(),auth:vi.fn(),lab:vi.fn(),scope:vi.fn()}));
-vi.mock('../estados/estados',()=>({conTx:async (fn:(c:unknown)=>unknown)=>fn(m)}));
+const m=vi.hoisted(()=>({query:vi.fn(),execute:vi.fn(),auth:vi.fn(),lab:vi.fn(),scope:vi.fn(),beginTransaction:vi.fn(),commit:vi.fn(),rollback:vi.fn(),release:vi.fn(),destroy:vi.fn()}));
+vi.mock('@/lib/db',()=>({getPool:()=>({getConnection:async()=>m})}));
 vi.mock('../motor',()=>({esLaboratorioTx:m.lab}));
 vi.mock('../ambito',()=>({AccesoContable:class extends Error { constructor(s:string,public status=403){super(s);} },bloquearAmbito:m.scope}));
 vi.mock('../autorizacion-fiscal-b1',()=>({autorizarFiscalB1Tx:m.auth}));
