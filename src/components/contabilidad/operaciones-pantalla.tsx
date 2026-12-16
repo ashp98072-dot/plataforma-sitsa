@@ -3,8 +3,10 @@ import { useCallback, useEffect, useState } from "react";
 import { Aviso, CLASE_BOTON, CLASE_CAMPO, CLASE_NUM, CLASE_TABLA, CLASE_TH } from "./tesoreria-comun";
 import { api, LabShell, type ContextoLab } from "./lab-shell";
 import { CxpOperacionesPanel } from "./cxp-operaciones-panel";
+import { CxpProgramacionPanel } from "./cxp-programacion-panel";
+import { CxpReportesPanel } from "./cxp-reportes-panel";
 
-const TABS = ["Clasificación", "Documentos", "Configuración", "Compras", "Cuentas por pagar", "Activos fijos"] as const;
+const TABS = ["Clasificación", "Documentos", "Configuración", "Compras", "Cuentas por pagar", "Programación de pagos", "Reportes CxP", "Activos fijos"] as const;
 const msg = (x: unknown) => (x as Error).message;
 const hoy = () => new Date().toISOString().slice(0, 10);
 type Punto = { id: string; modulo: string; nombre: string; clase: string; fuente: string; disparador: string; motivo: string; tipoEvento: string | null; decisionPendiente: string | null };
@@ -14,7 +16,7 @@ type Conc = { hasta: string; aviso: string; costo: { registro: string; mayor: st
 
 export function OperacionesPantalla({ slug }: { slug: string }) {
   return <LabShell slug={slug} titulo="Operaciones → Contabilidad" tabs={TABS} descripcion="Laboratorio con reglas SINTÉTICAS pendientes de aprobación del negocio. Solo los hechos económicos se contabilizan, uno por documento; solicitudes, reservas y movimientos administrativos no generan partida. Bloqueado fuera del laboratorio.">
-    {(ctx, tab) => tab === "Clasificación" ? <Clasificacion ctx={ctx} /> : tab === "Documentos" ? <Documentos ctx={ctx} /> : tab === "Configuración" ? <Configuracion ctx={ctx} /> : tab === "Compras" ? <Compras ctx={ctx} /> : tab === "Cuentas por pagar" ? <CxpOperacionesPanel ctx={ctx} /> : <ActivosFijos ctx={ctx} />}
+    {(ctx, tab) => tab === "Clasificación" ? <Clasificacion ctx={ctx} /> : tab === "Documentos" ? <Documentos ctx={ctx} /> : tab === "Configuración" ? <Configuracion ctx={ctx} /> : tab === "Compras" ? <Compras ctx={ctx} /> : tab === "Cuentas por pagar" ? <CxpOperacionesPanel ctx={ctx} /> : tab === "Programación de pagos" ? <CxpProgramacionPanel ctx={ctx} /> : tab === "Reportes CxP" ? <CxpReportesPanel ctx={ctx} /> : <ActivosFijos ctx={ctx} />}
   </LabShell>;
 }
 

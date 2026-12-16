@@ -6,6 +6,8 @@ import { cuerpo, idRuta, json, manejarError, NO_STORE } from "../http-comun";
 import { contabilizarObligacionCxp, listarObligacionesCxp } from "../cxp/obligacion";
 import { pagarFacturasConDesembolsoCxp } from "../cxp/pago-tesoreria";
 import { listarNotasCreditoCxp, registrarNotaCreditoCxp } from "../cxp/nota-credito";
+import { generarReporteCxp, reporteCxpAExcel } from "../cxp/reportes-cxp";
+import { calendarioPagosCxp, crearProgramacionPagos, listarProgramacionesPagos, transicionarProgramacionPagos, vincularPagoProgramacion } from "../cxp/programacion-pagos";
 import { trazabilidadCompra } from "./compras";
 import { catalogoPublico, configurarRol, contabilizarOperacion, habilitarOperacion, listarDocumentos, reversarOperacion, rolesRequeridos, sembrarReglasSinteticas } from "./operaciones";
 
@@ -15,7 +17,7 @@ export async function operacionesHttp(req: Request, slug: string, ruta: string[]
   if (g.error) { g.error.headers.set("Cache-Control", NO_STORE["Cache-Control"]); return g.error as NextResponse; }
   try {
     const sp = new URL(req.url).searchParams;
-    for (const k of sp.keys()) if (!["entidad", "tipo", "hasta", "linea"].includes(k)) throw new AccesoContable("Parámetro no admitido.", 400);
+    for (const k of sp.keys()) if (!["entidad", "tipo", "hasta", "linea", "desde", "proveedor", "corte", "moneda", "formato"].includes(k)) throw new AccesoContable("Parámetro no admitido.", 400);
     const [a, b, c] = ruta;
     if (a === "catalogo" && m === "GET") return json({ catalogo: catalogoPublico() });
     const ambito = ambitoDesdeRequest(req, g.session), e = g.empresa.id;
@@ -32,6 +34,16 @@ export async function operacionesHttp(req: Request, slug: string, ruta: string[]
     if (a === "cxp" && b === "notas-credito" && m === "GET") return json({ notas: await listarNotasCreditoCxp(e, ambito) });
     if (a === "cxp" && b === "nota-credito" && m === "POST") { const x = await cuerpo(req); return json(await registrarNotaCreditoCxp(e, ambito, { facturaId: x.facturaId, fecha: x.fecha, monto: x.monto, serie: x.serie, numero: x.numero, motivo: x.motivo, claveIdempotencia: x.claveIdempotencia, centroId: x.centroId }), 201); }
     if (a === "cxp" && b === "pago-desembolso" && m === "POST") { const x = await cuerpo(req); return json(await pagarFacturasConDesembolsoCxp(e, ambito, { desembolsoId: x.desembolsoId, aplicaciones: x.aplicaciones, claveIdempotencia: x.claveIdempotencia, observaciones: x.observaciones }), 201); }
+    if (a === "cxp" && b === "reporte" && m === "GET") {
+      const r = await generarReporteCxp(e, ambito, sp.get("tipo"), { proveedorId: sp.get("proveedor"), desde: sp.get("desde"), hasta: sp.get("hasta"), corte: sp.get("corte"), moneda: sp.get("moneda") });
+      if (sp.get("formato") === "xlsx") return new NextResponse(new Uint8Array(await reporteCxpAExcel(r)), { headers: { "Content-Type": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", "Content-Disposition": `attachment; filename="cxp-${r.tipo}-entidad-${ambito.entidadId}.xlsx"`, "Cache-Control": "no-store" } });
+      return json(r);
+    }
+    if (a === "cxp" && b === "programaciones" && m === "GET") return json({ programaciones: await listarProgramacionesPagos(e, ambito) });
+    if (a === "cxp" && b === "calendario" && m === "GET") return json(await calendarioPagosCxp(e, ambito, { desde: sp.get("desde") ?? undefined, hasta: sp.get("hasta") ?? undefined }));
+    if (a === "cxp" && b === "programacion" && m === "POST" && !c) { const x = await cuerpo(req); return json(await crearProgramacionPagos(e, ambito, { referencia: x.referencia, fechaProgramada: x.fechaProgramada, claveIdempotencia: x.claveIdempotencia, lineas: x.lineas }), 201); }
+    if (a === "cxp" && b === "programacion" && c === "transicion" && m === "POST") { const x = await cuerpo(req); return json(await transicionarProgramacionPagos(e, ambito, { programacionId: x.programacionId, accion: x.accion, version: x.version, motivo: x.motivo })); }
+    if (a === "cxp" && b === "programacion" && c === "vincular-pago" && m === "POST") { const x = await cuerpo(req); return json(await vincularPagoProgramacion(e, ambito, { programacionId: x.programacionId, facturaId: x.facturaId, pagoId: x.pagoId })); }
     if (a === "activos") {
       if (b === "aprobar-regla" && m === "POST") { const x = await cuerpo(req); return json(await aprobarReglaLaboratorio(e, ambito, x.categoria)); }
       if (b === "depreciar" && m === "POST") { const x = await cuerpo(req); return json(await depreciarPeriodo(e, ambito, { periodo: x.periodo, centroId: x.centroId, confirmarEntidad: x.confirmarEntidad }), 201); }

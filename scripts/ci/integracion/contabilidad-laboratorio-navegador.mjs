@@ -530,12 +530,12 @@ try {
 
   // ───────────── CxP completo (MIL-ACEL-11): obligación → nota de crédito → pago por desembolso de Tesorería ─────────────
   // Base: tablas CxP/Tesorería de laboratorio sobre los stand-ins del recorrido; el desembolso EMITIDO se SIEMBRA (la emisión y su asiento real se prueban en pagos-tesoreria.db.test.ts).
-  await c.query(`ALTER TABLE cxp_facturas ADD COLUMN IF NOT EXISTS serie_norm VARCHAR(100) NOT NULL DEFAULT '', ADD COLUMN IF NOT EXISTS numero_norm VARCHAR(100) NOT NULL DEFAULT '', ADD COLUMN IF NOT EXISTS isr_monto DECIMAL(14,2) NOT NULL DEFAULT 0, ADD COLUMN IF NOT EXISTS total_neto_pagar DECIMAL(14,2) NULL, ADD UNIQUE KEY uq_cxp_ambito (empresa_id, entidad_id, id)`);
+  await c.query(`ALTER TABLE cxp_facturas ADD COLUMN IF NOT EXISTS serie_norm VARCHAR(100) NOT NULL DEFAULT '', ADD COLUMN IF NOT EXISTS numero_norm VARCHAR(100) NOT NULL DEFAULT '', ADD COLUMN IF NOT EXISTS isr_monto DECIMAL(14,2) NOT NULL DEFAULT 0, ADD COLUMN IF NOT EXISTS total_neto_pagar DECIMAL(14,2) NULL, ADD COLUMN IF NOT EXISTS fecha_vencimiento DATE NULL, ADD UNIQUE KEY uq_cxp_ambito (empresa_id, entidad_id, id)`);
   await c.query("UPDATE cxp_facturas SET serie_norm=UPPER(serie), numero_norm=UPPER(numero), total_neto_pagar=total_documento");
   await c.query(`CREATE TABLE IF NOT EXISTS compras_requerimientos (id INT AUTO_INCREMENT PRIMARY KEY, empresa_id INT NOT NULL, estado VARCHAR(20) NOT NULL, entidad_requirente_id INT NULL) ENGINE=InnoDB; CREATE TABLE IF NOT EXISTS compras_requerimiento_lineas (id INT AUTO_INCREMENT PRIMARY KEY, empresa_id INT NOT NULL, requerimiento_id INT NOT NULL, proveedor_id INT NOT NULL, serie_factura VARCHAR(100) NULL, numero_factura VARCHAR(100) NULL, total DECIMAL(12,2) NOT NULL) ENGINE=InnoDB;`);
   await c.query("CREATE TABLE cxp_proveedor_fiscal(empresa_id INT,entidad_id INT,proveedor_id INT,activo TINYINT,PRIMARY KEY(empresa_id,entidad_id,proveedor_id)) ENGINE=InnoDB; INSERT INTO cxp_proveedor_fiscal VALUES(1,5,1,1)");
   await c.query(fs.readFileSync('scripts/cxp-m3b1-ddl.sql', 'utf8'));
-  for (const f of ['mil-cont07-anticipos-cxp-lab.sql', 'lab-2026-12-cxp-complemento-migrate.sql']) await c.query(sqlf(f));
+  for (const f of ['mil-cont07-anticipos-cxp-lab.sql', 'lab-2026-12-cxp-complemento-migrate.sql', 'mil-cxp-programacion-pagos-lab.sql']) await c.query(sqlf(f));
   for (const f of ['src/lib/tesoreria/sql/tes-t1-laboratorio.sql', 'src/lib/tesoreria/sql/tes-t2t3-laboratorio.sql', 'src/lib/tesoreria/sql/tes-t4-laboratorio.sql']) await c.query(fs.readFileSync(f, 'utf8'));
   await c.query("INSERT INTO cont_cuentas (empresa_id, entidad_id, codigo, nombre, tipo) VALUES (1,5,'2101','Proveedores','Pasivo')");
   await c.query('INSERT INTO cont_estado_clasificacion (empresa_id,entidad_id,cuenta_id,grupo,seccion) VALUES (1,5,?,?,?)', [await id('2101'), 'PASIVO', 'Operación']);
@@ -599,6 +599,41 @@ try {
   check('entidad ajena inalcanzable y sin efectos en cxp_nota_credito_lab', (await context.request.get(`${API}/operaciones/cxp/obligaciones?entidad=7`)).status() === 403 && (await n1('SELECT COUNT(*) n FROM cxp_nota_credito_lab')) === 1);
   const idem = await Promise.all(Array.from({ length: 6 }, () => post(context, 'operaciones/cxp/obligacion', { facturaId: fB2, sinRecepcion: true })));
   check('concurrencia: 6 contabilizaciones simultáneas de una factura reversada responden de forma controlada (sin 500) y no crean eventos nuevos', idem.every(r => r.status() < 500) && (await n1("SELECT COUNT(*) n FROM cont_eventos WHERE tipo_evento='CXP_OBLIGACION_DIRECTA'")) === 2);
+
+  // ───────────── Programación de pagos y reportes de CxP (MIL-ACEL-12) ─────────────
+  const snapProg = async () => JSON.stringify([await n1('SELECT COUNT(*) n FROM cont_eventos'), await n1('SELECT COUNT(*) n FROM cont_asientos'), await n1('SELECT COUNT(*) n FROM tes_desembolsos'), await n1('SELECT COUNT(*) n FROM cxp_pagos')]);
+  await page.getByRole('tab', { name: 'Programación de pagos' }).click();
+  await page.getByRole('heading', { name: 'Nueva programación (borrador)' }).waitFor({ timeout: W });
+  await page.getByRole('cell', { name: 'B-201', exact: true }).first().waitFor({ timeout: W });
+  check('el calendario no inventa vencimientos: sin fecha registrada se muestra «Sin vencimiento registrado»', (await page.getByRole('cell', { name: 'Sin vencimiento registrado' }).count()) >= 1);
+  const antesProg = await snapProg();
+  await page.getByLabel('Referencia de la programación').fill('Semana QA');
+  await page.getByLabel('Documento 1 (id de factura)').fill(String(fB1)); await page.getByLabel('Monto a programar 1').fill('300.00');
+  await page.getByRole('button', { name: 'Crear programación' }).click(); await estado(/Programación creada/);
+  check('programación BORRADOR creada sin movimientos bancarios, desembolsos, eventos ni asientos', (await snapProg()) === antesProg && (await n1("SELECT COUNT(*) n FROM cxp_programacion_lab WHERE estado='BORRADOR'")) === 1);
+  await page.getByLabel('Documento 1 (id de factura)').fill(String(fB1)); await page.getByLabel('Monto a programar 1').fill('1.00');
+  await page.getByRole('button', { name: 'Crear programación' }).click(); await alerta(/solo tiene|sin programar/i);
+  check('doble programación del mismo saldo: rechazada (PROGRAMACION_EXCEDE_SALDO) sin efectos', (await n1('SELECT COUNT(*) n FROM cxp_programacion_lab')) === 1);
+  await page.getByRole('button', { name: 'solicitar programación Semana QA' }).click(); await estado(/solicitar/);
+  await page.getByRole('button', { name: 'autorizar programación Semana QA' }).click(); await alerta(/no puede autorizar/i);
+  check('segregación: quien programó no autoriza su propia programación (pregunta #14 pendiente)', (await n1("SELECT COUNT(*) n FROM cxp_programacion_lab WHERE estado='SOLICITADA'")) === 1);
+  await page.getByLabel('Motivo (cancelar o devolver)').fill('Se pospone el pago');
+  await page.getByRole('button', { name: 'cancelar programación Semana QA' }).click(); await estado(/cancelar/);
+  check('cancelación con motivo e historial completo (CREAR, SOLICITAR, CANCELAR)', (await n1("SELECT COUNT(*) n FROM cxp_programacion_hist_lab WHERE accion IN ('CREAR','SOLICITAR','CANCELAR')")) === 3 && (await page.getByText(/CANCELAR \(usuario/).count()) >= 1);
+  await foto('33-cxp-programacion');
+  const gProg = (await ctx94.request.get(`${API}/operaciones/cxp/programaciones?entidad=5`)).status();
+  check(`consulta (94) lee la programación (${gProg}) pero no crea ni autoriza (403)`, gProg === 200 && (await post(ctx94, 'operaciones/cxp/programacion', { referencia: 'x x x', fechaProgramada: hoy, claveIdempotencia: 'perm-prog-0001', lineas: [{ facturaId: fB1, monto: '1.00' }] })).status() === 403 && (await post(ctx94, 'operaciones/cxp/programacion/transicion', { programacionId: 1, accion: 'autorizar', version: 1 })).status() === 403);
+  await page.getByRole('tab', { name: 'Reportes CxP' }).click();
+  await page.getByRole('button', { name: 'Generar reporte' }).waitFor({ timeout: W });
+  await page.getByRole('button', { name: 'Generar reporte' }).click(); await page.getByRole('cell', { name: 'B-201', exact: true }).waitFor({ timeout: W });
+  check('cartera: B-201 con saldo actual 300.00 y total por moneda', (await page.getByRole('cell', { name: '300.00', exact: true }).count()) >= 1 && (await page.getByText(/Saldo actual \(GTQ\)/).count()) >= 1);
+  await page.getByRole('form', { name: 'Filtros del reporte de CxP' }).locator('select').first().selectOption('conciliacion'); await page.getByRole('button', { name: 'Generar reporte' }).click();
+  await page.getByRole('cell', { name: 'Diferencia SIN explicar', exact: true }).waitFor({ timeout: W });
+  check('conciliación contable CxP: Mayor, subledger y diferencia sin explicar visibles', (await page.getByRole('cell', { name: /Mayor de Proveedores/ }).count()) === 1 && (await page.getByRole('cell', { name: /Subledger CxP/ }).count()) === 1);
+  await foto('34-cxp-reporte-conciliacion');
+  const xl = await context.request.get(`${API}/operaciones/cxp/reporte?entidad=5&tipo=cartera&formato=xlsx`);
+  check(`exportación a Excel: libro .xlsx válido y con nombre propio (${xl.status()} ${xl.headers()['content-type']} ${xl.headers()['content-disposition']})`, xl.status() === 200 && /spreadsheetml/.test(xl.headers()['content-type'] ?? '') && /cxp-cartera-entidad-5\.xlsx/.test(xl.headers()['content-disposition'] ?? '') && (await xl.body()).subarray(0, 2).toString() === 'PK');
+  check('reportes: consulta (94) puede leer; sin B1 (95) y entidad ajena reciben 403', (await ctx94.request.get(`${API}/operaciones/cxp/reporte?entidad=5&tipo=pagos`)).status() === 200 && (await ctx95.request.get(`${API}/operaciones/cxp/reporte?entidad=5&tipo=pagos`)).status() === 403 && (await context.request.get(`${API}/operaciones/cxp/reporte?entidad=7&tipo=pagos`)).status() === 403);
 
   // @@EXTENSIONES@@
   result.ok = true;

@@ -1,0 +1,191 @@
+/**
+ * Programación de pagos a proveedores (MIL-ACEL-12 §3, SOLO laboratorio): PREVISIÓN de desembolsos. NO crea movimientos bancarios, desembolsos, eventos ni asientos;
+ * la ejecución es de Tesorería (pago-tesoreria.ts) y aquí solo se VINCULA el pago ya realizado. No se inventan vencimientos: el calendario usa únicamente la fecha del documento.
+ *  - Estados: BORRADOR → SOLICITADA → AUTORIZADA → EJECUTADA (cuando todas las líneas tienen su pago); CANCELADA con motivo. Cada transición queda en el historial.
+ *  - Una línea no puede superar el saldo vigente de la factura menos lo ya previsto en otras programaciones activas (evita programar dos veces el mismo saldo).
+ *  - Autorizar exige B1 de aprobación y un usuario DISTINTO del que programó (política conservadora, pregunta #14 pendiente de Contabilidad).
+ *  - Orden de bloqueos: facturas (por id) → empresa → entidad → B1 → programación. Lecturas previas en READ COMMITTED: sin instantánea obsoleta.
+ */
+import { createHash } from "node:crypto";
+import Decimal from "decimal.js";
+import type { ResultSetHeader, RowDataPacket, PoolConnection } from "mysql2/promise";
+import { registrarAuditoriaTx } from "@/lib/auditoria";
+import { type AmbitoContable } from "@/lib/contabilidad/ambito";
+import { autorizarFiscalB1Tx } from "@/lib/contabilidad/autorizacion-fiscal-b1";
+import { conTx, exigirGestionTx } from "@/lib/contabilidad/estados/estados";
+import { ErrorOperaciones } from "@/lib/contabilidad/operaciones/operaciones";
+import { obligacionDeFacturaTx } from "@/lib/contabilidad/operaciones/vinculos-compra";
+import { esLaboratorioTx } from "@/lib/contabilidad/motor";
+import { obtenerAplicado } from "./aplicaciones";
+import { anticiposAplicadosLab } from "./anticipos-saldo-lab";
+
+const ACTIVAS = ["BORRADOR", "SOLICITADA", "AUTORIZADA"];
+const idv = (v: unknown, n: string) => { const x = Number(v); if (!Number.isSafeInteger(x) || x < 1) throw new ErrorOperaciones(`${n} inválido.`, "CAMPO_INVALIDO", 400); return x; };
+const fechaIso = (v: unknown) => { if (typeof v !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(v)) throw new ErrorOperaciones("Fecha inválida (AAAA-MM-DD).", "FECHA_INVALIDA", 400); return v; };
+const monto2 = (v: unknown) => { const s = typeof v === "number" ? String(v) : typeof v === "string" ? v.trim() : ""; if (!/^\d{1,12}(\.\d{1,2})?$/.test(s) || new Decimal(s).lte(0)) throw new ErrorOperaciones("Monto inválido (positivo, máximo 2 decimales).", "CAMPO_INVALIDO", 400); return new Decimal(s).toFixed(2); };
+const txt = (v: unknown, n: string, min: number, max: number) => { const s = typeof v === "string" ? v.trim() : ""; if (s.length < min || s.length > max) throw new ErrorOperaciones(`${n} inválido (${min}-${max} caracteres).`, "CAMPO_INVALIDO", 400); return s; };
+
+async function laboratorio(c: PoolConnection) {
+  if (!(await esLaboratorioTx(c))) throw new ErrorOperaciones("Funcionalidad de laboratorio: la base no está marcada como laboratorio.", "LABORATORIO_NO_DISPONIBLE", 404);
+}
+async function historial(c: PoolConnection, e: number, ent: number, prog: number, accion: string, de: string | null, a: string, usuario: number, motivo: string | null) {
+  await c.execute("INSERT INTO cxp_programacion_hist_lab (empresa_id, entidad_id, programacion_id, accion, de_estado, a_estado, usuario_id, motivo) VALUES (?,?,?,?,?,?,?,?)", [e, ent, prog, accion, de, a, usuario, motivo]);
+}
+async function auditar(c: PoolConnection, e: number, ambito: AmbitoContable, accion: string, detalle: object) {
+  const [u] = await c.query<RowDataPacket[]>("SELECT username FROM usuarios WHERE id=?", [ambito.usuarioId]);
+  await registrarAuditoriaTx(c, { empresaId: e, usuario: String(u[0]?.username ?? ambito.usuarioId), modulo: "contabilidad", accion, detalle: JSON.stringify({ entidadId: ambito.entidadId, ...detalle }) });
+}
+/** Saldo vigente de una factura = neto − pagos − anticipos − notas; menos lo previsto en otras programaciones activas. */
+async function saldoProgramable(c: PoolConnection, e: number, ent: number, f: RowDataPacket, excluir: number | null) {
+  const fid = Number(f.id);
+  const pagado = (await obtenerAplicado(e, ent, [fid], c)).get(fid) ?? "0.00";
+  const cred = (await anticiposAplicadosLab(c, e, ent, [fid])).get(fid) ?? new Decimal(0);
+  const [prev] = await c.query<RowDataPacket[]>(`SELECT COALESCE(SUM(l.monto),0) t FROM cxp_programacion_linea_lab l JOIN cxp_programacion_lab p ON p.empresa_id=l.empresa_id AND p.entidad_id=l.entidad_id AND p.id=l.programacion_id
+    WHERE l.empresa_id=? AND l.entidad_id=? AND l.factura_id=? AND p.estado IN ('BORRADOR','SOLICITADA','AUTORIZADA') AND p.id<>? AND l.pago_id IS NULL`, [e, ent, fid, excluir ?? 0]);
+  return new Decimal(String(f.total_neto_pagar)).minus(pagado).minus(cred).minus(String(prev[0].t));
+}
+
+export async function crearProgramacionPagos(empresaId: number, ambito: AmbitoContable, d: { referencia: unknown; fechaProgramada: unknown; claveIdempotencia: unknown; lineas: unknown }) {
+  const referencia = txt(d.referencia, "Referencia", 3, 120), fecha = fechaIso(d.fechaProgramada);
+  const clave = txt(d.claveIdempotencia, "Clave de operación", 8, 64); if (!/^[A-Za-z0-9_-]{8,64}$/.test(clave)) throw new ErrorOperaciones("Clave de operación inválida.", "CAMPO_INVALIDO", 400);
+  if (!Array.isArray(d.lineas) || d.lineas.length < 1 || d.lineas.length > 50) throw new ErrorOperaciones("Indica entre 1 y 50 documentos.", "CAMPO_INVALIDO", 400);
+  const lineas = d.lineas.map(l => ({ facturaId: idv((l as { facturaId?: unknown }).facturaId, "Factura"), monto: monto2((l as { monto?: unknown }).monto) })).sort((a, b) => a.facturaId - b.facturaId);
+  if (new Set(lineas.map(l => l.facturaId)).size !== lineas.length) throw new ErrorOperaciones("Una factura no puede repetirse en la misma programación.", "FACTURA_REPETIDA", 400);
+  const huella = createHash("sha256").update(JSON.stringify([referencia, fecha, lineas])).digest("hex");
+  return conTx(async c => {
+    await c.query("SET TRANSACTION ISOLATION LEVEL READ COMMITTED").catch(() => undefined);
+    const fs: RowDataPacket[] = [];
+    for (const l of lineas) { const [r] = await c.query<RowDataPacket[]>("SELECT id, proveedor_id, estado_admin, total_neto_pagar, DATE_FORMAT(fecha_documento,'%Y-%m-%d') fecha FROM cxp_facturas WHERE empresa_id=? AND entidad_id=? AND id=? FOR UPDATE", [empresaId, ambito.entidadId, l.facturaId]); fs.push(r[0]); }
+    await exigirGestionTx(c, empresaId, ambito, "gestion");
+    await laboratorio(c);
+    const [previa] = await c.query<RowDataPacket[]>("SELECT id, huella FROM cxp_programacion_lab WHERE empresa_id=? AND entidad_id=? AND clave=?", [empresaId, ambito.entidadId, clave]);
+    if (previa.length) { if (previa[0].huella !== huella) throw new ErrorOperaciones("La clave ya se usó con otro contenido.", "CLAVE_REUTILIZADA"); return { programacionId: Number(previa[0].id), repetido: true }; }
+    for (let i = 0; i < lineas.length; i++) {
+      const f = fs[i], l = lineas[i];
+      if (!f) throw new ErrorOperaciones(`Factura ${l.facturaId} no encontrada en esta entidad.`, "DOCUMENTO_NO_ENCONTRADO", 404);
+      if (f.estado_admin !== "REGISTRADA") throw new ErrorOperaciones(`La factura ${l.facturaId} está anulada.`, "FACTURA_ANULADA");
+      const [mo] = await c.query<RowDataPacket[]>("SELECT moneda FROM cxp_factura_moneda_lab WHERE empresa_id=? AND entidad_id=? AND factura_id=?", [empresaId, ambito.entidadId, l.facturaId]);
+      if (!mo.length) throw new ErrorOperaciones(`La moneda de la factura ${l.facturaId} no está registrada.`, "MONEDA_DESCONOCIDA");
+      if (mo[0].moneda !== "GTQ") throw new ErrorOperaciones(`La factura ${l.facturaId} está en ${mo[0].moneda}: sin tasa ni política de conversión.`, "MONEDA_NO_SOPORTADA");
+      const ob = await obligacionDeFacturaTx(c, empresaId, l.facturaId, true);
+      if (!ob?.vigente || ob.entidadId !== ambito.entidadId) throw new ErrorOperaciones(`La obligación de la factura ${l.facturaId} no está contabilizada: Tesorería no podría pagarla.`, "OBLIGACION_NO_CONTABILIZADA");
+      if (fecha < String(f.fecha)) throw new ErrorOperaciones(`La fecha programada es anterior a la factura ${l.facturaId}.`, "FECHA_ANTERIOR_FACTURA");
+      const saldo = await saldoProgramable(c, empresaId, ambito.entidadId, f, null);
+      if (new Decimal(l.monto).gt(saldo)) throw new ErrorOperaciones(`La factura ${l.facturaId} solo tiene Q${saldo.toFixed(2)} sin programar ni pagar.`, "PROGRAMACION_EXCEDE_SALDO");
+    }
+    const [r] = await c.execute<ResultSetHeader>("INSERT INTO cxp_programacion_lab (empresa_id, entidad_id, referencia, fecha_programada, clave, huella, creado_por) VALUES (?,?,?,?,?,?,?)", [empresaId, ambito.entidadId, referencia, fecha, clave, huella, ambito.usuarioId]);
+    const id = Number(r.insertId);
+    for (let i = 0; i < lineas.length; i++) await c.execute("INSERT INTO cxp_programacion_linea_lab (empresa_id, entidad_id, programacion_id, factura_id, proveedor_id, monto) VALUES (?,?,?,?,?,?)", [empresaId, ambito.entidadId, id, lineas[i].facturaId, fs[i].proveedor_id, lineas[i].monto]);
+    await historial(c, empresaId, ambito.entidadId, id, "CREAR", null, "BORRADOR", ambito.usuarioId, null);
+    await auditar(c, empresaId, ambito, "cxp_programacion_crear", { programacionId: id, fecha, lineas });
+    return { programacionId: id, repetido: false };
+  });
+}
+
+type Accion = "solicitar" | "devolver" | "autorizar" | "cancelar";
+const TRANSICIONES: Record<Accion, { de: string[]; a: string; b1: "gestion" | "aprobacion"; motivo: boolean }> = {
+  solicitar: { de: ["BORRADOR"], a: "SOLICITADA", b1: "gestion", motivo: false },
+  devolver: { de: ["SOLICITADA"], a: "BORRADOR", b1: "gestion", motivo: true },
+  autorizar: { de: ["SOLICITADA"], a: "AUTORIZADA", b1: "aprobacion", motivo: false },
+  cancelar: { de: ACTIVAS, a: "CANCELADA", b1: "gestion", motivo: true },
+};
+export async function transicionarProgramacionPagos(empresaId: number, ambito: AmbitoContable, d: { programacionId: unknown; accion: unknown; version: unknown; motivo?: unknown }) {
+  const id = idv(d.programacionId, "Programación"), version = idv(d.version, "Versión");
+  const accion = String(d.accion) as Accion, t = TRANSICIONES[accion]; if (!t) throw new ErrorOperaciones("Acción inválida.", "CAMPO_INVALIDO", 400);
+  const motivo = t.motivo ? txt(d.motivo, "Motivo", 3, 500) : null;
+  return conTx(async c => {
+    await c.query("SET TRANSACTION ISOLATION LEVEL READ COMMITTED").catch(() => undefined);
+    const [ls] = await c.query<RowDataPacket[]>("SELECT factura_id FROM cxp_programacion_linea_lab WHERE empresa_id=? AND entidad_id=? AND programacion_id=? ORDER BY factura_id", [empresaId, ambito.entidadId, id]);
+    for (const l of ls) await c.query("SELECT id FROM cxp_facturas WHERE empresa_id=? AND entidad_id=? AND id=? FOR UPDATE", [empresaId, ambito.entidadId, l.factura_id]);
+    await exigirGestionTx(c, empresaId, ambito, t.b1);
+    await laboratorio(c);
+    const [ps] = await c.query<RowDataPacket[]>("SELECT * FROM cxp_programacion_lab WHERE empresa_id=? AND entidad_id=? AND id=? FOR UPDATE", [empresaId, ambito.entidadId, id]);
+    const p = ps[0]; if (!p) throw new ErrorOperaciones("Programación no encontrada.", "DOCUMENTO_NO_ENCONTRADO", 404);
+    if (Number(p.version) !== version) throw new ErrorOperaciones("La programación cambió: recárgala.", "VERSION_OBSOLETA", 409);
+    if (!t.de.includes(p.estado)) throw new ErrorOperaciones(`No se puede ${accion} una programación ${p.estado}.`, "TRANSICION_INVALIDA", 409);
+    if (accion === "autorizar" && Number(p.creado_por) === ambito.usuarioId) throw new ErrorOperaciones("Quien programa no puede autorizar la misma programación (pregunta #14 pendiente de Contabilidad).", "AUTORIZADOR_IGUAL_A_CREADOR", 403);
+    if (accion === "cancelar") { const [ej] = await c.query<RowDataPacket[]>("SELECT COUNT(*) n FROM cxp_programacion_linea_lab WHERE empresa_id=? AND entidad_id=? AND programacion_id=? AND pago_id IS NOT NULL", [empresaId, ambito.entidadId, id]); if (Number(ej[0].n) > 0) throw new ErrorOperaciones("Hay líneas con pago vinculado: no se cancela.", "PROGRAMACION_CON_PAGOS", 409); }
+    if (accion === "autorizar") {   // revalida saldos al autorizar
+      for (const l of ls) {
+        const [fr] = await c.query<RowDataPacket[]>("SELECT id, estado_admin, total_neto_pagar FROM cxp_facturas WHERE empresa_id=? AND entidad_id=? AND id=?", [empresaId, ambito.entidadId, l.factura_id]);
+        const [ln] = await c.query<RowDataPacket[]>("SELECT monto FROM cxp_programacion_linea_lab WHERE programacion_id=? AND factura_id=?", [id, l.factura_id]);
+        if (fr[0].estado_admin !== "REGISTRADA") throw new ErrorOperaciones(`La factura ${l.factura_id} fue anulada.`, "FACTURA_ANULADA");
+        if (new Decimal(String(ln[0].monto)).gt(await saldoProgramable(c, empresaId, ambito.entidadId, fr[0], id))) throw new ErrorOperaciones(`La factura ${l.factura_id} ya no tiene saldo para este monto.`, "PROGRAMACION_EXCEDE_SALDO");
+      }
+    }
+    await c.execute("UPDATE cxp_programacion_lab SET estado=?, version=version+1, autorizado_por=?, autorizado_en=? WHERE empresa_id=? AND entidad_id=? AND id=?", [t.a, accion === "autorizar" ? ambito.usuarioId : null, accion === "autorizar" ? new Date() : null, empresaId, ambito.entidadId, id]);
+    await historial(c, empresaId, ambito.entidadId, id, accion.toUpperCase(), p.estado, t.a, ambito.usuarioId, motivo);
+    await auditar(c, empresaId, ambito, `cxp_programacion_${accion}`, { programacionId: id, de: p.estado, a: t.a, motivo });
+    return { programacionId: id, estado: t.a, version: version + 1 };
+  });
+}
+
+/** Vincula el pago ya ejecutado por Tesorería a la línea programada. No mueve dinero ni crea asientos. */
+export async function vincularPagoProgramacion(empresaId: number, ambito: AmbitoContable, d: { programacionId: unknown; facturaId: unknown; pagoId: unknown }) {
+  const id = idv(d.programacionId, "Programación"), facturaId = idv(d.facturaId, "Factura"), pagoId = idv(d.pagoId, "Pago");
+  return conTx(async c => {
+    await c.query("SET TRANSACTION ISOLATION LEVEL READ COMMITTED").catch(() => undefined);
+    await c.query("SELECT id FROM cxp_facturas WHERE empresa_id=? AND entidad_id=? AND id=? FOR UPDATE", [empresaId, ambito.entidadId, facturaId]);
+    await exigirGestionTx(c, empresaId, ambito, "gestion");
+    await laboratorio(c);
+    const [ps] = await c.query<RowDataPacket[]>("SELECT * FROM cxp_programacion_lab WHERE empresa_id=? AND entidad_id=? AND id=? FOR UPDATE", [empresaId, ambito.entidadId, id]);
+    const p = ps[0]; if (!p) throw new ErrorOperaciones("Programación no encontrada.", "DOCUMENTO_NO_ENCONTRADO", 404);
+    if (p.estado !== "AUTORIZADA") throw new ErrorOperaciones("Solo una programación AUTORIZADA admite pagos vinculados.", "TRANSICION_INVALIDA", 409);
+    const [ls] = await c.query<RowDataPacket[]>("SELECT id, monto, pago_id FROM cxp_programacion_linea_lab WHERE empresa_id=? AND entidad_id=? AND programacion_id=? AND factura_id=? FOR UPDATE", [empresaId, ambito.entidadId, id, facturaId]);
+    if (!ls.length) throw new ErrorOperaciones("La factura no está en esta programación.", "LINEA_NO_ENCONTRADA", 404);
+    if (ls[0].pago_id) throw new ErrorOperaciones("La línea ya tiene un pago vinculado.", "LINEA_YA_PAGADA", 409);
+    const [ap] = await c.query<RowDataPacket[]>("SELECT a.monto, p.estado FROM cxp_pago_aplicaciones a JOIN cxp_pagos p ON p.id=a.pago_id WHERE a.pago_id=? AND a.factura_id=? AND p.empresa_id=? AND p.entidad_id=?", [pagoId, facturaId, empresaId, ambito.entidadId]);
+    if (!ap.length || ap[0].estado === "REVERSADO") throw new ErrorOperaciones("El pago no existe, está reversado o no aplica a esa factura.", "PAGO_NO_VALIDO", 409);
+    if (!new Decimal(String(ap[0].monto)).eq(String(ls[0].monto))) throw new ErrorOperaciones("El monto del pago difiere del programado (no hay política de tolerancia).", "MONTO_DISTINTO", 409);
+    const [uso] = await c.query<RowDataPacket[]>("SELECT COUNT(*) n FROM cxp_programacion_linea_lab WHERE empresa_id=? AND entidad_id=? AND pago_id=? AND factura_id=?", [empresaId, ambito.entidadId, pagoId, facturaId]);
+    if (Number(uso[0].n) > 0) throw new ErrorOperaciones("Ese pago ya cubre otra línea programada.", "PAGO_YA_VINCULADO", 409);
+    await c.execute("UPDATE cxp_programacion_linea_lab SET pago_id=? WHERE id=?", [pagoId, ls[0].id]);
+    const [pend] = await c.query<RowDataPacket[]>("SELECT COUNT(*) n FROM cxp_programacion_linea_lab WHERE empresa_id=? AND entidad_id=? AND programacion_id=? AND pago_id IS NULL", [empresaId, ambito.entidadId, id]);
+    let estado = "AUTORIZADA";
+    if (Number(pend[0].n) === 0) { estado = "EJECUTADA"; await c.execute("UPDATE cxp_programacion_lab SET estado='EJECUTADA', version=version+1 WHERE empresa_id=? AND entidad_id=? AND id=?", [empresaId, ambito.entidadId, id]); }
+    await historial(c, empresaId, ambito.entidadId, id, "VINCULAR_PAGO", "AUTORIZADA", estado, ambito.usuarioId, `factura ${facturaId} · pago ${pagoId}`);
+    await auditar(c, empresaId, ambito, "cxp_programacion_vincular_pago", { programacionId: id, facturaId, pagoId });
+    return { programacionId: id, estado };
+  });
+}
+
+export async function listarProgramacionesPagos(empresaId: number, ambito: AmbitoContable) {
+  return conTx(async c => {
+    const b = await autorizarFiscalB1Tx(c, { usuarioId: ambito.usuarioId, empresaId, entidadId: ambito.entidadId, accion: "consulta" });
+    if (!b.permitido) throw new ErrorOperaciones("El usuario no tiene autorización fiscal vigente para esta entidad.", "SIN_AUTORIZACION_FISCAL", 403);
+    const [ps] = await c.query<RowDataPacket[]>("SELECT id, referencia, DATE_FORMAT(fecha_programada,'%Y-%m-%d') fecha, estado, version, creado_por, autorizado_por FROM cxp_programacion_lab WHERE empresa_id=? AND entidad_id=? ORDER BY id DESC LIMIT 100", [empresaId, ambito.entidadId]);
+    const ids = ps.map(p => Number(p.id));
+    const [ls] = ids.length ? await c.query<RowDataPacket[]>(`SELECT l.programacion_id, l.factura_id, l.proveedor_id, l.monto, l.pago_id, pg.estado pago_estado, f.serie, f.numero FROM cxp_programacion_linea_lab l JOIN cxp_facturas f ON f.empresa_id=l.empresa_id AND f.entidad_id=l.entidad_id AND f.id=l.factura_id
+      LEFT JOIN cxp_pagos pg ON pg.id=l.pago_id WHERE l.empresa_id=? AND l.entidad_id=? AND l.programacion_id IN (${ids.map(() => "?").join(",")}) ORDER BY l.factura_id`, [empresaId, ambito.entidadId, ...ids]) : [[]];
+    const [hs] = ids.length ? await c.query<RowDataPacket[]>(`SELECT programacion_id, accion, de_estado, a_estado, usuario_id, motivo, DATE_FORMAT(momento,'%Y-%m-%d %H:%i:%s') momento FROM cxp_programacion_hist_lab WHERE empresa_id=? AND entidad_id=? AND programacion_id IN (${ids.map(() => "?").join(",")}) ORDER BY id`, [empresaId, ambito.entidadId, ...ids]) : [[]];
+    return ps.map(p => {
+      const lineas = ls.filter(l => Number(l.programacion_id) === Number(p.id)).map(l => ({ facturaId: Number(l.factura_id), factura: `${l.serie ? `${l.serie}-` : ""}${l.numero}`, proveedorId: Number(l.proveedor_id), monto: new Decimal(String(l.monto)).toFixed(2), pagoId: l.pago_id ? Number(l.pago_id) : null, ejecucion: !l.pago_id ? "PENDIENTE" : l.pago_estado === "REVERSADO" ? "PAGO_REVERSADO" : "PAGADA" }));
+      const porProveedor = [...lineas.reduce((m, l) => m.set(l.proveedorId, (m.get(l.proveedorId) ?? new Decimal(0)).plus(l.monto)), new Map<number, Decimal>())].map(([proveedorId, t]) => ({ proveedorId, total: t.toFixed(2) }));
+      return { id: Number(p.id), referencia: String(p.referencia), fechaProgramada: String(p.fecha), estado: String(p.estado), version: Number(p.version), creadoPor: Number(p.creado_por), autorizadoPor: p.autorizado_por ? Number(p.autorizado_por) : null, total: lineas.reduce((s, l) => s.plus(l.monto), new Decimal(0)).toFixed(2), lineas, porProveedor, historial: hs.filter(h => Number(h.programacion_id) === Number(p.id)).map(h => ({ accion: String(h.accion), de: h.de_estado ? String(h.de_estado) : null, a: String(h.a_estado), usuarioId: Number(h.usuario_id), motivo: h.motivo ? String(h.motivo) : null, momento: String(h.momento) })) };
+    });
+  });
+}
+
+/** Calendario de vencimientos y previsión de desembolsos (lectura). Sin fecha de vencimiento registrada → «sin vencimiento»; nunca se inventa una. */
+export async function calendarioPagosCxp(empresaId: number, ambito: AmbitoContable, d: { desde?: unknown; hasta?: unknown } = {}) {
+  const desde = d.desde ? fechaIso(d.desde) : null, hasta = d.hasta ? fechaIso(d.hasta) : null;
+  return conTx(async c => {
+    const b = await autorizarFiscalB1Tx(c, { usuarioId: ambito.usuarioId, empresaId, entidadId: ambito.entidadId, accion: "consulta" });
+    if (!b.permitido) throw new ErrorOperaciones("El usuario no tiene autorización fiscal vigente para esta entidad.", "SIN_AUTORIZACION_FISCAL", 403);
+    const [fs] = await c.query<RowDataPacket[]>(`SELECT f.id, f.proveedor_id, f.serie, f.numero, f.total_neto_pagar, DATE_FORMAT(f.fecha_vencimiento,'%Y-%m-%d') vence FROM cxp_facturas f WHERE f.empresa_id=? AND f.entidad_id=? AND f.estado_admin='REGISTRADA' ORDER BY f.id`, [empresaId, ambito.entidadId]);
+    const ids = fs.map(f => Number(f.id));
+    const pagado = ids.length ? await obtenerAplicado(empresaId, ambito.entidadId, ids, c) : new Map<number, string>();
+    const cred = ids.length ? await anticiposAplicadosLab(c, empresaId, ambito.entidadId, ids) : new Map<number, Decimal>();
+    const [pr] = await c.query<RowDataPacket[]>(`SELECT l.factura_id, SUM(l.monto) t FROM cxp_programacion_linea_lab l JOIN cxp_programacion_lab p ON p.empresa_id=l.empresa_id AND p.entidad_id=l.entidad_id AND p.id=l.programacion_id WHERE l.empresa_id=? AND l.entidad_id=? AND p.estado IN ('BORRADOR','SOLICITADA','AUTORIZADA') AND l.pago_id IS NULL GROUP BY l.factura_id`, [empresaId, ambito.entidadId]);
+    const programado = new Map(pr.map(r => [Number(r.factura_id), new Decimal(String(r.t))]));
+    const docs = fs.map(f => { const fid = Number(f.id); const saldo = new Decimal(String(f.total_neto_pagar)).minus(pagado.get(fid) ?? "0").minus(cred.get(fid) ?? 0); const prog = programado.get(fid) ?? new Decimal(0);
+      return { facturaId: fid, factura: `${f.serie ? `${f.serie}-` : ""}${f.numero}`, proveedorId: Number(f.proveedor_id), vence: f.vence ? String(f.vence) : null, saldo: saldo.toFixed(2), programado: prog.toFixed(2), sinProgramar: Decimal.max(saldo.minus(prog), 0).toFixed(2) }; })
+      .filter(x => new Decimal(x.saldo).gt(0) && (!desde || !x.vence || x.vence >= desde) && (!hasta || !x.vence || x.vence <= hasta));
+    const porFecha = new Map<string, Decimal>();
+    for (const x of docs) porFecha.set(x.vence ?? "SIN_VENCIMIENTO", (porFecha.get(x.vence ?? "SIN_VENCIMIENTO") ?? new Decimal(0)).plus(x.saldo));
+    const [prev] = await c.query<RowDataPacket[]>(`SELECT DATE_FORMAT(p.fecha_programada,'%Y-%m-%d') fecha, p.estado, SUM(l.monto) t FROM cxp_programacion_lab p JOIN cxp_programacion_linea_lab l ON l.empresa_id=p.empresa_id AND l.entidad_id=p.entidad_id AND l.programacion_id=p.id
+      WHERE p.empresa_id=? AND p.entidad_id=? AND p.estado IN ('SOLICITADA','AUTORIZADA') AND l.pago_id IS NULL GROUP BY p.fecha_programada, p.estado ORDER BY p.fecha_programada`, [empresaId, ambito.entidadId]);
+    return { documentos: docs, vencimientos: [...porFecha].map(([fecha, t]) => ({ fecha, saldo: t.toFixed(2) })).sort((a, b) => a.fecha.localeCompare(b.fecha)),
+      previsionDesembolsos: prev.map(r => ({ fecha: String(r.fecha), estado: String(r.estado), total: new Decimal(String(r.t)).toFixed(2) })) };
+  });
+}
