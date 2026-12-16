@@ -64,7 +64,7 @@ describe.skipIf(!habilitado)("Migración NEUTRAL (MIL-ACEL-17 §A) / MariaDB des
     for (const f of ["lab-2026-12-motor-contable-migrate.sql"]) await state.pool.query(readFileSync(`sql/${f}`, "utf8"));
     await state.pool.query("CREATE TABLE centros_costo (id INT AUTO_INCREMENT PRIMARY KEY, empresa_id INT NOT NULL, codigo VARCHAR(30) NOT NULL, nombre VARCHAR(150) NOT NULL, activo TINYINT(1) NOT NULL DEFAULT 1) ENGINE=InnoDB; INSERT INTO centros_costo (empresa_id,codigo,nombre) VALUES (1,'RH-1','Operaciones RRHH'),(2,'RH-X','Otra empresa')");
     for (const f of ["lab-2026-12-roles-unificados-migrate.sql", "lab-2026-12-motor-marca-laboratorio.sql", "migrate-2026-12-fiscal-fuente-preparada.sql", "migrate-2026-12-fiscal-version-asignacion.sql", "migrate-2026-12-fiscal-permisos-b1.sql"]) await state.pool.query(readFileSync(`sql/${f}`, "utf8"));
-    for (const f of ["lab-2026-12-estados-cierre-migrate.sql", "lab-2026-12-cierre-guarda-migrate.sql", "lab-2026-12-migracion-migrate.sql", "lab-2026-12-centros-costo-migrate.sql", "lab-2026-12-migracion-neutra-migrate.sql"]) await state.pool.query(readFileSync(`sql/${f}`, "utf8"));
+    for (const f of ["lab-2026-12-estados-cierre-migrate.sql", "lab-2026-12-cierre-guarda-migrate.sql", "lab-2026-12-migracion-migrate.sql", "lab-2026-12-centros-costo-migrate.sql", "lab-2026-12-migracion-neutra-migrate.sql", "lab-2026-12-agrupadoras-guarda-migrate.sql"]) await state.pool.query(readFileSync(`sql/${f}`, "utf8"));
     await state.pool.query("INSERT INTO cont_fiscal_asignaciones (empresa_id,entidad_id,usuario_id,vigente,actualizado_por,puede_consultar,puede_gestionar,puede_aprobar) VALUES (1,10,91,1,92,1,1,1),(1,11,91,1,92,1,1,1),(2,20,91,1,92,1,1,1)");
   }, 120000);
   afterAll(async () => { await state.pool?.end(); if (admin) { if (!/^mig_neut_[a-f0-9]{32}$/.test(db)) throw Error("BD no desechable"); await admin.query(`DROP DATABASE IF EXISTS ${db}`); await admin.end(); } });
@@ -260,5 +260,29 @@ describe.skipIf(!habilitado)("Migración NEUTRAL (MIL-ACEL-17 §A) / MariaDB des
     expect(rs.filter(r => r.status === "fulfilled" && !(r.value as { repetido: boolean }).repetido).length).toBe(1);
     expect(await conteo("cont_cuentas", "entidad_id=11 AND codigo IN ('Y1','Y2')")).toBe(2);
     expect((await conciliarNeutro(1, CB, p2.loteId)).conciliado).toBe(true);
+  }, 120000);
+
+  it("MIL-ACEL-18 B: una cuenta agrupadora (jerarquía importada) no admite movimientos por ningún escritor; las imputables sí; la guarda no afecta a otras entidades", async () => {
+    const t = tablaDesdeCsv("codigo,nombre,tipo,codigo_padre,imputable\nG1,Grupo sintetico,Activo,,N\nG1-1,Hija imputable,Activo,G1,S\n");
+    const p = await previsualizarNeutro(1, 91, CB, { formato: "NEUTRO-CUENTAS-1", tabla: t });
+    if (p.aceptados === 2) await importarNeutro(1, 91, CB, p.loteId);
+    const cta = async (cod: string) => Number((await q("SELECT id FROM cont_cuentas WHERE empresa_id=1 AND entidad_id=11 AND codigo=?", [cod]))[0]?.id);
+    const g = await cta("G1"), h = await cta("G1-1");
+    expect(Number((await q("SELECT imputable i FROM cont_cuentas_jerarquia_lab WHERE cuenta_id=?", [g]))[0].i)).toBe(0);
+    const [a] = await state.pool!.query<mysql.ResultSetHeader>("INSERT INTO cont_asientos (empresa_id, entidad_id, fecha, numero, glosa, estado, creado_por) VALUES (1,11,'2026-12-05','AGR-1','prueba agrupadora','Borrador','t')");
+    const ins = (cuenta: number) => state.pool!.query("INSERT INTO cont_asiento_detalle (empresa_id, entidad_id, asiento_id, cuenta_id, debe, haber) VALUES (1,11,?,?,10,0)", [a.insertId, cuenta]);
+    await rechaza(ins(g), /agrupadora/);
+    await ins(h);   // imputable: admitida
+    await rechaza(state.pool!.query("UPDATE cont_asiento_detalle SET cuenta_id=? WHERE asiento_id=?", [g, a.insertId]), /agrupadora/);
+    // un padre con hijas queda protegido aunque su marca de imputable sea 1 (inconsistencia detectada por la propia guarda)
+    await q("UPDATE cont_cuentas_jerarquia_lab SET imputable=1 WHERE cuenta_id=?", [g]);
+    await rechaza(ins(g), /agrupadora/);
+    await q("UPDATE cont_cuentas_jerarquia_lab SET imputable=0 WHERE cuenta_id=?", [g]);
+    // el escritor de migración (saldos) tampoco la burla
+    expect(await conteo("cont_asiento_detalle", `asiento_id=${a.insertId}`)).toBe(1);
+    // otras entidades/cuentas sin jerarquía no se afectan
+    const [b] = await state.pool!.query<mysql.ResultSetHeader>("INSERT INTO cont_asientos (empresa_id, entidad_id, fecha, numero, glosa, estado, creado_por) VALUES (1,10,'2026-12-05','AGR-2','otra entidad','Borrador','t')");
+    const libre = Number((await q("SELECT c.id FROM cont_cuentas c WHERE c.empresa_id=1 AND c.entidad_id=10 AND NOT EXISTS (SELECT 1 FROM cont_cuentas_jerarquia_lab j WHERE j.entidad_id=10 AND (j.cuenta_id=c.id OR j.padre_id=c.id)) LIMIT 1"))[0].id);
+    await state.pool!.query("INSERT INTO cont_asiento_detalle (empresa_id, entidad_id, asiento_id, cuenta_id, debe, haber) VALUES (1,10,?,?,5,0)", [b.insertId, libre]);
   }, 120000);
 });
