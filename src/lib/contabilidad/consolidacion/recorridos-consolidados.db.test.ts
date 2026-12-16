@@ -40,6 +40,8 @@ import type { FormatoNeutro } from "@/lib/contabilidad/migracion/formatos-neutro
 import { cobrarAbiertoLab, reversarCobroAbiertoLab } from "@/lib/contabilidad/cxc/cobros-abiertos-lab";
 import { consultarCxcAbiertosTx } from "@/lib/contabilidad/cxc/abiertos-neutros-lab";
 import { estadoCuentaLab } from "@/lib/contabilidad/cxc/estado-cuenta-lab";
+import * as N from "@/lib/facturacion/notas-fiscales-lab";
+import { aplicarEfectoNotaLab } from "@/lib/contabilidad/cxc/efectos-notas-lab";
 import { ORIGENES_DESEMBOLSO } from "@/lib/tesoreria/desembolsos-origenes";
 import { conciliarAutomatico, deshacerConciliacion } from "@/lib/tesoreria/conciliacion";
 import { conciliarIngresosAutomatico } from "@/lib/tesoreria/conciliacion-ingresos";
@@ -264,5 +266,34 @@ describe.skipIf(!habilitado)("MIL-CONSOL-01 E: recorridos de negocio sobre el es
     void revertirNeutro; void lotes;
     // aislamiento: la entidad A no vio nada de la cartera migrada de B
     expect(await conteo("cxc_abiertos_neutros_lab", "entidad_id=10")).toBe(0);
+  }, 120000);
+
+  it("E5: nota de crédito y de débito REALES (certificación simulada) → efecto en cartera (puerto de CxC) → cobro parcial → reversión", async () => {
+    let sesion = 0;
+    const puerto = (): N.PuertoCertificadorNota => ({
+      certificar: async s => ({ tipo: "CERTIFICADO", autorizacion: `AUT-${s.referenciaEmisor.slice(0, 8)}`, serie: "NC-LAB", numero: String(++sesion), fechaCertificacion: "2026-12-16T10:00:00" }),
+      consultar: async () => ({ tipo: "NO_ENCONTRADO" }), anular: async () => ({ tipo: "ANULADO" }),
+    });
+    const f = await facturaEmitida("2026-12-12", 1000);   // total 1120.00
+    const cartera = async () => { const c = await b.pool.getConnection(); try { return (await estadoCuentaLab(c, 1, 10, cliente, "GTQ")).facturas.find((x: { id: number }) => x.id === f)?.saldo; } finally { c.release(); } };
+    expect(await cartera()).toBe("1120.00");
+    const nc = (await N.crearNota(1, CA, { facturaId: f, tipo: "NOTA_CREDITO", monto: "200.00", motivo: "Descuento sintético", claveIdempotencia: "cons-nota-credito-001" })).nota;
+    const nd = (await N.crearNota(1, CA, { facturaId: f, tipo: "NOTA_DEBITO", monto: "150.00", motivo: "Cargo sintético", claveIdempotencia: "cons-nota-debito-001" })).nota;
+    expect((await N.solicitarCertificacion(1, CA, nc.id, puerto())).estado).toBe("CERTIFICADA");
+    expect((await N.solicitarCertificacion(1, CA, nd.id, puerto())).estado).toBe("CERTIFICADA");
+    const efectos = await N.efectosPendientes(1, CA);
+    const efNc = efectos.find((e: { nota_id?: number; notaId?: number }) => Number(e.nota_id ?? e.notaId) === nc.id)!, efNd = efectos.find((e: { nota_id?: number; notaId?: number }) => Number(e.nota_id ?? e.notaId) === nd.id)!;
+    expect(await cartera()).toBe("1120.00");   // la nota certificada no mueve la cartera hasta que el propietario (CxC) aplica el efecto
+    const aplicados = await Promise.all(Array.from({ length: 3 }, () => aplicarEfectoNotaLab(1, CA, Number(efNc.id))));
+    expect(aplicados.filter(x => !x.repetido)).toHaveLength(1); expect(aplicados[0].saldo).toBe("920.00");
+    expect((await aplicarEfectoNotaLab(1, CA, Number(efNd.id))).saldo).toBe("1070.00");
+    expect(await cartera()).toBe("1070.00");
+    await expect(registrarCobro(actorCobro, 10, { clienteId: cliente, fechaCobro: "2026-12-14", referencia: "EXC-NOTA", claveIdempotencia: "cons-cobro-exceso-nota", cuentaBancariaId: banco, aplicaciones: [{ facturaId: f, monto: "1070.01" }] })).rejects.toMatchObject({ codigo: "SOBREAPLICACION" });
+    await registrarCobro(actorCobro, 10, { clienteId: cliente, fechaCobro: "2026-12-14", referencia: "COBRO-NOTA", claveIdempotencia: "cons-cobro-nota-parcial", cuentaBancariaId: banco, aplicaciones: [{ facturaId: f, monto: "500.00" }] });
+    expect(await cartera()).toBe("570.00");
+    expect((await N.anularNota(1, CA, nc.id, "Anulación sintética", puerto())).estado).toBe("ANULADA");
+    const rev = (await N.efectosPendientes(1, CA)).find((e: { efecto: string; nota_id?: number; notaId?: number }) => e.efecto === "REVERTIR_NC_CXC" && Number(e.nota_id ?? e.notaId) === nc.id)!;
+    expect((await aplicarEfectoNotaLab(1, CA, Number(rev.id))).saldo).toBe("770.00");   // 570 + 200 revertidos
+    expect(await cartera()).toBe("770.00");
   }, 120000);
 });
