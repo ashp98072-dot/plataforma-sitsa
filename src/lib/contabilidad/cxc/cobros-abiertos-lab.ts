@@ -1,6 +1,6 @@
 ﻿import {createHash} from 'node:crypto';
 import Decimal from 'decimal.js';
-import type {ResultSetHeader,RowDataPacket} from 'mysql2/promise';
+import type {PoolConnection,ResultSetHeader,RowDataPacket} from 'mysql2/promise';
 import {bloquearAmbito} from '@/lib/contabilidad/ambito';
 import {exigirLab} from '@/lib/contabilidad/reportes/estados-lab';
 import {exigirAccesoTx} from '@/lib/facturacion/anticipos-lab';
@@ -10,7 +10,7 @@ import {registrarAuditoriaTx} from '@/lib/auditoria';
 
 type Entrada={abiertoId:number;fecha:string;monto:string;referencia:string;cuentaBancariaId:number;clave:string};
 const id=(x:number)=>Number.isSafeInteger(x)&&x>0&&x<=2147483647;
-async function acceso(c:Parameters<typeof exigirLab>[0],actor:ActorCobro,entidad:number,anular=false){
+async function acceso(c:PoolConnection,actor:ActorCobro,entidad:number,anular=false){
  await exigirLab(c);await bloquearAmbito(c,actor.empresaId,{entidadId:entidad,usuarioId:actor.usuarioId,admin:false},true);await exigirAccesoTx(c,actor,entidad,true,anular?'cxc_anular_cobro':'cxc_cobros');
 }
 export async function cobrarAbiertoLab(actor:ActorCobro,entidad:number,e:Entrada){

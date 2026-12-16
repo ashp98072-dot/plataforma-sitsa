@@ -1,4 +1,4 @@
-﻿-- SOLO laboratorio desechable. Vinculos de cobro a cartera abierta, sin facturas fiscales ficticias.
+-- SOLO laboratorio desechable. Vinculos de cobro a cartera abierta, sin facturas fiscales ficticias.
 CREATE TABLE IF NOT EXISTS cxc_abierto_cobro_lab (
  id BIGINT NOT NULL AUTO_INCREMENT PRIMARY KEY,
  empresa_id INT NOT NULL, entidad_id INT NOT NULL, abierto_id BIGINT NOT NULL, cobro_id INT NOT NULL,
