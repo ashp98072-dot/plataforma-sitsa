@@ -3,6 +3,7 @@ import { requireTenantModulo } from "@/lib/tenant";
 import { AccesoContable, ambitoDesdeRequest } from "../ambito";
 import { csv, cuerpo, idRuta, json, manejarError, NO_STORE } from "../http-comun";
 import { csvRechazos, listarLotes, rechazosDelLote } from "./importador";
+import { auditoriaLotes, csvAuditoriaLotes } from "./auditoria-lotes";
 import { DEFINICIONES, FORMATOS_NEUTROS, type FormatoNeutro } from "./formatos-neutros";
 import { esFormatoNeutro, conciliarNeutro, importarNeutro, manifiestoNeutro, plantillaNeutra, previsualizarNeutro, revertirNeutro } from "./motor-neutro";
 import { tablaDesdeEntrada, ErrorAdaptador, type Tabla } from "./adaptadores";
@@ -41,6 +42,7 @@ export async function migracionNeutraHttp(req: Request, slug: string, ruta: stri
       if (tipo === "csv") return csv(p as string, `plantilla-${formato}.csv`);
       return new NextResponse(new Uint8Array(p as Uint8Array), { headers: { ...NO_STORE, "Content-Type": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", "Content-Disposition": `attachment; filename="plantilla-${formato}.xlsx"` } });
     }
+    if (a === "auditoria" && m === "GET" && !b) { const fl = await auditoriaLotes(e, ambito); return f === "csv" ? csv(csvAuditoriaLotes(fl), "auditoria-lotes-migracion.csv") : json({ auditoria: fl }); }
     if (a === "inventario" && m === "POST" && !b) { const t = await tablaDeCuerpo(await cuerpo(req)); return json({ inventario: { columnas: t.columnas, filas: t.filas.length, huella: t.huella, muestra: t.filas.slice(0, 5), anchosIrregulares: t.anchosIrregulares } }); }
     if (a === "previsualizar" && m === "POST" && !b) {
       const x = await cuerpo(req), tabla = await tablaDeCuerpo(x);

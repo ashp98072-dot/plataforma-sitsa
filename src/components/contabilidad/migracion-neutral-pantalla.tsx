@@ -3,7 +3,7 @@ import { useCallback, useEffect, useState } from "react";
 import { Aviso, CLASE_BOTON, CLASE_CAMPO, CLASE_NUM, CLASE_TABLA, CLASE_TH } from "./tesoreria-comun";
 import { api, LabShell, type ContextoLab } from "./lab-shell";
 
-const TABS = ["Cargar y validar", "Historial de lotes", "Preparados y promoción", "Conciliación con la apertura"] as const;
+const TABS = ["Cargar y validar", "Historial de lotes", "Preparados y promoción", "Conciliación con la apertura", "Auditoría de lotes"] as const;
 type Def = { id: string; titulo: string; destino: "REAL" | "PREPARADO"; dependeDe: string[]; nota: string; campos: { nombre: string; obligatorio: boolean; descripcion: string }[] };
 type Formatos = { formatos: Def[]; noPromovibles: Record<string, string>; aviso: string };
 type Inv = { columnas: string[]; filas: number; huella: string; muestra: string[][]; anchosIrregulares: number[] };
@@ -19,7 +19,7 @@ const b64 = (buf: ArrayBuffer) => { let s = ""; const u = new Uint8Array(buf); f
 export function MigracionNeutralPantalla({ slug }: { slug: string }) {
   const [abrir, setAbrir] = useState<number | null>(null);
   return <LabShell slug={slug} titulo="Migración operativa (formatos neutrales)" tabs={TABS} descripcion="Plantilla → archivo CSV o Excel → inventario → mapeo → validación → vista previa → autorización → importación → conciliación → promoción por los escritores propietarios → reversión controlada. Formatos NEUTRALES, sintéticos y provisionales: no son formatos reales de Milenium y no se importan datos productivos. Preparar exige autorización fiscal de gestión; importar, revertir y promover exigen la de aprobación. Nada se contabiliza automáticamente.">
-    {(ctx, tab, irA) => tab === TABS[0] ? <Cargar ctx={ctx} abrir={abrir} /> : tab === TABS[1] ? <Historial ctx={ctx} abrir={n => { setAbrir(n); irA(TABS[0]); }} /> : tab === TABS[2] ? <Preparados ctx={ctx} /> : <Apertura ctx={ctx} />}
+    {(ctx, tab, irA) => tab === TABS[0] ? <Cargar ctx={ctx} abrir={abrir} /> : tab === TABS[1] ? <Historial ctx={ctx} abrir={n => { setAbrir(n); irA(TABS[0]); }} /> : tab === TABS[2] ? <Preparados ctx={ctx} /> : tab === TABS[3] ? <Apertura ctx={ctx} /> : <Auditoria ctx={ctx} />}
   </LabShell>;
 }
 
@@ -141,5 +141,24 @@ function Apertura({ ctx }: { ctx: ContextoLab }) {
         <tbody>{r.bancos.map(b => <tr key={b.cuenta} className="border-t border-[var(--border)]"><td className="p-2">Banco {b.cuenta}</td><td className={CLASE_NUM}>{b.auxiliar}</td><td className={CLASE_NUM}>{b.apertura ?? "—"}</td><td className={CLASE_NUM}>{b.diferencia ?? "—"}</td><td className="p-2">{b.cuadra ? "Sí" : "No"}</td></tr>)}
           <tr className="border-t border-[var(--border)]"><td className="p-2">CxP (cuenta {r.cxp.cuentaRol ?? "sin rol PROVEEDORES"})</td><td className={CLASE_NUM}>{r.cxp.auxiliar}</td><td className={CLASE_NUM}>{r.cxp.apertura ?? "—"}</td><td className={CLASE_NUM}>{r.cxp.diferencia ?? "—"}</td><td className="p-2">{r.cxp.cuadra ? "Sí" : "No"}</td></tr></tbody></table>
       <p className="text-sm">{r.aviso}</p></div>}
+  </div>;
+}
+
+type Aud = { loteId: number; formato: string; estado: string; nombreOrigen: string | null; totalFilas: number; aceptados: number; rechazados: number; duplicados: number; registros: { conDestino: number }; preparados: { total: number; promovidos: number; pendientes: number }; creadoPor: number; creadoEn: string; importadoPor: number | null; importadoEn: string | null; revertidoPor: number | null; revertidoEn: string | null; coherente: boolean; observaciones: string[] };
+
+/** MIL-CONSOL-01 G: auditoría por lote (solo lectura) y exportación del historial completo. */
+function Auditoria({ ctx }: { ctx: ContextoLab }) {
+  const base = `${ctx.raiz}/migracion-neutra`, [filas, setFilas] = useState<Aud[] | null>(null), [error, setError] = useState("");
+  const cargar = useCallback(() => api(`${base}/auditoria?${ctx.q}`).then(d => setFilas(d.auditoria)).catch(e => { setFilas([]); setError(e.message); }), [base, ctx.q]);
+  useEffect(() => { Promise.resolve().then(cargar); }, [cargar]);
+  return <div className="space-y-4"><Aviso error={error} ok="" />
+    <p className="text-sm">Vista de solo lectura: estado, actores y fechas de cada lote, conteos contra sus registros y avance de promoción de los preparados. No modifica datos.</p>
+    <p className="print:hidden"><a className={CLASE_BOTON} href={`${base}/auditoria?${ctx.q}&formato=csv`}>Exportar historial de lotes (CSV)</a></p>
+    <div className={CLASE_TABLA}><table className="w-full text-left text-sm"><caption className="pb-2 text-left">Auditoría por lote</caption>
+      <thead><tr>{["Lote", "Formato", "Estado", "Filas", "Aceptados", "Rechazados", "Duplicados", "Preparados (promovidos/total)", "Creado", "Importado", "Revertido", "Coherencia"].map(h => <th key={h} scope="col" className={CLASE_TH}>{h}</th>)}</tr></thead>
+      <tbody>{(filas ?? []).map(x => <tr key={x.loteId} className="border-t border-[var(--border)]"><td className="p-2">{x.loteId}</td><td className="p-2">{x.formato}</td><td className="p-2">{x.estado}</td><td className={CLASE_NUM}>{x.totalFilas}</td><td className={CLASE_NUM}>{x.aceptados}</td><td className={CLASE_NUM}>{x.rechazados}</td><td className={CLASE_NUM}>{x.duplicados}</td>
+        <td className={CLASE_NUM}>{x.preparados.promovidos}/{x.preparados.total}</td><td className="p-2">{x.creadoEn} · u{x.creadoPor}</td><td className="p-2">{x.importadoEn ? `${x.importadoEn} · u${x.importadoPor}` : "—"}</td><td className="p-2">{x.revertidoEn ? `${x.revertidoEn} · u${x.revertidoPor}` : "—"}</td>
+        <td className="p-2">{x.coherente ? "Coherente" : x.observaciones.join(" ")}</td></tr>)}</tbody></table>
+      {filas && !filas.length && <p>No hay lotes registrados en esta entidad.</p>}</div>
   </div>;
 }

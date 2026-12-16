@@ -5,7 +5,7 @@ import type { RowDataPacket } from "mysql2/promise";
 import { randomUUID } from "node:crypto";
 import type { Pool, ResultSetHeader } from "mysql2/promise";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
-import { A, B, CA, CB, habilitado, montarBase, nuevoNombreBase, type Base } from "./base-consolidada";
+import { A, B, CA, CB, CO, habilitado, montarBase, nuevoNombreBase, type Base } from "./base-consolidada";
 
 const state = vi.hoisted(() => ({ pool: null as Pool | null }));
 vi.mock("@/lib/contabilidad/reportes/estados-lab", async importOriginal => ({ ...(await importOriginal<typeof import("@/lib/contabilidad/reportes/estados-lab")>()), exigirLab: async () => {} }));   // la guarda real de 3 perfiles se acredita en estados-lab-perfiles.test.ts y en el job guarda-laboratorio-linux
@@ -49,6 +49,7 @@ import { ORIGENES_DESEMBOLSO } from "@/lib/tesoreria/desembolsos-origenes";
 import { conciliarAutomatico, deshacerConciliacion } from "@/lib/tesoreria/conciliacion";
 import { conciliarIngresosAutomatico } from "@/lib/tesoreria/conciliacion-ingresos";
 import { ORIGENES_INGRESO } from "@/lib/tesoreria/ingresos-origenes";
+import { auditoriaLotes, csvAuditoriaLotes } from "@/lib/contabilidad/migracion/auditoria-lotes";
 import { fixtures } from "../../../../scripts/ci/rep-sem/lib/entorno.mjs";
 vi.mock("@/lib/clientes/schema", () => ({ asegurarSchemaClientes: async () => {} }));
 vi.mock("@/lib/clientes/repository", () => ({ asegurarVinculosTmsClientes: async () => {} }));
@@ -387,4 +388,27 @@ describe.skipIf(!habilitado)("MIL-CONSOL-01 E: recorridos de negocio sobre el es
     expect(await conteo("cont_eventos", "empresa_id=2")).toBe(0);
     expect(await conteo("cxp_pagos", "empresa_id=2")).toBe(0);
   }, 180000);
+
+  it("G1: auditoría por lote y exportación del historial (solo lectura, aislada por empresa y entidad)", async () => {
+    const antes = await conteo("cont_mig_lotes", "1=1");
+    const filas = await auditoriaLotes(1, CB);
+    expect(filas.length).toBeGreaterThanOrEqual(4);   // E4 importó CUENTAS, SALDOS, CLIENTES y CXC-ABIERTOS en la entidad B
+    expect(filas.length).toBe(await conteo("cont_mig_lotes", "empresa_id=1 AND entidad_id=11"));
+    for (const x of filas) { expect(x.coherente, `lote ${x.loteId}: ${x.observaciones.join(";")}`).toBe(true); expect(["IMPORTADO", "REVERTIDO", "PREVISUALIZADO"]).toContain(x.estado); }
+    expect(filas.some(x => x.estado === "IMPORTADO" && x.importadoPor === 91 && x.importadoEn)).toBe(true);
+    const cxc = filas.find(x => x.formato.includes("CXC"));
+    expect(cxc?.preparados.total, "los CXC abiertos quedaron como preparados").toBeGreaterThan(0);
+    // Aislamiento: otra entidad de la misma empresa y otra empresa no ven estos lotes
+    expect(await auditoriaLotes(1, CA)).toEqual([]);
+    expect(await auditoriaLotes(2, CO)).toEqual([]);
+    // Un lote con marcas contradictorias se reporta (sin corregirlo)
+    const id = filas[0].loteId; await q("UPDATE cont_mig_lotes SET aceptados=aceptados+1 WHERE id=?", [id]);
+    const rep = (await auditoriaLotes(1, CB)).find(x => x.loteId === id)!;
+    expect(rep.coherente).toBe(false); expect(rep.observaciones.join(" ")).toContain("no coinciden");
+    await q("UPDATE cont_mig_lotes SET aceptados=aceptados-1 WHERE id=?", [id]);
+    // CSV: encabezado, una fila por lote, sin inyección de fórmulas
+    const csv = csvAuditoriaLotes([{ ...filas[0], nombreOrigen: "=HYPERLINK(\"x\")" }, ...filas.slice(1)]);
+    const lineas = csv.trim().split("\n"); expect(lineas.length).toBe(filas.length + 2); expect(lineas[1].startsWith("lote,formato,estado")).toBe(true);
+    expect(csv).toContain("'=HYPERLINK"); expect(await conteo("cont_mig_lotes", "1=1")).toBe(antes);
+  }, 120000);
 });
