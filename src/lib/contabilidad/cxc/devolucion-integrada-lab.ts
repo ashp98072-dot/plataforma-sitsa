@@ -57,6 +57,12 @@ export async function anularDevolucionLab(actor:ActorCobro,entidad:number,id:num
   const x=await contexto(c,actor,entidad,id,'anular');
   if(x.r.estado==='LIQUIDADA'||x.desembolso.estado==='LIQUIDADO'||x.desembolso.liquidacion)throw new ErrorCobro('Primero debe desconciliarse y sincronizarse.',409,'DEVOLUCION_CONCILIADA');
   if(!['RESERVADA','EMITIDA','REVERTIDA','CANCELADA'].includes(x.r.estado))throw new ErrorCobro('Transicion invalida.',409,'TRANSICION_INVALIDA');
+  if(['REVERTIDA','CANCELADA'].includes(x.r.estado)){
+   const [historial]=await c.query<RowDataPacket[]>("SELECT usuario_id,motivo FROM fact_anticipo_devolucion_historial_lab WHERE empresa_id=? AND entidad_id=? AND devolucion_id=? AND version=?",[actor.empresaId,entidad,id,x.r.version]);
+   if(x.desembolso.estado!=='ANULADO'||!historial.length||Number(historial[0].usuario_id)!==actor.usuarioId||historial[0].motivo!==motivo.trim())throw new ErrorCobro('Reintento incompatible con el historial.',409,'IDEMPOTENCIA_CONFLICTO');
+   return {estado:String(x.r.estado),repetida:true,desembolso:x.desembolso};
+  }
+  if((x.r.estado==='RESERVADA'&&!['BORRADOR','SOLICITADO','AUTORIZADO'].includes(x.desembolso.estado))||(x.r.estado==='EMITIDA'&&x.desembolso.estado!=='EMITIDO'))throw new ErrorCobro('Estados de cartera y Tesoreria incompatibles.',409,'ESTADO_NO_ACREDITADO');
   const resultado=await anularDesembolsoOrigenTx(c,x.a,x.tesActor,{...x.d,version:x.desembolso.version,motivo:motivo.trim()});
   if(resultado.estado!=='ANULADO'||(x.r.estado==='EMITIDA'&&!resultado.reverso))throw new ErrorCobro('Falta evidencia de anulacion.',409,'REVERSO_NO_ACREDITADO');
   const estado=x.r.estado==='RESERVADA'?'CANCELADA':x.r.estado==='EMITIDA'?'REVERTIDA':String(x.r.estado);

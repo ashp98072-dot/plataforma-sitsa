@@ -282,10 +282,17 @@ describe.skipIf(!enabled)('cobro integrado con Tesorería en MariaDB real', () =
     const disponible=async()=>String((await listarAnticiposLab(actor,10)).find(x=>x.id===ant.id)!.disponible);
     expect(await disponible()).toBe('600.00');
     const entrada={anticipoId:ant.id,fecha:'2026-12-10',monto:'200.00',referencia:'DEV-CXC-10',cuentaBancariaId:1,clave:'reserva-devolucion-10'};
-    const reserva=await reservarDevolucionLab(actor,10,entrada,{beneficiarioNombre:'Cliente sintetico'});expect(reserva.desembolso?.estado).toBe('SOLICITADO');expect(await disponible()).toBe('400.00');
+    await expect(reservarDevolucionLab(actor,10,{...entrada,cuentaBancariaId:999,clave:'reserva-invalida-10'},{beneficiarioNombre:'Cliente sintetico'})).rejects.toThrow();
+    expect(Number((await rows("SELECT COUNT(*) n FROM fact_anticipo_devolucion_lab WHERE clave='reserva-invalida-10'"))[0].n)).toBe(0);expect(await disponible()).toBe('600.00');
+    const simultaneas=await Promise.all(Array.from({length:4},()=>reservarDevolucionLab(actor,10,entrada,{beneficiarioNombre:'Cliente sintetico'})));
+    expect(simultaneas.filter(x=>!x.repetida)).toHaveLength(1);const reserva=simultaneas[0];expect(reserva.desembolso?.estado).toBe('SOLICITADO');expect(await disponible()).toBe('400.00');
     const repetida=await reservarDevolucionLab(actor,10,entrada,{beneficiarioNombre:'Cliente sintetico'});expect(repetida.id).toBe(reserva.id);expect(repetida.repetida).toBe(true);
     await expect(autorizarDevolucionLab(actor,10,reserva.id)).rejects.toMatchObject({codigo:'SEGREGACION_FUNCIONES'});
+    await admin.query('UPDATE cont_fiscal_asignaciones SET puede_gestionar=0 WHERE empresa_id=1 AND entidad_id=10 AND usuario_id=92');
+    try{await expect(autorizarDevolucionLab(autorizador,10,reserva.id)).rejects.toMatchObject({codigo:'SIN_AUTORIZACION_FISCAL'});}finally{await admin.query('UPDATE cont_fiscal_asignaciones SET puede_gestionar=1 WHERE empresa_id=1 AND entidad_id=10 AND usuario_id=92');}
     expect((await autorizarDevolucionLab(autorizador,10,reserva.id)).estado).toBe('AUTORIZADO');
+    await admin.query("UPDATE cont_periodos SET estado='CERRADO' WHERE empresa_id=1 AND entidad_id=10");
+    try{await expect(emitirDevolucionLab(actor,10,reserva.id)).rejects.toThrow();expect((await rows('SELECT estado FROM tes_desembolsos WHERE id=?',[reserva.desembolso!.desembolsoId]))[0].estado).toBe('AUTORIZADO');}finally{await admin.query("UPDATE cont_periodos SET estado='ABIERTO' WHERE empresa_id=1 AND entidad_id=10");}
     const emision=await emitirDevolucionLab(actor,10,reserva.id);expect(emision.estado).toBe('EMITIDO');expect(emision.emision).toBeTruthy();expect(await disponible()).toBe('400.00');
     const ext=await importarExtracto(ambito,u,{cuentaBancariaId:1,saldoInicial:'1000.00',saldoFinal:'800.00',csv:'fecha,descripcion,referencia,monto\n2026-12-10,Devolucion,DEV-CXC-10,-200.00'});
     expect((await conciliarAutomatico(ambito,u,ext.id)).conciliadas).toBe(1);
@@ -294,6 +301,10 @@ describe.skipIf(!enabled)('cobro integrado con Tesorería en MariaDB real', () =
     await deshacerConciliacion(ambito,u,liquidada.desembolso.liquidacion!.conciliacionId,{motivo:'Desconciliacion sintetica'});
     expect((await sincronizarDevolucionLab(actor,10,reserva.id)).estado).toBe('EMITIDA');expect(await disponible()).toBe('400.00');
     expect((await anularDevolucionLab(actor,10,reserva.id,'Reversion sintetica')).estado).toBe('REVERTIDA');expect(await disponible()).toBe('600.00');
+    expect((await anularDevolucionLab(actor,10,reserva.id,'Reversion sintetica')).repetida).toBe(true);
+    const cancelable=await reservarDevolucionLab(actor,10,{...entrada,monto:'1.00',referencia:'CANCEL-10',clave:'reserva-cancelable-10'},{beneficiarioNombre:'Cliente sintetico'});
+    expect(await disponible()).toBe('599.00');expect((await anularDevolucionLab(actor,10,cancelable.id,'Cancelacion previa')).estado).toBe('CANCELADA');expect(await disponible()).toBe('600.00');
+    await expect(anularDevolucionLab(actor,10,reserva.id,'Motivo distinto')).rejects.toMatchObject({codigo:'IDEMPOTENCIA_CONFLICTO'});
     const [ingreso]=await rows("SELECT estado FROM tes_ingresos_lab WHERE origen_tipo='CXC_ANTICIPO_CLIENTE' AND origen_id=?",[ant.id]);expect(ingreso.estado).toBe('REGISTRADO');
     const mayor=await rows("SELECT c.codigo,SUM(d.debe-d.haber) saldo FROM cont_asiento_detalle d JOIN cont_cuentas c ON c.id=d.cuenta_id JOIN cont_eventos e ON e.asiento_id=d.asiento_id WHERE (e.origen_tipo='TES_DESEMBOLSO' AND e.origen_id=?) OR (e.origen_tipo='TES_CONCILIACION' AND e.origen_id=?) OR e.reverso_de_id IN (SELECT id FROM cont_eventos WHERE (origen_tipo='TES_DESEMBOLSO' AND origen_id=?) OR (origen_tipo='TES_CONCILIACION' AND origen_id=?)) GROUP BY c.codigo ORDER BY c.codigo",[emision.desembolsoId,liquidada.desembolso.liquidacion!.conciliacionId,emision.desembolsoId,liquidada.desembolso.liquidacion!.conciliacionId]);
     expect(mayor.map(x=>[x.codigo,String(x.saldo)])).toEqual([['1101','0.00'],['1109','0.00'],['2201','0.00']]);
