@@ -7,7 +7,7 @@ import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { A, CA, habilitado, montarBase, nuevoNombreBase, type Base } from "./base-consolidada";
 
 const state = vi.hoisted(() => ({ pool: null as Pool | null }));
-vi.mock("@/lib/contabilidad/reportes/estados-lab", () => ({ exigirLab: async () => {} }));
+vi.mock("@/lib/contabilidad/reportes/estados-lab", async importOriginal => ({ ...(await importOriginal<typeof import("@/lib/contabilidad/reportes/estados-lab")>()), exigirLab: async () => {} }));   // la guarda real de 3 perfiles se acredita en estados-lab-perfiles.test.ts y en el job guarda-laboratorio-linux
 vi.mock("@/lib/db", () => ({ getPool: () => state.pool, query: async (s: string, p: never[] = []) => (await state.pool!.query(s, p))[0], execute: async (s: string, p: never[] = []) => (await state.pool!.execute(s, p))[0] }));
 
 import { guardarClasificacion } from "@/lib/contabilidad/estados/estados";
@@ -25,6 +25,16 @@ import { TIPO_EMITIDO, TIPO_LIQUIDADO } from "@/lib/tesoreria/contabilizacion";
 import { definirReglaTx } from "@/lib/contabilidad/motor";
 import { configurarRol, contabilizarOperacion, habilitarOperacion, sembrarReglasSinteticas } from "@/lib/contabilidad/operaciones/operaciones";
 import { libroMayor } from "@/lib/contabilidad/reportes/reportes";
+import { crearFactura, emitirFactura } from "@/lib/facturacion/facturas";
+import { crearServicioFel } from "@/lib/fel/servicio";
+import { MockFelProvider } from "@/lib/fel/providers/mock";
+import { anularCobro, registrarCobro } from "@/lib/facturacion/cobros";
+import { conciliarIngresosAutomatico } from "@/lib/tesoreria/conciliacion-ingresos";
+import { ORIGENES_INGRESO } from "@/lib/tesoreria/ingresos-origenes";
+// @ts-expect-error módulo .mjs sin tipos
+import { fixtures } from "../../../../scripts/ci/rep-sem/lib/entorno.mjs";
+vi.mock("@/lib/clientes/schema", () => ({ asegurarSchemaClientes: async () => {} }));
+vi.mock("@/lib/clientes/repository", () => ({ asegurarVinculosTmsClientes: async () => {} }));
 
 const U = { id: 91 }, U2 = { id: 92 }, actor = { id: 91, username: "u91" };
 let b: Base, banco = 0, nClave = 0;
@@ -98,5 +108,52 @@ describe.skipIf(!habilitado)("MIL-CONSOL-01 E: recorridos de negocio sobre el es
     expect(JSON.stringify(mayor)).toContain("1000");
     const tot = (await q("SELECT COALESCE(SUM(debe),0) d, COALESCE(SUM(haber),0) h FROM cont_asiento_detalle WHERE entidad_id=10"))[0];
     expect(Number(tot.d)).toBe(Number(tot.h));   // balance de comprobación cuadra
+  }, 120000);
+
+  // ───────────── Lado cliente: se reutilizan las cuentas/roles de la entidad 10 ─────────────
+  let cliente = 0, clienteTms = 0; const K: Record<string, number> = {};
+  const actorCobro = { empresaId: 1, usuarioId: 91, usuario: "u91" };
+  const mock = new MockFelProvider({ certificar: "CERTIFICA" });
+  const fel = () => crearServicioFel({ proveedores: n => (n === mock.nombre ? mock : null) });
+  let nFac = 0;
+  /** Servicio facturable: plan de viaje (fixture de Programación) → borrador REAL → certificación simulada REAL → emisión REAL. */
+  const facturaEmitida = async (fecha: string, precio = 1000) => {
+    const fx = fixtures(b.pool, "real");
+    const plan = await fx.plan(1, clienteTms);
+    await b.pool.query("UPDATE tms_planes_viaje SET entidad_fiscal_id=10, tarifa_comercial=?, tarifa_moneda_historico='GTQ', ruta_codigo_historico='RUTA-LAB' WHERE id=?", [precio, plan]);
+    const c = await crearFactura(actorCobro, { clienteId: cliente, entidadId: 10, condicionPago: "CREDITO", fechaEmision: fecha, planes: [{ planId: plan, precioIncluyeIva: false }],
+      lineas: [{ planIds: [plan], cantidad: 1, descripcion: "Servicio sintético", precioUnitario: precio, clasificacion: "SERVICIO", precioIncluyeIva: false }] });
+    expect(c.ok, JSON.stringify(c)).toBe(true); if (!c.ok) throw new Error("sin factura");
+    const cert = await fel().solicitarCertificacion({ empresaId: 1, usuarioId: 91, usuario: "u91" }, { facturaId: c.facturaId, claveSolicitud: `clave-${c.facturaId}-${Math.random().toString(16).slice(2)}`.padEnd(24, "0") });
+    expect(JSON.stringify(cert)).toMatch(/CERTIFICADO/);
+    const e = await emitirFactura(actorCobro, c.facturaId, { numeroFactura: `F-C-${++nFac}` });
+    expect(e.ok, JSON.stringify(e)).toBe(true);
+    return c.facturaId;
+  };
+  it("E2 (parte cliente): factura REAL certificada (simulada) y emitida → CxC → cobro REAL → conciliación de ingreso → Mayor", async () => {
+    const fx = fixtures(b.pool, "real");
+    clienteTms = await fx.clienteTms(1); cliente = await fx.clienteComercial(1, clienteTms);
+    await b.pool.query("UPDATE clientes SET nit='NIT-PRUEBA-CLI', razon_social='Cliente Prueba, S.A.', direccion='Zona 1' WHERE id=?", [cliente]);
+    await b.pool.query("INSERT INTO tms_cliente_entidad_fiscal(empresa_id,cliente_id,entidad_id,vigente) VALUES (1,?,10,1)", [clienteTms]);
+    await b.pool.query("INSERT INTO cont_fiscal_estado_reportes(empresa_id,estado,version,actualizado_por) VALUES (1,'HABILITADO',1,91)");
+    const cta = async (codigo: string, nombre: string, tipo: string) => Number((await b.pool.query<ResultSetHeader>("INSERT INTO cont_cuentas(empresa_id,entidad_id,codigo,nombre,tipo) VALUES (1,10,?,?,?)", [codigo, nombre, tipo]))[0].insertId);
+    K.cxc = await cta("1201", "Clientes", "Activo"); K.ventas = await cta("4101", "Ventas de servicios", "Ingreso"); K.ventasB = await cta("4102", "Ventas de bienes", "Ingreso"); K.iva = await cta("2201", "IVA por pagar", "Pasivo");
+    for (const [rol, id] of [["CLIENTES", K.cxc], ["VENTAS_SERVICIOS", K.ventas], ["VENTAS_BIENES", K.ventasB], ["IVA_POR_PAGAR", K.iva]] as const) await b.pool.query("INSERT INTO cont_cuentas_rol(empresa_id,entidad_id,rol,cuenta_id) VALUES (1,10,?,?)", [rol, id]);
+    await guardarClasificacion(1, "t", CA, [{ cuentaId: K.cxc, grupo: "ACTIVO", seccion: "Corriente" }, { cuentaId: await cc(A, "1101"), grupo: "ACTIVO", seccion: "Corriente", esEfectivo: true },
+      { cuentaId: K.ventas, grupo: "INGRESO", seccion: "Operación", flujoCategoria: "OPERACION" }, { cuentaId: K.ventasB, grupo: "INGRESO", seccion: "Operación", flujoCategoria: "OPERACION" }, { cuentaId: K.iva, grupo: "PASIVO", seccion: "Corriente", flujoCategoria: "OPERACION" }]);
+    const [e] = await b.pool.execute<ResultSetHeader>("INSERT INTO fel_emisores (empresa_id, entidad_id, modo) VALUES (1, 10, 'TEST')");
+    await b.pool.execute("INSERT INTO fel_emisor_ambientes (empresa_id, emisor_id, ambiente, proveedor, nit_emisor, nombre_fiscal) VALUES (1, ?, 'TEST', 'MOCK', 'NIT-PRUEBA-EMISOR', 'Emisor de prueba')", [e.insertId]);
+    for (const [u, m] of [[91, "cxc_cobros"], [91, "cxc_anular_cobro"]] as const) await b.pool.query("INSERT INTO usuario_modulo (usuario_id, empresa_id, modulo, puede_ver, puede_crear, puede_editar, puede_eliminar) VALUES (?,NULL,?,1,1,1,0)", [u, m]);
+    for (const [t, d] of [[ORIGENES_INGRESO.CXC_COBRO.tipoEvento, ORIGENES_INGRESO.CXC_COBRO.regla]] as const) { const c = await b.pool.getConnection(); try { await c.beginTransaction(); await definirReglaTx(c, 1, CA, { tipo: t, moneda: "GTQ", estado: "SINTETICA", lineas: d as never }); await c.commit(); } finally { c.release(); } }
+    const f = await facturaEmitida("2026-12-10");
+    expect(Number((await q("SELECT monto_total FROM fact_facturas WHERE id=?", [f]))[0].monto_total)).toBe(1120);
+    expect(await saldo(A, "1201")).toBe(1120);
+    const cobro = await registrarCobro(actorCobro, 10, { clienteId: cliente, fechaCobro: "2026-12-12", referencia: "DEP-C-1", claveIdempotencia: "cons-cobro-integrado-0001", cuentaBancariaId: banco, aplicaciones: [{ facturaId: f, monto: "1120.00" }] });
+    expect(cobro.cobro.montoTotal).toBe("1120.00");
+    expect(await saldo(A, "1201")).toBe(0);
+    const ex = await importarExtracto(A, U, { cuentaBancariaId: banco, saldoInicial: "0.00", saldoFinal: "1120.00", csv: "fecha,descripcion,referencia,monto\n2026-12-12,Depósito cliente,DEP-C-1,1120.00" });
+    expect((await conciliarIngresosAutomatico(A, U, ex.id)).conciliadas).toBe(1);
+    const mayor = await libroMayor(1, 10, K.cxc, { desde: "2026-12-01", hasta: "2026-12-31" });
+    expect(JSON.stringify(mayor)).toContain("1120");
   }, 120000);
 });
