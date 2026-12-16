@@ -35,6 +35,40 @@ jobs:
           name: vitest-completo
           path: vitest-completo.json
           if-no-files-found: warn
+  instalacion-consolidada:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    services:
+      mariadb:
+        image: mirror.gcr.io/library/mariadb:11.8.9@sha256:e1d5495f445654134f226f55a41ce0da227116f6f27f283101f405c794d841fc
+        env:
+          MARIADB_ALLOW_EMPTY_ROOT_PASSWORD: '1'
+          MARIADB_ROOT_HOST: '%'
+        ports: ['3415:3306']
+        options: >-
+          --health-cmd="healthcheck.sh --connect --innodb_initialized"
+          --health-interval=5s --health-timeout=5s --health-retries=20
+    steps:
+      - uses: actions/checkout@v4.2.2
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4.4.0
+        with:
+          node-version: '22'
+          cache: npm
+      - run: npm ci --no-audit --no-fund
+      - name: Instalación consolidada de los esquemas de AMBAS líneas (FK activas, MariaDB 11.8.9 desechable)
+        env:
+          ARN_DB_PORT: '3415'
+          ARN_EXIGIR_11_8_9: 'SI'
+        run: node scripts/ci/integracion/arnes-consolidado.mjs --salida=artifacts/arnes-consolidado/informe.json
+      - if: always()
+        uses: actions/upload-artifact@v4.6.2
+        with:
+          name: instalacion-consolidada
+          path: artifacts/arnes-consolidado/informe.json
+          if-no-files-found: ignore
+
   tesoreria-mariadb:
     runs-on: ubuntu-24.04
     timeout-minutes: 25
