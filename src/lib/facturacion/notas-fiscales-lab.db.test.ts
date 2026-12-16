@@ -307,8 +307,15 @@ describe.skipIf(!habilitado)("Notas de crédito y débito neutrales (MIL-ACEL-18
       const nota = (await q("SELECT estado FROM fact_notas_lab WHERE id=?", [n.id]))[0].estado;
       if (a.status === "rejected") throw new Error("anulación: " + String((a.reason as Error).message) + " / " + String((a as PromiseRejectedResult).reason?.code ?? ""));
       expect(nota).toBe("ANULADA");
-      if (b.status === "fulfilled") expect(efs).toEqual(["APLICAR_NC_CXC:APLICADO", "REVERTIR_NC_CXC:PENDIENTE"]);   // aplicó primero → se publica el reverso
-      else { expect(String((b.reason as { codigo?: string }).codigo)).toMatch(/EFECTO_CANCELADO|NOTA_NO_VIGENTE/); expect(efs).toEqual(["APLICAR_NC_CXC:CANCELADO"]); }   // anuló primero → no se aplica
+      let b2 = b;
+      // Un interbloqueo del motor (ER_LOCK_DEADLOCK 1213) deja a la transacción víctima deshecha por completo: el contrato obliga al llamador a reintentar. Se reintenta y se valida el mismo invariante.
+      if (b2.status === "rejected" && /Deadlock|1213|lock wait/i.test(String((b2.reason as Error).message) + String((b2.reason as { code?: string }).code ?? ""))) {
+        b2 = (await Promise.allSettled([tx(c => N.confirmarEfectoCxcTx(c, empresa, ab(), ef.id, `CXC-RACE-${n.id}`))]))[0];
+      }
+      const efs2 = (await q("SELECT efecto, estado FROM fact_notas_efectos_lab WHERE nota_id=? ORDER BY id", [n.id])).map(r => `${r.efecto}:${r.estado}`);
+      efs.splice(0, efs.length, ...efs2);
+      if (b2.status === "fulfilled") expect(efs).toEqual(["APLICAR_NC_CXC:APLICADO", "REVERTIR_NC_CXC:PENDIENTE"]);   // aplicó primero → se publica el reverso
+      else { expect(String((b2.reason as { codigo?: string }).codigo ?? (b2.reason as Error).message)).toMatch(/EFECTO_CANCELADO|NOTA_NO_VIGENTE/); expect(efs).toEqual(["APLICAR_NC_CXC:CANCELADO"]); }   // anuló primero → no se aplica
       resultados.push(efs.join("|"));
     }
     expect(resultados.length).toBe(6);

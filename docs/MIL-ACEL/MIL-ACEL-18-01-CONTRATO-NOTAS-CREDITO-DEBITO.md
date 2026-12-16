@@ -33,6 +33,8 @@ consultarEfectoDeNotaTx(c: PoolConnection, empresaId: number, ambito: AmbitoCont
 
 **Semántica ante la carrera anulación/aplicación:** un efecto de aplicación solo se lee/confirma con la nota CERTIFICADA (`NOTA_NO_VIGENTE` si no); si la anulación ganó, el efecto quedó CANCELADO y la confirmación falla con `EFECTO_CANCELADO` (nada llegó a cartera); si la aplicación ganó, la anulación publica `REVERTIR_*_CXC` PENDIENTE para que Codex lo revierta con el mismo protocolo (un reverso solo se lee con la nota ANULADA: `NOTA_NO_ANULADA`).
 
+**Reintento obligatorio ante interbloqueo del motor:** si MariaDB elige a la transacción del escritor de cartera como víctima (`ER_LOCK_DEADLOCK`/1213 o espera de bloqueo vencida), la transacción completa —cartera y confirmación— queda deshecha sin efectos parciales; el llamador debe reintentarla completa. El reintento converge a una sola de las dos salidas anteriores (aplicado + reverso pendiente, o `EFECTO_CANCELADO`). Las pruebas de carrera verifican ese invariante, incluido el reintento.
+
 **Permisos:** lectura/confirmación = B1 **aprobación** de la entidad (sesión del servidor; nunca del cliente). Empresa/entidad ajenas → `EFECTO_NO_ENCONTRADO` o `SIN_AUTORIZACION_FISCAL` sin efectos. **Duplicados:** UNIQUE (empresa, entidad, nota, efecto); confirmar con otra referencia → `CONFLICTO_IDEMPOTENCIA`.
 
 ## 3. Reglas de documento (implementadas)
