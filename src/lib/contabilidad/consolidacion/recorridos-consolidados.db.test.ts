@@ -29,6 +29,12 @@ import { crearFactura, emitirFactura } from "@/lib/facturacion/facturas";
 import { crearServicioFel } from "@/lib/fel/servicio";
 import { MockFelProvider } from "@/lib/fel/providers/mock";
 import { anularCobro, registrarCobro } from "@/lib/facturacion/cobros";
+import { listarAnticiposLab, registrarAnticipoLab, reversarAnticipoIntegradoLab } from "@/lib/facturacion/anticipos-lab";
+import { aplicarAnticipoLab, reversarAplicacionAnticipoLab } from "@/lib/facturacion/aplicaciones-anticipo-lab";
+import { reservarDevolucionLab } from "@/lib/contabilidad/cxc/devolucion-reserva-lab";
+import { anularDevolucionLab, autorizarDevolucionLab, emitirDevolucionLab, sincronizarDevolucionLab } from "@/lib/contabilidad/cxc/devolucion-integrada-lab";
+import { ORIGENES_DESEMBOLSO } from "@/lib/tesoreria/desembolsos-origenes";
+import { conciliarAutomatico, deshacerConciliacion } from "@/lib/tesoreria/conciliacion";
 import { conciliarIngresosAutomatico } from "@/lib/tesoreria/conciliacion-ingresos";
 import { ORIGENES_INGRESO } from "@/lib/tesoreria/ingresos-origenes";
 // @ts-expect-error módulo .mjs sin tipos
@@ -155,5 +161,50 @@ describe.skipIf(!habilitado)("MIL-CONSOL-01 E: recorridos de negocio sobre el es
     expect((await conciliarIngresosAutomatico(A, U, ex.id)).conciliadas).toBe(1);
     const mayor = await libroMayor(1, 10, K.cxc, { desde: "2026-12-01", hasta: "2026-12-31" });
     expect(JSON.stringify(mayor)).toContain("1120");
+  }, 120000);
+
+  it("E3: anticipo de cliente → aplicación → reserva → devolución integrada → liquidación → desconciliación → reversión", async () => {
+    const autorizador = { empresaId: 1, usuarioId: 92, usuario: "u92" };
+    await b.pool.query("UPDATE cont_fiscal_asignaciones SET puede_gestionar=1 WHERE empresa_id=1 AND entidad_id=10 AND usuario_id=92");
+    for (const m of ["cxc_cobros", "cxc_anular_cobro"]) await b.pool.query("INSERT INTO usuario_modulo (usuario_id, empresa_id, modulo, puede_ver, puede_crear, puede_editar, puede_eliminar) VALUES (92,NULL,?,1,1,1,0)", [m]);
+    K.antic = Number((await b.pool.query<ResultSetHeader>("INSERT INTO cont_cuentas(empresa_id,entidad_id,codigo,nombre,tipo) VALUES (1,10,'2205','Anticipos de clientes (sintética)','Pasivo')"))[0].insertId);
+    await b.pool.query("INSERT INTO cont_cuentas_rol(empresa_id,entidad_id,rol,cuenta_id) VALUES (1,10,'ANTICIPOS',?)", [K.antic]);
+    await guardarClasificacion(1, "t", CA, [{ cuentaId: K.antic, grupo: "PASIVO", seccion: "Corriente", flujoCategoria: "OPERACION" }]);
+    const reglas = [[ORIGENES_INGRESO.CXC_ANTICIPO_CLIENTE.tipoEvento, ORIGENES_INGRESO.CXC_ANTICIPO_CLIENTE.regla], [ORIGENES_DESEMBOLSO.CXC_DEVOLUCION_ANTICIPO.tipoEvento, ORIGENES_DESEMBOLSO.CXC_DEVOLUCION_ANTICIPO.regla],
+      ["CXC_APLICACION_ANTICIPO", [{ rol: "ANTICIPOS", lado: "DEBE", concepto: "MONTO" }, { rol: "CLIENTES", lado: "HABER", concepto: "MONTO" }]]] as const;
+    for (const [t, l] of reglas) { const c = await b.pool.getConnection(); try { await c.beginTransaction(); await definirReglaTx(c, 1, CA, { tipo: t, moneda: "GTQ", estado: "SINTETICA", lineas: l as never }); await c.commit(); } finally { c.release(); } }
+    const f = await facturaEmitida("2026-12-11", 500);   // total 560.00 (500 + IVA)
+    const base1105 = await saldo(A, "1105"), base1101 = await saldo(A, "1101");
+    const ant = await registrarAnticipoLab(actorCobro, 10, { clienteId: cliente, fecha: "2026-12-13", monto: "1000.00", referencia: "ANT-C-1", clave: "cons-anticipo-0001", moneda: "GTQ", cuentaBancariaId: banco });
+    expect((await registrarAnticipoLab(actorCobro, 10, { clienteId: cliente, fecha: "2026-12-13", monto: "1000.00", referencia: "ANT-C-1", clave: "cons-anticipo-0001", moneda: "GTQ", cuentaBancariaId: banco })).repetido).toBe(true);
+    expect(await saldo(A, "2205")).toBe(-1000);
+    const aplic = await aplicarAnticipoLab(actorCobro, 10, { anticipoId: ant.id, facturaId: f, fecha: "2026-12-13", monto: "400.00", clave: "cons-aplicacion-0001" });
+    await expect(reversarAnticipoIntegradoLab(actorCobro, 10, ant.id, "Corrección sintética")).rejects.toMatchObject({ codigo: "ANTICIPO_EN_USO" });
+    expect(await saldo(A, "2205")).toBe(-600);
+    const disponible = async () => String((await listarAnticiposLab(actorCobro, 10)).find(x => x.id === ant.id)!.disponible);
+    expect(await disponible()).toBe("600.00");
+    const entrada = { anticipoId: ant.id, fecha: "2026-12-14", monto: "200.00", referencia: "DEV-C-1", cuentaBancariaId: banco, clave: "cons-reserva-0001" };
+    const sim = await Promise.all(Array.from({ length: 3 }, () => reservarDevolucionLab(actorCobro, 10, entrada, { beneficiarioNombre: "Cliente sintético" })));
+    expect(sim.filter(x => !x.repetida)).toHaveLength(1);
+    const reserva = sim[0]; expect(await disponible()).toBe("400.00");
+    await expect(autorizarDevolucionLab(actorCobro, 10, reserva.id)).rejects.toMatchObject({ codigo: "SEGREGACION_FUNCIONES" });
+    expect((await autorizarDevolucionLab(autorizador, 10, reserva.id)).estado).toBe("AUTORIZADO");
+    const emision = await emitirDevolucionLab(actorCobro, 10, reserva.id);
+    expect(emision.estado).toBe("EMITIDO");
+    const ext = await importarExtracto(A, U, { cuentaBancariaId: banco, saldoInicial: "0.00", saldoFinal: "-200.00", csv: "fecha,descripcion,referencia,monto\n2026-12-14,Devolución anticipo,DEV-C-1,-200.00" });
+    expect((await conciliarAutomatico(A, U, ext.id)).conciliadas).toBe(1);
+    const liq = await sincronizarDevolucionLab(actorCobro, 10, reserva.id);
+    expect(liq.estado).toBe("LIQUIDADA");
+    expect(await saldo(A, "2205")).toBe(-400);   // 1000 anticipo − 400 aplicado − 200 devuelto
+    await expect(anularDevolucionLab(actorCobro, 10, reserva.id, "Reversión sintética")).rejects.toMatchObject({ codigo: "DEVOLUCION_CONCILIADA" });
+    await deshacerConciliacion(A, U, liq.desembolso.liquidacion!.conciliacionId, { motivo: "Desconciliación sintética" });
+    expect((await sincronizarDevolucionLab(actorCobro, 10, reserva.id)).estado).toBe("EMITIDA");
+    expect((await anularDevolucionLab(actorCobro, 10, reserva.id, "Reversión sintética")).estado).toBe("REVERTIDA");
+    expect(await disponible()).toBe("600.00"); expect(await saldo(A, "2205")).toBe(-600);
+    expect((await anularDevolucionLab(actorCobro, 10, reserva.id, "Reversión sintética")).repetida).toBe(true);
+    await reversarAplicacionAnticipoLab(actorCobro, 10, aplic.id, "Reversión sintética");
+    expect(await disponible()).toBe("1000.00"); expect(await saldo(A, "2205")).toBe(-1000);
+    expect(await saldo(A, "1105")).toBe(base1105);   // la devolución revertida no deja tránsito
+    void base1101;
   }, 120000);
 });
