@@ -68,4 +68,22 @@ describe.skipIf(!enabled)('cobro integrado con Tesorería en MariaDB real', () =
     const mayor = await rows("SELECT c.codigo,SUM(d.debe-d.haber) saldo FROM cont_asiento_detalle d JOIN cont_cuentas c ON c.id=d.cuenta_id GROUP BY c.codigo ORDER BY c.codigo");
     expect(mayor.map(x=>[x.codigo,String(x.saldo)])).toEqual([['1101','250.00'],['1103','-250.00']]);
   });
+  it('una falla del motor revierte cobro, aplicación, ingreso, asiento y auditoría', async () => {
+    await admin.query("INSERT INTO fact_facturas VALUES(102,1,10,20,'Emitida',1000.00,'GTQ','F-102')");
+    const estado = async () => (await rows("SELECT (SELECT COUNT(*) FROM fact_cobros) cobros,(SELECT COUNT(*) FROM fact_cobro_aplicaciones) aplicaciones,(SELECT COUNT(*) FROM tes_ingresos_lab) ingresos,(SELECT COUNT(*) FROM cont_eventos) eventos,(SELECT COUNT(*) FROM cont_asientos) asientos,(SELECT COUNT(*) FROM auditoria) auditorias"))[0];
+    const antes = await estado();
+    await admin.query("UPDATE cont_reglas SET estado='ANULADA' WHERE tipo_evento='TES_INGRESO_COBRO_CXC'");
+    try {
+      await expect(registrarCobro(actor,10,{clienteId:20,fechaCobro:'2026-12-10',referencia:'DEP-102',claveIdempotencia:'cobro-integrado-0002',cuentaBancariaId:1,aplicaciones:[{facturaId:102,monto:'250.00'}]})).rejects.toThrow();
+      expect(await estado()).toEqual(antes);
+    } finally { await admin.query("UPDATE cont_reglas SET estado='SINTETICA' WHERE tipo_evento='TES_INGRESO_COBRO_CXC'"); }
+  });
+  it('reintentos concurrentes reutilizan el cobro y rechazan una referencia distinta', async () => {
+    const entrada = {clienteId:20,fechaCobro:'2026-12-10',referencia:'DEP-101',claveIdempotencia:'cobro-integrado-0001',cuentaBancariaId:1,aplicaciones:[{facturaId:101,monto:'250.00'}]};
+    const resultados = await Promise.all(Array.from({length:4},()=>registrarCobro(actor,10,entrada)));
+    expect(resultados.every(r=>r.repetido && r.cobro.id===resultados[0].cobro.id)).toBe(true);
+    await expect(registrarCobro(actor,10,{...entrada,referencia:'OTRA'})).rejects.toMatchObject({codigo:'CLAVE_REUTILIZADA'});
+    const [r] = await rows('SELECT (SELECT COUNT(*) FROM tes_ingresos_lab) ingresos,(SELECT COUNT(*) FROM cont_eventos) eventos,(SELECT COUNT(*) FROM cont_asientos) asientos');
+    expect(Object.values(r).map(Number)).toEqual([1,1,1]);
+  });
 });
