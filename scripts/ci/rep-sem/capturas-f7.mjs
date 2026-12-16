@@ -196,6 +196,20 @@ await new Promise((x) => setTimeout(x, 2500));
 marca("F19", sql(`SELECT COUNT(*) FROM fel_intentos WHERE tipo='ANULAR'`) === intentosTrasPrimera && sql(`SELECT estado_admin FROM fact_facturas WHERE id=${fidB}`) === "Emitida", "reintentar la solicitud incierta no reenvía la anulación ni la completa");
 await fa.close();
 
+// 8) MIL-ACEL-20 P2-B (tramo final): certificación simulada → emisión → cartera abierta (CxC informativa). El vencimiento NO existe en el modelo: se muestra «No disponible», no se inventa.
+const cxc = await api(() => prep.request.get(`${BASE}/api/empresas/${slug}/facturacion/cuentas-por-cobrar?entidad=${entA}`));
+const cxcTxt = await cxc.text();
+marca("F20", cxc.status() === 200 && /A-0003/.test(cxcTxt) && /2480\.5/.test(cxcTxt), `la factura emitida y certificada (A-0003, 2480.50) aparece en la cartera abierta (${cxc.status()})`);
+marca("F21", !/A-0002/.test(cxcTxt) && /No disponible/.test(cxcTxt), "la factura anulada (A-0002) NO aparece en la cartera y el vencimiento se muestra «No disponible» (no se inventa)");
+marca("F22", sql(`SELECT CAST(monto_total AS CHAR) FROM fact_facturas WHERE id=${fidB}`) === "2480.50" && sql(`SELECT COUNT(*) FROM fact_pagos WHERE factura_id=${fidB}`) === "0", "importe persistido 2480.50 sin pagos: el saldo informativo es el total");
+const cxcAjena = await api(() => lector.request.get(`${BASE}/api/empresas/${slug}/facturacion/cuentas-por-cobrar?entidad=999999`));
+marca("F23", cxcAjena.status() >= 400 || !/A-0003/.test(await cxcAjena.text()), "una entidad ajena/inexistente no devuelve documentos de la cartera");
+const fcx = await prep.newPage();
+await fcx.goto(`${BASE}/e/${slug}/facturacion/cuentas-por-cobrar`, { waitUntil: "networkidle" }).catch(() => {});
+await new Promise((x) => setTimeout(x, 2500));
+await fcx.screenshot({ path: `${OUT}/13-cartera-abierta-cxc.png`, fullPage: true });
+await fcx.close();
+
 // (El bloqueo por IVA sin definir se acredita en desde-reporte.db.test.ts y http-factura.test.ts: el tratamiento de IVA forma parte de la huella aprobada y no puede cambiarse después de aprobar.)
 
 for (const c of [prep, lector]) await c.close();
