@@ -6,11 +6,35 @@ import { calcularEstadosConPeriodos, type GrupoEstado } from './estados-provisio
 import { AccesoContable, bloquearAmbito } from '../ambito';
 
 const grupos = ['ACTIVO','PASIVO','PATRIMONIO','INGRESO','GASTO'] as const;
+const RECHAZO_LAB = () => new AccesoContable('Laboratorio no disponible.',404);
+/** Perfil Windows original (laboratorio MIL-06). Sin cambios. */
+function perfilWindows() { return modoLaboratorioSintetico() && process.env.DB_USER === 'mil06_app' && process.env.DB_NAME === 'mil06_sintetico' && process.env.DB_HOST === '127.0.0.1' && process.env.DB_PORT === '3407'; }
+/**
+ * Perfil de CI desechable (MIL-ACEL-12). Equivalente al de Windows en garantías, NO una excepción por variable de entorno:
+ * exige modo laboratorio (NODE_ENV≠production + MIL06_ESTADOS_LAB=si), ejecución dentro de GitHub Actions, usuario/base/host/puerto propios
+ * y, DENTRO de la base, la marca de laboratorio sembrada por el arnés (cont_motor_laboratorio y cont_lab_desechable con el token del perfil), MariaDB 11.8.9
+ * y el usuario conectado igual al declarado. Una base de producción no tiene la marca ni el nombre; las variables por sí solas no bastan.
+ */
+export const TOKEN_LAB_CI = 'ci-desechable-v1';
+function perfilCi() {
+  return modoLaboratorioSintetico() && process.env.MIL_LAB_PERFIL === 'ci-desechable' && process.env.GITHUB_ACTIONS === 'true' && process.env.CI === 'true'
+    && process.env.DB_USER === 'mil_ci_app' && process.env.DB_NAME === 'mil_ci_sintetico' && process.env.DB_HOST === '127.0.0.1' && process.env.DB_PORT === '3407';
+}
 export async function exigirLab(c: PoolConnection) {
-  if (!modoLaboratorioSintetico() || process.env.DB_USER !== 'mil06_app' || process.env.DB_NAME !== 'mil06_sintetico' || process.env.DB_HOST !== '127.0.0.1' || process.env.DB_PORT !== '3407') throw new AccesoContable('Laboratorio no disponible.',404);
-  const [rows] = await c.query<RowDataPacket[]>('SELECT DATABASE() db, @@datadir datadir, @@bind_address binding, @@port port, VERSION() version');
+  const windows = perfilWindows(), ci = !windows && perfilCi();
+  if (!windows && !ci) throw RECHAZO_LAB();
+  const [rows] = await c.query<RowDataPacket[]>('SELECT DATABASE() db, @@datadir datadir, @@bind_address binding, @@port port, VERSION() version, CURRENT_USER() usuario');
   const r = rows[0];
-  if (r?.db !== 'mil06_sintetico' || String(r.datadir).replaceAll('\\','/').replace(/\/$/,'').toLowerCase() !== 'd:/desarrollo/novalvion/milenium-laboratorio/datos-sinteticos' || r.binding !== '127.0.0.1' || Number(r.port) !== 3407 || !String(r.version).startsWith('11.8.9-MariaDB')) throw new AccesoContable('Laboratorio no disponible.',404);
+  if (windows) {
+    if (r?.db !== 'mil06_sintetico' || String(r.datadir).replaceAll('\\','/').replace(/\/$/,'').toLowerCase() !== 'd:/desarrollo/novalvion/milenium-laboratorio/datos-sinteticos' || r.binding !== '127.0.0.1' || Number(r.port) !== 3407 || !String(r.version).startsWith('11.8.9-MariaDB')) throw RECHAZO_LAB();
+    return;
+  }
+  if (r?.db !== 'mil_ci_sintetico' || !String(r.version).startsWith('11.8.9-MariaDB') || !String(r.usuario).startsWith('mil_ci_app@')) throw RECHAZO_LAB();
+  try {
+    const [m] = await c.query<RowDataPacket[]>('SELECT token FROM cont_lab_desechable WHERE id=1');
+    const [l] = await c.query<RowDataPacket[]>('SELECT id FROM cont_motor_laboratorio WHERE id=1');
+    if (m.length !== 1 || m[0].token !== TOKEN_LAB_CI || l.length !== 1) throw RECHAZO_LAB();
+  } catch { throw RECHAZO_LAB(); }
 }
 export async function consultarEstadosLab(empresa: number, entidad: number, periodo: number) {
   const c = await getPool().getConnection();
