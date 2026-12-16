@@ -34,6 +34,7 @@ describe.skipIf(!port)('condiciones CxC en MariaDB desechable',()=>{
   await s.pool.query(readFileSync('sql/mil-cxc-condiciones-lab.sql','utf8'));
   await s.pool.query(readFileSync('sql/mil-cxc-condiciones-idempotencia-lab.sql','utf8'));
   await s.pool.query(readFileSync('sql/mil-cxc-emision-vencimiento-lab.sql','utf8'));
+  await s.pool.query(readFileSync('sql/mil-cxc-devolucion-reserva-lab.sql','utf8'));
  },60000);
  afterAll(async()=>{await s.pool?.end();if(admin){if(!/^cxc_cond_[a-f0-9]{32}$/.test(db))throw Error('Nombre no desechable');await admin.query(`DROP DATABASE \`${db}\``);await admin.end();}});
  it('serializa reintentos y rechaza una clave con otro contenido',async()=>{
@@ -62,14 +63,16 @@ describe.skipIf(!port)('condiciones CxC en MariaDB desechable',()=>{
  it('filtra movimientos y reversos sin convertir los totales actuales en saldo histórico y exporta Excel',async()=>{
   const c=await s.pool!.getConnection();try{
    await c.beginTransaction();
+   await c.query("INSERT INTO fact_anticipo_devolucion_lab(empresa_id,entidad_id,cliente_id,anticipo_id,fecha,monto,moneda,referencia,cuenta_bancaria_id,clave,huella,disponible_previo,creado_por) VALUES(1,5,4,1,'2026-01-05',10,'GTQ','QA',1,'reserva-reporte-01',REPEAT('a',64),35,9)");
    const estado=await estadoCuentaLab(c,1,5,4,'GTQ',{desde:'2026-01-05',hasta:'2026-01-07'});
-   expect(estado.totales).toEqual({saldoFacturas:'55.00',anticiposDisponibles:'35.00'});
+   expect(estado.totales).toEqual({saldoFacturas:'55.00',anticiposDisponibles:'25.00'});expect(estado.reservas).toHaveLength(1);
    expect(estado.facturas).toHaveLength(0);expect(estado.pagos).toHaveLength(0);
    expect(estado.cobros.map(x=>Number(x.id))).toEqual([2]);
    expect(estado.aplicacionesAnticipo.map(x=>Number(x.id))).toEqual([1,2]);
    const libro=new ExcelJS.Workbook();await libro.xlsx.load(await estadoCuentaAExcel(estado,4,'GTQ') as never);
    expect(libro.getWorksheet('Resumen')?.getCell('A5').text).toContain('provisional');
    expect(libro.getWorksheet('Aplicaciones anticipo')?.rowCount).toBe(3);
+   expect(libro.getWorksheet('Reservas')?.rowCount).toBe(2);
    expect(libro.getWorksheet('Cobros')?.rowCount).toBe(2);
    await c.rollback();
   }finally{c.release();}

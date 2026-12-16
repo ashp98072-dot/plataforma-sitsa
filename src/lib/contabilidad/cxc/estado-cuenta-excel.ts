@@ -9,10 +9,10 @@ export async function estadoCuentaAExcel(estado:Estado,cliente:number,moneda:str
  resumen.addRow([`Cliente #${cliente}`,`Moneda: ${moneda}`]);
  resumen.addRow([`Movimientos desde: ${estado.periodo.desde??'sin límite'}`,`hasta: ${estado.periodo.hasta??'sin límite'}`]);
  resumen.addRow(['Saldo actual de facturas',estado.totales.saldoFacturas]);
- resumen.addRow(['Anticipos calculados sin devoluciones — provisional',estado.totales.anticiposDisponibles]);
+ resumen.addRow(['Anticipos calculados, con reservas — provisional',estado.totales.anticiposDisponibles]);
  for(const limitacion of estado.limitaciones)resumen.addRow([limitacion]);
  resumen.getRow(1).font={bold:true};resumen.columns=[{width:85},{width:30}];
- const secciones:[string,Record<string,unknown>[]][]=[['Facturas',estado.facturas],['Pagos individuales',estado.pagos],['Cobros',estado.cobros],['Aplicaciones',estado.aplicaciones],['Anticipos',estado.anticipos],['Aplicaciones anticipo',estado.aplicacionesAnticipo],['Conciliación cobros',estado.conciliacionCobros]];
+ const secciones:[string,Record<string,unknown>[]][]=[['Facturas',estado.facturas],['Pagos individuales',estado.pagos],['Cobros',estado.cobros],['Aplicaciones',estado.aplicaciones],['Anticipos',estado.anticipos],['Aplicaciones anticipo',estado.aplicacionesAnticipo],['Reservas',estado.reservas],['Conciliación cobros',estado.conciliacionCobros]];
  for(const [nombre,registros] of secciones){
   const hoja=libro.addWorksheet(nombre),columnas=[...new Set(registros.flatMap(x=>Object.keys(x)))];
   if(!columnas.length){hoja.addRow(['Sin movimientos para el período']);continue;}

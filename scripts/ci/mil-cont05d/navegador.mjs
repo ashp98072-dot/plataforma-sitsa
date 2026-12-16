@@ -87,11 +87,12 @@ try{
    INSERT INTO fact_anticipo_lab VALUES(1,1,5,1,'2026-11-01',50,'ANT-QA','GTQ');
    CREATE TABLE fact_anticipo_aplicacion_lab(id INT PRIMARY KEY,empresa_id INT,entidad_id INT,cliente_id INT,anticipo_id INT,factura_id INT,fecha DATE,monto DECIMAL(14,2),moneda CHAR(3),reversado_en DATETIME NULL,motivo_reversion VARCHAR(500));
    INSERT INTO fact_anticipo_aplicacion_lab VALUES(1,1,5,1,1,1,'2026-11-03',15,'GTQ',NULL,NULL),(2,1,5,1,1,1,'2026-11-04',5,'GTQ','2026-11-05','Prueba');`);
+  await c.query(fs.readFileSync('sql/mil-cxc-devolucion-reserva-lab.sql','utf8'));
   await page.goto('http://127.0.0.1:3159/e/qa/contabilidad/cxc',{waitUntil:'domcontentloaded',timeout:120000});
   await page.getByRole('button',{name:'Estado de cuenta',exact:true}).click();
   await page.getByLabel('Cliente (ID)').fill('1');await page.getByLabel('Desde').fill('2026-11-03');await page.getByLabel('Hasta').fill('2026-11-05');
   await page.getByRole('button',{name:'Consultar',exact:true}).click();
-  await page.getByText('Anticipos provisionales sin devoluciones:',{exact:false}).waitFor({timeout:30000});
+  await page.getByText('Anticipos provisionales con reservas:',{exact:false}).waitFor({timeout:30000});
   check('estado de cuenta identifica saldo provisional',await page.getByText('35.00',{exact:false}).count()>0);
   check('estado de cuenta conserva reversos en periodo',await page.getByText('motivo_reversion: Prueba',{exact:false}).count()>0);
   const [archivo]=await Promise.all([page.waitForEvent('download'),page.getByRole('link',{name:'Exportar Excel',exact:true}).click()]);
