@@ -40,6 +40,8 @@ import type { FormatoNeutro } from "@/lib/contabilidad/migracion/formatos-neutro
 import { cobrarAbiertoLab, reversarCobroAbiertoLab } from "@/lib/contabilidad/cxc/cobros-abiertos-lab";
 import { consultarCxcAbiertosTx } from "@/lib/contabilidad/cxc/abiertos-neutros-lab";
 import { estadoCuentaLab } from "@/lib/contabilidad/cxc/estado-cuenta-lab";
+import { cerrarMes, precierre, revertirCierre } from "@/lib/contabilidad/cierre-contable";
+import { generarEstado, verificarEstado } from "@/lib/contabilidad/estados/estados";
 import * as N from "@/lib/facturacion/notas-fiscales-lab";
 import { aplicarEfectoNotaLab } from "@/lib/contabilidad/cxc/efectos-notas-lab";
 import { ORIGENES_DESEMBOLSO } from "@/lib/tesoreria/desembolsos-origenes";
@@ -295,5 +297,32 @@ describe.skipIf(!habilitado)("MIL-CONSOL-01 E: recorridos de negocio sobre el es
     const rev = (await N.efectosPendientes(1, CA)).find((e: { efecto: string; nota_id?: number; notaId?: number }) => e.efecto === "REVERTIR_NC_CXC" && Number(e.nota_id ?? e.notaId) === nc.id)!;
     expect((await aplicarEfectoNotaLab(1, CA, Number(rev.id))).saldo).toBe("770.00");   // 570 + 200 revertidos
     expect(await cartera()).toBe("770.00");
+  }, 120000);
+
+  it("E6: precierre → cierre mensual → estados financieros con huella verificable → reapertura (reversión) → nuevo cierre", async () => {
+    const rg = { desde: "2026-12-01", hasta: "2026-12-31" };
+    // Clasificación sintética de las cuentas restantes de la entidad (la política definitiva es de Contabilidad)
+    const sin = await q("SELECT c.id, c.tipo FROM cont_cuentas c WHERE c.empresa_id=1 AND c.entidad_id=10 AND NOT EXISTS (SELECT 1 FROM cont_estado_clasificacion k WHERE k.empresa_id=1 AND k.entidad_id=10 AND k.cuenta_id=c.id)");
+    if (sin.length) await guardarClasificacion(1, "t", CA, sin.map(c => ({ cuentaId: Number(c.id), grupo: c.tipo === "Pasivo" ? "PASIVO" : c.tipo === "Ingreso" ? "INGRESO" : c.tipo === "Gasto" ? "GASTO" : "ACTIVO", seccion: "Corriente", ...(c.tipo === "Ingreso" || c.tipo === "Gasto" ? { flujoCategoria: "OPERACION" } : {}) })));
+    const pre = await precierre(1, 10, { tipo: "MENSUAL", ...rg });
+    expect(pre.bloqueantes, JSON.stringify(pre.bloqueantes)).toEqual([]);
+    expect(pre.puedeCerrar).toBe(true);
+    const cierre = await cerrarMes(1, "u91", CA, rg);
+    expect(cierre.estado).toBe("EJECUTADO"); expect(cierre.reutilizado).toBe(false);
+    expect((await cerrarMes(1, "u91", CA, rg)).reutilizado).toBe(true);   // idempotente
+    const er = await generarEstado(1, "u91", CA, { tipo: "ESTADO_RESULTADOS", ...rg });
+    expect(er.huella).toMatch(/^[a-f0-9]{64}$/);
+    const ver = await verificarEstado(1, 10, er.id);
+    expect(ver.estado).toBe("VIGENTE"); expect(ver.huellaGuardada).toBe(ver.huellaActual);
+    const hist = await q("SELECT COUNT(*) n FROM cont_estado_snapshots WHERE empresa_id=1 AND entidad_id=10");
+    expect(Number(hist[0].n)).toBeGreaterThan(0);
+    await expect(revertirCierre(1, "u91", CA, Number(cierre.id), "x")).rejects.toMatchObject({ codigo: "MOTIVO_REQUERIDO" });
+    const rev = await revertirCierre(1, "u91", CA, Number(cierre.id), "Reapertura sintética del mes");
+    expect(rev.estado).toBe("REVERTIDO");
+    await expect(revertirCierre(1, "u91", CA, Number(cierre.id), "Reapertura repetida")).rejects.toMatchObject({ codigo: "CIERRE_YA_REVERTIDO" });
+    const nuevo = await cerrarMes(1, "u91", CA, rg);
+    expect(nuevo.reutilizado).toBe(false); expect(nuevo.id).not.toBe(cierre.id);
+    // sin B1 de aprobación no se cierra ni se reabre
+    await expect(cerrarMes(1, "u93", { entidadId: 10, usuarioId: 93, admin: false }, { desde: "2026-11-01", hasta: "2026-11-30" })).rejects.toBeTruthy();
   }, 120000);
 });
