@@ -40,9 +40,9 @@ emitirDesembolsoOrigenTx(c, a, actor, d: { origenTipo; origenId; version; refere
 anularDesembolsoOrigenTx(c, a, actor, d: { origenTipo; origenId; version; motivo: string; fechaReverso?: string }): Promise<EstadoDesembolsoOrigen> // cancela o revierte
 consultarDesembolsoOrigenTx(c, a, d: { origenTipo; origenId }): Promise<EstadoDesembolsoOrigen | null>                                          // lectura (sin bloqueo de escritura)
 ```
-Errores (`ErrorTes.codigo`): `CAMPO_INVALIDO` 400, `ORIGEN_NO_SOPORTADO` 400, `CUENTA_NO_DISPONIBLE` 404, `CUENTA_INACTIVA` 409, `MONEDA_DISTINTA` 409, `DESEMBOLSO_ORIGEN_DISTINTO` 409, `REFERENCIA_DISTINTA` 409, `SEGREGACION_FUNCIONES` 403, `TRANSICION_INVALIDA` 409, `VERSION` 409, `NO_ENCONTRADO` 404, `CONTAB_*` 409 (motor/período), `POLITICA` (sin prefijo de voucher: falla cerrado).
+Errores (`ErrorTes.codigo`): `CAMPO_INVALIDO` 400, `ORIGEN_NO_SOPORTADO` 400, `CUENTA_NO_DISPONIBLE` 404, `CUENTA_INACTIVA` 409, `MONEDA_DISTINTA` 409, `DESEMBOLSO_ORIGEN_DISTINTO` 409, `REFERENCIA_DISTINTA` 409, `SEGREGACION_FUNCIONES` 403, `TRANSICION_INVALIDA` 409, `VERSION_OBSOLETA` 409, `NO_ENCONTRADO` 404, `CONTAB_*` 409 (motor/período), `POLITICA` (sin prefijo de voucher: falla cerrado).
 
-## 5. Dependencias para incorporar (SHA lo publica 16-00 al cierre)
+## 5. Dependencias para incorporar (implementado; SHA de incorporación al pie)
 `sql/…/tes-t8-desembolsos-origen-laboratorio.sql` (T5→T7 ya instalados), `desembolsos.ts` (variantes `…Tx`), `desembolsos-origenes.ts`, `desembolsos-origen.ts`, `contabilizacion.ts`, `cheques.ts` (reverso sensible al origen), regla sintética `TES_DESEMBOLSO_DEVOLUCION_CLIENTE`: Dr ANTICIPOS / Cr TRANSITO_BANCARIO; liquidación reutiliza `TES_DESEMBOLSO_LIQUIDADO` (Dr TRANSITO_BANCARIO / Cr BANCOS). `ANTICIPOS` es rol contable de cuentas-rol (no de motor), igual que en el ingreso de anticipo.
 
 ## 6. Pendiente de Codex

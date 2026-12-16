@@ -43,7 +43,7 @@ async function usuario(c: PoolConnection, actor: ActorTes): Promise<string> {
 }
 const dosDec = (m: string | number) => Number(m).toFixed(2);
 
-export async function contabilizarDesembolso(c: PoolConnection, a: AmbitoTes, actor: ActorTes, h: { tipo: typeof TIPO_EMITIDO | typeof TIPO_LIQUIDADO; origen: { tipo: "TES_DESEMBOLSO" | "TES_CONCILIACION"; id: number }; fecha: string; moneda: string; monto: string | number }): Promise<ResultadoContTes> {
+export async function contabilizarDesembolso(c: PoolConnection, a: AmbitoTes, actor: ActorTes, h: { tipo: string; origen: { tipo: "TES_DESEMBOLSO" | "TES_CONCILIACION"; id: number }; fecha: string; moneda: string; monto: string | number }): Promise<ResultadoContTes> {
   const politica = await obtenerPoliticaTx(c, a);
   if (!politica.contabilizacion) return null;
   try {
