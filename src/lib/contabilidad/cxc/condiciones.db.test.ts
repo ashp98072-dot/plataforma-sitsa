@@ -4,7 +4,7 @@ import mysql, { type Connection, type Pool, type RowDataPacket } from 'mysql2/pr
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 const s=vi.hoisted(()=>({pool:null as Pool|null}));
 vi.mock('@/lib/db',()=>({getPool:()=>s.pool}));
-import { acreditarVencimiento, acreditarVencimientoEmisionTx, guardarCondicion } from './condiciones';
+import { acreditarVencimiento, acreditarVencimientoEmisionTx, acreditarVencimientoEnEmisionTx, guardarCondicion } from './condiciones';
 import { estadoCuentaLab } from './estado-cuenta-lab';
 const port=Number(process.env.CXC_TEST_DB_PORT||0), db=`cxc_cond_${randomUUID().replaceAll('-','')}`;
 let admin:Connection;
@@ -89,5 +89,24 @@ describe.skipIf(!port)('condiciones CxC en MariaDB desechable',()=>{
    await expect(acreditarVencimientoEmisionTx(c,1,a,{facturaId:15,clienteId:4,fechaEmision:'2026-01-01'})).rejects.toMatchObject({status:403});
    await c.rollback();
   } finally { await s.pool!.query('UPDATE cont_fiscal_asignaciones SET vigente=1 WHERE empresa_id=1 AND entidad_id=5 AND usuario_id=9');c.release(); }
+ });
+ it('la emisión conserva la versión bloqueada frente a un cambio concurrente',async()=>{
+  await s.pool!.query("INSERT INTO fact_facturas VALUES (16,1,5,4,'2026-01-01','Emitida','F6','GTQ',100)");
+  const c=await s.pool!.getConnection();let cambio:Promise<unknown>|undefined;
+  try {
+   await c.beginTransaction();
+   const r=await acreditarVencimientoEnEmisionTx(c,{empresaId:1,entidadId:5,usuarioId:9},{facturaId:16,clienteId:4,fechaEmision:'2026-01-01'});
+   expect(r).toMatchObject({acreditado:true,reutilizado:false});
+   cambio=guardarCondicion(1,a,{clienteId:4,tipo:'CREDITO',dias:90,procedencia:'Cambio concurrente',clave:'condicion-clave-0004'});
+   const temprano=await Promise.race([cambio.then(()=>true),new Promise<false>(resolve=>setTimeout(()=>resolve(false),150))]);
+   expect(temprano).toBe(false);
+   await c.commit();
+   await cambio;
+   const [rows]=await s.pool!.query<RowDataPacket[]>("SELECT condicion_dias,DATE_FORMAT(fecha_vencimiento,'%Y-%m-%d') fecha FROM cxc_emision_vencimiento_lab WHERE factura_id=16");
+   expect(rows[0]).toMatchObject({condicion_dias:60,fecha:'2026-03-02'});
+   await c.beginTransaction();
+   await expect(acreditarVencimientoEnEmisionTx(c,{empresaId:1,entidadId:5,usuarioId:9},{facturaId:16,clienteId:4,fechaEmision:'2026-01-01'})).resolves.toMatchObject({acreditado:true,reutilizado:true});
+   await c.rollback();
+  } finally {await c.rollback();c.release();if(cambio)await cambio.catch(()=>{});}
  });
 });

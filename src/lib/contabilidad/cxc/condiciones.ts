@@ -71,6 +71,8 @@ export async function acreditarVencimientoEmisionTx(
     throw new AccesoContable('Factura emitida no disponible o datos inconsistentes.',409);
   const [clientes]=await c.query<RowDataPacket[]>('SELECT id FROM clientes WHERE empresa_id=? AND id=? FOR UPDATE',[empresaId,clienteId]);
   if (!clientes.length) throw new AccesoContable('Cliente no disponible.',404);
+  const [condiciones]=await c.query<RowDataPacket[]>(`SELECT id,tipo,dias,DATE_FORMAT(DATE_ADD(?,INTERVAL COALESCE(dias,0) DAY),'%Y-%m-%d') vencimiento
+    FROM cxc_condicion_lab WHERE empresa_id=? AND entidad_id=? AND cliente_id=? ORDER BY id DESC LIMIT 1 FOR UPDATE`,[fechaEmision,empresaId,entidadId,clienteId]);
   const [anteriores]=await c.query<RowDataPacket[]>(`SELECT id,cliente_id,DATE_FORMAT(fecha_emision,'%Y-%m-%d') fecha_emision,
     condicion_id,condicion_tipo,condicion_dias,DATE_FORMAT(fecha_vencimiento,'%Y-%m-%d') fecha_vencimiento,procedencia,vencimiento_id
     FROM cxc_emision_vencimiento_lab WHERE empresa_id=? AND entidad_id=? AND factura_id=? FOR UPDATE`,[empresaId,entidadId,facturaId]);
@@ -83,8 +85,6 @@ export async function acreditarVencimientoEmisionTx(
   // No se atribuye una versión inventada a acreditaciones manuales o históricas.
   const [existentes]=await c.query<RowDataPacket[]>('SELECT id FROM cxc_vencimiento_lab WHERE empresa_id=? AND entidad_id=? AND factura_id=? LIMIT 1 FOR UPDATE',[empresaId,entidadId,facturaId]);
   if (existentes.length) throw new AccesoContable('La factura ya tiene un vencimiento acreditado; requiere revisión explícita.',409);
-  const [condiciones]=await c.query<RowDataPacket[]>(`SELECT id,tipo,dias,DATE_FORMAT(DATE_ADD(?,INTERVAL COALESCE(dias,0) DAY),'%Y-%m-%d') vencimiento
-    FROM cxc_condicion_lab WHERE empresa_id=? AND entidad_id=? AND cliente_id=? ORDER BY id DESC LIMIT 1 FOR UPDATE`,[fechaEmision,empresaId,entidadId,clienteId]);
   if (!condiciones.length) {
     await c.execute(`INSERT INTO cxc_emision_vencimiento_lab
       (empresa_id,entidad_id,cliente_id,factura_id,fecha_emision,procedencia,creado_por) VALUES (?,?,?,?,?,?,?)`,
@@ -94,10 +94,32 @@ export async function acreditarVencimientoEmisionTx(
   const condicion=condiciones[0];
   if (!condicion.vencimiento || !((condicion.tipo==='CONTADO' && condicion.dias===null) || (condicion.tipo==='CREDITO' && Number.isInteger(Number(condicion.dias)) && Number(condicion.dias)>=1 && Number(condicion.dias)<=3650)))
     throw new AccesoContable('Condición o vencimiento inválidos.',409);
-  const procedencia=`emisión de factura + condición v${condicion.id}`;
+  const procedencia=`EMISION_FACTURA condición v${condicion.id}`;
   const [v]=await c.execute<ResultSetHeader>('INSERT INTO cxc_vencimiento_lab (empresa_id,entidad_id,factura_id,fecha_vencimiento,procedencia,creado_por) VALUES (?,?,?,?,?,?)',[empresaId,entidadId,facturaId,condicion.vencimiento,procedencia,usuarioId]);
   const [s]=await c.execute<ResultSetHeader>(`INSERT INTO cxc_emision_vencimiento_lab
     (empresa_id,entidad_id,cliente_id,factura_id,fecha_emision,condicion_id,condicion_tipo,condicion_dias,fecha_vencimiento,procedencia,vencimiento_id,creado_por)
     VALUES (?,?,?,?,?,?,?,?,?,?,?,?)`,[empresaId,entidadId,clienteId,facturaId,fechaEmision,condicion.id,condicion.tipo,condicion.dias,condicion.vencimiento,procedencia,v.insertId,usuarioId]);
   return { estado:'ACREDITADO' as const, repetido:false, acreditacion:{id:s.insertId,cliente_id:clienteId,fecha_emision:fechaEmision,condicion_id:condicion.id,condicion_tipo:condicion.tipo,condicion_dias:condicion.dias,fecha_vencimiento:condicion.vencimiento,procedencia,vencimiento_id:v.insertId} };
+}
+
+/** Puerto solicitado por Facturación; conserva el contrato estable sin gestionar la transacción. */
+export async function acreditarVencimientoEnEmisionTx(
+  c: PoolConnection, ambito: {empresaId:number;entidadId:number;usuarioId:number},
+  entrada: {facturaId:number;clienteId:number;fechaEmision:string},
+) {
+  try { fecha(entrada.fechaEmision); }
+  catch { throw new ErrorVencimientoEmision('FECHA_INVALIDA'); }
+  try {
+    const r=await acreditarVencimientoEmisionTx(c,ambito.empresaId,{entidadId:ambito.entidadId,usuarioId:ambito.usuarioId,admin:false},entrada);
+    if (r.estado==='SIN_CONDICION') return {acreditado:false as const,motivo:'SIN_CONDICION' as const};
+    return {acreditado:true as const,reutilizado:r.repetido,vencimientoId:r.acreditacion.vencimiento_id};
+  } catch (e) {
+    if (e instanceof AccesoContable && e.message==='Cliente no disponible.') throw new ErrorVencimientoEmision('CLIENTE_NO_DISPONIBLE');
+    if (e instanceof AccesoContable && (e.message==='La acreditación existente corresponde a otros datos.' || e.message==='La factura ya tiene un vencimiento acreditado; requiere revisión explícita.')) throw new ErrorVencimientoEmision('VENCIMIENTO_YA_ACREDITADO');
+    throw e;
+  }
+}
+
+export class ErrorVencimientoEmision extends Error {
+  constructor(public codigo:'FECHA_INVALIDA'|'CLIENTE_NO_DISPONIBLE'|'VENCIMIENTO_YA_ACREDITADO') { super(codigo); }
 }
