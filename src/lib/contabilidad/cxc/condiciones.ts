@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import type { PoolConnection, RowDataPacket } from 'mysql2/promise';
+import type { PoolConnection, ResultSetHeader, RowDataPacket } from 'mysql2/promise';
 import { getPool } from '@/lib/db';
 import { AccesoContable, bloquearAmbito, type AmbitoContable } from '../ambito';
 import { autorizarFiscalB1Tx } from '../autorizacion-fiscal-b1';
@@ -45,11 +45,59 @@ export async function guardarCondicion(empresa: number, a: AmbitoContable, d: Re
 }
 export async function acreditarVencimiento(empresa: number, a: AmbitoContable, d: Record<string, unknown>) {
   const factura = id(d.facturaId), vencimiento = fecha(d.fechaVencimiento), fuente = origen(d.procedencia), k = clave(d.clave), h = huella([empresa,a.entidadId,a.usuarioId,factura,vencimiento,fuente]);
-  return conTx(async c => { await acceso(c, empresa, a, 'gestion');
+  return conTx(async c => {
     const [r] = await c.query<RowDataPacket[]>("SELECT id,DATE_FORMAT(fecha_emision,'%Y-%m-%d') fecha FROM fact_facturas WHERE empresa_id=? AND entidad_id=? AND id=? AND estado_admin='Emitida' FOR UPDATE", [empresa,a.entidadId,factura]);
+    await acceso(c, empresa, a, 'gestion');
     if (!r.length) throw new AccesoContable('Factura no disponible.',404);
     if (!r[0].fecha || vencimiento < String(r[0].fecha)) throw new AccesoContable('El vencimiento precede a la emisión o no hay fecha acreditada.',400);
     const [previo] = await c.query<RowDataPacket[]>('SELECT huella FROM cxc_vencimiento_lab WHERE empresa_id=? AND entidad_id=? AND clave=? FOR UPDATE',[empresa,a.entidadId,k]);
     if (previo.length) { if (previo[0].huella !== h) throw new AccesoContable('Clave utilizada con otros datos.',409); return { ok: true, repetido: true }; }
     await c.execute('INSERT INTO cxc_vencimiento_lab (empresa_id,entidad_id,factura_id,fecha_vencimiento,procedencia,creado_por,clave,huella) VALUES (?,?,?,?,?,?,?,?)',[empresa,a.entidadId,factura,vencimiento,fuente,a.usuarioId,k,h]); return { ok: true, repetido: false }; });
+}
+
+/** El llamador controla la transacción completa y debe abortarla ante cualquier error. */
+export async function acreditarVencimientoEmisionTx(
+  c: PoolConnection, empresa: number, a: AmbitoContable,
+  entrada: { facturaId: number; clienteId: number; fechaEmision: string },
+) {
+  const empresaId=id(empresa), entidadId=id(a.entidadId), usuarioId=id(a.usuarioId);
+  const facturaId=id(entrada.facturaId), clienteId=id(entrada.clienteId), fechaEmision=fecha(entrada.fechaEmision);
+  // Facturación mantiene este bloqueo desde la emisión. El orden es documento, ámbito, B1, cliente y condición.
+  const [facturas]=await c.query<RowDataPacket[]>(`SELECT cliente_id,DATE_FORMAT(fecha_emision,'%Y-%m-%d') fecha,estado_admin
+    FROM fact_facturas WHERE empresa_id=? AND entidad_id=? AND id=? FOR UPDATE`,[empresaId,entidadId,facturaId]);
+  await acceso(c,empresaId,{...a,entidadId,usuarioId},'gestion');
+  const factura=facturas[0];
+  if (!factura || Number(factura.cliente_id)!==clienteId || factura.fecha!==fechaEmision || factura.estado_admin!=='Emitida')
+    throw new AccesoContable('Factura emitida no disponible o datos inconsistentes.',409);
+  const [clientes]=await c.query<RowDataPacket[]>('SELECT id FROM clientes WHERE empresa_id=? AND id=? FOR UPDATE',[empresaId,clienteId]);
+  if (!clientes.length) throw new AccesoContable('Cliente no disponible.',404);
+  const [anteriores]=await c.query<RowDataPacket[]>(`SELECT id,cliente_id,DATE_FORMAT(fecha_emision,'%Y-%m-%d') fecha_emision,
+    condicion_id,condicion_tipo,condicion_dias,DATE_FORMAT(fecha_vencimiento,'%Y-%m-%d') fecha_vencimiento,procedencia,vencimiento_id
+    FROM cxc_emision_vencimiento_lab WHERE empresa_id=? AND entidad_id=? AND factura_id=? FOR UPDATE`,[empresaId,entidadId,facturaId]);
+  if (anteriores.length) {
+    if (Number(anteriores[0].cliente_id)!==clienteId || anteriores[0].fecha_emision!==fechaEmision)
+      throw new AccesoContable('La acreditación existente corresponde a otros datos.',409);
+    if (anteriores[0].condicion_id===null) return { estado:'SIN_CONDICION' as const, repetido:true, acreditacion:null };
+    return { estado:'ACREDITADO' as const, repetido:true, acreditacion:anteriores[0] };
+  }
+  // No se atribuye una versión inventada a acreditaciones manuales o históricas.
+  const [existentes]=await c.query<RowDataPacket[]>('SELECT id FROM cxc_vencimiento_lab WHERE empresa_id=? AND entidad_id=? AND factura_id=? LIMIT 1 FOR UPDATE',[empresaId,entidadId,facturaId]);
+  if (existentes.length) throw new AccesoContable('La factura ya tiene un vencimiento acreditado; requiere revisión explícita.',409);
+  const [condiciones]=await c.query<RowDataPacket[]>(`SELECT id,tipo,dias,DATE_FORMAT(DATE_ADD(?,INTERVAL COALESCE(dias,0) DAY),'%Y-%m-%d') vencimiento
+    FROM cxc_condicion_lab WHERE empresa_id=? AND entidad_id=? AND cliente_id=? ORDER BY id DESC LIMIT 1 FOR UPDATE`,[fechaEmision,empresaId,entidadId,clienteId]);
+  if (!condiciones.length) {
+    await c.execute(`INSERT INTO cxc_emision_vencimiento_lab
+      (empresa_id,entidad_id,cliente_id,factura_id,fecha_emision,procedencia,creado_por) VALUES (?,?,?,?,?,?,?)`,
+    [empresaId,entidadId,clienteId,facturaId,fechaEmision,'emisión sin condición acreditada',usuarioId]);
+    return { estado:'SIN_CONDICION' as const, repetido:false, acreditacion:null };
+  }
+  const condicion=condiciones[0];
+  if (!condicion.vencimiento || !((condicion.tipo==='CONTADO' && condicion.dias===null) || (condicion.tipo==='CREDITO' && Number.isInteger(Number(condicion.dias)) && Number(condicion.dias)>=1 && Number(condicion.dias)<=3650)))
+    throw new AccesoContable('Condición o vencimiento inválidos.',409);
+  const procedencia=`emisión de factura + condición v${condicion.id}`;
+  const [v]=await c.execute<ResultSetHeader>('INSERT INTO cxc_vencimiento_lab (empresa_id,entidad_id,factura_id,fecha_vencimiento,procedencia,creado_por) VALUES (?,?,?,?,?,?)',[empresaId,entidadId,facturaId,condicion.vencimiento,procedencia,usuarioId]);
+  const [s]=await c.execute<ResultSetHeader>(`INSERT INTO cxc_emision_vencimiento_lab
+    (empresa_id,entidad_id,cliente_id,factura_id,fecha_emision,condicion_id,condicion_tipo,condicion_dias,fecha_vencimiento,procedencia,vencimiento_id,creado_por)
+    VALUES (?,?,?,?,?,?,?,?,?,?,?,?)`,[empresaId,entidadId,clienteId,facturaId,fechaEmision,condicion.id,condicion.tipo,condicion.dias,condicion.vencimiento,procedencia,v.insertId,usuarioId]);
+  return { estado:'ACREDITADO' as const, repetido:false, acreditacion:{id:s.insertId,cliente_id:clienteId,fecha_emision:fechaEmision,condicion_id:condicion.id,condicion_tipo:condicion.tipo,condicion_dias:condicion.dias,fecha_vencimiento:condicion.vencimiento,procedencia,vencimiento_id:v.insertId} };
 }

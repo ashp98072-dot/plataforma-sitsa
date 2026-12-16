@@ -14,7 +14,12 @@ export async function estadoCuentaLab(c:PoolConnection,empresa:number,entidad:nu
  const total=(xs:RowDataPacket[])=>xs.reduce((n,x)=>n.plus(String(x.monto)),new Decimal(0));
  const documentos=facturas.map(f=>{const individual=total(pagos.filter(x=>Number(x.factura_id)===Number(f.id))),multiple=total(aplicaciones.filter(x=>Number(x.factura_id)===Number(f.id)&&x.estado==='VIGENTE')),anticipo=total(aplicacionesAnticipo.filter(x=>Number(x.factura_id)===Number(f.id)&&x.reversado_en==null));return {...f,cobradoIndividual:individual.toFixed(2),cobradoMultiple:multiple.toFixed(2),anticipoAplicado:anticipo.toFixed(2),saldo:f.estado_admin==='Emitida'?new Decimal(String(f.monto)).minus(individual).minus(multiple).minus(anticipo).toFixed(2):null};});
  const saldosAnticipos=anticipos.map(a=>{const aplicado=total(aplicacionesAnticipo.filter(x=>Number(x.anticipo_id)===Number(a.id)&&x.reversado_en==null));return {...a,aplicado:aplicado.toFixed(2),disponible:new Decimal(String(a.monto)).minus(aplicado).toFixed(2)};});
+ const conciliacionCobros=cobros.map(cobro=>{
+  const aplicado=total(aplicaciones.filter(x=>Number(x.cobro_id)===Number(cobro.id)));
+  const diferencia=new Decimal(String(cobro.monto)).minus(aplicado);
+  return {cobroId:cobro.id,estado:cobro.estado,monto:String(cobro.monto),aplicado:aplicado.toFixed(2),diferencia:diferencia.toFixed(2),conciliado:diferencia.isZero()};
+ });
  const pendientes=documentos.filter(f=>f.saldo!==null).reduce((n,f)=>n.plus(f.saldo!),new Decimal(0));
  const disponibles=saldosAnticipos.reduce((n,a)=>n.plus(a.disponible),new Decimal(0));
- return {facturas:documentos,pagos,cobros,aplicaciones,anticipos:saldosAnticipos,aplicacionesAnticipo,totales:{saldoFacturas:pendientes.toFixed(2),anticiposDisponibles:disponibles.toFixed(2)},limitaciones:['Saldos actuales, no históricos.','Devoluciones de anticipos no disponibles en esta fuente.']};
+ return {facturas:documentos,pagos,cobros,aplicaciones,anticipos:saldosAnticipos,aplicacionesAnticipo,conciliacionCobros,totales:{saldoFacturas:pendientes.toFixed(2),anticiposDisponibles:disponibles.toFixed(2)},limitaciones:['Saldos calculados con las fuentes disponibles; no acreditan saldos históricos ni confirmación bancaria.','Devoluciones de anticipos no disponibles en esta fuente; el disponible no incluye devoluciones.']};
 }

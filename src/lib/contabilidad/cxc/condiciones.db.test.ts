@@ -4,7 +4,7 @@ import mysql, { type Connection, type Pool, type RowDataPacket } from 'mysql2/pr
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 const s=vi.hoisted(()=>({pool:null as Pool|null}));
 vi.mock('@/lib/db',()=>({getPool:()=>s.pool}));
-import { acreditarVencimiento, guardarCondicion } from './condiciones';
+import { acreditarVencimiento, acreditarVencimientoEmisionTx, guardarCondicion } from './condiciones';
 import { estadoCuentaLab } from './estado-cuenta-lab';
 const port=Number(process.env.CXC_TEST_DB_PORT||0), db=`cxc_cond_${randomUUID().replaceAll('-','')}`;
 let admin:Connection;
@@ -31,6 +31,7 @@ describe.skipIf(!port)('condiciones CxC en MariaDB desechable',()=>{
    CREATE TABLE fact_anticipo_aplicacion_lab(id INT,empresa_id INT,entidad_id INT,cliente_id INT,anticipo_id INT,factura_id INT,fecha DATE,monto DECIMAL(14,2),moneda CHAR(3),reversado_en DATETIME NULL,motivo_reversion VARCHAR(500)); INSERT INTO fact_anticipo_aplicacion_lab VALUES(1,1,5,4,1,11,'2026-01-05',15,'GTQ',NULL,NULL),(2,1,5,4,1,11,'2026-01-06',5,'GTQ','2026-01-07','Error');`);
   await s.pool.query(readFileSync('sql/mil-cxc-condiciones-lab.sql','utf8'));
   await s.pool.query(readFileSync('sql/mil-cxc-condiciones-idempotencia-lab.sql','utf8'));
+  await s.pool.query(readFileSync('sql/mil-cxc-emision-vencimiento-lab.sql','utf8'));
  },60000);
  afterAll(async()=>{await s.pool?.end();if(admin){if(!/^cxc_cond_[a-f0-9]{32}$/.test(db))throw Error('Nombre no desechable');await admin.query(`DROP DATABASE \`${db}\``);await admin.end();}});
  it('serializa reintentos y rechaza una clave con otro contenido',async()=>{
@@ -55,5 +56,38 @@ describe.skipIf(!port)('condiciones CxC en MariaDB desechable',()=>{
  });
  it('concilia documentos y anticipos sin sumar movimientos anulados ni otra entidad',async()=>{
   const c=await s.pool!.getConnection();try{await c.beginTransaction();const estado=await estadoCuentaLab(c,1,5,4,'GTQ');expect(estado.totales).toEqual({saldoFacturas:'55.00',anticiposDisponibles:'35.00'});expect(estado.facturas).toHaveLength(1);expect(estado.aplicaciones).toHaveLength(2);expect(estado.aplicacionesAnticipo).toHaveLength(2);await c.rollback();}finally{c.release();}
+ });
+ it('congela la condición de emisión en la transacción del llamador y serializa reintentos',async()=>{
+  await s.pool!.query("INSERT INTO fact_facturas VALUES (13,1,5,4,'2026-01-01','Emitida','F3','GTQ',100)");
+  const entrada={facturaId:13,clienteId:4,fechaEmision:'2026-01-01'};
+  const ejecutar=async()=>{const c=await s.pool!.getConnection();try{await c.beginTransaction();const r=await acreditarVencimientoEmisionTx(c,1,a,entrada);await c.commit();return r;}catch(e){await c.rollback();throw e;}finally{c.release();}};
+  const r=await Promise.all(Array.from({length:6},ejecutar));
+  expect(r.filter(x=>!x.repetido)).toHaveLength(1);
+  expect(r[0]).toMatchObject({estado:'ACREDITADO',acreditacion:{condicion_tipo:'CREDITO',fecha_vencimiento:'2026-01-31'}});
+  await guardarCondicion(1,a,{clienteId:4,tipo:'CREDITO',dias:60,procedencia:'Cambio posterior',clave:'condicion-clave-0002'});
+  expect(await ejecutar()).toMatchObject({repetido:true,acreditacion:{fecha_vencimiento:'2026-01-31'}});
+  const [rows]=await s.pool!.query<RowDataPacket[]>('SELECT COUNT(*) n FROM cxc_emision_vencimiento_lab WHERE factura_id=13');expect(Number(rows[0].n)).toBe(1);
+ });
+ it('rollback, ausencia de condición, aislamiento y revocación fiscal',async()=>{
+  await s.pool!.query("INSERT INTO clientes VALUES (8,1); INSERT INTO fact_facturas VALUES (14,1,5,8,'2026-01-01','Emitida','F4','GTQ',100),(15,1,5,4,'2026-01-01','Emitida','F5','GTQ',100)");
+  const c=await s.pool!.getConnection();
+  try {
+   await c.beginTransaction();
+   await expect(acreditarVencimientoEmisionTx(c,1,a,{facturaId:15,clienteId:4,fechaEmision:'2026-01-01'})).resolves.toMatchObject({estado:'ACREDITADO'});
+   await c.rollback();
+   const [rows]=await s.pool!.query<RowDataPacket[]>('SELECT COUNT(*) n FROM cxc_emision_vencimiento_lab WHERE factura_id=15');expect(Number(rows[0].n)).toBe(0);
+   await c.beginTransaction();
+   await expect(acreditarVencimientoEmisionTx(c,1,a,{facturaId:14,clienteId:8,fechaEmision:'2026-01-01'})).resolves.toMatchObject({estado:'SIN_CONDICION'});
+   await c.commit();
+   await guardarCondicion(1,a,{clienteId:8,tipo:'CONTADO',procedencia:'Cambio posterior',clave:'condicion-clave-0003'});
+   await c.beginTransaction();
+   await expect(acreditarVencimientoEmisionTx(c,1,a,{facturaId:14,clienteId:8,fechaEmision:'2026-01-01'})).resolves.toMatchObject({estado:'SIN_CONDICION',repetido:true});
+   await expect(acreditarVencimientoEmisionTx(c,1,a,{facturaId:15,clienteId:8,fechaEmision:'2026-01-01'})).rejects.toMatchObject({status:409});
+   await c.rollback();
+   await s.pool!.query('UPDATE cont_fiscal_asignaciones SET vigente=0 WHERE empresa_id=1 AND entidad_id=5 AND usuario_id=9');
+   await c.beginTransaction();
+   await expect(acreditarVencimientoEmisionTx(c,1,a,{facturaId:15,clienteId:4,fechaEmision:'2026-01-01'})).rejects.toMatchObject({status:403});
+   await c.rollback();
+  } finally { await s.pool!.query('UPDATE cont_fiscal_asignaciones SET vigente=1 WHERE empresa_id=1 AND entidad_id=5 AND usuario_id=9');c.release(); }
  });
 });
