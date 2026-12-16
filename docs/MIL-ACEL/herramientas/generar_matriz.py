@@ -633,6 +633,23 @@ CAMBIOS += [
 ]
 
 
+# ── MIL-ACEL-12 (2026-12-16): anticipos con perfil de CI, programación de pagos y reportes de CxP (laboratorio, sin aprobación de negocio) ──
+_A12 = {
+ "C08": (3, "Anticipo registrado, aplicado parcial/total, devuelto con ingreso de Tesorería y revertido con disponibilidad restaurada, probado con los escritores reales y el perfil de CI desechable de exigirLab (MariaDB 11.8.9). El anticipo y su aplicación NO generan asiento (decisiones #4/#15): el Mayor difiere del auxiliar y la conciliación lo explica", 5,
+         dict(arch="src/lib/contabilidad/cxp/anticipos-lab.ts;src/lib/contabilidad/reportes/estados-lab.ts;src/lib/contabilidad/cxp/reportes-cxp.ts", tablas="cxp_anticipo_lab;cxp_anticipo_aplicacion_lab;cxp_anticipo_devolucion_lab", pruebas="anticipos-recorrido.db.test.ts;estados-lab-ci.test.ts;devolucion-tesoreria.db.test.ts")),
+ "F05": (3, "Programación de pagos a proveedores como PREVISIÓN (borrador→solicitada→autorizada→ejecutada/cancelada) con calendario, agrupación por proveedor, historial y vínculo al pago de Tesorería; no crea movimientos ni asientos; quien programa no autoriza (pregunta #14). Solo laboratorio y solo quetzales", 5,
+         dict(arch="src/lib/contabilidad/cxp/programacion-pagos.ts;src/components/contabilidad/cxp-programacion-panel.tsx;sql/mil-cxp-programacion-pagos-lab.sql", api="contabilidad/operaciones/cxp/programacion", ui="contabilidad/operaciones", tablas="cxp_programacion_lab;cxp_programacion_linea_lab;cxp_programacion_hist_lab", pruebas="programacion-pagos.db.test.ts;contabilidad-laboratorio-navegador.mjs")),
+}
+for _f in FILAS:
+    if _f["id"] in _A12:
+        c, pend, esf, extra = _A12[_f["id"]]
+        _f["clase"], _f["pend"], _f["esf"] = c, pend, esf
+        _f.update(extra)
+CAMBIOS += [
+  ("2026-12-16", "C08,F05", "MIL-ACEL-12: anticipos probados con perfil de CI real y programación de pagos (previsión) en laboratorio; políticas pendientes (#4, #15, #14); reportes y conciliación de CxP añadidos sin crear filas nuevas"),
+]
+
+
 def _verificar_rutas():
     faltan = []
     for f in FILAS:
