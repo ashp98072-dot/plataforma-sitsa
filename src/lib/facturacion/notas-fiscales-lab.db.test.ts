@@ -18,8 +18,6 @@ vi.mock("@/lib/clientes/schema", () => ({ asegurarSchemaClientes: async () => {}
 vi.mock("@/lib/clientes/repository", () => ({ asegurarVinculosTmsClientes: async () => {} }));
 import { crearFactura, emitirFactura } from "./facturas";
 import { instalarDependenciasFiscales } from "./fixture-fiscal-db";
-import { crearServicioFel } from "@/lib/fel/servicio";
-import { MockFelProvider } from "@/lib/fel/providers/mock";
 import { guardarClasificacion } from "@/lib/contabilidad/estados/estados";
 import * as N from "./notas-fiscales-lab";
 
@@ -53,8 +51,7 @@ describe.skipIf(!habilitado)("Notas de crédito y débito neutrales (MIL-ACEL-18
     const c = await pool.getConnection();
     try { await c.beginTransaction(); const r = await fn(c); await c.commit(); return r; } catch (e) { await c.rollback(); throw e; } finally { c.release(); }
   }
-  const mock = new MockFelProvider({ certificar: "CERTIFICA" });
-  const fel = () => crearServicioFel({ proveedores: n => (n === mock.nombre ? mock : null) });
+  let emisorFel = 0, nFel = 0;
   const K = { cxc: 0, ventasSrv: 0, ventasBien: 0, iva: 0 };
   const R = { desde: "2026-12-01", hasta: "2026-12-31" };
   let n = 0;
@@ -76,15 +73,16 @@ describe.skipIf(!habilitado)("Notas de crédito y débito neutrales (MIL-ACEL-18
     const e = await emitirFactura(actor(), facturaId, { numeroFactura: `F-${++n}` });
     expect(e.ok, JSON.stringify(e)).toBe(true);
   };
-  /** El FEL certifica el BORRADOR (proveedor simulado) y después se emite: el hito contable es Emitida + certificada. */
-  const certificar = async (facturaId: number, servicio: ReturnType<typeof fel> = fel()) => {
-    const r = await servicio.solicitarCertificacion({ empresaId: empresa, usuarioId: usuario, usuario: "contador-lab" }, { facturaId, claveSolicitud: `clave-${facturaId}-${Math.random().toString(16).slice(2)}`.padEnd(24, "0") });
-    expect(JSON.stringify(r)).toMatch(/CERTIFICADO/);
+  /** Certificación SINTÉTICA de la factura ORIGINAL: fila CERTIFICADO en fel_documentos (la guarda FEL-2A prohíbe importar el servicio FEL fuera de src/lib/fel; aquí solo se prepara el dato). */
+  const certificar = async (facturaId: number) => {
+    const k = ++nFel, ref = `00000000-0000-4000-8000-${String(k).padStart(12, "0")}`;
+    await pool.query("INSERT INTO fel_documentos (empresa_id, factura_id, emisor_id, entidad_id, ambiente, proveedor, tipo_documento, estado, referencia_emisor, huella_dto, dto_json, autorizacion, serie, numero, fecha_certificacion, creado_por) VALUES (?,?,?,?,'TEST','MOCK','FACTURA','CERTIFICADO',?,?,'{}',?,?,?,NOW(),?)",
+      [empresa, facturaId, emisorFel, entidad, ref, "a".repeat(64), `AUT-ORIG-${k}`, "FAC-LAB", String(k), usuario]);
   };
-  const facturaEmitida = async (fecha = "2026-12-10", certificada = true, servicio: ReturnType<typeof fel> = fel()) => {
+  const facturaEmitida = async (fecha = "2026-12-10", certificada = true) => {
     const f = await facturaBorrador(fecha);
-    if (certificada) await certificar(f.facturaId, servicio);
     await emitir(f.facturaId);
+    if (certificada) await certificar(f.facturaId);
     return f;
   };
 
@@ -132,6 +130,7 @@ describe.skipIf(!habilitado)("Notas de crédito y débito neutrales (MIL-ACEL-18
     // emisor FEL simulado (ambiente TEST, proveedor mock; sin credenciales ni red)
     const [e] = await pool.execute<mysql.ResultSetHeader>("INSERT INTO fel_emisores (empresa_id, entidad_id, modo) VALUES (?, ?, 'TEST')", [empresa, entidad]);
     await pool.execute("INSERT INTO fel_emisor_ambientes (empresa_id, emisor_id, ambiente, proveedor, nit_emisor, nombre_fiscal) VALUES (?, ?, 'TEST', 'MOCK', 'NIT-PRUEBA-EMISOR', 'Emisor de prueba')", [empresa, e.insertId]);
+    emisorFel = Number(e.insertId);
     otraEmpresa = await fx.empresa(); const tmsO = await fx.clienteTms(otraEmpresa); clienteOtra = await fx.clienteComercial(otraEmpresa, tmsO);
   }, 240_000);
   afterAll(async () => { await pool?.end(); if (amb) await ent.eliminarEntorno(amb); }, 120_000);
