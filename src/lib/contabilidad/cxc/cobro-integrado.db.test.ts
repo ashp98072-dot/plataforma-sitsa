@@ -11,6 +11,7 @@ import { listarAnticiposLab, registrarAnticipoLab, reversarAnticipoIntegradoLab 
 import { aplicarAnticipoLab, reversarAplicacionAnticipoLab } from '@/lib/facturacion/aplicaciones-anticipo-lab';
 import { reservarDevolucionLab } from '@/lib/contabilidad/cxc/devolucion-reserva-lab';
 import { aplicarEfectoNotaLab } from '@/lib/contabilidad/cxc/efectos-notas-lab';
+import { promoverCxcAbiertoTx, reversarCxcAbiertoTx } from '@/lib/contabilidad/cxc/abiertos-neutros-lab';
 
 const enabled = process.env.CXC_FINANCIERO_CI === 'si';
 const db = 'mil06_ci_desechable';
@@ -70,6 +71,8 @@ describe.skipIf(!enabled)('cobro integrado con Tesorería en MariaDB real', () =
     await admin.query('ALTER TABLE fact_facturas ADD UNIQUE KEY uq_factura_notas (empresa_id,entidad_id,id)');
     await admin.query(sql('sql/lab-2026-12-notas-fiscales-migrate.sql'));
     await admin.query(sql('sql/mil-cxc-efectos-notas-lab.sql'));
+    await admin.query(sql('sql/mil-cxc-abiertos-neutros-lab.sql'));
+    await admin.query("ALTER TABLE clientes ADD COLUMN codigo VARCHAR(40), ADD COLUMN estado VARCHAR(20) NOT NULL DEFAULT 'Activo'; UPDATE clientes SET codigo='C001' WHERE id=20; CREATE TABLE cont_mig_preparados_lab(id INT AUTO_INCREMENT PRIMARY KEY,empresa_id INT NOT NULL,entidad_id INT NOT NULL,clase VARCHAR(40) NOT NULL,clave VARCHAR(100) NOT NULL,promovido TINYINT NOT NULL DEFAULT 0); INSERT INTO cont_mig_preparados_lab(empresa_id,entidad_id,clase,clave,promovido) VALUES(1,10,'CLIENTE','C001',1)");
     await admin.query(sql('sql/mil-cxc-devolucion-reserva-lab.sql'));
     await admin.beginTransaction();
     const rule = ORIGENES_INGRESO.CXC_COBRO;
@@ -80,7 +83,7 @@ describe.skipIf(!enabled)('cobro integrado con Tesorería en MariaDB real', () =
     await admin.commit();
     await admin.query("CREATE USER 'mil06_ci'@'%' IDENTIFIED BY 'ci-local-desechable'");
     await admin.query(`GRANT SELECT ON ${db}.* TO 'mil06_ci'@'%'`);
-    for (const t of ['fact_cobros','fact_cobro_aplicaciones','fact_anticipo_lab','fact_anticipo_aplicacion_lab','fact_anticipo_devolucion_lab','fact_anticipo_devolucion_historial_lab','fact_notas_efectos_lab','fact_notas_historial_lab','cxc_efectos_nota_lab','auditoria','tes_ingresos_lab','tes_eventos','cont_asientos','cont_asiento_detalle','cont_eventos','cont_control_libro','tes_extractos','tes_extracto_lineas','tes_conciliaciones_ingreso_lab']) await admin.query(`GRANT INSERT,UPDATE ON ${db}.${t} TO 'mil06_ci'@'%'`);
+    for (const t of ['fact_cobros','fact_cobro_aplicaciones','fact_anticipo_lab','fact_anticipo_aplicacion_lab','fact_anticipo_devolucion_lab','fact_anticipo_devolucion_historial_lab','fact_notas_efectos_lab','fact_notas_historial_lab','cxc_efectos_nota_lab','cxc_abiertos_neutros_lab','auditoria','tes_ingresos_lab','tes_eventos','cont_asientos','cont_asiento_detalle','cont_eventos','cont_control_libro','tes_extractos','tes_extracto_lineas','tes_conciliaciones_ingreso_lab']) await admin.query(`GRANT INSERT,UPDATE ON ${db}.${t} TO 'mil06_ci'@'%'`);
   }, 120000);
   afterAll(async () => { await getPool().end(); await admin?.end(); });
   it('instala las claves y restricciones oficiales de cobros y aplicaciones',async()=>{
@@ -245,5 +248,18 @@ describe.skipIf(!enabled)('cobro integrado con Tesorería en MariaDB real', () =
     try {await expect(aplicarEfectoNotaLab(1,ambito,305)).rejects.toMatchObject({codigo:'SIN_AUTORIZACION_FISCAL'});}
     finally {await admin.query('UPDATE cont_fiscal_asignaciones SET puede_aprobar=1 WHERE empresa_id=1 AND entidad_id=10 AND usuario_id=91');}
     const [r]=await rows('SELECT COUNT(*) n FROM cxc_efectos_nota_lab WHERE efecto_id=305');expect(Number(r.n)).toBe(0);
+  });
+  it('promueve cartera abierta sin asiento, rechaza duplicados incompatibles y conserva reversión',async()=>{
+    const a={entidadId:10,usuarioId:91,admin:false},e={clienteCodigo:'C001',documento:'DOC-NEUTRO-1',fecha:'2026-12-01',vencimiento:'2026-12-31',saldo:'123.45',moneda:'GTQ' as const,identidadMigracion:'lote-neutro-1/fila-1'};
+    const [previo]=await rows('SELECT COUNT(*) n FROM cont_asientos');
+    const c=await getPool().getConnection();
+    try{
+      await c.beginTransaction();const creado=await promoverCxcAbiertoTx(c,1,a,'u91',e);await c.commit();
+      await c.beginTransaction();expect((await promoverCxcAbiertoTx(c,1,a,'u91',e)).repetido).toBe(true);await c.commit();
+      await c.beginTransaction();await expect(promoverCxcAbiertoTx(c,1,a,'u91',{...e,saldo:'125.00'})).rejects.toMatchObject({codigo:'DUPLICADO_INCOMPATIBLE'});await c.rollback();
+      await c.beginTransaction();await reversarCxcAbiertoTx(c,1,a,'u91',creado.id,'Reversión sintética');await c.commit();
+      const [r]=await rows('SELECT saldo,estado FROM cxc_abiertos_neutros_lab WHERE id=?',[creado.id]);expect([String(r.saldo),r.estado]).toEqual(['123.45','REVERTIDO']);
+    }finally{c.release();}
+    expect(Number((await rows('SELECT COUNT(*) n FROM cont_asientos'))[0].n)).toBe(Number(previo.n));
   });
 });
