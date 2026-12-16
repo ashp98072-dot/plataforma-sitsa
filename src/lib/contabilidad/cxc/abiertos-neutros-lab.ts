@@ -42,3 +42,14 @@ export async function reversarCxcAbiertoTx(c:PoolConnection,empresa:number,a:Amb
  await c.execute("UPDATE cxc_abiertos_neutros_lab SET estado='REVERTIDO',reversado_por=?,reversado_en=NOW(),motivo_reversion=? WHERE empresa_id=? AND entidad_id=? AND id=?",[a.usuarioId,razon,empresa,a.entidadId,id]);
  await registrarAuditoriaTx(c,{empresaId:empresa,usuario,modulo:'contabilidad',accion:'cxc_reversar_abierto_lab',detalle:JSON.stringify({entidadId:a.entidadId,id,motivo:razon})});return {id,repetido:false};
 }
+
+/** Consulta de apertura, no acredita cobros posteriores ni crea documentos fiscales. */
+export async function consultarCxcAbiertosTx(c:PoolConnection,empresa:number,a:AmbitoContable,corte:string,clienteId?:number){
+ if(typeof corte!=='string'||!fechaValida(corte)||(clienteId!==undefined&&(!Number.isSafeInteger(clienteId)||clienteId<1)))throw new ErrorCobro('Filtro invalido.',400,'DATOS_INVALIDOS');
+ await exigirLab(c);await bloquearAmbito(c,empresa,a,false);
+ const permiso=await autorizarFiscalB1Tx(c,{empresaId:empresa,entidadId:a.entidadId,usuarioId:a.usuarioId,accion:'consulta'});
+ if(!permiso.permitido)throw new ErrorCobro('Sin autorizacion fiscal de consulta.',403,'SIN_AUTORIZACION_FISCAL');
+ const [filas]=await c.query<RowDataPacket[]>(`SELECT id,cliente_id,cliente_codigo,documento,DATE_FORMAT(fecha,'%Y-%m-%d') fecha,DATE_FORMAT(vencimiento,'%Y-%m-%d') vencimiento,CAST(saldo AS CHAR) saldo,moneda,identidad_migracion,DATEDIFF(?,vencimiento) dias_vencidos FROM cxc_abiertos_neutros_lab WHERE empresa_id=? AND entidad_id=? AND estado='VIGENTE' AND (? IS NULL OR cliente_id=?) ORDER BY vencimiento,id`,[corte,empresa,a.entidadId,clienteId??null,clienteId??null]);
+ const documentos=filas.map(f=>({id:Number(f.id),clienteId:Number(f.cliente_id),clienteCodigo:String(f.cliente_codigo),documento:String(f.documento),fecha:String(f.fecha),vencimiento:String(f.vencimiento),saldo:String(f.saldo),moneda:String(f.moneda),identidadMigracion:String(f.identidad_migracion),diasVencidos:Math.max(0,Number(f.dias_vencidos)),procedencia:'MIGRACION_NEUTRAL' as const}));
+ return {corte,documentos,totalApertura:documentos.reduce((total,f)=>total.plus(f.saldo),new Decimal(0)).toFixed(2),limitacion:'Saldo inicial migrado; las operaciones posteriores aun no estan conectadas.'};
+}

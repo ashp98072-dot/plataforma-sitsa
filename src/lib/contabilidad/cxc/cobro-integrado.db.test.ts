@@ -16,7 +16,7 @@ import { listarAnticiposLab, registrarAnticipoLab, reversarAnticipoIntegradoLab 
 import { aplicarAnticipoLab, reversarAplicacionAnticipoLab } from '@/lib/facturacion/aplicaciones-anticipo-lab';
 import { reservarDevolucionLab } from '@/lib/contabilidad/cxc/devolucion-reserva-lab';
 import { aplicarEfectoNotaLab } from '@/lib/contabilidad/cxc/efectos-notas-lab';
-import { promoverCxcAbiertoTx, reversarCxcAbiertoTx } from '@/lib/contabilidad/cxc/abiertos-neutros-lab';
+import { promoverCxcAbiertoTx, reversarCxcAbiertoTx, consultarCxcAbiertosTx } from '@/lib/contabilidad/cxc/abiertos-neutros-lab';
 
 const enabled = process.env.CXC_FINANCIERO_CI === 'si';
 const db = 'mil06_ci_desechable';
@@ -328,6 +328,7 @@ describe.skipIf(!enabled)('cobro integrado con Tesorería en MariaDB real', () =
     const c=await getPool().getConnection();
     try{
       await c.beginTransaction();await promoverCxcAbiertoTx(c,1,a,'u91',entrada);await promoverCxcAbiertoTx(c,1,a,'u91',{...entrada,documento:'DOC-B-2',identidadMigracion:'lote-entidad-b-2',saldo:'75.00'});await c.commit();
+      await c.beginTransaction();const consulta=await consultarCxcAbiertosTx(c,1,a,'2027-01-10',20);expect(consulta.totalApertura).toBe('275.00');expect(consulta.documentos.map(x=>[x.procedencia,x.diasVencidos])).toEqual([['MIGRACION_NEUTRAL',10],['MIGRACION_NEUTRAL',10]]);expect((await consultarCxcAbiertosTx(c,1,{...a,entidadId:10},'2027-01-10',20)).documentos).toHaveLength(0);await c.commit();
       await c.beginTransaction();await promoverCxcAbiertoTx(c,1,a,'u91',{...entrada,documento:'DOC-ROLLBACK',identidadMigracion:'lote-entidad-b-3'});await expect(promoverCxcAbiertoTx(c,1,a,'u91',{...entrada,documento:'INVALIDO',identidadMigracion:'lote-entidad-b-4',saldo:'-1'})).rejects.toMatchObject({codigo:'DATOS_INVALIDOS'});await c.rollback();
       const [r]=await rows("SELECT COUNT(*) n,COALESCE(SUM(saldo),0) total FROM cxc_abiertos_neutros_lab WHERE entidad_id=11 AND estado='VIGENTE'");expect([Number(r.n),String(r.total)]).toEqual([2,'275.00']);
       await c.beginTransaction();await expect(reversarCxcAbiertoTx(c,1,{...a,entidadId:10},'u91',Number((await rows("SELECT id FROM cxc_abiertos_neutros_lab WHERE entidad_id=11 LIMIT 1"))[0].id),'Reversión sintética')).rejects.toMatchObject({codigo:'NO_ENCONTRADO'});await c.rollback();
