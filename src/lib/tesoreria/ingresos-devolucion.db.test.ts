@@ -10,6 +10,8 @@ import { bloquearAmbito } from "@/lib/contabilidad/ambito";
 import { guardarPolitica } from "./politica";
 import { TIPO_INGRESO_DEVOLUCION, REGLA_INGRESO_SINTETICA } from "./contabilizacion";
 import { registrarIngresoDevolucionTx, reversarIngresoDevolucionTx, ORIGEN_DEVOLUCION_CXP } from "./ingresos-devolucion";
+import { importarExtracto } from "./conciliacion";
+import { conciliarIngresosAutomatico, deshacerConciliacionIngreso, historialConciliacionesIngreso } from "./conciliacion-ingresos";
 import { definirReglaTx, asignarRolMotorTx } from "@/lib/contabilidad/motor";
 
 /**
@@ -66,6 +68,7 @@ describe.skipIf(!habilitado)("Tesorería: ingreso por devolución de anticipo Cx
     await state.pool.query(readFileSync("src/lib/tesoreria/sql/tes-t2t3-laboratorio.sql", "utf8"));
     await state.pool.query(readFileSync("src/lib/tesoreria/sql/tes-t4-laboratorio.sql", "utf8"));
     await state.pool.query(readFileSync("src/lib/tesoreria/sql/tes-t5-ingresos-laboratorio.sql", "utf8"));
+    await state.pool.query(readFileSync("src/lib/tesoreria/sql/tes-t6-conciliacion-ingresos-laboratorio.sql", "utf8"));
     await state.pool.query(readFileSync("sql/lab-2026-12-motor-contable-migrate.sql", "utf8"));
     for (const f of ["lab-2026-12-roles-unificados-migrate.sql", "lab-2026-12-motor-marca-laboratorio.sql", "migrate-2026-12-fiscal-fuente-preparada.sql", "migrate-2026-12-fiscal-version-asignacion.sql", "migrate-2026-12-fiscal-permisos-b1.sql"]) await state.pool.query(readFileSync(`sql/${f}`, "utf8"));
     await state.pool.query("INSERT INTO cont_fiscal_asignaciones (empresa_id,entidad_id,usuario_id,vigente,actualizado_por,puede_consultar,puede_gestionar,puede_aprobar) VALUES (1,10,91,1,92,1,1,1),(1,11,91,1,92,1,1,1),(2,20,91,1,92,1,1,1)");
@@ -77,6 +80,13 @@ describe.skipIf(!habilitado)("Tesorería: ingreso por devolución de anticipo Cx
   const E = (o: number, extra: Record<string, unknown> = {}) => ({ origenTipo: ORIGEN_DEVOLUCION_CXP, origenId: o, cuentaBancariaId: banco, fecha: "2026-12-10", moneda: "GTQ", monto: "250.00", referencia: "DEV-" + o, ...extra });
   const estado = async () => ({ ing: await conteo("tes_ingresos_lab"), ev: await conteo("cont_eventos"), as: await conteo("cont_asientos"), te: await conteo("tes_eventos") });
 
+  /** Conciliación REAL (MIL-ACEL-13): extracto sintético con un crédito que coincide en monto y referencia, y conciliación automática de Tesorería. Devuelve el id de la conciliación vigente. */
+  const conciliarReal = async (origen: number, monto = "250.00", fecha = "2026-12-10") => {
+    const e = await importarExtracto(A, U, { cuentaBancariaId: banco, saldoInicial: "0.00", saldoFinal: monto, csv: `fecha,descripcion,referencia,monto\n${fecha},Deposito devolucion,DEV-${origen},${monto}` });
+    expect((await conciliarIngresosAutomatico(A, U, e.id)).conciliadas).toBe(1);
+    const ingresoId = Number((await q("SELECT id FROM tes_ingresos_lab WHERE origen_id=?", [origen]))[0].id);
+    return (await historialConciliacionesIngreso(A, { ingresoId })).find(k => k.activa)!.id;
+  };
   it("preparación", async () => {
     await state.pool!.query("INSERT INTO cont_cuentas_rol (empresa_id,entidad_id,cuenta_id,rol) VALUES (1,10,?,'TRANSITO_BANCARIO')", [await cc(A, "1105")]);
     await tx(async c => { await asignarRolMotorTx(c, 1, CA, "PROVEEDORES", await cc(A, "2101")); await asignarRolMotorTx(c, 1, CA, "BANCOS", await cc(A, "1101")); });
@@ -147,9 +157,9 @@ describe.skipIf(!habilitado)("Tesorería: ingreso por devolución de anticipo Cx
   });
 
   it("conciliado no se revierte; revertido: un solo contra-asiento, reintento idempotente, no se puede volver a registrar", async () => {
-    await state.pool!.query("UPDATE tes_ingresos_lab SET conciliacion='CONCILIADO' WHERE origen_id=2");
+    const k2 = await conciliarReal(2);
     await rechaza(tx(c => reversarIngresoDevolucionTx(c, A, U, { origenTipo: ORIGEN_DEVOLUCION_CXP, origenId: 2, motivo: "Devolución anulada" })), /INGRESO_CONCILIADO/);
-    await state.pool!.query("UPDATE tes_ingresos_lab SET conciliacion='PENDIENTE' WHERE origen_id=2");
+    await deshacerConciliacionIngreso(A, U, k2, { motivo: "Desconciliación de prueba" });
     const r = await tx(c => reversarIngresoDevolucionTx(c, A, U, { origenTipo: ORIGEN_DEVOLUCION_CXP, origenId: 1, motivo: "Devolución anulada", fecha: "2026-12-12" }));
     expect(r).toMatchObject({ reutilizado: false, reverso: { reutilizado: false } });
     const antes = await estado();
@@ -208,10 +218,10 @@ describe.skipIf(!habilitado)("Tesorería: ingreso por devolución de anticipo Cx
     it("revertir: la disponibilidad se restaura SOLO si el contra-asiento se registra; si el reverso falla (ingreso conciliado) todo se deshace", async () => {
       await devolver(3, 301);
       const d0 = await disp(3), ev0 = await conteo("cont_eventos");
-      await state.pool!.query("UPDATE tes_ingresos_lab SET conciliacion='CONCILIADO' WHERE origen_id=301");
+      const k301 = await conciliarReal(301, "100.00");
       await rechaza(revertir(3, 301), /INGRESO_CONCILIADO/);
       expect(await disp(3)).toBe(d0); expect((await q("SELECT estado FROM sint_devolucion WHERE id=301"))[0].estado).toBe("ACTIVA"); expect(await conteo("cont_eventos")).toBe(ev0);
-      await state.pool!.query("UPDATE tes_ingresos_lab SET conciliacion='PENDIENTE' WHERE origen_id=301");
+      await deshacerConciliacionIngreso(A, U, k301, { motivo: "Desconciliación de prueba" });
       await revertir(3, 301);
       expect(await disp(3)).toBe(d0 + 100); expect(await conteo("cont_eventos")).toBe(ev0 + 1);          // un solo contra-asiento
       await revertir(3, 301);                                                                              // reintento: nada cambia

@@ -13,6 +13,7 @@ import { crearCuentaBancaria } from "@/lib/tesoreria/cuentas";
 import { crearChequera } from "@/lib/tesoreria/chequeras";
 import { type Desembolso, anularDesembolso, autorizarDesembolso, crearDesembolso, emitirTransferencia, solicitarDesembolso } from "@/lib/tesoreria/desembolsos";
 import { importarExtracto, listarLineas, conciliarManual } from "@/lib/tesoreria/conciliacion";
+import { conciliarIngresosAutomatico, deshacerConciliacionIngreso, historialConciliacionesIngreso } from "@/lib/tesoreria/conciliacion-ingresos";
 import { guardarPolitica } from "@/lib/tesoreria/politica";
 import { TIPO_EMITIDO, TIPO_LIQUIDADO } from "@/lib/tesoreria/contabilizacion";
 import { definirReglaTx } from "@/lib/contabilidad/motor";
@@ -142,6 +143,7 @@ describe.skipIf(!habilitado)("Anticipos de proveedores: recorrido único con esc
       CREATE TABLE usuario_modulo(usuario_id INT,empresa_id INT NULL,modulo VARCHAR(80),puede_ver TINYINT,puede_editar TINYINT) ENGINE=InnoDB;
       INSERT INTO usuario_modulo VALUES(91,NULL,'cxp_pagos',1,1),(91,NULL,'cxp_reversar_pago',1,1),(92,NULL,'cxp_pagos',1,1);`);
     await state.pool!.query(readFileSync("src/lib/tesoreria/sql/tes-t5-ingresos-laboratorio.sql", "utf8"));
+    await state.pool!.query(readFileSync("src/lib/tesoreria/sql/tes-t6-conciliacion-ingresos-laboratorio.sql", "utf8"));
     await state.pool!.query(readFileSync("sql/mil-cxp-devolucion-tesoreria-lab.sql", "utf8"));
     const c = await state.pool!.getConnection();
     try { await c.beginTransaction(); await definirReglaTx(c, 1, CA, { tipo: TIPO_INGRESO_DEVOLUCION, moneda: "GTQ", estado: "SINTETICA", lineas: REGLA_INGRESO_SINTETICA }); await c.commit(); } finally { c.release(); }
@@ -192,18 +194,25 @@ describe.skipIf(!habilitado)("Anticipos de proveedores: recorrido único con esc
     const b = await q("SELECT COALESCE(SUM(debe),0) d, COALESCE(SUM(haber),0) h FROM cont_asiento_detalle"); expect(Number(b[0].d)).toBe(Number(b[0].h));
   });
 
-  it("conciliación del pago por Tesorería; un ingreso conciliado impide revertir la devolución", async () => {
+  it("conciliación del pago y conciliación REAL del ingreso por Tesorería; un ingreso conciliado impide revertir la devolución", async () => {
     const ex = await importarExtracto(A, U, { cuentaBancariaId: banco, saldoInicial: "1000.00", saldoFinal: "600.00", csv: `fecha,descripcion,referencia,monto\n2026-12-12,Transferencia,TRF-${kn},-400.00` });
     const [l] = await listarLineas(A, ex.id);
     await conciliarManual(A, U, { lineaId: l.id, desembolsoId: DES });
     expect((await q("SELECT estado FROM tes_desembolsos WHERE id=?", [DES]))[0].estado).toBe("LIQUIDADO");
     expect(await saldoMayor("2101")).toBe(1000);   // 600+300 obligaciones − 400 pagados (la conciliación no toca Proveedores) + 500 devolución vigente
-    // Tesorería aún no concilia créditos (ingresos): se marca el estado como lo hace su propio arnés para comprobar la guarda.
-    await state.pool!.query("UPDATE tes_ingresos_lab SET conciliacion='CONCILIADO' WHERE origen_tipo='CXP_DEVOLUCION_ANTICIPO' AND origen_id=?", [DEV]);
+    // Conciliación REAL del ingreso de la devolución (MIL-ACEL-13): extracto sintético con el crédito y conciliación automática por referencia + importe + moneda. No crea eventos ni asientos.
+    const exIng = await importarExtracto(A, U, { cuentaBancariaId: banco, saldoInicial: "600.00", saldoFinal: "1100.00", csv: `fecha,descripcion,referencia,monto\n2026-12-10,Deposito devolucion anticipo,DEV-QA-1,500.00` });
+    const evAntes = await conteo("cont_eventos"), asAntes = await conteo("cont_asientos");
+    expect((await conciliarIngresosAutomatico(A, U, exIng.id)).conciliadas).toBe(1);
+    expect(await conteo("cont_eventos")).toBe(evAntes); expect(await conteo("cont_asientos")).toBe(asAntes);
+    const ingId = Number((await q("SELECT id FROM tes_ingresos_lab WHERE origen_tipo='CXP_DEVOLUCION_ANTICIPO' AND origen_id=?", [DEV]))[0].id);
+    expect((await q("SELECT conciliacion FROM tes_ingresos_lab WHERE id=?", [ingId]))[0].conciliacion).toBe("CONCILIADO");
     const antes = await conteo("cont_eventos");
     await rechaza(reversarDevolucionCxpLab(1, 10, actor, DEV, "Prueba de guarda"), /INGRESO_CONCILIADO/);
     expect(await conteo("cont_eventos")).toBe(antes); expect(await disp(ANT)).toBe(0);
-    await state.pool!.query("UPDATE tes_ingresos_lab SET conciliacion='PENDIENTE' WHERE origen_tipo='CXP_DEVOLUCION_ANTICIPO' AND origen_id=?", [DEV]);
+    const [k] = await historialConciliacionesIngreso(A, { ingresoId: ingId });
+    await deshacerConciliacionIngreso(A, U, k.id, { motivo: "Desconciliación para revertir la devolución" });
+    expect((await q("SELECT conciliacion FROM tes_ingresos_lab WHERE id=?", [ingId]))[0].conciliacion).toBe("PENDIENTE");
   });
 
   it("reversión en orden: devolución → disponibilidad restaurada; aplicación → saldo de factura restaurado; no se reversa la obligación mientras haya aplicaciones", async () => {

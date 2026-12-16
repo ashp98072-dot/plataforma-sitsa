@@ -35,6 +35,8 @@ export async function registrarIngresoDevolucionTx(c: PoolConnection, a: AmbitoT
   await bloquearAmbito(c, a.empresaId, { entidadId: a.entidadId, usuarioId: actor.id, admin: false }, true);
   const huella = hash([a.empresaId, a.entidadId, e.origenTipo, origenId, cuentaId, e.fecha, e.monto, e.moneda]);
 
+  // Orden global (ver cabecera): la cuenta bancaria se bloquea ANTES que el ingreso, igual que la conciliación (cuenta → línea → ingreso); evita un deadlock con conciliarIngresosAutomatico.
+  await c.query("SELECT id FROM cont_cuentas_bancarias WHERE empresa_id=? AND entidad_id=? AND id=? FOR UPDATE", [a.empresaId, a.entidadId, cuentaId]);
   const [previo] = await c.query<RowDataPacket[]>("SELECT id, huella, estado, evento_id FROM tes_ingresos_lab WHERE empresa_id=? AND entidad_id=? AND origen_tipo=? AND origen_id=? FOR UPDATE", [a.empresaId, a.entidadId, e.origenTipo, origenId]);
   if (previo.length) {
     if (previo[0].huella !== huella) throw new ErrorTes("Este origen ya tiene un ingreso con contenido distinto.", 409, "INGRESO_DISTINTO");

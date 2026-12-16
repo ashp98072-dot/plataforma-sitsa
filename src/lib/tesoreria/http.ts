@@ -8,6 +8,7 @@ import { guardarPolitica, obtenerPolitica } from "./politica";
 import { anularDesembolso, autorizarDesembolso, crearDesembolso, devolverDesembolso, emitirTransferencia, listarDesembolsos, obtenerDesembolso, solicitarDesembolso } from "./desembolsos";
 import { anularCheque, emitirCheque, entregarCheque, imprimirCheque, listarCheques } from "./cheques";
 import { conciliarAutomatico, conciliarManual, deshacerConciliacion, importarExtracto, listarExtractos, listarLineas, obtenerExtracto, resumenConciliacion } from "./conciliacion";
+import { conciliacionesIngresoDeExtracto, conciliarIngresoManual, conciliarIngresosAutomatico, deshacerConciliacionIngreso, historialConciliacionesIngreso, listarIngresos } from "./conciliacion-ingresos";
 import { entero } from "./nucleo";
 
 const NO_STORE = { "Cache-Control": "private, no-store" };
@@ -110,8 +111,23 @@ export const importarExtractoHttp = (req: Request, slug: string) => proteger(req
 });
 export const obtenerExtractoHttp = (req: Request, slug: string, id: string) => proteger(req, slug, "tes_conciliacion", "ver", async c => {
   const eid = entero(id, "Extracto");
-  return json({ extracto: await obtenerExtracto(amb(c), eid), lineas: await listarLineas(amb(c), eid, { estado: c.sp.get("estado") ?? undefined }), resumen: await resumenConciliacion(amb(c), eid) });
+  // Conciliaciones de ingresos (esquema T6 de laboratorio): si la tabla no existe, la pantalla sigue funcionando solo con débitos.
+  const ingresos = await conciliacionesIngresoDeExtracto(amb(c), eid).catch((e: { code?: string }) => { if (e?.code === "ER_NO_SUCH_TABLE") return {}; throw e; });
+  return json({ extracto: await obtenerExtracto(amb(c), eid), lineas: await listarLineas(amb(c), eid, { estado: c.sp.get("estado") ?? undefined }), resumen: await resumenConciliacion(amb(c), eid), conciliacionesIngreso: ingresos });
 });
 export const conciliarAutomaticoHttp = (req: Request, slug: string, id: string) => proteger(req, slug, "tes_conciliacion", "editar", async c => json({ resultado: await conciliarAutomatico(amb(c), c.actor, entero(id, "Extracto")) }));
 export const conciliarManualHttp = (req: Request, slug: string) => proteger(req, slug, "tes_conciliacion", "editar", async c => json(await conciliarManual(amb(c), c.actor, await cuerpo(req)), 201));
 export const deshacerConciliacionHttp = (req: Request, slug: string, id: string) => proteger(req, slug, "tes_conciliacion", "editar", async c => { await deshacerConciliacion(amb(c), c.actor, entero(id, "Conciliación"), await cuerpo(req)); return json({ ok: true }); });
+
+// ── MIL-ACEL-13: conciliación de INGRESOS (créditos del extracto; laboratorio) ──
+export const listarIngresosHttp = (req: Request, slug: string) => proteger(req, slug, "tes_conciliacion", "ver", async c => {
+  const cuenta = c.sp.get("cuenta");
+  return json({ ingresos: await listarIngresos(amb(c), { cuentaBancariaId: cuenta ? entero(cuenta, "Cuenta bancaria") : undefined, conciliacion: c.sp.get("conciliacion") ?? undefined, estado: c.sp.get("estado") ?? undefined }) });
+});
+export const historialConciliacionesIngresoHttp = (req: Request, slug: string) => proteger(req, slug, "tes_conciliacion", "ver", async c => {
+  const ingreso = c.sp.get("ingreso");
+  return json({ conciliaciones: await historialConciliacionesIngreso(amb(c), { ingresoId: ingreso ? entero(ingreso, "Ingreso") : undefined }) });
+});
+export const conciliarIngresosAutomaticoHttp = (req: Request, slug: string, id: string) => proteger(req, slug, "tes_conciliacion", "editar", async c => json({ resultado: await conciliarIngresosAutomatico(amb(c), c.actor, entero(id, "Extracto")) }));
+export const conciliarIngresoManualHttp = (req: Request, slug: string) => proteger(req, slug, "tes_conciliacion", "editar", async c => json(await conciliarIngresoManual(amb(c), c.actor, await cuerpo(req)), 201));
+export const deshacerConciliacionIngresoHttp = (req: Request, slug: string, id: string) => proteger(req, slug, "tes_conciliacion", "editar", async c => { await deshacerConciliacionIngreso(amb(c), c.actor, entero(id, "Conciliación"), await cuerpo(req)); return json({ ok: true }); });

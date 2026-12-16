@@ -60,6 +60,8 @@ try {
   await c.query(fs.readFileSync('src/lib/tesoreria/sql/tes-t1-laboratorio.sql', 'utf8'));
   await c.query(fs.readFileSync('src/lib/tesoreria/sql/tes-t2t3-laboratorio.sql', 'utf8'));
   await c.query(fs.readFileSync('src/lib/tesoreria/sql/tes-t4-laboratorio.sql', 'utf8'));
+  await c.query(fs.readFileSync('src/lib/tesoreria/sql/tes-t5-ingresos-laboratorio.sql', 'utf8'));
+  await c.query(fs.readFileSync('src/lib/tesoreria/sql/tes-t6-conciliacion-ingresos-laboratorio.sql', 'utf8'));
 
   const env = { ...process.env, DB_HOST: '127.0.0.1', DB_PORT: String(conf.port), DB_USER: 'root', DB_PASSWORD: '', DB_NAME: db, AUTH_SECRET: secret, NEXT_TELEMETRY_DISABLED: '1' };
   next = spawn(process.execPath, ['node_modules/next/dist/bin/next', 'dev', '--hostname', '127.0.0.1', '--port', PORT, ...(process.env.TES_E2E_WEBPACK === 'SI' ? ['--webpack'] : [])], { env, stdio: ['ignore', 'pipe', 'pipe'] });
@@ -333,6 +335,30 @@ try {
   const [[d1e]] = await c.query('SELECT estado FROM tes_desembolsos WHERE id=1');
   check('la conciliación manual vuelve a liquidar el desembolso', d1e.estado === 'LIQUIDADO');
   await foto('19-conciliacion-manual');
+  // 8c) MIL-ACEL-13 — conciliación de INGRESOS (crédito DEP-1 por 500.00). El ingreso se siembra en la tabla de laboratorio (el escritor real de devoluciones se prueba en MariaDB: conciliacion-ingresos.db.test.ts).
+  const [[cbIng]] = await c.query('SELECT id FROM cont_cuentas_bancarias ORDER BY id LIMIT 1');
+  await c.query("INSERT INTO tes_ingresos_lab (empresa_id, entidad_id, origen_tipo, origen_id, cuenta_bancaria_id, fecha, monto, moneda, referencia, huella, creado_por) VALUES (1,5,'CXP_DEVOLUCION_ANTICIPO',9001,?,'2026-12-12',500.00,'GTQ','DEP-1',REPEAT('a',64),93)", [cbIng.id]);
+  await page.getByRole('button', { name: 'Conciliar ingresos automáticamente' }).click();
+  await page.getByRole('status').filter({ hasText: '1 conciliados' }).waitFor({ timeout: 30000 });
+  const [[ing1]] = await c.query("SELECT conciliacion FROM tes_ingresos_lab WHERE origen_id=9001");
+  const [[lin3]] = await c.query('SELECT estado FROM tes_extracto_lineas WHERE linea_no=3');
+  check('la conciliación automática de ingresos concilia el crédito y el ingreso (monto + referencia + moneda)', ing1.conciliacion === 'CONCILIADO' && lin3.estado === 'CONCILIADA');
+  await foto('19b-conciliacion-ingreso');
+  await page.getByLabel('Motivo para deshacer').fill('Desconciliación de ingreso de laboratorio');
+  await page.getByRole('button', { name: 'Deshacer ingreso línea 3' }).click();
+  await page.getByRole('status').filter({ hasText: 'Conciliación del ingreso de la línea 3 deshecha.' }).waitFor({ timeout: 30000 });
+  const [[ing2]] = await c.query("SELECT conciliacion FROM tes_ingresos_lab WHERE origen_id=9001");
+  const [[hi]] = await c.query('SELECT COUNT(*) n, SUM(activa IS NULL) deshechas FROM tes_conciliaciones_ingreso_lab');
+  check('desconciliar un ingreso lo libera y conserva el historial', ing2.conciliacion === 'PENDIENTE' && hi.n === 1 && Number(hi.deshechas) === 1);
+  await page.getByLabel('Ingreso para la línea 3').selectOption({ index: 1 });
+  await page.getByRole('button', { name: 'Conciliar ingreso línea 3' }).click();
+  await page.getByRole('status').filter({ hasText: 'Línea 3 conciliada con un ingreso.' }).waitFor({ timeout: 30000 });
+  const [[ing3]] = await c.query("SELECT conciliacion FROM tes_ingresos_lab WHERE origen_id=9001");
+  check('la conciliación manual de ingresos vuelve a conciliar', ing3.conciliacion === 'CONCILIADO');
+  const [[eInd]] = await c.query("SELECT COUNT(*) n FROM tes_eventos WHERE objeto='INGRESO' AND objeto_id=(SELECT id FROM tes_ingresos_lab WHERE origen_id=9001)");
+  check('cada conciliación y desconciliación del ingreso deja un evento de auditoría', eInd.n === 3);
+  const ingAjeno = await context.request.get(`${API}/ingresos?entidad=7`);
+  check('ingresos: una entidad de otra empresa no los expone', ingAjeno.status() !== 200 || (await ingAjeno.json()).ingresos.length === 0);
   const limC = await browser.newContext(); await limC.addCookies([{ name: 'sitsa_session', value: await token(94, 'limitado_qa'), url: BASE }]);
   check('conciliación sin permiso: lectura y escritura denegadas (403)', (await limC.request.get(`${API}/extractos?entidad=5`)).status() === 403 && (await limC.request.post(`${API}/extractos/1/conciliar-auto?entidad=5`, { data: {} })).status() === 403);
   const exAjeno = await context.request.get(`${API}/extractos?entidad=7`);

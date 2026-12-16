@@ -9,6 +9,7 @@ vi.mock("./politica", () => ({}));
 vi.mock("./desembolsos", () => ({}));
 vi.mock("./cheques", () => ({}));
 vi.mock("./conciliacion", () => ({ importarExtracto: m.con, listarExtractos: m.con, obtenerExtracto: m.con, listarLineas: m.con, resumenConciliacion: m.con, conciliarAutomatico: m.con, conciliarManual: m.con, deshacerConciliacion: m.con }));
+vi.mock("./conciliacion-ingresos", () => ({ listarIngresos: m.con, historialConciliacionesIngreso: m.con, conciliarIngresosAutomatico: m.con, conciliarIngresoManual: m.con, deshacerConciliacionIngreso: m.con, conciliacionesIngresoDeExtracto: m.con }));
 import * as h from "./http";
 
 const sesion = { session: { id: 7, username: "u", rol: "Contabilidad" }, empresa: { id: 3 } };
@@ -23,6 +24,11 @@ describe("HTTP Tesorería T4: fila propia y confianza en el cliente", () => {
     ["conciliar auto", () => h.conciliarAutomaticoHttp(req("a?entidad=5", {}), "s", "9"), "editar"],
     ["conciliar manual", () => h.conciliarManualHttp(req("a?entidad=5", {}), "s"), "editar"],
     ["deshacer", () => h.deshacerConciliacionHttp(req("a?entidad=5", {}), "s", "9"), "editar"],
+    ["listar ingresos", () => h.listarIngresosHttp(req("a?entidad=5"), "s"), "ver"],
+    ["historial de conciliaciones de ingresos", () => h.historialConciliacionesIngresoHttp(req("a?entidad=5"), "s"), "ver"],
+    ["conciliar ingresos auto", () => h.conciliarIngresosAutomaticoHttp(req("a?entidad=5", {}), "s", "9"), "editar"],
+    ["conciliar ingreso manual", () => h.conciliarIngresoManualHttp(req("a?entidad=5", {}), "s"), "editar"],
+    ["deshacer conciliación de ingreso", () => h.deshacerConciliacionIngresoHttp(req("a?entidad=5", {}), "s", "9"), "editar"],
   ];
   it.each(casos)("%s exige tes_conciliacion/%s y, sin permiso, no toca servicios", async (_n, llamar, accion) => {
     m.guard.mockResolvedValue({ error: NextResponse.json({ error: "no" }, { status: 403 }) });
