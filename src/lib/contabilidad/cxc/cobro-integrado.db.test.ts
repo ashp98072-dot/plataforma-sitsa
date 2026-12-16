@@ -7,7 +7,7 @@ import { importarExtracto } from '@/lib/tesoreria/conciliacion';
 import { conciliarIngresosAutomatico, deshacerConciliacionIngreso, historialConciliacionesIngreso } from '@/lib/tesoreria/conciliacion-ingresos';
 import { definirReglaTx } from '@/lib/contabilidad/motor';
 import { ORIGENES_INGRESO } from '@/lib/tesoreria/ingresos-origenes';
-import { registrarAnticipoLab } from '@/lib/facturacion/anticipos-lab';
+import { listarAnticiposLab, registrarAnticipoLab } from '@/lib/facturacion/anticipos-lab';
 import { aplicarAnticipoLab, reversarAplicacionAnticipoLab } from '@/lib/facturacion/aplicaciones-anticipo-lab';
 import { reservarDevolucionLab } from '@/lib/contabilidad/cxc/devolucion-reserva-lab';
 
@@ -55,6 +55,7 @@ describe.skipIf(!enabled)('cobro integrado con Tesorería en MariaDB real', () =
       CREATE TABLE fact_cobro_aplicaciones(id INT AUTO_INCREMENT PRIMARY KEY,empresa_id INT,entidad_id INT,cobro_id INT,factura_id INT,monto DECIMAL(14,2)) ENGINE=InnoDB;
       CREATE TABLE fact_pago_confirmaciones(id INT AUTO_INCREMENT PRIMARY KEY,empresa_id INT,cobro_id INT,estado VARCHAR(20)) ENGINE=InnoDB;`);
     await admin.query(`ALTER TABLE fact_facturas ADD COLUMN fecha_emision DATE NOT NULL DEFAULT '2026-12-01';
+      ALTER TABLE usuarios ADD COLUMN nombre VARCHAR(100) NULL;
       CREATE TABLE usuario_modulo(usuario_id INT,empresa_id INT NULL,modulo VARCHAR(80),puede_ver INT,puede_editar INT); INSERT INTO usuario_modulo VALUES(91,NULL,'cxc_cobros',1,1),(91,NULL,'cxc_anular_cobro',1,1);
       CREATE TABLE fact_anticipo_lab(id INT AUTO_INCREMENT PRIMARY KEY,empresa_id INT,entidad_id INT,cliente_id INT,fecha DATE,monto DECIMAL(14,2),referencia VARCHAR(120),clave VARCHAR(80),huella CHAR(64),creado_por INT,moneda CHAR(3),UNIQUE KEY(empresa_id,entidad_id,clave));
       DROP TABLE fact_anticipo_aplicacion_lab;
@@ -152,6 +153,7 @@ describe.skipIf(!enabled)('cobro integrado con Tesorería en MariaDB real', () =
     await reservarDevolucionLab(actor,10,{anticipoId:ant.id,fecha:'2026-12-10',monto:'200.00',referencia:'DEV-105',cuentaBancariaId:1,clave:'reserva-integrada-105'});
     const [disponible]=await rows("SELECT a.monto-(SELECT COALESCE(SUM(monto),0) FROM fact_anticipo_aplicacion_lab WHERE anticipo_id=a.id AND reversado_en IS NULL)-(SELECT COALESCE(SUM(monto),0) FROM fact_anticipo_devolucion_lab WHERE anticipo_id=a.id AND estado IN ('RESERVADA','EMITIDA','LIQUIDADA')) disponible FROM fact_anticipo_lab a WHERE a.id=?",[ant.id]);
     expect(String(disponible.disponible)).toBe('400.00');
+    expect((await listarAnticiposLab(actor,10)).find(x=>x.id===ant.id)?.disponible).toBe('400.00');
     await reversarAplicacionAnticipoLab(actor,10,aplicacion.id,'Reversión sintética');
     const [ingreso]=await rows("SELECT estado FROM tes_ingresos_lab WHERE origen_tipo='CXC_ANTICIPO_CLIENTE' AND origen_id=?",[ant.id]);
     expect(ingreso.estado).toBe('REGISTRADO');
