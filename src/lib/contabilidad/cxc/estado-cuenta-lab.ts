@@ -1,6 +1,7 @@
 import Decimal from 'decimal.js';
 import type { PoolConnection, RowDataPacket } from 'mysql2/promise';
 import {ajustesNotasLab} from './ajustes-notas-lab';
+import {exigirLab} from '@/lib/contabilidad/reportes/estados-lab';
 
 /** Solo lectura con la conexión de B1 y la misma instantánea. Las fechas filtran movimientos, no reconstruyen saldos históricos. */
 export async function estadoCuentaLab(c:PoolConnection,empresa:number,entidad:number,cliente:number,moneda:string,periodo:{desde?:string;hasta?:string}={}) {
@@ -19,8 +20,17 @@ export async function estadoCuentaLab(c:PoolConnection,empresa:number,entidad:nu
  const idsIntegrados=anticipos.filter(a=>String(a.huella).startsWith('G')).map(a=>Number(a.id));
  const [ingresos]=idsIntegrados.length?await c.query<RowDataPacket[]>(`SELECT origen_id,estado FROM tes_ingresos_lab WHERE empresa_id=? AND entidad_id=? AND origen_tipo='CXC_ANTICIPO_CLIENTE' AND origen_id IN (${idsIntegrados.map(()=>'?').join(',')})`,[empresa,entidad,...idsIntegrados]):[[]];
  const saldosAnticipos=anticipos.map(a=>{const aplicado=total(aplicacionesAnticipo.filter(x=>Number(x.anticipo_id)===Number(a.id)&&x.reversado_en==null)),reservado=total(reservas.filter(x=>Number(x.anticipo_id)===Number(a.id)&&['RESERVADA','EMITIDA','LIQUIDADA'].includes(x.estado))),integrado=String(a.huella).startsWith('G'),ingreso=ingresos.find(i=>Number(i.origen_id)===Number(a.id));if(integrado&&!ingreso)throw Error('Falta la evidencia del ingreso integrado.');const {huella: _huella,...datos}=a;void _huella;return {...datos,id:Number(a.id),estadoIngreso:integrado?String(ingreso!.estado):'NO_ACREDITADO',aplicado:aplicado.toFixed(2),reservado:reservado.toFixed(2),disponible:ingreso?.estado==='REVERTIDO'?'0.00':new Decimal(String(a.monto)).minus(aplicado).minus(reservado).toFixed(2)};});
+ const [tablasMigradas]=await c.query<RowDataPacket[]>("SELECT TABLE_NAME nombre FROM information_schema.tables WHERE table_schema=DATABASE() AND table_name IN ('cxc_abiertos_neutros_lab','cxc_abierto_cobro_lab')");
+ if(tablasMigradas.length===1)throw Error('Esquema de cartera migrada incompleto.');
+ let migrados:RowDataPacket[]=[],aplicacionesMigradas:RowDataPacket[]=[];
+ if(tablasMigradas.length===2){
+  await exigirLab(c);
+  [migrados]=await c.query<RowDataPacket[]>("SELECT id,documento,identidad_migracion,DATE_FORMAT(fecha,'%Y-%m-%d') fecha,DATE_FORMAT(vencimiento,'%Y-%m-%d') vencimiento,CAST(saldo AS CHAR) saldo_inicial FROM cxc_abiertos_neutros_lab WHERE empresa_id=? AND entidad_id=? AND cliente_id=? AND moneda=? AND estado='VIGENTE' ORDER BY id",p);
+  [aplicacionesMigradas]=await c.query<RowDataPacket[]>("SELECT a.id,a.abierto_id,a.cobro_id,CAST(a.monto AS CHAR) monto,b.estado,DATE_FORMAT(b.fecha_cobro,'%Y-%m-%d') fecha FROM cxc_abierto_cobro_lab a JOIN fact_cobros b ON b.empresa_id=a.empresa_id AND b.entidad_id=a.entidad_id AND b.id=a.cobro_id WHERE b.empresa_id=? AND b.entidad_id=? AND b.cliente_id=? AND b.moneda=?",p);
+ }
+ const documentosMigrados=migrados.map(d=>({...d,id:Number(d.id),procedencia:'MIGRACION_NEUTRAL',saldo:new Decimal(String(d.saldo_inicial)).minus(total(aplicacionesMigradas.filter(a=>Number(a.abierto_id)===Number(d.id)&&a.estado==='VIGENTE'))).toFixed(2)}));
  const conciliacionCobros=cobros.map(cobro=>{
-  const aplicado=total(aplicaciones.filter(x=>Number(x.cobro_id)===Number(cobro.id)));
+  const aplicado=total(aplicaciones.filter(x=>Number(x.cobro_id)===Number(cobro.id))).plus(total(aplicacionesMigradas.filter(x=>Number(x.cobro_id)===Number(cobro.id))));
   const diferencia=new Decimal(String(cobro.monto)).minus(aplicado);
   return {cobroId:cobro.id,estado:cobro.estado,monto:String(cobro.monto),aplicado:aplicado.toFixed(2),diferencia:diferencia.toFixed(2),conciliado:diferencia.isZero()};
  });
@@ -29,5 +39,5 @@ export async function estadoCuentaLab(c:PoolConnection,empresa:number,entidad:nu
  const dentro=(x:unknown)=>typeof x==='string' && (!periodo.desde||x>=periodo.desde) && (!periodo.hasta||x<=periodo.hasta);
  const visible=(x:RowDataPacket)=>dentro(x.fecha)||dentro(x.fecha_anulacion)||dentro(x.reversado_en);
  const cobrosVisibles=cobros.filter(visible), idsCobros=new Set(cobrosVisibles.map(x=>Number(x.id)));
- return {periodo,facturas:documentos.filter(visible),pagos:pagos.filter(visible),cobros:cobrosVisibles,aplicaciones:aplicaciones.filter(x=>idsCobros.has(Number(x.cobro_id))),anticipos:saldosAnticipos.filter(visible),aplicacionesAnticipo:aplicacionesAnticipo.filter(visible),reservas:reservas.filter(visible),conciliacionCobros:conciliacionCobros.filter(x=>idsCobros.has(Number(x.cobroId))),totales:{saldoFacturas:pendientes.toFixed(2),anticiposDisponibles:disponibles.toFixed(2)},limitaciones:['El período filtra movimientos por fecha de origen o reversión; los saldos son actuales para toda la cartera, no históricos.','Los importes no acreditan confirmación bancaria.','El disponible es provisional: descuenta reservas registradas, pero la sincronización de desembolsos y devoluciones aún no está integrada.']};
+ return {periodo,documentosMigrados:documentosMigrados.filter(visible),aplicacionesMigradas:aplicacionesMigradas.filter(x=>idsCobros.has(Number(x.cobro_id))),saldoMigradoActual:documentosMigrados.reduce((n,d)=>n.plus(d.saldo),new Decimal(0)).toFixed(2),facturas:documentos.filter(visible),pagos:pagos.filter(visible),cobros:cobrosVisibles,aplicaciones:aplicaciones.filter(x=>idsCobros.has(Number(x.cobro_id))),anticipos:saldosAnticipos.filter(visible),aplicacionesAnticipo:aplicacionesAnticipo.filter(visible),reservas:reservas.filter(visible),conciliacionCobros:conciliacionCobros.filter(x=>idsCobros.has(Number(x.cobroId))),totales:{saldoFacturas:pendientes.toFixed(2),anticiposDisponibles:disponibles.toFixed(2)},limitaciones:['El período filtra movimientos por fecha de origen o reversión; los saldos son actuales para toda la cartera, no históricos.','Los importes no acreditan confirmación bancaria.','El disponible es provisional: descuenta reservas registradas, pero la sincronización de desembolsos y devoluciones aún no está integrada.']};
 }
