@@ -21,6 +21,16 @@ const CLAVE = "clave-de-prueba-0123456789";
 const valida = (over: Record<string, unknown> = {}) => ({ clienteId: 20, fechaCobro: "2026-10-10", medioPago: "Transferencia", referencia: "BOL-1", observaciones: null, claveIdempotencia: CLAVE, aplicaciones: [{ facturaId: 5, monto: "100.00" }], ...over });
 
 describe("validación del cobro (pura)", () => {
+  it("distingue la identidad persistente del cobro integrado y vincula la cuenta y referencia", () => {
+    const anterior = validarCobro(valida(), 1, 2).huella;
+    const integrado = validarCobro(valida({ cuentaBancariaId: 12 }), 1, 2).huella;
+    expect(anterior).toMatch(/^[a-f0-9]{64}$/);
+    expect(integrado).toMatch(/^G[a-f0-9]{63}$/);
+    expect(validarCobro(valida({ cuentaBancariaId: 12 }), 1, 2).huella).toBe(integrado);
+    expect(validarCobro(valida({ cuentaBancariaId: 13 }), 1, 2).huella).not.toBe(integrado);
+    expect(validarCobro(valida({ cuentaBancariaId: 12, referencia: 'OTRA' }), 1, 2).huella).not.toBe(integrado);
+    expect(() => validarCobro(valida({ cuentaBancariaId: 0 }), 1, 2)).toThrowError(ErrorCobro);
+  });
   it("normaliza, suma en centavos exactos y ordena las aplicaciones", () => {
     const v = validarCobro(valida({ aplicaciones: [{ facturaId: 9, monto: "0.10" }, { facturaId: 3, monto: "0.20" }, { facturaId: 7, monto: "1234567.89" }] }), 1, 2);
     expect(v.total).toBe("1234568.19"); // con flotante 0.1 + 0.2 + … acumularía error
@@ -79,6 +89,13 @@ describe("HTTP del cobro multi-factura: permisos propios, ámbito y cuerpo estri
     expect((await registrarCobroAplicadoHttp(post(valida({ aplicaciones: [{ facturaId: 5, monto: 100 }] })), "e")).status).toBe(400); // el monto viaja como texto
     expect((await registrarCobroAplicadoHttp(post(valida(), ""), "e")).status).toBeGreaterThanOrEqual(400); // sin entidad
     expect((await registrarCobroAplicadoHttp(post(valida(), "entidad=5&entidad=6"), "e")).status).toBeGreaterThanOrEqual(400);
+  });
+  it('transmite una cuenta bancaria válida al escritor y rechaza una cuenta inválida', async () => {
+    expect((await registrarCobroAplicadoHttp(post(valida({ cuentaBancariaId: 9 })), 'e')).status).toBe(201);
+    expect(m.registrar).toHaveBeenCalledWith(expect.objectContaining({ empresaId: 7 }), 5, expect.objectContaining({ cuentaBancariaId: 9 }));
+    m.registrar.mockClear();
+    expect((await registrarCobroAplicadoHttp(post(valida({ cuentaBancariaId: 0 })), 'e')).status).toBe(400);
+    expect(m.registrar).not.toHaveBeenCalled();
   });
   it("un envío repetido responde 200 (no 201) y el error de negocio conserva su estado y código", async () => {
     m.registrar.mockResolvedValueOnce({ cobro: { id: 1 }, repetido: true });

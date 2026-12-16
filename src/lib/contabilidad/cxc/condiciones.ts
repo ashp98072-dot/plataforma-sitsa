@@ -126,11 +126,14 @@ export async function acreditarVencimientoEnEmisionTx(
     return {acreditado:true as const,reutilizado:r.repetido,vencimientoId:r.acreditacion.vencimiento_id};
   } catch (e) {
     if (e instanceof AccesoContable && e.message==='Cliente no disponible.') throw new ErrorVencimientoEmision('CLIENTE_NO_DISPONIBLE');
+    if (e instanceof AccesoContable && e.message==='Factura emitida no disponible o datos inconsistentes.') throw new ErrorVencimientoEmision('FACTURA_DATOS_INCONSISTENTES');
     if (e instanceof AccesoContable && (e.message==='La acreditación existente corresponde a otros datos.' || e.message==='La factura ya tiene un vencimiento acreditado; requiere revisión explícita.')) throw new ErrorVencimientoEmision('VENCIMIENTO_YA_ACREDITADO');
     throw e;
   }
 }
 
-export class ErrorVencimientoEmision extends Error {
-  constructor(public codigo:'FECHA_INVALIDA'|'CLIENTE_NO_DISPONIBLE'|'VENCIMIENTO_YA_ACREDITADO') { super(codigo); }
+export class ErrorVencimientoEmision extends AccesoContable {
+  constructor(public codigo:'FECHA_INVALIDA'|'CLIENTE_NO_DISPONIBLE'|'VENCIMIENTO_YA_ACREDITADO'|'FACTURA_DATOS_INCONSISTENTES') {
+    super(codigo,codigo==='FECHA_INVALIDA'?400:codigo==='CLIENTE_NO_DISPONIBLE'?404:409);
+  }
 }

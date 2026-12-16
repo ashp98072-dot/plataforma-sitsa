@@ -40,10 +40,11 @@ try{
  await c.query(fs.readFileSync('sql/migrate-2026-10-cxc-cobros-multifactura.sql','utf8'));
  for(const file of ['migrate-2026-11-cxp-m3a-base.sql','migrate-2026-11-cxp-m3b1-pagos.sql'])for(const sql of statements(fs.readFileSync(`sql/${file}`,'utf8')))await c.query(sql);
  await c.query("INSERT INTO cxp_proveedor_fiscal(empresa_id,entidad_id,proveedor_id,regimen_fiscal,sujeto_isr,creado_por,actualizado_por) VALUES(1,5,3,'GENERAL',0,93,93)");
- const env={...process.env,DB_HOST:'127.0.0.1',DB_PORT:'3407',DB_USER:'root',DB_PASSWORD:'',DB_NAME:db,AUTH_SECRET:secret,NEXT_TELEMETRY_DISABLED:'1'};next=spawn(process.execPath,['node_modules/next/dist/bin/next','dev','--hostname','127.0.0.1','--port','3159'],{env,stdio:['ignore','pipe','pipe']});const log=fs.createWriteStream(`${out}/next.log`);next.stdout.pipe(log);next.stderr.pipe(log);
+ const env={...process.env,DB_HOST:'127.0.0.1',DB_PORT:'3407',DB_USER:'root',DB_PASSWORD:'',DB_NAME:db,AUTH_SECRET:secret,NEXT_TELEMETRY_DISABLED:'1',...(process.env.MIL_ACEL_ESTADO==='si'?{MIL06_ESTADOS_LAB:'si'}:{})};next=spawn(process.execPath,['node_modules/next/dist/bin/next','dev','--hostname','127.0.0.1','--port','3159'],{env,stdio:['ignore','pipe','pipe']});const log=fs.createWriteStream(`${out}/next.log`);next.stdout.pipe(log);next.stderr.pipe(log);
  let ready=false;for(let i=0;i<120;i++){if(next.exitCode!==null)throw Error('Next finalizo');try{await fetch('http://127.0.0.1:3159/login');ready=true;break;}catch{await new Promise(r=>setTimeout(r,1000));}}assert(ready);
  const now=Math.floor(Date.now()/1000);async function token(id,username){return new SignJWT({id,username,rol:'Contabilidad',accesoTodas:false,empresaId:1,empresaSlug:'qa',empresaNombre:'Empresa sintetica',authAt:now,lastActivityAt:now}).setProtectedHeader({alg:'HS256'}).setIssuedAt(now).setExpirationTime(now+3600).sign(new TextEncoder().encode(secret));}
  browser=await chromium.launch({headless:true,executablePath:'/usr/bin/google-chrome',args:['--no-sandbox']});const context=await browser.newContext({viewport:{width:1440,height:1000}});await context.addCookies([{name:'sitsa_session',value:await token(93,'conta_qa'),url:'http://127.0.0.1:3159',httpOnly:true,sameSite:'Lax'}]);page=await context.newPage();
+ if(process.env.MIL_ACEL_ESTADO!=='si'){
  await page.goto('http://127.0.0.1:3159/e/qa/contabilidad/cxc',{waitUntil:'domcontentloaded',timeout:120000});await page.getByRole('heading',{name:'Cuentas por cobrar'}).waitFor({timeout:60000});await page.getByText('SINT-01',{exact:true}).waitFor({timeout:30000});
  check('factura visible con permiso',true);await page.screenshot({path:`${out}/documentos.png`,fullPage:true});result.screenshots.push('documentos.png');
  const [asientosAntes]=await c.query('SELECT * FROM cont_asientos ORDER BY id');const [detallesAntes]=await c.query('SELECT * FROM cont_asiento_detalle ORDER BY id');
@@ -79,6 +80,28 @@ try{
  const diario=await (await context.request.get('http://127.0.0.1:3159/api/empresas/qa/contabilidad/reportes/diario?entidad=5')).json();const balance=await (await context.request.get('http://127.0.0.1:3159/api/empresas/qa/contabilidad/reportes/balance?entidad=5')).json();check('diario y balance mismo esquema tras cobros',diario.totalesRango.debe==='100.10'&&diario.totalesRango.haber==='100.10'&&balance.totales.totalDebe==='100.10'&&balance.totales.totalHaber==='100.10');
  const bancos=await (await context.request.get('http://127.0.0.1:3159/api/empresas/qa/contabilidad/bancos?entidad=5')).json();const mayorBanco=await (await context.request.get('http://127.0.0.1:3159/api/empresas/qa/contabilidad/bancos/1/mayor?entidad=5')).json();check('catalogo bancario y mayor misma partida',bancos.bancos.some(x=>x.id===1&&x.cuenta.codigo==='1101')&&mayorBanco.procedencia==='LIBRO_MAYOR'&&mayorBanco.movimientos.length===1&&mayorBanco.movimientos[0].debe==='100.10');
  await page.screenshot({path:`${out}/diario-tras-cobros.png`,fullPage:true});result.screenshots.push('diario-tras-cobros.png');
+ }
+ if(process.env.MIL_ACEL_ESTADO==='si'){
+  await c.query(`CREATE TABLE cont_motor_laboratorio(id INT PRIMARY KEY); INSERT INTO cont_motor_laboratorio VALUES(1);
+   CREATE TABLE fact_anticipo_lab(id INT PRIMARY KEY,empresa_id INT,entidad_id INT,cliente_id INT,fecha DATE,monto DECIMAL(14,2),referencia VARCHAR(120),moneda CHAR(3),huella CHAR(64));
+   INSERT INTO fact_anticipo_lab VALUES(1,1,5,1,'2026-11-01',50,'ANT-QA','GTQ',NULL);
+   CREATE TABLE fact_anticipo_aplicacion_lab(id INT PRIMARY KEY,empresa_id INT,entidad_id INT,cliente_id INT,anticipo_id INT,factura_id INT,fecha DATE,monto DECIMAL(14,2),moneda CHAR(3),reversado_en DATETIME NULL,motivo_reversion VARCHAR(500));
+   INSERT INTO fact_anticipo_aplicacion_lab VALUES(1,1,5,1,1,1,'2026-11-03',15,'GTQ',NULL,NULL),(2,1,5,1,1,1,'2026-11-04',5,'GTQ','2026-11-05','Prueba');`);
+  await c.query(fs.readFileSync('sql/mil-cxc-devolucion-reserva-lab.sql','utf8'));
+  await page.goto('http://127.0.0.1:3159/e/qa/contabilidad/cxc',{waitUntil:'domcontentloaded',timeout:120000});
+  await page.getByRole('button',{name:'Estado de cuenta',exact:true}).click();
+  await page.getByLabel('Cliente (ID)').fill('1');await page.getByLabel('Desde').fill('2026-11-03');await page.getByLabel('Hasta').fill('2026-11-05');
+  await page.getByRole('button',{name:'Consultar',exact:true}).click();
+  await page.getByText('Anticipos provisionales con reservas:',{exact:false}).waitFor({timeout:30000});
+  check('estado de cuenta identifica saldo provisional',await page.getByText('35.00',{exact:false}).count()>0);
+  check('estado de cuenta conserva reversos en periodo',await page.getByText('motivo_reversion: Prueba',{exact:false}).count()>0);
+  const [archivo]=await Promise.all([page.waitForEvent('download'),page.getByRole('link',{name:'Exportar Excel',exact:true}).click()]);
+  const ExcelJS=(await import('exceljs')).default, libro=new ExcelJS.Workbook();await libro.xlsx.readFile(await archivo.path());
+  check('estado de cuenta exporta filtros y saldos actuales',libro.getWorksheet('Resumen').getCell('A5').text.includes('provisional')&&libro.getWorksheet('Aplicaciones anticipo').rowCount===3);
+  await page.evaluate(()=>{window.print=()=>{window.__cxcImprimio=true;};});await page.getByRole('button',{name:'Imprimir',exact:true}).click();
+  check('estado de cuenta solicita impresion',await page.evaluate(()=>window.__cxcImprimio===true));
+  await page.screenshot({path:`${out}/estado-cuenta.png`,fullPage:true});result.screenshots.push('estado-cuenta.png');
+ }
  result.ok=true;
 }catch(e){result.error=String(e?.stack||e);if(page)await page.screenshot({path:`${out}/error.png`,fullPage:true}).catch(()=>{});process.exitCode=1;}
 finally{if(browser)await browser.close();if(next)next.kill('SIGTERM');if(/^mil05d_[a-f0-9]{24}$/.test(db))await c.query(`DROP DATABASE IF EXISTS \`${db}\``);await c.end();fs.writeFileSync(`${out}/resultado.json`,JSON.stringify(result,null,2));}

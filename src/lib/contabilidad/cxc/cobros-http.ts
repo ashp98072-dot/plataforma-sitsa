@@ -5,6 +5,7 @@ import { ambitoDesdeRequest, errorAmbito } from "@/lib/contabilidad/ambito";
 import { ErrorCobro, anularCobro, clientesConSaldo, facturasPendientesCliente, listarCobros, registrarCobro } from "@/lib/facturacion/cobros";
 import { exigirEntidadActiva } from "./cxc";
 import { AccesoFiscalB1, conConsultaFiscalB1 } from "@/lib/contabilidad/autorizacion-fiscal-b1";
+import { ErrorTes } from "@/lib/tesoreria/errores";
 
 /**
  * CxC-1 — HTTP del cobro multi-factura. Empresa y usuario salen de la sesión; la entidad, de `?entidad=` (obligatoria y única, validada activa y de la empresa).
@@ -18,6 +19,7 @@ const json = (data: unknown, status = 200) => NextResponse.json(data, { status, 
 function responderError(e: unknown) {
   if (e instanceof AccesoFiscalB1) return json({ error: e.message, codigo: "SIN_AUTORIZACION_FISCAL" }, 403);
   if (e instanceof ErrorCobro) return json({ error: e.message, codigo: e.codigo }, e.status);
+  if (e instanceof ErrorTes) return json({ error: e.message, codigo: e.codigo }, e.status);
   const ambito = errorAmbito(e);
   if (ambito) return ambito;
   const code = (e as { code?: string })?.code;
@@ -56,6 +58,7 @@ const schemaCobro = z.object({
   referencia: z.string().trim().max(120).nullable().optional(),
   observaciones: z.string().trim().max(2000).nullable().optional(),
   claveIdempotencia: z.string().regex(/^[a-zA-Z0-9_-]{16,80}$/),
+  cuentaBancariaId: z.number().int().positive().max(2147483647).optional(),
   // El monto viaja como TEXTO decimal (nunca flotante). Empresa, entidad, usuario y totales NO se aceptan del cuerpo.
   aplicaciones: z.array(z.object({ facturaId: z.number().int().positive(), monto: z.string().regex(/^(?:0|[1-9]\d{0,11})(?:\.\d{1,2})?$/) }).strict()).min(1).max(50),
 }).strict();

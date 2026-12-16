@@ -1,4 +1,5 @@
 import { beforeEach, expect, it, vi } from 'vitest';
+import ExcelJS from 'exceljs';
 const m=vi.hoisted(()=>({guard:vi.fn(),auth:vi.fn(),lab:vi.fn(),list:vi.fn(),query:vi.fn()}));
 vi.mock('@/lib/tenant',()=>({requireTenantCxc:m.guard}));
 vi.mock('@/lib/contabilidad/ambito',()=>({ambitoDesdeRequest:()=>({entidadId:5}),errorAmbito:()=>null}));
@@ -16,4 +17,21 @@ it('clasifica vencida, vigente y sin fecha sin inferir vencimientos',async()=>{
 it('no consulta la cartera fuera del laboratorio',async()=>{
  m.lab.mockResolvedValue(false);
  expect((await GET(new Request('http://localhost/x?entidad=5'),ctx)).status).toBe(404);expect(m.list).not.toHaveBeenCalled();
+});
+it('exporta el vencimiento acreditado y conserva las facturas sin fecha, con saldo actual',async()=>{
+ m.list.mockResolvedValue({ok:true,fechaCorte:'2026-01-10',filas:[
+  {facturaId:1,cliente:'Cliente QA',numeroFactura:'A-1',fechaEmision:'2026-01-01',saldoPendiente:'55.00',moneda:'GTQ',entidad:'Entidad QA'},
+  {facturaId:3,cliente:'Cliente QA',numeroFactura:null,fechaEmision:'2026-01-01',saldoPendiente:'10.00',moneda:'GTQ',entidad:'Entidad QA'},
+ ]});
+ const r=await GET(new Request('http://localhost/x?entidad=5&formato=xlsx'),ctx);
+ expect(r.status).toBe(200);expect(r.headers.get('content-type')).toContain('spreadsheetml');
+ const libro=new ExcelJS.Workbook();await libro.xlsx.load(Buffer.from(await r.arrayBuffer()) as never);
+ const hoja=libro.getWorksheet('Vencimientos')!;
+ expect(hoja.getCell('A2').text).toContain('no representan saldos históricos');
+ expect(hoja.getCell('D5').value).toBe('2026-01-01');expect(hoja.getCell('H5').value).toBe(55);
+ expect(hoja.getCell('D6').value).toBe('Sin vencimiento');expect(hoja.getCell('E6').value).toBe('SIN_VENCIMIENTO');
+});
+it('rechaza formatos ambiguos',async()=>{
+ expect((await GET(new Request('http://localhost/x?entidad=5&formato=xlsx&formato=xlsx'),ctx)).status).toBe(400);
+ expect(m.list).not.toHaveBeenCalled();
 });

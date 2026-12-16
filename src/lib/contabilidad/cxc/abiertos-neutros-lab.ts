@@ -1,3 +1,4 @@
+import {aplicacionesMigradasPor} from './anticipos-migrados-saldo-lab';
 import {createHash} from 'node:crypto';
 import Decimal from 'decimal.js';
 import type {PoolConnection,ResultSetHeader,RowDataPacket} from 'mysql2/promise';
@@ -39,6 +40,23 @@ export async function reversarCxcAbiertoTx(c:PoolConnection,empresa:number,a:Amb
  const [filas]=await c.query<RowDataPacket[]>('SELECT estado,reversado_por,motivo_reversion FROM cxc_abiertos_neutros_lab WHERE empresa_id=? AND entidad_id=? AND id=? FOR UPDATE',[empresa,a.entidadId,id]);
  if(!filas.length)throw new ErrorCobro('Documento no disponible.',404,'NO_ENCONTRADO');
  if(filas[0].estado==='REVERTIDO'){if(Number(filas[0].reversado_por)===a.usuarioId&&filas[0].motivo_reversion===razon)return {id,repetido:true};throw new ErrorCobro('Documento ya reversado.',409,'YA_REVERSADO');}
+ const [tablas]=await c.query<RowDataPacket[]>("SELECT COUNT(*) n FROM information_schema.tables WHERE table_schema=DATABASE() AND table_name='cxc_abierto_cobro_lab'");
+ if(Number(tablas[0].n)){const [operaciones]=await c.query<RowDataPacket[]>("SELECT b.id FROM cxc_abierto_cobro_lab x JOIN fact_cobros b ON b.empresa_id=x.empresa_id AND b.entidad_id=x.entidad_id AND b.id=x.cobro_id WHERE x.empresa_id=? AND x.entidad_id=? AND x.abierto_id=? AND b.estado='VIGENTE' FOR UPDATE",[empresa,a.entidadId,id]);if(operaciones.length)throw new ErrorCobro('Existen operaciones vigentes.',409,'DOCUMENTO_EN_USO');}
+ if((await aplicacionesMigradasPor(c,empresa,a.entidadId,'abierto_id',[id])).has(id))throw new ErrorCobro('Existen aplicaciones vigentes.',409,'DOCUMENTO_EN_USO');
  await c.execute("UPDATE cxc_abiertos_neutros_lab SET estado='REVERTIDO',reversado_por=?,reversado_en=NOW(),motivo_reversion=? WHERE empresa_id=? AND entidad_id=? AND id=?",[a.usuarioId,razon,empresa,a.entidadId,id]);
  await registrarAuditoriaTx(c,{empresaId:empresa,usuario,modulo:'contabilidad',accion:'cxc_reversar_abierto_lab',detalle:JSON.stringify({entidadId:a.entidadId,id,motivo:razon})});return {id,repetido:false};
+}
+
+/** Consulta de apertura, no acredita cobros posteriores ni crea documentos fiscales. */
+export async function consultarCxcAbiertosTx(c:PoolConnection,empresa:number,a:AmbitoContable,corte:string,clienteId?:number){
+ if(typeof corte!=='string'||!fechaValida(corte)||(clienteId!==undefined&&(!Number.isSafeInteger(clienteId)||clienteId<1)))throw new ErrorCobro('Filtro invalido.',400,'DATOS_INVALIDOS');
+ await exigirLab(c);await bloquearAmbito(c,empresa,a,false);
+ const permiso=await autorizarFiscalB1Tx(c,{empresaId:empresa,entidadId:a.entidadId,usuarioId:a.usuarioId,accion:'consulta'});
+ if(!permiso.permitido)throw new ErrorCobro('Sin autorizacion fiscal de consulta.',403,'SIN_AUTORIZACION_FISCAL');
+ const [filas]=await c.query<RowDataPacket[]>(`SELECT id,cliente_id,cliente_codigo,documento,DATE_FORMAT(fecha,'%Y-%m-%d') fecha,DATE_FORMAT(vencimiento,'%Y-%m-%d') vencimiento,CAST(saldo AS CHAR) saldo,moneda,identidad_migracion,DATEDIFF(?,vencimiento) dias_vencidos FROM cxc_abiertos_neutros_lab WHERE empresa_id=? AND entidad_id=? AND estado='VIGENTE' AND (? IS NULL OR cliente_id=?) ORDER BY vencimiento,id`,[corte,empresa,a.entidadId,clienteId??null,clienteId??null]);
+ const [tablas]=await c.query<RowDataPacket[]>("SELECT COUNT(*) n FROM information_schema.tables WHERE table_schema=DATABASE() AND table_name='cxc_abierto_cobro_lab'");
+ const [cobros]=Number(tablas[0].n)?await c.query<RowDataPacket[]>("SELECT x.abierto_id,CAST(SUM(x.monto) AS CHAR) total FROM cxc_abierto_cobro_lab x JOIN fact_cobros b ON b.empresa_id=x.empresa_id AND b.entidad_id=x.entidad_id AND b.id=x.cobro_id WHERE x.empresa_id=? AND x.entidad_id=? AND b.estado='VIGENTE' GROUP BY x.abierto_id",[empresa,a.entidadId]):[[]];
+ const anticipos=await aplicacionesMigradasPor(c,empresa,a.entidadId,'abierto_id',filas.map(f=>Number(f.id)));
+ const documentos=filas.map(f=>({id:Number(f.id),clienteId:Number(f.cliente_id),clienteCodigo:String(f.cliente_codigo),documento:String(f.documento),fecha:String(f.fecha),vencimiento:String(f.vencimiento),saldoInicial:String(f.saldo),saldo:new Decimal(String(f.saldo)).minus(String(cobros.find(c=>Number(c.abierto_id)===Number(f.id))?.total??0)).minus(anticipos.get(Number(f.id))??0).toFixed(2),moneda:String(f.moneda),identidadMigracion:String(f.identidad_migracion),diasVencidos:Math.max(0,Number(f.dias_vencidos)),procedencia:'MIGRACION_NEUTRAL' as const}));
+ return {corte,documentos,totalApertura:documentos.reduce((total,f)=>total.plus(f.saldoInicial),new Decimal(0)).toFixed(2),totalPendiente:documentos.reduce((total,f)=>total.plus(f.saldo),new Decimal(0)).toFixed(2),limitacion:'Los saldos son actuales; el corte solo clasifica vencimientos.'};
 }

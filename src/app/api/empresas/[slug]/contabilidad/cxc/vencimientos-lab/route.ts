@@ -6,13 +6,17 @@ import { AccesoFiscalB1, conAccionFiscalB1 } from '@/lib/contabilidad/autorizaci
 import { esLaboratorioTx } from '@/lib/contabilidad/motor';
 import { listarAntiguedadParaExportar } from '@/lib/facturacion/antiguedad-cxc';
 import { diasEntre, filtrosAntiguedadDesdeParams } from '@/lib/facturacion/antiguedad-cxc-shared';
+import { vencimientosAExcel } from '@/lib/contabilidad/cxc/vencimientos-excel';
 
 const headers = { 'Cache-Control': 'private, no-store' };
 export async function GET(req: Request, ctx: { params: Promise<{ slug: string }> }) {
   const g=await requireTenantCxc((await ctx.params).slug,'cxc_cuentas','ver'); if(g.error)return g.error;
   try {
     const entidadId=ambitoDesdeRequest(req,g.session).entidadId;
-    const filtros=filtrosAntiguedadDesdeParams(new URL(req.url).searchParams);
+    const params=new URL(req.url).searchParams;
+    const formato=params.getAll('formato');
+    if(formato.length>1 || (formato.length===1 && formato[0]!=='xlsx'))return NextResponse.json({error:'Formato inválido.'},{status:400,headers});
+    const filtros=filtrosAntiguedadDesdeParams(params);
     if(!filtros.ok)return NextResponse.json({error:filtros.error},{status:400,headers});
     return await conAccionFiscalB1({empresaId:g.empresa.id,entidadId,usuarioId:g.session.id,accion:'consulta'},async(_ids,c)=>{
       if(!await esLaboratorioTx(c))return NextResponse.json({error:'Laboratorio no disponible.'},{status:404,headers});
@@ -25,6 +29,10 @@ export async function GET(req: Request, ctx: { params: Promise<{ slug: string }>
         for(const row of rows)fechas.set(Number(row.factura_id),String(row.fecha));
       }
       const filas=cartera.filas.map(f=>{const vencimiento=fechas.get(f.facturaId)??null; const dias=vencimiento===null?null:Math.max(0,diasEntre(vencimiento,cartera.fechaCorte)); return {...f,vencimiento,diasVencidos:dias,situacion:vencimiento===null?'SIN_VENCIMIENTO':vencimiento<cartera.fechaCorte?'VENCIDA':'VIGENTE'};});
+      if(formato[0]==='xlsx') {
+        const libro=await vencimientosAExcel(filas,cartera.fechaCorte);
+        return new Response(new Uint8Array(libro),{headers:{...headers,'Content-Type':'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet','Content-Disposition':'attachment; filename="vencimientos-cxc.xlsx"'}});
+      }
       return NextResponse.json({fechaCorte:cartera.fechaCorte,filas,nota:'Saldos actuales; no representa un saldo histórico.'},{headers});
     });
   } catch(e){if(e instanceof AccesoFiscalB1)return NextResponse.json({error:e.message},{status:403,headers});return errorAmbito(e)??NextResponse.json({error:'No se pudo consultar vencimientos.'},{status:500,headers});}

@@ -6,6 +6,8 @@ const s=vi.hoisted(()=>({pool:null as Pool|null}));
 vi.mock('@/lib/db',()=>({getPool:()=>s.pool}));
 import { acreditarVencimiento, acreditarVencimientoEmisionTx, acreditarVencimientoEnEmisionTx, guardarCondicion, rectificarVencimiento } from './condiciones';
 import { estadoCuentaLab } from './estado-cuenta-lab';
+import { estadoCuentaAExcel } from './estado-cuenta-excel';
+import ExcelJS from 'exceljs';
 const port=Number(process.env.CXC_TEST_DB_PORT||0), db=`cxc_cond_${randomUUID().replaceAll('-','')}`;
 let admin:Connection;
 const a={entidadId:5,usuarioId:9,admin:false};
@@ -27,11 +29,12 @@ describe.skipIf(!port)('condiciones CxC en MariaDB desechable',()=>{
    CREATE TABLE fact_pagos(id INT,empresa_id INT,factura_id INT,fecha_pago DATE,monto DECIMAL(14,2)); INSERT INTO fact_pagos VALUES(1,1,11,'2026-01-02',10);
    CREATE TABLE fact_cobros(id INT,empresa_id INT,entidad_id INT,cliente_id INT,moneda CHAR(3),fecha_cobro DATE,monto_total DECIMAL(14,2),estado VARCHAR(10),anulado_en DATETIME NULL,motivo_anulacion TEXT NULL); INSERT INTO fact_cobros VALUES(1,1,5,4,'GTQ','2026-01-03',20,'VIGENTE',NULL,NULL),(2,1,5,4,'GTQ','2026-01-04',5,'ANULADO','2026-01-05','Error');
    CREATE TABLE fact_cobro_aplicaciones(id INT,empresa_id INT,entidad_id INT,cobro_id INT,factura_id INT,monto DECIMAL(14,2)); INSERT INTO fact_cobro_aplicaciones VALUES(1,1,5,1,11,20),(2,1,5,2,11,5);
-   CREATE TABLE fact_anticipo_lab(id INT,empresa_id INT,entidad_id INT,cliente_id INT,fecha DATE,monto DECIMAL(14,2),referencia VARCHAR(120),moneda CHAR(3)); INSERT INTO fact_anticipo_lab VALUES(1,1,5,4,'2026-01-01',50,'A','GTQ');
+   CREATE TABLE fact_anticipo_lab(id INT,empresa_id INT,entidad_id INT,cliente_id INT,fecha DATE,monto DECIMAL(14,2),referencia VARCHAR(120),moneda CHAR(3),huella CHAR(64)); INSERT INTO fact_anticipo_lab VALUES(1,1,5,4,'2026-01-01',50,'A','GTQ',NULL);
    CREATE TABLE fact_anticipo_aplicacion_lab(id INT,empresa_id INT,entidad_id INT,cliente_id INT,anticipo_id INT,factura_id INT,fecha DATE,monto DECIMAL(14,2),moneda CHAR(3),reversado_en DATETIME NULL,motivo_reversion VARCHAR(500)); INSERT INTO fact_anticipo_aplicacion_lab VALUES(1,1,5,4,1,11,'2026-01-05',15,'GTQ',NULL,NULL),(2,1,5,4,1,11,'2026-01-06',5,'GTQ','2026-01-07','Error');`);
   await s.pool.query(readFileSync('sql/mil-cxc-condiciones-lab.sql','utf8'));
   await s.pool.query(readFileSync('sql/mil-cxc-condiciones-idempotencia-lab.sql','utf8'));
   await s.pool.query(readFileSync('sql/mil-cxc-emision-vencimiento-lab.sql','utf8'));
+  await s.pool.query(readFileSync('sql/mil-cxc-devolucion-reserva-lab.sql','utf8'));
  },60000);
  afterAll(async()=>{await s.pool?.end();if(admin){if(!/^cxc_cond_[a-f0-9]{32}$/.test(db))throw Error('Nombre no desechable');await admin.query(`DROP DATABASE \`${db}\``);await admin.end();}});
  it('serializa reintentos y rechaza una clave con otro contenido',async()=>{
@@ -56,6 +59,23 @@ describe.skipIf(!port)('condiciones CxC en MariaDB desechable',()=>{
  });
  it('concilia documentos y anticipos sin sumar movimientos anulados ni otra entidad',async()=>{
   const c=await s.pool!.getConnection();try{await c.beginTransaction();const estado=await estadoCuentaLab(c,1,5,4,'GTQ');expect(estado.totales).toEqual({saldoFacturas:'55.00',anticiposDisponibles:'35.00'});expect(estado.facturas).toHaveLength(1);expect(estado.aplicaciones).toHaveLength(2);expect(estado.aplicacionesAnticipo).toHaveLength(2);await c.rollback();}finally{c.release();}
+ });
+ it('filtra movimientos y reversos sin convertir los totales actuales en saldo histórico y exporta Excel',async()=>{
+  const c=await s.pool!.getConnection();try{
+   await c.beginTransaction();
+   await c.query("INSERT INTO fact_anticipo_devolucion_lab(empresa_id,entidad_id,cliente_id,anticipo_id,fecha,monto,moneda,referencia,cuenta_bancaria_id,clave,huella,disponible_previo,creado_por) VALUES(1,5,4,1,'2026-01-05',10,'GTQ','QA',1,'reserva-reporte-01',REPEAT('a',64),35,9)");
+   const estado=await estadoCuentaLab(c,1,5,4,'GTQ',{desde:'2026-01-05',hasta:'2026-01-07'});
+   expect(estado.totales).toEqual({saldoFacturas:'55.00',anticiposDisponibles:'25.00'});expect(estado.reservas).toHaveLength(1);
+   expect(estado.facturas).toHaveLength(0);expect(estado.pagos).toHaveLength(0);
+   expect(estado.cobros.map(x=>Number(x.id))).toEqual([2]);
+   expect(estado.aplicacionesAnticipo.map(x=>Number(x.id))).toEqual([1,2]);
+   const libro=new ExcelJS.Workbook();await libro.xlsx.load(await estadoCuentaAExcel(estado,4,'GTQ') as never);
+   expect(libro.getWorksheet('Resumen')?.getCell('A5').text).toContain('provisional');
+   expect(libro.getWorksheet('Aplicaciones anticipo')?.rowCount).toBe(3);
+   expect(libro.getWorksheet('Reservas')?.rowCount).toBe(2);
+   expect(libro.getWorksheet('Cobros')?.rowCount).toBe(2);
+   await c.rollback();
+  }finally{c.release();}
  });
  it('congela la condición de emisión en la transacción del llamador y serializa reintentos',async()=>{
   await s.pool!.query("INSERT INTO fact_facturas VALUES (13,1,5,4,'2026-01-01','Emitida','F3','GTQ',100)");
@@ -83,6 +103,7 @@ describe.skipIf(!port)('condiciones CxC en MariaDB desechable',()=>{
    await c.beginTransaction();
    await expect(acreditarVencimientoEmisionTx(c,1,a,{facturaId:14,clienteId:8,fechaEmision:'2026-01-01'})).resolves.toMatchObject({estado:'SIN_CONDICION',repetido:true});
    await expect(acreditarVencimientoEmisionTx(c,1,a,{facturaId:15,clienteId:8,fechaEmision:'2026-01-01'})).rejects.toMatchObject({status:409});
+   await expect(acreditarVencimientoEnEmisionTx(c,{empresaId:1,entidadId:5,usuarioId:9},{facturaId:15,clienteId:8,fechaEmision:'2026-01-01'})).rejects.toMatchObject({status:409,codigo:'FACTURA_DATOS_INCONSISTENTES'});
    await c.rollback();
    await s.pool!.query('UPDATE cont_fiscal_asignaciones SET vigente=0 WHERE empresa_id=1 AND entidad_id=5 AND usuario_id=9');
    await c.beginTransaction();
