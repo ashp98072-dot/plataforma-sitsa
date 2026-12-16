@@ -16,10 +16,10 @@
   "por_clase": {
     "1": 24,
     "2": 42,
-    "3": 43,
+    "3": 46,
     "4": 4,
-    "5": 17,
-    "6": 27,
+    "5": 15,
+    "6": 26,
     "7": 6,
     "8": 14,
     "9": 1,
@@ -69,18 +69,18 @@
   "clases_por_prioridad": {
     "P0": {
       "1": 17,
-      "5": 13,
-      "2": 30,
+      "5": 11,
+      "2": 31,
       "8": 5,
-      "6": 14,
-      "3": 24,
+      "6": 13,
+      "3": 26,
       "4": 3,
       "10": 2,
       "7": 3
     },
     "P1": {
-      "3": 13,
-      "2": 11,
+      "3": 14,
+      "2": 10,
       "6": 9,
       "1": 5,
       "8": 5,
@@ -108,8 +108,8 @@
   "mil_acel_09_dimensiones": {
     "universo": "195 filas (se excluye clase 9, no aplicable)",
     "implementacion_en_laboratorio_o_produccion": {
-      "filas": 113,
-      "porcentaje": 57.9,
+      "filas": 116,
+      "porcentaje": 59.5,
       "criterio": "clase 1–4: existe código (completo o parcial) con evidencia citada"
     },
     "implementacion_completa": {
@@ -118,8 +118,8 @@
       "criterio": "clase 1 o 4"
     },
     "verificacion_tecnica": {
-      "filas": 113,
-      "porcentaje": 57.9,
+      "filas": 116,
+      "porcentaje": 59.5,
       "criterio": "clase 1–4: código con pruebas citadas (MariaDB/CI/navegador) — no equivale a prueba funcional con Contabilidad"
     },
     "integracion": {
@@ -147,8 +147,8 @@
   "mil_acel_10_dimensiones": {
     "universo": "195 filas (se excluye clase 9)",
     "implementacion_en_laboratorio_o_produccion": {
-      "filas": 113,
-      "porcentaje": 57.9
+      "filas": 116,
+      "porcentaje": 59.5
     },
     "implementacion_completa": {
       "filas": 28,
@@ -156,8 +156,8 @@
       "nota": "clase 1 o 4; no sube por laboratorio con reglas sintéticas"
     },
     "verificacion_tecnica": {
-      "filas": 113,
-      "porcentaje": 57.9
+      "filas": 116,
+      "porcentaje": 59.5
     },
     "integracion": {
       "filas": 24,
@@ -264,9 +264,11 @@
       "H03",
       "H04",
       "H06",
+      "H07",
       "H08",
       "H09",
       "H10",
+      "I01",
       "I03",
       "J02",
       "J03",
@@ -278,6 +280,7 @@
       "N03",
       "N04",
       "N06",
+      "N07",
       "O01",
       "O02",
       "O04",
@@ -424,9 +427,11 @@
       "H03",
       "H04",
       "H06",
+      "H07",
       "H08",
       "H09",
       "H10",
+      "I01",
       "I03",
       "J02",
       "J03",
@@ -438,6 +443,7 @@
       "N03",
       "N04",
       "N06",
+      "N07",
       "N08",
       "O01",
       "O02",

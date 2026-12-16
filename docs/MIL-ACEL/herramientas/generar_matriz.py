@@ -694,6 +694,31 @@ CAMBIOS += [
 ]
 
 
+# ── MIL-ACEL-15 (2026-12-16): Facturación↔CxC en emisión, reportes de cheques, comprobante de egreso (laboratorio) ──
+_A15 = {
+ "E03": (3, "Vencimiento acreditado en la MISMA transacción de la emisión (escritor real de Facturación + puerto de CxC) en laboratorio, con 12 pruebas de aceptación MariaDB: concurrencia, idempotencia, sin condición, rectificación, B1, rollback conjunto y aislamiento. Falta aprobar la política de emitir sin condición y plazos atípicos", None,
+        dict(arch="src/lib/facturacion/facturas.ts;src/lib/contabilidad/cxc/condiciones.ts", pruebas="emision-vencimiento.db.test.ts;condiciones.db.test.ts")),
+ "H07": (3, "Reporte de cheques pendientes de entrega y de cobro (corte, antigüedad, vencidos solo si el cheque tiene vencimiento, totales, CSV, pantalla) en laboratorio. Faltan muestras físicas y formatos de banco", None,
+        dict(arch="src/lib/tesoreria/reportes-cheques.ts;src/components/contabilidad/tesoreria-reportes-cheques.tsx", pruebas="reportes-cheques.db.test.ts")),
+ "I01": (3, "Comprobante de egreso del desembolso (voucher, cheque o transferencia, firmas, historial y trazabilidad al motor) con PDF SINTÉTICO identificado y enlace en pantalla. Falta formato aprobado y reimpresión controlada", None,
+        dict(arch="src/lib/tesoreria/comprobante-egreso.ts", pruebas="reportes-cheques.db.test.ts")),
+ "N07": (2, "Existen listado de cheques pendientes y control de correlativos con CSV; falta el libro de bancos (semántica TIPOTR pendiente, G03)", None,
+        dict(arch="src/lib/tesoreria/reportes-cheques.ts", pruebas="reportes-cheques.db.test.ts")),
+ "G12": (3, "Resumen de conciliación con depósitos y desembolsos en tránsito, y conciliación del auxiliar de tránsito contra el Mayor de TRANSITO_BANCARIO (separa los emitidos sin evento contable). Falta la regla aprobada por Contabilidad", None,
+        dict(arch="src/lib/tesoreria/conciliacion.ts;src/lib/tesoreria/reportes-cheques.ts", pruebas="conciliacion-ingresos.db.test.ts;tesoreria-motor.db.test.ts")),
+}
+for _f in FILAS:
+    if _f["id"] in _A15:
+        c, pend, esf, extra = _A15[_f["id"]]
+        _f["clase"], _f["pend"] = c, pend
+        if esf is not None: _f["esf"] = esf
+        _f.update(extra)
+CAMBIOS += [
+  ("2026-12-16", "E03", "MIL-ACEL-15: vencimiento acreditado en la emisión real de Facturación (laboratorio) con 12 pruebas de aceptación"),
+  ("2026-12-16", "H07,I01,N07,G12", "MIL-ACEL-15: reporte de cheques pendientes, comprobante de egreso, control de correlativos y conciliación del auxiliar de tránsito (laboratorio)"),
+]
+
+
 def _verificar_rutas():
     faltan = []
     for f in FILAS:
