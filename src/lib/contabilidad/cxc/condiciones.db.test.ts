@@ -60,7 +60,7 @@ describe.skipIf(!port)('condiciones CxC en MariaDB desechable',()=>{
  it('congela la condición de emisión en la transacción del llamador y serializa reintentos',async()=>{
   await s.pool!.query("INSERT INTO fact_facturas VALUES (13,1,5,4,'2026-01-01','Emitida','F3','GTQ',100)");
   const entrada={facturaId:13,clienteId:4,fechaEmision:'2026-01-01'};
-  const ejecutar=async()=>{const c=await s.pool!.getConnection();try{await c.beginTransaction();const r=await acreditarVencimientoEmisionTx(c,1,a,entrada);await c.commit();return r;}catch(e){await c.rollback();throw e;}finally{c.release();}};
+  const ejecutar=async()=>{const c=await s.pool!.getConnection();try{await c.query('SET TRANSACTION ISOLATION LEVEL READ COMMITTED');await c.beginTransaction();const r=await acreditarVencimientoEmisionTx(c,1,a,entrada);await c.commit();return r;}catch(e){await c.rollback();throw e;}finally{c.release();}};
   const r=await Promise.all(Array.from({length:8},ejecutar));
   expect(r.filter(x=>!x.repetido)).toHaveLength(1);
   expect(r[0]).toMatchObject({estado:'ACREDITADO',acreditacion:{condicion_tipo:'CREDITO',fecha_vencimiento:'2026-01-31'}});
