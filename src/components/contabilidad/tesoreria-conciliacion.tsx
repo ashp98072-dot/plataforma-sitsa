@@ -33,7 +33,7 @@ export function PanelConciliacion({ base, q, cuentas }: { base: string; q: strin
       setEmitidos(ds.desembolsos);
     } else { setLineas([]); setResumen(null); setEmitidos([]); setIngPend([]); setConcIng({}); }
   }, [base, q]);
-  useEffect(() => { cargar(sel).catch(() => setExtractos([])); }, [cargar, sel]);
+  useEffect(() => { Promise.resolve().then(() => cargar(sel)).catch(() => setExtractos([])); }, [cargar, sel]);
   async function ejecutar(fn: () => Promise<string>) {
     if (ocupado) return;
     setOcupado(true); setError(""); setOk("");
