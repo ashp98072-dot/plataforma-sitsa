@@ -180,13 +180,25 @@ describe.skipIf(!enabled)('cobro integrado con Tesorería en MariaDB real', () =
     const [ing]=await rows("SELECT id FROM tes_ingresos_lab WHERE origen_tipo='CXC_ANTICIPO_CLIENTE' AND origen_id=?",[ant.id]);
     const historial=await historialConciliacionesIngreso(a,{ingresoId:Number(ing.id)});
     await deshacerConciliacionIngreso(a,u,historial.find(h=>h.activa)!.id,{motivo:'Desconciliación sintética'});
+    await admin.query('UPDATE cont_fiscal_asignaciones SET puede_gestionar=0 WHERE empresa_id=1 AND entidad_id=10 AND usuario_id=91');
+    try {await expect(reversarAnticipoIntegradoLab(actor,10,ant.id,'Corrección sintética')).rejects.toMatchObject({codigo:'SIN_AUTORIZACION_FISCAL'});}
+    finally {await admin.query('UPDATE cont_fiscal_asignaciones SET puede_gestionar=1 WHERE empresa_id=1 AND entidad_id=10 AND usuario_id=91');}
     process.env.MIL06_ESTADOS_LAB='no';
     try {await expect(reversarAnticipoIntegradoLab(actor,10,ant.id,'Corrección sintética')).rejects.toThrow('Laboratorio no disponible');}
     finally {process.env.MIL06_ESTADOS_LAB='si';}
+    await admin.query("UPDATE cont_periodos SET estado='CERRADO' WHERE empresa_id=1 AND entidad_id=10");
+    try {
+      await expect(reversarAnticipoIntegradoLab(actor,10,ant.id,'Corrección sintética')).rejects.toThrow();
+      expect((await rows('SELECT estado FROM tes_ingresos_lab WHERE id=?',[ing.id]))[0].estado).toBe('REGISTRADO');
+    } finally {await admin.query("UPDATE cont_periodos SET estado='ABIERTO' WHERE empresa_id=1 AND entidad_id=10");}
     expect((await reversarAnticipoIntegradoLab(actor,10,ant.id,'Corrección sintética')).repetida).toBe(false);
     expect((await reversarAnticipoIntegradoLab(actor,10,ant.id,'Corrección sintética')).repetida).toBe(true);
     const [reverso]=await rows('SELECT estado,evento_id,evento_reverso_id FROM tes_ingresos_lab WHERE id=?',[ing.id]);
     expect(reverso.estado).toBe('REVERTIDO');expect(reverso.evento_id).toBeTruthy();expect(reverso.evento_reverso_id).toBeTruthy();
+    const mayor=await rows('SELECT c.codigo,SUM(d.debe-d.haber) saldo FROM cont_asiento_detalle d JOIN cont_cuentas c ON c.id=d.cuenta_id JOIN cont_eventos e ON e.asiento_id=d.asiento_id WHERE e.id IN (?,?) GROUP BY c.codigo ORDER BY c.codigo',[reverso.evento_id,reverso.evento_reverso_id]);
+    expect(mayor.map(x=>[x.codigo,String(x.saldo)])).toEqual([['1101','0.00'],['2201','0.00']]);
+    const [conteo]=await rows("SELECT COUNT(*) n FROM auditoria WHERE accion='cxc_reversar_ingreso_anticipo_lab' AND detalle LIKE ?",[`%\"anticipoId\":${ant.id},%`]);
+    expect(Number(conteo.n)).toBe(1);
     const listado=(await listarAnticiposLab(actor,10)).find(x=>x.id===ant.id)!;
     expect(listado.monto).toBe('500.00');expect(listado.disponible).toBe('0.00');
     await expect(reservarDevolucionLab(actor,10,{anticipoId:ant.id,fecha:'2026-12-10',monto:'1.00',referencia:'DEV-REV',cuentaBancariaId:1,clave:'reserva-revertida-01'})).rejects.toMatchObject({codigo:'INGRESO_NO_DISPONIBLE'});
