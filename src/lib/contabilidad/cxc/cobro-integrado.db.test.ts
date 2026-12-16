@@ -51,9 +51,8 @@ describe.skipIf(!enabled)('cobro integrado con Tesorería en MariaDB real', () =
     await admin.query(`INSERT INTO cont_fiscal_asignaciones(empresa_id,entidad_id,usuario_id,vigente,actualizado_por,puede_consultar,puede_gestionar,puede_aprobar) VALUES(1,10,91,1,91,1,1,1);
       INSERT INTO cont_cuentas_rol(empresa_id,entidad_id,cuenta_id,rol) SELECT 1,10,id,IF(codigo='1101','BANCOS','CLIENTES') FROM cont_cuentas WHERE codigo IN ('1101','1103');
       INSERT INTO tes_politica_entidad(empresa_id,entidad_id,contabilizacion,actualizado_por) VALUES(1,10,'LABORATORIO',91);`);
-    await admin.query(`CREATE TABLE fact_cobros(id INT AUTO_INCREMENT PRIMARY KEY,empresa_id INT,entidad_id INT,cliente_id INT,moneda CHAR(3),fecha_cobro DATE,monto_total DECIMAL(14,2),medio_pago VARCHAR(40),referencia VARCHAR(120),observaciones TEXT,clave_idempotencia VARCHAR(80),huella CHAR(64),estado VARCHAR(10) DEFAULT 'VIGENTE',creado_por INT,creado_en DATETIME DEFAULT CURRENT_TIMESTAMP,anulado_por INT,anulado_en DATETIME,motivo_anulacion VARCHAR(500),UNIQUE KEY(empresa_id,entidad_id,clave_idempotencia)) ENGINE=InnoDB;
-      CREATE TABLE fact_cobro_aplicaciones(id INT AUTO_INCREMENT PRIMARY KEY,empresa_id INT,entidad_id INT,cobro_id INT,factura_id INT,monto DECIMAL(14,2)) ENGINE=InnoDB;
-      CREATE TABLE fact_pago_confirmaciones(id INT AUTO_INCREMENT PRIMARY KEY,empresa_id INT,cobro_id INT,estado VARCHAR(20)) ENGINE=InnoDB;`);
+    for(const t of ['fact_cobros','fact_cobro_aplicaciones'])await admin.query(table(t));
+    await admin.query('CREATE TABLE fact_pago_confirmaciones(id INT AUTO_INCREMENT PRIMARY KEY,empresa_id INT,cobro_id INT,estado VARCHAR(20)) ENGINE=InnoDB');
     await admin.query(`ALTER TABLE fact_facturas ADD COLUMN fecha_emision DATE NOT NULL DEFAULT '2026-12-01';
       ALTER TABLE usuarios ADD COLUMN nombre VARCHAR(100) NULL;
       CREATE TABLE usuario_modulo(usuario_id INT,empresa_id INT NULL,modulo VARCHAR(80),puede_ver INT,puede_editar INT); INSERT INTO usuario_modulo VALUES(91,NULL,'cxc_cobros',1,1),(91,NULL,'cxc_anular_cobro',1,1);
@@ -75,6 +74,11 @@ describe.skipIf(!enabled)('cobro integrado con Tesorería en MariaDB real', () =
     for (const t of ['fact_cobros','fact_cobro_aplicaciones','fact_anticipo_lab','fact_anticipo_aplicacion_lab','fact_anticipo_devolucion_lab','fact_anticipo_devolucion_historial_lab','auditoria','tes_ingresos_lab','tes_eventos','cont_asientos','cont_asiento_detalle','cont_eventos','cont_control_libro','tes_extractos','tes_extracto_lineas','tes_conciliaciones_ingreso_lab']) await admin.query(`GRANT INSERT,UPDATE ON ${db}.${t} TO 'mil06_ci'@'%'`);
   }, 120000);
   afterAll(async () => { await getPool().end(); await admin?.end(); });
+  it('instala las claves y restricciones oficiales de cobros y aplicaciones',async()=>{
+    const fks=await rows("SELECT CONSTRAINT_NAME nombre FROM information_schema.REFERENTIAL_CONSTRAINTS WHERE CONSTRAINT_SCHEMA=DATABASE() AND TABLE_NAME IN ('fact_cobros','fact_cobro_aplicaciones')");
+    expect(fks.map(f=>f.nombre)).toEqual(expect.arrayContaining(['fk_fcobro_entidad','fk_fcobro_cliente','fk_fcobro_actor','fk_fcobro_anulador','fk_fcapl_cobro','fk_fcapl_factura']));
+    await expect(admin.query("INSERT INTO fact_cobro_aplicaciones(empresa_id,entidad_id,cobro_id,factura_id,monto) VALUES(1,10,999999,101,1.00)")).rejects.toMatchObject({code:'ER_NO_REFERENCED_ROW_2'});
+  });
   it('Q250 deja saldo Q750 y un ingreso con un asiento Bancos/Clientes', async () => {
     const result = await registrarCobro(actor,10,{clienteId:20,fechaCobro:'2026-12-10',referencia:'DEP-101',claveIdempotencia:'cobro-integrado-0001',cuentaBancariaId:1,aplicaciones:[{facturaId:101,monto:'250.00'}]});
     expect(result.cobro.montoTotal).toBe('250.00');
