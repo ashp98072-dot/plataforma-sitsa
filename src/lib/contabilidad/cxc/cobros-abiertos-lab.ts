@@ -44,6 +44,8 @@ export async function reversarCobroAbiertoLab(actor:ActorCobro,entidad:number,co
   const [doc]=await c.query<RowDataPacket[]>('SELECT estado FROM cxc_abiertos_neutros_lab WHERE empresa_id=? AND entidad_id=? AND id=? FOR UPDATE',[actor.empresaId,entidad,v[0].abierto_id]);if(doc.length!==1||doc[0].estado!=='VIGENTE')throw new ErrorCobro('Documento no disponible.',409,'DOCUMENTO_NO_DISPONIBLE');
   const [b]=await c.query<RowDataPacket[]>('SELECT estado,anulado_por,motivo_anulacion FROM fact_cobros WHERE empresa_id=? AND entidad_id=? AND id=? FOR UPDATE',[actor.empresaId,entidad,cobroId]);
   if(b[0].estado==='ANULADO'){if(Number(b[0].anulado_por)===actor.usuarioId&&b[0].motivo_anulacion===razon)return {id:cobroId,repetido:true};throw new ErrorCobro('Reintento incompatible.',409,'IDEMPOTENCIA_CONFLICTO');}
+  const [confirmaciones]=await c.query<RowDataPacket[]>("SELECT id FROM fact_pago_confirmaciones WHERE empresa_id=? AND cobro_id=? AND estado='CONFIRMADA' FOR UPDATE",[actor.empresaId,cobroId]);
+  if(confirmaciones.length)throw new ErrorCobro('El cobro tiene confirmacion bancaria activa.',409,'CONFIRMACION_ACTIVA');
   const rev=await reversarIngresoTx(c,{empresaId:actor.empresaId,entidadId:entidad},{id:actor.usuarioId},{origenTipo:'CXC_COBRO',origenId:cobroId,motivo:razon});
   if(!rev.reverso)throw new ErrorCobro('Reverso contable no acreditado.',409,'REVERSO_CONTABLE_REQUERIDO');
   await c.execute("UPDATE fact_cobros SET estado='ANULADO',anulado_por=?,anulado_en=NOW(),motivo_anulacion=? WHERE empresa_id=? AND entidad_id=? AND id=? AND estado='VIGENTE'",[actor.usuarioId,razon,actor.empresaId,entidad,cobroId]);
