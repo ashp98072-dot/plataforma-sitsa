@@ -17,6 +17,6 @@ CREATE TABLE IF NOT EXISTS cont_mig_preparados_lab (
   UNIQUE KEY uq_prep (empresa_id, entidad_id, clase, clave),
   KEY ix_prep_lote (lote_id),
   CONSTRAINT fk_prep_lote FOREIGN KEY (lote_id) REFERENCES cont_mig_lotes(id) ON DELETE RESTRICT,
-  CONSTRAINT ck_prep_clase CHECK (clase IN ('CLIENTE','PROVEEDOR','PERIODO','SALDO_BANCARIO','CHEQUE_PENDIENTE','DOC_CXP')),
+  CONSTRAINT ck_prep_clase CHECK (clase IN ('CLIENTE','PROVEEDOR','PERIODO','SALDO_BANCARIO','CHEQUE_PENDIENTE','DOC_CXP','CXC_ABIERTO')),
   CONSTRAINT ck_prep_promovido CHECK (promovido IN (0,1))
 ) ENGINE=InnoDB;

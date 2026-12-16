@@ -83,14 +83,16 @@ describe.skipIf(!habilitado)("Migración NEUTRAL (MIL-ACEL-17 §A) / MariaDB des
     "NEUTRO-CHEQUES-PENDIENTES-1": ["cuenta,numero,fecha_emision,monto,beneficiario,estado", "110101,1001,2026-12-20,250.00,Proveedor uno,EMITIDO_NO_COBRADO", "110101,1002,2026-12-21,100.50,,NO_ENTREGADO", "110102,2001,2026-12-22,50.00,,", "110101,1001,2026-12-23,1.00,,",
       "110101,1003,2026-12-24,0,,", "110101,1004,2026-12-24,10,,ANULADO", "210101,3001,2026-12-24,10,,"].join("\n") + "\n",
     "NEUTRO-CXP-ABIERTOS-1": ["proveedor,documento,fecha,vencimiento,saldo,moneda", "P001,F-100,2026-11-15,2026-12-15,800.00,GTQ", 'P001,F-101,2026-11-20,,"1,200.10",GTQ', "P002,F-900,2026-11-25,2026-11-01,5,GTQ", "P999,F-1,2026-11-25,,5,GTQ", "P002,F-901,2026-11-26,,0,GTQ", "P002,F-902,2026-11-26,,10,EUR"].join("\n") + "\n",
+    "NEUTRO-CXC-ABIERTOS-1": ["cliente,documento,fecha,vencimiento,saldo,moneda", "C001,F-200,2026-11-15,2026-12-15,500.00,GTQ", 'C002,F-201,2026-11-20,2026-12-20,"1,250.10",GTQ', "C002,F-202,2026-11-25,,5,GTQ", "C999,F-1,2026-11-25,2026-12-25,5,GTQ",
+      "C001,F-203,2026-11-26,2026-12-26,0,GTQ", "C001,F-204,2026-11-26,2026-11-01,5,GTQ", "C001,F-200,2026-11-15,2026-12-15,500.00,GTQ", "C001,F-205,2026-11-26,2026-12-26,5.005,GTQ", "C001,F-206,2026-11-26,2026-12-26,10,USD"].join("\n") + "\n",
   };
   type Esp = { ac: number; re: number; du: number; monto?: string; debe?: string };
   // Esperados por entidad. A (10) tiene el período 2026-12 y el 2026-11 CERRADO; B (11) no tiene períodos.
   const ESP: Record<"A" | "B", Record<FormatoNeutro, Esp>> = {
     A: { "NEUTRO-CUENTAS-1": { ac: 10, re: 6, du: 1 }, "NEUTRO-CENTROS-1": { ac: 4, re: 2, du: 0 }, "NEUTRO-PERIODOS-1": { ac: 2, re: 5, du: 1 }, "NEUTRO-CLIENTES-1": { ac: 2, re: 4, du: 0 }, "NEUTRO-PROVEEDORES-1": { ac: 2, re: 1, du: 0 },
-      "NEUTRO-SALDOS-BANCARIOS-1": { ac: 2, re: 6, du: 0, monto: "1480.25" }, "NEUTRO-SALDOS-CONTABLES-1": { ac: 1, re: 5, du: 0, debe: "1500.25" }, "NEUTRO-CHEQUES-PENDIENTES-1": { ac: 3, re: 4, du: 0, monto: "400.50" }, "NEUTRO-CXP-ABIERTOS-1": { ac: 2, re: 4, du: 0, monto: "2000.10" } },
+      "NEUTRO-SALDOS-BANCARIOS-1": { ac: 2, re: 6, du: 0, monto: "1480.25" }, "NEUTRO-SALDOS-CONTABLES-1": { ac: 1, re: 5, du: 0, debe: "1500.25" }, "NEUTRO-CHEQUES-PENDIENTES-1": { ac: 3, re: 4, du: 0, monto: "400.50" }, "NEUTRO-CXP-ABIERTOS-1": { ac: 2, re: 4, du: 0, monto: "2000.10" }, "NEUTRO-CXC-ABIERTOS-1": { ac: 2, re: 7, du: 0, monto: "1750.10" } },
     B: { "NEUTRO-CUENTAS-1": { ac: 10, re: 6, du: 1 }, "NEUTRO-CENTROS-1": { ac: 4, re: 2, du: 0 }, "NEUTRO-PERIODOS-1": { ac: 3, re: 5, du: 0 }, "NEUTRO-CLIENTES-1": { ac: 2, re: 4, du: 0 }, "NEUTRO-PROVEEDORES-1": { ac: 2, re: 1, du: 0 },
-      "NEUTRO-SALDOS-BANCARIOS-1": { ac: 2, re: 6, du: 0, monto: "1480.25" }, "NEUTRO-SALDOS-CONTABLES-1": { ac: 2, re: 4, du: 0, debe: "1510.25" }, "NEUTRO-CHEQUES-PENDIENTES-1": { ac: 3, re: 4, du: 0, monto: "400.50" }, "NEUTRO-CXP-ABIERTOS-1": { ac: 2, re: 4, du: 0, monto: "2000.10" } },
+      "NEUTRO-SALDOS-BANCARIOS-1": { ac: 2, re: 6, du: 0, monto: "1480.25" }, "NEUTRO-SALDOS-CONTABLES-1": { ac: 2, re: 4, du: 0, debe: "1510.25" }, "NEUTRO-CHEQUES-PENDIENTES-1": { ac: 3, re: 4, du: 0, monto: "400.50" }, "NEUTRO-CXP-ABIERTOS-1": { ac: 2, re: 4, du: 0, monto: "2000.10" }, "NEUTRO-CXC-ABIERTOS-1": { ac: 2, re: 7, du: 0, monto: "1750.10" } },
   };
   const AMB = { A: { e: 1, a: CA, id: 10 }, B: { e: 1, a: CB, id: 11 } } as const;
   const opts = (f: FormatoNeutro, extra: Partial<OpcionesNeutro> = {}): OpcionesNeutro => ({ formato: f, tabla: tablaDesdeCsv(FUENTES[f]), nombreOrigen: `sintetico-${f}.csv`, ...extra });
@@ -121,13 +123,13 @@ describe.skipIf(!habilitado)("Migración NEUTRAL (MIL-ACEL-17 §A) / MariaDB des
   });
   let base0: Awaited<ReturnType<typeof baseline>>, e1: { A: Corrida; B: Corrida }, e2: { A: Corrida; B: Corrida };
 
-  it("ensayo 1 con DOS entidades: los 9 formatos se previsualizan, importan y concilian; los rechazos, duplicados y referencias cruzadas se detectan; el destino coincide con lo esperado", async () => {
+  it("ensayo 1 con DOS entidades: los 10 formatos se previsualizan, importan y concilian; los rechazos, duplicados y referencias cruzadas se detectan; el destino coincide con lo esperado", async () => {
     base0 = await baseline();
     e1 = { A: await ensayo("A"), B: await ensayo("B") };
     const d = await baseline();
     // por entidad: cuentas 10, centros 4, preparados (periodos 2|3, clientes 2, proveedores 2, saldos 2, cheques 3, cxp 2), asientos de saldos iniciales 1|2
     expect(d.cuentas - base0.cuentas).toBe(20); expect(d.jer - base0.jer).toBe(20); expect(d.centros - base0.centros).toBe(8);
-    expect(d.prep - base0.prep).toBe((2 + 2 + 2 + 2 + 3 + 2) + (3 + 2 + 2 + 2 + 3 + 2));
+    expect(d.prep - base0.prep).toBe((2 + 2 + 2 + 2 + 3 + 2 + 2) + (3 + 2 + 2 + 2 + 3 + 2 + 2));
     expect(d.asientos - base0.asientos).toBe(3);
     // jerarquía y niveles
     const jer = await q("SELECT c.codigo, c.nivel, p.codigo padre, j.imputable FROM cont_cuentas c JOIN cont_cuentas_jerarquia_lab j ON j.cuenta_id=c.id AND j.empresa_id=c.empresa_id AND j.entidad_id=c.entidad_id LEFT JOIN cont_cuentas p ON p.id=j.padre_id WHERE c.entidad_id=10 ORDER BY c.codigo");

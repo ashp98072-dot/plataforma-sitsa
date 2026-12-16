@@ -21,7 +21,7 @@ beforeEach(() => { vi.clearAllMocks(); m.guard.error = null; });
 describe("API de migración NEUTRAL (MIL-ACEL-18 A)", () => {
   it("formatos y plantillas: sin caché; el módulo se exige en lectura; formato desconocido rechazado", async () => {
     const r = await migracionNeutraHttp(rq("GET"), "s", ["formatos"]);
-    expect(r.status).toBe(200); expect(r.headers.get("Cache-Control")).toBe("private, no-store"); expect((await r.json()).formatos).toHaveLength(9);
+    expect(r.status).toBe(200); expect(r.headers.get("Cache-Control")).toBe("private, no-store"); expect((await r.json()).formatos).toHaveLength(10);
     m.mn.plantillaNeutra.mockResolvedValue("a,b\n1,2\n");
     const p = await migracionNeutraHttp(rq("GET", "entidad=10"), "s", ["plantillas", "NEUTRO-CUENTAS-1"]);
     expect(p.status).toBe(200); expect(await p.text()).toBe("a,b\n1,2\n"); expect(m.mn.plantillaNeutra).toHaveBeenCalledWith("NEUTRO-CUENTAS-1", "csv");

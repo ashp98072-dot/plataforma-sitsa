@@ -96,13 +96,18 @@ function Historial({ ctx, abrir }: { ctx: ContextoLab; abrir: (n: number) => voi
 }
 
 function Preparados({ ctx }: { ctx: ContextoLab }) {
-  const base = `${ctx.raiz}/migracion-neutra`, [p, setP] = useState<Prep[] | null>(null), [error, setError] = useState(""), [ok, setOk] = useState(""), [aut, setAut] = useState(false), [bancos, setBancos] = useState<Record<string, { banco: string; alias: string }>>({}), [ocupado, setOcupado] = useState(false);
+  const base = `${ctx.raiz}/migracion-neutra`, [p, setP] = useState<Prep[] | null>(null), [error, setError] = useState(""), [ok, setOk] = useState(""), [aut, setAut] = useState(false), [motivo, setMotivo] = useState(""), [bancos, setBancos] = useState<Record<string, { banco: string; alias: string }>>({}), [ocupado, setOcupado] = useState(false);
   const cargar = useCallback(() => api(`${base}/preparados?${ctx.q}`).then(d => setP(d.preparados)).catch(e => { setP([]); setError(e.message); }), [base, ctx.q]);
   useEffect(() => { Promise.resolve().then(cargar); }, [cargar]);
   const clases = [...new Set((p ?? []).map(x => x.clase))];
   const promover = async (clase: string) => {
     setError(""); setOk(""); setOcupado(true);
     try { const d = await api(`${base}/preparados/promover?${ctx.q}`, { method: "POST", body: { clase, autorizo: aut, bancos } }); setOk(d.repetido ? `${clase}: no había pendientes.` : `${clase}: ${d.promovidos} promovido(s), ${d.yaExistian} ya existía(n). ${d.detalle.join(" ")}`); await cargar(); }
+    catch (e) { setError((e as Error).message); } finally { setOcupado(false); }
+  };
+  const revertir = async () => {
+    setError(""); setOk(""); setOcupado(true);
+    try { const d = await api(`${base}/preparados/revertir-promocion?${ctx.q}`, { method: "POST", body: { clase: "CXC_ABIERTO", autorizo: aut, motivo } }); setOk(`CXC_ABIERTO: ${d.revertidos} documento(s) revertido(s) con el escritor propietario; la evidencia queda en CxC.`); await cargar(); }
     catch (e) { setError((e as Error).message); } finally { setOcupado(false); }
   };
   return <div className="space-y-4"><Aviso error={error} ok={ok} />
@@ -115,6 +120,9 @@ function Preparados({ ctx }: { ctx: ContextoLab }) {
           <input aria-label={`Alias de la cuenta ${cu}`} placeholder="Alias" className={CLASE_CAMPO} value={bancos[cu]?.alias ?? ""} onChange={e => setBancos({ ...bancos, [cu]: { banco: bancos[cu]?.banco ?? "", alias: e.target.value } })} /></p>; })}
         <table className="w-full text-left text-sm"><thead><tr>{["Clave", "Lote", "Monto", "Promovido"].map(h => <th key={h} scope="col" className={CLASE_TH}>{h}</th>)}</tr></thead>
           <tbody>{filas.map(x => <tr key={x.id} className="border-t border-[var(--border)]"><td className="p-2">{x.clave}</td><td className="p-2">{x.loteId}</td><td className={CLASE_NUM}>{x.monto}</td><td className="p-2">{x.promovido ? "Sí" : "No"}</td></tr>)}</tbody></table>
+        {c === "CXC_ABIERTO" && <p className="text-sm" role="note">Los documentos abiertos se registran en el puerto de laboratorio de CxC (sin factura fiscal ni asiento). NO son cartera operativa: no aparecen en listados, ni admiten cobros o compensaciones hasta que CxC publique sus recorridos. Los clientes deben estar promovidos antes.</p>}
+        {c === "CXC_ABIERTO" && filas.some(x => x.promovido) && <p className="mt-2 flex flex-wrap items-end gap-2 print:hidden"><label>Motivo de la reversión <input aria-label="Motivo de la reversión de CxC" className={CLASE_CAMPO} value={motivo} onChange={e => setMotivo(e.target.value)} /></label>
+          <button className={CLASE_BOTON} disabled={!aut || ocupado || motivo.trim().length < 5} onClick={revertir}>Revertir promoción de CxC</button></p>}
         {filas[0]?.promovible ? <button className={`${CLASE_BOTON} mt-2`} disabled={!aut || ocupado || pend === 0} onClick={() => promover(c)}>Promover {c}</button> : <p className="mt-2 text-sm" role="note">No promovible todavía: {filas[0]?.motivoNoPromovible}</p>}
       </section>; })}
     {p && !p.length && <p>No hay registros preparados.</p>}

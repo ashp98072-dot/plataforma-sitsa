@@ -6,7 +6,8 @@ import { csvRechazos, listarLotes, rechazosDelLote } from "./importador";
 import { DEFINICIONES, FORMATOS_NEUTROS, type FormatoNeutro } from "./formatos-neutros";
 import { esFormatoNeutro, conciliarNeutro, importarNeutro, manifiestoNeutro, plantillaNeutra, previsualizarNeutro, revertirNeutro } from "./motor-neutro";
 import { tablaDesdeEntrada, ErrorAdaptador, type Tabla } from "./adaptadores";
-import { conciliarAuxiliarApertura, listarPreparados, promover, NO_PROMOVIBLES, CLASES_PREPARADAS } from "./promocion";
+import { conciliarAuxiliarApertura, listarPreparados, promover, revertirPromocionCxcAbiertos, NO_PROMOVIBLES, CLASES_PREPARADAS } from "./promocion";
+import { ErrorMigracion } from "./importador";
 
 /**
  * API de la migración NEUTRAL (MIL-ACEL-18 A). Reutiliza íntegramente el motor de MIL-ACEL-17; no hay lógica de negocio aquí. Empresa y usuario salen de la sesión; la entidad pedida se valida contra la empresa.
@@ -57,6 +58,11 @@ export async function migracionNeutraHttp(req: Request, slug: string, ruta: stri
     }
     if (a === "preparados" && !c) {
       if (m === "GET" && !b) return json({ preparados: await listarPreparados(e, ambito, sp.get("clase") ?? undefined) });
+      if (m === "POST" && b === "revertir-promocion") {
+        const x = await cuerpo(req);   // solo CXC_ABIERTO: reversa cada documento con el escritor propietario de CxC; la identidad y el ámbito salen de la sesión
+        if (x.clase !== "CXC_ABIERTO") throw new ErrorMigracion("La reversión de promoción solo existe para CXC_ABIERTO.", "CLASE_INVALIDA", 400);
+        return json(await revertirPromocionCxcAbiertos(e, g.session.username ?? String(u), ambito, { autorizo: x.autorizo, motivo: x.motivo }));
+      }
       if (m === "POST" && b === "promover") {
         const x = await cuerpo(req);
         return json(await promover(e, g.session.username ?? String(u), ambito, String(x.clase ?? ""), { autorizo: x.autorizo, bancos: x.bancos as never, codigoEjercicio: x.codigoEjercicio }));

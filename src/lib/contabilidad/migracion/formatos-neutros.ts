@@ -4,7 +4,7 @@
  */
 export const FORMATOS_NEUTROS = [
   "NEUTRO-CUENTAS-1", "NEUTRO-CENTROS-1", "NEUTRO-PERIODOS-1", "NEUTRO-CLIENTES-1", "NEUTRO-PROVEEDORES-1",
-  "NEUTRO-SALDOS-BANCARIOS-1", "NEUTRO-SALDOS-CONTABLES-1", "NEUTRO-CHEQUES-PENDIENTES-1", "NEUTRO-CXP-ABIERTOS-1",
+  "NEUTRO-SALDOS-BANCARIOS-1", "NEUTRO-SALDOS-CONTABLES-1", "NEUTRO-CHEQUES-PENDIENTES-1", "NEUTRO-CXP-ABIERTOS-1", "NEUTRO-CXC-ABIERTOS-1",
 ] as const;
 export type FormatoNeutro = (typeof FORMATOS_NEUTROS)[number];
 export interface CampoNeutro { nombre: string; obligatorio: boolean; descripcion: string; ejemplo: string }
@@ -32,6 +32,9 @@ export const DEFINICIONES: Record<FormatoNeutro, DefNeutro> = {
   "NEUTRO-CXP-ABIERTOS-1": { id: "NEUTRO-CXP-ABIERTOS-1", titulo: "Documentos abiertos de CxP", destino: "PREPARADO", dependeDe: ["NEUTRO-PROVEEDORES-1"], nota: "El proveedor debe estar preparado. No contabiliza ni decide política de IVA/descuentos. Solo GTQ.",
     campos: [c("proveedor", true, "Código del proveedor preparado", "P001"), c("documento", true, "Número de documento", "F-100"), c("fecha", true, "AAAA-MM-DD", "2026-11-15"), c("vencimiento", false, "AAAA-MM-DD (≥ fecha)", "2026-12-15"),
       c("saldo", true, "Saldo abierto > 0", "800.00"), c("moneda", false, "Solo GTQ", "GTQ")] },
+  "NEUTRO-CXC-ABIERTOS-1": { id: "NEUTRO-CXC-ABIERTOS-1", titulo: "Documentos abiertos de CxC", destino: "PREPARADO", dependeDe: ["NEUTRO-CLIENTES-1"], nota: "El cliente debe estar preparado (y promovido para promover el documento). Se promueve SOLO con el puerto propietario de CxC (MIL-ACEL-CXC-09): no crea facturas fiscales, no contabiliza y no es cartera operativa todavía. La identidad de migración es estable: CXCA:<cliente>|<documento>.",
+    campos: [c("cliente", true, "Código del cliente preparado", "C001"), c("documento", true, "Número de documento", "F-200"), c("fecha", true, "AAAA-MM-DD", "2026-11-15"), c("vencimiento", true, "AAAA-MM-DD (≥ fecha); no se inventa un plazo", "2026-12-15"),
+      c("saldo", true, "Saldo abierto > 0, máximo dos decimales", "500.00"), c("moneda", false, "Solo GTQ", "GTQ")] },
 };
 export const camposNeutros = (f: FormatoNeutro) => DEFINICIONES[f].campos;
 export const columnasPlantilla = (f: FormatoNeutro) => DEFINICIONES[f].campos.map(x => x.nombre);

@@ -97,6 +97,8 @@ describe.skipIf(!habilitado)("Promoción controlada de registros PREPARADOS y co
     crearCuentaBancaria: (...x) => { llamadas.banco++; return PUERTOS.crearCuentaBancaria(...x); },
     crearCliente: async (_e, d) => { llamadas.cliente++; clientesFake.set(d.codigo, d.nombre); },
     existeCliente: async (_c, _e, cod) => clientesFake.has(cod),
+    promoverCxcAbierto: PUERTOS.promoverCxcAbierto,
+    reversarCxcAbierto: PUERTOS.reversarCxcAbierto,
   };
 
   it("preparación: cargas sintéticas de la entidad A (cuentas, apertura, períodos, clientes, proveedores, cheques, CxP) y rol PROVEEDORES", async () => {

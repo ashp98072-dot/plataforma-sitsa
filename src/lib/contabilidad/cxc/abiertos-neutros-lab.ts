@@ -1,0 +1,44 @@
+import {createHash} from 'node:crypto';
+import Decimal from 'decimal.js';
+import type {PoolConnection,ResultSetHeader,RowDataPacket} from 'mysql2/promise';
+import {bloquearAmbito,type AmbitoContable} from '@/lib/contabilidad/ambito';
+import {autorizarFiscalB1Tx} from '@/lib/contabilidad/autorizacion-fiscal-b1';
+import {exigirLab} from '@/lib/contabilidad/reportes/estados-lab';
+import {registrarAuditoriaTx} from '@/lib/auditoria';
+import {ErrorCobro} from '@/lib/facturacion/cobros';
+
+export type AbiertoNeutral={clienteCodigo:string;documento:string;fecha:string;vencimiento:string;saldo:string;moneda:'GTQ';identidadMigracion:string};
+const fechaValida=(s:string)=>{if(!/^\d{4}-\d{2}-\d{2}$/.test(s))return false;const d=new Date(`${s}T00:00:00Z`);return Number.isFinite(d.getTime())&&d.toISOString().slice(0,10)===s;};
+async function autorizar(c:PoolConnection,empresa:number,a:AmbitoContable){
+ await exigirLab(c);await bloquearAmbito(c,empresa,a,true);
+ const p=await autorizarFiscalB1Tx(c,{empresaId:empresa,entidadId:a.entidadId,usuarioId:a.usuarioId,accion:'aprobacion'});
+ if(!p.permitido)throw new ErrorCobro('Sin autorización fiscal de aprobación.',403,'SIN_AUTORIZACION_FISCAL');
+}
+
+/** El llamador es dueño de la transacción; no crea facturas ni asientos. */
+export async function promoverCxcAbiertoTx(c:PoolConnection,empresa:number,a:AmbitoContable,usuario:string,e:AbiertoNeutral){
+ if(typeof e.clienteCodigo!=='string'||!e.clienteCodigo.trim()||e.clienteCodigo.trim().length>40||typeof e.documento!=='string'||!e.documento.trim()||e.documento.trim().length>120||typeof e.identidadMigracion!=='string'||!e.identidadMigracion.trim()||e.identidadMigracion.trim().length>100||typeof e.fecha!=='string'||!fechaValida(e.fecha)||typeof e.vencimiento!=='string'||!fechaValida(e.vencimiento)||e.vencimiento<e.fecha||typeof e.saldo!=='string'||!/^(?:0|[1-9]\d{0,11})(?:\.\d{1,2})?$/.test(e.saldo)||new Decimal(e.saldo).lte(0)||e.moneda!=='GTQ')throw new ErrorCobro('Documento abierto inválido.',400,'DATOS_INVALIDOS');
+ const codigo=e.clienteCodigo.trim(),documento=e.documento.trim(),identidad=e.identidadMigracion.trim(),saldo=new Decimal(e.saldo).toFixed(2);
+ await autorizar(c,empresa,a);
+ const [preparados]=await c.query<RowDataPacket[]>("SELECT id FROM cont_mig_preparados_lab WHERE empresa_id=? AND entidad_id=? AND clase='CLIENTE' AND BINARY clave=BINARY ? AND promovido=1 FOR UPDATE",[empresa,a.entidadId,codigo]);
+ if(preparados.length!==1)throw new ErrorCobro('Cliente preparado y promovido no acreditado.',409,'CLIENTE_NO_ACREDITADO');
+ const [clientes]=await c.query<RowDataPacket[]>("SELECT id FROM clientes WHERE empresa_id=? AND BINARY codigo=BINARY ? AND estado='Activo' ORDER BY id FOR UPDATE",[empresa,codigo]);
+ if(clientes.length!==1)throw new ErrorCobro('Cliente no disponible o código ambiguo.',409,'CLIENTE_NO_ACREDITADO');
+ const clienteId=Number(clientes[0].id),huella=createHash('sha256').update(JSON.stringify([empresa,a.entidadId,clienteId,codigo,documento,e.fecha,e.vencimiento,saldo,e.moneda,identidad])).digest('hex');
+ const [previos]=await c.query<RowDataPacket[]>('SELECT id,huella,estado FROM cxc_abiertos_neutros_lab WHERE empresa_id=? AND entidad_id=? AND (identidad_migracion=? OR (cliente_id=? AND documento=?)) FOR UPDATE',[empresa,a.entidadId,identidad,clienteId,documento]);
+ if(previos.length){if(previos.length!==1||previos[0].huella!==huella||previos[0].estado!=='VIGENTE')throw new ErrorCobro('Documento o identidad de migración incompatible.',409,'DUPLICADO_INCOMPATIBLE');return {id:Number(previos[0].id),repetido:true};}
+ const [r]=await c.execute<ResultSetHeader>('INSERT INTO cxc_abiertos_neutros_lab(empresa_id,entidad_id,cliente_id,cliente_codigo,documento,fecha,vencimiento,saldo,moneda,identidad_migracion,huella,creado_por) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)',[empresa,a.entidadId,clienteId,codigo,documento,e.fecha,e.vencimiento,saldo,e.moneda,identidad,huella,a.usuarioId]);
+ await registrarAuditoriaTx(c,{empresaId:empresa,usuario,modulo:'contabilidad',accion:'cxc_promover_abierto_lab',detalle:JSON.stringify({entidadId:a.entidadId,id:r.insertId,clienteId,documento,saldo,identidad})});
+ return {id:Number(r.insertId),repetido:false};
+}
+
+/** Revierte solo la promoción original vigente; no elimina evidencia ni genera asientos. */
+export async function reversarCxcAbiertoTx(c:PoolConnection,empresa:number,a:AmbitoContable,usuario:string,id:number,motivo:string){
+ if(!Number.isSafeInteger(id)||id<1||typeof motivo!=='string'||motivo.trim().length<5||motivo.trim().length>300)throw new ErrorCobro('Reversión inválida.',400,'DATOS_INVALIDOS');
+ await autorizar(c,empresa,a);const razon=motivo.trim();
+ const [filas]=await c.query<RowDataPacket[]>('SELECT estado,reversado_por,motivo_reversion FROM cxc_abiertos_neutros_lab WHERE empresa_id=? AND entidad_id=? AND id=? FOR UPDATE',[empresa,a.entidadId,id]);
+ if(!filas.length)throw new ErrorCobro('Documento no disponible.',404,'NO_ENCONTRADO');
+ if(filas[0].estado==='REVERTIDO'){if(Number(filas[0].reversado_por)===a.usuarioId&&filas[0].motivo_reversion===razon)return {id,repetido:true};throw new ErrorCobro('Documento ya reversado.',409,'YA_REVERSADO');}
+ await c.execute("UPDATE cxc_abiertos_neutros_lab SET estado='REVERTIDO',reversado_por=?,reversado_en=NOW(),motivo_reversion=? WHERE empresa_id=? AND entidad_id=? AND id=?",[a.usuarioId,razon,empresa,a.entidadId,id]);
+ await registrarAuditoriaTx(c,{empresaId:empresa,usuario,modulo:'contabilidad',accion:'cxc_reversar_abierto_lab',detalle:JSON.stringify({entidadId:a.entidadId,id,motivo:razon})});return {id,repetido:false};
+}

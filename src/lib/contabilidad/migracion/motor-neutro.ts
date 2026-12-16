@@ -175,10 +175,11 @@ const MCentros: Manejador = {
 };
 
 // ── Registros PREPARADOS ──
-type Clase = "CLIENTE" | "PROVEEDOR" | "PERIODO" | "SALDO_BANCARIO" | "CHEQUE_PENDIENTE" | "DOC_CXP";
+type Clase = "CLIENTE" | "PROVEEDOR" | "PERIODO" | "SALDO_BANCARIO" | "CHEQUE_PENDIENTE" | "DOC_CXP" | "CXC_ABIERTO";
 /** Dependencias entre clases preparadas (para validar referencias cruzadas y bloquear reversiones que dejarían huérfanos). */
 const DEPENDIENTES: Record<string, { clase: Clase; campo: string; conClave?: (k: string) => string }[]> = {
   PROVEEDOR: [{ clase: "DOC_CXP", campo: "proveedor" }],
+  CLIENTE: [{ clase: "CXC_ABIERTO", campo: "cliente" }],
   SALDO_BANCARIO: [{ clase: "CHEQUE_PENDIENTE", campo: "cuenta" }],
 };
 function preparado(clase: Clase, tipoDestino: string, evalFn: (x: Ctx, filas: Fila[], reg: (f: Fila, clave: string, datos: Record<string, unknown>, monto?: string, yaEnDestino?: string) => void, rechazar: (f: Fila, clave: string, m: string) => void) => Promise<void>, refs?: (x: Ctx, d: Record<string, unknown>) => Promise<string | null>): Manejador {
@@ -216,7 +217,7 @@ function preparado(clase: Clase, tipoDestino: string, evalFn: (x: Ctx, filas: Fi
       if (pr.some(p => Number(p.promovido) === 1)) throw new ErrorMigracion("Hay registros ya promovidos a su módulo: no se revierte el lote.", "REVERSION_BLOQUEADA");
       for (const dep of DEPENDIENTES[clase] ?? []) {
         const [h] = await c.query<RowDataPacket[]>(`SELECT COUNT(*) n FROM cont_mig_preparados_lab WHERE empresa_id=? AND entidad_id=? AND clase=? AND JSON_UNQUOTE(JSON_EXTRACT(datos, '$.${dep.campo}')) IN (?)`, [e, a, dep.clase, pr.map(p => String(p.clave).split("|")[0])]);
-        if (Number(h[0].n)) throw new ErrorMigracion(`Hay ${dep.clase === "DOC_CXP" ? "documentos de CxP" : "cheques pendientes"} preparados que dependen de estos registros: revierte primero ese lote.`, "REVERSION_BLOQUEADA");
+        if (Number(h[0].n)) throw new ErrorMigracion(`Hay ${dep.clase === "DOC_CXP" ? "documentos de CxP" : dep.clase === "CXC_ABIERTO" ? "documentos abiertos de CxC" : "cheques pendientes"} preparados que dependen de estos registros: revierte primero ese lote.`, "REVERSION_BLOQUEADA");
       }
       await c.query("DELETE FROM cont_mig_preparados_lab WHERE empresa_id=? AND entidad_id=? AND clase=? AND id IN (?)", [e, a, clase, ids]);
     },
@@ -296,6 +297,21 @@ const MCxp = preparado("DOC_CXP", "DOC_CXP", async (x, filas, reg, rechazar) => 
   }
 }, async (x, d) => ((await preparados(x.c, x.e, x.a, "PROVEEDOR")).has(String(d.proveedor)) ? null : "el proveedor ya no está preparado"));
 
+const MCxc = preparado("CXC_ABIERTO", "CXC_ABIERTO", async (x, filas, reg, rechazar) => {
+  const clientes = await preparados(x.c, x.e, x.a, "CLIENTE");
+  for (const fila of filas) {
+    const { f } = fila, cli = cod(x.g(f, "cliente")), doc = cod(x.g(f, "documento")), fecha = x.g(f, "fecha"), ven = x.g(f, "vencimiento"), saldo = normalizarImporte(x.g(f, "saldo")), moneda = cod(x.g(f, "moneda")) || "GTQ", clave = `${cli}|${doc}`;
+    if (!clientes.has(cli)) { rechazar(fila, clave, `El cliente «${cli}» no está preparado en la entidad.`); continue; }
+    if (cli.length > 40) { rechazar(fila, clave, "Código de cliente demasiado largo (máx. 40)."); continue; }
+    if (!/^[A-Z0-9][A-Z0-9._/-]{0,39}$/.test(doc)) { rechazar(fila, clave, "Número de documento inválido."); continue; }
+    if (!fechaOk(fecha)) { rechazar(fila, clave, "Fecha inválida (use AAAA-MM-DD)."); continue; }
+    if (!ven || !fechaOk(ven) || ven < fecha) { rechazar(fila, clave, "Vencimiento obligatorio, válido y no anterior a la fecha (no se inventa un plazo)."); continue; }
+    if (saldo == null || saldo === CERO) { rechazar(fila, clave, "Saldo inválido (debe ser mayor que cero, máximo dos decimales)."); continue; }
+    if (moneda !== "GTQ") { rechazar(fila, clave, "Moneda distinta de GTQ: requiere la política multimoneda (pendiente)."); continue; }
+    reg(fila, clave, { cliente: cli, documento: doc, fecha, vencimiento: ven, moneda, identidad: `CXCA:${clave}` }, saldo);
+  }
+}, async (x, d) => ((await preparados(x.c, x.e, x.a, "CLIENTE")).has(String(d.cliente)) ? null : "el cliente ya no está preparado"));
+
 // ── Saldos contables iniciales: una partida en Borrador por fecha de corte, con la misma rutina que SINT-PARTIDAS-1 ──
 const MSaldosContables: Manejador = {
   async evaluar(x, filas) {
@@ -343,7 +359,7 @@ const MSaldosContables: Manejador = {
 
 const MANEJADORES: Record<FormatoNeutro, Manejador> = {
   "NEUTRO-CUENTAS-1": MCuentas, "NEUTRO-CENTROS-1": MCentros, "NEUTRO-PERIODOS-1": MPeriodos, "NEUTRO-CLIENTES-1": terceros("CLIENTE"), "NEUTRO-PROVEEDORES-1": terceros("PROVEEDOR"),
-  "NEUTRO-SALDOS-BANCARIOS-1": MSaldosBancarios, "NEUTRO-SALDOS-CONTABLES-1": MSaldosContables, "NEUTRO-CHEQUES-PENDIENTES-1": MCheques, "NEUTRO-CXP-ABIERTOS-1": MCxp,
+  "NEUTRO-SALDOS-BANCARIOS-1": MSaldosBancarios, "NEUTRO-SALDOS-CONTABLES-1": MSaldosContables, "NEUTRO-CHEQUES-PENDIENTES-1": MCheques, "NEUTRO-CXP-ABIERTOS-1": MCxp, "NEUTRO-CXC-ABIERTOS-1": MCxc,
 };
 
 // ── Mapeo ──
