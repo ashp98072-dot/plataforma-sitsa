@@ -14,6 +14,7 @@ import { guardarPolitica } from "./politica";
 import { chequesPendientes, controlCorrelativos, csvCorrelativos, csvPendientes } from "./reportes-cheques";
 import { inutilizarNumero } from "./chequeras";
 import { comprobanteEgreso, comprobanteEgresoPdf } from "./comprobante-egreso";
+import { reimprimirComprobante, listarReimpresiones, reimpresionPdf, huellaOriginalComprobante } from "./comprobante-reimpresion";
 
 /**
  * Tesorería T2/T3 (desembolsos, vouchers, cheques) contra MariaDB DESECHABLE (nunca una base real):
@@ -54,6 +55,8 @@ describe.skipIf(!habilitado)("Tesorería: reportes de cheques y control de corre
     await state.pool.query(banco);
     await state.pool.query(ddl);
     await state.pool.query(readFileSync("src/lib/tesoreria/sql/tes-t2t3-laboratorio.sql", "utf8"));
+    await state.pool.query(readFileSync("src/lib/tesoreria/sql/tes-t9-reimpresiones-laboratorio.sql", "utf8"));
+    await state.pool.query(readFileSync("src/lib/tesoreria/sql/tes-t9-reimpresiones-laboratorio.sql", "utf8"));   // repetible
   });
   afterAll(async () => { await state.pool?.end(); if (admin) { await admin.query(`DROP DATABASE IF EXISTS ${db}`); await admin.end(); } });
 
@@ -153,5 +156,65 @@ describe.skipIf(!habilitado)("Tesorería: reportes de cheques y control de corre
     await rechaza(comprobanteEgreso(B, dsb1), "NO_ENCONTRADO");
     await rechaza(comprobanteEgreso(OTRA, dsb1), "NO_ENCONTRADO");
     await rechaza(comprobanteEgreso(A, 999999), "NO_ENCONTRADO");
+  });
+
+  // ───────────── MIL-ACEL-16 E: reimpresión controlada del comprobante ─────────────
+  const foto = async () => ({
+    des: JSON.stringify(await q("SELECT id,estado,version,numero_voucher FROM tes_desembolsos ORDER BY id")), num: JSON.stringify(await q("SELECT id,estado FROM tes_cheque_numeros ORDER BY id")),
+    vs: JSON.stringify(await q("SELECT voucher_siguiente v FROM tes_politica_entidad ORDER BY entidad_id")), te: Number((await q("SELECT COUNT(*) n FROM tes_eventos"))[0].n),
+    chq: JSON.stringify(await q("SELECT id,estado,impresiones FROM tes_cheques ORDER BY id")),
+    cont: await q("SELECT COUNT(*) n FROM cont_asientos").then(r => Number(r[0].n), () => -1),
+  });
+  it("reimpresión: conserva el voucher y la identidad del original, registra usuario/fecha/motivo/secuencia y NO crea egreso, evento, asiento, correlativo ni voucher", async () => {
+    const antes = await foto();
+    const r1 = await reimprimirComprobante(A, U, dsb1, { motivo: "Copia para el archivo del proveedor" });
+    const r2 = await reimprimirComprobante(A, U2, dsb1, { motivo: "  Extravío   de la primera copia  " });
+    expect([r1.reimpresion.secuencia, r2.reimpresion.secuencia]).toEqual([1, 2]);
+    expect(r1.reimpresion).toMatchObject({ desembolsoId: dsb1, usuarioId: U.id, motivo: "Copia para el archivo del proveedor" });
+    expect(r2.reimpresion).toMatchObject({ usuarioId: U2.id, motivo: "Extravío de la primera copia" });      // espacios normalizados
+    const original = (await comprobanteEgreso(A, dsb1)).desembolso;
+    expect(r1.reimpresion.numeroVoucher).toBe(original.numeroVoucher); expect(r2.reimpresion.numeroVoucher).toBe(original.numeroVoucher);
+    expect(r1.reimpresion.huellaOriginal).toBe(r2.reimpresion.huellaOriginal);                              // misma identidad del original
+    const fila = (await q("SELECT * FROM tes_desembolsos WHERE id=?", [dsb1]))[0];
+    expect(r1.reimpresion.huellaOriginal).toBe(huellaOriginalComprobante(A, fila));
+    const despues = await foto();
+    expect(despues).toEqual(antes);                                                                          // ni egresos, ni correlativos, ni vouchers, ni eventos, ni asientos
+    expect((await listarReimpresiones(A, dsb1)).map(x => x.secuencia)).toEqual([1, 2]);
+    expect((await q("SELECT COUNT(*) n FROM tes_comprobante_reimpresiones_lab"))[0].n).toBe(2);
+  });
+
+  it("PDF de la reimpresión: mismo comprobante con sello «REIMPRESIÓN n»; distinto del original; sin voucher nuevo", async () => {
+    const { reimpresion, comprobante } = await reimprimirComprobante(A, U, dsb1, { motivo: "Auditoría externa" });
+    const pdf = await reimpresionPdf(comprobante, reimpresion), orig = await comprobanteEgresoPdf(comprobante);
+    const doc = await PDFLib.load(pdf);
+    expect(doc.getTitle()).toContain(`REIMPRESIÓN ${reimpresion.secuencia}`); expect(doc.getTitle()).toContain(String(reimpresion.numeroVoucher));
+    expect(doc.getPageCount()).toBe(1); expect(pdf.equals(orig)).toBe(false);
+    expect((await PDFLib.load(orig)).getTitle()).not.toContain("REIMPRESIÓN");
+  });
+
+  it("controles: motivo obligatorio (≥5), sin voucher no se reimprime, otra entidad/empresa 404, y el registro es inmutable", async () => {
+    const antes = await foto(), n0 = Number((await q("SELECT COUNT(*) n FROM tes_comprobante_reimpresiones_lab"))[0].n);
+    await rechaza(reimprimirComprobante(A, U, dsb1, {}), "CAMPO_INVALIDO");
+    await rechaza(reimprimirComprobante(A, U, dsb1, { motivo: "ab" }), "CAMPO_INVALIDO");
+    await rechaza(reimprimirComprobante(A, U, dsb1, { motivo: "x".repeat(301) }), "CAMPO_INVALIDO");
+    const borrador = await nuevo();
+    await rechaza(reimprimirComprobante(A, U, borrador.id, { motivo: "Intento sin voucher" }), "SIN_VOUCHER");
+    await rechaza(reimprimirComprobante(B, U, dsb1, { motivo: "Entidad ajena" }), "NO_ENCONTRADO");
+    await rechaza(reimprimirComprobante(OTRA, U, dsb1, { motivo: "Empresa ajena" }), "NO_ENCONTRADO");
+    await rechaza(reimprimirComprobante(A, U, 999999, { motivo: "Inexistente" }), "NO_ENCONTRADO");
+    expect(Number((await q("SELECT COUNT(*) n FROM tes_comprobante_reimpresiones_lab"))[0].n)).toBe(n0);
+    expect((await foto()).vs).toBe(antes.vs);
+    for (const sql of ["UPDATE tes_comprobante_reimpresiones_lab SET motivo='alterado' WHERE id>0", "DELETE FROM tes_comprobante_reimpresiones_lab WHERE id>0"]) {
+      const e = await state.pool!.query(sql).then(() => null, x => x as Error);
+      expect(e, "debía rechazar").not.toBeNull(); expect(String(e!.message)).toMatch(/inmutable/);
+    }
+  });
+
+  it("concurrencia: 6 reimpresiones simultáneas del mismo comprobante reciben secuencias únicas y consecutivas", async () => {
+    const base = (await listarReimpresiones(A, dsb4)).length;
+    const rs = await Promise.all(Array.from({ length: 6 }, (_, i) => reimprimirComprobante(A, i % 2 ? U : U2, dsb4, { motivo: `Copia simultánea ${i}` })));
+    const sec = rs.map(x => x.reimpresion.secuencia).sort((a, b) => a - b);
+    expect(sec).toEqual(Array.from({ length: 6 }, (_, i) => base + i + 1));
+    expect(await comprobanteEgreso(A, dsb4).then(c => c.desembolso.estado)).toBe("ANULADO");                  // reimprimir un anulado lo declara; no lo revive
   });
 });

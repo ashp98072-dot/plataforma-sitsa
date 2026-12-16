@@ -10,6 +10,7 @@ import { anularCheque, emitirCheque, entregarCheque, imprimirCheque, listarChequ
 import { conciliarAutomatico, conciliarManual, deshacerConciliacion, importarExtracto, listarExtractos, listarLineas, obtenerExtracto, resumenConciliacion } from "./conciliacion";
 import { conciliacionesIngresoDeExtracto, conciliarIngresoManual, conciliarIngresosAutomatico, deshacerConciliacionIngreso, historialConciliacionesIngreso, listarIngresos } from "./conciliacion-ingresos";
 import { chequesPendientes, controlCorrelativos, csvCorrelativos, csvPendientes } from "./reportes-cheques";
+import { reimprimirComprobante, listarReimpresiones, reimpresionPdf } from "./comprobante-reimpresion";
 import { comprobanteEgreso, comprobanteEgresoPdf } from "./comprobante-egreso";
 import { entero } from "./nucleo";
 
@@ -146,6 +147,12 @@ export const controlCorrelativosHttp = (req: Request, slug: string) => proteger(
   const r = await controlCorrelativos(amb(c), { cuentaBancariaId: cuenta ? entero(cuenta, "Cuenta bancaria") : undefined });
   return c.sp.get("formato") === "csv" ? csvRespuesta(csvCorrelativos(r), "control-correlativos.csv") : json({ reporte: r });
 });
+export const reimprimirComprobanteHttp = (req: Request, slug: string, id: string) => proteger(req, slug, "tes_desembolsos", "editar", async c => {
+  const { reimpresion, comprobante } = await reimprimirComprobante(amb(c), c.actor, entero(id, "Desembolso"), await cuerpo(req));
+  if (c.sp.get("formato") !== "pdf") return json({ reimpresion, comprobante }, 201);
+  return new NextResponse(new Uint8Array(await reimpresionPdf(comprobante, reimpresion)), { status: 201, headers: { ...NO_STORE, "Content-Type": "application/pdf", "Content-Disposition": `inline; filename="reimpresion-${reimpresion.secuencia}-${reimpresion.numeroVoucher}.pdf"` } });
+});
+export const listarReimpresionesHttp = (req: Request, slug: string, id: string) => proteger(req, slug, "tes_desembolsos", "ver", async c => json({ reimpresiones: await listarReimpresiones(amb(c), entero(id, "Desembolso")) }));
 export const comprobanteEgresoHttp = (req: Request, slug: string, id: string) => proteger(req, slug, "tes_desembolsos", "ver", async c => {
   const comp = await comprobanteEgreso(amb(c), entero(id, "Desembolso"));
   if (c.sp.get("formato") !== "pdf") return json({ comprobante: comp });

@@ -45,12 +45,14 @@ export async function comprobanteEgreso(a: AmbitoTes, desembolsoId: number): Pro
   };
 }
 
-export function comprobanteEgresoPdf(c: ComprobanteEgreso): Promise<Buffer> {
+export type SelloReimpresion = { secuencia: number; numeroVoucher: string; motivo: string; usuarioId: number; en: string; huellaOriginal: string };
+export function comprobanteEgresoPdf(c: ComprobanteEgreso, sello?: SelloReimpresion): Promise<Buffer> {
   return new Promise((resolve, reject) => {
-    const d = c.desembolso, doc = new PDFDocument({ size: "LETTER", margin: 48, info: { Title: `Comprobante de egreso ${d.numeroVoucher ?? `#${d.id}`} (formato sintético)`, Producer: "Plataforma SITSA — laboratorio" }, compress: false });
+    const d = c.desembolso, doc = new PDFDocument({ size: "LETTER", margin: 48, info: { Title: `${sello ? `REIMPRESIÓN ${sello.secuencia} del comprobante` : "Comprobante de egreso"} ${d.numeroVoucher ?? `#${d.id}`} (formato sintético)`, Producer: "Plataforma SITSA — laboratorio" }, compress: false });
     const parts: Buffer[] = [];
     doc.on("data", b => parts.push(b)); doc.on("end", () => resolve(Buffer.concat(parts))); doc.on("error", reject);
     doc.fontSize(8).text(AVISO.toUpperCase(), { align: "center" });
+    if (sello) { doc.fontSize(12).text(`REIMPRESIÓN ${sello.secuencia} — NO ES UN NUEVO EGRESO`, { align: "center" }); doc.fontSize(8).text(`Voucher original ${sello.numeroVoucher}. Reimpreso por el usuario ${sello.usuarioId} el ${sello.en}. Motivo: ${sello.motivo}. Identidad del original (SHA-256): ${sello.huellaOriginal}`, { align: "center" }); }
     doc.moveDown().fontSize(14).text("Comprobante de egreso", { align: "center" });
     doc.fontSize(10).text(`Voucher: ${d.numeroVoucher ?? "sin número (aún no autorizado)"}`, { align: "right" }).text(`Estado: ${d.estado}`, { align: "right" });
     if (d.estado === "ANULADO") doc.fontSize(12).text(`ANULADO — ${d.motivoAnulacion ?? ""}`, { align: "center" });

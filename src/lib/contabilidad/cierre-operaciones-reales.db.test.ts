@@ -8,7 +8,7 @@ vi.mock("@/lib/db", () => ({ getPool: () => state.pool, query: async (s: string,
 import { registrarAsiento } from "./asientos";
 import { crearCuentaBancaria } from "@/lib/tesoreria/cuentas";
 import { guardarPolitica } from "@/lib/tesoreria/politica";
-import { crearDesembolso, solicitarDesembolso, autorizarDesembolso, emitirTransferencia, anularDesembolso } from "@/lib/tesoreria/desembolsos";
+import { type Desembolso, crearDesembolso, solicitarDesembolso, autorizarDesembolso, emitirTransferencia, anularDesembolso } from "@/lib/tesoreria/desembolsos";
 import { registrarIngresoTx } from "@/lib/tesoreria/ingresos";
 import { prepararDesembolsoOrigenTx, autorizarDesembolsoOrigenTx, emitirDesembolsoOrigenTx } from "@/lib/tesoreria/desembolsos-origen";
 import { ORIGENES_DESEMBOLSO } from "@/lib/tesoreria/desembolsos-origenes";
@@ -113,7 +113,7 @@ describe.skipIf(!habilitado)("Cierres y reaperturas con los escritores REALES de
   const foto = async () => ({ ev: await conteo("cont_eventos"), as: await conteo("cont_asientos"), det: await conteo("cont_asiento_detalle"), ing: await conteo("tes_ingresos_lab"), des: JSON.stringify(await q("SELECT id,estado,version FROM tes_desembolsos ORDER BY id")), te: await conteo("tes_eventos") });
   const tx = async <T,>(fn: (c: PoolConnection) => Promise<T>) => { const c = await state.pool!.getConnection(); try { await c.beginTransaction(); const r = await fn(c); await c.commit(); return r; } catch (e) { await c.rollback(); throw e; } finally { c.release(); } };
   let nd = 0;
-  const preparado = async (monto: string, fecha: string) => { let d = await crearDesembolso(TA, T4, { cuentaBancariaId: banco, instrumento: "TRANSFERENCIA", moneda: "GTQ", monto, fechaDocumento: fecha, beneficiarioTipo: "PROVEEDOR", beneficiarioRef: 7, beneficiarioNombre: "Proveedor 7", concepto: "Pago (cierre)", claveIdempotencia: `cierre-${++nd}-${randomUUID().slice(0, 8)}` }); d = await solicitarDesembolso(TA, T4, d.id, { version: d.version }); return autorizarDesembolso(TA, T8, d.id, { version: d.version }); };
+  const preparado = async (monto: string, fecha: string) => { let d: Desembolso = await crearDesembolso(TA, T4, { cuentaBancariaId: banco, instrumento: "TRANSFERENCIA", moneda: "GTQ", monto, fechaDocumento: fecha, beneficiarioTipo: "PROVEEDOR", beneficiarioRef: 7, beneficiarioNombre: "Proveedor 7", concepto: "Pago (cierre)", claveIdempotencia: `cierre-${++nd}-${randomUUID().slice(0, 8)}` }); d = await solicitarDesembolso(TA, T4, d.id, { version: d.version }); return autorizarDesembolso(TA, T8, d.id, { version: d.version }); };
   const ing = (id: number, fecha = "2026-12-10") => tx(c => registrarIngresoTx(c, TA, T4, { origenTipo: "CXC_ANTICIPO_CLIENTE", origenId: id, cuentaBancariaId: banco, fecha, moneda: "GTQ", monto: "75.00", referencia: `ANT-${id}` }));
   const hist = async () => conteo("cont_periodos_historial");
 
