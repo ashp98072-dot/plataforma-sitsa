@@ -20,21 +20,54 @@ function perfilCi() {
   return modoLaboratorioSintetico() && process.env.MIL_LAB_PERFIL === 'ci-desechable' && process.env.GITHUB_ACTIONS === 'true' && process.env.CI === 'true'
     && process.env.DB_USER === 'mil_ci_app' && process.env.DB_NAME === 'mil_ci_sintetico' && process.env.DB_HOST === '127.0.0.1' && process.env.DB_PORT === '3407';
 }
-export async function exigirLab(c: PoolConnection) {
-  const windows = perfilWindows(), ci = !windows && perfilCi();
-  if (!windows && !ci) throw RECHAZO_LAB();
+type ConsultaLab = Pick<PoolConnection, 'query'>;
+/**
+ * Perfil de CI de la línea Codex (MIL06_PERFIL_LAB=github-actions-linux). Se conserva ÍNTEGRO: Linux + GitHub Actions, usuario/base/host/puerto propios,
+ * identidad de conexión (CURRENT_USER `mil06_ci@%`, datadir `/var/lib/mysql/`, puerto interno 3306), MariaDB 11.8.9 y marca `cont_motor_laboratorio`.
+ */
+function perfilCodexEnv() {
+  return process.platform === 'linux' && process.env.GITHUB_ACTIONS === 'true' && process.env.DB_USER === 'mil06_ci' && process.env.DB_NAME === 'mil06_ci_desechable' && process.env.DB_HOST === '127.0.0.1' && process.env.DB_PORT === '3407';
+}
+async function exigirPerfilCodex(c: ConsultaLab) {
+  if (!perfilCodexEnv()) throw RECHAZO_LAB();
+  const [identidad] = await c.query<RowDataPacket[]>('SELECT DATABASE() db, CURRENT_USER() usuario, @@datadir datadir, @@port port, VERSION() version');
+  const i = identidad[0];
+  if (i?.db !== 'mil06_ci_desechable' || i.usuario !== 'mil06_ci@%' || i.datadir !== '/var/lib/mysql/' || Number(i.port) !== 3306 || !String(i.version).startsWith('11.8.9-MariaDB')) throw RECHAZO_LAB();
+  try {
+    const [marca] = await c.query<RowDataPacket[]>('SELECT id FROM cont_motor_laboratorio WHERE id=1');
+    if (marca.length !== 1) throw new Error('Marca ausente');
+  } catch { throw RECHAZO_LAB(); }
+}
+/** Perfil de CI de la línea Claude (MIL_LAB_PERFIL=ci-desechable). Se conserva ÍNTEGRO, incluida la marca `cont_lab_desechable` con token. */
+async function exigirPerfilClaude(c: ConsultaLab) {
+  if (!perfilCi()) throw RECHAZO_LAB();
   const [rows] = await c.query<RowDataPacket[]>('SELECT DATABASE() db, @@datadir datadir, @@bind_address binding, @@port port, VERSION() version, CURRENT_USER() usuario');
   const r = rows[0];
-  if (windows) {
-    if (r?.db !== 'mil06_sintetico' || String(r.datadir).replaceAll('\\','/').replace(/\/$/,'').toLowerCase() !== 'd:/desarrollo/novalvion/milenium-laboratorio/datos-sinteticos' || r.binding !== '127.0.0.1' || Number(r.port) !== 3407 || !String(r.version).startsWith('11.8.9-MariaDB')) throw RECHAZO_LAB();
-    return;
-  }
   if (r?.db !== 'mil_ci_sintetico' || !String(r.version).startsWith('11.8.9-MariaDB') || !String(r.usuario).startsWith('mil_ci_app@')) throw RECHAZO_LAB();
   try {
     const [m] = await c.query<RowDataPacket[]>('SELECT token FROM cont_lab_desechable WHERE id=1');
     const [l] = await c.query<RowDataPacket[]>('SELECT id FROM cont_motor_laboratorio WHERE id=1');
     if (m.length !== 1 || m[0].token !== TOKEN_LAB_CI || l.length !== 1) throw RECHAZO_LAB();
   } catch { throw RECHAZO_LAB(); }
+}
+async function exigirPerfilWindows(c: ConsultaLab) {
+  if (!perfilWindows()) throw RECHAZO_LAB();
+  const [rows] = await c.query<RowDataPacket[]>('SELECT DATABASE() db, @@datadir datadir, @@bind_address binding, @@port port, VERSION() version, CURRENT_USER() usuario');
+  const r = rows[0];
+  if (r?.db !== 'mil06_sintetico' || String(r.datadir).replaceAll('\\','/').replace(/\/$/,'').toLowerCase() !== 'd:/desarrollo/novalvion/milenium-laboratorio/datos-sinteticos' || r.binding !== '127.0.0.1' || Number(r.port) !== 3407 || !String(r.version).startsWith('11.8.9-MariaDB')) throw RECHAZO_LAB();
+}
+/**
+ * Guarda de laboratorio con TRES perfiles EXCLUYENTES (MIL-CONSOL-01 B). El perfil se elige por una declaración EXPLÍCITA y cada uno exige TODAS sus comprobaciones originales;
+ * no existe un OR de condiciones: con ambas declaraciones, con un valor desconocido, o con identidades de otro perfil, se rechaza.
+ *  - MIL06_PERFIL_LAB=github-actions-linux  → perfil Codex.      - MIL_LAB_PERFIL=ci-desechable → perfil Claude.      - ninguna declaración → perfil Windows (mil06_app/mil06_sintetico).
+ */
+export async function exigirLab(c: ConsultaLab) {
+  if (!modoLaboratorioSintetico()) throw RECHAZO_LAB();
+  const codex = process.env.MIL06_PERFIL_LAB ?? '', claude = process.env.MIL_LAB_PERFIL ?? '';
+  if (codex !== '' && claude !== '') throw RECHAZO_LAB();                                  // declaraciones mezcladas
+  if (codex !== '') { if (codex !== 'github-actions-linux') throw RECHAZO_LAB(); return exigirPerfilCodex(c); }
+  if (claude !== '') { if (claude !== 'ci-desechable') throw RECHAZO_LAB(); return exigirPerfilClaude(c); }
+  return exigirPerfilWindows(c);
 }
 export async function consultarEstadosLab(empresa: number, entidad: number, periodo: number) {
   const c = await getPool().getConnection();
