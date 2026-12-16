@@ -4,7 +4,7 @@
 import { randomUUID } from "node:crypto";
 import type { Pool, ResultSetHeader } from "mysql2/promise";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
-import { A, CA, habilitado, montarBase, nuevoNombreBase, type Base } from "./base-consolidada";
+import { A, B, CA, CB, habilitado, montarBase, nuevoNombreBase, type Base } from "./base-consolidada";
 
 const state = vi.hoisted(() => ({ pool: null as Pool | null }));
 vi.mock("@/lib/contabilidad/reportes/estados-lab", async importOriginal => ({ ...(await importOriginal<typeof import("@/lib/contabilidad/reportes/estados-lab")>()), exigirLab: async () => {} }));   // la guarda real de 3 perfiles se acredita en estados-lab-perfiles.test.ts y en el job guarda-laboratorio-linux
@@ -33,6 +33,13 @@ import { listarAnticiposLab, registrarAnticipoLab, reversarAnticipoIntegradoLab 
 import { aplicarAnticipoLab, reversarAplicacionAnticipoLab } from "@/lib/facturacion/aplicaciones-anticipo-lab";
 import { reservarDevolucionLab } from "@/lib/contabilidad/cxc/devolucion-reserva-lab";
 import { anularDevolucionLab, autorizarDevolucionLab, emitirDevolucionLab, sincronizarDevolucionLab } from "@/lib/contabilidad/cxc/devolucion-integrada-lab";
+import { importarNeutro, previsualizarNeutro, revertirNeutro, type OpcionesNeutro } from "@/lib/contabilidad/migracion/motor-neutro";
+import { PUERTOS, promover, revertirPromocionCxcAbiertos, type Puertos } from "@/lib/contabilidad/migracion/promocion";
+import { tablaDesdeCsv } from "@/lib/contabilidad/migracion/adaptadores";
+import type { FormatoNeutro } from "@/lib/contabilidad/migracion/formatos-neutros";
+import { cobrarAbiertoLab, reversarCobroAbiertoLab } from "@/lib/contabilidad/cxc/cobros-abiertos-lab";
+import { consultarCxcAbiertosTx } from "@/lib/contabilidad/cxc/abiertos-neutros-lab";
+import { estadoCuentaLab } from "@/lib/contabilidad/cxc/estado-cuenta-lab";
 import { ORIGENES_DESEMBOLSO } from "@/lib/tesoreria/desembolsos-origenes";
 import { conciliarAutomatico, deshacerConciliacion } from "@/lib/tesoreria/conciliacion";
 import { conciliarIngresosAutomatico } from "@/lib/tesoreria/conciliacion-ingresos";
@@ -206,5 +213,56 @@ describe.skipIf(!habilitado)("MIL-CONSOL-01 E: recorridos de negocio sobre el es
     expect(await disponible()).toBe("1000.00"); expect(await saldo(A, "2205")).toBe(-1000);
     expect(await saldo(A, "1105")).toBe(base1105);   // la devolución revertida no deja tránsito
     void base1101;
+  }, 120000);
+
+  it("E4: migración de documento histórico (motor neutral) → saldo de apertura → cobro → estado de cuenta → reversión (entidad B)", async () => {
+    const FUENTES: Partial<Record<FormatoNeutro, string>> = {
+      "NEUTRO-CUENTAS-1": "codigo,nombre,tipo,codigo_padre,imputable\n1,ACTIVO,Activo,,N\n130101,Clientes,Activo,1,S\n2,PASIVO,Pasivo,,N\n210101,Capital sintético,Pasivo,2,S\n",
+      "NEUTRO-SALDOS-CONTABLES-1": "cuenta,fecha_corte,saldo_deudor,saldo_acreedor\n130101,2026-12-31,1750.10,\n210101,2026-12-31,,1750.10\n",
+      "NEUTRO-CLIENTES-1": "codigo,nombre,nit,estado\nC001,Cliente uno,1234567,ACTIVO\nC002,Cliente dos,CF,ACTIVO\n",
+      "NEUTRO-CXC-ABIERTOS-1": "cliente,documento,fecha,vencimiento,saldo,moneda\nC001,F-200,2026-11-15,2026-12-15,500.00,GTQ\nC002,F-201,2026-11-20,2026-12-20,\"1,250.10\",GTQ\n",
+    };
+    const lotes: Record<string, number> = {};
+    const importar = async (f: FormatoNeutro) => { const p = await previsualizarNeutro(1, 91, CB, { formato: f, tabla: tablaDesdeCsv(FUENTES[f]!), nombreOrigen: `s-${f}.csv` } as OpcionesNeutro); expect(p.rechazados, f).toBe(0); await importarNeutro(1, 91, CB, p.loteId); lotes[f] = p.loteId; };
+    const puertos: Puertos = { ...PUERTOS, crearCliente: async (e, d) => { await b.pool.query("INSERT INTO clientes (empresa_id, codigo, nombre) VALUES (?,?,?)", [e, d.codigo, d.nombre]); } };
+    await importar("NEUTRO-CUENTAS-1"); await importar("NEUTRO-SALDOS-CONTABLES-1"); await importar("NEUTRO-CLIENTES-1"); await importar("NEUTRO-CXC-ABIERTOS-1");
+    const idCta = async (cod: string) => Number((await q("SELECT id FROM cont_cuentas WHERE empresa_id=1 AND entidad_id=11 AND codigo=?", [cod]))[0].id);
+    await b.pool.query("INSERT INTO cont_cuentas_rol(empresa_id,entidad_id,rol,cuenta_id) VALUES (1,11,'CLIENTES',?),(1,11,'BANCOS',?)", [await idCta("130101"), await idCta("1101")]);
+    await guardarClasificacion(1, "t", CB, [{ cuentaId: await idCta("1101"), grupo: "ACTIVO", seccion: "Corriente", esEfectivo: true }]);
+    await b.pool.query("INSERT INTO cont_fiscal_asignaciones(empresa_id,entidad_id,usuario_id,vigente,actualizado_por,puede_consultar,puede_gestionar,puede_aprobar) VALUES (1,11,92,1,92,1,1,1) ON DUPLICATE KEY UPDATE vigente=1");
+    { const c = await b.pool.getConnection(); try { await c.beginTransaction(); await definirReglaTx(c, 1, CB, { tipo: ORIGENES_INGRESO.CXC_COBRO.tipoEvento, moneda: "GTQ", estado: "SINTETICA", lineas: ORIGENES_INGRESO.CXC_COBRO.regla as never }); await c.commit(); } finally { c.release(); } }
+    const bancoB = (await crearCuentaBancaria(B, U, { cuentaContableId: await idCta("1101"), banco: "Banco B", alias: "Operativa B", moneda: "GTQ" })).id;
+    await guardarPolitica(B, U, { voucherPrefijo: "EGB", numeracionCheque: "AL_EMITIR", contabilizacion: "LABORATORIO" });
+    const asientosAntes = await conteo("cont_asientos", "entidad_id=11");
+    await promover(1, "u91", CB, "CLIENTE", { autorizo: true }, puertos);
+    expect(await promover(1, "u91", CB, "CXC_ABIERTO", { autorizo: true }, puertos)).toMatchObject({ promovidos: 2, yaExistian: 0 });
+    expect(await conteo("cont_asientos", "entidad_id=11")).toBe(asientosAntes);   // la cartera migrada no genera asientos por sí misma
+    const abierto = Number((await q("SELECT id FROM cxc_abiertos_neutros_lab WHERE entidad_id=11 AND documento='F-200'"))[0].id);
+    const entrada = { abiertoId: abierto, fecha: "2026-12-15", monto: "250.00", referencia: "COBRO-HIST-250", cuentaBancariaId: bancoB, clave: "cons-cobro-historico-250" };
+    const act11 = { empresaId: 1, usuarioId: 91, usuario: "u91" };
+    const intentos = await Promise.all(Array.from({ length: 3 }, () => cobrarAbiertoLab(act11, 11, entrada)));
+    expect(intentos.filter(x => !x.repetido)).toHaveLength(1);
+    const cobro = intentos[0];
+    const cx = await b.pool.getConnection();
+    try {
+      await cx.beginTransaction();
+      const c001 = Number((await q("SELECT id FROM clientes WHERE empresa_id=1 AND codigo='C001'"))[0].id);
+      const carteraB = await consultarCxcAbiertosTx(cx, 1, CB, "2026-12-31", c001);
+      expect(carteraB.documentos.find((x: { id: number }) => x.id === abierto)?.saldo).toBe("250.00");
+      const estado = await estadoCuentaLab(cx, 1, 11, c001, "GTQ");
+      expect(estado.documentosMigrados.find((x: { id: number }) => x.id === abierto)?.saldo).toBe("250.00");
+      await cx.commit();
+    } finally { cx.release(); }
+    await expect(cobrarAbiertoLab(act11, 11, { ...entrada, referencia: "OTRA" })).rejects.toMatchObject({ codigo: "CLAVE_REUTILIZADA" });
+    await expect(cobrarAbiertoLab(act11, 11, { ...entrada, monto: "250.01", referencia: "EXCESO", clave: "cons-cobro-historico-exceso" })).rejects.toMatchObject({ codigo: "SOBREAPLICACION" });
+    expect(await conteo("cont_asientos", "entidad_id=11")).toBe(asientosAntes + 1);   // solo el asiento del cobro
+    expect((await reversarCobroAbiertoLab(act11, 11, cobro.id, "Reversión sintética")).repetido).toBe(false);
+    expect((await reversarCobroAbiertoLab(act11, 11, cobro.id, "Reversión sintética")).repetido).toBe(true);
+    const c2 = await b.pool.getConnection();
+    try { await c2.beginTransaction(); expect((await consultarCxcAbiertosTx(c2, 1, CB, "2026-12-31", Number((await q("SELECT id FROM clientes WHERE empresa_id=1 AND codigo='C001'"))[0].id))).documentos.find((x: { id: number }) => x.id === abierto)?.saldo).toBe("500.00"); await c2.commit(); } finally { c2.release(); }
+    expect(await revertirPromocionCxcAbiertos(1, "u91", CB, { autorizo: true, motivo: "Archivo de origen incorrecto" }, puertos)).toEqual({ clase: "CXC_ABIERTO", revertidos: 2 });
+    void revertirNeutro; void lotes;
+    // aislamiento: la entidad A no vio nada de la cartera migrada de B
+    expect(await conteo("cxc_abiertos_neutros_lab", "entidad_id=10")).toBe(0);
   }, 120000);
 });
