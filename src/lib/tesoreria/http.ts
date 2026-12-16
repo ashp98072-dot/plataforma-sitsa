@@ -12,6 +12,8 @@ import { conciliacionesIngresoDeExtracto, conciliarIngresoManual, conciliarIngre
 import { chequesPendientes, controlCorrelativos, csvCorrelativos, csvPendientes } from "./reportes-cheques";
 import { reimprimirComprobante, listarReimpresiones, reimpresionPdf } from "./comprobante-reimpresion";
 import { comprobanteEgreso, comprobanteEgresoPdf } from "./comprobante-egreso";
+import { chequesAnulados, csvChequesAnulados, csvLibroBancos, guardarTipotr, libroBancos, listarTipotr, xlsxChequesAnulados, xlsxLibroBancos } from "./libro-bancos";
+import { comprobanteIngreso, comprobanteIngresoPdf, listarReimpresionesIngreso, reimprimirComprobanteIngreso } from "./comprobante-ingreso";
 import { entero } from "./nucleo";
 
 const NO_STORE = { "Cache-Control": "private, no-store" };
@@ -158,3 +160,34 @@ export const comprobanteEgresoHttp = (req: Request, slug: string, id: string) =>
   if (c.sp.get("formato") !== "pdf") return json({ comprobante: comp });
   return new NextResponse(new Uint8Array(await comprobanteEgresoPdf(comp)), { headers: { ...NO_STORE, "Content-Type": "application/pdf", "Content-Disposition": `inline; filename="comprobante-${comp.desembolso.numeroVoucher ?? comp.desembolso.id}.pdf"` } });
 });
+
+// ── Libro de bancos neutral, TIPOTR configurable, cheques anulados y comprobante de ingreso (MIL-ACEL-17 C, laboratorio) ──
+const xlsxRespuesta = (b: Buffer, nombre: string) => new NextResponse(new Uint8Array(b), { headers: { ...NO_STORE, "Content-Type": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", "Content-Disposition": `attachment; filename="${nombre}"` } });
+export const libroBancosHttp = (req: Request, slug: string) => proteger(req, slug, "tes_conciliacion", "ver", async c => {
+  const r = await libroBancos(amb(c), { cuentaBancariaId: entero(c.sp.get("cuenta"), "Cuenta bancaria"), desde: c.sp.get("desde") ?? "", hasta: c.sp.get("hasta") ?? "", saldoInicialDeclarado: c.sp.get("saldoInicial") });
+  const f = c.sp.get("formato");
+  if (f === "csv") return csvRespuesta(csvLibroBancos(r), `libro-bancos-${r.cuentaBancariaId}-${r.desde}-${r.hasta}.csv`);
+  if (f === "xlsx") return xlsxRespuesta(await xlsxLibroBancos(r), `libro-bancos-${r.cuentaBancariaId}-${r.desde}-${r.hasta}.xlsx`);
+  return json({ reporte: r });
+});
+export const listarTipotrHttp = (req: Request, slug: string) => proteger(req, slug, "tes_politica", "ver", async c => json(await listarTipotr(amb(c))));
+export const guardarTipotrHttp = (req: Request, slug: string) => proteger(req, slug, "tes_politica", "editar", async c => json(await guardarTipotr(amb(c), c.actor, await cuerpo(req))));
+export const chequesAnuladosHttp = (req: Request, slug: string) => proteger(req, slug, "tes_cheques", "ver", async c => {
+  const cuenta = c.sp.get("cuenta");
+  const r = await chequesAnulados(amb(c), { cuentaBancariaId: cuenta ? entero(cuenta, "Cuenta bancaria") : undefined, desde: c.sp.get("desde") ?? undefined, hasta: c.sp.get("hasta") ?? undefined });
+  const f = c.sp.get("formato");
+  if (f === "csv") return csvRespuesta(csvChequesAnulados(r), "cheques-anulados.csv");
+  if (f === "xlsx") return xlsxRespuesta(await xlsxChequesAnulados(r), "cheques-anulados.xlsx");
+  return json({ reporte: r });
+});
+export const comprobanteIngresoHttp = (req: Request, slug: string, id: string) => proteger(req, slug, "tes_conciliacion", "ver", async c => {
+  const comp = await comprobanteIngreso(amb(c), entero(id, "Ingreso"));
+  if (c.sp.get("formato") !== "pdf") return json({ comprobante: comp });
+  return new NextResponse(new Uint8Array(await comprobanteIngresoPdf(comp)), { headers: { ...NO_STORE, "Content-Type": "application/pdf", "Content-Disposition": `inline; filename="comprobante-${comp.ingreso.numero}.pdf"` } });
+});
+export const reimprimirComprobanteIngresoHttp = (req: Request, slug: string, id: string) => proteger(req, slug, "tes_conciliacion", "editar", async c => {
+  const { reimpresion, comprobante } = await reimprimirComprobanteIngreso(amb(c), c.actor, entero(id, "Ingreso"), await cuerpo(req));
+  if (c.sp.get("formato") !== "pdf") return json({ reimpresion, comprobante }, 201);
+  return new NextResponse(new Uint8Array(await comprobanteIngresoPdf(comprobante, reimpresion)), { status: 201, headers: { ...NO_STORE, "Content-Type": "application/pdf", "Content-Disposition": `inline; filename="reimpresion-${reimpresion.secuencia}-${comprobante.ingreso.numero}.pdf"` } });
+});
+export const listarReimpresionesIngresoHttp = (req: Request, slug: string, id: string) => proteger(req, slug, "tes_conciliacion", "ver", async c => json({ reimpresiones: await listarReimpresionesIngreso(amb(c), entero(id, "Ingreso")) }));
