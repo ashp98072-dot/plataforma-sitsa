@@ -650,6 +650,27 @@ CAMBIOS += [
 ]
 
 
+# ── MIL-ACEL-13 (2026-12-16): conciliación de ingresos, integración CxP↔Tesorería y alternativas de anticipos (laboratorio, sin aprobación de negocio) ──
+# G10 y F10 estaban desactualizadas: la evidencia (T4 desde MIL-ACEL-03; pago/devolución con Tesorería desde MIL-ACEL-11/12) ya existía. Se reclasifican con el MISMO criterio de siempre (clase 3 = implementada en laboratorio con pruebas, no integrada a producción).
+_A13 = {
+ "G10": (3, "Conciliación bancaria persistente en laboratorio con extracto SINTÉTICO: débitos contra desembolsos (T4) y créditos contra ingresos de Tesorería (T6), automática por monto+referencia+moneda sin ambigüedad, manual, desconciliación con motivo e historial, y guarda que impide revertir un ingreso conciliado. Falta parser de extractos reales, política de tolerancias, cierre mensual y partidas en tránsito de depósitos", 8,
+         dict(arch="src/lib/tesoreria/conciliacion.ts;src/lib/tesoreria/conciliacion-ingresos.ts;src/lib/tesoreria/sql/tes-t4-laboratorio.sql;src/lib/tesoreria/sql/tes-t6-conciliacion-ingresos-laboratorio.sql;src/components/contabilidad/tesoreria-conciliacion.tsx", tablas="tes_extractos;tes_extracto_lineas;tes_conciliaciones;tes_conciliaciones_ingreso_lab", api="contabilidad/tesoreria/extractos;contabilidad/tesoreria/conciliaciones;contabilidad/tesoreria/conciliaciones-ingreso;contabilidad/tesoreria/ingresos", ui="contabilidad/tesoreria", pruebas="tesoreria-t4.db.test.ts;conciliacion-ingresos.db.test.ts;tesoreria-navegador.mjs")),
+ "F10": (3, "CxP con Tesorería en laboratorio: pago de obligaciones con desembolso de Tesorería (un solo asiento, reverso en cascada), devolución de anticipo con ingreso de Tesorería (un evento, un asiento, idempotente) y conciliación bancaria real de ese ingreso. Sin aprobación de política y solo quetzales", 5,
+         dict(arch="src/lib/contabilidad/cxp/pago-tesoreria.ts;src/lib/tesoreria/ingresos-devolucion.ts;src/lib/tesoreria/conciliacion-ingresos.ts", tablas="cxp_pagos;tes_desembolsos;tes_ingresos_lab", pruebas="pagos-tesoreria.db.test.ts;devolucion-tesoreria.db.test.ts;anticipos-recorrido.db.test.ts")),
+ "C08": (3, "Anticipo registrado, aplicado, devuelto con ingreso de Tesorería conciliado de verdad y revertido, con los escritores reales y el perfil de CI de exigirLab. El anticipo y su aplicación NO generan asiento (decisión #15): se documentan y prueban tres alternativas sintéticas (A0 sin asiento, A1 contra Proveedores, A2 activo separado) y cómo concilian Mayor y auxiliar; ninguna aprobada", 5,
+         dict(arch="src/lib/contabilidad/cxp/anticipos-lab.ts;src/lib/contabilidad/cxp/anticipos-alternativas.ts;src/lib/contabilidad/reportes/estados-lab.ts;src/lib/contabilidad/cxp/reportes-cxp.ts", tablas="cxp_anticipo_lab;cxp_anticipo_aplicacion_lab;cxp_anticipo_devolucion_lab", pruebas="anticipos-recorrido.db.test.ts;anticipos-alternativas.db.test.ts;estados-lab-ci.test.ts;devolucion-tesoreria.db.test.ts")),
+}
+for _f in FILAS:
+    if _f["id"] in _A13:
+        c, pend, esf, extra = _A13[_f["id"]]
+        _f["clase"], _f["pend"], _f["esf"] = c, pend, esf
+        _f.update(extra)
+CAMBIOS += [
+  ("2026-12-16", "G10,F10", "MIL-ACEL-13: filas desactualizadas reclasificadas a clase 3 con evidencia ya existente (conciliación persistente T4+T6; CxP↔Tesorería con pago, devolución e ingreso conciliado); mismo criterio, sin cambios de reglas"),
+  ("2026-12-16", "C08", "MIL-ACEL-13: conciliación real del ingreso de la devolución y alternativas A0/A1/A2 de contabilización de anticipos (decisión #15 sigue pendiente)"),
+]
+
+
 def _verificar_rutas():
     faltan = []
     for f in FILAS:
