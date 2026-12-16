@@ -7,7 +7,12 @@ export type ActorTes = { id: number };
 export type AmbitoTes = { empresaId: number; entidadId: number };
 
 /** Orden de bloqueos de Tesorería: empresa → entidad (bloquearAmbito) → cuenta bancaria → chequera → números → eventos. Nunca al revés. */
-export async function conTxTes<T>(ambito: AmbitoTes, actor: ActorTes, fn: (c: PoolConnection) => Promise<T>): Promise<T> {
+export async function conTxTes<T>(ambito: AmbitoTes, actor: ActorTes, fn: (c: PoolConnection) => Promise<T>, existente?: PoolConnection): Promise<T> {
+  // Puerto compartido (MIL-ACEL-16): con una conexión existente NO se abre, confirma ni deshace nada; el dueño de la transacción (p. ej. CxC) decide. Los conflictos SQL se propagan sin reintentos.
+  if (existente) {
+    await bloquearAmbito(existente, ambito.empresaId, { entidadId: ambito.entidadId, usuarioId: actor.id, admin: false }, true);
+    return fn(existente);
+  }
   const c = await getPool().getConnection();
   try {
     await c.beginTransaction();

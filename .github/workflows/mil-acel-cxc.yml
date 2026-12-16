@@ -95,8 +95,9 @@ jobs:
       - name: Ingresos y conciliación en base desechable
         env:
           TES_ARNES_DESTRUCTIVO: SI
+          TES_EXIGIR_11_8_9: SI
           TES_DB_PORT: '3407'
-        run: npx vitest run src/lib/tesoreria/ingresos-clientes.db.test.ts src/lib/tesoreria/conciliacion-ingresos.db.test.ts --no-file-parallelism
+        run: npx vitest run src/lib/tesoreria/ingresos-clientes.db.test.ts src/lib/tesoreria/conciliacion-ingresos.db.test.ts src/lib/tesoreria/puertos-vinculos-fallo-cerrado.db.test.ts --no-file-parallelism
   mariadb-condiciones:
     runs-on: ubuntu-24.04
     services:

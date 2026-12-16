@@ -18,7 +18,9 @@ export type Desembolso = {
   beneficiarioTipo: "PROVEEDOR" | "EMPLEADO" | "OTRO"; beneficiarioRef: number | null; beneficiarioNombre: string; concepto: string; estado: EstadoDesembolso;
   referenciaPago: string | null; version: number; preparadoPor: number; autorizadoPor: number | null; firmas: number; firmasRequeridas: number | null; motivoAnulacion: string | null;
 };
-import { contabilizarDesembolso, reversarHecho, TIPO_EMITIDO } from "./contabilizacion";
+import { reversarVinculosTx } from "./puertos-vinculos";
+import { contabilizarDesembolso, reversarHecho } from "./contabilizacion";
+import { tipoEmisionDeDesembolso } from "./desembolsos-origenes";
 const COLS = `d.id, d.cuenta_bancaria_id, d.instrumento, d.numero_voucher, d.moneda, d.monto, DATE_FORMAT(d.fecha_documento,'%Y-%m-%d') AS fecha_documento, d.beneficiario_tipo, d.beneficiario_ref,
   d.beneficiario_nombre, d.concepto, d.estado, d.referencia_pago, d.version, d.preparado_por, d.autorizado_por, d.motivo_anulacion, d.huella, d.clave_idempotencia,
   (SELECT COUNT(*) FROM tes_desembolso_firmas f WHERE f.desembolso_id = d.id) AS firmas`;
@@ -51,7 +53,7 @@ export async function cargarConCuenta(c: PoolConnection, a: AmbitoTes, id: numbe
 export const exigirVersion = (r: RowDataPacket, v: number) => { if (Number(r.version) !== v) throw ErroresTes.version(); };
 export const transicionInvalida = (r: RowDataPacket, accion: string) => new ErrorTes(`No se puede ${accion} un desembolso en estado ${r.estado}.`, 409, "TRANSICION_INVALIDA");
 
-export async function crearDesembolso(a: AmbitoTes, actor: ActorTes, d: Record<string, unknown>): Promise<Desembolso & { repetido: boolean }> {
+export async function crearDesembolso(a: AmbitoTes, actor: ActorTes, d: Record<string, unknown>, existente?: PoolConnection): Promise<Desembolso & { repetido: boolean }> {
   const cuentaId = entero(d.cuentaBancariaId, "Cuenta bancaria");
   const instrumento = d.instrumento;
   if (instrumento !== "CHEQUE" && instrumento !== "TRANSFERENCIA") throw new ErrorTes("Instrumento inválido.", 400, "CAMPO_INVALIDO");
@@ -83,10 +85,10 @@ export async function crearDesembolso(a: AmbitoTes, actor: ActorTes, d: Record<s
        VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)`, [a.empresaId, a.entidadId, cuentaId, instrumento, moneda, montoN, fecha, tipo, ref, nombre, concepto, clave, huella, actor.id]);
     await registrarEvento(c, a, actor, { objeto: "DESEMBOLSO", objetoId: r.insertId, accion: "CREAR", nuevo: "BORRADOR", detalle: { instrumento, moneda, monto: montoN } });
     return { ...des(await cargarBloqueado(c, a, r.insertId)), repetido: false };
-  });
+  }, existente);
 }
 
-export async function solicitarDesembolso(a: AmbitoTes, actor: ActorTes, id: number, d: Record<string, unknown>): Promise<Desembolso> {
+export async function solicitarDesembolso(a: AmbitoTes, actor: ActorTes, id: number, d: Record<string, unknown>, existente?: PoolConnection): Promise<Desembolso> {
   const v = versionEsperada(d.version), did = entero(id, "Desembolso");
   return conTxTes(a, actor, async c => {
     const r = await cargarConCuenta(c, a, did); exigirVersion(r, v);
@@ -94,7 +96,7 @@ export async function solicitarDesembolso(a: AmbitoTes, actor: ActorTes, id: num
     await c.query("UPDATE tes_desembolsos SET estado='SOLICITADO', version=version+1 WHERE empresa_id=? AND entidad_id=? AND id=?", [a.empresaId, a.entidadId, did]);
     await registrarEvento(c, a, actor, { objeto: "DESEMBOLSO", objetoId: did, accion: "SOLICITAR", anterior: "BORRADOR", nuevo: "SOLICITADO" });
     return des(await cargarBloqueado(c, a, did));
-  });
+  }, existente);
 }
 
 /** Devuelve a BORRADOR (rechazo del autorizador o corrección del preparador). Las firmas parciales se invalidan: cambió el estado del documento. */
@@ -110,7 +112,7 @@ export async function devolverDesembolso(a: AmbitoTes, actor: ActorTes, id: numb
   });
 }
 
-export async function autorizarDesembolso(a: AmbitoTes, actor: ActorTes, id: number, d: Record<string, unknown>): Promise<Desembolso> {
+export async function autorizarDesembolso(a: AmbitoTes, actor: ActorTes, id: number, d: Record<string, unknown>, existente?: PoolConnection): Promise<Desembolso> {
   const v = versionEsperada(d.version), did = entero(id, "Desembolso");
   return conTxTes(a, actor, async c => {
     const r = await cargarConCuenta(c, a, did); exigirVersion(r, v);
@@ -136,10 +138,10 @@ export async function autorizarDesembolso(a: AmbitoTes, actor: ActorTes, id: num
       await registrarEvento(c, a, actor, { objeto: "DESEMBOLSO", objetoId: did, accion: "AUTORIZAR", anterior: "SOLICITADO", nuevo: "AUTORIZADO", detalle: { voucher, firmas: firmas + 1, requeridas } });
     }
     return des(await cargarBloqueado(c, a, did), requeridas);
-  });
+  }, existente);
 }
 
-export async function anularDesembolso(a: AmbitoTes, actor: ActorTes, id: number, d: Record<string, unknown>): Promise<Desembolso> {
+export async function anularDesembolso(a: AmbitoTes, actor: ActorTes, id: number, d: Record<string, unknown>, existente?: PoolConnection): Promise<Desembolso> {
   const v = versionEsperada(d.version), did = entero(id, "Desembolso"), motivo = texto(d.motivo, "Motivo", 500)!;
   return conTxTes(a, actor, async c => {
     const r = await cargarConCuenta(c, a, did); exigirVersion(r, v);
@@ -148,13 +150,14 @@ export async function anularDesembolso(a: AmbitoTes, actor: ActorTes, id: number
     if (r.estado === "EMITIDO" && r.instrumento === "CHEQUE") throw new ErrorTes("Para anular un desembolso con cheque emitido, anula el cheque.", 409, "ANULAR_CHEQUE");
     await c.query("UPDATE tes_desembolsos SET estado='ANULADO', anulado_por=?, anulado_en=CURRENT_TIMESTAMP, motivo_anulacion=?, version=version+1 WHERE empresa_id=? AND entidad_id=? AND id=?", [actor.id, motivo, a.empresaId, a.entidadId, did]);
     await registrarEvento(c, a, actor, { objeto: "DESEMBOLSO", objetoId: did, accion: "ANULAR", anterior: r.estado, nuevo: "ANULADO", motivo, detalle: { voucher: r.numero_voucher ?? null } });
-    if (r.estado === "EMITIDO") await reversarHecho(c, a, actor, { tipo: TIPO_EMITIDO, origen: { tipo: "TES_DESEMBOLSO", id: did }, motivo, fecha: typeof d.fechaReverso === "string" ? d.fechaReverso : null });
+    if (r.estado === "EMITIDO") await reversarHecho(c, a, actor, { tipo: await tipoEmisionDeDesembolso(c, a, did), origen: { tipo: "TES_DESEMBOLSO", id: did }, motivo, fecha: typeof d.fechaReverso === "string" ? d.fechaReverso : null });
+    await reversarVinculosTx(c, a, actor.id, did, motivo);   // MIL-ACEL-11: el pago de CxP aplicado se reversa en el mismo acto
     return des(await cargarBloqueado(c, a, did));
-  });
+  }, existente);
 }
 
 /** Transferencia: AUTORIZADO → EMITIDO con referencia bancaria. (El cheque se emite en cheques.ts, que reutiliza tomarNumeroTx.) */
-export async function emitirTransferencia(a: AmbitoTes, actor: ActorTes, id: number, d: Record<string, unknown>): Promise<Desembolso> {
+export async function emitirTransferencia(a: AmbitoTes, actor: ActorTes, id: number, d: Record<string, unknown>, existente?: PoolConnection): Promise<Desembolso> {
   const v = versionEsperada(d.version), did = entero(id, "Desembolso"), ref = texto(d.referenciaPago, "Referencia de la transferencia", 120)!;
   return conTxTes(a, actor, async c => {
     const r = await cargarConCuenta(c, a, did); exigirVersion(r, v);
@@ -164,9 +167,9 @@ export async function emitirTransferencia(a: AmbitoTes, actor: ActorTes, id: num
     if (!cuenta.length || Number(cuenta[0].activa) !== 1) throw new ErrorTes("La cuenta bancaria está inactiva.", 409, "CUENTA_INACTIVA");
     await c.query("UPDATE tes_desembolsos SET estado='EMITIDO', referencia_pago=?, version=version+1 WHERE empresa_id=? AND entidad_id=? AND id=?", [ref, a.empresaId, a.entidadId, did]);
     await registrarEvento(c, a, actor, { objeto: "DESEMBOLSO", objetoId: did, accion: "EMITIR", anterior: "AUTORIZADO", nuevo: "EMITIDO", detalle: { referencia: ref } });
-    await contabilizarDesembolso(c, a, actor, { tipo: TIPO_EMITIDO, origen: { tipo: "TES_DESEMBOLSO", id: did }, fecha: r.fecha_documento, moneda: r.moneda, monto: r.monto });
+    await contabilizarDesembolso(c, a, actor, { tipo: await tipoEmisionDeDesembolso(c, a, did), origen: { tipo: "TES_DESEMBOLSO", id: did }, fecha: r.fecha_documento, moneda: r.moneda, monto: r.monto });
     return des(await cargarBloqueado(c, a, did));
-  });
+  }, existente);
 }
 
 export async function obtenerDesembolso(a: AmbitoTes, id: number): Promise<Desembolso> {
