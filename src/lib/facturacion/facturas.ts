@@ -8,6 +8,7 @@ import { getPool, query } from "@/lib/db";
 import { conConexionFiscalLectura } from "@/lib/contabilidad/conexion-fiscal-lectura";
 import { conexionFiscalActual } from "@/lib/contabilidad/conexion-fiscal-contexto";
 import { autorizarViajeFiscalTx, ErrorAtribucionFiscalViaje } from "@/lib/tms/atribucion-fiscal-viaje";
+import { acreditarVencimientoEnEmisionTx, ErrorVencimientoEmision } from "@/lib/contabilidad/cxc/condiciones";
 import { entidadContableDeLaboratorio, bloquearAmbitoFactura, contabilizarAlEmitirTx, revertirAlAnularTx } from "./contabilizacion";
 import { estadoFiscalFactura, rechazoAnulacionPorEstadoFiscal } from "./estado-fiscal-factura";
 import { conTransaccionFiscal, ErrorTransaccionFiscal, type ContextoTransaccionFiscal } from "@/lib/contabilidad/fiscal-transaccion";
@@ -1739,7 +1740,7 @@ export async function emitirFactura(
     const entidades = fiscal.entidades;
     if (!entidades.length) return ERROR_FISCAL;
     const [facturaRows] = await conn.query<RowDataPacket[]>(
-      `SELECT id, estado_admin, numero_factura, DATE_FORMAT(fecha_emision, '%Y-%m-%d') AS fecha_emision, monto_total, moneda
+      `SELECT id, estado_admin, numero_factura, DATE_FORMAT(fecha_emision, '%Y-%m-%d') AS fecha_emision, monto_total, moneda, cliente_id
        FROM fact_facturas WHERE id = ? AND empresa_id = ? AND entidad_id IN (${entidades.map(() => "?").join(",")}) LIMIT 1 FOR UPDATE`,
       [facturaId, actor.empresaId, ...entidades],
     );
@@ -1807,6 +1808,16 @@ export async function emitirFactura(
         cambios: diferencias({ numero: factura.numero_factura, fecha: factura.fecha_emision, estado: "Borrador" }, { numero: numeroFinal, fecha: fechaFinal, estado: "Emitida" }),
       });
 
+    // MIL-ACEL-15 (laboratorio): el vencimiento se acredita en ESTA transacción, con la MISMA conexión, después de que la factura quedó Emitida y antes de contabilizar; si algo falla, todo se revierte.
+    // Orden: empresa → entidad → B1 → viajes → factura → cliente → condición → vencimiento. Sin condición acreditada se emite igual (comportamiento de laboratorio PENDIENTE de aprobación). Sin las tablas de laboratorio de CxC no hay nada que acreditar.
+    if (entidadLab != null && ctxEmision.entidadId === entidadLab && factura.cliente_id != null) {
+      try {
+        await acreditarVencimientoEnEmisionTx(conn, { empresaId: actor.empresaId, entidadId: entidadLab, usuarioId: actor.usuarioId }, { facturaId, clienteId: Number(factura.cliente_id), fechaEmision: String(fechaFinal) });
+      } catch (e) {
+        if (e instanceof ErrorVencimientoEmision) return { ok: false, error: `No se emitió: no se pudo acreditar el vencimiento (${e.codigo}).`, status: 409 };
+        if ((e as { code?: string }).code !== "ER_NO_SUCH_TABLE") throw e;
+      }
+    }
     if (entidadLab != null && ctxEmision.entidadId === entidadLab) {
       const cont = await contabilizarAlEmitirTx(conn, { empresaId: actor.empresaId, usuarioId: actor.usuarioId, usuario: actor.usuario || "sistema" }, facturaId, entidadLab);
       if (!cont.ok) return cont;

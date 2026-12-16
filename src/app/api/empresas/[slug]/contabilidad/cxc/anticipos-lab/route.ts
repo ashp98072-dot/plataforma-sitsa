@@ -7,6 +7,11 @@ import type { RowDataPacket } from 'mysql2/promise';
 import {aplicarAnticipoLab,reversarAplicacionAnticipoLab} from '@/lib/facturacion/aplicaciones-anticipo-lab';
 
 const headers={'Cache-Control':'private, no-store'};
+function fechaFiltroValida(fecha:string) {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(fecha)) return false;
+  const fechaUtc = new Date(`${fecha}T00:00:00.000Z`);
+  return Number.isFinite(fechaUtc.getTime()) && fechaUtc.toISOString().slice(0,10) === fecha;
+}
 function error(e:unknown){
   if(e instanceof ErrorCobro)return NextResponse.json({error:e.message,codigo:e.codigo},{status:e.status,headers});
   if((e as {code?:string})?.code==='ER_DUP_ENTRY')return NextResponse.json({error:'Ya existe un anticipo con esa referencia para el cliente.',codigo:'REFERENCIA_DUPLICADA'},{status:409,headers});
@@ -19,7 +24,7 @@ export async function GET(req:Request,ctx:{params:Promise<{slug:string}>}){
     if(sp.get('paginado')==='1') {
       const pagina=Number(sp.get('pagina')??'1'),paginaMovimientos=Number(sp.get('paginaMovimientos')??'1');
       const fecha=sp.get('fecha')??'',moneda=sp.get('moneda')??'',estado=sp.get('estado')??'';
-      if(!Number.isSafeInteger(pagina)||pagina<1||pagina>100000||!Number.isSafeInteger(paginaMovimientos)||paginaMovimientos<1||paginaMovimientos>100000||(!/^\d{4}-\d{2}-\d{2}$/.test(fecha)&&fecha!=='')||!['','GTQ','USD','SIN_MONEDA'].includes(moneda)||!['','Vigente','Reversado'].includes(estado))throw new ErrorCobro('Filtros inválidos.',400,'DATOS_INVALIDOS');
+      if(!Number.isSafeInteger(pagina)||pagina<1||pagina>100000||!Number.isSafeInteger(paginaMovimientos)||paginaMovimientos<1||paginaMovimientos>100000||(fecha!==''&&!fechaFiltroValida(fecha))||!['','GTQ','USD','SIN_MONEDA'].includes(moneda)||!['','Vigente','Reversado'].includes(estado))throw new ErrorCobro('Filtros inválidos.',400,'DATOS_INVALIDOS');
       const texto=(nombre:string)=>(sp.get(nombre)??'').trim().slice(0,120);
       return NextResponse.json(await listarAnticiposPaginadosLab(actor,a.entidadId,{cliente:texto('cliente'),referencia:texto('referencia'),factura:texto('factura'),fecha,moneda,estado,pagina,paginaMovimientos}),{headers});
     }

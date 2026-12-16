@@ -5,6 +5,9 @@ import { parsearMontoCobro } from "@/lib/contabilidad/cxc/monto";
 import { lineaBitacora, type EventoBitacoraVista } from "@/lib/facturacion/bitacora-formato";
 import { CobrosAplicadosPanel } from "@/components/contabilidad/cobros-aplicados-panel";
 import { AnticiposCxcLab } from '@/components/contabilidad/anticipos-cxc-lab';
+import { CxcAntiguedad } from '@/components/contabilidad/cxc-antiguedad';
+import { CxcCondicionesLab } from '@/components/contabilidad/cxc-condiciones-lab';
+import { CxcEstadoCuentaLab } from '@/components/contabilidad/cxc-estado-cuenta-lab';
 
 type Entidad = { id: number; codigo: string; nombre: string; activa: number };
 type Documento = {
@@ -30,7 +33,7 @@ async function api(url: string, init?: RequestInit) {
 export function CxcClient({ slug, puedeVer, puedeCobrar, puedeVerBitacora = false, puedeAnularCobro = false, anticiposLab = false, sesionAnticipos = '' }: { slug: string; puedeVer: boolean; puedeCobrar: boolean; puedeVerBitacora?: boolean; puedeAnularCobro?: boolean; anticiposLab?: boolean; sesionAnticipos?: string }) {
   const [entidades, setEntidades] = useState<Entidad[]>([]);
   const [entidadId, setEntidadId] = useState("");
-  const [vista, setVista] = useState<"documentos" | "cobros" | "aplicados" | "bitacora" | "legado" | "anticipos">("documentos");
+  const [vista, setVista] = useState<"documentos" | "cobros" | "aplicados" | "bitacora" | "legado" | "anticipos" | "antiguedad" | "condiciones" | "estado">("documentos");
   const [error, setError] = useState("");
   useEffect(() => {
     const ac = new AbortController();
@@ -56,6 +59,9 @@ export function CxcClient({ slug, puedeVer, puedeCobrar, puedeVerBitacora = fals
     {entidadId && puedeVer && <>
       <div className="flex gap-2">
         <button type="button" className={boton} aria-pressed={vista === "documentos"} onClick={() => setVista("documentos")}>Documentos</button>
+        <button type="button" className={boton} aria-pressed={vista === "antiguedad"} onClick={() => setVista("antiguedad")}>Antigüedad</button>
+        {anticiposLab && <button type="button" className={boton} aria-pressed={vista === "condiciones"} onClick={() => setVista("condiciones")}>Condiciones</button>}
+        {anticiposLab && <button type="button" className={boton} aria-pressed={vista === "estado"} onClick={() => setVista("estado")}>Estado de cuenta</button>}
         <button type="button" className={boton} aria-pressed={vista === "cobros"} onClick={() => setVista("cobros")}>Cobros</button>
         <button type="button" className={boton} aria-pressed={vista === "aplicados"} onClick={() => setVista("aplicados")}>Cobros a varias facturas</button>
         {anticiposLab && <button type="button" className={boton} aria-pressed={vista === "anticipos"} onClick={() => setVista("anticipos")}>Anticipos sintéticos</button>}
@@ -63,6 +69,9 @@ export function CxcClient({ slug, puedeVer, puedeCobrar, puedeVerBitacora = fals
         <button type="button" className={boton} aria-pressed={vista === "legado"} onClick={() => setVista("legado")}>Registros manuales (legado)</button>
       </div>
       {vista === "documentos" && <Documentos key={`d${entidadId}`} slug={slug} entidadId={entidadId} puedeCobrar={puedeCobrar} />}
+      {vista === "antiguedad" && <CxcAntiguedad key={`g${entidadId}`} slug={slug} entidadId={entidadId} />}
+      {vista === "condiciones" && anticiposLab && <CxcCondicionesLab key={`co${entidadId}`} slug={slug} entidadId={entidadId} puedeEditar={puedeCobrar} />}
+      {vista === "estado" && anticiposLab && <CxcEstadoCuentaLab key={`ec${entidadId}`} slug={slug} entidadId={entidadId} />}
       {vista === "cobros" && <Cobros key={`c${entidadId}`} slug={slug} entidadId={entidadId} />}
       {vista === "aplicados" && <CobrosAplicadosPanel key={`a${entidadId}`} slug={slug} entidadId={entidadId} puedeCobrar={puedeCobrar} puedeAnular={puedeAnularCobro} />}
       {vista === "anticipos" && anticiposLab && <AnticiposCxcLab key={`an${entidadId}`} slug={slug} entidadId={entidadId} puedeCobrar={puedeCobrar} puedeReversar={puedeAnularCobro} sesion={sesionAnticipos} />}

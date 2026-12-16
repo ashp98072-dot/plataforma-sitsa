@@ -1,0 +1,25 @@
+import Decimal from 'decimal.js';
+import type { PoolConnection, RowDataPacket } from 'mysql2/promise';
+
+/** Solo lectura con la conexión de B1 y la misma instantánea. Las fechas filtran movimientos, no reconstruyen saldos históricos. */
+export async function estadoCuentaLab(c:PoolConnection,empresa:number,entidad:number,cliente:number,moneda:string) {
+ const p=[empresa,entidad,cliente,moneda];
+ const [facturas]=await c.query<RowDataPacket[]>(`SELECT f.id,f.numero_factura,DATE_FORMAT(f.fecha_emision,'%Y-%m-%d') fecha,f.moneda,f.estado_admin,CAST(f.monto_total AS CHAR) monto
+ FROM fact_facturas f WHERE f.empresa_id=? AND f.entidad_id=? AND f.cliente_id=? AND f.moneda=? ORDER BY f.id`,p);
+ const [pagos]=await c.query<RowDataPacket[]>(`SELECT p.id,p.factura_id,DATE_FORMAT(p.fecha_pago,'%Y-%m-%d') fecha,CAST(p.monto AS CHAR) monto FROM fact_pagos p JOIN fact_facturas f ON f.id=p.factura_id AND f.empresa_id=p.empresa_id WHERE f.empresa_id=? AND f.entidad_id=? AND f.cliente_id=? AND f.moneda=? ORDER BY p.id`,p);
+ const [cobros]=await c.query<RowDataPacket[]>(`SELECT id,DATE_FORMAT(fecha_cobro,'%Y-%m-%d') fecha,CAST(monto_total AS CHAR) monto,estado,anulado_en,motivo_anulacion FROM fact_cobros WHERE empresa_id=? AND entidad_id=? AND cliente_id=? AND moneda=? ORDER BY id`,p);
+ const [aplicaciones]=await c.query<RowDataPacket[]>(`SELECT a.id,a.cobro_id,a.factura_id,CAST(a.monto AS CHAR) monto,c.estado FROM fact_cobro_aplicaciones a JOIN fact_cobros c ON c.empresa_id=a.empresa_id AND c.entidad_id=a.entidad_id AND c.id=a.cobro_id WHERE c.empresa_id=? AND c.entidad_id=? AND c.cliente_id=? AND c.moneda=? ORDER BY a.id`,p);
+ const [anticipos]=await c.query<RowDataPacket[]>(`SELECT id,DATE_FORMAT(fecha,'%Y-%m-%d') fecha,CAST(monto AS CHAR) monto,referencia,moneda FROM fact_anticipo_lab WHERE empresa_id=? AND entidad_id=? AND cliente_id=? AND moneda=? ORDER BY id`,p);
+ const [aplicacionesAnticipo]=await c.query<RowDataPacket[]>(`SELECT id,anticipo_id,factura_id,DATE_FORMAT(fecha,'%Y-%m-%d') fecha,CAST(monto AS CHAR) monto,reversado_en,motivo_reversion FROM fact_anticipo_aplicacion_lab WHERE empresa_id=? AND entidad_id=? AND cliente_id=? AND moneda=? ORDER BY id`,p);
+ const total=(xs:RowDataPacket[])=>xs.reduce((n,x)=>n.plus(String(x.monto)),new Decimal(0));
+ const documentos=facturas.map(f=>{const individual=total(pagos.filter(x=>Number(x.factura_id)===Number(f.id))),multiple=total(aplicaciones.filter(x=>Number(x.factura_id)===Number(f.id)&&x.estado==='VIGENTE')),anticipo=total(aplicacionesAnticipo.filter(x=>Number(x.factura_id)===Number(f.id)&&x.reversado_en==null));return {...f,cobradoIndividual:individual.toFixed(2),cobradoMultiple:multiple.toFixed(2),anticipoAplicado:anticipo.toFixed(2),saldo:f.estado_admin==='Emitida'?new Decimal(String(f.monto)).minus(individual).minus(multiple).minus(anticipo).toFixed(2):null};});
+ const saldosAnticipos=anticipos.map(a=>{const aplicado=total(aplicacionesAnticipo.filter(x=>Number(x.anticipo_id)===Number(a.id)&&x.reversado_en==null));return {...a,aplicado:aplicado.toFixed(2),disponible:new Decimal(String(a.monto)).minus(aplicado).toFixed(2)};});
+ const conciliacionCobros=cobros.map(cobro=>{
+  const aplicado=total(aplicaciones.filter(x=>Number(x.cobro_id)===Number(cobro.id)));
+  const diferencia=new Decimal(String(cobro.monto)).minus(aplicado);
+  return {cobroId:cobro.id,estado:cobro.estado,monto:String(cobro.monto),aplicado:aplicado.toFixed(2),diferencia:diferencia.toFixed(2),conciliado:diferencia.isZero()};
+ });
+ const pendientes=documentos.filter(f=>f.saldo!==null).reduce((n,f)=>n.plus(f.saldo!),new Decimal(0));
+ const disponibles=saldosAnticipos.reduce((n,a)=>n.plus(a.disponible),new Decimal(0));
+ return {facturas:documentos,pagos,cobros,aplicaciones,anticipos:saldosAnticipos,aplicacionesAnticipo,conciliacionCobros,totales:{saldoFacturas:pendientes.toFixed(2),anticiposDisponibles:disponibles.toFixed(2)},limitaciones:['Saldos calculados con las fuentes disponibles; no acreditan saldos históricos ni confirmación bancaria.','Devoluciones de anticipos no disponibles en esta fuente; el disponible no incluye devoluciones.']};
+}

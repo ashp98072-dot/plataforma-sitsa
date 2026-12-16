@@ -1,0 +1,7 @@
+# Condiciones CxC: integración pendiente con Facturación
+
+Estado: avance de laboratorio; A+B1 NO APROBADO. `cxc_condicion_lab` conserva versiones de condiciones por empresa, entidad y cliente con procedencia. `cxc_vencimiento_lab` conserva fechas acreditadas por factura; ninguna modificación de condiciones recalcula documentos existentes. El último registro por id representa la versión más reciente; ausencia significa sin información acreditada. No se modifican Facturación ni sus escritores.
+
+Para nuevas facturas se requiere acordar con Facturación un contrato transaccional de captura de condición y fecha de vencimiento, con identidad de factura, empresa, entidad, cliente, fecha de emisión, versión y procedencia de condición, auditoría, idempotencia y reglas de rectificación. Debe respetar el orden global de bloqueos y autorización fiscal. Ningún plazo se presupone y no debe hacerse backfill histórico implícito. La emisión y cualquier certificación FEL siguen siendo propiedad de Facturación.
+
+La instalación aislada requiere `sql/mil-cxc-condiciones-lab.sql` y luego `sql/mil-cxc-condiciones-idempotencia-lab.sql`, una sola vez. La segunda conserva filas anteriores sin atribuirles una clave. Las escrituras nuevas exigen clave y huella; falta acreditar concurrencia y migración contra MariaDB. El reporte de vencimientos usa saldos actuales y la última fecha acreditada; no constituye estado de cuenta consolidado ni saldo histórico. Requiere pruebas MariaDB 11.8.9 y Playwright y reglas de corrección de evidencia. No aplicar estos scripts en bases reales.
