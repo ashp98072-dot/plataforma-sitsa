@@ -238,6 +238,21 @@ jobs:
           name: contabilidad-laboratorio-navegador
           path: artifacts/contabilidad-laboratorio-navegador
           if-no-files-found: warn
+      - name: Recorrido de navegador de migración neutral y notas de crédito/débito (base desechable, MariaDB 11.8.9)
+        env:
+          MN_E2E: 'SI'
+          MN_DB_PORT: '3412'
+          MN_EXIGIR_11_8_9: 'SI'
+          CHROME_BIN: /usr/bin/google-chrome
+        run: |
+          export PLAYWRIGHT_MODULE="$RUNNER_TEMP/pw/node_modules/playwright/index.mjs"
+          node scripts/ci/integracion/migracion-notas-navegador.mjs
+      - uses: actions/upload-artifact@v4.6.2
+        if: always()
+        with:
+          name: migracion-notas-navegador
+          path: artifacts/migracion-notas-navegador
+          if-no-files-found: warn
 
   facturacion-f7-navegador:
     runs-on: ubuntu-24.04
