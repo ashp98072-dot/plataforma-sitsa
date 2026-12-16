@@ -18,20 +18,20 @@ const CAMPOS: Record<Formato, { obligatorios: string[]; opcionales: string[] }> 
 };
 /** Tipos de cuenta aceptados por el laboratorio; la lista definitiva depende del catálogo aprobado (decisión pendiente). */
 export const TIPOS_CUENTA = ["Activo", "Pasivo", "Patrimonio", "Ingreso", "Gasto", "Costo"] as const;
-const lector = <T>(e: number, a: AmbitoContable, fn: (c: PoolConnection) => Promise<T>) => conTx(async c => {
+export const lector = <T>(e: number, a: AmbitoContable, fn: (c: PoolConnection) => Promise<T>) => conTx(async c => {
   const r = await autorizarFiscalB1Tx(c, { usuarioId: a.usuarioId, empresaId: e, entidadId: a.entidadId, accion: "consulta" });
   if (!r.permitido) throw new ErrorMigracion("El usuario no tiene autorización fiscal vigente para esta entidad.", "SIN_AUTORIZACION_FISCAL", 403);
   return fn(c);
 });
-const escritor = <T>(e: number, a: AmbitoContable, fn: (c: PoolConnection) => Promise<T>, accion: "gestion" | "aprobacion" = "gestion") => conTx(async c => { await exigirGestionTx(c, e, a, accion); return fn(c); });
+export const escritor = <T>(e: number, a: AmbitoContable, fn: (c: PoolConnection) => Promise<T>, accion: "gestion" | "aprobacion" = "gestion") => conTx(async c => { await exigirGestionTx(c, e, a, accion); return fn(c); });
 /** Campos destino de cada formato sintético (para que la pantalla ofrezca el mapeo). */
 export const camposDeFormato = (f: Formato) => CAMPOS[f];
-const cent = (v: string): bigint | null => { const t = v.trim(); if (!/^\d{1,12}(\.\d{1,2})?$/.test(t)) return null; const [e, f = ""] = t.split("."); return BigInt(e) * BigInt(100) + BigInt((f + "00").slice(0, 2)); };
-const dec = (c: bigint) => `${c / BigInt(100)}.${String(c % BigInt(100)).padStart(2, "0")}`;
+export const cent = (v: string): bigint | null => { const t = v.trim(); if (!/^\d{1,12}(\.\d{1,2})?$/.test(t)) return null; const [e, f = ""] = t.split("."); return BigInt(e) * BigInt(100) + BigInt((f + "00").slice(0, 2)); };
+export const dec = (c: bigint) => `${c / BigInt(100)}.${String(c % BigInt(100)).padStart(2, "0")}`;
 const fechaOk = (s: string) => /^\d{4}-\d{2}-\d{2}$/.test(s) && !Number.isNaN(Date.parse(s + "T00:00:00Z")) && new Date(s + "T00:00:00Z").toISOString().slice(0, 10) === s;
 
 export interface Opciones { formato: Formato; texto: string; delimitador?: string; mapeo: Record<string, string>; mapaTipos?: Record<string, string>; nombreOrigen?: string }
-interface Reg { clave: string; filas: string; estado: "ACEPTADO" | "RECHAZADO" | "DUPLICADO"; motivo: string | null; datos: Record<string, unknown> }
+export interface Reg { clave: string; filas: string; estado: "ACEPTADO" | "RECHAZADO" | "DUPLICADO"; motivo: string | null; datos: Record<string, unknown> }
 
 /** Paso 1: inventario de la fuente (sin escribir nada). */
 export function inventarioFuente(texto: string, delimitador = ","): Inventario { try { return inventariar(texto, delimitador); } catch (e) { if (e instanceof ErrorCsv) throw new ErrorMigracion(e.message, e.codigo, 400); throw e; } }
@@ -51,7 +51,7 @@ function validarMapeo(o: Opciones, inv: Inventario) {
   return idx;
 }
 
-async function evaluar(c: PoolConnection, empresaId: number, entidadId: number, o: Opciones, filas: string[][], idx: Record<string, number>): Promise<Reg[]> {
+export async function evaluar(c: PoolConnection, empresaId: number, entidadId: number, o: Opciones, filas: string[][], idx: Record<string, number>): Promise<Reg[]> {
   const g = (f: string[], campo: string) => (idx[campo] == null ? "" : (f[idx[campo]] ?? "").trim());
   const regs: Reg[] = [];
   if (o.formato === "SINT-CUENTAS-1") {
@@ -125,12 +125,12 @@ export async function previsualizar(empresaId: number, usuarioId: number, ambito
     return { ...(await resumenLote(c, empresaId, ambito.entidadId, Number(l.insertId))), repetido: false };
   });
 }
-async function lote(c: PoolConnection, e: number, a: number, id: number, bloquear = false) {
+export async function lote(c: PoolConnection, e: number, a: number, id: number, bloquear = false) {
   const [r] = await c.query<RowDataPacket[]>(`SELECT id, formato, estado, total_filas, aceptados, rechazados, duplicados, conciliacion FROM cont_mig_lotes WHERE empresa_id=? AND entidad_id=? AND id=?${bloquear ? " FOR UPDATE" : ""}`, [e, a, id]);
   if (!r.length) throw new ErrorMigracion("Lote no encontrado en esta entidad.", "LOTE_NO_ENCONTRADO", 404);
   return r[0];
 }
-async function resumenLote(c: PoolConnection, e: number, a: number, id: number) {
+export async function resumenLote(c: PoolConnection, e: number, a: number, id: number) {
   const l = await lote(c, e, a, id);
   return { loteId: Number(l.id), formato: String(l.formato) as Formato, estado: String(l.estado), totalFilas: Number(l.total_filas), aceptados: Number(l.aceptados), rechazados: Number(l.rechazados), duplicados: Number(l.duplicados) };
 }
@@ -156,7 +156,7 @@ export const rechazosDelLote = (empresaId: number, ambito: AmbitoContable, loteI
   return r.map(x => ({ clave: String(x.clave_origen), filas: String(x.filas), estado: String(x.estado), motivo: String(x.motivo ?? "") }));
 });
 
-const sumasDestino = async (c: PoolConnection, e: number, a: number, formato: string, ids: number[]) => {
+export const sumasDestino = async (c: PoolConnection, e: number, a: number, formato: string, ids: number[]) => {
   if (!ids.length) return { registros: 0, debe: "0.00", haber: "0.00" };
   if (formato === "SINT-CUENTAS-1") { const [r] = await c.query<RowDataPacket[]>("SELECT COUNT(*) n FROM cont_cuentas WHERE empresa_id=? AND entidad_id=? AND id IN (?)", [e, a, ids]); return { registros: Number(r[0].n), debe: "0.00", haber: "0.00" }; }
   const [r] = await c.query<RowDataPacket[]>("SELECT COUNT(DISTINCT x.id) n, COALESCE(SUM(d.debe),0) d, COALESCE(SUM(d.haber),0) h FROM cont_asientos x JOIN cont_asiento_detalle d ON d.empresa_id=x.empresa_id AND d.entidad_id=x.entidad_id AND d.asiento_id=x.id WHERE x.empresa_id=? AND x.entidad_id=? AND x.id IN (?)", [e, a, ids]);
@@ -171,12 +171,31 @@ async function conciliacion(c: PoolConnection, e: number, a: number, id: number)
   const [rej] = await c.query<RowDataPacket[]>("SELECT COUNT(*) n FROM cont_mig_registros WHERE lote_id=? AND estado<>'ACEPTADO'", [id]);
   return { estado: "IMPORTADO", esperado: esp, enDestino: real, rechazadosOmitidos: Number(rej[0].n), conciliado: real.registros === esp.registros && real.debe === esp.debe && real.haber === esp.haber };
 }
-export const conciliarLote = (empresaId: number, ambito: AmbitoContable, loteId: number) => lector(empresaId, ambito, c => conciliacion(c, empresaId, ambito.entidadId, loteId));
+export const conciliarLote = (empresaId: number, ambito: AmbitoContable, loteId: number) => lector(empresaId, ambito, async c => { await soloSinteticoLegado(c, empresaId, ambito.entidadId, loteId); return conciliacion(c, empresaId, ambito.entidadId, loteId); });
+/** Los lotes NEUTRO-* los opera `motor-neutro.ts`; estas rutas heredadas no deben tocarlos (escribirían partidas por error). */
+async function soloSinteticoLegado(c: PoolConnection, e: number, a: number, id: number) {
+  const l = await lote(c, e, a, id);
+  if (String(l.formato).startsWith("NEUTRO-")) throw new ErrorMigracion("Este lote usa un formato neutral: opéralo con el motor de migración neutral.", "LOTE_NEUTRAL", 409);
+}
+
+
+/** Inserta las partidas ACEPTADAS del lote como asientos en Borrador (compartido con el motor neutral de saldos iniciales). */
+export async function insertarPartidasTx(c: PoolConnection, empresaId: number, usuarioId: number, ambito: AmbitoContable, loteId: number, reg: RowDataPacket[], prefijoGlosa = "Migración sintética") {
+        for (const r of reg) {
+          const d = typeof r.datos === "string" ? JSON.parse(r.datos) : r.datos;
+          const [cu] = await c.query<RowDataPacket[]>("SELECT id FROM cont_cuentas WHERE empresa_id=? AND entidad_id=? AND id IN (?) FOR UPDATE", [empresaId, ambito.entidadId, [...new Set(d.lineas.map((x: { cuentaId: number }) => x.cuentaId))]]);
+          if (cu.length !== new Set(d.lineas.map((x: { cuentaId: number }) => x.cuentaId)).size) throw new ErrorMigracion("Cambió el destino desde la previsualización (cuentas inexistentes).", "LOTE_DESACTUALIZADO");
+          const [a] = await c.query<ResultSetHeader>("INSERT INTO cont_asientos (empresa_id, entidad_id, fecha, numero, glosa, estado, creado_por) VALUES (?,?,?,?,?, 'Borrador', ?)", [empresaId, ambito.entidadId, d.fecha, `MIG-${d.documento}`, `${prefijoGlosa} lote ${loteId}`, `usuario:${usuarioId}`]);
+          for (const x of d.lineas) await c.query("INSERT INTO cont_asiento_detalle (empresa_id, entidad_id, asiento_id, cuenta_id, debe, haber) VALUES (?,?,?,?,?,?)", [empresaId, ambito.entidadId, a.insertId, x.cuentaId, x.debe, x.haber]);
+          await c.query("UPDATE cont_mig_registros SET destino_tipo='ASIENTO', destino_id=? WHERE id=?", [a.insertId, r.id]);
+        }
+}
 
 /** Paso 4: importa los registros ACEPTADOS (todo o nada). Repetir sobre un lote ya importado no escribe nada. Si desde la previsualización cambió el destino, exige previsualizar de nuevo. */
 export async function importarLote(empresaId: number, usuarioId: number, ambito: AmbitoContable, loteId: number) {
   return escritor(empresaId, ambito, async c => {
     const l = await lote(c, empresaId, ambito.entidadId, loteId, true);
+    if (String(l.formato).startsWith("NEUTRO-")) throw new ErrorMigracion("Este lote usa un formato neutral: opéralo con el motor de migración neutral.", "LOTE_NEUTRAL", 409);
     if (String(l.estado) === "IMPORTADO") return { loteId, repetido: true, conciliacion: await conciliacion(c, empresaId, ambito.entidadId, loteId) };
     if (String(l.estado) === "REVERTIDO") throw new ErrorMigracion("El lote fue revertido; previsualiza de nuevo la fuente.", "LOTE_REVERTIDO");
     const [reg] = await c.query<RowDataPacket[]>("SELECT id, clave_origen, datos FROM cont_mig_registros WHERE lote_id=? AND estado='ACEPTADO' ORDER BY id FOR UPDATE", [loteId]);
@@ -189,14 +208,7 @@ export async function importarLote(empresaId: number, usuarioId: number, ambito:
       } else {
         const [ex] = await c.query<RowDataPacket[]>("SELECT numero FROM cont_asientos WHERE empresa_id=? AND entidad_id=? AND numero IN (?) FOR UPDATE", [empresaId, ambito.entidadId, reg.map(r => `MIG-${r.clave_origen}`)]);
         if (ex.length) throw new ErrorMigracion("Cambió el destino desde la previsualización (partidas ya existentes).", "LOTE_DESACTUALIZADO");
-        for (const r of reg) {
-          const d = typeof r.datos === "string" ? JSON.parse(r.datos) : r.datos;
-          const [cu] = await c.query<RowDataPacket[]>("SELECT id FROM cont_cuentas WHERE empresa_id=? AND entidad_id=? AND id IN (?) FOR UPDATE", [empresaId, ambito.entidadId, [...new Set(d.lineas.map((x: { cuentaId: number }) => x.cuentaId))]]);
-          if (cu.length !== new Set(d.lineas.map((x: { cuentaId: number }) => x.cuentaId)).size) throw new ErrorMigracion("Cambió el destino desde la previsualización (cuentas inexistentes).", "LOTE_DESACTUALIZADO");
-          const [a] = await c.query<ResultSetHeader>("INSERT INTO cont_asientos (empresa_id, entidad_id, fecha, numero, glosa, estado, creado_por) VALUES (?,?,?,?,?, 'Borrador', ?)", [empresaId, ambito.entidadId, d.fecha, `MIG-${d.documento}`, `Migración sintética lote ${loteId}`, `usuario:${usuarioId}`]);
-          for (const x of d.lineas) await c.query("INSERT INTO cont_asiento_detalle (empresa_id, entidad_id, asiento_id, cuenta_id, debe, haber) VALUES (?,?,?,?,?,?)", [empresaId, ambito.entidadId, a.insertId, x.cuentaId, x.debe, x.haber]);
-          await c.query("UPDATE cont_mig_registros SET destino_tipo='ASIENTO', destino_id=? WHERE id=?", [a.insertId, r.id]);
-        }
+        await insertarPartidasTx(c, empresaId, usuarioId, ambito, loteId, reg);
       }
     } catch (e) {
       if (e instanceof ErrorMigracion) throw e;
@@ -219,6 +231,7 @@ export async function importarLote(empresaId: number, usuarioId: number, ambito:
 export async function revertirLote(empresaId: number, usuarioId: number, ambito: AmbitoContable, loteId: number) {
   return escritor(empresaId, ambito, async c => {
     const l = await lote(c, empresaId, ambito.entidadId, loteId, true);
+    if (String(l.formato).startsWith("NEUTRO-")) throw new ErrorMigracion("Este lote usa un formato neutral: opéralo con el motor de migración neutral.", "LOTE_NEUTRAL", 409);
     if (String(l.estado) === "REVERTIDO") return { loteId, repetido: true, eliminados: 0 };
     if (String(l.estado) !== "IMPORTADO") throw new ErrorMigracion("Solo se revierten lotes importados.", "LOTE_NO_IMPORTADO");
     const [reg] = await c.query<RowDataPacket[]>("SELECT destino_id FROM cont_mig_registros WHERE lote_id=? AND estado='ACEPTADO' AND destino_id IS NOT NULL FOR UPDATE", [loteId]);
