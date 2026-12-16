@@ -37,6 +37,7 @@ import { registrarAuditoria } from "@/lib/auditoria";
 import { obtenerVehiculoAccesible } from "@/lib/flota/acceso";
 import { listarDisponibilidadVehiculos } from "@/lib/operaciones/disponibilidad";
 import { GET, POST, PATCH } from "./route";
+import { hoyLocal } from "@/lib/rrhh/dates";
 
 const ctx = { params: Promise.resolve({ slug: "kt-monaco" }) };
 const post = (body: unknown) => POST(new Request("http://x/api", { method: "POST", body: JSON.stringify(body) }), ctx);
@@ -49,7 +50,7 @@ const PERFILES: [number, number, string, number][] = [
   [7, 13, "Panel (descontinuado)", 0],
   [8, 99, "Perfil de OTRA empresa", 1],
 ];
-const FECHA = "2026-12-15"; // futura: no choca con la regla de fecha pasada
+const FECHA = (() => { const d = new Date(`${hoyLocal()}T00:00:00Z`); d.setUTCDate(d.getUTCDate() + 10); return d.toISOString().slice(0, 10); })(); // relativa a hoy: futura, sin caducar
 let planActual: Record<string, unknown>;
 let vsActual: { vehiculo_solicitado_perfil_id: number | null; vehiculo_solicitado_nombre: string | null };
 let sinColumnas = false;

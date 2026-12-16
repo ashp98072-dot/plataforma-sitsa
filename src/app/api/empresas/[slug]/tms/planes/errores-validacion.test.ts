@@ -33,11 +33,12 @@ import { requireTenantProgramacion } from "@/lib/tenant";
 import { sincronizarViaticosPlan } from "@/lib/tms/viaticos";
 import { MENSAJE_VALIDACION, textoError, type ErrorFormulario } from "@/lib/validacion-formulario";
 import { PATCH, POST } from "./route";
+import { hoyLocal } from "@/lib/rrhh/dates";
 
 vi.mock("@/lib/tms/vehiculo-solicitado-db", async (importOriginal) => (await import("@/lib/tms/vehiculo-solicitado-db.fixture")).conVehiculoSolicitado(await importOriginal<object>()));
 const ctx = { params: Promise.resolve({ slug: "kt" }) };
 const enviar = (metodo: "POST" | "PATCH", body: unknown) => (metodo === "POST" ? POST : PATCH)(new Request("http://x/api", { method: metodo, body: JSON.stringify(metodo === "POST" && body && typeof body === "object" ? { vehiculoSolicitadoPerfilId: 1, ...body } : body) }), ctx);
-const FECHA = "2026-12-15";
+const FECHA = (() => { const d = new Date(`${hoyLocal()}T00:00:00Z`); d.setUTCDate(d.getUTCDate() + 10); return d.toISOString().slice(0, 10); })(); // relativa a hoy: futura, sin caducar
 const leer = async (metodo: "POST" | "PATCH", body: unknown) => {
   const res = await enviar(metodo, body);
   const json = await res.json();
