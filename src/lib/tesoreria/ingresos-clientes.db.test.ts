@@ -168,11 +168,24 @@ describe.skipIf(!habilitado)("Tesorería: ingresos de clientes (cobro CxC y anti
     await rechaza(reg(COBRO, 1), /INGRESO_REVERTIDO|revertido/);
   });
 
+  it("referencia bancaria: forma parte de la huella (reintento con otra referencia = INGRESO_DISTINTO), se normaliza y más de 120 caracteres se rechaza sin truncar", async () => {
+    const antes = await estado();
+    await rechaza(reg(COBRO, 2, { referencia: "OTRA-REF" }), /INGRESO_DISTINTO|contenido distinto/);
+    expect((await reg(COBRO, 2, { referencia: "  DEP-2  " })).reutilizado).toBe(true);        // los espacios sobrantes no cambian la huella
+    await rechaza(reg(COBRO, 40, { referencia: "x".repeat(121) }), /120 caracteres/);
+    const r = await reg(COBRO, 41, { referencia: "y".repeat(120) });
+    expect((await q("SELECT referencia FROM tes_ingresos_lab WHERE id=?", [r.ingresoId]))[0].referencia).toHaveLength(120);
+    const sin = await reg(COBRO, 42, { referencia: null });
+    expect((await q("SELECT referencia FROM tes_ingresos_lab WHERE id=?", [sin.ingresoId]))[0].referencia).toBeNull();
+    await rechaza(reg(COBRO, 42, { referencia: "AHORA-CON-REF" }), /INGRESO_DISTINTO|contenido distinto/);
+    expect((await estado()).ing).toBe(antes.ing + 2);
+  });
+
   it("balance de comprobación cuadrado y bitácora de Tesorería completa tras todo el recorrido", async () => {
     const b = (await q("SELECT COALESCE(SUM(debe),0) d, COALESCE(SUM(haber),0) h FROM cont_asiento_detalle"))[0];
     expect(Number(b.d)).toBe(Number(b.h));
     expect(await conteo("tes_eventos", "objeto='INGRESO' AND accion='REVERTIR'")).toBe(1);
-    expect(await conteo("tes_eventos", "objeto='INGRESO' AND accion='REGISTRAR'")).toBe(3);   // cobros 1 y 2 y anticipo 1
+    expect(await conteo("tes_eventos", "objeto='INGRESO' AND accion='REGISTRAR'")).toBe(5);   // cobros 1, 2, 41, 42 y anticipo 1
   });
 
   it("autorización fiscal revocada (B1): el ingreso de cliente se rechaza sin ningún efecto", async () => {

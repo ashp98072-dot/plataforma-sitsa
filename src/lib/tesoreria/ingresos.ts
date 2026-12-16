@@ -23,9 +23,11 @@ export async function registrarIngresoTx(c: PoolConnection, a: AmbitoTes, actor:
   if (!/^\d{4}-\d{2}-\d{2}$/.test(e.fecha)) throw new ErrorTes("Fecha inválida.", 400, "CAMPO_INVALIDO");
   if (!/^\d{1,12}\.\d{2}$/.test(e.monto) || Number(e.monto) <= 0) throw new ErrorTes("Monto inválido (dos decimales, mayor que cero).", 400, "CAMPO_INVALIDO");
   if (e.moneda !== "GTQ" && e.moneda !== "USD") throw new ErrorTes("Moneda no soportada.", 400, "CAMPO_INVALIDO");
-  const referencia = e.referencia?.trim().slice(0, 120) || null;
+  // Referencia bancaria: se normaliza (espacios) y NO se trunca en silencio; más de 120 caracteres se rechaza. Forma parte de la huella idempotente: un reintento con otra referencia es incompatible (INGRESO_DISTINTO).
+  const referencia = e.referencia == null ? null : e.referencia.replace(/\s+/g, " ").trim() || null;
+  if (referencia && referencia.length > 120) throw new ErrorTes("La referencia bancaria no puede exceder 120 caracteres.", 400, "CAMPO_INVALIDO");
   await bloquearAmbito(c, a.empresaId, { entidadId: a.entidadId, usuarioId: actor.id, admin: false }, true);
-  const huella = hash([a.empresaId, a.entidadId, e.origenTipo, origenId, cuentaId, e.fecha, e.monto, e.moneda]);
+  const huella = hash([a.empresaId, a.entidadId, e.origenTipo, origenId, cuentaId, e.fecha, e.monto, e.moneda, referencia]);
 
   // Orden global (ver cabecera): la cuenta bancaria se bloquea ANTES que el ingreso, igual que la conciliación (cuenta → línea → ingreso); evita un deadlock con conciliarIngresosAutomatico.
   await c.query("SELECT id FROM cont_cuentas_bancarias WHERE empresa_id=? AND entidad_id=? AND id=? FOR UPDATE", [a.empresaId, a.entidadId, cuentaId]);
