@@ -1,0 +1,50 @@
+{
+  "descripcion": "Manifiesto del arnés consolidado (MIL-ACEL-20 P5). Orden de instalación sobre MariaDB DESECHABLE. Cada grupo se reintenta una vez al final (dependencias cruzadas). Los SQL de Codex se agregan con --extra=<directorio> sin modificar este manifiesto.",
+  "oficial": [
+    {
+      "archivo": "sql/schema.sql",
+      "fuerza": true,
+      "fkOff": true,
+      "nota": "schema.sql NO es instalable de una pasada en MariaDB limpia (FK a tablas fact_* que crean las migraciones FACT); se carga con FK diferidas y se completa con las migraciones."
+    },
+    "sql/migrate-2026-08-fact-1-facturas-pagos.sql",
+    "sql/migrate-2026-10-fact-2-borrador-snapshots-iva.sql",
+    "sql/migrate-2026-10-fact-3-anuladas-historico.sql",
+    "sql/migrate-2026-10-fact-4-lineas-contado-retencion.sql",
+    "sql/migrate-2026-10-fel-2a-modelo.sql",
+    "sql/migrate-2026-12-fiscal-fuente-preparada.sql",
+    "sql/migrate-2026-12-fiscal-version-asignacion.sql",
+    "sql/migrate-2026-12-fiscal-permisos-b1.sql",
+    "sql/migrate-2026-12-fiscal-estado-reportes.sql",
+    "sql/migrate-2026-12-tms-atribucion-fiscal.sql",
+    "scripts/cxp-m3a-ddl.sql"
+  ],
+  "laboratorio": [
+    "sql/lab-2026-12-motor-contable-migrate.sql",
+    "sql/lab-2026-12-roles-unificados-migrate.sql",
+    "sql/lab-2026-12-motor-marca-laboratorio.sql",
+    "sql/lab-2026-12-estados-cierre-migrate.sql",
+    "sql/lab-2026-12-cierre-guarda-migrate.sql",
+    "sql/lab-2026-12-centros-costo-migrate.sql",
+    "sql/lab-2026-12-monedas-migrate.sql",
+    "sql/lab-2026-12-activos-presupuestos-migrate.sql",
+    "sql/lab-2026-12-operaciones-migrate.sql",
+    "sql/lab-2026-12-numeraciones-migrate.sql",
+    "sql/lab-2026-12-notas-fiscales-migrate.sql",
+    "sql/lab-2026-12-migracion-migrate.sql",
+    "sql/lab-2026-12-migracion-neutra-migrate.sql",
+    "sql/lab-2026-12-cxp-complemento-migrate.sql",
+    "sql/lab-2026-12-anticipos-proveedores-rol-migrate.sql",
+    "scripts/cxp-m3b1-ddl.sql",
+    "src/lib/tesoreria/sql/tes-t1-laboratorio.sql",
+    "src/lib/tesoreria/sql/tes-t2t3-laboratorio.sql",
+    "src/lib/tesoreria/sql/tes-t4-laboratorio.sql",
+    "src/lib/tesoreria/sql/tes-t5-ingresos-laboratorio.sql",
+    "src/lib/tesoreria/sql/tes-t6-conciliacion-ingresos-laboratorio.sql",
+    "src/lib/tesoreria/sql/tes-t7-ingresos-clientes-laboratorio.sql",
+    "src/lib/tesoreria/sql/tes-t8-desembolsos-origen-laboratorio.sql",
+    "src/lib/tesoreria/sql/tes-t9-reimpresiones-laboratorio.sql",
+    "src/lib/tesoreria/sql/tes-t10-libro-bancos-laboratorio.sql",
+    "sql/mil-cxc-abiertos-neutros-lab.sql"
+  ]
+}
