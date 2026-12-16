@@ -16,9 +16,9 @@
   "por_clase": {
     "1": 24,
     "2": 42,
-    "3": 42,
+    "3": 43,
     "4": 4,
-    "5": 18,
+    "5": 17,
     "6": 27,
     "7": 6,
     "8": 14,
@@ -69,11 +69,11 @@
   "clases_por_prioridad": {
     "P0": {
       "1": 17,
-      "5": 14,
+      "5": 13,
       "2": 30,
       "8": 5,
       "6": 14,
-      "3": 23,
+      "3": 24,
       "4": 3,
       "10": 2,
       "7": 3
@@ -108,8 +108,8 @@
   "mil_acel_09_dimensiones": {
     "universo": "195 filas (se excluye clase 9, no aplicable)",
     "implementacion_en_laboratorio_o_produccion": {
-      "filas": 112,
-      "porcentaje": 57.4,
+      "filas": 113,
+      "porcentaje": 57.9,
       "criterio": "clase 1–4: existe código (completo o parcial) con evidencia citada"
     },
     "implementacion_completa": {
@@ -118,8 +118,8 @@
       "criterio": "clase 1 o 4"
     },
     "verificacion_tecnica": {
-      "filas": 112,
-      "porcentaje": 57.4,
+      "filas": 113,
+      "porcentaje": 57.9,
       "criterio": "clase 1–4: código con pruebas citadas (MariaDB/CI/navegador) — no equivale a prueba funcional con Contabilidad"
     },
     "integracion": {
@@ -147,8 +147,8 @@
   "mil_acel_10_dimensiones": {
     "universo": "195 filas (se excluye clase 9)",
     "implementacion_en_laboratorio_o_produccion": {
-      "filas": 112,
-      "porcentaje": 57.4
+      "filas": 113,
+      "porcentaje": 57.9
     },
     "implementacion_completa": {
       "filas": 28,
@@ -156,8 +156,8 @@
       "nota": "clase 1 o 4; no sube por laboratorio con reglas sintéticas"
     },
     "verificacion_tecnica": {
-      "filas": 112,
-      "porcentaje": 57.4
+      "filas": 113,
+      "porcentaje": 57.9
     },
     "integracion": {
       "filas": 24,
@@ -258,6 +258,7 @@
       "G01",
       "G09",
       "G10",
+      "G12",
       "H01",
       "H02",
       "H03",
@@ -417,6 +418,7 @@
       "G01",
       "G09",
       "G10",
+      "G12",
       "H01",
       "H02",
       "H03",

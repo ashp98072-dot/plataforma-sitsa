@@ -158,7 +158,11 @@ try {
   await page.getByLabel('Cuenta bancaria').selectOption({ label: 'Banco Sintetico — Operativa (GTQ)' });
   await page.getByRole('cell', { name: '100–103' }).waitFor({ timeout: 30000 });
   await page.getByRole('button', { name: /Numeración de/ }).click();
-  const consumir = async n => { await page.getByRole('button', { name: 'Consumir siguiente número' }).click(); await page.getByRole('status').filter({ hasText: 'Número consumido.' }).waitFor({ timeout: 30000 }); await tablaNum().getByRole('cell', { name: String(n), exact: true }).waitFor({ timeout: 30000 }); await page.getByRole('button', { name: 'Consumir siguiente número' }).isEnabled(); };
+  const consumir = async n => {
+    // Diagnóstico sin enmascarar: se espera la respuesta REAL del POST (sin reintentos ni más tiempo) y, si el servidor no devolvió 2xx, el fallo nombra estado y cuerpo en lugar de un timeout genérico del mensaje de la interfaz.
+    const [rp] = await Promise.all([page.waitForResponse(r => r.url().includes('/numeros?') && r.request().method() === 'POST', { timeout: 60000 }), page.getByRole('button', { name: 'Consumir siguiente número' }).click()]);
+    if (!rp.ok()) throw new Error(`Consumir número ${n}: el servidor respondió ${rp.status()} ${(await rp.text()).slice(0, 300)}`);
+    await page.getByRole('status').filter({ hasText: 'Número consumido.' }).waitFor({ timeout: 30000 }); await tablaNum().getByRole('cell', { name: String(n), exact: true }).waitFor({ timeout: 30000 }); await page.getByRole('button', { name: 'Consumir siguiente número' }).isEnabled(); };
   await consumir(100);
   await consumir(101);
   const [nums] = await c.query('SELECT numero,estado FROM tes_cheque_numeros ORDER BY numero');

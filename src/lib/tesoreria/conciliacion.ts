@@ -211,7 +211,7 @@ export async function deshacerConciliacion(a: AmbitoTes, actor: ActorTes, id: nu
   });
 }
 
-export type ResumenConciliacion = { extractoId: number; saldoExtracto: string; conciliado: string; conciliadoCreditos: string; pendienteLineas: { debitos: string; creditos: string; cantidad: number }; enTransito: { cantidad: number; total: string } };
+export type ResumenConciliacion = { extractoId: number; saldoExtracto: string; conciliado: string; conciliadoCreditos: string; pendienteLineas: { debitos: string; creditos: string; cantidad: number }; enTransito: { cantidad: number; total: string }; ingresosEnTransito: { cantidad: number; total: string } };
 /** Partida de conciliación: saldo del extracto, líneas aún sin cruzar y desembolsos emitidos que el banco todavía no refleja (en tránsito). */
 export async function resumenConciliacion(a: AmbitoTes, extractoId: number): Promise<ResumenConciliacion> {
   const e = await obtenerExtracto(a, extractoId);
@@ -220,5 +220,8 @@ export async function resumenConciliacion(a: AmbitoTes, extractoId: number): Pro
             COUNT(CASE WHEN estado='PENDIENTE' THEN 1 END) n, COALESCE(SUM(CASE WHEN estado='CONCILIADA' AND monto<0 THEN -monto END),0) conc, COALESCE(SUM(CASE WHEN estado='CONCILIADA' AND monto>0 THEN monto END),0) conc_cre
      FROM tes_extracto_lineas WHERE empresa_id=? AND entidad_id=? AND extracto_id=?`, [a.empresaId, a.entidadId, e.id]);
   const [t] = await getPool().query<RowDataPacket[]>("SELECT COUNT(*) n, COALESCE(SUM(monto),0) total FROM tes_desembolsos WHERE empresa_id=? AND entidad_id=? AND cuenta_bancaria_id=? AND estado='EMITIDO'", [a.empresaId, a.entidadId, e.cuentaBancariaId]);
-  return { extractoId: e.id, saldoExtracto: e.saldoFinal, conciliado: String(l[0].conc), conciliadoCreditos: String(l[0].conc_cre), pendienteLineas: { debitos: String(l[0].deb), creditos: String(l[0].cre), cantidad: Number(l[0].n) }, enTransito: { cantidad: Number(t[0].n), total: String(t[0].total) } };
+  // Depósitos en tránsito: ingresos registrados que ningún crédito del extracto ha respaldado aún (tabla T5 de laboratorio; si no existe, no hay ingresos).
+  const [ti] = await getPool().query<RowDataPacket[]>("SELECT COUNT(*) n, COALESCE(SUM(monto),0) total FROM tes_ingresos_lab WHERE empresa_id=? AND entidad_id=? AND cuenta_bancaria_id=? AND estado='REGISTRADO' AND conciliacion='PENDIENTE'", [a.empresaId, a.entidadId, e.cuentaBancariaId])
+    .catch((x: { code?: string }) => { if (x?.code === "ER_NO_SUCH_TABLE") return [[{ n: 0, total: "0.00" }] as RowDataPacket[]]; throw x; });
+  return { extractoId: e.id, saldoExtracto: e.saldoFinal, conciliado: String(l[0].conc), conciliadoCreditos: String(l[0].conc_cre), pendienteLineas: { debitos: String(l[0].deb), creditos: String(l[0].cre), cantidad: Number(l[0].n) }, enTransito: { cantidad: Number(t[0].n), total: String(t[0].total) }, ingresosEnTransito: { cantidad: Number(ti[0].n), total: String(ti[0].total) } };
 }

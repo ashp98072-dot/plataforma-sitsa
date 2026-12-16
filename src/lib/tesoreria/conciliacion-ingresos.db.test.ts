@@ -134,6 +134,10 @@ describe.skipIf(!habilitado)("Tesorería: conciliación bancaria de INGRESOS (MI
     expect((await q("SELECT tipo, regla, activa FROM tes_conciliaciones_ingreso_lab ORDER BY id")).map(x => `${x.tipo}/${x.regla}/${x.activa}`)).toEqual(Array(3).fill("AUTOMATICA/REGLA_INGRESO_MONTO_REFERENCIA/1"));
     const res = await resumenConciliacion(A, ext);
     expect(res).toMatchObject({ conciliado: "0.00", conciliadoCreditos: "600.50", pendienteLineas: { cantidad: 4, creditos: "440.00", debitos: "40.00" } });
+    // Depósitos en tránsito: los ingresos aún sin respaldo del extracto, contados por una vía independiente (el listado), de la cuenta del extracto.
+    const enTransito = (await listarIngresos(A, { conciliacion: "PENDIENTE", cuentaBancariaId: banco })).filter(x => x.estado === "REGISTRADO");
+    expect(enTransito.length).toBeGreaterThanOrEqual(3);
+    expect(res.ingresosEnTransito).toEqual({ cantidad: enTransito.length, total: enTransito.reduce((s, x) => s + Number(x.monto), 0).toFixed(2) });
     expect((await conciliacionesIngresoDeExtracto(A, ext))[l[1]]).toMatchObject({ ingresoId: await ingId(11) });
   });
 

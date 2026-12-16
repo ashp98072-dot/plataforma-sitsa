@@ -7,7 +7,7 @@ type Extracto = { id: number; cuentaBancariaId: number; periodoDesde: string; pe
 type Ingreso = { id: number; origenId: number; fecha: string; monto: string; moneda: string; referencia: string | null };
 type CIng = Record<string, { ingresoId: number; conciliacionId: number }>;
 type Linea = { id: number; lineaNo: number; fecha: string; descripcion: string; referencia: string | null; monto: string; estado: "PENDIENTE" | "CONCILIADA"; desembolsoId: number | null; conciliacionId: number | null };
-type Resumen = { saldoExtracto: string; conciliado: string; conciliadoCreditos?: string; pendienteLineas: { debitos: string; creditos: string; cantidad: number }; enTransito: { cantidad: number; total: string } };
+type Resumen = { saldoExtracto: string; conciliado: string; conciliadoCreditos?: string; pendienteLineas: { debitos: string; creditos: string; cantidad: number }; enTransito: { cantidad: number; total: string }; ingresosEnTransito?: { cantidad: number; total: string } };
 type Emitido = { id: number; numeroVoucher: string | null; beneficiarioNombre: string; monto: string; instrumento: string; cuentaBancariaId: number };
 
 const post = (url: string, body: unknown) => fetch(url, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
@@ -90,7 +90,7 @@ export function PanelConciliacion({ base, q, cuentas }: { base: string; q: strin
         <td className="p-2"><button className={CLASE_BOTON} aria-pressed={sel === e.id} onClick={() => setSel(e.id)}>Abrir extracto {e.id}</button></td></tr>)}
         {extractos && !extractos.length && <tr><td className="p-2" colSpan={6}>No hay extractos.</td></tr>}</tbody></table></div>
     {sel && <>
-      {resumen && <p role="status" aria-label="Resumen de conciliación">Saldo del extracto {resumen.saldoExtracto} · conciliado {resumen.conciliado} (créditos {resumen.conciliadoCreditos ?? "0.00"}) · líneas pendientes: {resumen.pendienteLineas.cantidad} (débitos {resumen.pendienteLineas.debitos}, créditos {resumen.pendienteLineas.creditos}) · en tránsito: {resumen.enTransito.cantidad} desembolsos por {resumen.enTransito.total}</p>}
+      {resumen && <p role="status" aria-label="Resumen de conciliación">Saldo del extracto {resumen.saldoExtracto} · conciliado {resumen.conciliado} (créditos {resumen.conciliadoCreditos ?? "0.00"}) · líneas pendientes: {resumen.pendienteLineas.cantidad} (débitos {resumen.pendienteLineas.debitos}, créditos {resumen.pendienteLineas.creditos}) · en tránsito: {resumen.enTransito.cantidad} desembolsos por {resumen.enTransito.total} · depósitos en tránsito: {resumen.ingresosEnTransito?.cantidad ?? 0} ingresos por {resumen.ingresosEnTransito?.total ?? "0.00"}</p>}
       <div className="flex flex-wrap items-center gap-3"><button disabled={ocupado} className={CLASE_BOTON} onClick={auto}>Conciliar automáticamente</button>
         <button disabled={ocupado} className={CLASE_BOTON} onClick={autoIng}>Conciliar ingresos automáticamente</button>
         <label>Motivo para deshacer <input aria-label="Motivo para deshacer" className={CLASE_CAMPO} value={motivo} onChange={e => setMotivo(e.target.value)} /></label></div>

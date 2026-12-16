@@ -671,6 +671,29 @@ CAMBIOS += [
 ]
 
 
+# ── MIL-ACEL-14 (2026-12-16): A2 con motor real, ingresos de clientes y depósitos en tránsito (laboratorio, sin aprobación de negocio) ──
+# Mismo criterio de clasificación; ninguna fila sube a integrada ni a producción. esf=None conserva el esfuerzo vigente.
+_A14 = {
+ "C08": (3, "Anticipo registrado, aplicado, devuelto y revertido con escritores reales; alternativas A0/A1 con motor y A2 (rol ANTICIPOS_PROVEEDORES, solo laboratorio) demostrada con motor, Mayor de Proveedores, cuenta de anticipos y auxiliar conciliados. La política (decisión #15) sigue sin elegirse y A1/A2 NO son política vigente", None,
+         dict(arch="src/lib/contabilidad/cxp/anticipos-lab.ts;src/lib/contabilidad/cxp/anticipos-alternativas.ts;sql/lab-2026-12-anticipos-proveedores-rol-migrate.sql", pruebas="anticipos-recorrido.db.test.ts;anticipos-alternativas.db.test.ts;anticipos-a2.db.test.ts")),
+ "G12": (3, "El resumen de conciliación muestra desembolsos y depósitos (ingresos) en tránsito por cuenta, con pruebas en laboratorio. Falta el reporte contable conciliado con el Mayor de TRANSITO_BANCARIO y la regla aprobada por Contabilidad", None,
+         dict(arch="src/lib/tesoreria/conciliacion.ts;src/components/contabilidad/tesoreria-conciliacion.tsx", pruebas="tesoreria-t4.db.test.ts;conciliacion-ingresos.db.test.ts")),
+ "E14": (3, "Tesorería admite en laboratorio los ingresos CXC_COBRO y CXC_ANTICIPO_CLIENTE (Dr Bancos / Cr Clientes o Anticipos, idempotentes, conciliables y reversibles) sobre un escritor genérico. Falta que CxC los invoque desde su cobro confirmado y la regla aprobada", None,
+         dict(arch="src/lib/tesoreria/ingresos.ts;src/lib/tesoreria/ingresos-origenes.ts;src/lib/tesoreria/sql/tes-t7-ingresos-clientes-laboratorio.sql", pruebas="ingresos-clientes.db.test.ts")),
+}
+for _f in FILAS:
+    if _f["id"] in _A14:
+        c, pend, esf, extra = _A14[_f["id"]]
+        _f["clase"], _f["pend"] = c, pend
+        if esf is not None: _f["esf"] = esf
+        _f.update(extra)
+CAMBIOS += [
+  ("2026-12-16", "C08", "MIL-ACEL-14: alternativa A2 demostrada con motor y escritores reales (rol solo laboratorio); decisión #15 sigue pendiente"),
+  ("2026-12-16", "G12", "MIL-ACEL-14: depósitos en tránsito junto a los desembolsos en tránsito en el resumen de conciliación (laboratorio)"),
+  ("2026-12-16", "E14", "MIL-ACEL-14: contrato y escritor genérico de ingresos de clientes en Tesorería (laboratorio); CxC aún no los invoca"),
+]
+
+
 def _verificar_rutas():
     faltan = []
     for f in FILAS:
