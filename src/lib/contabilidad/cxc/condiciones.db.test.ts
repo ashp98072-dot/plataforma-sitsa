@@ -61,7 +61,7 @@ describe.skipIf(!port)('condiciones CxC en MariaDB desechable',()=>{
   await s.pool!.query("INSERT INTO fact_facturas VALUES (13,1,5,4,'2026-01-01','Emitida','F3','GTQ',100)");
   const entrada={facturaId:13,clienteId:4,fechaEmision:'2026-01-01'};
   const ejecutar=async()=>{const c=await s.pool!.getConnection();try{await c.beginTransaction();const r=await acreditarVencimientoEmisionTx(c,1,a,entrada);await c.commit();return r;}catch(e){await c.rollback();throw e;}finally{c.release();}};
-  const r=await Promise.all(Array.from({length:6},ejecutar));
+  const r=await Promise.all(Array.from({length:8},ejecutar));
   expect(r.filter(x=>!x.repetido)).toHaveLength(1);
   expect(r[0]).toMatchObject({estado:'ACREDITADO',acreditacion:{condicion_tipo:'CREDITO',fecha_vencimiento:'2026-01-31'}});
   await guardarCondicion(1,a,{clienteId:4,tipo:'CREDITO',dias:60,procedencia:'Cambio posterior',clave:'condicion-clave-0002'});
@@ -115,10 +115,12 @@ describe.skipIf(!port)('condiciones CxC en MariaDB desechable',()=>{
   let manual:Promise<unknown>|undefined;
   try {
    await c.beginTransaction();
-   const emitida=await acreditarVencimientoEnEmisionTx(c,ambito,entrada);
+   // Reproduce el orden real: Facturación ya tiene empresa pero aún no factura.
+   await c.query('SELECT id FROM empresas WHERE id=1 FOR UPDATE');
    manual=acreditarVencimiento(1,a,{facturaId:17,fechaVencimiento:'2026-05-01',procedencia:'Registro manual',clave:'vencimiento-manual-17'});
    const resultadoManual=manual.then(()=>({ok:true}),e=>({ok:false,e}));
    expect(await Promise.race([resultadoManual.then(()=>true),new Promise<false>(r=>setTimeout(()=>r(false),150))])).toBe(false);
+   const emitida=await acreditarVencimientoEnEmisionTx(c,ambito,entrada);
    await c.commit();
    expect(await resultadoManual).toMatchObject({ok:false,e:{status:409}});
    await c.beginTransaction();
@@ -154,5 +156,18 @@ describe.skipIf(!port)('condiciones CxC en MariaDB desechable',()=>{
    if(pendiente)await pendiente.catch(()=>{});
    await s.pool!.query('UPDATE cont_fiscal_asignaciones SET vigente=1 WHERE empresa_id=1 AND entidad_id=5 AND usuario_id=9');
   }
+ });
+ it('acredita contado en la fecha de emisión sin modificar el historial ajeno',async()=>{
+  await s.pool!.query("INSERT INTO fact_facturas VALUES (19,1,5,8,'2026-04-15','Emitida','F9','GTQ',100)");
+  const [antes]=await s.pool!.query<RowDataPacket[]>('SELECT * FROM cxc_vencimiento_lab WHERE factura_id=11 ORDER BY id');
+  const c=await s.pool!.getConnection();
+  try {
+   await c.beginTransaction();
+   const r=await acreditarVencimientoEmisionTx(c,1,a,{facturaId:19,clienteId:8,fechaEmision:'2026-04-15'});
+   expect(r).toMatchObject({estado:'ACREDITADO',acreditacion:{condicion_tipo:'CONTADO',fecha_vencimiento:'2026-04-15'}});
+   await c.commit();
+  } finally {await c.rollback();c.release();}
+  const [despues]=await s.pool!.query<RowDataPacket[]>('SELECT * FROM cxc_vencimiento_lab WHERE factura_id=11 ORDER BY id');
+  expect(despues).toEqual(antes);
  });
 });
