@@ -8,6 +8,9 @@ import { registrarBitacoraFactura } from "./bitacora";
 import { SQL_COBRADO } from "./cobrado";
 import { aplicadoAnticiposLab } from './anticipos-saldo-lab';
 import { autorizarFiscalB1Tx } from '@/lib/contabilidad/autorizacion-fiscal-b1';
+import { bloquearAmbito } from '@/lib/contabilidad/ambito';
+import { exigirLab } from '@/lib/contabilidad/reportes/estados-lab';
+import { registrarIngresoTx, reversarIngresoTx } from '@/lib/tesoreria/ingresos';
 
 /**
  * CxC-1 — Cobro multi-factura (cabecera `fact_cobros` + aplicaciones `fact_cobro_aplicaciones`) y su anulación.
@@ -37,6 +40,7 @@ const CLAVE = /^[a-zA-Z0-9_-]{16,80}$/;
 export type EntradaCobro = {
   clienteId: number; fechaCobro: string; medioPago?: string | null; referencia?: string | null; observaciones?: string | null;
   claveIdempotencia: string; aplicaciones: { facturaId: number; monto: string }[];
+  cuentaBancariaId?: number;
 };
 type Validada = {
   clienteId: number; fechaCobro: string; medioPago: string | null; referencia: string | null; observaciones: string | null; clave: string;
@@ -59,6 +63,7 @@ export function validarCobro(e: EntradaCobro, empresaId: number, entidadId: numb
   const inv = (m: string) => new ErrorCobro(m, 400, "DATOS_INVALIDOS");
   if (!Number.isInteger(e.clienteId) || e.clienteId <= 0) throw inv("Selecciona el cliente.");
   if (!fechaValida(String(e.fechaCobro))) throw inv("Fecha del cobro inválida.");
+  if (e.cuentaBancariaId !== undefined && (!Number.isSafeInteger(e.cuentaBancariaId) || e.cuentaBancariaId < 1 || e.cuentaBancariaId > 2147483647)) throw inv('Cuenta bancaria inválida.');
   if (typeof e.claveIdempotencia !== "string" || !CLAVE.test(e.claveIdempotencia)) throw inv("Clave de operación inválida. Recarga la pantalla.");
   if (!Array.isArray(e.aplicaciones) || e.aplicaciones.length < 1 || e.aplicaciones.length > 50) throw inv("Aplica el cobro a entre 1 y 50 facturas.");
   const vistos = new Set<number>();
@@ -72,9 +77,12 @@ export function validarCobro(e: EntradaCobro, empresaId: number, entidadId: numb
     return { facturaId: a.facturaId, monto: new Decimal(a.monto).toFixed(2) };
   }).sort((x, y) => x.facturaId - y.facturaId);
   const medioPago = texto(e.medioPago, 40, "El medio de pago"), referencia = texto(e.referencia, 120, "La referencia"), observaciones = texto(e.observaciones, 2000, "Las observaciones");
-  const huella = createHash("sha256").update(JSON.stringify([
-    1, empresaId, entidadId, e.clienteId, e.fechaCobro, medioPago, referencia, observaciones, aplicaciones.map((a) => [a.facturaId, a.monto]),
+  const digest = createHash("sha256").update(JSON.stringify([
+    1, empresaId, entidadId, e.clienteId, e.fechaCobro, medioPago, referencia, observaciones, aplicaciones.map((a) => [a.facturaId, a.monto]), ...(e.cuentaBancariaId === undefined ? [] : [e.cuentaBancariaId]),
   ])).digest("hex");
+  // Las huellas históricas son hexadecimales. El prefijo no hexadecimal conserva
+  // la identidad de Tesorería en la cabecera incluso si se desactiva el modo lab.
+  const huella = e.cuentaBancariaId === undefined ? digest : `G${digest.slice(0, 63)}`;
   return { clienteId: e.clienteId, fechaCobro: e.fechaCobro, medioPago, referencia, observaciones, clave: e.claveIdempotencia, aplicaciones, total: total.toFixed(2), huella };
 }
 
@@ -126,6 +134,8 @@ export async function registrarCobro(actor: ActorCobro, entidadId: number, entra
   };
   try {
     return await transaccionCobro(async (c) => {
+      if (entrada.cuentaBancariaId !== undefined) await exigirLab(c);
+      await bloquearAmbito(c, actor.empresaId, { entidadId, usuarioId: actor.usuarioId, admin: false }, true);
       await exigirGestionFiscal(c, actor, entidadId);
       const [ent] = await c.query<RowDataPacket[]>("SELECT activa FROM cont_entidades WHERE empresa_id = ? AND id = ? LOCK IN SHARE MODE", [actor.empresaId, entidadId]);
       if (!ent[0] || Number(ent[0].activa) !== 1) throw new ErrorCobro("Entidad no disponible.", 404, "ENTIDAD_NO_DISPONIBLE");
@@ -156,7 +166,6 @@ export async function registrarCobro(actor: ActorCobro, entidadId: number, entra
         if (new Decimal(a.monto).gt(saldo)) throw new ErrorCobro(`El monto aplicado a la factura ${doc(f)} (${moneda} ${a.monto}) supera su saldo pendiente (${moneda} ${saldo.toFixed(2)}).`, 409, "SOBREAPLICACION");
         saldos.set(a.facturaId, saldo);
       }
-
       let cobroId: number;
       try {
         const [r] = await c.execute<ResultSetHeader>(
@@ -167,6 +176,13 @@ export async function registrarCobro(actor: ActorCobro, entidadId: number, entra
       } catch (e) {
         if ((e as { code?: string })?.code === "ER_DUP_ENTRY") throw new ErrorCobro("DUP_CLAVE", 409, "DUP_CLAVE"); // carrera con un envío idéntico: se resuelve fuera de la transacción
         throw e;
+      }
+      if (entrada.cuentaBancariaId !== undefined) {
+        const ingreso = await registrarIngresoTx(c, { empresaId: actor.empresaId, entidadId }, { id: actor.usuarioId }, {
+          origenTipo: 'CXC_COBRO', origenId: cobroId, cuentaBancariaId: entrada.cuentaBancariaId,
+          fecha: v.fechaCobro, moneda, monto: v.total, referencia: v.referencia,
+        });
+        if (!ingreso.contabilizacion) throw new ErrorCobro('El ingreso requiere una regla contable de laboratorio vigente.', 409, 'REGLA_CONTABLE_REQUERIDA');
       }
       for (const a of v.aplicaciones) {
         await c.execute("INSERT INTO fact_cobro_aplicaciones (empresa_id, entidad_id, cobro_id, factura_id, monto) VALUES (?, ?, ?, ?, ?)", [actor.empresaId, entidadId, cobroId, a.facturaId, a.monto]);
@@ -187,6 +203,8 @@ export async function registrarCobro(actor: ActorCobro, entidadId: number, entra
   } catch (e) {
     if (e instanceof ErrorCobro && e.codigo === "DUP_CLAVE") {
       return await transaccionCobro(async (c) => {
+        if (entrada.cuentaBancariaId !== undefined) await exigirLab(c);
+        await bloquearAmbito(c, actor.empresaId, { entidadId, usuarioId: actor.usuarioId, admin: false }, true);
         await exigirGestionFiscal(c, actor, entidadId);
         const ganador = await existente(async (sql, params) => (await c.query<RowDataPacket[]>(sql, params as never))[0]);
         if (ganador) return repetido(ganador, c);
@@ -204,17 +222,24 @@ export async function anularCobro(actor: ActorCobro, entidadId: number, cobroId:
   if (motivo.length < 3) throw new ErrorCobro("Indica el motivo de la anulación (mínimo 3 caracteres).", 400, "MOTIVO_REQUERIDO");
   if (motivo.length > 500) throw new ErrorCobro("El motivo no puede exceder 500 caracteres.", 400, "DATOS_INVALIDOS");
   return transaccionCobro(async (c) => {
+    await bloquearAmbito(c, actor.empresaId, { entidadId, usuarioId: actor.usuarioId, admin: false }, true);
     await exigirGestionFiscal(c, actor, entidadId);
     // Mismo orden de bloqueo que registrar y que la confirmación bancaria: primero las FACTURAS (por id), después el cobro.
     const [apl] = await c.query<RowDataPacket[]>("SELECT factura_id FROM fact_cobro_aplicaciones WHERE empresa_id = ? AND entidad_id = ? AND cobro_id = ? ORDER BY factura_id", [actor.empresaId, entidadId, cobroId]);
     if (!apl.length) throw new ErrorCobro("Cobro no encontrado.", 404, "NO_ENCONTRADO");
     const ids = apl.map((a) => Number(a.factura_id));
     await c.query<RowDataPacket[]>(`SELECT id FROM fact_facturas WHERE empresa_id = ? AND id IN (${ids.map(() => "?").join(",")}) ORDER BY id FOR UPDATE`, [actor.empresaId, ...ids]);
-    const [cab] = await c.query<RowDataPacket[]>("SELECT id, estado, monto_total FROM fact_cobros WHERE empresa_id = ? AND entidad_id = ? AND id = ? FOR UPDATE", [actor.empresaId, entidadId, cobroId]);
+    const [cab] = await c.query<RowDataPacket[]>("SELECT id, estado, monto_total, huella FROM fact_cobros WHERE empresa_id = ? AND entidad_id = ? AND id = ? FOR UPDATE", [actor.empresaId, entidadId, cobroId]);
     if (!cab[0]) throw new ErrorCobro("Cobro no encontrado.", 404, "NO_ENCONTRADO");
     if (String(cab[0].estado) === "ANULADO") throw new ErrorCobro("El cobro ya está anulado.", 409, "YA_ANULADO");
     const [conf] = await c.query<RowDataPacket[]>("SELECT id FROM fact_pago_confirmaciones WHERE empresa_id = ? AND cobro_id = ? AND estado = 'CONFIRMADA' FOR UPDATE", [actor.empresaId, cobroId]);
     if (conf.length) throw new ErrorCobro("El cobro tiene una confirmación bancaria activa: anula primero la confirmación bancaria y luego el cobro.", 409, "CONFIRMACION_ACTIVA");
+
+    if (String(cab[0].huella).startsWith('G')) {
+      await exigirLab(c);
+      const reverso = await reversarIngresoTx(c, { empresaId: actor.empresaId, entidadId }, { id: actor.usuarioId }, { origenTipo: 'CXC_COBRO', origenId: cobroId, motivo });
+      if (!reverso.reverso && !reverso.reutilizado) throw new ErrorCobro('No se pudo acreditar el reverso contable.', 409, 'REVERSO_CONTABLE_REQUERIDO');
+    }
 
     const [r] = await c.execute<ResultSetHeader>(
       "UPDATE fact_cobros SET estado = 'ANULADO', anulado_por = ?, anulado_en = NOW(), motivo_anulacion = ? WHERE empresa_id = ? AND entidad_id = ? AND id = ? AND estado = 'VIGENTE'",
