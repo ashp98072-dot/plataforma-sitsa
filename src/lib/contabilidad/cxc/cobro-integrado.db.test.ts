@@ -252,6 +252,18 @@ describe.skipIf(!enabled)('cobro integrado con Tesorería en MariaDB real', () =
     finally {await admin.query('UPDATE cont_fiscal_asignaciones SET puede_aprobar=1 WHERE empresa_id=1 AND entidad_id=10 AND usuario_id=91');}
     const [r]=await rows('SELECT COUNT(*) n FROM cxc_efectos_nota_lab WHERE efecto_id=305');expect(Number(r.n)).toBe(0);
   });
+  it('rollback del efecto de cartera cuando falla el historial fiscal',async()=>{
+    const ambito={entidadId:10,usuarioId:91,admin:false};
+    await admin.query("INSERT INTO fact_notas_lab(id,empresa_id,entidad_id,factura_id,tipo,monto,moneda,motivo,estado,clave_idempotencia,huella,autorizacion,serie,numero,fecha_certificacion,creado_por) VALUES(204,1,10,107,'NOTA_CREDITO',25,'GTQ','Rollback sintetico','CERTIFICADA','nota-prueba-204',REPEAT('d',64),'AUT-204','S','204',NOW(),91)");
+    await admin.query("INSERT INTO fact_notas_efectos_lab(id,empresa_id,entidad_id,nota_id,factura_id,efecto,monto) VALUES(306,1,10,204,107,'APLICAR_NC_CXC',25)");
+    await admin.query("REVOKE INSERT ON mil06_ci_desechable.fact_notas_historial_lab FROM 'mil06_ci'@'%'");
+    try {
+      await expect(aplicarEfectoNotaLab(1,ambito,306)).rejects.toThrow();
+      const [r]=await rows("SELECT (SELECT COUNT(*) FROM cxc_efectos_nota_lab WHERE efecto_id=306) cartera,(SELECT estado FROM fact_notas_efectos_lab WHERE id=306) estado");
+      expect(Number(r.cartera)).toBe(0);expect(r.estado).toBe('PENDIENTE');
+    } finally {await admin.query("GRANT INSERT ON mil06_ci_desechable.fact_notas_historial_lab TO 'mil06_ci'@'%'");}
+    expect((await aplicarEfectoNotaLab(1,ambito,306)).saldo).toBe('975.00');
+  });
   it('promueve cartera abierta sin asiento, rechaza duplicados incompatibles y conserva reversión',async()=>{
     const a={entidadId:10,usuarioId:91,admin:false},e={clienteCodigo:'C001',documento:'DOC-NEUTRO-1',fecha:'2026-12-01',vencimiento:'2026-12-31',saldo:'123.45',moneda:'GTQ' as const,identidadMigracion:'lote-neutro-1/fila-1'};
     const [previo]=await rows('SELECT COUNT(*) n FROM cont_asientos');
