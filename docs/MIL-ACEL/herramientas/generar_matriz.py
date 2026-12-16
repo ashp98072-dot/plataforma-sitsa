@@ -788,6 +788,30 @@ CAMBIOS += [
 ]
 
 
+_A18 = {
+ "B02": (3, "Jerarquía de cuentas (padre/hijo, imputable) importada y guardada en tabla de LABORATORIO; una cuenta agrupadora (imputable=N o con hijas) NO admite movimientos por ningún escritor: la guarda es un disparador de la base, probado con la importación real y con inserciones directas (SHA 71b34a5a). Falta incorporarla al catálogo real y la política definitiva de Contabilidad", None,
+        dict(arch="sql/lab-2026-12-agrupadoras-guarda-migrate.sql;src/lib/contabilidad/migracion/motor-neutro.ts", pruebas="motor-neutro.db.test.ts")),
+ "D08": (3, "Notas de crédito y débito NEUTRALES de Facturación: vínculo con la factura certificada, validación de montos, máquina de estados, idempotencia, anulación, recuperación ante respuestas perdidas (consulta antes de reenviar), XML/PDF sintéticos con SHA-256, bitácora inmutable y bandeja de efectos hacia CxC (SHA d48ab1e6). Certificador por puerto inyectado: NO hay adaptador INFILE real ni formato fiscal definitivo", None,
+        dict(arch="src/lib/facturacion/notas-fiscales-lab.ts;sql/lab-2026-12-notas-fiscales-migrate.sql;docs/MIL-ACEL/MIL-ACEL-18-01-CONTRATO-NOTAS-CREDITO-DEBITO.md", pruebas="notas-fiscales-lab.db.test.ts")),
+ "B21": (2, "Migración neutral con API (13 rutas), pantalla de 4 pestañas (cargar/validar, historial, preparados y promoción, conciliación con la apertura), plantillas, CSV y Excel, mapeo, rechazos, manifiesto, conciliación y reversión controlada (SHA ac27bb12). Promoción por escritores propietarios solo de períodos, clientes y cuentas bancarias; proveedores, cheques y CxP abiertos siguen bloqueados por decisión/contrato", None,
+        dict(arch="src/lib/contabilidad/migracion/http-neutro.ts;promocion.ts;src/components/contabilidad/migracion-neutral-pantalla.tsx", pruebas="http-neutro.test.ts;promocion.db.test.ts")),
+ "H05": (2, "Reimpresión controlada de comprobantes con pantalla y recorrido de navegador en CI (Playwright 61 pruebas, SHA 11bfd40a): libro, TIPOTR, exportaciones, anulados y reimpresiones de ingreso y egreso, con 403 por usuario y empresa. Falta formato aprobado", None,
+        dict(pruebas="libro-bancos.db.test.ts;scripts/ci/integracion/tesoreria-navegador.mjs")),
+}
+for _f in FILAS:
+    if _f["id"] in _A18:
+        c, pend, esf, extra = _A18[_f["id"]]
+        if c is not None: _f["clase"] = c
+        _f["pend"] = pend
+        if esf is not None: _f["esf"] = esf
+        _f.update(extra)
+CAMBIOS += [
+  ("2026-12-16", "B21,H05", "MIL-ACEL-18 A/D: migración neutral con API, pantalla y promoción controlada; Tesorería con recorrido de navegador"),
+  ("2026-12-16", "B02", "MIL-ACEL-18 B: guarda de agrupadoras en la base (laboratorio)"),
+  ("2026-12-16", "D08", "MIL-ACEL-18 E: notas de crédito/débito neutrales con contrato para Codex"),
+]
+
+
 def _verificar_rutas():
     faltan = []
     for f in FILAS:

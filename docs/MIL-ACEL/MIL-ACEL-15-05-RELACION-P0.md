@@ -5,8 +5,8 @@ Generada con `herramientas/relacion_p0.py` desde la matriz vigente, sin cambiar 
 | Categoría | P0 |
 |---|---|
 | Terminado e integrado | 17 |
-| Parcial (implementado sin integrar, bloqueado o incompleto) | 67 |
-| Pendiente de desarrollo | 12 |
+| Parcial (implementado sin integrar, bloqueado o incompleto) | 69 |
+| Pendiente de desarrollo | 10 |
 | Depende de Contabilidad | 8 |
 | Depende de terceros | 5 |
 | Candidato a postergación (sujeto a aprobación empresarial) | 2 |
@@ -46,6 +46,7 @@ Generada con `herramientas/relacion_p0.py` desde la matriz vigente, sin cambiar 
 | A13 | Catálogo maestro de proveedores | 2 | Contabilidad | Homologar código, NIT, cuentas y duplicados con Contabilidad |
 | A15 | Flujos de autorización contable | 2 | Claude | Permisos tes_* (sin concesión por rol) y requireTenantTes implementados con pruebas; faltan flujos de autorización de pagos, cheques y partidas |
 | B01 | Catálogo de cuentas | 2 | Contabilidad | Importar las 658 cuentas por entidad; hoy hay 18 homologadas (10 KT, 8 Mónaco) según el documento de homologación |
+| B02 | Estructura jerárquica de cuentas (padre/hijo, imputabilidad) | 3 | Claude | Jerarquía de cuentas (padre/hijo, imputable) importada y guardada en tabla de LABORATORIO; una cuenta agrupadora (imputable=N o con hijas) NO admite movimientos |
 | B04 | Partidas automáticas (ventas, cobros, pagos, compras, bancos, planilla) | 3 | Codex | Motor con adaptadores de operaciones (fondos, viáticos, canecas, compras recibidas, depreciación y bajas) probados: idempotencia, un asiento por hecho, reversos |
 | B11 | Apertura y cierre de períodos | 2 | Claude | Recorrido real de cierre/reapertura con operarPeriodo (SHA ef10aade): diagnóstico, cierre con evidencia, bloqueo efectivo sin documentos parciales, reapertura a |
 | B13 | Cierre anual y regularización de resultados | 3 | Contabilidad | Cierre anual de laboratorio: asiento de cierre, traslado a RESULTADO_EJERCICIO, reapertura con contra-asiento; reglas definitivas sin aprobar |
@@ -53,13 +54,14 @@ Generada con `herramientas/relacion_p0.py` desde la matriz vigente, sin cambiar 
 | B16 | Saldos iniciales | 3 | Claude | Saldos contables iniciales como partida en BORRADOR (MIG-SI-<fecha>) con cuadre verificado, rechazo de cuentas no imputables y períodos cerrados, reversión mien |
 | B17 | Traslado de saldos entre ejercicios | 3 | Claude | Apertura del ejercicio como saldos derivados verificables (el libro es acumulativo); decisión pendiente de Contabilidad |
 | B20 | Trazabilidad de documento de origen | 3 | Codex | Cada evento guarda origen tipado (tipo+id), regla/versión y snapshot con huella; la revisión de origen de asientos existente se mantiene. Falta enlazar los escr |
-| B21 | Importación masiva de partidas y cuentas desde Excel | 3 | Claude | Importación masiva de cuentas, centros, períodos, clientes, proveedores, saldos y CxP con formatos NEUTROS y SINTÉTICOS (SHA 091dcbcc): adaptadores CSV/Excel co |
+| B21 | Importación masiva de partidas y cuentas desde Excel | 2 | Claude | Migración neutral con API (13 rutas), pantalla de 4 pestañas (cargar/validar, historial, preparados y promoción, conciliación con la apertura), plantillas, CSV  |
 | C12 | Integración contable de compras | 3 | Codex | Escritor real CXP_OBLIGACION (directa o por recepción, con variante de retención SINTÉTICA) más pago por desembolso de Tesorería sin duplicar asientos; diferenc |
 | D01 | Facturación manual con líneas (borrador) | 2 | Claude | MIL-ACEL-06: asumida por Claude; las 70 pruebas históricas se separaron en migración (16) y comportamiento vigente (83, MariaDB real); MIL-ACEL-07: la emisión r |
 | D02 | Facturación de viajes (viaje cerrado → factura) | 4 | Claude | MIL-ACEL-06: protocolo fiscal transaccional de Codex adoptado y probado (fiscal-cierre 7, vigente 83); falta recorrido de navegador y regla de anulación de fact |
 | D03 | Facturación consolidada (varios viajes por factura) | 2 | Claude | Cubierta por integracion-vigente.db.test.ts (varios viajes por factura); pendiente de aprobación de negocio |
 | D05 | Facturas al contado y crédito | 2 | Codex | Contado exige confirmación bancaria; falta recorrido con póliza |
 | D06 | Dominio FEL (estados, intentos, huella, redacción de secretos, credenciales cifradas) | 2 | Claude | Modelo y máquina de estados sin red; falta proveedor real |
+| D08 | Notas de crédito, abono y débito electrónicas (NCRE, NABN) | 3 | Claude | Notas de crédito y débito NEUTRALES de Facturación: vínculo con la factura certificada, validación de montos, máquina de estados, idempotencia, anulación, recup |
 | D10 | Anulación de factura | 2 | Claude | Anula en base interna; sin anulación fiscal FEL |
 | D13 | IVA y tratamiento de impuestos en facturas | 2 | Contabilidad | Falta configuración explícita ratificada (IVA y redondeo) |
 | D16 | Integración factura ↔ CxC | 2 | Codex | Cartera deriva de facturas; verificar rutas indirectas B1 |
@@ -84,7 +86,7 @@ Generada con `herramientas/relacion_p0.py` desde la matriz vigente, sin cambiar 
 | H02 | Correlativos sin duplicados y disponibilidad | 3 | Claude | Implementada en laboratorio: UNIQUE por cuenta+serie+número, 60 emisiones concurrentes sin duplicados, nunca se reutiliza. Política AL_EMITIR provisional; falta |
 | H03 | Preparación y autorización de cheques | 3 | Claude | Implementada en laboratorio (T2) con segregación y segunda firma por umbral (política provisional) y voucher; la autorización NO genera asiento (decisión explíc |
 | H04 | Emisión e impresión de cheques | 3 | Claude | Emisión en laboratorio: con política de contabilización la emisión del cheque genera su asiento en la misma transacción (regla inexistente o período cerrado des |
-| H05 | Reimpresión controlada | 3 | Claude | Reimpresión controlada del comprobante de egreso e ingreso con pantalla (pestaña «Libro y comprobantes», SHA 76e66a30): motivo obligatorio, historial visible, s |
+| H05 | Reimpresión controlada | 2 | Claude | Reimpresión controlada de comprobantes con pantalla y recorrido de navegador en CI (Playwright 61 pruebas, SHA 11bfd40a): libro, TIPOTR, exportaciones, anulados |
 | H06 | Entrega y cobro de cheques | 3 | Claude | Entrega (con quien recibe) y cobro (COBRADO por conciliación) en laboratorio. Falta regla de cheque posfechado/caducado definitiva |
 | H07 | Cheques pendientes de entrega y cobro | 3 | Claude | Reporte de cheques pendientes de entrega y de cobro (corte, antigüedad, vencidos solo si el cheque tiene vencimiento, totales, CSV, pantalla) en laboratorio. Fa |
 | H08 | Anulación con motivo e historial | 2 | Claude | Anulación/inutilización de números con motivo e historial (lab). Falta anulación del cheque completo (T3) |
@@ -111,9 +113,7 @@ Generada con `herramientas/relacion_p0.py` desde la matriz vigente, sin cambiar 
 
 | ID | Funcionalidad | Clase | Resp. | Pendiente |
 |---|---|---|---|---|
-| B02 | Estructura jerárquica de cuentas (padre/hijo, imputabilidad) | 6 | Claude | El catálogo solo tiene nivel; el código lo reconoce como pendiente (cuenta-resultado.ts) |
 | D07 | Certificación FEL real con INFILE (factura cambiaria FCAM) | 5 | Claude | Solicitud técnica a INFILE redactada (MIL-ACEL-02-03); adaptador bloqueado hasta recibir documentación y sandbox. No se inventan endpoints |
-| D08 | Notas de crédito, abono y débito electrónicas (NCRE, NABN) | 5 | Claude | FEL-5 sin iniciar |
 | D11 | Recuperación ante fallas de certificación (respuesta perdida) | 5 | Claude | FEL-3b en laboratorio: reconciliarPendientes consulta (nunca reenvía) PENDIENTE/INCIERTO y certificados sin XML, aísla fallas y empresas; MOCK. Falta ejecución  |
 | D12 | Numeraciones fiscales (series FEL) | 5 | Claude | Series y correlativos del certificador no modelados |
 | E07 | Notas de crédito/débito en cartera | 6 | Codex | No existen sobre cartera |
