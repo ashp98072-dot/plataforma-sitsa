@@ -54,7 +54,7 @@ jobs:
           node-version: '22'
           cache: npm
       - run: npm ci --no-audit --no-fund
-      - run: npx vitest run src/lib/contabilidad/cxc/condiciones.db.test.ts --no-file-parallelism
+      - run: npx vitest run src/lib/contabilidad/cxc/condiciones.db.test.ts src/lib/facturacion/anticipos-protocolo.db.test.ts --no-file-parallelism
         env:
           CXC_TEST_DB_PORT: '3407'
   filtros-anticipos:

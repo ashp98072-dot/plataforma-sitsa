@@ -5,6 +5,7 @@ import { exigirLab } from '@/lib/contabilidad/reportes/estados-lab';
 import { autorizarFiscalB1Tx } from '@/lib/contabilidad/autorizacion-fiscal-b1';
 import { registrarAuditoriaTx } from '@/lib/auditoria';
 import { ErrorCobro, transaccionCobro, type ActorCobro } from './cobros';
+import { bloquearAmbito } from '@/lib/contabilidad/ambito';
 
 type Entrada = { clienteId: number; fecha: string; monto: string; referencia: string; clave: string; moneda:string };
 /** Política de laboratorio: permiso explícito y autorización fiscal individual, incluso para administradores. */
@@ -32,8 +33,7 @@ export async function registrarAnticipoLab(actor: ActorCobro, entidad: number, e
   const huella=createHash('sha256').update(JSON.stringify([actor.empresaId,entidad,actor.usuarioId,v.clienteId,v.fecha,v.monto,v.referencia,v.moneda])).digest('hex');
   return transaccionCobro(async c=>{
     await exigirLab(c);
-    const [libros]=await c.query<RowDataPacket[]>('SELECT id FROM cont_entidades WHERE empresa_id=? AND id=? AND activa=1 FOR UPDATE',[actor.empresaId,entidad]);
-    if(!libros.length) throw new ErrorCobro('Entidad no disponible.',404,'ENTIDAD_NO_DISPONIBLE');
+    await bloquearAmbito(c,actor.empresaId,{entidadId:entidad,usuarioId:actor.usuarioId,admin:false},true);
     await exigirAccesoTx(c,actor,entidad,true);
     const [clientes]=await c.query<RowDataPacket[]>('SELECT id FROM clientes WHERE empresa_id=? AND id=? LOCK IN SHARE MODE',[actor.empresaId,v.clienteId]);
     if(!clientes.length) throw new ErrorCobro('Cliente no disponible.',404,'CLIENTE_NO_DISPONIBLE');
@@ -49,8 +49,7 @@ export async function registrarAnticipoLab(actor: ActorCobro, entidad: number, e
 export async function listarAnticiposLab(actor: ActorCobro, entidad: number) {
   return transaccionCobro(async c=>{
     await exigirLab(c);
-    const [libros]=await c.query<RowDataPacket[]>('SELECT id FROM cont_entidades WHERE empresa_id=? AND id=? AND activa=1 FOR UPDATE',[actor.empresaId,entidad]);
-    if(!libros.length) throw new ErrorCobro('Entidad no disponible.',404,'ENTIDAD_NO_DISPONIBLE');
+    await bloquearAmbito(c,actor.empresaId,{entidadId:entidad,usuarioId:actor.usuarioId,admin:false},false);
     await exigirAccesoTx(c,actor,entidad,false);
     const [rows]=await c.query<RowDataPacket[]>(`SELECT a.id,a.cliente_id,cl.nombre,DATE_FORMAT(a.fecha,'%Y-%m-%d') fecha,a.monto,a.referencia,a.moneda,
       COALESCE((SELECT SUM(x.monto) FROM fact_anticipo_aplicacion_lab x WHERE x.empresa_id=a.empresa_id AND x.entidad_id=a.entidad_id AND x.anticipo_id=a.id AND x.reversado_en IS NULL),0) aplicado
@@ -68,8 +67,7 @@ export type FiltrosAnticiposLab = {cliente:string;referencia:string;factura:stri
 export async function listarAnticiposPaginadosLab(actor:ActorCobro,entidad:number,f:FiltrosAnticiposLab) {
  return transaccionCobro(async c=>{
   await exigirLab(c);
-  const [libros]=await c.query<RowDataPacket[]>('SELECT id FROM cont_entidades WHERE empresa_id=? AND id=? AND activa=1 FOR UPDATE',[actor.empresaId,entidad]);
-  if(!libros.length)throw new ErrorCobro('Entidad no disponible.',404,'ENTIDAD_NO_DISPONIBLE');
+  await bloquearAmbito(c,actor.empresaId,{entidadId:entidad,usuarioId:actor.usuarioId,admin:false},false);
   await exigirAccesoTx(c,actor,entidad,false);
   const condiciones=['a.empresa_id=?','a.entidad_id=?'],params:(string|number)[]=[actor.empresaId,entidad];
   if(f.cliente){condiciones.push('cl.nombre LIKE ?');params.push(`%${f.cliente}%`);}
