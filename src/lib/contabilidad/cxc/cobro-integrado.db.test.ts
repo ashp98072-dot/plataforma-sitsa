@@ -10,6 +10,7 @@ import { ORIGENES_INGRESO } from '@/lib/tesoreria/ingresos-origenes';
 import { listarAnticiposLab, registrarAnticipoLab, reversarAnticipoIntegradoLab } from '@/lib/facturacion/anticipos-lab';
 import { aplicarAnticipoLab, reversarAplicacionAnticipoLab } from '@/lib/facturacion/aplicaciones-anticipo-lab';
 import { reservarDevolucionLab } from '@/lib/contabilidad/cxc/devolucion-reserva-lab';
+import { aplicarEfectoNotaLab } from '@/lib/contabilidad/cxc/efectos-notas-lab';
 
 const enabled = process.env.CXC_FINANCIERO_CI === 'si';
 const db = 'mil06_ci_desechable';
@@ -66,6 +67,9 @@ describe.skipIf(!enabled)('cobro integrado con Tesorería en MariaDB real', () =
     await admin.query('ALTER TABLE fact_anticipo_lab ADD COLUMN moneda CHAR(3) NULL, ADD CONSTRAINT fk_anticipo_cliente_lab FOREIGN KEY (empresa_id,cliente_id) REFERENCES clientes(empresa_id,id), ADD UNIQUE KEY uq_anticipo_referencia(empresa_id,entidad_id,cliente_id,referencia), ADD UNIQUE KEY uq_anticipo_ambito_lab(empresa_id,entidad_id,id,cliente_id)');
     await admin.query('ALTER TABLE fact_facturas ADD UNIQUE KEY uq_factura_ambito_anticipo_lab(empresa_id,entidad_id,id,cliente_id)');
     await admin.query(ddlAnticipo('fact_anticipo_aplicacion_lab'));
+    await admin.query('ALTER TABLE fact_facturas ADD UNIQUE KEY uq_factura_notas (empresa_id,entidad_id,id)');
+    await admin.query(sql('sql/lab-2026-12-notas-fiscales-migrate.sql'));
+    await admin.query(sql('sql/mil-cxc-efectos-notas-lab.sql'));
     await admin.query(sql('sql/mil-cxc-devolucion-reserva-lab.sql'));
     await admin.beginTransaction();
     const rule = ORIGENES_INGRESO.CXC_COBRO;
@@ -76,7 +80,7 @@ describe.skipIf(!enabled)('cobro integrado con Tesorería en MariaDB real', () =
     await admin.commit();
     await admin.query("CREATE USER 'mil06_ci'@'%' IDENTIFIED BY 'ci-local-desechable'");
     await admin.query(`GRANT SELECT ON ${db}.* TO 'mil06_ci'@'%'`);
-    for (const t of ['fact_cobros','fact_cobro_aplicaciones','fact_anticipo_lab','fact_anticipo_aplicacion_lab','fact_anticipo_devolucion_lab','fact_anticipo_devolucion_historial_lab','auditoria','tes_ingresos_lab','tes_eventos','cont_asientos','cont_asiento_detalle','cont_eventos','cont_control_libro','tes_extractos','tes_extracto_lineas','tes_conciliaciones_ingreso_lab']) await admin.query(`GRANT INSERT,UPDATE ON ${db}.${t} TO 'mil06_ci'@'%'`);
+    for (const t of ['fact_cobros','fact_cobro_aplicaciones','fact_anticipo_lab','fact_anticipo_aplicacion_lab','fact_anticipo_devolucion_lab','fact_anticipo_devolucion_historial_lab','fact_notas_efectos_lab','fact_notas_historial_lab','cxc_efectos_nota_lab','auditoria','tes_ingresos_lab','tes_eventos','cont_asientos','cont_asiento_detalle','cont_eventos','cont_control_libro','tes_extractos','tes_extracto_lineas','tes_conciliaciones_ingreso_lab']) await admin.query(`GRANT INSERT,UPDATE ON ${db}.${t} TO 'mil06_ci'@'%'`);
   }, 120000);
   afterAll(async () => { await getPool().end(); await admin?.end(); });
   it('instala las claves y restricciones oficiales de cobros y aplicaciones',async()=>{
@@ -211,5 +215,22 @@ describe.skipIf(!enabled)('cobro integrado con Tesorería en MariaDB real', () =
     const listado=(await listarAnticiposLab(actor,10)).find(x=>x.id===ant.id)!;
     expect(listado.monto).toBe('500.00');expect(listado.disponible).toBe('0.00');
     await expect(reservarDevolucionLab(actor,10,{anticipoId:ant.id,fecha:'2026-12-10',monto:'1.00',referencia:'DEV-REV',cuentaBancariaId:1,clave:'reserva-revertida-01'})).rejects.toMatchObject({codigo:'INGRESO_NO_DISPONIBLE'});
+  });
+  it('aplica y revierte NC y ND en la misma transacción que la confirmación fiscal',async()=>{
+    const ambito={entidadId:10,usuarioId:91,admin:false};
+    await admin.query("INSERT INTO fact_facturas(id,empresa_id,entidad_id,cliente_id,estado_admin,monto_total,moneda,numero_factura) VALUES(107,1,10,20,'Emitida',1000.00,'GTQ','F-107')");
+    await admin.query("INSERT INTO fact_notas_lab(id,empresa_id,entidad_id,factura_id,tipo,monto,moneda,motivo,estado,clave_idempotencia,huella,autorizacion,serie,numero,fecha_certificacion,creado_por) VALUES(201,1,10,107,'NOTA_CREDITO',200,'GTQ','Prueba sintética','CERTIFICADA','nota-prueba-201',REPEAT('a',64),'AUT-201','S','201',NOW(),91),(202,1,10,107,'NOTA_DEBITO',150,'GTQ','Prueba sintética','CERTIFICADA','nota-prueba-202',REPEAT('b',64),'AUT-202','S','202',NOW(),91)");
+    await admin.query("INSERT INTO fact_notas_efectos_lab(id,empresa_id,entidad_id,nota_id,factura_id,efecto,monto) VALUES(301,1,10,201,107,'APLICAR_NC_CXC',200),(302,1,10,202,107,'CARGAR_ND_CXC',150)");
+    expect((await aplicarEfectoNotaLab(1,ambito,301)).saldo).toBe('800.00');
+    expect((await aplicarEfectoNotaLab(1,ambito,301)).repetido).toBe(true);
+    await admin.query("UPDATE fact_notas_lab SET estado='ANULADA',anulado_en=NOW(),anulado_por=91,motivo_anulacion='Prueba sintética' WHERE id=201");
+    await admin.query("INSERT INTO fact_notas_efectos_lab(id,empresa_id,entidad_id,nota_id,factura_id,efecto,monto) VALUES(303,1,10,201,107,'REVERTIR_NC_CXC',200)");
+    expect((await aplicarEfectoNotaLab(1,ambito,303)).saldo).toBe('1000.00');
+    expect((await aplicarEfectoNotaLab(1,ambito,302)).saldo).toBe('1150.00');
+    await admin.query("UPDATE fact_notas_lab SET estado='ANULADA',anulado_en=NOW(),anulado_por=91,motivo_anulacion='Prueba sintética' WHERE id=202");
+    await admin.query("INSERT INTO fact_notas_efectos_lab(id,empresa_id,entidad_id,nota_id,factura_id,efecto,monto) VALUES(304,1,10,202,107,'REVERTIR_ND_CXC',150)");
+    expect((await aplicarEfectoNotaLab(1,ambito,304)).saldo).toBe('1000.00');
+    const [r]=await rows("SELECT (SELECT COUNT(*) FROM cxc_efectos_nota_lab WHERE factura_id=107) cartera,(SELECT COUNT(*) FROM fact_notas_efectos_lab WHERE factura_id=107 AND estado='APLICADO') confirmados");
+    expect(Object.values(r).map(Number)).toEqual([4,4]);
   });
 });
