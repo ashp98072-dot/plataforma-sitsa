@@ -253,6 +253,23 @@ jobs:
           name: migracion-notas-navegador
           path: artifacts/migracion-notas-navegador
           if-no-files-found: warn
+      - name: Recorrido empresarial A en navegador (Compra → Recepción → Factura → CxP → Pago → Emisión → Conciliación → Mayor; dos empresas, MariaDB 11.8.9)
+        env:
+          RE_E2E: 'SI'
+          RE_E2E_OUT: artifacts/recorridos-empresariales-navegador
+          TES_ARNES_DESTRUCTIVO: 'SI'
+          TES_DB_PORT: '3412'
+          TES_EXIGIR_11_8_9: 'SI'
+          CHROME_BIN: /usr/bin/google-chrome
+        run: |
+          export PLAYWRIGHT_MODULE="$RUNNER_TEMP/pw/node_modules/playwright/index.mjs"
+          npx vitest run src/lib/contabilidad/cxp/recorridos-empresariales-navegador.db.test.ts --no-file-parallelism
+      - uses: actions/upload-artifact@v4.6.2
+        if: always()
+        with:
+          name: recorridos-empresariales-navegador
+          path: artifacts/recorridos-empresariales-navegador
+          if-no-files-found: warn
 
   facturacion-f7-navegador:
     runs-on: ubuntu-24.04
