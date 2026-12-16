@@ -1,3 +1,4 @@
+import { estadoCuentaLab } from '@/lib/contabilidad/cxc/estado-cuenta-lab';
 import { readFileSync } from 'node:fs';
 import mysql, { type Connection, type RowDataPacket } from 'mysql2/promise';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
@@ -217,6 +218,7 @@ describe.skipIf(!enabled)('cobro integrado con Tesorería en MariaDB real', () =
     expect(Number(conteo.n)).toBe(1);
     const listado=(await listarAnticiposLab(actor,10)).find(x=>x.id===ant.id)!;
     expect(listado.monto).toBe('500.00');expect(listado.disponible).toBe('0.00');
+    const conexionEstado=await getPool().getConnection();try {const estado=await estadoCuentaLab(conexionEstado,1,10,20,'GTQ');const anticipo=estado.anticipos.find(x=>Number(x.id)===ant.id)!;expect(anticipo.estadoIngreso).toBe('REVERTIDO');expect(anticipo.disponible).toBe('0.00');} finally {conexionEstado.release();}
     await expect(reservarDevolucionLab(actor,10,{anticipoId:ant.id,fecha:'2026-12-10',monto:'1.00',referencia:'DEV-REV',cuentaBancariaId:1,clave:'reserva-revertida-01'})).rejects.toMatchObject({codigo:'INGRESO_NO_DISPONIBLE'});
   });
   it('aplica y revierte NC y ND en la misma transacción que la confirmación fiscal',async()=>{
@@ -228,6 +230,7 @@ describe.skipIf(!enabled)('cobro integrado con Tesorería en MariaDB real', () =
     expect(concurrentes.every(x=>x.saldo==='800.00')).toBe(true);
     expect(concurrentes.filter(x=>!x.repetido)).toHaveLength(1);
     expect((await aplicarEfectoNotaLab(1,ambito,301)).repetido).toBe(true);
+    const conexionEstado=await getPool().getConnection();try {const estado=await estadoCuentaLab(conexionEstado,1,10,20,'GTQ');expect(estado.facturas.find(x=>Number(x.id)===107)?.saldo).toBe('800.00');} finally {conexionEstado.release();}
     await expect(registrarCobro(actor,10,{clienteId:20,fechaCobro:'2026-12-10',referencia:'EXCESO-NC',claveIdempotencia:'cobro-exceso-nota-001',aplicaciones:[{facturaId:107,monto:'800.01'}]})).rejects.toMatchObject({codigo:'SOBREAPLICACION'});
     await admin.query("UPDATE fact_notas_lab SET estado='ANULADA',anulado_en=NOW(),anulado_por=91,motivo_anulacion='Prueba sintética' WHERE id=201");
     await admin.query("INSERT INTO fact_notas_efectos_lab(id,empresa_id,entidad_id,nota_id,factura_id,efecto,monto) VALUES(303,1,10,201,107,'REVERTIR_NC_CXC',200)");

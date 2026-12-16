@@ -83,8 +83,8 @@ try{
  }
  if(process.env.MIL_ACEL_ESTADO==='si'){
   await c.query(`CREATE TABLE cont_motor_laboratorio(id INT PRIMARY KEY); INSERT INTO cont_motor_laboratorio VALUES(1);
-   CREATE TABLE fact_anticipo_lab(id INT PRIMARY KEY,empresa_id INT,entidad_id INT,cliente_id INT,fecha DATE,monto DECIMAL(14,2),referencia VARCHAR(120),moneda CHAR(3));
-   INSERT INTO fact_anticipo_lab VALUES(1,1,5,1,'2026-11-01',50,'ANT-QA','GTQ');
+   CREATE TABLE fact_anticipo_lab(id INT PRIMARY KEY,empresa_id INT,entidad_id INT,cliente_id INT,fecha DATE,monto DECIMAL(14,2),referencia VARCHAR(120),moneda CHAR(3),huella CHAR(64));
+   INSERT INTO fact_anticipo_lab VALUES(1,1,5,1,'2026-11-01',50,'ANT-QA','GTQ',NULL);
    CREATE TABLE fact_anticipo_aplicacion_lab(id INT PRIMARY KEY,empresa_id INT,entidad_id INT,cliente_id INT,anticipo_id INT,factura_id INT,fecha DATE,monto DECIMAL(14,2),moneda CHAR(3),reversado_en DATETIME NULL,motivo_reversion VARCHAR(500));
    INSERT INTO fact_anticipo_aplicacion_lab VALUES(1,1,5,1,1,1,'2026-11-03',15,'GTQ',NULL,NULL),(2,1,5,1,1,1,'2026-11-04',5,'GTQ','2026-11-05','Prueba');`);
   await c.query(fs.readFileSync('sql/mil-cxc-devolucion-reserva-lab.sql','utf8'));
