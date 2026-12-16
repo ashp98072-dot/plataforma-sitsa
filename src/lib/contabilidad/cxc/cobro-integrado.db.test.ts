@@ -156,4 +156,15 @@ describe.skipIf(!enabled)('cobro integrado con Tesorería en MariaDB real', () =
     const [ingreso]=await rows("SELECT estado FROM tes_ingresos_lab WHERE origen_tipo='CXC_ANTICIPO_CLIENTE' AND origen_id=?",[ant.id]);
     expect(ingreso.estado).toBe('REGISTRADO');
   });
+  it('aplicación y reserva concurrentes no consumen dos veces el anticipo integrado',async()=>{
+    await admin.query("INSERT INTO fact_facturas(id,empresa_id,entidad_id,cliente_id,estado_admin,monto_total,moneda,numero_factura) VALUES(106,1,10,20,'Emitida',1000.00,'GTQ','F-106')");
+    const ant=await registrarAnticipoLab(actor,10,{clienteId:20,fecha:'2026-12-10',monto:'1000.00',referencia:'ANT-106',clave:'anticipo-integrado-106',moneda:'GTQ',cuentaBancariaId:1});
+    const resultados=await Promise.allSettled([
+      aplicarAnticipoLab(actor,10,{anticipoId:ant.id,facturaId:106,fecha:'2026-12-10',monto:'700.00',clave:'aplicacion-integrada-106'}),
+      reservarDevolucionLab(actor,10,{anticipoId:ant.id,fecha:'2026-12-10',monto:'700.00',referencia:'DEV-106',cuentaBancariaId:1,clave:'reserva-integrada-106'}),
+    ]);
+    expect(resultados.filter(r=>r.status==='fulfilled')).toHaveLength(1);
+    const [total]=await rows("SELECT (SELECT COALESCE(SUM(monto),0) FROM fact_anticipo_aplicacion_lab WHERE anticipo_id=? AND reversado_en IS NULL)+(SELECT COALESCE(SUM(monto),0) FROM fact_anticipo_devolucion_lab WHERE anticipo_id=? AND estado IN ('RESERVADA','EMITIDA','LIQUIDADA')) total",[ant.id,ant.id]);
+    expect(String(total.total)).toBe('700.00');
+  });
 });
