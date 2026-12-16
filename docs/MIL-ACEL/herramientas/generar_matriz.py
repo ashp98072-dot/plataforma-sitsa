@@ -870,6 +870,20 @@ def main():
         "advertencia": "Los porcentajes de implementación/verificación miden código de laboratorio con datos sintéticos; NO son un porcentaje de preparación para producción.",
     }
 
+    # ── MIL-ACEL-18 H: reconciliación del porcentaje histórico (sin cambiar criterios) ──
+    _c = lambda *cl: sum(1 for f in util if f["clase"] in cl)
+    resumen["mil_acel_18_reconciliacion"] = {
+        "universo": f"{n} filas (se excluye clase 9)",
+        "criterio_historico": "implementación = clases 1–4 (existe código, completo o parcial, con evidencia citada); es el criterio de MIL-ACEL-09 en adelante",
+        "clases_1_a_4": {"filas": _c(1, 2, 3, 4), "porcentaje": round(100 * _c(1, 2, 3, 4) / n, 1)},
+        "clases_1_a_3": {"filas": _c(1, 2, 3), "porcentaje": round(100 * _c(1, 2, 3) / n, 1), "nota": "NO es el criterio histórico: el informe de MIL-ACEL-17 citó por error 120/195 (clases 1–3); el valor correcto es el de clases 1–4"},
+        "por_clase": {str(k): _c(k) for k in range(1, 11)},
+        "implementacion_completa_clases_1_y_4": {"filas": _c(1, 4), "porcentaje": round(100 * _c(1, 4) / n, 1)},
+        "integracion_clase_1": {"filas": _c(1), "porcentaje": round(100 * _c(1) / n, 1)},
+        "serie_historica_clases_1_a_4": {"inicio_MIL-ACEL-17": {"filas": 117, "porcentaje": 60.0}},
+        "advertencia": "Código de laboratorio con datos sintéticos; no es preparación para producción. A+B1 NO APROBADO.",
+    }
+
     # ── MIL-ACEL-10 §8: mismas dimensiones + listas explícitas ──
     def _ids(pred): return sorted(f["id"] for f in util if pred(f))
     _subieron = sorted(i for i in _A10 if _PREV10[i]["clase"] != next(f for f in FILAS if f["id"] == i)["clase"])

@@ -43,7 +43,7 @@ Todo lo de abajo es **IMPLEMENTADO** y **VERIFICADO TÉCNICAMENTE** (tsc, prueba
 | Sucursales y establecimientos | **No implementado**: no existe contrato (clase 8) |
 
 ## Matriz (`_A17`)
-Clases 1/2/3 = 24/42/54 (antes 24/…/…; +3 filas implementadas no integradas). Reclasificadas, cada una con evidencia, SHA y limitación: B21, S08, S02, B16, G02, S05 (→3), S04 (→2), G03, N07, I02, H05 (→3), N04 (→3), A02 (→8); con texto actualizado: N02, N06, H09. Sin cambios de criterio.
+Clases 1/2/3/4 = 24/42/54/4. Con el criterio histórico (clases 1–4) son **124/195 = 63,6 %** (inicio de MIL-ACEL-17: 117/195 = 60,0 %; +7 filas). La primera versión de este resumen citó por error 120/195, que sumaba solo las clases 1–3; se corrige en MIL-ACEL-18 (`mil_acel_18_reconciliacion` en `resumen-matriz.json`). Reclasificadas, cada una con evidencia, SHA y limitación: B21, S08, S02, B16, G02, S05 (→3), S04 (→2), G03, N07, I02, H05 (→3), N04 (→3), A02 (→8); con texto actualizado: N02, N06, H09. Sin cambios de criterio.
 
 ## Dependencias de negocio
 Formatos reales de Milenium; clasificación TIPOTR aprobada; política contable de pagos emitidos pendientes de aplicación; formato/numeración de recibos de ingreso y egreso; contrato de sucursales/establecimientos; aprobación de Contabilidad para contabilizar saldos iniciales; promoción de clientes, proveedores, períodos, bancos, cheques y CxP por sus dueños.

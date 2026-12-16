@@ -62,6 +62,8 @@ try {
   await c.query(fs.readFileSync('src/lib/tesoreria/sql/tes-t4-laboratorio.sql', 'utf8'));
   await c.query(fs.readFileSync('src/lib/tesoreria/sql/tes-t5-ingresos-laboratorio.sql', 'utf8'));
   await c.query(fs.readFileSync('src/lib/tesoreria/sql/tes-t6-conciliacion-ingresos-laboratorio.sql', 'utf8'));
+  await c.query(fs.readFileSync('src/lib/tesoreria/sql/tes-t9-reimpresiones-laboratorio.sql', 'utf8'));
+  await c.query(fs.readFileSync('src/lib/tesoreria/sql/tes-t10-libro-bancos-laboratorio.sql', 'utf8'));
 
   const env = { ...process.env, DB_HOST: '127.0.0.1', DB_PORT: String(conf.port), DB_USER: 'root', DB_PASSWORD: '', DB_NAME: db, AUTH_SECRET: secret, NEXT_TELEMETRY_DISABLED: '1' };
   next = spawn(process.execPath, ['node_modules/next/dist/bin/next', 'dev', '--hostname', '127.0.0.1', '--port', PORT, ...(process.env.TES_E2E_WEBPACK === 'SI' ? ['--webpack'] : [])], { env, stdio: ['ignore', 'pipe', 'pipe'] });
@@ -83,7 +85,7 @@ try {
   // 0) Calentamiento: el servidor de desarrollo compila cada ruta en su primer uso y puede recargar la página a mitad de una
   //    acción. Se compilan antes con peticiones sin efecto (cuerpos inválidos → 4xx; no escriben nada).
   const API = `${BASE}/api/empresas/qa/contabilidad/tesoreria`;
-  for (const u of ['cuentas?entidad=5', 'chequeras?entidad=5&cuenta=0', 'politica?entidad=5', 'eventos?entidad=5', 'chequeras/0/numeros?entidad=5', 'desembolsos?entidad=5', 'desembolsos/0?entidad=5', 'cheques?entidad=5']) await context.request.get(`${API}/${u}`, { timeout: T });
+  for (const u of ['cuentas?entidad=5', 'chequeras?entidad=5&cuenta=0', 'politica?entidad=5', 'eventos?entidad=5', 'chequeras/0/numeros?entidad=5', 'desembolsos?entidad=5', 'desembolsos/0?entidad=5', 'cheques?entidad=5', 'tipotr?entidad=5', 'cheques-anulados?entidad=5', 'libro-bancos?entidad=5&cuenta=0&desde=2020-01-01&hasta=2020-01-02', 'ingresos/0/comprobante?entidad=5', 'ingresos/0/reimpresion?entidad=5']) await context.request.get(`${API}/${u}`, { timeout: T });
   for (const [m, u] of [['post', 'cuentas?entidad=5'], ['patch', 'cuentas/0?entidad=5'], ['post', 'chequeras?entidad=5'], ['post', 'chequeras/0/estado?entidad=5'], ['post', 'chequeras/0/numeros?entidad=5'], ['post', 'numeros/0/anular?entidad=5'], ['put', 'politica?entidad=5'], ['post', 'desembolsos?entidad=5'], ['post', 'desembolsos/0/solicitar?entidad=5'], ['post', 'desembolsos/0/devolver?entidad=5'], ['post', 'desembolsos/0/autorizar?entidad=5'], ['post', 'desembolsos/0/anular?entidad=5'], ['post', 'desembolsos/0/emitir?entidad=5'], ['post', 'cheques/0/imprimir?entidad=5'], ['post', 'cheques/0/entregar?entidad=5'], ['post', 'cheques/0/anular?entidad=5']])
     await context.request[m](`${API}/${u}`, { data: m === 'put' ? { numeracionCheque: 'INVALIDA' } : {}, timeout: T });
   const [[previo]] = await c.query('SELECT (SELECT COUNT(*) FROM cont_cuentas_bancarias)+(SELECT COUNT(*) FROM tes_chequeras)+(SELECT COUNT(*) FROM tes_cheque_numeros)+(SELECT COUNT(*) FROM tes_politica_entidad)+(SELECT COUNT(*) FROM tes_desembolsos) n');
@@ -376,6 +378,71 @@ try {
   check('control de correlativos cuadra tras consumir y anular números', /Todos los correlativos cuadran/.test(await corrStatus.innerText()));
   check('reporte de pendientes visible con totales', /Pendientes de entrega: \d+/.test(await page.getByRole('status', { name: 'Totales de pendientes' }).innerText()));
   await foto('08d-reportes-cheques');
+
+  // 8e) Libro de bancos, TIPOTR, cheques anulados y reimpresión de comprobantes (MIL-ACEL-18 D): pestaña nueva, con los datos que dejó el recorrido anterior.
+  await page.getByRole('tab', { name: 'Libro y comprobantes' }).click();
+  await page.getByRole('heading', { name: /Libro de bancos y comprobantes/ }).waitFor({ timeout: 30000 });
+  await page.getByLabel('Cuenta del libro').selectOption({ label: 'Banco Sintetico — Operativa (GTQ)' });
+  await page.getByLabel('Desde', { exact: true }).fill('2020-01-01'); await page.getByLabel('Hasta', { exact: true }).fill('2030-12-31');
+  await page.getByRole('button', { name: 'Consultar libro' }).click();
+  const totLibro = page.getByRole('status', { name: 'Totales del libro' });
+  await totLibro.waitFor({ timeout: 30000 });
+  const [[movs]] = await c.query("SELECT (SELECT COUNT(*) FROM tes_desembolsos WHERE estado IN ('EMITIDO','LIQUIDADO'))+(SELECT COUNT(*) FROM tes_ingresos_lab WHERE estado='REGISTRADO') n");
+  const filasLibro = await page.getByRole('table', { name: /Movimientos acreditados/ }).locator('tbody tr').count();
+  check('libro de bancos: una línea por movimiento acreditado de la cuenta', movs.n === 0 ? filasLibro === 1 : filasLibro >= 1);
+  check('libro de bancos: sin TIPOTR configurado los movimientos salen SIN CLASIFICAR', movs.n === 0 || (await page.getByRole('cell', { name: 'SIN CLASIFICAR' }).count()) > 0);
+  await foto('09a-libro-bancos');
+  // TIPOTR configurable (no se asume ninguna equivalencia)
+  await page.getByLabel('TIPOTR de EGRESO_TRANSFERENCIA').fill('tr01'); await page.getByLabel('TIPOTR de EGRESO_TRANSFERENCIA').blur();
+  await page.getByRole('status').filter({ hasText: 'Clasificación de EGRESO_TRANSFERENCIA guardada.' }).waitFor({ timeout: 30000 });
+  const [[tp]] = await c.query("SELECT COUNT(*) n, MAX(tipotr) t FROM tes_tipotr_lab WHERE clave='EGRESO_TRANSFERENCIA' AND activa=1");
+  check('TIPOTR guardado, normalizado y vigente', tp.n === 1 && tp.t === 'TR01');
+  await page.getByRole('button', { name: 'Consultar libro' }).click(); await totLibro.waitFor({ timeout: 30000 });
+  // Exportaciones
+  for (const [u, tipo] of [[`libro-bancos?entidad=5&cuenta=1&desde=2020-01-01&hasta=2030-12-31&formato=csv`, /text\/csv/], [`libro-bancos?entidad=5&cuenta=1&desde=2020-01-01&hasta=2030-12-31&formato=xlsx`, /spreadsheetml/], ['cheques-anulados?entidad=5&formato=csv', /text\/csv/], ['cheques-anulados?entidad=5&formato=xlsx', /spreadsheetml/]]) {
+    const rx = await context.request.get(`${API}/${u}`); check(`exportación ${u.split('?')[0]} ${u.split('formato=')[1]}`, rx.status() === 200 && tipo.test(rx.headers()['content-type'] || ''));
+  }
+  const csvAnul = await (await context.request.get(`${API}/cheques-anulados?entidad=5&formato=csv`)).text();
+  const [[nAnul]] = await c.query("SELECT COUNT(*) n FROM tes_cheque_numeros WHERE estado='ANULADO'");
+  check('cheques anulados: el CSV lista todos los números anulados', csvAnul.split('\n').filter(l => /^(CHEQUE_ANULADO|NUMERO_INUTILIZADO),/.test(l)).length === nAnul.n);
+  // Reimpresión de ingreso (no crea movimiento)
+  const [[ingId]] = await c.query('SELECT id FROM tes_ingresos_lab ORDER BY id LIMIT 1');
+  const [[antesIng]] = await c.query('SELECT (SELECT COUNT(*) FROM tes_ingresos_lab) i, (SELECT COUNT(*) FROM tes_desembolsos) d, (SELECT COUNT(*) FROM tes_cheques) k');
+  await page.getByRole('button', { name: `Reimprimir Ingreso ING-${ingId.id}` }).click();
+  const grupoRei = page.getByRole('group', { name: `Reimpresión de Ingreso ING-${ingId.id}` });
+  await grupoRei.waitFor({ timeout: 30000 });
+  await grupoRei.getByLabel('Motivo de la reimpresión').fill('abc');
+  check('reimpresión: el motivo corto deshabilita el registro', await grupoRei.getByRole('button', { name: 'Registrar reimpresión' }).isDisabled());
+  await grupoRei.getByLabel('Motivo de la reimpresión').fill('Copia para el expediente del cliente');
+  await grupoRei.getByRole('button', { name: 'Registrar reimpresión' }).click();
+  await page.getByRole('status').filter({ hasText: /Reimpresión 1 registrada/ }).waitFor({ timeout: 30000 });
+  await grupoRei.getByText(/Reimpresión 1 — usuario 93/).waitFor({ timeout: 30000 });
+  const [[desp]] = await c.query('SELECT (SELECT COUNT(*) FROM tes_ingresos_lab) i, (SELECT COUNT(*) FROM tes_desembolsos) d, (SELECT COUNT(*) FROM tes_cheques) k, (SELECT COUNT(*) FROM tes_comprobante_ingreso_reimpresiones_lab) r');
+  check('reimpresión de ingreso: queda el registro y NO se crea ningún movimiento', desp.r === 1 && desp.i === antesIng.i && desp.d === antesIng.d && desp.k === antesIng.k);
+  await foto('09b-reimpresion-ingreso');
+  const pdfIng = await context.request.get(`${API}/ingresos/${ingId.id}/comprobante?entidad=5&formato=pdf`);
+  check('comprobante de ingreso en PDF', pdfIng.status() === 200 && /pdf/.test(pdfIng.headers()['content-type'] || '') && (await pdfIng.body()).subarray(0, 5).toString() === '%PDF-');
+  // Reimpresión de egreso
+  const [vch] = await c.query('SELECT id, numero_voucher FROM tes_desembolsos WHERE numero_voucher IS NOT NULL ORDER BY id LIMIT 1');
+  if (vch.length) {
+    await page.getByRole('button', { name: `Reimprimir Egreso ${vch[0].numero_voucher}` }).click();
+    const gE = page.getByRole('group', { name: `Reimpresión de Egreso ${vch[0].numero_voucher}` }); await gE.waitFor({ timeout: 30000 });
+    await gE.getByLabel('Motivo de la reimpresión').fill('Reposición del original extraviado');
+    await gE.getByRole('button', { name: 'Registrar reimpresión' }).click();
+    await page.getByRole('status').filter({ hasText: /Reimpresión 1 registrada/ }).waitFor({ timeout: 30000 });
+    const [[rE]] = await c.query('SELECT COUNT(*) n FROM tes_comprobante_reimpresiones_lab WHERE desembolso_id=?', [vch[0].id]);
+    check('reimpresión de egreso registrada con su voucher original', rE.n === 1);
+    await foto('09c-reimpresion-egreso');
+  }
+  // Permisos y aislamiento de la pestaña nueva
+  const autLC = await browser.newContext(); await autLC.addCookies([{ name: 'sitsa_session', value: await token(95, 'autoriza_qa'), url: BASE }]);
+  check('libro y comprobantes: sin tes_conciliacion se deniega lectura y reimpresión (403)', (await autLC.request.get(`${API}/libro-bancos?entidad=5&cuenta=1&desde=2020-01-01&hasta=2030-12-31`)).status() === 403 && (await autLC.request.post(`${API}/ingresos/${ingId.id}/reimpresion?entidad=5`, { data: { motivo: 'sin permiso alguno' } })).status() === 403);
+  check('TIPOTR: sin tes_politica no se puede configurar (403)', (await autLC.request.put(`${API}/tipotr?entidad=5`, { data: { clave: 'EGRESO_CHEQUE', tipotr: 'X' } })).status() === 403);
+  await autLC.close();
+  const libroAjeno = await context.request.get(`${API}/libro-bancos?entidad=7&cuenta=1&desde=2020-01-01&hasta=2030-12-31`);
+  check('libro de bancos: una entidad de otra empresa no expone datos', libroAjeno.status() !== 200);
+  const [[trasR]] = await c.query('SELECT COUNT(*) n FROM tes_comprobante_ingreso_reimpresiones_lab');
+  check('reimpresión por cuerpo inyectado no cambia usuario ni empresa', (await context.request.post(`${API}/ingresos/${ingId.id}/reimpresion?entidad=5`, { data: { motivo: 'Segunda copia solicitada', usuarioId: 1, empresaId: 2 } })).status() === 201 && (await c.query('SELECT usuario_id FROM tes_comprobante_ingreso_reimpresiones_lab ORDER BY id DESC LIMIT 1'))[0][0].usuario_id === 93 && trasR.n === 1);
 
   // 9) Historial
   await page.getByRole('tab', { name: 'Historial' }).click();
