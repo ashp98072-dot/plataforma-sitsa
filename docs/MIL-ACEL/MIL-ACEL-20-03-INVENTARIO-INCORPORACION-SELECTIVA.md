@@ -33,7 +33,7 @@ Corte: `claude/milenium-integracion-principal` @ `55159bbb` vs `codex/mil-acel-c
 ## 4. Dependencias compartidas por área
 | Área | Claude | Codex | Observación |
 |---|---|---|---|
-| Facturación | `notas-fiscales-lab.ts` (puerto transaccional, `conTxR`), notas API/pantalla | `cobros.ts`, anticipos, `notas-fiscales-lab.ts` modificado | `notas-fiscales-lab.ts` y `lab-2026-12-notas-fiscales-migrate.sql` están en AMBAS líneas; hoy distinto contenido solo en SQL/`notas` → fusionar a mano conservando reintento 1020/deadlock y orden de bloqueos. |
+| Facturación | `notas-fiscales-lab.ts` (puerto transaccional, `conTxR`), notas API/pantalla | `cobros.ts`, anticipos, `notas-fiscales-lab.ts` modificado | `notas-fiscales-lab.ts` y `lab-2026-12-notas-fiscales-migrate.sql` están en AMBAS líneas con contenido IDÉNTICO (incorporación previa); cualquier cambio posterior de Codex debe fusionarse a mano conservando el reintento 1020/deadlock y el orden de bloqueos. |
 | Tesorería | puerto fail-closed de desembolsos (`puertos-vinculos.ts`), `reversa-vinculada.ts` | `desembolsos.ts`, `cheques.ts`, `contabilizacion.ts`, `conciliacion*.ts`, `tes-t8` | Mantener el puerto OBLIGATORIO de CxP y los 9 casos de fallo cerrado. `tes-t6` aparece modificado en Codex: aplicar sobre el original produce `ER_DUP_KEYNAME uq_tesing_ambito` (no idempotente). |
 | Motor contable / numeraciones / operaciones | `numeraciones`, `operaciones`, comparativo acreditado | — | Sin conflicto de contenido. |
 | Autorización fiscal | B1 sin cambios en ambas | — | Segregación de funciones intacta. |

@@ -45,7 +45,7 @@ Generada con `herramientas/relacion_p0.py` desde la matriz vigente, sin cambiar 
 | A12 | Catálogo maestro de clientes | 2 | Codex | Homologar clientes de Milenium; Codex aún debe decidir si clientes/empresa requieren autorización fiscal por entidad |
 | A13 | Catálogo maestro de proveedores | 2 | Contabilidad | Homologar código, NIT, cuentas y duplicados con Contabilidad |
 | A15 | Flujos de autorización contable | 2 | Claude | Permisos tes_* (sin concesión por rol) y requireTenantTes implementados con pruebas; faltan flujos de autorización de pagos, cheques y partidas |
-| B01 | Catálogo de cuentas | 2 | Contabilidad | Importar las 658 cuentas por entidad; hoy hay 18 homologadas (10 KT, 8 Mónaco) según el documento de homologación |
+| B01 | Catálogo de cuentas | 2 | Contabilidad | Importar las 658 cuentas por entidad; hoy hay 18 homologadas (10 KT, 8 Mónaco) según el documento de homologación / MIL-ACEL-20: Pantalla de catálogo por grupos |
 | B02 | Estructura jerárquica de cuentas (padre/hijo, imputabilidad) | 3 | Claude | Jerarquía de cuentas (padre/hijo, imputable) importada y guardada en tabla de LABORATORIO; una cuenta agrupadora (imputable=N o con hijas) NO admite movimientos |
 | B04 | Partidas automáticas (ventas, cobros, pagos, compras, bancos, planilla) | 3 | Codex | Motor con adaptadores de operaciones (fondos, viáticos, canecas, compras recibidas, depreciación y bajas) probados: idempotencia, un asiento por hecho, reversos |
 | B11 | Apertura y cierre de períodos | 2 | Claude | Recorrido real de cierre/reapertura con operarPeriodo (SHA ef10aade): diagnóstico, cierre con evidencia, bloqueo efectivo sin documentos parciales, reapertura a |

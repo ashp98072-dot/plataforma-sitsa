@@ -839,6 +839,32 @@ CAMBIOS += [
 ]
 
 
+# ── MIL-ACEL-20 (2026-12-16): CxC abiertos en el motor neutral, recorrido empresarial A, cartera abierta en F7, pantallas de numeraciones y catálogo 1–5, inventario de integración ──
+# Solo ACLARA evidencia y pendientes: ninguna clase cambia por una respuesta general de Contabilidad (ver MIL-ACEL-20-02). A+B1 sigue NO APROBADO.
+_A20 = {
+ "A08": ("Pantalla de numeraciones (series, alta, edición, usos) sobre el servicio existente, con navegador (Playwright) y evidencia de que la referencia bancaria es un dato aparte del correlativo (D-07). Pendiente de Contabilidad: reinicio y alcance, reutilización de anulados, fecha de migración",
+         dict(arch_extra="src/components/contabilidad/numeraciones-pantalla.tsx", pruebas_extra="recorridos-empresariales-navegador.db.test.ts")),
+ "B01": ("Pantalla de catálogo por grupos 1–5 (D-05: 1 Activo, 2 Pasivo, 3 Capital, 4 Ingresos, 5 Gastos) como configuración inicial VERIFICABLE y EDITABLE sobre la clasificación existente (B1 en el servidor). No infiere códigos detallados, niveles ni imputabilidad: siguen pendientes de Contabilidad",
+         dict(arch_extra="src/components/contabilidad/catalogo-grupos-pantalla.tsx", pruebas_extra="recorridos-empresariales-navegador.db.test.ts")),
+ "B21": ("NEUTRO-CXC-ABIERTOS-1 conectado al motor neutral con el puerto de Codex (promoción/reversión transaccional, identidad CXCA:<cliente>|<documento>), 7 pruebas MariaDB y cobertura de navegador; la promoción real solo corre en el perfil seguro y la guarda de laboratorio está pendiente de acuerdo (MIL-ACEL-20-03 §2). Proveedores, cheques pendientes y CxP abiertos siguen bloqueados por políticas de Contabilidad",
+         dict(arch_extra="src/lib/contabilidad/migracion/promocion.ts;src/lib/contabilidad/migracion/motor-neutro.ts", pruebas_extra="cxc-abiertos-migracion.db.test.ts;scripts/ci/integracion/migracion-notas-navegador.mjs")),
+}
+for _f in FILAS:
+    if _f["id"] in _A20:
+        txt, extra = _A20[_f["id"]]
+        _f["pend"] = (str(_f.get("pend", "")) + " | MIL-ACEL-20: " + txt).strip(" |")
+        for k, kk in (("arch_extra", "arch"), ("pruebas_extra", "pruebas")):
+            nuevo = extra.get(k)
+            if nuevo:
+                previo = str(_f.get(kk, "") or "")
+                _f[kk] = ";".join(x for x in dict.fromkeys((previo + ";" + nuevo).strip(";").split(";")) if x)
+CAMBIOS += [
+  ("2026-12-16", "B21", "MIL-ACEL-20 P1/P4: CxC abiertos en el motor neutral (7 pruebas MariaDB, navegador, promoción bloqueada fuera del perfil seguro)"),
+  ("2026-12-16", "A08,B01", "MIL-ACEL-20 P3: pantallas de numeraciones y catálogo por grupos 1–5; respuestas D-05/D-06/D-07 registradas como evidencia preliminar"),
+  ("2026-12-16", "E03,C08,G12", "MIL-ACEL-20 P2: recorrido A (compra→recepción→factura→CxP→pago→emisión→conciliación→Mayor) en navegador con dos empresas y recorrido B ampliado a cartera abierta; sin cambio de clase"),
+]
+
+
 def _verificar_rutas():
     faltan = []
     for f in FILAS:
