@@ -39,3 +39,10 @@ Hoy el voucher es `EGR-000001`, consecutivo por entidad y asignado al autorizar;
 
 ## 7. Depósitos en tránsito
 Ingreso registrado el 28-dic por Q500 que el banco refleja el 2-ene: el 30-dic aparece como «depósito en tránsito» (Q500) en el resumen de conciliación y se concilia solo cuando entra la línea del extracto. **Pregunta:** ¿cuántos días de diferencia son aceptables antes de investigar?
+
+## Casos numéricos añadidos en MIL-ACEL-16 (laboratorio, datos sintéticos)
+
+1. **Devolución de anticipo de cliente (Q100).** Emisión: Dr ANTICIPOS 100 / Cr TRANSITO_BANCARIO 100. Liquidación por conciliación: Dr TRANSITO_BANCARIO 100 / Cr BANCOS 100. El ingreso original queda intacto. Decisión pendiente: ¿la devolución liquidada puede revertirse (hoy se exige desconciliar y anular el desembolso emitido)?
+2. **Desembolsos emitidos y no aplicados (Q633.25 en la corrida de prueba).** El Mayor de PROVEEDORES difiere del auxiliar de CxP exactamente por los desembolsos EMITIDO/LIQUIDADO a proveedor aún sin aplicar a facturas. Decisión pendiente: ¿se presentan como anticipo a proveedor o como pago por aplicar?
+3. **Facturación parcial por línea (333.33 / 666.67 sobre 1,000).** La factura parcial de UNA línea sigue bloqueada (`DIFERENCIA_RECEPCION_FACTURA`); lo pendiente de facturar se muestra por líneas. Decisión pendiente: política de factura parcial de una línea, IVA y descuentos.
+4. **Reimpresión del comprobante.** Reimprimir no crea egreso, evento, asiento ni voucher; deja usuario, fecha, motivo y secuencia. Decisión pendiente: ¿quién puede reimprimir y cuántas veces sin aprobación adicional?

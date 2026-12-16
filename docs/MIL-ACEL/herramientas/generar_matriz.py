@@ -719,6 +719,28 @@ CAMBIOS += [
 ]
 
 
+# ── MIL-ACEL-16 (2026-12-16): reimpresión controlada, puerto de desembolso por origen, recorridos reales (laboratorio) ──
+_A16 = {
+ "H05": (3, "Reimpresión controlada del comprobante de egreso en laboratorio (SHA 3b55c4df): motivo obligatorio, usuario, fecha y secuencia en bitácora inmutable; sin nuevo egreso, evento, asiento, correlativo ni voucher; 6 reimpresiones concurrentes con secuencia única. Solo API (sin pantalla); falta formato aprobado y reimpresión de cheque físico", None,
+        dict(arch="src/lib/tesoreria/comprobante-reimpresion.ts;src/lib/tesoreria/sql/tes-t9-reimpresiones-laboratorio.sql", pruebas="reportes-cheques.db.test.ts")),
+ "I01": (3, "Comprobante de egreso con PDF SINTÉTICO, trazabilidad al motor y reimpresión controlada con sello (API). Falta formato aprobado y pantalla de reimpresión", None,
+        dict(arch="src/lib/tesoreria/comprobante-egreso.ts;src/lib/tesoreria/comprobante-reimpresion.ts", pruebas="reportes-cheques.db.test.ts")),
+ "B11": (None, "Recorrido real de cierre/reapertura con operarPeriodo (SHA ef10aade): diagnóstico, cierre con evidencia, bloqueo efectivo sin documentos parciales, reapertura autorizada por dos personas, nuevo cierre con historial, permisos, aislamiento y concurrencia contra emisiones de Tesorería. Falta aprobación de Contabilidad y aplicación sobre datos reales", None,
+        dict(pruebas="cierre-operaciones-reales.db.test.ts;cierre-periodos.db.test.ts")),
+}
+for _f in FILAS:
+    if _f["id"] in _A16:
+        c, pend, esf, extra = _A16[_f["id"]]
+        if c is not None: _f["clase"] = c
+        _f["pend"] = pend
+        if esf is not None: _f["esf"] = esf
+        _f.update(extra)
+CAMBIOS += [
+  ("2026-12-16", "H05,I01", "MIL-ACEL-16: reimpresión controlada del comprobante de egreso (laboratorio, solo API)"),
+  ("2026-12-16", "B11", "MIL-ACEL-16: recorrido de cierre y reapertura con escritores reales y operaciones de Tesorería (laboratorio)"),
+]
+
+
 def _verificar_rutas():
     faltan = []
     for f in FILAS:

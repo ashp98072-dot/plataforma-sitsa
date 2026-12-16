@@ -5,8 +5,8 @@ Generada con `herramientas/relacion_p0.py` desde la matriz vigente, sin cambiar 
 | Categoría | P0 |
 |---|---|
 | Terminado e integrado | 17 |
-| Parcial (implementado sin integrar, bloqueado o incompleto) | 59 |
-| Pendiente de desarrollo | 20 |
+| Parcial (implementado sin integrar, bloqueado o incompleto) | 60 |
+| Pendiente de desarrollo | 19 |
 | Depende de Contabilidad | 8 |
 | Depende de terceros | 5 |
 | Candidato a postergación (sujeto a aprobación empresarial) | 2 |
@@ -47,7 +47,7 @@ Generada con `herramientas/relacion_p0.py` desde la matriz vigente, sin cambiar 
 | A15 | Flujos de autorización contable | 2 | Claude | Permisos tes_* (sin concesión por rol) y requireTenantTes implementados con pruebas; faltan flujos de autorización de pagos, cheques y partidas |
 | B01 | Catálogo de cuentas | 2 | Contabilidad | Importar las 658 cuentas por entidad; hoy hay 18 homologadas (10 KT, 8 Mónaco) según el documento de homologación |
 | B04 | Partidas automáticas (ventas, cobros, pagos, compras, bancos, planilla) | 3 | Codex | Motor con adaptadores de operaciones (fondos, viáticos, canecas, compras recibidas, depreciación y bajas) probados: idempotencia, un asiento por hecho, reversos |
-| B11 | Apertura y cierre de períodos | 2 | Claude | Control y diagnóstico existen; cierre definitivo no está acreditado (C3C-13) |
+| B11 | Apertura y cierre de períodos | 2 | Claude | Recorrido real de cierre/reapertura con operarPeriodo (SHA ef10aade): diagnóstico, cierre con evidencia, bloqueo efectivo sin documentos parciales, reapertura a |
 | B13 | Cierre anual y regularización de resultados | 3 | Contabilidad | Cierre anual de laboratorio: asiento de cierre, traslado a RESULTADO_EJERCICIO, reapertura con contra-asiento; reglas definitivas sin aprobar |
 | B15 | Reversiones y anulaciones de partidas | 3 | Claude | Contra-asiento vinculado, exacto, uno por evento, sin tocar el original (laboratorio, 11.8.9 en CI) y usado por anulación de cheque/desembolso y deshacer concil |
 | B16 | Saldos iniciales | 3 | Claude | Importador SINTETICO-SALDOS-1 (vista previa, rechazos, idempotente, conciliación, reverso); falta el formato real de Milenium |
@@ -81,12 +81,13 @@ Generada con `herramientas/relacion_p0.py` desde la matriz vigente, sin cambiar 
 | H02 | Correlativos sin duplicados y disponibilidad | 3 | Claude | Implementada en laboratorio: UNIQUE por cuenta+serie+número, 60 emisiones concurrentes sin duplicados, nunca se reutiliza. Política AL_EMITIR provisional; falta |
 | H03 | Preparación y autorización de cheques | 3 | Claude | Implementada en laboratorio (T2) con segregación y segunda firma por umbral (política provisional) y voucher; la autorización NO genera asiento (decisión explíc |
 | H04 | Emisión e impresión de cheques | 3 | Claude | Emisión en laboratorio: con política de contabilización la emisión del cheque genera su asiento en la misma transacción (regla inexistente o período cerrado des |
+| H05 | Reimpresión controlada | 3 | Claude | Reimpresión controlada del comprobante de egreso en laboratorio (SHA 3b55c4df): motivo obligatorio, usuario, fecha y secuencia en bitácora inmutable; sin nuevo  |
 | H06 | Entrega y cobro de cheques | 3 | Claude | Entrega (con quien recibe) y cobro (COBRADO por conciliación) en laboratorio. Falta regla de cheque posfechado/caducado definitiva |
 | H07 | Cheques pendientes de entrega y cobro | 3 | Claude | Reporte de cheques pendientes de entrega y de cobro (corte, antigüedad, vencidos solo si el cheque tiene vencimiento, totales, CSV, pantalla) en laboratorio. Fa |
 | H08 | Anulación con motivo e historial | 2 | Claude | Anulación/inutilización de números con motivo e historial (lab). Falta anulación del cheque completo (T3) |
 | H09 | Historial y auditoría de cheques | 2 | Claude | Historial append-only de cuentas, política, chequeras y números (lab). Falta historial de cheques y vouchers (T2/T3) y trigger de inmutabilidad (requiere TRIGGE |
 | H10 | Conciliación de cheques | 3 | Claude | Conciliación persistente (T4) con extractos en formato SINTÉTICO: importación idempotente y cuadrada, cruce automático por monto+referencia, manual, deshacer co |
-| I01 | Voucher/comprobante de egreso | 3 | Claude | Comprobante de egreso del desembolso (voucher, cheque o transferencia, firmas, historial y trazabilidad al motor) con PDF SINTÉTICO identificado y enlace en pan |
+| I01 | Voucher/comprobante de egreso | 3 | Claude | Comprobante de egreso con PDF SINTÉTICO, trazabilidad al motor y reimpresión controlada con sello (API). Falta formato aprobado y pantalla de reimpresión |
 | N01 | Balance general | 3 | Contabilidad | Balance general persistente y consultable (clasificación configurable, comparación, Excel, impresión); falta clasificación aprobada y homologación con Milenium |
 | N02 | Estado de resultados (incl. por centro de costo) | 3 | Contabilidad | Estado de resultados persistente y consultable; falta homologación (centro de costo no incluido) |
 | N07 | Reportes bancarios (libro de bancos, listado de cheques) | 2 | Claude | Existen listado de cheques pendientes y control de correlativos con CSV; falta el libro de bancos (semántica TIPOTR pendiente, G03) |
@@ -115,7 +116,6 @@ Generada con `herramientas/relacion_p0.py` desde la matriz vigente, sin cambiar 
 | G03 | Movimientos bancarios (libro de bancos) | 5 | Claude | Solo el Mayor de la cuenta; semántica TIPOTR pendiente |
 | G04 | Depósitos y traslados en tránsito | 6 | Claude | No existe el flujo recibo→tránsito→depósito |
 | G05 | Transferencias y pagos bancarios (egresos) | 5 | Claude | Diseño MIL-TES-01 |
-| H05 | Reimpresión controlada | 5 | Claude | Autorizar MIL-TES-01 T1–T2; faltan muestras físicas de cheque |
 | H11 | Vinculación con obligaciones y partidas | 5 | Claude | Autorizar MIL-TES-01 T1–T2; faltan muestras físicas de cheque |
 | I02 | Voucher/recibo de ingreso | 6 | Claude | Recibos de cobro existen sin documento imprimible |
 | S01 | Extracción de las tablas DBF a un formato neutral con inventario | 6 | Claude | Herramienta de extracción de solo lectura y diccionario de datos |
