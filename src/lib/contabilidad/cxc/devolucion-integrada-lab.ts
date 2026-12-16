@@ -21,7 +21,7 @@ async function contexto(c:PoolConnection,actor:ActorCobro,entidad:number,id:numb
  if(!desembolso)throw new ErrorCobro('Falta el desembolso vinculado.',409,'DESEMBOLSO_NO_ACREDITADO');
  return {r:r[0],a,d,tesActor,desembolso};
 }
-async function actualizar(c:PoolConnection,actor:ActorCobro,entidad:number,id:number,actual:{estado:string;version:number},estado:string,motivo?:string){
+async function actualizar(c:PoolConnection,actor:ActorCobro,entidad:number,id:number,actual:RowDataPacket,estado:string,motivo?:string){
  if(actual.estado===estado)return false;
  const version=Number(actual.version)+1;
  await c.execute('UPDATE fact_anticipo_devolucion_lab SET estado=?,version=? WHERE empresa_id=? AND entidad_id=? AND id=?',[estado,version,actor.empresaId,entidad,id]);
