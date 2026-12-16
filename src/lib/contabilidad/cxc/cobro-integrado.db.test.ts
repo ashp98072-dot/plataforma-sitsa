@@ -1,3 +1,7 @@
+import {anularDevolucionLab,autorizarDevolucionLab,emitirDevolucionLab,sincronizarDevolucionLab} from '@/lib/contabilidad/cxc/devolucion-integrada-lab';
+import {ORIGENES_DESEMBOLSO} from '@/lib/tesoreria/desembolsos-origenes';
+import {TIPO_LIQUIDADO,REGLAS_TES_SINTETICAS} from '@/lib/tesoreria/contabilizacion';
+import {conciliarAutomatico,deshacerConciliacion} from '@/lib/tesoreria/conciliacion';
 import { estadoCuentaLab } from '@/lib/contabilidad/cxc/estado-cuenta-lab';
 import { readFileSync } from 'node:fs';
 import mysql, { type Connection, type RowDataPacket } from 'mysql2/promise';
@@ -263,6 +267,36 @@ describe.skipIf(!enabled)('cobro integrado con Tesorería en MariaDB real', () =
       expect(Number(r.cartera)).toBe(0);expect(r.estado).toBe('PENDIENTE');
     } finally {await admin.query("GRANT INSERT ON mil06_ci_desechable.fact_notas_historial_lab TO 'mil06_ci'@'%'");}
     expect((await aplicarEfectoNotaLab(1,ambito,306)).saldo).toBe('975.00');
+  });
+  it('devolucion bancaria real conserva el ingreso y reserva durante desconciliacion',async()=>{
+    const ambito={empresaId:1,entidadId:10},u={id:91},autorizador={empresaId:1,usuarioId:92,usuario:'u92'};
+    await admin.query(sql('src/lib/tesoreria/sql/tes-t8-desembolsos-origen-laboratorio.sql'));
+    for(const t of ['tes_desembolso_origen_lab','tes_desembolsos','tes_desembolso_firmas','tes_politica_entidad','tes_conciliaciones'])await admin.query(`GRANT INSERT,UPDATE ON ${db}.${t} TO 'mil06_ci'@'%'`);
+    await admin.query("INSERT INTO usuarios(id,username,activo) VALUES(92,'u92',1); INSERT INTO usuario_empresa VALUES(1,92); INSERT INTO usuario_modulo VALUES(92,NULL,'cxc_cobros',1,1),(92,NULL,'cxc_anular_cobro',1,1); INSERT INTO cont_fiscal_asignaciones(empresa_id,entidad_id,usuario_id,vigente,actualizado_por,puede_consultar,puede_gestionar,puede_aprobar) VALUES(1,10,92,1,91,1,1,1); UPDATE tes_politica_entidad SET voucher_prefijo='QA' WHERE empresa_id=1 AND entidad_id=10; INSERT INTO cont_cuentas(empresa_id,entidad_id,codigo,nombre,tipo) VALUES(1,10,'1109','Transito sintetico','Activo'); INSERT INTO cont_cuentas_rol(empresa_id,entidad_id,cuenta_id,rol) SELECT 1,10,id,'TRANSITO_BANCARIO' FROM cont_cuentas WHERE codigo='1109'; INSERT INTO fact_facturas(id,empresa_id,entidad_id,cliente_id,estado_admin,monto_total,moneda,numero_factura) VALUES(108,1,10,20,'Emitida',1000,'GTQ','F-108')");
+    await admin.beginTransaction();
+    const regla=ORIGENES_DESEMBOLSO.CXC_DEVOLUCION_ANTICIPO;
+    await definirReglaTx(admin as never,1,{entidadId:10,usuarioId:91,admin:false},{tipo:regla.tipoEvento,moneda:'GTQ',estado:'SINTETICA',lineas:regla.regla});
+    await definirReglaTx(admin as never,1,{entidadId:10,usuarioId:91,admin:false},{tipo:TIPO_LIQUIDADO,moneda:'GTQ',estado:'SINTETICA',lineas:REGLAS_TES_SINTETICAS[TIPO_LIQUIDADO]});await admin.commit();
+    const ant=await registrarAnticipoLab(actor,10,{clienteId:20,fecha:'2026-12-10',monto:'1000.00',referencia:'ANT-DEV-10',clave:'anticipo-devolucion-10',moneda:'GTQ',cuentaBancariaId:1});
+    await aplicarAnticipoLab(actor,10,{anticipoId:ant.id,facturaId:108,fecha:'2026-12-10',monto:'400.00',clave:'aplicacion-devolucion-10'});
+    const disponible=async()=>String((await listarAnticiposLab(actor,10)).find(x=>x.id===ant.id)!.disponible);
+    expect(await disponible()).toBe('600.00');
+    const entrada={anticipoId:ant.id,fecha:'2026-12-10',monto:'200.00',referencia:'DEV-CXC-10',cuentaBancariaId:1,clave:'reserva-devolucion-10'};
+    const reserva=await reservarDevolucionLab(actor,10,entrada,{beneficiarioNombre:'Cliente sintetico'});expect(reserva.desembolso?.estado).toBe('SOLICITADO');expect(await disponible()).toBe('400.00');
+    const repetida=await reservarDevolucionLab(actor,10,entrada,{beneficiarioNombre:'Cliente sintetico'});expect(repetida.id).toBe(reserva.id);expect(repetida.repetida).toBe(true);
+    await expect(autorizarDevolucionLab(actor,10,reserva.id)).rejects.toMatchObject({codigo:'SEGREGACION_FUNCIONES'});
+    expect((await autorizarDevolucionLab(autorizador,10,reserva.id)).estado).toBe('AUTORIZADO');
+    const emision=await emitirDevolucionLab(actor,10,reserva.id);expect(emision.estado).toBe('EMITIDO');expect(emision.emision).toBeTruthy();expect(await disponible()).toBe('400.00');
+    const ext=await importarExtracto(ambito,u,{cuentaBancariaId:1,saldoInicial:'1000.00',saldoFinal:'800.00',csv:'fecha,descripcion,referencia,monto\n2026-12-10,Devolucion,DEV-CXC-10,-200.00'});
+    expect((await conciliarAutomatico(ambito,u,ext.id)).conciliadas).toBe(1);
+    const liquidada=await sincronizarDevolucionLab(actor,10,reserva.id);expect(liquidada.estado).toBe('LIQUIDADA');expect(await disponible()).toBe('400.00');
+    await expect(anularDevolucionLab(actor,10,reserva.id,'Reversion sintetica')).rejects.toMatchObject({codigo:'DEVOLUCION_CONCILIADA'});
+    await deshacerConciliacion(ambito,u,liquidada.desembolso.liquidacion!.conciliacionId,{motivo:'Desconciliacion sintetica'});
+    expect((await sincronizarDevolucionLab(actor,10,reserva.id)).estado).toBe('EMITIDA');expect(await disponible()).toBe('400.00');
+    expect((await anularDevolucionLab(actor,10,reserva.id,'Reversion sintetica')).estado).toBe('REVERTIDA');expect(await disponible()).toBe('600.00');
+    const [ingreso]=await rows("SELECT estado FROM tes_ingresos_lab WHERE origen_tipo='CXC_ANTICIPO_CLIENTE' AND origen_id=?",[ant.id]);expect(ingreso.estado).toBe('REGISTRADO');
+    const mayor=await rows("SELECT c.codigo,SUM(d.debe-d.haber) saldo FROM cont_asiento_detalle d JOIN cont_cuentas c ON c.id=d.cuenta_id JOIN cont_eventos e ON e.asiento_id=d.asiento_id WHERE (e.origen_tipo='TES_DESEMBOLSO' AND e.origen_id=?) OR (e.origen_tipo='TES_CONCILIACION' AND e.origen_id=?) OR e.reverso_de_id IN (SELECT id FROM cont_eventos WHERE (origen_tipo='TES_DESEMBOLSO' AND origen_id=?) OR (origen_tipo='TES_CONCILIACION' AND origen_id=?)) GROUP BY c.codigo ORDER BY c.codigo",[emision.desembolsoId,liquidada.desembolso.liquidacion!.conciliacionId,emision.desembolsoId,liquidada.desembolso.liquidacion!.conciliacionId]);
+    expect(mayor.map(x=>[x.codigo,String(x.saldo)])).toEqual([['1101','0.00'],['1109','0.00'],['2201','0.00']]);
   });
   it('promueve cartera abierta sin asiento, rechaza duplicados incompatibles y conserva reversión',async()=>{
     const a={entidadId:10,usuarioId:91,admin:false},e={clienteCodigo:'C001',documento:'DOC-NEUTRO-1',fecha:'2026-12-01',vencimiento:'2026-12-31',saldo:'123.45',moneda:'GTQ' as const,identidadMigracion:'lote-neutro-1/fila-1'};
