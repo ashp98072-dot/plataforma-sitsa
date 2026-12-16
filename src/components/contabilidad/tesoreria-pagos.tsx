@@ -33,7 +33,7 @@ export function PanelDesembolsos({ base, q, cuentas }: { base: string; q: string
     for (const c of cs) mapa[c] = await fetch(`${base}/chequeras${q}&cuenta=${c}`, { cache: "no-store" }).then(leer).then(r => r.chequeras.filter((x: Chequera) => x.estado === "ACTIVA")).catch(() => []);
     setChequeras(mapa);
   }, [base, q]);
-  useEffect(() => { cargar().catch(() => setLista([])); }, [cargar]);
+  useEffect(() => { Promise.resolve().then(cargar).catch(() => setLista([])); }, [cargar]);
   const cuenta = cuentas.find(c => String(c.id) === f.cuentaBancariaId);
   const accion = (d: Desembolso, ruta: string, cuerpo: Record<string, unknown>, mensaje: string, extraOk?: () => void) =>
     ejecutar(async () => { await post(`${base}/desembolsos/${d.id}/${ruta}${q}`, { version: d.version, ...cuerpo }).then(leer); extraOk?.(); await cargar(); }, mensaje);
@@ -54,6 +54,7 @@ export function PanelDesembolsos({ base, q, cuentas }: { base: string; q: string
             <button disabled={ocupado || !chequeraSel[d.id]} className={CLASE_BOTON} onClick={() => accion(d, "emitir", { chequeraId: Number(chequeraSel[d.id]) }, `Cheque del desembolso ${d.id} emitido.`)}>Emitir cheque {d.id}</button></>}
           {d.estado === "AUTORIZADO" && d.instrumento === "TRANSFERENCIA" && <button disabled={ocupado || !referencia} className={CLASE_BOTON} onClick={() => accion(d, "emitir", { referenciaPago: referencia }, `Transferencia ${d.id} emitida.`, () => setReferencia(""))}>Emitir transferencia {d.id}</button>}
           {["BORRADOR", "SOLICITADO", "AUTORIZADO"].includes(d.estado) || (d.estado === "EMITIDO" && d.instrumento === "TRANSFERENCIA") ? <button disabled={ocupado || !motivo} className={CLASE_BOTON} onClick={() => accion(d, "anular", { motivo }, `Desembolso ${d.id} anulado.`, () => setMotivo(""))}>Anular desembolso {d.id}</button> : null}
+          {d.numeroVoucher && <a className={CLASE_BOTON} target="_blank" rel="noopener" href={`${base}/desembolsos/${d.id}/comprobante${q}&formato=pdf`}>Comprobante {d.numeroVoucher}</a>}
         </td></tr>)}
         {lista && !lista.length && <tr><td className="p-2" colSpan={7}>No hay desembolsos.</td></tr>}</tbody></table></div>
     <div className="flex flex-wrap gap-3">
@@ -83,7 +84,7 @@ export function PanelCheques({ base, q }: { base: string; q: string }) {
   const [lista, setLista] = useState<Cheque[] | null>(null), [motivo, setMotivo] = useState(""), [recibe, setRecibe] = useState(""), [pdf, setPdf] = useState<{ url: string; texto: string } | null>(null);
   const { error, ok, ocupado, ejecutar } = useAccion();
   const cargar = useCallback(async () => { setLista((await fetch(`${base}/cheques${q}`, { cache: "no-store" }).then(leer)).cheques); }, [base, q]);
-  useEffect(() => { cargar().catch(() => setLista([])); }, [cargar]);
+  useEffect(() => { Promise.resolve().then(cargar).catch(() => setLista([])); }, [cargar]);
   useEffect(() => () => { if (pdf) URL.revokeObjectURL(pdf.url); }, [pdf]);
   const accion = (c: Cheque, ruta: string, cuerpo: Record<string, unknown>, mensaje: string, limpiar?: () => void) =>
     ejecutar(async () => { await post(`${base}/cheques/${c.id}/${ruta}${q}`, { version: c.version, ...cuerpo }).then(leer); limpiar?.(); await cargar(); }, mensaje);

@@ -1,3 +1,4 @@
+import { conciliacionTransito } from "./reportes-cheques";
 import { randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
 import mysql, { type Pool, type PoolConnection, type RowDataPacket } from "mysql2/promise";
@@ -245,5 +246,15 @@ describe.skipIf(!habilitado)("Tesorería → motor contable: recorrido completo 
     const bB = await balanceComprobacion(1, 11, {}) as { totales: { totalDebe: string | number } };
     expect(Number(bB.totales.totalDebe)).toBe(0);
     await rechaza(tx(c => definirReglaTx(c, 1, CO, { tipo: "TES_X_AISLADO", moneda: "GTQ", estado: "SINTETICA", lineas: [{ rol: "PROVEEDORES", lado: "DEBE", concepto: "MONTO" }, { rol: "BANCOS", lado: "HABER", concepto: "MONTO" }] })), /./);   // la empresa 1 no puede definir reglas en la entidad 20 (de la empresa 2)
+  });
+
+  it("conciliación del auxiliar de tránsito: el Mayor de TRANSITO_BANCARIO iguala los desembolsos emitidos sin liquidar", async () => {
+    const t = await conciliacionTransito(A);
+    expect(t).toMatchObject({ configurado: true, cuadra: true, diferencia: "0.00" });
+    expect(t.mayor).toBe(t.auxiliar);
+    expect(t.sinContabilizar.cantidad).toBeGreaterThan(0);              // los emitidos de las pruebas sin política contable se informan aparte, no rompen el cuadre
+    const real = Number((await q("SELECT COALESCE(SUM(monto),0) s FROM tes_desembolsos WHERE estado='EMITIDO' AND empresa_id=1 AND entidad_id=10"))[0].s);
+    expect(real).toBeCloseTo(Number(t.auxiliar) + Number(t.sinContabilizar.total), 2);
+    expect(await conciliacionTransito(OTRA)).toMatchObject({ configurado: false, cuadra: null });   // sin rol configurado no se inventa una cuenta
   });
 });

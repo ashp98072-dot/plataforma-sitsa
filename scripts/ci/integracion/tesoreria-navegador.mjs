@@ -229,7 +229,7 @@ try {
   check('autorizado por otra persona con voucher EGR-000001', des1.estado === 'AUTORIZADO' && des1.numero_voucher === 'EGR-000001' && des1.autorizado_por === 95);
   await pAut.screenshot({ path: `${out}/12-autorizado-por-otra-persona.png`, fullPage: true }); result.screenshots.push('12-autorizado-por-otra-persona.png');
   // emisión de la transferencia por el tesorero
-  await page.getByRole('tab', { name: 'Cheques' }).click(); await page.getByRole('tab', { name: 'Desembolsos' }).click();
+  await page.getByRole('tab', { name: 'Cheques', exact: true }).click(); await page.getByRole('tab', { name: 'Desembolsos' }).click();
   await page.getByRole('cell', { name: 'AUTORIZADO', exact: true }).waitFor({ timeout: 30000 });
   await page.getByLabel('Referencia de transferencia').fill('TRF-0001');
   await page.getByRole('button', { name: 'Emitir transferencia 1' }).click();
@@ -240,10 +240,10 @@ try {
   await nuevoDes('CHEQUE', '1234.56', 'Beneficiario del cheque');
   await page.getByRole('button', { name: 'Solicitar 2' }).click();
   await page.getByRole('cell', { name: 'SOLICITADO', exact: true }).waitFor({ timeout: 30000 });
-  await pAut.getByRole('tab', { name: 'Cheques' }).click(); await pAut.getByRole('tab', { name: 'Desembolsos' }).click();
+  await pAut.getByRole('tab', { name: 'Cheques', exact: true }).click(); await pAut.getByRole('tab', { name: 'Desembolsos' }).click();
   await pAut.getByRole('button', { name: 'Autorizar 2' }).click();
   await pAut.getByRole('status').filter({ hasText: 'Desembolso 2 autorizado.' }).waitFor({ timeout: 30000 });
-  await page.getByRole('tab', { name: 'Cheques' }).click(); await page.getByRole('tab', { name: 'Desembolsos' }).click();
+  await page.getByRole('tab', { name: 'Cheques', exact: true }).click(); await page.getByRole('tab', { name: 'Desembolsos' }).click();
   await page.getByLabel('Chequera para 2').waitFor({ timeout: 30000 });
   await page.getByLabel('Chequera para 2').selectOption({ index: 1 });
   await foto('13-desembolso-cheque-autorizado');
@@ -252,7 +252,7 @@ try {
   const [[chk1]] = await c.query('SELECT numero, estado, fecha_vence FROM tes_cheques WHERE desembolso_id=2');
   check('cheque emitido con el número 200 y vencimiento por política', chk1.numero === 200 && chk1.estado === 'EMITIDO' && chk1.fecha_vence !== null);
   // cheques: imprimir (PDF sintético), reimprimir con motivo, entregar, anular sin reutilizar el número
-  await page.getByRole('tab', { name: 'Cheques' }).click();
+  await page.getByRole('tab', { name: 'Cheques', exact: true }).click();
   await page.getByRole('cell', { name: 'Beneficiario del cheque' }).waitFor({ timeout: 30000 });
   const [rPdf] = await Promise.all([page.waitForResponse(r => r.url().includes('/imprimir?') && r.request().method() === 'POST', { timeout: 60000 }), page.getByRole('button', { name: 'Imprimir cheque 200' }).click()]);
   check('impresión devuelve un PDF con huella', rPdf.status() === 200 && rPdf.headers()['content-type'] === 'application/pdf' && /^[a-f0-9]{64}$/.test(rPdf.headers()['x-impresion-huella']));
@@ -279,10 +279,10 @@ try {
   await nuevoDes('CHEQUE', '99.00', 'Otro beneficiario');
   await page.getByRole('button', { name: 'Solicitar 3' }).click();
   await page.getByRole('cell', { name: 'SOLICITADO', exact: true }).waitFor({ timeout: 30000 });
-  await pAut.getByRole('tab', { name: 'Cheques' }).click(); await pAut.getByRole('tab', { name: 'Desembolsos' }).click();
+  await pAut.getByRole('tab', { name: 'Cheques', exact: true }).click(); await pAut.getByRole('tab', { name: 'Desembolsos' }).click();
   await pAut.getByRole('button', { name: 'Autorizar 3' }).click();
   await pAut.getByRole('status').filter({ hasText: 'Desembolso 3 autorizado.' }).waitFor({ timeout: 30000 });
-  await page.getByRole('tab', { name: 'Cheques' }).click(); await page.getByRole('tab', { name: 'Desembolsos' }).click();
+  await page.getByRole('tab', { name: 'Cheques', exact: true }).click(); await page.getByRole('tab', { name: 'Desembolsos' }).click();
   await page.getByLabel('Chequera para 3').selectOption({ index: 1 });
   await page.getByRole('button', { name: 'Emitir cheque 3' }).click();
   await page.getByRole('status').filter({ hasText: 'Cheque del desembolso 3 emitido.' }).waitFor({ timeout: 30000 });
@@ -369,6 +369,14 @@ try {
   check('conciliación: una entidad de otra empresa no expone extractos', exAjeno.status() !== 200 || (await exAjeno.json()).extractos.length === 0);
   await limC.close();
 
+  // 8d) Reportes de cheques y control de correlativos (MIL-ACEL-15): el recorrido anterior consumió y anuló números; el control debe cuadrar.
+  await page.getByRole('tab', { name: 'Reportes de cheques' }).click();
+  const corrStatus = page.getByRole('status', { name: 'Resultado del control de correlativos' });
+  await corrStatus.waitFor({ timeout: 30000 });
+  check('control de correlativos cuadra tras consumir y anular números', /Todos los correlativos cuadran/.test(await corrStatus.innerText()));
+  check('reporte de pendientes visible con totales', /Pendientes de entrega: \d+/.test(await page.getByRole('status', { name: 'Totales de pendientes' }).innerText()));
+  await foto('08d-reportes-cheques');
+
   // 9) Historial
   await page.getByRole('tab', { name: 'Historial' }).click();
   await page.getByRole('cell', { name: /CHEQUERA #/ }).first().waitFor({ timeout: 30000 });
@@ -384,7 +392,7 @@ try {
   await page.getByRole('cell', { name: /CHEQUERA #/ }).first().waitFor({ timeout: 10000 });
   check('historial: al limpiar el filtro vuelven todas las filas', (await page.getByRole('cell', { name: /CHEQUERA #/ }).count()) === totalFilas);
   // Importes con separador de miles en las tablas (el cheque de 1234.56 se muestra como 1,234.56).
-  await page.getByRole('tab', { name: 'Cheques' }).click();
+  await page.getByRole('tab', { name: 'Cheques', exact: true }).click();
   await page.getByRole('cell', { name: /GTQ 1,234\.56/ }).first().waitFor({ timeout: 30000 });
   check('importes con separador de miles en la tabla de cheques', true);
 

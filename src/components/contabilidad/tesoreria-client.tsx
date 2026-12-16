@@ -3,6 +3,7 @@ import { useCallback, useEffect, useState } from "react";
 import { libroUnicoActivo } from "@/lib/contabilidad/seleccion-libro";
 import { PanelCheques, PanelDesembolsos } from "./tesoreria-pagos";
 import { PanelConciliacion } from "./tesoreria-conciliacion";
+import { PanelReportesCheques } from "./tesoreria-reportes-cheques";
 import { Aviso, CLASE_BOTON, CLASE_CAMPO, CLASE_TABLA, CLASE_TH, leer, nuevaClave, type Entidad } from "./tesoreria-comun";
 
 type Cuenta = { id: number; cuentaContableId: number; banco: string; alias: string; referencia: string | null; moneda: string; activa: boolean };
@@ -10,7 +11,7 @@ type Chequera = { id: number; cuentaBancariaId: number; serie: string; numeroIni
 type Numero = { id: number; numero: number; estado: string; referencia: string | null; motivo: string | null };
 type Evento = { id: number; objeto: string; objetoId: number; accion: string; anterior: string | null; nuevo: string | null; usuarioId: number; motivo: string | null; creadoEn: string };
 type Politica = { configurada: boolean; numeracionCheque: string | null; voucherPrefijo: string | null; contabilizacion?: string | null; segregacionModo: string; segundaFirmaDesde: string | null; vigenciaChequeDias: number | null; provisional: boolean };
-const TABS = ["Cuentas bancarias", "Chequeras y numeración", "Desembolsos", "Cheques", "Conciliación", "Política", "Historial"] as const;
+const TABS = ["Cuentas bancarias", "Chequeras y numeración", "Desembolsos", "Cheques", "Conciliación", "Reportes de cheques", "Política", "Historial"] as const;
 
 export function TesoreriaClient({ slug }: { slug: string }) {
   const [entidades, setEntidades] = useState<Entidad[] | null>(null), [entidad, setEntidad] = useState(""), [error, setError] = useState("");
@@ -54,6 +55,7 @@ function Panel({ base, entidad, raiz, tab, setTab }: { base: string; entidad: st
       {tab === "Desembolsos" && <PanelDesembolsos base={base} q={q} cuentas={cuentas} />}
       {tab === "Cheques" && <PanelCheques base={base} q={q} />}
       {tab === "Conciliación" && <PanelConciliacion base={base} q={q} cuentas={cuentas} />}
+      {tab === "Reportes de cheques" && <PanelReportesCheques base={base} q={q} cuentas={cuentas} />}
       {tab === "Política" && <PanelPolitica base={base} q={q} />}
       {tab === "Historial" && <PanelHistorial base={base} q={q} />}
     </>}

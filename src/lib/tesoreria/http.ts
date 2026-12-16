@@ -9,6 +9,8 @@ import { anularDesembolso, autorizarDesembolso, crearDesembolso, devolverDesembo
 import { anularCheque, emitirCheque, entregarCheque, imprimirCheque, listarCheques } from "./cheques";
 import { conciliarAutomatico, conciliarManual, deshacerConciliacion, importarExtracto, listarExtractos, listarLineas, obtenerExtracto, resumenConciliacion } from "./conciliacion";
 import { conciliacionesIngresoDeExtracto, conciliarIngresoManual, conciliarIngresosAutomatico, deshacerConciliacionIngreso, historialConciliacionesIngreso, listarIngresos } from "./conciliacion-ingresos";
+import { chequesPendientes, controlCorrelativos, csvCorrelativos, csvPendientes } from "./reportes-cheques";
+import { comprobanteEgreso, comprobanteEgresoPdf } from "./comprobante-egreso";
 import { entero } from "./nucleo";
 
 const NO_STORE = { "Cache-Control": "private, no-store" };
@@ -131,3 +133,21 @@ export const historialConciliacionesIngresoHttp = (req: Request, slug: string) =
 export const conciliarIngresosAutomaticoHttp = (req: Request, slug: string, id: string) => proteger(req, slug, "tes_conciliacion", "editar", async c => json({ resultado: await conciliarIngresosAutomatico(amb(c), c.actor, entero(id, "Extracto")) }));
 export const conciliarIngresoManualHttp = (req: Request, slug: string) => proteger(req, slug, "tes_conciliacion", "editar", async c => json(await conciliarIngresoManual(amb(c), c.actor, await cuerpo(req)), 201));
 export const deshacerConciliacionIngresoHttp = (req: Request, slug: string, id: string) => proteger(req, slug, "tes_conciliacion", "editar", async c => { await deshacerConciliacionIngreso(amb(c), c.actor, entero(id, "Conciliación"), await cuerpo(req)); return json({ ok: true }); });
+
+// ── Reportes de cheques y control de correlativos (MIL-ACEL-15, laboratorio) ──
+const csvRespuesta = (t: string, nombre: string) => new NextResponse(t, { headers: { ...NO_STORE, "Content-Type": "text/csv; charset=utf-8", "Content-Disposition": `attachment; filename="${nombre}"` } });
+export const chequesPendientesHttp = (req: Request, slug: string) => proteger(req, slug, "tes_cheques", "ver", async c => {
+  const cuenta = c.sp.get("cuenta");
+  const r = await chequesPendientes(amb(c), { cuentaBancariaId: cuenta ? entero(cuenta, "Cuenta bancaria") : undefined, corte: c.sp.get("corte") ?? undefined });
+  return c.sp.get("formato") === "csv" ? csvRespuesta(csvPendientes(r), `cheques-pendientes-${r.corte}.csv`) : json({ reporte: r });
+});
+export const controlCorrelativosHttp = (req: Request, slug: string) => proteger(req, slug, "tes_cheques", "ver", async c => {
+  const cuenta = c.sp.get("cuenta");
+  const r = await controlCorrelativos(amb(c), { cuentaBancariaId: cuenta ? entero(cuenta, "Cuenta bancaria") : undefined });
+  return c.sp.get("formato") === "csv" ? csvRespuesta(csvCorrelativos(r), "control-correlativos.csv") : json({ reporte: r });
+});
+export const comprobanteEgresoHttp = (req: Request, slug: string, id: string) => proteger(req, slug, "tes_desembolsos", "ver", async c => {
+  const comp = await comprobanteEgreso(amb(c), entero(id, "Desembolso"));
+  if (c.sp.get("formato") !== "pdf") return json({ comprobante: comp });
+  return new NextResponse(new Uint8Array(await comprobanteEgresoPdf(comp)), { headers: { ...NO_STORE, "Content-Type": "application/pdf", "Content-Disposition": `inline; filename="comprobante-${comp.desembolso.numeroVoucher ?? comp.desembolso.id}.pdf"` } });
+});
