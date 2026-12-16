@@ -68,6 +68,13 @@ jobs:
           name: instalacion-consolidada
           path: artifacts/arnes-consolidado/informe.json
           if-no-files-found: ignore
+      - name: Recorridos consolidados E1-E6 y coexistencia F1 sobre UN esquema (MariaDB 11.8.9 desechable)
+        env:
+          CONS_E2E: 'SI'
+          CONS_DB_HOST: '127.0.0.1'
+          CONS_DB_PORT: '3415'
+          CONS_EXIGIR_11_8_9: 'SI'
+        run: npx vitest run src/lib/contabilidad/consolidacion/recorridos-consolidados.db.test.ts --no-file-parallelism
 
   tesoreria-mariadb:
     runs-on: ubuntu-24.04
