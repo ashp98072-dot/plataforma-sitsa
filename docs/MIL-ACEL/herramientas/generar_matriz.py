@@ -865,6 +865,32 @@ CAMBIOS += [
 ]
 
 
+# ── MIL-CONSOL-01 (2026-12-16): consolidación técnica de ambas líneas en la rama claude/milenium-consolidacion-lab ──
+# Solo AGREGA evidencia de integración (esquema único, MariaDB 11.8.9 en CI). Ninguna clase cambia: los pendientes restantes son políticas de Contabilidad. A+B1 sigue NO APROBADO.
+_A21 = {
+ "B12": ("Recorrido E6 sobre el esquema consolidado: precierre → cierre mensual (idempotente) → estados con huella → reversión con motivo → nuevo cierre; el cierre sin B1 falla. Sin cambio de clase: política de cierre pendiente de Contabilidad",
+         dict(arch_extra="", pruebas_extra="src/lib/contabilidad/consolidacion/recorridos-consolidados.db.test.ts")),
+ "D08": ("Recorrido E5 sobre el esquema consolidado con el puerto REAL de CxC de Codex: NC/ND → efectos en cartera (concurrentes, sin sobreaplicación) → cobro parcial → anulación → reversión. Los efectos de notas NO generan asiento (F1 lo asevera: auxiliar de cartera − Mayor 1201 = efectos netos de notas); política contable pendiente de Contabilidad",
+         dict(arch_extra="", pruebas_extra="src/lib/contabilidad/consolidacion/recorridos-consolidados.db.test.ts")),
+ "B21": ("Recorrido E4 en la entidad B (motor neutral → promoción CLIENTE/CXC_ABIERTO → cobro/estado de cuenta → reversión) y auditoría por lote con exportación CSV del historial (solo lectura, aislada por empresa y entidad; prueba G1). La promoción real sigue limitada al perfil seguro",
+         dict(arch_extra="src/lib/contabilidad/migracion/auditoria-lotes.ts", pruebas_extra="src/lib/contabilidad/consolidacion/recorridos-consolidados.db.test.ts")),
+ "S08": ("Ensayo de migración con reversión probado sobre el esquema consolidado (E4: importar → promover → revertir promoción; lote revertible con historial auditable). No es un ensayo con datos reales de Milenium: sigue pendiente",
+         dict(arch_extra="", pruebas_extra="src/lib/contabilidad/consolidacion/recorridos-consolidados.db.test.ts")),
+}
+for _f in FILAS:
+    if _f["id"] in _A21:
+        txt, extra = _A21[_f["id"]]
+        _f["pend"] = (str(_f.get("pend", "")) + " | MIL-CONSOL-01: " + txt).strip(" |")
+        for k, kk in (("arch_extra", "arch"), ("pruebas_extra", "pruebas")):
+            nuevo = extra.get(k)
+            if nuevo:
+                previo = str(_f.get(kk, "") or "")
+                _f[kk] = ";".join(x for x in dict.fromkeys((previo + ";" + nuevo).strip(";").split(";")) if x)
+CAMBIOS += [
+  ("2026-12-16", "B12,D08,B21,S08", "MIL-CONSOL-01: evidencia de integración (esquema único, recorridos E4–E6, F1, auditoría de lotes G); sin cambio de clase"),
+]
+
+
 def _verificar_rutas():
     faltan = []
     for f in FILAS:
