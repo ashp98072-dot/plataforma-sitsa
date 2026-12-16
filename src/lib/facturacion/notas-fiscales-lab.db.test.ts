@@ -47,6 +47,7 @@ describe.skipIf(!habilitado)("Notas de crédito y débito neutrales (MIL-ACEL-18
   const multi = async (sql: string) => { const cfg = ent.configuracion(); const c = await mysql.createConnection({ host: cfg.host, port: cfg.port, socketPath: cfg.socketPath, user: cfg.user, password: cfg.password, database: amb.db, multipleStatements: true }); try { await c.query(sql); } finally { await c.end(); } };
   const actor = () => ({ empresaId: empresa, usuarioId: usuario, usuario: "contador-lab" });
   const q = async (s: string, p: unknown[] = []) => (await pool.query<RowDataPacket[]>(s, p))[0];
+  const rechaza = async (p: Promise<unknown>, re: RegExp | string) => { const e = await p.then(() => null, x => x); expect(e, "debía rechazar").not.toBeNull(); expect(String((e as { codigo?: string }).codigo ?? "") + " " + String((e as Error).message ?? "")).toMatch(re); };
   const conteo = async (t: string, w = "1=1", p: unknown[] = []) => Number((await q(`SELECT COUNT(*) n FROM ${t} WHERE ${w}`, p))[0].n);
   async function tx<T>(fn: (c: PoolConnection) => Promise<T>): Promise<T> {
     const c = await pool.getConnection();
@@ -270,4 +271,52 @@ describe.skipIf(!habilitado)("Notas de crédito y débito neutrales (MIL-ACEL-18
     expect(r.some(x => x.status === "fulfilled")).toBe(true);
     expect(await conteo("fact_notas_efectos_lab", "nota_id=?", [n.id])).toBe(1);
   });
+
+  it("MIL-ACEL-19 B: puerto transaccional — el efecto se confirma en la MISMA transacción que la cartera (atomicidad, idempotencia, respuesta perdida, ámbito y permisos)", async () => {
+    await pool.query("CREATE TABLE IF NOT EXISTS arnes_cartera (id INT AUTO_INCREMENT PRIMARY KEY, factura_id INT NOT NULL, efecto VARCHAR(30) NOT NULL, monto DECIMAL(14,2) NOT NULL, ref VARCHAR(80) NOT NULL, UNIQUE KEY (ref)) ENGINE=InnoDB");   // ARNÉS: no es el esquema de CxC (Codex)
+    const n = (await nueva("NOTA_CREDITO", "7")).nota; await N.solicitarCertificacion(empresa, ab(), n.id, puerto());
+    const ef = (await N.efectosPendientes(empresa, ab())).find(e => e.notaId === n.id)!;
+    const aplicar = (c: PoolConnection, ref: string, ambitoX = ab(), emp = empresa) => N.leerEfectoCxcTx(c, emp, ambitoX, ef.id).then(async e => {
+      if (e.estado === "APLICADO") return N.confirmarEfectoCxcTx(c, emp, ambitoX, ef.id, ref);   // respuesta perdida: no reaplica en cartera
+      await c.query("INSERT INTO arnes_cartera (factura_id, efecto, monto, ref) VALUES (?,?,?,?)", [e.facturaId, e.efecto, e.monto, ref]);
+      return N.confirmarEfectoCxcTx(c, emp, ambitoX, ef.id, ref);
+    });
+    // atomicidad: si la cartera falla después de leer, el efecto sigue PENDIENTE
+    await expect(tx(async c => { await N.leerEfectoCxcTx(c, empresa, ab(), ef.id); await c.query("INSERT INTO arnes_cartera (factura_id, efecto, monto, ref) VALUES (1,'X',1,'R-ATOM')"); throw new Error("falla de cartera"); })).rejects.toThrow("falla de cartera");
+    expect((await q("SELECT estado FROM fact_notas_efectos_lab WHERE id=?", [ef.id]))[0].estado).toBe("PENDIENTE");
+    expect(await conteo("arnes_cartera", "ref='R-ATOM'")).toBe(0);
+    // éxito conjunto, idempotente y con conflicto de referencia
+    expect((await tx(c => aplicar(c, "CXC-ATOM-1"))).repetido).toBe(false);
+    expect((await tx(c => aplicar(c, "CXC-ATOM-1"))).repetido).toBe(true);
+    expect(await conteo("arnes_cartera", "ref='CXC-ATOM-1'")).toBe(1);   // la cartera no se duplicó
+    await rechaza(tx(c => N.confirmarEfectoCxcTx(c, empresa, ab(), ef.id, "CXC-OTRA-9")), /CONFLICTO_IDEMPOTENCIA/);
+    // consulta por clave natural (recuperación sin conocer el id)
+    const por = await pool.getConnection(); try { const e2 = await N.consultarEfectoDeNotaTx(por, empresa, ab(), n.id, "APLICAR_NC_CXC"); expect(e2).toMatchObject({ id: ef.id, estado: "APLICADO", referenciaCxc: "CXC-ATOM-1" }); expect(await N.consultarEfectoDeNotaTx(por, empresa, ab(), n.id, "REVERTIR_NC_CXC")).toBeNull(); } finally { por.release(); }
+    // ámbito y permisos: otro usuario sin B1, otra empresa y efecto inexistente
+    await rechaza(tx(c => N.leerEfectoCxcTx(c, empresa, { entidadId: entidad, usuarioId: otroUsuario, admin: false }, ef.id)), /SIN_AUTORIZACION_FISCAL|autorización/);
+    await rechaza(tx(c => N.leerEfectoCxcTx(c, otraEmpresa, ab(), ef.id)), /./);
+    await rechaza(tx(c => N.leerEfectoCxcTx(c, empresa, ab(), 99999999)), /EFECTO_NO_ENCONTRADO/);
+  });
+
+  it("MIL-ACEL-19 B: anulación frente a aplicación — nunca queda APLICADO y CANCELADO a la vez; la carrera tiene un solo ganador; el reverso exige nota anulada", async () => {
+    const resultados: string[] = [];
+    for (let i = 0; i < 6; i++) {
+      const n = (await nueva("NOTA_CREDITO", "1")).nota; await N.solicitarCertificacion(empresa, ab(), n.id, puerto());
+      const ef = (await N.efectosPendientes(empresa, ab())).find(e => e.notaId === n.id)!;
+      const [a, b] = await Promise.allSettled([N.anularNota(empresa, ab(), n.id, "Carrera de prueba", puerto()), tx(c => N.confirmarEfectoCxcTx(c, empresa, ab(), ef.id, `CXC-RACE-${n.id}`))]);
+      const efs = (await q("SELECT efecto, estado FROM fact_notas_efectos_lab WHERE nota_id=? ORDER BY id", [n.id])).map(r => `${r.efecto}:${r.estado}`);
+      const nota = (await q("SELECT estado FROM fact_notas_lab WHERE id=?", [n.id]))[0].estado;
+      if (a.status === "rejected") throw new Error("anulación: " + String((a.reason as Error).message) + " / " + String((a as PromiseRejectedResult).reason?.code ?? ""));
+      expect(nota).toBe("ANULADA");
+      if (b.status === "fulfilled") expect(efs).toEqual(["APLICAR_NC_CXC:APLICADO", "REVERTIR_NC_CXC:PENDIENTE"]);   // aplicó primero → se publica el reverso
+      else { expect(String((b.reason as { codigo?: string }).codigo)).toMatch(/EFECTO_CANCELADO|NOTA_NO_VIGENTE/); expect(efs).toEqual(["APLICAR_NC_CXC:CANCELADO"]); }   // anuló primero → no se aplica
+      resultados.push(efs.join("|"));
+    }
+    expect(resultados.length).toBe(6);
+    // el reverso solo se lee si la nota está anulada; aplicar tras anular se rechaza
+    const n = (await nueva("NOTA_DEBITO", "2")).nota; await N.solicitarCertificacion(empresa, ab(), n.id, puerto());
+    const ef = (await N.efectosPendientes(empresa, ab())).find(e => e.notaId === n.id)!;
+    await N.anularNota(empresa, ab(), n.id, "Anulada antes de aplicar", puerto());
+    await rechaza(tx(c => N.confirmarEfectoCxcTx(c, empresa, ab(), ef.id, "CXC-TARDE-1")), /EFECTO_CANCELADO/);
+  }, 120000);
 });

@@ -17,6 +17,24 @@ Facturación **no escribe** saldos ni cobros. Codex **no escribe** `fact_notas_*
 - `efectosPendientes(empresaId, ambito, estado)` lista la bandeja; el escritor de cartera aplica su efecto en SU transacción y confirma con `confirmarEfectoCxc(empresaId, ambito, efectoId, referenciaCxc)`: idempotente por referencia, conflicto si se confirma con otra, rechaza efectos cancelados.
 - `saldoAcreditable(empresaId, ambito, facturaId)` = monto de la factura − NC vigentes (no rechazadas/anuladas), más ND certificadas informativas, para conciliar con CxC.
 
+## 2b. Puerto transaccional (MIL-ACEL-19 B) — FIRMAS EXACTAS
+Archivo `src/lib/facturacion/notas-fiscales-lab.ts`. Todas reciben la **conexión del escritor de cartera** (no abren, confirman ni deshacen transacciones; no reintentan; propagan los conflictos SQL):
+```ts
+leerEfectoCxcTx(c: PoolConnection, empresaId: number, ambito: AmbitoContable, efectoId: unknown): Promise<EfectoCxc>
+confirmarEfectoCxcTx(c: PoolConnection, empresaId: number, ambito: AmbitoContable, efectoId: unknown, referenciaCxc: unknown): Promise<{ id: number; estado: string; repetido: boolean }>
+consultarEfectoDeNotaTx(c: PoolConnection, empresaId: number, ambito: AmbitoContable, notaId: unknown, efecto: EfectoCxc["efecto"]): Promise<EfectoCxc | null>   // solo lectura, por clave natural
+// EfectoCxc = { id, notaId, facturaId, tipoNota, efecto, monto, estado: "PENDIENTE"|"APLICADO"|"CANCELADO", referenciaCxc, notaEstado }
+```
+`confirmarEfectoCxc(empresaId, ambito, efectoId, ref)` queda solo como envoltorio con transacción propia (laboratorio/pruebas); **Codex debe usar las variantes `Tx`**.
+
+**Protocolo de aplicación (una sola transacción de Codex):** `bloquearAmbito`/B1 → bloqueos de cartera (suyos) → `leerEfectoCxcTx` → si `estado === "APLICADO"` (respuesta perdida) NO reaplica en cartera y llama `confirmarEfectoCxcTx` con la misma referencia (devuelve `repetido: true`) → si `PENDIENTE`: escribe la cartera con `monto`/`facturaId`/`efecto` leídos → `confirmarEfectoCxcTx(…, ref)` → commit. Si la cartera falla, todo se deshace y el efecto sigue PENDIENTE.
+
+**Orden de bloqueos (único, también en Facturación):** empresa → entidad → B1 (aprobación) → [cartera: llamador] → **nota → efecto**. Facturación nunca bloquea ni escribe cartera, por lo que no puede formar ciclo con el escritor de Codex. Certificar, reconciliar y anular toman el mismo orden (ámbito → nota → efecto); el cruce anulación↔aplicación fue probado con 6 carreras concurrentes sin bloqueos mutuos.
+
+**Semántica ante la carrera anulación/aplicación:** un efecto de aplicación solo se lee/confirma con la nota CERTIFICADA (`NOTA_NO_VIGENTE` si no); si la anulación ganó, el efecto quedó CANCELADO y la confirmación falla con `EFECTO_CANCELADO` (nada llegó a cartera); si la aplicación ganó, la anulación publica `REVERTIR_*_CXC` PENDIENTE para que Codex lo revierta con el mismo protocolo (un reverso solo se lee con la nota ANULADA: `NOTA_NO_ANULADA`).
+
+**Permisos:** lectura/confirmación = B1 **aprobación** de la entidad (sesión del servidor; nunca del cliente). Empresa/entidad ajenas → `EFECTO_NO_ENCONTRADO` o `SIN_AUTORIZACION_FISCAL` sin efectos. **Duplicados:** UNIQUE (empresa, entidad, nota, efecto); confirmar con otra referencia → `CONFLICTO_IDEMPOTENCIA`.
+
 ## 3. Reglas de documento (implementadas)
 1. La factura original debe estar **Emitida** y con `fel_documentos` FACTURA **CERTIFICADO**; misma empresa y entidad (si no, 404, sin revelar existencia).
 2. Moneda solo GTQ (otra → `MONEDA_NO_SOPORTADA`, decisión multimoneda pendiente).

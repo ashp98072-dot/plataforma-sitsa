@@ -1,6 +1,6 @@
 import type { PoolConnection, ResultSetHeader, RowDataPacket } from "mysql2/promise";
 import { getPool } from "@/lib/db";
-import { reversarPagoVinculadoTx } from "@/lib/contabilidad/cxp/pago-tesoreria";
+import { reversarVinculosTx } from "./puertos-vinculos";
 import { ErrorTes, ErroresTes } from "./errores";
 import { bloquear, conTxTes, entero, registrarEvento, texto, type ActorTes, type AmbitoTes } from "./nucleo";
 import { obtenerPoliticaTx } from "./politica";
@@ -114,7 +114,7 @@ export async function anularCheque(a: AmbitoTes, actor: ActorTes, id: number, d:
     await registrarEvento(c, a, actor, { objeto: "CHEQUE", objetoId: cid, accion: "ANULAR", anterior: fila.estado, nuevo: "ANULADO", motivo });
     await registrarEvento(c, a, actor, { objeto: "DESEMBOLSO", objetoId: Number(des.id), accion: "ANULAR", anterior: "EMITIDO", nuevo: "ANULADO", motivo, detalle: { porAnulacionDeCheque: cid } });
     await reversarHecho(c, a, actor, { tipo: TIPO_EMITIDO, origen: { tipo: "TES_DESEMBOLSO", id: Number(des.id) }, motivo, fecha: typeof d.fechaReverso === "string" ? d.fechaReverso : null });
-    await reversarPagoVinculadoTx(c, a.empresaId, a.entidadId, actor.id, Number(des.id), motivo);   // MIL-ACEL-11
+    await reversarVinculosTx(c, a, actor.id, Number(des.id), motivo);   // MIL-ACEL-11
     return leerCheque(c, a, cid);
   });
 }

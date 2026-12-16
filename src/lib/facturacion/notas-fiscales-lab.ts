@@ -171,9 +171,9 @@ async function aplicarResultado(c: PoolConnection, empresaId: number, ambito: Am
 export async function solicitarCertificacion(empresaId: number, ambito: AmbitoContable, notaId: unknown, puerto: PuertoCertificadorNota): Promise<NotaFila> {
   const id = idv(notaId, "Nota");
   const previo = await conTx(async c => {
-    const n0 = await cargarNotaBloqueada(c, empresaId, ambito, id);
-    await exigirGestionTx(c, empresaId, ambito, "aprobacion");
+    await exigirGestionTx(c, empresaId, ambito, "aprobacion");   // orden único: empresa → entidad → B1 → nota → efecto (igual que el puerto de cartera)
     await laboratorioTx(c);
+    const n0 = await cargarNotaBloqueada(c, empresaId, ambito, id);
     if (n0.estado === "CERTIFICADA") return { n: n0, enviar: false as const };
     if (n0.estado !== "BORRADOR") throw new ErrorNota(n0.estado === "SOLICITADA" || n0.estado === "INCIERTA" ? "La nota tiene un envío sin resolver: consulte antes de reenviar." : `La nota está ${n0.estado} y no admite certificación.`, "ESTADO_NO_PERMITE");
     const [o] = await c.query<RowDataPacket[]>("SELECT autorizacion, serie, numero FROM fel_documentos WHERE empresa_id=? AND factura_id=? AND tipo_documento='FACTURA' AND estado='CERTIFICADO' LIMIT 1", [empresaId, n0.facturaId]);
@@ -200,10 +200,9 @@ export async function solicitarCertificacion(empresaId: number, ambito: AmbitoCo
 export async function reconciliarNota(empresaId: number, ambito: AmbitoContable, notaId: unknown, puerto: PuertoCertificadorNota): Promise<NotaFila> {
   const id = idv(notaId, "Nota");
   const n0 = await conTx(async c => {
-    const n = await cargarNotaBloqueada(c, empresaId, ambito, id);
     await exigirGestionTx(c, empresaId, ambito, "aprobacion");
     await laboratorioTx(c);
-    return n;
+    return cargarNotaBloqueada(c, empresaId, ambito, id);
   });
   const consultaEmision = n0.estado === "SOLICITADA" || n0.estado === "INCIERTA";
   const consultaAnulacion = n0.estado === "CERTIFICADA" && n0.anulacionIncierta;
@@ -238,9 +237,9 @@ async function cerrarAnulacion(c: PoolConnection, empresaId: number, ambito: Amb
 export async function anularNota(empresaId: number, ambito: AmbitoContable, notaId: unknown, motivoEntrada: unknown, puerto: PuertoCertificadorNota): Promise<NotaFila> {
   const id = idv(notaId, "Nota"), motivo = texto(motivoEntrada, "Motivo de anulación", 5, 300);
   const n0 = await conTx(async c => {
-    const n = await cargarNotaBloqueada(c, empresaId, ambito, id);
     await exigirGestionTx(c, empresaId, ambito, "aprobacion");
     await laboratorioTx(c);
+    const n = await cargarNotaBloqueada(c, empresaId, ambito, id);
     if (n.estado === "ANULADA") return n;
     if (n.estado !== "CERTIFICADA") throw new ErrorNota("Solo se anula una nota certificada.", "ESTADO_NO_PERMITE");
     if (n.anulacionIncierta) throw new ErrorNota("Hay una anulación incierta: reconcilie antes de reintentar.", "ANULACION_INCIERTA");
@@ -260,19 +259,56 @@ export async function anularNota(empresaId: number, ambito: AmbitoContable, nota
   });
 }
 
-/** El escritor propietario de la cartera (Codex) confirma que aplicó el efecto; no se confirma dos veces ni uno cancelado. */
+export type EfectoCxc = { id: number; notaId: number; facturaId: number; tipoNota: TipoNota; efecto: "APLICAR_NC_CXC" | "CARGAR_ND_CXC" | "REVERTIR_NC_CXC" | "REVERTIR_ND_CXC"; monto: string; estado: "PENDIENTE" | "APLICADO" | "CANCELADO"; referenciaCxc: string | null; notaEstado?: EstadoNota };
+const EFECTOS_APLICACION = ["APLICAR_NC_CXC", "CARGAR_ND_CXC"];
+
+/**
+ * PUERTO TRANSACCIONAL (MIL-ACEL-19 B). Lee un efecto BAJO BLOQUEO en la conexión del escritor de cartera (Codex) para que lo aplique y lo confirme en LA MISMA transacción.
+ * No abre, confirma ni deshace transacciones. Orden de bloqueos: empresa → entidad → B1 (aprobación) → [cartera: llamador] → nota → efecto. Facturación nunca bloquea ni escribe cartera,
+ * por lo que no puede formar ciclo con el escritor de cartera; la anulación toma el mismo orden nota → efecto (no hay inversión).
+ * Un efecto de aplicación solo es legible si la nota sigue CERTIFICADA y el efecto PENDIENTE (o ya APLICADO: respuesta perdida → el llamador ve `estado` y no reaplica); un reverso exige nota ANULADA.
+ */
+export async function leerEfectoCxcTx(c: PoolConnection, empresaId: number, ambito: AmbitoContable, efectoId: unknown): Promise<EfectoCxc> {
+  const id = idv(efectoId, "Efecto");
+  await exigirGestionTx(c, empresaId, ambito, "aprobacion");
+  await laboratorioTx(c);
+  const [pre] = await c.query<RowDataPacket[]>("SELECT nota_id FROM fact_notas_efectos_lab WHERE empresa_id=? AND entidad_id=? AND id=?", [empresaId, ambito.entidadId, id]);
+  if (!pre[0]) throw new ErrorNota("Efecto no encontrado en esta entidad.", "EFECTO_NO_ENCONTRADO", 404);
+  const nota = await cargarNotaBloqueada(c, empresaId, ambito, Number(pre[0].nota_id));   // nota primero
+  const [e] = await c.query<RowDataPacket[]>("SELECT id, nota_id, factura_id, efecto, CAST(monto AS CHAR) monto, estado, referencia_cxc FROM fact_notas_efectos_lab WHERE empresa_id=? AND entidad_id=? AND id=? FOR UPDATE", [empresaId, ambito.entidadId, id]);
+  if (!e[0]) throw new ErrorNota("Efecto no encontrado en esta entidad.", "EFECTO_NO_ENCONTRADO", 404);
+  const ef: EfectoCxc = { id, notaId: nota.id, facturaId: Number(e[0].factura_id), tipoNota: nota.tipo, efecto: e[0].efecto, monto: String(e[0].monto), estado: e[0].estado, referenciaCxc: e[0].referencia_cxc ?? null, notaEstado: nota.estado };
+  if (ef.estado === "PENDIENTE") {
+    const aplicacion = EFECTOS_APLICACION.includes(ef.efecto);
+    if (aplicacion && nota.estado !== "CERTIFICADA") throw new ErrorNota("La nota ya no está certificada: el efecto no debe aplicarse.", "NOTA_NO_VIGENTE");
+    if (!aplicacion && nota.estado !== "ANULADA") throw new ErrorNota("El reverso solo procede para una nota anulada.", "NOTA_NO_ANULADA");
+  }
+  return ef;
+}
+
+/** Confirma el efecto en la conexión del llamador (misma transacción que la cartera). Idempotente por referencia; conflicto con otra referencia; rechaza un efecto cancelado o una nota ya no vigente. */
+export async function confirmarEfectoCxcTx(c: PoolConnection, empresaId: number, ambito: AmbitoContable, efectoId: unknown, referenciaCxc: unknown): Promise<{ id: number; estado: string; repetido: boolean }> {
+  const ref = texto(referenciaCxc, "Referencia de cartera", 3, 80);
+  const ef = await leerEfectoCxcTx(c, empresaId, ambito, efectoId);
+  if (ef.estado === "APLICADO") { if (ef.referenciaCxc === ref) return { id: ef.id, estado: "APLICADO", repetido: true }; throw new ErrorNota("El efecto ya fue aplicado con otra referencia.", "CONFLICTO_IDEMPOTENCIA"); }
+  if (ef.estado !== "PENDIENTE") throw new ErrorNota("El efecto está cancelado: la nota se anuló antes de aplicarse.", "EFECTO_CANCELADO");
+  const [r] = await c.query<ResultSetHeader>("UPDATE fact_notas_efectos_lab SET estado='APLICADO', referencia_cxc=?, confirmado_por=?, confirmado_en=NOW() WHERE empresa_id=? AND entidad_id=? AND id=? AND estado='PENDIENTE'", [ref, ambito.usuarioId, empresaId, ambito.entidadId, ef.id]);
+  if (r.affectedRows !== 1) throw new ErrorNota("El efecto cambió de estado durante la confirmación.", "CONCURRENCIA", 409);
+  await historial(c, empresaId, ambito, ef.notaId, "EFECTO_CXC_APLICADO", ef.notaEstado!, ef.notaEstado!, `${ef.efecto} ref ${ref}`);
+  return { id: ef.id, estado: "APLICADO", repetido: false };
+}
+
+/** Recuperación de respuesta perdida: el escritor de cartera consulta el estado de (nota, efecto) por su clave natural, sin necesitar el id del efecto. Solo lectura. */
+export async function consultarEfectoDeNotaTx(c: PoolConnection, empresaId: number, ambito: AmbitoContable, notaId: unknown, efecto: EfectoCxc["efecto"]): Promise<EfectoCxc | null> {
+  const id = idv(notaId, "Nota");
+  await autorizarLectura(c, empresaId, ambito);
+  const [e] = await c.query<RowDataPacket[]>("SELECT e.id, e.factura_id, e.efecto, CAST(e.monto AS CHAR) monto, e.estado, e.referencia_cxc, n.tipo FROM fact_notas_efectos_lab e JOIN fact_notas_lab n ON n.empresa_id=e.empresa_id AND n.entidad_id=e.entidad_id AND n.id=e.nota_id WHERE e.empresa_id=? AND e.entidad_id=? AND e.nota_id=? AND e.efecto=?", [empresaId, ambito.entidadId, id, efecto]);
+  return e[0] ? { id: Number(e[0].id), notaId: id, facturaId: Number(e[0].factura_id), tipoNota: e[0].tipo, efecto: e[0].efecto, monto: String(e[0].monto), estado: e[0].estado, referenciaCxc: e[0].referencia_cxc ?? null } : null;
+}
+
+/** Variante con transacción propia (laboratorio y pruebas). El escritor de cartera debe usar `confirmarEfectoCxcTx` en su propia conexión. */
 export async function confirmarEfectoCxc(empresaId: number, ambito: AmbitoContable, efectoId: unknown, referenciaCxc: unknown): Promise<{ id: number; estado: string; repetido: boolean }> {
-  const id = idv(efectoId, "Efecto"), ref = texto(referenciaCxc, "Referencia de cartera", 3, 80);
-  return conTx(async c => {
-    await exigirGestionTx(c, empresaId, ambito, "aprobacion");
-    await laboratorioTx(c);
-    const [e] = await c.query<RowDataPacket[]>("SELECT id, estado, referencia_cxc FROM fact_notas_efectos_lab WHERE empresa_id=? AND entidad_id=? AND id=? FOR UPDATE", [empresaId, ambito.entidadId, id]);
-    if (!e[0]) throw new ErrorNota("Efecto no encontrado en esta entidad.", "EFECTO_NO_ENCONTRADO", 404);
-    if (e[0].estado === "APLICADO") { if (e[0].referencia_cxc === ref) return { id, estado: "APLICADO", repetido: true }; throw new ErrorNota("El efecto ya fue aplicado con otra referencia.", "CONFLICTO_IDEMPOTENCIA"); }
-    if (e[0].estado !== "PENDIENTE") throw new ErrorNota("El efecto está cancelado.", "ESTADO_NO_PERMITE");
-    await c.query("UPDATE fact_notas_efectos_lab SET estado='APLICADO', referencia_cxc=?, confirmado_por=?, confirmado_en=NOW() WHERE id=?", [ref, ambito.usuarioId, id]);
-    return { id, estado: "APLICADO", repetido: false };
-  });
+  return conTx(c => confirmarEfectoCxcTx(c, empresaId, ambito, efectoId, referenciaCxc));
 }
 
 async function leer<T>(fn: (c: PoolConnection) => Promise<T>): Promise<T> {

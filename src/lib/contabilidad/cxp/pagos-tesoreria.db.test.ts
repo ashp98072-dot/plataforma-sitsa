@@ -9,6 +9,9 @@ import { pagarFacturasConDesembolsoCxp } from "./pago-tesoreria";
 import { reversarPago } from "./pagos";
 import { reversarOperacion, contabilizarOperacion } from "@/lib/contabilidad/operaciones/operaciones";
 import { crearCuentaBancaria } from "@/lib/tesoreria/cuentas";
+import { prepararDesembolsoOrigenTx, autorizarDesembolsoOrigenTx, emitirDesembolsoOrigenTx, anularDesembolsoOrigenTx, consultarDesembolsoOrigenTx } from "@/lib/tesoreria/desembolsos-origen";
+import { ORIGENES_DESEMBOLSO } from "@/lib/tesoreria/desembolsos-origenes";
+import { reversarVinculosTx, PUERTO_VINCULO_CXP, type PuertoVinculoDesembolso } from "@/lib/tesoreria/puertos-vinculos";
 import { crearChequera } from "@/lib/tesoreria/chequeras";
 import { type Desembolso, anularDesembolso, autorizarDesembolso, crearDesembolso, emitirTransferencia, solicitarDesembolso } from "@/lib/tesoreria/desembolsos";
 import { importarExtracto, listarLineas, conciliarManual } from "@/lib/tesoreria/conciliacion";
@@ -225,4 +228,60 @@ describe.skipIf(!habilitado)("Operaciones → Contabilidad / MariaDB desechable"
     await reversarOperacion(1, CA, { tipoEvento: "CXP_OBLIGACION_DIRECTA", origenId: f, fecha: "2026-12-12", motivo: "devolución al proveedor" });
     expect(await q("SELECT 1 FROM cont_eventos WHERE reverso_de_id IS NOT NULL LIMIT 1")).toHaveLength(1);
   });
+
+  it("MIL-ACEL-19 A: desembolsos de origen CxC y pagos vinculados de CxP en el MISMO esquema: ninguno altera al otro y la reversa de CxP no se omite", async () => {
+    await state.pool!.query(readFileSync("src/lib/tesoreria/sql/tes-t8-desembolsos-origen-laboratorio.sql", "utf8"));
+    await state.pool!.query("CREATE TABLE arnes_cxc_devolucion (id INT PRIMARY KEY, estado VARCHAR(12) NOT NULL) ENGINE=InnoDB");   // ARNÉS: no es el esquema de CxC (Codex)
+    await state.pool!.query("INSERT INTO cont_cuentas (empresa_id, entidad_id, codigo, nombre, tipo) VALUES (1,10,'2201','Anticipos de clientes (sintética)','Pasivo')");
+    await state.pool!.query("INSERT INTO cont_cuentas_rol (empresa_id,entidad_id,cuenta_id,rol) VALUES (1,10,?,'ANTICIPOS')", [await cc(A, "2201")]);
+    const o = ORIGENES_DESEMBOLSO.CXC_DEVOLUCION_ANTICIPO;
+    const c0 = await state.pool!.getConnection();
+    try { await c0.beginTransaction(); await definirReglaTx(c0, 1, CA, { tipo: o.tipoEvento, moneda: "GTQ", estado: "SINTETICA", lineas: o.regla }); await c0.commit(); } finally { c0.release(); }
+    const TIPO = "CXC_DEVOLUCION_ANTICIPO";
+    const E = (id: number) => ({ origenTipo: TIPO, origenId: id, cuentaBancariaId: banco, fecha: "2026-12-10", monto: "40.00", moneda: "GTQ", referencia: `DEV-${id}`, beneficiarioRef: 501, beneficiarioNombre: "Cliente sintético", concepto: "Devolución (arnés)" });
+    const cxcEmitido = async (id: number) => {
+      const p = await tx(async c => { await c.query("INSERT INTO arnes_cxc_devolucion (id, estado) VALUES (?, 'RESERVADA')", [id]); return prepararDesembolsoOrigenTx(c, A, U, E(id)); });
+      const a = await tx(c => autorizarDesembolsoOrigenTx(c, A, U2, { origenTipo: TIPO, origenId: id, version: p.version }));
+      return tx(c => emitirDesembolsoOrigenTx(c, A, U, { origenTipo: TIPO, origenId: id, version: a.version }));
+    };
+    const estadoCxp = async (pagoId: number) => (await q("SELECT estado FROM cxp_pagos WHERE id=?", [pagoId]))[0].estado;
+    const eventosDe = (did: number) => conteo("cont_eventos", `origen_tipo='TES_DESEMBOLSO' AND origen_id=${did}`);
+
+    // 1) CxP: obligación y pago vinculado; 2) CxC: devolución emitida en el mismo esquema
+    const f1 = await nuevaFactura("190", "60.00"); await contabilizarObligacionCxp(1, CA, { facturaId: f1, sinRecepcion: true });
+    const dCxp = await emitido("60.00");
+    const pago = await pagarFacturasConDesembolsoCxp(1, CA, { desembolsoId: dCxp.id, aplicaciones: [{ facturaId: f1, monto: "60.00" }], claveIdempotencia: "puertos-clave-0001" });
+    const cxc1 = await cxcEmitido(9101);
+    expect(cxc1.estado).toBe("EMITIDO");
+    expect((await q("SELECT cxp_pago_id FROM tes_desembolsos WHERE id=?", [cxc1.desembolsoId]))[0].cxp_pago_id).toBeNull();   // el desembolso CxC no tiene vínculo CxP
+
+    // A) Anular la devolución CxC NO toca el pago de CxP ni su desembolso
+    const antesCxp = JSON.stringify([await estadoCxp(pago.pagoId), await eventosDe(dCxp.id), (await q("SELECT estado,version,cxp_pago_id FROM tes_desembolsos WHERE id=?", [dCxp.id]))[0]]);
+    await tx(async c => { await c.query("UPDATE arnes_cxc_devolucion SET estado='CANCELADA' WHERE id=9101"); return anularDesembolsoOrigenTx(c, A, U, { origenTipo: TIPO, origenId: 9101, version: cxc1.version, motivo: "Cancelación sintética" }); });
+    expect(JSON.stringify([await estadoCxp(pago.pagoId), await eventosDe(dCxp.id), (await q("SELECT estado,version,cxp_pago_id FROM tes_desembolsos WHERE id=?", [dCxp.id]))[0]])).toBe(antesCxp);
+    expect((await q("SELECT estado FROM tes_desembolsos WHERE id=?", [cxc1.desembolsoId]))[0].estado).toBe("ANULADO");
+
+    // B) Anular el desembolso de CxP reversa SU pago y no altera una devolución CxC vigente
+    const cxc2 = await cxcEmitido(9102);
+    const antesCxc = JSON.stringify([(await q("SELECT estado,version FROM tes_desembolsos WHERE id=?", [cxc2.desembolsoId]))[0], await eventosDe(cxc2.desembolsoId), await conteo("tes_desembolso_origen_lab", "origen_id=9102")]);
+    await anularDesembolso(A, U, dCxp.id, { version: (await q("SELECT version FROM tes_desembolsos WHERE id=?", [dCxp.id]))[0].version, motivo: "error de pago" });
+    expect(await estadoCxp(pago.pagoId)).toBe("REVERSADO");
+    expect(JSON.stringify([(await q("SELECT estado,version FROM tes_desembolsos WHERE id=?", [cxc2.desembolsoId]))[0], await eventosDe(cxc2.desembolsoId), await conteo("tes_desembolso_origen_lab", "origen_id=9102")])).toBe(antesCxc);
+    const cons = await tx(c => consultarDesembolsoOrigenTx(c, A, { origenTipo: TIPO, origenId: 9102 })); expect(cons?.estado).toBe("EMITIDO");
+
+    // C) El puerto sobre un desembolso CxC (sin vínculo) no hace nada; FALLO CERRADO: sin puertos o con un puerto que no reversa, la anulación se aborta
+    expect(await tx(c => reversarVinculosTx(c, A, 91, cxc2.desembolsoId, "prueba", [PUERTO_VINCULO_CXP]))).toEqual({ CXP_PAGO: null });
+    await rechaza(tx(c => reversarVinculosTx(c, A, 91, cxc2.desembolsoId, "prueba", [])), /PUERTOS_VINCULO_AUSENTES/);
+    const f2 = await nuevaFactura("191", "25.00"); await contabilizarObligacionCxp(1, CA, { facturaId: f2, sinRecepcion: true });
+    const dCxp2 = await emitido("25.00");
+    const pago2 = await pagarFacturasConDesembolsoCxp(1, CA, { desembolsoId: dCxp2.id, aplicaciones: [{ facturaId: f2, monto: "25.00" }], claveIdempotencia: "puertos-clave-0002" });
+    const inerte: PuertoVinculoDesembolso = { nombre: "CXP_INERTE", reversarTx: async () => null, vigenteTx: PUERTO_VINCULO_CXP.vigenteTx };
+    await rechaza(tx(c => reversarVinculosTx(c, A, 91, dCxp2.id, "prueba", [inerte])), /VINCULO_SIN_REVERSA/);
+    expect(await estadoCxp(pago2.pagoId)).toBe("REGISTRADO");   // la transacción se deshizo: nada quedó a medias
+    // D) La ruta normal sí reversa; otra entidad/empresa no ve ni reversa el pago (ámbito)
+    await rechaza(tx(c => reversarVinculosTx(c, B, 91, dCxp2.id, "ajeno", [PUERTO_VINCULO_CXP]).then(r => { expect(r).toEqual({ CXP_PAGO: null }); throw new Error("sin efecto"); })), /sin efecto/);
+    expect(await estadoCxp(pago2.pagoId)).toBe("REGISTRADO");
+    await anularDesembolso(A, U, dCxp2.id, { version: (await q("SELECT version FROM tes_desembolsos WHERE id=?", [dCxp2.id]))[0].version, motivo: "error de pago 2" });
+    expect(await estadoCxp(pago2.pagoId)).toBe("REVERSADO");
+  }, 120000);
 });
