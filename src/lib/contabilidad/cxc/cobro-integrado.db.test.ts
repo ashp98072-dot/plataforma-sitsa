@@ -73,10 +73,8 @@ describe.skipIf(!enabled)('cobro integrado con Tesorería en MariaDB real', () =
     const estado = async () => (await rows("SELECT (SELECT COUNT(*) FROM fact_cobros) cobros,(SELECT COUNT(*) FROM fact_cobro_aplicaciones) aplicaciones,(SELECT COUNT(*) FROM tes_ingresos_lab) ingresos,(SELECT COUNT(*) FROM cont_eventos) eventos,(SELECT COUNT(*) FROM cont_asientos) asientos,(SELECT COUNT(*) FROM auditoria) auditorias"))[0];
     const antes = await estado();
     await admin.query("UPDATE cont_reglas SET estado='RETIRADA' WHERE tipo_evento='TES_INGRESO_COBRO_CXC'");
-    try {
-      await expect(registrarCobro(actor,10,{clienteId:20,fechaCobro:'2026-12-10',referencia:'DEP-102',claveIdempotencia:'cobro-integrado-0002',cuentaBancariaId:1,aplicaciones:[{facturaId:102,monto:'250.00'}]})).rejects.toThrow();
-      expect(await estado()).toEqual(antes);
-    } finally { await admin.query("UPDATE cont_reglas SET estado='SINTETICA' WHERE tipo_evento='TES_INGRESO_COBRO_CXC'"); }
+    await expect(registrarCobro(actor,10,{clienteId:20,fechaCobro:'2026-12-10',referencia:'DEP-102',claveIdempotencia:'cobro-integrado-0002',cuentaBancariaId:1,aplicaciones:[{facturaId:102,monto:'250.00'}]})).rejects.toMatchObject({codigo:'CONTAB_REGLA_INEXISTENTE'});
+    expect(await estado()).toEqual(antes);
   });
   it('reintentos concurrentes reutilizan el cobro y rechazan una referencia distinta', async () => {
     const entrada = {clienteId:20,fechaCobro:'2026-12-10',referencia:'DEP-101',claveIdempotencia:'cobro-integrado-0001',cuentaBancariaId:1,aplicaciones:[{facturaId:101,monto:'250.00'}]};
