@@ -371,4 +371,12 @@ describe.skipIf(!enabled)('cobro integrado con Tesorería en MariaDB real', () =
     expect((await aplicarEfectoNotaLab(1,a,308)).saldo).toBe('750.00');
   });
 
+  it('serializa cobro y nota concurrentes sin exceder el saldo',async()=>{
+    const a={entidadId:10,usuarioId:91,admin:false};
+    await admin.query("INSERT INTO fact_facturas(id,empresa_id,entidad_id,cliente_id,estado_admin,monto_total,moneda,numero_factura) VALUES(110,1,10,20,'Emitida',1000,'GTQ','F-110'); INSERT INTO fact_notas_lab(id,empresa_id,entidad_id,factura_id,tipo,monto,moneda,motivo,estado,clave_idempotencia,huella,autorizacion,serie,numero,fecha_certificacion,creado_por) VALUES(206,1,10,110,'NOTA_CREDITO',200,'GTQ','Prueba sintetica','CERTIFICADA','nota-prueba-206',REPEAT('f',64),'AUT-206','S','206',NOW(),91); INSERT INTO fact_notas_efectos_lab(id,empresa_id,entidad_id,nota_id,factura_id,efecto,monto) VALUES(309,1,10,206,110,'APLICAR_NC_CXC',200)");
+    const resultado=await Promise.allSettled([registrarCobro(actor,10,{clienteId:20,fechaCobro:'2026-12-10',referencia:'CARRERA-NC',claveIdempotencia:'cobro-carrera-nota-110',cuentaBancariaId:1,aplicaciones:[{facturaId:110,monto:'850.00'}]}),aplicarEfectoNotaLab(1,a,309)]);
+    expect(resultado.filter(x=>x.status==='fulfilled')).toHaveLength(1);
+    const c=await getPool().getConnection();try{const estado=await estadoCuentaLab(c,1,10,20,'GTQ');const saldo=estado.facturas.find(x=>x.id===110)?.saldo;expect(['150.00','800.00']).toContain(saldo);}finally{c.release();}
+  });
+
 });
