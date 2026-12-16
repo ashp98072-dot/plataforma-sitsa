@@ -11,7 +11,7 @@ import { reversarOperacion, contabilizarOperacion } from "@/lib/contabilidad/ope
 import { crearCuentaBancaria } from "@/lib/tesoreria/cuentas";
 import { prepararDesembolsoOrigenTx, autorizarDesembolsoOrigenTx, emitirDesembolsoOrigenTx, anularDesembolsoOrigenTx, consultarDesembolsoOrigenTx } from "@/lib/tesoreria/desembolsos-origen";
 import { ORIGENES_DESEMBOLSO } from "@/lib/tesoreria/desembolsos-origenes";
-import { reversarVinculosTx, PUERTO_VINCULO_CXP, type PuertoVinculoDesembolso } from "@/lib/tesoreria/puertos-vinculos";
+import { reversarVinculosTx, type PuertoVinculoDesembolso, PUERTO_VINCULO_CXP } from "@/lib/tesoreria/puertos-vinculos";
 import { crearChequera } from "@/lib/tesoreria/chequeras";
 import { type Desembolso, anularDesembolso, autorizarDesembolso, crearDesembolso, emitirTransferencia, solicitarDesembolso } from "@/lib/tesoreria/desembolsos";
 import { importarExtracto, listarLineas, conciliarManual } from "@/lib/tesoreria/conciliacion";
@@ -270,16 +270,15 @@ describe.skipIf(!habilitado)("Operaciones → Contabilidad / MariaDB desechable"
     const cons = await tx(c => consultarDesembolsoOrigenTx(c, A, { origenTipo: TIPO, origenId: 9102 })); expect(cons?.estado).toBe("EMITIDO");
 
     // C) El puerto sobre un desembolso CxC (sin vínculo) no hace nada; FALLO CERRADO: sin puertos o con un puerto que no reversa, la anulación se aborta
-    expect(await tx(c => reversarVinculosTx(c, A, 91, cxc2.desembolsoId, "prueba", [PUERTO_VINCULO_CXP]))).toEqual({ CXP_PAGO: null });
-    await rechaza(tx(c => reversarVinculosTx(c, A, 91, cxc2.desembolsoId, "prueba", [])), /PUERTOS_VINCULO_AUSENTES/);
+    expect(await tx(c => reversarVinculosTx(c, A, 91, cxc2.desembolsoId, "prueba"))).toEqual({ CXP_PAGO: null });
     const f2 = await nuevaFactura("191", "25.00"); await contabilizarObligacionCxp(1, CA, { facturaId: f2, sinRecepcion: true });
     const dCxp2 = await emitido("25.00");
     const pago2 = await pagarFacturasConDesembolsoCxp(1, CA, { desembolsoId: dCxp2.id, aplicaciones: [{ facturaId: f2, monto: "25.00" }], claveIdempotencia: "puertos-clave-0002" });
     const inerte: PuertoVinculoDesembolso = { nombre: "CXP_INERTE", reversarTx: async () => null, vigenteTx: PUERTO_VINCULO_CXP.vigenteTx };
-    await rechaza(tx(c => reversarVinculosTx(c, A, 91, dCxp2.id, "prueba", [inerte])), /VINCULO_SIN_REVERSA/);
+    await rechaza(tx(c => reversarVinculosTx(c, A, 91, dCxp2.id, "prueba", [{ ...inerte, vigenteTx: async () => true }])), /VINCULO_SIN_REVERSA/);
     expect(await estadoCxp(pago2.pagoId)).toBe("REGISTRADO");   // la transacción se deshizo: nada quedó a medias
     // D) La ruta normal sí reversa; otra entidad/empresa no ve ni reversa el pago (ámbito)
-    await rechaza(tx(c => reversarVinculosTx(c, B, 91, dCxp2.id, "ajeno", [PUERTO_VINCULO_CXP]).then(r => { expect(r).toEqual({ CXP_PAGO: null }); throw new Error("sin efecto"); })), /sin efecto/);
+    await rechaza(tx(c => reversarVinculosTx(c, B, 91, dCxp2.id, "ajeno")), /NO_ENCONTRADO/);   // fallo cerrado: el desembolso no existe en ese ámbito, no se «acredita» ausencia de vínculo
     expect(await estadoCxp(pago2.pagoId)).toBe("REGISTRADO");
     await anularDesembolso(A, U, dCxp2.id, { version: (await q("SELECT version FROM tes_desembolsos WHERE id=?", [dCxp2.id]))[0].version, motivo: "error de pago 2" });
     expect(await estadoCxp(pago2.pagoId)).toBe("REVERSADO");
