@@ -6,7 +6,7 @@ import { autorizarFiscalB1Tx } from '@/lib/contabilidad/autorizacion-fiscal-b1';
 import { registrarAuditoriaTx } from '@/lib/auditoria';
 import { ErrorCobro, transaccionCobro, type ActorCobro } from './cobros';
 import { bloquearAmbito } from '@/lib/contabilidad/ambito';
-import { registrarIngresoTx } from '@/lib/tesoreria/ingresos';
+import { registrarIngresoTx, reversarIngresoTx } from '@/lib/tesoreria/ingresos';
 
 type Entrada = { clienteId: number; fecha: string; monto: string; referencia: string; clave: string; moneda:string; cuentaBancariaId?:number };
 /** Política de laboratorio: permiso explícito y autorización fiscal individual, incluso para administradores. */
@@ -52,17 +52,47 @@ export async function registrarAnticipoLab(actor: ActorCobro, entidad: number, e
   });
 }
 
+/** Revierte exclusivamente anticipos con ingreso acreditado, sin aplicaciones ni reservas activas. */
+export async function reversarAnticipoIntegradoLab(actor:ActorCobro,entidad:number,id:number,motivo:string) {
+  if(!Number.isSafeInteger(id)||id<1||id>2147483647||typeof motivo!=='string'||motivo.trim().length<5||motivo.trim().length>300)throw new ErrorCobro('Anticipo o motivo inválido.',400,'DATOS_INVALIDOS');
+  const razon=motivo.replace(/\s+/g,' ').trim();
+  return transaccionCobro(async c=>{
+    await exigirLab(c);
+    await bloquearAmbito(c,actor.empresaId,{entidadId:entidad,usuarioId:actor.usuarioId,admin:false},true);
+    await exigirAccesoTx(c,actor,entidad,true);
+    await exigirAccesoTx(c,actor,entidad,true,'cxc_anular_cobro');
+    const [anticipos]=await c.query<RowDataPacket[]>('SELECT huella FROM fact_anticipo_lab WHERE empresa_id=? AND entidad_id=? AND id=? FOR UPDATE',[actor.empresaId,entidad,id]);
+    if(!anticipos.length)throw new ErrorCobro('Anticipo no disponible.',404,'ANTICIPO_NO_ENCONTRADO');
+    if(!String(anticipos[0].huella).startsWith('G'))throw new ErrorCobro('El anticipo no tiene ingreso integrado acreditado.',409,'ANTICIPO_NO_INTEGRADO');
+    const [ingresos]=await c.query<RowDataPacket[]>("SELECT estado,motivo_reverso FROM tes_ingresos_lab WHERE empresa_id=? AND entidad_id=? AND origen_tipo='CXC_ANTICIPO_CLIENTE' AND origen_id=? FOR UPDATE",[actor.empresaId,entidad,id]);
+    if(ingresos.length!==1)throw new ErrorCobro('Ingreso del anticipo no disponible.',409,'INGRESO_NO_DISPONIBLE');
+    if(ingresos[0].estado==='REVERTIDO'){
+      if(ingresos[0].motivo_reverso!==razon)throw new ErrorCobro('El anticipo ya fue reversado con otro motivo.',409,'YA_REVERSADO');
+      return {id,repetida:true};
+    }
+    const [uso]=await c.query<RowDataPacket[]>("SELECT (SELECT COUNT(*) FROM fact_anticipo_aplicacion_lab WHERE empresa_id=? AND entidad_id=? AND anticipo_id=? AND reversado_en IS NULL) aplicaciones,(SELECT COUNT(*) FROM fact_anticipo_devolucion_lab WHERE empresa_id=? AND entidad_id=? AND anticipo_id=? AND estado IN ('RESERVADA','EMITIDA','LIQUIDADA')) reservas",[actor.empresaId,entidad,id,actor.empresaId,entidad,id]);
+    if(Number(uso[0].aplicaciones)||Number(uso[0].reservas))throw new ErrorCobro('El anticipo tiene aplicaciones o reservas vigentes.',409,'ANTICIPO_EN_USO');
+    const reverso=await reversarIngresoTx(c,{empresaId:actor.empresaId,entidadId:entidad},{id:actor.usuarioId},{origenTipo:'CXC_ANTICIPO_CLIENTE',origenId:id,motivo:razon});
+    if(!reverso.reverso)throw new ErrorCobro('No existe reverso contable acreditado.',409,'REVERSO_CONTABLE_REQUERIDO');
+    await registrarAuditoriaTx(c,{empresaId:actor.empresaId,usuario:actor.usuario,modulo:'contabilidad',accion:'cxc_reversar_ingreso_anticipo_lab',detalle:JSON.stringify({entidad,anticipoId:id,ingresoId:reverso.ingresoId,eventoId:reverso.reverso.eventoId,motivo:razon})});
+    return {id,repetida:false};
+  });
+}
+
 export async function listarAnticiposLab(actor: ActorCobro, entidad: number) {
   return transaccionCobro(async c=>{
     await exigirLab(c);
     await bloquearAmbito(c,actor.empresaId,{entidadId:entidad,usuarioId:actor.usuarioId,admin:false},false);
     await exigirAccesoTx(c,actor,entidad,false);
-    const [rows]=await c.query<RowDataPacket[]>(`SELECT a.id,a.cliente_id,cl.nombre,DATE_FORMAT(a.fecha,'%Y-%m-%d') fecha,a.monto,a.referencia,a.moneda,
+    const [rows]=await c.query<RowDataPacket[]>(`SELECT a.id,a.cliente_id,cl.nombre,DATE_FORMAT(a.fecha,'%Y-%m-%d') fecha,a.monto,a.referencia,a.moneda,a.huella,
       COALESCE((SELECT SUM(x.monto) FROM fact_anticipo_aplicacion_lab x WHERE x.empresa_id=a.empresa_id AND x.entidad_id=a.entidad_id AND x.anticipo_id=a.id AND x.reversado_en IS NULL),0) aplicado,
       COALESCE((SELECT SUM(d.monto) FROM fact_anticipo_devolucion_lab d WHERE d.empresa_id=a.empresa_id AND d.entidad_id=a.entidad_id AND d.anticipo_id=a.id AND d.estado IN ('RESERVADA','EMITIDA','LIQUIDADA')),0) reservado
       FROM fact_anticipo_lab a JOIN clientes cl ON cl.empresa_id=a.empresa_id AND cl.id=a.cliente_id
       WHERE a.empresa_id=? AND a.entidad_id=? ORDER BY a.id DESC LIMIT 100`,[actor.empresaId,entidad]);
     const ids=rows.map(r=>Number(r.id));
+    const integrados=rows.filter(r=>String(r.huella).startsWith('G')).map(r=>Number(r.id));
+    const [ingresos]=integrados.length?await c.query<RowDataPacket[]>(`SELECT origen_id,estado FROM tes_ingresos_lab WHERE empresa_id=? AND entidad_id=? AND origen_tipo='CXC_ANTICIPO_CLIENTE' AND origen_id IN (${integrados.map(()=>'?').join(',')})`,[actor.empresaId,entidad,...integrados]):[[]];
+    for(const r of rows)if(String(r.huella).startsWith('G')){const ingreso=ingresos.find(x=>Number(x.origen_id)===Number(r.id));if(!ingreso)throw new ErrorCobro('Ingreso del anticipo no disponible.',409,'INGRESO_NO_DISPONIBLE');if(ingreso.estado==='REVERTIDO'){r.reservado=r.monto;}}
     const [movimientos]=ids.length?await c.query<RowDataPacket[]>(`SELECT m.id,m.anticipo_id,m.factura_id,DATE_FORMAT(m.fecha,'%Y-%m-%d') fecha,m.monto,m.moneda,m.creado_por,m.reversado_por,DATE_FORMAT(m.reversado_en,'%Y-%m-%d %H:%i:%s') reversado_en,m.motivo_reversion,f.numero_factura,u.nombre creado_nombre,r.nombre reversado_nombre FROM fact_anticipo_aplicacion_lab m JOIN fact_facturas f ON f.id=m.factura_id AND f.empresa_id=m.empresa_id AND f.entidad_id=m.entidad_id LEFT JOIN usuarios u ON u.id=m.creado_por LEFT JOIN usuarios r ON r.id=m.reversado_por WHERE m.empresa_id=? AND m.entidad_id=? AND m.anticipo_id IN (${ids.map(()=>'?').join(',')}) ORDER BY m.id`,[actor.empresaId,entidad,...ids]):[[]];
     return rows.map(r=>({id:Number(r.id),clienteId:Number(r.cliente_id),cliente:String(r.nombre),fecha:String(r.fecha),monto:new Decimal(String(r.monto)).toFixed(2),disponible:new Decimal(String(r.monto)).minus(String(r.aplicado)).minus(String(r.reservado)).toFixed(2),moneda:r.moneda==null?null:String(r.moneda),referencia:String(r.referencia),movimientos:movimientos.filter(m=>Number(m.anticipo_id)===Number(r.id)).map(m=>({id:Number(m.id),facturaId:Number(m.factura_id),numeroFactura:m.numero_factura==null?null:String(m.numero_factura),fecha:String(m.fecha),monto:new Decimal(String(m.monto)).toFixed(2),moneda:String(m.moneda),creadoPor:Number(m.creado_por),creadoNombre:m.creado_nombre==null?null:String(m.creado_nombre),reversadoPor:m.reversado_por==null?null:Number(m.reversado_por),reversadoNombre:m.reversado_nombre==null?null:String(m.reversado_nombre),reversadoEn:m.reversado_en==null?null:String(m.reversado_en),motivo:m.motivo_reversion==null?null:String(m.motivo_reversion)}))}));
   });
@@ -90,10 +120,13 @@ export async function listarAnticiposPaginadosLab(actor:ActorCobro,entidad:numbe
   const existe=movCond.length?` AND EXISTS (SELECT 1 ${movimientoBase} WHERE m.empresa_id=a.empresa_id AND m.entidad_id=a.entidad_id AND m.anticipo_id=a.id AND ${movCond.join(' AND ')})`:'';
   const base=' FROM fact_anticipo_lab a JOIN clientes cl ON cl.empresa_id=a.empresa_id AND cl.id=a.cliente_id ';
   const [[conteo]]=await c.query<RowDataPacket[]>(`SELECT COUNT(*) total ${base} WHERE ${donde}${existe}`,[...params,...movParams]);
-  const [anticipos]=await c.query<RowDataPacket[]>(`SELECT a.id,a.cliente_id,cl.nombre,DATE_FORMAT(a.fecha,'%Y-%m-%d') fecha,a.monto,a.referencia,a.moneda,
+  const [anticipos]=await c.query<RowDataPacket[]>(`SELECT a.id,a.cliente_id,cl.nombre,DATE_FORMAT(a.fecha,'%Y-%m-%d') fecha,a.monto,a.referencia,a.moneda,a.huella,
     COALESCE((SELECT SUM(x.monto) FROM fact_anticipo_aplicacion_lab x WHERE x.empresa_id=a.empresa_id AND x.entidad_id=a.entidad_id AND x.anticipo_id=a.id AND x.reversado_en IS NULL),0) aplicado,
     COALESCE((SELECT SUM(d.monto) FROM fact_anticipo_devolucion_lab d WHERE d.empresa_id=a.empresa_id AND d.entidad_id=a.entidad_id AND d.anticipo_id=a.id AND d.estado IN ('RESERVADA','EMITIDA','LIQUIDADA')),0) reservado
     ${base} WHERE ${donde}${existe} ORDER BY a.id DESC LIMIT 20 OFFSET ?`,[...params,...movParams,(f.pagina-1)*20]);
+  const integrados=anticipos.filter(a=>String(a.huella).startsWith('G')).map(a=>Number(a.id));
+  const [ingresos]=integrados.length?await c.query<RowDataPacket[]>(`SELECT origen_id,estado FROM tes_ingresos_lab WHERE empresa_id=? AND entidad_id=? AND origen_tipo='CXC_ANTICIPO_CLIENTE' AND origen_id IN (${integrados.map(()=>'?').join(',')})`,[actor.empresaId,entidad,...integrados]):[[]];
+  for(const a of anticipos)if(String(a.huella).startsWith('G')){const ingreso=ingresos.find(x=>Number(x.origen_id)===Number(a.id));if(!ingreso)throw new ErrorCobro('Ingreso del anticipo no disponible.',409,'INGRESO_NO_DISPONIBLE');if(ingreso.estado==='REVERTIDO'){a.reservado=a.monto;}}
   const join=` FROM fact_anticipo_aplicacion_lab m JOIN fact_anticipo_lab a ON a.empresa_id=m.empresa_id AND a.entidad_id=m.entidad_id AND a.id=m.anticipo_id JOIN clientes cl ON cl.empresa_id=a.empresa_id AND cl.id=a.cliente_id JOIN fact_facturas f ON f.id=m.factura_id AND f.empresa_id=m.empresa_id AND f.entidad_id=m.entidad_id `;
   const filtroMov=movCond.length?` AND ${movCond.join(' AND ')}`:'';
   const [[conteoMov]]=await c.query<RowDataPacket[]>(`SELECT COUNT(*) total ${join} WHERE ${donde}${filtroMov}`,[...params,...movParams]);

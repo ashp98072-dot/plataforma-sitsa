@@ -7,7 +7,7 @@ import { importarExtracto } from '@/lib/tesoreria/conciliacion';
 import { conciliarIngresosAutomatico, deshacerConciliacionIngreso, historialConciliacionesIngreso } from '@/lib/tesoreria/conciliacion-ingresos';
 import { definirReglaTx } from '@/lib/contabilidad/motor';
 import { ORIGENES_INGRESO } from '@/lib/tesoreria/ingresos-origenes';
-import { listarAnticiposLab, registrarAnticipoLab } from '@/lib/facturacion/anticipos-lab';
+import { listarAnticiposLab, registrarAnticipoLab, reversarAnticipoIntegradoLab } from '@/lib/facturacion/anticipos-lab';
 import { aplicarAnticipoLab, reversarAplicacionAnticipoLab } from '@/lib/facturacion/aplicaciones-anticipo-lab';
 import { reservarDevolucionLab } from '@/lib/contabilidad/cxc/devolucion-reserva-lab';
 
@@ -146,6 +146,7 @@ describe.skipIf(!enabled)('cobro integrado con Tesorería en MariaDB real', () =
     const ant=await registrarAnticipoLab(actor,10,entrada);
     expect((await registrarAnticipoLab(actor,10,entrada)).repetido).toBe(true);
     const aplicacion=await aplicarAnticipoLab(actor,10,{anticipoId:ant.id,facturaId:105,fecha:'2026-12-10',monto:'400.00',clave:'aplicacion-integrada-105'});
+    await expect(reversarAnticipoIntegradoLab(actor,10,ant.id,'Corrección sintética')).rejects.toMatchObject({codigo:'ANTICIPO_EN_USO'});
     const [r]=await rows('SELECT a.monto-SUM(x.monto) disponible,f.monto_total-SUM(x.monto) saldo FROM fact_anticipo_lab a JOIN fact_anticipo_aplicacion_lab x ON x.anticipo_id=a.id JOIN fact_facturas f ON f.id=x.factura_id WHERE a.id=? GROUP BY a.id,f.id',[ant.id]);
     expect([String(r.disponible),String(r.saldo)]).toEqual(['600.00','200.00']);
     const mayor=await rows("SELECT c.codigo,SUM(d.debe-d.haber) saldo FROM cont_asiento_detalle d JOIN cont_cuentas c ON c.id=d.cuenta_id JOIN cont_eventos e ON e.asiento_id=d.asiento_id WHERE (e.origen_tipo='CXC_ANTICIPO_CLIENTE' AND e.origen_id=?) OR (e.origen_tipo='CXC_ANTICIPO_APLICACION' AND e.origen_id=(SELECT id FROM fact_anticipo_aplicacion_lab WHERE anticipo_id=?)) GROUP BY c.codigo ORDER BY c.codigo",[ant.id,ant.id]);
@@ -155,6 +156,7 @@ describe.skipIf(!enabled)('cobro integrado con Tesorería en MariaDB real', () =
     expect(String(disponible.disponible)).toBe('400.00');
     expect((await listarAnticiposLab(actor,10)).find(x=>x.id===ant.id)?.disponible).toBe('400.00');
     await reversarAplicacionAnticipoLab(actor,10,aplicacion.id,'Reversión sintética');
+    await expect(reversarAnticipoIntegradoLab(actor,10,ant.id,'Corrección sintética')).rejects.toMatchObject({codigo:'ANTICIPO_EN_USO'});
     const [ingreso]=await rows("SELECT estado FROM tes_ingresos_lab WHERE origen_tipo='CXC_ANTICIPO_CLIENTE' AND origen_id=?",[ant.id]);
     expect(ingreso.estado).toBe('REGISTRADO');
   });
@@ -168,5 +170,25 @@ describe.skipIf(!enabled)('cobro integrado con Tesorería en MariaDB real', () =
     expect(resultados.filter(r=>r.status==='fulfilled')).toHaveLength(1);
     const [total]=await rows("SELECT (SELECT COALESCE(SUM(monto),0) FROM fact_anticipo_aplicacion_lab WHERE anticipo_id=? AND reversado_en IS NULL)+(SELECT COALESCE(SUM(monto),0) FROM fact_anticipo_devolucion_lab WHERE anticipo_id=? AND estado IN ('RESERVADA','EMITIDA','LIQUIDADA')) total",[ant.id,ant.id]);
     expect(String(total.total)).toBe('700.00');
+  });
+  it('el ingreso conciliado no se revierte; al desconciliar se revierte una vez y el disponible queda en cero',async()=>{
+    const a={empresaId:1,entidadId:10},u={id:91};
+    const ant=await registrarAnticipoLab(actor,10,{clienteId:20,fecha:'2026-12-10',monto:'500.00',referencia:'ANT-REVERSION',clave:'anticipo-reversion-001',moneda:'GTQ',cuentaBancariaId:1});
+    const ext=await importarExtracto(a,u,{cuentaBancariaId:1,saldoInicial:'0.00',saldoFinal:'500.00',csv:'fecha,descripcion,referencia,monto\n2026-12-10,Anticipo,ANT-REVERSION,500.00'});
+    expect((await conciliarIngresosAutomatico(a,u,ext.id)).conciliadas).toBe(1);
+    await expect(reversarAnticipoIntegradoLab(actor,10,ant.id,'Corrección sintética')).rejects.toMatchObject({codigo:'INGRESO_CONCILIADO'});
+    const [ing]=await rows("SELECT id FROM tes_ingresos_lab WHERE origen_tipo='CXC_ANTICIPO_CLIENTE' AND origen_id=?",[ant.id]);
+    const historial=await historialConciliacionesIngreso(a,{ingresoId:Number(ing.id)});
+    await deshacerConciliacionIngreso(a,u,historial.find(h=>h.activa)!.id,{motivo:'Desconciliación sintética'});
+    process.env.MIL06_ESTADOS_LAB='no';
+    try {await expect(reversarAnticipoIntegradoLab(actor,10,ant.id,'Corrección sintética')).rejects.toThrow('Laboratorio no disponible');}
+    finally {process.env.MIL06_ESTADOS_LAB='si';}
+    expect((await reversarAnticipoIntegradoLab(actor,10,ant.id,'Corrección sintética')).repetida).toBe(false);
+    expect((await reversarAnticipoIntegradoLab(actor,10,ant.id,'Corrección sintética')).repetida).toBe(true);
+    const [reverso]=await rows('SELECT estado,evento_id,evento_reverso_id FROM tes_ingresos_lab WHERE id=?',[ing.id]);
+    expect(reverso.estado).toBe('REVERTIDO');expect(reverso.evento_id).toBeTruthy();expect(reverso.evento_reverso_id).toBeTruthy();
+    const listado=(await listarAnticiposLab(actor,10)).find(x=>x.id===ant.id)!;
+    expect(listado.monto).toBe('500.00');expect(listado.disponible).toBe('0.00');
+    await expect(reservarDevolucionLab(actor,10,{anticipoId:ant.id,fecha:'2026-12-10',monto:'1.00',referencia:'DEV-REV',cuentaBancariaId:1,clave:'reserva-revertida-01'})).rejects.toMatchObject({codigo:'INGRESO_NO_DISPONIBLE'});
   });
 });

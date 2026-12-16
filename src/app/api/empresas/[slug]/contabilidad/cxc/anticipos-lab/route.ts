@@ -2,7 +2,7 @@ import { NextResponse } from 'next/server';
 import { requireTenantCxc } from '@/lib/tenant';
 import { ambitoDesdeRequest, errorAmbito } from '@/lib/contabilidad/ambito';
 import { ErrorCobro, transaccionCobro } from '@/lib/facturacion/cobros';
-import { exigirAccesoTx, listarAnticiposLab, listarAnticiposPaginadosLab, registrarAnticipoLab } from '@/lib/facturacion/anticipos-lab';
+import { exigirAccesoTx, listarAnticiposLab, listarAnticiposPaginadosLab, registrarAnticipoLab, reversarAnticipoIntegradoLab } from '@/lib/facturacion/anticipos-lab';
 import type { RowDataPacket } from 'mysql2/promise';
 import {aplicarAnticipoLab,reversarAplicacionAnticipoLab} from '@/lib/facturacion/aplicaciones-anticipo-lab';
 import { ErrorTes } from '@/lib/tesoreria/errores';
@@ -70,6 +70,10 @@ export async function PATCH(req:Request,ctx:{params:Promise<{slug:string}>}){
   const slug=(await ctx.params).slug,g=await requireTenantCxc(slug,'cxc_cobros','editar');if(g.error)return g.error;
   const rev=await requireTenantCxc(slug,'cxc_anular_cobro','editar');if(rev.error)return rev.error;
   try{const a=ambitoDesdeRequest(req,g.session),b=await req.json();
+    if(b?.accion==='reversar_anticipo'){
+      const r=await reversarAnticipoIntegradoLab({empresaId:g.empresa.id,usuarioId:g.session.id,usuario:g.session.username},a.entidadId,b.id,b.motivo);return NextResponse.json(r,{headers});
+    }
+    if(b?.accion!==undefined)return NextResponse.json({error:'Acción inválida.'},{status:400,headers});
     const r=await reversarAplicacionAnticipoLab({empresaId:g.empresa.id,usuarioId:g.session.id,usuario:g.session.username},a.entidadId,b?.id,b?.motivo);return NextResponse.json(r,{headers});
   }catch(e){return error(e);}
 }
