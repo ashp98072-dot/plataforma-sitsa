@@ -6,6 +6,8 @@ const s=vi.hoisted(()=>({pool:null as Pool|null}));
 vi.mock('@/lib/db',()=>({getPool:()=>s.pool}));
 import { acreditarVencimiento, acreditarVencimientoEmisionTx, acreditarVencimientoEnEmisionTx, guardarCondicion, rectificarVencimiento } from './condiciones';
 import { estadoCuentaLab } from './estado-cuenta-lab';
+import { estadoCuentaAExcel } from './estado-cuenta-excel';
+import ExcelJS from 'exceljs';
 const port=Number(process.env.CXC_TEST_DB_PORT||0), db=`cxc_cond_${randomUUID().replaceAll('-','')}`;
 let admin:Connection;
 const a={entidadId:5,usuarioId:9,admin:false};
@@ -56,6 +58,21 @@ describe.skipIf(!port)('condiciones CxC en MariaDB desechable',()=>{
  });
  it('concilia documentos y anticipos sin sumar movimientos anulados ni otra entidad',async()=>{
   const c=await s.pool!.getConnection();try{await c.beginTransaction();const estado=await estadoCuentaLab(c,1,5,4,'GTQ');expect(estado.totales).toEqual({saldoFacturas:'55.00',anticiposDisponibles:'35.00'});expect(estado.facturas).toHaveLength(1);expect(estado.aplicaciones).toHaveLength(2);expect(estado.aplicacionesAnticipo).toHaveLength(2);await c.rollback();}finally{c.release();}
+ });
+ it('filtra movimientos y reversos sin convertir los totales actuales en saldo histórico y exporta Excel',async()=>{
+  const c=await s.pool!.getConnection();try{
+   await c.beginTransaction();
+   const estado=await estadoCuentaLab(c,1,5,4,'GTQ',{desde:'2026-01-05',hasta:'2026-01-07'});
+   expect(estado.totales).toEqual({saldoFacturas:'55.00',anticiposDisponibles:'35.00'});
+   expect(estado.facturas).toHaveLength(0);expect(estado.pagos).toHaveLength(0);
+   expect(estado.cobros.map(x=>Number(x.id))).toEqual([2]);
+   expect(estado.aplicacionesAnticipo.map(x=>Number(x.id))).toEqual([1,2]);
+   const libro=new ExcelJS.Workbook();await libro.xlsx.load(await estadoCuentaAExcel(estado,4,'GTQ') as never);
+   expect(libro.getWorksheet('Resumen')?.getCell('A5').text).toContain('provisional');
+   expect(libro.getWorksheet('Aplicaciones anticipo')?.rowCount).toBe(3);
+   expect(libro.getWorksheet('Cobros')?.rowCount).toBe(2);
+   await c.rollback();
+  }finally{c.release();}
  });
  it('congela la condición de emisión en la transacción del llamador y serializa reintentos',async()=>{
   await s.pool!.query("INSERT INTO fact_facturas VALUES (13,1,5,4,'2026-01-01','Emitida','F3','GTQ',100)");
