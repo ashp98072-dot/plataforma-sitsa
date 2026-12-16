@@ -262,4 +262,15 @@ describe.skipIf(!enabled)('cobro integrado con Tesorería en MariaDB real', () =
     }finally{c.release();}
     expect(Number((await rows('SELECT COUNT(*) n FROM cont_asientos'))[0].n)).toBe(Number(previo.n));
   });
+  it('aísla promociones entre entidades y revierte el lote si una fila es inválida',async()=>{
+    await admin.query("INSERT INTO cont_entidades(id,empresa_id,codigo,nombre,activa) VALUES(11,1,'B','Entidad B',1); INSERT INTO cont_fiscal_asignaciones(empresa_id,entidad_id,usuario_id,vigente,actualizado_por,puede_consultar,puede_gestionar,puede_aprobar) VALUES(1,11,91,1,91,1,1,1); INSERT INTO cont_mig_preparados_lab(empresa_id,entidad_id,clase,clave,promovido) VALUES(1,11,'CLIENTE','C001',1)");
+    const a={entidadId:11,usuarioId:91,admin:false},entrada={clienteCodigo:'C001',documento:'DOC-NEUTRO-1',fecha:'2026-12-01',vencimiento:'2026-12-31',saldo:'200.00',moneda:'GTQ' as const,identidadMigracion:'lote-entidad-b-1'};
+    const c=await getPool().getConnection();
+    try{
+      await c.beginTransaction();await promoverCxcAbiertoTx(c,1,a,'u91',entrada);await promoverCxcAbiertoTx(c,1,a,'u91',{...entrada,documento:'DOC-B-2',identidadMigracion:'lote-entidad-b-2',saldo:'75.00'});await c.commit();
+      await c.beginTransaction();await promoverCxcAbiertoTx(c,1,a,'u91',{...entrada,documento:'DOC-ROLLBACK',identidadMigracion:'lote-entidad-b-3'});await expect(promoverCxcAbiertoTx(c,1,a,'u91',{...entrada,documento:'INVALIDO',identidadMigracion:'lote-entidad-b-4',saldo:'-1'})).rejects.toMatchObject({codigo:'DATOS_INVALIDOS'});await c.rollback();
+      const [r]=await rows("SELECT COUNT(*) n,COALESCE(SUM(saldo),0) total FROM cxc_abiertos_neutros_lab WHERE entidad_id=11 AND estado='VIGENTE'");expect([Number(r.n),String(r.total)]).toEqual([2,'275.00']);
+      await c.beginTransaction();await expect(reversarCxcAbiertoTx(c,1,{...a,entidadId:10},'u91',Number((await rows("SELECT id FROM cxc_abiertos_neutros_lab WHERE entidad_id=11 LIMIT 1"))[0].id),'Reversión sintética')).rejects.toMatchObject({codigo:'NO_ENCONTRADO'});await c.rollback();
+    }finally{c.release();}
+  });
 });
