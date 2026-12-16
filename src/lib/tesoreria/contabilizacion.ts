@@ -64,10 +64,10 @@ export async function reversarHecho(c: PoolConnection, a: AmbitoTes, actor: Acto
 }
 
 /** Evento TES_INGRESO_DEVOLUCION_CXP del ingreso (origen = la devolución de CxP). Idempotente: el motor reconoce el hecho ya contabilizado. */
-export async function contabilizarIngreso(c: PoolConnection, a: AmbitoTes, actor: ActorTes, h: { origenTipo: string; origenId: number; fecha: string; moneda: string; monto: string }): Promise<ResultadoContTes> {
+export async function contabilizarIngreso(c: PoolConnection, a: AmbitoTes, actor: ActorTes, h: { tipoEvento?: string; origenTipo: string; origenId: number; fecha: string; moneda: string; monto: string }): Promise<ResultadoContTes> {
   const politica = await obtenerPoliticaTx(c, a);
   if (!politica.contabilizacion) return null;
   try {
-    return await contabilizarTx(c, a.empresaId, await usuario(c, actor), ambitoC(a, actor), { tipo: TIPO_INGRESO_DEVOLUCION, origen: { tipo: h.origenTipo, id: h.origenId }, fecha: h.fecha, moneda: h.moneda, importes: { MONTO: dosDec(h.monto) } }, { laboratorio: politica.contabilizacion === "LABORATORIO" });
+    return await contabilizarTx(c, a.empresaId, await usuario(c, actor), ambitoC(a, actor), { tipo: h.tipoEvento ?? TIPO_INGRESO_DEVOLUCION, origen: { tipo: h.origenTipo, id: h.origenId }, fecha: h.fecha, moneda: h.moneda, importes: { MONTO: dosDec(h.monto) } }, { laboratorio: politica.contabilizacion === "LABORATORIO" });
   } catch (e) { return traducir(e); }
 }
