@@ -101,7 +101,7 @@ jobs:
           TES_DB_PORT: '3407'
           TES_ARNES_DESTRUCTIVO: 'SI'
           TES_EXIGIR_11_8_9: 'SI'
-        run: npx vitest run src/lib/contabilidad/cxp/estado-cuenta.db.test.ts src/lib/contabilidad/cxp/anticipos-devolucion.db.test.ts src/lib/contabilidad/cxp/devolucion-tesoreria.db.test.ts src/lib/contabilidad/cxp/anticipos-recorrido.db.test.ts src/lib/contabilidad/cxp/programacion-pagos.db.test.ts src/lib/contabilidad/cxp/reportes-cxp.db.test.ts --no-file-parallelism
+        run: npx vitest run src/lib/contabilidad/cxp/estado-cuenta.db.test.ts src/lib/contabilidad/cxp/anticipos-devolucion.db.test.ts src/lib/contabilidad/cxp/devolucion-tesoreria.db.test.ts src/lib/contabilidad/cxp/anticipos-recorrido.db.test.ts src/lib/contabilidad/cxp/programacion-pagos.db.test.ts src/lib/contabilidad/cxp/reportes-cxp.db.test.ts src/lib/contabilidad/cxp/anticipos-alternativas.db.test.ts --no-file-parallelism
 
   facturacion-fiscal-mariadb:
     runs-on: ubuntu-24.04
