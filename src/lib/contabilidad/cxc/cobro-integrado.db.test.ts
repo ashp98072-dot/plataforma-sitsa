@@ -32,7 +32,7 @@ describe.skipIf(!enabled)('cobro integrado con Tesorería en MariaDB real', () =
       CREATE TABLE fact_pagos(id INT PRIMARY KEY,factura_id INT,monto DECIMAL(14,2),empresa_id INT,fecha_pago DATE) ENGINE=InnoDB;
       CREATE TABLE fact_anticipo_aplicacion_lab(id INT PRIMARY KEY,empresa_id INT,entidad_id INT,factura_id INT,monto DECIMAL(14,2),moneda CHAR(3),reversado_en DATETIME) ENGINE=InnoDB;
       CREATE TABLE auditoria(id INT AUTO_INCREMENT PRIMARY KEY,empresa_id INT,usuario VARCHAR(100),accion VARCHAR(100),modulo VARCHAR(100),detalle TEXT,creado_en DATETIME DEFAULT CURRENT_TIMESTAMP) ENGINE=InnoDB;`);
-    for (const t of ['cont_entidades','cont_cuentas','cont_asientos','cont_asiento_detalle','cont_cuentas_rol','cont_eventos']) await admin.query(table(t));
+    for (const t of ['cont_entidades','cont_cuentas','cont_asientos','cont_asiento_detalle','cont_cxc','cont_cxp','cont_cuentas_rol','cont_eventos']) await admin.query(table(t));
     await admin.query(`INSERT INTO cont_entidades(id,empresa_id,codigo,nombre,activa) VALUES(10,1,'A','Entidad sintética',1);
       INSERT INTO cont_cuentas(empresa_id,entidad_id,codigo,nombre,tipo) VALUES(1,10,'1101','Bancos sintético','Activo'),(1,10,'1103','Clientes sintético','Activo');
       CREATE TABLE cont_control_libro(empresa_id INT,entidad_id INT,estado VARCHAR(20) DEFAULT 'NO_ACTIVADO',version INT DEFAULT 0,cambios BIGINT DEFAULT 0,operadores_version INT DEFAULT 0,activado_en DATETIME,PRIMARY KEY(empresa_id,entidad_id)) ENGINE=InnoDB;
