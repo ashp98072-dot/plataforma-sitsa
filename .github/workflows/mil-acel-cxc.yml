@@ -27,6 +27,7 @@ jobs:
           node-version: '22'
           cache: npm
       - run: npm ci --no-audit --no-fund
+      - run: npx vitest run src/lib/contabilidad/reportes/estados-lab.test.ts
       - name: Guarda real de laboratorio en MariaDB
         env:
           MIL06_CI_PRUEBA: si
@@ -36,7 +37,7 @@ jobs:
           DB_NAME: mil06_ci_desechable
           DB_HOST: 127.0.0.1
           DB_PORT: '3407'
-        run: npx vitest run src/lib/contabilidad/reportes/estados-lab-linux.db.test.ts src/lib/contabilidad/reportes/estados-lab.test.ts --no-file-parallelism
+        run: npx vitest run src/lib/contabilidad/reportes/estados-lab-linux.db.test.ts
   ingresos-tesoreria-mariadb:
     runs-on: ubuntu-24.04
     timeout-minutes: 20
