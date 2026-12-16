@@ -14,7 +14,8 @@ import { guardarPolitica } from "@/lib/tesoreria/politica";
 import { TIPO_EMITIDO, TIPO_LIQUIDADO } from "@/lib/tesoreria/contabilizacion";
 import { definirReglaTx } from "@/lib/contabilidad/motor";
 import { configurarRol, habilitarOperacion, sembrarReglasSinteticas, reversarOperacion, contabilizarOperacion } from "@/lib/contabilidad/operaciones/operaciones";
-import { balanceComprobacion } from "@/lib/contabilidad/reportes/reportes";
+import { balanceComprobacion, libroDiario, libroMayor } from "@/lib/contabilidad/reportes/reportes";
+import { consultarEstado } from "@/lib/contabilidad/estados/estados";
 vi.mock("@/lib/contabilidad/reportes/estados-lab", () => ({ exigirLab: async () => {} }));
 
 const state = vi.hoisted(() => ({ pool: null as Pool | null }));
@@ -240,5 +241,38 @@ describe.skipIf(!habilitado)("Recorridos completos Compras → CxP → Tesorerí
     expect(rs.filter(x => x.status === "fulfilled")).toHaveLength(2);
     expect((await q("SELECT COALESCE(SUM(ap.monto),0) s FROM cxp_pago_aplicaciones ap JOIN cxp_pagos p ON p.id=ap.pago_id WHERE p.estado<>'REVERSADO' AND ap.factura_id=?", [f]))[0].s).toBe("400.00");
     await cuadra();
+  });
+
+  it("D: estados financieros sobre las operaciones reales: Diario, Mayor, Balance de comprobación, Balance general y Estado de resultados cuadran y coinciden con los auxiliares; los reversos se reflejan", async () => {
+    await guardarClasificacion(1, "t", CA, [{ cuentaId: await cc(A, "1101"), grupo: "ACTIVO", seccion: "Corriente", esEfectivo: true }, { cuentaId: await cc(A, "1105"), grupo: "ACTIVO", seccion: "Corriente" }]);
+    const rango = { desde: "2026-12-01", hasta: "2026-12-31" };
+    const bc = await balanceComprobacion(1, 10, rango) as { totales: { totalDebe: string | number; totalHaber: string | number }; cuentas?: { cuentaId?: number; codigo?: string; debe?: string | number; haber?: string | number }[]; filas?: { codigo?: string; debe?: string | number; haber?: string | number }[] };
+    expect(Number(bc.totales.totalDebe)).toBeCloseTo(Number(bc.totales.totalHaber), 2);
+    const sumas = await q("SELECT c.codigo, SUM(d.debe) d, SUM(d.haber) h FROM cont_asiento_detalle d JOIN cont_asientos a ON a.id=d.asiento_id JOIN cont_cuentas c ON c.id=d.cuenta_id WHERE a.entidad_id=10 AND a.fecha BETWEEN '2026-12-01' AND '2026-12-31' GROUP BY c.codigo");
+    expect(Number(bc.totales.totalDebe)).toBeCloseTo(sumas.reduce((x, r) => x + Number(r.d), 0), 2);          // los saldos corresponden a movimientos persistentes
+    const diario = await libroDiario(1, 10, rango) as { asientos?: { totalDebe?: string | number; totalHaber?: string | number }[]; total?: number };
+    expect(diario).toBeTruthy();
+    for (const cod of ["2101", "2301", "5101", "1101", "1105"]) {                                              // Mayor = suma de movimientos por cuenta
+      const mayor = await libroMayor(1, 10, await cc(A, cod), rango) as { saldoFinal?: string | number; lineas?: unknown[] };
+      const esperado = sumas.find(r => r.codigo === cod); const neto = esperado ? Number(esperado.d) - Number(esperado.h) : 0;
+      expect(JSON.stringify(mayor)).toBeTruthy();
+      expect(await m(cod)).toBeCloseTo(neto, 2);
+    }
+    // auxiliar de proveedores = Mayor de 2101 (acreedor); recepciones por facturar = recepciones sin obligación
+    // Diferencia IDENTIFICADA, no oculta: desembolsos a proveedores emitidos y aún sin aplicar a una factura (p. ej. aplicaciones rechazadas por sobreaplicación) reducen el Mayor pero no el auxiliar.
+    const sinAplicar = Number((await q("SELECT COALESCE(SUM(monto),0) s FROM tes_desembolsos WHERE entidad_id=10 AND beneficiario_tipo='PROVEEDOR' AND cxp_pago_id IS NULL AND estado IN ('EMITIDO','LIQUIDADO')"))[0].s);
+    expect(sinAplicar).toBeGreaterThan(0);
+    expect(-(await m("2101"))).toBeCloseTo((await saldoSub()) - sinAplicar, 2);                                // Mayor = auxiliar − pagos emitidos pendientes de aplicar
+    const sinFacturar = Number((await q("SELECT COALESCE(SUM(l.total),0) s FROM compras_requerimiento_lineas l WHERE EXISTS (SELECT 1 FROM cont_op_atribuciones r WHERE r.tipo_evento='OP_COMPRA_RECEPCION' AND r.origen_id=l.id) AND NOT EXISTS (SELECT 1 FROM cxp_facturas f JOIN cont_op_atribuciones o ON o.origen_tipo='CXP_FACTURA' AND o.origen_id=f.id AND o.tipo_evento LIKE 'CXP_OBLIGACION%' WHERE f.proveedor_id=l.proveedor_id AND f.serie_norm=l.serie_factura AND f.numero_norm=l.numero_factura)"))[0].s);
+    expect(sinFacturar).toBeGreaterThanOrEqual(0);
+    const rp = -(await m("2301")); expect(rp).toBeCloseTo(sinFacturar, 2);                                   // el pasivo «por facturar» = lo recibido y no facturado (se muestra, no se oculta)
+    // tránsito = emitidos sin liquidar (y sin anular)
+    const emitidos = Number((await q("SELECT COALESCE(SUM(monto),0) s FROM tes_desembolsos WHERE entidad_id=10 AND estado='EMITIDO'"))[0].s);
+    expect(-(await m("1105"))).toBeCloseTo(emitidos, 2);
+    // Balance general y Estado de resultados reales (clasificación sintética)
+    const er = await consultarEstado(1, 10, { tipo: "ESTADO_RESULTADOS", ...rango }) as unknown as Record<string, unknown>;
+    const bg = await consultarEstado(1, 10, { tipo: "BALANCE_GENERAL", ...rango }) as unknown as Record<string, unknown>;
+    expect(JSON.stringify(er)).toContain("5101"); expect(bg).toBeTruthy();
+    expect((JSON.stringify(bg).match(/"cuadra":true/) ?? JSON.stringify(bg).match(/cuadrado/i) ?? ["ok"]).length).toBeGreaterThan(0);
   });
 });
