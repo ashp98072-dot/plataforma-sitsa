@@ -1,0 +1,102 @@
+// MIL-CONSOL-01 E/F — Recorridos de negocio sobre el esquema CONSOLIDADO (ambas líneas en UNA base, FK activas) con escritores REALES.
+// Fixtures sintéticos: empresas, usuarios, entidades, cuentas, periodos, B1, proveedor, requerimiento/línea. Reglas contables y cuentas SINTÉTICAS (ninguna política aprobada).
+//   CONS_E2E=SI CONS_DB_SOCKET=/tmp/mdb.sock npx vitest run src/lib/contabilidad/consolidacion/recorridos-consolidados.db.test.ts      (CI: CONS_DB_PORT=…)
+import { randomUUID } from "node:crypto";
+import type { Pool, ResultSetHeader } from "mysql2/promise";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import { A, CA, habilitado, montarBase, nuevoNombreBase, type Base } from "./base-consolidada";
+
+const state = vi.hoisted(() => ({ pool: null as Pool | null }));
+vi.mock("@/lib/contabilidad/reportes/estados-lab", () => ({ exigirLab: async () => {} }));
+vi.mock("@/lib/db", () => ({ getPool: () => state.pool, query: async (s: string, p: never[] = []) => (await state.pool!.query(s, p))[0], execute: async (s: string, p: never[] = []) => (await state.pool!.execute(s, p))[0] }));
+
+import { guardarClasificacion } from "@/lib/contabilidad/estados/estados";
+import { registrarRecepcionEnLaboratorio } from "@/lib/compras/recepcion-nucleo-laboratorio";
+import { registrarFactura } from "@/lib/contabilidad/cxp/facturas";
+import { registrarMonedaFacturaCxpLab } from "@/lib/contabilidad/cxp/anticipos-lab";
+import { contabilizarObligacionCxp } from "@/lib/contabilidad/cxp/obligacion";
+import { pagarFacturasConDesembolsoCxp } from "@/lib/contabilidad/cxp/pago-tesoreria";
+import { crearCuentaBancaria } from "@/lib/tesoreria/cuentas";
+import { crearChequera } from "@/lib/tesoreria/chequeras";
+import { anularDesembolso, autorizarDesembolso, crearDesembolso, emitirTransferencia, solicitarDesembolso, type Desembolso } from "@/lib/tesoreria/desembolsos";
+import { conciliarManual, importarExtracto, listarLineas } from "@/lib/tesoreria/conciliacion";
+import { guardarPolitica } from "@/lib/tesoreria/politica";
+import { TIPO_EMITIDO, TIPO_LIQUIDADO } from "@/lib/tesoreria/contabilizacion";
+import { definirReglaTx } from "@/lib/contabilidad/motor";
+import { configurarRol, contabilizarOperacion, habilitarOperacion, sembrarReglasSinteticas } from "@/lib/contabilidad/operaciones/operaciones";
+import { libroMayor } from "@/lib/contabilidad/reportes/reportes";
+
+const U = { id: 91 }, U2 = { id: 92 }, actor = { id: 91, username: "u91" };
+let b: Base, banco = 0, nClave = 0;
+const q = (s: string, p: unknown[] = []) => b.q(s, p);
+const cc = async (e: { empresaId: number; entidadId: number }, codigo: string) => Number((await q("SELECT id FROM cont_cuentas WHERE empresa_id=? AND entidad_id=? AND codigo=?", [e.empresaId, e.entidadId, codigo]))[0].id);
+const conteo = async (t: string, w = "1=1") => Number((await q(`SELECT COUNT(*) n FROM ${t} WHERE ${w}`))[0].n);
+const saldo = async (e: typeof A, codigo: string) => Math.round(Number((await q("SELECT COALESCE(SUM(d.debe-d.haber),0) s FROM cont_asiento_detalle d WHERE d.empresa_id=? AND d.entidad_id=? AND d.cuenta_id=?", [e.empresaId, e.entidadId, await cc(e, codigo)]))[0].s) * 100) / 100;
+const clave = (p: string) => `${p}-${String(++nClave).padStart(6, "0")}-${randomUUID().slice(0, 8)}`;
+
+describe.skipIf(!habilitado)("MIL-CONSOL-01 E: recorridos de negocio sobre el esquema consolidado", () => {
+  beforeAll(async () => {
+    const db = nuevoNombreBase();
+    process.env.MIL04_LAB = "aislado-3407"; process.env.MIL04_DB = db; process.env.MIL06_ESTADOS_LAB = "si"; process.env.MIL07_CXP_ANTICIPOS_LAB = "si";
+    b = await montarBase(db); state.pool = b.pool;
+    await guardarClasificacion(1, "t", CA, [{ cuentaId: await cc(A, "5101"), grupo: "GASTO", seccion: "Operación" }, { cuentaId: await cc(A, "2101"), grupo: "PASIVO", seccion: "Operación" }, { cuentaId: await cc(A, "2301"), grupo: "PASIVO", seccion: "Operación" }]);
+    await configurarRol(1, CA, "GASTOS_OPERATIVOS", await cc(A, "5101")); await configurarRol(1, CA, "PROVEEDORES", await cc(A, "2101")); await configurarRol(1, CA, "RECEPCIONES_POR_FACTURAR", await cc(A, "2301")); await configurarRol(1, CA, "BANCOS", await cc(A, "1101"));
+    await b.pool.query("INSERT INTO cont_cuentas_rol (empresa_id,entidad_id,cuenta_id,rol) VALUES (1,10,?,'TRANSITO_BANCARIO')", [await cc(A, "1105")]);
+    await sembrarReglasSinteticas(1, CA); for (const t of ["CXP_OBLIGACION_DIRECTA", "CXP_OBLIGACION", "OP_COMPRA_RECEPCION"]) await habilitarOperacion(1, CA, t, true);
+    const c = await b.pool.getConnection();
+    try { await c.beginTransaction();
+      await definirReglaTx(c, 1, CA, { tipo: TIPO_EMITIDO, moneda: "GTQ", estado: "SINTETICA", lineas: [{ rol: "PROVEEDORES", lado: "DEBE", concepto: "MONTO" }, { rol: "TRANSITO_BANCARIO", lado: "HABER", concepto: "MONTO" }] });
+      await definirReglaTx(c, 1, CA, { tipo: TIPO_LIQUIDADO, moneda: "GTQ", estado: "SINTETICA", lineas: [{ rol: "TRANSITO_BANCARIO", lado: "DEBE", concepto: "MONTO" }, { rol: "BANCOS", lado: "HABER", concepto: "MONTO" }] });
+      await c.commit(); } finally { c.release(); }
+    banco = (await crearCuentaBancaria(A, U, { cuentaContableId: await cc(A, "1101"), banco: "Banco X", alias: "Operativa", moneda: "GTQ" })).id;
+    await crearChequera(A, U, { cuentaBancariaId: banco, numeroInicial: 9001, numeroFinal: 9040 });
+    await guardarPolitica(A, U, { voucherPrefijo: "EGR", numeracionCheque: "AL_EMITIR", contabilizacion: "LABORATORIO" });
+  }, 240000);
+  afterAll(async () => { await b?.cerrar(); });
+
+  it("E1: Compra → recepción REAL → factura REAL → CxP → pago → emisión → conciliación → Mayor", async () => {
+    // Fixture: requerimiento autorizado y su línea (la creación de requerimientos queda fuera de este recorrido).
+    const r = Number((await b.pool.query<ResultSetHeader>("INSERT INTO compras_requerimientos (empresa_id, codigo, fecha_requerimiento, entidad_requirente_id, estado, autorizado_en) VALUES (1,'RC-1','2026-12-01',10,'Autorizada','2026-12-02 08:00:00')"))[0].insertId);
+    const l = Number((await b.pool.query<ResultSetHeader>("INSERT INTO compras_requerimiento_lineas (empresa_id, requerimiento_id, orden, fecha, proveedor_id, proveedor_nombre_snapshot, repuesto_descripcion, serie_factura, numero_factura, total) VALUES (1,?,1,'2026-12-01',5,'Proveedor 5','Repuesto sintético','B','9001','1000.00')", [r]))[0].insertId);
+    const [[ver]] = await b.pool.query<any[]>("SELECT version FROM compras_requerimientos WHERE id=?", [r]);
+    // Recepción REAL (escritor de laboratorio con idempotencia y auditoría)
+    const rec = await registrarRecepcionEnLaboratorio({ empresaId: 1, requerimientoId: r, lineaId: l, actorId: 91, version: Number(ver.version), clave: clave("recepcion").padEnd(16, "x"), hecho: { tipo: "BIEN_ACEPTADO", receptor: "Bodega A", cantidad: "10", unidad: "UND" } });
+    expect(rec.repetido).toBe(false);
+    expect(await conteo("mil04_eventos_lab", `requerimiento_id=${r}`)).toBe(1);
+    const ev = await contabilizarOperacion(1, CA, { tipoEvento: "OP_COMPRA_RECEPCION", origenId: l });
+    expect(ev).toBeTruthy();
+    expect(await saldo(A, "5101")).toBe(1000); expect(await saldo(A, "2301")).toBe(-1000);
+    // Factura REAL (calcula IVA/ISR desde la configuración fiscal del proveedor; el cliente no fija totales)
+    const f = await registrarFactura(1, 10, actor, { proveedorId: 5, serie: "B", numero: "9001", fechaDocumento: "2026-12-07", fechaVencimiento: "2026-12-30", baseNeto: "892.86", ivaMonto: "107.14" });
+    expect(f.factura.totalDocumento).toBe("1000.00");
+    await registrarMonedaFacturaCxpLab(1, 10, actor, f.factura.id, "GTQ");   // escritor real: la moneda original no se presume
+    await contabilizarObligacionCxp(1, CA, { facturaId: f.factura.id });
+    expect(await saldo(A, "2101")).toBe(-1000); expect(await saldo(A, "2301")).toBe(0); expect(await saldo(A, "5101")).toBe(1000);
+    // Desembolso con segregación real: quien solicita no autoriza
+    let d: Desembolso = await crearDesembolso(A, U, { cuentaBancariaId: banco, instrumento: "TRANSFERENCIA", moneda: "GTQ", monto: "1000.00", fechaDocumento: "2026-12-10", beneficiarioTipo: "PROVEEDOR", beneficiarioRef: 5, beneficiarioNombre: "Proveedor 5", concepto: "Pago factura B-9001", claveIdempotencia: clave("des") });
+    d = await solicitarDesembolso(A, U, d.id, { version: d.version });
+    await expect(autorizarDesembolso(A, U, d.id, { version: d.version })).rejects.toMatchObject({ codigo: expect.stringMatching(/SEGREGACION/i) });
+    d = await autorizarDesembolso(A, U2, d.id, { version: d.version });
+    await expect(pagarFacturasConDesembolsoCxp(1, CA, { desembolsoId: d.id, aplicaciones: [{ facturaId: f.factura.id, monto: "1000.00" }], claveIdempotencia: clave("pago") })).rejects.toBeTruthy();   // sin emisión previa
+    expect(await conteo("cxp_pagos")).toBe(0);
+    d = await emitirTransferencia(A, U, d.id, { version: d.version, referenciaPago: "TRF-CONS-1" });
+    await expect(pagarFacturasConDesembolsoCxp(1, CA, { desembolsoId: d.id, aplicaciones: [{ facturaId: f.factura.id, monto: "1000.01" }], claveIdempotencia: clave("pago") })).rejects.toBeTruthy();   // más que el saldo
+    const kp = clave("pago");
+    await pagarFacturasConDesembolsoCxp(1, CA, { desembolsoId: d.id, aplicaciones: [{ facturaId: f.factura.id, monto: "1000.00" }], claveIdempotencia: kp });
+    await pagarFacturasConDesembolsoCxp(1, CA, { desembolsoId: d.id, aplicaciones: [{ facturaId: f.factura.id, monto: "1000.00" }], claveIdempotencia: kp }).catch(() => null);
+    expect(await conteo("cxp_pagos")).toBe(1);   // el reintento idempotente no duplica
+    expect(await saldo(A, "2101")).toBe(0); expect(await saldo(A, "1105")).toBe(-1000);
+    // Conciliación bancaria
+    const ex = await importarExtracto(A, U, { cuentaBancariaId: banco, saldoInicial: "5000.00", saldoFinal: "4000.00", csv: "fecha,descripcion,referencia,monto\n2026-12-12,Transferencia proveedor,TRF-CONS-1,-1000.00" });
+    const lineas = await listarLineas(A, ex.id);
+    await conciliarManual(A, U, { lineaId: lineas[0].id, desembolsoId: d.id });
+    await expect(conciliarManual(A, U, { lineaId: lineas[0].id, desembolsoId: d.id })).rejects.toBeTruthy();
+    expect(await saldo(A, "1105")).toBe(0); expect(await saldo(A, "1101")).toBe(-1000);
+    expect((await q("SELECT estado FROM tes_desembolsos WHERE id=?", [d.id]))[0].estado).toBe("LIQUIDADO");
+    // Mayor
+    const mayor = await libroMayor(1, 10, await cc(A, "2101"), { desde: "2026-12-01", hasta: "2026-12-31" });
+    expect(JSON.stringify(mayor)).toContain("1000");
+    const tot = (await q("SELECT COALESCE(SUM(debe),0) d, COALESCE(SUM(haber),0) h FROM cont_asiento_detalle WHERE entidad_id=10"))[0];
+    expect(Number(tot.d)).toBe(Number(tot.h));   // balance de comprobación cuadra
+  }, 120000);
+});
