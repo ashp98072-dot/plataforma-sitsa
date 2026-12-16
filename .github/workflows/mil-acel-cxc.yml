@@ -81,3 +81,38 @@ jobs:
           name: mil-acel-cxc-navegador
           path: artifacts/mil-cont05d-navegador/
           if-no-files-found: warn
+  navegador-regresion-cxc:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    services:
+      mariadb:
+        image: mariadb:11.8.9
+        env:
+          MARIADB_ALLOW_EMPTY_ROOT_PASSWORD: '1'
+          MARIADB_ROOT_HOST: '%'
+        ports: ['3407:3306']
+        options: >-
+          --health-cmd="healthcheck.sh --connect --innodb_initialized"
+          --health-interval=5s --health-timeout=5s --health-retries=20
+    steps:
+      - uses: actions/checkout@v4.2.2
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4.4.0
+        with:
+          node-version: '22'
+          cache: npm
+      - run: npm ci --no-audit --no-fund
+      - run: npm install --no-save --ignore-scripts playwright
+      - name: Cobros, permisos, diario, balance y mayor bancario
+        env:
+          MIL05D_E2E: aislado-3407
+          PLAYWRIGHT_MODULE: ${{ github.workspace }}/node_modules/playwright/index.mjs
+        run: node scripts/ci/mil-cont05d/navegador.mjs
+      - run: node scripts/ci/mil-cont05d/validar-navegador.mjs
+      - uses: actions/upload-artifact@v4.6.2
+        if: always()
+        with:
+          name: mil-acel-cxc-regresion
+          path: artifacts/mil-cont05d-navegador/
+          if-no-files-found: warn
