@@ -812,6 +812,33 @@ CAMBIOS += [
 ]
 
 
+_A19 = {
+ "A08": (3, "Numeraciones configurables en LABORATORIO por empresa+entidad: serie con prefijo, relleno y siguiente número; reserva transaccional e idempotente por referencia (puerto reservarNumeroTx), sin reutilizar números, usos inmutables, 4 pruebas MariaDB con 20 reservas concurrentes y aislamiento por entidad/empresa/B1. NO sustituye aún la numeración de los escritores existentes; huecos, reinicio por ejercicio y formato legal son decisión pendiente de Contabilidad", None,
+        dict(arch="sql/lab-2026-12-numeraciones-migrate.sql;src/lib/contabilidad/numeraciones/numeraciones.ts;src/lib/contabilidad/numeraciones/http.ts", pruebas="numeraciones.db.test.ts")),
+ "D08": (3, "Notas NC/ND neutrales de Facturación completas en laboratorio: API (12 rutas), pantalla (notas, nueva nota, efectos para cartera), certificador SIMULADO solo en laboratorio, respuesta perdida (consulta antes de reenviar) también en la anulación, XML/PDF sintéticos, puerto transaccional para Codex (leer/confirmar con la conexión de su escritor) y carreras anulación/aplicación probadas; recorrido de navegador en CI. NO hay adaptador INFILE ni política fiscal adoptada", None,
+        dict(arch="src/lib/facturacion/notas-fiscales-lab.ts;src/lib/facturacion/http-notas.ts;src/components/contabilidad/notas-fiscales-pantalla.tsx;docs/MIL-ACEL/MIL-ACEL-18-01-CONTRATO-NOTAS-CREDITO-DEBITO.md", pruebas="notas-fiscales-lab.db.test.ts;http-notas.test.ts;scripts/ci/integracion/migracion-notas-navegador.mjs")),
+ "N04": (3, "Comparativo de períodos ACREDITADOS con API, exportación CSV y pestaña propia: solo períodos con estado guardado y vigente muestran cifras; los demás aparecen sin cifras y con su motivo, con estado y huella citados como trazabilidad. No se infieren saldos ni se mezclan cálculos en vivo. Falta comparativo por moneda y política de qué períodos deben acreditarse", None,
+        dict(arch="src/lib/contabilidad/estados/comparativo.ts;src/lib/contabilidad/estados/http.ts;src/components/contabilidad/estados-client.tsx", pruebas="recorrido-compras-tesoreria.db.test.ts")),
+ "N06": (3, "Estado de resultados por centro de costo desde la pantalla con filtros de rango, exportación CSV y Excel, acumulado jerárquico, fila «sin asignar» visible y separada, y concordancia exacta con el ER general (incluida la diferencia sin asignar), probada con MariaDB. Distribución y criterios siguen siendo de laboratorio hasta que Contabilidad y Gerencia decidan la política", None,
+        dict(arch="src/lib/contabilidad/centros-costo/centros.ts;src/lib/contabilidad/centros-costo/http.ts;src/components/contabilidad/centros-costo-pantalla.tsx", pruebas="centros.db.test.ts")),
+ "B21": (2, "Migración neutral con recorrido de navegador en CI (Playwright, MariaDB 11.8.9): plantilla, carga con filas inválidas y repetidas, vista previa sin escritura, informe de errores, importación autorizada con jerarquía, conciliación, reversión con trazabilidad, aislamiento por entidad/empresa/B1 e inyección de empresa en el cuerpo ignorada. Proveedores, cheques pendientes y CxP abiertos siguen bloqueados por decisión contable", None,
+        dict(pruebas="http-neutro.test.ts;promocion.db.test.ts;scripts/ci/integracion/migracion-notas-navegador.mjs")),
+}
+for _f in FILAS:
+    if _f["id"] in _A19:
+        c, pend, esf, extra = _A19[_f["id"]]
+        if c is not None: _f["clase"] = c
+        _f["pend"] = pend
+        if esf is not None: _f["esf"] = esf
+        _f.update(extra)
+CAMBIOS += [
+  ("2026-12-16", "D08", "MIL-ACEL-19 B/P4: puerto transaccional de notas para Codex, API completa, pantalla y certificador simulado de laboratorio"),
+  ("2026-12-16", "N04,N06", "MIL-ACEL-19 P2: comparativo de períodos acreditados (API/CSV/pestaña) y ER por centro con Excel y concordancia probada"),
+  ("2026-12-16", "A08", "MIL-ACEL-19 P3: numeraciones configurables transaccionales (laboratorio)"),
+  ("2026-12-16", "B21", "MIL-ACEL-19 P5: recorrido de navegador de la migración neutral en CI"),
+]
+
+
 def _verificar_rutas():
     faltan = []
     for f in FILAS:

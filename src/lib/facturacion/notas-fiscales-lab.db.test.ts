@@ -308,8 +308,8 @@ describe.skipIf(!habilitado)("Notas de crédito y débito neutrales (MIL-ACEL-18
       if (a.status === "rejected") throw new Error("anulación: " + String((a.reason as Error).message) + " / " + String((a as PromiseRejectedResult).reason?.code ?? ""));
       expect(nota).toBe("ANULADA");
       let b2 = b;
-      // Un interbloqueo del motor (ER_LOCK_DEADLOCK 1213) deja a la transacción víctima deshecha por completo: el contrato obliga al llamador a reintentar. Se reintenta y se valida el mismo invariante.
-      if (b2.status === "rejected" && /Deadlock|1213|lock wait/i.test(String((b2.reason as Error).message) + String((b2.reason as { code?: string }).code ?? ""))) {
+      // Un interbloqueo del motor (ER_LOCK_DEADLOCK 1213) o de «Record has changed since last read» (1020, aislamiento por instantánea de MariaDB 11.6+) deja a la transacción víctima deshecha por completo: el contrato obliga al llamador a reintentar. Se reintenta y se valida el mismo invariante.
+      if (b2.status === "rejected" && /Deadlock|1213|lock wait|1020|Record has changed/i.test(String((b2.reason as Error).message) + String((b2.reason as { code?: string }).code ?? ""))) {
         b2 = (await Promise.allSettled([tx(c => N.confirmarEfectoCxcTx(c, empresa, ab(), ef.id, `CXC-RACE-${n.id}`))]))[0];
       }
       const efs2 = (await q("SELECT efecto, estado FROM fact_notas_efectos_lab WHERE nota_id=? ORDER BY id", [n.id])).map(r => `${r.efecto}:${r.estado}`);

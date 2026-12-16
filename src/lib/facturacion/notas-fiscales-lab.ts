@@ -25,6 +25,22 @@ export type TipoNota = (typeof TIPOS_NOTA)[number];
 export const ESTADOS_NOTA = ["BORRADOR", "SOLICITADA", "CERTIFICADA", "RECHAZADA", "INCIERTA", "ANULADA"] as const;
 export type EstadoNota = (typeof ESTADOS_NOTA)[number];
 
+/**
+ * Errores del motor que dejan la transacción deshecha por completo y que se resuelven REINTENTANDO la transacción entera: interbloqueo (1213) y, con `innodb_snapshot_isolation=ON`
+ * (valor por defecto desde MariaDB 11.6), «Record has changed since last read» (1020) cuando otra transacción confirmó un cambio en una fila bloqueada después de la lectura inicial.
+ * Las transacciones propias de este módulo se reintentan solas; el escritor de cartera (Codex) debe reintentar la suya completa ante esta misma condición (ver contrato §2b).
+ */
+export function esErrorReintentable(e: unknown): boolean {
+  const x = e as { code?: string; errno?: number } | null;
+  return !!x && (x.code === "ER_LOCK_DEADLOCK" || x.code === "ER_CHECKREAD" || x.errno === 1213 || x.errno === 1020);
+}
+async function conTxR<T>(fn: Parameters<typeof conTx<T>>[0]): Promise<T> {
+  for (let i = 0; ; i++) {
+    try { return await conTx(fn); }
+    catch (e) { if (i >= 4 || !esErrorReintentable(e)) throw e; await new Promise(r => setTimeout(r, 15 * (i + 1))); }
+  }
+}
+
 export class ErrorNota extends AccesoContable {
   constructor(message: string, readonly codigo: string, status = 409) { super(message, status); this.name = "ErrorNota"; }
 }
@@ -96,7 +112,7 @@ export async function crearNota(empresaId: number, ambito: AmbitoContable, d: { 
   const tipo = (TIPOS_NOTA as readonly string[]).includes(String(d.tipo)) ? (d.tipo as TipoNota) : (() => { throw new ErrorNota("Tipo de nota inválido.", "CAMPO_INVALIDO", 400); })();
   const monto = monto2(d.monto), motivo = texto(d.motivo, "Motivo", 5, 300), clave = clave64(d.claveIdempotencia);
   const huella = sha(JSON.stringify([facturaId, tipo, monto, motivo]));
-  return conTx(async c => {
+  return conTxR(async c => {
     const f = await origenCertificado(c, empresaId, ambito, facturaId);
     await exigirGestionTx(c, empresaId, ambito, "gestion");   // sin autorización no se revela el estado de la factura
     await laboratorioTx(c);
@@ -170,7 +186,7 @@ async function aplicarResultado(c: PoolConnection, empresaId: number, ambito: Am
 /** Solicita la certificación. La referencia del emisor se persiste ANTES de llamar al certificador; si el puerto lanza o no responde, la nota queda INCIERTA y solo se resuelve consultando. */
 export async function solicitarCertificacion(empresaId: number, ambito: AmbitoContable, notaId: unknown, puerto: PuertoCertificadorNota): Promise<NotaFila> {
   const id = idv(notaId, "Nota");
-  const previo = await conTx(async c => {
+  const previo = await conTxR(async c => {
     await exigirGestionTx(c, empresaId, ambito, "aprobacion");   // orden único: empresa → entidad → B1 → nota → efecto (igual que el puerto de cartera)
     await laboratorioTx(c);
     const n0 = await cargarNotaBloqueada(c, empresaId, ambito, id);
@@ -188,7 +204,7 @@ export async function solicitarCertificacion(empresaId: number, ambito: AmbitoCo
   try {
     r = await puerto.certificar({ referenciaEmisor: previo.n.referenciaEmisor!, tipo: previo.n.tipo, monto: previo.n.monto, moneda: "GTQ", motivo: previo.n.motivo, origen: previo.origen });
   } catch { r = { tipo: "INCIERTO", mensaje: "El certificador no respondió; consulte el estado antes de reenviar." }; }
-  return conTx(async c => {
+  return conTxR(async c => {
     const n = await cargarNotaBloqueada(c, empresaId, ambito, id);
     if (n.estado !== "SOLICITADA") return n;   // otra sesión ya resolvió
     await aplicarResultado(c, empresaId, ambito, n, r, "CERTIFICAR");
@@ -199,7 +215,7 @@ export async function solicitarCertificacion(empresaId: number, ambito: AmbitoCo
 /** Recuperación ante respuesta perdida: CONSULTA por la referencia del emisor (jamás reenvía). */
 export async function reconciliarNota(empresaId: number, ambito: AmbitoContable, notaId: unknown, puerto: PuertoCertificadorNota): Promise<NotaFila> {
   const id = idv(notaId, "Nota");
-  const n0 = await conTx(async c => {
+  const n0 = await conTxR(async c => {
     await exigirGestionTx(c, empresaId, ambito, "aprobacion");
     await laboratorioTx(c);
     return cargarNotaBloqueada(c, empresaId, ambito, id);
@@ -209,7 +225,7 @@ export async function reconciliarNota(empresaId: number, ambito: AmbitoContable,
   if (!consultaEmision && !consultaAnulacion) throw new ErrorNota("La nota no tiene nada pendiente de reconciliar.", "ESTADO_NO_PERMITE");
   let r: ResultadoConsultaNota;
   try { r = await puerto.consultar(n0.referenciaEmisor!); } catch { r = { tipo: "INCIERTO", mensaje: "La consulta no obtuvo respuesta." }; }
-  return conTx(async c => {
+  return conTxR(async c => {
     const n = await cargarNotaBloqueada(c, empresaId, ambito, id);
     if (n.estado !== n0.estado || n.anulacionIncierta !== n0.anulacionIncierta) return n;
     if (consultaAnulacion) {
@@ -236,7 +252,7 @@ async function cerrarAnulacion(c: PoolConnection, empresaId: number, ambito: Amb
 /** Anula una nota CERTIFICADA. Respuesta incierta → la nota sigue CERTIFICADA con `anulacionIncierta` hasta consultar; no se reintenta a ciegas. */
 export async function anularNota(empresaId: number, ambito: AmbitoContable, notaId: unknown, motivoEntrada: unknown, puerto: PuertoCertificadorNota): Promise<NotaFila> {
   const id = idv(notaId, "Nota"), motivo = texto(motivoEntrada, "Motivo de anulación", 5, 300);
-  const n0 = await conTx(async c => {
+  const n0 = await conTxR(async c => {
     await exigirGestionTx(c, empresaId, ambito, "aprobacion");
     await laboratorioTx(c);
     const n = await cargarNotaBloqueada(c, empresaId, ambito, id);
@@ -249,7 +265,7 @@ export async function anularNota(empresaId: number, ambito: AmbitoContable, nota
   if (n0.estado === "ANULADA") return n0;
   let r: ResultadoAnularNota;
   try { r = await puerto.anular({ referenciaEmisor: n0.referenciaEmisor!, autorizacion: n0.autorizacion!, motivo }); } catch { r = { tipo: "INCIERTO", mensaje: "El certificador no respondió a la anulación." }; }
-  return conTx(async c => {
+  return conTxR(async c => {
     const n = await cargarNotaBloqueada(c, empresaId, ambito, id);
     if (n.estado !== "CERTIFICADA") return n;
     if (r.tipo === "ANULADO") await cerrarAnulacion(c, empresaId, ambito, n, motivo, "ANULAR");
@@ -308,7 +324,7 @@ export async function consultarEfectoDeNotaTx(c: PoolConnection, empresaId: numb
 
 /** Variante con transacción propia (laboratorio y pruebas). El escritor de cartera debe usar `confirmarEfectoCxcTx` en su propia conexión. */
 export async function confirmarEfectoCxc(empresaId: number, ambito: AmbitoContable, efectoId: unknown, referenciaCxc: unknown): Promise<{ id: number; estado: string; repetido: boolean }> {
-  return conTx(c => confirmarEfectoCxcTx(c, empresaId, ambito, efectoId, referenciaCxc));
+  return conTxR(c => confirmarEfectoCxcTx(c, empresaId, ambito, efectoId, referenciaCxc));
 }
 
 async function leer<T>(fn: (c: PoolConnection) => Promise<T>): Promise<T> {

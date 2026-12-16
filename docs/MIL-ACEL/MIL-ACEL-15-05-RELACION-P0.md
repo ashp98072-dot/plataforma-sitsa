@@ -39,7 +39,7 @@ Generada con `herramientas/relacion_p0.py` desde la matriz vigente, sin cambiar 
 
 | ID | Funcionalidad | Clase | Resp. | Pendiente |
 |---|---|---|---|---|
-| A08 | Numeraciones y correlativos contables (pólizas, vouchers, documentos) | 2 | Contabilidad | El número de asiento es texto libre; falta política por entidad, tipo y ejercicio, y la numeración de vouchers/cheques |
+| A08 | Numeraciones y correlativos contables (pólizas, vouchers, documentos) | 3 | Contabilidad | Numeraciones configurables en LABORATORIO por empresa+entidad: serie con prefijo, relleno y siguiente número; reserva transaccional e idempotente por referencia |
 | A09 | Configuración contable: cuentas por rol | 2 | Contabilidad | Roles hoy: 7 de ventas/anticipos/tránsito; falta VENTAS_BIENES y los roles de compras, pagos, bancos, planilla |
 | A10 | Configuración fiscal por entidad (IVA, retenciones, ISR proveedor) | 2 | Contabilidad | ISR proveedor M3B1_V1 confirmado; falta IVA/redondeo de ventas y retención de IVA como configuración explícita |
 | A12 | Catálogo maestro de clientes | 2 | Codex | Homologar clientes de Milenium; Codex aún debe decidir si clientes/empresa requieren autorización fiscal por entidad |
@@ -54,14 +54,14 @@ Generada con `herramientas/relacion_p0.py` desde la matriz vigente, sin cambiar 
 | B16 | Saldos iniciales | 3 | Claude | Saldos contables iniciales como partida en BORRADOR (MIG-SI-<fecha>) con cuadre verificado, rechazo de cuentas no imputables y períodos cerrados, reversión mien |
 | B17 | Traslado de saldos entre ejercicios | 3 | Claude | Apertura del ejercicio como saldos derivados verificables (el libro es acumulativo); decisión pendiente de Contabilidad |
 | B20 | Trazabilidad de documento de origen | 3 | Codex | Cada evento guarda origen tipado (tipo+id), regla/versión y snapshot con huella; la revisión de origen de asientos existente se mantiene. Falta enlazar los escr |
-| B21 | Importación masiva de partidas y cuentas desde Excel | 2 | Claude | Migración neutral con API (13 rutas), pantalla de 4 pestañas (cargar/validar, historial, preparados y promoción, conciliación con la apertura), plantillas, CSV  |
+| B21 | Importación masiva de partidas y cuentas desde Excel | 2 | Claude | Migración neutral con recorrido de navegador en CI (Playwright, MariaDB 11.8.9): plantilla, carga con filas inválidas y repetidas, vista previa sin escritura, i |
 | C12 | Integración contable de compras | 3 | Codex | Escritor real CXP_OBLIGACION (directa o por recepción, con variante de retención SINTÉTICA) más pago por desembolso de Tesorería sin duplicar asientos; diferenc |
 | D01 | Facturación manual con líneas (borrador) | 2 | Claude | MIL-ACEL-06: asumida por Claude; las 70 pruebas históricas se separaron en migración (16) y comportamiento vigente (83, MariaDB real); MIL-ACEL-07: la emisión r |
 | D02 | Facturación de viajes (viaje cerrado → factura) | 4 | Claude | MIL-ACEL-06: protocolo fiscal transaccional de Codex adoptado y probado (fiscal-cierre 7, vigente 83); falta recorrido de navegador y regla de anulación de fact |
 | D03 | Facturación consolidada (varios viajes por factura) | 2 | Claude | Cubierta por integracion-vigente.db.test.ts (varios viajes por factura); pendiente de aprobación de negocio |
 | D05 | Facturas al contado y crédito | 2 | Codex | Contado exige confirmación bancaria; falta recorrido con póliza |
 | D06 | Dominio FEL (estados, intentos, huella, redacción de secretos, credenciales cifradas) | 2 | Claude | Modelo y máquina de estados sin red; falta proveedor real |
-| D08 | Notas de crédito, abono y débito electrónicas (NCRE, NABN) | 3 | Claude | Notas de crédito y débito NEUTRALES de Facturación: vínculo con la factura certificada, validación de montos, máquina de estados, idempotencia, anulación, recup |
+| D08 | Notas de crédito, abono y débito electrónicas (NCRE, NABN) | 3 | Claude | Notas NC/ND neutrales de Facturación completas en laboratorio: API (12 rutas), pantalla (notas, nueva nota, efectos para cartera), certificador SIMULADO solo en |
 | D10 | Anulación de factura | 2 | Claude | Anula en base interna; sin anulación fiscal FEL |
 | D13 | IVA y tratamiento de impuestos en facturas | 2 | Contabilidad | Falta configuración explícita ratificada (IVA y redondeo) |
 | D16 | Integración factura ↔ CxC | 2 | Codex | Cartera deriva de facturas; verificar rutas indirectas B1 |
