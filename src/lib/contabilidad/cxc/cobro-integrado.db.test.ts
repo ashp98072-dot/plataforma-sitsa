@@ -8,7 +8,8 @@ import { conciliarIngresosAutomatico, deshacerConciliacionIngreso, historialConc
 import { definirReglaTx } from '@/lib/contabilidad/motor';
 import { ORIGENES_INGRESO } from '@/lib/tesoreria/ingresos-origenes';
 import { registrarAnticipoLab } from '@/lib/facturacion/anticipos-lab';
-import { aplicarAnticipoLab } from '@/lib/facturacion/aplicaciones-anticipo-lab';
+import { aplicarAnticipoLab, reversarAplicacionAnticipoLab } from '@/lib/facturacion/aplicaciones-anticipo-lab';
+import { reservarDevolucionLab } from '@/lib/contabilidad/cxc/devolucion-reserva-lab';
 
 const enabled = process.env.CXC_FINANCIERO_CI === 'si';
 const db = 'mil06_ci_desechable';
@@ -70,7 +71,7 @@ describe.skipIf(!enabled)('cobro integrado con Tesorería en MariaDB real', () =
     await admin.commit();
     await admin.query("CREATE USER 'mil06_ci'@'%' IDENTIFIED BY 'ci-local-desechable'");
     await admin.query(`GRANT SELECT ON ${db}.* TO 'mil06_ci'@'%'`);
-    for (const t of ['fact_cobros','fact_cobro_aplicaciones','fact_anticipo_lab','fact_anticipo_aplicacion_lab','auditoria','tes_ingresos_lab','tes_eventos','cont_asientos','cont_asiento_detalle','cont_eventos','cont_control_libro','tes_extractos','tes_extracto_lineas','tes_conciliaciones_ingreso_lab']) await admin.query(`GRANT INSERT,UPDATE ON ${db}.${t} TO 'mil06_ci'@'%'`);
+    for (const t of ['fact_cobros','fact_cobro_aplicaciones','fact_anticipo_lab','fact_anticipo_aplicacion_lab','fact_anticipo_devolucion_lab','fact_anticipo_devolucion_historial_lab','auditoria','tes_ingresos_lab','tes_eventos','cont_asientos','cont_asiento_detalle','cont_eventos','cont_control_libro','tes_extractos','tes_extracto_lineas','tes_conciliaciones_ingreso_lab']) await admin.query(`GRANT INSERT,UPDATE ON ${db}.${t} TO 'mil06_ci'@'%'`);
   }, 120000);
   afterAll(async () => { await getPool().end(); await admin?.end(); });
   it('Q250 deja saldo Q750 y un ingreso con un asiento Bancos/Clientes', async () => {
@@ -140,11 +141,19 @@ describe.skipIf(!enabled)('cobro integrado con Tesorería en MariaDB real', () =
   });
   it('anticipo Q1000 aplicado Q400 conserva Q600 y reduce la factura a Q200',async()=>{
     await admin.query("INSERT INTO fact_facturas(id,empresa_id,entidad_id,cliente_id,estado_admin,monto_total,moneda,numero_factura) VALUES(105,1,10,20,'Emitida',600.00,'GTQ','F-105')");
-    const ant=await registrarAnticipoLab(actor,10,{clienteId:20,fecha:'2026-12-10',monto:'1000.00',referencia:'ANT-105',clave:'anticipo-integrado-105',moneda:'GTQ',cuentaBancariaId:1});
-    await aplicarAnticipoLab(actor,10,{anticipoId:ant.id,facturaId:105,fecha:'2026-12-10',monto:'400.00',clave:'aplicacion-integrada-105'});
+    const entrada={clienteId:20,fecha:'2026-12-10',monto:'1000.00',referencia:'ANT-105',clave:'anticipo-integrado-105',moneda:'GTQ',cuentaBancariaId:1};
+    const ant=await registrarAnticipoLab(actor,10,entrada);
+    expect((await registrarAnticipoLab(actor,10,entrada)).repetido).toBe(true);
+    const aplicacion=await aplicarAnticipoLab(actor,10,{anticipoId:ant.id,facturaId:105,fecha:'2026-12-10',monto:'400.00',clave:'aplicacion-integrada-105'});
     const [r]=await rows('SELECT a.monto-SUM(x.monto) disponible,f.monto_total-SUM(x.monto) saldo FROM fact_anticipo_lab a JOIN fact_anticipo_aplicacion_lab x ON x.anticipo_id=a.id JOIN fact_facturas f ON f.id=x.factura_id WHERE a.id=? GROUP BY a.id,f.id',[ant.id]);
     expect([String(r.disponible),String(r.saldo)]).toEqual(['600.00','200.00']);
     const mayor=await rows("SELECT c.codigo,SUM(d.debe-d.haber) saldo FROM cont_asiento_detalle d JOIN cont_cuentas c ON c.id=d.cuenta_id JOIN cont_eventos e ON e.asiento_id=d.asiento_id WHERE (e.origen_tipo='CXC_ANTICIPO_CLIENTE' AND e.origen_id=?) OR (e.origen_tipo='CXC_ANTICIPO_APLICACION' AND e.origen_id=(SELECT id FROM fact_anticipo_aplicacion_lab WHERE anticipo_id=?)) GROUP BY c.codigo ORDER BY c.codigo",[ant.id,ant.id]);
     expect(mayor.map(x=>[x.codigo,String(x.saldo)])).toEqual([['1101','1000.00'],['1103','-400.00'],['2201','-600.00']]);
+    await reservarDevolucionLab(actor,10,{anticipoId:ant.id,fecha:'2026-12-10',monto:'200.00',referencia:'DEV-105',cuentaBancariaId:1,clave:'reserva-integrada-105'});
+    const [disponible]=await rows("SELECT a.monto-(SELECT COALESCE(SUM(monto),0) FROM fact_anticipo_aplicacion_lab WHERE anticipo_id=a.id AND reversado_en IS NULL)-(SELECT COALESCE(SUM(monto),0) FROM fact_anticipo_devolucion_lab WHERE anticipo_id=a.id AND estado IN ('RESERVADA','EMITIDA','LIQUIDADA')) disponible FROM fact_anticipo_lab a WHERE a.id=?",[ant.id]);
+    expect(String(disponible.disponible)).toBe('400.00');
+    await reversarAplicacionAnticipoLab(actor,10,aplicacion.id,'Reversión sintética');
+    const [ingreso]=await rows("SELECT estado FROM tes_ingresos_lab WHERE origen_tipo='CXC_ANTICIPO_CLIENTE' AND origen_id=?",[ant.id]);
+    expect(ingreso.estado).toBe('REGISTRADO');
   });
 });
