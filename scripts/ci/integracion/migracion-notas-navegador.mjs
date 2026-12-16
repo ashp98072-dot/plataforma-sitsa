@@ -144,6 +144,44 @@ try {
   check('migración: reversión elimina lo importado y deja trazabilidad', (await c.query("SELECT COUNT(*) n FROM cont_cuentas WHERE empresa_id=1 AND entidad_id=10 AND codigo LIKE 'G1%'"))[0][0].n === 0 && (await c.query("SELECT COUNT(*) n FROM cont_mig_lotes WHERE estado='REVERTIDO'"))[0][0].n === 1);
   await foto('m05-revertido');
 
+  // ===== MIL-ACEL-20 P1/P4: CxC abiertos (NEUTRO-CXC-ABIERTOS-1) en el motor neutral, con la promoción BLOQUEADA fuera del perfil de laboratorio seguro =====
+  const cargarFormato = async (formato, contenido, aceptados, rechazados, etiqueta) => {
+    await page.getByRole('tab', { name: 'Cargar y validar' }).click();
+    await page.getByLabel('Formato neutral').selectOption(formato);
+    await page.getByLabel('Contenido del archivo de origen').fill(contenido);
+    await page.getByRole('button', { name: 'Inventariar archivo' }).click();
+    await page.getByRole('status', { name: 'Inventario de la fuente' }).waitFor({ timeout: 30000 });
+    await page.getByRole('button', { name: 'Validar y previsualizar' }).click();
+    await page.getByRole('status', { name: 'Resumen del lote' }).waitFor({ timeout: 30000 });
+    const r = await page.getByRole('status', { name: 'Resumen del lote' }).innerText();
+    check(`${etiqueta}: vista previa con ${aceptados} aceptados y ${rechazados} rechazados`, new RegExp(`Aceptados: ${aceptados}\\b`).test(r) && new RegExp(`Rechazados: ${rechazados}\\b`).test(r));
+    return r;
+  };
+  const [[asientosAntes]] = await c.query('SELECT COUNT(*) n FROM cont_asientos');
+  await cargarFormato('NEUTRO-CLIENTES-1', 'codigo,nombre,nit,estado\nC001,Cliente uno,1234567,ACTIVO\nC002,Cliente dos,7654321,ACTIVO\n', 2, 0, 'clientes');
+  await page.getByRole('button', { name: 'Autorizar e importar lote' }).click();
+  await page.getByRole('status').filter({ hasText: 'Lote importado y conciliado.' }).waitFor({ timeout: 30000 });
+  await cargarFormato('NEUTRO-CXC-ABIERTOS-1',
+    'cliente,documento,fecha,vencimiento,saldo,moneda\nC001,F-100,2026-11-01,2026-11-30,1500.50,GTQ\nC002,F-101,2026-11-05,2026-12-05,250.00,GTQ\nC999,F-102,2026-11-05,2026-12-05,10.00,GTQ\nC001,F-103,2026-11-05,,10.00,GTQ\nC001,F-104,2026-11-05,2026-12-05,10.00,USD\n', 2, 3, 'CxC abiertos');
+  await foto('m06-cxc-abiertos-vista-previa');
+  await page.getByRole('button', { name: 'Autorizar e importar lote' }).click();
+  await page.getByRole('status').filter({ hasText: 'Lote importado y conciliado.' }).waitFor({ timeout: 30000 });
+  const [[prepCxc]] = await c.query("SELECT COUNT(*) n, COALESCE(SUM(monto),0) m FROM cont_mig_preparados_lab WHERE empresa_id=1 AND entidad_id=10 AND clase='CXC_ABIERTO'");
+  check('CxC abiertos: 2 documentos preparados por 1750.50 con identidad estable CXCA:<cliente>|<documento>', Number(prepCxc.n) === 2 && Number(prepCxc.m) === 1750.5 && (await c.query("SELECT COUNT(*) n FROM cont_mig_preparados_lab WHERE clase='CXC_ABIERTO' AND JSON_UNQUOTE(JSON_EXTRACT(datos,'$.identidad'))='CXCA:C001|F-100'"))[0][0].n === 1);
+  const [[asientosDesp]] = await c.query('SELECT COUNT(*) n FROM cont_asientos');
+  check('CxC abiertos: preparar no contabiliza (sin asientos nuevos)', Number(asientosDesp.n) === Number(asientosAntes.n));
+  await page.getByRole('tab', { name: 'Preparados y promoción' }).click();
+  await page.getByText(/NO son cartera operativa/).first().waitFor({ timeout: 30000 });
+  await foto('m07-cxc-abiertos-preparados');
+  check('CxC abiertos: la pantalla advierte que no son cartera operativa', true);
+  const prom = await context.request.post(`${API}/migracion-neutra/preparados/promover?entidad=10`, { data: { clase: 'CXC_ABIERTO', autorizo: true } });
+  const [[promovidos]] = await c.query("SELECT COUNT(*) n FROM cont_mig_preparados_lab WHERE clase='CXC_ABIERTO' AND promovido=1");
+  check('CxC abiertos: la promoción queda BLOQUEADA fuera del perfil seguro de laboratorio y no deja efectos parciales', prom.status() >= 400 && Number(promovidos.n) === 0);
+  const rev = await context.request.post(`${API}/migracion-neutra/preparados/revertir-promocion?entidad=10`, { data: { clase: 'CXC_ABIERTO', autorizo: true, motivo: 'prueba de bloqueo' } });
+  check('CxC abiertos: la reversión sin promoción previa no altera nada', rev.status() < 500 && Number((await c.query("SELECT COUNT(*) n FROM cont_mig_preparados_lab WHERE clase='CXC_ABIERTO'"))[0][0].n) === 2);
+  const ajeno = await (await (await browser.newContext()).request.get(`${BASE}/api/empresas/qa/contabilidad/migracion-neutra/preparados?entidad=10`)).status();
+  check('CxC abiertos: sin sesión no se listan preparados', ajeno >= 300);
+
   // ===== NOTAS DE CRÉDITO/DÉBITO =====
   await page.goto(`${BASE}/e/qa/contabilidad`, { waitUntil: 'domcontentloaded', timeout: T });
   await page.getByRole('link', { name: /Notas de crédito y débito/ }).click();
