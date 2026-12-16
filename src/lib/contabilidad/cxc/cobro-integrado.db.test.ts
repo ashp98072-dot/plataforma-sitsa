@@ -221,7 +221,9 @@ describe.skipIf(!enabled)('cobro integrado con Tesorería en MariaDB real', () =
     await admin.query("INSERT INTO fact_facturas(id,empresa_id,entidad_id,cliente_id,estado_admin,monto_total,moneda,numero_factura) VALUES(107,1,10,20,'Emitida',1000.00,'GTQ','F-107')");
     await admin.query("INSERT INTO fact_notas_lab(id,empresa_id,entidad_id,factura_id,tipo,monto,moneda,motivo,estado,clave_idempotencia,huella,autorizacion,serie,numero,fecha_certificacion,creado_por) VALUES(201,1,10,107,'NOTA_CREDITO',200,'GTQ','Prueba sintética','CERTIFICADA','nota-prueba-201',REPEAT('a',64),'AUT-201','S','201',NOW(),91),(202,1,10,107,'NOTA_DEBITO',150,'GTQ','Prueba sintética','CERTIFICADA','nota-prueba-202',REPEAT('b',64),'AUT-202','S','202',NOW(),91)");
     await admin.query("INSERT INTO fact_notas_efectos_lab(id,empresa_id,entidad_id,nota_id,factura_id,efecto,monto) VALUES(301,1,10,201,107,'APLICAR_NC_CXC',200),(302,1,10,202,107,'CARGAR_ND_CXC',150)");
-    expect((await aplicarEfectoNotaLab(1,ambito,301)).saldo).toBe('800.00');
+    const concurrentes=await Promise.all(Array.from({length:4},()=>aplicarEfectoNotaLab(1,ambito,301)));
+    expect(concurrentes.every(x=>x.saldo==='800.00')).toBe(true);
+    expect(concurrentes.filter(x=>!x.repetido)).toHaveLength(1);
     expect((await aplicarEfectoNotaLab(1,ambito,301)).repetido).toBe(true);
     await expect(registrarCobro(actor,10,{clienteId:20,fechaCobro:'2026-12-10',referencia:'EXCESO-NC',claveIdempotencia:'cobro-exceso-nota-001',aplicaciones:[{facturaId:107,monto:'800.01'}]})).rejects.toMatchObject({codigo:'SOBREAPLICACION'});
     await admin.query("UPDATE fact_notas_lab SET estado='ANULADA',anulado_en=NOW(),anulado_por=91,motivo_anulacion='Prueba sintética' WHERE id=201");
@@ -233,5 +235,15 @@ describe.skipIf(!enabled)('cobro integrado con Tesorería en MariaDB real', () =
     expect((await aplicarEfectoNotaLab(1,ambito,304)).saldo).toBe('1000.00');
     const [r]=await rows("SELECT (SELECT COUNT(*) FROM cxc_efectos_nota_lab WHERE factura_id=107) cartera,(SELECT COUNT(*) FROM fact_notas_efectos_lab WHERE factura_id=107 AND estado='APLICADO') confirmados");
     expect(Object.values(r).map(Number)).toEqual([4,4]);
+  });
+  it('efecto cancelado y aprobación fiscal revocada no alteran cartera',async()=>{
+    const ambito={entidadId:10,usuarioId:91,admin:false};
+    await admin.query("INSERT INTO fact_notas_lab(id,empresa_id,entidad_id,factura_id,tipo,monto,moneda,motivo,estado,clave_idempotencia,huella,autorizacion,serie,numero,fecha_certificacion,creado_por) VALUES(203,1,10,107,'NOTA_CREDITO',50,'GTQ','Prueba sintética','CERTIFICADA','nota-prueba-203',REPEAT('c',64),'AUT-203','S','203',NOW(),91)");
+    await admin.query("INSERT INTO fact_notas_efectos_lab(id,empresa_id,entidad_id,nota_id,factura_id,efecto,monto,estado) VALUES(305,1,10,203,107,'APLICAR_NC_CXC',50,'CANCELADO')");
+    await expect(aplicarEfectoNotaLab(1,ambito,305)).rejects.toMatchObject({codigo:'EFECTO_INVALIDO'});
+    await admin.query('UPDATE cont_fiscal_asignaciones SET puede_aprobar=0 WHERE empresa_id=1 AND entidad_id=10 AND usuario_id=91');
+    try {await expect(aplicarEfectoNotaLab(1,ambito,305)).rejects.toMatchObject({codigo:'SIN_AUTORIZACION_FISCAL'});}
+    finally {await admin.query('UPDATE cont_fiscal_asignaciones SET puede_aprobar=1 WHERE empresa_id=1 AND entidad_id=10 AND usuario_id=91');}
+    const [r]=await rows('SELECT COUNT(*) n FROM cxc_efectos_nota_lab WHERE efecto_id=305');expect(Number(r.n)).toBe(0);
   });
 });
