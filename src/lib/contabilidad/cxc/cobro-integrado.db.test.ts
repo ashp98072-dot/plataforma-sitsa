@@ -359,6 +359,10 @@ describe.skipIf(!enabled)('cobro integrado con Tesorería en MariaDB real', () =
     expect((await reversarCobroAbiertoLab(actor,10,cobro.id,'Reversion sintetica')).repetido).toBe(false);expect((await reversarCobroAbiertoLab(actor,10,cobro.id,'Reversion sintetica')).repetido).toBe(true);
     const c2=await getPool().getConnection();try{await c2.beginTransaction();const cartera=await consultarCxcAbiertosTx(c2,1,a,'2026-12-31',20);expect(cartera.documentos.find(x=>x.id===abiertoId)?.saldo).toBe('1000.00');await c2.commit();}finally{c2.release();}
     const [ing]=await rows("SELECT estado,evento_reverso_id FROM tes_ingresos_lab WHERE origen_tipo='CXC_COBRO' AND origen_id=?",[cobro.id]);expect(ing.estado).toBe('REVERTIDO');expect(ing.evento_reverso_id).toBeTruthy();
+    const total=await cobrarAbiertoLab(actor,10,{...entrada,monto:'1000.00',referencia:'COBRO-HIST-TOTAL',clave:'cobro-historico-total'});
+    const c3=await getPool().getConnection();try{await c3.beginTransaction();const cartera=await consultarCxcAbiertosTx(c3,1,a,'2026-12-31',20);expect(cartera.documentos.find(x=>x.id===abiertoId)?.saldo).toBe('0.00');await c3.commit();}finally{c3.release();}
+    await expect(cobrarAbiertoLab(actor,10,{...entrada,monto:'0.01',referencia:'EXCESO-HIST',clave:'cobro-historico-exceso'})).rejects.toMatchObject({codigo:'SOBREAPLICACION'});
+    await reversarCobroAbiertoLab(actor,10,total.id,'Reversion cobro total');
   });
 
   it('una nota de credito sobre factura parcialmente cobrada conserva el saldo y su reversion',async()=>{
