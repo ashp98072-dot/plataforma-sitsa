@@ -114,13 +114,14 @@ export async function acreditarVencimientoEmisionTx(
 
 /** Puerto solicitado por Facturación; conserva el contrato estable sin gestionar la transacción. */
 export async function acreditarVencimientoEnEmisionTx(
-  c: PoolConnection, ambito: {empresaId:number;entidadId:number;usuarioId:number},
+  c: Pick<PoolConnection,'query'|'execute'>, ambito: {empresaId:number;entidadId:number;usuarioId:number},
   entrada: {facturaId:number;clienteId:number;fechaEmision:string},
 ) {
   try { fecha(entrada.fechaEmision); }
   catch { throw new ErrorVencimientoEmision('FECHA_INVALIDA'); }
   try {
-    const r=await acreditarVencimientoEmisionTx(c,ambito.empresaId,{entidadId:ambito.entidadId,usuarioId:ambito.usuarioId,admin:false},entrada);
+    // La implementación interna únicamente usa query y execute; no toma posesión de la conexión.
+    const r=await acreditarVencimientoEmisionTx(c as PoolConnection,ambito.empresaId,{entidadId:ambito.entidadId,usuarioId:ambito.usuarioId,admin:false},entrada);
     if (r.estado==='SIN_CONDICION') return {acreditado:false as const,motivo:'SIN_CONDICION' as const};
     return {acreditado:true as const,reutilizado:r.repetido,vencimientoId:r.acreditacion.vencimiento_id};
   } catch (e) {
