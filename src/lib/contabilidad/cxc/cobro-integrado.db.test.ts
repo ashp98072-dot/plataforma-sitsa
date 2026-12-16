@@ -278,7 +278,7 @@ describe.skipIf(!enabled)('cobro integrado con Tesorería en MariaDB real', () =
     await definirReglaTx(admin as never,1,{entidadId:10,usuarioId:91,admin:false},{tipo:regla.tipoEvento,moneda:'GTQ',estado:'SINTETICA',lineas:regla.regla});
     await definirReglaTx(admin as never,1,{entidadId:10,usuarioId:91,admin:false},{tipo:TIPO_LIQUIDADO,moneda:'GTQ',estado:'SINTETICA',lineas:REGLAS_TES_SINTETICAS[TIPO_LIQUIDADO]});await admin.commit();
     const ant=await registrarAnticipoLab(actor,10,{clienteId:20,fecha:'2026-12-10',monto:'1000.00',referencia:'ANT-DEV-10',clave:'anticipo-devolucion-10',moneda:'GTQ',cuentaBancariaId:1});
-    await aplicarAnticipoLab(actor,10,{anticipoId:ant.id,facturaId:108,fecha:'2026-12-10',monto:'400.00',clave:'aplicacion-devolucion-10'});
+    const aplicacion=await aplicarAnticipoLab(actor,10,{anticipoId:ant.id,facturaId:108,fecha:'2026-12-10',monto:'400.00',clave:'aplicacion-devolucion-10'});
     const disponible=async()=>String((await listarAnticiposLab(actor,10)).find(x=>x.id===ant.id)!.disponible);
     expect(await disponible()).toBe('600.00');
     const entrada={anticipoId:ant.id,fecha:'2026-12-10',monto:'200.00',referencia:'DEV-CXC-10',cuentaBancariaId:1,clave:'reserva-devolucion-10'};
@@ -297,6 +297,11 @@ describe.skipIf(!enabled)('cobro integrado con Tesorería en MariaDB real', () =
     const ext=await importarExtracto(ambito,u,{cuentaBancariaId:1,saldoInicial:'1000.00',saldoFinal:'800.00',csv:'fecha,descripcion,referencia,monto\n2026-12-10,Devolucion,DEV-CXC-10,-200.00'});
     expect((await conciliarAutomatico(ambito,u,ext.id)).conciliadas).toBe(1);
     const liquidada=await sincronizarDevolucionLab(actor,10,reserva.id);expect(liquidada.estado).toBe('LIQUIDADA');expect(await disponible()).toBe('400.00');
+    const [eventoIngreso]=await rows("SELECT evento_id FROM tes_ingresos_lab WHERE origen_tipo='CXC_ANTICIPO_CLIENTE' AND origen_id=?",[ant.id]);
+    const [eventoAplicacion]=await rows("SELECT id FROM cont_eventos WHERE origen_tipo='CXC_ANTICIPO_APLICACION' AND origen_id=?",[aplicacion.id]);
+    const [eventoLiquidacion]=await rows("SELECT id FROM cont_eventos WHERE origen_tipo='TES_CONCILIACION' AND origen_id=? AND tipo_evento=?",[liquidada.desembolso.liquidacion!.conciliacionId,TIPO_LIQUIDADO]);
+    const saldoMayor=await rows("SELECT c.codigo,SUM(d.debe-d.haber) saldo FROM cont_asiento_detalle d JOIN cont_cuentas c ON c.id=d.cuenta_id JOIN cont_eventos e ON e.asiento_id=d.asiento_id WHERE e.id IN (?,?,?,?) GROUP BY c.codigo ORDER BY c.codigo",[eventoIngreso.evento_id,eventoAplicacion.id,emision.emision!.eventoId,eventoLiquidacion.id]);
+    expect(saldoMayor.map(x=>[x.codigo,String(x.saldo)])).toEqual([['1101','800.00'],['1103','-400.00'],['1109','0.00'],['2201','-400.00']]);
     await expect(anularDevolucionLab(actor,10,reserva.id,'Reversion sintetica')).rejects.toMatchObject({codigo:'DEVOLUCION_CONCILIADA'});
     await deshacerConciliacion(ambito,u,liquidada.desembolso.liquidacion!.conciliacionId,{motivo:'Desconciliacion sintetica'});
     expect((await sincronizarDevolucionLab(actor,10,reserva.id)).estado).toBe('EMITIDA');expect(await disponible()).toBe('400.00');
