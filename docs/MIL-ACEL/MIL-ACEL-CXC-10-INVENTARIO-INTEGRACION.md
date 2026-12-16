@@ -1,6 +1,6 @@
 ﻿# MIL-ACEL-CXC-11 — Inventario para integración selectiva
 
-Corte inventariado: d276143cdf195abe7aba6185dd082da8407bf80a.
+Corte inventariado: 3f7629a9e62f41bc41c4c3330fe6438b77b66f42.
 Base común con la línea de Claude: 6f67ca51e50f4bf96db4324b6b6d562f49216d06. La diferencia se calculó desde esa base hasta el corte indicado; este documento se incorpora en un commit posterior.
 
 M = modificado, A = nuevo, D = eliminado. Comparar cada archivo contra la cabeza de destino: esta lista no autoriza reemplazos indiscriminados.
