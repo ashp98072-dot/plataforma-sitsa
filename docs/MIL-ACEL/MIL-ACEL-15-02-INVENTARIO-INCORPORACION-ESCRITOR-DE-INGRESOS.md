@@ -1,6 +1,6 @@
 # MIL-ACEL-15-02 — Inventario para incorporar el escritor de ingresos de Tesorería
 
-Origen: `01e2de600bb9a19d46e94f6e87fed5eb4600968e` (rama `claude/milenium-integracion-principal`). Comparado con la base común de la rama de Codex (`6f67ca51`). Solo laboratorio; no modifica escritores de CxC. Codex es quien decide cuándo y cómo incorporarlo a su rama (`git checkout <SHA> -- <rutas>`, sin merge).
+Origen: **SHA de incorporación `80d88849`** (incluye la referencia bancaria en la huella; sustituye al `01e2de60` citado antes) (rama `claude/milenium-integracion-principal`). Comparado con la base común de la rama de Codex (`6f67ca51`). Solo laboratorio; no modifica escritores de CxC. Codex es quien decide cuándo y cómo incorporarlo a su rama (`git checkout <SHA> -- <rutas>`, sin merge).
 
 ## 1. Archivos a incorporar (todos NUEVOS o MODIFICADOS respecto de la base de Codex)
 | Capa | Ruta | Tipo |
