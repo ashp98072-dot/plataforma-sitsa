@@ -72,7 +72,7 @@ describe.skipIf(!enabled)('cobro integrado con Tesorería en MariaDB real', () =
     await admin.query("INSERT INTO fact_facturas VALUES(102,1,10,20,'Emitida',1000.00,'GTQ','F-102')");
     const estado = async () => (await rows("SELECT (SELECT COUNT(*) FROM fact_cobros) cobros,(SELECT COUNT(*) FROM fact_cobro_aplicaciones) aplicaciones,(SELECT COUNT(*) FROM tes_ingresos_lab) ingresos,(SELECT COUNT(*) FROM cont_eventos) eventos,(SELECT COUNT(*) FROM cont_asientos) asientos,(SELECT COUNT(*) FROM auditoria) auditorias"))[0];
     const antes = await estado();
-    await admin.query("UPDATE cont_reglas SET estado='ANULADA' WHERE tipo_evento='TES_INGRESO_COBRO_CXC'");
+    await admin.query("UPDATE cont_reglas SET estado='RETIRADA' WHERE tipo_evento='TES_INGRESO_COBRO_CXC'");
     try {
       await expect(registrarCobro(actor,10,{clienteId:20,fechaCobro:'2026-12-10',referencia:'DEP-102',claveIdempotencia:'cobro-integrado-0002',cuentaBancariaId:1,aplicaciones:[{facturaId:102,monto:'250.00'}]})).rejects.toThrow();
       expect(await estado()).toEqual(antes);
