@@ -11,6 +11,7 @@ import { autorizarFiscalB1Tx } from '@/lib/contabilidad/autorizacion-fiscal-b1';
 import { bloquearAmbito } from '@/lib/contabilidad/ambito';
 import { exigirLab } from '@/lib/contabilidad/reportes/estados-lab';
 import { registrarIngresoTx, reversarIngresoTx } from '@/lib/tesoreria/ingresos';
+import { ajustesNotasLab } from '@/lib/contabilidad/cxc/ajustes-notas-lab';
 
 /**
  * CxC-1 — Cobro multi-factura (cabecera `fact_cobros` + aplicaciones `fact_cobro_aplicaciones`) y su anulación.
@@ -115,6 +116,8 @@ async function cobradoPorFactura(c: PoolConnection, ids: number[], empresaId:num
   const totales=new Map(rows.map((r) => [Number(r.factura_id), new Decimal(String(r.total))]));
   const anticipos=await aplicadoAnticiposLab(c,empresaId,ids);
   for(const [id,monto] of anticipos)totales.set(id,(totales.get(id)??new Decimal(0)).plus(monto));
+  const notas=await ajustesNotasLab(c,empresaId,ids);
+  for(const [id,monto] of notas)totales.set(id,(totales.get(id)??new Decimal(0)).plus(monto));
   return totales;
 }
 

@@ -223,6 +223,7 @@ describe.skipIf(!enabled)('cobro integrado con Tesorería en MariaDB real', () =
     await admin.query("INSERT INTO fact_notas_efectos_lab(id,empresa_id,entidad_id,nota_id,factura_id,efecto,monto) VALUES(301,1,10,201,107,'APLICAR_NC_CXC',200),(302,1,10,202,107,'CARGAR_ND_CXC',150)");
     expect((await aplicarEfectoNotaLab(1,ambito,301)).saldo).toBe('800.00');
     expect((await aplicarEfectoNotaLab(1,ambito,301)).repetido).toBe(true);
+    await expect(registrarCobro(actor,10,{clienteId:20,fechaCobro:'2026-12-10',referencia:'EXCESO-NC',claveIdempotencia:'cobro-exceso-nota-001',aplicaciones:[{facturaId:107,monto:'800.01'}]})).rejects.toMatchObject({codigo:'SOBREAPLICACION'});
     await admin.query("UPDATE fact_notas_lab SET estado='ANULADA',anulado_en=NOW(),anulado_por=91,motivo_anulacion='Prueba sintética' WHERE id=201");
     await admin.query("INSERT INTO fact_notas_efectos_lab(id,empresa_id,entidad_id,nota_id,factura_id,efecto,monto) VALUES(303,1,10,201,107,'REVERTIR_NC_CXC',200)");
     expect((await aplicarEfectoNotaLab(1,ambito,303)).saldo).toBe('1000.00');
