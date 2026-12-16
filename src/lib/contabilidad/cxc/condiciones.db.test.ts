@@ -100,6 +100,7 @@ describe.skipIf(!port)('condiciones CxC en MariaDB desechable',()=>{
    await c.beginTransaction();
    await expect(acreditarVencimientoEmisionTx(c,1,a,{facturaId:14,clienteId:8,fechaEmision:'2026-01-01'})).resolves.toMatchObject({estado:'SIN_CONDICION',repetido:true});
    await expect(acreditarVencimientoEmisionTx(c,1,a,{facturaId:15,clienteId:8,fechaEmision:'2026-01-01'})).rejects.toMatchObject({status:409});
+   await expect(acreditarVencimientoEnEmisionTx(c,{empresaId:1,entidadId:5,usuarioId:9},{facturaId:15,clienteId:8,fechaEmision:'2026-01-01'})).rejects.toMatchObject({status:409,codigo:'FACTURA_DATOS_INCONSISTENTES'});
    await c.rollback();
    await s.pool!.query('UPDATE cont_fiscal_asignaciones SET vigente=0 WHERE empresa_id=1 AND entidad_id=5 AND usuario_id=9');
    await c.beginTransaction();

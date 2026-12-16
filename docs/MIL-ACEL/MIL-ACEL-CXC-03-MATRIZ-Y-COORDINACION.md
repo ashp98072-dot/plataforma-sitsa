@@ -5,13 +5,13 @@ Estado de laboratorio; A+B1 **NO APROBADO**. La comparación se hizo contra Teso
 | Función | Estado | Límite |
 |---|---|---|
 | Condiciones y vencimiento en emisión | Implementación CxC y CI MariaDB previos | Falta integración y prueba con escritor real de Facturación. |
-| Reporte de vencimientos | Consulta y exportación Excel de laboratorio | Saldos actuales; no acredita saldo histórico. El Excel requiere CI del commit que lo contiene. |
-| Estado de cuenta | Borrador de laboratorio | Faltan devoluciones, período, Excel y conciliación integral; no acredita disponible real. |
+| Reporte de vencimientos | Consulta y exportación Excel de laboratorio | Saldos actuales; no acredita saldo histórico. |
+| Estado de cuenta | Consulta, filtro por fechas, Excel, impresión y prueba Playwright de laboratorio | Faltan devoluciones, notas y conciliación integral; no acredita disponible real ni saldos iniciales o finales históricos. |
 | Cobros y aplicaciones | Funcionalidad previa de CxC | Falta conectar y probar ingreso de Tesorería con el escritor real. |
 | Anticipos | Registro, aplicación y reversión sintéticos previos | Falta ingreso bancario integrado, devolución y disponible que la incluya. |
 | Conciliación bancaria | Contrato de Tesorería disponible | Falta incorporación coordinada y prueba con CxC real. |
 | Notas de crédito | Pendiente | No se han aprobado políticas fiscales ni comerciales. |
-| Playwright de componentes nuevos | Pendiente | No se presenta como validación realizada. |
+| Playwright de estado de cuenta | Acreditado en CI 49843348441 | No cubre integración real con Tesorería. |
 
 ## Coordinación solicitada a Tesorería
 
@@ -21,3 +21,11 @@ Estado de laboratorio; A+B1 **NO APROBADO**. La comparación se hizo contra Teso
 4. La integración de CxC debe compartir transacción, comprobar B1 y mantener el orden empresa → entidad → autorización → documentos CxC → cuenta bancaria → ingreso → motor. Hay que verificar los bloqueos y claves foráneas de ambos lados con MariaDB real y asegurar rollback integral. Los asientos del ingreso los crea Tesorería; CxC no crea otro para el mismo hecho.
 
 Las pruebas de contrato aisladas de Tesorería no sustituyen carreras, revocación, conciliación ni rollback del escritor real de CxC conectado a Tesorería.
+
+## Recorridos de CI
+
+`navegador-estado` ejecuta únicamente el estado de cuenta: consulta por período, reversión visible, exportación Excel e impresión en base MariaDB desechable. `navegador-regresion-cxc` ejecuta el recorrido histórico y valida sus 19 comprobaciones y capturas: cobros parciales/múltiples, permisos, idempotencia, anulación, diario, balance y mayor bancario, además de la regresión de CxP ya existente. Cada job tiene una base y un servidor independientes. `mariadb-condiciones` ejecuta las pruebas reales de condiciones, emisión y estado; `filtros-anticipos` cubre pruebas de rutas con dobles. `ingresos-tesoreria-mariadb` prueba por separado los escritores de Tesorería incorporados; no prueba aún su integración con CxC.
+
+## Dependencias y continuidad
+
+El contrato de devolución está en `MIL-ACEL-CXC-04-CONTRATO-DEVOLUCION-ANTICIPO.md`; CxC debe implementar y probar la reserva compartida con aplicaciones y Tesorería debe implementar el desembolso, antes de acreditar el disponible. El ingreso genérico de `80d88849b2d98541b33402d2fb8cd10d5fdfec88` y conciliación se incorporan selectivamente para laboratorio; los escritores reales de cobros y anticipos todavía no están conectados. Anticipos y aplicaciones existentes toman entidad antes de empresa y requieren coordinación de sus bloqueos antes de invocar el puerto. Saldo inicial/final histórico y notas de crédito requieren fuentes persistentes y contratos propios; no se reconstruyen ni se imputan retroactivamente. Se puede continuar con pruebas y adaptación del contrato de vencimiento y con diseño de notas de crédito sin habilitar documentos fiscales reales.
