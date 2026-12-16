@@ -1,3 +1,4 @@
+import type { RowDataPacket } from "mysql2/promise";
 // MIL-CONSOL-01 E/F — Recorridos de negocio sobre el esquema CONSOLIDADO (ambas líneas en UNA base, FK activas) con escritores REALES.
 // Fixtures sintéticos: empresas, usuarios, entidades, cuentas, periodos, B1, proveedor, requerimiento/línea. Reglas contables y cuentas SINTÉTICAS (ninguna política aprobada).
 //   CONS_E2E=SI CONS_DB_SOCKET=/tmp/mdb.sock npx vitest run src/lib/contabilidad/consolidacion/recorridos-consolidados.db.test.ts      (CI: CONS_DB_PORT=…)
@@ -48,7 +49,6 @@ import { ORIGENES_DESEMBOLSO } from "@/lib/tesoreria/desembolsos-origenes";
 import { conciliarAutomatico, deshacerConciliacion } from "@/lib/tesoreria/conciliacion";
 import { conciliarIngresosAutomatico } from "@/lib/tesoreria/conciliacion-ingresos";
 import { ORIGENES_INGRESO } from "@/lib/tesoreria/ingresos-origenes";
-// @ts-expect-error módulo .mjs sin tipos
 import { fixtures } from "../../../../scripts/ci/rep-sem/lib/entorno.mjs";
 vi.mock("@/lib/clientes/schema", () => ({ asegurarSchemaClientes: async () => {} }));
 vi.mock("@/lib/clientes/repository", () => ({ asegurarVinculosTmsClientes: async () => {} }));
@@ -85,7 +85,7 @@ describe.skipIf(!habilitado)("MIL-CONSOL-01 E: recorridos de negocio sobre el es
     // Fixture: requerimiento autorizado y su línea (la creación de requerimientos queda fuera de este recorrido).
     const r = Number((await b.pool.query<ResultSetHeader>("INSERT INTO compras_requerimientos (empresa_id, codigo, fecha_requerimiento, entidad_requirente_id, estado, autorizado_en) VALUES (1,'RC-1','2026-12-01',10,'Autorizada','2026-12-02 08:00:00')"))[0].insertId);
     const l = Number((await b.pool.query<ResultSetHeader>("INSERT INTO compras_requerimiento_lineas (empresa_id, requerimiento_id, orden, fecha, proveedor_id, proveedor_nombre_snapshot, repuesto_descripcion, serie_factura, numero_factura, total) VALUES (1,?,1,'2026-12-01',5,'Proveedor 5','Repuesto sintético','B','9001','1000.00')", [r]))[0].insertId);
-    const [[ver]] = await b.pool.query<any[]>("SELECT version FROM compras_requerimientos WHERE id=?", [r]);
+    const [[ver]] = await b.pool.query<RowDataPacket[]>("SELECT version FROM compras_requerimientos WHERE id=?", [r]);
     // Recepción REAL (escritor de laboratorio con idempotencia y auditoría)
     const rec = await registrarRecepcionEnLaboratorio({ empresaId: 1, requerimientoId: r, lineaId: l, actorId: 91, version: Number(ver.version), clave: clave("recepcion").padEnd(16, "x"), hecho: { tipo: "BIEN_ACEPTADO", receptor: "Bodega A", cantidad: "10", unidad: "UND" } });
     expect(rec.repetido).toBe(false);
@@ -325,4 +325,66 @@ describe.skipIf(!habilitado)("MIL-CONSOL-01 E: recorridos de negocio sobre el es
     // sin B1 de aprobación no se cierra ni se reabre
     await expect(cerrarMes(1, "u93", { entidadId: 10, usuarioId: 93, admin: false }, { desde: "2026-11-01", hasta: "2026-11-30" })).rejects.toBeTruthy();
   }, 120000);
+
+  it("F1: coexistencia financiera en UN esquema — pago a proveedor, cobro, anticipo, devolución y conciliaciones; reversiones independientes; auxiliares = Mayor", async () => {
+    const dom = async () => ({ cxp: await saldo(A, "2101"), cxc: await saldo(A, "1201"), antic: await saldo(A, "2205"), banco: await saldo(A, "1101"), transito: await saldo(A, "1105"), gasto: await saldo(A, "5101"), ventas: await saldo(A, "4101"),
+      cxpPagos: await conteo("cxp_pagos", "estado<>'REVERSADO'"), cobros: await conteo("fact_cobros", "estado<>'ANULADO' AND entidad_id=10"), anticipos: await conteo("fact_anticipo_lab", "entidad_id=10"), devol: await conteo("fact_anticipo_devolucion_lab", "entidad_id=10 AND estado IN ('RESERVADA','EMITIDA','LIQUIDADA')") });
+    const igualesExcepto = (a: Record<string, number>, c: Record<string, number>, cambian: string[]) => { for (const k of Object.keys(a)) if (!cambian.includes(k)) expect(c[k], `no debía cambiar ${k}`).toBe(a[k]); };
+    // 1. Pago a proveedor REAL (factura sin recepción, confirmada explícitamente) y su reversión independiente
+    const f = await registrarFactura(1, 10, actor, { proveedorId: 5, serie: "D", numero: "F1-1", fechaDocumento: "2026-12-15", fechaVencimiento: "2027-01-15", baseNeto: "446.43", ivaMonto: "53.57" });
+    expect(f.factura.totalDocumento).toBe("500.00");
+    await registrarMonedaFacturaCxpLab(1, 10, actor, f.factura.id, "GTQ");
+    await contabilizarObligacionCxp(1, CA, { facturaId: f.factura.id, sinRecepcion: true });
+    const s0 = await dom();
+    let d: Desembolso = await crearDesembolso(A, U, { cuentaBancariaId: banco, instrumento: "TRANSFERENCIA", moneda: "GTQ", monto: "500.00", fechaDocumento: "2026-12-16", beneficiarioTipo: "PROVEEDOR", beneficiarioRef: 5, beneficiarioNombre: "Proveedor 5", concepto: "Pago F1", claveIdempotencia: clave("des") });
+    d = await solicitarDesembolso(A, U, d.id, { version: d.version }); d = await autorizarDesembolso(A, U2, d.id, { version: d.version }); d = await emitirTransferencia(A, U, d.id, { version: d.version, referenciaPago: "TRF-F1" });
+    await pagarFacturasConDesembolsoCxp(1, CA, { desembolsoId: d.id, aplicaciones: [{ facturaId: f.factura.id, monto: "500.00" }], claveIdempotencia: clave("pago") });
+    const s1 = await dom(); igualesExcepto(s0, s1, ["cxp", "cxpPagos", "transito"]);   // el pago no toca CxC, anticipos, ventas, gastos ni bancos
+    expect(s1.cxp).toBe(s0.cxp + 500);
+    // La reversión del pago aplicado a un desembolso EMITIDO se hace anulando el desembolso (el pago de CxP se reversa en el mismo acto)
+    const ver = Number((await q("SELECT version FROM tes_desembolsos WHERE id=?", [d.id]))[0].version);
+    await anularDesembolso(A, U, d.id, { version: ver, motivo: "Reversión sintética F1" });
+    const s2 = await dom(); igualesExcepto(s1, s2, ["cxp", "cxpPagos", "transito"]);
+    expect(s2.cxp).toBe(s0.cxp); expect(s2.transito).toBe(s0.transito); expect(s2.cxpPagos).toBe(s0.cxpPagos);   // la obligación queda otra vez abierta
+    // 2. Cobro REAL y su anulación independiente
+    const fc = await facturaEmitida("2026-12-16", 300);   // total 336.00
+    const sc0 = await dom();
+    const co = await registrarCobro(actorCobro, 10, { clienteId: cliente, fechaCobro: "2026-12-16", referencia: "COBRO-F1", claveIdempotencia: "cons-cobro-f1-0001", cuentaBancariaId: banco, aplicaciones: [{ facturaId: fc, monto: "336.00" }] });
+    const sc1 = await dom(); igualesExcepto(sc0, sc1, ["cxc", "banco", "cobros"]);   // el cobro no toca CxP, anticipos, tránsito, gastos
+    await anularCobro(actorCobro, 10, co.cobro.id, "Anulación sintética F1");
+    const sc2 = await dom(); igualesExcepto(sc1, sc2, ["cxc", "banco", "cobros"]); expect(sc2.cxc).toBe(sc0.cxc);
+    // 3. Anticipo + devolución + desconciliación independientes del resto
+    const sa0 = await dom();
+    const ant = await registrarAnticipoLab(actorCobro, 10, { clienteId: cliente, fecha: "2026-12-16", monto: "250.00", referencia: "ANT-F1", clave: "cons-anticipo-f1-01", moneda: "GTQ", cuentaBancariaId: banco });
+    const sa1 = await dom(); igualesExcepto(sa0, sa1, ["antic", "banco", "anticipos"]);
+    const rs = await reservarDevolucionLab(actorCobro, 10, { anticipoId: ant.id, fecha: "2026-12-16", monto: "100.00", referencia: "DEV-F1", cuentaBancariaId: banco, clave: "cons-reserva-f1-01" }, { beneficiarioNombre: "Cliente" });
+    await autorizarDevolucionLab({ empresaId: 1, usuarioId: 92, usuario: "u92" }, 10, rs.id); await emitirDevolucionLab(actorCobro, 10, rs.id);
+    const sa2 = await dom(); igualesExcepto(sa1, sa2, ["antic", "transito", "devol"]);
+    await anularDevolucionLab(actorCobro, 10, rs.id, "Reversión sintética F1");
+    const sa3 = await dom(); igualesExcepto(sa2, sa3, ["antic", "transito", "devol"]); expect(sa3.antic).toBe(sa1.antic); expect(sa3.transito).toBe(sa1.transito);
+    // 4. Integridad global: partida doble por asiento y por entidad, un asiento por evento, sin tránsito huérfano
+    const desbal = await q("SELECT a.id FROM cont_asientos a JOIN cont_asiento_detalle d ON d.asiento_id=a.id GROUP BY a.id HAVING SUM(d.debe)<>SUM(d.haber)");
+    expect(desbal).toEqual([]);
+    const evSinAsiento = await q("SELECT id FROM cont_eventos WHERE asiento_id IS NULL");
+    expect(evSinAsiento).toEqual([]);
+    const dupEv = await q("SELECT asiento_id FROM cont_eventos WHERE asiento_id IS NOT NULL GROUP BY asiento_id HAVING COUNT(*)>1");
+    expect(dupEv).toEqual([]);
+    // 5. Auxiliares = Mayor: CxP (facturas registradas − pagos vigentes) y anticipos de cliente
+    const auxCxp = Number((await q("SELECT COALESCE(SUM(f.total_neto_pagar),0) - COALESCE((SELECT SUM(ap.monto) FROM cxp_pago_aplicaciones ap JOIN cxp_pagos p ON p.id=ap.pago_id WHERE p.estado<>'REVERSADO' AND p.entidad_id=10),0) s FROM cxp_facturas f WHERE f.entidad_id=10 AND f.estado_admin='REGISTRADA'"))[0].s);
+    expect(Math.round(auxCxp * 100) / 100).toBe(-(await saldo(A, "2101")));
+    const auxAntic = Number((await q("SELECT COALESCE(SUM(a.monto),0) - COALESCE((SELECT SUM(x.monto) FROM fact_anticipo_aplicacion_lab x WHERE x.entidad_id=10 AND x.reversado_en IS NULL),0) - COALESCE((SELECT SUM(v.monto) FROM fact_anticipo_devolucion_lab v WHERE v.entidad_id=10 AND v.estado IN ('EMITIDA','LIQUIDADA')),0) s FROM fact_anticipo_lab a WHERE a.entidad_id=10"))[0].s);
+    expect(Math.round(auxAntic * 100) / 100).toBe(-(await saldo(A, "2205")));
+    // 6. Cartera (auxiliar de CxC) vs Mayor: la diferencia son EXACTAMENTE los efectos netos de notas, que hoy NO generan asiento (política de Contabilidad pendiente)
+    const cx = await b.pool.getConnection();
+    try {
+      const est = await estadoCuentaLab(cx, 1, 10, cliente, "GTQ");
+      const auxCxc = (est.facturas as unknown as { saldo: string | null }[]).reduce((t: number, x) => t + Number(x.saldo ?? 0), 0);
+      const efectos = await q("SELECT efecto, monto FROM cxc_efectos_nota_lab WHERE entidad_id=10");
+      const neto = efectos.reduce((t, e) => t + (String(e.efecto).includes("ND") ? (String(e.efecto).startsWith("REVERTIR") ? -1 : 1) : (String(e.efecto).startsWith("REVERTIR") ? 1 : -1)) * Number(e.monto), 0);
+      expect(Math.round((auxCxc - (await saldo(A, "1201")) - neto) * 100) / 100).toBe(0);
+    } finally { cx.release(); }
+    // 7. Aislamiento entre empresas: la empresa 2 no tiene movimiento alguno de estos procesos
+    expect(await conteo("cont_eventos", "empresa_id=2")).toBe(0);
+    expect(await conteo("cxp_pagos", "empresa_id=2")).toBe(0);
+  }, 180000);
 });

@@ -2,7 +2,6 @@
 // (empresas, usuarios, entidades, cuentas, periodos, B1, proveedores/clientes, requerimientos). Toda operación acreditada usa escritores REALES.
 import { randomBytes } from "node:crypto";
 import mysql, { type Pool, type RowDataPacket } from "mysql2/promise";
-// @ts-expect-error módulo .mjs sin tipos
 import { instalarConsolidado } from "../../../../scripts/ci/integracion/instalador-consolidado.mjs";
 
 export const habilitado = process.env.CONS_E2E === "SI" && Boolean(process.env.CONS_DB_SOCKET || process.env.CONS_DB_PORT);
@@ -15,7 +14,7 @@ export type Base = { db: string; pool: Pool; admin: mysql.Connection; informe: R
 
 export async function montarBase(db: string): Promise<Base> {
   const informe = await instalarConsolidado({ conf: conf(), db, conservar: true, verificar: false, repetir: false, exigir1189: process.env.CONS_EXIGIR_11_8_9 === "SI" });
-  if ((informe as { resumen?: { falla: number } }).resumen?.falla) throw new Error(`Instalación consolidada con fallas: ${JSON.stringify((informe as { archivos: unknown[] }).archivos.filter((a: any) => a.estado !== "OK"))}`);
+  if ((informe as { resumen?: { falla: number } }).resumen?.falla) throw new Error(`Instalación consolidada con fallas: ${JSON.stringify((informe as { archivos: { estado?: string }[] }).archivos.filter((a: { estado?: string }) => a.estado !== "OK"))}`);
   const admin = await mysql.createConnection({ ...conf(), user: "root", password: "", multipleStatements: true });
   const pool = mysql.createPool({ ...conf(), user: "root", password: "", database: db, multipleStatements: true, connectionLimit: 30, dateStrings: true });
   const q = async (s: string, p: unknown[] = []) => (await pool.query<RowDataPacket[]>(s, p))[0];
