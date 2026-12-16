@@ -266,3 +266,18 @@ export function csvReportePorCentro(r: Awaited<ReturnType<typeof reportePorCentr
     ...r.centros.map(x => fila([x.codigo, x.nombre, x.propio.ingresos, x.propio.gastos, x.propio.resultado, x.acumulado.ingresos, x.acumulado.gastos, x.acumulado.resultado])),
     fila(["(sin asignar)", "", r.sinAsignar.ingresos, r.sinAsignar.gastos, r.sinAsignar.resultado, "", "", ""]), fila(["TOTAL REPORTE", "", "", "", r.totalReporte, "", "", ""]), fila(["RESULTADO ESTADO", "", "", "", r.resultadoEstado, "", "", ""])].join("\n") + "\n";
 }
+
+/** Excel del estado de resultados por centro de costo (importes como números exactos de centavos; el aviso de laboratorio va en la hoja). */
+export async function xlsxReportePorCentro(r: Awaited<ReturnType<typeof reportePorCentro>>): Promise<Buffer> {
+  const { default: ExcelJS } = await import("exceljs");
+  const wb = new ExcelJS.Workbook(), ws = wb.addWorksheet("Resultados por centro");
+  ws.addRow(["Estado de resultados por centro de costo"]).font = { bold: true, size: 14 }; ws.addRow([`Período: ${r.desde} a ${r.hasta}`]); ws.addRow([r.etiqueta]); ws.addRow([`Conciliado con el Estado de resultados: ${r.conciliado ? "SÍ" : "NO"}`]); ws.addRow([]);
+  const h = ws.addRow(["Código", "Nombre", "Ingresos propios", "Gastos propios", "Resultado propio", "Ingresos acumulados", "Gastos acumulados", "Resultado acumulado"]); h.font = { bold: true };
+  const n = (v: string) => Number(v);
+  const fila = (x: (string | number)[]) => { const row = ws.addRow(x); for (let i = 3; i <= 8; i++) row.getCell(i).numFmt = "#,##0.00"; return row; };
+  for (const x of r.centros) fila([x.codigo, x.nombre, n(x.propio.ingresos), n(x.propio.gastos), n(x.propio.resultado), n(x.acumulado.ingresos), n(x.acumulado.gastos), n(x.acumulado.resultado)]);
+  fila(["(sin asignar)", "Líneas sin centro", n(r.sinAsignar.ingresos), n(r.sinAsignar.gastos), n(r.sinAsignar.resultado), "", "", ""]).font = { italic: true };
+  fila(["TOTAL REPORTE", "", "", "", n(r.totalReporte), "", "", ""]).font = { bold: true }; fila(["RESULTADO DEL ESTADO", "", "", "", n(r.resultadoEstado), "", "", ""]).font = { bold: true };
+  ws.getColumn(1).width = 16; ws.getColumn(2).width = 36; for (let i = 3; i <= 8; i++) ws.getColumn(i).width = 20;
+  return Buffer.from(await wb.xlsx.writeBuffer());
+}

@@ -14,7 +14,7 @@ import { conTx } from "@/lib/contabilidad/estados/estados";
 import { ErrorOperaciones } from "@/lib/contabilidad/operaciones/operaciones";
 import { obligacionDeFacturaTx } from "@/lib/contabilidad/operaciones/vinculos-compra";
 
-export const TIPOS_REPORTE_CXP = ["cartera", "anticipos", "notas-credito", "pagos", "programacion", "conciliacion"] as const;
+export const TIPOS_REPORTE_CXP = ["cartera", "anticipos", "notas-credito", "pagos", "programacion", "pagos-pendientes", "conciliacion"] as const;
 export type TipoReporteCxp = (typeof TIPOS_REPORTE_CXP)[number];
 export type FiltrosReporteCxp = { proveedorId?: unknown; desde?: unknown; hasta?: unknown; corte?: unknown; moneda?: unknown };
 export type ReporteCxp = { tipo: TipoReporteCxp; titulo: string; columnas: string[]; filas: string[][]; totales: { moneda: string; concepto: string; total: string }[]; notas: string[]; generadoPara: { entidadId: number } };
@@ -26,6 +26,14 @@ const d2 = (v: unknown) => new Decimal(String(v ?? 0)).toFixed(2);
 const doc = (s: unknown, n: unknown) => `${s ? `${s}-` : ""}${n}`;
 const sumaPorMoneda = (filas: { moneda: string; v: Decimal }[], concepto: string) => { const m = new Map<string, Decimal>(); for (const f of filas) m.set(f.moneda, (m.get(f.moneda) ?? new Decimal(0)).plus(f.v)); return [...m].map(([moneda, t]) => ({ moneda, concepto, total: t.toFixed(2) })); };
 async function tablaExiste(c: PoolConnection, t: string) { const [r] = await c.query<RowDataPacket[]>("SELECT COUNT(*) n FROM information_schema.tables WHERE table_schema=DATABASE() AND table_name=?", [t]); return Number(r[0].n) > 0; }
+
+/** Desembolsos a proveedores emitidos (EMITIDO/LIQUIDADO) con evento contable vigente y sin pago de CxP aplicado. */
+async function desembolsosPendientesDeAplicar(c: PoolConnection, empresaId: number, ent: number, hasta: string | null, prov: number | null) {
+  const [r] = await c.query<RowDataPacket[]>(`SELECT d.id, d.numero_voucher voucher, d.beneficiario_ref proveedor, d.beneficiario_nombre beneficiario, DATE_FORMAT(d.fecha_documento,'%Y-%m-%d') fecha, d.monto, d.moneda, d.estado, d.referencia_pago referencia, d.asiento_id asiento
+    FROM tes_desembolsos d WHERE d.empresa_id=? AND d.entidad_id=? AND d.beneficiario_tipo='PROVEEDOR' AND d.cxp_pago_id IS NULL AND d.estado IN ('EMITIDO','LIQUIDADO')${hasta ? " AND d.fecha_documento<=?" : ""}${prov ? " AND d.beneficiario_ref=?" : ""} ORDER BY d.fecha_documento, d.id`,
+    [empresaId, ent, ...(hasta ? [hasta] : []), ...(prov ? [prov] : [])]);
+  return r;
+}
 
 export async function generarReporteCxp(empresaId: number, ambito: AmbitoContable, tipo: unknown, f: FiltrosReporteCxp = {}): Promise<ReporteCxp> {
   if (!TIPOS_REPORTE_CXP.includes(tipo as TipoReporteCxp)) throw new ErrorOperaciones("Tipo de reporte inválido.", "CAMPO_INVALIDO", 400);
@@ -87,6 +95,15 @@ export async function generarReporteCxp(empresaId: number, ambito: AmbitoContabl
         filas: rs.map(r => [String(r.id), String(r.proveedor_id), String(r.fecha), d2(r.monto_total), String(r.medio_pago), String(r.referencia), String(r.estado), r.desembolso_id ? String(r.desembolso_id) : "—", r.voucher ? String(r.voucher) : "—"]),
         totales: [{ moneda: "GTQ", concepto: "Pagos vigentes", total: rs.filter(r => r.estado === "REGISTRADO").reduce((s, r) => s.plus(String(r.monto_total)), new Decimal(0)).toFixed(2) }], notas: ["Los pagos de CxP son siempre en quetzales; la ejecución y el voucher son de Tesorería."] };
     }
+    if (t === "pagos-pendientes") {
+      // Desembolsos de Tesorería a proveedores YA emitidos que aún no se aplicaron a facturas. Presentación separada: no es anticipo ni saldo a favor por política; el Mayor no se ajusta.
+      if (!(await tablaExiste(c, "tes_desembolsos"))) return { ...base, titulo: "Pagos pendientes de aplicación", columnas: [], filas: [], totales: [], notas: ["La base no tiene Tesorería de laboratorio."] };
+      const pend = await desembolsosPendientesDeAplicar(c, empresaId, ent, hasta, prov);
+      return { ...base, titulo: "Pagos pendientes de aplicación", columnas: ["Desembolso", "Voucher", "Proveedor", "Beneficiario", "Fecha", "Monto", "Moneda", "Estado", "Referencia de pago", "Asiento"],
+        filas: pend.map(r => [String(r.id), r.voucher ? String(r.voucher) : "—", r.proveedor ? String(r.proveedor) : "—", String(r.beneficiario), String(r.fecha), d2(r.monto), String(r.moneda), String(r.estado), r.referencia ? String(r.referencia) : "—", r.asiento ? String(r.asiento) : "—"]),
+        totales: sumaPorMoneda(pend.map(r => ({ moneda: String(r.moneda), v: new Decimal(String(r.monto)) })), "Pagos emitidos pendientes de aplicar"),
+        notas: ["Son desembolsos emitidos (EMITIDO o LIQUIDADO) a proveedores sin factura aplicada. Reducen el Mayor de Proveedores pero no el auxiliar de CxP; aparecen como partida conciliatoria explícita.", "No se ajusta el Mayor ni se reclasifica: tratarlos como anticipo, saldo a favor u otra cuenta es una decisión contable pendiente.", "No se suman monedas distintas."] };
+    }
     if (t === "programacion") {
       if (!tieneProg) return { ...base, titulo: "Programación de pagos", columnas: [], filas: [], totales: [], notas: ["La base no tiene el laboratorio de programación."] };
       const [rs] = await c.query<RowDataPacket[]>(`SELECT p.id, p.referencia, DATE_FORMAT(p.fecha_programada,'%Y-%m-%d') fecha, p.estado, l.proveedor_id, l.factura_id, l.monto, l.pago_id FROM cxp_programacion_lab p JOIN cxp_programacion_linea_lab l ON l.empresa_id=p.empresa_id AND l.entidad_id=p.entidad_id AND l.programacion_id=p.id
@@ -114,10 +131,12 @@ export async function generarReporteCxp(empresaId: number, ambito: AmbitoContabl
     const subTotal = sub.reduce((s, r) => s.plus(String(r.total_neto_pagar)).minus(String(r.pagado)).minus(String(r.anticipos)).minus(String(r.notas)), new Decimal(0));
     const anticiposAplicados = sub.reduce((s, r) => s.plus(String(r.anticipos)), new Decimal(0));
     const devol = tieneAnt && (await tablaExiste(c, "cxp_anticipo_devolucion_lab")) ? new Decimal(String((await c.query<RowDataPacket[]>(`SELECT COALESCE(SUM(monto),0) t FROM cxp_anticipo_devolucion_lab WHERE empresa_id=? AND entidad_id=? AND reversado_en IS NULL${hasta ? ` AND fecha<='${hasta}'` : ""}`, [empresaId, ent]))[0][0].t)) : new Decimal(0);
-    const explicado = anticiposAplicados.plus(devol), diferencia = mayor.minus(subTotal), sinExplicar = diferencia.minus(explicado);
+    // desembolsos emitidos a proveedores sin aplicar: reducen el Mayor (Dr Proveedores) sin reducir el auxiliar → partida conciliatoria NEGATIVA
+    const pendientes = (await tablaExiste(c, "tes_desembolsos")) ? (await desembolsosPendientesDeAplicar(c, empresaId, ent, hasta, null)).filter(r => String(r.moneda) === "GTQ").reduce((a, r) => a.plus(String(r.monto)), new Decimal(0)) : new Decimal(0);
+    const explicado = anticiposAplicados.plus(devol).minus(pendientes), diferencia = mayor.minus(subTotal), sinExplicar = diferencia.minus(explicado);
     return { ...base, titulo: "Conciliación contable de CxP", columnas: ["Concepto", "Importe (GTQ)"], filas: [
       ["Mayor de Proveedores (haber − debe)", mayor.toFixed(2)], ["Subledger CxP (facturas con obligación contabilizada)", subTotal.toFixed(2)], ["Diferencia Mayor − subledger", diferencia.toFixed(2)],
-      ["Partida conciliatoria: anticipos aplicados a facturas (sin asiento propio; política pendiente)", anticiposAplicados.toFixed(2)], ["Partida conciliatoria: devoluciones de anticipo vigentes (créditos del Mayor sin documento CxP)", devol.toFixed(2)], ["Diferencia SIN explicar", sinExplicar.toFixed(2)]],
+      ["Partida conciliatoria: anticipos aplicados a facturas (sin asiento propio; política pendiente)", anticiposAplicados.toFixed(2)], ["Partida conciliatoria: devoluciones de anticipo vigentes (créditos del Mayor sin documento CxP)", devol.toFixed(2)], ["Partida conciliatoria: pagos emitidos pendientes de aplicación (débitos del Mayor sin factura aplicada; ver reporte «pagos-pendientes»)", pendientes.negated().toFixed(2)], ["Diferencia SIN explicar", sinExplicar.toFixed(2)]],
       totales: [{ moneda: "GTQ", concepto: "Diferencia sin explicar", total: sinExplicar.toFixed(2) }],
       notas: ["Una diferencia sin explicar distinta de cero exige revisión: puede haber una partida manual en la cuenta o una factura sin obligación.", "Solo facturas en quetzales; las demás monedas no se concilian (sin tasa aprobada)."] };
   });

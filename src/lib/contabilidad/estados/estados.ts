@@ -93,18 +93,20 @@ export async function consultarEstado(empresaId: number, entidadId: number, d: {
   const tipo = tipoVivo(d.tipo), rg = rango(d);
   return lectura(c => calcularEstadoTx(c, empresaId, entidadId, tipo, rg));
 }
+/** Línea → importe de un estado (mismos conceptos para comparar periodos). Compartido por la comparación en vivo y por el comparativo de períodos acreditados. */
+export function planoEstado(tipo: string, resultado: object): Record<string, string> {
+  const r = resultado as Record<string, unknown>;
+  if (tipo === "BALANCE_GENERAL") return { ...aplanar(r.activo as never, "ACTIVO·"), ...aplanar(r.pasivo as never, "PASIVO·"), ...aplanar(r.patrimonio as never, "PATRIMONIO·"), "TOTAL|Resultado no cerrado": String(r.resultadoNoCerrado), "TOTAL|Total activo": String(r.totalActivo), "TOTAL|Total pasivo + patrimonio": String(r.totalPasivoPatrimonio) };
+  if (tipo === "ESTADO_RESULTADOS") return { ...aplanar(r.ingresos as never, "INGRESO·"), ...aplanar(r.gastos as never, "GASTO·"), "TOTAL|Resultado": String(r.resultado) };
+  if (tipo === "CAMBIOS_PATRIMONIO") return { "TOTAL|Patrimonio inicial": String(r.totalInicial), "TOTAL|Resultado del período": String(r.resultadoPeriodo), "TOTAL|Patrimonio final": String(r.totalFinal) };
+  return { "FLUJO|Operación": String(r.operacion), "FLUJO|Inversión": String(r.inversion), "FLUJO|Financiamiento": String(r.financiamiento), "FLUJO|Variación neta": String(r.neto) };
+}
 /** Comparación entre dos rangos (p. ej. mes contra mes, año contra año) del MISMO estado, línea a línea. Ambos cálculos salen de la misma instantánea. */
 export async function compararEstado(empresaId: number, entidadId: number, d: { tipo: unknown; a: { desde: unknown; hasta: unknown }; b: { desde: unknown; hasta: unknown } }) {
   const tipo = tipoVivo(d.tipo), ra = rango(d.a), rb = rango(d.b);
   return lectura(async c => {
     const A = await calcularEstadoTx(c, empresaId, entidadId, tipo, ra), B = await calcularEstadoTx(c, empresaId, entidadId, tipo, rb);
-    const plano = (x: { resultado: object }): Record<string, string> => {
-      const r = x.resultado as Record<string, unknown>;
-      if (tipo === "BALANCE_GENERAL") return { ...aplanar(r.activo as never, "ACTIVO·"), ...aplanar(r.pasivo as never, "PASIVO·"), ...aplanar(r.patrimonio as never, "PATRIMONIO·"), "TOTAL|Resultado no cerrado": String(r.resultadoNoCerrado), "TOTAL|Total activo": String(r.totalActivo), "TOTAL|Total pasivo + patrimonio": String(r.totalPasivoPatrimonio) };
-      if (tipo === "ESTADO_RESULTADOS") return { ...aplanar(r.ingresos as never, "INGRESO·"), ...aplanar(r.gastos as never, "GASTO·"), "TOTAL|Resultado": String(r.resultado) };
-      if (tipo === "CAMBIOS_PATRIMONIO") return { "TOTAL|Patrimonio inicial": String(r.totalInicial), "TOTAL|Resultado del período": String(r.resultadoPeriodo), "TOTAL|Patrimonio final": String(r.totalFinal) };
-      return { "FLUJO|Operación": String(r.operacion), "FLUJO|Inversión": String(r.inversion), "FLUJO|Financiamiento": String(r.financiamiento), "FLUJO|Variación neta": String(r.neto) };
-    };
+    const plano = (x: { resultado: object }) => planoEstado(tipo, x.resultado);
     return { tipo, a: { desde: ra.desde, hasta: ra.hasta }, b: { desde: rb.desde, hasta: rb.hasta }, lineas: compararImportes(plano(A), plano(B)) };
   });
 }

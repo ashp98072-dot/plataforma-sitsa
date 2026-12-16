@@ -27,3 +27,14 @@ export async function exportarEstadoXlsx(e: Estado): Promise<Buffer> {
   ws.getColumn(1).width = 70; ws.getColumn(2).width = 20;
   return Buffer.from(await wb.xlsx.writeBuffer());
 }
+
+/** Excel del comparativo por períodos acreditados: una columna por período (los no acreditados llevan el motivo y ninguna cifra). */
+export async function exportarComparativoXlsx(c: { tipo: string; periodos: { desde: string; hasta: string; acreditado: boolean; motivo: string | null }[]; lineas: { concepto: string; valores: (string | null)[]; variaciones: (string | null)[] }[]; etiqueta: string }): Promise<Buffer> {
+  const wb = new ExcelJS.Workbook(), ws = wb.addWorksheet("Comparativo");
+  ws.addRow([`Comparativo · ${TITULOS[c.tipo] ?? c.tipo}`]).font = { bold: true, size: 14 }; ws.addRow([c.etiqueta]); ws.addRow([]);
+  const enc = ["Concepto", ...c.periodos.map(p => `${p.desde} a ${p.hasta}${p.acreditado ? "" : ` (NO ACREDITADO: ${p.motivo})`}`), ...c.periodos.slice(1).map(p => `Variación → ${p.hasta}`)];
+  const h = ws.addRow(enc); h.font = { bold: true, color: { argb: "FFFFFFFF" } }; h.fill = { type: "pattern", pattern: "solid", fgColor: { argb: "FF1F4E78" } };
+  for (const l of c.lineas) { const row = ws.addRow([l.concepto, ...l.valores.map(v => (v == null ? null : num(v))), ...l.variaciones.slice(1).map(v => (v == null ? null : num(v)))]); for (let i = 2; i <= row.cellCount; i++) row.getCell(i).numFmt = "#,##0.00"; }
+  ws.getColumn(1).width = 60; for (let i = 2; i <= c.periodos.length * 2; i++) ws.getColumn(i).width = 24;
+  return Buffer.from(await wb.xlsx.writeBuffer());
+}

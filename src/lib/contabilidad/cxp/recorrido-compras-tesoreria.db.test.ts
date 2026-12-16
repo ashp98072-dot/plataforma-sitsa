@@ -15,7 +15,12 @@ import { TIPO_EMITIDO, TIPO_LIQUIDADO } from "@/lib/tesoreria/contabilizacion";
 import { definirReglaTx } from "@/lib/contabilidad/motor";
 import { configurarRol, habilitarOperacion, sembrarReglasSinteticas, reversarOperacion, contabilizarOperacion } from "@/lib/contabilidad/operaciones/operaciones";
 import { balanceComprobacion, libroDiario, libroMayor } from "@/lib/contabilidad/reportes/reportes";
-import { consultarEstado } from "@/lib/contabilidad/estados/estados";
+import { consultarEstado, generarEstado } from "@/lib/contabilidad/estados/estados";
+import { comparativoAcreditado } from "@/lib/contabilidad/estados/comparativo";
+import { exportarComparativoXlsx } from "@/lib/contabilidad/estados/exportar";
+import { crearCentro, asignarLinea, lineasAsignables, reportePorCentro, xlsxReportePorCentro } from "@/lib/contabilidad/centros-costo/centros";
+import { generarReporteCxp, reporteCxpAExcel } from "./reportes-cxp";
+import ExcelJS from "exceljs";
 vi.mock("@/lib/contabilidad/reportes/estados-lab", () => ({ exigirLab: async () => {} }));
 
 const state = vi.hoisted(() => ({ pool: null as Pool | null }));
@@ -274,5 +279,67 @@ describe.skipIf(!habilitado)("Recorridos completos Compras → CxP → Tesorerí
     const bg = await consultarEstado(1, 10, { tipo: "BALANCE_GENERAL", ...rango }) as unknown as Record<string, unknown>;
     expect(JSON.stringify(er)).toContain("5101"); expect(bg).toBeTruthy();
     expect((JSON.stringify(bg).match(/"cuadra":true/) ?? JSON.stringify(bg).match(/cuadrado/i) ?? ["ok"]).length).toBeGreaterThan(0);
+  });
+
+  it("E: estado de resultados POR CENTRO DE COSTO sobre el gasto real de las compras: lo asignado y lo no asignado se identifican, el total concilia con el Estado de resultados y el Excel coincide", async () => {
+    const rango = { desde: "2026-12-01", hasta: "2026-12-31" };
+    const op = await crearCentro(1, 91, CA, { codigo: "OPE", nombre: "Operaciones" }), adm = await crearCentro(1, 91, CA, { codigo: "ADM", nombre: "Administración" });
+    const gastos = (await lineasAsignables(1, CA, rango)).filter(l => l.grupo === "GASTO" && l.lado === "DEBE");
+    expect(gastos.length).toBeGreaterThan(0);
+    const g0 = gastos[0], total = Math.round(Number(g0.importe) * 100), a60 = Math.round(total * 0.6), parte = (c: number) => (c / 100).toFixed(2);
+    await asignarLinea(1, 91, CA, g0.detalleId, { asignaciones: [{ centroId: op.id, monto: parte(a60) }, { centroId: adm.id, monto: parte(total - a60) }] });
+    const rep = await reportePorCentro(1, CA, rango), er = await consultarEstado(1, 10, { tipo: "ESTADO_RESULTADOS", ...rango }) as unknown as { resultado: { resultado: string } };
+    const f = (id: number) => rep.centros.find(x => x.centroId === id)!;
+    expect(f(op.id).propio.gastos).toBe(parte(a60)); expect(f(adm.id).propio.gastos).toBe(parte(total - a60));
+    expect(rep.conciliado).toBe(true); expect(rep.totalReporte).toBe(rep.resultadoEstado);                       // lo asignado + lo no asignado = Estado de resultados
+    // neto de gasto del rango = débitos − créditos (los reversos acreditan el gasto); solo la línea asignada sale de «sin asignar»
+    const gastosTotales = (await lineasAsignables(1, CA, rango)).filter(l => l.grupo === "GASTO").reduce((x, l) => x + (l.lado === "DEBE" ? 1 : -1) * Math.round(Number(l.importe) * 100), 0);
+    expect(Math.round(Number(rep.sinAsignar.gastos) * 100)).toBe(gastosTotales - total);                           // las líneas sin centro se muestran, no se reparten por inferencia
+    expect(rep.resultadoEstado).toBe(String(er.resultado.resultado ?? (er as unknown as { resultado: string }).resultado));
+    expect((await reportePorCentro(1, CB, rango)).totalReporte).toBe("0.00");                                       // otra entidad: sin mezcla
+    const wb = new ExcelJS.Workbook(); await wb.xlsx.load(await xlsxReportePorCentro(rep) as unknown as ArrayBuffer);
+    const ws = wb.worksheets[0], fila = (cod: string) => { let r: ExcelJS.Row | undefined; ws.eachRow(x => { if (x.getCell(1).value === cod) r = x; }); return r!; };
+    expect(fila("OPE").getCell(4).value).toBe(Number(parte(a60))); expect(fila("ADM").getCell(4).value).toBe(Number(parte(total - a60)));
+    expect(fila("TOTAL REPORTE").getCell(5).value).toBe(Number(rep.totalReporte)); expect(fila("RESULTADO DEL ESTADO").getCell(5).value).toBe(Number(rep.resultadoEstado));
+  });
+
+  it("G: pagos pendientes de aplicación como presentación SEPARADA y partida conciliatoria explícita: la diferencia Mayor − auxiliar queda explicada sin ajustar el Mayor", async () => {
+    const mayorAntes = await m("2101");
+    const rp = await generarReporteCxp(1, CA, "pagos-pendientes");
+    const sinAplicar = Number((await q("SELECT COALESCE(SUM(monto),0) s FROM tes_desembolsos WHERE entidad_id=10 AND beneficiario_tipo='PROVEEDOR' AND cxp_pago_id IS NULL AND estado IN ('EMITIDO','LIQUIDADO')"))[0].s);
+    expect(sinAplicar).toBeGreaterThan(0);
+    expect(rp.filas.length).toBe(Number((await q("SELECT COUNT(*) n FROM tes_desembolsos WHERE entidad_id=10 AND beneficiario_tipo='PROVEEDOR' AND cxp_pago_id IS NULL AND estado IN ('EMITIDO','LIQUIDADO')"))[0].n));
+    expect(Number(rp.totales.find(t => t.moneda === "GTQ")!.total)).toBeCloseTo(sinAplicar, 2);
+    expect(rp.notas.join(" ")).toMatch(/decisión contable pendiente/);
+    expect((await generarReporteCxp(1, CB, "pagos-pendientes")).filas.length).toBe(0);                           // otra entidad: sin mezcla
+    const conc = await generarReporteCxp(1, CA, "conciliacion"), fila = (txt: RegExp) => conc.filas.find(x => txt.test(x[0]))!;
+    expect(Number(fila(/pagos emitidos pendientes de aplicación/)[1])).toBeCloseTo(-sinAplicar, 2);               // partida conciliatoria NEGATIVA y explícita
+    expect(Number(fila(/Diferencia SIN explicar/)[1])).toBeCloseTo(0, 2);
+    expect(await m("2101")).toBe(mayorAntes);                                                                     // el reporte no ajusta ni escribe en el Mayor
+    const wb = new ExcelJS.Workbook(); await wb.xlsx.load(await reporteCxpAExcel(rp) as unknown as ArrayBuffer);
+    expect(wb.worksheets[0].getRow(4).getCell(1).value).toBe("Desembolso");
+  });
+
+  it("F: comparativo por períodos ACREDITADOS: solo con estado guardado y vigente; los demás se listan sin cifras; un cambio posterior en el libro desacredita el período; Excel con el motivo", async () => {
+    const P1 = { desde: "2026-12-01", hasta: "2026-12-10" }, P2 = { desde: "2026-12-11", hasta: "2026-12-31" }, P3 = { desde: "2027-01-01", hasta: "2027-01-31" }, TODO = { desde: "2026-12-01", hasta: "2026-12-31" };
+    await generarEstado(1, "u91", CA, { tipo: "ESTADO_RESULTADOS", ...P1 }); await generarEstado(1, "u91", CA, { tipo: "ESTADO_RESULTADOS", ...P2 });
+    const c = await comparativoAcreditado(1, 10, { tipo: "ESTADO_RESULTADOS", periodos: [P1, P2, P3] });
+    expect(c.acreditados).toBe(2); expect(c.completo).toBe(false);
+    expect(c.periodos.map(p => [p.acreditado, p.motivo])).toEqual([[true, null], [true, null], [false, "SIN_ESTADO_GUARDADO"]]);
+    const res = c.lineas.find(l => l.concepto === "TOTAL|Resultado")!;
+    expect(res.valores[2]).toBeNull();                                                                            // el período sin estado guardado NO muestra cifras
+    const todo = await consultarEstado(1, 10, { tipo: "ESTADO_RESULTADOS", ...TODO }) as unknown as { resultado: { resultado: string } };
+    expect(Math.round((Number(res.valores[0]) + Number(res.valores[1])) * 100)).toBe(Math.round(Number(todo.resultado.resultado) * 100));   // los períodos suman el total
+    expect(res.variaciones[1]).toBe((Number(res.valores[1]) - Number(res.valores[0])).toFixed(2));
+    // un cambio posterior dentro de P1 desacredita ese período (no se recalcula en silencio)
+    await partida(A, "2026-12-05", [{ cuenta: "5101", debe: "1.00" }, { cuenta: "2101", haber: "1.00" }]);
+    const c2 = await comparativoAcreditado(1, 10, { tipo: "ESTADO_RESULTADOS", periodos: [P1, P2] });
+    expect(c2.periodos.map(p => [p.acreditado, p.motivo])).toEqual([[false, "DESACTUALIZADO"], [true, null]]);
+    expect(c2.lineas.every(l => l.valores[0] === null)).toBe(true);
+    await rechaza(comparativoAcreditado(1, 10, { tipo: "ESTADO_RESULTADOS", periodos: [P1] }), /PERIODOS_INVALIDOS/);
+    await rechaza(comparativoAcreditado(1, 10, { tipo: "INVENTADO", periodos: [P1, P2] }), /TIPO_INVALIDO/);
+    const wb = new ExcelJS.Workbook(); await wb.xlsx.load(await exportarComparativoXlsx(c2) as unknown as ArrayBuffer);
+    let enc = ""; wb.worksheets[0].eachRow(r => { if (r.getCell(1).value === "Concepto") enc = String(r.getCell(2).value); });
+    expect(enc).toMatch(/NO ACREDITADO: DESACTUALIZADO/);
   });
 });
