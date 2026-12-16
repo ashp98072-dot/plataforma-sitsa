@@ -1,33 +1,34 @@
 -- MIL-CONSOL-01 C — Anticipos de CLIENTE (laboratorio). SOLO bases desechables; no aplicar a bases reales.
--- Motivo: fact_anticipo_lab y fact_anticipo_aplicacion_lab las usan los escritores de Facturación (anticipos-lab.ts, aplicaciones-anticipo-lab.ts)
--- y los SQL de CxC (mil-cxc-abierto-anticipo-lab.sql, mil-cxc-devolucion-reserva-lab.sql), pero ninguna línea tenía un DDL instalable (solo fixtures de prueba).
--- Columnas = las que leen/escriben los escritores existentes. Sin datos. Después de schema.sql y de las migraciones FACT.
+-- Transcripción FIEL del DDL de scripts/ci/mil-cont06/migrar-anticipos-cxc-lab.mjs (que solo corre en el laboratorio local de Windows) más las llaves únicas
+-- que exigen los escritores/pruebas de Codex (uq_anticipo_ambito_lab). Antes no existía un DDL instalable en el repositorio para estas dos tablas, aunque las usan
+-- Facturación (anticipos-lab.ts, aplicaciones-anticipo-lab.ts) y los SQL de CxC. Idempotente. Sin datos. Requiere schema.sql y las migraciones FACT.
 SET NAMES utf8mb4;
+ALTER TABLE clientes ADD UNIQUE KEY IF NOT EXISTS uq_cliente_empresa_lab (empresa_id, id);
+ALTER TABLE fact_facturas ADD UNIQUE KEY IF NOT EXISTS uq_factura_ambito_anticipo_lab (empresa_id, entidad_id, id, cliente_id);
 CREATE TABLE IF NOT EXISTS fact_anticipo_lab (
-  id INT AUTO_INCREMENT PRIMARY KEY,
-  empresa_id INT NOT NULL, entidad_id INT NOT NULL, cliente_id INT NOT NULL,
-  fecha DATE NOT NULL, monto DECIMAL(14,2) NOT NULL, referencia VARCHAR(120) NULL,
-  clave VARCHAR(80) NOT NULL, huella CHAR(64) NOT NULL, creado_por INT NOT NULL, moneda CHAR(3) NOT NULL,
-  creado_en DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
-  UNIQUE KEY uq_factant_clave (empresa_id, entidad_id, clave),
-  KEY idx_factant_cliente (empresa_id, cliente_id),
-  CONSTRAINT fk_factant_cliente FOREIGN KEY (cliente_id) REFERENCES clientes(id),
-  CONSTRAINT fk_factant_usuario FOREIGN KEY (creado_por) REFERENCES usuarios(id),
-  CONSTRAINT ck_factant_monto CHECK (monto > 0)
-) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+  id INT NOT NULL AUTO_INCREMENT PRIMARY KEY, empresa_id INT NOT NULL, entidad_id INT NOT NULL, cliente_id INT NOT NULL,
+  fecha DATE NOT NULL, monto DECIMAL(14,2) NOT NULL, referencia VARCHAR(120) NOT NULL,
+  clave VARCHAR(80) CHARACTER SET ascii COLLATE ascii_bin NOT NULL, huella CHAR(64) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+  creado_por INT NOT NULL, creado_en DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP, moneda CHAR(3) NULL,
+  UNIQUE KEY uq_anticipo_clave (empresa_id, entidad_id, clave), KEY idx_anticipo_cliente (empresa_id, entidad_id, cliente_id),
+  UNIQUE KEY uq_anticipo_referencia (empresa_id, entidad_id, cliente_id, referencia),
+  UNIQUE KEY uq_anticipo_ambito_lab (empresa_id, entidad_id, id, cliente_id),
+  CONSTRAINT ck_anticipo_monto CHECK (monto > 0),
+  CONSTRAINT fk_anticipo_entidad FOREIGN KEY (empresa_id, entidad_id) REFERENCES cont_entidades(empresa_id, id),
+  CONSTRAINT fk_anticipo_actor FOREIGN KEY (creado_por) REFERENCES usuarios(id),
+  CONSTRAINT fk_anticipo_cliente_lab FOREIGN KEY (empresa_id, cliente_id) REFERENCES clientes(empresa_id, id)
+) ENGINE=InnoDB;
 CREATE TABLE IF NOT EXISTS fact_anticipo_aplicacion_lab (
-  id INT AUTO_INCREMENT PRIMARY KEY,
-  empresa_id INT NOT NULL, entidad_id INT NOT NULL, cliente_id INT NOT NULL,
-  anticipo_id INT NOT NULL, factura_id INT NOT NULL,
-  fecha DATE NOT NULL, monto DECIMAL(14,2) NOT NULL, moneda CHAR(3) NOT NULL,
-  clave VARCHAR(80) NOT NULL, huella CHAR(64) NOT NULL, creado_por INT NOT NULL,
-  reversado_por INT NULL, reversado_en DATETIME NULL, motivo_reversion VARCHAR(500) NULL,
-  creado_en DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
-  UNIQUE KEY uq_factantap_clave (empresa_id, entidad_id, clave),
-  KEY idx_factantap_anticipo (anticipo_id), KEY idx_factantap_factura (factura_id),
-  CONSTRAINT fk_factantap_anticipo FOREIGN KEY (anticipo_id) REFERENCES fact_anticipo_lab(id),
-  CONSTRAINT fk_factantap_factura FOREIGN KEY (factura_id) REFERENCES fact_facturas(id),
-  CONSTRAINT fk_factantap_usuario FOREIGN KEY (creado_por) REFERENCES usuarios(id),
-  CONSTRAINT ck_factantap_monto CHECK (monto > 0),
-  CONSTRAINT ck_factantap_reversion CHECK ((reversado_por IS NULL AND reversado_en IS NULL AND motivo_reversion IS NULL) OR (reversado_por IS NOT NULL AND reversado_en IS NOT NULL AND motivo_reversion IS NOT NULL))
-) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+  id INT NOT NULL AUTO_INCREMENT PRIMARY KEY, empresa_id INT NOT NULL, entidad_id INT NOT NULL, cliente_id INT NOT NULL,
+  anticipo_id INT NOT NULL, factura_id INT NOT NULL, fecha DATE NOT NULL, monto DECIMAL(14,2) NOT NULL, moneda CHAR(3) NOT NULL,
+  clave VARCHAR(80) CHARACTER SET ascii COLLATE ascii_bin NOT NULL, huella CHAR(64) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+  creado_por INT NOT NULL, creado_en DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP, reversado_por INT NULL, reversado_en DATETIME NULL, motivo_reversion VARCHAR(500) NULL,
+  UNIQUE KEY uq_aplicacion_clave (empresa_id, entidad_id, clave),
+  CONSTRAINT ck_aplicacion_monto CHECK (monto > 0),
+  CONSTRAINT ck_aplicacion_moneda CHECK (moneda IN ('GTQ','USD')),
+  CONSTRAINT ck_aplicacion_reversion CHECK ((reversado_por IS NULL AND reversado_en IS NULL AND motivo_reversion IS NULL) OR (reversado_por IS NOT NULL AND reversado_en IS NOT NULL AND motivo_reversion IS NOT NULL)),
+  CONSTRAINT fk_aplicacion_anticipo FOREIGN KEY (empresa_id, entidad_id, anticipo_id, cliente_id) REFERENCES fact_anticipo_lab(empresa_id, entidad_id, id, cliente_id),
+  CONSTRAINT fk_aplicacion_factura FOREIGN KEY (empresa_id, entidad_id, factura_id, cliente_id) REFERENCES fact_facturas(empresa_id, entidad_id, id, cliente_id),
+  CONSTRAINT fk_aplicacion_actor FOREIGN KEY (creado_por) REFERENCES usuarios(id),
+  CONSTRAINT fk_aplicacion_reversor FOREIGN KEY (reversado_por) REFERENCES usuarios(id)
+) ENGINE=InnoDB;

@@ -67,7 +67,13 @@
   "sql/mil-cxc-abierto-anticipo-lab.sql",
   "sql/mil-cxc-efectos-notas-lab.sql",
   "sql/mil-cxc-devolucion-reserva-lab.sql",
-  "scripts/prototipos/mil-cont04/migracion-candidata-laboratorio.sql"
+  "scripts/prototipos/mil-cont04/migracion-candidata-laboratorio.sql",
+  "docs/reportes-semanales/borrador-sql/REP-SEM-03-001-modelo-reportes-semanales.sql",
+  "docs/reportes-semanales/borrador-sql/REP-SEM-06-001-tarifas-adopcion-aditivo.sql",
+  "docs/reportes-semanales/borrador-sql/REP-SEM-06-002-economia-lineas-aditivo.sql",
+  "docs/reportes-semanales/borrador-sql/REP-SEM-06-003-exportaciones-aditivo.sql",
+  "docs/reportes-semanales/borrador-sql/REP-SEM-08-001-aprobacion-aditivo.sql",
+  "docs/reportes-semanales/borrador-sql/REP-SEM-08-002-inmutabilidad-triggers.sql"
  ],
  "excluidas": [
   {

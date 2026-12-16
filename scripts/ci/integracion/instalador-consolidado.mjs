@@ -8,7 +8,7 @@ export async function instalarConsolidado({ conf, db, crearBase = true, conserva
 const DEPENDENCIA = new Set([1005, 1215, 1824, 1146, 1451, 1452]);   // error por tabla/clave referenciada aún inexistente: se reintenta tras instalar otras unidades
   const conectar = () => mysql.createConnection({ ...conf, user: 'root', password: '', database: db, multipleStatements: true });
 // Las migraciones oficiales con bloque anónimo usan DELIMITER (cosa del cliente mariadb): se envían al servidor sin él, cerrando el bloque con «;».
-  const normalizar = (sql) => sql.replace(/^\s*DELIMITER\s+\S+\s*$/gim, '').replace(/^(\s*(?:END\s*)?)\/\/\s*$/gm, '$1;').replace(/\{\{\w*SCHEMA\w*\}\}/g, db);
+  const normalizar = (sql) => sql.replace(/^\s*DELIMITER\s+\S+\s*$/gim, '').replace(/(^|\S)[ \t]*\/\/[ \t]*$/gm, (_m, a) => `${a};`).replace(/\{\{\w*SCHEMA\w*\}\}/g, db);
   const aplicar = async (sql0) => { const sql = normalizar(sql0); const c = await conectar(); try { await c.query('SET SESSION foreign_key_checks=1'); await c.query(sql); return { ok: true }; } catch (e) { return { ok: false, errno: e.errno, error: `${e.code ?? ''} ${String(e.message).slice(0, 200)}` }; } finally { await c.end(); } };
 
 const admin = await mysql.createConnection({ ...conf, user: 'root', password: '' });
