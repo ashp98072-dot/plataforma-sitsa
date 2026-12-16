@@ -2,7 +2,7 @@ import { NextResponse } from "next/server";
 import { requireTenantModulo } from "@/lib/tenant";
 import { AccesoContable, ambitoDesdeRequest } from "../ambito";
 import { csv, cuerpo, idRuta, json, manejarError, NO_STORE } from "../http-comun";
-import { actualizarCentro, asignarLinea, cambiarDistribucionActiva, crearCentro, csvReportePorCentro, definirDistribucion, lineasAsignables, listarCentros, listarDistribuciones, reportePorCentro } from "./centros";
+import { actualizarCentro, asignarLinea, cambiarDistribucionActiva, crearCentro, csvReportePorCentro, xlsxReportePorCentro, definirDistribucion, lineasAsignables, listarCentros, listarDistribuciones, reportePorCentro } from "./centros";
 
 /**
  * Centros de costo (MIL-ACEL-09 §1, laboratorio). Empresa y usuario salen de la sesión; solo la entidad viene del cliente y se valida. Lecturas: módulo contabilidad + B1 consulta;
@@ -31,8 +31,9 @@ export async function centrosHttp(req: Request, slug: string, ruta: string[]): P
       if (m === "PUT" && b && !c) { const x = await cuerpo(req); return json(await asignarLinea(e, u, ambito, idRuta(b), { distribucionId: x.distribucionId, asignaciones: x.asignaciones })); }
     }
     if (a === "reporte" && m === "GET" && !b) {
-      const f = sp.get("formato"); if (f != null && f !== "csv") throw new AccesoContable("Formato no admitido.", 400);
+      const f = sp.get("formato"); if (f != null && f !== "csv" && f !== "xlsx") throw new AccesoContable("Formato no admitido.", 400);
       const r = await reportePorCentro(e, ambito, { desde: sp.get("desde"), hasta: sp.get("hasta") });
+      if (f === "xlsx") return new NextResponse(new Uint8Array(await xlsxReportePorCentro(r)), { headers: { "Content-Type": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", "Content-Disposition": `attachment; filename="estado-resultados-por-centro-${r.desde}-${r.hasta}.xlsx"`, ...NO_STORE } });
       return f === "csv" ? csv(csvReportePorCentro(r), "reporte-centros-de-costo-interno.csv") : json({ reporte: r });
     }
     return json({ error: "Ruta no encontrada." }, 404);

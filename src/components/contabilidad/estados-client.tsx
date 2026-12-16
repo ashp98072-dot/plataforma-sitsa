@@ -31,6 +31,11 @@ export function EstadosClient({ slug }: { slug: string }) {
   const [cmp, setCmp] = useState<{ clave: string; a: string; b: string; diferencia: string; porcentaje: string | null }[] | null>(null), [bd, setBd] = useState(""), [bh, setBh] = useState("");
   const [guardados, setGuardados] = useState<{ id: number; tipo: string; desde: string; hasta: string; huella: string }[]>([]), [verif, setVerif] = useState<Record<number, string>>({});
   const [cuentas, setCuentas] = useState<Cuenta[]>([]);
+  type PerCmp = { desde: string; hasta: string; acreditado: boolean; estadoId: number | null; huella: string | null; motivo: string | null };
+  const [rangos, setRangos] = useState<{ desde: string; hasta: string }[]>([{ desde: "", hasta: "" }, { desde: "", hasta: "" }]);
+  const [comp, setComp] = useState<{ periodos: PerCmp[]; lineas: { concepto: string; valores: (string | null)[]; variaciones: (string | null)[] }[]; acreditados: number; completo: boolean; etiqueta: string } | null>(null);
+  const qPeriodos = rangos.filter(r => r.desde && r.hasta).map(r => `${r.desde}:${r.hasta}`).join(",");
+  const comparativo = async () => { setError(""); setMsg(""); setOcupado(true); try { const r = await fetch(`${base}/estados/comparativo?${q(`tipo=${tipo}&periodos=${qPeriodos}`)}`, { cache: "no-store" }); const d = await r.json(); if (!r.ok) throw new Error(d.error ?? "No se pudo generar el comparativo."); setComp(d); } catch (e) { setComp(null); setError((e as Error).message); } finally { setOcupado(false); } };
   type Hall = { codigo: string; mensaje: string };
   const [pre, setPre] = useState<{ puedeCerrar: boolean; yaCerrado: boolean; resultado: string; bloqueantes: Hall[]; advertencias: Hall[] } | null>(null), [cierres, setCierres] = useState<{ id: number; tipo: string; desde: string; hasta: string; estado: string; resultado: string | null }[]>([]);
   const [tipoCierre, setTipoCierre] = useState("ANUAL"), [apertura, setApertura] = useState<{ cierreId: number | null; saldos: { codigo: string; nombre: string; debe: string; haber: string }[]; totalDebe: string; totalHaber: string } | null>(null), [verifAp, setVerifAp] = useState("");
@@ -83,7 +88,7 @@ export function EstadosClient({ slug }: { slug: string }) {
     <p className="text-sm no-imprimir">Clasificación y presentación configurables, de laboratorio: no están homologadas con Milenium ni aprobadas por Contabilidad.</p>
     <div className="no-imprimir flex flex-wrap gap-2 items-end">
       <label>Entidad <select data-testid="entidad" value={entidad} onChange={e => { setEntidad(e.target.value); setEstado(null); setCmp(null); }}><option value="">Seleccionar</option>{lista.map(e => <option key={e.id} value={e.id}>{e.codigo} — {e.nombre}</option>)}</select></label>
-      {["estados", "comparar", "guardados", "clasificacion", "cierre", "saldos"].map(t => <button key={t} type="button" data-testid={`tab-${t}`} aria-pressed={tab === t} onClick={() => { setTab(t); setError(""); setMsg(""); if (entidad && t === "guardados") void listar(); if (entidad && t === "clasificacion") void cargarClas(); if (entidad && t === "cierre") void listarCierres(); if (entidad && t === "saldos") void listarLotes(); }}>{{ estados: "Estados", comparar: "Comparar", guardados: "Guardados", clasificacion: "Clasificación", cierre: "Cierre", saldos: "Saldos iniciales" }[t]}</button>)}
+      {["estados", "comparar", "comparativo", "guardados", "clasificacion", "cierre", "saldos"].map(t => <button key={t} type="button" data-testid={`tab-${t}`} aria-pressed={tab === t} onClick={() => { setTab(t); setError(""); setMsg(""); if (entidad && t === "guardados") void listar(); if (entidad && t === "clasificacion") void cargarClas(); if (entidad && t === "cierre") void listarCierres(); if (entidad && t === "saldos") void listarLotes(); }}>{{ estados: "Estados", comparar: "Comparar", comparativo: "Comparativo de períodos", guardados: "Guardados", clasificacion: "Clasificación", cierre: "Cierre", saldos: "Saldos iniciales" }[t]}</button>)}
     </div>
     {error && <p role="alert" data-testid="error">{error}</p>}{msg && <p role="status" data-testid="msg">{msg}</p>}
     {entidad && (tab === "estados" || tab === "comparar") && <div className="no-imprimir flex flex-wrap gap-2 items-end">
@@ -96,6 +101,22 @@ export function EstadosClient({ slug }: { slug: string }) {
     </div>}
     {tab === "estados" && estado && <VistaEstado e={estado} />}
     {tab === "comparar" && cmp && <table data-testid="comparacion"><thead><tr><th>Concepto</th><th>Período A</th><th>Período B</th><th>Diferencia</th><th>%</th></tr></thead><tbody>{cmp.map(l => <tr key={l.clave}><td>{l.clave}</td><td className="num">{mon(l.a)}</td><td className="num">{mon(l.b)}</td><td className="num">{mon(l.diferencia)}</td><td className="num">{l.porcentaje ?? "—"}</td></tr>)}</tbody></table>}
+    {tab === "comparativo" && entidad && <div data-testid="panel-comparativo" className="space-y-2">
+      <p className="text-sm">Compara períodos con estado guardado y vigente; los períodos sin constancia se listan sin cifras y con su motivo. No se mezclan cálculos en vivo con constancias.</p>
+      <div className="no-imprimir flex flex-wrap gap-2 items-end">
+        <label>Estado <select aria-label="Estado del comparativo" value={tipo} onChange={e => { setTipo(e.target.value); setComp(null); }}>{TIPOS.map(([v, n]) => <option key={v} value={v}>{n}</option>)}</select></label>
+        {rangos.map((r, i) => <span key={i} className="flex gap-1 items-end"><label>Período {i + 1} desde <input aria-label={`Período ${i + 1} desde`} type="date" value={r.desde} onChange={e => setRangos(rangos.map((x, j) => j === i ? { ...x, desde: e.target.value } : x))} /></label><label>hasta <input aria-label={`Período ${i + 1} hasta`} type="date" value={r.hasta} onChange={e => setRangos(rangos.map((x, j) => j === i ? { ...x, hasta: e.target.value } : x))} /></label></span>)}
+        {rangos.length < 12 && <button type="button" onClick={() => setRangos([...rangos, { desde: "", hasta: "" }])}>Agregar período</button>}
+        <button type="button" data-primario="" disabled={ocupado || qPeriodos.split(",").filter(Boolean).length < 2} onClick={comparativo}>Generar comparativo</button>
+        {comp && <a className="btn" href={`${base}/estados/comparativo?${q(`tipo=${tipo}&periodos=${qPeriodos}&formato=csv`)}`}>Exportar CSV</a>}
+      </div>
+      {comp && <>
+        <p role="status">{comp.completo ? "Todos los períodos están acreditados." : `Acreditados ${comp.acreditados} de ${comp.periodos.length}: los demás se muestran sin cifras.`} {comp.etiqueta}</p>
+        <table data-testid="comparativo-tabla"><caption>Comparativo de períodos acreditados</caption><thead><tr><th scope="col">Concepto</th>{comp.periodos.map((p, i) => <th scope="col" key={i}>{p.desde} a {p.hasta}<br />{p.acreditado ? <span title={p.huella ?? ""}>Estado #{p.estadoId} · huella {String(p.huella).slice(0, 8)}</span> : <span>Sin cifras: {p.motivo}</span>}</th>)}</tr></thead>
+          <tbody>{comp.lineas.map(l => <tr key={l.concepto}><td>{l.concepto}</td>{l.valores.map((v, i) => <td className="num" key={i}>{v == null ? "—" : mon(v)}{l.variaciones[i] != null && i > 0 ? <small> (Δ {mon(l.variaciones[i])})</small> : null}</td>)}</tr>)}</tbody></table>
+        <p className="text-sm">Trazabilidad: cada columna cita el estado guardado y su huella; verifíquelo en la pestaña «Guardados». El detalle por centro de costo está en la pantalla de Centros de costo (concilia con el Estado de Resultados).</p>
+      </>}
+    </div>}
     {tab === "guardados" && entidad && guardados.length === 0 && <p className="vacio">Todavía no hay estados guardados para esta entidad.</p>}
     {tab === "guardados" && entidad && guardados.length > 0 && <table data-testid="guardados"><thead><tr><th>#</th><th>Estado</th><th>Período</th><th>Huella</th><th>Integridad</th></tr></thead><tbody>{guardados.map(g => <tr key={g.id}><td>{g.id}</td><td>{g.tipo}</td><td>{g.desde} a {g.hasta}</td><td title={g.huella}>{g.huella.slice(0, 10)}…</td><td><button type="button" data-testid={`verificar-${g.id}`} onClick={() => verificar(g.id)}>Verificar</button> <span data-testid={`integridad-${g.id}`}>{verif[g.id] ?? ""}</span></td></tr>)}</tbody></table>}
 

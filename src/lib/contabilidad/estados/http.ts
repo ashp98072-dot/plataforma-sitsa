@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { requireTenantContReporte } from "@/lib/tenant";
 import { ambitoDesdeRequest, errorAmbito } from "../ambito";
+import { comparativoAcreditado } from "./comparativo";
 import { auxiliarCuenta, compararEstado, consultarEstado, generarEstado, guardarClasificacion, leerClasificacion, leerEstado, listarEstados, verificarEstado, ErrorEstados } from "./estados";
 import { EstadoInvalido } from "./calculo";
 import { cerrarEjercicio, cerrarMes, listarCierres, precierre, registrarAjuste, revertirCierre, saldosApertura, verificarApertura } from "../cierre-contable";
@@ -30,6 +31,18 @@ export async function estadosHttp(req: Request, slug: string, ruta: string[]) {
       return json(e);
     }
     if (m === "GET" && a === "comparar" && ruta.length === 1) return json(await compararEstado(empresaId, ambito.entidadId, { tipo: sp.get("tipo"), a: { desde: sp.get("adesde"), hasta: sp.get("ahasta") }, b: { desde: sp.get("bdesde"), hasta: sp.get("bhasta") } }));
+    if (m === "GET" && a === "comparativo" && ruta.length === 1) {
+      // periodos=AAAA-MM-DD:AAAA-MM-DD,AAAA-MM-DD:AAAA-MM-DD (2 a 12). Solo períodos con estado guardado y vigente muestran cifras.
+      const periodos = (sp.get("periodos") ?? "").split(",").filter(Boolean).map(x => { const [desde, hasta] = x.split(":"); return { desde, hasta }; });
+      const r = await comparativoAcreditado(empresaId, ambito.entidadId, { tipo: sp.get("tipo"), periodos });
+      if (sp.get("formato") === "csv") {
+        const cel = (v: string | null) => { const t = v ?? ""; const u = /^[=+\-@\t\r]/.test(t) ? `'${t}` : t; return /[",\n\r]/.test(u) ? `"${u.replaceAll('"', '""')}"` : u; };
+        const cab = ["concepto", ...r.periodos.map(p => `${p.desde}..${p.hasta}${p.acreditado ? "" : " (sin cifras: " + p.motivo + ")"}`), ...r.periodos.slice(1).map((p, i) => `variacion_${i + 2}`)];
+        const filas = r.lineas.map(l => [l.concepto, ...l.valores, ...l.variaciones.slice(1)].map(x => cel(x == null ? null : String(x))).join(","));
+        return new NextResponse([`# ${r.etiqueta}`, cab.map(cel).join(","), ...filas].join("\n") + "\n", { headers: { "Content-Type": "text/csv; charset=utf-8", "Content-Disposition": `attachment; filename="comparativo-${r.tipo}.csv"`, ...NO_STORE } });
+      }
+      return json(r);
+    }
     if (m === "GET" && a === "auxiliar" && ruta.length === 1) return json(await auxiliarCuenta(empresaId, ambito.entidadId, { cuentaId: sp.get("cuentaId"), desde: sp.get("desde"), hasta: sp.get("hasta") }));
     if (a === "clasificacion" && ruta.length === 1) {
       if (m === "GET") return json(await leerClasificacion(empresaId, ambito.entidadId));

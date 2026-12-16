@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
 import mysql, { type Pool, type PoolConnection, type RowDataPacket } from "mysql2/promise";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
-import { crearCentro, actualizarCentro, listarCentros, definirDistribucion, asignarLinea, copiarAsignacionesAReverso, reportePorCentro, repartir, listarDistribuciones, lineasAsignables, csvReportePorCentro } from "./centros";
+import { crearCentro, actualizarCentro, listarCentros, definirDistribucion, asignarLinea, copiarAsignacionesAReverso, reportePorCentro, xlsxReportePorCentro, repartir, listarDistribuciones, lineasAsignables, csvReportePorCentro } from "./centros";
 import { guardarClasificacion } from "@/lib/contabilidad/estados/estados";
 
 const state = vi.hoisted(() => ({ pool: null as Pool | null }));
@@ -162,6 +162,11 @@ describe.skipIf(!habilitado)("Centros de costo contables / MariaDB desechable", 
     expect(rep.sinAsignar).toEqual({ ingresos: "0.00", gastos: "25.50", resultado: "-25.50" });
     expect(rep.totalReporte).toBe("574.50"); expect(rep.resultadoEstado).toBe("574.50"); expect(rep.conciliado).toBe(true);
     expect((await reportePorCentro(1, CB, { desde: "2026-12-11", hasta: "2026-12-31" })).totalReporte).toBe("0.00");   // otra entidad: sin mezcla
+    // Excel desde la pantalla: mismo reporte, importes numéricos exactos, con la diferencia «sin asignar» visible y separada
+    const wb = new (await import("exceljs")).default.Workbook(); await wb.xlsx.load((await xlsxReportePorCentro(rep)) as never);
+    const ws = wb.getWorksheet("Resultados por centro")!; const filas = ws.getSheetValues().map(r => (Array.isArray(r) ? r.slice(1) : [])) as unknown[][];
+    expect(filas.some(r => r[0] === "(sin asignar)" && r[4] === -25.5)).toBe(true);
+    expect(filas.some(r => r[0] === "TOTAL REPORTE" && r[4] === 574.5)).toBe(true); expect(filas.some(r => r[0] === "RESULTADO DEL ESTADO" && r[4] === 574.5)).toBe(true);
     void sinAsignar;
   });
 

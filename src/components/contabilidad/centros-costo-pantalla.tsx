@@ -111,7 +111,7 @@ function Reporte({ ctx }: { ctx: ContextoLab }) {
       <button className={CLASE_BOTON} type="submit">Generar reporte</button>
     </form>
     {r && <>
-      <div className="flex gap-2 print:hidden"><a className={CLASE_BOTON} href={`${base}/reporte?${ctx.q}&desde=${r.desde}&hasta=${r.hasta}&formato=csv`}>Exportar CSV</a><button className={CLASE_BOTON} onClick={() => window.print()}>Imprimir</button></div>
+      <div className="flex gap-2 print:hidden"><a className={CLASE_BOTON} href={`${base}/reporte?${ctx.q}&desde=${r.desde}&hasta=${r.hasta}&formato=csv`}>Exportar CSV</a><a className={CLASE_BOTON} href={`${base}/reporte?${ctx.q}&desde=${r.desde}&hasta=${r.hasta}&formato=xlsx`}>Exportar Excel</a><button className={CLASE_BOTON} onClick={() => window.print()}>Imprimir</button></div>
       <p role="status">{r.conciliado ? "Conciliado con el Estado de Resultados" : "NO concilia con el Estado de Resultados"}: total del reporte {fmtMonto(r.totalReporte)} · resultado del estado {fmtMonto(r.resultadoEstado)}</p>
       <div className={CLASE_TABLA}><table className="w-full text-left text-sm"><caption className="pb-2 text-left">Resultado por centro de costo del {r.desde} al {r.hasta}</caption>
         <thead><tr>{["Centro", "Ingresos", "Gastos", "Resultado", "Resultado acumulado"].map(h => <th key={h} scope="col" className={CLASE_TH}>{h}</th>)}</tr></thead>
