@@ -7,7 +7,7 @@ vi.mock('../autorizacion-fiscal-b1',()=>({autorizarFiscalB1Tx:m.auth}));
 import { acreditarVencimiento, guardarCondicion } from './condiciones';
 const a={entidadId:5,usuarioId:9,admin:false};
 const k='clave-sintetica-0001';
-beforeEach(()=>{vi.resetAllMocks();m.lab.mockResolvedValue(true);m.auth.mockResolvedValue({permitido:true});m.query.mockImplementation(async(sql:string)=>sql.includes('SELECT huella')?[[]]:[[{id:4,fecha:'2026-01-01'}]]);m.execute.mockResolvedValue([{}]);});
+beforeEach(()=>{vi.resetAllMocks();m.lab.mockResolvedValue(true);m.auth.mockResolvedValue({permitido:true});m.query.mockImplementation(async(sql:string)=>sql.includes('SELECT huella')||sql.includes('SELECT id FROM cxc_vencimiento_lab')?[[]]:[[{id:4,fecha:'2026-01-01'}]]);m.execute.mockResolvedValue([{}]);});
 it('registra crédito explícito con fuente y ámbito',async()=>{
  await guardarCondicion(1,a,{clienteId:4,tipo:'CREDITO',dias:30,procedencia:'Contrato firmado',clave:k});
  expect(m.execute).toHaveBeenCalledWith(expect.stringContaining('INSERT INTO cxc_condicion_lab'),expect.arrayContaining([1,5,4,'CREDITO',30,'Contrato firmado',9,k]));

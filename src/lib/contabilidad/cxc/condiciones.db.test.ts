@@ -4,7 +4,7 @@ import mysql, { type Connection, type Pool, type RowDataPacket } from 'mysql2/pr
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 const s=vi.hoisted(()=>({pool:null as Pool|null}));
 vi.mock('@/lib/db',()=>({getPool:()=>s.pool}));
-import { acreditarVencimiento, acreditarVencimientoEmisionTx, acreditarVencimientoEnEmisionTx, guardarCondicion } from './condiciones';
+import { acreditarVencimiento, acreditarVencimientoEmisionTx, acreditarVencimientoEnEmisionTx, guardarCondicion, rectificarVencimiento } from './condiciones';
 import { estadoCuentaLab } from './estado-cuenta-lab';
 const port=Number(process.env.CXC_TEST_DB_PORT||0), db=`cxc_cond_${randomUUID().replaceAll('-','')}`;
 let admin:Connection;
@@ -108,5 +108,51 @@ describe.skipIf(!port)('condiciones CxC en MariaDB desechable',()=>{
    await expect(acreditarVencimientoEnEmisionTx(c,{empresaId:1,entidadId:5,usuarioId:9},{facturaId:16,clienteId:4,fechaEmision:'2026-01-01'})).resolves.toMatchObject({acreditado:true,reutilizado:true});
    await c.rollback();
   } finally {await c.rollback();c.release();if(cambio)await cambio.catch(()=>{});}
+ });
+ it('serializa emisión con acreditación manual y reintento con rectificación explícita',async()=>{
+  await s.pool!.query("INSERT INTO fact_facturas VALUES (17,1,5,4,'2026-01-01','Emitida','F7','GTQ',100)");
+  const c=await s.pool!.getConnection(), ambito={empresaId:1,entidadId:5,usuarioId:9}, entrada={facturaId:17,clienteId:4,fechaEmision:'2026-01-01'};
+  let manual:Promise<unknown>|undefined;
+  try {
+   await c.beginTransaction();
+   const emitida=await acreditarVencimientoEnEmisionTx(c,ambito,entrada);
+   manual=acreditarVencimiento(1,a,{facturaId:17,fechaVencimiento:'2026-05-01',procedencia:'Registro manual',clave:'vencimiento-manual-17'});
+   const resultadoManual=manual.then(()=>({ok:true}),e=>({ok:false,e}));
+   expect(await Promise.race([resultadoManual.then(()=>true),new Promise<false>(r=>setTimeout(()=>r(false),150))])).toBe(false);
+   await c.commit();
+   expect(await resultadoManual).toMatchObject({ok:false,e:{status:409}});
+   await c.beginTransaction();
+   expect(await acreditarVencimientoEnEmisionTx(c,ambito,entrada)).toEqual({...emitida,reutilizado:true});
+   const rectificacion=rectificarVencimiento(1,a,{facturaId:17,fechaVencimiento:'2026-05-01',procedencia:'Corrección documentada',clave:'vencimiento-rectif-17'});
+   expect(await Promise.race([rectificacion.then(()=>true),new Promise<false>(r=>setTimeout(()=>r(false),150))])).toBe(false);
+   await c.commit();
+   await rectificacion;
+   await c.beginTransaction();
+   expect(await acreditarVencimientoEnEmisionTx(c,ambito,entrada)).toEqual({...emitida,reutilizado:true});
+   await c.commit();
+   const [historial]=await s.pool!.query<RowDataPacket[]>("SELECT DATE_FORMAT(fecha_vencimiento,'%Y-%m-%d') fecha FROM cxc_vencimiento_lab WHERE empresa_id=1 AND entidad_id=5 AND factura_id=17 ORDER BY id");
+   expect(historial.map(x=>x.fecha)).toEqual(['2026-04-01','2026-05-01']);
+  } finally {await c.rollback();c.release();if(manual)await manual.catch(()=>{});}
+ });
+ it('la revocación concurrente confirmada antes de autorizar impide la acreditación',async()=>{
+  await s.pool!.query("INSERT INTO fact_facturas VALUES (18,1,5,4,'2026-01-01','Emitida','F8','GTQ',100)");
+  const revoca=await s.pool!.getConnection(), emite=await s.pool!.getConnection();
+  let pendiente:Promise<unknown>|undefined;
+  try {
+   await revoca.beginTransaction();
+   await revoca.query('UPDATE cont_fiscal_asignaciones SET vigente=0 WHERE empresa_id=1 AND entidad_id=5 AND usuario_id=9');
+   await emite.beginTransaction();
+   pendiente=acreditarVencimientoEnEmisionTx(emite,{empresaId:1,entidadId:5,usuarioId:9},{facturaId:18,clienteId:4,fechaEmision:'2026-01-01'});
+   const resultado=pendiente.then(()=>({ok:true}),e=>({ok:false,e}));
+   expect(await Promise.race([resultado.then(()=>true),new Promise<false>(r=>setTimeout(()=>r(false),150))])).toBe(false);
+   await revoca.commit();
+   expect(await resultado).toMatchObject({ok:false,e:{status:403}});
+   await emite.rollback();
+   const [rows]=await s.pool!.query<RowDataPacket[]>('SELECT COUNT(*) n FROM cxc_emision_vencimiento_lab WHERE factura_id=18');expect(Number(rows[0].n)).toBe(0);
+  } finally {
+   await revoca.rollback();await emite.rollback();revoca.release();emite.release();
+   if(pendiente)await pendiente.catch(()=>{});
+   await s.pool!.query('UPDATE cont_fiscal_asignaciones SET vigente=1 WHERE empresa_id=1 AND entidad_id=5 AND usuario_id=9');
+  }
  });
 });

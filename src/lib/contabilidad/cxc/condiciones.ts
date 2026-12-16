@@ -44,14 +44,24 @@ export async function guardarCondicion(empresa: number, a: AmbitoContable, d: Re
     await c.execute('INSERT INTO cxc_condicion_lab (empresa_id,entidad_id,cliente_id,tipo,dias,procedencia,creado_por,clave,huella) VALUES (?,?,?,?,?,?,?,?,?)',[empresa,a.entidadId,cliente,tipo,dias,fuente,a.usuarioId,k,h]); return { ok: true, repetido: false }; });
 }
 export async function acreditarVencimiento(empresa: number, a: AmbitoContable, d: Record<string, unknown>) {
+  return escribirVencimientoManual(empresa,a,d,false);
+}
+/** Rectificación explícita: añade una versión y conserva el historial. */
+export async function rectificarVencimiento(empresa: number, a: AmbitoContable, d: Record<string, unknown>) {
+  return escribirVencimientoManual(empresa,a,d,true);
+}
+async function escribirVencimientoManual(empresa: number, a: AmbitoContable, d: Record<string, unknown>, rectificacion: boolean) {
   const factura = id(d.facturaId), vencimiento = fecha(d.fechaVencimiento), fuente = origen(d.procedencia), k = clave(d.clave), h = huella([empresa,a.entidadId,a.usuarioId,factura,vencimiento,fuente]);
   return conTx(async c => {
-    const [r] = await c.query<RowDataPacket[]>("SELECT id,DATE_FORMAT(fecha_emision,'%Y-%m-%d') fecha FROM fact_facturas WHERE empresa_id=? AND entidad_id=? AND id=? AND estado_admin='Emitida' FOR UPDATE", [empresa,a.entidadId,factura]);
     await acceso(c, empresa, a, 'gestion');
+    const [r] = await c.query<RowDataPacket[]>("SELECT id,DATE_FORMAT(fecha_emision,'%Y-%m-%d') fecha FROM fact_facturas WHERE empresa_id=? AND entidad_id=? AND id=? AND estado_admin='Emitida' FOR UPDATE", [empresa,a.entidadId,factura]);
     if (!r.length) throw new AccesoContable('Factura no disponible.',404);
     if (!r[0].fecha || vencimiento < String(r[0].fecha)) throw new AccesoContable('El vencimiento precede a la emisión o no hay fecha acreditada.',400);
     const [previo] = await c.query<RowDataPacket[]>('SELECT huella FROM cxc_vencimiento_lab WHERE empresa_id=? AND entidad_id=? AND clave=? FOR UPDATE',[empresa,a.entidadId,k]);
     if (previo.length) { if (previo[0].huella !== h) throw new AccesoContable('Clave utilizada con otros datos.',409); return { ok: true, repetido: true }; }
+    const [historial] = await c.query<RowDataPacket[]>('SELECT id FROM cxc_vencimiento_lab WHERE empresa_id=? AND entidad_id=? AND factura_id=? ORDER BY id DESC LIMIT 1 FOR UPDATE',[empresa,a.entidadId,factura]);
+    if (historial.length && !rectificacion) throw new AccesoContable('La factura ya tiene un vencimiento acreditado; requiere revisión explícita.',409);
+    if (!historial.length && rectificacion) throw new AccesoContable('No existe vencimiento que rectificar.',409);
     await c.execute('INSERT INTO cxc_vencimiento_lab (empresa_id,entidad_id,factura_id,fecha_vencimiento,procedencia,creado_por,clave,huella) VALUES (?,?,?,?,?,?,?,?)',[empresa,a.entidadId,factura,vencimiento,fuente,a.usuarioId,k,h]); return { ok: true, repetido: false }; });
 }
 
@@ -62,10 +72,10 @@ export async function acreditarVencimientoEmisionTx(
 ) {
   const empresaId=id(empresa), entidadId=id(a.entidadId), usuarioId=id(a.usuarioId);
   const facturaId=id(entrada.facturaId), clienteId=id(entrada.clienteId), fechaEmision=fecha(entrada.fechaEmision);
-  // Facturación mantiene este bloqueo desde la emisión. El orden es documento, ámbito, B1, cliente y condición.
+  // Empresa → entidad → B1 preceden a la factura en Facturación y en los escritores CxC.
+  await acceso(c,empresaId,{...a,entidadId,usuarioId},'gestion');
   const [facturas]=await c.query<RowDataPacket[]>(`SELECT cliente_id,DATE_FORMAT(fecha_emision,'%Y-%m-%d') fecha,estado_admin
     FROM fact_facturas WHERE empresa_id=? AND entidad_id=? AND id=? FOR UPDATE`,[empresaId,entidadId,facturaId]);
-  await acceso(c,empresaId,{...a,entidadId,usuarioId},'gestion');
   const factura=facturas[0];
   if (!factura || Number(factura.cliente_id)!==clienteId || factura.fecha!==fechaEmision || factura.estado_admin!=='Emitida')
     throw new AccesoContable('Factura emitida no disponible o datos inconsistentes.',409);
