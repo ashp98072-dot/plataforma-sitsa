@@ -2,7 +2,9 @@ import { readFileSync } from 'node:fs';
 import mysql, { type Connection, type RowDataPacket } from 'mysql2/promise';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { getPool } from '@/lib/db';
-import { registrarCobro } from '@/lib/facturacion/cobros';
+import { anularCobro, registrarCobro } from '@/lib/facturacion/cobros';
+import { importarExtracto } from '@/lib/tesoreria/conciliacion';
+import { conciliarIngresosAutomatico, deshacerConciliacionIngreso, historialConciliacionesIngreso } from '@/lib/tesoreria/conciliacion-ingresos';
 import { definirReglaTx } from '@/lib/contabilidad/motor';
 import { ORIGENES_INGRESO } from '@/lib/tesoreria/ingresos-origenes';
 
@@ -55,7 +57,7 @@ describe.skipIf(!enabled)('cobro integrado con Tesorería en MariaDB real', () =
     await admin.commit();
     await admin.query("CREATE USER 'mil06_ci'@'%' IDENTIFIED BY 'ci-local-desechable'");
     await admin.query(`GRANT SELECT ON ${db}.* TO 'mil06_ci'@'%'`);
-    for (const t of ['fact_cobros','fact_cobro_aplicaciones','auditoria','tes_ingresos_lab','tes_eventos','cont_asientos','cont_asiento_detalle','cont_eventos','cont_control_libro']) await admin.query(`GRANT INSERT,UPDATE ON ${db}.${t} TO 'mil06_ci'@'%'`);
+    for (const t of ['fact_cobros','fact_cobro_aplicaciones','auditoria','tes_ingresos_lab','tes_eventos','cont_asientos','cont_asiento_detalle','cont_eventos','cont_control_libro','tes_extractos','tes_extracto_lineas','tes_conciliaciones_ingreso_lab']) await admin.query(`GRANT INSERT,UPDATE ON ${db}.${t} TO 'mil06_ci'@'%'`);
   }, 120000);
   afterAll(async () => { await getPool().end(); await admin?.end(); });
   it('Q250 deja saldo Q750 y un ingreso con un asiento Bancos/Clientes', async () => {
@@ -83,5 +85,44 @@ describe.skipIf(!enabled)('cobro integrado con Tesorería en MariaDB real', () =
     await expect(registrarCobro(actor,10,{...entrada,referencia:'OTRA'})).rejects.toMatchObject({codigo:'CLAVE_REUTILIZADA'});
     const [r] = await rows('SELECT (SELECT COUNT(*) FROM tes_ingresos_lab) ingresos,(SELECT COUNT(*) FROM cont_eventos) eventos,(SELECT COUNT(*) FROM cont_asientos) asientos');
     expect(Object.values(r).map(Number)).toEqual([1,1,1]);
+  });
+  it('la revocación fiscal rechaza un cobro y su anulación sin alterar el ingreso', async () => {
+    await admin.query('UPDATE cont_fiscal_asignaciones SET puede_gestionar=0 WHERE empresa_id=1 AND entidad_id=10 AND usuario_id=91');
+    try {
+      await expect(registrarCobro(actor,10,{clienteId:20,fechaCobro:'2026-12-10',referencia:'DEP-101',claveIdempotencia:'cobro-integrado-0001',cuentaBancariaId:1,aplicaciones:[{facturaId:101,monto:'250.00'}]})).rejects.toMatchObject({codigo:'SIN_AUTORIZACION_FISCAL'});
+      await expect(anularCobro(actor,10,1,'Corrección sintética')).rejects.toMatchObject({codigo:'SIN_AUTORIZACION_FISCAL'});
+      expect((await rows('SELECT estado FROM tes_ingresos_lab WHERE origen_id=1'))[0].estado).toBe('REGISTRADO');
+    } finally { await admin.query('UPDATE cont_fiscal_asignaciones SET puede_gestionar=1 WHERE empresa_id=1 AND entidad_id=10 AND usuario_id=91'); }
+  });
+  it('conciliación bloquea la reversión y desconciliar permite revertir el mismo hecho', async () => {
+    const a={empresaId:1,entidadId:10}, u={id:91};
+    const extracto=await importarExtracto(a,u,{cuentaBancariaId:1,saldoInicial:'0.00',saldoFinal:'250.00',csv:'fecha,descripcion,referencia,monto\n2026-12-10,Depósito,DEP-101,250.00'});
+    expect((await conciliarIngresosAutomatico(a,u,extracto.id)).conciliadas).toBe(1);
+    await expect(anularCobro(actor,10,1,'Corrección sintética')).rejects.toMatchObject({codigo:'INGRESO_CONCILIADO'});
+    const conciliaciones=await historialConciliacionesIngreso(a,{ingresoId:1});
+    const activa=conciliaciones.find(c=>c.activa);
+    expect(activa).toBeDefined();
+    await deshacerConciliacionIngreso(a,u,activa!.id,{motivo:'Desconciliación sintética'});
+    const modo=process.env.MIL06_ESTADOS_LAB;
+    process.env.MIL06_ESTADOS_LAB='no';
+    try { await expect(anularCobro(actor,10,1,'Corrección sintética')).rejects.toThrow('Laboratorio no disponible'); }
+    finally { process.env.MIL06_ESTADOS_LAB=modo; }
+    expect((await rows('SELECT estado FROM tes_ingresos_lab WHERE origen_id=1'))[0].estado).toBe('REGISTRADO');
+    await anularCobro(actor,10,1,'Corrección sintética');
+    expect((await rows('SELECT estado FROM tes_ingresos_lab WHERE origen_id=1'))[0].estado).toBe('REVERTIDO');
+    expect((await rows('SELECT estado FROM fact_cobros WHERE id=1'))[0].estado).toBe('ANULADO');
+    const mayor=await rows('SELECT c.codigo,SUM(d.debe-d.haber) saldo FROM cont_asiento_detalle d JOIN cont_cuentas c ON c.id=d.cuenta_id GROUP BY c.codigo ORDER BY c.codigo');
+    expect(mayor.map(x=>[x.codigo,String(x.saldo)])).toEqual([['1101','0.00'],['1103','0.00']]);
+  });
+  it('un cobro múltiple aplica el mismo ingreso a dos facturas', async () => {
+    const rule=ORIGENES_INGRESO.CXC_COBRO;
+    await admin.beginTransaction();
+    await definirReglaTx(admin as never,1,{entidadId:10,usuarioId:91,admin:false},{tipo:rule.tipoEvento,moneda:'GTQ',estado:'SINTETICA',lineas:rule.regla});
+    await admin.commit();
+    await admin.query("INSERT INTO fact_facturas VALUES(103,1,10,20,'Emitida',200.00,'GTQ','F-103'),(104,1,10,20,'Emitida',300.00,'GTQ','F-104')");
+    const r=await registrarCobro(actor,10,{clienteId:20,fechaCobro:'2026-12-10',referencia:'DEP-MULTI',claveIdempotencia:'cobro-integrado-multiple',cuentaBancariaId:1,aplicaciones:[{facturaId:103,monto:'200.00'},{facturaId:104,monto:'150.00'}]});
+    expect(r.cobro.montoTotal).toBe('350.00');
+    const [estado]=await rows('SELECT (SELECT COUNT(*) FROM fact_cobro_aplicaciones WHERE cobro_id=?) aplicaciones,(SELECT COUNT(*) FROM tes_ingresos_lab WHERE origen_tipo=\'CXC_COBRO\' AND origen_id=?) ingresos',( [r.cobro.id,r.cobro.id]));
+    expect(Object.values(estado).map(Number)).toEqual([2,1]);
   });
 });
