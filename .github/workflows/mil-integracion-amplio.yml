@@ -141,7 +141,7 @@ jobs:
           REP_ARNES_DESTRUCTIVO: 'SI'
         run: |
           mkdir -p artifacts/fiscal-fact
-          npx vitest run src/lib/facturacion/fiscal-cierre.db.test.ts src/lib/facturacion/integracion-vigente.db.test.ts src/lib/facturacion/recorrido-contable-factura.db.test.ts src/lib/facturacion/desde-reporte.db.test.ts src/lib/facturacion/emision-vencimiento.db.test.ts --no-file-parallelism --reporter=default --reporter=json --outputFile=artifacts/fiscal-fact/vigente.json
+          npx vitest run src/lib/facturacion/fiscal-cierre.db.test.ts src/lib/facturacion/integracion-vigente.db.test.ts src/lib/facturacion/recorrido-contable-factura.db.test.ts src/lib/facturacion/desde-reporte.db.test.ts src/lib/facturacion/emision-vencimiento.db.test.ts src/lib/facturacion/notas-fiscales-lab.db.test.ts --no-file-parallelism --reporter=default --reporter=json --outputFile=artifacts/fiscal-fact/vigente.json
           node -e "const r=require('./artifacts/fiscal-fact/vigente.json'); if(r.numFailedTests || r.numPendingTests || r.numPassedTests < 116) throw Error('Pruebas incompletas: '+JSON.stringify([r.numPassedTests,r.numFailedTests,r.numPendingTests]))"
       - name: Concurrencia fiscal repetida (J/K) en MariaDB 11.8.9 — sin 403 espurios
         env:
