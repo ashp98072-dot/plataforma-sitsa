@@ -44,6 +44,7 @@ try{
  let ready=false;for(let i=0;i<120;i++){if(next.exitCode!==null)throw Error('Next finalizo');try{await fetch('http://127.0.0.1:3159/login');ready=true;break;}catch{await new Promise(r=>setTimeout(r,1000));}}assert(ready);
  const now=Math.floor(Date.now()/1000);async function token(id,username){return new SignJWT({id,username,rol:'Contabilidad',accesoTodas:false,empresaId:1,empresaSlug:'qa',empresaNombre:'Empresa sintetica',authAt:now,lastActivityAt:now}).setProtectedHeader({alg:'HS256'}).setIssuedAt(now).setExpirationTime(now+3600).sign(new TextEncoder().encode(secret));}
  browser=await chromium.launch({headless:true,executablePath:'/usr/bin/google-chrome',args:['--no-sandbox']});const context=await browser.newContext({viewport:{width:1440,height:1000}});await context.addCookies([{name:'sitsa_session',value:await token(93,'conta_qa'),url:'http://127.0.0.1:3159',httpOnly:true,sameSite:'Lax'}]);page=await context.newPage();
+ if(process.env.MIL_ACEL_ESTADO!=='si'){
  await page.goto('http://127.0.0.1:3159/e/qa/contabilidad/cxc',{waitUntil:'domcontentloaded',timeout:120000});await page.getByRole('heading',{name:'Cuentas por cobrar'}).waitFor({timeout:60000});await page.getByText('SINT-01',{exact:true}).waitFor({timeout:30000});
  check('factura visible con permiso',true);await page.screenshot({path:`${out}/documentos.png`,fullPage:true});result.screenshots.push('documentos.png');
  const [asientosAntes]=await c.query('SELECT * FROM cont_asientos ORDER BY id');const [detallesAntes]=await c.query('SELECT * FROM cont_asiento_detalle ORDER BY id');
@@ -79,6 +80,7 @@ try{
  const diario=await (await context.request.get('http://127.0.0.1:3159/api/empresas/qa/contabilidad/reportes/diario?entidad=5')).json();const balance=await (await context.request.get('http://127.0.0.1:3159/api/empresas/qa/contabilidad/reportes/balance?entidad=5')).json();check('diario y balance mismo esquema tras cobros',diario.totalesRango.debe==='100.10'&&diario.totalesRango.haber==='100.10'&&balance.totales.totalDebe==='100.10'&&balance.totales.totalHaber==='100.10');
  const bancos=await (await context.request.get('http://127.0.0.1:3159/api/empresas/qa/contabilidad/bancos?entidad=5')).json();const mayorBanco=await (await context.request.get('http://127.0.0.1:3159/api/empresas/qa/contabilidad/bancos/1/mayor?entidad=5')).json();check('catalogo bancario y mayor misma partida',bancos.bancos.some(x=>x.id===1&&x.cuenta.codigo==='1101')&&mayorBanco.procedencia==='LIBRO_MAYOR'&&mayorBanco.movimientos.length===1&&mayorBanco.movimientos[0].debe==='100.10');
  await page.screenshot({path:`${out}/diario-tras-cobros.png`,fullPage:true});result.screenshots.push('diario-tras-cobros.png');
+ }
  if(process.env.MIL_ACEL_ESTADO==='si'){
   await c.query(`CREATE TABLE cont_motor_laboratorio(id INT PRIMARY KEY); INSERT INTO cont_motor_laboratorio VALUES(1);
    CREATE TABLE fact_anticipo_lab(id INT PRIMARY KEY,empresa_id INT,entidad_id INT,cliente_id INT,fecha DATE,monto DECIMAL(14,2),referencia VARCHAR(120),moneda CHAR(3));
