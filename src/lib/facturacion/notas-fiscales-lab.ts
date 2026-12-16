@@ -15,7 +15,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import Decimal from "decimal.js";
 import type { PoolConnection, ResultSetHeader, RowDataPacket } from "mysql2/promise";
-import { type AmbitoContable } from "@/lib/contabilidad/ambito";
+import { AccesoContable, type AmbitoContable } from "@/lib/contabilidad/ambito";
 import { conTx, exigirGestionTx } from "@/lib/contabilidad/estados/estados";
 import { esLaboratorioTx } from "@/lib/contabilidad/motor";
 import { getPool } from "@/lib/db";
@@ -25,8 +25,8 @@ export type TipoNota = (typeof TIPOS_NOTA)[number];
 export const ESTADOS_NOTA = ["BORRADOR", "SOLICITADA", "CERTIFICADA", "RECHAZADA", "INCIERTA", "ANULADA"] as const;
 export type EstadoNota = (typeof ESTADOS_NOTA)[number];
 
-export class ErrorNota extends Error {
-  constructor(message: string, readonly codigo: string, readonly status = 409) { super(message); this.name = "ErrorNota"; }
+export class ErrorNota extends AccesoContable {
+  constructor(message: string, readonly codigo: string, status = 409) { super(message, status); this.name = "ErrorNota"; }
 }
 
 export type IdentidadNota = { autorizacion: string; serie: string; numero: string; fechaCertificacion: string };
@@ -333,6 +333,16 @@ export async function listarNotas(empresaId: number, ambito: AmbitoContable, f: 
     const lim = Math.min(Math.max(Math.trunc(f.limite ?? 200), 1), 500);
     const [r] = await c.query<RowDataPacket[]>(`SELECT ${COLS} FROM fact_notas_lab WHERE ${w.join(" AND ")} ORDER BY id DESC LIMIT ${lim}`, p);
     return r.map(aNota);
+  });
+}
+
+export async function obtenerNota(empresaId: number, ambito: AmbitoContable, notaId: unknown): Promise<NotaFila> {
+  const id = idv(notaId, "Nota");
+  return leer(async c => {
+    await autorizarLectura(c, empresaId, ambito);
+    const [r] = await c.query<RowDataPacket[]>(`SELECT ${COLS} FROM fact_notas_lab WHERE empresa_id=? AND entidad_id=? AND id=?`, [empresaId, ambito.entidadId, id]);
+    if (!r[0]) throw new ErrorNota("Nota no encontrada en esta entidad.", "NOTA_NO_ENCONTRADA", 404);
+    return aNota(r[0]);
   });
 }
 
