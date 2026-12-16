@@ -47,3 +47,4 @@ Errores (`ErrorTes.codigo`): `CAMPO_INVALIDO` 400, `ORIGEN_NO_SOPORTADO` 400, `C
 
 ## 6. Pendiente de Codex
 Tabla `fact_anticipo_devolucion_lab`, reserva/disponible, historial inmutable y el protocolo de bloqueo con aplicaciones. Hasta que exista, Tesorería prueba el puerto con un **arnés sintético explícito** (tabla de prueba que no se incorpora); la devolución NO se declara integrada hasta las pruebas conjuntas con los escritores reales.
+- SHA de incorporación del puerto: `53dae67e` (puertos implementados; 16 pruebas con arnés sintético en `desembolsos-origen.db.test.ts`).
