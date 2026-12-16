@@ -16,12 +16,12 @@
   "por_clase": {
     "1": 24,
     "2": 42,
-    "3": 47,
+    "3": 54,
     "4": 4,
-    "5": 14,
-    "6": 26,
+    "5": 11,
+    "6": 21,
     "7": 6,
-    "8": 14,
+    "8": 15,
     "9": 1,
     "10": 18
   },
@@ -69,12 +69,12 @@
   "clases_por_prioridad": {
     "P0": {
       "1": 17,
-      "5": 10,
+      "8": 6,
       "2": 31,
-      "8": 5,
-      "6": 13,
-      "3": 27,
+      "6": 8,
+      "3": 34,
       "4": 3,
+      "5": 7,
       "10": 2,
       "7": 3
     },
@@ -108,8 +108,8 @@
   "mil_acel_09_dimensiones": {
     "universo": "195 filas (se excluye clase 9, no aplicable)",
     "implementacion_en_laboratorio_o_produccion": {
-      "filas": 117,
-      "porcentaje": 60.0,
+      "filas": 124,
+      "porcentaje": 63.6,
       "criterio": "clase 1–4: existe código (completo o parcial) con evidencia citada"
     },
     "implementacion_completa": {
@@ -118,8 +118,8 @@
       "criterio": "clase 1 o 4"
     },
     "verificacion_tecnica": {
-      "filas": 117,
-      "porcentaje": 60.0,
+      "filas": 124,
+      "porcentaje": 63.6,
       "criterio": "clase 1–4: código con pruebas citadas (MariaDB/CI/navegador) — no equivale a prueba funcional con Contabilidad"
     },
     "integracion": {
@@ -147,8 +147,8 @@
   "mil_acel_10_dimensiones": {
     "universo": "195 filas (se excluye clase 9)",
     "implementacion_en_laboratorio_o_produccion": {
-      "filas": 117,
-      "porcentaje": 60.0
+      "filas": 124,
+      "porcentaje": 63.6
     },
     "implementacion_completa": {
       "filas": 28,
@@ -156,8 +156,8 @@
       "nota": "clase 1 o 4; no sube por laboratorio con reglas sintéticas"
     },
     "verificacion_tecnica": {
-      "filas": 117,
-      "porcentaje": 60.0
+      "filas": 124,
+      "porcentaje": 63.6
     },
     "integracion": {
       "filas": 24,
@@ -228,6 +228,7 @@
       "B17",
       "B19",
       "B20",
+      "B21",
       "C03",
       "C05",
       "C07",
@@ -256,6 +257,8 @@
       "F10",
       "F12",
       "G01",
+      "G02",
+      "G03",
       "G09",
       "G10",
       "G12",
@@ -270,6 +273,7 @@
       "H09",
       "H10",
       "I01",
+      "I02",
       "I03",
       "J02",
       "J03",
@@ -295,7 +299,10 @@
       "R07",
       "R10",
       "R12",
-      "S02"
+      "S02",
+      "S04",
+      "S05",
+      "S08"
     ],
     "integrados": [
       "A01",
@@ -324,6 +331,7 @@
       "N08"
     ],
     "dependen_de_decision_de_negocio": [
+      "A02",
       "A14",
       "C10",
       "D15",
@@ -375,6 +383,7 @@
       "B18",
       "B19",
       "B20",
+      "B21",
       "C01",
       "C03",
       "C04",
@@ -420,6 +429,8 @@
       "F10",
       "F12",
       "G01",
+      "G02",
+      "G03",
       "G09",
       "G10",
       "G12",
@@ -434,6 +445,7 @@
       "H09",
       "H10",
       "I01",
+      "I02",
       "I03",
       "J02",
       "J03",
@@ -462,7 +474,10 @@
       "R07",
       "R10",
       "R12",
-      "S02"
+      "S02",
+      "S04",
+      "S05",
+      "S08"
     ],
     "advertencia": "Un componente solo de diseño o documentación NO sube de clase. A+B1 sigue NO APROBADO."
   }

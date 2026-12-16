@@ -5,8 +5,8 @@ Generada con `herramientas/relacion_p0.py` desde la matriz vigente, sin cambiar 
 | Categoría | P0 |
 |---|---|
 | Terminado e integrado | 17 |
-| Parcial (implementado sin integrar, bloqueado o incompleto) | 60 |
-| Pendiente de desarrollo | 19 |
+| Parcial (implementado sin integrar, bloqueado o incompleto) | 67 |
+| Pendiente de desarrollo | 12 |
 | Depende de Contabilidad | 8 |
 | Depende de terceros | 5 |
 | Candidato a postergación (sujeto a aprobación empresarial) | 2 |
@@ -50,9 +50,10 @@ Generada con `herramientas/relacion_p0.py` desde la matriz vigente, sin cambiar 
 | B11 | Apertura y cierre de períodos | 2 | Claude | Recorrido real de cierre/reapertura con operarPeriodo (SHA ef10aade): diagnóstico, cierre con evidencia, bloqueo efectivo sin documentos parciales, reapertura a |
 | B13 | Cierre anual y regularización de resultados | 3 | Contabilidad | Cierre anual de laboratorio: asiento de cierre, traslado a RESULTADO_EJERCICIO, reapertura con contra-asiento; reglas definitivas sin aprobar |
 | B15 | Reversiones y anulaciones de partidas | 3 | Claude | Contra-asiento vinculado, exacto, uno por evento, sin tocar el original (laboratorio, 11.8.9 en CI) y usado por anulación de cheque/desembolso y deshacer concil |
-| B16 | Saldos iniciales | 3 | Claude | Importador SINTETICO-SALDOS-1 (vista previa, rechazos, idempotente, conciliación, reverso); falta el formato real de Milenium |
+| B16 | Saldos iniciales | 3 | Claude | Saldos contables iniciales como partida en BORRADOR (MIG-SI-<fecha>) con cuadre verificado, rechazo de cuentas no imputables y períodos cerrados, reversión mien |
 | B17 | Traslado de saldos entre ejercicios | 3 | Claude | Apertura del ejercicio como saldos derivados verificables (el libro es acumulativo); decisión pendiente de Contabilidad |
 | B20 | Trazabilidad de documento de origen | 3 | Codex | Cada evento guarda origen tipado (tipo+id), regla/versión y snapshot con huella; la revisión de origen de asientos existente se mantiene. Falta enlazar los escr |
+| B21 | Importación masiva de partidas y cuentas desde Excel | 3 | Claude | Importación masiva de cuentas, centros, períodos, clientes, proveedores, saldos y CxP con formatos NEUTROS y SINTÉTICOS (SHA 091dcbcc): adaptadores CSV/Excel co |
 | C12 | Integración contable de compras | 3 | Codex | Escritor real CXP_OBLIGACION (directa o por recepción, con variante de retención SINTÉTICA) más pago por desembolso de Tesorería sin duplicar asientos; diferenc |
 | D01 | Facturación manual con líneas (borrador) | 2 | Claude | MIL-ACEL-06: asumida por Claude; las 70 pruebas históricas se separaron en migración (16) y comportamiento vigente (83, MariaDB real); MIL-ACEL-07: la emisión r |
 | D02 | Facturación de viajes (viaje cerrado → factura) | 4 | Claude | MIL-ACEL-06: protocolo fiscal transaccional de Codex adoptado y probado (fiscal-cierre 7, vigente 83); falta recorrido de navegador y regla de anulación de fact |
@@ -74,6 +75,8 @@ Generada con `herramientas/relacion_p0.py` desde la matriz vigente, sin cambiar 
 | E14 | Integración bancaria y contable del cobro | 3 | Codex | Tesorería admite en laboratorio los ingresos CXC_COBRO y CXC_ANTICIPO_CLIENTE (Dr Bancos / Cr Clientes o Anticipos, idempotentes, conciliables y reversibles) so |
 | F10 | Integración de CxP con Tesorería | 3 | Claude | CxP con Tesorería en laboratorio: pago de obligaciones con desembolso de Tesorería (un solo asiento, reverso en cascada), devolución de anticipo con ingreso de  |
 | G01 | Catálogo de bancos y cuentas bancarias | 2 | Claude | T1 implementó el backend de alta/edición/desactivación con historial (lab, 9 pruebas DB). Falta pantalla, preflight y migración real (autorización) |
+| G02 | Saldos iniciales bancarios | 3 | Contabilidad | Saldos bancarios iniciales PREPARADOS (no se asientan ni se concilian) con validación de cuenta bancaria, moneda y fecha (SHA 091dcbcc). Falta la promoción por  |
+| G03 | Movimientos bancarios (libro de bancos) | 3 | Claude | Libro de bancos NEUTRAL sobre movimientos acreditados (egresos EMITIDO/LIQUIDADO e ingresos REGISTRADO), con acumulado exacto, estado de banco, excluidos contad |
 | G09 | Confirmaciones bancarias de cobro | 2 | Codex | Falta integración contable y protección fiscal completa |
 | G10 | Conciliación bancaria persistente | 3 | Claude | Conciliación bancaria persistente en laboratorio con extracto SINTÉTICO: débitos contra desembolsos (T4) y créditos contra ingresos de Tesorería (T6), automátic |
 | G12 | Partidas en tránsito | 3 | Claude | Resumen de conciliación con depósitos y desembolsos en tránsito, y conciliación del auxiliar de tránsito contra el Mayor de TRANSITO_BANCARIO (separa los emitid |
@@ -81,16 +84,17 @@ Generada con `herramientas/relacion_p0.py` desde la matriz vigente, sin cambiar 
 | H02 | Correlativos sin duplicados y disponibilidad | 3 | Claude | Implementada en laboratorio: UNIQUE por cuenta+serie+número, 60 emisiones concurrentes sin duplicados, nunca se reutiliza. Política AL_EMITIR provisional; falta |
 | H03 | Preparación y autorización de cheques | 3 | Claude | Implementada en laboratorio (T2) con segregación y segunda firma por umbral (política provisional) y voucher; la autorización NO genera asiento (decisión explíc |
 | H04 | Emisión e impresión de cheques | 3 | Claude | Emisión en laboratorio: con política de contabilización la emisión del cheque genera su asiento en la misma transacción (regla inexistente o período cerrado des |
-| H05 | Reimpresión controlada | 3 | Claude | Reimpresión controlada del comprobante de egreso en laboratorio (SHA 3b55c4df): motivo obligatorio, usuario, fecha y secuencia en bitácora inmutable; sin nuevo  |
+| H05 | Reimpresión controlada | 3 | Claude | Reimpresión controlada del comprobante de egreso e ingreso con pantalla (pestaña «Libro y comprobantes», SHA 76e66a30): motivo obligatorio, historial visible, s |
 | H06 | Entrega y cobro de cheques | 3 | Claude | Entrega (con quien recibe) y cobro (COBRADO por conciliación) en laboratorio. Falta regla de cheque posfechado/caducado definitiva |
 | H07 | Cheques pendientes de entrega y cobro | 3 | Claude | Reporte de cheques pendientes de entrega y de cobro (corte, antigüedad, vencidos solo si el cheque tiene vencimiento, totales, CSV, pantalla) en laboratorio. Fa |
 | H08 | Anulación con motivo e historial | 2 | Claude | Anulación/inutilización de números con motivo e historial (lab). Falta anulación del cheque completo (T3) |
-| H09 | Historial y auditoría de cheques | 2 | Claude | Historial append-only de cuentas, política, chequeras y números (lab). Falta historial de cheques y vouchers (T2/T3) y trigger de inmutabilidad (requiere TRIGGE |
+| H09 | Historial y auditoría de cheques | 2 | Claude | Historial de cheques con reporte de cheques anulados y números inutilizados (motivo, usuario, fecha, documento) en CSV/Excel (SHA 76e66a30) |
 | H10 | Conciliación de cheques | 3 | Claude | Conciliación persistente (T4) con extractos en formato SINTÉTICO: importación idempotente y cuadrada, cruce automático por monto+referencia, manual, deshacer co |
 | I01 | Voucher/comprobante de egreso | 3 | Claude | Comprobante de egreso con PDF SINTÉTICO, trazabilidad al motor y reimpresión controlada con sello (API). Falta formato aprobado y pantalla de reimpresión |
+| I02 | Voucher/recibo de ingreso | 3 | Claude | Comprobante de ingreso de laboratorio con PDF SINTÉTICO y reimpresión controlada (motivo, secuencia, usuario, huella del original; registro inmutable; sin movim |
 | N01 | Balance general | 3 | Contabilidad | Balance general persistente y consultable (clasificación configurable, comparación, Excel, impresión); falta clasificación aprobada y homologación con Milenium |
-| N02 | Estado de resultados (incl. por centro de costo) | 3 | Contabilidad | Estado de resultados persistente y consultable; falta homologación (centro de costo no incluido) |
-| N07 | Reportes bancarios (libro de bancos, listado de cheques) | 2 | Claude | Existen listado de cheques pendientes y control de correlativos con CSV; falta el libro de bancos (semántica TIPOTR pendiente, G03) |
+| N02 | Estado de resultados (incl. por centro de costo) | 3 | Contabilidad | ER por centro de costo conciliado contra el ER general sobre líneas de gasto reales y exportable a Excel (SHA f45fc1a2). Falta aprobación de Contabilidad del fo |
+| N07 | Reportes bancarios (libro de bancos, listado de cheques) | 3 | Claude | Libro de bancos neutral, cheques pendientes, control de correlativos y cheques anulados/números inutilizados con CSV y Excel (SHA 76e66a30). Falta la semántica  |
 | O01 | Libro de ventas (con resoluciones autorizadas) | 3 | Claude | Libro de ventas por entidad con pantalla, CSV e impresión (B1); formato interno, NO ASISTE LIBROS ni homologado |
 | O02 | Libro de compras | 3 | Claude | Libro de compras por entidad con pantalla, CSV e impresión (B1); formato interno, NO ASISTE LIBROS ni homologado |
 | O09 | Autorización fiscal por entidad (B1) en rutas financieras | 4 | Codex | WIP: A+B1 no aprobado; algunas rutas cerradas con 503 |
@@ -98,39 +102,35 @@ Generada con `herramientas/relacion_p0.py` desde la matriz vigente, sin cambiar 
 | R01 | Seguridad de sesiones y autenticación | 2 | Claude | PR de límite de intentos de login abierto (#708) |
 | R02 | Aislamiento entre empresas y entidades | 2 | Codex | Codex contuvo endpoints financieros sin auditar en laboratorio |
 | R07 | Idempotencia, duplicados y concurrencia | 2 | Codex | Helper fiscal TX-01 en WIP; escritores pendientes |
-| S02 | Migración de catálogo de cuentas, clientes, proveedores y centros | 3 | Claude | Recorrido completo de migración sintética en pantalla (archivo → inventario → mapeo → validación → vista previa → autorización B1 → importación → conciliación → |
+| S02 | Migración de catálogo de cuentas, clientes, proveedores y centros | 3 | Claude | Catálogo de cuentas (con jerarquía e imputables/agrupadoras en tabla de laboratorio) y centros de costo se importan de verdad; clientes y proveedores quedan PRE |
+| S04 | CxC y CxP pendientes, anticipos y notas | 2 | Claude | Documentos abiertos de CxP PREPARADOS (dependen de proveedores) (SHA 091dcbcc). CxC: solo contrato propuesto NEUTRO-CXC-ABIERTOS-1 para Codex (doc 17-01); no ex |
+| S05 | Bancos, cheques pendientes y última conciliación | 3 | Claude | Saldos bancarios y cheques pendientes PREPARADOS con dependencia cruzada (no se revierte el banco con cheques dependientes) (SHA 091dcbcc). No se crean cheques  |
+| S08 | Ensayos de migración, corte y reversión | 3 | Claude | Ensayo integral con dos entidades y segundo ensayo que prueba repetibilidad (misma huella de contenido, lotes nuevos), reversión en orden inverso hasta el estad |
 
 ## Pendiente de desarrollo
 
 | ID | Funcionalidad | Clase | Resp. | Pendiente |
 |---|---|---|---|---|
-| A02 | Sucursales y establecimientos fiscales | 5 | Claude | Modelar establecimiento y dirección fiscal por emisor FEL (hoy fel_emisores solo guarda el modo) |
 | B02 | Estructura jerárquica de cuentas (padre/hijo, imputabilidad) | 6 | Claude | El catálogo solo tiene nivel; el código lo reconoce como pendiente (cuenta-resultado.ts) |
-| B21 | Importación masiva de partidas y cuentas desde Excel | 5 | Claude | Laboratorio sin persistencia; define el formato propio, no el de Milenium |
 | D07 | Certificación FEL real con INFILE (factura cambiaria FCAM) | 5 | Claude | Solicitud técnica a INFILE redactada (MIL-ACEL-02-03); adaptador bloqueado hasta recibir documentación y sandbox. No se inventan endpoints |
 | D08 | Notas de crédito, abono y débito electrónicas (NCRE, NABN) | 5 | Claude | FEL-5 sin iniciar |
 | D11 | Recuperación ante fallas de certificación (respuesta perdida) | 5 | Claude | FEL-3b en laboratorio: reconciliarPendientes consulta (nunca reenvía) PENDIENTE/INCIERTO y certificados sin XML, aísla fallas y empresas; MOCK. Falta ejecución  |
 | D12 | Numeraciones fiscales (series FEL) | 5 | Claude | Series y correlativos del certificador no modelados |
 | E07 | Notas de crédito/débito en cartera | 6 | Codex | No existen sobre cartera |
 | F11 | Integración contable de CxP (asiento de factura y de pago) | 6 | Codex | Ni facturas ni pagos generan asiento |
-| G03 | Movimientos bancarios (libro de bancos) | 5 | Claude | Solo el Mayor de la cuenta; semántica TIPOTR pendiente |
 | G04 | Depósitos y traslados en tránsito | 6 | Claude | No existe el flujo recibo→tránsito→depósito |
 | G05 | Transferencias y pagos bancarios (egresos) | 5 | Claude | Diseño MIL-TES-01 |
 | H11 | Vinculación con obligaciones y partidas | 5 | Claude | Autorizar MIL-TES-01 T1–T2; faltan muestras físicas de cheque |
-| I02 | Voucher/recibo de ingreso | 6 | Claude | Recibos de cobro existen sin documento imprimible |
 | S01 | Extracción de las tablas DBF a un formato neutral con inventario | 6 | Claude | Herramienta de extracción de solo lectura y diccionario de datos |
 | S03 | Saldos contables y apertura 2027 | 6 | Claude | Balance de comprobación al cierre 2026 importado |
-| S04 | CxC y CxP pendientes, anticipos y notas | 6 | Claude | Cartera y obligaciones por documento |
-| S05 | Bancos, cheques pendientes y última conciliación | 6 | Claude | Saldos y cheques en tránsito |
-| S08 | Ensayos de migración, corte y reversión | 6 | Claude | Al menos dos ensayos completos |
 
 ## Depende de Contabilidad
 
 | ID | Funcionalidad | Clase | Resp. | Pendiente |
 |---|---|---|---|---|
+| A02 | Sucursales y establecimientos fiscales | 8 | Claude | Sin contrato fiscal de sucursales/establecimientos no se implementó nada (MIL-ACEL-17 D): depende de la decisión sobre el modelo de establecimientos y de la coo |
 | A14 | Segregación de funciones transversal | 8 | Administración/Negocio | Hay controles parciales (F6, CxP); falta una política única ratificada por la administración |
 | F06 | Solicitudes y autorización de pago, contraseñas de pago | 8 | Administración/Negocio | Decidir flujo y evidencia |
-| G02 | Saldos iniciales bancarios | 6 | Contabilidad | Definir apertura por cuenta |
 | H12 | Formatos de impresión por banco | 5 | Contabilidad | Necesita un cheque físico de muestra por banco |
 | I04 | Numeración y anulación de vouchers | 8 | Contabilidad | Regla de numeración pendiente (D-04) |
 | P06 | Módulo RRHH de planillas existente en NOVALVION (devengo, ISR/IGSS 2026, autorización) | 8 | Administración/Negocio | Definir su papel frente a SKAS para no duplicar el cálculo |

@@ -740,6 +740,53 @@ CAMBIOS += [
   ("2026-12-16", "B11", "MIL-ACEL-16: recorrido de cierre y reapertura con escritores reales y operaciones de Tesorería (laboratorio)"),
 ]
 
+_A17 = {
+ "B21": (3, "Importación masiva de cuentas, centros, períodos, clientes, proveedores, saldos y CxP con formatos NEUTROS y SINTÉTICOS (SHA 091dcbcc): adaptadores CSV/Excel con la misma huella, validación por columnas, normalización, duplicados, referencias cruzadas, vista previa, idempotencia, transacción única, conciliación, reversión controlada y manifiesto. Solo biblioteca y pruebas (sin API ni pantalla); los formatos reales de Milenium siguen sin recibirse", None,
+        dict(arch="src/lib/contabilidad/migracion/adaptadores.ts;formatos-neutros.ts;motor-neutro.ts;sql/lab-2026-12-migracion-neutra-migrate.sql", pruebas="motor-neutro.db.test.ts;adaptadores.test.ts")),
+ "S08": (3, "Ensayo integral con dos entidades y segundo ensayo que prueba repetibilidad (misma huella de contenido, lotes nuevos), reversión en orden inverso hasta el estado base, destino cambiado → LOTE_DESACTUALIZADO sin escribir y 5 importaciones concurrentes con una sola escritura (SHA 091dcbcc). Datos sintéticos; falta ensayo con archivos reales y aprobación de Contabilidad", None,
+        dict(pruebas="motor-neutro.db.test.ts")),
+ "S02": (3, "Catálogo de cuentas (con jerarquía e imputables/agrupadoras en tabla de laboratorio) y centros de costo se importan de verdad; clientes y proveedores quedan PREPARADOS para que sus dueños los promuevan (SHA 091dcbcc). Falta el formato real y la regla de promoción", None,
+        dict(pruebas="motor-neutro.db.test.ts")),
+ "B16": (3, "Saldos contables iniciales como partida en BORRADOR (MIG-SI-<fecha>) con cuadre verificado, rechazo de cuentas no imputables y períodos cerrados, reversión mientras siga en Borrador (SHA 091dcbcc). No se infieren saldos históricos; falta aprobación de Contabilidad para contabilizar", None,
+        dict(pruebas="motor-neutro.db.test.ts")),
+ "G02": (3, "Saldos bancarios iniciales PREPARADOS (no se asientan ni se concilian) con validación de cuenta bancaria, moneda y fecha (SHA 091dcbcc). Falta la promoción por Tesorería y la política de saldo inicial", None,
+        dict(pruebas="motor-neutro.db.test.ts")),
+ "S05": (3, "Saldos bancarios y cheques pendientes PREPARADOS con dependencia cruzada (no se revierte el banco con cheques dependientes) (SHA 091dcbcc). No se crean cheques ni correlativos; falta promoción por Tesorería", None,
+        dict(pruebas="motor-neutro.db.test.ts")),
+ "S04": (2, "Documentos abiertos de CxP PREPARADOS (dependen de proveedores) (SHA 091dcbcc). CxC: solo contrato propuesto NEUTRO-CXC-ABIERTOS-1 para Codex (doc 17-01); no existe escritor ni promoción; sin pruebas conjuntas", None,
+        dict(pruebas="motor-neutro.db.test.ts")),
+ "A02": (8, "Sin contrato fiscal de sucursales/establecimientos no se implementó nada (MIL-ACEL-17 D): depende de la decisión sobre el modelo de establecimientos y de la coordinación con Facturación", None, dict()),
+ "N02": (None, "ER por centro de costo conciliado contra el ER general sobre líneas de gasto reales y exportable a Excel (SHA f45fc1a2). Falta aprobación de Contabilidad del formato y de la regla de distribución", None,
+        dict(pruebas="recorrido-compras-tesoreria.db.test.ts")),
+ "N06": (None, "Reporte por centro de costo en pantalla/API y en Excel (SHA f45fc1a2), cuadrado con el ER. La distribución entre centros sigue siendo manual", None,
+        dict(pruebas="recorrido-compras-tesoreria.db.test.ts")),
+ "N04": (3, "Comparativo por períodos ACREDITADOS (solo con estado guardado VIGENTE; el resto se lista sin cifras con su motivo), variaciones y Excel (SHA f45fc1a2). No se infieren saldos históricos; un cambio posterior del libro desacredita el período. Falta formato aprobado y comparativo por moneda", None,
+        dict(arch="src/lib/contabilidad/estados/comparativo.ts", pruebas="recorrido-compras-tesoreria.db.test.ts")),
+ "G03": (3, "Libro de bancos NEUTRAL sobre movimientos acreditados (egresos EMITIDO/LIQUIDADO e ingresos REGISTRADO), con acumulado exacto, estado de banco, excluidos contados, saldo inicial solo declarado, CSV/Excel y clasificación TIPOTR configurable y versionada, sin equivalencia con Milenium (SHA 76e66a30). Falta aprobar las claves TIPOTR y su significado", None,
+        dict(arch="src/lib/tesoreria/libro-bancos.ts;src/components/contabilidad/tesoreria-libro-comprobantes.tsx;src/lib/tesoreria/sql/tes-t10-libro-bancos-laboratorio.sql", pruebas="libro-bancos.db.test.ts;http-libro.test.ts")),
+ "N07": (3, "Libro de bancos neutral, cheques pendientes, control de correlativos y cheques anulados/números inutilizados con CSV y Excel (SHA 76e66a30). Falta la semántica TIPOTR aprobada y el formato final", None,
+        dict(pruebas="libro-bancos.db.test.ts;reportes-cheques.db.test.ts")),
+ "I02": (3, "Comprobante de ingreso de laboratorio con PDF SINTÉTICO y reimpresión controlada (motivo, secuencia, usuario, huella del original; registro inmutable; sin movimiento nuevo; 5 reimpresiones concurrentes sin huecos) (SHA 76e66a30). Falta formato/numeración de recibo aprobados", None,
+        dict(arch="src/lib/tesoreria/comprobante-ingreso.ts", pruebas="libro-bancos.db.test.ts;http-libro.test.ts")),
+ "H05": (3, "Reimpresión controlada del comprobante de egreso e ingreso con pantalla (pestaña «Libro y comprobantes», SHA 76e66a30): motivo obligatorio, historial visible, sin nuevo movimiento. Falta recorrido de navegador en CI y formato aprobado; la reimpresión de cheque físico sigue pendiente", None,
+        dict(arch="src/lib/tesoreria/comprobante-reimpresion.ts;src/lib/tesoreria/comprobante-ingreso.ts;src/components/contabilidad/tesoreria-libro-comprobantes.tsx", pruebas="reportes-cheques.db.test.ts;libro-bancos.db.test.ts")),
+ "H09": (None, "Historial de cheques con reporte de cheques anulados y números inutilizados (motivo, usuario, fecha, documento) en CSV/Excel (SHA 76e66a30)", None,
+        dict(pruebas="libro-bancos.db.test.ts")),
+}
+for _f in FILAS:
+    if _f["id"] in _A17:
+        c, pend, esf, extra = _A17[_f["id"]]
+        if c is not None: _f["clase"] = c
+        _f["pend"] = pend
+        if esf is not None: _f["esf"] = esf
+        _f.update(extra)
+CAMBIOS += [
+  ("2026-12-16", "B21,S08,S02,B16,G02,S05,S04", "MIL-ACEL-17 A: migración técnica neutral (formatos sintéticos, ensayos repetibles, reversión controlada)"),
+  ("2026-12-16", "N02,N06,N04", "MIL-ACEL-17 B: ER por centro en Excel y comparativos por períodos acreditados"),
+  ("2026-12-16", "G03,N07,I02,H05,H09", "MIL-ACEL-17 C: libro de bancos neutral, cheques anulados, comprobante de ingreso y reimpresión con pantalla"),
+  ("2026-12-16", "A02", "MIL-ACEL-17 D: sucursales y establecimientos pendientes de contrato/decisión"),
+]
+
 
 def _verificar_rutas():
     faltan = []
