@@ -6,8 +6,20 @@ import { calcularEstadosConPeriodos, type GrupoEstado } from './estados-provisio
 import { AccesoContable, bloquearAmbito } from '../ambito';
 
 const grupos = ['ACTIVO','PASIVO','PATRIMONIO','INGRESO','GASTO'] as const;
-export async function exigirLab(c: PoolConnection) {
-  if (!modoLaboratorioSintetico() || process.env.DB_USER !== 'mil06_app' || process.env.DB_NAME !== 'mil06_sintetico' || process.env.DB_HOST !== '127.0.0.1' || process.env.DB_PORT !== '3407') throw new AccesoContable('Laboratorio no disponible.',404);
+export async function exigirLab(c: Pick<PoolConnection, 'query'>) {
+  if (!modoLaboratorioSintetico()) throw new AccesoContable('Laboratorio no disponible.',404);
+  if (process.env.MIL06_PERFIL_LAB === 'github-actions-linux') {
+    if (process.platform !== 'linux' || process.env.GITHUB_ACTIONS !== 'true' || process.env.DB_USER !== 'mil06_ci' || process.env.DB_NAME !== 'mil06_ci_desechable' || process.env.DB_HOST !== '127.0.0.1' || process.env.DB_PORT !== '3407') throw new AccesoContable('Laboratorio no disponible.',404);
+    const [identidad] = await c.query<RowDataPacket[]>("SELECT DATABASE() db, CURRENT_USER() usuario, @@datadir datadir, @@port port, VERSION() version");
+    const i = identidad[0];
+    if (i?.db !== 'mil06_ci_desechable' || i.usuario !== 'mil06_ci@%' || i.datadir !== '/var/lib/mysql/' || Number(i.port) !== 3306 || !String(i.version).startsWith('11.8.9-MariaDB')) throw new AccesoContable('Laboratorio no disponible.',404);
+    try {
+      const [marca] = await c.query<RowDataPacket[]>('SELECT id FROM cont_motor_laboratorio WHERE id=1');
+      if (marca.length !== 1) throw new Error('Marca ausente');
+    } catch { throw new AccesoContable('Laboratorio no disponible.',404); }
+    return;
+  }
+  if (process.env.MIL06_PERFIL_LAB || process.env.DB_USER !== 'mil06_app' || process.env.DB_NAME !== 'mil06_sintetico' || process.env.DB_HOST !== '127.0.0.1' || process.env.DB_PORT !== '3407') throw new AccesoContable('Laboratorio no disponible.',404);
   const [rows] = await c.query<RowDataPacket[]>('SELECT DATABASE() db, @@datadir datadir, @@bind_address binding, @@port port, VERSION() version');
   const r = rows[0];
   if (r?.db !== 'mil06_sintetico' || String(r.datadir).replaceAll('\\','/').replace(/\/$/,'').toLowerCase() !== 'd:/desarrollo/novalvion/milenium-laboratorio/datos-sinteticos' || r.binding !== '127.0.0.1' || Number(r.port) !== 3407 || !String(r.version).startsWith('11.8.9-MariaDB')) throw new AccesoContable('Laboratorio no disponible.',404);

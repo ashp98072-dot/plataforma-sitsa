@@ -6,6 +6,37 @@ on:
 permissions:
   contents: read
 jobs:
+  guarda-laboratorio-linux:
+    runs-on: ubuntu-24.04
+    services:
+      mariadb:
+        image: mariadb:11.8.9
+        env:
+          MARIADB_ALLOW_EMPTY_ROOT_PASSWORD: '1'
+          MARIADB_ROOT_HOST: '%'
+        ports: ['127.0.0.1:3407:3306']
+        options: >-
+          --health-cmd="healthcheck.sh --connect --innodb_initialized"
+          --health-interval=5s --health-timeout=5s --health-retries=20
+    steps:
+      - uses: actions/checkout@v4.2.2
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4.4.0
+        with:
+          node-version: '22'
+          cache: npm
+      - run: npm ci --no-audit --no-fund
+      - name: Guarda real de laboratorio en MariaDB
+        env:
+          MIL06_CI_PRUEBA: si
+          MIL06_ESTADOS_LAB: si
+          MIL06_PERFIL_LAB: github-actions-linux
+          DB_USER: mil06_ci
+          DB_NAME: mil06_ci_desechable
+          DB_HOST: 127.0.0.1
+          DB_PORT: '3407'
+        run: npx vitest run src/lib/contabilidad/reportes/estados-lab-linux.db.test.ts src/lib/contabilidad/reportes/estados-lab.test.ts --no-file-parallelism
   ingresos-tesoreria-mariadb:
     runs-on: ubuntu-24.04
     timeout-minutes: 20
