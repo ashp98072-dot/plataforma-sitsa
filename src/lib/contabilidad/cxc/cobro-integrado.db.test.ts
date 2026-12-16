@@ -56,11 +56,16 @@ describe.skipIf(!enabled)('cobro integrado con Tesorería en MariaDB real', () =
     await admin.query(`ALTER TABLE fact_facturas ADD COLUMN fecha_emision DATE NOT NULL DEFAULT '2026-12-01';
       ALTER TABLE usuarios ADD COLUMN nombre VARCHAR(100) NULL;
       CREATE TABLE usuario_modulo(usuario_id INT,empresa_id INT NULL,modulo VARCHAR(80),puede_ver INT,puede_editar INT); INSERT INTO usuario_modulo VALUES(91,NULL,'cxc_cobros',1,1),(91,NULL,'cxc_anular_cobro',1,1);
-      CREATE TABLE fact_anticipo_lab(id INT AUTO_INCREMENT PRIMARY KEY,empresa_id INT,entidad_id INT,cliente_id INT,fecha DATE,monto DECIMAL(14,2),referencia VARCHAR(120),clave VARCHAR(80),huella CHAR(64),creado_por INT,moneda CHAR(3),UNIQUE KEY(empresa_id,entidad_id,clave));
       DROP TABLE fact_anticipo_aplicacion_lab;
-      CREATE TABLE fact_anticipo_aplicacion_lab(id INT AUTO_INCREMENT PRIMARY KEY,empresa_id INT,entidad_id INT,cliente_id INT,anticipo_id INT,factura_id INT,fecha DATE,monto DECIMAL(14,2),moneda CHAR(3),clave VARCHAR(80),huella CHAR(64),creado_por INT,reversado_por INT NULL,reversado_en DATETIME NULL,motivo_reversion VARCHAR(500),UNIQUE KEY(empresa_id,entidad_id,clave));
       INSERT INTO cont_cuentas(empresa_id,entidad_id,codigo,nombre,tipo) VALUES(1,10,'2201','Anticipos sintético','Pasivo');
       INSERT INTO cont_cuentas_rol(empresa_id,entidad_id,cuenta_id,rol) SELECT 1,10,id,'ANTICIPOS' FROM cont_cuentas WHERE codigo='2201';`);
+    const anticipoDdl=sql('scripts/ci/mil-cont06/migrar-anticipos-cxc-lab.mjs');
+    const ddlAnticipo=(nombre:string)=>{const m=new RegExp('CREATE TABLE IF NOT EXISTS '+nombre+' \\([\\s\\S]*?\\) ENGINE=InnoDB').exec(anticipoDdl);if(!m)throw Error(`DDL ausente: ${nombre}`);return m[0];};
+    await admin.query('ALTER TABLE clientes ADD UNIQUE KEY uq_cliente_empresa_lab (empresa_id,id)');
+    await admin.query(ddlAnticipo('fact_anticipo_lab'));
+    await admin.query('ALTER TABLE fact_anticipo_lab ADD COLUMN moneda CHAR(3) NULL, ADD CONSTRAINT fk_anticipo_cliente_lab FOREIGN KEY (empresa_id,cliente_id) REFERENCES clientes(empresa_id,id), ADD UNIQUE KEY uq_anticipo_referencia(empresa_id,entidad_id,cliente_id,referencia), ADD UNIQUE KEY uq_anticipo_ambito_lab(empresa_id,entidad_id,id,cliente_id)');
+    await admin.query('ALTER TABLE fact_facturas ADD UNIQUE KEY uq_factura_ambito_anticipo_lab(empresa_id,entidad_id,id,cliente_id)');
+    await admin.query(ddlAnticipo('fact_anticipo_aplicacion_lab'));
     await admin.query(sql('sql/mil-cxc-devolucion-reserva-lab.sql'));
     await admin.beginTransaction();
     const rule = ORIGENES_INGRESO.CXC_COBRO;
