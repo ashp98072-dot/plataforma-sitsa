@@ -1,21 +1,30 @@
-﻿# MIL-ACEL-CXC-10 — Inventario para integración selectiva
+﻿# MIL-ACEL-CXC-11 — Inventario para integración selectiva
 
-Corte inventariado: c9f2e7239a977526314a9a2a2a78167425e823bd.
-Base común con a2916f9a3b5a07750bc59131757e25641ac01665: 6f67ca51e50f4bf96db4324b6b6d562f49216d06.
+Corte inventariado: d276143cdf195abe7aba6185dd082da8407bf80a.
+Base común con la línea de Claude: 6f67ca51e50f4bf96db4324b6b6d562f49216d06. La diferencia se calculó desde esa base hasta el corte indicado; este documento se incorpora en un commit posterior.
 
-Este inventario identifica los cambios de CxC respecto a la base común; no constituye una lista segura de reemplazos de la rama de Claude. Comparar cada archivo con la cabeza de destino. M significa modificado, A nuevo y D eliminado.
+M = modificado, A = nuevo, D = eliminado. Comparar cada archivo contra la cabeza de destino: esta lista no autoriza reemplazos indiscriminados.
 
-## Dependencias y orden
+## Orden y dependencias
 
-1. Comparar primero los contratos y migraciones SQL exclusivamente de laboratorio, junto con sus dependencias de autorización B1, motor contable y esquemas oficiales.
-2. Conciliar manualmente los archivos compartidos de Tesorería: nucleo.ts, contabilizacion.ts, desembolsos.ts y cheques.ts. Conservar el puerto obligatorio de CxP y sus pruebas de fallo cerrado; no sustituir el escritor completo de CxP.
-3. Incorporar los puertos transaccionales de Facturación para notas y los escritores propietarios de CxC. Compartir conexión y transacción y preservar los reintentos completos ante conflictos.
-4. Incorporar el puerto de cartera abierta, sin fabricar facturas fiscales ni asientos de apertura. Su consulta solo representa saldos iniciales: cobros y aplicaciones sobre documentos migrados siguen pendientes.
-5. Ejecutar los siete jobs de CxC, las pruebas de vínculos CxP y los recorridos conjuntos con la cabeza final de integración. No aplicar SQL a bases reales.
+1. Comparar los contratos MIL-ACEL-17-01, 18-01, 19-01, 20-01 y MIL-ACEL-CXC-09-PUERTO-ABIERTOS con la cabeza de integración; conservar las identidades estables de migración.
+2. Revisar SQL y dependencias de autorización B1, esquemas oficiales, motor contable y Tesorería. Aplicar los SQL únicamente en MariaDB desechable; no ejecutar migraciones reales.
+3. Fusionar manualmente los cambios compartidos de Tesorería en nucleo.ts, contabilizacion.ts, desembolsos.ts y cheques.ts. Mantener el puerto obligatorio de CxP y los nueve casos de fallo cerrado.
+4. Incorporar puertos transaccionales de Facturación para notas y escritores de CxC, preservando conexión compartida, orden de bloqueos y reintentos completos donde corresponda.
+5. Para abiertos neutrales, instalar primero cxc_abiertos_neutros_lab y después cxc_abierto_cobro_lab. El cobro usa fact_cobros como identidad única de Tesorería y vínculo diferenciado al documento migrado; no fabrica facturas ni asientos de apertura.
+6. Ejecutar los siete jobs y pruebas conjuntas sobre la cabeza final. La coexistencia con escritor real de pagos de proveedores y los recorridos HTTP de las funciones nuevas quedan pendientes.
 
-Conflictos conocidos: las lecturas históricas de Facturación aún no incorporan transversalmente los ajustes de notas; el contrato de migración todavía no conecta operaciones posteriores; los escenarios HTTP y de coexistencia con pagos reales de proveedor requieren acreditación adicional.
+## Matriz de evidencia
 
-Contratos: MIL-ACEL-19-01 (desembolsos), MIL-ACEL-18-01 (notas), MIL-ACEL-17-01 y MIL-ACEL-CXC-09-PUERTO-ABIERTOS (migración). A+B1 permanece NO APROBADO.
+| Funcionalidad | Implementación | Pruebas técnicas | Navegador | Consolidada |
+| --- | --- | --- | --- | --- |
+| Cobro bancario sobre documento migrado | Parcial y reversión en laboratorio | MariaDB: Q1000 → Q750 → Q1000; ingreso, evento, bloqueo de reversión y aislamiento | Pendiente | Pendiente |
+| Aplicación de anticipos a migrados | Pendiente | Pendiente | Pendiente | Pendiente |
+| Consulta y estado de cuenta de migrados | Saldo actual por cobros y antigüedad | MariaDB | Pendiente | Pendiente |
+| Notas en cartera | Escritores y estado de cuenta | MariaDB: Q1000 − Q250 − Q200 = Q550; reversión Q750 | Pendiente para notas | Pendiente: otras lecturas y escritores |
+| Devolución bancaria de anticipo | Recorrido de laboratorio | MariaDB: reserva, emisión, conciliación, desconciliación y reversión | Pendiente | Pendiente coexistencia con CxP real |
+
+A+B1 permanece NO APROBADO.
 
 ## Archivos respecto a la base común
 
@@ -25,9 +34,11 @@ A	docs/MIL-ACEL/MIL-ACEL-CXC-03-CONTRATO-EMISION-BORRADOR.md
 A	docs/MIL-ACEL/MIL-ACEL-CXC-03-MATRIZ-Y-COORDINACION.md
 A	docs/MIL-ACEL/MIL-ACEL-CXC-04-CONTRATO-DEVOLUCION-ANTICIPO.md
 A	docs/MIL-ACEL/MIL-ACEL-CXC-09-PUERTO-ABIERTOS.md
+A	docs/MIL-ACEL/MIL-ACEL-CXC-10-INVENTARIO-INTEGRACION.md
 A	docs/MIL-CXC-CONTRATO-CONDICIONES-LAB.md
 M	scripts/ci/mil-cont05d/navegador.mjs
 A	sql/lab-2026-12-notas-fiscales-migrate.sql
+A	sql/mil-cxc-abierto-cobro-lab.sql
 A	sql/mil-cxc-abiertos-neutros-lab.sql
 A	sql/mil-cxc-condiciones-idempotencia-lab.sql
 A	sql/mil-cxc-condiciones-lab.sql
@@ -50,6 +61,7 @@ A	src/components/contabilidad/cxc-estado-cuenta-lab.tsx
 A	src/lib/contabilidad/cxc/abiertos-neutros-lab.ts
 A	src/lib/contabilidad/cxc/ajustes-notas-lab.ts
 A	src/lib/contabilidad/cxc/cobro-integrado.db.test.ts
+A	src/lib/contabilidad/cxc/cobros-abiertos-lab.ts
 M	src/lib/contabilidad/cxc/cobros-http.ts
 A	src/lib/contabilidad/cxc/condiciones.db.test.ts
 A	src/lib/contabilidad/cxc/condiciones.test.ts
@@ -86,4 +98,5 @@ A	src/lib/tesoreria/puertos-vinculos.ts
 A	src/lib/tesoreria/sql/tes-t6-conciliacion-ingresos-laboratorio.sql
 A	src/lib/tesoreria/sql/tes-t7-ingresos-clientes-laboratorio.sql
 A	src/lib/tesoreria/sql/tes-t8-desembolsos-origen-laboratorio.sql
+M	tsconfig.json
 ```
