@@ -7,6 +7,8 @@ import { importarExtracto } from '@/lib/tesoreria/conciliacion';
 import { conciliarIngresosAutomatico, deshacerConciliacionIngreso, historialConciliacionesIngreso } from '@/lib/tesoreria/conciliacion-ingresos';
 import { definirReglaTx } from '@/lib/contabilidad/motor';
 import { ORIGENES_INGRESO } from '@/lib/tesoreria/ingresos-origenes';
+import { registrarAnticipoLab } from '@/lib/facturacion/anticipos-lab';
+import { aplicarAnticipoLab } from '@/lib/facturacion/aplicaciones-anticipo-lab';
 
 const enabled = process.env.CXC_FINANCIERO_CI === 'si';
 const db = 'mil06_ci_desechable';
@@ -51,13 +53,24 @@ describe.skipIf(!enabled)('cobro integrado con Tesorería en MariaDB real', () =
     await admin.query(`CREATE TABLE fact_cobros(id INT AUTO_INCREMENT PRIMARY KEY,empresa_id INT,entidad_id INT,cliente_id INT,moneda CHAR(3),fecha_cobro DATE,monto_total DECIMAL(14,2),medio_pago VARCHAR(40),referencia VARCHAR(120),observaciones TEXT,clave_idempotencia VARCHAR(80),huella CHAR(64),estado VARCHAR(10) DEFAULT 'VIGENTE',creado_por INT,creado_en DATETIME DEFAULT CURRENT_TIMESTAMP,anulado_por INT,anulado_en DATETIME,motivo_anulacion VARCHAR(500),UNIQUE KEY(empresa_id,entidad_id,clave_idempotencia)) ENGINE=InnoDB;
       CREATE TABLE fact_cobro_aplicaciones(id INT AUTO_INCREMENT PRIMARY KEY,empresa_id INT,entidad_id INT,cobro_id INT,factura_id INT,monto DECIMAL(14,2)) ENGINE=InnoDB;
       CREATE TABLE fact_pago_confirmaciones(id INT AUTO_INCREMENT PRIMARY KEY,empresa_id INT,cobro_id INT,estado VARCHAR(20)) ENGINE=InnoDB;`);
+    await admin.query(`ALTER TABLE fact_facturas ADD COLUMN fecha_emision DATE NOT NULL DEFAULT '2026-12-01';
+      CREATE TABLE usuario_modulo(usuario_id INT,empresa_id INT NULL,modulo VARCHAR(80),puede_ver INT,puede_editar INT); INSERT INTO usuario_modulo VALUES(91,NULL,'cxc_cobros',1,1),(91,NULL,'cxc_anular_cobro',1,1);
+      CREATE TABLE fact_anticipo_lab(id INT AUTO_INCREMENT PRIMARY KEY,empresa_id INT,entidad_id INT,cliente_id INT,fecha DATE,monto DECIMAL(14,2),referencia VARCHAR(120),clave VARCHAR(80),huella CHAR(64),creado_por INT,moneda CHAR(3),UNIQUE KEY(empresa_id,entidad_id,clave));
+      DROP TABLE fact_anticipo_aplicacion_lab;
+      CREATE TABLE fact_anticipo_aplicacion_lab(id INT AUTO_INCREMENT PRIMARY KEY,empresa_id INT,entidad_id INT,cliente_id INT,anticipo_id INT,factura_id INT,fecha DATE,monto DECIMAL(14,2),moneda CHAR(3),clave VARCHAR(80),huella CHAR(64),creado_por INT,reversado_por INT NULL,reversado_en DATETIME NULL,motivo_reversion VARCHAR(500),UNIQUE KEY(empresa_id,entidad_id,clave));
+      INSERT INTO cont_cuentas(empresa_id,entidad_id,codigo,nombre,tipo) VALUES(1,10,'2201','Anticipos sintético','Pasivo');
+      INSERT INTO cont_cuentas_rol(empresa_id,entidad_id,cuenta_id,rol) SELECT 1,10,id,'ANTICIPOS' FROM cont_cuentas WHERE codigo='2201';`);
+    await admin.query(sql('sql/mil-cxc-devolucion-reserva-lab.sql'));
     await admin.beginTransaction();
     const rule = ORIGENES_INGRESO.CXC_COBRO;
     await definirReglaTx(admin as never, 1, { entidadId:10,usuarioId:91,admin:false }, { tipo:rule.tipoEvento,moneda:'GTQ',estado:'SINTETICA',lineas:rule.regla });
+    const ant=ORIGENES_INGRESO.CXC_ANTICIPO_CLIENTE;
+    await definirReglaTx(admin as never,1,{entidadId:10,usuarioId:91,admin:false},{tipo:ant.tipoEvento,moneda:'GTQ',estado:'SINTETICA',lineas:ant.regla});
+    await definirReglaTx(admin as never,1,{entidadId:10,usuarioId:91,admin:false},{tipo:'CXC_APLICACION_ANTICIPO',moneda:'GTQ',estado:'SINTETICA',lineas:[{rol:'ANTICIPOS',lado:'DEBE',concepto:'MONTO'},{rol:'CLIENTES',lado:'HABER',concepto:'MONTO'}]});
     await admin.commit();
     await admin.query("CREATE USER 'mil06_ci'@'%' IDENTIFIED BY 'ci-local-desechable'");
     await admin.query(`GRANT SELECT ON ${db}.* TO 'mil06_ci'@'%'`);
-    for (const t of ['fact_cobros','fact_cobro_aplicaciones','auditoria','tes_ingresos_lab','tes_eventos','cont_asientos','cont_asiento_detalle','cont_eventos','cont_control_libro','tes_extractos','tes_extracto_lineas','tes_conciliaciones_ingreso_lab']) await admin.query(`GRANT INSERT,UPDATE ON ${db}.${t} TO 'mil06_ci'@'%'`);
+    for (const t of ['fact_cobros','fact_cobro_aplicaciones','fact_anticipo_lab','fact_anticipo_aplicacion_lab','auditoria','tes_ingresos_lab','tes_eventos','cont_asientos','cont_asiento_detalle','cont_eventos','cont_control_libro','tes_extractos','tes_extracto_lineas','tes_conciliaciones_ingreso_lab']) await admin.query(`GRANT INSERT,UPDATE ON ${db}.${t} TO 'mil06_ci'@'%'`);
   }, 120000);
   afterAll(async () => { await getPool().end(); await admin?.end(); });
   it('Q250 deja saldo Q750 y un ingreso con un asiento Bancos/Clientes', async () => {
@@ -71,7 +84,7 @@ describe.skipIf(!enabled)('cobro integrado con Tesorería en MariaDB real', () =
     expect(mayor.map(x=>[x.codigo,String(x.saldo)])).toEqual([['1101','250.00'],['1103','-250.00']]);
   });
   it('una falla del motor revierte cobro, aplicación, ingreso, asiento y auditoría', async () => {
-    await admin.query("INSERT INTO fact_facturas VALUES(102,1,10,20,'Emitida',1000.00,'GTQ','F-102')");
+    await admin.query("INSERT INTO fact_facturas(id,empresa_id,entidad_id,cliente_id,estado_admin,monto_total,moneda,numero_factura) VALUES(102,1,10,20,'Emitida',1000.00,'GTQ','F-102')");
     const estado = async () => (await rows("SELECT (SELECT COUNT(*) FROM fact_cobros) cobros,(SELECT COUNT(*) FROM fact_cobro_aplicaciones) aplicaciones,(SELECT COUNT(*) FROM tes_ingresos_lab) ingresos,(SELECT COUNT(*) FROM cont_eventos) eventos,(SELECT COUNT(*) FROM cont_asientos) asientos,(SELECT COUNT(*) FROM auditoria) auditorias"))[0];
     const antes = await estado();
     await admin.query("UPDATE cont_reglas SET estado='RETIRADA' WHERE tipo_evento='TES_INGRESO_COBRO_CXC'");
@@ -119,10 +132,19 @@ describe.skipIf(!enabled)('cobro integrado con Tesorería en MariaDB real', () =
     await admin.beginTransaction();
     await definirReglaTx(admin as never,1,{entidadId:10,usuarioId:91,admin:false},{tipo:rule.tipoEvento,moneda:'GTQ',estado:'SINTETICA',lineas:rule.regla});
     await admin.commit();
-    await admin.query("INSERT INTO fact_facturas VALUES(103,1,10,20,'Emitida',200.00,'GTQ','F-103'),(104,1,10,20,'Emitida',300.00,'GTQ','F-104')");
+    await admin.query("INSERT INTO fact_facturas(id,empresa_id,entidad_id,cliente_id,estado_admin,monto_total,moneda,numero_factura) VALUES(103,1,10,20,'Emitida',200.00,'GTQ','F-103'),(104,1,10,20,'Emitida',300.00,'GTQ','F-104')");
     const r=await registrarCobro(actor,10,{clienteId:20,fechaCobro:'2026-12-10',referencia:'DEP-MULTI',claveIdempotencia:'cobro-integrado-multiple',cuentaBancariaId:1,aplicaciones:[{facturaId:103,monto:'200.00'},{facturaId:104,monto:'150.00'}]});
     expect(r.cobro.montoTotal).toBe('350.00');
     const [estado]=await rows('SELECT (SELECT COUNT(*) FROM fact_cobro_aplicaciones WHERE cobro_id=?) aplicaciones,(SELECT COUNT(*) FROM tes_ingresos_lab WHERE origen_tipo=\'CXC_COBRO\' AND origen_id=?) ingresos',( [r.cobro.id,r.cobro.id]));
     expect(Object.values(estado).map(Number)).toEqual([2,1]);
+  });
+  it('anticipo Q1000 aplicado Q400 conserva Q600 y reduce la factura a Q200',async()=>{
+    await admin.query("INSERT INTO fact_facturas(id,empresa_id,entidad_id,cliente_id,estado_admin,monto_total,moneda,numero_factura) VALUES(105,1,10,20,'Emitida',600.00,'GTQ','F-105')");
+    const ant=await registrarAnticipoLab(actor,10,{clienteId:20,fecha:'2026-12-10',monto:'1000.00',referencia:'ANT-105',clave:'anticipo-integrado-105',moneda:'GTQ',cuentaBancariaId:1});
+    await aplicarAnticipoLab(actor,10,{anticipoId:ant.id,facturaId:105,fecha:'2026-12-10',monto:'400.00',clave:'aplicacion-integrada-105'});
+    const [r]=await rows('SELECT a.monto-SUM(x.monto) disponible,f.monto_total-SUM(x.monto) saldo FROM fact_anticipo_lab a JOIN fact_anticipo_aplicacion_lab x ON x.anticipo_id=a.id JOIN fact_facturas f ON f.id=x.factura_id WHERE a.id=? GROUP BY a.id,f.id',[ant.id]);
+    expect([String(r.disponible),String(r.saldo)]).toEqual(['600.00','200.00']);
+    const mayor=await rows("SELECT c.codigo,SUM(d.debe-d.haber) saldo FROM cont_asiento_detalle d JOIN cont_cuentas c ON c.id=d.cuenta_id JOIN cont_eventos e ON e.asiento_id=d.asiento_id WHERE (e.origen_tipo='CXC_ANTICIPO_CLIENTE' AND e.origen_id=?) OR (e.origen_tipo='CXC_ANTICIPO_APLICACION' AND e.origen_id=(SELECT id FROM fact_anticipo_aplicacion_lab WHERE anticipo_id=?)) GROUP BY c.codigo ORDER BY c.codigo",[ant.id,ant.id]);
+    expect(mayor.map(x=>[x.codigo,String(x.saldo)])).toEqual([['1101','1000.00'],['1103','-400.00'],['2201','-600.00']]);
   });
 });

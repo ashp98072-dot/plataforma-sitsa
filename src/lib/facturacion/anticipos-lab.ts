@@ -6,8 +6,9 @@ import { autorizarFiscalB1Tx } from '@/lib/contabilidad/autorizacion-fiscal-b1';
 import { registrarAuditoriaTx } from '@/lib/auditoria';
 import { ErrorCobro, transaccionCobro, type ActorCobro } from './cobros';
 import { bloquearAmbito } from '@/lib/contabilidad/ambito';
+import { registrarIngresoTx } from '@/lib/tesoreria/ingresos';
 
-type Entrada = { clienteId: number; fecha: string; monto: string; referencia: string; clave: string; moneda:string };
+type Entrada = { clienteId: number; fecha: string; monto: string; referencia: string; clave: string; moneda:string; cuentaBancariaId?:number };
 /** Política de laboratorio: permiso explícito y autorización fiscal individual, incluso para administradores. */
 export async function exigirAccesoTx(c:PoolConnection,actor:ActorCobro,entidad:number,editar:boolean,modulo:'cxc_cobros'|'cxc_anular_cobro'='cxc_cobros'){
  const [usuarios]=await c.query<RowDataPacket[]>('SELECT id FROM usuarios WHERE id=? AND activo=1 FOR UPDATE',[actor.usuarioId]);
@@ -23,14 +24,15 @@ function validar(e: Entrada, entidad: number) {
       typeof e.fecha !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(e.fecha) || !Number.isFinite(fecha.getTime()) || fecha.toISOString().slice(0,10) !== e.fecha ||
       typeof e.monto !== 'string' || !/^(?:0|[1-9]\d{0,11})(?:\.\d{1,2})?$/.test(e.monto) || new Decimal(e.monto).lte(0) ||
       typeof e.referencia !== 'string' || !e.referencia.trim() || e.referencia.trim().length > 120 ||
-      typeof e.clave !== 'string' || !/^[a-zA-Z0-9_-]{16,80}$/.test(e.clave) || !['GTQ','USD'].includes(e.moneda)) throw new ErrorCobro('Datos de anticipo inválidos.',400,'DATOS_INVALIDOS');
+      typeof e.clave !== 'string' || !/^[a-zA-Z0-9_-]{16,80}$/.test(e.clave) || !['GTQ','USD'].includes(e.moneda) || (e.cuentaBancariaId!==undefined && (!Number.isSafeInteger(e.cuentaBancariaId)||e.cuentaBancariaId<1||e.cuentaBancariaId>2147483647))) throw new ErrorCobro('Datos de anticipo inválidos.',400,'DATOS_INVALIDOS');
   return { clienteId:e.clienteId, fecha:e.fecha, monto:new Decimal(e.monto).toFixed(2), referencia:e.referencia.trim(), clave:e.clave,moneda:e.moneda };
 }
 
 /** Registro de efectivo sintético independiente de las facturas; todavía no genera póliza ni aplicación. */
 export async function registrarAnticipoLab(actor: ActorCobro, entidad: number, entrada: Entrada) {
   const v=validar(entrada,entidad);
-  const huella=createHash('sha256').update(JSON.stringify([actor.empresaId,entidad,actor.usuarioId,v.clienteId,v.fecha,v.monto,v.referencia,v.moneda])).digest('hex');
+  const digest=createHash('sha256').update(JSON.stringify([actor.empresaId,entidad,actor.usuarioId,v.clienteId,v.fecha,v.monto,v.referencia,v.moneda,...(entrada.cuentaBancariaId===undefined?[]:[entrada.cuentaBancariaId])])).digest('hex');
+  const huella=entrada.cuentaBancariaId===undefined?digest:`G${digest.slice(0,63)}`;
   return transaccionCobro(async c=>{
     await exigirLab(c);
     await bloquearAmbito(c,actor.empresaId,{entidadId:entidad,usuarioId:actor.usuarioId,admin:false},true);
@@ -41,6 +43,10 @@ export async function registrarAnticipoLab(actor: ActorCobro, entidad: number, e
     const [previos]=await c.query<RowDataPacket[]>('SELECT id,huella FROM fact_anticipo_lab WHERE empresa_id=? AND entidad_id=? AND clave=?',[actor.empresaId,entidad,v.clave]);
     if(previos.length){if(previos[0].huella!==huella)throw new ErrorCobro('Clave ya usada con otro contenido.',409,'CLAVE_REUTILIZADA');return {id:Number(previos[0].id),repetido:true};}
     const [r]=await c.execute<ResultSetHeader>('INSERT INTO fact_anticipo_lab(empresa_id,entidad_id,cliente_id,fecha,monto,referencia,clave,huella,creado_por,moneda) VALUES(?,?,?,?,?,?,?,?,?,?)',[actor.empresaId,entidad,v.clienteId,v.fecha,v.monto,v.referencia,v.clave,huella,actor.usuarioId,v.moneda]);
+    if(entrada.cuentaBancariaId!==undefined){
+      const ingreso=await registrarIngresoTx(c,{empresaId:actor.empresaId,entidadId:entidad},{id:actor.usuarioId},{origenTipo:'CXC_ANTICIPO_CLIENTE',origenId:Number(r.insertId),cuentaBancariaId:entrada.cuentaBancariaId,fecha:v.fecha,moneda:v.moneda,monto:v.monto,referencia:v.referencia});
+      if(!ingreso.contabilizacion)throw new ErrorCobro('El anticipo requiere una regla contable de laboratorio vigente.',409,'REGLA_CONTABLE_REQUERIDA');
+    }
     await registrarAuditoriaTx(c,{empresaId:actor.empresaId,usuario:actor.usuario,modulo:'contabilidad',accion:'cxc_anticipo_lab',detalle:`Entidad #${entidad}; cliente #${v.clienteId}; anticipo #${r.insertId}; ${v.moneda} ${v.monto}.`});
     return {id:r.insertId,repetido:false};
   });
