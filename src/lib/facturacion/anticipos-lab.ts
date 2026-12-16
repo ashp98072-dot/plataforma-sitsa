@@ -1,3 +1,4 @@
+import {aplicacionesMigradasPor} from '@/lib/contabilidad/cxc/anticipos-migrados-saldo-lab';
 import { createHash } from 'node:crypto';
 import Decimal from 'decimal.js';
 import type { PoolConnection, ResultSetHeader, RowDataPacket } from 'mysql2/promise';
@@ -71,7 +72,7 @@ export async function reversarAnticipoIntegradoLab(actor:ActorCobro,entidad:numb
       return {id,repetida:true};
     }
     const [uso]=await c.query<RowDataPacket[]>("SELECT (SELECT COUNT(*) FROM fact_anticipo_aplicacion_lab WHERE empresa_id=? AND entidad_id=? AND anticipo_id=? AND reversado_en IS NULL) aplicaciones,(SELECT COUNT(*) FROM fact_anticipo_devolucion_lab WHERE empresa_id=? AND entidad_id=? AND anticipo_id=? AND estado IN ('RESERVADA','EMITIDA','LIQUIDADA')) reservas",[actor.empresaId,entidad,id,actor.empresaId,entidad,id]);
-    if(Number(uso[0].aplicaciones)||Number(uso[0].reservas))throw new ErrorCobro('El anticipo tiene aplicaciones o reservas vigentes.',409,'ANTICIPO_EN_USO');
+    if(Number(uso[0].aplicaciones)||Number(uso[0].reservas)||(await aplicacionesMigradasPor(c,actor.empresaId,entidad,'anticipo_id',[id])).has(id))throw new ErrorCobro('El anticipo tiene aplicaciones o reservas vigentes.',409,'ANTICIPO_EN_USO');
     const reverso=await reversarIngresoTx(c,{empresaId:actor.empresaId,entidadId:entidad},{id:actor.usuarioId},{origenTipo:'CXC_ANTICIPO_CLIENTE',origenId:id,motivo:razon});
     if(!reverso.reverso)throw new ErrorCobro('No existe reverso contable acreditado.',409,'REVERSO_CONTABLE_REQUERIDO');
     await registrarAuditoriaTx(c,{empresaId:actor.empresaId,usuario:actor.usuario,modulo:'contabilidad',accion:'cxc_reversar_ingreso_anticipo_lab',detalle:JSON.stringify({entidad,anticipoId:id,ingresoId:reverso.ingresoId,eventoId:reverso.reverso.eventoId,motivo:razon})});
@@ -90,6 +91,7 @@ export async function listarAnticiposLab(actor: ActorCobro, entidad: number) {
       FROM fact_anticipo_lab a JOIN clientes cl ON cl.empresa_id=a.empresa_id AND cl.id=a.cliente_id
       WHERE a.empresa_id=? AND a.entidad_id=? ORDER BY a.id DESC LIMIT 100`,[actor.empresaId,entidad]);
     const ids=rows.map(r=>Number(r.id));
+    const migrados=await aplicacionesMigradasPor(c,actor.empresaId,entidad,'anticipo_id',ids);for(const r of rows)r.aplicado=new Decimal(String(r.aplicado)).plus(migrados.get(Number(r.id))??0).toFixed(2);
     const integrados=rows.filter(r=>String(r.huella).startsWith('G')).map(r=>Number(r.id));
     const [ingresos]=integrados.length?await c.query<RowDataPacket[]>(`SELECT origen_id,estado FROM tes_ingresos_lab WHERE empresa_id=? AND entidad_id=? AND origen_tipo='CXC_ANTICIPO_CLIENTE' AND origen_id IN (${integrados.map(()=>'?').join(',')})`,[actor.empresaId,entidad,...integrados]):[[]];
     for(const r of rows)if(String(r.huella).startsWith('G')){const ingreso=ingresos.find(x=>Number(x.origen_id)===Number(r.id));if(!ingreso)throw new ErrorCobro('Ingreso del anticipo no disponible.',409,'INGRESO_NO_DISPONIBLE');if(ingreso.estado==='REVERTIDO'){r.reservado=r.monto;}}
@@ -124,6 +126,7 @@ export async function listarAnticiposPaginadosLab(actor:ActorCobro,entidad:numbe
     COALESCE((SELECT SUM(x.monto) FROM fact_anticipo_aplicacion_lab x WHERE x.empresa_id=a.empresa_id AND x.entidad_id=a.entidad_id AND x.anticipo_id=a.id AND x.reversado_en IS NULL),0) aplicado,
     COALESCE((SELECT SUM(d.monto) FROM fact_anticipo_devolucion_lab d WHERE d.empresa_id=a.empresa_id AND d.entidad_id=a.entidad_id AND d.anticipo_id=a.id AND d.estado IN ('RESERVADA','EMITIDA','LIQUIDADA')),0) reservado
     ${base} WHERE ${donde}${existe} ORDER BY a.id DESC LIMIT 20 OFFSET ?`,[...params,...movParams,(f.pagina-1)*20]);
+  const migrados=await aplicacionesMigradasPor(c,actor.empresaId,entidad,'anticipo_id',anticipos.map(a=>Number(a.id)));for(const a of anticipos)a.aplicado=new Decimal(String(a.aplicado)).plus(migrados.get(Number(a.id))??0).toFixed(2);
   const integrados=anticipos.filter(a=>String(a.huella).startsWith('G')).map(a=>Number(a.id));
   const [ingresos]=integrados.length?await c.query<RowDataPacket[]>(`SELECT origen_id,estado FROM tes_ingresos_lab WHERE empresa_id=? AND entidad_id=? AND origen_tipo='CXC_ANTICIPO_CLIENTE' AND origen_id IN (${integrados.map(()=>'?').join(',')})`,[actor.empresaId,entidad,...integrados]):[[]];
   for(const a of anticipos)if(String(a.huella).startsWith('G')){const ingreso=ingresos.find(x=>Number(x.origen_id)===Number(a.id));if(!ingreso)throw new ErrorCobro('Ingreso del anticipo no disponible.',409,'INGRESO_NO_DISPONIBLE');if(ingreso.estado==='REVERTIDO'){a.reservado=a.monto;}}

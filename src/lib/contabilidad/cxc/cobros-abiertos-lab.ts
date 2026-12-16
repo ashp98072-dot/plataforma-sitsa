@@ -1,3 +1,4 @@
+import {aplicacionesMigradasPor} from './anticipos-migrados-saldo-lab';
 ﻿import {createHash} from 'node:crypto';
 import Decimal from 'decimal.js';
 import type {PoolConnection,ResultSetHeader,RowDataPacket} from 'mysql2/promise';
@@ -25,7 +26,8 @@ export async function cobrarAbiertoLab(actor:ActorCobro,entidad:number,e:Entrada
   const [previo]=await c.query<RowDataPacket[]>('SELECT id,huella,estado FROM fact_cobros WHERE empresa_id=? AND entidad_id=? AND clave_idempotencia=? FOR UPDATE',[actor.empresaId,entidad,e.clave]);
   if(previo.length){if(previo[0].huella!==huella)throw new ErrorCobro('Clave utilizada con otros datos.',409,'CLAVE_REUTILIZADA');return {id:Number(previo[0].id),repetido:true,estado:String(previo[0].estado)};}
   const [aplicado]=await c.query<RowDataPacket[]>("SELECT COALESCE(SUM(a.monto),0) total FROM cxc_abierto_cobro_lab a JOIN fact_cobros b ON b.empresa_id=a.empresa_id AND b.entidad_id=a.entidad_id AND b.id=a.cobro_id WHERE a.empresa_id=? AND a.entidad_id=? AND a.abierto_id=? AND b.estado='VIGENTE'",[actor.empresaId,entidad,e.abiertoId]);
-  const saldo=new Decimal(String(doc.saldo)).minus(String(aplicado[0].total));if(new Decimal(monto).gt(saldo))throw new ErrorCobro('El cobro supera el saldo.',409,'SOBREAPLICACION');
+  const anticipo=(await aplicacionesMigradasPor(c,actor.empresaId,entidad,'abierto_id',[e.abiertoId])).get(e.abiertoId)??new Decimal(0);
+  const saldo=new Decimal(String(doc.saldo)).minus(String(aplicado[0].total)).minus(anticipo);if(new Decimal(monto).gt(saldo))throw new ErrorCobro('El cobro supera el saldo.',409,'SOBREAPLICACION');
   const [r]=await c.execute<ResultSetHeader>("INSERT INTO fact_cobros(empresa_id,entidad_id,cliente_id,moneda,fecha_cobro,monto_total,medio_pago,referencia,observaciones,clave_idempotencia,huella,creado_por) VALUES(?,?,?,?,?,?,'BANCO',?,'Documento historico migrado',?,?,?)",[actor.empresaId,entidad,doc.cliente_id,doc.moneda,e.fecha,monto,referencia,e.clave,huella,actor.usuarioId]);
   const cobroId=Number(r.insertId);
   await c.execute('INSERT INTO cxc_abierto_cobro_lab(empresa_id,entidad_id,abierto_id,cobro_id,monto) VALUES(?,?,?,?,?)',[actor.empresaId,entidad,e.abiertoId,cobroId,monto]);

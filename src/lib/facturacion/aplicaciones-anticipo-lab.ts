@@ -1,3 +1,4 @@
+import {aplicacionesMigradasPor} from '@/lib/contabilidad/cxc/anticipos-migrados-saldo-lab';
 import {createHash} from 'node:crypto';
 import Decimal from 'decimal.js';
 import type {ResultSetHeader,RowDataPacket} from 'mysql2/promise';
@@ -38,7 +39,8 @@ export async function aplicarAnticipoLab(actor:ActorCobro,entidad:number,e:Entra
   if(e.fecha<String(a.fecha)||!f.fecha||e.fecha<String(f.fecha))throw new ErrorCobro('La fecha precede al anticipo o a la factura.',409,'FECHA_INVALIDA');
   const [usados]=await c.query<RowDataPacket[]>('SELECT COALESCE(SUM(monto),0) total FROM fact_anticipo_aplicacion_lab WHERE empresa_id=? AND entidad_id=? AND anticipo_id=? AND reversado_en IS NULL',[actor.empresaId,entidad,e.anticipoId]);
   const [reservas]=await c.query<RowDataPacket[]>("SELECT COALESCE(SUM(monto),0) total FROM fact_anticipo_devolucion_lab WHERE empresa_id=? AND entidad_id=? AND anticipo_id=? AND estado IN ('RESERVADA','EMITIDA','LIQUIDADA')",[actor.empresaId,entidad,e.anticipoId]);
-  const disponible=new Decimal(String(a.monto)).minus(String(usados[0].total)).minus(String(reservas[0].total));
+  const migrado=(await aplicacionesMigradasPor(c,actor.empresaId,entidad,'anticipo_id',[e.anticipoId])).get(e.anticipoId)??new Decimal(0);
+  const disponible=new Decimal(String(a.monto)).minus(String(usados[0].total)).minus(migrado).minus(String(reservas[0].total));
   const [cobros]=await c.query<RowDataPacket[]>(`SELECT COALESCE(SUM(monto),0) total FROM ${SQL_COBRADO} WHERE empresa_id=? AND factura_id=?`,[actor.empresaId,e.facturaId]);
   const aplicado=(await aplicadoAnticiposLab(c,actor.empresaId,[e.facturaId])).get(e.facturaId)??new Decimal(0);
   const notas=(await ajustesNotasLab(c,actor.empresaId,[e.facturaId])).get(e.facturaId)??new Decimal(0);

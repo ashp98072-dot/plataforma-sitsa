@@ -1,3 +1,4 @@
+import {aplicacionesMigradasPor} from './anticipos-migrados-saldo-lab';
 import {prepararDesembolsoOrigenTx} from '@/lib/tesoreria/desembolsos-origen';
 import {createHash} from 'node:crypto';
 import Decimal from 'decimal.js';
@@ -26,7 +27,8 @@ export async function reservarDevolucionLab(actor:ActorCobro,entidad:number,e:Re
   if(previos.length){if(previos[0].huella!==huella)throw new ErrorCobro('Clave utilizada con otros datos.',409,'CLAVE_REUTILIZADA');const desembolso=await preparar(Number(previos[0].id));return {id:Number(previos[0].id),repetida:true,desembolso};}
   const [usados]=await c.query<RowDataPacket[]>("SELECT COALESCE(SUM(monto),0) total FROM fact_anticipo_aplicacion_lab WHERE empresa_id=? AND entidad_id=? AND anticipo_id=? AND reversado_en IS NULL",[actor.empresaId,entidad,e.anticipoId]);
   const [reservas]=await c.query<RowDataPacket[]>("SELECT COALESCE(SUM(monto),0) total FROM fact_anticipo_devolucion_lab WHERE empresa_id=? AND entidad_id=? AND anticipo_id=? AND estado IN ('RESERVADA','EMITIDA','LIQUIDADA')",[actor.empresaId,entidad,e.anticipoId]);
-  const disponible=new Decimal(String(a.monto)).minus(String(usados[0].total)).minus(String(reservas[0].total));
+  const migrado=(await aplicacionesMigradasPor(c,actor.empresaId,entidad,'anticipo_id',[e.anticipoId])).get(e.anticipoId)??new Decimal(0);
+  const disponible=new Decimal(String(a.monto)).minus(String(usados[0].total)).minus(migrado).minus(String(reservas[0].total));
   if(new Decimal(monto).gt(disponible))throw new ErrorCobro('El monto supera el disponible.',409,'SOBREAPLICACION');
   const [r]=await c.execute<ResultSetHeader>(`INSERT INTO fact_anticipo_devolucion_lab(empresa_id,entidad_id,cliente_id,anticipo_id,fecha,monto,moneda,referencia,cuenta_bancaria_id,clave,huella,disponible_previo,creado_por) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)`,[actor.empresaId,entidad,a.cliente_id,e.anticipoId,e.fecha,monto,a.moneda,referencia,e.cuentaBancariaId,e.clave,huella,disponible.toFixed(2),actor.usuarioId]);
   await c.execute("INSERT INTO fact_anticipo_devolucion_historial_lab(empresa_id,entidad_id,devolucion_id,version,estado,usuario_id) VALUES(?,?,?,1,'RESERVADA',?)",[actor.empresaId,entidad,r.insertId,actor.usuarioId]);
