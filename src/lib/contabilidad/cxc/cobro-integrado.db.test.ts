@@ -1,3 +1,4 @@
+import {cobrarAbiertoLab,reversarCobroAbiertoLab} from '@/lib/contabilidad/cxc/cobros-abiertos-lab';
 import {anularDevolucionLab,autorizarDevolucionLab,emitirDevolucionLab,sincronizarDevolucionLab} from '@/lib/contabilidad/cxc/devolucion-integrada-lab';
 import {ORIGENES_DESEMBOLSO} from '@/lib/tesoreria/desembolsos-origenes';
 import {TIPO_LIQUIDADO,REGLAS_TES_SINTETICAS} from '@/lib/tesoreria/contabilizacion';
@@ -77,6 +78,7 @@ describe.skipIf(!enabled)('cobro integrado con Tesorería en MariaDB real', () =
     await admin.query(sql('sql/lab-2026-12-notas-fiscales-migrate.sql'));
     await admin.query(sql('sql/mil-cxc-efectos-notas-lab.sql'));
     await admin.query(sql('sql/mil-cxc-abiertos-neutros-lab.sql'));
+    await admin.query(sql('sql/mil-cxc-abierto-cobro-lab.sql'));
     await admin.query("ALTER TABLE clientes ADD COLUMN codigo VARCHAR(40), ADD COLUMN estado VARCHAR(20) NOT NULL DEFAULT 'Activo'; UPDATE clientes SET codigo='C001' WHERE id=20; CREATE TABLE cont_mig_preparados_lab(id INT AUTO_INCREMENT PRIMARY KEY,empresa_id INT NOT NULL,entidad_id INT NOT NULL,clase VARCHAR(40) NOT NULL,clave VARCHAR(100) NOT NULL,promovido TINYINT NOT NULL DEFAULT 0); INSERT INTO cont_mig_preparados_lab(empresa_id,entidad_id,clase,clave,promovido) VALUES(1,10,'CLIENTE','C001',1)");
     await admin.query(sql('sql/mil-cxc-devolucion-reserva-lab.sql'));
     await admin.beginTransaction();
@@ -88,7 +90,7 @@ describe.skipIf(!enabled)('cobro integrado con Tesorería en MariaDB real', () =
     await admin.commit();
     await admin.query("CREATE USER 'mil06_ci'@'%' IDENTIFIED BY 'ci-local-desechable'");
     await admin.query(`GRANT SELECT ON ${db}.* TO 'mil06_ci'@'%'`);
-    for (const t of ['fact_cobros','fact_cobro_aplicaciones','fact_anticipo_lab','fact_anticipo_aplicacion_lab','fact_anticipo_devolucion_lab','fact_anticipo_devolucion_historial_lab','fact_notas_efectos_lab','fact_notas_historial_lab','cxc_efectos_nota_lab','cxc_abiertos_neutros_lab','auditoria','tes_ingresos_lab','tes_eventos','cont_asientos','cont_asiento_detalle','cont_eventos','cont_control_libro','tes_extractos','tes_extracto_lineas','tes_conciliaciones_ingreso_lab']) await admin.query(`GRANT INSERT,UPDATE ON ${db}.${t} TO 'mil06_ci'@'%'`);
+    for (const t of ['fact_cobros','fact_cobro_aplicaciones','fact_anticipo_lab','fact_anticipo_aplicacion_lab','fact_anticipo_devolucion_lab','fact_anticipo_devolucion_historial_lab','fact_notas_efectos_lab','fact_notas_historial_lab','cxc_efectos_nota_lab','cxc_abiertos_neutros_lab','cxc_abierto_cobro_lab','auditoria','tes_ingresos_lab','tes_eventos','cont_asientos','cont_asiento_detalle','cont_eventos','cont_control_libro','tes_extractos','tes_extracto_lineas','tes_conciliaciones_ingreso_lab']) await admin.query(`GRANT INSERT,UPDATE ON ${db}.${t} TO 'mil06_ci'@'%'`);
   }, 120000);
   afterAll(async () => { await getPool().end(); await admin?.end(); });
   it('instala las claves y restricciones oficiales de cobros y aplicaciones',async()=>{
@@ -339,4 +341,19 @@ describe.skipIf(!enabled)('cobro integrado con Tesorería en MariaDB real', () =
       await c.beginTransaction();await expect(reversarCxcAbiertoTx(c,1,{...a,entidadId:10},'u91',Number((await rows("SELECT id FROM cxc_abiertos_neutros_lab WHERE entidad_id=11 LIMIT 1"))[0].id),'Reversión sintética')).rejects.toMatchObject({codigo:'NO_ENCONTRADO'});await c.rollback();
     }finally{c.release();}
   });
+  it('cobra Q250 de un abierto historico Q1000 y revierte conjuntamente',async()=>{
+    const a={entidadId:10,usuarioId:91,admin:false},c=await getPool().getConnection();let abiertoId=0;
+    try{await c.beginTransaction();abiertoId=(await promoverCxcAbiertoTx(c,1,a,'u91',{clienteCodigo:'C001',documento:'DOC-HIST-Q1000',fecha:'2026-12-01',vencimiento:'2026-12-31',saldo:'1000.00',moneda:'GTQ',identidadMigracion:'CXCA:C001|DOC-HIST-Q1000'})).id;await c.commit();}finally{c.release();}
+    const entrada={abiertoId,fecha:'2026-12-10',monto:'250.00',referencia:'COBRO-HIST-250',cuentaBancariaId:1,clave:'cobro-historico-250'};
+    const intentos=await Promise.all(Array.from({length:4},()=>cobrarAbiertoLab(actor,10,entrada)));expect(intentos.filter(x=>!x.repetido)).toHaveLength(1);const cobro=intentos[0];
+    const cx=await getPool().getConnection();try{await cx.beginTransaction();const cartera=await consultarCxcAbiertosTx(cx,1,a,'2026-12-31',20);expect(cartera.documentos.find(x=>x.id===abiertoId)?.saldo).toBe('750.00');await expect(reversarCxcAbiertoTx(cx,1,a,'u91',abiertoId,'Reversion de prueba')).rejects.toMatchObject({codigo:'DOCUMENTO_EN_USO'});await cx.rollback();}finally{cx.release();}
+    await expect(cobrarAbiertoLab(actor,10,{...entrada,referencia:'OTRA'})).rejects.toMatchObject({codigo:'CLAVE_REUTILIZADA'});
+    const [p]=await rows("SELECT (SELECT COUNT(*) FROM cxc_abierto_cobro_lab WHERE cobro_id=?) aplicaciones,(SELECT COUNT(*) FROM tes_ingresos_lab WHERE origen_tipo='CXC_COBRO' AND origen_id=?) ingresos,(SELECT COUNT(*) FROM cont_eventos WHERE origen_tipo='CXC_COBRO' AND origen_id=? AND reverso_de_id IS NULL) eventos",[cobro.id,cobro.id,cobro.id]);expect(Object.values(p).map(Number)).toEqual([1,1,1]);
+    const mayor=await rows("SELECT cc.codigo,SUM(d.debe-d.haber) saldo FROM cont_eventos ev JOIN cont_asiento_detalle d ON d.asiento_id=ev.asiento_id JOIN cont_cuentas cc ON cc.id=d.cuenta_id WHERE ev.origen_tipo='CXC_COBRO' AND ev.origen_id=? GROUP BY cc.codigo ORDER BY cc.codigo",[cobro.id]);expect(mayor.map(x=>[x.codigo,String(x.saldo)])).toEqual([['1101','250.00'],['1103','-250.00']]);
+    await admin.query('UPDATE cont_fiscal_asignaciones SET puede_gestionar=0 WHERE empresa_id=1 AND entidad_id=10 AND usuario_id=91');try{await expect(reversarCobroAbiertoLab(actor,10,cobro.id,'Reversion sintetica')).rejects.toMatchObject({codigo:'SIN_AUTORIZACION_FISCAL'});}finally{await admin.query('UPDATE cont_fiscal_asignaciones SET puede_gestionar=1 WHERE empresa_id=1 AND entidad_id=10 AND usuario_id=91');}
+    expect((await reversarCobroAbiertoLab(actor,10,cobro.id,'Reversion sintetica')).repetido).toBe(false);expect((await reversarCobroAbiertoLab(actor,10,cobro.id,'Reversion sintetica')).repetido).toBe(true);
+    const c2=await getPool().getConnection();try{await c2.beginTransaction();const cartera=await consultarCxcAbiertosTx(c2,1,a,'2026-12-31',20);expect(cartera.documentos.find(x=>x.id===abiertoId)?.saldo).toBe('1000.00');await c2.commit();}finally{c2.release();}
+    const [ing]=await rows("SELECT estado,evento_reverso_id FROM tes_ingresos_lab WHERE origen_tipo='CXC_COBRO' AND origen_id=?",[cobro.id]);expect(ing.estado).toBe('REVERTIDO');expect(ing.evento_reverso_id).toBeTruthy();
+  });
+
 });
