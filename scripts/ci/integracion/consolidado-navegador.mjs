@@ -231,6 +231,8 @@ try {
   await page.getByLabel('Entidad contable').selectOption(String(E));
   await abrirTab('Tránsitos', 'Entidad contable');
   await page.getByLabel('Origen de los fondos').waitFor({ timeout: 60000 });
+  // MIL-CONSOL-04 B: el tránsito mueve una cuenta de control y exige su auxiliar de origen con el mismo monto y moneda; se siembra el auxiliar sintético (devolución de anticipo de proveedor, origen por omisión de la pantalla) con FK desactivada solo en esta sesión de laboratorio
+  await qd("SET FOREIGN_KEY_CHECKS=0"); await qd("INSERT IGNORE INTO cxp_anticipo_devolucion_lab (id, empresa_id, entidad_id, anticipo_id, fecha, monto, moneda, referencia, clave, huella, creado_por) VALUES (7101,1,?,0,'2026-12-16','1000.00','GTQ','AUX-NAV',?,?,91)", [E, 'aux-nav-7101', '7101'.padStart(64, '0')]); await qd("SET FOREIGN_KEY_CHECKS=1");
   await page.getByLabel('Id del origen').fill('7101'); await page.getByLabel('Identificación del origen').fill('Depósito en efectivo del recorrido de navegador');
   await page.getByLabel('Cuenta bancaria del tránsito').selectOption(String(insumos.cuentaBancariaId)); await page.getByLabel('Fecha de recepción').fill('2026-12-16'); await page.getByLabel('Monto en tránsito').fill('1000.00'); await page.getByLabel('Referencia del tránsito').fill('DEP-NAV-TR');
   await page.getByRole('button', { name: 'Registrar en tránsito' }).click();
