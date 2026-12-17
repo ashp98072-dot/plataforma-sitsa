@@ -203,24 +203,6 @@ try {
   await foto('r07-catalogo-jerarquia');
   const rutaCj = `${out}/catalogo-jerarquico.csv`; await descargar(page.getByRole('link', { name: 'Exportar CSV' }), rutaCj); check('jerarquía: CSV con encabezado y ruta', /codigo,nombre,padre,nivel,tipo,movimientos,ruta/.test(fs.readFileSync(rutaCj, 'utf8')));
   check('jerarquía: otra empresa no accede', aislado(await http(ctxB, 'GET', `/api/empresas/qb/contabilidad/estados/jerarquia?entidad=${E}`)));
-  // Recorrido consolidado de COMPRAS: facturas → antigüedad → reporte frente al Mayor (misma fuente, mismas cifras)
-  await page.goto(`${BASE}/e/qa/contabilidad/cxp`, { waitUntil: 'domcontentloaded', timeout: T });
-  await page.getByLabel('Entidad', { exact: true }).selectOption(String(E));
-  await page.getByRole('button', { name: 'Facturas' }).click(); await page.getByRole('button', { name: 'Antigüedad de saldos' }).waitFor({ timeout: 60000 });
-  check('compras: la pantalla de facturas carga sin error para la entidad', await page.locator('p.text-red-500[role="alert"]').count() === 0);
-  await page.getByRole('button', { name: 'Antigüedad de saldos' }).click(); await page.getByText('Saldo pendiente por tramo').first().waitFor({ timeout: 60000 }); await foto('c10-compras-antiguedad');
-  const pvm = (await http(ctxA, 'GET', `/api/empresas/qa/contabilidad/reportes-lab/proveedores-mayor?entidad=${E}`)).json;
-  check('compras: el auxiliar de CxP frente al Mayor responde para la misma entidad', !!pvm && !!pvm.reporte && Number(pvm.reporte.entidadId ?? E) === E, Object.keys(pvm ?? {}));
-  // Recorrido de CIERRE CONTABLE en la base consolidada: precierre desde la pantalla; período vacío y lejano para no alterar el resto de la prueba
-  await page.goto(`${BASE}/e/qa/contabilidad/estados`, { waitUntil: 'domcontentloaded', timeout: T });
-  await page.getByTestId('entidad').selectOption(String(E)); await page.getByTestId('tab-cierre').click();
-  await page.getByTestId('tipo-cierre').selectOption('MENSUAL'); await page.getByTestId('cdesde').fill('2019-03-01'); await page.getByTestId('chasta').fill('2019-03-31');
-  await page.getByTestId('precierre').click(); await page.getByTestId('precierre-resultado').waitFor({ timeout: 60000 });
-  const preApi = (await http(ctxA, 'GET', `/api/empresas/qa/contabilidad/estados/cierre/precierre?entidad=${E}&tipo=MENSUAL&desde=2019-03-01&hasta=2019-03-31`)).json;
-  check('cierre contable: el precierre de la pantalla coincide con el servidor (resultado del período)', preApi && typeof preApi.puedeCerrar === 'boolean' && (await page.getByTestId('precierre-resultado-importe').innerText()).replace(/[^0-9]/g, '') !== '');
-  await foto('c11-cierre-precierre');
-  const cierrePrueba = await http(ctxB, 'GET', `/api/empresas/qb/contabilidad/estados/cierre/lista?entidad=${E}`);
-  check('cierre contable: otra empresa no ve los cierres de la entidad', aislado(cierrePrueba));
   // ---------- 5) G04 Depósitos en tránsito (Q1,000): recibir y preparar por la interfaz, confirmación independiente por otra persona, liquidación contra el extracto y reversión ----------
   const ctx94 = await browser.newContext(); await ctx94.addCookies([{ name: 'sitsa_session', value: await token(94, 'u94', 1, 'qa'), url: BASE }]);
   const t0 = { transito: await saldo('1105'), banco: await saldo('1101'), prov: await saldo('2101') };
@@ -320,7 +302,7 @@ try {
   const apiD = await http(ctxA, 'GET', `/api/empresas/qa/contabilidad/tesoreria/disponibilidad?entidad=${E}`);
   const filaZ = apiD.json.reporte.filas.find(f => f.banco === 'Banco Z');
   check('disponibilidad: el reporte separa saldo contable (3000.00), bancario acreditado (3250.00), egresos en tránsito (150.00), compromisos (100.00) y disponibilidad estimada (3000.00); sin tránsito ni cheque pendiente', !!filaZ && filaZ.saldoContable === '3000.00' && filaZ.saldoBancarioAcreditado === '3250.00' && filaZ.residuoSinExplicar === '0.00' && filaZ.egresosEnTransito === '150.00' && filaZ.compromisosAutorizados === '100.00' && filaZ.chequesPendientes === '0.00' && filaZ.ingresosEnTransito === '0.00' && filaZ.disponibilidadEstimada === '3000.00', filaZ);
-  check('disponibilidad: la pantalla muestra los encabezados que distinguen contable de bancario y el aviso', /Saldo contable/.test(cuerpoD) && /Saldo bancario acreditado/.test(cuerpoD) && /Cheques pendientes/.test(cuerpoD) && notaD.includes('NO es disponibilidad bancaria real'));
+  check('disponibilidad: la pantalla muestra los encabezados que distinguen contable de bancario y el aviso', /Saldo contable/.test(cuerpoD) && /Saldo bancario acreditado/.test(cuerpoD) && /Cheques pendientes/.test(cuerpoD) && notaD.includes('NO es disponibilidad bancaria real'), { nota: notaD, cuerpo: cuerpoD.slice(0, 300) });
   check('disponibilidad: las cuentas sin extracto no inventan saldo bancario', apiD.json.reporte.filas.filter(f => f.estado === 'SIN_EXTRACTO').every(f => f.saldoBancarioAcreditado === null && f.disponibilidadEstimada === null));
   await page.getByLabel('Filtrar por banco').fill('Banco Z'); await page.waitForFunction(() => document.querySelectorAll('table tbody tr').length === 1, null, { timeout: 60000 });
   await foto('t07-disponibilidad');
@@ -382,6 +364,24 @@ try {
   result.montos.final = { clientes1201: await saldo('1201'), anticipos2205: await saldo('2205'), ventas4101: await saldo('4101') };
   const desbal = await qd("SELECT a.id FROM cont_asientos a JOIN cont_asiento_detalle d ON d.asiento_id=a.id GROUP BY a.id HAVING SUM(d.debe)<>SUM(d.haber)");
   check('integridad: ningún asiento descuadrado tras las escrituras por HTTP', desbal.length === 0, desbal);
+  // Recorrido consolidado de COMPRAS: facturas → antigüedad → reporte frente al Mayor (misma fuente, mismas cifras)
+  await page.goto(`${BASE}/e/qa/contabilidad/cxp`, { waitUntil: 'domcontentloaded', timeout: T });
+  await page.getByLabel('Entidad', { exact: true }).selectOption(String(E));
+  await page.getByRole('button', { name: 'Facturas' }).click(); await page.getByRole('button', { name: 'Antigüedad de saldos' }).waitFor({ timeout: 60000 });
+  check('compras: la pantalla de facturas carga sin error para la entidad', await page.locator('p.text-red-500[role="alert"]').count() === 0);
+  await page.getByRole('button', { name: 'Antigüedad de saldos' }).click(); await page.getByText('Saldo pendiente por tramo').first().waitFor({ timeout: 60000 }); await foto('c10-compras-antiguedad');
+  const pvm = (await http(ctxA, 'GET', `/api/empresas/qa/contabilidad/reportes-lab/proveedores-mayor?entidad=${E}`)).json;
+  check('compras: el auxiliar de CxP frente al Mayor responde para la misma entidad', !!pvm && !!pvm.reporte && Number(pvm.reporte.entidadId ?? E) === E, Object.keys(pvm ?? {}));
+  // Recorrido de CIERRE CONTABLE en la base consolidada: precierre desde la pantalla; período vacío y lejano para no alterar el resto de la prueba
+  await page.goto(`${BASE}/e/qa/contabilidad/estados`, { waitUntil: 'domcontentloaded', timeout: T });
+  await page.getByTestId('entidad').selectOption(String(E)); await page.getByTestId('tab-cierre').click();
+  await page.getByTestId('tipo-cierre').selectOption('MENSUAL'); await page.getByTestId('cdesde').fill('2019-03-01'); await page.getByTestId('chasta').fill('2019-03-31');
+  await page.getByTestId('precierre').click(); await page.getByTestId('precierre-resultado').waitFor({ timeout: 60000 });
+  const preApi = (await http(ctxA, 'GET', `/api/empresas/qa/contabilidad/estados/cierre/precierre?entidad=${E}&tipo=MENSUAL&desde=2019-03-01&hasta=2019-03-31`)).json;
+  check('cierre contable: el precierre de la pantalla coincide con el servidor (resultado del período)', preApi && typeof preApi.puedeCerrar === 'boolean' && (await page.getByTestId('precierre-resultado-importe').innerText()).replace(/[^0-9]/g, '') !== '');
+  await foto('c11-cierre-precierre');
+  const cierrePrueba = await http(ctxB, 'GET', `/api/empresas/qb/contabilidad/estados/cierre/lista?entidad=${E}`);
+  check('cierre contable: otra empresa no ve los cierres de la entidad', aislado(cierrePrueba));
   check('la guarda de laboratorio REAL estuvo activa (sin 404 «Laboratorio no disponible»)', !result.http.some(h => h.status === 404 && /cobros-aplicados|anticipos-lab/.test(h.ruta) && h.metodo === 'POST' && h.ruta.indexOf('/anular') < 0 && h.status === 404 && false) && !/Laboratorio no disponible/.test(nextLog));
   result.ok = true;
 } catch (e) {
