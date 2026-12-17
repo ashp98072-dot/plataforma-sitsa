@@ -92,8 +92,8 @@ try{
   await page.getByRole('button',{name:'Estado de cuenta',exact:true}).click();
   await page.getByLabel('Cliente (ID)').fill('1');await page.getByLabel('Desde').fill('2026-11-03');await page.getByLabel('Hasta').fill('2026-11-05');
   await page.getByRole('button',{name:'Consultar',exact:true}).click();
-  await page.getByText('Anticipos provisionales con reservas:',{exact:false}).waitFor({timeout:30000});
-  check('estado de cuenta identifica saldo provisional',await page.getByText('35.00',{exact:false}).count()>0);
+  await page.getByText('Anticipos sin ingreso acreditado, informativos:',{exact:false}).waitFor({timeout:30000});
+  check('estado de cuenta separa anticipos sin acreditar',await page.getByText('Anticipos sin ingreso acreditado, informativos: GTQ 35.00',{exact:false}).count()>0);
   check('estado de cuenta conserva reversos en periodo',await page.getByText('motivo_reversion: Prueba',{exact:false}).count()>0);
   const [archivo]=await Promise.all([page.waitForEvent('download'),page.getByRole('link',{name:'Exportar Excel',exact:true}).click()]);
   const ExcelJS=(await import('exceljs')).default, libro=new ExcelJS.Workbook();await libro.xlsx.readFile(await archivo.path());

@@ -6,7 +6,7 @@ import { parsearMontoCobro } from "@/lib/contabilidad/cxc/monto";
 /**
  * CxC-1 — Cobro multi-factura: un cobro de UN cliente aplicado a una o varias facturas del libro, e historial con anulación.
  * El servidor revalida todo (empresa, entidad, cliente, saldo, idempotencia); esta pantalla solo ayuda a capturar.
- * Los montos viajan como TEXTO decimal. No genera póliza, retención, nota de crédito ni anticipo.
+ * Los montos viajan como TEXTO decimal; en laboratorio el ingreso genera un asiento sintetico de Tesoreria.
  */
 type ClienteSaldo = { moneda: string | null; clienteId: number; cliente: string; facturas: number; saldo: string };
 type FacturaPendiente = { moneda: string | null; facturaId: number; numeroFactura: string | null; fechaEmision: string; total: string; cobrado: string; saldo: string };
@@ -30,11 +30,12 @@ async function api(url: string, init?: RequestInit) {
   return data;
 }
 
-export function CobrosAplicadosPanel({ slug, entidadId, puedeCobrar, puedeAnular }: { slug: string; entidadId: string; puedeCobrar: boolean; puedeAnular: boolean }) {
+export function CobrosAplicadosPanel({ slug, entidadId, puedeCobrar, puedeAnular, laboratorio = false }: { slug: string; entidadId: string; puedeCobrar: boolean; puedeAnular: boolean; laboratorio?: boolean }) {
   const base = `/api/empresas/${slug}/contabilidad/cxc/cobros-aplicados`;
   const [version, setVersion] = useState(0);
   const [clientes, setClientes] = useState<ClienteSaldo[]>([]);
   const [clienteId, setClienteId] = useState("");
+  const [cuentas,setCuentas]=useState<{id:number;banco:string;alias:string;moneda:string}[]>([]),[cuentaBancariaId,setCuentaBancariaId]=useState("");
   const [facturas, setFacturas] = useState<FacturaPendiente[]>([]);
   const [montos, setMontos] = useState<Record<number, string>>({});
   const [f, setF] = useState({ fechaCobro: "", medioPago: "", referencia: "", observaciones: "" });
@@ -51,6 +52,11 @@ export function CobrosAplicadosPanel({ slug, entidadId, puedeCobrar, puedeAnular
       .then(({ ok, d }) => { if (!ac.signal.aborted && ok) setClientes(d.clientes); }).catch(() => undefined);
     return () => ac.abort();
   }, [base, entidadId, puedeCobrar, version]);
+  useEffect(() => {
+    if(!laboratorio||!puedeCobrar||!clienteId)return;
+    const ac=new AbortController(),p=new URLSearchParams({entidad:entidadId,opciones:'1',clienteId});
+    fetch(`/api/empresas/${encodeURIComponent(slug)}/contabilidad/cxc/abiertos-lab?${p}`,{cache:'no-store',signal:ac.signal}).then(async r=>{const d=await r.json();if(!r.ok)throw Error(d.error);if(!ac.signal.aborted)setCuentas(d.cuentas);}).catch(e=>{if(!ac.signal.aborted)setError(e.message);});return()=>ac.abort();
+  },[laboratorio,puedeCobrar,clienteId,entidadId,slug]);
   useEffect(() => {
     if (!puedeCobrar || !clienteId) return;
     const ac = new AbortController();
@@ -76,7 +82,7 @@ export function CobrosAplicadosPanel({ slug, entidadId, puedeCobrar, puedeAnular
   const mezclaMonedas = monedas.size > 1 || (filas.length > 0 && !monedaSeleccionada);
   const totalCentavos = mezclaMonedas ? 0 : filas.reduce((s, r) => s + (r.monto === null ? 0 : centavos(r.monto)), 0);
   const total = (totalCentavos / 100).toFixed(2);
-  const puedeRegistrar = !busy && !!clienteId && !!f.fechaCobro && filas.length > 0 && !invalida && !mezclaMonedas && totalCentavos > 0;
+  const puedeRegistrar = !busy && !!clienteId && !!f.fechaCobro && filas.length > 0 && !invalida && !mezclaMonedas && totalCentavos > 0 && (!laboratorio || (!!cuentaBancariaId && !!f.referencia.trim() && cuentas.some(c=>String(c.id)===cuentaBancariaId && c.moneda===monedaSeleccionada)));
 
   async function registrar() {
     setBusy(true); setError(""); setMsg("");
@@ -84,6 +90,7 @@ export function CobrosAplicadosPanel({ slug, entidadId, puedeCobrar, puedeAnular
       const cuerpo = {
         clienteId: Number(clienteId), fechaCobro: f.fechaCobro, medioPago: f.medioPago.trim() || null, referencia: f.referencia.trim() || null, observaciones: f.observaciones.trim() || null,
         aplicaciones: filas.map(r => ({ facturaId: r.x.facturaId, monto: (centavos(r.monto!) / 100).toFixed(2) })),
+        ...(laboratorio?{cuentaBancariaId:Number(cuentaBancariaId)}:{}),
       };
       // La clave solo se conserva si el contenido es idéntico (reintento tras un corte); si algo cambió, se genera otra.
       const huella = JSON.stringify(cuerpo);
@@ -106,10 +113,11 @@ export function CobrosAplicadosPanel({ slug, entidadId, puedeCobrar, puedeAnular
       <legend className="px-1 text-sm font-medium">Registrar cobro a varias facturas</legend>
       <p className="text-xs text-[var(--muted)]">Un cobro es de UN cliente y se aplica a una o varias de sus facturas emitidas de este libro. El total del cobro es la suma de lo aplicado; no se puede aplicar más que el saldo de cada factura.</p>
       <div className="grid gap-2 sm:grid-cols-4">
-        <select className={campo} aria-label="Cliente del cobro" value={clienteId} onChange={e => { setClienteId(e.target.value); setMontos({}); setFacturas([]); clave.current = null; }}>
+        <select className={campo} aria-label="Cliente del cobro" value={clienteId} onChange={e => { setClienteId(e.target.value); setMontos({}); setFacturas([]); setCuentas([]); setCuentaBancariaId(""); clave.current = null; }}>
           <option value="">Cliente con saldo</option>{clientes.filter((c, i) => clientes.findIndex(x => x.clienteId === c.clienteId) === i).map(c => <option key={c.clienteId} value={c.clienteId}>{c.cliente} — {clientes.filter(x => x.clienteId === c.clienteId).map(x => `${x.facturas} fact. · ${q(x.saldo, x.moneda)}`).join(" / ")}</option>)}</select>
         <label className="text-xs">Fecha del cobro<input type="date" className={`${campo} block w-full`} value={f.fechaCobro} onChange={e => setF({ ...f, fechaCobro: e.target.value })} /></label>
         <input className={campo} placeholder="Medio (transferencia, cheque…)" maxLength={40} value={f.medioPago} onChange={e => setF({ ...f, medioPago: e.target.value })} />
+        {laboratorio && <label className="text-xs">Cuenta bancaria<select className={`${campo} block w-full`} value={cuentaBancariaId} onChange={e=>setCuentaBancariaId(e.target.value)}><option value="">Seleccionar</option>{cuentas.filter(c=>!monedaSeleccionada||c.moneda===monedaSeleccionada).map(c=><option key={c.id} value={c.id}>{c.banco} - {c.alias} ({c.moneda})</option>)}</select></label>}
         <input className={campo} placeholder="Referencia / boleta" maxLength={120} value={f.referencia} onChange={e => setF({ ...f, referencia: e.target.value })} />
         <input className={`${campo} sm:col-span-4`} placeholder="Observaciones" maxLength={2000} value={f.observaciones} onChange={e => setF({ ...f, observaciones: e.target.value })} />
       </div>

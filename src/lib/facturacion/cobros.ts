@@ -11,7 +11,8 @@ import { autorizarFiscalB1Tx } from '@/lib/contabilidad/autorizacion-fiscal-b1';
 import { bloquearAmbito } from '@/lib/contabilidad/ambito';
 import { exigirLab } from '@/lib/contabilidad/reportes/estados-lab';
 import { registrarIngresoTx, reversarIngresoTx } from '@/lib/tesoreria/ingresos';
-import { ajustesNotasLab } from '@/lib/contabilidad/cxc/ajustes-notas-lab';
+import { ajustesNotasLab, expresionAjustesNotasLab } from '@/lib/contabilidad/cxc/ajustes-notas-lab';
+import { conexionFiscalActual } from '@/lib/contabilidad/conexion-fiscal-contexto';
 
 /**
  * CxC-1 — Cobro multi-factura (cabecera `fact_cobros` + aplicaciones `fact_cobro_aplicaciones`) y su anulación.
@@ -327,26 +328,35 @@ export async function listarCobros(empresaId: number, entidadId: number, f: Filt
 }
 
 /** Clientes del libro con facturas Emitidas con saldo (para elegir a quién se le aplica el cobro). */
+async function expresionNotasLectura(): Promise<string> {
+  const fiscal = conexionFiscalActual();
+  const c = fiscal ?? await getPool().getConnection();
+  try { return await expresionAjustesNotasLab(c); }
+  finally { if (!fiscal) c.release(); }
+}
+
 export async function clientesConSaldo(empresaId: number, entidadId: number) {
+  const notas = await expresionNotasLectura();
   const rows = await query<RowDataPacket[]>(
-    `SELECT f.cliente_id, NULLIF(TRIM(f.moneda), '') AS moneda, COALESCE(MAX(f.cliente_nombre_snapshot), MAX(cl.nombre)) AS cliente, COUNT(*) AS facturas, SUM(f.monto_total - COALESCE(pg.total, 0) - ${ANTICIPO_LECTURA}) AS saldo
+    `SELECT f.cliente_id, NULLIF(TRIM(f.moneda), '') AS moneda, COALESCE(MAX(f.cliente_nombre_snapshot), MAX(cl.nombre)) AS cliente, COUNT(*) AS facturas, SUM(f.monto_total - COALESCE(pg.total, 0) - ${ANTICIPO_LECTURA} - ${notas}) AS saldo
        FROM fact_facturas f JOIN clientes cl ON cl.id = f.cliente_id AND cl.empresa_id = f.empresa_id
        LEFT JOIN (SELECT factura_id, SUM(monto) AS total FROM ${SQL_COBRADO} WHERE empresa_id = ? GROUP BY factura_id) pg ON pg.factura_id = f.id
-      WHERE f.empresa_id = ? AND f.entidad_id = ? AND f.estado_admin = 'Emitida' AND f.monto_total > COALESCE(pg.total, 0) + ${ANTICIPO_LECTURA}
+      WHERE f.empresa_id = ? AND f.entidad_id = ? AND f.estado_admin = 'Emitida' AND f.monto_total > COALESCE(pg.total, 0) + ${ANTICIPO_LECTURA} + ${notas}
       GROUP BY f.cliente_id, NULLIF(TRIM(f.moneda), '') ORDER BY cliente, moneda`, [empresaId, empresaId, entidadId]);
   return rows.map((r) => ({ clienteId: Number(r.cliente_id), moneda: (r.moneda != null ? String(r.moneda).trim() : "") || null, cliente: String(r.cliente ?? ""), facturas: Number(r.facturas), saldo: num(r.saldo) }));
 }
 
 /** Facturas Emitidas del cliente y libro con saldo > 0: total, cobrado (pagos + aplicaciones vigentes) y saldo. */
 export async function facturasPendientesCliente(empresaId: number, entidadId: number, clienteId: number) {
+  const notas = await expresionNotasLectura();
   const rows = await query<RowDataPacket[]>(
-    `SELECT f.id, f.numero_factura, DATE_FORMAT(f.fecha_emision, '%Y-%m-%d') AS fecha_emision, f.moneda, f.monto_total, COALESCE(pg.total, 0) AS cobrado, ${ANTICIPO_LECTURA} AS anticipado
+    `SELECT f.id, f.numero_factura, DATE_FORMAT(f.fecha_emision, '%Y-%m-%d') AS fecha_emision, f.moneda, f.monto_total, COALESCE(pg.total, 0) AS cobrado, ${ANTICIPO_LECTURA} AS anticipado, ${notas} AS ajuste_notas
        FROM fact_facturas f
        LEFT JOIN (SELECT factura_id, SUM(monto) AS total FROM ${SQL_COBRADO} WHERE empresa_id = ? GROUP BY factura_id) pg ON pg.factura_id = f.id
-      WHERE f.empresa_id = ? AND f.entidad_id = ? AND f.cliente_id = ? AND f.estado_admin = 'Emitida' AND f.monto_total > COALESCE(pg.total, 0) + ${ANTICIPO_LECTURA}
+      WHERE f.empresa_id = ? AND f.entidad_id = ? AND f.cliente_id = ? AND f.estado_admin = 'Emitida' AND f.monto_total > COALESCE(pg.total, 0) + ${ANTICIPO_LECTURA} + ${notas}
       ORDER BY f.fecha_emision, f.id LIMIT 200`, [empresaId, empresaId, entidadId, clienteId]);
   return rows.map((r) => ({
     facturaId: Number(r.id), numeroFactura: r.numero_factura != null ? String(r.numero_factura) : null, fechaEmision: String(r.fecha_emision), moneda: (r.moneda != null ? String(r.moneda).trim() : "") || null,
-    total: num(r.monto_total), cobrado: num(r.cobrado), anticipado:num(r.anticipado), saldo: new Decimal(String(r.monto_total)).minus(String(r.cobrado)).minus(String(r.anticipado)).toFixed(2),
+    total: num(r.monto_total), cobrado: num(r.cobrado), anticipado:num(r.anticipado), saldo: new Decimal(String(r.monto_total)).minus(String(r.cobrado)).minus(String(r.anticipado)).minus(String(r.ajuste_notas)).toFixed(2),
   }));
 }

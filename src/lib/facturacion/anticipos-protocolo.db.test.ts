@@ -7,8 +7,8 @@ vi.mock('@/lib/db',()=>({getPool:()=>state.pool}));
 // Solo sustituye la guarda del laboratorio Windows; los escritores y MariaDB son reales.
 vi.mock('@/lib/contabilidad/reportes/estados-lab',()=>({exigirLab:async()=>{}}));
 import {registrarAnticipoLab} from './anticipos-lab';
-import {aplicarAnticipoLab,reversarAplicacionAnticipoLab} from './aplicaciones-anticipo-lab';
-import {cancelarReservaDevolucionLab,reservarDevolucionLab} from '@/lib/contabilidad/cxc/devolucion-reserva-lab';
+import {aplicarAnticipoLab} from './aplicaciones-anticipo-lab';
+import {reservarDevolucionLab} from '@/lib/contabilidad/cxc/devolucion-reserva-lab';
 const port=Number(process.env.CXC_TEST_DB_PORT||0),db=`cxc_ant_${randomUUID().replaceAll('-','')}`;
 let admin:Connection;
 const actor={empresaId:1,usuarioId:9,usuario:'qa'};
@@ -37,37 +37,17 @@ describe.skipIf(!port)('protocolo de anticipos en MariaDB desechable',()=>{
   await state.pool.query(readFileSync('sql/mil-cxc-devolucion-reserva-lab.sql','utf8'));
  },60000);
  afterAll(async()=>{await state.pool?.end();if(admin){if(!/^cxc_ant_[a-f0-9]{32}$/.test(db))throw Error('Base no desechable');await admin.query(`DROP DATABASE \`${db}\``);await admin.end();}delete process.env.MIL06_ESTADOS_LAB;});
- it('serializa aplicaciones concurrentes y restaura disponibilidad al reversar',async()=>{
-  const anticipo=await registrarAnticipoLab(actor,5,{clienteId:4,fecha:'2026-01-01',monto:'100.00',referencia:'QA',clave:'anticipo-prueba-001',moneda:'GTQ'});
-  const entradas=[11,12].map((facturaId,i)=>({anticipoId:anticipo.id,facturaId,fecha:'2026-01-02',monto:'70.00',clave:`aplicacion-prueba-00${i}`}));
+ it('rechaza aplicaciones concurrentes de anticipos sin ingreso acreditado',async()=>{
+  const ant=await registrarAnticipoLab(actor,5,{clienteId:4,fecha:'2026-01-01',monto:'100.00',referencia:'QA',clave:'anticipo-prueba-001',moneda:'GTQ'});
+  const entradas=[11,12].map((facturaId,i)=>({anticipoId:ant.id,facturaId,fecha:'2026-01-02',monto:'70.00',clave:`aplicacion-prueba-00${i}`}));
   const resultados=await Promise.allSettled(entradas.map(e=>aplicarAnticipoLab(actor,5,e)));
-  expect(resultados.filter(x=>x.status==='fulfilled')).toHaveLength(1);
-  expect(resultados.filter(x=>x.status==='rejected')).toHaveLength(1);
-  const [filas]=await state.pool!.query<RowDataPacket[]>('SELECT id,monto FROM fact_anticipo_aplicacion_lab WHERE reversado_en IS NULL');
-  expect(filas).toHaveLength(1);expect(String(filas[0].monto)).toBe('70.00');
-  await reversarAplicacionAnticipoLab(actor,5,Number(filas[0].id),'Corrección sintética');
-  const [restante]=await state.pool!.query<RowDataPacket[]>('SELECT COUNT(*) n FROM fact_anticipo_aplicacion_lab WHERE reversado_en IS NULL');expect(Number(restante[0].n)).toBe(0);
+  expect(resultados.every(x=>x.status==='rejected'&&x.reason.codigo==='ANTICIPO_NO_ACREDITADO')).toBe(true);
+  const [filas]=await state.pool!.query<RowDataPacket[]>('SELECT COUNT(*) n FROM fact_anticipo_aplicacion_lab');expect(Number(filas[0].n)).toBe(0);
  });
- it('serializa una reserva contra una aplicación sin sobregirar el anticipo',async()=>{
-  const anticipo=await registrarAnticipoLab(actor,5,{clienteId:4,fecha:'2026-01-01',monto:'100.00',referencia:'QA2',clave:'anticipo-prueba-002',moneda:'GTQ'});
-  const reserva={anticipoId:anticipo.id,fecha:'2026-01-02',monto:'70.00',referencia:'Banco QA',cuentaBancariaId:1,clave:'reserva-prueba-0001'};
-  const aplicacion={anticipoId:anticipo.id,facturaId:12,fecha:'2026-01-02',monto:'70.00',clave:'aplicacion-prueba-003'};
-  const resultados=await Promise.allSettled([reservarDevolucionLab(actor,5,reserva),aplicarAnticipoLab(actor,5,aplicacion)]);
-  expect(resultados.filter(x=>x.status==='fulfilled')).toHaveLength(1);
-  const [totales]=await state.pool!.query<RowDataPacket[]>(`SELECT (SELECT COALESCE(SUM(monto),0) FROM fact_anticipo_aplicacion_lab WHERE anticipo_id=? AND reversado_en IS NULL)+(SELECT COALESCE(SUM(monto),0) FROM fact_anticipo_devolucion_lab WHERE anticipo_id=? AND estado='RESERVADA') total`,[anticipo.id,anticipo.id]);
-  expect(String(totales[0].total)).toBe('70.00');
- });
- it('reserva una sola vez, rechaza cambios y libera el saldo al cancelar',async()=>{
-  const anticipo=await registrarAnticipoLab(actor,5,{clienteId:4,fecha:'2026-01-01',monto:'100.00',referencia:'QA3',clave:'anticipo-prueba-003',moneda:'GTQ'});
-  const entrada={anticipoId:anticipo.id,fecha:'2026-01-02',monto:'80.00',referencia:'Banco QA',cuentaBancariaId:1,clave:'reserva-prueba-0002'};
-  const [a,b]=await Promise.all([reservarDevolucionLab(actor,5,entrada),reservarDevolucionLab(actor,5,entrada)]);
-  expect(a.id).toBe(b.id);expect([a.repetida,b.repetida].sort()).toEqual([false,true]);
-  await expect(reservarDevolucionLab(actor,5,{...entrada,monto:'81.00'})).rejects.toMatchObject({codigo:'CLAVE_REUTILIZADA'});
-  await expect(aplicarAnticipoLab(actor,5,{anticipoId:anticipo.id,facturaId:11,fecha:'2026-01-02',monto:'30.00',clave:'aplicacion-prueba-004'})).rejects.toMatchObject({codigo:'SOBREAPLICACION'});
-  await cancelarReservaDevolucionLab(actor,5,a.id,'Cancelación sintética');
-  await expect(cancelarReservaDevolucionLab(actor,5,a.id,'Cancelación sintética')).resolves.toMatchObject({repetida:true});
-  await expect(aplicarAnticipoLab(actor,5,{anticipoId:anticipo.id,facturaId:11,fecha:'2026-01-02',monto:'30.00',clave:'aplicacion-prueba-004'})).resolves.toMatchObject({repetida:false});
-  const [historial]=await state.pool!.query<RowDataPacket[]>('SELECT estado,version FROM fact_anticipo_devolucion_historial_lab WHERE devolucion_id=? ORDER BY version',[a.id]);
-  expect(historial.map(x=>x.estado)).toEqual(['RESERVADA','CANCELADA']);
+ it('rechaza simult?neamente reserva y aplicaci?n sin evidencia',async()=>{
+  const ant=await registrarAnticipoLab(actor,5,{clienteId:4,fecha:'2026-01-01',monto:'100.00',referencia:'QA2',clave:'anticipo-prueba-002',moneda:'GTQ'});
+  const resultados=await Promise.allSettled([reservarDevolucionLab(actor,5,{anticipoId:ant.id,fecha:'2026-01-02',monto:'70.00',referencia:'Banco QA',cuentaBancariaId:1,clave:'reserva-prueba-0001'}),aplicarAnticipoLab(actor,5,{anticipoId:ant.id,facturaId:12,fecha:'2026-01-02',monto:'70.00',clave:'aplicacion-prueba-003'})]);
+  expect(resultados.every(x=>x.status==='rejected'&&x.reason.codigo==='ANTICIPO_NO_ACREDITADO')).toBe(true);
+  const [filas]=await state.pool!.query<RowDataPacket[]>('SELECT COUNT(*) n FROM fact_anticipo_devolucion_lab');expect(Number(filas[0].n)).toBe(0);
  });
 });

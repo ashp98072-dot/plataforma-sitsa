@@ -7,12 +7,15 @@ import { CobrosAplicadosPanel } from "@/components/contabilidad/cobros-aplicados
 import { AnticiposCxcLab } from '@/components/contabilidad/anticipos-cxc-lab';
 import { CxcAntiguedad } from '@/components/contabilidad/cxc-antiguedad';
 import { CxcCondicionesLab } from '@/components/contabilidad/cxc-condiciones-lab';
+import { CxcNotasLab } from '@/components/contabilidad/cxc-notas-lab';
+import { CxcDevolucionesLab } from '@/components/contabilidad/cxc-devoluciones-lab';
+import { CxcAbiertosLab } from '@/components/contabilidad/cxc-abiertos-lab';
 import { CxcEstadoCuentaLab } from '@/components/contabilidad/cxc-estado-cuenta-lab';
 
 type Entidad = { id: number; codigo: string; nombre: string; activa: number };
 type Documento = {
   moneda: string | null; facturaId: number; clienteId: number; cliente: string; numeroFactura: string | null; fechaEmision: string | null; estadoAdmin: "Emitida" | "Anulada";
-  estadoFinanciero: "SIN_PAGOS" | "PARCIAL" | "PAGADA" | "ANULADA"; montoOriginal: string; totalPagado: string; anticipoAplicado?:string; saldoInformativo: string | null; cantidadPagos: number;
+  estadoFinanciero: "SIN_PAGOS" | "PARCIAL" | "PAGADA" | "ANULADA"; montoOriginal: string; totalPagado: string; anticipoAplicado?:string; ajusteNotas?:string; saldoInformativo: string | null; cantidadPagos: number;
 };
 type Totales = { moneda: string | null; cantidad: number; montoOriginal: string | null; totalPagado: string | null; saldoInformativo: string | null };
 type Cobro = { moneda: string | null; id: number; facturaId: number; numeroFactura: string | null; cliente: string; fechaPago: string; monto: string; medioPago: string | null; referencia: string | null; observaciones: string | null };
@@ -33,7 +36,7 @@ async function api(url: string, init?: RequestInit) {
 export function CxcClient({ slug, puedeVer, puedeCobrar, puedeVerBitacora = false, puedeAnularCobro = false, anticiposLab = false, sesionAnticipos = '' }: { slug: string; puedeVer: boolean; puedeCobrar: boolean; puedeVerBitacora?: boolean; puedeAnularCobro?: boolean; anticiposLab?: boolean; sesionAnticipos?: string }) {
   const [entidades, setEntidades] = useState<Entidad[]>([]);
   const [entidadId, setEntidadId] = useState("");
-  const [vista, setVista] = useState<"documentos" | "cobros" | "aplicados" | "bitacora" | "legado" | "anticipos" | "antiguedad" | "condiciones" | "estado">("documentos");
+  const [vista, setVista] = useState<"documentos" | "cobros" | "aplicados" | "bitacora" | "legado" | "anticipos" | "antiguedad" | "condiciones" | "estado" | "migrados" | "devoluciones" | "notas">("documentos");
   const [error, setError] = useState("");
   useEffect(() => {
     const ac = new AbortController();
@@ -50,7 +53,7 @@ export function CxcClient({ slug, puedeVer, puedeCobrar, puedeVerBitacora = fals
   }, [slug]);
   return <div className="space-y-4">
     <h1 className="text-2xl font-semibold">Cuentas por cobrar</h1>
-    <p className="text-sm text-[var(--muted)]">Facturas emitidas a clientes y sus cobros, tal como se registran en Facturación. Saldo informativo = total de la factura − cobros registrados{anticiposLab ? ' − anticipos aplicados en laboratorio' : ''}; no es la cartera legal de Milenium y no genera pólizas. Los registros manuales anteriores se consultan aparte, sin mezclarse con estos saldos.</p>
+    <p className="text-sm text-[var(--muted)]">Facturas emitidas a clientes y sus cobros, tal como se registran en Facturación. Saldo informativo = total de la factura − cobros registrados{anticiposLab ? ' − anticipos aplicados y ajustes de notas de laboratorio' : ''}; no es la cartera legal de Milenium. Los registros manuales anteriores se consultan aparte, sin mezclarse con estos saldos.</p>
     <label className="block text-sm">Libro contable (entidad)
       <select className={`${campo} ml-2`} value={entidadId} onChange={e => setEntidadId(e.target.value)} aria-label="Entidad">
         <option value="">Seleccionar entidad</option>{entidades.map(e => <option key={e.id} value={e.id}>{e.codigo} — {e.nombre}</option>)}
@@ -61,6 +64,9 @@ export function CxcClient({ slug, puedeVer, puedeCobrar, puedeVerBitacora = fals
         <button type="button" className={boton} aria-pressed={vista === "documentos"} onClick={() => setVista("documentos")}>Documentos</button>
         <button type="button" className={boton} aria-pressed={vista === "antiguedad"} onClick={() => setVista("antiguedad")}>Antigüedad</button>
         {anticiposLab && <button type="button" className={boton} aria-pressed={vista === "condiciones"} onClick={() => setVista("condiciones")}>Condiciones</button>}
+        {anticiposLab && <button type="button" className={boton} aria-pressed={vista === "notas"} onClick={() => setVista("notas")}>Notas de cartera</button>}
+        {anticiposLab && <button type="button" className={boton} aria-pressed={vista === "devoluciones"} onClick={() => setVista("devoluciones")}>Devoluciones</button>}
+        {anticiposLab && <button type="button" className={boton} aria-pressed={vista === "migrados"} onClick={() => setVista("migrados")}>Documentos migrados</button>}
         {anticiposLab && <button type="button" className={boton} aria-pressed={vista === "estado"} onClick={() => setVista("estado")}>Estado de cuenta</button>}
         <button type="button" className={boton} aria-pressed={vista === "cobros"} onClick={() => setVista("cobros")}>Cobros</button>
         <button type="button" className={boton} aria-pressed={vista === "aplicados"} onClick={() => setVista("aplicados")}>Cobros a varias facturas</button>
@@ -71,9 +77,12 @@ export function CxcClient({ slug, puedeVer, puedeCobrar, puedeVerBitacora = fals
       {vista === "documentos" && <Documentos key={`d${entidadId}`} slug={slug} entidadId={entidadId} puedeCobrar={puedeCobrar} />}
       {vista === "antiguedad" && <CxcAntiguedad key={`g${entidadId}`} slug={slug} entidadId={entidadId} />}
       {vista === "condiciones" && anticiposLab && <CxcCondicionesLab key={`co${entidadId}`} slug={slug} entidadId={entidadId} puedeEditar={puedeCobrar} />}
+      {vista === "notas" && anticiposLab && <CxcNotasLab key={`not${entidadId}`} slug={slug} entidadId={entidadId} puedeEditar={puedeCobrar} />}
+      {vista === "devoluciones" && anticiposLab && <CxcDevolucionesLab key={`dev${entidadId}`} slug={slug} entidadId={entidadId} puedeEditar={puedeCobrar} puedeReversar={puedeAnularCobro} sesion={sesionAnticipos} />}
+      {vista === "migrados" && anticiposLab && <CxcAbiertosLab key={`mi${entidadId}`} slug={slug} entidadId={entidadId} puedeCobrar={puedeCobrar} puedeReversar={puedeAnularCobro} sesion={sesionAnticipos} />}
       {vista === "estado" && anticiposLab && <CxcEstadoCuentaLab key={`ec${entidadId}`} slug={slug} entidadId={entidadId} />}
       {vista === "cobros" && <Cobros key={`c${entidadId}`} slug={slug} entidadId={entidadId} />}
-      {vista === "aplicados" && <CobrosAplicadosPanel key={`a${entidadId}`} slug={slug} entidadId={entidadId} puedeCobrar={puedeCobrar} puedeAnular={puedeAnularCobro} />}
+      {vista === "aplicados" && <CobrosAplicadosPanel key={`a${entidadId}`} slug={slug} entidadId={entidadId} puedeCobrar={puedeCobrar} puedeAnular={puedeAnularCobro} laboratorio={anticiposLab} />}
       {vista === "anticipos" && anticiposLab && <AnticiposCxcLab key={`an${entidadId}`} slug={slug} entidadId={entidadId} puedeCobrar={puedeCobrar} puedeReversar={puedeAnularCobro} sesion={sesionAnticipos} />}
       {vista === "bitacora" && puedeVerBitacora && <Bitacora key={`b${entidadId}`} slug={slug} entidadId={entidadId} />}
       {vista === "legado" && <LegadoManual key={`l${entidadId}`} slug={slug} entidadId={entidadId} />}
@@ -133,9 +142,9 @@ function Documentos({ slug, entidadId, puedeCobrar }: { slug: string; entidadId:
       <div><dt className="text-xs text-[var(--muted)]">Saldo</dt><dd className="font-semibold">{q(tot.saldoInformativo, tot.moneda)}</dd></div>
       <div><dt className="text-xs text-[var(--muted)]">Documentos</dt><dd>{tot.cantidad}</dd></div>
     </dl>)}
-    <div className="overflow-auto"><table className="w-full text-sm"><thead><tr>{["Fecha", "Cliente", "Documento", "Total", "Cobrado", "Anticipo aplicado", "Saldo", "Situación", ""].map(t => <th key={t} className="p-2 text-left">{t}</th>)}</tr></thead>
+    <div className="overflow-auto"><table className="w-full text-sm"><thead><tr>{["Fecha", "Cliente", "Documento", "Total", "Cobrado", "Anticipo aplicado", "Ajuste de notas", "Saldo", "Situación", ""].map(t => <th key={t} className="p-2 text-left">{t}</th>)}</tr></thead>
       <tbody>{lista?.filas.map(x => <tr key={x.facturaId} className="border-t border-[var(--border)] align-top">
-        <td className="p-2">{x.fechaEmision ?? "—"}</td><td>{x.cliente}</td><td>{x.numeroFactura ?? `#${x.facturaId}`}</td><td>{q(x.montoOriginal, x.moneda)}</td><td>{q(x.totalPagado, x.moneda)}</td><td>{q(x.anticipoAplicado??'0', x.moneda)}</td>
+        <td className="p-2">{x.fechaEmision ?? "—"}</td><td>{x.cliente}</td><td>{x.numeroFactura ?? `#${x.facturaId}`}</td><td>{q(x.montoOriginal, x.moneda)}</td><td>{q(x.totalPagado, x.moneda)}</td><td>{q(x.anticipoAplicado??'0', x.moneda)}</td><td>{q(x.ajusteNotas??'0', x.moneda)}</td>
         <td className="font-medium">{x.saldoInformativo == null ? "—" : q(x.saldoInformativo, x.moneda)}</td><td>{SITUACION[x.estadoFinanciero]}</td>
         <td>{puedeCobrar && x.estadoAdmin === "Emitida" && Number(x.saldoInformativo) > 0 && (cobrando === x.facturaId
           ? <div className="flex max-w-xs flex-col gap-1">

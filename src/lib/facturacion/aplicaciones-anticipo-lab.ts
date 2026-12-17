@@ -30,6 +30,7 @@ export async function aplicarAnticipoLab(actor:ActorCobro,entidad:number,e:Entra
   const [as]=await c.query<RowDataPacket[]>("SELECT id,cliente_id,monto,moneda,huella,DATE_FORMAT(fecha,'%Y-%m-%d') fecha FROM fact_anticipo_lab WHERE empresa_id=? AND entidad_id=? AND id=? FOR UPDATE",[actor.empresaId,entidad,e.anticipoId]);
   const a=as[0];if(!a)throw new ErrorCobro('Anticipo no disponible.',404,'ANTICIPO_NO_ENCONTRADO');
   const integrado=String(a.huella).startsWith('G');
+  if(!integrado)throw new ErrorCobro('El anticipo no tiene ingreso acreditado.',409,'ANTICIPO_NO_ACREDITADO');
   if(integrado){const [ing]=await c.query<RowDataPacket[]>("SELECT id FROM tes_ingresos_lab WHERE empresa_id=? AND entidad_id=? AND origen_tipo='CXC_ANTICIPO_CLIENTE' AND origen_id=? AND estado='REGISTRADO' FOR UPDATE",[actor.empresaId,entidad,e.anticipoId]);if(ing.length!==1)throw new ErrorCobro('Ingreso del anticipo no disponible.',409,'INGRESO_NO_DISPONIBLE');}
   const [fs]=await c.query<RowDataPacket[]>("SELECT id,cliente_id,entidad_id,estado_admin,monto_total,moneda,DATE_FORMAT(fecha_emision,'%Y-%m-%d') fecha FROM fact_facturas WHERE empresa_id=? AND id=? FOR UPDATE",[actor.empresaId,e.facturaId]);
   const f=fs[0];if(!f||Number(f.entidad_id)!==entidad)throw new ErrorCobro('Factura no disponible.',404,'FACTURA_NO_ENCONTRADA');

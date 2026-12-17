@@ -5,7 +5,7 @@ import { COLUMNAS_EXPORTACION, NOTA_EXPORTACION, ROTULO_SALDO_INFORMATIVO, filaE
  * M-2a — Excel de Cuentas por cobrar informativa. Fila 1 = rótulo obligatorio, fila 2 = nota; fila 4 = encabezados; luego
  * EXACTAMENTE las facturas del filtro. Los importes van como NÚMERO (no texto) para que el usuario pueda sumarlos.
  */
-const COLUMNAS_NUMERICAS = new Set([4, 5, 6, 10]); // Monto original, Total pagado, Saldo informativo, Neto esperado (índice 0)
+const COLUMNAS_NUMERICAS = new Set([4, 5, 6, 10, 14, 15]); // Importes (índice 0).
 
 export async function cuentasPorCobrarAExcel(filas: FilaCxc[]): Promise<Buffer> {
   const wb = new ExcelJS.Workbook();

@@ -130,6 +130,16 @@ jobs:
         run: |
           mkdir -p artifacts/consolidado-navegador
           npx vitest run src/lib/contabilidad/consolidacion/recorridos-consolidados.db.test.ts --no-file-parallelism
+      - name: Esquema oficial de CxC sobre el consolidado (prueba de Codex; usuario restringido, guarda real, FK activas)
+        env:
+          CXC_CONSOLIDADO_CI: 'si'
+          MIL_LAB_PERFIL: ci-desechable
+          DB_HOST: '127.0.0.1'
+          DB_PORT: '3407'
+          DB_USER: mil_ci_app
+          DB_PASSWORD: ''
+          DB_NAME: mil_ci_sintetico
+        run: npx vitest run src/lib/contabilidad/cxc/consolidado-esquema.db.test.ts
       - name: Compilar Next una sola vez (modo compile: sin type-check de .next/types ni prerender; tsc se verifica en suite-completa)
         run: NEXT_TELEMETRY_DISABLED=1 node node_modules/next/dist/bin/next build --webpack --experimental-build-mode compile
       - name: Recorrido de navegador consolidado (Next real, guarda REAL, escrituras HTTP reales)
