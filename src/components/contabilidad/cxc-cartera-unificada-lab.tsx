@@ -1,4 +1,4 @@
-﻿'use client';
+'use client';
 import { useState } from 'react';
 
 type Fila={origen:string;identidad:string;clienteId:number;cliente:string;documento:string;fecha:string;vencimiento:string|null;situacion:string;tramo:string;moneda:string;original:string;cobrado:string;anticipo:string;notas:string;saldo:string};
@@ -21,4 +21,3 @@ export function CxcCarteraUnificadaLab({slug,entidadId}:{slug:string;entidadId:s
    <h3>Totales por cliente</h3><ul>{datos.totalesCliente.map(t=><li key={`${t.clienteId}-${t.moneda}`}>Cliente #{t.clienteId} · {t.moneda} {t.saldo}</li>)}</ul><h3>Totales por cliente, origen y antigüedad</h3><ul>{datos.totales.map(t=><li key={`${t.clienteId}-${t.origen}-${t.tramo}-${t.moneda}`}>Cliente #{t.clienteId} · {t.origen} · {t.tramo} · {t.moneda} {t.saldo}</li>)}</ul></>}
  </section>;
 }
-

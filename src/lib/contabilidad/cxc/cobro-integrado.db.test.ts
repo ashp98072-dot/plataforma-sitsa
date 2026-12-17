@@ -88,6 +88,7 @@ describe.skipIf(!enabled)('cobro integrado con Tesorería en MariaDB real', () =
     await admin.query('ALTER TABLE fact_facturas ADD UNIQUE KEY uq_factura_notas (empresa_id,entidad_id,id)');
     await admin.query(sql('sql/lab-2026-12-notas-fiscales-migrate.sql'));
     await admin.query(sql('sql/mil-cxc-efectos-notas-lab.sql'));
+    await admin.query(sql('sql/mil-cxc-condiciones-lab.sql'));
     await admin.query(sql('sql/mil-cxc-abiertos-neutros-lab.sql'));
     await admin.query(sql('sql/mil-cxc-abierto-cobro-lab.sql'));
     await admin.query(sql('sql/mil-cxc-abierto-anticipo-lab.sql'));

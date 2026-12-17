@@ -53,10 +53,17 @@ export async function consultarCxcAbiertosTx(c:PoolConnection,empresa:number,a:A
  await exigirLab(c);await bloquearAmbito(c,empresa,a,false);
  const permiso=await autorizarFiscalB1Tx(c,{empresaId:empresa,entidadId:a.entidadId,usuarioId:a.usuarioId,accion:'consulta'});
  if(!permiso.permitido)throw new ErrorCobro('Sin autorizacion fiscal de consulta.',403,'SIN_AUTORIZACION_FISCAL');
- const [filas]=await c.query<RowDataPacket[]>(`SELECT id,cliente_id,cliente_codigo,documento,DATE_FORMAT(fecha,'%Y-%m-%d') fecha,DATE_FORMAT(vencimiento,'%Y-%m-%d') vencimiento,CAST(saldo AS CHAR) saldo,moneda,identidad_migracion,DATEDIFF(?,vencimiento) dias_vencidos FROM cxc_abiertos_neutros_lab WHERE empresa_id=? AND entidad_id=? AND estado='VIGENTE' AND (? IS NULL OR cliente_id=?) ORDER BY vencimiento,id`,[corte,empresa,a.entidadId,clienteId??null,clienteId??null]);
+ return consultarCxcAbiertosYaAutorizadosTx(c,empresa,a.entidadId,corte,clienteId);
+}
+
+/** Lectura interna: el llamador mantiene autorización B1 y transacción en la misma conexión. */
+export async function consultarCxcAbiertosYaAutorizadosTx(c:PoolConnection,empresa:number,entidadId:number,corte:string,clienteId?:number){
+ if(typeof corte!=='string'||!fechaValida(corte)||(clienteId!==undefined&&(!Number.isSafeInteger(clienteId)||clienteId<1)))throw new ErrorCobro('Filtro invalido.',400,'DATOS_INVALIDOS');
+ await exigirLab(c);
+ const [filas]=await c.query<RowDataPacket[]>(`SELECT id,cliente_id,cliente_codigo,documento,DATE_FORMAT(fecha,'%Y-%m-%d') fecha,DATE_FORMAT(vencimiento,'%Y-%m-%d') vencimiento,CAST(saldo AS CHAR) saldo,moneda,identidad_migracion,DATEDIFF(?,vencimiento) dias_vencidos FROM cxc_abiertos_neutros_lab WHERE empresa_id=? AND entidad_id=? AND estado='VIGENTE' AND (? IS NULL OR cliente_id=?) ORDER BY vencimiento,id`,[corte,empresa,entidadId,clienteId??null,clienteId??null]);
  const [tablas]=await c.query<RowDataPacket[]>("SELECT COUNT(*) n FROM information_schema.tables WHERE table_schema=DATABASE() AND table_name='cxc_abierto_cobro_lab'");
- const [cobros]=Number(tablas[0].n)?await c.query<RowDataPacket[]>("SELECT x.abierto_id,CAST(SUM(x.monto) AS CHAR) total FROM cxc_abierto_cobro_lab x JOIN fact_cobros b ON b.empresa_id=x.empresa_id AND b.entidad_id=x.entidad_id AND b.id=x.cobro_id WHERE x.empresa_id=? AND x.entidad_id=? AND b.estado='VIGENTE' GROUP BY x.abierto_id",[empresa,a.entidadId]):[[]];
- const anticipos=await aplicacionesMigradasPor(c,empresa,a.entidadId,'abierto_id',filas.map(f=>Number(f.id)));
+ const [cobros]=Number(tablas[0].n)?await c.query<RowDataPacket[]>("SELECT x.abierto_id,CAST(SUM(x.monto) AS CHAR) total FROM cxc_abierto_cobro_lab x JOIN fact_cobros b ON b.empresa_id=x.empresa_id AND b.entidad_id=x.entidad_id AND b.id=x.cobro_id WHERE x.empresa_id=? AND x.entidad_id=? AND b.estado='VIGENTE' GROUP BY x.abierto_id",[empresa,entidadId]):[[]];
+ const anticipos=await aplicacionesMigradasPor(c,empresa,entidadId,'abierto_id',filas.map(f=>Number(f.id)));
  const documentos=filas.map(f=>{const cobrado=new Decimal(String(cobros.find(c=>Number(c.abierto_id)===Number(f.id))?.total??0));const anticipo=new Decimal(anticipos.get(Number(f.id))??0);return {id:Number(f.id),clienteId:Number(f.cliente_id),clienteCodigo:String(f.cliente_codigo),documento:String(f.documento),fecha:String(f.fecha),vencimiento:f.vencimiento==null?null:String(f.vencimiento),saldoInicial:String(f.saldo),cobrado:cobrado.toFixed(2),anticipoAplicado:anticipo.toFixed(2),saldo:new Decimal(String(f.saldo)).minus(cobrado).minus(anticipo).toFixed(2),moneda:String(f.moneda),identidadMigracion:String(f.identidad_migracion),diasVencidos:f.vencimiento==null?null:Math.max(0,Number(f.dias_vencidos)),procedencia:'MIGRACION_NEUTRAL' as const};});
  return {corte,documentos,totalApertura:documentos.reduce((total,f)=>total.plus(f.saldoInicial),new Decimal(0)).toFixed(2),totalPendiente:documentos.reduce((total,f)=>total.plus(f.saldo),new Decimal(0)).toFixed(2),limitacion:'Los saldos son actuales; el corte solo clasifica vencimientos.'};
 }

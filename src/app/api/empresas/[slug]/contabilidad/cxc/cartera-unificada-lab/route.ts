@@ -1,4 +1,4 @@
-﻿import { NextResponse } from 'next/server';
+import { NextResponse } from 'next/server';
 import type { RowDataPacket } from 'mysql2/promise';
 import Decimal from 'decimal.js';
 import ExcelJS from 'exceljs';
@@ -8,7 +8,7 @@ import { AccesoFiscalB1, conAccionFiscalB1 } from '@/lib/contabilidad/autorizaci
 import { esLaboratorioTx } from '@/lib/contabilidad/motor';
 import { listarAntiguedadParaExportar } from '@/lib/facturacion/antiguedad-cxc';
 import { diasEntre, filtrosAntiguedadDesdeParams, hoyGuatemala, valorCeldaImporte } from '@/lib/facturacion/antiguedad-cxc-shared';
-import { consultarCxcAbiertosTx } from '@/lib/contabilidad/cxc/abiertos-neutros-lab';
+import { consultarCxcAbiertosYaAutorizadosTx } from '@/lib/contabilidad/cxc/abiertos-neutros-lab';
 
 const headers = { 'Cache-Control': 'private, no-store' };
 const nota = 'Saldos actuales, no históricos. La fecha solo clasifica vencimientos; no acredita confirmación bancaria.';
@@ -22,6 +22,7 @@ export async function GET(req:Request,ctx:{params:Promise<{slug:string}>}) {
  const g=await requireTenantCxc((await ctx.params).slug,'cxc_cuentas','ver'); if(g.error)return g.error;
  try {
   const entidadId=ambitoDesdeRequest(req,g.session).entidadId, p=new URL(req.url).searchParams;
+  if(p.has('tramo'))return NextResponse.json({error:'El filtro por tramo no está disponible.'},{status:400,headers});
   const filtros=filtrosAntiguedadDesdeParams(p,{permitirCorte:true});
   if(!filtros.ok)return NextResponse.json({error:filtros.error},{status:400,headers});
   for(const k of ['origen','vencimiento','formato']) if(p.getAll(k).length>1 || (p.has(k)&&!p.get(k))) return NextResponse.json({error:`Filtro ${k} inválido.`},{status:400,headers});
@@ -32,7 +33,7 @@ export async function GET(req:Request,ctx:{params:Promise<{slug:string}>}) {
    if(!await esLaboratorioTx(c))return NextResponse.json({error:'Laboratorio no disponible.'},{status:404,headers});
    const facturas=await listarAntiguedadParaExportar(g.empresa.id,{...filtros.filtros,entidad:entidadId,entidadesPermitidas:[entidadId]},corte);
    if(!facturas.ok)return NextResponse.json({error:facturas.error},{status:400,headers});
-   const abiertos=await consultarCxcAbiertosTx(c,g.empresa.id,{entidadId,usuarioId:g.session.id,admin:false},corte,filtros.filtros.clienteId);
+   const abiertos=await consultarCxcAbiertosYaAutorizadosTx(c,g.empresa.id,entidadId,corte,filtros.filtros.clienteId);
    if(facturas.filas.length+abiertos.documentos.length>20000)return NextResponse.json({error:'Acote el filtro: el reporte supera 20000 documentos.'},{status:400,headers});
    const fechas=new Map<number,string>();
    for(let i=0;i<facturas.filas.length;i+=500){
@@ -57,5 +58,3 @@ export async function GET(req:Request,ctx:{params:Promise<{slug:string}>}) {
   });
  } catch(e){if(e instanceof AccesoFiscalB1)return NextResponse.json({error:e.message},{status:403,headers});return errorAmbito(e)??NextResponse.json({error:'No se pudo consultar la cartera.'},{status:500,headers});}
 }
-
-
