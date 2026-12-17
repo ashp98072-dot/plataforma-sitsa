@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""MIL-CONSOL-02 P7 (actualizado en MIL-CONSOL-03) — seis indicadores SEPARADOS por requisito. No altera la serie histórica (columna Clase de la matriz).
+"""MIL-CONSOL-02 P7 (actualizado en MIL-CONSOL-03 y MIL-CONSOL-04) — seis indicadores SEPARADOS por requisito. No altera la serie histórica (columna Clase de la matriz).
 Reglas conservadoras: solo se marca SI con evidencia explícita; sin evidencia queda NO. Uso: python3 indicadores_p7.py"""
 import csv, collections, os
 AQUI = os.path.dirname(os.path.abspath(__file__)); BASE = os.path.join(AQUI, '..')
@@ -30,6 +30,16 @@ EVID = {
  'G06': dict(archivos=TES+'movimientos.ts; sql/tes-t13-movimientos-laboratorio.sql; tesoreria-movimientos.tsx; movimientosHttp', prueba=CONS+' (G06/G08); scripts/ci/integracion/consolidado-navegador.mjs (sección 5d)', ci='instalacion-consolidada + navegador-consolidado', impl=True, integ='G06/G08: regla configurable SINTÉTICA, motivo/evidencia/autorización/idempotencia, sin regla no contabiliza, reverso', nav='CONSOLIDADO'),
  'G08': dict(archivos=TES+'movimientos.ts (comisión, interés, nota, ajuste); tesoreria-movimientos.tsx', prueba=CONS+' (G06/G08); scripts/ci/integracion/consolidado-navegador.mjs (sección 5d)', ci='instalacion-consolidada + navegador-consolidado', impl=True, integ='G06/G08 (mismo escritor)', nav='CONSOLIDADO'),
  'B08': dict(archivos='src/lib/contabilidad/reportes/auxiliares-mayor.ts (proveedoresVsMayor, bancosVsMayor); reportes-financieros-pantalla.tsx', prueba=CONS+' (B08); scripts/ci/integracion/consolidado-navegador.mjs', ci='instalacion-consolidada + navegador-consolidado', impl=True, integ='B08: proveedores y bancos frente al Mayor con explicación del residuo y trazabilidad (cartera: sin cálculo paralelo)', nav='CONSOLIDADO'),
+ # MIL-CONSOL-04: evidencia de integración adicional (solo prueba consolidada con MariaDB; sin navegador salvo donde se indica)
+ 'B20': dict(archivos='src/lib/contabilidad/trazabilidad.ts (trazarAsiento); estados/http.ts (GET trazabilidad); reportes-financieros-pantalla.tsx (pestaña «Trazabilidad de asiento»)', prueba=CONS+' (B20/B15)', ci='instalacion-consolidada', impl=True, integ='B20/B15: asiento→origen (motor/escritor propietario/manual), reversos vinculados, aislamiento'),
+ 'B15': dict(archivos='src/lib/contabilidad/trazabilidad.ts (reversarAsientoManual); sql/cont-b15-reverso-asiento-laboratorio.sql; estados/http.ts (POST reversion)', prueba=CONS+' (B20/B15: espejo exacto, una sola vez en paralelo, B1, escritor propietario rechazado)', ci='instalacion-consolidada', impl=True, integ='B20/B15: reversión de partidas manuales; asientos de motor se revierten por su escritor'),
+ 'G12': dict(archivos=TES+'transitos.ts (partidas en tránsito con auxiliar de origen)', prueba=CONS+' (G04, G13)', ci='instalacion-consolidada + navegador-consolidado', impl=True, integ='G04/G13: tránsito en rol TRANSITO_BANCARIO, visible en disponibilidad', nav='CONSOLIDADO'),
+ 'G03': dict(archivos=TES+'libro-bancos.ts', prueba=CONS+' (VAL-REP, G07, G06/G08)', ci='instalacion-consolidada', impl=True, integ='VAL-REP: libro de bancos contra detalle de asientos; G06/G07 aparecen en el libro'),
+ 'N07': dict(archivos=TES+'libro-bancos.ts; reportes-cheques.ts', prueba=CONS+' (VAL-REP)', ci='instalacion-consolidada', impl=True, integ='VAL-REP: libro de bancos y listado de cheques contra la fuente independiente'),
+ 'I01': dict(archivos=TES+'comprobante-egreso.ts', prueba=CONS+' (VAL-REP, E1)', ci='instalacion-consolidada', impl=True, integ='VAL-REP: comprobantes de egreso contra asientos'),
+ 'I02': dict(archivos=TES+'comprobante-ingreso.ts', prueba=CONS+' (VAL-REP, F1)', ci='instalacion-consolidada', impl=True, integ='VAL-REP: comprobantes de ingreso contra asientos'),
+ 'H10': dict(archivos=TES+'conciliacion.ts', prueba=CONS+' (H11, E1)', ci='instalacion-consolidada', impl=True, integ='H11/E1: cheque conciliado contra extracto'),
+ 'G09': dict(archivos=TES+'transitos.ts (confirmación independiente); conciliacion-ingresos.ts', prueba=CONS+' (G04, F1)', ci='instalacion-consolidada', integ='G04/F1: confirmación independiente del depósito y conciliación de ingresos (la fila sigue parcial)'),
 }
 INTEGRADO = {k: v['integ'] for k, v in EVID.items() if v.get('integ')}
 NAVEGADOR = {k: v['nav'] for k, v in EVID.items() if v.get('nav')}

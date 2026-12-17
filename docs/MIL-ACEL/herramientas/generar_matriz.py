@@ -891,6 +891,46 @@ CAMBIOS += [
 ]
 
 
+# ── MIL-CONSOL-04 (2026-12-17): conciliación de indicadores del corte actual (F) y nuevos P0 (D) ──
+# Criterio histórico (MIL-ACEL-09 en adelante): implementación = clases 1–4, es decir, existe código con evidencia citada. G04, H11, G07, G13, G06, G08 y B08 tienen escritor,
+# API, pantalla y prueba consolidada con MariaDB (y navegador en CI desde MIL-CONSOL-03), por lo que dejan de ser «no desarrollada / diseñada sin implementación» y pasan a clase 3
+# (implementada pero no integrada a producción). NO son clase 1: faltan políticas de Contabilidad y homologación. Implementación técnica ≠ homologación ≠ aprobación. A+B1 NO APROBADO.
+_CONS = "src/lib/contabilidad/consolidacion/recorridos-consolidados.db.test.ts"
+_NAV = "scripts/ci/integracion/consolidado-navegador.mjs"
+_A22 = {
+ "G04": (3, "Depósitos/traslados en tránsito (recepción→tránsito→preparación→confirmación independiente→liquidación→desconciliación→reversión) en laboratorio; auxiliar de origen obligatorio y asiento solo del escritor. Pendiente: política contable de tránsito (Contabilidad) y homologación.",
+         dict(arch="src/lib/tesoreria/transitos.ts;src/lib/tesoreria/sql/tes-t11-transitos-laboratorio.sql", pruebas=_CONS+";"+_NAV)),
+ "H11": (3, "Cheque vinculado a obligación de proveedor → pago CxP → conciliación → reversión; sin sobrepago y cheque sin origen señalado. Pendiente: reglas de Contabilidad para cheques sin origen y homologación.",
+         dict(arch="src/lib/tesoreria/cheques-obligaciones.ts", pruebas=_CONS+";"+_NAV)),
+ "G07": (3, "Transferencias entre cuentas propias atómicas, autorizadas, conciliadas en ambos extremos y reversibles, sin ingreso/egreso ficticio. Pendiente: política de comisiones y de tránsito entre bancos.",
+         dict(arch="src/lib/tesoreria/transferencias.ts;src/lib/tesoreria/sql/tes-t12-transferencias-laboratorio.sql", pruebas=_CONS+";"+_NAV)),
+ "G13": (3, "Disponibilidad bancaria que separa saldo contable, bancario acreditado, tránsitos, cheques pendientes y compromisos; sin extracto no inventa. Pendiente: definición de «disponible» con Contabilidad.",
+         dict(arch="src/lib/tesoreria/disponibilidad.ts", pruebas=_CONS+";"+_NAV)),
+ "G06": (3, "Movimientos bancarios configurables (ingresos/egresos varios) con regla, motivo, evidencia, autorización independiente, idempotencia, conciliación y reverso vinculado; sin regla se rechaza. Pendiente: reglas de contabilización aprobadas.",
+         dict(arch="src/lib/tesoreria/movimientos.ts;src/lib/tesoreria/sql/tes-t13-movimientos-laboratorio.sql", pruebas=_CONS+";"+_NAV)),
+ "G08": (3, "Comisiones, intereses, notas y ajustes bancarios por el mismo escritor configurable. Pendiente: reglas de contabilización aprobadas por Contabilidad.",
+         dict(arch="src/lib/tesoreria/movimientos.ts", pruebas=_CONS+";"+_NAV)),
+ "B08": (3, "Auxiliares vs Mayor de proveedores y bancos con diferencias explícitas, explicación comprobable, residuo sin ocultar, CSV y aislamiento; cartera vs Mayor (MIL-CONSOL-02). Diferencias conocidas por notas sin asiento se conservan. Pendiente: política de notas sin asiento.",
+         dict(arch="src/lib/contabilidad/reportes/auxiliares-mayor.ts", pruebas=_CONS+";"+_NAV)),
+ "B20": (None, "Trazabilidad asiento→origen (evento del motor, documento, escritor propietario, reversos) con API y pestaña «Trazabilidad de asiento». Pendiente: homologación del formato con Contabilidad.",
+         dict(arch="src/lib/contabilidad/trazabilidad.ts", pruebas=_CONS)),
+ "B15": (None, "Reversión vinculada de partidas MANUALES (espejo exacto, una sola vez, motivo, B1, período abierto); las de escritor propietario se revierten por su escritor; cuentas de control protegidas. Pendiente: política de reversos con períodos cerrados.",
+         dict(arch="src/lib/contabilidad/trazabilidad.ts;src/lib/contabilidad/sql/cont-b15-reverso-asiento-laboratorio.sql", pruebas=_CONS)),
+}
+for _f in FILAS:
+    if _f["id"] in _A22:
+        c, txt, extra = _A22[_f["id"]]
+        if c is not None: _f["clase"] = c
+        _f["pend"] = (str(_f.get("pend", "")) + " | MIL-CONSOL-04: " + txt).strip(" |")
+        for kk in ("arch", "pruebas"):
+            previo = str(_f.get(kk, "") or "")
+            _f[kk] = ";".join(x for x in dict.fromkeys((previo + ";" + extra[kk]).strip(";").split(";")) if x)
+CAMBIOS += [
+  ("2026-12-17", "G04,H11,G07,G13,G06,G08,B08", "MIL-CONSOL-04 F: clase 6/5 → 3 por código, API, pantalla y prueba consolidada con evidencia (criterio histórico clases 1–4); sin homologación ni aprobación"),
+  ("2026-12-17", "B15,B20", "MIL-CONSOL-04 D: reversión vinculada de partidas manuales y trazabilidad de origen (API, pantalla, prueba); sin cambio de clase (ya 3)"),
+]
+
+
 def _verificar_rutas():
     faltan = []
     for f in FILAS:
@@ -983,7 +1023,7 @@ def main():
         "por_clase": {str(k): _c(k) for k in range(1, 11)},
         "implementacion_completa_clases_1_y_4": {"filas": _c(1, 4), "porcentaje": round(100 * _c(1, 4) / n, 1)},
         "integracion_clase_1": {"filas": _c(1), "porcentaje": round(100 * _c(1) / n, 1)},
-        "serie_historica_clases_1_a_4": {"inicio_MIL-ACEL-17": {"filas": 117, "porcentaje": 60.0}},
+        "serie_historica_clases_1_a_4": {"inicio_MIL-ACEL-17": {"filas": 117, "porcentaje": 60.0}, "cierre_MIL-CONSOL-03_corte_previo": {"filas": 126, "porcentaje": 64.6}, "corte_actual_MIL-CONSOL-04": {"filas": _c(1, 2, 3, 4), "porcentaje": round(100 * _c(1, 2, 3, 4) / n, 1), "nota": "sube por reclasificar G04, H11, G07, G13, G06, G08 y B08 (código y pruebas ya existentes desde MIL-CONSOL-03); la serie previa conserva sus valores"}},
         "advertencia": "Código de laboratorio con datos sintéticos; no es preparación para producción. A+B1 NO APROBADO.",
     }
 
