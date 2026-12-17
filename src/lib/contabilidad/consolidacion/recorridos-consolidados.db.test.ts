@@ -72,6 +72,7 @@ import { emitirCheque, imprimirCheque, entregarCheque, anularCheque } from "@/li
 import { solicitarTransferencia, autorizarTransferencia, ejecutarTransferencia, conciliarExtremo, desconciliarExtremo, revertirTransferencia, listarTransferencias, historialTransferencia, saldosCuentasPropias, csvTransferencias } from "@/lib/tesoreria/transferencias";
 import { registrarAsiento } from "@/lib/contabilidad/asientos";
 import { disponibilidadBancaria, csvDisponibilidad } from "@/lib/tesoreria/disponibilidad";
+import { solicitarMovimiento, autorizarMovimiento, rechazarMovimiento, contabilizarMovimiento, conciliarMovimiento, desconciliarMovimiento, revertirMovimiento, configurarReglaMovimiento, listarMovimientos, historialMovimiento, csvMovimientos } from "@/lib/tesoreria/movimientos";
 import { registrarIngresoTx } from "@/lib/tesoreria/ingresos";
 import { reporteAnticipos, csvReporteAnticipos } from "@/lib/contabilidad/reportes/anticipos-clientes";
 import { balanceJerarquico, csvBalanceJerarquico } from "@/lib/contabilidad/reportes/balance-jerarquico";
@@ -855,6 +856,67 @@ describe.skipIf(!habilitado)("MIL-CONSOL-01 E: recorridos de negocio sobre el es
     expect(r2).toMatchObject({ ingresosEnTransito: "0.00", chequesPendientes: "0.00", saldoContable: "3000.00" });
     void dTr;
   }, 180000);
+
+  it("G06/G08: movimientos bancarios configurables — sin regla se rechaza la contabilización; con regla configurada: motivo, evidencia, autorización independiente, idempotencia, conciliación y reverso vinculado", async () => {
+    const s0 = { banco: await saldo(A, "1101"), gasto: await saldo(A, "5101"), prov: await saldo(A, "2101") };
+    const base = { cuentaBancariaId: banco, moneda: "GTQ", fecha: "2026-12-16", motivo: "Comisión mensual cobrada por el banco", evidencia: "Nota de débito NB-0001 (sintética)" };
+    const nuevo = (extra: Record<string, unknown> = {}) => solicitarMovimiento(A, U, { ...base, tipo: "COMISION", monto: "35.00", claveIdempotencia: clave("mov"), ...extra });
+    // Validaciones obligatorias
+    await expect(nuevo({ motivo: "corto" })).rejects.toMatchObject({ codigo: "MOTIVO_REQUERIDO" });
+    await expect(nuevo({ evidencia: "" })).rejects.toBeTruthy(); await expect(nuevo({ evidencia: "NB-1" })).rejects.toMatchObject({ codigo: "EVIDENCIA_REQUERIDA" });
+    await expect(nuevo({ moneda: "USD" })).rejects.toMatchObject({ codigo: "MONEDA_NO_SOPORTADA" }); await expect(nuevo({ sentido: "ENTRADA" })).rejects.toMatchObject({ codigo: "SENTIDO_INVALIDO" });
+    await expect(nuevo({ tipo: "NOTA_BANCARIA", sentido: undefined })).rejects.toBeTruthy(); await expect(nuevo({ tipo: "OTRO" })).rejects.toBeTruthy(); await expect(nuevo({ monto: "0.00" })).rejects.toBeTruthy();
+    await expect(solicitarMovimiento(B, U, { ...base, tipo: "COMISION", monto: "35.00", claveIdempotencia: clave("mov") })).rejects.toMatchObject({ codigo: "CUENTA_NO_DISPONIBLE" });   // la cuenta pertenece a otra entidad
+    // Idempotencia y concurrencia de la solicitud
+    const clv = clave("mov"), sol = await Promise.allSettled(Array.from({ length: 4 }, () => nuevo({ claveIdempotencia: clv })));
+    expect(sol.filter(x => x.status === "rejected").map(x => String((x as PromiseRejectedResult).reason?.message))).toEqual([]);
+    const m1 = (sol[0] as PromiseFulfilledResult<{ movimiento: { id: number } }>).value.movimiento.id; expect(new Set(sol.map(x => (x as PromiseFulfilledResult<{ movimiento: { id: number } }>).value.movimiento.id)).size).toBe(1);
+    await expect(nuevo({ claveIdempotencia: clv, monto: "36.00" })).rejects.toMatchObject({ codigo: "CLAVE_REUTILIZADA" });
+    // Autorización independiente
+    await expect(contabilizarMovimiento(A, U2, m1)).rejects.toMatchObject({ codigo: "MOVIMIENTO_ESTADO_INVALIDO" });
+    await expect(autorizarMovimiento(A, U, m1)).rejects.toMatchObject({ codigo: "SEGREGACION" });
+    await expect(b.pool.query("UPDATE tes_movimientos_lab SET estado='AUTORIZADO', autorizado_por=solicitado_por WHERE id=?", [m1])).rejects.toBeTruthy();
+    await autorizarMovimiento(A, U2, m1);
+    // SIN regla vigente la contabilización se RECHAZA: sigue AUTORIZADO y no se escribe asiento alguno
+    const ev0 = await conteo("cont_eventos", "tipo_evento LIKE 'TES_MOV_%'");
+    await expect(contabilizarMovimiento(A, U2, m1)).rejects.toMatchObject({ codigo: expect.stringMatching(/^CONTAB_/) });
+    expect((await q("SELECT estado FROM tes_movimientos_lab WHERE id=?", [m1]))[0].estado).toBe("AUTORIZADO"); expect(await conteo("cont_eventos", "tipo_evento LIKE 'TES_MOV_%'")).toBe(ev0); expect(await saldo(A, "1101")).toBe(s0.banco);
+    // Configuración EXPLÍCITA de la regla (solo roles existentes; sentido coherente con el tipo)
+    await expect(configurarReglaMovimiento(A, U, { tipo: "COMISION", rolContra: "CAJA_INVENTADA" })).rejects.toMatchObject({ codigo: "ROL_NO_PERMITIDO" });
+    await expect(configurarReglaMovimiento(A, U, { tipo: "COMISION", sentido: "ENTRADA", rolContra: "GASTOS_OPERATIVOS" })).rejects.toMatchObject({ codigo: "SENTIDO_INVALIDO" });
+    await configurarReglaMovimiento(A, U, { tipo: "COMISION", rolContra: "GASTOS_OPERATIVOS" });
+    const c1 = await contabilizarMovimiento(A, U2, m1); expect(c1.movimiento.estado).toBe("CONTABILIZADO"); expect(c1.contabilizacion?.asientoId).toBeGreaterThan(0);
+    expect(await saldo(A, "1101")).toBe(s0.banco - 35); expect(await saldo(A, "5101")).toBe(s0.gasto + 35);
+    const rep = await contabilizarMovimiento(A, U2, m1); expect(rep.reutilizado).toBe(true); expect(await conteo("cont_eventos", "tipo_evento='TES_MOV_COMISION_SALIDA'")).toBe(1);   // idempotente: sin segundo asiento
+    // Conciliación contra el extracto (importe y sentido exactos) y reverso vinculado
+    const ex = await importarExtracto(A, U, { cuentaBancariaId: banco, saldoInicial: "100.00", saldoFinal: "65.00", csv: "fecha,descripcion,referencia,monto\n2026-12-16,Comisión bancaria,NB-0001,-35.00" });
+    const ls = await listarLineas(A, ex.id);
+    await expect(conciliarMovimiento(A, U, m1, { lineaId: 999999 })).rejects.toBeTruthy();
+    await conciliarMovimiento(A, U, m1, { lineaId: ls[0].id }); expect((await q("SELECT estado FROM tes_extracto_lineas WHERE id=?", [ls[0].id]))[0].estado).toBe("CONCILIADA");
+    await expect(revertirMovimiento(A, U2, m1, { motivo: "con línea conciliada" })).rejects.toMatchObject({ codigo: "MOVIMIENTO_CONCILIADO" });
+    await desconciliarMovimiento(A, U, m1, { motivo: "Se concilia después" }); await expect(desconciliarMovimiento(A, U, m1, { motivo: "otra vez" })).rejects.toMatchObject({ codigo: "MOVIMIENTO_SIN_CONCILIAR" });
+    await conciliarMovimiento(A, U, m1, { lineaId: ls[0].id }); await desconciliarMovimiento(A, U, m1, { motivo: "Reversión del caso" });
+    const rv = await revertirMovimiento(A, U2, m1, { motivo: "Comisión cobrada por error (sintético)" }); expect(rv.estado).toBe("REVERTIDO");
+    expect(await saldo(A, "1101")).toBe(s0.banco); expect(await saldo(A, "5101")).toBe(s0.gasto);
+    await expect(revertirMovimiento(A, U2, m1, { motivo: "segunda reversión" })).rejects.toMatchObject({ codigo: "MOVIMIENTO_ESTADO_INVALIDO" });
+    expect((await historialMovimiento(A, m1)).map(x => x.accion)).toEqual(["SOLICITAR", "AUTORIZAR", "CONTABILIZAR", "CONCILIAR", "DESCONCILIAR", "CONCILIAR", "DESCONCILIAR", "REVERTIR"]);
+    // Los seis tipos con regla configurada: ENTRADA suma al banco y SALIDA resta; cada asiento cuadra y se revierte por completo
+    const casos: [string, string | undefined, string, string][] = [["INGRESO_VARIO", undefined, "PROVEEDORES", "ENTRADA"], ["EGRESO_VARIO", undefined, "GASTOS_OPERATIVOS", "SALIDA"], ["INTERES", undefined, "PROVEEDORES", "ENTRADA"], ["NOTA_BANCARIA", "ENTRADA", "PROVEEDORES", "ENTRADA"], ["NOTA_BANCARIA", "SALIDA", "GASTOS_OPERATIVOS", "SALIDA"], ["AJUSTE", "ENTRADA", "PROVEEDORES", "ENTRADA"]];
+    for (const [tipo, sentido, rol, dir] of casos) {
+      await configurarReglaMovimiento(A, U, { tipo, sentido, rolContra: rol });
+      const { movimiento } = await solicitarMovimiento(A, U, { ...base, tipo, sentido, monto: "80.00", motivo: `Movimiento ${tipo} de laboratorio`, evidencia: `DOC-${tipo}-0001`, claveIdempotencia: clave("mov") });
+      await autorizarMovimiento(A, U2, movimiento.id); const r = await contabilizarMovimiento(A, U2, movimiento.id);
+      expect(await saldo(A, "1101")).toBe(s0.banco + (dir === "ENTRADA" ? 80 : -80));
+      expect((await q("SELECT COALESCE(SUM(debe),0) d, COALESCE(SUM(haber),0) h FROM cont_asiento_detalle WHERE asiento_id=?", [r.contabilizacion!.asientoId]))[0]).toMatchObject({ d: "80.00", h: "80.00" });
+      await revertirMovimiento(A, U2, movimiento.id, { motivo: `Cierre del caso ${tipo}` }); expect(await saldo(A, "1101")).toBe(s0.banco);
+    }
+    // Rechazo de una solicitud y aislamiento
+    const { movimiento: mr } = await nuevo({ evidencia: "Nota de débito NB-0099 (sintética)" }); const rz = await rechazarMovimiento(A, U2, mr.id, { motivo: "Evidencia insuficiente" }); expect(rz.estado).toBe("RECHAZADO");
+    await expect(autorizarMovimiento(A, U2, mr.id)).rejects.toMatchObject({ codigo: "MOVIMIENTO_ESTADO_INVALIDO" });
+    expect((await listarMovimientos(B)).length).toBe(0); expect((await listarMovimientos(OTRA)).length).toBe(0); expect(csvMovimientos(await listarMovimientos(A))).toContain("REVERTIDO");
+    expect(await saldo(A, "2101")).toBe(s0.prov); expect(await saldo(A, "5101")).toBe(s0.gasto);
+    const tot = (await q("SELECT COALESCE(SUM(debe),0) d, COALESCE(SUM(haber),0) h FROM cont_asiento_detalle WHERE entidad_id=10"))[0]; expect(Number(tot.d)).toBe(Number(tot.h));
+  }, 240000);
 
   it("N0: deja insumos para el recorrido de navegador (factura emitida pendiente de cobro, cuenta bancaria, cliente) cuando CONS_INSUMOS_ARCHIVO está definido", async () => {
     if (!process.env.CONS_INSUMOS_ARCHIVO) return;

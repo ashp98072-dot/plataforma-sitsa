@@ -29,7 +29,7 @@ let next, browser, page, nextLog = '';
 try {
   const [[v]] = await root.query('SELECT VERSION() v'); result.version = v.v; assert.match(v.v, /^11\.8\.9-MariaDB/);
   // Permisos SINTÉTICOS de módulo para el usuario 91 (los recorridos de biblioteca usaron un subconjunto); no cambian ninguna regla de negocio.
-  for (const m of ['cxc_cuentas', 'cxc_cobros', 'cxc_anular_cobro', 'facturacion', 'contabilidad', 'cxp_facturas', 'tes_bancos', 'tes_conciliacion', 'tes_autorizar']) {
+  for (const m of ['cxc_cuentas', 'cxc_cobros', 'cxc_anular_cobro', 'facturacion', 'contabilidad', 'cxp_facturas', 'tes_bancos', 'tes_conciliacion', 'tes_autorizar', 'tes_politica']) {
     await qd("INSERT INTO usuario_modulo (usuario_id, empresa_id, modulo, puede_ver, puede_crear, puede_editar, puede_eliminar) SELECT 91, NULL, ?, 1, 1, 1, 0 WHERE NOT EXISTS (SELECT 1 FROM usuario_modulo WHERE usuario_id=91 AND modulo=?)", [m, m]);
   }
   await qd("INSERT INTO usuario_modulo (usuario_id, empresa_id, modulo, puede_ver, puede_crear, puede_editar, puede_eliminar) SELECT 94, NULL, m.n, 1, 0, 1, 0 FROM (SELECT 'contabilidad' n UNION SELECT 'tes_autorizar') m WHERE NOT EXISTS (SELECT 1 FROM usuario_modulo u WHERE u.usuario_id=94 AND u.modulo=m.n)");
@@ -252,6 +252,46 @@ try {
   const rutaDi = `${out}/disponibilidad.csv`; await descargar(page.getByRole('link', { name: 'Exportar disponibilidad (CSV)' }), rutaDi);
   check('disponibilidad: CSV filtrado con el banco y sin extractos inventados', /Banco Z/.test(fs.readFileSync(rutaDi, 'utf8')) && /TOTAL/.test(fs.readFileSync(rutaDi, 'utf8')));
   check('disponibilidad: otra empresa no accede', (await http(ctxB, 'GET', `/api/empresas/qb/contabilidad/tesoreria/disponibilidad?entidad=${E}`)).status >= 400);
+  // 5d) G06/G08: ajuste de SALIDA sin regla → la contabilización se rechaza; se configura la regla por la interfaz → se contabiliza, concilia y revierte
+  await page.getByRole('tab', { name: 'Movimientos bancarios' }).click();
+  const m0 = { banco: await saldo('1101'), gasto: await saldo('5101') };
+  await page.getByLabel('Tipo de movimiento').selectOption('AJUSTE'); await page.getByLabel('Sentido del movimiento').selectOption('SALIDA');
+  await page.getByLabel('Cuenta bancaria del movimiento').selectOption(String(insumos.cuentaBancariaId)); await page.getByLabel('Fecha del movimiento').fill('2026-12-16'); await page.getByLabel('Monto del movimiento').fill('20.00');
+  await page.getByLabel('Motivo del movimiento').fill('Ajuste autorizado del recorrido de navegador'); await page.getByLabel('Evidencia del movimiento').fill('ACTA-AJ-0001 (sintética)');
+  await page.getByRole('button', { name: 'Solicitar movimiento' }).click();
+  await page.getByRole('status').filter({ hasText: 'Movimiento solicitado.' }).waitFor({ timeout: 60000 });
+  const mv = (await qd("SELECT id FROM tes_movimientos_lab WHERE entidad_id=? AND tipo='AJUSTE' AND sentido='SALIDA'", [E]))[0];
+  await page.getByRole('button', { name: `Autorizar movimiento ${mv.id}` }).click();
+  await page.getByRole('alert').filter({ hasText: /no puede autorizarlo/ }).waitFor({ timeout: 60000 });
+  const aum = await http(ctx94, 'POST', `/api/empresas/qa/contabilidad/tesoreria/movimientos/autorizar/${mv.id}?entidad=${E}`, {});
+  check('movimiento: autorización independiente (usuario 94) y segregación en la interfaz', aum.status === 200 && aum.json.movimiento.estado === 'AUTORIZADO', aum.json);
+  await page.reload({ waitUntil: 'domcontentloaded', timeout: T }); await page.getByLabel('Entidad contable').selectOption(String(E)); await page.getByRole('tab', { name: 'Movimientos bancarios' }).click();
+  await page.getByRole('button', { name: `Contabilizar movimiento ${mv.id}` }).click();
+  await page.getByRole('alert').filter({ hasText: /Contabilizaci/ }).waitFor({ timeout: 60000 });
+  check('movimiento: SIN regla vigente la contabilización se rechaza (sigue AUTORIZADO, el Mayor no se mueve)', (await qd("SELECT estado FROM tes_movimientos_lab WHERE id=?", [mv.id]))[0].estado === 'AUTORIZADO' && Math.abs(await saldo('1101') - m0.banco) < 0.005);
+  await foto('t08-movimiento-sin-regla');
+  await page.getByLabel('Tipo de la regla').selectOption('AJUSTE'); await page.getByLabel('Sentido de la regla').selectOption('SALIDA'); await page.getByLabel('Rol de contrapartida').selectOption('GASTOS_OPERATIVOS');
+  await page.getByRole('button', { name: 'Configurar regla' }).click();
+  await page.getByRole('status').filter({ hasText: 'Regla configurada.' }).waitFor({ timeout: 60000 });
+  await page.getByRole('button', { name: `Contabilizar movimiento ${mv.id}` }).click();
+  await page.getByRole('status').filter({ hasText: 'Movimiento contabilizado.' }).waitFor({ timeout: 60000 });
+  check('movimiento: con la regla configurada se contabiliza (banco −20, gasto +20)', Math.abs(await saldo('1101') - (m0.banco - 20)) < 0.005 && Math.abs(await saldo('5101') - (m0.gasto + 20)) < 0.005);
+  const exM = await http(ctxA, 'POST', `/api/empresas/qa/contabilidad/tesoreria/extractos?entidad=${E}`, { cuentaBancariaId: insumos.cuentaBancariaId, saldoInicial: '100.00', saldoFinal: '80.00', csv: 'fecha,descripcion,referencia,monto\n2026-12-16,Ajuste del banco,AJ-NAV-1,-20.00' });
+  check('movimiento: extracto importado', exM.status === 200 || exM.status === 201, exM.json);
+  const lM = (await qd("SELECT id FROM tes_extracto_lineas WHERE entidad_id=? AND referencia='AJ-NAV-1'", [E]))[0].id;
+  await page.getByLabel('Dato de la acción de movimiento').fill(String(lM)); await page.getByRole('button', { name: `Conciliar movimiento ${mv.id}` }).click();
+  await page.getByRole('status').filter({ hasText: 'Movimiento conciliado.' }).waitFor({ timeout: 60000 });
+  await page.getByLabel('Dato de la acción de movimiento').fill('Intento con línea conciliada'); await page.getByRole('button', { name: `Revertir movimiento ${mv.id}` }).click();
+  await page.getByRole('alert').filter({ hasText: /sigue conciliada/ }).waitFor({ timeout: 60000 });
+  await foto('t09-movimiento-conciliado');
+  const rutaMv = `${out}/movimientos.csv`; await descargar(page.getByRole('link', { name: 'Exportar movimientos (CSV)' }), rutaMv);
+  check('movimiento: CSV con motivo, evidencia y estado', /ACTA-AJ-0001/.test(fs.readFileSync(rutaMv, 'utf8')) && /CONTABILIZADO/.test(fs.readFileSync(rutaMv, 'utf8')));
+  await page.getByLabel('Dato de la acción de movimiento').fill('Desconciliación del recorrido'); await page.getByRole('button', { name: `Desconciliar movimiento ${mv.id}` }).click();
+  await page.getByRole('status').filter({ hasText: 'Movimiento desconciliado.' }).waitFor({ timeout: 60000 });
+  await page.getByLabel('Dato de la acción de movimiento').fill('Ajuste revertido en el recorrido'); await page.getByRole('button', { name: `Revertir movimiento ${mv.id}` }).click();
+  await page.getByRole('status').filter({ hasText: 'Movimiento revertido.' }).waitFor({ timeout: 60000 });
+  check('movimiento: reverso vinculado restaura el Mayor y deja el historial completo', Math.abs(await saldo('1101') - m0.banco) < 0.005 && Math.abs(await saldo('5101') - m0.gasto) < 0.005 && Number((await qd("SELECT COUNT(*) n FROM tes_eventos WHERE objeto='MOVIMIENTO' AND objeto_id=?", [mv.id]))[0].n) === 6);
+  check('movimiento: otra empresa no accede', (await http(ctxB, 'GET', `/api/empresas/qb/contabilidad/tesoreria/movimientos?entidad=${E}`)).status >= 400);
   // 6) H11: trazabilidad cheque ↔ obligación (cheques sembrados por la prueba H11 del mismo job: acreditado, pago reversado)
   await page.reload({ waitUntil: 'domcontentloaded', timeout: T }); await page.getByLabel('Entidad contable').selectOption(String(E));
   await page.getByRole('tab', { name: 'Cheques y obligaciones' }).click();

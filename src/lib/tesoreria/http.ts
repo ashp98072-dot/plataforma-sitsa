@@ -16,6 +16,7 @@ import { chequesAnulados, csvChequesAnulados, csvLibroBancos, guardarTipotr, lib
 import { comprobanteIngreso, comprobanteIngresoPdf, listarReimpresionesIngreso, reimprimirComprobanteIngreso } from "./comprobante-ingreso";
 import { entero } from "./nucleo";
 import { autorizarTransferencia, conciliarExtremo, csvTransferencias, desconciliarExtremo, ejecutarTransferencia, historialTransferencia, listarTransferencias, revertirTransferencia, saldosCuentasPropias, solicitarTransferencia } from "./transferencias";
+import { autorizarMovimiento, conciliarMovimiento, configurarReglaMovimiento, contabilizarMovimiento, csvMovimientos, desconciliarMovimiento, historialMovimiento, listarMovimientos, rechazarMovimiento, revertirMovimiento, solicitarMovimiento } from "./movimientos";
 import { csvDisponibilidad, disponibilidadBancaria } from "./disponibilidad";
 import { chequesConObligaciones, csvChequesObligaciones } from "./cheques-obligaciones";
 import { confirmarTransito, csvTransitos, desconciliarTransito, historialTransito, liquidarTransito, listarTransitos, prepararTransito, registrarTransito, resumenTransitos, revertirTransito } from "./transitos";
@@ -251,3 +252,28 @@ export const disponibilidadHttp = (req: Request, slug: string) => proteger(req, 
   const cuenta = c.sp.get("cuenta"), r = await disponibilidadBancaria(amb(c), { banco: c.sp.get("banco") ?? undefined, moneda: c.sp.get("moneda") ?? undefined, cuentaBancariaId: cuenta ? entero(cuenta, "Cuenta bancaria") : undefined });
   return c.sp.get("formato") === "csv" ? new NextResponse(csvDisponibilidad(r), { headers: { ...NO_STORE, "Content-Type": "text/csv; charset=utf-8", "Content-Disposition": 'attachment; filename="disponibilidad-bancaria.csv"' } }) : json({ reporte: r });
 });
+
+/** G06/G08: movimientos bancarios configurables. Permisos: solicitar/ver = tes_bancos; regla = tes_politica; autorizar/rechazar/contabilizar/revertir = tes_autorizar; conciliar = tes_conciliacion. */
+export async function movimientosHttp(req: Request, slug: string, ruta: string[]) {
+  const [a, b] = ruta, m = req.method, num = (v: string | undefined) => entero(v, "Movimiento");
+  const fila: Fila = m === "GET" ? "tes_bancos" : a === "regla" ? "tes_politica" : ["autorizar", "rechazar", "contabilizar", "revertir"].includes(a ?? "") ? "tes_autorizar" : a === "conciliar" || a === "desconciliar" ? "tes_conciliacion" : "tes_bancos";
+  return proteger(req, slug, fila, m === "GET" ? "ver" : "editar", async c => {
+    if (m === "GET" && !a) {
+      const cuenta = c.sp.get("cuenta"), ms = await listarMovimientos(amb(c), { estado: c.sp.get("estado") ?? undefined, tipo: c.sp.get("tipo") ?? undefined, cuentaBancariaId: cuenta ? entero(cuenta, "Cuenta bancaria") : undefined });
+      return c.sp.get("formato") === "csv" ? new NextResponse(csvMovimientos(ms), { headers: { ...NO_STORE, "Content-Type": "text/csv; charset=utf-8", "Content-Disposition": 'attachment; filename="movimientos-bancarios.csv"' } }) : json({ movimientos: ms });
+    }
+    if (m === "GET" && a === "historial") return json({ historial: await historialMovimiento(amb(c), num(b)) });
+    if (m === "POST" && !a) return json(await solicitarMovimiento(amb(c), c.actor, await cuerpo(req)), 201);
+    if (m === "POST" && a === "regla") return json(await configurarReglaMovimiento(amb(c), c.actor, await cuerpo(req)), 201);
+    if (m === "POST" && b) {
+      const d = await cuerpo(req), id = num(b);
+      if (a === "autorizar") return json({ movimiento: await autorizarMovimiento(amb(c), c.actor, id) });
+      if (a === "rechazar") return json({ movimiento: await rechazarMovimiento(amb(c), c.actor, id, d) });
+      if (a === "contabilizar") return json(await contabilizarMovimiento(amb(c), c.actor, id));
+      if (a === "conciliar") return json({ movimiento: await conciliarMovimiento(amb(c), c.actor, id, d) });
+      if (a === "desconciliar") return json({ movimiento: await desconciliarMovimiento(amb(c), c.actor, id, d) });
+      if (a === "revertir") return json({ movimiento: await revertirMovimiento(amb(c), c.actor, id, d) });
+    }
+    throw new ErrorTes("Ruta no encontrada.", 404, "NO_ENCONTRADO");
+  });
+}
