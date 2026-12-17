@@ -31,7 +31,7 @@ function esConflictoBloqueo(e: unknown) {
   return code === "ER_LOCK_DEADLOCK" || code === "ER_LOCK_WAIT_TIMEOUT";
 }
 
-export type ObjetoEvento = "TRANSITO" | "CUENTA" | "POLITICA" | "CHEQUERA" | "NUMERO" | "DESEMBOLSO" | "CHEQUE" | "EXTRACTO" | "CONCILIACION" | "INGRESO";
+export type ObjetoEvento = "TRANSFERENCIA" | "TRANSITO" | "CUENTA" | "POLITICA" | "CHEQUERA" | "NUMERO" | "DESEMBOLSO" | "CHEQUE" | "EXTRACTO" | "CONCILIACION" | "INGRESO";
 export async function registrarEvento(c: PoolConnection, a: AmbitoTes, actor: ActorTes, e: {
   objeto: ObjetoEvento; objetoId: number; accion: string; anterior?: string | null; nuevo?: string | null; motivo?: string | null; detalle?: Record<string, unknown>;
 }) {

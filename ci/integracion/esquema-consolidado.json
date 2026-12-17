@@ -54,6 +54,7 @@
   "src/lib/tesoreria/sql/tes-t9-reimpresiones-laboratorio.sql",
   "src/lib/tesoreria/sql/tes-t10-libro-bancos-laboratorio.sql",
   "src/lib/tesoreria/sql/tes-t11-transitos-laboratorio.sql",
+    "src/lib/tesoreria/sql/tes-t12-transferencias-laboratorio.sql",
   "sql/mil-cxc-abiertos-neutros-lab.sql",
   "sql/lab-2026-12-agrupadoras-guarda-migrate.sql",
   "sql/mil-cont07-anticipos-cxp-lab.sql",

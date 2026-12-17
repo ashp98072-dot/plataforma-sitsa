@@ -37,8 +37,8 @@ function traducir(e: unknown): never {
   if (e instanceof Error && e.constructor?.name === "ConfiguracionContableInvalida") throw new ErrorTes(`Contabilización: ${m}`, 409, "CONTAB_ROL_SIN_CUENTA");
   throw e;
 }
-const ambitoC = (a: AmbitoTes, actor: ActorTes) => ({ entidadId: a.entidadId, usuarioId: actor.id, admin: false });
-async function usuario(c: PoolConnection, actor: ActorTes): Promise<string> {
+export const ambitoC = (a: AmbitoTes, actor: ActorTes) => ({ entidadId: a.entidadId, usuarioId: actor.id, admin: false });
+export async function usuario(c: PoolConnection, actor: ActorTes): Promise<string> {
   try { const [r] = await c.query<RowDataPacket[]>("SELECT username FROM usuarios WHERE id=?", [actor.id]); return String(r[0]?.username ?? `usuario-${actor.id}`); } catch { return `usuario-${actor.id}`; }
 }
 const dosDec = (m: string | number) => Number(m).toFixed(2);

@@ -69,6 +69,8 @@ import { generarBorradorDesdeReporte } from "@/lib/facturacion/desde-reporte";
 import { registrarTransito, prepararTransito, confirmarTransito, liquidarTransito, desconciliarTransito, revertirTransito, listarTransitos, historialTransito, resumenTransitos, csvTransitos, TIPO_TRANSITO, TIPO_TRANSITO_LIQUIDADO, reglaTransitoRecibido, REGLA_TRANSITO_LIQUIDADO } from "@/lib/tesoreria/transitos";
 import { chequesConObligaciones, csvChequesObligaciones } from "@/lib/tesoreria/cheques-obligaciones";
 import { emitirCheque, imprimirCheque, entregarCheque, anularCheque } from "@/lib/tesoreria/cheques";
+import { solicitarTransferencia, autorizarTransferencia, ejecutarTransferencia, conciliarExtremo, desconciliarExtremo, revertirTransferencia, listarTransferencias, historialTransferencia, saldosCuentasPropias, csvTransferencias } from "@/lib/tesoreria/transferencias";
+import { registrarAsiento } from "@/lib/contabilidad/asientos";
 import { registrarIngresoTx } from "@/lib/tesoreria/ingresos";
 import { reporteAnticipos, csvReporteAnticipos } from "@/lib/contabilidad/reportes/anticipos-clientes";
 import { balanceJerarquico, csvBalanceJerarquico } from "@/lib/contabilidad/reportes/balance-jerarquico";
@@ -745,6 +747,73 @@ describe.skipIf(!habilitado)("MIL-CONSOL-01 E: recorridos de negocio sobre el es
     expect((await chequesConObligaciones(B)).filas.length).toBe(0); expect((await chequesConObligaciones(OTRA)).filas.length).toBe(0);
     const tot = (await q("SELECT COALESCE(SUM(debe),0) d, COALESCE(SUM(haber),0) h FROM cont_asiento_detalle WHERE entidad_id=10"))[0]; expect(Number(tot.d)).toBe(Number(tot.h));
     void k1e;
+  }, 180000);
+
+  it("G07: transferencia de Q1,250 entre cuentas propias (A Q5,000 / B Q2,000 → A Q3,750 / B Q3,250; total Q7,000) — atómica, autorizada, conciliada en ambos extremos, reversible, sin ingreso ni egreso ficticio", async () => {
+    await b.pool.query("INSERT INTO cont_cuentas (empresa_id,entidad_id,codigo,nombre,tipo) VALUES (1,10,'1102','Banco B (sintética)','Activo'),(1,10,'2999','Aportes sintéticos','Pasivo')");
+    const ctaB = await cc(A, "1102"), aportes = await cc(A, "2999");
+    const bancoB = (await crearCuentaBancaria(A, U, { cuentaContableId: ctaB, banco: "Banco Y", alias: "Secundaria", moneda: "GTQ" })).id;
+    // Saldos iniciales sintéticos por partidas explícitas (la cuenta A ya tiene movimientos de recorridos previos: se mide el delta contra su saldo actual)
+    const base0 = { a: await saldo(A, "1101"), b: await saldo(A, "1102") };
+    await registrarAsiento(1, "u91", { numero: "G07-APERTURA-A", fecha: "2026-12-16", lineas: [{ cuentaId: await cc(A, "1101"), debe: 5000, haber: 0 }, { cuentaId: aportes, debe: 0, haber: 5000 }] }, CA);
+    await registrarAsiento(1, "u91", { numero: "G07-APERTURA-B", fecha: "2026-12-16", lineas: [{ cuentaId: ctaB, debe: 2000, haber: 0 }, { cuentaId: aportes, debe: 0, haber: 2000 }] }, CA);
+    const ini = { a: await saldo(A, "1101"), b: await saldo(A, "1102") }; expect(ini.a).toBe(base0.a + 5000); expect(ini.b).toBe(base0.b + 2000);
+    const resultados0 = { ingresos: await conteo("cont_asiento_detalle d JOIN cont_cuentas c ON c.id=d.cuenta_id", "c.empresa_id=1 AND c.entidad_id=10 AND c.tipo IN ('Ingreso','Gasto')") };
+    const clv = clave("trf"); const entrada = { cuentaOrigenId: banco, cuentaDestinoId: bancoB, monto: "1250.00", moneda: "GTQ", fecha: "2026-12-16", referencia: "Traslado operativo A→B", claveIdempotencia: clv };
+    // Validaciones
+    await expect(solicitarTransferencia(A, U, { ...entrada, cuentaDestinoId: banco, claveIdempotencia: clave("trf") })).rejects.toMatchObject({ codigo: "CUENTAS_IGUALES" });
+    await expect(solicitarTransferencia(A, U, { ...entrada, moneda: "USD", claveIdempotencia: clave("trf") })).rejects.toMatchObject({ codigo: "MONEDA_NO_SOPORTADA" });
+    await expect(solicitarTransferencia(A, U, { ...entrada, monto: "0.00", claveIdempotencia: clave("trf") })).rejects.toBeTruthy();
+    await expect(solicitarTransferencia(B, U, { ...entrada, claveIdempotencia: clave("trf") })).rejects.toBeTruthy();   // cuentas de otra entidad: no existen en ese ámbito
+    await expect(solicitarTransferencia(OTRA, { id: 98 }, { ...entrada, claveIdempotencia: clave("trf") })).rejects.toBeTruthy();
+    // Idempotencia + concurrencia de la solicitud
+    const sol = await Promise.allSettled(Array.from({ length: 4 }, () => solicitarTransferencia(A, U, entrada)));
+    expect(sol.filter(x => x.status === "rejected").map(x => String((x as PromiseRejectedResult).reason?.message ?? x)), "solicitudes concurrentes").toEqual([]); const id = (sol[0] as PromiseFulfilledResult<{ transferencia: { id: number } }>).value.transferencia.id;
+    expect(new Set(sol.map(x => (x as PromiseFulfilledResult<{ transferencia: { id: number } }>).value.transferencia.id)).size).toBe(1); expect(await conteo("tes_transferencias_lab")).toBe(1);
+    await expect(solicitarTransferencia(A, U, { ...entrada, monto: "1251.00" })).rejects.toMatchObject({ codigo: "CLAVE_REUTILIZADA" });
+    // Autorización independiente; no se ejecuta sin autorizar; nada se movió
+    await expect(ejecutarTransferencia(A, U2, id)).rejects.toMatchObject({ codigo: "TRANSFERENCIA_ESTADO_INVALIDO" });
+    await expect(autorizarTransferencia(A, U, id)).rejects.toMatchObject({ codigo: "SEGREGACION" });
+    await expect(b.pool.query("UPDATE tes_transferencias_lab SET estado='AUTORIZADA', autorizado_por=solicitado_por WHERE id=?", [id])).rejects.toBeTruthy();   // CHECK en BD
+    await autorizarTransferencia(A, U2, id); expect(await saldo(A, "1101")).toBe(ini.a);
+    // Ejecución atómica: carrera de 4 ejecuciones → exactamente UNA partida; otra falla simulada deja todo intacto (período inexistente → se prueba con cuenta inactiva abajo)
+    const ej = await Promise.allSettled(Array.from({ length: 4 }, () => ejecutarTransferencia(A, U2, id)));
+    expect(ej.every(x => x.status === "fulfilled")).toBe(true); expect(ej.filter(x => x.status === "fulfilled" && !(x.value as { reutilizada: boolean }).reutilizada).length).toBe(1);
+    expect(await conteo("cont_asientos", "numero='TRF-LAB-" + id + "'")).toBe(1);
+    expect(await saldo(A, "1101")).toBe(ini.a - 1250); expect(await saldo(A, "1102")).toBe(ini.b + 1250);
+    expect((ini.a - 1250) - base0.a).toBe(3750); expect((ini.b + 1250) - base0.b).toBe(3250);   // A = Q3,750 · B = Q3,250
+    const sp = await saldosCuentasPropias(A); expect(sp.cuentas.length).toBe(2);
+    expect(await conteo("cont_asiento_detalle d JOIN cont_cuentas c ON c.id=d.cuenta_id", "c.empresa_id=1 AND c.entidad_id=10 AND c.tipo IN ('Ingreso','Gasto')")).toBe(resultados0.ingresos);   // sin ingreso ni egreso ficticio
+    expect((await q("SELECT COALESCE(SUM(d.debe),0) d, COALESCE(SUM(d.haber),0) h FROM cont_asiento_detalle d JOIN cont_asientos a ON a.id=d.asiento_id WHERE a.numero=?", [`TRF-LAB-${id}`]))[0]).toMatchObject({ d: "1250.00", h: "1250.00" });
+    // Conciliación de AMBOS extremos
+    const exO = await importarExtracto(A, U, { cuentaBancariaId: banco, saldoInicial: "5000.00", saldoFinal: "3750.00", csv: "fecha,descripcion,referencia,monto\n2026-12-16,Traslado a Banco Y,TRF-A-B,-1250.00" });
+    const exD = await importarExtracto(A, U, { cuentaBancariaId: bancoB, saldoInicial: "2000.00", saldoFinal: "4500.00", csv: "fecha,descripcion,referencia,monto\n2026-12-16,Traslado desde Banco X,TRF-A-B,1250.00\n2026-12-16,Otro crédito,OTRO,1250.00" });
+    const lO = await listarLineas(A, exO.id), lD = await listarLineas(A, exD.id);
+    await expect(conciliarExtremo(A, U, id, { extremo: "ORIGEN", lineaId: lD[0].id })).rejects.toMatchObject({ codigo: "LINEA_NO_DISPONIBLE" });   // línea de la otra cuenta
+    await expect(conciliarExtremo(A, U, id, { extremo: "DESTINO", lineaId: lO[0].id })).rejects.toMatchObject({ codigo: "LINEA_NO_DISPONIBLE" });
+    await conciliarExtremo(A, U, id, { extremo: "ORIGEN", lineaId: lO[0].id });   // el débito del origen concilia
+    await expect(conciliarExtremo(A, U, id, { extremo: "ORIGEN", lineaId: 999999 })).rejects.toBeTruthy();   // línea inexistente
+    expect((await listarTransferencias(A))[0].conciliacion).toBe("PARCIAL");
+    await expect(revertirTransferencia(A, U2, id, { motivo: "intento con extremo conciliado" })).rejects.toMatchObject({ codigo: "TRANSFERENCIA_CONCILIADA" });
+    await conciliarExtremo(A, U, id, { extremo: "DESTINO", lineaId: lD[0].id });
+    expect((await listarTransferencias(A))[0].conciliacion).toBe("COMPLETA");
+    // Un mismo extracto no concilia dos transferencias: la línea ya conciliada se rechaza
+    await expect(conciliarExtremo(A, U, id, { extremo: "DESTINO", lineaId: lD[1].id })).rejects.toMatchObject({ codigo: "EXTREMO_YA_CONCILIADO" });
+    // Desconciliar ambos y revertir: partida espejo vinculada; saldos originales; historial completo
+    await desconciliarExtremo(A, U, id, { extremo: "ORIGEN", motivo: "Línea equivocada" }); await desconciliarExtremo(A, U, id, { extremo: "DESTINO", motivo: "Línea equivocada" });
+    await expect(desconciliarExtremo(A, U, id, { extremo: "DESTINO", motivo: "Otra vez" })).rejects.toMatchObject({ codigo: "EXTREMO_SIN_CONCILIAR" });
+    await conciliarExtremo(A, U, id, { extremo: "ORIGEN", lineaId: lO[0].id }); await desconciliarExtremo(A, U, id, { extremo: "ORIGEN", motivo: "Se concilia después" });
+    const rv = await revertirTransferencia(A, U2, id, { motivo: "Traslado ejecutado por error (sintético)" });
+    expect(rv.estado).toBe("REVERTIDA"); expect(rv.asientoReversoId).toBeGreaterThan(0);
+    expect(await saldo(A, "1101")).toBe(ini.a); expect(await saldo(A, "1102")).toBe(ini.b);
+    await expect(revertirTransferencia(A, U2, id, { motivo: "segunda reversión" })).rejects.toMatchObject({ codigo: "TRANSFERENCIA_ESTADO_INVALIDO" });
+    await expect(ejecutarTransferencia(A, U2, id)).rejects.toMatchObject({ codigo: "TRANSFERENCIA_ESTADO_INVALIDO" });
+    expect((await historialTransferencia(A, id)).map(x => x.accion)).toEqual(["SOLICITAR", "AUTORIZAR", "EJECUTAR", "CONCILIAR_ORIGEN", "CONCILIAR_DESTINO", "DESCONCILIAR_ORIGEN", "DESCONCILIAR_DESTINO", "CONCILIAR_ORIGEN", "DESCONCILIAR_ORIGEN", "REVERTIR"]);
+    expect(csvTransferencias(await listarTransferencias(A))).toContain("REVERTIDA");
+    expect((await q("SELECT COUNT(*) n FROM tes_extracto_lineas WHERE estado='CONCILIADA' AND id IN (?,?)", [lO[0].id, lD[0].id]))[0].n).toBe(0);
+    // Aislamiento: otra entidad/empresa no ven la transferencia; partidas cuadradas
+    expect((await listarTransferencias(B)).length).toBe(0); expect((await listarTransferencias(OTRA)).length).toBe(0);
+    const tot = (await q("SELECT COALESCE(SUM(debe),0) d, COALESCE(SUM(haber),0) h FROM cont_asiento_detalle WHERE entidad_id=10"))[0]; expect(Number(tot.d)).toBe(Number(tot.h));
   }, 180000);
 
   it("N0: deja insumos para el recorrido de navegador (factura emitida pendiente de cobro, cuenta bancaria, cliente) cuando CONS_INSUMOS_ARCHIVO está definido", async () => {

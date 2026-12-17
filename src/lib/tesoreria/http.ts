@@ -15,6 +15,7 @@ import { comprobanteEgreso, comprobanteEgresoPdf } from "./comprobante-egreso";
 import { chequesAnulados, csvChequesAnulados, csvLibroBancos, guardarTipotr, libroBancos, listarTipotr, xlsxChequesAnulados, xlsxLibroBancos } from "./libro-bancos";
 import { comprobanteIngreso, comprobanteIngresoPdf, listarReimpresionesIngreso, reimprimirComprobanteIngreso } from "./comprobante-ingreso";
 import { entero } from "./nucleo";
+import { autorizarTransferencia, conciliarExtremo, csvTransferencias, desconciliarExtremo, ejecutarTransferencia, historialTransferencia, listarTransferencias, revertirTransferencia, saldosCuentasPropias, solicitarTransferencia } from "./transferencias";
 import { chequesConObligaciones, csvChequesObligaciones } from "./cheques-obligaciones";
 import { confirmarTransito, csvTransitos, desconciliarTransito, historialTransito, liquidarTransito, listarTransitos, prepararTransito, registrarTransito, resumenTransitos, revertirTransito } from "./transitos";
 
@@ -220,3 +221,26 @@ export const chequesObligacionesHttp = (req: Request, slug: string) => proteger(
   const cuenta = c.sp.get("cuenta"), r = await chequesConObligaciones(amb(c), { estado: c.sp.get("estado") ?? undefined, cuentaBancariaId: cuenta ? entero(cuenta, "Cuenta bancaria") : undefined });
   return c.sp.get("formato") === "csv" ? new NextResponse(csvChequesObligaciones(r), { headers: { ...NO_STORE, "Content-Type": "text/csv; charset=utf-8", "Content-Disposition": 'attachment; filename="cheques-obligaciones.csv"' } }) : json({ reporte: r });
 });
+
+/** G07: transferencias entre cuentas propias. Permisos: solicitar/ver = tes_bancos; autorizar/ejecutar/revertir = tes_autorizar; conciliar extremos = tes_conciliacion. */
+export async function transferenciasHttp(req: Request, slug: string, ruta: string[]) {
+  const [a, b] = ruta, m = req.method, num = (v: string | undefined) => entero(v, "Transferencia");
+  const fila: Fila = m === "GET" ? "tes_bancos" : a === "autorizar" || a === "ejecutar" || a === "revertir" ? "tes_autorizar" : a === "conciliar" || a === "desconciliar" ? "tes_conciliacion" : "tes_bancos";
+  return proteger(req, slug, fila, m === "GET" ? "ver" : "editar", async c => {
+    if (m === "GET" && !a) {
+      const cuenta = c.sp.get("cuenta"), ts = await listarTransferencias(amb(c), { estado: c.sp.get("estado") ?? undefined, cuentaId: cuenta ? entero(cuenta, "Cuenta bancaria") : undefined });
+      return c.sp.get("formato") === "csv" ? new NextResponse(csvTransferencias(ts), { headers: { ...NO_STORE, "Content-Type": "text/csv; charset=utf-8", "Content-Disposition": 'attachment; filename="transferencias.csv"' } }) : json({ transferencias: ts, saldos: await saldosCuentasPropias(amb(c)) });
+    }
+    if (m === "GET" && a === "historial") return json({ historial: await historialTransferencia(amb(c), num(b)) });
+    if (m === "POST" && !a) return json(await solicitarTransferencia(amb(c), c.actor, await cuerpo(req)), 201);
+    if (m === "POST" && b) {
+      const d = await cuerpo(req), id = num(b);
+      if (a === "autorizar") return json({ transferencia: await autorizarTransferencia(amb(c), c.actor, id) });
+      if (a === "ejecutar") return json(await ejecutarTransferencia(amb(c), c.actor, id));
+      if (a === "conciliar") return json({ transferencia: await conciliarExtremo(amb(c), c.actor, id, d) });
+      if (a === "desconciliar") return json({ transferencia: await desconciliarExtremo(amb(c), c.actor, id, d) });
+      if (a === "revertir") return json({ transferencia: await revertirTransferencia(amb(c), c.actor, id, d) });
+    }
+    throw new ErrorTes("Ruta no encontrada.", 404, "NO_ENCONTRADO");
+  });
+}
