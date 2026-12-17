@@ -284,6 +284,7 @@ function aFila(
     montoOriginal: monto,
     totalPagado: pagado,
     anticipoAplicado: anticipo,
+    ajusteNotas: new Decimal(importe(r.ajuste_notas)).negated().toFixed(2),
     saldoInformativo: estadoAdmin === "Anulada" ? null : saldoInformativo(monto, liquidado),
     retencionEsperada: tieneRetencion ? { porcentaje: pct, monto: retMonto } : null,
     netoEsperado: tieneRetencion ? new Decimal(monto).minus(retMonto).toFixed(2) : null,
