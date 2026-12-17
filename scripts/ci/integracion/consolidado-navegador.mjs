@@ -40,7 +40,7 @@ try {
   // Servidor COMPILADO (next build --experimental-build-mode compile + next start): sin compilación bajo demanda ni recargas de HMR, que eran la causa estructural de «Manifest file is empty». `CONS_NEXT_MODO=dev` conserva el servidor de desarrollo.
   const compilado = (process.env.CONS_NEXT_MODO ?? 'dev') === 'compilado';
   if (compilado) assert(fs.existsSync('.next/BUILD_ID'), 'CONS_NEXT_MODO=compilado exige haber compilado antes (.next/BUILD_ID)');
-  next = spawn(process.execPath, ['node_modules/next/dist/bin/next', compilado ? 'start' : 'dev', '--hostname', '127.0.0.1', '--port', PORT, ...(compilado ? [] : ['--webpack'])], { env, stdio: ['ignore', 'pipe', 'pipe'] });
+  next = spawn(process.execPath, ['node_modules/next/dist/bin/next', compilado ? 'start' : 'dev', '--hostname', '127.0.0.1', '--port', PORT, ...(compilado ? [] : ['--webpack'])], { env: compilado ? { ...env, NODE_ENV: 'test' } : env, stdio: ['ignore', 'pipe', 'pipe'] });   // `next start` fuerza NODE_ENV=production y la guarda de laboratorio (modoLaboratorioSintetico) lo rechaza a propósito: este proceso de CI desechable declara NODE_ENV=test; la guarda NO se modifica
   console.log(`Servidor Next: ${compilado ? 'compilado (next start)' : 'desarrollo (next dev)'}`);
   next.stdout.on('data', d => { nextLog += d; }); next.stderr.on('data', d => { nextLog += d; });
   let ready = false;
