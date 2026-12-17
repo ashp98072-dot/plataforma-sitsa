@@ -300,6 +300,7 @@ try {
     try {
       await page.getByRole('tab', { name: 'Disponibilidad' }).click();
       await page.getByRole('table', { name: 'Disponibilidad bancaria por cuenta' }).waitFor({ timeout: 60000 });
+      await page.getByRole('note').filter({ hasText: 'NO es disponibilidad bancaria real' }).waitFor({ timeout: 60000 });   // los datos llegan después de los encabezados
       cuerpoD = await page.locator('table').filter({ hasText: 'Disponibilidad estimada' }).first().innerText();
       notaD = (await page.getByRole('note').allInnerTexts()).join(' ');
       if (/Saldo contable/.test(cuerpoD) && notaD.includes('NO es disponibilidad bancaria real')) break;
