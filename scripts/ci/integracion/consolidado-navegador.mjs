@@ -53,6 +53,8 @@ try {
   const T = 180000, API = `${BASE}/api/empresas/qa`, E = insumos.entidadId, EM = insumos.entidadMigracionId;
   const foto = async n => { await page.screenshot({ path: `${out}/${n}.png`, fullPage: true }); result.capturas.push(`${n}.png`); };
   // Si el servidor de desarrollo falla al compilar una ruta (500 sin cuerpo JSON: «Manifest file is empty»), el handler NO llegó a ejecutarse: se reintenta (hasta 3 veces); toda escritura es idempotente o conserva su guarda.
+  // Abre una pestaña de las pantallas de laboratorio; si el servidor de desarrollo recargó la página y se perdió el estado, la reubica (recarga + entidad) y reintenta
+  const abrirTab = async (nombre, etiquetaEntidad = 'Entidad fiscal') => { for (let i = 0; i < 3; i++) { try { await page.getByRole('tab', { name: nombre }).click({ timeout: 20000 }); return; } catch (e) { if (i === 2) throw e; console.log(`AVISO pestaña «${nombre}» no disponible; recarga ${i + 1}`); await page.reload({ waitUntil: 'domcontentloaded', timeout: T }); await page.getByLabel(etiquetaEntidad).selectOption(String(E)); } } };
   const http = async (ctx, metodo, ruta, data) => { let r, j = null; for (let i = 0; i < 3; i++) { r = await ctx.request.fetch(`${BASE}${ruta}`, { method: metodo, data, timeout: T, headers: { 'content-type': 'application/json' } }); j = null; try { j = await r.json(); } catch { /* sin cuerpo */ } if (!(r.status() >= 500 && j === null)) break; console.log(`AVISO ${metodo} ${ruta.split('?')[0]} → ${r.status()} sin cuerpo; reintento ${i + 1}`); await new Promise(res => setTimeout(res, 2500)); } result.http.push({ metodo, ruta: ruta.split('?')[0], status: r.status() }); return { status: r.status(), json: j, resp: r }; };
 
   // Descarga por la interfaz; si el servidor de desarrollo falla de forma transitoria (error interno de Next al compilar), se reintenta el MISMO enlace por la API y se registra.
@@ -149,7 +151,7 @@ try {
   check('balance jerárquico: el filtro de fechas devuelve movimientos en cero', bj.status === 200 && bj.json.balance.totales.debe === '0.00', bj.json);
   check('balance jerárquico: fecha inválida se rechaza (400)', (await http(ctxA, 'GET', `/api/empresas/qa/contabilidad/reportes/balance-jerarquico?entidad=${E}&desde=2026-13-45`)).status === 400);
   check('balance jerárquico: otra empresa no accede a la entidad A', (await http(ctxB, 'GET', `/api/empresas/qb/contabilidad/reportes/balance-jerarquico?entidad=${E}`)).status >= 400);
-  await page.getByRole('tab', { name: 'Anticipos de clientes' }).click();
+  await abrirTab('Anticipos de clientes', 'Entidad fiscal');
   await page.getByRole('table', { name: 'Anticipos de clientes' }).waitFor({ timeout: 60000 });
   const aRep = await http(ctxA, 'GET', `/api/empresas/qa/contabilidad/reportes-lab/anticipos-clientes?entidad=${E}`);
   check('anticipos: concilian con el Mayor de Anticipos tras las escrituras HTTP (diferencia 0.00)', aRep.status === 200 && aRep.json.reporte.estado === 'CONCILIADO' && aRep.json.reporte.diferencia === '0.00', aRep.json);
@@ -157,14 +159,14 @@ try {
   await foto('r02-anticipos-clientes');
   const rutaAn = `${out}/anticipos-clientes.csv`; await descargar(page.getByRole('link', { name: 'Exportar CSV' }), rutaAn); check('anticipos: CSV con auxiliar, Mayor y diferencia', /DIFERENCIA,,,,,,,,0\.00/.test(fs.readFileSync(rutaAn, 'utf8')));
   check('anticipos: otra empresa no accede', (await http(ctxB, 'GET', `/api/empresas/qb/contabilidad/reportes-lab/anticipos-clientes?entidad=${E}`)).status >= 400);
-  await page.getByRole('tab', { name: 'Cartera vs Mayor' }).click();
+  await abrirTab('Cartera vs Mayor', 'Entidad fiscal');
   await page.getByRole('table', { name: 'Cartera frente al Mayor de Clientes' }).waitFor({ timeout: 60000 });
   const cRep = await http(ctxA, 'GET', `/api/empresas/qa/contabilidad/reportes-lab/cartera-mayor?entidad=${E}`);
   check('cartera vs Mayor: la diferencia por notas sin asiento se muestra y no hay residuo no explicado', cRep.status === 200 && cRep.json.reporte.residuoNoExplicado === '0.00' && ['CONCILIADO', 'DIFERENCIA_POR_NOTAS_SIN_ASIENTO'].includes(cRep.json.reporte.estado), cRep.json);
   result.montos.carteraMayor = { auxiliar: cRep.json.reporte.auxiliarCartera, mayor: cRep.json.reporte.mayorClientes, diferencia: cRep.json.reporte.diferencia, efectoNotas: cRep.json.reporte.efectoNetoNotas };
   await foto('r03-cartera-vs-mayor');
   // B08: proveedores (auxiliar CxP) y bancos (libro) frente al Mayor — pantalla, invariantes, CSV, aislamiento
-  await page.getByRole('tab', { name: 'Proveedores vs Mayor' }).click();
+  await abrirTab('Proveedores vs Mayor', 'Entidad fiscal');
   await page.getByRole('table', { name: 'Proveedores (auxiliar de CxP) frente al Mayor' }).waitFor({ timeout: 60000 });
   const pRep = await http(ctxA, 'GET', `/api/empresas/qa/contabilidad/reportes-lab/proveedores-mayor?entidad=${E}`), rp = pRep.json.reporte;
   check('proveedores vs Mayor: diferencia = auxiliar − Mayor y residuo = diferencia − explicaciones (nada oculto)', pRep.status === 200 && Math.abs(Number(rp.diferencia) - (Number(rp.auxiliarCxp) - Number(rp.mayorProveedores))) < 0.005 && Math.abs(Number(rp.residuoNoExplicado) - (Number(rp.diferencia) - Number(rp.explicacion.facturasSinObligacion) - Number(rp.explicacion.desembolsosSinPagoCxp))) < 0.005, rp);
@@ -172,7 +174,7 @@ try {
   await foto('r04-proveedores-vs-mayor');
   const rutaPv = `${out}/proveedores-mayor.csv`; await descargar(page.getByRole('link', { name: 'Exportar CSV' }), rutaPv); check('proveedores vs Mayor: CSV con explicación y trazabilidad', /desembolsos_sin_pago_cxp/.test(fs.readFileSync(rutaPv, 'utf8')) && /factura_id,documento,saldo,asiento_obligacion/.test(fs.readFileSync(rutaPv, 'utf8')));
   check('proveedores vs Mayor: otra empresa no accede a la entidad A', (await http(ctxB, 'GET', `/api/empresas/qb/contabilidad/reportes-lab/proveedores-mayor?entidad=${E}`)).status >= 400);
-  await page.getByRole('tab', { name: 'Bancos vs Mayor' }).click();
+  await abrirTab('Bancos vs Mayor', 'Entidad fiscal');
   await page.getByRole('table', { name: 'Bancos (libro) frente al Mayor' }).waitFor({ timeout: 60000 });
   const bRep = await http(ctxA, 'GET', `/api/empresas/qa/contabilidad/reportes-lab/bancos-mayor?entidad=${E}&desde=2026-01-01&hasta=2026-12-31`), rb = bRep.json.reporte;
   check('bancos vs Mayor: diferencia = libro − Mayor y residuo = diferencia − libro sin asiento + Mayor sin libro (nada oculto)', bRep.status === 200 && Math.abs(Number(rb.diferencia) - (Number(rb.auxiliarNeto) - Number(rb.mayorNeto))) < 0.005 && Math.abs(Number(rb.residuoNoExplicado) - (Number(rb.diferencia) - Number(rb.auxiliarSinAsiento) + Number(rb.mayorSinLibroTotal))) < 0.005, rb);
@@ -182,7 +184,7 @@ try {
   const rutaBm = `${out}/bancos-mayor.csv`; await descargar(page.getByRole('link', { name: 'Exportar CSV' }), rutaBm); check('bancos vs Mayor: CSV con el período, el residuo y la trazabilidad', /2026-12-01\.\.2026-12-31/.test(fs.readFileSync(rutaBm, 'utf8')) && /residuo_no_explicado/.test(fs.readFileSync(rutaBm, 'utf8')));
   check('bancos vs Mayor: rango inválido rechazado (400) y otra empresa sin acceso', (await http(ctxA, 'GET', `/api/empresas/qa/contabilidad/reportes-lab/bancos-mayor?entidad=${E}&desde=2026-12-31&hasta=2026-01-01`)).status === 400 && (await http(ctxB, 'GET', `/api/empresas/qb/contabilidad/reportes-lab/bancos-mayor?entidad=${E}`)).status >= 400);
   // Compras y ventas unificado: pantalla, conciliación con las fuentes, CSV y aislamiento
-  await page.getByRole('tab', { name: 'Compras y ventas' }).click();
+  await abrirTab('Compras y ventas');
   await page.getByRole('table', { name: 'Compras y ventas del período' }).waitFor({ timeout: 60000 });
   const cvRep = await http(ctxA, 'GET', `/api/empresas/qa/contabilidad/reportes-lab/compras-ventas?entidad=${E}&desde=2026-01-01&hasta=2026-12-31`), cv = cvRep.json.reporte;
   const srcV = (await qd("SELECT COUNT(*) n, COALESCE(SUM(monto_total),0) t FROM fact_facturas WHERE empresa_id=1 AND entidad_id=? AND estado_admin='Emitida' AND moneda='GTQ' AND fecha_emision BETWEEN '2026-01-01' AND '2026-12-31'", [E]))[0];
@@ -194,7 +196,7 @@ try {
   check('compras y ventas: rango inválido 400 y otra empresa sin acceso', (await http(ctxA, 'GET', `/api/empresas/qa/contabilidad/reportes-lab/compras-ventas?entidad=${E}&desde=2026-12-31&hasta=2026-01-01`)).status === 400 && (await http(ctxB, 'GET', `/api/empresas/qb/contabilidad/reportes-lab/compras-ventas?entidad=${E}`)).status >= 400);
   // Catálogo de cuentas: jerarquía padre/hijo desde la pantalla (ubicar una cuenta bajo la agrupadora B02), con B1 en el servidor, ciclo rechazado y CSV
   await page.goto(`${BASE}/e/qa/contabilidad/catalogo-grupos`, { waitUntil: 'domcontentloaded', timeout: T });
-  await page.getByLabel('Entidad fiscal').selectOption(String(E)); await page.getByRole('tab', { name: 'Jerarquía' }).click();
+  await page.getByLabel('Entidad fiscal').selectOption(String(E)); await abrirTab('Jerarquía');
   await page.getByRole('table', { name: 'Catálogo jerárquico' }).waitFor({ timeout: 60000 });
   const catJ = (await http(ctxA, 'GET', `/api/empresas/qa/contabilidad/estados/jerarquia?entidad=${E}`)).json, ctaAgr = catJ.cuentas.find(x => x.nombre === 'Agrupadora sintética B02'), ctaLibre = catJ.cuentas.find(x => x.padreId == null && x.imputable && !x.tieneHijas && x.movimientos === 0);
   check('jerarquía: el catálogo muestra niveles, la agrupadora B02 y su resumen', !!ctaAgr && ctaAgr.tieneHijas && await page.getByTestId('resumen-jerarquia').count() === 1 && (await page.getByRole('row').filter({ hasText: 'Agrupadora sintética B02' }).count()) === 1);
@@ -215,7 +217,7 @@ try {
   const t0 = { transito: await saldo('1105'), banco: await saldo('1101'), prov: await saldo('2101') };
   for (let i = 0; i < 3; i++) { try { await page.goto(`${BASE}/e/qa/contabilidad/tesoreria`, { waitUntil: 'domcontentloaded', timeout: T }); break; } catch (e) { if (i === 2) throw e; await page.waitForTimeout(4000); } }   // primera compilación del modo desarrollo: ERR_ABORTED transitorio
   await page.getByLabel('Entidad contable').selectOption(String(E));
-  await page.getByRole('tab', { name: 'Tránsitos' }).click();
+  await abrirTab('Tránsitos', 'Entidad contable');
   await page.getByLabel('Origen de los fondos').waitFor({ timeout: 60000 });
   await page.getByLabel('Id del origen').fill('7101'); await page.getByLabel('Identificación del origen').fill('Depósito en efectivo del recorrido de navegador');
   await page.getByLabel('Cuenta bancaria del tránsito').selectOption(String(insumos.cuentaBancariaId)); await page.getByLabel('Fecha de recepción').fill('2026-12-16'); await page.getByLabel('Monto en tránsito').fill('1000.00'); await page.getByLabel('Referencia del tránsito').fill('DEP-NAV-TR');
@@ -254,7 +256,7 @@ try {
   // 5b) G07: transferencia de Q1,250 entre cuentas propias (solicita 91 por la interfaz, autoriza 94 por HTTP, ejecuta 91, concilia ambos extremos y revierte)
   const bancoB = (await qd("SELECT id FROM cont_cuentas_bancarias WHERE entidad_id=? AND alias='Secundaria'", [E]))[0].id;
   const g0 = { a: await saldo('1101'), b: await saldo('1102') };
-  await page.getByRole('tab', { name: 'Transferencias' }).click();
+  await abrirTab('Transferencias', 'Entidad contable');
   await page.getByLabel('Cuenta origen de la transferencia').selectOption(String(insumos.cuentaBancariaId)); await page.getByLabel('Cuenta destino de la transferencia').selectOption(String(bancoB));
   await page.getByLabel('Fecha de la transferencia').fill('2026-12-16'); await page.getByLabel('Monto de la transferencia').fill('1250.00'); await page.getByLabel('Referencia de la transferencia').fill('TRF-NAV-AB');
   await page.getByRole('button', { name: 'Solicitar transferencia' }).click();
@@ -318,7 +320,7 @@ try {
   check('disponibilidad: CSV filtrado con el banco y sin extractos inventados', /Banco Z/.test(fs.readFileSync(rutaDi, 'utf8')) && /TOTAL/.test(fs.readFileSync(rutaDi, 'utf8')));
   check('disponibilidad: otra empresa no accede', aislado(await http(ctxB, 'GET', `/api/empresas/qb/contabilidad/tesoreria/disponibilidad?entidad=${E}`)));
   // 5d) G06/G08: ajuste de SALIDA sin regla → la contabilización se rechaza; se configura la regla por la interfaz → se contabiliza, concilia y revierte
-  await page.getByRole('tab', { name: 'Movimientos bancarios' }).click();
+  await abrirTab('Movimientos bancarios', 'Entidad contable');
   const m0 = { banco: await saldo('1101'), gasto: await saldo('5101') };
   await page.getByLabel('Tipo de movimiento').selectOption('AJUSTE'); await page.getByLabel('Sentido del movimiento').selectOption('SALIDA');
   await page.getByLabel('Cuenta bancaria del movimiento').selectOption(String(insumos.cuentaBancariaId)); await page.getByLabel('Fecha del movimiento').fill('2026-12-16'); await page.getByLabel('Monto del movimiento').fill('20.00');
@@ -359,7 +361,7 @@ try {
   check('movimiento: otra empresa no accede', aislado(await http(ctxB, 'GET', `/api/empresas/qb/contabilidad/tesoreria/movimientos?entidad=${E}`)));
   // 6) H11: trazabilidad cheque ↔ obligación (cheques sembrados por la prueba H11 del mismo job: acreditado, pago reversado)
   await page.reload({ waitUntil: 'domcontentloaded', timeout: T }); await page.getByLabel('Entidad contable').selectOption(String(E));
-  await page.getByRole('tab', { name: 'Cheques y obligaciones' }).click();
+  await abrirTab('Cheques y obligaciones', 'Entidad contable');
   await page.getByRole('status').filter({ hasText: /Cheques: \d+/ }).waitFor({ timeout: 60000 });
   const cuerpoH = await page.locator('section[aria-label="Cheques y obligaciones de proveedor"]').innerText();
   check('H11: el reporte muestra cheque acreditado con su documento y el pago reversado', /ACREDITADO/.test(cuerpoH) && /H-1101: 500\.00/.test(cuerpoH) && /PAGO_REVERSADO/.test(cuerpoH), cuerpoH.slice(0, 400));
