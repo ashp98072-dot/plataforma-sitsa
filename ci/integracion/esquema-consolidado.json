@@ -23,6 +23,7 @@
   "sql/migrate-2026-12-fiscal-version-asignacion.sql",
   "sql/migrate-2026-12-fiscal-permisos-b1.sql",
   "sql/migrate-2026-12-fiscal-estado-reportes.sql",
+  "sql/migrate-2026-09-tms-cierre-manual-operaciones.sql",
   "sql/migrate-2026-12-tms-atribucion-fiscal.sql",
   "scripts/cxp-m3a-ddl.sql"
  ],
