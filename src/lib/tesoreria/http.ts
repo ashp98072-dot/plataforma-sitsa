@@ -15,6 +15,7 @@ import { comprobanteEgreso, comprobanteEgresoPdf } from "./comprobante-egreso";
 import { chequesAnulados, csvChequesAnulados, csvLibroBancos, guardarTipotr, libroBancos, listarTipotr, xlsxChequesAnulados, xlsxLibroBancos } from "./libro-bancos";
 import { comprobanteIngreso, comprobanteIngresoPdf, listarReimpresionesIngreso, reimprimirComprobanteIngreso } from "./comprobante-ingreso";
 import { entero } from "./nucleo";
+import { confirmarTransito, csvTransitos, desconciliarTransito, historialTransito, liquidarTransito, listarTransitos, prepararTransito, registrarTransito, resumenTransitos, revertirTransito } from "./transitos";
 
 const NO_STORE = { "Cache-Control": "private, no-store" };
 type Fila = Parameters<typeof requireTenantTes>[1];
@@ -191,3 +192,24 @@ export const reimprimirComprobanteIngresoHttp = (req: Request, slug: string, id:
   return new NextResponse(new Uint8Array(await comprobanteIngresoPdf(comprobante, reimpresion)), { status: 201, headers: { ...NO_STORE, "Content-Type": "application/pdf", "Content-Disposition": `inline; filename="reimpresion-${reimpresion.secuencia}-${comprobante.ingreso.numero}.pdf"` } });
 });
 export const listarReimpresionesIngresoHttp = (req: Request, slug: string, id: string) => proteger(req, slug, "tes_conciliacion", "ver", async c => json({ reimpresiones: await listarReimpresionesIngreso(amb(c), entero(id, "Ingreso")) }));
+
+// ── G04: depósitos y traslados en tránsito (laboratorio). Permisos existentes: ver/recibir/preparar = tes_bancos; confirmar/revertir = tes_autorizar; liquidar/desconciliar = tes_conciliacion. ──
+export async function transitosHttp(req: Request, slug: string, ruta: string[]) {
+  const [a, b] = ruta, m = req.method, num = (v: string | undefined) => entero(v, "Tránsito");
+  const fila: Fila = m === "GET" ? "tes_bancos" : a === "confirmar" || a === "revertir" ? "tes_autorizar" : a === "liquidar" || a === "desconciliar" ? "tes_conciliacion" : "tes_bancos";
+  return proteger(req, slug, fila, m === "GET" ? "ver" : "editar", async c => {
+    const cuenta = c.sp.get("cuenta"), filtros = { estado: c.sp.get("estado") ?? undefined, cuentaBancariaId: cuenta ? entero(cuenta, "Cuenta bancaria") : undefined };
+    if (m === "GET" && !a) { const ts = await listarTransitos(amb(c), filtros); return c.sp.get("formato") === "csv" ? new NextResponse(csvTransitos(ts), { headers: { ...NO_STORE, "Content-Type": "text/csv; charset=utf-8", "Content-Disposition": 'attachment; filename="transitos.csv"' } }) : json({ transitos: ts, resumen: await resumenTransitos(amb(c), { cuentaBancariaId: filtros.cuentaBancariaId }) }); }
+    if (m === "GET" && a === "historial") return json({ historial: await historialTransito(amb(c), num(b)) });
+    if (m === "POST" && !a) return json(await registrarTransito(amb(c), c.actor, await cuerpo(req)), 201);
+    if (m === "POST" && b) {
+      const d = await cuerpo(req), id = num(b);
+      if (a === "preparar") return json(await prepararTransito(amb(c), c.actor, id, d));
+      if (a === "confirmar") return json(await confirmarTransito(amb(c), c.actor, id));
+      if (a === "liquidar") return json(await liquidarTransito(amb(c), c.actor, id, d));
+      if (a === "desconciliar") return json(await desconciliarTransito(amb(c), c.actor, id, d));
+      if (a === "revertir") return json(await revertirTransito(amb(c), c.actor, id, d));
+    }
+    throw new ErrorTes("Ruta no encontrada.", 404, "NO_ENCONTRADO");
+  });
+}

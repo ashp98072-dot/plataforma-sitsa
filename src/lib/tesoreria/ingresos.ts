@@ -38,6 +38,11 @@ export async function registrarIngresoTx(c: PoolConnection, a: AmbitoTes, actor:
     const cont = await contabilizarIngreso(c, a, actor, { tipoEvento: origen.tipoEvento, origenTipo: e.origenTipo, origenId, fecha: e.fecha, moneda: e.moneda, monto: e.monto });
     return { ingresoId: Number(previo[0].id), reutilizado: true, contabilizacion: cont };
   }
+  // G04: un origen que ya está en TRÁNSITO vigente no se vuelve a registrar como ingreso (evita duplicar y contabilizar dos veces los mismos fondos). La tabla es de laboratorio: si no existe, no hay tránsitos.
+  try {
+    const [tr] = await c.query<RowDataPacket[]>("SELECT id FROM tes_transitos_lab WHERE empresa_id=? AND entidad_id=? AND origen_tipo=? AND origen_id=? AND estado<>'REVERTIDO' FOR UPDATE", [a.empresaId, a.entidadId, e.origenTipo, origenId]);
+    if (tr.length) throw new ErrorTes("Ese origen ya está registrado en tránsito: liquida el tránsito en lugar de registrar otro ingreso.", 409, "ORIGEN_EN_TRANSITO");
+  } catch (err) { if ((err as { code?: string }).code !== "ER_NO_SUCH_TABLE") throw err; }
   const [cuenta] = await c.query<RowDataPacket[]>("SELECT moneda, activa FROM cont_cuentas_bancarias WHERE empresa_id=? AND entidad_id=? AND id=? FOR UPDATE", [a.empresaId, a.entidadId, cuentaId]);
   if (!cuenta.length || Number(cuenta[0].activa) !== 1) throw new ErrorTes("Cuenta bancaria no disponible en la entidad.", 404, "CUENTA_NO_DISPONIBLE");
   if (cuenta[0].moneda !== e.moneda) throw new ErrorTes("La moneda del ingreso no coincide con la de la cuenta bancaria (no se convierte).", 409, "MONEDA_DISTINTA");

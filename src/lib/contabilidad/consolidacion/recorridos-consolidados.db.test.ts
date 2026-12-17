@@ -66,6 +66,8 @@ import { autorizarAjustes, operarReporte, type ActorAprob } from "@/lib/reportes
 import { adaptadorMileniumLab } from "@/lib/reportes-semanales/fiscal-milenium-lab";
 import { crearTarifa } from "@/lib/reportes-semanales/tarifas";
 import { generarBorradorDesdeReporte } from "@/lib/facturacion/desde-reporte";
+import { registrarTransito, prepararTransito, confirmarTransito, liquidarTransito, desconciliarTransito, revertirTransito, listarTransitos, historialTransito, resumenTransitos, csvTransitos, TIPO_TRANSITO, TIPO_TRANSITO_LIQUIDADO, reglaTransitoRecibido, REGLA_TRANSITO_LIQUIDADO } from "@/lib/tesoreria/transitos";
+import { registrarIngresoTx } from "@/lib/tesoreria/ingresos";
 import { reporteAnticipos, csvReporteAnticipos } from "@/lib/contabilidad/reportes/anticipos-clientes";
 import { balanceJerarquico, csvBalanceJerarquico } from "@/lib/contabilidad/reportes/balance-jerarquico";
 import { diferenciaCarteraMayor } from "@/lib/contabilidad/notas/diferencia-cartera-mayor";
@@ -597,6 +599,79 @@ describe.skipIf(!habilitado)("MIL-CONSOL-01 E: recorridos de negocio sobre el es
     await expect(reporteAnticipos(1, { ...CA, usuarioId: 93 })).rejects.toBeTruthy();
     await expect(reporteAnticipos(1, CA, { hasta: "2026-02-31" })).rejects.toBeTruthy();
   }, 120000);
+
+  it("G04: depósito en tránsito de Q1,000 — recepción, tránsito, preparación, confirmación independiente, liquidación, desconciliación y reversión, sin duplicar ingresos", async () => {
+    const reg = async (tipo: string, lineas: unknown) => { const c = await b.pool.getConnection(); try { await c.beginTransaction(); await definirReglaTx(c, 1, CA, { tipo, moneda: "GTQ", estado: "SINTETICA", lineas: lineas as never }); await c.commit(); } finally { c.release(); } };
+    await reg(TIPO_TRANSITO.CXP_DEVOLUCION_ANTICIPO, reglaTransitoRecibido("CXP_DEVOLUCION_ANTICIPO")); await reg(TIPO_TRANSITO_LIQUIDADO, REGLA_TRANSITO_LIQUIDADO);
+    const s0 = { transito: await saldo(A, "1105"), banco: await saldo(A, "1101"), prov: await saldo(A, "2101") }, ingresos0 = await conteo("tes_ingresos_lab", "1=1");
+    const U3 = { id: 94 };
+    // 1) Recepción de Q1,000 con origen identificado → en tránsito (Dr tránsito / Cr proveedores, regla SINTÉTICA)
+    const entrada = { origenTipo: "CXP_DEVOLUCION_ANTICIPO", origenId: 7001, origenDetalle: "Devolución en efectivo de proveedor sintético", cuentaBancariaId: banco, fecha: "2026-12-16", monto: "1000.00", moneda: "GTQ", referencia: "DEP-TR-1" };
+    const r1 = await registrarTransito(A, U, entrada);
+    expect(r1.reutilizado).toBe(false); expect(r1.transito.estado).toBe("RECIBIDO"); expect(r1.contabilizacion?.asientoId).toBeGreaterThan(0);
+    expect(await saldo(A, "1105")).toBe(s0.transito + 1000); expect(await saldo(A, "2101")).toBe(s0.prov - 1000); expect(await saldo(A, "1101")).toBe(s0.banco);   // el banco NO se mueve hasta liquidar
+    expect(await conteo("tes_ingresos_lab", "1=1"), "un tránsito no crea ingreso").toBe(ingresos0);
+    const id = r1.transito.id;
+    // Idempotencia: el mismo origen y contenido devuelve el mismo tránsito sin otro asiento; contenido distinto se rechaza
+    const asientos1 = await conteo("cont_asientos", "1=1");
+    expect((await registrarTransito(A, U, entrada)).reutilizado).toBe(true); expect(await conteo("cont_asientos", "1=1")).toBe(asientos1);
+    await expect(registrarTransito(A, U, { ...entrada, monto: "1001.00" })).rejects.toMatchObject({ codigo: "TRANSITO_DISTINTO" });
+    const repetidos = await Promise.allSettled(Array.from({ length: 4 }, () => registrarTransito(A, U, entrada))); expect(repetidos.every(x => x.status === "fulfilled" && x.value.transito.id === id)).toBe(true);
+    expect(await conteo("tes_transitos_lab", "origen_id=7001")).toBe(1);
+    // Un origen que ya es ingreso no se duplica; y un origen en tránsito no se registra como ingreso
+    const [ing] = await q("SELECT origen_tipo, origen_id FROM tes_ingresos_lab WHERE entidad_id=10 LIMIT 1");
+    await expect(registrarTransito(A, U, { ...entrada, origenTipo: String(ing.origen_tipo), origenId: Number(ing.origen_id) })).rejects.toMatchObject({ codigo: "INGRESO_YA_REGISTRADO" });
+    { const c = await b.pool.getConnection(); try { await c.beginTransaction(); await expect(registrarIngresoTx(c, A, U, { origenTipo: "CXP_DEVOLUCION_ANTICIPO", origenId: 7001, cuentaBancariaId: banco, fecha: "2026-12-16", moneda: "GTQ", monto: "1000.00", referencia: "DEP-TR-1" })).rejects.toMatchObject({ codigo: "ORIGEN_EN_TRANSITO" }); } finally { await c.rollback(); c.release(); } }
+    // 2) Flujo con control: no se confirma sin preparar; la confirmación debe ser de una tercera persona
+    await expect(confirmarTransito(A, U3, id)).rejects.toMatchObject({ codigo: "TRANSITO_ESTADO_INVALIDO" });
+    await expect(liquidarTransito(A, U, id, { lineaId: 1 })).rejects.toMatchObject({ codigo: "TRANSITO_ESTADO_INVALIDO" });
+    expect((await prepararTransito(A, U2, id, { boleta: "BOL-0001" })).transito.estado).toBe("PREPARADO");
+    await expect(confirmarTransito(A, U2, id)).rejects.toMatchObject({ codigo: "SEGREGACION" });     // quien preparó
+    await expect(confirmarTransito(A, U, id)).rejects.toMatchObject({ codigo: "SEGREGACION" });      // quien recibió
+    await expect(b.pool.query("UPDATE tes_transitos_lab SET estado='CONFIRMADO', confirmado_por=recibido_por WHERE id=?", [id])).rejects.toBeTruthy();   // la base lo impide aunque se salte la aplicación
+    expect((await confirmarTransito(A, U3, id)).transito).toMatchObject({ estado: "CONFIRMADO", confirmadoPor: 94, preparadoPor: 92, recibidoPor: 91 });
+    expect((await confirmarTransito(A, U3, id)).reutilizado).toBe(true);
+    // Resumen operativo mientras está en tránsito
+    expect((await resumenTransitos(A)).find(x => x.cuentaBancariaId === banco)).toMatchObject({ enTransito: "1000.00", cantidadEnTransito: 1, liquidado: "0.00" });
+    // 3) Liquidación bancaria contra el crédito exacto del extracto
+    const ex = await importarExtracto(A, U, { cuentaBancariaId: banco, saldoInicial: "0.00", saldoFinal: "2999.00", csv: "fecha,descripcion,referencia,monto\n2026-12-17,Depósito Q999,DEP-X-1,999.00\n2026-12-17,Depósito en tránsito,DEP-TR-1,1000.00\n2026-12-17,Depósito en tránsito bis,DEP-TR-2,1000.00" });
+    const ls = await listarLineas(A, ex.id, {}); const l999 = ls.find(x => x.monto === "999.00")!, l1000 = ls.filter(x => x.monto === "1000.00");
+    await expect(liquidarTransito(A, U, id, { lineaId: l999.id })).rejects.toMatchObject({ codigo: "MONTO_DISTINTO" });
+    const carrera = await Promise.allSettled([liquidarTransito(A, U, id, { lineaId: l1000[0].id }), liquidarTransito(A, U, id, { lineaId: l1000[1].id })]);
+    expect(carrera.filter(x => x.status === "fulfilled").length, "solo una liquidación prospera").toBe(1);
+    const ganada = (carrera.find(x => x.status === "fulfilled") as PromiseFulfilledResult<Awaited<ReturnType<typeof liquidarTransito>>>).value;
+    expect(ganada.transito.estado).toBe("LIQUIDADO"); const lineaLiq = ganada.transito.lineaId!, otra = l1000.find(x => x.id !== lineaLiq)!;
+    expect(await saldo(A, "1105")).toBe(s0.transito); expect(await saldo(A, "1101")).toBe(s0.banco + 1000); expect(await saldo(A, "2101")).toBe(s0.prov - 1000);   // el tránsito se cancela; el banco sube Q1,000
+    expect((await q("SELECT estado FROM tes_extracto_lineas WHERE id=?", [lineaLiq]))[0].estado).toBe("CONCILIADA"); expect((await q("SELECT estado FROM tes_extracto_lineas WHERE id=?", [otra.id]))[0].estado).toBe("PENDIENTE");
+    expect((await liquidarTransito(A, U, id, { lineaId: lineaLiq })).reutilizado).toBe(true);    // idempotente
+    await expect(revertirTransito(A, U, id, { motivo: "Intento indebido" })).rejects.toMatchObject({ codigo: "TRANSITO_LIQUIDADO" });
+    expect((await resumenTransitos(A)).find(x => x.cuentaBancariaId === banco)).toMatchObject({ enTransito: "0.00", liquidado: "1000.00" });
+    // 4) Desconciliación: revierte la liquidación con vínculo, libera la línea y permite liquidar con otra
+    const des = await desconciliarTransito(A, U, id, { motivo: "Línea equivocada" });
+    expect(des.transito.estado).toBe("CONFIRMADO"); expect(des.contabilizacion?.asientoId).toBeGreaterThan(0);
+    expect(await saldo(A, "1105")).toBe(s0.transito + 1000); expect(await saldo(A, "1101")).toBe(s0.banco);
+    expect((await q("SELECT estado FROM tes_extracto_lineas WHERE id=?", [lineaLiq]))[0].estado).toBe("PENDIENTE");
+    const re = await liquidarTransito(A, U, id, { lineaId: otra.id }); expect(re.transito.liquidaciones).toBe(2); expect(re.transito.estado).toBe("LIQUIDADO");
+    expect(await saldo(A, "1101")).toBe(s0.banco + 1000); expect(await saldo(A, "1105")).toBe(s0.transito);
+    await desconciliarTransito(A, U, id, { motivo: "Se anula el depósito" });
+    // 5) Reversión antes de liquidar: deja Mayor en su estado inicial; el tránsito revertido es terminal
+    const rv = await revertirTransito(A, U, id, { motivo: "Fondos devueltos al proveedor" });
+    expect(rv.transito.estado).toBe("REVERTIDO"); expect(await saldo(A, "1105")).toBe(s0.transito); expect(await saldo(A, "2101")).toBe(s0.prov); expect(await saldo(A, "1101")).toBe(s0.banco);
+    expect((await revertirTransito(A, U, id, { motivo: "Repetido" })).reutilizado).toBe(true);
+    await expect(registrarTransito(A, U, entrada)).rejects.toMatchObject({ codigo: "TRANSITO_REVERTIDO" });
+    await expect(prepararTransito(A, U2, id, { boleta: "BOL-9" })).rejects.toMatchObject({ codigo: "TRANSITO_ESTADO_INVALIDO" });
+    // 6) Historial completo y reporte CSV
+    const h = (await historialTransito(A, id)).map(x => x.accion); expect(h).toEqual(["RECIBIR", "PREPARAR", "CONFIRMAR", "LIQUIDAR", "DESCONCILIAR", "LIQUIDAR", "DESCONCILIAR", "REVERTIR"]);
+    expect(csvTransitos(await listarTransitos(A))).toContain("REVERTIDO");
+    // Todos los asientos siguen cuadrados
+    expect((await q("SELECT a.id FROM cont_asientos a JOIN cont_asiento_detalle d ON d.asiento_id=a.id GROUP BY a.id HAVING SUM(d.debe)<>SUM(d.haber)")).length).toBe(0);
+    // 7) Aislamiento y regla ausente
+    expect(await listarTransitos(B)).toEqual([]); expect(await listarTransitos({ empresaId: 2, entidadId: 20 })).toEqual([]);
+    await expect(prepararTransito(B, U2, id, { boleta: "BOL-X" })).rejects.toMatchObject({ codigo: "NO_ENCONTRADO" });
+    const bancoBId = Number((await q("SELECT id FROM cont_cuentas_bancarias WHERE empresa_id=1 AND entidad_id=11 LIMIT 1"))[0].id), asientosB = await conteo("cont_asientos", "entidad_id=11");
+    await expect(registrarTransito(B, U, { ...entrada, origenId: 7002, cuentaBancariaId: bancoBId })).rejects.toBeTruthy();       // sin regla vigente en la entidad B la contabilización se rechaza
+    expect(await conteo("tes_transitos_lab", "entidad_id=11")).toBe(0); expect(await conteo("cont_asientos", "entidad_id=11")).toBe(asientosB);
+  }, 240000);
 
   it("N0: deja insumos para el recorrido de navegador (factura emitida pendiente de cobro, cuenta bancaria, cliente) cuando CONS_INSUMOS_ARCHIVO está definido", async () => {
     if (!process.env.CONS_INSUMOS_ARCHIVO) return;

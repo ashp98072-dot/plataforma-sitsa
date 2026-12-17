@@ -29,9 +29,10 @@ let next, browser, page, nextLog = '';
 try {
   const [[v]] = await root.query('SELECT VERSION() v'); result.version = v.v; assert.match(v.v, /^11\.8\.9-MariaDB/);
   // Permisos SINTÉTICOS de módulo para el usuario 91 (los recorridos de biblioteca usaron un subconjunto); no cambian ninguna regla de negocio.
-  for (const m of ['cxc_cuentas', 'cxc_cobros', 'cxc_anular_cobro', 'facturacion', 'contabilidad', 'cxp_facturas', 'tes_bancos', 'tes_conciliacion']) {
+  for (const m of ['cxc_cuentas', 'cxc_cobros', 'cxc_anular_cobro', 'facturacion', 'contabilidad', 'cxp_facturas', 'tes_bancos', 'tes_conciliacion', 'tes_autorizar']) {
     await qd("INSERT INTO usuario_modulo (usuario_id, empresa_id, modulo, puede_ver, puede_crear, puede_editar, puede_eliminar) SELECT 91, NULL, ?, 1, 1, 1, 0 WHERE NOT EXISTS (SELECT 1 FROM usuario_modulo WHERE usuario_id=91 AND modulo=?)", [m, m]);
   }
+  await qd("INSERT INTO usuario_modulo (usuario_id, empresa_id, modulo, puede_ver, puede_crear, puede_editar, puede_eliminar) SELECT 94, NULL, m.n, 1, 0, 1, 0 FROM (SELECT 'contabilidad' n UNION SELECT 'tes_autorizar') m WHERE NOT EXISTS (SELECT 1 FROM usuario_modulo u WHERE u.usuario_id=94 AND u.modulo=m.n)");
   await qd("UPDATE empresas SET modulos_json='[\"contabilidad\",\"facturacion\",\"compras\",\"reportes\",\"tms\"]' WHERE id IN (1,2)");
   const env = { ...process.env, DB_HOST: '127.0.0.1', DB_PORT: DBPORT, DB_USER: 'mil_ci_app', DB_PASSWORD: '', DB_NAME: insumos.db, AUTH_SECRET: secret, NEXT_TELEMETRY_DISABLED: '1',
     MIL_LAB_PERFIL: 'ci-desechable', MIL06_ESTADOS_LAB: 'si', MIL07_CXP_ANTICIPOS_LAB: 'si', MIL04_LAB: 'aislado-3407', MIL04_DB: insumos.db, NOTAS_FISCALES_PUERTO: 'SIMULADO_LABORATORIO' };
@@ -153,6 +154,46 @@ try {
   check('cartera vs Mayor: la diferencia por notas sin asiento se muestra y no hay residuo no explicado', cRep.status === 200 && cRep.json.reporte.residuoNoExplicado === '0.00' && ['CONCILIADO', 'DIFERENCIA_POR_NOTAS_SIN_ASIENTO'].includes(cRep.json.reporte.estado), cRep.json);
   result.montos.carteraMayor = { auxiliar: cRep.json.reporte.auxiliarCartera, mayor: cRep.json.reporte.mayorClientes, diferencia: cRep.json.reporte.diferencia, efectoNotas: cRep.json.reporte.efectoNetoNotas };
   await foto('r03-cartera-vs-mayor');
+  // ---------- 5) G04 Depósitos en tránsito (Q1,000): recibir y preparar por la interfaz, confirmación independiente por otra persona, liquidación contra el extracto y reversión ----------
+  const ctx94 = await browser.newContext(); await ctx94.addCookies([{ name: 'sitsa_session', value: await token(94, 'u94', 1, 'qa'), url: BASE }]);
+  const t0 = { transito: await saldo('1105'), banco: await saldo('1101'), prov: await saldo('2101') };
+  await page.goto(`${BASE}/e/qa/contabilidad/tesoreria`, { waitUntil: 'domcontentloaded', timeout: T });
+  await page.getByLabel('Entidad contable').selectOption(String(E));
+  await page.getByRole('tab', { name: 'Tránsitos' }).click();
+  await page.getByLabel('Origen de los fondos').waitFor({ timeout: 60000 });
+  await page.getByLabel('Id del origen').fill('7101'); await page.getByLabel('Identificación del origen').fill('Depósito en efectivo del recorrido de navegador');
+  await page.getByLabel('Cuenta bancaria del tránsito').selectOption(String(insumos.cuentaBancariaId)); await page.getByLabel('Fecha de recepción').fill('2026-12-16'); await page.getByLabel('Monto en tránsito').fill('1000.00'); await page.getByLabel('Referencia del tránsito').fill('DEP-NAV-TR');
+  await page.getByRole('button', { name: 'Registrar en tránsito' }).click();
+  await page.getByRole('status').filter({ hasText: 'Fondos registrados en tránsito.' }).waitFor({ timeout: 60000 });
+  const tr = (await qd("SELECT id, estado FROM tes_transitos_lab WHERE entidad_id=? AND origen_id=7101", [E]))[0];
+  check('tránsito: Q1,000 recibidos por la interfaz y contabilizados (tránsito +1000, proveedores −1000, banco sin cambio)', tr.estado === 'RECIBIDO' && Math.abs(await saldo('1105') - (t0.transito + 1000)) < 0.005 && Math.abs(await saldo('2101') - (t0.prov - 1000)) < 0.005 && Math.abs(await saldo('1101') - t0.banco) < 0.005);
+  await foto('t01-transito-recibido');
+  await page.getByLabel('Dato de la acción').fill('BOL-NAV-0001'); await page.getByRole('button', { name: `Preparar ${tr.id}` }).click();
+  await page.getByRole('status').filter({ hasText: 'Depósito preparado.' }).waitFor({ timeout: 60000 });
+  await page.getByRole('button', { name: `Confirmar ${tr.id}` }).click();
+  await page.getByRole('alert').filter({ hasText: /distinta de quien recibió/ }).waitFor({ timeout: 60000 });
+  check('tránsito: quien recibió y preparó NO puede confirmar (segregación en la interfaz)', (await qd("SELECT estado FROM tes_transitos_lab WHERE id=?", [tr.id]))[0].estado === 'PREPARADO');
+  const conf = await http(ctx94, 'POST', `/api/empresas/qa/contabilidad/tesoreria/transitos/confirmar/${tr.id}?entidad=${E}`, {});
+  check('tránsito: confirmación independiente por otra persona (HTTP real, usuario 94)', conf.status === 200 && conf.json.transito.estado === 'CONFIRMADO' && conf.json.transito.confirmadoPor === 94, conf.json);
+  const ext = await http(ctxA, 'POST', `/api/empresas/qa/contabilidad/tesoreria/extractos?entidad=${E}`, { cuentaBancariaId: insumos.cuentaBancariaId, saldoInicial: '0.00', saldoFinal: '1000.00', csv: 'fecha,descripcion,referencia,monto\n2026-12-17,Depósito en tránsito,DEP-NAV-TR,1000.00' });
+  check('tránsito: extracto importado con el crédito de Q1,000', ext.status === 201 || ext.status === 200, ext.json);
+  const lin = (await qd("SELECT id FROM tes_extracto_lineas WHERE entidad_id=? AND referencia='DEP-NAV-TR'", [E]))[0].id;
+  await page.getByLabel('Dato de la acción').fill(String(lin)); await page.getByRole('button', { name: `Liquidar ${tr.id}` }).click();
+  await page.getByRole('status').filter({ hasText: 'Tránsito liquidado.' }).waitFor({ timeout: 60000 });
+  check('tránsito: liquidado contra el extracto (tránsito vuelve a su saldo, banco +1000, línea conciliada)', (await qd("SELECT estado FROM tes_transitos_lab WHERE id=?", [tr.id]))[0].estado === 'LIQUIDADO' && Math.abs(await saldo('1105') - t0.transito) < 0.005 && Math.abs(await saldo('1101') - (t0.banco + 1000)) < 0.005 && (await qd("SELECT estado FROM tes_extracto_lineas WHERE id=?", [lin]))[0].estado === 'CONCILIADA');
+  await foto('t02-transito-liquidado');
+  const resT = await http(ctxA, 'GET', `/api/empresas/qa/contabilidad/tesoreria/transitos?entidad=${E}`);
+  check('tránsito: el resumen muestra Q1,000 liquidados y nada en tránsito', resT.status === 200 && resT.json.resumen.some(r => r.liquidado === '1000.00' && r.enTransito === '0.00'), resT.json.resumen);
+  await page.getByLabel('Dato de la acción').fill('Línea equivocada del recorrido'); await page.getByRole('button', { name: `Desconciliar ${tr.id}` }).click();
+  await page.getByRole('status').filter({ hasText: 'Liquidación revertida.' }).waitFor({ timeout: 60000 });
+  await page.getByLabel('Dato de la acción').fill('Fondos devueltos en el recorrido'); await page.getByRole('button', { name: `Revertir ${tr.id}` }).click();
+  await page.getByRole('status').filter({ hasText: 'Tránsito revertido.' }).waitFor({ timeout: 60000 });
+  check('tránsito: desconciliación y reversión restauran el Mayor y dejan el historial completo', Math.abs(await saldo('1105') - t0.transito) < 0.005 && Math.abs(await saldo('1101') - t0.banco) < 0.005 && Math.abs(await saldo('2101') - t0.prov) < 0.005 && Number((await qd("SELECT COUNT(*) n FROM tes_eventos WHERE objeto='TRANSITO' AND objeto_id=?", [tr.id]))[0].n) === 6);
+  await foto('t03-transito-revertido');
+  const rutaT = `${out}/transitos.csv`; await descargar(page.getByRole('link', { name: 'Exportar tránsitos (CSV)' }), rutaT);
+  check('tránsito: CSV exportado con el tránsito revertido', /REVERTIDO/.test(fs.readFileSync(rutaT, 'utf8')));
+  check('tránsito: otra empresa no accede', (await http(ctxB, 'GET', `/api/empresas/qb/contabilidad/tesoreria/transitos?entidad=${E}`)).status >= 400);
+  result.montos.transito = { recibido: '1000.00', saldoTransitoFinal: await saldo('1105'), bancoFinal: await saldo('1101') };
   result.montos.final = { clientes1201: await saldo('1201'), anticipos2205: await saldo('2205'), ventas4101: await saldo('4101') };
   const desbal = await qd("SELECT a.id FROM cont_asientos a JOIN cont_asiento_detalle d ON d.asiento_id=a.id GROUP BY a.id HAVING SUM(d.debe)<>SUM(d.haber)");
   check('integridad: ningún asiento descuadrado tras las escrituras por HTTP', desbal.length === 0, desbal);
