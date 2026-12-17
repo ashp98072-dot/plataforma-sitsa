@@ -74,6 +74,8 @@ import { registrarAsiento } from "@/lib/contabilidad/asientos";
 import { disponibilidadBancaria, csvDisponibilidad } from "@/lib/tesoreria/disponibilidad";
 import { solicitarMovimiento, autorizarMovimiento, rechazarMovimiento, contabilizarMovimiento, conciliarMovimiento, desconciliarMovimiento, revertirMovimiento, configurarReglaMovimiento, listarMovimientos, historialMovimiento, csvMovimientos } from "@/lib/tesoreria/movimientos";
 import { proveedoresVsMayor, bancosVsMayor, csvProveedoresMayor, csvBancosMayor } from "@/lib/contabilidad/reportes/auxiliares-mayor";
+import { asignarJerarquia, csvCatalogoJerarquico, leerCatalogoJerarquico } from "@/lib/contabilidad/estados/jerarquia";
+import { reporteComprasVentas, csvComprasVentas } from "@/lib/contabilidad/reportes/compras-ventas";
 import { registrarIngresoTx } from "@/lib/tesoreria/ingresos";
 import { reporteAnticipos, csvReporteAnticipos } from "@/lib/contabilidad/reportes/anticipos-clientes";
 import { balanceJerarquico, csvBalanceJerarquico } from "@/lib/contabilidad/reportes/balance-jerarquico";
@@ -962,6 +964,59 @@ describe.skipIf(!habilitado)("MIL-CONSOL-01 E: recorridos de negocio sobre el es
     const PB = await proveedoresVsMayor(1, CB); expect(PB.entidadId).toBe(11); expect(PB.facturas.length).toBe(0);
     expect((await proveedoresVsMayor(2, CO)).facturas.every(f => !P1.facturas.some(g => g.facturaId === f.facturaId && g.documento === f.documento))).toBe(true);
   }, 180000);
+
+  it("G-CV: reporte unificado de compras y ventas — totales conciliados contra las fuentes, IVA neto, trazabilidad al asiento, documentos sin asiento señalados, CSV y aislamiento", async () => {
+    const R = { desde: "2026-01-01", hasta: "2026-12-31" }, r = await reporteComprasVentas(1, CA, R);
+    // Fuentes independientes
+    const sv = (await q("SELECT COUNT(*) n, COALESCE(SUM(monto_total),0) t, COALESCE(SUM(iva_monto),0) i FROM fact_facturas WHERE empresa_id=1 AND entidad_id=10 AND estado_admin='Emitida' AND moneda='GTQ' AND fecha_emision BETWEEN ? AND ?", [R.desde, R.hasta]))[0];
+    const sc = (await q("SELECT COUNT(*) n, COALESCE(SUM(x.total_documento),0) t, COALESCE(SUM(x.iva_monto),0) i FROM cxp_facturas x JOIN cxp_factura_moneda_lab m ON m.empresa_id=x.empresa_id AND m.entidad_id=x.entidad_id AND m.factura_id=x.id AND m.moneda='GTQ' WHERE x.empresa_id=1 AND x.entidad_id=10 AND x.estado_admin='REGISTRADA' AND x.fecha_documento BETWEEN ? AND ?", [R.desde, R.hasta]))[0];
+    expect(r.ventas.documentos).toBe(Number(sv.n)); expect(Number(r.ventas.total)).toBeCloseTo(Number(sv.t), 2); expect(Number(r.ventas.iva)).toBeCloseTo(Number(sv.i), 2);
+    expect(r.compras.documentos).toBe(Number(sc.n)); expect(Number(r.compras.total)).toBeCloseTo(Number(sc.t), 2); expect(Number(r.compras.iva)).toBeCloseTo(Number(sc.i), 2);
+    expect(r.ventas.documentos).toBeGreaterThan(0); expect(r.compras.documentos).toBeGreaterThan(0);
+    expect(Number(r.ivaNeto)).toBeCloseTo(Number(r.ventas.iva) - Number(r.compras.iva), 2); expect(["A_PAGAR", "A_FAVOR", "CERO"]).toContain(r.ivaNetoSentido);
+    // Trazabilidad: la compra E1 (B-9001, Q1,000) y H11 (H-1101, Q500) tienen asiento de obligación; la B08-0001 (Q123) NO y se señala
+    const doc = (n: string) => r.documentos.find(x => x.libro === "COMPRAS" && x.documento === n)!;
+    expect(doc("B-9001")).toMatchObject({ total: "1000.00", base: "892.86", iva: "107.14" }); expect(doc("B-9001").asientoId).toBeGreaterThan(0); expect(doc("H-1101").asientoId).toBeGreaterThan(0);
+    expect(doc("B08-0001")).toMatchObject({ total: "123.00", asientoId: null }); expect(r.sinAsiento.compras).toBeGreaterThanOrEqual(1);
+    expect(r.documentos.filter(x => x.libro === "VENTAS" && x.asientoId != null).length).toBeGreaterThan(0);
+    expect(r.porMes.reduce((t, m) => t + Number(m.compras), 0)).toBeCloseTo(Number(r.compras.total), 2); expect(r.porTercero.reduce((t, x) => t + (x.libro === "COMPRAS" ? Number(x.total) : 0), 0)).toBeCloseTo(Number(r.compras.total), 2);
+    // Rango acotado: solo diciembre; fuera del rango no hay nada
+    expect((await reporteComprasVentas(1, CA, { desde: "2025-01-01", hasta: "2025-12-31" })).documentos.length).toBe(0);
+    await expect(reporteComprasVentas(1, CA, { desde: "2026-12-31", hasta: "2026-01-01" })).rejects.toBeTruthy(); await expect(reporteComprasVentas(1, CA, { desde: "2026-02-30", hasta: "2026-12-31" })).rejects.toBeTruthy();
+    const csv = csvComprasVentas(r); expect(csv).toContain("SIN_ASIENTO"); expect(csv).toContain("B-9001"); expect(csv).toContain("IVA_NETO_");
+    // Aislamiento: la otra entidad y la otra empresa no ven documentos de la entidad A
+    const rb = await reporteComprasVentas(1, CB, R); expect(rb.entidadId).toBe(11); expect(rb.documentos.length).toBe(0);
+    expect((await reporteComprasVentas(2, CO, R)).documentos.every(x => !r.documentos.some(y => y.libro === x.libro && y.documentoId === x.documentoId && y.documento === x.documento && y.tercero === x.tercero))).toBe(true);
+  }, 120000);
+
+  it("G-JER: jerarquía padre/hijo del catálogo desde la pantalla/API — asigna, niveles, rutas, sin ciclos, sin movimientos en agrupadoras, B1, aislamiento y CSV", async () => {
+    const nueva = async (cod: string, ent = 10) => Number((await b.pool.query<ResultSetHeader>("INSERT INTO cont_cuentas (empresa_id, entidad_id, codigo, nombre, tipo) VALUES (?,?,?,?,'Activo')", [ent === 20 ? 2 : 1, ent, cod, "Cuenta " + cod]))[0].insertId);
+    const raiz = await nueva("J100"), hija = await nueva("J110"), nieta = await nueva("J111"), conMov = Number((await q("SELECT cuenta_id id FROM cont_asiento_detalle WHERE empresa_id=1 AND entidad_id=10 LIMIT 1"))[0].id), ajena = await nueva("J900", 20);
+    expect(await asignarJerarquia(1, "u91", CA, { cuentaId: raiz, padreId: null, imputable: false })).toMatchObject({ imputable: false });
+    await asignarJerarquia(1, "u91", CA, { cuentaId: hija, padreId: raiz, imputable: false }); await asignarJerarquia(1, "u91", CA, { cuentaId: nieta, padreId: hija, imputable: true });
+    const r = await leerCatalogoJerarquico(1, CA.entidadId), f = (id: number) => r.cuentas.find(x => x.cuentaId === id)!;
+    expect(f(raiz).nivel).toBe(1); expect(f(hija).nivel).toBe(2); expect(f(nieta).nivel).toBe(3); expect(f(nieta).ruta).toBe("J100 › J110 › J111"); expect(f(hija).padreCodigo).toBe("J100");
+    expect(f(raiz).tieneHijas).toBe(true); expect(f(nieta).imputable).toBe(true); expect(r.resumen.nivelMaximo).toBeGreaterThanOrEqual(3);
+    expect(r.cuentas.findIndex(x => x.cuentaId === raiz)).toBeLessThan(r.cuentas.findIndex(x => x.cuentaId === hija)); expect(r.cuentas.findIndex(x => x.cuentaId === hija)).toBeLessThan(r.cuentas.findIndex(x => x.cuentaId === nieta));
+    // Integridad: ciclo, auto-padre, padre con movimientos, cuenta con movimientos como agrupadora, hija imputable, ámbito ajeno, B1
+    const codigo = async (p: Promise<unknown>) => p.then(() => "OK", e => (e as { codigo?: string }).codigo ?? "ERR");
+    expect(await codigo(asignarJerarquia(1, "u91", CA, { cuentaId: raiz, padreId: nieta }))).toBe("JERARQUIA_CICLO");
+    expect(await codigo(asignarJerarquia(1, "u91", CA, { cuentaId: raiz, padreId: raiz }))).toBe("JERARQUIA_CICLO");
+    expect(await codigo(asignarJerarquia(1, "u91", CA, { cuentaId: nieta, padreId: conMov }))).toBe("PADRE_CON_MOVIMIENTOS");
+    expect(await codigo(asignarJerarquia(1, "u91", CA, { cuentaId: conMov, imputable: false }))).toBe("CUENTA_CON_MOVIMIENTOS");
+    expect(await codigo(asignarJerarquia(1, "u91", CA, { cuentaId: raiz, imputable: true }))).toBe("CUENTA_CON_HIJAS");
+    expect(await codigo(asignarJerarquia(1, "u91", CA, { cuentaId: ajena, padreId: null }))).toBe("CUENTA_FUERA_DE_AMBITO");
+    expect(await codigo(asignarJerarquia(1, "u91", CA, { cuentaId: nieta, padreId: ajena }))).toBe("CUENTA_FUERA_DE_AMBITO");
+    expect(await codigo(asignarJerarquia(1, "u93", { ...CA, usuarioId: 93 }, { cuentaId: nieta, padreId: raiz }))).toBe("SIN_AUTORIZACION_FISCAL");
+    expect(await codigo(asignarJerarquia(1, "u91", CA, { cuentaId: "x" }))).toBe("CAMPO_INVALIDO");
+    // Los movimientos en la agrupadora los frena también la base (guarda de agrupadoras) cuando está instalada; el balance jerárquico ve el árbol
+    const bal = await balanceJerarquico(1, CA, {}); expect(bal.filas.find(x => x.cuentaId === nieta)!.nivel).toBe(3);
+    // Reubicar: la nieta pasa directo a la raíz
+    await asignarJerarquia(1, "u91", CA, { cuentaId: nieta, padreId: raiz, imputable: true }); expect((await leerCatalogoJerarquico(1, CA.entidadId)).cuentas.find(x => x.cuentaId === nieta)!.nivel).toBe(2);
+    // Aislamiento y CSV
+    expect((await leerCatalogoJerarquico(1, CB.entidadId)).cuentas.some(x => x.cuentaId === raiz)).toBe(false); expect((await leerCatalogoJerarquico(2, CO.entidadId)).cuentas.some(x => x.cuentaId === raiz)).toBe(false);
+    const csv = csvCatalogoJerarquico(await leerCatalogoJerarquico(1, CA.entidadId)); expect(csv.split("\n")[0]).toBe("codigo,nombre,padre,nivel,tipo,movimientos,ruta"); expect(csv).toContain("J111,Cuenta J111,J100,2,IMPUTABLE,0,J100 › J111");
+  }, 120000);
 
   it("N0: deja insumos para el recorrido de navegador (factura emitida pendiente de cobro, cuenta bancaria, cliente) cuando CONS_INSUMOS_ARCHIVO está definido", async () => {
     if (!process.env.CONS_INSUMOS_ARCHIVO) return;

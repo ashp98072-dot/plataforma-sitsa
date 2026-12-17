@@ -3,7 +3,7 @@ import { useEffect, useMemo, useState } from "react";
 import { Aviso, CLASE_BOTON, CLASE_CAMPO, CLASE_NUM, CLASE_TABLA, CLASE_TH } from "./tesoreria-comun";
 import { api, LabShell, type ContextoLab } from "./lab-shell";
 
-const TABS = ["Grupos 1–5"] as const;
+const TABS = ["Grupos 1–5", "Jerarquía"] as const;
 /** Configuración inicial confirmada por Contabilidad (D-05): el primer dígito del código indica el grupo. Es VERIFICABLE y EDITABLE; no se infieren códigos detallados, niveles ni imputabilidad. */
 export const GRUPO_POR_DIGITO: Record<string, { grupo: string; nombre: string }> = {
   "1": { grupo: "ACTIVO", nombre: "1 · Activo" }, "2": { grupo: "PASIVO", nombre: "2 · Pasivo" }, "3": { grupo: "PATRIMONIO", nombre: "3 · Capital" }, "4": { grupo: "INGRESO", nombre: "4 · Ingresos" }, "5": { grupo: "GASTO", nombre: "5 · Gastos" },
@@ -20,7 +20,7 @@ const ETQ: Record<Veredicto, string> = { COINCIDE: "Coincide", DIFIERE: "Difiere
 
 export function CatalogoGruposPantalla({ slug }: { slug: string }) {
   return <LabShell slug={slug} titulo="Catálogo por grupos 1–5" tabs={TABS} descripcion="Verificación de la clasificación inicial confirmada por Contabilidad (1 Activo, 2 Pasivo, 3 Capital, 4 Ingresos, 5 Gastos). No sustituye clasificaciones existentes sin confirmación y no infiere códigos, niveles ni imputabilidad.">
-    {ctx => <Grupos ctx={ctx} />}
+    {(ctx, tab) => tab === TABS[1] ? <Jerarquia ctx={ctx} /> : <Grupos ctx={ctx} />}
   </LabShell>;
 }
 
@@ -58,5 +58,29 @@ function Grupos({ ctx }: { ctx: ContextoLab }) {
           <td className="p-2 print:hidden">{v === "DIFIERE" || v === "SIN_CLASIFICAR" ? <button className={CLASE_BOTON} disabled={ocupado || !(c.seccion || seccion.trim())} onClick={() => aplicar([c])}>Aplicar {GRUPO_POR_DIGITO[c.codigo.trim().charAt(0)].grupo}</button> : null}</td></tr>; })}</tbody></table></div></section>; })}
     <p className="text-sm" role="note">Una diferencia no es un error: una cuenta puede estar clasificada distinto por decisión de Contabilidad. La aplicación solo ocurre con tu acción explícita y exige autorización fiscal vigente (B1) en el servidor.</p>
     <p className={CLASE_NUM + " text-left text-sm"}>Cuentas totales: {cuentas.length}</p>
+  </div>;
+}
+
+type FilaJ = { cuentaId: number; codigo: string; nombre: string; padreId: number | null; padreCodigo: string | null; nivel: number; imputable: boolean; tieneHijas: boolean; movimientos: number; ruta: string };
+/** Jerarquía padre/hijo del catálogo: árbol con nivel, tipo (agrupadora/imputable), movimientos y asignación de padre (B1 de gestión en el servidor). */
+function Jerarquia({ ctx }: { ctx: ContextoLab }) {
+  const base = `${ctx.raiz}/estados/jerarquia?${ctx.q}`, [d, setD] = useState<{ cuentas: FilaJ[]; resumen: { total: number; agrupadoras: number; imputables: number; raices: number; nivelMaximo: number } } | null>(null);
+  const [error, setError] = useState(""), [ok, setOk] = useState(""), [n, setN] = useState(0), [cuenta, setCuenta] = useState(""), [padre, setPadre] = useState(""), [agrup, setAgrup] = useState(false);
+  useEffect(() => { let vivo = true; api(base).then(x => { if (vivo) setD(x); }).catch(e => { if (vivo) setError((e as Error).message); }); return () => { vivo = false; }; }, [base, n]);
+  const guardar = async () => {
+    setError(""); setOk("");
+    try { await api(base, { method: "PUT", body: { cuentaId: Number(cuenta), padreId: padre ? Number(padre) : null, imputable: !agrup } }); setOk("Jerarquía guardada."); setN(x => x + 1); } catch (e) { setError((e as Error).message); }
+  };
+  if (!d) return <p role="status">{error || "Cargando…"}</p>;
+  return <div className="space-y-4"><Aviso error={error} ok={ok} />
+    <p role="status" data-testid="resumen-jerarquia">{d.resumen.total} cuenta(s): {d.resumen.agrupadoras} agrupadoras · {d.resumen.imputables} imputables · {d.resumen.raices} raíces · nivel máximo {d.resumen.nivelMaximo}</p>
+    <div className="flex flex-wrap items-end gap-2 print:hidden">
+      <label>Cuenta <select aria-label="Cuenta a ubicar" className={CLASE_CAMPO} value={cuenta} onChange={e => setCuenta(e.target.value)}><option value="">—</option>{d.cuentas.map(c => <option key={c.cuentaId} value={c.cuentaId}>{c.codigo} · {c.nombre}</option>)}</select></label>
+      <label>Padre <select aria-label="Cuenta padre" className={CLASE_CAMPO} value={padre} onChange={e => setPadre(e.target.value)}><option value="">(sin padre)</option>{d.cuentas.filter(c => String(c.cuentaId) !== cuenta).map(c => <option key={c.cuentaId} value={c.cuentaId}>{c.codigo} · {c.nombre}</option>)}</select></label>
+      <label><input type="checkbox" checked={agrup} onChange={e => setAgrup(e.target.checked)} /> Agrupadora (no admite movimientos)</label>
+      <button className={CLASE_BOTON} disabled={!cuenta} onClick={guardar}>Guardar jerarquía</button>
+      <a className={CLASE_BOTON} href={`${base}&formato=csv`}>Exportar CSV</a></div>
+    <div className={CLASE_TABLA}><table className="w-full text-left text-sm"><caption className="pb-2 text-left">Catálogo jerárquico</caption><thead><tr>{["Código", "Nombre", "Padre", "Nivel", "Tipo", "Movimientos"].map(h => <th key={h} scope="col" className={CLASE_TH}>{h}</th>)}</tr></thead>
+      <tbody>{d.cuentas.map(c => <tr key={c.cuentaId} className="border-t border-[var(--border)]"><td className="p-2" style={{ paddingLeft: `${0.5 + (c.nivel - 1) * 1.25}rem` }}>{c.codigo}</td><td className="p-2">{c.nombre}</td><td className="p-2">{c.padreCodigo ?? "—"}</td><td className="p-2">{c.nivel}</td><td className="p-2">{c.imputable && !c.tieneHijas ? "Imputable" : "Agrupadora"}</td><td className={CLASE_NUM}>{c.movimientos}</td></tr>)}</tbody></table></div>
   </div>;
 }

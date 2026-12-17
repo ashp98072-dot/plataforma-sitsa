@@ -174,6 +174,35 @@ try {
   await foto('r05-bancos-vs-mayor');
   const rutaBm = `${out}/bancos-mayor.csv`; await descargar(page.getByRole('link', { name: 'Exportar CSV' }), rutaBm); check('bancos vs Mayor: CSV con el período, el residuo y la trazabilidad', /2026-12-01\.\.2026-12-31/.test(fs.readFileSync(rutaBm, 'utf8')) && /residuo_no_explicado/.test(fs.readFileSync(rutaBm, 'utf8')));
   check('bancos vs Mayor: rango inválido rechazado (400) y otra empresa sin acceso', (await http(ctxA, 'GET', `/api/empresas/qa/contabilidad/reportes-lab/bancos-mayor?entidad=${E}&desde=2026-12-31&hasta=2026-01-01`)).status === 400 && (await http(ctxB, 'GET', `/api/empresas/qb/contabilidad/reportes-lab/bancos-mayor?entidad=${E}`)).status >= 400);
+  // Compras y ventas unificado: pantalla, conciliación con las fuentes, CSV y aislamiento
+  await page.getByRole('tab', { name: 'Compras y ventas' }).click();
+  await page.getByRole('table', { name: 'Compras y ventas del período' }).waitFor({ timeout: 60000 });
+  const cvRep = await http(ctxA, 'GET', `/api/empresas/qa/contabilidad/reportes-lab/compras-ventas?entidad=${E}&desde=2026-01-01&hasta=2026-12-31`), cv = cvRep.json.reporte;
+  const srcV = (await qd("SELECT COUNT(*) n, COALESCE(SUM(monto_total),0) t FROM fact_facturas WHERE empresa_id=1 AND entidad_id=? AND estado_admin='Emitida' AND moneda='GTQ' AND fecha_emision BETWEEN '2026-01-01' AND '2026-12-31'", [E]))[0];
+  check('compras y ventas: los totales de ventas coinciden con las facturas emitidas (fuente) y el IVA neto = IVA ventas − IVA compras', cvRep.status === 200 && cv.ventas.documentos === Number(srcV.n) && Math.abs(Number(cv.ventas.total) - Number(srcV.t)) < 0.005 && Math.abs(Number(cv.ivaNeto) - (Number(cv.ventas.iva) - Number(cv.compras.iva))) < 0.005, cv.ventas);
+  check('compras y ventas: pantalla con totales por mes y trazabilidad por documento; los documentos sin asiento se señalan', await page.getByRole('table', { name: 'Totales por mes' }).count() === 1 && await page.getByRole('table', { name: 'Trazabilidad por documento' }).count() === 1 && cv.sinAsiento.compras >= 1);
+  await page.getByLabel('Desde (compras y ventas)').fill('2026-12-01'); await page.getByLabel('Hasta (compras y ventas)').fill('2026-12-31'); await page.getByText('Período 2026-12-01 a 2026-12-31').waitFor({ timeout: 60000 });
+  await foto('r06-compras-y-ventas');
+  const rutaCv = `${out}/compras-ventas.csv`; await descargar(page.getByRole('link', { name: 'Exportar CSV' }), rutaCv); check('compras y ventas: CSV con documentos, IVA neto y marca SIN_ASIENTO', /IVA_NETO_/.test(fs.readFileSync(rutaCv, 'utf8')) && /SIN_ASIENTO/.test(fs.readFileSync(rutaCv, 'utf8')));
+  check('compras y ventas: rango inválido 400 y otra empresa sin acceso', (await http(ctxA, 'GET', `/api/empresas/qa/contabilidad/reportes-lab/compras-ventas?entidad=${E}&desde=2026-12-31&hasta=2026-01-01`)).status === 400 && (await http(ctxB, 'GET', `/api/empresas/qb/contabilidad/reportes-lab/compras-ventas?entidad=${E}`)).status >= 400);
+  // Catálogo de cuentas: jerarquía padre/hijo desde la pantalla (ubicar una cuenta bajo la agrupadora B02), con B1 en el servidor, ciclo rechazado y CSV
+  await page.goto(`${BASE}/e/qa/contabilidad/catalogo-grupos`, { waitUntil: 'domcontentloaded', timeout: T });
+  await page.getByLabel('Entidad fiscal').selectOption(String(E)); await page.getByRole('tab', { name: 'Jerarquía' }).click();
+  await page.getByRole('table', { name: 'Catálogo jerárquico' }).waitFor({ timeout: 60000 });
+  const catJ = (await http(ctxA, 'GET', `/api/empresas/qa/contabilidad/estados/jerarquia?entidad=${E}`)).json, ctaAgr = catJ.cuentas.find(x => x.nombre === 'Agrupadora sintética B02'), ctaLibre = catJ.cuentas.find(x => x.padreId == null && x.imputable && !x.tieneHijas && x.movimientos === 0);
+  check('jerarquía: el catálogo muestra niveles, la agrupadora B02 y su resumen', !!ctaAgr && ctaAgr.tieneHijas && await page.getByTestId('resumen-jerarquia').count() === 1 && (await page.getByRole('row').filter({ hasText: 'Agrupadora sintética B02' }).count()) === 1);
+  if (ctaLibre) {
+    await page.getByLabel('Cuenta a ubicar').selectOption(String(ctaLibre.cuentaId)); await page.getByLabel('Cuenta padre').selectOption(String(ctaAgr.cuentaId)); await page.getByRole('button', { name: 'Guardar jerarquía' }).click();
+    await page.getByText('Jerarquía guardada.').waitFor({ timeout: 60000 });
+    const despues = (await http(ctxA, 'GET', `/api/empresas/qa/contabilidad/estados/jerarquia?entidad=${E}`)).json.cuentas.find(x => x.cuentaId === ctaLibre.cuentaId);
+    check('jerarquía: la cuenta queda bajo la agrupadora (nivel 2) desde la pantalla', despues.padreId === ctaAgr.cuentaId && despues.nivel === 2);
+    const ciclo = await http(ctxA, 'PUT', `/api/empresas/qa/contabilidad/estados/jerarquia?entidad=${E}`, { cuentaId: ctaAgr.cuentaId, padreId: ctaLibre.cuentaId });
+    check('jerarquía: un ciclo se rechaza con 409', ciclo.status === 409 && ciclo.json?.codigo === 'JERARQUIA_CICLO', ciclo.json);
+    await http(ctxA, 'PUT', `/api/empresas/qa/contabilidad/estados/jerarquia?entidad=${E}`, { cuentaId: ctaLibre.cuentaId, padreId: null, imputable: true });
+  }
+  await foto('r07-catalogo-jerarquia');
+  const rutaCj = `${out}/catalogo-jerarquico.csv`; await descargar(page.getByRole('link', { name: 'Exportar CSV' }), rutaCj); check('jerarquía: CSV con encabezado y ruta', /codigo,nombre,padre,nivel,tipo,movimientos,ruta/.test(fs.readFileSync(rutaCj, 'utf8')));
+  check('jerarquía: otra empresa no accede', aislado(await http(ctxB, 'GET', `/api/empresas/qb/contabilidad/estados/jerarquia?entidad=${E}`)));
   // ---------- 5) G04 Depósitos en tránsito (Q1,000): recibir y preparar por la interfaz, confirmación independiente por otra persona, liquidación contra el extracto y reversión ----------
   const ctx94 = await browser.newContext(); await ctx94.addCookies([{ name: 'sitsa_session', value: await token(94, 'u94', 1, 'qa'), url: BASE }]);
   const t0 = { transito: await saldo('1105'), banco: await saldo('1101'), prov: await saldo('2101') };

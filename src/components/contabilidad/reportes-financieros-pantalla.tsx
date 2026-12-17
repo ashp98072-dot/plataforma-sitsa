@@ -3,7 +3,7 @@ import { useCallback, useEffect, useState } from "react";
 import { Aviso, CLASE_BOTON, CLASE_CAMPO, CLASE_NUM, CLASE_TABLA, CLASE_TH } from "./tesoreria-comun";
 import { api, LabShell, type ContextoLab } from "./lab-shell";
 
-const TABS = ["Balance jerárquico", "Anticipos de clientes", "Cartera vs Mayor", "Proveedores vs Mayor", "Bancos vs Mayor"] as const;
+const TABS = ["Balance jerárquico", "Anticipos de clientes", "Cartera vs Mayor", "Proveedores vs Mayor", "Bancos vs Mayor", "Compras y ventas"] as const;
 type FilaJ = { cuentaId: number; codigo: string; nombre: string; nivel: number; imputable: boolean; tieneHijas: boolean; saldoInicial: string; debe: string; haber: string; saldoFinal: string };
 type BalJ = { filas: FilaJ[]; totales: { debe: string; haber: string; saldoInicial: string; saldoFinal: string }; movimientosEnAgrupadoras: { codigo: string; debe: string; haber: string }[]; estado: string; aviso: string };
 type FilaA = { anticipoId: number; cliente: string | null; clienteId: number; fecha: string; referencia: string; moneda: string; anticipado: string; aplicado: string; saldo: string; aplicaciones: { aplicacionId: number; facturaId: number; monto: string }[] };
@@ -13,7 +13,7 @@ type RepC = { auxiliarCartera: string; mayorClientes: string | null; diferencia:
 /** MIL-CONSOL-02 Bloque B/C — reportes financieros de laboratorio (solo lectura): jerarquía padre/hijo, anticipos y cartera frente al Mayor, con CSV e impresión. */
 export function ReportesFinancierosPantalla({ slug }: { slug: string }) {
   return <LabShell slug={slug} titulo="Reportes financieros (laboratorio)" tabs={TABS} descripcion="Vistas de solo lectura con filtros, exportación CSV e impresión. Las diferencias frente al Mayor se muestran tal cual; nada se ajusta ni se oculta.">
-    {(ctx, tab) => tab === TABS[0] ? <BalanceJ ctx={ctx} /> : tab === TABS[1] ? <Anticipos ctx={ctx} /> : tab === TABS[2] ? <Cartera ctx={ctx} /> : tab === TABS[3] ? <ProveedoresMayor ctx={ctx} /> : <BancosMayor ctx={ctx} />}
+    {(ctx, tab) => tab === TABS[0] ? <BalanceJ ctx={ctx} /> : tab === TABS[1] ? <Anticipos ctx={ctx} /> : tab === TABS[2] ? <Cartera ctx={ctx} /> : tab === TABS[3] ? <ProveedoresMayor ctx={ctx} /> : tab === TABS[4] ? <BancosMayor ctx={ctx} /> : <ComprasVentas ctx={ctx} />}
   </LabShell>;
 }
 
@@ -110,5 +110,30 @@ function BancosMayor({ ctx }: { ctx: ContextoLab }) {
         <tbody>{d.porCuenta.map(x => <tr key={x.cuentaBancariaId} className="border-t border-[var(--border)]"><td className="p-2">{x.banco} · {x.alias}</td><td className={CLASE_NUM}>{x.ingresos}</td><td className={CLASE_NUM}>{x.egresos}</td><td className={CLASE_NUM}>{x.neto}</td><td className={CLASE_NUM}>{x.sinAsiento}</td><td className="p-2">{x.lineas}</td></tr>)}</tbody></table></div>
       <div className={CLASE_TABLA}><table className="w-full text-left text-sm"><caption className="pb-2 text-left">Trazabilidad a documentos y asientos</caption><thead><tr>{["Cuenta", "Documento", "Clave", "Monto", "Asiento"].map(h => <th key={h} scope="col" className={CLASE_TH}>{h}</th>)}</tr></thead>
         <tbody>{d.trazabilidad.map((t, i) => <tr key={i} className="border-t border-[var(--border)]"><td className="p-2">{t.cuentaBancariaId}</td><td className="p-2">{t.documento ?? "—"}</td><td className="p-2">{t.clave}</td><td className={CLASE_NUM}>{t.monto}</td><td className="p-2">{t.asientoId ? `#${t.asientoId}` : "SIN ASIENTO"}</td></tr>)}</tbody></table></div></>}
+  </div>;
+}
+
+type RepCV = { desde: string; hasta: string; ventas: { documentos: number; base: string; iva: string; total: string }; compras: { documentos: number; base: string; iva: string; total: string }; ivaNeto: string; ivaNetoSentido: string; aviso: string;
+  porMes: { mes: string; ventas: string; compras: string; ivaVentas: string; ivaCompras: string }[]; porTercero: { libro: string; tercero: string; documentos: number; total: string }[]; documentos: { libro: string; documentoId: number; documento: string; fecha: string; tercero: string; base: string; iva: string; total: string; asientoId: number | null }[]; sinAsiento: { ventas: number; compras: number }; comprasExcluidasSinMoneda: number };
+
+/** Reporte unificado de compras y ventas (GTQ): base, IVA y total por libro, IVA neto, totales por mes y tercero, y trazabilidad al asiento. */
+function ComprasVentas({ ctx }: { ctx: ContextoLab }) {
+  const [desde, setDesde] = useState(""), [hasta, setHasta] = useState(""), [d, setD] = useState<RepCV | null>(null), [error, setError] = useState("");
+  const url = `${ctx.raiz}/reportes-lab/compras-ventas?${ctx.q}${desde ? `&desde=${desde}` : ""}${hasta ? `&hasta=${hasta}` : ""}`;
+  const cargar = useCallback(() => { setError(""); api(url).then(x => setD(x.reporte)).catch(e => { setD(null); setError(e.message); }); }, [url]);
+  useEffect(() => { Promise.resolve().then(cargar); }, [cargar]);
+  return <div className="space-y-4"><Aviso error={error} ok="" />
+    <div className="flex flex-wrap items-end gap-3 print:hidden"><label>Desde <input aria-label="Desde (compras y ventas)" type="date" className={CLASE_CAMPO} value={desde} onChange={e => setDesde(e.target.value)} /></label>
+      <label>Hasta <input aria-label="Hasta (compras y ventas)" type="date" className={CLASE_CAMPO} value={hasta} onChange={e => setHasta(e.target.value)} /></label>
+      <a className={CLASE_BOTON} href={`${url}&formato=csv`}>Exportar CSV</a> <button className={CLASE_BOTON} onClick={() => window.print()}>Imprimir</button></div>
+    {d && <><p>Período {d.desde} a {d.hasta}. {d.aviso} Sin asiento: {d.sinAsiento.ventas} ventas, {d.sinAsiento.compras} compras. Compras sin moneda acreditada (excluidas): {d.comprasExcluidasSinMoneda}.</p>
+      <div className={CLASE_TABLA}><table className="w-full text-left text-sm"><caption className="pb-2 text-left">Compras y ventas del período</caption><thead><tr>{["Libro", "Documentos", "Base", "IVA", "Total"].map(h => <th key={h} scope="col" className={CLASE_TH}>{h}</th>)}</tr></thead>
+        <tbody><tr className="border-t border-[var(--border)]"><td className="p-2">Ventas</td><td className="p-2">{d.ventas.documentos}</td><td className={CLASE_NUM}>{d.ventas.base}</td><td className={CLASE_NUM}>{d.ventas.iva}</td><td className={CLASE_NUM}>{d.ventas.total}</td></tr>
+          <tr className="border-t border-[var(--border)]"><td className="p-2">Compras</td><td className="p-2">{d.compras.documentos}</td><td className={CLASE_NUM}>{d.compras.base}</td><td className={CLASE_NUM}>{d.compras.iva}</td><td className={CLASE_NUM}>{d.compras.total}</td></tr>
+          <tr className="border-t font-semibold"><td className="p-2" colSpan={3}>IVA neto ({d.ivaNetoSentido})</td><td className={CLASE_NUM}>{d.ivaNeto}</td><td /></tr></tbody></table></div>
+      <div className={CLASE_TABLA}><table className="w-full text-left text-sm"><caption className="pb-2 text-left">Totales por mes</caption><thead><tr>{["Mes", "Ventas", "Compras", "IVA ventas", "IVA compras"].map(h => <th key={h} scope="col" className={CLASE_TH}>{h}</th>)}</tr></thead>
+        <tbody>{d.porMes.map(m => <tr key={m.mes} className="border-t border-[var(--border)]"><td className="p-2">{m.mes}</td><td className={CLASE_NUM}>{m.ventas}</td><td className={CLASE_NUM}>{m.compras}</td><td className={CLASE_NUM}>{m.ivaVentas}</td><td className={CLASE_NUM}>{m.ivaCompras}</td></tr>)}</tbody></table></div>
+      <div className={CLASE_TABLA}><table className="w-full text-left text-sm"><caption className="pb-2 text-left">Trazabilidad por documento</caption><thead><tr>{["Libro", "Documento", "Fecha", "Tercero", "Base", "IVA", "Total", "Asiento"].map(h => <th key={h} scope="col" className={CLASE_TH}>{h}</th>)}</tr></thead>
+        <tbody>{d.documentos.map(x => <tr key={`${x.libro}${x.documentoId}`} className="border-t border-[var(--border)]"><td className="p-2">{x.libro}</td><td className="p-2">{x.documento}</td><td className="p-2">{x.fecha}</td><td className="p-2">{x.tercero}</td><td className={CLASE_NUM}>{x.base}</td><td className={CLASE_NUM}>{x.iva}</td><td className={CLASE_NUM}>{x.total}</td><td className="p-2">{x.asientoId ? `#${x.asientoId}` : "SIN ASIENTO"}</td></tr>)}</tbody></table></div></>}
   </div>;
 }

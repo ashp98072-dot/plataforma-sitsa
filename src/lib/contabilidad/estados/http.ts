@@ -3,6 +3,7 @@ import { requireTenantContReporte } from "@/lib/tenant";
 import { ambitoDesdeRequest, errorAmbito } from "../ambito";
 import { comparativoAcreditado } from "./comparativo";
 import { auxiliarCuenta, compararEstado, consultarEstado, generarEstado, guardarClasificacion, leerClasificacion, leerEstado, listarEstados, verificarEstado, ErrorEstados } from "./estados";
+import { asignarJerarquia, csvCatalogoJerarquico, leerCatalogoJerarquico } from "./jerarquia";
 import { EstadoInvalido } from "./calculo";
 import { cerrarEjercicio, cerrarMes, listarCierres, precierre, registrarAjuste, revertirCierre, saldosApertura, verificarApertura } from "../cierre-contable";
 import { conciliarLote, importarSaldos, leerLote, listarLotes, previsualizarSaldos, revertirLote } from "../saldos-iniciales";
@@ -47,6 +48,10 @@ export async function estadosHttp(req: Request, slug: string, ruta: string[]) {
     if (a === "clasificacion" && ruta.length === 1) {
       if (m === "GET") return json(await leerClasificacion(empresaId, ambito.entidadId));
       if (m === "PUT") { const body = await req.json().catch(() => null); return json(await guardarClasificacion(empresaId, usuario, ambito, body?.items)); }
+    }
+    if (a === "jerarquia" && ruta.length === 1) {
+      if (m === "GET") { const r = await leerCatalogoJerarquico(empresaId, ambito.entidadId); return sp.get("formato") === "csv" ? new NextResponse(csvCatalogoJerarquico(r), { headers: { "Content-Type": "text/csv; charset=utf-8", "Content-Disposition": 'attachment; filename="catalogo-jerarquico.csv"', ...NO_STORE } }) : json(r); }
+      if (m === "PUT") { const body = await req.json().catch(() => null); return json(await asignarJerarquia(empresaId, usuario, ambito, { cuentaId: body?.cuentaId, padreId: body?.padreId, imputable: body?.imputable })); }
     }
     if (a === "guardados") {
       if (m === "GET" && !b) return json({ estados: await listarEstados(empresaId, ambito.entidadId, { tipo: sp.get("tipo") ?? undefined }) });
