@@ -3,7 +3,7 @@ import { useCallback, useEffect, useState } from "react";
 import { Aviso, CLASE_BOTON, CLASE_CAMPO, CLASE_NUM, CLASE_TABLA, CLASE_TH } from "./tesoreria-comun";
 import { api, LabShell, type ContextoLab } from "./lab-shell";
 
-const TABS = ["Balance jerárquico", "Anticipos de clientes", "Cartera vs Mayor"] as const;
+const TABS = ["Balance jerárquico", "Anticipos de clientes", "Cartera vs Mayor", "Proveedores vs Mayor", "Bancos vs Mayor"] as const;
 type FilaJ = { cuentaId: number; codigo: string; nombre: string; nivel: number; imputable: boolean; tieneHijas: boolean; saldoInicial: string; debe: string; haber: string; saldoFinal: string };
 type BalJ = { filas: FilaJ[]; totales: { debe: string; haber: string; saldoInicial: string; saldoFinal: string }; movimientosEnAgrupadoras: { codigo: string; debe: string; haber: string }[]; estado: string; aviso: string };
 type FilaA = { anticipoId: number; cliente: string | null; clienteId: number; fecha: string; referencia: string; moneda: string; anticipado: string; aplicado: string; saldo: string; aplicaciones: { aplicacionId: number; facturaId: number; monto: string }[] };
@@ -13,7 +13,7 @@ type RepC = { auxiliarCartera: string; mayorClientes: string | null; diferencia:
 /** MIL-CONSOL-02 Bloque B/C — reportes financieros de laboratorio (solo lectura): jerarquía padre/hijo, anticipos y cartera frente al Mayor, con CSV e impresión. */
 export function ReportesFinancierosPantalla({ slug }: { slug: string }) {
   return <LabShell slug={slug} titulo="Reportes financieros (laboratorio)" tabs={TABS} descripcion="Vistas de solo lectura con filtros, exportación CSV e impresión. Las diferencias frente al Mayor se muestran tal cual; nada se ajusta ni se oculta.">
-    {(ctx, tab) => tab === TABS[0] ? <BalanceJ ctx={ctx} /> : tab === TABS[1] ? <Anticipos ctx={ctx} /> : <Cartera ctx={ctx} />}
+    {(ctx, tab) => tab === TABS[0] ? <BalanceJ ctx={ctx} /> : tab === TABS[1] ? <Anticipos ctx={ctx} /> : tab === TABS[2] ? <Cartera ctx={ctx} /> : tab === TABS[3] ? <ProveedoresMayor ctx={ctx} /> : <BancosMayor ctx={ctx} />}
   </LabShell>;
 }
 
@@ -64,5 +64,51 @@ function Cartera({ ctx }: { ctx: ContextoLab }) {
         {([["Auxiliar de cartera", d.auxiliarCartera], ["Mayor de Clientes", d.mayorClientes ?? "—"], ["Diferencia", d.diferencia ?? "—"], ["Efecto neto de notas (sin asiento)", d.efectoNetoNotas], ["Residuo no explicado", d.residuoNoExplicado ?? "—"]] as const).map(([k, v]) => <tr key={k} className="border-t border-[var(--border)]"><th scope="row" className="p-2 text-left">{k}</th><td className={CLASE_NUM}>{v}</td></tr>)}</tbody></table></div>
       <div className={CLASE_TABLA}><table className="w-full text-left text-sm"><caption className="pb-2 text-left">Efectos de notas</caption><thead><tr>{["Nota", "Factura", "Efecto", "Monto"].map(h => <th key={h} scope="col" className={CLASE_TH}>{h}</th>)}</tr></thead>
         <tbody>{d.porEfecto.map(x => <tr key={`${x.notaId}-${x.efecto}`} className="border-t border-[var(--border)]"><td className="p-2">{x.notaId}</td><td className="p-2">{x.facturaId}</td><td className="p-2">{x.efecto}</td><td className={CLASE_NUM}>{x.monto}</td></tr>)}</tbody></table></div></>}
+  </div>;
+}
+
+type RepP = { auxiliarCxp: string; mayorProveedores: string | null; diferencia: string | null; explicacion: { facturasSinObligacion: string; desembolsosSinPagoCxp: string }; residuoNoExplicado: string | null; estado: string; aviso: string;
+  porProveedor: { proveedorId: number; proveedor: string; facturas: number; saldo: string; saldoSinObligacion: string }[]; facturas: { facturaId: number; documento: string; saldo: string; obligacionAsientoId: number | null }[]; desembolsosSinPago: { desembolsoId: number; voucher: string | null; proveedor: string; monto: string; asientoId: number | null }[] };
+type RepB = { desde: string; hasta: string; auxiliarNeto: string; auxiliarSinAsiento: string; mayorNeto: string | null; diferencia: string | null; mayorSinLibro: { categoria: string; monto: string; asientos: number }[]; mayorSinLibroTotal: string; residuoNoExplicado: string | null; estado: string; aviso: string;
+  porCuenta: { cuentaBancariaId: number; banco: string; alias: string; ingresos: string; egresos: string; neto: string; sinAsiento: string; lineas: number }[]; trazabilidad: { cuentaBancariaId: number; documento: string | null; clave: string; monto: string; asientoId: number | null }[] };
+const Resumen = ({ titulo, filas }: { titulo: string; filas: (readonly [string, string])[] }) => <div className={CLASE_TABLA}><table className="w-full text-left text-sm"><caption className="pb-2 text-left">{titulo}</caption><tbody>
+  {filas.map(([k, v]) => <tr key={k} className="border-t border-[var(--border)]"><th scope="row" className="p-2 font-normal">{k}</th><td className={CLASE_NUM}>{v}</td></tr>)}</tbody></table></div>;
+
+/** B08 — Auxiliar de CxP (antigüedad de saldos) frente al Mayor de Proveedores, con totales por proveedor y trazabilidad a la obligación contabilizada. */
+function ProveedoresMayor({ ctx }: { ctx: ContextoLab }) {
+  const [d, setD] = useState<RepP | null>(null), [error, setError] = useState(""), url = `${ctx.raiz}/reportes-lab/proveedores-mayor?${ctx.q}`;
+  const cargar = useCallback(() => { setError(""); api(url).then(x => setD(x.reporte)).catch(e => { setD(null); setError(e.message); }); }, [url]);
+  useEffect(() => { Promise.resolve().then(cargar); }, [cargar]);
+  return <div className="space-y-4"><Aviso error={error} ok="" />
+    <p className="print:hidden"><a className={CLASE_BOTON} href={`${url}&formato=csv`}>Exportar CSV</a> <button className={CLASE_BOTON} onClick={() => window.print()}>Imprimir</button></p>
+    {d && <><p>Estado: <strong>{d.estado}</strong>. {d.aviso}</p>
+      <Resumen titulo="Proveedores (auxiliar de CxP) frente al Mayor" filas={[["Auxiliar de CxP", d.auxiliarCxp], ["Mayor de Proveedores", d.mayorProveedores ?? "—"], ["Diferencia", d.diferencia ?? "—"], ["Facturas con saldo sin obligación contabilizada", d.explicacion.facturasSinObligacion], ["Desembolsos a proveedores sin pago de CxP vinculado", d.explicacion.desembolsosSinPagoCxp], ["Residuo no explicado", d.residuoNoExplicado ?? "—"]]} />
+      <div className={CLASE_TABLA}><table className="w-full text-left text-sm"><caption className="pb-2 text-left">Totales por proveedor</caption><thead><tr>{["Proveedor", "Facturas", "Saldo", "Saldo sin obligación"].map(h => <th key={h} scope="col" className={CLASE_TH}>{h}</th>)}</tr></thead>
+        <tbody>{d.porProveedor.map(p => <tr key={p.proveedorId} className="border-t border-[var(--border)]"><td className="p-2">{p.proveedor}</td><td className="p-2">{p.facturas}</td><td className={CLASE_NUM}>{p.saldo}</td><td className={CLASE_NUM}>{p.saldoSinObligacion}</td></tr>)}</tbody></table></div>
+      <div className={CLASE_TABLA}><table className="w-full text-left text-sm"><caption className="pb-2 text-left">Trazabilidad por factura</caption><thead><tr>{["Documento", "Saldo", "Asiento de la obligación"].map(h => <th key={h} scope="col" className={CLASE_TH}>{h}</th>)}</tr></thead>
+        <tbody>{d.facturas.map(f => <tr key={f.facturaId} className="border-t border-[var(--border)]"><td className="p-2">{f.documento}</td><td className={CLASE_NUM}>{f.saldo}</td><td className="p-2">{f.obligacionAsientoId ? `#${f.obligacionAsientoId}` : "SIN OBLIGACIÓN"}</td></tr>)}</tbody></table></div>
+      {d.desembolsosSinPago.length > 0 && <div className={CLASE_TABLA}><table className="w-full text-left text-sm"><caption className="pb-2 text-left">Desembolsos sin pago de CxP vinculado</caption><thead><tr>{["Voucher", "Proveedor", "Monto", "Asiento"].map(h => <th key={h} scope="col" className={CLASE_TH}>{h}</th>)}</tr></thead>
+        <tbody>{d.desembolsosSinPago.map(x => <tr key={x.desembolsoId} className="border-t border-[var(--border)]"><td className="p-2">{x.voucher ?? "—"}</td><td className="p-2">{x.proveedor}</td><td className={CLASE_NUM}>{x.monto}</td><td className="p-2">{x.asientoId ? `#${x.asientoId}` : "—"}</td></tr>)}</tbody></table></div>}</>}
+  </div>;
+}
+
+/** B08 — Libro de bancos (auxiliar bancario) frente al movimiento del Mayor en BANCOS + TRÁNSITO BANCARIO, con totales por cuenta bancaria y trazabilidad a los asientos. */
+function BancosMayor({ ctx }: { ctx: ContextoLab }) {
+  const [desde, setDesde] = useState(""), [hasta, setHasta] = useState(""), [d, setD] = useState<RepB | null>(null), [error, setError] = useState("");
+  const url = `${ctx.raiz}/reportes-lab/bancos-mayor?${ctx.q}${desde ? `&desde=${desde}` : ""}${hasta ? `&hasta=${hasta}` : ""}`;
+  const cargar = useCallback(() => { setError(""); api(url).then(x => setD(x.reporte)).catch(e => { setD(null); setError(e.message); }); }, [url]);
+  useEffect(() => { Promise.resolve().then(cargar); }, [cargar]);
+  return <div className="space-y-4"><Aviso error={error} ok="" />
+    <div className="flex flex-wrap items-end gap-3 print:hidden"><label>Desde <input aria-label="Desde (bancos vs Mayor)" type="date" className={CLASE_CAMPO} value={desde} onChange={e => setDesde(e.target.value)} /></label>
+      <label>Hasta <input aria-label="Hasta (bancos vs Mayor)" type="date" className={CLASE_CAMPO} value={hasta} onChange={e => setHasta(e.target.value)} /></label>
+      <a className={CLASE_BOTON} href={`${url}&formato=csv`}>Exportar CSV</a> <button className={CLASE_BOTON} onClick={() => window.print()}>Imprimir</button></div>
+    {d && <><p>Estado: <strong>{d.estado}</strong>. {d.aviso} Período {d.desde} a {d.hasta}.</p>
+      <Resumen titulo="Bancos (libro) frente al Mayor" filas={[["Auxiliar: libro de bancos (neto)", d.auxiliarNeto], ["Auxiliar sin asiento", d.auxiliarSinAsiento], ["Mayor: BANCOS + TRÁNSITO (neto)", d.mayorNeto ?? "—"], ["Diferencia", d.diferencia ?? "—"], ["Mayor sin libro", d.mayorSinLibroTotal], ["Residuo no explicado", d.residuoNoExplicado ?? "—"]]} />
+      <div className={CLASE_TABLA}><table className="w-full text-left text-sm"><caption className="pb-2 text-left">Mayor sin libro por origen</caption><thead><tr>{["Origen", "Asientos", "Monto"].map(h => <th key={h} scope="col" className={CLASE_TH}>{h}</th>)}</tr></thead>
+        <tbody>{d.mayorSinLibro.map(x => <tr key={x.categoria} className="border-t border-[var(--border)]"><td className="p-2">{x.categoria}</td><td className="p-2">{x.asientos}</td><td className={CLASE_NUM}>{x.monto}</td></tr>)}</tbody></table></div>
+      <div className={CLASE_TABLA}><table className="w-full text-left text-sm"><caption className="pb-2 text-left">Totales por cuenta bancaria</caption><thead><tr>{["Cuenta", "Ingresos", "Egresos", "Neto", "Sin asiento", "Líneas"].map(h => <th key={h} scope="col" className={CLASE_TH}>{h}</th>)}</tr></thead>
+        <tbody>{d.porCuenta.map(x => <tr key={x.cuentaBancariaId} className="border-t border-[var(--border)]"><td className="p-2">{x.banco} · {x.alias}</td><td className={CLASE_NUM}>{x.ingresos}</td><td className={CLASE_NUM}>{x.egresos}</td><td className={CLASE_NUM}>{x.neto}</td><td className={CLASE_NUM}>{x.sinAsiento}</td><td className="p-2">{x.lineas}</td></tr>)}</tbody></table></div>
+      <div className={CLASE_TABLA}><table className="w-full text-left text-sm"><caption className="pb-2 text-left">Trazabilidad a documentos y asientos</caption><thead><tr>{["Cuenta", "Documento", "Clave", "Monto", "Asiento"].map(h => <th key={h} scope="col" className={CLASE_TH}>{h}</th>)}</tr></thead>
+        <tbody>{d.trazabilidad.map((t, i) => <tr key={i} className="border-t border-[var(--border)]"><td className="p-2">{t.cuentaBancariaId}</td><td className="p-2">{t.documento ?? "—"}</td><td className="p-2">{t.clave}</td><td className={CLASE_NUM}>{t.monto}</td><td className="p-2">{t.asientoId ? `#${t.asientoId}` : "SIN ASIENTO"}</td></tr>)}</tbody></table></div></>}
   </div>;
 }

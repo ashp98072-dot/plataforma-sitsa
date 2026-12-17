@@ -1,0 +1,89 @@
+/**
+ * MIL-CONSOL-03 F (B08) — AUXILIARES vs MAYOR (SOLO LECTURA, B1 consulta, aislado por empresa y entidad). No ajusta ni oculta nada: toda diferencia se muestra con su explicación y el RESIDUO.
+ *  - proveedoresVsMayor: auxiliar de CxP (la MISMA antigüedad de saldos de CxP, sin cálculo paralelo) vs saldo ACREEDOR del Mayor en el rol PROVEEDORES. Explica la diferencia con (1) facturas con saldo SIN obligación contabilizada
+ *    y (2) desembolsos emitidos/liquidados a proveedores SIN pago de CxP vinculado (bajan el Mayor pero no el auxiliar; son los «cheques sin origen acreditado» de H11). El resto es residuo.
+ *  - bancosVsMayor: libro de bancos (auxiliar bancario de Tesorería, por cuenta) vs movimiento del Mayor en los roles BANCOS + TRANSITO_BANCARIO del período. Separa lo que el libro respalda con asiento, lo que el libro no tiene
+ *    asiento (auxiliar sin Mayor) y lo que el Mayor tiene sin libro (tránsitos G04, movimientos G06/G08, liquidaciones, otros), con trazabilidad al asiento. El resto es residuo.
+ * Reportes de laboratorio: la política contable definitiva sigue pendiente.
+ */
+import Decimal from "decimal.js";
+import type { RowDataPacket } from "mysql2/promise";
+import { AccesoContable, type AmbitoContable } from "@/lib/contabilidad/ambito";
+import { lector } from "@/lib/contabilidad/migracion/importador";
+import { listarAntiguedadCxp } from "@/lib/contabilidad/cxp/antiguedad";
+import { libroBancos } from "@/lib/tesoreria/libro-bancos";
+
+const d = (v: unknown) => new Decimal(String(v ?? 0));
+const fechaOk = (s: string) => /^\d{4}-\d{2}-\d{2}$/.test(s) && new Date(`${s}T00:00:00Z`).toISOString().slice(0, 10) === s;
+
+export type ProveedorAux = { proveedorId: number; proveedor: string; facturas: number; saldo: string; saldoSinObligacion: string };
+export type FacturaAux = { facturaId: number; proveedorId: number; documento: string; saldo: string; obligacionAsientoId: number | null };
+export type ReporteProveedoresMayor = { empresaId: number; entidadId: number; moneda: "GTQ"; auxiliarCxp: string; mayorProveedores: string | null; diferencia: string | null;
+  explicacion: { facturasSinObligacion: string; desembolsosSinPagoCxp: string }; residuoNoExplicado: string | null; estado: "CONCILIADO" | "DIFERENCIA_EXPLICADA" | "RESIDUO_NO_EXPLICADO" | "SIN_CUENTA_PROVEEDORES";
+  porProveedor: ProveedorAux[]; facturas: FacturaAux[]; desembolsosSinPago: { desembolsoId: number; voucher: string | null; proveedor: string; monto: string; asientoId: number | null }[]; aviso: string };
+
+export const proveedoresVsMayor = (empresaId: number, ambito: AmbitoContable): Promise<ReporteProveedoresMayor> => lector(empresaId, ambito, async c => {
+  const e = ambito.entidadId;
+  const filas: Awaited<ReturnType<typeof listarAntiguedadCxp>>["filas"] = [];
+  for (let page = 1; page < 200; page++) { const r = await listarAntiguedadCxp(empresaId, e, { moneda: "GTQ", page, pageSize: 500 }); filas.push(...r.filas); if (!r.filas.length || filas.length >= r.totalReal) break; }
+  const [ob] = await c.query<RowDataPacket[]>("SELECT ev.origen_id factura_id, ev.asiento_id FROM cont_eventos ev WHERE ev.empresa_id=? AND ev.entidad_id=? AND ev.origen_tipo='CXP_FACTURA' AND ev.tipo_evento IN ('CXP_OBLIGACION','CXP_OBLIGACION_DIRECTA','CXP_OBLIGACION_RET','CXP_OBLIGACION_DIRECTA_RET') AND ev.reverso_de_id IS NULL AND NOT EXISTS (SELECT 1 FROM cont_eventos r WHERE r.empresa_id=ev.empresa_id AND r.entidad_id=ev.entidad_id AND r.reverso_de_id=ev.id)", [empresaId, e]);
+  const asiento = new Map(ob.map(x => [Number(x.factura_id), Number(x.asiento_id)]));
+  const facturas: FacturaAux[] = filas.map(f => ({ facturaId: f.facturaId, proveedorId: f.proveedorId, documento: `${f.serie ? `${f.serie}-` : ""}${f.numero}`, saldo: d(f.saldo).toFixed(2), obligacionAsientoId: asiento.get(f.facturaId) ?? null }));
+  const porMapa = new Map<number, ProveedorAux>();
+  for (const f of filas) { const x = porMapa.get(f.proveedorId) ?? { proveedorId: f.proveedorId, proveedor: f.proveedor, facturas: 0, saldo: "0.00", saldoSinObligacion: "0.00" }; const sin = asiento.has(f.facturaId) ? d(0) : d(f.saldo);
+    porMapa.set(f.proveedorId, { ...x, facturas: x.facturas + 1, saldo: d(x.saldo).plus(f.saldo).toFixed(2), saldoSinObligacion: d(x.saldoSinObligacion).plus(sin).toFixed(2) }); }
+  const auxiliar = filas.reduce((t, f) => t.plus(f.saldo), new Decimal(0)), sinObl = facturas.filter(f => f.obligacionAsientoId == null).reduce((t, f) => t.plus(f.saldo), new Decimal(0));
+  const [ds] = await c.query<RowDataPacket[]>("SELECT d.id, d.numero_voucher, d.beneficiario_nombre, d.monto, d.asiento_id FROM tes_desembolsos d WHERE d.empresa_id=? AND d.entidad_id=? AND d.beneficiario_tipo='PROVEEDOR' AND d.estado IN ('EMITIDO','LIQUIDADO') AND d.cxp_pago_id IS NULL ORDER BY d.id", [empresaId, e]);
+  const desembolsosSinPago = ds.map(x => ({ desembolsoId: Number(x.id), voucher: x.numero_voucher ?? null, proveedor: String(x.beneficiario_nombre), monto: d(x.monto).toFixed(2), asientoId: x.asiento_id == null ? null : Number(x.asiento_id) }));
+  const sinPago = desembolsosSinPago.reduce((t, x) => t.plus(x.monto), new Decimal(0));
+  const aviso = "Auxiliar = antigüedad de saldos de CxP en GTQ. Mayor = saldo acreedor del rol PROVEEDORES. La diferencia se explica solo con lo comprobable; el residuo NO se ajusta ni se oculta (laboratorio).";
+  const base = { empresaId, entidadId: e, moneda: "GTQ" as const, auxiliarCxp: auxiliar.toFixed(2), porProveedor: [...porMapa.values()], facturas, desembolsosSinPago, aviso, explicacion: { facturasSinObligacion: sinObl.toFixed(2), desembolsosSinPagoCxp: sinPago.toFixed(2) } };
+  const [cta] = await c.query<RowDataPacket[]>("SELECT cuenta_id FROM cont_cuentas_rol WHERE empresa_id=? AND entidad_id=? AND rol='PROVEEDORES' AND activa=1", [empresaId, e]);
+  if (cta.length !== 1) return { ...base, mayorProveedores: null, diferencia: null, residuoNoExplicado: null, estado: "SIN_CUENTA_PROVEEDORES" as const };
+  const [m] = await c.query<RowDataPacket[]>("SELECT COALESCE(SUM(haber-debe),0) s FROM cont_asiento_detalle WHERE empresa_id=? AND entidad_id=? AND cuenta_id=?", [empresaId, e, Number(cta[0].cuenta_id)]);
+  const mayor = d(m[0].s), dif = auxiliar.minus(mayor), residuo = dif.minus(sinObl).minus(sinPago);
+  return { ...base, mayorProveedores: mayor.toFixed(2), diferencia: dif.toFixed(2), residuoNoExplicado: residuo.toFixed(2), estado: !residuo.isZero() ? "RESIDUO_NO_EXPLICADO" as const : dif.isZero() ? "CONCILIADO" as const : "DIFERENCIA_EXPLICADA" as const };
+});
+
+export type CuentaBancoAux = { cuentaBancariaId: number; banco: string; alias: string; ingresos: string; egresos: string; neto: string; sinAsiento: string; lineas: number };
+export type ReporteBancosMayor = { empresaId: number; entidadId: number; desde: string; hasta: string; moneda: "GTQ"; auxiliarNeto: string; auxiliarSinAsiento: string; mayorNeto: string | null; diferencia: string | null;
+  mayorSinLibro: { categoria: string; monto: string; asientos: number }[]; mayorSinLibroTotal: string; residuoNoExplicado: string | null; estado: "CONCILIADO" | "DIFERENCIA_EXPLICADA" | "RESIDUO_NO_EXPLICADO" | "SIN_CUENTAS_BANCOS";
+  porCuenta: CuentaBancoAux[]; trazabilidad: { cuentaBancariaId: number; documento: string | null; clave: string; monto: string; asientoId: number | null }[]; aviso: string };
+
+export const bancosVsMayor = (empresaId: number, ambito: AmbitoContable, f: { desde: string; hasta: string }): Promise<ReporteBancosMayor> => lector(empresaId, ambito, async c => {
+  if (!fechaOk(f.desde) || !fechaOk(f.hasta) || f.desde > f.hasta) throw new AccesoContable("Rango de fechas inválido.", 400);
+  const e = ambito.entidadId, a = { empresaId, entidadId: e };
+  const [cb] = await c.query<RowDataPacket[]>("SELECT id FROM cont_cuentas_bancarias WHERE empresa_id=? AND entidad_id=? AND activa=1 AND moneda='GTQ' ORDER BY id", [empresaId, e]);
+  const porCuenta: CuentaBancoAux[] = [], traza: ReporteBancosMayor["trazabilidad"] = [], conAsiento = new Set<number>(); let sinAsiento = new Decimal(0), neto = new Decimal(0);
+  for (const x of cb) {
+    const l = await libroBancos(a, { cuentaBancariaId: Number(x.id), desde: f.desde, hasta: f.hasta });
+    let sa = new Decimal(0);
+    for (const ln of l.lineas) { const monto = d(ln.debe).minus(ln.haber); traza.push({ cuentaBancariaId: Number(x.id), documento: ln.documento, clave: String(ln.clave), monto: monto.toFixed(2), asientoId: ln.asientoId }); if (ln.asientoId == null) sa = sa.plus(monto); else conAsiento.add(ln.asientoId); }
+    porCuenta.push({ cuentaBancariaId: Number(x.id), banco: l.banco.banco, alias: l.banco.alias, ingresos: l.totales.ingresos, egresos: l.totales.egresos, neto: l.totales.neto, sinAsiento: sa.toFixed(2), lineas: l.lineas.length });
+    sinAsiento = sinAsiento.plus(sa); neto = neto.plus(l.totales.neto);
+  }
+  const base = { empresaId, entidadId: e, desde: f.desde, hasta: f.hasta, moneda: "GTQ" as const, auxiliarNeto: neto.toFixed(2), auxiliarSinAsiento: sinAsiento.toFixed(2), porCuenta, trazabilidad: traza,
+    aviso: "Auxiliar = libro de bancos (ingresos − egresos acreditados por Tesorería). Mayor = movimiento de los roles BANCOS + TRANSITO_BANCARIO en el período. Lo que el Mayor tiene sin libro se clasifica por origen; el residuo NO se ajusta (laboratorio)." };
+  const [roles] = await c.query<RowDataPacket[]>("SELECT cuenta_id FROM cont_cuentas_rol WHERE empresa_id=? AND entidad_id=? AND rol IN ('BANCOS','TRANSITO_BANCARIO') AND activa=1", [empresaId, e]);
+  if (!roles.length) return { ...base, mayorNeto: null, diferencia: null, mayorSinLibro: [], mayorSinLibroTotal: "0.00", residuoNoExplicado: null, estado: "SIN_CUENTAS_BANCOS" as const };
+  const ids = roles.map(r => Number(r.cuenta_id));
+  const [mv] = await c.query<RowDataPacket[]>(`SELECT a.id asiento_id, SUM(dt.debe-dt.haber) neto, (SELECT ev.tipo_evento FROM cont_eventos ev WHERE ev.empresa_id=a.empresa_id AND ev.entidad_id=a.entidad_id AND ev.asiento_id=a.id LIMIT 1) tipo
+      FROM cont_asientos a JOIN cont_asiento_detalle dt ON dt.asiento_id=a.id AND dt.empresa_id=a.empresa_id AND dt.entidad_id=a.entidad_id
+     WHERE a.empresa_id=? AND a.entidad_id=? AND a.estado='Registrado' AND a.fecha BETWEEN ? AND ? AND dt.cuenta_id IN (${ids.map(() => "?").join(",")}) GROUP BY a.id, a.empresa_id, a.entidad_id ORDER BY a.id`, [empresaId, e, f.desde, f.hasta, ...ids]);
+  let mayor = new Decimal(0); const cat = new Map<string, { monto: Decimal; asientos: number }>(); let fuera = new Decimal(0);
+  for (const r of mv) { const m = d(r.neto); mayor = mayor.plus(m); if (conAsiento.has(Number(r.asiento_id))) continue;
+    const t = String(r.tipo ?? ""), k = t.startsWith("TES_TRANSITO") ? "TRANSITOS_G04" : t.startsWith("TES_MOV_") ? "MOVIMIENTOS_G06_G08" : t === "TES_DESEMBOLSO_LIQUIDADO" ? "LIQUIDACIONES_DE_EGRESOS" : t === "REVERSO" ? "REVERSOS" : t ? "OTROS_EVENTOS" : "ASIENTOS_MANUALES";
+    const x = cat.get(k) ?? { monto: new Decimal(0), asientos: 0 }; cat.set(k, { monto: x.monto.plus(m), asientos: x.asientos + 1 }); fuera = fuera.plus(m); }
+  const dif = neto.minus(mayor), residuo = dif.minus(sinAsiento).plus(fuera);
+  return { ...base, mayorNeto: mayor.toFixed(2), diferencia: dif.toFixed(2), mayorSinLibro: [...cat].map(([categoria, v]) => ({ categoria, monto: v.monto.toFixed(2), asientos: v.asientos })), mayorSinLibroTotal: fuera.toFixed(2), residuoNoExplicado: residuo.toFixed(2),
+    estado: !residuo.isZero() ? "RESIDUO_NO_EXPLICADO" as const : dif.isZero() ? "CONCILIADO" as const : "DIFERENCIA_EXPLICADA" as const };
+});
+
+const celda = (v: string | number | null) => { const t = String(v ?? ""); const s = /^[=+\-@\t\r]/.test(t) ? `'${t}` : t; return /[",\n\r]/.test(s) ? `"${s.replaceAll('"', '""')}"` : s; };
+export const csvProveedoresMayor = (r: ReporteProveedoresMayor) => ["# Proveedores (auxiliar CxP) vs Mayor (laboratorio)", "concepto,monto", `auxiliar_cxp,${r.auxiliarCxp}`, `mayor_proveedores,${r.mayorProveedores ?? ""}`, `diferencia,${r.diferencia ?? ""}`, `facturas_sin_obligacion,${r.explicacion.facturasSinObligacion}`, `desembolsos_sin_pago_cxp,${r.explicacion.desembolsosSinPagoCxp}`, `residuo_no_explicado,${r.residuoNoExplicado ?? ""}`, `estado,${r.estado}`,
+  "", "proveedor_id,proveedor,facturas,saldo,saldo_sin_obligacion", ...r.porProveedor.map(p => [p.proveedorId, p.proveedor, p.facturas, p.saldo, p.saldoSinObligacion].map(celda).join(",")),
+  "", "factura_id,documento,saldo,asiento_obligacion", ...r.facturas.map(f => [f.facturaId, f.documento, f.saldo, f.obligacionAsientoId ?? "SIN_OBLIGACION"].map(celda).join(","))].join("\n");
+export const csvBancosMayor = (r: ReporteBancosMayor) => [`# Bancos (libro) vs Mayor ${r.desde}..${r.hasta} (laboratorio)`, "concepto,monto", `auxiliar_neto,${r.auxiliarNeto}`, `auxiliar_sin_asiento,${r.auxiliarSinAsiento}`, `mayor_neto,${r.mayorNeto ?? ""}`, `diferencia,${r.diferencia ?? ""}`, `mayor_sin_libro,${r.mayorSinLibroTotal}`, `residuo_no_explicado,${r.residuoNoExplicado ?? ""}`, `estado,${r.estado}`,
+  "", "categoria_mayor_sin_libro,monto,asientos", ...r.mayorSinLibro.map(x => [x.categoria, x.monto, x.asientos].map(celda).join(",")),
+  "", "cuenta_bancaria_id,banco,alias,ingresos,egresos,neto,sin_asiento,lineas", ...r.porCuenta.map(x => [x.cuentaBancariaId, x.banco, x.alias, x.ingresos, x.egresos, x.neto, x.sinAsiento, x.lineas].map(celda).join(",")),
+  "", "cuenta_bancaria_id,documento,clave,monto,asiento", ...r.trazabilidad.map(t => [t.cuentaBancariaId, t.documento ?? "", t.clave, t.monto, t.asientoId ?? "SIN_ASIENTO"].map(celda).join(","))].join("\n");

@@ -3,10 +3,11 @@ import { requireTenantModulo } from "@/lib/tenant";
 import { AccesoContable, ambitoDesdeRequest } from "@/lib/contabilidad/ambito";
 import { csv, json, manejarError, NO_STORE } from "@/lib/contabilidad/http-comun";
 import { csvReporteAnticipos, reporteAnticipos } from "@/lib/contabilidad/reportes/anticipos-clientes";
+import { bancosVsMayor, csvBancosMayor, csvProveedoresMayor, proveedoresVsMayor } from "@/lib/contabilidad/reportes/auxiliares-mayor";
 import { diferenciaCarteraMayor } from "@/lib/contabilidad/notas/diferencia-cartera-mayor";
 
 /** MIL-CONSOL-02 Bloque B — reportes de conciliación auxiliar-vs-Mayor (solo lectura, B1 consulta): `anticipos-clientes` y `cartera-mayor`. */
-const PARAMS = ["entidad", "hasta", "cliente", "formato"];
+const PARAMS = ["entidad", "hasta", "desde", "cliente", "formato"];
 export async function GET(req: Request, ctx: { params: Promise<{ slug: string; nombre: string }> }): Promise<NextResponse> {
   const { slug, nombre } = await ctx.params;
   const g = await requireTenantModulo(slug, "contabilidad", false);
@@ -25,6 +26,11 @@ export async function GET(req: Request, ctx: { params: Promise<{ slug: string; n
       const r = await diferenciaCarteraMayor(e, ambito);
       if (fo === "csv") return csv(["# Cartera (auxiliar) vs Mayor de Clientes (laboratorio)", "concepto,monto", `auxiliar_cartera,${r.auxiliarCartera}`, `mayor_clientes,${r.mayorClientes ?? ""}`, `diferencia,${r.diferencia ?? ""}`, `efecto_neto_notas,${r.efectoNetoNotas}`, `residuo_no_explicado,${r.residuoNoExplicado ?? ""}`, `estado,${r.estado}`].join("\n"), "cartera-vs-mayor.csv");
       return json({ reporte: r });
+    }
+    if (nombre === "proveedores-mayor") { const r = await proveedoresVsMayor(e, ambito); return fo === "csv" ? csv(csvProveedoresMayor(r), "proveedores-mayor.csv") : json({ reporte: r }); }
+    if (nombre === "bancos-mayor") {
+      const hasta = sp.get("hasta") ?? new Date(Date.now() - 6 * 3600000).toISOString().slice(0, 10), desde = sp.get("desde") ?? `${hasta.slice(0, 4)}-01-01`;
+      const r = await bancosVsMayor(e, ambito, { desde, hasta }); return fo === "csv" ? csv(csvBancosMayor(r), "bancos-mayor.csv") : json({ reporte: r });
     }
     throw new AccesoContable("Reporte no encontrado.", 404);
   } catch (err) { return manejarError(err, "reportes-lab"); }

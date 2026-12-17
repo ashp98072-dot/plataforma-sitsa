@@ -155,6 +155,24 @@ try {
   check('cartera vs Mayor: la diferencia por notas sin asiento se muestra y no hay residuo no explicado', cRep.status === 200 && cRep.json.reporte.residuoNoExplicado === '0.00' && ['CONCILIADO', 'DIFERENCIA_POR_NOTAS_SIN_ASIENTO'].includes(cRep.json.reporte.estado), cRep.json);
   result.montos.carteraMayor = { auxiliar: cRep.json.reporte.auxiliarCartera, mayor: cRep.json.reporte.mayorClientes, diferencia: cRep.json.reporte.diferencia, efectoNotas: cRep.json.reporte.efectoNetoNotas };
   await foto('r03-cartera-vs-mayor');
+  // B08: proveedores (auxiliar CxP) y bancos (libro) frente al Mayor — pantalla, invariantes, CSV, aislamiento
+  await page.getByRole('tab', { name: 'Proveedores vs Mayor' }).click();
+  await page.getByRole('table', { name: 'Proveedores (auxiliar de CxP) frente al Mayor' }).waitFor({ timeout: 60000 });
+  const pRep = await http(ctxA, 'GET', `/api/empresas/qa/contabilidad/reportes-lab/proveedores-mayor?entidad=${E}`), rp = pRep.json.reporte;
+  check('proveedores vs Mayor: diferencia = auxiliar − Mayor y residuo = diferencia − explicaciones (nada oculto)', pRep.status === 200 && Math.abs(Number(rp.diferencia) - (Number(rp.auxiliarCxp) - Number(rp.mayorProveedores))) < 0.005 && Math.abs(Number(rp.residuoNoExplicado) - (Number(rp.diferencia) - Number(rp.explicacion.facturasSinObligacion) - Number(rp.explicacion.desembolsosSinPagoCxp))) < 0.005, rp);
+  check('proveedores vs Mayor: cada factura con obligación remite a su asiento y la pantalla muestra totales por proveedor', rp.porProveedor.length > 0 && await page.getByRole('table', { name: 'Totales por proveedor' }).count() === 1 && await page.getByRole('table', { name: 'Trazabilidad por factura' }).count() === 1);
+  await foto('r04-proveedores-vs-mayor');
+  const rutaPv = `${out}/proveedores-mayor.csv`; await descargar(page.getByRole('link', { name: 'Exportar CSV' }), rutaPv); check('proveedores vs Mayor: CSV con explicación y trazabilidad', /desembolsos_sin_pago_cxp/.test(fs.readFileSync(rutaPv, 'utf8')) && /factura_id,documento,saldo,asiento_obligacion/.test(fs.readFileSync(rutaPv, 'utf8')));
+  check('proveedores vs Mayor: otra empresa no accede a la entidad A', (await http(ctxB, 'GET', `/api/empresas/qb/contabilidad/reportes-lab/proveedores-mayor?entidad=${E}`)).status >= 400);
+  await page.getByRole('tab', { name: 'Bancos vs Mayor' }).click();
+  await page.getByRole('table', { name: 'Bancos (libro) frente al Mayor' }).waitFor({ timeout: 60000 });
+  const bRep = await http(ctxA, 'GET', `/api/empresas/qa/contabilidad/reportes-lab/bancos-mayor?entidad=${E}&desde=2026-01-01&hasta=2026-12-31`), rb = bRep.json.reporte;
+  check('bancos vs Mayor: diferencia = libro − Mayor y residuo = diferencia − libro sin asiento + Mayor sin libro (nada oculto)', bRep.status === 200 && Math.abs(Number(rb.diferencia) - (Number(rb.auxiliarNeto) - Number(rb.mayorNeto))) < 0.005 && Math.abs(Number(rb.residuoNoExplicado) - (Number(rb.diferencia) - Number(rb.auxiliarSinAsiento) + Number(rb.mayorSinLibroTotal))) < 0.005, rb);
+  check('bancos vs Mayor: totales por cuenta bancaria y trazabilidad a asientos en pantalla', rb.porCuenta.length > 0 && await page.getByRole('table', { name: 'Totales por cuenta bancaria' }).count() === 1 && await page.getByRole('table', { name: 'Trazabilidad a documentos y asientos' }).count() === 1);
+  await page.getByLabel('Desde (bancos vs Mayor)').fill('2026-12-01'); await page.getByLabel('Hasta (bancos vs Mayor)').fill('2026-12-31'); await page.getByText('Período 2026-12-01 a 2026-12-31').waitFor({ timeout: 60000 });
+  await foto('r05-bancos-vs-mayor');
+  const rutaBm = `${out}/bancos-mayor.csv`; await descargar(page.getByRole('link', { name: 'Exportar CSV' }), rutaBm); check('bancos vs Mayor: CSV con el período, el residuo y la trazabilidad', /2026-12-01\.\.2026-12-31/.test(fs.readFileSync(rutaBm, 'utf8')) && /residuo_no_explicado/.test(fs.readFileSync(rutaBm, 'utf8')));
+  check('bancos vs Mayor: rango inválido rechazado (400) y otra empresa sin acceso', (await http(ctxA, 'GET', `/api/empresas/qa/contabilidad/reportes-lab/bancos-mayor?entidad=${E}&desde=2026-12-31&hasta=2026-01-01`)).status === 400 && (await http(ctxB, 'GET', `/api/empresas/qb/contabilidad/reportes-lab/bancos-mayor?entidad=${E}`)).status >= 400);
   // ---------- 5) G04 Depósitos en tránsito (Q1,000): recibir y preparar por la interfaz, confirmación independiente por otra persona, liquidación contra el extracto y reversión ----------
   const ctx94 = await browser.newContext(); await ctx94.addCookies([{ name: 'sitsa_session', value: await token(94, 'u94', 1, 'qa'), url: BASE }]);
   const t0 = { transito: await saldo('1105'), banco: await saldo('1101'), prov: await saldo('2101') };

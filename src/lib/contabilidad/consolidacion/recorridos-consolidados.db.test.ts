@@ -73,6 +73,7 @@ import { solicitarTransferencia, autorizarTransferencia, ejecutarTransferencia, 
 import { registrarAsiento } from "@/lib/contabilidad/asientos";
 import { disponibilidadBancaria, csvDisponibilidad } from "@/lib/tesoreria/disponibilidad";
 import { solicitarMovimiento, autorizarMovimiento, rechazarMovimiento, contabilizarMovimiento, conciliarMovimiento, desconciliarMovimiento, revertirMovimiento, configurarReglaMovimiento, listarMovimientos, historialMovimiento, csvMovimientos } from "@/lib/tesoreria/movimientos";
+import { proveedoresVsMayor, bancosVsMayor, csvProveedoresMayor, csvBancosMayor } from "@/lib/contabilidad/reportes/auxiliares-mayor";
 import { registrarIngresoTx } from "@/lib/tesoreria/ingresos";
 import { reporteAnticipos, csvReporteAnticipos } from "@/lib/contabilidad/reportes/anticipos-clientes";
 import { balanceJerarquico, csvBalanceJerarquico } from "@/lib/contabilidad/reportes/balance-jerarquico";
@@ -917,6 +918,50 @@ describe.skipIf(!habilitado)("MIL-CONSOL-01 E: recorridos de negocio sobre el es
     expect(await saldo(A, "2101")).toBe(s0.prov); expect(await saldo(A, "5101")).toBe(s0.gasto);
     const tot = (await q("SELECT COALESCE(SUM(debe),0) d, COALESCE(SUM(haber),0) h FROM cont_asiento_detalle WHERE entidad_id=10"))[0]; expect(Number(tot.d)).toBe(Number(tot.h));
   }, 240000);
+
+  it("B08: auxiliares vs Mayor — proveedores (CxP) y bancos (libro) con diferencias explícitas, explicación comprobable, residuo sin ocultar, trazabilidad, CSV y aislamiento", async () => {
+    const P0 = await proveedoresVsMayor(1, CA);
+    const dec = (n: number) => (Math.round(n * 100) / 100).toFixed(2), num = (v: string | null) => Number(v);
+    // Invariantes: el auxiliar es la suma de las facturas con saldo; diferencia = auxiliar − Mayor; residuo = diferencia − explicaciones
+    expect(num(P0.auxiliarCxp)).toBeCloseTo(P0.facturas.reduce((t, f) => t + Number(f.saldo), 0), 2);
+    expect(P0.diferencia).toBe(dec(num(P0.auxiliarCxp) - num(P0.mayorProveedores)));
+    expect(P0.residuoNoExplicado).toBe(dec(num(P0.diferencia) - num(P0.explicacion.facturasSinObligacion) - num(P0.explicacion.desembolsosSinPagoCxp)));
+    expect(num(P0.mayorProveedores)).toBe(-(await saldo(A, "2101")));
+    for (const f of P0.facturas) if (f.obligacionAsientoId != null) expect((await q("SELECT COUNT(*) n FROM cont_asientos WHERE id=?", [f.obligacionAsientoId]))[0].n).toBe(1);   // trazabilidad al asiento
+    // (1) Factura con saldo SIN obligación contabilizada: la diferencia sube EXACTAMENTE su saldo y el residuo no cambia
+    const fSin = await registrarFactura(1, 10, actor, { proveedorId: 5, serie: "B08", numero: "0001", fechaDocumento: "2026-12-09", fechaVencimiento: "2026-12-30", baseNeto: "109.82", ivaMonto: "13.18" });
+    await registrarMonedaFacturaCxpLab(1, 10, actor, fSin.factura.id, "GTQ");
+    const P1 = await proveedoresVsMayor(1, CA);
+    expect(P1.explicacion.facturasSinObligacion).toBe(dec(num(P0.explicacion.facturasSinObligacion) + 123)); expect(P1.diferencia).toBe(dec(num(P0.diferencia) + 123)); expect(P1.residuoNoExplicado).toBe(P0.residuoNoExplicado);
+    expect(P1.facturas.find(f => f.facturaId === fSin.factura.id)).toMatchObject({ saldo: "123.00", obligacionAsientoId: null });
+    expect(P1.porProveedor.find(p => p.proveedorId === 5)!.saldoSinObligacion).toBe(dec(num(P0.porProveedor.find(p => p.proveedorId === 5)?.saldoSinObligacion ?? "0") + 123));
+    // (2) Cheque a proveedor SIN pago de CxP vinculado: baja el Mayor y no el auxiliar; queda explicado y trazado (es el «cheque sin origen acreditado» de H11)
+    const [[chq]] = await b.pool.query<RowDataPacket[]>("SELECT id FROM tes_chequeras WHERE empresa_id=1 AND entidad_id=10 AND cuenta_bancaria_id=? ORDER BY id LIMIT 1", [banco]);
+    let dS: Desembolso = await crearDesembolso(A, U, { cuentaBancariaId: banco, instrumento: "CHEQUE", moneda: "GTQ", monto: "60.00", fechaDocumento: "2026-12-10", beneficiarioTipo: "PROVEEDOR", beneficiarioRef: 5, beneficiarioNombre: "Proveedor 5", concepto: "Cheque B08 sin pago", claveIdempotencia: clave("des") });
+    dS = await solicitarDesembolso(A, U, dS.id, { version: dS.version }); dS = await autorizarDesembolso(A, U2, dS.id, { version: dS.version });
+    const kS = await emitirCheque(A, U, dS.id, { version: dS.version, chequeraId: Number(chq.id), fechaCheque: "2026-12-10" });
+    const P2 = await proveedoresVsMayor(1, CA);
+    expect(P2.explicacion.desembolsosSinPagoCxp).toBe(dec(num(P1.explicacion.desembolsosSinPagoCxp) + 60)); expect(P2.diferencia).toBe(dec(num(P1.diferencia) + 60)); expect(P2.residuoNoExplicado).toBe(P1.residuoNoExplicado);
+    expect(P2.desembolsosSinPago.find(x => x.desembolsoId === dS.id)).toMatchObject({ monto: "60.00" });
+    const csvP = csvProveedoresMayor(P2); expect(csvP).toContain("SIN_OBLIGACION"); expect(csvP).toContain("desembolsos_sin_pago_cxp");
+    await anularCheque(A, U, kS.id, { version: kS.version, motivo: "Cierre del caso B08 (sintético)" });
+    expect((await proveedoresVsMayor(1, CA)).explicacion.desembolsosSinPagoCxp).toBe(P1.explicacion.desembolsosSinPagoCxp);
+    // Bancos: libro vs Mayor (BANCOS + TRANSITO) con el mismo método de deltas
+    const R = { desde: "2026-01-01", hasta: "2026-12-31" }, B0 = await bancosVsMayor(1, CA, R);
+    expect(B0.diferencia).toBe(dec(num(B0.auxiliarNeto) - num(B0.mayorNeto))); expect(B0.residuoNoExplicado).toBe(dec(num(B0.diferencia) - num(B0.auxiliarSinAsiento) + num(B0.mayorSinLibroTotal)));
+    expect(B0.porCuenta.length).toBeGreaterThan(0); expect(B0.trazabilidad.length).toBeGreaterThan(0); expect(B0.trazabilidad.every(t => t.asientoId == null || t.asientoId > 0)).toBe(true);
+    // Un movimiento bancario (G06/G08) contabilizado en BANCOS no está en el libro: aparece como «MOVIMIENTOS_G06_G08», explicado y con el residuo intacto
+    const { movimiento: mv } = await solicitarMovimiento(A, U, { tipo: "COMISION", cuentaBancariaId: banco, monto: "35.00", moneda: "GTQ", fecha: "2026-12-16", motivo: "Comisión del caso B08", evidencia: "NB-B08-0001", claveIdempotencia: clave("mov") });
+    await autorizarMovimiento(A, U2, mv.id); await contabilizarMovimiento(A, U2, mv.id);
+    const B1 = await bancosVsMayor(1, CA, R), cat = (r: typeof B1) => num(r.mayorSinLibro.find(x => x.categoria === "MOVIMIENTOS_G06_G08")?.monto ?? "0");
+    expect(cat(B1)).toBe(dec(cat(B0) - 35) === "-0.00" ? 0 : Number(dec(cat(B0) - 35))); expect(B1.diferencia).toBe(dec(num(B0.diferencia) + 35)); expect(B1.residuoNoExplicado).toBe(B0.residuoNoExplicado);
+    await revertirMovimiento(A, U2, mv.id, { motivo: "Cierre del caso B08" });
+    expect(csvBancosMayor(B1)).toContain("MOVIMIENTOS_G06_G08");
+    await expect(bancosVsMayor(1, CA, { desde: "2026-12-31", hasta: "2026-01-01" })).rejects.toBeTruthy();
+    // Aislamiento: la otra empresa/entidad ve solo lo suyo
+    const PB = await proveedoresVsMayor(1, CB); expect(PB.entidadId).toBe(11); expect(PB.facturas.length).toBe(0);
+    expect((await proveedoresVsMayor(2, CO)).facturas.every(f => !P1.facturas.some(g => g.facturaId === f.facturaId && g.documento === f.documento))).toBe(true);
+  }, 180000);
 
   it("N0: deja insumos para el recorrido de navegador (factura emitida pendiente de cobro, cuenta bancaria, cliente) cuando CONS_INSUMOS_ARCHIVO está definido", async () => {
     if (!process.env.CONS_INSUMOS_ARCHIVO) return;
