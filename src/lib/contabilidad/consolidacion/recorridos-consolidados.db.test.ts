@@ -106,7 +106,11 @@ describe.skipIf(!habilitado)("MIL-CONSOL-01 E: recorridos de negocio sobre el es
     const l = Number((await b.pool.query<ResultSetHeader>("INSERT INTO compras_requerimiento_lineas (empresa_id, requerimiento_id, orden, fecha, proveedor_id, proveedor_nombre_snapshot, repuesto_descripcion, serie_factura, numero_factura, total) VALUES (1,?,1,'2026-12-01',5,'Proveedor 5','Repuesto sintético','B','9001','1000.00')", [r]))[0].insertId);
     const [[ver]] = await b.pool.query<RowDataPacket[]>("SELECT version FROM compras_requerimientos WHERE id=?", [r]);
     // Recepción REAL (escritor de laboratorio con idempotencia y auditoría)
-    const rec = await registrarRecepcionEnLaboratorio({ empresaId: 1, requerimientoId: r, lineaId: l, actorId: 91, version: Number(ver.version), clave: clave("recepcion").padEnd(16, "x"), hecho: { tipo: "BIEN_ACEPTADO", receptor: "Bodega A", cantidad: "10", unidad: "UND" } });
+    // Con la guarda REAL del perfil de CI (BD mil_ci_sintetico) el escritor de recepción —que exige su propio perfil mil04_lab_<hex>— no es alcanzable:
+    // ese escritor queda acreditado en la pasada del job instalacion-consolidada; aquí solo se siembra el evento para continuar el recorrido.
+    const rec = process.env.CONS_GUARDA_REAL === "SI"
+      ? { repetido: false, id: String(Number((await b.pool.query<ResultSetHeader>("INSERT INTO mil04_eventos_lab (empresa_id,requerimiento_id,linea_id,actor_id,version_requerimiento,tipo,contenido) VALUES (1,?,?,91,?,'BIEN_ACEPTADO','{}')", [r, l, Number(ver.version)]))[0].insertId)) }
+      : await registrarRecepcionEnLaboratorio({ empresaId: 1, requerimientoId: r, lineaId: l, actorId: 91, version: Number(ver.version), clave: clave("recepcion").padEnd(16, "x"), hecho: { tipo: "BIEN_ACEPTADO", receptor: "Bodega A", cantidad: "10", unidad: "UND" } });
     expect(rec.repetido).toBe(false);
     expect(await conteo("mil04_eventos_lab", `requerimiento_id=${r}`)).toBe(1);
     const ev = await contabilizarOperacion(1, CA, { tipoEvento: "OP_COMPRA_RECEPCION", origenId: l });
