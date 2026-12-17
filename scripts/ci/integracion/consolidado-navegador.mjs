@@ -37,7 +37,11 @@ try {
   await qd("UPDATE empresas SET modulos_json='[\"contabilidad\",\"facturacion\",\"compras\",\"reportes\",\"tms\"]' WHERE id IN (1,2)");
   const env = { ...process.env, DB_HOST: '127.0.0.1', DB_PORT: DBPORT, DB_USER: 'mil_ci_app', DB_PASSWORD: '', DB_NAME: insumos.db, AUTH_SECRET: secret, NEXT_TELEMETRY_DISABLED: '1',
     MIL_LAB_PERFIL: 'ci-desechable', MIL06_ESTADOS_LAB: 'si', MIL07_CXP_ANTICIPOS_LAB: 'si', MIL04_LAB: 'aislado-3407', MIL04_DB: insumos.db, NOTAS_FISCALES_PUERTO: 'SIMULADO_LABORATORIO' };
-  next = spawn(process.execPath, ['node_modules/next/dist/bin/next', 'dev', '--hostname', '127.0.0.1', '--port', PORT, '--webpack'], { env, stdio: ['ignore', 'pipe', 'pipe'] });
+  // Servidor COMPILADO (next build --experimental-build-mode compile + next start): sin compilación bajo demanda ni recargas de HMR, que eran la causa estructural de «Manifest file is empty». `CONS_NEXT_MODO=dev` conserva el servidor de desarrollo.
+  const compilado = (process.env.CONS_NEXT_MODO ?? 'dev') === 'compilado';
+  if (compilado) assert(fs.existsSync('.next/BUILD_ID'), 'CONS_NEXT_MODO=compilado exige haber compilado antes (.next/BUILD_ID)');
+  next = spawn(process.execPath, ['node_modules/next/dist/bin/next', compilado ? 'start' : 'dev', '--hostname', '127.0.0.1', '--port', PORT, ...(compilado ? [] : ['--webpack'])], { env, stdio: ['ignore', 'pipe', 'pipe'] });
+  console.log(`Servidor Next: ${compilado ? 'compilado (next start)' : 'desarrollo (next dev)'}`);
   next.stdout.on('data', d => { nextLog += d; }); next.stderr.on('data', d => { nextLog += d; });
   let ready = false;
   for (let i = 0; i < 180; i++) { if (next.exitCode !== null) throw Error('Next finalizó'); try { await fetch(`${BASE}/login`); ready = true; break; } catch { await new Promise(r => setTimeout(r, 1000)); } }

@@ -130,9 +130,12 @@ jobs:
         run: |
           mkdir -p artifacts/consolidado-navegador
           npx vitest run src/lib/contabilidad/consolidacion/recorridos-consolidados.db.test.ts --no-file-parallelism
+      - name: Compilar Next una sola vez (modo compile: sin type-check de .next/types ni prerender; tsc se verifica en suite-completa)
+        run: NEXT_TELEMETRY_DISABLED=1 node node_modules/next/dist/bin/next build --webpack --experimental-build-mode compile
       - name: Recorrido de navegador consolidado (Next real, guarda REAL, escrituras HTTP reales)
         env:
           CONS_NAV: 'SI'
+          CONS_NEXT_MODO: 'compilado'
           CONS_DB_PORT: '3407'
           CONS_INSUMOS_ARCHIVO: artifacts/consolidado-navegador/insumos.json
           CHROME_BIN: /usr/bin/google-chrome
