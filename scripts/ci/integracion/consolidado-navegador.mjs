@@ -37,7 +37,7 @@ try {
   await qd("UPDATE empresas SET modulos_json='[\"contabilidad\",\"facturacion\",\"compras\",\"reportes\",\"tms\"]' WHERE id IN (1,2)");
   const env = { ...process.env, DB_HOST: '127.0.0.1', DB_PORT: DBPORT, DB_USER: 'mil_ci_app', DB_PASSWORD: '', DB_NAME: insumos.db, AUTH_SECRET: secret, NEXT_TELEMETRY_DISABLED: '1',
     MIL_LAB_PERFIL: 'ci-desechable', MIL06_ESTADOS_LAB: 'si', MIL07_CXP_ANTICIPOS_LAB: 'si', MIL04_LAB: 'aislado-3407', MIL04_DB: insumos.db, NOTAS_FISCALES_PUERTO: 'SIMULADO_LABORATORIO' };
-  // Servidor COMPILADO (next build --experimental-build-mode compile + next start): sin compilación bajo demanda ni recargas de HMR, que eran la causa estructural de «Manifest file is empty». `CONS_NEXT_MODO=dev` conserva el servidor de desarrollo.
+  // Servidor: `CONS_NEXT_MODO=dev` (por defecto, next dev) o `compilado` (next start). HALLAZGO MIL-CONSOL-04: un build de producción hornea NODE_ENV=production en los bundles y la guarda de laboratorio (modoLaboratorioSintetico, que NO se modifica) rechaza los endpoints de laboratorio con «Laboratorio no disponible»; por eso el CI usa `dev` con calentamiento secuencial y reintentos. El modo compilado sirve solo para recorridos que no usan endpoints de laboratorio.
   const compilado = (process.env.CONS_NEXT_MODO ?? 'dev') === 'compilado';
   if (compilado) assert(fs.existsSync('.next/BUILD_ID'), 'CONS_NEXT_MODO=compilado exige haber compilado antes (.next/BUILD_ID)');
   next = spawn(process.execPath, ['node_modules/next/dist/bin/next', compilado ? 'start' : 'dev', '--hostname', '127.0.0.1', '--port', PORT, ...(compilado ? [] : ['--webpack'])], { env: compilado ? { ...env, NODE_ENV: 'test' } : env, stdio: ['ignore', 'pipe', 'pipe'] });   // `next start` fuerza NODE_ENV=production y la guarda de laboratorio (modoLaboratorioSintetico) lo rechaza a propósito: este proceso de CI desechable declara NODE_ENV=test; la guarda NO se modifica
@@ -78,7 +78,7 @@ try {
 
   // Calentamiento de TODAS las rutas nuevas de MIL-CONSOL-03 (páginas y API) una por una, antes de operar: compilar varias a la vez rompe next dev («Manifest file is empty»)
   { const E0 = insumos.entidadId, RA = '/api/empresas/qa/contabilidad';
-    for (const r of [`/e/qa/contabilidad/reportes-financieros`, `/e/qa/contabilidad/catalogo-grupos`, `${RA}/reportes-lab/compras-ventas?entidad=${E0}`, `${RA}/reportes-lab/proveedores-mayor?entidad=${E0}`, `${RA}/reportes-lab/bancos-mayor?entidad=${E0}`, `${RA}/estados/jerarquia?entidad=${E0}`, `${RA}/estados/cierre/precierre?entidad=${E0}&tipo=MENSUAL&desde=2019-03-01&hasta=2019-03-31`, `${RA}/estados/cierre/lista?entidad=${E0}`,
+    for (const r of [`/e/qa/contabilidad/reportes-financieros`, `/e/qa/contabilidad/catalogo-grupos`, `${RA}/reportes-lab/compras-ventas?entidad=${E0}`, `${RA}/reportes-lab/proveedores-mayor?entidad=${E0}`, `${RA}/reportes-lab/bancos-mayor?entidad=${E0}`, `${RA}/estados/jerarquia?entidad=${E0}`, `${RA}/estados/trazabilidad?entidad=${E0}&asientoId=1`, `${RA}/estados/cierre/precierre?entidad=${E0}&tipo=MENSUAL&desde=2019-03-01&hasta=2019-03-31`, `${RA}/estados/cierre/lista?entidad=${E0}`,
       ...['transitos', 'transferencias', 'movimientos', 'disponibilidad', 'cheques-obligaciones'].map(n => `${RA}/tesoreria/${n}?entidad=${E0}`)]) {
       for (let i = 0; i < 4; i++) { let st = 0; try { st = (await ctxA.request.get(`${BASE}${r}`, { timeout: T })).status(); } catch { /* reintento */ } if (st > 0 && st < 500) break; await new Promise(x => setTimeout(x, 3000)); }
     } }

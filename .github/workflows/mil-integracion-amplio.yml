@@ -141,12 +141,9 @@ jobs:
           DB_PASSWORD: ''
           DB_NAME: mil_ci_sintetico
         run: npx vitest run src/lib/contabilidad/cxc/consolidado-esquema.db.test.ts
-      - name: 'Compilar Next una sola vez (modo compile, sin type-check de .next/types ni prerender; tsc se verifica en suite-completa)'
-        run: NEXT_TELEMETRY_DISABLED=1 node node_modules/next/dist/bin/next build --webpack --experimental-build-mode compile
       - name: Recorrido de navegador consolidado (Next real, guarda REAL, escrituras HTTP reales)
         env:
           CONS_NAV: 'SI'
-          CONS_NEXT_MODO: 'compilado'
           CONS_DB_PORT: '3407'
           CONS_INSUMOS_ARCHIVO: artifacts/consolidado-navegador/insumos.json
           CHROME_BIN: /usr/bin/google-chrome
