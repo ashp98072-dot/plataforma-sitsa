@@ -417,6 +417,14 @@ describe.skipIf(!enabled)('cobro integrado con Tesorería en MariaDB real', () =
     const c2=await getPool().getConnection();try{await c2.beginTransaction();const cartera=await consultarCxcAbiertosTx(c2,1,a,'2026-12-31',20);expect(cartera.documentos.find(x=>x.id===abiertoId)?.saldo).toBe('1000.00');await c2.commit();}finally{c2.release();}
   });
 
+  it('rechaza aplicación y reserva de anticipo sin ingreso acreditado',async()=>{
+    const ant=await registrarAnticipoLab(actor,10,{clienteId:20,fecha:'2026-12-10',monto:'100.00',referencia:'ANT-SIN-EVIDENCIA',clave:'anticipo-sin-evidencia',moneda:'GTQ'});
+    await expect(aplicarAnticipoLab(actor,10,{anticipoId:ant.id,facturaId:109,fecha:'2026-12-10',monto:'10.00',clave:'aplicar-sin-evidencia'})).rejects.toMatchObject({codigo:'ANTICIPO_NO_ACREDITADO'});
+    await expect(reservarDevolucionLab(actor,10,{anticipoId:ant.id,fecha:'2026-12-10',monto:'10.00',referencia:'SIN-EVIDENCIA',cuentaBancariaId:1,clave:'reservar-sin-evidencia'})).rejects.toMatchObject({codigo:'ANTICIPO_NO_ACREDITADO'});
+    const [fila]=await rows('SELECT (SELECT COUNT(*) FROM fact_anticipo_aplicacion_lab WHERE anticipo_id=?) aplicaciones,(SELECT COUNT(*) FROM fact_anticipo_devolucion_lab WHERE anticipo_id=?) reservas',[ant.id,ant.id]);expect(Number(fila.aplicaciones)).toBe(0);expect(Number(fila.reservas)).toBe(0);
+    expect((await listarAnticiposLab(actor,10)).find(x=>x.id===ant.id)?.disponible).toBe('0.00');
+  });
+
   it('HTTP real autentica, verifica B1 y persiste la aplicacion migrada',async()=>{
     await admin.query("ALTER TABLE empresas ADD COLUMN codigo VARCHAR(20) DEFAULT 'QA',ADD COLUMN nombre VARCHAR(100) DEFAULT 'Empresa sintetica',ADD COLUMN slug VARCHAR(40) DEFAULT 'qa',ADD COLUMN logo_url VARCHAR(200) NULL,ADD COLUMN activa TINYINT DEFAULT 1,ADD COLUMN modulos_json TEXT NULL; UPDATE empresas SET modulos_json='[\"contabilidad\"]' WHERE id=1; ALTER TABLE usuarios ADD COLUMN rol_global VARCHAR(40) DEFAULT 'Contabilidad',ADD COLUMN acceso_todas_empresas TINYINT DEFAULT 0; ALTER TABLE usuario_modulo ADD COLUMN puede_crear INT DEFAULT 0,ADD COLUMN puede_eliminar INT DEFAULT 0; INSERT INTO usuario_modulo(usuario_id,empresa_id,modulo,puede_ver,puede_editar) VALUES(91,NULL,'cxc_cuentas',1,1)");
     const a={entidadId:10,usuarioId:91,admin:false},c=await getPool().getConnection();let abiertoId=0;

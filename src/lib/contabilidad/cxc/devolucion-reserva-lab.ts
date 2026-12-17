@@ -20,6 +20,7 @@ export async function reservarDevolucionLab(actor:ActorCobro,entidad:number,e:Re
   await exigirLab(c);await bloquearAmbito(c,actor.empresaId,{entidadId:entidad,usuarioId:actor.usuarioId,admin:false},true);await exigirAccesoTx(c,actor,entidad,true);
   const [anticipos]=await c.query<RowDataPacket[]>("SELECT id,cliente_id,monto,moneda,huella,DATE_FORMAT(fecha,'%Y-%m-%d') fecha FROM fact_anticipo_lab WHERE empresa_id=? AND entidad_id=? AND id=? FOR UPDATE",[actor.empresaId,entidad,e.anticipoId]);
   const a=anticipos[0];if(!a)throw new ErrorCobro('Anticipo no disponible.',404,'ANTICIPO_NO_ENCONTRADO');
+  if(!String(a.huella).startsWith('G'))throw new ErrorCobro('El anticipo no tiene ingreso acreditado.',409,'ANTICIPO_NO_ACREDITADO');
   if(String(a.huella).startsWith('G')){const [ingresos]=await c.query<RowDataPacket[]>("SELECT id FROM tes_ingresos_lab WHERE empresa_id=? AND entidad_id=? AND origen_tipo='CXC_ANTICIPO_CLIENTE' AND origen_id=? AND estado='REGISTRADO' FOR UPDATE",[actor.empresaId,entidad,e.anticipoId]);if(ingresos.length!==1)throw new ErrorCobro('Ingreso del anticipo no disponible.',409,'INGRESO_NO_DISPONIBLE');}
   if(!['GTQ','USD'].includes(a.moneda)||e.fecha<String(a.fecha))throw new ErrorCobro('Moneda o fecha no acreditada.',409,'DATOS_INVALIDOS');
   const [previos]=await c.query<RowDataPacket[]>('SELECT id,huella FROM fact_anticipo_devolucion_lab WHERE empresa_id=? AND entidad_id=? AND clave=? FOR UPDATE',[actor.empresaId,entidad,e.clave]);
