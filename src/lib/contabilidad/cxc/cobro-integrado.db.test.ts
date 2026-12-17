@@ -16,6 +16,7 @@ import mysql, { type Connection, type RowDataPacket } from 'mysql2/promise';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { getPool } from '@/lib/db';
 import { anularCobro, registrarCobro, facturasPendientesCliente } from '@/lib/facturacion/cobros';
+import { listarAntiguedadCxc, listarAntiguedadParaExportar } from '@/lib/facturacion/antiguedad-cxc';
 import { importarExtracto } from '@/lib/tesoreria/conciliacion';
 import { conciliarIngresosAutomatico, deshacerConciliacionIngreso, historialConciliacionesIngreso } from '@/lib/tesoreria/conciliacion-ingresos';
 import { definirReglaTx } from '@/lib/contabilidad/motor';
@@ -68,7 +69,7 @@ describe.skipIf(!enabled)('cobro integrado con Tesorería en MariaDB real', () =
       INSERT INTO tes_politica_entidad(empresa_id,entidad_id,contabilizacion,actualizado_por) VALUES(1,10,'LABORATORIO',91);`);
     for(const t of ['fact_cobros','fact_cobro_aplicaciones'])await admin.query(table(t));
     await admin.query('CREATE TABLE fact_pago_confirmaciones(id INT AUTO_INCREMENT PRIMARY KEY,empresa_id INT,cobro_id INT,estado VARCHAR(20)) ENGINE=InnoDB');
-    await admin.query(`ALTER TABLE fact_facturas ADD COLUMN fecha_emision DATE NOT NULL DEFAULT '2026-12-01';
+    await admin.query(`ALTER TABLE fact_facturas ADD COLUMN fecha_emision DATE NOT NULL DEFAULT '2026-12-01', ADD COLUMN cliente_nombre_snapshot VARCHAR(100) NULL;
       ALTER TABLE usuarios ADD COLUMN nombre VARCHAR(100) NULL;
       CREATE TABLE usuario_modulo(usuario_id INT,empresa_id INT NULL,modulo VARCHAR(80),puede_ver INT,puede_editar INT); INSERT INTO usuario_modulo VALUES(91,NULL,'cxc_cobros',1,1),(91,NULL,'cxc_anular_cobro',1,1);
       DROP TABLE fact_anticipo_aplicacion_lab;
@@ -380,6 +381,10 @@ describe.skipIf(!enabled)('cobro integrado con Tesorería en MariaDB real', () =
     expect((await aplicarEfectoNotaLab(1,a,307)).saldo).toBe('550.00');
     const c=await getPool().getConnection();try{const estado=await estadoCuentaLab(c,1,10,20,'GTQ');expect(estado.facturas.find(x=>x.id===109)?.saldo).toBe('550.00');}finally{c.release();}
     expect((await facturasPendientesCliente(1,10,20)).find(x=>x.facturaId===109)?.saldo).toBe('550.00');
+    const filtros={entidad:10,clienteId:20,moneda:'GTQ'};
+    expect((await listarAntiguedadCxc(1,filtros,'2026-12-31')).filas.find(x=>x.facturaId===109)?.saldoPendiente).toBe('550.00');
+    const exportacion=await listarAntiguedadParaExportar(1,filtros,'2026-12-31');
+    expect(exportacion.ok && exportacion.filas.find(x=>x.facturaId===109)?.saldoPendiente).toBe('550.00');
     await admin.query("UPDATE fact_notas_lab SET estado='ANULADA',anulado_en=NOW(),anulado_por=91,motivo_anulacion='Prueba sintetica' WHERE id=205; INSERT INTO fact_notas_efectos_lab(id,empresa_id,entidad_id,nota_id,factura_id,efecto,monto) VALUES(308,1,10,205,109,'REVERTIR_NC_CXC',200)");
     expect((await aplicarEfectoNotaLab(1,a,308)).saldo).toBe('750.00');
   });
