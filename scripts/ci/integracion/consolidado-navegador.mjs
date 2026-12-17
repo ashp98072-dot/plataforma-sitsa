@@ -306,13 +306,21 @@ try {
   check('transferencia: reversión vinculada restaura ambos saldos', Math.abs(await saldo('1101') - g0.a) < 0.005 && Math.abs(await saldo('1102') - g0.b) < 0.005 && (await qd("SELECT estado FROM tes_transferencias_lab WHERE id=?", [trf.id]))[0].estado === 'REVERTIDA');
   check('transferencia: otra empresa no accede', aislado(await http(ctxB, 'GET', `/api/empresas/qb/contabilidad/tesoreria/transferencias?entidad=${E}`)));
   // 5c) G13: disponibilidad bancaria — la pantalla muestra el saldo contable y el bancario acreditado por separado y NO inventa disponibilidad sin extracto
-  await page.getByRole('tab', { name: 'Disponibilidad' }).click();
-  await page.getByRole('table', { name: 'Disponibilidad bancaria por cuenta' }).waitFor({ timeout: 60000 });
-  const cuerpoD = await page.locator('table').filter({ hasText: 'Disponibilidad estimada' }).first().innerText();
+  let cuerpoD = '', notaD = '';
+  for (let i = 0; i < 3; i++) {   // el servidor de desarrollo puede recargar la página al compilar otras rutas: se reubica y se reintenta
+    try {
+      await page.getByRole('tab', { name: 'Disponibilidad' }).click();
+      await page.getByRole('table', { name: 'Disponibilidad bancaria por cuenta' }).waitFor({ timeout: 60000 });
+      cuerpoD = await page.locator('table').filter({ hasText: 'Disponibilidad estimada' }).first().innerText();
+      notaD = (await page.getByRole('note').allInnerTexts()).join(' ');
+      if (/Saldo contable/.test(cuerpoD) && notaD.includes('NO es disponibilidad bancaria real')) break;
+    } catch (e) { if (i === 2) throw e; }
+    console.log(`AVISO disponibilidad: pantalla no estable; reintento ${i + 1}`); await page.reload({ waitUntil: 'domcontentloaded', timeout: T }); await page.getByLabel('Entidad contable').selectOption(String(E));
+  }
   const apiD = await http(ctxA, 'GET', `/api/empresas/qa/contabilidad/tesoreria/disponibilidad?entidad=${E}`);
   const filaZ = apiD.json.reporte.filas.find(f => f.banco === 'Banco Z');
   check('disponibilidad: el reporte separa saldo contable (3000.00), bancario acreditado (3250.00), egresos en tránsito (150.00), compromisos (100.00) y disponibilidad estimada (3000.00); sin tránsito ni cheque pendiente', !!filaZ && filaZ.saldoContable === '3000.00' && filaZ.saldoBancarioAcreditado === '3250.00' && filaZ.residuoSinExplicar === '0.00' && filaZ.egresosEnTransito === '150.00' && filaZ.compromisosAutorizados === '100.00' && filaZ.chequesPendientes === '0.00' && filaZ.ingresosEnTransito === '0.00' && filaZ.disponibilidadEstimada === '3000.00', filaZ);
-  check('disponibilidad: la pantalla muestra los encabezados que distinguen contable de bancario y el aviso', /Saldo contable/.test(cuerpoD) && /Saldo bancario acreditado/.test(cuerpoD) && /Cheques pendientes/.test(cuerpoD) && (await page.getByRole('note').innerText()).includes('NO es disponibilidad bancaria real'));
+  check('disponibilidad: la pantalla muestra los encabezados que distinguen contable de bancario y el aviso', /Saldo contable/.test(cuerpoD) && /Saldo bancario acreditado/.test(cuerpoD) && /Cheques pendientes/.test(cuerpoD) && notaD.includes('NO es disponibilidad bancaria real'));
   check('disponibilidad: las cuentas sin extracto no inventan saldo bancario', apiD.json.reporte.filas.filter(f => f.estado === 'SIN_EXTRACTO').every(f => f.saldoBancarioAcreditado === null && f.disponibilidadEstimada === null));
   await page.getByLabel('Filtrar por banco').fill('Banco Z'); await page.waitForFunction(() => document.querySelectorAll('table tbody tr').length === 1, null, { timeout: 60000 });
   await foto('t07-disponibilidad');

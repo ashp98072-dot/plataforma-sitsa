@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""MIL-CONSOL-02 P7 — seis indicadores SEPARADOS por requisito. No altera la serie histórica (columna Clase de la matriz).
+"""MIL-CONSOL-02 P7 (actualizado en MIL-CONSOL-03) — seis indicadores SEPARADOS por requisito. No altera la serie histórica (columna Clase de la matriz).
 Reglas conservadoras: solo se marca SI con evidencia explícita; sin evidencia queda NO. Uso: python3 indicadores_p7.py"""
 import csv, collections, os
 AQUI = os.path.dirname(os.path.abspath(__file__)); BASE = os.path.join(AQUI, '..')
@@ -23,10 +23,17 @@ EVID = {
  'E10': dict(archivos='anularCobro (cxc/cobros-aplicados/[id]/anular)', prueba=CONS+' (F1); scripts/ci/integracion/consolidado-navegador.mjs (anulación HTTP real)', ci='instalacion-consolidada + navegador-consolidado', integ='F1', nav='CONSOLIDADO'),
  'F11': dict(archivos='src/lib/contabilidad/cxp/* (contabilizarObligacionCxp, asiento de pago)', prueba=CONS+' (E1)', ci='instalacion-consolidada', impl=True, integ='E1'),
  'B02': dict(archivos='src/lib/contabilidad/reportes/balance-jerarquico.ts; cont_cuentas_jerarquia_lab; trigger de agrupadoras (sql/lab-2026-12-agrupadoras-guarda-migrate.sql); reportes-financieros-pantalla.tsx', prueba=CONS+' (B02); consolidado-navegador.mjs (pantalla y CSV)', ci='instalacion-consolidada + navegador-consolidado', integ='B02: subtotales, hojas, CSV, aislamiento', nav='CONSOLIDADO'),
+ 'G04': dict(archivos=TES+'transitos.ts; sql/tes-t11-transitos-laboratorio.sql; tesoreria-transitos (PanelTransitos); transitosHttp', prueba=CONS+' (G04, caso Q1,000); scripts/ci/integracion/consolidado-navegador.mjs (sección 5)', ci='instalacion-consolidada + navegador-consolidado', impl=True, integ='G04: recibir, confirmar por otra persona, liquidar contra extracto, revertir', nav='CONSOLIDADO'),
+ 'H11': dict(archivos=TES+'cheques-obligaciones.ts; tesoreria-cheques-obligaciones.tsx; chequesObligacionesHttp', prueba=CONS+' (H11); scripts/ci/integracion/consolidado-navegador.mjs', ci='instalacion-consolidada + navegador-consolidado', impl=True, integ='H11: cheque→desembolso→pago CxP→facturas→asiento→conciliación, origen y diferencia', nav='CONSOLIDADO'),
+ 'G07': dict(archivos=TES+'transferencias.ts; sql/tes-t12-transferencias-laboratorio.sql; tesoreria-transferencias.tsx; transferenciasHttp', prueba=CONS+' (G07, Banco A 5,000 / B 2,000 → 3,750 / 3,250); scripts/ci/integracion/consolidado-navegador.mjs (sección 5b)', ci='instalacion-consolidada + navegador-consolidado', impl=True, integ='G07: solicitar, autorizar (segregación), ejecutar un asiento, conciliar extremos, revertir', nav='CONSOLIDADO'),
+ 'G13': dict(archivos=TES+'disponibilidad.ts; tesoreria-disponibilidad.tsx; disponibilidadHttp', prueba=CONS+' (G13); scripts/ci/integracion/consolidado-navegador.mjs (sección 5c)', ci='instalacion-consolidada + navegador-consolidado', impl=True, integ='G13: saldo contable vs bancario acreditado, tránsitos, cheques, compromisos, residuo', nav='CONSOLIDADO'),
+ 'G06': dict(archivos=TES+'movimientos.ts; sql/tes-t13-movimientos-laboratorio.sql; tesoreria-movimientos.tsx; movimientosHttp', prueba=CONS+' (G06/G08); scripts/ci/integracion/consolidado-navegador.mjs (sección 5d)', ci='instalacion-consolidada + navegador-consolidado', impl=True, integ='G06/G08: regla configurable SINTÉTICA, motivo/evidencia/autorización/idempotencia, sin regla no contabiliza, reverso', nav='CONSOLIDADO'),
+ 'G08': dict(archivos=TES+'movimientos.ts (comisión, interés, nota, ajuste); tesoreria-movimientos.tsx', prueba=CONS+' (G06/G08); scripts/ci/integracion/consolidado-navegador.mjs (sección 5d)', ci='instalacion-consolidada + navegador-consolidado', impl=True, integ='G06/G08 (mismo escritor)', nav='CONSOLIDADO'),
+ 'B08': dict(archivos='src/lib/contabilidad/reportes/auxiliares-mayor.ts (proveedoresVsMayor, bancosVsMayor); reportes-financieros-pantalla.tsx', prueba=CONS+' (B08); scripts/ci/integracion/consolidado-navegador.mjs', ci='instalacion-consolidada + navegador-consolidado', impl=True, integ='B08: proveedores y bancos frente al Mayor con explicación del residuo y trazabilidad (cartera: sin cálculo paralelo)', nav='CONSOLIDADO'),
 }
 INTEGRADO = {k: v['integ'] for k, v in EVID.items() if v.get('integ')}
 NAVEGADOR = {k: v['nav'] for k, v in EVID.items() if v.get('nav')}
-# G04 (depósitos y traslados en tránsito) NO tiene recorrido de navegador acreditado: el flujo no existe (clase 6). Corrección de P7 anterior.
+# MIL-CONSOL-03: G04, H11, G07, G13, G06, G08 y B08 pasan a tener implementación, prueba consolidada y navegador en CI (run verde 4308ae1a). Sin homologación ni aprobación.
 def estado_impl(c, i=''):
     if EVID.get(i, {}).get('impl'): return 'SI'
     return {'1': 'SI', '3': 'SI', '2': 'PARCIAL', '4': 'BLOQUEADA'}.get(c, 'N/A' if c == '9' else 'NO')
