@@ -3,6 +3,7 @@ import { requireTenantContReporte } from "@/lib/tenant";
 import { ambitoDesdeRequest, errorAmbito } from "../ambito";
 import { comparativoAcreditado } from "./comparativo";
 import { auxiliarCuenta, compararEstado, consultarEstado, generarEstado, guardarClasificacion, leerClasificacion, leerEstado, listarEstados, verificarEstado, ErrorEstados } from "./estados";
+import { reversarAsientoManual, trazarAsiento } from "../trazabilidad";
 import { asignarJerarquia, csvCatalogoJerarquico, leerCatalogoJerarquico } from "./jerarquia";
 import { EstadoInvalido } from "./calculo";
 import { cerrarEjercicio, cerrarMes, listarCierres, precierre, registrarAjuste, revertirCierre, saldosApertura, verificarApertura } from "../cierre-contable";
@@ -49,6 +50,8 @@ export async function estadosHttp(req: Request, slug: string, ruta: string[]) {
       if (m === "GET") return json(await leerClasificacion(empresaId, ambito.entidadId));
       if (m === "PUT") { const body = await req.json().catch(() => null); return json(await guardarClasificacion(empresaId, usuario, ambito, body?.items)); }
     }
+    if (a === "trazabilidad" && ruta.length === 1 && m === "GET") return json(await trazarAsiento(empresaId, ambito.entidadId, { asientoId: sp.get("asientoId"), numero: sp.get("numero") }));
+    if (a === "reversion" && ruta.length === 1 && m === "POST") { const body = await req.json().catch(() => null); return json(await reversarAsientoManual(empresaId, usuario, ambito, { asientoId: body?.asientoId, fecha: body?.fecha, motivo: body?.motivo })); }
     if (a === "jerarquia" && ruta.length === 1) {
       if (m === "GET") { const r = await leerCatalogoJerarquico(empresaId, ambito.entidadId); return sp.get("formato") === "csv" ? new NextResponse(csvCatalogoJerarquico(r), { headers: { "Content-Type": "text/csv; charset=utf-8", "Content-Disposition": 'attachment; filename="catalogo-jerarquico.csv"', ...NO_STORE } }) : json(r); }
       if (m === "PUT") { const body = await req.json().catch(() => null); return json(await asignarJerarquia(empresaId, usuario, ambito, { cuentaId: body?.cuentaId, padreId: body?.padreId, imputable: body?.imputable })); }

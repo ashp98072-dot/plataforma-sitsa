@@ -79,6 +79,7 @@ import { consultarEstado } from "@/lib/contabilidad/estados/estados";
 import { libroDiario, balanceComprobacion } from "@/lib/contabilidad/reportes/reportes";
 import { libroBancos, csvLibroBancos } from "@/lib/tesoreria/libro-bancos";
 import { comprobanteEgreso, comprobanteEgresoPdf } from "@/lib/tesoreria/comprobante-egreso";
+import { reversarAsientoManual, trazarAsiento } from "@/lib/contabilidad/trazabilidad";
 import { asignarJerarquia, csvCatalogoJerarquico, leerCatalogoJerarquico } from "@/lib/contabilidad/estados/jerarquia";
 import { reporteComprasVentas, csvComprasVentas } from "@/lib/contabilidad/reportes/compras-ventas";
 import { registrarIngresoTx } from "@/lib/tesoreria/ingresos";
@@ -1081,6 +1082,39 @@ describe.skipIf(!habilitado)("MIL-CONSOL-01 E: recorridos de negocio sobre el es
     expect((await q("SELECT COUNT(*) n FROM cont_eventos WHERE empresa_id=1 AND entidad_id=10"))[0].n).toBeGreaterThan(0);
     // Las diferencias conocidas por notas sin asiento se conservan (no se ajustan): el reporte de cartera las sigue mostrando
     const pm = await proveedoresVsMayor(1, CA); expect(pm.residuoNoExplicado === null || Number(pm.residuoNoExplicado) === 0).toBe(true);
+  }, 120000);
+
+  it("B20/B15: trazabilidad de asiento a documento de origen y reversión vinculada de partidas manuales — una sola vez, espejo exacto, sin tocar asientos de motor ni cuentas de control, B1 y aislamiento", async () => {
+    const cod = async (p: Promise<unknown>) => p.then(() => "OK", e => (e as { codigo?: string }).codigo ?? "ERR");
+    const ords = await q("SELECT id FROM cont_cuentas WHERE empresa_id=1 AND entidad_id=10 AND activa=1 AND id NOT IN (SELECT cuenta_id FROM cont_cuentas_rol WHERE empresa_id=1 AND entidad_id=10) AND id NOT IN (SELECT cuenta_id FROM cont_cuentas_jerarquia_lab WHERE empresa_id=1 AND entidad_id=10 AND imputable=0) AND id NOT IN (SELECT padre_id FROM cont_cuentas_jerarquia_lab WHERE padre_id IS NOT NULL) ORDER BY id LIMIT 2");
+    const [x, y] = [Number(ords[0].id), Number(ords[1].id)], num = `B15-${Date.now()}`;
+    const orig = await registrarAsiento(1, "u91", { numero: num, fecha: "2026-12-16", glosa: "Partida manual a revertir", lineas: [{ cuentaId: x, debe: 37.5, haber: 0 }, { cuentaId: y, debe: 0, haber: 37.5 }] }, CA);
+    const t0 = await trazarAsiento(1, 10, { asientoId: orig });
+    expect(t0.origen.clase).toBe("MANUAL"); expect(t0.reversible.si).toBe(true); expect(t0.totales).toEqual({ debe: "37.50", haber: "37.50", cuadra: true }); expect(t0.lineas).toHaveLength(2);
+    expect((await trazarAsiento(1, 10, { numero: num })).asiento.id).toBe(orig);
+    // Asiento originado por el motor: documento de origen resuelto y NO reversible aquí
+    const [ev] = await q("SELECT asiento_id, tipo_evento FROM cont_eventos WHERE empresa_id=1 AND entidad_id=10 AND asiento_id IS NOT NULL ORDER BY id LIMIT 1");
+    const tm = await trazarAsiento(1, 10, { asientoId: Number(ev.asiento_id) });
+    expect(tm.origen.clase).toBe("EVENTO"); expect(tm.origen.evento?.tipo).toBe(String(ev.tipo_evento)); expect(tm.reversible.si).toBe(false);
+    expect(await cod(reversarAsientoManual(1, "u91", CA, { asientoId: ev.asiento_id, fecha: "2026-12-16", motivo: "Intento sobre asiento del motor" }))).toBe("ESCRITOR_PROPIETARIO");
+    // Validaciones
+    expect(await cod(reversarAsientoManual(1, "u91", CA, { asientoId: orig, fecha: "2026-12-16", motivo: "corto" }))).toBe("CAMPO_INVALIDO");
+    expect(await cod(reversarAsientoManual(1, "u91", CA, { asientoId: orig, fecha: "2026-13-40", motivo: "Motivo suficiente aquí" }))).toBe("CAMPO_INVALIDO");
+    expect(await cod(trazarAsiento(2, 20, { asientoId: orig }))).toBe("ASIENTO_NO_ENCONTRADO");                                // aislamiento por empresa/entidad
+    expect(await cod(reversarAsientoManual(1, "u91", { ...CA, entidadId: 11 }, { asientoId: orig, fecha: "2026-12-16", motivo: "Entidad equivocada para el asiento" }))).not.toBe("OK");
+    // Reversión: espejo exacto, vinculada, una sola vez (también en paralelo)
+    const [r1, r2] = await Promise.allSettled([reversarAsientoManual(1, "u91", CA, { asientoId: orig, fecha: "2026-12-16", motivo: "Corrección autorizada de la partida" }), reversarAsientoManual(1, "u91", CA, { asientoId: orig, fecha: "2026-12-16", motivo: "Corrección autorizada de la partida" })]);
+    expect([r1, r2].filter(r => r.status === "fulfilled")).toHaveLength(1);
+    const ok = [r1, r2].find(r => r.status === "fulfilled") as PromiseFulfilledResult<{ reversoAsientoId: number }>;
+    expect(await conteo("cont_asientos_reverso_lab", `asiento_id=${orig}`)).toBe(1);
+    const t1 = await trazarAsiento(1, 10, { asientoId: orig }), tr = await trazarAsiento(1, 10, { asientoId: ok.value.reversoAsientoId });
+    expect(t1.reversadoPor?.asientoId).toBe(ok.value.reversoAsientoId); expect(t1.reversible.si).toBe(false); expect(tr.reversaA?.asientoId).toBe(orig); expect(tr.origen.clase).toBe("REVERSO_MANUAL");
+    expect(tr.lineas.find(l => l.cuentaId === x)).toMatchObject({ debe: "0.00", haber: "37.50" }); expect(tr.lineas.find(l => l.cuentaId === y)).toMatchObject({ debe: "37.50", haber: "0.00" });
+    expect((await q("SELECT COALESCE(SUM(debe-haber),0) s FROM cont_asiento_detalle WHERE empresa_id=1 AND entidad_id=10 AND asiento_id IN (?,?) AND cuenta_id=?", [orig, ok.value.reversoAsientoId, x]))[0].s).toBe("0.00");
+    expect(await cod(reversarAsientoManual(1, "u91", CA, { asientoId: orig, fecha: "2026-12-16", motivo: "Segunda reversión improcedente" }))).toBe("YA_REVERTIDO");
+    expect(await cod(reversarAsientoManual(1, "u91", CA, { asientoId: ok.value.reversoAsientoId, fecha: "2026-12-16", motivo: "Revertir la reversión no procede" }))).toBe("YA_REVERTIDO");
+    // Sin autorización fiscal vigente (B1): rechazo
+    expect(await cod(reversarAsientoManual(1, "u99-sin-b1", { ...CA, usuarioId: 99999 }, { asientoId: orig, fecha: "2026-12-16", motivo: "Usuario sin autorización fiscal" }))).toBe("SIN_AUTORIZACION_FISCAL");
   }, 120000);
 
   it("N0: deja insumos para el recorrido de navegador (factura emitida pendiente de cobro, cuenta bancaria, cliente) cuando CONS_INSUMOS_ARCHIVO está definido", async () => {

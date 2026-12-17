@@ -3,7 +3,7 @@ import { useCallback, useEffect, useState } from "react";
 import { Aviso, CLASE_BOTON, CLASE_CAMPO, CLASE_NUM, CLASE_TABLA, CLASE_TH } from "./tesoreria-comun";
 import { api, LabShell, type ContextoLab } from "./lab-shell";
 
-const TABS = ["Balance jerárquico", "Anticipos de clientes", "Cartera vs Mayor", "Proveedores vs Mayor", "Bancos vs Mayor", "Compras y ventas"] as const;
+const TABS = ["Balance jerárquico", "Anticipos de clientes", "Cartera vs Mayor", "Proveedores vs Mayor", "Bancos vs Mayor", "Compras y ventas", "Trazabilidad de asiento"] as const;
 type FilaJ = { cuentaId: number; codigo: string; nombre: string; nivel: number; imputable: boolean; tieneHijas: boolean; saldoInicial: string; debe: string; haber: string; saldoFinal: string };
 type BalJ = { filas: FilaJ[]; totales: { debe: string; haber: string; saldoInicial: string; saldoFinal: string }; movimientosEnAgrupadoras: { codigo: string; debe: string; haber: string }[]; estado: string; aviso: string };
 type FilaA = { anticipoId: number; cliente: string | null; clienteId: number; fecha: string; referencia: string; moneda: string; anticipado: string; aplicado: string; saldo: string; aplicaciones: { aplicacionId: number; facturaId: number; monto: string }[] };
@@ -13,7 +13,7 @@ type RepC = { auxiliarCartera: string; mayorClientes: string | null; diferencia:
 /** MIL-CONSOL-02 Bloque B/C — reportes financieros de laboratorio (solo lectura): jerarquía padre/hijo, anticipos y cartera frente al Mayor, con CSV e impresión. */
 export function ReportesFinancierosPantalla({ slug }: { slug: string }) {
   return <LabShell slug={slug} titulo="Reportes financieros (laboratorio)" tabs={TABS} descripcion="Vistas de solo lectura con filtros, exportación CSV e impresión. Las diferencias frente al Mayor se muestran tal cual; nada se ajusta ni se oculta.">
-    {(ctx, tab) => tab === TABS[0] ? <BalanceJ ctx={ctx} /> : tab === TABS[1] ? <Anticipos ctx={ctx} /> : tab === TABS[2] ? <Cartera ctx={ctx} /> : tab === TABS[3] ? <ProveedoresMayor ctx={ctx} /> : tab === TABS[4] ? <BancosMayor ctx={ctx} /> : <ComprasVentas ctx={ctx} />}
+    {(ctx, tab) => tab === TABS[0] ? <BalanceJ ctx={ctx} /> : tab === TABS[1] ? <Anticipos ctx={ctx} /> : tab === TABS[2] ? <Cartera ctx={ctx} /> : tab === TABS[3] ? <ProveedoresMayor ctx={ctx} /> : tab === TABS[4] ? <BancosMayor ctx={ctx} /> : tab === TABS[5] ? <ComprasVentas ctx={ctx} /> : <Trazabilidad ctx={ctx} />}
   </LabShell>;
 }
 
@@ -135,5 +135,25 @@ function ComprasVentas({ ctx }: { ctx: ContextoLab }) {
         <tbody>{d.porMes.map(m => <tr key={m.mes} className="border-t border-[var(--border)]"><td className="p-2">{m.mes}</td><td className={CLASE_NUM}>{m.ventas}</td><td className={CLASE_NUM}>{m.compras}</td><td className={CLASE_NUM}>{m.ivaVentas}</td><td className={CLASE_NUM}>{m.ivaCompras}</td></tr>)}</tbody></table></div>
       <div className={CLASE_TABLA}><table className="w-full text-left text-sm"><caption className="pb-2 text-left">Trazabilidad por documento</caption><thead><tr>{["Libro", "Documento", "Fecha", "Tercero", "Base", "IVA", "Total", "Asiento"].map(h => <th key={h} scope="col" className={CLASE_TH}>{h}</th>)}</tr></thead>
         <tbody>{d.documentos.map(x => <tr key={`${x.libro}${x.documentoId}`} className="border-t border-[var(--border)]"><td className="p-2">{x.libro}</td><td className="p-2">{x.documento}</td><td className="p-2">{x.fecha}</td><td className="p-2">{x.tercero}</td><td className={CLASE_NUM}>{x.base}</td><td className={CLASE_NUM}>{x.iva}</td><td className={CLASE_NUM}>{x.total}</td><td className="p-2">{x.asientoId ? `#${x.asientoId}` : "SIN ASIENTO"}</td></tr>)}</tbody></table></div></>}
+  </div>;
+}
+
+type Traza = { asiento: { id: number; numero: string; fecha: string; glosa: string | null; estado: string }; lineas: { cuentaId: number; codigo: string; nombre: string; debe: string; haber: string; rolControl: string | null }[]; totales: { debe: string; haber: string; cuadra: boolean }; origen: { clase: string; escritorPropietario: string | null; evento: { tipo: string } | null; documento: { tipo: string; referencia: string; estado: string | null } | null }; reversaA: { numero: string } | null; reversadoPor: { numero: string; fecha: string; motivo: string } | null; reversible: { si: boolean; motivo: string | null } };
+
+/** B20/B15: de un asiento a su documento de origen; reversión vinculada solo para partidas manuales (el resto se revierte por su escritor propietario). */
+function Trazabilidad({ ctx }: { ctx: ContextoLab }) {
+  const [ref, setRef] = useState(""), [d, setD] = useState<Traza | null>(null), [error, setError] = useState(""), [ok, setOk] = useState(""), [fecha, setFecha] = useState(""), [motivo, setMotivo] = useState("");
+  const consultar = async (r: string) => { setError(""); setOk(""); const t = r.trim(); if (!t) return; try { const x = await api(`${ctx.raiz}/estados/trazabilidad?${ctx.q}&${/^\d+$/.test(t) ? "asientoId" : "numero"}=${encodeURIComponent(t)}`); setD(x); } catch (e) { setD(null); setError((e as Error).message); } };
+  const revertir = async () => { if (!d) return; setError(""); setOk(""); try { const x = await api(`${ctx.raiz}/estados/reversion?${ctx.q}`, { method: "POST", body: { asientoId: d.asiento.id, fecha, motivo } }); setOk(`Reversión registrada: asiento #${x.reversoAsientoId} (${x.numero}).`); await consultar(String(d.asiento.id)); } catch (e) { setError((e as Error).message); } };
+  return <div className="space-y-4"><Aviso error={error} ok={ok} />
+    <div className="flex flex-wrap items-end gap-3 print:hidden"><label>Asiento (id o número) <input aria-label="Asiento a trazar" className={CLASE_CAMPO} value={ref} onChange={e => setRef(e.target.value)} /></label><button className={CLASE_BOTON} onClick={() => consultar(ref)}>Trazar</button></div>
+    {d && <><p>Asiento #{d.asiento.id} · {d.asiento.numero} · {d.asiento.fecha} · {d.asiento.glosa ?? "sin glosa"}. Origen: <strong>{d.origen.clase}</strong>{d.origen.escritorPropietario ? ` (${d.origen.escritorPropietario})` : ""}{d.origen.evento ? ` · evento ${d.origen.evento.tipo}` : ""}{d.origen.documento ? ` · documento: ${d.origen.documento.tipo} ${d.origen.documento.referencia}${d.origen.documento.estado ? ` (${d.origen.documento.estado})` : ""}` : ""}.
+      {d.reversaA ? ` Reversa al asiento ${d.reversaA.numero}.` : ""}{d.reversadoPor ? ` Revertido por ${d.reversadoPor.numero} el ${d.reversadoPor.fecha}: ${d.reversadoPor.motivo}.` : ""}</p>
+      <div className={CLASE_TABLA}><table className="w-full text-left text-sm"><caption className="pb-2 text-left">Líneas del asiento</caption><thead><tr>{["Cuenta", "Nombre", "Debe", "Haber", "Control de terceros"].map(h => <th key={h} scope="col" className={CLASE_TH}>{h}</th>)}</tr></thead>
+        <tbody>{d.lineas.map((l, i) => <tr key={i} className="border-t border-[var(--border)]"><td className="p-2">{l.codigo}</td><td className="p-2">{l.nombre}</td><td className={CLASE_NUM}>{l.debe}</td><td className={CLASE_NUM}>{l.haber}</td><td className="p-2">{l.rolControl ?? ""}</td></tr>)}
+          <tr className="border-t font-semibold"><td className="p-2" colSpan={2}>Totales {d.totales.cuadra ? "(cuadra)" : "(NO cuadra)"}</td><td className={CLASE_NUM}>{d.totales.debe}</td><td className={CLASE_NUM}>{d.totales.haber}</td><td /></tr></tbody></table></div>
+      {d.reversible.si ? <div className="flex flex-wrap items-end gap-3 print:hidden"><label>Fecha de la reversión <input aria-label="Fecha de la reversión" type="date" className={CLASE_CAMPO} value={fecha} onChange={e => setFecha(e.target.value)} /></label>
+        <label>Motivo (mín. 10 caracteres) <input aria-label="Motivo de la reversión" className={CLASE_CAMPO} value={motivo} onChange={e => setMotivo(e.target.value)} /></label><button className={CLASE_BOTON} onClick={revertir}>Revertir partida manual</button></div>
+        : <p>No reversible desde aquí: {d.reversible.motivo}</p>}</>}
   </div>;
 }
