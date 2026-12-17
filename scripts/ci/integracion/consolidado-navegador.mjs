@@ -68,6 +68,13 @@ try {
   // Calentamiento de las rutas que se exportan (evita la carrera de compilación de next dev)
   for (const r of [`/api/empresas/qa/contabilidad/migracion-neutra/auditoria?entidad=${insumos.entidadMigracionId}&formato=csv`, `/api/empresas/qa/contabilidad/reportes/balance-jerarquico?entidad=${insumos.entidadId}&formato=csv`, `/api/empresas/qa/contabilidad/reportes-lab/anticipos-clientes?entidad=${insumos.entidadId}&formato=csv`, `/api/empresas/qa/contabilidad/reportes-lab/cartera-mayor?entidad=${insumos.entidadId}`]) { for (let i = 0; i < 3; i++) { const w = await ctxA.request.get(`${BASE}${r}`, { timeout: T }); if (w.status() === 200) break; await new Promise(x => setTimeout(x, 3000)); } }
 
+  // Calentamiento de TODAS las rutas nuevas de MIL-CONSOL-03 (páginas y API) una por una, antes de operar: compilar varias a la vez rompe next dev («Manifest file is empty»)
+  { const E0 = insumos.entidadId, RA = '/api/empresas/qa/contabilidad';
+    for (const r of [`/e/qa/contabilidad/reportes-financieros`, `/e/qa/contabilidad/catalogo-grupos`, `${RA}/reportes-lab/compras-ventas?entidad=${E0}`, `${RA}/reportes-lab/proveedores-mayor?entidad=${E0}`, `${RA}/reportes-lab/bancos-mayor?entidad=${E0}`, `${RA}/estados/jerarquia?entidad=${E0}`, `${RA}/estados/cierre/precierre?entidad=${E0}&tipo=MENSUAL&desde=2019-03-01&hasta=2019-03-31`, `${RA}/estados/cierre/lista?entidad=${E0}`,
+      ...['transitos', 'transferencias', 'movimientos', 'disponibilidad', 'cheques-obligaciones'].map(n => `${RA}/tesoreria/${n}?entidad=${E0}`)]) {
+      for (let i = 0; i < 4; i++) { let st = 0; try { st = (await ctxA.request.get(`${BASE}${r}`, { timeout: T })).status(); } catch { /* reintento */ } if (st > 0 && st < 500) break; await new Promise(x => setTimeout(x, 3000)); }
+    } }
+
   // ---------- 1) Pantallas de cada recorrido (lectura con la guarda REAL) ----------
   const pantallas = [
     ['contabilidad', '/e/qa/contabilidad', 'c00-contabilidad'], ['reportes', '/e/qa/contabilidad/reportes', 'c01-reportes-diario-mayor'], ['cxc', '/e/qa/contabilidad/cxc', 'c02-cxc'],
