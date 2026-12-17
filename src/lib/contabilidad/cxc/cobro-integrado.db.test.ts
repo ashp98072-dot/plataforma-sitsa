@@ -449,6 +449,14 @@ describe.skipIf(!enabled)('cobro integrado con Tesorería en MariaDB real', () =
         await page.getByLabel('Fecha',{exact:true}).fill('2026-12-10');await page.getByLabel('Monto',{exact:true}).fill('300.00');
         const [respuestaUI]=await Promise.all([page.waitForResponse((r:{url:()=>string;request:()=>{method:()=>string}})=>r.url().includes('/abiertos-lab?')&&r.request().method()==='POST'),page.getByRole('button',{name:'Aplicar anticipo',exact:true}).click()]);expect(respuestaUI.status()).toBe(201);
         const [persistenciaUI]=await rows("SELECT COUNT(*) n FROM cxc_abierto_anticipo_lab WHERE abierto_id=? AND anticipo_id=? AND reversado_en IS NULL",[abiertoId,ant.id]);expect(Number(persistenciaUI.n)).toBe(1);
+        await admin.query("INSERT INTO fact_facturas(id,empresa_id,entidad_id,cliente_id,estado_admin,monto_total,moneda,numero_factura) VALUES(111,1,10,20,'Emitida',1000,'GTQ','F-111'); INSERT INTO fact_notas_lab(id,empresa_id,entidad_id,factura_id,tipo,monto,moneda,motivo,estado,clave_idempotencia,huella,autorizacion,serie,numero,fecha_certificacion,creado_por) VALUES(207,1,10,111,'NOTA_CREDITO',200,'GTQ','Nota UI sintetica','CERTIFICADA','nota-ui-207',REPEAT('a',64),'AUT-207','S','207',NOW(),91); INSERT INTO fact_notas_efectos_lab(id,empresa_id,entidad_id,nota_id,factura_id,efecto,monto) VALUES(310,1,10,207,111,'APLICAR_NC_CXC',200)");
+        await page.getByRole('button',{name:'Notas de cartera',exact:true}).click();await page.getByRole('button',{name:'Consultar efectos'}).click();
+        const nota=page.locator('tr').filter({hasText:'APLICAR_NC_CXC'}).filter({hasText:'207'});await nota.getByRole('button',{name:'Aplicar a cartera'}).click();
+        await page.getByRole('status').filter({hasText:'saldo actual 800.00'}).waitFor();
+        expect(Number((await rows('SELECT COUNT(*) n FROM cxc_efectos_nota_lab WHERE efecto_id=310'))[0].n)).toBe(1);
+        await admin.query("UPDATE fact_notas_lab SET estado='ANULADA',anulado_en=NOW(),anulado_por=91,motivo_anulacion='Reversion UI sintetica' WHERE id=207; INSERT INTO fact_notas_efectos_lab(id,empresa_id,entidad_id,nota_id,factura_id,efecto,monto) VALUES(311,1,10,207,111,'REVERTIR_NC_CXC',200)");
+        await page.getByRole('button',{name:'Consultar efectos'}).click();const reversion=page.locator('tr').filter({hasText:'REVERTIR_NC_CXC'}).filter({hasText:'207'});await reversion.getByRole('button',{name:'Aplicar a cartera'}).click();
+        await page.getByRole('status').filter({hasText:'saldo actual 1000.00'}).waitFor();expect(Number((await rows('SELECT COUNT(*) n FROM cxc_efectos_nota_lab WHERE efecto_id=311'))[0].n)).toBe(1);
       }finally{await browser.close();}
 
     }finally{servidor.kill('SIGTERM');}
