@@ -1,0 +1,31 @@
+import { NextResponse } from "next/server";
+import { requireTenantModulo } from "@/lib/tenant";
+import { AccesoContable, ambitoDesdeRequest } from "@/lib/contabilidad/ambito";
+import { csv, json, manejarError, NO_STORE } from "@/lib/contabilidad/http-comun";
+import { csvReporteAnticipos, reporteAnticipos } from "@/lib/contabilidad/reportes/anticipos-clientes";
+import { diferenciaCarteraMayor } from "@/lib/contabilidad/notas/diferencia-cartera-mayor";
+
+/** MIL-CONSOL-02 Bloque B — reportes de conciliación auxiliar-vs-Mayor (solo lectura, B1 consulta): `anticipos-clientes` y `cartera-mayor`. */
+const PARAMS = ["entidad", "hasta", "cliente", "formato"];
+export async function GET(req: Request, ctx: { params: Promise<{ slug: string; nombre: string }> }): Promise<NextResponse> {
+  const { slug, nombre } = await ctx.params;
+  const g = await requireTenantModulo(slug, "contabilidad", false);
+  if (g.error) { g.error.headers.set("Cache-Control", NO_STORE["Cache-Control"]); return g.error as NextResponse; }
+  try {
+    const sp = new URL(req.url).searchParams;
+    for (const k of sp.keys()) if (!PARAMS.includes(k) || sp.getAll(k).length !== 1) throw new AccesoContable("Parámetro no admitido o repetido.", 400);
+    const fo = sp.get("formato"); if (fo != null && fo !== "csv") throw new AccesoContable("Formato de salida no admitido.", 400);
+    const cli = sp.get("cliente"); if (cli != null && !/^[1-9]\d{0,9}$/.test(cli)) throw new AccesoContable("Cliente inválido.", 400);
+    const ambito = ambitoDesdeRequest(req, g.session), e = g.empresa.id;
+    if (nombre === "anticipos-clientes") {
+      const r = await reporteAnticipos(e, ambito, { hasta: sp.get("hasta") ?? undefined, clienteId: cli ? Number(cli) : undefined });
+      return fo === "csv" ? csv(csvReporteAnticipos(r), "anticipos-clientes.csv") : json({ reporte: r });
+    }
+    if (nombre === "cartera-mayor") {
+      const r = await diferenciaCarteraMayor(e, ambito);
+      if (fo === "csv") return csv(["# Cartera (auxiliar) vs Mayor de Clientes (laboratorio)", "concepto,monto", `auxiliar_cartera,${r.auxiliarCartera}`, `mayor_clientes,${r.mayorClientes ?? ""}`, `diferencia,${r.diferencia ?? ""}`, `efecto_neto_notas,${r.efectoNetoNotas}`, `residuo_no_explicado,${r.residuoNoExplicado ?? ""}`, `estado,${r.estado}`].join("\n"), "cartera-vs-mayor.csv");
+      return json({ reporte: r });
+    }
+    throw new AccesoContable("Reporte no encontrado.", 404);
+  } catch (err) { return manejarError(err, "reportes-lab"); }
+}

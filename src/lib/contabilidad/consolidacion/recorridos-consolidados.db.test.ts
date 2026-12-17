@@ -66,6 +66,8 @@ import { autorizarAjustes, operarReporte, type ActorAprob } from "@/lib/reportes
 import { adaptadorMileniumLab } from "@/lib/reportes-semanales/fiscal-milenium-lab";
 import { crearTarifa } from "@/lib/reportes-semanales/tarifas";
 import { generarBorradorDesdeReporte } from "@/lib/facturacion/desde-reporte";
+import { reporteAnticipos, csvReporteAnticipos } from "@/lib/contabilidad/reportes/anticipos-clientes";
+import { balanceJerarquico, csvBalanceJerarquico } from "@/lib/contabilidad/reportes/balance-jerarquico";
 import { diferenciaCarteraMayor } from "@/lib/contabilidad/notas/diferencia-cartera-mayor";
 import { POLITICA_SIN_APROBAR, puedeContabilizar } from "@/lib/contabilidad/notas/contrato-contabilizacion";
 import { fixtures } from "../../../../scripts/ci/rep-sem/lib/entorno.mjs";
@@ -544,6 +546,56 @@ describe.skipIf(!habilitado)("MIL-CONSOL-01 E: recorridos de negocio sobre el es
     expect((await diferenciaCarteraMayor(2, CO)).porEfecto).toEqual([]);
     // Sin autorización B1 de consulta no se puede leer
     await expect(diferenciaCarteraMayor(1, { ...CA, usuarioId: 93 })).rejects.toBeTruthy();
+  }, 120000);
+
+  it("B02: balance jerárquico sobre la jerarquía persistente: subtotales de agrupadoras, totales solo en hojas, movimiento en agrupadora visible, CSV, aislamiento y B1", async () => {
+    const asientos0 = await conteo("cont_asientos", "1=1");
+    const idDe = async (codigo: string) => Number((await q("SELECT id FROM cont_cuentas WHERE empresa_id=1 AND entidad_id=10 AND codigo=?", [codigo]))[0].id);
+    const c1201 = await idDe("1201"), c4101 = await idDe("4101");
+    const agr = Number((await b.pool.query<ResultSetHeader>("INSERT INTO cont_cuentas (empresa_id, entidad_id, codigo, nombre, tipo) VALUES (1,10,'9000','Agrupadora sintética B02','Activo')"))[0].insertId);
+    await b.pool.query("INSERT INTO cont_cuentas_jerarquia_lab (empresa_id, entidad_id, cuenta_id, padre_id, imputable) VALUES (1,10,?,NULL,0),(1,10,?,?,1),(1,10,?,?,1)", [agr, c1201, agr, c4101, agr]);
+    const r = await balanceJerarquico(1, CA, {});
+    const fila = (id: number) => r.filas.find(x => x.cuentaId === id)!;
+    expect(fila(agr).tieneHijas).toBe(true); expect(fila(agr).imputable).toBe(false); expect(fila(agr).nivel).toBe(1);
+    expect(fila(c1201).nivel).toBe(2); expect(fila(c1201).padreId).toBe(agr);
+    // El subtotal de la agrupadora es la suma EXACTA de sus hijas y coincide con el Mayor por cuenta
+    expect(Number(fila(c1201).saldoFinal)).toBeCloseTo(await saldo(A, "1201"), 2); expect(Number(fila(c4101).saldoFinal)).toBeCloseTo(await saldo(A, "4101"), 2);
+    expect(Number(fila(agr).saldoFinal)).toBeCloseTo(Number(fila(c1201).saldoFinal) + Number(fila(c4101).saldoFinal), 2);
+    expect(Number(fila(agr).propioDebe)).toBe(0); expect(r.movimientosEnAgrupadoras).toEqual([]);
+    // Totales solo sobre hojas: debe = haber en todo el libro (sin doble conteo por agrupadoras) y el estado cuadra
+    expect(r.totales.debe).toBe(r.totales.haber); expect(r.estado).toBe("CUADRA");
+    // Filtro de rango y saldo inicial: un corte anterior a todo movimiento deja saldo inicial 0 y sin movimientos
+    const vacio = await balanceJerarquico(1, CA, { desde: "2000-01-01", hasta: "2000-01-31" });
+    expect(Number(vacio.filas.find(x => x.cuentaId === agr)!.debe)).toBe(0); expect(vacio.totales.debe).toBe("0.00");
+    // Subárbol por cuenta raíz
+    const sub = await balanceJerarquico(1, CA, { cuentaRaizId: agr }); expect(sub.filas.map(x => x.cuentaId).sort()).toEqual([agr, c1201, c4101].sort());
+    // CSV: encabezado, filas y total; sin inyección
+    const archivo = csvBalanceJerarquico(r); expect(archivo.split("\n")[2]).toBe("codigo,nombre,nivel,imputable,saldo_inicial,debe,haber,saldo_final"); expect(archivo).toContain("TOTAL (solo hojas)");
+    // Solo lectura, aislamiento y B1
+    expect(await conteo("cont_asientos", "1=1")).toBe(asientos0);
+    expect((await balanceJerarquico(1, CB, {})).filas.some(x => x.cuentaId === agr)).toBe(false);
+    expect((await balanceJerarquico(2, CO, {})).filas.some(x => x.cuentaId === agr)).toBe(false);
+    await expect(balanceJerarquico(1, { ...CA, usuarioId: 93 }, {})).rejects.toBeTruthy();
+    await expect(balanceJerarquico(1, CA, { desde: "2026-13-45" })).rejects.toBeTruthy();
+  }, 120000);
+
+  it("B-anticipos: el reporte de anticipos concilia con el Mayor de Anticipos (2205), traza aplicaciones, exporta CSV y respeta aislamiento y B1", async () => {
+    const asientos0 = await conteo("cont_asientos", "1=1");
+    const r = await reporteAnticipos(1, CA);
+    expect(r.filas.length, "E/F dejaron anticipos en la entidad A").toBeGreaterThan(0);
+    // Las aplicaciones reversadas NO cuentan: el aplicado de cada anticipo es exactamente la suma de sus aplicaciones vigentes
+    for (const f of r.filas) expect(Number(f.aplicado)).toBeCloseTo(f.aplicaciones.reduce((t, x) => t + Number(x.monto), 0), 2);
+    for (const f of r.filas) { expect(Number(f.saldo)).toBeCloseTo(Number(f.anticipado) - Number(f.aplicado), 2); expect(Number(f.saldo)).toBeGreaterThanOrEqual(0); }
+    expect(r.mayorAnticipos, JSON.stringify({ aux: r.auxiliarSaldo, may: r.mayorAnticipos })).not.toBeNull();
+    expect(Number(r.mayorAnticipos)).toBeCloseTo(-(await saldo(A, "2205")), 2);
+    expect(r.estado, JSON.stringify(r)).toBe("CONCILIADO"); expect(r.diferencia).toBe("0.00");
+    const unCliente = await reporteAnticipos(1, CA, { clienteId: r.filas[0].clienteId }); expect(unCliente.estado).toBe("SOLO_GTQ_CONCILIABLE"); expect(unCliente.filas.every(x => x.clienteId === r.filas[0].clienteId)).toBe(true);
+    const antes = await reporteAnticipos(1, CA, { hasta: "2000-01-01" }); expect(antes.filas).toEqual([]); expect(antes.auxiliarSaldo).toBe("0.00");
+    const csvA = csvReporteAnticipos(r); expect(csvA).toContain("DIFERENCIA,,,,,,,,0.00");
+    expect(await conteo("cont_asientos", "1=1")).toBe(asientos0);
+    expect((await reporteAnticipos(1, CB)).filas).toEqual([]); expect((await reporteAnticipos(2, CO)).filas).toEqual([]);
+    await expect(reporteAnticipos(1, { ...CA, usuarioId: 93 })).rejects.toBeTruthy();
+    await expect(reporteAnticipos(1, CA, { hasta: "2026-02-31" })).rejects.toBeTruthy();
   }, 120000);
 
   it("N0: deja insumos para el recorrido de navegador (factura emitida pendiente de cobro, cuenta bancaria, cliente) cuando CONS_INSUMOS_ARCHIVO está definido", async () => {

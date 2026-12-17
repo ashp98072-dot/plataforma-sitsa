@@ -50,6 +50,7 @@ function SeleccionContable({ slug }: { slug: string }) {
     <a className="underline" href={`/e/${encodeURIComponent(slug)}/contabilidad/monedas`}>Multimoneda (laboratorio)</a>
     <a className="underline" href={`/e/${encodeURIComponent(slug)}/contabilidad/reportes-fiscales`}>Reportes fiscales (laboratorio)</a>
     <a className="underline" href={`/e/${encodeURIComponent(slug)}/contabilidad/migracion`}>Herramientas de migración (laboratorio)</a>
+    <a className="underline" href={`/e/${encodeURIComponent(slug)}/contabilidad/reportes-financieros`}>Reportes financieros — jerarquía, anticipos y cartera (laboratorio)</a>
     <a className="underline" href={`/e/${encodeURIComponent(slug)}/contabilidad/migracion-neutral`}>Migración operativa — formatos neutrales (laboratorio)</a>
     <a className="underline" href={`/e/${encodeURIComponent(slug)}/contabilidad/notas-fiscales`}>Notas de crédito y débito — neutrales (laboratorio)</a>
     <a className="underline" href={`/e/${encodeURIComponent(slug)}/contabilidad/activos-presupuestos`}>Activos fijos y presupuestos (laboratorio)</a>
