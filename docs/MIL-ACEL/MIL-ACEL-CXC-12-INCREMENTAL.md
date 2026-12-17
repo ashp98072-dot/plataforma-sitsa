@@ -1,6 +1,6 @@
 # MIL-ACEL-CXC-12 — Entrega incremental para consolidación
 
-Corte incorporado inicialmente: `f43aba8d398e524111aa23c75c3584f1dcae4758`. Corte inventariado: `96c8f7662` (su CI debe verificarse antes de acreditarlo). Comparación del destino: `claude/milenium-consolidacion-lab` observado en `4d57c33fceb6375eaee1a99bf11ff4c83ae7f841`; puede avanzar, por lo que hay que volver a comparar antes de integrar. No se ha fusionado ninguna rama.
+Corte incorporado inicialmente: `f43aba8d398e524111aa23c75c3584f1dcae4758`. Corte inventariado: `d297331bcb67afcb0758111fd96a0a30bf2b2a6c`, CI `50067411063` satisfactorio en siete jobs. Comparación del destino: `claude/milenium-consolidacion-lab` observado en `4d57c33fceb6375eaee1a99bf11ff4c83ae7f841`; puede avanzar, por lo que hay que volver a comparar antes de integrar. No se ha fusionado ninguna rama.
 
 ## Integración selectiva
 
@@ -15,9 +15,9 @@ Corte incorporado inicialmente: `f43aba8d398e524111aa23c75c3584f1dcae4758`. Cort
 
 | Capacidad | Implementación laboratorio | Evidencia de integración | Navegador / política |
 | --- | --- | --- | --- |
-| Cobros bancarios y múltiples | Completa para los recorridos sintéticos acreditados | MariaDB con Tesorería, Mayor y rollback | Regresión de cobros; ampliar recorrido completo con escritores reales |
+| Cobros bancarios y múltiples | Completa para los recorridos sintéticos acreditados | MariaDB con Tesorería, Mayor y rollback | Cobro de documento migrado en Playwright con ingreso persistido; ampliar recorridos de facturas |
 | Anticipos y aplicación a documento migrado | Completa para el caso sintético Q500/Q300 | CI 50061741022: Q200 disponibles, Q700 pendientes, Mayor e idempotencia | HTTP y Playwright con persistencia |
-| Devolución de anticipo | Recorrido de laboratorio implementado | Pruebas financieras conjuntas existentes | Falta recorrido completo de navegador; repetir coexistencia tras integración |
+| Devolución de anticipo | Recorrido de laboratorio implementado | Pruebas financieras conjuntas existentes | Playwright: reserva, rechazo por segregación y cancelación; falta el resto del recorrido de navegador y repetir coexistencia |
 | Notas de crédito y débito | Efectos y reversiones de cartera en laboratorio | Pruebas MariaDB; el auxiliar cambia sin asiento contable | Aplicación y reversión en navegador, CI 50063481699; contrato contable y aprobación pendientes |
 | Antigüedad y exportación | Saldo actual de facturas incorpora notas, cobros y anticipos | CI 50062933540; ejemplo Q550 | Cartera migrada y demás superficies aún deben unificarse; no afirmar saldo histórico |
 | Estado de cuenta | Movimientos y saldos actuales con exportación | MariaDB y navegador de estado | Completar validación transversal y distinguir diferencia contra Mayor |
@@ -29,6 +29,8 @@ La política de contabilización de notas y la homologación empresarial siguen 
 ```text
 M	.github/workflows/mil-acel-cxc.yml
 M	docs/MIL-ACEL/MIL-ACEL-CXC-10-INVENTARIO-INTEGRACION.md
+A	docs/MIL-ACEL/MIL-ACEL-CXC-12-INCREMENTAL.md
+M	scripts/ci/mil-cont05d/navegador.mjs
 A	src/app/api/empresas/[slug]/contabilidad/cxc/abiertos-lab/route.ts
 A	src/app/api/empresas/[slug]/contabilidad/cxc/devoluciones-lab/route.ts
 A	src/app/api/empresas/[slug]/contabilidad/cxc/notas-lab/route.ts
