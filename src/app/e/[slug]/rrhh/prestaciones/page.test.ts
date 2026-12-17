@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { etiquetaConceptoFiscal } from "./page";
+import { etiquetaConceptoFiscal } from "@/lib/rrhh/prestaciones";
 
 /**
  * RRHH-PRESTACIONES-CODIGO-CONCEPTO (UI) — `page.tsx` es un client component

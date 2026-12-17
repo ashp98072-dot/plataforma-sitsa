@@ -60,3 +60,8 @@ export const ETIQUETAS_CODIGO_CONCEPTO_PRESTACION: Record<CodigoConceptoPrestaci
   BONO_VARIABLE: "Bono variable",
   OTRO: "Otro",
 };
+
+/** Solo presentación — histórico sin clasificar (codigoConcepto = NULL) nunca se oculta. */
+export function etiquetaConceptoFiscal(codigo: CodigoConceptoPrestacion | null): string {
+  return codigo ? ETIQUETAS_CODIGO_CONCEPTO_PRESTACION[codigo] : "Sin clasificar";
+}

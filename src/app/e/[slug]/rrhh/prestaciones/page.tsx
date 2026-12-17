@@ -9,6 +9,7 @@ import {
   ETIQUETAS_CODIGO_CONCEPTO_PRESTACION,
   type CodigoConceptoPrestacion,
 } from "@/lib/rrhh/prestaciones";
+import { etiquetaConceptoFiscal } from "@/lib/rrhh/prestaciones";
 
 type Emp = { id: number; codigo: string; nombre: string };
 type Prestacion = {
@@ -22,11 +23,6 @@ type Prestacion = {
   fecha: string;
   notas: string | null;
 };
-
-/** Solo presentación — histórico sin clasificar (codigoConcepto = NULL) nunca se oculta. */
-export function etiquetaConceptoFiscal(codigo: CodigoConceptoPrestacion | null): string {
-  return codigo ? ETIQUETAS_CODIGO_CONCEPTO_PRESTACION[codigo] : "Sin clasificar";
-}
 
 export default function PrestacionesPage() {
   const slug = String(useParams().slug);
