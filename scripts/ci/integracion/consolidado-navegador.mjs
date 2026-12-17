@@ -72,7 +72,9 @@ try {
   await page.getByLabel('Entidad fiscal').selectOption(String(EM));
   await page.getByRole('tab', { name: 'Auditoría de lotes' }).or(page.getByRole('button', { name: 'Auditoría de lotes' })).first().click();
   await page.getByRole('table', { name: 'Auditoría por lote' }).waitFor({ timeout: 60000 });
+  await page.waitForFunction(n => document.querySelectorAll('table tbody tr').length >= n || /No hay lotes registrados/.test(document.body.innerText), Math.max(1, insumos.lotesMigracion), { timeout: 60000 }).catch(() => {});
   const filasLotes = await page.getByRole('table', { name: 'Auditoría por lote' }).locator('tbody tr').count();
+  if (filasLotes !== insumos.lotesMigracion) console.log('DIAGNÓSTICO auditoría:', (await page.locator('body').innerText()).slice(0, 1500));
   check('auditoría de lotes: la tabla lista los lotes migrados de la entidad B', filasLotes === insumos.lotesMigracion, { filasLotes, esperado: insumos.lotesMigracion });
   await foto('g01-auditoria-lotes');
   const [csvDl] = await Promise.all([page.waitForEvent('download'), page.getByRole('link', { name: /Exportar historial de lotes/ }).click()]);
@@ -120,7 +122,7 @@ try {
 } catch (e) {
   result.error = String(e?.stack || e).slice(0, 3000);
   try { if (page) await page.screenshot({ path: `${out}/error.png`, fullPage: true }); } catch { /* sin captura */ }
-  fs.writeFileSync(`${out}/next.log`, nextLog.slice(-20000));
+  fs.writeFileSync(`${out}/next.log`, nextLog.slice(-20000)); console.log('NEXT LOG (cola):', nextLog.slice(-3000));
   throw e;
 } finally {
   fs.writeFileSync(`${out}/resultados.json`, JSON.stringify(result, null, 2));
