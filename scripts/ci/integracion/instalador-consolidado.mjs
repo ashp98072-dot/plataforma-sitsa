@@ -23,9 +23,8 @@ try {
   const schema = readFileSync('sql/schema.sql', 'utf8');
   const bloques = []; let residuo = schema;
   for (const m of schema.matchAll(/CREATE TABLE IF NOT EXISTS (\w+) \([\s\S]*?\n\)[^;]*;\n/g)) { bloques.push({ nombre: `schema.sql:${m[1]}`, sql: m[0] }); residuo = residuo.replace(m[0], ''); }
-  // Defecto PREEXISTENTE de sql/schema.sql (RRHH): una línea de comentario sin «-- ». No se corrige el esquema (fuera de alcance); se neutraliza solo esa línea y se informa.
+  // MIL-CONSOL-02: el defecto RRHH de schema.sql (comentario sin «--») se corrigió en el origen; la prueba schema-sql-sintaxis.test.ts impide que reaparezca.
   informe.defectosSchemaOficial = [];
-  if (residuo.includes('\nCREATE TABLE IF NOT EXISTS (segura de repetir)')) { residuo = residuo.replace('\nCREATE TABLE IF NOT EXISTS (segura de repetir)', '\n-- CREATE TABLE IF NOT EXISTS (segura de repetir)'); informe.defectosSchemaOficial.push('sql/schema.sql: comentario RRHH sin «--» (línea «CREATE TABLE IF NOT EXISTS (segura de repetir)…»)'); }
   residuo = residuo.replace(/^\s*SET\s+FOREIGN_KEY_CHECKS\s*=\s*[01]\s*;\s*$/gim, '');
   const migraciones = manifiesto.oficial.filter(x => typeof x === 'string').map(f => ({ nombre: f, sql: readFileSync(f, 'utf8') }));
   let unidades = [...bloques, ...migraciones]; informe.faseOficial.unidades = unidades.length;

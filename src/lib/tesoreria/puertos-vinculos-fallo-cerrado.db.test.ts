@@ -39,7 +39,7 @@ const sembrar = async (p: Pool, filas: { des: number; entidad?: number; pago?: n
 };
 const estadoPago = async (p: Pool, id: number) => String((await q(p, "SELECT estado FROM cxp_pagos WHERE id=?", [id]))[0].estado);
 
-describe.skipIf(!habilitado)("Puerto de vínculos desembolso ⇄ CxP: FALLO CERRADO (MIL-ACEL-19A-FIX-01) / MariaDB desechable", () => {
+describe.skipIf(!habilitado)("Puerto de vínculos desembolso ⇄ CxP: FALLO CERRADO (MIL-ACEL-19A-FIX-01) / MariaDB desechable", { timeout: 30000 }, () => {   // MIL-CONSOL-02 P5: límite explícito (el DDL de MariaDB 11.8 bajo carga superó los 5 s por defecto); no reduce ninguna aserción
   beforeAll(async () => {
     admin = await mysql.createConnection({ ...conf(), user: "root", password: "", multipleStatements: true });
     const version = String((await admin.query<RowDataPacket[]>("SELECT VERSION() v"))[0][0].v);

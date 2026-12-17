@@ -2596,7 +2596,7 @@ CREATE TABLE IF NOT EXISTS tms_viaje_cargo_eventos (
 -- RRHH - Justificacion de faltas (capa sobre la ausencia real). Ver sql/migrate-2026-10-rrhh-justificaciones-faltas.sql
 -- FK compuesta (empresa_id, empleado_id) -> empleados(empresa_id, id): requiere el UNIQUE (empresa_id, id) de empleados.
 -- ============================================================================
-CREATE TABLE IF NOT EXISTS (segura de repetir). No altera ni reinterpreta sesiones_trabajo,
+-- CREATE TABLE IF NOT EXISTS (segura de repetir). No altera ni reinterpreta sesiones_trabajo,
 -- incidencias, rrhh_asistencia_ausencias, vacaciones, planilla ni `empleados` (NO agrega índices a empleados). No inserta datos.
 -- NO ejecutada por este PR. Antes: preflight-2026-10-rrhh-justificaciones-faltas.sql; después: verify-... del mismo nombre.
 --
