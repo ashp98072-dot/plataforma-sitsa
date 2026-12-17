@@ -17,6 +17,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { getPool } from '@/lib/db';
 import { anularCobro, registrarCobro, facturasPendientesCliente } from '@/lib/facturacion/cobros';
 import { listarAntiguedadCxc, listarAntiguedadParaExportar } from '@/lib/facturacion/antiguedad-cxc';
+import { listarCuentasPorCobrar, listarParaExportar } from '@/lib/facturacion/cuentas-por-cobrar';
 import { importarExtracto } from '@/lib/tesoreria/conciliacion';
 import { conciliarIngresosAutomatico, deshacerConciliacionIngreso, historialConciliacionesIngreso } from '@/lib/tesoreria/conciliacion-ingresos';
 import { definirReglaTx } from '@/lib/contabilidad/motor';
@@ -69,7 +70,8 @@ describe.skipIf(!enabled)('cobro integrado con Tesorería en MariaDB real', () =
       INSERT INTO tes_politica_entidad(empresa_id,entidad_id,contabilizacion,actualizado_por) VALUES(1,10,'LABORATORIO',91);`);
     for(const t of ['fact_cobros','fact_cobro_aplicaciones'])await admin.query(table(t));
     await admin.query('CREATE TABLE fact_pago_confirmaciones(id INT AUTO_INCREMENT PRIMARY KEY,empresa_id INT,cobro_id INT,estado VARCHAR(20)) ENGINE=InnoDB');
-    await admin.query(`ALTER TABLE fact_facturas ADD COLUMN fecha_emision DATE NOT NULL DEFAULT '2026-12-01', ADD COLUMN cliente_nombre_snapshot VARCHAR(100) NULL;
+    await admin.query(`ALTER TABLE fact_facturas ADD COLUMN fecha_emision DATE NOT NULL DEFAULT '2026-12-01', ADD COLUMN cliente_nombre_snapshot VARCHAR(100) NULL, ADD COLUMN condicion_pago VARCHAR(20) NULL, ADD COLUMN retencion_iva_pct DECIMAL(8,2) NULL, ADD COLUMN retencion_iva_monto DECIMAL(14,2) NULL;
+      ALTER TABLE fact_pagos ADD COLUMN referencia VARCHAR(120) NULL, ADD COLUMN medio_pago VARCHAR(40) NULL;
       ALTER TABLE usuarios ADD COLUMN nombre VARCHAR(100) NULL;
       CREATE TABLE usuario_modulo(usuario_id INT,empresa_id INT NULL,modulo VARCHAR(80),puede_ver INT,puede_editar INT); INSERT INTO usuario_modulo VALUES(91,NULL,'cxc_cobros',1,1),(91,NULL,'cxc_anular_cobro',1,1);
       DROP TABLE fact_anticipo_aplicacion_lab;
@@ -385,6 +387,9 @@ describe.skipIf(!enabled)('cobro integrado con Tesorería en MariaDB real', () =
     expect((await listarAntiguedadCxc(1,filtros,'2026-12-31')).filas.find(x=>x.facturaId===109)?.saldoPendiente).toBe('550.00');
     const exportacion=await listarAntiguedadParaExportar(1,filtros,'2026-12-31');
     expect(exportacion.ok && exportacion.filas.find(x=>x.facturaId===109)?.saldoPendiente).toBe('550.00');
+    const filtroCartera={vista:'cartera' as const,clienteId:20,entidad:10};
+    expect((await listarCuentasPorCobrar(1,filtroCartera)).filas.find(x=>x.facturaId===109)?.saldoInformativo).toBe('550.00');
+    const excelCartera=await listarParaExportar(1,filtroCartera);expect(excelCartera.ok&&excelCartera.filas.find(x=>x.facturaId===109)?.saldoInformativo).toBe('550.00');
     await admin.query("UPDATE fact_notas_lab SET estado='ANULADA',anulado_en=NOW(),anulado_por=91,motivo_anulacion='Prueba sintetica' WHERE id=205; INSERT INTO fact_notas_efectos_lab(id,empresa_id,entidad_id,nota_id,factura_id,efecto,monto) VALUES(308,1,10,205,109,'REVERTIR_NC_CXC',200)");
     expect((await aplicarEfectoNotaLab(1,a,308)).saldo).toBe('750.00');
   });
