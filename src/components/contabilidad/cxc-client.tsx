@@ -82,7 +82,7 @@ export function CxcClient({ slug, puedeVer, puedeCobrar, puedeVerBitacora = fals
       {vista === "migrados" && anticiposLab && <CxcAbiertosLab key={`mi${entidadId}`} slug={slug} entidadId={entidadId} puedeCobrar={puedeCobrar} puedeReversar={puedeAnularCobro} sesion={sesionAnticipos} />}
       {vista === "estado" && anticiposLab && <CxcEstadoCuentaLab key={`ec${entidadId}`} slug={slug} entidadId={entidadId} />}
       {vista === "cobros" && <Cobros key={`c${entidadId}`} slug={slug} entidadId={entidadId} />}
-      {vista === "aplicados" && <CobrosAplicadosPanel key={`a${entidadId}`} slug={slug} entidadId={entidadId} puedeCobrar={puedeCobrar} puedeAnular={puedeAnularCobro} />}
+      {vista === "aplicados" && <CobrosAplicadosPanel key={`a${entidadId}`} slug={slug} entidadId={entidadId} puedeCobrar={puedeCobrar} puedeAnular={puedeAnularCobro} laboratorio={anticiposLab} />}
       {vista === "anticipos" && anticiposLab && <AnticiposCxcLab key={`an${entidadId}`} slug={slug} entidadId={entidadId} puedeCobrar={puedeCobrar} puedeReversar={puedeAnularCobro} sesion={sesionAnticipos} />}
       {vista === "bitacora" && puedeVerBitacora && <Bitacora key={`b${entidadId}`} slug={slug} entidadId={entidadId} />}
       {vista === "legado" && <LegadoManual key={`l${entidadId}`} slug={slug} entidadId={entidadId} />}

@@ -75,7 +75,7 @@ describe.skipIf(!port)('condiciones CxC en MariaDB desechable',()=>{
    expect(libro.getWorksheet('Reservas')?.rowCount).toBe(2);
    expect(libro.getWorksheet('Cobros')?.rowCount).toBe(2);
    await c.rollback();
-  }finally{c.release();}
+  }finally{await c.rollback();c.release();}
  });
  it('congela la condición de emisión en la transacción del llamador y serializa reintentos',async()=>{
   await s.pool!.query("INSERT INTO fact_facturas VALUES (13,1,5,4,'2026-01-01','Emitida','F3','GTQ',100)");

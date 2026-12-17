@@ -7,7 +7,7 @@ describe('Excel de estado de cuenta',()=>{
  it('incluye documentos y aplicaciones migradas junto al saldo actual',async()=>{
   const estado={periodo:{},saldoMigradoActual:'700.00',documentosMigrados:[{id:1,documento:'HIST-1',saldo:'700.00'}],aplicacionesMigradas:[],aplicacionesAnticipoMigradas:[{id:2,abierto_id:1,monto:'300.00'}],facturas:[],pagos:[],cobros:[],aplicaciones:[],anticipos:[],aplicacionesAnticipo:[],reservas:[],conciliacionCobros:[],totales:{saldoFacturas:'0.00',anticiposDisponibles:'200.00'},limitaciones:[]} as unknown as Awaited<ReturnType<typeof estadoCuentaLab>>;
   const libro=new ExcelJS.Workbook();await libro.xlsx.load(await estadoCuentaAExcel(estado,20,'GTQ') as never);
-  expect(libro.getWorksheet('Resumen')?.getCell('B5').value).toBe('700.00');
+  expect(libro.getWorksheet('Resumen')?.getCell('B6').value).toBe('700.00');
   expect(libro.getWorksheet('Documentos migrados')?.getCell('B2').value).toBe('HIST-1');
   expect(libro.getWorksheet('Anticipos migrados')?.getCell('C2').value).toBe('300.00');
  });

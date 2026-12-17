@@ -423,7 +423,7 @@ describe.skipIf(!enabled)('cobro integrado con Tesorería en MariaDB real', () =
       const ruta='/api/empresas/qa/contabilidad/cxc/abiertos-lab',headers={'Content-Type':'application/json',Cookie:`sitsa_session=${token}`},entrada={accion:'aplicar_anticipo',anticipoId:ant.id,abiertoId,fecha:'2026-12-10',monto:'300.00',clave:'aplicacion-http-migrada'};
       expect((await fetch(base+ruta+'?entidad=10&corte=2026-12-31')).status).toBe(401);
       const invalida=await fetch(base+ruta+'?entidad=10',{method:'POST',headers,body:JSON.stringify({...entrada,monto:'-1'})});expect(invalida.status).toBe(400);
-      const ajena=await fetch(base+ruta+'?entidad=11',{method:'POST',headers,body:JSON.stringify(entrada)});expect([403,404]).toContain(ajena.status);
+      const ajena=await fetch(base+ruta+'?entidad=11',{method:'POST',headers,body:JSON.stringify(entrada)});expect(ajena.status).toBe(409);expect((await ajena.json() as {codigo:string}).codigo).toBe('ANTICIPO_NO_INTEGRADO');
       await admin.query('UPDATE cont_fiscal_asignaciones SET puede_gestionar=0 WHERE empresa_id=1 AND entidad_id=10 AND usuario_id=91');
       try{const denegada=await fetch(base+ruta+'?entidad=10',{method:'POST',headers,body:JSON.stringify(entrada)});expect(denegada.status).toBe(403);}finally{await admin.query('UPDATE cont_fiscal_asignaciones SET puede_gestionar=1 WHERE empresa_id=1 AND entidad_id=10 AND usuario_id=91');}
       const creada=await fetch(base+ruta+'?entidad=10',{method:'POST',headers,body:JSON.stringify(entrada)});expect(creada.status).toBe(201);const resultado=await creada.json() as {id:number};
