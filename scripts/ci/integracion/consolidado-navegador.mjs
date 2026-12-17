@@ -238,6 +238,20 @@ try {
   await page.getByRole('status').filter({ hasText: 'Transferencia revertida.' }).waitFor({ timeout: 60000 });
   check('transferencia: reversión vinculada restaura ambos saldos', Math.abs(await saldo('1101') - g0.a) < 0.005 && Math.abs(await saldo('1102') - g0.b) < 0.005 && (await qd("SELECT estado FROM tes_transferencias_lab WHERE id=?", [trf.id]))[0].estado === 'REVERTIDA');
   check('transferencia: otra empresa no accede', (await http(ctxB, 'GET', `/api/empresas/qb/contabilidad/tesoreria/transferencias?entidad=${E}`)).status >= 400);
+  // 5c) G13: disponibilidad bancaria — la pantalla muestra el saldo contable y el bancario acreditado por separado y NO inventa disponibilidad sin extracto
+  await page.getByRole('tab', { name: 'Disponibilidad' }).click();
+  await page.getByRole('table', { name: 'Disponibilidad bancaria por cuenta' }).waitFor({ timeout: 60000 });
+  const cuerpoD = await page.locator('table').filter({ hasText: 'Disponibilidad estimada' }).first().innerText();
+  const apiD = await http(ctxA, 'GET', `/api/empresas/qa/contabilidad/tesoreria/disponibilidad?entidad=${E}`);
+  const filaZ = apiD.json.reporte.filas.find(f => f.banco === 'Banco Z');
+  check('disponibilidad: el reporte separa saldo contable (3000.00), bancario acreditado (3250.00), egresos en tránsito (150.00), compromisos (100.00) y disponibilidad estimada (3000.00); sin tránsito ni cheque pendiente', !!filaZ && filaZ.saldoContable === '3000.00' && filaZ.saldoBancarioAcreditado === '3250.00' && filaZ.residuoSinExplicar === '0.00' && filaZ.egresosEnTransito === '150.00' && filaZ.compromisosAutorizados === '100.00' && filaZ.chequesPendientes === '0.00' && filaZ.ingresosEnTransito === '0.00' && filaZ.disponibilidadEstimada === '3000.00', filaZ);
+  check('disponibilidad: la pantalla muestra los encabezados que distinguen contable de bancario y el aviso', /Saldo contable/.test(cuerpoD) && /Saldo bancario acreditado/.test(cuerpoD) && /Cheques pendientes/.test(cuerpoD) && (await page.getByRole('note').innerText()).includes('NO es disponibilidad bancaria real'));
+  check('disponibilidad: las cuentas sin extracto no inventan saldo bancario', apiD.json.reporte.filas.filter(f => f.estado === 'SIN_EXTRACTO').every(f => f.saldoBancarioAcreditado === null && f.disponibilidadEstimada === null));
+  await page.getByLabel('Filtrar por banco').fill('Banco Z'); await page.waitForFunction(() => document.querySelectorAll('table tbody tr').length === 1, null, { timeout: 60000 });
+  await foto('t07-disponibilidad');
+  const rutaDi = `${out}/disponibilidad.csv`; await descargar(page.getByRole('link', { name: 'Exportar disponibilidad (CSV)' }), rutaDi);
+  check('disponibilidad: CSV filtrado con el banco y sin extractos inventados', /Banco Z/.test(fs.readFileSync(rutaDi, 'utf8')) && /TOTAL/.test(fs.readFileSync(rutaDi, 'utf8')));
+  check('disponibilidad: otra empresa no accede', (await http(ctxB, 'GET', `/api/empresas/qb/contabilidad/tesoreria/disponibilidad?entidad=${E}`)).status >= 400);
   // 6) H11: trazabilidad cheque ↔ obligación (cheques sembrados por la prueba H11 del mismo job: acreditado, pago reversado)
   await page.reload({ waitUntil: 'domcontentloaded', timeout: T }); await page.getByLabel('Entidad contable').selectOption(String(E));
   await page.getByRole('tab', { name: 'Cheques y obligaciones' }).click();

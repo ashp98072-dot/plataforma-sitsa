@@ -71,6 +71,7 @@ import { chequesConObligaciones, csvChequesObligaciones } from "@/lib/tesoreria/
 import { emitirCheque, imprimirCheque, entregarCheque, anularCheque } from "@/lib/tesoreria/cheques";
 import { solicitarTransferencia, autorizarTransferencia, ejecutarTransferencia, conciliarExtremo, desconciliarExtremo, revertirTransferencia, listarTransferencias, historialTransferencia, saldosCuentasPropias, csvTransferencias } from "@/lib/tesoreria/transferencias";
 import { registrarAsiento } from "@/lib/contabilidad/asientos";
+import { disponibilidadBancaria, csvDisponibilidad } from "@/lib/tesoreria/disponibilidad";
 import { registrarIngresoTx } from "@/lib/tesoreria/ingresos";
 import { reporteAnticipos, csvReporteAnticipos } from "@/lib/contabilidad/reportes/anticipos-clientes";
 import { balanceJerarquico, csvBalanceJerarquico } from "@/lib/contabilidad/reportes/balance-jerarquico";
@@ -814,6 +815,45 @@ describe.skipIf(!habilitado)("MIL-CONSOL-01 E: recorridos de negocio sobre el es
     // Aislamiento: otra entidad/empresa no ven la transferencia; partidas cuadradas
     expect((await listarTransferencias(B)).length).toBe(0); expect((await listarTransferencias(OTRA)).length).toBe(0);
     const tot = (await q("SELECT COALESCE(SUM(debe),0) d, COALESCE(SUM(haber),0) h FROM cont_asiento_detalle WHERE entidad_id=10"))[0]; expect(Number(tot.d)).toBe(Number(tot.h));
+  }, 180000);
+
+  it("G13: disponibilidad bancaria — separa saldo contable, saldo bancario acreditado, tránsitos, cheques pendientes y compromisos; sin extracto no inventa; concilia contra las fuentes", async () => {
+    await b.pool.query("INSERT INTO cont_cuentas (empresa_id,entidad_id,codigo,nombre,tipo) VALUES (1,10,'1103','Banco Z (sintética)','Activo')");
+    const bancoZ = (await crearCuentaBancaria(A, U, { cuentaContableId: await cc(A, "1103"), banco: "Banco Z", alias: "Disponibilidad", moneda: "GTQ" })).id;
+    await crearChequera(A, U, { cuentaBancariaId: bancoZ, numeroInicial: 9501, numeroFinal: 9520 });
+    await registrarAsiento(1, "u91", { numero: "G13-APERTURA-Z", fecha: "2026-12-16", lineas: [{ cuentaId: await cc(A, "1103"), debe: 3000, haber: 0 }, { cuentaId: await cc(A, "2999"), debe: 0, haber: 3000 }] }, CA);
+    // 1) Sin extracto: el saldo contable existe, el bancario NO se inventa y no hay disponibilidad estimada
+    const r0 = (await disponibilidadBancaria(A, { cuentaBancariaId: bancoZ })).filas[0];
+    expect(r0).toMatchObject({ estado: "SIN_EXTRACTO", saldoContable: "3000.00", saldoBancarioAcreditado: null, disponibilidadEstimada: null, diferenciaConciliacion: null, contableCompartido: false });
+    // 2) Extracto con un crédito del banco aún no registrado en libros (Q250): saldo bancario acreditado = 3,250.00; la diferencia con el contable (250.00) la explica la línea sin conciliar
+    await importarExtracto(A, U, { cuentaBancariaId: bancoZ, saldoInicial: "3000.00", saldoFinal: "3250.00", csv: "fecha,descripcion,referencia,monto\n2026-12-16,Intereses del banco,INT-Z,250.00" });
+    // 3) Componentes pendientes: cheque Q500 emitido, transferencia Q150 emitida, compromiso Q100 autorizado y Q200 en tránsito
+    const des = async (instrumento: string, monto: string, ref: string) => { let d: Desembolso = await crearDesembolso(A, U, { cuentaBancariaId: bancoZ, instrumento, moneda: "GTQ", monto, fechaDocumento: "2026-12-16", beneficiarioTipo: "PROVEEDOR", beneficiarioRef: 5, beneficiarioNombre: "Proveedor 5", concepto: ref, claveIdempotencia: clave("des") }); d = await solicitarDesembolso(A, U, d.id, { version: d.version }); return autorizarDesembolso(A, U2, d.id, { version: d.version }); };
+    const [[chq]] = await b.pool.query<RowDataPacket[]>("SELECT id FROM tes_chequeras WHERE empresa_id=1 AND entidad_id=10 AND cuenta_bancaria_id=? LIMIT 1", [bancoZ]);
+    const dCh = await des("CHEQUE", "500.00", "Cheque pendiente G13"), kCh = await emitirCheque(A, U, dCh.id, { version: dCh.version, chequeraId: Number(chq.id), fechaCheque: "2026-12-16" });
+    const dTr = await emitirTransferencia(A, U, (await des("TRANSFERENCIA", "150.00", "Transferencia en tránsito G13")).id, { version: 3, referenciaPago: "TRF-G13" }).catch(async () => { throw new Error("no se pudo emitir la transferencia"); });
+    await des("CHEQUE", "100.00", "Compromiso autorizado G13");
+    const tr = await registrarTransito(A, U, { origenTipo: "CXP_DEVOLUCION_ANTICIPO", origenId: 7301, origenDetalle: "Fondos en tránsito de G13", cuentaBancariaId: bancoZ, fecha: "2026-12-16", monto: "200.00", moneda: "GTQ", referencia: "TR-G13" });
+    const rep = await disponibilidadBancaria(A, { cuentaBancariaId: bancoZ }), r = rep.filas[0];
+    expect(r).toMatchObject({ estado: "CON_EXTRACTO", saldoContable: "3000.00", saldoContableAlCorte: "3000.00", saldoBancarioAcreditado: "3250.00", ingresosEnTransito: "200.00", egresosEnTransito: "150.00", chequesPendientes: "500.00", compromisosAutorizados: "100.00",
+      diferenciaConciliacion: "250.00", lineasSinConciliar: "250.00", residuoSinExplicar: "0.00", disponibilidadEstimada: "2500.00", entidadId: 10, empresaId: 1, moneda: "GTQ" });   // 3,250 − 500 − 150 − 100; el tránsito (200) NO suma
+    expect(r.saldoContable).not.toBe(r.disponibilidadEstimada);   // el saldo contable no se presenta como disponibilidad
+    expect(rep.totales[0]).toMatchObject({ moneda: "GTQ", cuentasSinExtracto: 0, disponibilidadEstimada: "2500.00" });
+    // Reconciliación contra las fuentes originales (consultas independientes)
+    expect(Math.round(Number((await q("SELECT COALESCE(SUM(monto),0) s FROM tes_desembolsos WHERE cuenta_bancaria_id=? AND estado='EMITIDO' AND instrumento='CHEQUE'", [bancoZ]))[0].s) * 100)).toBe(50000);
+    expect(Number((await q("SELECT COALESCE(SUM(monto),0) s FROM tes_transitos_lab WHERE cuenta_bancaria_id=? AND estado='RECIBIDO'", [bancoZ]))[0].s)).toBe(200);
+    expect(Number((await q("SELECT saldo_final s FROM tes_extractos WHERE cuenta_bancaria_id=?", [bancoZ]))[0].s)).toBe(3250);
+    // Filtros y aislamiento
+    expect((await disponibilidadBancaria(A, { banco: "Banco Z" })).filas.length).toBe(1); expect((await disponibilidadBancaria(A, { moneda: "USD" })).filas.length).toBe(0);
+    for (const otro of [B, OTRA]) { const o = await disponibilidadBancaria(otro); expect(o.filas.every(x => x.entidadId === otro.entidadId && x.banco !== "Banco Z")).toBe(true); }   // otra entidad/empresa: solo sus propias cuentas
+    await expect(disponibilidadBancaria(A, { moneda: "gtq" })).rejects.toBeTruthy();
+    const csv = csvDisponibilidad(await disponibilidadBancaria(A)); expect(csv).toContain("Banco Z"); expect(csv).toContain("2500.00"); expect(csv).toContain("TOTAL");
+    // 4) Al liquidar el tránsito/cheque la disponibilidad se reajusta: se revierte el tránsito y se anulan los pendientes → solo queda el saldo bancario
+    await revertirTransito(A, U2, tr.transito.id, { motivo: "Cierre del caso G13 (sintético)" });
+    await anularCheque(A, U, kCh.id, { version: kCh.version, motivo: "Cierre del caso G13 (sintético)" });
+    const r2 = (await disponibilidadBancaria(A, { cuentaBancariaId: bancoZ })).filas[0];
+    expect(r2).toMatchObject({ ingresosEnTransito: "0.00", chequesPendientes: "0.00", saldoContable: "3000.00" });
+    void dTr;
   }, 180000);
 
   it("N0: deja insumos para el recorrido de navegador (factura emitida pendiente de cobro, cuenta bancaria, cliente) cuando CONS_INSUMOS_ARCHIVO está definido", async () => {

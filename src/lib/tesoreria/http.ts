@@ -16,6 +16,7 @@ import { chequesAnulados, csvChequesAnulados, csvLibroBancos, guardarTipotr, lib
 import { comprobanteIngreso, comprobanteIngresoPdf, listarReimpresionesIngreso, reimprimirComprobanteIngreso } from "./comprobante-ingreso";
 import { entero } from "./nucleo";
 import { autorizarTransferencia, conciliarExtremo, csvTransferencias, desconciliarExtremo, ejecutarTransferencia, historialTransferencia, listarTransferencias, revertirTransferencia, saldosCuentasPropias, solicitarTransferencia } from "./transferencias";
+import { csvDisponibilidad, disponibilidadBancaria } from "./disponibilidad";
 import { chequesConObligaciones, csvChequesObligaciones } from "./cheques-obligaciones";
 import { confirmarTransito, csvTransitos, desconciliarTransito, historialTransito, liquidarTransito, listarTransitos, prepararTransito, registrarTransito, resumenTransitos, revertirTransito } from "./transitos";
 
@@ -244,3 +245,9 @@ export async function transferenciasHttp(req: Request, slug: string, ruta: strin
     throw new ErrorTes("Ruta no encontrada.", 404, "NO_ENCONTRADO");
   });
 }
+
+/** G13: disponibilidad bancaria (solo lectura; permiso de ver bancos). Filtros: banco, moneda, cuenta; formato=csv. */
+export const disponibilidadHttp = (req: Request, slug: string) => proteger(req, slug, "tes_bancos", "ver", async c => {
+  const cuenta = c.sp.get("cuenta"), r = await disponibilidadBancaria(amb(c), { banco: c.sp.get("banco") ?? undefined, moneda: c.sp.get("moneda") ?? undefined, cuentaBancariaId: cuenta ? entero(cuenta, "Cuenta bancaria") : undefined });
+  return c.sp.get("formato") === "csv" ? new NextResponse(csvDisponibilidad(r), { headers: { ...NO_STORE, "Content-Type": "text/csv; charset=utf-8", "Content-Disposition": 'attachment; filename="disponibilidad-bancaria.csv"' } }) : json({ reporte: r });
+});
