@@ -97,6 +97,8 @@ const REVISADOS: Record<string, string> = {
   "src/lib/tms/edicion-rapida-guardar.ts :: const conn = await getPool().getConnection(); #1": "finally incondicional llama liberarCandado con estado acreditado o incierto",
   "src/lib/tms/programacion-import.ts :: const lockConn = await getPool().getConnection(); #1": "finally incondicional llama liberarCandado con estado acreditado o incierto",
   "src/lib/tms/programacion-lote.ts :: const lockConn = await getPool().getConnection(); #1": "finally incondicional llama liberarCandado con estado acreditado o incierto",
+  "src/lib/facturacion/cobros.ts :: const c = fiscal ?? await getPool().getConnection(); #1": "revisado a mano (MIL-CONSOL-04, corte CxC c36076df): usa la conexión fiscal ambiente si existe; si no, la propia, y el finally hace `if (!fiscal) c.release()` (nunca libera la ajena)",
+  "src/lib/facturacion/cuentas-por-cobrar.ts :: const fiscal = conexionFiscalActual(), c = fiscal ?? await getPool().getConnecti #1": "revisado a mano (MIL-CONSOL-04, corte CxC c36076df): misma convención; el finally hace `if (!fiscal) c.release()`",
 };
 /** HALLAZGOS ABIERTOS (fugas reales, NO corregidas: otros módulos; requieren autorización según CLAUDE.md §2). Ver API-16-H29-AUDITORIA-CONEXIONES.md. */
 const ABIERTOS: Record<string, string> = {

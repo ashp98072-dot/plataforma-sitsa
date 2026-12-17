@@ -31,7 +31,7 @@ const amb = (usuarioId: number, entidadId = 5) => ({ entidadId, usuarioId, admin
 const GEST = 4, SOLO_GEST = 6, SIN = 7;
 const K = { caja: 101, banco: 102, cxc: 103, equipo: 104, prov: 201, prestamo: 202, capital: 301, resEj: 302, ventas: 401, gastos: 501, sinClas: 599 };
 const rechaza = async (p: Promise<unknown>, re: RegExp | string) => { const e = await p.then(() => null, x => x); expect(e, "debía rechazar").not.toBeNull(); const m = String((e as Error).message); expect(re instanceof RegExp ? re.test(m) : m.includes(re), m).toBe(true); };
-const asiento = (numero: string, fecha: string, lineas: [number, number, number][], entidad = 5) => tx(c => registrarAsientoTx(c, 1, "t", { numero, fecha, lineas: lineas.map(([cuentaId, debe, haber]) => ({ cuentaId, debe, haber })) }, amb(GEST, entidad)));
+const asiento = (numero: string, fecha: string, lineas: [number, number, number][], entidad = 5) => tx(c => registrarAsientoTx(c, 1, "t", { numero, fecha, lineas: lineas.map(([cuentaId, debe, haber]) => ({ cuentaId, debe, haber })) }, amb(GEST, entidad), { escritorAutorizado: "MOTOR_EVENTOS" }));   // MIL-CONSOL-04: el recorrido simula al motor/saldos iniciales (escritores autorizados); un asiento manual contra una cuenta de control se rechaza (prueba G-CTRL)
 const CLAS = [
   { cuentaId: K.caja, grupo: "ACTIVO", seccion: "Corriente", esEfectivo: true }, { cuentaId: K.banco, grupo: "ACTIVO", seccion: "Corriente", esEfectivo: true },
   { cuentaId: K.cxc, grupo: "ACTIVO", seccion: "Corriente" }, { cuentaId: K.equipo, grupo: "ACTIVO", seccion: "No corriente", flujoCategoria: "INVERSION" },

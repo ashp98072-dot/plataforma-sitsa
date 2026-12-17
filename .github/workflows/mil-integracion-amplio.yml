@@ -133,6 +133,7 @@ jobs:
       - name: 'Esquema oficial de CxC sobre el consolidado (prueba de Codex, usuario restringido, guarda real, FK activas)'
         env:
           CXC_CONSOLIDADO_CI: 'si'
+          MIL06_ESTADOS_LAB: 'si'
           MIL_LAB_PERFIL: ci-desechable
           DB_HOST: '127.0.0.1'
           DB_PORT: '3407'
