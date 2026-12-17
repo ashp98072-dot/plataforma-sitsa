@@ -58,14 +58,14 @@ describe.skipIf(!port)('condiciones CxC en MariaDB desechable',()=>{
   const [rows]=await s.pool!.query<RowDataPacket[]>('SELECT COUNT(*) n FROM cxc_vencimiento_lab');expect(Number(rows[0].n)).toBe(1);
  });
  it('concilia documentos y anticipos sin sumar movimientos anulados ni otra entidad',async()=>{
-  const c=await s.pool!.getConnection();try{await c.beginTransaction();const estado=await estadoCuentaLab(c,1,5,4,'GTQ');expect(estado.totales).toEqual({saldoFacturas:'55.00',anticiposDisponibles:'35.00'});expect(estado.facturas).toHaveLength(1);expect(estado.aplicaciones).toHaveLength(2);expect(estado.aplicacionesAnticipo).toHaveLength(2);await c.rollback();}finally{c.release();}
+  const c=await s.pool!.getConnection();try{await c.beginTransaction();const estado=await estadoCuentaLab(c,1,5,4,'GTQ');expect(estado.totales).toEqual({saldoFacturas:'55.00',anticiposDisponibles:'0.00',anticiposCalculados:'35.00',anticiposAcreditados:'0.00',anticiposNoAcreditados:'35.00'});expect(estado.facturas).toHaveLength(1);expect(estado.aplicaciones).toHaveLength(2);expect(estado.aplicacionesAnticipo).toHaveLength(2);await c.rollback();}finally{c.release();}
  });
  it('filtra movimientos y reversos sin convertir los totales actuales en saldo histórico y exporta Excel',async()=>{
   const c=await s.pool!.getConnection();try{
    await c.beginTransaction();
    await c.query("INSERT INTO fact_anticipo_devolucion_lab(empresa_id,entidad_id,cliente_id,anticipo_id,fecha,monto,moneda,referencia,cuenta_bancaria_id,clave,huella,disponible_previo,creado_por) VALUES(1,5,4,1,'2026-01-05',10,'GTQ','QA',1,'reserva-reporte-01',REPEAT('a',64),35,9)");
    const estado=await estadoCuentaLab(c,1,5,4,'GTQ',{desde:'2026-01-05',hasta:'2026-01-07'});
-   expect(estado.totales).toEqual({saldoFacturas:'55.00',anticiposDisponibles:'25.00'});expect(estado.reservas).toHaveLength(1);
+   expect(estado.totales).toEqual({saldoFacturas:'55.00',anticiposDisponibles:'0.00',anticiposCalculados:'25.00',anticiposAcreditados:'0.00',anticiposNoAcreditados:'25.00'});expect(estado.reservas).toHaveLength(1);
    expect(estado.facturas).toHaveLength(0);expect(estado.pagos).toHaveLength(0);
    expect(estado.cobros.map(x=>Number(x.id))).toEqual([2]);
    expect(estado.aplicacionesAnticipo.map(x=>Number(x.id))).toEqual([1,2]);
