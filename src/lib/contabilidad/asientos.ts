@@ -5,6 +5,7 @@ import { registrarAuditoriaTx } from "@/lib/auditoria";
 import { bloquearAmbito, exigirEsquemaC2b, type AmbitoContable } from "./ambito";
 import { comprobarPeriodoAsiento } from './periodos-control';
 
+import { exigirSinCuentaDeControlTx, type OpcionesAsiento } from "./control-terceros";
 export class AsientoInvalido extends Error {}
 
 // DECIMAL(14,2): no redondear silenciosamente dinero ni sumar con punto flotante.
@@ -45,7 +46,7 @@ function validarAsiento(input: unknown) {
 /** El llamador posee la transacción y debe revertirla ante cualquier error.
  * C3C-2: todos los callers, incluidos eventos, validan períodos dentro de esta transacción.
  */
-export async function registrarAsientoTx(conn: PoolConnection, empresaId: number, usuario: string, input: unknown, ambito: AmbitoContable) {
+export async function registrarAsientoTx(conn: PoolConnection, empresaId: number, usuario: string, input: unknown, ambito: AmbitoContable, opciones?: OpcionesAsiento) {
   const { d, debe } = validarAsiento(input);
   const ids = [...new Set(d.lineas.map((l) => l.cuentaId))].sort((a, b) => a - b);
   await bloquearAmbito(conn, empresaId, ambito, true);
@@ -60,6 +61,7 @@ export async function registrarAsientoTx(conn: PoolConnection, empresaId: number
   if (cuentas.length !== ids.length || cuentas.some((c) => Number(c.empresa_id) !== empresaId || Number(c.entidad_id) !== ambito.entidadId || Number(c.activa) !== 1)) {
     throw new AsientoInvalido("Todas las cuentas deben existir, estar activas y pertenecer a esta empresa y entidad.");
   }
+  await exigirSinCuentaDeControlTx(conn, empresaId, ambito.entidadId, ids, opciones);   // cuentas de control de terceros: solo escritores autorizados con auxiliar
   const [asiento] = await conn.execute<ResultSetHeader>(
     `INSERT INTO cont_asientos (empresa_id, entidad_id, fecha, numero, glosa, estado, creado_por)
      VALUES (?, ?, ?, ?, ?, 'Registrado', ?)`,

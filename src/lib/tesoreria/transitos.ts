@@ -19,6 +19,12 @@ import { centavos } from "./desembolsos";
  * Sin regla vigente el motor rechaza y TODO se deshace (transacción única). Orden de bloqueos: empresa → entidad → cuenta bancaria → línea → tránsito → motor → bitácora.
  */
 export const TIPO_TRANSITO_LIQUIDADO = "TES_TRANSITO_LIQUIDADO";
+/** Auxiliar que respalda cada origen (tabla y columna de monto fijas; nunca provienen del cliente). */
+const AUXILIAR_DEL_ORIGEN: Record<string, { tabla: string; monto: string; nombre: string }> = {
+  CXC_COBRO: { tabla: "fact_cobros", monto: "monto_total", nombre: "cobros de cartera" },
+  CXC_ANTICIPO_CLIENTE: { tabla: "fact_anticipo_lab", monto: "monto", nombre: "anticipos de clientes" },
+  CXP_DEVOLUCION_ANTICIPO: { tabla: "cxp_anticipo_devolucion_lab", monto: "monto", nombre: "devoluciones de anticipos a proveedores" },
+};
 export const TIPO_TRANSITO: Record<string, string> = { CXC_COBRO: "TES_TRANSITO_CXC_COBRO", CXC_ANTICIPO_CLIENTE: "TES_TRANSITO_CXC_ANTICIPO", CXP_DEVOLUCION_ANTICIPO: "TES_TRANSITO_CXP_DEVOLUCION" };
 export const reglaTransitoRecibido = (origenTipo: string) => [{ rol: "TRANSITO_BANCARIO", lado: "DEBE" as const, concepto: "MONTO" }, { rol: ORIGENES_INGRESO[origenTipo].regla[1].rol, lado: "HABER" as const, concepto: "MONTO" }];
 export const REGLA_TRANSITO_LIQUIDADO = [{ rol: "BANCOS", lado: "DEBE" as const, concepto: "MONTO" }, { rol: "TRANSITO_BANCARIO", lado: "HABER" as const, concepto: "MONTO" }];
@@ -67,6 +73,12 @@ export async function registrarTransito(a: AmbitoTes, actor: ActorTes, d: Record
     }
     const ing = await bloquear(c, "SELECT id FROM tes_ingresos_lab WHERE empresa_id=? AND entidad_id=? AND origen_tipo=? AND origen_id=? FOR UPDATE", [a.empresaId, a.entidadId, origenTipo, origenId]);
     if (ing.length) throw new ErrorTes("Ese origen ya está registrado como ingreso de Tesorería: no se duplica ni se vuelve a contabilizar.", 409, "INGRESO_YA_REGISTRADO");
+    // CONTROL DE AUXILIARES: el tránsito acredita una cuenta de control de terceros (Clientes, Anticipos o Proveedores). Solo se acepta si el origen EXISTE en su auxiliar
+    // (cobro, anticipo de cliente o devolución de anticipo de proveedor), en esta empresa/entidad, con el mismo monto y moneda: así el Mayor y el auxiliar se mueven juntos.
+    const aux = AUXILIAR_DEL_ORIGEN[origenTipo];
+    const orig = await bloquear(c, `SELECT ${aux.monto} AS m, moneda FROM ${aux.tabla} WHERE empresa_id=? AND entidad_id=? AND id=? FOR UPDATE`, [a.empresaId, a.entidadId, origenId]);
+    if (!orig.length) throw new ErrorTes(`El origen ${origenTipo}#${origenId} no existe en su auxiliar (${aux.nombre}): no se puede mover la cuenta de control sin auxiliar.`, 409, "ORIGEN_SIN_AUXILIAR");
+    if (Number(orig[0].m).toFixed(2) !== Number(monto).toFixed(2) || String(orig[0].moneda) !== moneda) throw new ErrorTes("El monto o la moneda no coinciden con el registro del auxiliar de origen.", 409, "ORIGEN_MONTO_DISTINTO");
     const cuenta = await bloquear(c, "SELECT moneda, activa FROM cont_cuentas_bancarias WHERE empresa_id=? AND entidad_id=? AND id=?", [a.empresaId, a.entidadId, cuentaId]);
     if (!cuenta.length || Number(cuenta[0].activa) !== 1) throw new ErrorTes("Cuenta bancaria no disponible en la entidad.", 404, "CUENTA_NO_DISPONIBLE");
     if (cuenta[0].moneda !== moneda) throw new ErrorTes("La moneda no coincide con la de la cuenta bancaria (no se convierte).", 409, "MONEDA_DISTINTA");

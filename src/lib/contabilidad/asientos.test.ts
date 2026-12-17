@@ -14,7 +14,8 @@ const datos = () => ({ numero: "PRUEBA-1", fecha: "2026-08-28", lineas: [{ cuent
 beforeEach(() => {
   vi.resetAllMocks();
   vi.mocked(getPool).mockReturnValue({ getConnection: async () => conn } as unknown as ReturnType<typeof getPool>);
-  conn.query.mockResolvedValue([[{ id: 1, empresa_id: 7, entidad_id: 9, activa: 1 }, { id: 2, empresa_id: 7, entidad_id: 9, activa: 1 }]]);
+  // La consulta de cuentas de control de terceros (cont_cuentas_rol) no devuelve filas: las cuentas del caso son ordinarias.
+  conn.query.mockImplementation(async (sql: string) => String(sql).includes("cont_cuentas_rol") ? [[]] : [[{ id: 1, empresa_id: 7, entidad_id: 9, activa: 1 }, { id: 2, empresa_id: 7, entidad_id: 9, activa: 1 }]]);
   conn.execute.mockResolvedValue([{ insertId: 10, affectedRows: 1 }]);
 });
 it("registra cabecera, detalle y auditoría en la misma conexión, con importes exactos", async () => {

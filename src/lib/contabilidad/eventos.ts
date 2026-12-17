@@ -41,7 +41,7 @@ export async function registrarEventoContableTx(conn: PoolConnection, empresaId:
       [empresaId, ambito.entidadId, facturaId, origen]);
     if (eventos.length !== 1) throw new EventoContableInvalido("Evento de venta origen no disponible en este ámbito/factura.");
   }
-  const asientoId = await registrarAsientoTx(conn, empresaId, usuario, asiento, ambito);
+  const asientoId = await registrarAsientoTx(conn, empresaId, usuario, asiento, ambito, { escritorAutorizado: "MOTOR_EVENTOS" });
   const [r] = await conn.execute<ResultSetHeader>(
     `INSERT INTO cont_eventos (empresa_id, entidad_id, factura_id, tipo_evento, evento_origen_id, asiento_id,
       clave_evento, huella, fecha_contable, datos_snapshot, creado_por) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
@@ -86,7 +86,7 @@ export async function registrarEventoGeneralTx(conn: PoolConnection, empresaId: 
     if (orig.length !== 1) throw new EventoContableInvalido("Evento a revertir fuera del ámbito contable.");
     if (orig[0].tipo_evento === "REVERSO") throw new EventoContableInvalido("Un reverso no se revierte: registra el hecho de nuevo.");
   }
-  const asientoId = await registrarAsientoTx(conn, empresaId, usuario, asiento, ambito);
+  const asientoId = await registrarAsientoTx(conn, empresaId, usuario, asiento, ambito, { escritorAutorizado: "MOTOR_EVENTOS" });
   const [r] = await conn.execute<ResultSetHeader>(
     `INSERT INTO cont_eventos (empresa_id, entidad_id, factura_id, tipo_evento, evento_origen_id, origen_tipo, origen_id, reverso_de_id, moneda, regla_id, asiento_id,
       clave_evento, huella, fecha_contable, datos_snapshot, creado_por) VALUES (?, ?, NULL, ?, NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,

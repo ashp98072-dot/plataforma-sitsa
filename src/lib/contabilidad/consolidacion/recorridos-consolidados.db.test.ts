@@ -70,10 +70,11 @@ import { registrarTransito, prepararTransito, confirmarTransito, liquidarTransit
 import { chequesConObligaciones, csvChequesObligaciones } from "@/lib/tesoreria/cheques-obligaciones";
 import { emitirCheque, imprimirCheque, entregarCheque, anularCheque } from "@/lib/tesoreria/cheques";
 import { solicitarTransferencia, autorizarTransferencia, ejecutarTransferencia, conciliarExtremo, desconciliarExtremo, revertirTransferencia, listarTransferencias, historialTransferencia, saldosCuentasPropias, csvTransferencias } from "@/lib/tesoreria/transferencias";
-import { registrarAsiento } from "@/lib/contabilidad/asientos";
 import { disponibilidadBancaria, csvDisponibilidad } from "@/lib/tesoreria/disponibilidad";
 import { solicitarMovimiento, autorizarMovimiento, rechazarMovimiento, contabilizarMovimiento, conciliarMovimiento, desconciliarMovimiento, revertirMovimiento, configurarReglaMovimiento, listarMovimientos, historialMovimiento, csvMovimientos } from "@/lib/tesoreria/movimientos";
 import { proveedoresVsMayor, bancosVsMayor, csvProveedoresMayor, csvBancosMayor } from "@/lib/contabilidad/reportes/auxiliares-mayor";
+import { registrarAsiento } from "@/lib/contabilidad/asientos";
+import { CuentaDeControlProtegida } from "@/lib/contabilidad/control-terceros";
 import { consultarEstado } from "@/lib/contabilidad/estados/estados";
 import { libroDiario, balanceComprobacion } from "@/lib/contabilidad/reportes/reportes";
 import { libroBancos, csvLibroBancos } from "@/lib/tesoreria/libro-bancos";
@@ -116,6 +117,9 @@ describe.skipIf(!habilitado)("MIL-CONSOL-01 E: recorridos de negocio sobre el es
     await guardarPolitica(A, U, { voucherPrefijo: "EGR", numeracionCheque: "AL_EMITIR", contabilizacion: "LABORATORIO" });
   }, 240000);
   afterAll(async () => { await b?.cerrar(); });
+
+  /** Auxiliar sintético de origen (devolución de anticipo de proveedor) con el id indicado; FK desactivada solo para sembrar el laboratorio. */
+  const auxOrigen = async (id: number, monto: string, entidadId = 10, empresaId = 1) => { const c = await b.pool.getConnection(); try { await c.query("SET FOREIGN_KEY_CHECKS=0"); await c.query("INSERT IGNORE INTO cxp_anticipo_devolucion_lab (id, empresa_id, entidad_id, anticipo_id, fecha, monto, moneda, referencia, clave, huella, creado_por) VALUES (?,?,?,0,'2026-12-16',?,'GTQ','AUX-SINT',?,?,91)", [id, empresaId, entidadId, monto, `aux-${id}`, String(id).padStart(64, "0")]); await c.query("SET FOREIGN_KEY_CHECKS=1"); } finally { c.release(); } };
 
   it("E1: Compra → recepción REAL → factura REAL → CxP → pago → emisión → conciliación → Mayor", async () => {
     // Fixture: requerimiento autorizado y su línea (la creación de requerimientos queda fuera de este recorrido).
@@ -618,6 +622,7 @@ describe.skipIf(!habilitado)("MIL-CONSOL-01 E: recorridos de negocio sobre el es
     await reg(TIPO_TRANSITO.CXP_DEVOLUCION_ANTICIPO, reglaTransitoRecibido("CXP_DEVOLUCION_ANTICIPO")); await reg(TIPO_TRANSITO_LIQUIDADO, REGLA_TRANSITO_LIQUIDADO);
     const s0 = { transito: await saldo(A, "1105"), banco: await saldo(A, "1101"), prov: await saldo(A, "2101") }, ingresos0 = await conteo("tes_ingresos_lab", "1=1");
     const U3 = { id: 94 };
+    await auxOrigen(7001, "1000.00"); await auxOrigen(7002, "1000.00", 11);
     // 1) Recepción de Q1,000 con origen identificado → en tránsito (Dr tránsito / Cr proveedores, regla SINTÉTICA)
     const entrada = { origenTipo: "CXP_DEVOLUCION_ANTICIPO", origenId: 7001, origenDetalle: "Devolución en efectivo de proveedor sintético", cuentaBancariaId: banco, fecha: "2026-12-16", monto: "1000.00", moneda: "GTQ", referencia: "DEP-TR-1" };
     const r1 = await registrarTransito(A, U, entrada);
@@ -631,6 +636,10 @@ describe.skipIf(!habilitado)("MIL-CONSOL-01 E: recorridos de negocio sobre el es
     await expect(registrarTransito(A, U, { ...entrada, monto: "1001.00" })).rejects.toMatchObject({ codigo: "TRANSITO_DISTINTO" });
     const repetidos = await Promise.allSettled(Array.from({ length: 4 }, () => registrarTransito(A, U, entrada))); expect(repetidos.every(x => x.status === "fulfilled" && x.value.transito.id === id)).toBe(true);
     expect(await conteo("tes_transitos_lab", "origen_id=7001")).toBe(1);
+    // CONTROL DE AUXILIARES: sin registro de origen en el auxiliar, o con otro monto, el tránsito no mueve la cuenta de control
+    await expect(registrarTransito(A, U, { ...entrada, origenId: 7999, referencia: "DEP-SIN-AUX" })).rejects.toMatchObject({ codigo: "ORIGEN_SIN_AUXILIAR" });
+    await auxOrigen(7998, "500.00"); await expect(registrarTransito(A, U, { ...entrada, origenId: 7998, referencia: "DEP-MONTO" })).rejects.toMatchObject({ codigo: "ORIGEN_MONTO_DISTINTO" });
+    expect(await conteo("tes_transitos_lab", "origen_id IN (7999,7998)")).toBe(0);
     // Un origen que ya es ingreso no se duplica; y un origen en tránsito no se registra como ingreso
     const [ing] = await q("SELECT origen_tipo, origen_id FROM tes_ingresos_lab WHERE entidad_id=10 LIMIT 1");
     await expect(registrarTransito(A, U, { ...entrada, origenTipo: String(ing.origen_tipo), origenId: Number(ing.origen_id) })).rejects.toMatchObject({ codigo: "INGRESO_YA_REGISTRADO" });
@@ -841,6 +850,7 @@ describe.skipIf(!habilitado)("MIL-CONSOL-01 E: recorridos de negocio sobre el es
     const dCh = await des("CHEQUE", "500.00", "Cheque pendiente G13"), kCh = await emitirCheque(A, U, dCh.id, { version: dCh.version, chequeraId: Number(chq.id), fechaCheque: "2026-12-16" });
     const dTr = await emitirTransferencia(A, U, (await des("TRANSFERENCIA", "150.00", "Transferencia en tránsito G13")).id, { version: 3, referenciaPago: "TRF-G13" }).catch(async () => { throw new Error("no se pudo emitir la transferencia"); });
     await des("CHEQUE", "100.00", "Compromiso autorizado G13");
+    await auxOrigen(7301, "200.00");
     const tr = await registrarTransito(A, U, { origenTipo: "CXP_DEVOLUCION_ANTICIPO", origenId: 7301, origenDetalle: "Fondos en tránsito de G13", cuentaBancariaId: bancoZ, fecha: "2026-12-16", monto: "200.00", moneda: "GTQ", referencia: "TR-G13" });
     const rep = await disponibilidadBancaria(A, { cuentaBancariaId: bancoZ }), r = rep.filas[0];
     expect(r).toMatchObject({ estado: "CON_EXTRACTO", saldoContable: "3000.00", saldoContableAlCorte: "3000.00", saldoBancarioAcreditado: "3250.00", ingresosEnTransito: "200.00", egresosEnTransito: "150.00", chequesPendientes: "500.00", compromisosAutorizados: "100.00",
@@ -890,6 +900,7 @@ describe.skipIf(!habilitado)("MIL-CONSOL-01 E: recorridos de negocio sobre el es
     expect((await q("SELECT estado FROM tes_movimientos_lab WHERE id=?", [m1]))[0].estado).toBe("AUTORIZADO"); expect(await conteo("cont_eventos", "tipo_evento LIKE 'TES_MOV_%'")).toBe(ev0); expect(await saldo(A, "1101")).toBe(s0.banco);
     // Configuración EXPLÍCITA de la regla (solo roles existentes; sentido coherente con el tipo)
     await expect(configurarReglaMovimiento(A, U, { tipo: "COMISION", rolContra: "CAJA_INVENTADA" })).rejects.toMatchObject({ codigo: "ROL_NO_PERMITIDO" });
+    for (const rol of ["CLIENTES", "PROVEEDORES", "ANTICIPOS", "ANTICIPOS_PROVEEDORES"]) await expect(configurarReglaMovimiento(A, U, { tipo: "COMISION", rolContra: rol })).rejects.toMatchObject({ codigo: "CUENTA_DE_CONTROL_PROTEGIDA" });
     await expect(configurarReglaMovimiento(A, U, { tipo: "COMISION", sentido: "ENTRADA", rolContra: "GASTOS_OPERATIVOS" })).rejects.toMatchObject({ codigo: "SENTIDO_INVALIDO" });
     await configurarReglaMovimiento(A, U, { tipo: "COMISION", rolContra: "GASTOS_OPERATIVOS" });
     const c1 = await contabilizarMovimiento(A, U2, m1); expect(c1.movimiento.estado).toBe("CONTABILIZADO"); expect(c1.contabilizacion?.asientoId).toBeGreaterThan(0);
@@ -908,7 +919,7 @@ describe.skipIf(!habilitado)("MIL-CONSOL-01 E: recorridos de negocio sobre el es
     await expect(revertirMovimiento(A, U2, m1, { motivo: "segunda reversión" })).rejects.toMatchObject({ codigo: "MOVIMIENTO_ESTADO_INVALIDO" });
     expect((await historialMovimiento(A, m1)).map(x => x.accion)).toEqual(["SOLICITAR", "AUTORIZAR", "CONTABILIZAR", "CONCILIAR", "DESCONCILIAR", "CONCILIAR", "DESCONCILIAR", "REVERTIR"]);
     // Los seis tipos con regla configurada: ENTRADA suma al banco y SALIDA resta; cada asiento cuadra y se revierte por completo
-    const casos: [string, string | undefined, string, string][] = [["INGRESO_VARIO", undefined, "PROVEEDORES", "ENTRADA"], ["EGRESO_VARIO", undefined, "GASTOS_OPERATIVOS", "SALIDA"], ["INTERES", undefined, "PROVEEDORES", "ENTRADA"], ["NOTA_BANCARIA", "ENTRADA", "PROVEEDORES", "ENTRADA"], ["NOTA_BANCARIA", "SALIDA", "GASTOS_OPERATIVOS", "SALIDA"], ["AJUSTE", "ENTRADA", "PROVEEDORES", "ENTRADA"]];
+    const casos: [string, string | undefined, string, string][] = [["INGRESO_VARIO", undefined, "VENTAS_SERVICIOS", "ENTRADA"], ["EGRESO_VARIO", undefined, "GASTOS_OPERATIVOS", "SALIDA"], ["INTERES", undefined, "VENTAS_SERVICIOS", "ENTRADA"], ["NOTA_BANCARIA", "ENTRADA", "VENTAS_SERVICIOS", "ENTRADA"], ["NOTA_BANCARIA", "SALIDA", "GASTOS_OPERATIVOS", "SALIDA"], ["AJUSTE", "ENTRADA", "VENTAS_SERVICIOS", "ENTRADA"]];
     for (const [tipo, sentido, rol, dir] of casos) {
       await configurarReglaMovimiento(A, U, { tipo, sentido, rolContra: rol });
       const { movimiento } = await solicitarMovimiento(A, U, { ...base, tipo, sentido, monto: "80.00", motivo: `Movimiento ${tipo} de laboratorio`, evidencia: `DOC-${tipo}-0001`, claveIdempotencia: clave("mov") });
@@ -1052,6 +1063,24 @@ describe.skipIf(!habilitado)("MIL-CONSOL-01 E: recorridos de negocio sobre el es
     // COMPROBANTES: el comprobante de egreso de un desembolso con asiento remite al mismo asiento que el libro; PDF válido; otra entidad recibe 404
     const des = (await q("SELECT id, asiento_id FROM tes_desembolsos WHERE empresa_id=1 AND entidad_id=10 AND asiento_id IS NOT NULL ORDER BY id LIMIT 1"))[0];
     if (des) { const cp = await comprobanteEgreso(A, Number(des.id)); expect(cp.desembolso.id).toBe(Number(des.id)); expect(cp.aviso).toMatch(/sin validez/); const pdf = await comprobanteEgresoPdf(cp); expect(pdf.subarray(0, 4).toString()).toBe("%PDF"); await expect(comprobanteEgreso(B, Number(des.id))).rejects.toBeTruthy(); }
+  }, 120000);
+
+  it("G-CTRL: las cuentas de control de terceros (Clientes, Anticipos, Proveedores, Anticipos de proveedores) no admiten movimientos directos; sin ajustes artificiales y con las diferencias conocidas intactas", async () => {
+    const rol = async (r: string) => Number((await q("SELECT cuenta_id id FROM cont_cuentas_rol WHERE empresa_id=1 AND entidad_id=10 AND rol=? AND activa=1", [r]))[0]?.id ?? 0);
+    const [prov, cli, ant, banco2] = [await rol("PROVEEDORES"), await rol("CLIENTES"), await rol("ANTICIPOS"), await rol("BANCOS")], asientos0 = await conteo("cont_asientos", "1=1"), mayorProv0 = (await q("SELECT COALESCE(SUM(haber-debe),0) m FROM cont_asiento_detalle WHERE empresa_id=1 AND entidad_id=10 AND cuenta_id=?", [prov]))[0].m;
+    expect(prov).toBeGreaterThan(0); expect(cli).toBeGreaterThan(0);
+    const manual = (cuentaId: number, otra: number) => registrarAsiento(1, "u91", { numero: `CTRL-${cuentaId}-${Date.now()}`, fecha: "2026-12-16", glosa: "Intento directo", lineas: [{ cuentaId, debe: 10, haber: 0 }, { cuentaId: otra, debe: 0, haber: 10 }] }, CA);
+    for (const c of [prov, cli, ant].filter(x => x > 0)) { await expect(manual(c, banco2)).rejects.toMatchObject({ codigo: "CUENTA_DE_CONTROL_PROTEGIDA", status: 409 }); await expect(manual(banco2, c)).rejects.toBeInstanceOf(CuentaDeControlProtegida); }
+    expect(await conteo("cont_asientos", "1=1")).toBe(asientos0);                                              // nada se escribió: ni asiento ni ajuste artificial
+    expect(String((await q("SELECT COALESCE(SUM(haber-debe),0) m FROM cont_asiento_detalle WHERE empresa_id=1 AND entidad_id=10 AND cuenta_id=?", [prov]))[0].m)).toBe(String(mayorProv0));
+    // Cuentas que NO son de control siguen funcionando (asiento manual entre cuentas ordinarias)
+    const [ord] = await q("SELECT id FROM cont_cuentas WHERE empresa_id=1 AND entidad_id=10 AND activa=1 AND id NOT IN (SELECT cuenta_id FROM cont_cuentas_rol WHERE empresa_id=1 AND entidad_id=10) AND id NOT IN (SELECT cuenta_id FROM cont_cuentas_jerarquia_lab WHERE empresa_id=1 AND entidad_id=10 AND imputable=0) AND id NOT IN (SELECT padre_id FROM cont_cuentas_jerarquia_lab WHERE padre_id IS NOT NULL) ORDER BY id LIMIT 2");
+    const [ord2] = await q("SELECT id FROM cont_cuentas WHERE empresa_id=1 AND entidad_id=10 AND activa=1 AND id NOT IN (SELECT cuenta_id FROM cont_cuentas_rol WHERE empresa_id=1 AND entidad_id=10) AND id NOT IN (SELECT cuenta_id FROM cont_cuentas_jerarquia_lab WHERE empresa_id=1 AND entidad_id=10 AND imputable=0) AND id NOT IN (SELECT padre_id FROM cont_cuentas_jerarquia_lab WHERE padre_id IS NOT NULL) AND id<>? ORDER BY id LIMIT 1", [ord.id]);
+    expect(await registrarAsiento(1, "u91", { numero: `CTRL-OK-${Date.now()}`, fecha: "2026-12-16", glosa: "Cuentas ordinarias", lineas: [{ cuentaId: Number(ord.id), debe: 5, haber: 0 }, { cuentaId: Number(ord2.id), debe: 0, haber: 5 }] }, CA)).toBeGreaterThan(0);
+    // Un escritor autorizado (motor de eventos) sí mueve la cuenta de control: el cobro/obligación ya probados siguen contabilizando
+    expect((await q("SELECT COUNT(*) n FROM cont_eventos WHERE empresa_id=1 AND entidad_id=10"))[0].n).toBeGreaterThan(0);
+    // Las diferencias conocidas por notas sin asiento se conservan (no se ajustan): el reporte de cartera las sigue mostrando
+    const pm = await proveedoresVsMayor(1, CA); expect(pm.residuoNoExplicado === null || Number(pm.residuoNoExplicado) === 0).toBe(true);
   }, 120000);
 
   it("N0: deja insumos para el recorrido de navegador (factura emitida pendiente de cobro, cuenta bancaria, cliente) cuando CONS_INSUMOS_ARCHIVO está definido", async () => {

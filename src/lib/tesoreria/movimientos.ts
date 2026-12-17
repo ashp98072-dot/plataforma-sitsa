@@ -4,6 +4,7 @@ import { getPool } from "@/lib/db";
 import { definirReglaTx, MotorContableError } from "@/lib/contabilidad/motor";
 import { ErrorTes, ErroresTes } from "./errores";
 import { bloquear, conTxTes, entero, registrarEvento, texto, type ActorTes, type AmbitoTes } from "./nucleo";
+import { ROLES_CONTROL_TERCEROS } from "@/lib/contabilidad/control-terceros";
 import { ambitoC, contabilizarIngreso, reversarHecho, type ResultadoContTes } from "./contabilizacion";
 import { centavos } from "./desembolsos";
 
@@ -18,7 +19,7 @@ import { centavos } from "./desembolsos";
 export const TIPOS_MOVIMIENTO = ["INGRESO_VARIO", "EGRESO_VARIO", "COMISION", "INTERES", "NOTA_BANCARIA", "AJUSTE"] as const;
 export type TipoMovimiento = (typeof TIPOS_MOVIMIENTO)[number];
 const SENTIDO_FIJO: Partial<Record<TipoMovimiento, "ENTRADA" | "SALIDA">> = { INGRESO_VARIO: "ENTRADA", INTERES: "ENTRADA", EGRESO_VARIO: "SALIDA", COMISION: "SALIDA" };
-export const ROLES_CONTRA_MOVIMIENTO = ["GASTOS_OPERATIVOS", "PROVEEDORES", "OBLIGACIONES_OPERATIVAS", "ANTICIPOS_PROVEEDORES", "VENTAS_SERVICIOS", "CLIENTES"] as const;
+export const ROLES_CONTRA_MOVIMIENTO = ["GASTOS_OPERATIVOS", "OBLIGACIONES_OPERATIVAS", "VENTAS_SERVICIOS"] as const;
 export const tipoEventoMovimiento = (t: string, s: string) => `TES_MOV_${t}_${s}`;
 export type Movimiento = { id: number; cuentaBancariaId: number; tipo: TipoMovimiento; sentido: "ENTRADA" | "SALIDA"; monto: string; moneda: string; fecha: string; motivo: string; evidencia: string; estado: "SOLICITADO" | "AUTORIZADO" | "CONTABILIZADO" | "REVERTIDO" | "RECHAZADO";
   solicitadoPor: number; autorizadoPor: number | null; asientoId: number | null; lineaId: number | null; motivoCierre: string | null; version: number };
@@ -39,6 +40,7 @@ export async function configurarReglaMovimiento(a: AmbitoTes, actor: ActorTes, d
   if (!TIPOS_MOVIMIENTO.includes(tipo)) throw new ErrorTes("Tipo de movimiento inválido.", 400, "CAMPO_INVALIDO");
   if (sentido !== "ENTRADA" && sentido !== "SALIDA") throw new ErrorTes("Sentido inválido.", 400, "CAMPO_INVALIDO");
   if (SENTIDO_FIJO[tipo] && SENTIDO_FIJO[tipo] !== sentido) throw new ErrorTes(`El tipo ${tipo} solo admite sentido ${SENTIDO_FIJO[tipo]}.`, 400, "SENTIDO_INVALIDO");
+  if ((ROLES_CONTROL_TERCEROS as readonly string[]).includes(rol)) throw new ErrorTes(`El rol ${rol} es una cuenta de control de terceros: un movimiento bancario directo no puede moverla porque no mantiene su auxiliar.`, 409, "CUENTA_DE_CONTROL_PROTEGIDA");
   if (!(ROLES_CONTRA_MOVIMIENTO as readonly string[]).includes(rol)) throw new ErrorTes("Rol de contrapartida no permitido (solo roles existentes del motor).", 400, "ROL_NO_PERMITIDO");
   return conTxTes(a, actor, async c => {
     let r; try { r = await definirReglaTx(c, a.empresaId, ambitoC(a, actor), { tipo: tipoEventoMovimiento(tipo, sentido), moneda: "GTQ", estado: "SINTETICA", lineas: sentido === "ENTRADA"

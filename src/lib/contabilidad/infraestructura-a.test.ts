@@ -23,6 +23,7 @@ beforeEach(() => {
   vi.mocked(getPool).mockReturnValue(c as unknown as ReturnType<typeof getPool>);
   c.execute.mockResolvedValue([{ insertId: 10 }]);
   c.query.mockImplementation(async (sql: string) => {
+    if (sql.includes("r.rol IN")) return [[]];   // consulta de cuentas de control de terceros: las del caso son ordinarias
     if (sql.includes("FROM cont_cuentas_rol")) return [[cuenta]];
     if (sql.includes("clave_evento")) return [[]];
     if (sql.includes("FROM fact_facturas")) return [[{ id: 5 }]];
