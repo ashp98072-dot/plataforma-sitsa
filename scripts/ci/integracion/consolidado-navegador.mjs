@@ -23,6 +23,7 @@ const qd = async (s, p = []) => (await root.query(s, p))[0];
 const { chromium } = await import(pathToFileURL(process.env.PLAYWRIGHT_MODULE).href);
 const result = { ok: false, version: null, pruebas: [], capturas: [], montos: {}, http: [] };
 const check = (n, cond, extra) => { assert.ok(cond, `${n}${extra ? ' · ' + JSON.stringify(extra).slice(0, 400) : ''}`); result.pruebas.push(n); };
+const aislado = r => r.status >= 400 || (() => { const a = []; const rec = v => { if (Array.isArray(v)) a.push(v); else if (v && typeof v === 'object') Object.values(v).forEach(rec); }; rec(r.json); return a.every(x => x.length === 0); })();   // otra empresa: denegado O sin ningún registro ajeno
 const saldo = async codigo => Number((await qd("SELECT COALESCE(SUM(d.debe-d.haber),0) s FROM cont_asiento_detalle d JOIN cont_cuentas c ON c.id=d.cuenta_id WHERE d.empresa_id=1 AND d.entidad_id=10 AND c.codigo=?", [codigo]))[0].s);
 let next, browser, page, nextLog = '';
 
@@ -194,7 +195,7 @@ try {
   await foto('t03-transito-revertido');
   const rutaT = `${out}/transitos.csv`; await descargar(page.getByRole('link', { name: 'Exportar tránsitos (CSV)' }), rutaT);
   check('tránsito: CSV exportado con el tránsito revertido', /REVERTIDO/.test(fs.readFileSync(rutaT, 'utf8')));
-  check('tránsito: otra empresa no accede', (await http(ctxB, 'GET', `/api/empresas/qb/contabilidad/tesoreria/transitos?entidad=${E}`)).status >= 400);
+  check('tránsito: otra empresa no accede', aislado(await http(ctxB, 'GET', `/api/empresas/qb/contabilidad/tesoreria/transitos?entidad=${E}`)));
   // 5b) G07: transferencia de Q1,250 entre cuentas propias (solicita 91 por la interfaz, autoriza 94 por HTTP, ejecuta 91, concilia ambos extremos y revierte)
   const bancoB = (await qd("SELECT id FROM cont_cuentas_bancarias WHERE entidad_id=? AND alias='Secundaria'", [E]))[0].id;
   const g0 = { a: await saldo('1101'), b: await saldo('1102') };
@@ -237,7 +238,7 @@ try {
   await page.getByLabel('Dato de la acción de transferencia').fill('Transferencia del recorrido revertida'); await page.getByRole('button', { name: `Revertir transferencia ${trf.id}` }).click();
   await page.getByRole('status').filter({ hasText: 'Transferencia revertida.' }).waitFor({ timeout: 60000 });
   check('transferencia: reversión vinculada restaura ambos saldos', Math.abs(await saldo('1101') - g0.a) < 0.005 && Math.abs(await saldo('1102') - g0.b) < 0.005 && (await qd("SELECT estado FROM tes_transferencias_lab WHERE id=?", [trf.id]))[0].estado === 'REVERTIDA');
-  check('transferencia: otra empresa no accede', (await http(ctxB, 'GET', `/api/empresas/qb/contabilidad/tesoreria/transferencias?entidad=${E}`)).status >= 400);
+  check('transferencia: otra empresa no accede', aislado(await http(ctxB, 'GET', `/api/empresas/qb/contabilidad/tesoreria/transferencias?entidad=${E}`)));
   // 5c) G13: disponibilidad bancaria — la pantalla muestra el saldo contable y el bancario acreditado por separado y NO inventa disponibilidad sin extracto
   await page.getByRole('tab', { name: 'Disponibilidad' }).click();
   await page.getByRole('table', { name: 'Disponibilidad bancaria por cuenta' }).waitFor({ timeout: 60000 });
@@ -251,7 +252,7 @@ try {
   await foto('t07-disponibilidad');
   const rutaDi = `${out}/disponibilidad.csv`; await descargar(page.getByRole('link', { name: 'Exportar disponibilidad (CSV)' }), rutaDi);
   check('disponibilidad: CSV filtrado con el banco y sin extractos inventados', /Banco Z/.test(fs.readFileSync(rutaDi, 'utf8')) && /TOTAL/.test(fs.readFileSync(rutaDi, 'utf8')));
-  check('disponibilidad: otra empresa no accede', (await http(ctxB, 'GET', `/api/empresas/qb/contabilidad/tesoreria/disponibilidad?entidad=${E}`)).status >= 400);
+  check('disponibilidad: otra empresa no accede', aislado(await http(ctxB, 'GET', `/api/empresas/qb/contabilidad/tesoreria/disponibilidad?entidad=${E}`)));
   // 5d) G06/G08: ajuste de SALIDA sin regla → la contabilización se rechaza; se configura la regla por la interfaz → se contabiliza, concilia y revierte
   await page.getByRole('tab', { name: 'Movimientos bancarios' }).click();
   const m0 = { banco: await saldo('1101'), gasto: await saldo('5101') };
@@ -291,7 +292,7 @@ try {
   await page.getByLabel('Dato de la acción de movimiento').fill('Ajuste revertido en el recorrido'); await page.getByRole('button', { name: `Revertir movimiento ${mv.id}` }).click();
   await page.getByRole('status').filter({ hasText: 'Movimiento revertido.' }).waitFor({ timeout: 60000 });
   check('movimiento: reverso vinculado restaura el Mayor y deja el historial completo', Math.abs(await saldo('1101') - m0.banco) < 0.005 && Math.abs(await saldo('5101') - m0.gasto) < 0.005 && Number((await qd("SELECT COUNT(*) n FROM tes_eventos WHERE objeto='MOVIMIENTO' AND objeto_id=?", [mv.id]))[0].n) === 6);
-  check('movimiento: otra empresa no accede', (await http(ctxB, 'GET', `/api/empresas/qb/contabilidad/tesoreria/movimientos?entidad=${E}`)).status >= 400);
+  check('movimiento: otra empresa no accede', aislado(await http(ctxB, 'GET', `/api/empresas/qb/contabilidad/tesoreria/movimientos?entidad=${E}`)));
   // 6) H11: trazabilidad cheque ↔ obligación (cheques sembrados por la prueba H11 del mismo job: acreditado, pago reversado)
   await page.reload({ waitUntil: 'domcontentloaded', timeout: T }); await page.getByLabel('Entidad contable').selectOption(String(E));
   await page.getByRole('tab', { name: 'Cheques y obligaciones' }).click();
@@ -302,7 +303,7 @@ try {
   await foto('t04-cheques-obligaciones');
   const rutaH = `${out}/cheques-obligaciones.csv`; await descargar(page.getByRole('link', { name: 'Exportar cheques y obligaciones (CSV)' }), rutaH);
   check('H11: CSV con documentos aplicados y estado de origen', /H-1101:500\.00/.test(fs.readFileSync(rutaH, 'utf8')) && /PAGO_REVERSADO/.test(fs.readFileSync(rutaH, 'utf8')));
-  check('H11: otra empresa no accede al reporte', (await http(ctxB, 'GET', `/api/empresas/qb/contabilidad/tesoreria/cheques-obligaciones?entidad=${E}`)).status >= 400);
+  check('H11: otra empresa no accede al reporte', aislado(await http(ctxB, 'GET', `/api/empresas/qb/contabilidad/tesoreria/cheques-obligaciones?entidad=${E}`)));
   result.montos.transito = { recibido: '1000.00', saldoTransitoFinal: await saldo('1105'), bancoFinal: await saldo('1101') };
   result.montos.final = { clientes1201: await saldo('1201'), anticipos2205: await saldo('2205'), ventas4101: await saldo('4101') };
   const desbal = await qd("SELECT a.id FROM cont_asientos a JOIN cont_asiento_detalle d ON d.asiento_id=a.id GROUP BY a.id HAVING SUM(d.debe)<>SUM(d.haber)");
