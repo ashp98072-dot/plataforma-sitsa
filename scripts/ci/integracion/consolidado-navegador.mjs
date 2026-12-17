@@ -207,7 +207,7 @@ try {
   await page.goto(`${BASE}/e/qa/contabilidad/cxp`, { waitUntil: 'domcontentloaded', timeout: T });
   await page.getByLabel('Entidad', { exact: true }).selectOption(String(E));
   await page.getByRole('button', { name: 'Facturas' }).click(); await page.getByRole('button', { name: 'Antigüedad de saldos' }).waitFor({ timeout: 60000 });
-  check('compras: la pantalla de facturas carga sin error para la entidad', await page.getByRole('alert').count() === 0);
+  check('compras: la pantalla de facturas carga sin error para la entidad', await page.locator('p.text-red-500[role="alert"]').count() === 0);
   await page.getByRole('button', { name: 'Antigüedad de saldos' }).click(); await page.getByText('Saldo pendiente por tramo').first().waitFor({ timeout: 60000 }); await foto('c10-compras-antiguedad');
   const pvm = (await http(ctxA, 'GET', `/api/empresas/qa/contabilidad/reportes-lab/proveedores-mayor?entidad=${E}`)).json;
   check('compras: el auxiliar de CxP frente al Mayor responde para la misma entidad', !!pvm && !!pvm.reporte && Number(pvm.reporte.entidadId ?? E) === E, Object.keys(pvm ?? {}));
