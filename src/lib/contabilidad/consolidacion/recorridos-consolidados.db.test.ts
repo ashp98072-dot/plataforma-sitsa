@@ -66,6 +66,8 @@ import { autorizarAjustes, operarReporte, type ActorAprob } from "@/lib/reportes
 import { adaptadorMileniumLab } from "@/lib/reportes-semanales/fiscal-milenium-lab";
 import { crearTarifa } from "@/lib/reportes-semanales/tarifas";
 import { generarBorradorDesdeReporte } from "@/lib/facturacion/desde-reporte";
+import { diferenciaCarteraMayor } from "@/lib/contabilidad/notas/diferencia-cartera-mayor";
+import { POLITICA_SIN_APROBAR, puedeContabilizar } from "@/lib/contabilidad/notas/contrato-contabilizacion";
 import { fixtures } from "../../../../scripts/ci/rep-sem/lib/entorno.mjs";
 vi.mock("@/lib/clientes/schema", () => ({ asegurarSchemaClientes: async () => {} }));
 vi.mock("@/lib/clientes/repository", () => ({ asegurarVinculosTmsClientes: async () => {} }));
@@ -521,4 +523,22 @@ describe.skipIf(!habilitado)("MIL-CONSOL-01 E: recorridos de negocio sobre el es
     expect(otra.ok, "otra empresa no puede incorporar el viaje").toBe(false);
     expect(await conteo("fact_facturas", "empresa_id=2")).toBe(0);
   }, 180000);
+
+  it("P4: la diferencia entre auxiliar de cartera y Mayor de Clientes se identifica explícitamente (efectos de notas sin asiento) y NO se oculta ni se ajusta", async () => {
+    const asientos0 = await conteo("cont_asientos", "1=1"), eventos0 = await conteo("cont_eventos", "1=1"), efectos0 = await conteo("cxc_efectos_nota_lab", "1=1");
+    const d = await diferenciaCarteraMayor(1, CA);
+    expect(d.porEfecto.length, "E5 dejó efectos de notas en la entidad A").toBeGreaterThan(0);
+    expect(d.residuoNoExplicado, JSON.stringify(d)).toBe("0.00");           // TODO el desvío es explicable por los efectos de notas
+    expect(d.estado).toBe(Number(d.efectoNetoNotas) === 0 ? "CONCILIADO" : "DIFERENCIA_POR_NOTAS_SIN_ASIENTO");
+    expect(Number(d.diferencia)).toBeCloseTo(Number(d.efectoNetoNotas), 2);
+    expect(Number(d.mayorClientes)).toBeCloseTo(await saldo(A, "1201"), 2);
+    // Solo lectura: nada cambió y la política sigue sin habilitar la contabilización
+    expect(await conteo("cont_asientos", "1=1")).toBe(asientos0); expect(await conteo("cont_eventos", "1=1")).toBe(eventos0); expect(await conteo("cxc_efectos_nota_lab", "1=1")).toBe(efectos0);
+    expect(puedeContabilizar(POLITICA_SIN_APROBAR).permitido).toBe(false);
+    // Aislamiento: otra entidad de la misma empresa y otra empresa no ven los efectos de la entidad A
+    expect((await diferenciaCarteraMayor(1, CB)).porEfecto).toEqual([]);
+    expect((await diferenciaCarteraMayor(2, CO)).porEfecto).toEqual([]);
+    // Sin autorización B1 de consulta no se puede leer
+    await expect(diferenciaCarteraMayor(1, { ...CA, usuarioId: 93 })).rejects.toBeTruthy();
+  }, 120000);
 });
