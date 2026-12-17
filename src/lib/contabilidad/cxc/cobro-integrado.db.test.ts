@@ -1,3 +1,9 @@
+import {pathToFileURL} from 'node:url';
+import {spawn} from 'node:child_process';
+import {randomBytes,randomUUID} from 'node:crypto';
+import {SignJWT} from 'jose';
+import ExcelJS from 'exceljs';
+import {estadoCuentaAExcel} from '@/lib/contabilidad/cxc/estado-cuenta-excel';
 import {aplicarAnticipoAbiertoLab,reversarAnticipoAbiertoLab} from '@/lib/contabilidad/cxc/anticipos-abiertos-lab';
 import {cobrarAbiertoLab,reversarCobroAbiertoLab} from '@/lib/contabilidad/cxc/cobros-abiertos-lab';
 import {anularDevolucionLab,autorizarDevolucionLab,emitirDevolucionLab,sincronizarDevolucionLab} from '@/lib/contabilidad/cxc/devolucion-integrada-lab';
@@ -392,7 +398,7 @@ describe.skipIf(!enabled)('cobro integrado con Tesorería en MariaDB real', () =
     const e={anticipoId:ant.id,abiertoId,fecha:'2026-12-10',monto:'300.00',clave:'aplicacion-migrada-300'};
     const intentos=await Promise.all(Array.from({length:4},()=>aplicarAnticipoAbiertoLab(actor,10,e)));expect(intentos.filter(x=>!x.repetida)).toHaveLength(1);const apl=intentos[0];
     expect((await listarAnticiposLab(actor,10)).find(x=>x.id===ant.id)?.disponible).toBe('200.00');
-    const cx=await getPool().getConnection();try{await cx.beginTransaction();const cartera=await consultarCxcAbiertosTx(cx,1,a,'2026-12-31',20);expect(cartera.documentos.find(x=>x.id===abiertoId)?.saldo).toBe('700.00');const estado=await estadoCuentaLab(cx,1,10,20,'GTQ');expect(estado.documentosMigrados.find(x=>x.id===abiertoId)?.saldo).toBe('700.00');expect(estado.anticipos.find(x=>x.id===ant.id)?.disponible).toBe('200.00');await expect(reversarCxcAbiertoTx(cx,1,a,'u91',abiertoId,'Reversion de prueba')).rejects.toMatchObject({codigo:'DOCUMENTO_EN_USO'});await cx.rollback();}finally{cx.release();}
+    const cx=await getPool().getConnection();try{await cx.beginTransaction();const cartera=await consultarCxcAbiertosTx(cx,1,a,'2026-12-31',20);expect(cartera.documentos.find(x=>x.id===abiertoId)?.saldo).toBe('700.00');const estado=await estadoCuentaLab(cx,1,10,20,'GTQ');expect(estado.documentosMigrados.find(x=>x.id===abiertoId)?.saldo).toBe('700.00');expect(estado.anticipos.find(x=>x.id===ant.id)?.disponible).toBe('200.00');expect(estado.aplicacionesAnticipoMigradas.some(x=>Number(x.id)===apl.id)).toBe(true);const libro=new ExcelJS.Workbook();await libro.xlsx.load(await estadoCuentaAExcel(estado,20,'GTQ') as never);expect(libro.getWorksheet('Documentos migrados')?.rowCount).toBeGreaterThan(1);expect(libro.getWorksheet('Anticipos migrados')?.rowCount).toBeGreaterThan(1);await expect(reversarCxcAbiertoTx(cx,1,a,'u91',abiertoId,'Reversion de prueba')).rejects.toMatchObject({codigo:'DOCUMENTO_EN_USO'});await cx.rollback();}finally{cx.release();}
     await expect(reversarAnticipoIntegradoLab(actor,10,ant.id,'Reversion sintetica')).rejects.toMatchObject({codigo:'ANTICIPO_EN_USO'});
     await expect(reservarDevolucionLab(actor,10,{anticipoId:ant.id,fecha:'2026-12-10',monto:'200.01',referencia:'EXCESO-MIG',cuentaBancariaId:1,clave:'reserva-exceso-migrado'})).rejects.toMatchObject({codigo:'SOBREAPLICACION'});
     await expect(cobrarAbiertoLab(actor,10,{abiertoId,fecha:'2026-12-10',monto:'700.01',referencia:'EXCESO-MIG',cuentaBancariaId:1,clave:'cobro-exceso-migrado'})).rejects.toMatchObject({codigo:'SOBREAPLICACION'});
@@ -404,5 +410,42 @@ describe.skipIf(!enabled)('cobro integrado con Tesorería en MariaDB real', () =
     expect((await listarAnticiposLab(actor,10)).find(x=>x.id===ant.id)?.disponible).toBe('500.00');
     const c2=await getPool().getConnection();try{await c2.beginTransaction();const cartera=await consultarCxcAbiertosTx(c2,1,a,'2026-12-31',20);expect(cartera.documentos.find(x=>x.id===abiertoId)?.saldo).toBe('1000.00');await c2.commit();}finally{c2.release();}
   });
+
+  it('HTTP real autentica, verifica B1 y persiste la aplicacion migrada',async()=>{
+    await admin.query("ALTER TABLE empresas ADD COLUMN codigo VARCHAR(20) DEFAULT 'QA',ADD COLUMN nombre VARCHAR(100) DEFAULT 'Empresa sintetica',ADD COLUMN slug VARCHAR(40) DEFAULT 'qa',ADD COLUMN logo_url VARCHAR(200) NULL,ADD COLUMN activa TINYINT DEFAULT 1,ADD COLUMN modulos_json TEXT NULL; UPDATE empresas SET modulos_json='[\"contabilidad\"]' WHERE id=1; ALTER TABLE usuarios ADD COLUMN rol_global VARCHAR(40) DEFAULT 'Contabilidad',ADD COLUMN acceso_todas_empresas TINYINT DEFAULT 0; ALTER TABLE usuario_modulo ADD COLUMN puede_crear INT DEFAULT 0,ADD COLUMN puede_eliminar INT DEFAULT 0; INSERT INTO usuario_modulo(usuario_id,empresa_id,modulo,puede_ver,puede_editar) VALUES(91,NULL,'cxc_cuentas',1,1)");
+    const a={entidadId:10,usuarioId:91,admin:false},c=await getPool().getConnection();let abiertoId=0;
+    try{await c.beginTransaction();abiertoId=(await promoverCxcAbiertoTx(c,1,a,'u91',{clienteCodigo:'C001',documento:'HIST-HTTP-1000',fecha:'2026-12-01',vencimiento:'2026-12-31',saldo:'1000.00',moneda:'GTQ',identidadMigracion:'CXCA:C001|HIST-HTTP-1000'})).id;await c.commit();}finally{c.release();}
+    const ant=await registrarAnticipoLab(actor,10,{clienteId:20,fecha:'2026-12-10',monto:'500.00',referencia:'ANT-HTTP-500',clave:'anticipo-http-migrado',moneda:'GTQ',cuentaBancariaId:1});
+    const secret=randomBytes(32).toString('hex'),servidor=spawn(process.execPath,['node_modules/next/dist/bin/next','dev','--hostname','127.0.0.1','--port','3164'],{env:{...process.env,AUTH_SECRET:secret,NEXT_TELEMETRY_DISABLED:'1'},stdio:'ignore'}),base='http://127.0.0.1:3164';
+    try{
+      let listo=false;for(let i=0;i<100;i++){if(servidor.exitCode!==null)throw Error('Next termino antes de iniciar');try{const r=await fetch(base+'/login');if(r.status<500){listo=true;break;}}catch{/* servidor iniciando */}await new Promise(resolve=>setTimeout(resolve,500));}expect(listo).toBe(true);
+      const ahora=Math.floor(Date.now()/1000),token=await new SignJWT({id:91,username:'u91',rol:'Contabilidad',accesoTodas:false,empresaId:1,empresaSlug:'qa',empresaNombre:'Empresa sintetica',sessionId:randomUUID(),authAt:ahora,lastActivityAt:ahora}).setProtectedHeader({alg:'HS256'}).setIssuedAt(ahora).setExpirationTime(ahora+3600).sign(new TextEncoder().encode(secret));
+      const ruta='/api/empresas/qa/contabilidad/cxc/abiertos-lab',headers={'Content-Type':'application/json',Cookie:`sitsa_session=${token}`},entrada={accion:'aplicar_anticipo',anticipoId:ant.id,abiertoId,fecha:'2026-12-10',monto:'300.00',clave:'aplicacion-http-migrada'};
+      expect((await fetch(base+ruta+'?entidad=10&corte=2026-12-31')).status).toBe(401);
+      const invalida=await fetch(base+ruta+'?entidad=10',{method:'POST',headers,body:JSON.stringify({...entrada,monto:'-1'})});expect(invalida.status).toBe(400);
+      const ajena=await fetch(base+ruta+'?entidad=11',{method:'POST',headers,body:JSON.stringify(entrada)});expect([403,404]).toContain(ajena.status);
+      await admin.query('UPDATE cont_fiscal_asignaciones SET puede_gestionar=0 WHERE empresa_id=1 AND entidad_id=10 AND usuario_id=91');
+      try{const denegada=await fetch(base+ruta+'?entidad=10',{method:'POST',headers,body:JSON.stringify(entrada)});expect(denegada.status).toBe(403);}finally{await admin.query('UPDATE cont_fiscal_asignaciones SET puede_gestionar=1 WHERE empresa_id=1 AND entidad_id=10 AND usuario_id=91');}
+      const creada=await fetch(base+ruta+'?entidad=10',{method:'POST',headers,body:JSON.stringify(entrada)});expect(creada.status).toBe(201);const resultado=await creada.json() as {id:number};
+      const repetida=await fetch(base+ruta+'?entidad=10',{method:'POST',headers,body:JSON.stringify(entrada)});expect(repetida.status).toBe(200);
+      const [persistido]=await rows('SELECT monto,reversado_en FROM cxc_abierto_anticipo_lab WHERE id=?',[resultado.id]);expect(String(persistido.monto)).toBe('300.00');expect(persistido.reversado_en).toBeNull();
+      const respuesta=await fetch(base+ruta+'?entidad=10&corte=2026-12-31&clienteId=20',{headers});expect(respuesta.status).toBe(200);const cartera=await respuesta.json() as {documentos:{id:number;saldo:string}[]};expect(cartera.documentos.find(x=>x.id===abiertoId)?.saldo).toBe('700.00');
+      const rev=await fetch(base+ruta+'?entidad=10',{method:'PATCH',headers,body:JSON.stringify({accion:'reversar_anticipo',id:resultado.id,motivo:'Reversion HTTP sintetica'})});expect(rev.status).toBe(200);expect((await rows('SELECT reversado_en FROM cxc_abierto_anticipo_lab WHERE id=?',[resultado.id]))[0].reversado_en).toBeTruthy();
+      if(!process.env.PLAYWRIGHT_MODULE)throw Error('Falta Playwright para el recorrido financiero.');
+      const {chromium}=await import(pathToFileURL(process.env.PLAYWRIGHT_MODULE).href);
+      const browser=await chromium.launch({headless:true,executablePath:'/usr/bin/google-chrome',args:['--no-sandbox']});
+      try{
+        const context=await browser.newContext();await context.addCookies([{name:'sitsa_session',value:token,url:base,httpOnly:true,sameSite:'Lax'}]);const page=await context.newPage();
+        await page.goto(base+'/e/qa/contabilidad/cxc');await page.getByLabel('Entidad',{exact:true}).selectOption('10');await page.getByRole('button',{name:'Documentos migrados',exact:true}).click();
+        await page.getByLabel('Fecha de corte').fill('2026-12-31');await page.getByRole('button',{name:'Consultar',exact:true}).click();
+        const fila=page.locator('tr').filter({hasText:'HIST-HTTP-1000'});await fila.getByRole('button',{name:'Seleccionar'}).click();
+        const lista=page.locator('label').filter({hasText:'Anticipo disponible'}).locator('select');await lista.locator('option').filter({hasText:'ANT-HTTP-500'}).waitFor();await lista.selectOption(String(ant.id));
+        await page.getByLabel('Fecha',{exact:true}).fill('2026-12-10');await page.getByLabel('Monto',{exact:true}).fill('300.00');
+        const [respuestaUI]=await Promise.all([page.waitForResponse((r:{url:()=>string;request:()=>{method:()=>string}})=>r.url().includes('/abiertos-lab?')&&r.request().method()==='POST'),page.getByRole('button',{name:'Aplicar anticipo',exact:true}).click()]);expect(respuestaUI.status()).toBe(201);
+        const [persistenciaUI]=await rows("SELECT COUNT(*) n FROM cxc_abierto_anticipo_lab WHERE abierto_id=? AND anticipo_id=? AND reversado_en IS NULL",[abiertoId,ant.id]);expect(Number(persistenciaUI.n)).toBe(1);
+      }finally{await browser.close();}
+
+    }finally{servidor.kill('SIGTERM');}
+  },180000);
 
 });

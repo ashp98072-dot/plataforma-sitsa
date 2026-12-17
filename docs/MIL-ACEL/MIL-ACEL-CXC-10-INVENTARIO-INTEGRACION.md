@@ -26,6 +26,13 @@ M = modificado, A = nuevo, D = eliminado. Comparar cada archivo contra la cabeza
 
 A+B1 permanece NO APROBADO.
 
+## Continuacion CxC: estado de validacion
+
+- SHA publicado de aplicaciones a cartera migrada: f43aba8d398e524111aa23c75c3584f1dcae4758. El job financiero de CI 49905141984 termino satisfactoriamente; falta confirmar el resultado global y sus logs.
+- Cambios locales aun no publicados: rutas y pantallas de abiertos, devoluciones y notas; movimientos migrados en estado de cuenta y Excel; pruebas HTTP y Playwright con escritores reales. Estas pruebas conjuntas aun no se han ejecutado y no constituyen evidencia de aceptacion.
+- ESLint general, comparacion con base comun sin cambios de configuracion: 61 errores en archivos sin cambios en esta rama (18 de esos errores estan en archivos de laboratorio o pruebas), 0 errores en archivos modificados de la rama; 103 advertencias, 17 en archivos modificados y 86 en archivos sin cambios. Estas categorias de laboratorio se superponen con la clasificacion por cambios.
+- Siguen pendientes las lecturas transversales de Facturacion, los esquemas oficiales restantes y la coexistencia con el escritor real de CxP.
+
 ## Archivos respecto a la base común
 
 ```text

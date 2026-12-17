@@ -27,9 +27,11 @@ jobs:
           node-version: '22'
           cache: npm
       - run: npm ci --no-audit --no-fund
+      - run: npm install --no-save --ignore-scripts playwright
       - name: Cobro integrado con cuenta restringida
         env:
           CXC_FINANCIERO_CI: si
+          PLAYWRIGHT_MODULE: ${{ github.workspace }}/node_modules/playwright/index.mjs
           MIL06_ESTADOS_LAB: si
           MIL06_PERFIL_LAB: github-actions-linux
           DB_USER: mil06_ci
