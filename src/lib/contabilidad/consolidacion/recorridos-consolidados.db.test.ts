@@ -5,7 +5,7 @@ import type { RowDataPacket } from "mysql2/promise";
 import { randomUUID } from "node:crypto";
 import type { Pool, ResultSetHeader } from "mysql2/promise";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
-import { A, B, CA, CB, CO, habilitado, montarBase, nuevoNombreBase, type Base } from "./base-consolidada";
+import { A, B, OTRA, CA, CB, CO, habilitado, montarBase, nuevoNombreBase, type Base } from "./base-consolidada";
 
 const state = vi.hoisted(() => ({ pool: null as Pool | null }));
 vi.mock("@/lib/contabilidad/reportes/estados-lab", async importOriginal => { const o = await importOriginal<typeof import("@/lib/contabilidad/reportes/estados-lab")>(); return { ...o, exigirLab: process.env.CONS_GUARDA_REAL === "SI" ? o.exigirLab : async () => {} }; });   // CONS_GUARDA_REAL=SI (CI): la guarda REAL del perfil de CI, sin sustituir   // la guarda real de 3 perfiles se acredita en estados-lab-perfiles.test.ts y en el job guarda-laboratorio-linux
@@ -67,6 +67,8 @@ import { adaptadorMileniumLab } from "@/lib/reportes-semanales/fiscal-milenium-l
 import { crearTarifa } from "@/lib/reportes-semanales/tarifas";
 import { generarBorradorDesdeReporte } from "@/lib/facturacion/desde-reporte";
 import { registrarTransito, prepararTransito, confirmarTransito, liquidarTransito, desconciliarTransito, revertirTransito, listarTransitos, historialTransito, resumenTransitos, csvTransitos, TIPO_TRANSITO, TIPO_TRANSITO_LIQUIDADO, reglaTransitoRecibido, REGLA_TRANSITO_LIQUIDADO } from "@/lib/tesoreria/transitos";
+import { chequesConObligaciones, csvChequesObligaciones } from "@/lib/tesoreria/cheques-obligaciones";
+import { emitirCheque, imprimirCheque, entregarCheque, anularCheque } from "@/lib/tesoreria/cheques";
 import { registrarIngresoTx } from "@/lib/tesoreria/ingresos";
 import { reporteAnticipos, csvReporteAnticipos } from "@/lib/contabilidad/reportes/anticipos-clientes";
 import { balanceJerarquico, csvBalanceJerarquico } from "@/lib/contabilidad/reportes/balance-jerarquico";
@@ -672,6 +674,78 @@ describe.skipIf(!habilitado)("MIL-CONSOL-01 E: recorridos de negocio sobre el es
     await expect(registrarTransito(B, U, { ...entrada, origenId: 7002, cuentaBancariaId: bancoBId })).rejects.toBeTruthy();       // sin regla vigente en la entidad B la contabilización se rechaza
     expect(await conteo("tes_transitos_lab", "entidad_id=11")).toBe(0); expect(await conteo("cont_asientos", "entidad_id=11")).toBe(asientosB);
   }, 240000);
+
+  it("H11: obligación de proveedor → desembolso CHEQUE → cheque → pago CxP vinculado → conciliación → reversión; sin duplicar, sin sobrepago, con cheque sin origen señalado", async () => {
+    const [[chq]] = await b.pool.query<RowDataPacket[]>("SELECT id FROM tes_chequeras WHERE empresa_id=1 AND entidad_id=10 AND cuenta_bancaria_id=? ORDER BY id LIMIT 1", [banco]);
+    const obligacion = async (num: string, neto: string, iva: string) => {
+      const f = await registrarFactura(1, 10, actor, { proveedorId: 5, serie: "H", numero: num, fechaDocumento: "2026-12-08", fechaVencimiento: "2026-12-30", baseNeto: neto, ivaMonto: iva });
+      await registrarMonedaFacturaCxpLab(1, 10, actor, f.factura.id, "GTQ"); await contabilizarObligacionCxp(1, CA, { facturaId: f.factura.id, sinRecepcion: true }); return f.factura.id;
+    };
+    const desCheque = async (monto: string, ref: string) => {
+      let d: Desembolso = await crearDesembolso(A, U, { cuentaBancariaId: banco, instrumento: "CHEQUE", moneda: "GTQ", monto, fechaDocumento: "2026-12-10", beneficiarioTipo: "PROVEEDOR", beneficiarioRef: 5, beneficiarioNombre: "Proveedor 5", concepto: ref, claveIdempotencia: clave("des") });
+      d = await solicitarDesembolso(A, U, d.id, { version: d.version }); return autorizarDesembolso(A, U2, d.id, { version: d.version });
+    };
+    const s0 = { prov: await saldo(A, "2101"), transito: await saldo(A, "1105"), banco: await saldo(A, "1101") };
+    // 1) Obligación Q500 (única por serie/número) → el duplicado se rechaza
+    const f1 = await obligacion("1101", "446.43", "53.57");
+    await expect(registrarFactura(1, 10, actor, { proveedorId: 5, serie: "H", numero: "1101", fechaDocumento: "2026-12-08", fechaVencimiento: "2026-12-30", baseNeto: "446.43", ivaMonto: "53.57" })).rejects.toBeTruthy();
+    expect(await saldo(A, "2101")).toBe(s0.prov - 500);
+    // 2) Desembolso CHEQUE: el pago de CxP exige cheque emitido; sobrepago rechazado; el vínculo es idempotente y único
+    const d1 = await desCheque("500.00", "Pago H-1101 con cheque");
+    await expect(pagarFacturasConDesembolsoCxp(1, CA, { desembolsoId: d1.id, aplicaciones: [{ facturaId: f1, monto: "500.00" }], claveIdempotencia: clave("pago") })).rejects.toBeTruthy();   // aún sin emitir
+    const k1 = await emitirCheque(A, U, d1.id, { version: d1.version, chequeraId: Number(chq.id), fechaCheque: "2026-12-10" });
+    expect(k1.estado).toBe("EMITIDO"); expect(await saldo(A, "1105")).toBe(s0.transito - 500);
+    await expect(pagarFacturasConDesembolsoCxp(1, CA, { desembolsoId: d1.id, aplicaciones: [{ facturaId: f1, monto: "500.01" }], claveIdempotencia: clave("pago") })).rejects.toBeTruthy();
+    expect(await conteo("cxp_pagos", "estado='REGISTRADO' AND monto_total=500.01")).toBe(0);
+    const kp = clave("pago"), pagosAntes = await conteo("cxp_pagos"), reversadosAntes = await conteo("cxp_pagos", "estado='REVERSADO'");
+    await pagarFacturasConDesembolsoCxp(1, CA, { desembolsoId: d1.id, aplicaciones: [{ facturaId: f1, monto: "500.00" }], claveIdempotencia: kp });
+    await pagarFacturasConDesembolsoCxp(1, CA, { desembolsoId: d1.id, aplicaciones: [{ facturaId: f1, monto: "500.00" }], claveIdempotencia: kp }).catch(() => null);
+    await expect(pagarFacturasConDesembolsoCxp(1, CA, { desembolsoId: d1.id, aplicaciones: [{ facturaId: f1, monto: "500.00" }], claveIdempotencia: clave("pago") })).rejects.toBeTruthy();   // el desembolso ya está aplicado
+    expect(await conteo("cxp_pagos")).toBe(pagosAntes + 1);
+    expect(await saldo(A, "2101")).toBe(s0.prov);   // la obligación quedó pagada: el Mayor de proveedores regresa a su nivel
+    // 3) Imprimir y entregar; el reporte traza la cadena completa con origen ACREDITADO
+    await imprimirCheque(A, U, k1.id, { version: k1.version });
+    const k1e = await entregarCheque(A, U, k1.id, { version: (await q("SELECT version FROM tes_cheques WHERE id=?", [k1.id]))[0].version, recibidoPorNombre: "Receptor sintético" });
+    const rep1 = await chequesConObligaciones(A);
+    const t1 = rep1.filas.find(x => x.chequeId === k1.id)!;
+    expect(t1).toMatchObject({ origen: "ACREDITADO", estadoPago: "REGISTRADO", aplicado: "500.00", diferencia: null, beneficiarioTipo: "PROVEEDOR" });
+    expect(t1.aplicaciones).toEqual([{ facturaId: f1, documento: "H-1101", monto: "500.00" }]); expect(t1.emision?.asientoId).toBeGreaterThan(0); expect(t1.liquidacion).toBeNull();
+    // 4) Conciliación bancaria: liquida el desembolso; el cheque conciliado NO se anula (fail-closed)
+    const ex = await importarExtracto(A, U, { cuentaBancariaId: banco, saldoInicial: "4000.00", saldoFinal: "3500.00", csv: "fecha,descripcion,referencia,monto\n2026-12-14,Cobro cheque,CHQ-H1,-500.00" });
+    const ls = await listarLineas(A, ex.id); await conciliarManual(A, U, { lineaId: ls[0].id, desembolsoId: d1.id });
+    expect((await q("SELECT estado FROM tes_desembolsos WHERE id=?", [d1.id]))[0].estado).toBe("LIQUIDADO");
+    expect(await saldo(A, "1105")).toBe(s0.transito); expect(await saldo(A, "1101")).toBe(s0.banco - 500);
+    expect((await chequesConObligaciones(A)).filas.find(x => x.chequeId === k1.id)!.liquidacion).not.toBeNull();
+    await expect(anularCheque(A, U, k1.id, { version: (await q("SELECT version FROM tes_cheques WHERE id=?", [k1.id]))[0].version, motivo: "intento sobre cheque conciliado" })).rejects.toBeTruthy();
+    expect(await conteo("cxp_pagos", "estado='REVERSADO'")).toBe(reversadosAntes);   // el rechazo no reversó el pago
+    // 5) Segundo cheque Q300: pago vinculado → anulación del cheque → reversión COMPLETA (pago CxP, partida, número)
+    const f2 = await obligacion("1102", "267.86", "32.14");
+    const d2 = await desCheque("300.00", "Pago H-1102 con cheque");
+    const k2 = await emitirCheque(A, U, d2.id, { version: d2.version, chequeraId: Number(chq.id), fechaCheque: "2026-12-10" });
+    await pagarFacturasConDesembolsoCxp(1, CA, { desembolsoId: d2.id, aplicaciones: [{ facturaId: f2, monto: "300.00" }], claveIdempotencia: clave("pago") });
+    expect(await saldo(A, "2101")).toBe(s0.prov);
+    await expect(anularDesembolso(A, U, d2.id, { version: d2.version, motivo: "no por esta vía" })).rejects.toBeTruthy();   // un cheque se anula por el cheque
+    await anularCheque(A, U, k2.id, { version: k2.version, motivo: "Cheque extraviado (sintético)" });
+    expect((await q("SELECT estado FROM cxp_pagos WHERE id=(SELECT cxp_pago_id FROM tes_desembolsos WHERE id=?)", [d2.id]))[0].estado).toBe("REVERSADO");
+    expect((await q("SELECT estado FROM tes_desembolsos WHERE id=?", [d2.id]))[0].estado).toBe("ANULADO");
+    expect(await saldo(A, "2101")).toBe(s0.prov - 300);   // la obligación vuelve a estar pendiente
+    expect(await saldo(A, "1105")).toBe(s0.transito);     // la emisión fue revertida: tránsito intacto
+    const t2 = (await chequesConObligaciones(A)).filas.find(x => x.chequeId === k2.id)!;
+    expect(t2).toMatchObject({ estadoCheque: "ANULADO", origen: "PAGO_REVERSADO", estadoPago: "REVERSADO" }); expect(t2.reversoEmision?.asientoId).toBeGreaterThan(0);
+    // 6) Cheque SIN origen acreditado: emitido a un proveedor sin pago de CxP → señalado, no oculto
+    const d3 = await desCheque("100.00", "Cheque sin obligación acreditada");
+    const k3 = await emitirCheque(A, U, d3.id, { version: d3.version, chequeraId: Number(chq.id), fechaCheque: "2026-12-10" });
+    const rep3 = await chequesConObligaciones(A);
+    expect(rep3.filas.find(x => x.chequeId === k3.id)).toMatchObject({ origen: "SIN_ORIGEN", pagoCxpId: null }); expect(rep3.resumen.sinOrigen).toBe(1);
+    expect(rep3.resumen).toMatchObject({ cheques: 3, acreditados: 1, pagoReversado: 1 });
+    const csv = csvChequesObligaciones(rep3); expect(csv).toContain("SIN_ORIGEN"); expect(csv).toContain("PAGO_REVERSADO"); expect(csv).toContain("H-1101:500.00");
+    await anularCheque(A, U, k3.id, { version: k3.version, motivo: "Cheque sin origen anulado (sintético)" });
+    expect((await chequesConObligaciones(A)).resumen.sinOrigen).toBe(0);
+    // 7) Aislamiento: la otra entidad y la otra empresa no ven estos cheques; partidas balanceadas
+    expect((await chequesConObligaciones(B)).filas.length).toBe(0); expect((await chequesConObligaciones(OTRA)).filas.length).toBe(0);
+    const tot = (await q("SELECT COALESCE(SUM(debe),0) d, COALESCE(SUM(haber),0) h FROM cont_asiento_detalle WHERE entidad_id=10"))[0]; expect(Number(tot.d)).toBe(Number(tot.h));
+    void k1e;
+  }, 180000);
 
   it("N0: deja insumos para el recorrido de navegador (factura emitida pendiente de cobro, cuenta bancaria, cliente) cuando CONS_INSUMOS_ARCHIVO está definido", async () => {
     if (!process.env.CONS_INSUMOS_ARCHIVO) return;

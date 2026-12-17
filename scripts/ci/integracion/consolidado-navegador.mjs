@@ -193,6 +193,16 @@ try {
   const rutaT = `${out}/transitos.csv`; await descargar(page.getByRole('link', { name: 'Exportar tránsitos (CSV)' }), rutaT);
   check('tránsito: CSV exportado con el tránsito revertido', /REVERTIDO/.test(fs.readFileSync(rutaT, 'utf8')));
   check('tránsito: otra empresa no accede', (await http(ctxB, 'GET', `/api/empresas/qb/contabilidad/tesoreria/transitos?entidad=${E}`)).status >= 400);
+  // 6) H11: trazabilidad cheque ↔ obligación (cheques sembrados por la prueba H11 del mismo job: acreditado, pago reversado)
+  await page.getByRole('tab', { name: 'Cheques y obligaciones' }).click();
+  await page.getByRole('status').filter({ hasText: /Cheques: \d+/ }).waitFor({ timeout: 60000 });
+  const cuerpoH = await page.locator('section[aria-label="Cheques y obligaciones de proveedor"]').innerText();
+  check('H11: el reporte muestra cheque acreditado con su documento y el pago reversado', /ACREDITADO/.test(cuerpoH) && /H-1101: 500\.00/.test(cuerpoH) && /PAGO_REVERSADO/.test(cuerpoH), cuerpoH.slice(0, 400));
+  check('H11: no queda ningún cheque sin origen acreditado tras la anulación', /sin origen acreditado: 0/.test(cuerpoH));
+  await foto('t04-cheques-obligaciones');
+  const rutaH = `${out}/cheques-obligaciones.csv`; await descargar(page.getByRole('link', { name: 'Exportar cheques y obligaciones (CSV)' }), rutaH);
+  check('H11: CSV con documentos aplicados y estado de origen', /H-1101:500\.00/.test(fs.readFileSync(rutaH, 'utf8')) && /PAGO_REVERSADO/.test(fs.readFileSync(rutaH, 'utf8')));
+  check('H11: otra empresa no accede al reporte', (await http(ctxB, 'GET', `/api/empresas/qb/contabilidad/tesoreria/cheques-obligaciones?entidad=${E}`)).status >= 400);
   result.montos.transito = { recibido: '1000.00', saldoTransitoFinal: await saldo('1105'), bancoFinal: await saldo('1101') };
   result.montos.final = { clientes1201: await saldo('1201'), anticipos2205: await saldo('2205'), ventas4101: await saldo('4101') };
   const desbal = await qd("SELECT a.id FROM cont_asientos a JOIN cont_asiento_detalle d ON d.asiento_id=a.id GROUP BY a.id HAVING SUM(d.debe)<>SUM(d.haber)");

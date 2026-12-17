@@ -15,6 +15,7 @@ import { comprobanteEgreso, comprobanteEgresoPdf } from "./comprobante-egreso";
 import { chequesAnulados, csvChequesAnulados, csvLibroBancos, guardarTipotr, libroBancos, listarTipotr, xlsxChequesAnulados, xlsxLibroBancos } from "./libro-bancos";
 import { comprobanteIngreso, comprobanteIngresoPdf, listarReimpresionesIngreso, reimprimirComprobanteIngreso } from "./comprobante-ingreso";
 import { entero } from "./nucleo";
+import { chequesConObligaciones, csvChequesObligaciones } from "./cheques-obligaciones";
 import { confirmarTransito, csvTransitos, desconciliarTransito, historialTransito, liquidarTransito, listarTransitos, prepararTransito, registrarTransito, resumenTransitos, revertirTransito } from "./transitos";
 
 const NO_STORE = { "Cache-Control": "private, no-store" };
@@ -213,3 +214,9 @@ export async function transitosHttp(req: Request, slug: string, ruta: string[]) 
     throw new ErrorTes("Ruta no encontrada.", 404, "NO_ENCONTRADO");
   });
 }
+
+/** H11: trazabilidad cheque ↔ obligación (solo lectura; permiso de ver cheques). */
+export const chequesObligacionesHttp = (req: Request, slug: string) => proteger(req, slug, "tes_cheques", "ver", async c => {
+  const cuenta = c.sp.get("cuenta"), r = await chequesConObligaciones(amb(c), { estado: c.sp.get("estado") ?? undefined, cuentaBancariaId: cuenta ? entero(cuenta, "Cuenta bancaria") : undefined });
+  return c.sp.get("formato") === "csv" ? new NextResponse(csvChequesObligaciones(r), { headers: { ...NO_STORE, "Content-Type": "text/csv; charset=utf-8", "Content-Disposition": 'attachment; filename="cheques-obligaciones.csv"' } }) : json({ reporte: r });
+});
