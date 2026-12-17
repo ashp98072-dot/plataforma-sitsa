@@ -55,6 +55,8 @@ try {
   // Si el servidor de desarrollo falla al compilar una ruta (500 sin cuerpo JSON: «Manifest file is empty»), el handler NO llegó a ejecutarse: se reintenta (hasta 3 veces); toda escritura es idempotente o conserva su guarda.
   // Abre una pestaña de las pantallas de laboratorio; si el servidor de desarrollo recargó la página y se perdió el estado, la reubica (recarga + entidad) y reintenta
   const abrirTab = async (nombre, etiquetaEntidad = 'Entidad fiscal') => { for (let i = 0; i < 3; i++) { try { await page.getByRole('tab', { name: nombre }).click({ timeout: 20000 }); return; } catch (e) { if (i === 2) throw e; console.log(`AVISO pestaña «${nombre}» no disponible; recarga ${i + 1}`); await page.reload({ waitUntil: 'domcontentloaded', timeout: T }); await page.getByLabel(etiquetaEntidad).selectOption(String(E)); } } };
+  // Sección de LECTURA del navegador: si el servidor de desarrollo recarga la página a mitad de camino, se reubica y se repite la sección completa (los controles que fallaron se descartan del conteo)
+  const enSeccion = async (nombre, fn) => { for (let i = 0; i < 3; i++) { const marca = result.pruebas.length; try { await fn(); return; } catch (e) { result.pruebas.length = marca; if (i === 2) throw e; console.log(`AVISO sección «${nombre}» se repite (${i + 1}): ${String(e.message).split('\n')[0].slice(0, 160)}`); await page.reload({ waitUntil: 'domcontentloaded', timeout: T }).catch(() => {}); await page.getByLabel('Entidad fiscal').selectOption(String(E)).catch(() => {}); } } };
   const http = async (ctx, metodo, ruta, data) => { let r, j = null; for (let i = 0; i < 3; i++) { r = await ctx.request.fetch(`${BASE}${ruta}`, { method: metodo, data, timeout: T, headers: { 'content-type': 'application/json' } }); j = null; try { j = await r.json(); } catch { /* sin cuerpo */ } if (!(r.status() >= 500 && j === null)) break; console.log(`AVISO ${metodo} ${ruta.split('?')[0]} → ${r.status()} sin cuerpo; reintento ${i + 1}`); await new Promise(res => setTimeout(res, 2500)); } result.http.push({ metodo, ruta: ruta.split('?')[0], status: r.status() }); return { status: r.status(), json: j, resp: r }; };
 
   // Descarga por la interfaz; si el servidor de desarrollo falla de forma transitoria (error interno de Next al compilar), se reintenta el MISMO enlace por la API y se registra.
@@ -166,34 +168,40 @@ try {
   result.montos.carteraMayor = { auxiliar: cRep.json.reporte.auxiliarCartera, mayor: cRep.json.reporte.mayorClientes, diferencia: cRep.json.reporte.diferencia, efectoNotas: cRep.json.reporte.efectoNetoNotas };
   await foto('r03-cartera-vs-mayor');
   // B08: proveedores (auxiliar CxP) y bancos (libro) frente al Mayor — pantalla, invariantes, CSV, aislamiento
-  await abrirTab('Proveedores vs Mayor', 'Entidad fiscal');
-  await page.getByRole('table', { name: 'Proveedores (auxiliar de CxP) frente al Mayor' }).waitFor({ timeout: 60000 });
-  const pRep = await http(ctxA, 'GET', `/api/empresas/qa/contabilidad/reportes-lab/proveedores-mayor?entidad=${E}`), rp = pRep.json.reporte;
-  check('proveedores vs Mayor: diferencia = auxiliar − Mayor y residuo = diferencia − explicaciones (nada oculto)', pRep.status === 200 && Math.abs(Number(rp.diferencia) - (Number(rp.auxiliarCxp) - Number(rp.mayorProveedores))) < 0.005 && Math.abs(Number(rp.residuoNoExplicado) - (Number(rp.diferencia) - Number(rp.explicacion.facturasSinObligacion) - Number(rp.explicacion.desembolsosSinPagoCxp))) < 0.005, rp);
-  check('proveedores vs Mayor: cada factura con obligación remite a su asiento y la pantalla muestra totales por proveedor', rp.porProveedor.length > 0 && await page.getByRole('table', { name: 'Totales por proveedor' }).count() === 1 && await page.getByRole('table', { name: 'Trazabilidad por factura' }).count() === 1);
-  await foto('r04-proveedores-vs-mayor');
-  const rutaPv = `${out}/proveedores-mayor.csv`; await descargar(page.getByRole('link', { name: 'Exportar CSV' }), rutaPv); check('proveedores vs Mayor: CSV con explicación y trazabilidad', /desembolsos_sin_pago_cxp/.test(fs.readFileSync(rutaPv, 'utf8')) && /factura_id,documento,saldo,asiento_obligacion/.test(fs.readFileSync(rutaPv, 'utf8')));
-  check('proveedores vs Mayor: otra empresa no accede a la entidad A', (await http(ctxB, 'GET', `/api/empresas/qb/contabilidad/reportes-lab/proveedores-mayor?entidad=${E}`)).status >= 400);
-  await abrirTab('Bancos vs Mayor', 'Entidad fiscal');
-  await page.getByRole('table', { name: 'Bancos (libro) frente al Mayor' }).waitFor({ timeout: 60000 });
-  const bRep = await http(ctxA, 'GET', `/api/empresas/qa/contabilidad/reportes-lab/bancos-mayor?entidad=${E}&desde=2026-01-01&hasta=2026-12-31`), rb = bRep.json.reporte;
-  check('bancos vs Mayor: diferencia = libro − Mayor y residuo = diferencia − libro sin asiento + Mayor sin libro (nada oculto)', bRep.status === 200 && Math.abs(Number(rb.diferencia) - (Number(rb.auxiliarNeto) - Number(rb.mayorNeto))) < 0.005 && Math.abs(Number(rb.residuoNoExplicado) - (Number(rb.diferencia) - Number(rb.auxiliarSinAsiento) + Number(rb.mayorSinLibroTotal))) < 0.005, rb);
-  check('bancos vs Mayor: totales por cuenta bancaria y trazabilidad a asientos en pantalla', rb.porCuenta.length > 0 && await page.getByRole('table', { name: 'Totales por cuenta bancaria' }).count() === 1 && await page.getByRole('table', { name: 'Trazabilidad a documentos y asientos' }).count() === 1);
-  await page.getByLabel('Desde (bancos vs Mayor)').fill('2026-12-01'); await page.getByLabel('Hasta (bancos vs Mayor)').fill('2026-12-31'); await page.getByText('Período 2026-12-01 a 2026-12-31').waitFor({ timeout: 60000 });
-  await foto('r05-bancos-vs-mayor');
-  const rutaBm = `${out}/bancos-mayor.csv`; await descargar(page.getByRole('link', { name: 'Exportar CSV' }), rutaBm); check('bancos vs Mayor: CSV con el período, el residuo y la trazabilidad', /2026-12-01\.\.2026-12-31/.test(fs.readFileSync(rutaBm, 'utf8')) && /residuo_no_explicado/.test(fs.readFileSync(rutaBm, 'utf8')));
-  check('bancos vs Mayor: rango inválido rechazado (400) y otra empresa sin acceso', (await http(ctxA, 'GET', `/api/empresas/qa/contabilidad/reportes-lab/bancos-mayor?entidad=${E}&desde=2026-12-31&hasta=2026-01-01`)).status === 400 && (await http(ctxB, 'GET', `/api/empresas/qb/contabilidad/reportes-lab/bancos-mayor?entidad=${E}`)).status >= 400);
-  // Compras y ventas unificado: pantalla, conciliación con las fuentes, CSV y aislamiento
-  await abrirTab('Compras y ventas');
-  await page.getByRole('table', { name: 'Compras y ventas del período' }).waitFor({ timeout: 60000 });
-  const cvRep = await http(ctxA, 'GET', `/api/empresas/qa/contabilidad/reportes-lab/compras-ventas?entidad=${E}&desde=2026-01-01&hasta=2026-12-31`), cv = cvRep.json.reporte;
-  const srcV = (await qd("SELECT COUNT(*) n, COALESCE(SUM(monto_total),0) t FROM fact_facturas WHERE empresa_id=1 AND entidad_id=? AND estado_admin='Emitida' AND moneda='GTQ' AND fecha_emision BETWEEN '2026-01-01' AND '2026-12-31'", [E]))[0];
-  check('compras y ventas: los totales de ventas coinciden con las facturas emitidas (fuente) y el IVA neto = IVA ventas − IVA compras', cvRep.status === 200 && cv.ventas.documentos === Number(srcV.n) && Math.abs(Number(cv.ventas.total) - Number(srcV.t)) < 0.005 && Math.abs(Number(cv.ivaNeto) - (Number(cv.ventas.iva) - Number(cv.compras.iva))) < 0.005, cv.ventas);
-  check('compras y ventas: pantalla con totales por mes y trazabilidad por documento; los documentos sin asiento se señalan', await page.getByRole('table', { name: 'Totales por mes' }).count() === 1 && await page.getByRole('table', { name: 'Trazabilidad por documento' }).count() === 1 && cv.sinAsiento.compras >= 1);
-  await page.getByLabel('Desde (compras y ventas)').fill('2026-12-01'); await page.getByLabel('Hasta (compras y ventas)').fill('2026-12-31'); await page.getByText('Período 2026-12-01 a 2026-12-31').waitFor({ timeout: 60000 });
-  await foto('r06-compras-y-ventas');
-  const rutaCv = `${out}/compras-ventas.csv`; await descargar(page.getByRole('link', { name: 'Exportar CSV' }), rutaCv); check('compras y ventas: CSV con documentos, IVA neto y marca SIN_ASIENTO', /IVA_NETO_/.test(fs.readFileSync(rutaCv, 'utf8')) && /SIN_ASIENTO/.test(fs.readFileSync(rutaCv, 'utf8')));
-  check('compras y ventas: rango inválido 400 y otra empresa sin acceso', (await http(ctxA, 'GET', `/api/empresas/qa/contabilidad/reportes-lab/compras-ventas?entidad=${E}&desde=2026-12-31&hasta=2026-01-01`)).status === 400 && (await http(ctxB, 'GET', `/api/empresas/qb/contabilidad/reportes-lab/compras-ventas?entidad=${E}`)).status >= 400);
+  await enSeccion('Proveedores vs Mayor', async () => {
+    await abrirTab('Proveedores vs Mayor', 'Entidad fiscal');
+    await page.getByRole('table', { name: 'Proveedores (auxiliar de CxP) frente al Mayor' }).waitFor({ timeout: 60000 });
+    const pRep = await http(ctxA, 'GET', `/api/empresas/qa/contabilidad/reportes-lab/proveedores-mayor?entidad=${E}`), rp = pRep.json.reporte;
+    check('proveedores vs Mayor: diferencia = auxiliar − Mayor y residuo = diferencia − explicaciones (nada oculto)', pRep.status === 200 && Math.abs(Number(rp.diferencia) - (Number(rp.auxiliarCxp) - Number(rp.mayorProveedores))) < 0.005 && Math.abs(Number(rp.residuoNoExplicado) - (Number(rp.diferencia) - Number(rp.explicacion.facturasSinObligacion) - Number(rp.explicacion.desembolsosSinPagoCxp))) < 0.005, rp);
+    check('proveedores vs Mayor: cada factura con obligación remite a su asiento y la pantalla muestra totales por proveedor', rp.porProveedor.length > 0 && await page.getByRole('table', { name: 'Totales por proveedor' }).count() === 1 && await page.getByRole('table', { name: 'Trazabilidad por factura' }).count() === 1);
+    await foto('r04-proveedores-vs-mayor');
+    const rutaPv = `${out}/proveedores-mayor.csv`; await descargar(page.getByRole('link', { name: 'Exportar CSV' }), rutaPv); check('proveedores vs Mayor: CSV con explicación y trazabilidad', /desembolsos_sin_pago_cxp/.test(fs.readFileSync(rutaPv, 'utf8')) && /factura_id,documento,saldo,asiento_obligacion/.test(fs.readFileSync(rutaPv, 'utf8')));
+    check('proveedores vs Mayor: otra empresa no accede a la entidad A', (await http(ctxB, 'GET', `/api/empresas/qb/contabilidad/reportes-lab/proveedores-mayor?entidad=${E}`)).status >= 400);
+  });
+  await enSeccion('Bancos vs Mayor', async () => {
+    await abrirTab('Bancos vs Mayor', 'Entidad fiscal');
+    await page.getByRole('table', { name: 'Bancos (libro) frente al Mayor' }).waitFor({ timeout: 60000 });
+    const bRep = await http(ctxA, 'GET', `/api/empresas/qa/contabilidad/reportes-lab/bancos-mayor?entidad=${E}&desde=2026-01-01&hasta=2026-12-31`), rb = bRep.json.reporte;
+    check('bancos vs Mayor: diferencia = libro − Mayor y residuo = diferencia − libro sin asiento + Mayor sin libro (nada oculto)', bRep.status === 200 && Math.abs(Number(rb.diferencia) - (Number(rb.auxiliarNeto) - Number(rb.mayorNeto))) < 0.005 && Math.abs(Number(rb.residuoNoExplicado) - (Number(rb.diferencia) - Number(rb.auxiliarSinAsiento) + Number(rb.mayorSinLibroTotal))) < 0.005, rb);
+    check('bancos vs Mayor: totales por cuenta bancaria y trazabilidad a asientos en pantalla', rb.porCuenta.length > 0 && await page.getByRole('table', { name: 'Totales por cuenta bancaria' }).count() === 1 && await page.getByRole('table', { name: 'Trazabilidad a documentos y asientos' }).count() === 1);
+    await page.getByLabel('Desde (bancos vs Mayor)').fill('2026-12-01'); await page.getByLabel('Hasta (bancos vs Mayor)').fill('2026-12-31'); await page.getByText('Período 2026-12-01 a 2026-12-31').waitFor({ timeout: 60000 });
+    await foto('r05-bancos-vs-mayor');
+    const rutaBm = `${out}/bancos-mayor.csv`; await descargar(page.getByRole('link', { name: 'Exportar CSV' }), rutaBm); check('bancos vs Mayor: CSV con el período, el residuo y la trazabilidad', /2026-12-01\.\.2026-12-31/.test(fs.readFileSync(rutaBm, 'utf8')) && /residuo_no_explicado/.test(fs.readFileSync(rutaBm, 'utf8')));
+    check('bancos vs Mayor: rango inválido rechazado (400) y otra empresa sin acceso', (await http(ctxA, 'GET', `/api/empresas/qa/contabilidad/reportes-lab/bancos-mayor?entidad=${E}&desde=2026-12-31&hasta=2026-01-01`)).status === 400 && (await http(ctxB, 'GET', `/api/empresas/qb/contabilidad/reportes-lab/bancos-mayor?entidad=${E}`)).status >= 400);
+  });
+  await enSeccion('Compras y ventas', async () => {
+    // Compras y ventas unificado: pantalla, conciliación con las fuentes, CSV y aislamiento
+    await abrirTab('Compras y ventas');
+    await page.getByRole('table', { name: 'Compras y ventas del período' }).waitFor({ timeout: 60000 });
+    const cvRep = await http(ctxA, 'GET', `/api/empresas/qa/contabilidad/reportes-lab/compras-ventas?entidad=${E}&desde=2026-01-01&hasta=2026-12-31`), cv = cvRep.json.reporte;
+    const srcV = (await qd("SELECT COUNT(*) n, COALESCE(SUM(monto_total),0) t FROM fact_facturas WHERE empresa_id=1 AND entidad_id=? AND estado_admin='Emitida' AND moneda='GTQ' AND fecha_emision BETWEEN '2026-01-01' AND '2026-12-31'", [E]))[0];
+    check('compras y ventas: los totales de ventas coinciden con las facturas emitidas (fuente) y el IVA neto = IVA ventas − IVA compras', cvRep.status === 200 && cv.ventas.documentos === Number(srcV.n) && Math.abs(Number(cv.ventas.total) - Number(srcV.t)) < 0.005 && Math.abs(Number(cv.ivaNeto) - (Number(cv.ventas.iva) - Number(cv.compras.iva))) < 0.005, cv.ventas);
+    check('compras y ventas: pantalla con totales por mes y trazabilidad por documento; los documentos sin asiento se señalan', await page.getByRole('table', { name: 'Totales por mes' }).count() === 1 && await page.getByRole('table', { name: 'Trazabilidad por documento' }).count() === 1 && cv.sinAsiento.compras >= 1);
+    await page.getByLabel('Desde (compras y ventas)').fill('2026-12-01'); await page.getByLabel('Hasta (compras y ventas)').fill('2026-12-31'); await page.getByText('Período 2026-12-01 a 2026-12-31').waitFor({ timeout: 60000 });
+    await foto('r06-compras-y-ventas');
+    const rutaCv = `${out}/compras-ventas.csv`; await descargar(page.getByRole('link', { name: 'Exportar CSV' }), rutaCv); check('compras y ventas: CSV con documentos, IVA neto y marca SIN_ASIENTO', /IVA_NETO_/.test(fs.readFileSync(rutaCv, 'utf8')) && /SIN_ASIENTO/.test(fs.readFileSync(rutaCv, 'utf8')));
+    check('compras y ventas: rango inválido 400 y otra empresa sin acceso', (await http(ctxA, 'GET', `/api/empresas/qa/contabilidad/reportes-lab/compras-ventas?entidad=${E}&desde=2026-12-31&hasta=2026-01-01`)).status === 400 && (await http(ctxB, 'GET', `/api/empresas/qb/contabilidad/reportes-lab/compras-ventas?entidad=${E}`)).status >= 400);
+  });
   // Catálogo de cuentas: jerarquía padre/hijo desde la pantalla (ubicar una cuenta bajo la agrupadora B02), con B1 en el servidor, ciclo rechazado y CSV
   await page.goto(`${BASE}/e/qa/contabilidad/catalogo-grupos`, { waitUntil: 'domcontentloaded', timeout: T });
   await page.getByLabel('Entidad fiscal').selectOption(String(E)); await abrirTab('Jerarquía');
