@@ -157,7 +157,7 @@ try {
   // ---------- 5) G04 Depósitos en tránsito (Q1,000): recibir y preparar por la interfaz, confirmación independiente por otra persona, liquidación contra el extracto y reversión ----------
   const ctx94 = await browser.newContext(); await ctx94.addCookies([{ name: 'sitsa_session', value: await token(94, 'u94', 1, 'qa'), url: BASE }]);
   const t0 = { transito: await saldo('1105'), banco: await saldo('1101'), prov: await saldo('2101') };
-  await page.goto(`${BASE}/e/qa/contabilidad/tesoreria`, { waitUntil: 'domcontentloaded', timeout: T });
+  for (let i = 0; i < 3; i++) { try { await page.goto(`${BASE}/e/qa/contabilidad/tesoreria`, { waitUntil: 'domcontentloaded', timeout: T }); break; } catch (e) { if (i === 2) throw e; await page.waitForTimeout(4000); } }   // primera compilación del modo desarrollo: ERR_ABORTED transitorio
   await page.getByLabel('Entidad contable').selectOption(String(E));
   await page.getByRole('tab', { name: 'Tránsitos' }).click();
   await page.getByLabel('Origen de los fondos').waitFor({ timeout: 60000 });
@@ -178,6 +178,8 @@ try {
   const ext = await http(ctxA, 'POST', `/api/empresas/qa/contabilidad/tesoreria/extractos?entidad=${E}`, { cuentaBancariaId: insumos.cuentaBancariaId, saldoInicial: '0.00', saldoFinal: '1000.00', csv: 'fecha,descripcion,referencia,monto\n2026-12-17,Depósito en tránsito,DEP-NAV-TR,1000.00' });
   check('tránsito: extracto importado con el crédito de Q1,000', ext.status === 201 || ext.status === 200, ext.json);
   const lin = (await qd("SELECT id FROM tes_extracto_lineas WHERE entidad_id=? AND referencia='DEP-NAV-TR'", [E]))[0].id;
+  // La confirmación se hizo por HTTP (otra persona): la lista de la pantalla se recarga para ver el nuevo estado.
+  await page.reload({ waitUntil: 'domcontentloaded', timeout: T }); await page.getByLabel('Entidad contable').selectOption(String(E)); await page.getByRole('tab', { name: 'Tránsitos' }).click(); await page.getByLabel('Dato de la acción').waitFor({ timeout: 60000 });
   await page.getByLabel('Dato de la acción').fill(String(lin)); await page.getByRole('button', { name: `Liquidar ${tr.id}` }).click();
   await page.getByRole('status').filter({ hasText: 'Tránsito liquidado.' }).waitFor({ timeout: 60000 });
   check('tránsito: liquidado contra el extracto (tránsito vuelve a su saldo, banco +1000, línea conciliada)', (await qd("SELECT estado FROM tes_transitos_lab WHERE id=?", [tr.id]))[0].estado === 'LIQUIDADO' && Math.abs(await saldo('1105') - t0.transito) < 0.005 && Math.abs(await saldo('1101') - (t0.banco + 1000)) < 0.005 && (await qd("SELECT estado FROM tes_extracto_lineas WHERE id=?", [lin]))[0].estado === 'CONCILIADA');
@@ -237,6 +239,7 @@ try {
   check('transferencia: reversión vinculada restaura ambos saldos', Math.abs(await saldo('1101') - g0.a) < 0.005 && Math.abs(await saldo('1102') - g0.b) < 0.005 && (await qd("SELECT estado FROM tes_transferencias_lab WHERE id=?", [trf.id]))[0].estado === 'REVERTIDA');
   check('transferencia: otra empresa no accede', (await http(ctxB, 'GET', `/api/empresas/qb/contabilidad/tesoreria/transferencias?entidad=${E}`)).status >= 400);
   // 6) H11: trazabilidad cheque ↔ obligación (cheques sembrados por la prueba H11 del mismo job: acreditado, pago reversado)
+  await page.reload({ waitUntil: 'domcontentloaded', timeout: T }); await page.getByLabel('Entidad contable').selectOption(String(E));
   await page.getByRole('tab', { name: 'Cheques y obligaciones' }).click();
   await page.getByRole('status').filter({ hasText: /Cheques: \d+/ }).waitFor({ timeout: 60000 });
   const cuerpoH = await page.locator('section[aria-label="Cheques y obligaciones de proveedor"]').innerText();
