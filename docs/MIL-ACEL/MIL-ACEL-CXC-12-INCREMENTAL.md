@@ -1,6 +1,6 @@
 # MIL-ACEL-CXC-12 — Entrega incremental para consolidación
 
-Corte incorporado inicialmente: `f43aba8d398e524111aa23c75c3584f1dcae4758`. Corte inventariado: `72a99fd7a6222fbf5ecace0bd6b020d832726c3c`, CI `50073845736` satisfactorio en siete jobs. Comparación del destino: `claude/milenium-consolidacion-lab` observado en `ef0eba826`; puede avanzar, por lo que hay que volver a comparar antes de integrar. No se ha fusionado ninguna rama.
+Corte incorporado inicialmente: `f43aba8d398e524111aa23c75c3584f1dcae4758`. Corte inventariado: `e1ee5cb734c47868fe05c3f3a2155c023c562fd8`, CI `50074511422` satisfactorio en siete jobs. Comparación del destino: `claude/milenium-consolidacion-lab` observado en `ef0eba82676af9f17583c7e4fd679ce7c35eae7d`; puede avanzar, por lo que hay que volver a comparar antes de integrar. No se ha fusionado ninguna rama.
 
 ## Integración selectiva
 
