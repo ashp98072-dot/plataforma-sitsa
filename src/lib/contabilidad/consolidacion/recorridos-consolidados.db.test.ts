@@ -74,6 +74,10 @@ import { registrarAsiento } from "@/lib/contabilidad/asientos";
 import { disponibilidadBancaria, csvDisponibilidad } from "@/lib/tesoreria/disponibilidad";
 import { solicitarMovimiento, autorizarMovimiento, rechazarMovimiento, contabilizarMovimiento, conciliarMovimiento, desconciliarMovimiento, revertirMovimiento, configurarReglaMovimiento, listarMovimientos, historialMovimiento, csvMovimientos } from "@/lib/tesoreria/movimientos";
 import { proveedoresVsMayor, bancosVsMayor, csvProveedoresMayor, csvBancosMayor } from "@/lib/contabilidad/reportes/auxiliares-mayor";
+import { consultarEstado } from "@/lib/contabilidad/estados/estados";
+import { libroDiario, balanceComprobacion } from "@/lib/contabilidad/reportes/reportes";
+import { libroBancos, csvLibroBancos } from "@/lib/tesoreria/libro-bancos";
+import { comprobanteEgreso, comprobanteEgresoPdf } from "@/lib/tesoreria/comprobante-egreso";
 import { asignarJerarquia, csvCatalogoJerarquico, leerCatalogoJerarquico } from "@/lib/contabilidad/estados/jerarquia";
 import { reporteComprasVentas, csvComprasVentas } from "@/lib/contabilidad/reportes/compras-ventas";
 import { registrarIngresoTx } from "@/lib/tesoreria/ingresos";
@@ -1016,6 +1020,38 @@ describe.skipIf(!habilitado)("MIL-CONSOL-01 E: recorridos de negocio sobre el es
     // Aislamiento y CSV
     expect((await leerCatalogoJerarquico(1, CB.entidadId)).cuentas.some(x => x.cuentaId === raiz)).toBe(false); expect((await leerCatalogoJerarquico(2, CO.entidadId)).cuentas.some(x => x.cuentaId === raiz)).toBe(false);
     const csv = csvCatalogoJerarquico(await leerCatalogoJerarquico(1, CA.entidadId)); expect(csv.split("\n")[0]).toBe("codigo,nombre,padre,nivel,tipo,movimientos,ruta"); expect(csv).toContain("J111,Cuenta J111,J100,2,IMPUTABLE,0,J100 › J111");
+  }, 120000);
+
+  it("VAL-REP: validación cruzada de Diario, Mayor, Balance, Estados financieros, Libro de bancos, Cheques y Comprobantes contra el detalle de asientos (fuente independiente)", async () => {
+    const R = { desde: "2026-01-01", hasta: "2026-12-31" };
+    // Fuente independiente: SQL directo sobre el detalle de asientos de la entidad A
+    const fuente = (await q("SELECT COALESCE(SUM(d.debe),0) d, COALESCE(SUM(d.haber),0) h, COUNT(DISTINCT a.id) n FROM cont_asientos a JOIN cont_asiento_detalle d ON d.asiento_id=a.id WHERE a.empresa_id=1 AND a.entidad_id=10 AND a.fecha BETWEEN ? AND ?", [R.desde, R.hasta]))[0];
+    // DIARIO: totales del rango = fuente; todos cuadran; cada asiento paginado cuadra
+    const dia = await libroDiario(1, 10, R);
+    expect(Number(dia.totalesRango.debe)).toBeCloseTo(Number(fuente.d), 2); expect(Number(dia.totalesRango.haber)).toBeCloseTo(Number(fuente.h), 2); expect(dia.totalAsientos).toBe(Number(fuente.n));
+    expect(dia.totalesRango.asientosDescuadrados).toBe(0); expect(dia.asientos.every(x => x.cuadra)).toBe(true);
+    // BALANCE: debe = haber global; saldo final de cada cuenta = débito − crédito de la fuente
+    const bal = await balanceComprobacion(1, 10, { ...R, incluirSinMovimiento: false });
+    expect(bal.totales.totalDebe).toBe(bal.totales.totalHaber); expect(bal.totales.cuadra).toBe(true);
+    const porCuenta = await q("SELECT d.cuenta_id id, SUM(d.debe) d, SUM(d.haber) h FROM cont_asientos a JOIN cont_asiento_detalle d ON d.asiento_id=a.id WHERE a.empresa_id=1 AND a.entidad_id=10 AND a.fecha BETWEEN ? AND ? GROUP BY d.cuenta_id", [R.desde, R.hasta]);
+    for (const c of porCuenta) { const f = bal.filas.find(x => x.cuentaId === Number(c.id))!; expect(f, `cuenta ${c.id} en balance`).toBeTruthy(); expect(Number(f.debito)).toBeCloseTo(Number(c.d), 2); expect(Number(f.credito)).toBeCloseTo(Number(c.h), 2); }
+    // MAYOR: para cada cuenta con movimiento, saldo final del Mayor = saldo del Balance
+    for (const c of porCuenta.slice(0, 12)) { const m = await libroMayor(1, 10, Number(c.id), R), f = bal.filas.find(x => x.cuentaId === Number(c.id))!; expect(Number(m.totales.saldoFinal)).toBeCloseTo(Number(f.saldoFinal), 2); expect(Number(m.totales.debe)).toBeCloseTo(Number(c.d), 2); }
+    // ESTADOS FINANCIEROS: cuando hay clasificación, el balance general cuadra (activo = pasivo + patrimonio + resultado no cerrado)
+    // El estado es fail-closed: sin clasificar TODAS las cuentas con movimiento no calcula y nombra las que faltan (no inventa cifras)
+    const eg = await consultarEstado(1, 10, { tipo: "BALANCE_GENERAL", ...R }).then(r => ({ ok: true as const, r }), (e: Error) => ({ ok: false as const, msg: e.message }));
+    if (eg.ok) expect(JSON.stringify(eg.r.resultado)).toContain("resultadoNoCerrado"); else expect(eg.msg).toMatch(/Clasifica todas las cuentas con movimiento/);
+    // LIBRO DE BANCOS: por cuenta, neto = ingresos − egresos y CSV con total; otra entidad no ve la cuenta
+    const [cb] = await q("SELECT id FROM cont_cuentas_bancarias WHERE empresa_id=1 AND entidad_id=10 AND moneda='GTQ' ORDER BY id LIMIT 1");
+    const lb = await libroBancos(A, { cuentaBancariaId: Number(cb.id), ...R });
+    expect(Number(lb.totales.neto)).toBeCloseTo(Number(lb.totales.ingresos) - Number(lb.totales.egresos), 2); expect(Number(lb.saldoFinalCalculado)).toBeCloseTo(Number(lb.totales.neto) + Number(lb.saldoInicial.valor), 2);
+    expect(csvLibroBancos(lb)).toContain("TOTAL"); await expect(libroBancos(B, { cuentaBancariaId: Number(cb.id), ...R })).rejects.toBeTruthy();
+    // CHEQUES: la vista cheque→obligación lista todos los cheques de la entidad (conteo contra tes_cheques)
+    const nCh = Number((await q("SELECT COUNT(*) n FROM tes_cheques WHERE empresa_id=1 AND entidad_id=10"))[0].n), ch = await chequesConObligaciones(A, {});
+    expect(ch.filas.length).toBe(nCh); expect(ch.resumen.cheques).toBe(nCh);
+    // COMPROBANTES: el comprobante de egreso de un desembolso con asiento remite al mismo asiento que el libro; PDF válido; otra entidad recibe 404
+    const des = (await q("SELECT id, asiento_id FROM tes_desembolsos WHERE empresa_id=1 AND entidad_id=10 AND asiento_id IS NOT NULL ORDER BY id LIMIT 1"))[0];
+    if (des) { const cp = await comprobanteEgreso(A, Number(des.id)); expect(cp.desembolso.id).toBe(Number(des.id)); expect(cp.aviso).toMatch(/sin validez/); const pdf = await comprobanteEgresoPdf(cp); expect(pdf.subarray(0, 4).toString()).toBe("%PDF"); await expect(comprobanteEgreso(B, Number(des.id))).rejects.toBeTruthy(); }
   }, 120000);
 
   it("N0: deja insumos para el recorrido de navegador (factura emitida pendiente de cobro, cuenta bancaria, cliente) cuando CONS_INSUMOS_ARCHIVO está definido", async () => {

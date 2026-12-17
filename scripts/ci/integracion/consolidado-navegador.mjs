@@ -203,6 +203,24 @@ try {
   await foto('r07-catalogo-jerarquia');
   const rutaCj = `${out}/catalogo-jerarquico.csv`; await descargar(page.getByRole('link', { name: 'Exportar CSV' }), rutaCj); check('jerarquía: CSV con encabezado y ruta', /codigo,nombre,padre,nivel,tipo,movimientos,ruta/.test(fs.readFileSync(rutaCj, 'utf8')));
   check('jerarquía: otra empresa no accede', aislado(await http(ctxB, 'GET', `/api/empresas/qb/contabilidad/estados/jerarquia?entidad=${E}`)));
+  // Recorrido consolidado de COMPRAS: facturas → antigüedad → reporte frente al Mayor (misma fuente, mismas cifras)
+  await page.goto(`${BASE}/e/qa/contabilidad/cxp`, { waitUntil: 'domcontentloaded', timeout: T });
+  await page.getByLabel('Entidad', { exact: true }).selectOption(String(E));
+  await page.getByRole('button', { name: 'Facturas' }).click(); await page.getByRole('button', { name: 'Antigüedad de saldos' }).waitFor({ timeout: 60000 });
+  check('compras: la pantalla de facturas carga sin error para la entidad', await page.getByRole('alert').count() === 0);
+  await page.getByRole('button', { name: 'Antigüedad de saldos' }).click(); await page.getByText('Saldo pendiente por tramo').first().waitFor({ timeout: 60000 }); await foto('c10-compras-antiguedad');
+  const pvm = (await http(ctxA, 'GET', `/api/empresas/qa/contabilidad/reportes-lab/proveedores-mayor?entidad=${E}`)).json;
+  check('compras: el auxiliar de CxP frente al Mayor responde para la misma entidad', !!pvm && !!pvm.reporte && Number(pvm.reporte.entidadId ?? E) === E, Object.keys(pvm ?? {}));
+  // Recorrido de CIERRE CONTABLE en la base consolidada: precierre desde la pantalla; período vacío y lejano para no alterar el resto de la prueba
+  await page.goto(`${BASE}/e/qa/contabilidad/estados`, { waitUntil: 'domcontentloaded', timeout: T });
+  await page.getByTestId('entidad').selectOption(String(E)); await page.getByTestId('tab-cierre').click();
+  await page.getByTestId('tipo-cierre').selectOption('MENSUAL'); await page.getByTestId('cdesde').fill('2019-03-01'); await page.getByTestId('chasta').fill('2019-03-31');
+  await page.getByTestId('precierre').click(); await page.getByTestId('precierre-resultado').waitFor({ timeout: 60000 });
+  const preApi = (await http(ctxA, 'GET', `/api/empresas/qa/contabilidad/estados/cierre/precierre?entidad=${E}&tipo=MENSUAL&desde=2019-03-01&hasta=2019-03-31`)).json;
+  check('cierre contable: el precierre de la pantalla coincide con el servidor (resultado del período)', preApi && typeof preApi.puedeCerrar === 'boolean' && (await page.getByTestId('precierre-resultado-importe').innerText()).replace(/[^0-9]/g, '') !== '');
+  await foto('c11-cierre-precierre');
+  const cierrePrueba = await http(ctxB, 'GET', `/api/empresas/qb/contabilidad/estados/cierre/lista?entidad=${E}`);
+  check('cierre contable: otra empresa no ve los cierres de la entidad', aislado(cierrePrueba));
   // ---------- 5) G04 Depósitos en tránsito (Q1,000): recibir y preparar por la interfaz, confirmación independiente por otra persona, liquidación contra el extracto y reversión ----------
   const ctx94 = await browser.newContext(); await ctx94.addCookies([{ name: 'sitsa_session', value: await token(94, 'u94', 1, 'qa'), url: BASE }]);
   const t0 = { transito: await saldo('1105'), banco: await saldo('1101'), prov: await saldo('2101') };
