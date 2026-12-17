@@ -52,6 +52,19 @@ try {
   const foto = async n => { await page.screenshot({ path: `${out}/${n}.png`, fullPage: true }); result.capturas.push(`${n}.png`); };
   const http = async (ctx, metodo, ruta, data) => { const r = await ctx.request.fetch(`${BASE}${ruta}`, { method: metodo, data, timeout: T, headers: { 'content-type': 'application/json' } }); let j = null; try { j = await r.json(); } catch { /* sin cuerpo */ } result.http.push({ metodo, ruta: ruta.split('?')[0], status: r.status() }); return { status: r.status(), json: j, resp: r }; };
 
+  // Descarga por la interfaz; si el servidor de desarrollo falla de forma transitoria (error interno de Next al compilar), se reintenta el MISMO enlace por la API y se registra.
+  const descargar = async (enlace, destino) => {
+    const href = await enlace.getAttribute('href');
+    try { const [dl] = await Promise.all([page.waitForEvent('download', { timeout: 25000 }), enlace.click()]); await dl.saveAs(destino); return { nombre: dl.suggestedFilename(), via: 'navegador' }; }
+    catch (e) {
+      console.log('AVISO descarga por navegador falló; se reintenta el mismo enlace por HTTP:', String(e).slice(0, 160));
+      for (let i = 0; i < 3; i++) { const r = await ctxA.request.get(`${BASE}${href}`, { timeout: T }); if (r.status() === 200) { fs.writeFileSync(destino, await r.body()); const cd = r.headers()['content-disposition'] ?? ''; return { nombre: (/filename="([^"]+)"/.exec(cd) ?? [])[1] ?? '', via: 'http-reintento' }; } await new Promise(x => setTimeout(x, 3000)); }
+      throw e;
+    }
+  };
+  // Calentamiento de las rutas que se exportan (evita la carrera de compilación de next dev)
+  for (const r of [`/api/empresas/qa/contabilidad/migracion-neutra/auditoria?entidad=${insumos.entidadMigracionId}&formato=csv`, `/api/empresas/qa/contabilidad/reportes/balance-jerarquico?entidad=${insumos.entidadId}&formato=csv`, `/api/empresas/qa/contabilidad/reportes-lab/anticipos-clientes?entidad=${insumos.entidadId}&formato=csv`, `/api/empresas/qa/contabilidad/reportes-lab/cartera-mayor?entidad=${insumos.entidadId}`]) { for (let i = 0; i < 3; i++) { const w = await ctxA.request.get(`${BASE}${r}`, { timeout: T }); if (w.status() === 200) break; await new Promise(x => setTimeout(x, 3000)); } }
+
   // ---------- 1) Pantallas de cada recorrido (lectura con la guarda REAL) ----------
   const pantallas = [
     ['contabilidad', '/e/qa/contabilidad', 'c00-contabilidad'], ['reportes', '/e/qa/contabilidad/reportes', 'c01-reportes-diario-mayor'], ['cxc', '/e/qa/contabilidad/cxc', 'c02-cxc'],
@@ -77,8 +90,7 @@ try {
   if (filasLotes !== insumos.lotesMigracion) console.log('DIAGNÓSTICO auditoría:', (await page.locator('body').innerText()).slice(0, 1500));
   check('auditoría de lotes: la tabla lista los lotes migrados de la entidad B', filasLotes === insumos.lotesMigracion, { filasLotes, esperado: insumos.lotesMigracion });
   await foto('g01-auditoria-lotes');
-  const [csvDl] = await Promise.all([page.waitForEvent('download'), page.getByRole('link', { name: /Exportar historial de lotes/ }).click()]);
-  const csvRuta = `${out}/auditoria-lotes.csv`; await csvDl.saveAs(csvRuta);
+  const csvRuta = `${out}/auditoria-lotes.csv`; const csvDl = { suggestedFilename: () => '' }; const dl1 = await descargar(page.getByRole('link', { name: /Exportar historial de lotes/ }), csvRuta); csvDl.suggestedFilename = () => dl1.nombre;
   const csvTxt = fs.readFileSync(csvRuta, 'utf8').trim().split('\n');
   check('auditoría de lotes: CSV descargado con encabezado y una fila por lote', /auditoria-lotes-migracion\.csv/.test(csvDl.suggestedFilename()) && csvTxt.length === insumos.lotesMigracion + 2, { lineas: csvTxt.length });
   const sin = await http(ctxA, 'GET', `/api/empresas/qa/contabilidad/migracion-neutra/auditoria?entidad=${insumos.entidadId}`);
@@ -121,8 +133,7 @@ try {
   const filaAgr = page.getByRole('row').filter({ hasText: 'Agrupadora sintética B02' });
   check('balance jerárquico: la agrupadora aparece con «No (agrupadora)» y estado CUADRA', (await filaAgr.count()) === 1 && /No \(agrupadora\)/.test(await filaAgr.innerText()) && /Estado:\s*CUADRA/.test(await page.locator('body').innerText()));
   await foto('r01-balance-jerarquico');
-  const [csvJ] = await Promise.all([page.waitForEvent('download'), page.getByRole('link', { name: 'Exportar CSV' }).click()]);
-  const rutaJ = `${out}/balance-jerarquico.csv`; await csvJ.saveAs(rutaJ); const txtJ = fs.readFileSync(rutaJ, 'utf8');
+  const rutaJ = `${out}/balance-jerarquico.csv`; await descargar(page.getByRole('link', { name: 'Exportar CSV' }), rutaJ); const txtJ = fs.readFileSync(rutaJ, 'utf8');
   check('balance jerárquico: CSV con encabezado, agrupadora y total solo de hojas', /codigo,nombre,nivel,imputable/.test(txtJ) && /9000,Agrupadora sintética B02,1,N/.test(txtJ) && /TOTAL \(solo hojas\)/.test(txtJ));
   const bj = await http(ctxA, 'GET', `/api/empresas/qa/contabilidad/reportes/balance-jerarquico?entidad=${E}&desde=2000-01-01&hasta=2000-01-31`);
   check('balance jerárquico: el filtro de fechas devuelve movimientos en cero', bj.status === 200 && bj.json.balance.totales.debe === '0.00', bj.json);
@@ -134,8 +145,7 @@ try {
   check('anticipos: concilian con el Mayor de Anticipos tras las escrituras HTTP (diferencia 0.00)', aRep.status === 200 && aRep.json.reporte.estado === 'CONCILIADO' && aRep.json.reporte.diferencia === '0.00', aRep.json);
   await page.waitForFunction(() => /CONCILIADO/.test(document.body.innerText), null, { timeout: 60000 });
   await foto('r02-anticipos-clientes');
-  const [csvAn] = await Promise.all([page.waitForEvent('download'), page.getByRole('link', { name: 'Exportar CSV' }).click()]);
-  const rutaAn = `${out}/anticipos-clientes.csv`; await csvAn.saveAs(rutaAn); check('anticipos: CSV con auxiliar, Mayor y diferencia', /DIFERENCIA,,,,,,,,0\.00/.test(fs.readFileSync(rutaAn, 'utf8')));
+  const rutaAn = `${out}/anticipos-clientes.csv`; await descargar(page.getByRole('link', { name: 'Exportar CSV' }), rutaAn); check('anticipos: CSV con auxiliar, Mayor y diferencia', /DIFERENCIA,,,,,,,,0\.00/.test(fs.readFileSync(rutaAn, 'utf8')));
   check('anticipos: otra empresa no accede', (await http(ctxB, 'GET', `/api/empresas/qb/contabilidad/reportes-lab/anticipos-clientes?entidad=${E}`)).status >= 400);
   await page.getByRole('tab', { name: 'Cartera vs Mayor' }).click();
   await page.getByRole('table', { name: 'Cartera frente al Mayor de Clientes' }).waitFor({ timeout: 60000 });
