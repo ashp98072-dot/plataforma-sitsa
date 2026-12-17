@@ -3,7 +3,8 @@ import { readFileSync, existsSync } from 'node:fs';
 import mysql from 'mysql2/promise';
 
 export async function instalarConsolidado({ conf, db, crearBase = true, conservar = false, verificar = true, repetir = true, exigir1189 = false }) {
-  if (!/^[a-z0-9_]{3,64}$/.test(db) || !/^(arn_[a-f0-9]{16}|mil04_lab_[a-f0-9]{32}|cons_[a-f0-9]{16,32})$/.test(db)) throw Error('Nombre de base no desechable');
+  const baseCi = db === 'mil_ci_sintetico' && process.env.GITHUB_ACTIONS === 'true' && process.env.CI === 'true';   // MIL-CONSOL-02 P3: base del perfil de CI (solo dentro de GitHub Actions)
+  if (!/^[a-z0-9_]{3,64}$/.test(db) || (!baseCi && !/^(arn_[a-f0-9]{16}|mil04_lab_[a-f0-9]{32}|cons_[a-f0-9]{16,32})$/.test(db))) throw Error('Nombre de base no desechable');
   const manifiesto = JSON.parse(readFileSync('ci/integracion/esquema-consolidado.json', 'utf8'));
 const DEPENDENCIA = new Set([1005, 1215, 1824, 1146, 1451, 1452]);   // error por tabla/clave referenciada aún inexistente: se reintenta tras instalar otras unidades
   const conectar = () => mysql.createConnection({ ...conf, user: 'root', password: '', database: db, multipleStatements: true });

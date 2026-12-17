@@ -8,15 +8,17 @@ export const habilitado = process.env.CONS_E2E === "SI" && Boolean(process.env.C
 export const A = { empresaId: 1, entidadId: 10 }, B = { empresaId: 1, entidadId: 11 }, OTRA = { empresaId: 2, entidadId: 20 };
 export const CA = { entidadId: 10, usuarioId: 91, admin: false }, CB = { entidadId: 11, usuarioId: 91, admin: false }, CO = { entidadId: 20, usuarioId: 98, admin: false };
 export const conf = () => (process.env.CONS_DB_SOCKET ? { socketPath: process.env.CONS_DB_SOCKET } : { host: "127.0.0.1", port: Number(process.env.CONS_DB_PORT) });
-export const nuevoNombreBase = () => `mil04_lab_${randomBytes(16).toString("hex")}`;
+/** Con `CONS_DB_NOMBRE=mil_ci_sintetico` (solo GitHub Actions) usa la base y el usuario del perfil de CI real; si no, una base desechable nueva. */
+export const nuevoNombreBase = () => process.env.CONS_DB_NOMBRE ?? `mil04_lab_${randomBytes(16).toString("hex")}`;
+const usuarioApp = () => process.env.CONS_DB_USUARIO ?? "root";
 
 export type Base = { db: string; pool: Pool; admin: mysql.Connection; informe: Record<string, unknown>; q: (s: string, p?: unknown[]) => Promise<RowDataPacket[]>; cerrar: () => Promise<void> };
 
 export async function montarBase(db: string): Promise<Base> {
-  const informe = await instalarConsolidado({ conf: conf(), db, conservar: true, verificar: false, repetir: false, exigir1189: process.env.CONS_EXIGIR_11_8_9 === "SI" });
+  const informe = await instalarConsolidado({ conf: conf(), db, crearBase: !process.env.CONS_DB_NOMBRE, conservar: true, verificar: false, repetir: false, exigir1189: process.env.CONS_EXIGIR_11_8_9 === "SI" });
   if ((informe as { resumen?: { falla: number } }).resumen?.falla) throw new Error(`Instalación consolidada con fallas: ${JSON.stringify((informe as { archivos: { estado?: string }[] }).archivos.filter((a: { estado?: string }) => a.estado !== "OK"))}`);
   const admin = await mysql.createConnection({ ...conf(), user: "root", password: "", multipleStatements: true });
-  const pool = mysql.createPool({ ...conf(), user: "root", password: "", database: db, multipleStatements: true, connectionLimit: 30, dateStrings: true });
+  const pool = mysql.createPool({ ...conf(), user: usuarioApp(), password: "", database: db, multipleStatements: true, connectionLimit: 30, dateStrings: true });
   const q = async (s: string, p: unknown[] = []) => (await pool.query<RowDataPacket[]>(s, p))[0];
   await pool.query(`
     INSERT INTO empresas (id, codigo, nombre, slug, activa, modulos_json) VALUES (1,'QA','Empresa sintética A','qa',1,'["contabilidad","facturacion","compras"]'),(2,'QB','Empresa sintética B','qb',1,'["contabilidad","facturacion","compras"]');
@@ -38,6 +40,7 @@ export async function montarBase(db: string): Promise<Base> {
   for (const u of [91, 92, 94, 98]) for (const m of ["contabilidad", "contabilidad_diario", "contabilidad_mayor", "contabilidad_balance", "tes_bancos", "tes_chequeras", "tes_numeros", "tes_politica", "tes_bitacora", "tes_cheques", "tes_conciliacion", "tes_desembolsos", "cxp_facturas", "cxp_pagos", "cxp_reversar_pago"]) filas.push(mod(u, m, 1, 0, u === 92 && !["tes_desembolsos", "cxp_pagos"].includes(m) ? 0 : 1));
   filas.push(mod(92, "tes_autorizar", 1, 0, 1), mod(91, "tes_autorizar", 1, 0, 1));
   await pool.query(`INSERT INTO usuario_modulo (usuario_id, empresa_id, modulo, puede_ver, puede_crear, puede_editar, puede_eliminar) VALUES ${filas.join(",")}`);
-  const cerrar = async () => { await pool.end(); if (!/^mil04_lab_[a-f0-9]{32}$/.test(db)) throw Error("BD no desechable"); await admin.query(`DROP DATABASE IF EXISTS ${db}`); await admin.end(); };
+  if (process.env.CONS_DB_NOMBRE) await admin.query(`USE \`${db}\`; CREATE TABLE IF NOT EXISTS cont_lab_desechable (id INT PRIMARY KEY, token VARCHAR(40) NOT NULL) ENGINE=InnoDB; INSERT INTO cont_lab_desechable VALUES (1,'ci-desechable-v1') ON DUPLICATE KEY UPDATE token=VALUES(token)`);   // marca del perfil de CI (la misma que siembran las pruebas de CxP)
+  const cerrar = async () => { await pool.end(); if (process.env.CONS_CONSERVAR === "SI") { await admin.end(); return; } if (!/^mil04_lab_[a-f0-9]{32}$/.test(db)) throw Error("BD no desechable"); await admin.query(`DROP DATABASE IF EXISTS ${db}`); await admin.end(); };
   return { db, pool, admin, informe, q, cerrar };
 }

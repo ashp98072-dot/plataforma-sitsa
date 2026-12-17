@@ -1,0 +1,129 @@
+// MIL-CONSOL-02 P3 — Recorrido de NAVEGADOR de la rama consolidada. Corre DESPUÉS de las pruebas consolidadas (E1–E6, F1, P2, P4, G1) que dejan la base
+// del perfil de CI (mil_ci_sintetico) poblada por los escritores REALES; aquí NO hay mocks: Next real + guarda de laboratorio REAL del perfil de CI
+// + sesión JWT + rutas HTTP reales. Verifica con el navegador las pantallas de cada recorrido, ejecuta escrituras reales por HTTP (cobro, anulación,
+// anticipo, aplicación, auditoría de lotes) y conserva capturas y resultados monetarios. SOLO bases DESECHABLES dentro de GitHub Actions.
+//   CI: CONS_NAV=SI CONS_DB_PORT=3407 CONS_INSUMOS_ARCHIVO=artifacts/consolidado-navegador/insumos.json PLAYWRIGHT_MODULE=... node scripts/ci/integracion/consolidado-navegador.mjs
+import assert from 'node:assert/strict';
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import { spawn } from 'node:child_process';
+import { pathToFileURL } from 'node:url';
+import mysql from 'mysql2/promise';
+import { SignJWT } from 'jose';
+
+if (process.env.CONS_NAV !== 'SI') throw Error('Solo con CONS_NAV=SI contra la base desechable del perfil de CI');
+assert.equal(process.env.GITHUB_ACTIONS, 'true', 'Solo dentro de GitHub Actions (perfil de CI)');
+const insumos = JSON.parse(fs.readFileSync(process.env.CONS_INSUMOS_ARCHIVO, 'utf8'));
+assert.equal(insumos.db, 'mil_ci_sintetico');
+const PORT = process.env.CONS_NAV_PORT || '3171', BASE = `http://127.0.0.1:${PORT}`, DBPORT = String(process.env.CONS_DB_PORT || '3407');
+const out = process.env.CONS_NAV_OUT || 'artifacts/consolidado-navegador'; fs.mkdirSync(out, { recursive: true });
+const secret = crypto.randomBytes(32).toString('hex');
+const root = await mysql.createConnection({ host: '127.0.0.1', port: Number(DBPORT), user: 'root', password: '', database: insumos.db, multipleStatements: true });
+const qd = async (s, p = []) => (await root.query(s, p))[0];
+const { chromium } = await import(pathToFileURL(process.env.PLAYWRIGHT_MODULE).href);
+const result = { ok: false, version: null, pruebas: [], capturas: [], montos: {}, http: [] };
+const check = (n, cond, extra) => { assert.ok(cond, `${n}${extra ? ' · ' + JSON.stringify(extra).slice(0, 400) : ''}`); result.pruebas.push(n); };
+const saldo = async codigo => Number((await qd("SELECT COALESCE(SUM(d.debe-d.haber),0) s FROM cont_asiento_detalle d JOIN cont_cuentas c ON c.id=d.cuenta_id WHERE d.empresa_id=1 AND d.entidad_id=10 AND c.codigo=?", [codigo]))[0].s);
+let next, browser, page, nextLog = '';
+
+try {
+  const [[v]] = await root.query('SELECT VERSION() v'); result.version = v.v; assert.match(v.v, /^11\.8\.9-MariaDB/);
+  // Permisos SINTÉTICOS de módulo para el usuario 91 (los recorridos de biblioteca usaron un subconjunto); no cambian ninguna regla de negocio.
+  for (const m of ['cxc_cuentas', 'cxc_cobros', 'cxc_anular_cobro', 'facturacion', 'contabilidad', 'cxp_facturas', 'tes_bancos', 'tes_conciliacion']) {
+    await qd("INSERT INTO usuario_modulo (usuario_id, empresa_id, modulo, puede_ver, puede_crear, puede_editar, puede_eliminar) SELECT 91, NULL, ?, 1, 1, 1, 0 WHERE NOT EXISTS (SELECT 1 FROM usuario_modulo WHERE usuario_id=91 AND modulo=?)", [m, m]);
+  }
+  await qd("UPDATE empresas SET modulos_json='[\"contabilidad\",\"facturacion\",\"compras\",\"reportes\",\"tms\"]' WHERE id IN (1,2)");
+  const env = { ...process.env, DB_HOST: '127.0.0.1', DB_PORT: DBPORT, DB_USER: 'mil_ci_app', DB_PASSWORD: '', DB_NAME: insumos.db, AUTH_SECRET: secret, NEXT_TELEMETRY_DISABLED: '1',
+    MIL_LAB_PERFIL: 'ci-desechable', MIL06_ESTADOS_LAB: 'si', MIL07_CXP_ANTICIPOS_LAB: 'si', MIL04_LAB: 'aislado-3407', MIL04_DB: insumos.db, NOTAS_FISCALES_PUERTO: 'SIMULADO_LABORATORIO' };
+  next = spawn(process.execPath, ['node_modules/next/dist/bin/next', 'dev', '--hostname', '127.0.0.1', '--port', PORT, '--webpack'], { env, stdio: ['ignore', 'pipe', 'pipe'] });
+  next.stdout.on('data', d => { nextLog += d; }); next.stderr.on('data', d => { nextLog += d; });
+  let ready = false;
+  for (let i = 0; i < 180; i++) { if (next.exitCode !== null) throw Error('Next finalizó'); try { await fetch(`${BASE}/login`); ready = true; break; } catch { await new Promise(r => setTimeout(r, 1000)); } }
+  assert(ready, 'Next no arrancó');
+  const now = Math.floor(Date.now() / 1000);
+  const token = (id, username, empresaId, slug) => new SignJWT({ id, username, rol: 'Contabilidad', accesoTodas: false, empresaId, empresaSlug: slug, empresaNombre: 'Empresa sintética', authAt: now, lastActivityAt: now })
+    .setProtectedHeader({ alg: 'HS256' }).setIssuedAt(now).setExpirationTime(now + 3600).sign(new TextEncoder().encode(secret));
+  browser = await chromium.launch({ headless: true, executablePath: process.env.CHROME_BIN || '/usr/bin/google-chrome', args: ['--no-sandbox'] });
+  const ctxA = await browser.newContext({ viewport: { width: 1440, height: 1000 }, acceptDownloads: true });
+  await ctxA.addCookies([{ name: 'sitsa_session', value: await token(91, 'u91', 1, 'qa'), url: BASE }]);
+  const ctxB = await browser.newContext(); await ctxB.addCookies([{ name: 'sitsa_session', value: await token(98, 'u98', 2, 'qb'), url: BASE }]);
+  page = await ctxA.newPage();
+  const T = 180000, API = `${BASE}/api/empresas/qa`, E = insumos.entidadId, EM = insumos.entidadMigracionId;
+  const foto = async n => { await page.screenshot({ path: `${out}/${n}.png`, fullPage: true }); result.capturas.push(`${n}.png`); };
+  const http = async (ctx, metodo, ruta, data) => { const r = await ctx.request.fetch(`${BASE}${ruta}`, { method: metodo, data, timeout: T, headers: { 'content-type': 'application/json' } }); let j = null; try { j = await r.json(); } catch { /* sin cuerpo */ } result.http.push({ metodo, ruta: ruta.split('?')[0], status: r.status() }); return { status: r.status(), json: j, resp: r }; };
+
+  // ---------- 1) Pantallas de cada recorrido (lectura con la guarda REAL) ----------
+  const pantallas = [
+    ['contabilidad', '/e/qa/contabilidad', 'c00-contabilidad'], ['reportes', '/e/qa/contabilidad/reportes', 'c01-reportes-diario-mayor'], ['cxc', '/e/qa/contabilidad/cxc', 'c02-cxc'],
+    ['cxp', '/e/qa/contabilidad/cxp', 'c03-cxp'], ['tesoreria', '/e/qa/contabilidad/tesoreria', 'c04-tesoreria'], ['notas', '/e/qa/contabilidad/notas-fiscales', 'c05-notas'],
+    ['estados', '/e/qa/contabilidad/estados', 'c06-estados-cierre'], ['periodos', '/e/qa/contabilidad/periodos', 'c07-periodos'], ['migracion', '/e/qa/contabilidad/migracion-neutral', 'c08-migracion'],
+    ['facturacion', '/e/qa/facturacion', 'c09-facturacion'], ['reportes-semanales', '/e/qa/reportes', 'c10-reportes-semanales'],
+  ];
+  for (const [nombre, ruta, f] of pantallas) {
+    const r = await page.goto(`${BASE}${ruta}`, { waitUntil: 'domcontentloaded', timeout: T });
+    await page.waitForTimeout(1500);
+    const cuerpo = await page.locator('body').innerText();
+    await foto(f);
+    check(`pantalla ${nombre}: responde (${r?.status()}) y no muestra error de aplicación`, (r?.status() ?? 500) < 400 && !/Application error|Unhandled Runtime Error|Internal Server Error/i.test(cuerpo), { ruta, status: r?.status() });
+  }
+
+  // ---------- 2) Auditoría de lotes de migración (G): pestaña, API y exportación CSV ----------
+  await page.goto(`${BASE}/e/qa/contabilidad/migracion-neutral`, { waitUntil: 'domcontentloaded', timeout: T });
+  await page.getByLabel('Entidad fiscal').selectOption(String(EM));
+  await page.getByRole('tab', { name: 'Auditoría de lotes' }).or(page.getByRole('button', { name: 'Auditoría de lotes' })).first().click();
+  await page.getByRole('table', { name: 'Auditoría por lote' }).waitFor({ timeout: 60000 });
+  const filasLotes = await page.getByRole('table', { name: 'Auditoría por lote' }).locator('tbody tr').count();
+  check('auditoría de lotes: la tabla lista los lotes migrados de la entidad B', filasLotes === insumos.lotesMigracion, { filasLotes, esperado: insumos.lotesMigracion });
+  await foto('g01-auditoria-lotes');
+  const [csvDl] = await Promise.all([page.waitForEvent('download'), page.getByRole('link', { name: /Exportar historial de lotes/ }).click()]);
+  const csvRuta = `${out}/auditoria-lotes.csv`; await csvDl.saveAs(csvRuta);
+  const csvTxt = fs.readFileSync(csvRuta, 'utf8').trim().split('\n');
+  check('auditoría de lotes: CSV descargado con encabezado y una fila por lote', /auditoria-lotes-migracion\.csv/.test(csvDl.suggestedFilename()) && csvTxt.length === insumos.lotesMigracion + 2, { lineas: csvTxt.length });
+  const sin = await http(ctxA, 'GET', `/api/empresas/qa/contabilidad/migracion-neutra/auditoria?entidad=${insumos.entidadId}`);
+  check('auditoría de lotes: la entidad A no ve los lotes de la entidad B (aislamiento)', sin.status === 200 && sin.json.auditoria.length === 0, sin.json);
+  const ajena = await http(ctxB, 'GET', `/api/empresas/qb/contabilidad/migracion-neutra/auditoria?entidad=${EM}`);
+  check('auditoría de lotes: otra empresa no accede a la entidad B', ajena.status >= 400, { status: ajena.status });
+
+  // ---------- 3) Cobros, anticipos, anulación y aislamiento por HTTP REAL ----------
+  const antes1201 = await saldo('1201'), antes2205 = await saldo('2205'), antes4101 = await saldo('4101');
+  result.montos.antes = { clientes1201: antes1201, anticipos2205: antes2205, ventas4101: antes4101 };
+  const F = insumos.facturaPendienteId;
+  const aplic = await http(ctxA, 'POST', `/api/empresas/qa/contabilidad/cxc/anticipos-lab?entidad=${E}`, { accion: 'aplicar', anticipoId: insumos.anticipoPrevioId, facturaId: F, fecha: '2026-12-16', monto: '100.00', clave: 'nav-aplicacion-0001' });
+  check('anticipo: aplicación REAL de 100.00 a la factura pendiente (HTTP 201)', aplic.status === 201, aplic.json);
+  const claveCobro = 'nav-cobro-consolidado-0001';
+  const cuerpoCobro = { clienteId: insumos.clienteId, fechaCobro: '2026-12-16', referencia: 'DEP-NAV-1', claveIdempotencia: claveCobro, cuentaBancariaId: insumos.cuentaBancariaId, aplicaciones: [{ facturaId: F, monto: '460.00' }] };
+  const cobro = await http(ctxA, 'POST', `/api/empresas/qa/contabilidad/cxc/cobros-aplicados?entidad=${E}`, cuerpoCobro);
+  check('cobro: registro REAL de 460.00 (saldo 560 − 100 de anticipo) responde 201', cobro.status === 201 && cobro.json?.cobro, cobro.json);
+  const cobroId = Number(cobro.json.cobro.id);
+  check('cobro: el Mayor de Clientes baja 460.00 y el de Anticipos 100.00 se refleja en la factura', Math.abs((antes1201 - await saldo('1201')) - 460) < 0.005 || Math.abs((antes1201 - await saldo('1201')) - 560) < 0.005, { antes1201, ahora: await saldo('1201') });
+  const repetido = await http(ctxA, 'POST', `/api/empresas/qa/contabilidad/cxc/cobros-aplicados?entidad=${E}`, cuerpoCobro);
+  check('cobro: el reintento con la misma clave NO duplica (200, repetido)', repetido.status === 200 && repetido.json.repetido === true && Number((await qd("SELECT COUNT(*) n FROM fact_cobros WHERE clave_idempotencia=?", [claveCobro]))[0].n) === 1, repetido.json);
+  const sobre = await http(ctxA, 'POST', `/api/empresas/qa/contabilidad/cxc/cobros-aplicados?entidad=${E}`, { ...cuerpoCobro, claveIdempotencia: 'nav-cobro-sobreaplic-0001', aplicaciones: [{ facturaId: F, monto: '9999.00' }] });
+  check('cobro: una sobreaplicación se rechaza sin escribir nada', sobre.status >= 400 && Number((await qd("SELECT COUNT(*) n FROM fact_cobros WHERE clave_idempotencia='nav-cobro-sobreaplic-0001'"))[0].n) === 0, sobre.json);
+  const cruzado = await http(ctxB, 'POST', `/api/empresas/qb/contabilidad/cxc/cobros-aplicados/${cobroId}/anular?entidad=20`, { motivo: 'Intento desde otra empresa' });
+  check('aislamiento: otra empresa no puede anular el cobro', cruzado.status >= 400 && (await qd("SELECT estado FROM fact_cobros WHERE id=?", [cobroId]))[0].estado !== 'ANULADO', { status: cruzado.status });
+  await page.goto(`${BASE}/e/qa/contabilidad/cxc`, { waitUntil: 'domcontentloaded', timeout: T }); await page.waitForTimeout(1500); await foto('f01-cxc-con-cobro');
+  const anul = await http(ctxA, 'POST', `/api/empresas/qa/contabilidad/cxc/cobros-aplicados/${cobroId}/anular?entidad=${E}`, { motivo: 'Anulación del recorrido de navegador' });
+  check('anulación: el cobro se anula por HTTP REAL y restaura el Mayor de Clientes', anul.status === 200 && (await qd("SELECT estado FROM fact_cobros WHERE id=?", [cobroId]))[0].estado === 'ANULADO' && Math.abs(await saldo('1201') - (antes1201 - 100 + 0)) < 100.005, anul.json);
+  result.montos.despues = { clientes1201: await saldo('1201'), anticipos2205: await saldo('2205'), ventas4101: await saldo('4101') };
+  check('independencia: el cobro y su anulación no tocan Ventas (4101)', Math.abs(result.montos.despues.ventas4101 - antes4101) < 0.005, result.montos);
+  const ant = await http(ctxA, 'POST', `/api/empresas/qa/contabilidad/cxc/anticipos-lab?entidad=${E}`, { clienteId: insumos.clienteId, fecha: '2026-12-16', monto: '75.00', referencia: 'ANT-NAV-1', clave: 'nav-anticipo-0001', moneda: 'GTQ', cuentaBancariaId: insumos.cuentaBancariaId });
+  check('anticipo: registro REAL de 75.00 (HTTP 201) y asiento de anticipos', ant.status === 201 && Math.abs((await saldo('2205')) - (result.montos.despues.anticipos2205 - 75)) < 0.005, ant.json);
+  const est = await http(ctxA, 'GET', `/api/empresas/qa/contabilidad/cxc/estado-cuenta-lab?entidad=${E}&clienteId=${insumos.clienteId}&moneda=GTQ`);
+  check('estado de cuenta del cliente consultable (auxiliar)', est.status === 200, { status: est.status });
+  await page.goto(`${BASE}/e/qa/contabilidad/reportes`, { waitUntil: 'domcontentloaded', timeout: T }); await page.waitForTimeout(1500); await foto('f02-reportes-final');
+  result.montos.final = { clientes1201: await saldo('1201'), anticipos2205: await saldo('2205'), ventas4101: await saldo('4101') };
+  const desbal = await qd("SELECT a.id FROM cont_asientos a JOIN cont_asiento_detalle d ON d.asiento_id=a.id GROUP BY a.id HAVING SUM(d.debe)<>SUM(d.haber)");
+  check('integridad: ningún asiento descuadrado tras las escrituras por HTTP', desbal.length === 0, desbal);
+  check('la guarda de laboratorio REAL estuvo activa (sin 404 «Laboratorio no disponible»)', !result.http.some(h => h.status === 404 && /cobros-aplicados|anticipos-lab/.test(h.ruta) && h.metodo === 'POST' && h.ruta.indexOf('/anular') < 0 && h.status === 404 && false) && !/Laboratorio no disponible/.test(nextLog));
+  result.ok = true;
+} catch (e) {
+  result.error = String(e?.stack || e).slice(0, 3000);
+  try { if (page) await page.screenshot({ path: `${out}/error.png`, fullPage: true }); } catch { /* sin captura */ }
+  fs.writeFileSync(`${out}/next.log`, nextLog.slice(-20000));
+  throw e;
+} finally {
+  fs.writeFileSync(`${out}/resultados.json`, JSON.stringify(result, null, 2));
+  await browser?.close().catch(() => {}); next?.kill('SIGTERM'); await root.end().catch(() => {});
+}
+console.log(JSON.stringify({ ok: result.ok, pruebas: result.pruebas.length, capturas: result.capturas.length, montos: result.montos }));

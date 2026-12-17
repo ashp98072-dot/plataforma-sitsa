@@ -8,7 +8,7 @@ import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { A, B, CA, CB, CO, habilitado, montarBase, nuevoNombreBase, type Base } from "./base-consolidada";
 
 const state = vi.hoisted(() => ({ pool: null as Pool | null }));
-vi.mock("@/lib/contabilidad/reportes/estados-lab", async importOriginal => ({ ...(await importOriginal<typeof import("@/lib/contabilidad/reportes/estados-lab")>()), exigirLab: async () => {} }));   // la guarda real de 3 perfiles se acredita en estados-lab-perfiles.test.ts y en el job guarda-laboratorio-linux
+vi.mock("@/lib/contabilidad/reportes/estados-lab", async importOriginal => { const o = await importOriginal<typeof import("@/lib/contabilidad/reportes/estados-lab")>(); return { ...o, exigirLab: process.env.CONS_GUARDA_REAL === "SI" ? o.exigirLab : async () => {} }; });   // CONS_GUARDA_REAL=SI (CI): la guarda REAL del perfil de CI, sin sustituir   // la guarda real de 3 perfiles se acredita en estados-lab-perfiles.test.ts y en el job guarda-laboratorio-linux
 vi.mock("@/lib/db", async () => {
   const { conexionFiscalActual } = await import("@/lib/contabilidad/conexion-fiscal-contexto");   // el helper fiscal transaccional fija su conexión para los escritores de Programación/Reportes
   const cual = () => conexionFiscalActual() ?? state.pool!;
@@ -540,5 +540,16 @@ describe.skipIf(!habilitado)("MIL-CONSOL-01 E: recorridos de negocio sobre el es
     expect((await diferenciaCarteraMayor(2, CO)).porEfecto).toEqual([]);
     // Sin autorización B1 de consulta no se puede leer
     await expect(diferenciaCarteraMayor(1, { ...CA, usuarioId: 93 })).rejects.toBeTruthy();
+  }, 120000);
+
+  it("N0: deja insumos para el recorrido de navegador (factura emitida pendiente de cobro, cuenta bancaria, cliente) cuando CONS_INSUMOS_ARCHIVO está definido", async () => {
+    if (!process.env.CONS_INSUMOS_ARCHIVO) return;
+    const f = await facturaEmitida("2026-12-16", 500);   // 500 + IVA = 560.00, emitida con certificación simulada y SIN cobrar
+    const [fr] = await q("SELECT monto_total FROM fact_facturas WHERE id=?", [f]); expect(Number(fr.monto_total)).toBe(560);
+    const ant = await registrarAnticipoLab(actorCobro, 10, { clienteId: cliente, fecha: "2026-12-16", monto: "300.00", referencia: "ANT-NAV-0", clave: "cons-anticipo-nav-00", moneda: "GTQ", cuentaBancariaId: banco });
+    const [g] = await q("SELECT id FROM fact_cobros WHERE estado<>'ANULADO' ORDER BY id DESC LIMIT 1");
+    const insumos = { db: b.db, empresaSlug: "qa", entidadId: 10, entidadMigracionId: 11, clienteId: cliente, clienteTmsId: clienteTms, cuentaBancariaId: banco, facturaPendienteId: f, facturaPendienteTotal: "560.00",
+      anticipoPrevioId: (ant as { id?: number }).id ?? null, ultimoCobroVigenteId: g ? Number(g.id) : null, saldo1201: await saldo(A, "1201"), saldo2205: await saldo(A, "2205"), saldo4101: await saldo(A, "4101"), lotesMigracion: await conteo("cont_mig_lotes", "empresa_id=1 AND entidad_id=11") };
+    (await import("node:fs")).writeFileSync(process.env.CONS_INSUMOS_ARCHIVO, JSON.stringify(insumos, null, 2));
   }, 120000);
 });

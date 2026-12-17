@@ -76,6 +76,76 @@ jobs:
           CONS_EXIGIR_11_8_9: 'SI'
         run: npx vitest run src/lib/contabilidad/consolidacion/recorridos-consolidados.db.test.ts --no-file-parallelism
 
+  navegador-consolidado:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    services:
+      mariadb:
+        image: mirror.gcr.io/library/mariadb:11.8.9@sha256:e1d5495f445654134f226f55a41ce0da227116f6f27f283101f405c794d841fc
+        env:
+          MARIADB_ALLOW_EMPTY_ROOT_PASSWORD: '1'
+          MARIADB_ROOT_HOST: '%'
+        ports: ['3407:3306']
+        options: >-
+          --health-cmd="healthcheck.sh --connect --innodb_initialized"
+          --health-interval=5s --health-timeout=5s --health-retries=20
+    steps:
+      - uses: actions/checkout@v4.2.2
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4.4.0
+        with:
+          node-version: '22'
+          cache: npm
+      - run: npm ci --no-audit --no-fund
+      - name: Instalar Playwright fuera del repositorio
+        run: |
+          mkdir -p "$RUNNER_TEMP/pw" && cd "$RUNNER_TEMP/pw"
+          npm init -y >/dev/null && npm install --no-audit --no-fund --ignore-scripts playwright
+      - name: Base del perfil de CI (mil_ci_sintetico / mil_ci_app, MariaDB 11.8.9 desechable)
+        run: |
+          node -e "
+          const m=require('mysql2/promise');
+          (async()=>{const c=await m.createConnection({host:'127.0.0.1',port:3407,user:'root',password:''});
+          await c.query('CREATE DATABASE mil_ci_sintetico CHARACTER SET utf8mb4');
+          await c.query(\"CREATE USER 'mil_ci_app'@'%' IDENTIFIED BY ''\");
+          await c.query(\"GRANT ALL PRIVILEGES ON mil_ci_sintetico.* TO 'mil_ci_app'@'%'\");
+          await c.end();})().catch(e=>{console.error(e);process.exit(1)})"
+      - name: Recorridos consolidados con la guarda de laboratorio REAL del perfil de CI
+        env:
+          CONS_E2E: 'SI'
+          CONS_DB_PORT: '3407'
+          CONS_DB_NOMBRE: mil_ci_sintetico
+          CONS_DB_USUARIO: mil_ci_app
+          CONS_GUARDA_REAL: 'SI'
+          CONS_CONSERVAR: 'SI'
+          CONS_EXIGIR_11_8_9: 'SI'
+          CONS_INSUMOS_ARCHIVO: artifacts/consolidado-navegador/insumos.json
+          MIL_LAB_PERFIL: ci-desechable
+          DB_HOST: '127.0.0.1'
+          DB_PORT: '3407'
+          DB_USER: mil_ci_app
+          DB_PASSWORD: ''
+          DB_NAME: mil_ci_sintetico
+        run: |
+          mkdir -p artifacts/consolidado-navegador
+          npx vitest run src/lib/contabilidad/consolidacion/recorridos-consolidados.db.test.ts --no-file-parallelism
+      - name: Recorrido de navegador consolidado (Next real, guarda REAL, escrituras HTTP reales)
+        env:
+          CONS_NAV: 'SI'
+          CONS_DB_PORT: '3407'
+          CONS_INSUMOS_ARCHIVO: artifacts/consolidado-navegador/insumos.json
+          CHROME_BIN: /usr/bin/google-chrome
+        run: |
+          export PLAYWRIGHT_MODULE="$RUNNER_TEMP/pw/node_modules/playwright/index.mjs"
+          node scripts/ci/integracion/consolidado-navegador.mjs
+      - uses: actions/upload-artifact@v4.6.2
+        if: always()
+        with:
+          name: consolidado-navegador
+          path: artifacts/consolidado-navegador
+          if-no-files-found: warn
+
   tesoreria-mariadb:
     runs-on: ubuntu-24.04
     timeout-minutes: 25
