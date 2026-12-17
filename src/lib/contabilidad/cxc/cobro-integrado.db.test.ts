@@ -15,7 +15,7 @@ import { readFileSync } from 'node:fs';
 import mysql, { type Connection, type RowDataPacket } from 'mysql2/promise';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { getPool } from '@/lib/db';
-import { anularCobro, registrarCobro } from '@/lib/facturacion/cobros';
+import { anularCobro, registrarCobro, facturasPendientesCliente } from '@/lib/facturacion/cobros';
 import { importarExtracto } from '@/lib/tesoreria/conciliacion';
 import { conciliarIngresosAutomatico, deshacerConciliacionIngreso, historialConciliacionesIngreso } from '@/lib/tesoreria/conciliacion-ingresos';
 import { definirReglaTx } from '@/lib/contabilidad/motor';
@@ -379,6 +379,7 @@ describe.skipIf(!enabled)('cobro integrado con Tesorería en MariaDB real', () =
     await registrarCobro(actor,10,{clienteId:20,fechaCobro:'2026-12-10',referencia:'COBRO-NC-109',claveIdempotencia:'cobro-nota-parcial-109',cuentaBancariaId:1,aplicaciones:[{facturaId:109,monto:'250.00'}]});
     expect((await aplicarEfectoNotaLab(1,a,307)).saldo).toBe('550.00');
     const c=await getPool().getConnection();try{const estado=await estadoCuentaLab(c,1,10,20,'GTQ');expect(estado.facturas.find(x=>x.id===109)?.saldo).toBe('550.00');}finally{c.release();}
+    expect((await facturasPendientesCliente(1,10,20)).find(x=>x.facturaId===109)?.saldo).toBe('550.00');
     await admin.query("UPDATE fact_notas_lab SET estado='ANULADA',anulado_en=NOW(),anulado_por=91,motivo_anulacion='Prueba sintetica' WHERE id=205; INSERT INTO fact_notas_efectos_lab(id,empresa_id,entidad_id,nota_id,factura_id,efecto,monto) VALUES(308,1,10,205,109,'REVERTIR_NC_CXC',200)");
     expect((await aplicarEfectoNotaLab(1,a,308)).saldo).toBe('750.00');
   });
@@ -439,7 +440,7 @@ describe.skipIf(!enabled)('cobro integrado con Tesorería en MariaDB real', () =
         await page.goto(base+'/e/qa/contabilidad/cxc');await page.getByLabel('Entidad',{exact:true}).selectOption('10');await page.getByRole('button',{name:'Documentos migrados',exact:true}).click();
         await page.getByLabel('Fecha de corte').fill('2026-12-31');await page.getByRole('button',{name:'Consultar',exact:true}).click();
         const fila=page.locator('tr').filter({hasText:'HIST-HTTP-1000'});await fila.getByRole('button',{name:'Seleccionar'}).click();
-        const lista=page.locator('label').filter({hasText:'Anticipo disponible'}).locator('select');await lista.locator('option').filter({hasText:'ANT-HTTP-500'}).waitFor();await lista.selectOption(String(ant.id));
+        const lista=page.locator('label').filter({hasText:'Anticipo disponible'}).locator('select');await lista.locator('option').filter({hasText:'ANT-HTTP-500'}).waitFor({state:'attached'});await lista.selectOption(String(ant.id));
         await page.getByLabel('Fecha',{exact:true}).fill('2026-12-10');await page.getByLabel('Monto',{exact:true}).fill('300.00');
         const [respuestaUI]=await Promise.all([page.waitForResponse((r:{url:()=>string;request:()=>{method:()=>string}})=>r.url().includes('/abiertos-lab?')&&r.request().method()==='POST'),page.getByRole('button',{name:'Aplicar anticipo',exact:true}).click()]);expect(respuestaUI.status()).toBe(201);
         const [persistenciaUI]=await rows("SELECT COUNT(*) n FROM cxc_abierto_anticipo_lab WHERE abierto_id=? AND anticipo_id=? AND reversado_en IS NULL",[abiertoId,ant.id]);expect(Number(persistenciaUI.n)).toBe(1);
