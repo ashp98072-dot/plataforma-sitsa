@@ -52,7 +52,8 @@ try {
   page = await ctxA.newPage();
   const T = 180000, API = `${BASE}/api/empresas/qa`, E = insumos.entidadId, EM = insumos.entidadMigracionId;
   const foto = async n => { await page.screenshot({ path: `${out}/${n}.png`, fullPage: true }); result.capturas.push(`${n}.png`); };
-  const http = async (ctx, metodo, ruta, data) => { const r = await ctx.request.fetch(`${BASE}${ruta}`, { method: metodo, data, timeout: T, headers: { 'content-type': 'application/json' } }); let j = null; try { j = await r.json(); } catch { /* sin cuerpo */ } result.http.push({ metodo, ruta: ruta.split('?')[0], status: r.status() }); return { status: r.status(), json: j, resp: r }; };
+  // Si el servidor de desarrollo falla al compilar una ruta (500 sin cuerpo JSON: «Manifest file is empty»), el handler NO llegó a ejecutarse: se reintenta (hasta 3 veces); toda escritura es idempotente o conserva su guarda.
+  const http = async (ctx, metodo, ruta, data) => { let r, j = null; for (let i = 0; i < 3; i++) { r = await ctx.request.fetch(`${BASE}${ruta}`, { method: metodo, data, timeout: T, headers: { 'content-type': 'application/json' } }); j = null; try { j = await r.json(); } catch { /* sin cuerpo */ } if (!(r.status() >= 500 && j === null)) break; console.log(`AVISO ${metodo} ${ruta.split('?')[0]} → ${r.status()} sin cuerpo; reintento ${i + 1}`); await new Promise(res => setTimeout(res, 2500)); } result.http.push({ metodo, ruta: ruta.split('?')[0], status: r.status() }); return { status: r.status(), json: j, resp: r }; };
 
   // Descarga por la interfaz; si el servidor de desarrollo falla de forma transitoria (error interno de Next al compilar), se reintenta el MISMO enlace por la API y se registra.
   const descargar = async (enlace, destino) => {
