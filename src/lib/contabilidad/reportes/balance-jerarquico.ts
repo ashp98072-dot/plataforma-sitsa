@@ -6,7 +6,7 @@
  */
 import Decimal from "decimal.js";
 import type { RowDataPacket } from "mysql2/promise";
-import type { AmbitoContable } from "@/lib/contabilidad/ambito";
+import { AccesoContable, type AmbitoContable } from "@/lib/contabilidad/ambito";
 import { lector } from "@/lib/contabilidad/migracion/importador";
 
 export type FilaJerarquica = { cuentaId: number; codigo: string; nombre: string; padreId: number | null; nivel: number; imputable: boolean; tieneHijas: boolean;
@@ -19,7 +19,7 @@ const FECHA = { test: (v: string) => /^\d{4}-\d{2}-\d{2}$/.test(v) && new Date(`
 export const balanceJerarquico = (empresaId: number, ambito: AmbitoContable, filtros: { desde?: string; hasta?: string; cuentaRaizId?: number } = {}): Promise<BalanceJerarquico> =>
   lector(empresaId, ambito, async c => {
     const { desde, hasta } = filtros;
-    if ((desde && !(Number.isFinite(Date.parse(desde)) && FECHA.test(desde))) || (hasta && !(Number.isFinite(Date.parse(hasta)) && FECHA.test(hasta))) || (desde && hasta && desde > hasta)) throw Object.assign(new Error("Rango de fechas inválido."), { status: 400 });
+    if ((desde && !(Number.isFinite(Date.parse(desde)) && FECHA.test(desde))) || (hasta && !(Number.isFinite(Date.parse(hasta)) && FECHA.test(hasta))) || (desde && hasta && desde > hasta)) throw new AccesoContable("Rango de fechas inválido.", 400);
     const e = ambito.entidadId;
     const [cuentas] = await c.query<RowDataPacket[]>(
       "SELECT cu.id, cu.codigo, cu.nombre, j.padre_id, COALESCE(j.imputable,1) imputable FROM cont_cuentas cu LEFT JOIN cont_cuentas_jerarquia_lab j ON j.empresa_id=cu.empresa_id AND j.entidad_id=cu.entidad_id AND j.cuenta_id=cu.id WHERE cu.empresa_id=? AND cu.entidad_id=? ORDER BY cu.codigo", [empresaId, e]);

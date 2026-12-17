@@ -5,7 +5,7 @@
  */
 import Decimal from "decimal.js";
 import type { RowDataPacket } from "mysql2/promise";
-import type { AmbitoContable } from "@/lib/contabilidad/ambito";
+import { AccesoContable, type AmbitoContable } from "@/lib/contabilidad/ambito";
 import { lector } from "@/lib/contabilidad/migracion/importador";
 
 export type AnticipoFila = { anticipoId: number; clienteId: number; cliente: string | null; fecha: string; referencia: string; moneda: string; anticipado: string; aplicado: string; saldo: string;
@@ -17,7 +17,7 @@ const d = (v: unknown) => new Decimal(String(v ?? 0));
 
 export const reporteAnticipos = (empresaId: number, ambito: AmbitoContable, filtros: { hasta?: string; clienteId?: number } = {}): Promise<ReporteAnticipos> => lector(empresaId, ambito, async c => {
   const { hasta, clienteId } = filtros;
-  if (hasta && !(/^\d{4}-\d{2}-\d{2}$/.test(hasta) && new Date(`${hasta}T00:00:00Z`).toISOString().slice(0, 10) === hasta)) throw Object.assign(new Error("Fecha de corte inválida."), { status: 400 });
+  if (hasta && !(/^\d{4}-\d{2}-\d{2}$/.test(hasta) && new Date(`${hasta}T00:00:00Z`).toISOString().slice(0, 10) === hasta)) throw new AccesoContable("Fecha de corte inválida.", 400);
   const e = ambito.entidadId;
   const [an] = await c.query<RowDataPacket[]>(
     `SELECT a.id, a.cliente_id, cl.nombre cliente, DATE_FORMAT(a.fecha,'%Y-%m-%d') fecha, a.referencia, COALESCE(a.moneda,'GTQ') moneda, a.monto
