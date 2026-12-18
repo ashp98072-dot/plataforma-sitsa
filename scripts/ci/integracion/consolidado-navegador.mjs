@@ -388,6 +388,7 @@ try {
     check('H12 pantalla: sin declarar la muestra como sintética no se registra nada', Number((await qd("SELECT COUNT(*) n FROM tes_formatos_cheque_lab WHERE entidad_id=?", [E]))[0].n) === 0);
     await page.getByLabel('La muestra es sintética').check();
     await page.getByLabel('Archivo de muestra').setInputFiles({ name: 'muestra.png', mimeType: 'image/png', buffer: Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==', 'base64') });
+    await page.getByRole('note').filter({ hasText: 'Muestra cargada: muestra.png' }).waitFor({ timeout: 60000 });
     const layoutOk = await page.getByLabel('Diseño del formato').inputValue();
     await page.getByLabel('Diseño del formato').fill('{"ancho":612}');
     await page.getByRole('button', { name: 'Registrar formato' }).click();
