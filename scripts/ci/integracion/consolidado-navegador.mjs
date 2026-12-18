@@ -446,9 +446,12 @@ try {
     const rb = `/api/empresas/qa/contabilidad/tesoreria/cheques-recibidos`;
     const dom = async () => ({ banco: await saldo('1101'), cxc: await saldo('1201'), cobros: Number((await qd("SELECT COUNT(*) n FROM fact_cobros WHERE entidad_id=?", [E]))[0].n), asientos: Number((await qd("SELECT COUNT(*) n FROM cont_asientos WHERE entidad_id=?", [E]))[0].n) });
     const d0 = await dom();
-    const reg = async (numero, monto, fechaCheque) => {
+    const llenar = async (numero, monto, fechaCheque) => {
       await page.getByLabel('Tercero que entrega el cheque').fill('Cliente Navegador, S.A.'); await page.getByLabel('Banco emisor').fill('Banco Emisor Sintético'); await page.getByLabel('Número del cheque recibido').fill(numero);
       await page.getByLabel('Cuenta emisora').fill('CTA-EMI-NAV'); await page.getByLabel('Monto del cheque recibido').fill(monto); await page.getByLabel('Fecha de recepción').fill('2026-12-16'); await page.getByLabel('Fecha del cheque recibido').fill(fechaCheque);
+    };
+    const reg = async (numero, monto, fechaCheque) => {
+      await llenar(numero, monto, fechaCheque);
       await page.getByRole('button', { name: 'Registrar cheque recibido' }).click(); await page.getByRole('status').filter({ hasText: 'Cheque recibido registrado.' }).waitFor({ timeout: 60000 });
       return (await qd("SELECT id, version FROM tes_cheques_recibidos_lab WHERE entidad_id=? AND numero_cheque=?", [E, numero]))[0];
     };
@@ -456,8 +459,14 @@ try {
     const c1 = await reg('NAV-R-1', '800.00', '2026-12-16');
     const c2 = await reg('NAV-R-2', '250.00', '2026-12-28');
     check('E11: el posfechado queda marcado y el duplicado se rechaza', (await qd("SELECT posfechado FROM tes_cheques_recibidos_lab WHERE id=?", [c2.id]))[0].posfechado === 1);
-    await page.getByLabel('Número del cheque recibido').fill('NAV-R-1'); await page.getByLabel('Monto del cheque recibido').fill('800.00'); await page.getByLabel('Fecha del cheque recibido').fill('2026-12-16'); await page.getByLabel('Fecha de recepción').fill('2026-12-16');
-    await page.getByRole('button', { name: 'Registrar cheque recibido' }).click(); await page.getByRole('alert').filter({ hasText: /ya fue registrado/ }).waitFor({ timeout: 60000 });
+    let respDup = null;
+    for (let i = 0; i < 2 && !respDup; i++) {   // reintento SOLO de infraestructura: únicamente si la pantalla no llegó a enviar (no hubo POST)
+      await llenar('NAV-R-1', '800.00', '2026-12-16');
+      [respDup] = await Promise.all([page.waitForResponse(r => r.url().includes('/cheques-recibidos') && r.request().method() === 'POST', { timeout: 30000 }).catch(() => null), page.getByRole('button', { name: 'Registrar cheque recibido' }).click()]);
+      if (!respDup) console.log(`AVISO E11: el registro duplicado no se envió (pantalla reiniciada); reintento ${i + 1}`);
+    }
+    check('E11: el duplicado llega al servidor y responde 409', respDup && respDup.status() === 409, respDup && respDup.status());
+    await page.getByRole('alert').filter({ hasText: /ya fue registrado/ }).waitFor({ timeout: 60000 });
     check('E11: el mismo cheque no se registra dos veces', Number((await qd("SELECT COUNT(*) n FROM tes_cheques_recibidos_lab WHERE entidad_id=? AND numero_cheque='NAV-R-1'", [E]))[0].n) === 1);
     for (const c of [c1, c2]) { await page.getByRole('button', { name: `Poner en custodia ${c.id}` }).click(); await page.getByRole('status').filter({ hasText: 'Cheque en custodia.' }).waitFor({ timeout: 60000 }); }
     await page.getByLabel('Cuenta de consignación').selectOption(String(insumos.cuentaBancariaId)); await page.getByLabel('Fecha de consignación').fill('2026-12-17'); await page.getByLabel('Dato de la acción del cheque recibido').fill('BOL-NAV-2');
