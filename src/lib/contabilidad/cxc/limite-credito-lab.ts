@@ -4,6 +4,7 @@ import {autorizarFiscalB1Tx} from '@/lib/contabilidad/autorizacion-fiscal-b1';
 import {exigirLab} from '@/lib/contabilidad/reportes/estados-lab';
 import {transaccionCobro} from '@/lib/facturacion/cobros';
 import Decimal from 'decimal.js';
+import {exposicionCreditoTx} from './exposicion-credito-lab';
 
 const id=(v:unknown)=>{const n=Number(v);if(!Number.isSafeInteger(n)||n<1||n>2147483647)throw new AccesoContable('Identificador inválido.',400);return n;};
 async function acceso(c:PoolConnection,empresa:number,a:AmbitoContable,accion:'consulta'|'gestion'|'aprobacion'){
@@ -29,3 +30,13 @@ export async function transicionarPoliticaCreditoLab(empresa:number,a:AmbitoCont
  await c.execute('INSERT INTO cxc_limite_historial_lab(politica_id,empresa_id,entidad_id,estado,usuario_id) VALUES(?,?,?,?,?)',[politicaId,empresa,a.entidadId,nuevo,a.usuarioId]);return {id:politicaId,estado:nuevo};});
 }
 export async function listarPoliticasCreditoLab(empresa:number,a:AmbitoContable,clienteId:unknown){const cliente=id(clienteId);return transaccionCobro(async c=>{await acceso(c,empresa,a,'consulta');const [rows]=await c.query<RowDataPacket[]>('SELECT id,cliente_id,moneda,version,limite,accion,estado,creado_por,solicitado_por,aprobado_por,revocado_por FROM cxc_limite_politica_lab WHERE empresa_id=? AND entidad_id=? AND cliente_id=? ORDER BY id DESC',[empresa,a.entidadId,cliente]);const [historial]=await c.query<RowDataPacket[]>('SELECT h.politica_id,h.estado,h.usuario_id,h.fecha FROM cxc_limite_historial_lab h JOIN cxc_limite_politica_lab p ON p.id=h.politica_id AND p.empresa_id=h.empresa_id AND p.entidad_id=h.entidad_id WHERE p.empresa_id=? AND p.entidad_id=? AND p.cliente_id=? ORDER BY h.id',[empresa,a.entidadId,cliente]);return {politicas:rows,historial};});}
+
+/** Consulta de exposición y política; no autoriza emisiones ni acepta saldos del navegador. */
+export async function consultarExposicionCreditoLab(empresa:number,a:AmbitoContable,clienteId:unknown,moneda:unknown){
+ const cliente=id(clienteId);if(typeof moneda!=='string'||!/^[A-Z]{3}$/.test(moneda))throw new AccesoContable('Moneda inválida.',400);
+ return transaccionCobro(async c=>{await acceso(c,empresa,a,'consulta');const exposicion=await exposicionCreditoTx(c,empresa,a.entidadId,cliente,moneda);
+ const [politicas]=await c.query<RowDataPacket[]>("SELECT id,version,CAST(limite AS CHAR) limite,accion FROM cxc_limite_politica_lab WHERE empresa_id=? AND entidad_id=? AND cliente_id=? AND moneda=? AND estado='APROBADA' FOR UPDATE",[empresa,a.entidadId,cliente,moneda]);
+ if(politicas.length>1)throw new AccesoContable('Políticas aprobadas incompatibles.',409);
+ const p=politicas[0],disponible=p?Decimal.max(new Decimal(String(p.limite)).minus(exposicion.exposicion),0).toFixed(2):null;
+ return {...exposicion,politica:p?{id:Number(p.id),version:Number(p.version),limite:new Decimal(String(p.limite)).toFixed(2),accion:String(p.accion)}:null,disponible};});
+}
