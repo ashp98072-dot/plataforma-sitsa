@@ -335,7 +335,7 @@ describe.skipIf(!enabled)('cobro integrado con Tesorería en MariaDB real', () =
     const solicitante={entidadId:10,usuarioId:91,admin:false},aprobador={entidadId:10,usuarioId:92,admin:false};
     const p=await crearPoliticaCreditoLab(1,solicitante,{clienteId:20,moneda:'GTQ',limite:'1000.00',accion:'BLOQUEAR'});expect(p.version).toBe(1);
     await transicionarPoliticaCreditoLab(1,solicitante,p.id,'solicitar');await expect(transicionarPoliticaCreditoLab(1,solicitante,p.id,'aprobar')).rejects.toMatchObject({status:403});
-    await transicionarPoliticaCreditoLab(1,aprobador,p.id,'aprobar');expect((await listarPoliticasCreditoLab(1,solicitante,20))[0].estado).toBe('APROBADA');
+    await transicionarPoliticaCreditoLab(1,aprobador,p.id,'aprobar');expect((await listarPoliticasCreditoLab(1,solicitante,20)).politicas[0].estado).toBe('APROBADA');
     const segunda=await crearPoliticaCreditoLab(1,solicitante,{clienteId:20,moneda:'GTQ',limite:'500.00',accion:'ADVERTIR'});expect(segunda.version).toBe(2);await transicionarPoliticaCreditoLab(1,solicitante,segunda.id,'solicitar');await expect(transicionarPoliticaCreditoLab(1,aprobador,segunda.id,'aprobar')).rejects.toMatchObject({status:409});
     await admin.query('UPDATE cont_fiscal_asignaciones SET puede_gestionar=0 WHERE empresa_id=1 AND entidad_id=10 AND usuario_id=91');try{await expect(transicionarPoliticaCreditoLab(1,solicitante,p.id,'revocar')).rejects.toMatchObject({status:403});}finally{await admin.query('UPDATE cont_fiscal_asignaciones SET puede_gestionar=1 WHERE empresa_id=1 AND entidad_id=10 AND usuario_id=91');}
     await transicionarPoliticaCreditoLab(1,solicitante,p.id,'revocar');await transicionarPoliticaCreditoLab(1,aprobador,segunda.id,'aprobar');

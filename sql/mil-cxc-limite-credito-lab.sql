@@ -1,4 +1,4 @@
-﻿-- Exclusivamente laboratorio desechable. No activa política empresarial.
+-- Exclusivamente laboratorio desechable. No activa política empresarial.
 CREATE TABLE cxc_limite_politica_lab (
  id BIGINT AUTO_INCREMENT PRIMARY KEY, empresa_id INT NOT NULL, entidad_id INT NOT NULL, cliente_id INT NOT NULL,
  moneda CHAR(3) NOT NULL, version INT NOT NULL, limite DECIMAL(14,2) NOT NULL, accion VARCHAR(10) NOT NULL,

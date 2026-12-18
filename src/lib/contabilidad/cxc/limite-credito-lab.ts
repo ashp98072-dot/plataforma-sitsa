@@ -1,4 +1,4 @@
-﻿import type {PoolConnection,RowDataPacket,ResultSetHeader} from 'mysql2/promise';
+import type {PoolConnection,RowDataPacket,ResultSetHeader} from 'mysql2/promise';
 import {bloquearAmbito,type AmbitoContable,AccesoContable} from '@/lib/contabilidad/ambito';
 import {autorizarFiscalB1Tx} from '@/lib/contabilidad/autorizacion-fiscal-b1';
 import {exigirLab} from '@/lib/contabilidad/reportes/estados-lab';
@@ -28,4 +28,4 @@ export async function transicionarPoliticaCreditoLab(empresa:number,a:AmbitoCont
  const columna=accion==='solicitar'?'solicitado_por':accion==='aprobar'?'aprobado_por':'revocado_por';await c.execute(`UPDATE cxc_limite_politica_lab SET estado=?,${columna}=? WHERE empresa_id=? AND entidad_id=? AND id=?`,[nuevo,a.usuarioId,empresa,a.entidadId,politicaId]);
  await c.execute('INSERT INTO cxc_limite_historial_lab(politica_id,empresa_id,entidad_id,estado,usuario_id) VALUES(?,?,?,?,?)',[politicaId,empresa,a.entidadId,nuevo,a.usuarioId]);return {id:politicaId,estado:nuevo};});
 }
-export async function listarPoliticasCreditoLab(empresa:number,a:AmbitoContable,clienteId:unknown){const cliente=id(clienteId);return transaccionCobro(async c=>{await acceso(c,empresa,a,'consulta');const [rows]=await c.query<RowDataPacket[]>('SELECT id,cliente_id,moneda,version,limite,accion,estado,creado_por,solicitado_por,aprobado_por,revocado_por FROM cxc_limite_politica_lab WHERE empresa_id=? AND entidad_id=? AND cliente_id=? ORDER BY id DESC',[empresa,a.entidadId,cliente]);return rows;});}
+export async function listarPoliticasCreditoLab(empresa:number,a:AmbitoContable,clienteId:unknown){const cliente=id(clienteId);return transaccionCobro(async c=>{await acceso(c,empresa,a,'consulta');const [rows]=await c.query<RowDataPacket[]>('SELECT id,cliente_id,moneda,version,limite,accion,estado,creado_por,solicitado_por,aprobado_por,revocado_por FROM cxc_limite_politica_lab WHERE empresa_id=? AND entidad_id=? AND cliente_id=? ORDER BY id DESC',[empresa,a.entidadId,cliente]);const [historial]=await c.query<RowDataPacket[]>('SELECT h.politica_id,h.estado,h.usuario_id,h.fecha FROM cxc_limite_historial_lab h JOIN cxc_limite_politica_lab p ON p.id=h.politica_id AND p.empresa_id=h.empresa_id AND p.entidad_id=h.entidad_id WHERE p.empresa_id=? AND p.entidad_id=? AND p.cliente_id=? ORDER BY h.id',[empresa,a.entidadId,cliente]);return {politicas:rows,historial};});}
