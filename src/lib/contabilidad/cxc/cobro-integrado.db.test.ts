@@ -27,6 +27,7 @@ import { listarAnticiposLab, registrarAnticipoLab, reversarAnticipoIntegradoLab 
 import { aplicarAnticipoLab, reversarAplicacionAnticipoLab } from '@/lib/facturacion/aplicaciones-anticipo-lab';
 import { reservarDevolucionLab } from '@/lib/contabilidad/cxc/devolucion-reserva-lab';
 import { aplicarEfectoNotaLab } from '@/lib/contabilidad/cxc/efectos-notas-lab';
+import {crearPoliticaCreditoLab,transicionarPoliticaCreditoLab,listarPoliticasCreditoLab} from '@/lib/contabilidad/cxc/limite-credito-lab';
 import { promoverCxcAbiertoTx, reversarCxcAbiertoTx, consultarCxcAbiertosTx } from '@/lib/contabilidad/cxc/abiertos-neutros-lab';
 
 const enabled = process.env.CXC_FINANCIERO_CI === 'si';
@@ -89,6 +90,7 @@ describe.skipIf(!enabled)('cobro integrado con Tesorería en MariaDB real', () =
     await admin.query(sql('sql/lab-2026-12-notas-fiscales-migrate.sql'));
     await admin.query(sql('sql/mil-cxc-efectos-notas-lab.sql'));
     await admin.query(sql('sql/mil-cxc-condiciones-lab.sql'));
+    await admin.query(sql('sql/mil-cxc-limite-credito-lab.sql'));
     await admin.query(sql('sql/mil-cxc-abiertos-neutros-lab.sql'));
     await admin.query(sql('sql/mil-cxc-abierto-cobro-lab.sql'));
     await admin.query(sql('sql/mil-cxc-abierto-anticipo-lab.sql'));
@@ -103,7 +105,7 @@ describe.skipIf(!enabled)('cobro integrado con Tesorería en MariaDB real', () =
     await admin.commit();
     await admin.query("CREATE USER 'mil06_ci'@'%' IDENTIFIED BY 'ci-local-desechable'");
     await admin.query(`GRANT SELECT ON ${db}.* TO 'mil06_ci'@'%'`);
-    for (const t of ['fact_cobros','fact_cobro_aplicaciones','fact_anticipo_lab','fact_anticipo_aplicacion_lab','fact_anticipo_devolucion_lab','fact_anticipo_devolucion_historial_lab','fact_notas_efectos_lab','fact_notas_historial_lab','cxc_efectos_nota_lab','cxc_abiertos_neutros_lab','cxc_abierto_cobro_lab','cxc_abierto_anticipo_lab','auditoria','tes_ingresos_lab','tes_eventos','cont_asientos','cont_asiento_detalle','cont_eventos','cont_control_libro','tes_extractos','tes_extracto_lineas','tes_conciliaciones_ingreso_lab']) await admin.query(`GRANT INSERT,UPDATE ON ${db}.${t} TO 'mil06_ci'@'%'`);
+    for (const t of ['cxc_limite_politica_lab','cxc_limite_historial_lab','fact_cobros','fact_cobro_aplicaciones','fact_anticipo_lab','fact_anticipo_aplicacion_lab','fact_anticipo_devolucion_lab','fact_anticipo_devolucion_historial_lab','fact_notas_efectos_lab','fact_notas_historial_lab','cxc_efectos_nota_lab','cxc_abiertos_neutros_lab','cxc_abierto_cobro_lab','cxc_abierto_anticipo_lab','auditoria','tes_ingresos_lab','tes_eventos','cont_asientos','cont_asiento_detalle','cont_eventos','cont_control_libro','tes_extractos','tes_extracto_lineas','tes_conciliaciones_ingreso_lab']) await admin.query(`GRANT INSERT,UPDATE ON ${db}.${t} TO 'mil06_ci'@'%'`);
   }, 120000);
   afterAll(async () => { await getPool().end(); await admin?.end(); });
   it('instala las claves y restricciones oficiales de cobros y aplicaciones',async()=>{
@@ -328,6 +330,17 @@ describe.skipIf(!enabled)('cobro integrado con Tesorería en MariaDB real', () =
     const [ingreso]=await rows("SELECT estado FROM tes_ingresos_lab WHERE origen_tipo='CXC_ANTICIPO_CLIENTE' AND origen_id=?",[ant.id]);expect(ingreso.estado).toBe('REGISTRADO');
     const mayor=await rows("SELECT c.codigo,SUM(d.debe-d.haber) saldo FROM cont_asiento_detalle d JOIN cont_cuentas c ON c.id=d.cuenta_id JOIN cont_eventos e ON e.asiento_id=d.asiento_id WHERE (e.origen_tipo='TES_DESEMBOLSO' AND e.origen_id=?) OR (e.origen_tipo='TES_CONCILIACION' AND e.origen_id=?) OR e.reverso_de_id IN (SELECT id FROM cont_eventos WHERE (origen_tipo='TES_DESEMBOLSO' AND origen_id=?) OR (origen_tipo='TES_CONCILIACION' AND origen_id=?)) GROUP BY c.codigo ORDER BY c.codigo",[emision.desembolsoId,liquidada.desembolso.liquidacion!.conciliacionId,emision.desembolsoId,liquidada.desembolso.liquidacion!.conciliacionId]);
     expect(mayor.map(x=>[x.codigo,String(x.saldo)])).toEqual([['1101','0.00'],['1109','0.00'],['2201','0.00']]);
+  });
+  it('versiona políticas de crédito y exige aprobación independiente y B1',async()=>{
+    const solicitante={entidadId:10,usuarioId:91,admin:false},aprobador={entidadId:10,usuarioId:92,admin:false};
+    const p=await crearPoliticaCreditoLab(1,solicitante,{clienteId:20,moneda:'GTQ',limite:'1000.00',accion:'BLOQUEAR'});expect(p.version).toBe(1);
+    await transicionarPoliticaCreditoLab(1,solicitante,p.id,'solicitar');await expect(transicionarPoliticaCreditoLab(1,solicitante,p.id,'aprobar')).rejects.toMatchObject({status:403});
+    await transicionarPoliticaCreditoLab(1,aprobador,p.id,'aprobar');expect((await listarPoliticasCreditoLab(1,solicitante,20))[0].estado).toBe('APROBADA');
+    const segunda=await crearPoliticaCreditoLab(1,solicitante,{clienteId:20,moneda:'GTQ',limite:'500.00',accion:'ADVERTIR'});expect(segunda.version).toBe(2);await transicionarPoliticaCreditoLab(1,solicitante,segunda.id,'solicitar');await expect(transicionarPoliticaCreditoLab(1,aprobador,segunda.id,'aprobar')).rejects.toMatchObject({status:409});
+    await admin.query('UPDATE cont_fiscal_asignaciones SET puede_gestionar=0 WHERE empresa_id=1 AND entidad_id=10 AND usuario_id=91');try{await expect(transicionarPoliticaCreditoLab(1,solicitante,p.id,'revocar')).rejects.toMatchObject({status:403});}finally{await admin.query('UPDATE cont_fiscal_asignaciones SET puede_gestionar=1 WHERE empresa_id=1 AND entidad_id=10 AND usuario_id=91');}
+    await transicionarPoliticaCreditoLab(1,solicitante,p.id,'revocar');await transicionarPoliticaCreditoLab(1,aprobador,segunda.id,'aprobar');
+    expect((await rows('SELECT estado FROM cxc_limite_historial_lab WHERE politica_id=? ORDER BY id',[p.id])).map(x=>x.estado)).toEqual(['BORRADOR','SOLICITADA','APROBADA','REVOCADA']);
+    await expect(listarPoliticasCreditoLab(2,{...solicitante,entidadId:10},20)).rejects.toMatchObject({status:403});
   });
   it('promueve cartera abierta sin asiento, rechaza duplicados incompatibles y conserva reversión',async()=>{
     const a={entidadId:10,usuarioId:91,admin:false},e={clienteCodigo:'C001',documento:'DOC-NEUTRO-1',fecha:'2026-12-01',vencimiento:'2026-12-31',saldo:'123.45',moneda:'GTQ' as const,identidadMigracion:'lote-neutro-1/fila-1'};
@@ -569,6 +582,11 @@ describe.skipIf(!enabled)('cobro integrado con Tesorería en MariaDB real', () =
         await page.getByRole('button',{name:'Cartera unificada',exact:true}).click();await page.getByLabel('Cliente ID cartera').fill('21');await page.getByLabel('Moneda cartera').fill('GTQ');await page.getByRole('button',{name:'Consultar cartera'}).click();
         await page.locator('tr').filter({hasText:'F-UNIFICADA'}).filter({hasText:'550.00'}).waitFor();await page.locator('tr').filter({hasText:'HIST-UNIFICADO'}).filter({hasText:'700.00'}).waitFor();await page.getByText('Cliente #21 · GTQ 1250.00',{exact:true}).waitFor();
         await page.getByRole('link',{name:'Exportar cartera Excel'}).waitFor();await page.getByLabel('Origen cartera').selectOption('MILENIUM');expect(await page.getByRole('link',{name:'Exportar cartera Excel'}).count()).toBe(0);await page.getByRole('button',{name:'Consultar cartera'}).click();await page.locator('tr').filter({hasText:'HIST-UNIFICADO'}).waitFor();expect(await page.locator('tr').filter({hasText:'F-UNIFICADA'}).count()).toBe(0);
+        await page.getByRole('button',{name:'Límites de crédito',exact:true}).click();await page.getByLabel('Cliente límite').fill('21');await page.getByLabel('Importe límite').fill('1000.00');
+        const [limiteCreado]=await Promise.all([page.waitForResponse((r:{url:()=>string;request:()=>{method:()=>string}})=>r.url().includes('/limites-lab?')&&r.request().method()==='POST'),page.getByRole('button',{name:'Crear borrador'}).click()]);expect(limiteCreado.status()).toBe(201);const limiteNuevo=await limiteCreado.json() as {id:number};
+        const lineaLimite=page.locator('li').filter({hasText:`#${limiteNuevo.id}`});await lineaLimite.getByRole('button',{name:'Solicitar aprobación'}).click();await lineaLimite.getByText('SOLICITADA',{exact:false}).waitFor();
+        const limitesUrl=base+'/api/empresas/qa/contabilidad/cxc/limites-lab?entidad=10';const auto=await fetch(limitesUrl,{method:'POST',headers,body:JSON.stringify({operacion:'aprobar',id:limiteNuevo.id})});expect(auto.status).toBe(403);
+        const aprobada=await fetch(limitesUrl,{method:'POST',headers:{...headers,Cookie:`sitsa_session=${token92}`},body:JSON.stringify({operacion:'aprobar',id:limiteNuevo.id})});expect(aprobada.status).toBe(200);expect((await rows('SELECT estado,aprobado_por FROM cxc_limite_politica_lab WHERE id=?',[limiteNuevo.id]))[0]).toMatchObject({estado:'APROBADA',aprobado_por:92});
       }finally{await browser.close();}
 
     }finally{servidor.kill('SIGTERM');}
