@@ -128,7 +128,7 @@ export async function definirReglaDiferenciaCambio(empresaId: number, usuarioId:
   });
 }
 /** Calcula (sin contabilizar) la diferencia cambiaria entre la tasa del documento y la de la liquidación. Sin regla ACTIVA se rechaza: no hay política implícita. */
-export const calcularDiferenciaCambio = (empresaId: number, ambito: AmbitoContable, d: { monto: unknown; origen: unknown; fechaDocumento: unknown; fechaLiquidacion: unknown; naturaleza: unknown; maxDias?: number }) => lector(empresaId, ambito, async c => {
+export async function calcularDiferenciaCambioTx(c: PoolConnection, empresaId: number, ambito: AmbitoContable, d: { monto: unknown; origen: unknown; fechaDocumento: unknown; fechaLiquidacion: unknown; naturaleza: unknown; maxDias?: number }) {
   const o = iso(d.origen);
   const [rg] = await c.query<RowDataPacket[]>("SELECT cuenta_ganancia_id g, cuenta_perdida_id p, redondeo, activa FROM cont_dif_cambio_reglas WHERE empresa_id=? AND entidad_id=?", [empresaId, ambito.entidadId]);
   if (!rg.length || Number(rg[0].activa) !== 1) throw new ErrorMonedas("No hay una regla activa de diferencia cambiaria para esta entidad.", "REGLA_NO_DEFINIDA");
@@ -142,7 +142,8 @@ export const calcularDiferenciaCambio = (empresaId: number, ambito: AmbitoContab
   const dif = aritm(() => diferenciaCambio(String(d.monto ?? ""), mo.decimales, t1.tasa.replace(/(\.\d*?)0+$/, "$1").replace(/\.$/, ""), t2.tasa.replace(/(\.\d*?)0+$/, "$1").replace(/\.$/, ""), mf.decimales, d.naturaleza as "ACTIVO" | "PASIVO", String(rg[0].redondeo) as Redondeo));
   const n = aEscalado(dif, mf.decimales);
   return { diferencia: dif, resultado: n === BigInt(0) ? "SIN_DIFERENCIA" : n > BigInt(0) ? "GANANCIA" : "PERDIDA", cuentaId: n === BigInt(0) ? null : n > BigInt(0) ? Number(rg[0].g) : Number(rg[0].p), monedaFuncional: fun, tasaDocumento: t1, tasaLiquidacion: t2 };
-});
+}
+export const calcularDiferenciaCambio = (empresaId: number, ambito: AmbitoContable, d: { monto: unknown; origen: unknown; fechaDocumento: unknown; fechaLiquidacion: unknown; naturaleza: unknown; maxDias?: number }) => lector(empresaId, ambito, c => calcularDiferenciaCambioTx(c, empresaId, ambito, d));
 
 /** Tipos de cambio registrados (todas las versiones, la más reciente primero) con su procedencia. */
 export const listarTiposCambio = (empresaId: number, ambito: AmbitoContable, f: { origen?: unknown; destino?: unknown; desde?: unknown; hasta?: unknown } = {}) => lector(empresaId, ambito, async c => {
