@@ -123,7 +123,7 @@ async function cobradoPorFactura(c: PoolConnection, ids: number[], empresaId:num
 }
 
 const num = (v: unknown) => new Decimal(String(v ?? 0)).toFixed(2);
-const ANTICIPO_LECTURA = modoLaboratorioSintetico() ? "COALESCE((SELECT SUM(aa.monto) FROM fact_anticipo_aplicacion_lab aa WHERE aa.empresa_id=f.empresa_id AND aa.entidad_id=f.entidad_id AND aa.factura_id=f.id AND aa.moneda=f.moneda AND aa.reversado_en IS NULL),0)" : '0';
+const ANTICIPO_LECTURA = modoLaboratorioSintetico() ? "COALESCE((SELECT SUM(aa.monto) FROM fact_anticipo_aplicacion_lab aa WHERE aa.empresa_id=f.empresa_id AND aa.entidad_id=f.entidad_id AND aa.factura_id=f.id AND aa.moneda COLLATE utf8mb4_general_ci=f.moneda AND aa.reversado_en IS NULL),0)" : '0';
 
 /* ------------------------------------------------------------------ registrar ------------------------------------------------------------------ */
 export async function registrarCobro(actor: ActorCobro, entidadId: number, entrada: EntradaCobro): Promise<{ cobro: CobroDetalle; repetido: boolean }> {

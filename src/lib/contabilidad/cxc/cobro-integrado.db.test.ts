@@ -88,6 +88,7 @@ describe.skipIf(!enabled)('cobro integrado con Tesorería en MariaDB real', () =
     await admin.query('ALTER TABLE fact_facturas ADD UNIQUE KEY uq_factura_notas (empresa_id,entidad_id,id)');
     await admin.query(sql('sql/lab-2026-12-notas-fiscales-migrate.sql'));
     await admin.query(sql('sql/mil-cxc-efectos-notas-lab.sql'));
+    await admin.query(sql('sql/mil-cxc-condiciones-lab.sql'));
     await admin.query(sql('sql/mil-cxc-abiertos-neutros-lab.sql'));
     await admin.query(sql('sql/mil-cxc-abierto-cobro-lab.sql'));
     await admin.query(sql('sql/mil-cxc-abierto-anticipo-lab.sql'));
@@ -456,6 +457,25 @@ describe.skipIf(!enabled)('cobro integrado con Tesorería en MariaDB real', () =
       const [persistido]=await rows('SELECT monto,reversado_en FROM cxc_abierto_anticipo_lab WHERE id=?',[resultado.id]);expect(String(persistido.monto)).toBe('300.00');expect(persistido.reversado_en).toBeNull();
       const respuesta=await fetch(base+ruta+'?entidad=10&corte=2026-12-31&clienteId=20',{headers});expect(respuesta.status).toBe(200);const cartera=await respuesta.json() as {documentos:{id:number;saldo:string}[]};expect(cartera.documentos.find(x=>x.id===abiertoId)?.saldo).toBe('700.00');
       const rev=await fetch(base+ruta+'?entidad=10',{method:'PATCH',headers,body:JSON.stringify({accion:'reversar_anticipo',id:resultado.id,motivo:'Reversion HTTP sintetica'})});expect(rev.status).toBe(200);expect((await rows('SELECT reversado_en FROM cxc_abierto_anticipo_lab WHERE id=?',[resultado.id]))[0].reversado_en).toBeTruthy();
+      // Dos procedencias para el mismo cliente, con escritores financieros reales.
+      await admin.query("INSERT INTO clientes(id,empresa_id,nombre,codigo,estado) VALUES(21,1,'Cliente cartera unificada','C002','Activo'); INSERT INTO cont_mig_preparados_lab(empresa_id,entidad_id,clase,clave,promovido) VALUES(1,10,'CLIENTE','C002',1); INSERT INTO fact_facturas(id,empresa_id,entidad_id,cliente_id,estado_admin,monto_total,moneda,numero_factura) VALUES(113,1,10,21,'Emitida',1000,'GTQ','F-UNIFICADA'); INSERT INTO fact_notas_lab(id,empresa_id,entidad_id,factura_id,tipo,monto,moneda,motivo,estado,clave_idempotencia,huella,autorizacion,serie,numero,fecha_certificacion,creado_por) VALUES(208,1,10,113,'NOTA_CREDITO',200,'GTQ','Nota sintetica','CERTIFICADA','nota-unificada-208',REPEAT('b',64),'AUT-208','S','208',NOW(),91); INSERT INTO fact_notas_efectos_lab(id,empresa_id,entidad_id,nota_id,factura_id,efecto,monto) VALUES(312,1,10,208,113,'APLICAR_NC_CXC',200)");
+      await registrarCobro(actor,10,{clienteId:21,fechaCobro:'2026-12-10',referencia:'COBRO-UNIFICADO',claveIdempotencia:'cobro-unificado-113',cuentaBancariaId:1,aplicaciones:[{facturaId:113,monto:'250.00'}]});
+      await aplicarEfectoNotaLab(1,a,312);
+      const conexionUnificada=await getPool().getConnection();let migradoUnificado=0;
+      try{await conexionUnificada.beginTransaction();migradoUnificado=(await promoverCxcAbiertoTx(conexionUnificada,1,a,'u91',{clienteCodigo:'C002',documento:'HIST-UNIFICADO',fecha:'2026-12-01',vencimiento:'2026-12-31',saldo:'1000.00',moneda:'GTQ',identidadMigracion:'CXCA:C002|HIST-UNIFICADO'})).id;await conexionUnificada.commit();}finally{conexionUnificada.release();}
+      const anticipoUnificado=await registrarAnticipoLab(actor,10,{clienteId:21,fecha:'2026-12-10',monto:'500.00',referencia:'ANT-UNIFICADO',clave:'anticipo-unificado',moneda:'GTQ',cuentaBancariaId:1});
+      await aplicarAnticipoAbiertoLab(actor,10,{anticipoId:anticipoUnificado.id,abiertoId:migradoUnificado,fecha:'2026-12-10',monto:'300.00',clave:'aplicacion-unificada'});
+      const urlUnificada=base+'/api/empresas/qa/contabilidad/cxc/cartera-unificada-lab?entidad=10&clienteId=21&moneda=GTQ';
+      expect((await fetch(urlUnificada)).status).toBe(401);
+      const respuestaUnificada=await fetch(urlUnificada,{headers});expect(respuestaUnificada.status).toBe(200);
+      const unificada=await respuestaUnificada.json() as {filas:{origen:string;documento:string;saldo:string;cobrado:string;anticipo:string;notas:string;vencimiento:string|null}[];totalesCliente:{saldo:string}[]};
+      expect(unificada.filas).toHaveLength(2);expect(unificada.filas.find(x=>x.origen==='NOVALVION')).toMatchObject({saldo:'550.00',cobrado:'250.00',notas:'-200.00',vencimiento:null});expect(unificada.filas.find(x=>x.origen==='MILENIUM')).toMatchObject({saldo:'700.00',anticipo:'300.00'});expect(unificada.totalesCliente[0].saldo).toBe('1250.00');
+      const soloMigrados=await fetch(urlUnificada+'&origen=MILENIUM',{headers});expect(soloMigrados.status).toBe(200);expect(((await soloMigrados.json()) as {filas:{origen:string}[]}).filas.map(x=>x.origen)).toEqual(['MILENIUM']);
+      const sinFecha=await fetch(urlUnificada+'&vencimiento=SIN_VENCIMIENTO',{headers});expect(((await sinFecha.json()) as {filas:{origen:string}[]}).filas.map(x=>x.origen)).toEqual(['NOVALVION']);
+      const otroLibro=await fetch(urlUnificada.replace('entidad=10','entidad=11'),{headers});expect(otroLibro.status).toBe(200);expect(((await otroLibro.json()) as {filas:unknown[]}).filas).toHaveLength(0);
+      await admin.query('UPDATE cont_fiscal_asignaciones SET puede_consultar=0 WHERE empresa_id=1 AND entidad_id=10 AND usuario_id=91');try{expect((await fetch(urlUnificada,{headers})).status).toBe(403);}finally{await admin.query('UPDATE cont_fiscal_asignaciones SET puede_consultar=1 WHERE empresa_id=1 AND entidad_id=10 AND usuario_id=91');}
+      const exportada=await fetch(urlUnificada+'&formato=xlsx',{headers});expect(exportada.status).toBe(200);const libroUnificado=new ExcelJS.Workbook();await libroUnificado.xlsx.load(await exportada.arrayBuffer() as never);const hojaUnificada=libroUnificado.getWorksheet('Cartera')!;expect(hojaUnificada.getRows(4,2)!.map(x=>x.getCell(16).value).sort()).toEqual([550,700]);expect(libroUnificado.getWorksheet('Totales')!.getColumn(5).values).toContain(1250);
+      const [evidenciaUnificada]=await rows("SELECT (SELECT COUNT(*) FROM fact_cobro_aplicaciones WHERE factura_id=113 AND monto=250) cobro,(SELECT COUNT(*) FROM cxc_efectos_nota_lab WHERE efecto_id=312) nota,(SELECT COUNT(*) FROM cxc_abierto_anticipo_lab WHERE abierto_id=? AND monto=300 AND reversado_en IS NULL) anticipo",[migradoUnificado]);expect([Number(evidenciaUnificada.cobro),Number(evidenciaUnificada.nota),Number(evidenciaUnificada.anticipo)]).toEqual([1,1,1]);
       if(!process.env.PLAYWRIGHT_MODULE)throw Error('Falta Playwright para el recorrido financiero.');
       const {chromium}=await import(pathToFileURL(process.env.PLAYWRIGHT_MODULE).href);
       const browser=await chromium.launch({headless:true,executablePath:'/usr/bin/google-chrome',args:['--no-sandbox']});
@@ -531,6 +551,8 @@ describe.skipIf(!enabled)('cobro integrado con Tesorería en MariaDB real', () =
         const itemCobro=page.locator('li').filter({hasText:'COBRO-FACT-UI'});await itemCobro.getByRole('button',{name:'Anular cobro'}).click();await page.getByPlaceholder('Motivo de la anulación').fill('Reversion UI sintetica');
         const [revCobro]=await Promise.all([page.waitForResponse((r:{url:()=>string;request:()=>{method:()=>string}})=>r.url().includes('/cobros-aplicados/')&&r.url().includes('/anular?')&&r.request().method()==='POST'),page.getByRole('button',{name:'Confirmar anulación'}).click()]);expect(revCobro.status()).toBe(200);
         expect((await facturasPendientesCliente(1,10,20)).find(x=>x.facturaId===112)?.saldo).toBe('1000.00');expect((await rows('SELECT estado FROM tes_ingresos_lab WHERE id=?',[ingresoCobro.id]))[0].estado).toBe('REVERTIDO');
+        await page.getByRole('button',{name:'Cartera unificada',exact:true}).click();await page.getByLabel('Cliente ID cartera').fill('21');await page.getByLabel('Moneda cartera').fill('GTQ');await page.getByRole('button',{name:'Consultar cartera'}).click();
+        await page.locator('tr').filter({hasText:'F-UNIFICADA'}).filter({hasText:'550.00'}).waitFor();await page.locator('tr').filter({hasText:'HIST-UNIFICADO'}).filter({hasText:'700.00'}).waitFor();await page.getByText('Cliente #21 · GTQ 1250.00',{exact:true}).waitFor();
       }finally{await browser.close();}
 
     }finally{servidor.kill('SIGTERM');}

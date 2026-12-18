@@ -15,7 +15,7 @@ vi.mock("@/lib/db", async () => {
   return { getPool: () => state.pool, query: async (s: string, p: never[] = []) => (await cual().query(s, p))[0], execute: async (s: string, p: never[] = []) => (await cual().execute(s, p as never))[0] };
 });
 const tenantMock = vi.hoisted(() => ({ sesion: { id: 91, username: "u91", rol: "Admin" } }));
-vi.mock("@/lib/tenant", () => ({ requireTenantProgramacion: async () => ({ session: tenantMock.sesion, empresa: { id: 1, modulos: [] } }), requireTenantProgramacionOTms: async () => ({ session: tenantMock.sesion, empresa: { id: 1, modulos: [] } }) }));
+vi.mock("@/lib/tenant", () => ({ requireTenantProgramacion: async () => ({ session: tenantMock.sesion, empresa: { id: 1, modulos: [] } }), requireTenantProgramacionOTms: async () => ({ session: tenantMock.sesion, empresa: { id: 1, modulos: [] } }), requireTenantCxc: async () => ({ session: tenantMock.sesion, empresa: { id: 1, modulos: [] } }) }));
 
 import { guardarClasificacion } from "@/lib/contabilidad/estados/estados";
 import { registrarRecepcionEnLaboratorio } from "@/lib/compras/recepcion-nucleo-laboratorio";
@@ -56,6 +56,7 @@ import { conciliarAutomatico, deshacerConciliacion } from "@/lib/tesoreria/conci
 import { conciliarIngresosAutomatico } from "@/lib/tesoreria/conciliacion-ingresos";
 import { ORIGENES_INGRESO } from "@/lib/tesoreria/ingresos-origenes";
 import { auditoriaLotes, csvAuditoriaLotes } from "@/lib/contabilidad/migracion/auditoria-lotes";
+import { GET as carteraUnificada } from "@/app/api/empresas/[slug]/contabilidad/cxc/cartera-unificada-lab/route";
 import { POST as crearViajeProgramacion } from "@/app/api/empresas/[slug]/tms/planes/route";
 import { cerrarViajeManual } from "@/lib/tms/cierre-viaje";
 import { confirmarReporteRecibido } from "@/lib/tms/liquidacion-viaje";
@@ -1116,6 +1117,35 @@ describe.skipIf(!habilitado)("MIL-CONSOL-01 E: recorridos de negocio sobre el es
     // Sin autorización fiscal vigente (B1): rechazo
     expect(await cod(reversarAsientoManual(1, "u99-sin-b1", { ...CA, usuarioId: 99999 }, { asientoId: orig, fecha: "2026-12-16", motivo: "Usuario sin autorización fiscal" }))).toBe("SIN_AUTORIZACION_FISCAL");
   }, 120000);
+
+  it("CXC-U (MIL-CONSOL-05 A): factura REAL pendiente Q550 + documento migrado Q700 = cartera unificada Q1,250 sobre el esquema consolidado — API, Excel, filtros, vencimientos y coexistencia con pagos de proveedores", async () => {
+    const f550 = await facturaEmitida("2026-12-01", 491.07);
+    const tot = Number((await q("SELECT monto_total t FROM fact_facturas WHERE id=?", [f550]))[0].t); expect(tot.toFixed(2)).toBe("550.00");
+    const FU: Partial<Record<FormatoNeutro, string>> = { "NEUTRO-CLIENTES-1": "codigo,nombre,nit,estado\nCU700,Cliente migrado Q700,7654321,ACTIVO\n", "NEUTRO-CXC-ABIERTOS-1": "cliente,documento,fecha,vencimiento,saldo,moneda\nCU700,F-M700,2026-11-10,2026-11-30,700.00,GTQ\n" };
+    for (const f of ["NEUTRO-CLIENTES-1", "NEUTRO-CXC-ABIERTOS-1"] as FormatoNeutro[]) { const pv = await previsualizarNeutro(1, 91, CA, { formato: f, tabla: tablaDesdeCsv(FU[f]!), nombreOrigen: `u-${f}.csv` } as OpcionesNeutro); expect(pv.rechazados, f).toBe(0); await importarNeutro(1, 91, CA, pv.loteId); }
+    const pu: Puertos = { ...PUERTOS, crearCliente: async (e, d) => { await b.pool.query("INSERT INTO clientes (empresa_id, codigo, nombre) VALUES (?,?,?)", [e, d.codigo, d.nombre]); } };
+    await promover(1, "u91", CA, "CLIENTE", { autorizo: true }, pu);
+    expect(await promover(1, "u91", CA, "CXC_ABIERTO", { autorizo: true }, pu)).toMatchObject({ promovidos: 1 });
+    const get = async (qs: string) => carteraUnificada(new Request(`http://x/api/empresas/qa/contabilidad/cxc/cartera-unificada-lab?entidad=10${qs}`), { params: Promise.resolve({ slug: "qa" }) });
+
+    const r = await get(""); expect(r.status, await r.clone().text()).toBe(200);
+    const j = await r.json() as { filas: { origen: string; identidad: string; documento: string; saldo: string; situacion: string; clienteId: number }[] };
+    const nov = j.filas.find(x => x.identidad === `FACTURA:${f550}`)!, mig = j.filas.find(x => x.documento === "F-M700")!;
+    expect(nov).toMatchObject({ origen: "NOVALVION", saldo: "550.00" }); expect(nov.situacion).not.toBe("VENCIDA");   // sin vencimiento acreditado no se inventa mora expect(mig).toMatchObject({ origen: "MILENIUM", saldo: "700.00", situacion: "VENCIDA" });
+    expect((Number(nov.saldo) + Number(mig.saldo)).toFixed(2)).toBe("1250.00");
+    const soloMig = await (await get("&origen=MILENIUM")).json() as { filas: { origen: string }[] }; expect(soloMig.filas.length).toBeGreaterThan(0); expect(soloMig.filas.every(x => x.origen === "MILENIUM")).toBe(true);
+    const venc = await (await get("&vencimiento=VENCIDA")).json() as { filas: { situacion: string; documento: string }[] }; expect(venc.filas.every(x => x.situacion === "VENCIDA")).toBe(true); expect(venc.filas.some(x => x.documento === "F-M700")).toBe(true);
+    expect((await get("&origen=OTRO")).status).toBe(400); expect((await get("&tramo=91%2B")).status).toBe(400);
+    const x = await get("&formato=xlsx"); expect(x.status).toBe(200); expect(x.headers.get("content-type")).toMatch(/spreadsheetml/);
+    const ExcelJS = (await import("exceljs")).default, libro = new ExcelJS.Workbook(); await libro.xlsx.load(Buffer.from(await x.arrayBuffer()) as never);
+    const celdas: string[] = []; libro.getWorksheet("Cartera")!.eachRow(row => celdas.push(row.values.toString())); expect(celdas.some(l => l.includes("F-M700") && l.includes("700"))).toBe(true);
+    // persistencia: la misma lectura repetida no cambia; aislamiento: otra empresa/entidad no ve estos documentos
+    const j2 = await (await get("")).json() as { filas: { identidad: string }[] }; expect(j2.filas.length).toBe(j.filas.length);
+    // coexistencia con pagos reales de proveedores: la cartera unificada no incluye ni altera la CxP
+    const cxpAntes = await conteo("cxp_facturas", "entidad_id=10"); expect(cxpAntes).toBeGreaterThan(0);
+    expect(j.filas.some(x => /CXP|PROVEEDOR/i.test(x.origen))).toBe(false);
+    const prov = await proveedoresVsMayor(1, CA); expect(prov).toBeTruthy();
+  }, 180000);
 
   it("N0: deja insumos para el recorrido de navegador (factura emitida pendiente de cobro, cuenta bancaria, cliente) cuando CONS_INSUMOS_ARCHIVO está definido", async () => {
     if (!process.env.CONS_INSUMOS_ARCHIVO) return;

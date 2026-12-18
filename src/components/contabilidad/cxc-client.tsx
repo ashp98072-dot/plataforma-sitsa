@@ -10,6 +10,7 @@ import { CxcCondicionesLab } from '@/components/contabilidad/cxc-condiciones-lab
 import { CxcNotasLab } from '@/components/contabilidad/cxc-notas-lab';
 import { CxcDevolucionesLab } from '@/components/contabilidad/cxc-devoluciones-lab';
 import { CxcAbiertosLab } from '@/components/contabilidad/cxc-abiertos-lab';
+import { CxcCarteraUnificadaLab } from '@/components/contabilidad/cxc-cartera-unificada-lab';
 import { CxcEstadoCuentaLab } from '@/components/contabilidad/cxc-estado-cuenta-lab';
 
 type Entidad = { id: number; codigo: string; nombre: string; activa: number };
@@ -36,7 +37,7 @@ async function api(url: string, init?: RequestInit) {
 export function CxcClient({ slug, puedeVer, puedeCobrar, puedeVerBitacora = false, puedeAnularCobro = false, anticiposLab = false, sesionAnticipos = '' }: { slug: string; puedeVer: boolean; puedeCobrar: boolean; puedeVerBitacora?: boolean; puedeAnularCobro?: boolean; anticiposLab?: boolean; sesionAnticipos?: string }) {
   const [entidades, setEntidades] = useState<Entidad[]>([]);
   const [entidadId, setEntidadId] = useState("");
-  const [vista, setVista] = useState<"documentos" | "cobros" | "aplicados" | "bitacora" | "legado" | "anticipos" | "antiguedad" | "condiciones" | "estado" | "migrados" | "devoluciones" | "notas">("documentos");
+  const [vista, setVista] = useState<"documentos" | "cobros" | "aplicados" | "bitacora" | "legado" | "anticipos" | "antiguedad" | "condiciones" | "estado" | "migrados" | "devoluciones" | "notas" | "cartera-unificada">("documentos");
   const [error, setError] = useState("");
   useEffect(() => {
     const ac = new AbortController();
@@ -63,6 +64,7 @@ export function CxcClient({ slug, puedeVer, puedeCobrar, puedeVerBitacora = fals
       <div className="flex gap-2">
         <button type="button" className={boton} aria-pressed={vista === "documentos"} onClick={() => setVista("documentos")}>Documentos</button>
         <button type="button" className={boton} aria-pressed={vista === "antiguedad"} onClick={() => setVista("antiguedad")}>Antigüedad</button>
+        {anticiposLab && <button type="button" className={boton} aria-pressed={vista === "cartera-unificada"} onClick={() => setVista("cartera-unificada")}>Cartera unificada</button>}
         {anticiposLab && <button type="button" className={boton} aria-pressed={vista === "condiciones"} onClick={() => setVista("condiciones")}>Condiciones</button>}
         {anticiposLab && <button type="button" className={boton} aria-pressed={vista === "notas"} onClick={() => setVista("notas")}>Notas de cartera</button>}
         {anticiposLab && <button type="button" className={boton} aria-pressed={vista === "devoluciones"} onClick={() => setVista("devoluciones")}>Devoluciones</button>}
@@ -76,6 +78,7 @@ export function CxcClient({ slug, puedeVer, puedeCobrar, puedeVerBitacora = fals
       </div>
       {vista === "documentos" && <Documentos key={`d${entidadId}`} slug={slug} entidadId={entidadId} puedeCobrar={puedeCobrar} />}
       {vista === "antiguedad" && <CxcAntiguedad key={`g${entidadId}`} slug={slug} entidadId={entidadId} />}
+      {vista === "cartera-unificada" && anticiposLab && <CxcCarteraUnificadaLab key={`cu${entidadId}`} slug={slug} entidadId={entidadId} />}
       {vista === "condiciones" && anticiposLab && <CxcCondicionesLab key={`co${entidadId}`} slug={slug} entidadId={entidadId} puedeEditar={puedeCobrar} />}
       {vista === "notas" && anticiposLab && <CxcNotasLab key={`not${entidadId}`} slug={slug} entidadId={entidadId} puedeEditar={puedeCobrar} />}
       {vista === "devoluciones" && anticiposLab && <CxcDevolucionesLab key={`dev${entidadId}`} slug={slug} entidadId={entidadId} puedeEditar={puedeCobrar} puedeReversar={puedeAnularCobro} sesion={sesionAnticipos} />}

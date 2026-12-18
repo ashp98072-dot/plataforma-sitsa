@@ -61,7 +61,7 @@ export async function listarCobrosCxc(empresaId: number, entidadId: number, f: F
      INNER JOIN clientes c ON c.id = f.cliente_id AND c.empresa_id = f.empresa_id WHERE ${w.join(" AND ")}`;
   const totales = await query<RowDataPacket[]>(`SELECT NULLIF(TRIM(f.moneda), '') AS moneda, COUNT(*) AS n, SUM(CASE WHEN NULLIF(TRIM(f.moneda), '') IS NOT NULL THEN p.monto ELSE NULL END) AS suma ${desde} GROUP BY NULLIF(TRIM(f.moneda), '') ORDER BY moneda`, params);
   const rows = await query<RowDataPacket[]>(
-    `SELECT p.id, p.factura_id, f.numero_factura, f.moneda, f.cliente_id, COALESCE(f.cliente_nombre_snapshot, c.nombre) AS cliente,
+    `SELECT p.id, p.factura_id, f.numero_factura, f.moneda, f.cliente_id, COALESCE(f.cliente_nombre_snapshot COLLATE utf8mb4_general_ci, c.nombre) AS cliente,
             DATE_FORMAT(p.fecha_pago, '%Y-%m-%d') AS fecha_pago, p.monto, p.medio_pago, p.referencia, p.observaciones, f.estado_admin
        ${desde} ORDER BY p.fecha_pago DESC, p.id DESC LIMIT ? OFFSET ?`,
     [...params, pageSize, offset]);
