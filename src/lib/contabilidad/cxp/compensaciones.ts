@@ -73,12 +73,14 @@ export async function aplicarCompensacionCxpTx(c: PoolConnection, ctx: ContextoC
   const aplicaciones = normalizarAplicaciones(entrada.aplicaciones), ids = aplicaciones.map(a => a.facturaId);
   const total = aplicaciones.reduce((s, a) => s.plus(a.monto), new Decimal(0)).toFixed(2);
   const huella = hash([empresaId, entidad, proveedorId, clienteId, referencia, fecha, aplicaciones, autorizadoPor]);
-  await exigirLab(c);
   // (b) facturas por id ascendente
   const [fs] = await c.query<RowDataPacket[]>(`SELECT id, proveedor_id, estado_admin, total_neto_pagar, serie, numero, DATE_FORMAT(fecha_documento,'%Y-%m-%d') fecha FROM cxp_facturas WHERE empresa_id=? AND entidad_id=? AND id IN (${ids.map(() => "?").join(",")}) ORDER BY id FOR UPDATE`, [empresaId, entidad, ...ids]);
   if (fs.length !== ids.length) throw new ErrorCxp("Alguna factura no existe en esta entidad.", 404, "FACTURA_NO_ENCONTRADA");
   // (c)-(d) empresa → entidad → B1 del actor y del autorizador
   await bloquearAmbito(c, empresaId, ambito, true);
+  // MariaDB ≥ 11.6 (innodb_snapshot_isolation=ON): NINGUNA lectura consistente (sin FOR UPDATE) antes de ganar el bloqueo que serializa a los escritores; si no, la instantánea queda anterior al commit del
+  // escritor previo y el FOR UPDATE posterior de cont_control_libro falla con errno 1020. Por eso la guarda de laboratorio (lectura simple) va DESPUÉS de empresa/entidad.
+  await exigirLab(c);
   const fa = await autorizarFiscalB1Tx(c, { usuarioId: actor.id, empresaId, entidadId: entidad, accion: "gestion" });
   if (!fa.permitido) throw new ErrorCxp("Sin autorización fiscal vigente.", 403, "SIN_AUTORIZACION_FISCAL");
   await exigirAutorizadorTx(c, ctx, autorizadoPor);
@@ -128,11 +130,11 @@ export async function reversarCompensacionCxpTx(c: PoolConnection, ctx: Contexto
   const { empresaId, ambito, actor } = ctx, entidad = ambito.entidadId;
   const id = idPositivo(d.compensacionId, "Compensación"), fecha = fechaIso(d.fecha, "Fecha"), motivo = textoOpcional(d.motivo, 300, "Motivo"), autorizadoPor = idPositivo(d.autorizadoPor, "Autorizador");
   if (motivo.length < 3) throw new ErrorCxp("El motivo es obligatorio (mín. 3 caracteres).", 400, "MOTIVO_REQUERIDO");
-  await exigirLab(c);
-  const [ap] = await c.query<RowDataPacket[]>("SELECT factura_id FROM cxp_compensacion_aplicacion_lab WHERE empresa_id=? AND entidad_id=? AND compensacion_id=? ORDER BY factura_id", [empresaId, entidad, id]);
+  const [ap] = await c.query<RowDataPacket[]>("SELECT factura_id FROM cxp_compensacion_aplicacion_lab WHERE empresa_id=? AND entidad_id=? AND compensacion_id=? ORDER BY factura_id FOR UPDATE", [empresaId, entidad, id]);
   if (!ap.length) throw new ErrorCxp("Compensación no encontrada en esta entidad.", 404, "COMPENSACION_NO_ENCONTRADA");
   await c.query(`SELECT id FROM cxp_facturas WHERE empresa_id=? AND entidad_id=? AND id IN (${ap.map(() => "?").join(",")}) ORDER BY id FOR UPDATE`, [empresaId, entidad, ...ap.map(a => Number(a.factura_id))]);
   await bloquearAmbito(c, empresaId, ambito, true);
+  await exigirLab(c);   // después de ganar el bloqueo (ver nota de snapshot isolation arriba)
   const fa = await autorizarFiscalB1Tx(c, { usuarioId: actor.id, empresaId, entidadId: entidad, accion: "aprobacion" });
   if (!fa.permitido) throw new ErrorCxp("Sin autorización fiscal vigente.", 403, "SIN_AUTORIZACION_FISCAL");
   await exigirAutorizadorTx(c, ctx, autorizadoPor);
