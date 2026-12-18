@@ -562,6 +562,9 @@ try {
     check('H13: otra persona autoriza el posfechado', aut.status === 200 && aut.json.posfechado.estado === 'AUTORIZADO', aut.json);
     await page.reload({ waitUntil: 'domcontentloaded', timeout: T }); await page.getByLabel('Entidad contable').selectOption(String(E)); await page.getByRole('tab', { name: 'Cheques posfechados' }).click(); await page.getByRole('table', { name: 'Posfechados emitidos' }).waitFor({ timeout: 60000 });
     check('H13: el posfechado autorizado se muestra con su botón de rechazo y sin botón de autorizar', await page.getByRole('button', { name: `Rechazar posfechado ${pend.id}` }).count() === 1 && await page.getByRole('button', { name: `Autorizar posfechado ${pend.id}` }).count() === 0);
+    const canc = await http(ctx92d, 'POST', `${rp}/cancelar/${pend.id}?entidad=${E}`, { version: Number(aut.json.posfechado.version), motivo: 'Cierre del recorrido H13', hoy: '2026-12-10' });
+    const can = (await qd("SELECT p.estado pe, k.estado ke FROM tes_cheque_posfechado_lab p JOIN tes_cheques k ON k.id=p.cheque_id WHERE p.id=?", [pend.id]))[0];
+    check('H13: la cancelación anula el cheque con su escritor propietario (reversa la emisión)', canc.status === 200 && can.pe === 'CANCELADO' && can.ke === 'ANULADO', { canc: canc.json, can });
     await foto('h13-posfechados');
     check('H13: no se mezclan con los cheques recibidos', Number((await qd("SELECT COUNT(*) n FROM tes_cheques_recibidos_lab WHERE entidad_id=?", [E]))[0].n) === recibidosP);
     check('H13: otra empresa no accede', aislado(await http(ctxB, 'GET', `${rp}?entidad=${E}`)));

@@ -1573,6 +1573,8 @@ describe.skipIf(!habilitado)("MIL-CONSOL-01 E: recorridos de negocio sobre el es
     expect((await listarPosfechados(A)).length).toBeGreaterThanOrEqual(4); expect(await listarPosfechados(AB)).toEqual([]); expect(await listarPosfechados({ empresaId: 2, entidadId: 20 })).toEqual([]);
     expect(await conteo("tes_cheques_recibidos_lab")).toBe(recibidos0);
     expect(p4a.estado).toBe("AUTORIZADO"); expect(asientos0).toBeLessThanOrEqual(await conteo("cont_asientos"));
+    // Limpieza: los cheques de apoyo sin posfechado se anulan con su escritor propietario para no contaminar los reportes de otros recorridos (cheques sin origen)
+    for (const x of [k4, kHoy, kLejos]) await anularCheque(A, U, x.id, { version: await ver(x.id), motivo: "Cierre de la prueba H13" });
     // La base impide autorizar por quien declaró
     expect(await q("UPDATE tes_cheque_posfechado_lab SET autorizado_por=declarado_por WHERE id=?", [p4.id]).then(() => null, (x: unknown) => x)).not.toBeNull();
   }, 240000);
