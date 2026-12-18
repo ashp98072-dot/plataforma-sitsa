@@ -459,12 +459,27 @@ describe.skipIf(!enabled)('cobro integrado con Tesorería en MariaDB real', () =
       const rev=await fetch(base+ruta+'?entidad=10',{method:'PATCH',headers,body:JSON.stringify({accion:'reversar_anticipo',id:resultado.id,motivo:'Reversion HTTP sintetica'})});expect(rev.status).toBe(200);expect((await rows('SELECT reversado_en FROM cxc_abierto_anticipo_lab WHERE id=?',[resultado.id]))[0].reversado_en).toBeTruthy();
       // Dos procedencias para el mismo cliente, con escritores financieros reales.
       await admin.query("INSERT INTO clientes(id,empresa_id,nombre,codigo,estado) VALUES(21,1,'Cliente cartera unificada','C002','Activo'); INSERT INTO cont_mig_preparados_lab(empresa_id,entidad_id,clase,clave,promovido) VALUES(1,10,'CLIENTE','C002',1); INSERT INTO fact_facturas(id,empresa_id,entidad_id,cliente_id,estado_admin,monto_total,moneda,numero_factura) VALUES(113,1,10,21,'Emitida',1000,'GTQ','F-UNIFICADA'); INSERT INTO fact_notas_lab(id,empresa_id,entidad_id,factura_id,tipo,monto,moneda,motivo,estado,clave_idempotencia,huella,autorizacion,serie,numero,fecha_certificacion,creado_por) VALUES(208,1,10,113,'NOTA_CREDITO',200,'GTQ','Nota sintetica','CERTIFICADA','nota-unificada-208',REPEAT('b',64),'AUT-208','S','208',NOW(),91); INSERT INTO fact_notas_efectos_lab(id,empresa_id,entidad_id,nota_id,factura_id,efecto,monto) VALUES(312,1,10,208,113,'APLICAR_NC_CXC',200)");
-      await registrarCobro(actor,10,{clienteId:21,fechaCobro:'2026-12-10',referencia:'COBRO-UNIFICADO',claveIdempotencia:'cobro-unificado-113',cuentaBancariaId:1,aplicaciones:[{facturaId:113,monto:'250.00'}]});
+      const cobroUnificado=await registrarCobro(actor,10,{clienteId:21,fechaCobro:'2026-12-10',referencia:'COBRO-UNIFICADO',claveIdempotencia:'cobro-unificado-113',cuentaBancariaId:1,aplicaciones:[{facturaId:113,monto:'250.00'}]});
+      const [eventosAntesNota]=await rows('SELECT COUNT(*) n FROM cont_eventos WHERE empresa_id=1 AND entidad_id=10');
       await aplicarEfectoNotaLab(1,a,312);
+      const [eventosDespuesNota]=await rows('SELECT COUNT(*) n FROM cont_eventos WHERE empresa_id=1 AND entidad_id=10');expect(Number(eventosDespuesNota.n)).toBe(Number(eventosAntesNota.n));
       const conexionUnificada=await getPool().getConnection();let migradoUnificado=0;
       try{await conexionUnificada.beginTransaction();migradoUnificado=(await promoverCxcAbiertoTx(conexionUnificada,1,a,'u91',{clienteCodigo:'C002',documento:'HIST-UNIFICADO',fecha:'2026-12-01',vencimiento:'2026-12-31',saldo:'1000.00',moneda:'GTQ',identidadMigracion:'CXCA:C002|HIST-UNIFICADO'})).id;await conexionUnificada.commit();}finally{conexionUnificada.release();}
       const anticipoUnificado=await registrarAnticipoLab(actor,10,{clienteId:21,fecha:'2026-12-10',monto:'500.00',referencia:'ANT-UNIFICADO',clave:'anticipo-unificado',moneda:'GTQ',cuentaBancariaId:1});
-      await aplicarAnticipoAbiertoLab(actor,10,{anticipoId:anticipoUnificado.id,abiertoId:migradoUnificado,fecha:'2026-12-10',monto:'300.00',clave:'aplicacion-unificada'});
+      const aplicacionUnificada=await aplicarAnticipoAbiertoLab(actor,10,{anticipoId:anticipoUnificado.id,abiertoId:migradoUnificado,fecha:'2026-12-10',monto:'300.00',clave:'aplicacion-unificada'});
+      // La nota solo afecta al auxiliar; el Mayor todavía no tiene regla contable aprobada.
+      const lectura=await getPool().getConnection();try{
+        await lectura.beginTransaction();const estado=await estadoCuentaLab(lectura,1,10,21,'GTQ');
+        expect(estado.facturas.find(x=>x.id===113)?.saldo).toBe('550.00');expect(estado.documentosMigrados.find(x=>x.id===migradoUnificado)?.saldo).toBe('700.00');expect(estado.anticipos.find(x=>x.id===anticipoUnificado.id)?.disponible).toBe('200.00');
+        const abiertos=await consultarCxcAbiertosTx(lectura,1,a,'2026-12-31',21);expect(abiertos.documentos.find(x=>x.id===migradoUnificado)?.saldo).toBe('700.00');await lectura.commit();
+      }finally{lectura.release();}
+      expect((await facturasPendientesCliente(1,10,21)).find(x=>x.facturaId===113)?.saldo).toBe('550.00');
+      expect((await listarAntiguedadCxc(1,{entidad:10,clienteId:21,moneda:'GTQ'},'2026-12-31')).filas.find(x=>x.facturaId===113)?.saldoPendiente).toBe('550.00');
+      const [eventoCobroUnificado]=await rows("SELECT evento_id FROM tes_ingresos_lab WHERE empresa_id=1 AND entidad_id=10 AND origen_tipo='CXC_COBRO' AND origen_id=?",[cobroUnificado.cobro.id]);
+      const [eventoAplicacionUnificada]=await rows("SELECT id FROM cont_eventos WHERE empresa_id=1 AND entidad_id=10 AND origen_tipo='CXC_ANTICIPO_MIGRADO' AND origen_id=?",[aplicacionUnificada.id]);
+      const mayorUnificado=await rows("SELECT cc.codigo,SUM(d.debe-d.haber) saldo FROM cont_eventos e JOIN cont_asiento_detalle d ON d.asiento_id=e.asiento_id JOIN cont_cuentas cc ON cc.id=d.cuenta_id WHERE e.id IN (?,?) GROUP BY cc.codigo ORDER BY cc.codigo",[eventoCobroUnificado.evento_id,eventoAplicacionUnificada.id]);
+      expect(mayorUnificado.map(x=>[x.codigo,String(x.saldo)])).toEqual([['1101','250.00'],['1103','-550.00'],['2201','300.00']]);
+      expect((await rows("SELECT COUNT(*) n FROM cont_eventos WHERE empresa_id=1 AND entidad_id=10 AND origen_id=312 AND origen_tipo='CXC_EFECTO_NOTA'"))[0].n).toBe(0);
       const urlUnificada=base+'/api/empresas/qa/contabilidad/cxc/cartera-unificada-lab?entidad=10&clienteId=21&moneda=GTQ';
       expect((await fetch(urlUnificada)).status).toBe(401);
       const respuestaUnificada=await fetch(urlUnificada,{headers});expect(respuestaUnificada.status).toBe(200);
@@ -553,6 +568,7 @@ describe.skipIf(!enabled)('cobro integrado con Tesorería en MariaDB real', () =
         expect((await facturasPendientesCliente(1,10,20)).find(x=>x.facturaId===112)?.saldo).toBe('1000.00');expect((await rows('SELECT estado FROM tes_ingresos_lab WHERE id=?',[ingresoCobro.id]))[0].estado).toBe('REVERTIDO');
         await page.getByRole('button',{name:'Cartera unificada',exact:true}).click();await page.getByLabel('Cliente ID cartera').fill('21');await page.getByLabel('Moneda cartera').fill('GTQ');await page.getByRole('button',{name:'Consultar cartera'}).click();
         await page.locator('tr').filter({hasText:'F-UNIFICADA'}).filter({hasText:'550.00'}).waitFor();await page.locator('tr').filter({hasText:'HIST-UNIFICADO'}).filter({hasText:'700.00'}).waitFor();await page.getByText('Cliente #21 · GTQ 1250.00',{exact:true}).waitFor();
+        await page.getByRole('link',{name:'Exportar cartera Excel'}).waitFor();await page.getByLabel('Origen cartera').selectOption('MILENIUM');expect(await page.getByRole('link',{name:'Exportar cartera Excel'}).count()).toBe(0);await page.getByRole('button',{name:'Consultar cartera'}).click();await page.locator('tr').filter({hasText:'HIST-UNIFICADO'}).waitFor();expect(await page.locator('tr').filter({hasText:'F-UNIFICADA'}).count()).toBe(0);
       }finally{await browser.close();}
 
     }finally{servidor.kill('SIGTERM');}

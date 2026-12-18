@@ -1,0 +1,9 @@
+﻿# MIL-ACEL-CXC-13 — contrato propuesto para contabilización de notas
+
+Estado: propuesta para laboratorio, no activada ni aprobada. Los efectos ya modifican el auxiliar y actualmente no generan asiento; por tanto, el Mayor puede diferir del auxiliar. La aplicación de la nota no debe declararse conciliada con el Mayor solo porque el efecto fiscal se haya confirmado.
+
+Una eventual integración debe compartir la conexión y transacción de la aplicación o reversión del efecto, respetar el orden de bloqueos coordinado y confirmar el efecto fiscal, el auxiliar, el evento y el asiento atómicamente. El evento debe identificar empresa, entidad, factura, nota y efecto fiscal; emplear moneda e importe exactos; impedir duplicados por identidad del efecto y admitir reintentos y reversión trazable con referencia al evento original. La autorización fiscal B1 y las validaciones del motor permanecen obligatorias.
+
+La configuración debe ser versionada por empresa, entidad, moneda y tipo de efecto; debe incluir las cuentas y los conceptos que Contabilidad apruebe explícitamente, vigencia y evidencia de aprobación. Sin configuración aprobada y vigente, la operación de contabilización se rechaza antes de escribir eventos o asientos. No se infiere una cuenta de IVA, ingresos, clientes ni contrapartida y no se activa ninguna regla sintética como política definitiva. La aplicación auxiliar existente mantiene su comportamiento y su diferencia explícita hasta que el contrato y el tratamiento empresarial se aprueben.
+
+La aceptación futura requiere pruebas MariaDB con motor real de idempotencia, reversión, autorización, aislamiento, concurrencia, configuración revocada, período cerrado, fallo de motor y rollback integral; conciliación por moneda entre efecto, asiento y auxiliar; ninguna duplicación de los asientos fiscales de Facturación. Coordinar con el propietario de Facturación y Contabilidad antes de activar un escritor.
