@@ -1,4 +1,5 @@
 import ExcelJS from 'exceljs';
+import { createHash } from 'node:crypto';
 import type { RowDataPacket } from 'mysql2/promise';
 import { z } from 'zod';
 import { requireTenantCxc } from '@/lib/tenant';
@@ -36,7 +37,9 @@ export async function GET(req: Request, ctx: Contexto) {
       const [planes]=await c.query<RowDataPacket[]>('SELECT id,factura_id,politica,CAST(total AS CHAR) total FROM cxc_plan_cuotas_lab WHERE empresa_id=? AND entidad_id=? AND factura_id=?',[g.empresa.id,entidadId,Number(factura)]);
       if(!planes.length)return json({error:'Plan no disponible.'},404);
       const [cuotas]=await c.query<RowDataPacket[]>(`SELECT q.numero,DATE_FORMAT(q.vencimiento,'%Y-%m-%d') vencimiento,CAST(q.monto AS CHAR) monto,CAST(q.monto-COALESCE((SELECT SUM(a.monto) FROM cxc_cuota_aplicacion_lab a JOIN fact_cobros cb ON cb.id=a.cobro_id AND cb.empresa_id=a.empresa_id AND cb.entidad_id=a.entidad_id AND cb.estado='VIGENTE' WHERE a.empresa_id=q.empresa_id AND a.entidad_id=q.entidad_id AND a.cuota_id=q.id),0) AS CHAR) saldo FROM cxc_cuota_lab q WHERE q.empresa_id=? AND q.entidad_id=? AND q.plan_id=? ORDER BY q.numero`,[g.empresa.id,entidadId,planes[0].id]);
+      const revision=createHash('sha256').update(JSON.stringify([g.empresa.id,entidadId,planes[0],cuotas])).digest('hex');
       if(formato==='xlsx'){
+        if(params.getAll('revision').length!==1 || params.get('revision')!==revision)return json({error:'El plan cambió. Consulta de nuevo antes de exportar.'},409);
         const libro=new ExcelJS.Workbook(),hoja=libro.addWorksheet('Cuotas');
         hoja.addRow(['Plan de cuotas sintético',`Factura #${factura}`]);
         hoja.addRow(['Número','Vencimiento','Importe','Saldo']);
@@ -44,7 +47,7 @@ export async function GET(req: Request, ctx: Contexto) {
         hoja.columns=[{width:14},{width:18},{width:20},{width:20}];
         return new Response(new Uint8Array(await libro.xlsx.writeBuffer()),{headers:{...NO_STORE,'Content-Type':'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet','Content-Disposition':'attachment; filename="plan-cuotas.xlsx"'}});
       }
-      return json({plan:planes[0],cuotas});
+      return json({plan:planes[0],cuotas,revision});
     });
   } catch(e) { if(e instanceof AccesoFiscalB1)return json({error:e.message},403); return manejarError(e,'cxc-cuotas'); }
 }

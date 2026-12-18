@@ -716,7 +716,16 @@ describe.skipIf(!enabled)('cobro integrado con Tesorería en MariaDB real', () =
         for(let i=1;i<=3;i++){if(i>1)await page.getByRole('button',{name:'Agregar cuota'}).click();await page.getByLabel(`Vencimiento cuota ${i}`).fill(`2027-0${i}-01`);await page.getByLabel(`Monto cuota ${i}`).fill('400.00');}
         const [planUI]=await Promise.all([page.waitForResponse((r:{url:()=>string;request:()=>{method:()=>string}})=>r.url().includes('/cuotas-lab?')&&r.request().method()==='POST'),page.getByRole('button',{name:'Crear plan'}).click()]);expect(planUI.status()).toBe(201);
         await page.getByText('Política: VENCIMIENTO · Total: 1200.00').waitFor();
-        const exportCuotas=await fetch(base+'/api/empresas/qa/contabilidad/cxc/cuotas-lab?entidad=10&facturaId=302&formato=xlsx',{headers});expect(exportCuotas.status).toBe(200);const libroCuotas=new ExcelJS.Workbook();await libroCuotas.xlsx.load(await exportCuotas.arrayBuffer() as never);expect(libroCuotas.getWorksheet('Cuotas')?.rowCount).toBe(5);
+        const vistaCuotas=await fetch(base+'/api/empresas/qa/contabilidad/cxc/cuotas-lab?entidad=10&facturaId=302',{headers});const revision=(await vistaCuotas.json() as {revision:string}).revision;
+        const exportCuotas=await fetch(base+`/api/empresas/qa/contabilidad/cxc/cuotas-lab?entidad=10&facturaId=302&formato=xlsx&revision=${revision}`,{headers});expect(exportCuotas.status).toBe(200);const libroCuotas=new ExcelJS.Workbook();await libroCuotas.xlsx.load(await exportCuotas.arrayBuffer() as never);expect(libroCuotas.getWorksheet('Cuotas')?.rowCount).toBe(5);
+        expect((await fetch(base+'/api/empresas/qa/contabilidad/cxc/cuotas-lab?entidad=10&facturaId=302&formato=xlsx&revision=obsoleta',{headers})).status).toBe(409);
+        const cobroCuotas=await fetch(base+'/api/empresas/qa/contabilidad/cxc/cobros-aplicados?entidad=10',{method:'POST',headers,body:JSON.stringify({clienteId:20,fechaCobro:'2026-12-10',referencia:'CUOTAS-UI-302',claveIdempotencia:'cobro-cuotas-ui-302',cuentaBancariaId:1,aplicaciones:[{facturaId:302,monto:'550.00'}]})});expect(cobroCuotas.status).toBe(201);const cobroCuotasId=(await cobroCuotas.json() as {cobro:{id:number}}).cobro.id;
+        expect((await fetch(base+`/api/empresas/qa/contabilidad/cxc/cuotas-lab?entidad=10&facturaId=302&formato=xlsx&revision=${revision}`,{headers})).status).toBe(409);
+        expect((await fetch(base+`/api/empresas/qa/contabilidad/cxc/cobros-aplicados/${cobroCuotasId}/anular?entidad=10`,{method:'POST',headers,body:JSON.stringify({motivo:'Reversión sintética de cuotas'})})).status).toBe(200);
+        let liberarConsulta!:()=>void,avisarInicio!:()=>void;const retenida=new Promise<void>(r=>{liberarConsulta=r;}),iniciada=new Promise<void>(r=>{avisarInicio=r;});
+        await page.route('**/cuotas-lab?*',async(r:{request:()=>{method:()=>string};continue:()=>Promise<void>})=>{if(r.request().method()==='GET'){avisarInicio();await retenida;}await r.continue();});
+        await page.getByRole('button',{name:'Consultar plan'}).click();await iniciada;await page.getByLabel('Factura de cuotas').fill('999');const respuestaRetardada=page.waitForResponse((r:{url:()=>string})=>r.url().includes('facturaId=302'));liberarConsulta();await respuestaRetardada;
+        await page.unroute('**/cuotas-lab?*');expect(await page.getByRole('link',{name:'Exportar Excel'}).count()).toBe(0);
       }finally{await browser.close();}
 
     }finally{servidor.kill('SIGTERM');}
