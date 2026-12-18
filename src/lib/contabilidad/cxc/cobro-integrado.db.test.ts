@@ -155,6 +155,63 @@ describe.skipIf(!enabled)('cobro integrado con Tesorería en MariaDB real', () =
       expect((await rows('SELECT decision,exposicion,incremento,proyectado FROM cxc_credito_decision_lab WHERE factura_id IN (231,232) ORDER BY id')).map(x=>[x.decision,String(x.exposicion),String(x.incremento),String(x.proyectado)])).toEqual([['PERMITIR','750.00','250.00','1000.00'],['BLOQUEAR','1000.00','0.01','1000.01']]);
     }finally{delete process.env.MIL_CXC_CONTROL_CREDITO_LAB;}
   });
+  it('serializa emisiones concurrentes que juntas exceden el límite',async()=>{
+    await admin.query(`INSERT INTO clientes(id,empresa_id,nombre,codigo,estado,tms_cliente_id) VALUES(240,1,'Cliente carrera crédito','C240','Activo',240);
+      INSERT INTO tms_cliente_entidad_fiscal VALUES(1,240,10,1);
+      INSERT INTO tms_planes_viaje VALUES(241,1,240,10,'V241','Cerrado'),(242,1,240,10,'V242','Cerrado');
+      INSERT INTO fact_facturas(id,empresa_id,entidad_id,cliente_id,estado_admin,monto_total,moneda,numero_factura,condicion_pago) VALUES(240,1,10,240,'Emitida',600,'GTQ','F240','CREDITO'),(241,1,10,240,'Borrador',250,'GTQ','F241','CREDITO'),(242,1,10,240,'Borrador',250,'GTQ','F242','CREDITO');
+      INSERT INTO fact_factura_viajes VALUES(241,241),(242,242);
+      INSERT INTO fact_factura_lineas VALUES(241,1,'SERVICIO',223.21,26.79,250),(242,1,'SERVICIO',223.21,26.79,250);
+      INSERT INTO cxc_limite_politica_lab(empresa_id,entidad_id,cliente_id,moneda,version,limite,accion,estado,creado_por) VALUES(1,10,240,'GTQ',1,1000,'BLOQUEAR','APROBADA',91)`);
+    process.env.MIL_CXC_CONTROL_CREDITO_LAB='si';
+    try{
+      const r=await Promise.all([emitirFactura(actor,241),emitirFactura(actor,242)]);
+      expect(r.filter(x=>x.ok)).toHaveLength(1);
+      expect(r.filter(x=>!x.ok)).toMatchObject([{ok:false,status:409,error:'La emisión excede el límite de crédito.'}]);
+      const facturas=await rows('SELECT id,estado_admin FROM fact_facturas WHERE id IN (241,242) ORDER BY id');
+      expect(facturas.map(x=>x.estado_admin).sort()).toEqual(['Borrador','Emitida']);
+      const emitida=Number(facturas.find(x=>x.estado_admin==='Emitida')!.id);
+      const decisiones=await rows('SELECT decision,exposicion,proyectado FROM cxc_credito_decision_lab WHERE cliente_id=240 ORDER BY id');
+      expect(decisiones.map(x=>[x.decision,String(x.exposicion),String(x.proyectado)])).toEqual([['PERMITIR','600.00','850.00'],['BLOQUEAR','850.00','1100.00']]);
+      expect(await emitirFactura(actor,emitida)).toMatchObject({ok:false,status:409});
+      expect(await rows('SELECT decision,exposicion,proyectado FROM cxc_credito_decision_lab WHERE cliente_id=240 ORDER BY id')).toEqual(decisiones);
+    }finally{delete process.env.MIL_CXC_CONTROL_CREDITO_LAB;}
+  });
+  it('revocar y emitir se serializan por la política vigente',async()=>{
+    await admin.query(`INSERT INTO clientes(id,empresa_id,nombre,codigo,estado,tms_cliente_id) VALUES(250,1,'Cliente revocación','C250','Activo',250);
+      INSERT INTO tms_cliente_entidad_fiscal VALUES(1,250,10,1);
+      INSERT INTO tms_planes_viaje VALUES(251,1,250,10,'V251','Cerrado');
+      INSERT INTO fact_facturas(id,empresa_id,entidad_id,cliente_id,estado_admin,monto_total,moneda,numero_factura,condicion_pago) VALUES(251,1,10,250,'Borrador',100,'GTQ','F251','CREDITO');
+      INSERT INTO fact_factura_viajes VALUES(251,251);
+      INSERT INTO fact_factura_lineas VALUES(251,1,'SERVICIO',89.29,10.71,100);
+      INSERT INTO cxc_limite_politica_lab(empresa_id,entidad_id,cliente_id,moneda,version,limite,accion,estado,creado_por) VALUES(1,10,250,'GTQ',1,1000,'BLOQUEAR','APROBADA',91)`);
+    const politica=Number((await rows('SELECT id FROM cxc_limite_politica_lab WHERE cliente_id=250'))[0].id);
+    process.env.MIL_CXC_CONTROL_CREDITO_LAB='si';
+    try{
+      const [emision,revocacion]=await Promise.all([emitirFactura(actor,251),transicionarPoliticaCreditoLab(1,{entidadId:10,usuarioId:91,admin:false},politica,'revocar')]);
+      expect(revocacion.estado).toBe('REVOCADA');
+      const decision=(await rows('SELECT decision FROM cxc_credito_decision_lab WHERE factura_id=251'))[0];
+      expect(decision.decision).toBe(emision.ok?'PERMITIR':'SIN_POLITICA');
+      expect((await rows('SELECT estado_admin FROM fact_facturas WHERE id=251'))[0].estado_admin).toBe(emision.ok?'Emitida':'Borrador');
+    }finally{delete process.env.MIL_CXC_CONTROL_CREDITO_LAB;}
+  });
+  it('revierte la decisión permitida si falla la escritura posterior',async()=>{
+    await admin.query(`INSERT INTO clientes(id,empresa_id,nombre,codigo,estado,tms_cliente_id) VALUES(260,1,'Cliente rollback crédito','C260','Activo',260);
+      INSERT INTO tms_cliente_entidad_fiscal VALUES(1,260,10,1);
+      INSERT INTO tms_planes_viaje VALUES(261,1,260,10,'V261','Cerrado');
+      INSERT INTO fact_facturas(id,empresa_id,entidad_id,cliente_id,estado_admin,monto_total,moneda,numero_factura,condicion_pago) VALUES(261,1,10,260,'Borrador',100,'GTQ','F261','CREDITO');
+      INSERT INTO fact_factura_viajes VALUES(261,261);
+      INSERT INTO fact_factura_lineas VALUES(261,1,'SERVICIO',89.29,10.71,100);
+      INSERT INTO cxc_limite_politica_lab(empresa_id,entidad_id,cliente_id,moneda,version,limite,accion,estado,creado_por) VALUES(1,10,260,'GTQ',1,1000,'BLOQUEAR','APROBADA',91);
+      CREATE TRIGGER cxc_credito_auditoria_falla BEFORE INSERT ON auditoria FOR EACH ROW BEGIN IF NEW.accion='emitir_factura' THEN SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='fallo de auditoría de prueba'; END IF; END`);
+    process.env.MIL_CXC_CONTROL_CREDITO_LAB='si';
+    try{await expect(emitirFactura(actor,261)).rejects.toThrow();}
+    finally{delete process.env.MIL_CXC_CONTROL_CREDITO_LAB;await admin.query('DROP TRIGGER cxc_credito_auditoria_falla');}
+    expect((await rows('SELECT estado_admin FROM fact_facturas WHERE id=261'))[0].estado_admin).toBe('Borrador');
+    expect(await rows('SELECT id FROM cxc_credito_decision_lab WHERE factura_id=261')).toHaveLength(0);
+    expect(await rows('SELECT id FROM cont_eventos WHERE factura_id=261')).toHaveLength(0);
+    expect(await rows('SELECT id FROM fel_documentos WHERE factura_id=261')).toHaveLength(0);
+  });
   it('instala las claves y restricciones oficiales de cobros y aplicaciones',async()=>{
     const fks=await rows("SELECT CONSTRAINT_NAME nombre FROM information_schema.REFERENTIAL_CONSTRAINTS WHERE CONSTRAINT_SCHEMA=DATABASE() AND TABLE_NAME IN ('fact_cobros','fact_cobro_aplicaciones')");
     expect(fks.map(f=>f.nombre)).toEqual(expect.arrayContaining(['fk_fcobro_entidad','fk_fcobro_cliente','fk_fcobro_actor','fk_fcobro_anulador','fk_fcapl_cobro','fk_fcapl_factura']));
