@@ -925,9 +925,31 @@ for _f in FILAS:
         for kk in ("arch", "pruebas"):
             previo = str(_f.get(kk, "") or "")
             _f[kk] = ";".join(x for x in dict.fromkeys((previo + ";" + extra[kk]).strip(";").split(";")) if x)
+# ── MIL-CONSOL-05 (2026-12-18): reclasificación con evidencia (E/G). Mismo criterio histórico (clases 1–4 = existe código con evidencia citada). ──
+# F11: contabilizarObligacionCxp + asiento de pago (E1 consolidado, writer único, idempotente). G05: transferencia (solicitar→autorizar→emitir con referencia) con pantalla y prueba.
+# NO se reclasifican: E07 (notas en cartera: efectos sí, asiento definitivo pendiente de Contabilidad), H12 (laboratorio: sin API/pantalla ni muestra bancaria aprobada → sigue clase 5),
+# límite de crédito (contrato no operativo), S03 (apertura 2027 depende de Milenium/Contabilidad), H13/I04/A14 (política pendiente).
+_A23 = {
+ "F11": (3, "Factura de proveedor y pago CxP generan asiento por el escritor del motor (idempotente, cuenta de control protegida) y se concilian contra el Mayor en el esquema consolidado. Pendiente: política de notas CxP, homologación con Milenium y aprobación de Contabilidad.",
+         dict(arch="src/lib/contabilidad/cxp/", pruebas=_CONS)),
+ "G05": (3, "Transferencia bancaria de egreso: solicitud→autorización independiente→emisión con referencia y evidencia→conciliación, con pantalla y pruebas MariaDB/navegador. Pendiente: política de comisiones y homologación.",
+         dict(arch="src/lib/tesoreria/desembolsos.ts;src/components/contabilidad/tesoreria-pagos.tsx", pruebas="src/lib/tesoreria/tesoreria-t2t3.db.test.ts;"+_CONS)),
+ "E07": (None, "MIL-CONSOL-05: los efectos de notas sobre cartera existen en laboratorio (CXC-12/13), pero las notas siguen SIN asiento definitivo y sin política aprobada: no se reclasifica.", dict(arch="", pruebas="")),
+ "H12": (None, "MIL-CONSOL-05: formatos de cheque por banco en laboratorio (src/lib/tesoreria/formatos-cheque.ts; muestra obligatoria, aprobación independiente, uno vigente, huella, respaldo sintético; prueba MariaDB). Sin API ni pantalla y sin muestra bancaria aprobada: sigue clase 5.", dict(arch="src/lib/tesoreria/formatos-cheque.ts;src/lib/tesoreria/sql/tes-h12-formatos-cheque-laboratorio.sql", pruebas="src/lib/tesoreria/tesoreria-t2t3.db.test.ts")),
+}
+for _f in FILAS:
+    if _f["id"] in _A23:
+        c, txt, extra = _A23[_f["id"]]
+        if c is not None: _f["clase"] = c
+        _f["pend"] = (str(_f.get("pend", "")) + " | MIL-CONSOL-05: " + txt).strip(" |")
+        for kk in ("arch", "pruebas"):
+            previo = str(_f.get(kk, "") or "")
+            _f[kk] = ";".join(x for x in dict.fromkeys((previo + ";" + extra[kk]).strip(";").split(";")) if x)
 CAMBIOS += [
   ("2026-12-17", "G04,H11,G07,G13,G06,G08,B08", "MIL-CONSOL-04 F: clase 6/5 → 3 por código, API, pantalla y prueba consolidada con evidencia (criterio histórico clases 1–4); sin homologación ni aprobación"),
   ("2026-12-17", "B15,B20", "MIL-CONSOL-04 D: reversión vinculada de partidas manuales y trazabilidad de origen (API, pantalla, prueba); sin cambio de clase (ya 3)"),
+  ("2026-12-18", "F11,G05", "MIL-CONSOL-05 E/G: clase 6/5 → 3 por código, pantalla y prueba consolidada/MariaDB con evidencia; sin homologación ni aprobación"),
+  ("2026-12-18", "H12,E07,B15,B20", "MIL-CONSOL-05: H12 formatos de cheque en laboratorio (sigue clase 5); E07 sin cambio (notas sin asiento definitivo); B15/B20 recorrido real de navegador (ya clase 3)"),
 ]
 
 
@@ -1023,7 +1045,7 @@ def main():
         "por_clase": {str(k): _c(k) for k in range(1, 11)},
         "implementacion_completa_clases_1_y_4": {"filas": _c(1, 4), "porcentaje": round(100 * _c(1, 4) / n, 1)},
         "integracion_clase_1": {"filas": _c(1), "porcentaje": round(100 * _c(1) / n, 1)},
-        "serie_historica_clases_1_a_4": {"inicio_MIL-ACEL-17": {"filas": 117, "porcentaje": 60.0}, "cierre_MIL-CONSOL-03_corte_previo": {"filas": 126, "porcentaje": 64.6}, "corte_actual_MIL-CONSOL-04": {"filas": _c(1, 2, 3, 4), "porcentaje": round(100 * _c(1, 2, 3, 4) / n, 1), "nota": "sube por reclasificar G04, H11, G07, G13, G06, G08 y B08 (código y pruebas ya existentes desde MIL-CONSOL-03); la serie previa conserva sus valores"}},
+        "serie_historica_clases_1_a_4": {"inicio_MIL-ACEL-17": {"filas": 117, "porcentaje": 60.0}, "cierre_MIL-CONSOL-03_corte_previo": {"filas": 126, "porcentaje": 64.6}, "cierre_MIL-CONSOL-04_corte_previo": {"filas": 133, "porcentaje": 68.2}, "corte_actual_MIL-CONSOL-05": {"filas": _c(1, 2, 3, 4), "porcentaje": round(100 * _c(1, 2, 3, 4) / n, 1), "nota": "sube por reclasificar F11 y G05 (MIL-CONSOL-05); en MIL-CONSOL-04 subió por G04, H11, G07, G13, G06, G08 y B08; la serie previa conserva sus valores"}},
         "advertencia": "Código de laboratorio con datos sintéticos; no es preparación para producción. A+B1 NO APROBADO.",
     }
 
