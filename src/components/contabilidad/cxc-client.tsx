@@ -66,6 +66,7 @@ export function CxcClient({ slug, puedeVer, puedeCobrar, puedeVerBitacora = fals
         <button type="button" className={boton} aria-pressed={vista === "documentos"} onClick={() => setVista("documentos")}>Documentos</button>
         <button type="button" className={boton} aria-pressed={vista === "antiguedad"} onClick={() => setVista("antiguedad")}>Antigüedad</button>
         {anticiposLab && <button type="button" className={boton} aria-pressed={vista === "cartera-unificada"} onClick={() => setVista("cartera-unificada")}>Cartera unificada</button>}
+        {anticiposLab && <a className={boton} href={`/e/${encodeURIComponent(slug)}/contabilidad/monedas`}>Simular diferencia cambiaria</a>}
         {anticiposLab && <button type="button" className={boton} aria-pressed={vista === "limites"} onClick={() => setVista("limites")}>Límites de crédito</button>}
         {anticiposLab && <button type="button" className={boton} aria-pressed={vista === "condiciones"} onClick={() => setVista("condiciones")}>Condiciones</button>}
         {anticiposLab && <button type="button" className={boton} aria-pressed={vista === "notas"} onClick={() => setVista("notas")}>Notas de cartera</button>}

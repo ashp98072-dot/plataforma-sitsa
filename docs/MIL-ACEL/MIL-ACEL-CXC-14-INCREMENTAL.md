@@ -1,0 +1,31 @@
+# MIL-ACEL-CXC-14 — Incremento de laboratorio
+
+Base: `cd68df63e9f4ed40efee020c1c6855c2a50144a2` (CI 50301322115). Rama propietaria `codex/mil-acel-cxc`; incorporación selectiva a la rama de Claude pendiente.
+
+## E04: administración de límites
+
+Candidato `41cb95738a0d2378dc0edbfa066134df1772fa8e`; CI `50303658926` satisfactorio en siete jobs, 23 pruebas financieras y Playwright. CI `50303213244` acreditó 22 pruebas y la persistencia nueva, pero falló el recorrido Playwright por un selector ambiguo del historial; se corrigió sin retirar la aserción. `sql/mil-cxc-limite-credito-lab.sql` crea política versionada e historial, únicamente en laboratorio. `limite-credito-lab.ts` usa la guarda real, bloqueos de empresa y entidad y autorización fiscal B1 en la transacción; exige aprobación por un usuario distinto del creador y solicitante. La ruta `limites-lab` exige permisos propios CxC; la pantalla está disponible bajo el perfil de laboratorio. La prueba integrada utiliza MariaDB y cuenta restringida, y contiene recorrido HTTP/Playwright y controles de segregación.
+
+**No hay integración con Facturación, cálculo de exposición ni control de emisión**. Una política aprobada en el laboratorio no modifica comportamiento productivo ni acredita aprobación empresarial. La integración requiere coordinación con el propietario de Facturación para invocar el control en la misma conexión, ordenar bloqueos y serializar exposición, cobros, revocación y emisiones; el contrato puro anterior no acredita exposición por sí solo. Aún faltan pruebas de Q0.01 con cartera persistente, rollback y carreras sobre el escritor real de Facturación. El recorrido de interfaz, autorización independiente y persistencia fueron acreditados por ese CI.
+
+## Dependencias restantes
+
+- E08: el repositorio no ofrece un puerto propietario transaccional de compensación CxP/CxC; `src/lib/contabilidad/cxp/pago-tesoreria.ts` no existe en esta rama. Debe coordinarse la identidad de contraparte y un puerto del dueño de CxP, las cuentas y el reverso conjunto. No se creó escritor paralelo ni se alteraron saldos.
+- E11: `src/lib/tesoreria/cheques.ts` implementa cheques emitidos y entregados, no un contrato de custodia y rechazo de cheques recibidos. Falta puerto de Tesorería y política de reconocimiento; no se reconoció disponibilidad bancaria.
+- E12: `src/lib/contabilidad/monedas/monedas.ts` dispone de `calcularDiferenciaCambio`, simulación que exige regla activa, moneda funcional y tasas con trazabilidad y no contabiliza. Se añadió navegación desde CxC a la simulación existente. No se conectó todavía a un documento de CxC ni se acreditaron tasas autorizadas para una liquidación de cartera.
+- E13: falta modelo persistente de cuotas y política aprobada de distribución; ningún cobro existente distribuye cuotas.
+- Bloque transversal: se conserva el CI acreditado de CXC-13 y sus limitaciones. No se acreditaron nuevos escenarios multimoneda o multiempresa.
+
+## Archivos del incremento
+
+```text
+A sql/mil-cxc-limite-credito-lab.sql
+A src/app/api/empresas/[slug]/contabilidad/cxc/limites-lab/route.ts
+M src/components/contabilidad/cxc-client.tsx
+A src/components/contabilidad/cxc-limites-lab.tsx
+M src/lib/contabilidad/cxc/cobro-integrado.db.test.ts
+A src/lib/contabilidad/cxc/limite-credito-lab.ts
+A docs/MIL-ACEL/MIL-ACEL-CXC-14-INCREMENTAL.md
+```
+
+Comparar el esquema, permisos, `cxc-client.tsx`, pruebas financieras y guarda de laboratorio con la rama consolidada antes de incorporar. Repetir instalación conjunta, pruebas de coexistencia CxP y los nueve casos de fallo cerrado. No aplicar SQL a bases reales. A+B1 permanece NO APROBADO.

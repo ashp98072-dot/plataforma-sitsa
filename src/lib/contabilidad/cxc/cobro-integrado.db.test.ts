@@ -340,6 +340,12 @@ describe.skipIf(!enabled)('cobro integrado con Tesorería en MariaDB real', () =
     await admin.query('UPDATE cont_fiscal_asignaciones SET puede_gestionar=0 WHERE empresa_id=1 AND entidad_id=10 AND usuario_id=91');try{await expect(transicionarPoliticaCreditoLab(1,solicitante,p.id,'revocar')).rejects.toMatchObject({status:403});}finally{await admin.query('UPDATE cont_fiscal_asignaciones SET puede_gestionar=1 WHERE empresa_id=1 AND entidad_id=10 AND usuario_id=91');}
     await transicionarPoliticaCreditoLab(1,solicitante,p.id,'revocar');await transicionarPoliticaCreditoLab(1,aprobador,segunda.id,'aprobar');
     expect((await rows('SELECT estado FROM cxc_limite_historial_lab WHERE politica_id=? ORDER BY id',[p.id])).map(x=>x.estado)).toEqual(['BORRADOR','SOLICITADA','APROBADA','REVOCADA']);
+    const tercera=await crearPoliticaCreditoLab(1,solicitante,{clienteId:20,moneda:'GTQ',limite:'800.00',accion:'BLOQUEAR'}),cuarta=await crearPoliticaCreditoLab(1,solicitante,{clienteId:20,moneda:'GTQ',limite:'900.00',accion:'ADVERTIR'});
+    await transicionarPoliticaCreditoLab(1,solicitante,tercera.id,'solicitar');await transicionarPoliticaCreditoLab(1,solicitante,cuarta.id,'solicitar');await transicionarPoliticaCreditoLab(1,solicitante,segunda.id,'revocar');
+    const carrera=await Promise.allSettled([transicionarPoliticaCreditoLab(1,aprobador,tercera.id,'aprobar'),transicionarPoliticaCreditoLab(1,aprobador,cuarta.id,'aprobar')]);expect(carrera.filter(x=>x.status==='fulfilled')).toHaveLength(1);expect(Number((await rows("SELECT COUNT(*) n FROM cxc_limite_politica_lab WHERE empresa_id=1 AND entidad_id=10 AND cliente_id=20 AND moneda='GTQ' AND estado='APROBADA'"))[0].n)).toBe(1);
+    const antes=Number((await rows('SELECT COUNT(*) n FROM cxc_limite_politica_lab'))[0].n);await admin.query(`REVOKE INSERT ON ${db}.cxc_limite_historial_lab FROM 'mil06_ci'@'%'`);
+    try{await expect(crearPoliticaCreditoLab(1,solicitante,{clienteId:20,moneda:'USD',limite:'1.00',accion:'BLOQUEAR'})).rejects.toThrow();}finally{await admin.query(`GRANT INSERT ON ${db}.cxc_limite_historial_lab TO 'mil06_ci'@'%'`);}
+    expect(Number((await rows('SELECT COUNT(*) n FROM cxc_limite_politica_lab'))[0].n)).toBe(antes);
     await expect(listarPoliticasCreditoLab(2,{...solicitante,entidadId:10},20)).rejects.toMatchObject({status:403});
   });
   it('promueve cartera abierta sin asiento, rechaza duplicados incompatibles y conserva reversión',async()=>{
