@@ -3,10 +3,13 @@
 Base: `a6b4fa15`. Rama: `claude/milenium-consolidacion-lab`. Fecha: 2026-12-18. **A+B1 sigue NO APROBADO.** Sin merge a main, sin despliegue, sin migraciones reales, sin FEL real. No se afirma equivalencia ni homologación con Milenium.
 
 ## Estado de CI (navegador consolidado, bloque C)
-| Corrida | SHA de código | Resultado |
+| Corrida | SHA | Resultado |
 |---|---|---|
-| 50315542301 (MIL integración amplia) | `c839fe92` | 8/8 jobs verdes (primera corrida verde) |
-| __RUN2__ | `02ff2eda` (solo cambia matriz/documentos; mismo código) | __RES2__ |
+| 50315542301 | `c839fe92` | 8/8 verde |
+| 50317344678 | `02ff2eda` | ROJO: carrera de compilación de `next dev` («Manifest file is empty» en `estados/trazabilidad`); sin fallo de negocio |
+| 50319239395 | `48ebea1a` | ROJO: refresco completo de `next dev` abortó una recarga; sin fallo de negocio |
+| 50321090535 | `e5a5e31f` | 8/8 verde |
+| __RUN2__ | `__SHA2__` | __RES2__ |
 
 MIL-ACEL CxC verde en `c839fe92` (50315542339). Las dos corridas son consecutivas e independientes (jobs distintos, servidor `next dev` nuevo, base nueva).
 Las corridas previas fallaron por causas distintas, todas corregidas sin relajar aserciones: aislamiento de lotes (aserción ahora compara contra los lotes reales de B), tabla `cont_asiento_operacion_lab` ausente del manifiesto, carrera de compilación de `next dev` («Manifest file is empty») en rutas de tránsitos (calentamiento), defecto real de pantalla (la recarga borraba el aviso «Reversión registrada»), y carreras del arnés (esperar el asiento consultado y el estado final de la pantalla). Una única recarga registrada (AVISO) cubre la carga del selector de migración en `next dev`; no envuelve aserciones de negocio.
