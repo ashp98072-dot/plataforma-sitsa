@@ -6,7 +6,8 @@ import { bloquear, conTxTes, entero, registrarEvento, texto, type ActorTes, type
 import { obtenerPoliticaTx } from "./politica";
 import { tomarNumeroTx } from "./chequeras";
 import { cargarConCuenta, exigirVersion, transicionInvalida } from "./desembolsos";
-import { FORMATO_SINTETICO, generarChequePdf, huellaCheque, type DatosCheque } from "./cheque-pdf";
+import { FORMATO_SINTETICO, generarChequePdf, generarChequePdfConFormato, huellaCheque, type DatosCheque } from "./cheque-pdf";
+import { formatoAprobadoTx } from "./formatos-cheque";
 
 /**
  * T3 — Cheques (LABORATORIO): emisión con numeración (política AL_EMITIR), impresión con formato sintético, entrega y anulación.
@@ -79,14 +80,15 @@ export async function imprimirCheque(a: AmbitoTes, actor: ActorTes, id: number, 
     if (reimpresion && !motivoIn) throw new ErrorTes("La reimpresión requiere un motivo.", 400, "MOTIVO_REQUERIDO");
     const cuenta = (await bloquear(c, "SELECT banco, alias FROM cont_cuentas_bancarias WHERE empresa_id=? AND entidad_id=? AND id=?", [a.empresaId, a.entidadId, fila.cuenta_bancaria_id]))[0];
     const datos: Omit<DatosCheque, "reimpresion"> = { banco: cuenta.banco, alias: cuenta.alias, serie: fila.serie, numero: Number(fila.numero), fechaCheque: fila.fecha_cheque, beneficiario: fila.beneficiario_nombre, moneda: fila.moneda, monto: String(fila.monto), concepto: fila.concepto, voucher: fila.numero_voucher ?? null };
-    const huella = huellaCheque(datos), secuencia = Number(fila.impresiones) + 1;
+    const formatoAp = await formatoAprobadoTx(c, a, Number(fila.cuenta_bancaria_id)), etiquetaFormato = formatoAp ? `BANCO-${formatoAp.id}-v${formatoAp.version}` : FORMATO_SINTETICO;
+    const huella = huellaCheque(datos, etiquetaFormato), secuencia = Number(fila.impresiones) + 1;
     await c.query("INSERT INTO tes_impresiones (empresa_id, entidad_id, cheque_id, secuencia, formato, huella, reimpresion, motivo, usuario_id) VALUES (?,?,?,?,?,?,?,?,?)",
-      [a.empresaId, a.entidadId, cid, secuencia, FORMATO_SINTETICO, huella, reimpresion ? 1 : 0, reimpresion ? motivoIn : null, actor.id]);
+      [a.empresaId, a.entidadId, cid, secuencia, etiquetaFormato, huella, reimpresion ? 1 : 0, reimpresion ? motivoIn : null, actor.id]);
     await c.query("UPDATE tes_cheques SET impresiones=impresiones+1, version=version+1 WHERE empresa_id=? AND entidad_id=? AND id=?", [a.empresaId, a.entidadId, cid]);
-    await registrarEvento(c, a, actor, { objeto: "CHEQUE", objetoId: cid, accion: reimpresion ? "REIMPRIMIR" : "IMPRIMIR", anterior: fila.estado, nuevo: fila.estado, motivo: reimpresion ? motivoIn : null, detalle: { secuencia, formato: FORMATO_SINTETICO, huella } });
-    return { datos, reimpresion, huella, secuencia, cheque: await leerCheque(c, a, cid) };
+    await registrarEvento(c, a, actor, { objeto: "CHEQUE", objetoId: cid, accion: reimpresion ? "REIMPRIMIR" : "IMPRIMIR", anterior: fila.estado, nuevo: fila.estado, motivo: reimpresion ? motivoIn : null, detalle: { secuencia, formato: etiquetaFormato, huella } });
+    return { datos, reimpresion, huella, secuencia, formatoAp, etiquetaFormato, cheque: await leerCheque(c, a, cid) };
   });
-  return { pdf: await generarChequePdf({ ...r.datos, reimpresion: r.reimpresion }), cheque: r.cheque, secuencia: r.secuencia, reimpresion: r.reimpresion, huella: r.huella };
+  return { pdf: r.formatoAp ? await generarChequePdfConFormato({ ...r.datos, reimpresion: r.reimpresion }, r.formatoAp.layout, r.etiquetaFormato) : await generarChequePdf({ ...r.datos, reimpresion: r.reimpresion }), cheque: r.cheque, secuencia: r.secuencia, reimpresion: r.reimpresion, huella: r.huella };
 }
 
 export async function entregarCheque(a: AmbitoTes, actor: ActorTes, id: number, d: Record<string, unknown>): Promise<Cheque> {

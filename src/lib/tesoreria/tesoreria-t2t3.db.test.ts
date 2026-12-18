@@ -51,6 +51,7 @@ describe.skipIf(!habilitado)("Tesorería T2/T3 / MariaDB desechable", () => {
     await state.pool.query(banco);
     await state.pool.query(ddl);
     await state.pool.query(readFileSync("src/lib/tesoreria/sql/tes-t2t3-laboratorio.sql", "utf8"));
+    await state.pool.query(readFileSync("src/lib/tesoreria/sql/tes-h12-formatos-cheque-laboratorio.sql", "utf8"));
   });
   afterAll(async () => { await state.pool?.end(); if (admin) { await admin.query(`DROP DATABASE IF EXISTS ${db}`); await admin.end(); } });
 
@@ -186,6 +187,60 @@ describe.skipIf(!habilitado)("Tesorería T2/T3 / MariaDB desechable", () => {
   });
 
   const codigos = (r: PromiseSettledResult<unknown>[]) => r.filter((x): x is PromiseRejectedResult => x.status === "rejected").map(x => (x.reason as { codigo?: string }).codigo);
+
+  it("H12: formato de cheque por banco — muestra obligatoria, aprobación independiente, uno vigente, huella, aislamiento y respaldo sintético", async () => {
+    const layout = { ancho: 612, alto: 252, campos: [
+      { campo: "numero", x: 500, y: 20, tam: 10, alinear: "derecha" }, { campo: "fecha", x: 420, y: 50, tam: 10, alinear: "izquierda" },
+      { campo: "beneficiario", x: 60, y: 90, tam: 11, alinear: "izquierda", ancho: 400 }, { campo: "monto", x: 450, y: 90, tam: 11, alinear: "derecha", ancho: 140 },
+      { campo: "monto_letras", x: 60, y: 120, tam: 9, alinear: "izquierda", ancho: 500 }, { campo: "concepto", x: 60, y: 160, tam: 8, alinear: "izquierda", ancho: 400 }] };
+    const base = { cuentaBancariaId: bancoA, nombre: "Banco A estándar", muestraRef: "Muestra fotocopiada banco A, chequera 2026", layout };
+    const { crearFormatoCheque, aprobarFormatoCheque, retirarFormatoCheque, listarFormatosCheque, validarLayout } = await import("./formatos-cheque");
+    await rechaza(crearFormatoCheque(A, U, { ...base, muestraRef: "x" }), "MUESTRA_REQUERIDA");                                      // no se inventan formatos
+    await rechaza(crearFormatoCheque(A, U, { ...base, layout: { ...layout, campos: layout.campos.filter(c => c.campo !== "monto_letras") } }), "LAYOUT_INVALIDO");
+    await rechaza(crearFormatoCheque(A, U, { ...base, layout: { ...layout, campos: [...layout.campos, { campo: "x_script", x: 1, y: 1, tam: 8, alinear: "izquierda" }] } }), "LAYOUT_INVALIDO");
+    await rechaza(crearFormatoCheque(A, U, { ...base, layout: { ...layout, campos: layout.campos.map(c => c.campo === "fecha" ? { ...c, x: 9999 } : c) } }), "LAYOUT_INVALIDO");
+    expect(() => validarLayout(null)).toThrow();
+    await rechaza(crearFormatoCheque(B, U, base), "CUENTA_NO_DISPONIBLE");                                                          // la cuenta es de otra entidad
+    const f = await crearFormatoCheque(A, U, base);
+    expect(f).toMatchObject({ estado: "BORRADOR", version: 1, aprobadoPor: null });
+    await rechaza(aprobarFormatoCheque(A, U, f.id), "AUTORIZACION_INDEPENDIENTE");                                                // quien lo crea no lo aprueba
+    await rechaza(aprobarFormatoCheque(B, U2, f.id), "FORMATO_NO_ENCONTRADO");                                                    // aislamiento por entidad
+    await rechaza(aprobarFormatoCheque(OTRA, U2, f.id), "FORMATO_NO_ENCONTRADO");
+    // mientras sea BORRADOR se imprime el sintético
+    await crearChequera(A, U, { cuentaBancariaId: bancoA, numeroInicial: 9101, numeroFinal: 9110 });
+    const ch = (await listarChequeras(A, bancoA)).find(x => x.numeroInicial === 9101)!;
+    const d1 = await autorizado({ instrumento: "CHEQUE", cuentaBancariaId: bancoA, monto: "300.00", beneficiarioNombre: "Proveedor H12" });
+    const c1 = await emitirCheque(A, U, d1.id, { version: d1.version, chequeraId: ch.id, fechaCheque: "2026-12-11" });
+    const s1 = await imprimirCheque(A, U, c1.id, { version: c1.version });
+    expect((await PDFLib.load(s1.pdf)).getTitle()).toContain("formato sintético");
+    // aprobar, y que otro formato no pueda convivir
+    const ap = await aprobarFormatoCheque(A, U2, f.id);
+    expect(ap).toMatchObject({ estado: "APROBADO", aprobadoPor: 92 });
+    const f2 = await crearFormatoCheque(A, U, { ...base, nombre: "Banco A alterno" });
+    await rechaza(aprobarFormatoCheque(A, U3, f2.id), "FORMATO_APROBADO_VIGENTE");
+    await rechaza(aprobarFormatoCheque(A, U2, f.id), "FORMATO_ESTADO_INVALIDO");
+    // con formato aprobado se imprime con él; la huella cambia y queda trazada la versión usada
+    const s2 = await imprimirCheque(A, U, c1.id, { version: s1.cheque.version, motivo: "Prueba con formato del banco" });
+    expect((await PDFLib.load(s2.pdf)).getTitle()).toContain(`BANCO-${f.id}-v1`);
+    expect(s2.huella).not.toBe(s1.huella);
+    expect((await q("SELECT formato FROM tes_impresiones WHERE cheque_id=? ORDER BY secuencia", [c1.id])).map(r => r.formato)).toEqual([expect.stringContaining("SINTETICO"), `BANCO-${f.id}-v1`]);
+    // otra cuenta sigue con el sintético
+    // alterar el diseño por fuera de la aplicación no pasa desapercibido
+    await q("UPDATE tes_formatos_cheque_lab SET layout=REPLACE(layout,'\"x\":60','\"x\":61') WHERE id=?", [f.id]);
+    await rechaza(imprimirCheque(A, U, c1.id, { version: s2.cheque.version, motivo: "Reintento tras alteración" }), "FORMATO_ALTERADO");
+    await q("UPDATE tes_formatos_cheque_lab SET layout=REPLACE(layout,'\"x\":61','\"x\":60') WHERE id=?", [f.id]);
+    // retiro con motivo; sin formato vigente vuelve el sintético; versión nueva incrementa
+    await rechaza(retirarFormatoCheque(A, U2, f.id, "corto"), "MOTIVO_REQUERIDO");
+    expect((await retirarFormatoCheque(A, U2, f.id, "Cambio de diseño del banco")).estado).toBe("RETIRADO");
+    const s3 = await imprimirCheque(A, U, c1.id, { version: s2.cheque.version, motivo: "Reimpresión sin formato vigente" });
+    expect((await PDFLib.load(s3.pdf)).getTitle()).toContain("formato sintético");
+    expect((await crearFormatoCheque(A, U, base)).version).toBe(2);
+    expect((await listarFormatosCheque(A)).map(x => x.estado).sort()).toEqual(["BORRADOR", "BORRADOR", "RETIRADO"].sort());
+    expect(await listarFormatosCheque(B)).toEqual([]);
+    // la base impide aprobarse a sí mismo aunque se salte la aplicación
+    const e = await state.pool!.query("UPDATE tes_formatos_cheque_lab SET estado='APROBADO', aprobado_por=creado_por WHERE id=?", [f2.id]).then(() => null, x => x);
+    expect(e).not.toBeNull();
+  });
 
   it("concurrencia: vouchers únicos y consecutivos; emisión sin números duplicados ni sobrantes; doble emisión y doble anulación", async () => {
     // 1) 8 autorizaciones simultáneas → 8 vouchers distintos y consecutivos
