@@ -31,7 +31,7 @@ export type ResultadoContTes = { eventoId: number; asientoId: number; reutilizad
 function traducir(e: unknown): never {
   if (e instanceof MotorContableError) throw new ErrorTes(`Contabilización: ${e.message}`, e.status === 400 || e.status === 403 ? e.status : 409, `CONTAB_${e.codigo}`);
   if (e instanceof ErrorPeriodo) throw new ErrorTes(`Contabilización: ${e.message}`, 409, `CONTAB_${(e as { codigo?: string }).codigo ?? "PERIODO"}`);
-  if (e instanceof AccesoContable) throw new ErrorTes(`Contabilización: ${e.message}`, 409, "CONTAB_AMBITO");
+  if (e instanceof AccesoContable) throw new ErrorTes(`Contabilización: ${e.message}`, 409, typeof (e as { codigo?: unknown }).codigo === "string" ? `CONTAB_${(e as unknown as { codigo: string }).codigo}` : "CONTAB_AMBITO");   // MIL-CONSOL-08: conserva el código de monedas (TASA_NO_ENCONTRADA, TASA_NO_AUTORIZADA…)
   const m = (e as { message?: string })?.message ?? "";
   if (e instanceof Error && e.constructor?.name === "AsientoInvalido") throw new ErrorTes(`Contabilización: ${m}`, 409, "CONTAB_ASIENTO_INVALIDO");
   if (e instanceof Error && e.constructor?.name === "EventoContableInvalido") throw new ErrorTes(`Contabilización: ${m}`, 409, "CONTAB_EVENTO_INVALIDO");
@@ -71,7 +71,11 @@ export async function contabilizarIngreso(c: PoolConnection, a: AmbitoTes, actor
   try {
     // MIL-CONSOL-08: el ingreso en moneda extranjera se VALORA a la tasa exacta y autorizada de su fecha (el motor sigue aceptando solo la funcional; sin tasa autorizada se rechaza).
     let moneda = h.moneda, monto = dosDec(h.monto);
-    if (moneda !== MONEDA_LIBRO) { const v = await valorFuncionalAutorizadoTx(c, a.empresaId, ambitoC(a, actor), { monto, moneda, fecha: h.fecha }); moneda = v.monedaFuncional; monto = v.valor; }
+    if (moneda !== MONEDA_LIBRO) {
+      // Sin configuración monetaria (moneda funcional / regla de diferencia) NO se valora: el motor conserva su rechazo seguro MONEDA_NO_SOPORTADA. Con configuración pero sin tasa autorizada se rechaza con el código de la tasa.
+      try { const v = await valorFuncionalAutorizadoTx(c, a.empresaId, ambitoC(a, actor), { monto, moneda, fecha: h.fecha }); moneda = v.monedaFuncional; monto = v.valor; }
+      catch (x) { if ((x as { errno?: number }).errno === 1146) { /* esquema de monedas no instalado: sin configuración */ } else if (!(x instanceof AccesoContable) || !["REGLA_NO_DEFINIDA", "CONFIG_FALTANTE", "MONEDAS_IGUALES"].includes(String((x as { codigo?: string }).codigo))) throw x; }
+    }
     return await contabilizarTx(c, a.empresaId, await usuario(c, actor), ambitoC(a, actor), { tipo: h.tipoEvento ?? TIPO_INGRESO_DEVOLUCION, origen: { tipo: h.origenTipo, id: h.origenId }, fecha: h.fecha, moneda, importes: { MONTO: monto } }, { laboratorio: politica.contabilizacion === "LABORATORIO" });
   } catch (e) { return traducir(e); }
 }

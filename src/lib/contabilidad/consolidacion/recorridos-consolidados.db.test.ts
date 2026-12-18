@@ -29,11 +29,11 @@ import { crearChequera } from "@/lib/tesoreria/chequeras";
 import { anularDesembolso, autorizarDesembolso, crearDesembolso, emitirTransferencia, solicitarDesembolso, type Desembolso } from "@/lib/tesoreria/desembolsos";
 import { conciliarManual, importarExtracto, listarLineas } from "@/lib/tesoreria/conciliacion";
 import { guardarPolitica } from "@/lib/tesoreria/politica";
-import { TIPO_EMITIDO, TIPO_LIQUIDADO } from "@/lib/tesoreria/contabilizacion";
+import { TIPO_EMITIDO, TIPO_LIQUIDADO, contabilizarIngreso, reversarHecho } from "@/lib/tesoreria/contabilizacion";
 import { definirReglaTx } from "@/lib/contabilidad/motor";
 import { activarSerie, anularVoucher, auditarNumeracion, autorizarVoucher, crearSerie, csvVouchers, desactivarSerie, generarVoucher, historialVoucher, listarVouchers, reimprimirVoucher } from "@/lib/tesoreria/vouchers";
 import { bloquearAmbito } from "@/lib/contabilidad/ambito";
-import { autorizarTipoCambio, liquidarDiferenciaCambiariaTx, reversarDiferenciaCambiariaTx, REGLAS_DIFERENCIA_SUGERIDAS } from "@/lib/contabilidad/diferencia-cambiaria";
+import { liquidarCobroMonedaExtranjeraTx, reversarCobroMonedaExtranjeraTx, valorizarCobroMonedaExtranjeraTx, autorizarTipoCambio, liquidarDiferenciaCambiariaTx, reversarDiferenciaCambiariaTx, REGLAS_DIFERENCIA_SUGERIDAS } from "@/lib/contabilidad/diferencia-cambiaria";
 import { configurarMonedas, definirMoneda, definirReglaDiferenciaCambio, registrarTipoCambio } from "@/lib/contabilidad/monedas/monedas";
 import { acreditarChequeRecibido, cancelarChequeRecibido, chequeRecibidoParaCobroTx, configurarVigenciaChequeRecibido, confirmarConsignacion, custodiarChequeRecibido, historialChequeRecibido, liberarChequeRecibidoDeCobroTx, listarChequesRecibidos, rechazarChequeRecibido, registrarChequeRecibido, solicitarConsignacion, vincularChequeRecibidoACobroTx } from "@/lib/tesoreria/cheques-recibidos";
 import { aplicarCompensacionCxpTx, reversarCompensacionCxpTx, REGLA_COMPENSACION_SUGERIDA, TIPO_EVENTO_COMPENSACION } from "@/lib/contabilidad/cxp/compensaciones";
@@ -1577,6 +1577,73 @@ describe.skipIf(!habilitado)("MIL-CONSOL-01 E: recorridos de negocio sobre el es
     for (const x of [k4, kHoy, kLejos, kOtroMonto]) await anularCheque(A, U, x.id, { version: await ver(x.id), motivo: "Cierre de la prueba H13" });
     // La base impide autorizar por quien declaró
     expect(await q("UPDATE tes_cheque_posfechado_lab SET autorizado_por=declarado_por WHERE id=?", [p4.id]).then(() => null, (x: unknown) => x)).not.toBeNull();
+  }, 240000);
+
+  it("E12 (MIL-CONSOL-08): cobro en USD — principal valorado por Tesorería a tasa autorizada + diferencia por aplicación: Bancos Q780, Clientes −Q750 (histórico), ganancia Q30; caso inverso, sin diferencia, varias facturas, rechazos y reversión conjunta", async () => {
+    const tx = async <T,>(fn: (c: PoolConnection) => Promise<T>) => { const c = await b.pool.getConnection(); try { await c.beginTransaction(); const r = await fn(c); await c.commit(); return r; } catch (e) { await c.rollback(); throw e; } finally { c.release(); } };
+    const ctx = { empresaId: 1, ambito: CA, actor };
+    const CA94 = { ...CA, usuarioId: 94 };
+    const rechaza = async (p: Promise<unknown>, codigo: string) => { const e = await p.then(() => null, x => x); expect(e, `debía rechazar ${codigo}`).not.toBeNull(); expect((e as { codigo?: string }).codigo).toBe(codigo); };
+    const dom = async () => ({ banco: await saldo(A, "1101"), cxc: await saldo(A, "1201"), gan: await saldo(A, "4301"), per: await saldo(A, "5301"), eventos: await conteo("cont_eventos", "entidad_id=10") });
+    const tasa = async (fecha: string, v: string, autorizar = true) => { const t = await registrarTipoCambio(1, 91, CA, { origen: "USD", destino: "GTQ", fecha, tasa: v, tipoFuente: "SINTETICO", fuente: `Tasa sintética E12-08 ${fecha}` }); if (autorizar) await autorizarTipoCambio(1, CA94, t.id); return t; };
+    const tipo = ORIGENES_INGRESO.CXC_COBRO.tipoEvento;
+    let n = 9000;
+    /** Cobro completo: Tesorería contabiliza el principal (moneda original USD) y E12 la diferencia por aplicación, en UNA transacción. */
+    const cobrar = (monto: string, fechaDoc: string, fechaLiq: string, apps: { id: string; monto: string }[], base = clave("cb")) => tx(async c => {
+      const origenId = ++n;
+      const cont = await contabilizarIngreso(c, A, U, { tipoEvento: tipo, origenTipo: "CXC_COBRO", origenId, fecha: fechaLiq, moneda: "USD", monto });
+      const r = await liquidarCobroMonedaExtranjeraTx(c, ctx, { moneda: "USD", montoIngreso: monto, fechaLiquidacion: fechaLiq, claveBase: base, aplicaciones: apps.map(a => ({ origenTipo: "FACTURA_CXC", origenId: a.id, monto: a.monto, fechaDocumento: fechaDoc })) });
+      return { origenId, cont, ...r };
+    });
+    // Sin tasas / sin autorizar: el motor sigue rechazando y NO se convierte nada (el principal USD jamás llega al motor)
+    const d0 = await dom();
+    await rechaza(tx(c => contabilizarIngreso(c, A, U, { tipoEvento: tipo, origenTipo: "CXC_COBRO", origenId: 8999, fecha: "2026-12-03", moneda: "USD", monto: "100.00" }) as Promise<unknown>), "CONTAB_TASA_NO_ENCONTRADA");
+    const tNo = await tasa("2026-12-03", "7.80", false);
+    await rechaza(tx(c => contabilizarIngreso(c, A, U, { tipoEvento: tipo, origenTipo: "CXC_COBRO", origenId: 8999, fecha: "2026-12-03", moneda: "USD", monto: "100.00" }) as Promise<unknown>), "CONTAB_TASA_NO_AUTORIZADA");   // tasa sin autorizar (traducida por Tesorería)
+    expect(await dom()).toEqual(d0);
+    await autorizarTipoCambio(1, CA94, tNo.id);
+    // 1. Aceptación: factura USD 100 contabilizada a Q750 (tasa 7.50), liquidada a Q780 → Bancos +780, Clientes −750, Ganancia 30
+    await tasa("2026-12-02", "7.50");
+    let d = await dom();
+    const r1 = await cobrar("100.00", "2026-12-02", "2026-12-03", [{ id: "FAC-USD-1", monto: "100.00" }]);
+    expect(r1).toMatchObject({ principalTotal: "780.00", monedaFuncional: "GTQ" }); expect(r1.diferencias[0]).toMatchObject({ diferencia: "30.00", resultado: "GANANCIA", repetido: false });
+    let d1 = await dom();
+    expect([d1.banco - d.banco, d1.cxc - d.cxc, d1.gan - d.gan, d1.per - d.per].map(x => Math.round(x * 100) / 100)).toEqual([780, -750, -30, 0]);
+    const fila = (await q("SELECT tasa_documento_id td, tasa_liquidacion_id tl FROM cont_diferencia_cambiaria_lab WHERE id=?", [r1.diferencias[0].id]))[0];
+    expect(Number(fila.tl)).toBe(r1.tasaLiquidacion.id); expect(Number(fila.td)).not.toBe(Number(fila.tl));   // ids de ambas tasas trazables
+    // 2. Idempotencia: el mismo cobro con la misma clave no duplica el efecto
+    const k2 = clave("cb");
+    d = await dom();
+    const a2 = await tx(async c => { const o = ++n; await contabilizarIngreso(c, A, U, { tipoEvento: tipo, origenTipo: "CXC_COBRO", origenId: o, fecha: "2026-12-03", moneda: "USD", monto: "10.00" }); await contabilizarIngreso(c, A, U, { tipoEvento: tipo, origenTipo: "CXC_COBRO", origenId: o, fecha: "2026-12-03", moneda: "USD", monto: "10.00" }); const x = await liquidarCobroMonedaExtranjeraTx(c, ctx, { moneda: "USD", montoIngreso: "10.00", fechaLiquidacion: "2026-12-03", claveBase: k2, aplicaciones: [{ origenTipo: "FACTURA_CXC", origenId: "FAC-USD-2", monto: "10.00", fechaDocumento: "2026-12-02" }] }); const y = await liquidarCobroMonedaExtranjeraTx(c, ctx, { moneda: "USD", montoIngreso: "10.00", fechaLiquidacion: "2026-12-03", claveBase: k2, aplicaciones: [{ origenTipo: "FACTURA_CXC", origenId: "FAC-USD-2", monto: "10.00", fechaDocumento: "2026-12-02" }] }); return { x, y }; });
+    expect(a2.y.diferencias[0].repetido).toBe(true); d1 = await dom();
+    expect([d1.banco - d.banco, d1.cxc - d.cxc, d1.gan - d.gan].map(x => Math.round(x * 100) / 100)).toEqual([78, -75, -3]);
+    // 3. Caso inverso: liquidada a Q720 → Bancos +720, Clientes −750, Pérdida 30
+    await tasa("2026-12-05", "7.50"); await tasa("2026-12-06", "7.20");
+    d = await dom(); const r3 = await cobrar("100.00", "2026-12-05", "2026-12-06", [{ id: "FAC-USD-3", monto: "100.00" }]);
+    expect(r3).toMatchObject({ principalTotal: "720.00" }); expect(r3.diferencias[0]).toMatchObject({ diferencia: "-30.00", resultado: "PERDIDA" }); d1 = await dom();
+    expect([d1.banco - d.banco, d1.cxc - d.cxc, d1.gan - d.gan, d1.per - d.per].map(x => Math.round(x * 100) / 100)).toEqual([720, -750, 0, 30]);
+    // 4. Sin diferencia: misma tasa → solo principal (Bancos +750, Clientes −750), sin asiento de diferencia
+    await tasa("2026-12-07", "7.50"); await tasa("2026-12-08", "7.50");
+    d = await dom(); const r4 = await cobrar("100.00", "2026-12-07", "2026-12-08", [{ id: "FAC-USD-4", monto: "100.00" }]);
+    expect(r4.diferencias[0].sinDiferencia).toBe(true); d1 = await dom();
+    expect([d1.banco - d.banco, d1.cxc - d.cxc, d1.gan - d.gan, d1.per - d.per].map(x => Math.round(x * 100) / 100)).toEqual([750, -750, 0, 0]);
+    // 5. Dos facturas en un cobro parcial/múltiple (USD 60 + 40) → Clientes −750 en total y 30 de ganancia
+    d = await dom(); const r5 = await cobrar("100.00", "2026-12-02", "2026-12-03", [{ id: "FAC-USD-5A", monto: "60.00" }, { id: "FAC-USD-5B", monto: "40.00" }]); d1 = await dom();
+    expect(r5.principalPorAplicacion.map(x => x.principal)).toEqual(["468.00", "312.00"]); expect(r5.diferencias.map(x => x.diferencia)).toEqual(["18.00", "12.00"]);
+    expect([d1.banco - d.banco, d1.cxc - d.cxc, d1.gan - d.gan].map(x => Math.round(x * 100) / 100)).toEqual([780, -750, -30]);
+    // 6. Rechazos seguros: aplicaciones que no suman el ingreso; residuo de redondeo sin política (tasa con 3 decimales); rollback conjunto sin efectos parciales
+    await tasa("2026-12-09", "7.805"); await tasa("2026-12-04", "7.50");
+    d = await dom();
+    await rechaza(cobrar("100.00", "2026-12-02", "2026-12-03", [{ id: "FAC-X", monto: "60.00" }]), "APLICACIONES_NO_CUADRAN");
+    await rechaza(cobrar("0.07", "2026-12-04", "2026-12-09", [{ id: "FAC-R1", monto: "0.03" }, { id: "FAC-R2", monto: "0.04" }]), "RESIDUO_REDONDEO_NO_POLITICA");
+    expect(await dom()).toEqual(d);
+    // 7. Reversión conjunta: Tesorería revierte el ingreso y E12 las diferencias en la misma transacción → neto cero
+    d = await dom();
+    const r7 = await cobrar("100.00", "2026-12-02", "2026-12-03", [{ id: "FAC-USD-7", monto: "100.00" }]);
+    await tx(async c => { await reversarCobroMonedaExtranjeraTx(c, ctx, { diferenciaIds: r7.diferencias.map(x => Number(x.id)), fecha: "2026-12-12", motivo: "Reversión conjunta de prueba" }); await reversarHecho(c, A, U, { tipo, origen: { tipo: "CXC_COBRO", id: r7.origenId }, motivo: "Reversión conjunta de prueba", fecha: "2026-12-12" }); });
+    d1 = await dom(); expect([d1.banco - d.banco, d1.cxc - d.cxc, d1.gan - d.gan].map(x => Math.round(x * 100) / 100)).toEqual([0, 0, 0]);
+    // 8. Aislamiento: otra entidad no ve las tasas ni las diferencias
+    await rechaza(tx(c => valorizarCobroMonedaExtranjeraTx(c, { empresaId: 1, ambito: CB, actor }, { moneda: "USD", montoIngreso: "100.00", fechaLiquidacion: "2026-12-03", aplicaciones: [{ origenTipo: "FACTURA_CXC", origenId: "X", monto: "100.00", fechaDocumento: "2026-12-02" }] })), "REGLA_NO_DEFINIDA");
   }, 240000);
 
   it("E04 (MIL-CONSOL-07 A): control de crédito integrado en la base consolidada — permitir, bloquear, cobro que libera, emisiones concurrentes, revocación, aislamiento por moneda/cliente/entidad/empresa, coexistencia con CxP y Tesorería, trazabilidad con el Mayor", async () => {
