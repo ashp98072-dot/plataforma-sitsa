@@ -31,6 +31,7 @@ import { conciliarManual, importarExtracto, listarLineas } from "@/lib/tesoreria
 import { guardarPolitica } from "@/lib/tesoreria/politica";
 import { TIPO_EMITIDO, TIPO_LIQUIDADO } from "@/lib/tesoreria/contabilizacion";
 import { definirReglaTx } from "@/lib/contabilidad/motor";
+import { activarSerie, anularVoucher, auditarNumeracion, autorizarVoucher, crearSerie, csvVouchers, desactivarSerie, generarVoucher, historialVoucher, listarVouchers, reimprimirVoucher } from "@/lib/tesoreria/vouchers";
 import { bloquearAmbito } from "@/lib/contabilidad/ambito";
 import { autorizarTipoCambio, liquidarDiferenciaCambiariaTx, reversarDiferenciaCambiariaTx, REGLAS_DIFERENCIA_SUGERIDAS } from "@/lib/contabilidad/diferencia-cambiaria";
 import { configurarMonedas, definirMoneda, definirReglaDiferenciaCambio, registrarTipoCambio } from "@/lib/contabilidad/monedas/monedas";
@@ -1355,6 +1356,64 @@ describe.skipIf(!habilitado)("MIL-CONSOL-01 E: recorridos de negocio sobre el es
     const dc = (await q("SELECT id FROM cont_diferencia_cambiaria_lab WHERE reversado_en IS NULL")) as { id: number }[];
     for (const d of dc) await ejecuta(c => reversarDiferenciaCambiariaTx(c, ctx, { id: Number(d.id), fecha: "2026-12-11", motivo: "Cierre de la prueba de concurrencia" }));
     expect(Number((await q("SELECT COUNT(*) n FROM cxp_compensacion_lab WHERE reversado_en IS NULL"))[0].n)).toBe(0);
+  });
+
+  it("I04 (MIL-CONSOL-07 C): series y vouchers configurables — numeración sintética consecutiva sin huecos, activación y autorización independientes, anulación que conserva el número, reimpresión, historial, concurrencia, aislamiento", async () => {
+    const rechaza = async (p: Promise<unknown>, codigo: string) => { const e = await p.then(() => null, x => x); expect(e, `debía rechazar ${codigo}`).not.toBeNull(); expect((e as { codigo?: string }).codigo).toBe(codigo); };
+    const AB = { empresaId: 1, entidadId: 11 };
+    const des = Number((await q("SELECT id FROM tes_desembolsos WHERE entidad_id=10 ORDER BY id LIMIT 1"))[0].id);
+    const asientos0 = await conteo("cont_asientos"), disp0 = await saldo(A, "1101");
+    // Serie: validaciones, duplicado, activación independiente
+    await rechaza(crearSerie(A, U, { tipo: "OTRO", codigo: "EG", prefijo: "VE" }), "CAMPO_INVALIDO");
+    await rechaza(crearSerie(A, U, { tipo: "EGRESO", codigo: "e g", prefijo: "VE" }), "CAMPO_INVALIDO");
+    const s1 = await crearSerie(A, U, { tipo: "EGRESO", codigo: "EG", prefijo: "VSE-EG", ancho: 5, inicio: 100 });
+    expect(s1).toMatchObject({ estado: "BORRADOR", siguiente: 100 });
+    await rechaza(crearSerie(A, U, { tipo: "EGRESO", codigo: "EG", prefijo: "OTRO" }), "SERIE_DUPLICADA");
+    await rechaza(crearSerie(A, U, { tipo: "INGRESO", codigo: "IN", prefijo: "VSE-EG" }), "SERIE_DUPLICADA");
+    await rechaza(generarVoucher(A, U, { serieId: s1.id, origenTipo: "MANUAL", origenId: 1, concepto: "Prueba", clave: clave("vch") }), "SERIE_NO_ACTIVA");
+    await rechaza(activarSerie(A, U, s1.id), "AUTORIZACION_INDEPENDIENTE");
+    expect((await activarSerie(A, U2, s1.id)).estado).toBe("ACTIVA");
+    await rechaza(activarSerie(AB, U2, s1.id), "SERIE_NO_ENCONTRADA");
+    expect((await q("UPDATE tes_voucher_series_lab SET es_sintetico=0 WHERE id=?", [s1.id]).then(() => null, (x: unknown) => x))).not.toBeNull();   // la base impide numeración no sintética
+    // Generación: origen validado, incompatibilidades, idempotencia, un voucher vigente por origen
+    await rechaza(generarVoucher(A, U, { serieId: s1.id, origenTipo: "DESEMBOLSO", origenId: 999999, concepto: "Prueba", clave: clave("vch") }), "ORIGEN_NO_ENCONTRADO");
+    await rechaza(generarVoucher(A, U, { serieId: s1.id, origenTipo: "INGRESO", origenId: 1, concepto: "Prueba", clave: clave("vch") }), "ORIGEN_INCOMPATIBLE");
+    await rechaza(generarVoucher(AB, U, { serieId: s1.id, origenTipo: "MANUAL", origenId: 1, concepto: "Prueba", clave: clave("vch") }), "SERIE_NO_ENCONTRADA");
+    const kv = clave("vch");
+    const v1 = await generarVoucher(A, U, { serieId: s1.id, origenTipo: "DESEMBOLSO", origenId: des, concepto: "Egreso de laboratorio", monto: "125.50", clave: kv });
+    expect(v1.voucher).toMatchObject({ codigo: "VSE-EG-00100", numero: 100, estado: "GENERADO", monto: "125.50" });
+    expect(await generarVoucher(A, U, { serieId: s1.id, origenTipo: "DESEMBOLSO", origenId: des, concepto: "Egreso de laboratorio", monto: "125.50", clave: kv })).toMatchObject({ reutilizado: true, voucher: { id: v1.voucher.id } });
+    await rechaza(generarVoucher(A, U, { serieId: s1.id, origenTipo: "DESEMBOLSO", origenId: des, concepto: "Otro concepto", monto: "125.50", clave: kv }), "CLAVE_REUTILIZADA");
+    await rechaza(generarVoucher(A, U, { serieId: s1.id, origenTipo: "DESEMBOLSO", origenId: des, concepto: "Egreso de laboratorio", clave: clave("vch") }), "ORIGEN_CON_VOUCHER");
+    // Autorización independiente
+    await rechaza(autorizarVoucher(A, U, v1.voucher.id, v1.voucher.version), "AUTORIZACION_INDEPENDIENTE");
+    await rechaza(autorizarVoucher(A, U2, v1.voucher.id, 99), "VERSION_OBSOLETA");
+    const va = await autorizarVoucher(A, U2, v1.voucher.id, v1.voucher.version); expect(va).toMatchObject({ estado: "AUTORIZADO", autorizadoPor: 92 });
+    // Concurrencia: 8 generaciones simultáneas obtienen números distintos y consecutivos
+    const par = await Promise.all(Array.from({ length: 8 }, (_, i) => generarVoucher(A, U, { serieId: s1.id, origenTipo: "MANUAL", origenId: 500 + i, concepto: `Concurrente ${i}`, clave: clave("vch") })));
+    expect(par.map(x => x.voucher.numero).sort((a, b) => a - b)).toEqual([101, 102, 103, 104, 105, 106, 107, 108]);
+    // Anulación: conserva el número, exige motivo, no se reimprime, el origen puede recibir otro voucher con el siguiente número
+    await rechaza(anularVoucher(A, U, v1.voucher.id, { motivo: "no", version: va.version }), "CAMPO_INVALIDO");
+    const an = await anularVoucher(A, U, v1.voucher.id, { motivo: "Voucher emitido por error en laboratorio", version: va.version });
+    expect(an).toMatchObject({ estado: "ANULADO", codigo: "VSE-EG-00100", anuladoPor: 91 });
+    await rechaza(anularVoucher(A, U, v1.voucher.id, { motivo: "Voucher emitido por error en laboratorio", version: an.version }), "VOUCHER_ESTADO_INVALIDO");
+    await rechaza(reimprimirVoucher(A, U, v1.voucher.id, { motivo: "Copia solicitada" }), "VOUCHER_ESTADO_INVALIDO");
+    const v2 = await generarVoucher(A, U, { serieId: s1.id, origenTipo: "DESEMBOLSO", origenId: des, concepto: "Egreso de laboratorio (reemplazo)", clave: clave("vch") });
+    expect(v2.voucher.numero).toBe(109);
+    // Reimpresión e historial
+    const ri = await reimprimirVoucher(A, U, v2.voucher.id, { motivo: "Copia para archivo" });
+    expect(ri.voucher.reimpresiones).toBe(1); expect(ri.leyenda).toContain("SINTÉTICA");
+    expect((await historialVoucher(A, v1.voucher.id)).map(h => h.accion)).toEqual(["GENERAR", "AUTORIZAR", "ANULAR"]);
+    expect((await historialVoucher(A, v2.voucher.id)).map(h => h.accion)).toEqual(["GENERAR", "REIMPRIMIR"]);
+    // Numeración sin huecos (el anulado conserva su número) y aislamiento
+    expect(await auditarNumeracion(A, s1.id)).toEqual({ total: 10, anulados: 1, huecos: [] });
+    expect(await listarVouchers(AB)).toEqual([]);
+    expect(csvVouchers(await listarVouchers(A))).toContain("VSE-EG-00100");
+    // Desactivar: ya no genera
+    expect((await desactivarSerie(A, U, s1.id, "Cierre de la serie de laboratorio")).estado).toBe("INACTIVA");
+    await rechaza(generarVoucher(A, U, { serieId: s1.id, origenTipo: "MANUAL", origenId: 900, concepto: "Prueba", clave: clave("vch") }), "SERIE_NO_ACTIVA");
+    // Sin efectos contables ni de disponibilidad
+    expect(await conteo("cont_asientos")).toBe(asientos0); expect(await saldo(A, "1101")).toBe(disp0);
   });
 
   it("E11/H13 (MIL-CONSOL-06 C): cheques recibidos y posfechados — registro, custodia, vencimiento, consignación independiente, acreditación con evidencia, rechazo, cancelación y contrato para CxC; sin tocar disponibilidad, Mayor ni cartera", async () => {

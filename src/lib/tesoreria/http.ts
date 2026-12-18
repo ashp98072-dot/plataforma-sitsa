@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { requireTenantTes } from "@/lib/tenant";
 import { ambitoDesdeRequest, errorAmbito } from "@/lib/contabilidad/ambito";
+import { activarSerie, anularVoucher, auditarNumeracion, autorizarVoucher, crearSerie, csvVouchers, desactivarSerie, generarVoucher, historialVoucher, listarSeries, listarVouchers, reimprimirVoucher } from "./vouchers";
 import { ErrorTes } from "./errores";
 import { actualizarCuentaBancaria, crearCuentaBancaria, listarCuentasBancarias } from "./cuentas";
 import { anularNumero, cambiarEstadoChequera, consumirNumero, crearChequera, inutilizarNumero, listarChequeras, listarEventos, listarNumeros } from "./chequeras";
@@ -318,6 +319,32 @@ export async function chequesRecibidosHttp(req: Request, slug: string, ruta: str
       if (a === "acreditar") return json({ cheque: await acreditarChequeRecibido(amb(c), c.actor, id, d) });
       if (a === "rechazar") return json({ cheque: await rechazarChequeRecibido(amb(c), c.actor, id, d) });
       if (a === "cancelar") return json({ cheque: await cancelarChequeRecibido(amb(c), c.actor, id, d) });
+    }
+    throw new ErrorTes("Ruta no encontrada.", 404, "NO_ENCONTRADO");
+  });
+}
+
+/** MIL-CONSOL-07 C (I04): series y vouchers. Series: crear/desactivar con `tes_politica`, activar y autorizar con `tes_autorizar`; generar, anular y reimprimir con `tes_bancos`. */
+export async function vouchersHttp(req: Request, slug: string, ruta: string[]) {
+  const [a, b, c2] = ruta, m = req.method;
+  const fila: Fila = m === "GET" ? "tes_bancos" : a === "series" ? (b === "activar" ? "tes_autorizar" : "tes_politica") : a === "autorizar" ? "tes_autorizar" : "tes_bancos";
+  return proteger(req, slug, fila, m === "GET" ? "ver" : "editar", async c => {
+    if (m === "GET" && !a) {
+      const vs = await listarVouchers(amb(c), { estado: c.sp.get("estado") ?? undefined, serieId: c.sp.get("serie") ? Number(c.sp.get("serie")) : undefined });
+      return c.sp.get("formato") === "csv" ? new NextResponse(csvVouchers(vs), { headers: { ...NO_STORE, "Content-Type": "text/csv; charset=utf-8", "Content-Disposition": 'attachment; filename="vouchers.csv"' } }) : json({ vouchers: vs });
+    }
+    if (m === "GET" && a === "series") return json({ series: await listarSeries(amb(c)) });
+    if (m === "GET" && a === "historial") return json({ historial: await historialVoucher(amb(c), entero(b, "Voucher")) });
+    if (m === "GET" && a === "numeracion") return json(await auditarNumeracion(amb(c), entero(b, "Serie")));
+    if (m === "POST" && a === "series" && !b) return json({ serie: await crearSerie(amb(c), c.actor, await cuerpo(req)) }, 201);
+    if (m === "POST" && a === "series" && b === "activar") return json({ serie: await activarSerie(amb(c), c.actor, entero(c2, "Serie")) });
+    if (m === "POST" && a === "series" && b === "desactivar") return json({ serie: await desactivarSerie(amb(c), c.actor, entero(c2, "Serie"), (await cuerpo(req)).motivo) });
+    if (m === "POST" && !a) { const r = await generarVoucher(amb(c), c.actor, await cuerpo(req)); return json(r, r.reutilizado ? 200 : 201); }
+    if (m === "POST" && b) {
+      const d = await cuerpo(req), id = entero(b, "Voucher");
+      if (a === "autorizar") return json({ voucher: await autorizarVoucher(amb(c), c.actor, id, d.version) });
+      if (a === "anular") return json({ voucher: await anularVoucher(amb(c), c.actor, id, d) });
+      if (a === "reimprimir") return json(await reimprimirVoucher(amb(c), c.actor, id, d));
     }
     throw new ErrorTes("Ruta no encontrada.", 404, "NO_ENCONTRADO");
   });

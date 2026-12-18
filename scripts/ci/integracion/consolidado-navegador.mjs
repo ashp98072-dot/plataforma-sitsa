@@ -81,7 +81,7 @@ try {
   // Calentamiento de TODAS las rutas nuevas de MIL-CONSOL-03 (páginas y API) una por una, antes de operar: compilar varias a la vez rompe next dev («Manifest file is empty»)
   { const E0 = insumos.entidadId, RA = '/api/empresas/qa/contabilidad';
     for (const r of [`/e/qa/contabilidad/reportes-financieros`, `/e/qa/contabilidad/catalogo-grupos`, `${RA}/reportes-lab/compras-ventas?entidad=${E0}`, `${RA}/reportes-lab/proveedores-mayor?entidad=${E0}`, `${RA}/reportes-lab/bancos-mayor?entidad=${E0}`, `${RA}/estados/jerarquia?entidad=${E0}`, `${RA}/estados/trazabilidad?entidad=${E0}&asientoId=1`, `${RA}/reportes/diario?entidad=${E0}&desde=2026-12-01&hasta=2026-12-31`, `${RA}/reportes/balance?entidad=${E0}&desde=2026-12-01&hasta=2026-12-31`, `${RA}/estados/cierre/precierre?entidad=${E0}&tipo=MENSUAL&desde=2019-03-01&hasta=2019-03-31`, `${RA}/estados/cierre/lista?entidad=${E0}`,
-      ...['transitos', 'transferencias', 'movimientos', 'disponibilidad', 'cheques-obligaciones'].map(n => `${RA}/tesoreria/${n}?entidad=${E0}`), ...['transitos/liquidar/1', 'transitos/desconciliar/1', 'transitos/historial/1', 'formatos-cheque', 'formatos-cheque/verificar/1', 'formatos-cheque/vista-previa/1', 'formatos-cheque/aprobar/1', 'formatos-cheque/retirar/1', 'formatos-cheque/historial', 'cheques-recibidos', 'cheques-recibidos/historial/1', 'cheques-recibidos/custodiar/1', 'cheques-recibidos/consignar/1', 'cheques-recibidos/confirmar/1', 'cheques-recibidos/acreditar/1', 'cheques-recibidos/rechazar/1', 'cheques-recibidos/cancelar/1', 'cheques-recibidos/politica'].map(n => `${RA}/tesoreria/${n}?entidad=${E0}`)]) {
+      ...['transitos', 'transferencias', 'movimientos', 'disponibilidad', 'cheques-obligaciones'].map(n => `${RA}/tesoreria/${n}?entidad=${E0}`), ...['transitos/liquidar/1', 'transitos/desconciliar/1', 'transitos/historial/1', 'formatos-cheque', 'formatos-cheque/verificar/1', 'formatos-cheque/vista-previa/1', 'formatos-cheque/aprobar/1', 'formatos-cheque/retirar/1', 'formatos-cheque/historial', 'cheques-recibidos', 'cheques-recibidos/historial/1', 'cheques-recibidos/custodiar/1', 'cheques-recibidos/consignar/1', 'cheques-recibidos/confirmar/1', 'cheques-recibidos/acreditar/1', 'cheques-recibidos/rechazar/1', 'cheques-recibidos/cancelar/1', 'cheques-recibidos/politica', 'vouchers', 'vouchers/series', 'vouchers/historial/1', 'vouchers/autorizar/1', 'vouchers/anular/1', 'vouchers/reimprimir/1', 'vouchers/numeracion/1', 'vouchers/series/activar/1'].map(n => `${RA}/tesoreria/${n}?entidad=${E0}`)]) {
       for (let i = 0; i < 4; i++) { let st = 0; try { st = (await ctxA.request.get(`${BASE}${r}`, { timeout: T })).status(); } catch { /* reintento */ } if (st > 0 && st < 500) break; await new Promise(x => setTimeout(x, 3000)); }
     } }
 
@@ -503,6 +503,50 @@ try {
     check('E11: los cheques recibidos no aparecen entre los emitidos', Number((await qd("SELECT COUNT(*) n FROM tes_cheques WHERE entidad_id=? AND CAST(numero AS CHAR) LIKE 'NAV-R%'", [E]))[0].n) === 0);
     check('E11: otra empresa no accede', aislado(await http(ctxB, 'GET', `${rb}?entidad=${E}`)));
     await ctx92b.close(); }
+
+  // 5g) MIL-CONSOL-07 C — I04: series y vouchers sintéticos con escritores reales (sin efectos contables ni de disponibilidad)
+  { const ctx92c = await browser.newContext(); await ctx92c.addCookies([{ name: 'sitsa_session', value: await token(92, 'u92', 1, 'qa'), url: BASE }]);
+    const rv = `/api/empresas/qa/contabilidad/tesoreria/vouchers`;
+    const asientos0 = Number((await qd("SELECT COUNT(*) n FROM cont_asientos WHERE entidad_id=?", [E]))[0].n);
+    const recargar = async () => { await page.reload({ waitUntil: 'domcontentloaded', timeout: T }); await page.getByLabel('Entidad contable').selectOption(String(E)); await page.getByRole('tab', { name: 'Series y vouchers' }).click(); await page.getByRole('table', { name: 'Series de vouchers' }).waitFor({ timeout: 60000 }); };
+    await abrirTab('Series y vouchers', 'Entidad contable');
+    await page.getByLabel('Código de serie').fill('NAV'); await page.getByLabel('Prefijo de la serie').fill('VSE-NAV'); await page.getByLabel('Ancho del número').fill('5'); await page.getByLabel('Número inicial').fill('10');
+    await page.getByRole('button', { name: 'Crear serie' }).click(); await page.getByRole('status').filter({ hasText: 'Serie creada.' }).waitFor({ timeout: 60000 });
+    const ser = (await qd("SELECT id, estado, es_sintetico FROM tes_voucher_series_lab WHERE entidad_id=? AND codigo='NAV'", [E]))[0];
+    check('I04: la serie nace en BORRADOR y sintética', ser.estado === 'BORRADOR' && Number(ser.es_sintetico) === 1);
+    await page.getByRole('button', { name: `Activar serie ${ser.id}` }).click(); await page.getByRole('alert').filter({ hasText: /otra persona/ }).waitFor({ timeout: 60000 });
+    check('I04: quien crea la serie no puede activarla', (await qd("SELECT estado FROM tes_voucher_series_lab WHERE id=?", [ser.id]))[0].estado === 'BORRADOR');
+    const act = await http(ctx92c, 'POST', `${rv}/series/activar/${ser.id}?entidad=${E}`, {});
+    check('I04: otra persona activa la serie', act.status === 200 && act.json.serie.estado === 'ACTIVA', act.json);
+    await recargar();
+    await page.getByLabel('Serie del voucher').selectOption(String(ser.id)); await page.getByLabel('Documento de origen').fill('7001'); await page.getByLabel('Concepto del voucher').fill('Voucher de recorrido'); await page.getByLabel('Monto del voucher').fill('45.00');
+    await page.getByRole('button', { name: 'Generar voucher' }).click(); await page.getByRole('status').filter({ hasText: 'Voucher generado.' }).waitFor({ timeout: 60000 });
+    const v = (await qd("SELECT id, codigo, estado, version FROM tes_vouchers_lab WHERE entidad_id=? AND origen_id=7001", [E]))[0];
+    check('I04: el voucher recibe el primer número de la serie', v.codigo === 'VSE-NAV-00010' && v.estado === 'GENERADO', v);
+    await page.getByRole('button', { name: `Autorizar voucher ${v.id}` }).click(); await page.getByRole('alert').filter({ hasText: /otra persona/ }).waitFor({ timeout: 60000 });
+    const au = await http(ctx92c, 'POST', `${rv}/autorizar/${v.id}?entidad=${E}`, { version: Number(v.version) });
+    check('I04: otra persona autoriza el voucher', au.status === 200 && au.json.voucher.estado === 'AUTORIZADO', au.json);
+    await recargar();
+    await page.getByLabel('Motivo de la acción del voucher').fill('Copia solicitada por archivo');
+    await page.getByRole('button', { name: `Reimprimir voucher ${v.id}` }).click(); await page.getByRole('status').filter({ hasText: 'Voucher reimpreso.' }).waitFor({ timeout: 60000 });
+    check('I04: la reimpresión queda contada', Number((await qd("SELECT reimpresiones n FROM tes_vouchers_lab WHERE id=?", [v.id]))[0].n) === 1);
+    await page.getByLabel('Motivo de la acción del voucher').fill('Voucher emitido por error en recorrido');
+    await page.getByRole('button', { name: `Anular voucher ${v.id}` }).click(); await page.getByRole('status').filter({ hasText: 'Voucher anulado.' }).waitFor({ timeout: 60000 });
+    const an = (await qd("SELECT estado, codigo FROM tes_vouchers_lab WHERE id=?", [v.id]))[0];
+    check('I04: la anulación conserva el número', an.estado === 'ANULADO' && an.codigo === 'VSE-NAV-00010');
+    await page.getByRole('table', { name: new RegExp(`Historial del voucher ${v.id}`) }).waitFor({ timeout: 60000 });
+    const th = await page.locator('body').innerText();
+    check('I04: el historial muestra generación, autorización, reimpresión y anulación', ['GENERAR', 'AUTORIZAR', 'REIMPRIMIR', 'ANULAR'].every(a => th.includes(a)));
+    await page.getByLabel('Documento de origen').fill('7001'); await page.getByLabel('Concepto del voucher').fill('Reemplazo'); await page.getByLabel('Serie del voucher').selectOption(String(ser.id));
+    await page.getByRole('button', { name: 'Generar voucher' }).click(); await page.getByRole('status').filter({ hasText: 'Voucher generado.' }).waitFor({ timeout: 60000 });
+    check('I04: el origen recibe un voucher nuevo con el número siguiente', Number((await qd("SELECT COUNT(*) n FROM tes_vouchers_lab WHERE entidad_id=? AND codigo='VSE-NAV-00011'", [E]))[0].n) === 1);
+    await page.getByRole('button', { name: `Auditar numeración ${ser.id}` }).click(); await page.getByRole('note').filter({ hasText: 'huecos: ninguno' }).waitFor({ timeout: 60000 });
+    await foto('i04-vouchers');
+    const rutaV = `${out}/vouchers.csv`; await descargar(page.getByRole('link', { name: 'Exportar vouchers (CSV)' }), rutaV);
+    check('I04: CSV con vouchers y estados', /VSE-NAV-00010/.test(fs.readFileSync(rutaV, 'utf8')) && /ANULADO/.test(fs.readFileSync(rutaV, 'utf8')));
+    check('I04: no hay efectos contables', Number((await qd("SELECT COUNT(*) n FROM cont_asientos WHERE entidad_id=?", [E]))[0].n) === asientos0);
+    check('I04: otra empresa no accede', aislado(await http(ctxB, 'GET', `${rv}?entidad=${E}`)));
+    await ctx92c.close(); }
   // 6) H11: trazabilidad cheque ↔ obligación (cheques sembrados por la prueba H11 del mismo job: acreditado, pago reversado)
   await page.reload({ waitUntil: 'domcontentloaded', timeout: T }); await page.getByLabel('Entidad contable').selectOption(String(E));
   await abrirTab('Cheques y obligaciones', 'Entidad contable');
