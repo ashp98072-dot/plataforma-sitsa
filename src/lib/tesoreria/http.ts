@@ -1,3 +1,4 @@
+import { autorizarPosfechado, cancelarPosfechado, configurarPoliticaPosfechados, declararPosfechado, historialPosfechado, listarPosfechados, obtenerPoliticaPosfechados, rechazarPosfechado, reponerPosfechado } from "./cheques-posfechados";
 import { NextResponse } from "next/server";
 import { requireTenantTes } from "@/lib/tenant";
 import { ambitoDesdeRequest, errorAmbito } from "@/lib/contabilidad/ambito";
@@ -345,6 +346,27 @@ export async function vouchersHttp(req: Request, slug: string, ruta: string[]) {
       if (a === "autorizar") return json({ voucher: await autorizarVoucher(amb(c), c.actor, id, d.version) });
       if (a === "anular") return json({ voucher: await anularVoucher(amb(c), c.actor, id, d) });
       if (a === "reimprimir") return json(await reimprimirVoucher(amb(c), c.actor, id, d));
+    }
+    throw new ErrorTes("Ruta no encontrada.", 404, "NO_ENCONTRADO");
+  });
+}
+
+/** MIL-CONSOL-07 D (H13): posfechados emitidos. Política y autorización con filas propias; el resto con `tes_cheques`. */
+export async function posfechadosHttp(req: Request, slug: string, ruta: string[]) {
+  const [a, b] = ruta, m = req.method;
+  const fila: Fila = m === "GET" ? "tes_cheques" : a === "politica" ? "tes_politica" : a === "autorizar" ? "tes_autorizar" : "tes_cheques";
+  return proteger(req, slug, fila, m === "GET" ? "ver" : "editar", async c => {
+    if (m === "GET" && !a) return json({ posfechados: await listarPosfechados(amb(c), { estado: c.sp.get("estado") ?? undefined }) });
+    if (m === "GET" && a === "politica") return json({ politica: await obtenerPoliticaPosfechados(amb(c)) });
+    if (m === "GET" && a === "historial") return json({ historial: await historialPosfechado(amb(c), entero(b, "Posfechado")) });
+    if (m === "PUT" && a === "politica") return json({ politica: await configurarPoliticaPosfechados(amb(c), c.actor, await cuerpo(req)) });
+    if (m === "POST" && a === "declarar") return json({ posfechado: await declararPosfechado(amb(c), c.actor, entero((await cuerpo(req)).chequeId, "Cheque")) }, 201);
+    if (m === "POST" && b) {
+      const d = await cuerpo(req), id = entero(b, "Posfechado");
+      if (a === "autorizar") return json({ posfechado: await autorizarPosfechado(amb(c), c.actor, id, d.version) });
+      if (a === "rechazar") return json({ posfechado: await rechazarPosfechado(amb(c), c.actor, id, d) });
+      if (a === "cancelar") return json({ posfechado: await cancelarPosfechado(amb(c), c.actor, id, d) });
+      if (a === "reponer") return json(await reponerPosfechado(amb(c), c.actor, id, d));
     }
     throw new ErrorTes("Ruta no encontrada.", 404, "NO_ENCONTRADO");
   });

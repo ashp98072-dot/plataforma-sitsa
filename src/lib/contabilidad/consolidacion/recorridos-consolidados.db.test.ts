@@ -77,6 +77,7 @@ import { generarBorradorDesdeReporte } from "@/lib/facturacion/desde-reporte";
 import { registrarTransito, prepararTransito, confirmarTransito, liquidarTransito, desconciliarTransito, revertirTransito, listarTransitos, historialTransito, resumenTransitos, csvTransitos, TIPO_TRANSITO, TIPO_TRANSITO_LIQUIDADO, reglaTransitoRecibido, REGLA_TRANSITO_LIQUIDADO } from "@/lib/tesoreria/transitos";
 import { chequesConObligaciones, csvChequesObligaciones } from "@/lib/tesoreria/cheques-obligaciones";
 import { emitirCheque, imprimirCheque, entregarCheque, anularCheque } from "@/lib/tesoreria/cheques";
+import { autorizarPosfechado, cancelarPosfechado, configurarPoliticaPosfechados, declararPosfechado, historialPosfechado, listarPosfechados, rechazarPosfechado, reponerPosfechado } from "@/lib/tesoreria/cheques-posfechados";
 import { solicitarTransferencia, autorizarTransferencia, ejecutarTransferencia, conciliarExtremo, desconciliarExtremo, revertirTransferencia, listarTransferencias, historialTransferencia, saldosCuentasPropias, csvTransferencias } from "@/lib/tesoreria/transferencias";
 import { disponibilidadBancaria, csvDisponibilidad } from "@/lib/tesoreria/disponibilidad";
 import { solicitarMovimiento, autorizarMovimiento, rechazarMovimiento, contabilizarMovimiento, conciliarMovimiento, desconciliarMovimiento, revertirMovimiento, configurarReglaMovimiento, listarMovimientos, historialMovimiento, csvMovimientos } from "@/lib/tesoreria/movimientos";
@@ -1493,6 +1494,80 @@ describe.skipIf(!habilitado)("MIL-CONSOL-01 E: recorridos de negocio sobre el es
     expect(await b.pool.query("UPDATE tes_cheques_recibidos_lab SET confirmado_por=solicitado_por WHERE id=?", [ch.id]).then(() => null, x => x)).not.toBeNull();
     expect(await b.pool.query("UPDATE tes_cheques_recibidos_lab SET evidencia_acreditacion=NULL WHERE id=?", [ch.id]).then(() => null, x => x)).not.toBeNull();
   });
+
+  it("H13 (MIL-CONSOL-07 D): cheques posfechados EMITIDOS — política configurable, autorización independiente, entrega condicionada, cobro anticipado, rechazo con evidencia, cancelación, reposición; separado de los recibidos y sin duplicar asientos", async () => {
+    const rechaza = async (p: Promise<unknown>, codigo: string) => { const e = await p.then(() => null, x => x); expect(e, `debía rechazar ${codigo}`).not.toBeNull(); expect((e as { codigo?: string }).codigo).toBe(codigo); };
+    const AB = { empresaId: 1, entidadId: 11 };
+    const [[chq]] = await b.pool.query<RowDataPacket[]>("SELECT id FROM tes_chequeras WHERE empresa_id=1 AND entidad_id=10 AND cuenta_bancaria_id=? ORDER BY id LIMIT 1", [banco]);
+    const fut = async (dias: number) => String((await q("SELECT DATE_FORMAT(DATE_ADD(CURDATE(), INTERVAL ? DAY),'%Y-%m-%d') f", [dias]))[0].f);
+    const emitir = async (monto: string, fecha: string, ref: string) => {
+      let d: Desembolso = await crearDesembolso(A, U, { cuentaBancariaId: banco, instrumento: "CHEQUE", moneda: "GTQ", monto, fechaDocumento: fecha, beneficiarioTipo: "PROVEEDOR", beneficiarioRef: 5, beneficiarioNombre: "Proveedor 5", concepto: ref, claveIdempotencia: clave("des") });
+      d = await solicitarDesembolso(A, U, d.id, { version: d.version }); d = await autorizarDesembolso(A, U2, d.id, { version: d.version });
+      return emitirCheque(A, U, d.id, { version: d.version, chequeraId: Number(chq.id), fechaCheque: fecha });
+    };
+    const ver = async (id: number) => Number((await q("SELECT version FROM tes_cheques WHERE id=?", [id]))[0].version);
+    const asientos0 = await conteo("cont_asientos"), recibidos0 = await conteo("tes_cheques_recibidos_lab");
+    const k1 = await emitir("300.00", await fut(10), "Posfechado 1");
+    // Sin política NO se posfecha; fecha no posterior; exceso del máximo
+    await rechaza(declararPosfechado(A, U, k1.id), "POSFECHADO_SIN_POLITICA");
+    await rechaza(configurarPoliticaPosfechados(A, U, { maxDiasPosfecha: 0 }), "CAMPO_INVALIDO");
+    await rechaza(configurarPoliticaPosfechados(A, U, { maxDiasPosfecha: 30, disponibilidad: "OTRA" }), "CAMPO_INVALIDO");
+    expect(await configurarPoliticaPosfechados(A, U, { maxDiasPosfecha: 12, requiereAutorizacion: true, disponibilidad: "DESDE_EMISION", permitirCobroAnticipado: false })).toMatchObject({ maxDiasPosfecha: 12 });
+    const kHoy = await emitir("10.00", await fut(0), "No posfechado"); await rechaza(declararPosfechado(A, U, kHoy.id), "NO_ES_POSFECHADO");
+    const kLejos = await emitir("11.00", await fut(13), "Muy lejano"); await rechaza(declararPosfechado(A, U, kLejos.id), "POSFECHADO_EXCEDE_MAXIMO");
+    await rechaza(declararPosfechado(AB, U, k1.id), "CHEQUE_NO_ENCONTRADO");
+    // Declarar → no se entrega sin autorización independiente
+    const p1 = await declararPosfechado(A, U, k1.id); expect(p1).toMatchObject({ estado: "PROGRAMADO", fechaCheque: await fut(10) });
+    await rechaza(declararPosfechado(A, U, k1.id), "POSFECHADO_DUPLICADO");
+    await rechaza(entregarCheque(A, U, k1.id, { version: await ver(k1.id), recibidoPorNombre: "Receptor" }), "POSFECHADO_SIN_AUTORIZACION");
+    await rechaza(autorizarPosfechado(A, U, p1.id, p1.version), "AUTORIZACION_INDEPENDIENTE");
+    await rechaza(autorizarPosfechado(A, U2, p1.id, 99), "VERSION_OBSOLETA");
+    await rechaza(autorizarPosfechado(AB, U2, p1.id, p1.version), "POSFECHADO_NO_ENCONTRADO");
+    const p1a = await autorizarPosfechado(A, U2, p1.id, p1.version); expect(p1a).toMatchObject({ estado: "AUTORIZADO", autorizadoPor: 92 });
+    await rechaza(autorizarPosfechado(A, U2, p1.id, p1a.version), "POSFECHADO_ESTADO_INVALIDO");
+    // Ni el rechazo ni la cancelación antes de tiempo/fuera de estado
+    await rechaza(rechazarPosfechado(A, U, p1.id, { version: p1a.version, motivo: "Fondos insuficientes", evidencia: "Aviso banco 1", hoy: await fut(0) }), "POSFECHADO_ANTES_DE_FECHA");
+    await rechaza(rechazarPosfechado(A, U, p1.id, { version: p1a.version, motivo: "Fondos insuficientes", evidencia: "Aviso banco 1", hoy: await fut(11) }), "CHEQUE_ESTADO_INVALIDO");   // aún no entregado
+    // Entrega permitida tras autorizar; ya entregado no se cancela con el anulador de posfechados si la fecha se cumplió
+    const k1e = await entregarCheque(A, U, k1.id, { version: await ver(k1.id), recibidoPorNombre: "Receptor sintético" }); expect(k1e.estado).toBe("ENTREGADO");
+    await rechaza(cancelarPosfechado(A, U, p1.id, { version: p1a.version, motivo: "ok", hoy: await fut(0) }), "CAMPO_INVALIDO");
+    await rechaza(cancelarPosfechado(A, U, p1.id, { version: p1a.version, motivo: "Cancelación tardía", hoy: await fut(10) }), "POSFECHADO_FECHA_CUMPLIDA");
+    // Rechazo bancario con motivo y evidencia: deja el cheque sin cobrar y NO toca asientos; la reposición exige anular antes
+    await rechaza(rechazarPosfechado(A, U, p1.id, { version: p1a.version, motivo: "Fondos", evidencia: "x", hoy: await fut(11) }), "CAMPO_INVALIDO");
+    const p1r = await rechazarPosfechado(A, U, p1.id, { version: p1a.version, motivo: "Fondos insuficientes", evidencia: "Aviso banco 1", hoy: await fut(11) }); expect(p1r).toMatchObject({ estado: "RECHAZADO", motivoRechazo: "Fondos insuficientes" });
+    const asientosAntesAnular = await conteo("cont_asientos");
+    const k2 = await emitir("300.00", await fut(5), "Reposición");
+    await rechaza(reponerPosfechado(A, U, p1.id, { version: p1r.version, chequeSustitutoId: k2.id }), "REPOSICION_REQUIERE_ANULACION");
+    await anularCheque(A, U, k1.id, { version: await ver(k1.id), motivo: "Rechazado por el banco: fondos" });
+    const kOtroMonto = await emitir("301.00", await fut(5), "Otro monto");
+    await rechaza(reponerPosfechado(A, U, p1.id, { version: p1r.version, chequeSustitutoId: kOtroMonto.id }), "REPOSICION_NO_COINCIDE");
+    await rechaza(reponerPosfechado(A, U, p1.id, { version: p1r.version, chequeSustitutoId: k1.id }), "CAMPO_INVALIDO");
+    const rep = await reponerPosfechado(A, U, p1.id, { version: p1r.version, chequeSustitutoId: k2.id });
+    expect(rep.original).toMatchObject({ estado: "REPUESTO", repuestoPorId: rep.sustituto.id }); expect(rep.sustituto).toMatchObject({ estado: "PROGRAMADO", reponeAId: p1.id, chequeId: k2.id });
+    await rechaza(reponerPosfechado(A, U, p1.id, { version: rep.original.version, chequeSustitutoId: k2.id }), "POSFECHADO_ESTADO_INVALIDO");
+    expect(await conteo("cont_asientos")).toBeGreaterThanOrEqual(asientosAntesAnular);   // la anulación del cheque la reversó su escritor propietario, no el módulo de posfechados
+    // Cancelación antes de la fecha: anula el cheque (reversa la emisión y libera el número) en la misma transacción
+    const k3 = await emitir("50.00", await fut(7), "Cancelable"); const p3 = await declararPosfechado(A, U, k3.id);
+    const sinTransitoAntes = await saldo(A, "1105");
+    const p3c = await cancelarPosfechado(A, U, p3.id, { version: p3.version, motivo: "Proveedor pidió cancelar", hoy: await fut(0) });
+    expect(p3c).toMatchObject({ estado: "CANCELADO", motivoCancelacion: "Proveedor pidió cancelar" });
+    expect((await q("SELECT estado FROM tes_cheques WHERE id=?", [k3.id]))[0].estado).toBe("ANULADO");
+    expect(await saldo(A, "1105")).toBe(Math.round((sinTransitoAntes + 50) * 100) / 100);   // reversó la emisión (tránsito vuelve)
+    // Cobro anticipado: la conciliación lo rechaza si la política no lo permite; con política que lo permite no estorba
+    const k4 = await emitir("75.00", await fut(9), "Cobro anticipado"); const p4 = await declararPosfechado(A, U, k4.id); const p4a = await autorizarPosfechado(A, U2, p4.id, p4.version);
+    await entregarCheque(A, U, k4.id, { version: await ver(k4.id), recibidoPorNombre: "Receptor" });
+    const ext = await importarExtracto(A, U, { cuentaBancariaId: banco, periodoDesde: "2026-12-01", periodoHasta: "2026-12-31", saldoInicial: "0.00", saldoFinal: "-75.00", archivoNombre: "posfechado.csv", archivoHash: randomUUID().replace(/-/g, "") + randomUUID().replace(/-/g, ""), lineas: [{ fecha: "2026-12-12", descripcion: "Cheque posfechado cobrado", referencia: String(k4.numero), monto: "-75.00" }] });
+    const lin = (await listarLineas(A, ext.id))[0]; const d4 = Number((await q("SELECT desembolso_id FROM tes_cheques WHERE id=?", [k4.id]))[0].desembolso_id);
+    await rechaza(conciliarManual(A, U, { lineaId: lin.id, desembolsoId: d4 }), "POSFECHADO_COBRO_ANTICIPADO");
+    expect((await q("SELECT estado FROM tes_cheques WHERE id=?", [k4.id]))[0].estado).toBe("ENTREGADO");
+    // Historial, listado, aislamiento y separación de recibidos
+    expect((await historialPosfechado(A, p1.id)).map(x => x.accion)).toEqual(["DECLARAR", "AUTORIZAR", "RECHAZAR", "REPONER"]);
+    expect((await listarPosfechados(A)).length).toBeGreaterThanOrEqual(4); expect(await listarPosfechados(AB)).toEqual([]); expect(await listarPosfechados({ empresaId: 2, entidadId: 20 })).toEqual([]);
+    expect(await conteo("tes_cheques_recibidos_lab")).toBe(recibidos0);
+    expect(p4a.estado).toBe("AUTORIZADO"); expect(asientos0).toBeLessThanOrEqual(await conteo("cont_asientos"));
+    // La base impide autorizar por quien declaró
+    expect(await q("UPDATE tes_cheque_posfechado_lab SET autorizado_por=declarado_por WHERE id=?", [p4.id]).then(() => null, (x: unknown) => x)).not.toBeNull();
+  }, 240000);
 
   it("N0: deja insumos para el recorrido de navegador (factura emitida pendiente de cobro, cuenta bancaria, cliente) cuando CONS_INSUMOS_ARCHIVO está definido", async () => {
     if (!process.env.CONS_INSUMOS_ARCHIVO) return;

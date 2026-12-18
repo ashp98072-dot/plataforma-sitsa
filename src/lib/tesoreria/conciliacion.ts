@@ -119,10 +119,12 @@ const normal = (s: unknown) => String(s ?? "").trim().toUpperCase();
 const referenciasDe = (d: RowDataPacket) => [d.numero_voucher, d.referencia_pago, d.numero != null ? String(d.numero) : null, d.numero != null ? `${d.serie}${d.numero}` : null].filter(Boolean).map(normal);
 
 import { contabilizarDesembolso, reversarHecho, TIPO_LIQUIDADO } from "./contabilizacion";
+import { exigirCobroNoAnticipadoTx } from "./cheques-posfechados";
 async function aplicarTx(c: PoolConnection, a: AmbitoTes, actor: ActorTes, linea: RowDataPacket, d: RowDataPacket, tipo: "AUTOMATICA" | "MANUAL", regla: string | null) {
   if (d.instrumento === "CHEQUE") {
     if (!d.cheque_id) throw new ErrorTes("El desembolso con cheque no tiene un cheque vigente.", 409, "TRANSICION_INVALIDA");
     if (d.cheque_estado !== "ENTREGADO") throw new ErrorTes("El cheque debe estar ENTREGADO antes de conciliarlo (hoy: " + d.cheque_estado + ").", 409, "CHEQUE_NO_ENTREGADO");
+    await exigirCobroNoAnticipadoTx(c, a, Number(d.cheque_id), linea.fecha instanceof Date ? new Date(linea.fecha.getTime() - linea.fecha.getTimezoneOffset() * 60000).toISOString().slice(0, 10) : String(linea.fecha).slice(0, 10));   // MIL-CONSOL-07 D (H13)
     await c.query("UPDATE tes_cheques SET estado='COBRADO', version=version+1 WHERE empresa_id=? AND entidad_id=? AND id=?", [a.empresaId, a.entidadId, d.cheque_id]);
   }
   await c.query("UPDATE tes_desembolsos SET estado='LIQUIDADO', version=version+1 WHERE empresa_id=? AND entidad_id=? AND id=?", [a.empresaId, a.entidadId, d.id]);

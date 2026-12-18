@@ -60,6 +60,7 @@
     "src/lib/tesoreria/sql/tes-h12-formatos-cheque-laboratorio.sql",
     "src/lib/tesoreria/sql/tes-e11-cheques-recibidos-laboratorio.sql",
   "src/lib/tesoreria/sql/tes-i04-vouchers-laboratorio.sql",
+  "src/lib/tesoreria/sql/tes-h13-posfechados-emitidos-laboratorio.sql",
     "src/lib/contabilidad/sql/cont-lab-asiento-operacion-laboratorio.sql",
     "src/lib/contabilidad/sql/cont-b15-reverso-asiento-laboratorio.sql",
   "sql/mil-cxc-abiertos-neutros-lab.sql",

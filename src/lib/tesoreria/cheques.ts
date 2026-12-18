@@ -1,6 +1,7 @@
 import type { PoolConnection, ResultSetHeader, RowDataPacket } from "mysql2/promise";
 import { getPool } from "@/lib/db";
 import { reversarVinculosTx } from "./puertos-vinculos";
+import { exigirPosfechadoEntregableTx } from "./cheques-posfechados";
 import { ErrorTes, ErroresTes } from "./errores";
 import { bloquear, conTxTes, entero, registrarEvento, texto, type ActorTes, type AmbitoTes } from "./nucleo";
 import { obtenerPoliticaTx } from "./politica";
@@ -96,13 +97,14 @@ export async function entregarCheque(a: AmbitoTes, actor: ActorTes, id: number, 
   return conTxTes(a, actor, async c => {
     const { fila } = await cargarCheque(c, a, cid); exigirVersion(fila, v);
     if (fila.estado !== "EMITIDO") throw transicionInvalida(fila, "entregar");
+    await exigirPosfechadoEntregableTx(c, a, cid);   // MIL-CONSOL-07 D (H13): un posfechado sin autorización no se entrega
     await c.query("UPDATE tes_cheques SET estado='ENTREGADO', entregado_por=?, entregado_en=CURRENT_TIMESTAMP, recibido_por_nombre=?, version=version+1 WHERE empresa_id=? AND entidad_id=? AND id=?", [actor.id, quien, a.empresaId, a.entidadId, cid]);
     await registrarEvento(c, a, actor, { objeto: "CHEQUE", objetoId: cid, accion: "ENTREGAR", anterior: "EMITIDO", nuevo: "ENTREGADO", detalle: { recibidoPor: quien } });
     return leerCheque(c, a, cid);
   });
 }
 
-export async function anularCheque(a: AmbitoTes, actor: ActorTes, id: number, d: Record<string, unknown>): Promise<Cheque> {
+export async function anularCheque(a: AmbitoTes, actor: ActorTes, id: number, d: Record<string, unknown>, existente?: PoolConnection): Promise<Cheque> {
   const cid = entero(id, "Cheque"), v = versionEsperada(d.version), motivo = texto(d.motivo, "Motivo", 500)!;
   return conTxTes(a, actor, async c => {
     const { fila, des } = await cargarCheque(c, a, cid); exigirVersion(fila, v);
@@ -118,7 +120,7 @@ export async function anularCheque(a: AmbitoTes, actor: ActorTes, id: number, d:
     await reversarHecho(c, a, actor, { tipo: TIPO_EMITIDO, origen: { tipo: "TES_DESEMBOLSO", id: Number(des.id) }, motivo, fecha: typeof d.fechaReverso === "string" ? d.fechaReverso : null });
     await reversarVinculosTx(c, a, actor.id, Number(des.id), motivo);   // MIL-ACEL-11
     return leerCheque(c, a, cid);
-  });
+  }, existente);
 }
 
 export async function listarCheques(a: AmbitoTes, f: { estado?: string; cuentaBancariaId?: number; limite?: number } = {}): Promise<Cheque[]> {
