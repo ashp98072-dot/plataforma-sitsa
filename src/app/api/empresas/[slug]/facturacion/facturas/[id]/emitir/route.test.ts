@@ -33,6 +33,12 @@ describe("POST /facturacion/facturas/[id]/emitir — permisos: facturacion:emiti
     expect(emitirFactura).toHaveBeenCalledWith({ empresaId: 7, usuarioId: 3, usuario: "facturador1" }, 10, expect.anything());
   });
 
+  it("propaga la advertencia del control de crédito", async () => {
+    vi.mocked(emitirFactura).mockResolvedValue({ ok: true, advertenciaCredito: "Límite excedido en laboratorio." });
+    const res = await POST(new Request("http://localhost/x", { method: "POST", body: "{}" }), ctx);
+    expect(await res.json()).toMatchObject({ mensaje: "Factura emitida.", advertenciaCredito: "Límite excedido en laboratorio." });
+  });
+
   it("11/12/13) propaga los rechazos de la lib (número/fecha/viajes) como 400", async () => {
     vi.mocked(emitirFactura).mockResolvedValue({ ok: false, error: "El número de factura es obligatorio para emitir.", status: 400 });
     const res = await POST(new Request("http://localhost/x", { method: "POST", body: "{}" }), ctx);

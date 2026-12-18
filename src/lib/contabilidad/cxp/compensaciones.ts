@@ -5,8 +5,9 @@
  * Una compensación extingue, sin mover dinero ni crear desembolsos bancarios, un monto de facturas del proveedor contra una cuenta por cobrar del MISMO tercero.
  *
  * Contrato transaccional (el llamador ya abrió la transacción en la conexión `c`):
- *  1. ORDEN ÚNICO DE BLOQUEOS: (a) documentos CxC del llamador, (b) facturas CxP por id ascendente, (c) empresa → entidad (bloquearAmbito), (d) B1 del actor y del autorizador,
- *     (e) regla y roles del motor, (f) período y cuentas del asiento. El llamador NO debe tomar bloqueos de CxP antes de (a).
+ *  1. PROTOCOLO ÚNICO DE BLOQUEOS (corregido en MIL-CONSOL-07 B; es el mismo de E04: emisión y cobro de CxC): (a) empresa → entidad (bloquearAmbito) PRIMERO, (b) B1 del actor y del autorizador,
+ *     (c) documentos CxC del llamador, (d) facturas CxP por id ascendente, (e) regla y roles del motor, (f) período y cuentas. El llamador DEBE llamar bloquearAmbito antes de bloquear sus documentos CxC
+ *     (el bloqueo repetido en la misma conexión es inocuo). Tomar documentos antes que empresa/entidad queda PROHIBIDO: cruza con emisión (empresa/entidad → factura) y produce interbloqueo.
  *  2. IDENTIDAD DE LA CONTRAPARTE: el NIT del proveedor (compras_proveedores) debe coincidir con el NIT del cliente informado por el llamador (que lo leyó bajo su bloqueo);
  *     «CF», vacío o distinto → CONTRAPARTE_NO_VERIFICADA.
  *  3. SALDO DISPONIBLE: cada aplicación ≤ saldo de la factura (total − pagos − anticipos/notas − compensaciones vigentes); facturas vigentes, GTQ y con obligación contabilizada.
@@ -72,14 +73,14 @@ export async function aplicarCompensacionCxpTx(c: PoolConnection, ctx: ContextoC
   const total = aplicaciones.reduce((s, a) => s.plus(a.monto), new Decimal(0)).toFixed(2);
   const huella = hash([empresaId, entidad, proveedorId, clienteId, nitCliente, referencia, fecha, aplicaciones, autorizadoPor]);
   await exigirLab(c);
-  // (b) facturas por id ascendente
-  const [fs] = await c.query<RowDataPacket[]>(`SELECT id, proveedor_id, estado_admin, total_neto_pagar, serie, numero, DATE_FORMAT(fecha_documento,'%Y-%m-%d') fecha FROM cxp_facturas WHERE empresa_id=? AND entidad_id=? AND id IN (${ids.map(() => "?").join(",")}) ORDER BY id FOR UPDATE`, [empresaId, entidad, ...ids]);
-  if (fs.length !== ids.length) throw new ErrorCxp("Alguna factura no existe en esta entidad.", 404, "FACTURA_NO_ENCONTRADA");
-  // (c)-(d) empresa → entidad → B1 del actor y del autorizador
+  // PROTOCOLO MIL-CONSOL-07 B: empresa → entidad PRIMERO (igual que emisión/cobro de CxC), luego B1 del actor y del autorizador, y solo después los documentos
   await bloquearAmbito(c, empresaId, ambito, true);
   const fa = await autorizarFiscalB1Tx(c, { usuarioId: actor.id, empresaId, entidadId: entidad, accion: "gestion" });
   if (!fa.permitido) throw new ErrorCxp("Sin autorización fiscal vigente.", 403, "SIN_AUTORIZACION_FISCAL");
   await exigirAutorizadorTx(c, ctx, autorizadoPor);
+  // facturas CxP por id ascendente, DESPUÉS de empresa → entidad (protocolo MIL-CONSOL-07 B)
+  const [fs] = await c.query<RowDataPacket[]>(`SELECT id, proveedor_id, estado_admin, total_neto_pagar, serie, numero, DATE_FORMAT(fecha_documento,'%Y-%m-%d') fecha FROM cxp_facturas WHERE empresa_id=? AND entidad_id=? AND id IN (${ids.map(() => "?").join(",")}) ORDER BY id FOR UPDATE`, [empresaId, entidad, ...ids]);
+  if (fs.length !== ids.length) throw new ErrorCxp("Alguna factura no existe en esta entidad.", 404, "FACTURA_NO_ENCONTRADA");
   // Idempotencia (después de bloquear: el ganador de una carrera ya está visible)
   const [previo] = await c.query<RowDataPacket[]>("SELECT id, huella, evento_id, monto FROM cxp_compensacion_lab WHERE empresa_id=? AND entidad_id=? AND clave=? FOR UPDATE", [empresaId, entidad, clave]);
   if (previo.length) {

@@ -31,6 +31,7 @@ import { conciliarManual, importarExtracto, listarLineas } from "@/lib/tesoreria
 import { guardarPolitica } from "@/lib/tesoreria/politica";
 import { TIPO_EMITIDO, TIPO_LIQUIDADO } from "@/lib/tesoreria/contabilizacion";
 import { definirReglaTx } from "@/lib/contabilidad/motor";
+import { bloquearAmbito } from "@/lib/contabilidad/ambito";
 import { autorizarTipoCambio, liquidarDiferenciaCambiariaTx, reversarDiferenciaCambiariaTx, REGLAS_DIFERENCIA_SUGERIDAS } from "@/lib/contabilidad/diferencia-cambiaria";
 import { configurarMonedas, definirMoneda, definirReglaDiferenciaCambio, registrarTipoCambio } from "@/lib/contabilidad/monedas/monedas";
 import { acreditarChequeRecibido, cancelarChequeRecibido, chequeRecibidoParaCobroTx, configurarVigenciaChequeRecibido, confirmarConsignacion, custodiarChequeRecibido, historialChequeRecibido, liberarChequeRecibidoDeCobroTx, listarChequesRecibidos, rechazarChequeRecibido, registrarChequeRecibido, solicitarConsignacion, vincularChequeRecibidoACobroTx } from "@/lib/tesoreria/cheques-recibidos";
@@ -1181,7 +1182,7 @@ describe.skipIf(!habilitado)("MIL-CONSOL-01 E: recorridos de negocio sobre el es
     await rechaza(tx(c => aplicarCompensacionCxpTx(c, ctx, { ...base, fecha: "2026-12-01", clave: clave("cmp") })), "FECHA_INVALIDA");
     await rechaza(tx(c => aplicarCompensacionCxpTx(c, ctx, { ...base, clave: "corta" })), "CLAVE_INVALIDA");
     // Aislamiento: otra entidad de la misma empresa y otra empresa no ven la factura
-    await rechaza(tx(c => aplicarCompensacionCxpTx(c, { ...ctx, ambito: CB }, { ...base, clave: clave("cmp") })), "FACTURA_NO_ENCONTRADA");
+    await rechaza(tx(c => aplicarCompensacionCxpTx(c, { ...ctx, ambito: CB }, { ...base, clave: clave("cmp") })), "AUTORIZADOR_SIN_B1");   // MIL-CONSOL-07 B: empresa/entidad y B1 se validan antes de leer documentos; en la entidad B el autorizador no tiene B1 y no se toca ninguna factura de A
     expect(await dom()).toEqual(s0);
     // 3. Rollback conjunto: el llamador falla DESPUÉS de aplicar → no queda compensación, aplicación, evento ni asiento
     await expect(tx(async c => { await aplicarCompensacionCxpTx(c, ctx, { ...base, clave: clave("cmp") }); throw new Error("falla posterior de CxC"); })).rejects.toThrow("falla posterior de CxC");
@@ -1303,6 +1304,57 @@ describe.skipIf(!habilitado)("MIL-CONSOL-01 E: recorridos de negocio sobre el es
     await q("UPDATE cont_dif_cambio_reglas SET activa=0 WHERE empresa_id=1 AND entidad_id=10");
     await rechaza(tx(c => liquidarDiferenciaCambiariaTx(c, ctx, { ...base, origenId: "E12-4", clave: clave("dc") })), "REGLA_NO_DEFINIDA");
     await q("UPDATE cont_dif_cambio_reglas SET activa=1 WHERE empresa_id=1 AND entidad_id=10");
+  });
+
+  it("B (MIL-CONSOL-07): protocolo de bloqueos empresa/entidad → documentos compatible entre emisión CxC (E04) y los contratos E08/E11/E12; el orden inverso se demuestra interbloqueante", async () => {
+    const dormir = (ms: number) => new Promise(r => setTimeout(r, ms));
+    const abre = async () => { const c = await b.pool.getConnection(); await c.query("SET SESSION innodb_lock_wait_timeout=30"); await c.beginTransaction(); return c; };
+    const cxcFactura = Number((await q("SELECT id FROM fact_facturas WHERE entidad_id=10 ORDER BY id LIMIT 1"))[0].id);
+    const bloqueaFactura = (c: PoolConnection) => c.query("SELECT id FROM fact_facturas WHERE id=? FOR UPDATE", [cxcFactura]);
+    const ctx = { empresaId: 1, ambito: CA, actor };
+    const ejecuta = async (fn: (c: PoolConnection) => Promise<unknown>) => { const c = await abre(); try { await fn(c); await c.commit(); return { ok: true as const }; } catch (e) { await c.rollback(); return { ok: false as const, errno: (e as { errno?: number }).errno, codigo: (e as { codigo?: string }).codigo, msg: String((e as Error).message) }; } finally { c.release(); } };
+    // Factura CxP con saldo para las compensaciones concurrentes
+    await q("UPDATE compras_proveedores SET nit='1234567-8' WHERE id=5 AND empresa_id=1");
+    const f = await registrarFactura(1, 10, actor, { proveedorId: 5, serie: "K", numero: "B07-1", fechaDocumento: "2026-12-10", fechaVencimiento: "2027-01-10", baseNeto: "892.86", ivaMonto: "107.14" });
+    await registrarMonedaFacturaCxpLab(1, 10, actor, f.factura.id, "GTQ");
+    await contabilizarObligacionCxp(1, CA, { facturaId: f.factura.id, sinRecepcion: true });
+    const comp = (monto: string, ref: string) => (c: PoolConnection) => aplicarCompensacionCxpTx(c, ctx, { proveedorId: 5, clienteId: 77, clienteNit: "1234567-8", referenciaCxc: ref, fecha: "2026-12-12", aplicaciones: [{ facturaId: f.factura.id, monto }], autorizadoPor: 94, clave: clave("cmp") });
+    const emisionLike = (retenerMs: number) => async (c: PoolConnection) => { await bloquearAmbito(c, 1, CA, true); await bloqueaFactura(c); await dormir(retenerMs); };
+    const callerE08 = (retenerMs: number, monto: string, ref: string) => async (c: PoolConnection) => { await bloquearAmbito(c, 1, CA, true); await bloqueaFactura(c); await dormir(retenerMs); await comp(monto, ref)(c); };
+    // 1. PROTOCOLO: 4 llamadores de E08 (empresa/entidad → documento CxC → CxP) + 4 emisiones tipo E04 + E12 + E11 en paralelo, varias rondas
+    const antes = Number((await q("SELECT COUNT(*) n FROM cxp_compensacion_lab WHERE reversado_en IS NULL"))[0].n);
+    const resultados = await Promise.all([
+      ejecuta(callerE08(150, "100.00", "CXC-B07-1")), ejecuta(emisionLike(100)), ejecuta(callerE08(50, "100.00", "CXC-B07-2")), ejecuta(emisionLike(50)),
+      ejecuta(callerE08(100, "100.00", "CXC-B07-3")), ejecuta(emisionLike(150)), ejecuta(callerE08(0, "100.00", "CXC-B07-4")), ejecuta(emisionLike(0)),
+      ejecuta(async c => { await bloquearAmbito(c, 1, CA, true); await bloqueaFactura(c); await liquidarDiferenciaCambiariaTx(c, ctx, { sentido: "CXP", origenTipo: "FACTURA_CXP", origenId: "B07-DC", moneda: "USD", monto: "1000.00", fechaDocumento: "2026-12-01", fechaLiquidacion: "2026-12-10", clave: clave("dc") }); }),
+      ejecuta(async c => { await bloquearAmbito(c, 1, CA, true); await bloqueaFactura(c); await registrarChequeRecibido(A, U, { terceroNombre: "Cliente Concurrente", bancoEmisor: "Banco Sintético", numeroCheque: "B07-CHQ", cuentaEmisora: "CTA-B07", monto: "10.00", fechaRecepcion: "2026-12-10", fechaCheque: "2026-12-10", clave: clave("chr") }, c); }),
+    ]);
+    const fallos = resultados.filter(r => !r.ok);
+    expect(fallos, JSON.stringify(fallos)).toEqual([]);   // sin interbloqueos (1213) ni esperas agotadas (1205)
+    expect(Number((await q("SELECT COUNT(*) n FROM cxp_compensacion_lab WHERE reversado_en IS NULL"))[0].n)).toBe(antes + 4);
+    expect(Number((await q("SELECT COALESCE(SUM(monto),0) m FROM cxp_compensacion_lab WHERE reversado_en IS NULL AND id>=(SELECT COALESCE(MAX(id),0)-3 FROM cxp_compensacion_lab)"))[0].m)).toBe(400);
+    // 2. Sobreaplicación concurrente: 12 llamadores compiten por 600.00 de saldo restante → exactamente 6 aplican, el resto SOBREAPLICACION, ninguno interbloquea
+    const carrera = await Promise.all(Array.from({ length: 12 }, (_, i) => ejecuta(callerE08(i % 3 * 20, "100.00", `CXC-B07-C${i}`))));
+    expect(carrera.filter(r => r.ok).length).toBe(6);
+    expect(carrera.filter(r => !r.ok).every(r => !r.ok && r.codigo === "SOBREAPLICACION"), JSON.stringify(carrera.filter(r => !r.ok))).toBe(true);
+    // 3. ORDEN PROHIBIDO (documento antes que empresa/entidad): interbloqueo detectado por MariaDB (1213) y revertido sin escribir; demuestra por qué el protocolo es obligatorio
+    const t1 = await abre(), t2 = await abre();
+    await bloqueaFactura(t1);                         // «llamador» que toma el documento primero
+    await bloquearAmbito(t2, 1, CA, true);            // emisión E04: empresa/entidad primero
+    const antes2 = Number((await q("SELECT COUNT(*) n FROM cxp_compensacion_lab"))[0].n);
+    const p1 = t1.query("SELECT id FROM empresas WHERE id=1 FOR UPDATE").then(() => "ok", e => (e as { errno?: number }).errno);
+    await dormir(300);
+    const p2 = t2.query("SELECT id FROM fact_facturas WHERE id=? FOR UPDATE", [cxcFactura]).then(() => "ok", e => (e as { errno?: number }).errno);
+    const [r1, r2] = await Promise.all([p1, p2]);
+    expect([r1, r2].filter(x => x === 1213).length, `resultados ${r1}/${r2}`).toBe(1);
+    await t1.rollback(); await t2.rollback(); t1.release(); t2.release();
+    expect(Number((await q("SELECT COUNT(*) n FROM cxp_compensacion_lab"))[0].n)).toBe(antes2);
+    // 4. Limpieza: no dejar movimientos vigentes en el Mayor que la cartera no explique
+    const vigentes = await q("SELECT id FROM cxp_compensacion_lab WHERE reversado_en IS NULL AND id>?", [0]) as { id: number }[];
+    for (const v of vigentes) await ejecuta(c => reversarCompensacionCxpTx(c, ctx, { compensacionId: Number(v.id), fecha: "2026-12-14", motivo: "Cierre de la prueba de concurrencia", autorizadoPor: 94 }));
+    const dc = (await q("SELECT id FROM cont_diferencia_cambiaria_lab WHERE reversado_en IS NULL")) as { id: number }[];
+    for (const d of dc) await ejecuta(c => reversarDiferenciaCambiariaTx(c, ctx, { id: Number(d.id), fecha: "2026-12-11", motivo: "Cierre de la prueba de concurrencia" }));
+    expect(Number((await q("SELECT COUNT(*) n FROM cxp_compensacion_lab WHERE reversado_en IS NULL"))[0].n)).toBe(0);
   });
 
   it("E11/H13 (MIL-CONSOL-06 C): cheques recibidos y posfechados — registro, custodia, vencimiento, consignación independiente, acreditación con evidencia, rechazo, cancelación y contrato para CxC; sin tocar disponibilidad, Mayor ni cartera", async () => {

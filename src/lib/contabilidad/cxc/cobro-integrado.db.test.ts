@@ -16,6 +16,7 @@ import mysql, { type Connection, type RowDataPacket } from 'mysql2/promise';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { getPool } from '@/lib/db';
 import { anularCobro, registrarCobro, facturasPendientesCliente } from '@/lib/facturacion/cobros';
+import { emitirFactura } from '@/lib/facturacion/facturas';
 import { listarAntiguedadCxc, listarAntiguedadParaExportar } from '@/lib/facturacion/antiguedad-cxc';
 import { listarCuentasPorCobrar, listarParaExportar } from '@/lib/facturacion/cuentas-por-cobrar';
 import { cuentasPorCobrarAExcel } from '@/lib/facturacion/cuentas-por-cobrar-excel';
@@ -27,6 +28,8 @@ import { listarAnticiposLab, registrarAnticipoLab, reversarAnticipoIntegradoLab 
 import { aplicarAnticipoLab, reversarAplicacionAnticipoLab } from '@/lib/facturacion/aplicaciones-anticipo-lab';
 import { reservarDevolucionLab } from '@/lib/contabilidad/cxc/devolucion-reserva-lab';
 import { aplicarEfectoNotaLab } from '@/lib/contabilidad/cxc/efectos-notas-lab';
+import {crearPoliticaCreditoLab,transicionarPoliticaCreditoLab,listarPoliticasCreditoLab,consultarExposicionCreditoLab} from '@/lib/contabilidad/cxc/limite-credito-lab';
+import {controlarEmisionCreditoLabTx} from '@/lib/contabilidad/cxc/credito-emision-lab';
 import { promoverCxcAbiertoTx, reversarCxcAbiertoTx, consultarCxcAbiertosTx } from '@/lib/contabilidad/cxc/abiertos-neutros-lab';
 
 const enabled = process.env.CXC_FINANCIERO_CI === 'si';
@@ -89,10 +92,24 @@ describe.skipIf(!enabled)('cobro integrado con Tesorería en MariaDB real', () =
     await admin.query(sql('sql/lab-2026-12-notas-fiscales-migrate.sql'));
     await admin.query(sql('sql/mil-cxc-efectos-notas-lab.sql'));
     await admin.query(sql('sql/mil-cxc-condiciones-lab.sql'));
+    await admin.query(sql('sql/mil-cxc-limite-credito-lab.sql'));
+    await admin.query(sql('sql/mil-cxc-decision-credito-lab.sql'));
     await admin.query(sql('sql/mil-cxc-abiertos-neutros-lab.sql'));
     await admin.query(sql('sql/mil-cxc-abierto-cobro-lab.sql'));
     await admin.query(sql('sql/mil-cxc-abierto-anticipo-lab.sql'));
     await admin.query("ALTER TABLE clientes ADD COLUMN codigo VARCHAR(40), ADD COLUMN estado VARCHAR(20) NOT NULL DEFAULT 'Activo'; UPDATE clientes SET codigo='C001' WHERE id=20; CREATE TABLE cont_mig_preparados_lab(id INT AUTO_INCREMENT PRIMARY KEY,empresa_id INT NOT NULL,entidad_id INT NOT NULL,clase VARCHAR(40) NOT NULL,clave VARCHAR(100) NOT NULL,promovido TINYINT NOT NULL DEFAULT 0); INSERT INTO cont_mig_preparados_lab(empresa_id,entidad_id,clase,clave,promovido) VALUES(1,10,'CLIENTE','C001',1)");
+    await admin.query(`ALTER TABLE clientes ADD COLUMN tms_cliente_id INT NULL;
+      ALTER TABLE fact_facturas ADD COLUMN actualizado_por INT NULL, ADD COLUMN actualizado_en DATETIME NULL;
+      CREATE TABLE tms_planes_viaje(id INT PRIMARY KEY,empresa_id INT,cliente_id INT,entidad_fiscal_id INT,codigo VARCHAR(50),estado VARCHAR(20)) ENGINE=InnoDB;
+      CREATE TABLE tms_cliente_entidad_fiscal(empresa_id INT,cliente_id INT,entidad_id INT,vigente INT) ENGINE=InnoDB;
+      CREATE TABLE fact_factura_viajes(factura_id INT,plan_id INT) ENGINE=InnoDB;
+      CREATE TABLE fact_factura_lineas(factura_id INT,orden INT,clasificacion VARCHAR(20),base_monto DECIMAL(14,2),iva_monto DECIMAL(14,2),total_linea DECIMAL(14,2)) ENGINE=InnoDB;
+      CREATE TABLE rep_reportes(id INT PRIMARY KEY,empresa_id INT,entidad_id INT,cliente_tms_id INT) ENGINE=InnoDB;
+      CREATE TABLE rep_reporte_lineas(id INT PRIMARY KEY,empresa_id INT,plan_id INT,reporte_id INT,vigente INT) ENGINE=InnoDB;
+      CREATE TABLE rep_linea_facturas(id INT PRIMARY KEY,empresa_id INT,linea_id INT) ENGINE=InnoDB;
+      CREATE TABLE cont_fiscal_estado_reportes(empresa_id INT PRIMARY KEY,estado VARCHAR(20),version INT) ENGINE=InnoDB;
+      INSERT INTO cont_fiscal_estado_reportes VALUES(1,'HABILITADO',1);
+      CREATE TABLE fel_documentos(id INT PRIMARY KEY,empresa_id INT,factura_id INT,tipo_documento VARCHAR(30),estado VARCHAR(30),ambiente VARCHAR(10),autorizacion VARCHAR(100),fecha_certificacion DATETIME) ENGINE=InnoDB;`);
     await admin.query(sql('sql/mil-cxc-devolucion-reserva-lab.sql'));
     await admin.beginTransaction();
     const rule = ORIGENES_INGRESO.CXC_COBRO;
@@ -103,9 +120,98 @@ describe.skipIf(!enabled)('cobro integrado con Tesorería en MariaDB real', () =
     await admin.commit();
     await admin.query("CREATE USER 'mil06_ci'@'%' IDENTIFIED BY 'ci-local-desechable'");
     await admin.query(`GRANT SELECT ON ${db}.* TO 'mil06_ci'@'%'`);
-    for (const t of ['fact_cobros','fact_cobro_aplicaciones','fact_anticipo_lab','fact_anticipo_aplicacion_lab','fact_anticipo_devolucion_lab','fact_anticipo_devolucion_historial_lab','fact_notas_efectos_lab','fact_notas_historial_lab','cxc_efectos_nota_lab','cxc_abiertos_neutros_lab','cxc_abierto_cobro_lab','cxc_abierto_anticipo_lab','auditoria','tes_ingresos_lab','tes_eventos','cont_asientos','cont_asiento_detalle','cont_eventos','cont_control_libro','tes_extractos','tes_extracto_lineas','tes_conciliaciones_ingreso_lab']) await admin.query(`GRANT INSERT,UPDATE ON ${db}.${t} TO 'mil06_ci'@'%'`);
+    for (const t of ['fact_facturas','cxc_credito_decision_lab','cxc_limite_politica_lab','cxc_limite_historial_lab','fact_cobros','fact_cobro_aplicaciones','fact_anticipo_lab','fact_anticipo_aplicacion_lab','fact_anticipo_devolucion_lab','fact_anticipo_devolucion_historial_lab','fact_notas_efectos_lab','fact_notas_historial_lab','cxc_efectos_nota_lab','cxc_abiertos_neutros_lab','cxc_abierto_cobro_lab','cxc_abierto_anticipo_lab','auditoria','tes_ingresos_lab','tes_eventos','cont_asientos','cont_asiento_detalle','cont_eventos','cont_control_libro','tes_extractos','tes_extracto_lineas','tes_conciliaciones_ingreso_lab']) await admin.query(`GRANT INSERT,UPDATE ON ${db}.${t} TO 'mil06_ci'@'%'`);
   }, 120000);
   afterAll(async () => { await getPool().end(); await admin?.end(); });
+  it('evalúa y registra decisiones de crédito con exposición persistente',async()=>{
+    await admin.query("INSERT INTO clientes(id,empresa_id,nombre,codigo,estado) VALUES(230,1,'Cliente crédito QA','C230','Activo')");
+    await admin.query("INSERT INTO fact_facturas(id,empresa_id,entidad_id,cliente_id,estado_admin,monto_total,moneda,numero_factura) VALUES(230,1,10,230,'Emitida',750,'GTQ','F230')");
+    await admin.query("INSERT INTO cxc_limite_politica_lab(empresa_id,entidad_id,cliente_id,moneda,version,limite,accion,estado,creado_por) VALUES(1,10,230,'GTQ',1,1000,'BLOQUEAR','APROBADA',91)");
+    const c=await getPool().getConnection();
+    try{
+      await c.beginTransaction();await c.query('SELECT id FROM empresas WHERE id=1 FOR UPDATE');await c.query('SELECT id FROM cont_entidades WHERE empresa_id=1 AND id=10 FOR UPDATE');
+      const d={empresaId:1,entidadId:10,clienteId:230,facturaId:239,usuarioId:91,moneda:'GTQ',importe:'250.00'};
+      expect(await controlarEmisionCreditoLabTx(c,d)).toBe('PERMITIR');
+      expect(await controlarEmisionCreditoLabTx(c,{...d,importe:'250.01'})).toBe('BLOQUEAR');
+      await c.commit();
+      const decisiones=await rows('SELECT decision,exposicion,incremento,proyectado,politica_version FROM cxc_credito_decision_lab WHERE cliente_id=230 ORDER BY id');
+      expect(decisiones.map(x=>[x.decision,String(x.exposicion),String(x.incremento),String(x.proyectado),Number(x.politica_version)])).toEqual([['PERMITIR','750.00','250.00','1000.00',1],['BLOQUEAR','750.00','250.01','1000.01',1]]);
+    }finally{c.release();}
+  });
+  it('emite al límite y rechaza Q0.01 adicionales con el escritor real',async()=>{
+    await admin.query(`UPDATE clientes SET tms_cliente_id=230 WHERE id=230;
+      INSERT INTO tms_cliente_entidad_fiscal VALUES(1,230,10,1);
+      INSERT INTO tms_planes_viaje VALUES(231,1,230,10,'V231','Cerrado'),(232,1,230,10,'V232','Cerrado');
+      INSERT INTO fact_facturas(id,empresa_id,entidad_id,cliente_id,estado_admin,monto_total,moneda,numero_factura,condicion_pago) VALUES(231,1,10,230,'Borrador',250,'GTQ','F231','CREDITO'),(232,1,10,230,'Borrador',0.01,'GTQ','F232','CREDITO');
+      INSERT INTO fact_factura_viajes VALUES(231,231),(232,232);
+      INSERT INTO fact_factura_lineas VALUES(231,1,'SERVICIO',223.21,26.79,250.00),(232,1,'SERVICIO',0.01,0,0.01)`);
+    const antes=async()=>({facturas:await rows("SELECT id,estado_admin,monto_total FROM fact_facturas WHERE id IN (230,231,232) ORDER BY id"),eventos:await rows('SELECT COUNT(*) n FROM cont_eventos'),asientos:await rows('SELECT COUNT(*) n FROM cont_asientos'),fel:await rows('SELECT COUNT(*) n FROM fel_documentos'),pagos:await rows('SELECT COUNT(*) n FROM fact_pagos')});
+    process.env.MIL_CXC_CONTROL_CREDITO_LAB='si';
+    try{
+      expect(await emitirFactura(actor,231)).toMatchObject({ok:true});
+      const previo=await antes();
+      expect(await emitirFactura(actor,232)).toMatchObject({ok:false,status:409,error:'La emisión excede el límite de crédito.'});
+      expect(await antes()).toEqual(previo);
+      expect((await rows('SELECT decision,exposicion,incremento,proyectado FROM cxc_credito_decision_lab WHERE factura_id IN (231,232) ORDER BY id')).map(x=>[x.decision,String(x.exposicion),String(x.incremento),String(x.proyectado)])).toEqual([['PERMITIR','750.00','250.00','1000.00'],['BLOQUEAR','1000.00','0.01','1000.01']]);
+    }finally{delete process.env.MIL_CXC_CONTROL_CREDITO_LAB;}
+  });
+  it('serializa emisiones concurrentes que juntas exceden el límite',async()=>{
+    await admin.query(`INSERT INTO clientes(id,empresa_id,nombre,codigo,estado,tms_cliente_id) VALUES(240,1,'Cliente carrera crédito','C240','Activo',240);
+      INSERT INTO tms_cliente_entidad_fiscal VALUES(1,240,10,1);
+      INSERT INTO tms_planes_viaje VALUES(241,1,240,10,'V241','Cerrado'),(242,1,240,10,'V242','Cerrado');
+      INSERT INTO fact_facturas(id,empresa_id,entidad_id,cliente_id,estado_admin,monto_total,moneda,numero_factura,condicion_pago) VALUES(240,1,10,240,'Emitida',600,'GTQ','F240','CREDITO'),(241,1,10,240,'Borrador',250,'GTQ','F241','CREDITO'),(242,1,10,240,'Borrador',250,'GTQ','F242','CREDITO');
+      INSERT INTO fact_factura_viajes VALUES(241,241),(242,242);
+      INSERT INTO fact_factura_lineas VALUES(241,1,'SERVICIO',223.21,26.79,250),(242,1,'SERVICIO',223.21,26.79,250);
+      INSERT INTO cxc_limite_politica_lab(empresa_id,entidad_id,cliente_id,moneda,version,limite,accion,estado,creado_por) VALUES(1,10,240,'GTQ',1,1000,'BLOQUEAR','APROBADA',91)`);
+    process.env.MIL_CXC_CONTROL_CREDITO_LAB='si';
+    try{
+      const r=await Promise.all([emitirFactura(actor,241),emitirFactura(actor,242)]);
+      expect(r.filter(x=>x.ok)).toHaveLength(1);
+      expect(r.filter(x=>!x.ok)).toMatchObject([{ok:false,status:409,error:'La emisión excede el límite de crédito.'}]);
+      const facturas=await rows('SELECT id,estado_admin FROM fact_facturas WHERE id IN (241,242) ORDER BY id');
+      expect(facturas.map(x=>x.estado_admin).sort()).toEqual(['Borrador','Emitida']);
+      const emitida=Number(facturas.find(x=>x.estado_admin==='Emitida')!.id);
+      const decisiones=await rows('SELECT decision,exposicion,proyectado FROM cxc_credito_decision_lab WHERE cliente_id=240 ORDER BY id');
+      expect(decisiones.map(x=>[x.decision,String(x.exposicion),String(x.proyectado)])).toEqual([['PERMITIR','600.00','850.00'],['BLOQUEAR','850.00','1100.00']]);
+      expect(await emitirFactura(actor,emitida)).toMatchObject({ok:false,status:409});
+      expect(await rows('SELECT decision,exposicion,proyectado FROM cxc_credito_decision_lab WHERE cliente_id=240 ORDER BY id')).toEqual(decisiones);
+    }finally{delete process.env.MIL_CXC_CONTROL_CREDITO_LAB;}
+  });
+  it('revocar y emitir se serializan por la política vigente',async()=>{
+    await admin.query(`INSERT INTO clientes(id,empresa_id,nombre,codigo,estado,tms_cliente_id) VALUES(250,1,'Cliente revocación','C250','Activo',250);
+      INSERT INTO tms_cliente_entidad_fiscal VALUES(1,250,10,1);
+      INSERT INTO tms_planes_viaje VALUES(251,1,250,10,'V251','Cerrado');
+      INSERT INTO fact_facturas(id,empresa_id,entidad_id,cliente_id,estado_admin,monto_total,moneda,numero_factura,condicion_pago) VALUES(251,1,10,250,'Borrador',100,'GTQ','F251','CREDITO');
+      INSERT INTO fact_factura_viajes VALUES(251,251);
+      INSERT INTO fact_factura_lineas VALUES(251,1,'SERVICIO',89.29,10.71,100);
+      INSERT INTO cxc_limite_politica_lab(empresa_id,entidad_id,cliente_id,moneda,version,limite,accion,estado,creado_por) VALUES(1,10,250,'GTQ',1,1000,'BLOQUEAR','APROBADA',91)`);
+    const politica=Number((await rows('SELECT id FROM cxc_limite_politica_lab WHERE cliente_id=250'))[0].id);
+    process.env.MIL_CXC_CONTROL_CREDITO_LAB='si';
+    try{
+      const [emision,revocacion]=await Promise.all([emitirFactura(actor,251),transicionarPoliticaCreditoLab(1,{entidadId:10,usuarioId:91,admin:false},politica,'revocar')]);
+      expect(revocacion.estado).toBe('REVOCADA');
+      const decision=(await rows('SELECT decision FROM cxc_credito_decision_lab WHERE factura_id=251'))[0];
+      expect(decision.decision).toBe(emision.ok?'PERMITIR':'SIN_POLITICA');
+      expect((await rows('SELECT estado_admin FROM fact_facturas WHERE id=251'))[0].estado_admin).toBe(emision.ok?'Emitida':'Borrador');
+    }finally{delete process.env.MIL_CXC_CONTROL_CREDITO_LAB;}
+  });
+  it('revierte la decisión permitida si falla la escritura posterior',async()=>{
+    await admin.query(`INSERT INTO clientes(id,empresa_id,nombre,codigo,estado,tms_cliente_id) VALUES(260,1,'Cliente rollback crédito','C260','Activo',260);
+      INSERT INTO tms_cliente_entidad_fiscal VALUES(1,260,10,1);
+      INSERT INTO tms_planes_viaje VALUES(261,1,260,10,'V261','Cerrado');
+      INSERT INTO fact_facturas(id,empresa_id,entidad_id,cliente_id,estado_admin,monto_total,moneda,numero_factura,condicion_pago) VALUES(261,1,10,260,'Borrador',100,'GTQ','F261','CREDITO');
+      INSERT INTO fact_factura_viajes VALUES(261,261);
+      INSERT INTO fact_factura_lineas VALUES(261,1,'SERVICIO',89.29,10.71,100);
+      INSERT INTO cxc_limite_politica_lab(empresa_id,entidad_id,cliente_id,moneda,version,limite,accion,estado,creado_por) VALUES(1,10,260,'GTQ',1,1000,'BLOQUEAR','APROBADA',91);
+      CREATE TRIGGER cxc_credito_auditoria_falla BEFORE INSERT ON auditoria FOR EACH ROW BEGIN IF NEW.accion='emitir_factura' THEN SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='fallo de auditoría de prueba'; END IF; END`);
+    process.env.MIL_CXC_CONTROL_CREDITO_LAB='si';
+    try{await expect(emitirFactura(actor,261)).rejects.toThrow();}
+    finally{delete process.env.MIL_CXC_CONTROL_CREDITO_LAB;await admin.query('DROP TRIGGER cxc_credito_auditoria_falla');}
+    expect((await rows('SELECT estado_admin FROM fact_facturas WHERE id=261'))[0].estado_admin).toBe('Borrador');
+    expect(await rows('SELECT id FROM cxc_credito_decision_lab WHERE factura_id=261')).toHaveLength(0);
+    expect(await rows('SELECT id FROM cont_eventos WHERE factura_id=261')).toHaveLength(0);
+    expect(await rows('SELECT id FROM fel_documentos WHERE factura_id=261')).toHaveLength(0);
+  });
   it('instala las claves y restricciones oficiales de cobros y aplicaciones',async()=>{
     const fks=await rows("SELECT CONSTRAINT_NAME nombre FROM information_schema.REFERENTIAL_CONSTRAINTS WHERE CONSTRAINT_SCHEMA=DATABASE() AND TABLE_NAME IN ('fact_cobros','fact_cobro_aplicaciones')");
     expect(fks.map(f=>f.nombre)).toEqual(expect.arrayContaining(['fk_fcobro_entidad','fk_fcobro_cliente','fk_fcobro_actor','fk_fcobro_anulador','fk_fcapl_cobro','fk_fcapl_factura']));
@@ -329,6 +435,23 @@ describe.skipIf(!enabled)('cobro integrado con Tesorería en MariaDB real', () =
     const mayor=await rows("SELECT c.codigo,SUM(d.debe-d.haber) saldo FROM cont_asiento_detalle d JOIN cont_cuentas c ON c.id=d.cuenta_id JOIN cont_eventos e ON e.asiento_id=d.asiento_id WHERE (e.origen_tipo='TES_DESEMBOLSO' AND e.origen_id=?) OR (e.origen_tipo='TES_CONCILIACION' AND e.origen_id=?) OR e.reverso_de_id IN (SELECT id FROM cont_eventos WHERE (origen_tipo='TES_DESEMBOLSO' AND origen_id=?) OR (origen_tipo='TES_CONCILIACION' AND origen_id=?)) GROUP BY c.codigo ORDER BY c.codigo",[emision.desembolsoId,liquidada.desembolso.liquidacion!.conciliacionId,emision.desembolsoId,liquidada.desembolso.liquidacion!.conciliacionId]);
     expect(mayor.map(x=>[x.codigo,String(x.saldo)])).toEqual([['1101','0.00'],['1109','0.00'],['2201','0.00']]);
   });
+  it('versiona políticas de crédito y exige aprobación independiente y B1',async()=>{
+    const solicitante={entidadId:10,usuarioId:91,admin:false},aprobador={entidadId:10,usuarioId:92,admin:false};
+    const p=await crearPoliticaCreditoLab(1,solicitante,{clienteId:20,moneda:'GTQ',limite:'1000.00',accion:'BLOQUEAR'});expect(p.version).toBe(1);
+    await transicionarPoliticaCreditoLab(1,solicitante,p.id,'solicitar');await expect(transicionarPoliticaCreditoLab(1,solicitante,p.id,'aprobar')).rejects.toMatchObject({status:403});
+    await transicionarPoliticaCreditoLab(1,aprobador,p.id,'aprobar');expect((await listarPoliticasCreditoLab(1,solicitante,20)).politicas[0].estado).toBe('APROBADA');
+    const segunda=await crearPoliticaCreditoLab(1,solicitante,{clienteId:20,moneda:'GTQ',limite:'500.00',accion:'ADVERTIR'});expect(segunda.version).toBe(2);await transicionarPoliticaCreditoLab(1,solicitante,segunda.id,'solicitar');await expect(transicionarPoliticaCreditoLab(1,aprobador,segunda.id,'aprobar')).rejects.toMatchObject({status:409});
+    await admin.query('UPDATE cont_fiscal_asignaciones SET puede_gestionar=0 WHERE empresa_id=1 AND entidad_id=10 AND usuario_id=91');try{await expect(transicionarPoliticaCreditoLab(1,solicitante,p.id,'revocar')).rejects.toMatchObject({status:403});}finally{await admin.query('UPDATE cont_fiscal_asignaciones SET puede_gestionar=1 WHERE empresa_id=1 AND entidad_id=10 AND usuario_id=91');}
+    await transicionarPoliticaCreditoLab(1,solicitante,p.id,'revocar');await transicionarPoliticaCreditoLab(1,aprobador,segunda.id,'aprobar');
+    expect((await rows('SELECT estado FROM cxc_limite_historial_lab WHERE politica_id=? ORDER BY id',[p.id])).map(x=>x.estado)).toEqual(['BORRADOR','SOLICITADA','APROBADA','REVOCADA']);
+    const tercera=await crearPoliticaCreditoLab(1,solicitante,{clienteId:20,moneda:'GTQ',limite:'800.00',accion:'BLOQUEAR'}),cuarta=await crearPoliticaCreditoLab(1,solicitante,{clienteId:20,moneda:'GTQ',limite:'900.00',accion:'ADVERTIR'});
+    await transicionarPoliticaCreditoLab(1,solicitante,tercera.id,'solicitar');await transicionarPoliticaCreditoLab(1,solicitante,cuarta.id,'solicitar');await transicionarPoliticaCreditoLab(1,solicitante,segunda.id,'revocar');
+    const carrera=await Promise.allSettled([transicionarPoliticaCreditoLab(1,aprobador,tercera.id,'aprobar'),transicionarPoliticaCreditoLab(1,aprobador,cuarta.id,'aprobar')]);expect(carrera.filter(x=>x.status==='fulfilled')).toHaveLength(1);expect(Number((await rows("SELECT COUNT(*) n FROM cxc_limite_politica_lab WHERE empresa_id=1 AND entidad_id=10 AND cliente_id=20 AND moneda='GTQ' AND estado='APROBADA'"))[0].n)).toBe(1);
+    const antes=Number((await rows('SELECT COUNT(*) n FROM cxc_limite_politica_lab'))[0].n);await admin.query(`REVOKE INSERT ON ${db}.cxc_limite_historial_lab FROM 'mil06_ci'@'%'`);
+    try{await expect(crearPoliticaCreditoLab(1,solicitante,{clienteId:20,moneda:'USD',limite:'1.00',accion:'BLOQUEAR'})).rejects.toThrow();}finally{await admin.query(`GRANT INSERT ON ${db}.cxc_limite_historial_lab TO 'mil06_ci'@'%'`);}
+    expect(Number((await rows('SELECT COUNT(*) n FROM cxc_limite_politica_lab'))[0].n)).toBe(antes);
+    await expect(listarPoliticasCreditoLab(2,{...solicitante,entidadId:10},20)).rejects.toMatchObject({status:403});
+  });
   it('promueve cartera abierta sin asiento, rechaza duplicados incompatibles y conserva reversión',async()=>{
     const a={entidadId:10,usuarioId:91,admin:false},e={clienteCodigo:'C001',documento:'DOC-NEUTRO-1',fecha:'2026-12-01',vencimiento:'2026-12-31',saldo:'123.45',moneda:'GTQ' as const,identidadMigracion:'lote-neutro-1/fila-1'};
     const [previo]=await rows('SELECT COUNT(*) n FROM cont_asientos');
@@ -480,6 +603,8 @@ describe.skipIf(!enabled)('cobro integrado con Tesorería en MariaDB real', () =
       const mayorUnificado=await rows("SELECT cc.codigo,SUM(d.debe-d.haber) saldo FROM cont_eventos e JOIN cont_asiento_detalle d ON d.asiento_id=e.asiento_id JOIN cont_cuentas cc ON cc.id=d.cuenta_id WHERE e.id IN (?,?) GROUP BY cc.codigo ORDER BY cc.codigo",[eventoCobroUnificado.evento_id,eventoAplicacionUnificada.id]);
       expect(mayorUnificado.map(x=>[x.codigo,String(x.saldo)])).toEqual([['1101','250.00'],['1103','-550.00'],['2201','300.00']]);
       expect((await rows("SELECT COUNT(*) n FROM cont_eventos WHERE empresa_id=1 AND entidad_id=10 AND origen_id=312 AND origen_tipo='CXC_EFECTO_NOTA'"))[0].n).toBe(0);
+      const exposicionUrl=base+'/api/empresas/qa/contabilidad/cxc/limites-lab?entidad=10&clienteId=21&moneda=GTQ&exposicion=1';
+      const exposicionHttp=await fetch(exposicionUrl,{headers});expect(exposicionHttp.status).toBe(200);expect(await exposicionHttp.json()).toMatchObject({facturas:'550.00',documentosMigrados:'700.00',exposicion:'1250.00',politica:null,disponible:null});
       const urlUnificada=base+'/api/empresas/qa/contabilidad/cxc/cartera-unificada-lab?entidad=10&clienteId=21&moneda=GTQ';
       expect((await fetch(urlUnificada)).status).toBe(401);
       const respuestaUnificada=await fetch(urlUnificada,{headers});expect(respuestaUnificada.status).toBe(200);
@@ -569,9 +694,77 @@ describe.skipIf(!enabled)('cobro integrado con Tesorería en MariaDB real', () =
         await page.getByRole('button',{name:'Cartera unificada',exact:true}).click();await page.getByLabel('Cliente ID cartera').fill('21');await page.getByLabel('Moneda cartera').fill('GTQ');await page.getByRole('button',{name:'Consultar cartera'}).click();
         await page.locator('tr').filter({hasText:'F-UNIFICADA'}).filter({hasText:'550.00'}).waitFor();await page.locator('tr').filter({hasText:'HIST-UNIFICADO'}).filter({hasText:'700.00'}).waitFor();await page.getByText('Cliente #21 · GTQ 1250.00',{exact:true}).waitFor();
         await page.getByRole('link',{name:'Exportar cartera Excel'}).waitFor();await page.getByLabel('Origen cartera').selectOption('MILENIUM');expect(await page.getByRole('link',{name:'Exportar cartera Excel'}).count()).toBe(0);await page.getByRole('button',{name:'Consultar cartera'}).click();await page.locator('tr').filter({hasText:'HIST-UNIFICADO'}).waitFor();expect(await page.locator('tr').filter({hasText:'F-UNIFICADA'}).count()).toBe(0);
+        await page.getByRole('button',{name:'Límites de crédito',exact:true}).click();await page.getByLabel('Cliente límite').fill('230');await page.getByRole('button',{name:'Consultar límites'}).click();await page.getByText('Factura #232 · BLOQUEAR',{exact:false}).waitFor();await page.getByText('Factura #231 · PERMITIR',{exact:false}).waitFor();
+        await page.getByLabel('Cliente límite').fill('21');await page.getByRole('button',{name:'Consultar exposición'}).click();await page.getByText('Exposición actual: GTQ 1250.00',{exact:false}).waitFor();await page.getByLabel('Importe límite').fill('1000.00');
+        const [limiteCreado]=await Promise.all([page.waitForResponse((r:{url:()=>string;request:()=>{method:()=>string}})=>r.url().includes('/limites-lab?')&&r.request().method()==='POST'),page.getByRole('button',{name:'Crear borrador'}).click()]);expect(limiteCreado.status()).toBe(201);const limiteNuevo=await limiteCreado.json() as {id:number};
+        const lineaLimite=page.locator('li').filter({hasText:`#${limiteNuevo.id}`});await lineaLimite.getByRole('button',{name:'Solicitar aprobación'}).click();await lineaLimite.filter({hasText:'versión'}).filter({hasText:'SOLICITADA'}).waitFor();
+        const limitesUrl=base+'/api/empresas/qa/contabilidad/cxc/limites-lab?entidad=10';const auto=await fetch(limitesUrl,{method:'POST',headers,body:JSON.stringify({operacion:'aprobar',id:limiteNuevo.id})});expect(auto.status).toBe(403);
+        const aprobada=await fetch(limitesUrl,{method:'POST',headers:{...headers,Cookie:`sitsa_session=${token92}`},body:JSON.stringify({operacion:'aprobar',id:limiteNuevo.id})});expect(aprobada.status).toBe(200);expect((await rows('SELECT estado,aprobado_por FROM cxc_limite_politica_lab WHERE id=?',[limiteNuevo.id]))[0]).toMatchObject({estado:'APROBADA',aprobado_por:92});
       }finally{await browser.close();}
 
     }finally{servidor.kill('SIGTERM');}
   },180000);
 
+  it('un cobro real libera Q300 de crédito y permite la emisión antes bloqueada',async()=>{
+    await registrarCobro(actor,10,{clienteId:230,fechaCobro:'2026-12-10',referencia:'LIBERA-CREDITO',claveIdempotencia:'libera-credito-230',cuentaBancariaId:1,aplicaciones:[{facturaId:230,monto:'300.00'}]});
+    const saldo=await consultarExposicionCreditoLab(1,{entidadId:10,usuarioId:91,admin:false},230,'GTQ');
+    expect(saldo).toMatchObject({exposicion:'700.00',disponible:'300.00',politica:{limite:'1000.00',accion:'BLOQUEAR'}});
+    process.env.MIL_CXC_CONTROL_CREDITO_LAB='si';
+    try{expect(await emitirFactura(actor,232)).toMatchObject({ok:true});}
+    finally{delete process.env.MIL_CXC_CONTROL_CREDITO_LAB;}
+    expect((await rows('SELECT decision,exposicion,incremento,proyectado FROM cxc_credito_decision_lab WHERE factura_id=232 ORDER BY id')).map(x=>[x.decision,String(x.exposicion),String(x.incremento),String(x.proyectado)])).toEqual([['BLOQUEAR','1000.00','0.01','1000.01'],['PERMITIR','700.00','0.01','700.01']]);
+  });
+  it('rechaza emisión sin política para la moneda del documento',async()=>{
+    await admin.query(`INSERT INTO clientes(id,empresa_id,nombre,codigo,estado,tms_cliente_id) VALUES(290,1,'Cliente moneda distinta','C290','Activo',290);
+      INSERT INTO tms_cliente_entidad_fiscal VALUES(1,290,10,1);
+      INSERT INTO tms_planes_viaje VALUES(291,1,290,10,'V291','Cerrado');
+      INSERT INTO fact_facturas(id,empresa_id,entidad_id,cliente_id,estado_admin,monto_total,moneda,numero_factura,condicion_pago) VALUES(291,1,10,290,'Borrador',100,'USD','F291','CREDITO');
+      INSERT INTO fact_factura_viajes VALUES(291,291);
+      INSERT INTO fact_factura_lineas VALUES(291,1,'SERVICIO',89.29,10.71,100);
+      INSERT INTO cxc_limite_politica_lab(empresa_id,entidad_id,cliente_id,moneda,version,limite,accion,estado,creado_por) VALUES(1,10,290,'GTQ',1,1000,'BLOQUEAR','APROBADA',91)`);
+    process.env.MIL_CXC_CONTROL_CREDITO_LAB='si';
+    try{expect(await emitirFactura(actor,291)).toMatchObject({ok:false,status:409,error:'No hay política de crédito aprobada.'});}
+    finally{delete process.env.MIL_CXC_CONTROL_CREDITO_LAB;}
+    expect((await rows('SELECT estado_admin FROM fact_facturas WHERE id=291'))[0].estado_admin).toBe('Borrador');
+    expect((await rows('SELECT decision,moneda,politica_id FROM cxc_credito_decision_lab WHERE factura_id=291'))[0]).toMatchObject({decision:'SIN_POLITICA',moneda:'USD',politica_id:null});
+  });
+  it('una autorización fiscal revocada impide evaluar y emitir',async()=>{
+    await admin.query('UPDATE cont_fiscal_asignaciones SET puede_gestionar=0 WHERE empresa_id=1 AND entidad_id=10 AND usuario_id=91');
+    process.env.MIL_CXC_CONTROL_CREDITO_LAB='si';
+    try{expect(await emitirFactura(actor,291)).toMatchObject({ok:false,status:403});}
+    finally{delete process.env.MIL_CXC_CONTROL_CREDITO_LAB;await admin.query('UPDATE cont_fiscal_asignaciones SET puede_gestionar=1 WHERE empresa_id=1 AND entidad_id=10 AND usuario_id=91');}
+    expect((await rows('SELECT estado_admin FROM fact_facturas WHERE id=291'))[0].estado_admin).toBe('Borrador');
+    expect(await rows('SELECT id FROM cxc_credito_decision_lab WHERE factura_id=291')).toHaveLength(1);
+  });
+  it('advierte al emitir cuando la política sintética permite exceder el límite',async()=>{
+    await admin.query(`INSERT INTO clientes(id,empresa_id,nombre,codigo,estado,tms_cliente_id) VALUES(280,1,'Cliente advertencia','C280','Activo',280);
+      INSERT INTO tms_cliente_entidad_fiscal VALUES(1,280,10,1);
+      INSERT INTO tms_planes_viaje VALUES(281,1,280,10,'V281','Cerrado');
+      INSERT INTO fact_facturas(id,empresa_id,entidad_id,cliente_id,estado_admin,monto_total,moneda,numero_factura,condicion_pago) VALUES(281,1,10,280,'Borrador',100,'GTQ','F281','CREDITO');
+      INSERT INTO fact_factura_viajes VALUES(281,281);
+      INSERT INTO fact_factura_lineas VALUES(281,1,'SERVICIO',89.29,10.71,100);
+      INSERT INTO cxc_limite_politica_lab(empresa_id,entidad_id,cliente_id,moneda,version,limite,accion,estado,creado_por) VALUES(1,10,280,'GTQ',1,50,'ADVERTIR','APROBADA',91)`);
+    process.env.MIL_CXC_CONTROL_CREDITO_LAB='si';
+    try{expect(await emitirFactura(actor,281)).toMatchObject({ok:true,advertenciaCredito:'La emisión excede el límite de crédito de laboratorio.'});}
+    finally{delete process.env.MIL_CXC_CONTROL_CREDITO_LAB;}
+    expect((await rows('SELECT decision FROM cxc_credito_decision_lab WHERE factura_id=281'))[0].decision).toBe('ADVERTIR');
+  });
+  it('serializa el cobro con la decisión de una emisión concurrente',async()=>{
+    await admin.query(`INSERT INTO clientes(id,empresa_id,nombre,codigo,estado,tms_cliente_id) VALUES(270,1,'Cliente carrera cobro','C270','Activo',270);
+      INSERT INTO tms_cliente_entidad_fiscal VALUES(1,270,10,1);
+      INSERT INTO tms_planes_viaje VALUES(271,1,270,10,'V271','Cerrado');
+      INSERT INTO fact_facturas(id,empresa_id,entidad_id,cliente_id,estado_admin,monto_total,moneda,numero_factura,condicion_pago) VALUES(270,1,10,270,'Emitida',750,'GTQ','F270','CREDITO'),(271,1,10,270,'Borrador',400,'GTQ','F271','CREDITO');
+      INSERT INTO fact_factura_viajes VALUES(271,271);
+      INSERT INTO fact_factura_lineas VALUES(271,1,'SERVICIO',357.14,42.86,400);
+      INSERT INTO cxc_limite_politica_lab(empresa_id,entidad_id,cliente_id,moneda,version,limite,accion,estado,creado_por) VALUES(1,10,270,'GTQ',1,1000,'BLOQUEAR','APROBADA',91)`);
+    process.env.MIL_CXC_CONTROL_CREDITO_LAB='si';
+    try{
+      const [emision,cobro]=await Promise.all([emitirFactura(actor,271),registrarCobro(actor,10,{clienteId:270,fechaCobro:'2026-12-10',referencia:'CARRERA-CREDITO',claveIdempotencia:'carrera-credito-270',cuentaBancariaId:1,aplicaciones:[{facturaId:270,monto:'300.00'}]})]);
+      expect(cobro.repetido).toBe(false);
+      const decision=(await rows('SELECT decision,exposicion,proyectado FROM cxc_credito_decision_lab WHERE factura_id=271'))[0];
+      expect([decision.decision,String(decision.exposicion),String(decision.proyectado)]).toEqual(emision.ok?['PERMITIR','450.00','850.00']:['BLOQUEAR','750.00','1150.00']);
+      const saldo=await consultarExposicionCreditoLab(1,{entidadId:10,usuarioId:91,admin:false},270,'GTQ');
+      expect(saldo.exposicion).toBe(emision.ok?'850.00':'450.00');
+    }finally{delete process.env.MIL_CXC_CONTROL_CREDITO_LAB;}
+  });
 });

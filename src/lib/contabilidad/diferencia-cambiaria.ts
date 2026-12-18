@@ -5,7 +5,7 @@
  * Reutiliza el módulo de monedas (moneda funcional, tipos de cambio inmutables con procedencia, regla explícita `cont_dif_cambio_reglas`, aritmética exacta).
  *
  * Contrato transaccional (el llamador ya abrió la transacción en la conexión `c`):
- *  1. ORDEN DE BLOQUEOS: (a) documentos de cartera del llamador, (b) empresa → entidad (bloquearAmbito), (c) B1 del actor, (d) tasas, (e) regla/roles del motor, (f) período y cuentas.
+ *  1. PROTOCOLO DE BLOQUEOS (MIL-CONSOL-07 B): (a) empresa → entidad (bloquearAmbito) PRIMERO — el llamador lo toma antes de sus documentos de cartera, (b) B1 del actor, (c) documentos de cartera del llamador, (d) tasas, (e) regla/roles del motor, (f) período y cuentas.
  *  2. MONEDA FUNCIONAL: debe estar configurada; la moneda del documento debe ser distinta. La diferencia = valor funcional a la tasa de la liquidación − valor a la tasa del documento
  *     (CXC = ACTIVO: ganancia si sube; CXP = PASIVO: ganancia si baja), con el redondeo de la regla.
  *  3. TASAS AUTORIZADAS: ambas tasas (documento y liquidación; fecha EXACTA, sin interpolar) deben tener autorización independiente (`autorizarTipoCambio`: autorizador ≠ quien la registró, B1 de aprobación).

@@ -34,5 +34,5 @@ export async function POST(req: Request, ctx: Ctx) {
   if (!resultado.ok) {
     return NextResponse.json({ error: resultado.error }, { status: resultado.status });
   }
-  return NextResponse.json({ mensaje: "Factura emitida." });
+  return NextResponse.json({ mensaje: "Factura emitida.", ...(resultado.advertenciaCredito ? { advertenciaCredito: resultado.advertenciaCredito } : {}) });
 }
