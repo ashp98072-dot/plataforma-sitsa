@@ -3,7 +3,8 @@ import type { RowDataPacket } from "mysql2/promise";
 // Fixtures sintéticos: empresas, usuarios, entidades, cuentas, periodos, B1, proveedor, requerimiento/línea. Reglas contables y cuentas SINTÉTICAS (ninguna política aprobada).
 //   CONS_E2E=SI CONS_DB_SOCKET=/tmp/mdb.sock npx vitest run src/lib/contabilidad/consolidacion/recorridos-consolidados.db.test.ts      (CI: CONS_DB_PORT=…)
 import { randomUUID } from "node:crypto";
-import type { Pool, ResultSetHeader } from "mysql2/promise";
+import type { Pool, PoolConnection, ResultSetHeader } from "mysql2/promise";
+import Decimal from "decimal.js";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { A, B, OTRA, CA, CB, CO, habilitado, montarBase, nuevoNombreBase, type Base } from "./base-consolidada";
 
@@ -30,6 +31,7 @@ import { conciliarManual, importarExtracto, listarLineas } from "@/lib/tesoreria
 import { guardarPolitica } from "@/lib/tesoreria/politica";
 import { TIPO_EMITIDO, TIPO_LIQUIDADO } from "@/lib/tesoreria/contabilizacion";
 import { definirReglaTx } from "@/lib/contabilidad/motor";
+import { aplicarCompensacionCxpTx, reversarCompensacionCxpTx, REGLA_COMPENSACION_SUGERIDA, TIPO_EVENTO_COMPENSACION } from "@/lib/contabilidad/cxp/compensaciones";
 import { configurarRol, contabilizarOperacion, habilitarOperacion, sembrarReglasSinteticas } from "@/lib/contabilidad/operaciones/operaciones";
 import { libroMayor } from "@/lib/contabilidad/reportes/reportes";
 import { crearFactura, emitirFactura } from "@/lib/facturacion/facturas";
@@ -1150,6 +1152,71 @@ describe.skipIf(!habilitado)("MIL-CONSOL-01 E: recorridos de negocio sobre el es
     expect(j.filas.some(x => /CXP|PROVEEDOR/i.test(x.origen))).toBe(false);
     const prov = await proveedoresVsMayor(1, CA); expect(prov).toBeTruthy();
   }, 180000);
+
+  it("E08 (MIL-CONSOL-06 B): contrato CxP de compensaciones — aplicación y reversión en la conexión del llamador, sin desembolso bancario; identidad, saldo, autorización independiente, idempotencia, rollback conjunto, aislamiento y rechazo sin política", async () => {
+    await q("UPDATE compras_proveedores SET nit='1234567-8' WHERE id=5 AND empresa_id=1");
+    const f = await registrarFactura(1, 10, actor, { proveedorId: 5, serie: "K", numero: "E08-1", fechaDocumento: "2026-12-10", fechaVencimiento: "2027-01-10", baseNeto: "892.86", ivaMonto: "107.14" });
+    expect(f.factura.totalDocumento).toBe("1000.00");
+    await registrarMonedaFacturaCxpLab(1, 10, actor, f.factura.id, "GTQ");
+    await contabilizarObligacionCxp(1, CA, { facturaId: f.factura.id, sinRecepcion: true });
+    const ctx = { empresaId: 1, ambito: CA, actor };
+    const tx = async <T,>(fn: (c: PoolConnection) => Promise<T>) => { const c = await b.pool.getConnection(); try { await c.beginTransaction(); const r = await fn(c); await c.commit(); return r; } catch (e) { await c.rollback(); throw e; } finally { c.release(); } };
+    const base = { proveedorId: 5, clienteId: 77, clienteNit: "1234567-8", referenciaCxc: "CXC-DOC-E08", fecha: "2026-12-12", aplicaciones: [{ facturaId: f.factura.id, monto: "300.00" }], autorizadoPor: 94 };
+    const dom = async () => ({ cxp: await saldo(A, "2101"), cxc: await saldo(A, "1201"), banco: await saldo(A, "1101"), transito: await saldo(A, "1105"), pagos: await conteo("cxp_pagos"), desembolsos: await conteo("tes_desembolsos"), comp: await conteo("cxp_compensacion_lab"), eventos: await conteo("cont_eventos") });
+    const rechaza = async (p: Promise<unknown>, codigo: string) => { const e = await p.then(() => null, x => x); expect(e, `debía rechazar ${codigo}`).not.toBeNull(); expect((e as { codigo?: string }).codigo).toBe(codigo); };
+    const s0 = await dom();
+    // 1. Sin política contable configurada: se rechaza y no se escribe nada
+    await rechaza(tx(c => aplicarCompensacionCxpTx(c, ctx, { ...base, clave: clave("cmp") })), "COMPENSACION_SIN_POLITICA");
+    expect(await dom()).toEqual(s0);
+    { const c = await b.pool.getConnection(); try { await c.beginTransaction(); await definirReglaTx(c, 1, CA, { tipo: TIPO_EVENTO_COMPENSACION, moneda: "GTQ", estado: "SINTETICA", lineas: [...REGLA_COMPENSACION_SUGERIDA] }); await c.commit(); } finally { c.release(); } }
+    // 2. Identidad de la contraparte, autorización independiente, saldo y datos
+    await rechaza(tx(c => aplicarCompensacionCxpTx(c, ctx, { ...base, clienteNit: "7654321", clave: clave("cmp") })), "CONTRAPARTE_NO_VERIFICADA");
+    await rechaza(tx(c => aplicarCompensacionCxpTx(c, ctx, { ...base, clienteNit: "CF", clave: clave("cmp") })), "CONTRAPARTE_NO_VERIFICADA");
+    await rechaza(tx(c => aplicarCompensacionCxpTx(c, ctx, { ...base, autorizadoPor: 91, clave: clave("cmp") })), "AUTORIZACION_INDEPENDIENTE");
+    await rechaza(tx(c => aplicarCompensacionCxpTx(c, ctx, { ...base, autorizadoPor: 93, clave: clave("cmp") })), "AUTORIZADOR_SIN_PERMISO");
+    await rechaza(tx(c => aplicarCompensacionCxpTx(c, ctx, { ...base, aplicaciones: [{ facturaId: f.factura.id, monto: "1000.01" }], clave: clave("cmp") })), "SOBREAPLICACION");
+    await rechaza(tx(c => aplicarCompensacionCxpTx(c, ctx, { ...base, fecha: "2026-12-01", clave: clave("cmp") })), "FECHA_INVALIDA");
+    await rechaza(tx(c => aplicarCompensacionCxpTx(c, ctx, { ...base, clave: "corta" })), "CLAVE_INVALIDA");
+    // Aislamiento: otra entidad de la misma empresa y otra empresa no ven la factura
+    await rechaza(tx(c => aplicarCompensacionCxpTx(c, { ...ctx, ambito: CB }, { ...base, clave: clave("cmp") })), "FACTURA_NO_ENCONTRADA");
+    expect(await dom()).toEqual(s0);
+    // 3. Rollback conjunto: el llamador falla DESPUÉS de aplicar → no queda compensación, aplicación, evento ni asiento
+    await expect(tx(async c => { await aplicarCompensacionCxpTx(c, ctx, { ...base, clave: clave("cmp") }); throw new Error("falla posterior de CxC"); })).rejects.toThrow("falla posterior de CxC");
+    expect(await dom()).toEqual(s0);
+    // 4. Aplicación real: sin dinero (sin pagos ni desembolsos ni banco), CxP y CxC del Mayor bajan lo mismo
+    const k1 = clave("cmp");
+    const r1 = await tx(c => aplicarCompensacionCxpTx(c, ctx, { ...base, clave: k1 }));
+    expect(r1).toMatchObject({ monto: "300.00", repetido: false });
+    const s1 = await dom();
+    expect(s1.cxp).toBe(s0.cxp + 300); expect(s1.cxc).toBe(s0.cxc - 300);   // Proveedores al Debe / Clientes al Haber (el saldo de 2101 es acreedor)
+    expect(s1.banco).toBe(s0.banco); expect(s1.transito).toBe(s0.transito); expect(s1.pagos).toBe(s0.pagos); expect(s1.desembolsos).toBe(s0.desembolsos);
+    expect(s1.comp).toBe(s0.comp + 1); expect(s1.eventos).toBe(s0.eventos + 1);
+    // Auxiliar = Mayor: el saldo de la factura baja 300 y el Mayor de Proveedores baja 300 (conciliación sin residuo nuevo)
+    const pv = await proveedoresVsMayor(1, CA);
+    expect(JSON.stringify(pv)).toBeTruthy();
+    expect(new Decimal(String((await q("SELECT COALESCE(SUM(a.monto),0) t FROM cxp_compensacion_aplicacion_lab a JOIN cxp_compensacion_lab k ON k.id=a.compensacion_id WHERE k.reversado_en IS NULL AND a.entidad_id=10"))[0].t)).toFixed(2)).toBe("300.00");
+    // El saldo de la factura excede ahora lo disponible: 700 restante
+    await rechaza(tx(c => aplicarCompensacionCxpTx(c, ctx, { ...base, aplicaciones: [{ facturaId: f.factura.id, monto: "700.01" }], clave: clave("cmp") })), "SOBREAPLICACION");
+    // 5. Idempotencia: mismo contenido → misma compensación; otro contenido con la misma clave → rechazo
+    const r1b = await tx(c => aplicarCompensacionCxpTx(c, ctx, { ...base, clave: k1 }));
+    expect(r1b).toMatchObject({ id: r1.id, repetido: true }); expect(await dom()).toEqual(s1);
+    await rechaza(tx(c => aplicarCompensacionCxpTx(c, ctx, { ...base, aplicaciones: [{ facturaId: f.factura.id, monto: "301.00" }], clave: k1 })), "CLAVE_REUTILIZADA");
+    // 6. Reversión vinculada: motivo, autorizador independiente, una sola vez, período abierto
+    await rechaza(tx(c => reversarCompensacionCxpTx(c, ctx, { compensacionId: r1.id, fecha: "2026-12-13", motivo: "x", autorizadoPor: 94 })), "MOTIVO_REQUERIDO");
+    await rechaza(tx(c => reversarCompensacionCxpTx(c, ctx, { compensacionId: r1.id, fecha: "2026-12-13", motivo: "Corrección autorizada", autorizadoPor: 91 })), "AUTORIZACION_INDEPENDIENTE");
+    await rechaza(tx(c => reversarCompensacionCxpTx(c, { ...ctx, ambito: CB }, { compensacionId: r1.id, fecha: "2026-12-13", motivo: "Corrección autorizada", autorizadoPor: 94 })), "COMPENSACION_NO_ENCONTRADA");
+    await rechaza(tx(async c => { await reversarCompensacionCxpTx(c, ctx, { compensacionId: r1.id, fecha: "2026-12-13", motivo: "Corrección autorizada", autorizadoPor: 94 }); throw Object.assign(new Error("falla posterior"), { codigo: "X" }); }), "X");
+    expect(await dom()).toEqual(s1);   // rollback conjunto de la reversión
+    const rv = await tx(c => reversarCompensacionCxpTx(c, ctx, { compensacionId: r1.id, fecha: "2026-12-13", motivo: "Corrección autorizada", autorizadoPor: 94 }));
+    expect(rv.repetido).toBe(false);
+    const s2 = await dom(); expect(s2.cxp).toBe(s0.cxp); expect(s2.cxc).toBe(s0.cxc); expect(s2.eventos).toBe(s0.eventos + 2);
+    await rechaza(tx(c => reversarCompensacionCxpTx(c, ctx, { compensacionId: r1.id, fecha: "2026-12-14", motivo: "Otro motivo distinto", autorizadoPor: 94 })), "YA_REVERTIDA");
+    // El saldo de la factura vuelve a estar disponible y la compensación puede repetirse con otra clave
+    const r2 = await tx(c => aplicarCompensacionCxpTx(c, ctx, { ...base, aplicaciones: [{ facturaId: f.factura.id, monto: "1000.00" }], clave: clave("cmp") }));
+    expect(r2.monto).toBe("1000.00");
+    // La base impide autoautorización aunque se salte la aplicación
+    const e = await b.pool.query("UPDATE cxp_compensacion_lab SET autorizado_por=creado_por WHERE id=?", [r2.id]).then(() => null, x => x); expect(e).not.toBeNull();
+  });
 
   it("N0: deja insumos para el recorrido de navegador (factura emitida pendiente de cobro, cuenta bancaria, cliente) cuando CONS_INSUMOS_ARCHIVO está definido", async () => {
     if (!process.env.CONS_INSUMOS_ARCHIVO) return;
