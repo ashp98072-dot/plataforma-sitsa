@@ -139,6 +139,7 @@ jobs:
       - run: npx vitest run 'src/app/api/empresas/[slug]/contabilidad/cxc/antiguedad/route.test.ts' src/lib/facturacion/antiguedad-cxc-excel.test.ts src/lib/facturacion/antiguedad-cxc-rutas.test.ts --no-file-parallelism
       - run: npx vitest run src/lib/contabilidad/cxc/condiciones.test.ts --no-file-parallelism
       - run: npx vitest run src/lib/contabilidad/cxc/limite-credito-contrato.test.ts --no-file-parallelism
+      - run: npx vitest run src/lib/contabilidad/cxc/distribucion-cuotas.test.ts --no-file-parallelism
       - run: npx vitest run 'src/app/api/empresas/[slug]/contabilidad/cxc/vencimientos-lab/route.test.ts' --no-file-parallelism
       - run: npx vitest run 'src/app/api/empresas/[slug]/contabilidad/cxc/estado-cuenta-lab/route.test.ts' --no-file-parallelism
   navegador-estado:

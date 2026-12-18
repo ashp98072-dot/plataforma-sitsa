@@ -11,3 +11,7 @@ Archivo: `src/lib/contabilidad/cxc/cobro-integrado.db.test.ts`.
 ## Contratos y dependencias
 
 Consultado `docs/MIL-ACEL/MIL-CONSOL-06-CONTRATOS-CODEX.md` en `0e5a4a882e2362ecb8a8d239ab028f072a3612e7`. E08 requiere coordinar el orden de bloqueos antes de integrar: el contrato publicado exige documentos CxC antes de empresa y entidad, mientras el control de crédito E04 toma empresa y entidad antes de bloquear la factura. E11, E12 y E08 requieren incorporación selectiva de los contratos propietarios y pruebas conjuntas; su publicación no acredita su integración con cartera CxC. E13 y E07 permanecen pendientes.
+
+## E13: cálculo de distribución
+
+Primer incremento candidato: `distribucion-cuotas.ts` calcula aplicaciones en centavos por vencimiento u orden indicado, valida saldos, fechas e identificadores y rechaza sobreaplicación. La política es explícita; no añade intereses ni penalizaciones. La prueba cubre tres cuotas de Q400 y cobros parciales. Es un cálculo aislado: aún no se conecta al escritor de cobros y no acredita persistencia, reversión, API, pantalla ni exportación. Archivos: `src/lib/contabilidad/cxc/distribucion-cuotas.ts`, `src/lib/contabilidad/cxc/distribucion-cuotas.test.ts`, `.github/workflows/mil-acel-cxc.yml`.
