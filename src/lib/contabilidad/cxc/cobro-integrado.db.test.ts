@@ -573,7 +573,7 @@ describe.skipIf(!enabled)('cobro integrado con Tesorería en MariaDB real', () =
     const a={entidadId:10,usuarioId:91,admin:false},c=await getPool().getConnection();let abiertoId=0;
     try{await c.beginTransaction();abiertoId=(await promoverCxcAbiertoTx(c,1,a,'u91',{clienteCodigo:'C001',documento:'HIST-HTTP-1000',fecha:'2026-12-01',vencimiento:'2026-12-31',saldo:'1000.00',moneda:'GTQ',identidadMigracion:'CXCA:C001|HIST-HTTP-1000'})).id;await c.commit();}finally{c.release();}
     const ant=await registrarAnticipoLab(actor,10,{clienteId:20,fecha:'2026-12-10',monto:'500.00',referencia:'ANT-HTTP-500',clave:'anticipo-http-migrado',moneda:'GTQ',cuentaBancariaId:1});
-    const secret=randomBytes(32).toString('hex'),servidor=spawn(process.execPath,['node_modules/next/dist/bin/next','dev','--hostname','127.0.0.1','--port','3164'],{env:{...process.env,AUTH_SECRET:secret,NEXT_TELEMETRY_DISABLED:'1'},stdio:'ignore'}),base='http://127.0.0.1:3164';
+    const secret=randomBytes(32).toString('hex'),servidor=spawn(process.execPath,['node_modules/next/dist/bin/next','dev','--hostname','127.0.0.1','--port','3164'],{env:{...process.env,AUTH_SECRET:secret,NEXT_TELEMETRY_DISABLED:'1',MIL_CXC_CUOTAS_LAB:'si'},stdio:'ignore'}),base='http://127.0.0.1:3164';
     try{
       let listo=false;for(let i=0;i<100;i++){if(servidor.exitCode!==null)throw Error('Next termino antes de iniciar');try{const r=await fetch(base+'/login');if(r.status<500){listo=true;break;}}catch{/* servidor iniciando */}await new Promise(resolve=>setTimeout(resolve,500));}expect(listo).toBe(true);
       const ahora=Math.floor(Date.now()/1000),token=await new SignJWT({id:91,username:'u91',rol:'Contabilidad',accesoTodas:false,empresaId:1,empresaSlug:'qa',empresaNombre:'Empresa sintetica',sessionId:randomUUID(),authAt:ahora,lastActivityAt:ahora}).setProtectedHeader({alg:'HS256'}).setIssuedAt(ahora).setExpirationTime(ahora+3600).sign(new TextEncoder().encode(secret));
@@ -711,6 +711,12 @@ describe.skipIf(!enabled)('cobro integrado con Tesorería en MariaDB real', () =
         const lineaLimite=page.locator('li').filter({hasText:`#${limiteNuevo.id}`});await lineaLimite.getByRole('button',{name:'Solicitar aprobación'}).click();await lineaLimite.filter({hasText:'versión'}).filter({hasText:'SOLICITADA'}).waitFor();
         const limitesUrl=base+'/api/empresas/qa/contabilidad/cxc/limites-lab?entidad=10';const auto=await fetch(limitesUrl,{method:'POST',headers,body:JSON.stringify({operacion:'aprobar',id:limiteNuevo.id})});expect(auto.status).toBe(403);
         const aprobada=await fetch(limitesUrl,{method:'POST',headers:{...headers,Cookie:`sitsa_session=${token92}`},body:JSON.stringify({operacion:'aprobar',id:limiteNuevo.id})});expect(aprobada.status).toBe(200);expect((await rows('SELECT estado,aprobado_por FROM cxc_limite_politica_lab WHERE id=?',[limiteNuevo.id]))[0]).toMatchObject({estado:'APROBADA',aprobado_por:92});
+        await admin.query("INSERT INTO fact_facturas(id,empresa_id,entidad_id,cliente_id,estado_admin,monto_total,moneda,numero_factura) VALUES(302,1,10,20,'Emitida',1200,'GTQ','F302')");
+        await page.getByRole('button',{name:'Planes de cuotas'}).click();await page.getByLabel('Factura de cuotas').fill('302');
+        for(let i=1;i<=3;i++){if(i>1)await page.getByRole('button',{name:'Agregar cuota'}).click();await page.getByLabel(`Vencimiento cuota ${i}`).fill(`2027-0${i}-01`);await page.getByLabel(`Monto cuota ${i}`).fill('400.00');}
+        const [planUI]=await Promise.all([page.waitForResponse((r:{url:()=>string;request:()=>{method:()=>string}})=>r.url().includes('/cuotas-lab?')&&r.request().method()==='POST'),page.getByRole('button',{name:'Crear plan'}).click()]);expect(planUI.status()).toBe(201);
+        await page.getByText('Política: VENCIMIENTO · Total: 1200.00').waitFor();
+        const exportCuotas=await fetch(base+'/api/empresas/qa/contabilidad/cxc/cuotas-lab?entidad=10&facturaId=302&formato=xlsx',{headers});expect(exportCuotas.status).toBe(200);const libroCuotas=new ExcelJS.Workbook();await libroCuotas.xlsx.load(await exportCuotas.arrayBuffer() as never);expect(libroCuotas.getWorksheet('Cuotas')?.rowCount).toBe(5);
       }finally{await browser.close();}
 
     }finally{servidor.kill('SIGTERM');}
@@ -765,12 +771,12 @@ describe.skipIf(!enabled)('cobro integrado con Tesorería en MariaDB real', () =
     process.env.MIL_CXC_CUOTAS_LAB='si';
     try {
       const plan={facturaId:300,clave:'plan-cuotas-30001',politica:'VENCIMIENTO' as const,cuotas:['2027-01-01','2027-02-01','2027-03-01'].map(vencimiento=>({vencimiento,monto:'400.00'}))};
-      expect((await crearPlanCuotasLab(actor,10,plan)).repetido).toBe(false);
+      const planCreado=await crearPlanCuotasLab(actor,10,plan);expect(planCreado.repetido).toBe(false);
       expect((await crearPlanCuotasLab(actor,10,plan)).repetido).toBe(true);
       const entrada={clienteId:20,fechaCobro:'2026-12-10',referencia:'CUOTAS-300',claveIdempotencia:'cobro-cuotas-300',cuentaBancariaId:1,aplicaciones:[{facturaId:300,monto:'550.00'}]};
       const cobro=await registrarCobro(actor,10,entrada);
       expect((await registrarCobro(actor,10,entrada)).repetido).toBe(true);
-      const saldos=async()=> (await rows(`SELECT CAST(q.monto-COALESCE(SUM(CASE WHEN c.estado='VIGENTE' THEN a.monto ELSE 0 END),0) AS CHAR) saldo FROM cxc_cuota_lab q LEFT JOIN cxc_cuota_aplicacion_lab a ON a.cuota_id=q.id LEFT JOIN fact_cobros c ON c.id=a.cobro_id WHERE q.plan_id=? GROUP BY q.id,q.numero,q.monto ORDER BY q.numero`,[1])).map(x=>String(x.saldo));
+      const saldos=async()=> (await rows(`SELECT CAST(q.monto-COALESCE(SUM(CASE WHEN c.estado='VIGENTE' THEN a.monto ELSE 0 END),0) AS CHAR) saldo FROM cxc_cuota_lab q LEFT JOIN cxc_cuota_aplicacion_lab a ON a.cuota_id=q.id LEFT JOIN fact_cobros c ON c.id=a.cobro_id WHERE q.plan_id=? GROUP BY q.id,q.numero,q.monto ORDER BY q.numero`,[planCreado.id])).map(x=>String(x.saldo));
       expect(await saldos()).toEqual(['0.00','250.00','400.00']);
       expect((await facturasPendientesCliente(1,10,20)).find(x=>x.facturaId===300)?.saldo).toBe('650.00');
       delete process.env.MIL_CXC_CUOTAS_LAB;
