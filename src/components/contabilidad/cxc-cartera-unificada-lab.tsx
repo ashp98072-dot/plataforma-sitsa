@@ -1,5 +1,5 @@
 'use client';
-import { useState } from 'react';
+import { useRef, useState } from 'react';
 
 type Fila={origen:string;identidad:string;clienteId:number;cliente:string;documento:string;fecha:string;vencimiento:string|null;situacion:string;tramo:string;moneda:string;original:string;cobrado:string;anticipo:string;notas:string;saldo:string};
 type Datos={filas:Fila[];totalesCliente:{clienteId:number;moneda:string;saldo:string}[];totales:{clienteId:number;origen:string;tramo:string;moneda:string;saldo:string}[];nota:string};
@@ -7,10 +7,11 @@ export function CxcCarteraUnificadaLab({slug,entidadId}:{slug:string;entidadId:s
  const [cliente,setCliente]=useState(''),[moneda,setMoneda]=useState(''),[origen,setOrigen]=useState('TODOS'),[vencimiento,setVencimiento]=useState('TODOS');
  const [datos,setDatos]=useState<Datos|null>(null),[consulta,setConsulta]=useState(''),[error,setError]=useState('');
  const base=`/api/empresas/${slug}/contabilidad/cxc/cartera-unificada-lab`;
- function limpiar(){setDatos(null);setConsulta('');setError('');}
+ const secuencia=useRef(0);
+ function limpiar(){secuencia.current++;setDatos(null);setConsulta('');setError('');}
  async function buscar(){
-  const p=new URLSearchParams({entidad:entidadId,origen,vencimiento});if(cliente)p.set('clienteId',cliente);if(moneda)p.set('moneda',moneda);
-  try{const r=await fetch(`${base}?${p}`,{cache:'no-store'});const d=await r.json();if(!r.ok)throw new Error(d.error);p.set('corte',d.fechaCorte);setDatos(d);setConsulta(p.toString());setError('');}catch(e){setDatos(null);setConsulta('');setError(e instanceof Error?e.message:'No se pudo consultar.');}
+  const solicitud=++secuencia.current;const p=new URLSearchParams({entidad:entidadId,origen,vencimiento});if(cliente)p.set('clienteId',cliente);if(moneda)p.set('moneda',moneda);
+  try{const r=await fetch(`${base}?${p}`,{cache:'no-store'});const d=await r.json();if(solicitud!==secuencia.current)return;if(!r.ok)throw new Error(d.error);p.set('corte',d.fechaCorte);setDatos(d);setConsulta(p.toString());setError('');}catch(e){if(solicitud!==secuencia.current)return;setDatos(null);setConsulta('');setError(e instanceof Error?e.message:'No se pudo consultar.');}
  }
  return <section className="space-y-3"><h2 className="text-lg font-semibold">Cartera y vencimientos unificados</h2>
   <p>Saldos actuales; la clasificación por vencimiento no reconstruye saldos históricos. Las notas todavía no acreditan su asiento contable definitivo.</p>
