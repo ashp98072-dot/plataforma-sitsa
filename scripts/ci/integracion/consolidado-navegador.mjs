@@ -263,8 +263,18 @@ try {
   await foto('t02-transito-liquidado');
   const resT = await http(ctxA, 'GET', `/api/empresas/qa/contabilidad/tesoreria/transitos?entidad=${E}`);
   check('tránsito: el resumen muestra Q1,000 liquidados y nada en tránsito', resT.status === 200 && resT.json.resumen.some(r => r.liquidado === '1000.00' && r.enTransito === '0.00'), resT.json.resumen);
-  await page.getByLabel('Dato de la acción').fill('Línea equivocada del recorrido'); await page.getByRole('button', { name: `Desconciliar ${tr.id}` }).click();
-  await page.getByRole('status').filter({ hasText: 'Liquidación revertida.' }).waitFor({ timeout: 60000 });
+  // Reintento SOLO de infraestructura: si el recargador de next dev (Fast Refresh) reinició la página antes de enviar, la base sigue LIQUIDADO (no hubo escritura) y se repite una vez la acción.
+  for (let i = 0; i < 2; i++) {
+    try {
+      await page.getByLabel('Dato de la acción').fill('Línea equivocada del recorrido'); await page.getByRole('button', { name: `Desconciliar ${tr.id}` }).click();
+      await page.getByRole('status').filter({ hasText: 'Liquidación revertida.' }).waitFor({ timeout: 60000 }); break;
+    } catch (e) {
+      const est = (await qd("SELECT estado FROM tes_transitos_lab WHERE id=?", [tr.id]))[0].estado;
+      if (i === 1 || est !== 'LIQUIDADO') throw e;
+      console.log(`AVISO desconciliar tránsito: la pantalla se reinició antes de enviar; reintento ${i + 1}`);
+      await page.reload({ waitUntil: 'domcontentloaded', timeout: T }); await page.getByLabel('Entidad contable').selectOption(String(E)); await page.getByRole('tab', { name: 'Tránsitos' }).click(); await page.getByLabel('Dato de la acción').waitFor({ timeout: 60000 });
+    }
+  }
   await page.getByLabel('Dato de la acción').fill('Fondos devueltos en el recorrido'); await page.getByRole('button', { name: `Revertir ${tr.id}` }).click();
   await page.getByRole('status').filter({ hasText: 'Tránsito revertido.' }).waitFor({ timeout: 60000 });
   check('tránsito: desconciliación y reversión restauran el Mayor y dejan el historial completo', Math.abs(await saldo('1105') - t0.transito) < 0.005 && Math.abs(await saldo('1101') - t0.banco) < 0.005 && Math.abs(await saldo('2101') - t0.prov) < 0.005 && Number((await qd("SELECT COUNT(*) n FROM tes_eventos WHERE objeto='TRANSITO' AND objeto_id=?", [tr.id]))[0].n) === 6);
