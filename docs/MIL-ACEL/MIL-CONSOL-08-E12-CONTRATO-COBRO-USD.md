@@ -34,6 +34,9 @@ reversarCobroMonedaExtranjeraTx(c, ctx, { diferenciaIds, fecha, motivo })
 ## Rechazos seguros conservados
 Sin moneda funcional/regla → el motor mantiene `MONEDA_NO_SOPORTADA` (igual que antes). Con configuración pero sin tasa → `CONTAB_TASA_NO_ENCONTRADA`; tasa sin autorización independiente → `CONTAB_TASA_NO_AUTORIZADA`; nada se escribe (probado con el estado contable intacto). Tesorería ahora conserva el código de monedas en `CONTAB_<codigo>`.
 
+## Alcance exacto de la valoración USD (protección)
+`contabilizarIngreso` valora moneda extranjera **solo** si `origenTipo = CXC_COBRO` **y** `tipoEvento = TES_INGRESO_COBRO_CXC` **y** política de contabilización `LABORATORIO` **y** guarda efectiva de laboratorio (`esLaboratorioTx`), además de tasa exacta y autorizada. Cualquier otro origen (`CXC_ANTICIPO_CLIENTE`, `CXP_DEVOLUCION_ANTICIPO`, otros), otro evento, o política fuera de laboratorio **conserva el comportamiento anterior**: el motor rechaza la moneda extranjera (`CONTAB_MONEDA_NO_SOPORTADA`) aunque la entidad tenga tasas válidas. Probado sin efectos parciales (saldos, eventos y asientos intactos) y con GTQ sin cambios (prueba «E12 (MIL-CONSOL-08)», sección 8b). Anticipos y devoluciones en USD requieren su propio tratamiento integral (pendiente).
+
 ## Límites
 - Valoración a tasa **exacta** de la fecha (sin interpolar ni tolerancia).
 - Solo sentido CXC en el orquestador; CXP sigue con `liquidarDiferenciaCambiariaTx` directo (su principal no pasa por Tesorería ingresos).

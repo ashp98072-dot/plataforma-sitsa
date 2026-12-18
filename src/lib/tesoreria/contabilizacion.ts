@@ -1,5 +1,5 @@
 import type { PoolConnection, RowDataPacket } from "mysql2/promise";
-import { contabilizarTx, reversarEventoTx, MotorContableError, MONEDA_LIBRO } from "@/lib/contabilidad/motor";
+import { contabilizarTx, reversarEventoTx, MotorContableError, MONEDA_LIBRO, esLaboratorioTx } from "@/lib/contabilidad/motor";
 import { valorFuncionalAutorizadoTx } from "@/lib/contabilidad/diferencia-cambiaria";
 import { AccesoContable } from "@/lib/contabilidad/ambito";
 import { ErrorPeriodo } from "@/lib/contabilidad/periodos-contrato";
@@ -71,7 +71,10 @@ export async function contabilizarIngreso(c: PoolConnection, a: AmbitoTes, actor
   try {
     // MIL-CONSOL-08: el ingreso en moneda extranjera se VALORA a la tasa exacta y autorizada de su fecha (el motor sigue aceptando solo la funcional; sin tasa autorizada se rechaza).
     let moneda = h.moneda, monto = dosDec(h.monto);
-    if (moneda !== MONEDA_LIBRO) {
+    // ALCANCE (MIL-CONSOL-08): solo el cobro de facturas de clientes (CXC_COBRO / TES_INGRESO_COBRO_CXC), con política LABORATORIO y guarda efectiva de laboratorio. Anticipos de clientes, devoluciones de proveedores y
+    // cualquier otro origen conservan su comportamiento anterior (el motor rechaza la moneda extranjera) aunque la entidad tenga tasas configuradas.
+    const valorable = h.origenTipo === "CXC_COBRO" && h.tipoEvento === "TES_INGRESO_COBRO_CXC" && politica.contabilizacion === "LABORATORIO" && await esLaboratorioTx(c);
+    if (moneda !== MONEDA_LIBRO && valorable) {
       // Sin configuración monetaria (moneda funcional / regla de diferencia) NO se valora: el motor conserva su rechazo seguro MONEDA_NO_SOPORTADA. Con configuración pero sin tasa autorizada se rechaza con el código de la tasa.
       try { const v = await valorFuncionalAutorizadoTx(c, a.empresaId, ambitoC(a, actor), { monto, moneda, fecha: h.fecha }); moneda = v.monedaFuncional; monto = v.valor; }
       catch (x) { if ((x as { errno?: number }).errno === 1146) { /* esquema de monedas no instalado: sin configuración */ } else if (!(x instanceof AccesoContable) || !["REGLA_NO_DEFINIDA", "CONFIG_FALTANTE", "MONEDAS_IGUALES"].includes(String((x as { codigo?: string }).codigo))) throw x; }

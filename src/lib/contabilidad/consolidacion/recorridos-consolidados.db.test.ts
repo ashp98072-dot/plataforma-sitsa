@@ -1647,6 +1647,22 @@ describe.skipIf(!habilitado)("MIL-CONSOL-01 E: recorridos de negocio sobre el es
       await tx(async c => { await reversarCobroMonedaExtranjeraTx(c, ctx, { diferenciaIds: x.ds.filter(y => y.id !== null && !y.sinDiferencia).map(y => Number(y.id)), fecha: "2026-12-12", motivo: "Cierre de escenario sintético E12" }); await reversarHecho(c, A, U, { tipo, origen: { tipo: "CXC_COBRO", id: x.o }, motivo: "Cierre de escenario sintético E12", fecha: "2026-12-12" }); });
     }
     expect(await dom()).toMatchObject({ banco: d0.banco, cxc: d0.cxc, gan: d0.gan, per: d0.per });   // Clientes neto = el de antes (sin residuo de Q3,075)
+    // 8b. ALCANCE USD: solo CXC_COBRO se valora. Anticipo de cliente, devolución de proveedor y política fuera de laboratorio conservan el rechazo seguro aun con tasas válidas y autorizadas
+    d = await dom(); const ev0 = await conteo("cont_eventos"), as0 = await conteo("cont_asientos");
+    const noValora = (tipoEvento: string, origenTipo: string) => rechaza(tx(c => contabilizarIngreso(c, A, U, { tipoEvento, origenTipo, origenId: ++n, fecha: "2026-12-03", moneda: "USD", monto: "100.00" }) as Promise<unknown>), "CONTAB_MONEDA_NO_SOPORTADA");
+    await noValora(ORIGENES_INGRESO.CXC_ANTICIPO_CLIENTE.tipoEvento, "CXC_ANTICIPO_CLIENTE");
+    await noValora(ORIGENES_INGRESO.CXP_DEVOLUCION_ANTICIPO.tipoEvento, "CXP_DEVOLUCION_ANTICIPO");
+    await noValora(tipo, "CXC_OTRO");                 // evento de cobro con un origen no acreditado
+    await noValora("TES_INGRESO_OTRO", "CXC_COBRO");   // origen de cobro con un evento no acreditado
+    const pol0 = (await q("SELECT contabilizacion c FROM tes_politica_entidad WHERE empresa_id=1 AND entidad_id=10"))[0].c;
+    await q("UPDATE tes_politica_entidad SET contabilizacion='PRODUCCION' WHERE empresa_id=1 AND entidad_id=10");
+    try { await noValora(tipo, "CXC_COBRO"); } finally { await q("UPDATE tes_politica_entidad SET contabilizacion=? WHERE empresa_id=1 AND entidad_id=10", [pol0]); }
+    expect(await dom()).toEqual(d); expect(await conteo("cont_eventos")).toBe(ev0); expect(await conteo("cont_asientos")).toBe(as0);   // sin efectos parciales
+    // GTQ intacto: un ingreso en GTQ de anticipo sigue contabilizándose igual y se revierte con su escritor
+    const oG = ++n; await tx(c => contabilizarIngreso(c, A, U, { tipoEvento: ORIGENES_INGRESO.CXC_ANTICIPO_CLIENTE.tipoEvento, origenTipo: "CXC_ANTICIPO_CLIENTE", origenId: oG, fecha: "2026-12-03", moneda: "GTQ", monto: "25.00" }));
+    expect(await conteo("cont_eventos")).toBe(ev0 + 1);
+    await tx(c => reversarHecho(c, A, U, { tipo: ORIGENES_INGRESO.CXC_ANTICIPO_CLIENTE.tipoEvento, origen: { tipo: "CXC_ANTICIPO_CLIENTE", id: oG }, motivo: "Cierre GTQ E12", fecha: "2026-12-12" }));
+    expect((await dom()).banco).toBe(d.banco);
     // 9. Aislamiento: otra entidad no ve las tasas ni las diferencias
     await rechaza(tx(c => valorizarCobroMonedaExtranjeraTx(c, { empresaId: 1, ambito: CB, actor }, { moneda: "USD", montoIngreso: "100.00", fechaLiquidacion: "2026-12-03", aplicaciones: [{ origenTipo: "FACTURA_CXC", origenId: "X", monto: "100.00", fechaDocumento: "2026-12-02" }] })), "REGLA_NO_DEFINIDA");
   }, 240000);
