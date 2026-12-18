@@ -554,8 +554,9 @@ try {
     const asientosP = Number((await qd("SELECT COUNT(*) n FROM cont_asientos WHERE entidad_id=?", [E]))[0].n), recibidosP = Number((await qd("SELECT COUNT(*) n FROM tes_cheques_recibidos_lab WHERE entidad_id=?", [E]))[0].n);
     await abrirTab('Cheques posfechados', 'Entidad contable');
     await page.getByRole('table', { name: 'Posfechados emitidos' }).waitFor({ timeout: 60000 });
+    await page.getByRole('cell', { name: /^REPUESTO/ }).first().waitFor({ timeout: 60000 }); await page.getByRole('note').filter({ hasText: /máximo 12 días/ }).waitFor({ timeout: 60000 });   // datos cargados (política y filas)
     const tp = await page.locator('body').innerText();
-    check('H13: la pantalla muestra la política configurada y los posfechados por estado', /máximo 12 días/.test(tp) && ['REPUESTO', 'CANCELADO', 'AUTORIZADO', 'PROGRAMADO'].every(e => tp.includes(e)), tp.slice(0, 300));
+    check('H13: la pantalla muestra la política configurada y los posfechados por estado', /máximo 12 días/.test(tp) && ['REPUESTO', 'CANCELADO', 'AUTORIZADO', 'PROGRAMADO'].every(e => tp.includes(e)), tp.slice(Math.max(0, tp.indexOf('Política:') - 50), Math.max(0, tp.indexOf('Política:')) + 900));
     const pend = (await qd("SELECT id, version FROM tes_cheque_posfechado_lab WHERE entidad_id=? AND estado='PROGRAMADO' ORDER BY id LIMIT 1", [E]))[0];
     await page.getByRole('button', { name: `Autorizar posfechado ${pend.id}` }).click(); await page.getByRole('alert').filter({ hasText: /otra persona/ }).waitFor({ timeout: 60000 });
     check('H13: quien declaró no puede autorizar su propio posfechado', (await qd("SELECT estado FROM tes_cheque_posfechado_lab WHERE id=?", [pend.id]))[0].estado === 'PROGRAMADO');
