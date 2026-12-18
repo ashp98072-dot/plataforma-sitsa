@@ -16,11 +16,11 @@
   "por_clase": {
     "1": 24,
     "2": 43,
-    "3": 64,
+    "3": 66,
     "4": 4,
-    "5": 8,
+    "5": 7,
     "6": 13,
-    "7": 6,
+    "7": 5,
     "8": 15,
     "9": 1,
     "10": 18
@@ -70,23 +70,22 @@
     "P0": {
       "1": 17,
       "8": 6,
-      "3": 39,
+      "3": 40,
       "2": 32,
       "4": 3,
-      "5": 4,
+      "5": 3,
       "6": 5,
       "10": 2,
       "7": 3
     },
     "P1": {
-      "3": 19,
+      "3": 20,
       "2": 10,
       "1": 5,
       "8": 5,
       "4": 1,
       "6": 4,
       "5": 4,
-      "7": 1,
       "10": 7
     },
     "P3": {
@@ -108,8 +107,8 @@
   "mil_acel_09_dimensiones": {
     "universo": "195 filas (se excluye clase 9, no aplicable)",
     "implementacion_en_laboratorio_o_produccion": {
-      "filas": 135,
-      "porcentaje": 69.2,
+      "filas": 137,
+      "porcentaje": 70.3,
       "criterio": "clase 1–4: existe código (completo o parcial) con evidencia citada"
     },
     "implementacion_completa": {
@@ -118,8 +117,8 @@
       "criterio": "clase 1 o 4"
     },
     "verificacion_tecnica": {
-      "filas": 135,
-      "porcentaje": 69.2,
+      "filas": 137,
+      "porcentaje": 70.3,
       "criterio": "clase 1–4: código con pruebas citadas (MariaDB/CI/navegador) — no equivale a prueba funcional con Contabilidad"
     },
     "integracion": {
@@ -148,22 +147,22 @@
     "universo": "195 filas (se excluye clase 9)",
     "criterio_historico": "implementación = clases 1–4 (existe código, completo o parcial, con evidencia citada); es el criterio de MIL-ACEL-09 en adelante",
     "clases_1_a_4": {
-      "filas": 135,
-      "porcentaje": 69.2
+      "filas": 137,
+      "porcentaje": 70.3
     },
     "clases_1_a_3": {
-      "filas": 131,
-      "porcentaje": 67.2,
+      "filas": 133,
+      "porcentaje": 68.2,
       "nota": "NO es el criterio histórico: el informe de MIL-ACEL-17 citó por error 120/195 (clases 1–3); el valor correcto es el de clases 1–4"
     },
     "por_clase": {
       "1": 24,
       "2": 43,
-      "3": 64,
+      "3": 66,
       "4": 4,
-      "5": 8,
+      "5": 7,
       "6": 13,
-      "7": 6,
+      "7": 5,
       "8": 15,
       "9": 0,
       "10": 18
@@ -189,10 +188,14 @@
         "filas": 133,
         "porcentaje": 68.2
       },
-      "corte_actual_MIL-CONSOL-05": {
+      "cierre_MIL-CONSOL-05_corte_previo": {
         "filas": 135,
-        "porcentaje": 69.2,
-        "nota": "sube por reclasificar F11 y G05 (MIL-CONSOL-05); en MIL-CONSOL-04 subió por G04, H11, G07, G13, G06, G08 y B08; la serie previa conserva sus valores"
+        "porcentaje": 69.2
+      },
+      "corte_actual_MIL-CONSOL-06": {
+        "filas": 137,
+        "porcentaje": 70.3,
+        "nota": "sube por reclasificar H12 y E11 (MIL-CONSOL-06); en MIL-CONSOL-05 subió por F11 y G05; en MIL-CONSOL-04 subió por G04, H11, G07, G13, G06, G08 y B08; la serie previa conserva sus valores"
       }
     },
     "advertencia": "Código de laboratorio con datos sintéticos; no es preparación para producción. A+B1 NO APROBADO."
@@ -200,8 +203,8 @@
   "mil_acel_10_dimensiones": {
     "universo": "195 filas (se excluye clase 9)",
     "implementacion_en_laboratorio_o_produccion": {
-      "filas": 135,
-      "porcentaje": 69.2
+      "filas": 137,
+      "porcentaje": 70.3
     },
     "implementacion_completa": {
       "filas": 28,
@@ -209,8 +212,8 @@
       "nota": "clase 1 o 4; no sube por laboratorio con reglas sintéticas"
     },
     "verificacion_tecnica": {
-      "filas": 135,
-      "porcentaje": 69.2
+      "filas": 137,
+      "porcentaje": 70.3
     },
     "integracion": {
       "filas": 24,
@@ -308,6 +311,7 @@
       "E05",
       "E09",
       "E10",
+      "E11",
       "E14",
       "F05",
       "F10",
@@ -336,6 +340,7 @@
       "H09",
       "H10",
       "H11",
+      "H12",
       "I01",
       "I02",
       "I03",
@@ -484,6 +489,7 @@
       "E05",
       "E09",
       "E10",
+      "E11",
       "E14",
       "E15",
       "F01",
@@ -519,6 +525,7 @@
       "H09",
       "H10",
       "H11",
+      "H12",
       "I01",
       "I02",
       "I03",

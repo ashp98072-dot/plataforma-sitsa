@@ -945,10 +945,30 @@ for _f in FILAS:
         for kk in ("arch", "pruebas"):
             previo = str(_f.get(kk, "") or "")
             _f[kk] = ";".join(x for x in dict.fromkeys((previo + ";" + extra[kk]).strip(";").split(";")) if x)
+# ── MIL-CONSOL-06 (2026-12-18): H12 y E11 → clase 3 con evidencia (API + pantalla + prueba MariaDB + recorrido de navegador, CI 50340837078 en fc4cfb2a). Mismo criterio histórico. ──
+# E08 (contrato CxP de compensaciones) y E12 (contrato del motor de diferencias cambiarias) NO se reclasifican: son contratos transaccionales sin API/pantalla y su consumo por cartera es de Codex.
+# H13 (cheques posfechados EMITIDOS) no cambia: lo construido es el lado RECIBIDO. Crédito, notas sin asiento y A+B1 siguen igual.
+_A24 = {
+ "H12": (3, "API y pantalla «Formatos de cheque»: muestra SINTÉTICA identificada, aprobación independiente, un vigente, historial, huella y uso al imprimir; prueba MariaDB y recorrido de navegador. Pendiente: muestra física y aprobación del formato por banco real.",
+         dict(arch="src/lib/tesoreria/formatos-cheque.ts;src/components/contabilidad/tesoreria-formatos-cheque.tsx", pruebas="src/lib/tesoreria/tesoreria-t2t3.db.test.ts;scripts/ci/integracion/consolidado-navegador.mjs")),
+ "E11": (3, "Cheques recibidos y posfechados: registro, custodia, vencimiento configurable, consignación con confirmación independiente, acreditación con evidencia, rechazo y cancelación, con API, pantalla, bitácora y contrato transaccional para CxC; pruebas consolidada y de navegador. Pendiente: aplicación a cobros (Codex), política contable y homologación.",
+         dict(arch="src/lib/tesoreria/cheques-recibidos.ts;src/components/contabilidad/tesoreria-cheques-recibidos.tsx", pruebas=_CONS+";scripts/ci/integracion/consolidado-navegador.mjs")),
+ "E08": (None, "MIL-CONSOL-06: contrato CxP de compensaciones (cxp/compensaciones.ts) con prueba consolidada; sin API/pantalla y sin consumo de CxC: no se reclasifica.", dict(arch="src/lib/contabilidad/cxp/compensaciones.ts", pruebas=_CONS)),
+ "E12": (None, "MIL-CONSOL-06: contrato del motor para diferencias cambiarias de liquidación (diferencia-cambiaria.ts) con prueba consolidada; sin API/pantalla y sin conexión a cartera: no se reclasifica.", dict(arch="src/lib/contabilidad/diferencia-cambiaria.ts", pruebas=_CONS)),
+}
+for _f in FILAS:
+    if _f["id"] in _A24:
+        c, txt, extra = _A24[_f["id"]]
+        if c is not None: _f["clase"] = c
+        _f["pend"] = (str(_f.get("pend", "")) + " | MIL-CONSOL-06: " + txt).strip(" |")
+        for kk in ("arch", "pruebas"):
+            previo = str(_f.get(kk, "") or "")
+            _f[kk] = ";".join(x for x in dict.fromkeys((previo + ";" + extra[kk]).strip(";").split(";")) if x)
 CAMBIOS += [
   ("2026-12-17", "G04,H11,G07,G13,G06,G08,B08", "MIL-CONSOL-04 F: clase 6/5 → 3 por código, API, pantalla y prueba consolidada con evidencia (criterio histórico clases 1–4); sin homologación ni aprobación"),
   ("2026-12-17", "B15,B20", "MIL-CONSOL-04 D: reversión vinculada de partidas manuales y trazabilidad de origen (API, pantalla, prueba); sin cambio de clase (ya 3)"),
   ("2026-12-18", "F11,G05", "MIL-CONSOL-05 E/G: clase 6/5 → 3 por código, pantalla y prueba consolidada/MariaDB con evidencia; sin homologación ni aprobación"),
+  ("2026-12-18", "H12,E11", "MIL-CONSOL-06 A/C: clase 5/7 → 3 por API, pantalla, prueba MariaDB y recorrido de navegador con evidencia (CI en verde); sin homologación ni aprobación; E08/E12 solo contratos (sin reclasificar)"),
   ("2026-12-18", "H12,E07,B15,B20", "MIL-CONSOL-05: H12 formatos de cheque en laboratorio (sigue clase 5); E07 sin cambio (notas sin asiento definitivo); B15/B20 recorrido real de navegador (ya clase 3)"),
 ]
 
@@ -1045,7 +1065,7 @@ def main():
         "por_clase": {str(k): _c(k) for k in range(1, 11)},
         "implementacion_completa_clases_1_y_4": {"filas": _c(1, 4), "porcentaje": round(100 * _c(1, 4) / n, 1)},
         "integracion_clase_1": {"filas": _c(1), "porcentaje": round(100 * _c(1) / n, 1)},
-        "serie_historica_clases_1_a_4": {"inicio_MIL-ACEL-17": {"filas": 117, "porcentaje": 60.0}, "cierre_MIL-CONSOL-03_corte_previo": {"filas": 126, "porcentaje": 64.6}, "cierre_MIL-CONSOL-04_corte_previo": {"filas": 133, "porcentaje": 68.2}, "corte_actual_MIL-CONSOL-05": {"filas": _c(1, 2, 3, 4), "porcentaje": round(100 * _c(1, 2, 3, 4) / n, 1), "nota": "sube por reclasificar F11 y G05 (MIL-CONSOL-05); en MIL-CONSOL-04 subió por G04, H11, G07, G13, G06, G08 y B08; la serie previa conserva sus valores"}},
+        "serie_historica_clases_1_a_4": {"inicio_MIL-ACEL-17": {"filas": 117, "porcentaje": 60.0}, "cierre_MIL-CONSOL-03_corte_previo": {"filas": 126, "porcentaje": 64.6}, "cierre_MIL-CONSOL-04_corte_previo": {"filas": 133, "porcentaje": 68.2}, "cierre_MIL-CONSOL-05_corte_previo": {"filas": 135, "porcentaje": 69.2}, "corte_actual_MIL-CONSOL-06": {"filas": _c(1, 2, 3, 4), "porcentaje": round(100 * _c(1, 2, 3, 4) / n, 1), "nota": "sube por reclasificar H12 y E11 (MIL-CONSOL-06); en MIL-CONSOL-05 subió por F11 y G05; en MIL-CONSOL-04 subió por G04, H11, G07, G13, G06, G08 y B08; la serie previa conserva sus valores"}},
         "advertencia": "Código de laboratorio con datos sintéticos; no es preparación para producción. A+B1 NO APROBADO.",
     }
 
