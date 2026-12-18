@@ -773,9 +773,17 @@ describe.skipIf(!enabled)('cobro integrado con Tesorería en MariaDB real', () =
       const saldos=async()=> (await rows(`SELECT CAST(q.monto-COALESCE(SUM(CASE WHEN c.estado='VIGENTE' THEN a.monto ELSE 0 END),0) AS CHAR) saldo FROM cxc_cuota_lab q LEFT JOIN cxc_cuota_aplicacion_lab a ON a.cuota_id=q.id LEFT JOIN fact_cobros c ON c.id=a.cobro_id WHERE q.plan_id=? GROUP BY q.id,q.numero,q.monto ORDER BY q.numero`,[1])).map(x=>String(x.saldo));
       expect(await saldos()).toEqual(['0.00','250.00','400.00']);
       expect((await facturasPendientesCliente(1,10,20)).find(x=>x.facturaId===300)?.saldo).toBe('650.00');
+      delete process.env.MIL_CXC_CUOTAS_LAB;
+      await expect(anularCobro(actor,10,cobro.cobro.id,'Reversión sintética de cuotas')).rejects.toMatchObject({codigo:'PLAN_CUOTAS_INACTIVO'});
+      await expect(registrarCobro(actor,10,{...entrada,claveIdempotencia:'cobro-cuotas-off01'})).rejects.toMatchObject({codigo:'PLAN_CUOTAS_INACTIVO'});
+      process.env.MIL_CXC_CUOTAS_LAB='si';
       await anularCobro(actor,10,cobro.cobro.id,'Reversión sintética de cuotas');
       expect(await saldos()).toEqual(['400.00','400.00','400.00']);
       expect((await facturasPendientesCliente(1,10,20)).find(x=>x.facturaId===300)?.saldo).toBe('1200.00');
+      await admin.query("INSERT INTO fact_facturas(id,empresa_id,entidad_id,cliente_id,estado_admin,monto_total,moneda,numero_factura) VALUES(301,1,10,20,'Emitida',1200,'GTQ','F301')");
+      const otro=await registrarCobro(actor,10,{...entrada,claveIdempotencia:'cobro-historial-301',referencia:'HIST-301',aplicaciones:[{facturaId:301,monto:'1.00'}]});
+      await anularCobro(actor,10,otro.cobro.id,'Reversión historial');
+      await expect(crearPlanCuotasLab(actor,10,{...plan,facturaId:301,clave:'plan-cuotas-30101'})).rejects.toMatchObject({codigo:'PLAN_INCOMPATIBLE'});
     } finally { delete process.env.MIL_CXC_CUOTAS_LAB; }
   });
   it('serializa el cobro con la decisión de una emisión concurrente',async()=>{

@@ -6,6 +6,7 @@ CREATE TABLE IF NOT EXISTS cxc_plan_cuotas_lab (
  creado_en DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
  UNIQUE KEY uq_plan_factura (empresa_id,entidad_id,factura_id), UNIQUE KEY uq_plan_clave (empresa_id,entidad_id,clave),
  UNIQUE KEY uq_plan_ambito (empresa_id,entidad_id,id),
+ CONSTRAINT fk_plan_factura_lab FOREIGN KEY (empresa_id,entidad_id,factura_id) REFERENCES fact_facturas(empresa_id,entidad_id,id),
  CHECK (total>0), CHECK (politica IN ('VENCIMIENTO','ORDEN_INDICADO'))
 ) ENGINE=InnoDB;
 CREATE TABLE IF NOT EXISTS cxc_cuota_lab (
@@ -20,6 +21,7 @@ CREATE TABLE IF NOT EXISTS cxc_cuota_aplicacion_lab (
  cuota_id BIGINT NOT NULL, cobro_id INT NOT NULL, monto DECIMAL(14,2) NOT NULL,
  UNIQUE KEY uq_cuota_cobro (cuota_id,cobro_id), KEY ix_cuota_aplicacion_cobro (empresa_id,entidad_id,cobro_id),
  CONSTRAINT fk_cuota_aplicacion_lab FOREIGN KEY (empresa_id,entidad_id,cuota_id) REFERENCES cxc_cuota_lab(empresa_id,entidad_id,id),
+ CONSTRAINT fk_cuota_cobro_lab FOREIGN KEY (empresa_id,entidad_id,cobro_id) REFERENCES fact_cobros(empresa_id,entidad_id,id),
  CHECK (monto>0)
 ) ENGINE=InnoDB;
 CREATE TABLE IF NOT EXISTS cxc_cuota_historial_lab (

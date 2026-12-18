@@ -2,6 +2,17 @@ import Decimal from 'decimal.js';
 import type { PoolConnection, RowDataPacket } from 'mysql2/promise';
 import { distribuirCobroCuotas } from './distribucion-cuotas';
 
+/** La factura debe estar bloqueada por el llamador. Solo la ausencia de la tabla significa que no hay planes instalados. */
+export async function existePlanCuotasTx(c: PoolConnection, empresaId: number, entidadId: number, facturaId: number): Promise<boolean> {
+  try {
+    const [filas] = await c.query<RowDataPacket[]>('SELECT id FROM cxc_plan_cuotas_lab WHERE empresa_id=? AND entidad_id=? AND factura_id=? FOR UPDATE',[empresaId,entidadId,facturaId]);
+    return filas.length > 0;
+  } catch (e) {
+    if ((e as {code?: string}).code === 'ER_NO_SUCH_TABLE') return false;
+    throw e;
+  }
+}
+
 /** El llamador debe haber bloqueado la factura y valida su saldo en la misma transacción. */
 export async function aplicarCuotasCobroTx(c: PoolConnection, ambito: { empresaId: number; entidadId: number; usuarioId: number }, facturaId: number, cobroId: number, monto: string, saldoFactura: string) {
   const [planes] = await c.query<RowDataPacket[]>('SELECT id,politica FROM cxc_plan_cuotas_lab WHERE empresa_id=? AND entidad_id=? AND factura_id=? FOR UPDATE', [ambito.empresaId, ambito.entidadId, facturaId]);

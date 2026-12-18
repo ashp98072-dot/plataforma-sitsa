@@ -13,7 +13,7 @@ import { exigirLab } from '@/lib/contabilidad/reportes/estados-lab';
 import { registrarIngresoTx, reversarIngresoTx } from '@/lib/tesoreria/ingresos';
 import { ajustesNotasLab, expresionAjustesNotasLab } from '@/lib/contabilidad/cxc/ajustes-notas-lab';
 import { conexionFiscalActual } from '@/lib/contabilidad/conexion-fiscal-contexto';
-import { aplicarCuotasCobroTx, registrarReversionCuotasTx } from '@/lib/contabilidad/cxc/cuotas-cobro-lab';
+import { aplicarCuotasCobroTx, existePlanCuotasTx, registrarReversionCuotasTx } from '@/lib/contabilidad/cxc/cuotas-cobro-lab';
 
 /**
  * CxC-1 — Cobro multi-factura (cabecera `fact_cobros` + aplicaciones `fact_cobro_aplicaciones`) y su anulación.
@@ -148,8 +148,9 @@ export async function crearPlanCuotasLab(actor: ActorCobro, entidadId: number, e
     const [existente]=await c.query<RowDataPacket[]>('SELECT id FROM cxc_plan_cuotas_lab WHERE empresa_id=? AND entidad_id=? AND factura_id=? FOR UPDATE',[actor.empresaId,entidadId,entrada.facturaId]);
     if (existente.length) throw new ErrorCobro('La factura ya tiene un plan.',409,'PLAN_EXISTENTE');
     const movimientos=await cobradoPorFactura(c,[entrada.facturaId],actor.empresaId);
+    const [historial]=await c.query<RowDataPacket[]>(`SELECT EXISTS(SELECT 1 FROM fact_pagos WHERE empresa_id=? AND factura_id=?) + EXISTS(SELECT 1 FROM fact_cobro_aplicaciones WHERE empresa_id=? AND entidad_id=? AND factura_id=?) + EXISTS(SELECT 1 FROM fact_anticipo_aplicacion_lab WHERE empresa_id=? AND entidad_id=? AND factura_id=?) + EXISTS(SELECT 1 FROM cxc_efectos_nota_lab WHERE empresa_id=? AND entidad_id=? AND factura_id=?) AS n`,[actor.empresaId,entrada.facturaId,actor.empresaId,entidadId,entrada.facturaId,actor.empresaId,entidadId,entrada.facturaId,actor.empresaId,entidadId,entrada.facturaId]);
     const total=cuotas.reduce((s,q)=>s.plus(q.monto),new Decimal(0));
-    if (!f[0].fecha || cuotas.some(q=>q.vencimiento<String(f[0].fecha)) || !total.eq(String(f[0].monto_total)) || !(movimientos.get(entrada.facturaId)??new Decimal(0)).isZero()) throw new ErrorCobro('El plan requiere el total de una factura sin movimientos y vencimientos válidos.',409,'PLAN_INCOMPATIBLE');
+    if (!f[0].fecha || cuotas.some(q=>q.vencimiento<String(f[0].fecha)) || !total.eq(String(f[0].monto_total)) || Number(historial[0].n)!==0 || !(movimientos.get(entrada.facturaId)??new Decimal(0)).isZero()) throw new ErrorCobro('El plan requiere el total de una factura sin movimientos y vencimientos válidos.',409,'PLAN_INCOMPATIBLE');
     const [r]=await c.execute<ResultSetHeader>('INSERT INTO cxc_plan_cuotas_lab(empresa_id,entidad_id,factura_id,politica,total,clave,huella,creado_por) VALUES(?,?,?,?,?,?,?,?)',[actor.empresaId,entidadId,entrada.facturaId,entrada.politica,total.toFixed(2),entrada.clave,huella,actor.usuarioId]);
     const planId=Number(r.insertId);
     for (const [i,q] of cuotas.entries()) await c.execute('INSERT INTO cxc_cuota_lab(empresa_id,entidad_id,plan_id,numero,vencimiento,monto) VALUES(?,?,?,?,?,?)',[actor.empresaId,entidadId,planId,i+1,q.vencimiento,q.monto]);
@@ -190,6 +191,7 @@ export async function registrarCobro(actor: ActorCobro, entidadId: number, entra
         if (f.entidad_id == null || Number(f.entidad_id) !== entidadId) throw new ErrorCobro("Una factura no pertenece a esta entidad (libro contable).", 409, "ENTIDAD_DISTINTA");
         if (Number(f.cliente_id) !== v.clienteId) throw new ErrorCobro("Una factura pertenece a otro cliente: un cobro se aplica a facturas de un solo cliente.", 409, "CLIENTE_DISTINTO");
         if (String(f.estado_admin) !== "Emitida") throw new ErrorCobro(`La factura ${doc(f)} no está Emitida y no admite cobros.`, 409, "FACTURA_NO_EMITIDA");
+        if ((!modoLaboratorioSintetico() || process.env.MIL_CXC_CUOTAS_LAB !== 'si') && await existePlanCuotasTx(c,actor.empresaId,entidadId,Number(f.id))) throw new ErrorCobro('La factura tiene un plan de cuotas; el perfil requerido no está activo.',409,'PLAN_CUOTAS_INACTIVO');
       }
       if (facturas.some(f => !f.moneda || !String(f.moneda).trim())) throw new ErrorCobro("Una factura no tiene moneda registrada.", 409, "MONEDA_NO_REGISTRADA");
       const monedas = new Set(facturas.map((f) => String(f.moneda)));
@@ -270,6 +272,7 @@ export async function anularCobro(actor: ActorCobro, entidadId: number, cobroId:
     if (!apl.length) throw new ErrorCobro("Cobro no encontrado.", 404, "NO_ENCONTRADO");
     const ids = apl.map((a) => Number(a.factura_id));
     await c.query<RowDataPacket[]>(`SELECT id FROM fact_facturas WHERE empresa_id = ? AND id IN (${ids.map(() => "?").join(",")}) ORDER BY id FOR UPDATE`, [actor.empresaId, ...ids]);
+    if (!modoLaboratorioSintetico() || process.env.MIL_CXC_CUOTAS_LAB !== 'si') for (const id of ids) if (await existePlanCuotasTx(c,actor.empresaId,entidadId,id)) throw new ErrorCobro('La factura tiene un plan de cuotas; el perfil requerido no está activo.',409,'PLAN_CUOTAS_INACTIVO');
     const [cab] = await c.query<RowDataPacket[]>("SELECT id, estado, monto_total, huella FROM fact_cobros WHERE empresa_id = ? AND entidad_id = ? AND id = ? FOR UPDATE", [actor.empresaId, entidadId, cobroId]);
     if (!cab[0]) throw new ErrorCobro("Cobro no encontrado.", 404, "NO_ENCONTRADO");
     if (String(cab[0].estado) === "ANULADO") throw new ErrorCobro("El cobro ya está anulado.", 409, "YA_ANULADO");

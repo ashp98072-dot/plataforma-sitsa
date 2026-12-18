@@ -7,6 +7,7 @@ import { exigirLab } from '@/lib/contabilidad/reportes/estados-lab';
 import { confirmarEfectoCxcTx, esErrorReintentable, leerEfectoCxcTx } from '@/lib/facturacion/notas-fiscales-lab';
 import { SQL_COBRADO } from '@/lib/facturacion/cobrado';
 import { ErrorCobro } from '@/lib/facturacion/cobros';
+import { existePlanCuotasTx } from './cuotas-cobro-lab';
 
 const signos:Record<string,number>={APLICAR_NC_CXC:-1,CARGAR_ND_CXC:1,REVERTIR_NC_CXC:1,REVERTIR_ND_CXC:-1};
 
@@ -36,6 +37,7 @@ export async function aplicarEfectoNotaLab(empresaId:number,ambito:AmbitoContabl
    const facturaId=Number(pre[0].factura_id);
    const [facturas]=await c.query<RowDataPacket[]>("SELECT id,estado_admin,moneda FROM fact_facturas WHERE empresa_id=? AND entidad_id=? AND id=? FOR UPDATE",[empresaId,ambito.entidadId,facturaId]);
    if(facturas.length!==1||facturas[0].estado_admin!=='Emitida'||facturas[0].moneda!=='GTQ')throw new ErrorCobro('Factura no disponible o moneda no admitida.',409,'FACTURA_NO_DISPONIBLE');
+   if(await existePlanCuotasTx(c,empresaId,ambito.entidadId,facturaId))throw new ErrorCobro('La factura tiene un plan de cuotas incompatible con notas.',409,'PLAN_CUOTAS_INCOMPATIBLE');
    const efecto=await leerEfectoCxcTx(c,empresaId,ambito,efectoId);
    if(efecto.facturaId!==facturaId||!(efecto.efecto in signos))throw new ErrorCobro('Identidad de efecto incompatible.',409,'EFECTO_INVALIDO');
    const referencia=`CXC-EFECTO-${efecto.id}`;

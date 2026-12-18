@@ -1,4 +1,5 @@
 import { modoLaboratorioSintetico } from '@/lib/contabilidad/reportes/modo-laboratorio';
+import { existePlanCuotasTx } from '@/lib/contabilidad/cxc/cuotas-cobro-lab';
 import Decimal from "decimal.js";
 import { SQL_COBRADO } from "./cobrado";
 import { aplicadoAnticiposLab, sqlAnticipadoFacturaLab } from './anticipos-saldo-lab';
@@ -1864,11 +1865,12 @@ async function anularFacturaTx(actor: ActorFacturacion, facturaId: number, motiv
     const entidades = fiscal.entidades;
     if (!entidades.length) return ERROR_FISCAL;
     const [facturaRows] = await conn.query<RowDataPacket[]>(
-      `SELECT id, estado_admin, numero_factura, monto_total FROM fact_facturas WHERE id = ? AND empresa_id = ? AND entidad_id IN (${entidades.map(() => "?").join(",")}) LIMIT 1 FOR UPDATE`,
+      `SELECT id, entidad_id, estado_admin, numero_factura, monto_total FROM fact_facturas WHERE id = ? AND empresa_id = ? AND entidad_id IN (${entidades.map(() => "?").join(",")}) LIMIT 1 FOR UPDATE`,
       [facturaId, actor.empresaId, ...entidades],
     );
     const factura = facturaRows[0];
     if (!factura) return { ok: false, error: "Factura no encontrada.", status: 404 };
+    if (await existePlanCuotasTx(conn,actor.empresaId,Number(factura.entidad_id),facturaId)) return {ok:false,error:'La factura tiene un plan de cuotas activo.',status:409};
     if (String(factura.estado_admin) === "Anulada") {
       return { ok: false, error: "Esta factura ya está anulada.", status: 409 };
     }
@@ -1987,6 +1989,7 @@ export async function registrarPago(actor: ActorFacturacion, facturaId: number, 
     const factura = facturaRows[0];
     if (!factura) return { ok: false, error: "Factura no encontrada.", status: 404 };
     if (!factura.moneda || !String(factura.moneda).trim()) return { ok: false, error: "La factura no tiene moneda registrada.", status: 409 };
+    if (await existePlanCuotasTx(conn,actor.empresaId,entidadId,facturaId)) return {ok:false,error:'La factura tiene un plan de cuotas activo; usa el cobro integrado.',status:409};
     if (String(factura.estado_admin) !== "Emitida") {
       return { ok: false, error: "Solo se pueden registrar pagos contra una factura Emitida.", status: 409 };
     }
