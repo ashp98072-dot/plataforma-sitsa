@@ -54,6 +54,8 @@ try {
   await ctxA.addCookies([{ name: 'sitsa_session', value: await token(91, 'u91', 1, 'qa'), url: BASE }]);
   const ctxB = await browser.newContext(); await ctxB.addCookies([{ name: 'sitsa_session', value: await token(98, 'u98', 2, 'qb'), url: BASE }]);
   page = await ctxA.newPage();
+  // Estabilidad (MIL-CONSOL-05 C): next dev sirve el HTML antes de que React hidrate; interactuar antes produce «Router action dispatched before initialization». Cada navegación espera a que la red quede inactiva (hidratación terminada); no es un reintento y no oculta errores de negocio.
+  { const irA = page.goto.bind(page); page.goto = async (u, o) => { const r = await irA(u, o); await page.waitForLoadState('networkidle', { timeout: 45000 }).catch(() => { console.log('AVISO red no quedó inactiva tras', String(u).split('?')[0]); }); return r; }; }
   const T = 180000, API = `${BASE}/api/empresas/qa`, E = insumos.entidadId, EM = insumos.entidadMigracionId;
   const foto = async n => { await page.screenshot({ path: `${out}/${n}.png`, fullPage: true }); result.capturas.push(`${n}.png`); };
   // Si el servidor de desarrollo falla al compilar una ruta (500 sin cuerpo JSON: «Manifest file is empty»), el handler NO llegó a ejecutarse: se reintenta (hasta 3 veces); toda escritura es idempotente o conserva su guarda.
@@ -112,7 +114,8 @@ try {
   const csvTxt = fs.readFileSync(csvRuta, 'utf8').trim().split('\n');
   check('auditoría de lotes: CSV descargado con encabezado y una fila por lote', /auditoria-lotes-migracion\.csv/.test(csvDl.suggestedFilename()) && csvTxt.length === insumos.lotesMigracion + 2, { lineas: csvTxt.length });
   const sin = await http(ctxA, 'GET', `/api/empresas/qa/contabilidad/migracion-neutra/auditoria?entidad=${insumos.entidadId}`);
-  check('auditoría de lotes: la entidad A no ve los lotes de la entidad B (aislamiento)', sin.status === 200 && sin.json.auditoria.length === 0, sin.json);
+  const await_ids_B = new Set((await qd('SELECT id FROM cont_mig_lotes WHERE empresa_id=1 AND entidad_id=?', [insumos.entidadMigracionId])).map(x => Number(x.id)));   // la entidad A puede tener sus propios lotes (CXC-U); lo que no debe ver son los de la entidad B
+  check('auditoría de lotes: la entidad A no ve los lotes de la entidad B (aislamiento)', sin.status === 200 && await_ids_B.size > 0 && sin.json.auditoria.every(x => !await_ids_B.has(Number(x.loteId))), sin.json);
   const ajena = await http(ctxB, 'GET', `/api/empresas/qb/contabilidad/migracion-neutra/auditoria?entidad=${EM}`);
   check('auditoría de lotes: otra empresa no accede a la entidad B', ajena.status >= 400, { status: ajena.status });
 
