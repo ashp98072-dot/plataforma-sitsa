@@ -20,8 +20,8 @@ export async function anticiposAplicadosLab(c: PoolConnection, empresa: number, 
   } catch (e) { if ((e as { code?: string }).code !== 'ER_NO_SUCH_TABLE') throw e; }
   // Compensaciones CxC/CxP vigentes (MIL-CONSOL-06 B): reducen el saldo sin mover dinero; su asiento lo escribe el motor. Tolera bases sin la tabla.
   try {
-    const [cp] = await c.query<RowDataPacket[]>(`SELECT a.factura_id, SUM(a.monto) total FROM cxp_compensacion_aplicacion_lab a JOIN cxp_compensacion_lab k ON k.empresa_id=a.empresa_id AND k.entidad_id=a.entidad_id AND k.id=a.compensacion_id
-      WHERE a.empresa_id=? AND a.entidad_id=? AND a.factura_id IN (${ids.map(() => '?').join(',')}) AND k.reversado_en IS NULL GROUP BY a.factura_id`, [empresa, entidad, ...ids]);
+    const [cp] = await c.query<RowDataPacket[]>(`SELECT x.factura_id, SUM(x.monto) total FROM cxp_compensacion_aplicacion_lab x JOIN cxp_compensacion_lab k ON k.empresa_id=x.empresa_id AND k.entidad_id=x.entidad_id AND k.id=x.compensacion_id
+      WHERE x.empresa_id=? AND x.entidad_id=? AND x.factura_id IN (${ids.map(() => '?').join(',')}) AND k.reversado_en IS NULL GROUP BY x.factura_id`, [empresa, entidad, ...ids]);
     for (const row of cp) resultado.set(Number(row.factura_id), (resultado.get(Number(row.factura_id)) ?? new Decimal(0)).plus(String(row.total)));
   } catch (e) { if ((e as { code?: string }).code !== 'ER_NO_SUCH_TABLE') throw e; }
   return resultado;

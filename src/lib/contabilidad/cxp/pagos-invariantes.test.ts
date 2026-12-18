@@ -10,7 +10,7 @@ it.each(["0.00", "107.01"])("el servicio de escritura rechaza exceso con aplicad
       if (sql.includes("SELECT activa")) return [[{ activa: 1 }]];
       if (sql.includes("SELECT id, huella")) return [[]];
       if (sql.includes("FROM cxp_facturas")) return [[{ id: 1, proveedor_id: 3, estado_admin: "REGISTRADA", total_neto_pagar: "107.00", serie: "A", numero: "1" }]];
-      if (sql.includes("cxp_nota_credito_lab")) return [[]];
+      if (sql.includes("cxp_nota_credito_lab") || sql.includes("cxp_compensacion_aplicacion_lab")) return [[]];
       if (sql.includes("SUM(a.monto)")) return [[{ factura_id: 1, pagado: previo }]];
       if (sql.startsWith("SET TRANSACTION")) return [[]];
       throw new Error("Consulta inesperada en la prueba");
