@@ -36,6 +36,7 @@ export function CobrosAplicadosPanel({ slug, entidadId, puedeCobrar, puedeAnular
   const [clientes, setClientes] = useState<ClienteSaldo[]>([]);
   const [clienteId, setClienteId] = useState("");
   const [cuentas,setCuentas]=useState<{id:number;banco:string;alias:string;moneda:string}[]>([]),[cuentaBancariaId,setCuentaBancariaId]=useState("");
+  const [chequeRecibidoId,setChequeRecibidoId]=useState("");
   const [facturas, setFacturas] = useState<FacturaPendiente[]>([]);
   const [montos, setMontos] = useState<Record<number, string>>({});
   const [f, setF] = useState({ fechaCobro: "", medioPago: "", referencia: "", observaciones: "" });
@@ -82,7 +83,7 @@ export function CobrosAplicadosPanel({ slug, entidadId, puedeCobrar, puedeAnular
   const mezclaMonedas = monedas.size > 1 || (filas.length > 0 && !monedaSeleccionada);
   const totalCentavos = mezclaMonedas ? 0 : filas.reduce((s, r) => s + (r.monto === null ? 0 : centavos(r.monto)), 0);
   const total = (totalCentavos / 100).toFixed(2);
-  const puedeRegistrar = !busy && !!clienteId && !!f.fechaCobro && filas.length > 0 && !invalida && !mezclaMonedas && totalCentavos > 0 && (!laboratorio || (!!cuentaBancariaId && !!f.referencia.trim() && cuentas.some(c=>String(c.id)===cuentaBancariaId && c.moneda===monedaSeleccionada)));
+  const puedeRegistrar = !busy && !!clienteId && !!f.fechaCobro && filas.length > 0 && !invalida && !mezclaMonedas && totalCentavos > 0 && (!chequeRecibidoId || /^[1-9]\d{0,9}$/.test(chequeRecibidoId) && Number(chequeRecibidoId)<=2147483647) && (!laboratorio || (!!cuentaBancariaId && !!f.referencia.trim() && cuentas.some(c=>String(c.id)===cuentaBancariaId && c.moneda===monedaSeleccionada)));
 
   async function registrar() {
     setBusy(true); setError(""); setMsg("");
@@ -91,13 +92,14 @@ export function CobrosAplicadosPanel({ slug, entidadId, puedeCobrar, puedeAnular
         clienteId: Number(clienteId), fechaCobro: f.fechaCobro, medioPago: f.medioPago.trim() || null, referencia: f.referencia.trim() || null, observaciones: f.observaciones.trim() || null,
         aplicaciones: filas.map(r => ({ facturaId: r.x.facturaId, monto: (centavos(r.monto!) / 100).toFixed(2) })),
         ...(laboratorio?{cuentaBancariaId:Number(cuentaBancariaId)}:{}),
+        ...(laboratorio&&chequeRecibidoId?{chequeRecibidoId:Number(chequeRecibidoId)}:{}),
       };
       // La clave solo se conserva si el contenido es idéntico (reintento tras un corte); si algo cambió, se genera otra.
       const huella = JSON.stringify(cuerpo);
       if (!clave.current || clave.current.huella !== huella) clave.current = { clave: nuevaClave(), huella };
       const r = await api(base + `?entidad=${entidadId}`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ ...cuerpo, claveIdempotencia: clave.current.clave }) });
       setMsg(r.mensaje ?? "Cobro registrado.");
-      clave.current = null; setMontos({}); setF({ ...f, medioPago: "", referencia: "", observaciones: "" }); setVersion(v => v + 1);
+      clave.current = null; setChequeRecibidoId(""); setMontos({}); setF({ ...f, medioPago: "", referencia: "", observaciones: "" }); setVersion(v => v + 1);
     } catch (e) { setError(e instanceof Error ? e.message : "Error"); } finally { setBusy(false); }
   }
   async function anular(id: number) {
@@ -118,6 +120,7 @@ export function CobrosAplicadosPanel({ slug, entidadId, puedeCobrar, puedeAnular
         <label className="text-xs">Fecha del cobro<input type="date" className={`${campo} block w-full`} value={f.fechaCobro} onChange={e => setF({ ...f, fechaCobro: e.target.value })} /></label>
         <input className={campo} placeholder="Medio (transferencia, cheque…)" maxLength={40} value={f.medioPago} onChange={e => setF({ ...f, medioPago: e.target.value })} />
         {laboratorio && <label className="text-xs">Cuenta bancaria<select className={`${campo} block w-full`} value={cuentaBancariaId} onChange={e=>setCuentaBancariaId(e.target.value)}><option value="">Seleccionar</option>{cuentas.filter(c=>!monedaSeleccionada||c.moneda===monedaSeleccionada).map(c=><option key={c.id} value={c.id}>{c.banco} - {c.alias} ({c.moneda})</option>)}</select></label>}
+        {laboratorio && <label className="text-xs">Cheque recibido acreditado (ID opcional)<input className={`${campo} block w-full`} inputMode="numeric" value={chequeRecibidoId} onChange={e=>setChequeRecibidoId(e.target.value)} /></label>}
         <input className={campo} placeholder="Referencia / boleta" maxLength={120} value={f.referencia} onChange={e => setF({ ...f, referencia: e.target.value })} />
         <input className={`${campo} sm:col-span-4`} placeholder="Observaciones" maxLength={2000} value={f.observaciones} onChange={e => setF({ ...f, observaciones: e.target.value })} />
       </div>

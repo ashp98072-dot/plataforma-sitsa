@@ -59,6 +59,7 @@ const schemaCobro = z.object({
   observaciones: z.string().trim().max(2000).nullable().optional(),
   claveIdempotencia: z.string().regex(/^[a-zA-Z0-9_-]{16,80}$/),
   cuentaBancariaId: z.number().int().positive().max(2147483647).optional(),
+  chequeRecibidoId: z.number().int().positive().max(2147483647).optional(),
   // El monto viaja como TEXTO decimal (nunca flotante). Empresa, entidad, usuario y totales NO se aceptan del cuerpo.
   aplicaciones: z.array(z.object({ facturaId: z.number().int().positive(), monto: z.string().regex(/^(?:0|[1-9]\d{0,11})(?:\.\d{1,2})?$/) }).strict()).min(1).max(50),
 }).strict();

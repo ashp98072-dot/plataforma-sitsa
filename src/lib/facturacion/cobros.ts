@@ -14,6 +14,7 @@ import { registrarIngresoTx, reversarIngresoTx } from '@/lib/tesoreria/ingresos'
 import { ajustesNotasLab, expresionAjustesNotasLab } from '@/lib/contabilidad/cxc/ajustes-notas-lab';
 import { conexionFiscalActual } from '@/lib/contabilidad/conexion-fiscal-contexto';
 import { aplicarCuotasCobroTx, existePlanCuotasTx, registrarReversionCuotasTx } from '@/lib/contabilidad/cxc/cuotas-cobro-lab';
+import { chequeRecibidoParaCobroTx, vincularChequeRecibidoACobroTx, liberarChequeRecibidoDeCobroTx } from '@/lib/tesoreria/cheques-recibidos';
 
 /**
  * CxC-1 — Cobro multi-factura (cabecera `fact_cobros` + aplicaciones `fact_cobro_aplicaciones`) y su anulación.
@@ -44,6 +45,7 @@ export type EntradaCobro = {
   clienteId: number; fechaCobro: string; medioPago?: string | null; referencia?: string | null; observaciones?: string | null;
   claveIdempotencia: string; aplicaciones: { facturaId: number; monto: string }[];
   cuentaBancariaId?: number;
+  chequeRecibidoId?: number;
 };
 type Validada = {
   clienteId: number; fechaCobro: string; medioPago: string | null; referencia: string | null; observaciones: string | null; clave: string;
@@ -67,6 +69,7 @@ export function validarCobro(e: EntradaCobro, empresaId: number, entidadId: numb
   if (!Number.isInteger(e.clienteId) || e.clienteId <= 0) throw inv("Selecciona el cliente.");
   if (!fechaValida(String(e.fechaCobro))) throw inv("Fecha del cobro inválida.");
   if (e.cuentaBancariaId !== undefined && (!Number.isSafeInteger(e.cuentaBancariaId) || e.cuentaBancariaId < 1 || e.cuentaBancariaId > 2147483647)) throw inv('Cuenta bancaria inválida.');
+  if (e.chequeRecibidoId !== undefined && (!Number.isSafeInteger(e.chequeRecibidoId) || e.chequeRecibidoId < 1 || e.chequeRecibidoId > 2147483647 || e.cuentaBancariaId === undefined)) throw inv('Cheque o cuenta bancaria inválidos.');
   if (typeof e.claveIdempotencia !== "string" || !CLAVE.test(e.claveIdempotencia)) throw inv("Clave de operación inválida. Recarga la pantalla.");
   if (!Array.isArray(e.aplicaciones) || e.aplicaciones.length < 1 || e.aplicaciones.length > 50) throw inv("Aplica el cobro a entre 1 y 50 facturas.");
   const vistos = new Set<number>();
@@ -81,11 +84,11 @@ export function validarCobro(e: EntradaCobro, empresaId: number, entidadId: numb
   }).sort((x, y) => x.facturaId - y.facturaId);
   const medioPago = texto(e.medioPago, 40, "El medio de pago"), referencia = texto(e.referencia, 120, "La referencia"), observaciones = texto(e.observaciones, 2000, "Las observaciones");
   const digest = createHash("sha256").update(JSON.stringify([
-    1, empresaId, entidadId, e.clienteId, e.fechaCobro, medioPago, referencia, observaciones, aplicaciones.map((a) => [a.facturaId, a.monto]), ...(e.cuentaBancariaId === undefined ? [] : [e.cuentaBancariaId]),
+    1, empresaId, entidadId, e.clienteId, e.fechaCobro, medioPago, referencia, observaciones, aplicaciones.map((a) => [a.facturaId, a.monto]), ...(e.cuentaBancariaId === undefined ? [] : [e.cuentaBancariaId]), ...(e.chequeRecibidoId === undefined ? [] : ['CHEQUE_RECIBIDO',e.chequeRecibidoId]),
   ])).digest("hex");
   // Las huellas históricas son hexadecimales. El prefijo no hexadecimal conserva
   // la identidad de Tesorería en la cabecera incluso si se desactiva el modo lab.
-  const huella = e.cuentaBancariaId === undefined ? digest : `G${digest.slice(0, 63)}`;
+  const huella = e.chequeRecibidoId !== undefined ? `H${digest.slice(0, 63)}` : e.cuentaBancariaId === undefined ? digest : `G${digest.slice(0, 63)}`;
   return { clienteId: e.clienteId, fechaCobro: e.fechaCobro, medioPago, referencia, observaciones, clave: e.claveIdempotencia, aplicaciones, total: total.toFixed(2), huella };
 }
 
@@ -205,6 +208,15 @@ export async function registrarCobro(actor: ActorCobro, entidadId: number, entra
         if (new Decimal(a.monto).gt(saldo)) throw new ErrorCobro(`El monto aplicado a la factura ${doc(f)} (${moneda} ${a.monto}) supera su saldo pendiente (${moneda} ${saldo.toFixed(2)}).`, 409, "SOBREAPLICACION");
         saldos.set(a.facturaId, saldo);
       }
+      if (entrada.chequeRecibidoId !== undefined) {
+        if (!modoLaboratorioSintetico() || process.env.MIL_CXC_CHEQUES_LAB !== 'si') throw new ErrorCobro('Laboratorio de cheques no disponible.',404,'LAB_NO_DISPONIBLE');
+        await exigirLab(c);
+        const [cuenta]=await c.query<RowDataPacket[]>('SELECT id FROM cont_cuentas_bancarias WHERE empresa_id=? AND entidad_id=? AND id=? AND activa=1 FOR UPDATE',[actor.empresaId,entidadId,entrada.cuentaBancariaId]);
+        if (!cuenta.length) throw new ErrorCobro('Cuenta bancaria no disponible.',409,'CUENTA_NO_DISPONIBLE');
+        const {cheque,aplicable,motivoBloqueo}=await chequeRecibidoParaCobroTx(c,{empresaId:actor.empresaId,entidadId},{id:actor.usuarioId},entrada.chequeRecibidoId);
+        if (!aplicable || !cheque.evidenciaAcreditacion?.trim() || !cheque.acreditadoPor || !cheque.solicitadoPor || cheque.acreditadoPor === cheque.solicitadoPor) throw new ErrorCobro(motivoBloqueo || 'Cheque sin acreditación independiente y evidencia válida.',409,'CHEQUE_NO_DISPONIBLE');
+        if (cheque.terceroRef !== `CXC-CLIENTE:${v.clienteId}` || cheque.cuentaBancariaId !== entrada.cuentaBancariaId || cheque.moneda !== moneda || !new Decimal(cheque.monto).eq(v.total) || !cheque.fechaConsignacion || v.fechaCobro < cheque.fechaConsignacion) throw new ErrorCobro('El cheque no coincide con el cliente, cuenta, moneda, importe o fecha del cobro.',409,'CHEQUE_DATOS_INCOMPATIBLES');
+      }
       let cobroId: number;
       try {
         const [r] = await c.execute<ResultSetHeader>(
@@ -217,6 +229,10 @@ export async function registrarCobro(actor: ActorCobro, entidadId: number, entra
         throw e;
       }
       if (entrada.cuentaBancariaId !== undefined) {
+        if (entrada.chequeRecibidoId !== undefined) {
+          await vincularChequeRecibidoACobroTx(c,{empresaId:actor.empresaId,entidadId},{id:actor.usuarioId},entrada.chequeRecibidoId,`CXC-COBRO:${cobroId}`);
+          await c.execute('INSERT INTO cxc_cheque_cobro_lab(empresa_id,entidad_id,cheque_id,cobro_id,creado_por) VALUES(?,?,?,?,?)',[actor.empresaId,entidadId,entrada.chequeRecibidoId,cobroId,actor.usuarioId]);
+        }
         const ingreso = await registrarIngresoTx(c, { empresaId: actor.empresaId, entidadId }, { id: actor.usuarioId }, {
           origenTipo: 'CXC_COBRO', origenId: cobroId, cuentaBancariaId: entrada.cuentaBancariaId,
           fecha: v.fechaCobro, moneda, monto: v.total, referencia: v.referencia,
@@ -279,10 +295,15 @@ export async function anularCobro(actor: ActorCobro, entidadId: number, cobroId:
     const [conf] = await c.query<RowDataPacket[]>("SELECT id FROM fact_pago_confirmaciones WHERE empresa_id = ? AND cobro_id = ? AND estado = 'CONFIRMADA' FOR UPDATE", [actor.empresaId, cobroId]);
     if (conf.length) throw new ErrorCobro("El cobro tiene una confirmación bancaria activa: anula primero la confirmación bancaria y luego el cobro.", 409, "CONFIRMACION_ACTIVA");
 
-    if (String(cab[0].huella).startsWith('G')) {
+    if (String(cab[0].huella).startsWith('G') || String(cab[0].huella).startsWith('H')) {
       await exigirLab(c);
       const reverso = await reversarIngresoTx(c, { empresaId: actor.empresaId, entidadId }, { id: actor.usuarioId }, { origenTipo: 'CXC_COBRO', origenId: cobroId, motivo });
       if (!reverso.reverso && !reverso.reutilizado) throw new ErrorCobro('No se pudo acreditar el reverso contable.', 409, 'REVERSO_CONTABLE_REQUERIDO');
+    }
+    if (String(cab[0].huella).startsWith('H')) {
+      const [vinculos]=await c.query<RowDataPacket[]>('SELECT cheque_id FROM cxc_cheque_cobro_lab WHERE empresa_id=? AND entidad_id=? AND cobro_id=? FOR UPDATE',[actor.empresaId,entidadId,cobroId]);
+      if (vinculos.length!==1) throw new ErrorCobro('No existe vínculo de cheque verificable.',409,'CHEQUE_VINCULO_INVALIDO');
+      await liberarChequeRecibidoDeCobroTx(c,{empresaId:actor.empresaId,entidadId},{id:actor.usuarioId},Number(vinculos[0].cheque_id),`CXC-COBRO:${cobroId}`,motivo);
     }
 
     const [r] = await c.execute<ResultSetHeader>(

@@ -74,6 +74,8 @@ describe.skipIf(!enabled)('cobro integrado con Tesorería en MariaDB real', () =
       INSERT INTO cont_cuentas_rol(empresa_id,entidad_id,cuenta_id,rol) SELECT 1,10,id,IF(codigo='1101','BANCOS','CLIENTES') FROM cont_cuentas WHERE codigo IN ('1101','1103');
       INSERT INTO tes_politica_entidad(empresa_id,entidad_id,contabilizacion,actualizado_por) VALUES(1,10,'LABORATORIO',91);`);
     for(const t of ['fact_cobros','fact_cobro_aplicaciones'])await admin.query(table(t));
+    await admin.query(sql('src/lib/tesoreria/sql/tes-e11-cheques-recibidos-laboratorio.sql'));
+    await admin.query(sql('sql/mil-cxc-cheque-cobro-lab.sql'));
     await admin.query('CREATE TABLE fact_pago_confirmaciones(id INT AUTO_INCREMENT PRIMARY KEY,empresa_id INT,cobro_id INT,estado VARCHAR(20)) ENGINE=InnoDB');
     await admin.query(`ALTER TABLE fact_facturas ADD COLUMN fecha_emision DATE NOT NULL DEFAULT '2026-12-01', ADD COLUMN cliente_nombre_snapshot VARCHAR(100) NULL, ADD COLUMN condicion_pago VARCHAR(20) NULL, ADD COLUMN retencion_iva_pct DECIMAL(8,2) NULL, ADD COLUMN retencion_iva_monto DECIMAL(14,2) NULL;
       ALTER TABLE fact_pagos ADD COLUMN referencia VARCHAR(120) NULL, ADD COLUMN medio_pago VARCHAR(40) NULL;
@@ -125,6 +127,7 @@ describe.skipIf(!enabled)('cobro integrado con Tesorería en MariaDB real', () =
     await admin.query(`GRANT SELECT ON ${db}.* TO 'mil06_ci'@'%'`);
     for (const t of ['fact_facturas','cxc_credito_decision_lab','cxc_limite_politica_lab','cxc_limite_historial_lab','fact_cobros','fact_cobro_aplicaciones','fact_anticipo_lab','fact_anticipo_aplicacion_lab','fact_anticipo_devolucion_lab','fact_anticipo_devolucion_historial_lab','fact_notas_efectos_lab','fact_notas_historial_lab','cxc_efectos_nota_lab','cxc_abiertos_neutros_lab','cxc_abierto_cobro_lab','cxc_abierto_anticipo_lab','auditoria','tes_ingresos_lab','tes_eventos','cont_asientos','cont_asiento_detalle','cont_eventos','cont_control_libro','tes_extractos','tes_extracto_lineas','tes_conciliaciones_ingreso_lab']) await admin.query(`GRANT INSERT,UPDATE ON ${db}.${t} TO 'mil06_ci'@'%'`);
     for (const t of ['cxc_plan_cuotas_lab','cxc_cuota_lab','cxc_cuota_aplicacion_lab','cxc_cuota_historial_lab']) await admin.query(`GRANT INSERT,UPDATE ON ${db}.${t} TO 'mil06_ci'@'%'`);
+    for (const t of ['tes_cheques_recibidos_lab','tes_cheques_recibidos_eventos_lab','cxc_cheque_cobro_lab']) await admin.query(`GRANT INSERT,UPDATE ON ${db}.${t} TO 'mil06_ci'@'%'`);
   }, 120000);
   afterAll(async () => { await getPool().end(); await admin?.end(); });
   it('actualiza claves de cuotas antiguas de forma repetible y rechaza huérfanos',async()=>{
@@ -859,6 +862,36 @@ describe.skipIf(!enabled)('cobro integrado con Tesorería en MariaDB real', () =
       expect((await facturasPendientesCliente(1,10,20)).find(x=>x.facturaId===303)?.saldo).toBe('1200.00');
       expect(Number((await rows("SELECT COUNT(*) n FROM cxc_cuota_historial_lab WHERE plan_id=? AND accion='REVERSAR'",[creados[0].id]))[0].n)).toBe(1);
     } finally {delete process.env.MIL_CXC_CUOTAS_LAB;}
+  });
+  it('vincula cheque acreditado y revierte junto al cobro integrado',async()=>{
+    await admin.query(`INSERT INTO fact_facturas(id,empresa_id,entidad_id,cliente_id,estado_admin,monto_total,moneda,numero_factura) VALUES(304,1,10,20,'Emitida',100,'GTQ','F304');
+      INSERT INTO tes_cheques_recibidos_lab(id,empresa_id,entidad_id,tercero_nombre,tercero_ref,banco_emisor,numero_cheque,cuenta_emisora,monto,moneda,fecha_recepcion,fecha_cheque,posfechado,estado,cuenta_bancaria_id,fecha_consignacion,evidencia_acreditacion,solicitado_por,confirmado_por,acreditado_por,clave,huella,creado_por) VALUES
+      (401,1,10,'Cliente sintético','CXC-CLIENTE:20','Banco','401','Cuenta',100,'GTQ','2026-12-01','2026-12-01',0,'REGISTRADO',NULL,NULL,NULL,NULL,NULL,NULL,'cheque-pendiente-401',REPEAT('a',64),91),
+      (402,1,10,'Cliente sintético','CXC-CLIENTE:20','Banco','402','Cuenta',100,'GTQ','2026-12-01','2026-12-01',0,'ACREDITADO',1,'2026-12-02','Evidencia sintética',91,92,92,'cheque-acreditado-402',REPEAT('b',64),91)`);
+    process.env.MIL_CXC_CHEQUES_LAB='si';
+    try{
+      const base={clienteId:20,fechaCobro:'2026-12-10',referencia:'CHEQUE-402',claveIdempotencia:'cobro-cheque-402',cuentaBancariaId:1,aplicaciones:[{facturaId:304,monto:'100.00'}]};
+      await expect(registrarCobro(actor,10,{...base,chequeRecibidoId:401})).rejects.toMatchObject({codigo:'CHEQUE_NO_DISPONIBLE'});
+      await admin.query("UPDATE tes_cheques_recibidos_lab SET evidencia_acreditacion='   ' WHERE id=402");
+      try{await expect(registrarCobro(actor,10,{...base,chequeRecibidoId:402})).rejects.toMatchObject({codigo:'CHEQUE_NO_DISPONIBLE'});}finally{await admin.query("UPDATE tes_cheques_recibidos_lab SET evidencia_acreditacion='Evidencia sintética' WHERE id=402");}
+      await admin.query('UPDATE tes_cheques_recibidos_lab SET acreditado_por=solicitado_por WHERE id=402');
+      try{await expect(registrarCobro(actor,10,{...base,chequeRecibidoId:402})).rejects.toMatchObject({codigo:'CHEQUE_NO_DISPONIBLE'});}finally{await admin.query('UPDATE tes_cheques_recibidos_lab SET acreditado_por=92 WHERE id=402');}
+      await expect(registrarCobro(actor,10,{...base,chequeRecibidoId:402,aplicaciones:[{facturaId:304,monto:'99.99'}]})).rejects.toMatchObject({codigo:'CHEQUE_DATOS_INCOMPATIBLES'});
+      await admin.query("UPDATE tes_cheques_recibidos_lab SET tercero_ref='CXC-CLIENTE:21' WHERE id=402");
+      try{await expect(registrarCobro(actor,10,{...base,chequeRecibidoId:402})).rejects.toMatchObject({codigo:'CHEQUE_DATOS_INCOMPATIBLES'});}finally{await admin.query("UPDATE tes_cheques_recibidos_lab SET tercero_ref='CXC-CLIENTE:20' WHERE id=402");}
+      await admin.query("CREATE TRIGGER cheque_evento_falla BEFORE INSERT ON tes_cheques_recibidos_eventos_lab FOR EACH ROW SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='fallo de cheque sintético'");
+      try{await expect(registrarCobro(actor,10,{...base,chequeRecibidoId:402})).rejects.toThrow();}finally{await admin.query('DROP TRIGGER cheque_evento_falla');}
+      expect((await rows('SELECT cobro_ref FROM tes_cheques_recibidos_lab WHERE id=402'))[0].cobro_ref).toBeNull();
+      expect(await rows("SELECT id FROM fact_cobros WHERE referencia='CHEQUE-402'")).toHaveLength(0);
+      expect(await rows("SELECT id FROM tes_ingresos_lab WHERE referencia='CHEQUE-402'")).toHaveLength(0);
+      const creado=await registrarCobro(actor,10,{...base,chequeRecibidoId:402});
+      expect((await registrarCobro(actor,10,{...base,chequeRecibidoId:402})).repetido).toBe(true);
+      expect((await rows('SELECT cobro_ref FROM tes_cheques_recibidos_lab WHERE id=402'))[0].cobro_ref).toBe(`CXC-COBRO:${creado.cobro.id}`);
+      expect(await rows("SELECT id FROM tes_ingresos_lab WHERE origen_tipo='CXC_COBRO' AND origen_id=?",[creado.cobro.id])).toHaveLength(1);
+      await anularCobro(actor,10,creado.cobro.id,'Reversión sintética de cheque');
+      expect((await rows('SELECT cobro_ref FROM tes_cheques_recibidos_lab WHERE id=402'))[0].cobro_ref).toBeNull();
+      expect((await rows("SELECT estado FROM tes_ingresos_lab WHERE origen_tipo='CXC_COBRO' AND origen_id=?",[creado.cobro.id]))[0].estado).toBe('REVERTIDO');
+    }finally{delete process.env.MIL_CXC_CHEQUES_LAB;}
   });
   it('serializa el cobro con la decisión de una emisión concurrente',async()=>{
     await admin.query(`INSERT INTO clientes(id,empresa_id,nombre,codigo,estado,tms_cliente_id) VALUES(270,1,'Cliente carrera cobro','C270','Activo',270);
