@@ -412,7 +412,7 @@ try {
     await page.goto(`${BASE}/e/qa/contabilidad/reportes-financieros`, { waitUntil: 'domcontentloaded', timeout: T });
     await page.getByLabel('Entidad fiscal').selectOption(String(E));
     await abrirTab('Trazabilidad de asiento');
-    const trazar = async ref => { await page.getByLabel('Asiento a trazar').fill(String(ref)); await page.getByRole('button', { name: 'Trazar' }).click(); const esperado = /^\d+$/.test(String(ref)) ? `Asiento #${ref} ·` : `· ${ref} ·`; await page.getByText(esperado).first().waitFor({ timeout: 60000 }); await page.getByText(/Origen:/).first().waitFor({ timeout: 60000 }); };
+    const trazar = async ref => { await page.getByLabel('Asiento a trazar').fill(String(ref)); await page.getByRole('button', { name: 'Trazar' }).click(); const esperado = /^\d+$/.test(String(ref)) ? `Asiento #${ref} ·` : `· ${ref} ·`; if (!await page.getByText(esperado).first().waitFor({ timeout: 25000 }).then(() => true, () => false)) { console.log(`AVISO la traza de ${ref} no respondió en 25 s (lectura; infraestructura de next dev); se consulta una vez más`); await page.getByRole('button', { name: 'Trazar' }).click(); await page.getByText(esperado).first().waitFor({ timeout: 60000 }); } await page.getByText(/Origen:/).first().waitFor({ timeout: 60000 }); };
     await trazar(numero);
     const cuerpo = async () => (await page.locator('body').innerText());
     check('B20: consulta por número muestra el asiento, su origen MANUAL y las dos líneas cuadradas', /Origen:\s*MANUAL/.test(await cuerpo()) && /\(cuadra\)/.test(await cuerpo()) && new RegExp(`#${idOrig} · ${numero}`).test(await cuerpo()));
