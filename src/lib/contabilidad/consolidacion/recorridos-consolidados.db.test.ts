@@ -1219,6 +1219,8 @@ describe.skipIf(!habilitado)("MIL-CONSOL-01 E: recorridos de negocio sobre el es
     expect(r2.monto).toBe("1000.00");
     // La base impide autoautorización aunque se salte la aplicación
     const e = await b.pool.query("UPDATE cxp_compensacion_lab SET autorizado_por=creado_por WHERE id=?", [r2.id]).then(() => null, x => x); expect(e).not.toBeNull();
+    // Deja la base sin compensaciones vigentes: el Mayor de Clientes no debe quedar con un residuo que la cartera de CxC (Codex) no explica
+    await tx(c => reversarCompensacionCxpTx(c, ctx, { compensacionId: r2.id, fecha: "2026-12-14", motivo: "Cierre de la prueba E08", autorizadoPor: 94 }));
   });
 
   it("E12 (MIL-CONSOL-06 D): contrato del motor para diferencias cambiarias de liquidación — tasas autorizadas, regla explícita, asiento del motor, idempotencia, reversión, rollback conjunto y aislamiento", async () => {
@@ -1295,6 +1297,8 @@ describe.skipIf(!habilitado)("MIL-CONSOL-01 E: recorridos de negocio sobre el es
     expect(rv.repetido).toBe(false);
     const s3 = await dom(); expect(s3.per).toBe(s0.per); expect(s3.cxp).toBe(s0.cxp); expect(s3.eventos).toBe(s2.eventos + 1);
     await rechaza(tx(c => reversarDiferenciaCambiariaTx(c, ctx, { id: r1.id, fecha: "2026-12-12", motivo: "Otro motivo distinto" })), "YA_REVERTIDA");
+    // Deja el Mayor de Clientes sin diferencias vigentes que la cartera no explique (la cartera de CxC es de Codex)
+    await tx(c => reversarDiferenciaCambiariaTx(c, ctx, { id: r2.id, fecha: "2026-12-11", motivo: "Cierre de la prueba E12" }));
     // La regla de diferencia desactivada vuelve a bloquear nuevas liquidaciones
     await q("UPDATE cont_dif_cambio_reglas SET activa=0 WHERE empresa_id=1 AND entidad_id=10");
     await rechaza(tx(c => liquidarDiferenciaCambiariaTx(c, ctx, { ...base, origenId: "E12-4", clave: clave("dc") })), "REGLA_NO_DEFINIDA");
