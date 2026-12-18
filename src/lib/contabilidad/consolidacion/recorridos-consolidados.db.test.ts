@@ -1505,11 +1505,13 @@ describe.skipIf(!habilitado)("MIL-CONSOL-01 E: recorridos de negocio sobre el es
     const rechaza = async (p: Promise<unknown>, codigo: string) => { const e = await p.then(() => null, x => x); expect(e, `debía rechazar ${codigo}`).not.toBeNull(); expect((e as { codigo?: string }).codigo).toBe(codigo); };
     const AB = { empresaId: 1, entidadId: 11 };
     const [[chq]] = await b.pool.query<RowDataPacket[]>("SELECT id FROM tes_chequeras WHERE empresa_id=1 AND entidad_id=10 AND cuenta_bancaria_id=? ORDER BY id LIMIT 1", [banco]);
-    const fut = async (dias: number) => String((await q("SELECT DATE_FORMAT(DATE_ADD(CURDATE(), INTERVAL ? DAY),'%Y-%m-%d') f", [dias]))[0].f);
+    const fut = async (dias: number) => String((await q("SELECT DATE_FORMAT(DATE_ADD('2026-12-10', INTERVAL ? DAY),'%Y-%m-%d') f", [dias]))[0].f);   // fechas fijas: la prueba no depende del reloj ni de los períodos abiertos
     const emitir = async (monto: string, fecha: string, ref: string) => {
       let d: Desembolso = await crearDesembolso(A, U, { cuentaBancariaId: banco, instrumento: "CHEQUE", moneda: "GTQ", monto, fechaDocumento: fecha, beneficiarioTipo: "PROVEEDOR", beneficiarioRef: 5, beneficiarioNombre: "Proveedor 5", concepto: ref, claveIdempotencia: clave("des") });
       d = await solicitarDesembolso(A, U, d.id, { version: d.version }); d = await autorizarDesembolso(A, U2, d.id, { version: d.version });
-      return emitirCheque(A, U, d.id, { version: d.version, chequeraId: Number(chq.id), fechaCheque: fecha });
+      const k = await emitirCheque(A, U, d.id, { version: d.version, chequeraId: Number(chq.id), fechaCheque: fecha });
+      await q("UPDATE tes_cheques SET emitido_en='2026-12-10 10:00:00' WHERE id=?", [k.id]);   // fecha de emisión de la prueba (fija)
+      return k;
     };
     const ver = async (id: number) => Number((await q("SELECT version FROM tes_cheques WHERE id=?", [id]))[0].version);
     const asientos0 = await conteo("cont_asientos"), recibidos0 = await conteo("tes_cheques_recibidos_lab");

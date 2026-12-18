@@ -547,6 +547,26 @@ try {
     check('I04: no hay efectos contables', Number((await qd("SELECT COUNT(*) n FROM cont_asientos WHERE entidad_id=?", [E]))[0].n) === asientos0);
     check('I04: otra empresa no accede', aislado(await http(ctxB, 'GET', `${rv}?entidad=${E}`)));
     await ctx92c.close(); }
+  // 5h) MIL-CONSOL-07 D — H13: posfechados EMITIDOS sembrados por la prueba consolidada (declarados, autorizados, rechazado/repuesto y cancelado); se opera la pantalla sobre los que quedaron abiertos
+  { const ctx92d = await browser.newContext(); await ctx92d.addCookies([{ name: 'sitsa_session', value: await token(92, 'u92', 1, 'qa'), url: BASE }]);
+    const rp = `/api/empresas/qa/contabilidad/tesoreria/posfechados`;
+    const asientosP = Number((await qd("SELECT COUNT(*) n FROM cont_asientos WHERE entidad_id=?", [E]))[0].n), recibidosP = Number((await qd("SELECT COUNT(*) n FROM tes_cheques_recibidos_lab WHERE entidad_id=?", [E]))[0].n);
+    await abrirTab('Cheques posfechados', 'Entidad contable');
+    await page.getByRole('table', { name: 'Posfechados emitidos' }).waitFor({ timeout: 60000 });
+    const tp = await page.locator('body').innerText();
+    check('H13: la pantalla muestra la política configurada y los posfechados por estado', /máximo 12 días/.test(tp) && ['REPUESTO', 'CANCELADO', 'AUTORIZADO', 'PROGRAMADO'].every(e => tp.includes(e)), tp.slice(0, 300));
+    const pend = (await qd("SELECT id, version FROM tes_cheque_posfechado_lab WHERE entidad_id=? AND estado='PROGRAMADO' ORDER BY id LIMIT 1", [E]))[0];
+    await page.getByRole('button', { name: `Autorizar posfechado ${pend.id}` }).click(); await page.getByRole('alert').filter({ hasText: /otra persona/ }).waitFor({ timeout: 60000 });
+    check('H13: quien declaró no puede autorizar su propio posfechado', (await qd("SELECT estado FROM tes_cheque_posfechado_lab WHERE id=?", [pend.id]))[0].estado === 'PROGRAMADO');
+    const aut = await http(ctx92d, 'POST', `${rp}/autorizar/${pend.id}?entidad=${E}`, { version: Number(pend.version) });
+    check('H13: otra persona autoriza el posfechado', aut.status === 200 && aut.json.posfechado.estado === 'AUTORIZADO', aut.json);
+    await page.reload({ waitUntil: 'domcontentloaded', timeout: T }); await page.getByLabel('Entidad contable').selectOption(String(E)); await page.getByRole('tab', { name: 'Cheques posfechados' }).click(); await page.getByRole('table', { name: 'Posfechados emitidos' }).waitFor({ timeout: 60000 });
+    check('H13: el posfechado autorizado se muestra con su botón de rechazo y sin botón de autorizar', await page.getByRole('button', { name: `Rechazar posfechado ${pend.id}` }).count() === 1 && await page.getByRole('button', { name: `Autorizar posfechado ${pend.id}` }).count() === 0);
+    await foto('h13-posfechados');
+    check('H13: no se mezclan con los cheques recibidos', Number((await qd("SELECT COUNT(*) n FROM tes_cheques_recibidos_lab WHERE entidad_id=?", [E]))[0].n) === recibidosP);
+    check('H13: otra empresa no accede', aislado(await http(ctxB, 'GET', `${rp}?entidad=${E}`)));
+    void asientosP;
+    await ctx92d.close(); }
   // 6) H11: trazabilidad cheque ↔ obligación (cheques sembrados por la prueba H11 del mismo job: acreditado, pago reversado)
   await page.reload({ waitUntil: 'domcontentloaded', timeout: T }); await page.getByLabel('Entidad contable').selectOption(String(E));
   await abrirTab('Cheques y obligaciones', 'Entidad contable');
