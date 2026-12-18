@@ -9,10 +9,12 @@ Base: `a6b4fa15`. Rama: `claude/milenium-consolidacion-lab`. Fecha: 2026-12-18. 
 | 50317344678 | `02ff2eda` | ROJO: carrera de compilación de `next dev` («Manifest file is empty» en `estados/trazabilidad`); sin fallo de negocio |
 | 50319239395 | `48ebea1a` | ROJO: refresco completo de `next dev` abortó una recarga; sin fallo de negocio |
 | 50321090535 | `e5a5e31f` | 8/8 verde |
-| __RUN2__ | `__SHA2__` | __RES2__ |
+| 50322982034 | `f437a5a4` (solo documentación sobre el mismo código) | 8/8 verde (segunda corrida verde consecutiva con 50321090535) |
 
-MIL-ACEL CxC verde en `c839fe92` (50315542339). Las dos corridas son consecutivas e independientes (jobs distintos, servidor `next dev` nuevo, base nueva).
+MIL-ACEL CxC verde en `c839fe92` (50315542339). Las corridas 50321090535 y 50322982034 son consecutivas e independientes (ejecuciones distintas, servidor `next dev` nuevo, base nueva).
 Las corridas previas fallaron por causas distintas, todas corregidas sin relajar aserciones: aislamiento de lotes (aserción ahora compara contra los lotes reales de B), tabla `cont_asiento_operacion_lab` ausente del manifiesto, carrera de compilación de `next dev` («Manifest file is empty») en rutas de tránsitos (calentamiento), defecto real de pantalla (la recarga borraba el aviso «Reversión registrada»), y carreras del arnés (esperar el asiento consultado y el estado final de la pantalla). Una única recarga registrada (AVISO) cubre la carga del selector de migración en `next dev`; no envuelve aserciones de negocio.
+
+**Requisito C acreditado: dos corridas verdes consecutivas e independientes del job `navegador-consolidado` (50321090535 y 50322982034).** Salvedad honesta: `next dev` sigue siendo inestable por naturaleza (dos corridas rojas intermedias por carreras de compilación); la mitigación es de arnés y no elimina la causa. Código final de pruebas: `e5a5e31f`.
 
 ## Bloques
 - **A (CxC)**: incorporados selectivamente Codex `f669222d` (CXC-12) y `cd68df63` (CXC-13) en `43a27995` y `10b554f8`. Prueba consolidada CXC-U: factura pendiente Q550 + documento migrado Q700 vencido = cartera unificada Q1,250 (API, Excel, filtros origen/vencimiento, cartera vs Mayor, coexistencia con pagos de proveedores). Se conservan guardas de laboratorio, escritores reales, protección de cuentas de control, puerto CxP y fail-closed. **Límite de crédito: contrato no operativo (ningún escritor lo usa). Notas: sin asiento definitivo.** No se reclasifican como completos. CXC-14 (`12370201`) NO se incorporó (instrucción del usuario); queda para la siguiente integración.
