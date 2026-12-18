@@ -1,6 +1,6 @@
 # MIL-ACEL-CXC-13 — Incremento para integración
 
-Base de CxC: `f669222d6ef552314aa4c8e913422d267d0eef49`. Código del primer lote `3e2b306d1b9abd5a54687300e720cb1d542ed584`: CI `50300324268`, siete jobs satisfactorios. Segundo lote `65faa2be58842fabb74464ed7a74c7d9716c423e`: CI `50300715480` en curso. Integración con la rama de Claude pendiente; no sustituir sus guardas, esquema ni pruebas de coexistencia.
+Base de CxC: `f669222d6ef552314aa4c8e913422d267d0eef49`. Código del primer lote `3e2b306d1b9abd5a54687300e720cb1d542ed584`: CI `50300324268`, siete jobs satisfactorios. Segundo lote `65faa2be58842fabb74464ed7a74c7d9716c423e`: CI `50300715480` satisfactorio. Corte funcional `1f8740f745450324fd278c138652a96a22320e31`: CI `50300889870`, siete jobs satisfactorios. Integración con la rama de Claude pendiente; no sustituir sus guardas, esquema ni pruebas de coexistencia.
 
 ## Lote y dependencias
 
