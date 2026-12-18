@@ -102,6 +102,8 @@ try {
 
   // ---------- 2) Auditoría de lotes de migración (G): pestaña, API y exportación CSV ----------
   await page.goto(`${BASE}/e/qa/contabilidad/migracion-neutral`, { waitUntil: 'domcontentloaded', timeout: T });
+  // Carga de la pantalla (infraestructura de next dev, NO una aserción de negocio): si el selector no aparece, se recarga UNA vez y se deja constancia; la segunda ausencia falla.
+  if (!await page.getByLabel('Entidad fiscal').waitFor({ timeout: 25000 }).then(() => true, () => false)) { console.log('AVISO la pantalla de migración no mostró «Entidad fiscal» en 25 s; se recarga una vez'); await page.reload({ waitUntil: 'domcontentloaded', timeout: T }); }
   await page.getByLabel('Entidad fiscal').selectOption(String(EM));
   await page.getByRole('tab', { name: 'Auditoría de lotes' }).or(page.getByRole('button', { name: 'Auditoría de lotes' })).first().click();
   await page.getByRole('table', { name: 'Auditoría por lote' }).waitFor({ timeout: 60000 });
