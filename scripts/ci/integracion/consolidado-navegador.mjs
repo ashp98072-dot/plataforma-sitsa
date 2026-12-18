@@ -47,7 +47,7 @@ try {
   for (let i = 0; i < 180; i++) { if (next.exitCode !== null) throw Error('Next finalizó'); try { await fetch(`${BASE}/login`); ready = true; break; } catch { await new Promise(r => setTimeout(r, 1000)); } }
   assert(ready, 'Next no arrancó');
   const now = Math.floor(Date.now() / 1000);
-  const token = (id, username, empresaId, slug) => new SignJWT({ id, username, rol: 'Contabilidad', accesoTodas: false, empresaId, empresaSlug: slug, empresaNombre: 'Empresa sintética', authAt: now, lastActivityAt: now })
+  const token = (id, username, empresaId, slug) => new SignJWT({ id, username, sessionId: crypto.randomUUID(), rol: 'Contabilidad', accesoTodas: false, empresaId, empresaSlug: slug, empresaNombre: 'Empresa sintética', authAt: now, lastActivityAt: now })
     .setProtectedHeader({ alg: 'HS256' }).setIssuedAt(now).setExpirationTime(now + 3600).sign(new TextEncoder().encode(secret));
   browser = await chromium.launch({ headless: true, executablePath: process.env.CHROME_BIN || '/usr/bin/google-chrome', args: ['--no-sandbox'] });
   const ctxA = await browser.newContext({ viewport: { width: 1440, height: 1000 }, acceptDownloads: true });
@@ -78,7 +78,7 @@ try {
 
   // Calentamiento de TODAS las rutas nuevas de MIL-CONSOL-03 (páginas y API) una por una, antes de operar: compilar varias a la vez rompe next dev («Manifest file is empty»)
   { const E0 = insumos.entidadId, RA = '/api/empresas/qa/contabilidad';
-    for (const r of [`/e/qa/contabilidad/reportes-financieros`, `/e/qa/contabilidad/catalogo-grupos`, `${RA}/reportes-lab/compras-ventas?entidad=${E0}`, `${RA}/reportes-lab/proveedores-mayor?entidad=${E0}`, `${RA}/reportes-lab/bancos-mayor?entidad=${E0}`, `${RA}/estados/jerarquia?entidad=${E0}`, `${RA}/estados/trazabilidad?entidad=${E0}&asientoId=1`, `${RA}/estados/cierre/precierre?entidad=${E0}&tipo=MENSUAL&desde=2019-03-01&hasta=2019-03-31`, `${RA}/estados/cierre/lista?entidad=${E0}`,
+    for (const r of [`/e/qa/contabilidad/reportes-financieros`, `/e/qa/contabilidad/catalogo-grupos`, `${RA}/reportes-lab/compras-ventas?entidad=${E0}`, `${RA}/reportes-lab/proveedores-mayor?entidad=${E0}`, `${RA}/reportes-lab/bancos-mayor?entidad=${E0}`, `${RA}/estados/jerarquia?entidad=${E0}`, `${RA}/estados/trazabilidad?entidad=${E0}&asientoId=1`, `${RA}/reportes/diario?entidad=${E0}&desde=2026-12-01&hasta=2026-12-31`, `${RA}/reportes/balance?entidad=${E0}&desde=2026-12-01&hasta=2026-12-31`, `${RA}/estados/cierre/precierre?entidad=${E0}&tipo=MENSUAL&desde=2019-03-01&hasta=2019-03-31`, `${RA}/estados/cierre/lista?entidad=${E0}`,
       ...['transitos', 'transferencias', 'movimientos', 'disponibilidad', 'cheques-obligaciones'].map(n => `${RA}/tesoreria/${n}?entidad=${E0}`)]) {
       for (let i = 0; i < 4; i++) { let st = 0; try { st = (await ctxA.request.get(`${BASE}${r}`, { timeout: T })).status(); } catch { /* reintento */ } if (st > 0 && st < 500) break; await new Promise(x => setTimeout(x, 3000)); }
     } }
@@ -396,6 +396,56 @@ try {
   await page.getByRole('button', { name: 'Antigüedad de saldos' }).click(); await page.getByText('Saldo pendiente por tramo').first().waitFor({ timeout: 60000 }); await foto('c10-compras-antiguedad');
   const pvm = (await http(ctxA, 'GET', `/api/empresas/qa/contabilidad/reportes-lab/proveedores-mayor?entidad=${E}`)).json;
   check('compras: el auxiliar de CxP frente al Mayor responde para la misma entidad', !!pvm && !!pvm.reporte && Number(pvm.reporte.entidadId ?? E) === E, Object.keys(pvm ?? {}));
+  // ---------- MIL-CONSOL-05 D: B20 trazabilidad y B15 reversión de partidas manuales con el escritor REAL de asientos y la pantalla real ----------
+  {   // sin enSeccion: contiene escrituras y un reintento ocultaría errores de negocio
+    const RA = '/api/empresas/qa/contabilidad', sufijo = Date.now().toString(36).toUpperCase();
+    const ords = await qd("SELECT id FROM cont_cuentas WHERE empresa_id=1 AND entidad_id=? AND activa=1 AND id NOT IN (SELECT cuenta_id FROM cont_cuentas_rol WHERE empresa_id=1 AND entidad_id=?) AND id NOT IN (SELECT cuenta_id FROM cont_cuentas_jerarquia_lab WHERE empresa_id=1 AND entidad_id=? AND imputable=0) AND id NOT IN (SELECT padre_id FROM cont_cuentas_jerarquia_lab WHERE padre_id IS NOT NULL) ORDER BY id LIMIT 2", [E, E, E]);
+    const [cx, cy] = [Number(ords[0].id), Number(ords[1].id)], numero = `B15N-${sufijo}`;
+    const alta = await http(ctxA, 'POST', `${RA}/asientos?entidad=${E}`, { numero, fecha: '2026-12-16', glosa: 'Partida manual del recorrido de navegador', lineas: [{ cuentaId: cx, debe: 41.25, haber: 0 }, { cuentaId: cy, debe: 0, haber: 41.25 }], operacion: crypto.randomUUID() });
+    check('B15: la partida manual se registra por el escritor real de asientos', alta.status === 200 && Number(alta.json?.id) > 0, alta.json);
+    const idOrig = Number(alta.json.id);
+    await page.goto(`${BASE}/e/qa/contabilidad/reportes-financieros`, { waitUntil: 'domcontentloaded', timeout: T });
+    await page.getByLabel('Entidad fiscal').selectOption(String(E));
+    await abrirTab('Trazabilidad de asiento');
+    const trazar = async ref => { await page.getByLabel('Asiento a trazar').fill(String(ref)); await page.getByRole('button', { name: 'Trazar' }).click(); await page.getByText(/Origen:/).first().waitFor({ timeout: 60000 }); };
+    await trazar(numero);
+    const cuerpo = async () => (await page.locator('body').innerText());
+    check('B20: consulta por número muestra el asiento, su origen MANUAL y las dos líneas cuadradas', /Origen:\s*MANUAL/.test(await cuerpo()) && /\(cuadra\)/.test(await cuerpo()) && new RegExp(`#${idOrig} · ${numero}`).test(await cuerpo()));
+    await foto('d1-trazabilidad-manual');
+    // Motivo obligatorio (corto) y fecha en período cerrado: rechazos visibles, sin escribir
+    await page.getByLabel('Fecha de la reversión').fill('2026-12-17'); await page.getByLabel('Motivo de la reversión').fill('corto');
+    await page.getByRole('button', { name: 'Revertir partida manual' }).click(); await page.getByRole('alert').filter({ hasText: /motivo/i }).waitFor({ timeout: 60000 });
+    check('B15: el motivo corto se rechaza (mensaje visible) y nada se escribe', Number((await qd("SELECT COUNT(*) n FROM cont_asientos_reverso_lab WHERE asiento_id=?", [idOrig]))[0].n) === 0);
+    await page.getByLabel('Fecha de la reversión').fill('2026-11-20'); await page.getByLabel('Motivo de la reversión').fill('Reversión con fecha en mes cerrado');
+    await page.getByRole('button', { name: 'Revertir partida manual' }).click(); await page.getByRole('alert').waitFor({ timeout: 60000 });
+    check('B15: período cerrado (2026-11) rechaza la reversión y no deja vínculo', Number((await qd("SELECT COUNT(*) n FROM cont_asientos_reverso_lab WHERE asiento_id=?", [idOrig]))[0].n) === 0);
+    // Reversión real desde la pantalla
+    await page.getByLabel('Fecha de la reversión').fill('2026-12-17'); await page.getByLabel('Motivo de la reversión').fill('Corrección autorizada del recorrido');
+    await page.getByRole('button', { name: 'Revertir partida manual' }).click(); await page.getByRole('status').filter({ hasText: /Reversión registrada/ }).waitFor({ timeout: 60000 });
+    const rev = (await qd("SELECT reverso_asiento_id r FROM cont_asientos_reverso_lab WHERE asiento_id=?", [idOrig]))[0];
+    check('B15: la reversión crea un asiento espejo vinculado y la pantalla ya no ofrece revertir otra vez', !!rev && /No reversible desde aquí: Ya fue revertido/.test(await cuerpo()) && await page.getByRole('button', { name: 'Revertir partida manual' }).count() === 0);
+    await foto('d2-trazabilidad-revertida');
+    const sumas = await qd("SELECT cuenta_id, ROUND(SUM(debe-haber),2) s FROM cont_asiento_detalle WHERE asiento_id IN (?,?) GROUP BY cuenta_id", [idOrig, Number(rev.r)]);
+    check('B15: el espejo neutraliza exactamente cada cuenta (Mayor neto 0 en ambas)', sumas.length === 2 && sumas.every(x => Number(x.s) === 0));
+    // Reintento idempotente / doble reversión por la API
+    const dup = await http(ctxA, 'POST', `${RA}/estados/reversion?entidad=${E}`, { asientoId: idOrig, fecha: '2026-12-17', motivo: 'Corrección autorizada del recorrido' });
+    check('B15: el reintento y la doble reversión se rechazan (409 YA_REVERTIDO) sin crear otro asiento', dup.status === 409 && Number((await qd("SELECT COUNT(*) n FROM cont_asientos_reverso_lab WHERE asiento_id=?", [idOrig]))[0].n) === 1, dup.json);
+    // Trazabilidad del espejo y de un asiento automático (escritor responsable) + rechazo de reversión directa
+    await trazar(`REV-${numero}`);
+    check('B20: el asiento espejo se traza como reverso vinculado al original', /Origen:\s*REVERSO_MANUAL/.test(await cuerpo()) && new RegExp(`Reversa al asiento ${numero}`).test(await cuerpo()));
+    const auto = (await qd("SELECT a.id, a.numero, e.tipo_evento FROM cont_eventos e JOIN cont_asientos a ON a.id=e.asiento_id WHERE e.empresa_id=1 AND e.entidad_id=? AND e.origen_tipo IS NOT NULL ORDER BY e.id DESC LIMIT 1", [E]))[0];
+    check('B20: existe un asiento automático de Tesorería (tránsito) para trazar', !!auto);
+    await trazar(auto.id); await foto('d3-trazabilidad-automatica');
+    check('B20: el asiento automático muestra el escritor responsable (motor contable), su documento de origen y no ofrece reversión', /Origen:\s*EVENTO/.test(await cuerpo()) && /Motor contable/.test(await cuerpo())  && /documento:/.test(await cuerpo()) && await page.getByRole('button', { name: 'Revertir partida manual' }).count() === 0);
+    const directa = await http(ctxA, 'POST', `${RA}/estados/reversion?entidad=${E}`, { asientoId: Number(auto.id), fecha: '2026-12-17', motivo: 'Intento de reversión directa del motor' });
+    check('B15: la reversión directa de una partida automática se rechaza (409 ESCRITOR_PROPIETARIO)', directa.status === 409 && /propietario/i.test(JSON.stringify(directa.json)), directa.json);
+    // Aislamiento entre empresas
+    check('B20/B15: otra empresa no puede trazar ni revertir el asiento', (await http(ctxB, 'GET', `/api/empresas/qb/contabilidad/estados/trazabilidad?entidad=${E}&asientoId=${idOrig}`)).status >= 400 && (await http(ctxB, 'POST', `/api/empresas/qb/contabilidad/estados/reversion?entidad=${E}`, { asientoId: idOrig, fecha: '2026-12-17', motivo: 'Intento de otra empresa' })).status >= 400);
+    // Verificación posterior en Diario, Mayor y Balance
+    const dia = await http(ctxA, 'GET', `${RA}/reportes/diario?entidad=${E}&desde=2026-12-01&hasta=2026-12-31`), may = await http(ctxA, 'GET', `${RA}/reportes/mayor?entidad=${E}&cuentaId=${cx}&desde=2026-12-01&hasta=2026-12-31`), bal = await http(ctxA, 'GET', `${RA}/reportes/balance?entidad=${E}&desde=2026-12-01&hasta=2026-12-31`);
+    check('B15: Diario y Mayor muestran el original y su reverso; el Balance responde', dia.status === 200 && JSON.stringify(dia.json).includes(numero) && JSON.stringify(dia.json).includes(`REV-${numero}`) && may.status === 200 && JSON.stringify(may.json).includes(`REV-${numero}`) && bal.status === 200, { d: dia.status, m: may.status, b: bal.status });
+  }
+
   // Recorrido de CIERRE CONTABLE en la base consolidada: precierre desde la pantalla; período vacío y lejano para no alterar el resto de la prueba
   await page.goto(`${BASE}/e/qa/contabilidad/estados`, { waitUntil: 'domcontentloaded', timeout: T });
   await page.getByTestId('entidad').selectOption(String(E)); await page.getByTestId('tab-cierre').click();

@@ -1114,6 +1114,10 @@ describe.skipIf(!habilitado)("MIL-CONSOL-01 E: recorridos de negocio sobre el es
     expect((await q("SELECT COALESCE(SUM(debe-haber),0) s FROM cont_asiento_detalle WHERE empresa_id=1 AND entidad_id=10 AND asiento_id IN (?,?) AND cuenta_id=?", [orig, ok.value.reversoAsientoId, x]))[0].s).toBe("0.00");
     expect(await cod(reversarAsientoManual(1, "u91", CA, { asientoId: orig, fecha: "2026-12-16", motivo: "Segunda reversión improcedente" }))).toBe("YA_REVERTIDO");
     expect(await cod(reversarAsientoManual(1, "u91", CA, { asientoId: ok.value.reversoAsientoId, fecha: "2026-12-16", motivo: "Revertir la reversión no procede" }))).toBe("YA_REVERTIDO");
+    // Período cerrado (2026-11 está CERRADO en la base consolidada): una partida manual abierta no se revierte con fecha dentro del mes cerrado
+    const abierta = await registrarAsiento(1, "u91", { numero: `B15-C-${Date.now()}`, fecha: "2026-12-15", glosa: "Partida manual para probar período cerrado", lineas: [{ cuentaId: x, debe: 12, haber: 0 }, { cuentaId: y, debe: 0, haber: 12 }] }, CA);
+    expect(await cod(reversarAsientoManual(1, "u91", CA, { asientoId: abierta, fecha: "2026-11-20", motivo: "Reversión dentro de un período cerrado" }))).not.toBe("OK");
+    expect(await conteo("cont_asientos_reverso_lab", `asiento_id=${abierta}`)).toBe(0);
     // Sin autorización fiscal vigente (B1): rechazo
     expect(await cod(reversarAsientoManual(1, "u99-sin-b1", { ...CA, usuarioId: 99999 }, { asientoId: orig, fecha: "2026-12-16", motivo: "Usuario sin autorización fiscal" }))).toBe("SIN_AUTORIZACION_FISCAL");
   }, 120000);
