@@ -1,5 +1,6 @@
 import type { PoolConnection, RowDataPacket } from "mysql2/promise";
-import { contabilizarTx, reversarEventoTx, MotorContableError } from "@/lib/contabilidad/motor";
+import { contabilizarTx, reversarEventoTx, MotorContableError, MONEDA_LIBRO } from "@/lib/contabilidad/motor";
+import { valorFuncionalAutorizadoTx } from "@/lib/contabilidad/diferencia-cambiaria";
 import { AccesoContable } from "@/lib/contabilidad/ambito";
 import { ErrorPeriodo } from "@/lib/contabilidad/periodos-contrato";
 import { ErrorTes } from "./errores";
@@ -68,6 +69,9 @@ export async function contabilizarIngreso(c: PoolConnection, a: AmbitoTes, actor
   const politica = await obtenerPoliticaTx(c, a);
   if (!politica.contabilizacion) return null;
   try {
-    return await contabilizarTx(c, a.empresaId, await usuario(c, actor), ambitoC(a, actor), { tipo: h.tipoEvento ?? TIPO_INGRESO_DEVOLUCION, origen: { tipo: h.origenTipo, id: h.origenId }, fecha: h.fecha, moneda: h.moneda, importes: { MONTO: dosDec(h.monto) } }, { laboratorio: politica.contabilizacion === "LABORATORIO" });
+    // MIL-CONSOL-08: el ingreso en moneda extranjera se VALORA a la tasa exacta y autorizada de su fecha (el motor sigue aceptando solo la funcional; sin tasa autorizada se rechaza).
+    let moneda = h.moneda, monto = dosDec(h.monto);
+    if (moneda !== MONEDA_LIBRO) { const v = await valorFuncionalAutorizadoTx(c, a.empresaId, ambitoC(a, actor), { monto, moneda, fecha: h.fecha }); moneda = v.monedaFuncional; monto = v.valor; }
+    return await contabilizarTx(c, a.empresaId, await usuario(c, actor), ambitoC(a, actor), { tipo: h.tipoEvento ?? TIPO_INGRESO_DEVOLUCION, origen: { tipo: h.origenTipo, id: h.origenId }, fecha: h.fecha, moneda, importes: { MONTO: monto } }, { laboratorio: politica.contabilizacion === "LABORATORIO" });
   } catch (e) { return traducir(e); }
 }
