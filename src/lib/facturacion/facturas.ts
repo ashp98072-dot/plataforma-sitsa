@@ -77,7 +77,7 @@ export type ResultadoFactura =
   | { ok: false; error: string; status: number };
 
 export type ResultadoSimple =
-  | { ok: true; /** Contabilización de laboratorio integrada en la transacción (solo con la marca de laboratorio). */ contabilizacion?: { estado: "CONTABILIZADA" | "REVERTIDA" | "NO_APLICA"; eventoId?: number; asientoId?: number; motivo?: string } }
+  | { ok: true; advertenciaCredito?: string; /** Contabilización de laboratorio integrada en la transacción (solo con la marca de laboratorio). */ contabilizacion?: { estado: "CONTABILIZADA" | "REVERTIDA" | "NO_APLICA"; eventoId?: number; asientoId?: number; motivo?: string } }
   | { ok: false; error: string; status: number };
 
 export type ViajePendiente = {
@@ -1781,12 +1781,14 @@ export async function emitirFactura(
       };
     }
 
+    let advertenciaCredito: string | undefined;
     if (entidadLab != null && modoLaboratorioSintetico() && process.env.MIL_CXC_CONTROL_CREDITO_LAB === 'si') {
       if (Number(factura.entidad_id) !== entidadLab) return {ok:false as const,error:'La factura cambió de entidad.',status:409};
       const decision = await controlarEmisionCreditoLabTx(conn,{empresaId:actor.empresaId,entidadId:entidadLab,clienteId:Number(factura.cliente_id),facturaId,usuarioId:actor.usuarioId,moneda:String(factura.moneda),importe:String(factura.monto_total)});
       // El rechazo se confirma sin tocar la factura: así la evidencia no se pierde
       // con el rollback que aplica el protocolo fiscal a los resultados fallidos.
       if (decision === 'BLOQUEAR' || decision === 'SIN_POLITICA') return {ok:true as const,rechazoCredito:decision};
+      if (decision === 'ADVERTIR') advertenciaCredito = 'La emisión excede el límite de crédito de laboratorio.';
     }
 
     let upd: ResultSetHeader;
@@ -1819,9 +1821,9 @@ export async function emitirFactura(
     if (entidadLab != null && ctxEmision.entidadId === entidadLab) {
       const cont = await contabilizarAlEmitirTx(conn, { empresaId: actor.empresaId, usuarioId: actor.usuarioId, usuario: actor.usuario || "sistema" }, facturaId, entidadLab);
       if (!cont.ok) return cont;
-      return { ok: true, contabilizacion: cont.contabilizacion };
+      return { ok: true, contabilizacion: cont.contabilizacion, advertenciaCredito };
     }
-    return { ok: true };
+    return { ok: true, advertenciaCredito };
   }, entidadLab == null ? undefined : (c) => bloquearAmbitoFactura(c, actor.empresaId, actor.usuarioId, entidadLab));
   if ('rechazoCredito' in resultado) return {ok:false,error:resultado.rechazoCredito === 'BLOQUEAR' ? 'La emisión excede el límite de crédito.' : 'No hay política de crédito aprobada.',status:409};
   return resultado;

@@ -164,6 +164,7 @@ export function FacturasPanel({ slug, puedeEditar, puedeEmitir, puedeAnular, pue
   const [emitFecha, setEmitFecha] = useState("");
   const [emitiendo, setEmitiendo] = useState(false);
   const [errorEmitir, setErrorEmitir] = useState("");
+  const [avisoCredito, setAvisoCredito] = useState<{facturaId:number;mensaje:string}|null>(null);
   const [confirmandoAnular, setConfirmandoAnular] = useState(false);
   const [motivoAnular, setMotivoAnular] = useState("");
   const [anulando, setAnulando] = useState(false);
@@ -249,6 +250,7 @@ export function FacturasPanel({ slug, puedeEditar, puedeEmitir, puedeAnular, pue
     if (errorValidacion) { setErrorEmitir(errorValidacion); return; }
     setEmitiendo(true);
     setErrorEmitir("");
+    setAvisoCredito(null);
     try {
       const res = await fetch(`/api/empresas/${slug}/facturacion/facturas/${facturaId}/emitir`, {
         method: "POST",
@@ -257,6 +259,7 @@ export function FacturasPanel({ slug, puedeEditar, puedeEmitir, puedeAnular, pue
       });
       const data = await res.json().catch(() => ({}));
       if (!res.ok) { setErrorEmitir(interpretarError(data, "No se pudo emitir la factura.")); return; }
+      setAvisoCredito(typeof data.advertenciaCredito === "string" ? {facturaId,mensaje:data.advertenciaCredito} : null);
       setConfirmandoEmitir(false);
       await refrescarDetalle(facturaId);
     } finally {
@@ -561,6 +564,7 @@ export function FacturasPanel({ slug, puedeEditar, puedeEmitir, puedeAnular, pue
                           </div>
 
                           {/* Fase I: emitir — solo Borrador */}
+                          {avisoCredito?.facturaId === f.id ? <p role="status" className="text-amber-600">{avisoCredito.mensaje}</p> : null}
                           {puedeEmitir && esBorrador(detalle.factura.estadoAdmin) ? (
                             confirmandoEmitir ? (
                               <div className="space-y-1.5 rounded border border-sky-700/60 bg-sky-950/10 p-2 text-xs">

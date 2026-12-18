@@ -714,6 +714,19 @@ describe.skipIf(!enabled)('cobro integrado con Tesorería en MariaDB real', () =
     finally{delete process.env.MIL_CXC_CONTROL_CREDITO_LAB;}
     expect((await rows('SELECT decision,exposicion,incremento,proyectado FROM cxc_credito_decision_lab WHERE factura_id=232 ORDER BY id')).map(x=>[x.decision,String(x.exposicion),String(x.incremento),String(x.proyectado)])).toEqual([['BLOQUEAR','1000.00','0.01','1000.01'],['PERMITIR','700.00','0.01','700.01']]);
   });
+  it('advierte al emitir cuando la política sintética permite exceder el límite',async()=>{
+    await admin.query(`INSERT INTO clientes(id,empresa_id,nombre,codigo,estado,tms_cliente_id) VALUES(280,1,'Cliente advertencia','C280','Activo',280);
+      INSERT INTO tms_cliente_entidad_fiscal VALUES(1,280,10,1);
+      INSERT INTO tms_planes_viaje VALUES(281,1,280,10,'V281','Cerrado');
+      INSERT INTO fact_facturas(id,empresa_id,entidad_id,cliente_id,estado_admin,monto_total,moneda,numero_factura,condicion_pago) VALUES(281,1,10,280,'Borrador',100,'GTQ','F281','CREDITO');
+      INSERT INTO fact_factura_viajes VALUES(281,281);
+      INSERT INTO fact_factura_lineas VALUES(281,1,'SERVICIO',89.29,10.71,100);
+      INSERT INTO cxc_limite_politica_lab(empresa_id,entidad_id,cliente_id,moneda,version,limite,accion,estado,creado_por) VALUES(1,10,280,'GTQ',1,50,'ADVERTIR','APROBADA',91)`);
+    process.env.MIL_CXC_CONTROL_CREDITO_LAB='si';
+    try{expect(await emitirFactura(actor,281)).toMatchObject({ok:true,advertenciaCredito:'La emisión excede el límite de crédito de laboratorio.'});}
+    finally{delete process.env.MIL_CXC_CONTROL_CREDITO_LAB;}
+    expect((await rows('SELECT decision FROM cxc_credito_decision_lab WHERE factura_id=281'))[0].decision).toBe('ADVERTIR');
+  });
   it('serializa el cobro con la decisión de una emisión concurrente',async()=>{
     await admin.query(`INSERT INTO clientes(id,empresa_id,nombre,codigo,estado,tms_cliente_id) VALUES(270,1,'Cliente carrera cobro','C270','Activo',270);
       INSERT INTO tms_cliente_entidad_fiscal VALUES(1,270,10,1);
