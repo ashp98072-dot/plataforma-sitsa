@@ -714,6 +714,20 @@ describe.skipIf(!enabled)('cobro integrado con Tesorería en MariaDB real', () =
     finally{delete process.env.MIL_CXC_CONTROL_CREDITO_LAB;}
     expect((await rows('SELECT decision,exposicion,incremento,proyectado FROM cxc_credito_decision_lab WHERE factura_id=232 ORDER BY id')).map(x=>[x.decision,String(x.exposicion),String(x.incremento),String(x.proyectado)])).toEqual([['BLOQUEAR','1000.00','0.01','1000.01'],['PERMITIR','700.00','0.01','700.01']]);
   });
+  it('rechaza emisión sin política para la moneda del documento',async()=>{
+    await admin.query(`INSERT INTO clientes(id,empresa_id,nombre,codigo,estado,tms_cliente_id) VALUES(290,1,'Cliente moneda distinta','C290','Activo',290);
+      INSERT INTO tms_cliente_entidad_fiscal VALUES(1,290,10,1);
+      INSERT INTO tms_planes_viaje VALUES(291,1,290,10,'V291','Cerrado');
+      INSERT INTO fact_facturas(id,empresa_id,entidad_id,cliente_id,estado_admin,monto_total,moneda,numero_factura,condicion_pago) VALUES(291,1,10,290,'Borrador',100,'USD','F291','CREDITO');
+      INSERT INTO fact_factura_viajes VALUES(291,291);
+      INSERT INTO fact_factura_lineas VALUES(291,1,'SERVICIO',89.29,10.71,100);
+      INSERT INTO cxc_limite_politica_lab(empresa_id,entidad_id,cliente_id,moneda,version,limite,accion,estado,creado_por) VALUES(1,10,290,'GTQ',1,1000,'BLOQUEAR','APROBADA',91)`);
+    process.env.MIL_CXC_CONTROL_CREDITO_LAB='si';
+    try{expect(await emitirFactura(actor,291)).toMatchObject({ok:false,status:409,error:'No hay política de crédito aprobada.'});}
+    finally{delete process.env.MIL_CXC_CONTROL_CREDITO_LAB;}
+    expect((await rows('SELECT estado_admin FROM fact_facturas WHERE id=291'))[0].estado_admin).toBe('Borrador');
+    expect((await rows('SELECT decision,moneda,politica_id FROM cxc_credito_decision_lab WHERE factura_id=291'))[0]).toMatchObject({decision:'SIN_POLITICA',moneda:'USD',politica_id:null});
+  });
   it('advierte al emitir cuando la política sintética permite exceder el límite',async()=>{
     await admin.query(`INSERT INTO clientes(id,empresa_id,nombre,codigo,estado,tms_cliente_id) VALUES(280,1,'Cliente advertencia','C280','Activo',280);
       INSERT INTO tms_cliente_entidad_fiscal VALUES(1,280,10,1);
