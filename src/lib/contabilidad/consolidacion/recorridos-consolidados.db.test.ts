@@ -43,6 +43,7 @@ import { crearFactura, emitirFactura } from "@/lib/facturacion/facturas";
 import { crearServicioFel } from "@/lib/fel/servicio";
 import { MockFelProvider } from "@/lib/fel/providers/mock";
 import { anularCobro, registrarCobro } from "@/lib/facturacion/cobros";
+import { consultarExposicionCreditoLab, crearPoliticaCreditoLab, transicionarPoliticaCreditoLab } from "@/lib/contabilidad/cxc/limite-credito-lab";
 import { listarAnticiposLab, registrarAnticipoLab, reversarAnticipoIntegradoLab } from "@/lib/facturacion/anticipos-lab";
 import { aplicarAnticipoLab, reversarAplicacionAnticipoLab } from "@/lib/facturacion/aplicaciones-anticipo-lab";
 import { reservarDevolucionLab } from "@/lib/contabilidad/cxc/devolucion-reserva-lab";
@@ -189,6 +190,13 @@ describe.skipIf(!habilitado)("MIL-CONSOL-01 E: recorridos de negocio sobre el es
   let nFac = 0;
   /** Servicio facturable: plan de viaje (fixture de Programación) → borrador REAL → certificación simulada REAL → emisión REAL. */
   const facturaEmitida = async (fecha: string, precio = 1000) => {
+    const id = await facturaCertificada(fecha, precio);
+    const e = await emitirFactura(actorCobro, id, { numeroFactura: `F-C-${++nFac}` });
+    expect(e.ok, JSON.stringify(e)).toBe(true);
+    return id;
+  };
+  /** Borrador REAL + certificación simulada REAL, SIN emitir (la emisión la ejecuta quien llama). */
+  const facturaCertificada = async (fecha: string, precio = 1000) => {
     const fx = fixtures(b.pool, "real");
     const plan = await fx.plan(1, clienteTms);
     await b.pool.query("UPDATE tms_planes_viaje SET entidad_fiscal_id=10, tarifa_comercial=?, tarifa_moneda_historico='GTQ', ruta_codigo_historico='RUTA-LAB' WHERE id=?", [precio, plan]);
@@ -197,8 +205,6 @@ describe.skipIf(!habilitado)("MIL-CONSOL-01 E: recorridos de negocio sobre el es
     expect(c.ok, JSON.stringify(c)).toBe(true); if (!c.ok) throw new Error("sin factura");
     const cert = await fel().solicitarCertificacion({ empresaId: 1, usuarioId: 91, usuario: "u91" }, { facturaId: c.facturaId, claveSolicitud: `clave-${c.facturaId}-${Math.random().toString(16).slice(2)}`.padEnd(24, "0") });
     expect(JSON.stringify(cert)).toMatch(/CERTIFICADO/);
-    const e = await emitirFactura(actorCobro, c.facturaId, { numeroFactura: `F-C-${++nFac}` });
-    expect(e.ok, JSON.stringify(e)).toBe(true);
     return c.facturaId;
   };
   it("E2 (parte cliente): factura REAL certificada (simulada) y emitida → CxC → cobro REAL → conciliación de ingreso → Mayor", async () => {
@@ -1567,6 +1573,61 @@ describe.skipIf(!habilitado)("MIL-CONSOL-01 E: recorridos de negocio sobre el es
     expect(p4a.estado).toBe("AUTORIZADO"); expect(asientos0).toBeLessThanOrEqual(await conteo("cont_asientos"));
     // La base impide autorizar por quien declaró
     expect(await q("UPDATE tes_cheque_posfechado_lab SET autorizado_por=declarado_por WHERE id=?", [p4.id]).then(() => null, (x: unknown) => x)).not.toBeNull();
+  }, 240000);
+
+  it("E04 (MIL-CONSOL-07 A): control de crédito integrado en la base consolidada — permitir, bloquear, cobro que libera, emisiones concurrentes, revocación, aislamiento por moneda/cliente/entidad/empresa, coexistencia con CxP y Tesorería, trazabilidad con el Mayor", async () => {
+    const act = { entidadId: 10, usuarioId: 91, admin: false }, aprob = { entidadId: 10, usuarioId: 94, admin: false };
+    const AB = { entidadId: 11, usuarioId: 91, admin: false };
+    process.env.MIL_CXC_CONTROL_CREDITO_LAB = "si";
+    try {
+      const exp0 = new Decimal((await consultarExposicionCreditoLab(1, act, cliente, "GTQ")).exposicion);
+      const mayor0 = await saldo(A, "1201"), dec0 = await conteo("cxc_credito_decision_lab");
+      // Con el control habilitado y SIN política aprobada la emisión se rechaza (falla cerrado) y no deja efectos
+      const f0 = await facturaCertificada("2026-12-16", 100), asientos00 = await conteo("cont_asientos");
+      expect(await emitirFactura(actorCobro, f0, { numeroFactura: `F-CR-${++nFac}` })).toMatchObject({ ok: false, status: 409, error: "No hay política de crédito aprobada." });
+      expect(await conteo("cont_asientos")).toBe(asientos00);
+      const e1 = exp0;
+      // Política BLOQUEAR con límite = exposición + 500.00: la aprobación exige otra persona
+      const pol = await crearPoliticaCreditoLab(1, act, { clienteId: cliente, moneda: "GTQ", limite: e1.plus(500).toFixed(2), accion: "BLOQUEAR" });
+      await transicionarPoliticaCreditoLab(1, act, pol.id, "solicitar");
+      await expect(transicionarPoliticaCreditoLab(1, act, pol.id, "aprobar")).rejects.toMatchObject({ status: 403 });
+      await transicionarPoliticaCreditoLab(1, aprob, pol.id, "aprobar");
+      // Dentro del límite: permitida (336.00 = 300 + IVA)
+      const f1 = await facturaCertificada("2026-12-16", 300), f2 = await facturaCertificada("2026-12-16", 200), f3 = await facturaCertificada("2026-12-16", 100);
+      expect((await emitirFactura(actorCobro, f1, { numeroFactura: `F-CR-${++nFac}` })).ok).toBe(true);
+      const mayor1 = await saldo(A, "1201"), asientos1 = await conteo("cont_asientos"), fel1 = await conteo("fel_documentos");
+      // Excede: 336 + 224 = 560 > 500 → bloqueada, SIN efectos (ni asiento, ni cambio de estado, ni FEL, ni Mayor)
+      const bloq = await emitirFactura(actorCobro, f2, { numeroFactura: `F-CR-${++nFac}` });
+      expect(bloq).toMatchObject({ ok: false, status: 409 });
+      expect(await conteo("cont_asientos")).toBe(asientos1); expect(await conteo("fel_documentos")).toBe(fel1); expect(await saldo(A, "1201")).toBe(mayor1);
+      expect((await q("SELECT estado_admin FROM fact_facturas WHERE id=?", [f2]))[0].estado_admin).not.toBe("Emitida");
+      expect((await q("SELECT decision FROM cxc_credito_decision_lab WHERE factura_id=? ORDER BY id DESC LIMIT 1", [f2]))[0].decision).toBe("BLOQUEAR");
+      // Cobro que libera crédito: el cobro de f1 baja la exposición y permite emitir f2
+      await registrarCobro(actorCobro, 10, { clienteId: cliente, fechaCobro: "2026-12-16", referencia: "LIBERA-E04", claveIdempotencia: "cons-e04-libera-0001", cuentaBancariaId: banco, aplicaciones: [{ facturaId: f1, monto: "336.00" }] });
+      expect((await consultarExposicionCreditoLab(1, act, cliente, "GTQ")).exposicion).toBe(e1.toFixed(2));
+      expect((await emitirFactura(actorCobro, f2, { numeroFactura: `F-CR-${++nFac}` })).ok).toBe(true);
+      // Concurrencia: f3 (112.00) y otra emisión igual compiten por el margen restante (500 − 224 = 276): ambas caben; la tercera ya no → serialización por cliente sin sobrepasar el límite
+      const f4 = await facturaCertificada("2026-12-16", 100), f5 = await facturaCertificada("2026-12-16", 100);
+      const carrera = await Promise.all([f3, f4, f5].map((f, i) => emitirFactura(actorCobro, f, { numeroFactura: `F-CRC-${nFac + i + 1}` })));
+      expect(carrera.filter(r => r.ok).length).toBe(2); expect(carrera.filter(r => !r.ok).every(r => !r.ok && r.status === 409)).toBe(true);
+      nFac += 3;
+      const exp2 = new Decimal((await consultarExposicionCreditoLab(1, act, cliente, "GTQ")).exposicion);
+      expect(exp2.lte(e1.plus(500))).toBe(true);
+      // Trazabilidad: la exposición del límite coincide con el movimiento del Mayor de Clientes (auxiliar = Mayor) desde el inicio de la prueba
+      expect(Math.round((await saldo(A, "1201") - mayor0) * 100) / 100).toBe(Number(exp2.minus(exp0).toFixed(2)));   // emisiones (débito) − cobro (crédito) en Clientes = variación de la exposición
+      // Aislamiento: otra moneda, otro cliente, otra entidad y otra empresa no se afectan ni ven la política
+      await expect(consultarExposicionCreditoLab(1, act, cliente, "USD")).resolves.toMatchObject({ politica: null });
+      await expect(consultarExposicionCreditoLab(1, AB, cliente, "GTQ")).resolves.toMatchObject({ politica: null });
+      await expect(consultarExposicionCreditoLab(2, { entidadId: 20, usuarioId: 98, admin: false }, cliente, "GTQ")).rejects.toBeTruthy();
+      // Revocación: sin política vigente la emisión vuelve a rechazarse y la revocación queda en el historial
+      await transicionarPoliticaCreditoLab(1, act, pol.id, "revocar");
+      const f6 = await facturaCertificada("2026-12-16", 700); expect(await emitirFactura(actorCobro, f6, { numeroFactura: `F-CR-${++nFac}` })).toMatchObject({ ok: false, status: 409 });
+      expect((await q("SELECT decision FROM cxc_credito_decision_lab WHERE factura_id=? ORDER BY id DESC LIMIT 1", [f6]))[0].decision).toBe("SIN_POLITICA");
+      expect((await q("SELECT estado FROM cxc_limite_historial_lab WHERE politica_id=? ORDER BY id", [pol.id])).map(x => x.estado)).toEqual(["BORRADOR", "SOLICITADA", "APROBADA", "REVOCADA"]);
+      expect(await conteo("cxc_credito_decision_lab")).toBeGreaterThan(dec0);
+      // Coexistencia con CxP y Tesorería: el control no tocó cartera de proveedores ni disponibilidad bancaria fuera del cobro registrado
+      expect(await conteo("cxp_compensacion_lab", "reversado_en IS NULL")).toBe(0);
+    } finally { delete process.env.MIL_CXC_CONTROL_CREDITO_LAB; }
   }, 240000);
 
   it("N0: deja insumos para el recorrido de navegador (factura emitida pendiente de cobro, cuenta bancaria, cliente) cuando CONS_INSUMOS_ARCHIVO está definido", async () => {
