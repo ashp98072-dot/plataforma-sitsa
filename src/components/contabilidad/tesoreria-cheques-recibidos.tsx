@@ -14,7 +14,7 @@ export function PanelChequesRecibidos({ base, q, cuentas }: { base: string; q: s
   const [f, setF] = useState({ terceroNombre: "", bancoEmisor: "", numeroCheque: "", cuentaEmisora: "", monto: "", fechaRecepcion: "", fechaCheque: "", clave: nuevaClave() });
   const [vig, setVig] = useState("");
   const url = `${base}/cheques-recibidos${q}`;
-  const cargar = useCallback(() => fetch(url, { cache: "no-store" }).then(leer).then(d => { setFilas(d.cheques); setError(""); }).catch(e => setError(e.message)), [url]);
+  const cargar = useCallback(() => fetch(url, { cache: "no-store" }).then(leer).then(d => { setFilas(d.cheques); }).catch(e => setError(e.message)), [url]);
   useEffect(() => { Promise.resolve().then(cargar); }, [cargar]);
   const verHistorial = (id: number) => fetch(`${base}/cheques-recibidos/historial/${id}${q}`, { cache: "no-store" }).then(leer).then(d => setHist({ id, ev: d.historial })).catch(e => setError(e.message));
   const enviar = async (ruta: string, cuerpo: unknown, msg: string, id?: number) => {

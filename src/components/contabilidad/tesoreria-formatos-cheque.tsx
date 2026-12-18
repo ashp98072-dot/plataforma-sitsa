@@ -18,7 +18,7 @@ export function PanelFormatosCheque({ base, q, cuentas }: { base: string; q: str
   const [verif, setVerif] = useState<Record<number, Verif>>({});
   const [f, setF] = useState({ cuentaBancariaId: "", nombre: "", muestraRef: "", layout: JSON.stringify(LAYOUT_BASE, null, 1), muestraBase64: "", muestraTipo: "", sintetico: false });
   const url = `${base}/formatos-cheque${q}`, sep = q.includes("?") ? "&" : "?";
-  const cargar = useCallback(() => fetch(url, { cache: "no-store" }).then(leer).then(d => { setFilas(d.formatos); setError(""); }).catch(e => setError(e.message)), [url]);
+  const cargar = useCallback(() => fetch(url, { cache: "no-store" }).then(leer).then(d => { setFilas(d.formatos); }).catch(e => setError(e.message)), [url]);
   useEffect(() => { Promise.resolve().then(cargar); }, [cargar]);
   const enviar = async (ruta: string, cuerpo: unknown, msg: string) => {
     setOcupado(true); setError(""); setOk("");
