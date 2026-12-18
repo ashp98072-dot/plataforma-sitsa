@@ -41,6 +41,7 @@ export function generarChequePdfConFormato(d: DatosCheque, layout: LayoutCheque,
     const valor: Record<string, string> = { numero: `${d.serie ? `${d.serie}-` : ""}${d.numero}`, fecha: d.fechaCheque, beneficiario: d.beneficiario, monto: Number(d.monto).toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 }), monto_letras: totalEnLetras(Number(d.monto)), concepto: d.concepto, voucher: d.voucher ?? "", banco: `${d.banco} — ${d.alias}` };
     for (const c of layout.campos) { const ancho = c.ancho ?? Math.max(10, layout.ancho - c.x); doc.fontSize(c.tam).text(valor[c.campo] ?? "", c.x, c.y, { width: ancho, align: c.alinear === "izquierda" ? "left" : c.alinear === "derecha" ? "right" : "center", lineBreak: false }); }
     if (d.reimpresion) doc.fontSize(6).text("REIMPRESIÓN", 2, 2, { lineBreak: false });
+    doc.fontSize(6).text("FORMATO DE LABORATORIO — SIN VALIDEZ BANCARIA", 2, layout.alto - 10, { width: layout.ancho - 4, align: "center", lineBreak: false });
     doc.end();
   });
 }

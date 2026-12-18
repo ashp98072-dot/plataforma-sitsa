@@ -18,6 +18,7 @@ import { entero } from "./nucleo";
 import { autorizarTransferencia, conciliarExtremo, csvTransferencias, desconciliarExtremo, ejecutarTransferencia, historialTransferencia, listarTransferencias, revertirTransferencia, saldosCuentasPropias, solicitarTransferencia } from "./transferencias";
 import { autorizarMovimiento, conciliarMovimiento, configurarReglaMovimiento, contabilizarMovimiento, csvMovimientos, desconciliarMovimiento, historialMovimiento, listarMovimientos, rechazarMovimiento, revertirMovimiento, solicitarMovimiento } from "./movimientos";
 import { csvDisponibilidad, disponibilidadBancaria } from "./disponibilidad";
+import { aprobarFormatoCheque, crearFormatoCheque, historialFormatoCheque, listarFormatosCheque, retirarFormatoCheque, verificarFormatoCheque, vistaPreviaFormatoCheque } from "./formatos-cheque";
 import { chequesConObligaciones, csvChequesObligaciones } from "./cheques-obligaciones";
 import { confirmarTransito, csvTransitos, desconciliarTransito, historialTransito, liquidarTransito, listarTransitos, prepararTransito, registrarTransito, resumenTransitos, revertirTransito } from "./transitos";
 
@@ -273,6 +274,24 @@ export async function movimientosHttp(req: Request, slug: string, ruta: string[]
       if (a === "conciliar") return json({ movimiento: await conciliarMovimiento(amb(c), c.actor, id, d) });
       if (a === "desconciliar") return json({ movimiento: await desconciliarMovimiento(amb(c), c.actor, id, d) });
       if (a === "revertir") return json({ movimiento: await revertirMovimiento(amb(c), c.actor, id, d) });
+    }
+    throw new ErrorTes("Ruta no encontrada.", 404, "NO_ENCONTRADO");
+  });
+}
+
+/** H12 (laboratorio): formatos de cheque por banco y cuenta. Crear/cargar muestra = tes_politica; aprobar/retirar (otra persona) = tes_autorizar; ver/verificar/vista previa = tes_bancos. */
+export async function formatosChequeHttp(req: Request, slug: string, ruta: string[]) {
+  const [a, b] = ruta, m = req.method, num = (v: string | undefined) => entero(v, "Formato");
+  const fila: Fila = m === "GET" ? "tes_bancos" : a === "aprobar" || a === "retirar" ? "tes_autorizar" : "tes_politica";
+  return proteger(req, slug, fila, m === "GET" ? "ver" : "editar", async c => {
+    if (m === "GET" && !a) return json({ formatos: await listarFormatosCheque(amb(c)) });
+    if (m === "GET" && a === "historial") return json(await historialFormatoCheque(amb(c), entero(c.sp.get("cuenta") ?? undefined, "Cuenta bancaria"), String(c.sp.get("nombre") ?? "")));
+    if (m === "GET" && a === "verificar") return json({ verificacion: await verificarFormatoCheque(amb(c), num(b)) });
+    if (m === "GET" && a === "vista-previa") return new NextResponse(new Uint8Array(await vistaPreviaFormatoCheque(amb(c), num(b))), { status: 200, headers: { ...NO_STORE, "Content-Type": "application/pdf", "Content-Disposition": 'inline; filename="vista-previa-formato-cheque.pdf"' } });
+    if (m === "POST" && !a) return json({ formato: await crearFormatoCheque(amb(c), c.actor, await cuerpo(req)) }, 201);
+    if (m === "POST" && b) {
+      if (a === "aprobar") return json({ formato: await aprobarFormatoCheque(amb(c), c.actor, num(b)) });
+      if (a === "retirar") return json({ formato: await retirarFormatoCheque(amb(c), c.actor, num(b), (await cuerpo(req)).motivo) });
     }
     throw new ErrorTes("Ruta no encontrada.", 404, "NO_ENCONTRADO");
   });

@@ -242,6 +242,37 @@ describe.skipIf(!habilitado)("Tesorería T2/T3 / MariaDB desechable", () => {
     expect(e).not.toBeNull();
   });
 
+  it("H12 (MIL-CONSOL-06 A): muestra controlada, vista previa sin registrar impresión, verificación de huella y de la muestra, historial y sintético obligatorio", async () => {
+    const { crearFormatoCheque, aprobarFormatoCheque, historialFormatoCheque, verificarFormatoCheque, vistaPreviaFormatoCheque, validarMuestra } = await import("./formatos-cheque");
+    const layout = { ancho: 612, alto: 252, campos: [
+      { campo: "numero", x: 500, y: 20, tam: 10, alinear: "derecha" }, { campo: "fecha", x: 420, y: 50, tam: 10, alinear: "izquierda" }, { campo: "beneficiario", x: 60, y: 90, tam: 11, alinear: "izquierda", ancho: 400 },
+      { campo: "monto", x: 450, y: 90, tam: 11, alinear: "derecha", ancho: 140 }, { campo: "monto_letras", x: 60, y: 120, tam: 9, alinear: "izquierda", ancho: 500 }] };
+    const png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==";
+    const base = { cuentaBancariaId: bancoA2, nombre: "Formato muestra controlada", muestraRef: "MUESTRA SINTÉTICA lote 7", layout };
+    await rechaza(crearFormatoCheque(A, U, { ...base, muestraBase64: png, muestraTipo: "text/html" }), "MUESTRA_TIPO_INVALIDO");
+    await rechaza(crearFormatoCheque(A, U, { ...base, muestraBase64: Buffer.from("<script>x</script>").toString("base64"), muestraTipo: "image/png" }), "MUESTRA_INVALIDA");   // la firma real no corresponde al tipo declarado
+    await rechaza(crearFormatoCheque(A, U, { ...base, muestraBase64: "A".repeat(300 * 1024), muestraTipo: "image/png" }), "MUESTRA_INVALIDA");   // mayor de 200 KB
+    expect(validarMuestra({})).toBeNull();
+    const f = await crearFormatoCheque(A, U, { ...base, muestraBase64: png, muestraTipo: "image/png" });
+    expect(f).toMatchObject({ estado: "BORRADOR", muestraTipo: "image/png", esSintetico: true }); expect(f.muestraHuella).toMatch(/^[a-f0-9]{64}$/);
+    expect(await verificarFormatoCheque(A, f.id)).toMatchObject({ disenoIntegro: true, muestraIntegra: true });
+    await rechaza(verificarFormatoCheque(B, f.id), "FORMATO_NO_ENCONTRADO");
+    const antes = Number((await q("SELECT COUNT(*) n FROM tes_impresiones"))[0].n);
+    const pdf = await vistaPreviaFormatoCheque(A, f.id);
+    expect(pdf.subarray(0, 4).toString()).toBe("%PDF"); expect(Number((await q("SELECT COUNT(*) n FROM tes_impresiones"))[0].n)).toBe(antes);   // la vista previa no imprime ni consume nada
+    await rechaza(vistaPreviaFormatoCheque(B, f.id), "FORMATO_NO_ENCONTRADO");
+    // Alteración de la muestra fuera de la aplicación: la verificación la detecta
+    await q("UPDATE tes_formatos_cheque_lab SET muestra_datos=CONCAT(muestra_datos,'x') WHERE id=?", [f.id]);
+    expect(await verificarFormatoCheque(A, f.id)).toMatchObject({ disenoIntegro: true, muestraIntegra: false });
+    await q("UPDATE tes_formatos_cheque_lab SET muestra_datos=SUBSTRING(muestra_datos,1,CHAR_LENGTH(muestra_datos)-1) WHERE id=?", [f.id]);
+    await aprobarFormatoCheque(A, U2, f.id);
+    const h = await historialFormatoCheque(A, bancoA2, "Formato muestra controlada");
+    expect(h.versiones.map(v => v.estado)).toEqual(["APROBADO"]); expect(h.eventos.map(e => e.accion)).toEqual(["CREAR", "APROBAR"]);
+    expect((await historialFormatoCheque(B, bancoA2, "Formato muestra controlada")).versiones).toEqual([]);
+    // La base impide un formato no sintético
+    expect(await state.pool!.query("UPDATE tes_formatos_cheque_lab SET es_sintetico=0 WHERE id=?", [f.id]).then(() => null, x => x)).not.toBeNull();
+  });
+
   it("concurrencia: vouchers únicos y consecutivos; emisión sin números duplicados ni sobrantes; doble emisión y doble anulación", async () => {
     // 1) 8 autorizaciones simultáneas → 8 vouchers distintos y consecutivos
     const solicitados = [];

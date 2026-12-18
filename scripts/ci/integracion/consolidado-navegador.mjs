@@ -81,7 +81,7 @@ try {
   // Calentamiento de TODAS las rutas nuevas de MIL-CONSOL-03 (páginas y API) una por una, antes de operar: compilar varias a la vez rompe next dev («Manifest file is empty»)
   { const E0 = insumos.entidadId, RA = '/api/empresas/qa/contabilidad';
     for (const r of [`/e/qa/contabilidad/reportes-financieros`, `/e/qa/contabilidad/catalogo-grupos`, `${RA}/reportes-lab/compras-ventas?entidad=${E0}`, `${RA}/reportes-lab/proveedores-mayor?entidad=${E0}`, `${RA}/reportes-lab/bancos-mayor?entidad=${E0}`, `${RA}/estados/jerarquia?entidad=${E0}`, `${RA}/estados/trazabilidad?entidad=${E0}&asientoId=1`, `${RA}/reportes/diario?entidad=${E0}&desde=2026-12-01&hasta=2026-12-31`, `${RA}/reportes/balance?entidad=${E0}&desde=2026-12-01&hasta=2026-12-31`, `${RA}/estados/cierre/precierre?entidad=${E0}&tipo=MENSUAL&desde=2019-03-01&hasta=2019-03-31`, `${RA}/estados/cierre/lista?entidad=${E0}`,
-      ...['transitos', 'transferencias', 'movimientos', 'disponibilidad', 'cheques-obligaciones'].map(n => `${RA}/tesoreria/${n}?entidad=${E0}`), ...['transitos/liquidar/1', 'transitos/desconciliar/1', 'transitos/historial/1'].map(n => `${RA}/tesoreria/${n}?entidad=${E0}`)]) {
+      ...['transitos', 'transferencias', 'movimientos', 'disponibilidad', 'cheques-obligaciones'].map(n => `${RA}/tesoreria/${n}?entidad=${E0}`), ...['transitos/liquidar/1', 'transitos/desconciliar/1', 'transitos/historial/1', 'formatos-cheque', 'formatos-cheque/verificar/1', 'formatos-cheque/vista-previa/1', 'formatos-cheque/aprobar/1', 'formatos-cheque/retirar/1', 'formatos-cheque/historial'].map(n => `${RA}/tesoreria/${n}?entidad=${E0}`)]) {
       for (let i = 0; i < 4; i++) { let st = 0; try { st = (await ctxA.request.get(`${BASE}${r}`, { timeout: T })).status(); } catch { /* reintento */ } if (st > 0 && st < 500) break; await new Promise(x => setTimeout(x, 3000)); }
     } }
 
@@ -378,6 +378,57 @@ try {
   await page.getByRole('status').filter({ hasText: 'Movimiento revertido.' }).waitFor({ timeout: 60000 });
   check('movimiento: reverso vinculado restaura el Mayor y deja el historial completo', Math.abs(await saldo('1101') - m0.banco) < 0.005 && Math.abs(await saldo('5101') - m0.gasto) < 0.005 && Number((await qd("SELECT COUNT(*) n FROM tes_eventos WHERE objeto='MOVIMIENTO' AND objeto_id=?", [mv.id]))[0].n) === 6);
   check('movimiento: otra empresa no accede', aislado(await http(ctxB, 'GET', `/api/empresas/qb/contabilidad/tesoreria/movimientos?entidad=${E}`)));
+
+  // 5e) MIL-CONSOL-06 A — H12: formatos de cheque por cuenta (SINTÉTICOS) con escritores reales: muestra controlada, aprobación independiente, huella, vista previa, historial, retiro y aislamiento
+  { const ctx92 = await browser.newContext(); await ctx92.addCookies([{ name: 'sitsa_session', value: await token(92, 'u92', 1, 'qa'), url: BASE }]);
+    await abrirTab('Formatos de cheque', 'Entidad contable');
+    await page.getByLabel('Cuenta bancaria del formato').selectOption(String(insumos.cuentaBancariaId)); await page.getByLabel('Nombre del formato').fill('Formato sintético navegador'); await page.getByLabel('Referencia de la muestra').fill('MUESTRA SINTÉTICA NAV-1');
+    await page.getByRole('button', { name: 'Registrar formato' }).click();
+    await page.getByRole('alert').filter({ hasText: /sintéticos|sintética/i }).waitFor({ timeout: 60000 });
+    check('H12 pantalla: sin declarar la muestra como sintética no se registra nada', Number((await qd("SELECT COUNT(*) n FROM tes_formatos_cheque_lab WHERE entidad_id=?", [E]))[0].n) === 0);
+    await page.getByLabel('La muestra es sintética').check();
+    await page.getByLabel('Archivo de muestra').setInputFiles({ name: 'muestra.png', mimeType: 'image/png', buffer: Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==', 'base64') });
+    const layoutOk = await page.getByLabel('Diseño del formato').inputValue();
+    await page.getByLabel('Diseño del formato').fill('{"ancho":612}');
+    await page.getByRole('button', { name: 'Registrar formato' }).click();
+    await page.getByRole('alert').filter({ hasText: /hoja|campos/i }).waitFor({ timeout: 60000 });
+    check('H12 pantalla: un diseño inválido se rechaza sin escribir', Number((await qd("SELECT COUNT(*) n FROM tes_formatos_cheque_lab WHERE entidad_id=?", [E]))[0].n) === 0);
+    await page.getByLabel('Diseño del formato').fill(layoutOk);
+    await page.getByRole('button', { name: 'Registrar formato' }).click();
+    await page.getByRole('status').filter({ hasText: 'Formato registrado en BORRADOR.' }).waitFor({ timeout: 60000 });
+    const fm = (await qd("SELECT id, estado, es_sintetico, muestra_tipo, muestra_huella, creado_por FROM tes_formatos_cheque_lab WHERE entidad_id=?", [E]))[0];
+    check('H12: el formato queda en BORRADOR, sintético, con muestra PNG y huella de la muestra', !!fm && fm.estado === 'BORRADOR' && Number(fm.es_sintetico) === 1 && fm.muestra_tipo === 'image/png' && /^[a-f0-9]{64}$/.test(fm.muestra_huella), fm);
+    await page.getByRole('button', { name: `Aprobar formato ${fm.id}` }).click();
+    await page.getByRole('alert').filter({ hasText: /otra persona/ }).waitFor({ timeout: 60000 });
+    check('H12: quien creó el formato no lo aprueba (segregación visible, sigue BORRADOR)', (await qd("SELECT estado FROM tes_formatos_cheque_lab WHERE id=?", [fm.id]))[0].estado === 'BORRADOR');
+    const base12 = `/api/empresas/qa/contabilidad/tesoreria/formatos-cheque`;
+    const apr = await http(ctx92, 'POST', `${base12}/aprobar/${fm.id}?entidad=${E}`, {});
+    check('H12: otra persona (usuario 92) lo aprueba', apr.status === 200 && apr.json.formato.estado === 'APROBADO' && apr.json.formato.aprobadoPor === 92, apr.json);
+    const dup = await http(ctxA, 'POST', base12 + `?entidad=${E}`, { cuentaBancariaId: insumos.cuentaBancariaId, nombre: 'Formato alterno navegador', muestraRef: 'MUESTRA SINTÉTICA NAV-2', layout: JSON.parse(layoutOk) });
+    const dupAp = await http(ctx92, 'POST', `${base12}/aprobar/${dup.json?.formato?.id}?entidad=${E}`, {});
+    check('H12: solo un formato vigente por cuenta (409)', dup.status === 201 && dupAp.status === 409 && dupAp.json.codigo === 'FORMATO_APROBADO_VIGENTE', dupAp.json);
+    await page.reload({ waitUntil: 'domcontentloaded', timeout: T }); await page.getByLabel('Entidad contable').selectOption(String(E)); await page.getByRole('tab', { name: 'Formatos de cheque' }).click();
+    await page.getByRole('button', { name: `Verificar huella ${fm.id}` }).click();
+    await page.getByRole('status').filter({ hasText: /huellas íntegras/ }).waitFor({ timeout: 60000 });
+    const vp = await ctxA.request.get(`${BASE}${base12}/vista-previa/${fm.id}?entidad=${E}`, { timeout: T });
+    check('H12: la vista previa es un PDF con datos de muestra y no registra impresión ni consume números', vp.status() === 200 && /pdf/.test(vp.headers()['content-type']) && (await vp.body()).subarray(0, 4).toString() === '%PDF' && Number((await qd("SELECT COUNT(*) n FROM tes_impresiones WHERE entidad_id=? AND formato LIKE 'VISTA%'", [E]))[0].n) === 0);
+    await page.getByRole('button', { name: `Historial ${fm.id}` }).click();
+    await page.getByRole('table', { name: /Historial de versiones/ }).waitFor({ timeout: 60000 });
+    { const t12 = await page.locator('body').innerText(); check('H12: el historial muestra creación y aprobación', /CREAR/.test(t12) && /APROBAR/.test(t12)); }
+    await foto('t10-formatos-cheque');
+    // Impresión REAL con el formato aprobado (si hay un cheque emitido en la cuenta por el escritor real)
+    const chq = (await qd("SELECT id, version FROM tes_cheques WHERE entidad_id=? AND cuenta_bancaria_id=? AND estado IN ('EMITIDO','ENTREGADO') ORDER BY id LIMIT 1", [E, insumos.cuentaBancariaId]))[0];
+    if (chq) {
+      const imp = await ctxA.request.fetch(`${BASE}/api/empresas/qa/contabilidad/tesoreria/cheques/${chq.id}/imprimir?entidad=${E}`, { method: 'POST', data: { version: Number(chq.version), motivo: 'Impresión con formato aprobado del recorrido' }, headers: { 'content-type': 'application/json' }, timeout: T });
+      const fila = (await qd("SELECT formato FROM tes_impresiones WHERE cheque_id=? ORDER BY secuencia DESC LIMIT 1", [chq.id]))[0];
+      check('H12: el cheque emitido se imprime con el formato aprobado y queda trazado en la impresión', [200, 409].includes(imp.status()) && (imp.status() !== 200 || fila?.formato === `BANCO-${fm.id}-v1`), { status: imp.status(), fila });
+    } else console.log('AVISO H12: no hay cheque emitido en la cuenta; la impresión con formato se acredita en tesoreria-t2t3.db.test.ts');
+    await page.getByLabel('Motivo del retiro del formato').fill('Retiro del formato sintético del recorrido');
+    await page.getByRole('button', { name: `Retirar formato ${fm.id}` }).click();
+    await page.getByRole('status').filter({ hasText: 'Formato retirado.' }).waitFor({ timeout: 60000 });
+    check('H12: el retiro deja el formato RETIRADO con su motivo y sin formato vigente', (await qd("SELECT estado, motivo_retiro FROM tes_formatos_cheque_lab WHERE id=?", [fm.id]))[0].estado === 'RETIRADO' && Number((await qd("SELECT COUNT(*) n FROM tes_formatos_cheque_lab WHERE entidad_id=? AND estado='APROBADO'", [E]))[0].n) === 0);
+    check('H12: otra empresa no accede', aislado(await http(ctxB, 'GET', `${base12}?entidad=${E}`)));
+    await ctx92.close(); }
   // 6) H11: trazabilidad cheque ↔ obligación (cheques sembrados por la prueba H11 del mismo job: acreditado, pago reversado)
   await page.reload({ waitUntil: 'domcontentloaded', timeout: T }); await page.getByLabel('Entidad contable').selectOption(String(E));
   await abrirTab('Cheques y obligaciones', 'Entidad contable');
