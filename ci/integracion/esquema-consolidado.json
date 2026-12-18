@@ -43,6 +43,7 @@
   "sql/lab-2026-12-migracion-neutra-migrate.sql",
   "sql/lab-2026-12-cxp-complemento-migrate.sql",
   "sql/lab-2026-12-anticipos-proveedores-rol-migrate.sql",
+  "sql/mil-cont-diferencia-cambiaria-lab.sql",
   "scripts/cxp-m3b1-ddl.sql",
   "src/lib/tesoreria/sql/tes-t1-laboratorio.sql",
   "src/lib/tesoreria/sql/tes-t2t3-laboratorio.sql",

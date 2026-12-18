@@ -31,6 +31,8 @@ import { conciliarManual, importarExtracto, listarLineas } from "@/lib/tesoreria
 import { guardarPolitica } from "@/lib/tesoreria/politica";
 import { TIPO_EMITIDO, TIPO_LIQUIDADO } from "@/lib/tesoreria/contabilizacion";
 import { definirReglaTx } from "@/lib/contabilidad/motor";
+import { autorizarTipoCambio, liquidarDiferenciaCambiariaTx, reversarDiferenciaCambiariaTx, REGLAS_DIFERENCIA_SUGERIDAS } from "@/lib/contabilidad/diferencia-cambiaria";
+import { configurarMonedas, definirMoneda, definirReglaDiferenciaCambio, registrarTipoCambio } from "@/lib/contabilidad/monedas/monedas";
 import { acreditarChequeRecibido, cancelarChequeRecibido, chequeRecibidoParaCobroTx, configurarVigenciaChequeRecibido, confirmarConsignacion, custodiarChequeRecibido, historialChequeRecibido, liberarChequeRecibidoDeCobroTx, listarChequesRecibidos, rechazarChequeRecibido, registrarChequeRecibido, solicitarConsignacion, vincularChequeRecibidoACobroTx } from "@/lib/tesoreria/cheques-recibidos";
 import { aplicarCompensacionCxpTx, reversarCompensacionCxpTx, REGLA_COMPENSACION_SUGERIDA, TIPO_EVENTO_COMPENSACION } from "@/lib/contabilidad/cxp/compensaciones";
 import { configurarRol, contabilizarOperacion, habilitarOperacion, sembrarReglasSinteticas } from "@/lib/contabilidad/operaciones/operaciones";
@@ -1217,6 +1219,86 @@ describe.skipIf(!habilitado)("MIL-CONSOL-01 E: recorridos de negocio sobre el es
     expect(r2.monto).toBe("1000.00");
     // La base impide autoautorización aunque se salte la aplicación
     const e = await b.pool.query("UPDATE cxp_compensacion_lab SET autorizado_por=creado_por WHERE id=?", [r2.id]).then(() => null, x => x); expect(e).not.toBeNull();
+  });
+
+  it("E12 (MIL-CONSOL-06 D): contrato del motor para diferencias cambiarias de liquidación — tasas autorizadas, regla explícita, asiento del motor, idempotencia, reversión, rollback conjunto y aislamiento", async () => {
+    const tx = async <T,>(fn: (c: PoolConnection) => Promise<T>) => { const c = await b.pool.getConnection(); try { await c.beginTransaction(); const r = await fn(c); await c.commit(); return r; } catch (e) { await c.rollback(); throw e; } finally { c.release(); } };
+    const ctx = { empresaId: 1, ambito: CA, actor };
+    const rechaza = async (p: Promise<unknown>, codigo: string) => { const e = await p.then(() => null, x => x); expect(e, `debía rechazar ${codigo}`).not.toBeNull(); expect((e as { codigo?: string }).codigo).toBe(codigo); };
+    const dom = async () => ({ cxp: await saldo(A, "2101"), cxc: await saldo(A, "1201"), gan: await saldo(A, "4301"), per: await saldo(A, "5301"), eventos: await conteo("cont_eventos", "entidad_id=10"), difs: await conteo("cont_diferencia_cambiaria_lab", "entidad_id=10"), banco: await saldo(A, "1101") });
+    await q("INSERT INTO cont_cuentas (empresa_id, entidad_id, codigo, nombre, tipo) VALUES (1,10,'4301','Ganancia cambiaria (sintética)','Ingreso'),(1,10,'5301','Pérdida cambiaria (sintética)','Gasto')");
+    const ctaG = await cc(A, "4301"), ctaP = await cc(A, "5301");
+    const CA94 = { ...CA, usuarioId: 94 };
+    const base = { sentido: "CXP", origenTipo: "FACTURA_CXP", origenId: "E12-1", moneda: "USD", monto: "1000.00", fechaDocumento: "2026-12-01", fechaLiquidacion: "2026-12-10" };
+    // 1. Sin moneda funcional ni regla: se rechaza y no se escribe nada
+    await rechaza(tx(c => liquidarDiferenciaCambiariaTx(c, ctx, { ...base, clave: clave("dc") })), "REGLA_NO_DEFINIDA");
+    await definirMoneda(1, 91, CA, { codigo: "GTQ", nombre: "Quetzal", decimales: 2 }); await definirMoneda(1, 91, CA, { codigo: "USD", nombre: "Dólar", decimales: 2 });
+    await configurarMonedas(1, 91, CA, { funcional: "GTQ", operativa: "GTQ" });
+    await rechaza(tx(c => liquidarDiferenciaCambiariaTx(c, ctx, { ...base, clave: clave("dc") })), "REGLA_NO_DEFINIDA");
+    await definirReglaDiferenciaCambio(1, 91, CA, { cuentaGananciaId: ctaG, cuentaPerdidaId: ctaP });
+    // 2. Sin tasas / tasas sin autorizar
+    await rechaza(tx(c => liquidarDiferenciaCambiariaTx(c, ctx, { ...base, clave: clave("dc") })), "TASA_NO_ENCONTRADA");
+    const t1 = await registrarTipoCambio(1, 91, CA, { origen: "USD", destino: "GTQ", fecha: "2026-12-01", tasa: "7.70", tipoFuente: "SINTETICO", fuente: "Tasa sintética E12 documento" });
+    const t2 = await registrarTipoCambio(1, 91, CA, { origen: "USD", destino: "GTQ", fecha: "2026-12-10", tasa: "7.80", tipoFuente: "SINTETICO", fuente: "Tasa sintética E12 liquidación" });
+    await rechaza(tx(c => liquidarDiferenciaCambiariaTx(c, ctx, { ...base, clave: clave("dc") })), "TASA_NO_AUTORIZADA");
+    await rechaza(autorizarTipoCambio(1, CA, t1.id), "AUTORIZACION_INDEPENDIENTE");
+    await rechaza(autorizarTipoCambio(1, { ...CA, usuarioId: 93 }, t1.id), "SIN_AUTORIZACION_FISCAL");
+    await rechaza(autorizarTipoCambio(1, CB, t1.id), "TASA_NO_ENCONTRADA");
+    await autorizarTipoCambio(1, CA94, t1.id); expect((await autorizarTipoCambio(1, CA94, t1.id)).repetido).toBe(true);
+    await rechaza(tx(c => liquidarDiferenciaCambiariaTx(c, ctx, { ...base, clave: clave("dc") })), "TASA_NO_AUTORIZADA");   // falta la de liquidación
+    await autorizarTipoCambio(1, CA94, t2.id);
+    const eAuto = await b.pool.query("UPDATE cont_tipo_cambio_autorizacion_lab SET autorizado_por=creado_por WHERE tipo_cambio_id=?", [t1.id]).then(() => null, x => x); expect(eAuto).not.toBeNull();   // la base impide autoautorización
+    // 3. Política contable del motor: sin roles → DIFERENCIA_SIN_POLITICA; cuentas incoherentes → POLITICA_INCONSISTENTE; sin regla del motor → DIFERENCIA_SIN_POLITICA
+    const s0 = await dom();
+    await rechaza(tx(c => liquidarDiferenciaCambiariaTx(c, ctx, { ...base, clave: clave("dc") })), "DIFERENCIA_SIN_POLITICA");
+    await q("INSERT INTO cont_cuentas_rol (empresa_id,entidad_id,cuenta_id,rol) VALUES (1,10,?,'GANANCIA_CAMBIARIA'),(1,10,?,'PERDIDA_CAMBIARIA')", [ctaP, ctaG]);   // invertidas a propósito
+    await rechaza(tx(c => liquidarDiferenciaCambiariaTx(c, ctx, { ...base, clave: clave("dc") })), "POLITICA_INCONSISTENTE");
+    await q("UPDATE cont_cuentas_rol SET cuenta_id=? WHERE empresa_id=1 AND entidad_id=10 AND rol='GANANCIA_CAMBIARIA'", [ctaG]); await q("UPDATE cont_cuentas_rol SET cuenta_id=? WHERE empresa_id=1 AND entidad_id=10 AND rol='PERDIDA_CAMBIARIA'", [ctaP]);
+    await rechaza(tx(c => liquidarDiferenciaCambiariaTx(c, ctx, { ...base, clave: clave("dc") })), "DIFERENCIA_SIN_POLITICA");
+    expect(await dom()).toEqual(s0);
+    { const c = await b.pool.getConnection(); try { await c.beginTransaction(); for (const [tipo, lineas] of Object.entries(REGLAS_DIFERENCIA_SUGERIDAS)) await definirReglaTx(c, 1, CA, { tipo, moneda: "GTQ", estado: "SINTETICA", lineas: [...lineas] }); await c.commit(); } finally { c.release(); } }
+    // 4. Datos inválidos, falta de B1, aislamiento
+    await rechaza(tx(c => liquidarDiferenciaCambiariaTx(c, ctx, { ...base, sentido: "XXX", clave: clave("dc") })), "CAMPO_INVALIDO");
+    await rechaza(tx(c => liquidarDiferenciaCambiariaTx(c, ctx, { ...base, fechaDocumento: "2026-12-11", clave: clave("dc") })), "FECHA_INVALIDA");
+    await rechaza(tx(c => liquidarDiferenciaCambiariaTx(c, ctx, { ...base, clave: "corta" })), "CLAVE_INVALIDA");
+    await rechaza(tx(c => liquidarDiferenciaCambiariaTx(c, { ...ctx, actor: { id: 93, username: "u93" }, ambito: { ...CA, usuarioId: 93 } }, { ...base, clave: clave("dc") })), "SIN_AUTORIZACION_FISCAL");
+    await rechaza(tx(c => liquidarDiferenciaCambiariaTx(c, { ...ctx, ambito: CB }, { ...base, clave: clave("dc") })), "REGLA_NO_DEFINIDA");   // la regla y la configuración son por entidad
+    expect(await dom()).toEqual(s0);
+    // 5. Rollback conjunto
+    await expect(tx(async c => { await liquidarDiferenciaCambiariaTx(c, ctx, { ...base, clave: clave("dc") }); throw new Error("falla posterior de cartera"); })).rejects.toThrow("falla posterior de cartera");
+    expect(await dom()).toEqual(s0);
+    // 6. CxP: el pasivo en USD sube de 7.70 a 7.80 → PÉRDIDA de 100.00 (Pérdida al Debe / Proveedores al Haber); no mueve banco
+    const k1 = clave("dc");
+    const r1 = await tx(c => liquidarDiferenciaCambiariaTx(c, ctx, { ...base, clave: k1 }));
+    expect(r1).toMatchObject({ sinDiferencia: false, diferencia: "-100.00", resultado: "PERDIDA", repetido: false });
+    const s1 = await dom();
+    expect(s1.per).toBe(s0.per + 100); expect(s1.cxp).toBe(s0.cxp - 100); expect(s1.banco).toBe(s0.banco); expect(s1.gan).toBe(s0.gan);
+    expect(s1.difs).toBe(s0.difs + 1); expect(s1.eventos).toBe(s0.eventos + 1);
+    const tr = (await q("SELECT tasa_documento_id a, tasa_liquidacion_id l, sentido, origen_id FROM cont_diferencia_cambiaria_lab WHERE id=?", [r1.id]))[0];
+    expect([Number(tr.a), Number(tr.l), tr.sentido, tr.origen_id]).toEqual([t1.id, t2.id, "CXP", "E12-1"]);   // trazabilidad a ambas tasas y al documento
+    // 7. Idempotencia
+    expect(await tx(c => liquidarDiferenciaCambiariaTx(c, ctx, { ...base, clave: k1 }))).toMatchObject({ id: r1.id, repetido: true }); expect(await dom()).toEqual(s1);
+    await rechaza(tx(c => liquidarDiferenciaCambiariaTx(c, ctx, { ...base, monto: "1001.00", clave: k1 })), "CLAVE_REUTILIZADA");
+    // 8. CxC: el activo en USD sube → GANANCIA de 100.00 (Clientes al Debe / Ganancia al Haber)
+    const r2 = await tx(c => liquidarDiferenciaCambiariaTx(c, ctx, { ...base, sentido: "CXC", origenTipo: "DOCUMENTO_CXC", origenId: "E12-2", clave: clave("dc") }));
+    expect(r2).toMatchObject({ diferencia: "100.00", resultado: "GANANCIA" });
+    const s2 = await dom(); expect(s2.cxc).toBe(s1.cxc + 100); expect(s2.gan).toBe(s1.gan - 100);
+    // 9. Sin diferencia (misma fecha → misma tasa): no se escribe asiento
+    const r3 = await tx(c => liquidarDiferenciaCambiariaTx(c, ctx, { ...base, fechaLiquidacion: "2026-12-01", origenId: "E12-3", clave: clave("dc") }));
+    expect(r3.sinDiferencia).toBe(true); expect(await dom()).toEqual(s2);
+    // 10. Reversión: motivo, una sola vez, aislamiento, rollback conjunto
+    await rechaza(tx(c => reversarDiferenciaCambiariaTx(c, ctx, { id: r1.id, fecha: "2026-12-11", motivo: "x" })), "MOTIVO_REQUERIDO");
+    await rechaza(tx(c => reversarDiferenciaCambiariaTx(c, { ...ctx, ambito: CB }, { id: r1.id, fecha: "2026-12-11", motivo: "Corrección autorizada" })), "DIFERENCIA_NO_ENCONTRADA");
+    await expect(tx(async c => { await reversarDiferenciaCambiariaTx(c, ctx, { id: r1.id, fecha: "2026-12-11", motivo: "Corrección autorizada" }); throw new Error("falla posterior"); })).rejects.toThrow("falla posterior");
+    expect(await dom()).toEqual(s2);
+    const rv = await tx(c => reversarDiferenciaCambiariaTx(c, ctx, { id: r1.id, fecha: "2026-12-11", motivo: "Corrección autorizada" }));
+    expect(rv.repetido).toBe(false);
+    const s3 = await dom(); expect(s3.per).toBe(s0.per); expect(s3.cxp).toBe(s0.cxp); expect(s3.eventos).toBe(s2.eventos + 1);
+    await rechaza(tx(c => reversarDiferenciaCambiariaTx(c, ctx, { id: r1.id, fecha: "2026-12-12", motivo: "Otro motivo distinto" })), "YA_REVERTIDA");
+    // La regla de diferencia desactivada vuelve a bloquear nuevas liquidaciones
+    await q("UPDATE cont_dif_cambio_reglas SET activa=0 WHERE empresa_id=1 AND entidad_id=10");
+    await rechaza(tx(c => liquidarDiferenciaCambiariaTx(c, ctx, { ...base, origenId: "E12-4", clave: clave("dc") })), "REGLA_NO_DEFINIDA");
+    await q("UPDATE cont_dif_cambio_reglas SET activa=1 WHERE empresa_id=1 AND entidad_id=10");
   });
 
   it("E11/H13 (MIL-CONSOL-06 C): cheques recibidos y posfechados — registro, custodia, vencimiento, consignación independiente, acreditación con evidencia, rechazo, cancelación y contrato para CxC; sin tocar disponibilidad, Mayor ni cartera", async () => {
