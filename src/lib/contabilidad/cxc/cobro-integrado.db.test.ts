@@ -887,6 +887,8 @@ describe.skipIf(!enabled)('cobro integrado con Tesorería en MariaDB real', () =
       await admin.query('UPDATE tes_cheques_recibidos_lab SET solicitado_por=NULL WHERE id=402');
       try{await expect(registrarCobro(actor,10,{...base,chequeRecibidoId:402})).rejects.toMatchObject({codigo:'CHEQUE_NO_DISPONIBLE'});}finally{await admin.query('UPDATE tes_cheques_recibidos_lab SET solicitado_por=91 WHERE id=402');}
       await expect(registrarCobro(actor,10,{...base,chequeRecibidoId:402,aplicaciones:[{facturaId:304,monto:'99.99'}]})).rejects.toMatchObject({codigo:'CHEQUE_DATOS_INCOMPATIBLES'});
+      await admin.query("UPDATE fact_facturas SET moneda='USD' WHERE id=304");
+      try{await expect(registrarCobro(actor,10,{...base,chequeRecibidoId:402})).rejects.toMatchObject({codigo:'CHEQUE_DATOS_INCOMPATIBLES'});}finally{await admin.query("UPDATE fact_facturas SET moneda='GTQ' WHERE id=304");}
       await admin.query("UPDATE tes_cheques_recibidos_lab SET tercero_ref='CXC-CLIENTE:21' WHERE id=402");
       try{await expect(registrarCobro(actor,10,{...base,chequeRecibidoId:402})).rejects.toMatchObject({codigo:'CHEQUE_DATOS_INCOMPATIBLES'});}finally{await admin.query("UPDATE tes_cheques_recibidos_lab SET tercero_ref='CXC-CLIENTE:20' WHERE id=402");}
       await admin.query("CREATE TRIGGER cheque_evento_falla BEFORE INSERT ON tes_cheques_recibidos_eventos_lab FOR EACH ROW SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='fallo de cheque sintético'");
@@ -894,6 +896,14 @@ describe.skipIf(!enabled)('cobro integrado con Tesorería en MariaDB real', () =
       expect((await rows('SELECT cobro_ref FROM tes_cheques_recibidos_lab WHERE id=402'))[0].cobro_ref).toBeNull();
       expect(await rows("SELECT id FROM fact_cobros WHERE referencia='CHEQUE-402'")).toHaveLength(0);
       expect(await rows("SELECT id FROM tes_ingresos_lab WHERE referencia='CHEQUE-402'")).toHaveLength(0);
+      const foto=async()=>({eventos:await rows('SELECT * FROM cont_eventos ORDER BY id'),asientos:await rows('SELECT * FROM cont_asientos ORDER BY id'),detalle:await rows('SELECT * FROM cont_asiento_detalle ORDER BY id')});
+      const antes=await foto();
+      await admin.query("CREATE TRIGGER cheque_aplicacion_falla BEFORE INSERT ON fact_cobro_aplicaciones FOR EACH ROW SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='fallo posterior al ingreso sintético'");
+      try{await expect(registrarCobro(actor,10,{...base,chequeRecibidoId:402})).rejects.toThrow();}finally{await admin.query('DROP TRIGGER cheque_aplicacion_falla');}
+      expect(await foto()).toEqual(antes);
+      expect((await rows('SELECT cobro_ref FROM tes_cheques_recibidos_lab WHERE id=402'))[0].cobro_ref).toBeNull();
+      expect(await rows("SELECT id FROM tes_ingresos_lab WHERE referencia='CHEQUE-402'")).toHaveLength(0);
+      expect(await rows('SELECT id FROM cxc_cheque_cobro_lab WHERE cheque_id=402')).toHaveLength(0);
       const creado=await registrarCobro(actor,10,{...base,chequeRecibidoId:402});
       expect((await registrarCobro(actor,10,{...base,chequeRecibidoId:402})).repetido).toBe(true);
       expect((await rows('SELECT cobro_ref FROM tes_cheques_recibidos_lab WHERE id=402'))[0].cobro_ref).toBe(`CXC-COBRO:${creado.cobro.id}`);
