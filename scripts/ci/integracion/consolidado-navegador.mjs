@@ -428,6 +428,8 @@ try {
     await page.getByLabel('Fecha de la reversión').fill('2026-12-17'); await page.getByLabel('Motivo de la reversión').fill('Corrección autorizada del recorrido');
     await page.getByRole('button', { name: 'Revertir partida manual' }).click(); await page.getByRole('status').filter({ hasText: /Reversión registrada/ }).waitFor({ timeout: 60000 });
     const rev = (await qd("SELECT reverso_asiento_id r FROM cont_asientos_reverso_lab WHERE asiento_id=?", [idOrig]))[0];
+    // El aviso aparece antes de que termine la recarga del asiento: se espera el estado final de la pantalla (la aserción NO se relaja; si no llega en 60 s, falla).
+    await page.getByText(/No reversible desde aquí: Ya fue revertido/).first().waitFor({ timeout: 60000 }).catch(() => {});
     check('B15: la reversión crea un asiento espejo vinculado y la pantalla ya no ofrece revertir otra vez', !!rev && /No reversible desde aquí: Ya fue revertido/.test(await cuerpo()) && await page.getByRole('button', { name: 'Revertir partida manual' }).count() === 0);
     await foto('d2-trazabilidad-revertida');
     const sumas = await qd("SELECT cuenta_id, ROUND(SUM(debe-haber),2) s FROM cont_asiento_detalle WHERE asiento_id IN (?,?) GROUP BY cuenta_id", [idOrig, Number(rev.r)]);
