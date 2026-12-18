@@ -728,6 +728,14 @@ describe.skipIf(!enabled)('cobro integrado con Tesorería en MariaDB real', () =
     expect((await rows('SELECT estado_admin FROM fact_facturas WHERE id=291'))[0].estado_admin).toBe('Borrador');
     expect((await rows('SELECT decision,moneda,politica_id FROM cxc_credito_decision_lab WHERE factura_id=291'))[0]).toMatchObject({decision:'SIN_POLITICA',moneda:'USD',politica_id:null});
   });
+  it('una autorización fiscal revocada impide evaluar y emitir',async()=>{
+    await admin.query('UPDATE cont_fiscal_asignaciones SET puede_gestionar=0 WHERE empresa_id=1 AND entidad_id=10 AND usuario_id=91');
+    process.env.MIL_CXC_CONTROL_CREDITO_LAB='si';
+    try{expect(await emitirFactura(actor,291)).toMatchObject({ok:false,status:403});}
+    finally{delete process.env.MIL_CXC_CONTROL_CREDITO_LAB;await admin.query('UPDATE cont_fiscal_asignaciones SET puede_gestionar=1 WHERE empresa_id=1 AND entidad_id=10 AND usuario_id=91');}
+    expect((await rows('SELECT estado_admin FROM fact_facturas WHERE id=291'))[0].estado_admin).toBe('Borrador');
+    expect(await rows('SELECT id FROM cxc_credito_decision_lab WHERE factura_id=291')).toHaveLength(1);
+  });
   it('advierte al emitir cuando la política sintética permite exceder el límite',async()=>{
     await admin.query(`INSERT INTO clientes(id,empresa_id,nombre,codigo,estado,tms_cliente_id) VALUES(280,1,'Cliente advertencia','C280','Activo',280);
       INSERT INTO tms_cliente_entidad_fiscal VALUES(1,280,10,1);
