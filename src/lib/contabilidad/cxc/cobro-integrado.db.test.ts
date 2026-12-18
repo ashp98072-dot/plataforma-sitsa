@@ -155,15 +155,6 @@ describe.skipIf(!enabled)('cobro integrado con Tesorería en MariaDB real', () =
       expect((await rows('SELECT decision,exposicion,incremento,proyectado FROM cxc_credito_decision_lab WHERE factura_id IN (231,232) ORDER BY id')).map(x=>[x.decision,String(x.exposicion),String(x.incremento),String(x.proyectado)])).toEqual([['PERMITIR','750.00','250.00','1000.00'],['BLOQUEAR','1000.00','0.01','1000.01']]);
     }finally{delete process.env.MIL_CXC_CONTROL_CREDITO_LAB;}
   });
-  it('un cobro real libera Q300 de crédito y permite la emisión antes bloqueada',async()=>{
-    await registrarCobro(actor,10,{clienteId:230,fechaCobro:'2026-12-10',referencia:'LIBERA-CREDITO',claveIdempotencia:'libera-credito-230',cuentaBancariaId:1,aplicaciones:[{facturaId:230,monto:'300.00'}]});
-    const saldo=await consultarExposicionCreditoLab(1,{entidadId:10,usuarioId:91,admin:false},230,'GTQ');
-    expect(saldo).toMatchObject({exposicion:'700.00',disponible:'300.00',politica:{limite:'1000.00',accion:'BLOQUEAR'}});
-    process.env.MIL_CXC_CONTROL_CREDITO_LAB='si';
-    try{expect(await emitirFactura(actor,232)).toMatchObject({ok:true});}
-    finally{delete process.env.MIL_CXC_CONTROL_CREDITO_LAB;}
-    expect((await rows('SELECT decision,exposicion,incremento,proyectado FROM cxc_credito_decision_lab WHERE factura_id=232 ORDER BY id')).map(x=>[x.decision,String(x.exposicion),String(x.incremento),String(x.proyectado)])).toEqual([['BLOQUEAR','1000.00','0.01','1000.01'],['PERMITIR','700.00','0.01','700.01']]);
-  });
   it('serializa emisiones concurrentes que juntas exceden el límite',async()=>{
     await admin.query(`INSERT INTO clientes(id,empresa_id,nombre,codigo,estado,tms_cliente_id) VALUES(240,1,'Cliente carrera crédito','C240','Activo',240);
       INSERT INTO tms_cliente_entidad_fiscal VALUES(1,240,10,1);
@@ -713,4 +704,31 @@ describe.skipIf(!enabled)('cobro integrado con Tesorería en MariaDB real', () =
     }finally{servidor.kill('SIGTERM');}
   },180000);
 
+  it('un cobro real libera Q300 de crédito y permite la emisión antes bloqueada',async()=>{
+    await registrarCobro(actor,10,{clienteId:230,fechaCobro:'2026-12-10',referencia:'LIBERA-CREDITO',claveIdempotencia:'libera-credito-230',cuentaBancariaId:1,aplicaciones:[{facturaId:230,monto:'300.00'}]});
+    const saldo=await consultarExposicionCreditoLab(1,{entidadId:10,usuarioId:91,admin:false},230,'GTQ');
+    expect(saldo).toMatchObject({exposicion:'700.00',disponible:'300.00',politica:{limite:'1000.00',accion:'BLOQUEAR'}});
+    process.env.MIL_CXC_CONTROL_CREDITO_LAB='si';
+    try{expect(await emitirFactura(actor,232)).toMatchObject({ok:true});}
+    finally{delete process.env.MIL_CXC_CONTROL_CREDITO_LAB;}
+    expect((await rows('SELECT decision,exposicion,incremento,proyectado FROM cxc_credito_decision_lab WHERE factura_id=232 ORDER BY id')).map(x=>[x.decision,String(x.exposicion),String(x.incremento),String(x.proyectado)])).toEqual([['BLOQUEAR','1000.00','0.01','1000.01'],['PERMITIR','700.00','0.01','700.01']]);
+  });
+  it('serializa el cobro con la decisión de una emisión concurrente',async()=>{
+    await admin.query(`INSERT INTO clientes(id,empresa_id,nombre,codigo,estado,tms_cliente_id) VALUES(270,1,'Cliente carrera cobro','C270','Activo',270);
+      INSERT INTO tms_cliente_entidad_fiscal VALUES(1,270,10,1);
+      INSERT INTO tms_planes_viaje VALUES(271,1,270,10,'V271','Cerrado');
+      INSERT INTO fact_facturas(id,empresa_id,entidad_id,cliente_id,estado_admin,monto_total,moneda,numero_factura,condicion_pago) VALUES(270,1,10,270,'Emitida',750,'GTQ','F270','CREDITO'),(271,1,10,270,'Borrador',400,'GTQ','F271','CREDITO');
+      INSERT INTO fact_factura_viajes VALUES(271,271);
+      INSERT INTO fact_factura_lineas VALUES(271,1,'SERVICIO',357.14,42.86,400);
+      INSERT INTO cxc_limite_politica_lab(empresa_id,entidad_id,cliente_id,moneda,version,limite,accion,estado,creado_por) VALUES(1,10,270,'GTQ',1,1000,'BLOQUEAR','APROBADA',91)`);
+    process.env.MIL_CXC_CONTROL_CREDITO_LAB='si';
+    try{
+      const [emision,cobro]=await Promise.all([emitirFactura(actor,271),registrarCobro(actor,10,{clienteId:270,fechaCobro:'2026-12-10',referencia:'CARRERA-CREDITO',claveIdempotencia:'carrera-credito-270',cuentaBancariaId:1,aplicaciones:[{facturaId:270,monto:'300.00'}]})]);
+      expect(cobro.repetido).toBe(false);
+      const decision=(await rows('SELECT decision,exposicion,proyectado FROM cxc_credito_decision_lab WHERE factura_id=271'))[0];
+      expect([decision.decision,String(decision.exposicion),String(decision.proyectado)]).toEqual(emision.ok?['PERMITIR','450.00','850.00']:['BLOQUEAR','750.00','1150.00']);
+      const saldo=await consultarExposicionCreditoLab(1,{entidadId:10,usuarioId:91,admin:false},270,'GTQ');
+      expect(saldo.exposicion).toBe(emision.ok?'850.00':'450.00');
+    }finally{delete process.env.MIL_CXC_CONTROL_CREDITO_LAB;}
+  });
 });
