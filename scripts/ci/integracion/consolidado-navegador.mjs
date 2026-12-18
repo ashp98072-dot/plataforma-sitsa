@@ -579,7 +579,7 @@ try {
   await page.getByRole('status').filter({ hasText: /Cheques: \d+/ }).waitFor({ timeout: 60000 });
   const cuerpoH = await page.locator('section[aria-label="Cheques y obligaciones de proveedor"]').innerText();
   check('H11: el reporte muestra cheque acreditado con su documento y el pago reversado', /ACREDITADO/.test(cuerpoH) && /H-1101: 500\.00/.test(cuerpoH) && /PAGO_REVERSADO/.test(cuerpoH), cuerpoH.slice(0, 400));
-  check('H11: no queda ningún cheque sin origen acreditado tras la anulación', /sin origen acreditado: 0/.test(cuerpoH));
+  check('H11: no queda ningún cheque sin origen acreditado tras la anulación', /sin origen acreditado: 0/.test(cuerpoH), cuerpoH.slice(0, 600));
   await foto('t04-cheques-obligaciones');
   const rutaH = `${out}/cheques-obligaciones.csv`; await descargar(page.getByRole('link', { name: 'Exportar cheques y obligaciones (CSV)' }), rutaH);
   check('H11: CSV con documentos aplicados y estado de origen', /H-1101:500\.00/.test(fs.readFileSync(rutaH, 'utf8')) && /PAGO_REVERSADO/.test(fs.readFileSync(rutaH, 'utf8')));
