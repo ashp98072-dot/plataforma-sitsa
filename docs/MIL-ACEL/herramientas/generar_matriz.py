@@ -972,6 +972,26 @@ CAMBIOS += [
   ("2026-12-18", "H12,E07,B15,B20", "MIL-CONSOL-05: H12 formatos de cheque en laboratorio (sigue clase 5); E07 sin cambio (notas sin asiento definitivo); B15/B20 recorrido real de navegador (ya clase 3)"),
 ]
 
+# ── MIL-CONSOL-07 (2026-12-18): I04 y H13 → clase 3 con evidencia (API + pantalla + prueba MariaDB + recorrido de navegador, CI 50384791464 en a7240937). Mismo criterio histórico. ──
+# E04 (límite de crédito) NO se reclasifica: tiene prueba consolidada de coexistencia, pero su pantalla y su recorrido de navegador son pendientes de Codex. B (orden de bloqueos) no es una fila: es un protocolo.
+_A25 = {
+ "I04": (3, "Series y vouchers con numeración SINTÉTICA de laboratorio: serie configurable (activación independiente), generación idempotente con origen validado, autorización independiente, anulación que conserva el número, reimpresión, historial, auditoría de huecos y CSV; API, pantalla, prueba consolidada con concurrencia y recorrido de navegador. Pendiente: numeración y regla oficiales (D-04, Contabilidad) y formato impreso aprobado.",
+         dict(arch="src/lib/tesoreria/vouchers.ts;src/components/contabilidad/tesoreria-vouchers.tsx;src/lib/tesoreria/sql/tes-i04-vouchers-laboratorio.sql", pruebas=_CONS+";scripts/ci/integracion/consolidado-navegador.mjs")),
+ "H13": (3, "Posfechados EMITIDOS sobre el escritor propietario de cheques: política configurable por entidad (sin configurar no se posfecha), autorización independiente que condiciona la entrega, guarda de cobro anticipado en la conciliación, rechazo con motivo y evidencia, cancelación que anula el cheque con su escritor, reposición vinculada; API, pantalla, prueba consolidada y recorrido de navegador. Pendiente: política bancaria/contable definitiva; la regla de disponibilidad DESDE_FECHA no está implementada.",
+         dict(arch="src/lib/tesoreria/cheques-posfechados.ts;src/components/contabilidad/tesoreria-posfechados.tsx;src/lib/tesoreria/sql/tes-h13-posfechados-emitidos-laboratorio.sql", pruebas=_CONS+";scripts/ci/integracion/consolidado-navegador.mjs")),
+}
+for _f in FILAS:
+    if _f["id"] in _A25:
+        c, txt, extra = _A25[_f["id"]]
+        _f["clase"] = c
+        _f["pend"] = (str(_f.get("pend", "")) + " | MIL-CONSOL-07: " + txt).strip(" |")
+        for kk in ("arch", "pruebas"):
+            previo = str(_f.get(kk, "") or "")
+            _f[kk] = ";".join(x for x in dict.fromkeys((previo + ";" + extra[kk]).strip(";").split(";")) if x)
+CAMBIOS += [
+  ("2026-12-18", "I04,H13", "MIL-CONSOL-07 C/D: clase 8/7 → 3 por API, pantalla, prueba MariaDB y recorrido de navegador con evidencia (CI 50384791464); sin homologación ni aprobación; E04 sin reclasificar (pantalla y navegador pendientes de Codex)"),
+]
+
 
 def _verificar_rutas():
     faltan = []
@@ -1065,7 +1085,7 @@ def main():
         "por_clase": {str(k): _c(k) for k in range(1, 11)},
         "implementacion_completa_clases_1_y_4": {"filas": _c(1, 4), "porcentaje": round(100 * _c(1, 4) / n, 1)},
         "integracion_clase_1": {"filas": _c(1), "porcentaje": round(100 * _c(1) / n, 1)},
-        "serie_historica_clases_1_a_4": {"inicio_MIL-ACEL-17": {"filas": 117, "porcentaje": 60.0}, "cierre_MIL-CONSOL-03_corte_previo": {"filas": 126, "porcentaje": 64.6}, "cierre_MIL-CONSOL-04_corte_previo": {"filas": 133, "porcentaje": 68.2}, "cierre_MIL-CONSOL-05_corte_previo": {"filas": 135, "porcentaje": 69.2}, "corte_actual_MIL-CONSOL-06": {"filas": _c(1, 2, 3, 4), "porcentaje": round(100 * _c(1, 2, 3, 4) / n, 1), "nota": "sube por reclasificar H12 y E11 (MIL-CONSOL-06); en MIL-CONSOL-05 subió por F11 y G05; en MIL-CONSOL-04 subió por G04, H11, G07, G13, G06, G08 y B08; la serie previa conserva sus valores"}},
+        "serie_historica_clases_1_a_4": {"inicio_MIL-ACEL-17": {"filas": 117, "porcentaje": 60.0}, "cierre_MIL-CONSOL-03_corte_previo": {"filas": 126, "porcentaje": 64.6}, "cierre_MIL-CONSOL-04_corte_previo": {"filas": 133, "porcentaje": 68.2}, "cierre_MIL-CONSOL-05_corte_previo": {"filas": 135, "porcentaje": 69.2}, "cierre_MIL-CONSOL-06_corte_previo": {"filas": 137, "porcentaje": 70.3}, "corte_actual_MIL-CONSOL-07": {"filas": _c(1, 2, 3, 4), "porcentaje": round(100 * _c(1, 2, 3, 4) / n, 1), "nota": "sube por reclasificar I04 y H13 (MIL-CONSOL-07); en MIL-CONSOL-06 subió por H12 y E11; en MIL-CONSOL-05 subió por F11 y G05; en MIL-CONSOL-04 subió por G04, H11, G07, G13, G06, G08 y B08; la serie previa conserva sus valores"}},
         "advertencia": "Código de laboratorio con datos sintéticos; no es preparación para producción. A+B1 NO APROBADO.",
     }
 
