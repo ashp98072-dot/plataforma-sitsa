@@ -410,7 +410,7 @@ try {
     await page.goto(`${BASE}/e/qa/contabilidad/reportes-financieros`, { waitUntil: 'domcontentloaded', timeout: T });
     await page.getByLabel('Entidad fiscal').selectOption(String(E));
     await abrirTab('Trazabilidad de asiento');
-    const trazar = async ref => { await page.getByLabel('Asiento a trazar').fill(String(ref)); await page.getByRole('button', { name: 'Trazar' }).click(); await page.getByText(/Origen:/).first().waitFor({ timeout: 60000 }); };
+    const trazar = async ref => { await page.getByLabel('Asiento a trazar').fill(String(ref)); await page.getByRole('button', { name: 'Trazar' }).click(); const esperado = /^\d+$/.test(String(ref)) ? `Asiento #${ref} ·` : `· ${ref} ·`; await page.getByText(esperado).first().waitFor({ timeout: 60000 }); await page.getByText(/Origen:/).first().waitFor({ timeout: 60000 }); };
     await trazar(numero);
     const cuerpo = async () => (await page.locator('body').innerText());
     check('B20: consulta por número muestra el asiento, su origen MANUAL y las dos líneas cuadradas', /Origen:\s*MANUAL/.test(await cuerpo()) && /\(cuadra\)/.test(await cuerpo()) && new RegExp(`#${idOrig} · ${numero}`).test(await cuerpo()));
@@ -434,7 +434,7 @@ try {
     const dup = await http(ctxA, 'POST', `${RA}/estados/reversion?entidad=${E}`, { asientoId: idOrig, fecha: '2026-12-17', motivo: 'Corrección autorizada del recorrido' });
     check('B15: el reintento y la doble reversión se rechazan (409 YA_REVERTIDO) sin crear otro asiento', dup.status === 409 && Number((await qd("SELECT COUNT(*) n FROM cont_asientos_reverso_lab WHERE asiento_id=?", [idOrig]))[0].n) === 1, dup.json);
     // Trazabilidad del espejo y de un asiento automático (escritor responsable) + rechazo de reversión directa
-    await trazar(`REV-${numero}`);
+    await trazar(String(rev.r));
     check('B20: el asiento espejo se traza como reverso vinculado al original', /Origen:\s*REVERSO_MANUAL/.test(await cuerpo()) && new RegExp(`Reversa al asiento ${numero}`).test(await cuerpo()));
     const auto = (await qd("SELECT a.id, a.numero, e.tipo_evento FROM cont_eventos e JOIN cont_asientos a ON a.id=e.asiento_id WHERE e.empresa_id=1 AND e.entidad_id=? AND e.origen_tipo IS NOT NULL ORDER BY e.id DESC LIMIT 1", [E]))[0];
     check('B20: existe un asiento automático de Tesorería (tránsito) para trazar', !!auto);
