@@ -535,6 +535,7 @@ try {
     const an = (await qd("SELECT estado, codigo FROM tes_vouchers_lab WHERE id=?", [v.id]))[0];
     check('I04: la anulación conserva el número', an.estado === 'ANULADO' && an.codigo === 'VSE-NAV-00010');
     await page.getByRole('table', { name: new RegExp(`Historial del voucher ${v.id}`) }).waitFor({ timeout: 60000 });
+    await page.getByRole('cell', { name: 'ANULAR', exact: true }).waitFor({ timeout: 60000 });   // el historial se recarga tras anular: no leer la tabla anterior
     const th = await page.locator('body').innerText();
     check('I04: el historial muestra generación, autorización, reimpresión y anulación', ['GENERAR', 'AUTORIZAR', 'REIMPRIMIR', 'ANULAR'].every(a => th.includes(a)));
     await page.getByLabel('Documento de origen').fill('7001'); await page.getByLabel('Concepto del voucher').fill('Reemplazo'); await page.getByLabel('Serie del voucher').selectOption(String(ser.id));
