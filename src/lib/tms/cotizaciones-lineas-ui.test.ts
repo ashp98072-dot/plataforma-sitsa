@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
-import { resolverUnidadAnterior } from "@/app/e/[slug]/cotizaciones/page";
+import { resolverUnidadAnterior } from "@/lib/tms/cotizaciones-lineas-ui";
 
 const page = readFileSync("src/app/e/[slug]/cotizaciones/page.tsx", "utf8").replace(/\r\n/g, "\n");
 const pos = (texto: string) => { const i = page.indexOf(texto); expect(i, `no se encontró: ${texto}`).toBeGreaterThan(-1); return i; };

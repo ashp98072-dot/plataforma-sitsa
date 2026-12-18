@@ -7,7 +7,7 @@ import {
   formatearFechaHoraSimple,
   formatearSalidaExcel,
   puedeConfirmarImportacion,
-} from "./page";
+} from "@/lib/tms/programacion-importar-ui";
 
 /**
  * TMS-IMPORTACION-PROGRAMACION-EXCEL (PR 6 de 6) — Programación >

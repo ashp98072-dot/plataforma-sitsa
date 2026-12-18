@@ -3,7 +3,7 @@
 import { useState, type ChangeEvent } from "react";
 import { useParams } from "next/navigation";
 import Link from "next/link";
-import { formatearHora12 } from "@/lib/tms/hora-formato";
+import { formatearFechaHoraSimple, formatearSalidaExcel, puedeConfirmarImportacion, respuestaImportarValida, respuestaValidarValida, type FilaValidar, type RespuestaValidar, type ResultadoImportar } from "@/lib/tms/programacion-importar-ui";
 
 /**
  * TMS-IMPORTACION-PROGRAMACION-EXCEL (PR 6 de 6) — Programación >
@@ -23,66 +23,6 @@ import { formatearHora12 } from "@/lib/tms/hora-formato";
  * crudo como respaldo visual para que el usuario vea qué escribió).
  */
 
-type DatosResueltosFila = {
-  rutaId: number;
-  rutaCodigo: string;
-  clienteId: number;
-  clienteNombre: string;
-  pilotoEmpleadoId: number;
-  pilotoNombre: string;
-  pilotoPersonalId: number | null;
-  auxiliares: { empleadoId: number; nombre: string; personalId: number | null }[];
-  unidadPlaca: string;
-  vehiculoSolicitadoPerfilId?: number;
-  vehiculoSolicitadoNombre?: string;
-  /** TC INTERNO resuelto por el backend (solo si la fila trae TC). */
-  tcVehiculoId?: number;
-  tcPlaca?: string;
-  unidadId: number | null;
-  tarifaVigente: number;
-  regresoEstimado: string | null;
-  lugarCargaTexto: string | null;
-  destinoDescripcion: string | null;
-  contactoNombre: string | null;
-  contactoCargo: string | null;
-  contactoTelefono: string | null;
-};
-
-type EstadoFila = "ok" | "error";
-
-type FilaValidar = {
-  filaExcel: number;
-  estado: EstadoFila;
-  errores: string[];
-  advertencias: string[];
-  fechaSalidaExcel: string | null;
-  horaSalidaExcel: string | null;
-  codigoRutaExcel: string;
-  clienteExcel: string;
-  pilotoCodigoExcel: string;
-  placaExcel: string;
-  auxiliar1CodigoExcel: string;
-  auxiliar2CodigoExcel: string;
-  tipoTrasladoExcel: string;
-  tarifaExcel: number | null;
-  fechaRegresoExcel: string | null;
-  horaRegresoExcel: string | null;
-  observacionesExcel: string;
-  tcExcel?: string;
-  vehiculoSolicitadoExcel?: string;
-  resuelto: DatosResueltosFila | null;
-};
-
-type ResumenPreview = { totalFilas: number; filasOk: number; filasConError: number };
-
-type RespuestaValidar = { accion: "validar"; filas: FilaValidar[]; resumen: ResumenPreview };
-
-type ResultadoImportar =
-  | { resultado: "exitoso"; filasTotales: number; filasImportadas: number; planIds: number[] }
-  | { resultado: "error"; mensaje: string; erroresPorFila?: { filaExcel: number; errores: string[] }[] };
-
-type RespuestaImportar = { accion: "importar"; resultado: ResultadoImportar };
-
 const input = "mt-1 w-full rounded border border-[var(--border)] bg-[var(--input)] px-2 py-2 text-sm";
 
 async function leerJsonSeguro(res: Response): Promise<Record<string, unknown>> {
@@ -93,47 +33,6 @@ async function leerJsonSeguro(res: Response): Promise<Record<string, unknown>> {
   } catch {
     return {};
   }
-}
-
-/** Verifica en runtime la forma de la respuesta de accion=validar antes de guardarla en el estado — un contrato roto no debe tumbar la página con un `.map` sobre `undefined`. */
-export function respuestaValidarValida(data: Record<string, unknown>): data is RespuestaValidar {
-  return (
-    data.accion === "validar" &&
-    Array.isArray(data.filas) &&
-    typeof data.resumen === "object" &&
-    data.resumen !== null
-  );
-}
-
-export function respuestaImportarValida(data: Record<string, unknown>): data is RespuestaImportar {
-  return data.accion === "importar" && typeof data.resultado === "object" && data.resultado !== null;
-}
-
-/** "YYYY-MM-DDTHH:mm" (mismo contrato que usa el resto de Programación) -> "YYYY-MM-DD hh:mm AM/PM". Nunca usa fmtTs/zona horaria: este valor ya es hora de pared, no un timestamp con zona. */
-export function formatearFechaHoraSimple(value: string | null): string {
-  if (!value) return "—";
-  const [fecha, hora] = value.split("T");
-  if (!fecha) return "—";
-  const horaFmt = formatearHora12(hora ?? null);
-  return horaFmt === "—" ? fecha : `${fecha} ${horaFmt}`;
-}
-
-export function formatearSalidaExcel(fecha: string | null, hora: string | null): string {
-  if (!fecha) return "—";
-  const horaFmt = formatearHora12(hora);
-  return horaFmt === "—" ? fecha : `${fecha} ${horaFmt}`;
-}
-
-/**
- * Regla "mientras existan errores, NO permitir confirmar" (advertencias
- * SÍ permiten continuar) — extraída a función pura para poder probarla
- * directamente, sin renderizar el componente (este proyecto no tiene
- * harness de componentes React, ver vitest.config.mts: environment
- * "node", solo incluye `*.test.ts`).
- */
-export function puedeConfirmarImportacion(preview: { resumen: ResumenPreview } | null): boolean {
-  if (!preview) return false;
-  return preview.resumen.filasConError === 0 && preview.resumen.filasOk > 0;
 }
 
 export default function ImportarProgramacionPage() {

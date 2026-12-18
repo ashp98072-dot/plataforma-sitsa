@@ -23,6 +23,7 @@ import {
   type DocumentoEmisor,
   type TipoCombustibleReferencia,
 } from "@/lib/tms/cotizacion-documento";
+import { resolverUnidadAnterior, type LineaForm } from "@/lib/tms/cotizaciones-lineas-ui";
 
 type EstadoCotizacion = "Borrador" | "Enviada" | "Aceptada" | "Rechazada" | "Vencida";
 
@@ -66,18 +67,12 @@ type Cotizacion = {
 
 /** Ruta/destino adicional a la línea principal (varias rutas en una sola cotización, cada una con su propio precio). */
 type LineaAdicional = { id: number; orden: number; origenTexto: string | null; destinoTexto: string | null; unidadDescripcion: string | null; tarifaCotizada: number };
-type LineaForm = { origenTexto: string; destinoTexto: string; unidadDescripcion: string; tarifaCotizada: string; usarUnidadAnterior: boolean };
 const LINEA_FORM_VACIA: LineaForm = { origenTexto: "", destinoTexto: "", unidadDescripcion: "", tarifaCotizada: "", usarUnidadAnterior: false };
 
 const inputCls = "rounded border border-[var(--border)] bg-[var(--input)] px-2 py-1.5 text-sm";
 const IVA = 0.12;
 const money = (n: number | null) => (n == null ? "—" : `Q${n.toLocaleString("es-GT", { minimumFractionDigits: 2 })}`);
 
-export function resolverUnidadAnterior(principal: string, lineas: LineaForm[], indice: number): string {
-  if (indice === 0) return principal;
-  const anterior = lineas[indice - 1];
-  return anterior.usarUnidadAnterior ? resolverUnidadAnterior(principal, lineas, indice - 1) : anterior.unidadDescripcion;
-}
 
 function desgloseIva(tarifa: number, incluyeIva: boolean) {
   if (incluyeIva) {
