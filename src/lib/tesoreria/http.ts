@@ -18,6 +18,7 @@ import { entero } from "./nucleo";
 import { autorizarTransferencia, conciliarExtremo, csvTransferencias, desconciliarExtremo, ejecutarTransferencia, historialTransferencia, listarTransferencias, revertirTransferencia, saldosCuentasPropias, solicitarTransferencia } from "./transferencias";
 import { autorizarMovimiento, conciliarMovimiento, configurarReglaMovimiento, contabilizarMovimiento, csvMovimientos, desconciliarMovimiento, historialMovimiento, listarMovimientos, rechazarMovimiento, revertirMovimiento, solicitarMovimiento } from "./movimientos";
 import { csvDisponibilidad, disponibilidadBancaria } from "./disponibilidad";
+import { acreditarChequeRecibido, cancelarChequeRecibido, configurarVigenciaChequeRecibido, confirmarConsignacion, csvChequesRecibidos, custodiarChequeRecibido, historialChequeRecibido, listarChequesRecibidos, rechazarChequeRecibido, registrarChequeRecibido, solicitarConsignacion } from "./cheques-recibidos";
 import { aprobarFormatoCheque, crearFormatoCheque, historialFormatoCheque, listarFormatosCheque, retirarFormatoCheque, verificarFormatoCheque, vistaPreviaFormatoCheque } from "./formatos-cheque";
 import { chequesConObligaciones, csvChequesObligaciones } from "./cheques-obligaciones";
 import { confirmarTransito, csvTransitos, desconciliarTransito, historialTransito, liquidarTransito, listarTransitos, prepararTransito, registrarTransito, resumenTransitos, revertirTransito } from "./transitos";
@@ -292,6 +293,31 @@ export async function formatosChequeHttp(req: Request, slug: string, ruta: strin
     if (m === "POST" && b) {
       if (a === "aprobar") return json({ formato: await aprobarFormatoCheque(amb(c), c.actor, num(b)) });
       if (a === "retirar") return json({ formato: await retirarFormatoCheque(amb(c), c.actor, num(b), (await cuerpo(req)).motivo) });
+    }
+    throw new ErrorTes("Ruta no encontrada.", 404, "NO_ENCONTRADO");
+  });
+}
+
+/** E11/H13 (laboratorio): cheques RECIBIDOS y posfechados. Registrar/custodiar/consignar/cancelar = tes_cheques; confirmar/acreditar/rechazar = tes_autorizar; política de vigencia = tes_politica; ver = tes_bancos. */
+export async function chequesRecibidosHttp(req: Request, slug: string, ruta: string[]) {
+  const [a, b] = ruta, m = req.method, num = (v: string | undefined) => entero(v, "Cheque recibido");
+  const fila: Fila = m === "GET" ? "tes_bancos" : a === "politica" ? "tes_politica" : ["confirmar", "acreditar", "rechazar"].includes(a ?? "") ? "tes_autorizar" : "tes_cheques";
+  return proteger(req, slug, fila, m === "GET" ? "ver" : "editar", async c => {
+    if (m === "GET" && !a) {
+      const fs = await listarChequesRecibidos(amb(c), { estado: c.sp.get("estado") ?? undefined });
+      return c.sp.get("formato") === "csv" ? new NextResponse(csvChequesRecibidos(fs), { headers: { ...NO_STORE, "Content-Type": "text/csv; charset=utf-8", "Content-Disposition": 'attachment; filename="cheques-recibidos.csv"' } }) : json({ cheques: fs });
+    }
+    if (m === "GET" && a === "historial") return json({ historial: await historialChequeRecibido(amb(c), num(b)) });
+    if (m === "POST" && !a) { const r = await registrarChequeRecibido(amb(c), c.actor, await cuerpo(req)); return json(r, r.reutilizado ? 200 : 201); }
+    if (m === "POST" && a === "politica") return json(await configurarVigenciaChequeRecibido(amb(c), c.actor, await cuerpo(req)));
+    if (m === "POST" && b) {
+      const d = await cuerpo(req), id = num(b);
+      if (a === "custodiar") return json({ cheque: await custodiarChequeRecibido(amb(c), c.actor, id, d) });
+      if (a === "consignar") return json({ cheque: await solicitarConsignacion(amb(c), c.actor, id, d) });
+      if (a === "confirmar") return json({ cheque: await confirmarConsignacion(amb(c), c.actor, id, d) });
+      if (a === "acreditar") return json({ cheque: await acreditarChequeRecibido(amb(c), c.actor, id, d) });
+      if (a === "rechazar") return json({ cheque: await rechazarChequeRecibido(amb(c), c.actor, id, d) });
+      if (a === "cancelar") return json({ cheque: await cancelarChequeRecibido(amb(c), c.actor, id, d) });
     }
     throw new ErrorTes("Ruta no encontrada.", 404, "NO_ENCONTRADO");
   });

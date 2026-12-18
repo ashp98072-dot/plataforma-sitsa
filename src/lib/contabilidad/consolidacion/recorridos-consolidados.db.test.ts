@@ -31,6 +31,7 @@ import { conciliarManual, importarExtracto, listarLineas } from "@/lib/tesoreria
 import { guardarPolitica } from "@/lib/tesoreria/politica";
 import { TIPO_EMITIDO, TIPO_LIQUIDADO } from "@/lib/tesoreria/contabilizacion";
 import { definirReglaTx } from "@/lib/contabilidad/motor";
+import { acreditarChequeRecibido, cancelarChequeRecibido, chequeRecibidoParaCobroTx, configurarVigenciaChequeRecibido, confirmarConsignacion, custodiarChequeRecibido, historialChequeRecibido, liberarChequeRecibidoDeCobroTx, listarChequesRecibidos, rechazarChequeRecibido, registrarChequeRecibido, solicitarConsignacion, vincularChequeRecibidoACobroTx } from "@/lib/tesoreria/cheques-recibidos";
 import { aplicarCompensacionCxpTx, reversarCompensacionCxpTx, REGLA_COMPENSACION_SUGERIDA, TIPO_EVENTO_COMPENSACION } from "@/lib/contabilidad/cxp/compensaciones";
 import { configurarRol, contabilizarOperacion, habilitarOperacion, sembrarReglasSinteticas } from "@/lib/contabilidad/operaciones/operaciones";
 import { libroMayor } from "@/lib/contabilidad/reportes/reportes";
@@ -1216,6 +1217,81 @@ describe.skipIf(!habilitado)("MIL-CONSOL-01 E: recorridos de negocio sobre el es
     expect(r2.monto).toBe("1000.00");
     // La base impide autoautorización aunque se salte la aplicación
     const e = await b.pool.query("UPDATE cxp_compensacion_lab SET autorizado_por=creado_por WHERE id=?", [r2.id]).then(() => null, x => x); expect(e).not.toBeNull();
+  });
+
+  it("E11/H13 (MIL-CONSOL-06 C): cheques recibidos y posfechados — registro, custodia, vencimiento, consignación independiente, acreditación con evidencia, rechazo, cancelación y contrato para CxC; sin tocar disponibilidad, Mayor ni cartera", async () => {
+    const U3 = { id: 94 };
+    const dom = async () => ({ banco: await saldo(A, "1101"), cxc: await saldo(A, "1201"), transito: await saldo(A, "1105"), cobros: await conteo("fact_cobros", "entidad_id=10"), asientos: await conteo("cont_asientos"), movs: await conteo("tes_movimientos_lab"), disp: JSON.stringify((await disponibilidadBancaria(A)).totales) });
+    const s0 = await dom();
+    const rechaza = async (p: Promise<unknown>, codigo: string) => { const e = await p.then(() => null, x => x); expect(e, `debía rechazar ${codigo}`).not.toBeNull(); expect((e as { codigo?: string }).codigo).toBe(codigo); };
+    const reg = (extra: Record<string, unknown> = {}) => registrarChequeRecibido(A, U, { terceroNombre: "Cliente Prueba, S.A.", bancoEmisor: "Banco Emisor Sintético", numeroCheque: "100200", cuentaEmisora: "CTA-EMISORA-1", monto: "800.00", fechaRecepcion: "2026-12-10", fechaCheque: "2026-12-10", clave: clave("chr"), ...extra });
+    // Registro: validaciones, duplicado e idempotencia
+    await rechaza(reg({ monto: "0" }), "CAMPO_INVALIDO"); await rechaza(reg({ fechaCheque: "2026-02-30" }), "CAMPO_INVALIDO"); await rechaza(reg({ moneda: "USD" }), "MONEDA_NO_SOPORTADA"); await rechaza(reg({ clave: "corta" }), "CLAVE_INVALIDA");
+    const k = clave("chr"), r1 = await reg({ clave: k });
+    expect(r1.cheque).toMatchObject({ estado: "REGISTRADO", posfechado: false, monto: "800.00", fechaVence: null, version: 1 });
+    expect((await reg({ clave: k })).reutilizado).toBe(true);
+    await rechaza(reg({ clave: k, monto: "801.00" }), "CLAVE_REUTILIZADA"); await rechaza(reg(), "CHEQUE_DUPLICADO");
+    const ch = r1.cheque;
+    // Transiciones fuera de orden y versión obsoleta
+    await rechaza(solicitarConsignacion(A, U, ch.id, { cuentaBancariaId: banco, fechaConsignacion: "2026-12-11", boleta: "BOL-1", version: ch.version }), "CHEQUE_RECIBIDO_ESTADO_INVALIDO");   // sin custodia
+    await rechaza(custodiarChequeRecibido(A, U, ch.id, { custodio: "Tesorería", ubicacion: "Caja fuerte 1", version: 99 }), "VERSION_OBSOLETA");
+    const c1 = await custodiarChequeRecibido(A, U, ch.id, { custodio: "Tesorería", ubicacion: "Caja fuerte 1", version: ch.version });
+    expect(c1).toMatchObject({ estado: "EN_CUSTODIA", custodio: "Tesorería" });
+    // Consignación: cuenta de otra entidad, fecha anterior a la recepción
+    await rechaza(solicitarConsignacion(B, U, ch.id, { cuentaBancariaId: banco, fechaConsignacion: "2026-12-11", boleta: "BOL-1", version: c1.version }), "CUENTA_NO_DISPONIBLE");
+    await rechaza(solicitarConsignacion(A, U, ch.id, { cuentaBancariaId: banco, fechaConsignacion: "2026-12-01", boleta: "BOL-1", version: c1.version }), "FECHA_INVALIDA");
+    const s1 = await solicitarConsignacion(A, U, ch.id, { cuentaBancariaId: banco, fechaConsignacion: "2026-12-11", boleta: "BOL-1", version: c1.version });
+    expect(s1.estado).toBe("POR_CONSIGNAR");
+    await rechaza(confirmarConsignacion(A, U, ch.id, { version: s1.version }), "AUTORIZACION_INDEPENDIENTE");
+    const cf = await confirmarConsignacion(A, U2, ch.id, { version: s1.version });
+    expect(cf).toMatchObject({ estado: "CONSIGNADO", confirmadoPor: 92 });
+    // No es dinero disponible ni cobro: sigue sin aplicarse a cartera
+    const tx = async <T,>(fn: (c: PoolConnection) => Promise<T>) => { const c = await b.pool.getConnection(); try { await c.beginTransaction(); const r = await fn(c); await c.commit(); return r; } catch (e) { await c.rollback(); throw e; } finally { c.release(); } };
+    expect((await tx(c => chequeRecibidoParaCobroTx(c, A, U, ch.id)))).toMatchObject({ aplicable: false });
+    await rechaza(acreditarChequeRecibido(A, U, ch.id, { evidencia: "EXT-LINEA-9", version: cf.version }), "AUTORIZACION_INDEPENDIENTE");   // quien solicitó no acredita
+    await rechaza(acreditarChequeRecibido(A, U2, ch.id, { evidencia: "x", version: cf.version }), "EVIDENCIA_REQUERIDA");
+    const ac = await acreditarChequeRecibido(A, U2, ch.id, { evidencia: "EXT-LINEA-9 Banco X 2026-12-12", version: cf.version });
+    expect(ac).toMatchObject({ estado: "ACREDITADO", acreditadoPor: 92 });
+    // Contrato para CxC en la conexión del llamador: aplicable solo ACREDITADO; vínculo único; liberación; rollback conjunto
+    expect((await tx(c => chequeRecibidoParaCobroTx(c, A, U, ch.id))).aplicable).toBe(true);
+    await expect(tx(async c => { await vincularChequeRecibidoACobroTx(c, A, U, ch.id, "COBRO-CXC-77"); throw new Error("falla posterior de CxC"); })).rejects.toThrow("falla posterior");
+    expect((await tx(c => chequeRecibidoParaCobroTx(c, A, U, ch.id))).aplicable).toBe(true);   // el rollback del llamador deshizo el vínculo
+    expect((await tx(c => vincularChequeRecibidoACobroTx(c, A, U, ch.id, "COBRO-CXC-77"))).repetido).toBe(false);
+    expect((await tx(c => vincularChequeRecibidoACobroTx(c, A, U, ch.id, "COBRO-CXC-77"))).repetido).toBe(true);
+    await rechaza(tx(c => vincularChequeRecibidoACobroTx(c, A, U, ch.id, "COBRO-CXC-88")), "CHEQUE_YA_APLICADO");
+    expect((await tx(c => chequeRecibidoParaCobroTx(c, A, U, ch.id))).aplicable).toBe(false);
+    await rechaza(tx(c => liberarChequeRecibidoDeCobroTx(c, A, U, ch.id, "COBRO-OTRO", "Anulación del cobro")), "VINCULO_NO_COINCIDE");
+    await tx(c => liberarChequeRecibidoDeCobroTx(c, A, U, ch.id, "COBRO-CXC-77", "Anulación del cobro en CxC"));
+    expect((await tx(c => chequeRecibidoParaCobroTx(c, A, U, ch.id))).aplicable).toBe(true);
+    await rechaza(cancelarChequeRecibido(A, U, ch.id, { motivo: "Cancelación tardía", version: (await listarChequesRecibidos(A)).find(x => x.id === ch.id)!.version }), "CHEQUE_RECIBIDO_ESTADO_INVALIDO");   // acreditado no se cancela
+    // Posfechado y vigencia configurable
+    await configurarVigenciaChequeRecibido(A, U, { vigenciaDias: 30 });
+    const p = (await reg({ numeroCheque: "100201", fechaRecepcion: "2026-12-10", fechaCheque: "2026-12-20", monto: "250.00" })).cheque;
+    expect(p).toMatchObject({ posfechado: true, fechaVence: "2027-01-19" });
+    const pc = await custodiarChequeRecibido(A, U, p.id, { custodio: "Tesorería", ubicacion: "Caja fuerte 1", version: p.version });
+    await rechaza(solicitarConsignacion(A, U, p.id, { cuentaBancariaId: banco, fechaConsignacion: "2026-12-15", boleta: "BOL-2", version: pc.version }), "POSFECHADO_NO_VENCIDO");
+    await rechaza(solicitarConsignacion(A, U, p.id, { cuentaBancariaId: banco, fechaConsignacion: "2027-02-01", boleta: "BOL-2", version: pc.version }), "CHEQUE_VENCIDO");
+    expect((await listarChequesRecibidos(A, { hoy: "2027-03-01" })).find(x => x.id === p.id)!.vencido).toBe(true);
+    // Rechazo del banco: motivo y evidencia; no aplicable; cancelación antes de consignar
+    const ps = await solicitarConsignacion(A, U, p.id, { cuentaBancariaId: banco, fechaConsignacion: "2026-12-21", boleta: "BOL-2", version: pc.version });
+    await rechaza(rechazarChequeRecibido(A, U2, p.id, { motivo: "Fondos insuficientes", evidencia: "x", version: ps.version }), "EVIDENCIA_REQUERIDA");
+    const rj = await rechazarChequeRecibido(A, U2, p.id, { motivo: "Fondos insuficientes", evidencia: "Nota de devolución NB-4455", version: ps.version });
+    expect(rj).toMatchObject({ estado: "RECHAZADO", rechazadoPor: 92 });
+    expect((await tx(c => chequeRecibidoParaCobroTx(c, A, U, p.id))).aplicable).toBe(false);
+    await rechaza(tx(c => vincularChequeRecibidoACobroTx(c, A, U, p.id, "COBRO-X")), "CHEQUE_NO_ACREDITADO");
+    const q3 = (await reg({ numeroCheque: "100202", monto: "90.00" })).cheque;
+    expect((await cancelarChequeRecibido(A, U3, q3.id, { motivo: "Registrado por error", version: q3.version })).estado).toBe("CANCELADO");
+    // Aislamiento y trazabilidad
+    await rechaza(custodiarChequeRecibido(B, U, q3.id, { custodio: "x y z", ubicacion: "x y z", version: 1 }), "CHEQUE_RECIBIDO_NO_ENCONTRADO");
+    expect(await listarChequesRecibidos(B)).toEqual([]);
+    expect((await historialChequeRecibido(A, ch.id)).map(e => e.accion)).toEqual(["REGISTRAR", "CUSTODIAR", "SOLICITAR_CONSIGNACION", "CONFIRMAR_CONSIGNACION", "ACREDITAR", "VINCULAR_COBRO", "LIBERAR_COBRO"]);
+    expect(await historialChequeRecibido(B, ch.id)).toEqual([]);
+    // Todo el ciclo NO movió disponibilidad, Mayor, cartera, cobros ni asientos; y los cheques recibidos no se mezclan con los emitidos
+    expect(await dom()).toEqual(s0);
+    expect(await conteo("tes_cheques", "numero IN (100200,100201,100202)")).toBe(0);
+    // La base impide acreditar sin evidencia o confirmar a quien solicitó
+    expect(await b.pool.query("UPDATE tes_cheques_recibidos_lab SET confirmado_por=solicitado_por WHERE id=?", [ch.id]).then(() => null, x => x)).not.toBeNull();
+    expect(await b.pool.query("UPDATE tes_cheques_recibidos_lab SET evidencia_acreditacion=NULL WHERE id=?", [ch.id]).then(() => null, x => x)).not.toBeNull();
   });
 
   it("N0: deja insumos para el recorrido de navegador (factura emitida pendiente de cobro, cuenta bancaria, cliente) cuando CONS_INSUMOS_ARCHIVO está definido", async () => {

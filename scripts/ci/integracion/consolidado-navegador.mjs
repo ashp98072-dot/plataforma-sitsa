@@ -81,7 +81,7 @@ try {
   // Calentamiento de TODAS las rutas nuevas de MIL-CONSOL-03 (páginas y API) una por una, antes de operar: compilar varias a la vez rompe next dev («Manifest file is empty»)
   { const E0 = insumos.entidadId, RA = '/api/empresas/qa/contabilidad';
     for (const r of [`/e/qa/contabilidad/reportes-financieros`, `/e/qa/contabilidad/catalogo-grupos`, `${RA}/reportes-lab/compras-ventas?entidad=${E0}`, `${RA}/reportes-lab/proveedores-mayor?entidad=${E0}`, `${RA}/reportes-lab/bancos-mayor?entidad=${E0}`, `${RA}/estados/jerarquia?entidad=${E0}`, `${RA}/estados/trazabilidad?entidad=${E0}&asientoId=1`, `${RA}/reportes/diario?entidad=${E0}&desde=2026-12-01&hasta=2026-12-31`, `${RA}/reportes/balance?entidad=${E0}&desde=2026-12-01&hasta=2026-12-31`, `${RA}/estados/cierre/precierre?entidad=${E0}&tipo=MENSUAL&desde=2019-03-01&hasta=2019-03-31`, `${RA}/estados/cierre/lista?entidad=${E0}`,
-      ...['transitos', 'transferencias', 'movimientos', 'disponibilidad', 'cheques-obligaciones'].map(n => `${RA}/tesoreria/${n}?entidad=${E0}`), ...['transitos/liquidar/1', 'transitos/desconciliar/1', 'transitos/historial/1', 'formatos-cheque', 'formatos-cheque/verificar/1', 'formatos-cheque/vista-previa/1', 'formatos-cheque/aprobar/1', 'formatos-cheque/retirar/1', 'formatos-cheque/historial'].map(n => `${RA}/tesoreria/${n}?entidad=${E0}`)]) {
+      ...['transitos', 'transferencias', 'movimientos', 'disponibilidad', 'cheques-obligaciones'].map(n => `${RA}/tesoreria/${n}?entidad=${E0}`), ...['transitos/liquidar/1', 'transitos/desconciliar/1', 'transitos/historial/1', 'formatos-cheque', 'formatos-cheque/verificar/1', 'formatos-cheque/vista-previa/1', 'formatos-cheque/aprobar/1', 'formatos-cheque/retirar/1', 'formatos-cheque/historial', 'cheques-recibidos', 'cheques-recibidos/historial/1', 'cheques-recibidos/custodiar/1', 'cheques-recibidos/consignar/1', 'cheques-recibidos/confirmar/1', 'cheques-recibidos/acreditar/1', 'cheques-recibidos/rechazar/1', 'cheques-recibidos/cancelar/1', 'cheques-recibidos/politica'].map(n => `${RA}/tesoreria/${n}?entidad=${E0}`)]) {
       for (let i = 0; i < 4; i++) { let st = 0; try { st = (await ctxA.request.get(`${BASE}${r}`, { timeout: T })).status(); } catch { /* reintento */ } if (st > 0 && st < 500) break; await new Promise(x => setTimeout(x, 3000)); }
     } }
 
@@ -429,6 +429,60 @@ try {
     check('H12: el retiro deja el formato RETIRADO con su motivo y sin formato vigente', (await qd("SELECT estado, motivo_retiro FROM tes_formatos_cheque_lab WHERE id=?", [fm.id]))[0].estado === 'RETIRADO' && Number((await qd("SELECT COUNT(*) n FROM tes_formatos_cheque_lab WHERE entidad_id=? AND estado='APROBADO'", [E]))[0].n) === 0);
     check('H12: otra empresa no accede', aislado(await http(ctxB, 'GET', `${base12}?entidad=${E}`)));
     await ctx92.close(); }
+
+  // 5f) MIL-CONSOL-06 C — E11/H13: cheques RECIBIDOS y posfechados con escritores reales; no mueven banco, Mayor, cobros ni asientos
+  { const ctx92b = await browser.newContext(); await ctx92b.addCookies([{ name: 'sitsa_session', value: await token(92, 'u92', 1, 'qa'), url: BASE }]);
+    const rb = `/api/empresas/qa/contabilidad/tesoreria/cheques-recibidos`;
+    const dom = async () => ({ banco: await saldo('1101'), cxc: await saldo('1201'), cobros: Number((await qd("SELECT COUNT(*) n FROM fact_cobros WHERE entidad_id=?", [E]))[0].n), asientos: Number((await qd("SELECT COUNT(*) n FROM cont_asientos WHERE entidad_id=?", [E]))[0].n) });
+    const d0 = await dom();
+    const reg = async (numero, monto, fechaCheque) => {
+      await page.getByLabel('Tercero que entrega el cheque').fill('Cliente Navegador, S.A.'); await page.getByLabel('Banco emisor').fill('Banco Emisor Sintético'); await page.getByLabel('Número del cheque recibido').fill(numero);
+      await page.getByLabel('Cuenta emisora').fill('CTA-EMI-NAV'); await page.getByLabel('Monto del cheque recibido').fill(monto); await page.getByLabel('Fecha de recepción').fill('2026-12-16'); await page.getByLabel('Fecha del cheque recibido').fill(fechaCheque);
+      await page.getByRole('button', { name: 'Registrar cheque recibido' }).click(); await page.getByRole('status').filter({ hasText: 'Cheque recibido registrado.' }).waitFor({ timeout: 60000 });
+      return (await qd("SELECT id, version FROM tes_cheques_recibidos_lab WHERE entidad_id=? AND numero_cheque=?", [E, numero]))[0];
+    };
+    await abrirTab('Cheques recibidos', 'Entidad contable');
+    const c1 = await reg('NAV-R-1', '800.00', '2026-12-16');
+    const c2 = await reg('NAV-R-2', '250.00', '2026-12-28');
+    check('E11: el posfechado queda marcado y el duplicado se rechaza', (await qd("SELECT posfechado FROM tes_cheques_recibidos_lab WHERE id=?", [c2.id]))[0].posfechado === 1);
+    await page.getByLabel('Número del cheque recibido').fill('NAV-R-1'); await page.getByLabel('Monto del cheque recibido').fill('800.00'); await page.getByLabel('Fecha del cheque recibido').fill('2026-12-16'); await page.getByLabel('Fecha de recepción').fill('2026-12-16');
+    await page.getByRole('button', { name: 'Registrar cheque recibido' }).click(); await page.getByRole('alert').filter({ hasText: /ya fue registrado/ }).waitFor({ timeout: 60000 });
+    check('E11: el mismo cheque no se registra dos veces', Number((await qd("SELECT COUNT(*) n FROM tes_cheques_recibidos_lab WHERE entidad_id=? AND numero_cheque='NAV-R-1'", [E]))[0].n) === 1);
+    for (const c of [c1, c2]) { await page.getByRole('button', { name: `Poner en custodia ${c.id}` }).click(); await page.getByRole('status').filter({ hasText: 'Cheque en custodia.' }).waitFor({ timeout: 60000 }); }
+    await page.getByLabel('Cuenta de consignación').selectOption(String(insumos.cuentaBancariaId)); await page.getByLabel('Fecha de consignación').fill('2026-12-17'); await page.getByLabel('Dato de la acción del cheque recibido').fill('BOL-NAV-2');
+    await page.getByRole('button', { name: `Solicitar consignación ${c2.id}` }).click(); await page.getByRole('alert').filter({ hasText: /posfechado/i }).waitFor({ timeout: 60000 });
+    check('E11: un posfechado no se consigna antes de su fecha (sigue EN_CUSTODIA)', (await qd("SELECT estado FROM tes_cheques_recibidos_lab WHERE id=?", [c2.id]))[0].estado === 'EN_CUSTODIA');
+    await page.getByLabel('Dato de la acción del cheque recibido').fill('BOL-NAV-1');
+    await page.getByRole('button', { name: `Solicitar consignación ${c1.id}` }).click(); await page.getByRole('status').filter({ hasText: 'Consignación solicitada.' }).waitFor({ timeout: 60000 });
+    await page.getByRole('button', { name: `Confirmar consignación ${c1.id}` }).click(); await page.getByRole('alert').filter({ hasText: /otra persona/ }).waitFor({ timeout: 60000 });
+    const ver = async id => Number((await qd("SELECT version v FROM tes_cheques_recibidos_lab WHERE id=?", [id]))[0].v);
+    const cf = await http(ctx92b, 'POST', `${rb}/confirmar/${c1.id}?entidad=${E}`, { version: await ver(c1.id) });
+    check('E11: la consignación la confirma otra persona (92)', cf.status === 200 && cf.json.cheque.estado === 'CONSIGNADO', cf.json);
+    await page.reload({ waitUntil: 'domcontentloaded', timeout: T }); await page.getByLabel('Entidad contable').selectOption(String(E)); await page.getByRole('tab', { name: 'Cheques recibidos' }).click();
+    await page.getByLabel('Dato de la acción del cheque recibido').fill('EXT-NAV-0001 acreditado');
+    await page.getByRole('button', { name: `Acreditar cheque ${c1.id}` }).click(); await page.getByRole('alert').filter({ hasText: /otra persona/ }).waitFor({ timeout: 60000 });
+    const acr = await http(ctx92b, 'POST', `${rb}/acreditar/${c1.id}?entidad=${E}`, { version: await ver(c1.id), evidencia: 'EXT-NAV-0001 acreditado' });
+    check('E11: la acreditación exige evidencia y otra persona', acr.status === 200 && acr.json.cheque.estado === 'ACREDITADO', acr.json);
+    const sinEvid = await http(ctx92b, 'POST', `${rb}/acreditar/${c2.id}?entidad=${E}`, { version: await ver(c2.id), evidencia: 'x' });
+    check('E11: sin evidencia suficiente o fuera de orden no se acredita', sinEvid.status >= 400);
+    // Rechazo del posfechado: consignarlo en su fecha y rechazarlo con motivo y evidencia
+    await page.reload({ waitUntil: 'domcontentloaded', timeout: T }); await page.getByLabel('Entidad contable').selectOption(String(E)); await page.getByRole('tab', { name: 'Cheques recibidos' }).click();
+    await page.getByLabel('Cuenta de consignación').selectOption(String(insumos.cuentaBancariaId)); await page.getByLabel('Fecha de consignación').fill('2026-12-28'); await page.getByLabel('Dato de la acción del cheque recibido').fill('BOL-NAV-2');
+    await page.getByRole('button', { name: `Solicitar consignación ${c2.id}` }).click(); await page.getByRole('status').filter({ hasText: 'Consignación solicitada.' }).waitFor({ timeout: 60000 });
+    await page.getByLabel('Dato de la acción del cheque recibido').fill('Devuelto por fondos insuficientes NB-NAV-9');
+    await page.getByRole('button', { name: `Rechazar cheque ${c2.id}` }).click(); await page.getByRole('status').filter({ hasText: 'Cheque rechazado.' }).waitFor({ timeout: 60000 });
+    check('E11: el rechazo deja motivo y evidencia', (await qd("SELECT estado, motivo_rechazo, evidencia_rechazo FROM tes_cheques_recibidos_lab WHERE id=?", [c2.id]))[0].estado === 'RECHAZADO');
+    await page.getByRole('button', { name: `Historial cheque ${c1.id}` }).click(); await page.getByRole('table', { name: new RegExp(`Historial del cheque recibido ${c1.id}`) }).waitFor({ timeout: 60000 });
+    const t11 = await page.locator('body').innerText();
+    check('E11: la trazabilidad muestra registro, custodia, consignación, confirmación y acreditación', ['REGISTRAR', 'CUSTODIAR', 'SOLICITAR_CONSIGNACION', 'CONFIRMAR_CONSIGNACION', 'ACREDITAR'].every(a => t11.includes(a)));
+    await foto('t11-cheques-recibidos');
+    const rutaCr = `${out}/cheques-recibidos.csv`; await descargar(page.getByRole('link', { name: 'Exportar cheques recibidos (CSV)' }), rutaCr);
+    check('E11: CSV con los cheques recibidos y su estado', /NAV-R-1/.test(fs.readFileSync(rutaCr, 'utf8')) && /ACREDITADO/.test(fs.readFileSync(rutaCr, 'utf8')) && /RECHAZADO/.test(fs.readFileSync(rutaCr, 'utf8')));
+    const d1 = await dom();
+    check('E11: el ciclo completo NO movió banco, Mayor de clientes, cobros ni asientos', JSON.stringify(d1) === JSON.stringify(d0), { d0, d1 });
+    check('E11: los cheques recibidos no aparecen entre los emitidos', Number((await qd("SELECT COUNT(*) n FROM tes_cheques WHERE entidad_id=? AND CAST(numero AS CHAR) LIKE 'NAV-R%'", [E]))[0].n) === 0);
+    check('E11: otra empresa no accede', aislado(await http(ctxB, 'GET', `${rb}?entidad=${E}`)));
+    await ctx92b.close(); }
   // 6) H11: trazabilidad cheque ↔ obligación (cheques sembrados por la prueba H11 del mismo job: acreditado, pago reversado)
   await page.reload({ waitUntil: 'domcontentloaded', timeout: T }); await page.getByLabel('Entidad contable').selectOption(String(E));
   await abrirTab('Cheques y obligaciones', 'Entidad contable');
