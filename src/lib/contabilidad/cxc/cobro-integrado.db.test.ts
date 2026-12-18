@@ -15,7 +15,7 @@ import { readFileSync } from 'node:fs';
 import mysql, { type Connection, type RowDataPacket } from 'mysql2/promise';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { getPool } from '@/lib/db';
-import { anularCobro, registrarCobro, facturasPendientesCliente } from '@/lib/facturacion/cobros';
+import { anularCobro, registrarCobro, facturasPendientesCliente, crearPlanCuotasLab } from '@/lib/facturacion/cobros';
 import { emitirFactura } from '@/lib/facturacion/facturas';
 import { listarAntiguedadCxc, listarAntiguedadParaExportar } from '@/lib/facturacion/antiguedad-cxc';
 import { listarCuentasPorCobrar, listarParaExportar } from '@/lib/facturacion/cuentas-por-cobrar';
@@ -93,6 +93,8 @@ describe.skipIf(!enabled)('cobro integrado con Tesorería en MariaDB real', () =
     await admin.query(sql('sql/mil-cxc-efectos-notas-lab.sql'));
     await admin.query(sql('sql/mil-cxc-condiciones-lab.sql'));
     await admin.query(sql('sql/mil-cxc-limite-credito-lab.sql'));
+    await admin.query(sql('sql/mil-cxc-cuotas-lab.sql'));
+    await admin.query(sql('sql/mil-cxc-cuotas-lab.sql'));
     await admin.query(sql('sql/mil-cxc-decision-credito-lab.sql'));
     await admin.query(sql('sql/mil-cxc-abiertos-neutros-lab.sql'));
     await admin.query(sql('sql/mil-cxc-abierto-cobro-lab.sql'));
@@ -121,6 +123,7 @@ describe.skipIf(!enabled)('cobro integrado con Tesorería en MariaDB real', () =
     await admin.query("CREATE USER 'mil06_ci'@'%' IDENTIFIED BY 'ci-local-desechable'");
     await admin.query(`GRANT SELECT ON ${db}.* TO 'mil06_ci'@'%'`);
     for (const t of ['fact_facturas','cxc_credito_decision_lab','cxc_limite_politica_lab','cxc_limite_historial_lab','fact_cobros','fact_cobro_aplicaciones','fact_anticipo_lab','fact_anticipo_aplicacion_lab','fact_anticipo_devolucion_lab','fact_anticipo_devolucion_historial_lab','fact_notas_efectos_lab','fact_notas_historial_lab','cxc_efectos_nota_lab','cxc_abiertos_neutros_lab','cxc_abierto_cobro_lab','cxc_abierto_anticipo_lab','auditoria','tes_ingresos_lab','tes_eventos','cont_asientos','cont_asiento_detalle','cont_eventos','cont_control_libro','tes_extractos','tes_extracto_lineas','tes_conciliaciones_ingreso_lab']) await admin.query(`GRANT INSERT,UPDATE ON ${db}.${t} TO 'mil06_ci'@'%'`);
+    for (const t of ['cxc_plan_cuotas_lab','cxc_cuota_lab','cxc_cuota_aplicacion_lab','cxc_cuota_historial_lab']) await admin.query(`GRANT INSERT,UPDATE ON ${db}.${t} TO 'mil06_ci'@'%'`);
   }, 120000);
   afterAll(async () => { await getPool().end(); await admin?.end(); });
   it('evalúa y registra decisiones de crédito con exposición persistente',async()=>{
@@ -756,6 +759,24 @@ describe.skipIf(!enabled)('cobro integrado con Tesorería en MariaDB real', () =
     try{expect(await emitirFactura(actor,281)).toMatchObject({ok:true,advertenciaCredito:'La emisión excede el límite de crédito de laboratorio.'});}
     finally{delete process.env.MIL_CXC_CONTROL_CREDITO_LAB;}
     expect((await rows('SELECT decision FROM cxc_credito_decision_lab WHERE factura_id=281'))[0].decision).toBe('ADVERTIR');
+  });
+  it('aplica y revierte cuotas con el cobro real sin duplicar cartera',async()=>{
+    await admin.query("INSERT INTO fact_facturas(id,empresa_id,entidad_id,cliente_id,estado_admin,monto_total,moneda,numero_factura) VALUES(300,1,10,20,'Emitida',1200,'GTQ','F300')");
+    process.env.MIL_CXC_CUOTAS_LAB='si';
+    try {
+      const plan={facturaId:300,clave:'plan-cuotas-30001',politica:'VENCIMIENTO' as const,cuotas:['2027-01-01','2027-02-01','2027-03-01'].map(vencimiento=>({vencimiento,monto:'400.00'}))};
+      expect((await crearPlanCuotasLab(actor,10,plan)).repetido).toBe(false);
+      expect((await crearPlanCuotasLab(actor,10,plan)).repetido).toBe(true);
+      const entrada={clienteId:20,fechaCobro:'2026-12-10',referencia:'CUOTAS-300',claveIdempotencia:'cobro-cuotas-300',cuentaBancariaId:1,aplicaciones:[{facturaId:300,monto:'550.00'}]};
+      const cobro=await registrarCobro(actor,10,entrada);
+      expect((await registrarCobro(actor,10,entrada)).repetido).toBe(true);
+      const saldos=async()=> (await rows(`SELECT CAST(q.monto-COALESCE(SUM(CASE WHEN c.estado='VIGENTE' THEN a.monto ELSE 0 END),0) AS CHAR) saldo FROM cxc_cuota_lab q LEFT JOIN cxc_cuota_aplicacion_lab a ON a.cuota_id=q.id LEFT JOIN fact_cobros c ON c.id=a.cobro_id WHERE q.plan_id=? GROUP BY q.id,q.numero,q.monto ORDER BY q.numero`,[1])).map(x=>String(x.saldo));
+      expect(await saldos()).toEqual(['0.00','250.00','400.00']);
+      expect((await facturasPendientesCliente(1,10,20)).find(x=>x.facturaId===300)?.saldo).toBe('650.00');
+      await anularCobro(actor,10,cobro.cobro.id,'Reversión sintética de cuotas');
+      expect(await saldos()).toEqual(['400.00','400.00','400.00']);
+      expect((await facturasPendientesCliente(1,10,20)).find(x=>x.facturaId===300)?.saldo).toBe('1200.00');
+    } finally { delete process.env.MIL_CXC_CUOTAS_LAB; }
   });
   it('serializa el cobro con la decisión de una emisión concurrente',async()=>{
     await admin.query(`INSERT INTO clientes(id,empresa_id,nombre,codigo,estado,tms_cliente_id) VALUES(270,1,'Cliente carrera cobro','C270','Activo',270);

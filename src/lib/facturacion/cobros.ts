@@ -13,6 +13,7 @@ import { exigirLab } from '@/lib/contabilidad/reportes/estados-lab';
 import { registrarIngresoTx, reversarIngresoTx } from '@/lib/tesoreria/ingresos';
 import { ajustesNotasLab, expresionAjustesNotasLab } from '@/lib/contabilidad/cxc/ajustes-notas-lab';
 import { conexionFiscalActual } from '@/lib/contabilidad/conexion-fiscal-contexto';
+import { aplicarCuotasCobroTx, registrarReversionCuotasTx } from '@/lib/contabilidad/cxc/cuotas-cobro-lab';
 
 /**
  * CxC-1 — Cobro multi-factura (cabecera `fact_cobros` + aplicaciones `fact_cobro_aplicaciones`) y su anulación.
@@ -125,6 +126,38 @@ async function cobradoPorFactura(c: PoolConnection, ids: number[], empresaId:num
 const num = (v: unknown) => new Decimal(String(v ?? 0)).toFixed(2);
 const ANTICIPO_LECTURA = modoLaboratorioSintetico() ? "COALESCE((SELECT SUM(aa.monto) FROM fact_anticipo_aplicacion_lab aa WHERE aa.empresa_id=f.empresa_id AND aa.entidad_id=f.entidad_id AND aa.factura_id=f.id AND aa.moneda COLLATE utf8mb4_general_ci=f.moneda AND aa.reversado_en IS NULL),0)" : '0';
 
+/** Crea únicamente un calendario sintético para una factura sin movimientos previos. */
+export async function crearPlanCuotasLab(actor: ActorCobro, entidadId: number, entrada: { facturaId: number; clave: string; politica: 'VENCIMIENTO' | 'ORDEN_INDICADO'; cuotas: { vencimiento: string; monto: string }[] }) {
+  if (!modoLaboratorioSintetico() || process.env.MIL_CXC_CUOTAS_LAB !== 'si') throw new ErrorCobro('Laboratorio no disponible.',404,'LAB_NO_DISPONIBLE');
+  if (!Number.isSafeInteger(entidadId) || entidadId < 1 || !Number.isSafeInteger(entrada.facturaId) || entrada.facturaId < 1 || !CLAVE.test(entrada.clave) || !['VENCIMIENTO','ORDEN_INDICADO'].includes(entrada.politica) || !Array.isArray(entrada.cuotas) || entrada.cuotas.length < 1 || entrada.cuotas.length > 120) throw new ErrorCobro('Plan inválido.',400,'DATOS_INVALIDOS');
+  const cuotas=entrada.cuotas.map(q=>{
+    if (typeof q.vencimiento !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(q.vencimiento) || typeof q.monto !== 'string' || !MONTO.test(q.monto) || new Decimal(q.monto).lte(0)) throw new ErrorCobro('Cuota inválida.',400,'DATOS_INVALIDOS');
+    const fecha=new Date(`${q.vencimiento}T00:00:00Z`);
+    if (!Number.isFinite(fecha.getTime()) || fecha.toISOString().slice(0,10)!==q.vencimiento) throw new ErrorCobro('Vencimiento inválido.',400,'DATOS_INVALIDOS');
+    return {vencimiento:q.vencimiento,monto:new Decimal(q.monto).toFixed(2)};
+  });
+  const huella=createHash('sha256').update(JSON.stringify([actor.empresaId,entidadId,entrada.facturaId,entrada.politica,cuotas])).digest('hex');
+  return transaccionCobro(async c=>{
+    await exigirLab(c);
+    await bloquearAmbito(c,actor.empresaId,{entidadId,usuarioId:actor.usuarioId,admin:false},true);
+    await exigirGestionFiscal(c,actor,entidadId);
+    const [f]=await c.query<RowDataPacket[]>("SELECT id,monto_total,DATE_FORMAT(fecha_emision,'%Y-%m-%d') fecha FROM fact_facturas WHERE empresa_id=? AND entidad_id=? AND id=? AND estado_admin='Emitida' FOR UPDATE",[actor.empresaId,entidadId,entrada.facturaId]);
+    if (!f.length) throw new ErrorCobro('Factura no disponible.',404,'FACTURA_NO_ENCONTRADA');
+    const [previo]=await c.query<RowDataPacket[]>('SELECT id,huella FROM cxc_plan_cuotas_lab WHERE empresa_id=? AND entidad_id=? AND clave=? FOR UPDATE',[actor.empresaId,entidadId,entrada.clave]);
+    if (previo.length) { if (previo[0].huella!==huella) throw new ErrorCobro('Clave utilizada con otros datos.',409,'CLAVE_REUTILIZADA'); return {id:Number(previo[0].id),repetido:true}; }
+    const [existente]=await c.query<RowDataPacket[]>('SELECT id FROM cxc_plan_cuotas_lab WHERE empresa_id=? AND entidad_id=? AND factura_id=? FOR UPDATE',[actor.empresaId,entidadId,entrada.facturaId]);
+    if (existente.length) throw new ErrorCobro('La factura ya tiene un plan.',409,'PLAN_EXISTENTE');
+    const movimientos=await cobradoPorFactura(c,[entrada.facturaId],actor.empresaId);
+    const total=cuotas.reduce((s,q)=>s.plus(q.monto),new Decimal(0));
+    if (!f[0].fecha || cuotas.some(q=>q.vencimiento<String(f[0].fecha)) || !total.eq(String(f[0].monto_total)) || !(movimientos.get(entrada.facturaId)??new Decimal(0)).isZero()) throw new ErrorCobro('El plan requiere el total de una factura sin movimientos y vencimientos válidos.',409,'PLAN_INCOMPATIBLE');
+    const [r]=await c.execute<ResultSetHeader>('INSERT INTO cxc_plan_cuotas_lab(empresa_id,entidad_id,factura_id,politica,total,clave,huella,creado_por) VALUES(?,?,?,?,?,?,?,?)',[actor.empresaId,entidadId,entrada.facturaId,entrada.politica,total.toFixed(2),entrada.clave,huella,actor.usuarioId]);
+    const planId=Number(r.insertId);
+    for (const [i,q] of cuotas.entries()) await c.execute('INSERT INTO cxc_cuota_lab(empresa_id,entidad_id,plan_id,numero,vencimiento,monto) VALUES(?,?,?,?,?,?)',[actor.empresaId,entidadId,planId,i+1,q.vencimiento,q.monto]);
+    await c.execute("INSERT INTO cxc_cuota_historial_lab(empresa_id,entidad_id,plan_id,accion,usuario_id) VALUES(?,?,?,'CREAR',?)",[actor.empresaId,entidadId,planId,actor.usuarioId]);
+    return {id:planId,repetido:false};
+  });
+}
+
 /* ------------------------------------------------------------------ registrar ------------------------------------------------------------------ */
 export async function registrarCobro(actor: ActorCobro, entidadId: number, entrada: EntradaCobro): Promise<{ cobro: CobroDetalle; repetido: boolean }> {
   const v = validarCobro(entrada, actor.empresaId, entidadId);
@@ -189,6 +222,10 @@ export async function registrarCobro(actor: ActorCobro, entidadId: number, entra
         if (!ingreso.contabilizacion) throw new ErrorCobro('El ingreso requiere una regla contable de laboratorio vigente.', 409, 'REGLA_CONTABLE_REQUERIDA');
       }
       for (const a of v.aplicaciones) {
+        if (modoLaboratorioSintetico() && process.env.MIL_CXC_CUOTAS_LAB === 'si') {
+          await exigirLab(c);
+          await aplicarCuotasCobroTx(c,{empresaId:actor.empresaId,entidadId,usuarioId:actor.usuarioId},a.facturaId,cobroId,a.monto,saldos.get(a.facturaId)!.toFixed(2));
+        }
         await c.execute("INSERT INTO fact_cobro_aplicaciones (empresa_id, entidad_id, cobro_id, factura_id, monto) VALUES (?, ?, ?, ?, ?)", [actor.empresaId, entidadId, cobroId, a.facturaId, a.monto]);
         const f = facturas.find((x) => Number(x.id) === a.facturaId)!;
         const antes = saldos.get(a.facturaId)!, despues = antes.minus(a.monto);
@@ -249,6 +286,10 @@ export async function anularCobro(actor: ActorCobro, entidadId: number, cobroId:
       "UPDATE fact_cobros SET estado = 'ANULADO', anulado_por = ?, anulado_en = NOW(), motivo_anulacion = ? WHERE empresa_id = ? AND entidad_id = ? AND id = ? AND estado = 'VIGENTE'",
       [actor.usuarioId, motivo, actor.empresaId, entidadId, cobroId]);
     if (r.affectedRows !== 1) throw new ErrorCobro("El cobro ya está anulado.", 409, "YA_ANULADO");
+    if (modoLaboratorioSintetico() && process.env.MIL_CXC_CUOTAS_LAB === 'si') {
+      await exigirLab(c);
+      await registrarReversionCuotasTx(c,{empresaId:actor.empresaId,entidadId,usuarioId:actor.usuarioId},cobroId);
+    }
     const detalle = await leerCobro(c, actor.empresaId, entidadId, cobroId);
     const cobrado = await cobradoPorFactura(c, ids, actor.empresaId); // ya sin este cobro
     const [facs] = await c.query<RowDataPacket[]>(`SELECT id, monto_total, numero_factura FROM fact_facturas WHERE empresa_id = ? AND id IN (${ids.map(() => "?").join(",")})`, [actor.empresaId, ...ids]);
