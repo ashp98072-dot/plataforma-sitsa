@@ -9,6 +9,7 @@ import { conConexionFiscalLectura } from "@/lib/contabilidad/conexion-fiscal-lec
 import { conexionFiscalActual } from "@/lib/contabilidad/conexion-fiscal-contexto";
 import { autorizarViajeFiscalTx, ErrorAtribucionFiscalViaje } from "@/lib/tms/atribucion-fiscal-viaje";
 import { entidadContableDeLaboratorio, bloquearAmbitoFactura, contabilizarAlEmitirTx, revertirAlAnularTx } from "./contabilizacion";
+import { controlarEmisionCreditoLabTx } from "@/lib/contabilidad/cxc/credito-emision-lab";
 import { estadoFiscalFactura, rechazoAnulacionPorEstadoFiscal } from "./estado-fiscal-factura";
 import { conTransaccionFiscal, ErrorTransaccionFiscal, type ContextoTransaccionFiscal } from "@/lib/contabilidad/fiscal-transaccion";
 import { ErrorEstadoReportes } from "@/lib/contabilidad/estado-reportes-fiscal";
@@ -1735,11 +1736,11 @@ export async function emitirFactura(
   try {
   // Laboratorio: la partida contable se registra en ESTA transacción; los bloqueos de empresa/entidad se toman antes que la autorización fiscal (orden global).
   const entidadLab = await entidadContableDeLaboratorio(actor.empresaId, facturaId);
-  return await conEscrituraFiscalFactura(actor, [], facturaId, async (conn, fiscal) => {
+  const resultado = await conEscrituraFiscalFactura(actor, [], facturaId, async (conn, fiscal) => {
     const entidades = fiscal.entidades;
     if (!entidades.length) return ERROR_FISCAL;
     const [facturaRows] = await conn.query<RowDataPacket[]>(
-      `SELECT id, estado_admin, numero_factura, DATE_FORMAT(fecha_emision, '%Y-%m-%d') AS fecha_emision, monto_total, moneda
+      `SELECT id, entidad_id, cliente_id, estado_admin, numero_factura, DATE_FORMAT(fecha_emision, '%Y-%m-%d') AS fecha_emision, CAST(monto_total AS CHAR) monto_total, moneda
        FROM fact_facturas WHERE id = ? AND empresa_id = ? AND entidad_id IN (${entidades.map(() => "?").join(",")}) LIMIT 1 FOR UPDATE`,
       [facturaId, actor.empresaId, ...entidades],
     );
@@ -1780,6 +1781,14 @@ export async function emitirFactura(
       };
     }
 
+    if (entidadLab != null && modoLaboratorioSintetico() && process.env.MIL_CXC_CONTROL_CREDITO_LAB === 'si') {
+      if (Number(factura.entidad_id) !== entidadLab) return {ok:false as const,error:'La factura cambió de entidad.',status:409};
+      const decision = await controlarEmisionCreditoLabTx(conn,{empresaId:actor.empresaId,entidadId:entidadLab,clienteId:Number(factura.cliente_id),facturaId,usuarioId:actor.usuarioId,moneda:String(factura.moneda),importe:String(factura.monto_total)});
+      // El rechazo se confirma sin tocar la factura: así la evidencia no se pierde
+      // con el rollback que aplica el protocolo fiscal a los resultados fallidos.
+      if (decision === 'BLOQUEAR' || decision === 'SIN_POLITICA') return {ok:true as const,rechazoCredito:decision};
+    }
+
     let upd: ResultSetHeader;
     try {
       [upd] = await conn.execute<ResultSetHeader>(
@@ -1814,6 +1823,8 @@ export async function emitirFactura(
     }
     return { ok: true };
   }, entidadLab == null ? undefined : (c) => bloquearAmbitoFactura(c, actor.empresaId, actor.usuarioId, entidadLab));
+  if ('rechazoCredito' in resultado) return {ok:false,error:resultado.rechazoCredito === 'BLOQUEAR' ? 'La emisión excede el límite de crédito.' : 'No hay política de crédito aprobada.',status:409};
+  return resultado;
   } catch (err) {
     const fiscal = resultadoErrorFiscal(err);
     if (fiscal) return fiscal;
@@ -1953,11 +1964,18 @@ export async function registrarPago(actor: ActorFacturacion, facturaId: number, 
   if (!Number.isFinite(input.monto) || input.monto <= 0) {
     return { ok: false, error: "El monto del pago debe ser mayor que cero.", status: 400 };
   }
+  const entidadLab = modoLaboratorioSintetico() ? await entidadContableDeLaboratorio(actor.empresaId, facturaId) : null;
   return tx(async (conn) => {
     const [ambitoRows] = entidadEsperada == null ? await conn.query<RowDataPacket[]>(
       "SELECT entidad_id FROM fact_facturas WHERE id = ? AND empresa_id = ? LIMIT 1", [facturaId, actor.empresaId],
     ) : [[]];
     const entidadId = entidadEsperada ?? Number(ambitoRows[0]?.entidad_id);
+    // Comparte el primer bloqueo con emisión y cambios de política. La factura se
+    // vuelve a validar bajo bloqueo más abajo; la lectura anterior no autoriza.
+    if (entidadLab != null) {
+      await exigirLab(conn);
+      await bloquearAmbitoFactura(conn, actor.empresaId, actor.usuarioId, entidadLab);
+    }
     const fiscal = await autorizarFiscalB1Tx(conn, { empresaId: actor.empresaId, usuarioId: actor.usuarioId, entidadId, accion: "gestion" });
     if (!fiscal.permitido) return { ok: false, error: "Sin autorización fiscal para la entidad.", status: 403 };
     const [facturaRows] = await conn.query<RowDataPacket[]>(

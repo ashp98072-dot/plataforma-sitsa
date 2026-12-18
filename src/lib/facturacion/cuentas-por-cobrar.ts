@@ -61,7 +61,7 @@ function joins(ctx: Ctx): string {
 
 const PAGADO = "COALESCE(pg.total_pagado, 0)";
 // Los anticipos liquidan la factura pero no son una nueva entrada de efectivo.
-const ANTICIPADO = modoLaboratorioSintetico() ? "COALESCE((SELECT SUM(aa.monto) FROM fact_anticipo_aplicacion_lab aa WHERE aa.empresa_id=f.empresa_id AND aa.entidad_id=f.entidad_id AND aa.factura_id=f.id AND aa.moneda=f.moneda AND aa.reversado_en IS NULL),0)" : '0';
+const ANTICIPADO = modoLaboratorioSintetico() ? "COALESCE((SELECT SUM(aa.monto) FROM fact_anticipo_aplicacion_lab aa WHERE aa.empresa_id=f.empresa_id AND aa.entidad_id=f.entidad_id AND aa.factura_id=f.id AND aa.moneda COLLATE utf8mb4_general_ci=f.moneda AND aa.reversado_en IS NULL),0)" : '0';
 const liquidado = (ctx: Ctx) => `(${PAGADO} + ${ANTICIPADO} + ${ctx.notas})`;
 
 /** WHERE + parámetros (empresa primero). `pagosEmpresa` es el `?` de la subconsulta de pagos. */
@@ -187,7 +187,7 @@ type FilaSql = RowDataPacket & {
   total_pagado: string; anticipo_aplicado: string; ajuste_notas: string; cantidad_pagos: number; ultima_fecha: string | null;
 };
 
-const columnasBase = (ctx: Ctx) => `f.id, f.cliente_id, COALESCE(f.cliente_nombre_snapshot, c.nombre) AS cliente, f.numero_factura, f.moneda,
+const columnasBase = (ctx: Ctx) => `f.id, f.cliente_id, COALESCE(f.cliente_nombre_snapshot COLLATE utf8mb4_general_ci, c.nombre) AS cliente, f.numero_factura, f.moneda,
        DATE_FORMAT(f.fecha_emision, '%Y-%m-%d') AS fecha_emision, f.monto_total, f.estado_admin,
        ${PAGADO} AS total_pagado, ${ANTICIPADO} AS anticipo_aplicado, ${ctx.notas} AS ajuste_notas, COALESCE(pg.cantidad_pagos, 0) AS cantidad_pagos,
        DATE_FORMAT(pg.ultima_fecha, '%Y-%m-%d') AS ultima_fecha`;
@@ -470,7 +470,7 @@ export async function listarClientesCxc(
     conPagos(empresaId, params),
   )) ?? [];
   const rows = await query<RowDataPacket[]>(
-    `SELECT f.cliente_id, MAX(COALESCE(f.cliente_nombre_snapshot, c.nombre)) AS cliente,
+    `SELECT f.cliente_id, MAX(COALESCE(f.cliente_nombre_snapshot COLLATE utf8mb4_general_ci, c.nombre)) AS cliente,
             ${ctx.fact4 ? "f.entidad_id, MAX(e.nombre) AS entidad_nombre," : "NULL AS entidad_id, NULL AS entidad_nombre,"} NULLIF(TRIM(f.moneda), '') AS moneda, ${agregadosCliente(ctx)}
        ${joins(ctx)}
       WHERE ${where}

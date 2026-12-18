@@ -126,7 +126,7 @@ async function consultar(empresaId: number, filtros: FiltrosAntiguedad, corte: s
       const notas = await expresionAjustesNotasLab(c);
       const { where, params } = condiciones(empresaId, filtros, tramo, notas);
       const [filas] = await c.query<FilaSql[]>(
-        `SELECT f.id, f.cliente_id, COALESCE(f.cliente_nombre_snapshot, c.nombre) AS cliente, f.numero_factura,
+        `SELECT f.id, f.cliente_id, COALESCE(f.cliente_nombre_snapshot COLLATE utf8mb4_general_ci, c.nombre) AS cliente, f.numero_factura,
                 DATE_FORMAT(f.fecha_emision, '%Y-%m-%d') AS fecha_emision, ${dias} AS dias, f.monto_total, ${COBRADO} AS cobrado, ${anticipado()} AS anticipado, ${notas} AS ajuste_notas,
                 f.moneda, f.entidad_id, e.nombre AS entidad_nombre, ${tramo} AS tramo
            ${FROM} WHERE ${where}
