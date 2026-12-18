@@ -1614,7 +1614,7 @@ describe.skipIf(!habilitado)("MIL-CONSOL-01 E: recorridos de negocio sobre el es
     // 2. Idempotencia: el mismo cobro con la misma clave no duplica el efecto
     const k2 = clave("cb");
     d = await dom();
-    const a2 = await tx(async c => { const o = ++n; await contabilizarIngreso(c, A, U, { tipoEvento: tipo, origenTipo: "CXC_COBRO", origenId: o, fecha: "2026-12-03", moneda: "USD", monto: "10.00" }); await contabilizarIngreso(c, A, U, { tipoEvento: tipo, origenTipo: "CXC_COBRO", origenId: o, fecha: "2026-12-03", moneda: "USD", monto: "10.00" }); const x = await liquidarCobroMonedaExtranjeraTx(c, ctx, { moneda: "USD", montoIngreso: "10.00", fechaLiquidacion: "2026-12-03", claveBase: k2, aplicaciones: [{ origenTipo: "FACTURA_CXC", origenId: "FAC-USD-2", monto: "10.00", fechaDocumento: "2026-12-02" }] }); const y = await liquidarCobroMonedaExtranjeraTx(c, ctx, { moneda: "USD", montoIngreso: "10.00", fechaLiquidacion: "2026-12-03", claveBase: k2, aplicaciones: [{ origenTipo: "FACTURA_CXC", origenId: "FAC-USD-2", monto: "10.00", fechaDocumento: "2026-12-02" }] }); return { x, y }; });
+    let o2 = 0; const a2 = await tx(async c => { const o = ++n; o2 = o; await contabilizarIngreso(c, A, U, { tipoEvento: tipo, origenTipo: "CXC_COBRO", origenId: o, fecha: "2026-12-03", moneda: "USD", monto: "10.00" }); await contabilizarIngreso(c, A, U, { tipoEvento: tipo, origenTipo: "CXC_COBRO", origenId: o, fecha: "2026-12-03", moneda: "USD", monto: "10.00" }); const x = await liquidarCobroMonedaExtranjeraTx(c, ctx, { moneda: "USD", montoIngreso: "10.00", fechaLiquidacion: "2026-12-03", claveBase: k2, aplicaciones: [{ origenTipo: "FACTURA_CXC", origenId: "FAC-USD-2", monto: "10.00", fechaDocumento: "2026-12-02" }] }); const y = await liquidarCobroMonedaExtranjeraTx(c, ctx, { moneda: "USD", montoIngreso: "10.00", fechaLiquidacion: "2026-12-03", claveBase: k2, aplicaciones: [{ origenTipo: "FACTURA_CXC", origenId: "FAC-USD-2", monto: "10.00", fechaDocumento: "2026-12-02" }] }); return { x, y }; });
     expect(a2.y.diferencias[0].repetido).toBe(true); d1 = await dom();
     expect([d1.banco - d.banco, d1.cxc - d.cxc, d1.gan - d.gan].map(x => Math.round(x * 100) / 100)).toEqual([78, -75, -3]);
     // 3. Caso inverso: liquidada a Q720 → Bancos +720, Clientes −750, Pérdida 30
@@ -1642,7 +1642,12 @@ describe.skipIf(!habilitado)("MIL-CONSOL-01 E: recorridos de negocio sobre el es
     const r7 = await cobrar("100.00", "2026-12-02", "2026-12-03", [{ id: "FAC-USD-7", monto: "100.00" }]);
     await tx(async c => { await reversarCobroMonedaExtranjeraTx(c, ctx, { diferenciaIds: r7.diferencias.map(x => Number(x.id)), fecha: "2026-12-12", motivo: "Reversión conjunta de prueba" }); await reversarHecho(c, A, U, { tipo, origen: { tipo: "CXC_COBRO", id: r7.origenId }, motivo: "Reversión conjunta de prueba", fecha: "2026-12-12" }); });
     d1 = await dom(); expect([d1.banco - d.banco, d1.cxc - d.cxc, d1.gan - d.gan].map(x => Math.round(x * 100) / 100)).toEqual([0, 0, 0]);
-    // 8. Aislamiento: otra entidad no ve las tasas ni las diferencias
+    // 8. Cierre: estos escenarios NO tienen documentos reales equivalentes en cartera; se revierten con los escritores propietarios (E12 + Tesorería) y el neto del libro vuelve al inicial
+    for (const x of [{ o: r1.origenId, ds: r1.diferencias }, { o: o2, ds: a2.y.diferencias }, { o: r3.origenId, ds: r3.diferencias }, { o: r4.origenId, ds: r4.diferencias }, { o: r5.origenId, ds: r5.diferencias }]) {
+      await tx(async c => { await reversarCobroMonedaExtranjeraTx(c, ctx, { diferenciaIds: x.ds.filter(y => y.id !== null && !y.sinDiferencia).map(y => Number(y.id)), fecha: "2026-12-12", motivo: "Cierre de escenario sintético E12" }); await reversarHecho(c, A, U, { tipo, origen: { tipo: "CXC_COBRO", id: x.o }, motivo: "Cierre de escenario sintético E12", fecha: "2026-12-12" }); });
+    }
+    expect(await dom()).toMatchObject({ banco: d0.banco, cxc: d0.cxc, gan: d0.gan, per: d0.per });   // Clientes neto = el de antes (sin residuo de Q3,075)
+    // 9. Aislamiento: otra entidad no ve las tasas ni las diferencias
     await rechaza(tx(c => valorizarCobroMonedaExtranjeraTx(c, { empresaId: 1, ambito: CB, actor }, { moneda: "USD", montoIngreso: "100.00", fechaLiquidacion: "2026-12-03", aplicaciones: [{ origenTipo: "FACTURA_CXC", origenId: "X", monto: "100.00", fechaDocumento: "2026-12-02" }] })), "REGLA_NO_DEFINIDA");
   }, 240000);
 
