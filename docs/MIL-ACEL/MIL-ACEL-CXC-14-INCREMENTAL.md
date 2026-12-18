@@ -6,7 +6,7 @@ Base: `cd68df63e9f4ed40efee020c1c6855c2a50144a2` (CI 50301322115). Rama propieta
 
 Corte funcional `880579e3a43855bb9873bae601bda5024012a328`; CI `50304103557` satisfactorio en siete jobs, 23 pruebas financieras y Playwright. Incluye carrera entre aprobaciones y rollback ante falla de historial. CI `50303213244` acreditó 22 pruebas y la persistencia nueva, pero falló el recorrido Playwright por un selector ambiguo del historial; se corrigió sin retirar la aserción. `sql/mil-cxc-limite-credito-lab.sql` crea política versionada e historial, únicamente en laboratorio. `limite-credito-lab.ts` usa la guarda real, bloqueos de empresa y entidad y autorización fiscal B1 en la transacción; exige aprobación por un usuario distinto del creador y solicitante. La ruta `limites-lab` exige permisos propios CxC; la pantalla está disponible bajo el perfil de laboratorio. La prueba integrada utiliza MariaDB y cuenta restringida, y contiene recorrido HTTP/Playwright y controles de segregación.
 
-**No hay integración con Facturación, cálculo de exposición ni control de emisión**. Una política aprobada en el laboratorio no modifica comportamiento productivo ni acredita aprobación empresarial. La integración requiere coordinación con el propietario de Facturación para invocar el control en la misma conexión, ordenar bloqueos y serializar exposición, cobros, revocación y emisiones; el contrato puro anterior no acredita exposición por sí solo. Aún faltan pruebas de Q0.01 con cartera persistente, rollback y carreras sobre el escritor real de Facturación. El recorrido de interfaz, autorización independiente y persistencia fueron acreditados por ese CI.
+**No hay integración con Facturación ni control de emisión**. El corte `dfaa50c1368dfd01fb1612a28e5c8bd9c92f0151` agrega lectura actual de exposición y política, con API y pantalla; CI `50315836104` satisfactorio en siete jobs; API y Playwright comprueban exposición Q550 + Q700 = Q1,250 sin política y sin disponible acreditado. Incluye facturas emitidas y abiertos migrados vigentes, descuenta cobros, anticipos aplicados y notas, y no descuenta anticipos sin aplicar. Rechaza fuentes incompletas y saldos negativos. Una política aprobada en el laboratorio no modifica comportamiento productivo ni acredita aprobación empresarial. La integración requiere coordinación con el propietario de Facturación para invocar el control en la misma conexión, ordenar bloqueos y serializar exposición, cobros, revocación y emisiones; el contrato puro anterior no acredita exposición por sí solo. Aún faltan pruebas de Q0.01 con cartera persistente, rollback y carreras sobre el escritor real de Facturación. El recorrido de interfaz, autorización independiente y persistencia fueron acreditados por ese CI.
 
 ## Dependencias restantes
 
@@ -20,6 +20,7 @@ Corte funcional `880579e3a43855bb9873bae601bda5024012a328`; CI `50304103557` sat
 
 ```text
 A sql/mil-cxc-limite-credito-lab.sql
+A src/lib/contabilidad/cxc/exposicion-credito-lab.ts
 A src/app/api/empresas/[slug]/contabilidad/cxc/limites-lab/route.ts
 M src/components/contabilidad/cxc-client.tsx
 A src/components/contabilidad/cxc-limites-lab.tsx
@@ -29,3 +30,7 @@ A docs/MIL-ACEL/MIL-ACEL-CXC-14-INCREMENTAL.md
 ```
 
 Comparar el esquema, permisos, `cxc-client.tsx`, pruebas financieras y guarda de laboratorio con la rama consolidada antes de incorporar. Repetir instalación conjunta, pruebas de coexistencia CxP y los nueve casos de fallo cerrado. No aplicar SQL a bases reales. A+B1 permanece NO APROBADO.
+
+## Comparación de dependencias consolidada
+
+Referencia actualizada `origin/claude/milenium-consolidacion-lab` a `c839fe921f23defcd9491777e5913c7d78bb3dc0`. Su `src/lib/contabilidad/cxp/pago-tesoreria.ts` aplica un desembolso ya emitido o liquidado y bloquea facturas CxP antes de empresa y entidad; no ofrece compensación sin desembolso. Se requiere puerto CxP con aplicación y reversión en la conexión del llamador, identidad y saldo de la contraparte, autorización, orden coordinado y motor para la compensación sintética. Su `src/lib/tesoreria/cheques.ts` modela emisión y entrega de cheques propios, no custodia, consignación y rechazo de cheques recibidos; Tesorería debe ofrecer esas transiciones y evidencia para decidir el efecto en cartera. No se modificó la rama consolidada.
