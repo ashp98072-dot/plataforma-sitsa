@@ -29,9 +29,8 @@ export async function pagarFacturasConDesembolsoCxp(empresaId: number, ambito: A
   const pre = validarPago({ proveedorId: 1, fechaPago: "2000-01-01", medioPago: "", referencia: "", observaciones: d.observaciones, claveIdempotencia: d.claveIdempotencia, aplicaciones: d.aplicaciones });
   const ids = pre.aplicaciones.map(a => a.facturaId);
   return conTx(async c => {
-    // PROTOCOLO MIL-CONSOL-07 B: empresa → entidad → B1 antes de bloquear las facturas CxP (compatible con emisión/cobro de CxC y con los contratos E08/E11/E12)
-    await exigirGestionTx(c, empresaId, ambito, "gestion");
     const [fs] = await c.query<RowDataPacket[]>(`SELECT id, proveedor_id, estado_admin, total_neto_pagar, serie, numero FROM cxp_facturas WHERE empresa_id=? AND entidad_id=? AND id IN (${ids.map(() => "?").join(",")}) ORDER BY id FOR UPDATE`, [empresaId, ambito.entidadId, ...ids]);
+    await exigirGestionTx(c, empresaId, ambito, "gestion");
     if (fs.length !== ids.length) throw new ErrorOperaciones("Alguna factura no existe en esta entidad.", "FACTURA_NO_ENCONTRADA", 404);
     const [ds] = await c.query<RowDataPacket[]>("SELECT id, instrumento, numero_voucher, referencia_pago, moneda, monto, estado, beneficiario_tipo, beneficiario_ref, cxp_pago_id, DATE_FORMAT(fecha_documento,'%Y-%m-%d') fecha FROM tes_desembolsos WHERE empresa_id=? AND entidad_id=? AND id=? FOR UPDATE", [empresaId, ambito.entidadId, desembolsoId]);
     if (!ds.length) throw new ErrorOperaciones("Desembolso no encontrado en esta entidad.", "DESEMBOLSO_NO_ENCONTRADO", 404);

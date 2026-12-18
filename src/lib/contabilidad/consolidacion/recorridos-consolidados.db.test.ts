@@ -1183,7 +1183,7 @@ describe.skipIf(!habilitado)("MIL-CONSOL-01 E: recorridos de negocio sobre el es
     await rechaza(tx(c => aplicarCompensacionCxpTx(c, ctx, { ...base, fecha: "2026-12-01", clave: clave("cmp") })), "FECHA_INVALIDA");
     await rechaza(tx(c => aplicarCompensacionCxpTx(c, ctx, { ...base, clave: "corta" })), "CLAVE_INVALIDA");
     // Aislamiento: otra entidad de la misma empresa y otra empresa no ven la factura
-    await rechaza(tx(c => aplicarCompensacionCxpTx(c, { ...ctx, ambito: CB }, { ...base, clave: clave("cmp") })), "AUTORIZADOR_SIN_B1");   // MIL-CONSOL-07 B: empresa/entidad y B1 se validan antes de leer documentos; en la entidad B el autorizador no tiene B1 y no se toca ninguna factura de A
+    await rechaza(tx(c => aplicarCompensacionCxpTx(c, { ...ctx, ambito: CB }, { ...base, clave: clave("cmp") })), "FACTURA_NO_ENCONTRADA");
     expect(await dom()).toEqual(s0);
     // 3. Rollback conjunto: el llamador falla DESPUÉS de aplicar → no queda compensación, aplicación, evento ni asiento
     await expect(tx(async c => { await aplicarCompensacionCxpTx(c, ctx, { ...base, clave: clave("cmp") }); throw new Error("falla posterior de CxC"); })).rejects.toThrow("falla posterior de CxC");
@@ -1319,12 +1319,15 @@ describe.skipIf(!habilitado)("MIL-CONSOL-01 E: recorridos de negocio sobre el es
     const f = await registrarFactura(1, 10, actor, { proveedorId: 5, serie: "K", numero: "B07-1", fechaDocumento: "2026-12-10", fechaVencimiento: "2027-01-10", baseNeto: "892.86", ivaMonto: "107.14" });
     await registrarMonedaFacturaCxpLab(1, 10, actor, f.factura.id, "GTQ");
     await contabilizarObligacionCxp(1, CA, { facturaId: f.factura.id, sinRecepcion: true });
-    const comp = (monto: string, ref: string) => (c: PoolConnection) => aplicarCompensacionCxpTx(c, ctx, { proveedorId: 5, clienteId: 77, clienteNit: "1234567-8", referenciaCxc: ref, fecha: "2026-12-12", aplicaciones: [{ facturaId: f.factura.id, monto }], autorizadoPor: 94, clave: clave("cmp") });
+    const comp = (monto: string, ref: string, retenerMs = 0) => (c: PoolConnection) => aplicarCompensacionCxpTx(c, ctx, { proveedorId: 5, clienteId: 77, bloquearCxc: async cc => { await bloqueaFactura(cc); await dormir(retenerMs); return { clienteNit: "1234567-8" }; }, referenciaCxc: ref, fecha: "2026-12-12", aplicaciones: [{ facturaId: f.factura.id, monto }], autorizadoPor: 94, clave: clave("cmp") });
     const emisionLike = (retenerMs: number) => async (c: PoolConnection) => { await bloquearAmbito(c, 1, CA, true); await bloqueaFactura(c); await dormir(retenerMs); };
-    const callerE08 = (retenerMs: number, monto: string, ref: string) => async (c: PoolConnection) => { await bloquearAmbito(c, 1, CA, true); await bloqueaFactura(c); await dormir(retenerMs); await comp(monto, ref)(c); };
+    // Orden canónico: el llamador de E08 NO toma empresa/entidad ni documentos CxC antes; E08 toma facturas CxP → empresa/entidad → B1 y luego ejecuta `bloquearCxc`
+    const callerE08 = (retenerMs: number, monto: string, ref: string) => comp(monto, ref, retenerMs);
     // 1. PROTOCOLO: 4 llamadores de E08 (empresa/entidad → documento CxC → CxP) + 4 emisiones tipo E04 + E12 + E11 en paralelo, varias rondas
     const antes = Number((await q("SELECT COUNT(*) n FROM cxp_compensacion_lab WHERE reversado_en IS NULL"))[0].n);
     const resultados = await Promise.all([
+      // Escritores de la familia CxP (nota de crédito, pago de Tesorería, obligación, anticipo): factura CxP → empresa/entidad, tal como están hoy
+      ...[0, 60, 120].map(ms => ejecuta(async c => { await c.query("SELECT id FROM cxp_facturas WHERE id=? FOR UPDATE", [f.factura.id]); await dormir(ms); await bloquearAmbito(c, 1, CA, true); })),
       ejecuta(callerE08(150, "100.00", "CXC-B07-1")), ejecuta(emisionLike(100)), ejecuta(callerE08(50, "100.00", "CXC-B07-2")), ejecuta(emisionLike(50)),
       ejecuta(callerE08(100, "100.00", "CXC-B07-3")), ejecuta(emisionLike(150)), ejecuta(callerE08(0, "100.00", "CXC-B07-4")), ejecuta(emisionLike(0)),
       ejecuta(async c => { await bloquearAmbito(c, 1, CA, true); await bloqueaFactura(c); await liquidarDiferenciaCambiariaTx(c, ctx, { sentido: "CXP", origenTipo: "FACTURA_CXP", origenId: "B07-DC", moneda: "USD", monto: "1000.00", fechaDocumento: "2026-12-01", fechaLiquidacion: "2026-12-10", clave: clave("dc") }); }),

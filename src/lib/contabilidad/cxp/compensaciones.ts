@@ -5,9 +5,10 @@
  * Una compensación extingue, sin mover dinero ni crear desembolsos bancarios, un monto de facturas del proveedor contra una cuenta por cobrar del MISMO tercero.
  *
  * Contrato transaccional (el llamador ya abrió la transacción en la conexión `c`):
- *  1. PROTOCOLO ÚNICO DE BLOQUEOS (corregido en MIL-CONSOL-07 B; es el mismo de E04: emisión y cobro de CxC): (a) empresa → entidad (bloquearAmbito) PRIMERO, (b) B1 del actor y del autorizador,
- *     (c) documentos CxC del llamador, (d) facturas CxP por id ascendente, (e) regla y roles del motor, (f) período y cuentas. El llamador DEBE llamar bloquearAmbito antes de bloquear sus documentos CxC
- *     (el bloqueo repetido en la misma conexión es inocuo). Tomar documentos antes que empresa/entidad queda PROHIBIDO: cruza con emisión (empresa/entidad → factura) y produce interbloqueo.
+ *  1. ORDEN CANÓNICO DE BLOQUEOS (MIL-CONSOL-07 B; compatible sin cambios con los escritores CxP existentes y con E04 de CxC): (a) facturas CxP por id ascendente, (b) empresa → entidad (bloquearAmbito),
+ *     (c) B1 del actor y del autorizador, (d) documentos CxC del llamador, (e) regla y roles del motor, (f) período y cuentas. En términos de recursos: documentos CxP < empresa/entidad < documentos CxC.
+ *     El llamador NO debe tomar documentos CxC ni empresa/entidad antes de llamar: pasa `bloquearCxc` (callback) y E08 lo ejecuta en el punto (d), devolviendo el NIT leído bajo ese bloqueo.
+ *     Con `clienteNit` directo (sin callback) el llamador debe garantizar que no sostiene documentos CxC. Tomar documentos CxC primero cruza con la emisión de CxC (empresa/entidad → factura) e interbloquea.
  *  2. IDENTIDAD DE LA CONTRAPARTE: el NIT del proveedor (compras_proveedores) debe coincidir con el NIT del cliente informado por el llamador (que lo leyó bajo su bloqueo);
  *     «CF», vacío o distinto → CONTRAPARTE_NO_VERIFICADA.
  *  3. SALDO DISPONIBLE: cada aplicación ≤ saldo de la factura (total − pagos − anticipos/notas − compensaciones vigentes); facturas vigentes, GTQ y con obligación contabilizada.
@@ -40,7 +41,7 @@ export const ORIGEN_COMPENSACION = "COMPENSACION_CXP";
 export const REGLA_COMPENSACION_SUGERIDA = [{ rol: "PROVEEDORES", lado: "DEBE", concepto: "MONTO" }, { rol: "CLIENTES", lado: "HABER", concepto: "MONTO" }] as const;
 
 export type ContextoCompensacion = { empresaId: number; ambito: AmbitoContable; actor: { id: number; username: string } };
-export type EntradaCompensacion = { proveedorId: unknown; clienteId: unknown; clienteNit: unknown; referenciaCxc: unknown; fecha: unknown; aplicaciones: unknown; autorizadoPor: unknown; clave: unknown };
+export type EntradaCompensacion = { proveedorId: unknown; clienteId: unknown; clienteNit?: unknown; /** Preferido: lo ejecuta E08 DESPUÉS de sus bloqueos (facturas CxP → empresa/entidad → B1) para que el llamador bloquee sus documentos CxC en el orden canónico y devuelva el NIT leído bajo ese bloqueo. */ bloquearCxc?: (c: PoolConnection) => Promise<{ clienteNit: unknown }>; referenciaCxc: unknown; fecha: unknown; aplicaciones: unknown; autorizadoPor: unknown; clave: unknown };
 export type ResultadoCompensacion = { id: number; eventoId: number | null; asientoId: number | null; monto: string; repetido: boolean };
 
 const claveValida = (x: unknown) => { if (typeof x !== "string" || !/^[A-Za-z0-9_-]{16,80}$/.test(x)) throw new ErrorCxp("Clave inválida.", 400, "CLAVE_INVALIDA"); return x; };
@@ -68,19 +69,19 @@ export async function aplicarCompensacionCxpTx(c: PoolConnection, ctx: ContextoC
   const { empresaId, ambito, actor } = ctx, entidad = ambito.entidadId;
   const proveedorId = idPositivo(entrada.proveedorId, "Proveedor"), clienteId = idPositivo(entrada.clienteId, "Cliente"), fecha = fechaIso(entrada.fecha, "Fecha");
   const referencia = textoOpcional(entrada.referenciaCxc, 120, "Referencia CxC"); if (referencia.length < 3) throw new ErrorCxp("La referencia del documento de CxC es obligatoria.", 400, "REFERENCIA_REQUERIDA");
-  const nitCliente = normalizarNit(entrada.clienteNit), autorizadoPor = idPositivo(entrada.autorizadoPor, "Autorizador"), clave = claveValida(entrada.clave);
+  const autorizadoPor = idPositivo(entrada.autorizadoPor, "Autorizador"), clave = claveValida(entrada.clave);
   const aplicaciones = normalizarAplicaciones(entrada.aplicaciones), ids = aplicaciones.map(a => a.facturaId);
   const total = aplicaciones.reduce((s, a) => s.plus(a.monto), new Decimal(0)).toFixed(2);
-  const huella = hash([empresaId, entidad, proveedorId, clienteId, nitCliente, referencia, fecha, aplicaciones, autorizadoPor]);
+  const huella = hash([empresaId, entidad, proveedorId, clienteId, referencia, fecha, aplicaciones, autorizadoPor]);
   await exigirLab(c);
-  // PROTOCOLO MIL-CONSOL-07 B: empresa → entidad PRIMERO (igual que emisión/cobro de CxC), luego B1 del actor y del autorizador, y solo después los documentos
+  // (b) facturas por id ascendente
+  const [fs] = await c.query<RowDataPacket[]>(`SELECT id, proveedor_id, estado_admin, total_neto_pagar, serie, numero, DATE_FORMAT(fecha_documento,'%Y-%m-%d') fecha FROM cxp_facturas WHERE empresa_id=? AND entidad_id=? AND id IN (${ids.map(() => "?").join(",")}) ORDER BY id FOR UPDATE`, [empresaId, entidad, ...ids]);
+  if (fs.length !== ids.length) throw new ErrorCxp("Alguna factura no existe en esta entidad.", 404, "FACTURA_NO_ENCONTRADA");
+  // (c)-(d) empresa → entidad → B1 del actor y del autorizador
   await bloquearAmbito(c, empresaId, ambito, true);
   const fa = await autorizarFiscalB1Tx(c, { usuarioId: actor.id, empresaId, entidadId: entidad, accion: "gestion" });
   if (!fa.permitido) throw new ErrorCxp("Sin autorización fiscal vigente.", 403, "SIN_AUTORIZACION_FISCAL");
   await exigirAutorizadorTx(c, ctx, autorizadoPor);
-  // facturas CxP por id ascendente, DESPUÉS de empresa → entidad (protocolo MIL-CONSOL-07 B)
-  const [fs] = await c.query<RowDataPacket[]>(`SELECT id, proveedor_id, estado_admin, total_neto_pagar, serie, numero, DATE_FORMAT(fecha_documento,'%Y-%m-%d') fecha FROM cxp_facturas WHERE empresa_id=? AND entidad_id=? AND id IN (${ids.map(() => "?").join(",")}) ORDER BY id FOR UPDATE`, [empresaId, entidad, ...ids]);
-  if (fs.length !== ids.length) throw new ErrorCxp("Alguna factura no existe en esta entidad.", 404, "FACTURA_NO_ENCONTRADA");
   // Idempotencia (después de bloquear: el ganador de una carrera ya está visible)
   const [previo] = await c.query<RowDataPacket[]>("SELECT id, huella, evento_id, monto FROM cxp_compensacion_lab WHERE empresa_id=? AND entidad_id=? AND clave=? FOR UPDATE", [empresaId, entidad, clave]);
   if (previo.length) {
@@ -89,6 +90,8 @@ export async function aplicarCompensacionCxpTx(c: PoolConnection, ctx: ContextoC
     return { id: Number(previo[0].id), eventoId: previo[0].evento_id == null ? null : Number(previo[0].evento_id), asientoId: ev.length ? Number(ev[0].asiento_id) : null, monto: new Decimal(String(previo[0].monto)).toFixed(2), repetido: true };
   }
   // Identidad de la contraparte
+  // Documentos CxC del llamador: se bloquean AQUÍ (después de facturas CxP y empresa/entidad), nunca antes de llamar a este contrato
+  const nitCliente = normalizarNit(entrada.bloquearCxc ? (await entrada.bloquearCxc(c)).clienteNit : entrada.clienteNit);
   const [pv] = await c.query<RowDataPacket[]>("SELECT p.nit FROM cxp_proveedor_fiscal f JOIN compras_proveedores p ON p.empresa_id=f.empresa_id AND p.id=f.proveedor_id WHERE f.empresa_id=? AND f.entidad_id=? AND f.proveedor_id=? AND f.activo=1", [empresaId, entidad, proveedorId]);
   if (!pv.length) throw new ErrorCxp("Proveedor no disponible en la entidad.", 404, "PROVEEDOR_NO_DISPONIBLE");
   const nitProveedor = normalizarNit(pv[0].nit);
