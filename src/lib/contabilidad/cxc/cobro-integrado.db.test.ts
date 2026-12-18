@@ -146,12 +146,20 @@ describe.skipIf(!enabled)('cobro integrado con Tesorería en MariaDB real', () =
       INSERT INTO fact_factura_viajes VALUES(231,231),(232,232);
       INSERT INTO fact_factura_lineas VALUES(231,1,'SERVICIO',223.21,26.79,250.00),(232,1,'SERVICIO',0.01,0,0.01)`);
     const antes=async()=>({facturas:await rows("SELECT id,estado_admin,monto_total FROM fact_facturas WHERE id IN (230,231,232) ORDER BY id"),eventos:await rows('SELECT COUNT(*) n FROM cont_eventos'),asientos:await rows('SELECT COUNT(*) n FROM cont_asientos'),fel:await rows('SELECT COUNT(*) n FROM fel_documentos'),pagos:await rows('SELECT COUNT(*) n FROM fact_pagos')});
+    const tablasProtegidas = ['fact_facturas','fact_factura_lineas','fact_factura_viajes','fact_pagos','fact_cobros','fact_cobro_aplicaciones','fact_anticipo_lab','fact_anticipo_aplicacion_lab','cxc_abiertos_neutros_lab','cxc_abierto_cobro_lab','cxc_abierto_anticipo_lab','cxc_efectos_nota_lab','cont_eventos','cont_asientos','cont_asiento_detalle','cont_control_libro','fel_documentos','auditoria'];
+    const fotografia = async () => Promise.all(tablasProtegidas.map(async tabla => ({tabla, filas:(await rows(`SELECT * FROM ${tabla}`)).map(fila => JSON.stringify(fila)).sort()})));
     process.env.MIL_CXC_CONTROL_CREDITO_LAB='si';
     try{
       expect(await emitirFactura(actor,231)).toMatchObject({ok:true});
       const previo=await antes();
+      const protegidoPrevio=await fotografia();
+      const decisionesPrevias=await rows('SELECT * FROM cxc_credito_decision_lab ORDER BY id');
       expect(await emitirFactura(actor,232)).toMatchObject({ok:false,status:409,error:'La emisión excede el límite de crédito.'});
       expect(await antes()).toEqual(previo);
+      expect(await fotografia()).toEqual(protegidoPrevio);
+      const decisionesPosteriores=await rows('SELECT * FROM cxc_credito_decision_lab ORDER BY id');
+      expect(decisionesPosteriores.slice(0,-1)).toEqual(decisionesPrevias);
+      expect(decisionesPosteriores.at(-1)).toMatchObject({factura_id:232,decision:'BLOQUEAR'});
       expect((await rows('SELECT decision,exposicion,incremento,proyectado FROM cxc_credito_decision_lab WHERE factura_id IN (231,232) ORDER BY id')).map(x=>[x.decision,String(x.exposicion),String(x.incremento),String(x.proyectado)])).toEqual([['PERMITIR','750.00','250.00','1000.00'],['BLOQUEAR','1000.00','0.01','1000.01']]);
     }finally{delete process.env.MIL_CXC_CONTROL_CREDITO_LAB;}
   });

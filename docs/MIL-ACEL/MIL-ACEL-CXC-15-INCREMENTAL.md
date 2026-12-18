@@ -1,0 +1,13 @@
+# MIL-ACEL-CXC-15 — Incrementos de laboratorio
+
+Base `c942637f55df5059592032e5f73446f65f55ab99`: CI 50362790454, siete jobs y 33 pruebas financieras satisfactorias. A+B1 permanece **NO APROBADO**. No aplicar SQL a bases reales ni ejecutar FEL.
+
+## E04: evidencia del rechazo
+
+Candidato pendiente de CI: la prueba del escritor real compara el contenido completo de las tablas seleccionadas de factura, cartera, libro, certificación y auditoría antes y después del rechazo; también exige que las decisiones anteriores permanezcan iguales y que la única decisión nueva sea el bloqueo. La comparación cubre el esquema sintético de la suite, no acredita por sí sola el esquema consolidado. La emisión, advertencia, bloqueo, liberación por cobro y consulta de decisiones ya tienen cobertura parcial acreditada en CXC-14. Continúan pendientes el recorrido completo de emisión en Playwright y la recuperación idempotente del resultado original; el reintento actual devuelve 409. Cualquier modificación del escritor de Facturación requiere coordinación con su propietario.
+
+Archivo: `src/lib/contabilidad/cxc/cobro-integrado.db.test.ts`.
+
+## Contratos y dependencias
+
+Consultado `docs/MIL-ACEL/MIL-CONSOL-06-CONTRATOS-CODEX.md` en `0e5a4a882e2362ecb8a8d239ab028f072a3612e7`. E08 requiere coordinar el orden de bloqueos antes de integrar: el contrato publicado exige documentos CxC antes de empresa y entidad, mientras el control de crédito E04 toma empresa y entidad antes de bloquear la factura. E11, E12 y E08 requieren incorporación selectiva de los contratos propietarios y pruebas conjuntas; su publicación no acredita su integración con cartera CxC. E13 y E07 permanecen pendientes.
