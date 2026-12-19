@@ -970,4 +970,29 @@ describe.skipIf(!enabled)('cobro integrado con Tesorería en MariaDB real', () =
       expect(saldo.exposicion).toBe(emision.ok?'850.00':'450.00');
     }finally{delete process.env.MIL_CXC_CONTROL_CREDITO_LAB;}
   });
+
+  it('protege saldos ante compensacion sintetica sin tratarla como efectivo',async()=>{
+    // La cabecera CxP es una simulacion de lectura: no acredita el escritor propietario.
+    await admin.query("CREATE TABLE cxp_compensacion_lab(empresa_id INT,entidad_id INT,id INT,moneda CHAR(3),reversado_en DATETIME NULL,PRIMARY KEY(empresa_id,entidad_id,id)) ENGINE=InnoDB");
+    await admin.query(sql('sql/mil-cxc-compensacion-lab.sql'));
+    await admin.query(`INSERT INTO clientes(id,empresa_id,nombre,codigo,estado) VALUES(990,1,'Cliente compensacion sintetica','C990','Activo');
+      INSERT INTO fact_facturas(id,empresa_id,entidad_id,cliente_id,estado_admin,monto_total,moneda,numero_factura) VALUES(990,1,10,990,'Emitida',1000,'GTQ','F990');
+      INSERT INTO cxp_compensacion_lab VALUES(1,10,990,'GTQ',NULL);
+      INSERT INTO cxc_compensacion_lab VALUES(1,10,990,REPEAT('a',64));
+      INSERT INTO cxc_compensacion_aplicacion_lab(empresa_id,entidad_id,compensacion_id,factura_id,moneda,monto) VALUES(1,10,990,990,'GTQ',400)`);
+    const pendiente=(await facturasPendientesCliente(1,10,990)).find(f=>f.facturaId===990);
+    expect(pendiente).toMatchObject({cobrado:'0.00',compensado:'400.00',saldo:'600.00'});
+    await expect(registrarCobro(actor,10,{clienteId:990,fechaCobro:'2026-12-10',claveIdempotencia:'comp-exceso-cobro-990',aplicaciones:[{facturaId:990,monto:'600.01'}]})).rejects.toMatchObject({codigo:'SOBREAPLICACION'});
+    const ant=await registrarAnticipoLab(actor,10,{clienteId:990,fecha:'2026-12-10',monto:'700.00',referencia:'ANT-COMP-990',clave:'comp-anticipo-990',moneda:'GTQ',cuentaBancariaId:1});
+    await expect(aplicarAnticipoLab(actor,10,{anticipoId:ant.id,facturaId:990,fecha:'2026-12-10',monto:'600.01',clave:'comp-aplicacion-990'})).rejects.toMatchObject({codigo:'SOBREAPLICACION'});
+    await admin.query("INSERT INTO fact_notas_lab(id,empresa_id,entidad_id,factura_id,tipo,monto,moneda,motivo,estado,clave_idempotencia,huella,autorizacion,serie,numero,fecha_certificacion,creado_por) VALUES(990,1,10,990,'NOTA_CREDITO',600.01,'GTQ','Prueba sintetica','CERTIFICADA','comp-nota-990',REPEAT('a',64),'AUT-990','S','990',NOW(),91); INSERT INTO fact_notas_efectos_lab(id,empresa_id,entidad_id,nota_id,factura_id,efecto,monto) VALUES(990,1,10,990,990,'APLICAR_NC_CXC',600.01)");
+    await expect(aplicarEfectoNotaLab(1,{entidadId:10,usuarioId:91,admin:false},990)).rejects.toMatchObject({codigo:'SALDO_INSUFICIENTE'});
+    const c=await getPool().getConnection();try{const e=await estadoCuentaLab(c,1,10,990,'GTQ');expect(e.facturas[0]).toMatchObject({compensado:'400.00',saldo:'600.00'});}finally{c.release();}
+    expect((await listarAntiguedadCxc(1,{entidad:10,clienteId:990,moneda:'GTQ'},'2026-12-31')).filas[0]).toMatchObject({montoCobrado:'0.00',compensado:'400.00',saldoPendiente:'600.00'});
+    expect((await listarCuentasPorCobrar(1,{vista:'cartera',entidad:10,clienteId:990})).filas[0]).toMatchObject({totalPagado:'0.00',compensado:'400.00',saldoInformativo:'600.00'});
+    expect((await consultarExposicionCreditoLab(1,{entidadId:10,usuarioId:91,admin:false},990,'GTQ')).exposicion).toBe('600.00');
+    await admin.query('UPDATE cxp_compensacion_lab SET reversado_en=NOW() WHERE empresa_id=1 AND entidad_id=10 AND id=990');
+    expect((await facturasPendientesCliente(1,10,990))[0].saldo).toBe('1000.00');
+  });
+
 });
