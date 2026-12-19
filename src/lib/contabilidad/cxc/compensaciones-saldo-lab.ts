@@ -1,0 +1,37 @@
+import Decimal from 'decimal.js';
+import type { PoolConnection, RowDataPacket } from 'mysql2/promise';
+import { exigirLab } from '@/lib/contabilidad/reportes/estados-lab';
+
+/** No convierte una instalacion parcial en un saldo cero. */
+async function esquemaDisponible(c: PoolConnection): Promise<boolean> {
+ const [rows] = await c.query<RowDataPacket[]>("SELECT TABLE_NAME nombre FROM information_schema.TABLES WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME IN ('cxc_compensacion_lab','cxc_compensacion_aplicacion_lab','cxp_compensacion_lab')");
+ const nombres = new Set(rows.map(r => String(r.nombre).toLowerCase()));
+ if (!nombres.has('cxc_compensacion_lab') && !nombres.has('cxc_compensacion_aplicacion_lab')) return false;
+ if (nombres.size !== 3) throw new Error('Esquema de compensaciones CxC incompleto.');
+ await exigirLab(c);
+ return true;
+}
+
+/** Saldo actual, no historico. La factura debe estar bloqueada por el escritor. */
+export async function compensacionesVigentesTx(c: PoolConnection, empresaId: number, entidadId: number, moneda: string, ids: number[]): Promise<Map<number, Decimal>> {
+ const resultado = new Map<number, Decimal>();
+ if (!ids.length) return resultado;
+ if (![empresaId, entidadId, ...ids].every(n => Number.isSafeInteger(n) && n > 0 && n <= 2147483647) || !/^[A-Z]{3}$/.test(moneda)) throw new Error('Ambito de compensacion invalido.');
+ if (!(await esquemaDisponible(c))) return resultado;
+ const [rows] = await c.query<RowDataPacket[]>(`SELECT a.factura_id, SUM(a.monto) total
+  FROM cxc_compensacion_aplicacion_lab a
+  JOIN cxp_compensacion_lab p ON p.empresa_id=a.empresa_id AND p.entidad_id=a.entidad_id AND p.id=a.compensacion_id
+  WHERE a.empresa_id=? AND a.entidad_id=? AND a.moneda=? AND p.moneda=a.moneda AND p.reversado_en IS NULL
+    AND a.factura_id IN (${ids.map(() => '?').join(',')}) GROUP BY a.factura_id`, [empresaId, entidadId, moneda, ...ids]);
+ for (const row of rows) resultado.set(Number(row.factura_id), new Decimal(String(row.total)));
+ return resultado;
+}
+
+/** SQL correlacionado con fact_facturas f; solo saldo actual, no corte historico. */
+export async function expresionCompensacionesVigentesTx(c: PoolConnection): Promise<string> {
+ if (!(await esquemaDisponible(c))) return '0';
+ return `COALESCE((SELECT SUM(a.monto) FROM cxc_compensacion_aplicacion_lab a
+  JOIN cxp_compensacion_lab p ON p.empresa_id=a.empresa_id AND p.entidad_id=a.entidad_id AND p.id=a.compensacion_id
+  WHERE a.empresa_id=f.empresa_id AND a.entidad_id=f.entidad_id AND a.factura_id=f.id
+    AND a.moneda COLLATE utf8mb4_general_ci=f.moneda AND p.moneda=a.moneda AND p.reversado_en IS NULL),0)`;
+}
