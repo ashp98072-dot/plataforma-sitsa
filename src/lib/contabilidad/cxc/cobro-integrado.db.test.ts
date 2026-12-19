@@ -1058,6 +1058,7 @@ describe.skipIf(!enabled)('cobro integrado con Tesorería en MariaDB real', () =
       expect((await facturasPendientesCliente(1,10,991))[0].saldo).toBe('600.00');
       const reversion=await reversarCompensacionCxcLab(actor,10,id,'2026-12-11','Reversion sintetica',92);expect(reversion.repetido).toBe(false);
       expect((await facturasPendientesCliente(1,10,991))[0].saldo).toBe('1000.00');
+      expect(await aplicarCompensacionCxcLab(actor,10,entrada)).toMatchObject({id,repetido:true,estado:'REVERTIDA'});
       expect(String((await rows('SELECT 600-COALESCE(SUM(a.monto),0) saldo FROM cxp_compensacion_aplicacion_lab a JOIN cxp_compensacion_lab p ON p.empresa_id=a.empresa_id AND p.entidad_id=a.entidad_id AND p.id=a.compensacion_id WHERE a.factura_id=991 AND p.reversado_en IS NULL'))[0].saldo)).toBe('600.00');
       expect(Number((await rows('SELECT COUNT(*) n FROM tes_ingresos_lab'))[0].n)).toBe(bancoAntes);
       expect((await reversarCompensacionCxcLab(actor,10,id,'2026-12-11','Reversion sintetica',92)).repetido).toBe(true);

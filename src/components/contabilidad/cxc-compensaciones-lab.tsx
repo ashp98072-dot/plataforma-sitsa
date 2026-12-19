@@ -15,7 +15,7 @@ export function CxcCompensacionesLab({slug,entidadId,puedeCrear,puedeReversar}:{
    const cuerpo=method==='POST'?{proveedorId:Number(proveedor),clienteId:Number(cliente),fecha,autorizadoPor:Number(autorizador),clave:k,aplicacionesCxp:convertir(cxp),aplicacionesCxc:convertir(cxc)}:{id:Number(id),fecha,motivo,autorizadoPor:Number(autorizador)};
    const res=await fetch(url,{method,headers:{'Content-Type':'application/json'},body:JSON.stringify(cuerpo)}),data=await res.json();
    if(!res.ok)throw Error(data.error||'No se pudo completar la operación.');
-   setId(String(data.id));setMensaje(method==='POST'?`Compensación #${data.id} ${data.repetido?'ya registrada':'registrada'}.`:`Compensación #${data.id} ${data.repetido?'ya revertida':'revertida'}.`);
+   setId(String(data.id));setMensaje(method==='POST'?`Compensación #${data.id} ${data.repetido?(data.estado==='REVERTIDA'?'ya registrada y revertida':'ya registrada'):'registrada'}.`:`Compensación #${data.id} ${data.repetido?'ya revertida':'revertida'}.`);
   }catch(e){setMensaje(e instanceof Error?e.message:'No se pudo completar la operación.');}finally{setOcupado(false);}
  }
  return <section className="space-y-3"><h2>Compensaciones CxC/CxP — laboratorio</h2><p>La autorización debe corresponder a otra persona. Las aplicaciones de ambos lados deben sumar el mismo importe.</p>
