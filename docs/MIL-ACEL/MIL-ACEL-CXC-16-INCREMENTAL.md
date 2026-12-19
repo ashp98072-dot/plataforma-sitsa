@@ -1,0 +1,19 @@
+﻿# MIL-ACEL-CXC-16 — transferencia candidata E08
+
+Base CxC: `9db4bb079bf606eebbf14329bba83d9cc812825b`. Contratos consultados en `4b38d513894d425a3050314853dcdb44f7dd0e10`, rama `origin/claude/milenium-consolidacion-lab`. A+B1 permanece **NO APROBADO**.
+
+## Candidato separado
+
+`MIL-ACEL-CXC-16-E08-REVERSO-CANDIDATO.patch` propone agregar a `reversarCompensacionCxpTx` un callback opcional ejecutado después de los bloqueos CxP, ámbito y B1 y de verificar que la operación no se haya revertido, pero antes de `reversarEventoTx`. El consumidor tendría que bloquear y validar sus documentos CxC allí, mantener la misma transacción y restaurar cartera y cuotas conjuntamente. El retorno repetido sucede antes del callback; el consumidor debe comprobar la integridad y la huella completa de sus aplicaciones sin volver a escribirlas. La propuesta conserva la compatibilidad de los llamadores actuales y no cambia el escritor activo.
+
+Verificación realizada: `git apply --check` contra la base CxC indicada. No se aplicó el parche, ni se ejecutaron pruebas de MariaDB o navegador sobre él. No demuestra que el orden de todos los bloqueos auxiliares sea seguro ni que la reversión concurrente sea correcta. Debe revisarlo el propietario de CxP y acreditarse con pruebas conjuntas de idempotencia, concurrencia, revocación B1, rollback, cuotas y Mayor antes de consumirlo. No habilita reversión parcial.
+
+## Estado de los requisitos
+
+- E08: contrato CxP existente; consumidor CxC, huella completa, API, pantalla, conciliación y pruebas conjuntas pendientes. La propuesta de reversión está sin integrar y sin acreditar.
+- E12: contrato actualizado localizado en el corte citado; incorporación selectiva y consumidor, pruebas y conciliación pendientes. El fallo del navegador consolidado comunicado no se considera resuelto.
+- E11: permanece la evidencia previa de CXC-15; instalación consolidada pendiente.
+- E13: permanece la evidencia previa de CXC-15; protección exhaustiva e instalación consolidada pendientes.
+- E04 y E07: recorridos e integración pendientes según la solicitud y CXC-15.
+
+Ningún requisito se reclasifica como integración funcional, homologación empresarial ni autorización productiva. No se ejecutaron migraciones ni operaciones sobre bases reales.
