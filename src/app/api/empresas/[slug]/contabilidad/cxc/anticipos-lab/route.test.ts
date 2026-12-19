@@ -1,7 +1,7 @@
 import {afterEach,expect,it,vi} from 'vitest';
 
 vi.mock('@/lib/tenant',()=>({requireTenantCxc:vi.fn()}));
-vi.mock('@/lib/contabilidad/ambito',()=>({ambitoDesdeRequest:vi.fn(()=>({entidadId:5})),errorAmbito:vi.fn()}));
+vi.mock('@/lib/contabilidad/ambito',async importOriginal=>({...await importOriginal<typeof import('@/lib/contabilidad/ambito')>(),ambitoDesdeRequest:vi.fn(()=>({entidadId:5})),errorAmbito:vi.fn()}));
 vi.mock('@/lib/facturacion/anticipos-lab',()=>({exigirAccesoTx:vi.fn(),listarAnticiposLab:vi.fn(),listarAnticiposPaginadosLab:vi.fn(),registrarAnticipoLab:vi.fn()}));
 vi.mock('@/lib/facturacion/aplicaciones-anticipo-lab',()=>({aplicarAnticipoLab:vi.fn(),reversarAplicacionAnticipoLab:vi.fn()}));
 import {requireTenantCxc} from '@/lib/tenant';
