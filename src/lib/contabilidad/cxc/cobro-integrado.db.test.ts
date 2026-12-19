@@ -1044,6 +1044,7 @@ describe.skipIf(!enabled)('cobro integrado con Tesorería en MariaDB real', () =
       const concurrentes=await Promise.all(Array.from({length:4},()=>aplicarCompensacionCxcLab(actor,10,entrada)));
       expect(concurrentes.filter(x=>!x.repetido)).toHaveLength(1);
       const id=concurrentes[0].id;
+      await expect(aplicarCompensacionCxcLab(actor,10,{...entrada,aplicacionesCxc:[{facturaId:993,monto:'400.00'}]})).rejects.toMatchObject({codigo:'CLAVE_REUTILIZADA'});
       await expect(reversarCompensacionCxcLab({empresaId:2,usuarioId:93,usuario:'u93'},12,id,'2026-12-11','Aislamiento prueba',92)).rejects.toMatchObject({codigo:'COMPENSACION_NO_ENCONTRADA'});
       await expect(reversarCompensacionCxcLab(actor,12,id,'2026-12-11','Aislamiento prueba',92)).rejects.toMatchObject({codigo:'COMPENSACION_NO_ENCONTRADA'});
       const lineas=await rows("SELECT c.codigo,d.debe,d.haber FROM cont_asiento_detalle d JOIN cont_cuentas c ON c.id=d.cuenta_id WHERE d.asiento_id=? ORDER BY c.codigo",[concurrentes[0].asientoId]);
@@ -1057,6 +1058,8 @@ describe.skipIf(!enabled)('cobro integrado con Tesorería en MariaDB real', () =
       expect((await facturasPendientesCliente(1,10,991))[0].saldo).toBe('600.00');
       const reversion=await reversarCompensacionCxcLab(actor,10,id,'2026-12-11','Reversion sintetica',92);expect(reversion.repetido).toBe(false);
       expect((await facturasPendientesCliente(1,10,991))[0].saldo).toBe('1000.00');
+      expect(String((await rows('SELECT 600-COALESCE(SUM(a.monto),0) saldo FROM cxp_compensacion_aplicacion_lab a JOIN cxp_compensacion_lab p ON p.empresa_id=a.empresa_id AND p.entidad_id=a.entidad_id AND p.id=a.compensacion_id WHERE a.factura_id=991 AND p.reversado_en IS NULL'))[0].saldo)).toBe('600.00');
+      expect(Number((await rows('SELECT COUNT(*) n FROM tes_ingresos_lab'))[0].n)).toBe(bancoAntes);
       expect((await reversarCompensacionCxcLab(actor,10,id,'2026-12-11','Reversion sintetica',92)).repetido).toBe(true);
       expect(Number((await rows('SELECT COUNT(*) n FROM cont_eventos WHERE reverso_de_id=?',[concurrentes[0].eventoId]))[0].n)).toBe(1);
       const reversoLineas=await rows("SELECT c.codigo,d.debe,d.haber FROM cont_eventos e JOIN cont_asiento_detalle d ON d.asiento_id=e.asiento_id JOIN cont_cuentas c ON c.id=d.cuenta_id WHERE e.id=? ORDER BY c.codigo",[reversion.eventoReversoId]);
