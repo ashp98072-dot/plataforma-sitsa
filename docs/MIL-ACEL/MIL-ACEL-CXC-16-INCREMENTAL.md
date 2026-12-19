@@ -17,3 +17,7 @@ Verificación realizada: `git apply --check` contra la base CxC indicada. No se 
 - E04 y E07: recorridos e integración pendientes según la solicitud y CXC-15.
 
 Ningún requisito se reclasifica como integración funcional, homologación empresarial ni autorización productiva. No se ejecutaron migraciones ni operaciones sobre bases reales.
+
+## Continuacion: contrato de reverso activo
+
+Se aplico el candidato al escritor propietario de esta rama y se endurecio: sin callback se rechaza toda reversion, incluso el reintento, porque no existe un marcador fiable que permita distinguir vinculaciones CxC. Es una restriccion deliberada de laboratorio; requiere adaptar los consumidores y coordinar su transferencia al propietario. Con callback, una reversion nueva lo ejecuta antes del motor; un reintento ya completado no vuelve a ejecutarlo. Esto no verifica que un callback aportado realmente restaure cartera: esa garantia corresponde al consumidor y a la transaccion conjunta, que siguen pendientes. Tres pruebas locales con dobles cubren rechazo, error del callback, orden y reintento; no acreditan MariaDB ni concurrencia. Se incorporaron al workflow CxC.

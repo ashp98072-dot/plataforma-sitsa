@@ -126,7 +126,7 @@ export async function aplicarCompensacionCxpTx(c: PoolConnection, ctx: ContextoC
   return { id, eventoId: ev.eventoId, asientoId: ev.asientoId, monto: total, repetido: false };
 }
 
-export async function reversarCompensacionCxpTx(c: PoolConnection, ctx: ContextoCompensacion, d: { compensacionId: unknown; fecha: unknown; motivo: unknown; autorizadoPor: unknown }): Promise<{ id: number; eventoReversoId: number; repetido: boolean }> {
+export async function reversarCompensacionCxpTx(c: PoolConnection, ctx: ContextoCompensacion, d: { compensacionId: unknown; fecha: unknown; motivo: unknown; autorizadoPor: unknown; bloquearCxc?: (c: PoolConnection) => Promise<void> }): Promise<{ id: number; eventoReversoId: number; repetido: boolean }> {
   const { empresaId, ambito, actor } = ctx, entidad = ambito.entidadId;
   const id = idPositivo(d.compensacionId, "Compensación"), fecha = fechaIso(d.fecha, "Fecha"), motivo = textoOpcional(d.motivo, 300, "Motivo"), autorizadoPor = idPositivo(d.autorizadoPor, "Autorizador");
   if (motivo.length < 3) throw new ErrorCxp("El motivo es obligatorio (mín. 3 caracteres).", 400, "MOTIVO_REQUERIDO");
@@ -138,9 +138,14 @@ export async function reversarCompensacionCxpTx(c: PoolConnection, ctx: Contexto
   const fa = await autorizarFiscalB1Tx(c, { usuarioId: actor.id, empresaId, entidadId: entidad, accion: "aprobacion" });
   if (!fa.permitido) throw new ErrorCxp("Sin autorización fiscal vigente.", 403, "SIN_AUTORIZACION_FISCAL");
   await exigirAutorizadorTx(c, ctx, autorizadoPor);
+  // Sin el consumidor CxC no se puede restaurar de forma atomica su auxiliar.
+  // Se exige incluso en reintentos: no existe un marcador fiable de operaciones desvinculadas.
+  if (typeof d.bloquearCxc !== "function") throw new ErrorCxp("La reversion requiere el consumidor CxC.", 409, "CONSUMIDOR_CXC_REQUERIDO");
   const [rs] = await c.query<RowDataPacket[]>("SELECT evento_id, reversado_en, reversado_por, motivo_reversion, evento_reverso_id FROM cxp_compensacion_lab WHERE empresa_id=? AND entidad_id=? AND id=? FOR UPDATE", [empresaId, entidad, id]);
   if (!rs.length) throw new ErrorCxp("Compensación no encontrada en esta entidad.", 404, "COMPENSACION_NO_ENCONTRADA");
   if (rs[0].reversado_en) { if (Number(rs[0].reversado_por) === actor.id && rs[0].motivo_reversion === motivo) return { id, eventoReversoId: Number(rs[0].evento_reverso_id), repetido: true }; throw new ErrorCxp("La compensación ya fue revertida.", 409, "YA_REVERTIDA"); }
+  // El consumidor bloquea y valida CxC antes de entrar al motor contable.
+  await d.bloquearCxc(c);
   const rev = await reversarEventoTx(c, empresaId, actor.username, ambito, { eventoId: Number(rs[0].evento_id), fecha, motivo });
   await c.execute("UPDATE cxp_compensacion_lab SET reversado_por=?, reversado_en=NOW(), motivo_reversion=?, evento_reverso_id=? WHERE empresa_id=? AND entidad_id=? AND id=?", [actor.id, motivo, rev.eventoId, empresaId, entidad, id]);
   await registrarAuditoriaTx(c, { empresaId, usuario: actor.username, modulo: "contabilidad", accion: "cxp_compensacion_reversa_lab", detalle: JSON.stringify({ entidad, compensacionId: id, motivo, autorizadoPor, eventoReversoId: rev.eventoId }) });
