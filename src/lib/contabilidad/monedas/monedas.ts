@@ -143,6 +143,22 @@ export async function calcularDiferenciaCambioTx(c: PoolConnection, empresaId: n
   const n = aEscalado(dif, mf.decimales);
   return { diferencia: dif, resultado: n === BigInt(0) ? "SIN_DIFERENCIA" : n > BigInt(0) ? "GANANCIA" : "PERDIDA", cuentaId: n === BigInt(0) ? null : n > BigInt(0) ? Number(rg[0].g) : Number(rg[0].p), monedaFuncional: fun, tasaDocumento: t1, tasaLiquidacion: t2 };
 }
+/**
+ * MIL-CONSOL-08 (E12): valor FUNCIONAL de un principal en moneda extranjera a la tasa EXACTA de una fecha, con el redondeo de la regla activa de diferencia cambiaria (misma aritmética que `calcularDiferenciaCambioTx`).
+ * No autoriza la tasa: quien lo consume (diferencia-cambiaria.ts) exige la autorización independiente. Sin tasa o sin regla → error y nada se convierte.
+ */
+export async function valorFuncionalTx(c: PoolConnection, empresaId: number, ambito: AmbitoContable, d: { monto: unknown; origen: unknown; fecha: unknown }) {
+  const o = iso(d.origen);
+  const [rg] = await c.query<RowDataPacket[]>("SELECT redondeo, activa FROM cont_dif_cambio_reglas WHERE empresa_id=? AND entidad_id=?", [empresaId, ambito.entidadId]);
+  if (!rg.length || Number(rg[0].activa) !== 1) throw new ErrorMonedas("No hay una regla activa de diferencia cambiaria para esta entidad.", "REGLA_NO_DEFINIDA");
+  const [cf] = await c.query<RowDataPacket[]>("SELECT moneda_funcional f FROM cont_moneda_config WHERE empresa_id=? AND entidad_id=?", [empresaId, ambito.entidadId]);
+  if (!cf.length) throw new ErrorMonedas("Falta configurar la moneda funcional.", "CONFIG_FALTANTE");
+  const fun = String(cf[0].f); if (fun === o) throw new ErrorMonedas("La moneda original es la funcional.", "MONEDAS_IGUALES", 400);
+  const mo = await moneda(c, empresaId, ambito.entidadId, o), mf = await moneda(c, empresaId, ambito.entidadId, fun);
+  const t = await resolverTasa(c, empresaId, ambito.entidadId, o, fun, fecha(d.fecha), "EXACTA");
+  const valor = aritm(() => convertirMonto(String(d.monto ?? ""), mo.decimales, t.tasa.replace(/(\.\d*?)0+$/, "$1").replace(/\.$/, ""), mf.decimales, String(rg[0].redondeo) as Redondeo));
+  return { valor, monedaFuncional: fun, tasa: t, redondeo: String(rg[0].redondeo) };
+}
 export const calcularDiferenciaCambio = (empresaId: number, ambito: AmbitoContable, d: { monto: unknown; origen: unknown; fechaDocumento: unknown; fechaLiquidacion: unknown; naturaleza: unknown; maxDias?: number }) => lector(empresaId, ambito, c => calcularDiferenciaCambioTx(c, empresaId, ambito, d));
 
 /** Tipos de cambio registrados (todas las versiones, la más reciente primero) con su procedencia. */

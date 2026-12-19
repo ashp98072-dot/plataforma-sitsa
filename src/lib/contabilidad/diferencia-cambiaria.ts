@@ -23,7 +23,7 @@ import { registrarAuditoriaTx } from "@/lib/auditoria";
 import { bloquearAmbito, type AmbitoContable } from "@/lib/contabilidad/ambito";
 import { autorizarFiscalB1Tx } from "@/lib/contabilidad/autorizacion-fiscal-b1";
 import { conTx, exigirGestionTx } from "@/lib/contabilidad/estados/estados";
-import { ErrorMonedas, calcularDiferenciaCambioTx } from "@/lib/contabilidad/monedas/monedas";
+import { ErrorMonedas, calcularDiferenciaCambioTx, valorFuncionalTx } from "@/lib/contabilidad/monedas/monedas";
 import { MotorContableError, contabilizarTx, reversarEventoTx } from "@/lib/contabilidad/motor";
 import { exigirLab } from "@/lib/contabilidad/reportes/estados-lab";
 
@@ -120,4 +120,58 @@ export async function reversarDiferenciaCambiariaTx(c: PoolConnection, ctx: Cont
   await c.execute("UPDATE cont_diferencia_cambiaria_lab SET reversado_por=?, reversado_en=NOW(), motivo_reversion=?, evento_reverso_id=? WHERE empresa_id=? AND entidad_id=? AND id=?", [actor.id, motivo, rev.eventoId, empresaId, entidad, id]);
   await registrarAuditoriaTx(c, { empresaId, usuario: actor.username, modulo: "contabilidad", accion: "diferencia_cambiaria_reversa_lab", detalle: JSON.stringify({ entidad, id, motivo, eventoReversoId: rev.eventoId }) });
   return { id, eventoReversoId: rev.eventoId, repetido: false };
+}
+
+// ───────────────────────── MIL-CONSOL-08: valoración del principal + diferencia, sin duplicar efectos ─────────────────────────
+/**
+ * CONTRATO DE COBRO EN MONEDA EXTRANJERA (CxC, laboratorio; no son políticas aprobadas). Efecto contable NETO de liquidar USD 100 (factura Q750 al emitirse, cobro a Q7.80):
+ *   (a) PRINCIPAL — lo contabiliza TESORERÍA en `contabilizarIngreso` (moneda ≠ funcional): el importe del ingreso se VALORA en la moneda funcional a la tasa EXACTA y AUTORIZADA de la fecha del ingreso
+ *       (`valorFuncionalAutorizadoTx`): Dr Bancos 780 / Cr Clientes 780. El motor sigue aceptando solo GTQ; sin tasa autorizada → rechazo y nada se escribe.
+ *   (b) DIFERENCIA — `liquidarDiferenciaCambiariaTx` (sin cambios) por cada aplicación: Dr Clientes 30 / Cr Ganancia cambiaria 30 (o Dr Pérdida / Cr Clientes si baja la tasa).
+ *   NETO: Bancos +780, Clientes −750 (= valor contable HISTÓRICO de la cartera a la tasa del documento), Ganancia +30. La diferencia NO incluye el principal y el principal NO incluye la diferencia: no hay doble efecto.
+ *   Inverso (cobro a Q7.20): Dr Bancos 720 / Cr Clientes 720; Dr Pérdida 30 / Cr Clientes 30 → Clientes −750. Sin diferencia (misma tasa): solo el principal; E12 devuelve `sinDiferencia`.
+ * VARIAS FACTURAS / COBROS PARCIALES: cada aplicación (monto USD ≤ saldo USD del documento, que valida CxC) se valora por separado; el principal del ingreso debe ser la SUMA de los principales de las aplicaciones.
+ *   Si conv(total) ≠ Σ conv(aplicación) (residuo de redondeo) se RECHAZA con RESIDUO_REDONDEO_NO_POLITICA: la política de reparto del residuo es de Contabilidad y no se inventa.
+ * IDENTIFICADORES: cada fila de E12 guarda los ids de ambas tasas; `valorizarCobroMonedaExtranjeraTx` devuelve el id/versión/tasa de la liquidación. Claves: `${claveBase}-${n}` por aplicación (16–80 caracteres).
+ * IDEMPOTENCIA: por clave+huella en E12; el ingreso lo reconoce el motor por contenido económico. REVERSIÓN CONJUNTA: `reversarCobroMonedaExtranjeraTx` revierte las diferencias; el ingreso lo revierte `reversarHecho` de Tesorería en la MISMA transacción.
+ * ORDEN: igual que E12 (empresa/entidad antes del documento CxC). No toca escritores CxC.
+ */
+export type AplicacionMonedaExtranjera = { origenTipo: string; origenId: string; monto: string; fechaDocumento: string };
+async function exigirTasaAutorizadaTx(c: PoolConnection, empresaId: number, entidad: number, tasaId: number) {
+  const [aut] = await c.query<RowDataPacket[]>("SELECT tipo_cambio_id FROM cont_tipo_cambio_autorizacion_lab WHERE empresa_id=? AND entidad_id=? AND tipo_cambio_id=?", [empresaId, entidad, tasaId]);
+  if (!aut.length) throw err("La tasa de la liquidación debe estar autorizada por otra persona.", "TASA_NO_AUTORIZADA");
+}
+/** Valor funcional del principal a la tasa autorizada de `fecha`. Lo usa Tesorería dentro de su transacción (la conexión ya tiene empresa/entidad y B1). */
+export async function valorFuncionalAutorizadoTx(c: PoolConnection, empresaId: number, ambito: AmbitoContable, d: { monto: string; moneda: string; fecha: string }) {
+  const v = await valorFuncionalTx(c, empresaId, ambito, { monto: d.monto, origen: d.moneda, fecha: d.fecha });
+  await exigirTasaAutorizadaTx(c, empresaId, ambito.entidadId, v.tasa.id);
+  return v;
+}
+export async function valorizarCobroMonedaExtranjeraTx(c: PoolConnection, ctx: ContextoDiferencia, e: { moneda: string; montoIngreso: string; fechaLiquidacion: string; aplicaciones: AplicacionMonedaExtranjera[] }) {
+  await exigirLab(c);
+  if (!Array.isArray(e.aplicaciones) || !e.aplicaciones.length || e.aplicaciones.length > 200) throw err("Aplicaciones inválidas.", "CAMPO_INVALIDO", 400);
+  const total = await valorFuncionalAutorizadoTx(c, ctx.empresaId, ctx.ambito, { monto: e.montoIngreso, moneda: e.moneda, fecha: e.fechaLiquidacion });
+  const partes: { origenId: string; monto: string; principal: string }[] = [];
+  let suma = BigInt(0);
+  for (const a of e.aplicaciones) {
+    const p = await valorFuncionalTx(c, ctx.empresaId, ctx.ambito, { monto: a.monto, origen: e.moneda, fecha: e.fechaLiquidacion });
+    partes.push({ origenId: a.origenId, monto: a.monto, principal: p.valor }); suma += BigInt(Math.round(Number(p.valor) * 100));
+  }
+  const sumaMontos = e.aplicaciones.reduce((s, a) => s + BigInt(Math.round(Number(a.monto) * 100)), BigInt(0));
+  if (sumaMontos !== BigInt(Math.round(Number(e.montoIngreso) * 100))) throw err("La suma de las aplicaciones no coincide con el importe del ingreso.", "APLICACIONES_NO_CUADRAN");
+  const residuo = BigInt(Math.round(Number(total.valor) * 100)) - suma;
+  if (residuo !== BigInt(0)) throw err(`Residuo de redondeo de ${Number(residuo) / 100} entre el principal total y la suma por aplicación: la política de reparto es de Contabilidad.`, "RESIDUO_REDONDEO_NO_POLITICA");
+  return { monedaFuncional: total.monedaFuncional, tasaLiquidacion: { id: total.tasa.id, version: total.tasa.version, tasa: total.tasa.tasa, fuente: total.tasa.fuente }, redondeo: total.redondeo, principalTotal: total.valor, principalPorAplicacion: partes };
+}
+/** Diferencias CXC de todas las aplicaciones en la transacción del llamador (después de que Tesorería contabilizó el principal). */
+export async function liquidarCobroMonedaExtranjeraTx(c: PoolConnection, ctx: ContextoDiferencia, e: { moneda: string; montoIngreso: string; fechaLiquidacion: string; claveBase: string; aplicaciones: AplicacionMonedaExtranjera[] }) {
+  const val = await valorizarCobroMonedaExtranjeraTx(c, ctx, e);
+  const diferencias: ResultadoDiferencia[] = [];
+  for (const [i, a] of e.aplicaciones.entries()) diferencias.push(await liquidarDiferenciaCambiariaTx(c, ctx, { sentido: "CXC", origenTipo: a.origenTipo, origenId: a.origenId, moneda: e.moneda, monto: a.monto, fechaDocumento: a.fechaDocumento, fechaLiquidacion: e.fechaLiquidacion, clave: `${e.claveBase}-${i + 1}` }));
+  return { ...val, diferencias };
+}
+export async function reversarCobroMonedaExtranjeraTx(c: PoolConnection, ctx: ContextoDiferencia, d: { diferenciaIds: number[]; fecha: string; motivo: string }) {
+  const out = [];
+  for (const id of [...d.diferenciaIds].sort((x, y) => x - y)) out.push(await reversarDiferenciaCambiariaTx(c, ctx, { id, fecha: d.fecha, motivo: d.motivo }));
+  return out;
 }
