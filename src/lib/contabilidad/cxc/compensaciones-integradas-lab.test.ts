@@ -26,3 +26,11 @@ it('el callback de reverso exige evidencia y bloquea los documentos antes del mo
  await expect(reversarCompensacionCxcLab(actor,10,12,'2026-12-10','Motivo',7)).resolves.toMatchObject({repetido:false});
  expect(m.query.mock.calls.some(([sql])=>String(sql).includes('ORDER BY id FOR UPDATE'))).toBe(true);
 });
+it('la referencia propietaria cambia si cambia la distribucion CxC aunque el total sea igual',async()=>{
+ m.apply.mockRejectedValue(new Error('detener despues de capturar'));
+ const primera={...entrada,aplicacionesCxc:[{facturaId:9,monto:'100.00'},{facturaId:10,monto:'300.00'}]};
+ const segunda={...entrada,aplicacionesCxc:[{facturaId:9,monto:'200.00'},{facturaId:10,monto:'200.00'}]};
+ await expect(aplicarCompensacionCxcLab(actor,10,primera)).rejects.toThrow();
+ await expect(aplicarCompensacionCxcLab(actor,10,segunda)).rejects.toThrow();
+ expect(m.apply.mock.calls[0][2].referenciaCxc).not.toBe(m.apply.mock.calls[1][2].referenciaCxc);
+});

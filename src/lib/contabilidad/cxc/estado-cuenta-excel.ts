@@ -15,7 +15,7 @@ export async function estadoCuentaAExcel(estado:Estado,cliente:number,moneda:str
  resumen.addRow(['Anticipos sin ingreso acreditado — informativos',estado.totales.anticiposNoAcreditados]);
  for(const limitacion of estado.limitaciones)resumen.addRow([limitacion]);
  resumen.getRow(1).font={bold:true};resumen.columns=[{width:85},{width:30}];
- const secciones:[string,Record<string,unknown>[]][]=[['Facturas',estado.facturas],['Documentos migrados',estado.documentosMigrados],['Cobros migrados',estado.aplicacionesMigradas],['Anticipos migrados',estado.aplicacionesAnticipoMigradas],['Pagos individuales',estado.pagos],['Cobros',estado.cobros],['Aplicaciones',estado.aplicaciones],['Anticipos',estado.anticipos],['Aplicaciones anticipo',estado.aplicacionesAnticipo],['Reservas',estado.reservas],['Conciliación cobros',estado.conciliacionCobros]];
+ const secciones:[string,Record<string,unknown>[]][]=[['Facturas',estado.facturas],['Documentos migrados',estado.documentosMigrados],['Cobros migrados',estado.aplicacionesMigradas],['Anticipos migrados',estado.aplicacionesAnticipoMigradas],['Pagos individuales',estado.pagos],['Cobros',estado.cobros],['Aplicaciones',estado.aplicaciones],['Compensaciones',estado.compensaciones??[]],['Anticipos',estado.anticipos],['Aplicaciones anticipo',estado.aplicacionesAnticipo],['Reservas',estado.reservas],['Conciliación cobros',estado.conciliacionCobros]];
  for(const [nombre,registros] of secciones){
   const hoja=libro.addWorksheet(nombre),columnas=[...new Set(registros.flatMap(x=>Object.keys(x)))];
   if(!columnas.length){hoja.addRow(['Sin movimientos para el período']);continue;}

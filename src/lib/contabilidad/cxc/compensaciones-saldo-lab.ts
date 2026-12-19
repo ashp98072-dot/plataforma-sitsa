@@ -56,3 +56,11 @@ export async function tieneHistorialCompensacionTx(c: PoolConnection, empresaId:
  const [rows] = await c.query<RowDataPacket[]>('SELECT id FROM cxc_compensacion_aplicacion_lab WHERE empresa_id=? AND entidad_id=? AND factura_id=? LIMIT 1', [empresaId, entidadId, facturaId]);
  return rows.length > 0;
 }
+
+/** Movimientos de compensacion y fecha de reversion; no reconstruye el saldo historico. */
+export async function movimientosCompensacionTx(c: PoolConnection, empresaId:number, entidadId:number, clienteId:number, moneda:string): Promise<RowDataPacket[]> {
+ if (![empresaId,entidadId,clienteId].every(n=>Number.isSafeInteger(n)&&n>0&&n<=2147483647) || !/^[A-Z]{3}$/.test(moneda)) throw new Error('Ambito de compensacion invalido.');
+ if (!(await esquemaDisponible(c))) return [];
+ const [rows]=await c.query<RowDataPacket[]>(`SELECT a.id,a.compensacion_id,a.factura_id,CAST(a.monto AS CHAR) monto,a.moneda,DATE_FORMAT(p.fecha,'%Y-%m-%d') fecha,DATE_FORMAT(p.reversado_en,'%Y-%m-%d') reversado_en,p.motivo_reversion FROM cxc_compensacion_aplicacion_lab a JOIN cxp_compensacion_lab p ON p.empresa_id=a.empresa_id AND p.entidad_id=a.entidad_id AND p.id=a.compensacion_id JOIN fact_facturas f ON f.empresa_id=a.empresa_id AND f.entidad_id=a.entidad_id AND f.id=a.factura_id WHERE a.empresa_id=? AND a.entidad_id=? AND f.cliente_id=? AND a.moneda=? ORDER BY a.id`,[empresaId,entidadId,clienteId,moneda]);
+ return rows;
+}
