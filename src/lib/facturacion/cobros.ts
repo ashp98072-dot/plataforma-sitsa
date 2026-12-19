@@ -204,6 +204,7 @@ export async function registrarCobro(actor: ActorCobro, entidadId: number, entra
       const monedas = new Set(facturas.map((f) => String(f.moneda)));
       if (monedas.size !== 1) throw new ErrorCobro("Las facturas de un cobro deben estar en la misma moneda.", 409, "MONEDA_DISTINTA");
       const moneda = [...monedas][0];
+      if (entrada.cuentaBancariaId !== undefined && moneda !== 'GTQ') throw new ErrorCobro('La liquidacion de cobros en moneda extranjera aun no esta habilitada.',409,'MONEDA_NO_SOPORTADA');
       const cobrado = await cobradoPorFactura(c, ids, actor.empresaId, entidadId);
       const saldos = new Map<number, Decimal>();
       for (const a of v.aplicaciones) {

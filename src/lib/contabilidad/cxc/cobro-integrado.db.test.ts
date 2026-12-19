@@ -1078,13 +1078,23 @@ describe.skipIf(!enabled)('cobro integrado con Tesorería en MariaDB real', () =
        await page.goto(base+'/e/qa/contabilidad/cxc');await page.getByLabel('Entidad',{exact:true}).selectOption('10');await page.getByRole('button',{name:'Compensaciones',exact:true}).click();
        await page.getByLabel('Fecha',{exact:true}).fill('2026-12-10');await page.getByLabel('ID de autorizador').fill('92');await page.getByLabel('ID de proveedor').fill('991');await page.getByLabel('ID de cliente').fill('991');
        await page.getByLabel('Factura CxP').fill('991');await page.getByLabel('Factura CxC').fill('991');await page.getByLabel('Importe GTQ').nth(0).fill('400.00');await page.getByLabel('Importe GTQ').nth(1).fill('400.00');
-       const [alta]=await Promise.all([page.waitForResponse((r:{url:()=>string;request:()=>{method:()=>string}})=>r.url().includes('/compensaciones-lab?')&&r.request().method()==='POST'),page.getByRole('button',{name:'Aplicar compensaci?n'}).click()]);expect(alta.status()).toBe(201);await page.getByRole('status').filter({hasText:'registrada'}).waitFor();
+       const [alta]=await Promise.all([page.waitForResponse((r:{url:()=>string;request:()=>{method:()=>string}})=>r.url().includes('/compensaciones-lab?')&&r.request().method()==='POST'),page.getByRole('button',{name:/^Aplicar compensaci/}).click()]);expect(alta.status()).toBe(201);await page.getByRole('status').filter({hasText:'registrada'}).waitFor();
        expect((await facturasPendientesCliente(1,10,991))[0].saldo).toBe('600.00');
+       const cartera=await context.request.get(base+'/api/empresas/qa/contabilidad/cxc/cartera-unificada-lab?entidad=10&clienteId=991&moneda=GTQ');expect(cartera.status()).toBe(200);expect((await cartera.json()).filas[0]).toMatchObject({cobrado:'0.00',notas:'0.00',compensado:'400.00',saldo:'600.00'});
        await page.getByLabel('Fecha',{exact:true}).fill('2026-12-11');await page.getByLabel('Motivo').fill('Reversion de navegador');
-       const [rev]=await Promise.all([page.waitForResponse((r:{url:()=>string;request:()=>{method:()=>string}})=>r.url().includes('/compensaciones-lab?')&&r.request().method()==='PATCH'),page.getByRole('button',{name:'Revertir compensaci?n'}).click()]);expect(rev.status()).toBe(200);await page.getByRole('status').filter({hasText:'revertida'}).waitFor();
+       const [rev]=await Promise.all([page.waitForResponse((r:{url:()=>string;request:()=>{method:()=>string}})=>r.url().includes('/compensaciones-lab?')&&r.request().method()==='PATCH'),page.getByRole('button',{name:/^Revertir compensaci/}).click()]);expect(rev.status()).toBe(200);await page.getByRole('status').filter({hasText:'revertida'}).waitFor();
        expect((await facturasPendientesCliente(1,10,991))[0].saldo).toBe('1000.00');await context.close();
       }finally{await browser.close();}
     }finally{servidor.kill();}
   },120000);
+
+
+  it('mantiene el rechazo de cobro bancario USD hasta integrar la diferencia',async()=>{
+    await admin.query("INSERT INTO fact_facturas(id,empresa_id,entidad_id,cliente_id,estado_admin,monto_total,moneda,numero_factura) VALUES(992,1,10,991,'Emitida',100,'USD','F992')");
+    const eventosAntes=Number((await rows('SELECT COUNT(*) n FROM cont_eventos'))[0].n),ingresosAntes=Number((await rows('SELECT COUNT(*) n FROM tes_ingresos_lab'))[0].n);
+    await expect(registrarCobro(actor,10,{clienteId:991,fechaCobro:'2026-12-10',claveIdempotencia:'usd-pendiente-992',cuentaBancariaId:1,aplicaciones:[{facturaId:992,monto:'100.00'}]})).rejects.toMatchObject({codigo:'MONEDA_NO_SOPORTADA'});
+    expect(Number((await rows('SELECT COUNT(*) n FROM cont_eventos'))[0].n)).toBe(eventosAntes);
+    expect(Number((await rows('SELECT COUNT(*) n FROM tes_ingresos_lab'))[0].n)).toBe(ingresosAntes);
+  });
 
 });

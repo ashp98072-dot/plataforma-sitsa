@@ -22,6 +22,7 @@ export async function cobrarAbiertoLab(actor:ActorCobro,entidad:number,e:Entrada
   await acceso(c,actor,entidad);
   const [docs]=await c.query<RowDataPacket[]>("SELECT id,cliente_id,moneda,saldo,estado,DATE_FORMAT(fecha,'%Y-%m-%d') fecha FROM cxc_abiertos_neutros_lab WHERE empresa_id=? AND entidad_id=? AND id=? FOR UPDATE",[actor.empresaId,entidad,e.abiertoId]);
   const doc=docs[0];if(!doc||doc.estado!=='VIGENTE')throw new ErrorCobro('Documento no disponible.',404,'NO_ENCONTRADO');
+  if(doc.moneda!=='GTQ')throw new ErrorCobro('La liquidacion de documentos migrados en moneda extranjera aun no esta habilitada.',409,'MONEDA_NO_SOPORTADA');
   if(e.fecha<String(doc.fecha))throw new ErrorCobro('Fecha anterior al documento.',409,'FECHA_INVALIDA');
   const [previo]=await c.query<RowDataPacket[]>('SELECT id,huella,estado FROM fact_cobros WHERE empresa_id=? AND entidad_id=? AND clave_idempotencia=? FOR UPDATE',[actor.empresaId,entidad,e.clave]);
   if(previo.length){if(previo[0].huella!==huella)throw new ErrorCobro('Clave utilizada con otros datos.',409,'CLAVE_REUTILIZADA');return {id:Number(previo[0].id),repetido:true,estado:String(previo[0].estado)};}
