@@ -222,6 +222,7 @@ export async function registrarCobro(actor: ActorCobro, entidadId: number, entra
         if (!aplicable || !cheque.evidenciaAcreditacion?.trim() || !cheque.acreditadoPor || !cheque.solicitadoPor || cheque.acreditadoPor === cheque.solicitadoPor) throw new ErrorCobro(motivoBloqueo || 'Cheque sin acreditación independiente y evidencia válida.',409,'CHEQUE_NO_DISPONIBLE');
         if (cheque.terceroRef !== `CXC-CLIENTE:${v.clienteId}` || cheque.cuentaBancariaId !== entrada.cuentaBancariaId || cheque.moneda !== moneda || !new Decimal(cheque.monto).eq(v.total) || !cheque.fechaConsignacion || v.fechaCobro < cheque.fechaConsignacion) throw new ErrorCobro('El cheque no coincide con el cliente, cuenta, moneda, importe o fecha del cobro.',409,'CHEQUE_DATOS_INCOMPATIBLES');
       }
+      if (entrada.cuentaBancariaId !== undefined && moneda !== 'GTQ') throw new ErrorCobro('La liquidacion de cobros en moneda extranjera aun no esta habilitada.',409,'MONEDA_NO_SOPORTADA');
       let cobroId: number;
       try {
         const [r] = await c.execute<ResultSetHeader>(
