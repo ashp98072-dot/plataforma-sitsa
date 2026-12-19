@@ -1,3 +1,6 @@
+import { aplicarCompensacionCxcLab, reversarCompensacionCxcLab } from './compensaciones-integradas-lab';
+import { contabilizarFacturaTx } from '@/lib/facturacion/contabilizacion';
+import { contabilizarTx } from '@/lib/contabilidad/motor';
 import {pathToFileURL} from 'node:url';
 import {spawn} from 'node:child_process';
 import {randomBytes,randomUUID} from 'node:crypto';
@@ -994,5 +997,55 @@ describe.skipIf(!enabled)('cobro integrado con Tesorería en MariaDB real', () =
     await admin.query('UPDATE cxp_compensacion_lab SET reversado_en=NOW() WHERE empresa_id=1 AND entidad_id=10 AND id=990');
     expect((await facturasPendientesCliente(1,10,990))[0].saldo).toBe('1000.00');
   });
+
+
+  it('aplica y revierte E08 con escritores reales y sin movimiento bancario',async()=>{
+    await admin.query(`DROP TABLE cxc_compensacion_aplicacion_lab; DROP TABLE cxc_compensacion_lab; DROP TABLE cxp_compensacion_lab;
+      ALTER TABLE clientes ADD COLUMN nit VARCHAR(40) NULL;
+      ALTER TABLE fact_facturas ADD COLUMN cliente_nit_snapshot VARCHAR(50) NULL;
+      ALTER TABLE cont_cuentas_rol DROP CONSTRAINT ck_cont_rol_valido;
+      ALTER TABLE cont_cuentas_rol ADD CONSTRAINT ck_cont_rol_valido CHECK (rol IN ('CLIENTES','IVA_POR_PAGAR','VENTAS_SERVICIOS','RETENCION_IVA','TRANSITO_BANCARIO','ANTICIPOS','DEVOLUCIONES_VENTAS','VENTAS_BIENES','PROVEEDORES','BANCOS','GASTOS_OPERATIVOS'));
+      CREATE TABLE compras_proveedores(id INT,empresa_id INT,nit VARCHAR(40),PRIMARY KEY(empresa_id,id)) ENGINE=InnoDB;
+      CREATE TABLE cxp_proveedor_fiscal(empresa_id INT,entidad_id INT,proveedor_id INT,activo INT,PRIMARY KEY(empresa_id,entidad_id,proveedor_id)) ENGINE=InnoDB;
+      CREATE TABLE cxp_facturas(id INT,empresa_id INT,entidad_id INT,proveedor_id INT,estado_admin VARCHAR(20),total_neto_pagar DECIMAL(14,2),serie VARCHAR(20),numero VARCHAR(20),fecha_documento DATE,PRIMARY KEY(empresa_id,entidad_id,id)) ENGINE=InnoDB;
+      CREATE TABLE cxp_factura_moneda_lab(empresa_id INT,entidad_id INT,factura_id INT,moneda CHAR(3),PRIMARY KEY(empresa_id,entidad_id,factura_id)) ENGINE=InnoDB;
+      CREATE TABLE cxp_pagos(empresa_id INT,entidad_id INT,id INT,estado VARCHAR(20),PRIMARY KEY(empresa_id,entidad_id,id)) ENGINE=InnoDB;
+      CREATE TABLE cxp_pago_aplicaciones(empresa_id INT,entidad_id INT,pago_id INT,factura_id INT,monto DECIMAL(14,2)) ENGINE=InnoDB;
+      CREATE TABLE cont_op_atribuciones(empresa_id INT,tipo_evento VARCHAR(40),origen_tipo VARCHAR(40),origen_id BIGINT,entidad_id INT,evento_id INT,PRIMARY KEY(empresa_id,tipo_evento,origen_tipo,origen_id)) ENGINE=InnoDB;
+      INSERT INTO compras_proveedores VALUES(991,1,'1234567'); INSERT INTO cxp_proveedor_fiscal VALUES(1,10,991,1);
+      INSERT INTO cxp_facturas VALUES(991,1,10,991,'REGISTRADA',600,'S','991','2026-12-01'); INSERT INTO cxp_factura_moneda_lab VALUES(1,10,991,'GTQ');
+      INSERT INTO clientes(id,empresa_id,nombre,codigo,estado,nit) VALUES(991,1,'Contraparte sintetica','C991','Activo','1234567');
+      INSERT INTO fact_facturas(id,empresa_id,entidad_id,cliente_id,estado_admin,monto_total,moneda,numero_factura,condicion_pago,cliente_nit_snapshot) VALUES(991,1,10,991,'Emitida',1000,'GTQ','F991','CREDITO','1234567');
+      INSERT INTO fact_factura_lineas VALUES(991,1,'SERVICIO',892.86,107.14,1000);
+      INSERT INTO fel_documentos VALUES(991,1,991,'FACTURA','CERTIFICADO','LAB','SINTETICO-991','2026-12-01');
+      INSERT INTO usuario_modulo VALUES(92,NULL,'cxp_pagos',1,1);
+      INSERT INTO cont_cuentas(empresa_id,entidad_id,codigo,nombre,tipo) VALUES(1,10,'2108','Proveedores QA','Pasivo'),(1,10,'4108','Ventas QA','Ingreso'),(1,10,'2109','IVA QA','Pasivo'),(1,10,'5108','Gastos QA','Gasto');
+      INSERT INTO cont_cuentas_rol(empresa_id,entidad_id,cuenta_id,rol) SELECT 1,10,id,CASE codigo WHEN '2108' THEN 'PROVEEDORES' WHEN '4108' THEN 'VENTAS_SERVICIOS' WHEN '2109' THEN 'IVA_POR_PAGAR' ELSE 'GASTOS_OPERATIVOS' END FROM cont_cuentas WHERE codigo IN ('2108','4108','2109','5108')`);
+    await admin.query(sql('sql/mil-cxp-compensacion-lab.sql'));await admin.query(sql('sql/mil-cxc-compensacion-lab.sql'));
+    for(const t of ['cxp_compensacion_lab','cxp_compensacion_aplicacion_lab','cxc_compensacion_lab','cxc_compensacion_aplicacion_lab'])await admin.query(`GRANT INSERT,UPDATE ON ${db}.${t} TO 'mil06_ci'@'%'`);
+    const ambito={entidadId:10,usuarioId:91,admin:false};
+    await admin.beginTransaction();
+    await definirReglaTx(admin as never,1,ambito,{tipo:'CXP_OBLIGACION_DIRECTA',moneda:'GTQ',estado:'SINTETICA',lineas:[{rol:'GASTOS_OPERATIVOS',lado:'DEBE',concepto:'MONTO'},{rol:'PROVEEDORES',lado:'HABER',concepto:'MONTO'}]});
+    await definirReglaTx(admin as never,1,ambito,{tipo:'COMPENSACION_CXC_CXP',moneda:'GTQ',estado:'SINTETICA',lineas:[{rol:'PROVEEDORES',lado:'DEBE',concepto:'MONTO'},{rol:'CLIENTES',lado:'HABER',concepto:'MONTO'}]});
+    const op=await contabilizarTx(admin as never,1,actor.usuario,ambito,{tipo:'CXP_OBLIGACION_DIRECTA',origen:{tipo:'CXP_FACTURA',id:991},fecha:'2026-12-01',moneda:'GTQ',importes:{MONTO:'600.00'}},{laboratorio:true});
+    await admin.query("INSERT INTO cont_op_atribuciones VALUES(1,'CXP_OBLIGACION_DIRECTA','CXP_FACTURA',991,10,?)",[op.eventoId]);
+    expect(await contabilizarFacturaTx(admin as never,actor,991)).toMatchObject({estado:'CONTABILIZADA'});await admin.commit();
+    const entrada={proveedorId:991,clienteId:991,fecha:'2026-12-10',clave:'comp-real-991-clave',autorizadoPor:92,aplicacionesCxp:[{facturaId:991,monto:'400.00'}],aplicacionesCxc:[{facturaId:991,monto:'400.00'}]};
+    process.env.MIL_CXC_COMPENSACIONES_LAB='si';
+    try{
+      const bancoAntes=Number((await rows('SELECT COUNT(*) n FROM tes_ingresos_lab'))[0].n);
+      const concurrentes=await Promise.all(Array.from({length:4},()=>aplicarCompensacionCxcLab(actor,10,entrada)));
+      expect(concurrentes.filter(x=>!x.repetido)).toHaveLength(1);
+      const id=concurrentes[0].id;
+      expect((await facturasPendientesCliente(1,10,991))[0]).toMatchObject({cobrado:'0.00',compensado:'400.00',saldo:'600.00'});
+      expect(String((await rows('SELECT 600-COALESCE(SUM(monto),0) saldo FROM cxp_compensacion_aplicacion_lab WHERE compensacion_id=?',[id]))[0].saldo)).toBe('200.00');
+      expect(Number((await rows('SELECT COUNT(*) n FROM tes_ingresos_lab'))[0].n)).toBe(bancoAntes);
+      await expect(aplicarCompensacionCxcLab(actor,10,{...entrada,clave:'comp-real-exceso-991',aplicacionesCxp:[{facturaId:991,monto:'201.00'}],aplicacionesCxc:[{facturaId:991,monto:'201.00'}]})).rejects.toMatchObject({codigo:'SOBREAPLICACION'});
+      const reversion=await reversarCompensacionCxcLab(actor,10,id,'2026-12-11','Reversion sintetica',92);expect(reversion.repetido).toBe(false);
+      expect((await facturasPendientesCliente(1,10,991))[0].saldo).toBe('1000.00');
+      expect((await reversarCompensacionCxcLab(actor,10,id,'2026-12-11','Reversion sintetica',92)).repetido).toBe(true);
+      expect(Number((await rows('SELECT COUNT(*) n FROM cont_eventos WHERE reverso_de_id=?',[concurrentes[0].eventoId]))[0].n)).toBe(1);
+    }finally{delete process.env.MIL_CXC_COMPENSACIONES_LAB;}
+  },120000);
 
 });
