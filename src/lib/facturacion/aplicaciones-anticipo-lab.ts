@@ -11,6 +11,7 @@ import {SQL_COBRADO} from './cobrado';
 import {bloquearAmbito} from '@/lib/contabilidad/ambito';
 import {contabilizarTx,reversarEventoTx} from '@/lib/contabilidad/motor';
 import {ajustesNotasLab} from '@/lib/contabilidad/cxc/ajustes-notas-lab';
+import { compensacionesVigentesTx } from '@/lib/contabilidad/cxc/compensaciones-saldo-lab';
 import {existePlanCuotasTx} from '@/lib/contabilidad/cxc/cuotas-cobro-lab';
 
 const TIPO_APLICACION='CXC_APLICACION_ANTICIPO', ORIGEN_APLICACION='CXC_ANTICIPO_APLICACION';
@@ -47,7 +48,8 @@ export async function aplicarAnticipoLab(actor:ActorCobro,entidad:number,e:Entra
   const [cobros]=await c.query<RowDataPacket[]>(`SELECT COALESCE(SUM(monto),0) total FROM ${SQL_COBRADO} WHERE empresa_id=? AND factura_id=?`,[actor.empresaId,e.facturaId]);
   const aplicado=(await aplicadoAnticiposLab(c,actor.empresaId,[e.facturaId])).get(e.facturaId)??new Decimal(0);
   const notas=(await ajustesNotasLab(c,actor.empresaId,[e.facturaId])).get(e.facturaId)??new Decimal(0);
-  const saldo=new Decimal(String(f.monto_total)).minus(String(cobros[0].total)).minus(aplicado).minus(notas);
+  const compensado=(await compensacionesVigentesTx(c,actor.empresaId,entidad,String(f.moneda),[e.facturaId])).get(e.facturaId)??new Decimal(0);
+  const saldo=new Decimal(String(f.monto_total)).minus(String(cobros[0].total)).minus(aplicado).minus(notas).minus(compensado);
   if(new Decimal(monto).gt(disponible)||new Decimal(monto).gt(saldo))throw new ErrorCobro('El monto supera el anticipo disponible o el saldo de la factura.',409,'SOBREAPLICACION');
   const [r]=await c.execute<ResultSetHeader>('INSERT INTO fact_anticipo_aplicacion_lab(empresa_id,entidad_id,cliente_id,anticipo_id,factura_id,fecha,monto,moneda,clave,huella,creado_por) VALUES(?,?,?,?,?,?,?,?,?,?,?)',[actor.empresaId,entidad,a.cliente_id,e.anticipoId,e.facturaId,e.fecha,monto,a.moneda,e.clave,huella,actor.usuarioId]);
   if(integrado)await contabilizarTx(c,actor.empresaId,actor.usuario,{entidadId:entidad,usuarioId:actor.usuarioId,admin:false},{tipo:TIPO_APLICACION,origen:{tipo:ORIGEN_APLICACION,id:Number(r.insertId)},fecha:e.fecha,moneda:a.moneda,importes:{MONTO:monto}},{laboratorio:true});

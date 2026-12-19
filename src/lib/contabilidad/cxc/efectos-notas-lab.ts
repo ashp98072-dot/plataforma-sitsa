@@ -7,19 +7,21 @@ import { exigirLab } from '@/lib/contabilidad/reportes/estados-lab';
 import { confirmarEfectoCxcTx, esErrorReintentable, leerEfectoCxcTx } from '@/lib/facturacion/notas-fiscales-lab';
 import { SQL_COBRADO } from '@/lib/facturacion/cobrado';
 import { ErrorCobro } from '@/lib/facturacion/cobros';
+import { expresionCompensacionesVigentesTx } from './compensaciones-saldo-lab';
 import { existePlanCuotasTx } from './cuotas-cobro-lab';
 
 const signos:Record<string,number>={APLICAR_NC_CXC:-1,CARGAR_ND_CXC:1,REVERTIR_NC_CXC:1,REVERTIR_ND_CXC:-1};
 
 /** Saldo actual; solo sobre la conexión que mantiene bloqueada la factura. */
 export async function saldoConNotasTx(c:PoolConnection,empresaId:number,entidadId:number,facturaId:number):Promise<string>{
- const [filas]=await c.query<RowDataPacket[]>(`SELECT f.monto_total,
+ const compensaciones = await expresionCompensacionesVigentesTx(c);
+ const [filas]=await c.query<RowDataPacket[]>(`SELECT f.monto_total, ${compensaciones} compensado,
   (SELECT COALESCE(SUM(monto),0) FROM ${SQL_COBRADO} WHERE empresa_id=f.empresa_id AND factura_id=f.id) cobrado,
   (SELECT COALESCE(SUM(monto),0) FROM fact_anticipo_aplicacion_lab WHERE empresa_id=f.empresa_id AND entidad_id=f.entidad_id AND factura_id=f.id AND reversado_en IS NULL) anticipado,
   (SELECT COALESCE(SUM(CASE efecto WHEN 'APLICAR_NC_CXC' THEN -monto WHEN 'CARGAR_ND_CXC' THEN monto WHEN 'REVERTIR_NC_CXC' THEN monto ELSE -monto END),0) FROM cxc_efectos_nota_lab WHERE empresa_id=f.empresa_id AND entidad_id=f.entidad_id AND factura_id=f.id) ajustes
   FROM fact_facturas f WHERE f.empresa_id=? AND f.entidad_id=? AND f.id=?`,[empresaId,entidadId,facturaId]);
  if(filas.length!==1)throw new ErrorCobro('Factura no disponible.',404,'FACTURA_NO_ENCONTRADA');
- return new Decimal(String(filas[0].monto_total)).minus(String(filas[0].cobrado)).minus(String(filas[0].anticipado)).plus(String(filas[0].ajustes)).toFixed(2);
+ return new Decimal(String(filas[0].monto_total)).minus(String(filas[0].cobrado)).minus(String(filas[0].anticipado)).minus(String(filas[0].compensado)).plus(String(filas[0].ajustes)).toFixed(2);
 }
 
 /** Aplica y confirma un efecto en una sola transacción; no contabiliza el efecto fiscal. */

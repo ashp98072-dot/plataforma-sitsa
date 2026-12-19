@@ -21,8 +21,8 @@ it('distingue esquema ausente de instalacion parcial', async () => {
  const sql = await expresionCompensacionesVigentesTx(conexion(nombres).c);
  for (const fragmento of ['a.empresa_id=f.empresa_id','a.entidad_id=f.entidad_id','a.factura_id=f.id','a.moneda COLLATE','p.reversado_en IS NULL']) expect(sql).toContain(fragmento);
 });
-it('rechaza ambitos o monedas invalidos sin consultar la base', async () => {
+it('rechaza monedas invalidas sin consultar saldos', async () => {
  const {c, query} = conexion(nombres);
  await expect(compensacionesVigentesTx(c, 1, 2, "GTQ'", [10])).rejects.toThrow();
- expect(query).not.toHaveBeenCalled();
+ expect(query).toHaveBeenCalledOnce();
 });

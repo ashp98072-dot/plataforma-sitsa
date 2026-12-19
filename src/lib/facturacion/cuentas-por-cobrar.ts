@@ -1,3 +1,4 @@
+import { expresionCompensacionesVigentesTx } from '@/lib/contabilidad/cxc/compensaciones-saldo-lab';
 import { modoLaboratorioSintetico } from '@/lib/contabilidad/reportes/modo-laboratorio';
 import { SQL_COBRADO } from "./cobrado";
 import type { RowDataPacket } from "mysql2/promise";
@@ -50,7 +51,7 @@ const escaparLike = (t: string) => t.replace(/[\\%_]/g, (c) => `\\${c}`);
 const SQL_PAGOS_AGREGADOS = `(SELECT factura_id, SUM(monto) AS total_pagado, COUNT(*) AS cantidad_pagos, MAX(fecha_pago) AS ultima_fecha
      FROM ${SQL_COBRADO} WHERE empresa_id = ? GROUP BY factura_id) pg ON pg.factura_id = f.id`;
 
-type Ctx = { fact4: boolean; notas: string };
+type Ctx = { fact4: boolean; notas: string; compensaciones: string };
 
 function joins(ctx: Ctx): string {
   return `FROM fact_facturas f
@@ -62,7 +63,7 @@ function joins(ctx: Ctx): string {
 const PAGADO = "COALESCE(pg.total_pagado, 0)";
 // Los anticipos liquidan la factura pero no son una nueva entrada de efectivo.
 const ANTICIPADO = modoLaboratorioSintetico() ? "COALESCE((SELECT SUM(aa.monto) FROM fact_anticipo_aplicacion_lab aa WHERE aa.empresa_id=f.empresa_id AND aa.entidad_id=f.entidad_id AND aa.factura_id=f.id AND aa.moneda COLLATE utf8mb4_general_ci=f.moneda AND aa.reversado_en IS NULL),0)" : '0';
-const liquidado = (ctx: Ctx) => `(${PAGADO} + ${ANTICIPADO} + ${ctx.notas})`;
+const liquidado = (ctx: Ctx) => `(${PAGADO} + ${ANTICIPADO} + ${ctx.notas} + ${ctx.compensaciones})`;
 
 /** WHERE + parámetros (empresa primero). `pagosEmpresa` es el `?` de la subconsulta de pagos. */
 function dondeDe(f: FiltrosCxc, empresaId: number, ctx: Ctx): { where: string; params: SqlValue[] } {
@@ -160,19 +161,19 @@ function ordenDe(f: FiltrosCxc): string {
 /** ¿Están las columnas/tablas FACT-4? (se memoriza solo el éxito: el esquema únicamente se agrega). */
 let fact4Visto = false;
 async function contexto(): Promise<Ctx> {
-  let notas = '0';
-  if (modoLaboratorioSintetico()) {
+  let notas = '0', compensaciones = '0';
+  {
     const fiscal = conexionFiscalActual(), c = fiscal ?? await getPool().getConnection();
-    try { notas = await expresionAjustesNotasLab(c); } finally { if (!fiscal) c.release(); }
+    try { if (modoLaboratorioSintetico()) notas = await expresionAjustesNotasLab(c); compensaciones = await expresionCompensacionesVigentesTx(c); } finally { if (!fiscal) c.release(); }
   }
-  if (fact4Visto) return { fact4: true, notas };
+  if (fact4Visto) return { fact4: true, notas, compensaciones };
   try {
     await query<RowDataPacket[]>("SELECT entidad_id, condicion_pago, retencion_iva_pct, retencion_iva_monto FROM fact_facturas LIMIT 0", []);
     await query<RowDataPacket[]>("SELECT id FROM cont_entidades LIMIT 0", []);
     fact4Visto = true;
-    return { fact4: true, notas };
+    return { fact4: true, notas, compensaciones };
   } catch (e) {
-    if (esEsquemaPendiente(e)) return { fact4: false, notas };
+    if (esEsquemaPendiente(e)) return { fact4: false, notas, compensaciones };
     throw e;
   }
 }
@@ -184,12 +185,12 @@ type FilaSql = RowDataPacket & {
   id: number; cliente_id: number; cliente: string; numero_factura: string | null; moneda: string | null; entidad_id?: number | null;
   entidad_nombre?: string | null; fecha_emision: string | null; monto_total: string; estado_admin: string;
   condicion_pago?: string | null; retencion_iva_pct?: number | null; retencion_iva_monto?: string | null;
-  total_pagado: string; anticipo_aplicado: string; ajuste_notas: string; cantidad_pagos: number; ultima_fecha: string | null;
+  total_pagado: string; anticipo_aplicado: string; ajuste_notas: string; compensado: string; cantidad_pagos: number; ultima_fecha: string | null;
 };
 
 const columnasBase = (ctx: Ctx) => `f.id, f.cliente_id, COALESCE(f.cliente_nombre_snapshot COLLATE utf8mb4_general_ci, c.nombre) AS cliente, f.numero_factura, f.moneda,
        DATE_FORMAT(f.fecha_emision, '%Y-%m-%d') AS fecha_emision, f.monto_total, f.estado_admin,
-       ${PAGADO} AS total_pagado, ${ANTICIPADO} AS anticipo_aplicado, ${ctx.notas} AS ajuste_notas, COALESCE(pg.cantidad_pagos, 0) AS cantidad_pagos,
+       ${PAGADO} AS total_pagado, ${ANTICIPADO} AS anticipo_aplicado, ${ctx.notas} AS ajuste_notas, ${ctx.compensaciones} AS compensado, COALESCE(pg.cantidad_pagos, 0) AS cantidad_pagos,
        DATE_FORMAT(pg.ultima_fecha, '%Y-%m-%d') AS ultima_fecha`;
 const COLUMNAS_FACT4 = ", f.entidad_id, e.nombre AS entidad_nombre, f.condicion_pago, f.retencion_iva_pct, f.retencion_iva_monto";
 
@@ -260,7 +261,7 @@ function aFila(
   const monto = importe(r.monto_total);
   const pagado = importe(r.total_pagado);
   const anticipo = importe(r.anticipo_aplicado);
-  const liquidado = new Decimal(pagado).plus(anticipo).plus(importe(r.ajuste_notas)).toFixed(2);
+  const liquidado = new Decimal(pagado).plus(anticipo).plus(importe(r.ajuste_notas)).plus(importe(r.compensado)).toFixed(2);
   const estado = estadoDerivado(estadoAdmin, monto, liquidado) ?? "SIN_PAGOS";
   const entidadId = r.entidad_id != null ? Number(r.entidad_id) : null;
   const pct = Number(r.retencion_iva_pct ?? 0);
@@ -284,6 +285,7 @@ function aFila(
     montoOriginal: monto,
     totalPagado: pagado,
     anticipoAplicado: anticipo,
+    compensado: importe(r.compensado),
     ajusteNotas: new Decimal(importe(r.ajuste_notas)).negated().toFixed(2),
     saldoInformativo: estadoAdmin === "Anulada" ? null : saldoInformativo(monto, liquidado),
     retencionEsperada: tieneRetencion ? { porcentaje: pct, monto: retMonto } : null,
@@ -319,7 +321,7 @@ async function consultaPrincipal(
     return { rows: rows ?? [], ctx };
   } catch (e) {
     if (ctx.fact4 && esEsquemaPendiente(e)) {
-      const base: Ctx = { fact4: false, notas: ctx.notas };
+      const base: Ctx = { fact4: false, notas: ctx.notas, compensaciones: ctx.compensaciones };
       return consultaPrincipal(empresaId, f, base, limit, offset);
     }
     throw e;

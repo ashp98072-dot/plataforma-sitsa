@@ -2,6 +2,7 @@ import {aplicacionesMigradasPor} from './anticipos-migrados-saldo-lab';
 import Decimal from 'decimal.js';
 import type { PoolConnection, RowDataPacket } from 'mysql2/promise';
 import {ajustesNotasLab} from './ajustes-notas-lab';
+import {compensacionesVigentesTx} from './compensaciones-saldo-lab';
 import {exigirLab} from '@/lib/contabilidad/reportes/estados-lab';
 
 /** Solo lectura con la conexión de B1 y la misma instantánea. Las fechas filtran movimientos, no reconstruyen saldos históricos. */
@@ -17,7 +18,8 @@ export async function estadoCuentaLab(c:PoolConnection,empresa:number,entidad:nu
  const [reservas]=await c.query<RowDataPacket[]>(`SELECT id,anticipo_id,DATE_FORMAT(fecha,'%Y-%m-%d') fecha,CAST(monto AS CHAR) monto,estado,version,referencia FROM fact_anticipo_devolucion_lab WHERE empresa_id=? AND entidad_id=? AND cliente_id=? AND moneda=? ORDER BY id`,p);
  const total=(xs:RowDataPacket[])=>xs.reduce((n,x)=>n.plus(String(x.monto)),new Decimal(0));
  const notas=await ajustesNotasLab(c,empresa,facturas.map(f=>Number(f.id)));
- const documentos=facturas.map(f=>{const individual=total(pagos.filter(x=>Number(x.factura_id)===Number(f.id))),multiple=total(aplicaciones.filter(x=>Number(x.factura_id)===Number(f.id)&&x.estado==='VIGENTE')),anticipo=total(aplicacionesAnticipo.filter(x=>Number(x.factura_id)===Number(f.id)&&x.reversado_en==null)),nota=notas.get(Number(f.id))??new Decimal(0);return {...f,id:Number(f.id),cobradoIndividual:individual.toFixed(2),cobradoMultiple:multiple.toFixed(2),anticipoAplicado:anticipo.toFixed(2),ajusteNotas:nota.negated().toFixed(2),saldo:f.estado_admin==='Emitida'?new Decimal(String(f.monto)).minus(individual).minus(multiple).minus(anticipo).minus(nota).toFixed(2):null};});
+ const compensaciones=await compensacionesVigentesTx(c,empresa,entidad,moneda,facturas.map(f=>Number(f.id)));
+ const documentos=facturas.map(f=>{const individual=total(pagos.filter(x=>Number(x.factura_id)===Number(f.id))),multiple=total(aplicaciones.filter(x=>Number(x.factura_id)===Number(f.id)&&x.estado==='VIGENTE')),anticipo=total(aplicacionesAnticipo.filter(x=>Number(x.factura_id)===Number(f.id)&&x.reversado_en==null)),nota=notas.get(Number(f.id))??new Decimal(0);return {...f,id:Number(f.id),cobradoIndividual:individual.toFixed(2),cobradoMultiple:multiple.toFixed(2),anticipoAplicado:anticipo.toFixed(2),ajusteNotas:nota.negated().toFixed(2),compensado:(compensaciones.get(Number(f.id))??new Decimal(0)).toFixed(2),saldo:f.estado_admin==='Emitida'?new Decimal(String(f.monto)).minus(individual).minus(multiple).minus(anticipo).minus(nota).minus(compensaciones.get(Number(f.id))??0).toFixed(2):null};});
  const idsIntegrados=anticipos.filter(a=>String(a.huella).startsWith('G')).map(a=>Number(a.id));
  const [ingresos]=idsIntegrados.length?await c.query<RowDataPacket[]>(`SELECT origen_id,estado FROM tes_ingresos_lab WHERE empresa_id=? AND entidad_id=? AND origen_tipo='CXC_ANTICIPO_CLIENTE' AND origen_id IN (${idsIntegrados.map(()=>'?').join(',')})`,[empresa,entidad,...idsIntegrados]):[[]];
  const anticiposMigrados=await aplicacionesMigradasPor(c,empresa,entidad,'anticipo_id',anticipos.map(a=>Number(a.id)));

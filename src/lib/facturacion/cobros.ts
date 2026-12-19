@@ -1,3 +1,4 @@
+import { compensacionesPorFacturasTx, expresionCompensacionesVigentesTx, tieneHistorialCompensacionTx } from '@/lib/contabilidad/cxc/compensaciones-saldo-lab';
 import { modoLaboratorioSintetico } from '@/lib/contabilidad/reportes/modo-laboratorio';
 import { createHash } from "node:crypto";
 import Decimal from "decimal.js";
@@ -116,13 +117,15 @@ export async function transaccionCobro<T>(fn: (c: PoolConnection) => Promise<T>)
 }
 
 /** Cobrado vigente (pagos legados + aplicaciones vigentes) por factura, leído sobre la conexión que ya bloqueó las facturas. */
-async function cobradoPorFactura(c: PoolConnection, ids: number[], empresaId:number): Promise<Map<number, Decimal>> {
+async function cobradoPorFactura(c: PoolConnection, ids: number[], empresaId:number, entidadId:number): Promise<Map<number, Decimal>> {
   const [rows] = await c.query<RowDataPacket[]>(`SELECT factura_id, SUM(monto) AS total FROM ${SQL_COBRADO} WHERE factura_id IN (${ids.map(() => "?").join(",")}) GROUP BY factura_id`, ids);
   const totales=new Map(rows.map((r) => [Number(r.factura_id), new Decimal(String(r.total))]));
   const anticipos=await aplicadoAnticiposLab(c,empresaId,ids);
   for(const [id,monto] of anticipos)totales.set(id,(totales.get(id)??new Decimal(0)).plus(monto));
   const notas=await ajustesNotasLab(c,empresaId,ids);
   for(const [id,monto] of notas)totales.set(id,(totales.get(id)??new Decimal(0)).plus(monto));
+  const compensaciones=await compensacionesPorFacturasTx(c,empresaId,entidadId,ids);
+  for(const [id,monto] of compensaciones)totales.set(id,(totales.get(id)??new Decimal(0)).plus(monto));
   return totales;
 }
 
@@ -150,10 +153,11 @@ export async function crearPlanCuotasLab(actor: ActorCobro, entidadId: number, e
     if (previo.length) { if (previo[0].huella!==huella) throw new ErrorCobro('Clave utilizada con otros datos.',409,'CLAVE_REUTILIZADA'); return {id:Number(previo[0].id),repetido:true}; }
     const [existente]=await c.query<RowDataPacket[]>('SELECT id FROM cxc_plan_cuotas_lab WHERE empresa_id=? AND entidad_id=? AND factura_id=? FOR UPDATE',[actor.empresaId,entidadId,entrada.facturaId]);
     if (existente.length) throw new ErrorCobro('La factura ya tiene un plan.',409,'PLAN_EXISTENTE');
-    const movimientos=await cobradoPorFactura(c,[entrada.facturaId],actor.empresaId);
+    const movimientos=await cobradoPorFactura(c,[entrada.facturaId],actor.empresaId,entidadId);
     const [historial]=await c.query<RowDataPacket[]>(`SELECT EXISTS(SELECT 1 FROM fact_pagos WHERE empresa_id=? AND factura_id=?) + EXISTS(SELECT 1 FROM fact_cobro_aplicaciones WHERE empresa_id=? AND entidad_id=? AND factura_id=?) + EXISTS(SELECT 1 FROM fact_anticipo_aplicacion_lab WHERE empresa_id=? AND entidad_id=? AND factura_id=?) + EXISTS(SELECT 1 FROM cxc_efectos_nota_lab WHERE empresa_id=? AND entidad_id=? AND factura_id=?) AS n`,[actor.empresaId,entrada.facturaId,actor.empresaId,entidadId,entrada.facturaId,actor.empresaId,entidadId,entrada.facturaId,actor.empresaId,entidadId,entrada.facturaId]);
+    const historialCompensacion=await tieneHistorialCompensacionTx(c,actor.empresaId,entidadId,entrada.facturaId);
     const total=cuotas.reduce((s,q)=>s.plus(q.monto),new Decimal(0));
-    if (!f[0].fecha || cuotas.some(q=>q.vencimiento<String(f[0].fecha)) || !total.eq(String(f[0].monto_total)) || Number(historial[0].n)!==0 || !(movimientos.get(entrada.facturaId)??new Decimal(0)).isZero()) throw new ErrorCobro('El plan requiere el total de una factura sin movimientos y vencimientos válidos.',409,'PLAN_INCOMPATIBLE');
+    if (!f[0].fecha || cuotas.some(q=>q.vencimiento<String(f[0].fecha)) || !total.eq(String(f[0].monto_total)) || Number(historial[0].n)!==0 || historialCompensacion || !(movimientos.get(entrada.facturaId)??new Decimal(0)).isZero()) throw new ErrorCobro('El plan requiere el total de una factura sin movimientos y vencimientos válidos.',409,'PLAN_INCOMPATIBLE');
     const [r]=await c.execute<ResultSetHeader>('INSERT INTO cxc_plan_cuotas_lab(empresa_id,entidad_id,factura_id,politica,total,clave,huella,creado_por) VALUES(?,?,?,?,?,?,?,?)',[actor.empresaId,entidadId,entrada.facturaId,entrada.politica,total.toFixed(2),entrada.clave,huella,actor.usuarioId]);
     const planId=Number(r.insertId);
     for (const [i,q] of cuotas.entries()) await c.execute('INSERT INTO cxc_cuota_lab(empresa_id,entidad_id,plan_id,numero,vencimiento,monto) VALUES(?,?,?,?,?,?)',[actor.empresaId,entidadId,planId,i+1,q.vencimiento,q.monto]);
@@ -200,7 +204,7 @@ export async function registrarCobro(actor: ActorCobro, entidadId: number, entra
       const monedas = new Set(facturas.map((f) => String(f.moneda)));
       if (monedas.size !== 1) throw new ErrorCobro("Las facturas de un cobro deben estar en la misma moneda.", 409, "MONEDA_DISTINTA");
       const moneda = [...monedas][0];
-      const cobrado = await cobradoPorFactura(c, ids, actor.empresaId);
+      const cobrado = await cobradoPorFactura(c, ids, actor.empresaId, entidadId);
       const saldos = new Map<number, Decimal>();
       for (const a of v.aplicaciones) {
         const f = facturas.find((x) => Number(x.id) === a.facturaId)!;
@@ -315,7 +319,7 @@ export async function anularCobro(actor: ActorCobro, entidadId: number, cobroId:
       await registrarReversionCuotasTx(c,{empresaId:actor.empresaId,entidadId,usuarioId:actor.usuarioId},cobroId);
     }
     const detalle = await leerCobro(c, actor.empresaId, entidadId, cobroId);
-    const cobrado = await cobradoPorFactura(c, ids, actor.empresaId); // ya sin este cobro
+    const cobrado = await cobradoPorFactura(c, ids, actor.empresaId, entidadId); // ya sin este cobro
     const [facs] = await c.query<RowDataPacket[]>(`SELECT id, monto_total, numero_factura FROM fact_facturas WHERE empresa_id = ? AND id IN (${ids.map(() => "?").join(",")})`, [actor.empresaId, ...ids]);
     for (const a of detalle!.aplicaciones) {
       const f = facs.find((x) => Number(x.id) === a.facturaId)!;
@@ -393,35 +397,35 @@ export async function listarCobros(empresaId: number, entidadId: number, f: Filt
 }
 
 /** Clientes del libro con facturas Emitidas con saldo (para elegir a quién se le aplica el cobro). */
-async function expresionNotasLectura(): Promise<string> {
+async function expresionesLiquidacionLectura(): Promise<{notas:string;compensaciones:string}> {
   const fiscal = conexionFiscalActual();
   const c = fiscal ?? await getPool().getConnection();
-  try { return await expresionAjustesNotasLab(c); }
+  try { return { notas: await expresionAjustesNotasLab(c), compensaciones: await expresionCompensacionesVigentesTx(c) }; }
   finally { if (!fiscal) c.release(); }
 }
 
 export async function clientesConSaldo(empresaId: number, entidadId: number) {
-  const notas = await expresionNotasLectura();
+  const {notas,compensaciones} = await expresionesLiquidacionLectura();
   const rows = await query<RowDataPacket[]>(
-    `SELECT f.cliente_id, NULLIF(TRIM(f.moneda), '') AS moneda, COALESCE(MAX(f.cliente_nombre_snapshot), MAX(cl.nombre)) AS cliente, COUNT(*) AS facturas, SUM(f.monto_total - COALESCE(pg.total, 0) - ${ANTICIPO_LECTURA} - ${notas}) AS saldo
+    `SELECT f.cliente_id, NULLIF(TRIM(f.moneda), '') AS moneda, COALESCE(MAX(f.cliente_nombre_snapshot), MAX(cl.nombre)) AS cliente, COUNT(*) AS facturas, SUM(f.monto_total - COALESCE(pg.total, 0) - ${ANTICIPO_LECTURA} - ${notas} - ${compensaciones}) AS saldo
        FROM fact_facturas f JOIN clientes cl ON cl.id = f.cliente_id AND cl.empresa_id = f.empresa_id
        LEFT JOIN (SELECT factura_id, SUM(monto) AS total FROM ${SQL_COBRADO} WHERE empresa_id = ? GROUP BY factura_id) pg ON pg.factura_id = f.id
-      WHERE f.empresa_id = ? AND f.entidad_id = ? AND f.estado_admin = 'Emitida' AND f.monto_total > COALESCE(pg.total, 0) + ${ANTICIPO_LECTURA} + ${notas}
+      WHERE f.empresa_id = ? AND f.entidad_id = ? AND f.estado_admin = 'Emitida' AND f.monto_total > COALESCE(pg.total, 0) + ${ANTICIPO_LECTURA} + ${notas} + ${compensaciones}
       GROUP BY f.cliente_id, NULLIF(TRIM(f.moneda), '') ORDER BY cliente, moneda`, [empresaId, empresaId, entidadId]);
   return rows.map((r) => ({ clienteId: Number(r.cliente_id), moneda: (r.moneda != null ? String(r.moneda).trim() : "") || null, cliente: String(r.cliente ?? ""), facturas: Number(r.facturas), saldo: num(r.saldo) }));
 }
 
 /** Facturas Emitidas del cliente y libro con saldo > 0: total, cobrado (pagos + aplicaciones vigentes) y saldo. */
 export async function facturasPendientesCliente(empresaId: number, entidadId: number, clienteId: number) {
-  const notas = await expresionNotasLectura();
+  const {notas,compensaciones} = await expresionesLiquidacionLectura();
   const rows = await query<RowDataPacket[]>(
-    `SELECT f.id, f.numero_factura, DATE_FORMAT(f.fecha_emision, '%Y-%m-%d') AS fecha_emision, f.moneda, f.monto_total, COALESCE(pg.total, 0) AS cobrado, ${ANTICIPO_LECTURA} AS anticipado, ${notas} AS ajuste_notas
+    `SELECT f.id, f.numero_factura, DATE_FORMAT(f.fecha_emision, '%Y-%m-%d') AS fecha_emision, f.moneda, f.monto_total, COALESCE(pg.total, 0) AS cobrado, ${ANTICIPO_LECTURA} AS anticipado, ${notas} AS ajuste_notas, ${compensaciones} AS compensado
        FROM fact_facturas f
        LEFT JOIN (SELECT factura_id, SUM(monto) AS total FROM ${SQL_COBRADO} WHERE empresa_id = ? GROUP BY factura_id) pg ON pg.factura_id = f.id
-      WHERE f.empresa_id = ? AND f.entidad_id = ? AND f.cliente_id = ? AND f.estado_admin = 'Emitida' AND f.monto_total > COALESCE(pg.total, 0) + ${ANTICIPO_LECTURA} + ${notas}
+      WHERE f.empresa_id = ? AND f.entidad_id = ? AND f.cliente_id = ? AND f.estado_admin = 'Emitida' AND f.monto_total > COALESCE(pg.total, 0) + ${ANTICIPO_LECTURA} + ${notas} + ${compensaciones}
       ORDER BY f.fecha_emision, f.id LIMIT 200`, [empresaId, empresaId, entidadId, clienteId]);
   return rows.map((r) => ({
     facturaId: Number(r.id), numeroFactura: r.numero_factura != null ? String(r.numero_factura) : null, fechaEmision: String(r.fecha_emision), moneda: (r.moneda != null ? String(r.moneda).trim() : "") || null,
-    total: num(r.monto_total), cobrado: num(r.cobrado), anticipado:num(r.anticipado), saldo: new Decimal(String(r.monto_total)).minus(String(r.cobrado)).minus(String(r.anticipado)).minus(String(r.ajuste_notas)).toFixed(2),
+    total: num(r.monto_total), cobrado: num(r.cobrado), anticipado:num(r.anticipado), compensado:num(r.compensado), saldo: new Decimal(String(r.monto_total)).minus(String(r.cobrado)).minus(String(r.anticipado)).minus(String(r.ajuste_notas)).minus(String(r.compensado)).toFixed(2),
   }));
 }

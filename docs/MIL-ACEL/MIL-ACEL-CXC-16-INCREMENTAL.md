@@ -21,3 +21,9 @@ Ningún requisito se reclasifica como integración funcional, homologación empr
 ## Continuacion: contrato de reverso activo
 
 Se aplico el candidato al escritor propietario de esta rama y se endurecio: sin callback se rechaza toda reversion, incluso el reintento, porque no existe un marcador fiable que permita distinguir vinculaciones CxC. Es una restriccion deliberada de laboratorio; requiere adaptar los consumidores y coordinar su transferencia al propietario. Con callback, una reversion nueva lo ejecuta antes del motor; un reintento ya completado no vuelve a ejecutarlo. Esto no verifica que un callback aportado realmente restaure cartera: esa garantia corresponde al consumidor y a la transaccion conjunta, que siguen pendientes. Tres pruebas locales con dobles cubren rechazo, error del callback, orden y reintento; no acreditan MariaDB ni concurrencia. Se incorporaron al workflow CxC.
+
+## Lecturas compartidas E08 (candidato)
+
+Se agrega persistencia de laboratorio de aplicaciones CxC con claves hacia la compensacion CxP y la factura, y lecturas de compensaciones vigentes separadas de los cobros. La consulta transaccional comprueba empresa, entidad y moneda; una instalacion parcial falla cerrada. Se conectan saldos de cobro, anticipos, notas, estado de cuenta, exposicion derivada de estado de cuenta, cartera, antiguedad y validaciones de pago y anulacion. Los informes exponen compensado aparte; no se cambia SQL_COBRADO. Un plan de cuotas nuevo rechaza historial de compensaciones, incluidas las revertidas.
+
+Esta integracion calcula saldos actuales: la fecha de corte de antiguedad clasifica dias y no reconstruye saldos historicos. Aun no hay consumidor E08, ruta, pantalla ni datos de compensacion creados mediante el flujo real. Falta acreditar el caso financiero, transaccion conjunta, concurrencia y recorrido Playwright. Las pruebas de lectura en MariaDB usan un propietario CxP sintetico y no acreditan el escritor financiero ni el Mayor.

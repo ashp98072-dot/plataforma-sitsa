@@ -1,3 +1,4 @@
+import { expresionCompensacionesVigentesTx } from '@/lib/contabilidad/cxc/compensaciones-saldo-lab';
 import { modoLaboratorioSintetico } from '@/lib/contabilidad/reportes/modo-laboratorio';
 import type { PoolConnection, RowDataPacket } from "mysql2/promise";
 import Decimal from "decimal.js";
@@ -69,8 +70,8 @@ function exprs(corteSql: string) {
   return { dias, tramo };
 }
 
-function condiciones(empresaId: number, f: FiltrosAntiguedad, tramoSql: string, notas: string) {
-  const w = ["f.empresa_id = ?", "f.estado_admin = 'Emitida'", "f.fecha_emision IS NOT NULL", `f.monto_total > ${COBRADO} + ${anticipado()} + ${notas}`];
+function condiciones(empresaId: number, f: FiltrosAntiguedad, tramoSql: string, notas: string, compensaciones: string) {
+  const w = ["f.empresa_id = ?", "f.estado_admin = 'Emitida'", "f.fecha_emision IS NOT NULL", `f.monto_total > ${COBRADO} + ${anticipado()} + ${notas} + ${compensaciones}`];
   const p: SqlValue[] = [empresaId];
   if (f.entidadesPermitidas != null) {
     if (!f.entidadesPermitidas.length) w.push("1 = 0");
@@ -116,7 +117,7 @@ async function enInstantanea<T>(fn: (c: PoolConnection) => Promise<T>): Promise<
 
 type FilaSql = RowDataPacket & {
   id: number; cliente_id: number; cliente: string | null; numero_factura: string | null; fecha_emision: string; dias: number | string;
-  monto_total: string; cobrado: string; anticipado: string; ajuste_notas: string; moneda: string; entidad_id: number | null; entidad_nombre: string | null; tramo: string;
+  monto_total: string; cobrado: string; anticipado: string; ajuste_notas: string; compensado: string; moneda: string; entidad_id: number | null; entidad_nombre: string | null; tramo: string;
 };
 
 async function consultar(empresaId: number, filtros: FiltrosAntiguedad, corte: string, limite: { limit: number; offset: number }) {
@@ -124,10 +125,11 @@ async function consultar(empresaId: number, filtros: FiltrosAntiguedad, corte: s
   try {
     return await enInstantanea(async (c) => {
       const notas = await expresionAjustesNotasLab(c);
-      const { where, params } = condiciones(empresaId, filtros, tramo, notas);
+      const compensaciones = await expresionCompensacionesVigentesTx(c);
+      const { where, params } = condiciones(empresaId, filtros, tramo, notas, compensaciones);
       const [filas] = await c.query<FilaSql[]>(
         `SELECT f.id, f.cliente_id, COALESCE(f.cliente_nombre_snapshot COLLATE utf8mb4_general_ci, c.nombre) AS cliente, f.numero_factura,
-                DATE_FORMAT(f.fecha_emision, '%Y-%m-%d') AS fecha_emision, ${dias} AS dias, f.monto_total, ${COBRADO} AS cobrado, ${anticipado()} AS anticipado, ${notas} AS ajuste_notas,
+                DATE_FORMAT(f.fecha_emision, '%Y-%m-%d') AS fecha_emision, ${dias} AS dias, f.monto_total, ${COBRADO} AS cobrado, ${anticipado()} AS anticipado, ${notas} AS ajuste_notas, ${compensaciones} AS compensado,
                 f.moneda, f.entidad_id, e.nombre AS entidad_nombre, ${tramo} AS tramo
            ${FROM} WHERE ${where}
           ORDER BY f.moneda ASC, f.fecha_emision ASC, f.id ASC LIMIT ? OFFSET ?`,
@@ -135,7 +137,7 @@ async function consultar(empresaId: number, filtros: FiltrosAntiguedad, corte: s
       );
       const [tot] = await c.query<RowDataPacket[]>(
         `SELECT f.entidad_id, MAX(e.nombre) AS entidad_nombre, NULLIF(TRIM(f.moneda), '') AS moneda, ${tramo} AS tramo, COUNT(*) AS facturas,
-                SUM(CASE WHEN NULLIF(TRIM(f.moneda), '') IS NOT NULL THEN f.monto_total - ${COBRADO} - ${anticipado()} - ${notas} END) AS saldo
+                SUM(CASE WHEN NULLIF(TRIM(f.moneda), '') IS NOT NULL THEN f.monto_total - ${COBRADO} - ${anticipado()} - ${notas} - ${compensaciones} END) AS saldo
            ${FROM} WHERE ${where} GROUP BY f.entidad_id, NULLIF(TRIM(f.moneda), ''), ${tramo} ORDER BY f.entidad_id, moneda ASC`,
         params,
       );
@@ -162,7 +164,8 @@ function aFila(r: FilaSql): FilaAntiguedad {
     montoOriginal: importe(r.monto_total),
     montoCobrado: importe(r.cobrado),
     anticipoAplicado: importe(r.anticipado),
-    saldoPendiente: saldoExacto(r.monto_total, new Decimal(importe(r.cobrado)).plus(importe(r.anticipado)).plus(importe(r.ajuste_notas)).toFixed(2)),
+    compensado: importe(r.compensado),
+    saldoPendiente: saldoExacto(r.monto_total, new Decimal(importe(r.cobrado)).plus(importe(r.anticipado)).plus(importe(r.ajuste_notas)).plus(importe(r.compensado)).toFixed(2)),
     moneda: (r.moneda != null ? String(r.moneda).trim() : "") || "Sin moneda registrada",
     entidadId,
     entidad: nombreEntidadAnt(entidadId, r.entidad_nombre),
