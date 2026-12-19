@@ -1,4 +1,5 @@
 "use client";
+import { CxcCompensacionesLab } from '@/components/contabilidad/cxc-compensaciones-lab';
 
 import { useEffect, useState } from "react";
 import { parsearMontoCobro } from "@/lib/contabilidad/cxc/monto";
@@ -39,7 +40,7 @@ async function api(url: string, init?: RequestInit) {
 export function CxcClient({ slug, puedeVer, puedeCobrar, puedeVerBitacora = false, puedeAnularCobro = false, anticiposLab = false, sesionAnticipos = '' }: { slug: string; puedeVer: boolean; puedeCobrar: boolean; puedeVerBitacora?: boolean; puedeAnularCobro?: boolean; anticiposLab?: boolean; sesionAnticipos?: string }) {
   const [entidades, setEntidades] = useState<Entidad[]>([]);
   const [entidadId, setEntidadId] = useState("");
-  const [vista, setVista] = useState<"documentos" | "cobros" | "aplicados" | "bitacora" | "legado" | "anticipos" | "antiguedad" | "condiciones" | "estado" | "migrados" | "devoluciones" | "notas" | "cartera-unificada" | "limites" | "cuotas">("documentos");
+  const [vista, setVista] = useState<"documentos" | "cobros" | "aplicados" | "bitacora" | "legado" | "anticipos" | "antiguedad" | "condiciones" | "estado" | "migrados" | "devoluciones" | "notas" | "cartera-unificada" | "limites" | "cuotas" | "compensaciones">("documentos");
   const [error, setError] = useState("");
   useEffect(() => {
     const ac = new AbortController();
@@ -71,6 +72,7 @@ export function CxcClient({ slug, puedeVer, puedeCobrar, puedeVerBitacora = fals
         {anticiposLab && <button type="button" className={boton} aria-pressed={vista === "limites"} onClick={() => setVista("limites")}>Límites de crédito</button>}
         {anticiposLab && <button type="button" className={boton} aria-pressed={vista === "condiciones"} onClick={() => setVista("condiciones")}>Condiciones</button>}
         {anticiposLab && <button type="button" className={boton} aria-pressed={vista === "cuotas"} onClick={() => setVista("cuotas")}>Planes de cuotas</button>}
+        {anticiposLab && <button type="button" className={boton} aria-pressed={vista === "compensaciones"} onClick={() => setVista("compensaciones")}>Compensaciones</button>}
         {anticiposLab && <button type="button" className={boton} aria-pressed={vista === "notas"} onClick={() => setVista("notas")}>Notas de cartera</button>}
         {anticiposLab && <button type="button" className={boton} aria-pressed={vista === "devoluciones"} onClick={() => setVista("devoluciones")}>Devoluciones</button>}
         {anticiposLab && <button type="button" className={boton} aria-pressed={vista === "migrados"} onClick={() => setVista("migrados")}>Documentos migrados</button>}
@@ -87,6 +89,7 @@ export function CxcClient({ slug, puedeVer, puedeCobrar, puedeVerBitacora = fals
       {vista === "limites" && anticiposLab && <CxcLimitesLab key={`lim${entidadId}`} slug={slug} entidadId={entidadId} puedeEditar={puedeCobrar} />}
       {vista === "condiciones" && anticiposLab && <CxcCondicionesLab key={`co${entidadId}`} slug={slug} entidadId={entidadId} puedeEditar={puedeCobrar} />}
       {vista === "cuotas" && anticiposLab && <CxcCuotasLab key={`cuotas${entidadId}`} slug={slug} entidadId={entidadId} puedeEditar={puedeCobrar} />}
+      {vista === "compensaciones" && anticiposLab && <CxcCompensacionesLab key={`comp${entidadId}`} slug={slug} entidadId={entidadId} puedeCrear={puedeCobrar} puedeReversar={puedeAnularCobro} />}
       {vista === "notas" && anticiposLab && <CxcNotasLab key={`not${entidadId}`} slug={slug} entidadId={entidadId} puedeEditar={puedeCobrar} />}
       {vista === "devoluciones" && anticiposLab && <CxcDevolucionesLab key={`dev${entidadId}`} slug={slug} entidadId={entidadId} puedeEditar={puedeCobrar} puedeReversar={puedeAnularCobro} sesion={sesionAnticipos} />}
       {vista === "migrados" && anticiposLab && <CxcAbiertosLab key={`mi${entidadId}`} slug={slug} entidadId={entidadId} puedeCobrar={puedeCobrar} puedeReversar={puedeAnularCobro} sesion={sesionAnticipos} />}
