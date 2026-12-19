@@ -15,8 +15,10 @@ function conexion(revertido = false) {
  const query = vi.fn(async (sql: string) => {
   if (sql.includes('cxp_compensacion_aplicacion_lab')) return [[{ factura_id: 7 }]];
   if (sql.includes('FROM cxp_facturas')) return [[{ id: 7 }]];
+  if (sql.includes('FROM cxc_compensacion_aplicacion_lab')) return [[{ factura_id: 9, monto: '400.00' }]];
+  if (sql.includes('FROM fact_facturas')) return [[{ id: 9 }]];
   if (sql.includes('usuario_modulo')) return [[{ puede_ver: 1, puede_editar: 1 }]];
-  if (sql.includes('FROM cxp_compensacion_lab')) return [[{ evento_id: 8, reversado_en: revertido ? '2026-12-01' : null, reversado_por: 3, motivo_reversion: 'Reversion', evento_reverso_id: 9 }]];
+  if (sql.includes('FROM cxp_compensacion_lab')) return [[{ evento_id: 8, monto: '400.00', reversado_en: revertido ? '2026-12-01' : null, reversado_por: 3, motivo_reversion: 'Reversion', evento_reverso_id: 9 }]];
   throw Error('Consulta inesperada');
  });
  const execute = vi.fn(async () => [[]]);
@@ -33,7 +35,7 @@ it('bloquea CxC antes de revertir el Mayor y propaga cualquier error', async () 
  const bloqueo = vi.fn(async () => { throw Error('CxC no disponible'); });
  await expect(reversarCompensacionCxpTx(c, ctx, { ...datos, bloquearCxc: bloqueo })).rejects.toThrow('CxC no disponible');
  expect(mocks.reverse).not.toHaveBeenCalled(); expect(execute).not.toHaveBeenCalled();
- const bloqueado = vi.fn(async () => { expect(mocks.reverse).not.toHaveBeenCalled(); });
+ const bloqueado = vi.fn(async () => { expect(mocks.reverse).not.toHaveBeenCalled(); return {facturaIds:[9]}; });
  await expect(reversarCompensacionCxpTx(c, ctx, { ...datos, bloquearCxc: bloqueado })).resolves.toMatchObject({ id: 4, eventoReversoId: 9, repetido: false });
  expect(bloqueado).toHaveBeenCalledOnce(); expect(mocks.reverse).toHaveBeenCalledOnce();
 });
@@ -41,4 +43,10 @@ it('un reintento compatible no ejecuta nuevamente el callback ni el motor', asyn
  const { c, execute } = conexion(true); const bloqueo = vi.fn();
  await expect(reversarCompensacionCxpTx(c, ctx, { ...datos, bloquearCxc: bloqueo })).resolves.toMatchObject({ repetido: true });
  expect(bloqueo).not.toHaveBeenCalled(); expect(mocks.reverse).not.toHaveBeenCalled(); expect(execute).not.toHaveBeenCalled();
+});
+it('rechaza callback vacio antes del reverso contable', async () => {
+ const { c, execute } = conexion();
+ const vacio = (async () => undefined) as unknown as () => Promise<{facturaIds:number[]}>;
+ await expect(reversarCompensacionCxpTx(c,ctx,{...datos,bloquearCxc:vacio})).rejects.toMatchObject({codigo:'EVIDENCIA_CXC_INVALIDA'});
+ expect(mocks.reverse).not.toHaveBeenCalled(); expect(execute).not.toHaveBeenCalled();
 });
