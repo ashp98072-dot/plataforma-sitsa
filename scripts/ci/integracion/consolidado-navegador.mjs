@@ -275,7 +275,7 @@ try {
   await foto('t01-transito-recibido');
   await page.getByLabel('Dato de la acción').fill('BOL-NAV-0001'); await page.getByRole('button', { name: `Preparar ${tr.id}` }).click();
   await page.getByRole('status').filter({ hasText: 'Depósito preparado.' }).waitFor({ timeout: 60000 });
-  await page.getByRole('button', { name: `Confirmar ${tr.id}` }).waitFor({ timeout: 20000 }).catch(async () => { await page.reload({ waitUntil: 'domcontentloaded', timeout: T }); await page.getByLabel('Entidad fiscal').selectOption(String(E)); });   // el servidor de desarrollo puede reiniciar la página al compilar: el estado vive en la base
+  await page.getByRole('button', { name: `Confirmar ${tr.id}` }).waitFor({ timeout: 20000 }).catch(async () => { await page.reload({ waitUntil: 'domcontentloaded', timeout: T }); await page.getByLabel('Entidad contable').selectOption(String(E)); await abrirTab('Tránsitos', 'Entidad contable'); });   // el servidor de desarrollo puede reiniciar la página al compilar: el estado vive en la base
   await page.getByRole('button', { name: `Confirmar ${tr.id}` }).click();
   await page.getByRole('alert').filter({ hasText: /distinta de quien recibió/ }).waitFor({ timeout: 60000 });
   check('tránsito: quien recibió y preparó NO puede confirmar (segregación en la interfaz)', (await qd("SELECT estado FROM tes_transitos_lab WHERE id=?", [tr.id]))[0].estado === 'PREPARADO');
