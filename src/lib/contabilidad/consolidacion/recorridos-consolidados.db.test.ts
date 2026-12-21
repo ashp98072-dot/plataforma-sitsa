@@ -2031,6 +2031,7 @@ describe.skipIf(!habilitado)("MIL-CONSOL-01 E: recorridos de negocio sobre el es
     await contabilizarObligacionCxp(1, CA, { facturaId: fcp.factura.id, sinRecepcion: true });
     // E04 (navegador): cuatro borradores certificados (112.01 = límite + 0.01, 112.00 = justo en el límite, 112.00 y 112.00 para liberar/revocar)
     const e04 = { excede: await facturaCertificada("2026-12-16", 100.01), justo: await facturaCertificada("2026-12-16", 100), siguiente: await facturaCertificada("2026-12-16", 100), sinPolitica: await facturaCertificada("2026-12-16", 100) };
+    { const rAnt = await reporteAnticipos(1, CA); expect(rAnt.estado, JSON.stringify({ aux: rAnt.auxiliarSaldo, may: rAnt.mayorAnticipos, dif: rAnt.diferencia })).toBe("CONCILIADO"); }   // los escenarios previos no dejan diferencia en Anticipos
     const insumos = { e04, e13: { facturaId: fE13 }, e08: { proveedorId: 5, facturaCxpId: fcp.factura.id, facturaCxcId: fE08c }, db: b.db, empresaSlug: "qa", entidadId: 10, entidadMigracionId: 11, clienteId: cliente, clienteTmsId: clienteTms, cuentaBancariaId: banco, facturaPendienteId: f, facturaPendienteTotal: "560.00",
       anticipoPrevioId: (ant as { id?: number }).id ?? null, ultimoCobroVigenteId: g ? Number(g.id) : null, saldo1201: await saldo(A, "1201"), saldo2205: await saldo(A, "2205"), saldo4101: await saldo(A, "4101"), lotesMigracion: await conteo("cont_mig_lotes", "empresa_id=1 AND entidad_id=11") };
     (await import("node:fs")).writeFileSync(process.env.CONS_INSUMOS_ARCHIVO, JSON.stringify(insumos, null, 2));

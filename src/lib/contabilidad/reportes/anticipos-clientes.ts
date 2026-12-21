@@ -22,7 +22,8 @@ export const reporteAnticipos = (empresaId: number, ambito: AmbitoContable, filt
   const [an] = await c.query<RowDataPacket[]>(
     `SELECT a.id, a.cliente_id, cl.nombre cliente, DATE_FORMAT(a.fecha,'%Y-%m-%d') fecha, a.referencia, COALESCE(a.moneda,'GTQ') moneda, a.monto
        FROM fact_anticipo_lab a LEFT JOIN clientes cl ON cl.empresa_id=a.empresa_id AND cl.id=a.cliente_id
-      WHERE a.empresa_id=? AND a.entidad_id=? AND (? IS NULL OR a.fecha<=?) AND (? IS NULL OR a.cliente_id=?) ORDER BY a.fecha, a.id`, [empresaId, e, hasta ?? null, hasta ?? null, clienteId ?? null, clienteId ?? null]);
+      WHERE a.empresa_id=? AND a.entidad_id=? AND (? IS NULL OR a.fecha<=?) AND (? IS NULL OR a.cliente_id=?)
+        AND NOT EXISTS (SELECT 1 FROM tes_ingresos_lab i WHERE i.empresa_id=a.empresa_id AND i.entidad_id=a.entidad_id AND i.origen_tipo='CXC_ANTICIPO_CLIENTE' AND i.origen_id=a.id AND i.estado='REVERTIDO') ORDER BY a.fecha, a.id`, [empresaId, e, hasta ?? null, hasta ?? null, clienteId ?? null, clienteId ?? null]);
   const [ap] = await c.query<RowDataPacket[]>(
     `SELECT id, anticipo_id, factura_id, DATE_FORMAT(fecha,'%Y-%m-%d') fecha, monto FROM fact_anticipo_aplicacion_lab
       WHERE empresa_id=? AND entidad_id=? AND reversado_en IS NULL AND (? IS NULL OR fecha<=?) ORDER BY fecha, id`, [empresaId, e, hasta ?? null, hasta ?? null]);
