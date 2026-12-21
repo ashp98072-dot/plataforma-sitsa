@@ -411,8 +411,12 @@ try {
   await foto('t09-movimiento-conciliado');
   const rutaMv = `${out}/movimientos.csv`; await descargar(page.getByRole('link', { name: 'Exportar movimientos (CSV)' }), rutaMv);
   check('movimiento: CSV con motivo, evidencia y estado', /ACTA-AJ-0001/.test(fs.readFileSync(rutaMv, 'utf8')) && /CONTABILIZADO/.test(fs.readFileSync(rutaMv, 'utf8')));
-  await page.getByLabel('Dato de la acción de movimiento').fill('Desconciliación del recorrido'); await page.getByRole('button', { name: `Desconciliar movimiento ${mv.id}` }).click();
-  await page.getByRole('status').filter({ hasText: 'Movimiento desconciliado.' }).waitFor({ timeout: 60000 });
+  for (let i = 0; i < 3; i++) {   // tras la descarga el servidor de desarrollo puede recargar la página: se reintenta la acción si aún no se vio el resultado
+    try {
+      await page.getByLabel('Dato de la acción de movimiento').fill('Desconciliación del recorrido', { timeout: 30000 }); await page.getByRole('button', { name: `Desconciliar movimiento ${mv.id}` }).click({ timeout: 30000 });
+      await page.getByRole('status').filter({ hasText: 'Movimiento desconciliado.' }).waitFor({ timeout: 30000 }); break;
+    } catch (e) { if (i === 2) throw e; console.log('AVISO desconciliación de movimiento se repite:', String(e).slice(0, 120)); await page.waitForTimeout(3000); }
+  }
   await page.getByLabel('Dato de la acción de movimiento').fill('Ajuste revertido en el recorrido'); await page.getByRole('button', { name: `Revertir movimiento ${mv.id}` }).click();
   await page.getByRole('status').filter({ hasText: 'Movimiento revertido.' }).waitFor({ timeout: 60000 });
   check('movimiento: reverso vinculado restaura el Mayor y deja el historial completo', Math.abs(await saldo('1101') - m0.banco) < 0.005 && Math.abs(await saldo('5101') - m0.gasto) < 0.005 && Number((await qd("SELECT COUNT(*) n FROM tes_eventos WHERE objeto='MOVIMIENTO' AND objeto_id=?", [mv.id]))[0].n) === 6);
