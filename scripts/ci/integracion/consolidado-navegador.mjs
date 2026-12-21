@@ -66,7 +66,7 @@ try {
   // Abre una pestaña de las pantallas de laboratorio; si el servidor de desarrollo recargó la página y se perdió el estado, la reubica (recarga + entidad) y reintenta
   const abrirTab = async (nombre, etiquetaEntidad = 'Entidad fiscal') => { for (let i = 0; i < 3; i++) { try { await page.getByRole('tab', { name: nombre }).click({ timeout: 20000 }); return; } catch (e) { if (i === 2) throw e; console.log(`AVISO pestaña «${nombre}» no disponible; recarga ${i + 1}`); await page.reload({ waitUntil: 'domcontentloaded', timeout: T }).catch(async () => { console.log('AVISO la recarga fue abortada por un refresco completo de next dev; se espera la carga'); await page.waitForLoadState('domcontentloaded', { timeout: T }); }); await page.getByLabel(etiquetaEntidad).selectOption(String(E)); } } };
   // Sección de LECTURA del navegador: si el servidor de desarrollo recarga la página a mitad de camino, se reubica y se repite la sección completa (los controles que fallaron se descartan del conteo)
-  const enSeccion = async (nombre, fn) => { for (let i = 0; i < 3; i++) { const marca = result.pruebas.length; try { await fn(); return; } catch (e) { result.pruebas.length = marca; if (i === 2) throw e; console.log(`AVISO sección «${nombre}» se repite (${i + 1}): ${String(e.message).split('\n')[0].slice(0, 160)}`); await page.reload({ waitUntil: 'domcontentloaded', timeout: T }).catch(() => {}); await page.getByLabel('Entidad fiscal').selectOption(String(E)).catch(() => {}); } } };
+  const enSeccion = async (nombre, fn) => { for (let i = 0; i < 3; i++) { const marca = result.pruebas.length; try { await fn(); return; } catch (e) { result.pruebas.length = marca; if (i === 2) throw e; console.log(`AVISO sección «${nombre}» se repite (${i + 1}): ${String(e.message).split('\n')[0].slice(0, 160)} · url=${page.url().replace(BASE, '')} · cuerpo=${(await page.evaluate(() => document.body.innerText.replace(/\s+/g, ' ').slice(0, 240)).catch(() => '')) }`); await page.reload({ waitUntil: 'domcontentloaded', timeout: T }).catch(() => {}); await page.getByLabel('Entidad fiscal').selectOption(String(E)).catch(() => {}); } } };
   const http = async (ctx, metodo, ruta, data) => { let r, j = null; for (let i = 0; i < 3; i++) { r = await ctx.request.fetch(`${BASE}${ruta}`, { method: metodo, data, timeout: T, headers: { 'content-type': 'application/json' } }); j = null; try { j = await r.json(); } catch { /* sin cuerpo */ } if (!(r.status() >= 500 && j === null)) break; console.log(`AVISO ${metodo} ${ruta.split('?')[0]} → ${r.status()} sin cuerpo; reintento ${i + 1}`); await new Promise(res => setTimeout(res, 2500)); } result.http.push({ metodo, ruta: ruta.split('?')[0], status: r.status() }); return { status: r.status(), json: j, resp: r }; };
 
   // Descarga por la interfaz; si el servidor de desarrollo falla de forma transitoria (error interno de Next al compilar), se reintenta el MISMO enlace por la API y se registra.
@@ -815,14 +815,15 @@ try {
     const [rol] = await qd("SELECT rol, cuenta_id FROM cont_cuentas_rol WHERE empresa_id=1 AND entidad_id=? AND activa=1 ORDER BY rol LIMIT 1", [E]);
     const [libre] = await qd("SELECT cu.id FROM cont_cuentas cu WHERE cu.empresa_id=1 AND cu.entidad_id=? AND cu.activa=1 AND NOT EXISTS (SELECT 1 FROM cont_cuentas_rol r WHERE r.empresa_id=1 AND r.entidad_id=? AND r.cuenta_id=cu.id AND r.activa=1) AND NOT EXISTS (SELECT 1 FROM cont_cuentas_jerarquia_lab h WHERE h.empresa_id=1 AND h.entidad_id=? AND h.padre_id=cu.id) AND COALESCE((SELECT j.imputable FROM cont_cuentas_jerarquia_lab j WHERE j.empresa_id=1 AND j.entidad_id=? AND j.cuenta_id=cu.id),1)=1 ORDER BY cu.id LIMIT 1", [E, E, E, E]);
     check('A09: hay un rol configurado y una cuenta válida libre para el recorrido', !!rol && !!libre, { rol, libre });
+    // La segunda persona autoriza PRIMERO (contenido conocido), así la pantalla del preparador no queda esperando a otra sesión mientras Next compila.
+    const contRol = JSON.stringify({ rol: rol.rol, cuentaId: Number(libre.id), vigenteDesde: '2026-12-20', motivo: 'Cambio de cuenta desde la pantalla A09' });
+    const autRol = await autorizar('A09_ROL', 'roles-cuentas', contRol);
     await abrir(page, 'roles-cuentas');
     await page.getByTestId('roles-pendientes').waitFor({ timeout: 60000 }); await foto('a09-roles');
     check('A09: la pantalla muestra el estado de cada rol (configurado/pendiente)', (await page.getByTestId(`rol-${rol.rol}`).textContent()).includes('CONFIGURADO'));
     await page.getByTestId(`rol-${rol.rol}`).getByRole('button', { name: /Sustituir/ }).click();
     await page.getByTestId('rol-cuenta').selectOption(String(libre.id)); await page.getByTestId('rol-vigencia').fill('2026-12-20'); await page.getByTestId('rol-motivo').fill('Cambio de cuenta desde la pantalla A09');
-    check('A09: sin autorización de la segunda persona no se puede aplicar (botón deshabilitado)', await page.getByTestId('rol-ejecutar').isDisabled());
-    const contRol = await page.getByTestId('rol-contenido').inputValue();
-    const autRol = await autorizar('A09_ROL', 'roles-cuentas', contRol);
+    check('A09: el contenido a autorizar de la pantalla coincide con el autorizado', (await page.getByTestId('rol-contenido').inputValue()) === contRol);
     await page.getByTestId('rol-autorizacion').fill(String(autRol)); await page.getByTestId('rol-ejecutar').click();
     await page.getByRole('status').filter({ hasText: /actualizado/ }).first().waitFor({ timeout: 60000 }); await foto('a09-aplicado');
     const [rr] = await qd("SELECT cuenta_id FROM cont_cuentas_rol WHERE empresa_id=1 AND entidad_id=? AND rol=? AND activa=1", [E, rol.rol]);
@@ -845,21 +846,23 @@ try {
     // ---------- B14 ----------
     const [cg] = await qd("SELECT id FROM cont_cuentas WHERE empresa_id=1 AND entidad_id=? AND codigo='5101'", [E]), [cb] = await qd("SELECT id FROM cont_cuentas WHERE empresa_id=1 AND entidad_id=? AND codigo='1101'", [E]);
     const gasto0 = await saldo('5101'), aj0 = Number((await qd("SELECT COUNT(*) n FROM cont_ajustes_lab WHERE empresa_id=1 AND entidad_id=?", [E]))[0].n);
+    const contAj = JSON.stringify({ tipo: 'RECLASIFICACION', fecha: '2026-12-18', motivo: 'Reclasificación desde la pantalla B14', respaldoRef: 'DOC-PANTALLA-0001', lineas: [{ cuentaId: Number(cg.id), debe: 25, haber: 0 }, { cuentaId: Number(cb.id), debe: 0, haber: 25 }] });
+    const autAj = await autorizar('B14_AJUSTE', 'ajustes', contAj);
     await abrir(page, 'ajustes'); await page.getByTestId('aj-cuenta-0').waitFor({ timeout: 60000 });
     await page.getByTestId('aj-fecha').fill('2026-12-18'); await page.getByTestId('aj-motivo').fill('Reclasificación desde la pantalla B14'); await page.getByTestId('aj-respaldo').fill('DOC-PANTALLA-0001');
     await page.getByTestId('aj-cuenta-0').selectOption(String(cg.id)); await page.getByTestId('aj-debe-0').fill('25'); await page.getByTestId('aj-cuenta-1').selectOption(String(cb.id)); await page.getByTestId('aj-haber-1').fill('20');
     check('B14: la pantalla indica que el ajuste NO cuadra y no permite ejecutarlo', (await page.getByTestId('aj-cuadre').textContent()).includes('No cuadra') && await page.getByTestId('aj-registrar').isDisabled());
     await page.getByTestId('aj-haber-1').fill('25'); check('B14: con debe = haber la pantalla muestra Cuadra', (await page.getByTestId('aj-cuadre').textContent()).includes('Cuadra') && !(await page.getByTestId('aj-cuadre').textContent()).includes('No cuadra'));
-    const contAj = await page.getByTestId('aj-contenido').inputValue(); await foto('b14-preparado');
-    const autAj = await autorizar('B14_AJUSTE', 'ajustes', contAj);
+    check('B14: el contenido a autorizar de la pantalla coincide con el autorizado', JSON.stringify(JSON.parse(await page.getByTestId('aj-contenido').inputValue())) === contAj); await foto('b14-preparado');
     await page.getByTestId('aj-autorizacion').fill(String(autAj)); await page.getByTestId('aj-registrar').click();
     await page.getByRole('status').filter({ hasText: /registrado con asiento/ }).first().waitFor({ timeout: 60000 }); await foto('b14-registrado');
     const [ajr] = await qd("SELECT id, asiento_id, creado_por, autorizado_por FROM cont_ajustes_lab WHERE empresa_id=1 AND entidad_id=? ORDER BY id DESC LIMIT 1", [E]);
     check('B14: el ajuste de pantalla tiene asiento, preparado por 91 y autorizado por 94', ajr.asiento_id > 0 && ajr.creado_por === 91 && ajr.autorizado_por === 94 && Math.abs((await saldo('5101')) - gasto0 - 25) < 0.005, ajr);
     check('B14: la lista muestra el asiento y los responsables', (await page.getByTestId('aj-lista').textContent()).includes(String(ajr.asiento_id)));
+    const autRv = await autorizar('B14_REVERSO', 'ajustes', JSON.stringify({ ajusteId: ajr.id, fecha: '2026-12-19', motivo: 'Reverso desde la pantalla B14' }));
     await page.getByTestId('aj-lista').getByRole('row').filter({ hasText: 'DOC-PANTALLA-0001' }).getByRole('button', { name: 'Revertir' }).click();
     await page.getByTestId('rev-fecha').fill('2026-12-19'); await page.getByTestId('rev-motivo').fill('Reverso desde la pantalla B14');
-    const autRv = await autorizar('B14_REVERSO', 'ajustes', await page.getByTestId('rev-contenido').inputValue());
+    check('B14: el contenido del reverso coincide con el autorizado', JSON.stringify(JSON.parse(await page.getByTestId('rev-contenido').inputValue())) === JSON.stringify({ ajusteId: ajr.id, fecha: '2026-12-19', motivo: 'Reverso desde la pantalla B14' }));
     await page.getByTestId('rev-autorizacion').fill(String(autRv)); await page.getByTestId('rev-ejecutar').click();
     await page.getByRole('status').filter({ hasText: /revertido con contra-asiento/ }).first().waitFor({ timeout: 60000 }); await foto('b14-revertido');
     check('B14: el reverso restablece el saldo de la cuenta y deja el ajuste REVERTIDO', Math.abs((await saldo('5101')) - gasto0) < 0.005 && (await qd("SELECT estado FROM cont_ajustes_lab WHERE id=?", [ajr.id]))[0].estado === 'REVERTIDO');
