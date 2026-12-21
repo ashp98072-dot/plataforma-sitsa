@@ -103,14 +103,15 @@ try {
     const rutasApi = []; const recorrer = d => { for (const e of fs.readdirSync(d, { withFileTypes: true })) { const p = `${d}/${e.name}`; if (e.isDirectory()) recorrer(p); else if (e.name === 'route.ts') rutasApi.push(p); } };
     for (const modulo of ['contabilidad', 'facturacion']) recorrer(`src/app/api/empresas/[slug]/${modulo}`);
     const urlDe = f => '/api/empresas/qa/' + f.replace('src/app/api/empresas/[slug]/', '').replace(/\/route\.ts$/, '').replace(/\/?\[\[\.\.\.[^\]]+\]\]/, '').replace(/\[\.\.\.[^\]]+\]/, 'x').replace(/\[[^\]]+\]/g, '1');
-    const apiFallidas = []; let apiOk = 0;
+    const apiFallidas = [], apiVivas = []; let apiOk = 0;
     // Un 5xx sin JSON solo es falla de compilación si el log de Next lo confirma (un handler que lanza por parámetros ficticios no cuenta).
     for (const f of rutasApi.sort()) {
       const u = `${urlDe(f)}?entidad=${insumos.entidadId}`; let bien = false, ultimo = '';
       for (let i = 1; i <= 4 && !bien; i++) { try { const w = await ctxA.request.get(`${BASE}${u}`, { timeout: T, failOnStatusCode: false }); const t = await w.text(); let json = true; try { JSON.parse(t); } catch { json = false; } ultimo = `${w.status()} ${json ? 'json' : 'sin-json'}`; bien = w.status() < 500 || json || !/Manifest file is empty|Unexpected end of JSON input/.test(nextLog.slice(-1500)); } catch (e) { ultimo = String(e).slice(0, 100); } if (!bien) await new Promise(x => setTimeout(x, 2500)); }
+      if (bien && /^[1-4]\d\d /.test(ultimo)) apiVivas.push(u);
       if (bien) apiOk++; else apiFallidas.push(`${u} → ${ultimo}`);
     }
-    urlsVivas = [...rutasPantalla, ...rutasApi.sort().map(f => `${urlDe(f)}?entidad=${insumos.entidadId}`)];
+    urlsVivas = [...rutasPantalla, ...apiVivas];   // solo las rutas que respondieron sin error 5xx: un handler que lanza hace que next dev avise a los navegadores abiertos y recarguen
     result.calentamientoApi = { rutas: rutasApi.length, compiladas: apiOk, fallidas: apiFallidas }; console.log('CALENTAMIENTO API', JSON.stringify({ rutas: rutasApi.length, compiladas: apiOk, fallidas: apiFallidas.slice(0, 10) }));
     assert(apiFallidas.length === 0, `Calentamiento API: rutas que no compilaron tras 4 intentos: ${apiFallidas.slice(0, 5).join(' | ')}`);
     result.calentamiento = { intentos, fallidas }; console.log('CALENTAMIENTO', JSON.stringify(result.calentamiento));
