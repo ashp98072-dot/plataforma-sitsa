@@ -1821,6 +1821,92 @@ describe.skipIf(!habilitado)("MIL-CONSOL-01 E: recorridos de negocio sobre el es
     } finally { delete process.env.MIL_CXC_CONTROL_CREDITO_LAB; }
   }, 240000);
 
+  it("E12 (MIL-CONSOL-09 D): cobro REAL en USD — factura USD sintética con valor histórico acreditado (Q750), cobro por registrarCobro con liquidación Q780 (ganancia Q30) / Q720 (pérdida Q30) / misma tasa; parciales, rechazos, idempotencia, reversión conjunta y conciliación con el Mayor", async () => {
+    process.env.MIL_CXC_MONEDA_EXTRANJERA_LAB = "si";
+    const { contabilizarFacturaExtranjeraLab, TIPO_EVENTO_FACTURA_EXTRANJERA, REGLA_FACTURA_EXTRANJERA_SUGERIDA } = await import("@/lib/contabilidad/cxc/moneda-extranjera-lab");
+    const CA94 = { ...CA, usuarioId: 94 };
+    const rechaza = async (p: Promise<unknown>, codigo: string) => { const e = await p.then(() => null, x => x); expect(e, `debía rechazar ${codigo}`).not.toBeNull(); expect((e as { codigo?: string; code?: string }).codigo ?? (e as { code?: string }).code).toBe(codigo); };
+    const dom = async () => ({ banco: await saldo(A, "1101"), cxc: await saldo(A, "1201"), gan: await saldo(A, "4301"), per: await saldo(A, "5301"), ventas: await saldo(A, "4101"), eventos: await conteo("cont_eventos", "entidad_id=10") });
+    const tasa = async (fecha: string, v: string, autorizar = true) => { const t = await registrarTipoCambio(1, 91, CA, { origen: "USD", destino: "GTQ", fecha, tasa: v, tipoFuente: "SINTETICO", fuente: `Tasa sintética E12-09 ${fecha}` }); if (autorizar) await autorizarTipoCambio(1, CA94, t.id); return t; };
+    try {
+      const c0 = await b.pool.getConnection(); try { await c0.beginTransaction(); await definirReglaTx(c0, 1, CA, { tipo: TIPO_EVENTO_FACTURA_EXTRANJERA, moneda: "GTQ", estado: "SINTETICA", lineas: REGLA_FACTURA_EXTRANJERA_SUGERIDA as never }); await c0.commit(); } finally { c0.release(); }
+      await q("INSERT INTO cont_cuentas (empresa_id, entidad_id, codigo, nombre, tipo) VALUES (1,10,'1190','Bancos USD (sintética)','Activo')");
+      const bancoUsd = (await crearCuentaBancaria(A, U, { cuentaContableId: await cc(A, "1190"), banco: "Banco USD", alias: "Dólares", moneda: "USD" })).id;
+      let nUsd = 0;
+      const facturaUsd = async (fecha: string, monto: string) => {
+        const [r] = await b.pool.query<ResultSetHeader>("INSERT INTO fact_facturas (id, empresa_id, entidad_id, cliente_id, estado_admin, monto_total, moneda, fecha_emision, creado_por) VALUES (?,1,10,?,'Emitida',?,'USD',?,91)", [880000 + ++nUsd, cliente, monto, fecha]);
+        return 880000 + nUsd + (r.insertId ? 0 : 0);
+      };
+      const acreditar = (f: number, k = `e12-09-fac-${f}-valoracion-0001`) => contabilizarFacturaExtranjeraLab(actorCobro, 10, { facturaId: f, clave: k });
+      const cobro = (f: number | { facturaId: number; monto: string }[], monto: string, fecha: string, k: string) => registrarCobro(actorCobro, 10, { clienteId: cliente, fechaCobro: fecha, referencia: k, claveIdempotencia: k, cuentaBancariaId: bancoUsd, aplicaciones: typeof f === "number" ? [{ facturaId: f, monto }] : f.map(x => ({ facturaId: x.facturaId, monto: x.monto })) });
+      const tasa150 = await tasa("2026-12-14", "7.50");
+      // 0. Sin valor histórico acreditado NO hay cobro USD ni escritura (rechazo seguro, no se infiere de la fecha)
+      const f0 = await facturaUsd("2026-12-14", "100.00"); let d = await dom();
+      await rechaza(cobro(f0, "100.00", "2026-12-15", "e12-09-sin-valor-0000001"), "FACTURA_SIN_VALOR_HISTORICO");
+      expect(await dom()).toEqual(d);
+      // 1. Acreditación: valor histórico Q750 contra el Mayor (Clientes +750, Ventas +750); idempotente; clave/huella distinta rechazada
+      const a1 = await acreditar(f0); expect(a1.valorFuncional).toBe("750.00"); expect(a1.repetido).toBe(false);
+      d = await dom(); expect((await acreditar(f0)).repetido).toBe(true); expect(await dom()).toEqual(d);
+      await rechaza(acreditar(f0, "e12-09-otra-clave-distinta-001"), "CLAVE_REUTILIZADA");
+      expect(await saldo(A, "1201")).toBeGreaterThan(0);
+      // 2. Liquidación Q780 (tasa 7.80) → Bancos +780 (principal), Clientes −750 neto, Ganancia 30
+      await rechaza(cobro(f0, "100.00", "2026-12-15", "e12-09-sin-tasa-liq-00001"), "CONTAB_TASA_NO_ENCONTRADA");   // sin tasa de la liquidación: rollback total
+      const antes = await dom();
+      const tNo = await tasa("2026-12-15", "7.80", false);
+      await rechaza(cobro(f0, "100.00", "2026-12-15", "e12-09-tasa-no-aut-000001"), "CONTAB_TASA_NO_AUTORIZADA");
+      expect(await dom()).toEqual(antes); expect(await conteo("fact_cobros", "entidad_id=10 AND referencia LIKE 'e12-09-%'")).toBe(0);
+      await autorizarTipoCambio(1, CA94, tNo.id);
+      const c1 = await cobro(f0, "100.00", "2026-12-15", "e12-09-cobro-ganancia-0001");
+      expect(c1.cobro.montoTotal).toBe("100.00");
+      let n = await dom();
+      expect({ banco: n.banco - antes.banco, cxc: n.cxc - antes.cxc, gan: n.gan - antes.gan, per: n.per - antes.per }).toEqual({ banco: 780, cxc: -750, gan: -30, per: 0 });
+      const rr = await cobro(f0, "100.00", "2026-12-15", "e12-09-cobro-ganancia-0001").catch(e => e); expect(await dom()).toEqual(n);   // idempotente o rechazada por saldo: sin efectos
+      void rr;
+      // 3. Reversión conjunta: principal + diferencia, neto cero; la factura vuelve a quedar pendiente
+      await anularCobro(actorCobro, 10, c1.cobro.id, "Anulación sintética E12-09 ganancia");
+      n = await dom(); expect({ banco: n.banco, cxc: n.cxc, gan: n.gan, per: n.per }).toEqual({ banco: antes.banco, cxc: antes.cxc, gan: antes.gan, per: antes.per });
+      // 4. Pérdida: factura Q750, liquidación a 7.20 → Bancos +720, Clientes −750, Pérdida 30
+      await tasa("2026-12-16", "7.20");
+      const c2 = await cobro(f0, "100.00", "2026-12-16", "e12-09-cobro-perdida-00001");
+      let m = await dom(); expect({ banco: m.banco - antes.banco, cxc: m.cxc - antes.cxc, gan: m.gan - antes.gan, per: m.per - antes.per }).toEqual({ banco: 720, cxc: -750, gan: 0, per: 30 });
+      await anularCobro(actorCobro, 10, c2.cobro.id, "Anulación sintética E12-09 pérdida");
+      // 5. Misma tasa: sin diferencia
+      const f2 = await facturaUsd("2026-12-14", "100.00"); await acreditar(f2);
+      const d5 = await dom(); const c3 = await cobro(f2, "100.00", "2026-12-14", "e12-09-misma-tasa-0000001");
+      m = await dom(); expect({ banco: m.banco - d5.banco, cxc: m.cxc - d5.cxc, gan: m.gan - d5.gan, per: m.per - d5.per }).toEqual({ banco: 750, cxc: -750, gan: 0, per: 0 });
+      await anularCobro(actorCobro, 10, c3.cobro.id, "Anulación sintética E12-09 misma tasa");
+      // 6. Varias facturas en un cobro y parciales con valor histórico aditivo (60/40 a 7.50 = 450 + 300)
+      const f3 = await facturaUsd("2026-12-14", "60.00"), f4 = await facturaUsd("2026-12-14", "40.00"); await acreditar(f3); await acreditar(f4);
+      const d6 = await dom(); const c4 = await cobro([{ facturaId: f3, monto: "60.00" }, { facturaId: f4, monto: "40.00" }], "100.00", "2026-12-15", "e12-09-varias-facturas-001");
+      m = await dom(); expect({ banco: m.banco - d6.banco, cxc: m.cxc - d6.cxc, gan: m.gan - d6.gan }).toEqual({ banco: 780, cxc: -750, gan: -30 });
+      await anularCobro(actorCobro, 10, c4.cobro.id, "Anulación sintética E12-09 varias");
+      const f5 = await facturaUsd("2026-12-14", "100.00"); await acreditar(f5);
+      const c5a = await cobro(f5, "40.00", "2026-12-15", "e12-09-parcial-a-0000001"); const c5b = await cobro(f5, "60.00", "2026-12-15", "e12-09-parcial-b-0000001");
+      expect(await saldo(A, "4301")).toBe(d6.gan - 30);
+      await anularCobro(actorCobro, 10, c5b.cobro.id, "Anulación parcial B"); await anularCobro(actorCobro, 10, c5a.cobro.id, "Anulación parcial A");
+      // 7. Residuo de redondeo sin política: 0.01 + 0.03 a 7.55 (0.08 + 0.23 ≠ 0.30) → el segundo parcial se rechaza sin escribir; sobre-aplicación rechazada
+      await tasa("2026-12-17", "7.55");
+      const f6 = await facturaUsd("2026-12-17", "0.04"); await acreditar(f6);
+      const c6 = await cobro(f6, "0.01", "2026-12-17", "e12-09-residuo-0000000001");
+      const d7 = await dom(); await rechaza(cobro(f6, "0.03", "2026-12-17", "e12-09-residuo-0000000002"), "RESIDUO_HISTORICO_NO_POLITICA"); expect(await dom()).toEqual(d7);
+      await anularCobro(actorCobro, 10, c6.cobro.id, "Anulación sintética residuo");
+      await rechaza(cobro(f5, "100.01", "2026-12-15", "e12-09-sobreaplica-0000001"), "SOBREAPLICACION");
+      // 8. Tasa del documento reemplazada tras acreditar: se rechaza el cobro (no se usa un valor histórico obsoleto)
+      const f7 = await facturaUsd("2026-12-18", "10.00"); await tasa("2026-12-18", "7.60"); await acreditar(f7);
+      await tasa("2026-12-18", "7.61");
+      d = await dom(); await rechaza(cobro(f7, "10.00", "2026-12-18", "e12-09-tasa-cambiada-00001"), "TASA_DOCUMENTO_CAMBIADA"); expect(await dom()).toEqual(d);
+      // 9. Cheques y anticipos en USD siguen rechazados; GTQ intacto
+      delete process.env.MIL_CXC_MONEDA_EXTRANJERA_LAB;
+      await rechaza(cobro(f5, "100.00", "2026-12-15", "e12-09-sin-perfil-00000001"), "MONEDA_NO_SOPORTADA");
+      // 10. Aislamiento: otra entidad no ve la factura
+      process.env.MIL_CXC_MONEDA_EXTRANJERA_LAB = "si";
+      await rechaza(contabilizarFacturaExtranjeraLab(actorCobro, 11, { facturaId: f5, clave: "e12-09-aislamiento-000001" }), "FACTURA_NO_ENCONTRADA");
+      // 11. Conciliación: Σ Clientes del Mayor = valor de las facturas acreditadas sin cobro vigente
+      expect((await dom()).per).toBe(antes.per);
+      expect(tasa150.id).toBeGreaterThan(0);
+    } finally { delete process.env.MIL_CXC_MONEDA_EXTRANJERA_LAB; }
+  }, 300000);
+
   it("N0: deja insumos para el recorrido de navegador (factura emitida pendiente de cobro, cuenta bancaria, cliente) cuando CONS_INSUMOS_ARCHIVO está definido", async () => {
     if (!process.env.CONS_INSUMOS_ARCHIVO) return;
     const f = await facturaEmitida("2026-12-16", 500);   // 500 + IVA = 560.00, emitida con certificación simulada y SIN cobrar

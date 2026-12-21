@@ -12,6 +12,7 @@ import { autorizarFiscalB1Tx } from '@/lib/contabilidad/autorizacion-fiscal-b1';
 import { bloquearAmbito } from '@/lib/contabilidad/ambito';
 import { exigirLab } from '@/lib/contabilidad/reportes/estados-lab';
 import { registrarIngresoTx, reversarIngresoTx } from '@/lib/tesoreria/ingresos';
+import { exigirOrigenMonedaExtranjeraTx, liquidarCobroExtranjeroTx, reversarCobroExtranjeroTx } from '@/lib/contabilidad/cxc/moneda-extranjera-lab';
 import { ajustesNotasLab, expresionAjustesNotasLab } from '@/lib/contabilidad/cxc/ajustes-notas-lab';
 import { conexionFiscalActual } from '@/lib/contabilidad/conexion-fiscal-contexto';
 import { aplicarCuotasCobroTx, existePlanCuotasTx, registrarReversionCuotasTx, tieneHistorialMovimientosTx } from '@/lib/contabilidad/cxc/cuotas-cobro-lab';
@@ -222,7 +223,11 @@ export async function registrarCobro(actor: ActorCobro, entidadId: number, entra
         if (!aplicable || !cheque.evidenciaAcreditacion?.trim() || !cheque.acreditadoPor || !cheque.solicitadoPor || cheque.acreditadoPor === cheque.solicitadoPor) throw new ErrorCobro(motivoBloqueo || 'Cheque sin acreditación independiente y evidencia válida.',409,'CHEQUE_NO_DISPONIBLE');
         if (cheque.terceroRef !== `CXC-CLIENTE:${v.clienteId}` || cheque.cuentaBancariaId !== entrada.cuentaBancariaId || cheque.moneda !== moneda || !new Decimal(cheque.monto).eq(v.total) || !cheque.fechaConsignacion || v.fechaCobro < cheque.fechaConsignacion) throw new ErrorCobro('El cheque no coincide con el cliente, cuenta, moneda, importe o fecha del cobro.',409,'CHEQUE_DATOS_INCOMPATIBLES');
       }
-      if (entrada.cuentaBancariaId !== undefined && moneda !== 'GTQ') throw new ErrorCobro('La liquidacion de cobros en moneda extranjera aun no esta habilitada.',409,'MONEDA_NO_SOPORTADA');
+      if (entrada.cuentaBancariaId !== undefined && moneda !== 'GTQ') {
+        // E12 (laboratorio): solo con perfil habilitado y valor histórico acreditado de cada factura; si no, el rechazo seguro de siempre.
+        if (entrada.chequeRecibidoId !== undefined) throw new ErrorCobro('La liquidacion de cobros en moneda extranjera aun no esta habilitada.',409,'MONEDA_NO_SOPORTADA');
+        await exigirOrigenMonedaExtranjeraTx(c, actor, entidadId, ids, moneda);
+      }
       let cobroId: number;
       try {
         const [r] = await c.execute<ResultSetHeader>(
@@ -244,6 +249,7 @@ export async function registrarCobro(actor: ActorCobro, entidadId: number, entra
           fecha: v.fechaCobro, moneda, monto: v.total, referencia: v.referencia,
         });
         if (!ingreso.contabilizacion) throw new ErrorCobro('El ingreso requiere una regla contable de laboratorio vigente.', 409, 'REGLA_CONTABLE_REQUERIDA');
+        if (moneda !== 'GTQ') await liquidarCobroExtranjeroTx(c, actor, entidadId, { cobroId, moneda, monto: v.total, fecha: v.fechaCobro, aplicaciones: v.aplicaciones.map(a => ({ facturaId: a.facturaId, monto: a.monto })), cobradoPrevio: new Map([...cobrado].map(([k, x]) => [k, new Decimal(String(x))])) });
       }
       for (const a of v.aplicaciones) {
         if (modoLaboratorioSintetico() && process.env.MIL_CXC_CUOTAS_LAB === 'si') {
@@ -305,6 +311,7 @@ export async function anularCobro(actor: ActorCobro, entidadId: number, cobroId:
       await exigirLab(c);
       const reverso = await reversarIngresoTx(c, { empresaId: actor.empresaId, entidadId }, { id: actor.usuarioId }, { origenTipo: 'CXC_COBRO', origenId: cobroId, motivo });
       if (!reverso.reverso && !reverso.reutilizado) throw new ErrorCobro('No se pudo acreditar el reverso contable.', 409, 'REVERSO_CONTABLE_REQUERIDO');
+      await reversarCobroExtranjeroTx(c, actor, entidadId, { cobroId, fecha: new Date(Date.now() - 6 * 3600000).toISOString().slice(0, 10), motivo });
     }
     if (String(cab[0].huella).startsWith('H')) {
       const [vinculos]=await c.query<RowDataPacket[]>('SELECT cheque_id FROM cxc_cheque_cobro_lab WHERE empresa_id=? AND entidad_id=? AND cobro_id=? FOR UPDATE',[actor.empresaId,entidadId,cobroId]);

@@ -85,6 +85,7 @@
     "sql/mil-cxc-cuotas-lab.sql",
     "sql/mil-cxc-compensacion-lab.sql",
     "sql/mil-cxc-compensacion-autorizacion-lab.sql",
+    "sql/mil-cxc-factura-extranjera-lab.sql",
   "scripts/prototipos/mil-cont04/migracion-candidata-laboratorio.sql",
   "docs/reportes-semanales/borrador-sql/REP-SEM-03-001-modelo-reportes-semanales.sql",
   "docs/reportes-semanales/borrador-sql/REP-SEM-06-001-tarifas-adopcion-aditivo.sql",
