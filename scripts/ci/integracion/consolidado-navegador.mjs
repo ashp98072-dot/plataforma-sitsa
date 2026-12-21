@@ -54,6 +54,9 @@ try {
   await ctxA.addCookies([{ name: 'sitsa_session', value: await token(91, 'u91', 1, 'qa'), url: BASE }]);
   const ctxB = await browser.newContext(); await ctxB.addCookies([{ name: 'sitsa_session', value: await token(98, 'u98', 2, 'qb'), url: BASE }]);
   page = await ctxA.newPage();
+  // MIL-CONSOL-10B: evidencia HTTP de fallas del servidor (ruta, estado y primeros bytes del cuerpo) — solo diagnóstico, no cambia ninguna aserción.
+  result.http5xx = [];
+  page.on('response', async r => { if (r.status() >= 500) { let cuerpo = ''; try { cuerpo = (await r.text()).slice(0, 300); } catch { cuerpo = '(sin cuerpo)'; } result.http5xx.push({ url: r.url().replace(BASE, ''), status: r.status(), cuerpo, nextLogCola: nextLog.slice(-400) }); if (result.http5xx.length > 40) result.http5xx.shift(); } });
   // Estabilidad (MIL-CONSOL-05 C): next dev sirve el HTML antes de que React hidrate; interactuar antes produce «Router action dispatched before initialization». Cada navegación espera a que la red quede inactiva (hidratación terminada); no es un reintento y no oculta errores de negocio.
   { const irA = page.goto.bind(page); page.goto = async (u, o) => { const r = await irA(u, o); await page.waitForLoadState('networkidle', { timeout: 45000 }).catch(() => { console.log('AVISO red no quedó inactiva tras', String(u).split('?')[0]); }); return r; }; }
   const T = 180000, API = `${BASE}/api/empresas/qa`, E = insumos.entidadId, EM = insumos.entidadMigracionId;
@@ -84,6 +87,16 @@ try {
       ...['transitos', 'transferencias', 'movimientos', 'disponibilidad', 'cheques-obligaciones'].map(n => `${RA}/tesoreria/${n}?entidad=${E0}`), ...['transitos/liquidar/1', 'transitos/desconciliar/1', 'transitos/historial/1', 'formatos-cheque', 'formatos-cheque/verificar/1', 'formatos-cheque/vista-previa/1', 'formatos-cheque/aprobar/1', 'formatos-cheque/retirar/1', 'formatos-cheque/historial', 'cheques-recibidos', 'cheques-recibidos/historial/1', 'cheques-recibidos/custodiar/1', 'cheques-recibidos/consignar/1', 'cheques-recibidos/confirmar/1', 'cheques-recibidos/acreditar/1', 'cheques-recibidos/rechazar/1', 'cheques-recibidos/cancelar/1', 'cheques-recibidos/politica', 'vouchers', 'vouchers/series', 'vouchers/historial/1', 'vouchers/autorizar/1', 'vouchers/anular/1', 'vouchers/reimprimir/1', 'vouchers/numeracion/1', 'vouchers/series/activar/1'].map(n => `${RA}/tesoreria/${n}?entidad=${E0}`)]) {
       for (let i = 0; i < 4; i++) { let st = 0; try { st = (await ctxA.request.get(`${BASE}${r}`, { timeout: T })).status(); } catch { /* reintento */ } if (st > 0 && st < 500) break; await new Promise(x => setTimeout(x, 3000)); }
     } }
+
+  // MIL-CONSOL-10B — Calentamiento determinista de next dev (causa raíz de «Unexpected end of JSON input» / «Manifest file is empty»: compilar /_error y una página a la vez deja un manifiesto vacío).
+  // Se compila /_error primero (ruta inexistente), y luego CADA pantalla una por una, exigiendo HTML real (no vacío ni 5xx). Esto es preparación del servidor: las aserciones de negocio siguen sin reintentos.
+  { const intentos = {};
+    const calentar = async (ruta, esperaHtml) => { let ultimo = ''; for (let i = 1; i <= 4; i++) { try { const w = await ctxA.request.get(`${BASE}${ruta}`, { timeout: T, failOnStatusCode: false }); const t = await w.text(); ultimo = `${w.status()} ${t.length}b`; if (w.status() < 500 && (!esperaHtml || /<html|<!DOCTYPE/i.test(t))) { intentos[ruta] = i; return true; } } catch (e) { ultimo = String(e).slice(0, 120); } await new Promise(x => setTimeout(x, 3000)); } result.http.push({ metodo: 'GET', ruta: `CALENTAMIENTO ${ruta}`, status: ultimo }); return false; };
+    await calentar('/ruta-que-no-existe-10b', true);
+    const rutasPantalla = ['/e/qa/contabilidad', '/e/qa/contabilidad/reportes', '/e/qa/contabilidad/cxc', '/e/qa/contabilidad/cxp', '/e/qa/contabilidad/tesoreria', '/e/qa/contabilidad/notas-fiscales', '/e/qa/contabilidad/estados', '/e/qa/contabilidad/periodos', '/e/qa/contabilidad/migracion-neutral', '/e/qa/facturacion', '/e/qa/reportes'];
+    const fallidas = []; for (const r of rutasPantalla) if (!await calentar(r, true)) fallidas.push(r);
+    result.calentamiento = { intentos, fallidas }; console.log('CALENTAMIENTO', JSON.stringify(result.calentamiento));
+    assert(fallidas.length === 0, `Calentamiento: pantallas que no compilaron tras 4 intentos: ${fallidas.join(', ')}`); }
 
   // ---------- 1) Pantallas de cada recorrido (lectura con la guarda REAL) ----------
   const pantallas = [
@@ -752,6 +765,7 @@ try {
   result.error = String(e?.stack || e).slice(0, 3000);
   try { if (page) await page.screenshot({ path: `${out}/error.png`, fullPage: true }); } catch { /* sin captura */ }
   fs.writeFileSync(`${out}/next.log`, nextLog.slice(-20000)); console.log('NEXT LOG (cola):', nextLog.slice(-3000));
+  console.log('HTTP 5xx del navegador:', JSON.stringify(result.http5xx ?? [], null, 1).slice(0, 4000));
   throw e;
 } finally {
   fs.writeFileSync(`${out}/resultados.json`, JSON.stringify(result, null, 2));
