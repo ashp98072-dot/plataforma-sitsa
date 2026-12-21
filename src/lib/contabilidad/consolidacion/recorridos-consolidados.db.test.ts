@@ -22,6 +22,7 @@ import { guardarClasificacion } from "@/lib/contabilidad/estados/estados";
 import { registrarRecepcionEnLaboratorio } from "@/lib/compras/recepcion-nucleo-laboratorio";
 import { registrarFactura } from "@/lib/contabilidad/cxp/facturas";
 import { registrarNotaCreditoCxp } from "@/lib/contabilidad/cxp/nota-credito";
+import { asignarRolControladoLab, historialRolLab, validarRolesDeOperacionLab } from "@/lib/contabilidad/cuentas-rol-control-lab";
 import { habilitarOperacion as habilitarOp10b, reversarOperacion } from "@/lib/contabilidad/operaciones/operaciones";
 import { registrarMonedaFacturaCxpLab } from "@/lib/contabilidad/cxp/anticipos-lab";
 import { contabilizarObligacionCxp } from "@/lib/contabilidad/cxp/obligacion";
@@ -1990,6 +1991,56 @@ describe.skipIf(!habilitado)("MIL-CONSOL-01 E: recorridos de negocio sobre el es
     expect(await aux() - aux0).toBe(1500);
     await habilitarOp10b(1, CA, "CXP_NOTA_CREDITO_DIRECTA", false);
   }, 300000);
+
+  it("A09 (MIL-CONSOL-10B D): cuentas por rol con vigencia, historial insert-only, autorización independiente y validación previa; rechaza cuentas inexistentes, inactivas, agrupadoras, ajenas y compartidas con otro rol", async () => {
+    const rol = "GASTO_DEPRECIACION", tipo = "ZZ_PRUEBA_A09";
+    const ins = async (codigo: string) => Number(((await b.pool.query("INSERT INTO cont_cuentas(empresa_id,entidad_id,codigo,nombre,tipo) VALUES (1,10,?,?,'Gasto')", [codigo, `Cuenta ${codigo}`])) as unknown as [{ insertId: number }])[0].insertId);
+    const x1 = await ins("5901"), x2 = await ins("5902"), inactiva = await ins("5903"), agr = await ins("5904"), hija = await ins("5905");
+    await b.pool.query("UPDATE cont_cuentas SET activa=0 WHERE id=?", [inactiva]);
+    await b.pool.query("INSERT INTO cont_cuentas_jerarquia_lab (empresa_id, entidad_id, cuenta_id, padre_id, imputable) VALUES (1,10,?,NULL,0),(1,10,?,?,1)", [agr, hija, agr]);
+    const previo = ((await q("SELECT cuenta_id FROM cont_cuentas_rol WHERE empresa_id=1 AND entidad_id=10 AND rol=? AND activa=1", [rol])) as RowDataPacket[])[0]?.cuenta_id as number | undefined;
+    const nHist = () => conteo("cont_cuentas_rol_hist_lab", `entidad_id=10 AND rol='${rol}'`);
+    const h0 = await nHist(), base = { rol, vigenteDesde: "2026-12-01", motivo: "Configuración sintética A09", autorizadoPor: 92 };
+    const as = (cuentaId: unknown, extra: Record<string, unknown> = {}, k = clave("rol")) => asignarRolControladoLab(1, CA, { ...base, cuentaId, clave: k, ...extra });
+    // rechazos sin efectos
+    await expect(as(999999)).rejects.toMatchObject({ codigo: "CUENTA_INEXISTENTE" });
+    await expect(as(inactiva)).rejects.toMatchObject({ codigo: "CUENTA_INACTIVA" });
+    await expect(as(agr)).rejects.toMatchObject({ codigo: "CUENTA_NO_IMPUTABLE" });
+    await expect(as(await cc(B, "1101"))).rejects.toMatchObject({ codigo: "CUENTA_INEXISTENTE" });      // cuenta de OTRA entidad
+    await expect(as(await cc(A, "1201"))).rejects.toMatchObject({ codigo: "ROL_INCOMPATIBLE" });         // ya es la cuenta del rol CLIENTES
+    await expect(as(x1, { autorizadoPor: 91 })).rejects.toMatchObject({ codigo: "AUTORIZACION_INDEPENDIENTE" });
+    await expect(as(x1, { autorizadoPor: 93 })).rejects.toMatchObject({ codigo: "AUTORIZADOR_SIN_B1" });
+    await expect(as(x1, { rol: "ROL_INVENTADO" })).rejects.toMatchObject({ codigo: "ROL_DESCONOCIDO" });
+    await expect(as(x1, { motivo: "x" })).rejects.toMatchObject({ codigo: "CAMPO_INVALIDO" });
+    await expect(as(x1, { vigenteDesde: "2026-02-31" })).rejects.toBeDefined();
+    expect(await nHist()).toBe(h0);
+    // asignación, idempotencia y cambio con historial
+    const k1 = clave("rol"), a1 = await as(x1, {}, k1);
+    expect(a1.repetido).toBe(false); expect((await as(x1, {}, k1)).repetido).toBe(true);
+    await expect(as(x2, {}, k1)).rejects.toMatchObject({ codigo: "CLAVE_REUTILIZADA" });
+    await expect(as(x1)).rejects.toMatchObject({ codigo: "SIN_CAMBIO" });
+    await as(x2, { vigenteDesde: "2026-12-15", motivo: "Cambio sintético A09" });
+    expect(Number(((await q("SELECT cuenta_id FROM cont_cuentas_rol WHERE empresa_id=1 AND entidad_id=10 AND rol=?", [rol])) as RowDataPacket[])[0].cuenta_id)).toBe(x2);
+    const hist = (await historialRolLab(1, CA, rol)).slice(-2);
+    expect(hist).toMatchObject([{ accion: previo == null ? "ASIGNAR" : "CAMBIAR", nueva: x1, hechoPor: 91, autorizadoPor: 92 }, { accion: "CAMBIAR", anterior: x1, nueva: x2, vigenteDesde: "2026-12-15" }]);
+    expect(await nHist()).toBe(h0 + 2);
+    // insert-only
+    await expect(b.pool.query("UPDATE cont_cuentas_rol_hist_lab SET motivo='alterado' WHERE rol=?", [rol])).rejects.toBeDefined();
+    await expect(b.pool.query("DELETE FROM cont_cuentas_rol_hist_lab WHERE rol=?", [rol])).rejects.toBeDefined();
+    // aislamiento: otra entidad no ve ni cambia el historial; otra empresa/entidad sin B1 no escribe
+    expect((await historialRolLab(1, { ...CA, entidadId: 11, usuarioId: 91 }, rol).catch(() => [])).length).toBe(0);
+    // validación previa: una regla cuyo rol resuelve a cuenta activa e imputable pasa; si la cuenta se inactiva o falta el rol, se informa SIN escribir
+    await b.pool.query("INSERT INTO cont_reglas (empresa_id, entidad_id, tipo_evento, version, moneda, estado, creado_por) VALUES (1,10,?,1,'GTQ','SINTETICA',91)", [tipo]);
+    const rid = Number(((await q("SELECT id FROM cont_reglas WHERE empresa_id=1 AND entidad_id=10 AND tipo_evento=?", [tipo])) as RowDataPacket[])[0].id);
+    await b.pool.query("INSERT INTO cont_regla_lineas (empresa_id, entidad_id, regla_id, orden, rol, lado, concepto) VALUES (1,10,?,1,?,'DEBE','MONTO'),(1,10,?,2,'BANCOS','HABER','MONTO')", [rid, rol, rid]);
+    expect(await validarRolesDeOperacionLab(1, CA, tipo)).toMatchObject({ reglaVigente: true, ok: true, faltantes: [] });
+    await b.pool.query("UPDATE cont_cuentas SET activa=0 WHERE id=?", [x2]);
+    expect(await validarRolesDeOperacionLab(1, CA, tipo)).toMatchObject({ ok: false, faltantes: [{ rol, motivo: "CUENTA_INACTIVA" }] });
+    expect(await validarRolesDeOperacionLab(1, CA, "TIPO_SIN_REGLA")).toMatchObject({ reglaVigente: false, ok: false });
+    await b.pool.query("UPDATE cont_cuentas SET activa=1 WHERE id=?", [x2]);
+    // restablece la configuración previa (con historial) para no alterar otros recorridos
+    if (previo != null) await as(previo, { vigenteDesde: "2026-12-16", motivo: "Restablece configuración previa" });
+  }, 240000);
 
   it("E05/E10/E14 (MIL-CONSOL-10): cobros parciales, totales y multifactura con escritores reales — saldos, asientos y efecto bancario; anulación con contra-asiento, concurrente e idempotente; restauración exacta de cartera y Mayor", async () => {
     const dom = async () => ({ banco: await saldo(A, "1101"), cxc: await saldo(A, "1201"), eventos: await conteo("cont_eventos", "entidad_id=10"), ingresos: await conteo("tes_ingresos_lab", "entidad_id=10 AND estado='REGISTRADO'"), cobros: await conteo("fact_cobros", "entidad_id=10 AND estado<>'ANULADO'") });
