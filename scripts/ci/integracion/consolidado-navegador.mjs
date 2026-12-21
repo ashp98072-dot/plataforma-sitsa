@@ -65,9 +65,10 @@ try {
   // Si el servidor de desarrollo falla al compilar una ruta (500 sin cuerpo JSON: «Manifest file is empty»), el handler NO llegó a ejecutarse: se reintenta (hasta 3 veces); toda escritura es idempotente o conserva su guarda.
   // Abre una pestaña de las pantallas de laboratorio; si el servidor de desarrollo recargó la página y se perdió el estado, la reubica (recarga + entidad) y reintenta
   const contiene = async (id, t) => { try { await page.waitForFunction(([i, x]) => (document.querySelector(`[data-testid="${i}"]`)?.textContent ?? '').includes(x), [id, t], { timeout: 30000 }); return true; } catch { return false; } };   // las listas se recargan de forma asíncrona tras cada acción
+  const asegurar = async ruta => { for (let i = 0; i < 8; i++) { try { const w = await ctxA.request.get(`${BASE}${ruta}`, { timeout: T, failOnStatusCode: false }); const t = await w.text(); if (w.status() < 500 && /<html|<!DOCTYPE/i.test(t)) return; } catch { /* servidor ocupado compilando */ } await new Promise(x => setTimeout(x, 3000)); } };   // next dev: confirma que la página compila antes de abrirla con el navegador (preparación del servidor, no aserción)
   const abrirTab = async (nombre, etiquetaEntidad = 'Entidad fiscal') => { for (let i = 0; i < 3; i++) { try { await page.getByRole('tab', { name: nombre }).click({ timeout: 20000 }); return; } catch (e) { if (i === 2) throw e; console.log(`AVISO pestaña «${nombre}» no disponible; recarga ${i + 1}`); await page.reload({ waitUntil: 'domcontentloaded', timeout: T }).catch(async () => { console.log('AVISO la recarga fue abortada por un refresco completo de next dev; se espera la carga'); await page.waitForLoadState('domcontentloaded', { timeout: T }); }); await page.getByLabel(etiquetaEntidad).selectOption(String(E)); } } };
   // Sección de LECTURA del navegador: si el servidor de desarrollo recarga la página a mitad de camino, se reubica y se repite la sección completa (los controles que fallaron se descartan del conteo)
-  const enSeccion = async (nombre, fn) => { for (let i = 0; i < 3; i++) { const marca = result.pruebas.length; try { await fn(); return; } catch (e) { result.pruebas.length = marca; if (i === 2) throw e; console.log(`AVISO sección «${nombre}» se repite (${i + 1}): ${String(e.message).split('\n')[0].slice(0, 160)} · url=${page.url().replace(BASE, '')} · cuerpo=${(await page.evaluate(() => document.body.innerText.replace(/\s+/g, ' ').slice(0, 240)).catch(() => '')) }`); await page.reload({ waitUntil: 'domcontentloaded', timeout: T }).catch(() => {}); await page.getByLabel('Entidad fiscal').selectOption(String(E)).catch(() => {}); } } };
+  const enSeccion = async (nombre, fn) => { for (let i = 0; i < 3; i++) { const marca = result.pruebas.length; try { await fn(); return; } catch (e) { result.pruebas.length = marca; if (i === 2) throw e; console.log(`AVISO sección «${nombre}» se repite (${i + 1}): ${String(e.message).split('\n')[0].slice(0, 160)} · url=${page.url().replace(BASE, '')} · cuerpo=${(await page.evaluate(() => document.body.innerText.replace(/\s+/g, ' ').slice(-500)).catch(() => '')) }`); await page.reload({ waitUntil: 'domcontentloaded', timeout: T }).catch(() => {}); await page.getByLabel('Entidad fiscal').selectOption(String(E)).catch(() => {}); } } };
   const http = async (ctx, metodo, ruta, data) => { let r, j = null; for (let i = 0; i < 3; i++) { r = await ctx.request.fetch(`${BASE}${ruta}`, { method: metodo, data, timeout: T, headers: { 'content-type': 'application/json' } }); j = null; try { j = await r.json(); } catch { /* sin cuerpo */ } if (!(r.status() >= 500 && j === null)) break; console.log(`AVISO ${metodo} ${ruta.split('?')[0]} → ${r.status()} sin cuerpo; reintento ${i + 1}`); await new Promise(res => setTimeout(res, 2500)); } result.http.push({ metodo, ruta: ruta.split('?')[0], status: r.status() }); return { status: r.status(), json: j, resp: r }; };
 
   // Descarga por la interfaz; si el servidor de desarrollo falla de forma transitoria (error interno de Next al compilar), se reintenta el MISMO enlace por la API y se registra.
@@ -814,7 +815,7 @@ try {
     const ctx94 = await browser.newContext({ viewport: { width: 1440, height: 1000 } }); await ctx94.addCookies([{ name: 'sitsa_session', value: await token(94, 'u94', 1, 'qa'), url: BASE }]);
     const ctx93 = await browser.newContext(); await ctx93.addCookies([{ name: 'sitsa_session', value: await token(93, 'u93', 1, 'qa'), url: BASE }]);
     const p94 = await ctx94.newPage();
-    const abrir = async (pg, ruta) => { await pg.goto(`${BASE}/e/qa/contabilidad/${ruta}`, { waitUntil: 'domcontentloaded', timeout: T }); await pg.getByLabel('Entidad fiscal').selectOption(String(E)); };
+    const abrir = async (pg, ruta) => { await asegurar(`/e/qa/contabilidad/${ruta}`); await pg.goto(`${BASE}/e/qa/contabilidad/${ruta}`, { waitUntil: 'domcontentloaded', timeout: T }); await pg.getByLabel('Entidad fiscal').selectOption(String(E)); };
     const autorizar = async (operacion, ruta, contenido) => {
       await abrir(p94, ruta); await p94.getByRole('tab', { name: 'Autorizar' }).click();
       await p94.getByTestId('aut-operacion').selectOption(operacion); await p94.getByTestId('aut-contenido').fill(contenido); await p94.getByTestId('aut-emitir').click();
@@ -924,7 +925,7 @@ try {
     const FL = '/api/empresas/qa/contabilidad/reportes-lab/flujo-efectivo';
     const ctx93 = await browser.newContext(); await ctx93.addCookies([{ name: 'sitsa_session', value: await token(93, 'u93', 1, 'qa'), url: BASE }]);
     const antes = [Number((await qd('SELECT COUNT(*) n FROM cont_asientos'))[0].n), Number((await qd('SELECT COUNT(*) n FROM fact_cobros'))[0].n), Number((await qd('SELECT COUNT(*) n FROM cxp_pagos'))[0].n)];
-    await page.goto(`${BASE}/e/qa/contabilidad/flujo-efectivo`, { waitUntil: 'domcontentloaded', timeout: T });
+    await asegurar('/e/qa/contabilidad/flujo-efectivo'); await page.goto(`${BASE}/e/qa/contabilidad/flujo-efectivo`, { waitUntil: 'domcontentloaded', timeout: T });
     await page.getByLabel('Entidad fiscal').selectOption(String(E));
     await page.getByTestId('fl-aviso').waitFor({ timeout: 60000 });
     await page.getByTestId('fl-gran').selectOption('MES'); await page.getByTestId('fl-periodos').fill('3');
@@ -947,7 +948,7 @@ try {
     const RF = '/api/empresas/qa/facturacion/fel-lab/reconciliacion';
     const ctx93 = await browser.newContext(); await ctx93.addCookies([{ name: 'sitsa_session', value: await token(93, 'u93', 1, 'qa'), url: BASE }]);
     const docs0 = Number((await qd('SELECT COUNT(*) n FROM fel_documentos'))[0].n);
-    await page.goto(`${BASE}/e/qa/contabilidad/reconciliacion-fiscal`, { waitUntil: 'domcontentloaded', timeout: T });
+    await asegurar('/e/qa/contabilidad/reconciliacion-fiscal'); await page.goto(`${BASE}/e/qa/contabilidad/reconciliacion-fiscal`, { waitUntil: 'domcontentloaded', timeout: T });
     await page.getByLabel('Entidad fiscal').selectOption(String(E));
     await page.getByTestId('rec-ejecutar').waitFor({ timeout: 60000 }); await foto('d11-ejecucion');
     await page.getByTestId('rec-limite').fill('10'); await page.getByTestId('rec-ejecutar').click();
@@ -978,7 +979,7 @@ try {
     const buenas = 'Fecha;Descripcion;Referencia;Debito;Credito;Saldo\n01/11/2027;Deposito navegador;NAV-G11-1;;100,50;1.100,50\n02/11/2027;Pago navegador;NAV-G11-2;20,00;;1.080,50\n';
     const malas = 'Fecha;Descripcion;Referencia;Debito;Credito;Saldo\n31/02/2027;Fecha imposible;NAV-G11-3;;5,00;5,00\n03/11/2027;Ambigua;NAV-G11-4;5,00;5,00;5,00\n';
     const abrir = async () => {
-      await page.goto(`${BASE}/e/qa/contabilidad/importacion-extractos`, { waitUntil: 'domcontentloaded', timeout: T });
+      await asegurar('/e/qa/contabilidad/importacion-extractos'); await page.goto(`${BASE}/e/qa/contabilidad/importacion-extractos`, { waitUntil: 'domcontentloaded', timeout: T });
       await page.getByLabel('Entidad fiscal').selectOption(String(E));
       await page.getByTestId('imp-cuenta').waitFor({ timeout: 60000 }); await page.getByTestId('imp-cuenta').selectOption(String(cuenta));
     };
@@ -1038,7 +1039,7 @@ try {
     check('D05 crédito: la emisión contabiliza la venta (Clientes +1,120) sin ingresar dinero', Math.abs((await saldo('1201')) - m0.cxc - 1120) < 0.005 && (await cnt('tes_ingresos_lab', `entidad_id=${E} AND estado='REGISTRADO'`)) === m0.ing);
     const f1 = await flujo();
     check('D05 crédito: la proyección de flujo muestra el cobro esperado de Q1,120 en su semana de vencimiento', f1.st === 200 && Math.abs(f1.entradas - f0.entradas - 1120) < 0.005, { f0, f1 });
-    await page.goto(`${BASE}/e/qa/contabilidad/flujo-efectivo`, { waitUntil: 'domcontentloaded', timeout: T }); await page.getByLabel('Entidad fiscal').selectOption(String(E)); await page.getByTestId('fl-aviso').waitFor({ timeout: 60000 }); await foto('d05-flujo-credito');
+    await asegurar('/e/qa/contabilidad/flujo-efectivo'); await page.goto(`${BASE}/e/qa/contabilidad/flujo-efectivo`, { waitUntil: 'domcontentloaded', timeout: T }); await page.getByLabel('Entidad fiscal').selectOption(String(E)); await page.getByTestId('fl-aviso').waitFor({ timeout: 60000 }); await foto('d05-flujo-credito');
     const p1 = await cobrar(d.credito, '420.00', 'NAV-D05-1', 'nav-d05-cobro-parcial-01');
     check('D05 crédito: el cobro parcial de 420.00 responde 201 y deja saldo 700.00', p1.status === 201 && Math.abs(await saldoFact(d.credito) - 700) < 0.005, p1.json);
     const f2 = await flujo(); check('D05 crédito: el cobro efectuado deja de ser cobro futuro (flujo +700)', Math.abs(f2.entradas - f0.entradas - 700) < 0.005, { f0, f2 });
