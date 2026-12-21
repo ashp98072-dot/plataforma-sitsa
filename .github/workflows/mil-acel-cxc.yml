@@ -137,8 +137,11 @@ jobs:
       - run: npm ci --no-audit --no-fund
       - run: npx vitest run 'src/app/api/empresas/[slug]/contabilidad/cxc/anticipos-lab/route.test.ts' --no-file-parallelism
       - run: npx vitest run 'src/app/api/empresas/[slug]/contabilidad/cxc/antiguedad/route.test.ts' src/lib/facturacion/antiguedad-cxc-excel.test.ts src/lib/facturacion/antiguedad-cxc-rutas.test.ts --no-file-parallelism
+      - run: npx vitest run 'src/app/api/empresas/[slug]/contabilidad/cxc/compensaciones-lab/route.test.ts' --no-file-parallelism
       - run: npx vitest run src/lib/contabilidad/cxc/condiciones.test.ts --no-file-parallelism
       - run: npx vitest run src/lib/contabilidad/cxc/limite-credito-contrato.test.ts --no-file-parallelism
+      - run: npx vitest run src/lib/contabilidad/cxc/distribucion-cuotas.test.ts src/lib/contabilidad/cxc/compensaciones-saldo-lab.test.ts src/lib/contabilidad/cxc/compensaciones-integradas-lab.test.ts --no-file-parallelism
+      - run: npx vitest run src/lib/contabilidad/cxp/anticipos-saldo-compensacion.test.ts src/lib/contabilidad/cxp/compensaciones-reversion.test.ts src/lib/contabilidad/cxp/pagos-invariantes.test.ts --no-file-parallelism
       - run: npx vitest run 'src/app/api/empresas/[slug]/contabilidad/cxc/vencimientos-lab/route.test.ts' --no-file-parallelism
       - run: npx vitest run 'src/app/api/empresas/[slug]/contabilidad/cxc/estado-cuenta-lab/route.test.ts' --no-file-parallelism
   navegador-estado:
@@ -211,3 +214,65 @@ jobs:
           name: mil-acel-cxc-regresion
           path: artifacts/mil-cont05d-navegador/
           if-no-files-found: warn
+  compensaciones-saldo-mariadb:
+    runs-on: ubuntu-24.04
+    services:
+      mariadb:
+        image: mirror.gcr.io/library/mariadb:11.8.9@sha256:e1d5495f445654134f226f55a41ce0da227116f6f27f283101f405c794d841fc
+        env:
+          MARIADB_ALLOW_EMPTY_ROOT_PASSWORD: '1'
+          MARIADB_ROOT_HOST: '%'
+        ports: ['127.0.0.1:3407:3306']
+        options: >-
+          --health-cmd="healthcheck.sh --connect --innodb_initialized"
+          --health-interval=5s --health-timeout=5s --health-retries=20
+    steps:
+      - uses: actions/checkout@v4.2.2
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4.4.0
+        with:
+          node-version: '22'
+          cache: npm
+      - run: npm ci --no-audit --no-fund
+      - name: Saldos de compensacion en base desechable
+        env:
+          CXC_COMPENSACIONES_CI: si
+          MIL06_ESTADOS_LAB: si
+          MIL06_PERFIL_LAB: github-actions-linux
+          DB_USER: mil06_ci
+          DB_NAME: mil06_ci_desechable
+          DB_HOST: 127.0.0.1
+          DB_PORT: '3407'
+        run: npx vitest run src/lib/contabilidad/cxc/compensaciones-saldo-lab.db.test.ts
+  consolidado-cxc-extensiones:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    services:
+      mariadb:
+        image: mirror.gcr.io/library/mariadb:11.8.9@sha256:e1d5495f445654134f226f55a41ce0da227116f6f27f283101f405c794d841fc
+        env:
+          MARIADB_ALLOW_EMPTY_ROOT_PASSWORD: '1'
+          MARIADB_ROOT_HOST: '%'
+        ports: ['127.0.0.1:3407:3306']
+        options: >-
+          --health-cmd="healthcheck.sh --connect --innodb_initialized"
+          --health-interval=5s --health-timeout=5s --health-retries=20
+    steps:
+      - uses: actions/checkout@v4.2.2
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v4.2.2
+        with:
+          ref: 4b38d513894d425a3050314853dcdb44f7dd0e10
+          path: consolidado-propietario
+          persist-credentials: false
+      - uses: actions/setup-node@v4.4.0
+        with:
+          node-version: '22'
+          cache: npm
+      - run: npm ci --no-audit --no-fund
+      - name: Instalar extensiones con claves activas
+        env:
+          CXC_CONSOLIDADO_E11_CI: si
+        run: node scripts/ci/mil-acel-cxc/consolidado-extensiones.mjs

@@ -438,13 +438,14 @@ describe("13) cancelar el borrador libera los viajes", () => {
 
     const original = conn.query.getMockImplementation()!;
     conn.query.mockImplementation(async (sql: string, params: unknown[]) => {
-      if (sql.includes("SELECT id, estado_admin") && sql.includes("FROM fact_facturas") && !sql.includes("cliente_id")) return [[{ id: creada.facturaId, estado_admin: "Borrador" }]];
+      if (sql.includes("SELECT id, entidad_id, estado_admin") && sql.includes("FROM fact_facturas") && !sql.includes("cliente_id")) return [[{ id: creada.facturaId, entidad_id: 10, estado_admin: "Borrador", moneda: "GTQ" }]];
       if (sql.includes("SELECT COUNT(*) AS c FROM fact_pagos")) return [[{ c: 0 }]];
       if (sql.includes("SELECT COUNT(*) AS c FROM fact_cobro_aplicaciones")) return [[{ c: 0 }]];
+      if (sql.includes("FROM cxc_plan_cuotas_lab") || sql.includes("information_schema.TABLES")) return [[]];   // sin plan de cuotas ni esquema de compensaciones (MIL-ACEL-CXC-15/16)
       return original(sql, params);
     });
     const r = await anularFactura(actor, creada.facturaId);
-    expect(r.ok).toBe(true);
+    expect(r, JSON.stringify(r)).toMatchObject({ ok: true });
     expect(db.vinculos.has(1)).toBe(false);
 
     // …y ahora otro borrador con el mismo viaje sí es posible.

@@ -184,6 +184,7 @@ export type FilaAntiguedad = {
   montoOriginal: string;
   montoCobrado: string;
   anticipoAplicado?: string;
+  compensado?: string;
   saldoPendiente: string;
   moneda: string;
   entidadId: number | null;
@@ -212,13 +213,13 @@ export const nombreEntidadAnt = (id: number | null, nombre: unknown) =>
 export const saldoExacto = (monto: unknown, cobrado: unknown): string => new Decimal(importe(monto)).minus(importe(cobrado)).toFixed(2);
 
 export const COLUMNAS_EXPORTACION_ANT = [
-  "Cliente", "Factura", "Fecha de emisión", "Días desde emisión", "Tramo", "Monto original", "Monto cobrado", "Saldo pendiente", "Moneda", "Entidad", "Anticipo aplicado",
+  "Cliente", "Factura", "Fecha de emisión", "Días desde emisión", "Tramo", "Monto original", "Monto cobrado", "Saldo pendiente", "Moneda", "Entidad", "Anticipo aplicado", "Compensado",
 ] as const;
 
 export function filaExportacionAnt(f: FilaAntiguedad): string[] {
   return [
     f.cliente, f.numeroFactura ?? "", f.fechaEmision, String(f.diasDesdeEmision), ETIQUETA_TRAMO[f.tramo],
-    f.montoOriginal, f.montoCobrado, f.saldoPendiente, f.moneda, f.entidad, f.anticipoAplicado ?? "0.00",
+    f.montoOriginal, f.montoCobrado, f.saldoPendiente, f.moneda, f.entidad, f.anticipoAplicado ?? "0.00", f.compensado ?? "0.00",
   ];
 }
 

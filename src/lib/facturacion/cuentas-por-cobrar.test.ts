@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-vi.mock("@/lib/db", () => ({ query: vi.fn() }));
+// Sin esquema de compensaciones instalado (information_schema sin tablas): la lectura es la del modelo base.
+vi.mock("@/lib/db", () => ({ query: vi.fn(), getPool: () => ({ getConnection: async () => ({ query: async () => [[]], release: () => undefined }) }) }));
 
 import { query } from "@/lib/db";
 import { listarCuentasPorCobrar } from "./cuentas-por-cobrar";

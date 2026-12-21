@@ -11,6 +11,8 @@ import {SQL_COBRADO} from './cobrado';
 import {bloquearAmbito} from '@/lib/contabilidad/ambito';
 import {contabilizarTx,reversarEventoTx} from '@/lib/contabilidad/motor';
 import {ajustesNotasLab} from '@/lib/contabilidad/cxc/ajustes-notas-lab';
+import { compensacionesVigentesTx } from '@/lib/contabilidad/cxc/compensaciones-saldo-lab';
+import {existePlanCuotasTx} from '@/lib/contabilidad/cxc/cuotas-cobro-lab';
 
 const TIPO_APLICACION='CXC_APLICACION_ANTICIPO', ORIGEN_APLICACION='CXC_ANTICIPO_APLICACION';
 
@@ -34,6 +36,7 @@ export async function aplicarAnticipoLab(actor:ActorCobro,entidad:number,e:Entra
   if(integrado){const [ing]=await c.query<RowDataPacket[]>("SELECT id FROM tes_ingresos_lab WHERE empresa_id=? AND entidad_id=? AND origen_tipo='CXC_ANTICIPO_CLIENTE' AND origen_id=? AND estado='REGISTRADO' FOR UPDATE",[actor.empresaId,entidad,e.anticipoId]);if(ing.length!==1)throw new ErrorCobro('Ingreso del anticipo no disponible.',409,'INGRESO_NO_DISPONIBLE');}
   const [fs]=await c.query<RowDataPacket[]>("SELECT id,cliente_id,entidad_id,estado_admin,monto_total,moneda,DATE_FORMAT(fecha_emision,'%Y-%m-%d') fecha FROM fact_facturas WHERE empresa_id=? AND id=? FOR UPDATE",[actor.empresaId,e.facturaId]);
   const f=fs[0];if(!f||Number(f.entidad_id)!==entidad)throw new ErrorCobro('Factura no disponible.',404,'FACTURA_NO_ENCONTRADA');
+  if(await existePlanCuotasTx(c,actor.empresaId,entidad,e.facturaId))throw new ErrorCobro('La factura tiene un plan de cuotas incompatible con anticipos.',409,'PLAN_CUOTAS_INCOMPATIBLE');
   if(Number(f.cliente_id)!==Number(a.cliente_id))throw new ErrorCobro('Cliente distinto.',409,'CLIENTE_DISTINTO');
   if(f.estado_admin!=='Emitida')throw new ErrorCobro('Factura no emitida.',409,'FACTURA_NO_EMITIDA');
   if(!a.moneda||!f.moneda||a.moneda!==f.moneda)throw new ErrorCobro('Moneda desconocida o incompatible.',409,'MONEDA_DISTINTA');
@@ -45,7 +48,8 @@ export async function aplicarAnticipoLab(actor:ActorCobro,entidad:number,e:Entra
   const [cobros]=await c.query<RowDataPacket[]>(`SELECT COALESCE(SUM(monto),0) total FROM ${SQL_COBRADO} WHERE empresa_id=? AND factura_id=?`,[actor.empresaId,e.facturaId]);
   const aplicado=(await aplicadoAnticiposLab(c,actor.empresaId,[e.facturaId])).get(e.facturaId)??new Decimal(0);
   const notas=(await ajustesNotasLab(c,actor.empresaId,[e.facturaId])).get(e.facturaId)??new Decimal(0);
-  const saldo=new Decimal(String(f.monto_total)).minus(String(cobros[0].total)).minus(aplicado).minus(notas);
+  const compensado=(await compensacionesVigentesTx(c,actor.empresaId,entidad,String(f.moneda),[e.facturaId])).get(e.facturaId)??new Decimal(0);
+  const saldo=new Decimal(String(f.monto_total)).minus(String(cobros[0].total)).minus(aplicado).minus(notas).minus(compensado);
   if(new Decimal(monto).gt(disponible)||new Decimal(monto).gt(saldo))throw new ErrorCobro('El monto supera el anticipo disponible o el saldo de la factura.',409,'SOBREAPLICACION');
   const [r]=await c.execute<ResultSetHeader>('INSERT INTO fact_anticipo_aplicacion_lab(empresa_id,entidad_id,cliente_id,anticipo_id,factura_id,fecha,monto,moneda,clave,huella,creado_por) VALUES(?,?,?,?,?,?,?,?,?,?,?)',[actor.empresaId,entidad,a.cliente_id,e.anticipoId,e.facturaId,e.fecha,monto,a.moneda,e.clave,huella,actor.usuarioId]);
   if(integrado)await contabilizarTx(c,actor.empresaId,actor.usuario,{entidadId:entidad,usuarioId:actor.usuarioId,admin:false},{tipo:TIPO_APLICACION,origen:{tipo:ORIGEN_APLICACION,id:Number(r.insertId)},fecha:e.fecha,moneda:a.moneda,importes:{MONTO:monto}},{laboratorio:true});
@@ -63,6 +67,7 @@ export async function reversarAplicacionAnticipoLab(actor:ActorCobro,entidad:num
   if(!refs.length)throw new ErrorCobro('Aplicación no disponible.',404,'NO_ENCONTRADA');
   const [anticipos]=await c.query<RowDataPacket[]>('SELECT id,huella FROM fact_anticipo_lab WHERE empresa_id=? AND entidad_id=? AND id=? FOR UPDATE',[actor.empresaId,entidad,refs[0].anticipo_id]);
   await c.query('SELECT id FROM fact_facturas WHERE empresa_id=? AND id=? FOR UPDATE',[actor.empresaId,refs[0].factura_id]);
+  if(await existePlanCuotasTx(c,actor.empresaId,entidad,Number(refs[0].factura_id)))throw new ErrorCobro('La factura tiene un plan de cuotas incompatible con anticipos.',409,'PLAN_CUOTAS_INCOMPATIBLE');
   const [rs]=await c.query<RowDataPacket[]>('SELECT reversado_por,reversado_en,motivo_reversion FROM fact_anticipo_aplicacion_lab WHERE empresa_id=? AND entidad_id=? AND id=? FOR UPDATE',[actor.empresaId,entidad,id]);
   if(rs[0].reversado_en){if(Number(rs[0].reversado_por)===actor.usuarioId&&rs[0].motivo_reversion===razon)return {id,repetida:true};throw new ErrorCobro('Aplicación ya reversada.',409,'YA_REVERSADA');}
   if(String(anticipos[0]?.huella).startsWith('G')){

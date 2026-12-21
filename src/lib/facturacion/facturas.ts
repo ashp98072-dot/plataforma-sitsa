@@ -1,4 +1,6 @@
+import { compensacionesVigentesTx } from '@/lib/contabilidad/cxc/compensaciones-saldo-lab';
 import { modoLaboratorioSintetico } from '@/lib/contabilidad/reportes/modo-laboratorio';
+import { existePlanCuotasTx } from '@/lib/contabilidad/cxc/cuotas-cobro-lab';
 import Decimal from "decimal.js";
 import { SQL_COBRADO } from "./cobrado";
 import { aplicadoAnticiposLab, sqlAnticipadoFacturaLab } from './anticipos-saldo-lab';
@@ -1875,11 +1877,12 @@ async function anularFacturaTx(actor: ActorFacturacion, facturaId: number, motiv
     const entidades = fiscal.entidades;
     if (!entidades.length) return ERROR_FISCAL;
     const [facturaRows] = await conn.query<RowDataPacket[]>(
-      `SELECT id, estado_admin, numero_factura, monto_total FROM fact_facturas WHERE id = ? AND empresa_id = ? AND entidad_id IN (${entidades.map(() => "?").join(",")}) LIMIT 1 FOR UPDATE`,
+      `SELECT id, entidad_id, estado_admin, numero_factura, monto_total, moneda FROM fact_facturas WHERE id = ? AND empresa_id = ? AND entidad_id IN (${entidades.map(() => "?").join(",")}) LIMIT 1 FOR UPDATE`,
       [facturaId, actor.empresaId, ...entidades],
     );
     const factura = facturaRows[0];
     if (!factura) return { ok: false, error: "Factura no encontrada.", status: 404 };
+    if (await existePlanCuotasTx(conn,actor.empresaId,Number(factura.entidad_id),facturaId)) return {ok:false,error:'La factura tiene un plan de cuotas activo.',status:409};
     if (String(factura.estado_admin) === "Anulada") {
       return { ok: false, error: "Esta factura ya está anulada.", status: 409 };
     }
@@ -1898,10 +1901,11 @@ async function anularFacturaTx(actor: ActorFacturacion, facturaId: number, motiv
       [facturaId],
     );
     const anticipoAnulacion=(await aplicadoAnticiposLab(conn,actor.empresaId,[facturaId])).get(facturaId)??new Decimal(0);
-    if (Number(pagosRows[0]?.c ?? 0) + Number(aplicRows[0]?.c ?? 0) > 0 || anticipoAnulacion.gt(0)) {
+    const compensadoAnulacion=(await compensacionesVigentesTx(conn,actor.empresaId,Number(factura.entidad_id),String(factura.moneda),[facturaId])).get(facturaId)??new Decimal(0);
+    if (Number(pagosRows[0]?.c ?? 0) + Number(aplicRows[0]?.c ?? 0) > 0 || anticipoAnulacion.gt(0) || compensadoAnulacion.gt(0)) {
       return {
         ok: false,
-        error: "No se puede anular una factura con cobros, pagos o anticipos aplicados. Primero deben revertirse las aplicaciones vigentes.",
+        error: "No se puede anular una factura con cobros, pagos, anticipos o compensaciones aplicados. Primero deben revertirse las aplicaciones vigentes.",
         status: 409,
       };
     }
@@ -1998,6 +2002,7 @@ export async function registrarPago(actor: ActorFacturacion, facturaId: number, 
     const factura = facturaRows[0];
     if (!factura) return { ok: false, error: "Factura no encontrada.", status: 404 };
     if (!factura.moneda || !String(factura.moneda).trim()) return { ok: false, error: "La factura no tiene moneda registrada.", status: 409 };
+    if (await existePlanCuotasTx(conn,actor.empresaId,entidadId,facturaId)) return {ok:false,error:'La factura tiene un plan de cuotas activo; usa el cobro integrado.',status:409};
     if (String(factura.estado_admin) !== "Emitida") {
       return { ok: false, error: "Solo se pueden registrar pagos contra una factura Emitida.", status: 409 };
     }
@@ -2009,7 +2014,8 @@ export async function registrarPago(actor: ActorFacturacion, facturaId: number, 
     );
     const totalPagado = new Decimal(String(sumaRows[0]?.total ?? 0));
     const anticipado=(await aplicadoAnticiposLab(conn,actor.empresaId,[facturaId])).get(facturaId)??new Decimal(0);
-    const saldoExacto = new Decimal(String(factura.monto_total)).minus(totalPagado).minus(anticipado);
+    const compensado=(await compensacionesVigentesTx(conn,actor.empresaId,entidadId,String(factura.moneda),[facturaId])).get(facturaId)??new Decimal(0);
+    const saldoExacto = new Decimal(String(factura.monto_total)).minus(totalPagado).minus(anticipado).minus(compensado);
     const saldo = saldoExacto.toNumber();
     if (new Decimal(String(input.monto)).gt(saldoExacto)) {
       return {

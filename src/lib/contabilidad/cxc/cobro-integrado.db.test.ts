@@ -1,3 +1,6 @@
+import { aplicarCompensacionCxcLab, reversarCompensacionCxcLab } from './compensaciones-integradas-lab';
+import { contabilizarFacturaTx } from '@/lib/facturacion/contabilizacion';
+import { contabilizarTx } from '@/lib/contabilidad/motor';
 import {pathToFileURL} from 'node:url';
 import {spawn} from 'node:child_process';
 import {randomBytes,randomUUID} from 'node:crypto';
@@ -15,7 +18,7 @@ import { readFileSync } from 'node:fs';
 import mysql, { type Connection, type RowDataPacket } from 'mysql2/promise';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { getPool } from '@/lib/db';
-import { anularCobro, registrarCobro, facturasPendientesCliente } from '@/lib/facturacion/cobros';
+import { anularCobro, registrarCobro, facturasPendientesCliente, crearPlanCuotasLab } from '@/lib/facturacion/cobros';
 import { emitirFactura } from '@/lib/facturacion/facturas';
 import { listarAntiguedadCxc, listarAntiguedadParaExportar } from '@/lib/facturacion/antiguedad-cxc';
 import { listarCuentasPorCobrar, listarParaExportar } from '@/lib/facturacion/cuentas-por-cobrar';
@@ -31,6 +34,7 @@ import { aplicarEfectoNotaLab } from '@/lib/contabilidad/cxc/efectos-notas-lab';
 import {crearPoliticaCreditoLab,transicionarPoliticaCreditoLab,listarPoliticasCreditoLab,consultarExposicionCreditoLab} from '@/lib/contabilidad/cxc/limite-credito-lab';
 import {controlarEmisionCreditoLabTx} from '@/lib/contabilidad/cxc/credito-emision-lab';
 import { promoverCxcAbiertoTx, reversarCxcAbiertoTx, consultarCxcAbiertosTx } from '@/lib/contabilidad/cxc/abiertos-neutros-lab';
+import { migrarCuotasCi } from '@/lib/contabilidad/cxc/migrar-cuotas-ci';
 
 const enabled = process.env.CXC_FINANCIERO_CI === 'si';
 const db = 'mil06_ci_desechable';
@@ -73,6 +77,8 @@ describe.skipIf(!enabled)('cobro integrado con Tesorería en MariaDB real', () =
       INSERT INTO cont_cuentas_rol(empresa_id,entidad_id,cuenta_id,rol) SELECT 1,10,id,IF(codigo='1101','BANCOS','CLIENTES') FROM cont_cuentas WHERE codigo IN ('1101','1103');
       INSERT INTO tes_politica_entidad(empresa_id,entidad_id,contabilizacion,actualizado_por) VALUES(1,10,'LABORATORIO',91);`);
     for(const t of ['fact_cobros','fact_cobro_aplicaciones'])await admin.query(table(t));
+    await admin.query(sql('src/lib/tesoreria/sql/tes-e11-cheques-recibidos-laboratorio.sql').replace(/^\uFEFF/,''));
+    await admin.query(sql('sql/mil-cxc-cheque-cobro-lab.sql'));
     await admin.query('CREATE TABLE fact_pago_confirmaciones(id INT AUTO_INCREMENT PRIMARY KEY,empresa_id INT,cobro_id INT,estado VARCHAR(20)) ENGINE=InnoDB');
     await admin.query(`ALTER TABLE fact_facturas ADD COLUMN fecha_emision DATE NOT NULL DEFAULT '2026-12-01', ADD COLUMN cliente_nombre_snapshot VARCHAR(100) NULL, ADD COLUMN condicion_pago VARCHAR(20) NULL, ADD COLUMN retencion_iva_pct DECIMAL(8,2) NULL, ADD COLUMN retencion_iva_monto DECIMAL(14,2) NULL;
       ALTER TABLE fact_pagos ADD COLUMN referencia VARCHAR(120) NULL, ADD COLUMN medio_pago VARCHAR(40) NULL;
@@ -93,6 +99,8 @@ describe.skipIf(!enabled)('cobro integrado con Tesorería en MariaDB real', () =
     await admin.query(sql('sql/mil-cxc-efectos-notas-lab.sql'));
     await admin.query(sql('sql/mil-cxc-condiciones-lab.sql'));
     await admin.query(sql('sql/mil-cxc-limite-credito-lab.sql'));
+    await admin.query(sql('sql/mil-cxc-cuotas-lab.sql'));
+    await admin.query(sql('sql/mil-cxc-cuotas-lab.sql'));
     await admin.query(sql('sql/mil-cxc-decision-credito-lab.sql'));
     await admin.query(sql('sql/mil-cxc-abiertos-neutros-lab.sql'));
     await admin.query(sql('sql/mil-cxc-abierto-cobro-lab.sql'));
@@ -121,8 +129,20 @@ describe.skipIf(!enabled)('cobro integrado con Tesorería en MariaDB real', () =
     await admin.query("CREATE USER 'mil06_ci'@'%' IDENTIFIED BY 'ci-local-desechable'");
     await admin.query(`GRANT SELECT ON ${db}.* TO 'mil06_ci'@'%'`);
     for (const t of ['fact_facturas','cxc_credito_decision_lab','cxc_limite_politica_lab','cxc_limite_historial_lab','fact_cobros','fact_cobro_aplicaciones','fact_anticipo_lab','fact_anticipo_aplicacion_lab','fact_anticipo_devolucion_lab','fact_anticipo_devolucion_historial_lab','fact_notas_efectos_lab','fact_notas_historial_lab','cxc_efectos_nota_lab','cxc_abiertos_neutros_lab','cxc_abierto_cobro_lab','cxc_abierto_anticipo_lab','auditoria','tes_ingresos_lab','tes_eventos','cont_asientos','cont_asiento_detalle','cont_eventos','cont_control_libro','tes_extractos','tes_extracto_lineas','tes_conciliaciones_ingreso_lab']) await admin.query(`GRANT INSERT,UPDATE ON ${db}.${t} TO 'mil06_ci'@'%'`);
+    for (const t of ['cxc_plan_cuotas_lab','cxc_cuota_lab','cxc_cuota_aplicacion_lab','cxc_cuota_historial_lab']) await admin.query(`GRANT INSERT,UPDATE ON ${db}.${t} TO 'mil06_ci'@'%'`);
+    for (const t of ['tes_cheques_recibidos_lab','tes_cheques_recibidos_eventos_lab','cxc_cheque_cobro_lab']) await admin.query(`GRANT INSERT,UPDATE ON ${db}.${t} TO 'mil06_ci'@'%'`);
   }, 120000);
   afterAll(async () => { await getPool().end(); await admin?.end(); });
+  it('actualiza claves de cuotas antiguas de forma repetible y rechaza huérfanos',async()=>{
+    await admin.query('ALTER TABLE cxc_plan_cuotas_lab DROP FOREIGN KEY fk_plan_factura_lab');
+    await admin.query('ALTER TABLE cxc_cuota_aplicacion_lab DROP FOREIGN KEY fk_cuota_cobro_lab');
+    await admin.query("INSERT INTO cxc_plan_cuotas_lab(id,empresa_id,entidad_id,factura_id,politica,total,clave,huella,creado_por) VALUES(777,1,10,999999,'VENCIMIENTO',1,'plan-huerfano-ci',REPEAT('a',64),91)");
+    await expect(migrarCuotasCi(admin)).rejects.toThrow('referencias de cuotas incompatibles');
+    await admin.query('DELETE FROM cxc_plan_cuotas_lab WHERE id=777');
+    await migrarCuotasCi(admin);await migrarCuotasCi(admin);
+    const fks=await rows("SELECT CONSTRAINT_NAME nombre FROM information_schema.REFERENTIAL_CONSTRAINTS WHERE CONSTRAINT_SCHEMA=DATABASE() AND CONSTRAINT_NAME IN ('fk_plan_factura_lab','fk_cuota_cobro_lab')");
+    expect(fks.map(f=>f.nombre).sort()).toEqual(['fk_cuota_cobro_lab','fk_plan_factura_lab']);
+  });
   it('evalúa y registra decisiones de crédito con exposición persistente',async()=>{
     await admin.query("INSERT INTO clientes(id,empresa_id,nombre,codigo,estado) VALUES(230,1,'Cliente crédito QA','C230','Activo')");
     await admin.query("INSERT INTO fact_facturas(id,empresa_id,entidad_id,cliente_id,estado_admin,monto_total,moneda,numero_factura) VALUES(230,1,10,230,'Emitida',750,'GTQ','F230')");
@@ -146,12 +166,20 @@ describe.skipIf(!enabled)('cobro integrado con Tesorería en MariaDB real', () =
       INSERT INTO fact_factura_viajes VALUES(231,231),(232,232);
       INSERT INTO fact_factura_lineas VALUES(231,1,'SERVICIO',223.21,26.79,250.00),(232,1,'SERVICIO',0.01,0,0.01)`);
     const antes=async()=>({facturas:await rows("SELECT id,estado_admin,monto_total FROM fact_facturas WHERE id IN (230,231,232) ORDER BY id"),eventos:await rows('SELECT COUNT(*) n FROM cont_eventos'),asientos:await rows('SELECT COUNT(*) n FROM cont_asientos'),fel:await rows('SELECT COUNT(*) n FROM fel_documentos'),pagos:await rows('SELECT COUNT(*) n FROM fact_pagos')});
+    const tablasProtegidas = ['fact_facturas','fact_factura_lineas','fact_factura_viajes','fact_pagos','fact_cobros','fact_cobro_aplicaciones','fact_anticipo_lab','fact_anticipo_aplicacion_lab','cxc_abiertos_neutros_lab','cxc_abierto_cobro_lab','cxc_abierto_anticipo_lab','cxc_efectos_nota_lab','cont_eventos','cont_asientos','cont_asiento_detalle','cont_control_libro','fel_documentos','auditoria'];
+    const fotografia = async () => Promise.all(tablasProtegidas.map(async tabla => ({tabla, filas:(await rows(`SELECT * FROM ${tabla}`)).map(fila => JSON.stringify(fila)).sort()})));
     process.env.MIL_CXC_CONTROL_CREDITO_LAB='si';
     try{
       expect(await emitirFactura(actor,231)).toMatchObject({ok:true});
       const previo=await antes();
+      const protegidoPrevio=await fotografia();
+      const decisionesPrevias=await rows('SELECT * FROM cxc_credito_decision_lab ORDER BY id');
       expect(await emitirFactura(actor,232)).toMatchObject({ok:false,status:409,error:'La emisión excede el límite de crédito.'});
       expect(await antes()).toEqual(previo);
+      expect(await fotografia()).toEqual(protegidoPrevio);
+      const decisionesPosteriores=await rows('SELECT * FROM cxc_credito_decision_lab ORDER BY id');
+      expect(decisionesPosteriores.slice(0,-1)).toEqual(decisionesPrevias);
+      expect(decisionesPosteriores.at(-1)).toMatchObject({factura_id:232,decision:'BLOQUEAR'});
       expect((await rows('SELECT decision,exposicion,incremento,proyectado FROM cxc_credito_decision_lab WHERE factura_id IN (231,232) ORDER BY id')).map(x=>[x.decision,String(x.exposicion),String(x.incremento),String(x.proyectado)])).toEqual([['PERMITIR','750.00','250.00','1000.00'],['BLOQUEAR','1000.00','0.01','1000.01']]);
     }finally{delete process.env.MIL_CXC_CONTROL_CREDITO_LAB;}
   });
@@ -562,7 +590,7 @@ describe.skipIf(!enabled)('cobro integrado con Tesorería en MariaDB real', () =
     const a={entidadId:10,usuarioId:91,admin:false},c=await getPool().getConnection();let abiertoId=0;
     try{await c.beginTransaction();abiertoId=(await promoverCxcAbiertoTx(c,1,a,'u91',{clienteCodigo:'C001',documento:'HIST-HTTP-1000',fecha:'2026-12-01',vencimiento:'2026-12-31',saldo:'1000.00',moneda:'GTQ',identidadMigracion:'CXCA:C001|HIST-HTTP-1000'})).id;await c.commit();}finally{c.release();}
     const ant=await registrarAnticipoLab(actor,10,{clienteId:20,fecha:'2026-12-10',monto:'500.00',referencia:'ANT-HTTP-500',clave:'anticipo-http-migrado',moneda:'GTQ',cuentaBancariaId:1});
-    const secret=randomBytes(32).toString('hex'),servidor=spawn(process.execPath,['node_modules/next/dist/bin/next','dev','--hostname','127.0.0.1','--port','3164'],{env:{...process.env,AUTH_SECRET:secret,NEXT_TELEMETRY_DISABLED:'1'},stdio:'ignore'}),base='http://127.0.0.1:3164';
+    const secret=randomBytes(32).toString('hex'),servidor=spawn(process.execPath,['node_modules/next/dist/bin/next','dev','--hostname','127.0.0.1','--port','3164'],{env:{...process.env,AUTH_SECRET:secret,NEXT_TELEMETRY_DISABLED:'1',MIL_CXC_CUOTAS_LAB:'si',MIL_CXC_CHEQUES_LAB:'si'},stdio:'ignore'}),base='http://127.0.0.1:3164';
     try{
       let listo=false;for(let i=0;i<100;i++){if(servidor.exitCode!==null)throw Error('Next termino antes de iniciar');try{const r=await fetch(base+'/login');if(r.status<500){listo=true;break;}}catch{/* servidor iniciando */}await new Promise(resolve=>setTimeout(resolve,500));}expect(listo).toBe(true);
       const ahora=Math.floor(Date.now()/1000),token=await new SignJWT({id:91,username:'u91',rol:'Contabilidad',accesoTodas:false,empresaId:1,empresaSlug:'qa',empresaNombre:'Empresa sintetica',sessionId:randomUUID(),authAt:ahora,lastActivityAt:ahora}).setProtectedHeader({alg:'HS256'}).setIssuedAt(ahora).setExpirationTime(ahora+3600).sign(new TextEncoder().encode(secret));
@@ -691,6 +719,13 @@ describe.skipIf(!enabled)('cobro integrado con Tesorería en MariaDB real', () =
         const itemCobro=page.locator('li').filter({hasText:'COBRO-FACT-UI'});await itemCobro.getByRole('button',{name:'Anular cobro'}).click();await page.getByPlaceholder('Motivo de la anulación').fill('Reversion UI sintetica');
         const [revCobro]=await Promise.all([page.waitForResponse((r:{url:()=>string;request:()=>{method:()=>string}})=>r.url().includes('/cobros-aplicados/')&&r.url().includes('/anular?')&&r.request().method()==='POST'),page.getByRole('button',{name:'Confirmar anulación'}).click()]);expect(revCobro.status()).toBe(200);
         expect((await facturasPendientesCliente(1,10,20)).find(x=>x.facturaId===112)?.saldo).toBe('1000.00');expect((await rows('SELECT estado FROM tes_ingresos_lab WHERE id=?',[ingresoCobro.id]))[0].estado).toBe('REVERTIDO');
+        await admin.query(`INSERT INTO tes_cheques_recibidos_lab(id,empresa_id,entidad_id,tercero_nombre,tercero_ref,banco_emisor,numero_cheque,cuenta_emisora,monto,moneda,fecha_recepcion,fecha_cheque,posfechado,estado,cuenta_bancaria_id,fecha_consignacion,evidencia_acreditacion,solicitado_por,confirmado_por,acreditado_por,clave,huella,creado_por) VALUES (404,1,10,'Cliente sintético','CXC-CLIENTE:20','Banco','404','Cuenta',100,'GTQ','2026-12-01','2026-12-01',0,'ACREDITADO',1,'2026-12-02','Evidencia sintética',91,92,92,'cheque-ui-404000',REPEAT('d',64),91)`);
+        await page.getByLabel('Monto a aplicar a F-112').fill('100.00');await page.getByLabel('Cheque recibido acreditado (ID opcional)').fill('404');await page.getByPlaceholder('Referencia / boleta').fill('CHEQUE-UI-404');
+        const [chequeUI]=await Promise.all([page.waitForResponse((r:{url:()=>string;request:()=>{method:()=>string}})=>r.url().includes('/cobros-aplicados?')&&r.request().method()==='POST'),page.getByRole('button',{name:'Registrar cobro',exact:true}).click()]);expect(chequeUI.status()).toBe(201);
+        const chequeCobro=await chequeUI.json() as {cobro:{id:number}};expect((await rows('SELECT cobro_ref FROM tes_cheques_recibidos_lab WHERE id=404'))[0].cobro_ref).toBe(`CXC-COBRO:${chequeCobro.cobro.id}`);
+        const chequeItem=page.locator('li').filter({hasText:'CHEQUE-UI-404'});await chequeItem.getByRole('button',{name:'Anular cobro'}).click();await page.getByPlaceholder('Motivo de la anulación').fill('Reversión cheque UI sintético');
+        const [revChequeUI]=await Promise.all([page.waitForResponse((r:{url:()=>string;request:()=>{method:()=>string}})=>r.url().includes('/cobros-aplicados/')&&r.url().includes('/anular?')&&r.request().method()==='POST'),page.getByRole('button',{name:'Confirmar anulación'}).click()]);expect(revChequeUI.status()).toBe(200);
+        expect((await rows('SELECT cobro_ref FROM tes_cheques_recibidos_lab WHERE id=404'))[0].cobro_ref).toBeNull();
         await page.getByRole('button',{name:'Cartera unificada',exact:true}).click();await page.getByLabel('Cliente ID cartera').fill('21');await page.getByLabel('Moneda cartera').fill('GTQ');await page.getByRole('button',{name:'Consultar cartera'}).click();
         await page.locator('tr').filter({hasText:'F-UNIFICADA'}).filter({hasText:'550.00'}).waitFor();await page.locator('tr').filter({hasText:'HIST-UNIFICADO'}).filter({hasText:'700.00'}).waitFor();await page.getByText('Cliente #21 · GTQ 1250.00',{exact:true}).waitFor();
         await page.getByRole('link',{name:'Exportar cartera Excel'}).waitFor();await page.getByLabel('Origen cartera').selectOption('MILENIUM');expect(await page.getByRole('link',{name:'Exportar cartera Excel'}).count()).toBe(0);await page.getByRole('button',{name:'Consultar cartera'}).click();await page.locator('tr').filter({hasText:'HIST-UNIFICADO'}).waitFor();expect(await page.locator('tr').filter({hasText:'F-UNIFICADA'}).count()).toBe(0);
@@ -700,6 +735,35 @@ describe.skipIf(!enabled)('cobro integrado con Tesorería en MariaDB real', () =
         const lineaLimite=page.locator('li').filter({hasText:`#${limiteNuevo.id}`});await lineaLimite.getByRole('button',{name:'Solicitar aprobación'}).click();await lineaLimite.filter({hasText:'versión'}).filter({hasText:'SOLICITADA'}).waitFor();
         const limitesUrl=base+'/api/empresas/qa/contabilidad/cxc/limites-lab?entidad=10';const auto=await fetch(limitesUrl,{method:'POST',headers,body:JSON.stringify({operacion:'aprobar',id:limiteNuevo.id})});expect(auto.status).toBe(403);
         const aprobada=await fetch(limitesUrl,{method:'POST',headers:{...headers,Cookie:`sitsa_session=${token92}`},body:JSON.stringify({operacion:'aprobar',id:limiteNuevo.id})});expect(aprobada.status).toBe(200);expect((await rows('SELECT estado,aprobado_por FROM cxc_limite_politica_lab WHERE id=?',[limiteNuevo.id]))[0]).toMatchObject({estado:'APROBADA',aprobado_por:92});
+        await admin.query("INSERT INTO fact_facturas(id,empresa_id,entidad_id,cliente_id,estado_admin,monto_total,moneda,numero_factura) VALUES(302,1,10,20,'Emitida',1200,'GTQ','F302')");
+        await page.getByRole('button',{name:'Planes de cuotas'}).click();await page.getByLabel('Factura de cuotas').fill('302');
+        for(let i=1;i<=3;i++){if(i>1)await page.getByRole('button',{name:'Agregar cuota'}).click();await page.getByLabel(`Vencimiento cuota ${i}`).fill(`2027-0${i}-01`);await page.getByLabel(`Monto cuota ${i}`).fill('400.00');}
+        const [planUI]=await Promise.all([page.waitForResponse((r:{url:()=>string;request:()=>{method:()=>string}})=>r.url().includes('/cuotas-lab?')&&r.request().method()==='POST'),page.getByRole('button',{name:'Crear plan'}).click()]);expect(planUI.status()).toBe(201);
+        await page.getByText('Política: VENCIMIENTO · Total: 1200.00').waitFor();
+        const vistaCuotas=await fetch(base+'/api/empresas/qa/contabilidad/cxc/cuotas-lab?entidad=10&facturaId=302',{headers});const revision=(await vistaCuotas.json() as {revision:string}).revision;
+        await admin.query(`INSERT INTO empresas(id,codigo,nombre,slug,modulos_json) VALUES(2,'QB','Empresa B','qb','["contabilidad"]'); INSERT INTO usuarios(id,username,activo) VALUES(93,'u93',1); INSERT INTO usuario_empresa VALUES(2,93); INSERT INTO usuario_modulo(usuario_id,empresa_id,modulo,puede_ver,puede_editar) VALUES(93,NULL,'cxc_cuentas',1,1),(93,NULL,'cxc_cobros',1,1); INSERT INTO cont_entidades(id,empresa_id,codigo,nombre,activa) VALUES(12,2,'C','Libro C',1); INSERT INTO cont_control_libro(empresa_id,entidad_id,estado) VALUES(2,12,'ACTIVO'); INSERT INTO cont_fiscal_asignaciones(empresa_id,entidad_id,usuario_id,vigente,actualizado_por,puede_consultar,puede_gestionar,puede_aprobar) VALUES(2,12,93,1,93,1,1,1)`);
+        const token93=await new SignJWT({id:93,username:'u93',rol:'Contabilidad',accesoTodas:false,empresaId:2,empresaSlug:'qb',empresaNombre:'Empresa B',sessionId:randomUUID(),authAt:ahora,lastActivityAt:ahora}).setProtectedHeader({alg:'HS256'}).setIssuedAt(ahora).setExpirationTime(ahora+3600).sign(new TextEncoder().encode(secret));const headers93={...headers,Cookie:`sitsa_session=${token93}`};
+        expect((await fetch(base+'/api/empresas/qb/contabilidad/cxc/cuotas-lab?entidad=12&facturaId=302',{headers:headers93})).status).toBe(404);
+        expect((await fetch(base+`/api/empresas/qb/contabilidad/cxc/cuotas-lab?entidad=12&facturaId=302&formato=xlsx&revision=${revision}`,{headers:headers93})).status).toBe(404);
+        expect((await fetch(base+'/api/empresas/qb/contabilidad/cxc/cuotas-lab?entidad=12',{method:'POST',headers:headers93,body:JSON.stringify({facturaId:302,clave:'otra-empresa-302',politica:'VENCIMIENTO',cuotas:[{vencimiento:'2027-01-01',monto:'1200.00'}]})})).status).toBe(404);
+        expect((await fetch(base+'/api/empresas/qa/contabilidad/cxc/cuotas-lab?entidad=11&facturaId=302',{headers})).status).toBe(404);
+        expect((await fetch(base+`/api/empresas/qa/contabilidad/cxc/cuotas-lab?entidad=11&facturaId=302&formato=xlsx&revision=${revision}`,{headers})).status).toBe(404);
+        const planAjeno=await fetch(base+'/api/empresas/qa/contabilidad/cxc/cuotas-lab?entidad=11',{method:'POST',headers,body:JSON.stringify({facturaId:302,clave:'aislamiento-cuotas-302',politica:'VENCIMIENTO',cuotas:[{vencimiento:'2027-01-01',monto:'1200.00'}]})});expect(planAjeno.status).toBe(404);
+        await admin.query('UPDATE cont_fiscal_asignaciones SET puede_consultar=0,puede_gestionar=0 WHERE empresa_id=1 AND entidad_id=10 AND usuario_id=91');
+        try{expect((await fetch(base+'/api/empresas/qa/contabilidad/cxc/cuotas-lab?entidad=10&facturaId=302',{headers})).status).toBe(403);expect((await fetch(base+`/api/empresas/qa/contabilidad/cxc/cuotas-lab?entidad=10&facturaId=302&formato=xlsx&revision=${revision}`,{headers})).status).toBe(403);expect((await fetch(base+'/api/empresas/qa/contabilidad/cxc/cuotas-lab?entidad=10',{method:'POST',headers,body:JSON.stringify({facturaId:302,clave:'sin-b1-cuotas-302',politica:'VENCIMIENTO',cuotas:[{vencimiento:'2027-01-01',monto:'1200.00'}]})})).status).toBe(403);}finally{await admin.query('UPDATE cont_fiscal_asignaciones SET puede_consultar=1,puede_gestionar=1 WHERE empresa_id=1 AND entidad_id=10 AND usuario_id=91');}
+        const exportCuotas=await fetch(base+`/api/empresas/qa/contabilidad/cxc/cuotas-lab?entidad=10&facturaId=302&formato=xlsx&revision=${revision}`,{headers});expect(exportCuotas.status).toBe(200);const libroCuotas=new ExcelJS.Workbook();await libroCuotas.xlsx.load(await exportCuotas.arrayBuffer() as never);expect(libroCuotas.getWorksheet('Cuotas')?.rowCount).toBe(5);
+        expect((await fetch(base+'/api/empresas/qa/contabilidad/cxc/cuotas-lab?entidad=10&facturaId=302&formato=xlsx&revision=obsoleta',{headers})).status).toBe(409);
+        await page.getByRole('button',{name:'Cobros a varias facturas'}).click();await page.getByLabel('Cliente del cobro').selectOption('20');await page.getByLabel('Fecha del cobro').fill('2026-12-10');await page.getByLabel('Monto a aplicar a F302').fill('550.00');await page.locator('label').filter({hasText:'Cuenta bancaria'}).locator('select').selectOption({label:'Banco QA - QA (GTQ)'});await page.getByPlaceholder('Referencia / boleta').fill('CUOTAS-UI-302');
+        const [cobroCuotas]=await Promise.all([page.waitForResponse((r:{url:()=>string;request:()=>{method:()=>string}})=>r.url().includes('/cobros-aplicados?')&&r.request().method()==='POST'),page.getByRole('button',{name:'Registrar cobro',exact:true}).click()]);expect(cobroCuotas.status()).toBe(201);
+        expect((await fetch(base+`/api/empresas/qa/contabilidad/cxc/cuotas-lab?entidad=10&facturaId=302&formato=xlsx&revision=${revision}`,{headers})).status).toBe(409);
+        await page.getByRole('button',{name:'Planes de cuotas'}).click();await page.getByLabel('Factura de cuotas').fill('302');await page.getByRole('button',{name:'Consultar plan'}).click();await page.locator('tr').filter({hasText:'2027-02-01'}).getByText('250.00').waitFor();expect((await facturasPendientesCliente(1,10,20)).find(x=>x.facturaId===302)?.saldo).toBe('650.00');
+        const actual=await fetch(base+'/api/empresas/qa/contabilidad/cxc/cuotas-lab?entidad=10&facturaId=302',{headers});const revisionActual=(await actual.json() as {revision:string}).revision;const excelActual=await fetch(base+`/api/empresas/qa/contabilidad/cxc/cuotas-lab?entidad=10&facturaId=302&formato=xlsx&revision=${revisionActual}`,{headers});expect(excelActual.status).toBe(200);const libroActual=new ExcelJS.Workbook();await libroActual.xlsx.load(await excelActual.arrayBuffer() as never);expect(libroActual.getWorksheet('Cuotas')?.getCell('D4').value).toBe('250.00');
+        await page.getByRole('button',{name:'Cobros a varias facturas'}).click();const itemCuotas=page.locator('li').filter({hasText:'CUOTAS-UI-302'});await itemCuotas.getByRole('button',{name:'Anular cobro'}).click();await itemCuotas.getByPlaceholder('Motivo de la anulación').fill('Reversión sintética de cuotas');const [reversoCuotas]=await Promise.all([page.waitForResponse((r:{url:()=>string;request:()=>{method:()=>string}})=>r.url().includes('/anular?')&&r.request().method()==='POST'),itemCuotas.getByRole('button',{name:'Confirmar anulación'}).click()]);expect(reversoCuotas.status()).toBe(200);
+        await page.getByRole('button',{name:'Planes de cuotas'}).click();await page.getByLabel('Factura de cuotas').fill('302');await page.getByRole('button',{name:'Consultar plan'}).click();await page.locator('tr').filter({hasText:'2027-02-01'}).getByText('400.00').first().waitFor();expect((await facturasPendientesCliente(1,10,20)).find(x=>x.facturaId===302)?.saldo).toBe('1200.00');
+        let liberarConsulta!:()=>void,avisarInicio!:()=>void;const retenida=new Promise<void>(r=>{liberarConsulta=r;}),iniciada=new Promise<void>(r=>{avisarInicio=r;});
+        await page.route('**/cuotas-lab?*',async(r:{request:()=>{method:()=>string};continue:()=>Promise<void>})=>{if(r.request().method()==='GET'){avisarInicio();await retenida;}await r.continue();});
+        await page.getByRole('button',{name:'Consultar plan'}).click();await iniciada;await page.getByLabel('Factura de cuotas').fill('999');const respuestaRetardada=page.waitForResponse((r:{url:()=>string})=>r.url().includes('facturaId=302'));liberarConsulta();await respuestaRetardada;
+        await page.unroute('**/cuotas-lab?*');expect(await page.getByRole('link',{name:'Exportar Excel'}).count()).toBe(0);
       }finally{await browser.close();}
 
     }finally{servidor.kill('SIGTERM');}
@@ -749,6 +813,148 @@ describe.skipIf(!enabled)('cobro integrado con Tesorería en MariaDB real', () =
     finally{delete process.env.MIL_CXC_CONTROL_CREDITO_LAB;}
     expect((await rows('SELECT decision FROM cxc_credito_decision_lab WHERE factura_id=281'))[0].decision).toBe('ADVERTIR');
   });
+  it('aplica y revierte cuotas con el cobro real sin duplicar cartera',async()=>{
+    await admin.query("INSERT INTO fact_facturas(id,empresa_id,entidad_id,cliente_id,estado_admin,monto_total,moneda,numero_factura) VALUES(300,1,10,20,'Emitida',1200,'GTQ','F300')");
+    process.env.MIL_CXC_CUOTAS_LAB='si';
+    try {
+      const plan={facturaId:300,clave:'plan-cuotas-30001',politica:'VENCIMIENTO' as const,cuotas:['2027-01-01','2027-02-01','2027-03-01'].map(vencimiento=>({vencimiento,monto:'400.00'}))};
+      const planCreado=await crearPlanCuotasLab(actor,10,plan);expect(planCreado.repetido).toBe(false);
+      expect((await crearPlanCuotasLab(actor,10,plan)).repetido).toBe(true);
+      const entrada={clienteId:20,fechaCobro:'2026-12-10',referencia:'CUOTAS-300',claveIdempotencia:'cobro-cuotas-300',cuentaBancariaId:1,aplicaciones:[{facturaId:300,monto:'550.00'}]};
+      const cobro=await registrarCobro(actor,10,entrada);
+      expect((await registrarCobro(actor,10,entrada)).repetido).toBe(true);
+      const saldos=async()=> (await rows(`SELECT CAST(q.monto-COALESCE(SUM(CASE WHEN c.estado='VIGENTE' THEN a.monto ELSE 0 END),0) AS CHAR) saldo FROM cxc_cuota_lab q LEFT JOIN cxc_cuota_aplicacion_lab a ON a.cuota_id=q.id LEFT JOIN fact_cobros c ON c.id=a.cobro_id WHERE q.plan_id=? GROUP BY q.id,q.numero,q.monto ORDER BY q.numero`,[planCreado.id])).map(x=>String(x.saldo));
+      expect(await saldos()).toEqual(['0.00','250.00','400.00']);
+      expect((await facturasPendientesCliente(1,10,20)).find(x=>x.facturaId===300)?.saldo).toBe('650.00');
+      const [ingreso]=await rows("SELECT id,evento_id,estado FROM tes_ingresos_lab WHERE empresa_id=1 AND entidad_id=10 AND origen_tipo='CXC_COBRO' AND origen_id=?",[cobro.cobro.id]);
+      expect(ingreso.estado).toBe('REGISTRADO');
+      const mayor=async(ids:number[])=>rows(`SELECT c.codigo,SUM(d.debe-d.haber) saldo FROM cont_eventos e JOIN cont_asiento_detalle d ON d.asiento_id=e.asiento_id JOIN cont_cuentas c ON c.id=d.cuenta_id WHERE e.id IN (?) GROUP BY c.codigo ORDER BY c.codigo`,[ids]);
+      expect((await mayor([Number(ingreso.evento_id)])).map(x=>[x.codigo,String(x.saldo)])).toEqual([['1101','550.00'],['1103','-550.00']]);
+      delete process.env.MIL_CXC_CUOTAS_LAB;
+      await expect(anularCobro(actor,10,cobro.cobro.id,'Reversión sintética de cuotas')).rejects.toMatchObject({codigo:'PLAN_CUOTAS_INACTIVO'});
+      await expect(registrarCobro(actor,10,{...entrada,claveIdempotencia:'cobro-cuotas-off01'})).rejects.toMatchObject({codigo:'PLAN_CUOTAS_INACTIVO'});
+      process.env.MIL_CXC_CUOTAS_LAB='si';
+      await anularCobro(actor,10,cobro.cobro.id,'Reversión sintética de cuotas');
+      const [ingresoRevertido]=await rows('SELECT estado,evento_reverso_id FROM tes_ingresos_lab WHERE id=?',[ingreso.id]);expect(ingresoRevertido.estado).toBe('REVERTIDO');
+      expect((await mayor([Number(ingreso.evento_id),Number(ingresoRevertido.evento_reverso_id)])).map(x=>[x.codigo,String(x.saldo)])).toEqual([['1101','0.00'],['1103','0.00']]);
+      expect(await saldos()).toEqual(['400.00','400.00','400.00']);
+      expect((await facturasPendientesCliente(1,10,20)).find(x=>x.facturaId===300)?.saldo).toBe('1200.00');
+      await admin.query("INSERT INTO fact_facturas(id,empresa_id,entidad_id,cliente_id,estado_admin,monto_total,moneda,numero_factura) VALUES(301,1,10,20,'Emitida',1200,'GTQ','F301')");
+      const otro=await registrarCobro(actor,10,{...entrada,claveIdempotencia:'cobro-historial-301',referencia:'HIST-301',aplicaciones:[{facturaId:301,monto:'1.00'}]});
+      await anularCobro(actor,10,otro.cobro.id,'Reversión historial');
+      await expect(crearPlanCuotasLab(actor,10,{...plan,facturaId:301,clave:'plan-cuotas-30101'})).rejects.toMatchObject({codigo:'PLAN_INCOMPATIBLE'});
+    } finally { delete process.env.MIL_CXC_CUOTAS_LAB; }
+  });
+  it('serializa creación, cobros incompatibles y reversión concurrente de cuotas',async()=>{
+    await admin.query("INSERT INTO fact_facturas(id,empresa_id,entidad_id,cliente_id,estado_admin,monto_total,moneda,numero_factura) VALUES(303,1,10,20,'Emitida',1200,'GTQ','F303')");
+    process.env.MIL_CXC_CUOTAS_LAB='si';
+    try {
+      const plan={facturaId:303,clave:'plan-concurrencia-303',politica:'VENCIMIENTO' as const,cuotas:['2027-01-01','2027-02-01','2027-03-01'].map(vencimiento=>({vencimiento,monto:'400.00'}))};
+      const creados=await Promise.all([crearPlanCuotasLab(actor,10,plan),crearPlanCuotasLab(actor,10,plan)]);
+      expect(creados.filter(x=>!x.repetido)).toHaveLength(1);expect(creados[0].id).toBe(creados[1].id);
+      const base={clienteId:20,fechaCobro:'2026-12-10',cuentaBancariaId:1,aplicaciones:[{facturaId:303,monto:'700.00'}]};
+      const fotoMayor=async()=>({eventos:await rows('SELECT * FROM cont_eventos ORDER BY id'),asientos:await rows('SELECT * FROM cont_asientos ORDER BY id'),detalle:await rows('SELECT * FROM cont_asiento_detalle ORDER BY id')});
+      const mayorAntes=await fotoMayor();
+      await admin.query("CREATE TRIGGER cuota_historial_falla BEFORE INSERT ON cxc_cuota_historial_lab FOR EACH ROW SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='falla cuota sintética'");
+      try{await expect(registrarCobro(actor,10,{...base,referencia:'CUOTA-ROLLBACK-303',claveIdempotencia:'cuota-rollback-303'})).rejects.toThrow();}finally{await admin.query('DROP TRIGGER cuota_historial_falla');}
+      expect(await rows("SELECT id FROM fact_cobros WHERE referencia='CUOTA-ROLLBACK-303'")).toHaveLength(0);
+      expect(await rows("SELECT id FROM tes_ingresos_lab WHERE referencia='CUOTA-ROLLBACK-303'")).toHaveLength(0);
+      expect(await rows('SELECT a.id FROM cxc_cuota_aplicacion_lab a JOIN cxc_cuota_lab q ON q.id=a.cuota_id WHERE q.plan_id=?',[creados[0].id])).toHaveLength(0);
+      expect(await fotoMayor()).toEqual(mayorAntes);
+      const resultados=await Promise.allSettled([registrarCobro(actor,10,{...base,referencia:'CUOTA-CARRERA-A',claveIdempotencia:'cuota-carrera-a-303'}),registrarCobro(actor,10,{...base,referencia:'CUOTA-CARRERA-B',claveIdempotencia:'cuota-carrera-b-303'})]);
+      const exitos=resultados.filter(x=>x.status==='fulfilled');expect(exitos).toHaveLength(1);expect(resultados.filter(x=>x.status==='rejected')).toHaveLength(1);
+      const rechazado=resultados.find(x=>x.status==='rejected');expect(rechazado?.status).toBe('rejected');if(rechazado?.status==='rejected')expect(rechazado.reason).toMatchObject({codigo:'SOBREAPLICACION',status:409});
+      const ganador=exitos[0];if(ganador.status!=='fulfilled')throw Error('Cobro no disponible');
+      expect((await facturasPendientesCliente(1,10,20)).find(x=>x.facturaId===303)?.saldo).toBe('500.00');
+      const reversiones=await Promise.allSettled([anularCobro(actor,10,ganador.value.cobro.id,'Reversión concurrente'),anularCobro(actor,10,ganador.value.cobro.id,'Reversión concurrente')]);
+      expect(reversiones.filter(x=>x.status==='fulfilled')).toHaveLength(1);expect(reversiones.filter(x=>x.status==='rejected')).toHaveLength(1);
+      const repetida=reversiones.find(x=>x.status==='rejected');if(repetida?.status==='rejected')expect(repetida.reason).toMatchObject({codigo:'YA_ANULADO',status:409});
+      expect((await facturasPendientesCliente(1,10,20)).find(x=>x.facturaId===303)?.saldo).toBe('1200.00');
+      expect(Number((await rows("SELECT COUNT(*) n FROM cxc_cuota_historial_lab WHERE plan_id=? AND accion='REVERSAR'",[creados[0].id]))[0].n)).toBe(1);
+    } finally {delete process.env.MIL_CXC_CUOTAS_LAB;}
+  });
+  it('vincula cheque acreditado y revierte junto al cobro integrado',async()=>{
+    await admin.query(`INSERT INTO cont_cuentas(empresa_id,entidad_id,codigo,nombre,tipo) VALUES(1,11,'1198','Banco entidad B','Activo'),(2,12,'1198','Banco empresa B','Activo');
+      INSERT INTO cont_cuentas_bancarias(empresa_id,entidad_id,cuenta_id,banco,alias,moneda) SELECT empresa_id,entidad_id,id,'Banco QA','Aislamiento','GTQ' FROM cont_cuentas WHERE codigo='1198' AND (empresa_id,entidad_id) IN ((1,11),(2,12));
+      INSERT INTO fact_facturas(id,empresa_id,entidad_id,cliente_id,estado_admin,monto_total,moneda,numero_factura) VALUES(304,1,10,20,'Emitida',100,'GTQ','F304');
+      INSERT INTO tes_cheques_recibidos_lab(id,empresa_id,entidad_id,tercero_nombre,tercero_ref,banco_emisor,numero_cheque,cuenta_emisora,monto,moneda,fecha_recepcion,fecha_cheque,posfechado,estado,cuenta_bancaria_id,fecha_consignacion,evidencia_acreditacion,solicitado_por,confirmado_por,acreditado_por,clave,huella,creado_por) VALUES
+      (401,1,10,'Cliente sintético','CXC-CLIENTE:20','Banco','401','Cuenta',100,'GTQ','2026-12-01','2026-12-01',0,'REGISTRADO',NULL,NULL,NULL,NULL,NULL,NULL,'cheque-pendiente-401',REPEAT('a',64),91),
+      (402,1,10,'Cliente sintético','CXC-CLIENTE:20','Banco','402','Cuenta',100,'GTQ','2026-12-01','2026-12-01',0,'ACREDITADO',1,'2026-12-02','Evidencia sintética',91,92,92,'cheque-acreditado-402',REPEAT('b',64),91),
+      (405,1,11,'Cliente sintético','CXC-CLIENTE:20','Banco','405','Cuenta',100,'GTQ','2026-12-01','2026-12-01',0,'ACREDITADO',(SELECT id FROM cont_cuentas_bancarias WHERE empresa_id=1 AND entidad_id=11 AND alias='Aislamiento'),'2026-12-02','Evidencia sintética',91,92,92,'cheque-otra-entidad-405',REPEAT('e',64),91),
+      (406,2,12,'Cliente sintético','CXC-CLIENTE:20','Banco','406','Cuenta',100,'GTQ','2026-12-01','2026-12-01',0,'ACREDITADO',(SELECT id FROM cont_cuentas_bancarias WHERE empresa_id=2 AND entidad_id=12 AND alias='Aislamiento'),'2026-12-02','Evidencia sintética',91,92,92,'cheque-otra-empresa-406',REPEAT('f',64),91)`);
+    process.env.MIL_CXC_CHEQUES_LAB='si';
+    process.env.MIL_CXC_CUOTAS_LAB='si';
+    try{
+      const plan=await crearPlanCuotasLab(actor,10,{facturaId:304,clave:'plan-cheque-30401',politica:'VENCIMIENTO',cuotas:[{vencimiento:'2027-01-01',monto:'100.00'}]});
+      const base={clienteId:20,fechaCobro:'2026-12-10',referencia:'CHEQUE-402',claveIdempotencia:'cobro-cheque-402',cuentaBancariaId:1,aplicaciones:[{facturaId:304,monto:'100.00'}]};
+      await expect(registrarCobro(actor,10,{...base,chequeRecibidoId:405})).rejects.toMatchObject({codigo:'CHEQUE_RECIBIDO_NO_ENCONTRADO'});
+      await expect(registrarCobro(actor,10,{...base,chequeRecibidoId:406})).rejects.toMatchObject({codigo:'CHEQUE_RECIBIDO_NO_ENCONTRADO'});
+      for(const estado of ['REGISTRADO','EN_CUSTODIA','POR_CONSIGNAR','CONSIGNADO','RECHAZADO','CANCELADO']) {
+        await admin.query("UPDATE tes_cheques_recibidos_lab SET estado=?,motivo_rechazo='Rechazo sintético',evidencia_rechazo='Evidencia sintética' WHERE id=401",[estado]);
+        await expect(registrarCobro(actor,10,{...base,chequeRecibidoId:401})).rejects.toMatchObject({codigo:'CHEQUE_NO_DISPONIBLE'});
+      }
+      await admin.query('UPDATE cont_fiscal_asignaciones SET puede_gestionar=0 WHERE empresa_id=1 AND entidad_id=10 AND usuario_id=91');
+      try{await expect(registrarCobro(actor,10,{...base,chequeRecibidoId:402})).rejects.toMatchObject({codigo:'SIN_AUTORIZACION_FISCAL'});}finally{await admin.query('UPDATE cont_fiscal_asignaciones SET puede_gestionar=1 WHERE empresa_id=1 AND entidad_id=10 AND usuario_id=91');}
+      await admin.query("UPDATE tes_cheques_recibidos_lab SET evidencia_acreditacion='   ' WHERE id=402");
+      try{await expect(registrarCobro(actor,10,{...base,chequeRecibidoId:402})).rejects.toMatchObject({codigo:'CHEQUE_NO_DISPONIBLE'});}finally{await admin.query("UPDATE tes_cheques_recibidos_lab SET evidencia_acreditacion='Evidencia sintética' WHERE id=402");}
+      await expect(admin.query('UPDATE tes_cheques_recibidos_lab SET acreditado_por=solicitado_por WHERE id=402')).rejects.toThrow();
+      await admin.query('UPDATE tes_cheques_recibidos_lab SET solicitado_por=NULL WHERE id=402');
+      try{await expect(registrarCobro(actor,10,{...base,chequeRecibidoId:402})).rejects.toMatchObject({codigo:'CHEQUE_NO_DISPONIBLE'});}finally{await admin.query('UPDATE tes_cheques_recibidos_lab SET solicitado_por=91 WHERE id=402');}
+      await expect(registrarCobro(actor,10,{...base,chequeRecibidoId:402,aplicaciones:[{facturaId:304,monto:'99.99'}]})).rejects.toMatchObject({codigo:'CHEQUE_DATOS_INCOMPATIBLES'});
+      await admin.query("UPDATE fact_facturas SET moneda='USD' WHERE id=304");
+      try{await expect(registrarCobro(actor,10,{...base,chequeRecibidoId:402})).rejects.toMatchObject({codigo:'CHEQUE_DATOS_INCOMPATIBLES'});}finally{await admin.query("UPDATE fact_facturas SET moneda='GTQ' WHERE id=304");}
+      await admin.query("UPDATE tes_cheques_recibidos_lab SET tercero_ref='CXC-CLIENTE:21' WHERE id=402");
+      try{await expect(registrarCobro(actor,10,{...base,chequeRecibidoId:402})).rejects.toMatchObject({codigo:'CHEQUE_DATOS_INCOMPATIBLES'});}finally{await admin.query("UPDATE tes_cheques_recibidos_lab SET tercero_ref='CXC-CLIENTE:20' WHERE id=402");}
+      await admin.query("CREATE TRIGGER cheque_evento_falla BEFORE INSERT ON tes_cheques_recibidos_eventos_lab FOR EACH ROW SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='fallo de cheque sintético'");
+      try{await expect(registrarCobro(actor,10,{...base,chequeRecibidoId:402})).rejects.toThrow();}finally{await admin.query('DROP TRIGGER cheque_evento_falla');}
+      expect((await rows('SELECT cobro_ref FROM tes_cheques_recibidos_lab WHERE id=402'))[0].cobro_ref).toBeNull();
+      expect(await rows("SELECT id FROM fact_cobros WHERE referencia='CHEQUE-402'")).toHaveLength(0);
+      expect(await rows("SELECT id FROM tes_ingresos_lab WHERE referencia='CHEQUE-402'")).toHaveLength(0);
+      const foto=async()=>({eventos:await rows('SELECT * FROM cont_eventos ORDER BY id'),asientos:await rows('SELECT * FROM cont_asientos ORDER BY id'),detalle:await rows('SELECT * FROM cont_asiento_detalle ORDER BY id')});
+      const antes=await foto();
+      await admin.query("CREATE TRIGGER cheque_aplicacion_falla BEFORE INSERT ON fact_cobro_aplicaciones FOR EACH ROW SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='fallo posterior al ingreso sintético'");
+      try{await expect(registrarCobro(actor,10,{...base,chequeRecibidoId:402})).rejects.toThrow();}finally{await admin.query('DROP TRIGGER cheque_aplicacion_falla');}
+      expect(await foto()).toEqual(antes);
+      expect((await rows('SELECT cobro_ref FROM tes_cheques_recibidos_lab WHERE id=402'))[0].cobro_ref).toBeNull();
+      expect(await rows("SELECT id FROM tes_ingresos_lab WHERE referencia='CHEQUE-402'")).toHaveLength(0);
+      expect(await rows('SELECT id FROM cxc_cheque_cobro_lab WHERE cheque_id=402')).toHaveLength(0);
+      const creado=await registrarCobro(actor,10,{...base,chequeRecibidoId:402});
+      expect((await registrarCobro(actor,10,{...base,chequeRecibidoId:402})).repetido).toBe(true);
+      expect((await rows('SELECT cobro_ref FROM tes_cheques_recibidos_lab WHERE id=402'))[0].cobro_ref).toBe(`CXC-COBRO:${creado.cobro.id}`);
+      expect(await rows("SELECT id FROM tes_ingresos_lab WHERE origen_tipo='CXC_COBRO' AND origen_id=?",[creado.cobro.id])).toHaveLength(1);
+      expect((await rows('SELECT a.monto FROM cxc_cuota_aplicacion_lab a JOIN cxc_cuota_lab q ON q.id=a.cuota_id WHERE q.plan_id=? AND a.cobro_id=?',[plan.id,creado.cobro.id])).map(x=>String(x.monto))).toEqual(['100.00']);
+      const [ingreso]=await rows("SELECT evento_id FROM tes_ingresos_lab WHERE origen_tipo='CXC_COBRO' AND origen_id=?",[creado.cobro.id]);
+      const mayor=async(ids:number[])=>rows('SELECT cc.codigo,SUM(d.debe-d.haber) saldo FROM cont_eventos e JOIN cont_asiento_detalle d ON d.asiento_id=e.asiento_id JOIN cont_cuentas cc ON cc.id=d.cuenta_id WHERE e.id IN (?) GROUP BY cc.codigo ORDER BY cc.codigo',[ids]);
+      expect((await mayor([Number(ingreso.evento_id)])).map(x=>[x.codigo,String(x.saldo)])).toEqual([['1101','100.00'],['1103','-100.00']]);
+      await admin.query('UPDATE cont_fiscal_asignaciones SET puede_gestionar=0 WHERE empresa_id=1 AND entidad_id=10 AND usuario_id=91');
+      try{await expect(anularCobro(actor,10,creado.cobro.id,'Reversión sintética de cheque')).rejects.toMatchObject({codigo:'SIN_AUTORIZACION_FISCAL'});}finally{await admin.query('UPDATE cont_fiscal_asignaciones SET puede_gestionar=1 WHERE empresa_id=1 AND entidad_id=10 AND usuario_id=91');}
+      expect((await rows('SELECT cobro_ref FROM tes_cheques_recibidos_lab WHERE id=402'))[0].cobro_ref).toBe(`CXC-COBRO:${creado.cobro.id}`);
+      await anularCobro(actor,10,creado.cobro.id,'Reversión sintética de cheque');
+      expect((await rows('SELECT cobro_ref FROM tes_cheques_recibidos_lab WHERE id=402'))[0].cobro_ref).toBeNull();
+      expect((await rows("SELECT estado FROM tes_ingresos_lab WHERE origen_tipo='CXC_COBRO' AND origen_id=?",[creado.cobro.id]))[0].estado).toBe('REVERTIDO');
+      const [revertido]=await rows("SELECT evento_reverso_id FROM tes_ingresos_lab WHERE origen_tipo='CXC_COBRO' AND origen_id=?",[creado.cobro.id]);
+      expect((await mayor([Number(ingreso.evento_id),Number(revertido.evento_reverso_id)])).map(x=>[x.codigo,String(x.saldo)])).toEqual([['1101','0.00'],['1103','0.00']]);
+      expect((await facturasPendientesCliente(1,10,20)).find(x=>x.facturaId===304)?.saldo).toBe('100.00');
+      expect(Number((await rows("SELECT COUNT(*) n FROM cxc_cuota_historial_lab WHERE plan_id=? AND accion='REVERSAR'",[plan.id]))[0].n)).toBe(1);
+    }finally{delete process.env.MIL_CXC_CHEQUES_LAB;delete process.env.MIL_CXC_CUOTAS_LAB;}
+  });
+  it('serializa dos cobros distintos que compiten por un cheque acreditado',async()=>{
+    await admin.query(`INSERT INTO fact_facturas(id,empresa_id,entidad_id,cliente_id,estado_admin,monto_total,moneda,numero_factura) VALUES
+      (305,1,10,20,'Emitida',100,'GTQ','F305'),(306,1,10,20,'Emitida',100,'GTQ','F306');
+      INSERT INTO tes_cheques_recibidos_lab(id,empresa_id,entidad_id,tercero_nombre,tercero_ref,banco_emisor,numero_cheque,cuenta_emisora,monto,moneda,fecha_recepcion,fecha_cheque,posfechado,estado,cuenta_bancaria_id,fecha_consignacion,evidencia_acreditacion,solicitado_por,confirmado_por,acreditado_por,clave,huella,creado_por) VALUES
+      (403,1,10,'Cliente sintético','CXC-CLIENTE:20','Banco','403','Cuenta',100,'GTQ','2026-12-01','2026-12-01',0,'ACREDITADO',1,'2026-12-02','Evidencia sintética',91,92,92,'cheque-carrera-403',REPEAT('c',64),91)`);
+    process.env.MIL_CXC_CHEQUES_LAB='si';
+    try {
+      const base={clienteId:20,fechaCobro:'2026-12-10',cuentaBancariaId:1,chequeRecibidoId:403};
+      const resultado=await Promise.allSettled([registrarCobro(actor,10,{...base,referencia:'CHEQUE-CARRERA-A',claveIdempotencia:'cheque-carrera-a-403',aplicaciones:[{facturaId:305,monto:'100.00'}]}),registrarCobro(actor,10,{...base,referencia:'CHEQUE-CARRERA-B',claveIdempotencia:'cheque-carrera-b-403',aplicaciones:[{facturaId:306,monto:'100.00'}]})]);
+      expect(resultado.filter(x=>x.status==='fulfilled')).toHaveLength(1);
+      const rechazado=resultado.find(x=>x.status==='rejected');
+      expect(rechazado?.status==='rejected' && rechazado.reason).toMatchObject({codigo:'CHEQUE_NO_DISPONIBLE'});
+      expect(await rows("SELECT id FROM fact_cobros WHERE referencia IN ('CHEQUE-CARRERA-A','CHEQUE-CARRERA-B')")).toHaveLength(1);
+      expect(await rows("SELECT id FROM tes_ingresos_lab WHERE referencia IN ('CHEQUE-CARRERA-A','CHEQUE-CARRERA-B')")).toHaveLength(1);
+      expect(await rows('SELECT id FROM cxc_cheque_cobro_lab WHERE empresa_id=1 AND entidad_id=10 AND cheque_id=403')).toHaveLength(1);
+    } finally {delete process.env.MIL_CXC_CHEQUES_LAB;}
+  });
   it('serializa el cobro con la decisión de una emisión concurrente',async()=>{
     await admin.query(`INSERT INTO clientes(id,empresa_id,nombre,codigo,estado,tms_cliente_id) VALUES(270,1,'Cliente carrera cobro','C270','Activo',270);
       INSERT INTO tms_cliente_entidad_fiscal VALUES(1,270,10,1);
@@ -767,4 +973,132 @@ describe.skipIf(!enabled)('cobro integrado con Tesorería en MariaDB real', () =
       expect(saldo.exposicion).toBe(emision.ok?'850.00':'450.00');
     }finally{delete process.env.MIL_CXC_CONTROL_CREDITO_LAB;}
   });
+
+  it('protege saldos ante compensacion sintetica sin tratarla como efectivo',async()=>{
+    // La cabecera CxP es una simulacion de lectura: no acredita el escritor propietario.
+    await admin.query("CREATE TABLE cxp_compensacion_lab(empresa_id INT,entidad_id INT,id INT,moneda CHAR(3),reversado_en DATETIME NULL,fecha DATE,motivo_reversion VARCHAR(300),PRIMARY KEY(empresa_id,entidad_id,id)) ENGINE=InnoDB");
+    await admin.query(sql('sql/mil-cxc-compensacion-lab.sql'));
+    await admin.query(`INSERT INTO clientes(id,empresa_id,nombre,codigo,estado) VALUES(990,1,'Cliente compensacion sintetica','C990','Activo');
+      INSERT INTO fact_facturas(id,empresa_id,entidad_id,cliente_id,estado_admin,monto_total,moneda,numero_factura) VALUES(990,1,10,990,'Emitida',1000,'GTQ','F990');
+      INSERT INTO cxp_compensacion_lab VALUES(1,10,990,'GTQ',NULL,'2026-12-10',NULL);
+      INSERT INTO cxc_compensacion_lab VALUES(1,10,990,REPEAT('a',64));
+      INSERT INTO cxc_compensacion_aplicacion_lab(empresa_id,entidad_id,compensacion_id,factura_id,moneda,monto) VALUES(1,10,990,990,'GTQ',400)`);
+    const pendiente=(await facturasPendientesCliente(1,10,990)).find(f=>f.facturaId===990);
+    expect(pendiente).toMatchObject({cobrado:'0.00',compensado:'400.00',saldo:'600.00'});
+    await expect(registrarCobro(actor,10,{clienteId:990,fechaCobro:'2026-12-10',claveIdempotencia:'comp-exceso-cobro-990',aplicaciones:[{facturaId:990,monto:'600.01'}]})).rejects.toMatchObject({codigo:'SOBREAPLICACION'});
+    const ant=await registrarAnticipoLab(actor,10,{clienteId:990,fecha:'2026-12-10',monto:'700.00',referencia:'ANT-COMP-990',clave:'comp-anticipo-990',moneda:'GTQ',cuentaBancariaId:1});
+    await expect(aplicarAnticipoLab(actor,10,{anticipoId:ant.id,facturaId:990,fecha:'2026-12-10',monto:'600.01',clave:'comp-aplicacion-990'})).rejects.toMatchObject({codigo:'SOBREAPLICACION'});
+    await admin.query("INSERT INTO fact_notas_lab(id,empresa_id,entidad_id,factura_id,tipo,monto,moneda,motivo,estado,clave_idempotencia,huella,autorizacion,serie,numero,fecha_certificacion,creado_por) VALUES(990,1,10,990,'NOTA_CREDITO',600.01,'GTQ','Prueba sintetica','CERTIFICADA','comp-nota-990',REPEAT('a',64),'AUT-990','S','990',NOW(),91); INSERT INTO fact_notas_efectos_lab(id,empresa_id,entidad_id,nota_id,factura_id,efecto,monto) VALUES(990,1,10,990,990,'APLICAR_NC_CXC',600.01)");
+    await expect(aplicarEfectoNotaLab(1,{entidadId:10,usuarioId:91,admin:false},990)).rejects.toMatchObject({codigo:'SALDO_INSUFICIENTE'});
+    const c=await getPool().getConnection();try{const e=await estadoCuentaLab(c,1,10,990,'GTQ');expect(e.facturas[0]).toMatchObject({compensado:'400.00',saldo:'600.00'});expect(e.compensaciones[0]).toMatchObject({monto:'400.00',fecha:'2026-12-10',reversado_en:null});}finally{c.release();}
+    expect((await listarAntiguedadCxc(1,{entidad:10,clienteId:990,moneda:'GTQ'},'2026-12-31')).filas[0]).toMatchObject({montoCobrado:'0.00',compensado:'400.00',saldoPendiente:'600.00'});
+    expect((await listarCuentasPorCobrar(1,{vista:'cartera',entidad:10,clienteId:990})).filas[0]).toMatchObject({totalPagado:'0.00',compensado:'400.00',saldoInformativo:'600.00'});
+    expect((await consultarExposicionCreditoLab(1,{entidadId:10,usuarioId:91,admin:false},990,'GTQ')).exposicion).toBe('600.00');
+    await admin.query("UPDATE cxp_compensacion_lab SET reversado_en='2026-12-12 12:00:00',motivo_reversion='Prueba' WHERE empresa_id=1 AND entidad_id=10 AND id=990");
+    expect((await facturasPendientesCliente(1,10,990))[0].saldo).toBe('1000.00');
+    const hist=await getPool().getConnection();try{const e=await estadoCuentaLab(hist,1,10,990,'GTQ',{desde:'2026-12-12',hasta:'2026-12-12'});expect(e.compensaciones[0]).toMatchObject({monto:'400.00',reversado_en:'2026-12-12'});}finally{hist.release();}
+  });
+
+
+  it('aplica y revierte E08 con escritores reales y sin movimiento bancario',async()=>{
+    await admin.query(`DROP TABLE cxc_compensacion_aplicacion_lab; DROP TABLE cxc_compensacion_lab; DROP TABLE cxp_compensacion_lab;
+      ALTER TABLE clientes ADD COLUMN nit VARCHAR(40) NULL;
+      ALTER TABLE fact_facturas ADD COLUMN cliente_nit_snapshot VARCHAR(50) NULL;
+      ALTER TABLE cont_cuentas_rol DROP CONSTRAINT ck_cont_rol_valido;
+      ALTER TABLE cont_cuentas_rol ADD CONSTRAINT ck_cont_rol_valido CHECK (rol IN ('CLIENTES','IVA_POR_PAGAR','VENTAS_SERVICIOS','RETENCION_IVA','TRANSITO_BANCARIO','ANTICIPOS','DEVOLUCIONES_VENTAS','VENTAS_BIENES','PROVEEDORES','BANCOS','GASTOS_OPERATIVOS'));
+      CREATE TABLE compras_proveedores(id INT,empresa_id INT,nit VARCHAR(40),PRIMARY KEY(empresa_id,id)) ENGINE=InnoDB;
+      CREATE TABLE cxp_proveedor_fiscal(empresa_id INT,entidad_id INT,proveedor_id INT,activo INT,PRIMARY KEY(empresa_id,entidad_id,proveedor_id)) ENGINE=InnoDB;
+      CREATE TABLE cxp_facturas(id INT,empresa_id INT,entidad_id INT,proveedor_id INT,estado_admin VARCHAR(20),total_neto_pagar DECIMAL(14,2),serie VARCHAR(20),numero VARCHAR(20),fecha_documento DATE,PRIMARY KEY(empresa_id,entidad_id,id)) ENGINE=InnoDB;
+      CREATE TABLE cxp_factura_moneda_lab(empresa_id INT,entidad_id INT,factura_id INT,moneda CHAR(3),PRIMARY KEY(empresa_id,entidad_id,factura_id)) ENGINE=InnoDB;
+      CREATE TABLE cxp_pagos(empresa_id INT,entidad_id INT,id INT,estado VARCHAR(20),PRIMARY KEY(empresa_id,entidad_id,id)) ENGINE=InnoDB;
+      CREATE TABLE cxp_pago_aplicaciones(empresa_id INT,entidad_id INT,pago_id INT,factura_id INT,monto DECIMAL(14,2)) ENGINE=InnoDB;
+      CREATE TABLE cont_op_atribuciones(empresa_id INT,tipo_evento VARCHAR(40),origen_tipo VARCHAR(40),origen_id BIGINT,entidad_id INT,evento_id INT,PRIMARY KEY(empresa_id,tipo_evento,origen_tipo,origen_id)) ENGINE=InnoDB;
+      INSERT INTO compras_proveedores VALUES(991,1,'1234567'); INSERT INTO cxp_proveedor_fiscal VALUES(1,10,991,1);
+      INSERT INTO cxp_facturas VALUES(991,1,10,991,'REGISTRADA',600,'S','991','2026-12-01'); INSERT INTO cxp_factura_moneda_lab VALUES(1,10,991,'GTQ');
+      INSERT INTO clientes(id,empresa_id,nombre,codigo,estado,nit) VALUES(991,1,'Contraparte sintetica','C991','Activo','1234567');
+      INSERT INTO fact_facturas(id,empresa_id,entidad_id,cliente_id,estado_admin,monto_total,moneda,numero_factura,condicion_pago,cliente_nit_snapshot) VALUES(991,1,10,991,'Emitida',1000,'GTQ','F991','CREDITO','1234567');
+      INSERT INTO fact_factura_lineas VALUES(991,1,'SERVICIO',892.86,107.14,1000);
+      INSERT INTO fel_documentos VALUES(991,1,991,'FACTURA','CERTIFICADO','LAB','SINTETICO-991','2026-12-01');
+      INSERT INTO usuario_modulo(usuario_id,empresa_id,modulo,puede_ver,puede_editar) VALUES(92,NULL,'cxp_pagos',1,1);
+      INSERT INTO cont_cuentas(empresa_id,entidad_id,codigo,nombre,tipo) VALUES(1,10,'2108','Proveedores QA','Pasivo'),(1,10,'4108','Ventas QA','Ingreso'),(1,10,'2109','IVA QA','Pasivo'),(1,10,'5108','Gastos QA','Gasto');
+      INSERT INTO cont_cuentas_rol(empresa_id,entidad_id,cuenta_id,rol) SELECT 1,10,id,CASE codigo WHEN '2108' THEN 'PROVEEDORES' WHEN '4108' THEN 'VENTAS_SERVICIOS' WHEN '2109' THEN 'IVA_POR_PAGAR' ELSE 'GASTOS_OPERATIVOS' END FROM cont_cuentas WHERE codigo IN ('2108','4108','2109','5108')`);
+    await admin.query(sql('sql/mil-cxp-compensacion-lab.sql'));await admin.query(sql('sql/mil-cxc-compensacion-lab.sql'));
+    for(const t of ['cxp_compensacion_lab','cxp_compensacion_aplicacion_lab','cxc_compensacion_lab','cxc_compensacion_aplicacion_lab'])await admin.query(`GRANT INSERT,UPDATE ON ${db}.${t} TO 'mil06_ci'@'%'`);
+    const ambito={entidadId:10,usuarioId:91,admin:false};
+    await admin.beginTransaction();
+    await definirReglaTx(admin as never,1,ambito,{tipo:'CXP_OBLIGACION_DIRECTA',moneda:'GTQ',estado:'SINTETICA',lineas:[{rol:'GASTOS_OPERATIVOS',lado:'DEBE',concepto:'MONTO'},{rol:'PROVEEDORES',lado:'HABER',concepto:'MONTO'}]});
+    await definirReglaTx(admin as never,1,ambito,{tipo:'COMPENSACION_CXC_CXP',moneda:'GTQ',estado:'SINTETICA',lineas:[{rol:'PROVEEDORES',lado:'DEBE',concepto:'MONTO'},{rol:'CLIENTES',lado:'HABER',concepto:'MONTO'}]});
+    const op=await contabilizarTx(admin as never,1,actor.usuario,ambito,{tipo:'CXP_OBLIGACION_DIRECTA',origen:{tipo:'CXP_FACTURA',id:991},fecha:'2026-12-01',moneda:'GTQ',importes:{MONTO:'600.00'}},{laboratorio:true});
+    await admin.query("INSERT INTO cont_op_atribuciones VALUES(1,'CXP_OBLIGACION_DIRECTA','CXP_FACTURA',991,10,?)",[op.eventoId]);
+    expect(await contabilizarFacturaTx(admin as never,actor,991)).toMatchObject({estado:'CONTABILIZADA'});await admin.commit();
+    const entrada={proveedorId:991,clienteId:991,fecha:'2026-12-10',clave:'comp-real-991-clave',autorizadoPor:92,aplicacionesCxp:[{facturaId:991,monto:'400.00'}],aplicacionesCxc:[{facturaId:991,monto:'400.00'}]};
+    process.env.MIL_CXC_COMPENSACIONES_LAB='si';
+    try{
+      const bancoAntes=Number((await rows('SELECT COUNT(*) n FROM tes_ingresos_lab'))[0].n);
+      const eventosAntes=Number((await rows('SELECT COUNT(*) n FROM cont_eventos'))[0].n);
+      await admin.query("CREATE TRIGGER cxc_comp_fallo_ci BEFORE INSERT ON cxc_compensacion_lab FOR EACH ROW SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='fallo forzado CxC'");
+      try{await expect(aplicarCompensacionCxcLab(actor,10,entrada)).rejects.toThrow();}finally{await admin.query('DROP TRIGGER cxc_comp_fallo_ci');}
+      expect(Number((await rows('SELECT COUNT(*) n FROM cxp_compensacion_lab'))[0].n)).toBe(0);
+      expect(Number((await rows('SELECT COUNT(*) n FROM cont_eventos'))[0].n)).toBe(eventosAntes);
+      await expect(aplicarCompensacionCxcLab(actor,10,{...entrada,autorizadoPor:91})).rejects.toMatchObject({codigo:'AUTORIZACION_INDEPENDIENTE'});
+      const concurrentes=await Promise.all(Array.from({length:4},()=>aplicarCompensacionCxcLab(actor,10,entrada)));
+      expect(concurrentes.filter(x=>!x.repetido)).toHaveLength(1);
+      const id=concurrentes[0].id;
+      await expect(aplicarCompensacionCxcLab(actor,10,{...entrada,aplicacionesCxc:[{facturaId:993,monto:'400.00'}]})).rejects.toMatchObject({codigo:'CLAVE_REUTILIZADA'});
+      await expect(reversarCompensacionCxcLab({empresaId:2,usuarioId:93,usuario:'u93'},12,id,'2026-12-11','Aislamiento prueba',92)).rejects.toMatchObject({codigo:'COMPENSACION_NO_ENCONTRADA'});
+      await expect(reversarCompensacionCxcLab(actor,12,id,'2026-12-11','Aislamiento prueba',92)).rejects.toMatchObject({codigo:'COMPENSACION_NO_ENCONTRADA'});
+      const lineas=await rows("SELECT c.codigo,d.debe,d.haber FROM cont_asiento_detalle d JOIN cont_cuentas c ON c.id=d.cuenta_id WHERE d.asiento_id=? ORDER BY c.codigo",[concurrentes[0].asientoId]);
+      expect(lineas.map(x=>[x.codigo,String(x.debe),String(x.haber)])).toEqual([['1103','0.00','400.00'],['2108','400.00','0.00']]);
+      expect((await facturasPendientesCliente(1,10,991))[0]).toMatchObject({cobrado:'0.00',compensado:'400.00',saldo:'600.00'});
+      expect(String((await rows('SELECT 600-COALESCE(SUM(monto),0) saldo FROM cxp_compensacion_aplicacion_lab WHERE compensacion_id=?',[id]))[0].saldo)).toBe('200.00');
+      expect(Number((await rows('SELECT COUNT(*) n FROM tes_ingresos_lab'))[0].n)).toBe(bancoAntes);
+      await expect(aplicarCompensacionCxcLab(actor,10,{...entrada,clave:'comp-real-exceso-991',aplicacionesCxp:[{facturaId:991,monto:'201.00'}],aplicacionesCxc:[{facturaId:991,monto:'201.00'}]})).rejects.toMatchObject({codigo:'SOBREAPLICACION'});
+      await admin.query('UPDATE cont_fiscal_asignaciones SET vigente=0 WHERE empresa_id=1 AND entidad_id=10 AND usuario_id=91');
+      try{await expect(reversarCompensacionCxcLab(actor,10,id,'2026-12-11','Reversion sintetica',92)).rejects.toMatchObject({codigo:'SIN_AUTORIZACION_FISCAL'});}finally{await admin.query('UPDATE cont_fiscal_asignaciones SET vigente=1 WHERE empresa_id=1 AND entidad_id=10 AND usuario_id=91');}
+      expect((await facturasPendientesCliente(1,10,991))[0].saldo).toBe('600.00');
+      const reversion=await reversarCompensacionCxcLab(actor,10,id,'2026-12-11','Reversion sintetica',92);expect(reversion.repetido).toBe(false);
+      expect((await facturasPendientesCliente(1,10,991))[0].saldo).toBe('1000.00');
+      expect(await aplicarCompensacionCxcLab(actor,10,entrada)).toMatchObject({id,repetido:true,estado:'REVERTIDA'});
+      expect(String((await rows('SELECT 600-COALESCE(SUM(a.monto),0) saldo FROM cxp_compensacion_aplicacion_lab a JOIN cxp_compensacion_lab p ON p.empresa_id=a.empresa_id AND p.entidad_id=a.entidad_id AND p.id=a.compensacion_id WHERE a.factura_id=991 AND p.reversado_en IS NULL'))[0].saldo)).toBe('600.00');
+      expect(Number((await rows('SELECT COUNT(*) n FROM tes_ingresos_lab'))[0].n)).toBe(bancoAntes);
+      expect((await reversarCompensacionCxcLab(actor,10,id,'2026-12-11','Reversion sintetica',92)).repetido).toBe(true);
+      expect(Number((await rows('SELECT COUNT(*) n FROM cont_eventos WHERE reverso_de_id=?',[concurrentes[0].eventoId]))[0].n)).toBe(1);
+      const reversoLineas=await rows("SELECT c.codigo,d.debe,d.haber FROM cont_eventos e JOIN cont_asiento_detalle d ON d.asiento_id=e.asiento_id JOIN cont_cuentas c ON c.id=d.cuenta_id WHERE e.id=? ORDER BY c.codigo",[reversion.eventoReversoId]);
+      expect(reversoLineas.map(x=>[x.codigo,String(x.debe),String(x.haber)])).toEqual([['1103','400.00','0.00'],['2108','0.00','400.00']]);
+    }finally{delete process.env.MIL_CXC_COMPENSACIONES_LAB;}
+  },120000);
+
+
+  it('registra y revierte E08 desde navegador autenticado',async()=>{
+    const secret=randomBytes(32).toString('hex'),base='http://127.0.0.1:3165';
+    const servidor=spawn(process.execPath,['node_modules/next/dist/bin/next','dev','--hostname','127.0.0.1','--port','3165'],{env:{...process.env,AUTH_SECRET:secret,NEXT_TELEMETRY_DISABLED:'1',MIL_CXC_COMPENSACIONES_LAB:'si'},stdio:'ignore'});
+    try{
+      let listo=false;for(let i=0;i<100;i++){if(servidor.exitCode!==null)throw Error('Next termino antes de iniciar');try{const r=await fetch(base+'/login');if(r.status<500){listo=true;break;}}catch{/* iniciando */}await new Promise(resolve=>setTimeout(resolve,500));}expect(listo).toBe(true);
+      const ahora=Math.floor(Date.now()/1000),token=await new SignJWT({id:91,username:'u91',rol:'Contabilidad',accesoTodas:false,empresaId:1,empresaSlug:'qa',empresaNombre:'Empresa sintetica',sessionId:randomUUID(),authAt:ahora,lastActivityAt:ahora}).setProtectedHeader({alg:'HS256'}).setIssuedAt(ahora).setExpirationTime(ahora+3600).sign(new TextEncoder().encode(secret));
+      if(!process.env.PLAYWRIGHT_MODULE)throw Error('Falta Playwright');
+      const {chromium}=await import(pathToFileURL(process.env.PLAYWRIGHT_MODULE).href),browser=await chromium.launch({headless:true,executablePath:'/usr/bin/google-chrome',args:['--no-sandbox']});
+      try{
+       const context=await browser.newContext();await context.addCookies([{name:'sitsa_session',value:token,url:base,httpOnly:true,sameSite:'Lax'}]);const page=await context.newPage();
+       await page.goto(base+'/e/qa/contabilidad/cxc');await page.getByLabel('Entidad',{exact:true}).selectOption('10');await page.getByRole('button',{name:'Compensaciones',exact:true}).click();
+       await page.getByLabel('Fecha',{exact:true}).fill('2026-12-10');await page.getByLabel('ID de autorizador').fill('92');await page.getByLabel('ID de proveedor').fill('991');await page.getByLabel('ID de cliente').fill('991');
+       await page.getByLabel('Factura CxP').fill('991');await page.getByLabel('Factura CxC').fill('991');await page.getByLabel('Importe GTQ').nth(0).fill('400.00');await page.getByLabel('Importe GTQ').nth(1).fill('400.00');
+       const [alta]=await Promise.all([page.waitForResponse((r:{url:()=>string;request:()=>{method:()=>string}})=>r.url().includes('/compensaciones-lab?')&&r.request().method()==='POST'),page.getByRole('button',{name:/^Aplicar compensaci/}).click()]);expect(alta.status()).toBe(201);await page.getByRole('status').filter({hasText:'registrada'}).waitFor();
+       expect((await facturasPendientesCliente(1,10,991))[0].saldo).toBe('600.00');
+       const cartera=await context.request.get(base+'/api/empresas/qa/contabilidad/cxc/cartera-unificada-lab?entidad=10&clienteId=991&moneda=GTQ');expect(cartera.status()).toBe(200);expect((await cartera.json()).filas[0]).toMatchObject({cobrado:'0.00',notas:'0.00',compensado:'400.00',saldo:'600.00'});
+       await page.getByLabel('Fecha',{exact:true}).fill('2026-12-11');await page.getByLabel('Motivo').fill('Reversion de navegador');
+       const [rev]=await Promise.all([page.waitForResponse((r:{url:()=>string;request:()=>{method:()=>string}})=>r.url().includes('/compensaciones-lab?')&&r.request().method()==='PATCH'),page.getByRole('button',{name:/^Revertir compensaci/}).click()]);expect(rev.status()).toBe(200);await page.getByRole('status').filter({hasText:'revertida'}).waitFor();
+       expect((await facturasPendientesCliente(1,10,991))[0].saldo).toBe('1000.00');await context.close();
+      }finally{await browser.close();}
+    }finally{servidor.kill();}
+  },120000);
+
+
+  it('mantiene el rechazo de cobro bancario USD hasta integrar la diferencia',async()=>{
+    await admin.query("INSERT INTO fact_facturas(id,empresa_id,entidad_id,cliente_id,estado_admin,monto_total,moneda,numero_factura) VALUES(992,1,10,991,'Emitida',100,'USD','F992')");
+    const eventosAntes=Number((await rows('SELECT COUNT(*) n FROM cont_eventos'))[0].n),ingresosAntes=Number((await rows('SELECT COUNT(*) n FROM tes_ingresos_lab'))[0].n);
+    await expect(registrarCobro(actor,10,{clienteId:991,fechaCobro:'2026-12-10',claveIdempotencia:'usd-pendiente-992',cuentaBancariaId:1,aplicaciones:[{facturaId:992,monto:'100.00'}]})).rejects.toMatchObject({codigo:'MONEDA_NO_SOPORTADA'});
+    expect(Number((await rows('SELECT COUNT(*) n FROM cont_eventos'))[0].n)).toBe(eventosAntes);
+    expect(Number((await rows('SELECT COUNT(*) n FROM tes_ingresos_lab'))[0].n)).toBe(ingresosAntes);
+  });
+
 });

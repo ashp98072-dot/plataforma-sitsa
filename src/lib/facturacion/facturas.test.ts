@@ -65,6 +65,8 @@ type Overrides = {
 function mockConnQuery(o: Overrides = {}) {
   conn.query.mockImplementation(async (sql: string) => {
     if (sql.startsWith("SET TRANSACTION ISOLATION LEVEL")) return [[]];
+    if (sql.includes("FROM cxc_plan_cuotas_lab")) return [[]];
+    if (sql.includes("information_schema.TABLES") && sql.includes("cxc_compensacion_lab")) return [[]];
     if (sql.includes("FROM cont_fiscal_estado_reportes")) return [[{ estado: "HABILITADO", version: 1 }]];
     if (sql.includes("SELECT cliente_id, entidad_fiscal_id FROM tms_planes_viaje")) return [[{ cliente_id: 501, entidad_fiscal_id: 1 }]];
     if (sql.includes("FROM tms_cliente_entidad_fiscal v")) return [[{ entidad_id: 1 }]];

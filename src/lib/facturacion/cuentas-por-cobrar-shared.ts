@@ -168,6 +168,7 @@ export type PagoResumen = { id: number; fechaPago: string; monto: string; refere
 export type FilaCxc = {
   moneda: string | null;
   anticipoAplicado?: string;
+  compensado?: string;
   /** Efecto neto de notas sobre el saldo: crédito negativo y débito positivo. */
   ajusteNotas?: string;
   facturaId: number;
@@ -274,6 +275,7 @@ export const COLUMNAS_EXPORTACION = [
   "Moneda",
   "Anticipo aplicado",
   "Ajuste de notas",
+  "Compensado",
 ] as const;
 
 /** Una fila exportable, en el orden de `COLUMNAS_EXPORTACION`. */
@@ -295,5 +297,6 @@ export function filaExportacion(f: FilaCxc): string[] {
     f.moneda ?? "Sin moneda registrada",
     f.anticipoAplicado ?? "0.00",
     f.ajusteNotas ?? "0.00",
+    f.compensado ?? "0.00",
   ];
 }
