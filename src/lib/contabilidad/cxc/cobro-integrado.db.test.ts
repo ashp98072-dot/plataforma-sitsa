@@ -1,4 +1,4 @@
-import { aplicarCompensacionCxcLab, reversarCompensacionCxcLab } from './compensaciones-integradas-lab';
+import { aplicarCompensacionCxcLab, autorizarCompensacionCxcLab, reversarCompensacionCxcLab } from './compensaciones-integradas-lab';
 import { contabilizarFacturaTx } from '@/lib/facturacion/contabilizacion';
 import { contabilizarTx } from '@/lib/contabilidad/motor';
 import {pathToFileURL} from 'node:url';
@@ -1022,7 +1022,7 @@ describe.skipIf(!enabled)('cobro integrado con Tesorería en MariaDB real', () =
       INSERT INTO usuario_modulo(usuario_id,empresa_id,modulo,puede_ver,puede_editar) VALUES(92,NULL,'cxp_pagos',1,1);
       INSERT INTO cont_cuentas(empresa_id,entidad_id,codigo,nombre,tipo) VALUES(1,10,'2108','Proveedores QA','Pasivo'),(1,10,'4108','Ventas QA','Ingreso'),(1,10,'2109','IVA QA','Pasivo'),(1,10,'5108','Gastos QA','Gasto');
       INSERT INTO cont_cuentas_rol(empresa_id,entidad_id,cuenta_id,rol) SELECT 1,10,id,CASE codigo WHEN '2108' THEN 'PROVEEDORES' WHEN '4108' THEN 'VENTAS_SERVICIOS' WHEN '2109' THEN 'IVA_POR_PAGAR' ELSE 'GASTOS_OPERATIVOS' END FROM cont_cuentas WHERE codigo IN ('2108','4108','2109','5108')`);
-    await admin.query(sql('sql/mil-cxp-compensacion-lab.sql'));await admin.query(sql('sql/mil-cxc-compensacion-lab.sql'));
+    await admin.query(sql('sql/mil-cxp-compensacion-lab.sql'));await admin.query(sql('sql/mil-cxc-compensacion-lab.sql'));await admin.query(sql('sql/mil-cxc-compensacion-autorizacion-lab.sql'));
     for(const t of ['cxp_compensacion_lab','cxp_compensacion_aplicacion_lab','cxc_compensacion_lab','cxc_compensacion_aplicacion_lab'])await admin.query(`GRANT INSERT,UPDATE ON ${db}.${t} TO 'mil06_ci'@'%'`);
     const ambito={entidadId:10,usuarioId:91,admin:false};
     await admin.beginTransaction();
@@ -1031,7 +1031,12 @@ describe.skipIf(!enabled)('cobro integrado con Tesorería en MariaDB real', () =
     const op=await contabilizarTx(admin as never,1,actor.usuario,ambito,{tipo:'CXP_OBLIGACION_DIRECTA',origen:{tipo:'CXP_FACTURA',id:991},fecha:'2026-12-01',moneda:'GTQ',importes:{MONTO:'600.00'}},{laboratorio:true});
     await admin.query("INSERT INTO cont_op_atribuciones VALUES(1,'CXP_OBLIGACION_DIRECTA','CXP_FACTURA',991,10,?)",[op.eventoId]);
     expect(await contabilizarFacturaTx(admin as never,actor,991)).toMatchObject({estado:'CONTABILIZADA'});await admin.commit();
-    const entrada={proveedorId:991,clienteId:991,fecha:'2026-12-10',clave:'comp-real-991-clave',autorizadoPor:92,aplicacionesCxp:[{facturaId:991,monto:'400.00'}],aplicacionesCxc:[{facturaId:991,monto:'400.00'}]};
+    const contenido={proveedorId:991,clienteId:991,fecha:'2026-12-10',aplicacionesCxp:[{facturaId:991,monto:'400.00'}],aplicacionesCxc:[{facturaId:991,monto:'400.00'}]};
+    const autorizador={empresaId:1,usuarioId:92,usuario:'u92'};
+    const autorizar=(c:typeof contenido)=>autorizarCompensacionCxcLab(autorizador,10,{operacion:'APLICAR',...c});
+    const autorizarReverso=(id:number,fecha:string,motivo:string)=>autorizarCompensacionCxcLab(autorizador,10,{operacion:'REVERTIR',compensacionId:id,fecha,motivo});
+    const aut=await autorizar(contenido);
+    const entrada={...contenido,clave:'comp-real-991-clave',autorizacionId:aut.id};
     process.env.MIL_CXC_COMPENSACIONES_LAB='si';
     try{
       const bancoAntes=Number((await rows('SELECT COUNT(*) n FROM tes_ingresos_lab'))[0].n);
@@ -1040,28 +1045,32 @@ describe.skipIf(!enabled)('cobro integrado con Tesorería en MariaDB real', () =
       try{await expect(aplicarCompensacionCxcLab(actor,10,entrada)).rejects.toThrow();}finally{await admin.query('DROP TRIGGER cxc_comp_fallo_ci');}
       expect(Number((await rows('SELECT COUNT(*) n FROM cxp_compensacion_lab'))[0].n)).toBe(0);
       expect(Number((await rows('SELECT COUNT(*) n FROM cont_eventos'))[0].n)).toBe(eventosAntes);
-      await expect(aplicarCompensacionCxcLab(actor,10,{...entrada,autorizadoPor:91})).rejects.toMatchObject({codigo:'AUTORIZACION_INDEPENDIENTE'});
+      const propia=await autorizarCompensacionCxcLab({empresaId:1,usuarioId:91,usuario:'u91'},10,{operacion:'APLICAR',...contenido}).then(x=>x,x=>x);
+      if('id' in propia)await expect(aplicarCompensacionCxcLab(actor,10,{...entrada,autorizacionId:propia.id})).rejects.toMatchObject({codigo:'AUTORIZACION_INDEPENDIENTE'});
+      else expect(['AUTORIZADOR_SIN_PERMISO','AUTORIZADOR_SIN_B1']).toContain((propia as {codigo?:string}).codigo);
+      await expect(aplicarCompensacionCxcLab(actor,10,{...entrada,aplicacionesCxc:[{facturaId:991,monto:'399.99'}],aplicacionesCxp:[{facturaId:991,monto:'399.99'}]})).rejects.toMatchObject({codigo:'AUTORIZACION_NO_COINCIDE'});
       const concurrentes=await Promise.all(Array.from({length:4},()=>aplicarCompensacionCxcLab(actor,10,entrada)));
       expect(concurrentes.filter(x=>!x.repetido)).toHaveLength(1);
       const id=concurrentes[0].id;
-      await expect(aplicarCompensacionCxcLab(actor,10,{...entrada,aplicacionesCxc:[{facturaId:993,monto:'400.00'}]})).rejects.toMatchObject({codigo:'CLAVE_REUTILIZADA'});
-      await expect(reversarCompensacionCxcLab({empresaId:2,usuarioId:93,usuario:'u93'},12,id,'2026-12-11','Aislamiento prueba',92)).rejects.toMatchObject({codigo:'COMPENSACION_NO_ENCONTRADA'});
-      await expect(reversarCompensacionCxcLab(actor,12,id,'2026-12-11','Aislamiento prueba',92)).rejects.toMatchObject({codigo:'COMPENSACION_NO_ENCONTRADA'});
+      await expect(aplicarCompensacionCxcLab(actor,10,{...entrada,autorizacionId:(await autorizar({...contenido,aplicacionesCxc:[{facturaId:993,monto:'400.00'}]})).id,aplicacionesCxc:[{facturaId:993,monto:'400.00'}]})).rejects.toMatchObject({codigo:'CLAVE_REUTILIZADA'});
+      await expect(reversarCompensacionCxcLab({empresaId:2,usuarioId:93,usuario:'u93'},12,id,'2026-12-11','Aislamiento prueba',aut.id)).rejects.toMatchObject({codigo:'COMPENSACION_NO_ENCONTRADA'});
+      await expect(reversarCompensacionCxcLab(actor,12,id,'2026-12-11','Aislamiento prueba',aut.id)).rejects.toMatchObject({codigo:'COMPENSACION_NO_ENCONTRADA'});
       const lineas=await rows("SELECT c.codigo,d.debe,d.haber FROM cont_asiento_detalle d JOIN cont_cuentas c ON c.id=d.cuenta_id WHERE d.asiento_id=? ORDER BY c.codigo",[concurrentes[0].asientoId]);
       expect(lineas.map(x=>[x.codigo,String(x.debe),String(x.haber)])).toEqual([['1103','0.00','400.00'],['2108','400.00','0.00']]);
       expect((await facturasPendientesCliente(1,10,991))[0]).toMatchObject({cobrado:'0.00',compensado:'400.00',saldo:'600.00'});
       expect(String((await rows('SELECT 600-COALESCE(SUM(monto),0) saldo FROM cxp_compensacion_aplicacion_lab WHERE compensacion_id=?',[id]))[0].saldo)).toBe('200.00');
       expect(Number((await rows('SELECT COUNT(*) n FROM tes_ingresos_lab'))[0].n)).toBe(bancoAntes);
-      await expect(aplicarCompensacionCxcLab(actor,10,{...entrada,clave:'comp-real-exceso-991',aplicacionesCxp:[{facturaId:991,monto:'201.00'}],aplicacionesCxc:[{facturaId:991,monto:'201.00'}]})).rejects.toMatchObject({codigo:'SOBREAPLICACION'});
+      {const exceso={...contenido,aplicacionesCxp:[{facturaId:991,monto:'201.00'}],aplicacionesCxc:[{facturaId:991,monto:'201.00'}]};await expect(aplicarCompensacionCxcLab(actor,10,{...exceso,clave:'comp-real-exceso-991',autorizacionId:(await autorizar(exceso)).id})).rejects.toMatchObject({codigo:'SOBREAPLICACION'});}
+      const autRev=await autorizarReverso(id,'2026-12-11','Reversion sintetica');
       await admin.query('UPDATE cont_fiscal_asignaciones SET vigente=0 WHERE empresa_id=1 AND entidad_id=10 AND usuario_id=91');
-      try{await expect(reversarCompensacionCxcLab(actor,10,id,'2026-12-11','Reversion sintetica',92)).rejects.toMatchObject({codigo:'SIN_AUTORIZACION_FISCAL'});}finally{await admin.query('UPDATE cont_fiscal_asignaciones SET vigente=1 WHERE empresa_id=1 AND entidad_id=10 AND usuario_id=91');}
+      try{await expect(reversarCompensacionCxcLab(actor,10,id,'2026-12-11','Reversion sintetica',autRev.id)).rejects.toMatchObject({codigo:'SIN_AUTORIZACION_FISCAL'});}finally{await admin.query('UPDATE cont_fiscal_asignaciones SET vigente=1 WHERE empresa_id=1 AND entidad_id=10 AND usuario_id=91');}
       expect((await facturasPendientesCliente(1,10,991))[0].saldo).toBe('600.00');
-      const reversion=await reversarCompensacionCxcLab(actor,10,id,'2026-12-11','Reversion sintetica',92);expect(reversion.repetido).toBe(false);
+      const reversion=await reversarCompensacionCxcLab(actor,10,id,'2026-12-11','Reversion sintetica',autRev.id);expect(reversion.repetido).toBe(false);
       expect((await facturasPendientesCliente(1,10,991))[0].saldo).toBe('1000.00');
       expect(await aplicarCompensacionCxcLab(actor,10,entrada)).toMatchObject({id,repetido:true,estado:'REVERTIDA'});
       expect(String((await rows('SELECT 600-COALESCE(SUM(a.monto),0) saldo FROM cxp_compensacion_aplicacion_lab a JOIN cxp_compensacion_lab p ON p.empresa_id=a.empresa_id AND p.entidad_id=a.entidad_id AND p.id=a.compensacion_id WHERE a.factura_id=991 AND p.reversado_en IS NULL'))[0].saldo)).toBe('600.00');
       expect(Number((await rows('SELECT COUNT(*) n FROM tes_ingresos_lab'))[0].n)).toBe(bancoAntes);
-      expect((await reversarCompensacionCxcLab(actor,10,id,'2026-12-11','Reversion sintetica',92)).repetido).toBe(true);
+      expect((await reversarCompensacionCxcLab(actor,10,id,'2026-12-11','Reversion sintetica',autRev.id)).repetido).toBe(true);
       expect(Number((await rows('SELECT COUNT(*) n FROM cont_eventos WHERE reverso_de_id=?',[concurrentes[0].eventoId]))[0].n)).toBe(1);
       const reversoLineas=await rows("SELECT c.codigo,d.debe,d.haber FROM cont_eventos e JOIN cont_asiento_detalle d ON d.asiento_id=e.asiento_id JOIN cont_cuentas c ON c.id=d.cuenta_id WHERE e.id=? ORDER BY c.codigo",[reversion.eventoReversoId]);
       expect(reversoLineas.map(x=>[x.codigo,String(x.debe),String(x.haber)])).toEqual([['1103','400.00','0.00'],['2108','0.00','400.00']]);

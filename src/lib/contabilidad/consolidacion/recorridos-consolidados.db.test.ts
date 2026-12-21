@@ -36,7 +36,7 @@ import { bloquearAmbito } from "@/lib/contabilidad/ambito";
 import { liquidarCobroMonedaExtranjeraTx, reversarCobroMonedaExtranjeraTx, valorizarCobroMonedaExtranjeraTx, autorizarTipoCambio, liquidarDiferenciaCambiariaTx, reversarDiferenciaCambiariaTx, REGLAS_DIFERENCIA_SUGERIDAS } from "@/lib/contabilidad/diferencia-cambiaria";
 import { configurarMonedas, definirMoneda, definirReglaDiferenciaCambio, registrarTipoCambio } from "@/lib/contabilidad/monedas/monedas";
 import { acreditarChequeRecibido, cancelarChequeRecibido, chequeRecibidoParaCobroTx, configurarVigenciaChequeRecibido, confirmarConsignacion, custodiarChequeRecibido, historialChequeRecibido, liberarChequeRecibidoDeCobroTx, listarChequesRecibidos, rechazarChequeRecibido, registrarChequeRecibido, solicitarConsignacion, vincularChequeRecibidoACobroTx } from "@/lib/tesoreria/cheques-recibidos";
-import { aplicarCompensacionCxcLab, reversarCompensacionCxcLab } from "@/lib/contabilidad/cxc/compensaciones-integradas-lab";
+import { aplicarCompensacionCxcLab, autorizarCompensacionCxcLab, reversarCompensacionCxcLab, revocarAutorizacionCompensacionCxcLab } from "@/lib/contabilidad/cxc/compensaciones-integradas-lab";
 import { aplicarCompensacionCxpTx, reversarCompensacionCxpTx, REGLA_COMPENSACION_SUGERIDA, TIPO_EVENTO_COMPENSACION } from "@/lib/contabilidad/cxp/compensaciones";
 import { configurarRol, contabilizarOperacion, habilitarOperacion, sembrarReglasSinteticas } from "@/lib/contabilidad/operaciones/operaciones";
 import { libroMayor } from "@/lib/contabilidad/reportes/reportes";
@@ -1206,9 +1206,37 @@ describe.skipIf(!habilitado)("MIL-CONSOL-01 E: recorridos de negocio sobre el es
     // 3. Rollback conjunto: el llamador falla DESPUÉS de aplicar → no queda compensación, aplicación, evento ni asiento
     await expect(tx(async c => { await aplicarCompensacionCxpTx(c, ctx, { ...base, clave: clave("cmp") }); throw new Error("falla posterior de CxC"); })).rejects.toThrow("falla posterior de CxC");
     expect(await dom()).toEqual(s0);
-    // 4. Aplicación real por el escritor CxC (consumidor real): sin dinero, CxP y CxC del Mayor bajan lo mismo
+    // 4. Autorización independiente PERSISTIDA: la crea la sesión autenticada del autorizador (94) ligada a la huella completa; el solicitante (91) solo la referencia
     const k1 = clave("cmp");
-    const entrada = { proveedorId: 5, clienteId: cliente, fecha: "2026-12-12", clave: k1, autorizadoPor: 94, aplicacionesCxp: [{ facturaId: f.factura.id, monto: "300.00" }], aplicacionesCxc: [{ facturaId: fcx, monto: "300.00" }] };
+    const contenido = { proveedorId: 5, clienteId: cliente, fecha: "2026-12-12", aplicacionesCxp: [{ facturaId: f.factura.id, monto: "300.00" }], aplicacionesCxc: [{ facturaId: fcx, monto: "300.00" }] };
+    const aut94 = { empresaId: 1, usuarioId: 94, usuario: "u94" }, aut93 = { empresaId: 1, usuarioId: 93, usuario: "u93" };
+    const autorizar = (o: Parameters<typeof autorizarCompensacionCxcLab>[2], a = aut94, ent = 10) => autorizarCompensacionCxcLab(a, ent, o);
+    const aplicarCon = (aid: number, extra: Record<string, unknown> = {}, clv = k1) => aplicarCompensacionCxcLab(actorCobro, 10, { ...contenido, clave: clv, autorizacionId: aid, ...extra } as Parameters<typeof aplicarCompensacionCxcLab>[2]);
+    // Sin autorización o con una inexistente: no se escribe nada
+    await rechaza(aplicarCon(999999), "AUTORIZACION_NO_ENCONTRADA"); expect(await dom()).toEqual(s0);
+    // Quien no tiene permiso/B1 no puede crear autorizaciones; un solicitante no se autoriza a sí mismo (aunque tenga permiso)
+    await rechaza(autorizar({ operacion: "APLICAR", ...contenido }, aut93), "AUTORIZADOR_SIN_PERMISO");
+    const autSelf = await autorizar({ operacion: "APLICAR", ...contenido }, actorCobro).then(x => x, x => x);
+    if ("id" in autSelf) { await rechaza(aplicarCon(autSelf.id), "AUTORIZACION_INDEPENDIENTE"); expect(await dom()).toEqual(s0); } else expect(["AUTORIZADOR_SIN_PERMISO", "AUTORIZADOR_SIN_B1"]).toContain((autSelf as { codigo?: string }).codigo);
+    // Aislamiento: la autorización de otra entidad/empresa no sirve
+    const a1 = await autorizar({ operacion: "APLICAR", ...contenido });
+    expect(a1.repetido).toBe(false); expect((await autorizar({ operacion: "APLICAR", ...contenido })).id).toBe(a1.id);   // idempotente
+    await rechaza(aplicarCompensacionCxcLab(actorCobro, 11, { ...contenido, clave: k1, autorizacionId: a1.id } as Parameters<typeof aplicarCompensacionCxcLab>[2]), "FACTURA_NO_ENCONTRADA");   // otra entidad: ni la factura ni la autorización existen en su ámbito
+    // Cualquier cambio de contenido invalida la autorización previa (importe, fecha, factura, contraparte) — también en el lado CxP
+    await rechaza(aplicarCon(a1.id, { aplicacionesCxp: [{ facturaId: f.factura.id, monto: "301.00" }], aplicacionesCxc: [{ facturaId: fcx, monto: "301.00" }] }), "AUTORIZACION_NO_COINCIDE");
+    await rechaza(aplicarCon(a1.id, { fecha: "2026-12-13" }), "AUTORIZACION_NO_COINCIDE");
+    await rechaza(aplicarCon(a1.id, { proveedorId: 6 }), "AUTORIZACION_NO_COINCIDE");
+    expect(await dom()).toEqual(s0);
+    // Revocación por quien autorizó (solo él); una autorización revocada no se ejecuta
+    await expect(revocarAutorizacionCompensacionCxcLab(actorCobro, 10, a1.id)).rejects.toMatchObject({ codigo: "AUTORIZACION_NO_ENCONTRADA" });
+    const aRev = await autorizar({ operacion: "APLICAR", ...contenido, aplicacionesCxp: [{ facturaId: f.factura.id, monto: "10.00" }], aplicacionesCxc: [{ facturaId: fcx, monto: "10.00" }] });
+    expect(await revocarAutorizacionCompensacionCxcLab(aut94, 10, aRev.id)).toMatchObject({ estado: "REVOCADA" });
+    await rechaza(aplicarCon(aRev.id, { aplicacionesCxp: [{ facturaId: f.factura.id, monto: "10.00" }], aplicacionesCxc: [{ facturaId: fcx, monto: "10.00" }] }), "AUTORIZACION_REVOCADA");
+    // Revocación de B1 del autorizador ANTES de ejecutar: se rechaza en la ejecución aunque la autorización siga persistida
+    await b.pool.query("UPDATE cont_fiscal_asignaciones SET vigente=0 WHERE empresa_id=1 AND entidad_id=10 AND usuario_id=94");
+    try { await rechaza(aplicarCon(a1.id), "AUTORIZADOR_SIN_B1"); } finally { await b.pool.query("UPDATE cont_fiscal_asignaciones SET vigente=1 WHERE empresa_id=1 AND entidad_id=10 AND usuario_id=94"); }
+    expect(await dom()).toEqual(s0);
+    // 5. Aplicación real por el escritor CxC con la autorización: sin dinero, CxP y CxC del Mayor bajan lo mismo
     const totalCxc = new Decimal(String((await q("SELECT monto_total t FROM fact_facturas WHERE id=?", [fcx]))[0].t));
     const lecturas = async () => {
       const cx = await b.pool.getConnection();
@@ -1228,13 +1256,14 @@ describe.skipIf(!habilitado)("MIL-CONSOL-01 E: recorridos de negocio sobre el es
     };
     const l0 = await lecturas();
     expect(l0.detalle.saldo).toBe(totalCxc.toNumber());
-    const r1 = await aplicarCompensacionCxcLab(actorCobro, 10, entrada);
+    const r1 = await aplicarCon(a1.id);
     expect(r1).toMatchObject({ monto: "300.00", repetido: false, estado: "VIGENTE" });
+    expect((await q("SELECT estado, compensacion_id c, consumido_por p FROM cxc_compensacion_autorizacion_lab WHERE id=?", [a1.id]))[0]).toMatchObject({ estado: "CONSUMIDA", c: r1.id, p: 91 });
     const s1 = await dom();
     expect(s1.cxp).toBe(s0.cxp + 300); expect(s1.cxc).toBe(s0.cxc - 300);
     expect(s1.banco).toBe(s0.banco); expect(s1.transito).toBe(s0.transito); expect(s1.pagos).toBe(s0.pagos); expect(s1.desembolsos).toBe(s0.desembolsos);
     expect(s1.comp).toBe(s0.comp + 1); expect(s1.eventos).toBe(s0.eventos + 1);
-    // Todas las lecturas de CxC coinciden con el Mayor: el saldo neto baja exactamente lo compensado (detalle, KPI, cartera, antigüedad, estado de cuenta y exposición)
+    // Todas las lecturas de CxC coinciden con el Mayor (detalle, KPI, cartera, antigüedad, estado de cuenta y exposición)
     const l1 = await lecturas(), neto = totalCxc.minus(300);
     expect(l1.detalle.compensado).toBe(300); expect(l1.detalle.saldo).toBe(neto.toNumber());
     expect(l1.kpiPendiente.toFixed(2)).toBe(l0.kpiPendiente.minus(300).toFixed(2));
@@ -1243,30 +1272,46 @@ describe.skipIf(!habilitado)("MIL-CONSOL-01 E: recorridos de negocio sobre el es
     expect(new Decimal(String(l1.estado?.saldo)).toFixed(2)).toBe(neto.toFixed(2));
     expect(l1.exposicion.toFixed(2)).toBe(l0.exposicion.minus(300).toFixed(2));
     expect(JSON.stringify(await proveedoresVsMayor(1, CA))).toBeTruthy();
-    await rechaza(aplicarCompensacionCxcLab(actorCobro, 10, { ...entrada, clave: clave("cmp"), aplicacionesCxp: [{ facturaId: f.factura.id, monto: "700.01" }], aplicacionesCxc: [{ facturaId: fcx, monto: "700.01" }] }), "SOBREAPLICACION");
-    // 5. Idempotencia: mismo contenido → misma compensación; otro contenido con la misma clave → rechazo
-    expect(await aplicarCompensacionCxcLab(actorCobro, 10, entrada)).toMatchObject({ id: r1.id, repetido: true }); expect(await dom()).toEqual(s1);
-    await rechaza(aplicarCompensacionCxcLab(actorCobro, 10, { ...entrada, aplicacionesCxp: [{ facturaId: f.factura.id, monto: "301.00" }], aplicacionesCxc: [{ facturaId: fcx, monto: "301.00" }] }), "CLAVE_REUTILIZADA");
-    // 6. Reversión conjunta por el escritor CxC: motivo, autorizador independiente, una sola vez
-    const rev = (id: number, fecha: string, motivo: string, aut: number, ent = 10) => reversarCompensacionCxcLab(actorCobro, ent, id, fecha, motivo, aut);
-    await rechaza(rev(r1.id, "2026-12-13", "x", 94), "MOTIVO_REQUERIDO");
-    await rechaza(rev(r1.id, "2026-12-13", "Corrección autorizada", 91), "AUTORIZACION_INDEPENDIENTE");
-    await rechaza(rev(r1.id, "2026-12-13", "Corrección autorizada", 94, 11), "COMPENSACION_NO_ENCONTRADA");
+    // Una autorización consumida no se reutiliza con otra clave (aunque el contenido sea idéntico); el reintento idempotente de la misma clave sí devuelve el resultado original sin consumir otra
+    await rechaza(aplicarCon(a1.id, {}, clave("cmp")), "AUTORIZACION_CONSUMIDA");
+    const aSobre = await autorizar({ operacion: "APLICAR", ...contenido, aplicacionesCxp: [{ facturaId: f.factura.id, monto: "700.01" }], aplicacionesCxc: [{ facturaId: fcx, monto: "700.01" }] });
+    await rechaza(aplicarCon(aSobre.id, { aplicacionesCxp: [{ facturaId: f.factura.id, monto: "700.01" }], aplicacionesCxc: [{ facturaId: fcx, monto: "700.01" }] }, clave("cmp")), "SOBREAPLICACION");
+    expect((await q("SELECT estado FROM cxc_compensacion_autorizacion_lab WHERE id=?", [aSobre.id]))[0].estado).toBe("VIGENTE");   // el rechazo no consume
+    // 6. Idempotencia: mismo contenido y clave → misma compensación (sin consumir autorizaciones nuevas); otro contenido con la misma clave → rechazo
+    const aRepite = await autorizar({ operacion: "APLICAR", ...contenido });
+    expect(await aplicarCon(aRepite.id)).toMatchObject({ id: r1.id, repetido: true }); expect(await dom()).toEqual(s1);
+    expect((await q("SELECT estado FROM cxc_compensacion_autorizacion_lab WHERE id=?", [aRepite.id]))[0].estado).toBe("VIGENTE");
+    expect(await aplicarCon(a1.id)).toMatchObject({ id: r1.id, repetido: true });
+    const a301 = await autorizar({ operacion: "APLICAR", ...contenido, aplicacionesCxp: [{ facturaId: f.factura.id, monto: "301.00" }], aplicacionesCxc: [{ facturaId: fcx, monto: "301.00" }] });
+    await rechaza(aplicarCon(a301.id, { aplicacionesCxp: [{ facturaId: f.factura.id, monto: "301.00" }], aplicacionesCxc: [{ facturaId: fcx, monto: "301.00" }] }), "CLAVE_REUTILIZADA");
+    // 7. Reversión conjunta: autorización de reversión ligada a compensación + fecha + motivo; una sola vez
+    const autRev = (id: number, fecha: string, motivo: string, a = aut94, ent = 10) => autorizar({ operacion: "REVERTIR", compensacionId: id, fecha, motivo }, a, ent);
+    const rev = (id: number, fecha: string, motivo: string, aid: number, ent = 10) => reversarCompensacionCxcLab(actorCobro, ent, id, fecha, motivo, aid);
+    await expect(autorizar({ operacion: "REVERTIR", compensacionId: r1.id, fecha: "2026-12-13", motivo: "x" })).rejects.toMatchObject({ codigo: "MOTIVO_REQUERIDO" });
+    const aR = await autRev(r1.id, "2026-12-13", "Corrección autorizada");
+    await rechaza(rev(r1.id, "2026-12-13", "Otro motivo distinto", aR.id), "AUTORIZACION_NO_COINCIDE");   // el motivo forma parte de la huella
+    await rechaza(rev(r1.id, "2026-12-14", "Corrección autorizada", aR.id), "AUTORIZACION_NO_COINCIDE");
+    await rechaza(rev(r1.id, "2026-12-13", "Corrección autorizada", a1.id), "AUTORIZACION_NO_COINCIDE");   // una autorización de APLICAR no sirve para revertir
+    await rechaza(rev(r1.id, "2026-12-13", "Corrección autorizada", aR.id, 11), "COMPENSACION_NO_ENCONTRADA");
     // El contrato CxP no revierte sin consumidor CxC ni deja efectos si el consumidor falla
     await rechaza(tx(c => reversarCompensacionCxpTx(c, ctx, { compensacionId: r1.id, fecha: "2026-12-13", motivo: "Corrección autorizada", autorizadoPor: 94 })), "CONSUMIDOR_CXC_REQUERIDO");
     await rechaza(tx(c => reversarCompensacionCxpTx(c, ctx, { compensacionId: r1.id, fecha: "2026-12-13", motivo: "Corrección autorizada", autorizadoPor: 94, bloquearCxc: async () => { throw Object.assign(new Error("falla del consumidor"), { codigo: "X" }); } })), "X");
     expect(await dom()).toEqual(s1);
-    const rv = await rev(r1.id, "2026-12-13", "Corrección autorizada", 94);
+    const rv = await rev(r1.id, "2026-12-13", "Corrección autorizada", aR.id);
     expect(rv.repetido).toBe(false);
     const s2 = await dom(); expect(s2.cxp).toBe(s0.cxp); expect(s2.cxc).toBe(s0.cxc); expect(s2.eventos).toBe(s0.eventos + 2);
     { const l2 = await lecturas(); expect(l2.detalle.saldo).toBe(totalCxc.toNumber()); expect(l2.detalle.compensado).toBe(0); expect(l2.kpiPendiente.toFixed(2)).toBe(l0.kpiPendiente.toFixed(2)); expect(l2.cartera?.saldoInformativo).toBe(totalCxc.toFixed(2)); expect(l2.antig?.saldoPendiente).toBe(totalCxc.toFixed(2)); expect(l2.exposicion.toFixed(2)).toBe(l0.exposicion.toFixed(2)); }
-    expect(await rev(r1.id, "2026-12-13", "Corrección autorizada", 94)).toMatchObject({ id: r1.id, repetido: true });
-    await rechaza(rev(r1.id, "2026-12-14", "Otro motivo distinto", 94), "YA_REVERTIDA");
-    // El saldo vuelve a estar disponible: compensación total y reversión de cierre
-    const r2 = await aplicarCompensacionCxcLab(actorCobro, 10, { ...entrada, clave: clave("cmp"), aplicacionesCxp: [{ facturaId: f.factura.id, monto: "1000.00" }], aplicacionesCxc: [{ facturaId: fcx, monto: "1000.00" }] });
+    expect(await rev(r1.id, "2026-12-13", "Corrección autorizada", aR.id)).toMatchObject({ id: r1.id, repetido: true });   // reintento idempotente
+    const aOtro = await autRev(r1.id, "2026-12-14", "Otro motivo distinto");
+    await rechaza(rev(r1.id, "2026-12-14", "Otro motivo distinto", aOtro.id), "YA_REVERTIDA");
+    // El saldo vuelve a estar disponible: compensación total y reversión de cierre, siempre con autorizaciones propias
+    const todo = { aplicacionesCxp: [{ facturaId: f.factura.id, monto: "1000.00" }], aplicacionesCxc: [{ facturaId: fcx, monto: "1000.00" }] };
+    const aTotal = await autorizar({ operacion: "APLICAR", ...contenido, ...todo });
+    const r2 = await aplicarCon(aTotal.id, todo, clave("cmp"));
     expect(r2.monto).toBe("1000.00");
     const e = await b.pool.query("UPDATE cxp_compensacion_lab SET autorizado_por=creado_por WHERE id=?", [r2.id]).then(() => null, x => x); expect(e).not.toBeNull();
-    await rev(r2.id, "2026-12-14", "Cierre de la prueba E08", 94);
+    const e2 = await b.pool.query("UPDATE cxc_compensacion_autorizacion_lab SET consumido_por=autorizado_por WHERE id=?", [aTotal.id]).then(() => null, x => x); expect(e2).not.toBeNull();   // la base impide autoconsumo
+    await rev(r2.id, "2026-12-14", "Cierre de la prueba E08", (await autRev(r2.id, "2026-12-14", "Cierre de la prueba E08")).id);
     expect(await dom()).toEqual({ ...s0, comp: s0.comp + 2, eventos: s0.eventos + 4 });
     } finally { delete process.env.MIL_CXC_COMPENSACIONES_LAB; cliente = clienteExt; clienteTms = clienteTmsExt; }
   });
@@ -1374,7 +1419,12 @@ describe.skipIf(!habilitado)("MIL-CONSOL-01 E: recorridos de negocio sobre el es
     cliente = clienteB; clienteTms = clienteTmsB;
     const fcxB = await facturaEmitida("2026-12-10", 1000); cliente = clienteExt; clienteTms = clienteTmsExt;
     let nComp = 0;
-    const comp = (monto: string, _ref: string, retenerMs = 0) => async () => { await dormir(retenerMs); const d = 10 + (nComp++ % 20); return aplicarCompensacionCxcLab(actorCobro, 10, { proveedorId: 5, clienteId: clienteB, fecha: `2026-12-${d}`, clave: clave("cmp"), autorizadoPor: 94, aplicacionesCxp: [{ facturaId: f.factura.id, monto }], aplicacionesCxc: [{ facturaId: fcxB, monto }] }); };
+    const comp = (monto: string, _ref: string, retenerMs = 0) => async () => {
+      await dormir(retenerMs); const d = 10 + (nComp++ % 20);
+      const contenido = { proveedorId: 5, clienteId: clienteB, fecha: `2026-12-${d}`, aplicacionesCxp: [{ facturaId: f.factura.id, monto }], aplicacionesCxc: [{ facturaId: fcxB, monto }] };
+      const aut = await autorizarCompensacionCxcLab({ empresaId: 1, usuarioId: 94, usuario: "u94" }, 10, { operacion: "APLICAR", ...contenido });
+      return aplicarCompensacionCxcLab(actorCobro, 10, { ...contenido, clave: clave("cmp"), autorizacionId: aut.id });
+    };
     const emisionLike = (retenerMs: number) => async (c: PoolConnection) => { await bloquearAmbito(c, 1, CA, true); await bloqueaFactura(c); await dormir(retenerMs); };
     // Orden canónico: el llamador de E08 NO toma empresa/entidad ni documentos CxC antes; E08 toma facturas CxP → empresa/entidad → B1 y luego ejecuta `bloquearCxc`
     const callerE08 = (retenerMs: number, monto: string, ref: string) => comp(monto, ref, retenerMs);
@@ -1410,7 +1460,7 @@ describe.skipIf(!habilitado)("MIL-CONSOL-01 E: recorridos de negocio sobre el es
     expect(Number((await q("SELECT COUNT(*) n FROM cxp_compensacion_lab"))[0].n)).toBe(antes2);
     // 4. Limpieza: no dejar movimientos vigentes en el Mayor que la cartera no explique
     const vigentes = await q("SELECT id FROM cxp_compensacion_lab WHERE reversado_en IS NULL AND id>?", [0]) as { id: number }[];
-    for (const v of vigentes) await reversarCompensacionCxcLab(actorCobro, 10, Number(v.id), "2026-12-28", "Cierre de la prueba de concurrencia", 94);
+    for (const v of vigentes) { const aut = await autorizarCompensacionCxcLab({ empresaId: 1, usuarioId: 94, usuario: "u94" }, 10, { operacion: "REVERTIR", compensacionId: Number(v.id), fecha: "2026-12-28", motivo: "Cierre de la prueba de concurrencia" }); await reversarCompensacionCxcLab(actorCobro, 10, Number(v.id), "2026-12-28", "Cierre de la prueba de concurrencia", aut.id); }
     const dc = (await q("SELECT id FROM cont_diferencia_cambiaria_lab WHERE reversado_en IS NULL")) as { id: number }[];
     for (const d of dc) await ejecuta(c => reversarDiferenciaCambiariaTx(c, ctx, { id: Number(d.id), fecha: "2026-12-11", motivo: "Cierre de la prueba de concurrencia" }));
     expect(Number((await q("SELECT COUNT(*) n FROM cxp_compensacion_lab WHERE reversado_en IS NULL"))[0].n)).toBe(0);

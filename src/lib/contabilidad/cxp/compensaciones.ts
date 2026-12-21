@@ -41,7 +41,7 @@ export const ORIGEN_COMPENSACION = "COMPENSACION_CXP";
 export const REGLA_COMPENSACION_SUGERIDA = [{ rol: "PROVEEDORES", lado: "DEBE", concepto: "MONTO" }, { rol: "CLIENTES", lado: "HABER", concepto: "MONTO" }] as const;
 
 export type ContextoCompensacion = { empresaId: number; ambito: AmbitoContable; actor: { id: number; username: string } };
-export type EntradaCompensacion = { proveedorId: unknown; clienteId: unknown; clienteNit?: unknown; /** Preferido: lo ejecuta E08 DESPUÉS de sus bloqueos (facturas CxP → empresa/entidad → B1) para que el llamador bloquee sus documentos CxC en el orden canónico y devuelva el NIT leído bajo ese bloqueo. */ bloquearCxc?: (c: PoolConnection) => Promise<{ clienteNit: unknown }>; referenciaCxc: unknown; fecha: unknown; aplicaciones: unknown; autorizadoPor: unknown; clave: unknown };
+export type EntradaCompensacion = { proveedorId: unknown; clienteId: unknown; clienteNit?: unknown; /** Preferido: lo ejecuta E08 DESPUÉS de sus bloqueos (facturas CxP → empresa/entidad → B1) para que el llamador bloquee sus documentos CxC en el orden canónico y devuelva el NIT leído bajo ese bloqueo. */ bloquearCxc?: (c: PoolConnection) => Promise<{ clienteNit: unknown }>; referenciaCxc: unknown; fecha: unknown; aplicaciones: unknown; autorizadoPor?: unknown; /** Preferido (MIL-CONSOL-09): resuelve y consume una autorización persistida DESPUÉS de los bloqueos canónicos; el autorizador no viaja en la petición. */ resolverAutorizador?: (c: PoolConnection) => Promise<number>; clave: unknown };
 export type ResultadoCompensacion = { id: number; eventoId: number | null; asientoId: number | null; monto: string; repetido: boolean };
 
 const claveValida = (x: unknown) => { if (typeof x !== "string" || !/^[A-Za-z0-9_-]{16,80}$/.test(x)) throw new ErrorCxp("Clave inválida.", 400, "CLAVE_INVALIDA"); return x; };
@@ -59,9 +59,13 @@ function normalizarAplicaciones(v: unknown): { facturaId: number; monto: string 
 /** Autorización independiente: otra persona, con permiso de edición de CxP y autorización fiscal B1 de aprobación en la entidad. Se llama DESPUÉS de bloquear empresa y entidad. */
 async function exigirAutorizadorTx(c: PoolConnection, ctx: ContextoCompensacion, autorizadoPor: number) {
   if (autorizadoPor === ctx.actor.id) throw new ErrorCxp("La compensación la autoriza otra persona distinta de quien la prepara.", 403, "AUTORIZACION_INDEPENDIENTE");
+  await validarAutorizadorTx(c, ctx.empresaId, ctx.ambito.entidadId, autorizadoPor);
+}
+/** Permiso de edición de CxP + autorización fiscal B1 de aprobación vigentes AHORA (se exige al crear y al ejecutar la autorización). Tras bloquear empresa/entidad. */
+export async function validarAutorizadorTx(c: PoolConnection, empresaId: number, entidadId: number, autorizadoPor: number) {
   const [p] = await c.query<RowDataPacket[]>("SELECT puede_ver, puede_editar FROM usuario_modulo WHERE usuario_id=? AND empresa_id IS NULL AND modulo='cxp_pagos' FOR UPDATE", [autorizadoPor]);
   if (p.length !== 1 || Number(p[0].puede_ver) !== 1 || Number(p[0].puede_editar) !== 1) throw new ErrorCxp("Quien autoriza no tiene permiso de edición de CxP.", 403, "AUTORIZADOR_SIN_PERMISO");
-  const f = await autorizarFiscalB1Tx(c, { usuarioId: autorizadoPor, empresaId: ctx.empresaId, entidadId: ctx.ambito.entidadId, accion: "aprobacion" });
+  const f = await autorizarFiscalB1Tx(c, { usuarioId: autorizadoPor, empresaId, entidadId, accion: "aprobacion" });
   if (!f.permitido) throw new ErrorCxp("Quien autoriza no tiene autorización fiscal vigente.", 403, "AUTORIZADOR_SIN_B1");
 }
 
@@ -69,10 +73,10 @@ export async function aplicarCompensacionCxpTx(c: PoolConnection, ctx: ContextoC
   const { empresaId, ambito, actor } = ctx, entidad = ambito.entidadId;
   const proveedorId = idPositivo(entrada.proveedorId, "Proveedor"), clienteId = idPositivo(entrada.clienteId, "Cliente"), fecha = fechaIso(entrada.fecha, "Fecha");
   const referencia = textoOpcional(entrada.referenciaCxc, 120, "Referencia CxC"); if (referencia.length < 3) throw new ErrorCxp("La referencia del documento de CxC es obligatoria.", 400, "REFERENCIA_REQUERIDA");
-  const autorizadoPor = idPositivo(entrada.autorizadoPor, "Autorizador"), clave = claveValida(entrada.clave);
+  const clave = claveValida(entrada.clave);
+  if (!entrada.resolverAutorizador) idPositivo(entrada.autorizadoPor, "Autorizador");
   const aplicaciones = normalizarAplicaciones(entrada.aplicaciones), ids = aplicaciones.map(a => a.facturaId);
   const total = aplicaciones.reduce((s, a) => s.plus(a.monto), new Decimal(0)).toFixed(2);
-  const huella = hash([empresaId, entidad, proveedorId, clienteId, referencia, fecha, aplicaciones, autorizadoPor]);
   // (b) facturas por id ascendente
   const [fs] = await c.query<RowDataPacket[]>(`SELECT id, proveedor_id, estado_admin, total_neto_pagar, serie, numero, DATE_FORMAT(fecha_documento,'%Y-%m-%d') fecha FROM cxp_facturas WHERE empresa_id=? AND entidad_id=? AND id IN (${ids.map(() => "?").join(",")}) ORDER BY id FOR UPDATE`, [empresaId, entidad, ...ids]);
   if (fs.length !== ids.length) throw new ErrorCxp("Alguna factura no existe en esta entidad.", 404, "FACTURA_NO_ENCONTRADA");
@@ -83,7 +87,9 @@ export async function aplicarCompensacionCxpTx(c: PoolConnection, ctx: ContextoC
   await exigirLab(c);
   const fa = await autorizarFiscalB1Tx(c, { usuarioId: actor.id, empresaId, entidadId: entidad, accion: "gestion" });
   if (!fa.permitido) throw new ErrorCxp("Sin autorización fiscal vigente.", 403, "SIN_AUTORIZACION_FISCAL");
+  const autorizadoPor = entrada.resolverAutorizador ? idPositivo(await entrada.resolverAutorizador(c), "Autorizador") : idPositivo(entrada.autorizadoPor, "Autorizador");
   await exigirAutorizadorTx(c, ctx, autorizadoPor);
+  const huella = hash([empresaId, entidad, proveedorId, clienteId, referencia, fecha, aplicaciones, autorizadoPor]);
   // Idempotencia (después de bloquear: el ganador de una carrera ya está visible)
   const [previo] = await c.query<RowDataPacket[]>("SELECT id, huella, evento_id, monto FROM cxp_compensacion_lab WHERE empresa_id=? AND entidad_id=? AND clave=? FOR UPDATE", [empresaId, entidad, clave]);
   if (previo.length) {
@@ -126,9 +132,10 @@ export async function aplicarCompensacionCxpTx(c: PoolConnection, ctx: ContextoC
   return { id, eventoId: ev.eventoId, asientoId: ev.asientoId, monto: total, repetido: false };
 }
 
-export async function reversarCompensacionCxpTx(c: PoolConnection, ctx: ContextoCompensacion, d: { compensacionId: unknown; fecha: unknown; motivo: unknown; autorizadoPor: unknown; bloquearCxc?: (c: PoolConnection) => Promise<{ facturaIds: number[] }> }): Promise<{ id: number; eventoReversoId: number; repetido: boolean }> {
+export async function reversarCompensacionCxpTx(c: PoolConnection, ctx: ContextoCompensacion, d: { compensacionId: unknown; fecha: unknown; motivo: unknown; autorizadoPor?: unknown; resolverAutorizador?: (c: PoolConnection) => Promise<number>; bloquearCxc?: (c: PoolConnection) => Promise<{ facturaIds: number[] }> }): Promise<{ id: number; eventoReversoId: number; repetido: boolean }> {
   const { empresaId, ambito, actor } = ctx, entidad = ambito.entidadId;
-  const id = idPositivo(d.compensacionId, "Compensación"), fecha = fechaIso(d.fecha, "Fecha"), motivo = textoOpcional(d.motivo, 300, "Motivo"), autorizadoPor = idPositivo(d.autorizadoPor, "Autorizador");
+  const id = idPositivo(d.compensacionId, "Compensación"), fecha = fechaIso(d.fecha, "Fecha"), motivo = textoOpcional(d.motivo, 300, "Motivo");
+  if (!d.resolverAutorizador) idPositivo(d.autorizadoPor, "Autorizador");
   if (motivo.length < 3) throw new ErrorCxp("El motivo es obligatorio (mín. 3 caracteres).", 400, "MOTIVO_REQUERIDO");
   const [ap] = await c.query<RowDataPacket[]>("SELECT factura_id FROM cxp_compensacion_aplicacion_lab WHERE empresa_id=? AND entidad_id=? AND compensacion_id=? ORDER BY factura_id FOR UPDATE", [empresaId, entidad, id]);
   if (!ap.length) throw new ErrorCxp("Compensación no encontrada en esta entidad.", 404, "COMPENSACION_NO_ENCONTRADA");
@@ -137,6 +144,7 @@ export async function reversarCompensacionCxpTx(c: PoolConnection, ctx: Contexto
   await exigirLab(c);   // después de ganar el bloqueo (ver nota de snapshot isolation arriba)
   const fa = await autorizarFiscalB1Tx(c, { usuarioId: actor.id, empresaId, entidadId: entidad, accion: "aprobacion" });
   if (!fa.permitido) throw new ErrorCxp("Sin autorización fiscal vigente.", 403, "SIN_AUTORIZACION_FISCAL");
+  const autorizadoPor = d.resolverAutorizador ? idPositivo(await d.resolverAutorizador(c), "Autorizador") : idPositivo(d.autorizadoPor, "Autorizador");
   await exigirAutorizadorTx(c, ctx, autorizadoPor);
   // Sin el consumidor CxC no se puede restaurar de forma atomica su auxiliar.
   // Se exige incluso en reintentos: no existe un marcador fiable de operaciones desvinculadas.
