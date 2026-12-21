@@ -36,7 +36,7 @@ try {
   }
   await qd("INSERT INTO usuario_modulo (usuario_id, empresa_id, modulo, puede_ver, puede_crear, puede_editar, puede_eliminar) SELECT 94, NULL, m.n, 1, 0, 1, 0 FROM (SELECT 'contabilidad' n UNION SELECT 'tes_autorizar') m WHERE NOT EXISTS (SELECT 1 FROM usuario_modulo u WHERE u.usuario_id=94 AND u.modulo=m.n)");
   await qd("UPDATE empresas SET modulos_json='[\"contabilidad\",\"facturacion\",\"compras\",\"reportes\",\"tms\"]' WHERE id IN (1,2)");
-  const env = { ...process.env, DB_HOST: '127.0.0.1', DB_PORT: DBPORT, DB_USER: 'mil_ci_app', DB_PASSWORD: '', DB_NAME: insumos.db, AUTH_SECRET: secret, NEXT_TELEMETRY_DISABLED: '1',
+  const env = { ...process.env, DB_HOST: '127.0.0.1', DB_PORT: DBPORT, DB_USER: 'mil_ci_app', DB_PASSWORD: '', DB_NAME: insumos.db, AUTH_SECRET: secret, NEXT_TELEMETRY_DISABLED: '1', NODE_OPTIONS: `${process.env.NODE_OPTIONS ?? ''} --max-old-space-size=4096`.trim(),
     MIL_LAB_PERFIL: 'ci-desechable', FEL_ANULACION_SIMULADA: 'LABORATORIO', MIL06_ESTADOS_LAB: 'si', MIL07_CXP_ANTICIPOS_LAB: 'si', MIL_CXC_COMPENSACIONES_LAB: 'si', MIL_CXC_CONTROL_CREDITO_LAB: 'si', MIL_CXC_CUOTAS_LAB: 'si', MIL04_LAB: 'aislado-3407', MIL04_DB: insumos.db, NOTAS_FISCALES_PUERTO: 'SIMULADO_LABORATORIO' };
   // Servidor: `CONS_NEXT_MODO=dev` (por defecto, next dev) o `compilado` (next start). HALLAZGO MIL-CONSOL-04: un build de producción hornea NODE_ENV=production en los bundles y la guarda de laboratorio (modoLaboratorioSintetico, que NO se modifica) rechaza los endpoints de laboratorio con «Laboratorio no disponible»; por eso el CI usa `dev` con calentamiento secuencial y reintentos. El modo compilado sirve solo para recorridos que no usan endpoints de laboratorio.
   const compilado = (process.env.CONS_NEXT_MODO ?? 'dev') === 'compilado';
@@ -688,9 +688,10 @@ try {
     const FC = insumos.e13.facturaId, RC = '/api/empresas/qa/contabilidad/cxc';
     const plan = await http(ctxA, 'POST', `${RC}/cuotas-lab?entidad=${E}`, { facturaId: FC, clave: 'nav-plan-cuotas-e13-0001', politica: 'VENCIMIENTO', cuotas: [{ vencimiento: '2027-01-16', monto: '373.34' }, { vencimiento: '2027-02-16', monto: '373.33' }, { vencimiento: '2027-03-16', monto: '373.33' }] });
     check('E13: el plan de 3 cuotas se crea por HTTP real (201; 200 si la sección se repite) y el reintento es idempotente (200)', (plan.status === 201 || (plan.status === 200 && plan.json?.repetido === true)) && (await http(ctxA, 'POST', `${RC}/cuotas-lab?entidad=${E}`, { facturaId: FC, clave: 'nav-plan-cuotas-e13-0001', politica: 'VENCIMIENTO', cuotas: [{ vencimiento: '2027-01-16', monto: '373.34' }, { vencimiento: '2027-02-16', monto: '373.33' }, { vencimiento: '2027-03-16', monto: '373.33' }] })).status === 200, plan.json);
-    const m0 = await saldo('1201');
+    const yaCobrado = Number((await qd("SELECT COUNT(*) n FROM fact_cobros WHERE clave_idempotencia='nav-cobro-cuotas-e13-01'"))[0].n) > 0;   // si la sección se repite, el cobro ya existe (idempotente)
+    const m0 = (await saldo('1201')) + (yaCobrado ? 550 : 0);
     const cb = await http(ctxA, 'POST', `${RC}/cobros-aplicados?entidad=${E}`, { clienteId: insumos.clienteId, fechaCobro: '2026-12-17', referencia: 'DEP-NAV-E13', claveIdempotencia: 'nav-cobro-cuotas-e13-01', cuentaBancariaId: insumos.cuentaBancariaId, aplicaciones: [{ facturaId: FC, monto: '550.00' }] });
-    check('E13: el cobro parcial de 550.00 se registra (201)', cb.status === 201 && cb.json?.cobro, cb.json);
+    check('E13: el cobro parcial de 550.00 se registra (201; 200 si la sección se repite)', (cb.status === 201 || (yaCobrado && cb.status === 200)) && cb.json?.cobro, cb.json);
     const q1 = await http(ctxA, 'GET', `${RC}/cuotas-lab?entidad=${E}&facturaId=${FC}`);
     check('E13: saldos por cuota 0.00 / 196.67 / 373.33 y Mayor de Clientes −550.00', q1.status === 200 && JSON.stringify(q1.json.cuotas.map(c => c.saldo)) === JSON.stringify(['0.00', '196.67', '373.33']) && Math.abs((m0 - await saldo('1201')) - 550) < 0.005, q1.json);
     const xl = await ctxA.request.fetch(`${BASE}${RC}/cuotas-lab?entidad=${E}&facturaId=${FC}&formato=xlsx&revision=${q1.json.revision}`, { timeout: T });
