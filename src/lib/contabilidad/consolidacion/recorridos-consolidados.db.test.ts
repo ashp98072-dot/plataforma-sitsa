@@ -21,6 +21,8 @@ vi.mock("@/lib/tenant", () => ({ requireTenantProgramacion: async () => ({ sessi
 import { guardarClasificacion } from "@/lib/contabilidad/estados/estados";
 import { registrarRecepcionEnLaboratorio } from "@/lib/compras/recepcion-nucleo-laboratorio";
 import { registrarFactura } from "@/lib/contabilidad/cxp/facturas";
+import { registrarNotaCreditoCxp } from "@/lib/contabilidad/cxp/nota-credito";
+import { habilitarOperacion as habilitarOp10b, reversarOperacion } from "@/lib/contabilidad/operaciones/operaciones";
 import { registrarMonedaFacturaCxpLab } from "@/lib/contabilidad/cxp/anticipos-lab";
 import { contabilizarObligacionCxp } from "@/lib/contabilidad/cxp/obligacion";
 import { pagarFacturasConDesembolsoCxp } from "@/lib/contabilidad/cxp/pago-tesoreria";
@@ -1930,6 +1932,64 @@ describe.skipIf(!habilitado)("MIL-CONSOL-01 E: recorridos de negocio sobre el es
     expect(await conteo("fact_pago_confirmaciones", `factura_id=${fk} AND estado='ANULADA'`)).toBe(2);
     void k1; void k2;
   }, 240000);
+
+  it("C05/C12/F07/F10/F11 (MIL-CONSOL-10B B): compra al CONTADO (obligación + liquidación inmediata bajo autorización independiente, sin duplicar gasto ni pago) y al CRÉDITO con nota de crédito Q200 sobre Q1,000 → saldo Q800; excedente, duplicado, concurrencia, reversión y Mayor de Proveedores = auxiliar", async () => {
+    const dom = async () => ({ cxp: await saldo(A, "2101"), gasto: await saldo(A, "5101"), pagos: await conteo("cxp_pagos", "estado<>'REVERSADO'"), nc: await conteo("cxp_nota_credito_lab", "entidad_id=10 AND reversado_en IS NULL"), eventos: await conteo("cont_eventos", "entidad_id=10"), desembolsos: await conteo("tes_desembolsos", "entidad_id=10") });
+    const aux = async () => Number((await q("SELECT COALESCE(SUM(f.total_neto_pagar),0) - COALESCE((SELECT SUM(ap.monto) FROM cxp_pago_aplicaciones ap JOIN cxp_pagos p ON p.id=ap.pago_id WHERE p.estado<>'REVERSADO' AND p.entidad_id=10),0) - COALESCE((SELECT SUM(n.monto) FROM cxp_nota_credito_lab n WHERE n.entidad_id=10 AND n.reversado_en IS NULL),0) s FROM cxp_facturas f WHERE f.entidad_id=10 AND f.estado_admin='REGISTRADA'"))[0].s);
+    const d0 = await dom(), aux0 = await aux();
+    // ── CONTADO: factura + obligación + desembolso con autorización independiente + pago inmediato
+    const fk = await registrarFactura(1, 10, actor, { proveedorId: 5, serie: "K", numero: "10B-1", fechaDocumento: "2026-12-17", fechaVencimiento: "2026-12-17", baseNeto: "446.43", ivaMonto: "53.57" });
+    await registrarMonedaFacturaCxpLab(1, 10, actor, fk.factura.id, "GTQ");
+    await contabilizarObligacionCxp(1, CA, { facturaId: fk.factura.id, sinRecepcion: true });
+    await contabilizarObligacionCxp(1, CA, { facturaId: fk.factura.id, sinRecepcion: true }).catch(() => undefined);   // repetir no duplica
+    expect((await dom()).cxp - d0.cxp).toBe(-500);
+    let d: Desembolso = await crearDesembolso(A, U, { cuentaBancariaId: banco, instrumento: "TRANSFERENCIA", moneda: "GTQ", monto: "500.00", fechaDocumento: "2026-12-17", beneficiarioTipo: "PROVEEDOR", beneficiarioRef: 5, beneficiarioNombre: "Proveedor 5", concepto: "Compra contado 10B", claveIdempotencia: clave("des") });
+    await expect(emitirTransferencia(A, U, d.id, { version: d.version, referenciaPago: "TRF-SIN-AUT" })).rejects.toBeDefined();   // el contado NO evita la autorización de Tesorería
+    d = await solicitarDesembolso(A, U, d.id, { version: d.version });
+    await expect(autorizarDesembolso(A, U, d.id, { version: d.version })).rejects.toBeDefined();                                // el mismo usuario no autoriza lo que solicitó
+    await expect(pagarFacturasConDesembolsoCxp(1, CA, { desembolsoId: d.id, aplicaciones: [{ facturaId: fk.factura.id, monto: "500.00" }], claveIdempotencia: clave("pago") })).rejects.toBeDefined();   // sin desembolso emitido no hay pago
+    d = await autorizarDesembolso(A, U2, d.id, { version: d.version }); d = await emitirTransferencia(A, U, d.id, { version: d.version, referenciaPago: "TRF-10B-1" });
+    const kp = clave("pago");
+    const pg = await pagarFacturasConDesembolsoCxp(1, CA, { desembolsoId: d.id, aplicaciones: [{ facturaId: fk.factura.id, monto: "500.00" }], claveIdempotencia: kp });
+    await pagarFacturasConDesembolsoCxp(1, CA, { desembolsoId: d.id, aplicaciones: [{ facturaId: fk.factura.id, monto: "500.00" }], claveIdempotencia: kp });   // idempotente
+    await expect(pagarFacturasConDesembolsoCxp(1, CA, { desembolsoId: d.id, aplicaciones: [{ facturaId: fk.factura.id, monto: "0.01" }], claveIdempotencia: clave("pago") })).rejects.toBeDefined();   // sin saldo ni monto de desembolso
+    let x = await dom(); expect({ cxp: x.cxp - d0.cxp, pagos: x.pagos - d0.pagos, desembolsos: x.desembolsos - d0.desembolsos }).toEqual({ cxp: 0, pagos: 1, desembolsos: 1 });   // obligación −500, pago +500: un gasto, un pago, un desembolso
+    expect(await aux() - aux0).toBe(0); void pg;
+    const ver = Number((await q("SELECT version FROM tes_desembolsos WHERE id=?", [d.id]))[0].version);
+    await anularDesembolso(A, U, d.id, { version: ver, motivo: "Reversión compra contado 10B" });
+    x = await dom(); expect(x.cxp - d0.cxp).toBe(-500); expect(x.pagos).toBe(d0.pagos);   // la obligación queda abierta y el pago reversado
+    // ── CRÉDITO con nota de crédito: obligación Q1,000 → NC Q200 → saldo Q800
+    const fr = await registrarFactura(1, 10, actor, { proveedorId: 5, serie: "K", numero: "10B-2", fechaDocumento: "2026-12-18", fechaVencimiento: "2027-01-18", baseNeto: "892.86", ivaMonto: "107.14" });
+    await registrarMonedaFacturaCxpLab(1, 10, actor, fr.factura.id, "GTQ");
+    await contabilizarObligacionCxp(1, CA, { facturaId: fr.factura.id, sinRecepcion: true });
+    await expect(registrarNotaCreditoCxp(1, CA, { facturaId: fr.factura.id, fecha: "2026-12-19", monto: "200.00", numero: "10B-NC-0", motivo: "Sin habilitar", claveIdempotencia: "nc-10b-sinhab-0001" })).rejects.toBeDefined();   // sin operación habilitada: rechazo seguro y sin efectos
+    await habilitarOp10b(1, CA, "CXP_NOTA_CREDITO_DIRECTA", true);
+    const c0 = await dom(), a0 = await aux();
+    const nc = (monto: string, numero: string, clv: string) => registrarNotaCreditoCxp(1, CA, { facturaId: fr.factura.id, fecha: "2026-12-19", monto, serie: "NC", numero, motivo: "Descuento sintético 10B", claveIdempotencia: clv });
+    const n1 = await nc("200.00", "10B-NC-1", "nc-10b-clave-0001");
+    x = await dom(); expect({ cxp: x.cxp - c0.cxp, nc: x.nc - c0.nc }).toEqual({ cxp: 200, nc: 1 });     // Dr Proveedores 200: la obligación queda Q800
+    expect(await aux() - a0).toBe(-200);
+    expect((await nc("200.00", "10B-NC-1", "nc-10b-clave-0001")).repetido).toBe(true);                  // idempotente
+    await expect(nc("201.00", "10B-NC-1", "nc-10b-clave-0001")).rejects.toMatchObject({ codigo: "CLAVE_REUTILIZADA" });
+    await expect(nc("200.00", "10B-NC-1", "nc-10b-clave-0002")).rejects.toMatchObject({ codigo: "NC_DUPLICADA" });   // mismo documento del proveedor
+    await expect(nc("800.01", "10B-NC-2", "nc-10b-clave-0003")).rejects.toMatchObject({ codigo: "NC_EXCEDE_SALDO" });   // superior al saldo Q800 → rechazo seguro
+    const conc = await Promise.allSettled(["10B-NC-3", "10B-NC-4", "10B-NC-5"].map((n, i) => nc("500.00", n, `nc-10b-conc-000${i}`)));
+    expect(conc.filter(r => r.status === "fulfilled")).toHaveLength(1);                                  // 800 − 500 = 300: solo una de tres cabe
+    x = await dom(); expect({ cxp: x.cxp - c0.cxp, nc: x.nc - c0.nc }).toEqual({ cxp: 700, nc: 2 });
+    expect(await aux() - a0).toBe(-700);
+    // Nota de débito de proveedor: SIN política (¿incrementa la factura o es una obligación nueva?, IVA, retención) → no existe escritor; el rechazo seguro es no inventarla (decisión pendiente de Contabilidad).
+    // Reversión de las notas (independiente por nota): el contra-asiento devuelve el saldo y el Mayor coincide con el auxiliar
+    for (const nota of await q("SELECT id FROM cxp_nota_credito_lab WHERE entidad_id=10 AND factura_id=? AND reversado_en IS NULL ORDER BY id DESC", [fr.factura.id]) as RowDataPacket[]) await reversarOperacion(1, CA, { tipoEvento: "CXP_NOTA_CREDITO_DIRECTA", origenId: Number(nota.id), fecha: "2026-12-19", motivo: "Reverso sintético 10B" });
+    x = await dom(); expect({ cxp: x.cxp - c0.cxp, nc: x.nc - c0.nc }).toEqual({ cxp: 0, nc: 0 });
+    expect(await aux() - a0).toBe(0);
+    await expect(reversarOperacion(1, CA, { tipoEvento: "CXP_NOTA_CREDITO_DIRECTA", origenId: n1.notaId, fecha: "2026-12-19", motivo: "Segundo reverso" })).rejects.toBeDefined();   // un reverso por evento
+    // Aislamiento: la factura no se acredita desde otra entidad
+    await expect(registrarNotaCreditoCxp(1, { ...CA, entidadId: 11 }, { facturaId: fr.factura.id, fecha: "2026-12-19", monto: "10.00", numero: "10B-NC-9", motivo: "Cruce de entidad", claveIdempotencia: "nc-10b-cruce-0001" })).rejects.toBeDefined();
+    // Integridad: Mayor de Proveedores (delta) = −(auxiliar de facturas − pagos − notas) (delta)
+    const fin = await dom(); expect(fin.cxp - d0.cxp).toBe(-1500);
+    expect(await aux() - aux0).toBe(1500);
+    await habilitarOp10b(1, CA, "CXP_NOTA_CREDITO_DIRECTA", false);
+  }, 300000);
 
   it("E05/E10/E14 (MIL-CONSOL-10): cobros parciales, totales y multifactura con escritores reales — saldos, asientos y efecto bancario; anulación con contra-asiento, concurrente e idempotente; restauración exacta de cartera y Mayor", async () => {
     const dom = async () => ({ banco: await saldo(A, "1101"), cxc: await saldo(A, "1201"), eventos: await conteo("cont_eventos", "entidad_id=10"), ingresos: await conteo("tes_ingresos_lab", "entidad_id=10 AND estado='REGISTRADO'"), cobros: await conteo("fact_cobros", "entidad_id=10 AND estado<>'ANULADO'") });
