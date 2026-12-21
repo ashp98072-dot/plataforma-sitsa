@@ -64,6 +64,7 @@ try {
   const foto = async n => { await page.screenshot({ path: `${out}/${n}.png`, fullPage: true }); result.capturas.push(`${n}.png`); };
   // Si el servidor de desarrollo falla al compilar una ruta (500 sin cuerpo JSON: «Manifest file is empty»), el handler NO llegó a ejecutarse: se reintenta (hasta 3 veces); toda escritura es idempotente o conserva su guarda.
   // Abre una pestaña de las pantallas de laboratorio; si el servidor de desarrollo recargó la página y se perdió el estado, la reubica (recarga + entidad) y reintenta
+  const contiene = async (id, t) => { try { await page.waitForFunction(([i, x]) => (document.querySelector(`[data-testid="${i}"]`)?.textContent ?? '').includes(x), [id, t], { timeout: 30000 }); return true; } catch { return false; } };   // las listas se recargan de forma asíncrona tras cada acción
   const abrirTab = async (nombre, etiquetaEntidad = 'Entidad fiscal') => { for (let i = 0; i < 3; i++) { try { await page.getByRole('tab', { name: nombre }).click({ timeout: 20000 }); return; } catch (e) { if (i === 2) throw e; console.log(`AVISO pestaña «${nombre}» no disponible; recarga ${i + 1}`); await page.reload({ waitUntil: 'domcontentloaded', timeout: T }).catch(async () => { console.log('AVISO la recarga fue abortada por un refresco completo de next dev; se espera la carga'); await page.waitForLoadState('domcontentloaded', { timeout: T }); }); await page.getByLabel(etiquetaEntidad).selectOption(String(E)); } } };
   // Sección de LECTURA del navegador: si el servidor de desarrollo recarga la página a mitad de camino, se reubica y se repite la sección completa (los controles que fallaron se descartan del conteo)
   const enSeccion = async (nombre, fn) => { for (let i = 0; i < 3; i++) { const marca = result.pruebas.length; try { await fn(); return; } catch (e) { result.pruebas.length = marca; if (i === 2) throw e; console.log(`AVISO sección «${nombre}» se repite (${i + 1}): ${String(e.message).split('\n')[0].slice(0, 160)} · url=${page.url().replace(BASE, '')} · cuerpo=${(await page.evaluate(() => document.body.innerText.replace(/\s+/g, ' ').slice(0, 240)).catch(() => '')) }`); await page.reload({ waitUntil: 'domcontentloaded', timeout: T }).catch(() => {}); await page.getByLabel('Entidad fiscal').selectOption(String(E)).catch(() => {}); } } };
@@ -830,7 +831,7 @@ try {
     const autRol = await autorizar('A09_ROL', 'roles-cuentas', contRol);
     await abrir(page, 'roles-cuentas');
     await page.getByTestId('roles-pendientes').waitFor({ timeout: 60000 }); await foto('a09-roles');
-    check('A09: la pantalla muestra el estado de cada rol (configurado/pendiente)', (await page.getByTestId(`rol-${rol.rol}`).textContent()).includes('CONFIGURADO'));
+    check('A09: la pantalla muestra el estado de cada rol (configurado/pendiente)', await contiene(`rol-${rol.rol}`, 'CONFIGURADO'));
     await page.getByTestId(`rol-${rol.rol}`).getByRole('button', { name: /Sustituir/ }).click();
     await page.getByTestId('rol-cuenta').selectOption(String(libre.id)); await page.getByTestId('rol-vigencia').fill('2026-12-20'); await page.getByTestId('rol-motivo').fill('Cambio de cuenta desde la pantalla A09');
     check('A09: el contenido a autorizar de la pantalla coincide con el autorizado', (await page.getByTestId('rol-contenido').inputValue()) === contRol);
@@ -840,7 +841,7 @@ try {
     const [hh] = await qd("SELECT hecho_por, autorizado_por FROM cont_cuentas_rol_hist_lab WHERE empresa_id=1 AND entidad_id=? AND rol=? ORDER BY id DESC LIMIT 1", [E, rol.rol]);
     check('A09: el cambio quedó aplicado, preparado por 91 y autorizado por 94 (sesión propia)', Number(rr.cuenta_id) === Number(libre.id) && hh.hecho_por === 91 && hh.autorizado_por === 94, { rr, hh });
     await page.getByTestId(`rol-${rol.rol}`).getByRole('button', { name: 'Historial' }).click(); await page.getByTestId('rol-historial').waitFor();
-    check('A09: el historial muestra el cambio con autorizador', (await page.getByTestId('rol-historial').textContent()).includes('94'));
+    check('A09: el historial muestra el cambio con autorizador', await contiene('rol-historial', '94'));
     // llamadas directas: sin autorizador del cliente, sin autorización, cuenta inexistente, otra empresa
     const hist0 = Number((await qd("SELECT COUNT(*) n FROM cont_cuentas_rol_hist_lab WHERE empresa_id=1 AND entidad_id=?", [E]))[0].n);
     const dirA = { rol: rol.rol, cuentaId: Number(rol.cuenta_id), vigenteDesde: '2026-12-20', motivo: 'Restablece cuenta del rol (navegador)', clave: `rol-nav-${Date.now()}` };
@@ -868,7 +869,7 @@ try {
     await page.getByRole('status').filter({ hasText: /registrado con asiento/ }).first().waitFor({ timeout: 60000 }); await foto('b14-registrado');
     const [ajr] = await qd("SELECT id, asiento_id, creado_por, autorizado_por FROM cont_ajustes_lab WHERE empresa_id=1 AND entidad_id=? ORDER BY id DESC LIMIT 1", [E]);
     check('B14: el ajuste de pantalla tiene asiento, preparado por 91 y autorizado por 94', ajr.asiento_id > 0 && ajr.creado_por === 91 && ajr.autorizado_por === 94 && Math.abs((await saldo('5101')) - gasto0 - 25) < 0.005, ajr);
-    check('B14: la lista muestra el asiento y los responsables', (await page.getByTestId('aj-lista').textContent()).includes(String(ajr.asiento_id)));
+    check('B14: la lista muestra el asiento y los responsables', await contiene('aj-lista', String(ajr.asiento_id)));
     const autRv = await autorizar('B14_REVERSO', 'ajustes', JSON.stringify({ ajusteId: ajr.id, fecha: '2026-12-19', motivo: 'Reverso desde la pantalla B14' }));
     await page.getByTestId('aj-lista').getByRole('row').filter({ hasText: 'DOC-PANTALLA-0001' }).getByRole('button', { name: 'Revertir' }).click();
     await page.getByTestId('rev-fecha').fill('2026-12-19'); await page.getByTestId('rev-motivo').fill('Reverso desde la pantalla B14');
