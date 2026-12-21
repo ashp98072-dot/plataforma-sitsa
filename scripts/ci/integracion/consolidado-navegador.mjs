@@ -673,14 +673,14 @@ try {
   // E08 (MIL-CONSOL-09): compensación CxC/CxP desde la PANTALLA con autorización independiente persistida (usuario 94), saldos netos y reversión
   if (insumos.e08) await enSeccion('E08 compensaciones', async () => {
     const e = insumos.e08, RC = '/api/empresas/qa/contabilidad/cxc', contenido = { proveedorId: e.proveedorId, clienteId: insumos.clienteId, fecha: '2026-12-17', aplicacionesCxp: [{ facturaId: e.facturaCxpId, monto: '400.00' }], aplicacionesCxc: [{ facturaId: e.facturaCxcId, monto: '400.00' }] };
-    const cont0 = await saldo('1201'), prov0 = await saldo('2101');
+    const cont0 = await saldo('1201'), prov0 = await saldo('2101'), nComp0 = Number((await qd('SELECT COUNT(*) n FROM cxc_compensacion_lab'))[0].n);
     const propia = await http(ctxA, 'POST', `${RC}/compensaciones-lab/autorizaciones?entidad=${E}`, { operacion: 'APLICAR', ...contenido });
     const intento = await http(ctxA, 'POST', `${RC}/compensaciones-lab?entidad=${E}`, { ...contenido, clave: 'nav-comp-e08-autoaut-01', autorizacionId: Number(propia.json?.id ?? 0) });
-    check('E08: la autorización propia del solicitante NO habilita la compensación (sin efectos)', intento.status >= 400 && Number((await qd('SELECT COUNT(*) n FROM cxc_compensacion_lab'))[0].n) === 0, { propia: propia.status, intento: intento.json });
+    check('E08: la autorización propia del solicitante NO habilita la compensación (sin efectos)', intento.status >= 400 && Number((await qd('SELECT COUNT(*) n FROM cxc_compensacion_lab'))[0].n) === nComp0, { propia: propia.status, intento: intento.json });
     const aut = await http(ctx94, 'POST', `${RC}/compensaciones-lab/autorizaciones?entidad=${E}`, { operacion: 'APLICAR', ...contenido });
     check('E08: la persona autorizadora (94) registra su autorización con su propia sesión (201)', aut.status === 201 && aut.json?.id > 0, aut.json);
     const cambio = await http(ctxA, 'POST', `${RC}/compensaciones-lab?entidad=${E}`, { ...contenido, aplicacionesCxp: [{ facturaId: e.facturaCxpId, monto: '399.00' }], aplicacionesCxc: [{ facturaId: e.facturaCxcId, monto: '399.00' }], clave: 'nav-comp-e08-cambio-001', autorizacionId: aut.json.id });
-    check('E08: cualquier cambio de contenido invalida la autorización (rechazo, sin efectos)', cambio.status >= 400 && Number((await qd('SELECT COUNT(*) n FROM cxc_compensacion_lab'))[0].n) === 0, cambio.json);
+    check('E08: cualquier cambio de contenido invalida la autorización (rechazo, sin efectos)', cambio.status >= 400 && Number((await qd('SELECT COUNT(*) n FROM cxc_compensacion_lab'))[0].n) === nComp0, cambio.json);
     await page.goto(`${BASE}/e/qa/contabilidad/cxc`, { waitUntil: 'domcontentloaded', timeout: T }); await page.getByLabel('Entidad', { exact: true }).selectOption(String(E)); await page.getByRole('button', { name: 'Compensaciones', exact: true }).click();
     await page.getByLabel('Fecha', { exact: true }).fill('2026-12-17'); await page.getByLabel('ID de autorizaci').fill(String(aut.json.id)); await page.getByLabel('ID de proveedor').fill(String(e.proveedorId)); await page.getByLabel('ID de cliente').fill(String(insumos.clienteId));
     await page.getByLabel('Factura CxP').fill(String(e.facturaCxpId)); await page.getByLabel('Factura CxC').fill(String(e.facturaCxcId)); await page.getByLabel('Importe GTQ').nth(0).fill('400.00'); await page.getByLabel('Importe GTQ').nth(1).fill('400.00');
