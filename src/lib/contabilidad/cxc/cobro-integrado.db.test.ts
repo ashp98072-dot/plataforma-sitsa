@@ -1035,9 +1035,9 @@ describe.skipIf(!enabled)('cobro integrado con Tesorería en MariaDB real', () =
     const autorizador={empresaId:1,usuarioId:92,usuario:'u92'};
     const autorizar=(c:typeof contenido)=>autorizarCompensacionCxcLab(autorizador,10,{operacion:'APLICAR',...c});
     const autorizarReverso=(id:number,fecha:string,motivo:string)=>autorizarCompensacionCxcLab(autorizador,10,{operacion:'REVERTIR',compensacionId:id,fecha,motivo});
+    process.env.MIL_CXC_COMPENSACIONES_LAB='si';
     const aut=await autorizar(contenido);
     const entrada={...contenido,clave:'comp-real-991-clave',autorizacionId:aut.id};
-    process.env.MIL_CXC_COMPENSACIONES_LAB='si';
     try{
       const bancoAntes=Number((await rows('SELECT COUNT(*) n FROM tes_ingresos_lab'))[0].n);
       const eventosAntes=Number((await rows('SELECT COUNT(*) n FROM cont_eventos'))[0].n);
@@ -1081,24 +1081,27 @@ describe.skipIf(!enabled)('cobro integrado con Tesorería en MariaDB real', () =
   it('registra y revierte E08 desde navegador autenticado',async()=>{
     const secret=randomBytes(32).toString('hex'),base='http://127.0.0.1:3165';
     const servidor=spawn(process.execPath,['node_modules/next/dist/bin/next','dev','--hostname','127.0.0.1','--port','3165'],{env:{...process.env,AUTH_SECRET:secret,NEXT_TELEMETRY_DISABLED:'1',MIL_CXC_COMPENSACIONES_LAB:'si'},stdio:'ignore'});
+    process.env.MIL_CXC_COMPENSACIONES_LAB='si';
     try{
       let listo=false;for(let i=0;i<100;i++){if(servidor.exitCode!==null)throw Error('Next termino antes de iniciar');try{const r=await fetch(base+'/login');if(r.status<500){listo=true;break;}}catch{/* iniciando */}await new Promise(resolve=>setTimeout(resolve,500));}expect(listo).toBe(true);
       const ahora=Math.floor(Date.now()/1000),token=await new SignJWT({id:91,username:'u91',rol:'Contabilidad',accesoTodas:false,empresaId:1,empresaSlug:'qa',empresaNombre:'Empresa sintetica',sessionId:randomUUID(),authAt:ahora,lastActivityAt:ahora}).setProtectedHeader({alg:'HS256'}).setIssuedAt(ahora).setExpirationTime(ahora+3600).sign(new TextEncoder().encode(secret));
       if(!process.env.PLAYWRIGHT_MODULE)throw Error('Falta Playwright');
+      const autorizador92={empresaId:1,usuarioId:92,usuario:'u92'};
+      const autAplicar=await autorizarCompensacionCxcLab(autorizador92,10,{operacion:'APLICAR',proveedorId:991,clienteId:991,fecha:'2026-12-10',aplicacionesCxp:[{facturaId:991,monto:'400.00'}],aplicacionesCxc:[{facturaId:991,monto:'400.00'}]});
       const {chromium}=await import(pathToFileURL(process.env.PLAYWRIGHT_MODULE).href),browser=await chromium.launch({headless:true,executablePath:'/usr/bin/google-chrome',args:['--no-sandbox']});
       try{
        const context=await browser.newContext();await context.addCookies([{name:'sitsa_session',value:token,url:base,httpOnly:true,sameSite:'Lax'}]);const page=await context.newPage();
        await page.goto(base+'/e/qa/contabilidad/cxc');await page.getByLabel('Entidad',{exact:true}).selectOption('10');await page.getByRole('button',{name:'Compensaciones',exact:true}).click();
-       await page.getByLabel('Fecha',{exact:true}).fill('2026-12-10');await page.getByLabel('ID de autorizador').fill('92');await page.getByLabel('ID de proveedor').fill('991');await page.getByLabel('ID de cliente').fill('991');
+       await page.getByLabel('Fecha',{exact:true}).fill('2026-12-10');await page.getByLabel('ID de autorizaci').fill(String(autAplicar.id));await page.getByLabel('ID de proveedor').fill('991');await page.getByLabel('ID de cliente').fill('991');
        await page.getByLabel('Factura CxP').fill('991');await page.getByLabel('Factura CxC').fill('991');await page.getByLabel('Importe GTQ').nth(0).fill('400.00');await page.getByLabel('Importe GTQ').nth(1).fill('400.00');
        const [alta]=await Promise.all([page.waitForResponse((r:{url:()=>string;request:()=>{method:()=>string}})=>r.url().includes('/compensaciones-lab?')&&r.request().method()==='POST'),page.getByRole('button',{name:/^Aplicar compensaci/}).click()]);expect(alta.status()).toBe(201);await page.getByRole('status').filter({hasText:'registrada'}).waitFor();
        expect((await facturasPendientesCliente(1,10,991))[0].saldo).toBe('600.00');
        const cartera=await context.request.get(base+'/api/empresas/qa/contabilidad/cxc/cartera-unificada-lab?entidad=10&clienteId=991&moneda=GTQ');expect(cartera.status()).toBe(200);expect((await cartera.json()).filas[0]).toMatchObject({cobrado:'0.00',notas:'0.00',compensado:'400.00',saldo:'600.00'});
-       await page.getByLabel('Fecha',{exact:true}).fill('2026-12-11');await page.getByLabel('Motivo').fill('Reversion de navegador');
+       const compId=Number(((await alta.json()) as {id:number}).id);const autRev=await autorizarCompensacionCxcLab(autorizador92,10,{operacion:'REVERTIR',compensacionId:compId,fecha:'2026-12-11',motivo:'Reversion de navegador'});await page.getByLabel('Fecha',{exact:true}).fill('2026-12-11');await page.getByLabel('Motivo').fill('Reversion de navegador');await page.getByLabel('ID de autorizaci').fill(String(autRev.id));
        const [rev]=await Promise.all([page.waitForResponse((r:{url:()=>string;request:()=>{method:()=>string}})=>r.url().includes('/compensaciones-lab?')&&r.request().method()==='PATCH'),page.getByRole('button',{name:/^Revertir compensaci/}).click()]);expect(rev.status()).toBe(200);await page.getByRole('status').filter({hasText:'revertida'}).waitFor();
        expect((await facturasPendientesCliente(1,10,991))[0].saldo).toBe('1000.00');await context.close();
       }finally{await browser.close();}
-    }finally{servidor.kill();}
+    }finally{servidor.kill();delete process.env.MIL_CXC_COMPENSACIONES_LAB;}
   },120000);
 
 
