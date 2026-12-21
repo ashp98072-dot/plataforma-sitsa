@@ -40,6 +40,8 @@ import { aplicarCompensacionCxcLab, autorizarCompensacionCxcLab, reversarCompens
 import { aplicarCompensacionCxpTx, reversarCompensacionCxpTx, REGLA_COMPENSACION_SUGERIDA, TIPO_EVENTO_COMPENSACION } from "@/lib/contabilidad/cxp/compensaciones";
 import { configurarRol, contabilizarOperacion, habilitarOperacion, sembrarReglasSinteticas } from "@/lib/contabilidad/operaciones/operaciones";
 import { libroMayor } from "@/lib/contabilidad/reportes/reportes";
+import { guardarCondicion } from "@/lib/contabilidad/cxc/condiciones";
+import { confirmarIngresoBancario, anularConfirmacionBancaria } from "@/lib/facturacion/confirmaciones-bancarias";
 import { crearFactura, emitirFactura, obtenerFactura, resumenFacturasPorMoneda } from "@/lib/facturacion/facturas";
 import { listarCuentasPorCobrar } from "@/lib/facturacion/cuentas-por-cobrar";
 import { listarAntiguedadCxc } from "@/lib/facturacion/antiguedad-cxc";
@@ -194,18 +196,18 @@ describe.skipIf(!habilitado)("MIL-CONSOL-01 E: recorridos de negocio sobre el es
   const fel = () => crearServicioFel({ proveedores: n => (n === mock.nombre ? mock : null) });
   let nFac = 0;
   /** Servicio facturable: plan de viaje (fixture de Programación) → borrador REAL → certificación simulada REAL → emisión REAL. */
-  const facturaEmitida = async (fecha: string, precio = 1000) => {
-    const id = await facturaCertificada(fecha, precio);
+  const facturaEmitida = async (fecha: string, precio = 1000, contado = false) => {
+    const id = await facturaCertificada(fecha, precio, contado);
     const e = await emitirFactura(actorCobro, id, { numeroFactura: `F-C-${++nFac}` });
     expect(e.ok, JSON.stringify(e)).toBe(true);
     return id;
   };
   /** Borrador REAL + certificación simulada REAL, SIN emitir (la emisión la ejecuta quien llama). */
-  const facturaCertificada = async (fecha: string, precio = 1000) => {
+  const facturaCertificada = async (fecha: string, precio = 1000, contado = false) => {
     const fx = fixtures(b.pool, "real");
     const plan = await fx.plan(1, clienteTms);
     await b.pool.query("UPDATE tms_planes_viaje SET entidad_fiscal_id=10, tarifa_comercial=?, tarifa_moneda_historico='GTQ', ruta_codigo_historico='RUTA-LAB' WHERE id=?", [precio, plan]);
-    const c = await crearFactura(actorCobro, { clienteId: cliente, entidadId: 10, condicionPago: "CREDITO", fechaEmision: fecha, planes: [{ planId: plan, precioIncluyeIva: false }],
+    const c = await crearFactura(actorCobro, { clienteId: cliente, entidadId: 10, ...(contado ? { condicionPago: "CONTADO" as const, cuentaBancariaId: banco } : { condicionPago: "CREDITO" as const }), fechaEmision: fecha, planes: [{ planId: plan, precioIncluyeIva: false }],
       lineas: [{ planIds: [plan], cantidad: 1, descripcion: "Servicio sintético", precioUnitario: precio, clasificacion: "SERVICIO", precioIncluyeIva: false }] });
     expect(c.ok, JSON.stringify(c)).toBe(true); if (!c.ok) throw new Error("sin factura");
     const cert = await fel().solicitarCertificacion({ empresaId: 1, usuarioId: 91, usuario: "u91" }, { facturaId: c.facturaId, claveSolicitud: `clave-${c.facturaId}-${Math.random().toString(16).slice(2)}`.padEnd(24, "0") });
@@ -1869,6 +1871,64 @@ describe.skipIf(!habilitado)("MIL-CONSOL-01 E: recorridos de negocio sobre el es
       // Aislamiento: la entidad B no ve el plan ni puede crear uno sobre la factura de A
       await expect(crearPlanCuotasLab(actorCobro, 11, { ...plan, clave: "plan-cuotas-e13-aisl1" })).rejects.toBeDefined();
     } finally { delete process.env.MIL_CXC_CUOTAS_LAB; }
+  }, 240000);
+
+  it("D05/G09/D16/D17 (MIL-CONSOL-10B A): ventas al CONTADO y al CRÉDITO — condición acreditada, vencimiento, emisión con asiento, confirmación bancaria SOLO como evidencia (sin segundo ingreso), cobro parcial y de saldo, conciliación y Mayor de Clientes", async () => {
+    const dom = async () => ({ banco: await saldo(A, "1101"), cxc: await saldo(A, "1201"), ingresos: await conteo("tes_ingresos_lab", "entidad_id=10 AND estado='REGISTRADO'"), cobros: await conteo("fact_cobros", "entidad_id=10 AND estado<>'ANULADO'") });
+    const ambito = { entidadId: 10, usuarioId: 91, admin: false };
+    const cond = (tipo: "CONTADO" | "CREDITO", dias?: number) => guardarCondicion(1, ambito, { clienteId: cliente, tipo, dias, procedencia: "Condición de prueba CONSOL-10B", clave: `cond-10b-${tipo}-${nClave++}-`.padEnd(24, "x") });
+    const venc = async (f: number) => (await b.pool.query("SELECT condicion_tipo t, condicion_dias d, DATE_FORMAT(fecha_vencimiento,'%Y-%m-%d') v FROM cxc_emision_vencimiento_lab WHERE factura_id=?", [f]) as unknown as [RowDataPacket[]])[0];
+    const pend = async (id: number) => (await facturasPendientesCliente(1, 10, cliente)).find(x => x.facturaId === id)?.saldo ?? "0.00";
+    const d0 = await dom();
+    // CRÉDITO: condición acreditada → vencimiento = emisión + días → reconocimiento de cartera (asiento Dr Clientes) → cobro parcial → cobro del saldo
+    await cond("CREDITO", 30);
+    const fc = await facturaEmitida("2026-12-10", 1000);
+    expect(await venc(fc)).toMatchObject([{ t: "CREDITO", d: 30, v: "2027-01-09" }]);
+    expect(await pend(fc)).toBe("1120.00");
+    expect((await dom()).cxc - d0.cxc).toBe(1120);          // D17: la emisión contabiliza la venta (Dr Clientes 1,120)
+    expect((await dom()).ingresos).toBe(d0.ingresos);       // emitir NO ingresa dinero
+    const base = { clienteId: cliente, fechaCobro: "2026-12-13", cuentaBancariaId: banco };
+    const k1 = await registrarCobro(actorCobro, 10, { ...base, referencia: "10B-CR1", claveIdempotencia: "cons-10b-cred-parcial-01", aplicaciones: [{ facturaId: fc, monto: "420.00" }] });
+    expect(await pend(fc)).toBe("700.00");
+    const k2 = await registrarCobro(actorCobro, 10, { ...base, referencia: "10B-CR2", claveIdempotencia: "cons-10b-cred-saldo-0001", aplicaciones: [{ facturaId: fc, monto: "700.00" }] });
+    expect(await pend(fc)).toBe("0.00");
+    let d = await dom(); expect({ banco: d.banco - d0.banco, ingresos: d.ingresos - d0.ingresos, cobros: d.cobros - d0.cobros }).toEqual({ banco: 1120, ingresos: 2, cobros: 2 });
+    expect(d.cxc - d0.cxc).toBe(0);                          // Mayor de Clientes: Dr 1,120 (venta) − Cr 1,120 (cobros) = cartera 0
+    // CONTADO: condición CONTADO (vence el día de emisión), banco de la factura; la confirmación bancaria NO genera ingreso ni asiento
+    await cond("CONTADO");
+    const dc0 = await dom();
+    const fk = await facturaEmitida("2026-12-12", 500, true);
+    expect(await venc(fk)).toMatchObject([{ t: "CONTADO", v: "2026-12-12" }]);
+    expect((await b.pool.query("SELECT condicion_pago cp, cuenta_bancaria_id cb FROM fact_facturas WHERE id=?", [fk]) as unknown as [RowDataPacket[]])[0][0]).toMatchObject({ cp: "CONTADO", cb: banco });
+    const ck = { cuentaBancariaId: banco, monto: "560.00", fechaAcreditacion: "2026-12-12", referencia: "BOL-10B-1", observaciones: null };
+    const c1 = await confirmarIngresoBancario({ empresaId: 1, usuarioId: 91, usuario: "u91" } as never, fk, { ...ck, idempotencyKey: "conf-10b-contado-000001" });
+    expect(c1.estado).toBe("CONFIRMADA");
+    expect((await confirmarIngresoBancario({ empresaId: 1, usuarioId: 91, usuario: "u91" } as never, fk, { ...ck, idempotencyKey: "conf-10b-contado-000001" })).idempotente).toBe(true);
+    await expect(confirmarIngresoBancario({ empresaId: 1, usuarioId: 91, usuario: "u91" } as never, fk, { ...ck, idempotencyKey: "conf-10b-contado-000001", monto: "10.00" })).rejects.toBeDefined();
+    await expect(confirmarIngresoBancario({ empresaId: 1, usuarioId: 91, usuario: "u91" } as never, fk, { ...ck, monto: "0.01", idempotencyKey: "conf-10b-contado-exceso1" })).rejects.toBeDefined();   // excede el total
+    d = await dom();
+    expect({ banco: d.banco - dc0.banco, ingresos: d.ingresos - dc0.ingresos, cobros: d.cobros - dc0.cobros }).toEqual({ banco: 0, ingresos: 0, cobros: 0 });   // la confirmación es evidencia: ni ingreso, ni cobro, ni asiento bancario
+    expect(d.cxc - dc0.cxc).toBe(560);                       // solo la venta (Dr Clientes)
+    // el ingreso efectivo es el cobro (UNO por cobro): se vincula a la confirmación sin duplicar
+    const cb = await registrarCobro(actorCobro, 10, { ...base, referencia: "10B-CO1", claveIdempotencia: "cons-10b-contado-cobro01", aplicaciones: [{ facturaId: fk, monto: "560.00" }] });
+    d = await dom(); expect({ banco: d.banco - dc0.banco, ingresos: d.ingresos - dc0.ingresos, cobros: d.cobros - dc0.cobros, cxc: d.cxc - dc0.cxc }).toEqual({ banco: 560, ingresos: 1, cobros: 1, cxc: 0 });
+    expect(await pend(fk)).toBe("0.00");
+    // anular la confirmación y revincular al cobro; con confirmación activa vinculada el cobro no se anula
+    await anularConfirmacionBancaria({ empresaId: 1, usuarioId: 91, usuario: "u91" } as never, fk, c1.id, "Referencia errónea");
+    const c2 = await confirmarIngresoBancario({ empresaId: 1, usuarioId: 91, usuario: "u91" } as never, fk, { ...ck, cobroId: cb.cobro.id, idempotencyKey: "conf-10b-contado-000002" });
+    expect(c2.estado).toBe("CONFIRMADA");
+    await expect(anularCobro(actorCobro, 10, cb.cobro.id, "Intento con confirmación activa")).rejects.toMatchObject({ codigo: "CONFIRMACION_ACTIVA" });
+    expect((await dom()).ingresos - dc0.ingresos).toBe(1);
+    // Aislamiento: otra entidad/cliente no confirma; otra empresa no ve la factura
+    await expect(confirmarIngresoBancario({ empresaId: 2, usuarioId: 91, usuario: "u91" } as never, fk, { ...ck, idempotencyKey: "conf-10b-contado-otraemp" })).rejects.toBeDefined();
+    // Reversión: confirmación → cobro → asiento; cartera y banco al inicio del contado (la venta queda)
+    await anularConfirmacionBancaria({ empresaId: 1, usuarioId: 91, usuario: "u91" } as never, fk, c2.id, "Reverso CONSOL-10B");
+    await anularCobro(actorCobro, 10, cb.cobro.id, "Reverso del cobro contado");
+    d = await dom(); expect({ banco: d.banco - dc0.banco, ingresos: d.ingresos - dc0.ingresos, cxc: d.cxc - dc0.cxc }).toEqual({ banco: 0, ingresos: 0, cxc: 560 });
+    expect(await pend(fk)).toBe("560.00");
+    expect(await conteo("fact_pago_confirmaciones", `factura_id=${fk} AND estado='CONFIRMADA'`)).toBe(0);
+    expect(await conteo("fact_pago_confirmaciones", `factura_id=${fk} AND estado='ANULADA'`)).toBe(2);
+    void k1; void k2;
   }, 240000);
 
   it("E05/E10/E14 (MIL-CONSOL-10): cobros parciales, totales y multifactura con escritores reales — saldos, asientos y efecto bancario; anulación con contra-asiento, concurrente e idempotente; restauración exacta de cartera y Mayor", async () => {
