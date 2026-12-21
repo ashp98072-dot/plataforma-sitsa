@@ -101,9 +101,10 @@ try {
     for (const modulo of ['contabilidad', 'facturacion']) recorrer(`src/app/api/empresas/[slug]/${modulo}`);
     const urlDe = f => '/api/empresas/qa/' + f.replace('src/app/api/empresas/[slug]/', '').replace(/\/route\.ts$/, '').replace(/\/?\[\[\.\.\.[^\]]+\]\]/, '').replace(/\[\.\.\.[^\]]+\]/, 'x').replace(/\[[^\]]+\]/g, '1');
     const apiFallidas = []; let apiOk = 0;
+    // Un 5xx sin JSON solo es falla de compilación si el log de Next lo confirma (un handler que lanza por parámetros ficticios no cuenta).
     for (const f of rutasApi.sort()) {
       const u = `${urlDe(f)}?entidad=${insumos.entidadId}`; let bien = false, ultimo = '';
-      for (let i = 1; i <= 4 && !bien; i++) { try { const w = await ctxA.request.get(`${BASE}${u}`, { timeout: T, failOnStatusCode: false }); const t = await w.text(); let json = true; try { JSON.parse(t); } catch { json = false; } ultimo = `${w.status()} ${json ? 'json' : 'sin-json'}`; bien = w.status() < 500 || json || !/Manifest file is empty|Unexpected end of JSON input/.test(nextLog.slice(-1500));   // un 5xx sin JSON solo es falla de compilación si el log de Next lo confirma (un handler que lanza por parámetros ficticios no cuenta) } catch (e) { ultimo = String(e).slice(0, 100); } if (!bien) await new Promise(x => setTimeout(x, 2500)); }
+      for (let i = 1; i <= 4 && !bien; i++) { try { const w = await ctxA.request.get(`${BASE}${u}`, { timeout: T, failOnStatusCode: false }); const t = await w.text(); let json = true; try { JSON.parse(t); } catch { json = false; } ultimo = `${w.status()} ${json ? 'json' : 'sin-json'}`; bien = w.status() < 500 || json || !/Manifest file is empty|Unexpected end of JSON input/.test(nextLog.slice(-1500)); } catch (e) { ultimo = String(e).slice(0, 100); } if (!bien) await new Promise(x => setTimeout(x, 2500)); }
       if (bien) apiOk++; else apiFallidas.push(`${u} → ${ultimo}`);
     }
     result.calentamientoApi = { rutas: rutasApi.length, compiladas: apiOk, fallidas: apiFallidas }; console.log('CALENTAMIENTO API', JSON.stringify({ rutas: rutasApi.length, compiladas: apiOk, fallidas: apiFallidas.slice(0, 10) }));
