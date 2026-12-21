@@ -28,7 +28,7 @@ import { habilitarOperacion as habilitarOp10b, reversarOperacion } from "@/lib/c
 import { registrarMonedaFacturaCxpLab } from "@/lib/contabilidad/cxp/anticipos-lab";
 import { contabilizarObligacionCxp } from "@/lib/contabilidad/cxp/obligacion";
 import { pagarFacturasConDesembolsoCxp } from "@/lib/contabilidad/cxp/pago-tesoreria";
-import { crearCuentaBancaria } from "@/lib/tesoreria/cuentas";
+import { actualizarCuentaBancaria, crearCuentaBancaria, listarCuentasBancarias } from "@/lib/tesoreria/cuentas";
 import { crearChequera } from "@/lib/tesoreria/chequeras";
 import { anularDesembolso, autorizarDesembolso, crearDesembolso, emitirTransferencia, solicitarDesembolso, type Desembolso } from "@/lib/tesoreria/desembolsos";
 import { conciliarManual, importarExtracto, listarLineas } from "@/lib/tesoreria/conciliacion";
@@ -2085,6 +2085,42 @@ describe.skipIf(!habilitado)("MIL-CONSOL-01 E: recorridos de negocio sobre el es
     await expect(b.pool.query("DELETE FROM cont_ajustes_lab WHERE id=?", [a1.ajusteId])).rejects.toBeDefined();
     // partida doble global
     expect(await q("SELECT a.id FROM cont_asientos a JOIN cont_asiento_detalle d ON d.asiento_id=a.id GROUP BY a.id HAVING SUM(d.debe)<>SUM(d.haber)")).toEqual([]);
+  }, 240000);
+
+  it("G01 (MIL-CONSOL-10B E): administración de cuentas bancarias — alta, edición, desactivación protegida (chequeras, desembolsos y tránsitos abiertos), historial, permisos, aislamiento y bloqueo de operaciones sobre cuentas inactivas", async () => {
+    const ins = async (codigo: string, ent = 10) => Number(((await b.pool.query("INSERT INTO cont_cuentas(empresa_id,entidad_id,codigo,nombre,tipo) VALUES (1,?,?,?,'Activo')", [ent, codigo, `Banco ${codigo}`])) as unknown as [{ insertId: number }])[0].insertId);
+    const rech = async (p: Promise<unknown>, codigo: string) => { await expect(p).rejects.toMatchObject({ codigo }); };
+    const ev = async (id: number) => (await q("SELECT accion FROM tes_eventos WHERE empresa_id=1 AND entidad_id=10 AND objeto='CUENTA' AND objeto_id=? ORDER BY id", [id])) as RowDataPacket[];
+    const c1 = await ins("1181"), cInact = await ins("1182"), cOtra = await ins("1183", 11);
+    await b.pool.query("UPDATE cont_cuentas SET activa=0 WHERE id=?", [cInact]);
+    // alta: validaciones
+    await rech(crearCuentaBancaria(A, U, { cuentaContableId: cInact, banco: "Banco Z", alias: "Inactiva", moneda: "GTQ" }), "CUENTA_CONTABLE_INACTIVA");
+    await rech(crearCuentaBancaria(A, U, { cuentaContableId: cOtra, banco: "Banco Z", alias: "Ajena", moneda: "GTQ" }), "CUENTA_CONTABLE_INEXISTENTE");   // cuenta contable de OTRA entidad
+    await rech(crearCuentaBancaria(A, U, { cuentaContableId: await cc(A, "1101"), banco: "Banco Z", alias: "Duplicada", moneda: "GTQ" }), "CUENTA_BANCARIA_DUPLICADA");
+    await rech(crearCuentaBancaria(A, U, { cuentaContableId: c1, banco: "Banco Z", alias: "Mala moneda", moneda: "QUETZAL" }), "CAMPO_INVALIDO");
+    // Los permisos tes_bancos se exigen en la capa HTTP (proteger): los comprueba el recorrido de navegador (usuario sin permiso → 403).
+    const n0 = (await listarCuentasBancarias(A)).length;
+    const nueva = await crearCuentaBancaria(A, U, { cuentaContableId: c1, banco: "Banco G01", alias: "Cuenta G01", moneda: "GTQ" });
+    expect((await listarCuentasBancarias(A)).length).toBe(n0 + 1);
+    expect((await listarCuentasBancarias(B)).some(x => x.id === nueva.id)).toBe(false);                                    // aislamiento por entidad
+    // edición: alias editable; moneda y cuenta contable inmutables; otra entidad no la ve
+    expect((await actualizarCuentaBancaria(A, U, nueva.id, { alias: "G01 principal" })).alias).toBe("G01 principal");
+    await rech(actualizarCuentaBancaria(A, U, nueva.id, { moneda: "USD" }), "CAMPO_INMUTABLE");
+    await rech(actualizarCuentaBancaria(A, U, nueva.id, { cuentaContableId: c1 }), "CAMPO_INMUTABLE");
+    await expect(actualizarCuentaBancaria(B, U, nueva.id, { alias: "Cruce" })).rejects.toBeDefined();
+    // compromiso abierto: un desembolso sin liquidar impide desactivar (no se pierde ni altera el historial)
+    let d: Desembolso = await crearDesembolso(A, U, { cuentaBancariaId: nueva.id, instrumento: "TRANSFERENCIA", moneda: "GTQ", monto: "10.00", fechaDocumento: "2026-12-18", beneficiarioTipo: "PROVEEDOR", beneficiarioRef: 5, beneficiarioNombre: "Proveedor 5", concepto: "Compromiso G01", claveIdempotencia: clave("des") });
+    await rech(actualizarCuentaBancaria(A, U, nueva.id, { activa: false }), "DESEMBOLSOS_ABIERTOS");
+    expect((await listarCuentasBancarias(A)).find(x => x.id === nueva.id)?.activa).toBe(true);
+    await anularDesembolso(A, U, d.id, { version: d.version, motivo: "Libera la cuenta G01" });
+    // desactivación: ya sin compromisos; cuenta inactiva rechaza operaciones nuevas (desembolso, ingreso/cobro)
+    expect((await actualizarCuentaBancaria(A, U, nueva.id, { activa: false })).activa).toBe(false);
+    await rech(crearDesembolso(A, U, { cuentaBancariaId: nueva.id, instrumento: "TRANSFERENCIA", moneda: "GTQ", monto: "10.00", fechaDocumento: "2026-12-18", beneficiarioTipo: "PROVEEDOR", beneficiarioRef: 5, beneficiarioNombre: "Proveedor 5", concepto: "Sobre cuenta inactiva", claveIdempotencia: clave("des") }), "CUENTA_INACTIVA");
+    const fk = await facturaEmitida("2026-12-18", 100);
+    await expect(registrarCobro(actorCobro, 10, { clienteId: cliente, fechaCobro: "2026-12-18", cuentaBancariaId: nueva.id, referencia: "G01-INACT", claveIdempotencia: "cons-g01-inactiva-0001", aplicaciones: [{ facturaId: fk, monto: "112.00" }] })).rejects.toBeDefined();
+    expect((await actualizarCuentaBancaria(A, U, nueva.id, { activa: true })).activa).toBe(true);
+    // historial completo de la cuenta (insert-only en tes_eventos)
+    expect((await ev(nueva.id)).map(r => String(r.accion))).toEqual(["CREAR", "EDITAR", "DESACTIVAR", "ACTIVAR"]);
   }, 240000);
 
   it("E05/E10/E14 (MIL-CONSOL-10): cobros parciales, totales y multifactura con escritores reales — saldos, asientos y efecto bancario; anulación con contra-asiento, concurrente e idempotente; restauración exacta de cartera y Mayor", async () => {

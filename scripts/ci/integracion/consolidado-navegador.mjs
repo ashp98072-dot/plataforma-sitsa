@@ -749,6 +749,28 @@ try {
     await ctxAdm.close();
   });
 
+  // G01 + B14 + A09 (MIL-CONSOL-10B) por HTTP real: permisos de Tesorería (usuario sin permiso → 403), aislamiento por empresa, ajuste contable autorizado por otra persona y su reverso con contra-asiento
+  await enSeccion('G01/B14 permisos y ajustes', async () => {
+    const ctx93 = await browser.newContext(); await ctx93.addCookies([{ name: 'sitsa_session', value: await token(93, 'u93', 1, 'qa'), url: BASE }]);
+    const RT = `/api/empresas/qa/contabilidad/tesoreria/cuentas?entidad=${E}`;
+    const lista = await http(ctxA, 'GET', RT);
+    check('G01: la cuenta bancaria se lista con permiso tes_bancos', lista.status === 200 && Array.isArray(lista.json?.cuentas) && lista.json.cuentas.length > 0, { st: lista.status });
+    check('G01: un usuario sin permiso tes_bancos no lista ni crea cuentas (403)', (await http(ctx93, 'GET', RT)).status === 403 && (await http(ctx93, 'POST', RT, { cuentaContableId: 1, banco: 'X', alias: 'Y', moneda: 'GTQ' })).status === 403);
+    check('G01: otra empresa no ve las cuentas de la entidad', [403, 404].includes((await http(ctxB, 'GET', `/api/empresas/qb/contabilidad/tesoreria/cuentas?entidad=${E}`)).status));
+    const [cuentas] = await root.query("SELECT id, codigo FROM cont_cuentas WHERE empresa_id=1 AND entidad_id=? AND codigo IN ('5101','1101')", [E]);
+    const gasto = cuentas.find(x => x.codigo === '5101')?.id, banco = cuentas.find(x => x.codigo === '1101')?.id;
+    const RO = '/api/empresas/qa/contabilidad/operaciones/ajustes', cuerpoAj = { tipo: 'RECLASIFICACION', fecha: '2026-12-18', motivo: 'Reclasificación sintética del navegador', respaldoRef: 'DOC-NAV-0001', lineas: [{ cuentaId: gasto, debe: 40, haber: 0 }, { cuentaId: banco, debe: 0, haber: 40 }], clave: `ajuste-nav-${Date.now()}`, autorizadoPor: 94 };
+    const prop = await http(ctxA, 'POST', `${RO}?entidad=${E}`, { ...cuerpoAj, autorizadoPor: 91 });
+    check('B14: quien prepara no se autoriza a sí mismo (403 AUTORIZACION_INDEPENDIENTE)', prop.status === 403 && prop.json?.codigo === 'AUTORIZACION_INDEPENDIENTE', prop.json);
+    const ok = await http(ctxA, 'POST', `${RO}?entidad=${E}`, cuerpoAj);
+    check('B14: el ajuste autorizado por otra persona se registra con asiento', ok.status === 201 && ok.json?.asientoId > 0, ok.json);
+    check('B14: reenviar la misma clave no duplica el ajuste', (await http(ctxA, 'POST', `${RO}?entidad=${E}`, cuerpoAj)).json?.repetido === true);
+    const rev = await http(ctxA, 'POST', `${RO}/revertir?entidad=${E}`, { ajusteId: ok.json.ajusteId, fecha: '2026-12-19', motivo: 'Reverso sintético del navegador', autorizadoPor: 94 });
+    check('B14: el reverso genera contra-asiento y no puede repetirse', rev.status === 200 && rev.json?.reversoAsientoId > 0 && (await http(ctxA, 'POST', `${RO}/revertir?entidad=${E}`, { ajusteId: ok.json.ajusteId, fecha: '2026-12-19', motivo: 'Segundo reverso', autorizadoPor: 94 })).status === 409);
+    check('B14: otra empresa no lista ni revierte ajustes', [403, 404].includes((await http(ctxB, 'GET', `/api/empresas/qb/contabilidad/operaciones/ajustes?entidad=20`)).status));
+    await ctx93.close();
+  });
+
   // Recorrido de CIERRE CONTABLE en la base consolidada: precierre desde la pantalla; período vacío y lejano para no alterar el resto de la prueba
   await page.goto(`${BASE}/e/qa/contabilidad/estados`, { waitUntil: 'domcontentloaded', timeout: T });
   await page.getByTestId('entidad').selectOption(String(E)); await page.getByTestId('tab-cierre').click();

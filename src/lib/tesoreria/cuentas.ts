@@ -48,6 +48,13 @@ export async function actualizarCuentaBancaria(a: AmbitoTes, actor: ActorTes, id
     if (antes.activa && !activa) {
       const abiertas = await bloquear(c, "SELECT id FROM tes_chequeras WHERE empresa_id=? AND entidad_id=? AND cuenta_bancaria_id=? AND estado IN ('ACTIVA','SUSPENDIDA') FOR UPDATE", [a.empresaId, a.entidadId, idc]);
       if (abiertas.length) throw new ErrorTes("Cierra las chequeras activas o suspendidas antes de desactivar la cuenta.", 409, "CHEQUERAS_ABIERTAS");
+      // MIL-CONSOL-10B (G01): una cuenta con compromisos abiertos no se desactiva (el historial financiero no se toca; solo se impide dejar operaciones a medias).
+      const des = await bloquear(c, "SELECT id FROM tes_desembolsos WHERE empresa_id=? AND entidad_id=? AND cuenta_bancaria_id=? AND estado IN ('BORRADOR','SOLICITADO','AUTORIZADO','EMITIDO') LIMIT 1 FOR UPDATE", [a.empresaId, a.entidadId, idc]);
+      if (des.length) throw new ErrorTes("La cuenta tiene desembolsos sin liquidar o anular: termínalos antes de desactivarla.", 409, "DESEMBOLSOS_ABIERTOS");
+      try {
+        const tr = await bloquear(c, "SELECT id FROM tes_transitos_lab WHERE empresa_id=? AND entidad_id=? AND cuenta_bancaria_id=? AND estado IN ('RECIBIDO','PREPARADO','CONFIRMADO') LIMIT 1 FOR UPDATE", [a.empresaId, a.entidadId, idc]);
+        if (tr.length) throw new ErrorTes("La cuenta tiene tránsitos bancarios sin liquidar o revertir: termínalos antes de desactivarla.", 409, "TRANSITOS_ABIERTOS");
+      } catch (e) { if ((e as { code?: string }).code !== "ER_NO_SUCH_TABLE") throw e; }
     }
     await c.query("UPDATE cont_cuentas_bancarias SET banco=?, alias=?, referencia=?, activa=? WHERE empresa_id=? AND entidad_id=? AND id=?", [banco, alias, referencia, activa ? 1 : 0, a.empresaId, a.entidadId, idc]);
     await registrarEvento(c, a, actor, { objeto: "CUENTA", objetoId: idc, accion: activa === antes.activa ? "EDITAR" : activa ? "ACTIVAR" : "DESACTIVAR",
