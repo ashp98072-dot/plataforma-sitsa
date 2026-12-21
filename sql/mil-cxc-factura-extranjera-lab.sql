@@ -7,12 +7,14 @@ CREATE TABLE IF NOT EXISTS cxc_factura_extranjera_lab (
  tasa_id INT NOT NULL, tasa VARCHAR(40) NOT NULL, valor_funcional DECIMAL(14,2) NOT NULL,
  evento_id INT NOT NULL, clave VARCHAR(80) NOT NULL, huella CHAR(64) NOT NULL, creado_por INT NOT NULL,
  creado_en DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+ estado VARCHAR(10) NOT NULL DEFAULT 'VIGENTE', motivo_reverso VARCHAR(300) NULL, evento_reverso_id INT NULL, revertido_por INT NULL, revertido_en DATETIME(3) NULL,
  PRIMARY KEY (empresa_id, entidad_id, factura_id),
  UNIQUE KEY uq_cxc_fext_clave (empresa_id, entidad_id, clave),
  CONSTRAINT fk_cxc_fext_factura FOREIGN KEY (empresa_id, entidad_id, factura_id) REFERENCES fact_facturas (empresa_id, entidad_id, id),
  CONSTRAINT fk_cxc_fext_tasa FOREIGN KEY (tasa_id) REFERENCES cont_tipos_cambio (id),
  CONSTRAINT ck_cxc_fext_monto CHECK (monto_original > 0 AND valor_funcional > 0),
- CONSTRAINT ck_cxc_fext_moneda CHECK (moneda <> 'GTQ')
+ CONSTRAINT ck_cxc_fext_moneda CHECK (moneda <> 'GTQ'),
+ CONSTRAINT ck_cxc_fext_estado CHECK (estado IN ('VIGENTE','REVERTIDA') AND (estado='VIGENTE' OR (motivo_reverso IS NOT NULL AND evento_reverso_id IS NOT NULL AND revertido_por IS NOT NULL)))
 ) ENGINE=InnoDB;
 CREATE TABLE IF NOT EXISTS cxc_cobro_diferencia_lab (
  empresa_id INT NOT NULL, entidad_id INT NOT NULL, cobro_id INT NOT NULL, factura_id INT NOT NULL,

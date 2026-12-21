@@ -1023,7 +1023,7 @@ describe.skipIf(!enabled)('cobro integrado con Tesorería en MariaDB real', () =
       INSERT INTO cont_cuentas(empresa_id,entidad_id,codigo,nombre,tipo) VALUES(1,10,'2108','Proveedores QA','Pasivo'),(1,10,'4108','Ventas QA','Ingreso'),(1,10,'2109','IVA QA','Pasivo'),(1,10,'5108','Gastos QA','Gasto');
       INSERT INTO cont_cuentas_rol(empresa_id,entidad_id,cuenta_id,rol) SELECT 1,10,id,CASE codigo WHEN '2108' THEN 'PROVEEDORES' WHEN '4108' THEN 'VENTAS_SERVICIOS' WHEN '2109' THEN 'IVA_POR_PAGAR' ELSE 'GASTOS_OPERATIVOS' END FROM cont_cuentas WHERE codigo IN ('2108','4108','2109','5108')`);
     await admin.query(sql('sql/mil-cxp-compensacion-lab.sql'));await admin.query(sql('sql/mil-cxc-compensacion-lab.sql'));await admin.query(sql('sql/mil-cxc-compensacion-autorizacion-lab.sql'));
-    for(const t of ['cxp_compensacion_lab','cxp_compensacion_aplicacion_lab','cxc_compensacion_lab','cxc_compensacion_aplicacion_lab'])await admin.query(`GRANT INSERT,UPDATE ON ${db}.${t} TO 'mil06_ci'@'%'`);
+    for(const t of ['cxp_compensacion_lab','cxp_compensacion_aplicacion_lab','cxc_compensacion_lab','cxc_compensacion_aplicacion_lab','cxc_compensacion_autorizacion_lab'])await admin.query(`GRANT INSERT,UPDATE ON ${db}.${t} TO 'mil06_ci'@'%'`);
     const ambito={entidadId:10,usuarioId:91,admin:false};
     await admin.beginTransaction();
     await definirReglaTx(admin as never,1,ambito,{tipo:'CXP_OBLIGACION_DIRECTA',moneda:'GTQ',estado:'SINTETICA',lineas:[{rol:'GASTOS_OPERATIVOS',lado:'DEBE',concepto:'MONTO'},{rol:'PROVEEDORES',lado:'HABER',concepto:'MONTO'}]});

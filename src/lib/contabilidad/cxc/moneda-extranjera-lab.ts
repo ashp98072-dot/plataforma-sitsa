@@ -19,7 +19,7 @@ import { bloquearAmbito } from '@/lib/contabilidad/ambito';
 import { autorizarFiscalB1Tx } from '@/lib/contabilidad/autorizacion-fiscal-b1';
 import { liquidarCobroMonedaExtranjeraTx, reversarCobroMonedaExtranjeraTx, valorFuncionalAutorizadoTx } from '@/lib/contabilidad/diferencia-cambiaria';
 import { valorFuncionalTx } from '@/lib/contabilidad/monedas/monedas';
-import { MotorContableError, contabilizarTx } from '@/lib/contabilidad/motor';
+import { MotorContableError, contabilizarTx, reversarEventoTx } from '@/lib/contabilidad/motor';
 import { exigirLab } from '@/lib/contabilidad/reportes/estados-lab';
 import { modoLaboratorioSintetico } from '@/lib/contabilidad/reportes/modo-laboratorio';
 import { ErrorCobro, transaccionCobro, type ActorCobro } from '@/lib/facturacion/cobros';
@@ -78,8 +78,8 @@ export async function contabilizarFacturaExtranjeraLab(actor: ActorCobro, entida
 /** Reconcilia la valuación guardada con el Mayor y con la tasa vigente de su fecha. Devuelve el valor histórico acreditado o rechaza sin escribir. */
 export async function exigirValorHistoricoAcreditadoTx(c: PoolConnection, actor: ActorCobro, entidadId: number, facturaId: number, moneda: string) {
   try {
-    const [r] = await c.query<RowDataPacket[]>("SELECT moneda, monto_original, DATE_FORMAT(fecha_documento,'%Y-%m-%d') fecha, tasa_id, valor_funcional, evento_id FROM cxc_factura_extranjera_lab WHERE empresa_id=? AND entidad_id=? AND factura_id=? FOR UPDATE", [actor.empresaId, entidadId, facturaId]);
-    if (r.length !== 1 || r[0].moneda !== moneda) throw new ErrorCobro(`La factura #${facturaId} no tiene valor historico acreditado en ${moneda}.`, 409, 'FACTURA_SIN_VALOR_HISTORICO');
+    const [r] = await c.query<RowDataPacket[]>("SELECT moneda, estado, monto_original, DATE_FORMAT(fecha_documento,'%Y-%m-%d') fecha, tasa_id, valor_funcional, evento_id FROM cxc_factura_extranjera_lab WHERE empresa_id=? AND entidad_id=? AND factura_id=? FOR UPDATE", [actor.empresaId, entidadId, facturaId]);
+    if (r.length !== 1 || r[0].moneda !== moneda || r[0].estado !== 'VIGENTE') throw new ErrorCobro(`La factura #${facturaId} no tiene valor historico acreditado en ${moneda}.`, 409, 'FACTURA_SIN_VALOR_HISTORICO');
     const x = r[0], valor = new Decimal(String(x.valor_funcional)).toFixed(2);
     // Mayor: el evento sigue vigente (no revertido) y Clientes al Debe iguala el valor guardado
     const [mayor] = await c.query<RowDataPacket[]>(`SELECT COALESCE(SUM(d.debe),0) debe FROM cont_eventos e JOIN cont_asientos a ON a.empresa_id=e.empresa_id AND a.entidad_id=e.entidad_id AND a.id=e.asiento_id AND a.estado='Registrado'
@@ -92,6 +92,29 @@ export async function exigirValorHistoricoAcreditadoTx(c: PoolConnection, actor:
     if (Number(vigente.tasa.id) !== Number(x.tasa_id) || vigente.valor !== valor) throw new ErrorCobro('La tasa del documento cambio despues de acreditar su valor historico.', 409, 'TASA_DOCUMENTO_CAMBIADA');
     return { facturaId, moneda, montoOriginal: new Decimal(String(x.monto_original)).toFixed(2), fechaDocumento: String(x.fecha), tasaId: Number(x.tasa_id), valorFuncional: valor };
   } catch (e) { try { return tablaAusente(e); } catch (y) { return traducir(y); } }
+}
+
+/** Revierte la valuación (asiento del motor) de una factura extranjera SIN cobros vigentes. Una sola transacción; idempotente; conserva la fila para auditoría. */
+export async function reversarFacturaExtranjeraLab(actor: ActorCobro, entidadId: number, e: { facturaId: number; fecha: string; motivo: string }) {
+  if (!monedaExtranjeraLabHabilitada()) throw SIN_HABILITAR();
+  return transaccionCobro(async c => {
+    try {
+      await bloquearAmbito(c, actor.empresaId, ambitoDe(actor, entidadId), true);
+      await exigirLab(c);
+      const fa = await autorizarFiscalB1Tx(c, { usuarioId: actor.usuarioId, empresaId: actor.empresaId, entidadId, accion: 'gestion' });
+      if (!fa.permitido) throw new ErrorCobro('Sin autorizacion fiscal para gestionar esta entidad.', 403, 'SIN_AUTORIZACION_FISCAL');
+      const [f] = await c.query<RowDataPacket[]>('SELECT id FROM fact_facturas WHERE empresa_id=? AND entidad_id=? AND id=? FOR UPDATE', [actor.empresaId, entidadId, e.facturaId]);
+      if (f.length !== 1) throw new ErrorCobro('Factura no disponible.', 404, 'FACTURA_NO_ENCONTRADA');
+      const [r] = await c.query<RowDataPacket[]>('SELECT estado, evento_id FROM cxc_factura_extranjera_lab WHERE empresa_id=? AND entidad_id=? AND factura_id=? FOR UPDATE', [actor.empresaId, entidadId, e.facturaId]);
+      if (r.length !== 1) throw new ErrorCobro('La factura no tiene valuacion.', 404, 'FACTURA_SIN_VALOR_HISTORICO');
+      if (r[0].estado === 'REVERTIDA') return { facturaId: e.facturaId, repetido: true };
+      const [cb] = await c.query<RowDataPacket[]>("SELECT d.cobro_id FROM cxc_cobro_diferencia_lab d JOIN fact_cobros o ON o.id=d.cobro_id AND o.estado<>'ANULADO' WHERE d.empresa_id=? AND d.entidad_id=? AND d.factura_id=? FOR UPDATE", [actor.empresaId, entidadId, e.facturaId]);
+      if (cb.length) throw new ErrorCobro('La factura tiene cobros vigentes: anulalos antes de revertir su valuacion.', 409, 'FACTURA_CON_COBROS');
+      const rev = await reversarEventoTx(c, actor.empresaId, actor.usuario, ambitoDe(actor, entidadId), { eventoId: Number(r[0].evento_id), fecha: e.fecha, motivo: e.motivo });
+      await c.execute("UPDATE cxc_factura_extranjera_lab SET estado='REVERTIDA', motivo_reverso=?, evento_reverso_id=?, revertido_por=?, revertido_en=NOW(3) WHERE empresa_id=? AND entidad_id=? AND factura_id=?", [e.motivo.trim(), rev.eventoId, actor.usuarioId, actor.empresaId, entidadId, e.facturaId]);
+      return { facturaId: e.facturaId, repetido: false, eventoReversoId: rev.eventoId };
+    } catch (x) { try { return tablaAusente(x); } catch (y) { return traducir(y); } }
+  });
 }
 
 /** Compuerta del cobro: cobro en moneda extranjera solo con perfil habilitado y valor histórico acreditado de TODAS las facturas. */

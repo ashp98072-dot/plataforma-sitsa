@@ -1890,7 +1890,7 @@ describe.skipIf(!habilitado)("MIL-CONSOL-01 E: recorridos de negocio sobre el es
       const cobro = (f: number | { facturaId: number; monto: string }[], monto: string, fecha: string, k: string) => registrarCobro(actorCobro, 10, { clienteId: cliente, fechaCobro: fecha, referencia: k, claveIdempotencia: k, cuentaBancariaId: bancoUsd, aplicaciones: typeof f === "number" ? [{ facturaId: f, monto }] : f.map(x => ({ facturaId: x.facturaId, monto: x.monto })) });
       const tasa150 = await tasa("2026-12-14", "7.50");
       // 0. Sin valor histórico acreditado NO hay cobro USD ni escritura (rechazo seguro, no se infiere de la fecha)
-      const f0 = await facturaUsd("2026-12-14", "100.00"); let d = await dom();
+      const f0 = await facturaUsd("2026-12-14", "100.00"); let d = await dom(); const base0 = d;
       await rechaza(cobro(f0, "100.00", "2026-12-15", "e12-09-sin-valor-0000001"), "FACTURA_SIN_VALOR_HISTORICO");
       expect(await dom()).toEqual(d);
       // 1. Acreditación: valor histórico Q750 contra el Mayor (Clientes +750, Ventas +750); idempotente; clave/huella distinta rechazada
@@ -1953,6 +1953,14 @@ describe.skipIf(!habilitado)("MIL-CONSOL-01 E: recorridos de negocio sobre el es
       // 11. Conciliación: Σ Clientes del Mayor = valor de las facturas acreditadas sin cobro vigente
       expect((await dom()).per).toBe(antes.per);
       expect(tasa150.id).toBeGreaterThan(0);
+      // 12. Cierre: la valuación se revierte con su escritor (idempotente) solo sin cobros vigentes; el Mayor de Clientes vuelve al inicial (sin residuos para el resto de la base)
+      const { reversarFacturaExtranjeraLab } = await import("@/lib/contabilidad/cxc/moneda-extranjera-lab");
+      const cobroVig = await cobro(f0, "100.00", "2026-12-15", "e12-09-cobro-vigente-0001");
+      await rechaza(reversarFacturaExtranjeraLab(actorCobro, 10, { facturaId: f0, fecha: "2026-12-19", motivo: "Cierre E12-09" }), "FACTURA_CON_COBROS");
+      await anularCobro(actorCobro, 10, cobroVig.cobro.id, "Anulación previa al cierre E12-09");
+      for (const f of [f0, f2, f3, f4, f5, f6, f7]) { await reversarFacturaExtranjeraLab(actorCobro, 10, { facturaId: f, fecha: "2026-12-19", motivo: "Cierre E12-09" }); expect((await reversarFacturaExtranjeraLab(actorCobro, 10, { facturaId: f, fecha: "2026-12-19", motivo: "Cierre E12-09" })).repetido).toBe(true); }
+      await rechaza(cobro(f0, "100.00", "2026-12-15", "e12-09-post-reverso-00001"), "FACTURA_SIN_VALOR_HISTORICO");
+      expect(await saldo(A, "1201")).toBe(base0.cxc); expect(await saldo(A, "4101")).toBe(base0.ventas);
     } finally { delete process.env.MIL_CXC_MONEDA_EXTRANJERA_LAB; }
   }, 300000);
 
