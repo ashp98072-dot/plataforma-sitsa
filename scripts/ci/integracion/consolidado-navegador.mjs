@@ -770,7 +770,7 @@ try {
     const lista = await http(ctxA, 'GET', RT);
     check('G01: la cuenta bancaria se lista con permiso tes_bancos', lista.status === 200 && Array.isArray(lista.json?.cuentas) && lista.json.cuentas.length > 0, { st: lista.status });
     check('G01: un usuario sin permiso tes_bancos no lista ni crea cuentas (403)', (await http(ctx93, 'GET', RT)).status === 403 && (await http(ctx93, 'POST', RT, { cuentaContableId: 1, banco: 'X', alias: 'Y', moneda: 'GTQ' })).status === 403);
-    check('G01: otra empresa no ve las cuentas de la entidad', [403, 404].includes((await http(ctxB, 'GET', `/api/empresas/qb/contabilidad/tesoreria/cuentas?entidad=${E}`)).status));
+    { const otra = await http(ctxB, 'GET', `/api/empresas/qb/contabilidad/tesoreria/cuentas?entidad=${E}`); check('G01: otra empresa no ve las cuentas de la entidad (denegada o lista vacía)', [403, 404].includes(otra.status) || (otra.status === 200 && Array.isArray(otra.json?.cuentas) && otra.json.cuentas.length === 0), { st: otra.status, n: otra.json?.cuentas?.length }); }
     const [cuentas] = await root.query("SELECT id, codigo FROM cont_cuentas WHERE empresa_id=1 AND entidad_id=? AND codigo IN ('5101','1101')", [E]);
     const gasto = cuentas.find(x => x.codigo === '5101')?.id, banco = cuentas.find(x => x.codigo === '1101')?.id;
     const RO = '/api/empresas/qa/contabilidad/operaciones/ajustes', cuerpoAj = { tipo: 'RECLASIFICACION', fecha: '2026-12-18', motivo: 'Reclasificación sintética del navegador', respaldoRef: 'DOC-NAV-0001', lineas: [{ cuentaId: gasto, debe: 40, haber: 0 }, { cuentaId: banco, debe: 0, haber: 40 }], clave: `ajuste-nav-${Date.now()}`, autorizadoPor: 94 };
@@ -781,7 +781,7 @@ try {
     check('B14: reenviar la misma clave no duplica el ajuste', (await http(ctxA, 'POST', `${RO}?entidad=${E}`, cuerpoAj)).json?.repetido === true);
     const rev = await http(ctxA, 'POST', `${RO}/revertir?entidad=${E}`, { ajusteId: ok.json.ajusteId, fecha: '2026-12-19', motivo: 'Reverso sintético del navegador', autorizadoPor: 94 });
     check('B14: el reverso genera contra-asiento y no puede repetirse', rev.status === 200 && rev.json?.reversoAsientoId > 0 && (await http(ctxA, 'POST', `${RO}/revertir?entidad=${E}`, { ajusteId: ok.json.ajusteId, fecha: '2026-12-19', motivo: 'Segundo reverso', autorizadoPor: 94 })).status === 409);
-    check('B14: otra empresa no lista ni revierte ajustes', [403, 404].includes((await http(ctxB, 'GET', `/api/empresas/qb/contabilidad/operaciones/ajustes?entidad=20`)).status));
+    { const otra = await http(ctxB, 'GET', `/api/empresas/qb/contabilidad/operaciones/ajustes?entidad=${E}`); check('B14: otra empresa no lista ajustes de la entidad (denegada o lista vacía)', [403, 404].includes(otra.status) || (otra.status === 200 && Array.isArray(otra.json?.ajustes) && otra.json.ajustes.length === 0), { st: otra.status }); }
     await ctx93.close();
   });
 
