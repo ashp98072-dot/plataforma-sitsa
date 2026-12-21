@@ -36,7 +36,7 @@ try {
   await qd("INSERT INTO usuario_modulo (usuario_id, empresa_id, modulo, puede_ver, puede_crear, puede_editar, puede_eliminar) SELECT 94, NULL, m.n, 1, 0, 1, 0 FROM (SELECT 'contabilidad' n UNION SELECT 'tes_autorizar') m WHERE NOT EXISTS (SELECT 1 FROM usuario_modulo u WHERE u.usuario_id=94 AND u.modulo=m.n)");
   await qd("UPDATE empresas SET modulos_json='[\"contabilidad\",\"facturacion\",\"compras\",\"reportes\",\"tms\"]' WHERE id IN (1,2)");
   const env = { ...process.env, DB_HOST: '127.0.0.1', DB_PORT: DBPORT, DB_USER: 'mil_ci_app', DB_PASSWORD: '', DB_NAME: insumos.db, AUTH_SECRET: secret, NEXT_TELEMETRY_DISABLED: '1',
-    MIL_LAB_PERFIL: 'ci-desechable', MIL06_ESTADOS_LAB: 'si', MIL07_CXP_ANTICIPOS_LAB: 'si', MIL04_LAB: 'aislado-3407', MIL04_DB: insumos.db, NOTAS_FISCALES_PUERTO: 'SIMULADO_LABORATORIO' };
+    MIL_LAB_PERFIL: 'ci-desechable', MIL06_ESTADOS_LAB: 'si', MIL07_CXP_ANTICIPOS_LAB: 'si', MIL_CXC_COMPENSACIONES_LAB: 'si', MIL_CXC_CUOTAS_LAB: 'si', MIL04_LAB: 'aislado-3407', MIL04_DB: insumos.db, NOTAS_FISCALES_PUERTO: 'SIMULADO_LABORATORIO' };
   // Servidor: `CONS_NEXT_MODO=dev` (por defecto, next dev) o `compilado` (next start). HALLAZGO MIL-CONSOL-04: un build de producción hornea NODE_ENV=production en los bundles y la guarda de laboratorio (modoLaboratorioSintetico, que NO se modifica) rechaza los endpoints de laboratorio con «Laboratorio no disponible»; por eso el CI usa `dev` con calentamiento secuencial y reintentos. El modo compilado sirve solo para recorridos que no usan endpoints de laboratorio.
   const compilado = (process.env.CONS_NEXT_MODO ?? 'dev') === 'compilado';
   if (compilado) assert(fs.existsSync('.next/BUILD_ID'), 'CONS_NEXT_MODO=compilado exige haber compilado antes (.next/BUILD_ID)');
@@ -647,6 +647,58 @@ try {
     const dia = await http(ctxA, 'GET', `${RA}/reportes/diario?entidad=${E}&desde=2026-12-01&hasta=2026-12-31&numero=${encodeURIComponent(numero)}`), diaRev = await http(ctxA, 'GET', `${RA}/reportes/diario?entidad=${E}&desde=2026-12-01&hasta=2026-12-31&numero=${encodeURIComponent(`REV-${numero}`)}`), may = await http(ctxA, 'GET', `${RA}/reportes/mayor?entidad=${E}&cuentaId=${cx}&desde=2026-12-01&hasta=2026-12-31`), bal = await http(ctxA, 'GET', `${RA}/reportes/balance?entidad=${E}&desde=2026-12-01&hasta=2026-12-31`);
     check('B15: Diario y Mayor muestran el original y su reverso; el Balance responde', dia.status === 200 && diaRev.status === 200 && JSON.stringify(dia.json).includes(numero) && JSON.stringify(diaRev.json).includes(`REV-${numero}`) && may.status === 200 && JSON.stringify(may.json).includes(`REV-${numero}`) && bal.status === 200, { d: dia.status, m: may.status, b: bal.status });
   }
+
+  // E13 (MIL-CONSOL-09): plan de 3 cuotas sobre una factura REAL emitida, cobro parcial desde HTTP real, saldos por cuota, exportación, pantalla y reversión
+  if (insumos.e13) await enSeccion('E13 cuotas', async () => {
+    const FC = insumos.e13.facturaId, RC = '/api/empresas/qa/contabilidad/cxc';
+    const plan = await http(ctxA, 'POST', `${RC}/cuotas-lab?entidad=${E}`, { facturaId: FC, clave: 'nav-plan-cuotas-e13-0001', politica: 'VENCIMIENTO', cuotas: [{ vencimiento: '2027-01-16', monto: '373.34' }, { vencimiento: '2027-02-16', monto: '373.33' }, { vencimiento: '2027-03-16', monto: '373.33' }] });
+    check('E13: el plan de 3 cuotas se crea por HTTP real (201) y el reintento es idempotente (200)', plan.status === 201 && (await http(ctxA, 'POST', `${RC}/cuotas-lab?entidad=${E}`, { facturaId: FC, clave: 'nav-plan-cuotas-e13-0001', politica: 'VENCIMIENTO', cuotas: [{ vencimiento: '2027-01-16', monto: '373.34' }, { vencimiento: '2027-02-16', monto: '373.33' }, { vencimiento: '2027-03-16', monto: '373.33' }] })).status === 200, plan.json);
+    const m0 = await saldo('1201');
+    const cb = await http(ctxA, 'POST', `${RC}/cobros-aplicados?entidad=${E}`, { clienteId: insumos.clienteId, fechaCobro: '2026-12-17', referencia: 'DEP-NAV-E13', claveIdempotencia: 'nav-cobro-cuotas-e13-01', cuentaBancariaId: insumos.cuentaBancariaId, aplicaciones: [{ facturaId: FC, monto: '550.00' }] });
+    check('E13: el cobro parcial de 550.00 se registra (201)', cb.status === 201 && cb.json?.cobro, cb.json);
+    const q1 = await http(ctxA, 'GET', `${RC}/cuotas-lab?entidad=${E}&facturaId=${FC}`);
+    check('E13: saldos por cuota 0.00 / 196.67 / 373.33 y Mayor de Clientes −550.00', q1.status === 200 && JSON.stringify(q1.json.cuotas.map(c => c.saldo)) === JSON.stringify(['0.00', '196.67', '373.33']) && Math.abs((m0 - await saldo('1201')) - 550) < 0.005, q1.json);
+    const xl = await ctxA.request.fetch(`${BASE}${RC}/cuotas-lab?entidad=${E}&facturaId=${FC}&formato=xlsx&revision=${q1.json.revision}`, { timeout: T });
+    check('E13: la exportación de cuotas descarga un libro con la revisión vigente', xl.status() === 200 && /spreadsheetml/.test(xl.headers()['content-type'] || '') && (await xl.body()).length > 1000);
+    const sobre = await http(ctxA, 'POST', `${RC}/cobros-aplicados?entidad=${E}`, { clienteId: insumos.clienteId, fechaCobro: '2026-12-17', referencia: 'DEP-NAV-E13S', claveIdempotencia: 'nav-cobro-cuotas-e13-02', cuentaBancariaId: insumos.cuentaBancariaId, aplicaciones: [{ facturaId: FC, monto: '570.01' }] });
+    check('E13: una sobreaplicación sobre el saldo de las cuotas se rechaza sin escribir', sobre.status >= 400 && Number((await qd("SELECT COUNT(*) n FROM fact_cobros WHERE clave_idempotencia='nav-cobro-cuotas-e13-02'"))[0].n) === 0, sobre.json);
+    check('E13: otra empresa no ve el plan', (await http(ctxB, 'GET', `/api/empresas/qb/contabilidad/cxc/cuotas-lab?entidad=20&facturaId=${FC}`)).status >= 400);
+    await page.goto(`${BASE}/e/qa/contabilidad/cxc`, { waitUntil: 'domcontentloaded', timeout: T }); await page.getByLabel('Entidad', { exact: true }).selectOption(String(E));
+    await page.getByRole('button', { name: 'Planes de cuotas', exact: true }).click(); await page.waitForTimeout(1200); await foto('e13-planes-cuotas');
+    const an = await http(ctxA, 'POST', `${RC}/cobros-aplicados/${cb.json.cobro.id}/anular?entidad=${E}`, { motivo: 'Reversión de cuotas del recorrido de navegador' });
+    const q2 = await http(ctxA, 'GET', `${RC}/cuotas-lab?entidad=${E}&facturaId=${FC}`);
+    check('E13: la anulación restaura las 3 cuotas completas y el Mayor de Clientes', an.status === 200 && JSON.stringify(q2.json.cuotas.map(c => c.saldo)) === JSON.stringify(['373.34', '373.33', '373.33']) && Math.abs(await saldo('1201') - m0) < 0.005, { an: an.status, q2: q2.json });
+  });
+
+  // E08 (MIL-CONSOL-09): compensación CxC/CxP desde la PANTALLA con autorización independiente persistida (usuario 94), saldos netos y reversión
+  if (insumos.e08) await enSeccion('E08 compensaciones', async () => {
+    const e = insumos.e08, RC = '/api/empresas/qa/contabilidad/cxc', contenido = { proveedorId: e.proveedorId, clienteId: insumos.clienteId, fecha: '2026-12-17', aplicacionesCxp: [{ facturaId: e.facturaCxpId, monto: '400.00' }], aplicacionesCxc: [{ facturaId: e.facturaCxcId, monto: '400.00' }] };
+    const cont0 = await saldo('1201'), prov0 = await saldo('2101');
+    const propia = await http(ctxA, 'POST', `${RC}/compensaciones-lab/autorizaciones?entidad=${E}`, { operacion: 'APLICAR', ...contenido });
+    const intento = await http(ctxA, 'POST', `${RC}/compensaciones-lab?entidad=${E}`, { ...contenido, clave: 'nav-comp-e08-autoaut-01', autorizacionId: Number(propia.json?.id ?? 0) });
+    check('E08: la autorización propia del solicitante NO habilita la compensación (sin efectos)', intento.status >= 400 && Number((await qd('SELECT COUNT(*) n FROM cxc_compensacion_lab'))[0].n) === 0, { propia: propia.status, intento: intento.json });
+    const aut = await http(ctx94, 'POST', `${RC}/compensaciones-lab/autorizaciones?entidad=${E}`, { operacion: 'APLICAR', ...contenido });
+    check('E08: la persona autorizadora (94) registra su autorización con su propia sesión (201)', aut.status === 201 && aut.json?.id > 0, aut.json);
+    const cambio = await http(ctxA, 'POST', `${RC}/compensaciones-lab?entidad=${E}`, { ...contenido, aplicacionesCxp: [{ facturaId: e.facturaCxpId, monto: '399.00' }], aplicacionesCxc: [{ facturaId: e.facturaCxcId, monto: '399.00' }], clave: 'nav-comp-e08-cambio-001', autorizacionId: aut.json.id });
+    check('E08: cualquier cambio de contenido invalida la autorización (rechazo, sin efectos)', cambio.status >= 400 && Number((await qd('SELECT COUNT(*) n FROM cxc_compensacion_lab'))[0].n) === 0, cambio.json);
+    await page.goto(`${BASE}/e/qa/contabilidad/cxc`, { waitUntil: 'domcontentloaded', timeout: T }); await page.getByLabel('Entidad', { exact: true }).selectOption(String(E)); await page.getByRole('button', { name: 'Compensaciones', exact: true }).click();
+    await page.getByLabel('Fecha', { exact: true }).fill('2026-12-17'); await page.getByLabel('ID de autorizaci').fill(String(aut.json.id)); await page.getByLabel('ID de proveedor').fill(String(e.proveedorId)); await page.getByLabel('ID de cliente').fill(String(insumos.clienteId));
+    await page.getByLabel('Factura CxP').fill(String(e.facturaCxpId)); await page.getByLabel('Factura CxC').fill(String(e.facturaCxcId)); await page.getByLabel('Importe GTQ').nth(0).fill('400.00'); await page.getByLabel('Importe GTQ').nth(1).fill('400.00');
+    const [alta] = await Promise.all([page.waitForResponse(r => r.url().includes('/compensaciones-lab?') && r.request().method() === 'POST'), page.getByRole('button', { name: /^Aplicar compensaci/ }).click()]);
+    check('E08: la pantalla aplica la compensación con la autorización de otra persona (201)', alta.status() === 201, await alta.text()); await page.getByRole('status').filter({ hasText: 'registrada' }).waitFor({ timeout: 30000 }); await foto('e08-compensacion-aplicada');
+    const compId = Number((await alta.json()).id);
+    const net = { cxc: await saldo('1201'), cxp: await saldo('2101') };
+    check('E08: Mayor de Clientes −400.00 y de Proveedores −400.00 (compensación sin movimiento bancario) y cartera neta', Math.abs((cont0 - net.cxc) - 400) < 0.005 && Math.abs((net.cxp - prov0) - 400) < 0.005 && Number((await qd("SELECT COUNT(*) n FROM tes_ingresos_lab WHERE origen_tipo LIKE 'CXC_COMP%'"))[0].n) === 0, { cont0, prov0, net });
+    const cart = await http(ctxA, 'GET', `${RC}/cartera-unificada-lab?entidad=${E}&clienteId=${insumos.clienteId}&moneda=GTQ`);
+    check('E08: la cartera unificada muestra la factura con compensado 400.00', cart.status === 200 && /compensado\W+400\.00/.test(JSON.stringify(cart.json)), cart.json);
+    const revAut = await http(ctx94, 'POST', `${RC}/compensaciones-lab/autorizaciones?entidad=${E}`, { operacion: 'REVERTIR', compensacionId: compId, fecha: '2026-12-18', motivo: 'Reversión del recorrido de navegador' });
+    await page.getByLabel('Fecha', { exact: true }).fill('2026-12-18'); await page.getByLabel('Motivo').fill('Reversión del recorrido de navegador'); await page.getByLabel('ID de autorizaci').fill(String(revAut.json.id));
+    const [rev] = await Promise.all([page.waitForResponse(r => r.url().includes('/compensaciones-lab?') && r.request().method() === 'PATCH'), page.getByRole('button', { name: /^Revertir compensaci/ }).click()]);
+    check('E08: la reversión conjunta (con autorización de 94) responde 200 y restaura ambos saldos', rev.status() === 200 && Math.abs(await saldo('1201') - cont0) < 0.005 && Math.abs(await saldo('2101') - prov0) < 0.005, await rev.text());
+    const rep = await http(ctxA, 'PATCH', `${RC}/compensaciones-lab?entidad=${E}`, { id: compId, fecha: '2026-12-18', motivo: 'Reversión del recorrido de navegador', autorizacionId: revAut.json.id });
+    check('E08: repetir la reversión es idempotente y no duplica efectos', rep.status === 200 && Math.abs(await saldo('1201') - cont0) < 0.005, rep.json);
+    check('E08: otra empresa no puede registrar autorizaciones', (await http(ctxB, 'POST', `/api/empresas/qb/contabilidad/cxc/compensaciones-lab/autorizaciones?entidad=20`, { operacion: 'REVERTIR', compensacionId: compId, fecha: '2026-12-18', motivo: 'Intento externo' })).status >= 400);
+  });
 
   // Recorrido de CIERRE CONTABLE en la base consolidada: precierre desde la pantalla; período vacío y lejano para no alterar el resto de la prueba
   await page.goto(`${BASE}/e/qa/contabilidad/estados`, { waitUntil: 'domcontentloaded', timeout: T });

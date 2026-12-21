@@ -46,7 +46,7 @@ import { listarAntiguedadCxc } from "@/lib/facturacion/antiguedad-cxc";
 import { exposicionCreditoTx } from "@/lib/contabilidad/cxc/exposicion-credito-lab";
 import { crearServicioFel } from "@/lib/fel/servicio";
 import { MockFelProvider } from "@/lib/fel/providers/mock";
-import { anularCobro, registrarCobro } from "@/lib/facturacion/cobros";
+import { anularCobro, crearPlanCuotasLab, facturasPendientesCliente, registrarCobro } from "@/lib/facturacion/cobros";
 import { consultarExposicionCreditoLab, crearPoliticaCreditoLab, transicionarPoliticaCreditoLab } from "@/lib/contabilidad/cxc/limite-credito-lab";
 import { listarAnticiposLab, registrarAnticipoLab, reversarAnticipoIntegradoLab } from "@/lib/facturacion/anticipos-lab";
 import { aplicarAnticipoLab, reversarAplicacionAnticipoLab } from "@/lib/facturacion/aplicaciones-anticipo-lab";
@@ -1821,6 +1821,55 @@ describe.skipIf(!habilitado)("MIL-CONSOL-01 E: recorridos de negocio sobre el es
     } finally { delete process.env.MIL_CXC_CONTROL_CREDITO_LAB; }
   }, 240000);
 
+  it("E13 (MIL-CONSOL-09 C): plan de 3 cuotas sobre factura REAL emitida — cobro parcial, saldos por cuota y de factura, Mayor, reversión, perfil apagado, historial incompatible y escritores que alteran saldo (anticipo) respetando el plan", async () => {
+    process.env.MIL_CXC_CUOTAS_LAB = "si";
+    try {
+      const fct = await facturaEmitida("2026-12-16", 1000);   // 1,120.00
+      const total = "1120.00";
+      expect((await facturasPendientesCliente(1, 10, cliente)).find(x => x.facturaId === fct)?.saldo).toBe(total);
+      const plan = { facturaId: fct, clave: "plan-cuotas-e13-0001", politica: "VENCIMIENTO" as const, cuotas: [{ vencimiento: "2027-01-16", monto: "373.34" }, { vencimiento: "2027-02-16", monto: "373.33" }, { vencimiento: "2027-03-16", monto: "373.33" }] };
+      await expect(crearPlanCuotasLab(actorCobro, 10, { ...plan, cuotas: [{ vencimiento: "2027-01-16", monto: "500.00" }, { vencimiento: "2027-02-16", monto: "500.00" }], clave: "plan-cuotas-e13-bad1" })).rejects.toBeDefined();   // no suma el total: rechazado, sin plan
+      const creado = await crearPlanCuotasLab(actorCobro, 10, plan); expect(creado.repetido).toBe(false);
+      expect((await crearPlanCuotasLab(actorCobro, 10, plan)).repetido).toBe(true);
+      const saldosCuota = async () => (await q("SELECT CAST(c.monto-COALESCE(SUM(CASE WHEN o.estado='VIGENTE' THEN a.monto ELSE 0 END),0) AS CHAR) s FROM cxc_cuota_lab c LEFT JOIN cxc_cuota_aplicacion_lab a ON a.cuota_id=c.id LEFT JOIN fact_cobros o ON o.id=a.cobro_id WHERE c.plan_id=? GROUP BY c.id,c.numero,c.monto ORDER BY c.numero", [creado.id])).map(x => String(x.s));
+      expect(await saldosCuota()).toEqual(["373.34", "373.33", "373.33"]);
+      const m0 = await saldo(A, "1201");
+      const entrada = { clienteId: cliente, fechaCobro: "2026-12-17", referencia: "CUOTAS-E13", claveIdempotencia: "cons-cobro-cuotas-e13", cuentaBancariaId: banco, aplicaciones: [{ facturaId: fct, monto: "550.00" }] };
+      const cb = await registrarCobro(actorCobro, 10, entrada);
+      expect((await registrarCobro(actorCobro, 10, entrada)).repetido).toBe(true);
+      expect(await saldosCuota()).toEqual(["0.00", "196.67", "373.33"]);   // 550 = 373.34 + 176.66 (orden por vencimiento)
+      expect((await facturasPendientesCliente(1, 10, cliente)).find(x => x.facturaId === fct)?.saldo).toBe("570.00");
+      expect(m0 - await saldo(A, "1201")).toBe(550);
+      // Sobre-aplicación sobre el saldo de la factura y de las cuotas: rechazada sin escribir
+      await expect(registrarCobro(actorCobro, 10, { ...entrada, claveIdempotencia: "cons-cobro-cuotas-sobre", aplicaciones: [{ facturaId: fct, monto: "570.01" }] })).rejects.toMatchObject({ codigo: "SOBREAPLICACION" });
+      expect(await saldosCuota()).toEqual(["0.00", "196.67", "373.33"]);
+      // Escritores que alteran el saldo de la factura respetan el plan: anticipo se rechaza sin tocar nada
+      const ant = await registrarAnticipoLab(actorCobro, 10, { clienteId: cliente, fecha: "2026-12-17", monto: "100.00", referencia: "ANT-E13", clave: "cons-anticipo-e13-01", moneda: "GTQ", cuentaBancariaId: banco });
+      const e0 = await conteo("cont_eventos");
+      await expect(aplicarAnticipoLab(actorCobro, 10, { anticipoId: ant.id, facturaId: fct, fecha: "2026-12-17", monto: "100.00", clave: "cons-aplic-e13-0001" })).rejects.toMatchObject({ codigo: "PLAN_CUOTAS_INCOMPATIBLE" });
+      expect(await conteo("cont_eventos")).toBe(e0);
+      expect((await facturasPendientesCliente(1, 10, cliente)).find(x => x.facturaId === fct)?.saldo).toBe("570.00");
+      await reversarAnticipoIntegradoLab(actorCobro, 10, ant.id, "Cierre E13");
+      // Perfil apagado: ni cobro ni reversión sobre una factura con plan (no se ignora el plan)
+      delete process.env.MIL_CXC_CUOTAS_LAB;
+      await expect(anularCobro(actorCobro, 10, cb.cobro.id, "Reversión sin perfil de cuotas")).rejects.toMatchObject({ codigo: "PLAN_CUOTAS_INACTIVO" });
+      await expect(registrarCobro(actorCobro, 10, { ...entrada, claveIdempotencia: "cons-cobro-cuotas-off" })).rejects.toMatchObject({ codigo: "PLAN_CUOTAS_INACTIVO" });
+      process.env.MIL_CXC_CUOTAS_LAB = "si";
+      // Reversión: cuotas y factura vuelven a su estado; Mayor neto cero
+      await anularCobro(actorCobro, 10, cb.cobro.id, "Reversión sintética de cuotas E13");
+      expect(await saldosCuota()).toEqual(["373.34", "373.33", "373.33"]);
+      expect((await facturasPendientesCliente(1, 10, cliente)).find(x => x.facturaId === fct)?.saldo).toBe(total);
+      expect(await saldo(A, "1201")).toBe(m0);
+      // Factura con historial de movimientos: el plan es incompatible
+      const f2 = await facturaEmitida("2026-12-16", 500);
+      const otro = await registrarCobro(actorCobro, 10, { ...entrada, claveIdempotencia: "cons-cobro-hist-e13", referencia: "HIST-E13", aplicaciones: [{ facturaId: f2, monto: "1.00" }] });
+      await anularCobro(actorCobro, 10, otro.cobro.id, "Reversión historial E13");
+      await expect(crearPlanCuotasLab(actorCobro, 10, { ...plan, facturaId: f2, clave: "plan-cuotas-e13-0002", cuotas: [{ vencimiento: "2027-01-16", monto: "280.00" }, { vencimiento: "2027-02-16", monto: "280.00" }] })).rejects.toMatchObject({ codigo: "PLAN_INCOMPATIBLE" });
+      // Aislamiento: la entidad B no ve el plan ni puede crear uno sobre la factura de A
+      await expect(crearPlanCuotasLab(actorCobro, 11, { ...plan, clave: "plan-cuotas-e13-aisl1" })).rejects.toBeDefined();
+    } finally { delete process.env.MIL_CXC_CUOTAS_LAB; }
+  }, 240000);
+
   it("E12 (MIL-CONSOL-09 D): cobro REAL en USD — factura USD sintética con valor histórico acreditado (Q750), cobro por registrarCobro con liquidación Q780 (ganancia Q30) / Q720 (pérdida Q30) / misma tasa; parciales, rechazos, idempotencia, reversión conjunta y conciliación con el Mayor", async () => {
     process.env.MIL_CXC_MONEDA_EXTRANJERA_LAB = "si";
     const { contabilizarFacturaExtranjeraLab, TIPO_EVENTO_FACTURA_EXTRANJERA, REGLA_FACTURA_EXTRANJERA_SUGERIDA } = await import("@/lib/contabilidad/cxc/moneda-extranjera-lab");
@@ -1913,7 +1962,14 @@ describe.skipIf(!habilitado)("MIL-CONSOL-01 E: recorridos de negocio sobre el es
     const [fr] = await q("SELECT monto_total FROM fact_facturas WHERE id=?", [f]); expect(Number(fr.monto_total)).toBe(560);
     const ant = await registrarAnticipoLab(actorCobro, 10, { clienteId: cliente, fecha: "2026-12-16", monto: "300.00", referencia: "ANT-NAV-0", clave: "cons-anticipo-nav-00", moneda: "GTQ", cuentaBancariaId: banco });
     const [g] = await q("SELECT id FROM fact_cobros WHERE estado<>'ANULADO' ORDER BY id DESC LIMIT 1");
-    const insumos = { db: b.db, empresaSlug: "qa", entidadId: 10, entidadMigracionId: 11, clienteId: cliente, clienteTmsId: clienteTms, cuentaBancariaId: banco, facturaPendienteId: f, facturaPendienteTotal: "560.00",
+    // E13 / E08 (navegador): factura con plan de cuotas por crear y par CxP/CxC para compensar (NIT del proveedor = NIT del cliente)
+    const fE13 = await facturaEmitida("2026-12-16", 1000);   // 1,120.00
+    await q("UPDATE compras_proveedores SET nit='NIT-PRUEBA-CLI' WHERE id=5 AND empresa_id=1");
+    const fE08c = await facturaEmitida("2026-12-16", 1000);
+    const fcp = await registrarFactura(1, 10, actor, { proveedorId: 5, serie: "K", numero: "NAV-E08", fechaDocumento: "2026-12-16", fechaVencimiento: "2027-01-16", baseNeto: "892.86", ivaMonto: "107.14" });
+    await registrarMonedaFacturaCxpLab(1, 10, actor, fcp.factura.id, "GTQ");
+    await contabilizarObligacionCxp(1, CA, { facturaId: fcp.factura.id, sinRecepcion: true });
+    const insumos = { e13: { facturaId: fE13 }, e08: { proveedorId: 5, facturaCxpId: fcp.factura.id, facturaCxcId: fE08c }, db: b.db, empresaSlug: "qa", entidadId: 10, entidadMigracionId: 11, clienteId: cliente, clienteTmsId: clienteTms, cuentaBancariaId: banco, facturaPendienteId: f, facturaPendienteTotal: "560.00",
       anticipoPrevioId: (ant as { id?: number }).id ?? null, ultimoCobroVigenteId: g ? Number(g.id) : null, saldo1201: await saldo(A, "1201"), saldo2205: await saldo(A, "2205"), saldo4101: await saldo(A, "4101"), lotesMigracion: await conteo("cont_mig_lotes", "empresa_id=1 AND entidad_id=11") };
     (await import("node:fs")).writeFileSync(process.env.CONS_INSUMOS_ARCHIVO, JSON.stringify(insumos, null, 2));
   }, 120000);
