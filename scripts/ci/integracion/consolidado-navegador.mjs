@@ -36,7 +36,7 @@ try {
   await qd("INSERT INTO usuario_modulo (usuario_id, empresa_id, modulo, puede_ver, puede_crear, puede_editar, puede_eliminar) SELECT 94, NULL, m.n, 1, 0, 1, 0 FROM (SELECT 'contabilidad' n UNION SELECT 'tes_autorizar') m WHERE NOT EXISTS (SELECT 1 FROM usuario_modulo u WHERE u.usuario_id=94 AND u.modulo=m.n)");
   await qd("UPDATE empresas SET modulos_json='[\"contabilidad\",\"facturacion\",\"compras\",\"reportes\",\"tms\"]' WHERE id IN (1,2)");
   const env = { ...process.env, DB_HOST: '127.0.0.1', DB_PORT: DBPORT, DB_USER: 'mil_ci_app', DB_PASSWORD: '', DB_NAME: insumos.db, AUTH_SECRET: secret, NEXT_TELEMETRY_DISABLED: '1',
-    MIL_LAB_PERFIL: 'ci-desechable', MIL06_ESTADOS_LAB: 'si', MIL07_CXP_ANTICIPOS_LAB: 'si', MIL_CXC_COMPENSACIONES_LAB: 'si', MIL_CXC_CUOTAS_LAB: 'si', MIL04_LAB: 'aislado-3407', MIL04_DB: insumos.db, NOTAS_FISCALES_PUERTO: 'SIMULADO_LABORATORIO' };
+    MIL_LAB_PERFIL: 'ci-desechable', MIL06_ESTADOS_LAB: 'si', MIL07_CXP_ANTICIPOS_LAB: 'si', MIL_CXC_COMPENSACIONES_LAB: 'si', MIL_CXC_CONTROL_CREDITO_LAB: 'si', MIL_CXC_CUOTAS_LAB: 'si', MIL04_LAB: 'aislado-3407', MIL04_DB: insumos.db, NOTAS_FISCALES_PUERTO: 'SIMULADO_LABORATORIO' };
   // Servidor: `CONS_NEXT_MODO=dev` (por defecto, next dev) o `compilado` (next start). HALLAZGO MIL-CONSOL-04: un build de producción hornea NODE_ENV=production en los bundles y la guarda de laboratorio (modoLaboratorioSintetico, que NO se modifica) rechaza los endpoints de laboratorio con «Laboratorio no disponible»; por eso el CI usa `dev` con calentamiento secuencial y reintentos. El modo compilado sirve solo para recorridos que no usan endpoints de laboratorio.
   const compilado = (process.env.CONS_NEXT_MODO ?? 'dev') === 'compilado';
   if (compilado) assert(fs.existsSync('.next/BUILD_ID'), 'CONS_NEXT_MODO=compilado exige haber compilado antes (.next/BUILD_ID)');
@@ -698,6 +698,41 @@ try {
     const rep = await http(ctxA, 'PATCH', `${RC}/compensaciones-lab?entidad=${E}`, { id: compId, fecha: '2026-12-18', motivo: 'Reversión del recorrido de navegador', autorizacionId: revAut.json.id });
     check('E08: repetir la reversión es idempotente y no duplica efectos', rep.status === 200 && Math.abs(await saldo('1201') - cont0) < 0.005, rep.json);
     check('E08: otra empresa no puede registrar autorizaciones', (await http(ctxB, 'POST', `/api/empresas/qb/contabilidad/cxc/compensaciones-lab/autorizaciones?entidad=20`, { operacion: 'REVERTIR', compensacionId: compId, fecha: '2026-12-18', motivo: 'Intento externo' })).status >= 400);
+  });
+
+  // E04 (MIL-CONSOL-09): control de crédito en la EMISIÓN real por HTTP — exposición + 112.00 = límite: 112.01 se rechaza, 112.00 justo se permite, el siguiente se rechaza hasta que un cobro libera crédito; revocación → SIN_POLITICA
+  if (insumos.e04) await enSeccion('E04 crédito', async () => {
+    const d = insumos.e04, RC = '/api/empresas/qa/contabilidad/cxc';
+    const ctxAdm = await browser.newContext(); await ctxAdm.addCookies([{ name: 'sitsa_session', value: await new SignJWT({ id: 91, username: 'u91', sessionId: crypto.randomUUID(), rol: 'Admin', accesoTodas: true, empresaId: 1, empresaSlug: 'qa', empresaNombre: 'Empresa sintética', authAt: now, lastActivityAt: now }).setProtectedHeader({ alg: 'HS256' }).setIssuedAt(now).setExpirationTime(now + 3600).sign(new TextEncoder().encode(secret)), url: BASE }]);
+    const emitir = (id, numero) => http(ctxAdm, 'POST', `/api/empresas/qa/facturacion/facturas/${id}/emitir`, { numeroFactura: numero });
+    const expo = async () => Number((await http(ctxA, 'GET', `${RC}/limites-lab?entidad=${E}&exposicion=1&clienteId=${insumos.clienteId}&moneda=GTQ`)).json.exposicion);
+    const estado = async id => (await qd('SELECT estado_admin e FROM fact_facturas WHERE id=?', [id]))[0].e;
+    const exp0 = await expo(), asientos0 = Number((await qd('SELECT COUNT(*) n FROM cont_asientos'))[0].n), mayor0 = await saldo('1201');
+    const sin = await emitir(d.sinPolitica, 'F-NAV-CR-0');
+    check('E04: con el control habilitado y SIN política aprobada la emisión se rechaza (falla cerrado) sin efectos', sin.status === 409 && await estado(d.sinPolitica) !== 'Emitida' && Number((await qd('SELECT COUNT(*) n FROM cont_asientos'))[0].n) === asientos0, sin.json);
+    const pol = await http(ctxA, 'POST', `${RC}/limites-lab?entidad=${E}`, { operacion: 'crear', clienteId: insumos.clienteId, moneda: 'GTQ', limite: (exp0 + 112).toFixed(2), accion: 'BLOQUEAR' });
+    check('E04: la política BLOQUEAR con límite = exposición + 112.00 se crea (201)', pol.status === 201 && pol.json?.id > 0, pol.json);
+    const pid = pol.json.id;
+    check('E04: solicitar la aprobación (91)', (await http(ctxA, 'POST', `${RC}/limites-lab?entidad=${E}`, { operacion: 'solicitar', id: pid })).status === 200);
+    const auto = await http(ctxA, 'POST', `${RC}/limites-lab?entidad=${E}`, { operacion: 'aprobar', id: pid });
+    check('E04: el solicitante no puede aprobar su propia política (independencia)', auto.status === 403, auto.json);
+    check('E04: la aprobación por otra persona (94) se acepta', (await http(ctx94, 'POST', `${RC}/limites-lab?entidad=${E}`, { operacion: 'aprobar', id: pid })).status === 200);
+    const exc = await emitir(d.excede, 'F-NAV-CR-1');
+    check('E04: un exceso de Q0.01 (112.01 contra margen 112.00) se rechaza sin factura emitida, asiento ni cambio de Mayor', exc.status === 409 && await estado(d.excede) !== 'Emitida' && Number((await qd('SELECT COUNT(*) n FROM cont_asientos'))[0].n) === asientos0 && Math.abs(await saldo('1201') - mayor0) < 0.005, exc.json);
+    check('E04: el rechazo deja evidencia autorizada de la decisión (BLOQUEAR)', (await qd('SELECT decision FROM cxc_credito_decision_lab WHERE factura_id=? ORDER BY id DESC LIMIT 1', [d.excede]))[0]?.decision === 'BLOQUEAR');
+    const ok = await emitir(d.justo, 'F-NAV-CR-2');
+    check('E04: la emisión que llega EXACTAMENTE al límite (112.00) se permite', ok.status === 200 && await estado(d.justo) === 'Emitida' && Math.abs((await expo()) - (exp0 + 112)) < 0.005, ok.json);
+    const sig = await emitir(d.siguiente, 'F-NAV-CR-3');
+    check('E04: sin margen restante la siguiente emisión se rechaza', sig.status === 409 && await estado(d.siguiente) !== 'Emitida', sig.json);
+    await page.goto(`${BASE}/e/qa/contabilidad/cxc`, { waitUntil: 'domcontentloaded', timeout: T }); await page.getByLabel('Entidad', { exact: true }).selectOption(String(E));
+    await page.getByRole('button', { name: /Límites de crédito/ }).click(); await page.waitForTimeout(1200); await foto('e04-limites-credito');
+    const cb = await http(ctxA, 'POST', `${RC}/cobros-aplicados?entidad=${E}`, { clienteId: insumos.clienteId, fechaCobro: '2026-12-17', referencia: 'DEP-NAV-E04', claveIdempotencia: 'nav-cobro-e04-libera-01', cuentaBancariaId: insumos.cuentaBancariaId, aplicaciones: [{ facturaId: d.justo, monto: '112.00' }] });
+    check('E04: el cobro de 112.00 libera crédito (exposición vuelve al valor inicial)', cb.status === 201 && Math.abs((await expo()) - exp0) < 0.005, cb.json);
+    const lib = await emitir(d.siguiente, 'F-NAV-CR-4');
+    check('E04: con el crédito liberado la emisión pendiente se permite', lib.status === 200 && await estado(d.siguiente) === 'Emitida', lib.json);
+    check('E04: otra empresa no ve la política ni la exposición', (await http(ctxB, 'GET', `/api/empresas/qb/contabilidad/cxc/limites-lab?entidad=20&exposicion=1&clienteId=${insumos.clienteId}&moneda=GTQ`)).status >= 400 || aislado(await http(ctxB, 'GET', `/api/empresas/qb/contabilidad/cxc/limites-lab?entidad=20&exposicion=1&clienteId=${insumos.clienteId}&moneda=GTQ`)));
+    check('E04: la revocación (94) deja a la entidad sin política y la emisión vuelve a rechazarse', (await http(ctx94, 'POST', `${RC}/limites-lab?entidad=${E}`, { operacion: 'revocar', id: pid })).status === 200 && (await emitir(d.sinPolitica, 'F-NAV-CR-5')).status === 409 && (await qd('SELECT decision FROM cxc_credito_decision_lab WHERE factura_id=? ORDER BY id DESC LIMIT 1', [d.sinPolitica]))[0].decision === 'SIN_POLITICA');
+    await ctxAdm.close();
   });
 
   // Recorrido de CIERRE CONTABLE en la base consolidada: precierre desde la pantalla; período vacío y lejano para no alterar el resto de la prueba
