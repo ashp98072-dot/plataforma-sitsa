@@ -703,6 +703,7 @@ try {
   // E04 (MIL-CONSOL-09): control de crédito en la EMISIÓN real por HTTP — exposición + 112.00 = límite: 112.01 se rechaza, 112.00 justo se permite, el siguiente se rechaza hasta que un cobro libera crédito; revocación → SIN_POLITICA
   if (insumos.e04) await enSeccion('E04 crédito', async () => {
     const d = insumos.e04, RC = '/api/empresas/qa/contabilidad/cxc';
+    for (const m of ['cxc_cobros', 'cxc_cuentas']) await root.query('INSERT INTO usuario_modulo (usuario_id, empresa_id, modulo, puede_ver, puede_crear, puede_editar, puede_eliminar) SELECT 94, NULL, ?, 1, 1, 1, 0 FROM DUAL WHERE NOT EXISTS (SELECT 1 FROM usuario_modulo WHERE usuario_id=94 AND modulo=?)', [m, m]);   // la persona aprobadora usa la API con su propia sesión
     const ctxAdm = await browser.newContext(); await ctxAdm.addCookies([{ name: 'sitsa_session', value: await new SignJWT({ id: 91, username: 'u91', sessionId: crypto.randomUUID(), rol: 'Admin', accesoTodas: true, empresaId: 1, empresaSlug: 'qa', empresaNombre: 'Empresa sintética', authAt: now, lastActivityAt: now }).setProtectedHeader({ alg: 'HS256' }).setIssuedAt(now).setExpirationTime(now + 3600).sign(new TextEncoder().encode(secret)), url: BASE }]);
     const emitir = (id, numero) => http(ctxAdm, 'POST', `/api/empresas/qa/facturacion/facturas/${id}/emitir`, { numeroFactura: numero });
     const expo = async () => Number((await http(ctxA, 'GET', `${RC}/limites-lab?entidad=${E}&exposicion=1&clienteId=${insumos.clienteId}&moneda=GTQ`)).json.exposicion);
@@ -716,7 +717,7 @@ try {
     check('E04: solicitar la aprobación (91)', (await http(ctxA, 'POST', `${RC}/limites-lab?entidad=${E}`, { operacion: 'solicitar', id: pid })).status === 200);
     const auto = await http(ctxA, 'POST', `${RC}/limites-lab?entidad=${E}`, { operacion: 'aprobar', id: pid });
     check('E04: el solicitante no puede aprobar su propia política (independencia)', auto.status === 403, auto.json);
-    check('E04: la aprobación por otra persona (94) se acepta', (await http(ctx94, 'POST', `${RC}/limites-lab?entidad=${E}`, { operacion: 'aprobar', id: pid })).status === 200);
+    { const ap = await http(ctx94, 'POST', `${RC}/limites-lab?entidad=${E}`, { operacion: 'aprobar', id: pid }); check('E04: la aprobación por otra persona (94) se acepta', ap.status === 200, ap.json); }
     const exc = await emitir(d.excede, 'F-NAV-CR-1');
     check('E04: un exceso de Q0.01 (112.01 contra margen 112.00) se rechaza sin factura emitida, asiento ni cambio de Mayor', exc.status === 409 && await estado(d.excede) !== 'Emitida' && Number((await qd('SELECT COUNT(*) n FROM cont_asientos'))[0].n) === asientos0 && Math.abs(await saldo('1201') - mayor0) < 0.005, exc.json);
     check('E04: el rechazo deja evidencia autorizada de la decisión (BLOQUEAR)', (await qd('SELECT decision FROM cxc_credito_decision_lab WHERE factura_id=? ORDER BY id DESC LIMIT 1', [d.excede]))[0]?.decision === 'BLOQUEAR');

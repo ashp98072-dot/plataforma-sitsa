@@ -1052,7 +1052,8 @@ describe.skipIf(!enabled)('cobro integrado con Tesorería en MariaDB real', () =
       const concurrentes=await Promise.all(Array.from({length:4},()=>aplicarCompensacionCxcLab(actor,10,entrada)));
       expect(concurrentes.filter(x=>!x.repetido)).toHaveLength(1);
       const id=concurrentes[0].id;
-      await expect(aplicarCompensacionCxcLab(actor,10,{...entrada,autorizacionId:(await autorizar({...contenido,aplicacionesCxc:[{facturaId:993,monto:'400.00'}]})).id,aplicacionesCxc:[{facturaId:993,monto:'400.00'}]})).rejects.toMatchObject({codigo:'CLAVE_REUTILIZADA'});
+      await expect(autorizar({...contenido,aplicacionesCxc:[{facturaId:993,monto:'400.00'}]})).rejects.toMatchObject({codigo:'FACTURA_NO_ENCONTRADA'});   // la autorización exige una factura existente en la entidad
+      await expect(aplicarCompensacionCxcLab(actor,10,{...entrada,autorizacionId:(await autorizar({...contenido,aplicacionesCxc:[{facturaId:991,monto:'399.00'}],aplicacionesCxp:[{facturaId:991,monto:'399.00'}]})).id,aplicacionesCxc:[{facturaId:991,monto:'399.00'}],aplicacionesCxp:[{facturaId:991,monto:'399.00'}]})).rejects.toMatchObject({codigo:'CLAVE_REUTILIZADA'});
       await expect(reversarCompensacionCxcLab({empresaId:2,usuarioId:93,usuario:'u93'},12,id,'2026-12-11','Aislamiento prueba',aut.id)).rejects.toMatchObject({codigo:'COMPENSACION_NO_ENCONTRADA'});
       await expect(reversarCompensacionCxcLab(actor,12,id,'2026-12-11','Aislamiento prueba',aut.id)).rejects.toMatchObject({codigo:'COMPENSACION_NO_ENCONTRADA'});
       const lineas=await rows("SELECT c.codigo,d.debe,d.haber FROM cont_asiento_detalle d JOIN cont_cuentas c ON c.id=d.cuenta_id WHERE d.asiento_id=? ORDER BY c.codigo",[concurrentes[0].asientoId]);
