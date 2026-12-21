@@ -1019,6 +1019,39 @@ CAMBIOS += [
 ]
 
 
+# ── MIL-CONSOL-10 (2026-12-21): cierre de pendientes de CxC con evidencia. Mismo criterio histórico; sin homologación ni aprobación. ──
+# E05/E09/E10/E14 ya contaban en clases 1–4 (su descripción estaba obsoleta); E06 pasa de 5 a 3 (anticipos con escritor real, Tesorería, aplicación parcial, devolución del saldo disponible, conciliación Mayor–Auxiliar y reversión: prueba consolidada E3 + B-anticipos).
+_A27 = {
+ "E05": (3, "Cobros parciales, totales y multifactura con el escritor real: saldos por factura, un ingreso de Tesorería y un asiento Dr Bancos / Cr Clientes por cobro, rechazos sin efectos (sobreaplicación, factura pagada, duplicada, monto cero, otra entidad), idempotencia por clave y huella; prueba MariaDB consolidada.",
+         dict(arch="", pruebas=_CONS)),
+ "E06": (3, "Anticipo de cliente: registro → ingreso real en Tesorería → asiento → aplicación parcial → saldo disponible → devolución del saldo disponible con autorización independiente (no revirtiendo el ingreso) → conciliación → Mayor–Auxiliar CONCILIADO (el reporte excluye anticipos de ingresos revertidos) → reversión autorizada y trazabilidad; pruebas consolidadas E3 y B-anticipos y CI de cobro integrado.",
+         dict(arch="src/lib/contabilidad/reportes/anticipos-clientes.ts", pruebas=_CONS)),
+ "E09": (3, "Estado de cuenta por cliente con saldos netos (cobros, notas, compensaciones, cuotas), API, pantalla y exportación; las pruebas consolidadas lo concilian contra el Mayor de Clientes. Formato oficial de Contabilidad pendiente.",
+         dict(arch="src/lib/contabilidad/cxc/estado-cuenta-lab.ts;src/components/contabilidad/cxc-estado-cuenta-lab.tsx", pruebas=_CONS)),
+ "E10": (3, "Anulación de cobro con contra-asiento, restauración exacta de cartera, Bancos y Clientes, anulación concurrente con una sola ejecución efectiva, segunda anulación rechazada, rechazo si hay conciliación bancaria activa o B1 revocado; prueba MariaDB consolidada.",
+         dict(arch="", pruebas=_CONS)),
+ "E14": (3, "Cobro real → ingreso de Tesorería (Dr Bancos / Cr Clientes) en la misma transacción, conciliación bancaria, reversión conjunta; E11 aplica el cheque acreditado al cobro con escritor real. Falta regla aprobada por Contabilidad y homologación.",
+         dict(arch="src/lib/facturacion/cobros.ts", pruebas=_CONS)),
+}
+for _f in FILAS:
+    if _f["id"] in _A27:
+        c, txt, extra = _A27[_f["id"]]
+        _f["clase"] = c
+        _f["pend"] = (str(_f.get("pend", "")) + " | MIL-CONSOL-10: " + txt).strip(" |")
+        for kk in ("arch", "pruebas"):
+            previo = str(_f.get(kk, "") or "")
+            _f[kk] = ";".join(x for x in dict.fromkeys((previo + ";" + extra[kk]).strip(";").split(";")) if x)
+# Titularidad técnica: los requisitos de desarrollo asignados a Codex pasan a Claude (Contabilidad, Administración y TI conservan sus responsabilidades de negocio).
+_n_cx = 0
+for _f in FILAS:
+    if _f.get("resp") == CX:
+        _f["resp"] = CL; _n_cx += 1
+CAMBIOS += [
+  ("2026-12-21", "E05,E06,E09,E10,E14", "MIL-CONSOL-10: cierre de CxC con evidencia (E06 clase 5 → 3; E05/E09/E10/E14 con descripción actualizada); sin homologación ni aprobación"),
+  ("2026-12-21", "(responsable)", "MIL-CONSOL-10: titularidad técnica de los requisitos de desarrollo asignados a Codex transferida a Claude"),
+]
+
+
 def _verificar_rutas():
     faltan = []
     for f in FILAS:
@@ -1111,7 +1144,7 @@ def main():
         "por_clase": {str(k): _c(k) for k in range(1, 11)},
         "implementacion_completa_clases_1_y_4": {"filas": _c(1, 4), "porcentaje": round(100 * _c(1, 4) / n, 1)},
         "integracion_clase_1": {"filas": _c(1), "porcentaje": round(100 * _c(1) / n, 1)},
-        "serie_historica_clases_1_a_4": {"inicio_MIL-ACEL-17": {"filas": 117, "porcentaje": 60.0}, "cierre_MIL-CONSOL-03_corte_previo": {"filas": 126, "porcentaje": 64.6}, "cierre_MIL-CONSOL-04_corte_previo": {"filas": 133, "porcentaje": 68.2}, "cierre_MIL-CONSOL-05_corte_previo": {"filas": 135, "porcentaje": 69.2}, "cierre_MIL-CONSOL-06_corte_previo": {"filas": 137, "porcentaje": 70.3}, "corte_actual_MIL-CONSOL-07": {"filas": _c(1, 2, 3, 4), "porcentaje": round(100 * _c(1, 2, 3, 4) / n, 1), "nota": "sube por reclasificar I04 y H13 (MIL-CONSOL-07); en MIL-CONSOL-06 subió por H12 y E11; en MIL-CONSOL-05 subió por F11 y G05; en MIL-CONSOL-04 subió por G04, H11, G07, G13, G06, G08 y B08; la serie previa conserva sus valores"}},
+        "serie_historica_clases_1_a_4": {"inicio_MIL-ACEL-17": {"filas": 117, "porcentaje": 60.0}, "cierre_MIL-CONSOL-03_corte_previo": {"filas": 126, "porcentaje": 64.6}, "cierre_MIL-CONSOL-04_corte_previo": {"filas": 133, "porcentaje": 68.2}, "cierre_MIL-CONSOL-05_corte_previo": {"filas": 135, "porcentaje": 69.2}, "cierre_MIL-CONSOL-06_corte_previo": {"filas": 137, "porcentaje": 70.3}, "corte_actual_MIL-CONSOL-10": {"filas": _c(1, 2, 3, 4), "porcentaje": round(100 * _c(1, 2, 3, 4) / n, 1), "nota": "sube por MIL-CONSOL-07 (I04, H13), MIL-CONSOL-09 (E08, E04, E13, E12, E07) y MIL-CONSOL-10 (E06); en MIL-CONSOL-06 subió por H12 y E11; en MIL-CONSOL-05 subió por F11 y G05; en MIL-CONSOL-04 subió por G04, H11, G07, G13, G06, G08 y B08; la serie previa conserva sus valores"}},
         "advertencia": "Código de laboratorio con datos sintéticos; no es preparación para producción. A+B1 NO APROBADO.",
     }
 
