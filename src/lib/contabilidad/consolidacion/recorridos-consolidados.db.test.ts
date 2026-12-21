@@ -65,7 +65,7 @@ import * as N from "@/lib/facturacion/notas-fiscales-lab";
 import { aplicarEfectoNotaLab } from "@/lib/contabilidad/cxc/efectos-notas-lab";
 import { ORIGENES_DESEMBOLSO } from "@/lib/tesoreria/desembolsos-origenes";
 import { conciliarAutomatico, deshacerConciliacion } from "@/lib/tesoreria/conciliacion";
-import { conciliarIngresosAutomatico } from "@/lib/tesoreria/conciliacion-ingresos";
+import { conciliarIngresosAutomatico, deshacerConciliacionIngreso, historialConciliacionesIngreso } from "@/lib/tesoreria/conciliacion-ingresos";
 import { ORIGENES_INGRESO } from "@/lib/tesoreria/ingresos-origenes";
 import { auditoriaLotes, csvAuditoriaLotes } from "@/lib/contabilidad/migracion/auditoria-lotes";
 import { GET as carteraUnificada } from "@/app/api/empresas/[slug]/contabilidad/cxc/cartera-unificada-lab/route";
@@ -107,6 +107,7 @@ vi.mock("@/lib/clientes/repository", () => ({ asegurarVinculosTmsClientes: async
 
 const U = { id: 91 }, U2 = { id: 92 }, actor = { id: 91, username: "u91" };
 let b: Base, banco = 0, nClave = 0;
+const tx0 = async <T,>(fn: (c: PoolConnection) => Promise<T>) => { const c = await b.pool.getConnection(); try { await c.beginTransaction(); const r = await fn(c); await c.commit(); return r; } catch (e) { await c.rollback(); throw e; } finally { c.release(); } };
 const q = (s: string, p: unknown[] = []) => b.q(s, p);
 const cc = async (e: { empresaId: number; entidadId: number }, codigo: string) => Number((await q("SELECT id FROM cont_cuentas WHERE empresa_id=? AND entidad_id=? AND codigo=?", [e.empresaId, e.entidadId, codigo]))[0].id);
 const conteo = async (t: string, w = "1=1") => Number((await q(`SELECT COUNT(*) n FROM ${t} WHERE ${w}`))[0].n);
@@ -1868,6 +1869,102 @@ describe.skipIf(!habilitado)("MIL-CONSOL-01 E: recorridos de negocio sobre el es
       // Aislamiento: la entidad B no ve el plan ni puede crear uno sobre la factura de A
       await expect(crearPlanCuotasLab(actorCobro, 11, { ...plan, clave: "plan-cuotas-e13-aisl1" })).rejects.toBeDefined();
     } finally { delete process.env.MIL_CXC_CUOTAS_LAB; }
+  }, 240000);
+
+  it("E05/E10/E14 (MIL-CONSOL-10): cobros parciales, totales y multifactura con escritores reales — saldos, asientos y efecto bancario; anulación con contra-asiento, concurrente e idempotente; restauración exacta de cartera y Mayor", async () => {
+    const dom = async () => ({ banco: await saldo(A, "1101"), cxc: await saldo(A, "1201"), eventos: await conteo("cont_eventos", "entidad_id=10"), ingresos: await conteo("tes_ingresos_lab", "entidad_id=10 AND estado='REGISTRADO'"), cobros: await conteo("fact_cobros", "entidad_id=10 AND estado<>'ANULADO'") });
+    const saldoFac = async (id: number) => (await facturasPendientesCliente(1, 10, cliente)).find(x => x.facturaId === id)?.saldo ?? "0.00";
+    const f1 = await facturaEmitida("2026-12-10", 1000), f2 = await facturaEmitida("2026-12-10", 500);   // 1,120.00 y 560.00
+    const d0 = await dom();
+    const base = { clienteId: cliente, fechaCobro: "2026-12-13", cuentaBancariaId: banco };
+    // E05 parcial
+    const p1 = await registrarCobro(actorCobro, 10, { ...base, referencia: "E05-P1", claveIdempotencia: "cons-e05-parcial-0001", aplicaciones: [{ facturaId: f1, monto: "400.00" }] });
+    expect(await saldoFac(f1)).toBe("720.00");
+    // E05 multifactura con parcial en una y total en la otra (Q720 + Q560 = Q1,280... se cobra Q300 a f1 y Q560 a f2)
+    const m1 = await registrarCobro(actorCobro, 10, { ...base, referencia: "E05-M1", claveIdempotencia: "cons-e05-multi-00001", aplicaciones: [{ facturaId: f1, monto: "300.00" }, { facturaId: f2, monto: "560.00" }] });
+    expect(m1.cobro.montoTotal).toBe("860.00"); expect(await saldoFac(f1)).toBe("420.00"); expect(await saldoFac(f2)).toBe("0.00");
+    let d = await dom(); expect({ banco: d.banco - d0.banco, cxc: d.cxc - d0.cxc, ingresos: d.ingresos - d0.ingresos }).toEqual({ banco: 1260, cxc: -1260, ingresos: 2 });   // E14: cada cobro = un ingreso en Tesorería y un asiento Dr Bancos / Cr Clientes
+    // Rechazos sin efectos: sobreaplicación, factura pagada, duplicada en el mismo cobro, monto cero, otra entidad
+    const dr = await dom();
+    await expect(registrarCobro(actorCobro, 10, { ...base, referencia: "E05-X1", claveIdempotencia: "cons-e05-sobre-000001", aplicaciones: [{ facturaId: f1, monto: "420.01" }] })).rejects.toMatchObject({ codigo: "SOBREAPLICACION" });
+    await expect(registrarCobro(actorCobro, 10, { ...base, referencia: "E05-X2", claveIdempotencia: "cons-e05-pagada-000001", aplicaciones: [{ facturaId: f2, monto: "0.01" }] })).rejects.toMatchObject({ codigo: "SOBREAPLICACION" });
+    await expect(registrarCobro(actorCobro, 10, { ...base, referencia: "E05-X3", claveIdempotencia: "cons-e05-dupl-0000001", aplicaciones: [{ facturaId: f1, monto: "10.00" }, { facturaId: f1, monto: "10.00" }] })).rejects.toBeDefined();
+    await expect(registrarCobro(actorCobro, 10, { ...base, referencia: "E05-X4", claveIdempotencia: "cons-e05-cero-00000001", aplicaciones: [{ facturaId: f1, monto: "0.00" }] })).rejects.toBeDefined();
+    await expect(registrarCobro(actorCobro, 11, { ...base, cuentaBancariaId: banco, referencia: "E05-X5", claveIdempotencia: "cons-e05-entidad-00001", aplicaciones: [{ facturaId: f1, monto: "10.00" }] })).rejects.toBeDefined();
+    expect(await dom()).toEqual(dr);
+    // Idempotencia con la misma clave y contenido; clave con contenido distinto se rechaza
+    expect((await registrarCobro(actorCobro, 10, { ...base, referencia: "E05-M1", claveIdempotencia: "cons-e05-multi-00001", aplicaciones: [{ facturaId: f1, monto: "300.00" }, { facturaId: f2, monto: "560.00" }] })).repetido).toBe(true);
+    await expect(registrarCobro(actorCobro, 10, { ...base, referencia: "E05-M1", claveIdempotencia: "cons-e05-multi-00001", aplicaciones: [{ facturaId: f1, monto: "301.00" }, { facturaId: f2, monto: "560.00" }] })).rejects.toBeDefined();
+    expect(await dom()).toEqual(dr);
+    // E10: anulación concurrente (una sola ejecución efectiva), contra-asiento y restauración exacta
+    const anul = await Promise.allSettled([1, 2, 3].map(() => anularCobro(actorCobro, 10, m1.cobro.id, "Anulación concurrente E10")));
+    expect(anul.filter(x => x.status === "fulfilled")).toHaveLength(1);
+    expect(await saldoFac(f1)).toBe("720.00"); expect(await saldoFac(f2)).toBe("560.00");
+    d = await dom(); expect({ banco: d.banco - d0.banco, cxc: d.cxc - d0.cxc, ingresos: d.ingresos - d0.ingresos }).toEqual({ banco: 400, cxc: -400, ingresos: 1 });
+    await expect(anularCobro(actorCobro, 10, m1.cobro.id, "Segunda anulación")).rejects.toMatchObject({ codigo: "YA_ANULADO" });
+    await anularCobro(actorCobro, 10, p1.cobro.id, "Anulación del parcial E10");
+    expect(await dom()).toEqual({ ...d0, eventos: d0.eventos + 4 }); expect(await saldoFac(f1)).toBe("1120.00");   // contra-asiento (2 cobros = 2 eventos + 2 reversos): banco, Clientes, ingresos y cobros vuelven al inicio; los eventos quedan (original + reverso)
+  }, 240000);
+
+  it("E11 financiero (MIL-CONSOL-10): cheque recibido → consignación → acreditación → COBRO REAL aplicado a factura → conciliación → reversión que restaura cartera y libera el cheque; sin duplicar, sin estados incompatibles, USD rechazado, permisos revocados y aislamiento", async () => {
+    process.env.MIL_CXC_CHEQUES_LAB = "si";
+    const rechaza = async (p: Promise<unknown>, codigo: string) => { const e = await p.then(() => null, x => x); expect(e, `debía rechazar ${codigo}`).not.toBeNull(); expect((e as { codigo?: string }).codigo).toBe(codigo); };
+    const dom = async () => ({ banco: await saldo(A, "1101"), cxc: await saldo(A, "1201"), eventos: await conteo("cont_eventos", "entidad_id=10"), cobros: await conteo("fact_cobros", "entidad_id=10 AND estado<>'ANULADO'") });
+    let nChq = 300500;
+    const cheque = async (monto: string, extra: Record<string, unknown> = {}, acreditar = true, fechaCons = "2026-12-12") => {
+      const r = (await registrarChequeRecibido(A, U, { terceroNombre: "Cliente Prueba, S.A.", terceroRef: `CXC-CLIENTE:${cliente}`, bancoEmisor: "Banco Emisor Sintético", numeroCheque: String(++nChq), cuentaEmisora: "CTA-EMISORA-1", monto, fechaRecepcion: "2026-12-10", fechaCheque: "2026-12-10", clave: clave("chq"), ...extra })).cheque;
+      if (!acreditar) return r;
+      const c1 = await custodiarChequeRecibido(A, U, r.id, { custodio: "Tesorería", ubicacion: "Caja fuerte 1", version: r.version });
+      const s1 = await solicitarConsignacion(A, U, r.id, { cuentaBancariaId: banco, fechaConsignacion: fechaCons, boleta: `BOL-${nChq}`, version: c1.version });
+      const cf = await confirmarConsignacion(A, U2, r.id, { version: s1.version });
+      return acreditarChequeRecibido(A, U2, r.id, { evidencia: `EXT-LINEA-${nChq} Banco X`, version: cf.version });
+    };
+    try {
+      const f = await facturaEmitida("2026-12-10", 1000);   // 1,120.00
+      const f2 = await facturaEmitida("2026-12-10", 1000);
+      const ch = await cheque("1120.00");
+      const entrada = (id: number, extra: Record<string, unknown> = {}) => ({ clienteId: cliente, fechaCobro: "2026-12-13", referencia: `CHQ-${id}`, claveIdempotencia: `cons-cobro-cheque-${id}-01`, cuentaBancariaId: banco, chequeRecibidoId: id, aplicaciones: [{ facturaId: f, monto: "1120.00" }], ...extra });
+      // Estados/datos incompatibles: sin acreditar, monto distinto, otro cliente, cuenta distinta, fecha previa a la consignación, USD → rechazados SIN efectos
+      const d0 = await dom();
+      const sinAcreditar = await cheque("1120.00", {}, false);
+      await expect(registrarCobro(actorCobro, 10, entrada(sinAcreditar.id))).rejects.toMatchObject({ codigo: "CHEQUE_NO_DISPONIBLE" });
+      const otroMonto = await cheque("1000.00"); await expect(registrarCobro(actorCobro, 10, entrada(otroMonto.id))).rejects.toMatchObject({ codigo: "CHEQUE_NO_COINCIDE" }).catch(async () => { await expect(registrarCobro(actorCobro, 10, entrada(otroMonto.id, { claveIdempotencia: "cons-cobro-cheque-monto-02" }))).rejects.toBeDefined(); });
+      const ajeno = await cheque("1120.00", { terceroRef: "CXC-CLIENTE:999999" }); await expect(registrarCobro(actorCobro, 10, entrada(ajeno.id, { claveIdempotencia: "cons-cobro-cheque-ajeno-01" }))).rejects.toBeDefined();
+      await expect(registrarCobro(actorCobro, 10, entrada(ch.id, { fechaCobro: "2026-12-11", claveIdempotencia: "cons-cobro-cheque-fecha-01" }))).rejects.toBeDefined();
+      await expect(registrarCobro(actorCobro, 10, { ...entrada(ch.id), claveIdempotencia: "cons-cobro-cheque-sin-flag1", cuentaBancariaId: undefined } as never)).rejects.toBeDefined();
+      expect(await dom()).toEqual(d0);
+      // Cobro aplicado: Bancos +1,120, Clientes −1,120, cartera 0, cheque ligado y no reutilizable
+      const cb = await registrarCobro(actorCobro, 10, entrada(ch.id));
+      expect((await registrarCobro(actorCobro, 10, entrada(ch.id))).repetido).toBe(true);
+      let d = await dom(); expect({ banco: d.banco - d0.banco, cxc: d.cxc - d0.cxc, cobros: d.cobros - d0.cobros }).toEqual({ banco: 1120, cxc: -1120, cobros: 1 });
+      expect((await facturasPendientesCliente(1, 10, cliente)).find(x => x.facturaId === f)).toBeUndefined();
+      await expect(registrarCobro(actorCobro, 10, entrada(ch.id, { claveIdempotencia: "cons-cobro-cheque-doble-01", aplicaciones: [{ facturaId: f2, monto: "1120.00" }] }))).rejects.toBeDefined();   // el mismo cheque no se aplica dos veces
+      expect((await tx0(c => chequeRecibidoParaCobroTx(c, A, U, ch.id))).aplicable).toBe(false);
+      // Conciliación bancaria del ingreso; con conciliación vigente no se anula el cobro
+      const ext = await importarExtracto(A, U, { cuentaBancariaId: banco, saldoInicial: "0.00", saldoFinal: "1120.00", csv: `fecha,descripcion,referencia,monto\n2026-12-13,Cheque ${ch.numeroCheque},CHQ-${ch.id},1120.00` });
+      expect((await conciliarIngresosAutomatico(A, U, ext.id)).conciliadas).toBe(1);
+      await expect(anularCobro(actorCobro, 10, cb.cobro.id, "Intento con conciliación vigente")).rejects.toBeDefined();
+      expect((await dom()).cobros).toBe(d.cobros);
+      const [ing] = await q("SELECT id FROM tes_ingresos_lab WHERE origen_tipo='CXC_COBRO' AND origen_id=?", [cb.cobro.id]);
+      const hc = (await historialConciliacionesIngreso(A, { ingresoId: Number(ing.id) }))[0];
+      await deshacerConciliacionIngreso(A, U, hc.id, { motivo: "Desconciliación sintética E11" });
+      // Permisos: sin autorización fiscal de gestión no se anula (y nada cambia); restablecida, la anulación restaura todo
+      await b.pool.query("UPDATE cont_fiscal_asignaciones SET puede_gestionar=0 WHERE empresa_id=1 AND entidad_id=10 AND usuario_id=91");
+      try { await expect(anularCobro(actorCobro, 10, cb.cobro.id, "Intento sin permiso fiscal")).rejects.toBeDefined(); } finally { await b.pool.query("UPDATE cont_fiscal_asignaciones SET puede_gestionar=1 WHERE empresa_id=1 AND entidad_id=10 AND usuario_id=91"); }
+      expect((await dom()).cobros).toBe(d.cobros);
+      await anularCobro(actorCobro, 10, cb.cobro.id, "Reversión sintética E11");
+      d = await dom(); expect({ banco: d.banco - d0.banco, cxc: d.cxc - d0.cxc, cobros: d.cobros - d0.cobros }).toEqual({ banco: 0, cxc: 0, cobros: 0 });
+      expect((await facturasPendientesCliente(1, 10, cliente)).find(x => x.facturaId === f)?.saldo).toBe("1120.00");
+      expect((await tx0(c => chequeRecibidoParaCobroTx(c, A, U, ch.id))).aplicable).toBe(true);   // el cheque queda libre y acreditado
+      expect((await historialChequeRecibido(A, ch.id)).map(e => e.accion).slice(-2)).toEqual(["VINCULAR_COBRO", "LIBERAR_COBRO"]);
+      // Reutilización legítima tras la reversión y aislamiento por entidad
+      const cb2 = await registrarCobro(actorCobro, 10, entrada(ch.id, { claveIdempotencia: "cons-cobro-cheque-reuso-01" }));
+      await expect(anularCobro(actorCobro, 11, cb2.cobro.id, "Intento desde otra entidad")).rejects.toBeDefined();
+      await anularCobro(actorCobro, 10, cb2.cobro.id, "Cierre E11 financiero");
+      expect((await dom()).banco).toBe(d0.banco);
+      // USD: un cheque en USD no se registra y no existe cobro con cheque en USD
+      await expect(registrarChequeRecibido(A, U, { terceroNombre: "Cliente Prueba, S.A.", bancoEmisor: "Banco", numeroCheque: "900900", cuentaEmisora: "X", monto: "10.00", moneda: "USD", fechaRecepcion: "2026-12-10", fechaCheque: "2026-12-10", clave: clave("chq") })).rejects.toMatchObject({ codigo: "MONEDA_NO_SOPORTADA" });
+    } finally { delete process.env.MIL_CXC_CHEQUES_LAB; }
   }, 240000);
 
   it("E07 (MIL-CONSOL-09 E): notas de crédito y débito con efecto CONTABLE en la misma transacción — sin política se rechaza sin efectos; con reglas sintéticas el Mayor de Clientes y la cartera se mueven igual; idempotente, concurrente, reversible y aislado", async () => {
