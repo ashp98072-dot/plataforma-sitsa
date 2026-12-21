@@ -28,6 +28,7 @@ import { habilitarOperacion as habilitarOp10b, reversarOperacion } from "@/lib/c
 import { registrarMonedaFacturaCxpLab } from "@/lib/contabilidad/cxp/anticipos-lab";
 import { contabilizarObligacionCxp } from "@/lib/contabilidad/cxp/obligacion";
 import { pagarFacturasConDesembolsoCxp } from "@/lib/contabilidad/cxp/pago-tesoreria";
+import { descargarAdjuntoLab, historialAdjuntoLab, listarAdjuntosLab, retirarAdjuntoLab, subirAdjuntoLab } from "@/lib/tesoreria/adjuntos-lab";
 import { actualizarCuentaBancaria, crearCuentaBancaria, listarCuentasBancarias } from "@/lib/tesoreria/cuentas";
 import { crearChequera } from "@/lib/tesoreria/chequeras";
 import { anularDesembolso, autorizarDesembolso, crearDesembolso, emitirTransferencia, solicitarDesembolso, type Desembolso } from "@/lib/tesoreria/desembolsos";
@@ -2165,6 +2166,55 @@ describe.skipIf(!habilitado)("MIL-CONSOL-01 E: recorridos de negocio sobre el es
     // el cheque nuevo se anula también (limpieza) y el aislamiento por entidad lo protege
     await expect(anularCheque(B, U, k2.id, { version: k2.version, motivo: "Cruce de entidad" })).rejects.toBeTruthy();
     await anularCheque(A, U, k2.id, { version: k2.version, motivo: "Limpieza H08" });
+  }, 240000);
+
+  it("I03 (MIL-CONSOL-10B E): documentos de respaldo de Tesorería — identidad por hash, autor/fecha, tamaño y tipo por firma, descarga con integridad, historial insert-only, aislamiento, y adjuntar/reimprimir NO regenera la operación financiera", async () => {
+    const pdf = Buffer.concat([Buffer.from("%PDF-1.4\n"), Buffer.from("respaldo sintético I03 ".repeat(20))]);
+    const png = Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), Buffer.from("png-sintetico")]);
+    const rech = async (p: Promise<unknown>, codigo: string) => { await expect(p).rejects.toMatchObject({ codigo }); };
+    const [[des]] = await b.pool.query<RowDataPacket[]>("SELECT id FROM tes_desembolsos WHERE empresa_id=1 AND entidad_id=10 ORDER BY id LIMIT 1");
+    const dom = async () => ({ eventos: await conteo("cont_eventos", "entidad_id=10"), asientos: await conteo("cont_asientos", "entidad_id=10"), desembolsos: await conteo("tes_desembolsos", "entidad_id=10"), vouchers: await conteo("tes_vouchers_lab", "entidad_id=10"), pagos: await conteo("cxp_pagos", "1=1"), banco: await saldo(A, "1101") });
+    const d0 = await dom();
+    // validaciones sin efectos
+    await rech(subirAdjuntoLab(A, U, { objetoTipo: "DESEMBOLSO", objetoId: des.id, nombre: "x.pdf", mime: "application/pdf", contenido: Buffer.alloc(0) }), "ADJUNTO_VACIO");
+    await rech(subirAdjuntoLab(A, U, { objetoTipo: "DESEMBOLSO", objetoId: des.id, nombre: "x.pdf", mime: "application/pdf", contenido: Buffer.concat([Buffer.from("%PDF-"), Buffer.alloc(2 * 1024 * 1024)]) }), "ADJUNTO_GRANDE");
+    await rech(subirAdjuntoLab(A, U, { objetoTipo: "DESEMBOLSO", objetoId: des.id, nombre: "x.exe", mime: "application/x-msdownload", contenido: pdf }), "ADJUNTO_TIPO");
+    await rech(subirAdjuntoLab(A, U, { objetoTipo: "DESEMBOLSO", objetoId: des.id, nombre: "falso.pdf", mime: "application/pdf", contenido: Buffer.from("MZ-no-es-pdf") }), "ADJUNTO_FIRMA");
+    await rech(subirAdjuntoLab(A, U, { objetoTipo: "DESEMBOLSO", objetoId: 99999999, nombre: "x.pdf", mime: "application/pdf", contenido: pdf }), "OBJETO_NO_ENCONTRADO");
+    await rech(subirAdjuntoLab(A, U, { objetoTipo: "CUALQUIERA", objetoId: des.id, nombre: "x.pdf", mime: "application/pdf", contenido: pdf }), "CAMPO_INVALIDO");
+    await rech(subirAdjuntoLab(B, U, { objetoTipo: "DESEMBOLSO", objetoId: des.id, nombre: "cruce.pdf", mime: "application/pdf", contenido: pdf }), "OBJETO_NO_ENCONTRADO");   // otra entidad no adjunta a un desembolso ajeno
+    expect(await conteo("tes_adjuntos_lab", "1=1")).toBe(0);
+    // subida: hash, autor, idempotencia por contenido (mismo hash vigente no duplica)
+    const a1 = await subirAdjuntoLab(A, U, { objetoTipo: "DESEMBOLSO", objetoId: des.id, nombre: "respaldo/../I03.pdf", mime: "application/pdf", contenido: pdf });
+    expect(a1).toMatchObject({ repetido: false, estado: "VIGENTE", subidoPor: 91, mime: "application/pdf", tamano: pdf.length });
+    expect(a1.nombre).not.toMatch(/[\\/]/); expect(a1.sha256).toMatch(/^[0-9a-f]{64}$/);
+    expect((await subirAdjuntoLab(A, U, { objetoTipo: "DESEMBOLSO", objetoId: des.id, nombre: "otra-copia.pdf", mime: "application/pdf", contenido: pdf })).repetido).toBe(true);
+    const a2 = await subirAdjuntoLab(A, U2, { objetoTipo: "DESEMBOLSO", objetoId: des.id, nombre: "foto.png", mime: "image/png", contenido: png });
+    expect((await listarAdjuntosLab(A, "DESEMBOLSO", des.id)).map(x => x.id)).toEqual([a1.id, a2.id]);
+    expect(await listarAdjuntosLab(B, "DESEMBOLSO", des.id)).toEqual([]);                     // aislamiento de consulta
+    // voucher: el respaldo se adjunta al voucher existente y su reimpresión no se confunde con una operación nueva
+    const [[vo]] = await b.pool.query<RowDataPacket[]>("SELECT id, reimpresiones FROM tes_vouchers_lab WHERE empresa_id=1 AND entidad_id=10 AND estado<>'ANULADO' ORDER BY id LIMIT 1");
+    if (vo) { await subirAdjuntoLab(A, U, { objetoTipo: "VOUCHER", objetoId: vo.id, nombre: "voucher.pdf", mime: "application/pdf", contenido: Buffer.concat([pdf, Buffer.from("v")]) }); }
+    // descarga con integridad y registro del acceso
+    const dl = await descargarAdjuntoLab(A, U2, a1.id);
+    expect(dl.contenido.equals(pdf)).toBe(true); expect(dl.adjunto.sha256).toBe(a1.sha256);
+    await rech(descargarAdjuntoLab(B, U, a1.id), "ADJUNTO_NO_ENCONTRADO");                      // acceso cruzado
+    await b.pool.query("SET @x=1"); await expect(b.pool.query("UPDATE tes_adjuntos_lab SET contenido=? WHERE id=?", [Buffer.from("%PDF-alterado"), a1.id])).rejects.toBeDefined();   // el contenido es inmutable
+    // retiro con motivo; no se descarga retirado; el historial conserva todo (insert-only)
+    await rech(retirarAdjuntoLab(A, U, a2.id, { motivo: "" }), "CAMPO_INVALIDO");
+    await retirarAdjuntoLab(A, U, a2.id, { motivo: "Archivo equivocado" });
+    await rech(retirarAdjuntoLab(A, U, a2.id, { motivo: "Otra vez" }), "ADJUNTO_RETIRADO");
+    await rech(descargarAdjuntoLab(A, U, a2.id), "ADJUNTO_RETIRADO");
+    expect((await listarAdjuntosLab(A, "DESEMBOLSO", des.id)).map(x => x.id)).toEqual([a1.id]);
+    expect((await listarAdjuntosLab(A, "DESEMBOLSO", des.id, true)).find(x => x.id === a2.id)?.estado).toBe("RETIRADO");
+    expect((await historialAdjuntoLab(A, a1.id)).map(h => h.accion)).toEqual(["SUBIR", "DESCARGAR"]);
+    expect((await historialAdjuntoLab(A, a2.id)).map(h => h.accion)).toEqual(["SUBIR", "RETIRAR"]);
+    await expect(b.pool.query("DELETE FROM tes_adjuntos_eventos_lab")).rejects.toBeDefined();
+    await expect(b.pool.query("DELETE FROM tes_adjuntos_lab WHERE id=?", [a1.id])).rejects.toBeDefined();
+    // el mismo archivo retirado puede volver a adjuntarse (nueva fila)
+    expect((await subirAdjuntoLab(A, U, { objetoTipo: "DESEMBOLSO", objetoId: des.id, nombre: "foto.png", mime: "image/png", contenido: png })).repetido).toBe(false);
+    // la operación financiera no se movió: ni eventos, ni asientos, ni desembolsos, ni vouchers, ni pagos, ni banco
+    expect(await dom()).toEqual(d0);
   }, 240000);
 
   it("E05/E10/E14 (MIL-CONSOL-10): cobros parciales, totales y multifactura con escritores reales — saldos, asientos y efecto bancario; anulación con contra-asiento, concurrente e idempotente; restauración exacta de cartera y Mayor", async () => {

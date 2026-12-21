@@ -25,6 +25,7 @@ import { aprobarFormatoCheque, crearFormatoCheque, historialFormatoCheque, lista
 import { chequesConObligaciones, csvChequesObligaciones } from "./cheques-obligaciones";
 import { confirmarTransito, csvTransitos, desconciliarTransito, historialTransito, liquidarTransito, listarTransitos, prepararTransito, registrarTransito, resumenTransitos, revertirTransito } from "./transitos";
 
+import { descargarAdjuntoLab, historialAdjuntoLab, listarAdjuntosLab, retirarAdjuntoLab, subirAdjuntoLab } from "./adjuntos-lab";
 const NO_STORE = { "Cache-Control": "private, no-store" };
 type Fila = Parameters<typeof requireTenantTes>[1];
 type Contexto = { req: Request; empresaId: number; entidadId: number; actor: { id: number }; sp: URLSearchParams };
@@ -369,5 +370,18 @@ export async function posfechadosHttp(req: Request, slug: string, ruta: string[]
       if (a === "reponer") return json(await reponerPosfechado(amb(c), c.actor, id, d));
     }
     throw new ErrorTes("Ruta no encontrada.", 404, "NO_ENCONTRADO");
+  });
+}
+
+/** I03: documentos de respaldo (laboratorio). Consultar/descargar = tes_bancos ver; subir/retirar = tes_bancos editar. Subir o retirar no toca la operación financiera. */
+export async function adjuntosHttp(req: Request, slug: string, ruta: string[]) {
+  const [a, b] = ruta, m = req.method;
+  return proteger(req, slug, "tes_bancos", m === "GET" ? "ver" : "editar", async c => {
+    if (m === "GET" && !a) { const t = c.sp.get("tipo"), o = c.sp.get("objeto"); if (!t || !o) throw new ErrorTes("Indica tipo y objeto.", 400, "CAMPO_INVALIDO"); return json({ adjuntos: await listarAdjuntosLab(amb(c), t, entero(o, "Objeto"), c.sp.get("retirados") === "1") }); }
+    if (m === "GET" && a === "historial") return json({ historial: await historialAdjuntoLab(amb(c), entero(b, "Adjunto")) });
+    if (m === "GET" && a === "descargar") { const r = await descargarAdjuntoLab(amb(c), c.actor, entero(b, "Adjunto")); return new NextResponse(new Uint8Array(r.contenido), { headers: { ...NO_STORE, "Content-Type": r.adjunto.mime, "Content-Disposition": `attachment; filename="${r.adjunto.nombre.replace(/"/g, "")}"`, "X-Content-SHA256": r.adjunto.sha256 } }); }
+    if (m === "POST" && !a) { const d = await cuerpo(req); const r = await subirAdjuntoLab(amb(c), c.actor, { objetoTipo: d.objetoTipo, objetoId: d.objetoId, nombre: d.nombre, mime: d.mime, contenido: Buffer.from(typeof d.contenidoBase64 === "string" ? d.contenidoBase64 : "", "base64") }); return json(r, r.repetido ? 200 : 201); }
+    if (m === "POST" && a === "retirar") return json({ adjunto: await retirarAdjuntoLab(amb(c), c.actor, entero(b, "Adjunto"), { motivo: (await cuerpo(req)).motivo }) });
+    return json({ error: "Ruta no encontrada." }, 404);
   });
 }
