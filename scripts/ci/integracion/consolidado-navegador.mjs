@@ -696,8 +696,13 @@ try {
     const sobre = await http(ctxA, 'POST', `${RC}/cobros-aplicados?entidad=${E}`, { clienteId: insumos.clienteId, fechaCobro: '2026-12-17', referencia: 'DEP-NAV-E13S', claveIdempotencia: 'nav-cobro-cuotas-e13-02', cuentaBancariaId: insumos.cuentaBancariaId, aplicaciones: [{ facturaId: FC, monto: '570.01' }] });
     check('E13: una sobreaplicación sobre el saldo de las cuotas se rechaza sin escribir', sobre.status >= 400 && Number((await qd("SELECT COUNT(*) n FROM fact_cobros WHERE clave_idempotencia='nav-cobro-cuotas-e13-02'"))[0].n) === 0, sobre.json);
     check('E13: otra empresa no ve el plan', (await http(ctxB, 'GET', `/api/empresas/qb/contabilidad/cxc/cuotas-lab?entidad=20&facturaId=${FC}`)).status >= 400);
-    await page.goto(`${BASE}/e/qa/contabilidad/cxc`, { waitUntil: 'domcontentloaded', timeout: T }); await page.getByLabel('Entidad', { exact: true }).selectOption(String(E), { timeout: 90000 });
-    await page.getByRole('button', { name: 'Planes de cuotas', exact: true }).click(); await page.waitForTimeout(1200); await foto('e13-planes-cuotas');
+    for (let i = 0; i < 3; i++) {   // la pantalla puede no cargar las entidades en la primera compilación del servidor de desarrollo: se recarga SIN repetir las escrituras de la sección
+      try {
+        await page.goto(`${BASE}/e/qa/contabilidad/cxc`, { waitUntil: 'domcontentloaded', timeout: T }); await page.getByLabel('Entidad', { exact: true }).selectOption(String(E), { timeout: 40000 });
+        await page.getByRole('button', { name: 'Planes de cuotas', exact: true }).click({ timeout: 30000 }); break;
+      } catch (e) { if (i === 2) throw e; console.log('AVISO E13: la pantalla de cuentas por cobrar se recarga:', String(e).slice(0, 120)); await page.waitForTimeout(4000); }
+    }
+    await page.waitForTimeout(1200); await foto('e13-planes-cuotas');
     const an = await http(ctxA, 'POST', `${RC}/cobros-aplicados/${cb.json.cobro.id}/anular?entidad=${E}`, { motivo: 'Reversión de cuotas del recorrido de navegador' });
     const q2 = await http(ctxA, 'GET', `${RC}/cuotas-lab?entidad=${E}&facturaId=${FC}`);
     check('E13: la anulación restaura las 3 cuotas completas y el Mayor de Clientes', an.status === 200 && JSON.stringify(q2.json.cuotas.map(c => c.saldo)) === JSON.stringify(['373.34', '373.33', '373.33']) && Math.abs(await saldo('1201') - m0) < 0.005, { an: an.status, q2: q2.json });
