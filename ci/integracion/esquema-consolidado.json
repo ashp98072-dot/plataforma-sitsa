@@ -79,6 +79,7 @@
   "sql/mil-cxc-abierto-anticipo-lab.sql",
   "sql/mil-cxc-efectos-notas-lab.sql",
   "sql/mil-cuentas-rol-control-lab.sql",
+  "sql/mil-ajustes-contables-lab.sql",
   "sql/mil-cxc-devolucion-reserva-lab.sql",
   "sql/mil-cxc-limite-credito-lab.sql",
   "sql/mil-cxc-decision-credito-lab.sql",

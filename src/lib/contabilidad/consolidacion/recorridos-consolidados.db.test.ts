@@ -22,6 +22,7 @@ import { guardarClasificacion } from "@/lib/contabilidad/estados/estados";
 import { registrarRecepcionEnLaboratorio } from "@/lib/compras/recepcion-nucleo-laboratorio";
 import { registrarFactura } from "@/lib/contabilidad/cxp/facturas";
 import { registrarNotaCreditoCxp } from "@/lib/contabilidad/cxp/nota-credito";
+import { listarAjustesLab, registrarAjusteLab, revertirAjusteLab } from "@/lib/contabilidad/ajustes-contables-lab";
 import { asignarRolControladoLab, historialRolLab, validarRolesDeOperacionLab } from "@/lib/contabilidad/cuentas-rol-control-lab";
 import { habilitarOperacion as habilitarOp10b, reversarOperacion } from "@/lib/contabilidad/operaciones/operaciones";
 import { registrarMonedaFacturaCxpLab } from "@/lib/contabilidad/cxp/anticipos-lab";
@@ -2040,6 +2041,50 @@ describe.skipIf(!habilitado)("MIL-CONSOL-01 E: recorridos de negocio sobre el es
     await b.pool.query("UPDATE cont_cuentas SET activa=1 WHERE id=?", [x2]);
     // restablece la configuración previa (con historial) para no alterar otros recorridos
     if (previo != null) await as(previo, { vigenteDesde: "2026-12-16", motivo: "Restablece configuración previa" });
+  }, 240000);
+
+  it("B14 (MIL-CONSOL-10B D): ajustes contables con tipo, motivo, respaldo, autorización independiente, período abierto y contra-asiento; nunca mueven cuentas de control; idempotentes, concurrentes y aislados", async () => {
+    const dom = async () => ({ gasto: await saldo(A, "5101"), banco: await saldo(A, "1101"), cxc: await saldo(A, "1201"), cxp: await saldo(A, "2101"), ajustes: await conteo("cont_ajustes_lab", "entidad_id=10"), asientos: await conteo("cont_asientos", "entidad_id=10") });
+    const d0 = await dom(), gasto = await cc(A, "5101"), banco1 = await cc(A, "1101"), cxcId = await cc(A, "1201"), cxpId = await cc(A, "2101");
+    const sha = "a".repeat(64), L = (d: number, h: number, c1 = gasto, c2 = banco1) => [{ cuentaId: c1, debe: d, haber: 0 }, { cuentaId: c2, debe: 0, haber: h }];
+    const aj = (extra: Record<string, unknown> = {}, k = clave("aj")) => registrarAjusteLab(1, "u91", CA, { tipo: "RECLASIFICACION", fecha: "2026-12-18", motivo: "Reclasificación sintética B14", respaldoRef: "DOC-B14-0001", respaldoSha256: sha, lineas: L(75, 75), autorizadoPor: 92, clave: k, ...extra });
+    // rechazos sin efectos
+    await expect(aj({ tipo: "INVENTADO" })).rejects.toMatchObject({ codigo: "TIPO_AJUSTE_DESCONOCIDO" });
+    await expect(aj({ motivo: "corto" })).rejects.toMatchObject({ codigo: "CAMPO_INVALIDO" });
+    await expect(aj({ respaldoRef: "" })).rejects.toMatchObject({ codigo: "CAMPO_INVALIDO" });
+    await expect(aj({ respaldoSha256: "xyz" })).rejects.toMatchObject({ codigo: "CAMPO_INVALIDO" });
+    await expect(aj({ lineas: L(75, 70) })).rejects.toMatchObject({ codigo: "AJUSTE_DESCUADRADO" });
+    await expect(aj({ autorizadoPor: 91 })).rejects.toMatchObject({ codigo: "AUTORIZACION_INDEPENDIENTE" });
+    await expect(aj({ autorizadoPor: 93 })).rejects.toMatchObject({ codigo: "AUTORIZADOR_SIN_B1" });
+    await expect(aj({ lineas: L(75, 75, gasto, 999999) })).rejects.toMatchObject({ codigo: "CUENTA_INEXISTENTE" });
+    await expect(aj({ lineas: L(75, 75, gasto, cxcId) })).rejects.toBeDefined();   // cuenta de CONTROL (Clientes): protegida
+    await expect(aj({ lineas: L(75, 75, cxpId, banco1) })).rejects.toBeDefined();  // cuenta de CONTROL (Proveedores): protegida
+    await expect(aj({ fecha: "2031-12-31" })).rejects.toBeDefined();                // período no abierto / inexistente
+    expect(await dom()).toEqual(d0);
+    // registro, idempotencia y clave reutilizada
+    const k = clave("aj"), a1 = await aj({}, k);
+    expect(a1.repetido).toBe(false);
+    expect((await aj({}, k)).repetido).toBe(true);
+    await expect(aj({ lineas: L(76, 76) }, k)).rejects.toMatchObject({ codigo: "CLAVE_REUTILIZADA" });
+    let d = await dom(); expect({ gasto: d.gasto - d0.gasto, banco: d.banco - d0.banco, ajustes: d.ajustes - d0.ajustes, asientos: d.asientos - d0.asientos }).toEqual({ gasto: 75, banco: -75, ajustes: 1, asientos: 1 });
+    expect((await listarAjustesLab(1, CA))[0]).toMatchObject({ id: a1.ajusteId, estado: "VIGENTE", respaldoRef: "DOC-B14-0001", autorizadoPor: 92, asientoId: a1.asientoId });
+    // concurrencia: la misma clave en paralelo produce un solo ajuste y un solo asiento
+    const kc = clave("aj"), par = await Promise.allSettled([1, 2, 3, 4].map(() => aj({ motivo: "Ajuste concurrente sintético" }, kc)));
+    expect(par.filter(r => r.status === "fulfilled")).toHaveLength(4);
+    d = await dom(); expect({ ajustes: d.ajustes - d0.ajustes, asientos: d.asientos - d0.asientos }).toEqual({ ajustes: 2, asientos: 2 });
+    // reverso: autorización independiente, una sola vez, contra-asiento exacto
+    const rv = (extra: Record<string, unknown> = {}) => revertirAjusteLab(1, "u91", CA, { ajusteId: a1.ajusteId, fecha: "2026-12-19", motivo: "Reverso sintético B14", autorizadoPor: 92, ...extra });
+    await expect(rv({ autorizadoPor: 91 })).rejects.toMatchObject({ codigo: "AUTORIZACION_INDEPENDIENTE" });
+    await expect(rv({ fecha: "2026-12-01" })).rejects.toMatchObject({ codigo: "REVERSO_FECHA_ANTERIOR" });
+    await expect(revertirAjusteLab(1, "u91", { ...CA, entidadId: 11 }, { ajusteId: a1.ajusteId, fecha: "2026-12-19", motivo: "Cruce de entidad", autorizadoPor: 92 })).rejects.toBeDefined();   // aislamiento
+    const rs = await Promise.allSettled([1, 2, 3].map(() => rv()));
+    expect(rs.filter(r => r.status === "fulfilled")).toHaveLength(1);
+    await expect(rv()).rejects.toMatchObject({ codigo: "AJUSTE_YA_REVERTIDO" });
+    d = await dom(); expect({ gasto: d.gasto - d0.gasto, banco: d.banco - d0.banco, cxc: d.cxc - d0.cxc, cxp: d.cxp - d0.cxp }).toEqual({ gasto: 75, banco: -75, cxc: 0, cxp: 0 });   // quedan el 2.º ajuste (concurrente, 75) y el reverso del 1.º
+    expect((await listarAjustesLab(1, CA)).find(x => x.id === a1.ajusteId)).toMatchObject({ estado: "REVERTIDO" });
+    await expect(b.pool.query("DELETE FROM cont_ajustes_lab WHERE id=?", [a1.ajusteId])).rejects.toBeDefined();
+    // partida doble global
+    expect(await q("SELECT a.id FROM cont_asientos a JOIN cont_asiento_detalle d ON d.asiento_id=a.id GROUP BY a.id HAVING SUM(d.debe)<>SUM(d.haber)")).toEqual([]);
   }, 240000);
 
   it("E05/E10/E14 (MIL-CONSOL-10): cobros parciales, totales y multifactura con escritores reales — saldos, asientos y efecto bancario; anulación con contra-asiento, concurrente e idempotente; restauración exacta de cartera y Mayor", async () => {

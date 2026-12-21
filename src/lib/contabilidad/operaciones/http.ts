@@ -1,3 +1,4 @@
+import { listarAjustesLab, registrarAjusteLab, revertirAjusteLab } from "@/lib/contabilidad/ajustes-contables-lab";
 import { NextResponse } from "next/server";
 import { requireTenantModulo } from "@/lib/tenant";
 import { AccesoContable, ambitoDesdeRequest } from "../ambito";
@@ -44,6 +45,9 @@ export async function operacionesHttp(req: Request, slug: string, ruta: string[]
     if (a === "cxp" && b === "programacion" && m === "POST" && !c) { const x = await cuerpo(req); return json(await crearProgramacionPagos(e, ambito, { referencia: x.referencia, fechaProgramada: x.fechaProgramada, claveIdempotencia: x.claveIdempotencia, lineas: x.lineas }), 201); }
     if (a === "cxp" && b === "programacion" && c === "transicion" && m === "POST") { const x = await cuerpo(req); return json(await transicionarProgramacionPagos(e, ambito, { programacionId: x.programacionId, accion: x.accion, version: x.version, motivo: x.motivo })); }
     if (a === "cxp" && b === "programacion" && c === "vincular-pago" && m === "POST") { const x = await cuerpo(req); return json(await vincularPagoProgramacion(e, ambito, { programacionId: x.programacionId, facturaId: x.facturaId, pagoId: x.pagoId })); }
+    if (a === "ajustes" && !b && m === "GET") return json({ ajustes: await listarAjustesLab(e, ambito) });
+    if (a === "ajustes" && !b && m === "POST") { const x = await cuerpo(req); return json(await registrarAjusteLab(e, g.session.username, ambito, { tipo: x.tipo, fecha: x.fecha, motivo: x.motivo, respaldoRef: x.respaldoRef, respaldoSha256: x.respaldoSha256, lineas: x.lineas, autorizadoPor: x.autorizadoPor, clave: x.clave }), 201); }
+    if (a === "ajustes" && b === "revertir" && m === "POST") { const x = await cuerpo(req); return json(await revertirAjusteLab(e, g.session.username, ambito, { ajusteId: x.ajusteId, fecha: x.fecha, motivo: x.motivo, autorizadoPor: x.autorizadoPor })); }
     if (a === "activos") {
       if (b === "aprobar-regla" && m === "POST") { const x = await cuerpo(req); return json(await aprobarReglaLaboratorio(e, ambito, x.categoria)); }
       if (b === "depreciar" && m === "POST") { const x = await cuerpo(req); return json(await depreciarPeriodo(e, ambito, { periodo: x.periodo, centroId: x.centroId, confirmarEntidad: x.confirmarEntidad }), 201); }

@@ -23,7 +23,7 @@ const txt = (v: unknown, n: string, min: number, max: number) => { const s = typ
 
 export type EntradaRol = { rol: unknown; cuentaId: unknown; vigenteDesde: unknown; motivo: unknown; autorizadoPor: unknown; clave: unknown };
 
-async function cuentaImputableTx(c: PoolConnection, empresaId: number, entidadId: number, cuentaId: number) {
+export async function cuentaImputableTx(c: PoolConnection, empresaId: number, entidadId: number, cuentaId: number) {
   const [r] = await c.query<RowDataPacket[]>(`SELECT cu.id, cu.activa, COALESCE(j.imputable,1) imputable,
       (SELECT COUNT(*) FROM cont_cuentas_jerarquia_lab h WHERE h.empresa_id=cu.empresa_id AND h.entidad_id=cu.entidad_id AND h.padre_id=cu.id) hijas
     FROM cont_cuentas cu LEFT JOIN cont_cuentas_jerarquia_lab j ON j.empresa_id=cu.empresa_id AND j.entidad_id=cu.entidad_id AND j.cuenta_id=cu.id
