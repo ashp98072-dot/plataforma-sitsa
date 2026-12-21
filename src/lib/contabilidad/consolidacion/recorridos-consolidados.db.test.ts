@@ -108,6 +108,7 @@ import { reporteAnticipos, csvReporteAnticipos } from "@/lib/contabilidad/report
 import { balanceJerarquico, csvBalanceJerarquico } from "@/lib/contabilidad/reportes/balance-jerarquico";
 import { diferenciaCarteraMayor } from "@/lib/contabilidad/notas/diferencia-cartera-mayor";
 import { POLITICA_SIN_APROBAR, puedeContabilizar } from "@/lib/contabilidad/notas/contrato-contabilizacion";
+import { resumenNumeracionFiscal } from "@/lib/fel/numeracion";
 import { fixtures } from "../../../../scripts/ci/rep-sem/lib/entorno.mjs";
 vi.mock("@/lib/clientes/schema", () => ({ asegurarSchemaClientes: async () => {} }));
 vi.mock("@/lib/clientes/repository", () => ({ asegurarVinculosTmsClientes: async () => {} }));
@@ -2482,6 +2483,22 @@ describe.skipIf(!habilitado)("MIL-CONSOL-01 E: recorridos de negocio sobre el es
 
   // R08 — escenario sintético de carga, CONFIGURABLE y apagado por defecto. NO representa el volumen de Milenium (no se conoce): lo fija quien lo ejecuta.
   //   R08_FACTURAS=200 R08_COBROS_PCT=60 R08_MAX_MS=0 CONS_E2E=SI … npx vitest run … -t "R08"   (R08_MAX_MS>0 → umbral opcional por consulta; 0 = solo mide)
+  it("D12 (MIL-CONSOL-10B C): numeración fiscal del certificador simulado: series, rango, sin duplicados y aislada por empresa", async () => {
+    const f1 = await facturaCertificada("2026-12-16", 100);
+    expect(f1).toBeGreaterThan(0);
+    const res = await resumenNumeracionFiscal(1, 10);
+    expect(res.length).toBeGreaterThan(0);
+    for (const g of res) {
+      expect(g.serie).toBeTruthy();
+      expect(g.documentos).toBeGreaterThan(0);
+      if (g.numerosNoNumericos === 0) expect(g.numeroMax! - g.numeroMin! + 1 - g.huecosObservados).toBe(g.documentos);
+    }
+    const dup = await q("SELECT COUNT(*) n FROM (SELECT 1 FROM fel_documentos WHERE serie IS NOT NULL GROUP BY empresa_id, emisor_id, ambiente, serie, numero HAVING COUNT(*)>1) d");
+    expect(Number(dup[0].n)).toBe(0);
+    expect(await resumenNumeracionFiscal(2, 20)).toEqual([]);
+    await expect(q("UPDATE fel_documentos SET serie = NULL WHERE estado='CERTIFICADO' LIMIT 1")).rejects.toBeTruthy();
+  });
+
   it.runIf(Number(process.env.R08_FACTURAS ?? 0) > 0)("R08 (MIL-CONSOL-10): carga sintética configurable — mide cartera, antigüedad, estado de cuenta y Mayor (Clientes y Bancos) con escritores reales", async () => {
     const nF = Number(process.env.R08_FACTURAS), pct = Math.min(100, Number(process.env.R08_COBROS_PCT ?? 60)), umbral = Number(process.env.R08_MAX_MS ?? 0);
     const ids: number[] = [], t0 = Date.now();
