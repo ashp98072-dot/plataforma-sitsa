@@ -5,10 +5,11 @@ import { csv, json, manejarError, NO_STORE } from "@/lib/contabilidad/http-comun
 import { csvReporteAnticipos, reporteAnticipos } from "@/lib/contabilidad/reportes/anticipos-clientes";
 import { csvComprasVentas, reporteComprasVentas } from "@/lib/contabilidad/reportes/compras-ventas";
 import { bancosVsMayor, csvBancosMayor, csvProveedoresMayor, proveedoresVsMayor } from "@/lib/contabilidad/reportes/auxiliares-mayor";
+import { proyeccionFlujoAExcel, proyeccionFlujoLab } from "@/lib/contabilidad/reportes/flujo-efectivo-lab";
 import { diferenciaCarteraMayor } from "@/lib/contabilidad/notas/diferencia-cartera-mayor";
 
 /** MIL-CONSOL-02 Bloque B — reportes de conciliación auxiliar-vs-Mayor (solo lectura, B1 consulta): `anticipos-clientes` y `cartera-mayor`. */
-const PARAMS = ["entidad", "hasta", "desde", "cliente", "formato"];
+const PARAMS = ["entidad", "hasta", "desde", "cliente", "formato", "corte", "granularidad", "periodos"];
 export async function GET(req: Request, ctx: { params: Promise<{ slug: string; nombre: string }> }): Promise<NextResponse> {
   const { slug, nombre } = await ctx.params;
   const g = await requireTenantModulo(slug, "contabilidad", false);
@@ -16,7 +17,7 @@ export async function GET(req: Request, ctx: { params: Promise<{ slug: string; n
   try {
     const sp = new URL(req.url).searchParams;
     for (const k of sp.keys()) if (!PARAMS.includes(k) || sp.getAll(k).length !== 1) throw new AccesoContable("Parámetro no admitido o repetido.", 400);
-    const fo = sp.get("formato"); if (fo != null && fo !== "csv") throw new AccesoContable("Formato de salida no admitido.", 400);
+    const fo = sp.get("formato"); if (fo != null && fo !== "csv" && !(fo === "xlsx" && nombre === "flujo-efectivo")) throw new AccesoContable("Formato de salida no admitido.", 400);
     const cli = sp.get("cliente"); if (cli != null && !/^[1-9]\d{0,9}$/.test(cli)) throw new AccesoContable("Cliente inválido.", 400);
     const ambito = ambitoDesdeRequest(req, g.session), e = g.empresa.id;
     if (nombre === "anticipos-clientes") {
@@ -31,6 +32,12 @@ export async function GET(req: Request, ctx: { params: Promise<{ slug: string; n
     if (nombre === "compras-ventas") {
       const hasta = sp.get("hasta") ?? new Date(Date.now() - 6 * 3600000).toISOString().slice(0, 10), desde = sp.get("desde") ?? `${hasta.slice(0, 4)}-01-01`;
       const r = await reporteComprasVentas(e, ambito, { desde, hasta }); return fo === "csv" ? csv(csvComprasVentas(r), "compras-ventas.csv") : json({ reporte: r });
+    }
+    if (nombre === "flujo-efectivo") {
+      const per = sp.get("periodos"); if (per != null && !/^[1-9]\d?$/.test(per)) throw new AccesoContable("Períodos inválidos.", 400);
+      const r = await proyeccionFlujoLab(e, ambito, { corte: sp.get("corte") ?? undefined, granularidad: sp.get("granularidad") ?? undefined, periodos: per ? Number(per) : undefined });
+      if (fo === "xlsx") return new NextResponse(new Uint8Array(await proyeccionFlujoAExcel(r)), { headers: { ...NO_STORE, "Content-Type": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", "Content-Disposition": 'attachment; filename="flujo-efectivo.xlsx"' } });
+      return json({ reporte: r });
     }
     if (nombre === "proveedores-mayor") { const r = await proveedoresVsMayor(e, ambito); return fo === "csv" ? csv(csvProveedoresMayor(r), "proveedores-mayor.csv") : json({ reporte: r }); }
     if (nombre === "bancos-mayor") {

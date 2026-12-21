@@ -94,7 +94,7 @@ try {
   { const intentos = {};
     const calentar = async (ruta, esperaHtml) => { let ultimo = ''; for (let i = 1; i <= 4; i++) { try { const w = await ctxA.request.get(`${BASE}${ruta}`, { timeout: T, failOnStatusCode: false }); const t = await w.text(); ultimo = `${w.status()} ${t.length}b`; if (w.status() < 500 && (!esperaHtml || /<html|<!DOCTYPE/i.test(t))) { intentos[ruta] = i; return true; } } catch (e) { ultimo = String(e).slice(0, 120); } await new Promise(x => setTimeout(x, 3000)); } result.http.push({ metodo: 'GET', ruta: `CALENTAMIENTO ${ruta}`, status: ultimo }); return false; };
     await calentar('/ruta-que-no-existe-10b', true);
-    const rutasPantalla = ['/e/qa/contabilidad', '/e/qa/contabilidad/roles-cuentas', '/e/qa/contabilidad/ajustes', '/e/qa/contabilidad/tesoreria-adjuntos', '/e/qa/contabilidad/reconciliacion-fiscal', '/e/qa/contabilidad/reportes', '/e/qa/contabilidad/cxc', '/e/qa/contabilidad/cxp', '/e/qa/contabilidad/tesoreria', '/e/qa/contabilidad/notas-fiscales', '/e/qa/contabilidad/estados', '/e/qa/contabilidad/periodos', '/e/qa/contabilidad/migracion-neutral', '/e/qa/facturacion', '/e/qa/reportes'];
+    const rutasPantalla = ['/e/qa/contabilidad', '/e/qa/contabilidad/roles-cuentas', '/e/qa/contabilidad/ajustes', '/e/qa/contabilidad/tesoreria-adjuntos', '/e/qa/contabilidad/reconciliacion-fiscal', '/e/qa/contabilidad/flujo-efectivo', '/e/qa/contabilidad/reportes', '/e/qa/contabilidad/cxc', '/e/qa/contabilidad/cxp', '/e/qa/contabilidad/tesoreria', '/e/qa/contabilidad/notas-fiscales', '/e/qa/contabilidad/estados', '/e/qa/contabilidad/periodos', '/e/qa/contabilidad/migracion-neutral', '/e/qa/facturacion', '/e/qa/reportes'];
     const fallidas = []; for (const r of rutasPantalla) if (!await calentar(r, true)) fallidas.push(r);
     // Rutas de API (causa raíz verificada en CI: «Manifest file is empty» al compilar POR PRIMERA VEZ una ruta durante una acción de la pantalla, p. ej. transferencias/desconciliar). Se compilan TODAS las rutas
     // de contabilidad y facturación, una por una y con GET (el módulo se compila aunque el método no exista → 405). Solo cuenta como falla un 5xx SIN cuerpo JSON (error de compilación, no del handler).
@@ -909,6 +909,29 @@ try {
   });
 
   // MIL-CONSOL-11 C: reconciliación fiscal (D11) y numeración (D12) con el proveedor SIMULADO, desde la pantalla y por HTTP. Sin FEL real; la reconciliación solo consulta.
+  await enSeccion('G14 flujo de efectivo', async () => {
+    const FL = '/api/empresas/qa/contabilidad/reportes-lab/flujo-efectivo';
+    const ctx93 = await browser.newContext(); await ctx93.addCookies([{ name: 'sitsa_session', value: await token(93, 'u93', 1, 'qa'), url: BASE }]);
+    const antes = [Number((await qd('SELECT COUNT(*) n FROM cont_asientos'))[0].n), Number((await qd('SELECT COUNT(*) n FROM fact_cobros'))[0].n), Number((await qd('SELECT COUNT(*) n FROM cxp_pagos'))[0].n)];
+    await page.goto(`${BASE}/e/qa/contabilidad/flujo-efectivo`, { waitUntil: 'domcontentloaded', timeout: T });
+    await page.getByLabel('Entidad fiscal').selectOption(String(E));
+    await page.getByTestId('fl-aviso').waitFor({ timeout: 60000 });
+    await page.getByTestId('fl-gran').selectOption('MES'); await page.getByTestId('fl-periodos').fill('3');
+    await page.getByTestId('fl-aviso').waitFor({ timeout: 60000 }); await foto('g14-flujo');
+    check('G14: la pantalla es informativa (aviso visible, enlace a Excel)', (await page.getByTestId('fl-aviso').textContent()).includes('no genera asientos') && await page.getByTestId('fl-excel').count() === 1);
+    const ok = await http(ctxA, 'GET', `${FL}?entidad=${E}&granularidad=MES&periodos=3`);
+    check('G14: la API responde por moneda con 3 períodos', ok.status === 200 && ok.json?.periodos?.length === 3 && Array.isArray(ok.json?.monedas), { st: ok.status });
+    const xl = await ctxA.request.get(`${BASE}${FL}?entidad=${E}&formato=xlsx`);
+    check('G14: el Excel se descarga (OOXML)', xl.status() === 200 && (await xl.body()).subarray(0, 2).toString() === 'PK', { st: xl.status() });
+    check('G14: parámetros inválidos se rechazan (400)', (await http(ctxA, 'GET', `${FL}?entidad=${E}&granularidad=DIA`)).status === 400 && (await http(ctxA, 'GET', `${FL}?entidad=${E}&periodos=99`)).status === 400);
+    check('G14: usuario sin permiso no consulta (403)', (await http(ctx93, 'GET', `${FL}?entidad=${E}`)).status === 403);
+    const ajena = await http(ctxB, 'GET', `${FL}?entidad=${E}`);
+    check('G14: otra empresa no ve la proyección de la entidad (denegada o vacía)', ajena.status >= 400 || (ajena.json?.monedas ?? []).length === 0, { st: ajena.status });
+    const despues = [Number((await qd('SELECT COUNT(*) n FROM cont_asientos'))[0].n), Number((await qd('SELECT COUNT(*) n FROM fact_cobros'))[0].n), Number((await qd('SELECT COUNT(*) n FROM cxp_pagos'))[0].n)];
+    check('G14: consultar no generó asientos, cobros ni pagos', JSON.stringify(antes) === JSON.stringify(despues), { antes, despues });
+    await ctx93.close();
+  });
+
   await enSeccion('D11/D12 reconciliación y numeración', async () => {
     const RF = '/api/empresas/qa/facturacion/fel-lab/reconciliacion';
     const ctx93 = await browser.newContext(); await ctx93.addCookies([{ name: 'sitsa_session', value: await token(93, 'u93', 1, 'qa'), url: BASE }]);

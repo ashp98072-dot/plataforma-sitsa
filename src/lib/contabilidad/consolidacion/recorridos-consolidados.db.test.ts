@@ -111,6 +111,8 @@ import { POLITICA_SIN_APROBAR, puedeContabilizar } from "@/lib/contabilidad/nota
 import { emitirAutorizacionContenidoLab, listarAutorizacionesContenidoLab, revocarAutorizacionContenidoLab } from "@/lib/contabilidad/autorizaciones-contenido-lab";
 import { huellaContenidoAjuste, huellaContenidoReverso } from "@/lib/contabilidad/ajustes-contables-lab";
 import { estadoRolesLab, huellaContenidoRol } from "@/lib/contabilidad/cuentas-rol-control-lab";
+import { crearProgramacionPagos, transicionarProgramacionPagos } from "@/lib/contabilidad/cxp/programacion-pagos";
+import { proyeccionFlujoAExcel, proyeccionFlujoLab } from "@/lib/contabilidad/reportes/flujo-efectivo-lab";
 import { resumenNumeracionFiscal } from "@/lib/fel/numeracion";
 import { fixtures } from "../../../../scripts/ci/rep-sem/lib/entorno.mjs";
 vi.mock("@/lib/clientes/schema", () => ({ asegurarSchemaClientes: async () => {} }));
@@ -2591,6 +2593,74 @@ describe.skipIf(!habilitado)("MIL-CONSOL-01 E: recorridos de negocio sobre el es
       }
     }
   }, 180000);
+
+  it("G14 (MIL-CONSOL-11 D): proyección de flujo de efectivo — vencimientos, parciales, cobros realizados, reversión, programación sin duplicar, sin vencimiento aparte, monedas separadas, informativa y aislada", async () => {
+    const CA94 = { ...CA, usuarioId: 94 }, CA93 = { ...CA, usuarioId: 93 }, corte = "2026-12-21";
+    const proy = () => proyeccionFlujoLab(1, CA, { corte, granularidad: "SEMANA", periodos: 8 });
+    const gtq = (p: Awaited<ReturnType<typeof proy>>) => p.monedas.find(m => m.moneda === "GTQ")!;
+    const suma = (m: ReturnType<typeof gtq>, c: "entradasCxc" | "salidasCxp" | "pagosProgramados") => [...m.periodos, m.atrasado, m.posterior].reduce((a, x) => a + Number(x[c]), 0);
+    const efectos = async () => ({ asientos: await conteo("cont_asientos", "entidad_id=10"), ingresos: await conteo("tes_ingresos_lab", "entidad_id=10"), cobros: await conteo("fact_cobros", "entidad_id=10"), pagos: await conteo("cxp_pagos"), prog: await conteo("cxp_programacion_lab", "entidad_id=10") });
+    const e0 = await efectos(), p0 = gtq(await proy()), idx = (m: ReturnType<typeof gtq>, c: "entradasCxc" | "salidasCxp" | "pagosProgramados", i: number) => Number(m.periodos[i][c]);
+    // ── CxC: factura a crédito 30 días emitida el 10-dic → vence 2027-01-09 (semana 3 desde el corte)
+    const ambito = { entidadId: 10, usuarioId: 91, admin: false };
+    await guardarCondicion(1, ambito, { clienteId: cliente, tipo: "CREDITO", dias: 30, procedencia: "Condición G14", clave: `cond-g14-${nClave++}-`.padEnd(24, "x") });
+    const fc = await facturaEmitida("2026-12-10", 1000);
+    let m = gtq(await proy());
+    expect(idx(m, "entradasCxc", 2) - idx(p0, "entradasCxc", 2)).toBe(1120);
+    expect(suma(m, "entradasCxc") - suma(p0, "entradasCxc")).toBe(1120);
+    // cobro parcial: solo el saldo restante es cobro futuro; un cobro efectuado NO se cuenta como ingreso futuro
+    const base = { clienteId: cliente, fechaCobro: "2026-12-13", cuentaBancariaId: banco };
+    const k1 = await registrarCobro(actorCobro, 10, { ...base, referencia: "G14-1", claveIdempotencia: "cons-g14-parcial-0001", aplicaciones: [{ facturaId: fc, monto: "420.00" }] });
+    m = gtq(await proy()); expect(idx(m, "entradasCxc", 2) - idx(p0, "entradasCxc", 2)).toBe(700);
+    const k2 = await registrarCobro(actorCobro, 10, { ...base, referencia: "G14-2", claveIdempotencia: "cons-g14-saldo-00001", aplicaciones: [{ facturaId: fc, monto: "700.00" }] });
+    m = gtq(await proy()); expect(suma(m, "entradasCxc") - suma(p0, "entradasCxc")).toBe(0);
+    // reversión del cobro: el saldo vuelve a ser esperado
+    await anularCobro(actorCobro, 10, k2.cobro.id, "Reversión sintética G14");
+    m = gtq(await proy()); expect(idx(m, "entradasCxc", 2) - idx(p0, "entradasCxc", 2)).toBe(700);
+    await registrarCobro(actorCobro, 10, { ...base, referencia: "G14-3", claveIdempotencia: "cons-g14-saldo-00002", aplicaciones: [{ facturaId: fc, monto: "700.00" }] });
+    void k1;
+    // ── CxP: factura Q1,000 con vencimiento 2027-01-02 (semana 2) y otra de Q300 SIN vencimiento
+    const f1 = await registrarFactura(1, 10, actor, { proveedorId: 5, serie: "G", numero: "G14-1", fechaDocumento: "2026-12-15", fechaVencimiento: "2027-01-02", baseNeto: "892.86", ivaMonto: "107.14" });
+    await registrarMonedaFacturaCxpLab(1, 10, actor, f1.factura.id, "GTQ");
+    const f2 = await registrarFactura(1, 10, actor, { proveedorId: 5, serie: "G", numero: "G14-2", fechaDocumento: "2026-12-15", baseNeto: "267.86", ivaMonto: "32.14" });
+    await registrarMonedaFacturaCxpLab(1, 10, actor, f2.factura.id, "GTQ");
+    await contabilizarObligacionCxp(1, CA, { facturaId: f1.factura.id, sinRecepcion: true });
+    m = gtq(await proy());
+    expect(idx(m, "salidasCxp", 1) - idx(p0, "salidasCxp", 1)).toBe(1000);
+    expect(Number(m.sinVencimientoAcreditado.cxp.saldo) - Number(p0.sinVencimientoAcreditado.cxp.saldo)).toBe(300);
+    expect(m.sinVencimientoAcreditado.cxp.documentos - p0.sinVencimientoAcreditado.cxp.documentos).toBe(1);
+    const totalCxp = (x: ReturnType<typeof gtq>) => suma(x, "salidasCxp") + suma(x, "pagosProgramados") + Number(x.sinVencimientoAcreditado.cxp.saldo);
+    const t0 = totalCxp(p0), t1 = totalCxp(m); expect(t1 - t0).toBe(1300);
+    // programación BORRADOR/SOLICITADA no cambia la proyección; AUTORIZADA mueve Q400 a la fecha programada SIN duplicar la obligación
+    const pr = await crearProgramacionPagos(1, CA, { referencia: "Semana G14", fechaProgramada: "2026-12-23", claveIdempotencia: clave("prog"), lineas: [{ facturaId: f1.factura.id, monto: "400.00" }] });
+    let v = 1; v = (await transicionarProgramacionPagos(1, CA, { programacionId: pr.programacionId, accion: "solicitar", version: v })).version;
+    m = gtq(await proy()); expect(idx(m, "pagosProgramados", 0) - idx(p0, "pagosProgramados", 0)).toBe(0);
+    await transicionarProgramacionPagos(1, CA94, { programacionId: pr.programacionId, accion: "autorizar", version: v });
+    m = gtq(await proy());
+    expect(idx(m, "pagosProgramados", 0) - idx(p0, "pagosProgramados", 0)).toBe(400);
+    expect(idx(m, "salidasCxp", 1) - idx(p0, "salidasCxp", 1)).toBe(600);
+    expect(totalCxp(m) - t0).toBe(1300);                                   // la misma obligación, repartida: nunca doble
+    // estructura: monedas separadas, sin saldo proyectado inventado, detalle por origen, atrasados y posteriores aparte
+    const pf = await proy();
+    expect(new Set(pf.monedas.map(x => x.moneda)).size).toBe(pf.monedas.length);
+    for (const mo of pf.monedas) { if (mo.saldoInicialAcreditado === null) expect(mo.periodos.every(x => x.saldoProyectado === null)).toBe(true); else expect(mo.periodos[0].saldoProyectado).not.toBeNull(); }
+    expect(gtq(pf).detalle.some(d => d.origen === "PROGRAMADO" && d.documentoId === f1.factura.id && d.monto === "400.00")).toBe(true);
+    const sem = await proyeccionFlujoLab(1, CA, { corte, granularidad: "MES", periodos: 3 });
+    expect(sem.periodos.length).toBe(3); expect(sem.periodos[0].desde).toBe(corte); expect(sem.periodos[0].hasta).toBe("2026-12-31");
+    expect(Buffer.from(await proyeccionFlujoAExcel(pf)).subarray(0, 2).toString()).toBe("PK");
+    // validaciones, permisos y aislamiento
+    await expect(proyeccionFlujoLab(1, CA, { corte: "2026-13-45" })).rejects.toMatchObject({ codigo: "CAMPO_INVALIDO" });
+    await expect(proyeccionFlujoLab(1, CA, { granularidad: "DIA" })).rejects.toMatchObject({ codigo: "CAMPO_INVALIDO" });
+    await expect(proyeccionFlujoLab(1, CA, { periodos: 99 })).rejects.toMatchObject({ codigo: "CAMPO_INVALIDO" });
+    await expect(proyeccionFlujoLab(1, CA93, { corte })).rejects.toBeTruthy();                             // sin B1
+    const ajena = await proyeccionFlujoLab(2, { entidadId: 20, usuarioId: 98, admin: false }, { corte }).catch(() => null);
+    if (ajena) expect(ajena.monedas.every(x => Number(x.totalHorizonte.entradasCxc) === 0 && x.sinVencimientoAcreditado.cxp.documentos === 0)).toBe(true);
+    // informativa: consultar no escribe nada (la única diferencia son los documentos y movimientos que creó ESTE test)
+    const e1 = await efectos();
+    await proy(); await proy();
+    expect(await efectos()).toEqual(e1);
+    expect(e1.prog - e0.prog).toBe(1);
+  }, 240000);
 
   it.runIf(Number(process.env.R08_FACTURAS ?? 0) > 0)("R08 (MIL-CONSOL-10): carga sintética configurable — mide cartera, antigüedad, estado de cuenta y Mayor (Clientes y Bancos) con escritores reales", async () => {
     const nF = Number(process.env.R08_FACTURAS), pct = Math.min(100, Number(process.env.R08_COBROS_PCT ?? 60)), umbral = Number(process.env.R08_MAX_MS ?? 0);
