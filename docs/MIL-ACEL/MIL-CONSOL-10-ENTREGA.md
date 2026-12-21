@@ -9,12 +9,13 @@ Por decisión de Walter Villagrán se postergan la extracción DBF, la importaci
 | SHA | Contenido |
 |---|---|
 | `2d7264e4` | Pruebas consolidadas E05/E10/E14 y E11 financiero (laboratorio) |
-| (este commit) | Matriz regenerada con evidencia de CONSOL-10 y este documento |
+| `73f31697` | Matriz regenerada con evidencia de CONSOL-10 y este documento (docs)
+| (siguiente) | Escenario de carga sintética R08 configurable | |
 
 ## Pruebas ejecutadas
-- Suite consolidada MariaDB (`recorridos-consolidados.db.test.ts`): **38/38** localmente (antes 36).
+- Suite consolidada MariaDB (`recorridos-consolidados.db.test.ts`): **38/38** localmente (39 con R08 activado).
 - `npx tsc --noEmit --incremental false`: limpio.
-- CI de `2d7264e4`: MIL-ACEL CxC ✔; integración amplia: ver sección CI.
+- CI de `2d7264e4`: MIL-ACEL CxC ✔ (50843885046) e integración amplia ✔ (50843885003, 8/8 jobs).
 
 ## Recorridos completados (con escritores reales, laboratorio sintético)
 - **E05/E10/E14**: cobro parcial, multifactura (parcial + total), un ingreso de Tesorería y un asiento Dr Bancos / Cr Clientes por cobro; rechazos sin efectos (sobreaplicación, factura pagada, factura duplicada, monto cero, otra entidad); idempotencia (misma clave y huella = repetido; misma clave con contenido distinto rechazada); anulación concurrente (3 intentos, 1 efectiva), segunda anulación rechazada, contra-asiento y restauración exacta de cartera, Bancos, Clientes, ingresos y cobros.
@@ -34,6 +35,9 @@ Cada recorrido verifica `auxiliar de cartera = Mayor 1201` y Bancos = ingresos r
 
 ## Pruebas TMS (24 fallas)
 Comparación en el mismo entorno y comando (`npx vitest run src/app/api/empresas`): en `4b38d513` (previo a CONSOL-09) → 24 fallas / 1709 pasan; en HEAD → 24 fallas / 1716 pasan. **Preexistentes e independientes de la consolidación** (5 archivos en `tms/gastos/catalogos` y `tms/planes/*`; entre ellas `expected 400 to be 200` y `Cannot read properties of undefined (reading 'sql')`). Se mantienen identificadas, sin excepciones nuevas.
+
+## R08 — escenario de carga sintética
+Prueba apagada por defecto, al final de la suite consolidada: `R08_FACTURAS=<n> [R08_COBROS_PCT=60] [R08_MAX_MS=0] CONS_E2E=SI … npx vitest run src/lib/contabilidad/consolidacion/recorridos-consolidados.db.test.ts`. Crea n facturas y cobros con los escritores reales y mide cartera, antigüedad, estado de cuenta y Mayor (Clientes/Bancos) (línea `R08_RESULTADO`); `R08_MAX_MS>0` fija un umbral opcional. Corrida de humo local (120 facturas, 72 cobros, MariaDB 10.11): carga 2,6 s, cobros 1,1 s, consultas 5–16 ms. **No es el volumen de Milenium (desconocido); no acredita R08.**
 
 ## Bloqueos empresariales / externos
 - Reglas contables definitivas (D-01…D-07, notas de crédito/débito, IVA, redondeo y diferencia cambiaria): pendiente de Contabilidad; las de laboratorio son sintéticas.

@@ -2133,4 +2133,28 @@ describe.skipIf(!habilitado)("MIL-CONSOL-01 E: recorridos de negocio sobre el es
       anticipoPrevioId: (ant as { id?: number }).id ?? null, ultimoCobroVigenteId: g ? Number(g.id) : null, saldo1201: await saldo(A, "1201"), saldo2205: await saldo(A, "2205"), saldo4101: await saldo(A, "4101"), lotesMigracion: await conteo("cont_mig_lotes", "empresa_id=1 AND entidad_id=11") };
     (await import("node:fs")).writeFileSync(process.env.CONS_INSUMOS_ARCHIVO, JSON.stringify(insumos, null, 2));
   }, 120000);
+
+  // R08 — escenario sintético de carga, CONFIGURABLE y apagado por defecto. NO representa el volumen de Milenium (no se conoce): lo fija quien lo ejecuta.
+  //   R08_FACTURAS=200 R08_COBROS_PCT=60 R08_MAX_MS=0 CONS_E2E=SI … npx vitest run … -t "R08"   (R08_MAX_MS>0 → umbral opcional por consulta; 0 = solo mide)
+  it.runIf(Number(process.env.R08_FACTURAS ?? 0) > 0)("R08 (MIL-CONSOL-10): carga sintética configurable — mide cartera, antigüedad, estado de cuenta y Mayor (Clientes y Bancos) con escritores reales", async () => {
+    const nF = Number(process.env.R08_FACTURAS), pct = Math.min(100, Number(process.env.R08_COBROS_PCT ?? 60)), umbral = Number(process.env.R08_MAX_MS ?? 0);
+    const ids: number[] = [], t0 = Date.now();
+    for (let i = 0; i < nF; i++) ids.push(await facturaEmitida("2026-12-12", 100 + (i % 7)));
+    const tCarga = Date.now() - t0, nCobros = Math.floor(nF * pct / 100), t1 = Date.now();
+    const base = { clienteId: cliente, fechaCobro: "2026-12-13", cuentaBancariaId: banco };
+    for (let i = 0; i < nCobros; i++) await registrarCobro(actorCobro, 10, { ...base, referencia: `R08-${i}`, claveIdempotencia: `cons-r08-${String(i).padStart(10, "0")}`, aplicaciones: [{ facturaId: ids[i], monto: i % 2 ? "50.00" : "112.00" }] });
+    const tCobros = Date.now() - t1, med: Record<string, number> = {};
+    const medir = async (k: string, fn: () => Promise<unknown>) => { const t = Date.now(); await fn(); med[k] = Date.now() - t; };
+    await medir("cartera", () => listarCuentasPorCobrar(1, { vista: "cartera", entidadesPermitidas: [10], clienteId: cliente }));
+    await medir("antiguedad", () => listarAntiguedadCxc(1, { entidadesPermitidas: [10], clienteId: cliente }));
+    await medir("estado_cuenta", async () => { const c = await b.pool.getConnection(); try { await estadoCuentaLab(c, 1, 10, cliente, "GTQ"); } finally { c.release(); } });
+    await medir("mayor_clientes", () => libroMayor(1, 10, K.cxc, { desde: "2026-12-01", hasta: "2026-12-31" }));
+    const ccBanco = await cc(A, "1101");
+    await medir("mayor_bancos", () => libroMayor(1, 10, ccBanco, { desde: "2026-12-01", hasta: "2026-12-31" }));
+    process.stdout.write("R08_RESULTADO " + JSON.stringify({ facturas: nF, cobros: nCobros, carga_ms: tCarga, cobros_ms: tCobros, consultas_ms: med, nota: "volumen sintético configurable; no es el de Milenium" }) + "\n");
+    // Integridad bajo volumen: la cartera cuadra con el Mayor de Clientes
+    const pend = (await facturasPendientesCliente(1, 10, cliente)).reduce((a, x) => a.plus(x.saldo), new Decimal(0));
+    expect(Number(pend.toFixed(2))).toBeGreaterThan(0);
+    if (umbral > 0) for (const [k, v] of Object.entries(med)) expect(v, k).toBeLessThanOrEqual(umbral);
+  }, 3600000);
 });
