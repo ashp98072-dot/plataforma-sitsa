@@ -1007,6 +1007,60 @@ try {
     await ctx93.close();
   });
 
+  // D05 (MIL-CONSOL-11 B): recorrido de punta a punta, CONTADO y CRÉDITO, con la interfaz y la API reales
+  if (insumos.d05) await enSeccion('D05 contado y crédito', async () => {
+    const d = insumos.d05, RC = '/api/empresas/qa/contabilidad/cxc', FL = '/api/empresas/qa/contabilidad/reportes-lab/flujo-efectivo';
+    const ctxAdm = await browser.newContext(); await ctxAdm.addCookies([{ name: 'sitsa_session', value: await new SignJWT({ id: 91, username: 'u91', sessionId: crypto.randomUUID(), rol: 'Admin', accesoTodas: true, empresaId: 1, empresaSlug: 'qa', empresaNombre: 'Empresa sintética', authAt: now, lastActivityAt: now }).setProtectedHeader({ alg: 'HS256' }).setIssuedAt(now).setExpirationTime(now + 3600).sign(new TextEncoder().encode(secret)), url: BASE }]);
+    const cnt = async (t, w = '1=1') => Number((await qd(`SELECT COUNT(*) n FROM ${t} WHERE ${w}`))[0].n);
+    const emitir = (id, numero) => http(ctxAdm, 'POST', `/api/empresas/qa/facturacion/facturas/${id}/emitir`, { numeroFactura: numero });
+    const cond = (tipo, dias, clave) => http(ctxA, 'POST', `${RC}/condiciones-lab?entidad=${E}`, { accion: 'condicion', clienteId: insumos.clienteId, tipo, ...(dias ? { dias } : {}), procedencia: 'Condición del recorrido D05', clave });
+    const cobrar = (f, monto, ref, clave) => http(ctxA, 'POST', `${RC}/cobros-aplicados?entidad=${E}`, { clienteId: insumos.clienteId, fechaCobro: '2026-12-13', referencia: ref, claveIdempotencia: clave, cuentaBancariaId: insumos.cuentaBancariaId, aplicaciones: [{ facturaId: f, monto }] });
+    const flujo = async () => { const r = await http(ctxA, 'GET', `${FL}?entidad=${E}&corte=2026-12-21&granularidad=SEMANA&periodos=8`); const m = (r.json?.monedas ?? []).find(x => x.moneda === 'GTQ'); const tot = c => m ? [...m.periodos, m.atrasado, m.posterior].reduce((a, x) => a + Number(x[c]), 0) : 0; return { st: r.status, entradas: tot('entradasCxc'), sinVenc: m ? Number(m.sinVencimientoAcreditado.cxc.saldo) : 0 }; };
+    const saldoFact = async id => Number((await qd('SELECT f.monto_total - COALESCE((SELECT SUM(a.monto) FROM fact_cobro_aplicaciones a JOIN fact_cobros c ON c.id=a.cobro_id WHERE a.factura_id=f.id AND c.estado<>\'ANULADO\'),0) s FROM fact_facturas f WHERE f.id=?', [id]))[0]?.s ?? NaN);
+    const m0 = { cxc: await saldo('1201'), banco: await saldo('1101'), ing: await cnt('tes_ingresos_lab', `entidad_id=${E} AND estado='REGISTRADO'`), cobros: await cnt('fact_cobros', `entidad_id=${E} AND estado<>'ANULADO'`) };
+    // ── CRÉDITO: condición → emisión → vencimiento → cartera (flujo) → cobro parcial → cobro del saldo → conciliación → Mayor
+    const f0 = await flujo();
+    check('D05 crédito: la condición a 30 días se acredita (201)', (await cond('CREDITO', 30, 'nav-d05-cond-credito-01')).status === 201);
+    const em = await emitir(d.credito, 'F-NAV-D05-1');
+    check('D05 crédito: la emisión real responde 200 y deja la factura Emitida', em.status === 200 && (await qd('SELECT estado_admin e FROM fact_facturas WHERE id=?', [d.credito]))[0].e === 'Emitida', em.json);
+    const ve = (await qd('SELECT condicion_tipo t, condicion_dias dd, DATE_FORMAT(fecha_vencimiento,\'%Y-%m-%d\') v FROM cxc_emision_vencimiento_lab WHERE factura_id=?', [d.credito]))[0];
+    check('D05 crédito: el vencimiento es emisión + 30 días (2027-01-09) y la condición quedó registrada', ve?.t === 'CREDITO' && Number(ve.dd) === 30 && ve.v === '2027-01-09', ve);
+    check('D05 crédito: la emisión contabiliza la venta (Clientes +1,120) sin ingresar dinero', Math.abs((await saldo('1201')) - m0.cxc - 1120) < 0.005 && (await cnt('tes_ingresos_lab', `entidad_id=${E} AND estado='REGISTRADO'`)) === m0.ing);
+    const f1 = await flujo();
+    check('D05 crédito: la proyección de flujo muestra el cobro esperado de Q1,120 en su semana de vencimiento', f1.st === 200 && Math.abs(f1.entradas - f0.entradas - 1120) < 0.005, { f0, f1 });
+    await page.goto(`${BASE}/e/qa/contabilidad/flujo-efectivo`, { waitUntil: 'domcontentloaded', timeout: T }); await page.getByLabel('Entidad fiscal').selectOption(String(E)); await page.getByTestId('fl-aviso').waitFor({ timeout: 60000 }); await foto('d05-flujo-credito');
+    const p1 = await cobrar(d.credito, '420.00', 'NAV-D05-1', 'nav-d05-cobro-parcial-01');
+    check('D05 crédito: el cobro parcial de 420.00 responde 201 y deja saldo 700.00', p1.status === 201 && Math.abs(await saldoFact(d.credito) - 700) < 0.005, p1.json);
+    const f2 = await flujo(); check('D05 crédito: el cobro efectuado deja de ser cobro futuro (flujo +700)', Math.abs(f2.entradas - f0.entradas - 700) < 0.005, { f0, f2 });
+    const p1r = await cobrar(d.credito, '420.00', 'NAV-D05-1', 'nav-d05-cobro-parcial-01');
+    check('D05 crédito: repetir el cobro con la misma clave no duplica nada', (p1r.status === 200 || p1r.status === 201) && (await cnt('fact_cobros', `entidad_id=${E} AND estado<>'ANULADO'`)) === m0.cobros + 1, p1r.json);
+    const p2 = await cobrar(d.credito, '700.00', 'NAV-D05-2', 'nav-d05-cobro-saldo-001');
+    check('D05 crédito: el cobro del saldo (700.00) responde 201 y la cartera queda en 0', p2.status === 201 && Math.abs(await saldoFact(d.credito)) < 0.005, p2.json);
+    check('D05 crédito: sobrecobro rechazado sin efectos', (await cobrar(d.credito, '0.01', 'NAV-D05-X', 'nav-d05-cobro-exceso-01')).status >= 400 && (await cnt('fact_cobros', `entidad_id=${E} AND estado<>'ANULADO'`)) === m0.cobros + 2);
+    const f3 = await flujo(); check('D05 crédito: con la cartera cobrada el flujo vuelve al valor inicial', Math.abs(f3.entradas - f0.entradas) < 0.005, { f0, f3 });
+    const ext = await http(ctxA, 'POST', `/api/empresas/qa/contabilidad/tesoreria/importacion-extractos/importar?entidad=${E}`, { cuentaBancariaId: insumos.cuentaBancariaId, nombreArchivo: 'd05.csv', contenidoTexto: 'fecha,descripcion,referencia,monto\n2026-12-13,Deposito cliente 1,NAV-D05-1,420.00\n2026-12-13,Deposito cliente 2,NAV-D05-2,700.00\n', saldoInicial: '0.00', saldoFinal: '1120.00', mapeo: { tipo: 'CSV', delimitador: ',', tieneEncabezado: true, formatoFecha: 'AAAA-MM-DD', separadorDecimal: '.', columnas: { fecha: 'fecha', descripcion: 'descripcion', referencia: 'referencia', monto: 'monto' } } });
+    check('D05 crédito: el extracto sintético con los dos depósitos se importa (201)', ext.status === 201 && ext.json?.extracto?.lineas === 2, ext.json);
+    const co = await http(ctxA, 'POST', `/api/empresas/qa/contabilidad/tesoreria/extractos/${ext.json.extracto.id}/conciliar-ingresos?entidad=${E}`, {});
+    check('D05 crédito: la conciliación automática concilia los 2 ingresos con sus líneas', co.status === 200 && co.json?.resultado?.conciliadas === 2, co.json);
+    check('D05 crédito: Mayor — Clientes vuelve al inicial y Banco sube 1,120 con un ingreso por cobro (2)', Math.abs((await saldo('1201')) - m0.cxc) < 0.005 && Math.abs((await saldo('1101')) - m0.banco - 1120) < 0.005 && (await cnt('tes_ingresos_lab', `entidad_id=${E} AND estado='REGISTRADO'`)) === m0.ing + 2);
+    // ── CONTADO: condición → emisión → confirmación bancaria (solo evidencia) → cobro (único escritor del ingreso)
+    check('D05 contado: la condición CONTADO se acredita (201)', (await cond('CONTADO', null, 'nav-d05-cond-contado-01')).status === 201);
+    const emc = await emitir(d.contado, 'F-NAV-D05-2');
+    check('D05 contado: la emisión real responde 200', emc.status === 200, emc.json);
+    const vc = (await qd('SELECT condicion_tipo t, DATE_FORMAT(fecha_vencimiento,\'%Y-%m-%d\') v FROM cxc_emision_vencimiento_lab WHERE factura_id=?', [d.contado]))[0];
+    check('D05 contado: vence el día de emisión', vc?.t === 'CONTADO' && vc.v === '2026-12-12', vc);
+    const m1 = { banco: await saldo('1101'), ing: await cnt('tes_ingresos_lab', `entidad_id=${E} AND estado='REGISTRADO'`), cobros: await cnt('fact_cobros', `entidad_id=${E} AND estado<>'ANULADO'`), asientos: await cnt('cont_asientos', `entidad_id=${E}`) };
+    const ck = { cuentaBancariaId: insumos.cuentaBancariaId, monto: '560.00', fechaAcreditacion: '2026-12-12', referencia: 'BOL-NAV-D05', observaciones: null, idempotencyKey: 'nav-d05-confirmacion-01' };
+    const cf = await http(ctxA, 'POST', `/api/empresas/qa/facturacion/facturas/${d.contado}/confirmaciones-bancarias`, ck);
+    check('D05 contado: la confirmación bancaria se registra (201)', cf.status === 201 || cf.status === 200, cf.json);
+    check('D05 contado: la confirmación es SOLO evidencia — sin ingreso, cobro, asiento ni cambio en Banco', (await cnt('tes_ingresos_lab', `entidad_id=${E} AND estado='REGISTRADO'`)) === m1.ing && (await cnt('fact_cobros', `entidad_id=${E} AND estado<>'ANULADO'`)) === m1.cobros && (await cnt('cont_asientos', `entidad_id=${E}`)) === m1.asientos && Math.abs((await saldo('1101')) - m1.banco) < 0.005);
+    const cr = await cobrar(d.contado, '560.00', 'NAV-D05-3', 'nav-d05-cobro-contado-01');
+    check('D05 contado: el cobro (único escritor) crea EXACTAMENTE un ingreso y un cobro; Banco +560', cr.status === 201 && (await cnt('tes_ingresos_lab', `entidad_id=${E} AND estado='REGISTRADO'`)) === m1.ing + 1 && (await cnt('fact_cobros', `entidad_id=${E} AND estado<>'ANULADO'`)) === m1.cobros + 1 && Math.abs((await saldo('1101')) - m1.banco - 560) < 0.005, cr.json);
+    check('D05 contado: la confirmación repetida con la misma clave no duplica nada', [200, 201].includes((await http(ctxA, 'POST', `/api/empresas/qa/facturacion/facturas/${d.contado}/confirmaciones-bancarias`, ck)).status) && (await cnt('fact_pago_confirmaciones', `factura_id=${d.contado} AND estado='CONFIRMADA'`)) === 1 && (await cnt('tes_ingresos_lab', `entidad_id=${E} AND estado='REGISTRADO'`)) === m1.ing + 1);
+    check('D05 contado: otra empresa no confirma ni cobra sobre la factura', (await http(ctxB, 'POST', `/api/empresas/qb/facturacion/facturas/${d.contado}/confirmaciones-bancarias`, { ...ck, idempotencyKey: 'nav-d05-confirmacion-aj' })).status >= 400 && (await http(ctxB, 'POST', `/api/empresas/qb/contabilidad/cxc/cobros-aplicados?entidad=20`, { clienteId: insumos.clienteId, fechaCobro: '2026-12-13', referencia: 'AJ', claveIdempotencia: 'nav-d05-cobro-ajeno-001', cuentaBancariaId: insumos.cuentaBancariaId, aplicaciones: [{ facturaId: d.contado, monto: '1.00' }] })).status >= 400);
+    await ctxAdm.close();
+  });
+
   // Recorrido de CIERRE CONTABLE en la base consolidada: precierre desde la pantalla; período vacío y lejano para no alterar el resto de la prueba
   await page.goto(`${BASE}/e/qa/contabilidad/estados`, { waitUntil: 'domcontentloaded', timeout: T });
   await page.getByTestId('entidad').selectOption(String(E)); await page.getByTestId('tab-cierre').click();
