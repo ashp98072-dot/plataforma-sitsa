@@ -57,6 +57,9 @@ function SeleccionContable({ slug }: { slug: string }) {
     <a className="underline" href={`/e/${encodeURIComponent(slug)}/contabilidad/operaciones`}>Operaciones → Contabilidad (laboratorio)</a>
     <a className="underline" href={`/e/${encodeURIComponent(slug)}/contabilidad/numeraciones`}>Numeraciones configurables (laboratorio)</a>
     <a className="underline" href={`/e/${encodeURIComponent(slug)}/contabilidad/catalogo-grupos`}>Catálogo por grupos 1–5 (laboratorio)</a>
+    <a className="underline" href={`/e/${encodeURIComponent(slug)}/contabilidad/roles-cuentas`}>Cuentas por rol (laboratorio)</a>
+    <a className="underline" href={`/e/${encodeURIComponent(slug)}/contabilidad/ajustes`}>Ajustes contables (laboratorio)</a>
+    <a className="underline" href={`/e/${encodeURIComponent(slug)}/contabilidad/tesoreria-adjuntos`}>Documentos de respaldo de Tesorería (laboratorio)</a>
     <p>Se usa la empresa donde ingresaste. Los permisos se administran en Administración → Usuarios.</p>
     {entidades.length > 1 ? <label>Libro contable <select aria-label="Libro contable" value={seleccion} onChange={(e) => setSeleccion(e.target.value)} className="rounded border border-[var(--border)] bg-[var(--input)] p-2">
       <option value="">Seleccionar libro</option>

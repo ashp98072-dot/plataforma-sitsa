@@ -1,4 +1,6 @@
-import { listarAjustesLab, registrarAjusteLab, revertirAjusteLab } from "@/lib/contabilidad/ajustes-contables-lab";
+import { emitirAutorizacionContenidoLab, listarAutorizacionesContenidoLab, revocarAutorizacionContenidoLab } from "@/lib/contabilidad/autorizaciones-contenido-lab";
+import { asignarRolControladoLab, estadoRolesLab, historialRolLab, huellaContenidoRol } from "@/lib/contabilidad/cuentas-rol-control-lab";
+import { huellaContenidoAjuste, huellaContenidoReverso, listarAjustesLab, registrarAjusteLab, revertirAjusteLab } from "@/lib/contabilidad/ajustes-contables-lab";
 import { NextResponse } from "next/server";
 import { requireTenantModulo } from "@/lib/tenant";
 import { AccesoContable, ambitoDesdeRequest } from "../ambito";
@@ -18,7 +20,7 @@ export async function operacionesHttp(req: Request, slug: string, ruta: string[]
   if (g.error) { g.error.headers.set("Cache-Control", NO_STORE["Cache-Control"]); return g.error as NextResponse; }
   try {
     const sp = new URL(req.url).searchParams;
-    for (const k of sp.keys()) if (!["entidad", "tipo", "hasta", "linea", "desde", "proveedor", "corte", "moneda", "formato"].includes(k)) throw new AccesoContable("Parámetro no admitido.", 400);
+    for (const k of sp.keys()) if (!["entidad", "tipo", "hasta", "linea", "desde", "proveedor", "corte", "moneda", "formato", "rol"].includes(k)) throw new AccesoContable("Parámetro no admitido.", 400);
     const [a, b, c] = ruta;
     if (a === "catalogo" && m === "GET") return json({ catalogo: catalogoPublico() });
     const ambito = ambitoDesdeRequest(req, g.session), e = g.empresa.id;
@@ -46,8 +48,20 @@ export async function operacionesHttp(req: Request, slug: string, ruta: string[]
     if (a === "cxp" && b === "programacion" && c === "transicion" && m === "POST") { const x = await cuerpo(req); return json(await transicionarProgramacionPagos(e, ambito, { programacionId: x.programacionId, accion: x.accion, version: x.version, motivo: x.motivo })); }
     if (a === "cxp" && b === "programacion" && c === "vincular-pago" && m === "POST") { const x = await cuerpo(req); return json(await vincularPagoProgramacion(e, ambito, { programacionId: x.programacionId, facturaId: x.facturaId, pagoId: x.pagoId })); }
     if (a === "ajustes" && !b && m === "GET") return json({ ajustes: await listarAjustesLab(e, ambito) });
-    if (a === "ajustes" && !b && m === "POST") { const x = await cuerpo(req); return json(await registrarAjusteLab(e, g.session.username, ambito, { tipo: x.tipo, fecha: x.fecha, motivo: x.motivo, respaldoRef: x.respaldoRef, respaldoSha256: x.respaldoSha256, lineas: x.lineas, autorizadoPor: x.autorizadoPor, clave: x.clave }), 201); }
-    if (a === "ajustes" && b === "revertir" && m === "POST") { const x = await cuerpo(req); return json(await revertirAjusteLab(e, g.session.username, ambito, { ajusteId: x.ajusteId, fecha: x.fecha, motivo: x.motivo, autorizadoPor: x.autorizadoPor })); }
+    // MIL-CONSOL-11: el autorizador NUNCA lo indica el cliente; sale de una autorización emitida por la segunda persona desde su propia sesión.
+    const sinAutorizadorCliente = (x: Record<string, unknown>) => { if (x.autorizadoPor !== undefined) throw new AccesoContable("El autorizador no se indica: la segunda persona emite su autorización desde su propia sesión.", 400); };
+    if (a === "ajustes" && !b && m === "POST") { const x = await cuerpo(req); sinAutorizadorCliente(x); return json(await registrarAjusteLab(e, g.session.username, ambito, { tipo: x.tipo, fecha: x.fecha, motivo: x.motivo, respaldoRef: x.respaldoRef, respaldoSha256: x.respaldoSha256, lineas: x.lineas, autorizacionId: x.autorizacionId ?? 0, clave: x.clave }), 201); }
+    if (a === "ajustes" && b === "revertir" && m === "POST") { const x = await cuerpo(req); sinAutorizadorCliente(x); return json(await revertirAjusteLab(e, g.session.username, ambito, { ajusteId: x.ajusteId, fecha: x.fecha, motivo: x.motivo, autorizacionId: x.autorizacionId ?? 0 })); }
+    if (a === "roles-control" && !b && m === "GET") return json(await estadoRolesLab(e, ambito));
+    if (a === "roles-control" && b === "historial" && m === "GET") return json({ historial: await historialRolLab(e, ambito, String(sp.get("rol") ?? "")) });
+    if (a === "roles-control" && b === "asignar" && m === "POST") { const x = await cuerpo(req); sinAutorizadorCliente(x); return json(await asignarRolControladoLab(e, ambito, { rol: x.rol, cuentaId: x.cuentaId, vigenteDesde: x.vigenteDesde, motivo: x.motivo, autorizacionId: x.autorizacionId ?? 0, clave: x.clave }), 201); }
+    if (a === "autorizaciones" && !b && m === "GET") return json({ autorizaciones: await listarAutorizacionesContenidoLab(e, ambito) });
+    if (a === "autorizaciones" && !b && m === "POST") {
+      const x = await cuerpo(req), k = (x.contenido ?? {}) as Record<string, unknown>;
+      const huella = x.operacion === "A09_ROL" ? huellaContenidoRol(k as never) : x.operacion === "B14_AJUSTE" ? huellaContenidoAjuste(k as never) : x.operacion === "B14_REVERSO" ? huellaContenidoReverso(k as never) : "";
+      return json(await emitirAutorizacionContenidoLab(e, ambito, String(x.operacion), huella), 201);
+    }
+    if (a === "autorizaciones" && b === "revocar" && m === "POST") { const x = await cuerpo(req); return json(await revocarAutorizacionContenidoLab(e, ambito, Number(x.autorizacionId))); }
     if (a === "activos") {
       if (b === "aprobar-regla" && m === "POST") { const x = await cuerpo(req); return json(await aprobarReglaLaboratorio(e, ambito, x.categoria)); }
       if (b === "depreciar" && m === "POST") { const x = await cuerpo(req); return json(await depreciarPeriodo(e, ambito, { periodo: x.periodo, centroId: x.centroId, confirmarEntidad: x.confirmarEntidad }), 201); }

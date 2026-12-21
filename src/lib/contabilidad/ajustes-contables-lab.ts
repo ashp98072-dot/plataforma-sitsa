@@ -14,6 +14,7 @@ import { registrarAsientoTx } from "@/lib/contabilidad/asientos";
 import { bloquearAmbito, type AmbitoContable } from "@/lib/contabilidad/ambito";
 import { autorizarFiscalB1Tx } from "@/lib/contabilidad/autorizacion-fiscal-b1";
 import { cuentaImputableTx } from "@/lib/contabilidad/cuentas-rol-control-lab";
+import { consumirAutorizacionTx, huellaContenido } from "@/lib/contabilidad/autorizaciones-contenido-lab";
 import { conTx, exigirGestionTx } from "@/lib/contabilidad/estados/estados";
 import { esLaboratorioTx } from "@/lib/contabilidad/motor";
 import { ErrorOperaciones } from "@/lib/contabilidad/operaciones/operaciones";
@@ -36,22 +37,32 @@ async function inicioTx(c: PoolConnection, empresaId: number, ambito: AmbitoCont
   if (!(await esLaboratorioTx(c))) throw new ErrorOperaciones("Funcionalidad de laboratorio: la base no está marcada como laboratorio.", "LABORATORIO_NO_DISPONIBLE", 404);
 }
 
-export type EntradaAjuste = { tipo: unknown; fecha: unknown; motivo: unknown; respaldoRef: unknown; respaldoSha256?: unknown; lineas: unknown; autorizadoPor: unknown; clave: unknown };
+export type EntradaAjuste = { tipo: unknown; fecha: unknown; motivo: unknown; respaldoRef: unknown; respaldoSha256?: unknown; lineas: unknown; autorizadoPor?: unknown; autorizacionId?: unknown; clave: unknown };
+
+/** Huella del CONTENIDO del ajuste (sin autorizador): liga la autorización de la segunda persona. Normaliza igual que registrarAjusteLab. */
+export function huellaContenidoAjuste(d: EntradaAjuste) {
+  const sha = d.respaldoSha256 == null || d.respaldoSha256 === "" ? null : String(d.respaldoSha256).toLowerCase();
+  const lineas = Array.isArray(d.lineas) ? (d.lineas as { cuentaId: unknown; debe?: unknown; haber?: unknown }[]).map(l => [idv(l.cuentaId, "Cuenta"), m2(l.debe ?? 0).toFixed(2), m2(l.haber ?? 0).toFixed(2)]) : [];
+  return huellaContenido("B14_AJUSTE", [String(d.tipo), iso(d.fecha), txt(d.motivo, "Motivo", 10, 500), txt(d.respaldoRef, "Documento de respaldo", 3, 120), sha, lineas]);
+}
+export const huellaContenidoReverso = (d: { ajusteId: unknown; fecha: unknown; motivo: unknown }) => huellaContenido("B14_REVERSO", [idv(d.ajusteId, "Ajuste"), iso(d.fecha), txt(d.motivo, "Motivo del reverso", 10, 500)]);
 
 export async function registrarAjusteLab(empresaId: number, usuario: string, ambito: AmbitoContable, d: EntradaAjuste) {
   const tipo = String(d.tipo); if (!(TIPOS_AJUSTE as readonly string[]).includes(tipo)) throw new ErrorOperaciones("Tipo de ajuste desconocido.", "TIPO_AJUSTE_DESCONOCIDO", 400);
   const fecha = iso(d.fecha), motivo = txt(d.motivo, "Motivo", 10, 500), respaldoRef = txt(d.respaldoRef, "Documento de respaldo", 3, 120);
   const sha = d.respaldoSha256 == null || d.respaldoSha256 === "" ? null : String(d.respaldoSha256).toLowerCase(); if (sha !== null && !/^[0-9a-f]{64}$/.test(sha)) throw new ErrorOperaciones("SHA-256 del respaldo inválido.", "CAMPO_INVALIDO", 400);
-  const autorizadoPor = idv(d.autorizadoPor, "Autorizador"), clave = clv(d.clave);
+  const autorizacionId = d.autorizacionId == null ? null : idv(d.autorizacionId, "Autorización");
+  let autorizadoPor = autorizacionId !== null ? 0 : idv(d.autorizadoPor, "Autorizador"); const clave = clv(d.clave);
   if (!Array.isArray(d.lineas) || d.lineas.length < 2 || d.lineas.length > 100) throw new ErrorOperaciones("El ajuste necesita entre 2 y 100 líneas.", "CAMPO_INVALIDO", 400);
   const lineas = (d.lineas as { cuentaId: unknown; debe?: unknown; haber?: unknown }[]).map(l => ({ cuentaId: idv(l.cuentaId, "Cuenta"), debe: m2(l.debe ?? 0), haber: m2(l.haber ?? 0) }));
   if (lineas.some(l => (l.debe.gt(0) ? 1 : 0) + (l.haber.gt(0) ? 1 : 0) !== 1)) throw new ErrorOperaciones("Cada línea debe tener un solo lado positivo.", "CAMPO_INVALIDO", 400);
   if (!lineas.reduce((a, l) => a.plus(l.debe), new Decimal(0)).eq(lineas.reduce((a, l) => a.plus(l.haber), new Decimal(0)))) throw new ErrorOperaciones("El ajuste no cuadra (debe ≠ haber).", "AJUSTE_DESCUADRADO", 400);
-  const huella = createHash("sha256").update(JSON.stringify([tipo, fecha, motivo, respaldoRef, sha, autorizadoPor, lineas.map(l => [l.cuentaId, l.debe.toFixed(2), l.haber.toFixed(2)])])).digest("hex");
+  const huella = createHash("sha256").update(JSON.stringify([tipo, fecha, motivo, respaldoRef, sha, autorizacionId !== null ? `aut:${autorizacionId}` : autorizadoPor, lineas.map(l => [l.cuentaId, l.debe.toFixed(2), l.haber.toFixed(2)])])).digest("hex");
   return conTx(async c => {
     await inicioTx(c, empresaId, ambito);
     const [prev] = await c.query<RowDataPacket[]>("SELECT id, huella, asiento_id FROM cont_ajustes_lab WHERE empresa_id=? AND entidad_id=? AND clave=? FOR UPDATE", [empresaId, ambito.entidadId, clave]);
     if (prev.length) { if (prev[0].huella !== huella) throw new ErrorOperaciones("La clave ya se usó con otro contenido.", "CLAVE_REUTILIZADA"); return { ajusteId: Number(prev[0].id), asientoId: Number(prev[0].asiento_id), repetido: true }; }
+    if (autorizacionId !== null) autorizadoPor = await consumirAutorizacionTx(c, empresaId, ambito.entidadId, autorizacionId, "B14_AJUSTE", huellaContenidoAjuste(d), ambito.usuarioId);
     await autorizadorTx(c, empresaId, ambito, autorizadoPor);
     for (const id of [...new Set(lineas.map(l => l.cuentaId))].sort((a, b) => a - b)) await cuentaImputableTx(c, empresaId, ambito.entidadId, id);
     const [r] = await c.execute<ResultSetHeader>("INSERT INTO cont_ajustes_lab (empresa_id, entidad_id, tipo, fecha, motivo, respaldo_ref, respaldo_sha256, creado_por, autorizado_por, clave, huella) VALUES (?,?,?,?,?,?,?,?,?,?,?)",
@@ -65,14 +76,16 @@ export async function registrarAjusteLab(empresaId: number, usuario: string, amb
   });
 }
 
-export async function revertirAjusteLab(empresaId: number, usuario: string, ambito: AmbitoContable, d: { ajusteId: unknown; fecha: unknown; motivo: unknown; autorizadoPor: unknown }) {
-  const ajusteId = idv(d.ajusteId, "Ajuste"), fecha = iso(d.fecha), motivo = txt(d.motivo, "Motivo del reverso", 10, 500), autorizadoPor = idv(d.autorizadoPor, "Autorizador");
+export async function revertirAjusteLab(empresaId: number, usuario: string, ambito: AmbitoContable, d: { ajusteId: unknown; fecha: unknown; motivo: unknown; autorizadoPor?: unknown; autorizacionId?: unknown }) {
+  const ajusteId = idv(d.ajusteId, "Ajuste"), fecha = iso(d.fecha), motivo = txt(d.motivo, "Motivo del reverso", 10, 500);
+  const autorizacionId = d.autorizacionId == null ? null : idv(d.autorizacionId, "Autorización"); let autorizadoPor = autorizacionId !== null ? 0 : idv(d.autorizadoPor, "Autorizador");
   return conTx(async c => {
     await inicioTx(c, empresaId, ambito);
     const [a] = await c.query<RowDataPacket[]>("SELECT id, estado, asiento_id, DATE_FORMAT(fecha,'%Y-%m-%d') fecha FROM cont_ajustes_lab WHERE empresa_id=? AND entidad_id=? AND id=? FOR UPDATE", [empresaId, ambito.entidadId, ajusteId]);
     if (!a[0]) throw new ErrorOperaciones("Ajuste no encontrado en esta entidad.", "AJUSTE_NO_ENCONTRADO", 404);
     if (a[0].estado !== "VIGENTE") throw new ErrorOperaciones("El ajuste ya fue revertido.", "AJUSTE_YA_REVERTIDO");
     if (fecha < String(a[0].fecha)) throw new ErrorOperaciones("El reverso no puede ser anterior al ajuste.", "REVERSO_FECHA_ANTERIOR");
+    if (autorizacionId !== null) autorizadoPor = await consumirAutorizacionTx(c, empresaId, ambito.entidadId, autorizacionId, "B14_REVERSO", huellaContenidoReverso({ ajusteId, fecha, motivo }), ambito.usuarioId);
     await autorizadorTx(c, empresaId, ambito, autorizadoPor);
     const [det] = await c.query<RowDataPacket[]>("SELECT cuenta_id, debe, haber FROM cont_asiento_detalle WHERE empresa_id=? AND entidad_id=? AND asiento_id=? ORDER BY id", [empresaId, ambito.entidadId, a[0].asiento_id]);
     if (!det.length) throw new ErrorOperaciones("El asiento del ajuste no tiene detalle.", "AJUSTE_SIN_DETALLE");

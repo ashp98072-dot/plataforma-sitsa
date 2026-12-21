@@ -11,6 +11,7 @@ import type { PoolConnection, RowDataPacket } from "mysql2/promise";
 import { registrarAuditoriaTx } from "@/lib/auditoria";
 import { bloquearAmbito, type AmbitoContable } from "@/lib/contabilidad/ambito";
 import { autorizarFiscalB1Tx } from "@/lib/contabilidad/autorizacion-fiscal-b1";
+import { consumirAutorizacionTx, huellaContenido } from "@/lib/contabilidad/autorizaciones-contenido-lab";
 import { ROLES_CONTABLES } from "@/lib/contabilidad/cuentas-rol";
 import { ROLES_MOTOR } from "@/lib/contabilidad/evento-snapshot";
 import { conTx, exigirGestionTx } from "@/lib/contabilidad/estados/estados";
@@ -21,7 +22,9 @@ const ROLES = [...ROLES_CONTABLES, ...ROLES_MOTOR] as readonly string[];
 const iso = (v: unknown) => typeof v === "string" && /^\d{4}-\d{2}-\d{2}$/.test(v) && !Number.isNaN(Date.parse(`${v}T12:00:00Z`)) ? v : (() => { throw new ErrorOperaciones("Vigencia inválida (AAAA-MM-DD).", "FECHA_INVALIDA", 400); })();
 const txt = (v: unknown, n: string, min: number, max: number) => { const s = typeof v === "string" ? v.trim() : ""; if (s.length < min || s.length > max) throw new ErrorOperaciones(`${n} inválido (${min}-${max} caracteres).`, "CAMPO_INVALIDO", 400); return s; };
 
-export type EntradaRol = { rol: unknown; cuentaId: unknown; vigenteDesde: unknown; motivo: unknown; autorizadoPor: unknown; clave: unknown };
+export type EntradaRol = { rol: unknown; cuentaId: unknown; vigenteDesde: unknown; motivo: unknown; autorizadoPor?: unknown; autorizacionId?: unknown; clave: unknown };
+/** Huella del CONTENIDO (sin autorizador): es lo que liga la autorización de la segunda persona. */
+export const huellaContenidoRol = (d: { rol: unknown; cuentaId: unknown; vigenteDesde: unknown; motivo: unknown }) => huellaContenido("A09_ROL", [String(d.rol), Number(d.cuentaId), String(d.vigenteDesde), typeof d.motivo === "string" ? d.motivo.trim() : d.motivo]);
 
 export async function cuentaImputableTx(c: PoolConnection, empresaId: number, entidadId: number, cuentaId: number) {
   const [r] = await c.query<RowDataPacket[]>(`SELECT cu.id, cu.activa, COALESCE(j.imputable,1) imputable,
@@ -36,16 +39,19 @@ export async function cuentaImputableTx(c: PoolConnection, empresaId: number, en
 export async function asignarRolControladoLab(empresaId: number, ambito: AmbitoContable, d: EntradaRol) {
   const rol = String(d.rol); if (!ROLES.includes(rol)) throw new ErrorOperaciones("Rol desconocido.", "ROL_DESCONOCIDO", 400);
   const cuentaId = Number(d.cuentaId); if (!Number.isSafeInteger(cuentaId) || cuentaId < 1) throw new ErrorOperaciones("Cuenta inválida.", "CAMPO_INVALIDO", 400);
-  const autorizadoPor = Number(d.autorizadoPor); if (!Number.isSafeInteger(autorizadoPor) || autorizadoPor < 1) throw new ErrorOperaciones("Autorizador inválido.", "CAMPO_INVALIDO", 400);
+  const autorizacionId = d.autorizacionId == null ? null : Number(d.autorizacionId);
+  if (autorizacionId !== null && (!Number.isSafeInteger(autorizacionId) || autorizacionId < 1)) throw new ErrorOperaciones("Autorización inválida.", "CAMPO_INVALIDO", 400);
+  let autorizadoPor = autorizacionId !== null ? 0 : Number(d.autorizadoPor); if (autorizacionId === null && (!Number.isSafeInteger(autorizadoPor) || autorizadoPor < 1)) throw new ErrorOperaciones("Autorizador inválido.", "CAMPO_INVALIDO", 400);
   const vigente = iso(d.vigenteDesde), motivo = txt(d.motivo, "Motivo", 5, 300), clave = txt(d.clave, "Clave de operación", 8, 80);
   if (!/^[A-Za-z0-9_-]{8,80}$/.test(clave)) throw new ErrorOperaciones("Clave de operación inválida.", "CAMPO_INVALIDO", 400);
-  const huella = createHash("sha256").update(JSON.stringify([rol, cuentaId, vigente, motivo, autorizadoPor])).digest("hex");
+  const huella = createHash("sha256").update(JSON.stringify([rol, cuentaId, vigente, motivo, autorizacionId !== null ? `aut:${autorizacionId}` : autorizadoPor])).digest("hex");
   return conTx(async c => {
     await bloquearAmbito(c, empresaId, ambito, true);
     await exigirGestionTx(c, empresaId, ambito, "gestion");
     if (!(await esLaboratorioTx(c))) throw new ErrorOperaciones("Funcionalidad de laboratorio: la base no está marcada como laboratorio.", "LABORATORIO_NO_DISPONIBLE", 404);
     const [previa] = await c.query<RowDataPacket[]>("SELECT id, huella FROM cont_cuentas_rol_hist_lab WHERE empresa_id=? AND entidad_id=? AND clave=? FOR UPDATE", [empresaId, ambito.entidadId, clave]);
     if (previa.length) { if (previa[0].huella !== huella) throw new ErrorOperaciones("La clave ya se usó con otro contenido.", "CLAVE_REUTILIZADA"); return { historialId: Number(previa[0].id), repetido: true }; }
+    if (autorizacionId !== null) autorizadoPor = await consumirAutorizacionTx(c, empresaId, ambito.entidadId, autorizacionId, "A09_ROL", huellaContenidoRol({ rol, cuentaId, vigenteDesde: vigente, motivo }), ambito.usuarioId);
     if (autorizadoPor === ambito.usuarioId) throw new ErrorOperaciones("El cambio de cuenta por rol lo autoriza otra persona distinta de quien lo prepara.", "AUTORIZACION_INDEPENDIENTE", 403);
     const b = await autorizarFiscalB1Tx(c, { usuarioId: autorizadoPor, empresaId, entidadId: ambito.entidadId, accion: "aprobacion" });
     if (!b.permitido) throw new ErrorOperaciones("Quien autoriza no tiene autorización fiscal vigente.", "AUTORIZADOR_SIN_B1", 403);
@@ -87,5 +93,22 @@ export async function validarRolesDeOperacionLab(empresaId: number, ambito: Ambi
       try { await cuentaImputableTx(c, empresaId, ambito.entidadId, Number(a[0].cuenta_id)); } catch (e) { faltantes.push({ rol, motivo: (e as { codigo?: string }).codigo ?? "CUENTA_INVALIDA" }); }
     }
     return { tipoEvento, reglaVigente: true, faltantes, ok: faltantes.length === 0 };
+  });
+}
+
+/** Estado de configuración por rol (solo lectura): cuenta vigente, pendientes y cuentas candidatas válidas (activas, imputables). */
+export async function estadoRolesLab(empresaId: number, ambito: AmbitoContable) {
+  return conTx(async c => {
+    const b = await autorizarFiscalB1Tx(c, { usuarioId: ambito.usuarioId, empresaId, entidadId: ambito.entidadId, accion: "consulta" });
+    if (!b.permitido) throw new ErrorOperaciones("El usuario no tiene autorización fiscal vigente para esta entidad.", "SIN_AUTORIZACION_FISCAL", 403);
+    const [asig] = await c.query<RowDataPacket[]>("SELECT r.rol, r.cuenta_id, cu.codigo, cu.nombre FROM cont_cuentas_rol r JOIN cont_cuentas cu ON cu.id=r.cuenta_id AND cu.empresa_id=r.empresa_id AND cu.entidad_id=r.entidad_id WHERE r.empresa_id=? AND r.entidad_id=? AND r.activa=1", [empresaId, ambito.entidadId]);
+    const [cand] = await c.query<RowDataPacket[]>(`SELECT cu.id, cu.codigo, cu.nombre FROM cont_cuentas cu LEFT JOIN cont_cuentas_jerarquia_lab j ON j.empresa_id=cu.empresa_id AND j.entidad_id=cu.entidad_id AND j.cuenta_id=cu.id
+      WHERE cu.empresa_id=? AND cu.entidad_id=? AND cu.activa=1 AND COALESCE(j.imputable,1)=1
+        AND NOT EXISTS (SELECT 1 FROM cont_cuentas_jerarquia_lab h WHERE h.empresa_id=cu.empresa_id AND h.entidad_id=cu.entidad_id AND h.padre_id=cu.id) ORDER BY cu.codigo LIMIT 500`, [empresaId, ambito.entidadId]);
+    const m = new Map(asig.map(a => [String(a.rol), a]));
+    return {
+      roles: (ROLES as string[]).map(rol => { const a = m.get(rol); return { rol, estado: a ? "CONFIGURADO" : "PENDIENTE", cuentaId: a ? Number(a.cuenta_id) : null, codigo: a ? String(a.codigo) : null, nombre: a ? String(a.nombre) : null }; }),
+      cuentasValidas: cand.map(x => ({ id: Number(x.id), codigo: String(x.codigo), nombre: String(x.nombre) })),
+    };
   });
 }

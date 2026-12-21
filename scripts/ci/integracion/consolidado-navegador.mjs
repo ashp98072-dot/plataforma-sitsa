@@ -6,6 +6,7 @@
 import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
+import path from 'node:path';
 import { spawn } from 'node:child_process';
 import { pathToFileURL } from 'node:url';
 import mysql from 'mysql2/promise';
@@ -93,7 +94,7 @@ try {
   { const intentos = {};
     const calentar = async (ruta, esperaHtml) => { let ultimo = ''; for (let i = 1; i <= 4; i++) { try { const w = await ctxA.request.get(`${BASE}${ruta}`, { timeout: T, failOnStatusCode: false }); const t = await w.text(); ultimo = `${w.status()} ${t.length}b`; if (w.status() < 500 && (!esperaHtml || /<html|<!DOCTYPE/i.test(t))) { intentos[ruta] = i; return true; } } catch (e) { ultimo = String(e).slice(0, 120); } await new Promise(x => setTimeout(x, 3000)); } result.http.push({ metodo: 'GET', ruta: `CALENTAMIENTO ${ruta}`, status: ultimo }); return false; };
     await calentar('/ruta-que-no-existe-10b', true);
-    const rutasPantalla = ['/e/qa/contabilidad', '/e/qa/contabilidad/reportes', '/e/qa/contabilidad/cxc', '/e/qa/contabilidad/cxp', '/e/qa/contabilidad/tesoreria', '/e/qa/contabilidad/notas-fiscales', '/e/qa/contabilidad/estados', '/e/qa/contabilidad/periodos', '/e/qa/contabilidad/migracion-neutral', '/e/qa/facturacion', '/e/qa/reportes'];
+    const rutasPantalla = ['/e/qa/contabilidad', '/e/qa/contabilidad/roles-cuentas', '/e/qa/contabilidad/ajustes', '/e/qa/contabilidad/tesoreria-adjuntos', '/e/qa/contabilidad/reportes', '/e/qa/contabilidad/cxc', '/e/qa/contabilidad/cxp', '/e/qa/contabilidad/tesoreria', '/e/qa/contabilidad/notas-fiscales', '/e/qa/contabilidad/estados', '/e/qa/contabilidad/periodos', '/e/qa/contabilidad/migracion-neutral', '/e/qa/facturacion', '/e/qa/reportes'];
     const fallidas = []; for (const r of rutasPantalla) if (!await calentar(r, true)) fallidas.push(r);
     // Rutas de API (causa raíz verificada en CI: «Manifest file is empty» al compilar POR PRIMERA VEZ una ruta durante una acción de la pantalla, p. ej. transferencias/desconciliar). Se compilan TODAS las rutas
     // de contabilidad y facturación, una por una y con GET (el módulo se compila aunque el método no exista → 405). Solo cuenta como falla un 5xx SIN cuerpo JSON (error de compilación, no del handler).
@@ -773,16 +774,135 @@ try {
     { const otra = await http(ctxB, 'GET', `/api/empresas/qb/contabilidad/tesoreria/cuentas?entidad=${E}`); check('G01: otra empresa no ve las cuentas de la entidad (denegada o lista vacía)', [403, 404].includes(otra.status) || (otra.status === 200 && Array.isArray(otra.json?.cuentas) && otra.json.cuentas.length === 0), { st: otra.status, n: otra.json?.cuentas?.length }); }
     const [cuentas] = await root.query("SELECT id, codigo FROM cont_cuentas WHERE empresa_id=1 AND entidad_id=? AND codigo IN ('5101','1101')", [E]);
     const gasto = cuentas.find(x => x.codigo === '5101')?.id, banco = cuentas.find(x => x.codigo === '1101')?.id;
-    const RO = '/api/empresas/qa/contabilidad/operaciones/ajustes', cuerpoAj = { tipo: 'RECLASIFICACION', fecha: '2026-12-18', motivo: 'Reclasificación sintética del navegador', respaldoRef: 'DOC-NAV-0001', lineas: [{ cuentaId: gasto, debe: 40, haber: 0 }, { cuentaId: banco, debe: 0, haber: 40 }], clave: `ajuste-nav-${Date.now()}`, autorizadoPor: 94 };
-    const prop = await http(ctxA, 'POST', `${RO}?entidad=${E}`, { ...cuerpoAj, autorizadoPor: 91 });
-    check('B14: quien prepara no se autoriza a sí mismo (403 AUTORIZACION_INDEPENDIENTE)', prop.status === 403 && prop.json?.codigo === 'AUTORIZACION_INDEPENDIENTE', prop.json);
-    const ok = await http(ctxA, 'POST', `${RO}?entidad=${E}`, cuerpoAj);
+    const RO = '/api/empresas/qa/contabilidad/operaciones/ajustes', RA = '/api/empresas/qa/contabilidad/operaciones/autorizaciones';
+    const cuerpoAj = { tipo: 'RECLASIFICACION', fecha: '2026-12-18', motivo: 'Reclasificación sintética del navegador', respaldoRef: 'DOC-NAV-0001', lineas: [{ cuentaId: gasto, debe: 40, haber: 0 }, { cuentaId: banco, debe: 0, haber: 40 }], clave: `ajuste-nav-${Date.now()}` };
+    const cliente = await http(ctxA, 'POST', `${RO}?entidad=${E}`, { ...cuerpoAj, autorizadoPor: 94 });
+    check('B14: el cliente NO puede indicar al autorizador (400, sin efectos)', cliente.status === 400, cliente.json);
+    const sinAut = await http(ctxA, 'POST', `${RO}?entidad=${E}`, cuerpoAj);
+    check('B14: sin autorización de una segunda persona no se registra el ajuste', sinAut.status >= 400, sinAut.json);
+    const cons = { ...cuerpoAj }; const autAj = await http(ctx94, 'POST', `${RA}?entidad=${E}`, { operacion: 'B14_AJUSTE', contenido: cons });
+    check('B14: la segunda persona emite la autorización desde su propia sesión (94)', autAj.status === 201 && autAj.json?.autorizacionId > 0, autAj.json);
+    const prop = await http(ctx94, 'POST', `${RO}?entidad=${E}`, { ...cuerpoAj, autorizacionId: autAj.json.autorizacionId });
+    check('B14: quien autoriza no puede ejecutar su propia autorización (403 AUTORIZACION_INDEPENDIENTE)', prop.status === 403 && prop.json?.codigo === 'AUTORIZACION_INDEPENDIENTE', prop.json);
+    const distinto = await http(ctxA, 'POST', `${RO}?entidad=${E}`, { ...cuerpoAj, lineas: [{ cuentaId: gasto, debe: 41, haber: 0 }, { cuentaId: banco, debe: 0, haber: 41 }], autorizacionId: autAj.json.autorizacionId });
+    check('B14: un contenido distinto del autorizado se rechaza (409)', distinto.status === 409 && distinto.json?.codigo === 'AUTORIZACION_NO_COINCIDE', distinto.json);
+    const ok = await http(ctxA, 'POST', `${RO}?entidad=${E}`, { ...cuerpoAj, autorizacionId: autAj.json.autorizacionId });
     check('B14: el ajuste autorizado por otra persona se registra con asiento', ok.status === 201 && ok.json?.asientoId > 0, ok.json);
-    check('B14: reenviar la misma clave no duplica el ajuste', (await http(ctxA, 'POST', `${RO}?entidad=${E}`, cuerpoAj)).json?.repetido === true);
-    const rev = await http(ctxA, 'POST', `${RO}/revertir?entidad=${E}`, { ajusteId: ok.json.ajusteId, fecha: '2026-12-19', motivo: 'Reverso sintético del navegador', autorizadoPor: 94 });
-    check('B14: el reverso genera contra-asiento y no puede repetirse', rev.status === 200 && rev.json?.reversoAsientoId > 0 && (await http(ctxA, 'POST', `${RO}/revertir?entidad=${E}`, { ajusteId: ok.json.ajusteId, fecha: '2026-12-19', motivo: 'Segundo reverso', autorizadoPor: 94 })).status === 409);
+    check('B14: reenviar la misma clave no duplica el ajuste', (await http(ctxA, 'POST', `${RO}?entidad=${E}`, { ...cuerpoAj, autorizacionId: autAj.json.autorizacionId })).json?.repetido === true);
+    check('B14: otra empresa no puede consumir la autorización ni revertir el ajuste (sin efectos)', (await http(ctxB, 'POST', `/api/empresas/qb/contabilidad/operaciones/ajustes/revertir?entidad=${E}`, { ajusteId: ok.json.ajusteId, fecha: '2026-12-19', motivo: 'Intento desde otra empresa', autorizacionId: autAj.json.autorizacionId })).status >= 400 && Number((await qd("SELECT COUNT(*) n FROM cont_ajustes_lab WHERE id=? AND estado='VIGENTE'", [ok.json.ajusteId]))[0].n) === 1);
+    const rvc = { ajusteId: ok.json.ajusteId, fecha: '2026-12-19', motivo: 'Reverso sintético del navegador' };
+    const autRv = await http(ctx94, 'POST', `${RA}?entidad=${E}`, { operacion: 'B14_REVERSO', contenido: rvc });
+    const rev = await http(ctxA, 'POST', `${RO}/revertir?entidad=${E}`, { ...rvc, autorizacionId: autRv.json?.autorizacionId });
+    check('B14: el reverso genera contra-asiento y no puede repetirse', rev.status === 200 && rev.json?.reversoAsientoId > 0 && (await http(ctxA, 'POST', `${RO}/revertir?entidad=${E}`, { ...rvc, motivo: 'Segundo reverso del mismo ajuste', autorizacionId: autRv.json.autorizacionId })).status >= 400);
     { const otra = await http(ctxB, 'GET', `/api/empresas/qb/contabilidad/operaciones/ajustes?entidad=${E}`); check('B14: otra empresa no lista ajustes de la entidad (denegada o lista vacía)', [403, 404].includes(otra.status) || (otra.status === 200 && Array.isArray(otra.json?.ajustes) && otra.json.ajustes.length === 0), { st: otra.status }); }
     await ctx93.close();
+  });
+
+  // MIL-CONSOL-11 A: pantallas A09 (cuentas por rol), B14 (ajustes) e I03 (adjuntos de Tesorería) DESDE LA INTERFAZ, con una segunda persona autenticada (94) en otra sesión.
+  await enSeccion('A09/B14/I03 pantallas', async () => {
+    const ctx94 = await browser.newContext({ viewport: { width: 1440, height: 1000 } }); await ctx94.addCookies([{ name: 'sitsa_session', value: await token(94, 'u94', 1, 'qa'), url: BASE }]);
+    const ctx93 = await browser.newContext(); await ctx93.addCookies([{ name: 'sitsa_session', value: await token(93, 'u93', 1, 'qa'), url: BASE }]);
+    const p94 = await ctx94.newPage();
+    const abrir = async (pg, ruta) => { await pg.goto(`${BASE}/e/qa/contabilidad/${ruta}`, { waitUntil: 'domcontentloaded', timeout: T }); await pg.getByLabel('Entidad fiscal').selectOption(String(E)); };
+    const autorizar = async (operacion, ruta, contenido) => {
+      await abrir(p94, ruta); await p94.getByRole('tab', { name: 'Autorizar' }).click();
+      await p94.getByTestId('aut-operacion').selectOption(operacion); await p94.getByTestId('aut-contenido').fill(contenido); await p94.getByTestId('aut-emitir').click();
+      const m = await p94.getByRole('status').filter({ hasText: /Autorización #\d+ emitida/ }).first().textContent({ timeout: 60000 });
+      return Number(/#(\d+)/.exec(m)[1]);
+    };
+    const RO = '/api/empresas/qa/contabilidad/operaciones', RA = `${RO}/autorizaciones`;
+    // ---------- A09 ----------
+    const [rol] = await qd("SELECT rol, cuenta_id FROM cont_cuentas_rol WHERE empresa_id=1 AND entidad_id=? AND activa=1 ORDER BY rol LIMIT 1", [E]);
+    const [libre] = await qd("SELECT cu.id FROM cont_cuentas cu WHERE cu.empresa_id=1 AND cu.entidad_id=? AND cu.activa=1 AND NOT EXISTS (SELECT 1 FROM cont_cuentas_rol r WHERE r.empresa_id=1 AND r.entidad_id=? AND r.cuenta_id=cu.id AND r.activa=1) AND NOT EXISTS (SELECT 1 FROM cont_cuentas_jerarquia_lab h WHERE h.empresa_id=1 AND h.entidad_id=? AND h.padre_id=cu.id) AND COALESCE((SELECT j.imputable FROM cont_cuentas_jerarquia_lab j WHERE j.empresa_id=1 AND j.entidad_id=? AND j.cuenta_id=cu.id),1)=1 ORDER BY cu.id LIMIT 1", [E, E, E, E]);
+    check('A09: hay un rol configurado y una cuenta válida libre para el recorrido', !!rol && !!libre, { rol, libre });
+    await abrir(page, 'roles-cuentas');
+    await page.getByTestId('roles-pendientes').waitFor({ timeout: 60000 }); await foto('a09-roles');
+    check('A09: la pantalla muestra el estado de cada rol (configurado/pendiente)', (await page.getByTestId(`rol-${rol.rol}`).textContent()).includes('CONFIGURADO'));
+    await page.getByTestId(`rol-${rol.rol}`).getByRole('button', { name: /Sustituir/ }).click();
+    await page.getByTestId('rol-cuenta').selectOption(String(libre.id)); await page.getByTestId('rol-vigencia').fill('2026-12-20'); await page.getByTestId('rol-motivo').fill('Cambio de cuenta desde la pantalla A09');
+    check('A09: sin autorización de la segunda persona no se puede aplicar (botón deshabilitado)', await page.getByTestId('rol-ejecutar').isDisabled());
+    const contRol = await page.getByTestId('rol-contenido').inputValue();
+    const autRol = await autorizar('A09_ROL', 'roles-cuentas', contRol);
+    await page.getByTestId('rol-autorizacion').fill(String(autRol)); await page.getByTestId('rol-ejecutar').click();
+    await page.getByRole('status').filter({ hasText: /actualizado/ }).first().waitFor({ timeout: 60000 }); await foto('a09-aplicado');
+    const [rr] = await qd("SELECT cuenta_id FROM cont_cuentas_rol WHERE empresa_id=1 AND entidad_id=? AND rol=? AND activa=1", [E, rol.rol]);
+    const [hh] = await qd("SELECT hecho_por, autorizado_por FROM cont_cuentas_rol_hist_lab WHERE empresa_id=1 AND entidad_id=? AND rol=? ORDER BY id DESC LIMIT 1", [E, rol.rol]);
+    check('A09: el cambio quedó aplicado, preparado por 91 y autorizado por 94 (sesión propia)', Number(rr.cuenta_id) === Number(libre.id) && hh.hecho_por === 91 && hh.autorizado_por === 94, { rr, hh });
+    await page.getByTestId(`rol-${rol.rol}`).getByRole('button', { name: 'Historial' }).click(); await page.getByTestId('rol-historial').waitFor();
+    check('A09: el historial muestra el cambio con autorizador', (await page.getByTestId('rol-historial').textContent()).includes('94'));
+    // llamadas directas: sin autorizador del cliente, sin autorización, cuenta inexistente, otra empresa
+    const hist0 = Number((await qd("SELECT COUNT(*) n FROM cont_cuentas_rol_hist_lab WHERE empresa_id=1 AND entidad_id=?", [E]))[0].n);
+    const dirA = { rol: rol.rol, cuentaId: Number(rol.cuenta_id), vigenteDesde: '2026-12-20', motivo: 'Restablece cuenta del rol (navegador)', clave: `rol-nav-${Date.now()}` };
+    check('A09: la API directa rechaza un autorizador indicado por el cliente (400)', (await http(ctxA, 'POST', `${RO}/roles-control/asignar?entidad=${E}`, { ...dirA, autorizadoPor: 94 })).status === 400);
+    check('A09: la API directa rechaza sin autorización', (await http(ctxA, 'POST', `${RO}/roles-control/asignar?entidad=${E}`, dirA)).status >= 400);
+    const inex = { ...dirA, cuentaId: 99999999, clave: `rol-nav-i-${Date.now()}` }, aInex = await http(ctx94, 'POST', `${RA}?entidad=${E}`, { operacion: 'A09_ROL', contenido: inex });
+    const rInex = await http(ctxA, 'POST', `${RO}/roles-control/asignar?entidad=${E}`, { ...inex, autorizacionId: aInex.json?.autorizacionId });
+    check('A09: una cuenta inexistente se rechaza aunque exista autorización (404) y la autorización sigue vigente', rInex.status === 404 && (await qd("SELECT estado FROM cont_autorizaciones_contenido_lab WHERE id=?", [aInex.json.autorizacionId]))[0].estado === 'VIGENTE', rInex.json);
+    check('A09: otra empresa no cambia roles de la entidad (sin efectos)', (await http(ctxB, 'POST', `/api/empresas/qb/contabilidad/operaciones/roles-control/asignar?entidad=${E}`, { ...dirA, autorizacionId: aInex.json.autorizacionId })).status >= 400 && Number((await qd("SELECT COUNT(*) n FROM cont_cuentas_rol_hist_lab WHERE empresa_id=1 AND entidad_id=?", [E]))[0].n) === hist0);
+    check('A09: usuario sin permisos no consulta el estado de roles', (await http(ctx93, 'GET', `${RO}/roles-control?entidad=${E}`)).status >= 400);
+    const aRest = await http(ctx94, 'POST', `${RA}?entidad=${E}`, { operacion: 'A09_ROL', contenido: dirA });
+    check('A09: se restablece la configuración previa con una nueva autorización', (await http(ctxA, 'POST', `${RO}/roles-control/asignar?entidad=${E}`, { ...dirA, autorizacionId: aRest.json?.autorizacionId })).status === 201);
+    // ---------- B14 ----------
+    const [cg] = await qd("SELECT id FROM cont_cuentas WHERE empresa_id=1 AND entidad_id=? AND codigo='5101'", [E]), [cb] = await qd("SELECT id FROM cont_cuentas WHERE empresa_id=1 AND entidad_id=? AND codigo='1101'", [E]);
+    const gasto0 = await saldo('5101'), aj0 = Number((await qd("SELECT COUNT(*) n FROM cont_ajustes_lab WHERE empresa_id=1 AND entidad_id=?", [E]))[0].n);
+    await abrir(page, 'ajustes'); await page.getByTestId('aj-cuenta-0').waitFor({ timeout: 60000 });
+    await page.getByTestId('aj-fecha').fill('2026-12-18'); await page.getByTestId('aj-motivo').fill('Reclasificación desde la pantalla B14'); await page.getByTestId('aj-respaldo').fill('DOC-PANTALLA-0001');
+    await page.getByTestId('aj-cuenta-0').selectOption(String(cg.id)); await page.getByTestId('aj-debe-0').fill('25'); await page.getByTestId('aj-cuenta-1').selectOption(String(cb.id)); await page.getByTestId('aj-haber-1').fill('20');
+    check('B14: la pantalla indica que el ajuste NO cuadra y no permite ejecutarlo', (await page.getByTestId('aj-cuadre').textContent()).includes('No cuadra') && await page.getByTestId('aj-registrar').isDisabled());
+    await page.getByTestId('aj-haber-1').fill('25'); check('B14: con debe = haber la pantalla muestra Cuadra', (await page.getByTestId('aj-cuadre').textContent()).includes('Cuadra') && !(await page.getByTestId('aj-cuadre').textContent()).includes('No cuadra'));
+    const contAj = await page.getByTestId('aj-contenido').inputValue(); await foto('b14-preparado');
+    const autAj = await autorizar('B14_AJUSTE', 'ajustes', contAj);
+    await page.getByTestId('aj-autorizacion').fill(String(autAj)); await page.getByTestId('aj-registrar').click();
+    await page.getByRole('status').filter({ hasText: /registrado con asiento/ }).first().waitFor({ timeout: 60000 }); await foto('b14-registrado');
+    const [ajr] = await qd("SELECT id, asiento_id, creado_por, autorizado_por FROM cont_ajustes_lab WHERE empresa_id=1 AND entidad_id=? ORDER BY id DESC LIMIT 1", [E]);
+    check('B14: el ajuste de pantalla tiene asiento, preparado por 91 y autorizado por 94', ajr.asiento_id > 0 && ajr.creado_por === 91 && ajr.autorizado_por === 94 && Math.abs((await saldo('5101')) - gasto0 - 25) < 0.005, ajr);
+    check('B14: la lista muestra el asiento y los responsables', (await page.getByTestId('aj-lista').textContent()).includes(String(ajr.asiento_id)));
+    await page.getByTestId('aj-lista').getByRole('row').filter({ hasText: 'DOC-PANTALLA-0001' }).getByRole('button', { name: 'Revertir' }).click();
+    await page.getByTestId('rev-fecha').fill('2026-12-19'); await page.getByTestId('rev-motivo').fill('Reverso desde la pantalla B14');
+    const autRv = await autorizar('B14_REVERSO', 'ajustes', await page.getByTestId('rev-contenido').inputValue());
+    await page.getByTestId('rev-autorizacion').fill(String(autRv)); await page.getByTestId('rev-ejecutar').click();
+    await page.getByRole('status').filter({ hasText: /revertido con contra-asiento/ }).first().waitFor({ timeout: 60000 }); await foto('b14-revertido');
+    check('B14: el reverso restablece el saldo de la cuenta y deja el ajuste REVERTIDO', Math.abs((await saldo('5101')) - gasto0) < 0.005 && (await qd("SELECT estado FROM cont_ajustes_lab WHERE id=?", [ajr.id]))[0].estado === 'REVERTIDO');
+    const [ctl] = await qd("SELECT id FROM cont_cuentas WHERE empresa_id=1 AND entidad_id=? AND codigo='1201'", [E]);
+    const cCtl = { tipo: 'RECLASIFICACION', fecha: '2026-12-18', motivo: 'Intento sobre cuenta de control', respaldoRef: 'DOC-CTL-0001', lineas: [{ cuentaId: cg.id, debe: 5, haber: 0 }, { cuentaId: ctl.id, debe: 0, haber: 5 }], clave: `aj-ctl-${Date.now()}` };
+    const aCtl = await http(ctx94, 'POST', `${RA}?entidad=${E}`, { operacion: 'B14_AJUSTE', contenido: cCtl });
+    check('B14: una cuenta de control se rechaza aunque exista autorización, sin asiento ni consumo', (await http(ctxA, 'POST', `${RO}/ajustes?entidad=${E}`, { ...cCtl, autorizacionId: aCtl.json?.autorizacionId })).status >= 400 && (await qd("SELECT estado FROM cont_autorizaciones_contenido_lab WHERE id=?", [aCtl.json.autorizacionId]))[0].estado === 'VIGENTE' && Number((await qd("SELECT COUNT(*) n FROM cont_ajustes_lab WHERE empresa_id=1 AND entidad_id=?", [E]))[0].n) === aj0 + 1);
+    check('B14: usuario sin permisos no consulta los ajustes', (await http(ctx93, 'GET', `${RO}/ajustes?entidad=${E}`)).status >= 400);
+    // ---------- I03 ----------
+    const [ing] = await qd("SELECT id FROM tes_ingresos_lab WHERE empresa_id=1 AND entidad_id=? ORDER BY id LIMIT 1", [E]);
+    check('I03: existe un ingreso de Tesorería sintético al que vincular documentos', !!ing);
+    const cnt = async () => ({ asientos: Number((await qd("SELECT COUNT(*) n FROM cont_asientos WHERE empresa_id=1 AND entidad_id=?", [E]))[0].n), ingresos: Number((await qd("SELECT COUNT(*) n FROM tes_ingresos_lab WHERE empresa_id=1 AND entidad_id=?", [E]))[0].n), movs: Number((await qd("SELECT COUNT(*) n FROM tes_movimientos WHERE empresa_id=1 AND entidad_id=?", [E]).catch(() => [{ n: 0 }]))[0].n) });
+    const c0 = await cnt();
+    const dirT = path.join(out, 'adjuntos'); fs.mkdirSync(dirT, { recursive: true });
+    const pdf = path.join(dirT, 'respaldo.pdf'); fs.writeFileSync(pdf, Buffer.concat([Buffer.from('%PDF-1.4\n% respaldo sintético MIL-CONSOL-11\n'), crypto.randomBytes(256)]));
+    const falso = path.join(dirT, 'falso.pdf'); fs.writeFileSync(falso, 'esto no es un PDF');
+    const grande = path.join(dirT, 'grande.pdf'); fs.writeFileSync(grande, Buffer.concat([Buffer.from('%PDF-1.4\n'), Buffer.alloc(2 * 1024 * 1024 + 10)]));
+    const txt = path.join(dirT, 'nota.txt'); fs.writeFileSync(txt, 'nota');
+    await abrir(page, 'tesoreria-adjuntos'); await page.getByTestId('adj-tipo').selectOption('INGRESO'); await page.getByTestId('adj-objeto').fill(String(ing.id));
+    await page.getByTestId('adj-archivo').setInputFiles(txt); await page.getByRole('alert').filter({ hasText: /no admitido/ }).first().waitFor();
+    await page.getByTestId('adj-archivo').setInputFiles(grande); await page.getByRole('alert').filter({ hasText: /2 MiB/ }).first().waitFor();
+    await page.getByTestId('adj-archivo').setInputFiles(falso); await page.getByRole('alert').filter({ hasText: /no corresponde al tipo/ }).first().waitFor({ timeout: 60000 });
+    check('I03: la interfaz rechaza formato no admitido, exceso de tamaño y contenido que no corresponde al tipo declarado (sin registro)', Number((await qd("SELECT COUNT(*) n FROM tes_adjuntos_lab WHERE empresa_id=1 AND entidad_id=?", [E]))[0].n) === 0);
+    await page.getByTestId('adj-archivo').setInputFiles(pdf); await page.getByRole('status').filter({ hasText: /cargado/ }).first().waitFor({ timeout: 60000 }); await foto('i03-cargado');
+    const [ad] = await qd("SELECT id, sha256 FROM tes_adjuntos_lab WHERE empresa_id=1 AND entidad_id=? ORDER BY id DESC LIMIT 1", [E]);
+    check('I03: el documento queda con la huella SHA-256 del contenido', ad.sha256 === crypto.createHash('sha256').update(fs.readFileSync(pdf)).digest('hex'));
+    await page.getByTestId('adj-archivo').setInputFiles(pdf); await page.getByRole('status').filter({ hasText: /ya estaba cargado/ }).first().waitFor({ timeout: 60000 });
+    check('I03: cargar el mismo contenido no duplica el documento', Number((await qd("SELECT COUNT(*) n FROM tes_adjuntos_lab WHERE empresa_id=1 AND entidad_id=?", [E]))[0].n) === 1);
+    const [descarga] = await Promise.all([page.waitForEvent('download', { timeout: 60000 }), page.getByTestId('adj-lista').getByRole('button', { name: 'Descargar' }).click()]);
+    check('I03: la descarga se verifica contra el SHA-256 y coincide con el original', (await page.getByTestId('adj-integridad').textContent({ timeout: 30000 })).includes('Integridad verificada') && fs.readFileSync(await descarga.path()).equals(fs.readFileSync(pdf)));
+    await page.getByTestId('adj-lista').getByRole('button', { name: 'Historial' }).click(); await page.getByTestId('adj-historial').waitFor();
+    check('I03: el historial registra la carga y la descarga', /SUBIR/.test(await page.getByTestId('adj-historial').textContent()) && /DESCARGAR/.test(await page.getByTestId('adj-historial').textContent()));
+    check('I03: cargar y descargar NO genera asientos, ingresos ni movimientos', JSON.stringify(await cnt()) === JSON.stringify(c0));
+    // acceso directo por identificador y entre empresas / entidades / permisos
+    const RT = `/api/empresas/qa/contabilidad/tesoreria/adjuntos`;
+    check('I03: usuario sin permiso no lista ni descarga (403)', (await http(ctx93, 'GET', `${RT}?entidad=${E}&tipo=INGRESO&objeto=${ing.id}`)).status === 403 && (await http(ctx93, 'GET', `${RT}/descargar/${ad.id}?entidad=${E}`)).status === 403);
+    check('I03: otra empresa no descarga por identificador ni lista (sin contenido)', (await ctxB.request.get(`${BASE}/api/empresas/qb/contabilidad/tesoreria/adjuntos/descargar/${ad.id}?entidad=${E}`)).status() >= 400 && aislado(await http(ctxB, 'GET', `/api/empresas/qb/contabilidad/tesoreria/adjuntos?entidad=${E}&tipo=INGRESO&objeto=${ing.id}`)));
+    check('I03: otra entidad de la misma empresa no ve ni descarga el documento (404)', (await ctxA.request.get(`${BASE}${RT}/descargar/${ad.id}?entidad=${EM}`)).status() === 404);
+    check('I03: la API directa rechaza el contenido inválido y el tipo de objeto ajeno', (await http(ctxA, 'POST', `${RT}?entidad=${E}`, { objetoTipo: 'INGRESO', objetoId: ing.id, nombre: 'x.pdf', mime: 'application/pdf', contenidoBase64: Buffer.from('no pdf').toString('base64') })).status === 415 && (await http(ctxA, 'POST', `${RT}?entidad=${E}`, { objetoTipo: 'OTRO', objetoId: 1, nombre: 'x.pdf', mime: 'application/pdf', contenidoBase64: 'JVBERi0=' })).status === 400);
+    await page.getByTestId('adj-lista').getByRole('button', { name: 'Retirar' }).click(); await page.getByTestId('adj-motivo').fill('Retiro de prueba I03'); await page.getByTestId('adj-retirar').click();
+    await page.getByRole('status').filter({ hasText: /retirado/ }).first().waitFor({ timeout: 60000 });
+    check('I03: el retiro conserva el documento y su historial, sin movimientos', (await qd("SELECT estado FROM tes_adjuntos_lab WHERE id=?", [ad.id]))[0].estado === 'RETIRADO' && JSON.stringify(await cnt()) === JSON.stringify(c0));
+    await ctx94.close(); await ctx93.close();
   });
 
   // Recorrido de CIERRE CONTABLE en la base consolidada: precierre desde la pantalla; período vacío y lejano para no alterar el resto de la prueba

@@ -108,6 +108,9 @@ import { reporteAnticipos, csvReporteAnticipos } from "@/lib/contabilidad/report
 import { balanceJerarquico, csvBalanceJerarquico } from "@/lib/contabilidad/reportes/balance-jerarquico";
 import { diferenciaCarteraMayor } from "@/lib/contabilidad/notas/diferencia-cartera-mayor";
 import { POLITICA_SIN_APROBAR, puedeContabilizar } from "@/lib/contabilidad/notas/contrato-contabilizacion";
+import { emitirAutorizacionContenidoLab, listarAutorizacionesContenidoLab, revocarAutorizacionContenidoLab } from "@/lib/contabilidad/autorizaciones-contenido-lab";
+import { huellaContenidoAjuste, huellaContenidoReverso } from "@/lib/contabilidad/ajustes-contables-lab";
+import { estadoRolesLab, huellaContenidoRol } from "@/lib/contabilidad/cuentas-rol-control-lab";
 import { resumenNumeracionFiscal } from "@/lib/fel/numeracion";
 import { fixtures } from "../../../../scripts/ci/rep-sem/lib/entorno.mjs";
 vi.mock("@/lib/clientes/schema", () => ({ asegurarSchemaClientes: async () => {} }));
@@ -2523,6 +2526,70 @@ describe.skipIf(!habilitado)("MIL-CONSOL-01 E: recorridos de negocio sobre el es
     expect(Number((await q("SELECT COUNT(*) n FROM cont_cierres WHERE empresa_id=2 AND entidad_id=10"))[0].n)).toBe(0);
     const nuevo = await cerrarMes(1, "u91", CA, rg);
     expect(nuevo.reutilizado).toBe(false);
+  }, 180000);
+
+  it("A15/A09/B14 (MIL-CONSOL-11): la segunda persona autoriza desde su sesión, ligada al contenido, de un solo uso; sin autorizador indicado por el cliente; sin efectos parciales", async () => {
+    const CA92 = { ...CA, usuarioId: 92 }, CA93 = { ...CA, usuarioId: 93 }, CA94 = { ...CA, usuarioId: 94 };
+    const gasto = await cc(A, "5101"), banco1 = await cc(A, "1101"), cxcId = await cc(A, "1201");
+    const L = (d: number, h: number, c1 = gasto, c2 = banco1) => [{ cuentaId: c1, debe: d, haber: 0 }, { cuentaId: c2, debe: 0, haber: h }];
+    const base = () => ({ tipo: "RECLASIFICACION", fecha: "2026-12-18", motivo: "Ajuste con autorización por contenido", respaldoRef: "DOC-AUT-0001", lineas: L(33, 33), clave: clave("aj") });
+    const d0 = { ajustes: await conteo("cont_ajustes_lab", "entidad_id=10"), asientos: await conteo("cont_asientos", "entidad_id=10"), gasto: await saldo(A, "5101") };
+    // estado por rol (pendientes y cuentas válidas)
+    const est = await estadoRolesLab(1, CA);
+    expect(est.roles.length).toBeGreaterThan(0); expect(est.cuentasValidas.some(c => c.id === cxcId)).toBe(true);
+    // 1. autorización ligada al contenido
+    const ent = base(), hu = huellaContenidoAjuste(ent as never);
+    const aut = await emitirAutorizacionContenidoLab(1, CA92, "B14_AJUSTE", hu);
+    expect((await emitirAutorizacionContenidoLab(1, CA92, "B14_AJUSTE", hu)).autorizacionId).toBe(aut.autorizacionId);   // idempotente mientras vigente
+    await expect(emitirAutorizacionContenidoLab(1, CA93, "B14_AJUSTE", hu)).rejects.toBeTruthy();   // sin permiso de gestión ni B1
+    await expect(emitirAutorizacionContenidoLab(1, CA92, "OTRA", hu)).rejects.toMatchObject({ codigo: "CAMPO_INVALIDO" });
+    // 2. contenido distinto → no coincide, sin efectos, autorización sigue vigente
+    await expect(registrarAjusteLab(1, "u91", CA, { ...ent, lineas: L(34, 34), autorizacionId: aut.autorizacionId })).rejects.toMatchObject({ codigo: "AUTORIZACION_NO_COINCIDE" });
+    await expect(registrarAjusteLab(1, "u91", CA, { ...ent, motivo: "Otro motivo distinto del autorizado", autorizacionId: aut.autorizacionId })).rejects.toMatchObject({ codigo: "AUTORIZACION_NO_COINCIDE" });
+    // 3. quien autoriza no puede ser quien prepara
+    const hu92 = huellaContenidoAjuste({ ...ent, clave: undefined } as never);
+    await expect(registrarAjusteLab(1, "u92", CA92, { ...ent, autorizacionId: aut.autorizacionId })).rejects.toMatchObject({ codigo: "AUTORIZACION_INDEPENDIENTE" });
+    expect(hu92).toBe(hu);
+    expect({ aj: await conteo("cont_ajustes_lab", "entidad_id=10"), as: await conteo("cont_asientos", "entidad_id=10") }).toEqual({ aj: d0.ajustes, as: d0.asientos });
+    // 4. ejecución correcta; reintento idempotente; la autorización queda consumida
+    const r = await registrarAjusteLab(1, "u91", CA, { ...ent, autorizacionId: aut.autorizacionId });
+    expect(r.asientoId).toBeGreaterThan(0);
+    expect((await registrarAjusteLab(1, "u91", CA, { ...ent, autorizacionId: aut.autorizacionId })).repetido).toBe(true);
+    expect(await saldo(A, "5101")).toBe(d0.gasto + 33);
+    const lst = await listarAutorizacionesContenidoLab(1, CA92);
+    expect(lst.find(x => x.id === aut.autorizacionId)).toMatchObject({ estado: "CONSUMIDA", consumidoPor: 91 });
+    // 5. no se reutiliza con otra clave (un solo uso)
+    await expect(registrarAjusteLab(1, "u91", CA, { ...ent, clave: clave("aj"), autorizacionId: aut.autorizacionId })).rejects.toMatchObject({ codigo: "AUTORIZACION_NO_VIGENTE" });
+    // 6. revocada → rechaza; B1 revocado del autorizador → rechaza y no consume
+    const e2 = { ...base(), lineas: L(11, 11) }, a2 = await emitirAutorizacionContenidoLab(1, CA92, "B14_AJUSTE", huellaContenidoAjuste(e2 as never));
+    await revocarAutorizacionContenidoLab(1, CA92, a2.autorizacionId);
+    await expect(registrarAjusteLab(1, "u91", CA, { ...e2, autorizacionId: a2.autorizacionId })).rejects.toMatchObject({ codigo: "AUTORIZACION_NO_VIGENTE" });
+    await expect(revocarAutorizacionContenidoLab(1, CA94, a2.autorizacionId)).rejects.toMatchObject({ codigo: "AUTORIZACION_NO_ENCONTRADA" });
+    // 7. otra empresa/entidad no puede consumirla
+    const e3 = { ...base(), lineas: L(12, 12) }, a3 = await emitirAutorizacionContenidoLab(1, CA94, "B14_AJUSTE", huellaContenidoAjuste(e3 as never));
+    await expect(registrarAjusteLab(1, "u91", { ...CA, entidadId: 11 }, { ...e3, autorizacionId: a3.autorizacionId })).rejects.toBeDefined();
+    expect((await listarAutorizacionesContenidoLab(1, CA94)).find(x => x.id === a3.autorizacionId)?.estado).toBe("VIGENTE");
+    // 8. concurrencia: dos ejecuciones con la MISMA autorización y distinta clave → una sola efectiva
+    const cs = [clave("aj"), clave("aj")], res = await Promise.allSettled(cs.map(k => registrarAjusteLab(1, "u91", CA, { ...e3, clave: k, autorizacionId: a3.autorizacionId })));
+    expect(res.filter(x => x.status === "fulfilled").length).toBe(1);
+    // 9. reverso con autorización propia
+    const rv = { ajusteId: r.ajusteId, fecha: "2026-12-19", motivo: "Reverso autorizado por contenido" }, ar = await emitirAutorizacionContenidoLab(1, CA92, "B14_REVERSO", huellaContenidoReverso(rv));
+    await expect(revertirAjusteLab(1, "u91", CA, { ...rv, motivo: "Reverso con otro motivo distinto", autorizacionId: ar.autorizacionId })).rejects.toMatchObject({ codigo: "AUTORIZACION_NO_COINCIDE" });
+    expect((await revertirAjusteLab(1, "u91", CA, { ...rv, autorizacionId: ar.autorizacionId })).reversoAsientoId).toBeGreaterThan(0);
+    // 10. A09 con autorización por contenido: un cliente no elige al autorizador
+    const roles = await q("SELECT rol, cuenta_id FROM cont_cuentas_rol WHERE empresa_id=1 AND entidad_id=10 AND activa=1 LIMIT 1");
+    if (roles[0]) {
+      const rol = String(roles[0].rol), previo = Number(roles[0].cuenta_id), libre = (await q("SELECT cu.id FROM cont_cuentas cu WHERE cu.empresa_id=1 AND cu.entidad_id=10 AND cu.activa=1 AND NOT EXISTS (SELECT 1 FROM cont_cuentas_rol r WHERE r.empresa_id=1 AND r.entidad_id=10 AND r.cuenta_id=cu.id AND r.activa=1) AND NOT EXISTS (SELECT 1 FROM cont_cuentas_jerarquia_lab h WHERE h.empresa_id=1 AND h.entidad_id=10 AND h.padre_id=cu.id) AND COALESCE((SELECT j.imputable FROM cont_cuentas_jerarquia_lab j WHERE j.empresa_id=1 AND j.entidad_id=10 AND j.cuenta_id=cu.id),1)=1 ORDER BY cu.id LIMIT 1"))[0];
+      if (libre) {
+        const c = { rol, cuentaId: Number(libre.id), vigenteDesde: "2026-12-20", motivo: "Cambio de cuenta por rol (autorización)" }, ar9 = await emitirAutorizacionContenidoLab(1, CA94, "A09_ROL", huellaContenidoRol(c));
+        await expect(asignarRolControladoLab(1, CA, { ...c, cuentaId: previo, autorizacionId: ar9.autorizacionId, clave: clave("rol") })).rejects.toMatchObject({ codigo: "AUTORIZACION_NO_COINCIDE" });
+        const ok9 = await asignarRolControladoLab(1, CA, { ...c, autorizacionId: ar9.autorizacionId, clave: clave("rol") });
+        expect(ok9.repetido).toBe(false);
+        // se restablece la configuración previa con otra autorización (para no alterar otros recorridos)
+        const c2 = { rol, cuentaId: previo, vigenteDesde: "2026-12-20", motivo: "Restablece configuración previa del rol" }, ar10 = await emitirAutorizacionContenidoLab(1, CA94, "A09_ROL", huellaContenidoRol(c2));
+        await asignarRolControladoLab(1, CA, { ...c2, autorizacionId: ar10.autorizacionId, clave: clave("rol") });
+      }
+    }
   }, 180000);
 
   it.runIf(Number(process.env.R08_FACTURAS ?? 0) > 0)("R08 (MIL-CONSOL-10): carga sintética configurable — mide cartera, antigüedad, estado de cuenta y Mayor (Clientes y Bancos) con escritores reales", async () => {
