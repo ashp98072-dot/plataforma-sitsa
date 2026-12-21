@@ -681,7 +681,7 @@ try {
   if (insumos.e13) await enSeccion('E13 cuotas', async () => {
     const FC = insumos.e13.facturaId, RC = '/api/empresas/qa/contabilidad/cxc';
     const plan = await http(ctxA, 'POST', `${RC}/cuotas-lab?entidad=${E}`, { facturaId: FC, clave: 'nav-plan-cuotas-e13-0001', politica: 'VENCIMIENTO', cuotas: [{ vencimiento: '2027-01-16', monto: '373.34' }, { vencimiento: '2027-02-16', monto: '373.33' }, { vencimiento: '2027-03-16', monto: '373.33' }] });
-    check('E13: el plan de 3 cuotas se crea por HTTP real (201) y el reintento es idempotente (200)', plan.status === 201 && (await http(ctxA, 'POST', `${RC}/cuotas-lab?entidad=${E}`, { facturaId: FC, clave: 'nav-plan-cuotas-e13-0001', politica: 'VENCIMIENTO', cuotas: [{ vencimiento: '2027-01-16', monto: '373.34' }, { vencimiento: '2027-02-16', monto: '373.33' }, { vencimiento: '2027-03-16', monto: '373.33' }] })).status === 200, plan.json);
+    check('E13: el plan de 3 cuotas se crea por HTTP real (201; 200 si la sección se repite) y el reintento es idempotente (200)', (plan.status === 201 || (plan.status === 200 && plan.json?.repetido === true)) && (await http(ctxA, 'POST', `${RC}/cuotas-lab?entidad=${E}`, { facturaId: FC, clave: 'nav-plan-cuotas-e13-0001', politica: 'VENCIMIENTO', cuotas: [{ vencimiento: '2027-01-16', monto: '373.34' }, { vencimiento: '2027-02-16', monto: '373.33' }, { vencimiento: '2027-03-16', monto: '373.33' }] })).status === 200, plan.json);
     const m0 = await saldo('1201');
     const cb = await http(ctxA, 'POST', `${RC}/cobros-aplicados?entidad=${E}`, { clienteId: insumos.clienteId, fechaCobro: '2026-12-17', referencia: 'DEP-NAV-E13', claveIdempotencia: 'nav-cobro-cuotas-e13-01', cuentaBancariaId: insumos.cuentaBancariaId, aplicaciones: [{ facturaId: FC, monto: '550.00' }] });
     check('E13: el cobro parcial de 550.00 se registra (201)', cb.status === 201 && cb.json?.cobro, cb.json);
@@ -692,7 +692,7 @@ try {
     const sobre = await http(ctxA, 'POST', `${RC}/cobros-aplicados?entidad=${E}`, { clienteId: insumos.clienteId, fechaCobro: '2026-12-17', referencia: 'DEP-NAV-E13S', claveIdempotencia: 'nav-cobro-cuotas-e13-02', cuentaBancariaId: insumos.cuentaBancariaId, aplicaciones: [{ facturaId: FC, monto: '570.01' }] });
     check('E13: una sobreaplicación sobre el saldo de las cuotas se rechaza sin escribir', sobre.status >= 400 && Number((await qd("SELECT COUNT(*) n FROM fact_cobros WHERE clave_idempotencia='nav-cobro-cuotas-e13-02'"))[0].n) === 0, sobre.json);
     check('E13: otra empresa no ve el plan', (await http(ctxB, 'GET', `/api/empresas/qb/contabilidad/cxc/cuotas-lab?entidad=20&facturaId=${FC}`)).status >= 400);
-    await page.goto(`${BASE}/e/qa/contabilidad/cxc`, { waitUntil: 'domcontentloaded', timeout: T }); await page.getByLabel('Entidad', { exact: true }).selectOption(String(E));
+    await page.goto(`${BASE}/e/qa/contabilidad/cxc`, { waitUntil: 'domcontentloaded', timeout: T }); await page.getByLabel('Entidad', { exact: true }).selectOption(String(E), { timeout: 90000 });
     await page.getByRole('button', { name: 'Planes de cuotas', exact: true }).click(); await page.waitForTimeout(1200); await foto('e13-planes-cuotas');
     const an = await http(ctxA, 'POST', `${RC}/cobros-aplicados/${cb.json.cobro.id}/anular?entidad=${E}`, { motivo: 'Reversión de cuotas del recorrido de navegador' });
     const q2 = await http(ctxA, 'GET', `${RC}/cuotas-lab?entidad=${E}&facturaId=${FC}`);

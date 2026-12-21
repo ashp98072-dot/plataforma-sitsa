@@ -11,7 +11,6 @@
  *  - Una moneda por bloque: nunca se mezclan monedas sin valoración acreditada (CxP sin moneda registrada = bloque SIN_MONEDA, sin saldo bancario).
  */
 import Decimal from "decimal.js";
-import ExcelJS from "exceljs";
 import type { RowDataPacket } from "mysql2/promise";
 import { getPool } from "@/lib/db";
 import { autorizarFiscalB1Tx } from "@/lib/contabilidad/autorizacion-fiscal-b1";
@@ -137,6 +136,7 @@ export async function proyeccionFlujoLab(empresaId: number, ambito: AmbitoContab
 export type ProyeccionFlujo = Awaited<ReturnType<typeof proyeccionFlujoLab>>;
 
 export async function proyeccionFlujoAExcel(p: ProyeccionFlujo): Promise<Buffer> {
+  const { default: ExcelJS } = await import("exceljs");
   const libro = new ExcelJS.Workbook();
   for (const m of p.monedas) {
     const h = libro.addWorksheet(`Flujo ${m.moneda}`.slice(0, 31));
