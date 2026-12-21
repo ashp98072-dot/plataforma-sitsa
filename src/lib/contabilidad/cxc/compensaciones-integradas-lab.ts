@@ -59,6 +59,15 @@ export async function autorizarCompensacionCxcLab(autorizador:ActorCobro,entidad
   await bloquearAmbito(c,autorizador.empresaId,ambito,true);
   await exigirLab(c);
   await validarAutorizadorTx(c,autorizador.empresaId,entidad,autorizador.usuarioId).catch(x=>{if(x instanceof ErrorCxp&&x.codigo==='AUTORIZADOR_SIN_PERMISO'||x instanceof ErrorCxp&&x.codigo==='AUTORIZADOR_SIN_B1')throw new ErrorCobro('Sin permiso o autorizacion fiscal para autorizar compensaciones.',403,x.codigo);throw x;});
+  // La autorización solo se registra sobre objetos que existen en ESTE alcance (empresa/entidad): sin evidencia inerte ni sondeo entre entidades
+  if(e.operacion==='REVERTIR'){
+   const [x]=await c.query<RowDataPacket[]>('SELECT compensacion_id FROM cxc_compensacion_lab WHERE empresa_id=? AND entidad_id=? AND compensacion_id=?',[autorizador.empresaId,entidad,Number(e.compensacionId)]).catch(()=>[[]] as unknown as [RowDataPacket[]]);
+   if(x.length!==1)throw new ErrorCobro('Compensación no encontrada.',404,'COMPENSACION_NO_ENCONTRADA');
+  }else{
+   const ids=[...new Set(aplicaciones(e.aplicacionesCxc).map(a=>Number(a.facturaId)))];
+   const [x]=await c.query<RowDataPacket[]>(`SELECT id FROM fact_facturas WHERE empresa_id=? AND entidad_id=? AND id IN (${ids.map(()=>'?').join(',')})`,[autorizador.empresaId,entidad,...ids]);
+   if(x.length!==ids.length)throw new ErrorCobro('Factura no disponible en esta entidad.',404,'FACTURA_NO_ENCONTRADA');
+  }
   try{
    const [previa]=await c.query<RowDataPacket[]>("SELECT id FROM cxc_compensacion_autorizacion_lab WHERE empresa_id=? AND entidad_id=? AND operacion=? AND huella=? AND autorizado_por=? AND estado='VIGENTE' ORDER BY id LIMIT 1 FOR UPDATE",[autorizador.empresaId,entidad,operacion,huella,autorizador.usuarioId]);
    if(previa.length)return {id:Number(previa[0].id),huella,operacion,repetido:true};
