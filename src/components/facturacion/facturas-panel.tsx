@@ -43,6 +43,7 @@ type Factura = {
   observaciones: string | null;
   totalPagado: number;
   anticipoAplicado: number;
+  compensado?: number;
   saldo: number;
   estadoFinanciero: EstadoFinanciero | null;
   // FACT-2 — desglose congelado (null en facturas anteriores a FACT-2).
@@ -474,6 +475,7 @@ export function FacturasPanel({ slug, puedeEditar, puedeEmitir, puedeAnular, pue
                                 <li>Monto total: {formatearMonto(detalle.factura.montoTotal, detalle.factura.moneda)}</li>
                                 <li>Cobrado: {formatearMonto(detalle.factura.totalPagado, detalle.factura.moneda)}</li>
                                 <li>Anticipo aplicado: {formatearMonto(detalle.factura.anticipoAplicado, detalle.factura.moneda)}</li>
+                                {detalle.factura.compensado ? <li>Compensado (CxC/CxP): {formatearMonto(detalle.factura.compensado, detalle.factura.moneda)}</li> : null}
                                 <li>Saldo: {formatearMonto(detalle.factura.saldo, detalle.factura.moneda)}</li>
                                 <li>Estado de liquidación: {detalle.factura.estadoFinanciero === "Cobrado" ? "Liquidada" : detalle.factura.estadoFinanciero === "Pago parcial" ? "Parcial" : detalle.factura.estadoFinanciero === "Sin pagos" ? "Sin liquidar" : "—"}</li>
                                 <li>Observaciones: {detalle.factura.observaciones ?? "—"}</li>

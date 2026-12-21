@@ -728,7 +728,7 @@ describe("FACT-1-UI — obtenerKpisFacturacion: agregado SQL sobre TODO el unive
     const kpi = await obtenerKpisFacturacion(7);
     expect(kpi).toEqual({
       viajesPendientes: 3, viajesPendientesPorMoneda: [{ moneda: "GTQ", viajes: 3, importe: "1500.00" }], facturasEmitidas: 2,
-      porMoneda: [{ entidadId: 1, moneda: "GTQ", facturas: 2, valorFacturado: "5000.00", pendiente: "1200.00", cobrado: "3800.00", anticipoAplicado: "0.00" }],
+      porMoneda: [{ entidadId: 1, moneda: "GTQ", facturas: 2, valorFacturado: "5000.00", pendiente: "1200.00", cobrado: "3800.00", anticipoAplicado: "0.00", compensado: null }],
     });
   });
 

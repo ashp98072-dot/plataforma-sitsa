@@ -26,7 +26,7 @@ it("agrupa los viajes elegibles por moneda acreditada sin sumar el grupo descono
     { moneda: "GTQ", viajes: 2, importe: "123.45" },
     { moneda: "SIN MONEDA", viajes: 1, importe: null },
   ]);
-  expect(kpi.porMoneda).toEqual([{ entidadId: 5, moneda: "USD", facturas: 1, valorFacturado: "90.00", cobrado: "30.00", anticipoAplicado: "20.00", pendiente: "40.00" }, { entidadId: 6, moneda: "USD", facturas: 1, valorFacturado: "12.00", cobrado: "0.00", anticipoAplicado: "0.00", pendiente: "12.00" }, { entidadId: 5, moneda: "SIN MONEDA", facturas: 2, valorFacturado: null, cobrado: null, anticipoAplicado: null, pendiente: null }]);
+  expect(kpi.porMoneda).toEqual([{ entidadId: 5, moneda: "USD", facturas: 1, valorFacturado: "90.00", cobrado: "30.00", anticipoAplicado: "20.00", compensado: null, pendiente: "40.00" }, { entidadId: 6, moneda: "USD", facturas: 1, valorFacturado: "12.00", cobrado: "0.00", anticipoAplicado: "0.00", compensado: null, pendiente: "12.00" }, { entidadId: 5, moneda: "SIN MONEDA", facturas: 2, valorFacturado: null, cobrado: null, anticipoAplicado: null, compensado: null, pendiente: null }]);
   const sql = String(vi.mocked(query).mock.calls[0][0]);
   expect(sql).toContain("p.tarifa_moneda_historico");
   expect(sql).toContain("NOT EXISTS (SELECT 1 FROM fact_factura_viajes ffv WHERE ffv.plan_id = p.id)");

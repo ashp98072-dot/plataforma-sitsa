@@ -29,7 +29,7 @@ type KpisFacturacion = {
   viajesPendientes: number | null;
   viajesPendientesPorMoneda: { moneda: string; viajes: number; importe: string | null }[];
   facturasEmitidas: number;
-  porMoneda: { entidadId: number | null; moneda: string; facturas: number; valorFacturado: string | null; cobrado: string | null; anticipoAplicado: string | null; pendiente: string | null }[];
+  porMoneda: { entidadId: number | null; moneda: string; facturas: number; valorFacturado: string | null; cobrado: string | null; anticipoAplicado: string | null; compensado?: string | null; pendiente: string | null }[];
 };
 
 function KpiCard({ label, value, sub }: { label: string; value: string; sub?: string }) {
@@ -296,7 +296,7 @@ export function FacturacionClient({
           <KpiCard label="Facturas emitidas" value={String(kpi.facturasEmitidas)} />
           {kpi.porMoneda.map(m => <div key={`${m.entidadId ?? 'sin'}-${m.moneda}`} className="col-span-2 rounded-lg border border-[var(--border)] bg-[var(--card)] px-3 py-2.5 text-xs">
             <p className="font-semibold">Saldos actuales · {m.entidadId == null ? "Sin entidad" : `Entidad #${m.entidadId}`} · {m.moneda}</p>
-            {m.valorFacturado == null ? <p>{m.facturas} documento(s) pendientes de clasificación; importes excluidos de los totales.</p> : <><p>Facturado: {m.valorFacturado} · Cobrado: {m.cobrado}</p><p>Anticipos aplicados: {m.anticipoAplicado} · Pendiente: {m.pendiente}</p></>}
+            {m.valorFacturado == null ? <p>{m.facturas} documento(s) pendientes de clasificación; importes excluidos de los totales.</p> : <><p>Facturado: {m.valorFacturado} · Cobrado: {m.cobrado}</p><p>Anticipos aplicados: {m.anticipoAplicado}{m.compensado && m.compensado !== "0.00" ? ` · Compensado: ${m.compensado}` : ""} · Pendiente: {m.pendiente}</p></>}
           </div>)}
         </section>
       ) : null}

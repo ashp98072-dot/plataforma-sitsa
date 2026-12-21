@@ -13,7 +13,7 @@ const ctx = { params: Promise.resolve({ slug: "prueba" }) };
 const KPI = {
   viajesPendientes: null, facturasEmitidas: 2,
   viajesPendientesPorMoneda: [],
-  porMoneda: [{ entidadId: 1, moneda: 'GTQ', facturas: 2, valorFacturado: '5000.00', pendiente: '1200.00', cobrado: '3400.00', anticipoAplicado: '400.00' }],
+  porMoneda: [{ entidadId: 1, moneda: 'GTQ', facturas: 2, valorFacturado: '5000.00', pendiente: '1200.00', cobrado: '3400.00', anticipoAplicado: '400.00', compensado: '0.00' }],
 };
 
 beforeEach(() => {

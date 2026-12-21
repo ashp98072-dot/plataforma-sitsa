@@ -40,7 +40,10 @@ import { aplicarCompensacionCxcLab, reversarCompensacionCxcLab } from "@/lib/con
 import { aplicarCompensacionCxpTx, reversarCompensacionCxpTx, REGLA_COMPENSACION_SUGERIDA, TIPO_EVENTO_COMPENSACION } from "@/lib/contabilidad/cxp/compensaciones";
 import { configurarRol, contabilizarOperacion, habilitarOperacion, sembrarReglasSinteticas } from "@/lib/contabilidad/operaciones/operaciones";
 import { libroMayor } from "@/lib/contabilidad/reportes/reportes";
-import { crearFactura, emitirFactura } from "@/lib/facturacion/facturas";
+import { crearFactura, emitirFactura, obtenerFactura, resumenFacturasPorMoneda } from "@/lib/facturacion/facturas";
+import { listarCuentasPorCobrar } from "@/lib/facturacion/cuentas-por-cobrar";
+import { listarAntiguedadCxc } from "@/lib/facturacion/antiguedad-cxc";
+import { exposicionCreditoTx } from "@/lib/contabilidad/cxc/exposicion-credito-lab";
 import { crearServicioFel } from "@/lib/fel/servicio";
 import { MockFelProvider } from "@/lib/fel/providers/mock";
 import { anularCobro, registrarCobro } from "@/lib/facturacion/cobros";
@@ -1206,12 +1209,39 @@ describe.skipIf(!habilitado)("MIL-CONSOL-01 E: recorridos de negocio sobre el es
     // 4. Aplicación real por el escritor CxC (consumidor real): sin dinero, CxP y CxC del Mayor bajan lo mismo
     const k1 = clave("cmp");
     const entrada = { proveedorId: 5, clienteId: cliente, fecha: "2026-12-12", clave: k1, autorizadoPor: 94, aplicacionesCxp: [{ facturaId: f.factura.id, monto: "300.00" }], aplicacionesCxc: [{ facturaId: fcx, monto: "300.00" }] };
+    const totalCxc = new Decimal(String((await q("SELECT monto_total t FROM fact_facturas WHERE id=?", [fcx]))[0].t));
+    const lecturas = async () => {
+      const cx = await b.pool.getConnection();
+      try {
+        const kpi = (await resumenFacturasPorMoneda(1, [10])).find(r => r.moneda === "GTQ" && r.entidadId === 10);
+        const est = await estadoCuentaLab(cx, 1, 10, cliente, "GTQ");
+        const exp = await exposicionCreditoTx(cx, 1, 10, cliente, "GTQ");
+        return {
+          detalle: (await obtenerFactura(1, fcx))!.factura,
+          kpiPendiente: new Decimal(kpi?.pendiente ?? "0"),
+          cartera: (await listarCuentasPorCobrar(1, { vista: "cartera", entidadesPermitidas: [10], clienteId: cliente })).filas.find(x => x.facturaId === fcx),
+          antig: (await listarAntiguedadCxc(1, { entidadesPermitidas: [10], clienteId: cliente })).filas.find(x => x.facturaId === fcx),
+          estado: est.facturas.find((x: { id: number }) => x.id === fcx),
+          exposicion: new Decimal(exp.exposicion),
+        };
+      } finally { cx.release(); }
+    };
+    const l0 = await lecturas();
+    expect(l0.detalle.saldo).toBe(totalCxc.toNumber());
     const r1 = await aplicarCompensacionCxcLab(actorCobro, 10, entrada);
     expect(r1).toMatchObject({ monto: "300.00", repetido: false, estado: "VIGENTE" });
     const s1 = await dom();
     expect(s1.cxp).toBe(s0.cxp + 300); expect(s1.cxc).toBe(s0.cxc - 300);
     expect(s1.banco).toBe(s0.banco); expect(s1.transito).toBe(s0.transito); expect(s1.pagos).toBe(s0.pagos); expect(s1.desembolsos).toBe(s0.desembolsos);
     expect(s1.comp).toBe(s0.comp + 1); expect(s1.eventos).toBe(s0.eventos + 1);
+    // Todas las lecturas de CxC coinciden con el Mayor: el saldo neto baja exactamente lo compensado (detalle, KPI, cartera, antigüedad, estado de cuenta y exposición)
+    const l1 = await lecturas(), neto = totalCxc.minus(300);
+    expect(l1.detalle.compensado).toBe(300); expect(l1.detalle.saldo).toBe(neto.toNumber());
+    expect(l1.kpiPendiente.toFixed(2)).toBe(l0.kpiPendiente.minus(300).toFixed(2));
+    expect(l1.cartera?.saldoInformativo).toBe(neto.toFixed(2)); expect(l1.cartera?.compensado).toBe("300.00");
+    expect(l1.antig?.saldoPendiente).toBe(neto.toFixed(2)); expect(l1.antig?.compensado).toBe("300.00");
+    expect(new Decimal(String(l1.estado?.saldo)).toFixed(2)).toBe(neto.toFixed(2));
+    expect(l1.exposicion.toFixed(2)).toBe(l0.exposicion.minus(300).toFixed(2));
     expect(JSON.stringify(await proveedoresVsMayor(1, CA))).toBeTruthy();
     await rechaza(aplicarCompensacionCxcLab(actorCobro, 10, { ...entrada, clave: clave("cmp"), aplicacionesCxp: [{ facturaId: f.factura.id, monto: "700.01" }], aplicacionesCxc: [{ facturaId: fcx, monto: "700.01" }] }), "SOBREAPLICACION");
     // 5. Idempotencia: mismo contenido → misma compensación; otro contenido con la misma clave → rechazo
@@ -1229,6 +1259,7 @@ describe.skipIf(!habilitado)("MIL-CONSOL-01 E: recorridos de negocio sobre el es
     const rv = await rev(r1.id, "2026-12-13", "Corrección autorizada", 94);
     expect(rv.repetido).toBe(false);
     const s2 = await dom(); expect(s2.cxp).toBe(s0.cxp); expect(s2.cxc).toBe(s0.cxc); expect(s2.eventos).toBe(s0.eventos + 2);
+    { const l2 = await lecturas(); expect(l2.detalle.saldo).toBe(totalCxc.toNumber()); expect(l2.detalle.compensado).toBe(0); expect(l2.kpiPendiente.toFixed(2)).toBe(l0.kpiPendiente.toFixed(2)); expect(l2.cartera?.saldoInformativo).toBe(totalCxc.toFixed(2)); expect(l2.antig?.saldoPendiente).toBe(totalCxc.toFixed(2)); expect(l2.exposicion.toFixed(2)).toBe(l0.exposicion.toFixed(2)); }
     expect(await rev(r1.id, "2026-12-13", "Corrección autorizada", 94)).toMatchObject({ id: r1.id, repetido: true });
     await rechaza(rev(r1.id, "2026-12-14", "Otro motivo distinto", 94), "YA_REVERTIDA");
     // El saldo vuelve a estar disponible: compensación total y reversión de cierre

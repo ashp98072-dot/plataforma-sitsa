@@ -1,4 +1,4 @@
-import { compensacionesVigentesTx } from '@/lib/contabilidad/cxc/compensaciones-saldo-lab';
+import { compensacionesVigentesTx, expresionCompensacionesVigentesTx } from '@/lib/contabilidad/cxc/compensaciones-saldo-lab';
 import { modoLaboratorioSintetico } from '@/lib/contabilidad/reportes/modo-laboratorio';
 import { existePlanCuotasTx } from '@/lib/contabilidad/cxc/cuotas-cobro-lab';
 import Decimal from "decimal.js";
@@ -129,6 +129,8 @@ export type Factura = {
   actualizadoEn: string | null;
   totalPagado: number;
   anticipoAplicado: number;
+  /** Compensaciones CxC/CxP vigentes (laboratorio); reducen el saldo sin mover dinero. */
+  compensado: number;
   saldo: number;
   /** null si la factura no está Emitida (Borrador/Anulada no tienen estado financiero). */
   estadoFinanciero: EstadoFinancieroFactura | null;
@@ -273,7 +275,8 @@ const mapFactura = (r: RowDataPacket): Factura => {
   const montoTotal = Number(r.monto_total);
   const totalPagado = Number(r.total_pagado ?? 0);
   const anticipoAplicado = Number(r.anticipo_aplicado ?? 0);
-  const liquidado = new Decimal(String(r.total_pagado ?? 0)).plus(String(r.anticipo_aplicado ?? 0));
+  const compensado = Number(r.compensado ?? 0);
+  const liquidado = new Decimal(String(r.total_pagado ?? 0)).plus(String(r.anticipo_aplicado ?? 0)).plus(String(r.compensado ?? 0));
   const estadoAdmin = String(r.estado_admin) as EstadoAdminFactura;
   return {
     id: Number(r.id),
@@ -291,6 +294,7 @@ const mapFactura = (r: RowDataPacket): Factura => {
     actualizadoEn: r.actualizado_en != null ? String(r.actualizado_en) : null,
     totalPagado,
     anticipoAplicado,
+    compensado,
     saldo: new Decimal(String(r.monto_total)).minus(liquidado).toNumber(),
     estadoFinanciero: estadoAdmin === "Emitida" ? estadoFinancieroDe(montoTotal, liquidado.toNumber()) : null,
     moneda: r.moneda != null && String(r.moneda).trim() ? String(r.moneda).trim() : "SIN MONEDA",
@@ -303,14 +307,15 @@ const mapFactura = (r: RowDataPacket): Factura => {
   };
 };
 
-const FACTURA_SELECT = (lab: boolean) => `
+const FACTURA_SELECT = (lab: boolean, compensado = '0') => `
   SELECT f.id, f.cliente_id, c.nombre AS cliente, f.numero_factura,
          DATE_FORMAT(f.fecha_emision, '%Y-%m-%d') AS fecha_emision, f.monto_total, f.estado_admin, f.observaciones,
          f.creado_por, f.creado_en, f.actualizado_por, f.actualizado_en,
          f.moneda, f.subtotal, f.iva_monto, f.porcentaje_iva, f.precio_incluye_iva,
          f.cliente_nombre_snapshot, f.cliente_nit_snapshot, f.cliente_direccion_snapshot,
          COALESCE(pg.total_pagado, 0) AS total_pagado,
-         ${sqlAnticipadoFacturaLab('f', lab)} AS anticipo_aplicado
+         ${sqlAnticipadoFacturaLab('f', lab)} AS anticipo_aplicado,
+         ${compensado} AS compensado
   FROM fact_facturas f
   INNER JOIN clientes c ON c.id = f.cliente_id AND c.empresa_id = f.empresa_id
   LEFT JOIN (
@@ -322,7 +327,8 @@ async function consultarFacturas(sql: string, params: (string | number)[]): Prom
   return conConexionFiscalLectura(async c => {
     const lab = modoLaboratorioSintetico();
     if (lab) await exigirLab(c);
-    const [rows] = await c.query<RowDataPacket[]>(`${FACTURA_SELECT(lab)} ${sql}`, params);
+    const compensado = lab ? await expresionCompensacionesVigentesTx(c) : '0';
+    const [rows] = await c.query<RowDataPacket[]>(`${FACTURA_SELECT(lab, compensado)} ${sql}`, params);
     return rows;
   });
 }
@@ -699,7 +705,7 @@ export type KpisFacturacion = {
   viajesPendientes: number;
   viajesPendientesPorMoneda: { moneda: string; viajes: number; importe: string | null }[];
   facturasEmitidas: number;
-  porMoneda: { entidadId: number | null; moneda: string; facturas: number; valorFacturado: string | null; cobrado: string | null; anticipoAplicado: string | null; pendiente: string | null }[];
+  porMoneda: { entidadId: number | null; moneda: string; facturas: number; valorFacturado: string | null; cobrado: string | null; anticipoAplicado: string | null; compensado: string | null; pendiente: string | null }[];
 };
 
 /** Saldos actuales, nunca acumulados entre monedas. */
@@ -709,13 +715,14 @@ export async function resumenFacturasPorMoneda(empresaId: number, entidades?: re
     const lab = modoLaboratorioSintetico();
     if (lab) await exigirLab(c);
     const anticipado = sqlAnticipadoFacturaLab('f', lab);
+    const compensado = lab ? await expresionCompensacionesVigentesTx(c) : '0';
     const [rows] = await c.query<RowDataPacket[]>(`SELECT f.entidad_id, COALESCE(NULLIF(TRIM(f.moneda),''),'SIN MONEDA') AS moneda, COUNT(*) AS facturas,
       SUM(CASE WHEN NULLIF(TRIM(f.moneda),'') IS NOT NULL THEN f.monto_total END) AS facturado, SUM(CASE WHEN NULLIF(TRIM(f.moneda),'') IS NOT NULL THEN COALESCE(pg.total_pagado,0) END) AS cobrado,
-      SUM(CASE WHEN NULLIF(TRIM(f.moneda),'') IS NOT NULL THEN ${anticipado} END) AS anticipo, SUM(CASE WHEN NULLIF(TRIM(f.moneda),'') IS NOT NULL THEN f.monto_total-COALESCE(pg.total_pagado,0)-${anticipado} END) AS pendiente
+      SUM(CASE WHEN NULLIF(TRIM(f.moneda),'') IS NOT NULL THEN ${anticipado} END) AS anticipo, SUM(CASE WHEN NULLIF(TRIM(f.moneda),'') IS NOT NULL THEN ${compensado} END) AS compensado, SUM(CASE WHEN NULLIF(TRIM(f.moneda),'') IS NOT NULL THEN f.monto_total-COALESCE(pg.total_pagado,0)-${anticipado}-${compensado} END) AS pendiente
       FROM fact_facturas f LEFT JOIN (SELECT factura_id, SUM(monto) AS total_pagado FROM ${SQL_COBRADO} WHERE empresa_id=? GROUP BY factura_id) pg ON pg.factura_id=f.id
       WHERE f.empresa_id=? AND f.estado_admin='Emitida' ${entidades ? `AND f.entidad_id IN (${entidades.map(() => '?').join(',')})` : ''} GROUP BY f.entidad_id, COALESCE(NULLIF(TRIM(f.moneda),''),'SIN MONEDA') ORDER BY f.entidad_id, moneda`, [empresaId, empresaId, ...(entidades ?? [])]);
     const valor = (v: unknown) => v == null ? null : new Decimal(String(v)).toFixed(2);
-    return rows.map(r => ({entidadId:r.entidad_id == null ? null : Number(r.entidad_id),moneda:String(r.moneda),facturas:Number(r.facturas),valorFacturado:valor(r.facturado),cobrado:valor(r.cobrado),anticipoAplicado:valor(r.anticipo),pendiente:valor(r.pendiente)}));
+    return rows.map(r => ({entidadId:r.entidad_id == null ? null : Number(r.entidad_id),moneda:String(r.moneda),facturas:Number(r.facturas),valorFacturado:valor(r.facturado),cobrado:valor(r.cobrado),anticipoAplicado:valor(r.anticipo),compensado:valor(r.compensado),pendiente:valor(r.pendiente)}));
   });
 }
 
