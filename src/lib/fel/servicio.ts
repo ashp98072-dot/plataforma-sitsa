@@ -852,12 +852,12 @@ export function crearServicioFel(opciones: OpcionesServicioFel) {
    * sin XML conservado. Un fallo en un documento no detiene a los demás. Las anulaciones con resultado desconocido no se resuelven aquí: se cuentan
    * para revisión (el contrato neutral no define una consulta de anulación).
    */
-  async function reconciliarPendientes(actor: ActorFel, opc: { limite?: number } = {}): Promise<ResumenReconciliacion> {
+  async function reconciliarPendientes(actor: ActorFel, opc: { limite?: number; entidadId?: number } = {}): Promise<ResumenReconciliacion> {
     const limite = Math.min(Math.max(1, opc.limite ?? 50), 200);
     const [cand] = await getPool().query<RowDataPacket[]>(
-      `SELECT id FROM fel_documentos WHERE empresa_id = ? AND estado IN ('PENDIENTE','INCIERTO') ORDER BY id LIMIT ?`, [actor.empresaId, limite]);
+      `SELECT id FROM fel_documentos WHERE empresa_id = ? AND estado IN ('PENDIENTE','INCIERTO')${opc.entidadId != null ? " AND entidad_id = ?" : ""} ORDER BY id LIMIT ?`, opc.entidadId != null ? [actor.empresaId, opc.entidadId, limite] : [actor.empresaId, limite]);
     const ids = cand.map(r => Number(r.id));
-    const sinXml = (await certificadosSinXml(actor.empresaId, limite)).filter(id => !ids.includes(id));
+    const sinXml = (await certificadosSinXml(actor.empresaId, limite, opc.entidadId)).filter(id => !ids.includes(id));
     const resumen: ResumenReconciliacion = { revisados: 0, certificados: 0, rechazados: 0, siguenPendientes: 0, siguenInciertos: 0, noEncontrados: 0, artefactosRecuperados: 0, enProceso: 0, errores: 0, anulacionesInciertas: 0 };
     for (const id of [...ids, ...sinXml]) {
       resumen.revisados++;

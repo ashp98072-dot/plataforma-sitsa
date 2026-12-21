@@ -90,9 +90,9 @@ export async function verificarIntegridad(empresaId: number, documentoId: number
 }
 
 /** Documentos CERTIFICADO de una empresa que aún no conservan el XML (candidatos a recuperación). */
-export async function certificadosSinXml(empresaId: number, limite = 100): Promise<number[]> {
+export async function certificadosSinXml(empresaId: number, limite = 100, entidadId?: number): Promise<number[]> {
   const [rows] = await getPool().query<RowDataPacket[]>(
-    `SELECT d.id FROM fel_documentos d WHERE d.empresa_id=? AND d.estado='CERTIFICADO'
-       AND NOT EXISTS (SELECT 1 FROM fel_artefactos a WHERE a.empresa_id=d.empresa_id AND a.documento_id=d.id AND a.tipo='XML') ORDER BY d.id LIMIT ?`, [empresaId, Math.min(Math.max(1, limite), 500)]);
+    `SELECT d.id FROM fel_documentos d WHERE d.empresa_id=? AND d.estado='CERTIFICADO'${entidadId != null ? " AND d.entidad_id=?" : ""}
+       AND NOT EXISTS (SELECT 1 FROM fel_artefactos a WHERE a.empresa_id=d.empresa_id AND a.documento_id=d.id AND a.tipo='XML') ORDER BY d.id LIMIT ?`, entidadId != null ? [empresaId, entidadId, Math.min(Math.max(1, limite), 500)] : [empresaId, Math.min(Math.max(1, limite), 500)]);
   return rows.map(r => Number(r.id));
 }

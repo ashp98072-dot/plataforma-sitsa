@@ -37,7 +37,7 @@ try {
   await qd("INSERT INTO usuario_modulo (usuario_id, empresa_id, modulo, puede_ver, puede_crear, puede_editar, puede_eliminar) SELECT 94, NULL, m.n, 1, 0, 1, 0 FROM (SELECT 'contabilidad' n UNION SELECT 'tes_autorizar') m WHERE NOT EXISTS (SELECT 1 FROM usuario_modulo u WHERE u.usuario_id=94 AND u.modulo=m.n)");
   await qd("UPDATE empresas SET modulos_json='[\"contabilidad\",\"facturacion\",\"compras\",\"reportes\",\"tms\"]' WHERE id IN (1,2)");
   const env = { ...process.env, DB_HOST: '127.0.0.1', DB_PORT: DBPORT, DB_USER: 'mil_ci_app', DB_PASSWORD: '', DB_NAME: insumos.db, AUTH_SECRET: secret, NEXT_TELEMETRY_DISABLED: '1',
-    MIL_LAB_PERFIL: 'ci-desechable', MIL06_ESTADOS_LAB: 'si', MIL07_CXP_ANTICIPOS_LAB: 'si', MIL_CXC_COMPENSACIONES_LAB: 'si', MIL_CXC_CONTROL_CREDITO_LAB: 'si', MIL_CXC_CUOTAS_LAB: 'si', MIL04_LAB: 'aislado-3407', MIL04_DB: insumos.db, NOTAS_FISCALES_PUERTO: 'SIMULADO_LABORATORIO' };
+    MIL_LAB_PERFIL: 'ci-desechable', FEL_ANULACION_SIMULADA: 'LABORATORIO', MIL06_ESTADOS_LAB: 'si', MIL07_CXP_ANTICIPOS_LAB: 'si', MIL_CXC_COMPENSACIONES_LAB: 'si', MIL_CXC_CONTROL_CREDITO_LAB: 'si', MIL_CXC_CUOTAS_LAB: 'si', MIL04_LAB: 'aislado-3407', MIL04_DB: insumos.db, NOTAS_FISCALES_PUERTO: 'SIMULADO_LABORATORIO' };
   // Servidor: `CONS_NEXT_MODO=dev` (por defecto, next dev) o `compilado` (next start). HALLAZGO MIL-CONSOL-04: un build de producción hornea NODE_ENV=production en los bundles y la guarda de laboratorio (modoLaboratorioSintetico, que NO se modifica) rechaza los endpoints de laboratorio con «Laboratorio no disponible»; por eso el CI usa `dev` con calentamiento secuencial y reintentos. El modo compilado sirve solo para recorridos que no usan endpoints de laboratorio.
   const compilado = (process.env.CONS_NEXT_MODO ?? 'dev') === 'compilado';
   if (compilado) assert(fs.existsSync('.next/BUILD_ID'), 'CONS_NEXT_MODO=compilado exige haber compilado antes (.next/BUILD_ID)');
@@ -94,7 +94,7 @@ try {
   { const intentos = {};
     const calentar = async (ruta, esperaHtml) => { let ultimo = ''; for (let i = 1; i <= 4; i++) { try { const w = await ctxA.request.get(`${BASE}${ruta}`, { timeout: T, failOnStatusCode: false }); const t = await w.text(); ultimo = `${w.status()} ${t.length}b`; if (w.status() < 500 && (!esperaHtml || /<html|<!DOCTYPE/i.test(t))) { intentos[ruta] = i; return true; } } catch (e) { ultimo = String(e).slice(0, 120); } await new Promise(x => setTimeout(x, 3000)); } result.http.push({ metodo: 'GET', ruta: `CALENTAMIENTO ${ruta}`, status: ultimo }); return false; };
     await calentar('/ruta-que-no-existe-10b', true);
-    const rutasPantalla = ['/e/qa/contabilidad', '/e/qa/contabilidad/roles-cuentas', '/e/qa/contabilidad/ajustes', '/e/qa/contabilidad/tesoreria-adjuntos', '/e/qa/contabilidad/reportes', '/e/qa/contabilidad/cxc', '/e/qa/contabilidad/cxp', '/e/qa/contabilidad/tesoreria', '/e/qa/contabilidad/notas-fiscales', '/e/qa/contabilidad/estados', '/e/qa/contabilidad/periodos', '/e/qa/contabilidad/migracion-neutral', '/e/qa/facturacion', '/e/qa/reportes'];
+    const rutasPantalla = ['/e/qa/contabilidad', '/e/qa/contabilidad/roles-cuentas', '/e/qa/contabilidad/ajustes', '/e/qa/contabilidad/tesoreria-adjuntos', '/e/qa/contabilidad/reconciliacion-fiscal', '/e/qa/contabilidad/reportes', '/e/qa/contabilidad/cxc', '/e/qa/contabilidad/cxp', '/e/qa/contabilidad/tesoreria', '/e/qa/contabilidad/notas-fiscales', '/e/qa/contabilidad/estados', '/e/qa/contabilidad/periodos', '/e/qa/contabilidad/migracion-neutral', '/e/qa/facturacion', '/e/qa/reportes'];
     const fallidas = []; for (const r of rutasPantalla) if (!await calentar(r, true)) fallidas.push(r);
     // Rutas de API (causa raíz verificada en CI: «Manifest file is empty» al compilar POR PRIMERA VEZ una ruta durante una acción de la pantalla, p. ej. transferencias/desconciliar). Se compilan TODAS las rutas
     // de contabilidad y facturación, una por una y con GET (el módulo se compila aunque el método no exista → 405). Solo cuenta como falla un 5xx SIN cuerpo JSON (error de compilación, no del handler).
@@ -903,6 +903,33 @@ try {
     await page.getByRole('status').filter({ hasText: /retirado/ }).first().waitFor({ timeout: 60000 });
     check('I03: el retiro conserva el documento y su historial, sin movimientos', (await qd("SELECT estado FROM tes_adjuntos_lab WHERE id=?", [ad.id]))[0].estado === 'RETIRADO' && JSON.stringify(await cnt()) === JSON.stringify(c0));
     await ctx94.close(); await ctx93.close();
+  });
+
+  // MIL-CONSOL-11 C: reconciliación fiscal (D11) y numeración (D12) con el proveedor SIMULADO, desde la pantalla y por HTTP. Sin FEL real; la reconciliación solo consulta.
+  await enSeccion('D11/D12 reconciliación y numeración', async () => {
+    const RF = '/api/empresas/qa/facturacion/fel-lab/reconciliacion';
+    const ctx93 = await browser.newContext(); await ctx93.addCookies([{ name: 'sitsa_session', value: await token(93, 'u93', 1, 'qa'), url: BASE }]);
+    const docs0 = Number((await qd('SELECT COUNT(*) n FROM fel_documentos'))[0].n);
+    await page.goto(`${BASE}/e/qa/contabilidad/reconciliacion-fiscal`, { waitUntil: 'domcontentloaded', timeout: T });
+    await page.getByLabel('Entidad fiscal').selectOption(String(E));
+    await page.getByTestId('rec-ejecutar').waitFor({ timeout: 60000 }); await foto('d11-ejecucion');
+    await page.getByTestId('rec-limite').fill('10'); await page.getByTestId('rec-ejecutar').click();
+    await page.getByRole('status').filter({ hasText: /COMPLETADA/ }).first().waitFor({ timeout: 60000 }); await page.getByTestId('rec-resumen').waitFor();
+    const [ej] = await qd("SELECT estado, modo, limite, iniciado_por FROM fel_reconciliacion_ejecuciones_lab WHERE empresa_id=1 ORDER BY id DESC LIMIT 1");
+    check('D11: la ejecución manual queda COMPLETADA en el historial (modo MANUAL, lote 10, usuario 91)', ej.estado === 'COMPLETADA' && ej.modo === 'MANUAL' && ej.limite === 10 && ej.iniciado_por === 91, ej);
+    await page.getByRole('tab', { name: 'Historial' }).click(); await page.getByTestId('rec-historial').waitFor();
+    check('D11: la pantalla de historial muestra la ejecución', (await page.getByTestId('rec-historial').textContent()).includes('COMPLETADA'));
+    await page.getByRole('tab', { name: 'Inciertos' }).click(); await page.getByTestId('rec-inciertos').waitFor();
+    await page.getByRole('tab', { name: 'Numeraciones' }).click(); await page.getByTestId('rec-numeraciones').waitFor(); await foto('d12-numeraciones');
+    check('D11: la reconciliación no creó ni reenvió documentos fiscales', Number((await qd('SELECT COUNT(*) n FROM fel_documentos'))[0].n) === docs0);
+    check('D11: usuario sin permiso no ejecuta ni consulta (403)', (await http(ctx93, 'POST', `${RF}/ejecutar?entidad=${E}`, {})).status === 403 && (await http(ctx93, 'GET', `${RF}/historial?entidad=${E}`)).status === 403);
+    check('D11: lote fuera de rango y entidad ajena se rechazan sin ejecución', (await http(ctxA, 'POST', `${RF}/ejecutar?entidad=${E}`, { limite: 0 })).status === 400 && (await http(ctxA, 'POST', `${RF}/ejecutar?entidad=20`, {})).status === 404);
+    const hist = await http(ctxB, 'GET', `${RF}/historial?entidad=${E}`);
+    check('D11: otra empresa no ve el historial de ejecuciones de la primera', hist.status >= 400 || (hist.status === 200 && (hist.json?.historial ?? []).every(h => h.iniciadoPor !== 91)), { st: hist.status });
+    const num = await http(ctxB, 'GET', `${RF}/numeracion?entidad=${E}`);
+    check('D12: otra empresa no ve numeraciones de la entidad (denegada o lista vacía)', num.status >= 400 || (num.json?.series ?? []).length === 0, { st: num.status });
+    check('D11: el programa se valida (intervalo 5–1440) y se guarda', (await http(ctxA, 'POST', `${RF}/programa?entidad=${E}`, { intervaloMinutos: 1, habilitado: true })).status === 400 && (await http(ctxA, 'POST', `${RF}/programa?entidad=${E}`, { intervaloMinutos: 60, limite: 25, habilitado: false })).status === 200);
+    await ctx93.close();
   });
 
   // Recorrido de CIERRE CONTABLE en la base consolidada: precierre desde la pantalla; período vacío y lejano para no alterar el resto de la prueba

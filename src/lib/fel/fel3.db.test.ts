@@ -13,6 +13,7 @@ vi.mock("@/lib/db", () => ({
 
 import type { FelProvider } from "./provider";
 import { MockFelProvider, type OpcionesMockFel } from "./providers/mock";
+import { ejecutarReconciliacionLab, ejecutarSiCorrespondeLab, guardarProgramaLab, historialReconciliacionLab, consultarInciertosLab, ErrorReconciliacion, ARRENDAMIENTO_SEGUNDOS } from "./reconciliacion-laboratorio";
 import { crearServicioFel, type ActorFel, type ResultadoFel } from "./servicio";
 import { certificadosSinXml, guardarArtefactosTx, listarArtefactos, obtenerArtefacto, sha256, verificarIntegridad } from "./artefactos";
 
@@ -124,6 +125,7 @@ describe.skipIf(!port)("FEL-3a/3b / MariaDB desechable", () => {
       const ddl = readFileSync("sql/migrate-2026-10-fel-2a-modelo.sql", "utf8");
       await c.query(ddl);
       await c.query(readFileSync("src/lib/fel/sql/fel-3a-laboratorio.sql", "utf8"));
+      await c.query(readFileSync("src/lib/fel/sql/fel-reconciliacion-laboratorio.sql", "utf8"));
     } finally {
       await c.end();
     }
@@ -281,5 +283,65 @@ describe.skipIf(!port)("FEL-3a/3b / MariaDB desechable", () => {
     expect(r).toMatchObject({ revisados: 2, siguenInciertos: 2, certificados: 0, noEncontrados: 0 });
     expect((await documentoRaw(a.documentoId)).estado).toBe("INCIERTO"); expect((await documentoRaw(b.documentoId)).estado).toBe("INCIERTO");
     expect(mock.llamadas.certificar).toBe(2);
+  });
+
+  it("D11 (MIL-CONSOL-11): ejecución controlada y periódica de la reconciliación: una activa por empresa, lote limitado, recuperación tras interrupción, historial, aislamiento y sin reenvíos", async () => {
+    vi.stubEnv("FEL_ANULACION_SIMULADA", "LABORATORIO");
+    try {
+      const mock = mockCon({ conArtefactos: true, certificar: "CERTIFICA" }), svc = servicio(mock);
+      await svc.reconciliarPendientes(actor, { limite: 200 }); await svc.reconciliarPendientes(otroActor, { limite: 200 });
+      // fuera de laboratorio no existe
+      vi.stubEnv("FEL_ANULACION_SIMULADA", "");
+      await expect(ejecutarReconciliacionLab(svc, actor)).rejects.toMatchObject({ codigo: "NO_DISPONIBLE" });
+      vi.stubEnv("FEL_ANULACION_SIMULADA", "LABORATORIO");
+      const enviar = async (a: ActorFel, entidad: number) => { mock.programar({ certificar: "PROCESA_Y_PIERDE_RESPUESTA" }); return doc(await svc.solicitarCertificacion(a, { facturaId: await factura({ empresa: a.empresaId, entidad, cliente: a.empresaId === 8 ? 3 : 1 }), claveSolicitud: clave() })); };
+      const d1 = await enviar(actor, 9), d2 = await enviar(actor, 9), ajeno = await enviar(otroActor, 11);
+      mock.programar({ certificar: "CERTIFICA" });
+      const enviadas = mock.llamadas.certificar, antes = await conteo("fel_documentos");
+      // 1. el listado de inciertos es por empresa y entidad
+      const q1 = await consultarInciertosLab(7, 9);
+      expect(q1.inciertos.map(x => x.id).sort()).toEqual([d1.documentoId, d2.documentoId].sort());
+      expect((await consultarInciertosLab(7, 10)).inciertos).toEqual([]);                      // otra entidad: vacío
+      expect((await consultarInciertosLab(8)).inciertos.map(x => x.id)).toEqual([ajeno.documentoId]);
+      // 2. lote limitado: solo 1 documento por ejecución
+      const e1 = await ejecutarReconciliacionLab(svc, actor, { limite: 1, entidadId: 9 });
+      expect(e1.estado).toBe("COMPLETADA"); expect(e1.resumen).toMatchObject({ revisados: 1, certificados: 1, errores: 0 });
+      // 3. entidad ajena a la empresa → rechazo sin ejecución
+      await expect(ejecutarReconciliacionLab(svc, actor, { entidadId: 11 })).rejects.toMatchObject({ codigo: "NO_ENCONTRADO" });
+      await expect(ejecutarReconciliacionLab(svc, actor, { limite: 0 })).rejects.toMatchObject({ codigo: "CAMPO_INVALIDO" });
+      // 4. exclusión: dos ejecuciones concurrentes → una sola entra; la otra recibe EJECUCION_EN_CURSO
+      const lenta = { reconciliarPendientes: async (a: ActorFel, o?: { limite?: number }) => { await new Promise(r => setTimeout(r, 400)); return svc.reconciliarPendientes(a, o); } };
+      const [x, y] = await Promise.allSettled([ejecutarReconciliacionLab(lenta, actor, { limite: 10 }), ejecutarReconciliacionLab(lenta, actor, { limite: 10 })]);
+      expect([x.status, y.status].sort()).toEqual(["fulfilled", "rejected"]);
+      expect(((x.status === "rejected" ? x : y) as PromiseRejectedResult).reason).toBeInstanceOf(ErrorReconciliacion);
+      expect(await conteo("fel_reconciliacion_ejecuciones_lab", "empresa_id=7 AND estado='EN_CURSO'")).toBe(0);
+      // 5. la ejecución de otra empresa no se bloquea
+      expect((await ejecutarReconciliacionLab(svc, otroActor, { limite: 10 })).resumen).toMatchObject({ certificados: 1 });
+      // 6. interrupción: una ejecución EN_CURSO sin latido se marca INTERRUMPIDA y otra toma el relevo; con latido reciente bloquea
+      await holder.pool!.execute("INSERT INTO fel_reconciliacion_ejecuciones_lab (empresa_id, modo, limite, iniciado_por) VALUES (7,'MANUAL',10,4)");
+      await expect(ejecutarReconciliacionLab(svc, actor)).rejects.toMatchObject({ codigo: "EJECUCION_EN_CURSO" });
+      await holder.pool!.execute("UPDATE fel_reconciliacion_ejecuciones_lab SET latido_en = DATE_SUB(NOW(3), INTERVAL ? SECOND) WHERE empresa_id=7 AND estado='EN_CURSO'", [ARRENDAMIENTO_SEGUNDOS + 5]);
+      expect((await ejecutarReconciliacionLab(svc, actor)).estado).toBe("COMPLETADA");
+      expect(await conteo("fel_reconciliacion_ejecuciones_lab", "empresa_id=7 AND estado='INTERRUMPIDA'")).toBe(1);
+      // 7. una falla del proveedor marca la ejecución FALLIDA y libera el turno
+      await expect(ejecutarReconciliacionLab({ reconciliarPendientes: async () => { throw Object.assign(new Error("x"), { codigo: "PROVEEDOR_CAIDO" }); } }, actor)).rejects.toBeTruthy();
+      expect(await conteo("fel_reconciliacion_ejecuciones_lab", "empresa_id=7 AND estado='FALLIDA' AND error_codigo='PROVEEDOR_CAIDO'")).toBe(1);
+      expect((await ejecutarReconciliacionLab(svc, actor)).estado).toBe("COMPLETADA");
+      // 8. programa: no habilitado → no ejecuta; habilitado → ejecuta una vez por intervalo
+      expect(await ejecutarSiCorrespondeLab(svc, actor)).toMatchObject({ ejecutada: false, motivo: "PROGRAMA_NO_HABILITADO" });
+      await expect(guardarProgramaLab(actor, { intervaloMinutos: 1, habilitado: true })).rejects.toMatchObject({ codigo: "CAMPO_INVALIDO" });
+      await guardarProgramaLab(actor, { intervaloMinutos: 15, limite: 20, habilitado: true });
+      expect(await ejecutarSiCorrespondeLab(svc, actor)).toMatchObject({ ejecutada: false, motivo: "NO_VENCIDO" });   // acaba de haber una ejecución
+      await holder.pool!.execute("UPDATE fel_reconciliacion_ejecuciones_lab SET iniciado_en = DATE_SUB(NOW(3), INTERVAL 30 MINUTE) WHERE empresa_id=7");
+      expect(await ejecutarSiCorrespondeLab(svc, actor)).toMatchObject({ ejecutada: true, estado: "COMPLETADA" });
+      expect((await historialReconciliacionLab(7, { limite: 3 }))[0]).toMatchObject({ modo: "PROGRAMADA", estado: "COMPLETADA" });
+      // 9. resultado final: ningún reenvío ni documento nuevo; todo certificado una sola vez; historial aislado por empresa
+      expect(mock.llamadas.certificar).toBe(enviadas);
+      expect(await conteo("fel_documentos")).toBe(antes);
+      expect((await documentoRaw(d1.documentoId)).estado).toBe("CERTIFICADO"); expect((await documentoRaw(d2.documentoId)).estado).toBe("CERTIFICADO");
+      expect((await historialReconciliacionLab(8)).every(h => h.iniciadoPor === 4)).toBe(true);
+      expect(await conteo("fel_reconciliacion_ejecuciones_lab", "empresa_id=8")).toBeGreaterThan(0);
+      await expect(holder.pool!.query("DELETE FROM fel_reconciliacion_ejecuciones_lab")).rejects.toThrow(/no se borra/);
+    } finally { vi.unstubAllEnvs(); }
   });
 });

@@ -16,6 +16,9 @@ export async function register() {
       const { servicioAnulacionSimulado } = await import("./lib/fel/anulacion-laboratorio");
       const { registrarServicioAnulacionFiscal } = await import("./lib/facturacion/servicio-anulacion-fiscal");
       registrarServicioAnulacionFiscal(servicioAnulacionSimulado());
+      const { servicioReconciliacionSimulado } = await import("./lib/fel/reconciliacion-laboratorio");
+      const { registrarServicioReconciliacionFiscal } = await import("./lib/facturacion/servicio-reconciliacion-fiscal");
+      registrarServicioReconciliacionFiscal(servicioReconciliacionSimulado());
     }
 
     // PRICESMART — arranque real del runtime de homologación. SOLO en un proceso que se declara sandbox y pide un modo distinto de DISABLED; en cualquier otro caso (producción, laboratorio, sin modo) no se importa

@@ -19,6 +19,8 @@
   "sql/migrate-2026-10-fact-3-anuladas-historico.sql",
   "sql/migrate-2026-10-fact-4-lineas-contado-retencion.sql",
   "sql/migrate-2026-10-fel-2a-modelo.sql",
+  "src/lib/fel/sql/fel-3a-laboratorio.sql",
+  "src/lib/fel/sql/fel-reconciliacion-laboratorio.sql",
   "sql/migrate-2026-12-fiscal-fuente-preparada.sql",
   "sql/migrate-2026-12-fiscal-version-asignacion.sql",
   "sql/migrate-2026-12-fiscal-permisos-b1.sql",
