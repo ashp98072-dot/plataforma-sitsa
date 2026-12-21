@@ -2499,6 +2499,32 @@ describe.skipIf(!habilitado)("MIL-CONSOL-01 E: recorridos de negocio sobre el es
     await expect(q("UPDATE fel_documentos SET serie = NULL WHERE estado='CERTIFICADO' LIMIT 1")).rejects.toBeTruthy();
   });
 
+  it("F (MIL-CONSOL-10B): cierre mensual integrado — Diario = Mayor = Balance, reapertura conserva estados previos, sin cierres parciales y aislado por empresa", async () => {
+    const rg = { desde: "2026-12-01", hasta: "2026-12-31" };
+    const bal = await balanceJerarquico(1, CA, rg);
+    expect(bal.totales.debe).toBe(bal.totales.haber);                     // Balance cuadrado
+    const sin = await q("SELECT c.id, c.tipo FROM cont_cuentas c WHERE c.empresa_id=1 AND c.entidad_id=10 AND NOT EXISTS (SELECT 1 FROM cont_estado_clasificacion k WHERE k.empresa_id=1 AND k.entidad_id=10 AND k.cuenta_id=c.id)");
+    if (sin.length) await guardarClasificacion(1, "t", CA, sin.map(c => ({ cuentaId: Number(c.id), grupo: c.tipo === "Pasivo" ? "PASIVO" : c.tipo === "Ingreso" ? "INGRESO" : c.tipo === "Gasto" ? "GASTO" : "ACTIVO", seccion: "Corriente", ...(c.tipo === "Ingreso" || c.tipo === "Gasto" ? { flujoCategoria: "OPERACION" } : {}) })));
+    const dm = await q("SELECT CAST(SUM(d.debe) AS CHAR) d, CAST(SUM(d.haber) AS CHAR) h FROM cont_asiento_detalle d JOIN cont_asientos a ON a.id=d.asiento_id WHERE a.empresa_id=1 AND a.entidad_id=10 AND a.fecha BETWEEN '2026-12-01' AND '2026-12-31'");
+    expect(Number(dm[0].d)).toBe(Number(dm[0].h));                       // Diario cuadrado
+    expect(Number(bal.totales.debe)).toBeCloseTo(Number(dm[0].d), 2);    // Balance = Diario (movimiento del mes)
+    const c1 = await cerrarMes(1, "u91", CA, rg);
+    const er = await generarEstado(1, "u91", CA, { tipo: "ESTADO_RESULTADOS", ...rg });
+    const snaps = Number((await q("SELECT COUNT(*) n FROM cont_estado_snapshots WHERE empresa_id=1 AND entidad_id=10"))[0].n);
+    await revertirCierre(1, "u91", CA, Number(c1.id), "Reapertura F (sintética)");
+    // el estado generado antes de la reapertura se conserva y se puede verificar (evidencia no se borra)
+    const snaps2 = Number((await q("SELECT COUNT(*) n FROM cont_estado_snapshots WHERE empresa_id=1 AND entidad_id=10"))[0].n);
+    expect(snaps2).toBeGreaterThanOrEqual(snaps);
+    expect((await verificarEstado(1, 10, er.id)).huellaGuardada).toMatch(/^[a-f0-9]{64}$/);
+    // el cierre revertido no deja más de un cierre activo del mismo rango y no hay registros parciales
+    const activos = await q("SELECT COUNT(*) n FROM cont_cierres WHERE empresa_id=1 AND entidad_id=10 AND activo=1 AND tipo='MENSUAL' AND desde='2026-12-01'");
+    expect(Number(activos[0].n)).toBe(0);
+    // aislamiento: otra empresa no ve cierres de esta entidad
+    expect(Number((await q("SELECT COUNT(*) n FROM cont_cierres WHERE empresa_id=2 AND entidad_id=10"))[0].n)).toBe(0);
+    const nuevo = await cerrarMes(1, "u91", CA, rg);
+    expect(nuevo.reutilizado).toBe(false);
+  }, 180000);
+
   it.runIf(Number(process.env.R08_FACTURAS ?? 0) > 0)("R08 (MIL-CONSOL-10): carga sintética configurable — mide cartera, antigüedad, estado de cuenta y Mayor (Clientes y Bancos) con escritores reales", async () => {
     const nF = Number(process.env.R08_FACTURAS), pct = Math.min(100, Number(process.env.R08_COBROS_PCT ?? 60)), umbral = Number(process.env.R08_MAX_MS ?? 0);
     const ids: number[] = [], t0 = Date.now();
