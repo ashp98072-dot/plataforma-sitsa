@@ -50,6 +50,7 @@
   "src/lib/tesoreria/sql/tes-t1-laboratorio.sql",
   "src/lib/tesoreria/sql/tes-t2t3-laboratorio.sql",
   "src/lib/tesoreria/sql/tes-t4-laboratorio.sql",
+  "src/lib/tesoreria/sql/tes-extracto-importacion-lab.sql",
   "src/lib/tesoreria/sql/tes-t5-ingresos-laboratorio.sql",
   "src/lib/tesoreria/sql/tes-t6-conciliacion-ingresos-laboratorio.sql",
   "src/lib/tesoreria/sql/tes-t7-ingresos-clientes-laboratorio.sql",

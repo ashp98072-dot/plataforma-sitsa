@@ -1,3 +1,4 @@
+import { historialImportaciones, importarExtractoMapeado, previsualizarExtracto } from "./importar-extracto-mapeado";
 import { autorizarPosfechado, cancelarPosfechado, configurarPoliticaPosfechados, declararPosfechado, historialPosfechado, listarPosfechados, obtenerPoliticaPosfechados, rechazarPosfechado, reponerPosfechado } from "./cheques-posfechados";
 import { NextResponse } from "next/server";
 import { requireTenantTes } from "@/lib/tenant";
@@ -124,6 +125,10 @@ export const importarExtractoHttp = (req: Request, slug: string) => proteger(req
   const r = await importarExtracto(amb(c), c.actor, await cuerpo(req));
   return json({ extracto: r, repetido: r.repetido }, r.repetido ? 200 : 201);
 });
+// ── MIL-CONSOL-11 G11: importación CSV/Excel con mapeo explícito (laboratorio) ──
+export const previsualizarImportacionHttp = (req: Request, slug: string) => proteger(req, slug, "tes_conciliacion", "editar", async c => { const { lineas, ...p } = await previsualizarExtracto(amb(c), await cuerpo(req)); void lineas; return json({ previsualizacion: p }); });
+export const importarMapeadoHttp = (req: Request, slug: string) => proteger(req, slug, "tes_conciliacion", "editar", async c => { const r = await importarExtractoMapeado(amb(c), c.actor, await cuerpo(req)); return json(r, r.repetido ? 200 : 201); });
+export const historialImportacionesHttp = (req: Request, slug: string) => proteger(req, slug, "tes_conciliacion", "ver", async c => { const cu = c.sp.get("cuenta"); return json({ importaciones: await historialImportaciones(amb(c), cu ? entero(cu, "Cuenta bancaria") : undefined) }); });
 export const obtenerExtractoHttp = (req: Request, slug: string, id: string) => proteger(req, slug, "tes_conciliacion", "ver", async c => {
   const eid = entero(id, "Extracto");
   // Conciliaciones de ingresos (esquema T6 de laboratorio): si la tabla no existe, la pantalla sigue funcionando solo con débitos.

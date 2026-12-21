@@ -94,7 +94,7 @@ try {
   { const intentos = {};
     const calentar = async (ruta, esperaHtml) => { let ultimo = ''; for (let i = 1; i <= 4; i++) { try { const w = await ctxA.request.get(`${BASE}${ruta}`, { timeout: T, failOnStatusCode: false }); const t = await w.text(); ultimo = `${w.status()} ${t.length}b`; if (w.status() < 500 && (!esperaHtml || /<html|<!DOCTYPE/i.test(t))) { intentos[ruta] = i; return true; } } catch (e) { ultimo = String(e).slice(0, 120); } await new Promise(x => setTimeout(x, 3000)); } result.http.push({ metodo: 'GET', ruta: `CALENTAMIENTO ${ruta}`, status: ultimo }); return false; };
     await calentar('/ruta-que-no-existe-10b', true);
-    const rutasPantalla = ['/e/qa/contabilidad', '/e/qa/contabilidad/roles-cuentas', '/e/qa/contabilidad/ajustes', '/e/qa/contabilidad/tesoreria-adjuntos', '/e/qa/contabilidad/reconciliacion-fiscal', '/e/qa/contabilidad/flujo-efectivo', '/e/qa/contabilidad/reportes', '/e/qa/contabilidad/cxc', '/e/qa/contabilidad/cxp', '/e/qa/contabilidad/tesoreria', '/e/qa/contabilidad/notas-fiscales', '/e/qa/contabilidad/estados', '/e/qa/contabilidad/periodos', '/e/qa/contabilidad/migracion-neutral', '/e/qa/facturacion', '/e/qa/reportes'];
+    const rutasPantalla = ['/e/qa/contabilidad', '/e/qa/contabilidad/roles-cuentas', '/e/qa/contabilidad/ajustes', '/e/qa/contabilidad/tesoreria-adjuntos', '/e/qa/contabilidad/reconciliacion-fiscal', '/e/qa/contabilidad/flujo-efectivo', '/e/qa/contabilidad/importacion-extractos', '/e/qa/contabilidad/reportes', '/e/qa/contabilidad/cxc', '/e/qa/contabilidad/cxp', '/e/qa/contabilidad/tesoreria', '/e/qa/contabilidad/notas-fiscales', '/e/qa/contabilidad/estados', '/e/qa/contabilidad/periodos', '/e/qa/contabilidad/migracion-neutral', '/e/qa/facturacion', '/e/qa/reportes'];
     const fallidas = []; for (const r of rutasPantalla) if (!await calentar(r, true)) fallidas.push(r);
     // Rutas de API (causa raíz verificada en CI: «Manifest file is empty» al compilar POR PRIMERA VEZ una ruta durante una acción de la pantalla, p. ej. transferencias/desconciliar). Se compilan TODAS las rutas
     // de contabilidad y facturación, una por una y con GET (el módulo se compila aunque el método no exista → 405). Solo cuenta como falla un 5xx SIN cuerpo JSON (error de compilación, no del handler).
@@ -956,6 +956,54 @@ try {
     const num = await http(ctxB, 'GET', `${RF}/numeracion?entidad=${E}`);
     check('D12: otra empresa no ve numeraciones de la entidad (denegada o lista vacía)', num.status >= 400 || (num.json?.series ?? []).length === 0, { st: num.status });
     check('D11: el programa se valida (intervalo 5–1440) y se guarda', (await http(ctxA, 'POST', `${RF}/programa?entidad=${E}`, { intervaloMinutos: 1, habilitado: true })).status === 400 && (await http(ctxA, 'POST', `${RF}/programa?entidad=${E}`, { intervaloMinutos: 60, limite: 25, habilitado: false })).status === 200);
+    await ctx93.close();
+  });
+
+  await enSeccion('G11 importación de extractos', async () => {
+    const IM = '/api/empresas/qa/contabilidad/tesoreria/importacion-extractos';
+    const ctx93 = await browser.newContext(); await ctx93.addCookies([{ name: 'sitsa_session', value: await token(93, 'u93', 1, 'qa'), url: BASE }]);
+    const cuenta = insumos.cuentaBancariaId, cnt = async t => Number((await qd(`SELECT COUNT(*) n FROM ${t}`))[0].n);
+    const antes = [await cnt('cont_asientos'), await cnt('fact_cobros'), await cnt('tes_desembolsos'), await cnt('tes_conciliaciones')];
+    const ext0 = Number((await qd('SELECT COUNT(*) n FROM tes_extractos WHERE entidad_id=? AND cuenta_bancaria_id=?', [E, cuenta]))[0].n);
+    const buenas = 'Fecha;Descripcion;Referencia;Debito;Credito;Saldo\n01/11/2027;Deposito navegador;NAV-G11-1;;100,50;1.100,50\n02/11/2027;Pago navegador;NAV-G11-2;20,00;;1.080,50\n';
+    const malas = 'Fecha;Descripcion;Referencia;Debito;Credito;Saldo\n31/02/2027;Fecha imposible;NAV-G11-3;;5,00;5,00\n03/11/2027;Ambigua;NAV-G11-4;5,00;5,00;5,00\n';
+    const abrir = async () => {
+      await page.goto(`${BASE}/e/qa/contabilidad/importacion-extractos`, { waitUntil: 'domcontentloaded', timeout: T });
+      await page.getByLabel('Entidad fiscal').selectOption(String(E));
+      await page.getByTestId('imp-cuenta').waitFor({ timeout: 60000 }); await page.getByTestId('imp-cuenta').selectOption(String(cuenta));
+    };
+    const cargar = async (nombre, texto) => {
+      await page.getByTestId('imp-archivo').setInputFiles({ name: nombre, mimeType: 'text/csv', buffer: Buffer.from(texto, 'utf8') });
+      await page.getByTestId('imp-delim').waitFor({ timeout: 30000 }); await page.getByTestId('imp-delim').selectOption(';');
+      await page.getByTestId('imp-ffecha').selectOption('DD/MM/AAAA'); await page.getByTestId('imp-dec').selectOption(',');
+      await page.getByTestId('imp-c-fecha').fill('Fecha'); await page.getByTestId('imp-c-desc').fill('Descripcion'); await page.getByTestId('imp-c-ref').fill('Referencia');
+      await page.getByTestId('imp-modo').selectOption('DC'); await page.getByTestId('imp-c-deb').fill('Debito'); await page.getByTestId('imp-c-cre').fill('Credito'); await page.getByTestId('imp-c-saldo').fill('Saldo');
+      await page.getByTestId('imp-previsualizar').click(); await page.getByTestId('imp-previa').waitFor({ timeout: 60000 });
+    };
+    await abrir(); await foto('g11-formulario');
+    await cargar('malas.csv', malas);
+    check('G11: la vista previa muestra filas rechazadas con su motivo y no permite importar', (await page.getByTestId('imp-rechazadas').textContent()).includes('FECHA_INVALIDA') && await page.getByTestId('imp-importar').isDisabled());
+    await foto('g11-rechazos');
+    check('G11: la vista previa no creó extractos', Number((await qd('SELECT COUNT(*) n FROM tes_extractos WHERE entidad_id=? AND cuenta_bancaria_id=?', [E, cuenta]))[0].n) === ext0);
+    await abrir(); await cargar('buenas.csv', buenas);
+    check('G11: vista previa de 2 filas aceptadas con créditos y débitos', (await page.getByTestId('imp-resumen').textContent()).includes('2 aceptada(s)') && await page.getByTestId('imp-importar').isEnabled());
+    await page.getByTestId('imp-importar').click();
+    await page.getByRole('status').filter({ hasText: /importado con 2 líneas/ }).waitFor({ timeout: 60000 }); await foto('g11-importado');
+    const [ex] = await qd('SELECT e.id, e.saldo_inicial, e.saldo_final, (SELECT COUNT(*) FROM tes_extracto_lineas l WHERE l.extracto_id=e.id) n FROM tes_extractos e WHERE e.entidad_id=? AND e.cuenta_bancaria_id=? ORDER BY e.id DESC LIMIT 1', [E, cuenta]);
+    check('G11: el extracto quedó con sus 2 líneas y saldos derivados del archivo', Number(ex.n) === 2 && Number(ex.saldo_inicial) === 1000 && Number(ex.saldo_final) === 1080.5, ex);
+    await abrir(); await cargar('buenas-copia.csv', buenas);
+    check('G11: el mismo archivo ya importado se detecta por hash y no se puede importar otra vez', (await page.getByTestId('imp-previa').textContent()).includes('ya fue importado') && await page.getByTestId('imp-importar').isDisabled());
+    await page.getByRole('tab', { name: 'Historial' }).click(); await page.getByTestId('imp-historial').waitFor({ timeout: 30000 });
+    check('G11: el historial registra el archivo con su hash', (await page.getByTestId('imp-historial').textContent()).includes('buenas.csv'));
+    check('G11: repetir la importación por API es idempotente (200, mismo extracto)', await (async () => { const r = await http(ctxA, 'POST', `${IM}/importar?entidad=${E}`, { cuentaBancariaId: cuenta, nombreArchivo: 'api.csv', contenidoTexto: buenas, mapeo: { tipo: 'CSV', delimitador: ';', tieneEncabezado: true, formatoFecha: 'DD/MM/AAAA', separadorDecimal: ',', columnas: { fecha: 'Fecha', descripcion: 'Descripcion', referencia: 'Referencia', debito: 'Debito', credito: 'Credito', saldo: 'Saldo' } } }); return r.status === 200 && r.json?.repetido === true && r.json?.extracto?.id === ex.id; })());
+    check('G11: sin permiso (403) y mapeo incompleto (400) se rechazan', (await http(ctx93, 'POST', `${IM}/previsualizar?entidad=${E}`, {})).status === 403 && (await http(ctxA, 'POST', `${IM}/previsualizar?entidad=${E}`, { cuentaBancariaId: cuenta, nombreArchivo: 'x.csv', contenidoTexto: buenas, mapeo: { tipo: 'CSV', delimitador: ';' } })).status === 400);
+    check('G11: archivo con filas rechazadas responde 422 y no importa', (await http(ctxA, 'POST', `${IM}/importar?entidad=${E}`, { cuentaBancariaId: cuenta, nombreArchivo: 'malas.csv', contenidoTexto: malas, mapeo: { tipo: 'CSV', delimitador: ';', tieneEncabezado: true, formatoFecha: 'DD/MM/AAAA', separadorDecimal: ',', columnas: { fecha: 'Fecha', descripcion: 'Descripcion', referencia: 'Referencia', debito: 'Debito', credito: 'Credito', saldo: 'Saldo' } } })).status === 422);
+    const aj = await http(ctxB, 'POST', `${IM}/importar?entidad=${E}`, { cuentaBancariaId: cuenta, nombreArchivo: 'aj.csv', contenidoTexto: buenas, mapeo: { tipo: 'CSV', delimitador: ';', tieneEncabezado: true, formatoFecha: 'DD/MM/AAAA', separadorDecimal: ',', columnas: { fecha: 'Fecha', descripcion: 'Descripcion', debito: 'Debito', credito: 'Credito', saldo: 'Saldo' } } });
+    check('G11: otra empresa no importa sobre la cuenta ajena', aj.status >= 400, { st: aj.status });
+    const hajena = await http(ctxB, 'GET', `${IM}/historial?entidad=${E}`);
+    check('G11: otra empresa no ve el historial (denegado o vacío)', hajena.status >= 400 || (hajena.json?.importaciones ?? []).length === 0, { st: hajena.status });
+    const despues = [await cnt('cont_asientos'), await cnt('fact_cobros'), await cnt('tes_desembolsos'), await cnt('tes_conciliaciones')];
+    check('G11: importar no generó asientos, cobros, desembolsos ni conciliaciones', JSON.stringify(antes) === JSON.stringify(despues), { antes, despues });
     await ctx93.close();
   });
 

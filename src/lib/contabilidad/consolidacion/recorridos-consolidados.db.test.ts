@@ -113,6 +113,8 @@ import { huellaContenidoAjuste, huellaContenidoReverso } from "@/lib/contabilida
 import { estadoRolesLab, huellaContenidoRol } from "@/lib/contabilidad/cuentas-rol-control-lab";
 import { crearProgramacionPagos, transicionarProgramacionPagos } from "@/lib/contabilidad/cxp/programacion-pagos";
 import { proyeccionFlujoAExcel, proyeccionFlujoLab } from "@/lib/contabilidad/reportes/flujo-efectivo-lab";
+import { historialImportaciones, importarExtractoMapeado, previsualizarExtracto } from "@/lib/tesoreria/importar-extracto-mapeado";
+import ExcelJS from "exceljs";
 import { resumenNumeracionFiscal } from "@/lib/fel/numeracion";
 import { fixtures } from "../../../../scripts/ci/rep-sem/lib/entorno.mjs";
 vi.mock("@/lib/clientes/schema", () => ({ asegurarSchemaClientes: async () => {} }));
@@ -2660,6 +2662,78 @@ describe.skipIf(!habilitado)("MIL-CONSOL-01 E: recorridos de negocio sobre el es
     await proy(); await proy();
     expect(await efectos()).toEqual(e1);
     expect(e1.prog - e0.prog).toBe(1);
+  }, 240000);
+
+  it("G11 (MIL-CONSOL-11 E): importación de extractos CSV/Excel con mapeo explícito — vista previa, rechazos, duplicados, hash idempotente, concurrencia, aislamiento y sin movimientos ni asientos", async () => {
+    const A10 = { empresaId: 1, entidadId: 10 }, U1 = { id: 91 };
+    const efectos = async () => ({ asientos: await conteo("cont_asientos", "entidad_id=10"), desembolsos: await conteo("tes_desembolsos", "entidad_id=10"), cobros: await conteo("fact_cobros", "entidad_id=10"), ingresos: await conteo("tes_ingresos_lab", "entidad_id=10"), conciliaciones: await conteo("tes_conciliaciones", "entidad_id=10") });
+    const exts = () => conteo("tes_extractos", `entidad_id=10 AND cuenta_bancaria_id=${banco}`);
+    const e0 = await efectos(), x0 = await exts();
+    const mapeoCsv = { tipo: "CSV", delimitador: ";", tieneEncabezado: true, formatoFecha: "DD/MM/AAAA", separadorDecimal: ",", columnas: { fecha: "Fecha", descripcion: "Descripcion", referencia: "Referencia", debito: "Debito", credito: "Credito", saldo: "Saldo" } };
+    const csv = (filas: string[]) => ["Fecha;Descripcion;Referencia;Debito;Credito;Saldo", ...filas].join("\n");
+    const buenas = csv(["01/12/2027;Deposito sintetico A;G11-001;;1.500,00;6.500,00", "02/12/2027;Pago sintetico B;G11-002;300,00;;6.200,00"]);
+    const req = (txt: string, extra: Record<string, unknown> = {}) => ({ cuentaBancariaId: banco, nombreArchivo: "extracto-sintetico.csv", contenidoTexto: txt, mapeo: mapeoCsv, ...extra });
+    // vista previa sin efectos
+    const pv = await previsualizarExtracto(A10, req(buenas));
+    expect(pv).toMatchObject({ aceptadas: 2, saldoInicial: "5000.00", saldoFinal: "6200.00", totalCreditos: "1500.00", totalDebitos: "300.00", puedeImportar: true, periodoDesde: "2027-12-01", periodoHasta: "2027-12-02" });
+    expect(pv.rechazadas).toEqual([]); expect(await exts()).toBe(x0);
+    // importación: crea el extracto y sus líneas; no toca movimientos, conciliaciones ni asientos
+    const im = await importarExtractoMapeado(A10, U1, req(buenas));
+    expect(im.repetido).toBe(false); expect(im.extracto).toMatchObject({ lineas: 2, saldoInicial: "5000.00", saldoFinal: "6200.00" });
+    expect(await exts()).toBe(x0 + 1); expect(await efectos()).toEqual(e0);
+    // idempotente por hash del archivo (incluso con otro nombre); nada se duplica
+    const im2 = await importarExtractoMapeado(A10, U1, req(buenas, { nombreArchivo: "otro-nombre.csv" }));
+    expect(im2.repetido).toBe(true); expect(im2.extracto.id).toBe(im.extracto.id); expect(await exts()).toBe(x0 + 1);
+    expect((await historialImportaciones(A10, banco)).filter(h => h.archivoSha256 === im.archivoSha256).length).toBe(1);
+    expect((await previsualizarExtracto(A10, req(buenas))).yaImportado?.extractoId).toBe(im.extracto.id);
+    // duplicado contra un extracto ya importado: rechazo total, sin importar nada
+    const dup = csv(["01/12/2027;Deposito sintetico A;G11-001;;1.500,00;6.500,00", "03/12/2027;Cobro sintetico C;G11-003;;200,00;6.700,00"]);
+    const pd = await previsualizarExtracto(A10, req(dup));
+    expect(pd.puedeImportar).toBe(false); expect(pd.rechazadas.map(r => r.motivo)).toContain("DUPLICADO_EXISTENTE");
+    await expect(importarExtractoMapeado(A10, U1, req(dup))).rejects.toMatchObject({ codigo: "FILAS_RECHAZADAS" });
+    expect(await exts()).toBe(x0 + 1);
+    // filas inválidas: cada motivo se informa con su número de fila y no se importa nada
+    const mala = csv(["31/02/2027;Fecha imposible;G11-010;;10,00;10,00", "05/12/2027;Debito y credito;G11-011;5,00;5,00;10,00", "06/12/2027;Monto basura;G11-012;;abc;10,00", "07/12/2027;;G11-013;;1,00;11,00", "08/12/2027;Saldo roto;G11-014;;1,00;99,00", "09/12/2027;Cero;G11-015;;0,00;99,00"]);
+    const pm = await previsualizarExtracto(A10, req(mala, { saldoInicial: "0.00", saldoFinal: "1.00" }));
+    expect(pm.puedeImportar).toBe(false);
+    expect(new Set(pm.rechazadas.map(r => r.motivo))).toEqual(new Set(["FECHA_INVALIDA", "DEBITO_Y_CREDITO", "MONTO_INVALIDO", "DESCRIPCION_VACIA", "MONTO_CERO"]));
+    expect(pm.rechazadas.find(r => r.motivo === "FECHA_INVALIDA")!.fila).toBe(2);
+    await expect(importarExtractoMapeado(A10, U1, req(mala))).rejects.toMatchObject({ codigo: "FILAS_RECHAZADAS" });
+    const roto = await previsualizarExtracto(A10, req(csv(["10/12/2027;Uno;G11-020;;100,00;100,00", "11/12/2027;Saldo roto;G11-021;;1,00;999,00"])));
+    expect(roto.rechazadas.map(r => r.motivo)).toContain("SALDO_INCONSISTENTE");
+    // mapeo: nada se adivina
+    await expect(previsualizarExtracto(A10, req(buenas, { mapeo: { ...mapeoCsv, formatoFecha: undefined } }))).rejects.toMatchObject({ codigo: "MAPEO_INVALIDO" });
+    await expect(previsualizarExtracto(A10, req(buenas, { mapeo: { ...mapeoCsv, delimitador: undefined } }))).rejects.toMatchObject({ codigo: "MAPEO_INVALIDO" });
+    await expect(previsualizarExtracto(A10, req(buenas, { mapeo: { ...mapeoCsv, columnas: { ...mapeoCsv.columnas, monto: "Credito" } } }))).rejects.toMatchObject({ codigo: "MAPEO_INVALIDO" });   // monto Y débito/crédito
+    await expect(previsualizarExtracto(A10, req(buenas, { mapeo: { ...mapeoCsv, columnas: { ...mapeoCsv.columnas, fecha: "NoExiste" } } }))).rejects.toMatchObject({ codigo: "MAPEO_INVALIDO" });
+    await expect(previsualizarExtracto(A10, req(buenas, { mapeo: { ...mapeoCsv, columnas: { ...mapeoCsv.columnas, descripcion: "Fecha" } } }))).rejects.toMatchObject({ codigo: "MAPEO_INVALIDO" });   // misma columna dos datos
+    // sin columna de saldo: la persona declara saldos y deben cuadrar
+    const sinSaldo = { ...mapeoCsv, columnas: { fecha: "Fecha", descripcion: "Descripcion", referencia: "Referencia", debito: "Debito", credito: "Credito" } };
+    const t2 = csv(["12/12/2027;Deposito sintetico D;G11-030;;400,00;", "13/12/2027;Pago sintetico E;G11-031;150,00;;"]);
+    expect((await previsualizarExtracto(A10, req(t2, { mapeo: sinSaldo }))).puedeImportar).toBe(false);
+    await expect(importarExtractoMapeado(A10, U1, req(t2, { mapeo: sinSaldo, saldoInicial: "100.00", saldoFinal: "999.00" }))).rejects.toMatchObject({ codigo: "FILAS_RECHAZADAS" });
+    const im3 = await importarExtractoMapeado(A10, U1, req(t2, { mapeo: sinSaldo, saldoInicial: "100.00", saldoFinal: "350.00" }));
+    expect(im3.extracto.lineas).toBe(2);
+    // Excel: monto con signo, fecha ISO, punto decimal
+    const wb = new ExcelJS.Workbook(), h = wb.addWorksheet("Extracto");
+    h.addRow(["fecha", "detalle", "ref", "importe"]); h.addRow(["2027-12-14", "Deposito Excel", "G11-040", 800]); h.addRow(["2027-12-15", "Comision Excel", "G11-041", -25.5]);
+    const xlsx = Buffer.from(await wb.xlsx.writeBuffer()), mapX = { tipo: "XLSX", tieneEncabezado: true, formatoFecha: "AAAA-MM-DD", separadorDecimal: ".", columnas: { fecha: "fecha", descripcion: "detalle", referencia: "ref", monto: "importe" } };
+    const rx = { cuentaBancariaId: banco, nombreArchivo: "extracto.xlsx", contenidoBase64: xlsx.toString("base64"), mapeo: mapX, saldoInicial: "0.00", saldoFinal: "774.50" };
+    const px = await previsualizarExtracto(A10, rx); expect(px).toMatchObject({ aceptadas: 2, totalCreditos: "800.00", totalDebitos: "25.50", puedeImportar: true });
+    const ix = await importarExtractoMapeado(A10, U1, rx); expect(ix.extracto.lineas).toBe(2);
+    await expect(previsualizarExtracto(A10, { ...rx, contenidoBase64: Buffer.from("no es excel").toString("base64"), nombreArchivo: "falso.xlsx" })).rejects.toMatchObject({ codigo: "ARCHIVO_INVALIDO" });
+    await expect(previsualizarExtracto(A10, req("x".repeat(2 * 1024 * 1024 + 1)))).rejects.toMatchObject({ codigo: "ARCHIVO_INVALIDO" });
+    // concurrencia: el mismo archivo nuevo, importado a la vez, crea UN solo extracto
+    const conc = csv(["20/12/2027;Deposito concurrente;G11-050;;10,00;10,00"]), antes = await exts();
+    const rs = await Promise.allSettled([1, 2, 3].map(() => importarExtractoMapeado(A10, U1, req(conc, { saldoInicial: "0.00", saldoFinal: "10.00", mapeo: { ...mapeoCsv, columnas: { ...mapeoCsv.columnas } } }))));
+    expect(rs.some(r => r.status === "fulfilled")).toBe(true); expect(await exts()).toBe(antes + 1);
+    expect(new Set(rs.filter((r): r is PromiseFulfilledResult<Awaited<ReturnType<typeof importarExtractoMapeado>>> => r.status === "fulfilled").map(r => r.value.extracto.id)).size).toBe(1);
+    // aislamiento: otra entidad/empresa no importa ni consulta sobre la cuenta ajena
+    await expect(previsualizarExtracto({ empresaId: 1, entidadId: 11 }, req(buenas))).rejects.toBeDefined();
+    await expect(importarExtractoMapeado({ empresaId: 2, entidadId: 20 }, { id: 98 }, req(buenas))).rejects.toBeDefined();
+    expect(await historialImportaciones({ empresaId: 2, entidadId: 20 })).toEqual([]);
+    // la importación nunca generó movimientos, conciliaciones ni asientos
+    expect(await efectos()).toEqual(e0);
   }, 240000);
 
   it.runIf(Number(process.env.R08_FACTURAS ?? 0) > 0)("R08 (MIL-CONSOL-10): carga sintética configurable — mide cartera, antigüedad, estado de cuenta y Mayor (Clientes y Bancos) con escritores reales", async () => {
