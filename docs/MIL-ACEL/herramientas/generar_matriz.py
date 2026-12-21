@@ -992,6 +992,32 @@ CAMBIOS += [
   ("2026-12-18", "I04,H13", "MIL-CONSOL-07 C/D: clase 8/7 → 3 por API, pantalla, prueba MariaDB y recorrido de navegador con evidencia (CI 50384791464); sin homologación ni aprobación; E04 sin reclasificar (pantalla y navegador pendientes de Codex)"),
 ]
 
+# ── MIL-CONSOL-09 (2026-12-21): E08, E04, E13, E12 y E07 → clase 3 con evidencia (código + API/pantalla + prueba MariaDB consolidada + recorrido de navegador donde se indica). Mismo criterio histórico (clases 1–4). ──
+# Sin homologación con Milenium ni aprobación de Contabilidad. E12/E07 son de LABORATORIO con fuente/regla sintética; D15 (facturación real en moneda extranjera) sigue pendiente de decisión.
+_A26 = {
+ "E08": (3, "Compensación CxC/CxP con escritores reales de ambos lados en una transacción (aplicar y revertir), autorización independiente PERSISTIDA ligada a la huella completa (cualquier cambio la invalida; B1/permiso al ejecutar), saldos netos en detalle de factura, KPI, cartera, antigüedad, exposición, estado de cuenta y exportaciones; pantalla y API; pruebas MariaDB consolidada y recorrido de navegador (autorizador 94).",
+         dict(arch="src/lib/contabilidad/cxc/compensaciones-integradas-lab.ts;src/lib/contabilidad/cxp/compensaciones.ts;src/lib/contabilidad/cxc/compensaciones-saldo-lab.ts;sql/mil-cxc-compensacion-autorizacion-lab.sql;src/components/contabilidad/cxc-compensaciones-lab.tsx", pruebas=_CONS+";scripts/ci/integracion/consolidado-navegador.mjs")),
+ "E04": (3, "Control de crédito en la emisión real: política aprobada por otra persona, exposición = cartera abierta, exceso de Q0.01 rechazado sin efectos (evidencia de la decisión), límite exacto permitido, cobro que libera crédito, concurrencia serializada, aislamiento por moneda/cliente/entidad/empresa, revocación; pruebas MariaDB consolidada y recorrido de navegador por HTTP real.",
+         dict(arch="src/lib/contabilidad/cxc/credito-emision-lab.ts;src/lib/contabilidad/cxc/limite-credito-lab.ts", pruebas=_CONS+";scripts/ci/integracion/consolidado-navegador.mjs")),
+ "E13": (3, "Plan de cuotas sobre factura emitida: creación idempotente, cobro parcial con saldos por cuota y de factura, exportación, reversión, perfil apagado y historial incompatible rechazan, y los escritores que alteran saldo (anticipo, nota, compensación) respetan el plan; sin intereses ni moras inventados; pruebas MariaDB consolidada y navegador.",
+         dict(arch="src/lib/contabilidad/cxc/cuotas-cobro-lab.ts;src/app/api/empresas/[slug]/contabilidad/cxc/cuotas-lab/route.ts", pruebas=_CONS+";scripts/ci/integracion/consolidado-navegador.mjs")),
+ "E12": (3, "Cobro real en USD (laboratorio): fuente sintética de factura USD con valor funcional histórico acreditado (tasa autorizada exacta, evento del Mayor), cobro por el escritor de CxC con principal por Tesorería y diferencia cambiaria por aplicación en una transacción, reversión conjunta e idempotente; parciales solo con valor histórico aditivo. Sin política de redondeo ni facturación USD real (D15).",
+         dict(arch="src/lib/contabilidad/cxc/moneda-extranjera-lab.ts;sql/mil-cxc-factura-extranjera-lab.sql;src/lib/facturacion/cobros.ts", pruebas=_CONS)),
+ "E07": (3, "Efecto contable de notas de crédito/débito sobre cartera en la misma transacción del efecto administrativo (laboratorio): reglas sintéticas configurables, sin política se rechaza sin efectos, Mayor de Clientes = cartera, concurrencia idempotente y reversión del asiento. Pendiente: contrapartidas definitivas y política de IVA de Contabilidad.",
+         dict(arch="src/lib/contabilidad/cxc/efectos-notas-lab.ts", pruebas=_CONS)),
+}
+for _f in FILAS:
+    if _f["id"] in _A26:
+        c, txt, extra = _A26[_f["id"]]
+        _f["clase"] = c
+        _f["pend"] = (str(_f.get("pend", "")) + " | MIL-CONSOL-09: " + txt).strip(" |")
+        for kk in ("arch", "pruebas"):
+            previo = str(_f.get(kk, "") or "")
+            _f[kk] = ";".join(x for x in dict.fromkeys((previo + ";" + extra[kk]).strip(";").split(";")) if x)
+CAMBIOS += [
+  ("2026-12-21", "E08,E04,E13,E12,E07", "MIL-CONSOL-09: clase 10/7/10/8/6 → 3 por código, prueba MariaDB consolidada y recorrido de navegador con evidencia; titularidad técnica de CxC transferida a Claude; sin homologación ni aprobación (E12/E07 solo laboratorio sintético)"),
+]
+
 
 def _verificar_rutas():
     faltan = []
