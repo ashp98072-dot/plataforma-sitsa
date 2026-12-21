@@ -1870,6 +1870,58 @@ describe.skipIf(!habilitado)("MIL-CONSOL-01 E: recorridos de negocio sobre el es
     } finally { delete process.env.MIL_CXC_CUOTAS_LAB; }
   }, 240000);
 
+  it("E07 (MIL-CONSOL-09 E): notas de crédito y débito con efecto CONTABLE en la misma transacción — sin política se rechaza sin efectos; con reglas sintéticas el Mayor de Clientes y la cartera se mueven igual; idempotente, concurrente, reversible y aislado", async () => {
+    process.env.MIL_CXC_NOTAS_CONTABLES_LAB = "si";
+    try {
+      const { TIPO_EVENTO_NOTA_CXC, REGLAS_NOTA_SUGERIDAS } = await import("@/lib/contabilidad/cxc/efectos-notas-lab");
+      let sesion = 100;
+      const puerto = (): N.PuertoCertificadorNota => ({
+        certificar: async s => ({ tipo: "CERTIFICADO", autorizacion: `AUT-${s.referenciaEmisor.slice(0, 8)}`, serie: "NC-LAB", numero: String(++sesion), fechaCertificacion: "2026-12-16T10:00:00" }),
+        consultar: async () => ({ tipo: "NO_ENCONTRADO" }), anular: async () => ({ tipo: "ANULADO" }),
+      });
+      await q("INSERT INTO cont_cuentas (empresa_id, entidad_id, codigo, nombre, tipo) VALUES (1,10,'4105','Devoluciones sobre ventas (sintética)','Ingreso')");
+      await q("INSERT INTO cont_cuentas_rol(empresa_id,entidad_id,rol,cuenta_id) VALUES (1,10,'DEVOLUCIONES_VENTAS',?)", [await cc(A, "4105")]);
+      const f = await facturaEmitida("2026-12-12", 1000);   // 1,120.00
+      const cartera = async () => { const c = await b.pool.getConnection(); try { return (await estadoCuentaLab(c, 1, 10, cliente, "GTQ")).facturas.find((x: { id: number }) => x.id === f)?.saldo; } finally { c.release(); } };
+      const nc = (await N.crearNota(1, CA, { facturaId: f, tipo: "NOTA_CREDITO", monto: "200.00", motivo: "Descuento sintético E07", claveIdempotencia: "cons-e07-nota-credito-01" })).nota;
+      const nd = (await N.crearNota(1, CA, { facturaId: f, tipo: "NOTA_DEBITO", monto: "150.00", motivo: "Cargo sintético E07", claveIdempotencia: "cons-e07-nota-debito-001" })).nota;
+      await N.solicitarCertificacion(1, CA, nc.id, puerto()); await N.solicitarCertificacion(1, CA, nd.id, puerto());
+      const pend = await N.efectosPendientes(1, CA);
+      const efNc = pend.find((e: { nota_id?: number; notaId?: number }) => Number(e.nota_id ?? e.notaId) === nc.id)!, efNd = pend.find((e: { nota_id?: number; notaId?: number }) => Number(e.nota_id ?? e.notaId) === nd.id)!;
+      const dom = async () => ({ cxc: await saldo(A, "1201"), dev: await saldo(A, "4105"), ventas: await saldo(A, "4101"), eventos: await conteo("cont_eventos", "entidad_id=10"), efectos: await conteo("cxc_efectos_nota_lab", "entidad_id=10") });
+      // 1. Sin política contable: el efecto completo se rechaza (ni cartera ni Mayor ni efecto)
+      const d0 = await dom();
+      await expect(aplicarEfectoNotaLab(1, CA, Number(efNc.id))).rejects.toMatchObject({ codigo: "NOTA_SIN_POLITICA" });
+      expect(await dom()).toEqual(d0); expect(await cartera()).toBe("1120.00");
+      // 2. Reglas sintéticas configurables (contrapartida de Contabilidad, no definitiva)
+      for (const [t, r] of [[TIPO_EVENTO_NOTA_CXC.NC, REGLAS_NOTA_SUGERIDAS.NC], [TIPO_EVENTO_NOTA_CXC.ND, REGLAS_NOTA_SUGERIDAS.ND]] as const) { const c = await b.pool.getConnection(); try { await c.beginTransaction(); await definirReglaTx(c, 1, CA, { tipo: t, moneda: "GTQ", estado: "SINTETICA", lineas: [...r] as never }); await c.commit(); } finally { c.release(); } }
+      const aplicados = await Promise.all(Array.from({ length: 3 }, () => aplicarEfectoNotaLab(1, CA, Number(efNc.id))));
+      expect(aplicados.filter(x => !x.repetido)).toHaveLength(1); expect(aplicados[0].saldo).toBe("920.00");
+      let d = await dom(); expect({ cxc: d.cxc - d0.cxc, dev: d.dev - d0.dev, eventos: d.eventos - d0.eventos, efectos: d.efectos - d0.efectos }).toEqual({ cxc: -200, dev: 200, eventos: 1, efectos: 1 });   // NC: Dr Devoluciones / Cr Clientes
+      expect((await aplicarEfectoNotaLab(1, CA, Number(efNd.id))).saldo).toBe("1070.00");
+      d = await dom(); expect({ cxc: d.cxc - d0.cxc, dev: d.dev - d0.dev, ventas: d.ventas - d0.ventas, eventos: d.eventos - d0.eventos }).toEqual({ cxc: -50, dev: 200, ventas: -150, eventos: 2 });   // ND: Dr Clientes / Cr Ventas
+      expect(await cartera()).toBe("1070.00");   // auxiliar y Mayor se movieron lo mismo (−50.00)
+      const repetido = await aplicarEfectoNotaLab(1, CA, Number(efNd.id)); expect(repetido.repetido).toBe(true); expect(await dom()).toEqual(d);
+      // 3. Cobro parcial posterior: Mayor y cartera coinciden
+      await registrarCobro(actorCobro, 10, { clienteId: cliente, fechaCobro: "2026-12-14", referencia: "COBRO-E07", claveIdempotencia: "cons-e07-cobro-parcial", cuentaBancariaId: banco, aplicaciones: [{ facturaId: f, monto: "500.00" }] });
+      expect(await cartera()).toBe("570.00"); expect((await dom()).cxc - d0.cxc).toBe(-550);
+      // 4. Aislamiento: otra entidad no ve el efecto
+      await expect(aplicarEfectoNotaLab(1, CB, Number(efNc.id))).rejects.toBeDefined();
+      // 5. Anulación de la NC: el efecto de reversión revierte el asiento original (Mayor y cartera +200)
+      expect((await N.anularNota(1, CA, nc.id, "Anulación sintética E07", puerto())).estado).toBe("ANULADA");
+      const rev = (await N.efectosPendientes(1, CA)).find((e: { efecto: string; nota_id?: number; notaId?: number }) => e.efecto === "REVERTIR_NC_CXC" && Number(e.nota_id ?? e.notaId) === nc.id)!;
+      expect((await aplicarEfectoNotaLab(1, CA, Number(rev.id))).saldo).toBe("770.00");
+      d = await dom(); expect({ cxc: d.cxc - d0.cxc, dev: d.dev - d0.dev }).toEqual({ cxc: -350, dev: 0 });
+      expect(await cartera()).toBe("770.00");
+      // 6. Anulación de la ND: revierte el asiento de ND
+      expect((await N.anularNota(1, CA, nd.id, "Anulación ND sintética E07", puerto())).estado).toBe("ANULADA");
+      const revNd = (await N.efectosPendientes(1, CA)).find((e: { efecto: string; nota_id?: number; notaId?: number }) => e.efecto === "REVERTIR_ND_CXC" && Number(e.nota_id ?? e.notaId) === nd.id)!;
+      expect((await aplicarEfectoNotaLab(1, CA, Number(revNd.id))).saldo).toBe("620.00");
+      d = await dom(); expect({ cxc: d.cxc - d0.cxc, ventas: d.ventas - d0.ventas }).toEqual({ cxc: -500, ventas: 0 });
+      expect(await cartera()).toBe("620.00");   // 1,120 − 500 de cobro; ambos efectos revertidos y el Mayor de Clientes coincide
+    } finally { delete process.env.MIL_CXC_NOTAS_CONTABLES_LAB; }
+  }, 240000);
+
   it("E12 (MIL-CONSOL-09 D): cobro REAL en USD — factura USD sintética con valor histórico acreditado (Q750), cobro por registrarCobro con liquidación Q780 (ganancia Q30) / Q720 (pérdida Q30) / misma tasa; parciales, rechazos, idempotencia, reversión conjunta y conciliación con el Mayor", async () => {
     process.env.MIL_CXC_MONEDA_EXTRANJERA_LAB = "si";
     const { contabilizarFacturaExtranjeraLab, TIPO_EVENTO_FACTURA_EXTRANJERA, REGLA_FACTURA_EXTRANJERA_SUGERIDA } = await import("@/lib/contabilidad/cxc/moneda-extranjera-lab");

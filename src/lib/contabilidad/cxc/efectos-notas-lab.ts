@@ -3,12 +3,48 @@ import type { PoolConnection, ResultSetHeader, RowDataPacket } from 'mysql2/prom
 import { getPool } from '@/lib/db';
 import { bloquearAmbito, type AmbitoContable } from '@/lib/contabilidad/ambito';
 import { autorizarFiscalB1Tx } from '@/lib/contabilidad/autorizacion-fiscal-b1';
+import { MotorContableError, contabilizarTx, reversarEventoTx } from '@/lib/contabilidad/motor';
 import { exigirLab } from '@/lib/contabilidad/reportes/estados-lab';
+import { modoLaboratorioSintetico } from '@/lib/contabilidad/reportes/modo-laboratorio';
 import { confirmarEfectoCxcTx, esErrorReintentable, leerEfectoCxcTx } from '@/lib/facturacion/notas-fiscales-lab';
 import { SQL_COBRADO } from '@/lib/facturacion/cobrado';
 import { ErrorCobro } from '@/lib/facturacion/cobros';
 import { expresionCompensacionesVigentesTx } from './compensaciones-saldo-lab';
 import { existePlanCuotasTx } from './cuotas-cobro-lab';
+
+/**
+ * E07 (MIL-CONSOL-09, laboratorio): efecto CONTABLE de las notas sobre la cartera, en la MISMA transacción del efecto administrativo.
+ * Con MIL_CXC_NOTAS_CONTABLES_LAB='si' el efecto se asienta por el motor con reglas SINTÉTICAS configurables (la política definitiva y las cuentas de contrapartida son de Contabilidad):
+ *   NC (aplicar):   Dr DEVOLUCIONES_VENTAS / Cr CLIENTES      ND (cargar): Dr CLIENTES / Cr VENTAS_SERVICIOS
+ * y su reversión revierte el asiento original. Sin regla vigente el efecto completo se rechaza (NOTA_SIN_POLITICA). Apagado, no se contabiliza (diferencia Mayor–auxiliar explícita).
+ */
+export const TIPO_EVENTO_NOTA_CXC={NC:'NC_CXC_EFECTO_LAB',ND:'ND_CXC_EFECTO_LAB'} as const;
+export const ORIGEN_EFECTO_NOTA='CXC_EFECTO_NOTA';
+export const REGLAS_NOTA_SUGERIDAS={
+ NC:[{rol:'DEVOLUCIONES_VENTAS',lado:'DEBE',concepto:'MONTO'},{rol:'CLIENTES',lado:'HABER',concepto:'MONTO'}],
+ ND:[{rol:'CLIENTES',lado:'DEBE',concepto:'MONTO'},{rol:'VENTAS_SERVICIOS',lado:'HABER',concepto:'MONTO'}],
+} as const;
+const contabilizaNotas=()=>modoLaboratorioSintetico()&&process.env.MIL_CXC_NOTAS_CONTABLES_LAB==='si';
+const hoyGt=()=>new Date(Date.now()-6*3600000).toISOString().slice(0,10);
+async function contabilizarEfectoNotaTx(c:PoolConnection,empresaId:number,usuario:string,ambito:AmbitoContable,e:{id:number;efecto:string;monto:string}){
+ try{
+  if(e.efecto==='APLICAR_NC_CXC'||e.efecto==='CARGAR_ND_CXC'){
+   const tipo=e.efecto==='APLICAR_NC_CXC'?TIPO_EVENTO_NOTA_CXC.NC:TIPO_EVENTO_NOTA_CXC.ND;
+   await contabilizarTx(c,empresaId,usuario,ambito,{tipo,origen:{tipo:ORIGEN_EFECTO_NOTA,id:e.id},fecha:hoyGt(),moneda:'GTQ',importes:{MONTO:e.monto}},{laboratorio:true});
+   return;
+  }
+  // Reversión: el asiento original es el del efecto de aplicación de la misma nota (se localiza por el efecto original ya aplicado)
+  const [orig]=await c.query<RowDataPacket[]>(`SELECT ev.id, DATE_FORMAT(ev.fecha_contable,'%Y-%m-%d') f FROM cxc_efectos_nota_lab o JOIN cont_eventos ev ON ev.empresa_id=o.empresa_id AND ev.entidad_id=o.entidad_id AND ev.origen_tipo=? AND ev.origen_id=o.efecto_id AND ev.tipo_evento IN (?,?)
+   WHERE o.empresa_id=? AND o.entidad_id=? AND o.nota_id=(SELECT nota_id FROM cxc_efectos_nota_lab WHERE empresa_id=? AND entidad_id=? AND efecto_id=?) AND o.efecto=? FOR UPDATE`,[ORIGEN_EFECTO_NOTA,TIPO_EVENTO_NOTA_CXC.NC,TIPO_EVENTO_NOTA_CXC.ND,empresaId,ambito.entidadId,empresaId,ambito.entidadId,e.id,e.efecto==='REVERTIR_NC_CXC'?'APLICAR_NC_CXC':'CARGAR_ND_CXC']);
+  if(orig.length===0)return;   // el original se aplicó sin asiento (perfil apagado en su momento): no hay nada contable que revertir
+  if(orig.length!==1)throw new ErrorCobro('Asiento original de la nota ambiguo.',409,'NOTA_ASIENTO_AMBIGUO');
+  const hoy=hoyGt();
+  await reversarEventoTx(c,empresaId,usuario,ambito,{eventoId:Number(orig[0].id),fecha:hoy>orig[0].f?hoy:orig[0].f,motivo:`Reversión del efecto de nota #${e.id}`});
+ }catch(x){
+  if(x instanceof MotorContableError)throw new ErrorCobro(`Motor contable: ${x.message}`,409,x.codigo==='REGLA_INEXISTENTE'||x.codigo==='ROL_SIN_CUENTA'?'NOTA_SIN_POLITICA':x.codigo);
+  throw x;
+ }
+}
 
 const signos:Record<string,number>={APLICAR_NC_CXC:-1,CARGAR_ND_CXC:1,REVERTIR_NC_CXC:1,REVERTIR_ND_CXC:-1};
 
@@ -25,7 +61,7 @@ export async function saldoConNotasTx(c:PoolConnection,empresaId:number,entidadI
 }
 
 /** Aplica y confirma un efecto en una sola transacción; no contabiliza el efecto fiscal. */
-export async function aplicarEfectoNotaLab(empresaId:number,ambito:AmbitoContable,efectoId:number){
+export async function aplicarEfectoNotaLab(empresaId:number,ambito:AmbitoContable,efectoId:number,usuario:string=`u${ambito.usuarioId}`){
  if(!Number.isSafeInteger(efectoId)||efectoId<1||efectoId>2147483647)throw new ErrorCobro('Efecto inválido.',400,'DATOS_INVALIDOS');
  for(let intento=0;;intento++){
   const c=await getPool().getConnection();let activo=false,limpio=false;
@@ -57,6 +93,7 @@ export async function aplicarEfectoNotaLab(empresaId:number,ambito:AmbitoContabl
     const saldo=new Decimal(await saldoConNotasTx(c,empresaId,ambito.entidadId,facturaId)).plus(new Decimal(efecto.monto).mul(signos[efecto.efecto]));
     if(saldo.lt(0))throw new ErrorCobro('El efecto supera el saldo; la compensación requiere una política aprobada.',409,'SALDO_INSUFICIENTE');
     await c.execute<ResultSetHeader>('INSERT INTO cxc_efectos_nota_lab(empresa_id,entidad_id,factura_id,nota_id,efecto_id,efecto,monto,creado_por) VALUES(?,?,?,?,?,?,?,?)',[empresaId,ambito.entidadId,facturaId,efecto.notaId,efecto.id,efecto.efecto,efecto.monto,ambito.usuarioId]);
+    if(contabilizaNotas())await contabilizarEfectoNotaTx(c,empresaId,usuario,ambito,{id:efecto.id,efecto:efecto.efecto,monto:efecto.monto});
     await confirmarEfectoCxcTx(c,empresaId,ambito,efecto.id,referencia);
    }
    const saldo=await saldoConNotasTx(c,empresaId,ambito.entidadId,facturaId);
