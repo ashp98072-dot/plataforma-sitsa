@@ -2123,6 +2123,50 @@ describe.skipIf(!habilitado)("MIL-CONSOL-01 E: recorridos de negocio sobre el es
     expect((await ev(nueva.id)).map(r => String(r.accion))).toEqual(["CREAR", "EDITAR", "DESACTIVAR", "ACTIVAR"]);
   }, 240000);
 
+  it("H08 (MIL-CONSOL-10B E): anulación de cheque pagado a proveedor — conciliado exige desconciliación previa; luego restaura la obligación, contra-asiento, historial y número NO reutilizable", async () => {
+    const [[chq]] = await b.pool.query<RowDataPacket[]>("SELECT id FROM tes_chequeras WHERE empresa_id=1 AND entidad_id=10 AND cuenta_bancaria_id=? ORDER BY id LIMIT 1", [banco]);
+    const dom = async () => ({ prov: await saldo(A, "2101"), transito: await saldo(A, "1105"), banco: await saldo(A, "1101"), pagos: await conteo("cxp_pagos", "estado<>'REVERSADO'") });
+    const f = await registrarFactura(1, 10, actor, { proveedorId: 5, serie: "H8", numero: "801", fechaDocumento: "2026-12-08", fechaVencimiento: "2026-12-30", baseNeto: "357.14", ivaMonto: "42.86" });   // Q400
+    await registrarMonedaFacturaCxpLab(1, 10, actor, f.factura.id, "GTQ"); await contabilizarObligacionCxp(1, CA, { facturaId: f.factura.id, sinRecepcion: true });
+    const s0 = await dom();
+    let d: Desembolso = await crearDesembolso(A, U, { cuentaBancariaId: banco, instrumento: "CHEQUE", moneda: "GTQ", monto: "400.00", fechaDocumento: "2026-12-10", beneficiarioTipo: "PROVEEDOR", beneficiarioRef: 5, beneficiarioNombre: "Proveedor 5", concepto: "Cheque H08", claveIdempotencia: clave("des") });
+    d = await solicitarDesembolso(A, U, d.id, { version: d.version }); d = await autorizarDesembolso(A, U2, d.id, { version: d.version });
+    const k = await emitirCheque(A, U, d.id, { version: d.version, chequeraId: Number(chq.id), fechaCheque: "2026-12-10" });
+    await pagarFacturasConDesembolsoCxp(1, CA, { desembolsoId: d.id, aplicaciones: [{ facturaId: f.factura.id, monto: "400.00" }], claveIdempotencia: clave("pago") });
+    const emitido = await dom(); expect({ prov: emitido.prov - s0.prov, transito: emitido.transito - s0.transito, pagos: emitido.pagos - s0.pagos }).toEqual({ prov: 400, transito: -400, pagos: 1 });
+    const numero = Number(((await q("SELECT numero_id FROM tes_cheques WHERE id=?", [k.id])) as RowDataPacket[])[0].numero_id);
+    // conciliado: no se anula hasta desconciliar (autorizado por quien concilia/gestiona Tesorería)
+    await imprimirCheque(A, U, k.id, { version: k.version });
+    await entregarCheque(A, U, k.id, { version: ((await q("SELECT version FROM tes_cheques WHERE id=?", [k.id])) as RowDataPacket[])[0].version, recibidoPorNombre: "Receptor sintético H08" });
+    const ex = await importarExtracto(A, U, { cuentaBancariaId: banco, saldoInicial: "9000.00", saldoFinal: "8600.00", csv: "fecha,descripcion,referencia,monto\n2026-12-15,Cobro cheque H08,CHQ-H08,-400.00" });
+    const ls = await listarLineas(A, ex.id); const cn = await conciliarManual(A, U, { lineaId: ls[0].id, desembolsoId: d.id });
+    const ver = async () => Number(((await q("SELECT version FROM tes_cheques WHERE id=?", [k.id])) as RowDataPacket[])[0].version);
+    await expect(anularCheque(A, U, k.id, { version: await ver(), motivo: "Intento sobre cheque conciliado" })).rejects.toBeTruthy();
+    expect((await dom()).pagos).toBe(emitido.pagos);
+    await deshacerConciliacion(A, U, cn.conciliacionId, { motivo: "Desconciliación previa a la anulación del cheque" });
+    expect(((await q("SELECT estado FROM tes_desembolsos WHERE id=?", [d.id])) as RowDataPacket[])[0].estado).toBe("EMITIDO");
+    // con el segundo control (anulación sin motivo o con versión vieja) también se rechaza
+    await expect(anularCheque(A, U, k.id, { version: await ver(), motivo: "" })).rejects.toBeTruthy();
+    await expect(anularCheque(A, U, k.id, { version: (await ver()) - 1, motivo: "Versión desactualizada" })).rejects.toBeTruthy();
+    await anularCheque(A, U, k.id, { version: await ver(), motivo: "Cheque anulado tras desconciliar (H08)" });
+    const fin = await dom(); expect({ prov: fin.prov - s0.prov, transito: fin.transito - s0.transito, banco: fin.banco - s0.banco, pagos: fin.pagos - s0.pagos }).toEqual({ prov: 0, transito: 0, banco: 0, pagos: 0 });   // contra-asiento + pago CxP reversado: la obligación queda abierta
+    expect(((await q("SELECT estado FROM tes_cheques WHERE id=?", [k.id])) as RowDataPacket[])[0].estado).toBe("ANULADO");
+    expect(((await q("SELECT estado FROM tes_cheque_numeros WHERE id=?", [numero])) as RowDataPacket[])[0].estado).toBe("ANULADO");
+    await expect(anularCheque(A, U, k.id, { version: await ver(), motivo: "Segunda anulación" })).rejects.toBeTruthy();
+    // el número anulado no se reutiliza: un cheque nuevo consume otro número y el anulado sigue ANULADO
+    let d2: Desembolso = await crearDesembolso(A, U, { cuentaBancariaId: banco, instrumento: "CHEQUE", moneda: "GTQ", monto: "400.00", fechaDocumento: "2026-12-11", beneficiarioTipo: "PROVEEDOR", beneficiarioRef: 5, beneficiarioNombre: "Proveedor 5", concepto: "Cheque H08 bis", claveIdempotencia: clave("des") });
+    d2 = await solicitarDesembolso(A, U, d2.id, { version: d2.version }); d2 = await autorizarDesembolso(A, U2, d2.id, { version: d2.version });
+    const k2 = await emitirCheque(A, U, d2.id, { version: d2.version, chequeraId: Number(chq.id), fechaCheque: "2026-12-11" });
+    expect(Number(((await q("SELECT numero_id FROM tes_cheques WHERE id=?", [k2.id])) as RowDataPacket[])[0].numero_id)).not.toBe(numero);
+    expect(((await q("SELECT estado FROM tes_cheque_numeros WHERE id=?", [numero])) as RowDataPacket[])[0].estado).toBe("ANULADO");
+    // historial: emisión y anulación del cheque, con motivo
+    const hist = (await q("SELECT accion, motivo FROM tes_eventos WHERE empresa_id=1 AND entidad_id=10 AND objeto='CHEQUE' AND objeto_id=? ORDER BY id", [k.id])) as RowDataPacket[];
+    expect(hist.map(h => String(h.accion))).toContain("ANULAR"); expect(String(hist.at(-1)!.motivo)).toMatch(/H08/);
+    // el cheque nuevo se anula también (limpieza) y el aislamiento por entidad lo protege
+    await expect(anularCheque(B, U, k2.id, { version: k2.version, motivo: "Cruce de entidad" })).rejects.toBeTruthy();
+    await anularCheque(A, U, k2.id, { version: k2.version, motivo: "Limpieza H08" });
+  }, 240000);
+
   it("E05/E10/E14 (MIL-CONSOL-10): cobros parciales, totales y multifactura con escritores reales — saldos, asientos y efecto bancario; anulación con contra-asiento, concurrente e idempotente; restauración exacta de cartera y Mayor", async () => {
     const dom = async () => ({ banco: await saldo(A, "1101"), cxc: await saldo(A, "1201"), eventos: await conteo("cont_eventos", "entidad_id=10"), ingresos: await conteo("tes_ingresos_lab", "entidad_id=10 AND estado='REGISTRADO'"), cobros: await conteo("fact_cobros", "entidad_id=10 AND estado<>'ANULADO'") });
     const saldoFac = async (id: number) => (await facturasPendientesCliente(1, 10, cliente)).find(x => x.facturaId === id)?.saldo ?? "0.00";
