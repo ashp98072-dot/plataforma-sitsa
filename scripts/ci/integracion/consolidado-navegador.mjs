@@ -26,7 +26,7 @@ const result = { ok: false, version: null, pruebas: [], capturas: [], montos: {}
 const check = (n, cond, extra) => { assert.ok(cond, `${n}${extra ? ' · ' + JSON.stringify(extra).slice(0, 400) : ''}`); result.pruebas.push(n); };
 const aislado = r => r.status >= 400 || (() => { const a = []; const rec = v => { if (Array.isArray(v)) a.push(v); else if (v && typeof v === 'object') Object.values(v).forEach(rec); }; rec(r.json); return a.every(x => x.length === 0); })();   // otra empresa: denegado O sin ningún registro ajeno
 const saldo = async codigo => Number((await qd("SELECT COALESCE(SUM(d.debe-d.haber),0) s FROM cont_asiento_detalle d JOIN cont_cuentas c ON c.id=d.cuenta_id WHERE d.empresa_id=1 AND d.entidad_id=10 AND c.codigo=?", [codigo]))[0].s);
-let next, browser, page, nextLog = '';
+let next, browser, page, nextLog = '', urlsVivas = [], mantenerVivo = true;
 
 try {
   const [[v]] = await root.query('SELECT VERSION() v'); result.version = v.v; assert.match(v.v, /^11\.8\.9-MariaDB/);
@@ -110,11 +110,15 @@ try {
       for (let i = 1; i <= 4 && !bien; i++) { try { const w = await ctxA.request.get(`${BASE}${u}`, { timeout: T, failOnStatusCode: false }); const t = await w.text(); let json = true; try { JSON.parse(t); } catch { json = false; } ultimo = `${w.status()} ${json ? 'json' : 'sin-json'}`; bien = w.status() < 500 || json || !/Manifest file is empty|Unexpected end of JSON input/.test(nextLog.slice(-1500)); } catch (e) { ultimo = String(e).slice(0, 100); } if (!bien) await new Promise(x => setTimeout(x, 2500)); }
       if (bien) apiOk++; else apiFallidas.push(`${u} → ${ultimo}`);
     }
+    urlsVivas = [...rutasPantalla, ...rutasApi.sort().map(f => `${urlDe(f)}?entidad=${insumos.entidadId}`)];
     result.calentamientoApi = { rutas: rutasApi.length, compiladas: apiOk, fallidas: apiFallidas }; console.log('CALENTAMIENTO API', JSON.stringify({ rutas: rutasApi.length, compiladas: apiOk, fallidas: apiFallidas.slice(0, 10) }));
     assert(apiFallidas.length === 0, `Calentamiento API: rutas que no compilaron tras 4 intentos: ${apiFallidas.slice(0, 5).join(' | ')}`);
     result.calentamiento = { intentos, fallidas }; console.log('CALENTAMIENTO', JSON.stringify(result.calentamiento));
     assert(fallidas.length === 0, `Calentamiento: pantallas que no compilaron tras 4 intentos: ${fallidas.join(', ')}`); }
 
+  // next dev descarta las rutas inactivas (onDemandEntries, ~60 s) y las recompila al volver a pedirlas: los manifiestos se reescriben en mitad de una acción («Unexpected end of JSON input»).
+  // Un bucle de lectura (solo GET, secuencial, sin escrituras) mantiene vivas las rutas ya calentadas. Es preparación del servidor: no cambia ninguna aserción.
+  void (async () => { while (mantenerVivo) { for (const u of urlsVivas) { if (!mantenerVivo) break; try { await ctxA.request.get(`${BASE}${u}`, { timeout: 20000, failOnStatusCode: false }); } catch { /* servidor ocupado */ } await new Promise(x => setTimeout(x, 40)); } await new Promise(x => setTimeout(x, 12000)); } })();
   // ---------- 1) Pantallas de cada recorrido (lectura con la guarda REAL) ----------
   const pantallas = [
     ['contabilidad', '/e/qa/contabilidad', 'c00-contabilidad'], ['reportes', '/e/qa/contabilidad/reportes', 'c01-reportes-diario-mayor'], ['cxc', '/e/qa/contabilidad/cxc', 'c02-cxc'],
@@ -1092,6 +1096,7 @@ try {
   console.log('HTTP 5xx del navegador:', JSON.stringify(result.http5xx ?? [], null, 1).slice(0, 4000));
   throw e;
 } finally {
+  mantenerVivo = false;
   fs.writeFileSync(`${out}/resultados.json`, JSON.stringify(result, null, 2));
   await browser?.close().catch(() => {}); next?.kill('SIGTERM'); await root.end().catch(() => {});
 }
