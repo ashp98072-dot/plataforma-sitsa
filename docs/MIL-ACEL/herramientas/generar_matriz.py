@@ -1087,6 +1087,34 @@ CAMBIOS += [
 ]
 
 
+# ── MIL-CONSOL-11: pantallas A09/B14/I03, D05 en navegador, D11/D12, G14 y G11 (evidencia verificable; criterios sin cambios) ──
+_A29 = {
+ "G14": (3, "Proyección informativa de flujo de efectivo (API, Excel, pantalla, pruebas MariaDB y navegador): saldo bancario acreditado, cobros esperados por vencimiento acreditado, obligaciones CxP, pagos programados autorizados sin duplicar, cheques/tránsitos, atrasados y posteriores aparte, documentos sin vencimiento aparte, una proyección por moneda; no genera asientos, cobros ni desembolsos. Pendiente: política de proyección con Tesorería, integración real.", dict(arch="src/lib/contabilidad/reportes/flujo-efectivo-lab.ts;src/components/contabilidad/flujo-efectivo-pantalla.tsx", pruebas=_CONS)),
+ "G11": (3, "Importación operativa CSV/Excel con mapeo EXPLÍCITO de columnas, vista previa, filas rechazadas, duplicados (en archivo y contra extractos), hash del archivo (idempotente), todo o nada, aislamiento; solo archivos sintéticos; no genera movimientos ni asientos. Pendiente: homologar formatos reales con muestras anonimizadas por banco.", dict(arch="src/lib/tesoreria/importar-extracto-mapeado.ts;src/components/contabilidad/importacion-extractos-pantalla.tsx", pruebas=_CONS)),
+ "A09": (None, "MIL-CONSOL-11: pantalla (estado de roles, cuentas imputables válidas, autorización independiente ligada al contenido, historial); revocación NO implementada (solo sustitución).", dict(arch="src/components/contabilidad/roles-cuentas-pantalla.tsx", pruebas=_CONS)),
+ "B14": (None, "MIL-CONSOL-11: pantalla de ajustes (líneas, cuadre, motivo/respaldo, autorización independiente, reverso); tipos siguen SINTÉTICOS.", dict(arch="src/components/contabilidad/ajustes-pantalla.tsx", pruebas=_CONS)),
+ "I03": (None, "MIL-CONSOL-11: pantalla de adjuntos (carga, descarga con verificación, historial).", dict(arch="src/components/contabilidad/adjuntos-pantalla.tsx", pruebas=_CONS)),
+ "A15": (None, "MIL-CONSOL-11: autorización ligada al contenido emitida por la segunda persona desde su sesión, de un solo uso, consumida dentro de la transacción (A09/B14).", dict(arch="src/lib/contabilidad/autorizaciones-contenido-lab.ts", pruebas=_CONS)),
+ "D05": (None, "MIL-CONSOL-11: sección Playwright de contado y crédito (condición → emisión → vencimiento → flujo → cobro parcial/saldo → extracto importado → conciliación → Mayor).", dict(arch="", pruebas=_CONS)),
+ "D11": (None, "MIL-CONSOL-11: ejecución manual y programable (planificador externo) con exclusión de ejecuciones concurrentes, lotes, historial, inciertos y recuperación de XML; solo proveedor SIMULADO.", dict(arch="src/lib/fel/reconciliacion-laboratorio.ts;src/components/contabilidad/reconciliacion-fiscal-pantalla.tsx", pruebas=_CONS)),
+ "D12": (None, "MIL-CONSOL-11: pantalla de numeraciones fiscales simuladas (solo lectura); sin política de correlativo.", dict(arch="src/lib/fel/numeracion.ts", pruebas=_CONS)),
+}
+for _f in FILAS:
+    if _f["id"] in _A29:
+        c, txt, extra = _A29[_f["id"]]
+        if c is not None:
+            _f["clase"] = c
+        _f["pend"] = (str(_f.get("pend", "")) + " | MIL-CONSOL-11: " + txt).strip(" |")
+        for kk in ("arch", "pruebas"):
+            previo = str(_f.get(kk, "") or "")
+            _f[kk] = ";".join(x for x in dict.fromkeys((previo + ";" + extra[kk]).strip(";").split(";")) if x)
+CAMBIOS += [
+  ("2026-12-21", "G14", "MIL-CONSOL-11: clase 6 → 3 (proyección informativa con API, pantalla, Excel y pruebas)"),
+  ("2026-12-21", "G11", "MIL-CONSOL-11: clase 10 → 3 (importación con mapeo explícito sobre archivos sintéticos; formatos reales siguen sin homologar)"),
+  ("2026-12-21", "A09,B14,I03,A15,D05,D11,D12", "MIL-CONSOL-11: evidencia añadida sin cambio de clase"),
+]
+
+
 def _verificar_rutas():
     faltan = []
     for f in FILAS:
