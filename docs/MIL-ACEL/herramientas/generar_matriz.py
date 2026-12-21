@@ -1052,6 +1052,41 @@ CAMBIOS += [
 ]
 
 
+# MIL-CONSOL-10B: evidencia nueva. Solo F07 cambia de clase (6 -> 3: la nota de crédito de proveedor tiene escritor real y prueba MariaDB; la nota de débito sigue sin política). El resto actualiza la descripción SIN cambiar la clase.
+_A28 = {
+ "F07": (3, "Nota de crédito de proveedor Q200 sobre factura Q1,000 → saldo Q800, rechazos (exceso, duplicada, B1), reversión, concurrencia e idempotencia; Mayor de Proveedores = auxiliar. Nota de DÉBITO y compensaciones: sin política contable (¿aumenta la factura o crea obligación nueva? IVA, retención); rechazo seguro, sin escritor.", dict(arch="", pruebas=_CONS)),
+ "D05": (None, "Factura de contado: el cobro registrado es el ÚNICO escritor del ingreso y del asiento; la confirmación bancaria es evidencia y no duplica ingreso ni asiento; probado con MariaDB consolidada.", dict(arch="", pruebas=_CONS)),
+ "D16": (None, "Factura a crédito con vencimiento acreditado en la emisión; probado contra el Mayor de Clientes.", dict(arch="", pruebas=_CONS)),
+ "D17": (None, "Contado y crédito: idempotencia, concurrencia, revocación B1, rollback y aislamiento por empresa probados.", dict(arch="", pruebas=_CONS)),
+ "G09": (None, "Confirmación bancaria enlazada al cobro; bloquea la anulación del cobro mientras esté activa.", dict(arch="", pruebas=_CONS)),
+ "C05": (None, "Compra al contado y a crédito con autorizaciones de Tesorería, sin atajo; probado.", dict(arch="", pruebas=_CONS)),
+ "C12": (None, "Compras: rechazos, reversión, concurrencia e idempotencia probados.", dict(arch="", pruebas=_CONS)),
+ "F10": (None, "Mayor de Proveedores conciliado con el auxiliar tras compra, NC y reversión.", dict(arch="", pruebas=_CONS)),
+ "F11": (None, "Nota de crédito de proveedor reversible con contra-asiento; probado.", dict(arch="", pruebas=_CONS)),
+ "A09": (None, "Cuentas por rol (control): asignación con autorizador independiente (B1 aprobación), motivo, vigencia, historial insert-only, idempotente; validación de roles por operación; prueba consolidada. Sin pantalla.", dict(arch="src/lib/contabilidad/cuentas-rol-control-lab.ts", pruebas=_CONS)),
+ "B14": (None, "Ajustes contables: tipo cerrado SINTÉTICO, motivo, respaldo con hash, autorizador independiente, período abierto, contra-asiento, nunca sobre cuentas de control; API y navegador; sin pantalla. Lista de tipos pendiente de Contabilidad.", dict(arch="src/lib/contabilidad/ajustes-contables-lab.ts", pruebas=_CONS)),
+ "G01": (None, "Administración de cuentas bancarias desde API/navegador; la desactivación se rechaza con desembolsos o tránsitos abiertos; permisos y aislamiento probados.", dict(arch="src/lib/tesoreria/cuentas.ts", pruebas=_CONS)),
+ "H08": (None, "Anulación de cheque probada de extremo a extremo (impreso, entregado, conciliado, reversión).", dict(arch="", pruebas=_CONS)),
+ "I03": (None, "Adjuntos de Tesorería: hash SHA-256, tipo por firma (PDF/PNG/JPEG), máx. 2 MiB, descarga con verificación de integridad, historial insert-only, aislamiento; API sin pantalla.", dict(arch="src/lib/tesoreria/adjuntos-lab.ts", pruebas=_CONS)),
+ "A15": (None, "Autorizaciones ligadas al contenido (huella): acreditado por E08, segregación de Tesorería, A09 y B14; sin código nuevo.", dict(arch="", pruebas=_CONS)),
+ "D12": (None, "MIL-CONSOL-10B: resumen de numeración (serie, rango, huecos observados) solo lectura sobre el certificador SIMULADO; unicidad por constraints existentes. Sin política de correlativo; sin certificador real.", dict(arch="src/lib/fel/numeracion.ts", pruebas=_CONS)),
+ "B11": (None, "Cierre mensual integrado: Diario = Balance, reapertura conserva estados previos, sin cierres parciales, aislamiento (prueba F).", dict(arch="", pruebas=_CONS)),
+}
+for _f in FILAS:
+    if _f["id"] in _A28:
+        c, txt, extra = _A28[_f["id"]]
+        if c is not None:
+            _f["clase"] = c
+        _f["pend"] = (str(_f.get("pend", "")) + " | MIL-CONSOL-10B: " + txt).strip(" |")
+        for kk in ("arch", "pruebas"):
+            previo = str(_f.get(kk, "") or "")
+            _f[kk] = ";".join(x for x in dict.fromkeys((previo + ";" + extra[kk]).strip(";").split(";")) if x)
+CAMBIOS += [
+  ("2026-12-21", "F07", "MIL-CONSOL-10B: clase 6 → 3 (NC de proveedor con escritor real y prueba); la nota de débito sigue sin política"),
+  ("2026-12-21", "A09,B14,G01,H08,I03,D05,D16,D17,G09,C05,C12,F10,F11,A15,D12,B11", "MIL-CONSOL-10B: evidencia añadida sin cambio de clase"),
+]
+
+
 def _verificar_rutas():
     faltan = []
     for f in FILAS:

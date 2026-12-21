@@ -94,7 +94,7 @@ F03,Pagos parciales y totales,P0,1,SI,SIN EVIDENCIA,NO,NO (no hay archivos reale
 F04,Reversión de pagos,P0,1,SI,SIN EVIDENCIA,NO,NO (no hay archivos reales de Milenium comparados),NO,NO (A+B1 NO APROBADO),,,
 F05,Programación de pagos,P1,3,SI,SIN EVIDENCIA,NO,NO (no hay archivos reales de Milenium comparados),NO,NO (A+B1 NO APROBADO),,,
 F06,"Solicitudes y autorización de pago, contraseñas de pago",P0,8,NO,SIN EVIDENCIA,NO,NO (no hay archivos reales de Milenium comparados),DEPENDE DE DECISIÓN CONTABLE,NO (A+B1 NO APROBADO),,,
-F07,Notas de crédito/débito de proveedor y compensaciones,P1,6,NO,SIN EVIDENCIA,NO,NO (no hay archivos reales de Milenium comparados),NO,NO (A+B1 NO APROBADO),,,
+F07,Notas de crédito/débito de proveedor y compensaciones,P1,3,SI,SIN EVIDENCIA,NO,NO (no hay archivos reales de Milenium comparados),NO,NO (A+B1 NO APROBADO),,,
 F08,Integridad y exportación CxP,P1,1,SI,SIN EVIDENCIA,NO,NO (no hay archivos reales de Milenium comparados),NO,NO (A+B1 NO APROBADO),,,
 F09,Bitácora CxP,P2,1,SI,SIN EVIDENCIA,NO,NO (no hay archivos reales de Milenium comparados),NO,NO (A+B1 NO APROBADO),,,
 F10,Integración de CxP con Tesorería,P0,3,SI,SIN EVIDENCIA,NO,NO (no hay archivos reales de Milenium comparados),NO,NO (A+B1 NO APROBADO),,,
