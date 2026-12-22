@@ -45,7 +45,7 @@ async function esperarResultado(pg, txt) {
   }
   return 'tiempo';
 }
-const GRUPO_DE = { 'Proveedores vs Mayor': 'cxp', 'Compras y ventas': 'cxp', 'C06 devoluciones de compra': 'cxp', 'F06 solicitudes de pago': 'cxp', 'A10/D13 reglas fiscales': 'consol11', 'O05 constancias de retención': 'consol11', 'D24 envío de documentos': 'consol11', 'D04 facturación recurrente': 'consol11', 'J01/J05/J04 caja chica': 'consol11', 'C02 órdenes de compra': 'consol11', 'P0-B notas bajo regla fiscal': 'facturacion', 'E11 cheque recibido a cobro': 'facturacion', 'N05 estados entre entidades': 'consol11', 'Bancos vs Mayor': 'tesoreria', 'E13 cuotas': 'facturacion', 'E08 compensaciones': 'facturacion', 'E04 crédito': 'facturacion', 'D05 contado y crédito': 'consol11', 'G01/B14 permisos y ajustes': 'consol11', 'A09/B14/I03 pantallas': 'consol11', 'G14 flujo de efectivo': 'consol11', 'D11/D12 reconciliación y numeración': 'consol11', 'G11 importación de extractos': 'consol11' };
+const GRUPO_DE = { 'Proveedores vs Mayor': 'cxp', 'Compras y ventas': 'cxp', 'C06 devoluciones de compra': 'cxp', 'F06 solicitudes de pago': 'cxp', 'A10/D13 reglas fiscales': 'consol11', 'O05 constancias de retención': 'consol11', 'D24 envío de documentos': 'consol11', 'D04 facturación recurrente': 'consol11', 'J01/J05/J04 caja chica': 'consol11', 'B05 partidas recurrentes': 'consol11', 'C02 órdenes de compra': 'consol11', 'P0-B notas bajo regla fiscal': 'facturacion', 'E11 cheque recibido a cobro': 'facturacion', 'N05 estados entre entidades': 'consol11', 'Bancos vs Mayor': 'tesoreria', 'E13 cuotas': 'facturacion', 'E08 compensaciones': 'facturacion', 'E04 crédito': 'facturacion', 'D05 contado y crédito': 'consol11', 'G01/B14 permisos y ajustes': 'consol11', 'A09/B14/I03 pantallas': 'consol11', 'G14 flujo de efectivo': 'consol11', 'D11/D12 reconciliación y numeración': 'consol11', 'G11 importación de extractos': 'consol11' };
 let next, browser, page, nextLog = '';
 
 try {
@@ -1410,6 +1410,31 @@ try {
     check('J01: el fondo queda cerrado y la evidencia es inmutable', await cnt('cont_caja_fondo_lab', `id=${fid} AND estado='CERRADO'`) === 1 && (await http(ctxA, 'POST', `${CJ}/movimiento?entidad=${E}`, { fondoId: Number(fid), tipo: 'GASTO', monto: '1', descripcion: 'x', referencia: 'R' })).status === 409);
     const aj = await http(ctxB, 'GET', `/api/empresas/qb/contabilidad/operaciones/caja?entidad=20`);
     check('J01: la empresa ajena no ve los fondos de qa', aj.status !== 200 || !(aj.json.fondos ?? []).some(x => x.codigo === cod), aj.status);
+  });
+  await enSeccion('B05 partidas recurrentes', async () => {
+    const PR = '/api/empresas/qa/contabilidad/operaciones/partidas-recurrentes';
+    const c94 = await browser.newContext(); await c94.addCookies([{ name: 'sitsa_session', value: await token(94, 'u94', 1, 'qa'), url: BASE }]);
+    const cnt = async (t, w = '1=1') => Number((await qd(`SELECT COUNT(*) n FROM ${t} WHERE ${w}`))[0].n);
+    const llenar = async (id, v) => page.getByTestId(id).fill(String(v));
+    const cta = async cod => Number((await qd('SELECT id FROM cont_cuentas WHERE empresa_id=1 AND entidad_id=? AND codigo=?', [E, cod]))[0].id);
+    if (!(await cnt('cont_periodos', `entidad_id=${E} AND codigo='2026-08'`))) await qd("INSERT INTO cont_periodos (empresa_id,entidad_id,ejercicio_id,codigo,orden,fecha_inicio,fecha_fin,estado,creado_por) VALUES (1,?,1,'2026-08',8,'2026-08-01','2026-08-31','ABIERTO',91)", [E]);
+    const as0 = await cnt('cont_asientos', `entidad_id=${E}`);
+    // la preparación la hace 94 por API; la aprobación la hace 91 desde la pantalla
+    const mk = await http(c94, 'POST', `${PR}?entidad=${E}`, { nombre: 'Provisión navegador', glosa: 'Partida recurrente de navegador', vigenteDesde: '2026-08-01', lineas: [{ cuentaId: await cta('5101'), debe: '80.00', haber: '0' }, { cuentaId: await cta('2301'), debe: '0', haber: '80.00' }] });
+    check('B05: la plantilla se crea y no genera asientos', mk.status === 201 && await cnt('cont_asientos', `entidad_id=${E}`) === as0, mk);
+    const gn = await http(c94, 'POST', `${PR}/generar?entidad=${E}`, { plantillaId: mk.json.id, periodo: '2026-08' });
+    const dup = await http(c94, 'POST', `${PR}/generar?entidad=${E}`, { plantillaId: mk.json.id, periodo: '2026-08' });
+    check('B05: el borrador del período se crea una vez y el duplicado se rechaza (409)', gn.status === 201 && dup.status === 409 && await cnt('cont_asientos', `entidad_id=${E}`) === as0, { g: gn.status, d: dup.status });
+    const self = await http(c94, 'POST', `${PR}/aprobar?entidad=${E}`, { borradorId: gn.json.borradorId });
+    check('B05: quien preparó el borrador no puede aprobarlo (403)', self.status === 403, self.status);
+    await asegurar('/e/qa/contabilidad/operaciones'); await page.goto(`${BASE}/e/qa/contabilidad/operaciones`, { waitUntil: 'domcontentloaded', timeout: T }); await page.getByLabel('Entidad fiscal').selectOption(String(E)); await page.getByRole('tab', { name: 'Partidas recurrentes' }).click({ timeout: 30000 });
+    check('B05: la pantalla avisa que generar un borrador no asienta', await contiene('pr-aviso', 'NO asienta'));
+    await page.getByTestId(`pr-aprobar-${gn.json.borradorId}`).click(); await esperarResultado(page, 'Borrador aprobado: asiento registrado.');
+    const [ap] = await qd('SELECT estado, asiento_id FROM cont_partida_rec_borrador_lab WHERE id=?', [gn.json.borradorId]);
+    check('B05: al aprobar otra persona nace exactamente un asiento cuadrado y enlazado', ap.estado === 'APROBADO' && await cnt('cont_asientos', `entidad_id=${E}`) === as0 + 1 && Number((await qd('SELECT SUM(debe)-SUM(haber) d FROM cont_asiento_detalle WHERE asiento_id=?', [ap.asiento_id]))[0].d) === 0, ap);
+    await foto('b05-partidas-recurrentes');
+    const aj = await http(ctxB, 'GET', `/api/empresas/qb/contabilidad/operaciones/partidas-recurrentes?entidad=20`);
+    check('B05: la empresa ajena no ve las plantillas de qa', aj.status !== 200 || !(aj.json.plantillas ?? []).some(x => x.id === mk.json.id), aj.status);
   });
   if (insumos.clienteId) await enSeccion('D04 facturación recurrente', async () => {
     const RC = '/api/empresas/qa/contabilidad/operaciones/recurrentes';

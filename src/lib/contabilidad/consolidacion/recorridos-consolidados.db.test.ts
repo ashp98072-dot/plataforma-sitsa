@@ -50,6 +50,7 @@ import { guardarCondicion } from "@/lib/contabilidad/cxc/condiciones";
 import { confirmarIngresoBancario, anularConfirmacionBancaria } from "@/lib/facturacion/confirmaciones-bancarias";
 import { anularReglaFiscalLab, aplicacionesDocumentoLab, autorizarReglaFiscalLab, crearReglaFiscalLab, fijarExigenciaReglaLab, huellaReglaParaAutorizar, listarReglasFiscalesLab, prevalidarReglasLab, revocarReglaFiscalLab } from "@/lib/contabilidad/reglas-fiscales-lab";
 import { anularConstanciaLab, conciliarConstanciasLab, descargarConstanciaLab, emitirConstanciaLab, listarConstanciasLab } from "@/lib/contabilidad/constancias-retencion-lab";
+import { aprobarBorradorPartidaLab, cambiarEstadoPartidaRecurrenteLab, crearPartidaRecurrenteLab, descartarBorradorPartidaLab, generarBorradorPartidaLab, listarPartidasRecurrentesLab } from "@/lib/contabilidad/partidas-recurrentes-lab";
 import { cerrarFondoLab, crearFondoLab, entregarAnticipoLab, liquidarAnticipoLab, listarCajaLab, registrarArqueoLab, registrarMovimientoCajaLab, reversarMovimientoCajaLab } from "@/lib/contabilidad/caja-chica-lab";
 import { ejecutarRecurrenciasLab, cambiarEstadoRecurrenciaLab, crearRecurrenciaLab, generarBorradorPeriodoLab, listarRecurrenciasLab, previsualizarPeriodoLab } from "@/lib/contabilidad/facturacion-recurrente-lab";
 import { crearOcLab, huellaOcParaAutorizar, listarOcLab, modificarOcLab, recibirOcLab, transicionarOcLab, vincularFacturaOcLab } from "@/lib/contabilidad/ordenes-compra-lab";
@@ -2669,6 +2670,65 @@ describe.skipIf(!habilitado)("MIL-CONSOL-01 E: recorridos de negocio sobre el es
     await rechaza(registrarMovimientoCajaLab(1, CA, { fondoId: f.id, tipo: "GASTO", monto: "1", descripcion: "x", referencia: "R" }), "FONDO_CERRADO");
     // 8. sin efectos contables automáticos
     expect(await conteo("cont_asientos", "1=1")).toBe(asientos0);
+  }, 300000);
+
+  it("B05 (MIL-CONSOL-14 P1): partidas recurrentes = borradores por período sin duplicados; no asientan solas; aprueba otra persona y el asiento nace en la misma transacción; el contenido es una copia; aislamiento y concurrencia", async () => {
+    const CA93 = { ...CA, usuarioId: 93 }, CA94 = { ...CA, usuarioId: 94 }, CB = { ...CA, entidadId: 11 };
+    const rechaza = async (p: Promise<unknown>, codigo: string) => { const e = await p.then(() => null, x => x); expect(e, `debía rechazar ${codigo}`).not.toBeNull(); expect((e as { codigo?: string }).codigo).toBe(codigo); };
+    const idDe = async (codigo: string) => Number((await q("SELECT id FROM cont_cuentas WHERE empresa_id=1 AND entidad_id=10 AND codigo=?", [codigo]))[0].id);
+    const c1201 = await idDe("5101"), c4101 = await idDe("2301");   // gasto y pasivo sin control de terceros
+    const ls = [{ cuentaId: c1201, debe: "125.50", haber: "0" }, { cuentaId: c4101, debe: "0", haber: "125.50" }];
+    const base = { nombre: "Provisión mensual QA", glosa: "Partida recurrente de prueba", vigenteDesde: "2026-08-01", lineas: ls };
+    for (const [n, cod] of [[8, "2026-08"], [9, "2026-09"], [10, "2026-10"]] as const) if (!(await conteo("cont_periodos", `entidad_id=10 AND codigo='${cod}'`))) await b.pool.query("INSERT INTO cont_periodos (empresa_id,entidad_id,ejercicio_id,codigo,orden,fecha_inicio,fecha_fin,estado,creado_por) VALUES (1,10,1,?,?,?,LAST_DAY(?),'ABIERTO',91)", [cod, n, `${cod}-01`, `${cod}-01`]);   // períodos abiertos sintéticos del laboratorio
+    const asientos0 = await conteo("cont_asientos", "empresa_id=1 AND entidad_id=10");
+    // 1. permisos, validaciones y aislamiento
+    await expect(crearPartidaRecurrenteLab(1, CA93, base)).rejects.toBeTruthy();
+    await rechaza(crearPartidaRecurrenteLab(1, CA, { ...base, lineas: [ls[0], { cuentaId: c4101, debe: "0", haber: "100.00" }] }), "PLANTILLA_NO_CUADRA");
+    await rechaza(crearPartidaRecurrenteLab(1, CA, { ...base, lineas: [ls[0]] }), "CAMPO_INVALIDO");
+    await rechaza(crearPartidaRecurrenteLab(1, CA, { ...base, lineas: [{ cuentaId: 999999, debe: "10", haber: "0" }, { cuentaId: c4101, debe: "0", haber: "10" }] }), "CUENTA_INVALIDA");
+    const pl = await crearPartidaRecurrenteLab(1, CA, base);
+    expect((await listarPartidasRecurrentesLab(1, CB)).plantillas.some(x => x.id === pl.id)).toBe(false);
+    await rechaza(generarBorradorPartidaLab(1, CB, { plantillaId: pl.id, periodo: "2026-08" }), "PLANTILLA_NO_ENCONTRADA");
+    // 2. generar NO asienta; un período = un borrador; período futuro y fuera de vigencia se rechazan
+    await rechaza(generarBorradorPartidaLab(1, CA, { plantillaId: pl.id, periodo: "2026-07" }), "FUERA_DE_VIGENCIA");
+    await rechaza(generarBorradorPartidaLab(1, CA, { plantillaId: pl.id, periodo: "2099-01" }), "PERIODO_NO_CERRADO");
+    const gen = await Promise.allSettled([1, 2, 3].map(() => generarBorradorPartidaLab(1, CA, { plantillaId: pl.id, periodo: "2026-08" })));
+    expect(gen.filter(r => r.status === "fulfilled"), JSON.stringify(gen.map(r => r.status === "rejected" ? String((r.reason as Error).message) : "ok"))).toHaveLength(1);
+    expect(gen.filter(r => r.status === "rejected").every(r => (r as PromiseRejectedResult).reason?.codigo === "PERIODO_YA_GENERADO")).toBe(true);
+    const b1 = (gen.find(r => r.status === "fulfilled") as PromiseFulfilledResult<{ borradorId: number }>).value.borradorId;
+    expect(await conteo("cont_asientos", "empresa_id=1 AND entidad_id=10")).toBe(asientos0);   // sin asiento
+    // 3. el contenido es una copia: cambiar la plantilla después no altera el borrador
+    await b.pool.query("UPDATE cont_partida_rec_linea_lab SET debe=999 WHERE plantilla_id=? AND n=1", [pl.id]);
+    // 4. segregación: quien preparó (91) no aprueba; sin B1 no aprueba; otra persona (94) sí
+    await rechaza(aprobarBorradorPartidaLab(1, CA, "u91", { borradorId: b1 }), "SEGREGACION_FUNCIONES");
+    await expect(aprobarBorradorPartidaLab(1, CA93, "u93", { borradorId: b1 })).rejects.toBeTruthy();
+    await rechaza(aprobarBorradorPartidaLab(1, CB, "u91", { borradorId: b1 }), "BORRADOR_NO_ENCONTRADO");
+    // 5. aprobación concurrente: exactamente un asiento
+    const ap = await Promise.allSettled([1, 2].map(() => aprobarBorradorPartidaLab(1, CA94, "u94", { borradorId: b1 })));
+    expect(ap.filter(r => r.status === "fulfilled"), JSON.stringify(ap.map(r => r.status === "rejected" ? String((r.reason as Error).message) : "ok"))).toHaveLength(1);
+    expect(ap.filter(r => r.status === "rejected").every(r => (r as PromiseRejectedResult).reason?.codigo === "BORRADOR_NO_PENDIENTE")).toBe(true);
+    const asId = (ap.find(r => r.status === "fulfilled") as PromiseFulfilledResult<{ asientoId: number }>).value.asientoId;
+    expect(await conteo("cont_asientos", "empresa_id=1 AND entidad_id=10")).toBe(asientos0 + 1);
+    const [det] = await b.pool.query<RowDataPacket[]>("SELECT SUM(debe) d, SUM(haber) h FROM cont_asiento_detalle WHERE asiento_id=?", [asId]);
+    expect([Number(det[0].d), Number(det[0].h)]).toEqual([125.5, 125.5]);   // el importe de la copia, no el 999 de la plantilla editada
+    expect((await listarPartidasRecurrentesLab(1, CA)).borradores.find(x => x.id === b1)).toMatchObject({ estado: "APROBADO", asientoId: asId });
+    // 6. un período aprobado no se vuelve a generar ni a aprobar; descartar exige motivo
+    await rechaza(generarBorradorPartidaLab(1, CA, { plantillaId: pl.id, periodo: "2026-08" }), "PERIODO_YA_GENERADO");
+    const b2 = (await generarBorradorPartidaLab(1, CA, { plantillaId: pl.id, periodo: "2026-09" })).borradorId;
+    await rechaza(descartarBorradorPartidaLab(1, CA, { borradorId: b2, motivo: "no" }), "CAMPO_INVALIDO");
+    await descartarBorradorPartidaLab(1, CA, { borradorId: b2, motivo: "No aplica este mes" });
+    await rechaza(aprobarBorradorPartidaLab(1, CA94, "u94", { borradorId: b2 }), "BORRADOR_NO_PENDIENTE");
+    // 7. un borrador con una cuenta que dejó de estar activa NO se aprueba y no deja nada a medias
+    const b3 = (await generarBorradorPartidaLab(1, CA, { plantillaId: pl.id, periodo: "2026-10" })).borradorId;
+    await b.pool.query("UPDATE cont_cuentas SET activa=0 WHERE id=?", [c4101]);
+    try { await expect(aprobarBorradorPartidaLab(1, CA94, "u94", { borradorId: b3 })).rejects.toBeTruthy(); } finally { await b.pool.query("UPDATE cont_cuentas SET activa=1 WHERE id=?", [c4101]); }
+    expect((await listarPartidasRecurrentesLab(1, CA)).borradores.find(x => x.id === b3)).toMatchObject({ estado: "BORRADOR", asientoId: null });
+    expect(await conteo("cont_asientos", "empresa_id=1 AND entidad_id=10")).toBe(asientos0 + 1);
+    // 8. pausar/cancelar detienen la generación
+    await cambiarEstadoPartidaRecurrenteLab(1, CA, { plantillaId: pl.id, accion: "pausar" });
+    await rechaza(generarBorradorPartidaLab(1, CA, { plantillaId: pl.id, periodo: "2026-10" }), "PLANTILLA_NO_ACTIVA");
+    await cambiarEstadoPartidaRecurrenteLab(1, CA, { plantillaId: pl.id, accion: "cancelar" });
+    await rechaza(cambiarEstadoPartidaRecurrenteLab(1, CA, { plantillaId: pl.id, accion: "reanudar" }), "TRANSICION_INVALIDA");
   }, 300000);
 
   it("C02 (MIL-CONSOL-13 P2-A): órdenes de compra — OC → autorización por contenido de otra persona → recepción parcial/total → vínculo con la factura CxP hasta el valor recibido; la OC no crea gasto, obligación ni asiento", async () => {

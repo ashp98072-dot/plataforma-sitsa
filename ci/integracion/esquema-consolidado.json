@@ -93,6 +93,7 @@
   "sql/mil-ordenes-compra-lab.sql",
   "sql/mil-notas-reglas-fiscales-lab.sql",
   "sql/mil-caja-chica-lab.sql",
+  "sql/mil-partidas-recurrentes-lab.sql",
   "sql/mil-cxc-devolucion-reserva-lab.sql",
   "sql/mil-cxc-limite-credito-lab.sql",
   "sql/mil-cxc-decision-credito-lab.sql",
