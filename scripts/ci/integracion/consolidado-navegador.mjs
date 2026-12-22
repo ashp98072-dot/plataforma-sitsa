@@ -29,7 +29,7 @@ const aislado = r => [401, 403, 404].includes(r.status) || (r.status === 200 && 
 const saldo = async codigo => Number((await qd("SELECT COALESCE(SUM(d.debe-d.haber),0) s FROM cont_asiento_detalle d JOIN cont_cuentas c ON c.id=d.cuenta_id WHERE d.empresa_id=1 AND d.entidad_id=10 AND c.codigo=?", [codigo]))[0].s);
 // MIL-CONSOL-12 P0-A: grupos independientes (CONS_GRUPO). Cada grupo corre en su propio job con su base desechable, sus insumos y su servidor Next.
 const GRUPO = process.env.CONS_GRUPO ?? 'todos', G = g => GRUPO === 'todos' || GRUPO === g;
-const GRUPO_DE = { 'Proveedores vs Mayor': 'cxp', 'Compras y ventas': 'cxp', 'C06 devoluciones de compra': 'cxp', 'Bancos vs Mayor': 'tesoreria', 'E13 cuotas': 'facturacion', 'E08 compensaciones': 'facturacion', 'E04 crédito': 'facturacion', 'D05 contado y crédito': 'consol11', 'G01/B14 permisos y ajustes': 'consol11', 'A09/B14/I03 pantallas': 'consol11', 'G14 flujo de efectivo': 'consol11', 'D11/D12 reconciliación y numeración': 'consol11', 'G11 importación de extractos': 'consol11' };
+const GRUPO_DE = { 'Proveedores vs Mayor': 'cxp', 'Compras y ventas': 'cxp', 'C06 devoluciones de compra': 'cxp', 'N05 estados entre entidades': 'consol11', 'Bancos vs Mayor': 'tesoreria', 'E13 cuotas': 'facturacion', 'E08 compensaciones': 'facturacion', 'E04 crédito': 'facturacion', 'D05 contado y crédito': 'consol11', 'G01/B14 permisos y ajustes': 'consol11', 'A09/B14/I03 pantallas': 'consol11', 'G14 flujo de efectivo': 'consol11', 'D11/D12 reconciliación y numeración': 'consol11', 'G11 importación de extractos': 'consol11' };
 let next, browser, page, nextLog = '';
 
 try {
@@ -96,7 +96,7 @@ try {
   { const intentos = {};
     const calentar = async (ruta, esperaHtml) => { let ultimo = ''; for (let i = 1; i <= 4; i++) { try { const w = await ctxA.request.get(`${BASE}${ruta}`, { timeout: T, failOnStatusCode: false }); const t = await w.text(); ultimo = `${w.status()} ${t.length}b`; if (w.status() < 500 && (!esperaHtml || /<html|<!DOCTYPE/i.test(t))) { intentos[ruta] = i; return true; } } catch (e) { ultimo = String(e).slice(0, 120); } await new Promise(x => setTimeout(x, 3000)); } result.http.push({ metodo: 'GET', ruta: `CALENTAMIENTO ${ruta}`, status: ultimo }); return false; };
     await calentar('/ruta-que-no-existe-10b', true);
-    const rutasPantalla = ['/e/qa/contabilidad', '/e/qa/contabilidad/roles-cuentas', '/e/qa/contabilidad/ajustes', '/e/qa/contabilidad/tesoreria-adjuntos', '/e/qa/contabilidad/reconciliacion-fiscal', '/e/qa/contabilidad/flujo-efectivo', '/e/qa/contabilidad/importacion-extractos', '/e/qa/contabilidad/reportes', '/e/qa/contabilidad/cxc', '/e/qa/contabilidad/cxp', '/e/qa/contabilidad/tesoreria', '/e/qa/contabilidad/notas-fiscales', '/e/qa/contabilidad/estados', '/e/qa/contabilidad/periodos', '/e/qa/contabilidad/migracion-neutral', '/e/qa/contabilidad/reportes-financieros', '/e/qa/contabilidad/catalogo-grupos', '/e/qa/contabilidad/devoluciones-compra', '/e/qa/facturacion', '/e/qa/reportes'];
+    const rutasPantalla = ['/e/qa/contabilidad', '/e/qa/contabilidad/roles-cuentas', '/e/qa/contabilidad/ajustes', '/e/qa/contabilidad/tesoreria-adjuntos', '/e/qa/contabilidad/reconciliacion-fiscal', '/e/qa/contabilidad/flujo-efectivo', '/e/qa/contabilidad/importacion-extractos', '/e/qa/contabilidad/reportes', '/e/qa/contabilidad/cxc', '/e/qa/contabilidad/cxp', '/e/qa/contabilidad/tesoreria', '/e/qa/contabilidad/notas-fiscales', '/e/qa/contabilidad/estados', '/e/qa/contabilidad/periodos', '/e/qa/contabilidad/migracion-neutral', '/e/qa/contabilidad/reportes-financieros', '/e/qa/contabilidad/catalogo-grupos', '/e/qa/contabilidad/devoluciones-compra', '/e/qa/contabilidad/estados-entre-entidades', '/e/qa/facturacion', '/e/qa/reportes'];
     const fallidas = []; for (const r of rutasPantalla) if (!await calentar(r, true)) fallidas.push(r);
     // Rutas de API (causa raíz verificada en CI: «Manifest file is empty» al compilar POR PRIMERA VEZ una ruta durante una acción de la pantalla, p. ej. transferencias/desconciliar). Se compilan TODAS las rutas
     // de contabilidad y facturación, una por una y con GET (el módulo se compila aunque el método no exista → 405). Solo cuenta como falla un 5xx SIN cuerpo JSON (error de compilación, no del handler).
@@ -966,8 +966,8 @@ try {
     check('G14: la pantalla es informativa (aviso visible, enlace a Excel)', (await page.getByTestId('fl-aviso').textContent()).includes('no genera asientos') && await page.getByTestId('fl-excel').count() === 1);
     const ok = await http(ctxA, 'GET', `${FL}?entidad=${E}&granularidad=MES&periodos=3`);
     check('G14: la API responde por moneda con 3 períodos', ok.status === 200 && ok.json?.periodos?.length === 3 && Array.isArray(ok.json?.monedas), { st: ok.status });
-    const xl = await ctxA.request.get(`${BASE}${FL}?entidad=${E}&formato=xlsx`);
-    check('G14: el Excel se descarga (OOXML)', xl.status() === 200 && (await xl.body()).subarray(0, 2).toString() === 'PK', { st: xl.status() });
+    const rutaFl = `${out}/flujo-efectivo.xlsx`; await descargar(page.getByTestId('fl-excel'), rutaFl);   // descarga REAL desde el navegador (sin sustituto HTTP)
+    const bufFl = fs.readFileSync(rutaFl); check('G14: el Excel se descarga desde el navegador (OOXML con hoja de flujo)', bufFl.subarray(0, 2).toString() === 'PK' && bufFl.length > 1000, { bytes: bufFl.length });
     check('G14: parámetros inválidos se rechazan (400)', (await http(ctxA, 'GET', `${FL}?entidad=${E}&granularidad=DIA`)).status === 400 && (await http(ctxA, 'GET', `${FL}?entidad=${E}&periodos=99`)).status === 400);
     check('G14: usuario sin permiso no consulta (403)', (await http(ctx93, 'GET', `${FL}?entidad=${E}`)).status === 403);
     const ajena = await http(ctxB, 'GET', `${FL}?entidad=${E}`);
@@ -1048,6 +1048,57 @@ try {
     check('G11: otra empresa no ve el historial (denegado o vacío)', hajena.status >= 400 || (hajena.json?.importaciones ?? []).length === 0, { st: hajena.status });
     const despues = [await cnt('cont_asientos'), await cnt('fact_cobros'), await cnt('tes_desembolsos'), await cnt('tes_conciliaciones')];
     check('G11: importar no generó asientos, cobros, desembolsos ni conciliaciones', JSON.stringify(antes) === JSON.stringify(despues), { antes, despues });
+    await ctx93.close();
+  });
+
+  // N05 (MIL-CONSOL-12): estados entre entidades desde la pantalla real — individual, agregación informativa, consolidación BLOQUEADA, autorización por entidad, aislamiento y Excel por el navegador
+  if (insumos.n05 !== false) await enSeccion('N05 estados entre entidades', async () => {
+    const EE = '/api/empresas/qa/contabilidad/estados-entre-entidades', rg = 'tipo=ESTADO_RESULTADOS&desde=2026-12-01&hasta=2026-12-31';
+    const ctx93 = await browser.newContext(); await ctx93.addCookies([{ name: 'sitsa_session', value: await token(93, 'u93', 1, 'qa'), url: BASE }]);
+    const cnt = async t => Number((await qd(`SELECT COUNT(*) n FROM ${t}`))[0].n);
+    const dentro = await qd("SELECT (SELECT COUNT(*) FROM cont_cuentas WHERE empresa_id=1 AND entidad_id=11 AND codigo='4190') v11, (SELECT COUNT(*) FROM cont_estado_clasificacion WHERE empresa_id=1 AND entidad_id=11) c11");
+    check('N05: la base tiene la preparación sintética de ventas comunes y clasificación en la entidad B', Number(dentro[0].v11) === 1 && Number(dentro[0].c11) > 0, dentro[0]);
+    const as0 = await cnt('cont_asientos'), cl0 = await cnt('cont_estado_clasificacion');
+    await asegurar('/e/qa/contabilidad/estados-entre-entidades'); await page.goto(`${BASE}/e/qa/contabilidad/estados-entre-entidades`, { waitUntil: 'domcontentloaded', timeout: T });
+    await page.getByTestId('ee-desde').fill('2026-12-01'); await page.getByTestId('ee-hasta').fill('2026-12-31'); await page.getByTestId('ee-entidades').fill('1:10, 1:11');
+    await page.getByTestId('ee-consultar').click(); await page.getByTestId('ee-tabla').waitFor({ timeout: 60000 }); await foto('n05-individual');
+    const [r10, r11] = [await http(ctxA, 'GET', `/api/empresas/qa/contabilidad/estados/vivo?entidad=${E}&${rg}`), await http(ctxA, 'GET', `/api/empresas/qa/contabilidad/estados/vivo?entidad=11&${rg}`)];
+    const fmt = v => String(v).replace(/\B(?=(\d{3})+(?!\d))/g, ',');
+    const fila = page.getByTestId('ee-tabla').getByRole('row').filter({ hasText: 'TOTAL|Resultado' });
+    check('N05: la comparación individual muestra el resultado de cada entidad igual a su estado individual (A y B)', r10.status === 200 && r11.status === 200 && (await fila.innerText()).includes(fmt(r10.json.resultado.resultado)) && (await fila.innerText()).includes(fmt(r11.json.resultado.resultado)), { a: r10.json?.resultado?.resultado, b: r11.json?.resultado?.resultado });
+    check('N05: las ventas comunes aparecen lado a lado (1,000.00 y 700.00) y la etiqueta dice que NO es consolidación', /1,000\.00/.test(await page.getByTestId('ee-tabla').innerText()) && /700\.00/.test(await page.getByTestId('ee-tabla').innerText()) && (await page.getByTestId('ee-etiqueta').innerText()).includes('No es una consolidación'));
+    check('N05: la trazabilidad cita cada entidad con su rango y su huella de clasificación', await contiene('ee-trazabilidad', '1:10') && await contiene('ee-trazabilidad', '1:11') && await contiene('ee-trazabilidad', '2026-12-01 a 2026-12-31') && await contiene('ee-trazabilidad', 'huella'));
+    await page.getByTestId('ee-concepto').fill('Ventas N05'); await page.getByTestId('ee-consultar').click();
+    await page.waitForFunction(() => document.querySelectorAll('[data-testid="ee-tabla"] tbody tr').length === 1, null, { timeout: 30000 });
+    check('N05: el filtro por concepto deja solo las líneas coincidentes', (await page.getByTestId('ee-tabla').innerText()).includes('Ventas N05'));
+    await page.getByTestId('ee-concepto').fill('');
+    // Excel desde el navegador (sin sustituto HTTP): hojas, etiqueta, cifras exactas y trazabilidad
+    await page.getByTestId('ee-consultar').click(); await page.getByTestId('ee-excel').waitFor({ timeout: 30000 });
+    const rutaEe = `${out}/estados-entre-entidades.xlsx`; await descargar(page.getByTestId('ee-excel'), rutaEe);
+    { const { default: ExcelJS } = await import('exceljs'); const wb = new ExcelJS.Workbook(); await wb.xlsx.readFile(rutaEe);
+      const h = wb.getWorksheet('Comparativo'), v = h?.getRows(1, 200)?.find(r => String(r.getCell(1).value).includes('4190 Ventas N05'));
+      check('N05: el Excel descargado por el navegador tiene Comparativo y Trazabilidad con las ventas exactas (1000 y 700) y la etiqueta de no consolidación', !!h && !!wb.getWorksheet('Trazabilidad') && Number(v?.getCell(2).value) === 1000 && Number(v?.getCell(3).value) === 700 && String(h.getRow(2).getCell(1).value).includes('No es una consolidación'), { hojas: wb.worksheets.map(w => w.name) }); }
+    // agregación informativa
+    await page.getByTestId('ee-modo').selectOption('AGREGACION_INFORMATIVA'); await page.getByTestId('ee-consultar').click(); await page.getByTestId('ee-agregado').waitFor({ timeout: 60000 }); await foto('n05-agregacion');
+    check('N05: la agregación informativa suma las ventas comunes (1,700.00), declara compatibilidad (GTQ única, mismo rango, clasificación configurada) y se rotula como NO consolidación', (await page.getByTestId('ee-agregado').innerText()).includes('1,700.00') && await contiene('ee-compat', 'GTQ_UNICA_DEL_LIBRO') && await contiene('ee-compat', 'CONFIGURADA_EN_TODAS') && (await page.getByTestId('ee-agregado').innerText()).includes('NO es consolidación'));
+    // consolidación con eliminaciones: bloqueada, sin cifras
+    await page.getByTestId('ee-modo').selectOption('CONSOLIDACION'); await page.getByTestId('ee-consultar').click(); await page.getByTestId('ee-bloqueo').waitFor({ timeout: 60000 });
+    check('N05: la consolidación con eliminaciones está BLOQUEADA y no muestra cifras', await contiene('ee-bloqueo', 'CONSOLIDACION_BLOQUEADA') && await page.getByTestId('ee-tabla').count() === 0);
+    // autorización por entidad: otra empresa sin B1 del usuario → se rechaza todo sin revelar cifras
+    await page.getByTestId('ee-modo').selectOption('INDIVIDUAL'); await page.getByTestId('ee-entidades').fill('1:10,2:20'); await page.getByTestId('ee-consultar').click();
+    await page.getByRole('alert').filter({ hasText: 'ENTIDAD_NO_AUTORIZADA' }).first().waitFor({ timeout: 60000 });
+    check('N05: una entidad de otra empresa sin autorización fiscal rechaza TODA la consulta y no muestra datos de ninguna', await page.getByTestId('ee-tabla').count() === 0 && !(await page.locator('body').innerText()).includes('1,000.00'));
+    // API directa: permisos, aislamiento, parámetros
+    const base = `${EE}?${rg}&modo=INDIVIDUAL`;
+    check('N05: la API devuelve la comparación para el usuario autorizado (200) con 2 columnas', (await http(ctxA, 'GET', `${base}&entidades=1:10,1:11`)).json?.columnas?.length === 2);
+    check('N05: usuario sin permisos no consulta (≥400, 403 de entidad)', (await http(ctx93, 'GET', `${base}&entidades=1:10,1:11`)).status === 403);
+    const ajena = await http(ctxB, 'GET', `/api/empresas/qb/contabilidad/estados-entre-entidades?${rg}&modo=INDIVIDUAL&entidades=1:10,1:11`);
+    check('N05: otra empresa (98) no consulta las entidades de la empresa A', ajena.status === 403 && !JSON.stringify(ajena.json ?? {}).includes('Ventas N05'), { st: ajena.status });
+    check('N05: mezclar una entidad ajena con la propia tampoco revela la propia (403, sin columnas)', (await http(ctxB, 'GET', `/api/empresas/qb/contabilidad/estados-entre-entidades?${rg}&modo=INDIVIDUAL&entidades=2:20,1:10`)).json?.columnas === undefined);
+    check('N05: sin comodines ni selecciones inválidas (400) y una sola entidad no basta', (await http(ctxA, 'GET', `${base}&entidades=*`)).status === 400 && (await http(ctxA, 'GET', `${base}&entidades=1:10`)).status === 400 && (await http(ctxA, 'GET', `${base}&entidades=1:10,1:10`)).status === 400);
+    check('N05: parámetros desconocidos y fechas inválidas se rechazan (400)', (await http(ctxA, 'GET', `${base}&entidades=1:10,1:11&x=1`)).status === 400 && (await http(ctxA, 'GET', `${EE}?tipo=ESTADO_RESULTADOS&desde=2026-12-31&hasta=2026-12-01&entidades=1:10,1:11`)).status === 400);
+    check('N05: la API de consolidación responde 409 CONSOLIDACION_BLOQUEADA', (await http(ctxA, 'GET', `${EE}?${rg}&modo=CONSOLIDACION&entidades=1:10,1:11`)).json?.codigo === 'CONSOLIDACION_BLOQUEADA');
+    check('N05: la consulta es de solo lectura (sin asientos ni clasificaciones nuevas)', await cnt('cont_asientos') === as0 && await cnt('cont_estado_clasificacion') === cl0);
     await ctx93.close();
   });
 

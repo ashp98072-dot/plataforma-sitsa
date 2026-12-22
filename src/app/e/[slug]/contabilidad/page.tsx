@@ -60,6 +60,7 @@ function SeleccionContable({ slug }: { slug: string }) {
     <a className="underline" href={`/e/${encodeURIComponent(slug)}/contabilidad/roles-cuentas`}>Cuentas por rol (laboratorio)</a>
     <a className="underline" href={`/e/${encodeURIComponent(slug)}/contabilidad/flujo-efectivo`}>Proyección de flujo de efectivo (laboratorio)</a>
     <a className="underline" href={`/e/${encodeURIComponent(slug)}/contabilidad/importacion-extractos`}>Importación de extractos bancarios (laboratorio)</a>
+    <a className="underline" href={`/e/${encodeURIComponent(slug)}/contabilidad/estados-entre-entidades`}>Estados entre entidades (laboratorio)</a>
     <a className="underline" href={`/e/${encodeURIComponent(slug)}/contabilidad/devoluciones-compra`}>Devoluciones de compra (laboratorio)</a>
     <a className="underline" href={`/e/${encodeURIComponent(slug)}/contabilidad/ajustes`}>Ajustes contables (laboratorio)</a>
     <a className="underline" href={`/e/${encodeURIComponent(slug)}/contabilidad/reconciliacion-fiscal`}>Reconciliación y numeración fiscal (laboratorio)</a>

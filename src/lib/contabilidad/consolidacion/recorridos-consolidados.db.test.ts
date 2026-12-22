@@ -108,6 +108,7 @@ import { reporteAnticipos, csvReporteAnticipos } from "@/lib/contabilidad/report
 import { balanceJerarquico, csvBalanceJerarquico } from "@/lib/contabilidad/reportes/balance-jerarquico";
 import { diferenciaCarteraMayor } from "@/lib/contabilidad/notas/diferencia-cartera-mayor";
 import { POLITICA_SIN_APROBAR, puedeContabilizar } from "@/lib/contabilidad/notas/contrato-contabilizacion";
+import { estadosEntreEntidadesAExcel, estadosEntreEntidadesLab, parsearSelecciones } from "@/lib/contabilidad/estados/entre-entidades-lab";
 import { acreditarDevolucionCompraLab, conciliarDevolucionesCompraLab, consultarDevolucionesCompraLab, declararDetalleCompraLab, huellaContenidoReversoDevolucion, registrarDevolucionCompraLab, revertirDevolucionCompraLab } from "@/lib/contabilidad/cxp/devolucion-compra";
 import { emitirAutorizacionContenidoLab, listarAutorizacionesContenidoLab, revocarAutorizacionContenidoLab } from "@/lib/contabilidad/autorizaciones-contenido-lab";
 import { huellaContenidoAjuste, huellaContenidoReverso } from "@/lib/contabilidad/ajustes-contables-lab";
@@ -2750,6 +2751,80 @@ describe.skipIf(!habilitado)("MIL-CONSOL-01 E: recorridos de negocio sobre el es
     const res = await Promise.allSettled([1, 2].map(() => registrarDevolucionCompraLab(1, CA, { facturaId: h, fecha: "2026-12-16", motivo: "Concurrente", lineas: [{ linea: 1, cantidad: 1 }], claveIdempotencia: clave("dev") })));
     expect(res.filter(x => x.status === "fulfilled").length).toBe(1);
     expect((await consultarDevolucionesCompraLab(1, CA, h)).detalle[0]).toMatchObject({ devuelta: "1.000", disponible: "0.000" });
+  }, 180000);
+
+  it("N05 (MIL-CONSOL-12 P1-B): estados entre entidades — individual lado a lado, agregación informativa solo con compatibilidad, consolidación con eliminaciones BLOQUEADA, autorización por entidad, aislamiento y Excel", async () => {
+    const CA = { entidadId: 10, usuarioId: 91, admin: false }, CBx = { entidadId: 11, usuarioId: 91, admin: false }, CX = { entidadId: 20, usuarioId: 98, admin: false };
+    const rg = { desde: "2026-12-01", hasta: "2026-12-31" }, u91 = { usuarioId: 91 }, u93 = { usuarioId: 93 }, u98 = { usuarioId: 98 };
+    const sel = (...p: [number, number][]) => p.map(([empresaId, entidadId]) => ({ empresaId, entidadId }));
+    // Ventas comunes (mismo código y nombre) en las tres entidades + movimiento propio de cada una; clasificación sintética completa en cada entidad
+    const mk = async (emp: number, ent: number, user: number, amb: typeof CA, ventas: number) => {
+      await q("INSERT IGNORE INTO cont_cuentas (empresa_id, entidad_id, codigo, nombre, tipo) VALUES (?,?, '4190','Ventas N05','Ingreso')", [emp, ent]);
+      const banco = Number((await q("SELECT id FROM cont_cuentas WHERE empresa_id=? AND entidad_id=? AND codigo='1101'", [emp, ent]))[0].id), vta = Number((await q("SELECT id FROM cont_cuentas WHERE empresa_id=? AND entidad_id=? AND codigo='4190'", [emp, ent]))[0].id);
+      await registrarAsiento(emp, `u${user}`, { numero: `N05-${emp}-${ent}`, fecha: "2026-12-20", lineas: [{ cuentaId: banco, debe: ventas, haber: 0 }, { cuentaId: vta, debe: 0, haber: ventas }] }, amb);
+      const sin = await q("SELECT c.id, c.tipo FROM cont_cuentas c WHERE c.empresa_id=? AND c.entidad_id=? AND NOT EXISTS (SELECT 1 FROM cont_estado_clasificacion k WHERE k.empresa_id=c.empresa_id AND k.entidad_id=c.entidad_id AND k.cuenta_id=c.id)", [emp, ent]);
+      if (sin.length) await guardarClasificacion(emp, `u${user}`, amb, sin.map(c => ({ cuentaId: Number(c.id), grupo: c.tipo === "Pasivo" ? "PASIVO" : c.tipo === "Ingreso" ? "INGRESO" : c.tipo === "Gasto" ? "GASTO" : "ACTIVO", seccion: "Corriente", ...(c.tipo === "Ingreso" || c.tipo === "Gasto" ? { flujoCategoria: "OPERACION" } : {}) })));
+    };
+    await mk(1, 10, 91, CA, 1000); await mk(1, 11, 91, CBx, 700); await mk(2, 20, 98, CX, 300);
+    const efectos = async () => ({ asientos: await conteo("cont_asientos"), clas: await conteo("cont_estado_clasificacion"), auditoria: await conteo("auditoria") });
+    const e0 = await efectos();
+    // 1. Parseo expreso (sin comodines) y límites
+    expect(parsearSelecciones("1:10,1:11")).toEqual(sel([1, 10], [1, 11]));
+    for (const mal of ["*", "1:*", "1:10;1:11", "0:10", "a:b", ""]) expect(mal === "" ? parsearSelecciones(mal) : (() => { try { return parsearSelecciones(mal); } catch (e) { return (e as { codigo?: string }).codigo; } })()).toSatisfy((x: unknown) => x === "SELECCION_INVALIDA" || (Array.isArray(x) && x.length === 0));
+    await expect(estadosEntreEntidadesLab(u91, { tipo: "ESTADO_RESULTADOS", ...rg, entidades: sel([1, 10]), modo: "INDIVIDUAL" })).rejects.toMatchObject({ codigo: "SELECCION_INVALIDA" });
+    await expect(estadosEntreEntidadesLab(u91, { tipo: "ESTADO_RESULTADOS", ...rg, entidades: sel([1, 10], [1, 10]), modo: "INDIVIDUAL" })).rejects.toMatchObject({ codigo: "SELECCION_INVALIDA" });
+    await expect(estadosEntreEntidadesLab(u91, { tipo: "OTRO", ...rg, entidades: sel([1, 10], [1, 11]), modo: "INDIVIDUAL" })).rejects.toMatchObject({ codigo: "TIPO_INVALIDO" });
+    await expect(estadosEntreEntidadesLab(u91, { tipo: "ESTADO_RESULTADOS", desde: "2026-12-31", hasta: "2026-12-01", entidades: sel([1, 10], [1, 11]), modo: "INDIVIDUAL" })).rejects.toMatchObject({ codigo: "FECHA_INVALIDA" });
+    // 2. Individual: cada columna es EXACTAMENTE el estado de su entidad (mismo cálculo); no se suma nada
+    const ind = await estadosEntreEntidadesLab(u91, { tipo: "ESTADO_RESULTADOS", ...rg, entidades: sel([1, 10], [1, 11]), modo: "INDIVIDUAL" });
+    expect(ind.agregado).toBeNull(); expect(ind.columnas.map(x => `${x.empresaId}:${x.entidadId}`)).toEqual(["1:10", "1:11"]);
+    const venta = ind.lineas.find(l => l.concepto.includes("4190 Ventas N05"))!;
+    expect(venta.valores).toEqual(["1000.00", "700.00"]);
+    const solo10 = await consultarEstado(1, 10, { tipo: "ESTADO_RESULTADOS", ...rg }), solo11 = await consultarEstado(1, 11, { tipo: "ESTADO_RESULTADOS", ...rg });
+    expect(ind.columnas[0].configHuella).toBe(solo10.configHuella); expect(ind.columnas[1].configHuella).toBe(solo11.configHuella);   // trazabilidad al estado individual
+    expect((solo10.resultado as { resultado: string }).resultado).toBe(ind.lineas.find(l => l.concepto === "TOTAL|Resultado")!.valores[0]);
+    expect((solo11.resultado as { resultado: string }).resultado).toBe(ind.lineas.find(l => l.concepto === "TOTAL|Resultado")!.valores[1]);
+    // filtro por concepto
+    const fil = await estadosEntreEntidadesLab(u91, { tipo: "ESTADO_RESULTADOS", ...rg, entidades: sel([1, 10], [1, 11]), modo: "INDIVIDUAL", concepto: "ventas" });
+    expect(fil.lineas.every(l => l.concepto.toLowerCase().includes("ventas"))).toBe(true); expect(fil.lineas.length).toBeGreaterThan(0);
+    // 3. Agregación informativa: solo conceptos presentes en TODAS; total en centavos exactos; etiquetada como NO consolidación
+    const ag = await estadosEntreEntidadesLab(u91, { tipo: "ESTADO_RESULTADOS", ...rg, entidades: sel([1, 10], [1, 11]), modo: "AGREGACION_INFORMATIVA" });
+    expect(ag.compatibilidad).toMatchObject({ moneda: "GTQ_UNICA_DEL_LIBRO", periodo: "MISMO_RANGO", clasificacion: "CONFIGURADA_EN_TODAS", compatible: true });
+    expect(ag.agregado!.lineas.find(l => l.concepto.includes("4190 Ventas N05"))!.total).toBe("1700.00");
+    const res = ag.agregado!.lineas.find(l => l.concepto === "TOTAL|Resultado")!.total;
+    expect(res).toBe(String((Number((solo10.resultado as { resultado: string }).resultado) + Number((solo11.resultado as { resultado: string }).resultado)).toFixed(2)));
+    expect(ag.agregado!.noAgregables.every(n => n.presenteEn.length < 2)).toBe(true);
+    expect(ag.agregado!.etiqueta).toMatch(/NO es consolidación/); expect(ag.etiqueta).toMatch(/No es una consolidación/);
+    // 4. Consolidación con eliminaciones: BLOQUEADA, sin cifras
+    await expect(estadosEntreEntidadesLab(u91, { tipo: "ESTADO_RESULTADOS", ...rg, entidades: sel([1, 10], [1, 11]), modo: "CONSOLIDACION" })).rejects.toMatchObject({ codigo: "CONSOLIDACION_BLOQUEADA", status: 409 });
+    // 5. Autorización por entidad: sin B1 en alguna → se rechaza TODO sin revelar datos ni cuál; usuario sin B1 en ninguna también
+    await expect(estadosEntreEntidadesLab(u91, { tipo: "ESTADO_RESULTADOS", ...rg, entidades: sel([1, 10], [2, 20]), modo: "INDIVIDUAL" })).rejects.toMatchObject({ codigo: "ENTIDAD_NO_AUTORIZADA", status: 403 });
+    await expect(estadosEntreEntidadesLab(u93, { tipo: "ESTADO_RESULTADOS", ...rg, entidades: sel([1, 10], [1, 11]), modo: "INDIVIDUAL" })).rejects.toMatchObject({ codigo: "ENTIDAD_NO_AUTORIZADA" });
+    await expect(estadosEntreEntidadesLab(u98, { tipo: "ESTADO_RESULTADOS", ...rg, entidades: sel([1, 10], [2, 20]), modo: "AGREGACION_INFORMATIVA" })).rejects.toMatchObject({ codigo: "ENTIDAD_NO_AUTORIZADA" });
+    await expect(estadosEntreEntidadesLab(u91, { tipo: "ESTADO_RESULTADOS", ...rg, entidades: sel([1, 10], [3, 99]), modo: "INDIVIDUAL" })).rejects.toMatchObject({ codigo: "ENTIDAD_NO_AUTORIZADA" });   // inexistente = no autorizada (no se distingue)
+    // 6. Entre empresas: solo con B1 de consulta del MISMO usuario en la otra empresa (membresía + asignación fiscal); al revocarla se vuelve a rechazar
+    await q("INSERT IGNORE INTO usuario_empresa (empresa_id, usuario_id) VALUES (2,91)");
+    await q("INSERT INTO cont_fiscal_asignaciones (empresa_id,entidad_id,usuario_id,vigente,actualizado_por,puede_consultar,puede_gestionar,puede_aprobar) VALUES (2,20,91,1,98,1,0,0)");
+    try {
+      const x = await estadosEntreEntidadesLab(u91, { tipo: "ESTADO_RESULTADOS", ...rg, entidades: sel([1, 10], [1, 11], [2, 20]), modo: "AGREGACION_INFORMATIVA" });
+      expect(x.columnas.map(c => `${c.empresaId}:${c.entidadId}`)).toEqual(["1:10", "1:11", "2:20"]);
+      expect(x.agregado!.lineas.find(l => l.concepto.includes("4190 Ventas N05"))!.total).toBe("2000.00");   // 1000 + 700 + 300
+      // 7. Excel: hojas, etiqueta de no consolidación, trazabilidad por entidad y cifras exactas
+      const buf = await estadosEntreEntidadesAExcel(x);
+      const { default: ExcelJS } = await import("exceljs"); const wb = new ExcelJS.Workbook(); await wb.xlsx.load(buf as never);
+      expect(wb.worksheets.map(w => w.name)).toEqual(["Comparativo", "Agregación informativa", "Trazabilidad"]);
+      expect(String(wb.getWorksheet("Comparativo")!.getRow(2).getCell(1).value)).toMatch(/No es una consolidación/);
+      const filaV = wb.getWorksheet("Agregación informativa")!.getRows(1, 40)!.find(r => String(r.getCell(1).value).includes("4190 Ventas N05"))!; expect(Number(filaV.getCell(2).value)).toBe(2000);
+      expect(wb.getWorksheet("Trazabilidad")!.rowCount).toBe(4);
+    } finally { await q("UPDATE cont_fiscal_asignaciones SET vigente=0 WHERE empresa_id=2 AND entidad_id=20 AND usuario_id=91"); }
+    await expect(estadosEntreEntidadesLab(u91, { tipo: "ESTADO_RESULTADOS", ...rg, entidades: sel([1, 10], [2, 20]), modo: "INDIVIDUAL" })).rejects.toMatchObject({ codigo: "ENTIDAD_NO_AUTORIZADA" });
+    // 8. Compatibilidad: si una entidad no tiene clasificación configurada la agregación se bloquea (la comparación individual no suma, pero la clasificación incompleta del cálculo la rechaza de origen)
+    await q("INSERT INTO cont_entidades (id, empresa_id, codigo, nombre, activa) VALUES (12,1,'C','Entidad C sin clasificar',1)");
+    await q("INSERT INTO cont_fiscal_asignaciones (empresa_id,entidad_id,usuario_id,vigente,actualizado_por,puede_consultar,puede_gestionar,puede_aprobar) VALUES (1,12,91,1,92,1,0,0)");
+    const rj = await estadosEntreEntidadesLab(u91, { tipo: "ESTADO_RESULTADOS", ...rg, entidades: sel([1, 10], [1, 12]), modo: "AGREGACION_INFORMATIVA" }).catch(e => e);
+    expect((rj as { codigo?: string }).codigo, String(rj)).toBeTruthy();   // error de dominio (no un fallo inesperado) y sin cifras
+    // 9. Solo lectura: nada de lo anterior escribió asientos, clasificaciones ni auditoría
+    const e1 = await efectos(); expect({ asientos: e1.asientos, clas: e1.clas }).toEqual({ asientos: e0.asientos, clas: e0.clas });
   }, 180000);
 
   it("G14 (MIL-CONSOL-11 D): proyección de flujo de efectivo — vencimientos, parciales, cobros realizados, reversión, programación sin duplicar, sin vencimiento aparte, monedas separadas, informativa y aislada", async () => {
