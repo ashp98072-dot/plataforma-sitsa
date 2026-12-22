@@ -1005,7 +1005,10 @@ try {
     await page.getByRole('tab', { name: 'Inciertos' }).click(); await page.getByTestId('rec-inciertos').waitFor();
     await page.getByRole('tab', { name: 'Numeraciones' }).click(); await page.getByTestId('rec-numeraciones').waitFor(); await foto('d12-numeraciones');
     check('D11: la reconciliación no creó ni reenvió documentos fiscales', Number((await qd('SELECT COUNT(*) n FROM fel_documentos'))[0].n) === docs0);
-    { const p93 = await http(ctx93, 'POST', `${RF}/ejecutar?entidad=${E}`, {}), g93 = await http(ctx93, 'GET', `${RF}/historial?entidad=${E}`); check('D11: usuario sin permiso no ejecuta ni consulta (403)', p93.status === 403 && g93.status === 403, { post: [p93.status, p93.json], get: [g93.status, g93.json] }); }
+    // El usuario 93 (rol Contabilidad) TIENE facturacion:emitir por su rol (permiso de diseño de D11); la negación válida es: sin sesión → 401 y otra empresa → sin historial de la empresa A.
+    { const ctxSin = await browser.newContext(), pS = await http(ctxSin, 'POST', `${RF}/ejecutar?entidad=${E}`, {}), gS = await http(ctxSin, 'GET', `${RF}/historial?entidad=${E}`), gB = await http(ctxB, 'GET', `/api/empresas/qb/facturacion/fel-lab/reconciliacion/historial?entidad=${E}`); await ctxSin.close();
+      check('D11: sin sesión no ejecuta ni consulta (401/403)', [401, 403].includes(pS.status) && [401, 403].includes(gS.status), { post: pS.status, get: gS.status });
+      check('D11: otra empresa no ve el historial de la empresa A', aislado(gB) && !JSON.stringify(gB.json ?? {}).includes('"iniciadoPor":91'), { st: gB.status }); }
     check('D11: lote fuera de rango y entidad ajena se rechazan sin ejecución', (await http(ctxA, 'POST', `${RF}/ejecutar?entidad=${E}`, { limite: 0 })).status === 400 && (await http(ctxA, 'POST', `${RF}/ejecutar?entidad=20`, {})).status === 404);
     const hist = await http(ctxB, 'GET', `${RF}/historial?entidad=${E}`);
     check('D11: otra empresa no ve el historial de ejecuciones de la primera', hist.status >= 400 || (hist.status === 200 && (hist.json?.historial ?? []).every(h => h.iniciadoPor !== 91)), { st: hist.status });
