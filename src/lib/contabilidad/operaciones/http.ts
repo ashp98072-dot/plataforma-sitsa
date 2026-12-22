@@ -11,6 +11,7 @@ import { pagarFacturasConDesembolsoCxp } from "../cxp/pago-tesoreria";
 import { huellaContenidoReversoDevolucion, acreditarDevolucionCompraLab, conciliarDevolucionesCompraLab, consultarDevolucionesCompraLab, declararDetalleCompraLab, registrarDevolucionCompraLab, revertirDevolucionCompraLab } from "../cxp/devolucion-compra";
 import { listarNotasCreditoCxp, registrarNotaCreditoCxp } from "../cxp/nota-credito";
 import { generarReporteCxp, reporteCxpAExcel } from "../cxp/reportes-cxp";
+import { anularReglaFiscalLab, aplicacionesDocumentoLab, autorizarReglaFiscalLab, crearReglaFiscalLab, fijarExigenciaReglaLab, huellaReglaParaAutorizar, listarReglasFiscalesLab, prevalidarReglasLab, revocarReglaFiscalLab } from "../reglas-fiscales-lab";
 import { calendarioPagosCxp, crearProgramacionPagos, ejecutarLineaProgramacionLab, huellaProgramacionParaAutorizar, listarProgramacionesPagos, transicionarProgramacionPagos, vincularPagoProgramacion } from "../cxp/programacion-pagos";
 import { trazabilidadCompra } from "./compras";
 import { catalogoPublico, configurarRol, contabilizarOperacion, habilitarOperacion, listarDocumentos, reversarOperacion, rolesRequeridos, sembrarReglasSinteticas } from "./operaciones";
@@ -65,11 +66,22 @@ export async function operacionesHttp(req: Request, slug: string, ruta: string[]
     if (a === "roles-control" && b === "historial" && m === "GET") return json({ historial: await historialRolLab(e, ambito, String(sp.get("rol") ?? "")) });
     if (a === "roles-control" && b === "asignar" && m === "POST") { const x = await cuerpo(req); sinAutorizadorCliente(x); return json(await asignarRolControladoLab(e, ambito, { rol: x.rol, cuentaId: x.cuentaId, vigenteDesde: x.vigenteDesde, motivo: x.motivo, autorizacionId: x.autorizacionId ?? 0, clave: x.clave }), 201); }
     if (a === "roles-control" && b === "revocar" && m === "POST") { const x = await cuerpo(req); sinAutorizadorCliente(x); return json(await revocarRolControladoLab(e, ambito, { rol: x.rol, vigenteDesde: x.vigenteDesde, motivo: x.motivo, autorizacionId: x.autorizacionId ?? 0, clave: x.clave }), 201); }
+    // MIL-CONSOL-13 (A10/D13): reglas fiscales versionadas, SINTÉTICAS (laboratorio). El autorizador nunca lo indica el cliente.
+    if (a === "reglas-fiscales") {
+      if (!b && m === "GET") return json(await listarReglasFiscalesLab(e, ambito));
+      if (!b && m === "POST") { const x = await cuerpo(req); sinAutorizadorCliente(x); return json(await crearReglaFiscalLab(e, ambito, x), 201); }
+      if (b === "autorizar" && m === "POST") { const x = await cuerpo(req); sinAutorizadorCliente(x); return json(await autorizarReglaFiscalLab(e, ambito, { reglaId: x.reglaId, autorizacionId: x.autorizacionId })); }
+      if (b === "anular" && m === "POST") { const x = await cuerpo(req); return json(await anularReglaFiscalLab(e, ambito, { reglaId: x.reglaId, motivo: x.motivo })); }
+      if (b === "revocar" && m === "POST") { const x = await cuerpo(req); return json(await revocarReglaFiscalLab(e, ambito, { reglaId: x.reglaId, motivo: x.motivo })); }
+      if (b === "exigencia" && m === "PUT") { const x = await cuerpo(req); return json(await fijarExigenciaReglaLab(e, ambito, { tipo: x.tipo, activa: x.activa })); }
+      if (b === "prevalidar" && m === "POST") { const x = await cuerpo(req); return json(await prevalidarReglasLab(e, ambito, { tipos: x.tipos, fecha: x.fecha })); }
+      if (b === "documento" && m === "GET") return json(await aplicacionesDocumentoLab(e, ambito, String(sp.get("tipo") ?? ""), Number(sp.get("id"))));
+    }
     if (a === "autorizaciones" && !b && m === "GET") return json({ autorizaciones: await listarAutorizacionesContenidoLab(e, ambito) });
     if (a === "autorizaciones" && !b && m === "POST") {
       const x = await cuerpo(req), k = (x.contenido ?? {}) as Record<string, unknown>;
       const huella = x.operacion === "A09_ROL" ? huellaContenidoRol(k as never) : x.operacion === "A09_REVOCACION" ? huellaContenidoRevocacion(k as never) : x.operacion === "B14_AJUSTE" ? huellaContenidoAjuste(k as never) : x.operacion === "B14_REVERSO" ? huellaContenidoReverso(k as never) : x.operacion === "C06_REVERSO" ? huellaContenidoReversoDevolucion(k as never) : "";
-      const huellaFinal = x.operacion === "F06_PAGO_AUTORIZAR" ? await huellaProgramacionParaAutorizar(e, ambito, k.programacionId) : huella;
+      const huellaFinal = x.operacion === "F06_PAGO_AUTORIZAR" ? await huellaProgramacionParaAutorizar(e, ambito, k.programacionId) : x.operacion === "A10_REGLA_AUTORIZAR" ? await huellaReglaParaAutorizar(e, ambito, Number(k.reglaId)) : huella;
       return json(await emitirAutorizacionContenidoLab(e, ambito, String(x.operacion), huellaFinal), 201);
     }
     if (a === "autorizaciones" && b === "revocar" && m === "POST") { const x = await cuerpo(req); return json(await revocarAutorizacionContenidoLab(e, ambito, Number(x.autorizacionId))); }

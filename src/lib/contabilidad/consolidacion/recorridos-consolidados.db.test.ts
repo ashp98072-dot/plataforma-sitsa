@@ -47,6 +47,7 @@ import { configurarRol, contabilizarOperacion, habilitarOperacion, sembrarReglas
 import { libroMayor } from "@/lib/contabilidad/reportes/reportes";
 import { guardarCondicion } from "@/lib/contabilidad/cxc/condiciones";
 import { confirmarIngresoBancario, anularConfirmacionBancaria } from "@/lib/facturacion/confirmaciones-bancarias";
+import { anularReglaFiscalLab, aplicacionesDocumentoLab, autorizarReglaFiscalLab, crearReglaFiscalLab, fijarExigenciaReglaLab, huellaReglaParaAutorizar, listarReglasFiscalesLab, prevalidarReglasLab, revocarReglaFiscalLab } from "@/lib/contabilidad/reglas-fiscales-lab";
 import { crearFactura, emitirFactura, obtenerFactura, resumenFacturasPorMoneda } from "@/lib/facturacion/facturas";
 import { listarCuentasPorCobrar } from "@/lib/facturacion/cuentas-por-cobrar";
 import { listarAntiguedadCxc } from "@/lib/facturacion/antiguedad-cxc";
@@ -2833,6 +2834,148 @@ describe.skipIf(!habilitado)("MIL-CONSOL-01 E: recorridos de negocio sobre el es
     const fN1 = await mkFactura("611", "357.14", "42.86"), fN2 = await mkFactura("612", "267.86", "32.14"), dN = await desembolsoEmitido("400.00", "TRF-F6-NAV");
     const arch = process.env.CONS_INSUMOS_ARCHIVO; const fs = await import("node:fs");
     if (arch) { const ins = JSON.parse(fs.readFileSync(arch, "utf8")); ins.f06 = { facturaIds: [fN1, fN2], desembolsoId: dN.id, montos: ["400.00", "300.00"] }; fs.writeFileSync(arch, JSON.stringify(ins, null, 2)); }
+  }, 240000);
+
+  it("A10/D13 (MIL-CONSOL-13 P0-C): reglas fiscales SINTÉTICAS versionadas por entidad — autorización independiente, vigencias, bloqueo si falta una regla obligatoria, versión aplicada a compras y ventas con trazabilidad, revocación y aislamiento", async () => {
+    const CA92 = { ...CA, usuarioId: 92 }, CA93 = { ...CA, usuarioId: 93 }, CA94 = { ...CA, usuarioId: 94 }, CB = { ...CA, entidadId: 11 }, CX = { entidadId: 20, usuarioId: 98, admin: false };
+    const rech = async (p: Promise<unknown>, codigo: string) => { await expect(p).rejects.toMatchObject({ codigo }); };
+    const cuentaDe = async (ent: number, cod: string) => Number((await b.pool.query<RowDataPacket[]>("SELECT id FROM cont_cuentas WHERE empresa_id=1 AND entidad_id=? AND codigo=?", [ent, cod]))[0][0].id);
+    const c2101 = await cuentaDe(10, "2101"), c2101B = await cuentaDe(11, "2101");
+    const nueva = (u: typeof CA, x: Record<string, unknown>) => crearReglaFiscalLab(1, u, { tipo: "IVA_COMPRAS", tasa: "12", redondeo: "HALF_UP", cuentaRol: "IVA_CREDITO", cuentaId: c2101, vigenteDesde: "2026-12-01", motivo: "Regla sintética de laboratorio", ...x });
+    const autorizar = async (autorizador: typeof CA, consumidor: typeof CA, reglaId: number) => { const h = await huellaReglaParaAutorizar(1, autorizador, reglaId); const a = await emitirAutorizacionContenidoLab(1, autorizador, "A10_REGLA_AUTORIZAR", h); return { a, consumir: () => autorizarReglaFiscalLab(1, consumidor, { reglaId, autorizacionId: a.autorizacionId }) }; };
+    const estadoR = async (id: number) => (await b.pool.query<RowDataPacket[]>("SELECT estado, version, DATE_FORMAT(vigente_hasta,'%Y-%m-%d') hasta, autorizado_por FROM cont_regla_fiscal_lab WHERE id=?", [id]))[0][0];
+    const fact = (num: string, fecha: string, base: string, iva: string) => registrarFactura(1, 10, actor, { proveedorId: 5, serie: "R10", numero: num, fechaDocumento: fecha, fechaVencimiento: "2027-02-14", baseNeto: base, ivaMonto: iva });
+    // 1. permisos y validaciones de captura
+    await expect(nueva(CA93, {})).rejects.toBeTruthy();
+    await rech(nueva(CA, { tasa: "120" }), "CAMPO_INVALIDO"); await rech(nueva(CA, { tasa: "abc" }), "CAMPO_INVALIDO"); await rech(nueva(CA, { tasa: "12.1234567" }), "CAMPO_INVALIDO");
+    await rech(nueva(CA, { vigenteHasta: "2026-11-01" }), "CAMPO_INVALIDO"); await rech(nueva(CA, { redondeo: "AL_GUSTO" }), "CAMPO_INVALIDO"); await rech(nueva(CA, { tipo: "ISR_REAL" }), "CAMPO_INVALIDO");
+    await rech(nueva(CA, { cuentaId: c2101B }), "CUENTA_NO_ENCONTRADA");   // la cuenta es de otra entidad
+    // 2. exigencia obligatoria: sin regla vigente el documento se BLOQUEA (compras) y no deja filas
+    await expect(fijarExigenciaReglaLab(1, CA93, { tipo: "IVA_COMPRAS", activa: true })).rejects.toBeTruthy();
+    await fijarExigenciaReglaLab(1, CA94, { tipo: "IVA_COMPRAS", activa: true });
+    const f0 = await conteo("cxp_facturas", "entidad_id=10");
+    await expect(fact("701", "2026-12-14", "1000.00", "120.00")).rejects.toMatchObject({ codigo: "FALTA_REGLA_FISCAL", status: 409 });
+    expect(await conteo("cxp_facturas", "entidad_id=10")).toBe(f0);
+    const pre = await prevalidarReglasLab(1, CA, { tipos: ["IVA_COMPRAS", "IVA_VENTAS"], fecha: "2026-12-14" });
+    expect(pre.bloqueado).toBe(true); expect(pre.tipos.map(t => t.resultado)).toEqual(["BLOQUEADO_FALTA_REGLA", "SIN_REGLA_NO_OBLIGATORIA"]);
+    // 3. autorización independiente ligada al contenido
+    const r1 = await nueva(CA, {}); expect(r1).toMatchObject({ version: 1, estado: "BORRADOR" });
+    await rech(autorizarReglaFiscalLab(1, CA92, { reglaId: r1.reglaId, autorizacionId: 999999 }), "AUTORIZACION_NO_ENCONTRADA");
+    const a1 = await autorizar(CA94, CA92, r1.reglaId);
+    await rech(autorizarReglaFiscalLab(1, CA94, { reglaId: r1.reglaId, autorizacionId: a1.a.autorizacionId }), "AUTORIZACION_INDEPENDIENTE");   // quien emite no consume
+    await rech(autorizarReglaFiscalLab(1, CB, { reglaId: r1.reglaId, autorizacionId: a1.a.autorizacionId }), "REGLA_NO_ENCONTRADA");   // otra entidad no la usa
+    await expect(autorizarReglaFiscalLab(1, CA93, { reglaId: r1.reglaId, autorizacionId: a1.a.autorizacionId })).rejects.toBeTruthy();
+    expect((await estadoR(r1.reglaId)).estado).toBe("BORRADOR");
+    // el preparador no se autoriza a sí mismo: 92 prepara y emite, otra persona consume → AUTORIZADOR_NO_INDEPENDIENTE; la autorización sigue vigente
+    const rAuto = await nueva(CA92, { tasa: "5" }); const aAuto = await autorizar(CA92, CA, rAuto.reglaId);
+    await rech(aAuto.consumir(), "AUTORIZADOR_NO_INDEPENDIENTE"); expect((await estadoR(rAuto.reglaId)).estado).toBe("BORRADOR");
+    expect((await b.pool.query<RowDataPacket[]>("SELECT estado FROM cont_autorizaciones_contenido_lab WHERE id=?", [aAuto.a.autorizacionId]))[0][0].estado).toBe("VIGENTE");
+    await rech(anularReglaFiscalLab(1, CA, { reglaId: rAuto.reglaId, motivo: "" }), "CAMPO_INVALIDO");
+    await anularReglaFiscalLab(1, CA, { reglaId: rAuto.reglaId, motivo: "Preparada y autorizada por la misma persona" }); expect((await estadoR(rAuto.reglaId)).estado).toBe("ANULADA");
+    await rech(anularReglaFiscalLab(1, CA, { reglaId: rAuto.reglaId, motivo: "Otra vez anulada" }), "TRANSICION_INVALIDA");
+    await a1.consumir(); expect(await estadoR(r1.reglaId)).toMatchObject({ estado: "VIGENTE", autorizado_por: 94 });
+    await rech(a1.consumir(), "TRANSICION_INVALIDA");   // ya vigente: una autorización se consume una sola vez
+    // 4. la regla vigente rige el documento: IVA distinto → 422 sin filas; correcto → versión aplicada congelada
+    await expect(fact("702", "2026-12-14", "1000.00", "100.00")).rejects.toMatchObject({ codigo: "IVA_NO_COINCIDE_REGLA", status: 422 });
+    expect(await conteo("cxp_facturas", "entidad_id=10")).toBe(f0);
+    const ok1 = await fact("703", "2026-12-14", "1000.00", "120.00");
+    expect((await aplicacionesDocumentoLab(1, CA, "CXP_FACTURA", ok1.factura.id)).aplicaciones).toEqual([{ tipo: "IVA_COMPRAS", reglaId: r1.reglaId, version: 1, tasa: "12.000000", redondeo: "HALF_UP" }]);
+    // 5. cambio de configuración = versión nueva: la anterior se cierra, el documento viejo conserva SU versión y los nuevos usan la nueva
+    const r2 = await nueva(CA, { tasa: "10", vigenteDesde: "2026-12-20", motivo: "Versión sintética 2" }); expect(r2.version).toBe(3);   // la versión 2 fue la anulada
+    await (await autorizar(CA94, CA92, r2.reglaId)).consumir();
+    expect(await estadoR(r1.reglaId)).toMatchObject({ estado: "VIGENTE", hasta: "2026-12-19" });
+    await expect(fact("704", "2026-12-21", "1000.00", "120.00")).rejects.toMatchObject({ codigo: "IVA_NO_COINCIDE_REGLA" });
+    const ok2 = await fact("705", "2026-12-21", "1000.00", "100.00");
+    expect((await aplicacionesDocumentoLab(1, CA, "CXP_FACTURA", ok2.factura.id)).aplicaciones[0]).toMatchObject({ version: 3, tasa: "10.000000" });
+    expect((await aplicacionesDocumentoLab(1, CA, "CXP_FACTURA", ok1.factura.id)).aplicaciones[0]).toMatchObject({ version: 1, tasa: "12.000000" });   // el cambio posterior no altera lo ya registrado
+    await expect(fact("706", "2026-11-30", "1000.00", "120.00")).rejects.toMatchObject({ codigo: "FALTA_REGLA_FISCAL" });   // antes de toda vigencia
+    // solapamiento rechazado; las reglas no se editan (el trigger conserva los campos que la definen)
+    const r3 = await nueva(CA, { tasa: "11", vigenteDesde: "2026-12-10", vigenteHasta: "2026-12-12", motivo: "Intenta solaparse" });
+    await rech((await autorizar(CA94, CA92, r3.reglaId)).consumir(), "VIGENCIA_SOLAPADA"); await anularReglaFiscalLab(1, CA, { reglaId: r3.reglaId, motivo: "Se solapa con la versión 1" });
+    await b.pool.query("UPDATE cont_regla_fiscal_lab SET tasa=99, tipo='ISR_PROVEEDOR', vigente_desde='2020-01-01' WHERE id=?", [r1.reglaId]);
+    expect(Number((await b.pool.query<RowDataPacket[]>("SELECT tasa FROM cont_regla_fiscal_lab WHERE id=?", [r1.reglaId]))[0][0].tasa)).toBe(12);
+    await expect(b.pool.query("DELETE FROM cont_regla_fiscal_lab WHERE id=?", [r1.reglaId])).rejects.toBeTruthy();
+    await expect(b.pool.query("UPDATE cont_regla_fiscal_aplicacion_lab SET tasa=1")).rejects.toBeTruthy();
+    // 6. historial
+    const l = await listarReglasFiscalesLab(1, CA);
+    expect(l.historial.filter(h => h.reglaId === r1.reglaId).map(h => h.accion).reverse()).toEqual(["CREAR", "AUTORIZAR", "CERRAR"]);
+    // 7. ventas: sin regla vigente el borrador se bloquea (sin filas); con regla vigente se aplica y queda la versión; porcentaje distinto → 422
+    await fijarExigenciaReglaLab(1, CA94, { tipo: "IVA_VENTAS", activa: true });
+    const crearVenta = async (fecha: string) => { const fx = fixtures(b.pool, "real"); const plan = await fx.plan(1, clienteTms); await b.pool.query("UPDATE tms_planes_viaje SET entidad_fiscal_id=10, tarifa_comercial=?, tarifa_moneda_historico='GTQ', ruta_codigo_historico='RUTA-LAB' WHERE id=?", [1000, plan]);
+      return crearFactura(actorCobro, { clienteId: cliente, entidadId: 10, condicionPago: "CREDITO" as const, fechaEmision: fecha, planes: [{ planId: plan, precioIncluyeIva: false }], lineas: [{ planIds: [plan], cantidad: 1, descripcion: "Servicio sintético", precioUnitario: 1000, clasificacion: "SERVICIO", precioIncluyeIva: false }] }); };
+    const v0 = await conteo("fact_facturas", "1=1"); const bloqueada = await crearVenta("2026-12-15");
+    expect(bloqueada).toMatchObject({ ok: false, status: 409 }); expect(JSON.stringify(bloqueada)).toMatch(/Falta la regla fiscal IVA_VENTAS/); expect(await conteo("fact_facturas", "1=1")).toBe(v0);
+    const rv1 = await nueva(CA, { tipo: "IVA_VENTAS", cuentaRol: "IVA_DEBITO", tasa: "12", vigenteDesde: "2026-12-01" }); await (await autorizar(CA94, CA92, rv1.reglaId)).consumir();
+    const idV = await facturaCertificada("2026-12-15", 1000);
+    expect((await aplicacionesDocumentoLab(1, CA, "FACT_FACTURA", idV)).aplicaciones).toEqual([{ tipo: "IVA_VENTAS", reglaId: rv1.reglaId, version: 1, tasa: "12.000000", redondeo: "HALF_UP" }]);
+    const rv2 = await nueva(CA, { tipo: "IVA_VENTAS", cuentaRol: "IVA_DEBITO", tasa: "10", vigenteDesde: "2026-12-16", motivo: "Versión sintética 2 de ventas" }); await (await autorizar(CA94, CA92, rv2.reglaId)).consumir();
+    const v1 = await conteo("fact_facturas", "1=1"); const desajuste = await crearVenta("2026-12-17");
+    expect(desajuste).toMatchObject({ ok: false, status: 422 }); expect(await conteo("fact_facturas", "1=1")).toBe(v1);   // el cálculo de la factura (12 %) no coincide con la versión vigente (10 %)
+    // 8. revocación (aprobación B1) y bloqueo posterior
+    await expect(revocarReglaFiscalLab(1, CA93, { reglaId: r2.reglaId, motivo: "Sin permiso" })).rejects.toBeTruthy();
+    await rech(revocarReglaFiscalLab(1, CA94, { reglaId: r2.reglaId, motivo: "" }), "CAMPO_INVALIDO");
+    await revocarReglaFiscalLab(1, CA94, { reglaId: r2.reglaId, motivo: "Versión sintética retirada" }); expect((await estadoR(r2.reglaId)).estado).toBe("REVOCADA");
+    await expect(fact("707", "2026-12-21", "1000.00", "100.00")).rejects.toMatchObject({ codigo: "FALTA_REGLA_FISCAL" });
+    await rech(revocarReglaFiscalLab(1, CA94, { reglaId: r2.reglaId, motivo: "Otra vez revocada" }), "TRANSICION_INVALIDA");
+    // 9. aislamiento entre entidades y empresas
+    expect((await listarReglasFiscalesLab(1, CB)).reglas).toEqual([]);
+    await expect(listarReglasFiscalesLab(1, CX)).rejects.toBeTruthy();
+    // 10. se desactiva la exigencia del laboratorio: el resto de las pruebas vuelve a su comportamiento habitual
+    await fijarExigenciaReglaLab(1, CA94, { tipo: "IVA_COMPRAS", activa: false }); await fijarExigenciaReglaLab(1, CA94, { tipo: "IVA_VENTAS", activa: false });
+    await fact("708", "2026-12-22", "1000.00", "120.00");
+  }, 240000);
+
+  it("A14/A15/R03 (MIL-CONSOL-13 P0-B): permisos revocados DESPUÉS de abrir la sesión/pantalla y ANTES de ejecutar la operación financiera — rechazo 403, sin efectos, la autorización sigue vigente; con el permiso restituido la operación procede una sola vez", async () => {
+    const CA92 = { ...CA, usuarioId: 92 }, CA94 = { ...CA, usuarioId: 94 };
+    const rech = async (p: Promise<unknown>, codigo: string) => { await expect(p).rejects.toMatchObject({ codigo }); };
+    const prohibida = async (p: Promise<unknown>) => { const e = await p.then(() => null, x => x as { status?: number; message?: string }); expect(e, "debió rechazarse").not.toBeNull(); expect([401, 403]).toContain(e!.status); };
+    const sinB1 = async <T,>(usuario: number, fn: () => Promise<T>) => { await b.pool.query("UPDATE cont_fiscal_asignaciones SET vigente=0 WHERE empresa_id=1 AND entidad_id=10 AND usuario_id=?", [usuario]); try { return await fn(); } finally { await b.pool.query("UPDATE cont_fiscal_asignaciones SET vigente=1 WHERE empresa_id=1 AND entidad_id=10 AND usuario_id=?", [usuario]); } };
+    const sinMembresia = async <T,>(usuario: number, fn: () => Promise<T>) => { const [fs] = await b.pool.query<RowDataPacket[]>("SELECT * FROM usuario_empresa WHERE empresa_id=1 AND usuario_id=?", [usuario]); expect(fs.length).toBe(1);
+      await b.pool.query("DELETE FROM usuario_empresa WHERE empresa_id=1 AND usuario_id=?", [usuario]); try { return await fn(); } finally { const k = Object.keys(fs[0]); await b.pool.query(`INSERT INTO usuario_empresa (${k.map(x => `\`${x}\``).join(",")}) VALUES (${k.map(() => "?").join(",")})`, k.map(x => fs[0][x])); } };
+    const estAut = async (id: number) => String((await b.pool.query<RowDataPacket[]>("SELECT estado FROM cont_autorizaciones_contenido_lab WHERE id=?", [id]))[0][0].estado);
+    const gasto = await cc(A, "5101"), banco1 = await cc(A, "1101"), cuentaIva = await cc(A, "2101");
+    const dom = async () => ({ aj: await conteo("cont_ajustes_lab", "entidad_id=10"), as: await conteo("cont_asientos", "entidad_id=10"), reglas: await conteo("cont_regla_fiscal_lab", "entidad_id=10 AND estado='VIGENTE'") });
+    // B14: el preparador (91) pierde su permiso fiscal tras obtener la autorización; luego lo pierde el autorizador (92) y luego su pertenencia a la empresa
+    const ent = { tipo: "RECLASIFICACION", fecha: "2026-12-18", motivo: "Ajuste con permisos revocados", respaldoRef: "DOC-P0B-0001", lineas: [{ cuentaId: gasto, debe: 21, haber: 0 }, { cuentaId: banco1, debe: 0, haber: 21 }], clave: clave("p0b") };
+    const aut = await emitirAutorizacionContenidoLab(1, CA92, "B14_AJUSTE", huellaContenidoAjuste(ent as never));
+    const d0 = await dom();
+    await prohibida(sinB1(91, () => registrarAjusteLab(1, "u91", CA, { ...ent, autorizacionId: aut.autorizacionId })));
+    await rech(sinB1(92, () => registrarAjusteLab(1, "u91", CA, { ...ent, autorizacionId: aut.autorizacionId })), "AUTORIZADOR_SIN_B1");
+    await prohibida(sinMembresia(92, () => registrarAjusteLab(1, "u91", CA, { ...ent, autorizacionId: aut.autorizacionId })));
+    expect(await dom()).toEqual(d0); expect(await estAut(aut.autorizacionId)).toBe("VIGENTE");   // ningún intento fallido dejó efectos ni consumió la autorización
+    await registrarAjusteLab(1, "u91", CA, { ...ent, autorizacionId: aut.autorizacionId });   // restituidos los permisos, procede
+    expect(await estAut(aut.autorizacionId)).toBe("CONSUMIDA"); expect((await dom()).aj).toBe(d0.aj + 1);
+    await rech(registrarAjusteLab(1, "u91", CA, { ...ent, clave: clave("p0b2"), autorizacionId: aut.autorizacionId }), "AUTORIZACION_NO_VIGENTE");   // una autorización se consume una sola vez
+    // A10: regla fiscal — quien consume pierde el permiso; el autorizador pierde el permiso
+    const rg = await crearReglaFiscalLab(1, CA, { tipo: "RETENCION_ISR", tasa: "3", redondeo: "HALF_UP", cuentaRol: "RET_ISR", cuentaId: cuentaIva, vigenteDesde: "2026-12-01", motivo: "Regla sintética P0-B" });
+    const aR = await emitirAutorizacionContenidoLab(1, CA94, "A10_REGLA_AUTORIZAR", await huellaReglaParaAutorizar(1, CA94, rg.reglaId));
+    await prohibida(sinB1(92, () => autorizarReglaFiscalLab(1, CA92, { reglaId: rg.reglaId, autorizacionId: aR.autorizacionId })));
+    await rech(sinB1(94, () => autorizarReglaFiscalLab(1, CA92, { reglaId: rg.reglaId, autorizacionId: aR.autorizacionId })), "AUTORIZADOR_SIN_B1");
+    await prohibida(sinMembresia(92, () => autorizarReglaFiscalLab(1, CA92, { reglaId: rg.reglaId, autorizacionId: aR.autorizacionId })));
+    expect((await dom()).reglas).toBe(d0.reglas); expect(await estAut(aR.autorizacionId)).toBe("VIGENTE");
+    await autorizarReglaFiscalLab(1, CA92, { reglaId: rg.reglaId, autorizacionId: aR.autorizacionId }); expect(await estAut(aR.autorizacionId)).toBe("CONSUMIDA");
+    await prohibida(sinB1(94, () => revocarReglaFiscalLab(1, CA94, { reglaId: rg.reglaId, motivo: "Permiso retirado a media operación" })));   // revocar exige aprobación vigente en ese momento
+    await revocarReglaFiscalLab(1, CA94, { reglaId: rg.reglaId, motivo: "Regla sintética retirada" });
+    // F06: revisión, autorización y ejecución con permisos retirados a media operación
+    const mkF = async (n: string, base: string, iva: string) => { const f = await registrarFactura(1, 10, actor, { proveedorId: 5, serie: "P0B", numero: n, fechaDocumento: "2026-12-14", fechaVencimiento: "2027-01-14", baseNeto: base, ivaMonto: iva }); await registrarMonedaFacturaCxpLab(1, 10, actor, f.factura.id, "GTQ"); await contabilizarObligacionCxp(1, CA, { facturaId: f.factura.id, sinRecepcion: true }); return f.factura.id; };
+    const fid = await mkF("801", "178.57", "21.43");   // Q200
+    const pid = (await crearProgramacionPagos(1, CA, { referencia: "Pago P0-B", fechaProgramada: "2026-12-28", claveIdempotencia: clave("p0b"), lineas: [{ facturaId: fid, monto: "200.00" }] })).programacionId;
+    const mover = (u: typeof CA, accion: string, v: number, extra: Record<string, unknown> = {}) => transicionarProgramacionPagos(1, u, { programacionId: pid, accion, version: v, exigirContenido: true, ...extra });
+    let v = (await mover(CA, "solicitar", 1)).version;
+    await prohibida(sinB1(92, () => mover(CA92, "revisar", v))); await prohibida(sinMembresia(92, () => mover(CA92, "revisar", v)));
+    v = (await mover(CA92, "revisar", v)).version;
+    const aP = await emitirAutorizacionContenidoLab(1, CA94, "F06_PAGO_AUTORIZAR", await huellaProgramacionParaAutorizar(1, CA94, pid));
+    await prohibida(sinB1(92, () => mover(CA92, "autorizar", v, { autorizacionId: aP.autorizacionId }))); await rech(sinB1(94, () => mover(CA92, "autorizar", v, { autorizacionId: aP.autorizacionId })), "AUTORIZADOR_SIN_B1");
+    expect(await estAut(aP.autorizacionId)).toBe("VIGENTE");
+    v = (await mover(CA92, "autorizar", v, { autorizacionId: aP.autorizacionId })).version;
+    const des = async () => { let d: Desembolso = await crearDesembolso(A, U, { cuentaBancariaId: banco, instrumento: "TRANSFERENCIA", moneda: "GTQ", monto: "200.00", fechaDocumento: "2026-12-28", beneficiarioTipo: "PROVEEDOR", beneficiarioRef: 5, beneficiarioNombre: "Proveedor 5", concepto: "TRF-P0B", claveIdempotencia: clave("des") }); d = await solicitarDesembolso(A, U, d.id, { version: d.version }); d = await autorizarDesembolso(A, U2, d.id, { version: d.version }); return emitirTransferencia(A, U, d.id, { version: d.version, referenciaPago: "TRF-P0B" }); };
+    const dEmit = await des(); void v;
+    const pagos0 = await conteo("cxp_pagos", "estado<>'REVERSADO'");
+    await prohibida(sinB1(91, () => ejecutarLineaProgramacionLab(1, CA, { programacionId: pid, facturaId: fid, desembolsoId: (dEmit as { id: number }).id })));
+    await prohibida(sinMembresia(91, () => ejecutarLineaProgramacionLab(1, CA, { programacionId: pid, facturaId: fid, desembolsoId: (dEmit as { id: number }).id })));
+    expect(await conteo("cxp_pagos", "estado<>'REVERSADO'")).toBe(pagos0);   // sin pago por una ejecución con el permiso retirado
+    await ejecutarLineaProgramacionLab(1, CA, { programacionId: pid, facturaId: fid, desembolsoId: (dEmit as { id: number }).id });
+    expect(await conteo("cxp_pagos", "estado<>'REVERSADO'")).toBe(pagos0 + 1);
   }, 240000);
 
   it("N05 (MIL-CONSOL-12 P1-B): estados entre entidades — individual lado a lado, agregación informativa solo con compatibilidad, consolidación con eliminaciones BLOQUEADA, autorización por entidad, aislamiento y Excel", async () => {

@@ -31,7 +31,7 @@ const aislado = r => [401, 403, 404].includes(r.status) || (r.status === 200 && 
 const saldo = async codigo => Number((await qd("SELECT COALESCE(SUM(d.debe-d.haber),0) s FROM cont_asiento_detalle d JOIN cont_cuentas c ON c.id=d.cuenta_id WHERE d.empresa_id=1 AND d.entidad_id=10 AND c.codigo=?", [codigo]))[0].s);
 // MIL-CONSOL-12 P0-A: grupos independientes (CONS_GRUPO). Cada grupo corre en su propio job con su base desechable, sus insumos y su servidor Next.
 const GRUPO = process.env.CONS_GRUPO ?? 'todos', G = g => GRUPO === 'todos' || GRUPO === g;
-const GRUPO_DE = { 'Proveedores vs Mayor': 'cxp', 'Compras y ventas': 'cxp', 'C06 devoluciones de compra': 'cxp', 'F06 solicitudes de pago': 'cxp', 'N05 estados entre entidades': 'consol11', 'Bancos vs Mayor': 'tesoreria', 'E13 cuotas': 'facturacion', 'E08 compensaciones': 'facturacion', 'E04 crédito': 'facturacion', 'D05 contado y crédito': 'consol11', 'G01/B14 permisos y ajustes': 'consol11', 'A09/B14/I03 pantallas': 'consol11', 'G14 flujo de efectivo': 'consol11', 'D11/D12 reconciliación y numeración': 'consol11', 'G11 importación de extractos': 'consol11' };
+const GRUPO_DE = { 'Proveedores vs Mayor': 'cxp', 'Compras y ventas': 'cxp', 'C06 devoluciones de compra': 'cxp', 'F06 solicitudes de pago': 'cxp', 'A10/D13 reglas fiscales': 'consol11', 'N05 estados entre entidades': 'consol11', 'Bancos vs Mayor': 'tesoreria', 'E13 cuotas': 'facturacion', 'E08 compensaciones': 'facturacion', 'E04 crédito': 'facturacion', 'D05 contado y crédito': 'consol11', 'G01/B14 permisos y ajustes': 'consol11', 'A09/B14/I03 pantallas': 'consol11', 'G14 flujo de efectivo': 'consol11', 'D11/D12 reconciliación y numeración': 'consol11', 'G11 importación de extractos': 'consol11' };
 let next, browser, page, nextLog = '';
 
 try {
@@ -1155,7 +1155,7 @@ try {
     const sinAut = await trans(ctxA, p1, 'autorizar'); const sinAut92 = await trans(c92, p1, 'autorizar');
     check('F06: autorizar por API sin autorización de contenido se rechaza (4xx) y no cambia el estado', sinAut.status >= 400 && sinAut.status < 500 && sinAut92.status >= 400 && sinAut92.status < 500 && (await fila(p1)).estado === 'REVISADA', { a: sinAut.status, b: sinAut92.status });
     // 94 emite la autorización ligada al contenido desde su sesión
-    await abrirOp(p94, 'Autorizar pagos'); await p94.getByTestId('aut-operacion').selectOption('F06_PAGO_AUTORIZAR'); await p94.getByTestId('aut-contenido').fill(JSON.stringify({ programacionId: p1 })); await p94.getByTestId('aut-emitir').click();
+    await abrirOp(p94, 'Autorizaciones'); await p94.getByTestId('aut-operacion').selectOption('F06_PAGO_AUTORIZAR'); await p94.getByTestId('aut-contenido').fill(JSON.stringify({ programacionId: p1 })); await p94.getByTestId('aut-emitir').click();
     const aut1 = Number(/#(\d+)/.exec(await p94.getByRole('status').filter({ hasText: /Autorización #\d+ emitida/ }).first().textContent({ timeout: 60000 }))[1]);
     const prop = await trans(c94, p1, 'autorizar', { autorizacionId: aut1 });
     check('F06: quien emitió la autorización no puede consumirla (4xx)', prop.status >= 400 && prop.status < 500 && (await fila(p1)).estado === 'REVISADA', { st: prop.status, json: prop.json });
@@ -1188,6 +1188,76 @@ try {
     const otra = await http(ctxB, 'GET', `/api/empresas/qb/contabilidad/operaciones/cxp/programaciones?entidad=${E}`);
     check('F06: otra empresa no ve las solicitudes de pago (denegada o lista vacía)', [403, 404].includes(otra.status) || (otra.status === 200 && (otra.json?.programaciones ?? []).length === 0), { st: otra.status });
     await foto('f06-final');
+  });
+  // A10/D13 (MIL-CONSOL-13 P0-C): reglas fiscales SINTÉTICAS versionadas; autorización independiente; permiso de B1 revocado tras abrir la pantalla; bloqueo sin regla; versión aplicada a la compra
+  if (insumos) await enSeccion('A10/D13 reglas fiscales', async () => {
+    const RF = '/api/empresas/qa/contabilidad/operaciones/reglas-fiscales', RA = '/api/empresas/qa/contabilidad/operaciones/autorizaciones', FC = '/api/empresas/qa/contabilidad/cxp/facturas';
+    const mk = async u => { const c = await browser.newContext({ viewport: { width: 1440, height: 1000 } }); await c.addCookies([{ name: 'sitsa_session', value: await token(u, `u${u}`, 1, 'qa'), url: BASE }]); return c; };
+    const c92 = await mk(92), c94 = await mk(94), c93 = await mk(93); const p92 = await c92.newPage(), p94 = await c94.newPage();
+    const abrirOp = async (pg, tab) => { await asegurar('/e/qa/contabilidad/operaciones'); await pg.goto(`${BASE}/e/qa/contabilidad/operaciones`, { waitUntil: 'domcontentloaded', timeout: T }); await pg.getByLabel('Entidad fiscal').selectOption(String(E)); await pg.getByRole('tab', { name: tab }).click({ timeout: 30000 }); };
+    const estadoDe = async (pg, txt) => { await pg.getByRole('status').filter({ hasText: txt }).first().waitFor({ timeout: 60000 }); };
+    const alertaDe = async pg => pg.getByRole('alert').first().waitFor({ timeout: 60000 }).then(() => true, () => false);
+    const regla = async id => (await qd("SELECT estado, version, autorizado_por, creado_por, DATE_FORMAT(vigente_hasta,'%Y-%m-%d') hasta FROM cont_regla_fiscal_lab WHERE id=?", [id]))[0];
+    const [{ id: cuenta }] = await qd("SELECT id FROM cont_cuentas WHERE empresa_id=1 AND entidad_id=? AND codigo='2101'", [E]);
+    const factura = (ctx, num, fecha, iva) => http(ctx, 'POST', `${FC}?entidad=${E}`, { proveedorId: 5, serie: 'NA10', numero: num, fechaDocumento: fecha, fechaVencimiento: '2027-02-14', baseNeto: '1000.00', ivaMonto: iva });
+    const cuenta0 = async () => Number((await qd('SELECT COUNT(*) n FROM cxp_facturas WHERE entidad_id=?', [E]))[0].n);
+    try {
+      const l93 = await http(c93, 'GET', `${RF}?entidad=${E}`), c93x = await http(c93, 'POST', `${RF}?entidad=${E}`, { tipo: 'IVA_COMPRAS', tasa: '12', redondeo: 'HALF_UP', cuentaRol: 'X', cuentaId: cuenta, vigenteDesde: '2026-12-01', motivo: 'Sin permiso' });
+      check('A10: un usuario sin permisos (93) no consulta ni crea reglas fiscales (403)', l93.status === 403 && c93x.status === 403, { l: l93.status, c: c93x.status });
+      const exig93 = await http(c93, 'PUT', `${RF}/exigencia?entidad=${E}`, { tipo: 'IVA_COMPRAS', activa: true }); check('A10: sin permisos no se declara una regla obligatoria (403)', exig93.status === 403, exig93.status);
+      const cli = await http(ctxA, 'POST', `${RF}?entidad=${E}`, { tipo: 'IVA_COMPRAS', tasa: '12', redondeo: 'HALF_UP', cuentaRol: 'X', cuentaId: cuenta, vigenteDesde: '2026-12-01', motivo: 'Cliente indica autorizador', autorizadoPor: 94 });
+      check('A10: el cliente NO puede indicar al autorizador (400, sin efectos)', cli.status === 400, cli.json);
+      const ex = await http(c94, 'PUT', `${RF}/exigencia?entidad=${E}`, { tipo: 'IVA_COMPRAS', activa: true }); check('A10: 94 (aprobación fiscal) declara obligatoria la regla de IVA de compras', ex.status === 200, ex.json);
+      const n0 = await cuenta0(); const sinRegla = await factura(ctxA, 'A1', '2026-12-14', '120.00');
+      check('A10: sin regla vigente la compra se BLOQUEA (409 FALTA_REGLA_FISCAL, sin filas)', sinRegla.status === 409 && sinRegla.json?.codigo === 'FALTA_REGLA_FISCAL' && await cuenta0() === n0, { st: sinRegla.status, json: sinRegla.json });
+      // 91 prepara la regla desde la pantalla
+      await abrirOp(page, 'Reglas fiscales');
+      await page.getByTestId('rf-pre-fecha').fill('2026-12-14'); await page.getByTestId('rf-pre-ejecutar').click();
+      check('A10: la prevalidación de la pantalla anuncia el bloqueo por falta de regla', await contiene('rf-pre-resultado', 'BLOQUEADO_FALTA_REGLA'));
+      await page.getByTestId('rf-tasa').fill('12'); await page.getByTestId('rf-rol').fill('IVA_CREDITO'); await page.getByTestId('rf-cuenta').fill(String(cuenta)); await page.getByTestId('rf-desde').fill('2026-12-01'); await page.getByTestId('rf-motivo-nueva').fill('Regla sintética de IVA de compras (navegador)');
+      await page.getByTestId('rf-crear').click(); await estadoDe(page, 'BORRADOR');
+      const [r1] = await qd("SELECT id FROM cont_regla_fiscal_lab WHERE empresa_id=1 AND entidad_id=? AND tipo='IVA_COMPRAS' AND estado='BORRADOR' ORDER BY id DESC LIMIT 1", [E]);
+      check('A10: la regla quedó en BORRADOR, versión 1, preparada por 91', (await regla(r1.id)).estado === 'BORRADOR' && (await regla(r1.id)).creado_por === 91, await regla(r1.id));
+      check('A10: en BORRADOR todavía no rige (la compra sigue bloqueada)', (await factura(ctxA, 'A2', '2026-12-14', '120.00')).status === 409 && await cuenta0() === n0);
+      // 94 emite la autorización ligada al contenido desde su sesión
+      await abrirOp(p94, 'Autorizaciones'); await p94.getByTestId('aut-operacion').selectOption('A10_REGLA_AUTORIZAR'); await p94.getByTestId('aut-contenido').fill(JSON.stringify({ reglaId: r1.id })); await p94.getByTestId('aut-emitir').click();
+      const aut1 = Number(/#(\d+)/.exec(await p94.getByRole('status').filter({ hasText: /Autorización #\d+ emitida/ }).first().textContent({ timeout: 60000 }))[1]);
+      const propia = await http(c94, 'POST', `${RF}/autorizar?entidad=${E}`, { reglaId: r1.id, autorizacionId: aut1 });
+      check('A10: quien emitió la autorización no puede consumirla (4xx)', propia.status >= 400 && propia.status < 500 && (await regla(r1.id)).estado === 'BORRADOR', { st: propia.status });
+      // 92 abre la pantalla y su permiso se revoca DESPUÉS de abrirla y ANTES de operar (P0-B)
+      await abrirOp(p92, 'Reglas fiscales'); await p92.getByTestId(`rf-autorizar-${r1.id}`).waitFor({ timeout: 60000 }); await p92.getByTestId('rf-autorizacion').fill(String(aut1));
+      await root.query('UPDATE cont_fiscal_asignaciones SET vigente=0 WHERE empresa_id=1 AND entidad_id=? AND usuario_id=92', [E]);
+      try {
+        await p92.getByTestId(`rf-autorizar-${r1.id}`).click(); const al = await alertaDe(p92); const api92 = await http(c92, 'POST', `${RF}/autorizar?entidad=${E}`, { reglaId: r1.id, autorizacionId: aut1 });
+        check('A10/P0-B: con el permiso revocado tras abrir la pantalla la autorización se rechaza (pantalla y API 4xx, nunca 5xx) y la regla sigue en BORRADOR', al && api92.status >= 400 && api92.status < 500 && (await regla(r1.id)).estado === 'BORRADOR', { st: api92.status });
+      } finally { await root.query('UPDATE cont_fiscal_asignaciones SET vigente=1 WHERE empresa_id=1 AND entidad_id=? AND usuario_id=92', [E]); }
+      check('A10/P0-B: la autorización de 94 seguía vigente (no se consumió con el intento rechazado)', (await qd('SELECT estado FROM cont_autorizaciones_contenido_lab WHERE id=?', [aut1]))[0].estado === 'VIGENTE');
+      await p92.getByTestId(`rf-autorizar-${r1.id}`).click(); await estadoDe(p92, 'autorizar'); await foto('a10-regla-vigente');
+      check('A10: 92 consumió la autorización de 94 → VIGENTE (autorizado_por 94)', (await regla(r1.id)).estado === 'VIGENTE' && (await regla(r1.id)).autorizado_por === 94, await regla(r1.id));
+      check('A10: la autorización se consume una sola vez', (await http(c92, 'POST', `${RF}/autorizar?entidad=${E}`, { reglaId: r1.id, autorizacionId: aut1 })).status >= 400);
+      // la regla vigente rige la compra
+      const mal = await factura(ctxA, 'A3', '2026-12-14', '100.00');
+      check('A10: IVA distinto de la regla vigente → 422 IVA_NO_COINCIDE_REGLA, sin filas', mal.status === 422 && mal.json?.codigo === 'IVA_NO_COINCIDE_REGLA' && await cuenta0() === n0, { st: mal.status, json: mal.json });
+      const bien = await factura(ctxA, 'A4', '2026-12-14', '120.00'); check('A10: con el IVA de la regla la compra se registra', bien.status === 201 && bien.json?.factura?.id > 0, bien.json);
+      const ap1 = await http(ctxA, 'GET', `${RF}/documento?entidad=${E}&tipo=CXP_FACTURA&id=${bien.json.factura.id}`);
+      check('A10: el documento conserva la versión aplicada (v1, 12 %)', ap1.status === 200 && ap1.json?.aplicaciones?.[0]?.version === 1 && ap1.json.aplicaciones[0].tasa === '12.000000', ap1.json);
+      // versión nueva por API (la pantalla ya se probó) y trazabilidad tras el cambio
+      const v2 = await http(ctxA, 'POST', `${RF}?entidad=${E}`, { tipo: 'IVA_COMPRAS', tasa: '10', redondeo: 'HALF_UP', cuentaRol: 'IVA_CREDITO', cuentaId: cuenta, vigenteDesde: '2026-12-20', motivo: 'Versión sintética 2' }); check('A10: se crea la versión 2 en borrador', v2.status === 201 && v2.json?.version === 2, v2.json);
+      const au2 = await http(c94, 'POST', `${RA}?entidad=${E}`, { operacion: 'A10_REGLA_AUTORIZAR', contenido: { reglaId: v2.json.reglaId } }); check('A10: 94 emite la autorización de la versión 2', au2.status === 201, au2.json);
+      const ok2 = await http(c92, 'POST', `${RF}/autorizar?entidad=${E}`, { reglaId: v2.json.reglaId, autorizacionId: au2.json.autorizacionId });
+      check('A10: la versión 2 rige y la versión 1 se cerró el 2026-12-19', ok2.status === 200 && (await regla(r1.id)).hasta === '2026-12-19', { st: ok2.status, hasta: (await regla(r1.id)).hasta });
+      const nueva = await factura(ctxA, 'A5', '2026-12-21', '100.00'); const ap2 = await http(ctxA, 'GET', `${RF}/documento?entidad=${E}&tipo=CXP_FACTURA&id=${nueva.json?.factura?.id}`);
+      check('A10: la compra nueva usa la versión 2 y la anterior conserva la versión 1 (el cambio no altera lo registrado)', nueva.status === 201 && ap2.json?.aplicaciones?.[0]?.version === 2 && (await http(ctxA, 'GET', `${RF}/documento?entidad=${E}&tipo=CXP_FACTURA&id=${bien.json.factura.id}`)).json?.aplicaciones?.[0]?.version === 1, { ap2: ap2.json });
+      // revocación: exige aprobación y motivo; luego bloquea
+      const rv93 = await http(c93, 'POST', `${RF}/revocar?entidad=${E}`, { reglaId: v2.json.reglaId, motivo: 'Sin permiso' }); const rvSin = await http(c94, 'POST', `${RF}/revocar?entidad=${E}`, { reglaId: v2.json.reglaId });
+      check('A10: revocar sin permiso (403) o sin motivo (400) se rechaza', rv93.status === 403 && rvSin.status === 400 && (await regla(v2.json.reglaId)).estado === 'VIGENTE', { a: rv93.status, b: rvSin.status });
+      await abrirOp(p94, 'Reglas fiscales'); await p94.getByTestId('rf-motivo').fill('Versión sintética retirada'); await p94.getByTestId(`rf-revocar-${v2.json.reglaId}`).click(); await estadoDe(p94, 'revocar');
+      check('A10: 94 revocó la versión 2 desde la pantalla y la compra posterior se bloquea', (await regla(v2.json.reglaId)).estado === 'REVOCADA' && (await factura(ctxA, 'A6', '2026-12-21', '100.00')).status === 409);
+      check('A10: el historial de la pantalla muestra creación, autorización, cierre y revocación', await contiene('rf-historial', 'CREAR') && await contiene('rf-historial', 'AUTORIZAR') && await contiene('rf-historial', 'CERRAR') && await contiene('rf-historial', 'REVOCAR'));
+      const ajena = await http(ctxB, 'GET', `/api/empresas/qb/contabilidad/operaciones/reglas-fiscales?entidad=${E}`); check('A10: otra empresa no ve las reglas de la entidad (denegada o vacía)', [403, 404].includes(ajena.status) || (ajena.status === 200 && (ajena.json?.reglas ?? []).length === 0), { st: ajena.status });
+      await foto('a10-final');
+    } finally { await http(c94, 'PUT', `${RF}/exigencia?entidad=${E}`, { tipo: 'IVA_COMPRAS', activa: false }); }
+    check('A10: la exigencia del laboratorio quedó desactivada para el resto de los recorridos', Number((await qd("SELECT COUNT(*) n FROM cont_regla_fiscal_exigencia_lab WHERE empresa_id=1 AND entidad_id=? AND activa=1", [E]))[0].n) === 0);
   });
   if (insumos.c06) await enSeccion('C06 devoluciones de compra', async () => {
     const F = insumos.c06.facturaId, DV = '/api/empresas/qa/contabilidad/operaciones/cxp/devoluciones';

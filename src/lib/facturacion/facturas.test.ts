@@ -111,6 +111,8 @@ function mockConnQuery(o: Overrides = {}) {
     if (sql.includes("SELECT modelo_lineas FROM fact_facturas")) return [[{ modelo_lineas: 0 }]];
     // MIL-ACEL-07: estado fiscal (FEL) de la factura al anular; estas pruebas son de facturas sin certificación.
     if (sql.includes("FROM fel_documentos")) return [[]];
+    // MIL-CONSOL-13: sin el esquema de laboratorio de reglas fiscales (la tabla no existe) no hay exigencia y el documento sigue su camino habitual.
+    if (sql.includes("cont_regla_fiscal_exigencia_lab")) throw Object.assign(new Error("no such table"), { code: "ER_NO_SUCH_TABLE" });
     throw new Error(`Consulta inesperada: ${sql}`);
   });
 }

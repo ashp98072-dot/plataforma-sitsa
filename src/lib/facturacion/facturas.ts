@@ -1,3 +1,4 @@
+import { ErrorReglaFiscal, reglaParaDocumentoTx, registrarAplicacionReglaTx } from "@/lib/contabilidad/reglas-fiscales-lab";
 import { compensacionesVigentesTx, expresionCompensacionesVigentesTx } from '@/lib/contabilidad/cxc/compensaciones-saldo-lab';
 import { modoLaboratorioSintetico } from '@/lib/contabilidad/reportes/modo-laboratorio';
 import { existePlanCuotasTx } from '@/lib/contabilidad/cxc/cuotas-cobro-lab';
@@ -1496,6 +1497,12 @@ export async function crearFactura(actor: ActorFacturacion, datos: DatosFactura)
       if (ctx && !ctx.ok) return ctx;
       if (!ctx || ctx.entidadId !== destino) return ERROR_FISCAL;
       const b = conTotalesDeLineas(calculo.borrador, lc && lc.ok ? lc : null);
+      // MIL-CONSOL-13 (A10/D13): con IVA de ventas declarado OBLIGATORIO por la entidad, rige la versión vigente a la fecha de emisión (sin regla, el borrador se bloquea).
+      let reglaIvaVentas: Awaited<ReturnType<typeof reglaParaDocumentoTx>> = null;
+      try { reglaIvaVentas = await reglaParaDocumentoTx(conn, actor.empresaId, destino, "IVA_VENTAS", (datos.fechaEmision ?? new Date().toISOString()).slice(0, 10)); }
+      catch (x) { if (x instanceof ErrorReglaFiscal) return { ok: false, error: x.message, status: x.status }; throw x; }
+      if (reglaIvaVentas && Number(b.porcentajeIva) !== Number(reglaIvaVentas.tasa)) return { ok: false, error: `El porcentaje de IVA del borrador (${b.porcentajeIva} %) no coincide con la regla fiscal vigente (versión ${reglaIvaVentas.version}, ${Number(reglaIvaVentas.tasa)} %). El documento no se crea.`, status: 422 };
+      if (reglaIvaVentas && reglaIvaVentas.redondeo !== "HALF_UP") return { ok: false, error: `La regla vigente usa el redondeo ${reglaIvaVentas.redondeo}, que el cálculo de facturas aún no soporta: el documento no se crea.`, status: 409 };
 
       let facturaId: number;
       try {
@@ -1521,6 +1528,7 @@ export async function crearFactura(actor: ActorFacturacion, datos: DatosFactura)
           : [];
         const [insertFactura] = await conn.execute<ResultSetHeader>(sql, [...base, ...cierre, ...extra]);
         facturaId = Number(insertFactura.insertId);
+        if (reglaIvaVentas) await registrarAplicacionReglaTx(conn, actor.empresaId, destino, "FACT_FACTURA", facturaId, reglaIvaVentas);
       } catch (err) {
         if (esDuplicadoNumeroFactura(err)) {
           return { ok: false, error: "Ya existe una factura con ese número.", status: 409 };

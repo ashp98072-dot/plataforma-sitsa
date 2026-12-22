@@ -2,6 +2,7 @@ import Decimal from "decimal.js";
 import type { PoolConnection, RowDataPacket } from "mysql2/promise";
 import { getPool, query } from "@/lib/db";
 import { registrarAuditoriaTx } from "@/lib/auditoria";
+import { calcularConRegla, ErrorReglaFiscal, reglaParaDocumentoTx, registrarAplicacionReglaTx } from "@/lib/contabilidad/reglas-fiscales-lab";
 import { ErrorCxp, esConflictoTransitorio, esErrorDuplicado } from "./errores";
 import { obtenerAplicado } from "./aplicaciones";
 import { anticiposAplicadosLab } from "./anticipos-saldo-lab";
@@ -172,6 +173,10 @@ export async function registrarFacturaTx(conn: PoolConnection, empresaId: number
     // La configuración se lee con LOCK IN SHARE MODE: no puede cambiar a mitad del registro (el cálculo usa SU valor, no el del cliente).
     const cfg = await cargarConfigProveedor(conn, empresaId, entidadId, v.proveedorId, " LOCK IN SHARE MODE");
     const calculo = calcularFactura(v.baseNeto, v.ivaMonto, cfg.regimenFiscal, cfg.sujetoIsr);
+    // MIL-CONSOL-13 (A10/D13): si la entidad declaró IVA de compras como OBLIGATORIO, rige la versión de la regla vigente a la fecha del documento.
+    let reglaIva: Awaited<ReturnType<typeof reglaParaDocumentoTx>> = null;
+    try { reglaIva = await reglaParaDocumentoTx(conn, empresaId, entidadId, "IVA_COMPRAS", v.fechaDocumento); } catch (x) { if (x instanceof ErrorReglaFiscal) throw new ErrorCxp(x.message, x.status, x.codigo); throw x; }
+    if (reglaIva && !new Decimal(calculo.ivaMonto).eq(calcularConRegla(calculo.baseNeto, reglaIva))) throw new ErrorCxp(`El IVA no coincide con la regla fiscal vigente (versión ${reglaIva.version}): corresponde ${calcularConRegla(calculo.baseNeto, reglaIva)}.`, 422, "IVA_NO_COINCIDE_REGLA");
 
     const [dup] = await conn.query<RowDataPacket[]>(
       `SELECT id FROM cxp_facturas
@@ -193,6 +198,7 @@ export async function registrarFacturaTx(conn: PoolConnection, empresaId: number
       if (esErrorDuplicado(e)) throw errorDuplicado();
       throw e;
     }
+    if (reglaIva) await registrarAplicacionReglaTx(conn, empresaId, entidadId, "CXP_FACTURA", id, reglaIva);
     await registrarAuditoriaTx(conn, {
       empresaId, usuario: actor.username, modulo: "contabilidad", accion: "cxp_registrar_factura",
       detalle: JSON.stringify({ entidadId, facturaId: id, proveedorId: v.proveedorId, usuarioId: actor.id, documento: `${v.serie ? `${v.serie}-` : ""}${v.numero}`,
