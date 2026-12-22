@@ -615,9 +615,9 @@ try {
   await page.getByRole('button', { name: 'Crear programación' }).click(); await alerta(/solo tiene|sin programar/i);
   check('doble programación del mismo saldo: rechazada (PROGRAMACION_EXCEDE_SALDO) sin efectos', (await n1('SELECT COUNT(*) n FROM cxp_programacion_lab')) === 1);
   await page.getByRole('button', { name: 'solicitar programación Semana QA' }).click(); await estado(/solicitar/);
-  await page.getByRole('button', { name: 'autorizar programación Semana QA' }).click(); await alerta(/no puede autorizar/i);
-  check('segregación: quien programó no autoriza su propia programación (pregunta #14 pendiente)', (await n1("SELECT COUNT(*) n FROM cxp_programacion_lab WHERE estado='SOLICITADA'")) === 1);
-  await page.getByLabel('Motivo (cancelar o devolver)').fill('Se pospone el pago');
+  await page.getByRole('button', { name: 'revisar programación Semana QA' }).click(); await alerta(/no la revisa/i);
+  check('segregación: quien programó no revisa ni autoriza su propia programación (MIL-CONSOL-13)', (await n1("SELECT COUNT(*) n FROM cxp_programacion_lab WHERE estado='SOLICITADA'")) === 1);
+  await page.getByLabel('Motivo (rechazar, revocar, cancelar o devolver)').fill('Se pospone el pago');
   await page.getByRole('button', { name: 'cancelar programación Semana QA' }).click(); await estado(/cancelar/);
   check('cancelación con motivo e historial completo (CREAR, SOLICITAR, CANCELAR)', (await n1("SELECT COUNT(*) n FROM cxp_programacion_hist_lab WHERE accion IN ('CREAR','SOLICITAR','CANCELAR')")) === 3 && (await page.getByText(/CANCELAR \(usuario/).count()) >= 1);
   await foto('33-cxp-programacion');

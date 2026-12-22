@@ -11,6 +11,7 @@ import { pagarFacturasConDesembolsoCxp } from "../cxp/pago-tesoreria";
 import { huellaContenidoReversoDevolucion, acreditarDevolucionCompraLab, conciliarDevolucionesCompraLab, consultarDevolucionesCompraLab, declararDetalleCompraLab, registrarDevolucionCompraLab, revertirDevolucionCompraLab } from "../cxp/devolucion-compra";
 import { listarNotasCreditoCxp, registrarNotaCreditoCxp } from "../cxp/nota-credito";
 import { generarReporteCxp, reporteCxpAExcel } from "../cxp/reportes-cxp";
+import { anularConstanciaLab, conciliarConstanciasLab, descargarConstanciaLab, emitirConstanciaLab, listarConstanciasLab } from "../constancias-retencion-lab";
 import { anularReglaFiscalLab, aplicacionesDocumentoLab, autorizarReglaFiscalLab, crearReglaFiscalLab, fijarExigenciaReglaLab, huellaReglaParaAutorizar, listarReglasFiscalesLab, prevalidarReglasLab, revocarReglaFiscalLab } from "../reglas-fiscales-lab";
 import { calendarioPagosCxp, crearProgramacionPagos, ejecutarLineaProgramacionLab, huellaProgramacionParaAutorizar, listarProgramacionesPagos, transicionarProgramacionPagos, vincularPagoProgramacion } from "../cxp/programacion-pagos";
 import { trazabilidadCompra } from "./compras";
@@ -66,6 +67,14 @@ export async function operacionesHttp(req: Request, slug: string, ruta: string[]
     if (a === "roles-control" && b === "historial" && m === "GET") return json({ historial: await historialRolLab(e, ambito, String(sp.get("rol") ?? "")) });
     if (a === "roles-control" && b === "asignar" && m === "POST") { const x = await cuerpo(req); sinAutorizadorCliente(x); return json(await asignarRolControladoLab(e, ambito, { rol: x.rol, cuentaId: x.cuentaId, vigenteDesde: x.vigenteDesde, motivo: x.motivo, autorizacionId: x.autorizacionId ?? 0, clave: x.clave }), 201); }
     if (a === "roles-control" && b === "revocar" && m === "POST") { const x = await cuerpo(req); sinAutorizadorCliente(x); return json(await revocarRolControladoLab(e, ambito, { rol: x.rol, vigenteDesde: x.vigenteDesde, motivo: x.motivo, autorizacionId: x.autorizacionId ?? 0, clave: x.clave }), 201); }
+    // MIL-CONSOL-13 (O05): constancias INTERNAS de retención de ISR a proveedores (documento sintético sin validez fiscal).
+    if (a === "constancias-retencion") {
+      if (!b && m === "GET") return json(await listarConstanciasLab(e, ambito, { desde: sp.get("desde"), hasta: sp.get("hasta"), proveedor: sp.get("proveedor"), estado: sp.get("estado") }));
+      if (!b && m === "POST") { const x = await cuerpo(req); return json(await emitirConstanciaLab(e, ambito, { facturaId: x.facturaId }), 201); }
+      if (b === "anular" && m === "POST") { const x = await cuerpo(req); return json(await anularConstanciaLab(e, ambito, { constanciaId: x.constanciaId, motivo: x.motivo })); }
+      if (b === "conciliacion" && m === "GET") return json(await conciliarConstanciasLab(e, ambito, { desde: sp.get("desde"), hasta: sp.get("hasta") }));
+      if (b === "descargar" && m === "GET") { const d = await descargarConstanciaLab(e, ambito, sp.get("id")); return new NextResponse(d.html, { headers: { "Content-Type": "text/html; charset=utf-8", "Content-Disposition": `attachment; filename="${d.numero}.html"`, "Cache-Control": "no-store" } }); }
+    }
     // MIL-CONSOL-13 (A10/D13): reglas fiscales versionadas, SINTÉTICAS (laboratorio). El autorizador nunca lo indica el cliente.
     if (a === "reglas-fiscales") {
       if (!b && m === "GET") return json(await listarReglasFiscalesLab(e, ambito));

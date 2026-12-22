@@ -20,7 +20,8 @@ vi.mock("@/lib/tenant", () => ({ requireTenantProgramacion: async () => ({ sessi
 
 import { guardarClasificacion } from "@/lib/contabilidad/estados/estados";
 import { registrarRecepcionEnLaboratorio } from "@/lib/compras/recepcion-nucleo-laboratorio";
-import { registrarFactura } from "@/lib/contabilidad/cxp/facturas";
+import { anularFactura, registrarFactura } from "@/lib/contabilidad/cxp/facturas";
+import { generarReporteCxp } from "@/lib/contabilidad/cxp/reportes-cxp";
 import { registrarNotaCreditoCxp } from "@/lib/contabilidad/cxp/nota-credito";
 import { listarAjustesLab, registrarAjusteLab, revertirAjusteLab } from "@/lib/contabilidad/ajustes-contables-lab";
 import { asignarRolControladoLab, historialRolLab, validarRolesDeOperacionLab } from "@/lib/contabilidad/cuentas-rol-control-lab";
@@ -48,6 +49,7 @@ import { libroMayor } from "@/lib/contabilidad/reportes/reportes";
 import { guardarCondicion } from "@/lib/contabilidad/cxc/condiciones";
 import { confirmarIngresoBancario, anularConfirmacionBancaria } from "@/lib/facturacion/confirmaciones-bancarias";
 import { anularReglaFiscalLab, aplicacionesDocumentoLab, autorizarReglaFiscalLab, crearReglaFiscalLab, fijarExigenciaReglaLab, huellaReglaParaAutorizar, listarReglasFiscalesLab, prevalidarReglasLab, revocarReglaFiscalLab } from "@/lib/contabilidad/reglas-fiscales-lab";
+import { anularConstanciaLab, conciliarConstanciasLab, descargarConstanciaLab, emitirConstanciaLab, listarConstanciasLab } from "@/lib/contabilidad/constancias-retencion-lab";
 import { crearFactura, emitirFactura, obtenerFactura, resumenFacturasPorMoneda } from "@/lib/facturacion/facturas";
 import { listarCuentasPorCobrar } from "@/lib/facturacion/cuentas-por-cobrar";
 import { listarAntiguedadCxc } from "@/lib/facturacion/antiguedad-cxc";
@@ -2978,6 +2980,68 @@ describe.skipIf(!habilitado)("MIL-CONSOL-01 E: recorridos de negocio sobre el es
     expect(await conteo("cxp_pagos", "estado<>'REVERSADO'")).toBe(pagos0 + 1);
   }, 240000);
 
+  it("O05 (MIL-CONSOL-13 P1-A): constancias INTERNAS de retención — solo desde retenciones registradas por Cuentas por pagar, sin recalcular ni generar asientos; duplicados, anulación, conciliación, descarga con leyenda sintética, permisos y aislamiento", async () => {
+    const CA93 = { ...CA, usuarioId: 93 }, CA94 = { ...CA, usuarioId: 94 }, CB = { ...CA, entidadId: 11 };
+    const rech = async (p: Promise<unknown>, codigo: string) => { await expect(p).rejects.toMatchObject({ codigo }); };
+    const fact = async (num: string, base: string, iva: string, fecha = "2026-12-13") => (await registrarFactura(1, 10, actor, { proveedorId: 5, serie: "O05", numero: num, fechaDocumento: fecha, fechaVencimiento: "2027-02-14", baseNeto: base, ivaMonto: iva })).factura.id;
+    const isr = async (id: number) => Number((await b.pool.query<RowDataPacket[]>("SELECT isr_monto FROM cxp_facturas WHERE id=?", [id]))[0][0].isr_monto);
+    // el proveedor se declara sujeto a ISR SOLO mientras se registran estas facturas (configuración explícita existente de CxP); cada factura guarda su retención y su snapshot
+    await b.pool.query("UPDATE cxp_proveedor_fiscal SET sujeto_isr=1 WHERE empresa_id=1 AND entidad_id=10 AND proveedor_id=5");
+    let f1 = 0, fSin = 0, f2 = 0;
+    try { f1 = await fact("901", "5000.00", "600.00"); fSin = await fact("902", "1000.00", "120.00"); f2 = await fact("903", "6000.00", "720.00"); }
+    finally { await b.pool.query("UPDATE cxp_proveedor_fiscal SET sujeto_isr=0 WHERE empresa_id=1 AND entidad_id=10 AND proveedor_id=5"); }
+    expect(await isr(f1)).toBe(250); expect(await isr(f2)).toBe(300); expect(await isr(fSin)).toBe(0);   // retenciones registradas por el escritor acreditado de CxP (M3B1_V1)
+    const dom = async () => ({ as: await conteo("cont_asientos", "entidad_id=10"), pagos: await conteo("cxp_pagos", "estado<>'REVERSADO'"), prov: await saldo(A, "2101"), isr1: await isr(f1) });
+    const antes = await dom();
+    // 1. permisos y orígenes inválidos
+    await expect(emitirConstanciaLab(1, CA93, { facturaId: f1 })).rejects.toBeTruthy();
+    await rech(emitirConstanciaLab(1, CA, { facturaId: fSin }), "SIN_RETENCION");
+    await rech(emitirConstanciaLab(1, CA, { facturaId: 987654 }), "FACTURA_NO_ENCONTRADA"); await rech(emitirConstanciaLab(1, CA, { facturaId: "abc" }), "CAMPO_INVALIDO");
+    await rech(emitirConstanciaLab(1, CB, { facturaId: f1 }), "FACTURA_NO_ENCONTRADA");   // otra entidad no la ve
+    // 2. emisión: los importes salen de la retención registrada, nunca del cliente
+    const c1 = await emitirConstanciaLab(1, CA, { facturaId: f1 }); expect(c1).toMatchObject({ numero: "CRL-10-000001", monto: "250.00" });
+    await rech(emitirConstanciaLab(1, CA, { facturaId: f1 }), "CONSTANCIA_DUPLICADA");
+    expect(await dom()).toEqual(antes);   // sin asientos, pagos, movimiento del pasivo ni cambio de la retención
+    // 3. descarga con leyenda sintética; permisos
+    const dsc = await descargarConstanciaLab(1, CA, c1.constanciaId);
+    expect(dsc.html).toContain("DOCUMENTO SINTÉTICO SIN VALIDEZ FISCAL"); expect(dsc.html).toContain("CRL-10-000001"); expect(dsc.html).toContain("250.00"); expect(dsc.html).not.toContain("SAT-FEL");
+    await expect(descargarConstanciaLab(1, CA93, c1.constanciaId)).rejects.toBeTruthy(); await rech(descargarConstanciaLab(1, CB, c1.constanciaId), "CONSTANCIA_NO_ENCONTRADA");
+    // 4. conciliación contra lo retenido (ventana propia del 13/12)
+    const V = { desde: "2026-12-13", hasta: "2026-12-13" };
+    let con = await conciliarConstanciasLab(1, CA, V);
+    expect(con).toMatchObject({ retencionesRegistradas: "550.00", constanciasEmitidas: "250.00", diferencia: "300.00", conciliado: false }); expect(con.sinConstancia.map(x => x.facturaId)).toEqual([f2]);
+    const c2 = await emitirConstanciaLab(1, CA, { facturaId: f2 }); con = await conciliarConstanciasLab(1, CA, V); expect(con).toMatchObject({ diferencia: "0.00", conciliado: true });
+    // 5. anulación con motivo y permiso de aprobación; se puede reemitir y queda UNA vigente
+    await expect(anularConstanciaLab(1, CA93, { constanciaId: c1.constanciaId, motivo: "Sin permiso" })).rejects.toBeTruthy();
+    await rech(anularConstanciaLab(1, CA94, { constanciaId: c1.constanciaId, motivo: "" }), "CAMPO_INVALIDO");
+    await anularConstanciaLab(1, CA94, { constanciaId: c1.constanciaId, motivo: "Emitida por error" });
+    await rech(anularConstanciaLab(1, CA94, { constanciaId: c1.constanciaId, motivo: "Otra vez anulada" }), "TRANSICION_INVALIDA");
+    expect((await descargarConstanciaLab(1, CA, c1.constanciaId)).html).toContain("CONSTANCIA ANULADA");
+    con = await conciliarConstanciasLab(1, CA, V); expect(con).toMatchObject({ diferencia: "250.00", conciliado: false });
+    const c3 = await emitirConstanciaLab(1, CA, { facturaId: f1 }); expect(c3.numero).toBe("CRL-10-000003");
+    expect(await conteo("cont_constancia_retencion_lab", "origen_id=" + f1 + " AND estado='EMITIDA'")).toBe(1);
+    // 6. si el origen se anula después, la constancia queda marcada para revisión (no se corrige sola) y no se emite otra
+    await anularFactura(1, 10, f2, actor, "Factura de proveedor anulada en laboratorio");
+    const lst = await listarConstanciasLab(1, CA, { estado: "EMITIDA" }); expect(lst.constancias.find(x => x.id === c2.constanciaId)).toMatchObject({ revision: "ORIGEN_ANULADO", origenEstado: "ANULADA" });
+    await rech(emitirConstanciaLab(1, CA, { facturaId: f2 }), "ORIGEN_ANULADO");
+    con = await conciliarConstanciasLab(1, CA, V); expect(con.conRevision.map(x => x.numero)).toContain(c2.numero); expect(con.conciliado).toBe(false);
+    // 7. filtros, aislamiento, inmutabilidad e historial
+    expect((await listarConstanciasLab(1, CA, { proveedor: 5, estado: "ANULADA" })).constancias.map(x => x.id)).toEqual([c1.constanciaId]);
+    expect((await listarConstanciasLab(1, CB)).constancias).toEqual([]); await expect(listarConstanciasLab(1, CA93)).rejects.toBeTruthy();
+    await b.pool.query("UPDATE cont_constancia_retencion_lab SET monto=1, numero='X', base=1 WHERE id=?", [c3.constanciaId]);
+    expect(Number((await b.pool.query<RowDataPacket[]>("SELECT monto FROM cont_constancia_retencion_lab WHERE id=?", [c3.constanciaId]))[0][0].monto)).toBe(250);
+    await expect(b.pool.query("DELETE FROM cont_constancia_retencion_lab WHERE id=?", [c3.constanciaId])).rejects.toBeTruthy();
+    const h = (await listarConstanciasLab(1, CA)).historial.filter(x => x.constanciaId === c1.constanciaId).map(x => x.accion).reverse(); expect(h).toEqual(["EMITIR", "DESCARGAR", "ANULAR", "DESCARGAR"]);
+    expect((await dom()).as).toBe(antes.as);   // ninguna constancia generó asientos
+    // insumos para el recorrido del NAVEGADOR: tres retenciones registradas por el escritor de CxP (el navegador emite, descarga, concilia y anula)
+    await b.pool.query("UPDATE cxp_proveedor_fiscal SET sujeto_isr=1 WHERE empresa_id=1 AND entidad_id=10 AND proveedor_id=5");
+    let nav: number[] = [];
+    try { nav = [await fact("911", "5000.00", "600.00", "2026-12-12"), await fact("912", "6000.00", "720.00", "2026-12-12"), await fact("913", "7000.00", "840.00", "2026-12-12")]; }
+    finally { await b.pool.query("UPDATE cxp_proveedor_fiscal SET sujeto_isr=0 WHERE empresa_id=1 AND entidad_id=10 AND proveedor_id=5"); }
+    const arch = process.env.CONS_INSUMOS_ARCHIVO; const fs = await import("node:fs");
+    if (arch) { const ins = JSON.parse(fs.readFileSync(arch, "utf8")); ins.o05 = { facturaIds: nav, retenciones: ["250.00", "300.00", "350.00"] }; fs.writeFileSync(arch, JSON.stringify(ins, null, 2)); }
+  }, 240000);
+
   it("N05 (MIL-CONSOL-12 P1-B): estados entre entidades — individual lado a lado, agregación informativa solo con compatibilidad, consolidación con eliminaciones BLOQUEADA, autorización por entidad, aislamiento y Excel", async () => {
     const CA = { entidadId: 10, usuarioId: 91, admin: false }, CBx = { entidadId: 11, usuarioId: 91, admin: false }, CX = { entidadId: 20, usuarioId: 98, admin: false };
     const rg = { desde: "2026-12-01", hasta: "2026-12-31" }, u91 = { usuarioId: 91 }, u93 = { usuarioId: 93 }, u98 = { usuarioId: 98 };
@@ -3207,7 +3271,21 @@ describe.skipIf(!habilitado)("MIL-CONSOL-01 E: recorridos de negocio sobre el es
     await medir("mayor_clientes", () => libroMayor(1, 10, K.cxc, { desde: "2026-12-01", hasta: "2026-12-31" }));
     const ccBanco = await cc(A, "1101");
     await medir("mayor_bancos", () => libroMayor(1, 10, ccBanco, { desde: "2026-12-01", hasta: "2026-12-31" }));
-    process.stdout.write("R08_RESULTADO " + JSON.stringify({ facturas: nF, cobros: nCobros, carga_ms: tCarga, cobros_ms: tCobros, consultas_ms: med, nota: "volumen sintético configurable; no es el de Milenium" }) + "\n");
+    // MIL-CONSOL-13: se amplía el escenario a CxP, estados financieros, flujo de efectivo y conciliación bancaria (mismo volumen configurable; escritores reales)
+    const nP = Math.max(1, Math.floor(nF / 2)), t2 = Date.now();
+    for (let i = 0; i < nP; i++) { const f = await registrarFactura(1, 10, actor, { proveedorId: 5, serie: "R08", numero: String(i + 1), fechaDocumento: "2026-12-12", fechaVencimiento: i % 3 === 0 ? "2026-12-20" : "2027-01-20", baseNeto: String(100 + (i % 5)), ivaMonto: (Number(100 + (i % 5)) * 0.12).toFixed(2) }); await registrarMonedaFacturaCxpLab(1, 10, actor, f.factura.id, "GTQ"); await contabilizarObligacionCxp(1, CA, { facturaId: f.factura.id, sinRecepcion: true }); }
+    const tCxp = Date.now() - t2, nExt = Math.min(nF, 500), rgR = { desde: "2026-12-01", hasta: "2026-12-31" };
+    await medir("cxp_cartera", () => generarReporteCxp(1, CA, "cartera", {}));
+    await medir("cxp_pagos_pendientes", () => generarReporteCxp(1, CA, "pagos-pendientes", {}));
+    await medir("cxp_conciliacion_mayor", () => generarReporteCxp(1, CA, "conciliacion", {}));
+    const cc2101 = await cc(A, "2101"); await medir("mayor_proveedores", () => libroMayor(1, 10, cc2101, rgR));
+    await medir("estado_balance_general", () => generarEstado(1, "u91", CA, { tipo: "BALANCE_GENERAL", ...rgR }));
+    await medir("estado_resultados", () => generarEstado(1, "u91", CA, { tipo: "ESTADO_RESULTADOS", ...rgR }));
+    await medir("flujo_efectivo", () => proyeccionFlujoLab(1, CA, { corte: "2026-12-31", granularidad: "SEMANA", periodos: 8 }));
+    const csvExt = "fecha,descripcion,referencia,monto\n" + Array.from({ length: nExt }, (_, i) => `2026-12-12,Línea sintética R08 ${i},R08-EXT-${i},${(i % 9) + 1}.00`).join("\n");
+    const tImp = Date.now(); const ext = await importarExtracto(A, U, { cuentaBancariaId: banco, saldoInicial: "0.00", saldoFinal: String(Array.from({ length: nExt }, (_, i) => (i % 9) + 1).reduce((x, y) => x + y, 0)) + ".00", csv: csvExt }); const importar_ms = Date.now() - tImp;
+    await medir("conciliacion_bancaria_automatica", () => conciliarAutomatico(A, U, ext.id)); await medir("conciliacion_bancaria_lineas", () => listarLineas(A, ext.id));
+    process.stdout.write("R08_RESULTADO " + JSON.stringify({ facturas: nF, cobros: nCobros, facturas_cxp: nP, lineas_extracto: nExt, carga_ms: tCarga, cobros_ms: tCobros, carga_cxp_ms: tCxp, importar_extracto_ms: importar_ms, consultas_ms: med, nota: "volumen sintético configurable; no es el de Milenium; el extracto no trae coincidencias (mide el recorrido completo de búsqueda)" }) + "\n");
     // Integridad bajo volumen: la cartera cuadra con el Mayor de Clientes
     const pend = (await facturasPendientesCliente(1, 10, cliente)).reduce((a, x) => a.plus(x.saldo), new Decimal(0));
     expect(Number(pend.toFixed(2))).toBeGreaterThan(0);
