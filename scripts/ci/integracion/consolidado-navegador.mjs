@@ -45,7 +45,7 @@ async function esperarResultado(pg, txt) {
   }
   return 'tiempo';
 }
-const GRUPO_DE = { 'Proveedores vs Mayor': 'cxp', 'Compras y ventas': 'cxp', 'C06 devoluciones de compra': 'cxp', 'F06 solicitudes de pago': 'cxp', 'A10/D13 reglas fiscales': 'consol11', 'O05 constancias de retención': 'consol11', 'D24 envío de documentos': 'consol11', 'D04 facturación recurrente': 'consol11', 'C02 órdenes de compra': 'consol11', 'P0-B notas bajo regla fiscal': 'facturacion', 'N05 estados entre entidades': 'consol11', 'Bancos vs Mayor': 'tesoreria', 'E13 cuotas': 'facturacion', 'E08 compensaciones': 'facturacion', 'E04 crédito': 'facturacion', 'D05 contado y crédito': 'consol11', 'G01/B14 permisos y ajustes': 'consol11', 'A09/B14/I03 pantallas': 'consol11', 'G14 flujo de efectivo': 'consol11', 'D11/D12 reconciliación y numeración': 'consol11', 'G11 importación de extractos': 'consol11' };
+const GRUPO_DE = { 'Proveedores vs Mayor': 'cxp', 'Compras y ventas': 'cxp', 'C06 devoluciones de compra': 'cxp', 'F06 solicitudes de pago': 'cxp', 'A10/D13 reglas fiscales': 'consol11', 'O05 constancias de retención': 'consol11', 'D24 envío de documentos': 'consol11', 'D04 facturación recurrente': 'consol11', 'C02 órdenes de compra': 'consol11', 'P0-B notas bajo regla fiscal': 'facturacion', 'E11 cheque recibido a cobro': 'facturacion', 'N05 estados entre entidades': 'consol11', 'Bancos vs Mayor': 'tesoreria', 'E13 cuotas': 'facturacion', 'E08 compensaciones': 'facturacion', 'E04 crédito': 'facturacion', 'D05 contado y crédito': 'consol11', 'G01/B14 permisos y ajustes': 'consol11', 'A09/B14/I03 pantallas': 'consol11', 'G14 flujo de efectivo': 'consol11', 'D11/D12 reconciliación y numeración': 'consol11', 'G11 importación de extractos': 'consol11' };
 let next, browser, page, nextLog = '';
 
 try {
@@ -57,7 +57,7 @@ try {
   await qd("INSERT INTO usuario_modulo (usuario_id, empresa_id, modulo, puede_ver, puede_crear, puede_editar, puede_eliminar) SELECT 94, NULL, m.n, 1, 0, 1, 0 FROM (SELECT 'contabilidad' n UNION SELECT 'tes_autorizar') m WHERE NOT EXISTS (SELECT 1 FROM usuario_modulo u WHERE u.usuario_id=94 AND u.modulo=m.n)");
   await qd("UPDATE empresas SET modulos_json='[\"contabilidad\",\"facturacion\",\"compras\",\"reportes\",\"tms\"]' WHERE id IN (1,2)");
   const env = { ...process.env, DB_HOST: '127.0.0.1', DB_PORT: DBPORT, DB_USER: 'mil_ci_app', DB_PASSWORD: '', DB_NAME: insumos.db, AUTH_SECRET: secret, NEXT_TELEMETRY_DISABLED: '1', CONS_NAV_RETENCION: 'SI', NODE_OPTIONS: `${process.env.NODE_OPTIONS ?? ''} --max-old-space-size=7168`.trim(),
-    MIL_LAB_PERFIL: 'ci-desechable', FEL_ANULACION_SIMULADA: 'LABORATORIO', MIL06_ESTADOS_LAB: 'si', MIL07_CXP_ANTICIPOS_LAB: 'si', MIL_CXC_COMPENSACIONES_LAB: 'si', MIL_CXC_CONTROL_CREDITO_LAB: 'si', MIL_CXC_CUOTAS_LAB: 'si', MIL04_LAB: 'aislado-3407', MIL04_DB: insumos.db, NOTAS_FISCALES_PUERTO: 'SIMULADO_LABORATORIO' };
+    MIL_LAB_PERFIL: 'ci-desechable', FEL_ANULACION_SIMULADA: 'LABORATORIO', MIL06_ESTADOS_LAB: 'si', MIL07_CXP_ANTICIPOS_LAB: 'si', MIL_CXC_COMPENSACIONES_LAB: 'si', MIL_CXC_CONTROL_CREDITO_LAB: 'si', MIL_CXC_CUOTAS_LAB: 'si', MIL_CXC_CHEQUES_LAB: 'si', MIL04_LAB: 'aislado-3407', MIL04_DB: insumos.db, NOTAS_FISCALES_PUERTO: 'SIMULADO_LABORATORIO' };
   // Servidor: `CONS_NEXT_MODO=dev` (por defecto, next dev) o `compilado` (next start). HALLAZGO MIL-CONSOL-04: un build de producción hornea NODE_ENV=production en los bundles y la guarda de laboratorio (modoLaboratorioSintetico, que NO se modifica) rechaza los endpoints de laboratorio con «Laboratorio no disponible»; por eso el CI usa `dev` con calentamiento secuencial y reintentos. El modo compilado sirve solo para recorridos que no usan endpoints de laboratorio.
   const compilado = (process.env.CONS_NEXT_MODO ?? 'dev') === 'compilado';
   if (compilado) assert(fs.existsSync('.next/BUILD_ID'), 'CONS_NEXT_MODO=compilado exige haber compilado antes (.next/BUILD_ID)');
@@ -1412,6 +1412,47 @@ try {
     check('D04: cancelada es final (sin acciones) y el historial lo registra', await page.getByTestId(`rc-reanudar-${def.id}`).count() === 0 && await contiene('rc-historial', 'CANCELAR'));
     const d1 = await dom(); check('D04: nada se emitió, contabilizó ni cobró', d1.f === d0.f && d1.a === d0.a && d1.c === d0.c, { d0, d1 });
     await c93.close();
+  });
+  if (insumos.e11) await enSeccion('E11 cheque recibido a cobro', async () => {
+    // MIL-CONSOL-14 P0-C: cheque recibido ACREDITADO por dos personas → cobro aplicado desde la pantalla → conciliación → Mayor; el cheque sin acreditar se rechaza; con conciliación vigente no se anula.
+    const d = insumos.e11, RC = '/api/empresas/qa/contabilidad/cxc';
+    const num = String((await qd("SELECT numero_factura n FROM fact_facturas WHERE empresa_id=1 AND id=?", [d.facturaId]))[0].n);
+    const cobros = async () => Number((await qd("SELECT COUNT(*) n FROM fact_cobros WHERE empresa_id=1 AND entidad_id=? AND estado<>'ANULADO'", [E]))[0].n);
+    const dom = async () => ({ banco: await saldo('1101'), cxc: await saldo('1201'), cobros: await cobros(), ing: Number((await qd("SELECT COUNT(*) n FROM tes_ingresos_lab WHERE entidad_id=? AND estado='REGISTRADO'", [E]))[0].n) });
+    const abrir = async () => {
+      for (let i = 0; i < 3; i++) {
+        try { await page.goto(`${BASE}/e/qa/contabilidad/cxc`, { waitUntil: 'domcontentloaded', timeout: T }); await page.getByLabel('Entidad', { exact: true }).selectOption(String(E), { timeout: 40000 }); await page.getByRole('button', { name: 'Cobros a varias facturas', exact: true }).click({ timeout: 30000 }); await page.getByLabel('Cliente del cobro').waitFor({ timeout: 30000 }); break; }
+        catch (e) { if (i === 2) throw e; console.log('AVISO E11: la pantalla de cuentas por cobrar se recarga:', String(e).slice(0, 120)); await page.waitForTimeout(4000); }
+      }
+    };
+    const llenar = async (chequeId, ref) => {
+      await page.getByLabel('Cliente del cobro').selectOption(String(insumos.clienteId)); await page.getByLabel('Fecha del cobro').fill('2026-12-13');
+      await page.getByLabel('Cuenta bancaria').selectOption(String(insumos.cuentaBancariaId)); await page.getByLabel('Cheque recibido acreditado (ID opcional)').fill(String(chequeId)); await page.getByPlaceholder('Referencia / boleta').fill(ref);
+      const fila = page.getByRole('row').filter({ hasText: num }); await fila.getByRole('button', { name: 'Saldo', exact: true }).click();
+    };
+    const d0 = await dom(); await abrir(); await foto('e11-cobro-cheque');
+    // 1. cheque registrado SIN acreditar: la pantalla muestra el rechazo y no hay efectos
+    await llenar(d.chequeNoId, `CHQ-NAV-NO-${d.chequeNoId}`); await page.getByRole('button', { name: 'Registrar cobro' }).click();
+    const r1 = await esperarResultado(page, 'texto-que-no-debe-aparecer'); const t1 = (await page.getByRole('alert').filter({ hasText: /\S/ }).allInnerTexts()).join(' ');
+    const d1 = await dom(); check('E11: el cheque sin acreditar se rechaza en pantalla y no deja cobro, asiento ni ingreso', r1 === 'alerta' && JSON.stringify(d1) === JSON.stringify(d0), { r1, t1, d0, d1 });
+    // 2. cheque acreditado (consignación confirmada y acreditación por otra persona): el cobro se aplica a la factura
+    await abrir(); const ref = `CHQ-NAV-${d.chequeOkId}`; await llenar(d.chequeOkId, ref); await page.getByRole('button', { name: 'Registrar cobro' }).click();
+    for (let i = 0; i < 60 && (await cobros()) === d0.cobros; i++) await page.waitForTimeout(500);
+    const d2 = await dom(); check('E11: el cobro con cheque acreditado se registra: Bancos +1,120, Clientes −1,120, un cobro y un ingreso', d2.cobros === d0.cobros + 1 && Math.abs(d2.banco - d0.banco - 1120) < 0.005 && Math.abs(d2.cxc - d0.cxc + 1120) < 0.005 && d2.ing === d0.ing + 1, { d0, d2 });
+    const idCobro = Number((await qd("SELECT id FROM fact_cobros WHERE empresa_id=1 AND entidad_id=? AND referencia=? AND estado<>'ANULADO'", [E, ref]))[0]?.id);
+    check('E11: el cheque queda ligado al cobro (no reutilizable) y la factura sin saldo', Number((await qd("SELECT COUNT(*) n FROM cxc_cheque_cobro_lab WHERE empresa_id=1 AND cheque_id=?", [d.chequeOkId]))[0].n) === 1 && Math.abs(Number((await qd("SELECT f.monto_total - COALESCE((SELECT SUM(a.monto) FROM fact_cobro_aplicaciones a JOIN fact_cobros c ON c.id=a.cobro_id WHERE a.factura_id=f.id AND c.estado<>'ANULADO'),0) s FROM fact_facturas f WHERE f.id=?", [d.facturaId]))[0].s)) < 0.005);
+    // 3. conciliación bancaria del ingreso y bloqueo de la anulación mientras la conciliación esté vigente
+    const ext = await http(ctxA, 'POST', `/api/empresas/qa/contabilidad/tesoreria/importacion-extractos/importar?entidad=${E}`, { cuentaBancariaId: insumos.cuentaBancariaId, nombreArchivo: 'e11.csv', contenidoTexto: `fecha,descripcion,referencia,monto\n2026-12-13,Cheque recibido ${d.chequeOkId},${ref},1120.00\n`, saldoInicial: '0.00', saldoFinal: '1120.00', mapeo: { tipo: 'CSV', delimitador: ',', tieneEncabezado: true, formatoFecha: 'AAAA-MM-DD', separadorDecimal: '.', columnas: { fecha: 'fecha', descripcion: 'descripcion', referencia: 'referencia', monto: 'monto' } } });
+    check('E11: el extracto sintético con el depósito del cheque se importa (201)', ext.status === 201 && ext.json?.extracto?.lineas === 1, ext.json);
+    const co = await http(ctxA, 'POST', `/api/empresas/qa/contabilidad/tesoreria/extractos/${ext.json.extracto.id}/conciliar-ingresos?entidad=${E}`, {});
+    check('E11: la conciliación automática concilia el ingreso del cheque', co.status === 200 && co.json?.resultado?.conciliadas === 1, co.json);
+    const an = await http(ctxA, 'POST', `${RC}/cobros-aplicados/${idCobro}/anular?entidad=${E}`, { motivo: 'Intento con conciliación vigente' });
+    check('E11: con la conciliación vigente el cobro no se anula (4xx, nunca 5xx) y nada cambia', an.status >= 400 && an.status < 500 && JSON.stringify(await dom()) === JSON.stringify(d2), { status: an.status, body: an.json });
+    // 4. permisos: sin autorización fiscal no se registra un cobro (4xx)
+    const c93 = await browser.newContext(); await c93.addCookies([{ name: 'sitsa_session', value: await token(93, 'u93', 1, 'qa'), url: BASE }]);
+    const x93 = await http(c93, 'POST', `${RC}/cobros-aplicados?entidad=${E}`, { clienteId: insumos.clienteId, fechaCobro: '2026-12-13', referencia: 'CHQ-93', claveIdempotencia: 'nav-e11-93-0001', cuentaBancariaId: insumos.cuentaBancariaId, chequeRecibidoId: d.chequeOkId, aplicaciones: [{ facturaId: d.facturaId, monto: '1120.00' }] });
+    check('E11: un usuario sin autorización fiscal no registra cobros con cheque (4xx, nunca 5xx)', x93.status >= 400 && x93.status < 500, x93.status);
+    await foto('e11-cobro-aplicado');
   });
   if (insumos.p0b) await enSeccion('P0-B notas bajo regla fiscal', async () => {
     // MIL-CONSOL-14 P0-B: efectos de notas CxC aplicados desde la pantalla BAJO la regla fiscal del documento original; la reversa exige la autorización de otra persona.

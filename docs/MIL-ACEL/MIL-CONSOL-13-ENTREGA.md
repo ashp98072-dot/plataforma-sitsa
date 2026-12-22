@@ -74,7 +74,7 @@ Sin cambio de clase (solo evidencia): A10, D13, A14, A15, R03, R08. Ninguna fila
 - **B20**: el enlace de escritores ya se resolvió en MIL-CONSOL-04 (trazabilidad asiento→origen).
 - **B12**: el cierre lo opera `operarPeriodo` (escritor existente) y ya tiene recorrido E6.
 - **E11**: la aplicación de cheques recibidos a cobros **ya usa el escritor real** (`cobros.ts` con `chequeRecibidoId`, vínculo `cxc_cheque_cobro_lab`) y está probada en MariaDB. **Recorrido que falta:** cheque recibido ACREDITADO → cobro aplicado → conciliación → Mayor en navegador (no se agregó para no depender de saldos de otras secciones en la base compartida).
-- **B19**: escritor concreto sin integrar: el cobro de CxC rechaza la moneda extranjera (`MONEDA_NO_SOPORTADA`) y ningún escritor convierte obligaciones; lo bloquea la política cambiaria (decisión de negocio), no una dependencia técnica de Codex.
+- **B19** (CORREGIDO en MIL-CONSOL-14, ver su entrega): la redacción original afirmaba que el cobro de CxC rechaza la moneda extranjera; es inexacto. El cobro en USD está permitido en laboratorio (E12). Siguen sin soporte USD los anticipos, cheques recibidos, devoluciones, notas y las obligaciones/pagos de proveedores; los bloquea la política cambiaria, no una dependencia técnica de Codex.
 La rama `codex/mil-acel-cxc` no se tocó.
 
 ## 6. Pendientes

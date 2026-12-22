@@ -217,6 +217,7 @@ describe.skipIf(!habilitado)("MIL-CONSOL-01 E: recorridos de negocio sobre el es
   const mock = new MockFelProvider({ certificar: "CERTIFICA" });
   const fel = () => crearServicioFel({ proveedores: n => (n === mock.nombre ? mock : null) });
   let nFac = 0;
+  let e11Insumos: { facturaId: number; chequeOkId: number; chequeNoId: number } | null = null;   // insumos del navegador (E11): los escribe el bloque de insumos finales
   /** Servicio facturable: plan de viaje (fixture de Programación) → borrador REAL → certificación simulada REAL → emisión REAL. */
   const facturaEmitida = async (fecha: string, precio = 1000, contado = false) => {
     const id = await facturaCertificada(fecha, precio, contado);
@@ -2325,6 +2326,9 @@ describe.skipIf(!habilitado)("MIL-CONSOL-01 E: recorridos de negocio sobre el es
       await expect(anularCobro(actorCobro, 11, cb2.cobro.id, "Intento desde otra entidad")).rejects.toBeDefined();
       await anularCobro(actorCobro, 10, cb2.cobro.id, "Cierre E11 financiero");
       expect((await dom()).banco).toBe(d0.banco);
+      // Insumos para el recorrido del NAVEGADOR (MIL-CONSOL-14 P0-C): una factura, un cheque ACREDITADO por dos personas y otro registrado sin acreditar
+      const fE11 = await facturaEmitida("2026-12-10", 1000), chOk = await cheque("1120.00"), chNo = await cheque("1120.00", {}, false);
+      e11Insumos = { facturaId: fE11, chequeOkId: chOk.id, chequeNoId: chNo.id };
       // USD: un cheque en USD no se registra y no existe cobro con cheque en USD
       await expect(registrarChequeRecibido(A, U, { terceroNombre: "Cliente Prueba, S.A.", bancoEmisor: "Banco", numeroCheque: "900900", cuentaEmisora: "X", monto: "10.00", moneda: "USD", fechaRecepcion: "2026-12-10", fechaCheque: "2026-12-10", clave: clave("chq") })).rejects.toMatchObject({ codigo: "MONEDA_NO_SOPORTADA" });
     } finally { delete process.env.MIL_CXC_CHEQUES_LAB; }
@@ -2498,7 +2502,7 @@ describe.skipIf(!habilitado)("MIL-CONSOL-01 E: recorridos de negocio sobre el es
     await habilitarOp10b(1, CA, "CXP_NOTA_CREDITO_DIRECTA", true);
     const fc06 = await registrarFactura(1, 10, actor, { proveedorId: 5, serie: "NAV", numero: "C06-1", fechaDocumento: "2026-12-10", baseNeto: "892.86", ivaMonto: "107.14" });
     await registrarMonedaFacturaCxpLab(1, 10, actor, fc06.factura.id, "GTQ"); await contabilizarObligacionCxp(1, CA, { facturaId: fc06.factura.id, sinRecepcion: true });
-    const insumos = { c06: { facturaId: fc06.factura.id }, d05, e04, e13: { facturaId: fE13 }, e08: { proveedorId: 5, facturaCxpId: fcp.factura.id, facturaCxcId: fE08c }, db: b.db, empresaSlug: "qa", entidadId: 10, entidadMigracionId: 11, clienteId: cliente, clienteTmsId: clienteTms, cuentaBancariaId: banco, facturaPendienteId: f, facturaPendienteTotal: "560.00",
+    const insumos = { c06: { facturaId: fc06.factura.id }, d05, e04, e13: { facturaId: fE13 }, e08: { proveedorId: 5, facturaCxpId: fcp.factura.id, facturaCxcId: fE08c }, ...(e11Insumos ? { e11: e11Insumos } : {}), db: b.db, empresaSlug: "qa", entidadId: 10, entidadMigracionId: 11, clienteId: cliente, clienteTmsId: clienteTms, cuentaBancariaId: banco, facturaPendienteId: f, facturaPendienteTotal: "560.00",
       anticipoPrevioId: (ant as { id?: number }).id ?? null, ultimoCobroVigenteId: g ? Number(g.id) : null, saldo1201: await saldo(A, "1201"), saldo2205: await saldo(A, "2205"), saldo4101: await saldo(A, "4101"), lotesMigracion: await conteo("cont_mig_lotes", "empresa_id=1 AND entidad_id=11") };
     (await import("node:fs")).writeFileSync(process.env.CONS_INSUMOS_ARCHIVO, JSON.stringify(insumos, null, 2));
   }, 120000);
