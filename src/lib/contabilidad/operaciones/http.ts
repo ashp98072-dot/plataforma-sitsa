@@ -12,6 +12,7 @@ import { pagarFacturasConDesembolsoCxp } from "../cxp/pago-tesoreria";
 import { huellaContenidoReversoDevolucion, acreditarDevolucionCompraLab, conciliarDevolucionesCompraLab, consultarDevolucionesCompraLab, declararDetalleCompraLab, registrarDevolucionCompraLab, revertirDevolucionCompraLab } from "../cxp/devolucion-compra";
 import { listarNotasCreditoCxp, registrarNotaCreditoCxp } from "../cxp/nota-credito";
 import { generarReporteCxp, reporteCxpAExcel } from "../cxp/reportes-cxp";
+import { cerrarFondoLab, crearFondoLab, entregarAnticipoLab, liquidarAnticipoLab, listarCajaLab, registrarArqueoLab, registrarMovimientoCajaLab, reversarMovimientoCajaLab } from "@/lib/contabilidad/caja-chica-lab";
 import { cambiarEstadoRecurrenciaLab, crearRecurrenciaLab, generarBorradorPeriodoLab, ejecutarRecurrenciasLab, listarRecurrenciasLab, previsualizarPeriodoLab } from "../facturacion-recurrente-lab";
 import { crearOcLab, huellaOcParaAutorizar, listarOcLab, modificarOcLab, recibirOcLab, transicionarOcLab, vincularFacturaOcLab } from "../ordenes-compra-lab";
 import { cancelarEnvioLab, listarEnviosLab, prepararEnvioLab, previsualizarEnvioLab, procesarEnvioLab } from "../envio-documentos-lab";
@@ -104,6 +105,17 @@ export async function operacionesHttp(req: Request, slug: string, ruta: string[]
       if (b === "ejecutar" && m === "POST") return json(await ejecutarRecurrenciasLab(e, ambito, g.session.username, { maxPeriodos: (await cuerpo(req)).maxPeriodos }));
       if (b === "generar" && m === "POST") return json(await generarBorradorPeriodoLab(e, ambito, g.session.username, { recurrenciaId: (await cuerpo(req)).recurrenciaId }), 201);
       if (b === "estado" && m === "POST") return json(await cambiarEstadoRecurrenciaLab(e, ambito, await cuerpo(req) as { recurrenciaId: unknown; accion: unknown; motivo?: unknown }));
+    }
+    // MIL-CONSOL-14 (J01/J05/J04): caja chica, arqueos (la diferencia se registra, no se ajusta) y anticipos con liquidación. Sin asientos automáticos.
+    if (a === "caja") {
+      if (!b && m === "GET") return json(await listarCajaLab(e, ambito));
+      if (b === "fondo" && m === "POST") return json(await crearFondoLab(e, ambito, await cuerpo(req)), 201);
+      if (b === "movimiento" && m === "POST") return json(await registrarMovimientoCajaLab(e, ambito, await cuerpo(req)), 201);
+      if (b === "reversar" && m === "POST") return json(await reversarMovimientoCajaLab(e, ambito, await cuerpo(req)), 201);
+      if (b === "anticipo" && m === "POST") return json(await entregarAnticipoLab(e, ambito, await cuerpo(req)), 201);
+      if (b === "liquidar" && m === "POST") return json(await liquidarAnticipoLab(e, ambito, await cuerpo(req)));
+      if (b === "arqueo" && m === "POST") return json(await registrarArqueoLab(e, ambito, await cuerpo(req)), 201);
+      if (b === "cerrar" && m === "POST") return json(await cerrarFondoLab(e, ambito, await cuerpo(req)));
     }
     // MIL-CONSOL-13 (A10/D13): reglas fiscales versionadas, SINTÉTICAS (laboratorio). El autorizador nunca lo indica el cliente.
     if (a === "reglas-fiscales") {

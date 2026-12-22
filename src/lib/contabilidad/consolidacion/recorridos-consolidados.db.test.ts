@@ -50,6 +50,7 @@ import { guardarCondicion } from "@/lib/contabilidad/cxc/condiciones";
 import { confirmarIngresoBancario, anularConfirmacionBancaria } from "@/lib/facturacion/confirmaciones-bancarias";
 import { anularReglaFiscalLab, aplicacionesDocumentoLab, autorizarReglaFiscalLab, crearReglaFiscalLab, fijarExigenciaReglaLab, huellaReglaParaAutorizar, listarReglasFiscalesLab, prevalidarReglasLab, revocarReglaFiscalLab } from "@/lib/contabilidad/reglas-fiscales-lab";
 import { anularConstanciaLab, conciliarConstanciasLab, descargarConstanciaLab, emitirConstanciaLab, listarConstanciasLab } from "@/lib/contabilidad/constancias-retencion-lab";
+import { cerrarFondoLab, crearFondoLab, entregarAnticipoLab, liquidarAnticipoLab, listarCajaLab, registrarArqueoLab, registrarMovimientoCajaLab, reversarMovimientoCajaLab } from "@/lib/contabilidad/caja-chica-lab";
 import { ejecutarRecurrenciasLab, cambiarEstadoRecurrenciaLab, crearRecurrenciaLab, generarBorradorPeriodoLab, listarRecurrenciasLab, previsualizarPeriodoLab } from "@/lib/contabilidad/facturacion-recurrente-lab";
 import { crearOcLab, huellaOcParaAutorizar, listarOcLab, modificarOcLab, recibirOcLab, transicionarOcLab, vincularFacturaOcLab } from "@/lib/contabilidad/ordenes-compra-lab";
 import { cancelarEnvioLab, listarEnviosLab, prepararEnvioLab, previsualizarEnvioLab, procesarEnvioLab } from "@/lib/contabilidad/envio-documentos-lab";
@@ -2601,6 +2602,74 @@ describe.skipIf(!habilitado)("MIL-CONSOL-01 E: recorridos de negocio sobre el es
     await cambiarEstadoRecurrenciaLab(1, CA, { recurrenciaId: r4.recurrenciaId, accion: "cancelar", motivo: "Cierre de la prueba de recuperación" });
     expect({ ...(await cuenta()) }).toEqual(antes);
   }, 180000);
+
+  it("J01/J05/J04 (MIL-CONSOL-14 P1): caja chica con saldo nunca negativo, movimientos inmutables con reverso único, arqueos que REGISTRAN la diferencia sin ajustarla, anticipos liquidados una sola vez con cuadre exacto, cierre exigente, concurrencia y aislamiento", async () => {
+    const CA93 = { ...CA, usuarioId: 93 }, CB = { ...CA, entidadId: 11 }, CX = { entidadId: 20, usuarioId: 98, admin: false };
+    const rechaza = async (p: Promise<unknown>, codigo: string) => { const e = await p.then(() => null, x => x); expect(e, `debía rechazar ${codigo}`).not.toBeNull(); expect((e as { codigo?: string }).codigo).toBe(codigo); };
+    const asientos0 = await conteo("cont_asientos", "1=1");
+    const cod = `CJ-${Date.now() % 100000}`;
+    // 1. permisos, validaciones y aislamiento
+    await expect(crearFondoLab(1, CA93, { codigo: cod, nombre: "Caja", custodio: "Ana", montoAutorizado: "1000.00" })).rejects.toBeTruthy();
+    await rechaza(crearFondoLab(1, CA, { codigo: cod, nombre: "Caja", custodio: "Ana", montoAutorizado: "0" }), "IMPORTE_INVALIDO");
+    await rechaza(crearFondoLab(1, CA, { codigo: cod, nombre: "Caja", custodio: "Ana", montoAutorizado: "10.555" }), "IMPORTE_INVALIDO");
+    const f = await crearFondoLab(1, CA, { codigo: cod, nombre: "Caja chica QA", custodio: "Ana Pérez", montoAutorizado: "1000.00" });
+    expect(f.saldo).toBe("1000.00");
+    await rechaza(crearFondoLab(1, CA, { codigo: cod, nombre: "Otra", custodio: "Ana", montoAutorizado: "10" }), "FONDO_DUPLICADO");
+    await rechaza(registrarMovimientoCajaLab(1, CB, { fondoId: f.id, tipo: "GASTO", monto: "10", descripcion: "x", referencia: "R-1" }), "FONDO_NO_ENCONTRADO");   // otra entidad
+    await expect(registrarMovimientoCajaLab(1, CX, { fondoId: f.id, tipo: "GASTO", monto: "10", descripcion: "x", referencia: "R-1" })).rejects.toBeTruthy();   // usuario de otra empresa
+    expect((await listarCajaLab(1, CB)).fondos.some(x => x.id === f.id)).toBe(false);
+    await expect(listarCajaLab(1, CA93)).rejects.toBeTruthy();
+    // 2. gastos: comprobante obligatorio, saldo nunca negativo, idempotencia por clave
+    await rechaza(registrarMovimientoCajaLab(1, CA, { fondoId: f.id, tipo: "GASTO", monto: "10", descripcion: "Papelería" }), "COMPROBANTE_REQUERIDO");
+    const g1 = await registrarMovimientoCajaLab(1, CA, { fondoId: f.id, tipo: "GASTO", monto: "250.50", descripcion: "Papelería", referencia: "FAC-1", clave: "k-g1" });
+    expect(g1.saldo).toBe("749.50");
+    await rechaza(registrarMovimientoCajaLab(1, CA, { fondoId: f.id, tipo: "GASTO", monto: "250.50", descripcion: "Papelería", referencia: "FAC-1", clave: "k-g1" }), "MOVIMIENTO_DUPLICADO");
+    await rechaza(registrarMovimientoCajaLab(1, CA, { fondoId: f.id, tipo: "GASTO", monto: "749.51", descripcion: "Excede", referencia: "FAC-2" }), "SALDO_INSUFICIENTE");
+    // 3. reposición: no excede lo autorizado; reverso único
+    await rechaza(registrarMovimientoCajaLab(1, CA, { fondoId: f.id, tipo: "REPOSICION", monto: "250.51", descripcion: "Repone de más" }), "EXCEDE_MONTO_AUTORIZADO");
+    const rp = await registrarMovimientoCajaLab(1, CA, { fondoId: f.id, tipo: "REPOSICION", monto: "250.50", descripcion: "Reposición" });
+    expect(rp.saldo).toBe("1000.00");
+    await rechaza(reversarMovimientoCajaLab(1, CA, { movimientoId: g1.id, motivo: "x" }), "CAMPO_INVALIDO");
+    const rv = await reversarMovimientoCajaLab(1, CA, { movimientoId: rp.id, motivo: "Reposición duplicada" });
+    expect(rv.saldo).toBe("749.50");
+    await rechaza(reversarMovimientoCajaLab(1, CA, { movimientoId: rp.id, motivo: "Otra vez" }), "YA_REVERSADO");
+    await rechaza(reversarMovimientoCajaLab(1, CA, { movimientoId: rv.id, motivo: "Reverso del reverso" }), "NO_REVERSABLE");
+    // 4. inmutabilidad (evidencia)
+    await expect(b.pool.query("DELETE FROM cont_caja_mov_lab WHERE id=?", [g1.id])).rejects.toBeTruthy();
+    await b.pool.query("UPDATE cont_caja_mov_lab SET monto=1 WHERE id=?", [g1.id]);
+    expect(Number((await b.pool.query<RowDataPacket[]>("SELECT monto FROM cont_caja_mov_lab WHERE id=?", [g1.id]))[0][0].monto)).toBe(250.5);
+    // 5. anticipo y liquidación
+    await rechaza(entregarAnticipoLab(1, CA, { fondoId: f.id, colaborador: "Luis", motivo: "Viaje", monto: "800" }), "SALDO_INSUFICIENTE");
+    const an = await entregarAnticipoLab(1, CA, { fondoId: f.id, colaborador: "Luis Gómez", motivo: "Compra de insumos", monto: "300.00" });
+    expect(an.saldo).toBe("449.50");   // el efectivo ya salió de la caja
+    await rechaza(liquidarAnticipoLab(1, CA, { anticipoId: an.id, gastos: [{ descripcion: "Insumos", referencia: "FAC-9", monto: "200.00" }], devuelto: "50.00" }), "LIQUIDACION_NO_CUADRA");   // 250 ≠ 300: no se ajusta
+    await rechaza(liquidarAnticipoLab(1, CA, { anticipoId: an.id, gastos: [{ descripcion: "Insumos", referencia: "", monto: "200.00" }], devuelto: "100.00" }), "CAMPO_INVALIDO");
+    expect(await conteo("cont_caja_mov_lab", `fondo_id=${f.id} AND anticipo_id=${an.id} AND tipo<>'ANTICIPO'`)).toBe(0);   // el rechazo no dejó nada a medias
+    await rechaza(cerrarFondoLab(1, CA, { fondoId: f.id }), "ANTICIPOS_PENDIENTES");
+    // concurrencia: dos liquidaciones simultáneas → exactamente una
+    const lq = await Promise.allSettled([1, 2].map(() => liquidarAnticipoLab(1, CA, { anticipoId: an.id, gastos: [{ descripcion: "Insumos", referencia: "FAC-9", monto: "200.00" }], devuelto: "100.00" })));
+    expect(lq.filter(r => r.status === "fulfilled")).toHaveLength(1);
+    expect(lq.filter(r => r.status === "rejected").every(r => (r as PromiseRejectedResult).reason?.codigo === "ANTICIPO_YA_LIQUIDADO")).toBe(true);
+    expect(await conteo("cont_caja_mov_lab", `fondo_id=${f.id} AND anticipo_id=${an.id} AND tipo='GASTO'`)).toBe(1);
+    expect(await conteo("cont_caja_mov_lab", `fondo_id=${f.id} AND anticipo_id=${an.id} AND tipo='DEVOLUCION'`)).toBe(1);
+    await rechaza(reversarMovimientoCajaLab(1, CA, { movimientoId: (await b.pool.query<RowDataPacket[]>("SELECT id FROM cont_caja_mov_lab WHERE fondo_id=? AND anticipo_id=? AND tipo='GASTO'", [f.id, an.id]))[0][0].id, motivo: "No uno a uno" }), "MOVIMIENTO_DE_ANTICIPO");
+    // 6. arqueos: la diferencia SE REGISTRA y NO se ajusta
+    const saldoAntes = (await listarCajaLab(1, CA)).fondos.find(x => x.id === f.id)!.saldo;
+    expect(saldoAntes).toBe("549.50");   // 749.50 − 300 (anticipo) + 100 (devolución)
+    await rechaza(registrarArqueoLab(1, CA, { fondoId: f.id, contado: "540.00" }), "OBSERVACION_REQUERIDA");
+    const aq = await registrarArqueoLab(1, CA, { fondoId: f.id, contado: "540.00", observacion: "Faltante de Q9.50 por investigar" });
+    expect(aq).toMatchObject({ saldoSistema: "549.50", contado: "540.00", diferencia: "-9.50", resultado: "FALTANTE" });
+    expect((await registrarArqueoLab(1, CA, { fondoId: f.id, contado: "560.00", observacion: "Sobrante de Q10.50" })).resultado).toBe("SOBRANTE");
+    expect((await listarCajaLab(1, CA)).fondos.find(x => x.id === f.id)!.saldo).toBe(saldoAntes);   // el arqueo no movió el saldo
+    await expect(b.pool.query("DELETE FROM cont_caja_arqueo_lab WHERE fondo_id=?", [f.id])).rejects.toBeTruthy();
+    await rechaza(cerrarFondoLab(1, CA, { fondoId: f.id }), "ARQUEO_REQUERIDO");   // el último arqueo tiene diferencia
+    // 7. cierre: último arqueo sin diferencia
+    expect((await registrarArqueoLab(1, CA, { fondoId: f.id, contado: "549.50" })).resultado).toBe("CUADRA");
+    expect(await cerrarFondoLab(1, CA, { fondoId: f.id })).toMatchObject({ saldoFinal: "549.50" });
+    await rechaza(registrarMovimientoCajaLab(1, CA, { fondoId: f.id, tipo: "GASTO", monto: "1", descripcion: "x", referencia: "R" }), "FONDO_CERRADO");
+    // 8. sin efectos contables automáticos
+    expect(await conteo("cont_asientos", "1=1")).toBe(asientos0);
+  }, 300000);
 
   it("C02 (MIL-CONSOL-13 P2-A): órdenes de compra — OC → autorización por contenido de otra persona → recepción parcial/total → vínculo con la factura CxP hasta el valor recibido; la OC no crea gasto, obligación ni asiento", async () => {
     const CA92 = { ...CA, usuarioId: 92 }, CA93 = { ...CA, usuarioId: 93 }, CA94 = { ...CA, usuarioId: 94 }, CB = { ...CA, entidadId: 11 };

@@ -45,7 +45,7 @@ async function esperarResultado(pg, txt) {
   }
   return 'tiempo';
 }
-const GRUPO_DE = { 'Proveedores vs Mayor': 'cxp', 'Compras y ventas': 'cxp', 'C06 devoluciones de compra': 'cxp', 'F06 solicitudes de pago': 'cxp', 'A10/D13 reglas fiscales': 'consol11', 'O05 constancias de retención': 'consol11', 'D24 envío de documentos': 'consol11', 'D04 facturación recurrente': 'consol11', 'C02 órdenes de compra': 'consol11', 'P0-B notas bajo regla fiscal': 'facturacion', 'E11 cheque recibido a cobro': 'facturacion', 'N05 estados entre entidades': 'consol11', 'Bancos vs Mayor': 'tesoreria', 'E13 cuotas': 'facturacion', 'E08 compensaciones': 'facturacion', 'E04 crédito': 'facturacion', 'D05 contado y crédito': 'consol11', 'G01/B14 permisos y ajustes': 'consol11', 'A09/B14/I03 pantallas': 'consol11', 'G14 flujo de efectivo': 'consol11', 'D11/D12 reconciliación y numeración': 'consol11', 'G11 importación de extractos': 'consol11' };
+const GRUPO_DE = { 'Proveedores vs Mayor': 'cxp', 'Compras y ventas': 'cxp', 'C06 devoluciones de compra': 'cxp', 'F06 solicitudes de pago': 'cxp', 'A10/D13 reglas fiscales': 'consol11', 'O05 constancias de retención': 'consol11', 'D24 envío de documentos': 'consol11', 'D04 facturación recurrente': 'consol11', 'J01/J05/J04 caja chica': 'consol11', 'C02 órdenes de compra': 'consol11', 'P0-B notas bajo regla fiscal': 'facturacion', 'E11 cheque recibido a cobro': 'facturacion', 'N05 estados entre entidades': 'consol11', 'Bancos vs Mayor': 'tesoreria', 'E13 cuotas': 'facturacion', 'E08 compensaciones': 'facturacion', 'E04 crédito': 'facturacion', 'D05 contado y crédito': 'consol11', 'G01/B14 permisos y ajustes': 'consol11', 'A09/B14/I03 pantallas': 'consol11', 'G14 flujo de efectivo': 'consol11', 'D11/D12 reconciliación y numeración': 'consol11', 'G11 importación de extractos': 'consol11' };
 let next, browser, page, nextLog = '';
 
 try {
@@ -1373,6 +1373,43 @@ try {
     const ajena = await http(ctxB, 'GET', `/api/empresas/qb/contabilidad/operaciones/envios?entidad=${E}`); check('D24: otra empresa no ve la bandeja (denegada o vacía)', [403, 404].includes(ajena.status) || (ajena.status === 200 && (ajena.json?.envios ?? []).length === 0), { st: ajena.status });
     const d1 = await dom(); check('D24: enviar, reintentar y cancelar no crearon facturas, asientos, pagos ni constancias', d1.f === d0.f && d1.a === d0.a && d1.p === d0.p && d1.c === d0.c, { d0, d1 });
     await page.getByTestId('en-previsualizar').click(); await foto('d24-bandeja');
+  });
+  await enSeccion('J01/J05/J04 caja chica', async () => {
+    const CJ = '/api/empresas/qa/contabilidad/operaciones/caja';
+    const c93 = await browser.newContext(); await c93.addCookies([{ name: 'sitsa_session', value: await token(93, 'u93', 1, 'qa'), url: BASE }]);
+    const cnt = async (t, w = '1=1') => Number((await qd(`SELECT COUNT(*) n FROM ${t} WHERE ${w}`))[0].n);
+    const llenar = async (id, v) => page.getByTestId(id).fill(String(v));
+    const as0 = await cnt('cont_asientos'); const cod = `NAV-${Date.now() % 100000}`;
+    const l93 = await http(c93, 'GET', `${CJ}?entidad=${E}`);
+    check('J01: un usuario sin permisos (93) no consulta la caja (403)', l93.status === 403, l93.status);
+    await asegurar('/e/qa/contabilidad/operaciones'); await page.goto(`${BASE}/e/qa/contabilidad/operaciones`, { waitUntil: 'domcontentloaded', timeout: T }); await page.getByLabel('Entidad fiscal').selectOption(String(E)); await page.getByRole('tab', { name: 'Caja chica' }).click({ timeout: 30000 });
+    check('J01: la pantalla avisa que no genera asientos y que el arqueo no ajusta', await contiene('cj-aviso', 'no genera asientos') && await contiene('cj-aviso', 'NO se ajusta'));
+    await llenar('cj-codigo', cod); await llenar('cj-nombre', 'Caja chica navegador'); await llenar('cj-custodio', 'Ana Pérez'); await llenar('cj-monto', '1000.00'); await page.getByTestId('cj-crear').click();
+    await esperarResultado(page, 'Fondo abierto con saldo Q1000.00');
+    const fid = Number((await qd('SELECT id FROM cont_caja_fondo_lab WHERE empresa_id=1 AND entidad_id=? AND codigo=?', [E, cod]))[0].id).toString();
+    check('J01: el fondo queda abierto con su saldo inicial', await contiene(`cj-saldo-${fid}`, 'Q1000.00'));
+    // gasto sin comprobante: rechazo visible; con comprobante: saldo baja
+    await llenar('cj-m-fondo', fid); await llenar('cj-m-monto', '100.00'); await llenar('cj-m-desc', 'Papelería'); await page.getByTestId('cj-m-registrar').click();
+    check('J01: un gasto sin comprobante se rechaza en pantalla', await page.getByRole('alert').filter({ hasText: /comprobante/i }).first().waitFor({ timeout: 60000 }).then(() => true, () => false));
+    await llenar('cj-m-ref', 'FAC-NAV-1'); await page.getByTestId('cj-m-registrar').click(); await esperarResultado(page, 'Saldo Q900.00');
+    // anticipo y liquidación: no cuadra → rechazo; cuadra → liquidado
+    await llenar('cj-a-fondo', fid); await llenar('cj-a-colab', 'Luis Gómez'); await llenar('cj-a-motivo', 'Compra urgente'); await llenar('cj-a-monto', '300.00'); await page.getByTestId('cj-a-entregar').click(); await esperarResultado(page, 'Saldo Q600.00');
+    const aid = Number((await qd('SELECT id FROM cont_caja_anticipo_lab WHERE empresa_id=1 AND entidad_id=? AND fondo_id=?', [E, Number(fid)]))[0].id).toString();
+    await llenar('cj-l-id', aid); await llenar('cj-l-desc', 'Insumos'); await llenar('cj-l-ref', 'FAC-NAV-2'); await llenar('cj-l-monto', '200.00'); await llenar('cj-l-dev', '50.00'); await page.getByTestId('cj-l-liquidar').click();
+    check('J04: una liquidación que no cuadra se rechaza y no se ajusta', await page.getByRole('alert').filter({ hasText: /no cuadra/i }).first().waitFor({ timeout: 60000 }).then(() => true, () => false) && await cnt('cont_caja_mov_lab', `fondo_id=${fid} AND anticipo_id=${aid} AND tipo<>'ANTICIPO'`) === 0);
+    await llenar('cj-l-dev', '100.00'); await page.getByTestId('cj-l-liquidar').click(); await esperarResultado(page, 'Anticipo liquidado. Saldo Q700.00');
+    // arqueo con faltante: exige observación; se registra sin ajustar
+    await llenar('cj-q-fondo', fid); await llenar('cj-q-contado', '690.00'); await page.getByTestId('cj-q-registrar').click();
+    check('J05: un arqueo con diferencia sin observación se rechaza', await page.getByRole('alert').filter({ hasText: /observaci/i }).first().waitFor({ timeout: 60000 }).then(() => true, () => false));
+    await llenar('cj-q-obs', 'Faltante de Q10.00 por investigar'); await page.getByTestId('cj-q-registrar').click(); await esperarResultado(page, 'FALTANTE (diferencia Q-10.00). No se ajustó nada.');
+    check('J05: el faltante queda registrado, el saldo no se ajustó y no hubo asientos', await contiene(`cj-saldo-${fid}`, 'Q700.00') && await cnt('cont_asientos') === as0 && await cnt('cont_caja_arqueo_lab', `fondo_id=${fid} AND resultado='FALTANTE'`) === 1);
+    await foto('j01-caja-chica');
+    // cierre exige arqueo sin diferencia
+    await page.getByTestId(`cj-cerrar-${fid}`).click(); check('J01: el cierre con un arqueo con diferencia se rechaza', await page.getByRole('alert').filter({ hasText: /arqueo sin diferencia/i }).first().waitFor({ timeout: 60000 }).then(() => true, () => false));
+    await llenar('cj-q-contado', '700.00'); await page.getByTestId('cj-q-registrar').click(); await esperarResultado(page, 'CUADRA'); await page.getByTestId(`cj-cerrar-${fid}`).click(); await esperarResultado(page, 'Fondo cerrado.');
+    check('J01: el fondo queda cerrado y la evidencia es inmutable', await cnt('cont_caja_fondo_lab', `id=${fid} AND estado='CERRADO'`) === 1 && (await http(ctxA, 'POST', `${CJ}/movimiento?entidad=${E}`, { fondoId: Number(fid), tipo: 'GASTO', monto: '1', descripcion: 'x', referencia: 'R' })).status === 409);
+    const aj = await http(ctxB, 'GET', `/api/empresas/qb/contabilidad/operaciones/caja?entidad=20`);
+    check('J01: la empresa ajena no ve los fondos de qa', aj.status !== 200 || !(aj.json.fondos ?? []).some(x => x.codigo === cod), aj.status);
   });
   if (insumos.clienteId) await enSeccion('D04 facturación recurrente', async () => {
     const RC = '/api/empresas/qa/contabilidad/operaciones/recurrentes';
