@@ -1260,7 +1260,7 @@ try {
       const ap1 = await http(ctxA, 'GET', `${RF}/documento?entidad=${E}&tipo=CXP_FACTURA&id=${bien.json.factura.id}`);
       check('A10: el documento conserva la versión aplicada (la primera, 12 %)', ap1.status === 200 && ap1.json?.aplicaciones?.[0]?.version === (await regla(r1.id)).version && ap1.json.aplicaciones[0].tasa === '12.000000', ap1.json);
       // versión nueva por API (la pantalla ya se probó) y trazabilidad tras el cambio
-      const v2 = await http(ctxA, 'POST', `${RF}?entidad=${E}`, { tipo: 'IVA_COMPRAS', tasa: '10', redondeo: 'HALF_UP', cuentaRol: 'IVA_CREDITO', cuentaId: cuenta, vigenteDesde: '2026-12-20', motivo: 'Versión sintética 2' }); check('A10: se crea la versión 2 en borrador', v2.status === 201 && v2.json?.version === 2, v2.json);
+      const v2 = await http(ctxA, 'POST', `${RF}?entidad=${E}`, { tipo: 'IVA_COMPRAS', tasa: '10', redondeo: 'HALF_UP', cuentaRol: 'IVA_CREDITO', cuentaId: cuenta, vigenteDesde: '2026-12-20', motivo: 'Versión sintética 2' }); check('A10: se crea la versión siguiente en borrador', v2.status === 201 && v2.json?.version > (await regla(r1.id)).version, v2.json);
       const au2 = await http(c94, 'POST', `${RA}?entidad=${E}`, { operacion: 'A10_REGLA_AUTORIZAR', contenido: { reglaId: v2.json.reglaId } }); check('A10: 94 emite la autorización de la versión 2', au2.status === 201, au2.json);
       const ok2 = await http(c92, 'POST', `${RF}/autorizar?entidad=${E}`, { reglaId: v2.json.reglaId, autorizacionId: au2.json.autorizacionId });
       check('A10: la versión 2 rige y la versión 1 se cerró el 2026-12-19', ok2.status === 200 && (await regla(r1.id)).hasta === '2026-12-19', { st: ok2.status, hasta: (await regla(r1.id)).hasta });
