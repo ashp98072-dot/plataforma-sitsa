@@ -11,6 +11,7 @@ import { pagarFacturasConDesembolsoCxp } from "../cxp/pago-tesoreria";
 import { huellaContenidoReversoDevolucion, acreditarDevolucionCompraLab, conciliarDevolucionesCompraLab, consultarDevolucionesCompraLab, declararDetalleCompraLab, registrarDevolucionCompraLab, revertirDevolucionCompraLab } from "../cxp/devolucion-compra";
 import { listarNotasCreditoCxp, registrarNotaCreditoCxp } from "../cxp/nota-credito";
 import { generarReporteCxp, reporteCxpAExcel } from "../cxp/reportes-cxp";
+import { cancelarEnvioLab, listarEnviosLab, prepararEnvioLab, previsualizarEnvioLab, procesarEnvioLab } from "../envio-documentos-lab";
 import { anularConstanciaLab, conciliarConstanciasLab, descargarConstanciaLab, emitirConstanciaLab, listarConstanciasLab } from "../constancias-retencion-lab";
 import { anularReglaFiscalLab, aplicacionesDocumentoLab, autorizarReglaFiscalLab, crearReglaFiscalLab, fijarExigenciaReglaLab, huellaReglaParaAutorizar, listarReglasFiscalesLab, prevalidarReglasLab, revocarReglaFiscalLab } from "../reglas-fiscales-lab";
 import { calendarioPagosCxp, crearProgramacionPagos, ejecutarLineaProgramacionLab, huellaProgramacionParaAutorizar, listarProgramacionesPagos, transicionarProgramacionPagos, vincularPagoProgramacion } from "../cxp/programacion-pagos";
@@ -74,6 +75,14 @@ export async function operacionesHttp(req: Request, slug: string, ruta: string[]
       if (b === "anular" && m === "POST") { const x = await cuerpo(req); return json(await anularConstanciaLab(e, ambito, { constanciaId: x.constanciaId, motivo: x.motivo })); }
       if (b === "conciliacion" && m === "GET") return json(await conciliarConstanciasLab(e, ambito, { desde: sp.get("desde"), hasta: sp.get("hasta") }));
       if (b === "descargar" && m === "GET") { const d = await descargarConstanciaLab(e, ambito, sp.get("id")); return new NextResponse(d.html, { headers: { "Content-Type": "text/html; charset=utf-8", "Content-Disposition": `attachment; filename="${d.numero}.html"`, "Cache-Control": "no-store" } }); }
+    }
+    // MIL-CONSOL-13 (D24): envío controlado de documentos con outbox y proveedor SIMULADO (no se envía correo real).
+    if (a === "envios") {
+      if (!b && m === "GET") return json(await listarEnviosLab(e, ambito));
+      if (b === "previsualizar" && m === "POST") return json(await previsualizarEnvioLab(e, ambito, await cuerpo(req)));
+      if (!b && m === "POST") return json(await prepararEnvioLab(e, ambito, await cuerpo(req)), 201);
+      if (b === "procesar" && m === "POST") { const x = await cuerpo(req); return json(await procesarEnvioLab(e, ambito, { envioId: x.envioId })); }
+      if (b === "cancelar" && m === "POST") { const x = await cuerpo(req); return json(await cancelarEnvioLab(e, ambito, { envioId: x.envioId, motivo: x.motivo })); }
     }
     // MIL-CONSOL-13 (A10/D13): reglas fiscales versionadas, SINTÉTICAS (laboratorio). El autorizador nunca lo indica el cliente.
     if (a === "reglas-fiscales") {

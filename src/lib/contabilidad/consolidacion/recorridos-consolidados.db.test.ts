@@ -50,6 +50,7 @@ import { guardarCondicion } from "@/lib/contabilidad/cxc/condiciones";
 import { confirmarIngresoBancario, anularConfirmacionBancaria } from "@/lib/facturacion/confirmaciones-bancarias";
 import { anularReglaFiscalLab, aplicacionesDocumentoLab, autorizarReglaFiscalLab, crearReglaFiscalLab, fijarExigenciaReglaLab, huellaReglaParaAutorizar, listarReglasFiscalesLab, prevalidarReglasLab, revocarReglaFiscalLab } from "@/lib/contabilidad/reglas-fiscales-lab";
 import { anularConstanciaLab, conciliarConstanciasLab, descargarConstanciaLab, emitirConstanciaLab, listarConstanciasLab } from "@/lib/contabilidad/constancias-retencion-lab";
+import { cancelarEnvioLab, listarEnviosLab, prepararEnvioLab, previsualizarEnvioLab, procesarEnvioLab } from "@/lib/contabilidad/envio-documentos-lab";
 import { crearFactura, emitirFactura, obtenerFactura, resumenFacturasPorMoneda } from "@/lib/facturacion/facturas";
 import { listarCuentasPorCobrar } from "@/lib/facturacion/cuentas-por-cobrar";
 import { listarAntiguedadCxc } from "@/lib/facturacion/antiguedad-cxc";
@@ -3040,6 +3041,64 @@ describe.skipIf(!habilitado)("MIL-CONSOL-01 E: recorridos de negocio sobre el es
     finally { await b.pool.query("UPDATE cxp_proveedor_fiscal SET sujeto_isr=0 WHERE empresa_id=1 AND entidad_id=10 AND proveedor_id=5"); }
     const arch = process.env.CONS_INSUMOS_ARCHIVO; const fs = await import("node:fs");
     if (arch) { const ins = JSON.parse(fs.readFileSync(arch, "utf8")); ins.o05 = { facturaIds: nav, retenciones: ["250.00", "300.00", "350.00"] }; fs.writeFileSync(arch, JSON.stringify(ins, null, 2)); }
+  }, 240000);
+
+  it("D24 (MIL-CONSOL-13 P2-C): envío controlado de documentos con bandeja de salida y proveedor SIMULADO — destinatario explícito, vista previa, idempotencia, intentos, reintento acotado, permisos y aislamiento; sin facturas, cobros ni asientos nuevos", async () => {
+    const CA93 = { ...CA, usuarioId: 93 }, CA94 = { ...CA, usuarioId: 94 }, CB = { ...CA, entidadId: 11 };
+    const rech = async (p: Promise<unknown>, codigo: string) => { await expect(p).rejects.toMatchObject({ codigo }); };
+    const idF = await facturaEmitida("2026-12-12", 150);
+    await b.pool.query("UPDATE cxp_proveedor_fiscal SET sujeto_isr=1 WHERE empresa_id=1 AND entidad_id=10 AND proveedor_id=5");
+    let fi = 0; try { fi = (await registrarFactura(1, 10, actor, { proveedorId: 5, serie: "D24", numero: "921", fechaDocumento: "2026-12-11", fechaVencimiento: "2027-02-14", baseNeto: "5000.00", ivaMonto: "600.00" })).factura.id; } finally { await b.pool.query("UPDATE cxp_proveedor_fiscal SET sujeto_isr=0 WHERE empresa_id=1 AND entidad_id=10 AND proveedor_id=5"); }
+    const con = await emitirConstanciaLab(1, CA, { facturaId: fi });
+    const dom = async () => ({ fact: await conteo("fact_facturas", "1=1"), as: await conteo("cont_asientos", "entidad_id=10"), pagos: await conteo("cxp_pagos", "estado<>'REVERSADO'"), cons: await conteo("cont_constancia_retencion_lab", "1=1"), env: await conteo("cont_envio_doc_lab", "entidad_id=10") });
+    const antes = await dom();
+    const F = (extra: Record<string, unknown> = {}) => ({ documentoTipo: "FACT_FACTURA", documentoId: idF, destinatario: "cliente@ejemplo.com", asunto: "Su factura", ...extra });
+    // 1. destinatario explícito y válido (sin lista, sin inyección de cabeceras); documentos propios y enviables
+    await rech(previsualizarEnvioLab(1, CA, F({ destinatario: "" })), "DESTINATARIO_REQUERIDO"); await rech(previsualizarEnvioLab(1, CA, F({ destinatario: undefined })), "DESTINATARIO_REQUERIDO");
+    for (const d of ["a@b", "a@b.com, c@d.com", "x@y.com\nBcc: z@w.com", "x y@z.com", "x@y.com;z@w.com"]) await rech(previsualizarEnvioLab(1, CA, F({ destinatario: d })), "DESTINATARIO_INVALIDO");
+    await rech(previsualizarEnvioLab(1, CA, F({ asunto: "Línea 1\\nBcc: x@y.com".replace("\\n", "\n") })), "CAMPO_INVALIDO"); await rech(previsualizarEnvioLab(1, CA, F({ documentoTipo: "ASIENTO" })), "CAMPO_INVALIDO");
+    await rech(previsualizarEnvioLab(1, CB, F()), "DOCUMENTO_NO_ENCONTRADO");   // otra entidad no ve el documento
+    // 2. vista previa: muestra el adjunto y no crea nada
+    const pv = await previsualizarEnvioLab(1, CA, F()); expect(pv).toMatchObject({ destinatario: "cliente@ejemplo.com", adjunto: expect.stringMatching(/^factura-.*\.html$/), proveedor: expect.stringContaining("SIMULADO") }); expect(pv.cuerpoAdjunto).toContain("no es el DTE certificado"); expect(pv.adjuntoSha256).toMatch(/^[0-9a-f]{64}$/);
+    expect((await dom()).env).toBe(antes.env);
+    // 3. preparar: permisos, idempotencia por clave y contenido
+    await expect(prepararEnvioLab(1, CA93, { ...F(), clave: "d24-clave-0001" })).rejects.toBeTruthy(); await rech(prepararEnvioLab(1, CA, { ...F(), clave: "corta" }), "CAMPO_INVALIDO");
+    const e1 = await prepararEnvioLab(1, CA, { ...F(), clave: "d24-clave-0001" }); expect(e1.repetido).toBe(false);
+    expect(await prepararEnvioLab(1, CA, { ...F(), clave: "d24-clave-0001" })).toEqual({ envioId: e1.envioId, repetido: true });
+    await rech(prepararEnvioLab(1, CA, { ...F({ asunto: "Otro asunto" }), clave: "d24-clave-0001" }), "CLAVE_REUTILIZADA");
+    await expect(procesarEnvioLab(1, CA93, { envioId: e1.envioId })).rejects.toBeTruthy(); await rech(procesarEnvioLab(1, CB, { envioId: e1.envioId }), "ENVIO_NO_ENCONTRADO");
+    // 4. envío con el proveedor simulado: una sola vez, aun con llamadas simultáneas
+    const corr = await Promise.allSettled([1, 2, 3, 4, 5].map(() => procesarEnvioLab(1, CA, { envioId: e1.envioId })));
+    const okc = corr.filter(x => x.status === "fulfilled").map(x => (x as PromiseFulfilledResult<{ mensajeId: string; yaEnviado: boolean }>).value); expect(okc.length).toBeGreaterThan(0); expect(new Set(okc.map(x => x.mensajeId)).size).toBe(1); expect(okc.filter(x => !x.yaEnviado).length).toBe(1);
+    expect(await conteo("cont_envio_doc_intento_lab", "envio_id=" + e1.envioId)).toBe(1);
+    expect(await procesarEnvioLab(1, CA, { envioId: e1.envioId })).toMatchObject({ estado: "ENVIADO", yaEnviado: true });
+    // 5. error transitorio → reintento manual acotado (3 intentos)
+    const e2 = await prepararEnvioLab(1, CA, { ...F({ destinatario: "falla@falla.test" }), clave: "d24-clave-0002" });
+    for (let i = 1; i <= 3; i++) expect(await procesarEnvioLab(1, CA, { envioId: e2.envioId })).toMatchObject({ estado: "FALLIDO", reintentable: i < 3 });
+    await rech(procesarEnvioLab(1, CA, { envioId: e2.envioId }), "INTENTOS_AGOTADOS"); expect(await conteo("cont_envio_doc_intento_lab", "envio_id=" + e2.envioId)).toBe(3);
+    // 6. rechazo permanente: no se reintenta
+    const e3 = await prepararEnvioLab(1, CA, { ...F({ destinatario: "x@rechaza.test" }), clave: "d24-clave-0003" });
+    expect(await procesarEnvioLab(1, CA, { envioId: e3.envioId })).toMatchObject({ estado: "FALLIDO", reintentable: false }); await rech(procesarEnvioLab(1, CA, { envioId: e3.envioId }), "NO_REINTENTABLE"); expect(await conteo("cont_envio_doc_intento_lab", "envio_id=" + e3.envioId)).toBe(1);
+    // 7. cancelar (con motivo) y reenvío explícito
+    const e4 = await prepararEnvioLab(1, CA, { ...F({ destinatario: "otro@ejemplo.com" }), clave: "d24-clave-0004" });
+    await rech(cancelarEnvioLab(1, CA, { envioId: e4.envioId, motivo: "" }), "CAMPO_INVALIDO"); await expect(cancelarEnvioLab(1, CA93, { envioId: e4.envioId, motivo: "Sin permiso" })).rejects.toBeTruthy();
+    await cancelarEnvioLab(1, CA, { envioId: e4.envioId, motivo: "Destinatario equivocado" }); await rech(procesarEnvioLab(1, CA, { envioId: e4.envioId }), "TRANSICION_INVALIDA"); await rech(cancelarEnvioLab(1, CA, { envioId: e1.envioId, motivo: "Ya enviado" }), "TRANSICION_INVALIDA");
+    const e5 = await prepararEnvioLab(1, CA, { ...F(), clave: "d24-clave-0005" }); const lst0 = await listarEnviosLab(1, CA); expect(lst0.envios.find(x => x.id === e5.envioId)).toMatchObject({ reenvio: true, estado: "PENDIENTE" });   // mismo destinatario que un envío previo: reenvío marcado
+    expect(await procesarEnvioLab(1, CA, { envioId: e5.envioId })).toMatchObject({ estado: "ENVIADO", yaEnviado: false });
+    // 8. constancia: se envía mientras esté EMITIDA; si se anula, el envío pendiente se bloquea
+    const C = (extra: Record<string, unknown> = {}) => ({ documentoTipo: "CONSTANCIA_RETENCION", documentoId: con.constanciaId, destinatario: "proveedor@ejemplo.com", asunto: "Constancia interna", ...extra });
+    expect((await previsualizarEnvioLab(1, CA, C())).cuerpoAdjunto).toContain("DOCUMENTO SINTÉTICO SIN VALIDEZ FISCAL");
+    const e6 = await prepararEnvioLab(1, CA, { ...C(), clave: "d24-clave-0006" });
+    await anularConstanciaLab(1, CA94, { constanciaId: con.constanciaId, motivo: "Anulada antes de enviarse" });
+    await rech(procesarEnvioLab(1, CA, { envioId: e6.envioId }), "DOCUMENTO_NO_ENVIABLE"); await rech(prepararEnvioLab(1, CA, { ...C(), clave: "d24-clave-0007" }), "DOCUMENTO_NO_ENVIABLE");
+    // 9. aislamiento, historial e inmutabilidad
+    expect((await listarEnviosLab(1, CB)).envios).toEqual([]); await expect(listarEnviosLab(1, CA93)).rejects.toBeTruthy();
+    const lst = await listarEnviosLab(1, CA); expect(lst.intentos.filter(x => x.envioId === e2.envioId).map(x => x.resultado)).toEqual(["TRANSITORIO", "TRANSITORIO", "TRANSITORIO"]);
+    await b.pool.query("UPDATE cont_envio_doc_lab SET destinatario='hack@evil.com', asunto='X', documento_id=999 WHERE id=?", [e1.envioId]);
+    expect((await b.pool.query<RowDataPacket[]>("SELECT destinatario FROM cont_envio_doc_lab WHERE id=?", [e1.envioId]))[0][0].destinatario).toBe("cliente@ejemplo.com");
+    await expect(b.pool.query("DELETE FROM cont_envio_doc_lab WHERE id=?", [e1.envioId])).rejects.toBeTruthy(); await expect(b.pool.query("UPDATE cont_envio_doc_intento_lab SET resultado='OK'")).rejects.toBeTruthy();
+    // 10. enviar o reenviar nunca crea facturas, cobros, asientos ni pagos
+    const d = await dom(); expect({ fact: d.fact, as: d.as, pagos: d.pagos, cons: d.cons }).toEqual({ fact: antes.fact, as: antes.as, pagos: antes.pagos, cons: antes.cons + 0 });
   }, 240000);
 
   it("N05 (MIL-CONSOL-12 P1-B): estados entre entidades — individual lado a lado, agregación informativa solo con compatibilidad, consolidación con eliminaciones BLOQUEADA, autorización por entidad, aislamiento y Excel", async () => {

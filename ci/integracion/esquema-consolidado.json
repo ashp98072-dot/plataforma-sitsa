@@ -88,6 +88,7 @@
   "sql/mil-autorizaciones-contenido-lab.sql",
   "sql/mil-reglas-fiscales-lab.sql",
   "sql/mil-constancias-retencion-lab.sql",
+  "sql/mil-envio-documentos-lab.sql",
   "sql/mil-cxc-devolucion-reserva-lab.sql",
   "sql/mil-cxc-limite-credito-lab.sql",
   "sql/mil-cxc-decision-credito-lab.sql",
