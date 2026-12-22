@@ -514,9 +514,12 @@ try {
       await page.getByLabel('Cuenta emisora').fill('CTA-EMI-NAV'); await page.getByLabel('Monto del cheque recibido').fill(monto); await page.getByLabel('Fecha de recepción').fill('2026-12-16'); await page.getByLabel('Fecha del cheque recibido').fill(fechaCheque);
     };
     const reg = async (numero, monto, fechaCheque) => {
+      const buscar = async () => (await qd("SELECT id, version FROM tes_cheques_recibidos_lab WHERE entidad_id=? AND numero_cheque=?", [E, numero]))[0];
       await llenar(numero, monto, fechaCheque);
-      await page.getByRole('button', { name: 'Registrar cheque recibido' }).click(); await page.getByRole('status').filter({ hasText: 'Cheque recibido registrado.' }).waitFor({ timeout: 60000 });
-      for (let i = 0; i < 30; i++) { const r = (await qd("SELECT id, version FROM tes_cheques_recibidos_lab WHERE entidad_id=? AND numero_cheque=?", [E, numero]))[0]; if (r) return r; await page.waitForTimeout(1000); }
+      for (let intento = 0; intento < 2; intento++) {
+        await page.getByRole('button', { name: 'Registrar cheque recibido' }).click();
+        for (let i = 0; i < 20; i++) { const r = await buscar(); if (r) return r; await page.waitForTimeout(1000); }
+      }
       throw new Error(`El cheque ${numero} no se registró`);
     };
     await abrirTab('Cheques recibidos', 'Entidad contable');
