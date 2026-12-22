@@ -1,6 +1,7 @@
 import { huellaReversoNotaParaAutorizar } from "@/lib/contabilidad/notas-reglas-fiscales-lab";
 import { emitirAutorizacionContenidoLab, listarAutorizacionesContenidoLab, revocarAutorizacionContenidoLab } from "@/lib/contabilidad/autorizaciones-contenido-lab";
-import { asignarRolControladoLab, estadoRolesLab, historialRolLab, huellaContenidoRevocacion, huellaContenidoRol, revocarRolControladoLab } from "@/lib/contabilidad/cuentas-rol-control-lab";
+import { consultaFinancieraCajaLab, desvincularOrigenCajaLab, vincularOrigenCajaLab } from "@/lib/contabilidad/caja-chica-vinculos-lab";
+import { asignarRolControladoLab, estadoRolesLab, inventarioRolesOperacionesLab, historialRolLab, huellaContenidoRevocacion, huellaContenidoRol, revocarRolControladoLab } from "@/lib/contabilidad/cuentas-rol-control-lab";
 import { huellaContenidoAjuste, huellaContenidoReverso, listarAjustesLab, registrarAjusteLab, revertirAjusteLab } from "@/lib/contabilidad/ajustes-contables-lab";
 import { NextResponse } from "next/server";
 import { requireTenantModulo } from "@/lib/tenant";
@@ -72,6 +73,7 @@ export async function operacionesHttp(req: Request, slug: string, ruta: string[]
     if (a === "ajustes" && !b && m === "POST") { const x = await cuerpo(req); sinAutorizadorCliente(x); return json(await registrarAjusteLab(e, g.session.username, ambito, { tipo: x.tipo, fecha: x.fecha, motivo: x.motivo, respaldoRef: x.respaldoRef, respaldoSha256: x.respaldoSha256, lineas: x.lineas, autorizacionId: x.autorizacionId ?? 0, autorizacionesAdicionales: x.autorizacionesAdicionales, clave: x.clave }), 201); }
     if (a === "ajustes" && b === "revertir" && m === "POST") { const x = await cuerpo(req); sinAutorizadorCliente(x); return json(await revertirAjusteLab(e, g.session.username, ambito, { ajusteId: x.ajusteId, fecha: x.fecha, motivo: x.motivo, autorizacionId: x.autorizacionId ?? 0 })); }
     if (a === "roles-control" && !b && m === "GET") return json(await estadoRolesLab(e, ambito));
+    if (a === "roles-control" && b === "inventario" && m === "GET") return json(await inventarioRolesOperacionesLab(e, ambito));   // MIL-CONSOL-15B C
     if (a === "roles-control" && b === "historial" && m === "GET") return json({ historial: await historialRolLab(e, ambito, String(sp.get("rol") ?? "")) });
     if (a === "roles-control" && b === "asignar" && m === "POST") { const x = await cuerpo(req); sinAutorizadorCliente(x); return json(await asignarRolControladoLab(e, ambito, { rol: x.rol, cuentaId: x.cuentaId, vigenteDesde: x.vigenteDesde, motivo: x.motivo, autorizacionId: x.autorizacionId ?? 0, clave: x.clave }), 201); }
     if (a === "roles-control" && b === "revocar" && m === "POST") { const x = await cuerpo(req); sinAutorizadorCliente(x); return json(await revocarRolControladoLab(e, ambito, { rol: x.rol, vigenteDesde: x.vigenteDesde, motivo: x.motivo, autorizacionId: x.autorizacionId ?? 0, clave: x.clave }), 201); }
@@ -136,6 +138,9 @@ export async function operacionesHttp(req: Request, slug: string, ruta: string[]
       if (b === "liquidar" && m === "POST") return json(await liquidarAnticipoLab(e, ambito, await cuerpo(req)));
       if (b === "arqueo" && m === "POST") return json(await registrarArqueoLab(e, ambito, await cuerpo(req)), 201);
       if (b === "cerrar" && m === "POST") return json(await cerrarFondoLab(e, ambito, await cuerpo(req)));
+      if (b === "financiero" && m === "GET") return json(await consultaFinancieraCajaLab(e, ambito));   // MIL-CONSOL-15B D
+      if (b === "vincular" && m === "POST") return json(await vincularOrigenCajaLab(e, ambito, await cuerpo(req)), 201);
+      if (b === "desvincular" && m === "POST") return json(await desvincularOrigenCajaLab(e, ambito, await cuerpo(req)));
     }
     // MIL-CONSOL-13 (A10/D13): reglas fiscales versionadas, SINTÉTICAS (laboratorio). El autorizador nunca lo indica el cliente.
     if (a === "reglas-fiscales") {

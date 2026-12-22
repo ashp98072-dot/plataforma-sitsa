@@ -21,6 +21,7 @@ export function CajaChicaPanel({ ctx }: { ctx: ContextoLab }) {
   const post = (ruta: string, body: unknown) => api(`${base}${ruta}?${ctx.q}`, { method: "POST", body });
   const run = (fn: () => Promise<unknown>, texto: (r: never) => string) => async () => { setError(""); setOk(""); try { const r = await fn(); await cargar(); setOk(texto(r as never)); } catch (e) { setError(msg(e)); } };
   return <div className="space-y-4"><Aviso error={error} ok={ok} />
+    <CajaFinancieraSeccion base={base} q={ctx.q} />
     <p role="note" data-testid="cj-aviso" className="font-semibold">Subauxiliar de control de laboratorio: no genera asientos. Un arqueo con faltante o sobrante se registra con su observación y NO se ajusta automáticamente.</p>
     <form className="grid max-w-xl gap-2 print:hidden" aria-label="Nuevo fondo" onSubmit={e => { e.preventDefault(); run(() => post("/fondo", { codigo: f.codigo, nombre: f.nombre, custodio: f.custodio, montoAutorizado: f.monto }), (r: { saldo: string }) => `Fondo abierto con saldo Q${r.saldo}.`)(); }}>
       <h2 className="text-lg font-semibold">Nuevo fondo de caja chica</h2>
@@ -71,4 +72,29 @@ export function CajaChicaPanel({ ctx }: { ctx: ContextoLab }) {
         <thead><tr>{["Id", "Sistema", "Contado", "Diferencia", "Resultado", "Observación"].map(h => <th key={h} scope="col" className={CLASE_TH}>{h}</th>)}</tr></thead>
         <tbody>{x.arqueos.map(v => <tr key={v.id} className="border-t border-[var(--border)]"><td className="p-2">{v.id}</td><td className="p-2">{v.saldoSistema}</td><td className="p-2">{v.contado}</td><td className="p-2">{v.diferencia}</td><td className="p-2">{v.resultado}</td><td className="p-2">{v.observacion ?? ""}</td></tr>)}</tbody></table></div></section>)}
     {d && !d.fondos.length && <p>Sin fondos.</p>}</div>;
+}
+
+type Fin = { fondos: { id: number; codigo: string; autorizado: string; entregado: string; utilizado: string; anticipado: string; liquidado: string; respaldado: string; diferenciaInformativa: string; correspondencia: string; origenes: { id: number; tipo: string; origenId: number; monto: string }[]; diferenciasArqueo: { id: number; diferencia: string; resultado: string; observacion: string | null }[] }[]; sinCorrespondencia: number[]; aviso: string };
+/** MIL-CONSOL-15B D: vínculo referencial con solicitudes de fondos/desembolsos de Tesorería y consulta financiera informativa (sin asientos ni desembolsos). */
+function CajaFinancieraSeccion({ base, q }: { base: string; q: string }) {
+  const [d, setD] = useState<Fin | null>(null), [error, setError] = useState(""), [ok, setOk] = useState(""), [v, setV] = useState({ fondoId: "", tipo: "SOLICITUD_FONDO", origenId: "", nota: "" }), [des, setDes] = useState({ vinculoId: "", motivo: "" });
+  const cargar = useCallback(async () => { try { setD(await api(`${base}/financiero?${q}`)); setError(""); } catch (e) { setError(msg(e)); } }, [base, q]);
+  useEffect(() => { api(`${base}/financiero?${q}`).then(setD).catch(e => setError(msg(e))); }, [base, q]);
+  const run = (fn: () => Promise<unknown>, t: string) => async () => { setError(""); setOk(""); try { await fn(); await cargar(); setOk(t); } catch (e) { setError(msg(e)); } };
+  return <section className="space-y-3" aria-label="Origen financiero de los fondos"><Aviso error={error} ok={ok} />
+    <h2 className="text-lg font-semibold">Origen financiero y consulta informativa</h2>
+    <p role="note" data-testid="cj-fin-aviso">{d?.aviso ?? "Consulta informativa."}</p>
+    <form className="grid max-w-xl gap-2 print:hidden" aria-label="Vincular origen" onSubmit={e => { e.preventDefault(); run(() => api(`${base}/vincular?${q}`, { method: "POST", body: { fondoId: Number(v.fondoId), tipo: v.tipo, origenId: Number(v.origenId), nota: v.nota || null, clave: `vinc-${v.fondoId}-${v.tipo}-${v.origenId}`.padEnd(8, "0") } }), "Origen vinculado (referencia, sin movimiento de dinero).")(); }}>
+      <label>Id del fondo <input data-testid="cj-v-fondo" inputMode="numeric" className={CLASE_CAMPO} value={v.fondoId} onChange={e => setV({ ...v, fondoId: e.target.value })} required /></label>
+      <label>Tipo de origen <select data-testid="cj-v-tipo" className={CLASE_CAMPO} value={v.tipo} onChange={e => setV({ ...v, tipo: e.target.value })}><option value="SOLICITUD_FONDO">Solicitud de fondos (TMS)</option><option value="DESEMBOLSO_TESORERIA">Desembolso de Tesorería</option></select></label>
+      <label>Id del origen <input data-testid="cj-v-origen" inputMode="numeric" className={CLASE_CAMPO} value={v.origenId} onChange={e => setV({ ...v, origenId: e.target.value })} required /></label>
+      <label>Nota <input data-testid="cj-v-nota" className={CLASE_CAMPO} value={v.nota} onChange={e => setV({ ...v, nota: e.target.value })} /></label>
+      <button data-testid="cj-v-vincular" className={CLASE_BOTON} type="submit">Vincular origen</button></form>
+    <form className="grid max-w-xl gap-2 print:hidden" aria-label="Desvincular origen" onSubmit={e => { e.preventDefault(); run(() => api(`${base}/desvincular?${q}`, { method: "POST", body: { vinculoId: Number(des.vinculoId), motivo: des.motivo } }), "Vínculo anulado.")(); }}>
+      <label>Id del vínculo <input data-testid="cj-d-id" inputMode="numeric" className={CLASE_CAMPO} value={des.vinculoId} onChange={e => setDes({ ...des, vinculoId: e.target.value })} required /></label>
+      <label>Motivo <input data-testid="cj-d-motivo" className={CLASE_CAMPO} value={des.motivo} onChange={e => setDes({ ...des, motivo: e.target.value })} required /></label>
+      <button data-testid="cj-d-btn" className={CLASE_BOTON} type="submit">Anular vínculo</button></form>
+    <div className={CLASE_TABLA}><table className="w-full text-left text-sm"><caption className="pb-2 text-left" data-testid="cj-fin-resumen">Fondos sin correspondencia financiera: {d ? d.sinCorrespondencia.length : "—"}</caption>
+      <thead><tr>{["Fondo", "Autorizado", "Entregado", "Utilizado", "Anticipado", "Liquidado", "Respaldado", "Diferencia informativa", "Correspondencia", "Orígenes", "Diferencias de arqueo"].map(h => <th key={h} scope="col" className={CLASE_TH}>{h}</th>)}</tr></thead>
+      <tbody>{d?.fondos.map(f => <tr key={f.id} data-testid={`cj-fin-${f.id}`} className="border-t border-[var(--border)]"><td className="p-2">{f.id} · {f.codigo}</td><td className="p-2">{f.autorizado}</td><td className="p-2">{f.entregado}</td><td className="p-2">{f.utilizado}</td><td className="p-2">{f.anticipado}</td><td className="p-2">{f.liquidado}</td><td className="p-2">{f.respaldado}</td><td className="p-2">{f.diferenciaInformativa}</td><td className="p-2">{f.correspondencia}</td><td className="p-2">{f.origenes.map(o => `#${o.id} ${o.tipo} ${o.origenId} (${o.monto})`).join("; ") || "—"}</td><td className="p-2">{f.diferenciasArqueo.map(a => `${a.resultado} ${a.diferencia}`).join("; ") || "—"}</td></tr>)}</tbody></table></div></section>;
 }

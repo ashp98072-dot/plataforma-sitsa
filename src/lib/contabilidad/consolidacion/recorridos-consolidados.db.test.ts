@@ -53,6 +53,7 @@ import { anularConstanciaLab, conciliarConstanciasLab, descargarConstanciaLab, e
 import { activarPoliticaLab, crearPoliticaLab, huellaPolitica, huellaPoliticaParaAutorizar, listarPoliticasLab, revocarPoliticaLab } from "@/lib/contabilidad/politicas-autorizacion-lab";
 import { diagnosticarSegregacionLab } from "@/lib/contabilidad/segregacion-diagnostico-lab";
 import { aprobarBorradorPartidaLab, cambiarEstadoPartidaRecurrenteLab, crearPartidaRecurrenteLab, descartarBorradorPartidaLab, generarBorradorPartidaLab, listarPartidasRecurrentesLab } from "@/lib/contabilidad/partidas-recurrentes-lab";
+import { consultaFinancieraCajaLab, desvincularOrigenCajaLab, vincularOrigenCajaLab } from "@/lib/contabilidad/caja-chica-vinculos-lab";
 import { cerrarFondoLab, crearFondoLab, entregarAnticipoLab, liquidarAnticipoLab, listarCajaLab, registrarArqueoLab, registrarMovimientoCajaLab, reversarMovimientoCajaLab } from "@/lib/contabilidad/caja-chica-lab";
 import { ejecutarRecurrenciasLab, cambiarEstadoRecurrenciaLab, crearRecurrenciaLab, generarBorradorPeriodoLab, listarRecurrenciasLab, previsualizarPeriodoLab } from "@/lib/contabilidad/facturacion-recurrente-lab";
 import { crearOcLab, huellaOcParaAutorizar, listarOcLab, modificarOcLab, recibirOcLab, transicionarOcLab, vincularFacturaOcLab } from "@/lib/contabilidad/ordenes-compra-lab";
@@ -64,6 +65,7 @@ import { exposicionCreditoTx } from "@/lib/contabilidad/cxc/exposicion-credito-l
 import { crearServicioFel } from "@/lib/fel/servicio";
 import { MockFelProvider } from "@/lib/fel/providers/mock";
 import { anularCobro, crearPlanCuotasLab, facturasPendientesCliente, registrarCobro } from "@/lib/facturacion/cobros";
+import { anularFactura as anularFacturaCxc } from "@/lib/facturacion/facturas";
 import { consultarExposicionCreditoLab, crearPoliticaCreditoLab, transicionarPoliticaCreditoLab } from "@/lib/contabilidad/cxc/limite-credito-lab";
 import { listarAnticiposLab, registrarAnticipoLab, reversarAnticipoIntegradoLab } from "@/lib/facturacion/anticipos-lab";
 import { aplicarAnticipoLab, reversarAplicacionAnticipoLab } from "@/lib/facturacion/aplicaciones-anticipo-lab";
@@ -123,7 +125,7 @@ import { acreditarDevolucionCompraLab, conciliarDevolucionesCompraLab, consultar
 import { desglosarNotaTx, huellaReversoNotaParaAutorizar, listarDesglosesNotaLab } from "@/lib/contabilidad/notas-reglas-fiscales-lab";
 import { emitirAutorizacionContenidoLab, listarAutorizacionesContenidoLab, revocarAutorizacionContenidoLab } from "@/lib/contabilidad/autorizaciones-contenido-lab";
 import { huellaContenidoAjuste, huellaContenidoReverso } from "@/lib/contabilidad/ajustes-contables-lab";
-import { estadoRolesLab, huellaContenidoRevocacion, huellaContenidoRol, revocarRolControladoLab } from "@/lib/contabilidad/cuentas-rol-control-lab";
+import { estadoRolesLab, inventarioRolesOperacionesLab, huellaContenidoRevocacion, huellaContenidoRol, revocarRolControladoLab } from "@/lib/contabilidad/cuentas-rol-control-lab";
 import { crearProgramacionPagos, ejecutarLineaProgramacionLab, huellaProgramacionParaAutorizar, transicionarProgramacionPagos } from "@/lib/contabilidad/cxp/programacion-pagos";
 import { proyeccionFlujoAExcel, proyeccionFlujoLab } from "@/lib/contabilidad/reportes/flujo-efectivo-lab";
 import { historialImportaciones, importarExtractoMapeado, previsualizarExtracto } from "@/lib/tesoreria/importar-extracto-mapeado";
@@ -593,6 +595,35 @@ describe.skipIf(!habilitado)("MIL-CONSOL-01 E: recorridos de negocio sobre el es
     expect(evs.length).toBeGreaterThanOrEqual(1);   // el asiento de la emisión (el del cobro cuelga del ingreso de Tesorería, verificado arriba)
     for (const e of evs) expect(Number(e.dd)).toBe(Number(e.hh));
     const mayor = await libroMayor(1, 10, K.cxc, { desde: "2026-12-01", hasta: "2026-12-31" }); expect(JSON.stringify(mayor)).toContain("1120");
+    // 8b. MIL-CONSOL-15B B: variantes sobre el mismo recorrido — rechazo de anulación con cobro/conciliación vigentes, desconciliación y reversión autorizadas, trazabilidad histórica y refacturación
+    const d8 = { cxc: await saldo(A, "1201"), cobros: await conteo("fact_cobros", "estado<>'ANULADO'"), asientos: await conteo("cont_asientos", "entidad_id=10") };
+    const intento = await anularFacturaCxc(actFact, fid, "Intento con cobro y conciliación vigentes"); expect(intento.ok, JSON.stringify(intento)).toBe(false);
+    expect((await q("SELECT estado_admin FROM fact_facturas WHERE id=?", [fid]))[0].estado_admin).not.toBe("Anulada");
+    await expect(anularCobro(actorCobro, 10, Number(cobro.cobro.id), "Intento con conciliación vigente")).rejects.toBeDefined();
+    expect({ cxc: await saldo(A, "1201"), cobros: await conteo("fact_cobros", "estado<>'ANULADO'"), asientos: await conteo("cont_asientos", "entidad_id=10") }).toEqual(d8);   // sin efectos parciales
+    const hcR = (await historialConciliacionesIngreso(A, { ingresoId: Number(ing.id ?? (await q("SELECT id FROM tes_ingresos_lab WHERE origen_tipo='CXC_COBRO' AND origen_id=?", [cobro.cobro.id]))[0].id) }))[0];
+    await deshacerConciliacionIngreso(A, U, hcR.id, { motivo: "Desconciliación sintética del reporte" });
+    await anularCobro(actorCobro, 10, Number(cobro.cobro.id), "Reversión sintética del cobro del reporte");
+    expect(await saldo(A, "1201")).toBe(antesCxc + 1120);   // cartera restituida exactamente (factura emitida, sin cobro)
+    expect(await conteo("fact_cobros", "estado<>'ANULADO'")).toBe(d8.cobros - 1);
+    expect(await conteo("fact_cobros", `id=${cobro.cobro.id} AND estado='ANULADO'`)).toBe(1);   // trazabilidad: el cobro anulado se conserva
+    expect(await conteo("rep_linea_facturas", `factura_id=${fid} AND vigente=1`)).toBeGreaterThan(0);   // el vínculo reporte→factura sigue vigente
+    const reintento = await generarBorradorDesdeReporte(actFact, rep, { fiscal: adaptadorMileniumLab, actorAprob: actAprob(92), fechaEmision: "2026-12-15", condicionPago: "CREDITO" as const });
+    expect(reintento, JSON.stringify(reintento)).toMatchObject({ estado: "REUTILIZADA", facturaId: fid });   // mientras la factura vigente exista no se factura de nuevo
+    const anSin = await anularFacturaCxc(actFact, fid, "Anulación sin anulación fiscal previa"); expect(anSin.ok).toBe(false);   // certificada: exige anulación fiscal (contrato existente)
+    const [docF] = await q("SELECT id FROM fel_documentos WHERE factura_id=? ORDER BY id DESC LIMIT 1", [fid]);
+    const af = await fel().anularDocumento({ empresaId: 1, usuarioId: 91, usuario: "u91" }, { documentoId: Number(docF.id), motivo: "Anulación fiscal simulada del reporte", claveSolicitud: `anul-${fid}-${Math.random().toString(16).slice(2)}`.padEnd(24, "0") });
+    expect(af, JSON.stringify(af)).toMatchObject({ resultado: "DOCUMENTO", documento: { estado: "ANULADO" } });
+    const anFinal = await anularFacturaCxc(actFact, fid, "Anulación sintética sin cobros vigentes");
+    expect(anFinal, JSON.stringify(anFinal)).toMatchObject({ ok: true, contabilizacion: { estado: "REVERTIDA" } });
+    {
+      expect(await saldo(A, "1201")).toBe(antesCxc);   // cartera y Mayor vuelven al origen
+      expect(await conteo("rep_linea_facturas", `factura_id=${fid} AND vigente=1`)).toBe(0);   // el vínculo vigente se libera; la fila anulada se conserva
+      expect(await conteo("rep_linea_facturas", `factura_id=${fid}`)).toBeGreaterThan(0);        // trazabilidad histórica
+      const re = await generarBorradorDesdeReporte(actFact, rep, { fiscal: adaptadorMileniumLab, actorAprob: actAprob(92), fechaEmision: "2026-12-16", condicionPago: "CREDITO" as const });
+      expect(re, JSON.stringify(re)).toMatchObject({ estado: "CREADA" }); expect((re as { facturaId: number }).facturaId).not.toBe(fid);   // refacturación solo tras anular la vigente; nueva factura, vínculo histórico conservado
+      expect(await conteo("rep_linea_facturas", "vigente=1 AND factura_id=" + (re as { facturaId: number }).facturaId)).toBeGreaterThan(0);
+    }
     // 9. Aislamiento: la empresa 2 no ve ni puede usar el reporte ni la factura
     const otra = await crearBorrador(b.pool, { usuarioId: 98, empresaId: 2, entidadIds: [20], fiscal: adaptadorMileniumLab }, { clienteId: clienteTms, entidadId: 20, periodoDesde: "2026-12-14", periodoHasta: "2026-12-18", planIds: [plan], clave: clave("bo") });
     expect(otra.ok, "otra empresa no puede incorporar el viaje").toBe(false);
@@ -2915,6 +2946,93 @@ describe.skipIf(!habilitado)("MIL-CONSOL-01 E: recorridos de negocio sobre el es
       await b.pool.query("UPDATE cont_fiscal_asignaciones SET vigente=0, puede_gestionar=0, puede_aprobar=0, puede_consultar=0 WHERE empresa_id=1 AND entidad_id=10 AND usuario_id=93");
     }
   }, 240000);
+
+  it("A09 (MIL-CONSOL-15B C): inventario de roles por operación — detecta configuraciones incompletas antes de operar, la revocación de un rol obligatorio las hace visibles y bloquea sin efectos parciales, aislado por entidad", async () => {
+    const CA93 = { ...CA, usuarioId: 93 }, CB = { ...CA, entidadId: 11 }, CX = { entidadId: 20, usuarioId: 98, admin: false }, CA92 = { ...CA, usuarioId: 92 }, CA94 = { ...CA, usuarioId: 94 };
+    await expect(inventarioRolesOperacionesLab(1, CA93)).rejects.toBeTruthy(); await expect(inventarioRolesOperacionesLab(1, CX)).rejects.toBeTruthy();
+    const inv = await inventarioRolesOperacionesLab(1, CA);
+    expect(inv.operaciones.length).toBeGreaterThanOrEqual(8);
+    for (const o of inv.operaciones) { expect(o.escritor.length).toBeGreaterThan(3); expect(o.roles.length).toBeGreaterThan(0); expect(o.configurados.length + o.faltantes.length).toBe(o.roles.length); }
+    const op = inv.operaciones.find(o => o.tipoEvento === "CXP_OBLIGACION_DIRECTA")!; expect(op.escritor).toContain("CxP"); expect(op.roles).toEqual(expect.arrayContaining(["GASTOS_OPERATIVOS", "PROVEEDORES"]));
+    // la entidad B se inventaría aparte (no hereda la configuración de A)
+    const invB = await inventarioRolesOperacionesLab(1, CB); expect(invB.entidadId).toBe(11);
+    // roles configurados → el inventario deja de marcarlos como faltantes; al revocar uno obligatorio vuelve a aparecer SIN_CUENTA
+    const cfg = async (rol: string, cod: string) => { const id = await cc(A, cod); const c = { rol, cuentaId: id, vigenteDesde: "2026-12-01", motivo: "Inventario 15B" }; const au = await emitirAutorizacionContenidoLab(1, CA92, "A09_ROL", huellaContenidoRol(c)); return asignarRolControladoLab(1, CA, { ...c, autorizacionId: au.autorizacionId, clave: clave("rc") }).catch(() => null); };
+    const est = await estadoRolesLab(1, CA); const gastoRol = est.roles.find(r => r.rol === "GASTOS_OPERATIVOS")!;
+    if (gastoRol.estado === "PENDIENTE") { await cfg("GASTOS_OPERATIVOS", "5101"); }
+    const inv2 = await inventarioRolesOperacionesLab(1, CA);
+    expect(inv2.operaciones.find(o => o.tipoEvento === "CXP_OBLIGACION_DIRECTA")!.faltantes.some(f => f.rol === "GASTOS_OPERATIVOS")).toBe(false);
+    const rv = { rol: "GASTOS_OPERATIVOS", vigenteDesde: "2026-12-20", motivo: "Revocación para el inventario 15B" };
+    const aRev = await emitirAutorizacionContenidoLab(1, CA94, "A09_REVOCACION", huellaContenidoRevocacion(rv));
+    await revocarRolControladoLab(1, CA, { ...rv, autorizacionId: aRev.autorizacionId, clave: clave("rv") });
+    const inv3 = await inventarioRolesOperacionesLab(1, CA);
+    expect(inv3.operaciones.find(o => o.tipoEvento === "CXP_OBLIGACION_DIRECTA")!.faltantes).toEqual(expect.arrayContaining([{ rol: "GASTOS_OPERATIVOS", motivo: "SIN_CUENTA" }]));
+    expect(inv3.incompletas).toBeGreaterThan(inv2.incompletas - 1);
+    expect(inv3.operaciones.find(o => o.tipoEvento === "CXP_OBLIGACION_DIRECTA")!.listoParaOperar).toBe(false);
+    expect(inv3.operaciones.find(o => o.tipoEvento === "CXP_OBLIGACION_DIRECTA")!.evidencia.some(e => e.rol === "GASTOS_OPERATIVOS" && e.accion === "DESACTIVAR" && e.autorizadoPor === 94)).toBe(true);
+    // restablece la configuración sintética para no afectar otras pruebas
+    await cfg("GASTOS_OPERATIVOS", "5101");
+    expect((await inventarioRolesOperacionesLab(1, CA)).operaciones.find(o => o.tipoEvento === "CXP_OBLIGACION_DIRECTA")!.faltantes.some(f => f.rol === "GASTOS_OPERATIVOS")).toBe(false);
+  }, 120000);
+
+  it("J01/J04/J05 (MIL-CONSOL-15B D): vínculo REFERENCIAL del fondo con solicitudes de fondos y desembolsos de Tesorería, consulta informativa, operaciones sin correspondencia y diferencias de arqueo — sin dinero, asientos, desembolsos ni anticipos nuevos", async () => {
+    const CA93 = { ...CA, usuarioId: 93 }, CB = { ...CA, entidadId: 11 }, CX = { entidadId: 20, usuarioId: 98, admin: false };
+    const rechaza = async (p: Promise<unknown>, codigo: string) => { const e = await p.then(() => null, x => x); expect(e, `debía rechazar ${codigo}`).not.toBeNull(); expect((e as { codigo?: string }).codigo).toBe(codigo); };
+    const base0 = { asientos: await conteo("cont_asientos", "1=1"), desembolsos: await conteo("tes_desembolsos", "1=1"), anticipos: await conteo("cont_caja_anticipo_lab", "1=1") };
+    const f = await crearFondoLab(1, CA, { codigo: `CV-${Date.now() % 100000}`, nombre: "Caja con origen", custodio: "Luis Gómez", montoAutorizado: "1000.00" });
+    const f2 = await crearFondoLab(1, CA, { codigo: `CW-${Date.now() % 100000}`, nombre: "Caja sin origen", custodio: "Rosa Díaz", montoAutorizado: "500.00" });
+    // orígenes existentes: una solicitud de fondos TMS autorizada y un desembolso de Tesorería autorizado (escritor real), más una solicitud pendiente y otra de otra entidad
+    const sol = async (cod: string, estado: string, ent: number | null) => Number((await b.pool.query<ResultSetHeader>("INSERT INTO tms_solicitudes_fondo (empresa_id, codigo, entidad_requirente_id, fecha_requerimiento, total, estado) VALUES (1,?,?,?,?,?)", [cod, ent, "2026-12-15", "600.00", estado]))[0].insertId);
+    const sA = await sol(`SF-15B-A-${Date.now() % 100000}`, "Autorizada", 10), sP = await sol(`SF-15B-P-${Date.now() % 100000}`, "Pendiente", 10), sB = await sol(`SF-15B-B-${Date.now() % 100000}`, "Autorizada", 11);
+    let d: Desembolso = await crearDesembolso(A, U, { cuentaBancariaId: banco, instrumento: "TRANSFERENCIA", moneda: "GTQ", monto: "400.00", fechaDocumento: "2026-12-15", beneficiarioTipo: "PROVEEDOR", beneficiarioRef: 5, beneficiarioNombre: "Proveedor 5", concepto: "Fondo de caja chica (referencia)", claveIdempotencia: clave("desc") });
+    const dBorr = await crearDesembolso(A, U, { cuentaBancariaId: banco, instrumento: "TRANSFERENCIA", moneda: "GTQ", monto: "50.00", fechaDocumento: "2026-12-15", beneficiarioTipo: "PROVEEDOR", beneficiarioRef: 5, beneficiarioNombre: "Proveedor 5", concepto: "Borrador sin autorizar", claveIdempotencia: clave("desb") });
+    const dBorrador = dBorr.id; d = await solicitarDesembolso(A, U, d.id, { version: d.version }); d = await autorizarDesembolso(A, U2, d.id, { version: d.version });
+    const base1 = { desembolsos: await conteo("tes_desembolsos", "1=1") };
+    // 1. validaciones, permisos y aislamiento
+    const v = (o: Record<string, unknown>) => ({ fondoId: f.id, tipo: "SOLICITUD_FONDO", origenId: sA, clave: clave("vin"), ...o });
+    await expect(vincularOrigenCajaLab(1, CA93, v({}))).rejects.toBeTruthy(); await expect(vincularOrigenCajaLab(1, CX, v({}))).rejects.toBeTruthy();
+    await rechaza(vincularOrigenCajaLab(1, CA, v({ tipo: "OTRO" })), "CAMPO_INVALIDO");
+    await rechaza(vincularOrigenCajaLab(1, CA, v({ origenId: sP })), "ORIGEN_NO_VALIDO");   // pendiente: no es origen
+    await rechaza(vincularOrigenCajaLab(1, CA, v({ origenId: sB })), "ORIGEN_OTRA_ENTIDAD");
+    await rechaza(vincularOrigenCajaLab(1, CA, v({ origenId: 99999999 })), "ORIGEN_NO_ENCONTRADO");
+    await rechaza(vincularOrigenCajaLab(1, CB, v({})), "FONDO_NO_ENCONTRADO");   // otra entidad no alcanza el fondo
+    await rechaza(vincularOrigenCajaLab(1, CA, v({ tipo: "DESEMBOLSO_TESORERIA", origenId: dBorrador, fondoId: f.id })), "ORIGEN_NO_VALIDO");   // un desembolso en borrador no es origen
+    // 2. vínculos válidos: idempotentes por clave; un origen vigente respalda a UN solo fondo
+    const k1 = clave("vin"), v1 = await vincularOrigenCajaLab(1, CA, v({ clave: k1, nota: "Solicitud autorizada de TMS" }));
+    expect(v1.repetido).toBe(false); expect((await vincularOrigenCajaLab(1, CA, v({ clave: k1, nota: "Solicitud autorizada de TMS" }))).repetido).toBe(true);
+    await rechaza(vincularOrigenCajaLab(1, CA, v({ clave: k1, origenId: sB })), "CLAVE_REUTILIZADA");
+    await rechaza(vincularOrigenCajaLab(1, CA, v({ fondoId: f2.id })), "ORIGEN_YA_VINCULADO");
+    const v2 = await vincularOrigenCajaLab(1, CA, v({ tipo: "DESEMBOLSO_TESORERIA", origenId: d.id }));
+    // 3. sin dinero ni efectos: no hay asientos, desembolsos ni anticipos nuevos por vincular
+    expect({ asientos: await conteo("cont_asientos", "1=1"), desembolsos: await conteo("tes_desembolsos", "1=1"), anticipos: await conteo("cont_caja_anticipo_lab", "1=1") }).toEqual({ asientos: base0.asientos, desembolsos: base1.desembolsos, anticipos: base0.anticipos });
+    expect((await b.pool.query<RowDataPacket[]>("SELECT COUNT(*) n FROM cont_caja_mov_lab WHERE fondo_id=?", [f.id]))[0][0].n).toBe(1);   // solo la apertura
+    // 4. consulta financiera informativa: autorizado, entregado, utilizado, anticipado, liquidado, respaldado y diferencia informativa
+    await registrarMovimientoCajaLab(1, CA, { fondoId: f.id, tipo: "GASTO", monto: "100.00", descripcion: "Papelería", referencia: "FAC-15B-1" });
+    const an = await entregarAnticipoLab(1, CA, { fondoId: f.id, colaborador: "Mario", motivo: "Compras menores", monto: "200.00" }); await liquidarAnticipoLab(1, CA, { anticipoId: an.id, gastos: [{ descripcion: "Compras menores", referencia: "LIQ-15B-1", monto: "150.00" }], devuelto: "50.00" });
+    const fin = await consultaFinancieraCajaLab(1, CA), ff = fin.fondos.find(x => x.id === f.id)!, f2f = fin.fondos.find(x => x.id === f2.id)!;
+    expect(ff).toMatchObject({ autorizado: "1000.00", entregado: "1000.00", utilizado: "250.00", anticipado: "200.00", liquidado: "200.00", respaldado: "1000.00", diferenciaInformativa: "0.00", correspondencia: "RESPALDADO" });
+    expect(ff.origenes.map(o => o.tipo).sort()).toEqual(["DESEMBOLSO_TESORERIA", "SOLICITUD_FONDO"]);
+    expect(f2f).toMatchObject({ correspondencia: "SIN_ORIGEN_FINANCIERO", respaldado: "0.00" }); expect(fin.sinCorrespondencia).toContain(f2.id);   // operación sin correspondencia financiera
+    // 5. diferencias de arqueo: se registran y se consultan, sin ajuste ni asiento
+    const aq = await registrarArqueoLab(1, CA, { fondoId: f.id, contado: "10.00", observacion: "Faltante detectado en el arqueo" });
+    expect(aq.resultado).toBe("FALTANTE");
+    const fin2 = (await consultaFinancieraCajaLab(1, CA)).fondos.find(x => x.id === f.id)!;
+    expect(fin2.diferenciasArqueo.some(x => x.resultado === "FALTANTE")).toBe(true); expect(await conteo("cont_asientos", "1=1")).toBe(base0.asientos);
+    // 6. aislamiento y consulta por permiso
+    expect((await consultaFinancieraCajaLab(1, CB)).fondos.some(x => x.id === f.id)).toBe(false);
+    await expect(consultaFinancieraCajaLab(1, CA93)).rejects.toBeTruthy(); await expect(consultaFinancieraCajaLab(1, CX)).rejects.toBeTruthy();
+    // 7. concurrencia: el mismo origen hacia dos fondos a la vez → solo uno gana
+    const sC = await sol(`SF-15B-C-${Date.now() % 100000}`, "Autorizada", 10);
+    const rr = await Promise.allSettled([vincularOrigenCajaLab(1, CA, v({ origenId: sC, fondoId: f.id })), vincularOrigenCajaLab(1, CA, v({ origenId: sC, fondoId: f2.id }))]);
+    expect(rr.filter(x => x.status === "fulfilled")).toHaveLength(1);
+    // 8. anulación del vínculo con motivo: libera el origen, conserva la evidencia y no se borra
+    await expect(desvincularOrigenCajaLab(1, CA, { vinculoId: v1.vinculoId, motivo: "x" })).rejects.toBeTruthy();
+    await desvincularOrigenCajaLab(1, CA, { vinculoId: v1.vinculoId, motivo: "Vínculo anulado por la prueba" });
+    await rechaza(desvincularOrigenCajaLab(1, CA, { vinculoId: v1.vinculoId, motivo: "Vínculo anulado otra vez" }), "YA_ANULADO");
+    await expect(b.pool.query("DELETE FROM cont_caja_vinculo_lab WHERE id=?", [v1.vinculoId])).rejects.toBeTruthy();
+    expect((await vincularOrigenCajaLab(1, CA, v({ fondoId: f2.id }))).repetido).toBe(false);   // el origen liberado puede respaldar a otro fondo
+    expect(v2.vinculoId).toBeGreaterThan(0);
+  }, 120000);
 
   it("C02 (MIL-CONSOL-13 P2-A): órdenes de compra — OC → autorización por contenido de otra persona → recepción parcial/total → vínculo con la factura CxP hasta el valor recibido; la OC no crea gasto, obligación ni asiento", async () => {
     const CA92 = { ...CA, usuarioId: 92 }, CA93 = { ...CA, usuarioId: 93 }, CA94 = { ...CA, usuarioId: 94 }, CB = { ...CA, entidadId: 11 };

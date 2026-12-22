@@ -6,6 +6,7 @@ import { Aviso, CLASE_BOTON, CLASE_CAMPO, CLASE_TABLA, CLASE_TH, nuevaClave } fr
 
 type Rol = { rol: string; estado: string; cuentaId: number | null; codigo: string | null; nombre: string | null };
 type Cuenta = { id: number; codigo: string; nombre: string };
+type Inv = { operaciones: { tipoEvento: string; escritor: string; reglaVigente: boolean; habilitada: boolean; roles: string[]; faltantes: { rol: string; motivo: string }[]; listoParaOperar: boolean; evidencia: { rol: string; autorizadoPor: number; accion: string }[] }[]; incompletas: number; aviso: string };
 type Hist = { id: number; accion: string; anterior: number | null; nueva: number | null; vigenteDesde: string; motivo: string; hechoPor: number; autorizadoPor: number };
 
 function Roles({ ctx }: { ctx: ContextoLab }) {
@@ -13,10 +14,12 @@ function Roles({ ctx }: { ctx: ContextoLab }) {
   const [sel, setSel] = useState(""), [cuentaId, setCuentaId] = useState(""), [vigente, setVigente] = useState(""), [motivo, setMotivo] = useState(""), [autId, setAutId] = useState(""), [clave, setClave] = useState(() => nuevaClave("rol"));
   const [hist, setHist] = useState<Hist[]>([]), [rev, setRev] = useState(""), [revVig, setRevVig] = useState(""), [revMotivo, setRevMotivo] = useState(""), [revAut, setRevAut] = useState(""), [revClave, setRevClave] = useState(() => nuevaClave("rev"));
   const base = `${ctx.raiz}/operaciones/roles-control`;
+  const [inv, setInv] = useState<Inv | null>(null);
   const [ver, setVer] = useState(0), cargar = async () => setVer(v => v + 1);
   useEffect(() => {
     let vivo = true;
     api(`${base}?${ctx.q}`).then(d => { if (vivo) { setRoles(d.roles); setCuentas(d.cuentasValidas); } }).catch(e => { if (vivo) setError(e.message); });
+    api(`${base}/inventario?${ctx.q}`).then(d => { if (vivo) setInv(d); }).catch(e => { if (vivo) setError(e.message); });
     return () => { vivo = false; };
   }, [base, ctx.q, ver]);
   const contenido = JSON.stringify({ rol: sel, cuentaId: Number(cuentaId), vigenteDesde: vigente, motivo: motivo.trim() });
@@ -35,6 +38,9 @@ function Roles({ ctx }: { ctx: ContextoLab }) {
   const pend = roles.filter(r => r.estado === "PENDIENTE").length;
   return <section className="space-y-3">
     <Aviso error={error} ok={ok} />
+    {inv && <div className={CLASE_TABLA}><table className="w-full text-left text-sm"><caption data-testid="inv-resumen" className="pb-2 text-left">Inventario por operación: {inv.incompletas} operación(es) con configuración incompleta de {inv.operaciones.length}. {inv.aviso}</caption>
+      <thead><tr>{["Operación", "Escritor propietario", "Roles requeridos", "Faltantes", "Listo", "Autorizó"].map(h => <th key={h} scope="col" className={CLASE_TH}>{h}</th>)}</tr></thead>
+      <tbody>{inv.operaciones.map(o => <tr key={o.tipoEvento} data-testid={`inv-${o.tipoEvento}`} className="border-t border-[var(--border)]"><td className="p-2">{o.tipoEvento}</td><td className="p-2">{o.escritor}</td><td className="p-2">{o.roles.join(", ")}</td><td className="p-2">{o.faltantes.length ? o.faltantes.map(f => `${f.rol} (${f.motivo})`).join(", ") : "—"}</td><td className="p-2">{o.listoParaOperar ? "Sí" : "No"}</td><td className="p-2">{o.evidencia.map(e => `${e.rol}: usuario ${e.autorizadoPor}`).join("; ") || "—"}</td></tr>)}</tbody></table></div>}
     <p data-testid="roles-pendientes">{pend} rol(es) pendiente(s) de configuración de {roles.length}.</p>
     <div className={CLASE_TABLA}><table className="w-full text-left"><thead><tr><th className={CLASE_TH}>Rol</th><th className={CLASE_TH}>Estado</th><th className={CLASE_TH}>Cuenta</th><th /></tr></thead><tbody>
       {roles.map(r => <tr key={r.rol} data-testid={`rol-${r.rol}`}><td>{r.rol}</td><td>{r.estado}</td><td>{r.codigo ? `${r.codigo} — ${r.nombre}` : "—"}</td>

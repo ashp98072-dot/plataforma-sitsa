@@ -16,6 +16,7 @@ import { ROLES_CONTABLES } from "@/lib/contabilidad/cuentas-rol";
 import { ROLES_MOTOR } from "@/lib/contabilidad/evento-snapshot";
 import { conTx, exigirGestionTx } from "@/lib/contabilidad/estados/estados";
 import { esLaboratorioTx } from "@/lib/contabilidad/motor";
+import { CATALOGO, EVENTOS_BAJA_VARIANTES, EVENTOS_CXP } from "@/lib/contabilidad/operaciones/catalogo";
 import { ErrorOperaciones } from "@/lib/contabilidad/operaciones/operaciones";
 
 const ROLES = [...ROLES_CONTABLES, ...ROLES_MOTOR] as readonly string[];
@@ -147,5 +148,41 @@ export async function estadoRolesLab(empresaId: number, ambito: AmbitoContable) 
       roles: (ROLES as string[]).map(rol => { const a = m.get(rol); return { rol, estado: a ? "CONFIGURADO" : "PENDIENTE", cuentaId: a ? Number(a.cuenta_id) : null, codigo: a ? String(a.codigo) : null, nombre: a ? String(a.nombre) : null }; }),
       cuentasValidas: cand.map(x => ({ id: Number(x.id), codigo: String(x.codigo), nombre: String(x.nombre) })),
     };
+  });
+}
+
+/**
+ * A09 (MIL-CONSOL-15B C): INVENTARIO de roles por operación, leído de las mismas semillas/reglas que usan los escritores contables.
+ * Por cada operación: escritor propietario, roles requeridos (regla vigente de la entidad; si no existe, la semilla del catálogo), roles configurados y faltantes
+ * (sin cuenta activa o con cuenta inactiva/no imputable), habilitación por entidad y evidencia de la última autorización del cambio de cuenta. Solo lectura; no asigna cuentas.
+ */
+export async function inventarioRolesOperacionesLab(empresaId: number, ambito: AmbitoContable) {
+  const operaciones: { tipoEvento: string; escritor: string; semilla: string[] }[] = [
+    ...CATALOGO.filter(p => p.adaptador).map(p => ({ tipoEvento: p.adaptador!.tipoEvento, escritor: `${p.modulo} · ${p.fuente}`, semilla: p.adaptador!.lineas.map(l => l.rol) })),
+    ...EVENTOS_BAJA_VARIANTES.map(e => ({ tipoEvento: e.tipoEvento, escritor: "Activos fijos · bajas", semilla: e.lineas.map(l => l.rol) })),
+    ...EVENTOS_CXP.map(e => ({ tipoEvento: e.tipoEvento, escritor: "Cuentas por pagar (CxP)", semilla: e.lineas.map(l => l.rol) })),
+  ];
+  return conTx(async c => {
+    const b = await autorizarFiscalB1Tx(c, { usuarioId: ambito.usuarioId, empresaId, entidadId: ambito.entidadId, accion: "consulta" });
+    if (!b.permitido) throw new ErrorOperaciones("El usuario no tiene autorización fiscal vigente para esta entidad.", "SIN_AUTORIZACION_FISCAL", 403);
+    const [cfg] = await c.query<RowDataPacket[]>("SELECT rol, cuenta_id, activa FROM cont_cuentas_rol WHERE empresa_id=? AND entidad_id=?", [empresaId, ambito.entidadId]);
+    const asig = new Map(cfg.filter(x => Number(x.activa) === 1).map(x => [String(x.rol), Number(x.cuenta_id)]));
+    const validez = new Map<string, string>();
+    for (const [rol, cuenta] of asig) { try { await cuentaImputableTx(c, empresaId, ambito.entidadId, cuenta); validez.set(rol, "OK"); } catch (e) { validez.set(rol, (e as { codigo?: string }).codigo ?? "CUENTA_INVALIDA"); } }
+    const [ev] = await c.query<RowDataPacket[]>("SELECT h.rol, h.accion, h.autorizado_por, h.hecho_por, DATE_FORMAT(h.vigente_desde,'%Y-%m-%d') vd FROM cont_cuentas_rol_hist_lab h JOIN (SELECT rol, MAX(id) mid FROM cont_cuentas_rol_hist_lab WHERE empresa_id=? AND entidad_id=? GROUP BY rol) u ON u.mid=h.id", [empresaId, ambito.entidadId]);
+    const evid = new Map(ev.map(x => [String(x.rol), { accion: String(x.accion), autorizadoPor: Number(x.autorizado_por), hechoPor: Number(x.hecho_por), vigenteDesde: String(x.vd) }]));
+    const [hab] = await c.query<RowDataPacket[]>("SELECT tipo_evento FROM cont_op_habilitadas WHERE empresa_id=? AND entidad_id=? AND habilitada=1", [empresaId, ambito.entidadId]).catch(() => [[] as RowDataPacket[]] as unknown as [RowDataPacket[]]);
+    const habilitadas = new Set(hab.map(x => String(x.tipo_evento)));
+    const [reg] = await c.query<RowDataPacket[]>(`SELECT r.tipo_evento, l.rol FROM cont_regla_lineas l JOIN cont_reglas r ON r.id=l.regla_id WHERE r.empresa_id=? AND r.entidad_id=? AND r.estado IN ('APROBADA','SINTETICA')
+      AND r.version=(SELECT MAX(r2.version) FROM cont_reglas r2 WHERE r2.empresa_id=r.empresa_id AND r2.entidad_id=r.entidad_id AND r2.tipo_evento=r.tipo_evento AND r2.estado IN ('APROBADA','SINTETICA'))`, [empresaId, ambito.entidadId]);
+    const deRegla = new Map<string, Set<string>>(); for (const x of reg) { const k = String(x.tipo_evento); (deRegla.get(k) ?? deRegla.set(k, new Set()).get(k)!).add(String(x.rol)); }
+    const filas = operaciones.map(o => {
+      const roles = [...(deRegla.get(o.tipoEvento) ?? new Set(o.semilla))].sort(), reglaVigente = deRegla.has(o.tipoEvento);
+      const faltantes = roles.filter(r => !asig.has(r) || validez.get(r) !== "OK").map(r => ({ rol: r, motivo: !asig.has(r) ? "SIN_CUENTA" : validez.get(r)! }));
+      return { tipoEvento: o.tipoEvento, escritor: o.escritor, reglaVigente, habilitada: habilitadas.has(o.tipoEvento), roles, configurados: roles.filter(r => asig.has(r) && validez.get(r) === "OK"), faltantes,
+        listoParaOperar: reglaVigente && faltantes.length === 0, evidencia: roles.map(r => ({ rol: r, ...(evid.get(r) ?? null) })).filter(x => "autorizadoPor" in x) };
+    });
+    return { entidadId: ambito.entidadId, operaciones: filas, incompletas: filas.filter(f => f.faltantes.length > 0).length,
+      aviso: "Inventario de solo lectura. No asigna cuentas ni inventa cuentas empresariales: las asignaciones de laboratorio requieren autorización de otra persona." };
   });
 }
