@@ -2128,7 +2128,7 @@ describe.skipIf(!habilitado)("MIL-CONSOL-01 E: recorridos de negocio sobre el es
     await rech(actualizarCuentaBancaria(A, U, nueva.id, { cuentaContableId: c1 }), "CAMPO_INMUTABLE");
     await expect(actualizarCuentaBancaria(B, U, nueva.id, { alias: "Cruce" })).rejects.toBeDefined();
     // compromiso abierto: un desembolso sin liquidar impide desactivar (no se pierde ni altera el historial)
-    let d: Desembolso = await crearDesembolso(A, U, { cuentaBancariaId: nueva.id, instrumento: "TRANSFERENCIA", moneda: "GTQ", monto: "10.00", fechaDocumento: "2026-12-18", beneficiarioTipo: "PROVEEDOR", beneficiarioRef: 5, beneficiarioNombre: "Proveedor 5", concepto: "Compromiso G01", claveIdempotencia: clave("des") });
+    const d: Desembolso = await crearDesembolso(A, U, { cuentaBancariaId: nueva.id, instrumento: "TRANSFERENCIA", moneda: "GTQ", monto: "10.00", fechaDocumento: "2026-12-18", beneficiarioTipo: "PROVEEDOR", beneficiarioRef: 5, beneficiarioNombre: "Proveedor 5", concepto: "Compromiso G01", claveIdempotencia: clave("des") });
     await rech(actualizarCuentaBancaria(A, U, nueva.id, { activa: false }), "DESEMBOLSOS_ABIERTOS");
     expect((await listarCuentasBancarias(A)).find(x => x.id === nueva.id)?.activa).toBe(true);
     await anularDesembolso(A, U, d.id, { version: d.version, motivo: "Libera la cuenta G01" });
@@ -3188,6 +3188,10 @@ describe.skipIf(!habilitado)("MIL-CONSOL-01 E: recorridos de negocio sobre el es
       const ncA = await nota(fNav, "NOTA_CREDITO", "100.00", "c14-nav-nc-uno-001");
       const arch = process.env.CONS_INSUMOS_ARCHIVO; const fs = await import("node:fs");
       if (arch) { const ins = JSON.parse(fs.readFileSync(arch, "utf8")); ins.p0b = { facturaId: fNav, efectoAplicarId: Number(ncA.ef.id), efectoRevertirId: Number(revB.id) }; fs.writeFileSync(arch, JSON.stringify(ins, null, 2)); }
+      // 8b. el reporte cartera vs Mayor reconoce los efectos que SÍ tienen asiento: sin residuo no explicado (el CI del navegador lo consulta con esta base)
+      const dif = await diferenciaCarteraMayor(1, CA94);
+      expect(dif.residuoNoExplicado, JSON.stringify(dif)).toBe("0.00");
+      expect(dif.porEfecto.some(x => x.conAsiento === true), "los efectos asentados de esta prueba").toBe(true);
       // 9. limpieza: se retiran las reglas y la exigencia para no alterar el resto de la suite
       for (const id of [reglaV, reglaC]) await revocarReglaFiscalLab(1, CA94, { reglaId: id, motivo: "Fin de la prueba MIL-CONSOL-14" });
       await fijarExigenciaReglaLab(1, CA94, { tipo: "IVA_VENTAS", activa: false }); await fijarExigenciaReglaLab(1, CA94, { tipo: "IVA_COMPRAS", activa: false });
