@@ -50,6 +50,7 @@ import { guardarCondicion } from "@/lib/contabilidad/cxc/condiciones";
 import { confirmarIngresoBancario, anularConfirmacionBancaria } from "@/lib/facturacion/confirmaciones-bancarias";
 import { anularReglaFiscalLab, aplicacionesDocumentoLab, autorizarReglaFiscalLab, crearReglaFiscalLab, fijarExigenciaReglaLab, huellaReglaParaAutorizar, listarReglasFiscalesLab, prevalidarReglasLab, revocarReglaFiscalLab } from "@/lib/contabilidad/reglas-fiscales-lab";
 import { anularConstanciaLab, conciliarConstanciasLab, descargarConstanciaLab, emitirConstanciaLab, listarConstanciasLab } from "@/lib/contabilidad/constancias-retencion-lab";
+import { activarPoliticaLab, crearPoliticaLab, huellaPolitica, huellaPoliticaParaAutorizar, listarPoliticasLab, revocarPoliticaLab } from "@/lib/contabilidad/politicas-autorizacion-lab";
 import { diagnosticarSegregacionLab } from "@/lib/contabilidad/segregacion-diagnostico-lab";
 import { aprobarBorradorPartidaLab, cambiarEstadoPartidaRecurrenteLab, crearPartidaRecurrenteLab, descartarBorradorPartidaLab, generarBorradorPartidaLab, listarPartidasRecurrentesLab } from "@/lib/contabilidad/partidas-recurrentes-lab";
 import { cerrarFondoLab, crearFondoLab, entregarAnticipoLab, liquidarAnticipoLab, listarCajaLab, registrarArqueoLab, registrarMovimientoCajaLab, reversarMovimientoCajaLab } from "@/lib/contabilidad/caja-chica-lab";
@@ -2757,6 +2758,91 @@ describe.skipIf(!habilitado)("MIL-CONSOL-01 E: recorridos de negocio sobre el es
     // solo lectura
     expect(await conteo("cont_fiscal_asignaciones", "1=1")).toBe(asig0);
   }, 120000);
+
+  it("A14/A15/R03 (MIL-CONSOL-15 P0-C): políticas sintéticas versionadas de autorización por importe — solo añaden requisitos, se validan al ejecutar, rango/versión/historial/revocación, sin efectos parciales y aisladas por entidad", async () => {
+    const CA92 = { ...CA, usuarioId: 92 }, CA93 = { ...CA, usuarioId: 93 }, CA94 = { ...CA, usuarioId: 94 }, CB = { ...CA, entidadId: 11 }, CX = { entidadId: 20, usuarioId: 98, admin: false };
+    const gasto = await cc(A, "5101"), banco1 = await cc(A, "1101");
+    const L = (m: number) => [{ cuentaId: gasto, debe: m, haber: 0 }, { cuentaId: banco1, debe: 0, haber: m }];
+    const aj = (m: number) => ({ tipo: "RECLASIFICACION", fecha: "2026-12-18", motivo: `Ajuste con política ${m}`, respaldoRef: "DOC-POL-0001", lineas: L(m), clave: clave("pol") });
+    const emitir = async (CU: typeof CA, e: ReturnType<typeof aj>) => (await emitirAutorizacionContenidoLab(1, CU, "B14_AJUSTE", huellaContenidoAjuste(e as never))).autorizacionId;
+    // validaciones de creación: no reduce el mínimo (1 autorización), solo operaciones soportadas, sin permiso
+    await expect(crearPoliticaLab(1, CA, { operacion: "B14_AJUSTE", montoDesde: "1000", montoHasta: null, autorizacionesRequeridas: 1 })).rejects.toMatchObject({ codigo: "NIVELES_INVALIDOS" });
+    await expect(crearPoliticaLab(1, CA, { operacion: "A09_ROL", montoDesde: "1000", montoHasta: null, autorizacionesRequeridas: 2 })).rejects.toMatchObject({ codigo: "OPERACION_NO_SOPORTADA" });
+    await expect(crearPoliticaLab(1, CA, { operacion: "B14_AJUSTE", montoDesde: "1000", montoHasta: "900", autorizacionesRequeridas: 2 })).rejects.toBeTruthy();
+    await expect(crearPoliticaLab(1, CA93, { operacion: "B14_AJUSTE", montoDesde: "1000", montoHasta: null, autorizacionesRequeridas: 2 })).rejects.toBeTruthy();
+    await expect(crearPoliticaLab(1, CX, { operacion: "B14_AJUSTE", montoDesde: "1000", montoHasta: null, autorizacionesRequeridas: 2 })).rejects.toBeTruthy();
+    const p1 = await crearPoliticaLab(1, CA, { operacion: "B14_AJUSTE", montoDesde: "1000", montoHasta: null, autorizacionesRequeridas: 2 });
+    expect(p1).toMatchObject({ version: 1, estado: "BORRADOR" });
+    // una política en BORRADOR no exige nada; activar exige autorización de otra persona ligada al contenido
+    await expect(activarPoliticaLab(1, CA, { politicaId: p1.id, autorizacionId: 999999 })).rejects.toBeTruthy();
+    await expect(huellaPoliticaParaAutorizar(1, CA93, p1.id)).rejects.toBeTruthy();
+    const hu1 = await huellaPoliticaParaAutorizar(1, CA92, p1.id);
+    const au1 = (await emitirAutorizacionContenidoLab(1, CA92, "A14_POLITICA_AUTORIZAR", hu1)).autorizacionId;
+    const d0 = { aj: await conteo("cont_ajustes_lab", "entidad_id=10"), as: await conteo("cont_asientos", "entidad_id=10") };
+    await expect(activarPoliticaLab(1, CA92, { politicaId: p1.id, autorizacionId: au1 })).rejects.toBeTruthy();   // el autorizador no puede ser quien ejecuta
+    expect((await activarPoliticaLab(1, CA, { politicaId: p1.id, autorizacionId: au1 }))).toMatchObject({ estado: "VIGENTE", autorizadoPor: 92 });
+    await expect(activarPoliticaLab(1, CA, { politicaId: p1.id, autorizacionId: au1 })).rejects.toBeTruthy();   // un solo uso
+    // por debajo del rango se mantiene el mínimo existente (una autorización)
+    const chico = aj(33), ac = await emitir(CA92, chico);
+    expect((await registrarAjusteLab(1, "u91", CA, { ...chico, autorizacionId: ac })).asientoId).toBeGreaterThan(0);
+    // dentro del rango: una sola autorización NO basta; sin efectos y la autorización sigue vigente
+    const grande = aj(1500), a1 = await emitir(CA92, grande);
+    await expect(registrarAjusteLab(1, "u91", CA, { ...grande, autorizacionId: a1 })).rejects.toMatchObject({ codigo: "POLITICA_REQUIERE_AUTORIZACIONES" });
+    expect(await conteo("cont_ajustes_lab", "entidad_id=10")).toBe(d0.aj + 1);
+    expect((await listarAutorizacionesContenidoLab(1, CA92)).find(x => x.id === a1)).toMatchObject({ estado: "VIGENTE" });
+    // la vía sin autorización por contenido no cumple la política
+    await expect(registrarAjusteLab(1, "u91", CA, { ...grande, clave: clave("pol") })).rejects.toBeTruthy();
+    // la adicional no puede ser la misma persona ni quien prepara
+    await expect(registrarAjusteLab(1, "u91", CA, { ...grande, autorizacionId: a1, autorizacionesAdicionales: [a1] })).rejects.toBeTruthy();
+    expect((await listarAutorizacionesContenidoLab(1, CA92)).find(x => x.id === a1)).toMatchObject({ estado: "VIGENTE" });
+    // con la adicional de otra persona (94) se ejecuta una vez; ambas se consumen; reintento idempotente
+    const a94 = await emitir(CA94, grande);
+    const r = await registrarAjusteLab(1, "u91", CA, { ...grande, autorizacionId: a1, autorizacionesAdicionales: [a94] });
+    expect(r.asientoId).toBeGreaterThan(0);
+    expect((await registrarAjusteLab(1, "u91", CA, { ...grande, autorizacionId: a1, autorizacionesAdicionales: [a94] })).repetido).toBe(true);
+    const lst = await listarAutorizacionesContenidoLab(1, CA92);
+    expect(lst.find(x => x.id === a1)).toMatchObject({ estado: "CONSUMIDA" }); expect(lst.find(x => x.id === a94)).toMatchObject({ estado: "CONSUMIDA" });
+    expect(await conteo("cont_ajustes_lab", "entidad_id=10")).toBe(d0.aj + 2);
+    // rango solapado y versionado
+    await expect(crearPoliticaLab(1, CA, { operacion: "B14_AJUSTE", montoDesde: "1000", montoHasta: "5000", autorizacionesRequeridas: 3 }).then(async v => { expect(v.version).toBe(2); const h = await huellaPoliticaParaAutorizar(1, CA92, v.id); return activarPoliticaLab(1, CA, { politicaId: v.id, autorizacionId: (await emitirAutorizacionContenidoLab(1, CA92, "A14_POLITICA_AUTORIZAR", h)).autorizacionId }); })).resolves.toMatchObject({ estado: "VIGENTE" });   // misma base: reemplaza la v1
+    const lp = await listarPoliticasLab(1, CA);
+    expect(lp.politicas.filter(x => x.operacion === "B14_AJUSTE" && x.estado === "VIGENTE")).toHaveLength(1);
+    expect(lp.politicas.find(x => x.id === p1.id)?.estado).toBe("REVOCADA");
+    const solapa = await crearPoliticaLab(1, CA, { operacion: "B14_AJUSTE", montoDesde: "2000", montoHasta: null, autorizacionesRequeridas: 2 });
+    const hs = await huellaPoliticaParaAutorizar(1, CA92, solapa.id);
+    await expect(activarPoliticaLab(1, CA, { politicaId: solapa.id, autorizacionId: (await emitirAutorizacionContenidoLab(1, CA92, "A14_POLITICA_AUTORIZAR", hs)).autorizacionId })).rejects.toMatchObject({ codigo: "RANGO_SOLAPADO" });
+    await revocarPoliticaLab(1, CA, { politicaId: solapa.id, motivo: "Borrador solapado anulado" });
+    // diagnóstico: v2 exige 3 y solo hay dos aprobadores independientes del que prepara → AUTORIZADORES_INSUFICIENTES (informado, no se concede nada)
+    const lp2 = await listarPoliticasLab(1, CA);
+    expect(lp2.politicas.find(x => x.estado === "VIGENTE")?.diagnostico).toBe("AUTORIZADORES_INSUFICIENTES");
+    const grande2 = aj(1600), b92 = await emitir(CA92, grande2), b94 = await emitir(CA94, grande2);
+    await expect(registrarAjusteLab(1, "u91", CA, { ...grande2, autorizacionId: b92, autorizacionesAdicionales: [b94] })).rejects.toMatchObject({ codigo: "POLITICA_REQUIERE_AUTORIZACIONES" });
+    expect(await conteo("cont_ajustes_lab", "entidad_id=10")).toBe(d0.aj + 2);
+    // revocación con motivo: vuelve el mínimo existente y queda historial inmutable
+    const vig = lp2.politicas.find(x => x.estado === "VIGENTE")!;
+    await expect(revocarPoliticaLab(1, CA, { politicaId: vig.id, motivo: "x" })).rejects.toBeTruthy();
+    await revocarPoliticaLab(1, CA, { politicaId: vig.id, motivo: "Revocada por prueba de laboratorio" });
+    expect((await registrarAjusteLab(1, "u91", CA, { ...grande2, autorizacionId: b92 })).asientoId).toBeGreaterThan(0);
+    await expect(b.pool.query("UPDATE cont_politica_aut_hist_lab SET motivo='x' WHERE empresa_id=1")).rejects.toBeTruthy();
+    await expect(b.pool.query("UPDATE cont_politica_aut_lab SET monto_desde=1 WHERE id=?", [vig.id])).resolves.toBeTruthy();   // rangos congelados por trigger (no cambia)
+    expect(Number((await q("SELECT monto_desde d FROM cont_politica_aut_lab WHERE id=?", [vig.id]))[0].d)).toBe(1000);
+    await expect(b.pool.query("UPDATE cont_politica_aut_lab SET ratificada=1 WHERE id=?", [vig.id])).rejects.toBeTruthy();   // nunca ratificada en laboratorio
+    const hist = (await listarPoliticasLab(1, CA)).historial.map(x => x.accion);
+    expect(hist).toEqual(expect.arrayContaining(["CREAR", "ACTIVAR", "REEMPLAZAR", "REVOCAR", "ANULAR"]));
+    // concurrencia: dos borradores del mismo rango activados a la vez → una sola política vigente
+    const c1 = await crearPoliticaLab(1, CA, { operacion: "F06_PAGO_AUTORIZAR", montoDesde: "100", montoHasta: null, autorizacionesRequeridas: 2 }), c2 = await crearPoliticaLab(1, CA, { operacion: "F06_PAGO_AUTORIZAR", montoDesde: "100", montoHasta: null, autorizacionesRequeridas: 3 });
+    const act = async (id: number) => activarPoliticaLab(1, CA, { politicaId: id, autorizacionId: (await emitirAutorizacionContenidoLab(1, CA92, "A14_POLITICA_AUTORIZAR", await huellaPoliticaParaAutorizar(1, CA92, id))).autorizacionId });
+    await Promise.allSettled([act(c1.id), act(c2.id)]);
+    expect(Number((await q("SELECT COUNT(*) n FROM cont_politica_aut_lab WHERE empresa_id=1 AND entidad_id=10 AND operacion='F06_PAGO_AUTORIZAR' AND estado='VIGENTE'"))[0].n)).toBeLessThanOrEqual(1);
+    for (const v of (await listarPoliticasLab(1, CA)).politicas.filter(x => x.estado === "VIGENTE")) await revocarPoliticaLab(1, CA, { politicaId: v.id, motivo: "Limpieza de la prueba de laboratorio" });   // no contamina otras pruebas
+    expect((await listarPoliticasLab(1, CA)).politicas.some(x => x.estado === "VIGENTE")).toBe(false);
+    // aislamiento por entidad y empresa
+    const lb = await listarPoliticasLab(1, CB);
+    expect(lb.politicas).toHaveLength(0);
+    await expect(listarPoliticasLab(1, CX)).rejects.toBeTruthy();
+    await expect(listarPoliticasLab(1, CA93)).rejects.toBeTruthy();
+    expect(huellaPolitica(1, 10, { id: 1, operacion: "B14_AJUSTE", desde: "1.00", hasta: null, requeridas: 2, version: 1, estado: "BORRADOR", creadoPor: 91, autorizadoPor: null, ratificada: false, nota: null })).toMatch(/^[a-f0-9]{64}$/);
+  }, 180000);
 
   it("C02 (MIL-CONSOL-13 P2-A): órdenes de compra — OC → autorización por contenido de otra persona → recepción parcial/total → vínculo con la factura CxP hasta el valor recibido; la OC no crea gasto, obligación ni asiento", async () => {
     const CA92 = { ...CA, usuarioId: 92 }, CA93 = { ...CA, usuarioId: 93 }, CA94 = { ...CA, usuarioId: 94 }, CB = { ...CA, entidadId: 11 };

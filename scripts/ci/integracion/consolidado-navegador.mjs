@@ -45,7 +45,7 @@ async function esperarResultado(pg, txt) {
   }
   return 'tiempo';
 }
-const GRUPO_DE = { 'Proveedores vs Mayor': 'cxp', 'Compras y ventas': 'cxp', 'C06 devoluciones de compra': 'cxp', 'F06 solicitudes de pago': 'cxp', 'A10/D13 reglas fiscales': 'consol11', 'O05 constancias de retención': 'consol11', 'D24 envío de documentos': 'consol11', 'D04 facturación recurrente': 'consol11', 'J01/J05/J04 caja chica': 'consol11', 'B05 partidas recurrentes': 'consol11', 'A14/R03 diagnóstico de segregación': 'consol11', 'C02 órdenes de compra': 'consol11', 'P0-B notas bajo regla fiscal': 'facturacion', 'E11 cheque recibido a cobro': 'facturacion', 'N05 estados entre entidades': 'consol11', 'Bancos vs Mayor': 'tesoreria', 'E13 cuotas': 'facturacion', 'E08 compensaciones': 'facturacion', 'E04 crédito': 'facturacion', 'D05 contado y crédito': 'consol11', 'G01/B14 permisos y ajustes': 'consol11', 'A09/B14/I03 pantallas': 'consol11', 'G14 flujo de efectivo': 'consol11', 'D11/D12 reconciliación y numeración': 'consol11', 'G11 importación de extractos': 'consol11' };
+const GRUPO_DE = { 'Proveedores vs Mayor': 'cxp', 'Compras y ventas': 'cxp', 'C06 devoluciones de compra': 'cxp', 'F06 solicitudes de pago': 'cxp', 'A10/D13 reglas fiscales': 'consol11', 'O05 constancias de retención': 'consol11', 'D24 envío de documentos': 'consol11', 'D04 facturación recurrente': 'consol11', 'J01/J05/J04 caja chica': 'consol11', 'B05 partidas recurrentes': 'consol11', 'A14/R03 diagnóstico de segregación': 'consol11', 'P0-C políticas de autorización': 'consol11', 'C02 órdenes de compra': 'consol11', 'P0-B notas bajo regla fiscal': 'facturacion', 'E11 cheque recibido a cobro': 'facturacion', 'N05 estados entre entidades': 'consol11', 'Bancos vs Mayor': 'tesoreria', 'E13 cuotas': 'facturacion', 'E08 compensaciones': 'facturacion', 'E04 crédito': 'facturacion', 'D05 contado y crédito': 'consol11', 'G01/B14 permisos y ajustes': 'consol11', 'A09/B14/I03 pantallas': 'consol11', 'G14 flujo de efectivo': 'consol11', 'D11/D12 reconciliación y numeración': 'consol11', 'G11 importación de extractos': 'consol11' };
 let next, browser, page, nextLog = '';
 
 try {
@@ -1445,6 +1445,45 @@ try {
     await asegurar('/e/qa/contabilidad/operaciones'); await page.goto(`${BASE}/e/qa/contabilidad/operaciones`, { waitUntil: 'domcontentloaded', timeout: T }); await page.getByLabel('Entidad fiscal').selectOption(String(E)); await page.getByRole('tab', { name: 'Segregación' }).click({ timeout: 30000 });
     check('A14: la pantalla muestra el diagnóstico de solo lectura y las operaciones con segunda persona', await contiene('sg-aviso', 'solo lectura') && await contiene('sg-parejas', 'Parejas posibles') && (await page.getByRole('cell', { name: 'C02_OC_AUTORIZAR' }).count()) >= 1);
     await foto('a14-segregacion');
+  });
+  await enSeccion('P0-C políticas de autorización', async () => {
+    const PA = '/api/empresas/qa/contabilidad/operaciones/politicas-autorizacion', RA = '/api/empresas/qa/contabilidad/operaciones/autorizaciones', RO = '/api/empresas/qa/contabilidad/operaciones/ajustes';
+    const cu = (await qd("SELECT id, codigo FROM cont_cuentas WHERE empresa_id=1 AND entidad_id=? AND codigo IN ('5101','1101')", [E])), gasto = cu.find(x => x.codigo === '5101').id, banco = cu.find(x => x.codigo === '1101').id;
+    const c92 = await browser.newContext(); await c92.addCookies([{ name: 'sitsa_session', value: await token(92, 'u92', 1, 'qa'), url: BASE }]);
+    const c93 = await browser.newContext(); await c93.addCookies([{ name: 'sitsa_session', value: await token(93, 'u93', 1, 'qa'), url: BASE }]);
+    const cnt = async (t, w = 'entidad_id=10') => Number((await qd(`SELECT COUNT(*) n FROM ${t} WHERE ${w}`))[0].n);
+    check('P0-C: sin permisos (93) no se consultan ni crean políticas (403) y no cruzan empresas', (await http(c93, 'GET', `${PA}?entidad=${E}`)).status === 403 && (await http(c93, 'POST', `${PA}?entidad=${E}`, { operacion: 'B14_AJUSTE', montoDesde: '700', autorizacionesRequeridas: 2 })).status === 403 && (await http(ctxB, 'GET', `${PA}?entidad=${E}`)).status !== 200);
+    check('P0-C: una política de un solo nivel se rechaza (no reduce el mínimo) y el cliente no indica autorizador', (await http(ctxA, 'POST', `${PA}?entidad=${E}`, { operacion: 'B14_AJUSTE', montoDesde: '700', autorizacionesRequeridas: 1 })).status === 400 && (await http(ctxA, 'POST', `${PA}/activar?entidad=${E}`, { politicaId: 1, autorizacionId: 1, autorizadoPor: 92 })).status === 400);
+    await asegurar('/e/qa/contabilidad/operaciones'); await page.goto(`${BASE}/e/qa/contabilidad/operaciones`, { waitUntil: 'domcontentloaded', timeout: T }); await page.getByLabel('Entidad fiscal').selectOption(String(E)); await page.getByRole('tab', { name: 'Políticas de autorización' }).click({ timeout: 30000 });
+    check('P0-C: la pantalla avisa que es propuesta de laboratorio pendiente de ratificación y que solo añade autorizaciones', await contiene('pa-aviso', 'pendiente de ratificación') && await contiene('pa-aviso', 'no reduce'));
+    await page.getByTestId('pa-op').selectOption('B14_AJUSTE'); await page.getByTestId('pa-desde').fill('700'); await page.getByTestId('pa-n').fill('2'); await page.getByTestId('pa-crear').click();
+    check('P0-C: la política se crea en BORRADOR desde la pantalla', await esperarResultado(page, 'BORRADOR') === 'ok');
+    const pol = (await qd("SELECT id, estado, version, ratificada FROM cont_politica_aut_lab WHERE empresa_id=1 AND entidad_id=? AND operacion='B14_AJUSTE' ORDER BY id DESC LIMIT 1", [E]))[0];
+    check('P0-C: queda en BORRADOR, versión 1, sin ratificar y con historial CREAR', pol && pol.estado === 'BORRADOR' && Number(pol.version) === 1 && Number(pol.ratificada) === 0 && await cnt('cont_politica_aut_hist_lab', `politica_id=${pol.id} AND accion='CREAR'`) === 1, pol);
+    const au = await http(c92, 'POST', `${RA}?entidad=${E}`, { operacion: 'A14_POLITICA_AUTORIZAR', contenido: { politicaId: pol.id } });
+    check('P0-C: otra persona (92) autoriza la política desde su sesión, ligada a su contenido', au.status === 201 && au.json?.autorizacionId > 0, au.json);
+    await page.getByTestId('pa-a-id').fill(String(pol.id)); await page.getByTestId('pa-a-aut').fill(String(au.json.autorizacionId)); await page.getByTestId('pa-activar').click();
+    check('P0-C: la política se activa desde la pantalla y queda VIGENTE con historial ACTIVAR', await esperarResultado(page, 'Política activada') === 'ok' && (await qd('SELECT estado FROM cont_politica_aut_lab WHERE id=?', [pol.id]))[0].estado === 'VIGENTE' && await cnt('cont_politica_aut_hist_lab', `politica_id=${pol.id} AND accion='ACTIVAR'`) === 1);
+    // validación al ejecutar: dentro del rango una sola autorización no basta; sin efectos parciales
+    const ajx = m => ({ tipo: 'RECLASIFICACION', fecha: '2026-12-18', motivo: `Ajuste bajo política ${m}`, respaldoRef: 'DOC-POL-NAV', lineas: [{ cuentaId: gasto, debe: m, haber: 0 }, { cuentaId: banco, debe: 0, haber: m }], clave: `pol-nav-${m}-${Date.now()}` });
+    const g = ajx(800), a92 = await http(c92, 'POST', `${RA}?entidad=${E}`, { operacion: 'B14_AJUSTE', contenido: g });
+    const aj0 = await cnt('cont_ajustes_lab'), as0 = await cnt('cont_asientos');
+    const una = await http(ctxA, 'POST', `${RO}?entidad=${E}`, { ...g, autorizacionId: a92.json.autorizacionId });
+    check('P0-C: con la política vigente una sola autorización se rechaza (409) sin efectos parciales y la autorización sigue vigente', una.status === 409 && una.json?.codigo === 'POLITICA_REQUIERE_AUTORIZACIONES' && await cnt('cont_ajustes_lab') === aj0 && await cnt('cont_asientos') === as0 && (await qd('SELECT estado FROM cont_autorizaciones_contenido_lab WHERE id=?', [a92.json.autorizacionId]))[0].estado === 'VIGENTE', { st: una.status, j: una.json });
+    const mismo = await http(ctxA, 'POST', `${RO}?entidad=${E}`, { ...g, autorizacionId: a92.json.autorizacionId, autorizacionesAdicionales: [a92.json.autorizacionId] });
+    check('P0-C: la adicional no puede ser de la misma persona (rechazo 4xx, sin efectos)', mismo.status >= 400 && mismo.status < 500 && await cnt('cont_ajustes_lab') === aj0);
+    const a94 = await http(ctx94, 'POST', `${RA}?entidad=${E}`, { operacion: 'B14_AJUSTE', contenido: g });
+    const ok2 = await http(ctxA, 'POST', `${RO}?entidad=${E}`, { ...g, autorizacionId: a92.json.autorizacionId, autorizacionesAdicionales: [a94.json.autorizacionId] });
+    check('P0-C: con dos personas distintas se registra una sola vez, con un asiento, y reintentar no duplica', ok2.status < 300 && await cnt('cont_ajustes_lab') === aj0 + 1 && await cnt('cont_asientos') === as0 + 1 && (await http(ctxA, 'POST', `${RO}?entidad=${E}`, { ...g, autorizacionId: a92.json.autorizacionId, autorizacionesAdicionales: [a94.json.autorizacionId] })).json?.repetido === true && await cnt('cont_asientos') === as0 + 1, { st: ok2.status, j: ok2.json });
+    // por debajo del rango se mantiene el mínimo existente
+    const ch = ajx(55), ac = await http(c92, 'POST', `${RA}?entidad=${E}`, { operacion: 'B14_AJUSTE', contenido: ch });
+    check('P0-C: por debajo del rango rige el mínimo existente (una autorización independiente)', (await http(ctxA, 'POST', `${RO}?entidad=${E}`, { ...ch, autorizacionId: ac.json.autorizacionId })).status < 300);
+    // revocar desde la pantalla: vuelve el mínimo
+    await page.getByTestId('pa-r-id').fill(String(pol.id)); await page.getByTestId('pa-r-motivo').fill('Revocada en la prueba de navegador'); await page.getByTestId('pa-revocar').click();
+    check('P0-C: la política se revoca con motivo desde la pantalla y queda en el historial', await esperarResultado(page, 'revocada') === 'ok' && (await qd('SELECT estado FROM cont_politica_aut_lab WHERE id=?', [pol.id]))[0].estado === 'REVOCADA' && await cnt('cont_politica_aut_hist_lab', `politica_id=${pol.id} AND accion='REVOCAR'`) === 1);
+    const g2 = ajx(810), a2 = await http(c92, 'POST', `${RA}?entidad=${E}`, { operacion: 'B14_AJUSTE', contenido: g2 });
+    check('P0-C: revocada la política vuelve a regir solo el mínimo existente', (await http(ctxA, 'POST', `${RO}?entidad=${E}`, { ...g2, autorizacionId: a2.json.autorizacionId })).status < 300);
+    await foto('p0c-politicas');
   });
   if (insumos.clienteId) await enSeccion('D04 facturación recurrente', async () => {
     const RC = '/api/empresas/qa/contabilidad/operaciones/recurrentes';

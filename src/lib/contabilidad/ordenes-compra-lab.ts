@@ -10,6 +10,7 @@ import type { PoolConnection, ResultSetHeader, RowDataPacket } from "mysql2/prom
 import { registrarAuditoriaTx } from "@/lib/auditoria";
 import { type AmbitoContable } from "@/lib/contabilidad/ambito";
 import { autorizarFiscalB1Tx } from "@/lib/contabilidad/autorizacion-fiscal-b1";
+import { exigirPoliticaTx } from "@/lib/contabilidad/politicas-autorizacion-lab";
 import { consumirAutorizacionTx, huellaContenido } from "@/lib/contabilidad/autorizaciones-contenido-lab";
 import { conTx, exigirGestionTx } from "@/lib/contabilidad/estados/estados";
 import { esLaboratorioTx } from "@/lib/contabilidad/motor";
@@ -80,7 +81,7 @@ export async function huellaOcParaAutorizar(empresaId: number, ambito: AmbitoCon
   return conTx(async c => { await exigirGestionTx(c, empresaId, ambito, "gestion"); await lab(c); const h = await huellaTx(c, empresaId, ambito.entidadId, id); if (h.o.estado !== "BORRADOR") throw new ErrorOperaciones("Solo una orden en BORRADOR puede ser autorizada.", "TRANSICION_INVALIDA", 409); return h.huella; });
 }
 
-export async function transicionarOcLab(empresaId: number, ambito: AmbitoContable, x: { ocId: unknown; accion: unknown; version: unknown; motivo?: unknown; autorizacionId?: unknown }) {
+export async function transicionarOcLab(empresaId: number, ambito: AmbitoContable, x: { ocId: unknown; accion: unknown; version: unknown; motivo?: unknown; autorizacionId?: unknown; autorizacionesAdicionales?: unknown }) {
   const id = idv(x.ocId, "OC"), version = idv(x.version, "Versión"), accion = String(x.accion ?? "");
   if (accion !== "autorizar" && accion !== "cancelar") throw new ErrorOperaciones("Acción inválida.", "CAMPO_INVALIDO", 400);
   const motivo = accion === "cancelar" ? txt(x.motivo, "Motivo", 5, 300) : null;
@@ -94,6 +95,8 @@ export async function transicionarOcLab(empresaId: number, ambito: AmbitoContabl
       if (x.autorizacionId == null) throw new ErrorOperaciones("La autorización de una orden exige la autorización de otra persona ligada al contenido.", "AUTORIZACION_REQUERIDA", 400);
       const por = await consumirAutorizacionTx(c, empresaId, ambito.entidadId, idv(x.autorizacionId, "Autorización"), "C02_OC_AUTORIZAR", (await huellaTx(c, empresaId, ambito.entidadId, id)).huella, ambito.usuarioId);
       if (por === Number(o[0].creado_por)) throw new ErrorOperaciones("Quien autoriza no puede ser quien preparó la orden.", "AUTORIZADOR_NO_INDEPENDIENTE", 403);
+      const [tl] = await c.query<RowDataPacket[]>("SELECT COALESCE(SUM(ROUND(cantidad*precio_unitario,2)),0) t FROM cont_oc_linea_lab WHERE oc_id=?", [id]);
+      await exigirPoliticaTx(c, empresaId, ambito.entidadId, "C02_OC_AUTORIZAR", new Decimal(String(tl[0].t)), { primario: por, preparadorId: ambito.usuarioId, huella: (await huellaTx(c, empresaId, ambito.entidadId, id)).huella, extras: x.autorizacionesAdicionales, participantes: [Number(o[0].creado_por)] });   // MIL-CONSOL-15
       await c.execute("UPDATE cont_oc_lab SET estado='AUTORIZADA', autorizado_por=?, autorizado_en=NOW(3), version=version+1 WHERE id=?", [por, id]);
     } else {
       if (!["BORRADOR", "AUTORIZADA"].includes(String(o[0].estado))) throw new ErrorOperaciones("Solo se cancela una orden sin recepciones.", "TRANSICION_INVALIDA", 409);

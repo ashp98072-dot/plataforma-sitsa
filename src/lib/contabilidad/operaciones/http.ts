@@ -14,6 +14,7 @@ import { listarNotasCreditoCxp, registrarNotaCreditoCxp } from "../cxp/nota-cred
 import { generarReporteCxp, reporteCxpAExcel } from "../cxp/reportes-cxp";
 import { cerrarFondoLab, crearFondoLab, entregarAnticipoLab, liquidarAnticipoLab, listarCajaLab, registrarArqueoLab, registrarMovimientoCajaLab, reversarMovimientoCajaLab } from "@/lib/contabilidad/caja-chica-lab";
 import { aprobarBorradorPartidaLab, cambiarEstadoPartidaRecurrenteLab, crearPartidaRecurrenteLab, descartarBorradorPartidaLab, generarBorradorPartidaLab, listarPartidasRecurrentesLab } from "@/lib/contabilidad/partidas-recurrentes-lab";
+import { activarPoliticaLab, crearPoliticaLab, huellaPoliticaParaAutorizar, listarPoliticasLab, revocarPoliticaLab } from "@/lib/contabilidad/politicas-autorizacion-lab";
 import { diagnosticarSegregacionLab } from "@/lib/contabilidad/segregacion-diagnostico-lab";
 import { cambiarEstadoRecurrenciaLab, crearRecurrenciaLab, generarBorradorPeriodoLab, ejecutarRecurrenciasLab, listarRecurrenciasLab, previsualizarPeriodoLab } from "../facturacion-recurrente-lab";
 import { crearOcLab, huellaOcParaAutorizar, listarOcLab, modificarOcLab, recibirOcLab, transicionarOcLab, vincularFacturaOcLab } from "../ordenes-compra-lab";
@@ -55,7 +56,7 @@ export async function operacionesHttp(req: Request, slug: string, ruta: string[]
     if (a === "cxp" && b === "programaciones" && m === "GET") return json({ programaciones: await listarProgramacionesPagos(e, ambito) });
     if (a === "cxp" && b === "calendario" && m === "GET") return json(await calendarioPagosCxp(e, ambito, { desde: sp.get("desde") ?? undefined, hasta: sp.get("hasta") ?? undefined }));
     if (a === "cxp" && b === "programacion" && m === "POST" && !c) { const x = await cuerpo(req); return json(await crearProgramacionPagos(e, ambito, { referencia: x.referencia, fechaProgramada: x.fechaProgramada, claveIdempotencia: x.claveIdempotencia, lineas: x.lineas }), 201); }
-    if (a === "cxp" && b === "programacion" && c === "transicion" && m === "POST") { const x = await cuerpo(req); if (x.autorizadoPor !== undefined) throw new AccesoContable("El autorizador no se indica: la segunda persona emite su autorización desde su propia sesión.", 400); return json(await transicionarProgramacionPagos(e, ambito, { programacionId: x.programacionId, accion: x.accion, version: x.version, motivo: x.motivo, autorizacionId: x.autorizacionId, exigirContenido: true })); }
+    if (a === "cxp" && b === "programacion" && c === "transicion" && m === "POST") { const x = await cuerpo(req); if (x.autorizadoPor !== undefined) throw new AccesoContable("El autorizador no se indica: la segunda persona emite su autorización desde su propia sesión.", 400); return json(await transicionarProgramacionPagos(e, ambito, { programacionId: x.programacionId, accion: x.accion, version: x.version, motivo: x.motivo, autorizacionId: x.autorizacionId, autorizacionesAdicionales: x.autorizacionesAdicionales, exigirContenido: true })); }
     if (a === "cxp" && b === "programacion" && c === "ejecutar-linea" && m === "POST") { const x = await cuerpo(req); return json(await ejecutarLineaProgramacionLab(e, ambito, { programacionId: x.programacionId, facturaId: x.facturaId, desembolsoId: x.desembolsoId }), 201); }
     if (a === "cxp" && b === "programacion" && c === "vincular-pago" && m === "POST") { const x = await cuerpo(req); return json(await vincularPagoProgramacion(e, ambito, { programacionId: x.programacionId, facturaId: x.facturaId, pagoId: x.pagoId })); }
     // MIL-CONSOL-12 C06: devoluciones de compra (laboratorio). Reverso autorizado por segunda persona; el autorizador nunca lo indica el cliente.
@@ -68,7 +69,7 @@ export async function operacionesHttp(req: Request, slug: string, ruta: string[]
     if (a === "ajustes" && !b && m === "GET") return json({ ajustes: await listarAjustesLab(e, ambito) });
     // MIL-CONSOL-11: el autorizador NUNCA lo indica el cliente; sale de una autorización emitida por la segunda persona desde su propia sesión.
     const sinAutorizadorCliente = (x: Record<string, unknown>) => { if (x.autorizadoPor !== undefined) throw new AccesoContable("El autorizador no se indica: la segunda persona emite su autorización desde su propia sesión.", 400); };
-    if (a === "ajustes" && !b && m === "POST") { const x = await cuerpo(req); sinAutorizadorCliente(x); return json(await registrarAjusteLab(e, g.session.username, ambito, { tipo: x.tipo, fecha: x.fecha, motivo: x.motivo, respaldoRef: x.respaldoRef, respaldoSha256: x.respaldoSha256, lineas: x.lineas, autorizacionId: x.autorizacionId ?? 0, clave: x.clave }), 201); }
+    if (a === "ajustes" && !b && m === "POST") { const x = await cuerpo(req); sinAutorizadorCliente(x); return json(await registrarAjusteLab(e, g.session.username, ambito, { tipo: x.tipo, fecha: x.fecha, motivo: x.motivo, respaldoRef: x.respaldoRef, respaldoSha256: x.respaldoSha256, lineas: x.lineas, autorizacionId: x.autorizacionId, autorizacionesAdicionales: x.autorizacionesAdicionales ?? 0, clave: x.clave }), 201); }
     if (a === "ajustes" && b === "revertir" && m === "POST") { const x = await cuerpo(req); sinAutorizadorCliente(x); return json(await revertirAjusteLab(e, g.session.username, ambito, { ajusteId: x.ajusteId, fecha: x.fecha, motivo: x.motivo, autorizacionId: x.autorizacionId ?? 0 })); }
     if (a === "roles-control" && !b && m === "GET") return json(await estadoRolesLab(e, ambito));
     if (a === "roles-control" && b === "historial" && m === "GET") return json({ historial: await historialRolLab(e, ambito, String(sp.get("rol") ?? "")) });
@@ -95,7 +96,7 @@ export async function operacionesHttp(req: Request, slug: string, ruta: string[]
       if (!b && m === "GET") return json(await listarOcLab(e, ambito));
       if (!b && m === "POST") { const x = await cuerpo(req); sinAutorizadorCliente(x); return json(await crearOcLab(e, ambito, x), 201); }
       if (b === "modificar" && m === "POST") { const x = await cuerpo(req); return json(await modificarOcLab(e, ambito, { ocId: x.ocId, version: x.version, lineas: x.lineas })); }
-      if (b === "transicion" && m === "POST") { const x = await cuerpo(req); sinAutorizadorCliente(x); return json(await transicionarOcLab(e, ambito, { ocId: x.ocId, accion: x.accion, version: x.version, motivo: x.motivo, autorizacionId: x.autorizacionId })); }
+      if (b === "transicion" && m === "POST") { const x = await cuerpo(req); sinAutorizadorCliente(x); return json(await transicionarOcLab(e, ambito, { ocId: x.ocId, accion: x.accion, version: x.version, motivo: x.motivo, autorizacionId: x.autorizacionId, autorizacionesAdicionales: x.autorizacionesAdicionales })); }
       if (b === "recibir" && m === "POST") { const x = await cuerpo(req); return json(await recibirOcLab(e, ambito, { ocId: x.ocId, lineaN: x.lineaN, cantidad: x.cantidad, clave: x.clave })); }
       if (b === "vincular-factura" && m === "POST") { const x = await cuerpo(req); return json(await vincularFacturaOcLab(e, ambito, { ocId: x.ocId, facturaId: x.facturaId })); }
     }
@@ -109,6 +110,13 @@ export async function operacionesHttp(req: Request, slug: string, ruta: string[]
       if (b === "estado" && m === "POST") return json(await cambiarEstadoRecurrenciaLab(e, ambito, await cuerpo(req) as { recurrenciaId: unknown; accion: unknown; motivo?: unknown }));
     }
     if (a === "segregacion" && !b && m === "GET") return json(await diagnosticarSegregacionLab(e, ambito));   // MIL-CONSOL-14 (A14/R03): diagnóstico de solo lectura
+    // MIL-CONSOL-15 (A14/A15/R03): políticas SINTÉTICAS versionadas de autorización (solo añaden requisitos; propuesta de laboratorio). El activador lo emite otra persona por A15.
+    if (a === "politicas-autorizacion") {
+      if (!b && m === "GET") return json(await listarPoliticasLab(e, ambito));
+      if (!b && m === "POST") { const x = await cuerpo(req); sinAutorizadorCliente(x); return json(await crearPoliticaLab(e, ambito, x), 201); }
+      if (b === "activar" && m === "POST") { const x = await cuerpo(req); sinAutorizadorCliente(x); return json(await activarPoliticaLab(e, ambito, { politicaId: x.politicaId, autorizacionId: x.autorizacionId })); }
+      if (b === "revocar" && m === "POST") { const x = await cuerpo(req); return json(await revocarPoliticaLab(e, ambito, { politicaId: x.politicaId, motivo: x.motivo })); }
+    }
     // MIL-CONSOL-14 (B05): partidas contables recurrentes = BORRADORES; el asiento solo se registra al aprobarlos otra persona.
     if (a === "partidas-recurrentes") {
       if (!b && m === "GET") return json(await listarPartidasRecurrentesLab(e, ambito));
@@ -144,7 +152,7 @@ export async function operacionesHttp(req: Request, slug: string, ruta: string[]
     if (a === "autorizaciones" && !b && m === "POST") {
       const x = await cuerpo(req), k = (x.contenido ?? {}) as Record<string, unknown>;
       const huella = x.operacion === "A09_ROL" ? huellaContenidoRol(k as never) : x.operacion === "A09_REVOCACION" ? huellaContenidoRevocacion(k as never) : x.operacion === "B14_AJUSTE" ? huellaContenidoAjuste(k as never) : x.operacion === "B14_REVERSO" ? huellaContenidoReverso(k as never) : x.operacion === "C06_REVERSO" ? huellaContenidoReversoDevolucion(k as never) : "";
-      const huellaFinal = x.operacion === "F06_PAGO_AUTORIZAR" ? await huellaProgramacionParaAutorizar(e, ambito, k.programacionId) : x.operacion === "C02_OC_AUTORIZAR" ? await huellaOcParaAutorizar(e, ambito, k.ocId) : x.operacion === "NOTA_FISCAL_REVERSO" ? await huellaReversoNotaParaAutorizar(e, ambito, Number(k.efectoId)) : x.operacion === "A10_REGLA_AUTORIZAR" ? await huellaReglaParaAutorizar(e, ambito, Number(k.reglaId)) : huella;
+      const huellaFinal = x.operacion === "F06_PAGO_AUTORIZAR" ? await huellaProgramacionParaAutorizar(e, ambito, k.programacionId) : x.operacion === "C02_OC_AUTORIZAR" ? await huellaOcParaAutorizar(e, ambito, k.ocId) : x.operacion === "A14_POLITICA_AUTORIZAR" ? await huellaPoliticaParaAutorizar(e, ambito, k.politicaId) : x.operacion === "NOTA_FISCAL_REVERSO" ? await huellaReversoNotaParaAutorizar(e, ambito, Number(k.efectoId)) : x.operacion === "A10_REGLA_AUTORIZAR" ? await huellaReglaParaAutorizar(e, ambito, Number(k.reglaId)) : huella;
       return json(await emitirAutorizacionContenidoLab(e, ambito, String(x.operacion), huellaFinal), 201);
     }
     if (a === "autorizaciones" && b === "revocar" && m === "POST") { const x = await cuerpo(req); return json(await revocarAutorizacionContenidoLab(e, ambito, Number(x.autorizacionId))); }

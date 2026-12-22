@@ -15,6 +15,7 @@ import { CuentaDeControlProtegida } from "@/lib/contabilidad/control-terceros";
 import { bloquearAmbito, type AmbitoContable } from "@/lib/contabilidad/ambito";
 import { autorizarFiscalB1Tx } from "@/lib/contabilidad/autorizacion-fiscal-b1";
 import { cuentaImputableTx } from "@/lib/contabilidad/cuentas-rol-control-lab";
+import { exigirPoliticaTx } from "@/lib/contabilidad/politicas-autorizacion-lab";
 import { consumirAutorizacionTx, huellaContenido } from "@/lib/contabilidad/autorizaciones-contenido-lab";
 import { conTx, exigirGestionTx } from "@/lib/contabilidad/estados/estados";
 import { esLaboratorioTx } from "@/lib/contabilidad/motor";
@@ -48,7 +49,7 @@ async function inicioTx(c: PoolConnection, empresaId: number, ambito: AmbitoCont
   if (!(await esLaboratorioTx(c))) throw new ErrorOperaciones("Funcionalidad de laboratorio: la base no está marcada como laboratorio.", "LABORATORIO_NO_DISPONIBLE", 404);
 }
 
-export type EntradaAjuste = { tipo: unknown; fecha: unknown; motivo: unknown; respaldoRef: unknown; respaldoSha256?: unknown; lineas: unknown; autorizadoPor?: unknown; autorizacionId?: unknown; clave: unknown };
+export type EntradaAjuste = { tipo: unknown; fecha: unknown; motivo: unknown; respaldoRef: unknown; respaldoSha256?: unknown; lineas: unknown; autorizadoPor?: unknown; autorizacionId?: unknown; autorizacionesAdicionales?: unknown; clave: unknown };
 
 /** Huella del CONTENIDO del ajuste (sin autorizador): liga la autorización de la segunda persona. Normaliza igual que registrarAjusteLab. */
 export function huellaContenidoAjuste(d: EntradaAjuste) {
@@ -74,6 +75,7 @@ export async function registrarAjusteLab(empresaId: number, usuario: string, amb
     const [prev] = await c.query<RowDataPacket[]>("SELECT id, huella, asiento_id FROM cont_ajustes_lab WHERE empresa_id=? AND entidad_id=? AND clave=? FOR UPDATE", [empresaId, ambito.entidadId, clave]);
     if (prev.length) { if (prev[0].huella !== huella) throw new ErrorOperaciones("La clave ya se usó con otro contenido.", "CLAVE_REUTILIZADA"); return { ajusteId: Number(prev[0].id), asientoId: Number(prev[0].asiento_id), repetido: true }; }
     if (autorizacionId !== null) autorizadoPor = await consumirAutorizacionTx(c, empresaId, ambito.entidadId, autorizacionId, "B14_AJUSTE", huellaContenidoAjuste(d), ambito.usuarioId);
+    await exigirPoliticaTx(c, empresaId, ambito.entidadId, "B14_AJUSTE", lineas.reduce((a, l) => a.plus(l.debe), new Decimal(0)), { primario: autorizacionId !== null ? autorizadoPor : null, preparadorId: ambito.usuarioId, huella: huellaContenidoAjuste(d), extras: d.autorizacionesAdicionales });   // MIL-CONSOL-15: política configurable (solo añade requisitos)
     await autorizadorTx(c, empresaId, ambito, autorizadoPor);
     for (const id of [...new Set(lineas.map(l => l.cuentaId))].sort((a, b) => a - b)) await cuentaImputableTx(c, empresaId, ambito.entidadId, id);
     const [r] = await c.execute<ResultSetHeader>("INSERT INTO cont_ajustes_lab (empresa_id, entidad_id, tipo, fecha, motivo, respaldo_ref, respaldo_sha256, creado_por, autorizado_por, clave, huella) VALUES (?,?,?,?,?,?,?,?,?,?,?)",

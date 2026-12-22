@@ -14,6 +14,7 @@ import { type AmbitoContable } from "@/lib/contabilidad/ambito";
 import { autorizarFiscalB1Tx } from "@/lib/contabilidad/autorizacion-fiscal-b1";
 import { conTx, exigirGestionTx } from "@/lib/contabilidad/estados/estados";
 import { ErrorOperaciones } from "@/lib/contabilidad/operaciones/operaciones";
+import { exigirPoliticaTx } from "@/lib/contabilidad/politicas-autorizacion-lab";
 import { consumirAutorizacionTx, huellaContenido } from "@/lib/contabilidad/autorizaciones-contenido-lab";
 import { pagarFacturasConDesembolsoCxp } from "./pago-tesoreria";
 import { obligacionDeFacturaTx } from "@/lib/contabilidad/operaciones/vinculos-compra";
@@ -115,7 +116,7 @@ export async function huellaProgramacionParaAutorizar(empresaId: number, ambito:
     return (await huellaActualTx(c, empresaId, ambito.entidadId, id)).huella;
   });
 }
-export async function transicionarProgramacionPagos(empresaId: number, ambito: AmbitoContable, d: { programacionId: unknown; accion: unknown; version: unknown; motivo?: unknown; autorizacionId?: unknown; exigirContenido?: boolean }) {
+export async function transicionarProgramacionPagos(empresaId: number, ambito: AmbitoContable, d: { programacionId: unknown; accion: unknown; version: unknown; motivo?: unknown; autorizacionId?: unknown; autorizacionesAdicionales?: unknown; exigirContenido?: boolean }) {
   const id = idv(d.programacionId, "Programación"), version = idv(d.version, "Versión");
   const accion = String(d.accion) as Accion, t = TRANSICIONES[accion]; if (!t) throw new ErrorOperaciones("Acción inválida.", "CAMPO_INVALIDO", 400);
   const motivo = t.motivo ? txt(d.motivo, "Motivo", 3, 500) : null;
@@ -137,7 +138,13 @@ export async function transicionarProgramacionPagos(empresaId: number, ambito: A
         if (p.estado !== "REVISADA") throw new ErrorOperaciones("La autorización por contenido exige una programación REVISADA.", "TRANSICION_INVALIDA", 409);
         autorizadoPor = await consumirAutorizacionTx(c, empresaId, ambito.entidadId, idv(d.autorizacionId, "Autorización"), "F06_PAGO_AUTORIZAR", (await huellaActualTx(c, empresaId, ambito.entidadId, id)).huella, ambito.usuarioId);
         if (autorizadoPor === Number(p.creado_por) || autorizadoPor === Number(p.revisado_por)) throw new ErrorOperaciones("Quien autoriza no puede ser quien preparó ni quien revisó la programación.", "AUTORIZADOR_NO_INDEPENDIENTE", 403);
-      } else if (d.exigirContenido) throw new ErrorOperaciones("La autorización de un pago exige la autorización de otra persona ligada al contenido.", "AUTORIZACION_REQUERIDA", 400);
+        const [tot] = await c.query<RowDataPacket[]>("SELECT COALESCE(SUM(monto),0) t FROM cxp_programacion_linea_lab WHERE empresa_id=? AND entidad_id=? AND programacion_id=?", [empresaId, ambito.entidadId, id]);
+        await exigirPoliticaTx(c, empresaId, ambito.entidadId, "F06_PAGO_AUTORIZAR", new Decimal(String(tot[0].t)), { primario: autorizadoPor, preparadorId: ambito.usuarioId, huella: (await huellaActualTx(c, empresaId, ambito.entidadId, id)).huella, extras: d.autorizacionesAdicionales, participantes: [Number(p.creado_por), Number(p.revisado_por)] });   // MIL-CONSOL-15
+      } else {
+        const [tot] = await c.query<RowDataPacket[]>("SELECT COALESCE(SUM(monto),0) t FROM cxp_programacion_linea_lab WHERE empresa_id=? AND entidad_id=? AND programacion_id=?", [empresaId, ambito.entidadId, id]);
+        if (d.exigirContenido) throw new ErrorOperaciones("La autorización de un pago exige la autorización de otra persona ligada al contenido.", "AUTORIZACION_REQUERIDA", 400);
+        await exigirPoliticaTx(c, empresaId, ambito.entidadId, "F06_PAGO_AUTORIZAR", new Decimal(String(tot[0].t)), { primario: null, preparadorId: ambito.usuarioId, huella: "", extras: null });   // la vía sin contenido no cumple una política vigente
+      }
     }
     if (accion === "revocar") { const [ej] = await c.query<RowDataPacket[]>("SELECT COUNT(*) n FROM cxp_programacion_linea_lab WHERE empresa_id=? AND entidad_id=? AND programacion_id=? AND pago_id IS NOT NULL", [empresaId, ambito.entidadId, id]); if (Number(ej[0].n) > 0) throw new ErrorOperaciones("Hay pagos ejecutados vinculados: no se revoca; se reversa el pago por su escritor.", "PROGRAMACION_CON_PAGOS", 409); }
     if (accion === "cancelar") { const [ej] = await c.query<RowDataPacket[]>("SELECT COUNT(*) n FROM cxp_programacion_linea_lab WHERE empresa_id=? AND entidad_id=? AND programacion_id=? AND pago_id IS NOT NULL", [empresaId, ambito.entidadId, id]); if (Number(ej[0].n) > 0) throw new ErrorOperaciones("Hay líneas con pago vinculado: no se cancela.", "PROGRAMACION_CON_PAGOS", 409); }
