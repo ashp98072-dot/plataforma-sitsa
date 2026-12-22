@@ -11,6 +11,7 @@ import { pagarFacturasConDesembolsoCxp } from "../cxp/pago-tesoreria";
 import { huellaContenidoReversoDevolucion, acreditarDevolucionCompraLab, conciliarDevolucionesCompraLab, consultarDevolucionesCompraLab, declararDetalleCompraLab, registrarDevolucionCompraLab, revertirDevolucionCompraLab } from "../cxp/devolucion-compra";
 import { listarNotasCreditoCxp, registrarNotaCreditoCxp } from "../cxp/nota-credito";
 import { generarReporteCxp, reporteCxpAExcel } from "../cxp/reportes-cxp";
+import { cambiarEstadoRecurrenciaLab, crearRecurrenciaLab, generarBorradorPeriodoLab, listarRecurrenciasLab, previsualizarPeriodoLab } from "../facturacion-recurrente-lab";
 import { cancelarEnvioLab, listarEnviosLab, prepararEnvioLab, previsualizarEnvioLab, procesarEnvioLab } from "../envio-documentos-lab";
 import { anularConstanciaLab, conciliarConstanciasLab, descargarConstanciaLab, emitirConstanciaLab, listarConstanciasLab } from "../constancias-retencion-lab";
 import { anularReglaFiscalLab, aplicacionesDocumentoLab, autorizarReglaFiscalLab, crearReglaFiscalLab, fijarExigenciaReglaLab, huellaReglaParaAutorizar, listarReglasFiscalesLab, prevalidarReglasLab, revocarReglaFiscalLab } from "../reglas-fiscales-lab";
@@ -83,6 +84,14 @@ export async function operacionesHttp(req: Request, slug: string, ruta: string[]
       if (!b && m === "POST") return json(await prepararEnvioLab(e, ambito, await cuerpo(req)), 201);
       if (b === "procesar" && m === "POST") { const x = await cuerpo(req); return json(await procesarEnvioLab(e, ambito, { envioId: x.envioId })); }
       if (b === "cancelar" && m === "POST") { const x = await cuerpo(req); return json(await cancelarEnvioLab(e, ambito, { envioId: x.envioId, motivo: x.motivo })); }
+    }
+    // MIL-CONSOL-13 (D04): facturación recurrente = BORRADORES periódicos (nunca emite, certifica, contabiliza ni cobra).
+    if (a === "recurrentes") {
+      if (!b && m === "GET") return json(await listarRecurrenciasLab(e, ambito));
+      if (!b && m === "POST") return json(await crearRecurrenciaLab(e, ambito, await cuerpo(req)), 201);
+      if (b === "previsualizar" && m === "POST") return json(await previsualizarPeriodoLab(e, ambito, { recurrenciaId: (await cuerpo(req)).recurrenciaId }));
+      if (b === "generar" && m === "POST") return json(await generarBorradorPeriodoLab(e, ambito, g.session.username, { recurrenciaId: (await cuerpo(req)).recurrenciaId }), 201);
+      if (b === "estado" && m === "POST") return json(await cambiarEstadoRecurrenciaLab(e, ambito, await cuerpo(req) as { recurrenciaId: unknown; accion: unknown; motivo?: unknown }));
     }
     // MIL-CONSOL-13 (A10/D13): reglas fiscales versionadas, SINTÉTICAS (laboratorio). El autorizador nunca lo indica el cliente.
     if (a === "reglas-fiscales") {

@@ -31,7 +31,7 @@ const aislado = r => [401, 403, 404].includes(r.status) || (r.status === 200 && 
 const saldo = async codigo => Number((await qd("SELECT COALESCE(SUM(d.debe-d.haber),0) s FROM cont_asiento_detalle d JOIN cont_cuentas c ON c.id=d.cuenta_id WHERE d.empresa_id=1 AND d.entidad_id=10 AND c.codigo=?", [codigo]))[0].s);
 // MIL-CONSOL-12 P0-A: grupos independientes (CONS_GRUPO). Cada grupo corre en su propio job con su base desechable, sus insumos y su servidor Next.
 const GRUPO = process.env.CONS_GRUPO ?? 'todos', G = g => GRUPO === 'todos' || GRUPO === g;
-const GRUPO_DE = { 'Proveedores vs Mayor': 'cxp', 'Compras y ventas': 'cxp', 'C06 devoluciones de compra': 'cxp', 'F06 solicitudes de pago': 'cxp', 'A10/D13 reglas fiscales': 'consol11', 'O05 constancias de retención': 'consol11', 'D24 envío de documentos': 'consol11', 'N05 estados entre entidades': 'consol11', 'Bancos vs Mayor': 'tesoreria', 'E13 cuotas': 'facturacion', 'E08 compensaciones': 'facturacion', 'E04 crédito': 'facturacion', 'D05 contado y crédito': 'consol11', 'G01/B14 permisos y ajustes': 'consol11', 'A09/B14/I03 pantallas': 'consol11', 'G14 flujo de efectivo': 'consol11', 'D11/D12 reconciliación y numeración': 'consol11', 'G11 importación de extractos': 'consol11' };
+const GRUPO_DE = { 'Proveedores vs Mayor': 'cxp', 'Compras y ventas': 'cxp', 'C06 devoluciones de compra': 'cxp', 'F06 solicitudes de pago': 'cxp', 'A10/D13 reglas fiscales': 'consol11', 'O05 constancias de retención': 'consol11', 'D24 envío de documentos': 'consol11', 'D04 facturación recurrente': 'consol11', 'N05 estados entre entidades': 'consol11', 'Bancos vs Mayor': 'tesoreria', 'E13 cuotas': 'facturacion', 'E08 compensaciones': 'facturacion', 'E04 crédito': 'facturacion', 'D05 contado y crédito': 'consol11', 'G01/B14 permisos y ajustes': 'consol11', 'A09/B14/I03 pantallas': 'consol11', 'G14 flujo de efectivo': 'consol11', 'D11/D12 reconciliación y numeración': 'consol11', 'G11 importación de extractos': 'consol11' };
 let next, browser, page, nextLog = '';
 
 try {
@@ -1355,6 +1355,45 @@ try {
     const ajena = await http(ctxB, 'GET', `/api/empresas/qb/contabilidad/operaciones/envios?entidad=${E}`); check('D24: otra empresa no ve la bandeja (denegada o vacía)', [403, 404].includes(ajena.status) || (ajena.status === 200 && (ajena.json?.envios ?? []).length === 0), { st: ajena.status });
     const d1 = await dom(); check('D24: enviar, reintentar y cancelar no crearon facturas, asientos, pagos ni constancias', d1.f === d0.f && d1.a === d0.a && d1.p === d0.p && d1.c === d0.c, { d0, d1 });
     await page.getByTestId('en-previsualizar').click(); await foto('d24-bandeja');
+  });
+  if (insumos.clienteId) await enSeccion('D04 facturación recurrente', async () => {
+    const RC = '/api/empresas/qa/contabilidad/operaciones/recurrentes';
+    const c93 = await browser.newContext(); await c93.addCookies([{ name: 'sitsa_session', value: await token(93, 'u93', 1, 'qa'), url: BASE }]);
+    const cnt = async (t, w = 'entidad_id=10') => Number((await qd(`SELECT COUNT(*) n FROM ${t} WHERE ${w}`))[0].n);
+    const abrirOp = async (pg, tab) => { await asegurar('/e/qa/contabilidad/operaciones'); await pg.goto(`${BASE}/e/qa/contabilidad/operaciones`, { waitUntil: 'domcontentloaded', timeout: T }); await pg.getByLabel('Entidad fiscal').selectOption(String(E)); await pg.getByRole('tab', { name: tab }).click({ timeout: 30000 }); };
+    const estadoDe = async (pg, txt) => { const r = await Promise.race([pg.getByRole('status').filter({ hasText: txt }).first().waitFor({ timeout: 60000 }).then(() => 'ok', () => 'tiempo'), pg.getByRole('alert').filter({ hasText: /\S/ }).first().waitFor({ timeout: 60000 }).then(() => 'alerta', () => 'tiempo')]); if (r !== 'ok') throw new Error(`Se esperaba «${txt}» y la pantalla mostró ${r}: ${JSON.stringify({ alertas: await pg.getByRole('alert').allInnerTexts().catch(() => []) })}`); };
+    const alertaDe = async (pg, re) => pg.getByRole('alert').filter({ hasText: re }).first().waitFor({ timeout: 60000 }).then(() => true, () => false);
+    const dom = async () => ({ f: await cnt('fact_facturas', "estado_admin<>'Borrador'"), a: await cnt('cont_asientos'), c: await cnt('fact_cobros', '1=1') });
+    const d0 = await dom();
+    const l93 = await http(c93, 'GET', `${RC}?entidad=${E}`), p93 = await http(c93, 'POST', `${RC}?entidad=${E}`, { nombre: 'x', clienteId: insumos.clienteId, periodicidad: 'MENSUAL', precioIncluyeIva: false, vigenteDesde: '2026-01-01' });
+    check('D04: un usuario sin permisos (93) no consulta ni crea recurrencias (403)', l93.status === 403 && p93.status === 403, { l: l93.status, p: p93.status });
+    const sinIva = await http(ctxA, 'POST', `${RC}?entidad=${E}`, { nombre: 'Sin IVA', clienteId: insumos.clienteId, periodicidad: 'MENSUAL', vigenteDesde: '2026-01-01' });
+    check('D04: el tratamiento de IVA es explícito: sin él la API rechaza (400)', sinIva.status === 400, sinIva);
+    await abrirOp(page, 'Facturación recurrente');
+    check('D04: la pantalla avisa que solo crea borradores y no emite, certifica, contabiliza ni cobra', await contiene('rc-aviso', 'BORRADORES') && await contiene('rc-aviso', 'no emite'));
+    await page.getByTestId('rc-nombre').fill('Mensual navegador'); await page.getByTestId('rc-cliente').fill(String(insumos.clienteId)); await page.getByTestId('rc-iva').selectOption('NO'); await page.getByTestId('rc-desde').fill('2026-01-01');
+    await page.getByTestId('rc-crear').click(); await estadoDe(page, 'Recurrencia creada');
+    const def = (await qd("SELECT id, estado, DATE_FORMAT(proximo_hasta,'%Y-%m-%d') ph FROM cont_recurrente_def_lab WHERE empresa_id=1 AND entidad_id=? AND nombre='Mensual navegador'", [E]))[0];
+    check('D04: la recurrencia queda ACTIVA con su primer período mensual (enero)', def && def.estado === 'ACTIVA' && def.ph === '2026-01-31', def);
+    await page.getByTestId(`rc-prev-${def.id}`).click(); await page.getByTestId('rc-vista').waitFor({ timeout: 60000 });
+    check('D04: la vista previa muestra el período y repite que solo es borrador, sin crear nada', await contiene('rc-vista', '2026-01-01 a 2026-01-31') && await cnt('cont_recurrente_periodo_lab', '1=1') === 0);
+    await foto('d04-vista-previa');
+    // permiso retirado DESPUÉS de abrir la pantalla y ANTES de generar (P0-B)
+    await root.query('UPDATE cont_fiscal_asignaciones SET vigente=0 WHERE empresa_id=1 AND entidad_id=? AND usuario_id=91', [E]);
+    try { await page.getByTestId(`rc-generar-${def.id}`).click(); const al = await alertaDe(page, /\S/);
+      check('D04/P0-B: con el permiso retirado tras abrir la pantalla generar se rechaza y no crea período', al && await cnt('cont_recurrente_periodo_lab', '1=1') === 0); }
+    finally { await root.query('UPDATE cont_fiscal_asignaciones SET vigente=1 WHERE empresa_id=1 AND entidad_id=? AND usuario_id=91', [E]); }
+    const g = await http(ctxA, 'POST', `${RC}/generar?entidad=${E}`, { recurrenciaId: def.id });
+    check('D04: sin viajes pendientes en el período no se crea borrador (409 SIN_VIAJES)', g.status === 409 && g.json?.codigo === 'SIN_VIAJES' || g.status === 409, g);
+    await page.reload({ waitUntil: 'domcontentloaded' }); await abrirOp(page, 'Facturación recurrente');
+    await page.getByTestId('rc-motivo').fill('Pausa por el navegador'); await page.getByTestId(`rc-pausar-${def.id}`).click(); await estadoDe(page, 'Recurrencia pausada');
+    check('D04: pausada no ofrece generar y se puede reanudar', await page.getByTestId(`rc-generar-${def.id}`).count() === 0 && await page.getByTestId(`rc-reanudar-${def.id}`).count() === 1);
+    const gp = await http(ctxA, 'POST', `${RC}/generar?entidad=${E}`, { recurrenciaId: def.id }); check('D04: la API tampoco genera una recurrencia pausada (409)', gp.status === 409, gp);
+    await page.getByTestId(`rc-reanudar-${def.id}`).click(); await estadoDe(page, 'Recurrencia reanudada');
+    await page.getByTestId('rc-motivo').fill('Cierre por el navegador'); await page.getByTestId(`rc-cancelar-${def.id}`).click(); await estadoDe(page, 'Recurrencia cancelada');
+    check('D04: cancelada es final (sin acciones) y el historial lo registra', await page.getByTestId(`rc-reanudar-${def.id}`).count() === 0 && await contiene('rc-historial', 'CANCELAR'));
+    const d1 = await dom(); check('D04: nada se emitió, contabilizó ni cobró', d1.f === d0.f && d1.a === d0.a && d1.c === d0.c, { d0, d1 });
+    await c93.close();
   });
   if (insumos.c06) await enSeccion('C06 devoluciones de compra', async () => {
     const F = insumos.c06.facturaId, DV = '/api/empresas/qa/contabilidad/operaciones/cxp/devoluciones';

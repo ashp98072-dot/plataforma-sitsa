@@ -50,6 +50,7 @@ import { guardarCondicion } from "@/lib/contabilidad/cxc/condiciones";
 import { confirmarIngresoBancario, anularConfirmacionBancaria } from "@/lib/facturacion/confirmaciones-bancarias";
 import { anularReglaFiscalLab, aplicacionesDocumentoLab, autorizarReglaFiscalLab, crearReglaFiscalLab, fijarExigenciaReglaLab, huellaReglaParaAutorizar, listarReglasFiscalesLab, prevalidarReglasLab, revocarReglaFiscalLab } from "@/lib/contabilidad/reglas-fiscales-lab";
 import { anularConstanciaLab, conciliarConstanciasLab, descargarConstanciaLab, emitirConstanciaLab, listarConstanciasLab } from "@/lib/contabilidad/constancias-retencion-lab";
+import { cambiarEstadoRecurrenciaLab, crearRecurrenciaLab, generarBorradorPeriodoLab, listarRecurrenciasLab, previsualizarPeriodoLab } from "@/lib/contabilidad/facturacion-recurrente-lab";
 import { cancelarEnvioLab, listarEnviosLab, prepararEnvioLab, previsualizarEnvioLab, procesarEnvioLab } from "@/lib/contabilidad/envio-documentos-lab";
 import { crearFactura, emitirFactura, obtenerFactura, resumenFacturasPorMoneda } from "@/lib/facturacion/facturas";
 import { listarCuentasPorCobrar } from "@/lib/facturacion/cuentas-por-cobrar";
@@ -2498,6 +2499,52 @@ describe.skipIf(!habilitado)("MIL-CONSOL-01 E: recorridos de negocio sobre el es
     const insumos = { c06: { facturaId: fc06.factura.id }, d05, e04, e13: { facturaId: fE13 }, e08: { proveedorId: 5, facturaCxpId: fcp.factura.id, facturaCxcId: fE08c }, db: b.db, empresaSlug: "qa", entidadId: 10, entidadMigracionId: 11, clienteId: cliente, clienteTmsId: clienteTms, cuentaBancariaId: banco, facturaPendienteId: f, facturaPendienteTotal: "560.00",
       anticipoPrevioId: (ant as { id?: number }).id ?? null, ultimoCobroVigenteId: g ? Number(g.id) : null, saldo1201: await saldo(A, "1201"), saldo2205: await saldo(A, "2205"), saldo4101: await saldo(A, "4101"), lotesMigracion: await conteo("cont_mig_lotes", "empresa_id=1 AND entidad_id=11") };
     (await import("node:fs")).writeFileSync(process.env.CONS_INSUMOS_ARCHIVO, JSON.stringify(insumos, null, 2));
+  }, 120000);
+
+  it("D04 (MIL-CONSOL-13 P2-B): facturación recurrente = BORRADORES periódicos con el escritor existente — IVA explícito, vista previa, un borrador por período, sin viajes/pausa/cancelación, permisos, aislamiento y sin emisión, asientos ni cobros", async () => {
+    const CA93 = { ...CA, usuarioId: 93 }, CB = { ...CA, entidadId: 11 };
+    const rech = async (p: Promise<unknown>, codigo: string) => { await expect(p).rejects.toMatchObject({ codigo }); };
+    const fx = fixtures(b.pool, "real");
+    const plan = async (fecha: string, precio: number) => { const p = await fx.plan(1, clienteTms); await b.pool.query("UPDATE tms_planes_viaje SET entidad_fiscal_id=10, fecha_plan=?, tarifa_comercial=?, tarifa_moneda_historico='GTQ', ruta_codigo_historico='RUTA-LAB' WHERE id=?", [fecha, precio, p]); return p; };
+    const base = { nombre: "Mensual QA", clienteId: cliente, periodicidad: "MENSUAL", precioIncluyeIva: false, vigenteDesde: "2026-01-01", vigenteHasta: null };
+    await rech(crearRecurrenciaLab(1, CA, { ...base, precioIncluyeIva: undefined }), "IVA_EXPLICITO_REQUERIDO");
+    await rech(crearRecurrenciaLab(1, CA, { ...base, periodicidad: "DIARIA" }), "CAMPO_INVALIDO");
+    await rech(crearRecurrenciaLab(1, CA, { ...base, clienteId: 999999 }), "CLIENTE_NO_ENCONTRADO");
+    await expect(crearRecurrenciaLab(1, CA93, base)).rejects.toBeTruthy();
+    const r = await crearRecurrenciaLab(1, CA, base);
+    expect(r.proximoPeriodo).toEqual({ desde: "2026-01-01", hasta: "2026-01-31" });
+    await rech(generarBorradorPeriodoLab(1, CA, "u91", { recurrenciaId: r.recurrenciaId }), "SIN_VIAJES");
+    const p1 = await plan("2026-01-10", 700), p2 = await plan("2026-01-20", 300);
+    const cuenta = async () => (await b.pool.query<RowDataPacket[]>("SELECT (SELECT COUNT(*) FROM cont_asientos WHERE empresa_id=1) a, (SELECT COUNT(*) FROM fact_cobros WHERE empresa_id=1) c"))[0][0];
+    const antes = { ...(await cuenta()) };
+    const pv = await previsualizarPeriodoLab(1, CA, { recurrenciaId: r.recurrenciaId });
+    expect(pv.viajes.map(v => v.planId).sort()).toEqual([p1, p2].sort()); expect(pv.totalTarifas).toBe("1000.00"); expect(pv.yaGenerado?.estado).toBe("FALLIDO");
+    const g = await generarBorradorPeriodoLab(1, CA, "u91", { recurrenciaId: r.recurrenciaId });
+    expect(g.viajes).toBe(2);
+    const [fr] = await b.pool.query<RowDataPacket[]>("SELECT estado_admin AS estado, observaciones FROM fact_facturas WHERE id=?", [g.facturaId]);
+    expect(String(fr[0].estado).toUpperCase()).toContain("BORRADOR"); expect(String(fr[0].observaciones)).toContain(`Recurrencia #${r.recurrenciaId} 2026-01-01..2026-01-31`);
+    expect({ ...(await cuenta()) }).toEqual(antes);
+    const l1 = await listarRecurrenciasLab(1, CA);
+    const def = l1.recurrencias.find(x => x.id === r.recurrenciaId)!; expect(def.proximoDesde).toBe("2026-02-01"); expect(def.proximoHasta).toBe("2026-02-28");
+    expect(l1.periodos.filter(x => x.recurrenciaId === r.recurrenciaId && x.estado === "GENERADO")).toHaveLength(1);
+    await rech(generarBorradorPeriodoLab(1, CA, "u91", { recurrenciaId: r.recurrenciaId }), "SIN_VIAJES");
+    await b.pool.query("UPDATE cont_recurrente_def_lab SET proximo_desde='2026-01-01', proximo_hasta='2026-01-31' WHERE id=?", [r.recurrenciaId]);
+    await rech(generarBorradorPeriodoLab(1, CA, "u91", { recurrenciaId: r.recurrenciaId }), "PERIODO_YA_GENERADO");
+    await b.pool.query("UPDATE cont_recurrente_def_lab SET proximo_desde='2026-02-01', proximo_hasta='2026-02-28' WHERE id=?", [r.recurrenciaId]);
+    expect(Number((await b.pool.query<RowDataPacket[]>("SELECT COUNT(*) n FROM fact_facturas WHERE empresa_id=1 AND observaciones LIKE ?", [`Recurrencia #${r.recurrenciaId} %`]))[0][0].n)).toBe(1);
+    await rech(cambiarEstadoRecurrenciaLab(1, CA, { recurrenciaId: r.recurrenciaId, accion: "pausar", motivo: "x" }), "CAMPO_INVALIDO");
+    await cambiarEstadoRecurrenciaLab(1, CA, { recurrenciaId: r.recurrenciaId, accion: "pausar", motivo: "Pausa de prueba" });
+    await rech(generarBorradorPeriodoLab(1, CA, "u91", { recurrenciaId: r.recurrenciaId }), "RECURRENCIA_NO_ACTIVA");
+    await cambiarEstadoRecurrenciaLab(1, CA, { recurrenciaId: r.recurrenciaId, accion: "reanudar" });
+    await cambiarEstadoRecurrenciaLab(1, CA, { recurrenciaId: r.recurrenciaId, accion: "cancelar", motivo: "Cierre de prueba" });
+    await rech(cambiarEstadoRecurrenciaLab(1, CA, { recurrenciaId: r.recurrenciaId, accion: "reanudar" }), "TRANSICION_INVALIDA");
+    await rech(generarBorradorPeriodoLab(1, CA, "u91", { recurrenciaId: r.recurrenciaId }), "RECURRENCIA_NO_ACTIVA");
+    const rf = await crearRecurrenciaLab(1, CA, { ...base, nombre: "Futura", vigenteDesde: "2030-01-01" });
+    await rech(generarBorradorPeriodoLab(1, CA, "u91", { recurrenciaId: rf.recurrenciaId }), "PERIODO_NO_CERRADO");
+    await rech(generarBorradorPeriodoLab(1, CB, "u91", { recurrenciaId: rf.recurrenciaId }), "RECURRENCIA_NO_ENCONTRADA");
+    expect((await listarRecurrenciasLab(1, CB)).recurrencias).toHaveLength(0);
+    await expect(b.pool.query("DELETE FROM cont_recurrente_def_lab WHERE id=?", [r.recurrenciaId])).rejects.toBeTruthy();
+    expect((await listarRecurrenciasLab(1, CA)).historial.filter(h => h.recurrenciaId === r.recurrenciaId).map(h => h.accion).reverse()).toEqual(["CREAR", "GENERAR", "PAUSAR", "REANUDAR", "CANCELAR"]);
   }, 120000);
 
   // R08 — escenario sintético de carga, CONFIGURABLE y apagado por defecto. NO representa el volumen de Milenium (no se conoce): lo fija quien lo ejecuta.
