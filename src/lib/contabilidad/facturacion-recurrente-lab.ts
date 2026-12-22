@@ -165,3 +165,23 @@ export async function listarRecurrenciasLab(empresaId: number, ambito: AmbitoCon
     return { recurrencias: r.map(mapa), periodos: p.map(x => ({ recurrenciaId: Number(x.def_id), desde: String(x.d), hasta: String(x.h), estado: String(x.estado), facturaId: x.factura_id == null ? null : Number(x.factura_id), viajes: Number(x.viajes), detalle: x.detalle == null ? null : String(x.detalle) })), historial: h.map(x => ({ recurrenciaId: Number(x.def_id), accion: String(x.accion), usuarioId: Number(x.usuario_id), motivo: x.motivo == null ? null : String(x.motivo), en: String(x.creado_en) })) };
   });
 }
+
+/**
+ * MIL-CONSOL-15B E: PLANIFICACIÓN controlada (solo lectura). Por recurrencia: periodicidad, próxima ejecución, períodos pendientes ya cerrados (hasta 24), si el siguiente período
+ * ya está reservado (recuperación tras una interrupción) y si hay una ejecución en curso (cerrojo único por empresa y entidad). El planificador automático NO existe: la ejecución
+ * es siempre manual, exclusiva de laboratorio, y solo genera BORRADORES (nunca emite, certifica, contabiliza ni cobra).
+ */
+export async function planificacionRecurrenciasLab(empresaId: number, ambito: AmbitoContable) {
+  const lista = await listarRecurrenciasLab(empresaId, ambito), hoy = hoyGt();
+  const [lk] = await getPool().query<RowDataPacket[]>("SELECT IS_USED_LOCK(?) u", [`d04-ejecucion-${empresaId}-${ambito.entidadId}`]);
+  const plan = [];
+  for (const r of lista.recurrencias) {
+    let pendientes = 0, desde = r.proximoDesde, hasta = r.proximoHasta;
+    if (r.estado === "ACTIVA") while (pendientes < 24 && hasta <= hoy && (!r.vigenteHasta || desde <= r.vigenteHasta)) { pendientes++; desde = suma(hasta, 1); hasta = siguienteFin(hasta, r.periodicidad); }
+    const [res] = await getPool().query<RowDataPacket[]>("SELECT estado, factura_id FROM cont_recurrente_periodo_lab WHERE def_id=? AND periodo_desde=? AND periodo_hasta=?", [r.id, r.proximoDesde, r.proximoHasta]);
+    plan.push({ recurrenciaId: r.id, nombre: r.nombre, estado: r.estado, periodicidad: r.periodicidad, proximoDesde: r.proximoDesde, proximoHasta: r.proximoHasta, ejecutableDesde: suma(r.proximoHasta, 1),
+      pendientesCerrados: pendientes, recuperacion: res[0] ? "PERIODO_RESERVADO_PENDIENTE_DE_AVANZAR" : "NINGUNA", ultimaAccion: lista.historial.find(h => h.recurrenciaId === r.id)?.accion ?? null });
+  }
+  return { planificadorAutomatico: "DESHABILITADO", ejecucionEnCurso: lk[0]?.u != null, plan,
+    aviso: "El planificador automático está deshabilitado por defecto: la ejecución es manual, exclusiva de laboratorio y solo genera borradores (no emite, certifica, contabiliza ni cobra)." };
+}

@@ -9,14 +9,15 @@ import { api, type ContextoLab } from "./lab-shell";
  */
 type Def = { id: number; clienteId: number; nombre: string; periodicidad: string; precioIncluyeIva: boolean; vigenteDesde: string; vigenteHasta: string | null; proximoDesde: string; proximoHasta: string; estado: string };
 type Datos = { recurrencias: Def[]; periodos: { recurrenciaId: number; desde: string; hasta: string; estado: string; facturaId: number | null; viajes: number; detalle: string | null }[]; historial: { recurrenciaId: number; accion: string; usuarioId: number; motivo: string | null; en: string }[] };
+type Plan = { planificadorAutomatico: string; ejecucionEnCurso: boolean; aviso: string; plan: { recurrenciaId: number; nombre: string; estado: string; periodicidad: string; proximoDesde: string; proximoHasta: string; ejecutableDesde: string; pendientesCerrados: number; recuperacion: string; ultimaAccion: string | null }[] };
 type Prev = { periodo: { desde: string; hasta: string }; viajes: { planId: number; codigo: string; fecha: string; tarifa: number | null; moneda: string }[]; totalTarifas: string; yaGenerado: { estado: string; facturaId: number | null } | null; aviso: string };
 const msg = (x: unknown) => (x as Error).message;
 
 export function FacturacionRecurrentePanel({ ctx }: { ctx: ContextoLab }) {
-  const base = `${ctx.raiz}/operaciones/recurrentes`, [d, setD] = useState<Datos | null>(null), [pv, setPv] = useState<Prev | null>(null), [error, setError] = useState(""), [ok, setOk] = useState("");
+  const base = `${ctx.raiz}/operaciones/recurrentes`, [d, setD] = useState<Datos | null>(null), [pv, setPv] = useState<Prev | null>(null), [pl, setPl] = useState<Plan | null>(null), [error, setError] = useState(""), [ok, setOk] = useState("");
   const [f, setF] = useState({ nombre: "", clienteId: "", periodicidad: "MENSUAL", iva: "", vigenteDesde: "", vigenteHasta: "" }), [motivo, setMotivo] = useState("");
-  const cargar = useCallback(async () => { try { setD(await api(`${base}?${ctx.q}`)); setError(""); } catch (e) { setError(msg(e)); } }, [base, ctx.q]);
-  useEffect(() => { api(`${base}?${ctx.q}`).then(setD).catch(e => setError(msg(e))); }, [base, ctx.q]);
+  const cargar = useCallback(async () => { try { setD(await api(`${base}?${ctx.q}`)); setPl(await api(`${base}/planificacion?${ctx.q}`)); setError(""); } catch (e) { setError(msg(e)); } }, [base, ctx.q]);
+  useEffect(() => { api(`${base}?${ctx.q}`).then(setD).catch(e => setError(msg(e))); api(`${base}/planificacion?${ctx.q}`).then(setPl).catch(e => setError(msg(e))); }, [base, ctx.q]);
   const run = (fn: () => Promise<unknown>, texto: string) => async () => { setError(""); setOk(""); try { await fn(); await cargar(); setOk(texto); } catch (e) { setError(msg(e)); } };
   const post = (ruta: string, body: unknown) => api(`${base}${ruta}?${ctx.q}`, { method: "POST", body });
   return <div className="space-y-4"><Aviso error={error} ok={ok} />
@@ -42,6 +43,9 @@ export function FacturacionRecurrentePanel({ ctx }: { ctx: ContextoLab }) {
           {x.estado === "PAUSADA" && <button data-testid={`rc-reanudar-${x.id}`} className={CLASE_BOTON} onClick={run(() => post("/estado", { recurrenciaId: x.id, accion: "reanudar" }), "Recurrencia reanudada.")}>Reanudar</button>}
           {x.estado !== "CANCELADA" && <button data-testid={`rc-cancelar-${x.id}`} className={CLASE_BOTON} onClick={run(() => post("/estado", { recurrenciaId: x.id, accion: "cancelar", motivo }), "Recurrencia cancelada.")}>Cancelar</button>}</td></tr>)}
         {d && !d.recurrencias.length && <tr><td className="p-2" colSpan={7}>Sin recurrencias.</td></tr>}</tbody></table></div>
+    <div className={CLASE_TABLA}><table className="w-full text-left text-sm"><caption className="pb-2 text-left" data-testid="rc-plan-resumen">Planificación controlada — planificador automático: {pl?.planificadorAutomatico ?? "—"}; ejecución en curso: {pl ? (pl.ejecucionEnCurso ? "sí" : "no") : "—"}. {pl?.aviso}</caption>
+      <thead><tr>{["Recurrencia", "Estado", "Periodicidad", "Próximo período", "Ejecutable desde", "Pendientes cerrados", "Recuperación", "Última acción"].map(h => <th key={h} scope="col" className={CLASE_TH}>{h}</th>)}</tr></thead>
+      <tbody data-testid="rc-plan">{pl?.plan.map(x => <tr key={x.recurrenciaId} className="border-t border-[var(--border)]"><td className="p-2">{x.recurrenciaId} · {x.nombre}</td><td className="p-2">{x.estado}</td><td className="p-2">{x.periodicidad}</td><td className="p-2">{x.proximoDesde} a {x.proximoHasta}</td><td className="p-2">{x.ejecutableDesde}</td><td className="p-2">{x.pendientesCerrados}</td><td className="p-2">{x.recuperacion}</td><td className="p-2">{x.ultimaAccion ?? "—"}</td></tr>)}</tbody></table></div>
     <div className={CLASE_TABLA}><table className="w-full text-left text-sm"><caption className="pb-2 text-left">Períodos generados</caption>
       <thead><tr>{["Recurrencia", "Período", "Estado", "Borrador", "Viajes", "Detalle"].map(h => <th key={h} scope="col" className={CLASE_TH}>{h}</th>)}</tr></thead>
       <tbody data-testid="rc-periodos">{d?.periodos.map((p, i) => <tr key={i} className="border-t border-[var(--border)]"><td className="p-2">{p.recurrenciaId}</td><td className="p-2">{p.desde} a {p.hasta}</td><td className="p-2">{p.estado}</td><td className="p-2">{p.facturaId ?? "—"}</td><td className="p-2">{p.viajes}</td><td className="p-2">{p.detalle ?? ""}</td></tr>)}</tbody></table></div>

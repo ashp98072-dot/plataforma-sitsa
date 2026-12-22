@@ -55,7 +55,7 @@ import { diagnosticarSegregacionLab } from "@/lib/contabilidad/segregacion-diagn
 import { aprobarBorradorPartidaLab, cambiarEstadoPartidaRecurrenteLab, crearPartidaRecurrenteLab, descartarBorradorPartidaLab, generarBorradorPartidaLab, listarPartidasRecurrentesLab } from "@/lib/contabilidad/partidas-recurrentes-lab";
 import { consultaFinancieraCajaLab, desvincularOrigenCajaLab, vincularOrigenCajaLab } from "@/lib/contabilidad/caja-chica-vinculos-lab";
 import { cerrarFondoLab, crearFondoLab, entregarAnticipoLab, liquidarAnticipoLab, listarCajaLab, registrarArqueoLab, registrarMovimientoCajaLab, reversarMovimientoCajaLab } from "@/lib/contabilidad/caja-chica-lab";
-import { ejecutarRecurrenciasLab, cambiarEstadoRecurrenciaLab, crearRecurrenciaLab, generarBorradorPeriodoLab, listarRecurrenciasLab, previsualizarPeriodoLab } from "@/lib/contabilidad/facturacion-recurrente-lab";
+import { planificacionRecurrenciasLab, ejecutarRecurrenciasLab, cambiarEstadoRecurrenciaLab, crearRecurrenciaLab, generarBorradorPeriodoLab, listarRecurrenciasLab, previsualizarPeriodoLab } from "@/lib/contabilidad/facturacion-recurrente-lab";
 import { crearOcLab, huellaOcParaAutorizar, listarOcLab, modificarOcLab, recibirOcLab, transicionarOcLab, vincularFacturaOcLab } from "@/lib/contabilidad/ordenes-compra-lab";
 import { cancelarEnvioLab, listarEnviosLab, prepararEnvioLab, previsualizarEnvioLab, procesarEnvioLab } from "@/lib/contabilidad/envio-documentos-lab";
 import { crearFactura, emitirFactura, obtenerFactura, resumenFacturasPorMoneda } from "@/lib/facturacion/facturas";
@@ -2601,6 +2601,12 @@ describe.skipIf(!habilitado)("MIL-CONSOL-01 E: recorridos de negocio sobre el es
     expect(await ejecutarRecurrenciasLab(1, CB, "u91")).toMatchObject({ recurrencias: 0, generados: [] });
     // 2. tres meses cerrados con viajes (ene–mar 2025): 2 por ejecución → ene y feb; la siguiente genera mar y el cuarto período queda fuera de vigencia (informado, no reintentado)
     const r1 = await crearRecurrenciaLab(1, CA, { ...base, vigenteDesde: "2025-01-01", vigenteHasta: "2025-03-31" });
+    // planificación controlada (MIL-CONSOL-15B E): solo lectura, deshabilitada por defecto, con próximos períodos y pendientes cerrados
+    await expect(planificacionRecurrenciasLab(1, CA93)).rejects.toBeTruthy();
+    const pl0 = await planificacionRecurrenciasLab(1, CA), p0 = pl0.plan.find(x => x.recurrenciaId === r1.recurrenciaId)!;
+    expect(pl0.planificadorAutomatico).toBe("DESHABILITADO"); expect(pl0.ejecucionEnCurso).toBe(false);
+    expect(p0).toMatchObject({ estado: "ACTIVA", periodicidad: "MENSUAL", proximoDesde: "2025-01-01", proximoHasta: "2025-01-31", ejecutableDesde: "2025-02-01", pendientesCerrados: 3, recuperacion: "NINGUNA" });
+    expect((await planificacionRecurrenciasLab(1, CB)).plan).toHaveLength(0);   // aislamiento por entidad
     for (const f of ["2025-01-10", "2025-02-10", "2025-03-10"]) await plan(f, 500);
     const e1 = await ejecutarRecurrenciasLab(1, CA, "u91", { maxPeriodos: 2 });
     expect(e1.generados.filter(g => g.recurrenciaId === r1.recurrenciaId).map(g => `${g.desde}..${g.hasta}`)).toEqual(["2025-01-01..2025-01-31", "2025-02-01..2025-02-28"]);
@@ -2608,6 +2614,7 @@ describe.skipIf(!habilitado)("MIL-CONSOL-01 E: recorridos de negocio sobre el es
     expect(e2.generados.filter(g => g.recurrenciaId === r1.recurrenciaId).map(g => `${g.desde}..${g.hasta}`)).toEqual(["2025-03-01..2025-03-31"]);
     expect(e2.omitidas.filter(o => o.recurrenciaId === r1.recurrenciaId).map(o => o.codigo)).toEqual(["FUERA_DE_VIGENCIA"]);
     const e3 = await ejecutarRecurrenciasLab(1, CA, "u91"); expect(e3.generados.filter(g => g.recurrenciaId === r1.recurrenciaId)).toEqual([]);   // idempotente: repetir no duplica
+    expect((await planificacionRecurrenciasLab(1, CA)).plan.find(x => x.recurrenciaId === r1.recurrenciaId)!.pendientesCerrados).toBe(0);   // nada pendiente tras ejecutar
     expect(await borradores(r1.recurrenciaId)).toBe(3);
     expect({ ...(await cuenta()) }).toEqual(antes);   // solo borradores: ninguna emisión, asiento ni cobro
     await cambiarEstadoRecurrenciaLab(1, CA, { recurrenciaId: r1.recurrenciaId, accion: "cancelar", motivo: "Cierre de la prueba de ejecución" });

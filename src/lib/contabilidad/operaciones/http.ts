@@ -17,7 +17,7 @@ import { cerrarFondoLab, crearFondoLab, entregarAnticipoLab, liquidarAnticipoLab
 import { aprobarBorradorPartidaLab, cambiarEstadoPartidaRecurrenteLab, crearPartidaRecurrenteLab, descartarBorradorPartidaLab, generarBorradorPartidaLab, listarPartidasRecurrentesLab } from "@/lib/contabilidad/partidas-recurrentes-lab";
 import { activarPoliticaLab, crearPoliticaLab, huellaPoliticaParaAutorizar, listarPoliticasLab, revocarPoliticaLab } from "@/lib/contabilidad/politicas-autorizacion-lab";
 import { diagnosticarSegregacionLab } from "@/lib/contabilidad/segregacion-diagnostico-lab";
-import { cambiarEstadoRecurrenciaLab, crearRecurrenciaLab, generarBorradorPeriodoLab, ejecutarRecurrenciasLab, listarRecurrenciasLab, previsualizarPeriodoLab } from "../facturacion-recurrente-lab";
+import { cambiarEstadoRecurrenciaLab, crearRecurrenciaLab, generarBorradorPeriodoLab, ejecutarRecurrenciasLab, planificacionRecurrenciasLab, listarRecurrenciasLab, previsualizarPeriodoLab } from "../facturacion-recurrente-lab";
 import { crearOcLab, huellaOcParaAutorizar, listarOcLab, modificarOcLab, recibirOcLab, transicionarOcLab, vincularFacturaOcLab } from "../ordenes-compra-lab";
 import { cancelarEnvioLab, listarEnviosLab, prepararEnvioLab, previsualizarEnvioLab, procesarEnvioLab } from "../envio-documentos-lab";
 import { anularConstanciaLab, conciliarConstanciasLab, descargarConstanciaLab, emitirConstanciaLab, listarConstanciasLab } from "../constancias-retencion-lab";
@@ -104,6 +104,7 @@ export async function operacionesHttp(req: Request, slug: string, ruta: string[]
     }
     // MIL-CONSOL-13 (D04): facturación recurrente = BORRADORES periódicos (nunca emite, certifica, contabiliza ni cobra).
     if (a === "recurrentes") {
+      if (b === "planificacion" && m === "GET") return json(await planificacionRecurrenciasLab(e, ambito));   // MIL-CONSOL-15B E
       if (!b && m === "GET") return json(await listarRecurrenciasLab(e, ambito));
       if (!b && m === "POST") return json(await crearRecurrenciaLab(e, ambito, await cuerpo(req)), 201);
       if (b === "previsualizar" && m === "POST") return json(await previsualizarPeriodoLab(e, ambito, { recurrenciaId: (await cuerpo(req)).recurrenciaId }));
