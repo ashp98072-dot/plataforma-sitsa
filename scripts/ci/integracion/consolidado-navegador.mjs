@@ -1209,7 +1209,7 @@ try {
       check('A10: el cliente NO puede indicar al autorizador (400, sin efectos)', cli.status === 400, cli.json);
       const ex = await http(c94, 'PUT', `${RF}/exigencia?entidad=${E}`, { tipo: 'IVA_COMPRAS', activa: true }); check('A10: 94 (aprobación fiscal) declara obligatoria la regla de IVA de compras', ex.status === 200, ex.json);
       const n0 = await cuenta0(); const sinRegla = await factura(ctxA, 'A1', '2026-12-14', '120.00');
-      check('A10: sin regla vigente la compra se BLOQUEA (409 FALTA_REGLA_FISCAL, sin filas)', sinRegla.status === 409 && sinRegla.json?.codigo === 'FALTA_REGLA_FISCAL' && await cuenta0() === n0, { st: sinRegla.status, json: sinRegla.json });
+      check('A10: sin regla vigente la compra se BLOQUEA (409 FALTA_REGLA_FISCAL, sin filas)', sinRegla.status === 409 && sinRegla.json?.codigo === 'FALTA_REGLA_FISCAL' && await cuenta0() === n0, { st: sinRegla.status, codigo: sinRegla.json?.codigo, exigencia: await qd('SELECT empresa_id, entidad_id, tipo, activa FROM cont_regla_fiscal_exigencia_lab'), reglas: await qd('SELECT id, entidad_id, tipo, estado, version FROM cont_regla_fiscal_lab') });
       // 91 prepara la regla desde la pantalla
       await abrirOp(page, 'Reglas fiscales');
       await page.getByTestId('rf-pre-fecha').fill('2026-12-14'); await page.getByTestId('rf-pre-ejecutar').click();

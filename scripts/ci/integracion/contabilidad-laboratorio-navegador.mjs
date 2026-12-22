@@ -396,7 +396,7 @@ try {
   await foto('23-operaciones-clasificacion');
 
   // Antes de configurar nada: no se contabiliza (operación no habilitada, sin reglas ni roles)
-  await page.getByRole('tab', { name: 'Documentos' }).click();
+  await page.getByRole('tab', { name: 'Documentos', exact: true }).click();
   await page.getByRole('cell', { name: 'F-A', exact: true }).waitFor({ timeout: W });
   await page.getByRole('button', { name: 'Contabilizar F-A' }).click();
   await alerta(/no está habilitado/);
@@ -424,7 +424,7 @@ try {
   const base0 = await estadosApi();
   check(`estados financieros: sin el permiso de balance → ${sinBalance.status}; con él → ${base0.status}`, sinBalance.status === 403 && base0.status === 200);
   const ventasId = await n1("SELECT id n FROM cont_centros_costo WHERE entidad_id=5 AND codigo='VENTAS'");
-  await page.getByRole('tab', { name: 'Documentos' }).click();
+  await page.getByRole('tab', { name: 'Documentos', exact: true }).click();
   await page.getByRole('cell', { name: 'F-A', exact: true }).waitFor({ timeout: W });
   await page.getByLabel('Centro de costo (id, opcional)', { exact: true }).fill(String(ventasId));
   await page.getByRole('button', { name: 'Contabilizar F-A' }).click(); await estado(/contabilizado/);
@@ -439,7 +439,7 @@ try {
 
   // Errores: otra entidad, sin entidad, período cerrado
   await page.reload({ waitUntil: 'domcontentloaded' }); await page.getByLabel('Entidad fiscal').waitFor({ timeout: 60000 });
-  await page.getByRole('tab', { name: 'Documentos' }).click(); await page.getByRole('cell', { name: 'F-C', exact: true }).waitFor({ timeout: W });
+  await page.getByRole('tab', { name: 'Documentos', exact: true }).click(); await page.getByRole('cell', { name: 'F-C', exact: true }).waitFor({ timeout: W });
   const efectos = async () => `${await n1('SELECT COUNT(*) n FROM cont_eventos')}/${await n1('SELECT COUNT(*) n FROM cont_asientos')}/${await n1('SELECT COUNT(*) n FROM cont_op_atribuciones')}/${await n1('SELECT COUNT(*) n FROM cont_cc_asignaciones')}`;
   const antesErr = await efectos();
   await page.getByRole('button', { name: 'Contabilizar F-C' }).click(); await alerta(/entidad/i);
@@ -467,7 +467,7 @@ try {
   check('estados financieros tras reversar F-A (y contabilizar F-D 300.00): el gasto neto del período baja 500.00 respecto de F-A contabilizado', cent(base2.er.totalGastos) - cent(base1.er.totalGastos) === -50000 && cent(base2.bg.totalPasivo) - cent(base1.bg.totalPasivo) === -50000);
   await page.getByLabel('Motivo del reverso', { exact: true }).fill('');
   await page.reload({ waitUntil: 'domcontentloaded' }); await page.getByLabel('Entidad fiscal').waitFor({ timeout: 60000 });
-  await page.getByRole('tab', { name: 'Documentos' }).click(); await page.getByRole('cell', { name: 'F-A', exact: true }).waitFor({ timeout: W });
+  await page.getByRole('tab', { name: 'Documentos', exact: true }).click(); await page.getByRole('cell', { name: 'F-A', exact: true }).waitFor({ timeout: W });
   check('persistencia tras recargar: F-A REVERSADO, F-D y F-G CONTABILIZADO / REVERSADO', (await page.getByRole('cell', { name: 'REVERSADO', exact: true }).count()) === 2 && (await page.getByRole('cell', { name: 'CONTABILIZADO', exact: true }).count()) === 1);
   await page.getByRole('button', { name: 'Contabilizar F-A' }).count();
   const rec = await context.request.post(`${API}/operaciones/contabilizar?entidad=5`, { data: { tipoEvento: 'OP_FONDO_LIQUIDADO', origenId: fA }, timeout: T });
