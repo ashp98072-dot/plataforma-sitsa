@@ -97,7 +97,8 @@ export async function revocarPoliticaLab(e: number, ambito: AmbitoContable, x: {
  * (de personas distintas entre sí, del autorizador primario y de quien prepara). Sin política vigente para el importe, no añade nada (el mínimo A15 ya se cumplió).
  */
 export async function exigirPoliticaTx(c: PoolConnection, e: number, ent: number, operacion: OperacionAut, importe: Decimal, ctx: { primario: number | null; preparadorId: number; huella: string; extras: unknown; participantes?: number[] }) {
-  const [rows] = await c.query<RowDataPacket[]>(`SELECT ${COLS} FROM cont_politica_aut_lab WHERE empresa_id=? AND entidad_id=? AND operacion=? AND estado='VIGENTE' AND monto_desde<=? AND (monto_hasta IS NULL OR ?<monto_hasta) ORDER BY monto_desde DESC LIMIT 1 LOCK IN SHARE MODE`, [e, ent, operacion, importe.toFixed(2), importe.toFixed(2)]);
+  // Esquemas restringidos sin el módulo de políticas (sin la tabla) no tienen políticas que exigir: rige el mínimo existente.
+  const [rows] = await c.query<RowDataPacket[]>(`SELECT ${COLS} FROM cont_politica_aut_lab WHERE empresa_id=? AND entidad_id=? AND operacion=? AND estado='VIGENTE' AND monto_desde<=? AND (monto_hasta IS NULL OR ?<monto_hasta) ORDER BY monto_desde DESC LIMIT 1 LOCK IN SHARE MODE`, [e, ent, operacion, importe.toFixed(2), importe.toFixed(2)]).catch((x: { errno?: number }) => { if (x?.errno === 1146) return [[] as RowDataPacket[]] as unknown as [RowDataPacket[]]; throw x; });
   if (!rows[0]) return { aplicada: false as const };
   const pol = mapa(rows[0]), faltan = pol.requeridas - 1;
   if (ctx.primario === null) throw err(`La política #${pol.id} exige autorizaciones ligadas al contenido (A15) para este importe: la vía sin autorización por contenido no cumple.`, "POLITICA_REQUIERE_AUTORIZACION_CONTENIDO", 409);
