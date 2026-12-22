@@ -1222,6 +1222,8 @@ try {
       const cli = await http(ctxA, 'POST', `${RF}?entidad=${E}`, { tipo: 'IVA_COMPRAS', tasa: '12', redondeo: 'HALF_UP', cuentaRol: 'XX', cuentaId: cuenta, vigenteDesde: '2026-12-01', motivo: 'Cliente indica autorizador', autorizadoPor: 94 });
       check('A10: el cliente NO puede indicar al autorizador (400, sin efectos)', cli.status === 400, cli.json);
       const ex = await http(c94, 'PUT', `${RF}/exigencia?entidad=${E}`, { tipo: 'IVA_COMPRAS', activa: true }); check('A10: 94 (aprobación fiscal) declara obligatoria la regla de IVA de compras', ex.status === 200, ex.json);
+      // La base compartida trae reglas de las pruebas de MariaDB: se revocan (operación real, con motivo) las VIGENTES de compras para partir sin regla vigente.
+      for (const r of ((await http(ctxA, 'GET', `${RF}?entidad=${E}`)).json?.reglas ?? [])) if (r.tipo === 'IVA_COMPRAS' && r.estado === 'VIGENTE') await http(c94, 'POST', `${RF}/revocar?entidad=${E}`, { reglaId: r.id, motivo: 'Preparación del recorrido de navegador' });
       const n0 = await cuenta0(); const sinRegla = await factura(ctxA, 'A1', '2026-12-14', '120.00');
       check('A10: sin regla vigente la compra se BLOQUEA (409 FALTA_REGLA_FISCAL, sin filas)', sinRegla.status === 409 && sinRegla.json?.codigo === 'FALTA_REGLA_FISCAL' && await cuenta0() === n0, { st: sinRegla.status, codigo: sinRegla.json?.codigo, exigencia: await qd('SELECT empresa_id, entidad_id, tipo, activa FROM cont_regla_fiscal_exigencia_lab'), reglas: await qd('SELECT id, entidad_id, tipo, estado, version FROM cont_regla_fiscal_lab') });
       // 91 prepara la regla desde la pantalla
@@ -1254,14 +1256,14 @@ try {
       check('A10: IVA distinto de la regla vigente → 422 IVA_NO_COINCIDE_REGLA, sin filas', mal.status === 422 && mal.json?.codigo === 'IVA_NO_COINCIDE_REGLA' && await cuenta0() === n0, { st: mal.status, json: mal.json });
       const bien = await factura(ctxA, 'A4', '2026-12-14', '120.00'); check('A10: con el IVA de la regla la compra se registra', bien.status === 201 && bien.json?.factura?.id > 0, bien.json);
       const ap1 = await http(ctxA, 'GET', `${RF}/documento?entidad=${E}&tipo=CXP_FACTURA&id=${bien.json.factura.id}`);
-      check('A10: el documento conserva la versión aplicada (v1, 12 %)', ap1.status === 200 && ap1.json?.aplicaciones?.[0]?.version === 1 && ap1.json.aplicaciones[0].tasa === '12.000000', ap1.json);
+      check('A10: el documento conserva la versión aplicada (la primera, 12 %)', ap1.status === 200 && ap1.json?.aplicaciones?.[0]?.version === (await regla(r1.id)).version && ap1.json.aplicaciones[0].tasa === '12.000000', ap1.json);
       // versión nueva por API (la pantalla ya se probó) y trazabilidad tras el cambio
       const v2 = await http(ctxA, 'POST', `${RF}?entidad=${E}`, { tipo: 'IVA_COMPRAS', tasa: '10', redondeo: 'HALF_UP', cuentaRol: 'IVA_CREDITO', cuentaId: cuenta, vigenteDesde: '2026-12-20', motivo: 'Versión sintética 2' }); check('A10: se crea la versión 2 en borrador', v2.status === 201 && v2.json?.version === 2, v2.json);
       const au2 = await http(c94, 'POST', `${RA}?entidad=${E}`, { operacion: 'A10_REGLA_AUTORIZAR', contenido: { reglaId: v2.json.reglaId } }); check('A10: 94 emite la autorización de la versión 2', au2.status === 201, au2.json);
       const ok2 = await http(c92, 'POST', `${RF}/autorizar?entidad=${E}`, { reglaId: v2.json.reglaId, autorizacionId: au2.json.autorizacionId });
       check('A10: la versión 2 rige y la versión 1 se cerró el 2026-12-19', ok2.status === 200 && (await regla(r1.id)).hasta === '2026-12-19', { st: ok2.status, hasta: (await regla(r1.id)).hasta });
       const nueva = await factura(ctxA, 'A5', '2026-12-21', '100.00'); const ap2 = await http(ctxA, 'GET', `${RF}/documento?entidad=${E}&tipo=CXP_FACTURA&id=${nueva.json?.factura?.id}`);
-      check('A10: la compra nueva usa la versión 2 y la anterior conserva la versión 1 (el cambio no altera lo registrado)', nueva.status === 201 && ap2.json?.aplicaciones?.[0]?.version === 2 && (await http(ctxA, 'GET', `${RF}/documento?entidad=${E}&tipo=CXP_FACTURA&id=${bien.json.factura.id}`)).json?.aplicaciones?.[0]?.version === 1, { ap2: ap2.json });
+      check('A10: la compra nueva usa la versión 2 y la anterior conserva la versión 1 (el cambio no altera lo registrado)', nueva.status === 201 && ap2.json?.aplicaciones?.[0]?.version === (await regla(v2.json.reglaId)).version && (await http(ctxA, 'GET', `${RF}/documento?entidad=${E}&tipo=CXP_FACTURA&id=${bien.json.factura.id}`)).json?.aplicaciones?.[0]?.version === (await regla(r1.id)).version, { ap2: ap2.json });
       // revocación: exige aprobación y motivo; luego bloquea
       const rv93 = await http(c93, 'POST', `${RF}/revocar?entidad=${E}`, { reglaId: v2.json.reglaId, motivo: 'Sin permiso' }); const rvSin = await http(c94, 'POST', `${RF}/revocar?entidad=${E}`, { reglaId: v2.json.reglaId });
       check('A10: revocar sin permiso (403) o sin motivo (400) se rechaza', rv93.status === 403 && rvSin.status === 400 && (await regla(v2.json.reglaId)).estado === 'VIGENTE', { a: rv93.status, b: rvSin.status });
