@@ -1230,6 +1230,26 @@ CAMBIOS += [
 ]
 
 
+# ---- MIL-CONSOL-15: cierre de brechas técnicas (laboratorio; ver MIL-CONSOL-15-ENTREGA.md) ----
+_A33 = {
+ "A14": (None, "MIL-CONSOL-15 P0-C: políticas SINTÉTICAS versionadas de autorización por entidad, operación (B14/F06/C02) y rango de importes: exigen 2 o 3 autorizaciones distintas (solo añaden requisitos), se activan con autorización A15 de otra persona (A14_POLITICA_AUTORIZAR), se validan al ejecutar, historial inmutable, revocación y diagnóstico de autorizadores insuficientes. Propuesta de laboratorio pendiente de ratificación empresarial.", dict(arch="src/lib/contabilidad/politicas-autorizacion-lab.ts;src/components/contabilidad/politicas-autorizacion-panel.tsx;sql/mil-politicas-autorizacion-lab.sql", pruebas=_CONS)),
+ "A15": (None, "MIL-CONSOL-15 P0-C: el mecanismo de autorización ligada al contenido se reutiliza para activar políticas y para exigir autorizaciones adicionales por importe.", dict(arch="src/lib/contabilidad/autorizaciones-contenido-lab.ts", pruebas=_CONS)),
+ "R03": (None, "MIL-CONSOL-15 P0-C: la política configurable nunca reduce el mínimo ni concede permisos; diagnóstico por política de autorizadores disponibles.", dict(arch="src/lib/contabilidad/politicas-autorizacion-lab.ts", pruebas=_CONS)),
+}
+for _f in FILAS:
+    if _f["id"] in _A33:
+        c, txt, extra = _A33[_f["id"]]
+        if c is not None:
+            _f["clase"] = c
+        _f["pend"] = (str(_f.get("pend", "")) + " | MIL-CONSOL-15: " + txt).strip(" |")
+        for kk in ("arch", "pruebas"):
+            previo = str(_f.get(kk, "") or "")
+            _f[kk] = ";".join(x for x in dict.fromkeys((previo + ";" + extra[kk]).strip(";").split(";")) if x)
+CAMBIOS += [
+  ("2026-12-22", "A14,A15,R03", "MIL-CONSOL-15 P0-C: evidencia añadida (políticas de autorización versionadas, laboratorio) sin cambio de clase"),
+]
+
+
 def _verificar_rutas():
     faltan = []
     for f in FILAS:
