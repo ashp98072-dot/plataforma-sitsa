@@ -516,7 +516,8 @@ try {
     const reg = async (numero, monto, fechaCheque) => {
       await llenar(numero, monto, fechaCheque);
       await page.getByRole('button', { name: 'Registrar cheque recibido' }).click(); await page.getByRole('status').filter({ hasText: 'Cheque recibido registrado.' }).waitFor({ timeout: 60000 });
-      return (await qd("SELECT id, version FROM tes_cheques_recibidos_lab WHERE entidad_id=? AND numero_cheque=?", [E, numero]))[0];
+      for (let i = 0; i < 30; i++) { const r = (await qd("SELECT id, version FROM tes_cheques_recibidos_lab WHERE entidad_id=? AND numero_cheque=?", [E, numero]))[0]; if (r) return r; await page.waitForTimeout(1000); }
+      throw new Error(`El cheque ${numero} no se registró`);
     };
     await abrirTab('Cheques recibidos', 'Entidad contable');
     const c1 = await reg('NAV-R-1', '800.00', '2026-12-16');
@@ -1446,7 +1447,7 @@ try {
     check('A14: la pantalla muestra el diagnóstico de solo lectura y las operaciones con segunda persona', await contiene('sg-aviso', 'solo lectura') && await contiene('sg-parejas', 'Parejas posibles') && (await page.getByRole('cell', { name: 'C02_OC_AUTORIZAR' }).count()) >= 1);
     await foto('a14-segregacion');
   });
-  await enSeccion('P0-C políticas de autorización', async () => {
+  await enSeccion('P0-C políticas de autorización', () => con92Edicion(async () => {
     const PA = '/api/empresas/qa/contabilidad/operaciones/politicas-autorizacion', RA = '/api/empresas/qa/contabilidad/operaciones/autorizaciones', RO = '/api/empresas/qa/contabilidad/operaciones/ajustes';
     const cu = (await qd("SELECT id, codigo FROM cont_cuentas WHERE empresa_id=1 AND entidad_id=? AND codigo IN ('5101','1101')", [E])), gasto = cu.find(x => x.codigo === '5101').id, banco = cu.find(x => x.codigo === '1101').id;
     const c92 = await browser.newContext(); await c92.addCookies([{ name: 'sitsa_session', value: await token(92, 'u92', 1, 'qa'), url: BASE }]);
@@ -1484,7 +1485,7 @@ try {
     const g2 = ajx(810), a2 = await http(c92, 'POST', `${RA}?entidad=${E}`, { operacion: 'B14_AJUSTE', contenido: g2 });
     check('P0-C: revocada la política vuelve a regir solo el mínimo existente', (await http(ctxA, 'POST', `${RO}?entidad=${E}`, { ...g2, autorizacionId: a2.json.autorizacionId })).status < 300);
     await foto('p0c-politicas');
-  });
+  }));
   if (insumos.clienteId) await enSeccion('D04 facturación recurrente', async () => {
     const RC = '/api/empresas/qa/contabilidad/operaciones/recurrentes';
     const c93 = await browser.newContext(); await c93.addCookies([{ name: 'sitsa_session', value: await token(93, 'u93', 1, 'qa'), url: BASE }]);
@@ -1590,8 +1591,10 @@ try {
     const d2 = await dom(); check('E11: el cobro con cheque acreditado se registra: Bancos +1,120, Clientes −1,120, un cobro y un ingreso', d2.cobros === d0.cobros + 1 && Math.abs(d2.banco - d0.banco - 1120) < 0.005 && Math.abs(d2.cxc - d0.cxc + 1120) < 0.005 && d2.ing === d0.ing + 1, { d0, d2 });
     const idCobro = Number((await qd("SELECT id FROM fact_cobros WHERE empresa_id=1 AND entidad_id=? AND referencia=? AND estado<>'ANULADO'", [E, ref]))[0]?.id);
     check('E11: el cheque queda ligado al cobro (no reutilizable) y la factura sin saldo', Number((await qd("SELECT COUNT(*) n FROM cxc_cheque_cobro_lab WHERE empresa_id=1 AND cheque_id=?", [ch.id]))[0].n) === 1);
-    await abrir(); await llenar(ch.id, `CHQ-UI-DOBLE-${ch.id}`); await page.getByRole('button', { name: 'Registrar cobro' }).click();
-    check('E11: el mismo cheque no se cobra dos veces (la factura ya no tiene saldo ni el cheque está libre)', (await esperarResultado(page, 'texto-que-no-debe-aparecer')) === 'alerta' && (await cobros()) === d0.cobros + 1);
+    await abrir(); await page.getByLabel('Cliente del cobro').selectOption(String(insumos.clienteId)); await page.waitForTimeout(3000);
+    check('E11: la factura cobrada ya no aparece con saldo en la pantalla y no se cobra dos veces', (await page.getByRole('row').filter({ hasText: num }).count()) === 0 && (await cobros()) === d0.cobros + 1);
+    const doble = await http(ctxA, 'POST', `/api/empresas/qa/contabilidad/cxc/cobros-aplicados?entidad=${E}`, { clienteId: insumos.clienteId, fechaCobro: '2026-12-13', referencia: `CHQ-API-DOBLE-${ch.id}`, cuentaBancariaId: insumos.cuentaBancariaId, chequeRecibidoId: ch.id, aplicaciones: [{ facturaId: d.facturaId, monto: '1120.00' }], claveIdempotencia: `nav-doble-${Date.now()}-${ch.id}`.padEnd(24, '0') });
+    check('E11: el mismo cheque no se cobra dos veces (rechazo 4xx por la API, sin cobro nuevo)', doble.status >= 400 && doble.status < 500 && (await cobros()) === d0.cobros + 1, { st: doble.status });
     // 4. extracto importado y conciliación del ingreso desde la pantalla de Conciliación
     await irTes(page, 'Conciliación');
     await page.getByLabel('Cuenta del extracto').selectOption(String(insumos.cuentaBancariaId)); await page.getByLabel('Saldo inicial del extracto').fill('0.00'); await page.getByLabel('Saldo final del extracto').fill('1120.00');
