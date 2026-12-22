@@ -977,13 +977,13 @@ try {
     await page.getByTestId('fl-aviso').waitFor({ timeout: 60000 }); await foto('g14-flujo');
     check('G14: la pantalla es informativa (aviso visible, enlace a Excel)', (await page.getByTestId('fl-aviso').textContent()).includes('no genera asientos') && await page.getByTestId('fl-excel').count() === 1);
     const ok = await http(ctxA, 'GET', `${FL}?entidad=${E}&granularidad=MES&periodos=3`);
-    check('G14: la API responde por moneda con 3 períodos', ok.status === 200 && ok.json?.periodos?.length === 3 && Array.isArray(ok.json?.monedas), { st: ok.status });
+    check('G14: la API responde por moneda con 3 períodos', ok.status === 200 && ok.json?.reporte?.periodos?.length === 3 && Array.isArray(ok.json?.reporte?.monedas), { st: ok.status });
     const rutaFl = `${out}/flujo-efectivo.xlsx`; await descargar(page.getByTestId('fl-excel'), rutaFl);   // descarga REAL desde el navegador (sin sustituto HTTP)
     const bufFl = fs.readFileSync(rutaFl); check('G14: el Excel se descarga desde el navegador (OOXML con hoja de flujo)', bufFl.subarray(0, 2).toString() === 'PK' && bufFl.length > 1000, { bytes: bufFl.length });
     check('G14: parámetros inválidos se rechazan (400)', (await http(ctxA, 'GET', `${FL}?entidad=${E}&granularidad=DIA`)).status === 400 && (await http(ctxA, 'GET', `${FL}?entidad=${E}&periodos=99`)).status === 400);
     check('G14: usuario sin permiso no consulta (403)', (await http(ctx93, 'GET', `${FL}?entidad=${E}`)).status === 403);
     const ajena = await http(ctxB, 'GET', `${FL}?entidad=${E}`);
-    check('G14: otra empresa no ve la proyección de la entidad (denegada o vacía)', ajena.status >= 400 || (ajena.json?.monedas ?? []).length === 0, { st: ajena.status });
+    check('G14: otra empresa no ve la proyección de la entidad (denegada o vacía)', ajena.status >= 400 || (ajena.json?.reporte?.monedas ?? []).length === 0, { st: ajena.status });
     const despues = [Number((await qd('SELECT COUNT(*) n FROM cont_asientos'))[0].n), Number((await qd('SELECT COUNT(*) n FROM fact_cobros'))[0].n), Number((await qd('SELECT COUNT(*) n FROM cxp_pagos'))[0].n)];
     check('G14: consultar no generó asientos, cobros ni pagos', JSON.stringify(antes) === JSON.stringify(despues), { antes, despues });
     await ctx93.close();
