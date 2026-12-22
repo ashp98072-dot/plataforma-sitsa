@@ -1196,6 +1196,12 @@ try {
     const flujo = async () => { const r = await http(ctxA, 'GET', `${FL}?entidad=${E}&corte=2026-12-21&granularidad=SEMANA&periodos=8`); const m = (r.json?.monedas ?? []).find(x => x.moneda === 'GTQ'); const tot = c => m ? [...m.periodos, m.atrasado, m.posterior].reduce((a, x) => a + Number(x[c]), 0) : 0; return { st: r.status, entradas: tot('entradasCxc'), sinVenc: m ? Number(m.sinVencimientoAcreditado.cxc.saldo) : 0 }; };
     const saldoFact = async id => Number((await qd('SELECT f.monto_total - COALESCE((SELECT SUM(a.monto) FROM fact_cobro_aplicaciones a JOIN fact_cobros c ON c.id=a.cobro_id WHERE a.factura_id=f.id AND c.estado<>\'ANULADO\'),0) s FROM fact_facturas f WHERE f.id=?', [id]))[0]?.s ?? NaN);
     const m0 = { cxc: await saldo('1201'), banco: await saldo('1101'), ing: await cnt('tes_ingresos_lab', `entidad_id=${E} AND estado='REGISTRADO'`), cobros: await cnt('fact_cobros', `entidad_id=${E} AND estado<>'ANULADO'`) };
+    // El control de crédito queda habilitado por la preparación (falla cerrado sin política). D05 no prueba la política: se aprueba una política SINTÉTICA holgada por el flujo normal (solicitud 91 → aprobación independiente 94), con evidencia.
+    for (const m of ['cxc_cobros', 'cxc_cuentas']) await root.query('INSERT INTO usuario_modulo (usuario_id, empresa_id, modulo, puede_ver, puede_crear, puede_editar, puede_eliminar) SELECT 94, NULL, ?, 1, 1, 1, 0 FROM DUAL WHERE NOT EXISTS (SELECT 1 FROM usuario_modulo WHERE usuario_id=94 AND modulo=?)', [m, m]);
+    { const polD = await http(ctxA, 'POST', `${RC}/limites-lab?entidad=${E}`, { operacion: 'crear', clienteId: insumos.clienteId, moneda: 'GTQ', limite: '1000000.00', accion: 'BLOQUEAR' });
+      check('D05: se crea la política sintética holgada (control de crédito habilitado por la preparación)', polD.status === 201 && polD.json?.id > 0, polD.json);
+      check('D05: la política se solicita (91)', (await http(ctxA, 'POST', `${RC}/limites-lab?entidad=${E}`, { operacion: 'solicitar', id: polD.json.id })).status === 200);
+      const apD = await http(ctx94, 'POST', `${RC}/limites-lab?entidad=${E}`, { operacion: 'aprobar', id: polD.json.id }); check('D05: la política se aprueba por otra persona (94)', apD.status === 200, apD.json); }
     // ── CRÉDITO: condición → emisión → vencimiento → cartera (flujo) → cobro parcial → cobro del saldo → conciliación → Mayor
     const f0 = await flujo();
     check('D05 crédito: la condición a 30 días se acredita (201)', (await cond('CREDITO', 30, 'nav-d05-cond-credito-01')).status === 201);
