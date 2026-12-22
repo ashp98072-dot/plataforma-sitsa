@@ -11,7 +11,7 @@ import { autorizarFiscalB1Tx } from "@/lib/contabilidad/autorizacion-fiscal-b1";
 import { conTx, exigirGestionTx } from "@/lib/contabilidad/estados/estados";
 import { esLaboratorioTx } from "@/lib/contabilidad/motor";
 import { crearFactura, listarViajesPendientesFiscal } from "@/lib/facturacion/facturas";
-import { query } from "@/lib/db";
+import { getPool, query } from "@/lib/db";
 
 export class ErrorRecurrente extends AccesoContable { constructor(message: string, readonly codigo: string, status = 409) { super(message, status); } }
 export const PERIODICIDADES = ["SEMANAL", "QUINCENAL", "MENSUAL"] as const;
@@ -63,8 +63,17 @@ export async function previsualizarPeriodoLab(empresaId: number, ambito: AmbitoC
 }
 
 /** Crea el BORRADOR del período con el escritor existente. Un período genera como máximo uno (reserva UNIQUE antes de escribir). */
+/** Avanza el puntero de la recurrencia al período siguiente si todavía apunta al período ya generado (idempotente; autorreparación tras una interrupción). */
+async function avanzarTx(c: import("mysql2/promise").PoolConnection, empresaId: number, ambito: AmbitoContable, d: { id?: number; proximoDesde: string; proximoHasta: string; periodicidad: Periodicidad }, facturaId: number, accion: string) {
+  const [r] = await c.query<RowDataPacket[]>("SELECT id, DATE_FORMAT(proximo_desde,'%Y-%m-%d') pd, DATE_FORMAT(proximo_hasta,'%Y-%m-%d') ph FROM cont_recurrente_def_lab WHERE empresa_id=? AND entidad_id=? AND DATE_FORMAT(proximo_desde,'%Y-%m-%d')=? AND DATE_FORMAT(proximo_hasta,'%Y-%m-%d')=? AND id=? FOR UPDATE", [empresaId, ambito.entidadId, d.proximoDesde, d.proximoHasta, d.id ?? 0]);
+  if (!r[0]) return;
+  await c.execute("UPDATE cont_recurrente_def_lab SET proximo_desde=?, proximo_hasta=?, version=version+1 WHERE id=?", [suma(d.proximoHasta, 1), siguienteFin(d.proximoHasta, d.periodicidad), Number(r[0].id)]);
+  await hist(c, empresaId, ambito.entidadId, Number(r[0].id), accion, ambito.usuarioId, `Borrador #${facturaId} del período ${d.proximoDesde}..${d.proximoHasta} (recuperado tras una interrupción)`);
+}
+
 export async function generarBorradorPeriodoLab(empresaId: number, ambito: AmbitoContable, usuario: string, x: { recurrenciaId: unknown }) {
   const id = entero(x.recurrenciaId, "recurrenciaId");
+  let yaGenerado: number | null = null;   // la recuperación se CONFIRMA (commit) y el error se lanza después: lanzar dentro de la transacción deshacía la reparación
   const reserva = await conTx(async c => {
     await exigirGestionTx(c, empresaId, ambito, "gestion"); await labTx(c);
     const d = await cargarTx(c, empresaId, ambito.entidadId, id, true);
@@ -72,16 +81,17 @@ export async function generarBorradorPeriodoLab(empresaId: number, ambito: Ambit
     if (d.proximoDesde < d.vigenteDesde || (d.vigenteHasta && d.proximoHasta > d.vigenteHasta)) throw err("El período queda fuera de la vigencia de la recurrencia.", "FUERA_DE_VIGENCIA");
     if (d.proximoHasta > hoyGt()) throw err("El período todavía no termina: no se genera su borrador.", "PERIODO_NO_CERRADO");
     const [p] = await c.query<RowDataPacket[]>("SELECT id, estado, factura_id FROM cont_recurrente_periodo_lab WHERE def_id=? AND periodo_desde=? AND periodo_hasta=? FOR UPDATE", [id, d.proximoDesde, d.proximoHasta]);
-    if (p[0] && p[0].estado === "GENERADO") throw err(`El período ya generó el borrador #${p[0].factura_id}: no se duplica.`, "PERIODO_YA_GENERADO");
+    if (p[0] && p[0].estado === "GENERADO") { if (p[0].factura_id != null) await avanzarTx(c, empresaId, ambito, d, Number(p[0].factura_id), "RECUPERAR"); yaGenerado = Number(p[0].factura_id); return d; }
     if (p[0] && p[0].estado === "EN_CURSO") {
       const [f] = await c.query<RowDataPacket[]>("SELECT id FROM fact_facturas WHERE empresa_id=? AND observaciones=?", [empresaId, `Recurrencia #${id} ${d.proximoDesde}..${d.proximoHasta}`]);
-      if (f[0]) { await c.execute("UPDATE cont_recurrente_periodo_lab SET estado='GENERADO', factura_id=? WHERE id=?", [f[0].id, p[0].id]); throw err(`El período ya generó el borrador #${f[0].id}: no se duplica.`, "PERIODO_YA_GENERADO"); }
+      if (f[0]) { await c.execute("UPDATE cont_recurrente_periodo_lab SET estado='GENERADO', factura_id=? WHERE id=?", [f[0].id, p[0].id]); await avanzarTx(c, empresaId, ambito, d, Number(f[0].id), "RECUPERAR"); yaGenerado = Number(f[0].id); return d; }
       throw err("Hay una generación en curso para este período.", "GENERACION_EN_CURSO");
     }
     if (p[0]) await c.execute("UPDATE cont_recurrente_periodo_lab SET estado='EN_CURSO', detalle=NULL, generado_por=? WHERE id=?", [ambito.usuarioId, p[0].id]);
     else await c.execute("INSERT INTO cont_recurrente_periodo_lab (def_id, empresa_id, entidad_id, periodo_desde, periodo_hasta, generado_por) VALUES (?,?,?,?,?,?)", [id, empresaId, ambito.entidadId, d.proximoDesde, d.proximoHasta, ambito.usuarioId]);
     return d;
   });
+  if (yaGenerado !== null) throw err(`El período ya generó el borrador #${yaGenerado}: no se duplica.`, "PERIODO_YA_GENERADO");
   const marcar = (estado: string, factura: number | null, viajes: number, detalle: string | null) => query("UPDATE cont_recurrente_periodo_lab SET estado=?, factura_id=?, viajes=?, detalle=? WHERE def_id=? AND periodo_desde=? AND periodo_hasta=?", [estado, factura, viajes, detalle, id, reserva.proximoDesde, reserva.proximoHasta]);
   try {
     const viajes = await viajesDe(empresaId, ambito, reserva);
@@ -97,6 +107,41 @@ export async function generarBorradorPeriodoLab(empresaId: number, ambito: Ambit
     });
     return { facturaId: r.facturaId, viajes: viajes.length, periodo: { desde: reserva.proximoDesde, hasta: reserva.proximoHasta } };
   } catch (e) { if (e instanceof ErrorRecurrente) throw e; await marcar("FALLIDO", null, 0, "ERROR_INESPERADO").catch(() => undefined); throw e; }
+}
+
+/**
+ * MIL-CONSOL-14 P0-D (D04): ejecución periódica CONTROLADA. Recorre las recurrencias ACTIVAS de la entidad y genera, con el escritor de borradores existente, los períodos ya cerrados (máx. N por recurrencia).
+ * Idempotente (UNIQUE por período + puntero), segura ante interrupciones (EN_CURSO se recupera por la observación del borrador) y concurrente (el período se reserva con la fila de la recurrencia bloqueada).
+ * No emite, no certifica, no contabiliza ni cobra. Lo que no puede generar (sin viajes, fuera de vigencia, rechazo del escritor, generación en curso) se informa y NO se reintenta en la misma ejecución.
+ */
+export async function ejecutarRecurrenciasLab(empresaId: number, ambito: AmbitoContable, usuario: string, x: { maxPeriodos?: unknown } = {}) {
+  const max = x.maxPeriodos == null || x.maxPeriodos === "" ? 3 : Number(x.maxPeriodos);
+  if (!Number.isSafeInteger(max) || max < 1 || max > 12) throw err("El máximo de períodos por recurrencia debe estar entre 1 y 12.", "CAMPO_INVALIDO", 400);
+  const ids = await conTx(async c => {
+    await exigirGestionTx(c, empresaId, ambito, "gestion"); await labTx(c);
+    const [r] = await c.query<RowDataPacket[]>("SELECT id FROM cont_recurrente_def_lab WHERE empresa_id=? AND entidad_id=? AND estado='ACTIVA' ORDER BY id", [empresaId, ambito.entidadId]);
+    return r.map(f => Number(f.id));
+  });
+  const generados: { recurrenciaId: number; facturaId: number; desde: string; hasta: string; viajes: number }[] = [], omitidas: { recurrenciaId: number; codigo: string; mensaje: string }[] = [];
+  // Una sola ejecución a la vez por empresa y entidad (cerrojo con nombre de la base): dos ejecuciones simultáneas competirían por los mismos períodos y por los cerrojos de empresa/entidad que usa el escritor de facturas.
+  const cerrojo = await getPool().getConnection(), nombre = `d04-ejecucion-${empresaId}-${ambito.entidadId}`; let tomado = false;
+  try {
+    const [t] = await cerrojo.query<RowDataPacket[]>("SELECT GET_LOCK(?, 0) ok", [nombre]); tomado = Number(t[0]?.ok) === 1;
+    if (!tomado) throw err("Ya hay una ejecución periódica en curso para esta entidad.", "EJECUCION_EN_CURSO");
+  for (const id of ids) {
+    for (let n = 0; n < max; n++) {
+      try { const g = await generarBorradorPeriodoLab(empresaId, ambito, usuario, { recurrenciaId: id }); generados.push({ recurrenciaId: id, facturaId: g.facturaId, desde: g.periodo.desde, hasta: g.periodo.hasta, viajes: g.viajes }); }
+      catch (e) {
+        if (!(e instanceof ErrorRecurrente)) throw e;
+        if (e.codigo === "PERIODO_YA_GENERADO") continue;   // el puntero ya se autorrepara: se sigue con el período siguiente
+        if (e.codigo !== "PERIODO_NO_CERRADO") omitidas.push({ recurrenciaId: id, codigo: e.codigo, mensaje: e.message });
+        break;
+      }
+    }
+  }
+  } finally { if (tomado) await cerrojo.query("SELECT RELEASE_LOCK(?)", [nombre]).catch(() => undefined); cerrojo.release(); }
+  await conTx(async c => { await exigirGestionTx(c, empresaId, ambito, "gestion"); await registrarAuditoriaTx(c, { empresaId, usuario: String(ambito.usuarioId), modulo: "contabilidad", accion: "recurrente_ejecucion", detalle: JSON.stringify({ entidadId: ambito.entidadId, recurrencias: ids.length, generados: generados.length, omitidas: omitidas.length }) }); });
+  return { recurrencias: ids.length, generados, omitidas };
 }
 
 export async function cambiarEstadoRecurrenciaLab(empresaId: number, ambito: AmbitoContable, x: { recurrenciaId: unknown; accion: unknown; motivo?: unknown }) {

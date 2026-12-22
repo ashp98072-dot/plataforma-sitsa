@@ -1410,6 +1410,10 @@ try {
     await page.getByTestId(`rc-reanudar-${def.id}`).click(); await estadoDe(page, 'Recurrencia reanudada');
     await page.getByTestId('rc-motivo').fill('Cierre por el navegador'); await page.getByTestId(`rc-cancelar-${def.id}`).click(); await estadoDe(page, 'Recurrencia cancelada');
     check('D04: cancelada es final (sin acciones) y el historial lo registra', await page.getByTestId(`rc-reanudar-${def.id}`).count() === 0 && await contiene('rc-historial', 'CANCELAR'));
+    // MIL-CONSOL-14 P0-D: ejecución periódica controlada desde la pantalla (la recurrencia de este recorrido ya está cancelada; no genera nada propio y no emite ni contabiliza)
+    const emit0 = Number((await qd("SELECT COUNT(*) n FROM fact_facturas WHERE empresa_id=1 AND LOWER(estado_admin) NOT LIKE '%borrador%'"))[0].n);
+    await page.getByTestId('rc-ejecutar').click(); await estadoDe(page, 'Ejecución controlada');
+    check('D04: la ejecución periódica controlada informa su resultado y no emite, certifica ni contabiliza nada', Number((await qd("SELECT COUNT(*) n FROM fact_facturas WHERE empresa_id=1 AND LOWER(estado_admin) NOT LIKE '%borrador%'"))[0].n) === emit0 && (await page.getByRole('status').filter({ hasText: 'No se emitió, certificó ni contabilizó nada' }).count()) >= 1);
     const d1 = await dom(); check('D04: nada se emitió, contabilizó ni cobró', d1.f === d0.f && d1.a === d0.a && d1.c === d0.c, { d0, d1 });
     await c93.close();
   });
@@ -1551,7 +1555,19 @@ try {
     check('C02: con todo recibido cabe la segunda factura (2 vínculos, 700.00)', await cnt('cont_oc_factura_lab', 'oc_id=' + o1.id) === 2);
     // cancelar una segunda orden (con motivo) y nada contabilizado por la OC
     await page.getByTestId('oc-prov').fill('5'); await page.getByTestId('oc-ref').fill('OC-NAV-2'); await page.getByTestId('oc-desc').fill('Otra'); await page.getByTestId('oc-cant').fill('1'); await page.getByTestId('oc-precio').fill('10'); await page.getByTestId('oc-crear').click(); await estadoDe(page, 'Orden creada');
-    const o2 = await oc('OC-NAV-2'); await page.getByTestId('oc-motivo').fill('Duplicada en navegador'); await page.getByTestId(`oc-cancelar-${o2.id}`).click(); await estadoDe(page, 'Orden cancelada');
+    const o2 = await oc('OC-NAV-2');
+    // MIL-CONSOL-14 P0-D: edición de líneas desde la pantalla; el contenido nuevo invalida la autorización emitida sobre el anterior
+    const autVieja = await http(c94, 'POST', `${RA}?entidad=${E}`, { operacion: 'C02_OC_AUTORIZAR', contenido: { ocId: o2.id } });
+    check('C02: 94 autoriza el contenido ORIGINAL de la orden 2 (201)', autVieja.status === 201 && autVieja.json?.autorizacionId > 0, autVieja);
+    await page.getByTestId(`oc-editar-${o2.id}`).click(); await page.getByTestId('oc-ed-add').click();
+    await page.getByTestId('oc-ed-precio-0').fill('12.50'); await page.getByTestId('oc-ed-desc-1').fill('Segunda línea editada'); await page.getByTestId('oc-ed-cant-1').fill('3'); await page.getByTestId('oc-ed-precio-1').fill('4.00');
+    await page.getByTestId('oc-ed-guardar').click(); await estadoDe(page, 'Contenido modificado');
+    const o2b = await oc('OC-NAV-2'); const lin2 = await qd("SELECT n, descripcion, cantidad, precio_unitario FROM cont_oc_linea_lab WHERE oc_id=? ORDER BY n", [o2.id]);
+    check('C02: la edición desde la pantalla deja 2 líneas (12.50 × 1 y 4.00 × 3 = 24.50), sube la versión y la orden sigue en BORRADOR', o2b.estado === 'BORRADOR' && o2b.version === o2.version + 1 && lin2.length === 2 && Number(lin2[0].precio_unitario) === 12.5 && Number(lin2[1].cantidad) === 3 && Number(lin2[1].precio_unitario) === 4, { o2b, lin2 });
+    const consumeVieja = await http(ctxA, 'POST', `${OC}/transicion?entidad=${E}`, { ocId: o2.id, accion: 'autorizar', version: o2b.version, autorizacionId: autVieja.json.autorizacionId });
+    check('C02: la autorización del contenido anterior ya no sirve tras la edición (4xx) y la orden sigue en BORRADOR', consumeVieja.status >= 400 && consumeVieja.status < 500 && (await oc('OC-NAV-2')).estado === 'BORRADOR', consumeVieja);
+    await foto('c02-oc-editada');
+    await page.getByTestId('oc-motivo').fill('Duplicada en navegador'); await page.getByTestId(`oc-cancelar-${o2.id}`).click(); await estadoDe(page, 'Orden cancelada');
     check('C02: la orden cancelada queda CANCELADA y no ofrece más acciones', (await oc('OC-NAV-2')).estado === 'CANCELADA' && await page.getByTestId(`oc-recibir-${o2.id}`).count() === 0);
     const d1 = await dom(); check('C02: la OC no creó asientos ni pagos (solo las 2 facturas del escritor CxP)', d1.a === d0.a && d1.p === d0.p && await cnt('cxp_facturas') === f0 + 2, { d0, d1 });
     await c93.close(); await c94.close();

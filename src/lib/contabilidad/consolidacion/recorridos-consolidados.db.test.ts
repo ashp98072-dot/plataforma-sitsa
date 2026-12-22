@@ -50,7 +50,7 @@ import { guardarCondicion } from "@/lib/contabilidad/cxc/condiciones";
 import { confirmarIngresoBancario, anularConfirmacionBancaria } from "@/lib/facturacion/confirmaciones-bancarias";
 import { anularReglaFiscalLab, aplicacionesDocumentoLab, autorizarReglaFiscalLab, crearReglaFiscalLab, fijarExigenciaReglaLab, huellaReglaParaAutorizar, listarReglasFiscalesLab, prevalidarReglasLab, revocarReglaFiscalLab } from "@/lib/contabilidad/reglas-fiscales-lab";
 import { anularConstanciaLab, conciliarConstanciasLab, descargarConstanciaLab, emitirConstanciaLab, listarConstanciasLab } from "@/lib/contabilidad/constancias-retencion-lab";
-import { cambiarEstadoRecurrenciaLab, crearRecurrenciaLab, generarBorradorPeriodoLab, listarRecurrenciasLab, previsualizarPeriodoLab } from "@/lib/contabilidad/facturacion-recurrente-lab";
+import { ejecutarRecurrenciasLab, cambiarEstadoRecurrenciaLab, crearRecurrenciaLab, generarBorradorPeriodoLab, listarRecurrenciasLab, previsualizarPeriodoLab } from "@/lib/contabilidad/facturacion-recurrente-lab";
 import { crearOcLab, huellaOcParaAutorizar, listarOcLab, modificarOcLab, recibirOcLab, transicionarOcLab, vincularFacturaOcLab } from "@/lib/contabilidad/ordenes-compra-lab";
 import { cancelarEnvioLab, listarEnviosLab, prepararEnvioLab, previsualizarEnvioLab, procesarEnvioLab } from "@/lib/contabilidad/envio-documentos-lab";
 import { crearFactura, emitirFactura, obtenerFactura, resumenFacturasPorMoneda } from "@/lib/facturacion/facturas";
@@ -2550,8 +2550,57 @@ describe.skipIf(!habilitado)("MIL-CONSOL-01 E: recorridos de negocio sobre el es
     await rech(generarBorradorPeriodoLab(1, CB, "u91", { recurrenciaId: rf.recurrenciaId }), "RECURRENCIA_NO_ENCONTRADA");
     expect((await listarRecurrenciasLab(1, CB)).recurrencias).toHaveLength(0);
     await expect(b.pool.query("DELETE FROM cont_recurrente_def_lab WHERE id=?", [r.recurrenciaId])).rejects.toBeTruthy();
-    expect((await listarRecurrenciasLab(1, CA)).historial.filter(h => h.recurrenciaId === r.recurrenciaId).map(h => h.accion).reverse()).toEqual(["CREAR", "GENERAR", "PAUSAR", "REANUDAR", "CANCELAR"]);
+    expect((await listarRecurrenciasLab(1, CA)).historial.filter(h => h.recurrenciaId === r.recurrenciaId).map(h => h.accion).reverse()).toEqual(["CREAR", "GENERAR", "RECUPERAR", "PAUSAR", "REANUDAR", "CANCELAR"]);   // RECUPERAR: el puntero que seguía en un período ya generado se autorrepara
   }, 120000);
+
+  it("D04 (MIL-CONSOL-14 P0-D): ejecución periódica CONTROLADA — genera solo los períodos cerrados con el escritor de borradores, sin duplicar por período, concurrente, recuperable tras una interrupción, sin emitir ni contabilizar", async () => {
+    const CA93 = { ...CA, usuarioId: 93 }, CB = { ...CA, entidadId: 11 };
+    const fx = fixtures(b.pool, "real");
+    const plan = async (fecha: string, precio: number) => { const p = await fx.plan(1, clienteTms); await b.pool.query("UPDATE tms_planes_viaje SET entidad_fiscal_id=10, fecha_plan=?, tarifa_comercial=?, tarifa_moneda_historico='GTQ', ruta_codigo_historico='RUTA-LAB' WHERE id=?", [fecha, precio, p]); return p; };
+    const cuenta = async () => ({ ...(await b.pool.query<RowDataPacket[]>("SELECT (SELECT COUNT(*) FROM cont_asientos WHERE empresa_id=1) a, (SELECT COUNT(*) FROM fact_cobros WHERE empresa_id=1) c, (SELECT COUNT(*) FROM fact_facturas WHERE empresa_id=1 AND LOWER(estado_admin) NOT LIKE '%borrador%') e"))[0][0] });
+    const borradores = async (id: number) => Number((await b.pool.query<RowDataPacket[]>("SELECT COUNT(*) n FROM fact_facturas WHERE empresa_id=1 AND observaciones LIKE ?", [`Recurrencia #${id} %`]))[0][0].n);
+    const base = { nombre: "Periódica QA", clienteId: cliente, periodicidad: "MENSUAL", precioIncluyeIva: false };
+    const antes = await cuenta();
+    // 1. permisos y aislamiento
+    await expect(ejecutarRecurrenciasLab(1, CA93, "u93")).rejects.toBeTruthy();
+    await expect(ejecutarRecurrenciasLab(1, CA, "u91", { maxPeriodos: 99 })).rejects.toMatchObject({ codigo: "CAMPO_INVALIDO" });
+    expect(await ejecutarRecurrenciasLab(1, CB, "u91")).toMatchObject({ recurrencias: 0, generados: [] });
+    // 2. tres meses cerrados con viajes (ene–mar 2025): 2 por ejecución → ene y feb; la siguiente genera mar y el cuarto período queda fuera de vigencia (informado, no reintentado)
+    const r1 = await crearRecurrenciaLab(1, CA, { ...base, vigenteDesde: "2025-01-01", vigenteHasta: "2025-03-31" });
+    for (const f of ["2025-01-10", "2025-02-10", "2025-03-10"]) await plan(f, 500);
+    const e1 = await ejecutarRecurrenciasLab(1, CA, "u91", { maxPeriodos: 2 });
+    expect(e1.generados.filter(g => g.recurrenciaId === r1.recurrenciaId).map(g => `${g.desde}..${g.hasta}`)).toEqual(["2025-01-01..2025-01-31", "2025-02-01..2025-02-28"]);
+    const e2 = await ejecutarRecurrenciasLab(1, CA, "u91", { maxPeriodos: 2 });
+    expect(e2.generados.filter(g => g.recurrenciaId === r1.recurrenciaId).map(g => `${g.desde}..${g.hasta}`)).toEqual(["2025-03-01..2025-03-31"]);
+    expect(e2.omitidas.filter(o => o.recurrenciaId === r1.recurrenciaId).map(o => o.codigo)).toEqual(["FUERA_DE_VIGENCIA"]);
+    const e3 = await ejecutarRecurrenciasLab(1, CA, "u91"); expect(e3.generados.filter(g => g.recurrenciaId === r1.recurrenciaId)).toEqual([]);   // idempotente: repetir no duplica
+    expect(await borradores(r1.recurrenciaId)).toBe(3);
+    expect({ ...(await cuenta()) }).toEqual(antes);   // solo borradores: ninguna emisión, asiento ni cobro
+    await cambiarEstadoRecurrenciaLab(1, CA, { recurrenciaId: r1.recurrenciaId, accion: "cancelar", motivo: "Cierre de la prueba de ejecución" });
+    // 3. concurrencia: tres ejecuciones simultáneas sobre dos períodos → exactamente 2 borradores, sin duplicar
+    const r3 = await crearRecurrenciaLab(1, CA, { ...base, nombre: "Concurrente QA", vigenteDesde: "2025-04-01", vigenteHasta: "2025-05-31" });
+    for (const f of ["2025-04-10", "2025-05-10"]) await plan(f, 400);
+    const simultaneas = await Promise.allSettled(Array.from({ length: 3 }, () => ejecutarRecurrenciasLab(1, CA, "u91", { maxPeriodos: 2 })));   // se espera a TODAS: ninguna queda en vuelo
+    expect(simultaneas.filter(x => x.status === "fulfilled")).toHaveLength(1);   // una sola ejecución a la vez por entidad
+    for (const x of simultaneas) if (x.status === "rejected") expect(x.reason).toMatchObject({ codigo: "EJECUCION_EN_CURSO" });
+    expect(await borradores(r3.recurrenciaId)).toBe(2);
+    const per3 = (await listarRecurrenciasLab(1, CA)).periodos.filter(x => x.recurrenciaId === r3.recurrenciaId); expect(per3.map(x => x.estado)).toEqual(["GENERADO", "GENERADO"]);
+    await cambiarEstadoRecurrenciaLab(1, CA, { recurrenciaId: r3.recurrenciaId, accion: "cancelar", motivo: "Cierre de la prueba concurrente" });
+    // 4. interrupción: el borrador se creó pero el proceso murió antes de cerrar el período (EN_CURSO + puntero sin avanzar) → la siguiente ejecución recupera SIN duplicar y avanza
+    const r4 = await crearRecurrenciaLab(1, CA, { ...base, nombre: "Recuperable QA", vigenteDesde: "2025-06-01", vigenteHasta: "2025-07-31" });
+    for (const f of ["2025-06-10", "2025-07-10"]) await plan(f, 300);
+    const g4 = await generarBorradorPeriodoLab(1, CA, "u91", { recurrenciaId: r4.recurrenciaId });
+    await b.pool.query("UPDATE cont_recurrente_periodo_lab SET estado='EN_CURSO', factura_id=NULL WHERE def_id=? AND periodo_desde='2025-06-01'", [r4.recurrenciaId]);
+    await b.pool.query("UPDATE cont_recurrente_def_lab SET proximo_desde='2025-06-01', proximo_hasta='2025-06-30' WHERE id=?", [r4.recurrenciaId]);
+    const e4 = await ejecutarRecurrenciasLab(1, CA, "u91", { maxPeriodos: 2 });
+    expect(e4.generados.filter(g => g.recurrenciaId === r4.recurrenciaId).map(g => g.desde)).toEqual(["2025-07-01"]);   // junio se recuperó (no es un borrador nuevo); julio sí se genera
+    expect(await borradores(r4.recurrenciaId)).toBe(2);
+    const per4 = (await listarRecurrenciasLab(1, CA)).periodos.filter(x => x.recurrenciaId === r4.recurrenciaId && x.desde === "2025-06-01");
+    expect(per4).toHaveLength(1); expect(per4[0]).toMatchObject({ estado: "GENERADO", facturaId: g4.facturaId });
+    expect((await listarRecurrenciasLab(1, CA)).historial.filter(h => h.recurrenciaId === r4.recurrenciaId).map(h => h.accion)).toContain("RECUPERAR");
+    await cambiarEstadoRecurrenciaLab(1, CA, { recurrenciaId: r4.recurrenciaId, accion: "cancelar", motivo: "Cierre de la prueba de recuperación" });
+    expect({ ...(await cuenta()) }).toEqual(antes);
+  }, 180000);
 
   it("C02 (MIL-CONSOL-13 P2-A): órdenes de compra — OC → autorización por contenido de otra persona → recepción parcial/total → vínculo con la factura CxP hasta el valor recibido; la OC no crea gasto, obligación ni asiento", async () => {
     const CA92 = { ...CA, usuarioId: 92 }, CA93 = { ...CA, usuarioId: 93 }, CA94 = { ...CA, usuarioId: 94 }, CB = { ...CA, entidadId: 11 };
