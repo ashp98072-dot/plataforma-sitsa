@@ -75,6 +75,7 @@
   "sql/mil-cxp-reversion-devolucion-lab.sql",
   "sql/mil-cxp-programacion-pagos-lab.sql",
   "sql/mil-cxp-compensacion-lab.sql",
+  "sql/mil-cxp-devolucion-compra-lab.sql",
   "sql/mil-fact-anticipos-cliente-lab.sql",
   "sql/mil-cxc-condiciones-lab.sql",
   "sql/mil-cxc-condiciones-idempotencia-lab.sql",

@@ -108,6 +108,7 @@ import { reporteAnticipos, csvReporteAnticipos } from "@/lib/contabilidad/report
 import { balanceJerarquico, csvBalanceJerarquico } from "@/lib/contabilidad/reportes/balance-jerarquico";
 import { diferenciaCarteraMayor } from "@/lib/contabilidad/notas/diferencia-cartera-mayor";
 import { POLITICA_SIN_APROBAR, puedeContabilizar } from "@/lib/contabilidad/notas/contrato-contabilizacion";
+import { acreditarDevolucionCompraLab, conciliarDevolucionesCompraLab, consultarDevolucionesCompraLab, declararDetalleCompraLab, huellaContenidoReversoDevolucion, registrarDevolucionCompraLab, revertirDevolucionCompraLab } from "@/lib/contabilidad/cxp/devolucion-compra";
 import { emitirAutorizacionContenidoLab, listarAutorizacionesContenidoLab, revocarAutorizacionContenidoLab } from "@/lib/contabilidad/autorizaciones-contenido-lab";
 import { huellaContenidoAjuste, huellaContenidoReverso } from "@/lib/contabilidad/ajustes-contables-lab";
 import { estadoRolesLab, huellaContenidoRevocacion, huellaContenidoRol, revocarRolControladoLab } from "@/lib/contabilidad/cuentas-rol-control-lab";
@@ -2485,7 +2486,11 @@ describe.skipIf(!habilitado)("MIL-CONSOL-01 E: recorridos de negocio sobre el es
     { const rAnt = await reporteAnticipos(1, CA); expect(rAnt.estado, JSON.stringify({ aux: rAnt.auxiliarSaldo, may: rAnt.mayorAnticipos, dif: rAnt.diferencia })).toBe("CONCILIADO"); }   // los escenarios previos no dejan diferencia en Anticipos
     // D05 (navegador): un borrador certificado a CRÉDITO (Q1,120) y otro de CONTADO (Q560) para el recorrido de punta a punta
     const d05 = { credito: await facturaCertificada("2026-12-10", 1000), contado: await facturaCertificada("2026-12-12", 500, true) };
-    const insumos = { d05, e04, e13: { facturaId: fE13 }, e08: { proveedorId: 5, facturaCxpId: fcp.factura.id, facturaCxcId: fE08c }, db: b.db, empresaSlug: "qa", entidadId: 10, entidadMigracionId: 11, clienteId: cliente, clienteTmsId: clienteTms, cuentaBancariaId: banco, facturaPendienteId: f, facturaPendienteTotal: "560.00",
+    // C06 (MIL-CONSOL-12): factura de CxP con obligación directa contabilizada y la nota de crédito habilitada, para el recorrido de pantalla.
+    await habilitarOp10b(1, CA, "CXP_NOTA_CREDITO_DIRECTA", true);
+    const fc06 = await registrarFactura(1, 10, actor, { proveedorId: 5, serie: "NAV", numero: "C06-1", fechaDocumento: "2026-12-10", baseNeto: "892.86", ivaMonto: "107.14" });
+    await registrarMonedaFacturaCxpLab(1, 10, actor, fc06.factura.id, "GTQ"); await contabilizarObligacionCxp(1, CA, { facturaId: fc06.factura.id, sinRecepcion: true });
+    const insumos = { c06: { facturaId: fc06.factura.id }, d05, e04, e13: { facturaId: fE13 }, e08: { proveedorId: 5, facturaCxpId: fcp.factura.id, facturaCxcId: fE08c }, db: b.db, empresaSlug: "qa", entidadId: 10, entidadMigracionId: 11, clienteId: cliente, clienteTmsId: clienteTms, cuentaBancariaId: banco, facturaPendienteId: f, facturaPendienteTotal: "560.00",
       anticipoPrevioId: (ant as { id?: number }).id ?? null, ultimoCobroVigenteId: g ? Number(g.id) : null, saldo1201: await saldo(A, "1201"), saldo2205: await saldo(A, "2205"), saldo4101: await saldo(A, "4101"), lotesMigracion: await conteo("cont_mig_lotes", "empresa_id=1 AND entidad_id=11") };
     (await import("node:fs")).writeFileSync(process.env.CONS_INSUMOS_ARCHIVO, JSON.stringify(insumos, null, 2));
   }, 120000);
@@ -2655,6 +2660,96 @@ describe.skipIf(!habilitado)("MIL-CONSOL-01 E: recorridos de negocio sobre el es
     const re2 = { ...re, motivo: "Restablece la cuenta tras la prueba" }, ar2 = await emitirAutorizacionContenidoLab(1, CA94, "A09_ROL", huellaContenidoRol(re2));
     await asignarRolControladoLab(1, CA, { ...re2, autorizacionId: ar2.autorizacionId, clave: clave("rol") });
     expect((await emitirFactura(actorCobro, id2, { numeroFactura: `F-C-${++nFac}` })).ok || em.ok).toBe(true);
+  }, 180000);
+
+  it("C06 (MIL-CONSOL-12 P1-A): devoluciones de compra — detalle que cuadra, disponible por línea, parcial/total sin excederse, idempotencia, acreditación única por la nota de crédito dueña, bloqueos conservados, reverso autorizado, conciliación y aislamiento", async () => {
+    const CA92 = { ...CA, usuarioId: 92 }, CA93 = { ...CA, usuarioId: 93 }, CB = { ...CA, entidadId: 11 };
+    const nueva = async (num: string, base: string, iva: string) => { const f = await registrarFactura(1, 10, actor, { proveedorId: 5, serie: "D", numero: num, fechaDocumento: "2026-12-10", baseNeto: base, ivaMonto: iva }); await registrarMonedaFacturaCxpLab(1, 10, actor, f.factura.id, "GTQ"); return f.factura.id; };
+    await habilitarOp10b(1, CA, "CXP_NOTA_CREDITO_DIRECTA", true);
+    const prov = async () => saldo(A, "2101").catch(() => 0);
+    const f = await nueva("C06-1", "892.86", "107.14");   // total Q1,000.00
+    await contabilizarObligacionCxp(1, CA, { facturaId: f, sinRecepcion: true });
+    const efectos = async () => ({ asientos: await conteo("cont_asientos", "entidad_id=10"), notas: await conteo("cxp_nota_credito_lab", "entidad_id=10"), dev: await conteo("cxp_devolucion_compra_lab", "entidad_id=10") });
+    // 1. sin detalle no hay qué devolver; el detalle debe cuadrar EXACTAMENTE con el total del documento
+    const base = { facturaId: f, fecha: "2026-12-15", motivo: "Mercadería defectuosa", lineas: [{ linea: 1, cantidad: 1 }], claveIdempotencia: clave("dev") };
+    await expect(registrarDevolucionCompraLab(1, CA, base)).rejects.toMatchObject({ codigo: "SIN_DETALLE_COMPRA" });
+    await expect(declararDetalleCompraLab(1, CA, { facturaId: f, lineas: [{ descripcion: "Pieza A", cantidad: 10, total: 600 }, { descripcion: "Pieza B", cantidad: 3, total: 399.99 }] })).rejects.toMatchObject({ codigo: "DETALLE_NO_CUADRA" });
+    await expect(declararDetalleCompraLab(1, CA93, { facturaId: f, lineas: [{ descripcion: "Pieza A", cantidad: 1, total: 1000 }] })).rejects.toBeTruthy();   // sin permisos
+    await expect(declararDetalleCompraLab(1, CB, { facturaId: f, lineas: [{ descripcion: "Pieza A", cantidad: 1, total: 1000 }] })).rejects.toMatchObject({ codigo: "DOCUMENTO_NO_ENCONTRADO" });   // otra entidad
+    const L = [{ descripcion: "Filtro", cantidad: 10, total: 600 }, { descripcion: "Aceite", cantidad: 3, total: 400 }];
+    expect((await declararDetalleCompraLab(1, CA, { facturaId: f, lineas: L })).repetido).toBe(false);
+    expect((await declararDetalleCompraLab(1, CA, { facturaId: f, lineas: L })).repetido).toBe(true);
+    await expect(declararDetalleCompraLab(1, CA, { facturaId: f, lineas: [{ descripcion: "Otro", cantidad: 1, total: 1000 }] })).rejects.toMatchObject({ codigo: "DETALLE_YA_DECLARADO" });
+    await expect(q("UPDATE cxp_compra_detalle_lab SET cantidad=99 WHERE factura_id=?", [f])).rejects.toBeTruthy();   // insert-only
+    // 2. devolución administrativa parcial: no toca asientos ni saldos
+    const e0 = await efectos(), p0 = await prov();
+    const d1 = await registrarDevolucionCompraLab(1, CA, { ...base, lineas: [{ linea: 1, cantidad: 4 }], claveIdempotencia: "dev-c06-0001" });
+    expect(d1.total).toBe("240.00");   // 600 × 4/10
+    expect((await registrarDevolucionCompraLab(1, CA, { ...base, lineas: [{ linea: 1, cantidad: 4 }], claveIdempotencia: "dev-c06-0001" })).repetido).toBe(true);
+    await expect(registrarDevolucionCompraLab(1, CA, { ...base, lineas: [{ linea: 1, cantidad: 5 }], claveIdempotencia: "dev-c06-0001" })).rejects.toMatchObject({ codigo: "CLAVE_REUTILIZADA" });
+    expect({ ...await efectos(), dev: 0 }).toEqual({ ...e0, dev: 0 }); expect(await prov()).toBe(p0);   // efecto solo administrativo
+    // 3. disponible por línea; no se excede cantidad ni se repite línea; otra entidad/empresa no ven la devolución
+    await expect(registrarDevolucionCompraLab(1, CA, { ...base, lineas: [{ linea: 1, cantidad: 6.001 }], claveIdempotencia: clave("dev") })).rejects.toMatchObject({ codigo: "DEVOLUCION_EXCEDE_DISPONIBLE" });
+    await expect(registrarDevolucionCompraLab(1, CA, { ...base, lineas: [{ linea: 1, cantidad: 1 }, { linea: 1, cantidad: 1 }], claveIdempotencia: clave("dev") })).rejects.toMatchObject({ codigo: "LINEA_DUPLICADA" });
+    await expect(registrarDevolucionCompraLab(1, CA, { ...base, lineas: [{ linea: 9, cantidad: 1 }], claveIdempotencia: clave("dev") })).rejects.toMatchObject({ codigo: "LINEA_INEXISTENTE" });
+    await expect(registrarDevolucionCompraLab(1, CA, { ...base, fecha: "2026-12-01", claveIdempotencia: clave("dev") })).rejects.toMatchObject({ codigo: "DEVOLUCION_FECHA_ANTERIOR_FACTURA" });
+    await expect(registrarDevolucionCompraLab(1, CB, { ...base, claveIdempotencia: clave("dev") })).rejects.toMatchObject({ codigo: "DOCUMENTO_NO_ENCONTRADO" });
+    await expect(consultarDevolucionesCompraLab(1, CB, f)).rejects.toMatchObject({ codigo: "DOCUMENTO_NO_ENCONTRADO" });
+    await expect(consultarDevolucionesCompraLab(1, CA93, f)).rejects.toBeTruthy();
+    let v = await consultarDevolucionesCompraLab(1, CA, f);
+    expect(v.detalle[0]).toMatchObject({ cantidad: "10.000", devuelta: "4.000", disponible: "6.000", montoDisponible: "360.00" });
+    expect(v.trazabilidad.obligacion).toMatchObject({ tipoEvento: "CXP_OBLIGACION_DIRECTA", vigente: true });
+    // 4. acreditación: UNA sola vez, con la nota de crédito dueña (Dr Proveedores / Cr Gastos); no se reduce dos veces
+    const ac = await acreditarDevolucionCompraLab(1, CA, { devolucionId: d1.devolucionId, numero: "NC-C06-1" });
+    expect(ac.repetido).toBe(false); expect(ac.notaId).toBeGreaterThan(0);
+    expect((await acreditarDevolucionCompraLab(1, CA, { devolucionId: d1.devolucionId, numero: "NC-C06-1" })).repetido).toBe(true);
+    expect(await conteo("cxp_nota_credito_lab", `entidad_id=10 AND factura_id=${f}`)).toBe(1);
+    expect(await prov()).toBe(p0 + 240);   // el pasivo (saldo debe−haber) baja 240 una sola vez
+    expect(Number((await q("SELECT monto FROM cxp_nota_credito_lab WHERE id=?", [ac.notaId]))[0].monto)).toBe(240);
+    // 5. devolución total del resto: la última unidad toma el resto exacto de cada línea (sin centavos sueltos)
+    const d2 = await registrarDevolucionCompraLab(1, CA, { ...base, lineas: [{ linea: 1, cantidad: 6 }, { linea: 2, cantidad: 3 }], claveIdempotencia: clave("dev") });
+    expect(d2.total).toBe("760.00");   // 360 + 400
+    await expect(registrarDevolucionCompraLab(1, CA, { ...base, lineas: [{ linea: 2, cantidad: 0.001 }], claveIdempotencia: clave("dev") })).rejects.toMatchObject({ codigo: "DEVOLUCION_EXCEDE_DISPONIBLE" });
+    v = await consultarDevolucionesCompraLab(1, CA, f);
+    expect(v.detalle.map(x => [x.disponible, x.montoDisponible])).toEqual([["0.000", "0.00"], ["0.000", "0.00"]]);
+    expect(v.devoluciones.map(x => x.efectoFinanciero)).toEqual(["ACREDITADO", "SIN_ACREDITAR"]);
+    // conciliación: la devolución sin acreditar se informa aparte, lo acreditado cuadra con las notas
+    let cn = await conciliarDevolucionesCompraLab(1, CA);
+    expect(cn).toMatchObject({ acreditadas: "240.00", notasVigentesVinculadas: "240.00", sinAcreditar: "760.00", inconsistentes: 0, lineasExcedidas: 0, cuadra: true });
+    // 6. acreditar el resto: la nota ya no puede superar el saldo (1000 − 240 = 760): cuadra exacto, sin saldo a favor
+    const ac2 = await acreditarDevolucionCompraLab(1, CA, { devolucionId: d2.devolucionId, numero: "NC-C06-2" });
+    expect(await prov()).toBe(p0 + 1000);
+    // 7. reverso autorizado por segunda persona: contenido distinto, misma persona y otra entidad se rechazan sin efectos
+    const rv = { devolucionId: d2.devolucionId, fecha: "2026-12-18", motivo: "Devolución registrada por error" }, a1 = await emitirAutorizacionContenidoLab(1, CA92, "C06_REVERSO", huellaContenidoReversoDevolucion(rv));
+    const e1 = await efectos();
+    await expect(revertirDevolucionCompraLab(1, CA, { ...rv, motivo: "Otro motivo distinto del autorizado", autorizacionId: a1.autorizacionId })).rejects.toMatchObject({ codigo: "AUTORIZACION_NO_COINCIDE" });
+    await expect(revertirDevolucionCompraLab(1, CA92, { ...rv, autorizacionId: a1.autorizacionId })).rejects.toMatchObject({ codigo: "AUTORIZACION_INDEPENDIENTE" });
+    await expect(revertirDevolucionCompraLab(1, CB, { ...rv, autorizacionId: a1.autorizacionId })).rejects.toMatchObject({ codigo: "DEVOLUCION_NO_ENCONTRADA" });
+    expect(await efectos()).toEqual(e1);
+    const rr = await revertirDevolucionCompraLab(1, CA, { ...rv, autorizacionId: a1.autorizacionId });
+    expect(rr).toMatchObject({ estado: "REVERSADA", repetido: false });
+    expect((await revertirDevolucionCompraLab(1, CA, { ...rv, autorizacionId: a1.autorizacionId })).repetido).toBe(true);
+    expect(await prov()).toBe(p0 + 240);   // la nota de la devolución 2 se reversó una sola vez
+    expect(Number((await q("SELECT reversado_en IS NOT NULL r FROM cxp_nota_credito_lab WHERE id=?", [ac2.notaId]))[0].r)).toBe(1);
+    v = await consultarDevolucionesCompraLab(1, CA, f);
+    expect(v.detalle.map(x => x.disponible)).toEqual(["6.000", "3.000"]);   // cantidades liberadas
+    expect(v.devoluciones[1]).toMatchObject({ estado: "REVERSADA", efectoFinanciero: "REVERSADO", autorizadoPor: 92 });
+    await expect(acreditarDevolucionCompraLab(1, CA, { devolucionId: d2.devolucionId, numero: "NC-C06-3" })).rejects.toMatchObject({ codigo: "DEVOLUCION_NO_ACTIVA" });
+    cn = await conciliarDevolucionesCompraLab(1, CA); expect(cn.cuadra).toBe(true); expect(cn.acreditadas).toBe("240.00");
+    // 8. bloqueos del escritor dueño: obligación por recepción / retención / sobre el saldo → la devolución sigue siendo administrativa, sin efectos financieros
+    const g = await nueva("C06-2", "446.43", "53.57");   // Q500.00 sin obligación contabilizada
+    await declararDetalleCompraLab(1, CA, { facturaId: g, lineas: [{ descripcion: "Pieza", cantidad: 5, total: 500 }] });
+    const dg = await registrarDevolucionCompraLab(1, CA, { facturaId: g, fecha: "2026-12-16", motivo: "Pieza no conforme", lineas: [{ linea: 1, cantidad: 2 }], claveIdempotencia: clave("dev") });
+    const e2 = await efectos();
+    await expect(acreditarDevolucionCompraLab(1, CA, { devolucionId: dg.devolucionId, numero: "NC-C06-G" })).rejects.toMatchObject({ codigo: "OBLIGACION_NO_CONTABILIZADA" });
+    expect(await efectos()).toEqual(e2);
+    expect((await consultarDevolucionesCompraLab(1, CA, g)).devoluciones[0].efectoFinanciero).toBe("SIN_ACREDITAR");
+    // 9. concurrencia: dos devoluciones simultáneas que juntas exceden lo disponible → solo una procede
+    const h = await nueva("C06-3", "89.29", "10.71");
+    await declararDetalleCompraLab(1, CA, { facturaId: h, lineas: [{ descripcion: "Unidad", cantidad: 1, total: 100 }] });
+    const res = await Promise.allSettled([1, 2].map(() => registrarDevolucionCompraLab(1, CA, { facturaId: h, fecha: "2026-12-16", motivo: "Concurrente", lineas: [{ linea: 1, cantidad: 1 }], claveIdempotencia: clave("dev") })));
+    expect(res.filter(x => x.status === "fulfilled").length).toBe(1);
+    expect((await consultarDevolucionesCompraLab(1, CA, h)).detalle[0]).toMatchObject({ devuelta: "1.000", disponible: "0.000" });
   }, 180000);
 
   it("G14 (MIL-CONSOL-11 D): proyección de flujo de efectivo — vencimientos, parciales, cobros realizados, reversión, programación sin duplicar, sin vencimiento aparte, monedas separadas, informativa y aislada", async () => {

@@ -23,13 +23,13 @@ const root = await mysql.createConnection({ host: '127.0.0.1', port: Number(DBPO
 const qd = async (s, p = []) => (await root.query(s, p))[0];
 const { chromium } = await import(pathToFileURL(process.env.PLAYWRIGHT_MODULE).href);
 const result = { ok: false, grupo: process.env.CONS_GRUPO ?? 'todos', version: null, pruebas: [], capturas: [], montos: {}, http: [] };
-const check = (n, cond, extra) => { assert.ok(cond, `${n}${extra ? ' · ' + JSON.stringify(extra).slice(0, 400) : ''}`); result.pruebas.push(n); };
+const check = (n, cond, extra) => { assert.ok(cond, `${n}${extra ? ' · ' + JSON.stringify(extra).slice(0, 1200) : ''}`); result.pruebas.push(n); };
 // Aislamiento ESTRICTO (MIL-CONSOL-12): solo cuenta un rechazo explícito (401/403/404) o un 200 con estructura JSON válida, con al menos un dato y todos vacíos/cero. Un 5xx, una respuesta vacía o malformada NO acreditan nada.
 const aislado = r => [401, 403, 404].includes(r.status) || (r.status === 200 && r.json && typeof r.json === 'object' && (() => { const arr = [], hojas = []; const rec = v => { if (Array.isArray(v)) { arr.push(v); v.forEach(rec); } else if (v && typeof v === 'object') Object.values(v).forEach(rec); else hojas.push(v); }; rec(r.json); return (arr.length > 0 || hojas.length > 0) && arr.every(x => x.length === 0) && hojas.every(h => h === null || h === false || h === '' || h === 0 || h === '0' || h === '0.00' || h === 0.0); })());
 const saldo = async codigo => Number((await qd("SELECT COALESCE(SUM(d.debe-d.haber),0) s FROM cont_asiento_detalle d JOIN cont_cuentas c ON c.id=d.cuenta_id WHERE d.empresa_id=1 AND d.entidad_id=10 AND c.codigo=?", [codigo]))[0].s);
 // MIL-CONSOL-12 P0-A: grupos independientes (CONS_GRUPO). Cada grupo corre en su propio job con su base desechable, sus insumos y su servidor Next.
 const GRUPO = process.env.CONS_GRUPO ?? 'todos', G = g => GRUPO === 'todos' || GRUPO === g;
-const GRUPO_DE = { 'Proveedores vs Mayor': 'cxp', 'Compras y ventas': 'cxp', 'Bancos vs Mayor': 'tesoreria', 'E13 cuotas': 'facturacion', 'E08 compensaciones': 'facturacion', 'E04 crédito': 'facturacion', 'D05 contado y crédito': 'facturacion', 'G01/B14 permisos y ajustes': 'consol11', 'A09/B14/I03 pantallas': 'consol11', 'G14 flujo de efectivo': 'consol11', 'D11/D12 reconciliación y numeración': 'consol11', 'G11 importación de extractos': 'consol11' };
+const GRUPO_DE = { 'Proveedores vs Mayor': 'cxp', 'Compras y ventas': 'cxp', 'C06 devoluciones de compra': 'cxp', 'Bancos vs Mayor': 'tesoreria', 'E13 cuotas': 'facturacion', 'E08 compensaciones': 'facturacion', 'E04 crédito': 'facturacion', 'D05 contado y crédito': 'consol11', 'G01/B14 permisos y ajustes': 'consol11', 'A09/B14/I03 pantallas': 'consol11', 'G14 flujo de efectivo': 'consol11', 'D11/D12 reconciliación y numeración': 'consol11', 'G11 importación de extractos': 'consol11' };
 let next, browser, page, nextLog = '';
 
 try {
@@ -74,7 +74,8 @@ try {
   const abrirTab = async (nombre, etiquetaEntidad = 'Entidad fiscal') => { for (let i = 0; i < 3; i++) { try { await page.getByRole('tab', { name: nombre }).click({ timeout: 20000 }); return; } catch (e) { if (i === 2) throw e; console.log(`AVISO pestaña «${nombre}» no disponible; recarga ${i + 1}`); await page.reload({ waitUntil: 'domcontentloaded', timeout: T }).catch(async () => { console.log('AVISO la recarga fue abortada por un refresco completo de next dev; se espera la carga'); await page.waitForLoadState('domcontentloaded', { timeout: T }); }); await page.getByLabel(etiquetaEntidad).selectOption(String(E)); } } };
   // Sección de LECTURA del navegador: si el servidor de desarrollo recarga la página a mitad de camino, se reubica y se repite la sección completa (los controles que fallaron se descartan del conteo)
   const enSeccion = async (nombre, fn) => { if (!G(GRUPO_DE[nombre] ?? 'contab')) return; await fn(); result.secciones = [...(result.secciones ?? []), nombre]; };   // un solo intento: un fallo funcional no se oculta con reintentos de sección
-  const http = async (ctx, metodo, ruta, data) => { let r, j = null; for (let i = 0; i < 3; i++) { r = await ctx.request.fetch(`${BASE}${ruta}`, { method: metodo, data, timeout: T, headers: { 'content-type': 'application/json' } }); j = null; try { j = await r.json(); } catch { /* sin cuerpo */ } if (metodo !== 'GET' || !(r.status() >= 500 && j === null)) break; /* nunca se repite una escritura por un 5xx: el resultado incierto se comprueba en la base */ console.log(`AVISO ${metodo} ${ruta.split('?')[0]} → ${r.status()} sin cuerpo; reintento ${i + 1}`); await new Promise(res => setTimeout(res, 2500)); } result.http.push({ metodo, ruta: ruta.split('?')[0], status: r.status() }); return { status: r.status(), json: j, resp: r }; };
+  // Reintento SOLO de lecturas, o de escrituras con contrato de idempotencia acreditado (clave+contenido o huella: repetir devuelve el mismo resultado o CLAVE_REUTILIZADA, nunca duplica). Cada reintento queda en result.reintentos.
+  const http = async (ctx, metodo, ruta, data, opc = {}) => { let r, j = null; const idem = metodo === 'GET' || opc.idempotente === true || (data && typeof data === 'object' && (data.claveIdempotencia || data.clave)); for (let i = 0; i < 3; i++) { r = await ctx.request.fetch(`${BASE}${ruta}`, { method: metodo, data, timeout: T, headers: { 'content-type': 'application/json' } }); j = null; try { j = await r.json(); } catch { /* sin cuerpo */ } if (!idem || !(r.status() >= 500 && (j === null || metodo !== 'GET'))) break; (result.reintentos ??= []).push({ metodo, ruta: ruta.split('?')[0], status: r.status(), intento: i + 1 }); console.log(`AVISO ${metodo} ${ruta.split('?')[0]} → ${r.status()}; reintento idempotente ${i + 1}`); await new Promise(res => setTimeout(res, 2500)); } result.http.push({ metodo, ruta: ruta.split('?')[0], status: r.status() }); return { status: r.status(), json: j, resp: r }; };
 
   // Descarga por la interfaz; si el servidor de desarrollo falla de forma transitoria (error interno de Next al compilar), se reintenta el MISMO enlace por la API y se registra.
   const descargar = async (enlace, destino) => {   // la descarga DEBE funcionar desde el navegador; no hay sustituto HTTP
@@ -95,7 +96,7 @@ try {
   { const intentos = {};
     const calentar = async (ruta, esperaHtml) => { let ultimo = ''; for (let i = 1; i <= 4; i++) { try { const w = await ctxA.request.get(`${BASE}${ruta}`, { timeout: T, failOnStatusCode: false }); const t = await w.text(); ultimo = `${w.status()} ${t.length}b`; if (w.status() < 500 && (!esperaHtml || /<html|<!DOCTYPE/i.test(t))) { intentos[ruta] = i; return true; } } catch (e) { ultimo = String(e).slice(0, 120); } await new Promise(x => setTimeout(x, 3000)); } result.http.push({ metodo: 'GET', ruta: `CALENTAMIENTO ${ruta}`, status: ultimo }); return false; };
     await calentar('/ruta-que-no-existe-10b', true);
-    const rutasPantalla = ['/e/qa/contabilidad', '/e/qa/contabilidad/roles-cuentas', '/e/qa/contabilidad/ajustes', '/e/qa/contabilidad/tesoreria-adjuntos', '/e/qa/contabilidad/reconciliacion-fiscal', '/e/qa/contabilidad/flujo-efectivo', '/e/qa/contabilidad/importacion-extractos', '/e/qa/contabilidad/reportes', '/e/qa/contabilidad/cxc', '/e/qa/contabilidad/cxp', '/e/qa/contabilidad/tesoreria', '/e/qa/contabilidad/notas-fiscales', '/e/qa/contabilidad/estados', '/e/qa/contabilidad/periodos', '/e/qa/contabilidad/migracion-neutral', '/e/qa/facturacion', '/e/qa/reportes'];
+    const rutasPantalla = ['/e/qa/contabilidad', '/e/qa/contabilidad/roles-cuentas', '/e/qa/contabilidad/ajustes', '/e/qa/contabilidad/tesoreria-adjuntos', '/e/qa/contabilidad/reconciliacion-fiscal', '/e/qa/contabilidad/flujo-efectivo', '/e/qa/contabilidad/importacion-extractos', '/e/qa/contabilidad/reportes', '/e/qa/contabilidad/cxc', '/e/qa/contabilidad/cxp', '/e/qa/contabilidad/tesoreria', '/e/qa/contabilidad/notas-fiscales', '/e/qa/contabilidad/estados', '/e/qa/contabilidad/periodos', '/e/qa/contabilidad/migracion-neutral', '/e/qa/contabilidad/reportes-financieros', '/e/qa/contabilidad/catalogo-grupos', '/e/qa/contabilidad/devoluciones-compra', '/e/qa/facturacion', '/e/qa/reportes'];
     const fallidas = []; for (const r of rutasPantalla) if (!await calentar(r, true)) fallidas.push(r);
     // Rutas de API (causa raíz verificada en CI: «Manifest file is empty» al compilar POR PRIMERA VEZ una ruta durante una acción de la pantalla, p. ej. transferencias/desconciliar). Se compilan TODAS las rutas
     // de contabilidad y facturación, una por una y con GET (el módulo se compila aunque el método no exista → 405). Solo cuenta como falla un 5xx SIN cuerpo JSON (error de compilación, no del handler).
@@ -211,6 +212,7 @@ try {
   result.montos.carteraMayor = { auxiliar: cRep.json.reporte.auxiliarCartera, mayor: cRep.json.reporte.mayorClientes, diferencia: cRep.json.reporte.diferencia, efectoNotas: cRep.json.reporte.efectoNetoNotas };
   await foto('r03-cartera-vs-mayor');
   // B08: proveedores (auxiliar CxP) y bancos (libro) frente al Mayor — pantalla, invariantes, CSV, aislamiento
+  }   // fin grupo contab (reportes)
   await enSeccion('Proveedores vs Mayor', async () => {
     await abrirTab('Proveedores vs Mayor', 'Entidad fiscal');
     await page.getByRole('table', { name: 'Proveedores (auxiliar de CxP) frente al Mayor' }).waitFor({ timeout: 60000 });
@@ -245,6 +247,7 @@ try {
     const rutaCv = `${out}/compras-ventas.csv`; await descargar(page.getByRole('link', { name: 'Exportar CSV' }), rutaCv); check('compras y ventas: CSV con documentos, IVA neto y marca SIN_ASIENTO', /IVA_NETO_/.test(fs.readFileSync(rutaCv, 'utf8')) && /SIN_ASIENTO/.test(fs.readFileSync(rutaCv, 'utf8')));
     check('compras y ventas: rango inválido 400 y otra empresa sin acceso', (await http(ctxA, 'GET', `/api/empresas/qa/contabilidad/reportes-lab/compras-ventas?entidad=${E}&desde=2026-12-31&hasta=2026-01-01`)).status === 400 && (await http(ctxB, 'GET', `/api/empresas/qb/contabilidad/reportes-lab/compras-ventas?entidad=${E}`)).status >= 400);
   });
+  if (G('contab')) {
   // Catálogo de cuentas: jerarquía padre/hijo desde la pantalla (ubicar una cuenta bajo la agrupadora B02), con B1 en el servidor, ciclo rechazado y CSV
   await page.goto(`${BASE}/e/qa/contabilidad/catalogo-grupos`, { waitUntil: 'domcontentloaded', timeout: T });
   await page.getByLabel('Entidad fiscal').selectOption(String(E)); await abrirTab('Jerarquía');
@@ -337,8 +340,8 @@ try {
   await page.getByRole('status').filter({ hasText: 'Transferencia ejecutada.' }).waitFor({ timeout: 60000 });
   check('transferencia: ejecutada en UNA partida (origen −1250, destino +1250, total sin cambio, sin ingreso/egreso)', Math.abs(await saldo('1101') - (g0.a - 1250)) < 0.005 && Math.abs(await saldo('1102') - (g0.b + 1250)) < 0.005 && Number((await qd("SELECT COUNT(*) n FROM cont_asientos WHERE entidad_id=? AND numero=?", [E, `TRF-LAB-${trf.id}`]))[0].n) === 1);
   await foto('t05-transferencia-ejecutada');
-  const exO = await http(ctxA, 'POST', `/api/empresas/qa/contabilidad/tesoreria/extractos?entidad=${E}`, { cuentaBancariaId: insumos.cuentaBancariaId, saldoInicial: '0.00', saldoFinal: '-1250.00', csv: 'fecha,descripcion,referencia,monto\n2026-12-16,Traslado a cuenta propia,TRF-NAV-O,-1250.00' });
-  const exD = await http(ctxA, 'POST', `/api/empresas/qa/contabilidad/tesoreria/extractos?entidad=${E}`, { cuentaBancariaId: bancoB, saldoInicial: '0.00', saldoFinal: '1250.00', csv: 'fecha,descripcion,referencia,monto\n2026-12-16,Traslado desde cuenta propia,TRF-NAV-D,1250.00' });
+  const exO = await http(ctxA, 'POST', `/api/empresas/qa/contabilidad/tesoreria/extractos?entidad=${E}`, { cuentaBancariaId: insumos.cuentaBancariaId, saldoInicial: '0.00', saldoFinal: '-1250.00', csv: 'fecha,descripcion,referencia,monto\n2026-12-16,Traslado a cuenta propia,TRF-NAV-O,-1250.00' }, { idempotente: true });
+  const exD = await http(ctxA, 'POST', `/api/empresas/qa/contabilidad/tesoreria/extractos?entidad=${E}`, { cuentaBancariaId: bancoB, saldoInicial: '0.00', saldoFinal: '1250.00', csv: 'fecha,descripcion,referencia,monto\n2026-12-16,Traslado desde cuenta propia,TRF-NAV-D,1250.00' }, { idempotente: true });
   check('transferencia: extractos de ambas cuentas importados', [exO.status, exD.status].every(x => x === 200 || x === 201), [exO.json, exD.json]);
   const lO = (await qd("SELECT id FROM tes_extracto_lineas WHERE entidad_id=? AND referencia='TRF-NAV-O'", [E]))[0].id, lD = (await qd("SELECT id FROM tes_extracto_lineas WHERE entidad_id=? AND referencia='TRF-NAV-D'", [E]))[0].id;
   await page.getByLabel('Dato de la acción de transferencia').fill(String(lO)); await page.getByRole('button', { name: `Conciliar origen ${trf.id}` }).click();
@@ -900,7 +903,9 @@ try {
     check('B14: el ajuste de pantalla tiene asiento, preparado por 91 y autorizado por 94', ajr.asiento_id > 0 && ajr.creado_por === 91 && ajr.autorizado_por === 94 && Math.abs((await saldo('5101')) - gasto0 - 25) < 0.005, ajr);
     check('B14: la lista muestra el asiento y los responsables', await contiene('aj-lista', String(ajr.asiento_id)));
     const autRv = await autorizar('B14_REVERSO', 'ajustes', JSON.stringify({ ajusteId: ajr.id, fecha: '2026-12-19', motivo: 'Reverso desde la pantalla B14' }));
-    await page.getByTestId('aj-lista').getByRole('row').filter({ hasText: 'DOC-PANTALLA-0001' }).getByRole('button', { name: 'Revertir' }).click();
+    const filaAj = page.getByTestId('aj-lista').getByRole('row').filter({ hasText: 'DOC-PANTALLA-0001' }).getByRole('button', { name: 'Revertir' });
+    check('B14: la lista ofrece Revertir sobre el ajuste vigente', await filaAj.first().waitFor({ timeout: 45000 }).then(() => true, () => false), { lista: ((await page.getByTestId('aj-lista').textContent()) ?? '').slice(0, 1500) });
+    await filaAj.first().click();
     await page.getByTestId('rev-fecha').fill('2026-12-19'); await page.getByTestId('rev-motivo').fill('Reverso desde la pantalla B14');
     check('B14: el contenido del reverso coincide con el autorizado', JSON.stringify(JSON.parse(await page.getByTestId('rev-contenido').inputValue())) === JSON.stringify({ ajusteId: ajr.id, fecha: '2026-12-19', motivo: 'Reverso desde la pantalla B14' }));
     await page.getByTestId('rev-autorizacion').fill(String(autRv)); await page.getByTestId('rev-ejecutar').click();
@@ -1044,6 +1049,73 @@ try {
     const despues = [await cnt('cont_asientos'), await cnt('fact_cobros'), await cnt('tes_desembolsos'), await cnt('tes_conciliaciones')];
     check('G11: importar no generó asientos, cobros, desembolsos ni conciliaciones', JSON.stringify(antes) === JSON.stringify(despues), { antes, despues });
     await ctx93.close();
+  });
+
+  // C06 (MIL-CONSOL-12): devoluciones de compra desde la pantalla real, con acreditación única, reverso autorizado por una segunda persona, API y aislamiento
+  if (insumos.c06) await enSeccion('C06 devoluciones de compra', async () => {
+    const F = insumos.c06.facturaId, DV = '/api/empresas/qa/contabilidad/operaciones/cxp/devoluciones';
+    const ctx94 = await browser.newContext({ viewport: { width: 1440, height: 1000 } }); await ctx94.addCookies([{ name: 'sitsa_session', value: await token(94, 'u94', 1, 'qa'), url: BASE }]);
+    const ctx93 = await browser.newContext(); await ctx93.addCookies([{ name: 'sitsa_session', value: await token(93, 'u93', 1, 'qa'), url: BASE }]);
+    const p94 = await ctx94.newPage();
+    const cnt = async (t, w = 'entidad_id=10') => Number((await qd(`SELECT COUNT(*) n FROM ${t} WHERE ${w}`))[0].n);
+    const abrir = async (pg, ruta) => { await asegurar(`/e/qa/contabilidad/${ruta}`); await pg.goto(`${BASE}/e/qa/contabilidad/${ruta}`, { waitUntil: 'domcontentloaded', timeout: T }); await pg.getByLabel('Entidad fiscal').selectOption(String(E)); };
+    const alerta = async txt => { await page.getByRole('alert').filter({ hasText: txt }).first().waitFor({ timeout: 60000 }); };
+    const estado = async txt => { await page.getByRole('status').filter({ hasText: txt }).first().waitFor({ timeout: 60000 }); };
+    await abrir(page, 'devoluciones-compra');
+    await page.getByTestId('dv-factura').fill(String(F)); await page.getByTestId('dv-consultar').click();
+    await page.getByTestId('dv-trazabilidad').waitFor({ timeout: 60000 });
+    check('C06: la pantalla muestra la trazabilidad a la obligación contabilizada de la factura', await contiene('dv-trazabilidad', 'CXP_OBLIGACION_DIRECTA vigente'));
+    // detalle de la compra que debe cuadrar con el total del documento (Q1,000.00)
+    await page.getByTestId('dt-desc-0').fill('Filtro de aceite'); await page.getByTestId('dt-cant-0').fill('10'); await page.getByTestId('dt-total-0').fill('600');
+    await page.getByRole('button', { name: 'Agregar línea' }).click();
+    await page.getByTestId('dt-desc-1').fill('Aceite sintético'); await page.getByTestId('dt-cant-1').fill('3'); await page.getByTestId('dt-total-1').fill('399.99');
+    await page.getByTestId('dt-declarar').click(); await alerta('DETALLE_NO_CUADRA');
+    check('C06: un detalle que no suma el total del documento se rechaza y no se guarda', (await cnt('cxp_compra_detalle_lab', `factura_id=${F}`)) === 0);
+    await page.getByTestId('dt-total-1').fill('400'); await page.getByTestId('dt-declarar').click(); await estado('Detalle de la compra declarado');
+    await page.getByTestId('dv-detalle').waitFor({ timeout: 60000 }); await foto('c06-detalle');
+    check('C06: el detalle declarado aparece con su disponible', await contiene('dv-linea-1', '10.000') && await contiene('dv-linea-2', '400.00'));
+    // devolución parcial administrativa: no toca asientos ni notas
+    const as0 = await cnt('cont_asientos'), nc0 = await cnt('cxp_nota_credito_lab'), prov0 = await saldo('2101');
+    await page.getByTestId('dv-cant-1').fill('6.001'); await page.getByTestId('dv-fecha').fill('2026-12-15'); await page.getByTestId('dv-motivo').fill('Mercadería defectuosa'); await page.getByTestId('dv-registrar').click();
+    await alerta('DEVOLUCION_EXCEDE_DISPONIBLE');
+    check('C06: no se puede devolver más de lo disponible y nada se registra', (await cnt('cxp_devolucion_compra_lab', `factura_id=${F}`)) === 0);
+    await page.getByTestId('dv-cant-1').fill('4'); await page.getByTestId('dv-registrar').click(); await estado('registrada por Q240.00');
+    const [d1] = await qd("SELECT id, total, estado, nota_credito_id FROM cxp_devolucion_compra_lab WHERE factura_id=? ORDER BY id LIMIT 1", [F]);
+    check('C06: la devolución parcial (4 de 10 → Q240.00) quedó ACTIVA, sin acreditar y sin asientos ni notas', Number(d1.total) === 240 && d1.estado === 'ACTIVA' && d1.nota_credito_id === null && await cnt('cont_asientos') === as0 && await cnt('cxp_nota_credito_lab') === nc0 && await saldo('2101') === prov0, d1);
+    check('C06: la lista muestra el efecto financiero SIN_ACREDITAR y el disponible baja a 6', await contiene(`dv-fila-${d1.id}`, 'SIN_ACREDITAR') && await contiene('dv-linea-1', '6.000'));
+    // acreditación única con la nota de crédito del proveedor
+    await page.getByTestId(`dv-nc-${d1.id}`).fill('NC-NAV-1'); await page.getByTestId(`dv-acreditar-${d1.id}`).click(); await estado('acreditada con la nota');
+    const [n1] = await qd("SELECT n.id, n.monto, n.reversado_en FROM cxp_nota_credito_lab n JOIN cxp_devolucion_compra_lab v ON v.nota_credito_id=n.id WHERE v.id=?", [d1.id]);
+    check('C06: la acreditación creó UNA nota por Q240.00 y el pasivo con proveedores bajó Q240.00 una sola vez', Number(n1.monto) === 240 && await cnt('cxp_nota_credito_lab', `factura_id=${F}`) === 1 && await saldo('2101') === prov0 + 240, { n1, prov0, ahora: await saldo('2101') });
+    check('C06: la lista muestra la devolución ACREDITADA', await contiene(`dv-fila-${d1.id}`, 'ACREDITADO'));
+    // devolución del resto y su reverso autorizado por una segunda persona desde su sesión
+    await page.getByTestId('dv-cant-1').fill('6'); await page.getByTestId('dv-cant-2').fill('3'); await page.getByTestId('dv-fecha').fill('2026-12-16'); await page.getByTestId('dv-motivo').fill('Devolución del resto'); await page.getByTestId('dv-registrar').click(); await estado('registrada por Q760.00');
+    const [d2] = await qd("SELECT id FROM cxp_devolucion_compra_lab WHERE factura_id=? ORDER BY id DESC LIMIT 1", [F]);
+    check('C06: toda la compra quedó devuelta (disponible 0 en ambas líneas)', await contiene('dv-linea-1', '0.000') && await contiene('dv-linea-2', '0.00'));
+    await page.getByTestId(`dv-nc-${d2.id}`).fill('NC-NAV-2'); await page.getByTestId(`dv-acreditar-${d2.id}`).click(); await estado('acreditada con la nota');
+    check('C06: con ambas notas el pasivo bajó Q1,000.00 (sin saldo a favor)', await saldo('2101') === prov0 + 1000);
+    const motivoRv = 'Devolución registrada por error', contRv = JSON.stringify({ devolucionId: d2.id, fecha: '2026-12-18', motivo: motivoRv });
+    await abrir(p94, 'devoluciones-compra'); await p94.getByRole('tab', { name: 'Autorizar' }).click();
+    await p94.getByTestId('aut-operacion').selectOption('C06_REVERSO'); await p94.getByTestId('aut-contenido').fill(contRv); await p94.getByTestId('aut-emitir').click();
+    const autRv = Number(/#(\d+)/.exec(await p94.getByRole('status').filter({ hasText: /Autorización #\d+ emitida/ }).first().textContent({ timeout: 60000 }))[1]);
+    await page.getByTestId('dv-factura').fill(String(F)); await page.getByTestId('dv-consultar').click(); await page.getByTestId(`dv-revertir-${d2.id}`).click();
+    await page.getByTestId('rv-fecha').fill('2026-12-18'); await page.getByTestId('rv-motivo').fill(motivoRv);
+    check('C06: el contenido a autorizar de la pantalla coincide con el autorizado', (await page.getByTestId('rv-contenido').inputValue()) === contRv);
+    await page.getByTestId('rv-autorizacion').fill(String(autRv)); await page.getByTestId('rv-ejecutar').click(); await estado('revertida');
+    const [r2] = await qd("SELECT v.estado, v.rev_por, v.rev_autorizado_por, n.reversado_en FROM cxp_devolucion_compra_lab v JOIN cxp_nota_credito_lab n ON n.id=v.nota_credito_id WHERE v.id=?", [d2.id]);
+    check('C06: el reverso dejó la devolución REVERSADA, preparada por 91 y autorizada por 94, con la nota reversada', r2.estado === 'REVERSADA' && r2.rev_por === 91 && r2.rev_autorizado_por === 94 && r2.reversado_en !== null, r2);
+    check('C06: tras el reverso el pasivo queda en la primera nota (Q240.00) y las cantidades se liberan', await saldo('2101') === prov0 + 240 && await contiene('dv-linea-1', '6.000') && await contiene('dv-linea-2', '3.000'));
+    await foto('c06-revertida');
+    await page.getByTestId('dv-conciliar').click(); await page.getByTestId('dv-conciliacion').waitFor({ timeout: 60000 });
+    check('C06: la conciliación de devoluciones cuadra (acreditadas = notas vigentes vinculadas)', await contiene('dv-conciliacion', 'Cuadra') && !(await page.getByTestId('dv-conciliacion').textContent()).includes('No cuadra'));
+    // API directa: autorizador del cliente, sin autorización, sin permisos, otra empresa
+    const rvDir = { devolucionId: d1.id, fecha: '2026-12-19', motivo: 'Reverso directo no autorizado' };
+    check('C06: la API rechaza un autorizador indicado por el cliente (400)', (await http(ctxA, 'POST', `${DV}/revertir?entidad=${E}`, { ...rvDir, autorizacionId: 1, autorizadoPor: 94 })).status === 400);
+    check('C06: la API rechaza el reverso sin autorización y la devolución sigue ACTIVA', (await http(ctxA, 'POST', `${DV}/revertir?entidad=${E}`, rvDir)).status >= 400 && (await qd("SELECT estado FROM cxp_devolucion_compra_lab WHERE id=?", [d1.id]))[0].estado === 'ACTIVA');
+    check('C06: usuario sin permisos no consulta ni registra devoluciones', (await http(ctx93, 'GET', `${DV}?entidad=${E}&factura=${F}`)).status >= 400 && (await http(ctx93, 'POST', `${DV}?entidad=${E}`, { facturaId: F, fecha: '2026-12-16', motivo: 'x1x', lineas: [{ linea: 1, cantidad: 1 }], claveIdempotencia: 'sin-permiso-0001' })).status >= 400);
+    const nDev = await cnt('cxp_devolucion_compra_lab', `factura_id=${F}`);
+    check('C06: otra empresa no consulta ni registra devoluciones de esta factura (sin efectos)', aislado(await http(ctxB, 'GET', `/api/empresas/qb/contabilidad/operaciones/cxp/devoluciones?entidad=${E}&factura=${F}`)) && (await http(ctxB, 'POST', `/api/empresas/qb/contabilidad/operaciones/cxp/devoluciones?entidad=${E}`, { facturaId: F, fecha: '2026-12-16', motivo: 'ajena', lineas: [{ linea: 1, cantidad: 1 }], claveIdempotencia: 'ajena-0000001' })).status >= 400 && await cnt('cxp_devolucion_compra_lab', `factura_id=${F}`) === nDev);
+    await ctx93.close(); await ctx94.close();
   });
 
   // D05 (MIL-CONSOL-11 B): recorrido de punta a punta, CONTADO y CRÉDITO, con la interfaz y la API reales

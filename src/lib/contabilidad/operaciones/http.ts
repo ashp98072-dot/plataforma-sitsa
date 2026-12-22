@@ -8,6 +8,7 @@ import { aprobarReglaLaboratorio, conciliarActivos, contabilizarBaja, depreciarP
 import { cuerpo, idRuta, json, manejarError, NO_STORE } from "../http-comun";
 import { contabilizarObligacionCxp, listarObligacionesCxp } from "../cxp/obligacion";
 import { pagarFacturasConDesembolsoCxp } from "../cxp/pago-tesoreria";
+import { huellaContenidoReversoDevolucion, acreditarDevolucionCompraLab, conciliarDevolucionesCompraLab, consultarDevolucionesCompraLab, declararDetalleCompraLab, registrarDevolucionCompraLab, revertirDevolucionCompraLab } from "../cxp/devolucion-compra";
 import { listarNotasCreditoCxp, registrarNotaCreditoCxp } from "../cxp/nota-credito";
 import { generarReporteCxp, reporteCxpAExcel } from "../cxp/reportes-cxp";
 import { calendarioPagosCxp, crearProgramacionPagos, listarProgramacionesPagos, transicionarProgramacionPagos, vincularPagoProgramacion } from "../cxp/programacion-pagos";
@@ -47,6 +48,13 @@ export async function operacionesHttp(req: Request, slug: string, ruta: string[]
     if (a === "cxp" && b === "programacion" && m === "POST" && !c) { const x = await cuerpo(req); return json(await crearProgramacionPagos(e, ambito, { referencia: x.referencia, fechaProgramada: x.fechaProgramada, claveIdempotencia: x.claveIdempotencia, lineas: x.lineas }), 201); }
     if (a === "cxp" && b === "programacion" && c === "transicion" && m === "POST") { const x = await cuerpo(req); return json(await transicionarProgramacionPagos(e, ambito, { programacionId: x.programacionId, accion: x.accion, version: x.version, motivo: x.motivo })); }
     if (a === "cxp" && b === "programacion" && c === "vincular-pago" && m === "POST") { const x = await cuerpo(req); return json(await vincularPagoProgramacion(e, ambito, { programacionId: x.programacionId, facturaId: x.facturaId, pagoId: x.pagoId })); }
+    // MIL-CONSOL-12 C06: devoluciones de compra (laboratorio). Reverso autorizado por segunda persona; el autorizador nunca lo indica el cliente.
+    if (a === "cxp" && b === "devoluciones" && c === "conciliacion" && m === "GET") return json(await conciliarDevolucionesCompraLab(e, ambito));
+    if (a === "cxp" && b === "devoluciones" && !c && m === "GET") return json(await consultarDevolucionesCompraLab(e, ambito, Number(sp.get("factura"))));
+    if (a === "cxp" && b === "devoluciones" && c === "detalle" && m === "POST") { const x = await cuerpo(req); return json(await declararDetalleCompraLab(e, ambito, { facturaId: x.facturaId, lineas: x.lineas }), 201); }
+    if (a === "cxp" && b === "devoluciones" && !c && m === "POST") { const x = await cuerpo(req); return json(await registrarDevolucionCompraLab(e, ambito, { facturaId: x.facturaId, fecha: x.fecha, motivo: x.motivo, lineas: x.lineas, claveIdempotencia: x.claveIdempotencia }), 201); }
+    if (a === "cxp" && b === "devoluciones" && c === "acreditar" && m === "POST") { const x = await cuerpo(req); return json(await acreditarDevolucionCompraLab(e, ambito, { devolucionId: x.devolucionId, serie: x.serie, numero: x.numero, fecha: x.fecha, centroId: x.centroId }), 201); }
+    if (a === "cxp" && b === "devoluciones" && c === "revertir" && m === "POST") { const x = await cuerpo(req); if (x.autorizadoPor !== undefined) throw new AccesoContable("El autorizador no se indica: la segunda persona emite su autorización desde su propia sesión.", 400); return json(await revertirDevolucionCompraLab(e, ambito, { devolucionId: x.devolucionId, fecha: x.fecha, motivo: x.motivo, autorizacionId: x.autorizacionId ?? 0 })); }
     if (a === "ajustes" && !b && m === "GET") return json({ ajustes: await listarAjustesLab(e, ambito) });
     // MIL-CONSOL-11: el autorizador NUNCA lo indica el cliente; sale de una autorización emitida por la segunda persona desde su propia sesión.
     const sinAutorizadorCliente = (x: Record<string, unknown>) => { if (x.autorizadoPor !== undefined) throw new AccesoContable("El autorizador no se indica: la segunda persona emite su autorización desde su propia sesión.", 400); };
@@ -59,7 +67,7 @@ export async function operacionesHttp(req: Request, slug: string, ruta: string[]
     if (a === "autorizaciones" && !b && m === "GET") return json({ autorizaciones: await listarAutorizacionesContenidoLab(e, ambito) });
     if (a === "autorizaciones" && !b && m === "POST") {
       const x = await cuerpo(req), k = (x.contenido ?? {}) as Record<string, unknown>;
-      const huella = x.operacion === "A09_ROL" ? huellaContenidoRol(k as never) : x.operacion === "A09_REVOCACION" ? huellaContenidoRevocacion(k as never) : x.operacion === "B14_AJUSTE" ? huellaContenidoAjuste(k as never) : x.operacion === "B14_REVERSO" ? huellaContenidoReverso(k as never) : "";
+      const huella = x.operacion === "A09_ROL" ? huellaContenidoRol(k as never) : x.operacion === "A09_REVOCACION" ? huellaContenidoRevocacion(k as never) : x.operacion === "B14_AJUSTE" ? huellaContenidoAjuste(k as never) : x.operacion === "B14_REVERSO" ? huellaContenidoReverso(k as never) : x.operacion === "C06_REVERSO" ? huellaContenidoReversoDevolucion(k as never) : "";
       return json(await emitirAutorizacionContenidoLab(e, ambito, String(x.operacion), huella), 201);
     }
     if (a === "autorizaciones" && b === "revocar" && m === "POST") { const x = await cuerpo(req); return json(await revocarAutorizacionContenidoLab(e, ambito, Number(x.autorizacionId))); }
