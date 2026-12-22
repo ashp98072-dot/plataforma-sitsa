@@ -972,7 +972,7 @@ try {
     const antes = [Number((await qd('SELECT COUNT(*) n FROM cont_asientos'))[0].n), Number((await qd('SELECT COUNT(*) n FROM fact_cobros'))[0].n), Number((await qd('SELECT COUNT(*) n FROM cxp_pagos'))[0].n)];
     await asegurar('/e/qa/contabilidad/flujo-efectivo'); await page.goto(`${BASE}/e/qa/contabilidad/flujo-efectivo`, { waitUntil: 'domcontentloaded', timeout: T });
     await page.getByLabel('Entidad fiscal').selectOption(String(E));
-    await page.getByTestId('fl-aviso').waitFor({ timeout: 60000 });
+    { const okAv = await page.getByTestId('fl-aviso').waitFor({ timeout: 60000 }).then(() => true, () => false); check('G14: la pantalla de flujo carga la proyección', okAv, { alertas: await page.getByRole('alert').allInnerTexts().catch(() => []), cuerpo: ((await page.locator('body').innerText().catch(() => '')) ?? '').slice(-700) }); }
     await page.getByTestId('fl-gran').selectOption('MES'); await page.getByTestId('fl-periodos').fill('3');
     await page.getByTestId('fl-aviso').waitFor({ timeout: 60000 }); await foto('g14-flujo');
     check('G14: la pantalla es informativa (aviso visible, enlace a Excel)', (await page.getByTestId('fl-aviso').textContent()).includes('no genera asientos') && await page.getByTestId('fl-excel').count() === 1);
@@ -1122,7 +1122,7 @@ try {
     const p94 = await ctx94.newPage();
     const cnt = async (t, w = 'entidad_id=10') => Number((await qd(`SELECT COUNT(*) n FROM ${t} WHERE ${w}`))[0].n);
     const abrir = async (pg, ruta) => { await asegurar(`/e/qa/contabilidad/${ruta}`); await pg.goto(`${BASE}/e/qa/contabilidad/${ruta}`, { waitUntil: 'domcontentloaded', timeout: T }); await pg.getByLabel('Entidad fiscal').selectOption(String(E)); };
-    const alerta = async txt => { await page.getByRole('alert').filter({ hasText: txt }).first().waitFor({ timeout: 60000 }); };
+    const alerta = async txt => { const ok = await page.getByRole('alert').filter({ hasText: txt }).first().waitFor({ timeout: 60000 }).then(() => true, () => false); check(`C06: la pantalla muestra la alerta ${txt}`, ok, { alertas: await page.getByRole('alert').allInnerTexts().catch(() => []), estados: await page.getByRole('status').allInnerTexts().catch(() => []) }); };
     const estado = async txt => { await page.getByRole('status').filter({ hasText: txt }).first().waitFor({ timeout: 60000 }); };
     await abrir(page, 'devoluciones-compra');
     await page.getByTestId('dv-factura').fill(String(F)); await page.getByTestId('dv-consultar').click();
@@ -1140,7 +1140,7 @@ try {
     check('C06: el detalle declarado aparece con su disponible', await contiene('dv-linea-1', '10.000') && await contiene('dv-linea-2', '400.00'));
     // devolución parcial administrativa: no toca asientos ni notas
     const as0 = await cnt('cont_asientos'), nc0 = await cnt('cxp_nota_credito_lab'), prov0 = await saldo('2101');
-    await page.getByTestId('dv-cant-1').fill('6.001'); await page.getByTestId('dv-fecha').fill('2026-12-15'); await page.getByTestId('dv-motivo').fill('Mercadería defectuosa'); await page.getByTestId('dv-registrar').click();
+    await page.getByTestId('dv-cant-1').fill('10.001'); await page.getByTestId('dv-fecha').fill('2026-12-15'); await page.getByTestId('dv-motivo').fill('Mercadería defectuosa'); await page.getByTestId('dv-registrar').click();
     await alerta('DEVOLUCION_EXCEDE_DISPONIBLE');
     check('C06: no se puede devolver más de lo disponible y nada se registra', (await cnt('cxp_devolucion_compra_lab', `factura_id=${F}`)) === 0);
     await page.getByTestId('dv-cant-1').fill('4'); await page.getByTestId('dv-registrar').click(); await estado('registrada por Q240.00');
