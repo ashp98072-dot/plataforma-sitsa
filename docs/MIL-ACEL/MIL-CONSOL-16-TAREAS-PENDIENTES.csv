@@ -1,0 +1,133 @@
+﻿ID,Estado refinado,Tarea concreta / motivo,Dependencia,Prioridad,Funcionalidad
+A02,Decisión empresarial indispensable,Modelo de establecimientos/sucursales fiscales,negocio,P0,Sucursales y establecimientos fiscales
+A04,Prueba funcional pendiente,Playwright de «Tipos de cambio» en el grupo «contab» del navegador consolidado (backend y MariaDB ya acreditados),ninguna,P1,Tipos de cambio
+A06,Prueba funcional pendiente,Playwright de «Centros de costo en contabilidad» en el grupo «contab» del navegador consolidado (backend y MariaDB ya acreditados),ninguna,P1,Centros de costo en contabilidad
+A07,Homologación pendiente,Levantar evidencia con la administración/otras empresas (no es programación),datos,P3,Departamentos y proyectos
+A08,Prueba funcional pendiente,"Playwright de «Numeraciones y correlativos contables (pólizas, vouchers, do» en el grupo «contab» del navegador consolidado (backend y MariaDB ya acreditados)",ninguna,P0,"Numeraciones y correlativos contables (pólizas, vouchers, documentos)"
+A09,Programación pendiente,"Roles hoy: 7 de ventas/anticipos/tránsito; falta VENTAS_BIENES y los roles de compras, pagos, bancos, planilla | MIL-CONSOL-10B: Cuentas por rol (control): asignación con autorizador independiente (B1",ninguna,P0,Configuración contable: cuentas por rol
+A10,Decisión empresarial indispensable,Ratificar IVA/redondeo y retención de IVA; ISR proveedor M3B1_V1 ya confirmado,negocio,P0,"Configuración fiscal por entidad (IVA, retenciones, ISR proveedor)"
+A11,Programación pendiente,Inventario de parámetros por módulo contable en pantalla de solo lectura generado desde la configuración real,ninguna,P1,Parámetros por empresa
+A12,Homologación pendiente,Homologar clientes de Milenium con el catálogo (comparación por NIT) cuando existan los datos neutros; decidir autorización fiscal por entidad para clientes,negocio+datos,P0,Catálogo maestro de clientes
+A13,Homologación pendiente,"Homologar proveedores (código, NIT, cuentas, duplicados) cuando existan los datos neutros",datos,P0,Catálogo maestro de proveedores
+A14,Decisión empresarial indispensable,Ratificar la política única de segregación de funciones,negocio,P0,Segregación de funciones transversal
+A15,Prueba funcional pendiente,Navegador de flujos de autorización de pagos/cheques/partidas (backend ya probado),ninguna,P0,Flujos de autorización contable
+B01,Migración postergada,Importar las 658 cuentas por entidad (requiere extracción DBF y autorización),migración,P0,Catálogo de cuentas
+B04,Prueba funcional pendiente,"Playwright de «Partidas automáticas (ventas, cobros, pagos, compras, bancos» en el grupo «contab» del navegador consolidado (backend y MariaDB ya acreditados)",ninguna,P0,"Partidas automáticas (ventas, cobros, pagos, compras, bancos, planilla)"
+B08,Prueba funcional pendiente,"Playwright de «Auxiliares contables por tercero (clientes, proveedores, ban» en el grupo «contab» del navegador consolidado (backend y MariaDB ya acreditados)",ninguna,P1,"Auxiliares contables por tercero (clientes, proveedores, bancos)"
+B11,Programación pendiente,"Recorrido real de cierre/reapertura con operarPeriodo (SHA ef10aade): diagnóstico, cierre con evidencia, bloqueo efectivo sin documentos parciales, reapertura autorizada por dos personas, nuevo cierre",ninguna,P0,Apertura y cierre de períodos
+B12,Prueba funcional pendiente,"Playwright de «Cierre mensual (precontable, expediente, evidencia)» en el grupo «contab» del navegador consolidado (backend y MariaDB ya acreditados)",ninguna,P1,"Cierre mensual (precontable, expediente, evidencia)"
+B13,Prueba funcional pendiente,Playwright de «Cierre anual y regularización de resultados» en el grupo «contab» del navegador consolidado (backend y MariaDB ya acreditados),ninguna,P0,Cierre anual y regularización de resultados
+B14,Programación pendiente,"Solo vía partida manual; sin tipo de póliza de ajuste | MIL-CONSOL-10B: Ajustes contables: tipo cerrado SINTÉTICO, motivo, respaldo con hash, autorizador independiente, período abierto, contra-asiento",ninguna,P1,Ajustes contables
+B16,Prueba funcional pendiente,Playwright de «Saldos iniciales» en el grupo «contab» del navegador consolidado (backend y MariaDB ya acreditados),ninguna,P0,Saldos iniciales
+B17,Prueba funcional pendiente,Playwright de «Traslado de saldos entre ejercicios» en el grupo «contab» del navegador consolidado (backend y MariaDB ya acreditados),ninguna,P0,Traslado de saldos entre ejercicios
+B19,Prueba funcional pendiente,Playwright de «Multimoneda y diferencias cambiarias en partidas» en el grupo «contab» del navegador consolidado (backend y MariaDB ya acreditados),ninguna,P2,Multimoneda y diferencias cambiarias en partidas
+B21,Programación pendiente,"Migración neutral con recorrido de navegador en CI (Playwright, MariaDB 11.8.9): plantilla, carga con filas inválidas y repetidas, vista previa sin escritura, informe de errores, importación autorizad",ninguna,P0,Importación masiva de partidas y cuentas desde Excel
+C03,Prueba funcional pendiente,Playwright de «Recepciones de mercancía/servicio» en el grupo «cxp» del navegador consolidado (backend y MariaDB ya acreditados),ninguna,P2,Recepciones de mercancía/servicio
+C05,Prueba funcional pendiente,Navegador de compra al contado vs crédito con autorización de Tesorería,ninguna,P1,Compras al crédito y al contado
+C07,Prueba funcional pendiente,Playwright de «Notas de crédito/débito de proveedor» en el grupo «cxp» del navegador consolidado (backend y MariaDB ya acreditados),ninguna,P1,Notas de crédito/débito de proveedor
+C08,Prueba funcional pendiente,Playwright de «Anticipos a proveedores» en el grupo «cxp» del navegador consolidado (backend y MariaDB ya acreditados),ninguna,P1,Anticipos a proveedores
+C10,Decisión empresarial indispensable,Decidir si alguna entidad es agente retenedor de IVA,negocio,P1,Retención de IVA a proveedores (agente retenedor)
+C11,Decisión empresarial indispensable,Resolver la autorización fiscal por entidad (503 AUTORIZACION_ENTIDAD_PENDIENTE) para Compras→CxP,negocio,P1,Integración Compras → CxP (preparar factura desde Compras)
+C12,Prueba funcional pendiente,Playwright de «Integración contable de compras» en el grupo «cxp» del navegador consolidado (backend y MariaDB ya acreditados),ninguna,P0,Integración contable de compras
+D01,Prueba funcional pendiente,"Recorrido de navegador integrado Reportes Semanales→factura→póliza (arnés REP-SEM integrado, PJ-06)",ninguna,P0,Facturación manual con líneas (borrador)
+D02,Prueba funcional pendiente,Recorrido de navegador viaje cerrado→factura en el arnés REP-SEM integrado (PJ-06); regla de anulación fiscal sigue simulada,ninguna,P0,Facturación de viajes (viaje cerrado → factura)
+D03,Decisión empresarial indispensable,Aprobación de negocio de la facturación consolidada (varios viajes por factura),negocio,P0,Facturación consolidada (varios viajes por factura)
+D05,Prueba funcional pendiente,Recorrido de contado/crédito con póliza y cobro en el arnés REP-SEM integrado (PJ-06),ninguna,P0,Facturas al contado y crédito
+D06,Dependencia externa,Proveedor FEL real (INFILE): documentación y sandbox,externa,P0,"Dominio FEL (estados, intentos, huella, redacción de secretos, credenciales cifradas)"
+D07,Dependencia externa,Adaptador INFILE: bloqueado hasta recibir documentación y sandbox,externa,P0,Certificación FEL real con INFILE (factura cambiaria FCAM)
+D08,Prueba funcional pendiente,"Playwright de «Notas de crédito, abono y débito electrónicas (NCRE, NABN)» en el grupo «facturación» del navegador consolidado (backend y MariaDB ya acreditados)",ninguna,P0,"Notas de crédito, abono y débito electrónicas (NCRE, NABN)"
+D09,Dependencia externa,Factura especial (FESP): requiere certificador real,externa,P1,Factura especial (FESP)
+D10,Dependencia externa,Anulación fiscal FEL real; la simulada ya está acreditada en laboratorio,externa,P0,Anulación de factura
+D13,Decisión empresarial indispensable,Ratificar IVA y redondeo de ventas (valor en el motor es sintético),negocio,P0,IVA y tratamiento de impuestos en facturas
+D14,Decisión empresarial indispensable,Confirmar si se retiene IVA/ISR en ventas,negocio,P2,Retenciones sobre ventas (IVA/ISR que retiene el cliente)
+D15,Decisión empresarial indispensable,Facturación en moneda extranjera: depende de tipo de cambio autorizado (A04),negocio,P2,Facturación en moneda extranjera
+D17,Prueba funcional pendiente,Playwright de «Integración contable de ventas (póliza automática)» en el grupo «facturación» del navegador consolidado (backend y MariaDB ya acreditados),ninguna,P0,Integración contable de ventas (póliza automática)
+D22,Dependencia externa,PDF oficial del DTE emitido por el certificador,externa,P0,"Consulta, PDF y exportación de documentos fiscales"
+E01,Prueba funcional pendiente,Prueba de carga/volumen de cartera por cliente (escenario R08) y revisión de rutas indirectas (ver D16),ninguna,P0,Cartera y saldos por cliente
+E02,Homologación pendiente,Homologar tramos de antigüedad con Contabilidad,negocio,P0,Antigüedad de saldos
+E03,Prueba funcional pendiente,Playwright de «Vencimientos y condiciones de crédito» en el grupo «cxc» del navegador consolidado (backend y MariaDB ya acreditados),ninguna,P1,Vencimientos y condiciones de crédito
+E05,Prueba funcional pendiente,Cobro y reversión desde el arnés REP-SEM integrado (PJ-06); parciales/multifactura ya acreditados en MariaDB,ninguna,P0,"Cobros parciales, totales y multifactura"
+E06,Prueba funcional pendiente,Playwright de «Anticipos de clientes» en el grupo «cxc» del navegador consolidado (backend y MariaDB ya acreditados),ninguna,P1,Anticipos de clientes
+E09,Prueba funcional pendiente,Playwright de «Estados de cuenta de clientes» en el grupo «cxc» del navegador consolidado (backend y MariaDB ya acreditados),ninguna,P0,Estados de cuenta de clientes
+E10,Prueba funcional pendiente,Reversión del cobro con contra-asiento en navegador (PJ-06),ninguna,P0,Reversión/anulación de cobros
+E12,Prueba funcional pendiente,Playwright de «Diferencias cambiarias en cartera» en el grupo «cxc» del navegador consolidado (backend y MariaDB ya acreditados),ninguna,P2,Diferencias cambiarias en cartera
+E14,Prueba funcional pendiente,Cobro→Tesorería→conciliación→Mayor en navegador sobre el arnés REP-SEM integrado (PJ-06),ninguna,P0,Integración bancaria y contable del cobro
+F05,Prueba funcional pendiente,Playwright de «Programación de pagos» en el grupo «cxp» del navegador consolidado (backend y MariaDB ya acreditados),ninguna,P1,Programación de pagos
+F07,Prueba funcional pendiente,Playwright de «Notas de crédito/débito de proveedor y compensaciones» en el grupo «cxp» del navegador consolidado (backend y MariaDB ya acreditados),ninguna,P1,Notas de crédito/débito de proveedor y compensaciones
+F10,Prueba funcional pendiente,Playwright de «Integración de CxP con Tesorería» en el grupo «cxp» del navegador consolidado (backend y MariaDB ya acreditados),ninguna,P0,Integración de CxP con Tesorería
+F11,Prueba funcional pendiente,Playwright de «Integración contable de CxP (asiento de factura y de pago)» en el grupo «cxp» del navegador consolidado (backend y MariaDB ya acreditados),ninguna,P0,Integración contable de CxP (asiento de factura y de pago)
+F12,Migración postergada,Histórico cont_cxp legado,migración,P1,Histórico cont_cxp legado
+G02,Prueba funcional pendiente,Playwright de «Saldos iniciales bancarios» en el grupo «tesorería» del navegador consolidado (backend y MariaDB ya acreditados),ninguna,P0,Saldos iniciales bancarios
+G03,Prueba funcional pendiente,Playwright de «Movimientos bancarios (libro de bancos)» en el grupo «tesorería» del navegador consolidado (backend y MariaDB ya acreditados),ninguna,P0,Movimientos bancarios (libro de bancos)
+G04,Prueba funcional pendiente,Playwright de «Depósitos y traslados en tránsito» en el grupo «tesorería» del navegador consolidado (backend y MariaDB ya acreditados),ninguna,P0,Depósitos y traslados en tránsito
+G05,Prueba funcional pendiente,Playwright de «Transferencias y pagos bancarios (egresos)» en el grupo «tesorería» del navegador consolidado (backend y MariaDB ya acreditados),ninguna,P0,Transferencias y pagos bancarios (egresos)
+G06,Prueba funcional pendiente,Playwright de «Ingresos y egresos varios (notas bancarias)» en el grupo «tesorería» del navegador consolidado (backend y MariaDB ya acreditados),ninguna,P1,Ingresos y egresos varios (notas bancarias)
+G07,Prueba funcional pendiente,Playwright de «Transferencias entre cuentas propias» en el grupo «tesorería» del navegador consolidado (backend y MariaDB ya acreditados),ninguna,P1,Transferencias entre cuentas propias
+G08,Prueba funcional pendiente,"Playwright de «Comisiones, intereses y ajustes bancarios» en el grupo «tesorería» del navegador consolidado (backend y MariaDB ya acreditados)",ninguna,P1,"Comisiones, intereses y ajustes bancarios"
+G09,Prueba funcional pendiente,Navegador de confirmación bancaria enlazada al cobro,ninguna,P0,Confirmaciones bancarias de cobro
+G10,Prueba funcional pendiente,Playwright de «Conciliación bancaria persistente» en el grupo «tesorería» del navegador consolidado (backend y MariaDB ya acreditados),ninguna,P0,Conciliación bancaria persistente
+G12,Prueba funcional pendiente,Playwright de «Partidas en tránsito» en el grupo «tesorería» del navegador consolidado (backend y MariaDB ya acreditados),ninguna,P0,Partidas en tránsito
+G13,Prueba funcional pendiente,Playwright de «Disponibilidad bancaria» en el grupo «tesorería» del navegador consolidado (backend y MariaDB ya acreditados),ninguna,P1,Disponibilidad bancaria
+H01,Prueba funcional pendiente,Playwright de «Administración de chequeras y rangos» en el grupo «tesorería» del navegador consolidado (backend y MariaDB ya acreditados),ninguna,P0,Administración de chequeras y rangos
+H02,Prueba funcional pendiente,Playwright de «Correlativos sin duplicados y disponibilidad» en el grupo «tesorería» del navegador consolidado (backend y MariaDB ya acreditados),ninguna,P0,Correlativos sin duplicados y disponibilidad
+H03,Prueba funcional pendiente,Playwright de «Preparación y autorización de cheques» en el grupo «tesorería» del navegador consolidado (backend y MariaDB ya acreditados),ninguna,P0,Preparación y autorización de cheques
+H04,Prueba funcional pendiente,Playwright de «Emisión e impresión de cheques» en el grupo «tesorería» del navegador consolidado (backend y MariaDB ya acreditados),ninguna,P0,Emisión e impresión de cheques
+H05,Programación pendiente,"Reimpresión controlada de comprobantes con pantalla y recorrido de navegador en CI (Playwright 61 pruebas, SHA 11bfd40a): libro, TIPOTR, exportaciones, anulados y reimpresiones de ingreso y egreso, co",ninguna,P0,Reimpresión controlada
+H06,Prueba funcional pendiente,Playwright de «Entrega y cobro de cheques» en el grupo «tesorería» del navegador consolidado (backend y MariaDB ya acreditados),ninguna,P0,Entrega y cobro de cheques
+H07,Prueba funcional pendiente,Playwright de «Cheques pendientes de entrega y cobro» en el grupo «tesorería» del navegador consolidado (backend y MariaDB ya acreditados),ninguna,P0,Cheques pendientes de entrega y cobro
+H08,Prueba funcional pendiente,Navegador de anulación de cheque completo,ninguna,P0,Anulación con motivo e historial
+H10,Prueba funcional pendiente,Playwright de «Conciliación de cheques» en el grupo «tesorería» del navegador consolidado (backend y MariaDB ya acreditados),ninguna,P0,Conciliación de cheques
+I01,Prueba funcional pendiente,Playwright de «Voucher/comprobante de egreso» en el grupo «tesorería» del navegador consolidado (backend y MariaDB ya acreditados),ninguna,P0,Voucher/comprobante de egreso
+I02,Prueba funcional pendiente,Playwright de «Voucher/recibo de ingreso» en el grupo «tesorería» del navegador consolidado (backend y MariaDB ya acreditados),ninguna,P0,Voucher/recibo de ingreso
+J02,Prueba funcional pendiente,Playwright de «Fondos y solicitudes de fondos (módulo propio)» en el grupo «tesorería» del navegador consolidado (backend y MariaDB ya acreditados),ninguna,P1,Fondos y solicitudes de fondos (módulo propio)
+J03,Prueba funcional pendiente,Playwright de «Viáticos y liquidaciones» en el grupo «tesorería» del navegador consolidado (backend y MariaDB ya acreditados),ninguna,P1,Viáticos y liquidaciones
+J06,Decisión empresarial indispensable,Qué gastos operativos TMS generan partida,negocio,P1,Integración contable de gastos operativos (TMS)
+L01,Homologación pendiente,Levantar evidencia con la administración/otras empresas (no es programación),datos,P3,"Inventarios, kárdex, valuación y costos"
+M02,Homologación pendiente,Levantar evidencia con la administración/otras empresas (no es programación),datos,P3,Rentabilidad e indicadores
+N01,Prueba funcional pendiente,Playwright de «Balance general» en el grupo «contab» del navegador consolidado (backend y MariaDB ya acreditados),ninguna,P0,Balance general
+N02,Prueba funcional pendiente,Playwright de «Estado de resultados (incl. por centro de costo)» en el grupo «contab» del navegador consolidado (backend y MariaDB ya acreditados),ninguna,P0,Estado de resultados (incl. por centro de costo)
+N03,Prueba funcional pendiente,Playwright de «Flujo de efectivo y cambios en el patrimonio» en el grupo «contab» del navegador consolidado (backend y MariaDB ya acreditados),ninguna,P2,Flujo de efectivo y cambios en el patrimonio
+N04,Prueba funcional pendiente,Playwright de «Reportes comparativos y por moneda» en el grupo «contab» del navegador consolidado (backend y MariaDB ya acreditados),ninguna,P1,Reportes comparativos y por moneda
+N06,Prueba funcional pendiente,Playwright de «Reportes por centro de costo» en el grupo «contab» del navegador consolidado (backend y MariaDB ya acreditados),ninguna,P1,Reportes por centro de costo
+N07,Prueba funcional pendiente,"Playwright de «Reportes bancarios (libro de bancos, listado de cheques)» en el grupo «contab» del navegador consolidado (backend y MariaDB ya acreditados)",ninguna,P0,"Reportes bancarios (libro de bancos, listado de cheques)"
+N09,Homologación pendiente,Levantar evidencia con la administración/otras empresas (no es programación),datos,P0,Reportes personalizados utilizados por Contabilidad
+O01,Prueba funcional pendiente,Playwright de «Libro de ventas (con resoluciones autorizadas)» en el grupo «contab» del navegador consolidado (backend y MariaDB ya acreditados),ninguna,P0,Libro de ventas (con resoluciones autorizadas)
+O02,Prueba funcional pendiente,Playwright de «Libro de compras» en el grupo «contab» del navegador consolidado (backend y MariaDB ya acreditados),ninguna,P0,Libro de compras
+O03,Dependencia externa,Formato oficial vigente de ASISTE LIBROS de la SAT,externa,P0,Archivo ASISTE LIBROS de la SAT
+O04,Prueba funcional pendiente,Playwright de «Cuadre de IVA y gastos no deducibles» en el grupo «contab» del navegador consolidado (backend y MariaDB ya acreditados),ninguna,P1,Cuadre de IVA y gastos no deducibles
+O06,Homologación pendiente,Levantar evidencia con la administración/otras empresas (no es programación),datos,P1,Declaraciones y pagos de impuestos
+O07,Prueba funcional pendiente,Navegador de vigencias e historial de configuración fiscal,ninguna,P1,Vigencias de configuración fiscal e historial
+O08,Migración postergada,Preservar f61 y XML (depende de migración histórica),migración,P0,Conservación de XML y documentos certificados históricos
+O09,Decisión empresarial indispensable,Aprobación de A+B1 por la administración (NO APROBADO hoy),negocio,P0,Autorización fiscal por entidad (B1) en rutas financieras
+P01,Homologación pendiente,Levantar evidencia con la administración/otras empresas (no es programación),datos,P1,Importación de resultados de SKAS
+P02,Fuera del alcance activo,Obligaciones con colaboradores: depende de SKAS,SKAS,P1,Obligaciones con colaboradores y pagos (cheques/transferencias)
+P03,Homologación pendiente,Levantar evidencia con la administración/otras empresas (no es programación),datos,P1,"Partidas contables de planilla, prestaciones y retenciones"
+P04,Fuera del alcance activo,Conciliación de planilla: depende de SKAS,SKAS,P1,"Conciliación, duplicidad, reprocesamiento e historial de importaciones"
+P05,Homologación pendiente,Levantar evidencia con la administración/otras empresas (no es programación),datos,P1,Distribución por empresa y centro de costo
+P06,Fuera del alcance activo,RRHH/SKAS (no se inicia),SKAS,P0,"Módulo RRHH de planillas existente en NOVALVION (devengo, ISR/IGSS 2026, autorización)"
+Q01,Prueba funcional pendiente,Ver D02: mismo recorrido de ingresos por viajes,ninguna,P0,TMS: ingresos por viajes
+Q02,Decisión empresarial indispensable,Qué gastos de TMS/Flota generan partida,negocio,P1,TMS y Flota: gastos operativos y mantenimiento
+Q03,Decisión empresarial indispensable,Consumo vs factura del proveedor y redondeo en combustibles,negocio,P1,"Combustibles (consumos, fondos, conciliación con proveedor)"
+Q04,Prueba funcional pendiente,"Playwright de «Gestión de Canecas (ventas, compras, comprobante)» en el grupo «otros» del navegador consolidado (backend y MariaDB ya acreditados)",ninguna,P1,"Gestión de Canecas (ventas, compras, comprobante)"
+Q05,Fuera del alcance activo,RRHH/SKAS (no se inicia),SKAS,P1,"Recursos Humanos (nómina, prestaciones, inventario)"
+Q06,Decisión empresarial indispensable,Qué operaciones de Compras/Reciclaje/Tarimas generan partida,negocio,P2,"Compras, Reciclaje y Tarimas"
+R01,Dependencia externa,PR #708 (límite de intentos de login) de Codex abierto,externa,P0,Seguridad de sesiones y autenticación
+R03,Decisión empresarial indispensable,Decisión transversal de permisos por entidad fiscal individual (#555),negocio,P0,Permisos por entidad fiscal individual (#555)
+R04,Programación pendiente,Bitácora de accesos (lectura) por módulo financiero: tabla insert-only + consulta; la retención es parámetro configurable,ninguna,P1,Auditoría de operaciones y accesos
+R05,Prueba funcional pendiente,Prueba de paginación/filtros con volumen sintético en reportes de Mayor y libros fiscales,ninguna,P1,"Búsquedas, filtros y paginación en reportes"
+R06,Prueba funcional pendiente,Navegador de adjuntos de Tesorería/CxP (patrón de hash ya existe),ninguna,P1,Documentos adjuntos
+R08,Homologación pendiente,Levantar evidencia con la administración/otras empresas (no es programación),datos,P1,Rendimiento con volumen de Milenium
+R09,Homologación pendiente,Levantar evidencia con la administración/otras empresas (no es programación),datos,P0,Copias de seguridad y restauración recuperable
+R10,Dependencia externa,Confirmar versión de MariaDB y privilegio TRIGGER del hosting,externa,P0,Compatibilidad con Hostinger y MariaDB 11.8.9
+R11,Fuera del alcance activo,UAT con usuarios reales: fase posterior,usuarios,P0,Operación diaria con usuarios reales (UAT y capacitación)
+R12,Programación pendiente,Corregir las 46 pruebas de Codex fallidas y retirar las 84 heredadas con inventario por archivo (sin tocar guardas),ninguna,P1,Pruebas automatizadas de Facturación en CI
+S01,Migración postergada,Extracción DBF,migración,P0,Extracción de las tablas DBF a un formato neutral con inventario
+S02,Prueba funcional pendiente,"Playwright de «Migración de catálogo de cuentas, clientes, proveedores y ce» en el grupo «otros» del navegador consolidado (backend y MariaDB ya acreditados)",ninguna,P0,"Migración de catálogo de cuentas, clientes, proveedores y centros"
+S03,Migración postergada,Saldos y apertura 2027,migración,P0,Saldos contables y apertura 2027
+S04,Migración postergada,CxC/CxP abiertas históricas,migración,P0,"CxC y CxP pendientes, anticipos y notas"
+S05,Prueba funcional pendiente,"Playwright de «Bancos, cheques pendientes y última conciliación» en el grupo «otros» del navegador consolidado (backend y MariaDB ya acreditados)",ninguna,P0,"Bancos, cheques pendientes y última conciliación"
+S06,Migración postergada,Partidas históricas,migración,P1,Partidas históricas (archivo consultable)
+S07,Migración postergada,XML FEL históricos de f61,migración,P0,Documentos FEL históricos (XML de f61) y respaldos
+S08,Prueba funcional pendiente,"Playwright de «Ensayos de migración, corte y reversión» en el grupo «otros» del navegador consolidado (backend y MariaDB ya acreditados)",ninguna,P0,"Ensayos de migración, corte y reversión"
+S09,Migración postergada,Paralelo y control de doble facturación,migración,P0,Plan de contingencia y operación en paralelo
+D25,Prueba funcional pendiente,Playwright de «Conservación de XML/PDF certificados (almacén con hash y con» en el grupo «facturación» del navegador consolidado (backend y MariaDB ya acreditados),ninguna,P0,Conservación de XML/PDF certificados (almacén con hash y consulta)

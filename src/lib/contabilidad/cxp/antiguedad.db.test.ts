@@ -77,6 +77,7 @@ const suma = (xs: string[]) => xs.reduce((a, x) => a.plus(x), new Decimal(0)).to
 
 describe.skipIf(!port)("MIL-CXP-01 antigüedad de saldos CxP / MariaDB 11.8.9 SOLO LOCAL", () => {
   beforeAll(async () => {
+    process.env.MIL_PERFIL_RESTRINGIDO_SIN_B1 = "SI"; // esquema mínimo sin tablas B1: perfil restringido explícito (MIL-CONSOL-16)
     if (![3399, 3407].includes(port)) throw new Error("Solo puertos locales desechables 3399/3407");
     admin = await mysql.createConnection({ host: "127.0.0.1", port, user: "root", password: "", multipleStatements: true });
     expect(String((await admin.query<RowDataPacket[]>("SELECT VERSION() v"))[0][0].v)).toContain("11.8.9");
