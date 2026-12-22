@@ -18,7 +18,8 @@ export function EnvioDocumentosPanel({ ctx }: { ctx: ContextoLab }) {
   const [f, setF] = useState({ documentoTipo: "FACT_FACTURA", documentoId: "", destinatario: "", asunto: "" }), [motivo, setMotivo] = useState("");
   const cargar = useCallback(async () => { try { setD(await api(`${base}?${ctx.q}`)); setError(""); } catch (e) { setError(msg(e)); } }, [base, ctx.q]);
   useEffect(() => { api(`${base}?${ctx.q}`).then(setD).catch(e => setError(msg(e))); }, [base, ctx.q]);
-  const run = (fn: () => Promise<unknown>, texto: string) => async () => { setError(""); setOk(""); try { await fn(); await cargar(); setOk(texto); } catch (e) { setError(msg(e)); } };
+  const refrescar = async () => { try { setD(await api(`${base}?${ctx.q}`)); } catch { /* el error mostrado es el de la acción */ } };   // tras un intento fallido la lista (intentos, reintento) debe actualizarse sin borrar la alerta
+  const run = (fn: () => Promise<unknown>, texto: string) => async () => { setError(""); setOk(""); try { await fn(); await cargar(); setOk(texto); } catch (e) { await refrescar(); setError(msg(e)); } };
   const cuerpo = () => ({ ...f, documentoId: Number(f.documentoId) });
   return <div className="space-y-4"><Aviso error={error} ok={ok} />
     <p role="note" data-testid="en-aviso" className="font-semibold">Proveedor de correo SIMULADO: {d?.proveedor ?? "no se envía correo real"}. El destinatario se escribe explícitamente; no hay destinatario por omisión.</p>
