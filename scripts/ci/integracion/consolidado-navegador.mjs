@@ -937,16 +937,17 @@ try {
     const falso = path.join(dirT, 'falso.pdf'); fs.writeFileSync(falso, 'esto no es un PDF');
     const grande = path.join(dirT, 'grande.pdf'); fs.writeFileSync(grande, Buffer.concat([Buffer.from('%PDF-1.4\n'), Buffer.alloc(2 * 1024 * 1024 + 10)]));
     const txt = path.join(dirT, 'nota.txt'); fs.writeFileSync(txt, 'nota');
+    const adjAntes = Number((await qd("SELECT COUNT(*) n FROM tes_adjuntos_lab WHERE empresa_id=1 AND entidad_id=?", [E]))[0].n);
     await abrir(page, 'tesoreria-adjuntos'); await page.getByTestId('adj-tipo').selectOption('INGRESO'); await page.getByTestId('adj-objeto').fill(String(ing.id));
     await page.getByTestId('adj-archivo').setInputFiles(txt); await page.getByRole('alert').filter({ hasText: /no admitido/ }).first().waitFor();
     await page.getByTestId('adj-archivo').setInputFiles(grande); await page.getByRole('alert').filter({ hasText: /2 MiB/ }).first().waitFor();
     await page.getByTestId('adj-archivo').setInputFiles(falso); await page.getByRole('alert').filter({ hasText: /no corresponde al tipo/ }).first().waitFor({ timeout: 60000 });
-    check('I03: la interfaz rechaza formato no admitido, exceso de tamaño y contenido que no corresponde al tipo declarado (sin registro)', Number((await qd("SELECT COUNT(*) n FROM tes_adjuntos_lab WHERE empresa_id=1 AND entidad_id=?", [E]))[0].n) === 0);
+    { const adjDespues = Number((await qd("SELECT COUNT(*) n FROM tes_adjuntos_lab WHERE empresa_id=1 AND entidad_id=?", [E]))[0].n); check('I03: la interfaz rechaza formato no admitido, exceso de tamaño y contenido que no corresponde al tipo declarado (sin registro nuevo)', adjDespues === adjAntes, { adjAntes, adjDespues }); }
     await page.getByTestId('adj-archivo').setInputFiles(pdf); await page.getByRole('status').filter({ hasText: /cargado/ }).first().waitFor({ timeout: 60000 }); await foto('i03-cargado');
     const [ad] = await qd("SELECT id, sha256 FROM tes_adjuntos_lab WHERE empresa_id=1 AND entidad_id=? ORDER BY id DESC LIMIT 1", [E]);
     check('I03: el documento queda con la huella SHA-256 del contenido', ad.sha256 === crypto.createHash('sha256').update(fs.readFileSync(pdf)).digest('hex'));
     await page.getByTestId('adj-archivo').setInputFiles(pdf); await page.getByRole('status').filter({ hasText: /ya estaba cargado/ }).first().waitFor({ timeout: 60000 });
-    check('I03: cargar el mismo contenido no duplica el documento', Number((await qd("SELECT COUNT(*) n FROM tes_adjuntos_lab WHERE empresa_id=1 AND entidad_id=?", [E]))[0].n) === 1);
+    check('I03: cargar el mismo contenido no duplica el documento', Number((await qd("SELECT COUNT(*) n FROM tes_adjuntos_lab WHERE empresa_id=1 AND entidad_id=?", [E]))[0].n) === adjAntes + 1);
     const [descarga] = await Promise.all([page.waitForEvent('download', { timeout: 60000 }), page.getByTestId('adj-lista').getByRole('button', { name: 'Descargar' }).click()]);
     check('I03: la descarga se verifica contra el SHA-256 y coincide con el original', (await page.getByTestId('adj-integridad').textContent({ timeout: 30000 })).includes('Integridad verificada') && fs.readFileSync(await descarga.path()).equals(fs.readFileSync(pdf)));
     await page.getByTestId('adj-lista').getByRole('button', { name: 'Historial' }).click(); await page.getByTestId('adj-historial').waitFor();
