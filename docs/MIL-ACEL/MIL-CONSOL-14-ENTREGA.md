@@ -64,7 +64,7 @@ Los cinco grupos de navegador siguen independientes. No se usaron reintentos ind
 Línea base MIL-CONSOL-13: cobertura 158/195 = 81,0 %; implementación completa 28 = 14,4 %; integración efectiva 24 = 12,3 %.
 **Ahora: cobertura (clases 1–4) 162/195 = 83,1 %; implementación completa 28/195 = 14,4 % (sin cambio); integración efectiva 24/195 = 12,3 % (sin cambio).**
 
-Subieron de clase 10 → 3 (J01, J05, J04, B05): código + API + pantalla + MariaDB + Playwright acreditado en CI; siguen sin confirmación de uso real ni política contable. Evidencia añadida sin cambio de clase: D13, D04, C02, E11, A14, R03, B19 (corrección documental). **No se alcanza el 85 %** (faltarían 4 filas) y no se fuerza: las filas restantes de clases 4–7 están bloqueadas por A+B1 no aprobado (C11, D02, O09, Q01), por servicios o datos reales (D07, D09, O03, O08, P02, P04, S01, S03, S06, S07, S09, R11) y no se reclasifican.
+Subieron de clase 10 → 3 (J01, J05, J04, B05; precisión de MIL-CONSOL-15: en B05 la GENERACIÓN del borrador no asienta, pero la APROBACIÓN independiente SÍ contabiliza el asiento con el escritor existente): código + API + pantalla + MariaDB + Playwright acreditado en CI; siguen sin confirmación de uso real ni política contable. Evidencia añadida sin cambio de clase: D13, D04, C02, E11, A14, R03, B19 (corrección documental). **No se alcanza el 85 %** (faltarían 4 filas) y no se fuerza: las filas restantes de clases 4–7 están bloqueadas por A+B1 no aprobado (C11, D02, O09, Q01), por servicios o datos reales (D07, D09, O03, O08, P02, P04, S01, S03, S06, S07, S09, R11) y no se reclasifican.
 
 ## 7. Limitaciones pendientes
 
@@ -72,7 +72,7 @@ Subieron de clase 10 → 3 (J01, J05, J04, B05): código + API + pantalla + Mari
 - Notas de débito de proveedor: sin escritor; se mantiene el rechazo.
 - D04: sin planificador automático (ejecución manual controlada). D11: proveedor SIMULADO, sin homologación INFILE.
 - E11: el recorrido de navegador es híbrido (sin custodia/consignación/desreconciliación por pantalla; cubiertas en MariaDB).
-- J01/J05/J04/B05: subauxiliares sin asientos ni política contable; no cubren reembolsos a terceros ni anticipos de viáticos TMS.
+- J01/J05/J04: subauxiliares sin asientos ni política contable (la integración financiera se aborda en MIL-CONSOL-15); no cubren reembolsos a terceros ni anticipos de viáticos TMS.
 - A14/R03: diagnóstico, no configuración de niveles de autorización.
 - Fallos de vitest preexistentes en flota/tms/compras/app-shell/programacion (§2).
 

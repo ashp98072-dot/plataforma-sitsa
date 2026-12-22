@@ -2275,7 +2275,6 @@ describe.skipIf(!habilitado)("MIL-CONSOL-01 E: recorridos de negocio sobre el es
 
   it("E11 financiero (MIL-CONSOL-10): cheque recibido → consignación → acreditación → COBRO REAL aplicado a factura → conciliación → reversión que restaura cartera y libera el cheque; sin duplicar, sin estados incompatibles, USD rechazado, permisos revocados y aislamiento", async () => {
     process.env.MIL_CXC_CHEQUES_LAB = "si";
-    const rechaza = async (p: Promise<unknown>, codigo: string) => { const e = await p.then(() => null, x => x); expect(e, `debía rechazar ${codigo}`).not.toBeNull(); expect((e as { codigo?: string }).codigo).toBe(codigo); };
     const dom = async () => ({ banco: await saldo(A, "1101"), cxc: await saldo(A, "1201"), eventos: await conteo("cont_eventos", "entidad_id=10"), cobros: await conteo("fact_cobros", "entidad_id=10 AND estado<>'ANULADO'") });
     let nChq = 300500;
     const cheque = async (monto: string, extra: Record<string, unknown> = {}, acreditar = true, fechaCons = "2026-12-12") => {
