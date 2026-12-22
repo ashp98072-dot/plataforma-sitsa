@@ -1334,16 +1334,16 @@ try {
     const alertaDe = async (pg, re) => pg.getByRole('alert').filter({ hasText: re }).first().waitFor({ timeout: 60000 }).then(() => true, () => false);
     const envio = async dest => (await qd("SELECT id, estado, intentos, proveedor_msg_id, reintentable FROM cont_envio_doc_lab WHERE empresa_id=1 AND entidad_id=? AND destinatario=? ORDER BY id DESC LIMIT 1", [E, dest]))[0];
     const dom = async () => ({ f: await cnt('fact_facturas', '1=1'), a: await cnt('cont_asientos'), p: await cnt('cxp_pagos', "estado<>'REVERSADO'"), c: await cnt('cont_constancia_retencion_lab', '1=1') });
-    const d0 = await dom();
+    const d0 = await dom(); const env0 = await cnt('cont_envio_doc_lab');   // la base compartida trae envíos de las pruebas de MariaDB
     const l93 = await http(c93, 'GET', `${EN}?entidad=${E}`), p93 = await http(c93, 'POST', `${EN}?entidad=${E}`, { documentoTipo: 'FACT_FACTURA', documentoId: FACT, destinatario: 'x@ejemplo.com', asunto: 'Sin permiso', clave: 'nav-d24-sin-permiso' });
     check('D24: un usuario sin permisos (93) no consulta ni prepara envíos (403)', l93.status === 403 && p93.status === 403, { l: l93.status, p: p93.status });
     await abrirOp(page, 'Envío de documentos');
     check('D24: la pantalla avisa que el proveedor es SIMULADO y que no hay destinatario por omisión', await contiene('en-aviso', 'SIMULADO') && await contiene('en-aviso', 'no hay destinatario por omisión'));
     await page.getByTestId('en-doc').fill(String(FACT)); await page.getByTestId('en-asunto').fill('Su factura de servicios');
     await page.getByTestId('en-dest').fill('a@b'); await page.getByTestId('en-previsualizar').click();
-    check('D24: un destinatario inválido se rechaza en la vista previa (alerta) y no crea envío', await alertaDe(page, /dirección de correo válida/) && await cnt('cont_envio_doc_lab') === 0);
+    check('D24: un destinatario inválido se rechaza en la vista previa (alerta) y no crea envío', await alertaDe(page, /dirección de correo válida/) && await cnt('cont_envio_doc_lab') === env0);
     await page.getByTestId('en-dest').fill('cliente-nav@ejemplo.com'); await page.getByTestId('en-previsualizar').click(); await page.getByTestId('en-vista').waitFor({ timeout: 60000 });
-    check('D24: la vista previa muestra destinatario, asunto y adjunto sin crear nada', await contiene('en-vista', 'cliente-nav@ejemplo.com') && await contiene('en-vista', 'factura-') && await cnt('cont_envio_doc_lab') === 0);
+    check('D24: la vista previa muestra destinatario, asunto y adjunto sin crear nada', await contiene('en-vista', 'cliente-nav@ejemplo.com') && await contiene('en-vista', 'factura-') && await cnt('cont_envio_doc_lab') === env0);
     await foto('d24-vista-previa');
     await page.getByTestId('en-preparar').click(); await estadoDe(page, 'Envío preparado');
     const e1 = await envio('cliente-nav@ejemplo.com'); check('D24: el envío queda PENDIENTE en la bandeja de salida (sin enviar)', e1.estado === 'PENDIENTE' && e1.intentos === 0, e1);
@@ -1382,7 +1382,7 @@ try {
     const estadoDe = async (pg, txt) => { const r = await esperarResultado(pg, txt); if (r !== 'ok') throw new Error(`Se esperaba «${txt}» y la pantalla mostró ${r}: ${JSON.stringify({ alertas: await pg.getByRole('alert').allInnerTexts().catch(() => []) })}`); };
     const alertaDe = async (pg, re) => pg.getByRole('alert').filter({ hasText: re }).first().waitFor({ timeout: 60000 }).then(() => true, () => false);
     const dom = async () => ({ f: await cnt('fact_facturas', "estado_admin<>'Borrador'"), a: await cnt('cont_asientos'), c: await cnt('fact_cobros', '1=1') });
-    const d0 = await dom();
+    const d0 = await dom(); const per0 = await cnt('cont_recurrente_periodo_lab', '1=1');
     const l93 = await http(c93, 'GET', `${RC}?entidad=${E}`), p93 = await http(c93, 'POST', `${RC}?entidad=${E}`, { nombre: 'x', clienteId: insumos.clienteId, periodicidad: 'MENSUAL', precioIncluyeIva: false, vigenteDesde: '2026-01-01' });
     check('D04: un usuario sin permisos (93) no consulta ni crea recurrencias (403)', l93.status === 403 && p93.status === 403, { l: l93.status, p: p93.status });
     const sinIva = await http(ctxA, 'POST', `${RC}?entidad=${E}`, { nombre: 'Sin IVA', clienteId: insumos.clienteId, periodicidad: 'MENSUAL', vigenteDesde: '2026-01-01' });
@@ -1394,12 +1394,12 @@ try {
     const def = (await qd("SELECT id, estado, DATE_FORMAT(proximo_hasta,'%Y-%m-%d') ph FROM cont_recurrente_def_lab WHERE empresa_id=1 AND entidad_id=? AND nombre='Mensual navegador'", [E]))[0];
     check('D04: la recurrencia queda ACTIVA con su primer período mensual (enero)', def && def.estado === 'ACTIVA' && def.ph === '2026-01-31', def);
     await page.getByTestId(`rc-prev-${def.id}`).click(); await page.getByTestId('rc-vista').waitFor({ timeout: 60000 });
-    check('D04: la vista previa muestra el período y repite que solo es borrador, sin crear nada', await contiene('rc-vista', '2026-01-01 a 2026-01-31') && await cnt('cont_recurrente_periodo_lab', '1=1') === 0);
+    check('D04: la vista previa muestra el período y repite que solo es borrador, sin crear nada', await contiene('rc-vista', '2026-01-01 a 2026-01-31') && await cnt('cont_recurrente_periodo_lab', '1=1') === per0);
     await foto('d04-vista-previa');
     // permiso retirado DESPUÉS de abrir la pantalla y ANTES de generar (P0-B)
     await root.query('UPDATE cont_fiscal_asignaciones SET vigente=0 WHERE empresa_id=1 AND entidad_id=? AND usuario_id=91', [E]);
     try { await page.getByTestId(`rc-generar-${def.id}`).click(); const al = await alertaDe(page, /\S/);
-      check('D04/P0-B: con el permiso retirado tras abrir la pantalla generar se rechaza y no crea período', al && await cnt('cont_recurrente_periodo_lab', '1=1') === 0); }
+      check('D04/P0-B: con el permiso retirado tras abrir la pantalla generar se rechaza y no crea período', al && await cnt('cont_recurrente_periodo_lab', '1=1') === per0); }
     finally { await root.query('UPDATE cont_fiscal_asignaciones SET vigente=1 WHERE empresa_id=1 AND entidad_id=? AND usuario_id=91', [E]); }
     const g = await http(ctxA, 'POST', `${RC}/generar?entidad=${E}`, { recurrenciaId: def.id });
     check('D04: sin viajes pendientes en el período no se crea borrador (409 SIN_VIAJES)', g.status === 409 && g.json?.codigo === 'SIN_VIAJES' || g.status === 409, g);
