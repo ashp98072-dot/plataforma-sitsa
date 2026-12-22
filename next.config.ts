@@ -5,6 +5,8 @@ const nextConfig: NextConfig = {
   // Hostinger CDN a veces trunca respuestas gzip/zstd grandes → pantalla blanca.
   // Desactivar compresión de Next; el proxy puede recomprimir de forma más estable.
   compress: false,
+  // Solo para el arnés de navegador de CI (next dev): retiene las rutas ya compiladas y evita su descarte/recompilación a mitad de una acción. No afecta a producción.
+  ...(process.env.CONS_NAV_RETENCION === "SI" ? { onDemandEntries: { maxInactiveAge: 6 * 60 * 60 * 1000, pagesBufferLength: 1000 } } : {}),
   // HOTFIX HOSTINGER (TurbopackInternalError en globals.css) — Turbopack evalúa los loaders de PostCSS/Tailwind por
   // defecto en procesos hijo ("childProcesses"); en Hostinger ese proceso hijo termina con exit status 0 antes de que
   // Turbopack pueda conectarse a él, y el build entero falla. "workerThreads" evalúa esos loaders dentro del mismo

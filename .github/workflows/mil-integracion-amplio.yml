@@ -77,8 +77,13 @@ jobs:
         run: npx vitest run src/lib/contabilidad/consolidacion/recorridos-consolidados.db.test.ts --no-file-parallelism
 
   navegador-consolidado:
+    name: navegador-consolidado (${{ matrix.grupo }})
     runs-on: ubuntu-24.04
     timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        grupo: [contab, tesoreria, facturacion, cxp, consol11]
     services:
       mariadb:
         image: mirror.gcr.io/library/mariadb:11.8.9@sha256:e1d5495f445654134f226f55a41ce0da227116f6f27f283101f405c794d841fc
@@ -130,7 +135,8 @@ jobs:
         run: |
           mkdir -p artifacts/consolidado-navegador
           npx vitest run src/lib/contabilidad/consolidacion/recorridos-consolidados.db.test.ts --no-file-parallelism
-      - name: 'Esquema oficial de CxC sobre el consolidado (prueba de Codex, usuario restringido, guarda real, FK activas)'
+      - if: matrix.grupo == 'facturacion'
+        name: 'Esquema oficial de CxC sobre el consolidado (prueba de Codex, usuario restringido, guarda real, FK activas)'
         env:
           CXC_CONSOLIDADO_CI: 'si'
           MIL06_ESTADOS_LAB: 'si'
@@ -144,6 +150,8 @@ jobs:
       - name: Recorrido de navegador consolidado (Next real, guarda REAL, escrituras HTTP reales)
         env:
           CONS_NAV: 'SI'
+          CONS_GRUPO: ${{ matrix.grupo }}
+          CONS_GRUPO: ${{ matrix.grupo }}
           CONS_DB_PORT: '3407'
           CONS_INSUMOS_ARCHIVO: artifacts/consolidado-navegador/insumos.json
           CHROME_BIN: /usr/bin/google-chrome
@@ -153,7 +161,7 @@ jobs:
       - uses: actions/upload-artifact@v4.6.2
         if: always()
         with:
-          name: consolidado-navegador
+          name: consolidado-navegador-${{ matrix.grupo }}
           path: artifacts/consolidado-navegador
           if-no-files-found: warn
 

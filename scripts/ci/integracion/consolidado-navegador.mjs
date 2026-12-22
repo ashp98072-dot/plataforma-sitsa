@@ -22,11 +22,15 @@ const secret = crypto.randomBytes(32).toString('hex');
 const root = await mysql.createConnection({ host: '127.0.0.1', port: Number(DBPORT), user: 'root', password: '', database: insumos.db, multipleStatements: true });
 const qd = async (s, p = []) => (await root.query(s, p))[0];
 const { chromium } = await import(pathToFileURL(process.env.PLAYWRIGHT_MODULE).href);
-const result = { ok: false, version: null, pruebas: [], capturas: [], montos: {}, http: [] };
+const result = { ok: false, grupo: process.env.CONS_GRUPO ?? 'todos', version: null, pruebas: [], capturas: [], montos: {}, http: [] };
 const check = (n, cond, extra) => { assert.ok(cond, `${n}${extra ? ' · ' + JSON.stringify(extra).slice(0, 400) : ''}`); result.pruebas.push(n); };
-const aislado = r => r.status >= 400 || (() => { const a = []; const rec = v => { if (Array.isArray(v)) a.push(v); else if (v && typeof v === 'object') Object.values(v).forEach(rec); }; rec(r.json); return a.every(x => x.length === 0); })();   // otra empresa: denegado O sin ningún registro ajeno
+// Aislamiento ESTRICTO (MIL-CONSOL-12): solo cuenta un rechazo explícito (401/403/404) o un 200 con estructura JSON válida, con al menos un dato y todos vacíos/cero. Un 5xx, una respuesta vacía o malformada NO acreditan nada.
+const aislado = r => [401, 403, 404].includes(r.status) || (r.status === 200 && r.json && typeof r.json === 'object' && (() => { const arr = [], hojas = []; const rec = v => { if (Array.isArray(v)) { arr.push(v); v.forEach(rec); } else if (v && typeof v === 'object') Object.values(v).forEach(rec); else hojas.push(v); }; rec(r.json); return (arr.length > 0 || hojas.length > 0) && arr.every(x => x.length === 0) && hojas.every(h => h === null || h === false || h === '' || h === 0 || h === '0' || h === '0.00' || h === 0.0); })());
 const saldo = async codigo => Number((await qd("SELECT COALESCE(SUM(d.debe-d.haber),0) s FROM cont_asiento_detalle d JOIN cont_cuentas c ON c.id=d.cuenta_id WHERE d.empresa_id=1 AND d.entidad_id=10 AND c.codigo=?", [codigo]))[0].s);
-let next, browser, page, nextLog = '', urlsVivas = [], mantenerVivo = true;
+// MIL-CONSOL-12 P0-A: grupos independientes (CONS_GRUPO). Cada grupo corre en su propio job con su base desechable, sus insumos y su servidor Next.
+const GRUPO = process.env.CONS_GRUPO ?? 'todos', G = g => GRUPO === 'todos' || GRUPO === g;
+const GRUPO_DE = { 'Proveedores vs Mayor': 'cxp', 'Compras y ventas': 'cxp', 'Bancos vs Mayor': 'tesoreria', 'E13 cuotas': 'facturacion', 'E08 compensaciones': 'facturacion', 'E04 crédito': 'facturacion', 'D05 contado y crédito': 'facturacion', 'G01/B14 permisos y ajustes': 'consol11', 'A09/B14/I03 pantallas': 'consol11', 'G14 flujo de efectivo': 'consol11', 'D11/D12 reconciliación y numeración': 'consol11', 'G11 importación de extractos': 'consol11' };
+let next, browser, page, nextLog = '';
 
 try {
   const [[v]] = await root.query('SELECT VERSION() v'); result.version = v.v; assert.match(v.v, /^11\.8\.9-MariaDB/);
@@ -36,7 +40,7 @@ try {
   }
   await qd("INSERT INTO usuario_modulo (usuario_id, empresa_id, modulo, puede_ver, puede_crear, puede_editar, puede_eliminar) SELECT 94, NULL, m.n, 1, 0, 1, 0 FROM (SELECT 'contabilidad' n UNION SELECT 'tes_autorizar') m WHERE NOT EXISTS (SELECT 1 FROM usuario_modulo u WHERE u.usuario_id=94 AND u.modulo=m.n)");
   await qd("UPDATE empresas SET modulos_json='[\"contabilidad\",\"facturacion\",\"compras\",\"reportes\",\"tms\"]' WHERE id IN (1,2)");
-  const env = { ...process.env, DB_HOST: '127.0.0.1', DB_PORT: DBPORT, DB_USER: 'mil_ci_app', DB_PASSWORD: '', DB_NAME: insumos.db, AUTH_SECRET: secret, NEXT_TELEMETRY_DISABLED: '1', NODE_OPTIONS: `${process.env.NODE_OPTIONS ?? ''} --max-old-space-size=4096`.trim(),
+  const env = { ...process.env, DB_HOST: '127.0.0.1', DB_PORT: DBPORT, DB_USER: 'mil_ci_app', DB_PASSWORD: '', DB_NAME: insumos.db, AUTH_SECRET: secret, NEXT_TELEMETRY_DISABLED: '1', CONS_NAV_RETENCION: 'SI', NODE_OPTIONS: `${process.env.NODE_OPTIONS ?? ''} --max-old-space-size=4096`.trim(),
     MIL_LAB_PERFIL: 'ci-desechable', FEL_ANULACION_SIMULADA: 'LABORATORIO', MIL06_ESTADOS_LAB: 'si', MIL07_CXP_ANTICIPOS_LAB: 'si', MIL_CXC_COMPENSACIONES_LAB: 'si', MIL_CXC_CONTROL_CREDITO_LAB: 'si', MIL_CXC_CUOTAS_LAB: 'si', MIL04_LAB: 'aislado-3407', MIL04_DB: insumos.db, NOTAS_FISCALES_PUERTO: 'SIMULADO_LABORATORIO' };
   // Servidor: `CONS_NEXT_MODO=dev` (por defecto, next dev) o `compilado` (next start). HALLAZGO MIL-CONSOL-04: un build de producción hornea NODE_ENV=production en los bundles y la guarda de laboratorio (modoLaboratorioSintetico, que NO se modifica) rechaza los endpoints de laboratorio con «Laboratorio no disponible»; por eso el CI usa `dev` con calentamiento secuencial y reintentos. El modo compilado sirve solo para recorridos que no usan endpoints de laboratorio.
   const compilado = (process.env.CONS_NEXT_MODO ?? 'dev') === 'compilado';
@@ -53,6 +57,7 @@ try {
   browser = await chromium.launch({ headless: true, executablePath: process.env.CHROME_BIN || '/usr/bin/google-chrome', args: ['--no-sandbox'] });
   const ctxA = await browser.newContext({ viewport: { width: 1440, height: 1000 }, acceptDownloads: true });
   await ctxA.addCookies([{ name: 'sitsa_session', value: await token(91, 'u91', 1, 'qa'), url: BASE }]);
+  const ctx94 = await browser.newContext(); await ctx94.addCookies([{ name: 'sitsa_session', value: await token(94, 'u94', 1, 'qa'), url: BASE }]);
   const ctxB = await browser.newContext(); await ctxB.addCookies([{ name: 'sitsa_session', value: await token(98, 'u98', 2, 'qb'), url: BASE }]);
   page = await ctxA.newPage();
   // MIL-CONSOL-10B: evidencia HTTP de fallas del servidor (ruta, estado y primeros bytes del cuerpo) — solo diagnóstico, no cambia ninguna aserción.
@@ -68,18 +73,12 @@ try {
   const asegurar = async ruta => { for (let i = 0; i < 8; i++) { try { const w = await ctxA.request.get(`${BASE}${ruta}`, { timeout: T, failOnStatusCode: false }); const t = await w.text(); if (w.status() < 500 && /<html|<!DOCTYPE/i.test(t)) return; } catch { /* servidor ocupado compilando */ } await new Promise(x => setTimeout(x, 3000)); } };   // next dev: confirma que la página compila antes de abrirla con el navegador (preparación del servidor, no aserción)
   const abrirTab = async (nombre, etiquetaEntidad = 'Entidad fiscal') => { for (let i = 0; i < 3; i++) { try { await page.getByRole('tab', { name: nombre }).click({ timeout: 20000 }); return; } catch (e) { if (i === 2) throw e; console.log(`AVISO pestaña «${nombre}» no disponible; recarga ${i + 1}`); await page.reload({ waitUntil: 'domcontentloaded', timeout: T }).catch(async () => { console.log('AVISO la recarga fue abortada por un refresco completo de next dev; se espera la carga'); await page.waitForLoadState('domcontentloaded', { timeout: T }); }); await page.getByLabel(etiquetaEntidad).selectOption(String(E)); } } };
   // Sección de LECTURA del navegador: si el servidor de desarrollo recarga la página a mitad de camino, se reubica y se repite la sección completa (los controles que fallaron se descartan del conteo)
-  const enSeccion = async (nombre, fn) => { for (let i = 0; i < 3; i++) { const marca = result.pruebas.length; try { await fn(); return; } catch (e) { result.pruebas.length = marca; if (i === 2) throw e; console.log(`AVISO sección «${nombre}» se repite (${i + 1}): ${String(e.message).split('\n')[0].slice(0, 160)} · url=${page.url().replace(BASE, '')} · cuerpo=${(await page.evaluate(() => document.body.innerText.replace(/\s+/g, ' ').slice(-500)).catch(() => '')) }`); await page.reload({ waitUntil: 'domcontentloaded', timeout: T }).catch(() => {}); await page.getByLabel('Entidad fiscal').selectOption(String(E)).catch(() => {}); } } };
-  const http = async (ctx, metodo, ruta, data) => { let r, j = null; for (let i = 0; i < 3; i++) { r = await ctx.request.fetch(`${BASE}${ruta}`, { method: metodo, data, timeout: T, headers: { 'content-type': 'application/json' } }); j = null; try { j = await r.json(); } catch { /* sin cuerpo */ } if (!(r.status() >= 500 && j === null)) break; console.log(`AVISO ${metodo} ${ruta.split('?')[0]} → ${r.status()} sin cuerpo; reintento ${i + 1}`); await new Promise(res => setTimeout(res, 2500)); } result.http.push({ metodo, ruta: ruta.split('?')[0], status: r.status() }); return { status: r.status(), json: j, resp: r }; };
+  const enSeccion = async (nombre, fn) => { if (!G(GRUPO_DE[nombre] ?? 'contab')) return; await fn(); result.secciones = [...(result.secciones ?? []), nombre]; };   // un solo intento: un fallo funcional no se oculta con reintentos de sección
+  const http = async (ctx, metodo, ruta, data) => { let r, j = null; for (let i = 0; i < 3; i++) { r = await ctx.request.fetch(`${BASE}${ruta}`, { method: metodo, data, timeout: T, headers: { 'content-type': 'application/json' } }); j = null; try { j = await r.json(); } catch { /* sin cuerpo */ } if (metodo !== 'GET' || !(r.status() >= 500 && j === null)) break; /* nunca se repite una escritura por un 5xx: el resultado incierto se comprueba en la base */ console.log(`AVISO ${metodo} ${ruta.split('?')[0]} → ${r.status()} sin cuerpo; reintento ${i + 1}`); await new Promise(res => setTimeout(res, 2500)); } result.http.push({ metodo, ruta: ruta.split('?')[0], status: r.status() }); return { status: r.status(), json: j, resp: r }; };
 
   // Descarga por la interfaz; si el servidor de desarrollo falla de forma transitoria (error interno de Next al compilar), se reintenta el MISMO enlace por la API y se registra.
-  const descargar = async (enlace, destino) => {
-    const href = await enlace.getAttribute('href');
-    try { const [dl] = await Promise.all([page.waitForEvent('download', { timeout: 25000 }), enlace.click()]); await dl.saveAs(destino); return { nombre: dl.suggestedFilename(), via: 'navegador' }; }
-    catch (e) {
-      console.log('AVISO descarga por navegador falló; se reintenta el mismo enlace por HTTP:', String(e).slice(0, 160));
-      for (let i = 0; i < 3; i++) { const r = await ctxA.request.get(`${BASE}${href}`, { timeout: T }); if (r.status() === 200) { fs.writeFileSync(destino, await r.body()); const cd = r.headers()['content-disposition'] ?? ''; return { nombre: (/filename="([^"]+)"/.exec(cd) ?? [])[1] ?? '', via: 'http-reintento' }; } await new Promise(x => setTimeout(x, 3000)); }
-      throw e;
-    }
+  const descargar = async (enlace, destino) => {   // la descarga DEBE funcionar desde el navegador; no hay sustituto HTTP
+    const [dl] = await Promise.all([page.waitForEvent('download', { timeout: 45000 }), enlace.click()]); await dl.saveAs(destino); return { nombre: dl.suggestedFilename(), via: 'navegador' };
   };
   // Calentamiento de las rutas que se exportan (evita la carrera de compilación de next dev)
   for (const r of [`/api/empresas/qa/contabilidad/migracion-neutra/auditoria?entidad=${insumos.entidadMigracionId}&formato=csv`, `/api/empresas/qa/contabilidad/reportes/balance-jerarquico?entidad=${insumos.entidadId}&formato=csv`, `/api/empresas/qa/contabilidad/reportes-lab/anticipos-clientes?entidad=${insumos.entidadId}&formato=csv`, `/api/empresas/qa/contabilidad/reportes-lab/cartera-mayor?entidad=${insumos.entidadId}`]) { for (let i = 0; i < 3; i++) { const w = await ctxA.request.get(`${BASE}${r}`, { timeout: T }); if (w.status() === 200) break; await new Promise(x => setTimeout(x, 3000)); } }
@@ -103,23 +102,19 @@ try {
     const rutasApi = []; const recorrer = d => { for (const e of fs.readdirSync(d, { withFileTypes: true })) { const p = `${d}/${e.name}`; if (e.isDirectory()) recorrer(p); else if (e.name === 'route.ts') rutasApi.push(p); } };
     for (const modulo of ['contabilidad', 'facturacion']) recorrer(`src/app/api/empresas/[slug]/${modulo}`);
     const urlDe = f => '/api/empresas/qa/' + f.replace('src/app/api/empresas/[slug]/', '').replace(/\/route\.ts$/, '').replace(/\/?\[\[\.\.\.[^\]]+\]\]/, '').replace(/\[\.\.\.[^\]]+\]/, 'x').replace(/\[[^\]]+\]/g, '1');
-    const apiFallidas = [], apiVivas = []; let apiOk = 0;
+    const apiFallidas = []; let apiOk = 0;
     // Un 5xx sin JSON solo es falla de compilación si el log de Next lo confirma (un handler que lanza por parámetros ficticios no cuenta).
     for (const f of rutasApi.sort()) {
       const u = `${urlDe(f)}?entidad=${insumos.entidadId}`; let bien = false, ultimo = '';
       for (let i = 1; i <= 4 && !bien; i++) { try { const w = await ctxA.request.get(`${BASE}${u}`, { timeout: T, failOnStatusCode: false }); const t = await w.text(); let json = true; try { JSON.parse(t); } catch { json = false; } ultimo = `${w.status()} ${json ? 'json' : 'sin-json'}`; bien = w.status() < 500 || json || !/Manifest file is empty|Unexpected end of JSON input/.test(nextLog.slice(-1500)); } catch (e) { ultimo = String(e).slice(0, 100); } if (!bien) await new Promise(x => setTimeout(x, 2500)); }
-      if (bien && /^[1-4]\d\d /.test(ultimo)) apiVivas.push(u);
       if (bien) apiOk++; else apiFallidas.push(`${u} → ${ultimo}`);
     }
-    urlsVivas = [...rutasPantalla, ...apiVivas];   // solo las rutas que respondieron sin error 5xx: un handler que lanza hace que next dev avise a los navegadores abiertos y recarguen
     result.calentamientoApi = { rutas: rutasApi.length, compiladas: apiOk, fallidas: apiFallidas }; console.log('CALENTAMIENTO API', JSON.stringify({ rutas: rutasApi.length, compiladas: apiOk, fallidas: apiFallidas.slice(0, 10) }));
     assert(apiFallidas.length === 0, `Calentamiento API: rutas que no compilaron tras 4 intentos: ${apiFallidas.slice(0, 5).join(' | ')}`);
     result.calentamiento = { intentos, fallidas }; console.log('CALENTAMIENTO', JSON.stringify(result.calentamiento));
     assert(fallidas.length === 0, `Calentamiento: pantallas que no compilaron tras 4 intentos: ${fallidas.join(', ')}`); }
 
-  // next dev descarta las rutas inactivas (onDemandEntries, ~60 s) y las recompila al volver a pedirlas: los manifiestos se reescriben en mitad de una acción («Unexpected end of JSON input»).
-  // Un bucle de lectura (solo GET, secuencial, sin escrituras) mantiene vivas las rutas ya calentadas. Es preparación del servidor: no cambia ninguna aserción.
-  void (async () => { while (mantenerVivo) { for (const u of urlsVivas) { if (!mantenerVivo) break; try { await ctxA.request.get(`${BASE}${u}`, { timeout: 20000, failOnStatusCode: false }); } catch { /* servidor ocupado */ } await new Promise(x => setTimeout(x, 40)); } await new Promise(x => setTimeout(x, 12000)); } })();
+  if (G('contab')) {
   // ---------- 1) Pantallas de cada recorrido (lectura con la guarda REAL) ----------
   const pantallas = [
     ['contabilidad', '/e/qa/contabilidad', 'c00-contabilidad'], ['reportes', '/e/qa/contabilidad/reportes', 'c01-reportes-diario-mayor'], ['cxc', '/e/qa/contabilidad/cxc', 'c02-cxc'],
@@ -156,6 +151,8 @@ try {
   const ajena = await http(ctxB, 'GET', `/api/empresas/qb/contabilidad/migracion-neutra/auditoria?entidad=${EM}`);
   check('auditoría de lotes: otra empresa no accede a la entidad B', ajena.status >= 400, { status: ajena.status });
 
+  }   // fin grupo contab
+  if (G('facturacion')) {
   // ---------- 3) Cobros, anticipos, anulación y aislamiento por HTTP REAL ----------
   const antes1201 = await saldo('1201'), antes2205 = await saldo('2205'), antes4101 = await saldo('4101');
   result.montos.antes = { clientes1201: antes1201, anticipos2205: antes2205, ventas4101: antes4101 };
@@ -184,6 +181,8 @@ try {
   const est = await http(ctxA, 'GET', `/api/empresas/qa/contabilidad/cxc/estado-cuenta-lab?entidad=${E}&clienteId=${insumos.clienteId}&moneda=GTQ`);
   check('estado de cuenta del cliente consultable (auxiliar)', est.status === 200, { status: est.status });
   await page.goto(`${BASE}/e/qa/contabilidad/reportes`, { waitUntil: 'domcontentloaded', timeout: T }); await page.waitForTimeout(1500); await foto('f02-reportes-final');
+  }   // fin grupo facturacion
+  if (G('contab')) {
   // ---------- 4) Reportes financieros (jerarquía B02, anticipos y cartera frente al Mayor): pantalla, filtros, CSV y aislamiento ----------
   await page.goto(`${BASE}/e/qa/contabilidad/reportes-financieros`, { waitUntil: 'domcontentloaded', timeout: T });
   await page.getByLabel('Entidad fiscal').selectOption(String(E));
@@ -264,8 +263,9 @@ try {
   await foto('r07-catalogo-jerarquia');
   const rutaCj = `${out}/catalogo-jerarquico.csv`; await descargar(page.getByRole('link', { name: 'Exportar CSV' }), rutaCj); check('jerarquía: CSV con encabezado y ruta', /codigo,nombre,padre,nivel,tipo,movimientos,ruta/.test(fs.readFileSync(rutaCj, 'utf8')));
   check('jerarquía: otra empresa no accede', aislado(await http(ctxB, 'GET', `/api/empresas/qb/contabilidad/estados/jerarquia?entidad=${E}`)));
+  }   // fin grupo contab
+  if (G('tesoreria')) {
   // ---------- 5) G04 Depósitos en tránsito (Q1,000): recibir y preparar por la interfaz, confirmación independiente por otra persona, liquidación contra el extracto y reversión ----------
-  const ctx94 = await browser.newContext(); await ctx94.addCookies([{ name: 'sitsa_session', value: await token(94, 'u94', 1, 'qa'), url: BASE }]);
   const t0 = { transito: await saldo('1105'), banco: await saldo('1101'), prov: await saldo('2101') };
   for (let i = 0; i < 3; i++) { try { await page.goto(`${BASE}/e/qa/contabilidad/tesoreria`, { waitUntil: 'domcontentloaded', timeout: T }); break; } catch (e) { if (i === 2) throw e; await page.waitForTimeout(4000); } }   // primera compilación del modo desarrollo: ERR_ABORTED transitorio
   await page.getByLabel('Entidad contable').selectOption(String(E));
@@ -282,7 +282,6 @@ try {
   await foto('t01-transito-recibido');
   await page.getByLabel('Dato de la acción').fill('BOL-NAV-0001'); await page.getByRole('button', { name: `Preparar ${tr.id}` }).click();
   await page.getByRole('status').filter({ hasText: 'Depósito preparado.' }).waitFor({ timeout: 60000 });
-  await page.getByRole('button', { name: `Confirmar ${tr.id}` }).waitFor({ timeout: 20000 }).catch(async () => { await page.reload({ waitUntil: 'domcontentloaded', timeout: T }); await page.getByLabel('Entidad contable').selectOption(String(E)); await abrirTab('Tránsitos', 'Entidad contable'); });   // el servidor de desarrollo puede reiniciar la página al compilar: el estado vive en la base
   await page.getByRole('button', { name: `Confirmar ${tr.id}` }).click();
   await page.getByRole('alert').filter({ hasText: /distinta de quien recibió/ }).waitFor({ timeout: 60000 });
   check('tránsito: quien recibió y preparó NO puede confirmar (segregación en la interfaz)', (await qd("SELECT estado FROM tes_transitos_lab WHERE id=?", [tr.id]))[0].estado === 'PREPARADO');
@@ -418,12 +417,8 @@ try {
   await foto('t09-movimiento-conciliado');
   const rutaMv = `${out}/movimientos.csv`; await descargar(page.getByRole('link', { name: 'Exportar movimientos (CSV)' }), rutaMv);
   check('movimiento: CSV con motivo, evidencia y estado', /ACTA-AJ-0001/.test(fs.readFileSync(rutaMv, 'utf8')) && /CONTABILIZADO/.test(fs.readFileSync(rutaMv, 'utf8')));
-  for (let i = 0; i < 3; i++) {   // tras la descarga el servidor de desarrollo puede recargar la página: se reintenta la acción si aún no se vio el resultado
-    try {
-      await page.getByLabel('Dato de la acción de movimiento').fill('Desconciliación del recorrido', { timeout: 30000 }); await page.getByRole('button', { name: `Desconciliar movimiento ${mv.id}` }).click({ timeout: 30000 });
-      await page.getByRole('status').filter({ hasText: 'Movimiento desconciliado.' }).waitFor({ timeout: 30000 }); break;
-    } catch (e) { if (i === 2) throw e; console.log('AVISO desconciliación de movimiento se repite:', String(e).slice(0, 120)); await page.waitForTimeout(3000); }
-  }
+  await page.getByLabel('Dato de la acción de movimiento').fill('Desconciliación del recorrido'); await page.getByRole('button', { name: `Desconciliar movimiento ${mv.id}` }).click();
+  await page.getByRole('status').filter({ hasText: 'Movimiento desconciliado.' }).waitFor({ timeout: 60000 });
   await page.getByLabel('Dato de la acción de movimiento').fill('Ajuste revertido en el recorrido'); await page.getByRole('button', { name: `Revertir movimiento ${mv.id}` }).click();
   await page.getByRole('status').filter({ hasText: 'Movimiento revertido.' }).waitFor({ timeout: 60000 });
   check('movimiento: reverso vinculado restaura el Mayor y deja el historial completo', Math.abs(await saldo('1101') - m0.banco) < 0.005 && Math.abs(await saldo('5101') - m0.gasto) < 0.005 && Number((await qd("SELECT COUNT(*) n FROM tes_eventos WHERE objeto='MOVIMIENTO' AND objeto_id=?", [mv.id]))[0].n) === 6);
@@ -636,6 +631,8 @@ try {
   await page.getByRole('button', { name: 'Antigüedad de saldos' }).click(); await page.getByText('Saldo pendiente por tramo').first().waitFor({ timeout: 60000 }); await foto('c10-compras-antiguedad');
   const pvm = (await http(ctxA, 'GET', `/api/empresas/qa/contabilidad/reportes-lab/proveedores-mayor?entidad=${E}`)).json;
   check('compras: el auxiliar de CxP frente al Mayor responde para la misma entidad', !!pvm && !!pvm.reporte && Number(pvm.reporte.entidadId ?? E) === E, Object.keys(pvm ?? {}));
+  }   // fin grupo tesoreria
+  if (G('contab')) {
   // ---------- MIL-CONSOL-05 D: B20 trazabilidad y B15 reversión de partidas manuales con el escritor REAL de asientos y la pantalla real ----------
   {   // sin enSeccion: contiene escrituras y un reintento ocultaría errores de negocio
     const RA = '/api/empresas/qa/contabilidad', sufijo = Date.now().toString(36).toUpperCase();
@@ -688,6 +685,7 @@ try {
     check('B15: Diario y Mayor muestran el original y su reverso; el Balance responde', dia.status === 200 && diaRev.status === 200 && JSON.stringify(dia.json).includes(numero) && JSON.stringify(diaRev.json).includes(`REV-${numero}`) && may.status === 200 && JSON.stringify(may.json).includes(`REV-${numero}`) && bal.status === 200, { d: dia.status, m: may.status, b: bal.status });
   }
 
+  }   // fin grupo contab
   // E13 (MIL-CONSOL-09): plan de 3 cuotas sobre una factura REAL emitida, cobro parcial desde HTTP real, saldos por cuota, exportación, pantalla y reversión
   if (insumos.e13) await enSeccion('E13 cuotas', async () => {
     const FC = insumos.e13.facturaId, RC = '/api/empresas/qa/contabilidad/cxc';
@@ -1078,6 +1076,7 @@ try {
     await ctxAdm.close();
   });
 
+  if (G('contab')) {
   // Recorrido de CIERRE CONTABLE en la base consolidada: precierre desde la pantalla; período vacío y lejano para no alterar el resto de la prueba
   await page.goto(`${BASE}/e/qa/contabilidad/estados`, { waitUntil: 'domcontentloaded', timeout: T });
   await page.getByTestId('entidad').selectOption(String(E)); await page.getByTestId('tab-cierre').click();
@@ -1088,6 +1087,7 @@ try {
   await foto('c11-cierre-precierre');
   const cierrePrueba = await http(ctxB, 'GET', `/api/empresas/qb/contabilidad/estados/cierre/lista?entidad=${E}`);
   check('cierre contable: otra empresa no ve los cierres de la entidad', aislado(cierrePrueba));
+  }   // fin grupo contab
   check('la guarda de laboratorio REAL estuvo activa (sin 404 «Laboratorio no disponible»)', !result.http.some(h => h.status === 404 && /cobros-aplicados|anticipos-lab/.test(h.ruta) && h.metodo === 'POST' && h.ruta.indexOf('/anular') < 0 && h.status === 404 && false) && !/Laboratorio no disponible/.test(nextLog));
   result.ok = true;
 } catch (e) {
@@ -1097,7 +1097,6 @@ try {
   console.log('HTTP 5xx del navegador:', JSON.stringify(result.http5xx ?? [], null, 1).slice(0, 4000));
   throw e;
 } finally {
-  mantenerVivo = false;
   fs.writeFileSync(`${out}/resultados.json`, JSON.stringify(result, null, 2));
   await browser?.close().catch(() => {}); next?.kill('SIGTERM'); await root.end().catch(() => {});
 }
