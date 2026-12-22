@@ -55,6 +55,11 @@ try {
   const token = (id, username, empresaId, slug) => new SignJWT({ id, username, sessionId: crypto.randomUUID(), rol: 'Contabilidad', accesoTodas: false, empresaId, empresaSlug: slug, empresaNombre: 'Empresa sintética', authAt: now, lastActivityAt: now })
     .setProtectedHeader({ alg: 'HS256' }).setIssuedAt(now).setExpirationTime(now + 3600).sign(new TextEncoder().encode(secret));
   browser = await chromium.launch({ headless: true, executablePath: process.env.CHROME_BIN || '/usr/bin/google-chrome', args: ['--no-sandbox'] });
+  // CARGA DE PÁGINA (infraestructura, no negocio): next dev puede devolver 5xx al leer un manifiesto que otro compilado reescribe a la vez ("Unexpected end of JSON input"). Solo goto/reload (lecturas de pantalla) se repiten si la RESPUESTA DE NAVEGACIÓN es 5xx, hasta 3 veces; cada repetición queda publicada en result.reintentosNavegacion. Ninguna aserción ni escritura se reintenta.
+  result.reintentosNavegacion = [];
+  const endurecerPagina = pg => { for (const m of ['goto', 'reload']) { const orig = pg[m].bind(pg); pg[m] = async (...a) => { let r; for (let i = 0; i < 3; i++) { r = await orig(...a); if (!r || r.status() < 500) return r; result.reintentosNavegacion.push({ metodo: m, url: pg.url(), status: r.status(), intento: i + 1 }); await new Promise(z => setTimeout(z, 3000)); } return r; }; } return pg; };
+  const nuevoCtxOrig = browser.newContext.bind(browser);
+  browser.newContext = async (...a) => { const c = await nuevoCtxOrig(...a); const np = c.newPage.bind(c); c.newPage = async (...b) => endurecerPagina(await np(...b)); return c; };
   const ctxA = await browser.newContext({ viewport: { width: 1440, height: 1000 }, acceptDownloads: true });
   await ctxA.addCookies([{ name: 'sitsa_session', value: await token(91, 'u91', 1, 'qa'), url: BASE }]);
   const ctx94 = await browser.newContext(); await ctx94.addCookies([{ name: 'sitsa_session', value: await token(94, 'u94', 1, 'qa'), url: BASE }]);
