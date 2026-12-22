@@ -1139,6 +1139,13 @@ CAMBIOS += [
   ("2026-12-22", "D05", "MIL-CONSOL-12: corrección de redacción de MIL-CONSOL-11 (la sección Playwright no estaba acreditada en CI)"),
 ]
 
+# MIL-CONSOL-12: acreditación Playwright en CI (SHA bcc5d10e, 5 grupos verdes; ver MIL-CONSOL-12-ENTREGA.md)
+_ACRED = {"A09": "revocación incluida (grupo consol11)", "B14": "consol11", "I03": "consol11", "D05": "consol11", "D11": "consol11", "D12": "consol11", "G14": "consol11 (descarga Excel real del navegador)", "G11": "consol11", "C06": "cxp", "N05": "consol11"}
+for _f in FILAS:
+    if _f["id"] in _ACRED:
+        _f["pend"] = (str(_f.get("pend", "")) + " | MIL-CONSOL-12: recorrido Playwright ACREDITADO en CI (SHA bcc5d10e, grupo " + _ACRED[_f["id"]] + "); sigue sin aprobación de negocio ni homologación real.").strip(" |")
+CAMBIOS += [("2026-12-22", ",".join(_ACRED), "MIL-CONSOL-12: Playwright acreditado en CI por grupo (bcc5d10e); sin cambio de clase")]
+
 
 def _verificar_rutas():
     faltan = []
