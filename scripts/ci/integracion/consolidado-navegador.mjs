@@ -37,7 +37,7 @@ let next, browser, page, nextLog = '';
 try {
   const [[v]] = await root.query('SELECT VERSION() v'); result.version = v.v; assert.match(v.v, /^11\.8\.9-MariaDB/);
   // Permisos SINTÉTICOS de módulo para el usuario 91 (los recorridos de biblioteca usaron un subconjunto); no cambian ninguna regla de negocio.
-  for (const m of ['cxc_cuentas', 'cxc_cobros', 'cxc_anular_cobro', 'facturacion', 'contabilidad', 'cxp_facturas', 'tes_bancos', 'tes_conciliacion', 'tes_autorizar', 'tes_politica']) {
+  for (const m of ['cxc_cuentas', 'cxc_cobros', 'cxc_anular_cobro', 'facturacion', 'contabilidad', 'cxp_facturas', 'tes_bancos', 'tes_conciliacion', 'tes_autorizar', 'tes_politica', 'facturacion_confirmar_banco', 'facturacion_ver_confirmaciones_bancarias']) {
     await qd("INSERT INTO usuario_modulo (usuario_id, empresa_id, modulo, puede_ver, puede_crear, puede_editar, puede_eliminar) SELECT 91, NULL, ?, 1, 1, 1, 0 WHERE NOT EXISTS (SELECT 1 FROM usuario_modulo WHERE usuario_id=91 AND modulo=?)", [m, m]);
   }
   await qd("INSERT INTO usuario_modulo (usuario_id, empresa_id, modulo, puede_ver, puede_crear, puede_editar, puede_eliminar) SELECT 94, NULL, m.n, 1, 0, 1, 0 FROM (SELECT 'contabilidad' n UNION SELECT 'tes_autorizar') m WHERE NOT EXISTS (SELECT 1 FROM usuario_modulo u WHERE u.usuario_id=94 AND u.modulo=m.n)");
@@ -1235,12 +1235,12 @@ try {
     check('D05 contado: vence el día de emisión', vc?.t === 'CONTADO' && vc.v === '2026-12-12', vc);
     const m1 = { banco: await saldo('1101'), ing: await cnt('tes_ingresos_lab', `entidad_id=${E} AND estado='REGISTRADO'`), cobros: await cnt('fact_cobros', `entidad_id=${E} AND estado<>'ANULADO'`), asientos: await cnt('cont_asientos', `entidad_id=${E}`) };
     const ck = { cuentaBancariaId: insumos.cuentaBancariaId, monto: '560.00', fechaAcreditacion: '2026-12-12', referencia: 'BOL-NAV-D05', observaciones: null, idempotencyKey: 'nav-d05-confirmacion-01' };
-    const cf = await http(ctxAdm, 'POST', `/api/empresas/qa/facturacion/facturas/${d.contado}/confirmaciones-bancarias`, ck);
+    const cf = await http(ctxA, 'POST', `/api/empresas/qa/facturacion/facturas/${d.contado}/confirmaciones-bancarias`, ck);
     check('D05 contado: la confirmación bancaria se registra (201)', cf.status === 201 || cf.status === 200, cf.json);
     check('D05 contado: la confirmación es SOLO evidencia — sin ingreso, cobro, asiento ni cambio en Banco', (await cnt('tes_ingresos_lab', `entidad_id=${E} AND estado='REGISTRADO'`)) === m1.ing && (await cnt('fact_cobros', `entidad_id=${E} AND estado<>'ANULADO'`)) === m1.cobros && (await cnt('cont_asientos', `entidad_id=${E}`)) === m1.asientos && Math.abs((await saldo('1101')) - m1.banco) < 0.005);
     const cr = await cobrar(d.contado, '560.00', 'NAV-D05-3', 'nav-d05-cobro-contado-01');
     check('D05 contado: el cobro (único escritor) crea EXACTAMENTE un ingreso y un cobro; Banco +560', cr.status === 201 && (await cnt('tes_ingresos_lab', `entidad_id=${E} AND estado='REGISTRADO'`)) === m1.ing + 1 && (await cnt('fact_cobros', `entidad_id=${E} AND estado<>'ANULADO'`)) === m1.cobros + 1 && Math.abs((await saldo('1101')) - m1.banco - 560) < 0.005, cr.json);
-    check('D05 contado: la confirmación repetida con la misma clave no duplica nada', [200, 201].includes((await http(ctxAdm, 'POST', `/api/empresas/qa/facturacion/facturas/${d.contado}/confirmaciones-bancarias`, ck)).status) && (await cnt('fact_pago_confirmaciones', `factura_id=${d.contado} AND estado='CONFIRMADA'`)) === 1 && (await cnt('tes_ingresos_lab', `entidad_id=${E} AND estado='REGISTRADO'`)) === m1.ing + 1);
+    check('D05 contado: la confirmación repetida con la misma clave no duplica nada', [200, 201].includes((await http(ctxA, 'POST', `/api/empresas/qa/facturacion/facturas/${d.contado}/confirmaciones-bancarias`, ck)).status) && (await cnt('fact_pago_confirmaciones', `factura_id=${d.contado} AND estado='CONFIRMADA'`)) === 1 && (await cnt('tes_ingresos_lab', `entidad_id=${E} AND estado='REGISTRADO'`)) === m1.ing + 1);
     check('D05 contado: otra empresa no confirma ni cobra sobre la factura', (await http(ctxB, 'POST', `/api/empresas/qb/facturacion/facturas/${d.contado}/confirmaciones-bancarias`, { ...ck, idempotencyKey: 'nav-d05-confirmacion-aj' })).status >= 400 && (await http(ctxB, 'POST', `/api/empresas/qb/contabilidad/cxc/cobros-aplicados?entidad=20`, { clienteId: insumos.clienteId, fechaCobro: '2026-12-13', referencia: 'AJ', claveIdempotencia: 'nav-d05-cobro-ajeno-001', cuentaBancariaId: insumos.cuentaBancariaId, aplicaciones: [{ facturaId: d.contado, monto: '1.00' }] })).status >= 400);
     await ctxAdm.close();
   });
