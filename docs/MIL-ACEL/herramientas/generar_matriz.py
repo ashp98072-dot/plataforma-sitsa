@@ -1095,7 +1095,7 @@ _A29 = {
  "B14": (None, "MIL-CONSOL-11: pantalla de ajustes (líneas, cuadre, motivo/respaldo, autorización independiente, reverso); tipos siguen SINTÉTICOS.", dict(arch="src/components/contabilidad/ajustes-pantalla.tsx", pruebas=_CONS)),
  "I03": (None, "MIL-CONSOL-11: pantalla de adjuntos (carga, descarga con verificación, historial).", dict(arch="src/components/contabilidad/adjuntos-pantalla.tsx", pruebas=_CONS)),
  "A15": (None, "MIL-CONSOL-11: autorización ligada al contenido emitida por la segunda persona desde su sesión, de un solo uso, consumida dentro de la transacción (A09/B14).", dict(arch="src/lib/contabilidad/autorizaciones-contenido-lab.ts", pruebas=_CONS)),
- "D05": (None, "MIL-CONSOL-11: sección Playwright de contado y crédito (condición → emisión → vencimiento → flujo → cobro parcial/saldo → extracto importado → conciliación → Mayor).", dict(arch="", pruebas=_CONS)),
+ "D05": (None, "MIL-CONSOL-11: sección Playwright de contado y crédito ESCRITA (acreditación en CI pendiente, ver MIL-CONSOL-12) (condición → emisión → vencimiento → flujo → cobro parcial/saldo → extracto importado → conciliación → Mayor).", dict(arch="", pruebas=_CONS)),
  "D11": (None, "MIL-CONSOL-11: ejecución manual y programable (planificador externo) con exclusión de ejecuciones concurrentes, lotes, historial, inciertos y recuperación de XML; solo proveedor SIMULADO.", dict(arch="src/lib/fel/reconciliacion-laboratorio.ts;src/components/contabilidad/reconciliacion-fiscal-pantalla.tsx", pruebas=_CONS)),
  "D12": (None, "MIL-CONSOL-11: pantalla de numeraciones fiscales simuladas (solo lectura); sin política de correlativo.", dict(arch="src/lib/fel/numeracion.ts", pruebas=_CONS)),
 }
@@ -1112,6 +1112,31 @@ CAMBIOS += [
   ("2026-12-21", "G14", "MIL-CONSOL-11: clase 6 → 3 (proyección informativa con API, pantalla, Excel y pruebas)"),
   ("2026-12-21", "G11", "MIL-CONSOL-11: clase 10 → 3 (importación con mapeo explícito sobre archivos sintéticos; formatos reales siguen sin homologar)"),
   ("2026-12-21", "A09,B14,I03,A15,D05,D11,D12", "MIL-CONSOL-11: evidencia añadida sin cambio de clase"),
+]
+
+
+# ---- MIL-CONSOL-12 ----
+_A30 = {
+ "C06": (3, "Devoluciones de compra (laboratorio): detalle de compra exacto, devolución con prorrateo en centavos (última unidad = remanente exacto), acreditación mediante la nota de crédito CxP existente (una sola vez, clave determinista), reverso con autorización de segunda persona ligada al contenido (C06_REVERSO), trazabilidad obligación-recepciones-nota y conciliación. Pruebas MariaDB; pantalla; sección Playwright escrita (grupo cxp) SIN acreditar hasta CI verde. Pendiente: política contable de devolución (D-xx), costeo/inventario, integración real.", dict(arch="src/lib/contabilidad/cxp/devolucion-compra.ts;src/components/contabilidad/devoluciones-compra-pantalla.tsx;sql/mil-cxp-devolucion-compra-lab.sql", pruebas=_CONS)),
+ "N05": (3, "Estados entre entidades (laboratorio): comparativo individual por entidad/empresa expresamente autorizada (B1 consulta por CADA entidad; sin revelar cuál falla), agregación INFORMATIVA solo de conceptos presentes en todas las entidades y en moneda única del libro, Excel con trazabilidad; la CONSOLIDACIÓN con eliminaciones queda BLOQUEADA (409). Pruebas MariaDB; pantalla; Playwright escrito (grupo consol11) sin acreditar hasta CI verde. Pendiente: política de eliminaciones intercompañía, conversión de moneda, aprobación de Contabilidad.", dict(arch="src/lib/contabilidad/estados/entre-entidades-lab.ts;src/components/contabilidad/estados-entre-entidades-pantalla.tsx", pruebas=_CONS)),
+ "D20": (3, "Revisado contra su criterio original de F7 (\"borrador con IVA configurado\"): borrador desde reporte aprobado (huella verificada, idempotente, vínculo por línea, IVA por plantilla con bloqueo si falta), ruta HTTP, permiso facturar_reportes, panel y recorrido de navegador F6→F7→Facturación con evidencia en CI (job facturacion-f7-navegador). Política de importe y tratamiento de IVA siguen sin aprobación de negocio.", dict(arch="", pruebas="src/lib/facturacion/desde-reporte.db.test.ts;src/lib/reportes-semanales/http-factura.test.ts")),
+ "A09": (None, "MIL-CONSOL-12: REVOCACIÓN implementada (autorización ligada al contenido A09_REVOCACION, aprobación B1, historial insert-only, bloqueo de escritores sin efectos parciales, restauración); sección Playwright escrita (grupo consol11), acreditación en CI pendiente.", dict(arch="src/lib/contabilidad/cuentas-rol-control-lab.ts", pruebas=_CONS)),
+}
+for _f in FILAS:
+    if _f["id"] in _A30:
+        c, txt, extra = _A30[_f["id"]]
+        if c is not None:
+            _f["clase"] = c
+        _f["pend"] = (str(_f.get("pend", "")) + " | MIL-CONSOL-12: " + txt).strip(" |")
+        for kk in ("arch", "pruebas"):
+            previo = str(_f.get(kk, "") or "")
+            _f[kk] = ";".join(x for x in dict.fromkeys((previo + ";" + extra[kk]).strip(";").split(";")) if x)
+CAMBIOS += [
+  ("2026-12-22", "C06", "MIL-CONSOL-12: clase 6 → 3 (laboratorio con pruebas MariaDB; Playwright sin acreditar)"),
+  ("2026-12-22", "N05", "MIL-CONSOL-12: clase 6 → 3 (individual + agregación informativa; consolidación con eliminaciones BLOQUEADA)"),
+  ("2026-12-22", "D20", "MIL-CONSOL-12: clase 5 → 3 por evidencia ya existente (recorrido F7 en CI) contra su criterio original; sin aprobación de negocio"),
+  ("2026-12-22", "A09", "MIL-CONSOL-12: revocación añadida sin cambio de clase"),
+  ("2026-12-22", "D05", "MIL-CONSOL-12: corrección de redacción de MIL-CONSOL-11 (la sección Playwright no estaba acreditada en CI)"),
 ]
 
 

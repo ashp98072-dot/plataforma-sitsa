@@ -219,6 +219,7 @@ try {
   // B08: proveedores (auxiliar CxP) y bancos (libro) frente al Mayor — pantalla, invariantes, CSV, aislamiento
   }   // fin grupo contab (reportes)
   await enSeccion('Proveedores vs Mayor', async () => {
+    await page.goto(`${BASE}/e/qa/contabilidad/reportes-financieros`, { waitUntil: 'domcontentloaded', timeout: T }); await page.getByLabel('Entidad fiscal').selectOption(String(E));
     await abrirTab('Proveedores vs Mayor', 'Entidad fiscal');
     await page.getByRole('table', { name: 'Proveedores (auxiliar de CxP) frente al Mayor' }).waitFor({ timeout: 60000 });
     const pRep = await http(ctxA, 'GET', `/api/empresas/qa/contabilidad/reportes-lab/proveedores-mayor?entidad=${E}`), rp = pRep.json.reporte;
@@ -229,6 +230,7 @@ try {
     check('proveedores vs Mayor: otra empresa no accede a la entidad A', (await http(ctxB, 'GET', `/api/empresas/qb/contabilidad/reportes-lab/proveedores-mayor?entidad=${E}`)).status >= 400);
   });
   await enSeccion('Bancos vs Mayor', async () => {
+    await page.goto(`${BASE}/e/qa/contabilidad/reportes-financieros`, { waitUntil: 'domcontentloaded', timeout: T }); await page.getByLabel('Entidad fiscal').selectOption(String(E));
     await abrirTab('Bancos vs Mayor', 'Entidad fiscal');
     await page.getByRole('table', { name: 'Bancos (libro) frente al Mayor' }).waitFor({ timeout: 60000 });
     const bRep = await http(ctxA, 'GET', `/api/empresas/qa/contabilidad/reportes-lab/bancos-mayor?entidad=${E}&desde=2026-01-01&hasta=2026-12-31`), rb = bRep.json.reporte;
@@ -908,8 +910,9 @@ try {
     check('B14: el ajuste de pantalla tiene asiento, preparado por 91 y autorizado por 94', ajr.asiento_id > 0 && ajr.creado_por === 91 && ajr.autorizado_por === 94 && Math.abs((await saldo('5101')) - gasto0 - 25) < 0.005, ajr);
     check('B14: la lista muestra el asiento y los responsables', await contiene('aj-lista', String(ajr.asiento_id)));
     const autRv = await autorizar('B14_REVERSO', 'ajustes', JSON.stringify({ ajusteId: ajr.id, fecha: '2026-12-19', motivo: 'Reverso desde la pantalla B14' }));
+    if (await page.getByTestId('aj-lista').count() === 0) { result.reintentosNavegacion.push({ metodo: 'reload', url: page.url(), motivo: 'aj-lista ausente (pantalla de error de next dev)', texto: ((await page.locator('body').innerText().catch(() => '')) ?? '').slice(0, 300) }); await page.reload({ waitUntil: 'domcontentloaded', timeout: T }); await page.getByLabel('Entidad fiscal').selectOption(String(E)); }
     const filaAj = page.getByTestId('aj-lista').getByRole('row').filter({ hasText: 'DOC-PANTALLA-0001' }).getByRole('button', { name: 'Revertir' });
-    check('B14: la lista ofrece Revertir sobre el ajuste vigente', await filaAj.first().waitFor({ timeout: 45000 }).then(() => true, () => false), { lista: ((await page.getByTestId('aj-lista').textContent()) ?? '').slice(0, 1500) });
+    check('B14: la lista ofrece Revertir sobre el ajuste vigente', await filaAj.first().waitFor({ timeout: 45000 }).then(() => true, () => false), { lista: ((await page.locator('body').innerText().catch(() => '')) ?? '').slice(0, 1500) });
     await filaAj.first().click();
     await page.getByTestId('rev-fecha').fill('2026-12-19'); await page.getByTestId('rev-motivo').fill('Reverso desde la pantalla B14');
     check('B14: el contenido del reverso coincide con el autorizado', JSON.stringify(JSON.parse(await page.getByTestId('rev-contenido').inputValue())) === JSON.stringify({ ajusteId: ajr.id, fecha: '2026-12-19', motivo: 'Reverso desde la pantalla B14' }));

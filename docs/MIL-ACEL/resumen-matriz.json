@@ -16,10 +16,10 @@
   "por_clase": {
     "1": 24,
     "2": 40,
-    "3": 80,
+    "3": 83,
     "4": 4,
-    "5": 6,
-    "6": 10,
+    "5": 5,
+    "6": 8,
     "7": 4,
     "8": 12,
     "9": 1,
@@ -78,14 +78,14 @@
       "6": 4
     },
     "P1": {
-      "3": 23,
+      "3": 24,
       "2": 10,
       "1": 5,
       "8": 5,
       "4": 1,
       "6": 3,
-      "5": 3,
-      "10": 6
+      "10": 6,
+      "5": 2
     },
     "P3": {
       "10": 5,
@@ -93,12 +93,12 @@
       "9": 1
     },
     "P2": {
-      "3": 10,
+      "3": 12,
       "10": 2,
-      "6": 3,
       "7": 1,
       "2": 1,
       "8": 2,
+      "6": 1,
       "1": 2
     }
   },
@@ -107,8 +107,8 @@
   "mil_acel_09_dimensiones": {
     "universo": "195 filas (se excluye clase 9, no aplicable)",
     "implementacion_en_laboratorio_o_produccion": {
-      "filas": 148,
-      "porcentaje": 75.9,
+      "filas": 151,
+      "porcentaje": 77.4,
       "criterio": "clase 1–4: existe código (completo o parcial) con evidencia citada"
     },
     "implementacion_completa": {
@@ -117,8 +117,8 @@
       "criterio": "clase 1 o 4"
     },
     "verificacion_tecnica": {
-      "filas": 148,
-      "porcentaje": 75.9,
+      "filas": 151,
+      "porcentaje": 77.4,
       "criterio": "clase 1–4: código con pruebas citadas (MariaDB/CI/navegador) — no equivale a prueba funcional con Contabilidad"
     },
     "integracion": {
@@ -147,21 +147,21 @@
     "universo": "195 filas (se excluye clase 9)",
     "criterio_historico": "implementación = clases 1–4 (existe código, completo o parcial, con evidencia citada); es el criterio de MIL-ACEL-09 en adelante",
     "clases_1_a_4": {
-      "filas": 148,
-      "porcentaje": 75.9
+      "filas": 151,
+      "porcentaje": 77.4
     },
     "clases_1_a_3": {
-      "filas": 144,
-      "porcentaje": 73.8,
+      "filas": 147,
+      "porcentaje": 75.4,
       "nota": "NO es el criterio histórico: el informe de MIL-ACEL-17 citó por error 120/195 (clases 1–3); el valor correcto es el de clases 1–4"
     },
     "por_clase": {
       "1": 24,
       "2": 40,
-      "3": 80,
+      "3": 83,
       "4": 4,
-      "5": 6,
-      "6": 10,
+      "5": 5,
+      "6": 8,
       "7": 4,
       "8": 12,
       "9": 0,
@@ -197,8 +197,8 @@
         "porcentaje": 70.3
       },
       "corte_actual_MIL-CONSOL-10": {
-        "filas": 148,
-        "porcentaje": 75.9,
+        "filas": 151,
+        "porcentaje": 77.4,
         "nota": "sube por MIL-CONSOL-07 (I04, H13), MIL-CONSOL-09 (E08, E04, E13, E12, E07) y MIL-CONSOL-10 (E06); en MIL-CONSOL-06 subió por H12 y E11; en MIL-CONSOL-05 subió por F11 y G05; en MIL-CONSOL-04 subió por G04, H11, G07, G13, G06, G08 y B08; la serie previa conserva sus valores"
       }
     },
@@ -207,8 +207,8 @@
   "mil_acel_10_dimensiones": {
     "universo": "195 filas (se excluye clase 9)",
     "implementacion_en_laboratorio_o_produccion": {
-      "filas": 148,
-      "porcentaje": 75.9
+      "filas": 151,
+      "porcentaje": 77.4
     },
     "implementacion_completa": {
       "filas": 28,
@@ -216,8 +216,8 @@
       "nota": "clase 1 o 4; no sube por laboratorio con reglas sintéticas"
     },
     "verificacion_tecnica": {
-      "filas": 148,
-      "porcentaje": 75.9
+      "filas": 151,
+      "porcentaje": 77.4
     },
     "integracion": {
       "filas": 24,
@@ -293,6 +293,7 @@
       "B21",
       "C03",
       "C05",
+      "C06",
       "C07",
       "C08",
       "C12",
@@ -307,6 +308,7 @@
       "D16",
       "D17",
       "D18",
+      "D20",
       "D22",
       "D25",
       "E01",
@@ -368,6 +370,7 @@
       "N02",
       "N03",
       "N04",
+      "N05",
       "N06",
       "N07",
       "O01",
@@ -471,6 +474,7 @@
       "C03",
       "C04",
       "C05",
+      "C06",
       "C07",
       "C08",
       "C09",
@@ -491,6 +495,7 @@
       "D17",
       "D18",
       "D19",
+      "D20",
       "D21",
       "D22",
       "D23",
@@ -561,6 +566,7 @@
       "N02",
       "N03",
       "N04",
+      "N05",
       "N06",
       "N07",
       "N08",
