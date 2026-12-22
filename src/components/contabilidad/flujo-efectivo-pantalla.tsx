@@ -11,7 +11,7 @@ function Flujo({ ctx }: { ctx: ContextoLab }) {
   const qs = `${ctx.q}${corte ? `&corte=${corte}` : ""}&granularidad=${gran}&periodos=${Number(n) || 8}`, url = `${ctx.raiz}/reportes-lab/flujo-efectivo?${qs}`;
   useEffect(() => {
     let vivo = true;
-    api(url).then(r => { if (vivo) { setD(r); setError(""); } }).catch(e => { if (vivo) { setD(null); setError(e.message); } });
+    api(url).then(r => { if (vivo) { setD(r.reporte); setError(""); } }).catch(e => { if (vivo) { setD(null); setError(e.message); } });
     return () => { vivo = false; };
   }, [url, ver]);
   return <section className="space-y-4">
