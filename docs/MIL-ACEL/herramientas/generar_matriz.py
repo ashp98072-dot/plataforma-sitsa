@@ -1172,6 +1172,11 @@ for _f in FILAS:
         for kk in ("arch", "pruebas"):
             previo = str(_f.get(kk, "") or "")
             _f[kk] = ";".join(x for x in dict.fromkeys((previo + ";" + extra[kk]).strip(";").split(";")) if x)
+# Acreditación Playwright en CI de MIL-CONSOL-13 (SHA 3f4c3ff1, los 5 grupos de navegador y el resto del workflow en verde)
+_ACRED13 = {"F06": "cxp", "A10": "consol11", "D13": "consol11 (compras y ventas con regla)", "O05": "consol11", "D24": "consol11", "D04": "consol11", "C02": "consol11", "A15": "cxp + consol11 (autorización por contenido de F06, A10 y C02)", "A14": "cxp + consol11 (segregación)", "R03": "cxp + consol11 (permiso retirado tras abrir la pantalla)"}
+for _f in FILAS:
+    if _f["id"] in _ACRED13:
+        _f["pend"] = (str(_f.get("pend", "")) + " | MIL-CONSOL-13: recorrido Playwright ACREDITADO en CI (SHA 3f4c3ff1, grupo " + _ACRED13[_f["id"]] + "); sigue sin aprobación de negocio ni homologación.").strip(" |")
 # Dependencias genéricas de Codex → hechos concretos (sin tocar el código ni la rama de Codex)
 _PRECISION = {
  "B19": ("Falta integrar escritores CxC/CxP (Codex) y política", "Escritor concreto sin integrar: el cobro de CxC (src/lib/facturacion/cobros.ts) rechaza la moneda extranjera (MONEDA_NO_SOPORTADA) y ningún escritor convierte obligaciones; lo bloquea la política cambiaria (decisión de negocio), no una dependencia técnica de Codex"),
@@ -1191,6 +1196,7 @@ CAMBIOS += [
   ("2026-12-22", "C02", "MIL-CONSOL-13: clase 10 → 3 (OC en laboratorio; falta confirmar uso real en Milenium)"),
   ("2026-12-22", "D11,D12", "MIL-CONSOL-13: clase 5 → 3, corrección documentada contra su criterio original (código + pruebas + Playwright acreditado); certificador simulado, sin homologación INFILE"),
   ("2026-12-22", "A10,D13,A14,A15,R03,R08", "MIL-CONSOL-13: evidencia añadida sin cambio de clase"),
+  ("2026-12-22", ",".join(_ACRED13), "MIL-CONSOL-13: Playwright acreditado en CI (3f4c3ff1); sin cambio de clase adicional"),
   ("2026-12-22", "B19,B20,B12,E11", "MIL-CONSOL-13: se retira la dependencia genérica de Codex y se nombra el escritor/recorrido concreto"),
 ]
 
