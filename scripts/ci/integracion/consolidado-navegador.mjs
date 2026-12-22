@@ -859,6 +859,30 @@ try {
     check('A09: usuario sin permisos no consulta el estado de roles', (await http(ctx93, 'GET', `${RO}/roles-control?entidad=${E}`)).status >= 400);
     const aRest = await http(ctx94, 'POST', `${RA}?entidad=${E}`, { operacion: 'A09_ROL', contenido: dirA });
     check('A09: se restablece la configuración previa con una nueva autorización', (await http(ctxA, 'POST', `${RO}/roles-control/asignar?entidad=${E}`, { ...dirA, autorizacionId: aRest.json?.autorizacionId })).status === 201);
+    // ---------- A09 revocación (MIL-CONSOL-12) ----------
+    const contRev = JSON.stringify({ rol: rol.rol, vigenteDesde: '2026-12-22', motivo: 'Revocación desde la pantalla A09' });
+    const autRev = await autorizar('A09_REVOCACION', 'roles-cuentas', contRev);
+    await abrir(page, 'roles-cuentas'); await page.getByTestId('roles-pendientes').waitFor({ timeout: 60000 });
+    check('A09 revocación: la pantalla ofrece revocar un rol configurado', await contiene(`rol-${rol.rol}`, 'CONFIGURADO'));
+    await page.getByTestId(`rol-revocar-${rol.rol}`).click();
+    await page.getByTestId('rev-vigencia').fill('2026-12-22'); await page.getByTestId('rev-motivo').fill('Revocación desde la pantalla A09');
+    check('A09 revocación: el contenido a autorizar coincide con el autorizado', (await page.getByTestId('rev-contenido').inputValue()) === contRev);
+    check('A09 revocación: no se puede aplicar sin autorización', await page.getByTestId('rev-ejecutar').isDisabled());
+    await page.getByTestId('rev-autorizacion').fill(String(autRev)); await page.getByTestId('rev-ejecutar').click();
+    await page.getByRole('status').filter({ hasText: /revocado/ }).first().waitFor({ timeout: 60000 }); await foto('a09-revocado');
+    const [rvr] = await qd("SELECT activa FROM cont_cuentas_rol WHERE empresa_id=1 AND entidad_id=? AND rol=?", [E, rol.rol]);
+    const [rvh] = await qd("SELECT accion, hecho_por, autorizado_por, cuenta_anterior_id, cuenta_nueva_id FROM cont_cuentas_rol_hist_lab WHERE empresa_id=1 AND entidad_id=? AND rol=? ORDER BY id DESC LIMIT 1", [E, rol.rol]);
+    check('A09 revocación: el rol quedó desactivado y el historial DESACTIVAR (preparó 91, autorizó 94)', Number(rvr.activa) === 0 && rvh.accion === 'DESACTIVAR' && rvh.hecho_por === 91 && rvh.autorizado_por === 94 && rvh.cuenta_nueva_id === null, { rvr, rvh });
+    check('A09 revocación: la pantalla muestra el rol como pendiente', await contiene(`rol-${rol.rol}`, 'PENDIENTE'));
+    const revDir = { rol: rol.rol, vigenteDesde: '2026-12-22', motivo: 'Revocación directa sin autorizador', clave: `rev-nav-${Date.now()}` };
+    check('A09 revocación: la API rechaza un autorizador indicado por el cliente (400)', (await http(ctxA, 'POST', `${RO}/roles-control/revocar?entidad=${E}`, { ...revDir, autorizadoPor: 94 })).status === 400);
+    check('A09 revocación: la API rechaza sin autorización (≥400) y sin cambios', (await http(ctxA, 'POST', `${RO}/roles-control/revocar?entidad=${E}`, revDir)).status >= 400);
+    const aRv2 = await http(ctx94, 'POST', `${RA}?entidad=${E}`, { operacion: 'A09_REVOCACION', contenido: { rol: rol.rol, vigenteDesde: '2026-12-22', motivo: revDir.motivo } });
+    check('A09 revocación: revocar un rol ya revocado se rechaza (409) y la autorización sigue vigente', (await http(ctxA, 'POST', `${RO}/roles-control/revocar?entidad=${E}`, { ...revDir, autorizacionId: aRv2.json?.autorizacionId })).status === 409 && (await qd("SELECT estado FROM cont_autorizaciones_contenido_lab WHERE id=?", [aRv2.json.autorizacionId]))[0].estado === 'VIGENTE');
+    check('A09 revocación: otra empresa no revoca roles de esta entidad', (await http(ctxB, 'POST', `/api/empresas/qb/contabilidad/operaciones/roles-control/revocar?entidad=${E}`, { ...revDir, autorizacionId: aRv2.json.autorizacionId })).status >= 400 && Number((await qd("SELECT activa FROM cont_cuentas_rol WHERE empresa_id=1 AND entidad_id=? AND rol=?", [E, rol.rol]))[0].activa) === 0);
+    check('A09 revocación: usuario sin permisos no puede revocar', (await http(ctx93, 'POST', `${RO}/roles-control/revocar?entidad=${E}`, { ...revDir, autorizacionId: aRv2.json.autorizacionId })).status >= 400);
+    const dirR = { rol: rol.rol, cuentaId: Number(rol.cuenta_id), vigenteDesde: '2026-12-22', motivo: 'Restablece el rol tras la revocación', clave: `rol-nav-r-${Date.now()}` }, aRs = await http(ctx94, 'POST', `${RA}?entidad=${E}`, { operacion: 'A09_ROL', contenido: dirR });
+    check('A09 revocación: el rol se restablece con una nueva asignación autorizada', (await http(ctxA, 'POST', `${RO}/roles-control/asignar?entidad=${E}`, { ...dirR, autorizacionId: aRs.json?.autorizacionId })).status === 201 && Number((await qd("SELECT activa FROM cont_cuentas_rol WHERE empresa_id=1 AND entidad_id=? AND rol=?", [E, rol.rol]))[0].activa) === 1);
     // ---------- B14 ----------
     const [cg] = await qd("SELECT id FROM cont_cuentas WHERE empresa_id=1 AND entidad_id=? AND codigo='5101'", [E]), [cb] = await qd("SELECT id FROM cont_cuentas WHERE empresa_id=1 AND entidad_id=? AND codigo='1101'", [E]);
     const gasto0 = await saldo('5101'), aj0 = Number((await qd("SELECT COUNT(*) n FROM cont_ajustes_lab WHERE empresa_id=1 AND entidad_id=?", [E]))[0].n);

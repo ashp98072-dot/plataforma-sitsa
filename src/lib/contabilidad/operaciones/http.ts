@@ -1,5 +1,5 @@
 import { emitirAutorizacionContenidoLab, listarAutorizacionesContenidoLab, revocarAutorizacionContenidoLab } from "@/lib/contabilidad/autorizaciones-contenido-lab";
-import { asignarRolControladoLab, estadoRolesLab, historialRolLab, huellaContenidoRol } from "@/lib/contabilidad/cuentas-rol-control-lab";
+import { asignarRolControladoLab, estadoRolesLab, historialRolLab, huellaContenidoRevocacion, huellaContenidoRol, revocarRolControladoLab } from "@/lib/contabilidad/cuentas-rol-control-lab";
 import { huellaContenidoAjuste, huellaContenidoReverso, listarAjustesLab, registrarAjusteLab, revertirAjusteLab } from "@/lib/contabilidad/ajustes-contables-lab";
 import { NextResponse } from "next/server";
 import { requireTenantModulo } from "@/lib/tenant";
@@ -55,10 +55,11 @@ export async function operacionesHttp(req: Request, slug: string, ruta: string[]
     if (a === "roles-control" && !b && m === "GET") return json(await estadoRolesLab(e, ambito));
     if (a === "roles-control" && b === "historial" && m === "GET") return json({ historial: await historialRolLab(e, ambito, String(sp.get("rol") ?? "")) });
     if (a === "roles-control" && b === "asignar" && m === "POST") { const x = await cuerpo(req); sinAutorizadorCliente(x); return json(await asignarRolControladoLab(e, ambito, { rol: x.rol, cuentaId: x.cuentaId, vigenteDesde: x.vigenteDesde, motivo: x.motivo, autorizacionId: x.autorizacionId ?? 0, clave: x.clave }), 201); }
+    if (a === "roles-control" && b === "revocar" && m === "POST") { const x = await cuerpo(req); sinAutorizadorCliente(x); return json(await revocarRolControladoLab(e, ambito, { rol: x.rol, vigenteDesde: x.vigenteDesde, motivo: x.motivo, autorizacionId: x.autorizacionId ?? 0, clave: x.clave }), 201); }
     if (a === "autorizaciones" && !b && m === "GET") return json({ autorizaciones: await listarAutorizacionesContenidoLab(e, ambito) });
     if (a === "autorizaciones" && !b && m === "POST") {
       const x = await cuerpo(req), k = (x.contenido ?? {}) as Record<string, unknown>;
-      const huella = x.operacion === "A09_ROL" ? huellaContenidoRol(k as never) : x.operacion === "B14_AJUSTE" ? huellaContenidoAjuste(k as never) : x.operacion === "B14_REVERSO" ? huellaContenidoReverso(k as never) : "";
+      const huella = x.operacion === "A09_ROL" ? huellaContenidoRol(k as never) : x.operacion === "A09_REVOCACION" ? huellaContenidoRevocacion(k as never) : x.operacion === "B14_AJUSTE" ? huellaContenidoAjuste(k as never) : x.operacion === "B14_REVERSO" ? huellaContenidoReverso(k as never) : "";
       return json(await emitirAutorizacionContenidoLab(e, ambito, String(x.operacion), huella), 201);
     }
     if (a === "autorizaciones" && b === "revocar" && m === "POST") { const x = await cuerpo(req); return json(await revocarAutorizacionContenidoLab(e, ambito, Number(x.autorizacionId))); }

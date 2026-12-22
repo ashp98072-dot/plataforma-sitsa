@@ -69,6 +69,43 @@ export async function asignarRolControladoLab(empresaId: number, ambito: AmbitoC
   });
 }
 
+export type EntradaRevocacion = { rol: unknown; vigenteDesde: unknown; motivo: unknown; autorizacionId?: unknown; clave: unknown };
+/** Huella del CONTENIDO de una revocación (sin autorizador): liga la autorización de la segunda persona. */
+export const huellaContenidoRevocacion = (d: { rol: unknown; vigenteDesde: unknown; motivo: unknown }) => huellaContenido("A09_REVOCACION", [String(d.rol), String(d.vigenteDesde), typeof d.motivo === "string" ? d.motivo.trim() : d.motivo]);
+
+/**
+ * A09 (MIL-CONSOL-12): REVOCACIÓN de la cuenta asignada a un rol. Desactiva la fila vigente de cont_cuentas_rol (no la borra) y deja historial insert-only (DESACTIVAR).
+ * No toca asientos históricos. Mientras el rol esté revocado, todo escritor que lo necesite se detiene sin efectos parciales (resolverCuentaPorRol exige rol activo)
+ * hasta que otra asignación autorizada lo restablezca. Toma el MISMO bloqueo de fila del rol que los escritores contables, por lo que se serializa con ellos.
+ * La vigencia es un dato de registro: el mecanismo existente de roles no tiene versiones por fecha y la desactivación rige desde que se confirma.
+ */
+export async function revocarRolControladoLab(empresaId: number, ambito: AmbitoContable, d: EntradaRevocacion) {
+  const rol = String(d.rol); if (!ROLES.includes(rol)) throw new ErrorOperaciones("Rol desconocido.", "ROL_DESCONOCIDO", 400);
+  const autorizacionId = Number(d.autorizacionId);
+  if (!Number.isSafeInteger(autorizacionId) || autorizacionId < 1) throw new ErrorOperaciones("Autorización inválida.", "CAMPO_INVALIDO", 400);
+  const vigente = iso(d.vigenteDesde), motivo = txt(d.motivo, "Motivo", 5, 300), clave = txt(d.clave, "Clave de operación", 8, 80);
+  if (!/^[A-Za-z0-9_-]{8,80}$/.test(clave)) throw new ErrorOperaciones("Clave de operación inválida.", "CAMPO_INVALIDO", 400);
+  const huella = createHash("sha256").update(JSON.stringify(["REVOCAR", rol, vigente, motivo, `aut:${autorizacionId}`])).digest("hex");
+  return conTx(async c => {
+    await bloquearAmbito(c, empresaId, ambito, true);
+    await exigirGestionTx(c, empresaId, ambito, "gestion");
+    if (!(await esLaboratorioTx(c))) throw new ErrorOperaciones("Funcionalidad de laboratorio: la base no está marcada como laboratorio.", "LABORATORIO_NO_DISPONIBLE", 404);
+    const [previa] = await c.query<RowDataPacket[]>("SELECT id, huella FROM cont_cuentas_rol_hist_lab WHERE empresa_id=? AND entidad_id=? AND clave=? FOR UPDATE", [empresaId, ambito.entidadId, clave]);
+    if (previa.length) { if (previa[0].huella !== huella) throw new ErrorOperaciones("La clave ya se usó con otro contenido.", "CLAVE_REUTILIZADA"); return { historialId: Number(previa[0].id), repetido: true }; }
+    const autorizadoPor = await consumirAutorizacionTx(c, empresaId, ambito.entidadId, autorizacionId, "A09_REVOCACION", huellaContenidoRevocacion({ rol, vigenteDesde: vigente, motivo }), ambito.usuarioId);
+    const b = await autorizarFiscalB1Tx(c, { usuarioId: autorizadoPor, empresaId, entidadId: ambito.entidadId, accion: "aprobacion" });
+    if (!b.permitido) throw new ErrorOperaciones("Quien autoriza no tiene autorización fiscal vigente.", "AUTORIZADOR_SIN_B1", 403);
+    const [act] = await c.query<RowDataPacket[]>("SELECT cuenta_id, activa FROM cont_cuentas_rol WHERE empresa_id=? AND entidad_id=? AND rol=? FOR UPDATE", [empresaId, ambito.entidadId, rol]);
+    if (!act[0] || Number(act[0].activa) !== 1) throw new ErrorOperaciones("El rol no tiene una cuenta vigente que revocar.", "ROL_SIN_ASIGNACION", 409);
+    const anterior = Number(act[0].cuenta_id);
+    await c.execute("UPDATE cont_cuentas_rol SET activa=0 WHERE empresa_id=? AND entidad_id=? AND rol=?", [empresaId, ambito.entidadId, rol]);
+    const [r] = await c.execute("INSERT INTO cont_cuentas_rol_hist_lab (empresa_id, entidad_id, rol, accion, cuenta_anterior_id, cuenta_nueva_id, vigente_desde, motivo, hecho_por, autorizado_por, clave, huella) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
+      [empresaId, ambito.entidadId, rol, "DESACTIVAR", anterior, null, vigente, motivo, ambito.usuarioId, autorizadoPor, clave, huella]) as unknown as [{ insertId: number }];
+    await registrarAuditoriaTx(c, { empresaId, usuario: String(ambito.usuarioId), modulo: "contabilidad", accion: "cuenta_rol_revocada", detalle: JSON.stringify({ entidadId: ambito.entidadId, rol, anterior, vigente, autorizadoPor }) });
+    return { historialId: Number(r.insertId), repetido: false };
+  });
+}
+
 export async function historialRolLab(empresaId: number, ambito: AmbitoContable, rol: string) {
   return conTx(async c => {
     const b = await autorizarFiscalB1Tx(c, { usuarioId: ambito.usuarioId, empresaId, entidadId: ambito.entidadId, accion: "consulta" });

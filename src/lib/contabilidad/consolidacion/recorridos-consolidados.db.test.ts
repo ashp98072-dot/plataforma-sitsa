@@ -110,7 +110,7 @@ import { diferenciaCarteraMayor } from "@/lib/contabilidad/notas/diferencia-cart
 import { POLITICA_SIN_APROBAR, puedeContabilizar } from "@/lib/contabilidad/notas/contrato-contabilizacion";
 import { emitirAutorizacionContenidoLab, listarAutorizacionesContenidoLab, revocarAutorizacionContenidoLab } from "@/lib/contabilidad/autorizaciones-contenido-lab";
 import { huellaContenidoAjuste, huellaContenidoReverso } from "@/lib/contabilidad/ajustes-contables-lab";
-import { estadoRolesLab, huellaContenidoRol } from "@/lib/contabilidad/cuentas-rol-control-lab";
+import { estadoRolesLab, huellaContenidoRevocacion, huellaContenidoRol, revocarRolControladoLab } from "@/lib/contabilidad/cuentas-rol-control-lab";
 import { crearProgramacionPagos, transicionarProgramacionPagos } from "@/lib/contabilidad/cxp/programacion-pagos";
 import { proyeccionFlujoAExcel, proyeccionFlujoLab } from "@/lib/contabilidad/reportes/flujo-efectivo-lab";
 import { historialImportaciones, importarExtractoMapeado, previsualizarExtracto } from "@/lib/tesoreria/importar-extracto-mapeado";
@@ -2596,6 +2596,65 @@ describe.skipIf(!habilitado)("MIL-CONSOL-01 E: recorridos de negocio sobre el es
         await asignarRolControladoLab(1, CA, { ...c2, autorizacionId: ar10.autorizacionId, clave: clave("rol") });
       }
     }
+  }, 180000);
+
+  it("A09 revocación (MIL-CONSOL-12 D): autorización independiente ligada al contenido, historial insert-only, idempotencia, aislamiento, bloqueo sin efectos parciales del escritor que necesita el rol y concurrencia con la ejecución contable", async () => {
+    const CA94 = { ...CA, usuarioId: 94 }, CA93 = { ...CA, usuarioId: 93 }, CB = { ...CA, entidadId: 11 };
+    const rol = "CLIENTES", cuentaVigente = Number((await q("SELECT cuenta_id FROM cont_cuentas_rol WHERE empresa_id=1 AND entidad_id=10 AND rol=? AND activa=1", [rol]))[0].cuenta_id);
+    const c = { rol, vigenteDesde: "2026-12-22", motivo: "Retiro de la cuenta del rol por revisión" }, hu = huellaContenidoRevocacion(c);
+    const histN = () => conteo("cont_cuentas_rol_hist_lab", "entidad_id=10 AND rol='CLIENTES'");
+    const h0 = await histN(), otraEntidad = await conteo("cont_cuentas_rol", "entidad_id=11 AND activa=1");
+    // 1. sin autorización → rechazo; el cliente no indica autorizador; la misma persona no autoriza; sin permisos no autoriza
+    await expect(revocarRolControladoLab(1, CA, { ...c, autorizacionId: 0, clave: clave("rev") })).rejects.toMatchObject({ codigo: "CAMPO_INVALIDO" });
+    await expect(revocarRolControladoLab(1, CA, { ...c, autorizacionId: 999999, clave: clave("rev") })).rejects.toMatchObject({ codigo: "AUTORIZACION_NO_ENCONTRADA" });
+    await expect(emitirAutorizacionContenidoLab(1, CA93, "A09_REVOCACION", hu)).rejects.toBeTruthy();
+    const propia = await emitirAutorizacionContenidoLab(1, { ...CA, usuarioId: 92 }, "A09_REVOCACION", hu);
+    await expect(revocarRolControladoLab(1, { ...CA, usuarioId: 92 }, { ...c, autorizacionId: propia.autorizacionId, clave: clave("rev") })).rejects.toMatchObject({ codigo: "AUTORIZACION_INDEPENDIENTE" });
+    // 2. contenido distinto → no coincide; otra entidad no la puede consumir; nada cambia
+    await expect(revocarRolControladoLab(1, CA, { ...c, motivo: "Motivo distinto del autorizado", autorizacionId: propia.autorizacionId, clave: clave("rev") })).rejects.toMatchObject({ codigo: "AUTORIZACION_NO_COINCIDE" });
+    await expect(revocarRolControladoLab(1, CB, { ...c, autorizacionId: propia.autorizacionId, clave: clave("rev") })).rejects.toBeDefined();
+    await expect(revocarRolControladoLab(2, { ...CA, empresaId: 2, entidadId: 20, usuarioId: 98 } as never, { ...c, autorizacionId: propia.autorizacionId, clave: clave("rev") })).rejects.toBeDefined();
+    expect(await histN()).toBe(h0);
+    expect(Number((await q("SELECT activa FROM cont_cuentas_rol WHERE empresa_id=1 AND entidad_id=10 AND rol=?", [rol]))[0].activa)).toBe(1);
+    // 3. revocación autorizada; idempotente por clave; la autorización queda consumida
+    const k = clave("rev"), r1 = await revocarRolControladoLab(1, CA, { ...c, autorizacionId: propia.autorizacionId, clave: k });
+    expect(r1.repetido).toBe(false);
+    expect((await revocarRolControladoLab(1, CA, { ...c, autorizacionId: propia.autorizacionId, clave: k })).repetido).toBe(true);
+    await expect(revocarRolControladoLab(1, CA, { ...c, motivo: "Otro motivo con la misma clave", autorizacionId: propia.autorizacionId, clave: k })).rejects.toMatchObject({ codigo: "CLAVE_REUTILIZADA" });
+    expect(await histN()).toBe(h0 + 1);
+    const hist = await historialRolLab(1, CA, rol);
+    expect(hist[hist.length - 1]).toMatchObject({ accion: "DESACTIVAR", anterior: cuentaVigente, nueva: null, hechoPor: 91, autorizadoPor: 92 });
+    expect(Number((await q("SELECT activa FROM cont_cuentas_rol WHERE empresa_id=1 AND entidad_id=10 AND rol=?", [rol]))[0].activa)).toBe(0);
+    expect(await conteo("cont_cuentas_rol", "entidad_id=11 AND activa=1")).toBe(otraEntidad);   // otra entidad intacta
+    await expect(q("UPDATE cont_cuentas_rol_hist_lab SET motivo='x' WHERE entidad_id=10")).rejects.toBeTruthy();   // historial insert-only
+    // revocar de nuevo un rol ya revocado → sin asignación
+    const a2 = await emitirAutorizacionContenidoLab(1, CA94, "A09_REVOCACION", hu);
+    await expect(revocarRolControladoLab(1, CA, { ...c, autorizacionId: a2.autorizacionId, clave: clave("rev") })).rejects.toMatchObject({ codigo: "ROL_SIN_ASIGNACION" });
+    expect((await listarAutorizacionesContenidoLab(1, CA94)).find(x => x.id === a2.autorizacionId)?.estado).toBe("VIGENTE");   // la transacción falló: no se consumió
+    // 4. un escritor que necesita el rol se bloquea SIN efectos parciales; los asientos históricos no cambian
+    const antes = { asientos: await conteo("cont_asientos", "entidad_id=10"), det: await conteo("cont_asiento_detalle", "entidad_id=10"), saldoCli: await saldo(A, "1201") };
+    const idBorrador = await facturaCertificada("2026-12-22", 200);
+    const fallida = await emitirFactura(actorCobro, idBorrador, { numeroFactura: `F-C-${++nFac}` });
+    expect(fallida.ok).toBe(false);
+    expect({ asientos: await conteo("cont_asientos", "entidad_id=10"), det: await conteo("cont_asiento_detalle", "entidad_id=10"), saldoCli: await saldo(A, "1201") }).toEqual(antes);
+    // 5. restablecer con una nueva asignación autorizada: el escritor vuelve a funcionar
+    const re = { rol, cuentaId: cuentaVigente, vigenteDesde: "2026-12-22", motivo: "Restablece la cuenta del rol revocado" }, ar = await emitirAutorizacionContenidoLab(1, CA94, "A09_ROL", huellaContenidoRol(re));
+    expect((await asignarRolControladoLab(1, CA, { ...re, autorizacionId: ar.autorizacionId, clave: clave("rol") })).repetido).toBe(false);
+    expect(Number((await q("SELECT activa FROM cont_cuentas_rol WHERE empresa_id=1 AND entidad_id=10 AND rol=?", [rol]))[0].activa)).toBe(1);
+    const ok = await emitirFactura(actorCobro, idBorrador, { numeroFactura: `F-C-${++nFac}` });
+    expect(ok.ok, JSON.stringify(ok)).toBe(true);
+    // 6. concurrencia: revocación vs emisión contable → resultado consistente (la emisión o está completa o no existe) y rol revocado al final
+    const id2 = await facturaCertificada("2026-12-22", 300), a3 = await emitirAutorizacionContenidoLab(1, CA94, "A09_REVOCACION", hu);
+    const asi0 = await conteo("cont_asientos", "entidad_id=10");
+    const [rv, em] = await Promise.all([revocarRolControladoLab(1, CA, { ...c, autorizacionId: a3.autorizacionId, clave: clave("rev") }).then(() => "ok", e => (e as { codigo?: string }).codigo ?? String(e)), emitirFactura(actorCobro, id2, { numeroFactura: `F-C-${++nFac}` })]);
+    expect(rv).toBe("ok");
+    const asi1 = await conteo("cont_asientos", "entidad_id=10"), estado = String((await q("SELECT estado_admin FROM fact_facturas WHERE id=?", [id2]))[0].estado_admin);
+    if (em.ok) { expect(asi1).toBeGreaterThan(asi0); expect(estado).toBe("Emitida"); } else { expect(asi1).toBe(asi0); }
+    expect(Number((await q("SELECT activa FROM cont_cuentas_rol WHERE empresa_id=1 AND entidad_id=10 AND rol=?", [rol]))[0].activa)).toBe(0);
+    // restablece para no alterar otros recorridos
+    const re2 = { ...re, motivo: "Restablece la cuenta tras la prueba" }, ar2 = await emitirAutorizacionContenidoLab(1, CA94, "A09_ROL", huellaContenidoRol(re2));
+    await asignarRolControladoLab(1, CA, { ...re2, autorizacionId: ar2.autorizacionId, clave: clave("rol") });
+    expect((await emitirFactura(actorCobro, id2, { numeroFactura: `F-C-${++nFac}` })).ok || em.ok).toBe(true);
   }, 180000);
 
   it("G14 (MIL-CONSOL-11 D): proyección de flujo de efectivo — vencimientos, parciales, cobros realizados, reversión, programación sin duplicar, sin vencimiento aparte, monedas separadas, informativa y aislada", async () => {
