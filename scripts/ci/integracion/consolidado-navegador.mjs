@@ -807,7 +807,7 @@ try {
     const cliente = await http(ctxA, 'POST', `${RO}?entidad=${E}`, { ...cuerpoAj, autorizadoPor: 94 });
     check('B14: el cliente NO puede indicar al autorizador (400, sin efectos)', cliente.status === 400, cliente.json);
     const sinAut = await http(ctxA, 'POST', `${RO}?entidad=${E}`, cuerpoAj);
-    check('B14: sin autorización de una segunda persona no se registra el ajuste', sinAut.status >= 400, sinAut.json);
+    check('B14: sin autorización de una segunda persona no se registra el ajuste (rechazo 4xx, nunca 5xx)', sinAut.status >= 400 && sinAut.status < 500, { st: sinAut.status, json: sinAut.json });
     const cons = { ...cuerpoAj }; const autAj = await http(ctx94, 'POST', `${RA}?entidad=${E}`, { operacion: 'B14_AJUSTE', contenido: cons });
     check('B14: la segunda persona emite la autorización desde su propia sesión (94)', autAj.status === 201 && autAj.json?.autorizacionId > 0, autAj.json);
     const prop = await http(ctx94, 'POST', `${RO}?entidad=${E}`, { ...cuerpoAj, autorizacionId: autAj.json.autorizacionId });
@@ -1269,4 +1269,5 @@ try {
   fs.writeFileSync(`${out}/resultados.json`, JSON.stringify(result, null, 2));
   await browser?.close().catch(() => {}); next?.kill('SIGTERM'); await root.end().catch(() => {});
 }
+{ const f5 = result.http.filter(h => h.status >= 500); result.http5xxFinales = f5; if (f5.length) { console.log('RESPUESTAS 5xx FINALES (tras los reintentos permitidos):', JSON.stringify(f5.slice(0, 20))); process.exitCode = 1; } }
 console.log(JSON.stringify({ ok: result.ok, pruebas: result.pruebas.length, capturas: result.capturas.length, montos: result.montos }));
