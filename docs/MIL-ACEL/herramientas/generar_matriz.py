@@ -1146,6 +1146,54 @@ for _f in FILAS:
         _f["pend"] = (str(_f.get("pend", "")) + " | MIL-CONSOL-12: recorrido Playwright ACREDITADO en CI (SHA bcc5d10e, grupo " + _ACRED[_f["id"]] + "); sigue sin aprobación de negocio ni homologación real.").strip(" |")
 CAMBIOS += [("2026-12-22", ",".join(_ACRED), "MIL-CONSOL-12: Playwright acreditado en CI por grupo (bcc5d10e); sin cambio de clase")]
 
+# ---- MIL-CONSOL-13: cierre de controles financieros y ampliación funcional (laboratorio; ver MIL-CONSOL-13-ENTREGA.md) ----
+_C13_PAN = "src/components/contabilidad/operaciones-pantalla.tsx"
+_A31 = {
+ "F06": (3, "Solicitudes y autorización de pago (laboratorio): solicitud → revisión (otra persona) → autorización de una tercera persona LIGADA al hash del contenido (F06_PAGO_AUTORIZAR, un solo uso) → programación → ejecución por Tesorería con clave determinista (sin doble ejecución) → conciliación → Mayor; sin movimientos bancarios ni asientos antes de la ejecución; revocación/cancelación con motivo; permiso retirado tras abrir la pantalla y antes de ejecutar se rechaza. Pruebas MariaDB; API; pantalla; sección Playwright. La política de montos/niveles NO está aprobada (política sintética conservadora).", dict(arch="src/lib/contabilidad/cxp/programacion-pagos.ts;src/lib/contabilidad/autorizaciones-contenido-lab.ts;src/components/contabilidad/cxp-programacion-panel.tsx;sql/mil-cxp-programacion-pagos-lab.sql", pruebas=_CONS)),
+ "A10": (None, "MIL-CONSOL-13: reglas fiscales VERSIONADAS por entidad (tasa/redondeo/cuenta, vigencias sin solape, autorización independiente ligada al contenido A10_REGLA_AUTORIZAR, anulación/revocación con motivo, historial insert-only, prevalidación, exigencia por tipo); compras y ventas BLOQUEAN si falta la regla obligatoria y conservan la versión aplicada. Solo tasas SINTÉTICAS: no se habilitan impuestos ni retenciones reales. Sin cambio de clase: faltan notas de crédito/débito y la ratificación contable.", dict(arch="src/lib/contabilidad/reglas-fiscales-lab.ts;src/components/contabilidad/reglas-fiscales-panel.tsx;sql/mil-reglas-fiscales-lab.sql", pruebas=_CONS)),
+ "D13": (None, "MIL-CONSOL-13: IVA de compras y de ventas con la versión de regla vigente a la fecha del documento (trazabilidad en cont_regla_fiscal_aplicacion_lab); solo redondeo HALF_UP en ventas. Sin cambio de clase: reglas no aprobadas y notas NC/ND sin enganchar.", dict(arch="src/lib/contabilidad/reglas-fiscales-lab.ts", pruebas=_CONS)),
+ "A14": (None, "MIL-CONSOL-13: evidencia de segregación de funciones en F06 (preparador ≠ revisor ≠ autorizador ≠ ejecutor), A10, C02 y B14/A09, con pruebas de revocación entre la apertura de la pantalla y la operación (P0-B). Sigue siendo política sintética conservadora: NO ratificada por la administración.", dict(arch="src/lib/contabilidad/autorizaciones-contenido-lab.ts", pruebas=_CONS)),
+ "A15": (None, "MIL-CONSOL-13: operaciones por contenido ampliadas (F06_PAGO_AUTORIZAR, A10_REGLA_AUTORIZAR, C02_OC_AUTORIZAR); el cliente no puede indicar al autorizador (400); la autorización se consume una vez y un cambio posterior del contenido la invalida.", dict(arch="src/lib/contabilidad/autorizaciones-contenido-lab.ts", pruebas=_CONS)),
+ "R03": (None, "MIL-CONSOL-13: permiso por empresa/entidad probado con revocación de B1 y de membresía entre la autorización y la ejecución (B14, A10, F06) y con operaciones directas por API. La política de permisos por entidad sigue sin ratificarse (clase 8).", dict(arch="", pruebas=_CONS)),
+ "O05": (3, "Constancias INTERNAS de retención de ISR a proveedores (laboratorio): solo desde retenciones ya registradas por escritores acreditados (cxp_facturas con ISR y REGISTRADA), sin recalcular ni crear segunda retención ni asiento; leyenda visible «documento sintético sin validez fiscal»; número CRL-<entidad>-<seq>; control de duplicado; anulación con B1 de aprobación y motivo; conciliación con la retención de origen; descarga. Pruebas MariaDB; API; pantalla; sección Playwright. NO es constancia SAT ni formato oficial.", dict(arch="src/lib/contabilidad/constancias-retencion-lab.ts;src/components/contabilidad/constancias-retencion-panel.tsx;sql/mil-constancias-retencion-lab.sql", pruebas=_CONS)),
+ "D24": (3, "Envío controlado de documentos (laboratorio): bandeja de salida con proveedor de correo SIMULADO (no se envía correo real), destinatario explícito, vista previa con adjunto y huella, idempotencia por clave+huella, intentos registrados, reintento manual acotado a 3, nunca reenvía lo ENVIADO, cancelación con motivo; no crea facturas, cobros ni asientos. Pruebas MariaDB; API; pantalla; sección Playwright. SMTP real pendiente (externo).", dict(arch="src/lib/contabilidad/envio-documentos-lab.ts;src/components/contabilidad/envio-documentos-panel.tsx;sql/mil-envio-documentos-lab.sql", pruebas=_CONS)),
+ "D04": (3, "Facturación recurrente (laboratorio) como CICLO PERIÓDICO por cliente: definición (periodicidad, vigencia, IVA explícito), vista previa del período, generación MANUAL de un BORRADOR con el escritor existente de facturas (viajes cerrados pendientes del período), un solo borrador por período (UNIQUE + reserva), pausa/reanudación/cancelación con motivo e historial; nunca emite, certifica, contabiliza ni cobra; no hay planificador automático (el escritor de facturas está atado a viajes, por lo que no existen borradores de solo concepto). Pruebas MariaDB; API; pantalla; sección Playwright. La política de uso real en Milenium sigue sin medirse.", dict(arch="src/lib/contabilidad/facturacion-recurrente-lab.ts;src/components/contabilidad/facturacion-recurrente-panel.tsx;sql/mil-facturacion-recurrente-lab.sql", pruebas=_CONS)),
+ "C02": (3, "Órdenes de compra (laboratorio): requerimiento autorizado opcional → OC → autorización de otra persona ligada al contenido (C02_OC_AUTORIZAR; modificar la OC la invalida) → recepción parcial/total inmutable e idempotente (nunca por encima de lo pedido) → vínculo con la factura CxP ya registrada hasta el valor recibido; la OC NO crea gasto, obligación, asiento ni compromiso contable. Pruebas MariaDB; API; pantalla; sección Playwright. Falta confirmar con Milenium si emite OC y su volumen.", dict(arch="src/lib/contabilidad/ordenes-compra-lab.ts;src/components/contabilidad/ordenes-compra-panel.tsx;sql/mil-ordenes-compra-lab.sql", pruebas=_CONS)),
+ "D11": (3, "MIL-CONSOL-13 (corrección de clasificación documentada): su criterio original («reconsulta idempotente sin doble certificación») ya se cumple en laboratorio con código, pantalla, pruebas MariaDB y Playwright acreditado (bcc5d10e); igual que D08, la fila es «implementada pero no integrada» porque el certificador es SIMULADO. No equivale a homologación con INFILE.", dict(arch="src/lib/fel/reconciliacion-laboratorio.ts", pruebas=_CONS)),
+ "D12": (3, "MIL-CONSOL-13 (corrección de clasificación documentada): su criterio original («serie por emisor») ya se cumple en laboratorio (resumen por emisor/ambiente/serie, unicidad por constraints, pantalla, MariaDB y Playwright acreditado en bcc5d10e). Sin política de correlativo ni certificador real; no equivale a homologación con INFILE.", dict(arch="src/lib/fel/numeracion.ts", pruebas=_CONS)),
+ "R08": (None, "MIL-CONSOL-13: escenario de carga configurable ampliado (cartera, antigüedad, estados de cuenta, CxP, Mayor de clientes/proveedores/bancos, balance, resultados, flujo de efectivo, extracto y conciliación bancaria). Con 2.000 facturas, 1.200 cobros, 1.000 facturas CxP y 500 líneas de extracto todas las consultas respondieron en ≤ 314 ms; no hubo consultas lentas que corregir. NO representa el volumen real de Milenium: la clase no cambia.", dict(arch="", pruebas=_CONS)),
+}
+for _f in FILAS:
+    if _f["id"] in _A31:
+        c, txt, extra = _A31[_f["id"]]
+        if c is not None:
+            _f["clase"] = c
+        _f["pend"] = (str(_f.get("pend", "")) + " | MIL-CONSOL-13: " + txt).strip(" |")
+        for kk in ("arch", "pruebas"):
+            previo = str(_f.get(kk, "") or "")
+            _f[kk] = ";".join(x for x in dict.fromkeys((previo + ";" + extra[kk]).strip(";").split(";")) if x)
+# Dependencias genéricas de Codex → hechos concretos (sin tocar el código ni la rama de Codex)
+_PRECISION = {
+ "B19": ("Falta integrar escritores CxC/CxP (Codex) y política", "Escritor concreto sin integrar: el cobro de CxC (src/lib/facturacion/cobros.ts) rechaza la moneda extranjera (MONEDA_NO_SOPORTADA) y ningún escritor convierte obligaciones; lo bloquea la política cambiaria (decisión de negocio), no una dependencia técnica de Codex"),
+ "B20": ("Falta enlazar los escritores de Codex", "Enlace de escritores resuelto en MIL-CONSOL-04 (trazabilidad asiento→origen)"),
+ "B12": ("el cierre del período lo opera Codex (operarPeriodo)", "el cierre del período lo opera operarPeriodo (escritor existente, ya cubierto por el recorrido E6)"),
+ "E11": ("Pendiente: aplicación a cobros (Codex), política contable y homologación.", "La aplicación a cobros YA usa el escritor real (cobros.ts con chequeRecibidoId, vínculo cxc_cheque_cobro_lab) y está probada en MariaDB; falta el recorrido de navegador cheque acreditado → cobro → Mayor, la política contable y la homologación."),
+}
+for _f in FILAS:
+    if _f["id"] in _PRECISION:
+        a, b = _PRECISION[_f["id"]]
+        if a in _f.get("pend", ""):
+            _f["pend"] = _f["pend"].replace(a, b)
+CAMBIOS += [
+  ("2026-12-22", "F06", "MIL-CONSOL-13: clase 8 → 3 (flujo completo de solicitud→autorización por contenido→ejecución en laboratorio; política de montos sin aprobar)"),
+  ("2026-12-22", "O05,D24", "MIL-CONSOL-13: clase 6 → 3 (laboratorio con pruebas MariaDB; sin documento fiscal real ni SMTP real)"),
+  ("2026-12-22", "D04", "MIL-CONSOL-13: clase 7 → 3 (borradores periódicos manuales; sin planificador ni emisión automática)"),
+  ("2026-12-22", "C02", "MIL-CONSOL-13: clase 10 → 3 (OC en laboratorio; falta confirmar uso real en Milenium)"),
+  ("2026-12-22", "D11,D12", "MIL-CONSOL-13: clase 5 → 3, corrección documentada contra su criterio original (código + pruebas + Playwright acreditado); certificador simulado, sin homologación INFILE"),
+  ("2026-12-22", "A10,D13,A14,A15,R03,R08", "MIL-CONSOL-13: evidencia añadida sin cambio de clase"),
+  ("2026-12-22", "B19,B20,B12,E11", "MIL-CONSOL-13: se retira la dependencia genérica de Codex y se nombra el escritor/recorrido concreto"),
+]
+
 
 def _verificar_rutas():
     faltan = []

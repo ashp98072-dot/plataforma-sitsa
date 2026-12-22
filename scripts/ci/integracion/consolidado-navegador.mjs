@@ -95,6 +95,8 @@ try {
   const abrirTab = async (nombre, etiquetaEntidad = 'Entidad fiscal') => { for (let i = 0; i < 3; i++) { try { await page.getByRole('tab', { name: nombre }).click({ timeout: 20000 }); return; } catch (e) { if (i === 2) throw e; console.log(`AVISO pestaña «${nombre}» no disponible; recarga ${i + 1}`); await page.reload({ waitUntil: 'domcontentloaded', timeout: T }).catch(async () => { console.log('AVISO la recarga fue abortada por un refresco completo de next dev; se espera la carga'); await page.waitForLoadState('domcontentloaded', { timeout: T }); }); await page.getByLabel(etiquetaEntidad).selectOption(String(E)); } } };
   // Sección de LECTURA del navegador: si el servidor de desarrollo recarga la página a mitad de camino, se reubica y se repite la sección completa (los controles que fallaron se descartan del conteo)
   const enSeccion = async (nombre, fn) => { if (!G(GRUPO_DE[nombre] ?? 'contab')) return; await fn(); result.secciones = [...(result.secciones ?? []), nombre]; };   // un solo intento: un fallo funcional no se oculta con reintentos de sección
+  // El usuario 92 de la base sintética es de SOLO LECTURA en el módulo (puede_editar=0): para las secciones donde actúa como revisor/autorizador por pantalla y API se le concede edición del módulo SOLO mientras dura la sección (base desechable de CI) y se restituye siempre. B1 no se toca: sigue siendo lo que decide.
+  const con92Edicion = async fn => { await root.query("UPDATE usuario_modulo SET puede_editar=1 WHERE usuario_id=92 AND empresa_id IS NULL AND modulo='contabilidad'"); try { return await fn(); } finally { await root.query("UPDATE usuario_modulo SET puede_editar=0 WHERE usuario_id=92 AND empresa_id IS NULL AND modulo='contabilidad'"); } };
   // Reintento SOLO de lecturas, o de escrituras con contrato de idempotencia acreditado (clave+contenido o huella: repetir devuelve el mismo resultado o CLAVE_REUTILIZADA, nunca duplica). Cada reintento queda en result.reintentos.
   const http = async (ctx, metodo, ruta, data, opc = {}) => { let r, j = null; const idem = metodo === 'GET' || opc.idempotente === true || (data && typeof data === 'object' && (data.claveIdempotencia || data.clave)); for (let i = 0; i < 3; i++) { try { r = await ctx.request.fetch(`${BASE}${ruta}`, { method: metodo, data, timeout: T, headers: { 'content-type': 'application/json' } }); } catch (e) { if (!idem || !/ECONNRESET|socket hang up/.test(String(e)) || i === 2) throw e; (result.reintentos ??= []).push({ metodo, ruta: ruta.split('?')[0], status: 'ECONNRESET', intento: i + 1 }); console.log(`AVISO ${metodo} ${ruta.split('?')[0]} → ECONNRESET; reintento idempotente ${i + 1}`); await new Promise(res => setTimeout(res, 2500)); continue; } j = null; try { j = await r.json(); } catch { /* sin cuerpo */ } if (!idem || !(r.status() >= 500 && (j === null || metodo !== 'GET'))) break; (result.reintentos ??= []).push({ metodo, ruta: ruta.split('?')[0], status: r.status(), intento: i + 1 }); console.log(`AVISO ${metodo} ${ruta.split('?')[0]} → ${r.status()}; reintento idempotente ${i + 1}`); await new Promise(res => setTimeout(res, 2500)); } result.http.push({ metodo, ruta: ruta.split('?')[0], status: r.status() }); return { status: r.status(), json: j, resp: r }; };
 
@@ -1133,7 +1135,7 @@ try {
 
   // C06 (MIL-CONSOL-12): devoluciones de compra desde la pantalla real, con acreditación única, reverso autorizado por una segunda persona, API y aislamiento
   // F06 (MIL-CONSOL-13 P0-A) + P0-B: solicitud → revisión → autorización independiente ligada al contenido → ejecución de Tesorería; permisos revocados DESPUÉS de abrir la pantalla
-  if (insumos.f06) await enSeccion('F06 solicitudes de pago', async () => {
+  if (insumos.f06) await enSeccion('F06 solicitudes de pago', () => con92Edicion(async () => {
     const [F1, F2] = insumos.f06.facturaIds, DES = insumos.f06.desembolsoId, PG = '/api/empresas/qa/contabilidad/operaciones/cxp/programacion', RA = '/api/empresas/qa/contabilidad/operaciones/autorizaciones';
     const mk = async u => { const c = await browser.newContext({ viewport: { width: 1440, height: 1000 } }); await c.addCookies([{ name: 'sitsa_session', value: await token(u, `u${u}`, 1, 'qa'), url: BASE }]); return c; };
     const c92 = await mk(92), c94 = await mk(94), c93 = await mk(93); const p92 = await c92.newPage(), p94 = await c94.newPage();
@@ -1202,9 +1204,9 @@ try {
     const otra = await http(ctxB, 'GET', `/api/empresas/qb/contabilidad/operaciones/cxp/programaciones?entidad=${E}`);
     check('F06: otra empresa no ve las solicitudes de pago (denegada o lista vacía)', [403, 404].includes(otra.status) || (otra.status === 200 && (otra.json?.programaciones ?? []).length === 0), { st: otra.status });
     await foto('f06-final');
-  });
+  }));
   // A10/D13 (MIL-CONSOL-13 P0-C): reglas fiscales SINTÉTICAS versionadas; autorización independiente; permiso de B1 revocado tras abrir la pantalla; bloqueo sin regla; versión aplicada a la compra
-  if (insumos) await enSeccion('A10/D13 reglas fiscales', async () => {
+  if (insumos) await enSeccion('A10/D13 reglas fiscales', () => con92Edicion(async () => {
     const RF = '/api/empresas/qa/contabilidad/operaciones/reglas-fiscales', RA = '/api/empresas/qa/contabilidad/operaciones/autorizaciones', FC = '/api/empresas/qa/contabilidad/cxp/facturas';
     const mk = async u => { const c = await browser.newContext({ viewport: { width: 1440, height: 1000 } }); await c.addCookies([{ name: 'sitsa_session', value: await token(u, `u${u}`, 1, 'qa'), url: BASE }]); return c; };
     const c92 = await mk(92), c94 = await mk(94), c93 = await mk(93); const p92 = await c92.newPage(), p94 = await c94.newPage();
@@ -1274,7 +1276,7 @@ try {
       await foto('a10-final');
     } finally { await http(c94, 'PUT', `${RF}/exigencia?entidad=${E}`, { tipo: 'IVA_COMPRAS', activa: false }); }
     check('A10: la exigencia del laboratorio quedó desactivada para el resto de los recorridos', Number((await qd("SELECT COUNT(*) n FROM cont_regla_fiscal_exigencia_lab WHERE empresa_id=1 AND entidad_id=? AND activa=1", [E]))[0].n) === 0);
-  });
+  }));
   // O05 (MIL-CONSOL-13 P1-A): constancias INTERNAS de retención de ISR (documento sintético sin validez fiscal)
   if (insumos.o05) await enSeccion('O05 constancias de retención', async () => {
     const CO = '/api/empresas/qa/contabilidad/operaciones/constancias-retencion', [FA, FB, FC] = insumos.o05.facturaIds;
@@ -1414,7 +1416,7 @@ try {
   if (insumos.clienteId) await enSeccion('C02 órdenes de compra', async () => {
     const OC = '/api/empresas/qa/contabilidad/operaciones/ordenes-compra', RA = '/api/empresas/qa/contabilidad/operaciones/autorizaciones', RF = '/api/empresas/qa/contabilidad/operaciones/reglas-fiscales', FC = '/api/empresas/qa/contabilidad/cxp/facturas';
     const mk = async u => { const c = await browser.newContext(); await c.addCookies([{ name: 'sitsa_session', value: await token(u, `u${u}`, 1, 'qa'), url: BASE }]); return c; };
-    const c92 = await mk(92), c93 = await mk(93), c94 = await mk(94);
+    const c93 = await mk(93), c94 = await mk(94);
     const cnt = async (t, w = 'entidad_id=10') => Number((await qd(`SELECT COUNT(*) n FROM ${t} WHERE ${w}`))[0].n);
     const abrirOp = async (pg, tab) => { await asegurar('/e/qa/contabilidad/operaciones'); await pg.goto(`${BASE}/e/qa/contabilidad/operaciones`, { waitUntil: 'domcontentloaded', timeout: T }); await pg.getByLabel('Entidad fiscal').selectOption(String(E)); await pg.getByRole('tab', { name: tab }).click({ timeout: 30000 }); };
     const estadoDe = async (pg, txt) => { const r = await esperarResultado(pg, txt); if (r !== 'ok') throw new Error(`Se esperaba «${txt}» y la pantalla mostró ${r}: ${JSON.stringify({ alertas: await pg.getByRole('alert').allInnerTexts().catch(() => []) })}`); };
@@ -1431,21 +1433,21 @@ try {
     await page.getByTestId('oc-crear').click(); await estadoDe(page, 'Orden creada');
     const o1 = await oc('OC-NAV-1'); check('C02: la orden queda en BORRADOR y no crea facturas, asientos ni pagos', o1 && o1.estado === 'BORRADOR' && await cnt('cxp_facturas') === f0 && (await dom()).a === d0.a && (await dom()).p === d0.p, { o1 });
     await foto('c02-oc-borrador');
-    // autorización por contenido de OTRA persona (92 emite; 94 consume desde su sesión)
-    const sinAut = await http(c94, 'POST', `${OC}/transicion?entidad=${E}`, { ocId: o1.id, accion: 'autorizar', version: o1.version });
+    // autorización por contenido de OTRA persona (94 emite; 91 —quien consume— tiene B1 de aprobación)
+    const sinAut = await http(ctxA, 'POST', `${OC}/transicion?entidad=${E}`, { ocId: o1.id, accion: 'autorizar', version: o1.version });
     check('C02: autorizar sin autorización de otra persona se rechaza (400 AUTORIZACION_REQUERIDA)', sinAut.status === 400 && (await oc('OC-NAV-1')).estado === 'BORRADOR', sinAut);
-    const em = await http(c92, 'POST', `${RA}?entidad=${E}`, { operacion: 'C02_OC_AUTORIZAR', contenido: { ocId: o1.id } });
-    check('C02: 92 emite la autorización ligada al contenido de la orden (201)', em.status === 201 && em.json?.autorizacionId > 0, em);
-    const propia = await http(c92, 'POST', `${OC}/transicion?entidad=${E}`, { ocId: o1.id, accion: 'autorizar', version: o1.version, autorizacionId: em.json.autorizacionId });
+    const em = await http(c94, 'POST', `${RA}?entidad=${E}`, { operacion: 'C02_OC_AUTORIZAR', contenido: { ocId: o1.id } });
+    check('C02: 94 emite la autorización ligada al contenido de la orden (201)', em.status === 201 && em.json?.autorizacionId > 0, em);
+    const propia = await http(c94, 'POST', `${OC}/transicion?entidad=${E}`, { ocId: o1.id, accion: 'autorizar', version: o1.version, autorizacionId: em.json.autorizacionId });
     check('C02: el autorizador no consume su propia autorización (4xx)', propia.status >= 400 && propia.status < 500 && (await oc('OC-NAV-1')).estado === 'BORRADOR', propia);
-    // permiso retirado DESPUÉS de abrir la pantalla y ANTES de ejecutar (P0-B)
-    await root.query('UPDATE cont_fiscal_asignaciones SET vigente=0 WHERE empresa_id=1 AND entidad_id=? AND usuario_id=94', [E]);
-    try { const rev = await http(c94, 'POST', `${OC}/transicion?entidad=${E}`, { ocId: o1.id, accion: 'autorizar', version: o1.version, autorizacionId: em.json.autorizacionId });
-      check('C02/P0-B: con el permiso de 94 retirado la autorización se rechaza (4xx, nunca 5xx) y la orden sigue en BORRADOR', rev.status >= 400 && rev.status < 500 && (await oc('OC-NAV-1')).estado === 'BORRADOR', rev); }
-    finally { await root.query('UPDATE cont_fiscal_asignaciones SET vigente=1 WHERE empresa_id=1 AND entidad_id=? AND usuario_id=94', [E]); }
-    const au = await http(c94, 'POST', `${OC}/transicion?entidad=${E}`, { ocId: o1.id, accion: 'autorizar', version: o1.version, autorizacionId: em.json.autorizacionId });
-    check('C02: con el permiso restituido 94 autoriza la orden (AUTORIZADA, autorizada por 92)', au.status === 200 && (await oc('OC-NAV-1')).estado === 'AUTORIZADA' && (await oc('OC-NAV-1')).autorizado_por === 92, au);
-    const otra = await http(c94, 'POST', `${OC}/transicion?entidad=${E}`, { ocId: o1.id, accion: 'autorizar', version: o1.version + 1, autorizacionId: em.json.autorizacionId });
+    // permiso B1 retirado ANTES de ejecutar (P0-B): quien consume es 91
+    await root.query('UPDATE cont_fiscal_asignaciones SET vigente=0 WHERE empresa_id=1 AND entidad_id=? AND usuario_id=91', [E]);
+    try { const rev = await http(ctxA, 'POST', `${OC}/transicion?entidad=${E}`, { ocId: o1.id, accion: 'autorizar', version: o1.version, autorizacionId: em.json.autorizacionId });
+      check('C02/P0-B: con el B1 de 91 retirado la autorización se rechaza (4xx, nunca 5xx) y la orden sigue en BORRADOR', rev.status >= 400 && rev.status < 500 && (await oc('OC-NAV-1')).estado === 'BORRADOR', rev); }
+    finally { await root.query('UPDATE cont_fiscal_asignaciones SET vigente=1 WHERE empresa_id=1 AND entidad_id=? AND usuario_id=91', [E]); }
+    const au = await http(ctxA, 'POST', `${OC}/transicion?entidad=${E}`, { ocId: o1.id, accion: 'autorizar', version: o1.version, autorizacionId: em.json.autorizacionId });
+    check('C02: con el permiso restituido 91 consume la autorización y la orden queda AUTORIZADA (autorizada por 94)', au.status === 200 && (await oc('OC-NAV-1')).estado === 'AUTORIZADA' && (await oc('OC-NAV-1')).autorizado_por === 94, au);
+    const otra = await http(ctxA, 'POST', `${OC}/transicion?entidad=${E}`, { ocId: o1.id, accion: 'autorizar', version: o1.version + 1, autorizacionId: em.json.autorizacionId });
     check('C02: la autorización se consume UNA vez (reutilizarla se rechaza)', otra.status >= 400 && otra.status < 500, otra);
     // recepción por pantalla: parcial, exceso rechazado, total
     await page.reload({ waitUntil: 'domcontentloaded' }); await abrirOp(page, 'Órdenes de compra');
@@ -1471,7 +1473,7 @@ try {
     const o2 = await oc('OC-NAV-2'); await page.getByTestId('oc-motivo').fill('Duplicada en navegador'); await page.getByTestId(`oc-cancelar-${o2.id}`).click(); await estadoDe(page, 'Orden cancelada');
     check('C02: la orden cancelada queda CANCELADA y no ofrece más acciones', (await oc('OC-NAV-2')).estado === 'CANCELADA' && await page.getByTestId(`oc-recibir-${o2.id}`).count() === 0);
     const d1 = await dom(); check('C02: la OC no creó asientos ni pagos (solo las 2 facturas del escritor CxP)', d1.a === d0.a && d1.p === d0.p && await cnt('cxp_facturas') === f0 + 2, { d0, d1 });
-    await c92.close(); await c93.close(); await c94.close();
+    await c93.close(); await c94.close();
   });
   if (insumos.c06) await enSeccion('C06 devoluciones de compra', async () => {
     const F = insumos.c06.facturaId, DV = '/api/empresas/qa/contabilidad/operaciones/cxp/devoluciones';
