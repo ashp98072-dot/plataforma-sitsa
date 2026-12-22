@@ -20,6 +20,7 @@ import { conTx, exigirGestionTx } from "@/lib/contabilidad/estados/estados";
 import { esLaboratorioTx } from "@/lib/contabilidad/motor";
 import { ErrorOperaciones, reversarOperacion } from "@/lib/contabilidad/operaciones/operaciones";
 import { obligacionDeFacturaTx, lineasDeFacturaTx } from "@/lib/contabilidad/operaciones/vinculos-compra";
+import { revertirDesgloseNotaTx } from "@/lib/contabilidad/notas-reglas-fiscales-lab";
 import { registrarNotaCreditoCxp, TIPO_NOTA_CREDITO } from "./nota-credito";
 
 const idv = (v: unknown, n: string) => { const x = Number(v); if (!Number.isSafeInteger(x) || x < 1) throw new ErrorOperaciones(`${n} inválido.`, "CAMPO_INVALIDO", 400); return x; };
@@ -167,6 +168,7 @@ export async function revertirDevolucionCompraLab(empresaId: number, ambito: Amb
   return conTx(async c => {
     await facturaBloqueada(c, empresaId, ambito.entidadId, facturaId);
     await exigirGestionTx(c, empresaId, ambito, "gestion");
+    if (paso1.notaId) await revertirDesgloseNotaTx(c, empresaId, ambito.entidadId, "CXP_NOTA_CREDITO", paso1.notaId, ambito.usuarioId);   // MIL-CONSOL-14: libera el tope acumulado de la regla fiscal (idempotente; no-op sin desglose)
     await c.execute("UPDATE cxp_devolucion_compra_lab SET estado='REVERSADA', rev_en=NOW(3) WHERE empresa_id=? AND entidad_id=? AND id=? AND estado='REVERSANDO'", [empresaId, ambito.entidadId, devolucionId]);
     await registrarAuditoriaTx(c, { empresaId, usuario: String(ambito.usuarioId), modulo: "contabilidad", accion: "cxp_devolucion_reversada", detalle: JSON.stringify({ entidadId: ambito.entidadId, devolucionId, notaId: paso1.notaId }) });
     return { devolucionId, estado: "REVERSADA" as const, repetido: false };

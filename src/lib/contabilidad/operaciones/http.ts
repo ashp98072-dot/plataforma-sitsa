@@ -1,3 +1,4 @@
+import { huellaReversoNotaParaAutorizar } from "@/lib/contabilidad/notas-reglas-fiscales-lab";
 import { emitirAutorizacionContenidoLab, listarAutorizacionesContenidoLab, revocarAutorizacionContenidoLab } from "@/lib/contabilidad/autorizaciones-contenido-lab";
 import { asignarRolControladoLab, estadoRolesLab, historialRolLab, huellaContenidoRevocacion, huellaContenidoRol, revocarRolControladoLab } from "@/lib/contabilidad/cuentas-rol-control-lab";
 import { huellaContenidoAjuste, huellaContenidoReverso, listarAjustesLab, registrarAjusteLab, revertirAjusteLab } from "@/lib/contabilidad/ajustes-contables-lab";
@@ -118,7 +119,7 @@ export async function operacionesHttp(req: Request, slug: string, ruta: string[]
     if (a === "autorizaciones" && !b && m === "POST") {
       const x = await cuerpo(req), k = (x.contenido ?? {}) as Record<string, unknown>;
       const huella = x.operacion === "A09_ROL" ? huellaContenidoRol(k as never) : x.operacion === "A09_REVOCACION" ? huellaContenidoRevocacion(k as never) : x.operacion === "B14_AJUSTE" ? huellaContenidoAjuste(k as never) : x.operacion === "B14_REVERSO" ? huellaContenidoReverso(k as never) : x.operacion === "C06_REVERSO" ? huellaContenidoReversoDevolucion(k as never) : "";
-      const huellaFinal = x.operacion === "F06_PAGO_AUTORIZAR" ? await huellaProgramacionParaAutorizar(e, ambito, k.programacionId) : x.operacion === "C02_OC_AUTORIZAR" ? await huellaOcParaAutorizar(e, ambito, k.ocId) : x.operacion === "A10_REGLA_AUTORIZAR" ? await huellaReglaParaAutorizar(e, ambito, Number(k.reglaId)) : huella;
+      const huellaFinal = x.operacion === "F06_PAGO_AUTORIZAR" ? await huellaProgramacionParaAutorizar(e, ambito, k.programacionId) : x.operacion === "C02_OC_AUTORIZAR" ? await huellaOcParaAutorizar(e, ambito, k.ocId) : x.operacion === "NOTA_FISCAL_REVERSO" ? await huellaReversoNotaParaAutorizar(e, ambito, Number(k.efectoId)) : x.operacion === "A10_REGLA_AUTORIZAR" ? await huellaReglaParaAutorizar(e, ambito, Number(k.reglaId)) : huella;
       return json(await emitirAutorizacionContenidoLab(e, ambito, String(x.operacion), huellaFinal), 201);
     }
     if (a === "autorizaciones" && b === "revocar" && m === "POST") { const x = await cuerpo(req); return json(await revocarAutorizacionContenidoLab(e, ambito, Number(x.autorizacionId))); }

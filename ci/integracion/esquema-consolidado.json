@@ -91,6 +91,7 @@
   "sql/mil-envio-documentos-lab.sql",
   "sql/mil-facturacion-recurrente-lab.sql",
   "sql/mil-ordenes-compra-lab.sql",
+  "sql/mil-notas-reglas-fiscales-lab.sql",
   "sql/mil-cxc-devolucion-reserva-lab.sql",
   "sql/mil-cxc-limite-credito-lab.sql",
   "sql/mil-cxc-decision-credito-lab.sql",

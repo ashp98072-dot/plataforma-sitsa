@@ -45,7 +45,7 @@ async function esperarResultado(pg, txt) {
   }
   return 'tiempo';
 }
-const GRUPO_DE = { 'Proveedores vs Mayor': 'cxp', 'Compras y ventas': 'cxp', 'C06 devoluciones de compra': 'cxp', 'F06 solicitudes de pago': 'cxp', 'A10/D13 reglas fiscales': 'consol11', 'O05 constancias de retención': 'consol11', 'D24 envío de documentos': 'consol11', 'D04 facturación recurrente': 'consol11', 'C02 órdenes de compra': 'consol11', 'N05 estados entre entidades': 'consol11', 'Bancos vs Mayor': 'tesoreria', 'E13 cuotas': 'facturacion', 'E08 compensaciones': 'facturacion', 'E04 crédito': 'facturacion', 'D05 contado y crédito': 'consol11', 'G01/B14 permisos y ajustes': 'consol11', 'A09/B14/I03 pantallas': 'consol11', 'G14 flujo de efectivo': 'consol11', 'D11/D12 reconciliación y numeración': 'consol11', 'G11 importación de extractos': 'consol11' };
+const GRUPO_DE = { 'Proveedores vs Mayor': 'cxp', 'Compras y ventas': 'cxp', 'C06 devoluciones de compra': 'cxp', 'F06 solicitudes de pago': 'cxp', 'A10/D13 reglas fiscales': 'consol11', 'O05 constancias de retención': 'consol11', 'D24 envío de documentos': 'consol11', 'D04 facturación recurrente': 'consol11', 'C02 órdenes de compra': 'consol11', 'P0-B notas bajo regla fiscal': 'facturacion', 'N05 estados entre entidades': 'consol11', 'Bancos vs Mayor': 'tesoreria', 'E13 cuotas': 'facturacion', 'E08 compensaciones': 'facturacion', 'E04 crédito': 'facturacion', 'D05 contado y crédito': 'consol11', 'G01/B14 permisos y ajustes': 'consol11', 'A09/B14/I03 pantallas': 'consol11', 'G14 flujo de efectivo': 'consol11', 'D11/D12 reconciliación y numeración': 'consol11', 'G11 importación de extractos': 'consol11' };
 let next, browser, page, nextLog = '';
 
 try {
@@ -1412,6 +1412,46 @@ try {
     check('D04: cancelada es final (sin acciones) y el historial lo registra', await page.getByTestId(`rc-reanudar-${def.id}`).count() === 0 && await contiene('rc-historial', 'CANCELAR'));
     const d1 = await dom(); check('D04: nada se emitió, contabilizó ni cobró', d1.f === d0.f && d1.a === d0.a && d1.c === d0.c, { d0, d1 });
     await c93.close();
+  });
+  if (insumos.p0b) await enSeccion('P0-B notas bajo regla fiscal', async () => {
+    // MIL-CONSOL-14 P0-B: efectos de notas CxC aplicados desde la pantalla BAJO la regla fiscal del documento original; la reversa exige la autorización de otra persona.
+    const d = insumos.p0b, RR = '/api/empresas/qa/contabilidad/operaciones/reglas-fiscales', RA = '/api/empresas/qa/contabilidad/operaciones/autorizaciones';
+    const c94 = await browser.newContext(); await c94.addCookies([{ name: 'sitsa_session', value: await token(94, 'u94', 1, 'qa'), url: BASE }]);
+    const filas = async () => (await qd("SELECT naturaleza, base, iva, total FROM cont_nota_iva_lab WHERE empresa_id=1 AND entidad_id=? AND origen_tipo='FACT_FACTURA' AND origen_id=? ORDER BY id", [E, d.facturaId])).map(x => `${x.naturaleza}:${x.base}/${x.iva}/${x.total}`);
+    const estado = async id => String((await qd("SELECT estado FROM fact_notas_efectos_lab WHERE empresa_id=1 AND entidad_id=? AND id=?", [E, id]))[0].estado);
+    const f0 = await filas(); const ex = await http(c94, 'PUT', `${RR}/exigencia?entidad=${E}`, { tipo: 'IVA_VENTAS', activa: true });
+    check('P0-B: la entidad declara el IVA de ventas OBLIGATORIO (aprobación B1 del usuario 94)', ex.status === 200, ex.json);
+    for (let i = 0; i < 3; i++) {
+      try { await page.goto(`${BASE}/e/qa/contabilidad/cxc`, { waitUntil: 'domcontentloaded', timeout: T }); await page.getByLabel('Entidad', { exact: true }).selectOption(String(E), { timeout: 40000 }); await page.getByRole('button', { name: 'Notas de cartera', exact: true }).click({ timeout: 30000 }); break; }
+      catch (e) { if (i === 2) throw e; console.log('AVISO P0-B: la pantalla de cuentas por cobrar se recarga:', String(e).slice(0, 120)); await page.waitForTimeout(4000); }
+    }
+    await page.getByRole('button', { name: 'Consultar efectos' }).click(); await page.getByTestId(`nota-aplicar-${d.efectoAplicarId}`).waitFor({ timeout: 30000 }); await foto('p0b-efectos-notas');
+    // 1. NC de Q100 pendiente: se aplica desde la pantalla; IVA = 120 × 100 / 1,120 = 10.71 y base 89.29, con la regla del ORIGEN
+    await page.getByTestId(`nota-aplicar-${d.efectoAplicarId}`).click();
+    const r1 = await esperarResultado(page, 'saldo actual 820.00'); check('P0-B: la pantalla aplica la nota de crédito y la cartera queda en Q820.00', r1 === 'ok', { r1 });
+    const f1 = await filas(); check('P0-B: el desglose base/IVA de la nota quedó registrado con la regla del documento original', f1.length === f0.length + 1 && f1[f1.length - 1] === 'ACREDITA:89.29/10.71/100.00', { f0, f1 });
+    check('P0-B: la regla y la versión aplicadas a la nota son las del documento original', Number((await qd("SELECT COUNT(*) n FROM cont_regla_fiscal_aplicacion_lab a JOIN cont_regla_fiscal_aplicacion_lab o ON o.empresa_id=a.empresa_id AND o.entidad_id=a.entidad_id AND o.regla_id=a.regla_id AND o.version=a.version AND o.tipo=a.tipo WHERE a.empresa_id=1 AND a.entidad_id=? AND a.documento_tipo='CXC_EFECTO_NOTA' AND a.documento_id=? AND o.documento_tipo='FACT_FACTURA' AND o.documento_id=?", [E, d.efectoAplicarId, d.facturaId]))[0].n) === 1);
+    // 2. la reversa de la otra nota exige autorización de otra persona: sin ella, o con la propia, nada cambia
+    const dRev0 = await filas(); await page.getByRole('button', { name: 'Consultar efectos' }).click(); await page.getByTestId(`nota-aplicar-${d.efectoRevertirId}`).waitFor({ timeout: 30000 });
+    await page.getByTestId(`nota-aplicar-${d.efectoRevertirId}`).click();
+    const r2 = await esperarResultado(page, 'texto-que-no-debe-aparecer'); const t2 = (await page.getByRole('alert').filter({ hasText: /\S/ }).allInnerTexts()).join(' ');
+    check('P0-B: sin autorización de otra persona la reversa se rechaza en pantalla, sin efectos', r2 === 'alerta' && /requiere la autorizaci/i.test(t2) && await estado(d.efectoRevertirId) === 'PENDIENTE' && JSON.stringify(await filas()) === JSON.stringify(dRev0), { r2, t2 });
+    await page.getByTestId(`nota-autorizar-${d.efectoRevertirId}`).click(); await esperarResultado(page, 'Autorización #');
+    const mProp = (await page.getByRole('status').filter({ hasText: 'Autorización #' }).first().innerText().catch(() => '')).match(/#(\d+)/); const idPropia = mProp ? mProp[1] : '';
+    await page.getByTestId('nota-aut-id').fill(idPropia); await page.getByTestId(`nota-aplicar-${d.efectoRevertirId}`).click();
+    const r3 = await esperarResultado(page, 'texto-que-no-debe-aparecer');
+    check('P0-B: la autorización emitida por la misma persona que ejecuta se rechaza (segregación)', idPropia !== '' && r3 === 'alerta' && await estado(d.efectoRevertirId) === 'PENDIENTE' && JSON.stringify(await filas()) === JSON.stringify(dRev0), { r3, idPropia });
+    // 3. la segunda persona (94) autoriza desde su sesión; con ella la reversa procede una sola vez y la cartera se restaura
+    const au = await http(c94, 'POST', `${RA}?entidad=${E}`, { operacion: 'NOTA_FISCAL_REVERSO', contenido: { efectoId: d.efectoRevertirId } });
+    check('P0-B: la segunda persona emite la autorización ligada al contenido (la huella la calcula el servidor)', au.status === 201 && Number(au.json.autorizacionId) > 0, au.json);
+    await page.getByTestId('nota-aut-id').fill(String(au.json.autorizacionId)); await page.getByTestId(`nota-aplicar-${d.efectoRevertirId}`).click();
+    const r4 = await esperarResultado(page, 'saldo actual 1020.00'); check('P0-B: con la autorización correcta la reversa procede y la cartera queda en Q1,020.00', r4 === 'ok', { r4 });
+    const f4 = await filas(); check('P0-B: la reversa liberó el tope (fila REVIERTE_ACREDITA con los importes originales)', f4.length === dRev0.length + 1 && f4[f4.length - 1] === 'REVIERTE_ACREDITA:178.57/21.43/200.00' && await estado(d.efectoRevertirId) === 'APLICADO', { f4 });
+    // 4. aislamiento y revocación posterior del permiso: 93 (sin B1) no obtiene ni el desglose ni puede aplicar
+    const c93 = await browser.newContext(); await c93.addCookies([{ name: 'sitsa_session', value: await token(93, 'u93', 1, 'qa'), url: BASE }]);
+    const x93 = await http(c93, 'POST', `/api/empresas/qa/contabilidad/cxc/notas-lab?entidad=${E}`, { efectoId: d.efectoAplicarId });
+    check('P0-B: un usuario sin autorización fiscal no aplica efectos de notas (4xx, nunca 5xx)', x93.status >= 400 && x93.status < 500, x93.status);
+    await http(c94, 'PUT', `${RR}/exigencia?entidad=${E}`, { tipo: 'IVA_VENTAS', activa: false });
   });
   if (insumos.clienteId) await enSeccion('C02 órdenes de compra', async () => {
     const OC = '/api/empresas/qa/contabilidad/operaciones/ordenes-compra', RA = '/api/empresas/qa/contabilidad/operaciones/autorizaciones', RF = '/api/empresas/qa/contabilidad/operaciones/reglas-fiscales', FC = '/api/empresas/qa/contabilidad/cxp/facturas';

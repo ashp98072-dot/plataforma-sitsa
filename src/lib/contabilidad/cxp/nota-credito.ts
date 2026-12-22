@@ -15,6 +15,8 @@ import { conTx, exigirGestionTx } from "@/lib/contabilidad/estados/estados";
 import { ErrorOperaciones, postearHechoTx } from "@/lib/contabilidad/operaciones/operaciones";
 import { obligacionDeFacturaTx, ORIGEN_NOTA_CREDITO_CXP } from "@/lib/contabilidad/operaciones/vinculos-compra";
 import { esLaboratorioTx } from "@/lib/contabilidad/motor";
+import { desglosarNotaTx } from "@/lib/contabilidad/notas-reglas-fiscales-lab";
+import { ErrorReglaFiscal } from "@/lib/contabilidad/reglas-fiscales-lab";
 import { obtenerAplicado } from "./aplicaciones";
 import { anticiposAplicadosLab } from "./anticipos-saldo-lab";
 import { calcularSaldo } from "./saldo";
@@ -32,7 +34,7 @@ export async function registrarNotaCreditoCxp(empresaId: number, ambito: AmbitoC
   const clave = txt(d.claveIdempotencia, "Clave de operación", 8, 64); if (!/^[A-Za-z0-9_-]{8,64}$/.test(clave)) throw new ErrorOperaciones("Clave de operación inválida.", "CAMPO_INVALIDO", 400);
   const huella = createHash("sha256").update(JSON.stringify([facturaId, fecha, monto, norm(serie), norm(numero), motivo, centroId])).digest("hex");
   return conTx(async c => {
-    const [fs] = await c.query<RowDataPacket[]>("SELECT id, proveedor_id, estado_admin, total_neto_pagar, isr_monto, DATE_FORMAT(fecha_documento,'%Y-%m-%d') fecha FROM cxp_facturas WHERE empresa_id=? AND entidad_id=? AND id=? FOR UPDATE", [empresaId, ambito.entidadId, facturaId]);
+    const [fs] = await c.query<RowDataPacket[]>("SELECT id, proveedor_id, estado_admin, total_neto_pagar, isr_monto, iva_monto, total_documento, DATE_FORMAT(fecha_documento,'%Y-%m-%d') fecha FROM cxp_facturas WHERE empresa_id=? AND entidad_id=? AND id=? FOR UPDATE", [empresaId, ambito.entidadId, facturaId]);
     await exigirGestionTx(c, empresaId, ambito, "gestion");   // sin autorización no se revela el estado de la factura
     // Ninguna lectura consistente antes del bloqueo de la factura: la instantánea REPEATABLE READ nace en la primera lectura no bloqueante y los créditos previos deben verse frescos.
     if (!(await esLaboratorioTx(c))) throw new ErrorOperaciones("Funcionalidad de laboratorio: la base no está marcada como laboratorio.", "LABORATORIO_NO_DISPONIBLE", 404);   // lo decide la BASE, no una bandera
@@ -62,6 +64,10 @@ export async function registrarNotaCreditoCxp(empresaId: number, ambito: AmbitoC
         [empresaId, ambito.entidadId, f.proveedor_id, facturaId, fecha, monto, "GTQ", serie, numero, norm(serie), norm(numero), motivo, clave, huella, ambito.usuarioId]);
       notaId = Number(r.insertId);
     } catch (e) { if ((e as { code?: string }).code === "ER_DUP_ENTRY") throw new ErrorOperaciones("Ya existe una nota de crédito con ese documento del proveedor.", "NC_DUPLICADA"); throw e; }
+    // MIL-CONSOL-14 P0-B (A10/D13): con IVA de compras OBLIGATORIO la nota hereda la regla/versión de la factura original (desglose base/IVA con topes); sin regla de origen se bloquea y se revierte todo.
+    try {
+      await desglosarNotaTx(c, empresaId, ambito.entidadId, { tipoRegla: "IVA_COMPRAS", origenTipo: "CXP_FACTURA", origenId: facturaId, documentoTipo: "CXP_NOTA_CREDITO", documentoId: notaId, naturaleza: "ACREDITA", total: monto, totalOrigen: new Decimal(String(f.total_documento)).toFixed(2), ivaOrigen: new Decimal(String(f.iva_monto)).toFixed(2), usuarioId: ambito.usuarioId });
+    } catch (x) { if (x instanceof ErrorReglaFiscal) throw new ErrorOperaciones(x.message, x.codigo, x.status); throw x; }
     const ev = await postearHechoTx(c, empresaId, ambito, { tipoEvento: TIPO_NOTA_CREDITO, origenTipo: ORIGEN_NOTA_CREDITO_CXP, origenId: notaId, centroId, confirmarEntidad: false,
       hecho: { fecha, importes: { MONTO: monto }, entidadFuente: ambito.entidadId, referencia: `nota de crédito CxP ${notaId} (factura ${facturaId})` } });
     const [u] = await c.query<RowDataPacket[]>("SELECT username FROM usuarios WHERE id=?", [ambito.usuarioId]);

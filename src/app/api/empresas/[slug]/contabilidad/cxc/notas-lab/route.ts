@@ -6,9 +6,11 @@ import {exigirLab} from '@/lib/contabilidad/reportes/estados-lab';
 import {exigirAccesoTx} from '@/lib/facturacion/anticipos-lab';
 import {ErrorCobro,transaccionCobro} from '@/lib/facturacion/cobros';
 import {ErrorNota} from '@/lib/facturacion/notas-fiscales-lab';
+import {ErrorReglaFiscal} from '@/lib/contabilidad/reglas-fiscales-lab';
+import {ErrorOperaciones} from '@/lib/contabilidad/operaciones/operaciones';
 import {aplicarEfectoNotaLab} from '@/lib/contabilidad/cxc/efectos-notas-lab';
 const headers={'Cache-Control':'private, no-store'};
-function error(e:unknown){if(e instanceof ErrorCobro||e instanceof ErrorNota)return NextResponse.json({error:e.message,codigo:e.codigo},{status:e.status,headers});return errorAmbito(e)??NextResponse.json({error:'No se pudo procesar el efecto de la nota.'},{status:500,headers});}
+function error(e:unknown){if(e instanceof ErrorCobro||e instanceof ErrorNota||e instanceof ErrorReglaFiscal||e instanceof ErrorOperaciones)return NextResponse.json({error:e.message,codigo:e.codigo},{status:e.status,headers});return errorAmbito(e)??NextResponse.json({error:'No se pudo procesar el efecto de la nota.'},{status:500,headers});}
 type Contexto={params:Promise<{slug:string}>};
 export async function GET(req:Request,ctx:Contexto){
  const g=await requireTenantCxc((await ctx.params).slug,'cxc_cobros','ver');if(g.error)return g.error;
@@ -21,6 +23,6 @@ export async function GET(req:Request,ctx:Contexto){
 export async function POST(req:Request,ctx:Contexto){
  const g=await requireTenantCxc((await ctx.params).slug,'cxc_cobros','editar');if(g.error)return g.error;
  try{const entidad=ambitoDesdeRequest(req,g.session).entidadId,b=await req.json();if(!b||typeof b!=='object'||Array.isArray(b))throw new ErrorCobro('Solicitud invalida.',400,'DATOS_INVALIDOS');
-  const r=await aplicarEfectoNotaLab(g.empresa.id,{entidadId:entidad,usuarioId:g.session.id,admin:false},b.efectoId,g.session.username);return NextResponse.json(r,{status:r.repetido?200:201,headers});
+  const r=await aplicarEfectoNotaLab(g.empresa.id,{entidadId:entidad,usuarioId:g.session.id,admin:false},b.efectoId,g.session.username,{autorizacionId:b.autorizacionId});return NextResponse.json(r,{status:r.repetido?200:201,headers});
  }catch(e){return error(e);}
 }

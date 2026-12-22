@@ -116,6 +116,7 @@ import { diferenciaCarteraMayor } from "@/lib/contabilidad/notas/diferencia-cart
 import { POLITICA_SIN_APROBAR, puedeContabilizar } from "@/lib/contabilidad/notas/contrato-contabilizacion";
 import { estadosEntreEntidadesAExcel, estadosEntreEntidadesLab, parsearSelecciones } from "@/lib/contabilidad/estados/entre-entidades-lab";
 import { acreditarDevolucionCompraLab, conciliarDevolucionesCompraLab, consultarDevolucionesCompraLab, declararDetalleCompraLab, huellaContenidoReversoDevolucion, registrarDevolucionCompraLab, revertirDevolucionCompraLab } from "@/lib/contabilidad/cxp/devolucion-compra";
+import { desglosarNotaTx, huellaReversoNotaParaAutorizar, listarDesglosesNotaLab } from "@/lib/contabilidad/notas-reglas-fiscales-lab";
 import { emitirAutorizacionContenidoLab, listarAutorizacionesContenidoLab, revocarAutorizacionContenidoLab } from "@/lib/contabilidad/autorizaciones-contenido-lab";
 import { huellaContenidoAjuste, huellaContenidoReverso } from "@/lib/contabilidad/ajustes-contables-lab";
 import { estadoRolesLab, huellaContenidoRevocacion, huellaContenidoRol, revocarRolControladoLab } from "@/lib/contabilidad/cuentas-rol-control-lab";
@@ -3035,6 +3036,110 @@ describe.skipIf(!habilitado)("MIL-CONSOL-01 E: recorridos de negocio sobre el es
     await fijarExigenciaReglaLab(1, CA94, { tipo: "IVA_COMPRAS", activa: false }); await fijarExigenciaReglaLab(1, CA94, { tipo: "IVA_VENTAS", activa: false });
     await fact("708", "2026-12-22", "1000.00", "120.00");
   }, 240000);
+
+  it("P0-B (MIL-CONSOL-14): notas de crédito/débito bajo la regla fiscal VERSIONADA del documento original — desglose base/IVA exacto con topes, regla/versión trazables, origen sin regla bloqueado sin efectos, reversión autorizada por otra persona y de un solo uso, idempotencia, concurrencia, inmutabilidad, Mayor = auxiliar y aislamiento", async () => {
+    process.env.MIL_CXC_NOTAS_CONTABLES_LAB = "si";
+    try {
+      const { TIPO_EVENTO_NOTA_CXC, REGLAS_NOTA_SUGERIDAS } = await import("@/lib/contabilidad/cxc/efectos-notas-lab");
+      const CA92 = { ...CA, usuarioId: 92 }, CA94 = { ...CA, usuarioId: 94 }, CB = { ...CA, entidadId: 11 };
+      let sesion = 500;
+      const puerto = (): N.PuertoCertificadorNota => ({ certificar: async sol => ({ tipo: "CERTIFICADO", autorizacion: `AUT-${sol.referenciaEmisor.slice(0, 8)}`, serie: "NC-14", numero: String(++sesion), fechaCertificacion: "2026-12-16T10:00:00" }), consultar: async () => ({ tipo: "NO_ENCONTRADO" }), anular: async () => ({ tipo: "ANULADO" }) });
+      await q("INSERT IGNORE INTO cont_cuentas (empresa_id, entidad_id, codigo, nombre, tipo) VALUES (1,10,'4105','Devoluciones sobre ventas (sintética)','Ingreso')");
+      await q("INSERT IGNORE INTO cont_cuentas_rol(empresa_id,entidad_id,rol,cuenta_id) VALUES (1,10,'DEVOLUCIONES_VENTAS',?)", [await cc(A, "4105")]);
+      for (const [t, r] of [[TIPO_EVENTO_NOTA_CXC.NC, REGLAS_NOTA_SUGERIDAS.NC], [TIPO_EVENTO_NOTA_CXC.ND, REGLAS_NOTA_SUGERIDAS.ND]] as const) { const c = await b.pool.getConnection(); try { await c.beginTransaction(); await definirReglaTx(c, 1, CA, { tipo: t, moneda: "GTQ", estado: "SINTETICA", lineas: [...r] as never }); await c.commit(); } catch { await c.rollback(); } finally { c.release(); } }
+      await habilitarOp10b(1, CA, "CXP_NOTA_CREDITO_DIRECTA", true);
+      const cuenta2101 = Number((await q("SELECT id FROM cont_cuentas WHERE empresa_id=1 AND entidad_id=10 AND codigo='2101'"))[0].id);
+      // 0. línea base: se retiran las reglas vigentes que dejaron otras pruebas (con motivo, por la operación real)
+      for (const r of (await listarReglasFiscalesLab(1, CA)).reglas) if (r.estado === "VIGENTE" && (r.tipo === "IVA_VENTAS" || r.tipo === "IVA_COMPRAS")) await revocarReglaFiscalLab(1, CA94, { reglaId: r.id, motivo: "Línea base MIL-CONSOL-14" });
+      await fijarExigenciaReglaLab(1, CA94, { tipo: "IVA_VENTAS", activa: false }); await fijarExigenciaReglaLab(1, CA94, { tipo: "IVA_COMPRAS", activa: false });
+      // 1. documentos ORIGINALES creados SIN regla (la entidad aún no la exige)
+      const fOld = await facturaEmitida("2026-12-12", 1000);
+      const fpOld = await registrarFactura(1, 10, actor, { proveedorId: 5, serie: "K14", numero: "OLD-1", fechaDocumento: "2026-12-18", fechaVencimiento: "2027-01-18", baseNeto: "892.86", ivaMonto: "107.14" });
+      await registrarMonedaFacturaCxpLab(1, 10, actor, fpOld.factura.id, "GTQ"); await contabilizarObligacionCxp(1, CA, { facturaId: fpOld.factura.id, sinRecepcion: true });
+      // 2. la entidad declara la regla OBLIGATORIA y se autoriza una versión SINTÉTICA (12 %)
+      const nuevaRegla = async (tipo: "IVA_VENTAS" | "IVA_COMPRAS", rol: string) => { const r = await crearReglaFiscalLab(1, CA, { tipo, tasa: "12", redondeo: "HALF_UP", cuentaRol: rol, cuentaId: cuenta2101, vigenteDesde: "2026-12-01", motivo: "Regla sintética MIL-CONSOL-14" }); const a = await emitirAutorizacionContenidoLab(1, CA94, "A10_REGLA_AUTORIZAR", await huellaReglaParaAutorizar(1, CA94, r.reglaId)); await autorizarReglaFiscalLab(1, CA92, { reglaId: r.reglaId, autorizacionId: a.autorizacionId }); return r.reglaId; };
+      await fijarExigenciaReglaLab(1, CA94, { tipo: "IVA_VENTAS", activa: true }); await fijarExigenciaReglaLab(1, CA94, { tipo: "IVA_COMPRAS", activa: true });
+      const reglaV = await nuevaRegla("IVA_VENTAS", "IVA_DEBITO"), reglaC = await nuevaRegla("IVA_COMPRAS", "IVA_CREDITO");
+      const filasIva = async (where: string) => (await q(`SELECT naturaleza, base, iva, total FROM cont_nota_iva_lab WHERE ${where} ORDER BY id`)).map((x: RowDataPacket) => `${x.naturaleza}:${x.base}/${x.iva}/${x.total}`);
+      // 3. CxC: factura bajo regla (Q1,120.00 = 1,000 + 120)
+      const f = await facturaEmitida("2026-12-12", 1000);
+      expect((await aplicacionesDocumentoLab(1, CA, "FACT_FACTURA", f)).aplicaciones).toMatchObject([{ tipo: "IVA_VENTAS", reglaId: reglaV, version: expect.any(Number), tasa: "12.000000" }]);
+      const cartera = async (id: number) => { const c = await b.pool.getConnection(); try { return (await estadoCuentaLab(c, 1, 10, cliente, "GTQ")).facturas.find((x: { id: number }) => x.id === id)?.saldo; } finally { c.release(); } };
+      const nota = async (fid: number, tipo: "NOTA_CREDITO" | "NOTA_DEBITO", monto: string, clv: string) => { const n = (await N.crearNota(1, CA, { facturaId: fid, tipo, monto, motivo: "Nota sintética MIL-CONSOL-14", claveIdempotencia: clv })).nota; await N.solicitarCertificacion(1, CA, n.id, puerto()); const ef = (await N.efectosPendientes(1, CA)).find((e: { nota_id?: number; notaId?: number }) => Number(e.nota_id ?? e.notaId) === n.id)!; return { n, ef }; };
+      const dom = async () => ({ cxc: await saldo(A, "1201"), eventos: await conteo("cont_eventos", "entidad_id=10"), efectos: await conteo("cxc_efectos_nota_lab", "entidad_id=10"), desg: await conteo("cont_nota_iva_lab", "entidad_id=10") });
+      // 3a. origen SIN regla registrada: se bloquea, sin efectos ni desglose (rollback completo)
+      const viejo = await nota(fOld, "NOTA_CREDITO", "100.00", "c14-nc-viejo-0001"); const d0 = await dom();
+      await expect(aplicarEfectoNotaLab(1, CA, Number(viejo.ef.id))).rejects.toMatchObject({ codigo: "NOTA_SIN_REGLA_ORIGEN" });
+      expect(await dom()).toEqual(d0); expect(await cartera(fOld)).toBe("1120.00");
+      // 3b. NC1 de Q200 concurrente ×3: un solo efecto; IVA = 120 × 200 / 1,120 = 21.43 (HALF_UP), base 178.57; regla y versión del ORIGEN
+      const nc1 = await nota(f, "NOTA_CREDITO", "200.00", "c14-nc-uno-00001");
+      const r1 = await Promise.all(Array.from({ length: 3 }, () => aplicarEfectoNotaLab(1, CA, Number(nc1.ef.id))));
+      expect(r1.filter(x => !x.repetido)).toHaveLength(1); expect(r1[0].saldo).toBe("920.00");
+      expect(await filasIva(`origen_tipo='FACT_FACTURA' AND origen_id=${f}`)).toEqual(["ACREDITA:178.57/21.43/200.00"]);
+      expect((await aplicacionesDocumentoLab(1, CA, "CXC_EFECTO_NOTA", Number(nc1.ef.id))).aplicaciones).toMatchObject([{ tipo: "IVA_VENTAS", reglaId: reglaV, tasa: "12.000000", redondeo: "HALF_UP" }]);
+      // 3c. NC2 por el resto (Q920): toma el IVA restante exacto → IVA acumulado = 120.00 y base 1,000.00
+      const nc2 = await nota(f, "NOTA_CREDITO", "920.00", "c14-nc-dos-00001");
+      expect((await aplicarEfectoNotaLab(1, CA, Number(nc2.ef.id))).saldo).toBe("0.00");
+      expect(await filasIva(`origen_tipo='FACT_FACTURA' AND origen_id=${f}`)).toEqual(["ACREDITA:178.57/21.43/200.00", "ACREDITA:821.43/98.57/920.00"]);
+      expect((await b.pool.query<RowDataPacket[]>("SELECT SUM(iva) i, SUM(base) b FROM cont_nota_iva_lab WHERE origen_tipo='FACT_FACTURA' AND origen_id=?", [f]))[0][0]).toMatchObject({ i: "120.00", b: "1000.00" });
+      // 3d. tope del servicio: una tercera nota que supere el total del origen se rechaza sin tocar nada
+      const dTope = await dom();
+      await expect(b.pool.getConnection().then(async c => { try { await c.beginTransaction(); await desglosarNotaTx(c, 1, 10, { tipoRegla: "IVA_VENTAS", origenTipo: "FACT_FACTURA", origenId: f, documentoTipo: "CXC_EFECTO_NOTA", documentoId: 999999, naturaleza: "ACREDITA", total: "0.01", totalOrigen: "1120.00", ivaOrigen: "120.00", usuarioId: 91 }); await c.commit(); } catch (e) { await c.rollback(); throw e; } finally { c.release(); } })).rejects.toMatchObject({ codigo: "NOTA_EXCEDE_ORIGEN" });
+      expect(await dom()).toEqual(dTope);
+      // 3e. Mayor = auxiliar: la cartera de la factura bajó Q1,120 y el Mayor de Clientes lo mismo
+      expect((await dom()).cxc - d0.cxc).toBe(-1120); expect(await cartera(f)).toBe("0.00");
+      // 4. reversión autorizada: sin autorización, con autorización propia, con autorización de contenido ajeno → nada cambia; con la correcta procede UNA vez
+      await N.anularNota(1, CA, nc2.n.id, "Anulación sintética MIL-CONSOL-14", puerto());
+      const rev = (await N.efectosPendientes(1, CA)).find((e: { efecto: string; nota_id?: number; notaId?: number }) => e.efecto === "REVERTIR_NC_CXC" && Number(e.nota_id ?? e.notaId) === nc2.n.id)!;
+      const dRev = await dom();
+      await expect(aplicarEfectoNotaLab(1, CA, Number(rev.id))).rejects.toMatchObject({ codigo: "REVERSO_REQUIERE_AUTORIZACION" });
+      const propia = await emitirAutorizacionContenidoLab(1, CA, "NOTA_FISCAL_REVERSO", await huellaReversoNotaParaAutorizar(1, CA, Number(rev.id)));
+      await expect(aplicarEfectoNotaLab(1, CA, Number(rev.id), "u91", { autorizacionId: propia.autorizacionId })).rejects.toBeDefined();   // el autorizador no puede ser quien ejecuta
+      const ajena = await emitirAutorizacionContenidoLab(1, CA94, "NOTA_FISCAL_REVERSO", "0".repeat(64));
+      await expect(aplicarEfectoNotaLab(1, CA, Number(rev.id), "u91", { autorizacionId: ajena.autorizacionId })).rejects.toBeDefined();   // huella de otro contenido
+      expect(await dom()).toEqual(dRev); expect(await cartera(f)).toBe("0.00");
+      const buena = await emitirAutorizacionContenidoLab(1, CA94, "NOTA_FISCAL_REVERSO", await huellaReversoNotaParaAutorizar(1, CA94, Number(rev.id)));
+      expect((await aplicarEfectoNotaLab(1, CA, Number(rev.id), "u91", { autorizacionId: buena.autorizacionId })).saldo).toBe("920.00");
+      expect(await filasIva(`origen_tipo='FACT_FACTURA' AND origen_id=${f}`)).toEqual(["ACREDITA:178.57/21.43/200.00", "ACREDITA:821.43/98.57/920.00", "REVIERTE_ACREDITA:821.43/98.57/920.00"]);
+      expect((await dom()).cxc - d0.cxc).toBe(-200); expect(await cartera(f)).toBe("920.00");   // restauración exacta: cartera y Mayor
+      expect((await aplicarEfectoNotaLab(1, CA, Number(rev.id), "u91", { autorizacionId: buena.autorizacionId })).repetido).toBe(true);   // repetir no duplica ni consume otra vez
+      const nc3 = await nota(f, "NOTA_CREDITO", "920.00", "c14-nc-tres-00001");   // con el tope liberado vuelve a poder acreditarse el resto, con el mismo IVA restante
+      await aplicarEfectoNotaLab(1, CA, Number(nc3.ef.id));
+      expect((await filasIva(`origen_tipo='FACT_FACTURA' AND origen_id=${f}`)).pop()).toBe("ACREDITA:821.43/98.57/920.00");
+      // 5. nota de débito: hereda la regla; sin tope de negocio
+      const nd = await nota(f, "NOTA_DEBITO", "112.00", "c14-nd-uno-00001"); await aplicarEfectoNotaLab(1, CA, Number(nd.ef.id));
+      expect(await filasIva(`documento_tipo='CXC_EFECTO_NOTA' AND documento_id=${Number(nd.ef.id)}`)).toEqual(["DEBITA:100.00/12.00/112.00"]);
+      // 6. aislamiento, inmutabilidad
+      await expect(aplicarEfectoNotaLab(1, CB, Number(nd.ef.id))).rejects.toBeDefined();
+      expect(await listarDesglosesNotaLab(1, CB, "FACT_FACTURA", f)).toEqual([]);
+      await expect(b.pool.query("UPDATE cont_nota_iva_lab SET iva=0 WHERE origen_id=?", [f])).rejects.toBeDefined();
+      await expect(b.pool.query("DELETE FROM cont_nota_iva_lab WHERE origen_id=?", [f])).rejects.toBeDefined();
+      // 7. CxP: factura bajo regla; origen viejo bloqueado sin efectos; NC1 Q300 → IVA 32.14; NC2 por el resto toma IVA restante exacto
+      const fp = await registrarFactura(1, 10, actor, { proveedorId: 5, serie: "K14", numero: "NEW-1", fechaDocumento: "2026-12-18", fechaVencimiento: "2027-01-18", baseNeto: "892.86", ivaMonto: "107.14" });
+      await registrarMonedaFacturaCxpLab(1, 10, actor, fp.factura.id, "GTQ"); await contabilizarObligacionCxp(1, CA, { facturaId: fp.factura.id, sinRecepcion: true });
+      const ncp = (id: number, monto: string, numero: string) => registrarNotaCreditoCxp(1, CA, { facturaId: id, fecha: "2026-12-19", monto, serie: "NC14", numero, motivo: "Descuento sintético MIL-CONSOL-14", claveIdempotencia: `c14-ncp-${numero}-clv` });
+      const notasCxp = await conteo("cxp_nota_credito_lab", "entidad_id=10"), evCxp = await conteo("cont_eventos", "entidad_id=10");
+      await expect(ncp(fpOld.factura.id, "100.00", "OLD-NC")).rejects.toMatchObject({ codigo: "NOTA_SIN_REGLA_ORIGEN" });
+      expect(await conteo("cxp_nota_credito_lab", "entidad_id=10")).toBe(notasCxp); expect(await conteo("cont_eventos", "entidad_id=10")).toBe(evCxp);
+      const p1 = await ncp(fp.factura.id, "300.00", "NEW-NC1"); expect((await ncp(fp.factura.id, "300.00", "NEW-NC1")).repetido).toBe(true);
+      await ncp(fp.factura.id, "700.00", "NEW-NC2");
+      expect(await filasIva(`origen_tipo='CXP_FACTURA' AND origen_id=${fp.factura.id}`)).toEqual(["ACREDITA:267.86/32.14/300.00", "ACREDITA:625.00/75.00/700.00"]);
+      expect((await aplicacionesDocumentoLab(1, CA, "CXP_NOTA_CREDITO", p1.notaId)).aplicaciones).toMatchObject([{ tipo: "IVA_COMPRAS", reglaId: reglaC, tasa: "12.000000" }]);
+      // 8. nota de DÉBITO de proveedor: no existe escritor y no se habilita (sin contrato contable suficiente)
+      await expect(b.pool.query("SELECT 1 FROM cxp_nota_debito_lab LIMIT 1")).rejects.toBeDefined();
+      // 8b. insumos para el recorrido del NAVEGADOR: factura bajo regla con una NC de Q200 aplicada y anulada (reversa pendiente) y otra NC de Q100 pendiente de aplicar
+      const fNav = await facturaEmitida("2026-12-12", 1000);
+      const ncB = await nota(fNav, "NOTA_CREDITO", "200.00", "c14-nav-nc-dos-001"); await aplicarEfectoNotaLab(1, CA, Number(ncB.ef.id));
+      await N.anularNota(1, CA, ncB.n.id, "Anulación sintética para el navegador", puerto());
+      const revB = (await N.efectosPendientes(1, CA)).find((e: { efecto: string; nota_id?: number; notaId?: number }) => e.efecto === "REVERTIR_NC_CXC" && Number(e.nota_id ?? e.notaId) === ncB.n.id)!;
+      const ncA = await nota(fNav, "NOTA_CREDITO", "100.00", "c14-nav-nc-uno-001");
+      const arch = process.env.CONS_INSUMOS_ARCHIVO; const fs = await import("node:fs");
+      if (arch) { const ins = JSON.parse(fs.readFileSync(arch, "utf8")); ins.p0b = { facturaId: fNav, efectoAplicarId: Number(ncA.ef.id), efectoRevertirId: Number(revB.id) }; fs.writeFileSync(arch, JSON.stringify(ins, null, 2)); }
+      // 9. limpieza: se retiran las reglas y la exigencia para no alterar el resto de la suite
+      for (const id of [reglaV, reglaC]) await revocarReglaFiscalLab(1, CA94, { reglaId: id, motivo: "Fin de la prueba MIL-CONSOL-14" });
+      await fijarExigenciaReglaLab(1, CA94, { tipo: "IVA_VENTAS", activa: false }); await fijarExigenciaReglaLab(1, CA94, { tipo: "IVA_COMPRAS", activa: false });
+    } finally { delete process.env.MIL_CXC_NOTAS_CONTABLES_LAB; }
+  }, 300000);
 
   it("A14/A15/R03 (MIL-CONSOL-13 P0-B): permisos revocados DESPUÉS de abrir la sesión/pantalla y ANTES de ejecutar la operación financiera — rechazo 403, sin efectos, la autorización sigue vigente; con el permiso restituido la operación procede una sola vez", async () => {
     const CA92 = { ...CA, usuarioId: 92 }, CA94 = { ...CA, usuarioId: 94 };
