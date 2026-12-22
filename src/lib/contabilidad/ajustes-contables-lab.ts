@@ -10,7 +10,8 @@ import { createHash } from "node:crypto";
 import Decimal from "decimal.js";
 import type { PoolConnection, ResultSetHeader, RowDataPacket } from "mysql2/promise";
 import { registrarAuditoriaTx } from "@/lib/auditoria";
-import { registrarAsientoTx } from "@/lib/contabilidad/asientos";
+import { AsientoInvalido, registrarAsientoTx } from "@/lib/contabilidad/asientos";
+import { CuentaDeControlProtegida } from "@/lib/contabilidad/control-terceros";
 import { bloquearAmbito, type AmbitoContable } from "@/lib/contabilidad/ambito";
 import { autorizarFiscalB1Tx } from "@/lib/contabilidad/autorizacion-fiscal-b1";
 import { cuentaImputableTx } from "@/lib/contabilidad/cuentas-rol-control-lab";
@@ -25,6 +26,16 @@ const iso = (v: unknown) => typeof v === "string" && /^[1-9]\d{3}-\d{2}-\d{2}$/.
 const clv = (v: unknown) => { const s = txt(v, "Clave de operación", 8, 80); if (!/^[A-Za-z0-9_-]{8,80}$/.test(s)) throw new ErrorOperaciones("Clave de operación inválida.", "CAMPO_INVALIDO", 400); return s; };
 const idv = (v: unknown, n: string) => { const x = Number(v); if (!Number.isSafeInteger(x) || x < 1) throw new ErrorOperaciones(`${n} inválido.`, "CAMPO_INVALIDO", 400); return x; };
 const m2 = (v: unknown) => { const s = typeof v === "number" ? String(v) : typeof v === "string" ? v.trim() : ""; if (!/^\d{1,12}(\.\d{1,2})?$/.test(s)) throw new ErrorOperaciones("Importe inválido (máximo 2 decimales).", "CAMPO_INVALIDO", 400); return new Decimal(s); };
+
+/** Los rechazos del escritor de asientos (cuenta de control protegida, asiento inválido) son errores de negocio con 4xx, nunca 500; el rollback del ajuste completo se conserva. */
+async function asientoMapeado<T>(fn: () => Promise<T>): Promise<T> {
+  try { return await fn(); }
+  catch (e) {
+    if (e instanceof CuentaDeControlProtegida) throw new ErrorOperaciones(e.message, e.codigo, 409);
+    if (e instanceof AsientoInvalido) throw new ErrorOperaciones(e.message, "ASIENTO_INVALIDO", 400);
+    throw e;
+  }
+}
 
 async function autorizadorTx(c: PoolConnection, empresaId: number, ambito: AmbitoContable, autorizadoPor: number) {
   if (autorizadoPor === ambito.usuarioId) throw new ErrorOperaciones("El ajuste lo autoriza otra persona distinta de quien lo prepara.", "AUTORIZACION_INDEPENDIENTE", 403);
@@ -69,7 +80,7 @@ export async function registrarAjusteLab(empresaId: number, usuario: string, amb
       [empresaId, ambito.entidadId, tipo, fecha, motivo, respaldoRef, sha, ambito.usuarioId, autorizadoPor, clave, huella]);
     const ajusteId = Number(r.insertId);
     // El escritor existente valida período abierto, cuentas activas y protege las cuentas de control (rechazo = rollback del ajuste completo).
-    const asientoId = await registrarAsientoTx(c, empresaId, usuario, { numero: `AJ-${ajusteId}`, fecha, glosa: `Ajuste ${tipo}: ${motivo}`.slice(0, 500), lineas: lineas.map(l => ({ cuentaId: l.cuentaId, debe: l.debe.toNumber(), haber: l.haber.toNumber() })) }, ambito);
+    const asientoId = await asientoMapeado(() => registrarAsientoTx(c, empresaId, usuario, { numero: `AJ-${ajusteId}`, fecha, glosa: `Ajuste ${tipo}: ${motivo}`.slice(0, 500), lineas: lineas.map(l => ({ cuentaId: l.cuentaId, debe: l.debe.toNumber(), haber: l.haber.toNumber() })) }, ambito));
     await c.execute("UPDATE cont_ajustes_lab SET asiento_id=? WHERE id=?", [asientoId, ajusteId]);
     await registrarAuditoriaTx(c, { empresaId, usuario, modulo: "contabilidad", accion: "ajuste_contable", detalle: JSON.stringify({ entidadId: ambito.entidadId, ajusteId, tipo, asientoId, respaldoRef, autorizadoPor }) });
     return { ajusteId, asientoId, repetido: false };
@@ -89,7 +100,7 @@ export async function revertirAjusteLab(empresaId: number, usuario: string, ambi
     await autorizadorTx(c, empresaId, ambito, autorizadoPor);
     const [det] = await c.query<RowDataPacket[]>("SELECT cuenta_id, debe, haber FROM cont_asiento_detalle WHERE empresa_id=? AND entidad_id=? AND asiento_id=? ORDER BY id", [empresaId, ambito.entidadId, a[0].asiento_id]);
     if (!det.length) throw new ErrorOperaciones("El asiento del ajuste no tiene detalle.", "AJUSTE_SIN_DETALLE");
-    const asientoId = await registrarAsientoTx(c, empresaId, usuario, { numero: `AJ-${ajusteId}-REV`, fecha, glosa: `Reverso del ajuste ${ajusteId}: ${motivo}`.slice(0, 500), lineas: det.map(l => ({ cuentaId: Number(l.cuenta_id), debe: new Decimal(String(l.haber)).toNumber(), haber: new Decimal(String(l.debe)).toNumber() })) }, ambito);
+    const asientoId = await asientoMapeado(() => registrarAsientoTx(c, empresaId, usuario, { numero: `AJ-${ajusteId}-REV`, fecha, glosa: `Reverso del ajuste ${ajusteId}: ${motivo}`.slice(0, 500), lineas: det.map(l => ({ cuentaId: Number(l.cuenta_id), debe: new Decimal(String(l.haber)).toNumber(), haber: new Decimal(String(l.debe)).toNumber() })) }, ambito));
     await c.execute("UPDATE cont_ajustes_lab SET estado='REVERTIDO', reverso_asiento_id=?, reverso_fecha=?, reverso_motivo=?, reverso_por=?, reverso_autorizado_por=?, reverso_en=NOW(3) WHERE id=?", [asientoId, fecha, motivo, ambito.usuarioId, autorizadoPor, ajusteId]);
     await registrarAuditoriaTx(c, { empresaId, usuario, modulo: "contabilidad", accion: "ajuste_contable_reverso", detalle: JSON.stringify({ entidadId: ambito.entidadId, ajusteId, asientoId, autorizadoPor }) });
     return { ajusteId, reversoAsientoId: asientoId };

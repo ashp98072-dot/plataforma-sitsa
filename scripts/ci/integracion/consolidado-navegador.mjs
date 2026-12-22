@@ -925,7 +925,7 @@ try {
     const [ctl] = await qd("SELECT id FROM cont_cuentas WHERE empresa_id=1 AND entidad_id=? AND codigo='1201'", [E]);
     const cCtl = { tipo: 'RECLASIFICACION', fecha: '2026-12-18', motivo: 'Intento sobre cuenta de control', respaldoRef: 'DOC-CTL-0001', lineas: [{ cuentaId: cg.id, debe: 5, haber: 0 }, { cuentaId: ctl.id, debe: 0, haber: 5 }], clave: `aj-ctl-${Date.now()}` };
     const aCtl = await http(ctx94, 'POST', `${RA}?entidad=${E}`, { operacion: 'B14_AJUSTE', contenido: cCtl });
-    check('B14: una cuenta de control se rechaza aunque exista autorización, sin asiento ni consumo', (await http(ctxA, 'POST', `${RO}/ajustes?entidad=${E}`, { ...cCtl, autorizacionId: aCtl.json?.autorizacionId })).status >= 400 && (await qd("SELECT estado FROM cont_autorizaciones_contenido_lab WHERE id=?", [aCtl.json.autorizacionId]))[0].estado === 'VIGENTE' && Number((await qd("SELECT COUNT(*) n FROM cont_ajustes_lab WHERE empresa_id=1 AND entidad_id=?", [E]))[0].n) === aj0 + 1);
+    check('B14: una cuenta de control se rechaza aunque exista autorización, sin asiento ni consumo', (await http(ctxA, 'POST', `${RO}/ajustes?entidad=${E}`, { ...cCtl, autorizacionId: aCtl.json?.autorizacionId })).status === 409 && (await qd("SELECT estado FROM cont_autorizaciones_contenido_lab WHERE id=?", [aCtl.json.autorizacionId]))[0].estado === 'VIGENTE' && Number((await qd("SELECT COUNT(*) n FROM cont_ajustes_lab WHERE empresa_id=1 AND entidad_id=?", [E]))[0].n) === aj0 + 1);
     check('B14: usuario sin permisos no consulta los ajustes', (await http(ctx93, 'GET', `${RO}/ajustes?entidad=${E}`)).status >= 400);
     // ---------- I03 ----------
     const [ing] = await qd("SELECT id FROM tes_ingresos_lab WHERE empresa_id=1 AND entidad_id=? ORDER BY id LIMIT 1", [E]);
