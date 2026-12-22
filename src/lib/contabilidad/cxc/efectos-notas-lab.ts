@@ -11,7 +11,7 @@ import { SQL_COBRADO } from '@/lib/facturacion/cobrado';
 import { ErrorCobro } from '@/lib/facturacion/cobros';
 import { expresionCompensacionesVigentesTx } from './compensaciones-saldo-lab';
 import { existePlanCuotasTx } from './cuotas-cobro-lab';
-import { consumirAutorizacionTx, desglosarNotaTx, huellaReversoNota, notaTieneDesgloseTx, revertirDesgloseNotaTx } from '@/lib/contabilidad/notas-reglas-fiscales-lab';
+import { consumirAutorizacionTx, desglosarNotaTx, reglaExigidaTx, huellaReversoNota, notaTieneDesgloseTx, revertirDesgloseNotaTx } from '@/lib/contabilidad/notas-reglas-fiscales-lab';
 
 /**
  * E07 (MIL-CONSOL-09, laboratorio): efecto CONTABLE de las notas sobre la cartera, en la MISMA transacción del efecto administrativo.
@@ -49,8 +49,12 @@ async function contabilizarEfectoNotaTx(c:PoolConnection,empresaId:number,usuari
 
 
 /** MIL-CONSOL-14 P0-B: con IVA de ventas OBLIGATORIO la nota hereda la regla/versión de la factura original (desglose base/IVA con topes); la reversa de una nota con desglose exige la autorización de otra persona ligada al contenido. Misma transacción del efecto. */
-async function reglaFiscalEfectoTx(c:PoolConnection,empresaId:number,ambito:AmbitoContable,efecto:{id:number;notaId:number;facturaId:number;efecto:string;monto:string},f:RowDataPacket,autorizacionId:unknown){
+async function reglaFiscalEfectoTx(c:PoolConnection,empresaId:number,ambito:AmbitoContable,efecto:{id:number;notaId:number;facturaId:number;efecto:string;monto:string},autorizacionId:unknown){
  if(efecto.efecto==='APLICAR_NC_CXC'||efecto.efecto==='CARGAR_ND_CXC'){
+  if(!(await reglaExigidaTx(c,empresaId,ambito.entidadId,'IVA_VENTAS')))return;   // sin exigencia no se leen ni se validan importes de IVA: la nota sigue su camino habitual
+  const [o]=await c.query<RowDataPacket[]>('SELECT monto_total,iva_monto FROM fact_facturas WHERE empresa_id=? AND entidad_id=? AND id=?',[empresaId,ambito.entidadId,efecto.facturaId]);
+  if(o.length!==1)throw new ErrorCobro('Factura no disponible.',404,'FACTURA_NO_ENCONTRADA');
+  const f=o[0];
   await desglosarNotaTx(c,empresaId,ambito.entidadId,{tipoRegla:'IVA_VENTAS',origenTipo:'FACT_FACTURA',origenId:efecto.facturaId,documentoTipo:'CXC_EFECTO_NOTA',documentoId:efecto.id,naturaleza:efecto.efecto==='APLICAR_NC_CXC'?'ACREDITA':'DEBITA',total:new Decimal(efecto.monto).toFixed(2),totalOrigen:new Decimal(String(f.monto_total)).toFixed(2),ivaOrigen:new Decimal(String(f.iva_monto??0)).toFixed(2),usuarioId:ambito.usuarioId});
   return;
  }
@@ -90,7 +94,7 @@ export async function aplicarEfectoNotaLab(empresaId:number,ambito:AmbitoContabl
    const [pre]=await c.query<RowDataPacket[]>('SELECT factura_id FROM fact_notas_efectos_lab WHERE empresa_id=? AND entidad_id=? AND id=?',[empresaId,ambito.entidadId,efectoId]);
    if(pre.length!==1)throw new ErrorCobro('Efecto no disponible.',404,'EFECTO_NO_ENCONTRADO');
    const facturaId=Number(pre[0].factura_id);
-   const [facturas]=await c.query<RowDataPacket[]>("SELECT id,estado_admin,moneda,monto_total,iva_monto FROM fact_facturas WHERE empresa_id=? AND entidad_id=? AND id=? FOR UPDATE",[empresaId,ambito.entidadId,facturaId]);
+   const [facturas]=await c.query<RowDataPacket[]>("SELECT id,estado_admin,moneda FROM fact_facturas WHERE empresa_id=? AND entidad_id=? AND id=? FOR UPDATE",[empresaId,ambito.entidadId,facturaId]);
    if(facturas.length!==1||facturas[0].estado_admin!=='Emitida'||facturas[0].moneda!=='GTQ')throw new ErrorCobro('Factura no disponible o moneda no admitida.',409,'FACTURA_NO_DISPONIBLE');
    if(await existePlanCuotasTx(c,empresaId,ambito.entidadId,facturaId))throw new ErrorCobro('La factura tiene un plan de cuotas incompatible con notas.',409,'PLAN_CUOTAS_INCOMPATIBLE');
    const efecto=await leerEfectoCxcTx(c,empresaId,ambito,efectoId);
@@ -110,7 +114,7 @@ export async function aplicarEfectoNotaLab(empresaId:number,ambito:AmbitoContabl
     const saldo=new Decimal(await saldoConNotasTx(c,empresaId,ambito.entidadId,facturaId)).plus(new Decimal(efecto.monto).mul(signos[efecto.efecto]));
     if(saldo.lt(0))throw new ErrorCobro('El efecto supera el saldo; la compensación requiere una política aprobada.',409,'SALDO_INSUFICIENTE');
     await c.execute<ResultSetHeader>('INSERT INTO cxc_efectos_nota_lab(empresa_id,entidad_id,factura_id,nota_id,efecto_id,efecto,monto,creado_por) VALUES(?,?,?,?,?,?,?,?)',[empresaId,ambito.entidadId,facturaId,efecto.notaId,efecto.id,efecto.efecto,efecto.monto,ambito.usuarioId]);
-    await reglaFiscalEfectoTx(c,empresaId,ambito,efecto,facturas[0],extra.autorizacionId);
+    await reglaFiscalEfectoTx(c,empresaId,ambito,efecto,extra.autorizacionId);
     if(contabilizaNotas())await contabilizarEfectoNotaTx(c,empresaId,usuario,ambito,{id:efecto.id,efecto:efecto.efecto,monto:efecto.monto});
     await confirmarEfectoCxcTx(c,empresaId,ambito,efecto.id,referencia);
    }

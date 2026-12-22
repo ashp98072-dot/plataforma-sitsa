@@ -29,7 +29,7 @@ export function desglosarProporcional(total: string, totalOrigen: string, ivaOri
   return { base: t.minus(iva).toFixed(2), iva: iva.toFixed(2) };
 }
 
-async function exigida(c: PoolConnection, e: number, ent: number, tipo: TipoRegla): Promise<boolean> {
+export async function reglaExigidaTx(c: PoolConnection, e: number, ent: number, tipo: TipoRegla): Promise<boolean> {
   try { const [x] = await c.query<RowDataPacket[]>("SELECT activa FROM cont_regla_fiscal_exigencia_lab WHERE empresa_id=? AND entidad_id=? AND tipo=? AND activa=1 LOCK IN SHARE MODE", [e, ent, tipo]); return !!x[0]; }
   catch (x) { if (sinTabla(x)) return false; throw x; }
 }
@@ -38,7 +38,7 @@ export type EntradaDesglose = { tipoRegla: "IVA_VENTAS" | "IVA_COMPRAS"; origenT
 
 /** Desglosa la nota con la regla del origen. null = la entidad no exige regla para este tipo. */
 export async function desglosarNotaTx(c: PoolConnection, e: number, ent: number, x: EntradaDesglose): Promise<DesgloseNota | null> {
-  if (!(await exigida(c, e, ent, x.tipoRegla))) return null;
+  if (!(await reglaExigidaTx(c, e, ent, x.tipoRegla))) return null;
   const [prev] = await c.query<RowDataPacket[]>("SELECT base, iva, total, regla_id, version, tasa, redondeo FROM cont_nota_iva_lab WHERE empresa_id=? AND entidad_id=? AND documento_tipo=? AND documento_id=? AND naturaleza=? FOR UPDATE", [e, ent, x.documentoTipo, x.documentoId, x.naturaleza]);
   if (prev[0]) return { base: String(prev[0].base), iva: String(prev[0].iva), total: String(prev[0].total), reglaId: Number(prev[0].regla_id), version: Number(prev[0].version), tasa: Number(prev[0].tasa).toFixed(6), redondeo: String(prev[0].redondeo), repetido: true };
   const [ap] = await c.query<RowDataPacket[]>("SELECT regla_id, version, tasa, redondeo FROM cont_regla_fiscal_aplicacion_lab WHERE empresa_id=? AND entidad_id=? AND documento_tipo=? AND documento_id=? AND tipo=? FOR UPDATE", [e, ent, x.origenTipo, x.origenId, x.tipoRegla]);
