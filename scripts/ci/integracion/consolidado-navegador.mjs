@@ -31,7 +31,7 @@ const aislado = r => [401, 403, 404].includes(r.status) || (r.status === 200 && 
 const saldo = async codigo => Number((await qd("SELECT COALESCE(SUM(d.debe-d.haber),0) s FROM cont_asiento_detalle d JOIN cont_cuentas c ON c.id=d.cuenta_id WHERE d.empresa_id=1 AND d.entidad_id=10 AND c.codigo=?", [codigo]))[0].s);
 // MIL-CONSOL-12 P0-A: grupos independientes (CONS_GRUPO). Cada grupo corre en su propio job con su base desechable, sus insumos y su servidor Next.
 const GRUPO = process.env.CONS_GRUPO ?? 'todos', G = g => GRUPO === 'todos' || GRUPO === g;
-const GRUPO_DE = { 'Proveedores vs Mayor': 'cxp', 'Compras y ventas': 'cxp', 'C06 devoluciones de compra': 'cxp', 'N05 estados entre entidades': 'consol11', 'Bancos vs Mayor': 'tesoreria', 'E13 cuotas': 'facturacion', 'E08 compensaciones': 'facturacion', 'E04 crédito': 'facturacion', 'D05 contado y crédito': 'consol11', 'G01/B14 permisos y ajustes': 'consol11', 'A09/B14/I03 pantallas': 'consol11', 'G14 flujo de efectivo': 'consol11', 'D11/D12 reconciliación y numeración': 'consol11', 'G11 importación de extractos': 'consol11' };
+const GRUPO_DE = { 'Proveedores vs Mayor': 'cxp', 'Compras y ventas': 'cxp', 'C06 devoluciones de compra': 'cxp', 'F06 solicitudes de pago': 'cxp', 'N05 estados entre entidades': 'consol11', 'Bancos vs Mayor': 'tesoreria', 'E13 cuotas': 'facturacion', 'E08 compensaciones': 'facturacion', 'E04 crédito': 'facturacion', 'D05 contado y crédito': 'consol11', 'G01/B14 permisos y ajustes': 'consol11', 'A09/B14/I03 pantallas': 'consol11', 'G14 flujo de efectivo': 'consol11', 'D11/D12 reconciliación y numeración': 'consol11', 'G11 importación de extractos': 'consol11' };
 let next, browser, page, nextLog = '';
 
 try {
@@ -1118,6 +1118,77 @@ try {
   });
 
   // C06 (MIL-CONSOL-12): devoluciones de compra desde la pantalla real, con acreditación única, reverso autorizado por una segunda persona, API y aislamiento
+  // F06 (MIL-CONSOL-13 P0-A) + P0-B: solicitud → revisión → autorización independiente ligada al contenido → ejecución de Tesorería; permisos revocados DESPUÉS de abrir la pantalla
+  if (insumos.f06) await enSeccion('F06 solicitudes de pago', async () => {
+    const [F1, F2] = insumos.f06.facturaIds, DES = insumos.f06.desembolsoId, PG = '/api/empresas/qa/contabilidad/operaciones/cxp/programacion', RA = '/api/empresas/qa/contabilidad/operaciones/autorizaciones';
+    const mk = async u => { const c = await browser.newContext({ viewport: { width: 1440, height: 1000 } }); await c.addCookies([{ name: 'sitsa_session', value: await token(u, `u${u}`, 1, 'qa'), url: BASE }]); return c; };
+    const c92 = await mk(92), c94 = await mk(94), c93 = await mk(93); const p92 = await c92.newPage(), p94 = await c94.newPage();
+    const cnt = async (t, w = 'entidad_id=10') => Number((await qd(`SELECT COUNT(*) n FROM ${t} WHERE ${w}`))[0].n);
+    const pagos = () => cnt('cxp_pagos', "estado<>'REVERSADO'");
+    const fila = async id => (await qd('SELECT estado, version, autorizado_por, revisado_por FROM cxp_programacion_lab WHERE id=?', [id]))[0];
+    const abrirOp = async (pg, tab) => { await asegurar('/e/qa/contabilidad/operaciones'); await pg.goto(`${BASE}/e/qa/contabilidad/operaciones`, { waitUntil: 'domcontentloaded', timeout: T }); await pg.getByLabel('Entidad fiscal').selectOption(String(E)); await pg.getByRole('tab', { name: tab }).click({ timeout: 30000 }); };
+    const estadoDe = async (pg, txt) => { await pg.getByRole('status').filter({ hasText: txt }).first().waitFor({ timeout: 60000 }); };
+    const alertaDe = async pg => pg.getByRole('alert').first().waitFor({ timeout: 60000 }).then(() => true, () => false);
+    const crear = async (F, monto, ref) => { const r = await http(ctxA, 'POST', `${PG}?entidad=${E}`, { referencia: ref, fechaProgramada: '2026-12-28', claveIdempotencia: `nav-f06-${ref}`, lineas: [{ facturaId: F, monto }] }); check(`F06: 91 crea la solicitud ${ref} en BORRADOR`, r.status === 201 && r.json?.programacionId > 0, r.json); return r.json.programacionId; };
+    const trans = async (ctx, id, accion, extra = {}) => { const f = await fila(id); return http(ctx, 'POST', `${PG}/transicion?entidad=${E}`, { programacionId: id, accion, version: f.version, ...extra }); };
+    const p1 = await crear(F1, '400.00', 'NAV-F06-1');
+    const as0 = await cnt('cont_asientos'), pg0 = await pagos(), prov0 = await saldo('2101');
+    // 91 prepara desde la pantalla
+    await abrirOp(page, 'Programación de pagos');
+    await page.getByTestId(`pg-solicitar-${p1}`).click(); await estadoDe(page, 'solicitar');
+    check('F06: la solicitud queda SOLICITADA desde la pantalla', (await fila(p1)).estado === 'SOLICITADA');
+    await page.getByTestId(`pg-revisar-${p1}`).click(); const alPrep = await alertaDe(page);
+    check('F06: el preparador (91) no puede revisar su propia solicitud (alerta, sin cambio de estado)', alPrep && (await fila(p1)).estado === 'SOLICITADA');
+    // 92 abre la pantalla; su permiso B1 se revoca DESPUÉS de abrirla y ANTES de operar (P0-B)
+    await abrirOp(p92, 'Programación de pagos'); await p92.getByTestId(`pg-revisar-${p1}`).waitFor({ timeout: 60000 });
+    await root.query('UPDATE cont_fiscal_asignaciones SET vigente=0 WHERE empresa_id=1 AND entidad_id=? AND usuario_id=92', [E]);
+    let restaurado = false;
+    try {
+      await p92.getByTestId(`pg-revisar-${p1}`).click(); const alRev = await alertaDe(p92);
+      const apiRev = await trans(c92, p1, 'revisar');
+      check('F06/P0-B: con el permiso revocado tras abrir la pantalla, la revisión se rechaza en pantalla y por API (4xx, nunca 5xx), sin cambio de estado', alRev && apiRev.status >= 400 && apiRev.status < 500 && (await fila(p1)).estado === 'SOLICITADA', { st: apiRev.status, json: apiRev.json });
+    } finally { await root.query('UPDATE cont_fiscal_asignaciones SET vigente=1 WHERE empresa_id=1 AND entidad_id=? AND usuario_id=92', [E]); restaurado = true; }
+    check('F06/P0-B: el permiso de 92 se restituyó para continuar', restaurado);
+    const r93 = await trans(c93, p1, 'revisar'); check('F06/P0-B: un usuario sin permisos (93) no revisa (403)', r93.status === 403 || (r93.status >= 400 && r93.status < 500), { st: r93.status });
+    await p92.getByTestId(`pg-revisar-${p1}`).click(); await estadoDe(p92, 'revisar'); await foto('f06-revisada');
+    check('F06: 92 revisó (REVISADA, revisado_por 92)', (await fila(p1)).estado === 'REVISADA' && (await fila(p1)).revisado_por === 92);
+    const sinAut = await trans(ctxA, p1, 'autorizar'); const sinAut92 = await trans(c92, p1, 'autorizar');
+    check('F06: autorizar por API sin autorización de contenido se rechaza (4xx) y no cambia el estado', sinAut.status >= 400 && sinAut.status < 500 && sinAut92.status >= 400 && sinAut92.status < 500 && (await fila(p1)).estado === 'REVISADA', { a: sinAut.status, b: sinAut92.status });
+    // 94 emite la autorización ligada al contenido desde su sesión
+    await abrirOp(p94, 'Autorizar pagos'); await p94.getByTestId('aut-operacion').selectOption('F06_PAGO_AUTORIZAR'); await p94.getByTestId('aut-contenido').fill(JSON.stringify({ programacionId: p1 })); await p94.getByTestId('aut-emitir').click();
+    const aut1 = Number(/#(\d+)/.exec(await p94.getByRole('status').filter({ hasText: /Autorización #\d+ emitida/ }).first().textContent({ timeout: 60000 }))[1]);
+    const prop = await trans(c94, p1, 'autorizar', { autorizacionId: aut1 });
+    check('F06: quien emitió la autorización no puede consumirla (4xx)', prop.status >= 400 && prop.status < 500 && (await fila(p1)).estado === 'REVISADA', { st: prop.status, json: prop.json });
+    check('F06: solicitud, revisión y autorización no crearon asientos, pagos ni movimiento del pasivo', await cnt('cont_asientos') === as0 && await pagos() === pg0 && await saldo('2101') === prov0);
+    await p92.getByTestId('pg-autorizacion').fill(String(aut1)); await p92.getByTestId(`pg-autorizar-${p1}`).click(); await estadoDe(p92, 'autorizar');
+    const f1 = await fila(p1);
+    check('F06: 92 consume la autorización de 94 → AUTORIZADA (autorizado_por 94, revisado_por 92)', f1.estado === 'AUTORIZADA' && f1.autorizado_por === 94 && f1.revisado_por === 92, f1);
+    const reuso = await trans(c92, p1, 'autorizar', { autorizacionId: aut1 });
+    check('F06: la autorización se consume una sola vez (reuso 4xx)', reuso.status >= 400 && reuso.status < 500 && (await qd('SELECT estado FROM cont_autorizaciones_contenido_lab WHERE id=?', [aut1]))[0].estado === 'CONSUMIDA', { st: reuso.status });
+    check('F06: autorizada, todavía NO hay pago ni asiento (la ejecución es de Tesorería)', await cnt('cont_asientos') === as0 && await pagos() === pg0);
+    // ejecución por Tesorería con el desembolso emitido, desde la pantalla de 91
+    await page.reload({ waitUntil: 'domcontentloaded', timeout: T }).catch(() => {}); await page.getByLabel('Entidad fiscal').selectOption(String(E)); await page.getByRole('tab', { name: 'Programación de pagos' }).click();
+    await page.getByTestId('pg-ej-prog').fill(String(p1)); await page.getByTestId('pg-ej-fact').fill(String(F1)); await page.getByTestId('pg-ej-des').fill(String(DES)); await page.getByTestId('pg-ejecutar').click(); await estadoDe(page, 'Línea ejecutada');
+    check('F06: la ejecución creó UN pago de Tesorería y la programación quedó EJECUTADA', await pagos() === pg0 + 1 && (await fila(p1)).estado === 'EJECUTADA', { pagos: await pagos(), pg0 });
+    const dup = await http(ctxA, 'POST', `${PG}/ejecutar-linea?entidad=${E}`, { programacionId: p1, facturaId: F1, desembolsoId: DES });
+    check('F06: ejecutar de nuevo no duplica el pago (4xx, un solo pago con la clave determinista)', dup.status >= 400 && dup.status < 500 && await pagos() === pg0 + 1 && Number((await qd('SELECT COUNT(*) n FROM cxp_pagos WHERE clave_idempotencia=?', [`f06-1-${E}-${p1}-${F1}`]))[0].n) === 1, { st: dup.status });
+    const hist = (await qd('SELECT accion FROM cxp_programacion_hist_lab WHERE programacion_id=? ORDER BY id', [p1])).map(r => r.accion);
+    check('F06: el historial registra creación, solicitud, revisión, autorización y pago vinculado', JSON.stringify(hist) === JSON.stringify(['CREAR', 'SOLICITAR', 'REVISAR', 'AUTORIZAR', 'VINCULAR_PAGO']), hist);
+    // rechazo / revocación y bloqueo de la ejecución
+    const p2 = await crear(F2, '300.00', 'NAV-F06-2');
+    check('F06: 91 solicita y 92 revisa por API', (await trans(ctxA, p2, 'solicitar')).status === 200 && (await trans(c92, p2, 'revisar')).status === 200);
+    const aut2 = await http(c94, 'POST', `${RA}?entidad=${E}`, { operacion: 'F06_PAGO_AUTORIZAR', contenido: { programacionId: p2 } });
+    check('F06: 94 emite la segunda autorización', aut2.status === 201 && aut2.json?.autorizacionId > 0, aut2.json);
+    check('F06: 92 autoriza la segunda solicitud', (await trans(c92, p2, 'autorizar', { autorizacionId: aut2.json.autorizacionId })).status === 200);
+    const revSin = await trans(c94, p2, 'revocar'); check('F06: revocar exige motivo (4xx)', revSin.status >= 400 && revSin.status < 500 && (await fila(p2)).estado === 'AUTORIZADA');
+    const rev93 = await trans(c93, p2, 'revocar', { motivo: 'sin permiso' }); check('F06: revocar sin permiso (93) se rechaza', rev93.status >= 400 && rev93.status < 500 && (await fila(p2)).estado === 'AUTORIZADA');
+    check('F06: 94 revoca la autorización con motivo', (await trans(c94, p2, 'revocar', { motivo: 'Cambio de prioridad de pagos' })).status === 200 && (await fila(p2)).estado === 'REVOCADA');
+    const pgB = await pagos(); const ejRev = await http(ctxA, 'POST', `${PG}/ejecutar-linea?entidad=${E}`, { programacionId: p2, facturaId: F2, desembolsoId: DES });
+    check('F06: una solicitud revocada no se ejecuta (4xx, sin pagos nuevos)', ejRev.status >= 400 && ejRev.status < 500 && await pagos() === pgB);
+    const otra = await http(ctxB, 'GET', `/api/empresas/qb/contabilidad/operaciones/cxp/programaciones?entidad=${E}`);
+    check('F06: otra empresa no ve las solicitudes de pago (denegada o lista vacía)', [403, 404].includes(otra.status) || (otra.status === 200 && (otra.json?.programaciones ?? []).length === 0), { st: otra.status });
+    await foto('f06-final');
+  });
   if (insumos.c06) await enSeccion('C06 devoluciones de compra', async () => {
     const F = insumos.c06.facturaId, DV = '/api/empresas/qa/contabilidad/operaciones/cxp/devoluciones';
     const ctx94 = await browser.newContext({ viewport: { width: 1440, height: 1000 } }); await ctx94.addCookies([{ name: 'sitsa_session', value: await token(94, 'u94', 1, 'qa'), url: BASE }]);

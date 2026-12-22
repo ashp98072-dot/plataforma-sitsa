@@ -12,7 +12,7 @@ import { conTx, exigirGestionTx } from "@/lib/contabilidad/estados/estados";
 import { esLaboratorioTx } from "@/lib/contabilidad/motor";
 import { ErrorOperaciones } from "@/lib/contabilidad/operaciones/operaciones";
 
-export const OPERACIONES_AUT = ["A09_ROL", "A09_REVOCACION", "B14_AJUSTE", "B14_REVERSO", "C06_REVERSO"] as const;
+export const OPERACIONES_AUT = ["A09_ROL", "A09_REVOCACION", "B14_AJUSTE", "B14_REVERSO", "C06_REVERSO", "F06_PAGO_AUTORIZAR"] as const;
 export type OperacionAut = (typeof OPERACIONES_AUT)[number];
 export const huellaContenido = (op: OperacionAut, partes: unknown) => createHash("sha256").update(JSON.stringify([op, partes])).digest("hex");
 

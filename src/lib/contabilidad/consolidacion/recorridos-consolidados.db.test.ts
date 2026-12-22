@@ -113,7 +113,7 @@ import { acreditarDevolucionCompraLab, conciliarDevolucionesCompraLab, consultar
 import { emitirAutorizacionContenidoLab, listarAutorizacionesContenidoLab, revocarAutorizacionContenidoLab } from "@/lib/contabilidad/autorizaciones-contenido-lab";
 import { huellaContenidoAjuste, huellaContenidoReverso } from "@/lib/contabilidad/ajustes-contables-lab";
 import { estadoRolesLab, huellaContenidoRevocacion, huellaContenidoRol, revocarRolControladoLab } from "@/lib/contabilidad/cuentas-rol-control-lab";
-import { crearProgramacionPagos, transicionarProgramacionPagos } from "@/lib/contabilidad/cxp/programacion-pagos";
+import { crearProgramacionPagos, ejecutarLineaProgramacionLab, huellaProgramacionParaAutorizar, transicionarProgramacionPagos } from "@/lib/contabilidad/cxp/programacion-pagos";
 import { proyeccionFlujoAExcel, proyeccionFlujoLab } from "@/lib/contabilidad/reportes/flujo-efectivo-lab";
 import { historialImportaciones, importarExtractoMapeado, previsualizarExtracto } from "@/lib/tesoreria/importar-extracto-mapeado";
 import ExcelJS from "exceljs";
@@ -2752,6 +2752,88 @@ describe.skipIf(!habilitado)("MIL-CONSOL-01 E: recorridos de negocio sobre el es
     expect(res.filter(x => x.status === "fulfilled").length).toBe(1);
     expect((await consultarDevolucionesCompraLab(1, CA, h)).detalle[0]).toMatchObject({ devuelta: "1.000", disponible: "0.000" });
   }, 180000);
+
+  it("F06 (MIL-CONSOL-13 P0-A): solicitud de pago → revisión → autorización independiente ligada al contenido → ejecución de Tesorería sin doble pago; rechazo, revocación y cambios que invalidan", async () => {
+    const CA92 = { ...CA, usuarioId: 92 }, CA93 = { ...CA, usuarioId: 93 }, CA94 = { ...CA, usuarioId: 94 }, CB = { ...CA, entidadId: 11 };
+    const rech = async (p: Promise<unknown>, codigo: string) => { await expect(p).rejects.toMatchObject({ codigo }); };
+    const dom = async () => ({ prov: await saldo(A, "2101"), pagos: await conteo("cxp_pagos", "estado<>'REVERSADO'"), asientos: await conteo("cont_asientos", "entidad_id=10") });
+    const mkFactura = async (num: string, base: string, iva: string) => { const f = await registrarFactura(1, 10, actor, { proveedorId: 5, serie: "F6", numero: num, fechaDocumento: "2026-12-14", fechaVencimiento: "2027-01-14", baseNeto: base, ivaMonto: iva }); await registrarMonedaFacturaCxpLab(1, 10, actor, f.factura.id, "GTQ"); await contabilizarObligacionCxp(1, CA, { facturaId: f.factura.id, sinRecepcion: true }); return f.factura.id; };
+    const f1 = await mkFactura("601", "803.57", "96.43"), f2 = await mkFactura("602", "446.43", "53.57"), f3 = await mkFactura("603", "223.21", "26.79");   // Q900, Q500, Q250
+    const antes = await dom();
+    const prog = async (fid: number, monto: string, ref: string) => (await crearProgramacionPagos(1, CA, { referencia: ref, fechaProgramada: "2026-12-28", claveIdempotencia: clave("f06"), lineas: [{ facturaId: fid, monto }] })).programacionId;
+    const estadoDe = async (id: number) => (await b.pool.query<RowDataPacket[]>("SELECT estado, version, autorizado_por, revisado_por FROM cxp_programacion_lab WHERE id=?", [id]))[0][0];
+    const mover = (u: typeof CA, id: number, accion: string, v: number, extra: Record<string, unknown> = {}) => transicionarProgramacionPagos(1, u, { programacionId: id, accion, version: v, exigirContenido: true, ...extra });
+    // 1. flujo completo: solicitar (91) → revisar (92; no el preparador) → autorización de 94 ligada a la huella → autorizar con consumo único
+    const p1 = await prog(f1, "600.00", "Pago F6-601");
+    let v = (await mover(CA, p1, "solicitar", 1)).version;
+    await rech(mover(CA, p1, "revisar", v), "REVISOR_IGUAL_A_CREADOR");
+    await expect(mover(CA93, p1, "revisar", v)).rejects.toBeTruthy();
+    v = (await mover(CA92, p1, "revisar", v)).version;
+    await rech(mover(CA92, p1, "autorizar", v), "AUTORIZACION_REQUERIDA");   // directo por API sin autorización de contenido
+    await rech(huellaProgramacionParaAutorizar(1, CA94, p1 + 999), "DOCUMENTO_NO_ENCONTRADO");
+    const hu1 = await huellaProgramacionParaAutorizar(1, CA94, p1);
+    const aut1 = await emitirAutorizacionContenidoLab(1, CA94, "F06_PAGO_AUTORIZAR", hu1);
+    await rech(mover(CA94, p1, "autorizar", v, { autorizacionId: aut1.autorizacionId }), "AUTORIZACION_INDEPENDIENTE");   // quien autoriza no la consume
+    await rech(mover(CB, p1, "autorizar", v, { autorizacionId: aut1.autorizacionId }), "DOCUMENTO_NO_ENCONTRADO");   // otra entidad no la usa
+    expect((await estadoDe(p1)).estado).toBe("REVISADA");
+    expect(await dom()).toEqual(antes);   // solicitud, revisión y autorización NO mueven dinero ni crean asientos o pagos
+    v = (await mover(CA92, p1, "autorizar", v, { autorizacionId: aut1.autorizacionId })).version;
+    expect(await estadoDe(p1)).toMatchObject({ estado: "AUTORIZADA", autorizado_por: 94, revisado_por: 92 });
+    await rech(mover(CA92, p1, "autorizar", v, { autorizacionId: aut1.autorizacionId }), "TRANSICION_INVALIDA");
+    expect((await b.pool.query<RowDataPacket[]>("SELECT estado FROM cont_autorizaciones_contenido_lab WHERE id=?", [aut1.autorizacionId]))[0][0].estado).toBe("CONSUMIDA");
+    expect(await dom()).toEqual(antes);
+    // 2. un cambio posterior invalida la aprobación: devolver y volver a revisar cambia la versión → la autorización vieja no coincide
+    const p2 = await prog(f2, "300.00", "Pago F6-602");
+    let v2 = (await mover(CA, p2, "solicitar", 1)).version; v2 = (await mover(CA92, p2, "revisar", v2)).version;
+    const aut2 = await emitirAutorizacionContenidoLab(1, CA94, "F06_PAGO_AUTORIZAR", await huellaProgramacionParaAutorizar(1, CA94, p2));
+    v2 = (await mover(CA92, p2, "devolver", v2, { motivo: "Se corrige el importe" })).version; v2 = (await mover(CA, p2, "solicitar", v2)).version; v2 = (await mover(CA92, p2, "revisar", v2)).version;
+    await rech(mover(CA92, p2, "autorizar", v2, { autorizacionId: aut2.autorizacionId }), "AUTORIZACION_NO_COINCIDE");
+    expect((await b.pool.query<RowDataPacket[]>("SELECT estado FROM cont_autorizaciones_contenido_lab WHERE id=?", [aut2.autorizacionId]))[0][0].estado).toBe("VIGENTE");   // no se consumió
+    // 3. rechazo (con motivo) y cancelación no dejan efectos y liberan el saldo programado
+    await rech(mover(CA92, p2, "rechazar", v2), "CAMPO_INVALIDO");
+    v2 = (await mover(CA92, p2, "rechazar", v2, { motivo: "Sin respaldo suficiente" })).version;
+    expect((await estadoDe(p2)).estado).toBe("RECHAZADA");
+    await rech(mover(CA92, p2, "revisar", v2), "TRANSICION_INVALIDA");
+    const p2b = await prog(f2, "500.00", "Reprogramación F6-602");   // el rechazo liberó el saldo completo
+    await mover(CA, p2b, "cancelar", 1, { motivo: "Duplicada por error" });
+    // 4. revocación de una programación autorizada antes de ejecutarse; ya no puede ejecutarse ni autorizarse de nuevo
+    const p3 = await prog(f3, "250.00", "Pago F6-603");
+    let v3 = (await mover(CA, p3, "solicitar", 1)).version; v3 = (await mover(CA92, p3, "revisar", v3)).version;
+    const aut3 = await emitirAutorizacionContenidoLab(1, CA94, "F06_PAGO_AUTORIZAR", await huellaProgramacionParaAutorizar(1, CA94, p3));
+    v3 = (await mover(CA92, p3, "autorizar", v3, { autorizacionId: aut3.autorizacionId })).version;
+    await rech(mover(CA92, p3, "revocar", v3), "CAMPO_INVALIDO");
+    await expect(mover(CA93, p3, "revocar", v3, { motivo: "Sin permiso" })).rejects.toBeTruthy();
+    v3 = (await mover(CA94, p3, "revocar", v3, { motivo: "Cambio de prioridad de pagos" })).version;
+    expect(await estadoDe(p3)).toMatchObject({ estado: "REVOCADA", autorizado_por: null });
+    await rech(mover(CA92, p3, "autorizar", v3, { autorizacionId: aut3.autorizacionId }), "TRANSICION_INVALIDA");
+    expect(await dom()).toEqual(antes);
+    // 5. ejecución por el escritor de Tesorería: solo AUTORIZADA; desembolso emitido por Tesorería; sin doble pago
+    const desembolsoEmitido = async (monto: string, ref: string) => { let d: Desembolso = await crearDesembolso(A, U, { cuentaBancariaId: banco, instrumento: "TRANSFERENCIA", moneda: "GTQ", monto, fechaDocumento: "2026-12-28", beneficiarioTipo: "PROVEEDOR", beneficiarioRef: 5, beneficiarioNombre: "Proveedor 5", concepto: ref, claveIdempotencia: clave("des") }); d = await solicitarDesembolso(A, U, d.id, { version: d.version }); d = await autorizarDesembolso(A, U2, d.id, { version: d.version }); return emitirTransferencia(A, U, d.id, { version: d.version, referenciaPago: ref }); };
+    const dRev = await desembolsoEmitido("250.00", "TRF-F6-REV");
+    await rech(ejecutarLineaProgramacionLab(1, CA, { programacionId: p3, facturaId: f3, desembolsoId: dRev.id }), "TRANSICION_INVALIDA");   // revocada: no se ejecuta
+    const d1 = await desembolsoEmitido("600.00", "TRF-F6-601");
+    const dMal = await desembolsoEmitido("599.99", "TRF-F6-MAL");
+    await rech(ejecutarLineaProgramacionLab(1, CA, { programacionId: p1, facturaId: f1, desembolsoId: dMal.id }), "DIFERENCIA_DESEMBOLSO");   // el monto programado y el del desembolso deben coincidir
+    const pre = await dom();
+    const corr = await Promise.allSettled([1, 2, 3, 4, 5].map(() => ejecutarLineaProgramacionLab(1, CA, { programacionId: p1, facturaId: f1, desembolsoId: d1.id })));
+    const ok = corr.filter(x => x.status === "fulfilled").map(x => (x as PromiseFulfilledResult<{ pagoId: number }>).value);
+    expect(ok.length).toBeGreaterThan(0); expect(new Set(ok.map(x => x.pagoId)).size).toBe(1);   // todas apuntan al MISMO pago
+    const post = await dom(); expect(post.pagos - pre.pagos).toBe(1);
+    expect(await estadoDe(p1)).toMatchObject({ estado: "EJECUTADA" });
+    await rech(ejecutarLineaProgramacionLab(1, CA, { programacionId: p1, facturaId: f1, desembolsoId: d1.id }), "TRANSICION_INVALIDA");   // ya EJECUTADA: no se ejecuta otra vez
+    const d2 = await desembolsoEmitido("600.00", "TRF-F6-601-OTRO");
+    await rech(ejecutarLineaProgramacionLab(1, CA, { programacionId: p1, facturaId: f1, desembolsoId: d2.id }), "TRANSICION_INVALIDA");
+    expect((await dom()).pagos - pre.pagos).toBe(1);
+    expect(Number((await b.pool.query<RowDataPacket[]>("SELECT COUNT(*) n FROM cxp_pagos WHERE clave_idempotencia=?", [`f06-1-10-${p1}-${f1}`]))[0][0].n)).toBe(1);
+    // 6. historial completo y consistente
+    const h = (await b.pool.query<RowDataPacket[]>("SELECT accion FROM cxp_programacion_hist_lab WHERE programacion_id=? ORDER BY id", [p1]))[0].map(r => String(r.accion));
+    expect(h).toEqual(["CREAR", "SOLICITAR", "REVISAR", "AUTORIZAR", "VINCULAR_PAGO"]);
+    expect(Number((await b.pool.query<RowDataPacket[]>("SELECT COUNT(*) n FROM cxp_programacion_hist_lab WHERE programacion_id=? AND accion='REVOCAR' AND motivo IS NOT NULL", [p3]))[0][0].n)).toBe(1);
+    // 7. insumos para el recorrido del NAVEGADOR (dos obligaciones contabilizadas y un desembolso emitido de Tesorería; el navegador crea, autoriza y ejecuta)
+    const fN1 = await mkFactura("611", "357.14", "42.86"), fN2 = await mkFactura("612", "267.86", "32.14"), dN = await desembolsoEmitido("400.00", "TRF-F6-NAV");
+    const arch = process.env.CONS_INSUMOS_ARCHIVO; const fs = await import("node:fs");
+    if (arch) { const ins = JSON.parse(fs.readFileSync(arch, "utf8")); ins.f06 = { facturaIds: [fN1, fN2], desembolsoId: dN.id, montos: ["400.00", "300.00"] }; fs.writeFileSync(arch, JSON.stringify(ins, null, 2)); }
+  }, 240000);
 
   it("N05 (MIL-CONSOL-12 P1-B): estados entre entidades — individual lado a lado, agregación informativa solo con compatibilidad, consolidación con eliminaciones BLOQUEADA, autorización por entidad, aislamiento y Excel", async () => {
     const CA = { entidadId: 10, usuarioId: 91, admin: false }, CBx = { entidadId: 11, usuarioId: 91, admin: false }, CX = { entidadId: 20, usuarioId: 98, admin: false };
