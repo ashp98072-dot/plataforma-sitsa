@@ -1125,7 +1125,8 @@ try {
     const estado = async txt => { await page.getByRole('status').filter({ hasText: txt }).first().waitFor({ timeout: 60000 }); };
     await abrir(page, 'devoluciones-compra');
     await page.getByTestId('dv-factura').fill(String(F)); await page.getByTestId('dv-consultar').click();
-    await page.getByTestId('dv-trazabilidad').waitFor({ timeout: 60000 });
+    const visibleTraz = await page.getByTestId('dv-trazabilidad').waitFor({ timeout: 60000 }).then(() => true, () => false);
+    check('C06: la consulta de la factura muestra la trazabilidad (sin alerta de error)', visibleTraz, { factura: F, alertas: await page.getByRole('alert').allInnerTexts().catch(() => []), cuerpo: ((await page.locator('body').innerText().catch(() => '')) ?? '').slice(0, 600) });
     check('C06: la pantalla muestra la trazabilidad a la obligación contabilizada de la factura', await contiene('dv-trazabilidad', 'CXP_OBLIGACION_DIRECTA vigente'));
     // detalle de la compra que debe cuadrar con el total del documento (Q1,000.00)
     await page.getByTestId('dt-desc-0').fill('Filtro de aceite'); await page.getByTestId('dt-cant-0').fill('10'); await page.getByTestId('dt-total-0').fill('600');
