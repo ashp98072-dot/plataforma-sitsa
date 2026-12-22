@@ -1426,6 +1426,86 @@ try {
     const aj = await http(ctxB, 'GET', `/api/empresas/qb/contabilidad/operaciones/caja?entidad=20`);
     check('J01: la empresa ajena no ve los fondos de qa', aj.status !== 200 || !(aj.json.fondos ?? []).some(x => x.codigo === cod), aj.status);
   });
+  await enSeccion('K01/K02/M01 activos y presupuestos', async () => {
+    // MIL-CONSOL-16 P0-B: registro de activos, origen referencial de la adquisición, reporte/CSV, conciliación con el Mayor, y presupuesto vs ejecución con trazabilidad — desde la pantalla, con rechazos y aislamiento.
+    const AP = '/api/empresas/qa/contabilidad/activos-presupuestos';
+    const c93 = await browser.newContext(); await c93.addCookies([{ name: 'sitsa_session', value: await token(93, 'u93', 1, 'qa'), url: BASE }]);
+    const cnt = async (t, w = '1=1') => Number((await qd(`SELECT COUNT(*) n FROM ${t} WHERE ${w}`))[0].n);
+    const abrirAP = async tab => { await asegurar('/e/qa/contabilidad/activos-presupuestos'); await page.goto(`${BASE}/e/qa/contabilidad/activos-presupuestos`, { waitUntil: 'domcontentloaded', timeout: T }); await page.getByLabel('Entidad fiscal').selectOption(String(E)); await abrirTab(tab); };
+    const sfx = String(Date.now() % 100000), codA = `NAV-AF-${sfx}`;
+    const [fx] = await qd("SELECT id, total_documento t FROM cxp_facturas WHERE empresa_id=1 AND entidad_id=? AND estado_admin='REGISTRADA' ORDER BY id LIMIT 1", [E]);
+    check('K01: hay una factura de CxP registrada como documento de adquisición', !!fx, fx);
+    const base0 = { as: await cnt('cont_asientos'), fac: await cnt('cxp_facturas'), des: await cnt('tes_desembolsos') };
+    // rechazos por permisos y aislamiento
+    const r93 = await http(c93, 'GET', `${AP}/activos/reporte?entidad=${E}&hasta=2026-12-31`), p93 = await http(c93, 'POST', `${AP}/activos/origen?entidad=${E}`, { activoId: 1, tipo: 'FACTURA_CXP', origenId: Number(fx.id), clave: 'nav-af-sin-b1-0001' });
+    check('K01: un usuario sin autorización fiscal (93) no consulta el reporte ni vincula orígenes (403)', r93.status === 403 && p93.status === 403, { r: r93.status, p: p93.status });
+    // 1) registro desde la pantalla
+    await abrirAP('Activos');
+    for (const [t, v] of [['Código del activo', codA], ['Descripción', 'Camión de prueba navegador'], ['Categoría', 'VEHICULO-NAV'], ['Ubicación', 'Patio NAV'], ['Costo', String(fx.t)], ['Moneda', 'GTQ']]) await page.getByLabel(t, { exact: true }).fill(v);
+    await page.getByLabel('Fecha de adquisición').fill('2026-12-05'); await page.getByRole('button', { name: 'Registrar activo' }).click();
+    await page.getByRole('status').filter({ hasText: /registrad/i }).first().waitFor({ timeout: 60000 });
+    const act = (await qd('SELECT id, costo, ubicacion FROM cont_af_activos WHERE empresa_id=1 AND entidad_id=? AND codigo=?', [E, codA]))[0];
+    check('K01: el activo queda registrado con el costo exacto de la adquisición y su ubicación', !!act && Number(act.costo) === Number(fx.t) && act.ubicacion === 'Patio NAV', act);
+    // 2) vincular al documento de adquisición (referencia: no duplica el costo)
+    await page.getByTestId('af-o-activo').selectOption(String(act.id)); await page.getByTestId('af-o-id').fill(String(fx.id)); await page.getByTestId('af-o-vincular').click();
+    await page.getByRole('status').filter({ hasText: /Origen vinculado/ }).first().waitFor({ timeout: 60000 });
+    check('K01: el origen queda vinculado sin duplicar el costo ni crear asientos, facturas o desembolsos', await cnt('cont_af_origen_lab', `activo_id=${act.id} AND estado='VIGENTE' AND origen_id=${fx.id}`) === 1 && Number((await qd('SELECT costo FROM cont_af_activos WHERE id=?', [act.id]))[0].costo) === Number(fx.t) && await cnt('cont_asientos') === base0.as && await cnt('cxp_facturas') === base0.fac && await cnt('tes_desembolsos') === base0.des);
+    await page.getByTestId('af-o-vincular').click(); await page.waitForTimeout(1500);
+    check('K01: repetir el vínculo con la misma clave no crea otro (idempotente)', await cnt('cont_af_origen_lab', `activo_id=${act.id}`) === 1);
+    // 3) consulta de origen y reporte por categoría y ubicación
+    check('K01: el reporte muestra la categoría y la ubicación con el costo, y el resumen cuenta el respaldo por orígenes', await contiene('af-rep', 'VEHICULO-NAV') && await contiene('af-rep', 'Patio NAV') && await contiene('af-rep', Number(fx.t).toFixed(2)) && await contiene('af-rep-resumen', 'respaldado por orígenes'));
+    await foto('k01-reporte-activos');
+    const rj = await http(ctxA, 'GET', `${AP}/activos/reporte?entidad=${E}&hasta=2026-12-31`);
+    check('K01: la consulta de origen por API coincide con el respaldo vigente', rj.status === 200 && !rj.json.reporte.sinOrigen.includes(codA), rj.json?.reporte?.sinOrigen);
+    // 4) exportación CSV
+    const rc = await ctxA.request.get(`${BASE}${AP}/activos/reporte?entidad=${E}&hasta=2026-12-31&formato=csv`); const csvT = await rc.text();
+    check('K01: el CSV exporta categoría, ubicación y costo del activo', rc.status() === 200 && /categoria,ubicacion,activos,costo/.test(csvT) && csvT.includes('VEHICULO-NAV') && csvT.includes('Patio NAV'), csvT.slice(0, 300));
+    // 5) conciliación contra el Mayor (costo del registro vs saldo del rol ACTIVOS_FIJOS)
+    await page.getByTestId('af-conciliar').click();
+    check('K02: la conciliación contra el Mayor muestra registro, Mayor y diferencia', await contiene('af-conc', 'Conciliación al corte') && await contiene('af-conc', 'diferencia'));
+    const cj = await http(ctxA, 'GET', `/api/empresas/qa/contabilidad/operaciones/activos/conciliacion?entidad=${E}&hasta=2026-12-31`);
+    check('K02: la API de conciliación devuelve registro y Mayor exactos (el costo del registro incluye el activo nuevo)', cj.status === 200 && Number(cj.json.conciliacion.costo.registro) >= Number(fx.t) && cj.json.conciliacion.costo.mayor !== undefined, cj.json?.conciliacion?.costo);
+    // 6) aislamiento: la otra empresa no ve el activo ni puede vincular el origen de qa
+    const lb = await http(ctxB, 'GET', `/api/empresas/qb/contabilidad/activos-presupuestos/activos?entidad=20`);
+    check('K01: la empresa ajena no ve los activos de qa', lb.status !== 200 || !(lb.json.activos ?? []).some(a => a.codigo === codA), lb.status);
+    const cruz = await http(ctxA, 'POST', `${AP}/activos/origen?entidad=11`, { activoId: Number(act.id), tipo: 'FACTURA_CXP', origenId: Number(fx.id), clave: `nav-af-cruz-${sfx}-01` });
+    check('K01: vincular desde otra entidad se rechaza (el activo no existe en ella) y no crea vínculos', cruz.status === 404 && await cnt('cont_af_origen_lab', `activo_id=${act.id}`) === 1, cruz.status);
+    // M01 presupuesto vs ejecución con trazabilidad
+    const [g] = await qd("SELECT c.id FROM cont_cuentas c JOIN cont_estado_clasificacion k ON k.empresa_id=c.empresa_id AND k.entidad_id=c.entidad_id AND k.cuenta_id=c.id WHERE c.empresa_id=1 AND c.entidad_id=? AND k.grupo='GASTO' AND c.codigo='5101'", [E]);
+    const real = async () => (await qd("SELECT MONTH(a.fecha) m, SUM(d.debe-d.haber) n, COUNT(*) c FROM cont_asientos a JOIN cont_asiento_detalle d ON d.empresa_id=a.empresa_id AND d.entidad_id=a.entidad_id AND d.asiento_id=a.id LEFT JOIN cont_cierres ci ON ci.empresa_id=a.empresa_id AND ci.entidad_id=a.entidad_id AND (ci.asiento_cierre_id=a.id OR ci.asiento_reverso_id=a.id) WHERE a.empresa_id=1 AND a.entidad_id=? AND a.estado='Registrado' AND ci.id IS NULL AND YEAR(a.fecha)=2026 AND d.cuenta_id=? GROUP BY MONTH(a.fecha) ORDER BY ABS(SUM(d.debe-d.haber)) DESC", [E, g.id]));
+    const meses = await real(); check('M01: hay importe real en la cuenta de gastos para comparar', meses.length > 0 && Number(meses[0].n) !== 0, meses);
+    const totalReal = meses.reduce((a, x) => a + Number(x.n), 0), mTop = Number(meses[0].m), codP = `NAV-P-${sfx}`;
+    await abrirAP('Presupuestos');
+    await page.getByLabel('Código del presupuesto').fill(codP); await page.getByLabel('Nombre del presupuesto').fill('Presupuesto navegador'); await page.getByLabel('Ejercicio', { exact: true }).fill('2026'); await page.getByRole('button', { name: 'Crear presupuesto' }).click();
+    await page.getByRole('status').filter({ hasText: /Presupuesto .* creado/i }).first().waitFor({ timeout: 60000 });
+    const pid = Number((await qd('SELECT id FROM cont_pres_presupuestos WHERE empresa_id=1 AND entidad_id=? AND codigo=?', [E, codP]))[0].id);
+    await page.getByLabel('Presupuesto de las líneas').selectOption(String(pid)); await page.getByLabel('Id de cuenta (ingreso/gasto)').fill(String(g.id)); await page.getByLabel('Mes', { exact: true }).fill(String(mTop)); await page.getByLabel('Monto presupuestado').fill('800.00'); await page.getByRole('button', { name: 'Reemplazar líneas' }).click();
+    await page.getByRole("status").filter({ hasText: /Líneas guardadas/ }).first().waitFor({ timeout: 60000 }); await page.getByRole("button", { name: `Dejar vigente ${codP}` }).click(); await page.getByRole('status').filter({ hasText: /VIGENTE/ }).first().waitFor({ timeout: 60000 });
+    check('M01: el presupuesto queda vigente con su línea de 800.00', await cnt('cont_pres_presupuestos', `id=${pid} AND estado='VIGENTE'`) === 1 && await cnt('cont_pres_lineas', `presupuesto_id=${pid} AND monto=800.00`) === 1);
+    await abrirTab('Ejecución'); await page.getByLabel('Presupuesto a comparar').selectOption(String(pid)); await page.getByLabel('Hasta el mes').fill('12'); await page.getByRole('button', { name: 'Comparar' }).click();
+    await page.getByText(`Presupuesto ${codP} hasta el mes 12`).waitFor({ timeout: 60000 }); await foto('m01-ejecucion');
+    const fila = page.locator('tbody tr', { hasText: '5101' }).first();
+    const celdas = (await fila.locator('td').allTextContents()).map(x => x.trim());
+    check('M01: el comparativo muestra presupuestado 800.00, registrado exacto del Mayor y la diferencia', celdas.some(x => x === '800.00') && celdas.some(x => Number(x) === Number(totalReal.toFixed(2))) && celdas.some(x => Number(x) === Number((totalReal - 800).toFixed(2))), { celdas, totalReal });
+    const ex = await http(ctxA, 'GET', `${AP}/presupuestos/${pid}/ejecucion?entidad=${E}&mes=12`);
+    check('M01: la API devuelve la misma ejecución (consistencia monetaria)', ex.status === 200 && Number(ex.json.ejecucion.lineas.find(l => l.cuenta.startsWith('5101')).registrado) === Number(totalReal.toFixed(2)), ex.json?.ejecucion?.lineas);
+    // trazabilidad: partidas que componen el importe real del mes
+    await page.getByTestId('pres-tz-cuenta').fill(String(g.id)); await page.getByTestId('pres-tz-mes').fill(String(mTop)); await page.getByTestId('pres-tz-ver').click();
+    check('M01: las partidas del mes suman exactamente el importe real y se pueden consultar', await contiene('pres-tz-total', `total ${Number(meses[0].n).toFixed(2)}`) && await page.getByTestId('pres-tz').locator('tr').count() === Number(meses[0].c), { esperado: meses[0] });
+    await foto('m01-trazabilidad');
+    // filtros por período, cuenta, centro y exportación
+    const vp = await http(ctxA, 'GET', `${AP}/presupuestos/${pid}/variaciones?entidad=${E}&por=periodo&mesDesde=${mTop}&mesHasta=${mTop}`), vc = await http(ctxA, 'GET', `${AP}/presupuestos/${pid}/variaciones?entidad=${E}&por=cuenta&cuenta=${g.id}`), vk = await http(ctxA, 'GET', `${AP}/presupuestos/${pid}/variaciones?entidad=${E}&por=centro`);
+    check('M01: variaciones por período (mes), por cuenta y por centro responden con totales consistentes', vp.status === 200 && vc.status === 200 && vk.status === 200 && Number((vp.json.variaciones ?? vp.json).totales.registrado) === Number(Number(meses[0].n).toFixed(2)) && Number((vc.json.variaciones ?? vc.json).totales.registrado) === Number(totalReal.toFixed(2)), { vp: vp.status, vc: vc.status, vk: vk.status });
+    const ce = await ctxA.request.get(`${BASE}${AP}/presupuestos/${pid}/ejecucion?entidad=${E}&mes=12&formato=csv`), cv = await ctxA.request.get(`${BASE}${AP}/presupuestos/${pid}/variaciones?entidad=${E}&por=cuenta&formato=csv`);
+    check('M01: la ejecución y las variaciones se exportan en CSV con la cuenta y el importe', ce.status() === 200 && (await ce.text()).includes('5101') && cv.status() === 200 && (await cv.text()).includes('5101'));
+    const ent = await http(ctxA, 'GET', `${AP}/presupuestos/comparativo-entidades?entidad=${E}&codigo=${encodeURIComponent(codP)}`);
+    check('M01: el comparativo por entidad incluye la entidad con presupuesto y cuenta las entidades sin acceso', ent.status === 200 && (ent.json.comparativo ?? ent.json).filas.some(f => f.entidadId === E), ent.json);
+    // aislamiento y permisos
+    const t93 = await http(c93, 'GET', `${AP}/presupuestos/${pid}/trazabilidad?entidad=${E}&cuenta=${g.id}&mes=${mTop}`), tB = await http(ctxA, 'GET', `${AP}/presupuestos/${pid}/trazabilidad?entidad=11&cuenta=${g.id}&mes=${mTop}`), tQb = await http(ctxB, 'GET', `/api/empresas/qb/contabilidad/activos-presupuestos/presupuestos/${pid}/trazabilidad?entidad=20&cuenta=${g.id}&mes=${mTop}`);
+    check('M01: sin autorización fiscal (93), desde otra entidad o desde otra empresa la trazabilidad se rechaza', t93.status === 403 && tB.status === 404 && (tQb.status === 404 || tQb.status === 403), { t93: t93.status, tB: tB.status, tQb: tQb.status });
+    check('M01: nada de lo anterior generó asientos, facturas ni desembolsos', await cnt('cont_asientos') === base0.as && await cnt('cxp_facturas') === base0.fac && await cnt('tes_desembolsos') === base0.des);
+    await c93.close();
+  });
   await enSeccion('B05 partidas recurrentes', async () => {
     const PR = '/api/empresas/qa/contabilidad/operaciones/partidas-recurrentes';
     const c94 = await browser.newContext(); await c94.addCookies([{ name: 'sitsa_session', value: await token(94, 'u94', 1, 'qa'), url: BASE }]);

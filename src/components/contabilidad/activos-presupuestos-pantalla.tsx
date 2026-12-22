@@ -125,6 +125,8 @@ type Ej = { aviso: string; hastaMes: number; presupuesto: { codigo: string }; li
 function Ejecucion({ ctx }: { ctx: ContextoLab }) {
   const { base, l, error: e0 } = usePres(ctx), [id, setId] = useState(""), [mes, setMes] = useState("12"), [r, setR] = useState<Ej | null>(null), [error, setError] = useState("");
   const ver = async () => { setError(""); try { const d = await api(`${base}/${id}/ejecucion?mes=${mes}&${ctx.q}`); setR(d.ejecucion); } catch (x) { setError(msg(x)); } };
+  const [tz, setTz] = useState({ cuenta: "", mes: "1" }), [tr, setTr] = useState<{ grupo: string; total: string; partidas: { asientoId: number; numero: string; fecha: string; glosa: string; monto: string }[] } | null>(null);
+  const trazar = async () => { setError(""); try { const d = await api(`${base}/${id}/trazabilidad?cuenta=${tz.cuenta}&mes=${tz.mes}&${ctx.q}`); setTr(d.trazabilidad); } catch (x) { setError(msg(x)); } };
   return <div className="space-y-4">
     <Aviso error={error || e0} ok="" />
     <div className="flex flex-wrap items-end gap-2 print:hidden">
@@ -138,6 +140,13 @@ function Ejecucion({ ctx }: { ctx: ContextoLab }) {
         <thead><tr>{["Cuenta", "Grupo", "Presupuestado", "Registrado", "Diferencia"].map(h => <th key={h} scope="col" className={CLASE_TH}>{h}</th>)}</tr></thead>
         <tbody>{r.lineas.map(x => <tr key={x.cuenta} className="border-t border-[var(--border)]"><td className="p-2">{x.cuenta}</td><td className="p-2">{x.grupo}</td><td className={`p-2 ${CLASE_NUM}`}>{x.presupuestado}</td><td className={`p-2 ${CLASE_NUM}`}>{x.registrado}</td><td className={`p-2 ${CLASE_NUM}`}>{x.diferencia}</td></tr>)}</tbody>
         <tfoot><tr className="border-t font-semibold"><td className="p-2" colSpan={2}>Total</td><td className={`p-2 ${CLASE_NUM}`}>{r.totales.presupuestado}</td><td className={`p-2 ${CLASE_NUM}`}>{r.totales.registrado}</td><td className={`p-2 ${CLASE_NUM}`}>{r.totales.diferencia}</td></tr></tfoot></table></div></div>}
+    <fieldset className="flex flex-wrap items-end gap-2 print:hidden"><legend>Trazabilidad del importe real (MIL-CONSOL-16)</legend>
+      <label>Id de cuenta <input data-testid="pres-tz-cuenta" className={CLASE_CAMPO} value={tz.cuenta} onChange={e => setTz({ ...tz, cuenta: e.target.value })} /></label>
+      <label>Mes <input data-testid="pres-tz-mes" className={CLASE_CAMPO} value={tz.mes} onChange={e => setTz({ ...tz, mes: e.target.value })} /></label>
+      <button type="button" data-testid="pres-tz-ver" className={CLASE_BOTON} disabled={!id || !tz.cuenta} onClick={trazar}>Ver partidas del importe real</button></fieldset>
+    {tr && <div className={CLASE_TABLA}><table className="w-full text-left text-sm"><caption className="pb-2 text-left" data-testid="pres-tz-total">Partidas ({tr.grupo}) · total {tr.total}</caption>
+      <thead><tr>{["Asiento", "Fecha", "Glosa", "Monto"].map(h => <th key={h} scope="col" className={CLASE_TH}>{h}</th>)}</tr></thead>
+      <tbody data-testid="pres-tz">{tr.partidas.map((x, i) => <tr key={i} className="border-t border-[var(--border)]"><td className="p-2">{x.numero}</td><td className="p-2">{x.fecha}</td><td className="p-2">{x.glosa}</td><td className={`p-2 ${CLASE_NUM}`}>{x.monto}</td></tr>)}</tbody></table></div>}
   </div>;
 }
 
@@ -173,6 +182,8 @@ function ReporteOrigen({ ctx, activos }: { ctx: ContextoLab; activos: Activo[] }
   const [f, setF] = useState({ activoId: "", tipo: "FACTURA_CXP", origenId: "" });
   const cargar = useCallback(() => api(`${base}/reporte?${ctx.q}&hasta=${hoy()}`).then(d => setR(d.reporte)).catch(e => setError(e.message)), [base, ctx.q]);
   useEffect(() => { cargar(); }, [cargar]);
+  const [conc, setConc] = useState<{ conciliado: boolean; costo: { registro: string; mayor: string; diferencia: string }; depreciacionAcumulada: { registro: string; mayor: string; diferencia: string }; activosSinReglaAprobada: string[] } | null>(null);
+  const conciliar = async () => { setError(""); try { const d = await api(`${ctx.raiz}/operaciones/activos/conciliacion?hasta=${hoy()}&${ctx.q}`); setConc(d.conciliacion); } catch (e) { setError((e as Error).message); } };
   const vincular = async () => { setError(""); setOk(""); try { await api(`${base}/origen?${ctx.q}`, { method: "POST", body: { activoId: Number(f.activoId), tipo: f.tipo, origenId: Number(f.origenId), clave: `ui-${f.activoId}-${f.tipo}-${f.origenId}` } }); await cargar(); setOk("Origen vinculado (referencia: no duplica el costo ni genera asientos)."); } catch (e) { setError((e as Error).message); } };
   return <div className="space-y-3"><Aviso error={error} ok={ok} />
     <fieldset className="grid max-w-xl gap-2 print:hidden"><legend>Origen de la adquisición (referencia)</legend>
@@ -184,5 +195,7 @@ function ReporteOrigen({ ctx, activos }: { ctx: ContextoLab; activos: Activo[] }
     <div className={CLASE_TABLA}><table className="w-full text-left text-sm"><caption className="pb-2 text-left" data-testid="af-rep-resumen">Reporte por categoría y ubicación al {r?.hasta ?? "—"} · {r?.totales.activos ?? 0} activos · costo {r?.totales.costo ?? "0.00"} · respaldado por orígenes {r?.totales.respaldadoPorOrigenes ?? "0.00"} · sin origen: {r?.sinOrigen.length ?? 0} · {r?.aviso}</caption>
       <thead><tr>{["Categoría", "Ubicación", "Activos", "Costo", "Depreciación acumulada", "Valor en libros"].map(h => <th key={h} scope="col" className={CLASE_TH}>{h}</th>)}</tr></thead>
       <tbody data-testid="af-rep">{r?.grupos.map((g, i) => <tr key={i} className="border-t border-[var(--border)]"><td className="p-2">{g.categoria}</td><td className="p-2">{g.ubicacion}</td><td className="p-2">{g.activos}</td><td className="p-2">{g.costo}</td><td className="p-2">{g.depreciacionAcumulada}</td><td className="p-2">{g.valorEnLibros}</td></tr>)}</tbody></table></div>
-    <a className={CLASE_BOTON} href={`${base}/reporte?${ctx.q}&hasta=${hoy()}&formato=csv`}>Exportar reporte (CSV)</a></div>;
+    <a className={CLASE_BOTON} href={`${base}/reporte?${ctx.q}&hasta=${hoy()}&formato=csv`}>Exportar reporte (CSV)</a>
+    <button type="button" data-testid="af-conciliar" className={CLASE_BOTON} onClick={conciliar}>Conciliar contra el Mayor</button>
+    {conc && <p role="status" data-testid="af-conc">Conciliación al corte: costo registro {conc.costo.registro} vs Mayor {conc.costo.mayor} (diferencia {conc.costo.diferencia}); depreciación acumulada registro {conc.depreciacionAcumulada.registro} vs Mayor {conc.depreciacionAcumulada.mayor} (diferencia {conc.depreciacionAcumulada.diferencia}); {conc.conciliado ? "CONCILIADO" : "NO CONCILIADO"}{conc.activosSinReglaAprobada.length ? `; sin regla aprobada: ${conc.activosSinReglaAprobada.join(", ")}` : ""}</p>}</div>;
 }
