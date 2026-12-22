@@ -31,7 +31,21 @@ const aislado = r => [401, 403, 404].includes(r.status) || (r.status === 200 && 
 const saldo = async codigo => Number((await qd("SELECT COALESCE(SUM(d.debe-d.haber),0) s FROM cont_asiento_detalle d JOIN cont_cuentas c ON c.id=d.cuenta_id WHERE d.empresa_id=1 AND d.entidad_id=10 AND c.codigo=?", [codigo]))[0].s);
 // MIL-CONSOL-12 P0-A: grupos independientes (CONS_GRUPO). Cada grupo corre en su propio job con su base desechable, sus insumos y su servidor Next.
 const GRUPO = process.env.CONS_GRUPO ?? 'todos', G = g => GRUPO === 'todos' || GRUPO === g;
-const GRUPO_DE = { 'Proveedores vs Mayor': 'cxp', 'Compras y ventas': 'cxp', 'C06 devoluciones de compra': 'cxp', 'F06 solicitudes de pago': 'cxp', 'A10/D13 reglas fiscales': 'consol11', 'O05 constancias de retención': 'consol11', 'D24 envío de documentos': 'consol11', 'D04 facturación recurrente': 'consol11', 'N05 estados entre entidades': 'consol11', 'Bancos vs Mayor': 'tesoreria', 'E13 cuotas': 'facturacion', 'E08 compensaciones': 'facturacion', 'E04 crédito': 'facturacion', 'D05 contado y crédito': 'consol11', 'G01/B14 permisos y ajustes': 'consol11', 'A09/B14/I03 pantallas': 'consol11', 'G14 flujo de efectivo': 'consol11', 'D11/D12 reconciliación y numeración': 'consol11', 'G11 importación de extractos': 'consol11' };
+/** Espera el resultado de UNA acción de pantalla: estado (role=status con el texto) o alerta. Una alerta que ya estaba en pantalla y que la acción limpia al empezar (setError("")) no cuenta: la alerta debe sobrevivir 1,5 s sin que aparezca el estado. */
+async function esperarResultado(pg, txt) {
+  const fin = Date.now() + 60000;
+  while (Date.now() < fin) {
+    if (await pg.getByRole('status').filter({ hasText: txt }).first().isVisible().catch(() => false)) return 'ok';
+    if (await pg.getByRole('alert').filter({ hasText: /\S/ }).first().isVisible().catch(() => false)) {
+      await pg.waitForTimeout(1500);
+      if (await pg.getByRole('status').filter({ hasText: txt }).first().isVisible().catch(() => false)) return 'ok';
+      if (await pg.getByRole('alert').filter({ hasText: /\S/ }).first().isVisible().catch(() => false)) return 'alerta';
+    }
+    await pg.waitForTimeout(150);
+  }
+  return 'tiempo';
+}
+const GRUPO_DE = { 'Proveedores vs Mayor': 'cxp', 'Compras y ventas': 'cxp', 'C06 devoluciones de compra': 'cxp', 'F06 solicitudes de pago': 'cxp', 'A10/D13 reglas fiscales': 'consol11', 'O05 constancias de retención': 'consol11', 'D24 envío de documentos': 'consol11', 'D04 facturación recurrente': 'consol11', 'C02 órdenes de compra': 'consol11', 'N05 estados entre entidades': 'consol11', 'Bancos vs Mayor': 'tesoreria', 'E13 cuotas': 'facturacion', 'E08 compensaciones': 'facturacion', 'E04 crédito': 'facturacion', 'D05 contado y crédito': 'consol11', 'G01/B14 permisos y ajustes': 'consol11', 'A09/B14/I03 pantallas': 'consol11', 'G14 flujo de efectivo': 'consol11', 'D11/D12 reconciliación y numeración': 'consol11', 'G11 importación de extractos': 'consol11' };
 let next, browser, page, nextLog = '';
 
 try {
@@ -1127,7 +1141,7 @@ try {
     const pagos = () => cnt('cxp_pagos', "estado<>'REVERSADO'");
     const fila = async id => (await qd('SELECT estado, version, autorizado_por, revisado_por FROM cxp_programacion_lab WHERE id=?', [id]))[0];
     const abrirOp = async (pg, tab) => { await asegurar('/e/qa/contabilidad/operaciones'); await pg.goto(`${BASE}/e/qa/contabilidad/operaciones`, { waitUntil: 'domcontentloaded', timeout: T }); await pg.getByLabel('Entidad fiscal').selectOption(String(E)); await pg.getByRole('tab', { name: tab }).click({ timeout: 30000 }); };
-    const estadoDe = async (pg, txt) => { const r = await Promise.race([pg.getByRole('status').filter({ hasText: txt }).first().waitFor({ timeout: 60000 }).then(() => 'ok', () => 'tiempo'), pg.getByRole('alert').filter({ hasText: /\S/ }).first().waitFor({ timeout: 60000 }).then(() => 'alerta', () => 'tiempo')]); if (r !== 'ok') throw new Error(`Se esperaba el estado «${txt}» y la pantalla mostró ${r}: ${JSON.stringify({ alertas: await pg.getByRole('alert').allInnerTexts().catch(() => []), estados: await pg.getByRole('status').allInnerTexts().catch(() => []) })}`); };
+    const estadoDe = async (pg, txt) => { const r = await esperarResultado(pg, txt); if (r !== 'ok') throw new Error(`Se esperaba «${txt}» y la pantalla mostró ${r}: ${JSON.stringify({ alertas: await pg.getByRole('alert').allInnerTexts().catch(() => []) })}`); };
     const alertaDe = async pg => pg.getByRole('alert').filter({ hasText: /\S/ }).first().waitFor({ timeout: 60000 }).then(() => true, () => false);
     const crear = async (F, monto, ref) => { const r = await http(ctxA, 'POST', `${PG}?entidad=${E}`, { referencia: ref, fechaProgramada: '2026-12-28', claveIdempotencia: `nav-f06-${ref}`, lineas: [{ facturaId: F, monto }] }); check(`F06: 91 crea la solicitud ${ref} en BORRADOR`, r.status === 201 && r.json?.programacionId > 0, r.json); return r.json.programacionId; };
     const trans = async (ctx, id, accion, extra = {}) => { const f = await fila(id); return http(ctx, 'POST', `${PG}/transicion?entidad=${E}`, { programacionId: id, accion, version: f.version, ...extra }); };
@@ -1195,7 +1209,7 @@ try {
     const mk = async u => { const c = await browser.newContext({ viewport: { width: 1440, height: 1000 } }); await c.addCookies([{ name: 'sitsa_session', value: await token(u, `u${u}`, 1, 'qa'), url: BASE }]); return c; };
     const c92 = await mk(92), c94 = await mk(94), c93 = await mk(93); const p92 = await c92.newPage(), p94 = await c94.newPage();
     const abrirOp = async (pg, tab) => { await asegurar('/e/qa/contabilidad/operaciones'); await pg.goto(`${BASE}/e/qa/contabilidad/operaciones`, { waitUntil: 'domcontentloaded', timeout: T }); await pg.getByLabel('Entidad fiscal').selectOption(String(E)); await pg.getByRole('tab', { name: tab }).click({ timeout: 30000 }); };
-    const estadoDe = async (pg, txt) => { const r = await Promise.race([pg.getByRole('status').filter({ hasText: txt }).first().waitFor({ timeout: 60000 }).then(() => 'ok', () => 'tiempo'), pg.getByRole('alert').filter({ hasText: /\S/ }).first().waitFor({ timeout: 60000 }).then(() => 'alerta', () => 'tiempo')]); if (r !== 'ok') throw new Error(`Se esperaba el estado «${txt}» y la pantalla mostró ${r}: ${JSON.stringify({ alertas: await pg.getByRole('alert').allInnerTexts().catch(() => []), estados: await pg.getByRole('status').allInnerTexts().catch(() => []) })}`); };
+    const estadoDe = async (pg, txt) => { const r = await esperarResultado(pg, txt); if (r !== 'ok') throw new Error(`Se esperaba «${txt}» y la pantalla mostró ${r}: ${JSON.stringify({ alertas: await pg.getByRole('alert').allInnerTexts().catch(() => []) })}`); };
     const alertaDe = async pg => pg.getByRole('alert').filter({ hasText: /\S/ }).first().waitFor({ timeout: 60000 }).then(() => true, () => false);
     const regla = async id => (await qd("SELECT estado, version, autorizado_por, creado_por, DATE_FORMAT(vigente_hasta,'%Y-%m-%d') hasta FROM cont_regla_fiscal_lab WHERE id=?", [id]))[0];
     const [{ id: cuenta }] = await qd("SELECT id FROM cont_cuentas WHERE empresa_id=1 AND entidad_id=? AND codigo='2101'", [E]);
@@ -1266,7 +1280,7 @@ try {
     const c93 = await mk(93), c94 = await mk(94); const p94 = await c94.newPage();
     const cnt = async (t, w = 'entidad_id=10') => Number((await qd(`SELECT COUNT(*) n FROM ${t} WHERE ${w}`))[0].n);
     const abrirOp = async (pg, tab) => { await asegurar('/e/qa/contabilidad/operaciones'); await pg.goto(`${BASE}/e/qa/contabilidad/operaciones`, { waitUntil: 'domcontentloaded', timeout: T }); await pg.getByLabel('Entidad fiscal').selectOption(String(E)); await pg.getByRole('tab', { name: tab }).click({ timeout: 30000 }); };
-    const estadoDe = async (pg, txt) => { const r = await Promise.race([pg.getByRole('status').filter({ hasText: txt }).first().waitFor({ timeout: 60000 }).then(() => 'ok', () => 'tiempo'), pg.getByRole('alert').filter({ hasText: /\S/ }).first().waitFor({ timeout: 60000 }).then(() => 'alerta', () => 'tiempo')]); if (r !== 'ok') throw new Error(`Se esperaba «${txt}» y la pantalla mostró ${r}: ${JSON.stringify({ alertas: await pg.getByRole('alert').allInnerTexts().catch(() => []) })}`); };
+    const estadoDe = async (pg, txt) => { const r = await esperarResultado(pg, txt); if (r !== 'ok') throw new Error(`Se esperaba «${txt}» y la pantalla mostró ${r}: ${JSON.stringify({ alertas: await pg.getByRole('alert').allInnerTexts().catch(() => []) })}`); };
     const fila = async f => (await qd("SELECT id, numero, monto, estado, descargas FROM cont_constancia_retencion_lab WHERE empresa_id=1 AND entidad_id=? AND origen_id=? ORDER BY id DESC LIMIT 1", [E, f]))[0];
     const as0 = await cnt('cont_asientos'), pg0 = await cnt('cxp_pagos', "estado<>'REVERSADO'"), isr0 = Number((await qd('SELECT COALESCE(SUM(isr_monto),0) s FROM cxp_facturas WHERE id IN (?,?,?)', [FA, FB, FC]))[0].s);
     const l93 = await http(c93, 'GET', `${CO}?entidad=${E}`), e93 = await http(c93, 'POST', `${CO}?entidad=${E}`, { facturaId: FA });
@@ -1312,7 +1326,7 @@ try {
     const c93 = await browser.newContext(); await c93.addCookies([{ name: 'sitsa_session', value: await token(93, 'u93', 1, 'qa'), url: BASE }]);
     const cnt = async (t, w = 'entidad_id=10') => Number((await qd(`SELECT COUNT(*) n FROM ${t} WHERE ${w}`))[0].n);
     const abrirOp = async (pg, tab) => { await asegurar('/e/qa/contabilidad/operaciones'); await pg.goto(`${BASE}/e/qa/contabilidad/operaciones`, { waitUntil: 'domcontentloaded', timeout: T }); await pg.getByLabel('Entidad fiscal').selectOption(String(E)); await pg.getByRole('tab', { name: tab }).click({ timeout: 30000 }); };
-    const estadoDe = async (pg, txt) => { const r = await Promise.race([pg.getByRole('status').filter({ hasText: txt }).first().waitFor({ timeout: 60000 }).then(() => 'ok', () => 'tiempo'), pg.getByRole('alert').filter({ hasText: /\S/ }).first().waitFor({ timeout: 60000 }).then(() => 'alerta', () => 'tiempo')]); if (r !== 'ok') throw new Error(`Se esperaba «${txt}» y la pantalla mostró ${r}: ${JSON.stringify({ alertas: await pg.getByRole('alert').allInnerTexts().catch(() => []) })}`); };
+    const estadoDe = async (pg, txt) => { const r = await esperarResultado(pg, txt); if (r !== 'ok') throw new Error(`Se esperaba «${txt}» y la pantalla mostró ${r}: ${JSON.stringify({ alertas: await pg.getByRole('alert').allInnerTexts().catch(() => []) })}`); };
     const alertaDe = async (pg, re) => pg.getByRole('alert').filter({ hasText: re }).first().waitFor({ timeout: 60000 }).then(() => true, () => false);
     const envio = async dest => (await qd("SELECT id, estado, intentos, proveedor_msg_id, reintentable FROM cont_envio_doc_lab WHERE empresa_id=1 AND entidad_id=? AND destinatario=? ORDER BY id DESC LIMIT 1", [E, dest]))[0];
     const dom = async () => ({ f: await cnt('fact_facturas', '1=1'), a: await cnt('cont_asientos'), p: await cnt('cxp_pagos', "estado<>'REVERSADO'"), c: await cnt('cont_constancia_retencion_lab', '1=1') });
@@ -1361,7 +1375,7 @@ try {
     const c93 = await browser.newContext(); await c93.addCookies([{ name: 'sitsa_session', value: await token(93, 'u93', 1, 'qa'), url: BASE }]);
     const cnt = async (t, w = 'entidad_id=10') => Number((await qd(`SELECT COUNT(*) n FROM ${t} WHERE ${w}`))[0].n);
     const abrirOp = async (pg, tab) => { await asegurar('/e/qa/contabilidad/operaciones'); await pg.goto(`${BASE}/e/qa/contabilidad/operaciones`, { waitUntil: 'domcontentloaded', timeout: T }); await pg.getByLabel('Entidad fiscal').selectOption(String(E)); await pg.getByRole('tab', { name: tab }).click({ timeout: 30000 }); };
-    const estadoDe = async (pg, txt) => { const r = await Promise.race([pg.getByRole('status').filter({ hasText: txt }).first().waitFor({ timeout: 60000 }).then(() => 'ok', () => 'tiempo'), pg.getByRole('alert').filter({ hasText: /\S/ }).first().waitFor({ timeout: 60000 }).then(() => 'alerta', () => 'tiempo')]); if (r !== 'ok') throw new Error(`Se esperaba «${txt}» y la pantalla mostró ${r}: ${JSON.stringify({ alertas: await pg.getByRole('alert').allInnerTexts().catch(() => []) })}`); };
+    const estadoDe = async (pg, txt) => { const r = await esperarResultado(pg, txt); if (r !== 'ok') throw new Error(`Se esperaba «${txt}» y la pantalla mostró ${r}: ${JSON.stringify({ alertas: await pg.getByRole('alert').allInnerTexts().catch(() => []) })}`); };
     const alertaDe = async (pg, re) => pg.getByRole('alert').filter({ hasText: re }).first().waitFor({ timeout: 60000 }).then(() => true, () => false);
     const dom = async () => ({ f: await cnt('fact_facturas', "estado_admin<>'Borrador'"), a: await cnt('cont_asientos'), c: await cnt('fact_cobros', '1=1') });
     const d0 = await dom();
@@ -1394,6 +1408,68 @@ try {
     check('D04: cancelada es final (sin acciones) y el historial lo registra', await page.getByTestId(`rc-reanudar-${def.id}`).count() === 0 && await contiene('rc-historial', 'CANCELAR'));
     const d1 = await dom(); check('D04: nada se emitió, contabilizó ni cobró', d1.f === d0.f && d1.a === d0.a && d1.c === d0.c, { d0, d1 });
     await c93.close();
+  });
+  if (insumos.clienteId) await enSeccion('C02 órdenes de compra', async () => {
+    const OC = '/api/empresas/qa/contabilidad/operaciones/ordenes-compra', RA = '/api/empresas/qa/contabilidad/operaciones/autorizaciones', RF = '/api/empresas/qa/contabilidad/operaciones/reglas-fiscales', FC = '/api/empresas/qa/contabilidad/cxp/facturas';
+    const mk = async u => { const c = await browser.newContext(); await c.addCookies([{ name: 'sitsa_session', value: await token(u, `u${u}`, 1, 'qa'), url: BASE }]); return c; };
+    const c92 = await mk(92), c93 = await mk(93), c94 = await mk(94);
+    const cnt = async (t, w = 'entidad_id=10') => Number((await qd(`SELECT COUNT(*) n FROM ${t} WHERE ${w}`))[0].n);
+    const abrirOp = async (pg, tab) => { await asegurar('/e/qa/contabilidad/operaciones'); await pg.goto(`${BASE}/e/qa/contabilidad/operaciones`, { waitUntil: 'domcontentloaded', timeout: T }); await pg.getByLabel('Entidad fiscal').selectOption(String(E)); await pg.getByRole('tab', { name: tab }).click({ timeout: 30000 }); };
+    const estadoDe = async (pg, txt) => { const r = await esperarResultado(pg, txt); if (r !== 'ok') throw new Error(`Se esperaba «${txt}» y la pantalla mostró ${r}: ${JSON.stringify({ alertas: await pg.getByRole('alert').allInnerTexts().catch(() => []) })}`); };
+    const oc = async ref => (await qd("SELECT id, estado, version, autorizado_por FROM cont_oc_lab WHERE empresa_id=1 AND entidad_id=? AND referencia=?", [E, ref]))[0];
+    const dom = async () => ({ a: await cnt('cont_asientos'), p: await cnt('cxp_pagos', "estado<>'REVERSADO'") });
+    const d0 = await dom(); const f0 = await cnt('cxp_facturas');
+    const l93 = await http(c93, 'GET', `${OC}?entidad=${E}`), p93 = await http(c93, 'POST', `${OC}?entidad=${E}`, { proveedorId: 5, referencia: 'OC-NAV-X', lineas: [{ descripcion: 'x', cantidad: '1', precioUnitario: '1' }] });
+    check('C02: un usuario sin permisos (93) no consulta ni crea órdenes (403)', l93.status === 403 && p93.status === 403, { l: l93.status, p: p93.status });
+    const cli = await http(ctxA, 'POST', `${OC}?entidad=${E}`, { proveedorId: 5, referencia: 'OC-NAV-Y', autorizadoPor: 94, lineas: [{ descripcion: 'x', cantidad: '1', precioUnitario: '1' }] });
+    check('C02: el cliente NO puede indicar al autorizador (400)', cli.status === 400, cli.json);
+    await abrirOp(page, 'Órdenes de compra');
+    check('C02: la pantalla avisa que la orden no crea gasto, obligación ni asiento', await contiene('oc-aviso', 'no crea gasto, obligación ni asiento'));
+    await page.getByTestId('oc-prov').fill('5'); await page.getByTestId('oc-ref').fill('OC-NAV-1'); await page.getByTestId('oc-desc').fill('Repuesto navegador'); await page.getByTestId('oc-cant').fill('10'); await page.getByTestId('oc-precio').fill('100.00');
+    await page.getByTestId('oc-crear').click(); await estadoDe(page, 'Orden creada');
+    const o1 = await oc('OC-NAV-1'); check('C02: la orden queda en BORRADOR y no crea facturas, asientos ni pagos', o1 && o1.estado === 'BORRADOR' && await cnt('cxp_facturas') === f0 && (await dom()).a === d0.a && (await dom()).p === d0.p, { o1 });
+    await foto('c02-oc-borrador');
+    // autorización por contenido de OTRA persona (92 emite; 94 consume desde su sesión)
+    const sinAut = await http(c94, 'POST', `${OC}/transicion?entidad=${E}`, { ocId: o1.id, accion: 'autorizar', version: o1.version });
+    check('C02: autorizar sin autorización de otra persona se rechaza (400 AUTORIZACION_REQUERIDA)', sinAut.status === 400 && (await oc('OC-NAV-1')).estado === 'BORRADOR', sinAut);
+    const em = await http(c92, 'POST', `${RA}?entidad=${E}`, { operacion: 'C02_OC_AUTORIZAR', contenido: { ocId: o1.id } });
+    check('C02: 92 emite la autorización ligada al contenido de la orden (201)', em.status === 201 && em.json?.autorizacionId > 0, em);
+    const propia = await http(c92, 'POST', `${OC}/transicion?entidad=${E}`, { ocId: o1.id, accion: 'autorizar', version: o1.version, autorizacionId: em.json.autorizacionId });
+    check('C02: el autorizador no consume su propia autorización (4xx)', propia.status >= 400 && propia.status < 500 && (await oc('OC-NAV-1')).estado === 'BORRADOR', propia);
+    // permiso retirado DESPUÉS de abrir la pantalla y ANTES de ejecutar (P0-B)
+    await root.query('UPDATE cont_fiscal_asignaciones SET vigente=0 WHERE empresa_id=1 AND entidad_id=? AND usuario_id=94', [E]);
+    try { const rev = await http(c94, 'POST', `${OC}/transicion?entidad=${E}`, { ocId: o1.id, accion: 'autorizar', version: o1.version, autorizacionId: em.json.autorizacionId });
+      check('C02/P0-B: con el permiso de 94 retirado la autorización se rechaza (4xx, nunca 5xx) y la orden sigue en BORRADOR', rev.status >= 400 && rev.status < 500 && (await oc('OC-NAV-1')).estado === 'BORRADOR', rev); }
+    finally { await root.query('UPDATE cont_fiscal_asignaciones SET vigente=1 WHERE empresa_id=1 AND entidad_id=? AND usuario_id=94', [E]); }
+    const au = await http(c94, 'POST', `${OC}/transicion?entidad=${E}`, { ocId: o1.id, accion: 'autorizar', version: o1.version, autorizacionId: em.json.autorizacionId });
+    check('C02: con el permiso restituido 94 autoriza la orden (AUTORIZADA, autorizada por 92)', au.status === 200 && (await oc('OC-NAV-1')).estado === 'AUTORIZADA' && (await oc('OC-NAV-1')).autorizado_por === 92, au);
+    const otra = await http(c94, 'POST', `${OC}/transicion?entidad=${E}`, { ocId: o1.id, accion: 'autorizar', version: o1.version + 1, autorizacionId: em.json.autorizacionId });
+    check('C02: la autorización se consume UNA vez (reutilizarla se rechaza)', otra.status >= 400 && otra.status < 500, otra);
+    // recepción por pantalla: parcial, exceso rechazado, total
+    await page.reload({ waitUntil: 'domcontentloaded' }); await abrirOp(page, 'Órdenes de compra');
+    await page.getByTestId('oc-rec-cant').fill('11'); await page.getByTestId(`oc-recibir-${o1.id}`).click();
+    check('C02: la pantalla rechaza recibir más de lo pedido (alerta) sin cambiar el estado', await page.getByRole('alert').filter({ hasText: /supera la cantidad pedida/ }).first().waitFor({ timeout: 60000 }).then(() => true, () => false) && (await oc('OC-NAV-1')).estado === 'AUTORIZADA');
+    await page.getByTestId('oc-rec-cant').fill('6'); await page.getByTestId(`oc-recibir-${o1.id}`).click(); await estadoDe(page, 'Recepción registrada');
+    check('C02: recibir 6 de 10 deja la orden PARCIAL', (await oc('OC-NAV-1')).estado === 'PARCIAL');
+    // factura CxP real (obligación) y vínculo hasta el valor recibido (600.00)
+    const iva = await http(c94, 'PUT', `${RF}/exigencia?entidad=${E}`, { tipo: 'IVA_COMPRAS', activa: false }); check('C02: preparación — IVA de compras sin exigencia obligatoria', iva.status === 200, iva);
+    const fx = async (n, base) => http(ctxA, 'POST', `${FC}?entidad=${E}`, { proveedorId: 5, serie: 'NC02', numero: n, fechaDocumento: '2026-12-14', fechaVencimiento: '2027-02-14', baseNeto: base, ivaMonto: (Number(base) * 0.12).toFixed(2) });
+    const fa = await fx('1', '500.00'), fb = await fx('2', '200.00');
+    check('C02: las facturas del proveedor nacen del escritor CxP (obligación real)', fa.status === 201 && fb.status === 201, { a: fa.status, b: fb.status });
+    await page.getByTestId('oc-fact').fill(String(fa.json.factura.id)); await page.getByTestId(`oc-vincular-${o1.id}`).click(); await estadoDe(page, 'Factura vinculada');
+    await page.getByTestId('oc-fact').fill(String(fb.json.factura.id)); await page.getByTestId(`oc-vincular-${o1.id}`).click();
+    check('C02: 500 + 200 supera el valor recibido (600): el vínculo se rechaza (alerta)', await page.getByRole('alert').filter({ hasText: /supera el valor recibido/ }).first().waitFor({ timeout: 60000 }).then(() => true, () => false) && await cnt('cont_oc_factura_lab', 'oc_id=' + o1.id) === 1);
+    await foto('c02-oc-vinculo');
+    await page.getByTestId('oc-rec-cant').fill('4'); await page.getByTestId(`oc-recibir-${o1.id}`).click(); await estadoDe(page, 'Recepción registrada');
+    check('C02: recibir el resto deja la orden RECIBIDA y el historial lo registra', (await oc('OC-NAV-1')).estado === 'RECIBIDA' && await contiene('oc-historial', 'RECIBIR'));
+    await page.getByTestId('oc-fact').fill(String(fb.json.factura.id)); await page.getByTestId(`oc-vincular-${o1.id}`).click(); await estadoDe(page, 'Factura vinculada');
+    check('C02: con todo recibido cabe la segunda factura (2 vínculos, 700.00)', await cnt('cont_oc_factura_lab', 'oc_id=' + o1.id) === 2);
+    // cancelar una segunda orden (con motivo) y nada contabilizado por la OC
+    await page.getByTestId('oc-prov').fill('5'); await page.getByTestId('oc-ref').fill('OC-NAV-2'); await page.getByTestId('oc-desc').fill('Otra'); await page.getByTestId('oc-cant').fill('1'); await page.getByTestId('oc-precio').fill('10'); await page.getByTestId('oc-crear').click(); await estadoDe(page, 'Orden creada');
+    const o2 = await oc('OC-NAV-2'); await page.getByTestId('oc-motivo').fill('Duplicada en navegador'); await page.getByTestId(`oc-cancelar-${o2.id}`).click(); await estadoDe(page, 'Orden cancelada');
+    check('C02: la orden cancelada queda CANCELADA y no ofrece más acciones', (await oc('OC-NAV-2')).estado === 'CANCELADA' && await page.getByTestId(`oc-recibir-${o2.id}`).count() === 0);
+    const d1 = await dom(); check('C02: la OC no creó asientos ni pagos (solo las 2 facturas del escritor CxP)', d1.a === d0.a && d1.p === d0.p && await cnt('cxp_facturas') === f0 + 2, { d0, d1 });
+    await c92.close(); await c93.close(); await c94.close();
   });
   if (insumos.c06) await enSeccion('C06 devoluciones de compra', async () => {
     const F = insumos.c06.facturaId, DV = '/api/empresas/qa/contabilidad/operaciones/cxp/devoluciones';

@@ -51,6 +51,7 @@ import { confirmarIngresoBancario, anularConfirmacionBancaria } from "@/lib/fact
 import { anularReglaFiscalLab, aplicacionesDocumentoLab, autorizarReglaFiscalLab, crearReglaFiscalLab, fijarExigenciaReglaLab, huellaReglaParaAutorizar, listarReglasFiscalesLab, prevalidarReglasLab, revocarReglaFiscalLab } from "@/lib/contabilidad/reglas-fiscales-lab";
 import { anularConstanciaLab, conciliarConstanciasLab, descargarConstanciaLab, emitirConstanciaLab, listarConstanciasLab } from "@/lib/contabilidad/constancias-retencion-lab";
 import { cambiarEstadoRecurrenciaLab, crearRecurrenciaLab, generarBorradorPeriodoLab, listarRecurrenciasLab, previsualizarPeriodoLab } from "@/lib/contabilidad/facturacion-recurrente-lab";
+import { crearOcLab, huellaOcParaAutorizar, listarOcLab, modificarOcLab, recibirOcLab, transicionarOcLab, vincularFacturaOcLab } from "@/lib/contabilidad/ordenes-compra-lab";
 import { cancelarEnvioLab, listarEnviosLab, prepararEnvioLab, previsualizarEnvioLab, procesarEnvioLab } from "@/lib/contabilidad/envio-documentos-lab";
 import { crearFactura, emitirFactura, obtenerFactura, resumenFacturasPorMoneda } from "@/lib/facturacion/facturas";
 import { listarCuentasPorCobrar } from "@/lib/facturacion/cuentas-por-cobrar";
@@ -2545,6 +2546,66 @@ describe.skipIf(!habilitado)("MIL-CONSOL-01 E: recorridos de negocio sobre el es
     expect((await listarRecurrenciasLab(1, CB)).recurrencias).toHaveLength(0);
     await expect(b.pool.query("DELETE FROM cont_recurrente_def_lab WHERE id=?", [r.recurrenciaId])).rejects.toBeTruthy();
     expect((await listarRecurrenciasLab(1, CA)).historial.filter(h => h.recurrenciaId === r.recurrenciaId).map(h => h.accion).reverse()).toEqual(["CREAR", "GENERAR", "PAUSAR", "REANUDAR", "CANCELAR"]);
+  }, 120000);
+
+  it("C02 (MIL-CONSOL-13 P2-A): órdenes de compra — OC → autorización por contenido de otra persona → recepción parcial/total → vínculo con la factura CxP hasta el valor recibido; la OC no crea gasto, obligación ni asiento", async () => {
+    const CA92 = { ...CA, usuarioId: 92 }, CA93 = { ...CA, usuarioId: 93 }, CA94 = { ...CA, usuarioId: 94 }, CB = { ...CA, entidadId: 11 };
+    const rech = async (p: Promise<unknown>, codigo: string) => { await expect(p).rejects.toMatchObject({ codigo }); };
+    const cuenta = async () => (await b.pool.query<RowDataPacket[]>("SELECT (SELECT COUNT(*) FROM cxp_facturas WHERE empresa_id=1) f, (SELECT COUNT(*) FROM cont_asientos WHERE empresa_id=1) a, (SELECT COUNT(*) FROM cxp_pagos WHERE empresa_id=1) p"))[0][0];
+    const antes = { ...(await cuenta()) };
+    const ls = [{ descripcion: "Repuesto A", cantidad: "10", precioUnitario: "100.00" }, { descripcion: "Repuesto B", cantidad: "4", precioUnitario: "250.50" }];
+    await expect(crearOcLab(1, CA93, { proveedorId: 5, referencia: "OC-1", lineas: ls })).rejects.toBeTruthy();
+    await rech(crearOcLab(1, CA, { proveedorId: 999999, referencia: "OC-1", lineas: ls }), "PROVEEDOR_NO_DISPONIBLE");
+    await rech(crearOcLab(1, CA, { proveedorId: 5, referencia: "OC-1", lineas: [] }), "CAMPO_INVALIDO");
+    await rech(crearOcLab(1, CA, { proveedorId: 5, referencia: "OC-1", lineas: [{ descripcion: "x", cantidad: "0", precioUnitario: "1" }] }), "CAMPO_INVALIDO");
+    await rech(crearOcLab(1, CA, { proveedorId: 5, referencia: "OC-1", requerimientoId: 999999, lineas: ls }), "REQUERIMIENTO_NO_ENCONTRADO");
+    const oc = await crearOcLab(1, CA, { proveedorId: 5, referencia: "OC-1", lineas: ls });
+    expect(oc.total).toBe("2002.00");
+    await rech(crearOcLab(1, CA, { proveedorId: 5, referencia: "OC-1", lineas: ls }), "OC_DUPLICADA");
+    expect({ ...(await cuenta()) }).toEqual(antes);   // la OC no crea facturas, asientos ni pagos
+    // autorización por contenido: otra persona, ligada al hash; modificar la OC la invalida
+    await rech(transicionarOcLab(1, CA94, { ocId: oc.ocId, accion: "autorizar", version: 1 }), "AUTORIZACION_REQUERIDA");
+    const h1 = await huellaOcParaAutorizar(1, CA92, oc.ocId); const a1 = await emitirAutorizacionContenidoLab(1, CA92, "C02_OC_AUTORIZAR", h1);
+    await modificarOcLab(1, CA, { ocId: oc.ocId, version: 1, lineas: [{ descripcion: "Repuesto A", cantidad: "10", precioUnitario: "100.00" }, { descripcion: "Repuesto B", cantidad: "4", precioUnitario: "250.50" }, { descripcion: "Flete", cantidad: "1", precioUnitario: "50.00" }] });
+    await expect(transicionarOcLab(1, CA94, { ocId: oc.ocId, accion: "autorizar", version: 2, autorizacionId: a1.autorizacionId })).rejects.toBeTruthy();   // el contenido cambió
+    const h2 = await huellaOcParaAutorizar(1, CA92, oc.ocId); expect(h2).not.toBe(h1);
+    const a2 = await emitirAutorizacionContenidoLab(1, CA92, "C02_OC_AUTORIZAR", h2);
+    await expect(transicionarOcLab(1, CA92, { ocId: oc.ocId, accion: "autorizar", version: 2, autorizacionId: a2.autorizacionId })).rejects.toBeTruthy();   // el autorizador no consume su propia autorización
+    await rech(transicionarOcLab(1, CA94, { ocId: oc.ocId, accion: "autorizar", version: 1, autorizacionId: a2.autorizacionId }), "VERSION_OBSOLETA");
+    await rech(recibirOcLab(1, CA, { ocId: oc.ocId, lineaN: 1, cantidad: "1", clave: "rec-prematura-1" }), "TRANSICION_INVALIDA");   // sin autorizar no se recibe
+    await transicionarOcLab(1, CA94, { ocId: oc.ocId, accion: "autorizar", version: 2, autorizacionId: a2.autorizacionId });
+    await rech(transicionarOcLab(1, CA94, { ocId: oc.ocId, accion: "autorizar", version: 3, autorizacionId: a2.autorizacionId }), "TRANSICION_INVALIDA");
+    await rech(modificarOcLab(1, CA, { ocId: oc.ocId, version: 3, lineas: ls }), "TRANSICION_INVALIDA");   // autorizada: no se edita
+    // recepciones
+    await rech(recibirOcLab(1, CA, { ocId: oc.ocId, lineaN: 1, cantidad: "11", clave: "rec-excede-0001" }), "RECEPCION_EXCEDE_PEDIDO");
+    expect((await recibirOcLab(1, CA, { ocId: oc.ocId, lineaN: 1, cantidad: "6", clave: "rec-0001-aaaa" })).estado).toBe("PARCIAL");
+    expect((await recibirOcLab(1, CA, { ocId: oc.ocId, lineaN: 1, cantidad: "6", clave: "rec-0001-aaaa" })).repetido).toBe(true);   // idempotente
+    await rech(recibirOcLab(1, CA, { ocId: oc.ocId, lineaN: 1, cantidad: "5", clave: "rec-0001-aaaa" }), "IDEMPOTENCIA_CONFLICTO");
+    await expect(b.pool.query("DELETE FROM cont_oc_recepcion_lab WHERE oc_id=?", [oc.ocId])).rejects.toBeTruthy();
+    // factura CxP (obligación real) vinculada solo hasta el valor recibido (6 × 100 = 600.00)
+    await b.pool.query("UPDATE cxp_proveedor_fiscal SET sujeto_isr=0 WHERE empresa_id=1 AND entidad_id=10 AND proveedor_id=5");
+    const fact = async (num: string, base: string) => (await registrarFactura(1, 10, actor, { proveedorId: 5, serie: "C02", numero: num, fechaDocumento: "2026-12-13", fechaVencimiento: "2027-02-14", baseNeto: base, ivaMonto: new Decimal(base).times("0.12").toFixed(2) })).factura.id;
+    const f1 = await fact("1", "500.00"), f2 = await fact("2", "200.00");
+    await rech(vincularFacturaOcLab(1, CA, { ocId: oc.ocId, facturaId: f1 + 99999 }), "DOCUMENTO_NO_ENCONTRADO");
+    const v1 = await vincularFacturaOcLab(1, CA, { ocId: oc.ocId, facturaId: f1 }); expect(v1.valorRecibido).toBe("600.00"); expect(v1.facturado).toBe("500.00");
+    await rech(vincularFacturaOcLab(1, CA, { ocId: oc.ocId, facturaId: f1 }), "FACTURA_YA_VINCULADA");
+    await rech(vincularFacturaOcLab(1, CA, { ocId: oc.ocId, facturaId: f2 }), "FACTURA_EXCEDE_RECIBIDO");   // 500 + 200 > 600
+    await rech(vincularFacturaOcLab(1, CB, { ocId: oc.ocId, facturaId: f2 }), "DOCUMENTO_NO_ENCONTRADO");   // otra entidad
+    // recepción total de las demás líneas → RECIBIDA; ahora sí cabe la segunda factura
+    await recibirOcLab(1, CA, { ocId: oc.ocId, lineaN: 1, cantidad: "4", clave: "rec-0002-aaaa" }); await recibirOcLab(1, CA, { ocId: oc.ocId, lineaN: 2, cantidad: "4", clave: "rec-0003-aaaa" });
+    expect((await recibirOcLab(1, CA, { ocId: oc.ocId, lineaN: 3, cantidad: "1", clave: "rec-0004-aaaa" })).estado).toBe("RECIBIDA");
+    const v2 = await vincularFacturaOcLab(1, CA, { ocId: oc.ocId, facturaId: f2 }); expect(v2.valorRecibido).toBe("2052.00"); expect(v2.facturado).toBe("700.00");
+    await rech(transicionarOcLab(1, CA94, { ocId: oc.ocId, accion: "cancelar", version: 10, motivo: "Intento tardío" }), "VERSION_OBSOLETA");
+    // sin recepción no se vincula; cancelar exige motivo y no hay recepciones
+    const oc2 = await crearOcLab(1, CA, { proveedorId: 5, referencia: "OC-2", lineas: ls });
+    await rech(vincularFacturaOcLab(1, CA, { ocId: oc2.ocId, facturaId: await fact("3", "100.00") }), "OC_SIN_RECEPCION");
+    await rech(transicionarOcLab(1, CA, { ocId: oc2.ocId, accion: "cancelar", version: 1, motivo: "x" }), "CAMPO_INVALIDO");
+    await transicionarOcLab(1, CA, { ocId: oc2.ocId, accion: "cancelar", version: 1, motivo: "Duplicada por error" });
+    await expect(b.pool.query("DELETE FROM cont_oc_lab WHERE id=?", [oc.ocId])).rejects.toBeTruthy();
+    expect((await listarOcLab(1, CB)).ordenes).toHaveLength(0);   // aislamiento por entidad
+    const l = await listarOcLab(1, CA); expect(l.ordenes.find(o => o.id === oc.ocId)).toMatchObject({ estado: "RECIBIDA", total: "2052.00", valorRecibido: "2052.00", autorizadoPor: 92 });
+    expect({ ...(await cuenta()) }.f).toBe(Number(antes.f) + 3);   // solo las 3 facturas registradas por el escritor CxP; ni asientos ni pagos por la OC
+    expect({ ...(await cuenta()) }.p).toBe(Number(antes.p));
   }, 120000);
 
   // R08 — escenario sintético de carga, CONFIGURABLE y apagado por defecto. NO representa el volumen de Milenium (no se conoce): lo fija quien lo ejecuta.

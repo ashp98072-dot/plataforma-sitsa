@@ -1,0 +1,51 @@
+"use client";
+import { useCallback, useEffect, useState } from "react";
+import { Aviso, CLASE_BOTON, CLASE_CAMPO, CLASE_TABLA, CLASE_TH } from "./tesoreria-comun";
+import { api, type ContextoLab } from "./lab-shell";
+
+/**
+ * Órdenes de compra (MIL-CONSOL-13 C02, SOLO laboratorio): la OC no crea gasto, obligación ni asiento. La autoriza OTRA persona (pestaña «Autorizaciones», operación C02_OC_AUTORIZAR),
+ * se recibe parcial o totalmente y la factura del proveedor (obligación CxP) se vincula hasta el valor recibido.
+ */
+type Linea = { n: number; descripcion: string; cantidad: string; precioUnitario: string; recibido: string };
+type Oc = { id: number; proveedorId: number; referencia: string; estado: string; version: number; creadoPor: number; autorizadoPor: number | null; lineas: Linea[]; total: string; valorRecibido: string; facturas: { facturaId: number; base: string }[] };
+type Datos = { ordenes: Oc[]; historial: { ocId: number; accion: string; usuarioId: number; motivo: string | null }[] };
+const msg = (x: unknown) => (x as Error).message;
+const clave = () => `ui-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
+
+export function OrdenesCompraPanel({ ctx }: { ctx: ContextoLab }) {
+  const base = `${ctx.raiz}/operaciones/ordenes-compra`, [d, setD] = useState<Datos | null>(null), [error, setError] = useState(""), [ok, setOk] = useState("");
+  const [f, setF] = useState({ proveedorId: "", referencia: "", descripcion: "", cantidad: "", precio: "" }), [aut, setAut] = useState(""), [motivo, setMotivo] = useState(""), [rec, setRec] = useState({ linea: "1", cantidad: "" }), [fact, setFact] = useState("");
+  const cargar = useCallback(async () => { try { setD(await api(`${base}?${ctx.q}`)); setError(""); } catch (e) { setError(msg(e)); } }, [base, ctx.q]);
+  useEffect(() => { api(`${base}?${ctx.q}`).then(setD).catch(e => setError(msg(e))); }, [base, ctx.q]);
+  const run = (fn: () => Promise<unknown>, texto: string) => async () => { setError(""); setOk(""); try { await fn(); await cargar(); setOk(texto); } catch (e) { setError(msg(e)); } };
+  const post = (ruta: string, body: unknown) => api(`${base}${ruta}?${ctx.q}`, { method: "POST", body });
+  return <div className="space-y-4"><Aviso error={error} ok={ok} />
+    <p role="note" data-testid="oc-aviso" className="font-semibold">La orden de compra no crea gasto, obligación ni asiento. La autoriza otra persona sobre su contenido; la factura del proveedor se vincula hasta el valor recibido.</p>
+    <form className="grid max-w-xl gap-2 print:hidden" aria-label="Nueva orden de compra" onSubmit={e => { e.preventDefault(); run(() => post("", { proveedorId: Number(f.proveedorId), referencia: f.referencia, lineas: [{ descripcion: f.descripcion, cantidad: f.cantidad, precioUnitario: f.precio }] }), "Orden creada.")(); }}>
+      <h2 className="text-lg font-semibold">Nueva orden de compra</h2>
+      <label>Id del proveedor <input data-testid="oc-prov" inputMode="numeric" className={CLASE_CAMPO} value={f.proveedorId} onChange={e => setF({ ...f, proveedorId: e.target.value })} required /></label>
+      <label>Referencia <input data-testid="oc-ref" className={CLASE_CAMPO} value={f.referencia} onChange={e => setF({ ...f, referencia: e.target.value })} required /></label>
+      <label>Descripción de la línea <input data-testid="oc-desc" className={CLASE_CAMPO} value={f.descripcion} onChange={e => setF({ ...f, descripcion: e.target.value })} required /></label>
+      <label>Cantidad <input data-testid="oc-cant" inputMode="decimal" className={CLASE_CAMPO} value={f.cantidad} onChange={e => setF({ ...f, cantidad: e.target.value })} required /></label>
+      <label>Precio unitario <input data-testid="oc-precio" inputMode="decimal" className={CLASE_CAMPO} value={f.precio} onChange={e => setF({ ...f, precio: e.target.value })} required /></label>
+      <button data-testid="oc-crear" className={CLASE_BOTON} type="submit">Crear orden</button></form>
+    <div className="grid max-w-xl gap-2 print:hidden">
+      <label>Id de la autorización (de la pestaña Autorizaciones) <input data-testid="oc-aut" inputMode="numeric" className={CLASE_CAMPO} value={aut} onChange={e => setAut(e.target.value)} /></label>
+      <label>Motivo (cancelar) <input data-testid="oc-motivo" className={CLASE_CAMPO} value={motivo} onChange={e => setMotivo(e.target.value)} /></label>
+      <label>Línea a recibir <input data-testid="oc-rec-linea" inputMode="numeric" className={CLASE_CAMPO} value={rec.linea} onChange={e => setRec({ ...rec, linea: e.target.value })} /></label>
+      <label>Cantidad recibida <input data-testid="oc-rec-cant" inputMode="decimal" className={CLASE_CAMPO} value={rec.cantidad} onChange={e => setRec({ ...rec, cantidad: e.target.value })} /></label>
+      <label>Id de la factura CxP a vincular <input data-testid="oc-fact" inputMode="numeric" className={CLASE_CAMPO} value={fact} onChange={e => setFact(e.target.value)} /></label></div>
+    <div className={CLASE_TABLA}><table className="w-full text-left text-sm"><caption className="pb-2 text-left">Órdenes de compra</caption>
+      <thead><tr>{["Id", "Referencia", "Proveedor", "Estado", "Total", "Recibido", "Facturas", "Acciones"].map(h => <th key={h} scope="col" className={CLASE_TH}>{h}</th>)}</tr></thead>
+      <tbody>{d?.ordenes.map(o => <tr key={o.id} data-testid={`oc-fila-${o.id}`} className="border-t border-[var(--border)]"><td className="p-2">{o.id}</td><td className="p-2">{o.referencia}</td><td className="p-2">{o.proveedorId}</td><td className="p-2">{o.estado}</td><td className="p-2">{o.total}</td><td className="p-2">{o.valorRecibido}</td><td className="p-2">{o.facturas.map(x => `#${x.facturaId} (${x.base})`).join(", ")}</td>
+        <td className="space-x-1 p-2 print:hidden">{o.estado === "BORRADOR" && <button data-testid={`oc-autorizar-${o.id}`} className={CLASE_BOTON} onClick={run(() => post("/transicion", { ocId: o.id, accion: "autorizar", version: o.version, autorizacionId: Number(aut) }), "Orden autorizada.")}>Autorizar</button>}
+          {(o.estado === "BORRADOR" || o.estado === "AUTORIZADA") && <button data-testid={`oc-cancelar-${o.id}`} className={CLASE_BOTON} onClick={run(() => post("/transicion", { ocId: o.id, accion: "cancelar", version: o.version, motivo }), "Orden cancelada.")}>Cancelar</button>}
+          {(o.estado === "AUTORIZADA" || o.estado === "PARCIAL") && <button data-testid={`oc-recibir-${o.id}`} className={CLASE_BOTON} onClick={run(() => post("/recibir", { ocId: o.id, lineaN: Number(rec.linea), cantidad: rec.cantidad, clave: clave() }), "Recepción registrada.")}>Recibir</button>}
+          {(o.estado === "PARCIAL" || o.estado === "RECIBIDA") && <button data-testid={`oc-vincular-${o.id}`} className={CLASE_BOTON} onClick={run(() => post("/vincular-factura", { ocId: o.id, facturaId: Number(fact) }), "Factura vinculada.")}>Vincular factura</button>}</td></tr>)}
+        {d && !d.ordenes.length && <tr><td className="p-2" colSpan={8}>Sin órdenes.</td></tr>}</tbody></table></div>
+    <div className={CLASE_TABLA}><table className="w-full text-left text-sm"><caption className="pb-2 text-left">Historial</caption>
+      <thead><tr>{["Orden", "Acción", "Usuario", "Detalle"].map(h => <th key={h} scope="col" className={CLASE_TH}>{h}</th>)}</tr></thead>
+      <tbody data-testid="oc-historial">{d?.historial.map((h, i) => <tr key={i} className="border-t border-[var(--border)]"><td className="p-2">{h.ocId}</td><td className="p-2">{h.accion}</td><td className="p-2">{h.usuarioId}</td><td className="p-2">{h.motivo ?? ""}</td></tr>)}</tbody></table></div>
+  </div>;
+}
