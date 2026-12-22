@@ -65,7 +65,7 @@ try {
   await c.query(fs.readFileSync('src/lib/tesoreria/sql/tes-t9-reimpresiones-laboratorio.sql', 'utf8'));
   await c.query(fs.readFileSync('src/lib/tesoreria/sql/tes-t10-libro-bancos-laboratorio.sql', 'utf8'));
 
-  const env = { ...process.env, DB_HOST: '127.0.0.1', DB_PORT: String(conf.port), DB_USER: 'root', DB_PASSWORD: '', DB_NAME: db, AUTH_SECRET: secret, NEXT_TELEMETRY_DISABLED: '1' };
+  const env = { ...process.env, DB_HOST: '127.0.0.1', DB_PORT: String(conf.port), DB_USER: 'root', DB_PASSWORD: '', DB_NAME: db, AUTH_SECRET: secret, NEXT_TELEMETRY_DISABLED: '1', MIL_PERFIL_RESTRINGIDO_SIN_B1: 'SI' };
   next = spawn(process.execPath, ['node_modules/next/dist/bin/next', 'dev', '--hostname', '127.0.0.1', '--port', PORT, ...(process.env.TES_E2E_WEBPACK === 'SI' ? ['--webpack'] : [])], { env, stdio: ['ignore', 'pipe', 'pipe'] });
   next.stdout.on('data', d => { nextLog += d; }); next.stderr.on('data', d => { nextLog += d; });
   let ready = false;
