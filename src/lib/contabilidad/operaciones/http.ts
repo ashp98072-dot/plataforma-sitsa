@@ -14,6 +14,7 @@ import { listarNotasCreditoCxp, registrarNotaCreditoCxp } from "../cxp/nota-cred
 import { generarReporteCxp, reporteCxpAExcel } from "../cxp/reportes-cxp";
 import { cerrarFondoLab, crearFondoLab, entregarAnticipoLab, liquidarAnticipoLab, listarCajaLab, registrarArqueoLab, registrarMovimientoCajaLab, reversarMovimientoCajaLab } from "@/lib/contabilidad/caja-chica-lab";
 import { aprobarBorradorPartidaLab, cambiarEstadoPartidaRecurrenteLab, crearPartidaRecurrenteLab, descartarBorradorPartidaLab, generarBorradorPartidaLab, listarPartidasRecurrentesLab } from "@/lib/contabilidad/partidas-recurrentes-lab";
+import { diagnosticarSegregacionLab } from "@/lib/contabilidad/segregacion-diagnostico-lab";
 import { cambiarEstadoRecurrenciaLab, crearRecurrenciaLab, generarBorradorPeriodoLab, ejecutarRecurrenciasLab, listarRecurrenciasLab, previsualizarPeriodoLab } from "../facturacion-recurrente-lab";
 import { crearOcLab, huellaOcParaAutorizar, listarOcLab, modificarOcLab, recibirOcLab, transicionarOcLab, vincularFacturaOcLab } from "../ordenes-compra-lab";
 import { cancelarEnvioLab, listarEnviosLab, prepararEnvioLab, previsualizarEnvioLab, procesarEnvioLab } from "../envio-documentos-lab";
@@ -107,6 +108,7 @@ export async function operacionesHttp(req: Request, slug: string, ruta: string[]
       if (b === "generar" && m === "POST") return json(await generarBorradorPeriodoLab(e, ambito, g.session.username, { recurrenciaId: (await cuerpo(req)).recurrenciaId }), 201);
       if (b === "estado" && m === "POST") return json(await cambiarEstadoRecurrenciaLab(e, ambito, await cuerpo(req) as { recurrenciaId: unknown; accion: unknown; motivo?: unknown }));
     }
+    if (a === "segregacion" && !b && m === "GET") return json(await diagnosticarSegregacionLab(e, ambito));   // MIL-CONSOL-14 (A14/R03): diagnóstico de solo lectura
     // MIL-CONSOL-14 (B05): partidas contables recurrentes = BORRADORES; el asiento solo se registra al aprobarlos otra persona.
     if (a === "partidas-recurrentes") {
       if (!b && m === "GET") return json(await listarPartidasRecurrentesLab(e, ambito));

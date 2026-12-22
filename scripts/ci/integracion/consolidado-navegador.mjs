@@ -45,7 +45,7 @@ async function esperarResultado(pg, txt) {
   }
   return 'tiempo';
 }
-const GRUPO_DE = { 'Proveedores vs Mayor': 'cxp', 'Compras y ventas': 'cxp', 'C06 devoluciones de compra': 'cxp', 'F06 solicitudes de pago': 'cxp', 'A10/D13 reglas fiscales': 'consol11', 'O05 constancias de retención': 'consol11', 'D24 envío de documentos': 'consol11', 'D04 facturación recurrente': 'consol11', 'J01/J05/J04 caja chica': 'consol11', 'B05 partidas recurrentes': 'consol11', 'C02 órdenes de compra': 'consol11', 'P0-B notas bajo regla fiscal': 'facturacion', 'E11 cheque recibido a cobro': 'facturacion', 'N05 estados entre entidades': 'consol11', 'Bancos vs Mayor': 'tesoreria', 'E13 cuotas': 'facturacion', 'E08 compensaciones': 'facturacion', 'E04 crédito': 'facturacion', 'D05 contado y crédito': 'consol11', 'G01/B14 permisos y ajustes': 'consol11', 'A09/B14/I03 pantallas': 'consol11', 'G14 flujo de efectivo': 'consol11', 'D11/D12 reconciliación y numeración': 'consol11', 'G11 importación de extractos': 'consol11' };
+const GRUPO_DE = { 'Proveedores vs Mayor': 'cxp', 'Compras y ventas': 'cxp', 'C06 devoluciones de compra': 'cxp', 'F06 solicitudes de pago': 'cxp', 'A10/D13 reglas fiscales': 'consol11', 'O05 constancias de retención': 'consol11', 'D24 envío de documentos': 'consol11', 'D04 facturación recurrente': 'consol11', 'J01/J05/J04 caja chica': 'consol11', 'B05 partidas recurrentes': 'consol11', 'A14/R03 diagnóstico de segregación': 'consol11', 'C02 órdenes de compra': 'consol11', 'P0-B notas bajo regla fiscal': 'facturacion', 'E11 cheque recibido a cobro': 'facturacion', 'N05 estados entre entidades': 'consol11', 'Bancos vs Mayor': 'tesoreria', 'E13 cuotas': 'facturacion', 'E08 compensaciones': 'facturacion', 'E04 crédito': 'facturacion', 'D05 contado y crédito': 'consol11', 'G01/B14 permisos y ajustes': 'consol11', 'A09/B14/I03 pantallas': 'consol11', 'G14 flujo de efectivo': 'consol11', 'D11/D12 reconciliación y numeración': 'consol11', 'G11 importación de extractos': 'consol11' };
 let next, browser, page, nextLog = '';
 
 try {
@@ -1435,6 +1435,16 @@ try {
     await foto('b05-partidas-recurrentes');
     const aj = await http(ctxB, 'GET', `/api/empresas/qb/contabilidad/operaciones/partidas-recurrentes?entidad=20`);
     check('B05: la empresa ajena no ve las plantillas de qa', aj.status !== 200 || !(aj.json.plantillas ?? []).some(x => x.id === mk.json.id), aj.status);
+  });
+  await enSeccion('A14/R03 diagnóstico de segregación', async () => {
+    const SG = '/api/empresas/qa/contabilidad/operaciones/segregacion';
+    const c93 = await browser.newContext(); await c93.addCookies([{ name: 'sitsa_session', value: await token(93, 'u93', 1, 'qa'), url: BASE }]);
+    const s93 = await http(c93, 'GET', `${SG}?entidad=${E}`), sB = await http(ctxA, 'GET', `${SG}?entidad=11`), sX = await http(ctxB, 'GET', `${SG}?entidad=${E}`);
+    check('A14: el diagnóstico exige permiso (93 → 403) y no cruza empresas', s93.status === 403 && sX.status !== 200, { a: s93.status, x: sX.status });
+    check('A14: la entidad B se diagnostica aparte, con sus propios usuarios y hallazgos', sB.status === 200 && Array.isArray(sB.json.hallazgos) && sB.json.entidadId === 11 && sB.json.parejasPosibles === (sB.json.usuarios.filter(u => u.gestion).flatMap(g => sB.json.usuarios.filter(p => p.aprobacion && p.usuarioId !== g.usuarioId)).length), sB.json);
+    await asegurar('/e/qa/contabilidad/operaciones'); await page.goto(`${BASE}/e/qa/contabilidad/operaciones`, { waitUntil: 'domcontentloaded', timeout: T }); await page.getByLabel('Entidad fiscal').selectOption(String(E)); await page.getByRole('tab', { name: 'Segregación' }).click({ timeout: 30000 });
+    check('A14: la pantalla muestra el diagnóstico de solo lectura y las operaciones con segunda persona', await contiene('sg-aviso', 'solo lectura') && await contiene('sg-parejas', 'Parejas posibles') && (await page.getByRole('cell', { name: 'C02_OC_AUTORIZAR' }).count()) >= 1);
+    await foto('a14-segregacion');
   });
   if (insumos.clienteId) await enSeccion('D04 facturación recurrente', async () => {
     const RC = '/api/empresas/qa/contabilidad/operaciones/recurrentes';

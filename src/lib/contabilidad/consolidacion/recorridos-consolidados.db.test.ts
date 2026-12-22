@@ -50,6 +50,7 @@ import { guardarCondicion } from "@/lib/contabilidad/cxc/condiciones";
 import { confirmarIngresoBancario, anularConfirmacionBancaria } from "@/lib/facturacion/confirmaciones-bancarias";
 import { anularReglaFiscalLab, aplicacionesDocumentoLab, autorizarReglaFiscalLab, crearReglaFiscalLab, fijarExigenciaReglaLab, huellaReglaParaAutorizar, listarReglasFiscalesLab, prevalidarReglasLab, revocarReglaFiscalLab } from "@/lib/contabilidad/reglas-fiscales-lab";
 import { anularConstanciaLab, conciliarConstanciasLab, descargarConstanciaLab, emitirConstanciaLab, listarConstanciasLab } from "@/lib/contabilidad/constancias-retencion-lab";
+import { diagnosticarSegregacionLab } from "@/lib/contabilidad/segregacion-diagnostico-lab";
 import { aprobarBorradorPartidaLab, cambiarEstadoPartidaRecurrenteLab, crearPartidaRecurrenteLab, descartarBorradorPartidaLab, generarBorradorPartidaLab, listarPartidasRecurrentesLab } from "@/lib/contabilidad/partidas-recurrentes-lab";
 import { cerrarFondoLab, crearFondoLab, entregarAnticipoLab, liquidarAnticipoLab, listarCajaLab, registrarArqueoLab, registrarMovimientoCajaLab, reversarMovimientoCajaLab } from "@/lib/contabilidad/caja-chica-lab";
 import { ejecutarRecurrenciasLab, cambiarEstadoRecurrenciaLab, crearRecurrenciaLab, generarBorradorPeriodoLab, listarRecurrenciasLab, previsualizarPeriodoLab } from "@/lib/contabilidad/facturacion-recurrente-lab";
@@ -2730,6 +2731,33 @@ describe.skipIf(!habilitado)("MIL-CONSOL-01 E: recorridos de negocio sobre el es
     await cambiarEstadoPartidaRecurrenteLab(1, CA, { plantillaId: pl.id, accion: "cancelar" });
     await rechaza(cambiarEstadoPartidaRecurrenteLab(1, CA, { plantillaId: pl.id, accion: "reanudar" }), "TRANSICION_INVALIDA");
   }, 300000);
+
+  it("A14/R03 (MIL-CONSOL-14 P1): el diagnóstico de segregación es de solo lectura, aislado por entidad y detecta falta de segunda persona y gestión+aprobación en la misma persona", async () => {
+    const CB = { ...CA, entidadId: 11 }, CA93 = { ...CA, usuarioId: 93 }, CX = { entidadId: 20, usuarioId: 98, admin: false };
+    const asig0 = await conteo("cont_fiscal_asignaciones", "1=1");
+    await expect(diagnosticarSegregacionLab(1, CA93)).rejects.toBeTruthy();
+    const dA = await diagnosticarSegregacionLab(1, CA);
+    expect(dA.usuarios.map(u => u.usuarioId)).toEqual(expect.arrayContaining([91, 94]));
+    expect(dA.parejasPosibles).toBeGreaterThan(0);
+    expect(dA.operaciones.every(o => o.ejecutableConDosPersonas)).toBe(true);
+    expect(dA.hallazgos.some(h => h.codigo === "GESTION_Y_APROBACION_EN_LA_MISMA_PERSONA")).toBe(true);
+    // entidad B: se calcula con lo que hay y, quitando temporalmente la gestión y aprobación ajenas (se restaura), ninguna operación segregada puede completarse
+    const dB0 = await diagnosticarSegregacionLab(1, CB);
+    expect(dB0.usuarios.some(u => u.usuarioId === 91)).toBe(true);
+    const aprob = await q("SELECT usuario_id, puede_aprobar, puede_gestionar FROM cont_fiscal_asignaciones WHERE empresa_id=1 AND entidad_id=11 AND vigente=1 AND usuario_id<>91");
+    try {
+      await b.pool.query("UPDATE cont_fiscal_asignaciones SET puede_aprobar=0, puede_gestionar=0 WHERE empresa_id=1 AND entidad_id=11 AND vigente=1 AND usuario_id<>91");
+      const dB = await diagnosticarSegregacionLab(1, CB);
+      expect(dB.parejasPosibles).toBe(0);
+      expect(dB.hallazgos.map(h => h.codigo)).toContain("SIN_SEGUNDA_PERSONA");
+      expect(dB.operaciones.every(o => !o.ejecutableConDosPersonas)).toBe(true);
+    } finally { for (const r of aprob) await b.pool.query("UPDATE cont_fiscal_asignaciones SET puede_aprobar=?, puede_gestionar=? WHERE empresa_id=1 AND entidad_id=11 AND vigente=1 AND usuario_id=?", [Number(r.puede_aprobar), Number(r.puede_gestionar), Number(r.usuario_id)]); }
+    // aislamiento: no aparecen usuarios de otras entidades/empresas y un usuario de otra empresa no consulta
+    expect(dA.usuarios.some(u => u.usuarioId === 98)).toBe(false);
+    await expect(diagnosticarSegregacionLab(1, CX)).rejects.toBeTruthy();
+    // solo lectura
+    expect(await conteo("cont_fiscal_asignaciones", "1=1")).toBe(asig0);
+  }, 120000);
 
   it("C02 (MIL-CONSOL-13 P2-A): órdenes de compra — OC → autorización por contenido de otra persona → recepción parcial/total → vínculo con la factura CxP hasta el valor recibido; la OC no crea gasto, obligación ni asiento", async () => {
     const CA92 = { ...CA, usuarioId: 92 }, CA93 = { ...CA, usuarioId: 93 }, CA94 = { ...CA, usuarioId: 94 }, CB = { ...CA, entidadId: 11 };
