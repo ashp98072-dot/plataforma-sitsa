@@ -41,6 +41,7 @@ function Activos({ ctx }: { ctx: ContextoLab }) {
         <button type="button" className={CLASE_BOTON} disabled={!mov.id} onClick={accion("baja", { fecha: hoy(), motivo: mov.motivo }, "Baja registrada.")}>Dar de baja</button>
       </div>
     </fieldset>
+    <ReporteOrigen ctx={ctx} activos={l} />
     <div className={CLASE_TABLA}><table className="w-full text-left text-sm"><caption className="pb-2 text-left">Activos de la entidad</caption>
       <thead><tr>{["Código", "Descripción", "Categoría", "Ubicación", "Adquisición", "Costo", "Moneda", "Estado"].map(h => <th key={h} scope="col" className={CLASE_TH}>{h}</th>)}</tr></thead>
       <tbody>{l.map(a => <tr key={a.id} className="border-t border-[var(--border)]"><td className="p-2">{a.codigo}</td><td className="p-2">{a.descripcion}</td><td className="p-2">{a.categoria}</td><td className="p-2">{a.ubicacion}</td><td className="p-2">{a.fechaAdquisicion}</td><td className={`p-2 ${CLASE_NUM}`}>{a.costo}</td><td className="p-2">{a.moneda}</td><td className="p-2">{a.estado}</td></tr>)}
@@ -163,4 +164,25 @@ function Variaciones({ ctx }: { ctx: ContextoLab }) {
       <thead><tr>{["Entidad", "Presupuestado", "Registrado", "Variación", "%"].map(h => <th key={h} scope="col" className={CLASE_TH}>{h}</th>)}</tr></thead>
       <tbody>{ent.filas.map(x => <tr key={x.entidadId} className="border-t border-[var(--border)]"><td className="p-2">{x.entidadId}</td><td className={`p-2 ${CLASE_NUM}`}>{x.presupuestado}</td><td className={`p-2 ${CLASE_NUM}`}>{x.registrado}</td><td className={`p-2 ${CLASE_NUM}`}>{x.variacion}</td><td className={`p-2 ${CLASE_NUM}`}>{x.variacionPct ?? "—"}</td></tr>)}</tbody></table></div>}
   </div>;
+}
+
+type Reporte = { hasta: string; aviso: string; grupos: { categoria: string; ubicacion: string; activos: number; costo: string; depreciacionAcumulada: string; valorEnLibros: string }[]; totales: { activos: number; costo: string; respaldadoPorOrigenes: string }; sinOrigen: string[]; respaldoDistinto: { codigo: string; costo: string; respaldado: string }[] };
+/** MIL-CONSOL-15B F: origen referencial de la adquisición (no duplica el costo) y reporte por categoría y ubicación. */
+function ReporteOrigen({ ctx, activos }: { ctx: ContextoLab; activos: Activo[] }) {
+  const base = `${ctx.raiz}/activos-presupuestos/activos`, [r, setR] = useState<Reporte | null>(null), [error, setError] = useState(""), [ok, setOk] = useState("");
+  const [f, setF] = useState({ activoId: "", tipo: "FACTURA_CXP", origenId: "" });
+  const cargar = useCallback(() => api(`${base}/reporte?${ctx.q}&hasta=${hoy()}`).then(d => setR(d.reporte)).catch(e => setError(e.message)), [base, ctx.q]);
+  useEffect(() => { cargar(); }, [cargar]);
+  const vincular = async () => { setError(""); setOk(""); try { await api(`${base}/origen?${ctx.q}`, { method: "POST", body: { activoId: Number(f.activoId), tipo: f.tipo, origenId: Number(f.origenId), clave: `ui-${f.activoId}-${f.tipo}-${f.origenId}` } }); await cargar(); setOk("Origen vinculado (referencia: no duplica el costo ni genera asientos)."); } catch (e) { setError((e as Error).message); } };
+  return <div className="space-y-3"><Aviso error={error} ok={ok} />
+    <fieldset className="grid max-w-xl gap-2 print:hidden"><legend>Origen de la adquisición (referencia)</legend>
+      <label>Activo <select aria-label="Activo del origen" data-testid="af-o-activo" className={CLASE_CAMPO} value={f.activoId} onChange={e => setF({ ...f, activoId: e.target.value })}><option value="">Seleccionar</option>{activos.map(a => <option key={a.id} value={a.id}>{a.codigo}</option>)}</select></label>
+      <label>Tipo de origen <select data-testid="af-o-tipo" className={CLASE_CAMPO} value={f.tipo} onChange={e => setF({ ...f, tipo: e.target.value })}><option value="FACTURA_CXP">Factura de CxP</option><option value="DESEMBOLSO_TESORERIA">Desembolso de Tesorería</option></select></label>
+      <label>Id del origen <input data-testid="af-o-id" className={CLASE_CAMPO} value={f.origenId} onChange={e => setF({ ...f, origenId: e.target.value })} /></label>
+      <button type="button" data-testid="af-o-vincular" className={CLASE_BOTON} disabled={!f.activoId || !f.origenId} onClick={vincular}>Vincular origen</button>
+    </fieldset>
+    <div className={CLASE_TABLA}><table className="w-full text-left text-sm"><caption className="pb-2 text-left" data-testid="af-rep-resumen">Reporte por categoría y ubicación al {r?.hasta ?? "—"} · {r?.totales.activos ?? 0} activos · costo {r?.totales.costo ?? "0.00"} · respaldado por orígenes {r?.totales.respaldadoPorOrigenes ?? "0.00"} · sin origen: {r?.sinOrigen.length ?? 0} · {r?.aviso}</caption>
+      <thead><tr>{["Categoría", "Ubicación", "Activos", "Costo", "Depreciación acumulada", "Valor en libros"].map(h => <th key={h} scope="col" className={CLASE_TH}>{h}</th>)}</tr></thead>
+      <tbody data-testid="af-rep">{r?.grupos.map((g, i) => <tr key={i} className="border-t border-[var(--border)]"><td className="p-2">{g.categoria}</td><td className="p-2">{g.ubicacion}</td><td className="p-2">{g.activos}</td><td className="p-2">{g.costo}</td><td className="p-2">{g.depreciacionAcumulada}</td><td className="p-2">{g.valorEnLibros}</td></tr>)}</tbody></table></div>
+    <a className={CLASE_BOTON} href={`${base}/reporte?${ctx.q}&hasta=${hoy()}&formato=csv`}>Exportar reporte (CSV)</a></div>;
 }

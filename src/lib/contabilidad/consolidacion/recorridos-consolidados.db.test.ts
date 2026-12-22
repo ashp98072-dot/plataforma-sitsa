@@ -130,6 +130,8 @@ import { crearProgramacionPagos, ejecutarLineaProgramacionLab, huellaProgramacio
 import { proyeccionFlujoAExcel, proyeccionFlujoLab } from "@/lib/contabilidad/reportes/flujo-efectivo-lab";
 import { historialImportaciones, importarExtractoMapeado, previsualizarExtracto } from "@/lib/tesoreria/importar-extracto-mapeado";
 import ExcelJS from "exceljs";
+import { crearActivo } from "@/lib/contabilidad/activos-presupuestos/activos";
+import { desvincularOrigenActivoLab, reporteActivosLab, csvReporteActivos, vincularOrigenActivoLab } from "@/lib/contabilidad/activos-presupuestos/activos-origen-lab";
 import { resumenNumeracionFiscal } from "@/lib/fel/numeracion";
 import { fixtures } from "../../../../scripts/ci/rep-sem/lib/entorno.mjs";
 vi.mock("@/lib/clientes/schema", () => ({ asegurarSchemaClientes: async () => {} }));
@@ -2981,6 +2983,50 @@ describe.skipIf(!habilitado)("MIL-CONSOL-01 E: recorridos de negocio sobre el es
     await cfg("GASTOS_OPERATIVOS", "5101");
     expect((await inventarioRolesOperacionesLab(1, CA)).operaciones.find(o => o.tipoEvento === "CXP_OBLIGACION_DIRECTA")!.faltantes.some(f => f.rol === "GASTOS_OPERATIVOS")).toBe(false);
   }, 120000);
+
+  it("K01/K02 (MIL-CONSOL-15B F): origen REFERENCIAL de la adquisición del activo (CxP/Tesorería) sin duplicar costo ni generar asientos; reporte por categoría y ubicación con CSV; aislamiento, idempotencia y concurrencia", async () => {
+    const CA93 = { ...CA, usuarioId: 93 }, CB = { ...CA, entidadId: 11 }, CX = { entidadId: 20, usuarioId: 98, admin: false };
+    const rechaza = async (p: Promise<unknown>, codigo: string) => { const e = await p.then(() => null, x => x); expect(e, `debía rechazar ${codigo}`).not.toBeNull(); expect((e as { codigo?: string }).codigo).toBe(codigo); };
+    const sufijo = `${Date.now() % 100000}`, fa = Number((await b.pool.query<RowDataPacket[]>("SELECT id FROM cxp_facturas WHERE empresa_id=1 AND entidad_id=10 AND estado_admin='REGISTRADA' ORDER BY id LIMIT 1"))[0][0]?.id), dsb = Number((await b.pool.query<RowDataPacket[]>("SELECT id FROM tes_desembolsos WHERE empresa_id=1 AND entidad_id=10 AND estado IN ('AUTORIZADO','EMITIDO','LIQUIDADO') ORDER BY id LIMIT 1"))[0][0]?.id);
+    expect(fa).toBeGreaterThan(0); expect(dsb).toBeGreaterThan(0);
+    const total = (await b.pool.query<RowDataPacket[]>("SELECT total_documento t FROM cxp_facturas WHERE id=?", [fa]))[0][0].t;
+    const antes = { asientos: await conteo("cont_asientos", "1=1"), desemb: await conteo("tes_desembolsos", "1=1"), facturas: await conteo("cxp_facturas", "1=1") };
+    const a1 = await crearActivo(1, 91, CA, { codigo: `K15-A-${sufijo}`, descripcion: "Camión sintético", categoria: "VEHICULO", ubicacion: "Patio", fechaAdquisicion: "2026-11-01", costo: String(total), moneda: "GTQ" });
+    const a2 = await crearActivo(1, 91, CA, { codigo: `K15-B-${sufijo}`, descripcion: "Equipo sintético", categoria: "EQUIPO", ubicacion: "Taller", fechaAdquisicion: "2026-11-02", costo: "300.00", moneda: "GTQ" });
+    const clave = (n: string) => `k15-${n}-${sufijo}`;
+    // 1. validaciones, permisos y aislamiento
+    await expect(vincularOrigenActivoLab(1, 93, CA93, { activoId: a1.id, tipo: "FACTURA_CXP", origenId: fa, clave: clave("x") })).rejects.toBeTruthy();
+    await expect(vincularOrigenActivoLab(1, 98, CX, { activoId: a1.id, tipo: "FACTURA_CXP", origenId: fa, clave: clave("x") })).rejects.toBeTruthy();
+    await rechaza(vincularOrigenActivoLab(1, 91, CA, { activoId: a1.id, tipo: "OTRO", origenId: fa, clave: clave("x") }), "CAMPO_INVALIDO");
+    await rechaza(vincularOrigenActivoLab(1, 91, CA, { activoId: a1.id, tipo: "FACTURA_CXP", origenId: fa, clave: "corta" }), "CAMPO_INVALIDO");
+    await rechaza(vincularOrigenActivoLab(1, 91, CA, { activoId: a1.id, tipo: "FACTURA_CXP", origenId: 99999999, clave: clave("n") }), "ORIGEN_NO_ENCONTRADO");
+    await rechaza(vincularOrigenActivoLab(1, 91, CB, { activoId: a1.id, tipo: "FACTURA_CXP", origenId: fa, clave: clave("o") }), "ACTIVO_NO_ENCONTRADO");   // el activo es de otra entidad
+    // 2. vínculos válidos e idempotencia
+    const v1 = await vincularOrigenActivoLab(1, 91, CA, { activoId: a1.id, tipo: "FACTURA_CXP", origenId: fa, clave: clave("f") });
+    expect(v1.repetido).toBe(false);
+    expect(await vincularOrigenActivoLab(1, 91, CA, { activoId: a1.id, tipo: "FACTURA_CXP", origenId: fa, clave: clave("f") })).toMatchObject({ vinculoId: v1.vinculoId, repetido: true });
+    await rechaza(vincularOrigenActivoLab(1, 91, CA, { activoId: a1.id, tipo: "DESEMBOLSO_TESORERIA", origenId: dsb, clave: clave("f") }), "CLAVE_REUTILIZADA");
+    await rechaza(vincularOrigenActivoLab(1, 91, CA, { activoId: a1.id, tipo: "FACTURA_CXP", origenId: fa, clave: clave("g") }), "ORIGEN_YA_VINCULADO");
+    // 3. concurrencia: dos vínculos con el mismo origen para el segundo activo → uno gana
+    const par = await Promise.allSettled([1, 2].map(n => vincularOrigenActivoLab(1, 91, CA, { activoId: a2.id, tipo: "DESEMBOLSO_TESORERIA", origenId: dsb, clave: clave(`c${n}`) })));
+    expect(par.filter(x => x.status === "fulfilled")).toHaveLength(1);
+    // 4. reporte por categoría y ubicación; el costo del registro no cambia y los orígenes son informativos
+    const r = await reporteActivosLab(1, CA, "2026-12-31");
+    const g = (c: string) => r.grupos.find(x => x.categoria === c && x.ubicacion === (c === "VEHICULO" ? "Patio" : "Taller"))!;
+    expect(g("VEHICULO")).toMatchObject({ activos: 1, costo: Number(total).toFixed(2) }); expect(g("EQUIPO")).toMatchObject({ activos: 1, costo: "300.00" });
+    expect(r.sinOrigen).not.toContain(`K15-A-${sufijo}`); expect(r.sinOrigen).not.toContain(`K15-B-${sufijo}`);
+    expect(r.respaldoDistinto.find(x => x.codigo === `K15-B-${sufijo}`)).toBeTruthy();   // el desembolso respalda un monto distinto del costo: diferencia informativa
+    expect(csvReporteActivos(r)).toContain("categoria,ubicacion,activos,costo");
+    expect((await reporteActivosLab(1, CB, "2026-12-31")).grupos.find(x => x.categoria === "VEHICULO")).toBeUndefined();   // aislamiento por entidad
+    // 5. anulación libera el origen sin borrar y no genera efectos contables
+    await rechaza(desvincularOrigenActivoLab(1, 91, CA, { vinculoId: v1.vinculoId, motivo: "no" }), "CAMPO_INVALIDO");
+    await desvincularOrigenActivoLab(1, 91, CA, { vinculoId: v1.vinculoId, motivo: "Vínculo registrado por error" });
+    await rechaza(desvincularOrigenActivoLab(1, 91, CA, { vinculoId: v1.vinculoId, motivo: "Vínculo registrado por error" }), "YA_ANULADO");
+    await expect(b.pool.query("DELETE FROM cont_af_origen_lab WHERE id=?", [v1.vinculoId])).rejects.toBeTruthy();
+    expect((await reporteActivosLab(1, CA, "2026-12-31")).sinOrigen).toContain(`K15-A-${sufijo}`);
+    expect((await vincularOrigenActivoLab(1, 91, CA, { activoId: a1.id, tipo: "FACTURA_CXP", origenId: fa, clave: clave("h") })).repetido).toBe(false);
+    expect({ asientos: await conteo("cont_asientos", "1=1"), desemb: await conteo("tes_desembolsos", "1=1"), facturas: await conteo("cxp_facturas", "1=1") }).toEqual(antes);
+  });
 
   it("J01/J04/J05 (MIL-CONSOL-15B D): vínculo REFERENCIAL del fondo con solicitudes de fondos y desembolsos de Tesorería, consulta informativa, operaciones sin correspondencia y diferencias de arqueo — sin dinero, asientos, desembolsos ni anticipos nuevos", async () => {
     const CA93 = { ...CA, usuarioId: 93 }, CB = { ...CA, entidadId: 11 }, CX = { entidadId: 20, usuarioId: 98, admin: false };

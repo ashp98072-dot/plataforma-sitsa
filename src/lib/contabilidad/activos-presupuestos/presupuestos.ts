@@ -168,3 +168,22 @@ export const comparativoPorEntidad = async (empresaId: number, usuarioId: number
   const tp = sum("presupuestado"), tr = sum("registrado");
   return { codigo, mesHasta: mh, aviso: "Comparativo informativo: solo incluye entidades con autorización fiscal de consulta; no consolida entre monedas ni elimina operaciones entre entidades.", filas, entidadesSinAcceso: sinAcceso, entidadesSinPresupuesto: sinPresupuesto, totales: { presupuestado: dec(tp), registrado: dec(tr), variacion: dec(tr - tp), variacionPct: bp(tr - tp, tp) } };
 };
+
+/** MIL-CONSOL-15B F (M01): trazabilidad de la ejecución. Partidas registradas (sin cierre) que componen el real de una cuenta del presupuesto en un mes. Solo lectura; la suma coincide con la ejecución. */
+export const trazabilidadPresupuesto = async (empresaId: number, ambito: AmbitoContable, id: number, o: { cuentaId: unknown; mes: unknown }) => {
+  const cuentaId = idv(o.cuentaId, "Cuenta"), mes = Number(o.mes);
+  if (!Number.isInteger(mes) || mes < 1 || mes > 12) throw new ErrorActivos("Mes inválido.", "CAMPO_INVALIDO", 400);
+  return lector(empresaId, ambito, async c => {
+    const [ps] = await c.query<RowDataPacket[]>("SELECT ejercicio FROM cont_pres_presupuestos WHERE empresa_id=? AND entidad_id=? AND id=?", [empresaId, ambito.entidadId, idv(id, "Presupuesto")]);
+    if (!ps.length) throw new ErrorActivos("Presupuesto no encontrado en esta entidad.", "PRESUPUESTO_NO_ENCONTRADO", 404);
+    const [k] = await c.query<RowDataPacket[]>("SELECT grupo FROM cont_estado_clasificacion WHERE empresa_id=? AND entidad_id=? AND cuenta_id=?", [empresaId, ambito.entidadId, cuentaId]);
+    if (!k.length) throw new ErrorActivos("La cuenta no está clasificada como ingreso o gasto.", "CUENTA_NO_CLASIFICADA", 404);
+    const gasto = String(k[0].grupo) === "GASTO";
+    const [r] = await c.query<RowDataPacket[]>(`SELECT a.id asiento_id, a.numero, DATE_FORMAT(a.fecha,'%Y-%m-%d') f, a.glosa, d.id detalle_id, d.debe, d.haber FROM cont_asientos a JOIN cont_asiento_detalle d ON d.empresa_id=a.empresa_id AND d.entidad_id=a.entidad_id AND d.asiento_id=a.id
+      LEFT JOIN cont_cierres ci ON ci.empresa_id=a.empresa_id AND ci.entidad_id=a.entidad_id AND (ci.asiento_cierre_id=a.id OR ci.asiento_reverso_id=a.id)
+      WHERE a.empresa_id=? AND a.entidad_id=? AND a.estado='Registrado' AND ci.id IS NULL AND YEAR(a.fecha)=? AND MONTH(a.fecha)=? AND d.cuenta_id=? ORDER BY a.fecha, a.id, d.id LIMIT 2000`, [empresaId, ambito.entidadId, Number(ps[0].ejercicio), mes, cuentaId]);
+    let total = BigInt(0);
+    const partidas = r.map(x => { const neto = gasto ? parse(String(x.debe)) - parse(String(x.haber)) : parse(String(x.haber)) - parse(String(x.debe)); total += neto; return { asientoId: Number(x.asiento_id), numero: String(x.numero), fecha: String(x.f), glosa: String(x.glosa ?? ""), detalleId: Number(x.detalle_id), monto: dec(neto) }; });
+    return { cuentaId, mes, grupo: gasto ? "GASTO" : "INGRESO", aviso: "Trazabilidad informativa de laboratorio: partidas registradas que componen el real de la cuenta y el mes.", partidas, total: dec(total) };
+  });
+};

@@ -3,7 +3,7 @@ import { readFileSync } from "node:fs";
 import mysql, { type Pool, type PoolConnection, type RowDataPacket } from "mysql2/promise";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { crearActivo, listarActivos, historialActivo, trasladarActivo, mejorarActivo, darDeBajaActivo, definirReglaDepreciacion, listarReglasDepreciacion, calcularDepreciacion, csvDepreciacion } from "./activos";
-import { crearPresupuesto, listarPresupuestos, definirLineasPresupuesto, avanzarPresupuesto, ejecucionPresupuesto, csvEjecucion, lineasPresupuesto } from "./presupuestos";
+import { crearPresupuesto, listarPresupuestos, definirLineasPresupuesto, avanzarPresupuesto, ejecucionPresupuesto, csvEjecucion, lineasPresupuesto, trazabilidadPresupuesto } from "./presupuestos";
 import { guardarClasificacion } from "@/lib/contabilidad/estados/estados";
 
 const state = vi.hoisted(() => ({ pool: null as Pool | null }));
@@ -159,6 +159,13 @@ describe.skipIf(!habilitado)("Activos fijos y presupuestos / MariaDB desechable"
     expect([g.presupuestado, g.registrado, g.diferencia, g.excedido]).toEqual(["200.30", "120.00", "-80.30", false]);
     expect([i.presupuestado, i.registrado, i.diferencia]).toEqual(["500.00", "500.05", "0.05"]);
     expect(e.totales.presupuestado).toBe("700.30"); expect(e.advertencias).toEqual([]);
+    // MIL-CONSOL-15B F (M01): trazabilidad — las partidas del mes suman exactamente lo registrado y no se ve otra entidad
+    const tz = await trazabilidadPresupuesto(1, CA, ids.p, { cuentaId: gasto, mes: 1 });
+    expect(tz.partidas.map(x => x.monto)).toEqual(["120.00"]); expect(tz.total).toBe("120.00"); expect(tz.grupo).toBe("GASTO");
+    expect((await trazabilidadPresupuesto(1, CA, ids.p, { cuentaId: ingreso, mes: 1 })).total).toBe("500.05");
+    expect((await trazabilidadPresupuesto(1, CA, ids.p, { cuentaId: gasto, mes: 3 })).total).toBe("999.00");
+    await rechaza(trazabilidadPresupuesto(1, CA, ids.p, { cuentaId: gasto, mes: 13 }), /CAMPO_INVALIDO/);
+    await rechaza(trazabilidadPresupuesto(1, CB, ids.p, { cuentaId: gasto, mes: 1 }), /PRESUPUESTO_NO_ENCONTRADO/);
     const e12 = await ejecucionPresupuesto(1, CA, ids.p, null);
     expect(e12.lineas.find(l => l.grupo === "GASTO")!.registrado).toBe("1119.00");
     expect(e12.advertencias.length).toBe(1); // 1119.00 > 200.30, solo informativo
