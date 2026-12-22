@@ -1606,7 +1606,7 @@ try {
     check('E11: con la conciliación vigente el cobro no se anula (4xx, nunca 5xx) y nada cambia', an.status >= 400 && an.status < 500 && JSON.stringify(await dom()) === JSON.stringify(d2), { status: an.status, body: an.json });
     // 5. desconciliación con motivo (pantalla) y anulación del cobro (pantalla): restauración exacta
     await page.getByLabel('Motivo para deshacer').fill('E11: reversión del recorrido'); await page.getByRole('button', { name: /Deshacer ingreso línea 1/ }).click(); await page.getByRole('status').filter({ hasText: /desecha|deshecha/ }).first().waitFor({ timeout: 60000 });
-    await abrir(); const fCobro = page.locator('li, div, p').filter({ hasText: `#${idCobro} ·` }).first();
+    await abrir(); const fCobro = page.locator('li.rounded').filter({ hasText: `#${idCobro} ·` }).first();
     await fCobro.getByRole('button', { name: 'Anular cobro' }).click(); await page.getByPlaceholder('Motivo de la anulación').fill('E11: reversión del recorrido'); await page.getByRole('button', { name: 'Confirmar anulación' }).click();
     for (let i = 0; i < 60 && (await cobros()) !== d0.cobros; i++) await page.waitForTimeout(500);
     const d3 = await dom();
