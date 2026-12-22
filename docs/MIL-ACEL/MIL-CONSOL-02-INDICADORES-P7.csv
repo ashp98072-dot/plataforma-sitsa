@@ -18,7 +18,7 @@ B01,Catálogo de cuentas,P0,2,PARCIAL,SIN EVIDENCIA,NO,NO (no hay archivos reale
 B02,"Estructura jerárquica de cuentas (padre/hijo, imputabilidad)",P0,3,SI,SI,CONSOLIDADO,NO (no hay archivos reales de Milenium comparados),NO,NO (A+B1 NO APROBADO),src/lib/contabilidad/reportes/balance-jerarquico.ts; cont_cuentas_jerarquia_lab; trigger de agrupadoras (sql/lab-2026-12-agrupadoras-guarda-migrate.sql); reportes-financieros-pantalla.tsx,src/lib/contabilidad/consolidacion/recorridos-consolidados.db.test.ts (B02); consolidado-navegador.mjs (pantalla y CSV),instalacion-consolidada + navegador-consolidado
 B03,Partidas manuales con cuadre,P0,1,SI,SIN EVIDENCIA,NO,NO (no hay archivos reales de Milenium comparados),NO,NO (A+B1 NO APROBADO),,,
 B04,"Partidas automáticas (ventas, cobros, pagos, compras, bancos, planilla)",P0,3,SI,SIN EVIDENCIA,NO,NO (no hay archivos reales de Milenium comparados),NO,NO (A+B1 NO APROBADO),,,
-B05,Partidas recurrentes,P3,10,NO,SIN EVIDENCIA,NO,NO (no hay archivos reales de Milenium comparados),NO,NO (A+B1 NO APROBADO),,,
+B05,Partidas recurrentes,P3,3,SI,SIN EVIDENCIA,NO,NO (no hay archivos reales de Milenium comparados),NO,NO (A+B1 NO APROBADO),,,
 B06,Libro Diario,P0,1,SI,SIN EVIDENCIA,NO,NO (no hay archivos reales de Milenium comparados),NO,NO (A+B1 NO APROBADO),,,
 B07,Libro Mayor,P0,1,SI,SIN EVIDENCIA,NO,NO (no hay archivos reales de Milenium comparados),NO,NO (A+B1 NO APROBADO),,,
 B08,"Auxiliares contables por tercero (clientes, proveedores, bancos)",P1,3,SI,SI,CONSOLIDADO,NO (no hay archivos reales de Milenium comparados),NO,NO (A+B1 NO APROBADO),"src/lib/contabilidad/reportes/auxiliares-mayor.ts (proveedoresVsMayor, bancosVsMayor); reportes-financieros-pantalla.tsx",src/lib/contabilidad/consolidacion/recorridos-consolidados.db.test.ts (B08); scripts/ci/integracion/consolidado-navegador.mjs,instalacion-consolidada + navegador-consolidado
@@ -131,11 +131,11 @@ I01,Voucher/comprobante de egreso,P0,3,SI,SI,NO,NO (no hay archivos reales de Mi
 I02,Voucher/recibo de ingreso,P0,3,SI,SI,NO,NO (no hay archivos reales de Milenium comparados),NO,NO (A+B1 NO APROBADO),src/lib/tesoreria/comprobante-ingreso.ts,"src/lib/contabilidad/consolidacion/recorridos-consolidados.db.test.ts (VAL-REP, F1)",instalacion-consolidada
 I03,Documentos de respaldo y adjuntos,P1,2,PARCIAL,SIN EVIDENCIA,NO,NO (no hay archivos reales de Milenium comparados),NO,NO (A+B1 NO APROBADO),,,
 I04,Numeración y anulación de vouchers,P0,3,SI,SIN EVIDENCIA,NO,NO (no hay archivos reales de Milenium comparados),NO,NO (A+B1 NO APROBADO),src/lib/tesoreria/vouchers.ts; sql/tes-i04-vouchers-laboratorio.sql; tesoreria-vouchers.tsx; vouchersHttp,src/lib/contabilidad/consolidacion/recorridos-consolidados.db.test.ts (I04); scripts/ci/integracion/consolidado-navegador.mjs (5g),instalacion-consolidada + navegador-consolidado
-J01,Caja general y caja chica,P1,10,NO,SIN EVIDENCIA,NO,NO (no hay archivos reales de Milenium comparados),NO,NO (A+B1 NO APROBADO),,,
+J01,Caja general y caja chica,P1,3,SI,SIN EVIDENCIA,NO,NO (no hay archivos reales de Milenium comparados),NO,NO (A+B1 NO APROBADO),,,
 J02,Fondos y solicitudes de fondos (módulo propio),P1,3,SI,SIN EVIDENCIA,NO,NO (no hay archivos reales de Milenium comparados),NO,NO (A+B1 NO APROBADO),,,
 J03,Viáticos y liquidaciones,P1,3,SI,SIN EVIDENCIA,NO,NO (no hay archivos reales de Milenium comparados),NO,NO (A+B1 NO APROBADO),,,
-J04,"Anticipos a colaboradores, reembolsos y reposición",P2,10,NO,SIN EVIDENCIA,NO,NO (no hay archivos reales de Milenium comparados),NO,NO (A+B1 NO APROBADO),,,
-J05,Arqueos de caja,P3,10,NO,SIN EVIDENCIA,NO,NO (no hay archivos reales de Milenium comparados),NO,NO (A+B1 NO APROBADO),,,
+J04,"Anticipos a colaboradores, reembolsos y reposición",P2,3,SI,SIN EVIDENCIA,NO,NO (no hay archivos reales de Milenium comparados),NO,NO (A+B1 NO APROBADO),,,
+J05,Arqueos de caja,P3,3,SI,SIN EVIDENCIA,NO,NO (no hay archivos reales de Milenium comparados),NO,NO (A+B1 NO APROBADO),,,
 J06,Integración contable de gastos operativos (TMS),P1,8,NO,SIN EVIDENCIA,NO,NO (no hay archivos reales de Milenium comparados),DEPENDE DE DECISIÓN CONTABLE,NO (A+B1 NO APROBADO),,,
 K01,"Registro, clasificación y ubicación de activos",P2,3,SI,SIN EVIDENCIA,NO,NO (no hay archivos reales de Milenium comparados),NO,NO (A+B1 NO APROBADO),,,
 K02,"Depreciación, mejoras, traslados, bajas y ventas",P2,3,SI,SIN EVIDENCIA,NO,NO (no hay archivos reales de Milenium comparados),NO,NO (A+B1 NO APROBADO),,,

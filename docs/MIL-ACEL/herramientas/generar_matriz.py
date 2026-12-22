@@ -1201,6 +1201,35 @@ CAMBIOS += [
 ]
 
 
+# ---- MIL-CONSOL-14: aceleración y cierre funcional prioritario (laboratorio; ver MIL-CONSOL-14-ENTREGA.md) ----
+_A32 = {
+ "J01": (3, "Caja chica (laboratorio): fondos por entidad con custodio y monto autorizado, gastos con comprobante obligatorio, reposición sin exceder lo autorizado, saldo nunca negativo, movimientos inmutables con reverso único, cierre con último arqueo sin diferencia. Subauxiliar de control SIN asientos (la política contable del fondo es de Contabilidad). Falta confirmar el uso real de Milenium (la cuenta de caja no se usa desde 2023-06).", dict(arch="sql/mil-caja-chica-lab.sql;src/lib/contabilidad/caja-chica-lab.ts;src/components/contabilidad/caja-chica-panel.tsx", pruebas=_CONS)),
+ "J05": (3, "Arqueos (laboratorio): contado vs saldo del sistema; la diferencia (faltante o sobrante) SE REGISTRA con observación obligatoria y NO se ajusta automáticamente; evidencia inmutable. Falta la política de tratamiento contable de diferencias.", dict(arch="src/lib/contabilidad/caja-chica-lab.ts", pruebas=_CONS)),
+ "J04": (3, "Anticipos a colaboradores (laboratorio) sobre el fondo de caja chica: entrega descuenta del fondo; la liquidación se hace UNA vez y exige comprobado + devuelto = entregado (si no cuadra se rechaza, sin ajuste); concurrencia probada. No cubre reembolsos a terceros ni anticipos de viáticos de TMS (módulo existente aparte).", dict(arch="src/lib/contabilidad/caja-chica-lab.ts", pruebas=_CONS)),
+ "B05": (3, "Partidas recurrentes (laboratorio): plantilla balanceada que genera BORRADORES por período (sin duplicados); nunca asienta sola; otra persona con B1 de aprobación los aprueba y el asiento nace con el escritor existente en la misma transacción; contenido copiado, cuentas de control de terceros bloqueadas. Falta confirmar con Contabilidad si se usan.", dict(arch="sql/mil-partidas-recurrentes-lab.sql;src/lib/contabilidad/partidas-recurrentes-lab.ts;src/components/contabilidad/partidas-recurrentes-panel.tsx", pruebas=_CONS)),
+ "A14": (None, "MIL-CONSOL-14: diagnóstico de segregación por entidad (solo lectura): asignaciones B1 vigentes + catálogo de operaciones con segunda persona; hallazgos SIN_APROBADORES, SIN_SEGUNDA_PERSONA y GESTION_Y_APROBACION_EN_LA_MISMA_PERSONA. NO configura ni ratifica la política: sigue siendo decisión de la administración.", dict(arch="src/lib/contabilidad/segregacion-diagnostico-lab.ts;src/components/contabilidad/segregacion-panel.tsx", pruebas=_CONS)),
+ "R03": (None, "MIL-CONSOL-14: el diagnóstico de segregación se aísla por empresa/entidad y exige consulta B1; sin cambio de política.", dict(arch="src/lib/contabilidad/segregacion-diagnostico-lab.ts", pruebas=_CONS)),
+ "D13": (None, "MIL-CONSOL-14 P0-B: las notas de crédito/débito heredan la regla/versión del documento ORIGINAL; IVA proporcional con tope y reversión autorizada por otra persona (NOTA_FISCAL_REVERSO), en la misma transacción que el efecto (CxC y CxP). Notas de débito de proveedor: se mantiene el rechazo (no existe escritor).", dict(arch="sql/mil-notas-reglas-fiscales-lab.sql;src/lib/contabilidad/notas-reglas-fiscales-lab.ts", pruebas=_CONS)),
+ "D04": (None, "MIL-CONSOL-14 P0-D: ejecución periódica CONTROLADA (manual, una a la vez por entidad, máximo 12 períodos, idempotente, recuperable tras interrupciones; nunca emite, certifica ni contabiliza). Sin planificador automático.", dict(arch="src/lib/contabilidad/facturacion-recurrente-lab.ts", pruebas=_CONS)),
+ "C02": (None, "MIL-CONSOL-14 P0-D: edición de líneas desde la pantalla sobre el API existente; cambiar el contenido invalida autorizaciones anteriores.", dict(arch="src/components/contabilidad/ordenes-compra-panel.tsx", pruebas=_CONS)),
+ "E11": (None, "MIL-CONSOL-14 P0-C: recorrido de navegador cheque acreditado → cobro → aplicación a factura → conciliación; el cheque sin acreditar se rechaza; anular con conciliación viva se rechaza. Híbrido: la custodia/consignación se prepara en la base de prueba.", dict(arch="", pruebas=_CONS)),
+}
+for _f in FILAS:
+    if _f["id"] in _A32:
+        c, txt, extra = _A32[_f["id"]]
+        if c is not None:
+            _f["clase"] = c
+        _f["pend"] = (str(_f.get("pend", "")) + " | MIL-CONSOL-14: " + txt).strip(" |")
+        for kk in ("arch", "pruebas"):
+            previo = str(_f.get(kk, "") or "")
+            _f[kk] = ";".join(x for x in dict.fromkeys((previo + ";" + extra[kk]).strip(";").split(";")) if x)
+CAMBIOS += [
+  ("2026-12-22", "J01,J05,J04,B05", "MIL-CONSOL-14: clase 10 → 3 (implementación de laboratorio con API, pantalla, MariaDB y Playwright; falta confirmar el uso real y la política contable; sin asientos automáticos)"),
+  ("2026-12-22", "D13,D04,C02,E11,A14,R03", "MIL-CONSOL-14: evidencia añadida sin cambio de clase"),
+  ("2026-12-22", "B19", "MIL-CONSOL-14: corrección documental (los cobros USD de laboratorio sí están permitidos; lo no soportado se enumera)"),
+]
+
+
 def _verificar_rutas():
     faltan = []
     for f in FILAS:
