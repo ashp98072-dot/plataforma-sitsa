@@ -1,5 +1,6 @@
 import type { PoolConnection, RowDataPacket } from "mysql2/promise";
 import { getPool } from "@/lib/db";
+import { AccesoContable } from "./ambito";
 import { conConexionFiscal, conexionFiscalActual } from "./conexion-fiscal-contexto";
 
 /** El alcance de usuario y empresa debe proceder de la sesión autenticada. */
@@ -104,3 +105,24 @@ export async function conAccionFiscalB1<T>(solicitud: SolicitudFiscalB1, consult
 export async function conConsultaFiscalB1<T>(solicitud: Omit<SolicitudFiscalB1, "accion">, consultar: (entidadIds: number[]) => Promise<T>): Promise<T> {
   return conAccionFiscalB1({ ...solicitud, accion: "consulta" }, ids => consultar(ids));
 }
+
+/** Perfil de prueba RESTRINGIDO que no instala el esquema B1 (p. ej. pruebas de un módulo aislado). Solo con esta variable explícita se tolera la ausencia de la tabla de asignaciones. */
+export const perfilRestringidoSinB1 = () => process.env.MIL_PERFIL_RESTRINGIDO_SIN_B1 === "SI";
+
+/**
+ * MIL-CONSOL-16 P0-D (R02/R07): los escritores financieros que no tenían autorización fiscal por entidad (Tesorería y CxP heredado) exigen, DENTRO de su transacción y
+ * después de bloquear empresa y entidad, que el usuario de la sesión tenga una asignación fiscal vigente de gestión o de aprobación sobre ESA entidad. Falla cerrada:
+ * esquema ausente, usuario inactivo, sin vínculo con la empresa, asignación revocada o de otra entidad → 403.
+ */
+export async function exigirFiscalEscrituraTx(conn: PoolConnection, s: { usuarioId: number; empresaId: number; entidadId: number }): Promise<void> {
+  if (perfilRestringidoSinB1()) {
+    const [t] = await conn.query<RowDataPacket[]>("SELECT COUNT(*) n FROM information_schema.tables WHERE table_schema=DATABASE() AND table_name='cont_fiscal_asignaciones'");
+    if (Number(t[0]?.n) === 0) return;
+  }
+  for (const accion of ["gestion", "aprobacion"] as const) {
+    const r = await autorizarFiscalB1Tx(conn, { ...s, accion });
+    if (r.permitido) return;
+  }
+  throw new ErrorFiscalB1("El usuario no tiene autorización fiscal vigente para esta entidad.");
+}
+export class ErrorFiscalB1 extends AccesoContable { readonly codigo = "SIN_AUTORIZACION_FISCAL"; constructor(message: string) { super(message, 403); } }

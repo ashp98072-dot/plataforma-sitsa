@@ -4,6 +4,7 @@ import { getPool, query } from "@/lib/db";
 import { registrarAuditoriaTx } from "@/lib/auditoria";
 import { calcularConRegla, ErrorReglaFiscal, reglaParaDocumentoTx, registrarAplicacionReglaTx } from "@/lib/contabilidad/reglas-fiscales-lab";
 import { ErrorCxp, esConflictoTransitorio, esErrorDuplicado } from "./errores";
+import { exigirFiscalCxpTx } from "./fiscal-escritura";
 import { obtenerAplicado } from "./aplicaciones";
 import { anticiposAplicadosLab } from "./anticipos-saldo-lab";
 import { calcularIsrProveedor, type RegimenFiscal, type ResultadoIsr, type TramoIsr } from "./isr-proveedor";
@@ -166,6 +167,7 @@ export async function registrarFacturaTx(conn: PoolConnection, empresaId: number
     if (!transaccionesFactura.has(conn)) throw new Error("TRANSACCION_CXP_REQUERIDA");
     const [estadoTx] = await conn.query<RowDataPacket[]>("SELECT @@in_transaction AS activa");
     if (Number(estadoTx[0]?.activa) !== 1) throw new Error("TRANSACCION_CXP_NO_ACTIVA");
+    await exigirFiscalCxpTx(conn, empresaId, entidadId, actor.id);   // MIL-CONSOL-16: autorización fiscal por entidad dentro de la transacción
     if (entrada.ivaMonto == null) throw new ErrorCxp("IVA: indica el importe explícitamente.", 400, "IVA_REQUERIDO");
     const v = validar(entrada);
     const [entidad] = await conn.query<RowDataPacket[]>("SELECT activa FROM cont_entidades WHERE empresa_id = ? AND id = ? LOCK IN SHARE MODE", [empresaId, entidadId]);
@@ -272,6 +274,7 @@ export async function anularFactura(empresaId: number, entidadId: number, id: un
   try {
     await conn.query("SET TRANSACTION ISOLATION LEVEL READ COMMITTED");
     await conn.beginTransaction();
+    await exigirFiscalCxpTx(conn, empresaId, entidadId, actor.id);
     const [rows] = await conn.query<RowDataPacket[]>("SELECT id, estado_admin, proveedor_id, serie, numero, total_documento, total_neto_pagar FROM cxp_facturas WHERE empresa_id = ? AND entidad_id = ? AND id = ? FOR UPDATE", [empresaId, entidadId, facturaId]);
     if (!rows[0]) throw new ErrorCxp("Factura no encontrada.", 404, "NO_ENCONTRADA");
     if (String(rows[0].estado_admin) === "ANULADA") throw new ErrorCxp("La factura ya está anulada.", 409, "YA_ANULADA");

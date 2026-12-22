@@ -32,6 +32,7 @@ const rechaza = async (p: Promise<unknown>, codigo: string) => { const e = await
 
 describe.skipIf(!habilitado)("Tesorería: reportes de cheques y control de correlativos / MariaDB desechable", () => {
   beforeAll(async () => {
+    process.env.MIL_PERFIL_RESTRINGIDO_SIN_B1 = "SI";   // perfil restringido explícito: este arnés no instala el esquema fiscal B1
     admin = await mysql.createConnection({ ...conf(), user: "root", password: "", multipleStatements: true });
     const version = String((await admin.query<RowDataPacket[]>("SELECT VERSION() v"))[0][0].v);
     if (process.env.TES_EXIGIR_11_8_9 === "SI") expect(version).toContain("11.8.9");

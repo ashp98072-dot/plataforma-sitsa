@@ -1,6 +1,7 @@
 import { beforeEach, expect, it, vi } from "vitest";
 const m = vi.hoisted(() => ({ getConnection: vi.fn() }));
 vi.mock("@/lib/db", () => ({ getPool: () => ({ getConnection: m.getConnection }), query: vi.fn() }));
+vi.mock("./fiscal-escritura", () => ({ exigirFiscalCxpTx: async () => undefined }));   // la autorización fiscal por entidad se prueba contra MariaDB (cxp/*.db.test.ts)
 import { registrarPago } from "./pagos";
 
 beforeEach(() => vi.resetAllMocks());

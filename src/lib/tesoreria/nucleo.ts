@@ -1,6 +1,7 @@
 import type { PoolConnection, RowDataPacket } from "mysql2/promise";
 import { getPool } from "@/lib/db";
 import { bloquearAmbito } from "@/lib/contabilidad/ambito";
+import { exigirFiscalEscrituraTx } from "@/lib/contabilidad/autorizacion-fiscal-b1";
 import { ErrorTes } from "./errores";
 
 export type ActorTes = { id: number };
@@ -17,6 +18,7 @@ export async function conTxTes<T>(ambito: AmbitoTes, actor: ActorTes, fn: (c: Po
   try {
     await c.beginTransaction();
     await bloquearAmbito(c, ambito.empresaId, { entidadId: ambito.entidadId, usuarioId: actor.id, admin: false }, true);
+    await exigirFiscalEscrituraTx(c, { usuarioId: actor.id, empresaId: ambito.empresaId, entidadId: ambito.entidadId });   // MIL-CONSOL-16 R02: autorización fiscal por entidad dentro de la transacción
     const r = await fn(c);
     await c.commit();
     return r;

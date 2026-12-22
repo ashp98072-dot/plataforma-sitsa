@@ -6,6 +6,7 @@ import { registrarAuditoriaTx } from "@/lib/auditoria";
 import { obtenerAplicado } from "./aplicaciones";
 import { anticiposAplicadosLab } from "./anticipos-saldo-lab";
 import { ErrorCxp, esConflictoTransitorio, esErrorDuplicado } from "./errores";
+import { exigirFiscalCxpTx } from "./fiscal-escritura";
 import { calcularSaldo } from "./saldo";
 import { desembolsoVigenteDePagoTx } from "./pago-tesoreria";
 import { fechaIso, idPositivo, importe, textoOpcional } from "./validacion";
@@ -144,6 +145,7 @@ export async function registrarPago(empresaId: number, entidadId: number, actor:
     await conn.beginTransaction();
     const [entidad] = await conn.query<RowDataPacket[]>("SELECT activa FROM cont_entidades WHERE empresa_id = ? AND id = ? LOCK IN SHARE MODE", [empresaId, entidadId]);
     if (!entidad[0] || Number(entidad[0].activa) !== 1) throw new ErrorCxp("Entidad no disponible.", 404, "ENTIDAD_NO_DISPONIBLE");
+    await exigirFiscalCxpTx(conn, empresaId, entidadId, actor.id);   // MIL-CONSOL-16
 
     const previo = await pagoPorClave(conn, empresaId, entidadId, v.clave);
     if (previo) { await conn.rollback(); liberar(); return await respuestaRepetida(previo); }
@@ -214,6 +216,7 @@ export async function reversarPago(empresaId: number, entidadId: number, id: unk
   try {
     await conn.query("SET TRANSACTION ISOLATION LEVEL READ COMMITTED");
     await conn.beginTransaction();
+    await exigirFiscalCxpTx(conn, empresaId, entidadId, actor.id);
     const [rows] = await conn.query<RowDataPacket[]>("SELECT id, estado, monto_total, proveedor_id, DATE_FORMAT(fecha_pago,'%Y-%m-%d') AS fecha_pago, medio_pago, referencia FROM cxp_pagos WHERE empresa_id = ? AND entidad_id = ? AND id = ? FOR UPDATE", [empresaId, entidadId, pagoId]);
     if (!rows[0]) throw new ErrorCxp("Pago no encontrado.", 404, "NO_ENCONTRADO");
     if (String(rows[0].estado) === "REVERSADO") throw new ErrorCxp("El pago ya está reversado.", 409, "YA_REVERSADO");

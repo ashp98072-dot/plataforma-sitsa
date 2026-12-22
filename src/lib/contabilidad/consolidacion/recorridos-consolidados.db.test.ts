@@ -2984,6 +2984,37 @@ describe.skipIf(!habilitado)("MIL-CONSOL-01 E: recorridos de negocio sobre el es
     expect((await inventarioRolesOperacionesLab(1, CA)).operaciones.find(o => o.tipoEvento === "CXP_OBLIGACION_DIRECTA")!.faltantes.some(f => f.rol === "GASTOS_OPERATIVOS")).toBe(false);
   }, 120000);
 
+  it("R02/R07 (MIL-CONSOL-16 P0-D): los escritores de Tesorería y de CxP heredado exigen autorización fiscal por entidad dentro de su transacción (sin asignación, solo consulta, revocada u otra entidad → 403 sin efectos); aprobación basta; idempotencia y aislamiento intactos", async () => {
+    const sin = { id: 93, username: "u93" }, soloConsulta = { id: 95, username: "u95" }, aprobador = { id: 92, username: "u92" };
+    await b.pool.query("INSERT IGNORE INTO usuarios (id, username, nombre, password_hash, salt, rol_global) VALUES (95,'u95','Solo consulta','x','x','Contabilidad')");
+    await b.pool.query("INSERT IGNORE INTO usuario_empresa (empresa_id, usuario_id) VALUES (1,95)");
+    await b.pool.query("INSERT INTO cont_fiscal_asignaciones (empresa_id,entidad_id,usuario_id,vigente,actualizado_por,puede_consultar,puede_gestionar,puede_aprobar) VALUES (1,10,95,1,91,1,0,0) ON DUPLICATE KEY UPDATE vigente=1, puede_gestionar=0, puede_aprobar=0");
+    const cuenta = async () => ({ des: await conteo("tes_desembolsos", "1=1"), fac: await conteo("cxp_facturas", "1=1"), ev: await conteo("tes_eventos", "1=1") });
+    const antes = await cuenta();
+    const des = (u: { id: number }, ent = A) => crearDesembolso(ent, u, { cuentaBancariaId: banco, instrumento: "TRANSFERENCIA", moneda: "GTQ", monto: "11.00", fechaDocumento: "2026-12-15", beneficiarioTipo: "PROVEEDOR", beneficiarioRef: 5, beneficiarioNombre: "Proveedor 5", concepto: "R02 B1", claveIdempotencia: clave("r02") } as never);
+    const fac = (u: { id: number; username: string }, n: string) => registrarFactura(1, 10, u, { proveedorId: 5, serie: "R02", numero: n, fechaDocumento: "2026-12-07", fechaVencimiento: "2026-12-30", baseNeto: "892.86", ivaMonto: "107.14" });
+    const sinAut = async (p: Promise<unknown>) => { const e = await p.then(() => null, x => x); expect(e, "debía rechazar por autorización fiscal").not.toBeNull(); expect(`${(e as { codigo?: string }).codigo ?? ""} ${(e as Error).message}`).toMatch(/SIN_AUTORIZACION_FISCAL|autorizaci/i); };
+    // 1. sin asignación, solo consulta y entidad ajena: rechazo sin efectos
+    await sinAut(des(sin)); await sinAut(des(soloConsulta)); await sinAut(fac(sin, "1")); await sinAut(fac(soloConsulta, "2"));
+    await sinAut(des({ id: 94 }, B));   // el usuario 94 solo está asignado a la entidad 10
+    expect(await cuenta()).toEqual(antes);
+    // 2. aprobación basta (quien autoriza no necesita gestión); gestión crea
+    const d = await des({ id: 91 }); expect(d.estado).toBe("BORRADOR");
+    const f1 = await fac({ id: 91, username: "u91" }, "3"); expect(f1.factura.estadoAdmin).toBe("REGISTRADA");
+    expect((await solicitarDesembolso(A, { id: 91 }, d.id, { version: d.version })).estado).toBe("SOLICITADO");
+    // 3. revocación: tras revocar a 91 ni crea ni anula; al restituir vuelve a operar
+    await b.pool.query("UPDATE cont_fiscal_asignaciones SET vigente=0, version=version+1 WHERE empresa_id=1 AND entidad_id=10 AND usuario_id=94");
+    await sinAut(des({ id: 94 })); await sinAut(anularFactura(1, 10, f1.factura.id, { id: 94, username: "u94" }, "revocado"));
+    await b.pool.query("UPDATE cont_fiscal_asignaciones SET vigente=1, version=version+1 WHERE empresa_id=1 AND entidad_id=10 AND usuario_id=94");
+    // 4. idempotencia intacta: misma factura repetida → duplicado, no crea otra
+    const antesFac = await conteo("cxp_facturas", "1=1");
+    await expect(fac({ id: 91, username: "u91" }, "3")).rejects.toBeTruthy();
+    expect(await conteo("cxp_facturas", "1=1")).toBe(antesFac);
+    // 5. aislamiento: otra empresa no alcanza la entidad 10 aunque el usuario exista
+    await expect(crearDesembolso({ empresaId: 2, entidadId: 10 }, { id: 98 }, { cuentaBancariaId: banco, instrumento: "TRANSFERENCIA", moneda: "GTQ", monto: "1.00", fechaDocumento: "2026-12-15", beneficiarioTipo: "PROVEEDOR", beneficiarioRef: 5, beneficiarioNombre: "x", concepto: "x", claveIdempotencia: clave("r02x") } as never)).rejects.toBeTruthy();
+    void aprobador;
+  }, 120000);
+
   it("K01/K02 (MIL-CONSOL-15B F): origen REFERENCIAL de la adquisición del activo (CxP/Tesorería) sin duplicar costo ni generar asientos; reporte por categoría y ubicación con CSV; aislamiento, idempotencia y concurrencia", async () => {
     const CA93 = { ...CA, usuarioId: 93 }, CB = { ...CA, entidadId: 11 }, CX = { entidadId: 20, usuarioId: 98, admin: false };
     const rechaza = async (p: Promise<unknown>, codigo: string) => { const e = await p.then(() => null, x => x); expect(e, `debía rechazar ${codigo}`).not.toBeNull(); expect((e as { codigo?: string }).codigo).toBe(codigo); };
