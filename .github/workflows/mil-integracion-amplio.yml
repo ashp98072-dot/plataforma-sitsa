@@ -151,7 +151,6 @@ jobs:
         env:
           CONS_NAV: 'SI'
           CONS_GRUPO: ${{ matrix.grupo }}
-          CONS_GRUPO: ${{ matrix.grupo }}
           CONS_DB_PORT: '3407'
           CONS_INSUMOS_ARCHIVO: artifacts/consolidado-navegador/insumos.json
           CHROME_BIN: /usr/bin/google-chrome
