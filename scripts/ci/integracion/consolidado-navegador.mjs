@@ -1235,7 +1235,7 @@ try {
     check('D05 contado: vence el día de emisión', vc?.t === 'CONTADO' && vc.v === '2026-12-12', vc);
     const m1 = { banco: await saldo('1101'), ing: await cnt('tes_ingresos_lab', `entidad_id=${E} AND estado='REGISTRADO'`), cobros: await cnt('fact_cobros', `entidad_id=${E} AND estado<>'ANULADO'`), asientos: await cnt('cont_asientos', `entidad_id=${E}`) };
     const ck = { cuentaBancariaId: insumos.cuentaBancariaId, monto: '560.00', fechaAcreditacion: '2026-12-12', referencia: 'BOL-NAV-D05', observaciones: null, idempotencyKey: 'nav-d05-confirmacion-01' };
-    const cf = await http(ctxA, 'POST', `/api/empresas/qa/facturacion/facturas/${d.contado}/confirmaciones-bancarias`, ck);
+    const cf = await http(ctxAdm, 'POST', `/api/empresas/qa/facturacion/facturas/${d.contado}/confirmaciones-bancarias`, ck);
     check('D05 contado: la confirmación bancaria se registra (201)', cf.status === 201 || cf.status === 200, cf.json);
     check('D05 contado: la confirmación es SOLO evidencia — sin ingreso, cobro, asiento ni cambio en Banco', (await cnt('tes_ingresos_lab', `entidad_id=${E} AND estado='REGISTRADO'`)) === m1.ing && (await cnt('fact_cobros', `entidad_id=${E} AND estado<>'ANULADO'`)) === m1.cobros && (await cnt('cont_asientos', `entidad_id=${E}`)) === m1.asientos && Math.abs((await saldo('1101')) - m1.banco) < 0.005);
     const cr = await cobrar(d.contado, '560.00', 'NAV-D05-3', 'nav-d05-cobro-contado-01');
