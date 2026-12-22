@@ -871,6 +871,7 @@ try {
     await abrir(page, 'roles-cuentas');
     await page.getByTestId('roles-pendientes').waitFor({ timeout: 60000 }); await foto('a09-roles');
     check('A09: la pantalla muestra el estado de cada rol (configurado/pendiente)', await contiene(`rol-${rol.rol}`, 'CONFIGURADO'));
+    check('A09 (15B): el inventario por operación se muestra con su resumen de configuración incompleta', await page.getByTestId('inv-resumen').waitFor({ timeout: 60000 }).then(() => true, () => false) && await contiene('inv-resumen', 'Inventario por operación'));
     await page.getByTestId(`rol-${rol.rol}`).getByRole('button', { name: /Sustituir/ }).click();
     await page.getByTestId('rol-cuenta').selectOption(String(libre.id)); await page.getByTestId('rol-vigencia').fill('2026-12-20'); await page.getByTestId('rol-motivo').fill('Cambio de cuenta desde la pantalla A09');
     check('A09: el contenido a autorizar de la pantalla coincide con el autorizado', (await page.getByTestId('rol-contenido').inputValue()) === contRol);
@@ -1410,6 +1411,14 @@ try {
     await llenar('cj-q-obs', 'Faltante de Q10.00 por investigar'); await page.getByTestId('cj-q-registrar').click(); await esperarResultado(page, 'FALTANTE (diferencia Q-10.00). No se ajustó nada.');
     check('J05: el faltante queda registrado, el saldo no se ajustó y no hubo asientos', await contiene(`cj-saldo-${fid}`, 'Q700.00') && await cnt('cont_asientos') === as0 && await cnt('cont_caja_arqueo_lab', `fondo_id=${fid} AND resultado='FALTANTE'`) === 1);
     await foto('j01-caja-chica');
+    // MIL-CONSOL-15B D: vínculo referencial con una solicitud de fondos autorizada; consulta financiera informativa; no hay asientos ni dinero nuevo
+    const sol = Number((await root.query("INSERT INTO tms_solicitudes_fondo (empresa_id, codigo, entidad_requirente_id, fecha_requerimiento, total, estado) VALUES (1,?,?,CURDATE(),800.00,'Autorizada')", [`SF-NAV-${Date.now() % 100000}`, E]))[0].insertId);
+    const asV = await cnt('cont_asientos'), desV = await cnt('tes_desembolsos');
+    await llenar('cj-v-fondo', fid); await llenar('cj-v-origen', sol); await llenar('cj-v-nota', 'Respaldo desde el navegador'); await page.getByTestId('cj-v-vincular').click(); await esperarResultado(page, 'vinculado');
+    check('J01 (15B): el vínculo queda registrado, la consulta informativa lo muestra y no hay asientos ni desembolsos nuevos', await cnt('cont_caja_vinculo_lab', `fondo_id=${fid} AND estado='VIGENTE'`) === 1 && await contiene(`cj-fin-${fid}`, fid) && await cnt('cont_asientos') === asV && await cnt('tes_desembolsos') === desV);
+    const vinc = (await qd('SELECT id FROM cont_caja_vinculo_lab WHERE fondo_id=? AND estado=\'VIGENTE\'', [Number(fid)]))[0].id;
+    await llenar('cj-d-id', vinc); await llenar('cj-d-motivo', 'Anulación desde el navegador'); await page.getByTestId('cj-d-btn').click(); await esperarResultado(page, 'anulado');
+    check('J01 (15B): anular el vínculo libera el origen sin borrar la evidencia', await cnt('cont_caja_vinculo_lab', `fondo_id=${fid} AND estado='ANULADO'`) === 1 && await cnt('cont_caja_vinculo_lab', `fondo_id=${fid}`) === 1);
     // cierre exige arqueo sin diferencia
     await page.getByTestId(`cj-cerrar-${fid}`).click(); check('J01: el cierre con un arqueo con diferencia se rechaza', await page.getByRole('alert').filter({ hasText: /arqueo sin diferencia/i }).first().waitFor({ timeout: 60000 }).then(() => true, () => false));
     await llenar('cj-q-contado', '700.00'); await page.getByTestId('cj-q-registrar').click(); await esperarResultado(page, 'CUADRA'); await page.getByTestId(`cj-cerrar-${fid}`).click(); await esperarResultado(page, 'Fondo cerrado.');
@@ -1532,6 +1541,7 @@ try {
     await page.getByTestId('rc-ejecutar').click(); await estadoDe(page, 'Ejecución controlada');
     check('D04: la ejecución periódica controlada informa su resultado y no emite, certifica ni contabiliza nada', Number((await qd("SELECT COUNT(*) n FROM fact_facturas WHERE empresa_id=1 AND LOWER(estado_admin) NOT LIKE '%borrador%'"))[0].n) === emit0 && (await page.getByRole('status').filter({ hasText: 'No se emitió, certificó ni contabilizó nada' }).count()) >= 1);
     const d1 = await dom(); check('D04: nada se emitió, contabilizó ni cobró', d1.f === d0.f && d1.a === d0.a && d1.c === d0.c, { d0, d1 });
+    check('D04 (15B): la planificación muestra el planificador automático DESHABILITADO, la recurrencia cancelada y sin ejecución en curso', await contiene('rc-plan-resumen', 'DESHABILITADO') && await contiene('rc-plan-resumen', 'ejecución en curso: no') && await contiene('rc-plan', 'CANCELADA'));
     await c93.close();
   });
   if (insumos.e11) await enSeccion('E11 cheque recibido a cobro', async () => {

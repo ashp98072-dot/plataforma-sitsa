@@ -1249,6 +1249,30 @@ CAMBIOS += [
   ("2026-12-22", "A14,A15,R03", "MIL-CONSOL-15 P0-C: evidencia añadida (políticas de autorización versionadas, laboratorio) sin cambio de clase"),
 ]
 
+# MIL-CONSOL-15B: evidencia añadida SIN cambio de clase (no se reclasifica para subir cobertura).
+_A34 = {
+ "A09": ("Inventario de roles de cuentas por operación/escritor (configurados, faltantes, evidencia de autorización) en API y pantalla de roles.", dict(arch="src/lib/contabilidad/cuentas-rol-control-lab.ts", pruebas=_CONS)),
+ "D04": ("Planificación controlada (solo lectura): próxima ejecución, periodicidad, pendientes cerrados, recuperación y ejecución en curso; planificador automático DESHABILITADO; solo borradores.", dict(arch="src/lib/contabilidad/facturacion-recurrente-lab.ts;src/components/contabilidad/facturacion-recurrente-panel.tsx", pruebas=_CONS)),
+ "J01": ("Vínculo REFERENCIAL del fondo con solicitudes de fondos TMS y desembolsos de Tesorería; consulta de autorizado/entregado/utilizado/liquidado; sin asientos (contabilización sigue bloqueada por decisión de negocio).", dict(arch="src/lib/contabilidad/caja-chica-vinculos-lab.ts;sql/mil-caja-vinculos-lab.sql", pruebas=_CONS)),
+ "J04": ("Anticipos: correspondencia informativa con orígenes financieros; sin anticipos ni desembolsos paralelos.", dict(arch="src/lib/contabilidad/caja-chica-vinculos-lab.ts", pruebas=_CONS)),
+ "J05": ("Diferencias de arqueo registradas y consultadas, sin ajuste automático.", dict(arch="src/lib/contabilidad/caja-chica-vinculos-lab.ts", pruebas=_CONS)),
+ "K01": ("Origen referencial de la adquisición (factura CxP / desembolso Tesorería) y reporte por categoría y ubicación con CSV; no duplica el costo.", dict(arch="src/lib/contabilidad/activos-presupuestos/activos-origen-lab.ts;sql/mil-activos-origen-lab.sql", pruebas=_CONS)),
+ "K02": ("Reporte de depreciación y valor en libros por categoría/ubicación con exportación; respaldo de origen informativo.", dict(arch="src/lib/contabilidad/activos-presupuestos/activos-origen-lab.ts", pruebas=_CONS)),
+ "M01": ("Trazabilidad de la ejecución: partidas registradas que componen el real por cuenta y mes (suma exacta, aislamiento por entidad).", dict(arch="src/lib/contabilidad/activos-presupuestos/presupuestos.ts", pruebas="src/lib/contabilidad/activos-presupuestos/activos-presupuestos.db.test.ts")),
+ "A14": ("Falla segura de la política (errno 1146 solo en perfil restringido explícito), límites exactos, 3 autorizaciones independientes, activación concurrente y reversión sin consumo parcial.", dict(arch="src/lib/contabilidad/politicas-autorizacion-lab.ts", pruebas=_CONS)),
+ "D05": ("Anulación de factura sin cobros, rechazo con cobros/conciliaciones vigentes, desconciliación autorizada, reversión y refacturación (MariaDB).", dict(arch="src/lib/facturacion/facturas.ts", pruebas=_CONS)),
+}
+for _f in FILAS:
+    if _f["id"] in _A34:
+        txt, extra = _A34[_f["id"]]
+        _f["pend"] = (str(_f.get("pend", "")) + " | MIL-CONSOL-15B: " + txt).strip(" |")
+        for kk in ("arch", "pruebas"):
+            previo = str(_f.get(kk, "") or "")
+            _f[kk] = ";".join(x for x in dict.fromkeys((previo + ";" + extra[kk]).strip(";").split(";")) if x)
+CAMBIOS += [
+  ("2026-12-22", "A09,A14,D04,D05,J01,J04,J05,K01,K02,M01", "MIL-CONSOL-15B: evidencia añadida (laboratorio) sin cambio de clase; no se reclasifica para subir cobertura"),
+]
+
 
 def _verificar_rutas():
     faltan = []

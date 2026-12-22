@@ -20,3 +20,5 @@ Fecha: 2026-12-22. Laboratorio sintético. **Nada está APROBADO PARA PRODUCCIÓ
 
 ## Recorridos funcionalmente completos en laboratorio pendientes de homologación
 Los de las entregas 13–14 (E04, E08, E11 financiero, E13, F06, C02, D05, G14, notas fiscales E07, caja chica, partidas recurrentes, facturación recurrente controlada) y las políticas A14/A15/R03. El E11 y E07 completos desde pantalla y P0-C quedan **PROBADOS en navegador de laboratorio** (CI `5dd24c99` verde).
+
+> Actualización MIL-CONSOL-15B: la clasificación individual de los 195 requisitos aplicables está en `MIL-CONSOL-15B-RUTA-CRITICA-INDIVIDUAL.md` (y `.csv`).
