@@ -231,6 +231,7 @@ jobs:
           TES_DB_PORT: '3407'
           TES_ARNES_DESTRUCTIVO: 'SI'
           TES_EXIGIR_11_8_9: 'SI'
+          MIL_PERFIL_RESTRINGIDO_SIN_POLITICAS: 'SI'   # perfil restringido explícito (sin la tabla de políticas); las instalaciones consolidadas fallan de forma segura
         run: npx vitest run src/lib/contabilidad/cxp/estado-cuenta.db.test.ts src/lib/contabilidad/cxp/anticipos-devolucion.db.test.ts src/lib/contabilidad/cxp/devolucion-tesoreria.db.test.ts src/lib/contabilidad/cxp/anticipos-recorrido.db.test.ts src/lib/contabilidad/cxp/programacion-pagos.db.test.ts src/lib/contabilidad/cxp/reportes-cxp.db.test.ts src/lib/contabilidad/cxp/anticipos-alternativas.db.test.ts src/lib/contabilidad/cxp/anticipos-a2.db.test.ts --no-file-parallelism
       - name: CxC de Codex (condiciones y vencimientos) con MariaDB 11.8.9 — incorporado selectivamente desde 11271f1e
         env:

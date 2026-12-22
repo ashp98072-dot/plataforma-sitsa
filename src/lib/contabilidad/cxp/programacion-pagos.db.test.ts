@@ -46,6 +46,7 @@ const estado = async () => ({ ev: await conteo("cont_eventos"), as: await conteo
 
 describe.skipIf(!habilitado)("Programación de pagos CxP / MariaDB desechable", () => {
   beforeAll(async () => {
+    process.env.MIL_PERFIL_RESTRINGIDO_SIN_POLITICAS = "SI";   // perfil restringido explícito: este esquema no incluye la tabla de políticas
     admin = await mysql.createConnection({ ...conf(), user: "root", password: "", multipleStatements: true });
     const version = String((await admin.query<RowDataPacket[]>("SELECT VERSION() v"))[0][0].v);
     if (process.env.TES_EXIGIR_11_8_9 === "SI") expect(version).toContain("11.8.9");

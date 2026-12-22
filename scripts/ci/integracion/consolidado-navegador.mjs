@@ -516,9 +516,11 @@ try {
     const reg = async (numero, monto, fechaCheque) => {
       const buscar = async () => (await qd("SELECT id, version FROM tes_cheques_recibidos_lab WHERE entidad_id=? AND numero_cheque=?", [E, numero]))[0];
       await llenar(numero, monto, fechaCheque);
+      // Reintento SOLO si el formulario conserva el mismo número (envío no aplicado): el formulario reenvía la MISMA clave de idempotencia y el servidor devuelve el mismo registro; además se acredita que nunca hay dos filas.
       for (let intento = 0; intento < 2; intento++) {
+        if (intento === 1 && (await page.getByLabel('Número del cheque recibido').inputValue()) !== numero) break;
         await page.getByRole('button', { name: 'Registrar cheque recibido' }).click();
-        for (let i = 0; i < 20; i++) { const r = await buscar(); if (r) return r; await page.waitForTimeout(1000); }
+        for (let i = 0; i < 20; i++) { const r = await buscar(); if (r) { await page.waitForTimeout(500); const n = Number((await qd("SELECT COUNT(*) n FROM tes_cheques_recibidos_lab WHERE entidad_id=? AND numero_cheque=?", [E, numero]))[0].n); if (n !== 1) throw new Error(`El cheque ${numero} tiene ${n} registros`); return r; } await page.waitForTimeout(1000); }
       }
       throw new Error(`El cheque ${numero} no se registró`);
     };

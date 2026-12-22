@@ -2844,6 +2844,78 @@ describe.skipIf(!habilitado)("MIL-CONSOL-01 E: recorridos de negocio sobre el es
     expect(huellaPolitica(1, 10, { id: 1, operacion: "B14_AJUSTE", desde: "1.00", hasta: null, requeridas: 2, version: 1, estado: "BORRADOR", creadoPor: 91, autorizadoPor: null, ratificada: false, nota: null })).toMatch(/^[a-f0-9]{64}$/);
   }, 180000);
 
+  it("A14/A15 (MIL-CONSOL-15B A): políticas — falla segura por esquema incompleto, 2 y 3 autorizaciones independientes, límites exactos, revocación, cambio de política tras autorizar, concurrencia y rollback sin consumo parcial", async () => {
+    const CA92 = { ...CA, usuarioId: 92 }, CA93 = { ...CA, usuarioId: 93 }, CA94 = { ...CA, usuarioId: 94 };
+    const gasto = await cc(A, "5101"), banco1 = await cc(A, "1101");
+    const aj = (m: number | string) => ({ tipo: "RECLASIFICACION", fecha: "2026-12-18", motivo: `Ajuste 15B ${m}`, respaldoRef: "DOC-15B-0001", lineas: [{ cuentaId: gasto, debe: m, haber: 0 }, { cuentaId: banco1, debe: 0, haber: m }], clave: clave("pb") });
+    const emitir = async (CU: typeof CA, e: ReturnType<typeof aj>) => (await emitirAutorizacionContenidoLab(1, CU, "B14_AJUSTE", huellaContenidoAjuste(e as never))).autorizacionId;
+    const estadoAut = async (id: number) => (await listarAutorizacionesContenidoLab(1, CA92)).find(x => x.id === id)?.estado;
+    const nAj = () => conteo("cont_ajustes_lab", "entidad_id=10"), nAs = () => conteo("cont_asientos", "entidad_id=10");
+    const activar = async (op: "B14_AJUSTE", desde: string, hasta: string | null, n: number) => {
+      const pol = await crearPoliticaLab(1, CA, { operacion: op, montoDesde: desde, montoHasta: hasta, autorizacionesRequeridas: n });
+      const au = (await emitirAutorizacionContenidoLab(1, CA92, "A14_POLITICA_AUTORIZAR", await huellaPoliticaParaAutorizar(1, CA92, pol.id))).autorizacionId;
+      await activarPoliticaLab(1, CA, { politicaId: pol.id, autorizacionId: au }); return pol.id;
+    };
+    const limpiar = async () => { for (const v of (await listarPoliticasLab(1, CA)).politicas.filter(x => x.estado === "VIGENTE")) await revocarPoliticaLab(1, CA, { politicaId: v.id, motivo: "Limpieza de la prueba 15B" }); };
+    // usuario 93 temporalmente con B1 de gestión y aprobación (tercer autorizador independiente); se restablece en finally
+    await b.pool.query("INSERT INTO cont_fiscal_asignaciones (empresa_id, entidad_id, usuario_id, vigente, puede_consultar, puede_gestionar, puede_aprobar, actualizado_por) SELECT empresa_id, entidad_id, 93, 1, puede_consultar, puede_gestionar, puede_aprobar, actualizado_por FROM cont_fiscal_asignaciones WHERE empresa_id=1 AND entidad_id=10 AND usuario_id=94 ON DUPLICATE KEY UPDATE vigente=1, puede_consultar=VALUES(puede_consultar), puede_gestionar=VALUES(puede_gestionar), puede_aprobar=VALUES(puede_aprobar)");
+    try {
+      // 1. ESQUEMA INCOMPLETO: la instalación consolidada falla de forma segura (sin efectos ni consumo); el perfil restringido explícito conserva el mínimo anterior
+      await activar("B14_AJUSTE", "1000", null, 2); await limpiar();
+      await b.pool.query("RENAME TABLE cont_politica_aut_lab TO cont_politica_aut_lab_tmp15b");
+      try {
+        const e0 = aj(40), a0 = await emitir(CA92, e0), n0 = { aj: await nAj(), as: await nAs() };
+        delete process.env.MIL_PERFIL_RESTRINGIDO_SIN_POLITICAS;
+        await expect(registrarAjusteLab(1, "u91", CA, { ...e0, autorizacionId: a0 })).rejects.toMatchObject({ codigo: "ESQUEMA_POLITICAS_INCOMPLETO" });
+        expect({ aj: await nAj(), as: await nAs() }).toEqual(n0); expect(await estadoAut(a0)).toBe("VIGENTE");   // sin consumo parcial
+        process.env.MIL_PERFIL_RESTRINGIDO_SIN_POLITICAS = "SI";
+        try { expect((await registrarAjusteLab(1, "u91", CA, { ...e0, autorizacionId: a0 })).asientoId).toBeGreaterThan(0); } finally { delete process.env.MIL_PERFIL_RESTRINGIDO_SIN_POLITICAS; }
+      } finally { await b.pool.query("RENAME TABLE cont_politica_aut_lab_tmp15b TO cont_politica_aut_lab"); delete process.env.MIL_PERFIL_RESTRINGIDO_SIN_POLITICAS; }
+      // 2. LÍMITES EXACTOS: [1000, 2000) exige 2; [2000, ∞) exige 3; por debajo de 1000 rige el mínimo
+      await activar("B14_AJUSTE", "1000", "2000", 2); await activar("B14_AJUSTE", "2000", null, 3);
+      const limite = async (m: string) => { const e = aj(m), a1 = await emitir(CA92, e); return { e, a1 }; };
+      { const { e, a1 } = await limite("999.99"); expect((await registrarAjusteLab(1, "u91", CA, { ...e, autorizacionId: a1 })).asientoId).toBeGreaterThan(0); }
+      { const { e, a1 } = await limite("1000.00"); await expect(registrarAjusteLab(1, "u91", CA, { ...e, autorizacionId: a1 })).rejects.toMatchObject({ codigo: "POLITICA_REQUIERE_AUTORIZACIONES" }); }
+      { const { e, a1 } = await limite("1999.99"); const a94 = await emitir(CA94, e); expect((await registrarAjusteLab(1, "u91", CA, { ...e, autorizacionId: a1, autorizacionesAdicionales: [a94] })).asientoId).toBeGreaterThan(0); }
+      { const { e, a1 } = await limite("2000.00"); const a94 = await emitir(CA94, e);   // 2000.00 ya es del segundo rango: 2 autorizaciones no bastan
+        await expect(registrarAjusteLab(1, "u91", CA, { ...e, autorizacionId: a1, autorizacionesAdicionales: [a94] })).rejects.toMatchObject({ codigo: "POLITICA_REQUIERE_AUTORIZACIONES" });
+        // 3. TRES autorizaciones independientes: la tercera inválida revierte TODO (ninguna se consume); con las tres válidas se ejecuta una vez
+        const antes = { aj: await nAj(), as: await nAs() };
+        await expect(registrarAjusteLab(1, "u91", CA, { ...e, autorizacionId: a1, autorizacionesAdicionales: [a94, 99999999] })).rejects.toBeTruthy();
+        expect({ aj: await nAj(), as: await nAs() }).toEqual(antes); expect([await estadoAut(a1), await estadoAut(a94)]).toEqual(["VIGENTE", "VIGENTE"]);
+        const a93 = await emitir(CA93, e);
+        await expect(registrarAjusteLab(1, "u91", CA, { ...e, autorizacionId: a1, autorizacionesAdicionales: [a94, a94] })).rejects.toBeTruthy();   // repetida: no son personas distintas
+        expect([await estadoAut(a1), await estadoAut(a94), await estadoAut(a93)]).toEqual(["VIGENTE", "VIGENTE", "VIGENTE"]);
+        // 4. REVOCACIÓN antes de ejecutar: una autorización revocada hace fallar la operación sin consumir las demás
+        await revocarAutorizacionContenidoLab(1, CA93, a93);
+        await expect(registrarAjusteLab(1, "u91", CA, { ...e, autorizacionId: a1, autorizacionesAdicionales: [a94, a93] })).rejects.toBeTruthy();
+        expect([await estadoAut(a1), await estadoAut(a94)]).toEqual(["VIGENTE", "VIGENTE"]); expect({ aj: await nAj(), as: await nAs() }).toEqual(antes);
+        const a93b = await emitir(CA93, e);
+        // ejecución concurrente del mismo contenido y clave: un solo ajuste
+        const rr = await Promise.allSettled([1, 2].map(() => registrarAjusteLab(1, "u91", CA, { ...e, autorizacionId: a1, autorizacionesAdicionales: [a94, a93b] })));
+        expect(rr.some(x => x.status === "fulfilled")).toBe(true); expect(await nAj()).toBe(antes.aj + 1); expect(await nAs()).toBe(antes.as + 1);
+        expect([await estadoAut(a1), await estadoAut(a94), await estadoAut(a93b)]).toEqual(["CONSUMIDA", "CONSUMIDA", "CONSUMIDA"]);
+      }
+      // 5. CAMBIO DE POLÍTICA DESPUÉS DE AUTORIZAR: se evalúa al ejecutar, no al autorizar
+      await limpiar(); await activar("B14_AJUSTE", "1000", null, 2);
+      { const e = aj("1500.00"), a1 = await emitir(CA92, e), a94 = await emitir(CA94, e);
+        await limpiar(); const id3 = await activar("B14_AJUSTE", "1000", null, 3);
+        await expect(registrarAjusteLab(1, "u91", CA, { ...e, autorizacionId: a1, autorizacionesAdicionales: [a94] })).rejects.toMatchObject({ codigo: "POLITICA_REQUIERE_AUTORIZACIONES" });
+        expect([await estadoAut(a1), await estadoAut(a94)]).toEqual(["VIGENTE", "VIGENTE"]);
+        await revocarPoliticaLab(1, CA, { politicaId: id3, motivo: "Política revocada antes de ejecutar" });
+        expect((await registrarAjusteLab(1, "u91", CA, { ...e, autorizacionId: a1 })).asientoId).toBeGreaterThan(0); }   // revocada: vuelve el mínimo
+      // 6. ACTIVACIÓN CONCURRENTE de dos versiones del mismo rango: una sola vigente
+      await limpiar();
+      const v = await Promise.all([0, 1].map(async i => crearPoliticaLab(1, CA, { operacion: "B14_AJUSTE", montoDesde: "3000", montoHasta: null, autorizacionesRequeridas: 2 + i })));
+      const act = async (id: number) => activarPoliticaLab(1, CA, { politicaId: id, autorizacionId: (await emitirAutorizacionContenidoLab(1, CA92, "A14_POLITICA_AUTORIZAR", await huellaPoliticaParaAutorizar(1, CA92, id))).autorizacionId });
+      await Promise.allSettled(v.map(x => act(x.id)));
+      expect(Number((await q("SELECT COUNT(*) n FROM cont_politica_aut_lab WHERE empresa_id=1 AND entidad_id=10 AND operacion='B14_AJUSTE' AND estado='VIGENTE'"))[0].n)).toBe(1);
+    } finally {
+      await limpiar().catch(() => undefined);
+      await b.pool.query("UPDATE cont_fiscal_asignaciones SET vigente=0, puede_gestionar=0, puede_aprobar=0, puede_consultar=0 WHERE empresa_id=1 AND entidad_id=10 AND usuario_id=93");
+    }
+  }, 240000);
+
   it("C02 (MIL-CONSOL-13 P2-A): órdenes de compra — OC → autorización por contenido de otra persona → recepción parcial/total → vínculo con la factura CxP hasta el valor recibido; la OC no crea gasto, obligación ni asiento", async () => {
     const CA92 = { ...CA, usuarioId: 92 }, CA93 = { ...CA, usuarioId: 93 }, CA94 = { ...CA, usuarioId: 94 }, CB = { ...CA, entidadId: 11 };
     const rech = async (p: Promise<unknown>, codigo: string) => { await expect(p).rejects.toMatchObject({ codigo }); };
