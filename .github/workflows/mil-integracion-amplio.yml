@@ -93,6 +93,24 @@ jobs:
           name: volumen-e01-resultado
           path: ${{ runner.temp }}/e01-resultado.json
           if-no-files-found: ignore
+      - name: Volumen R08 ampliado (MIL-ACEL-CIERRE-01 P1-D) — 3 ámbitos en 2 empresas, 5,000 asientos por ámbito, 500 facturas CxP, Diario/Mayor/Balance paginados y exactitud monetaria (MariaDB 11.8.9 desechable; NO homologa R08)
+        env:
+          CONS_E2E: 'SI'
+          CONS_DB_HOST: '127.0.0.1'
+          CONS_DB_PORT: '3415'
+          CONS_EXIGIR_11_8_9: 'SI'
+          MIL06_ESTADOS_LAB: 'si'
+          R08_VOLUMEN: '5000'
+          R08_CXP: '500'
+          R08_MAX_MS: '15000'   # guarda holgada por consulta; 0 = solo medir
+          R08_SALIDA: ${{ runner.temp }}/r08-resultado.json
+        run: npx vitest run src/lib/contabilidad/consolidacion/recorridos-consolidados.db.test.ts --no-file-parallelism
+      - if: always()
+        uses: actions/upload-artifact@v4.6.2
+        with:
+          name: volumen-r08-resultado
+          path: ${{ runner.temp }}/r08-resultado.json
+          if-no-files-found: ignore
 
   navegador-consolidado:
     name: navegador-consolidado (${{ matrix.grupo }})

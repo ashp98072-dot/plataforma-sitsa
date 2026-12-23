@@ -1,0 +1,30 @@
+{
+  "volumenPorAmbito": 10000,
+  "ambitos": 3,
+  "facturasCxpPorEntidad": 2000,
+  "tiemposMs": {
+    "escritura_10": 52789,
+    "escritura_11": 50765,
+    "escritura_20": 47682,
+    "diario_total_10": 8164,
+    "diario_max_pagina_10": 113,
+    "mayor_mes_10_2026-07-01": 74,
+    "mayor_mes_10_2026-08-01": 84,
+    "mayor_mes_10_2026-09-01": 66,
+    "balance_10": 64,
+    "diario_total_11": 7294,
+    "diario_max_pagina_11": 102,
+    "mayor_mes_11_2026-07-01": 74,
+    "mayor_mes_11_2026-08-01": 61,
+    "mayor_mes_11_2026-09-01": 60,
+    "balance_11": 64,
+    "diario_total_20": 7403,
+    "diario_max_pagina_20": 113,
+    "mayor_mes_20_2026-07-01": 102,
+    "mayor_mes_20_2026-08-01": 74,
+    "mayor_mes_20_2026-09-01": 81,
+    "balance_20": 48,
+    "cxp_escritura_10": 8802,
+    "cxp_estado_pagina_10": 119
+  }
+}

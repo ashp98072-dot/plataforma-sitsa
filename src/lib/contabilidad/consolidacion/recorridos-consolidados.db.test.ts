@@ -4744,4 +4744,72 @@ describe.skipIf(!habilitado)("MIL-CONSOL-01 E: recorridos de negocio sobre el es
       if (compPrev === undefined) delete process.env.MIL_CXC_COMPENSACIONES_LAB; else process.env.MIL_CXC_COMPENSACIONES_LAB = compPrev;
     }
   }, 7200000);
+
+  /**
+   * R08 ampliado (MIL-ACEL-CIERRE-01 P1-D) — volumen sintético MULTIEMPRESA/MULTIENTIDAD sobre Diario, Mayor, Balance y CxP con ESCRITORES REALES.
+   *   R08_VOLUMEN=5000 (asientos por ámbito; 10000 si el laboratorio lo permite) R08_CXP=500 (facturas CxP por entidad con proveedor) R08_MAX_MS=0 (umbral; 0 = solo medir) R08_SALIDA=<archivo json>
+   * No homologa R08: el tamaño, el hardware y los umbrales de aceptación reales no están definidos por el negocio. Tesorería NO se amplía aquí (pendiente).
+   */
+  it.runIf(Number(process.env.R08_VOLUMEN ?? 0) > 0)("R08x (MIL-ACEL-CIERRE-01 P1-D): volumen multiempresa/entidad — Diario, Mayor, Balance y CxP con exactitud monetaria, paginación, aislamiento y tiempos", async () => {
+    const N = Number(process.env.R08_VOLUMEN), NCXP = Number(process.env.R08_CXP ?? 0), umbral = Number(process.env.R08_MAX_MS ?? 0);
+    const { libroDiario: dia, libroMayor: may, balanceComprobacion: bal } = await import("@/lib/contabilidad/reportes/reportes");
+    const { obtenerEstadoCuentaCxp: ecp } = await import("@/lib/contabilidad/cxp/estado-cuenta");
+    const ambitos = [{ e: 1, ent: 10, am: { entidadId: 10, usuarioId: 91, admin: false }, u: "u91" }, { e: 1, ent: 11, am: { entidadId: 11, usuarioId: 91, admin: false }, u: "u91" }, { e: 2, ent: 20, am: { entidadId: 20, usuarioId: 98, admin: false }, u: "u98" }];
+    const tiempos: Record<string, number> = {}, esperado: Record<string, { debe: Decimal; n: number }> = {};
+    const med = async <T,>(k: string, fn: () => Promise<T>): Promise<T> => { const t = Date.now(); const r = await fn(); tiempos[k] = Date.now() - t; return r; };
+    const monto = (i: number) => new Decimal(((i * 37) % 9973) + 1).div(100);
+    const rgB = { desde: "2026-07-01", hasta: "2026-09-30" };
+    const recorrer = async (e: number, ent: number) => { let page = 1, n = 0, debe = new Decimal(0), haber = new Decimal(0), maxPag = 0, total = 0; const ids = new Set<number>(), t0 = Date.now();
+      for (;;) { const t = Date.now(); const d = await dia(e, ent, { ...rgB, page }); maxPag = Math.max(maxPag, Date.now() - t); total = d.totalAsientos; expect(d.asientos.length).toBeLessThanOrEqual(100);
+        for (const s of d.asientos) { expect(ids.has(s.id)).toBe(false); ids.add(s.id); for (const l of s.lineas) { debe = debe.plus(l.debe); haber = haber.plus(l.haber); } n++; }
+        if (page * d.pageSize >= d.totalAsientos) break; page++; }
+      return { n, total, debe, haber, maxPag, ms: Date.now() - t0 }; };
+    for (const a of ambitos) { const [ej] = await b.pool.query<RowDataPacket[]>("SELECT ejercicio_id FROM cont_periodos WHERE empresa_id=? AND entidad_id=? LIMIT 1", [a.e, a.ent]);
+      if (ej[0]) for (const [n, cod] of [[7, "2026-07"], [8, "2026-08"], [9, "2026-09"]] as const) if (!(await conteo("cont_periodos", `empresa_id=${a.e} AND entidad_id=${a.ent} AND codigo='${cod}'`))) await b.pool.query("INSERT INTO cont_periodos (empresa_id,entidad_id,ejercicio_id,codigo,orden,fecha_inicio,fecha_fin,estado,creado_por) VALUES (?,?,?,?,?,?,LAST_DAY(?),'ABIERTO',?)", [a.e, a.ent, ej[0].ejercicio_id, cod, n, `${cod}-01`, `${cod}-01`, a.e === 2 ? 98 : 91]); }
+    const base: Record<number, Awaited<ReturnType<typeof recorrer>>> = {};
+    for (const a of ambitos) base[a.ent] = await recorrer(a.e, a.ent);
+    for (const a of ambitos) {
+      const c1 = Number((await b.pool.query<ResultSetHeader>("INSERT INTO cont_cuentas(empresa_id,entidad_id,codigo,nombre,tipo) VALUES (?,?,'R08-1','R08 débito (sintética)','Activo')", [a.e, a.ent]))[0].insertId);
+      const c2 = Number((await b.pool.query<ResultSetHeader>("INSERT INTO cont_cuentas(empresa_id,entidad_id,codigo,nombre,tipo) VALUES (?,?,'R08-2','R08 crédito (sintética)','Pasivo')", [a.e, a.ent]))[0].insertId);
+      let tot = new Decimal(0);
+      await med(`escritura_${a.ent}`, async () => { for (let i = 1; i <= N; i++) { const m = monto(i); tot = tot.plus(m); await registrarAsiento(a.e, a.u, { numero: `R08-${a.ent}-${i}`, fecha: `2026-${String((i % 3) + 7).padStart(2, "0")}-${String((i % 27) + 1).padStart(2, "0")}`, glosa: `R08 ${i}`, lineas: [{ cuentaId: c1, debe: m.toNumber(), haber: 0 }, { cuentaId: c2, debe: 0, haber: m.toNumber() }] }, a.am); } });
+      esperado[a.ent] = { debe: tot, n: N };
+      (a as unknown as { c1: number }).c1 = c1;
+    }
+    const rg = rgB;
+    for (const a of ambitos as unknown as { e: number; ent: number; c1: number }[]) {
+      const ex = esperado[a.ent];
+      // Diario: se recorre TODA la paginación; cada página ≤ 100 asientos; sin repetidos; el incremento sobre la línea base es exacto
+      const r = await recorrer(a.e, a.ent), b0 = base[a.ent];
+      tiempos[`diario_total_${a.ent}`] = r.ms; tiempos[`diario_max_pagina_${a.ent}`] = r.maxPag;
+      expect(r.total).toBe(b0.total + ex.n); expect(r.n).toBe(r.total); expect(r.debe.minus(b0.debe).toFixed(2)).toBe(ex.debe.toFixed(2)); expect(r.haber.toFixed(2)).toBe(r.debe.toFixed(2));
+      // Mayor: saldo final exacto de la cuenta débito
+      if (ex.n <= 5000) { const m = await med(`mayor_${a.ent}`, () => may(a.e, a.ent, a.c1, rg));
+        expect(m.movimientos.length).toBe(ex.n); expect(m.totales.debe).toBe(ex.debe.toFixed(2)); expect(m.totales.saldoFinal).toBe(ex.debe.toFixed(2)); }
+      else {   // el Mayor se niega por diseño por encima de 5,000 movimientos por cuenta/rango: se verifica la guarda y se suma por mes
+        await expect(may(a.e, a.ent, a.c1, rg)).rejects.toThrow(/5000 movimientos/);
+        let n = 0, sd = new Decimal(0), saldo = new Decimal(0);
+        for (const [d1, d2] of [["2026-07-01", "2026-07-31"], ["2026-08-01", "2026-08-31"], ["2026-09-01", "2026-09-30"]]) { const mm = await med(`mayor_mes_${a.ent}_${d1}`, () => may(a.e, a.ent, a.c1, { desde: d1, hasta: d2 })); n += mm.movimientos.length; sd = sd.plus(mm.totales.debe); saldo = new Decimal(mm.totales.saldoFinal); }
+        expect(n).toBe(ex.n); expect(sd.toFixed(2)).toBe(ex.debe.toFixed(2)); expect(saldo.toFixed(2)).toBe(ex.debe.toFixed(2)); }
+      // Balance de comprobación: las dos cuentas sintéticas, y el total del periodo cuadra
+      const bl = await med(`balance_${a.ent}`, () => bal(a.e, a.ent, rg));
+      const f1 = bl.filas.find(f => f.codigo === "R08-1"), f2 = bl.filas.find(f => f.codigo === "R08-2");
+      expect(f1?.debito).toBe(ex.debe.toFixed(2)); expect(f2?.credito).toBe(ex.debe.toFixed(2));
+      expect(new Decimal(bl.totales.diferencia).toFixed(2)).toBe("0.00");
+    }
+    // aislamiento: el Mayor de una entidad no ve cuentas/asientos de otra
+    const [a0, a1] = ambitos as unknown as { e: number; ent: number; c1: number }[];
+    await expect(may(a0.e, a0.ent, a1.c1, rg)).rejects.toBeTruthy();
+    // CxP con el escritor real (empresa 1; proveedor 5 existe en las entidades 10 y 11)
+    if (NCXP > 0) for (const ent of [10]) {
+      const actor2 = actor; let sum = new Decimal(0);
+      await med(`cxp_escritura_${ent}`, async () => { for (let i = 1; i <= NCXP; i++) { const base = monto(i).plus(1), iva = base.mul("0.12").toDecimalPlaces(2); sum = sum.plus(base).plus(iva); await registrarFactura(1, ent, actor2, { proveedorId: 5, serie: "R8", numero: `V${ent}-${i}`, fechaDocumento: `2026-${String((i % 3) + 7).padStart(2, "0")}-10`, fechaVencimiento: `2026-${String((i % 3) + 7).padStart(2, "0")}-28`, baseNeto: base.toFixed(2), ivaMonto: iva.toFixed(2) }); } });
+      let pg = 1, filas = 0, tot = new Decimal(0), totalReal = 0;
+      for (;;) { const r = await med(`cxp_estado_pagina_${ent}`, () => ecp(1, ent, { proveedorId: 5, incluirPagadas: true, incluirAnuladas: false, desde: "2026-07-01", hasta: "2026-09-30", page: pg, pageSize: 100 } as never, { verPagos: false, verFiscal: false })); totalReal = r.totalReal; filas += r.filas.length; for (const f of r.filas) tot = tot.plus(f.totalDocumento ?? 0); if (!r.filas.length || filas >= r.totalReal) break; pg++; }
+      expect(totalReal).toBe(NCXP); expect(filas).toBe(NCXP); expect(tot.toFixed(2)).toBe(sum.toFixed(2));
+    }
+    if (process.env.R08_SALIDA) (await import("node:fs")).writeFileSync(process.env.R08_SALIDA, JSON.stringify({ volumenPorAmbito: N, ambitos: ambitos.length, facturasCxpPorEntidad: NCXP, tiemposMs: tiempos }, null, 2));
+    console.log("R08x tiempos (ms)", JSON.stringify(tiempos));
+    if (umbral > 0) for (const [k, v] of Object.entries(tiempos)) if (!k.startsWith("escritura") && !k.startsWith("cxp_escritura")) expect(v, k).toBeLessThanOrEqual(umbral);
+  }, 7200000);
 });
