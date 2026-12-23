@@ -19,6 +19,18 @@ export const huellaContenido = (op: OperacionAut, partes: unknown) => createHash
 export async function emitirAutorizacionContenidoLab(empresaId: number, ambito: AmbitoContable, operacion: string, huella: string) {
   if (!(OPERACIONES_AUT as readonly string[]).includes(operacion)) throw new ErrorOperaciones("Operación a autorizar desconocida.", "CAMPO_INVALIDO", 400);
   if (!/^[0-9a-f]{64}$/.test(huella)) throw new ErrorOperaciones("Huella de contenido inválida.", "CAMPO_INVALIDO", 400);
+  // MIL-CONSOL-20: una emisión concurrente de documentos puede ganar el interbloqueo (1213), agotar la espera (1205) o producir el conflicto de instantánea de MariaDB 11.8 (1020):
+  // la transacción ENTERA se reintenta desde cero (es idempotente por huella: `repetida`), nunca a medias.
+  for (let intento = 0; ; intento++) {
+    try { return await emitirAutorizacionUnaVez(empresaId, ambito, operacion, huella); }
+    catch (e) {
+      const x = e as { errno?: number; code?: string };
+      if (intento < 25 && (x.errno === 1213 || x.errno === 1205 || x.errno === 1020 || x.code === "ER_LOCK_DEADLOCK" || x.code === "ER_LOCK_WAIT_TIMEOUT" || x.code === "ER_CHECKREAD")) { await new Promise(r => setTimeout(r, Math.min(20 * (intento + 1), 300) + Math.floor(Math.random() * 40))); continue; }
+      throw e;
+    }
+  }
+}
+async function emitirAutorizacionUnaVez(empresaId: number, ambito: AmbitoContable, operacion: string, huella: string) {
   return conTx(async c => {
     await bloquearAmbito(c, empresaId, ambito, true);
     await exigirGestionTx(c, empresaId, ambito, "gestion");
