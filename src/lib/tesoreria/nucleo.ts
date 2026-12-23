@@ -12,6 +12,9 @@ export async function conTxTes<T>(ambito: AmbitoTes, actor: ActorTes, fn: (c: Po
   // Puerto compartido (MIL-ACEL-16): con una conexión existente NO se abre, confirma ni deshace nada; el dueño de la transacción (p. ej. CxC) decide. Los conflictos SQL se propagan sin reintentos.
   if (existente) {
     await bloquearAmbito(existente, ambito.empresaId, { entidadId: ambito.entidadId, usuarioId: actor.id, admin: false }, true);
+    // MIL-CONSOL-17 P0-B: el puerto compartido NO delega la autorización fiscal en el llamador. Se exige dentro de la MISMA transacción, tras bloquear empresa y entidad (orden canónico),
+    // sin abrir transacciones independientes; si el usuario fue revocado o no tiene vínculo, todo el llamador se revierte por la excepción.
+    await exigirFiscalEscrituraTx(existente, { usuarioId: actor.id, empresaId: ambito.empresaId, entidadId: ambito.entidadId });
     return fn(existente);
   }
   const c = await getPool().getConnection();

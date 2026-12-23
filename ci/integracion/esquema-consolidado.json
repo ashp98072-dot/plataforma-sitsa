@@ -111,7 +111,8 @@
   "docs/reportes-semanales/borrador-sql/REP-SEM-06-002-economia-lineas-aditivo.sql",
   "docs/reportes-semanales/borrador-sql/REP-SEM-06-003-exportaciones-aditivo.sql",
   "docs/reportes-semanales/borrador-sql/REP-SEM-08-001-aprobacion-aditivo.sql",
-  "docs/reportes-semanales/borrador-sql/REP-SEM-08-002-inmutabilidad-triggers.sql"
+  "docs/reportes-semanales/borrador-sql/REP-SEM-08-002-inmutabilidad-triggers.sql",
+  "sql/lab-2026-12-acceso-log-migrate.sql"
  ],
  "excluidas": [
   {

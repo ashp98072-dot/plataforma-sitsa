@@ -1,3 +1,4 @@
+import { registrarAcceso } from "../acceso-log";
 import { NextResponse } from "next/server";
 import type { RowDataPacket } from "mysql2";
 import { query } from "@/lib/db";
@@ -39,6 +40,7 @@ export async function reporteHttp(req: Request, slug: string, tipo: TipoReporte)
       datos = await libroMayor(g.empresa.id, entidadId, cuentaId, f);
     } else datos = await balanceComprobacion(g.empresa.id, entidadId, { ...f, incluirSinMovimiento: sp.get("sinMovimiento") === "1" });
 
+    await registrarAcceso({ empresaId: g.empresa.id, entidadId, usuarioId: g.session.id, modulo: "contabilidad", recurso: `reportes/${tipo}`, resultado: "PERMITIDO" });   // R04 (best-effort, nunca rompe la lectura)
     if (sp.get("formato") === "xlsx") {
       // ExcelJS se carga SOLO al exportar (no entra en la carga inicial de la pantalla ni de los reportes en pantalla).
       const { exportarXlsx } = await import("./exportar");

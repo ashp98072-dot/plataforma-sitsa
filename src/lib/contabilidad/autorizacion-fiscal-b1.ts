@@ -107,7 +107,13 @@ export async function conConsultaFiscalB1<T>(solicitud: Omit<SolicitudFiscalB1, 
 }
 
 /** Perfil de prueba RESTRINGIDO que no instala el esquema B1 (p. ej. pruebas de un módulo aislado). Solo con esta variable explícita se tolera la ausencia de la tabla de asignaciones. */
-export const perfilRestringidoSinB1 = () => process.env.MIL_PERFIL_RESTRINGIDO_SIN_B1 === "SI";
+export const perfilRestringidoSinB1 = () => {
+  // MIL-CONSOL-17 P0-B: la variable por sí sola NO basta. Solo se respeta en un arnés de pruebas identificado (Vitest) o en GitHub Actions con CI y fuera de producción;
+  // en producción o en cualquier instalación consolidada con el esquema B1 incompleto, el control falla cerrado aunque la variable esté puesta por accidente.
+  if (process.env.MIL_PERFIL_RESTRINGIDO_SIN_B1 !== "SI") return false;
+  if (process.env.NODE_ENV === "production") return false;
+  return process.env.VITEST === "true" || (process.env.GITHUB_ACTIONS === "true" && process.env.CI === "true");
+};
 
 /**
  * MIL-CONSOL-16 P0-D (R02/R07): los escritores financieros que no tenían autorización fiscal por entidad (Tesorería y CxP heredado) exigen, DENTRO de su transacción y
