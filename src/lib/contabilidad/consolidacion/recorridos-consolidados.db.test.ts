@@ -3,6 +3,7 @@ import type { RowDataPacket } from "mysql2/promise";
 // Fixtures sintéticos: empresas, usuarios, entidades, cuentas, periodos, B1, proveedor, requerimiento/línea. Reglas contables y cuentas SINTÉTICAS (ninguna política aprobada).
 //   CONS_E2E=SI CONS_DB_SOCKET=/tmp/mdb.sock npx vitest run src/lib/contabilidad/consolidacion/recorridos-consolidados.db.test.ts      (CI: CONS_DB_PORT=…)
 import { randomUUID } from "node:crypto";
+import { writeFileSync } from "node:fs";
 import type { Pool, PoolConnection, ResultSetHeader } from "mysql2/promise";
 import Decimal from "decimal.js";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
@@ -59,8 +60,10 @@ import { planificacionRecurrenciasLab, ejecutarRecurrenciasLab, cambiarEstadoRec
 import { crearOcLab, huellaOcParaAutorizar, listarOcLab, modificarOcLab, recibirOcLab, transicionarOcLab, vincularFacturaOcLab } from "@/lib/contabilidad/ordenes-compra-lab";
 import { cancelarEnvioLab, listarEnviosLab, prepararEnvioLab, previsualizarEnvioLab, procesarEnvioLab } from "@/lib/contabilidad/envio-documentos-lab";
 import { crearFactura, emitirFactura, obtenerFactura, resumenFacturasPorMoneda } from "@/lib/facturacion/facturas";
-import { listarCuentasPorCobrar } from "@/lib/facturacion/cuentas-por-cobrar";
-import { listarAntiguedadCxc } from "@/lib/facturacion/antiguedad-cxc";
+import { listarCuentasPorCobrar, listarParaExportar, resumenCliente } from "@/lib/facturacion/cuentas-por-cobrar";
+import { cuentasPorCobrarAExcel } from "@/lib/facturacion/cuentas-por-cobrar-excel";
+import { libroVentas, libroACsv as csvLibro } from "@/lib/contabilidad/libros-fiscales";
+import { listarAntiguedadCxc, listarAntiguedadParaExportar } from "@/lib/facturacion/antiguedad-cxc";
 import { exposicionCreditoTx } from "@/lib/contabilidad/cxc/exposicion-credito-lab";
 import { crearServicioFel } from "@/lib/fel/servicio";
 import { MockFelProvider } from "@/lib/fel/providers/mock";
@@ -4141,4 +4144,215 @@ describe.skipIf(!habilitado)("MIL-CONSOL-01 E: recorridos de negocio sobre el es
     expect(Number(pend.toFixed(2))).toBeGreaterThan(0);
     if (umbral > 0) for (const [k, v] of Object.entries(med)) expect(v, k).toBeLessThanOrEqual(umbral);
   }, 3600000);
+
+  /**
+   * E01 + R05 (MIL-CONSOL-19) — volumen sintético de cartera con ESCRITORES REALES, varios clientes y operaciones mezcladas. Apagado por defecto:
+   *   E01_FACTURAS=2000 E01_CLIENTES=12 E01_MAX_MS=0 CONS_E2E=SI … npx vitest run … -t "E01/R05"   (5000 = escenario ampliado; E01_MAX_MS>0 → umbral opcional por consulta; 0 = solo mide)
+   * Datos 100 % sintéticos; NO representa el volumen de Milenium (se desconoce): lo fija quien ejecuta. Un solo modelo independiente (Decimal) se compara contra Cartera, Antigüedad,
+   * Estado de cuenta, Mayor, Diario y Libro de ventas; la paginación y los exportes se contrastan contra el conjunto completo.
+   */
+  it.runIf(Number(process.env.E01_FACTURAS ?? 0) > 0)("E01/R05 (MIL-CONSOL-19): volumen sintético multi-cliente — cartera, antigüedad, estado de cuenta, filtros, paginación, exportes, Mayor, Diario y Libro de ventas contra un modelo independiente", async () => {
+    const nF = Number(process.env.E01_FACTURAS), NCLI = Math.max(6, Number(process.env.E01_CLIENTES ?? 12)), umbral = Number(process.env.E01_MAX_MS ?? 0);
+    const clienteExt = cliente, clienteTmsExt = clienteTms, compPrev = process.env.MIL_CXC_COMPENSACIONES_LAB;
+    const nitProv5 = String((await q("SELECT nit FROM compras_proveedores WHERE id=5 AND empresa_id=1"))[0]?.nit ?? "");
+    const notasPrev = process.env.MIL_CXC_NOTAS_CONTABLES_LAB;
+    process.env.MIL_CXC_COMPENSACIONES_LAB = "si"; process.env.MIL_CXC_NOTAS_CONTABLES_LAB = "si";   // las notas asientan en el Mayor (sin esta bandera solo mueven la cartera)
+    const med: Record<string, number> = {}, tiempos: Record<string, number[]> = {};
+    const medir = async <T,>(k: string, fn: () => Promise<T>): Promise<T> => { const t = Date.now(); const r = await fn(); (tiempos[k] ??= []).push(Date.now() - t); med[k] = Math.max(med[k] ?? 0, Date.now() - t); return r; };
+    const D = (v: unknown) => new Decimal(String(v ?? 0));
+    const dia = (n: number) => new Date(Date.UTC(2026, 6, 1) + n * 86400000).toISOString().slice(0, 10);   // 2026-07-01 + n días (jul–oct)
+    try {
+      // ── Clientes sintéticos (comerciales + TMS + entidad fiscal 10) ──
+      const fx = fixtures(b.pool, "real");
+      const cli: { id: number; tms: number }[] = [];
+      for (let k = 0; k < NCLI; k++) {
+        const tms = await fx.clienteTms(1), id = await fx.clienteComercial(1, tms);
+        await b.pool.query("UPDATE clientes SET nit=?, razon_social=?, direccion='Zona 1' WHERE id=?", [`NIT-E01-${k}`, `Cliente E01 ${k}, S.A.`, id]);
+        await b.pool.query("INSERT INTO tms_cliente_entidad_fiscal(empresa_id,cliente_id,entidad_id,vigente) VALUES (1,?,10,1)", [tms]);
+        cli.push({ id, tms });
+      }
+      // Períodos sintéticos ABIERTOS de jul–oct (nov ya está CERRADO en la base y no se toca)
+      for (const [n, cod] of [[7, "2026-07"], [8, "2026-08"], [9, "2026-09"], [10, "2026-10"]] as const) if (!(await conteo("cont_periodos", `entidad_id=10 AND codigo='${cod}'`))) await b.pool.query("INSERT INTO cont_periodos (empresa_id,entidad_id,ejercicio_id,codigo,orden,fecha_inicio,fecha_fin,estado,creado_por) VALUES (1,10,1,?,?,?,LAST_DAY(?),'ABIERTO',91)", [cod, n, `${cod}-01`, `${cod}-01`]);
+      { const { TIPO_EVENTO_NOTA_CXC, REGLAS_NOTA_SUGERIDAS } = await import("@/lib/contabilidad/cxc/efectos-notas-lab");
+        if (!(await conteo("cont_cuentas", "entidad_id=10 AND codigo='4105'"))) { await q("INSERT INTO cont_cuentas (empresa_id, entidad_id, codigo, nombre, tipo) VALUES (1,10,'4105','Devoluciones sobre ventas (sintética)','Ingreso')"); await q("INSERT INTO cont_cuentas_rol(empresa_id,entidad_id,rol,cuenta_id) VALUES (1,10,'DEVOLUCIONES_VENTAS',?)", [await cc(A, "4105")]); }
+        for (const [t, r] of [[TIPO_EVENTO_NOTA_CXC.NC, REGLAS_NOTA_SUGERIDAS.NC], [TIPO_EVENTO_NOTA_CXC.ND, REGLAS_NOTA_SUGERIDAS.ND]] as const) { const c = await b.pool.getConnection(); try { await c.beginTransaction(); await definirReglaTx(c, 1, CA, { tipo: t, moneda: "GTQ", estado: "SINTETICA", lineas: [...r] as never }); await c.commit(); } catch { await c.rollback(); } finally { c.release(); } } }
+      const RANGO = { desde: "2026-07-01", hasta: "2026-10-31" }, CORTE = "2026-12-31";
+      const meses = [["2026-07-01", "2026-07-31"], ["2026-08-01", "2026-08-31"], ["2026-09-01", "2026-09-30"], ["2026-10-01", "2026-10-31"], ["2026-12-01", "2026-12-31"]] as const;
+      const mayorMes = async () => { const o: { debe: Decimal; final: string; lineas: number }[] = []; for (const [d, h] of meses) { const m = await libroMayor(1, 10, K.cxc, { desde: d, hasta: h }); o.push({ debe: D(m.totales.debe), final: m.totales.saldoFinal, lineas: m.movimientos.length }); } return o; };
+      const s1201 = async () => D((await q("SELECT COALESCE(SUM(d.debe-d.haber),0) s FROM cont_asiento_detalle d WHERE d.empresa_id=1 AND d.entidad_id=10 AND d.cuenta_id=?", [K.cxc]))[0].s);
+      const base = { saldo1201: await s1201(), mayor: await mayorMes(), diario: (await libroDiario(1, 10, RANGO)).totalAsientos, ventas: (await libroVentas(1, RANGO.desde, RANGO.hasta)).totales, diario11: (await libroDiario(1, 11, RANGO)).totalAsientos };
+
+      // ── 1. Emisión con escritor REAL (borrador → certificación simulada → emisión) ──
+      type M = { id: number; c: number; fecha: string; total: Decimal; cobros: Decimal; ant: Decimal; comp: Decimal; notas: Decimal; r: number };
+      const mod: M[] = [], t0 = Date.now();
+      for (let i = 0; i < nF; i++) {
+        const c = i % NCLI; cliente = cli[c].id; clienteTms = cli[c].tms;
+        const fecha = dia((i * 7) % 123), id = await facturaEmitida(fecha, 100 + (i % 7) * 10);
+        mod.push({ id, c, fecha, total: D(0), cobros: D(0), ant: D(0), comp: D(0), notas: D(0), r: i % 20 });
+      }
+      const tCarga = Date.now() - t0, porId = new Map(mod.map(m => [m.id, m]));
+      for (let i = 0; i < mod.length; i += 500) {
+        const ids = mod.slice(i, i + 500).map(m => m.id);
+        for (const r of await q(`SELECT id, monto_total FROM fact_facturas WHERE id IN (${ids.map(() => "?").join(",")})`, ids)) porId.get(Number(r.id))!.total = D(r.monto_total);
+      }
+      const dc = (m: M) => ({ clienteId: cli[m.c].id });
+      let nCob = 0;
+      const cobrar = async (ms: M[], parcial: boolean) => {
+        const aplic = ms.map(m => ({ m, monto: parcial ? m.total.times("0.4").toDecimalPlaces(2) : m.total }));
+        const n = ++nCob, ref = `E01-${n}`;
+        const co = await registrarCobro(actorCobro, 10, { ...dc(ms[0]), fechaCobro: "2026-12-13", cuentaBancariaId: banco, referencia: ref, claveIdempotencia: `cons-e01-${String(n).padStart(10, "0")}`, aplicaciones: aplic.map(a => ({ facturaId: a.m.id, monto: a.monto.toFixed(2) })) });
+        if (n % 9 === 0) { await anularCobro(actorCobro, 10, co.cobro.id, "Reversión sintética E01"); return; }   // operación revertida: no deja efecto neto
+        for (const a of aplic) a.m.cobros = a.m.cobros.plus(a.monto);
+      };
+      const t1 = Date.now();
+      for (const m of mod) if (m.r <= 5) await cobrar([m], false); else if (m.r <= 8) await cobrar([m], true);
+      for (let k = 0; k < NCLI; k++) { const g = mod.filter(m => m.c === k && m.r >= 9 && m.r <= 11); for (let i = 0; i < g.length; i += 3) await cobrar(g.slice(i, i + 3), false); }   // cobros que liquidan varias facturas
+      const tCobros = Date.now() - t1;
+
+      // ── 2. Anticipos (con una aplicación reversada), notas, compensaciones ──
+      const anticipos: number[] = [];
+      let nApl = 0;
+      for (let k = 1; k <= 4; k++) {
+        const ant = await registrarAnticipoLab(actorCobro, 10, { clienteId: cli[k].id, fecha: "2026-12-13", monto: "20000.00", referencia: `ANT-E01-${k}`, clave: `e01-anticipo-${String(k).padStart(8, "0")}`, moneda: "GTQ", cuentaBancariaId: banco }); anticipos.push(ant.id);
+        const objetivo = mod.filter(m => m.c === k && m.r === 16).slice(0, 4);
+        for (const [j, m] of objetivo.entries()) {
+          const ap = await aplicarAnticipoLab(actorCobro, 10, { anticipoId: ant.id, facturaId: m.id, fecha: "2026-12-13", monto: "50.00", clave: `e01-aplic-${String(++nApl).padStart(8, "0")}` });
+          if (k <= 2 && j === 0) await reversarAplicacionAnticipoLab(actorCobro, 10, ap.id, "Reversión sintética E01"); else m.ant = D("50.00");
+        }
+      }
+      let sesionNota = 0;
+      const puertoNota = (): N.PuertoCertificadorNota => ({ certificar: async s => ({ tipo: "CERTIFICADO", autorizacion: `AUT-${s.referenciaEmisor.slice(0, 8)}`, serie: "NC-E01", numero: String(++sesionNota), fechaCertificacion: "2026-12-16T10:00:00" }),
+        consultar: async () => ({ tipo: "NO_ENCONTRADO" }), anular: async () => ({ tipo: "ANULADO" }) });
+      const notas: { nota: number; m: M; delta: Decimal }[] = [];
+      for (const [tipo, r, monto, max] of [["NOTA_CREDITO", 17, "20.00", 30], ["NOTA_DEBITO", 18, "15.00", 20]] as const) {
+        for (const m of mod.filter(x => x.r === r).slice(0, max)) {
+          const nt = (await N.crearNota(1, CA, { facturaId: m.id, tipo, monto, motivo: `Nota sintética E01 ${tipo}`, claveIdempotencia: `e01-${tipo.slice(5, 8).toLowerCase()}-${String(m.id).padStart(8, "0")}` })).nota;
+          expect((await N.solicitarCertificacion(1, CA, nt.id, puertoNota())).estado).toBe("CERTIFICADA");
+          notas.push({ nota: nt.id, m, delta: D(tipo === "NOTA_CREDITO" ? "-" + monto : monto) });
+        }
+      }
+      const pend = await N.efectosPendientes(1, CA);
+      for (const n of notas) { const ef = pend.find((e: { nota_id?: number; notaId?: number }) => Number(e.nota_id ?? e.notaId) === n.nota); expect(ef, `efecto de la nota ${n.nota}`).toBeDefined(); await aplicarEfectoNotaLab(1, CA, Number(ef!.id)); n.m.notas = n.delta; }
+      // Compensaciones CxC ↔ CxP con autorización independiente (94 autoriza, 91 ejecuta)
+      await q("UPDATE compras_proveedores SET nit='NIT-E01-0' WHERE id=5 AND empresa_id=1");
+      { const c = await b.pool.getConnection(); try { await c.beginTransaction(); await definirReglaTx(c, 1, CA, { tipo: TIPO_EVENTO_COMPENSACION, moneda: "GTQ", estado: "SINTETICA", lineas: [...REGLA_COMPENSACION_SUGERIDA] }); await c.commit(); } catch { await c.rollback(); } finally { c.release(); } }
+      const aut94 = { empresaId: 1, usuarioId: 94, usuario: "u94" };
+      let nComp = 0;
+      for (const [j, m] of mod.filter(x => x.c === 0 && x.r === 16).slice(0, 4).entries()) {
+        const f = await registrarFactura(1, 10, actor, { proveedorId: 5, serie: "E01", numero: String(j + 1), fechaDocumento: "2026-12-10", fechaVencimiento: "2027-01-10", baseNeto: "892.86", ivaMonto: "107.14" });
+        await registrarMonedaFacturaCxpLab(1, 10, actor, f.factura.id, "GTQ"); await contabilizarObligacionCxp(1, CA, { facturaId: f.factura.id, sinRecepcion: true });
+        const cont = { proveedorId: 5, clienteId: cli[0].id, fecha: "2026-12-12", aplicacionesCxp: [{ facturaId: f.factura.id, monto: "50.00" }], aplicacionesCxc: [{ facturaId: m.id, monto: "50.00" }] };
+        const au = await autorizarCompensacionCxcLab(aut94, 10, { operacion: "APLICAR", ...cont });
+        await aplicarCompensacionCxcLab(actorCobro, 10, { ...cont, clave: `e01-comp-${String(j + 1).padStart(8, "0")}`, autorizacionId: au.id } as Parameters<typeof aplicarCompensacionCxcLab>[2]);
+        m.comp = D("50.00"); nComp++;
+      }
+      const saldoM = (m: M) => m.total.minus(m.cobros).minus(m.ant).minus(m.comp).plus(m.notas);
+      // Estado derivado documentado (estadoDerivado): liquidado = total − saldo; ≤ 0 SIN_PAGOS, < total PARCIAL, si no PAGADA (las notas de débito dejan liquidado negativo ⇒ SIN_PAGOS)
+      const estadoM = (m: M) => { const liq = m.total.minus(saldoM(m)); return liq.lte(0) ? "SIN_PAGOS" : liq.lt(m.total) ? "PARCIAL" : "PAGADA"; };
+      const sumSaldo = (ms: M[]) => ms.reduce((a, m) => a.plus(saldoM(m)), D(0));
+
+      // ── 3. Cartera (historial): saldo exacto por factura, por cliente; paginación estable; filtros ──
+      const filasDe = async (filtros: Parameters<typeof listarCuentasPorCobrar>[1], tam = 100) => {
+        const out: Awaited<ReturnType<typeof listarCuentasPorCobrar>>["filas"] = []; let total = 0;
+        for (let p = 1; ; p++) { const r = await medir(`cartera_pagina_${tam}`, () => listarCuentasPorCobrar(1, { ...filtros, page: p, pageSize: tam })); total = r.totalReal; out.push(...r.filas); if (r.filas.length < tam || out.length >= total) break; }
+        return { filas: out, total };
+      };
+      for (let k = 0; k < NCLI; k++) {
+        const mk = mod.filter(m => m.c === k), { filas, total } = await filasDe({ vista: "historial", entidadesPermitidas: [10], clienteId: cli[k].id });
+        expect(total, `total del cliente ${k}`).toBe(mk.length); expect(filas).toHaveLength(mk.length);
+        expect(new Set(filas.map(f => f.facturaId)).size).toBe(filas.length);   // sin duplicados entre páginas
+        for (const f of filas) { const m = porId.get(f.facturaId)!; expect(m, `factura ${f.facturaId} ajena al modelo`).toBeDefined(); expect(f.saldoInformativo, `saldo factura ${f.facturaId} ${JSON.stringify({ r: m.r, cobros: m.cobros, ant: m.ant, comp: m.comp, notas: m.notas, f: { pag: f.totalPagado, ant: f.anticipoAplicado, comp: f.compensado, aj: f.ajusteNotas } })}`).toBe(saldoM(m).toFixed(2)); expect(f.montoOriginal).toBe(m.total.toFixed(2));
+          expect(f.estadoFinanciero, `estado factura ${f.facturaId}`).toBe(estadoM(m)); }
+        const r = await medir("cartera_resumen_cliente", () => resumenCliente(1, cli[k].id, 10, [10]));
+        expect(r).toBeDefined();
+      }
+      // Paginación estable: páginas de 7 vs de 100 dan el mismo orden; la lista global no repite facturas
+      const g100 = await filasDe({ vista: "historial", entidadesPermitidas: [10] }), ids100 = g100.filas.map(f => f.facturaId);
+      expect(new Set(ids100).size).toBe(ids100.length); expect(ids100.length).toBe(g100.total);
+      const idsSet = new Set(ids100); expect(mod.every(m => idsSet.has(m.id))).toBe(true);
+      const chico: number[] = []; for (let p = 1; p <= 6; p++) chico.push(...(await listarCuentasPorCobrar(1, { vista: "historial", entidadesPermitidas: [10], page: p, pageSize: 7 })).filas.map(f => f.facturaId));
+      expect(chico).toEqual(ids100.slice(0, 42));
+      // Filtros: fecha, estado, cliente, texto de factura
+      const k0 = cli[0].id, m0 = mod.filter(m => m.c === 0);
+      const enRango = m0.filter(m => m.fecha >= "2026-09-01" && m.fecha <= "2026-09-30");
+      expect((await medir("cartera_filtro_fechas", () => listarCuentasPorCobrar(1, { vista: "historial", entidadesPermitidas: [10], clienteId: k0, fechaDesde: "2026-09-01", fechaHasta: "2026-09-30", pageSize: 100 }))).totalReal).toBe(enRango.length);
+      for (const est of ["PAGADA", "PARCIAL", "SIN_PAGOS"] as const)
+        expect((await medir("cartera_filtro_estado", () => listarCuentasPorCobrar(1, { vista: "historial", entidadesPermitidas: [10], clienteId: k0, estadoDerivado: est, pageSize: 100 }))).totalReal, `estado ${est}`).toBe(m0.filter(m => estadoM(m) === est).length);
+      const unaNum = (await q("SELECT numero_factura n FROM fact_facturas WHERE id=?", [m0[3].id]))[0].n as string;
+      expect((await listarCuentasPorCobrar(1, { vista: "historial", entidadesPermitidas: [10], numeroFactura: unaNum })).filas.map(f => f.facturaId)).toContain(m0[3].id);
+      // Cartera abierta (saldo > 0) por cliente
+      for (const k of [0, 1, 5]) { const ab = mod.filter(m => m.c === k && saldoM(m).gt(0)), { filas, total } = await filasDe({ vista: "cartera", entidadesPermitidas: [10], clienteId: cli[k].id }); expect(total).toBe(ab.length); expect(filas.map(f => f.facturaId).sort()).toEqual(ab.map(m => m.id).sort()); }
+
+      // ── 4. Exportes: el conjunto exportado es EXACTAMENTE el consultado ──
+      const ex = await medir("exportar_cartera_cliente", () => listarParaExportar(1, { vista: "historial", entidadesPermitidas: [10], clienteId: k0 }));
+      if (!ex.ok) throw new Error(ex.error);
+      expect(ex.filas.map(f => f.facturaId)).toEqual((await filasDe({ vista: "historial", entidadesPermitidas: [10], clienteId: k0 })).filas.map(f => f.facturaId));
+      expect((await cuentasPorCobrarAExcel(ex.filas)).length).toBeGreaterThan(1000);
+      const exF = await listarParaExportar(1, { vista: "historial", entidadesPermitidas: [10], clienteId: k0, fechaDesde: "2026-09-01", fechaHasta: "2026-09-30" }); if (!exF.ok) throw new Error(exF.error);
+      expect(exF.filas.map(f => f.facturaId).sort()).toEqual(enRango.map(m => m.id).sort());
+
+      // ── 5. Antigüedad: tramo por días al corte, saldo exacto, totales ──
+      const tramo = (n: number) => n <= 15 ? "0-15" : n <= 30 ? "16-30" : n <= 60 ? "31-60" : n <= 90 ? "61-90" : "90+";
+      const dias = (a: string) => Math.round((Date.parse(CORTE) - Date.parse(a)) / 86400000);
+      for (const k of [0, 3, 7]) {
+        const ab = mod.filter(m => m.c === k && saldoM(m).gt(0)), acc: Awaited<ReturnType<typeof listarAntiguedadCxc>>["filas"] = []; let tot: Awaited<ReturnType<typeof listarAntiguedadCxc>> | null = null;
+        for (let p = 1; ; p++) { const r = await medir("antiguedad_pagina", () => listarAntiguedadCxc(1, { entidadesPermitidas: [10], clienteId: cli[k].id, page: p, pageSize: 100 }, CORTE)); tot = r; acc.push(...r.filas); if (r.filas.length < 100 || acc.length >= r.totalReal) break; }
+        expect(acc.map(f => f.facturaId).sort()).toEqual(ab.map(m => m.id).sort());
+        for (const f of acc) { const m = porId.get(f.facturaId)!; expect(f.saldoPendiente).toBe(saldoM(m).toFixed(2)); expect(f.tramo, `tramo ${f.facturaId}`).toBe(tramo(dias(m.fecha))); }
+        expect(tot!.totalesPorMoneda.reduce((a, t) => a.plus(t.saldo ?? 0), D(0)).toFixed(2)).toBe(sumSaldo(ab).toFixed(2));
+        const exA = await medir("exportar_antiguedad_cliente", () => listarAntiguedadParaExportar(1, { entidadesPermitidas: [10], clienteId: cli[k].id }, CORTE)); if (!exA.ok) throw new Error(exA.error);
+        expect(exA.filas.map(f => f.facturaId).sort()).toEqual(ab.map(m => m.id).sort());
+      }
+      const tr = await medir("antiguedad_tramo", () => listarAntiguedadCxc(1, { entidadesPermitidas: [10], clienteId: k0, tramo: "90+", pageSize: 100 }, CORTE));
+      expect(tr.totalReal).toBe(m0.filter(m => saldoM(m).gt(0) && tramo(dias(m.fecha)) === "90+").length);
+
+      // ── 6. Estado de cuenta por cliente ──
+      for (let k = 0; k < NCLI; k++) {
+        const c = await b.pool.getConnection();
+        try {
+          const est = await medir("estado_cuenta", () => estadoCuentaLab(c, 1, 10, cli[k].id, "GTQ"));
+          const abiertas = mod.filter(m => m.c === k && saldoM(m).gt(0));
+          for (const m of abiertas) expect(est.facturas.find((x: { id: number }) => x.id === m.id)?.saldo, `estado de cuenta, factura ${m.id}`).toBe(saldoM(m).toFixed(2));
+        } finally { c.release(); }
+      }
+
+      // ── 7. Conciliación Facturación ↔ CxC ↔ Mayor, Diario y Libro de ventas ──
+      const sumTodos = sumSaldo(mod);
+      expect((await s1201()).minus(base.saldo1201).toFixed(2), `delta 1201; ND/NC/anticipos/compensaciones ${JSON.stringify(mod.filter(m => !m.notas.eq(0) || !m.ant.eq(0) || !m.comp.eq(0)).map(m => [m.id, m.notas, m.ant, m.comp]))}`).toBe(sumTodos.toFixed(2));   // delta del saldo de Clientes (exacto, sin redondeo) = Σ saldos del modelo
+      const dMayor = await medir("mayor_clientes_por_mes", mayorMes);
+      for (let i = 0; i < 4; i++) { const [d, h] = meses[i]; const esperado = mod.filter(m => m.fecha >= d && m.fecha <= h).reduce((a, m) => a.plus(m.total), D(0)); expect(dMayor[i].debe.minus(base.mayor[i].debe).toFixed(2), `Mayor Clientes ${d}`).toBe(esperado.toFixed(2)); expect(dMayor[i].lineas).toBeLessThan(5000); }
+      const finalMayor = D(dMayor[4].final), finalBase = D(base.mayor[4].final);
+      expect(finalMayor.minus(finalBase).toFixed(2), "saldo final del Mayor de Clientes (delta)").toBe(sumTodos.toFixed(2));
+      const diarioR = await libroDiario(1, 10, RANGO);
+      expect(diarioR.totalAsientos - base.diario).toBe(mod.length);
+      expect(diarioR.totalesRango.asientosDescuadrados).toBe(0); expect(diarioR.totalesRango.diferencia).toBe("0.00");
+      const vistos = new Set<number>(); const paginas = Math.ceil(diarioR.totalAsientos / 100);
+      for (let p = 1; p <= paginas; p++) { const pg = await medir("diario_pagina", () => libroDiario(1, 10, { ...RANGO, page: p })); for (const a of pg.asientos) { expect(vistos.has(a.id)).toBe(false); vistos.add(a.id); expect(a.cuadra).toBe(true); } }
+      expect(vistos.size).toBe(diarioR.totalAsientos);
+      const diarioTodo = await medir("diario_todo", () => libroDiario(1, 10, {})); expect(diarioTodo.totalesRango.asientosDescuadrados).toBe(0);
+      const lv = await medir("libro_ventas", () => libroVentas(1, RANGO.desde, RANGO.hasta));
+      expect(lv.totales.documentos - base.ventas.documentos).toBe(mod.length);
+      expect(D(lv.totales.total).minus(base.ventas.total).toFixed(2)).toBe(mod.reduce((a, m) => a.plus(m.total), D(0)).toFixed(2));
+      expect(D(lv.totales.base).plus(lv.totales.iva).toFixed(2)).toBe(D(lv.totales.total).toFixed(2));
+      expect(csvLibro(lv).split("\n").length).toBeGreaterThan(mod.length);
+
+      // ── 8. Aislamiento por entidad/empresa ──
+      expect((await listarCuentasPorCobrar(1, { vista: "historial", entidadesPermitidas: [11], clienteId: k0 })).totalReal).toBe(0);
+      expect((await listarCuentasPorCobrar(2, { vista: "historial", entidadesPermitidas: [20], clienteId: k0 })).totalReal).toBe(0);
+      expect((await listarAntiguedadCxc(1, { entidadesPermitidas: [11], clienteId: k0 }, CORTE)).totalReal).toBe(0);
+      expect((await libroDiario(1, 11, RANGO)).totalAsientos).toBe(base.diario11);
+      const c2 = await b.pool.getConnection(); try { expect((await estadoCuentaLab(c2, 1, 11, k0, "GTQ")).facturas).toHaveLength(0); } finally { c2.release(); }
+
+      const resumen = { facturas: mod.length, clientes: NCLI, cobros: nCob, anticipos: anticipos.length, notas: notas.length, compensaciones: nComp, carga_ms: tCarga, cobros_ms: tCobros, max_ms: med, promedio_ms: Object.fromEntries(Object.entries(tiempos).map(([k, v]) => [k, Math.round(v.reduce((a, x) => a + x, 0) / v.length)])),
+        nota: "volumen sintético configurable; NO es el de Milenium; una sola entidad emisora (10) con aislamiento comprobado contra la entidad 11 y la empresa 2" };
+      process.stdout.write("E01_RESULTADO " + JSON.stringify(resumen) + "\n");
+      if (process.env.E01_SALIDA) writeFileSync(process.env.E01_SALIDA, JSON.stringify(resumen, null, 2));
+      if (umbral > 0) for (const [k, v] of Object.entries(med)) expect(v, k).toBeLessThanOrEqual(umbral);
+    } finally {
+      cliente = clienteExt; clienteTms = clienteTmsExt;
+      if (nitProv5) await q("UPDATE compras_proveedores SET nit=? WHERE id=5 AND empresa_id=1", [nitProv5]);
+      if (notasPrev === undefined) delete process.env.MIL_CXC_NOTAS_CONTABLES_LAB; else process.env.MIL_CXC_NOTAS_CONTABLES_LAB = notasPrev;
+      if (compPrev === undefined) delete process.env.MIL_CXC_COMPENSACIONES_LAB; else process.env.MIL_CXC_COMPENSACIONES_LAB = compPrev;
+    }
+  }, 7200000);
 });

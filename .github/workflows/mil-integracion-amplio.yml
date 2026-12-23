@@ -37,7 +37,7 @@ jobs:
           if-no-files-found: warn
   instalacion-consolidada:
     runs-on: ubuntu-24.04
-    timeout-minutes: 20
+    timeout-minutes: 50
     services:
       mariadb:
         image: mirror.gcr.io/library/mariadb:11.8.9@sha256:e1d5495f445654134f226f55a41ce0da227116f6f27f283101f405c794d841fc
@@ -75,6 +75,24 @@ jobs:
           CONS_DB_PORT: '3415'
           CONS_EXIGIR_11_8_9: 'SI'
         run: npx vitest run src/lib/contabilidad/consolidacion/recorridos-consolidados.db.test.ts --no-file-parallelism
+      - name: Volumen E01/R05 — 5,000 facturas sintéticas, 12 clientes, cobros/anticipos/notas/compensaciones/reversos (MariaDB 11.8.9 desechable; NO es el volumen de Milenium)
+        env:
+          CONS_E2E: 'SI'
+          CONS_DB_HOST: '127.0.0.1'
+          CONS_DB_PORT: '3415'
+          CONS_EXIGIR_11_8_9: 'SI'
+          MIL06_ESTADOS_LAB: 'si'
+          E01_FACTURAS: '5000'
+          E01_CLIENTES: '12'
+          E01_MAX_MS: '10000'   # guarda holgada por consulta (medido localmente: < 200 ms); 0 = solo medir
+          E01_SALIDA: ${{ runner.temp }}/e01-resultado.json
+        run: npx vitest run src/lib/contabilidad/consolidacion/recorridos-consolidados.db.test.ts --no-file-parallelism
+      - if: always()
+        uses: actions/upload-artifact@v4.6.2
+        with:
+          name: volumen-e01-resultado
+          path: ${{ runner.temp }}/e01-resultado.json
+          if-no-files-found: ignore
 
   navegador-consolidado:
     name: navegador-consolidado (${{ matrix.grupo }})
