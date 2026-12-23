@@ -23,6 +23,7 @@ describe("listarDisponibilidadVehiculos — tipoUnidad con fallback", () => {
   it("con la columna migrada: expone tipoUnidad normalizado (TC / CABEZAL / VEHICULO)", async () => {
     vi.mocked(query).mockImplementation((async (sql: string) => {
       if (String(sql).includes("FROM flota_viajes")) return [];
+      if (String(sql).includes("information_schema")) return [];   // detección vigente de esquema opcional (fusiones/identidad física): ausente
       return [{ ...FILA, tipo_unidad: "TC" }, { ...FILA, id: 2, placa: "C-123ABC", tipo_unidad: "cabezal" }, { ...FILA, id: 3, placa: "P-1", tipo_unidad: null }];
     }) as never);
     const r = await listarDisponibilidadVehiculos(7);
@@ -33,6 +34,7 @@ describe("listarDisponibilidadVehiculos — tipoUnidad con fallback", () => {
     vi.mocked(query).mockImplementation((async (sql: string) => {
       const s = String(sql);
       if (s.includes("FROM flota_viajes")) return [];
+      if (s.includes("information_schema")) return [];   // detección vigente de esquema opcional (fusiones/identidad física): ausente
       if (s.includes("v.tipo_unidad")) throw new Error("Unknown column 'v.tipo_unidad'");
       if (s.includes("flota_vehiculo_acceso")) return [{ ...FILA }, { ...FILA, id: 9, placa: "COMPARTIDA", compartido: 1, empresa_id: 8 }];
       throw new Error("no debería caer al fallback de solo-propias");

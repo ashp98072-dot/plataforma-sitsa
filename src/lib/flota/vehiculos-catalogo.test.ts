@@ -59,5 +59,6 @@ it("catálogo diagnostica exclusivamente filas accesibles, parametriza tenant y 
   expect(result.vehiculos.map(v => v.id)).toEqual([7, 9]);
   expect(result.vehiculos.map(v => (v as { propia?: boolean }).propia)).toEqual([true, false]); // procedencia para distinguir placas repetidas
   expect(result.diagnosticoVehiculos).toEqual({ idsRepetidos: [7], posiblesDuplicados: [{ placa: "C035BXR", ids: [7, 9] }] });
-  expect(query).toHaveBeenCalledTimes(3);
+  expect(query).toHaveBeenCalledTimes(5); // las 3 consultas del catálogo + 2 detecciones de esquema opcional (fusiones e identidad física), ambas de solo lectura
+  expect(vi.mocked(query).mock.calls.filter(c => /FROM flota_vehiculos\b/.test(String(c[0])) && !/information_schema/.test(String(c[0])))).toHaveLength(1); // un único acceso al catálogo de vehículos (sin consultar otros)
 });
