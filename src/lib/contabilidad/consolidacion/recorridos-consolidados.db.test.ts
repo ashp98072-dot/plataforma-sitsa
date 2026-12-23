@@ -151,10 +151,12 @@ const clave = (p: string) => `${p}-${String(++nClave).padStart(6, "0")}-${random
 
 describe.skipIf(!habilitado)("MIL-CONSOL-01 E: recorridos de negocio sobre el esquema consolidado", () => {
   beforeAll(async () => {
+    process.env.MIL_CXC_NOTAS_EXIGIR_ASIENTO = "no";   // CIERRE-01: perfil «solo cartera heredado» identificado para los recorridos E5/P4; el perfil estricto sin esta marca EXIGE asiento (ver P0-B)
     process.env.MIL_CXC_EXIGIR_CONTABILIZADA_LAB = "si";   // MIL-CONSOL-20: todo el recorrido consolidado corre bajo la guarda de elegibilidad
     const db = nuevoNombreBase();
     process.env.MIL04_LAB = "aislado-3407"; process.env.MIL04_DB = db; process.env.MIL06_ESTADOS_LAB = "si"; process.env.MIL07_CXP_ANTICIPOS_LAB = "si";
     b = await montarBase(db); state.pool = b.pool;
+    if (process.env.CONS_BASE_ARCHIVO) (await import("node:fs")).writeFileSync(process.env.CONS_BASE_ARCHIVO, db);   // R09: nombre de la base desechable conservada (CONS_CONSERVAR=SI) para respaldarla
     await guardarClasificacion(1, "t", CA, [{ cuentaId: await cc(A, "5101"), grupo: "GASTO", seccion: "Operación" }, { cuentaId: await cc(A, "2101"), grupo: "PASIVO", seccion: "Operación" }, { cuentaId: await cc(A, "2301"), grupo: "PASIVO", seccion: "Operación" }]);
     await configurarRol(1, CA, "GASTOS_OPERATIVOS", await cc(A, "5101")); await configurarRol(1, CA, "PROVEEDORES", await cc(A, "2101")); await configurarRol(1, CA, "RECEPCIONES_POR_FACTURAR", await cc(A, "2301")); await configurarRol(1, CA, "BANCOS", await cc(A, "1101"));
     await b.pool.query("INSERT INTO cont_cuentas_rol (empresa_id,entidad_id,cuenta_id,rol) VALUES (1,10,?,'TRANSITO_BANCARIO')", [await cc(A, "1105")]);
@@ -2447,7 +2449,11 @@ describe.skipIf(!habilitado)("MIL-CONSOL-01 E: recorridos de negocio sobre el es
       process.env.MIL_CXC_NOTAS_EXIGIR_ASIENTO = "si";
       await expect(aplicarEfectoNotaLab(1, CA, Number(efDe(nc.id).id))).rejects.toMatchObject({ codigo: "NOTA_SIN_POLITICA" });
       expect(await dom()).toEqual(d0);
+      // 1b. Perfil estricto SIN marca explícita: también exige asiento (efecto contable obligatorio)
       delete process.env.MIL_CXC_NOTAS_EXIGIR_ASIENTO;
+      await expect(aplicarEfectoNotaLab(1, CA, Number(efDe(nc.id).id))).rejects.toMatchObject({ codigo: "NOTA_SIN_POLITICA" });
+      expect(await dom()).toEqual(d0);
+      process.env.MIL_CXC_NOTAS_EXIGIR_ASIENTO = "no";
       // 2. Política apagada, sin exigir: efecto SOLO cartera, informado como tal y clasificado (no residuo)
       const r = await aplicarEfectoNotaLab(1, CA, Number(efDe(nc.id).id));
       expect(r).toMatchObject({ saldo: "920.00", contabilizado: false, repetido: false });
@@ -2480,7 +2486,7 @@ describe.skipIf(!habilitado)("MIL-CONSOL-01 E: recorridos de negocio sobre el es
       // 6. Cierre: sin efectos de nota sin asiento pendientes sobre esta factura que expliquen diferencias nuevas; residuo igual al inicial
       const c2 = await conciliacionCarteraContable(1, CA);
       expect(c2.residuoNoExplicado).toBe(c0.residuoNoExplicado);
-    } finally { delete process.env.MIL_CXC_NOTAS_CONTABLES_LAB; delete process.env.MIL_CXC_NOTAS_EXIGIR_ASIENTO; }
+    } finally { delete process.env.MIL_CXC_NOTAS_CONTABLES_LAB; process.env.MIL_CXC_NOTAS_EXIGIR_ASIENTO = "no"; }
   }, 240000);
 
   it("E12 (MIL-CONSOL-09 D): cobro REAL en USD — factura USD sintética con valor histórico acreditado (Q750), cobro por registrarCobro con liquidación Q780 (ganancia Q30) / Q720 (pérdida Q30) / misma tasa; parciales, rechazos, idempotencia, reversión conjunta y conciliación con el Mayor", async () => {

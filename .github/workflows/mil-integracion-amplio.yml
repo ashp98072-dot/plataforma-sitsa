@@ -515,3 +515,73 @@ jobs:
             artifacts/evidencia-f8
             /tmp/rep-lab/next.log
           if-no-files-found: warn
+
+  # MIL-ACEL-CIERRE-01 P0-B (R09): respaldo completo (mariadb-dump 11.8.9) del esquema consolidado con datos SINTÉTICOS → restauración en OTRA instancia independiente.
+  # Laboratorio desechable: no toca respaldos de negocio ni servidores reales; NO es recuperación acreditada de producción.
+  respaldo-restauracion-r09:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    services:
+      origen:
+        image: mirror.gcr.io/library/mariadb:11.8.9@sha256:e1d5495f445654134f226f55a41ce0da227116f6f27f283101f405c794d841fc
+        env:
+          MARIADB_ALLOW_EMPTY_ROOT_PASSWORD: '1'
+          MARIADB_ROOT_HOST: '%'
+        ports: ['3417:3306']
+        options: >-
+          --health-cmd="healthcheck.sh --connect --innodb_initialized"
+          --health-interval=5s --health-timeout=5s --health-retries=20
+      destino:
+        image: mirror.gcr.io/library/mariadb:11.8.9@sha256:e1d5495f445654134f226f55a41ce0da227116f6f27f283101f405c794d841fc
+        env:
+          MARIADB_ALLOW_EMPTY_ROOT_PASSWORD: '1'
+          MARIADB_ROOT_HOST: '%'
+        ports: ['3418:3306']
+        options: >-
+          --health-cmd="healthcheck.sh --connect --innodb_initialized"
+          --health-interval=5s --health-timeout=5s --health-retries=20
+    steps:
+      - uses: actions/checkout@v4.2.2
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4.4.0
+        with:
+          node-version: '22'
+          cache: npm
+      - run: npm ci --no-audit --no-fund
+      - name: Datos sintéticos en la instancia ORIGEN (recorridos consolidados; la base se CONSERVA)
+        env:
+          CONS_E2E: 'SI'
+          CONS_DB_PORT: '3417'
+          CONS_EXIGIR_11_8_9: 'SI'
+          CONS_CONSERVAR: 'SI'
+          CONS_BASE_ARCHIVO: ${{ runner.temp }}/r09-base.txt
+        run: npx vitest run src/lib/contabilidad/consolidacion/recorridos-consolidados.db.test.ts --no-file-parallelism
+      - name: Respaldo con el cliente 11.8.9 (docker, misma imagen) y restauración en la instancia INDEPENDIENTE (10 verificaciones)
+        env:
+          R09_ORIGEN_PORT: '3417'
+          R09_DESTINO_PORT: '3418'
+          R09_DUMP_MODO: docker
+          R09_IMAGEN: mirror.gcr.io/library/mariadb:11.8.9@sha256:e1d5495f445654134f226f55a41ce0da227116f6f27f283101f405c794d841fc
+          R09_EXIGIR_11_8_9: 'SI'
+          R09_CONSERVAR_DESTINO: 'SI'
+          R09_SALIDA: ${{ runner.temp }}/r09
+        run: |
+          export R09_BASE="$(cat "$RUNNER_TEMP/r09-base.txt")"
+          node scripts/ci/integracion/respaldo-restauracion-lab.mjs
+      - name: Continuidad de escritores REALES sobre la base restaurada
+        env:
+          R09_CONTINUIDAD: 'SI'
+          R09_ORIGEN_PORT: '3417'
+          R09_DESTINO_PORT: '3418'
+        run: |
+          export R09_BASE="$(cat "$RUNNER_TEMP/r09-base.txt")"
+          npx vitest run src/lib/contabilidad/consolidacion/respaldo-continuidad.db.test.ts
+      - if: always()
+        uses: actions/upload-artifact@v4.6.2
+        with:
+          name: r09-respaldo-restauracion
+          path: |
+            ${{ runner.temp }}/r09/informe.json
+            ${{ runner.temp }}/r09/respaldo.manifiesto.json
+          if-no-files-found: warn
