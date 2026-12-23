@@ -94,6 +94,8 @@
     "sql/mil-cxp-compra-contado-lab.sql",
     "sql/mil-reportes-configurables-lab.sql",
     "sql/mil-cierre-expediente-lab.sql",
+    "sql/mil-dimensiones-lab.sql",
+    "sql/mil-inventario-inicial-lab.sql",
   "sql/mil-ordenes-compra-lab.sql",
   "sql/mil-notas-reglas-fiscales-lab.sql",
   "sql/mil-caja-chica-lab.sql",

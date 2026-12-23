@@ -20,6 +20,9 @@ import { diagnosticarSegregacionLab } from "@/lib/contabilidad/segregacion-diagn
 import { prepararCompraContadoNuevaLab, activarConfigContadoLab, autorizarCompraContadoLab, conciliarCompraContadoLab, ejecutarCompraContadoLab, listarContadoLab, prepararCompraContadoLab, proponerConfigContadoLab, revertirCompraContadoLab, revocarConfigContadoLab } from "@/lib/contabilidad/cxp/compra-contado-lab";
 import { abrirExpedienteLab, actualizarItemExpedienteLab, cerrarExpedienteLab, capturarConciliacionesExpedienteLab, consultarExpedienteLab, enviarRevisionExpedienteLab, listarExpedientesLab, reabrirExpedienteLab, registrarDiferenciaExpedienteLab, resolverDiferenciaExpedienteLab, revisarExpedienteLab } from "@/lib/contabilidad/cierre-expediente-lab";
 import { archivarPlantillaReporteLab, editarPlantillaReporteLab, ejecutarPlantillaReporteLab, ejecutarReporteConfigurableLab, guardarPlantillaReporteLab, listarPlantillasReporteLab, reporteConfigurableAExcel } from "@/lib/contabilidad/reportes/reportes-configurables-lab";
+import { cambiarEstadoCatalogoInventarioLab, catalogoInventarioLab, crearItemInventarioLab, crearUbicacionInventarioLab, definirMetodoInventarioLab, entradaInventarioLab, existenciasInventarioLab, kardexInventarioLab, reversarMovimientoInventarioLab, salidaInventarioLab, trasladoInventarioLab } from "@/lib/contabilidad/inventario/inventario-lab";
+import { asociarOrigenDimensionLab, cambiarEstadoDimensionLab, crearDimensionLab, editarDimensionLab, listarDimensionesLab, retirarOrigenDimensionLab } from "@/lib/contabilidad/dimensiones/dimensiones-lab";
+import { csvRentabilidad, rentabilidadLab, xlsxRentabilidad } from "@/lib/contabilidad/rentabilidad/rentabilidad-lab";
 import { asociarEstablecimientoFacturaLab, cambiarEstadoEstablecimientoLab, consultarEstablecimientoFacturaLab, crearEstablecimientoLab, editarEstablecimientoLab, listarEstablecimientosLab } from "@/lib/facturacion/establecimientos-lab";
 import { cambiarEstadoRecurrenciaLab, crearRecurrenciaLab, generarBorradorPeriodoLab, ejecutarRecurrenciasLab, planificacionRecurrenciasLab, listarRecurrenciasLab, previsualizarPeriodoLab } from "../facturacion-recurrente-lab";
 import { crearOcLab, huellaOcParaAutorizar, listarOcLab, modificarOcLab, recibirOcLab, transicionarOcLab, vincularFacturaOcLab } from "../ordenes-compra-lab";
@@ -36,7 +39,7 @@ export async function operacionesHttp(req: Request, slug: string, ruta: string[]
   if (g.error) { g.error.headers.set("Cache-Control", NO_STORE["Cache-Control"]); return g.error as NextResponse; }
   try {
     const sp = new URL(req.url).searchParams;
-    for (const k of sp.keys()) if (!["entidad", "tipo", "hasta", "linea", "desde", "proveedor", "corte", "moneda", "formato", "rol", "factura", "facturaId", "id", "estado"].includes(k)) throw new AccesoContable("Parámetro no admitido.", 400);
+    for (const k of sp.keys()) if (!["entidad", "tipo", "hasta", "linea", "desde", "proveedor", "corte", "moneda", "formato", "rol", "factura", "facturaId", "id", "estado", "q", "vigenteEn", "itemId", "ubicacionId", "page"].includes(k)) throw new AccesoContable("Parámetro no admitido.", 400);
     const [a, b, c] = ruta;
     if (a === "catalogo" && m === "GET") return json({ catalogo: catalogoPublico() });
     const ambito = ambitoDesdeRequest(req, g.session), e = g.empresa.id;
@@ -151,6 +154,35 @@ export async function operacionesHttp(req: Request, slug: string, ruta: string[]
       if (b === "plantilla" && m === "POST") return json(await guardarPlantillaReporteLab(e, ambito, await cuerpo(req) as never), 201);
       if (b === "editar" && m === "POST") return json(await editarPlantillaReporteLab(e, ambito, await cuerpo(req) as never));
       if (b === "archivar" && m === "POST") return json(await archivarPlantillaReporteLab(e, ambito, await cuerpo(req) as never));
+    }
+    // MIL-ACEL-CIERRE-02 (A07): departamentos y proyectos configurables (laboratorio); las asociaciones son etiquetas, no partidas.
+    if (a === "dimensiones") {
+      if (!b && m === "GET") return json(await listarDimensionesLab(e, ambito, { tipo: sp.get("tipo"), estado: sp.get("estado"), vigenteEn: sp.get("vigenteEn"), q: sp.get("q") }));
+      if (!b && m === "POST") return json(await crearDimensionLab(e, ambito, await cuerpo(req)), 201);
+      if (b === "editar" && m === "POST") return json(await editarDimensionLab(e, ambito, await cuerpo(req)));
+      if (b === "estado" && m === "POST") return json(await cambiarEstadoDimensionLab(e, ambito, await cuerpo(req) as never));
+      if (b === "asociar" && m === "POST") return json(await asociarOrigenDimensionLab(e, ambito, await cuerpo(req) as never));
+      if (b === "retirar" && m === "POST") return json(await retirarOrigenDimensionLab(e, ambito, await cuerpo(req) as never));
+    }
+    // MIL-ACEL-CIERRE-02 (L01): inventario inicial de laboratorio (catálogo, existencias, kárdex, entradas/salidas/traslados/reverso). Sin partidas contables.
+    if (a === "inventario") {
+      if (!b && m === "GET") return json(await catalogoInventarioLab(e, ambito));
+      if (b === "existencias" && m === "GET") return json(await existenciasInventarioLab(e, ambito, { itemId: sp.get("itemId") || undefined, ubicacionId: sp.get("ubicacionId") || undefined }));
+      if (b === "kardex" && m === "GET") return json(await kardexInventarioLab(e, ambito, { itemId: sp.get("itemId"), ubicacionId: sp.get("ubicacionId") || undefined, desde: sp.get("desde") || undefined, hasta: sp.get("hasta") || undefined, page: sp.get("page") || undefined }));
+      if (b === "item" && m === "POST") return json(await crearItemInventarioLab(e, ambito, await cuerpo(req)), 201);
+      if (b === "ubicacion" && m === "POST") return json(await crearUbicacionInventarioLab(e, ambito, await cuerpo(req)), 201);
+      if (b === "estado" && m === "POST") return json(await cambiarEstadoCatalogoInventarioLab(e, ambito, await cuerpo(req) as never));
+      if (b === "metodo" && m === "POST") return json(await definirMetodoInventarioLab(e, ambito, await cuerpo(req) as never));
+      if (b === "entrada" && m === "POST") return json(await entradaInventarioLab(e, ambito, await cuerpo(req)), 201);
+      if (b === "salida" && m === "POST") return json(await salidaInventarioLab(e, ambito, await cuerpo(req)), 201);
+      if (b === "traslado" && m === "POST") return json(await trasladoInventarioLab(e, ambito, await cuerpo(req)), 201);
+      if (b === "reverso" && m === "POST") return json(await reversarMovimientoInventarioLab(e, ambito, await cuerpo(req) as never));
+    }
+    // MIL-ACEL-CIERRE-02 (M02): rentabilidad configurable (solo lectura; lo no atribuido se muestra aparte).
+    if (a === "rentabilidad" && m === "POST") {
+      if (!b) return json(await rentabilidadLab(e, ambito, await cuerpo(req)));
+      if (b === "excel") { const buf = await xlsxRentabilidad(await rentabilidadLab(e, ambito, await cuerpo(req))); return json({ nombre: "rentabilidad.xlsx", base64: buf.toString("base64") }); }
+      if (b === "csv") return json({ nombre: "rentabilidad.csv", contenido: csvRentabilidad(await rentabilidadLab(e, ambito, await cuerpo(req))) });
     }
     // MIL-ACEL-CIERRE-01 P0-C (A02): establecimientos/sucursales ligados a la entidad fiscal (laboratorio; códigos INTERNOS).
     if (a === "establecimientos") {

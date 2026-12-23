@@ -4867,4 +4867,159 @@ describe.skipIf(!habilitado)("MIL-CONSOL-01 E: recorridos de negocio sobre el es
     console.log("R08x tiempos (ms)", JSON.stringify(tiempos));
     if (umbral > 0) for (const [k, v] of Object.entries(tiempos)) if (!k.startsWith("escritura") && !k.startsWith("cxp_escritura")) expect(v, k).toBeLessThanOrEqual(umbral);
   }, 7200000);
+
+  it("A07 + M02 (MIL-ACEL-CIERRE-02 B2/B3): departamentos y proyectos configurables y rentabilidad sobre fuentes acreditadas — exactitud, atribución, no atribuido aparte, sin partidas extra y aislamiento", async () => {
+    const { crearDimensionLab, editarDimensionLab, cambiarEstadoDimensionLab, asociarOrigenDimensionLab, retirarOrigenDimensionLab, listarDimensionesLab } = await import("@/lib/contabilidad/dimensiones/dimensiones-lab");
+    const { rentabilidadLab, csvRentabilidad, xlsxRentabilidad } = await import("@/lib/contabilidad/rentabilidad/rentabilidad-lab");
+    const { crearCentro, asignarLinea } = await import("@/lib/contabilidad/centros-costo/centros");
+    const CA93x = { entidadId: 10, usuarioId: 93, admin: false }, CBx = { entidadId: 11, usuarioId: 91, admin: false };
+    for (const [n, cod] of [[8, "2026-08"], [9, "2026-09"], [10, "2026-10"]] as const) if (!(await conteo("cont_periodos", `entidad_id=10 AND codigo='${cod}'`))) await b.pool.query("INSERT INTO cont_periodos (empresa_id,entidad_id,ejercicio_id,codigo,orden,fecha_inicio,fecha_fin,estado,creado_por) VALUES (1,10,1,?,?,?,LAST_DAY(?),'ABIERTO',91)", [cod, n, `${cod}-01`, `${cod}-01`]);
+    const nueva = async (cod: string, nombre: string, tipo: string) => Number((await b.pool.query<ResultSetHeader>("INSERT INTO cont_cuentas(empresa_id,entidad_id,codigo,nombre,tipo) VALUES (1,10,?,?,?)", [cod, nombre, tipo]))[0].insertId);
+    const ing = await nueva("A07-ING", "A07 ingreso (sintética)", "Ingreso"), cst = await nueva("A07-CST", "A07 costo (sintética)", "Gasto"), gas = await nueva("A07-GAS", "A07 gasto (sintética)", "Gasto"), caj = await nueva("A07-CAJ", "A07 caja (sintética)", "Activo");
+    await guardarClasificacion(1, "t", CA, [{ cuentaId: ing, grupo: "INGRESO", seccion: "Ventas A07" }, { cuentaId: cst, grupo: "GASTO", seccion: "Costo A07" }, { cuentaId: gas, grupo: "GASTO", seccion: "Administración A07" }, { cuentaId: caj, grupo: "ACTIVO", seccion: "Corriente" }]);
+    const asiento = async (num: string, fecha: string, lineas: { cuentaId: number; debe: number; haber: number }[]) => { const r = await registrarAsiento(1, "u91", { numero: num, fecha, lineas }, CA); return typeof r === "number" ? r : Number((r as { id?: number; asientoId?: number }).id ?? (r as { asientoId?: number }).asientoId); };
+    // Partidas SINTÉTICAS (cantidades exactas)
+    const a1 = await asiento("A07-1", "2026-08-10", [{ cuentaId: caj, debe: 1000, haber: 0 }, { cuentaId: ing, debe: 0, haber: 1000 }]);
+    const a2 = await asiento("A07-2", "2026-08-12", [{ cuentaId: cst, debe: 400, haber: 0 }, { cuentaId: caj, debe: 0, haber: 400 }]);
+    const a3 = await asiento("A07-3", "2026-08-15", [{ cuentaId: gas, debe: 100, haber: 0 }, { cuentaId: caj, debe: 0, haber: 100 }]);
+    const a4 = await asiento("A07-4", "2026-08-20", [{ cuentaId: caj, debe: 500, haber: 0 }, { cuentaId: ing, debe: 0, haber: 500 }]);
+    const a5 = await asiento("A07-5", "2026-09-05", [{ cuentaId: caj, debe: 700, haber: 0 }, { cuentaId: ing, debe: 0, haber: 700 }]);
+    const a6 = await asiento("A07-6", "2026-10-05", [{ cuentaId: caj, debe: 50, haber: 0 }, { cuentaId: ing, debe: 0, haber: 50 }]);
+    const as0 = await conteo("cont_asientos", "empresa_id=1 AND entidad_id=10"), det0 = await conteo("cont_asiento_detalle", "empresa_id=1 AND entidad_id=10");
+    // Centro de costo reutilizado (A07 puede referenciarlo)
+    const cc = await crearCentro(1, 91, CA, { codigo: "A07-CC1", nombre: "Centro A07" }); const ccId = Number((cc as { id?: number; centroId?: number }).id ?? (cc as { centroId?: number }).centroId);
+    // 1. permisos, validaciones, duplicados y aislamiento
+    const base = { tipo: "DEPARTAMENTO", codigo: "d-ventas", descripcion: "Ventas (sintético)", vigenteDesde: "2026-08-01", vigenteHasta: "2026-09-30", centroId: ccId };
+    await expect(crearDimensionLab(1, CA93x, base)).rejects.toBeTruthy();
+    await expect(crearDimensionLab(1, CA, { ...base, vigenteDesde: "2026-10-01", vigenteHasta: "2026-09-01" })).rejects.toMatchObject({ codigo: "VIGENCIA_INVALIDA" });
+    await expect(crearDimensionLab(1, CA, { ...base, centroId: 999999 })).rejects.toMatchObject({ codigo: "CENTRO_NO_ENCONTRADO" });
+    const dep = await crearDimensionLab(1, CA, base);
+    await expect(crearDimensionLab(1, CA, base)).rejects.toMatchObject({ codigo: "CODIGO_DUPLICADO" });
+    const pro = await crearDimensionLab(1, CA, { tipo: "PROYECTO", codigo: "P-ALFA", descripcion: "Proyecto Alfa (sintético)", vigenteDesde: "2026-08-01", vigenteHasta: "2026-09-30" });
+    expect(dep.codigo).toBe("D-VENTAS");
+    // 2. edición con versión, código inmutable, historial
+    await expect(editarDimensionLab(1, CA, { dimensionId: dep.id, version: 7, ...base })).rejects.toMatchObject({ codigo: "VERSION_DESACTUALIZADA" });
+    await expect(editarDimensionLab(1, CA, { dimensionId: dep.id, version: 1, ...base, codigo: "OTRO" })).rejects.toMatchObject({ codigo: "CODIGO_INMUTABLE" });
+    await editarDimensionLab(1, CA, { dimensionId: dep.id, version: 1, ...base, descripcion: "Ventas (editado)" });
+    // 3. asociaciones: vigencia, entidad, duplicado, cambio
+    await expect(asociarOrigenDimensionLab(1, CA, { dimensionId: pro.id, origenTipo: "ASIENTO", origenId: a6 })).rejects.toMatchObject({ codigo: "FUERA_DE_VIGENCIA" });
+    await expect(asociarOrigenDimensionLab(1, CBx, { dimensionId: pro.id, origenTipo: "ASIENTO", origenId: a1 })).rejects.toBeTruthy();   // otra entidad: ni la dimensión ni el asiento existen allí
+    for (const a of [a1, a2, a5]) await asociarOrigenDimensionLab(1, CA, { dimensionId: pro.id, origenTipo: "ASIENTO", origenId: a });
+    for (const a of [a1, a2, a3]) await asociarOrigenDimensionLab(1, CA, { dimensionId: dep.id, origenTipo: "ASIENTO", origenId: a });
+    expect((await asociarOrigenDimensionLab(1, CA, { dimensionId: pro.id, origenTipo: "ASIENTO", origenId: a1 })).repetido).toBe(true);
+    await expect(editarDimensionLab(1, CA, { dimensionId: pro.id, version: 1, tipo: "PROYECTO", codigo: "P-ALFA", descripcion: "Proyecto Alfa", vigenteDesde: "2026-08-01", vigenteHasta: "2026-08-31" })).rejects.toMatchObject({ codigo: "VIGENCIA_CONFLICTO" });   // a5 es de septiembre
+    // 4. NINGUNA partida adicional por asociar
+    expect(await conteo("cont_asientos", "empresa_id=1 AND entidad_id=10")).toBe(as0); expect(await conteo("cont_asiento_detalle", "empresa_id=1 AND entidad_id=10")).toBe(det0);
+    const lst = await listarDimensionesLab(1, CA, { tipo: "PROYECTO" });
+    expect(lst.dimensiones.map(d => d.codigo)).toEqual(["P-ALFA"]); expect(lst.dimensiones[0].asientos).toBe(3); expect(lst.historial.length).toBeGreaterThan(2);
+    expect((await listarDimensionesLab(1, CA, { vigenteEn: "2026-12-01" })).dimensiones).toHaveLength(0);   // fuera de vigencia
+    await expect(listarDimensionesLab(1, CA93x)).rejects.toBeTruthy();
+    // 5. M02 por PROYECTO: Alfa agosto = ingresos 1,000.00, costos 400.00 (sección elegida), gastos 0.00, resultado 600.00, margen 60.00 %
+    const cfg = { agrupar: "PROYECTO", periodo: { desde: "2026-08-01", hasta: "2026-08-31" }, comparar: { desde: "2026-09-01", hasta: "2026-09-30" }, costoSecciones: ["Costo A07"] };
+    const r = await rentabilidadLab(1, CA, cfg);
+    const alfa = r.periodos[0].grupos.find(g => g.codigo === "P-ALFA")!;
+    expect([alfa.ingresos, alfa.costos, alfa.gastos, alfa.resultado, alfa.margenPct]).toEqual(["1000.00", "400.00", "0.00", "600.00", "60.00"]);
+    expect(r.periodos[1].grupos.find(g => g.codigo === "P-ALFA")!.ingresos).toBe("700.00");
+    for (const p of r.periodos) { expect(p.conciliacion.conciliado).toBe(true); expect(p.conciliacion.gruposMasSinAtribuirIgualTotal).toBe(true); }
+    expect(r.periodos[0].sinAtribuir!.ingresos).toBe(new Decimal(r.periodos[0].total.ingresos).minus(1000).toFixed(2));   // lo no atribuido (A07-4 y demás) queda aparte, sin repartir
+    expect(Number(r.periodos[0].sinAtribuir!.ingresos)).toBeGreaterThanOrEqual(500);
+    expect(r.comparacion).not.toBeNull();
+    // sin elegir secciones de costo, todo es gasto
+    const r0 = await rentabilidadLab(1, CA, { ...cfg, costoSecciones: [], comparar: undefined });
+    expect(r0.periodos[0].grupos.find(g => g.codigo === "P-ALFA")!.costos).toBe("0.00"); expect(r0.periodos[0].grupos.find(g => g.codigo === "P-ALFA")!.gastos).toBe("400.00");
+    // 6. por DEPARTAMENTO: Ventas agosto = 1,000 − 400 − 100 = 500.00
+    const rd = await rentabilidadLab(1, CA, { ...cfg, agrupar: "DEPARTAMENTO", comparar: undefined });
+    const ven = rd.periodos[0].grupos.find(g => g.codigo === "D-VENTAS")!; expect([ven.ingresos, ven.costos, ven.gastos, ven.resultado]).toEqual(["1000.00", "400.00", "100.00", "500.00"]); expect(rd.periodos[0].conciliacion.conciliado).toBe(true);
+    // 7. por CENTRO: la asignación explícita de la línea de ingreso del asiento 1 al centro
+    const lin = (await q("SELECT id FROM cont_asiento_detalle WHERE asiento_id=? AND cuenta_id=?", [a1, ing]))[0].id;
+    await asignarLinea(1, 91, CA, lin, { asignaciones: [{ centroId: ccId, monto: "1000.00" }] });
+    const rc = await rentabilidadLab(1, CA, { ...cfg, agrupar: "CENTRO", comparar: undefined });
+    expect(rc.periodos[0].grupos.find(g => g.codigo === "A07-CC1")!.ingresos).toBe("1000.00"); expect(rc.periodos[0].conciliacion.conciliado).toBe(true);
+    // 8. por ENTIDAD, exportaciones y aislamiento
+    const re = await rentabilidadLab(1, CA, { ...cfg, agrupar: "ENTIDAD", comparar: undefined }); expect(re.periodos[0].sinAtribuir).toBeNull(); expect(re.periodos[0].conciliacion.conciliado).toBe(true);
+    expect(csvRentabilidad(r)).toContain("P-ALFA"); expect((await xlsxRentabilidad(r)).length).toBeGreaterThan(1000);
+    await expect(rentabilidadLab(1, CA93x, cfg)).rejects.toBeTruthy();
+    await expect(rentabilidadLab(1, CA, { ...cfg, agrupar: "OTRO" })).rejects.toMatchObject({ codigo: "CONFIGURACION_INVALIDA" });
+    await expect(rentabilidadLab(1, CA, { ...cfg, periodo: { desde: "2026-09-01", hasta: "2026-08-01" } })).rejects.toBeTruthy();
+    expect((await rentabilidadLab(1, CBx, { ...cfg, comparar: undefined })).periodos[0].grupos).toHaveLength(0);   // otra entidad: sin proyectos ni importes de la entidad 10
+    // 9. retirar, inactivar y que la dimensión inactiva no admita nuevos orígenes
+    expect((await retirarOrigenDimensionLab(1, CA, { dimensionId: pro.id, origenTipo: "ASIENTO", origenId: a5 })).retirado).toBe(true);
+    await expect(cambiarEstadoDimensionLab(1, CA, { dimensionId: pro.id, accion: "INACTIVAR", version: 1, motivo: "x" })).rejects.toMatchObject({ codigo: "MOTIVO_OBLIGATORIO" });
+    await cambiarEstadoDimensionLab(1, CA, { dimensionId: pro.id, accion: "INACTIVAR", version: 1, motivo: "Proyecto cerrado (sintético)" });
+    await expect(asociarOrigenDimensionLab(1, CA, { dimensionId: pro.id, origenTipo: "ASIENTO", origenId: a4 })).rejects.toMatchObject({ codigo: "DIMENSION_INACTIVA" });
+    await expect(b.pool.query("DELETE FROM cont_dimension_lab WHERE id=?", [pro.id])).rejects.toBeTruthy();
+    await expect(b.pool.query("UPDATE cont_dimension_hist_lab SET accion='X' WHERE dimension_id=?", [pro.id])).rejects.toBeTruthy();
+    expect(await conteo("cont_asientos", "empresa_id=1 AND entidad_id=10")).toBe(as0);
+  }, 120000);
+
+  it("L01 (MIL-ACEL-CIERRE-02 B4): inventario inicial de laboratorio — promedio y PEPS, entradas/salidas/traslados, kárdex, reverso, duplicados, inventario negativo y concurrencia, sin partidas contables", async () => {
+    const X = await import("@/lib/contabilidad/inventario/inventario-lab");
+    const CA93y = { entidadId: 10, usuarioId: 93, admin: false }, CBy = { entidadId: 11, usuarioId: 91, admin: false };
+    const asientos0 = await conteo("cont_asientos", "empresa_id=1");
+    const k = (n: string) => `inv-${n}-${Math.random().toString(16).slice(2, 10)}`.padEnd(16, "0");
+    const ex = async (am: typeof CA, item: number) => (await X.existenciasInventarioLab(1, am, { itemId: item })).existencias.map(e => ({ u: e.ubicacionId, c: e.cantidad, v: e.valor, ok: e.conciliadoConLibro }));
+    // ── PROMEDIO en la entidad 10 ──
+    await expect(X.crearItemInventarioLab(1, CA93y, { codigo: "I-1", descripcion: "x", unidad: "KG" })).rejects.toBeTruthy();
+    const i1 = (await X.crearItemInventarioLab(1, CA, { codigo: "inv-prom", descripcion: "Artículo sintético promedio", unidad: "kg" })).id;
+    await expect(X.crearItemInventarioLab(1, CA, { codigo: "INV-PROM", descripcion: "otra", unidad: "KG" })).rejects.toMatchObject({ codigo: "CODIGO_DUPLICADO" });
+    const u1 = (await X.crearUbicacionInventarioLab(1, CA, { codigo: "BOD-1", descripcion: "Bodega sintética 1" })).id, u2 = (await X.crearUbicacionInventarioLab(1, CA, { codigo: "BOD-2", descripcion: "Bodega sintética 2" })).id;
+    expect((await X.catalogoInventarioLab(1, CA)).metodo).toBe("PROMEDIO");
+    const e1 = await X.entradaInventarioLab(1, CA, { itemId: i1, ubicacionId: u1, cantidad: "100", costoUnitario: "10.00", fecha: "2026-12-01", clave: k("e1"), referencia: "SALDO-INICIAL" });
+    await X.entradaInventarioLab(1, CA, { itemId: i1, ubicacionId: u1, cantidad: "50", costoUnitario: "16.00", fecha: "2026-12-02", clave: k("e2") });
+    expect(await ex(CA, i1)).toEqual([{ u: u1, c: "150.000", v: "1800.00", ok: true }]);
+    const claveS = k("s1"), s1 = await X.salidaInventarioLab(1, CA, { itemId: i1, ubicacionId: u1, cantidad: "30", fecha: "2026-12-03", clave: claveS });
+    expect(s1.valor).toBe("360.00");   // 30 × (1,800 / 150)
+    const rep = await X.salidaInventarioLab(1, CA, { itemId: i1, ubicacionId: u1, cantidad: "30", fecha: "2026-12-03", clave: claveS });
+    expect(rep).toMatchObject({ repetido: true, movimientoId: s1.movimientoId });
+    await expect(X.salidaInventarioLab(1, CA, { itemId: i1, ubicacionId: u1, cantidad: "31", fecha: "2026-12-03", clave: claveS })).rejects.toMatchObject({ codigo: "CLAVE_REUTILIZADA" });
+    await expect(X.salidaInventarioLab(1, CA, { itemId: i1, ubicacionId: u1, cantidad: "500", fecha: "2026-12-03", clave: k("neg") })).rejects.toMatchObject({ codigo: "INVENTARIO_NEGATIVO" });
+    expect(await ex(CA, i1)).toEqual([{ u: u1, c: "120.000", v: "1440.00", ok: true }]);
+    await expect(X.salidaInventarioLab(1, CA, { itemId: i1, ubicacionId: u1, cantidad: "0", fecha: "2026-12-03", clave: k("cero") })).rejects.toMatchObject({ codigo: "CANTIDAD_INVALIDA" });
+    const t1 = await X.trasladoInventarioLab(1, CA, { itemId: i1, origenId: u1, destinoId: u2, cantidad: "20", fecha: "2026-12-04", clave: k("t1") });
+    expect(await ex(CA, i1)).toEqual([{ u: u1, c: "100.000", v: "1200.00", ok: true }, { u: u2, c: "20.000", v: "240.00", ok: true }]);
+    await expect(X.trasladoInventarioLab(1, CA, { itemId: i1, origenId: u1, destinoId: u1, cantidad: "1", fecha: "2026-12-04", clave: k("t0") })).rejects.toMatchObject({ codigo: "TRASLADO_MISMA_UBICACION" });
+    await expect(X.definirMetodoInventarioLab(1, CA, { metodo: "PEPS" })).rejects.toMatchObject({ codigo: "METODO_BLOQUEADO" });
+    // reversos: salida → restituye; traslado → ambos; entrada → solo si hay existencias; una sola vez
+    await X.reversarMovimientoInventarioLab(1, CA, { movimientoId: s1.movimientoId, motivo: "Salida registrada por error", clave: k("r1"), fecha: "2026-12-05" });
+    await expect(X.reversarMovimientoInventarioLab(1, CA, { movimientoId: s1.movimientoId, motivo: "Segundo intento", clave: k("r1b") })).rejects.toMatchObject({ codigo: "YA_REVERSADO" });
+    await expect(X.reversarMovimientoInventarioLab(1, CA, { movimientoId: s1.movimientoId, motivo: "x", clave: k("r1c") })).rejects.toMatchObject({ codigo: "MOTIVO_OBLIGATORIO" });
+    expect(await ex(CA, i1)).toEqual([{ u: u1, c: "130.000", v: "1560.00", ok: true }, { u: u2, c: "20.000", v: "240.00", ok: true }]);
+    const rt = await X.reversarMovimientoInventarioLab(1, CA, { movimientoId: t1.movimientoEntradaId, motivo: "Traslado a la bodega equivocada", clave: k("r2"), fecha: "2026-12-05" });
+    expect(rt.reversados).toBe(2);
+    expect(await ex(CA, i1)).toEqual([{ u: u1, c: "150.000", v: "1800.00", ok: true }, { u: u2, c: "0.000", v: "0.00", ok: true }]);
+    await X.reversarMovimientoInventarioLab(1, CA, { movimientoId: e1.movimientoId, motivo: "Saldo inicial mal digitado", clave: k("r3"), fecha: "2026-12-05" });
+    expect((await ex(CA, i1))[0]).toMatchObject({ u: u1, c: "50.000", v: "800.00" });
+    await expect(X.reversarMovimientoInventarioLab(1, CA93y, { movimientoId: e1.movimientoId, motivo: "Sin autorización", clave: k("r4") })).rejects.toBeTruthy();
+    // kárdex con saldo corrido y trazabilidad
+    const kx = await X.kardexInventarioLab(1, CA, { itemId: i1 });
+    expect(kx.total).toBe(kx.movimientos.length); expect(kx.movimientos.some(m => m.tipo === "REVERSO" && m.reversoDe != null)).toBe(true);
+    const porUb = (u: number) => kx.movimientos.filter(m => m.ubicacionId === u).at(-1)!; expect([porUb(u1).saldoCantidad, porUb(u1).saldoValor]).toEqual(["50.000", "800.00"]);
+    // concurrencia: 5 salidas de 30 sobre 50 → exactamente una
+    const res = await Promise.allSettled([1, 2, 3, 4, 5].map(n => X.salidaInventarioLab(1, CA, { itemId: i1, ubicacionId: u1, cantidad: "30", fecha: "2026-12-06", clave: k(`c${n}`) })));
+    expect(res.filter(r => r.status === "fulfilled")).toHaveLength(1); expect(res.filter(r => r.status === "rejected").every(r => (r as PromiseRejectedResult).reason?.codigo === "INVENTARIO_NEGATIVO")).toBe(true);
+    expect((await ex(CA, i1))[0]).toMatchObject({ c: "20.000", v: "320.00", ok: true });
+    // libro insert-only
+    await expect(b.pool.query("UPDATE inv_mov_lab SET cantidad=1 WHERE id=?", [e1.movimientoId])).rejects.toBeTruthy(); await expect(b.pool.query("DELETE FROM inv_mov_lab WHERE id=?", [e1.movimientoId])).rejects.toBeTruthy();
+    // aislamiento: la entidad 11 no ve ni usa el artículo de la 10
+    expect((await X.catalogoInventarioLab(1, CBy)).items).toHaveLength(0);
+    await expect(X.entradaInventarioLab(1, CBy, { itemId: i1, ubicacionId: u1, cantidad: "1", costoUnitario: "1", fecha: "2026-12-01", clave: k("x") })).rejects.toMatchObject({ codigo: "ITEM_NO_ENCONTRADO" });
+    // ── PEPS en la entidad 11 ──
+    expect((await X.definirMetodoInventarioLab(1, CBy, { metodo: "PEPS" })).metodo).toBe("PEPS");
+    const i2 = (await X.crearItemInventarioLab(1, CBy, { codigo: "INV-PEPS", descripcion: "Artículo sintético PEPS", unidad: "UN" })).id, v1 = (await X.crearUbicacionInventarioLab(1, CBy, { codigo: "BOD-1", descripcion: "B1" })).id, v2 = (await X.crearUbicacionInventarioLab(1, CBy, { codigo: "BOD-2", descripcion: "B2" })).id;
+    const p1 = await X.entradaInventarioLab(1, CBy, { itemId: i2, ubicacionId: v1, cantidad: "10", costoUnitario: "5.00", fecha: "2026-12-01", clave: k("p1") });
+    const p2 = await X.entradaInventarioLab(1, CBy, { itemId: i2, ubicacionId: v1, cantidad: "10", costoUnitario: "7.00", fecha: "2026-12-02", clave: k("p2") });
+    const ps = await X.salidaInventarioLab(1, CBy, { itemId: i2, ubicacionId: v1, cantidad: "15", fecha: "2026-12-03", clave: k("ps") });
+    expect(ps.valor).toBe("85.00");   // 10 × 5 + 5 × 7
+    await expect(X.reversarMovimientoInventarioLab(1, CBy, { movimientoId: p2.movimientoId, motivo: "Capa consumida", clave: k("pr0") })).rejects.toMatchObject({ codigo: "CAPA_CONSUMIDA" });
+    await X.reversarMovimientoInventarioLab(1, CBy, { movimientoId: ps.movimientoId, motivo: "Salida de prueba reversada", clave: k("pr1"), fecha: "2026-12-04" });
+    expect(await ex(CBy, i2)).toEqual([{ u: v1, c: "20.000", v: "120.00", ok: true }]);
+    await X.reversarMovimientoInventarioLab(1, CBy, { movimientoId: p2.movimientoId, motivo: "Entrada de prueba reversada", clave: k("pr2"), fecha: "2026-12-04" });
+    await X.entradaInventarioLab(1, CBy, { itemId: i2, ubicacionId: v1, cantidad: "10", costoUnitario: "7.00", fecha: "2026-12-05", clave: k("p3") });
+    const pt = await X.trasladoInventarioLab(1, CBy, { itemId: i2, origenId: v1, destinoId: v2, cantidad: "12", fecha: "2026-12-06", clave: k("pt") });
+    expect(pt.valor).toBe("64.00");   // 10 × 5 + 2 × 7: el traslado conserva el costo por capa
+    const pd = await X.salidaInventarioLab(1, CBy, { itemId: i2, ubicacionId: v2, cantidad: "11", fecha: "2026-12-07", clave: k("pd") });
+    expect(pd.valor).toBe("57.00");   // 10 × 5 + 1 × 7 en el destino
+    expect(await ex(CBy, i2)).toEqual([{ u: v1, c: "8.000", v: "56.00", ok: true }, { u: v2, c: "1.000", v: "7.00", ok: true }]);
+    expect(await conteo("cont_asientos", "empresa_id=1")).toBe(asientos0);   // ninguna partida contable
+  }, 120000);
 });

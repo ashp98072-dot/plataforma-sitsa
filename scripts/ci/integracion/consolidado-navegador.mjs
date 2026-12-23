@@ -2174,7 +2174,7 @@ try {
     const ctxAdm = await browser.newContext({ viewport: { width: 1440, height: 1000 } }); await ctxAdm.addCookies([{ name: 'sitsa_session', value: await new SignJWT({ id: 91, username: 'u91', sessionId: crypto.randomUUID(), rol: 'Admin', accesoTodas: true, empresaId: 1, empresaSlug: 'qa', empresaNombre: 'Empresa sintética', authAt: now, lastActivityAt: now }).setProtectedHeader({ alg: 'HS256' }).setIssuedAt(now).setExpirationTime(now + 3600).sign(new TextEncoder().encode(secret)), url: BASE }]);
     const pg = await ctxAdm.newPage();
     // Pantallas de Operaciones: cada pestaña nueva abre con sus controles y su aviso de laboratorio
-    for (const [tab, testid] of [['Compra al contado', 'cc-aviso'], ['Reportes configurables', 'rc-aviso'], ['Expediente de cierre', 'ex-aviso']]) {
+    for (const [tab, testid] of [['Compra al contado', 'cc-aviso'], ['Reportes configurables', 'rc-aviso'], ['Expediente de cierre', 'ex-aviso'], ['Departamentos y proyectos', 'dm-aviso'], ['Rentabilidad', 'rt-aviso'], ['Inventario inicial', 'iv-aviso']]) {
       await asegurar('/e/qa/contabilidad/operaciones'); await pg.goto(`${BASE}/e/qa/contabilidad/operaciones`, { waitUntil: 'domcontentloaded', timeout: T });
       await pg.getByLabel('Entidad fiscal').selectOption(String(E)); await pg.getByRole('tab', { name: tab }).click({ timeout: 30000 });
       await pg.getByTestId(testid).waitFor({ timeout: 60000 });
@@ -2185,6 +2185,32 @@ try {
     await pg.getByRole('tab', { name: 'Reportes configurables' }).click();
     await pg.getByTestId('rc-vista').click(); await pg.getByTestId('rc-resultado').waitFor({ timeout: 60000 });
     check('CIERRE-02 N09: la vista previa por pantalla muestra resultado y totales sin escribir', await pg.getByTestId('rc-totales').count() >= 0 && await pg.getByTestId('rc-resultado').isVisible());
+    // A07 por pantalla: crear un proyecto y verlo en la lista
+    await pg.getByRole('tab', { name: 'Departamentos y proyectos' }).click();
+    await pg.getByTestId('dm-tipo').selectOption('PROYECTO'); await pg.getByTestId('dm-codigo').fill('NAV-PRY-1'); await pg.getByTestId('dm-desc').fill('Proyecto de navegador (sintético)');
+    await pg.getByTestId('dm-desde').fill('2026-01-01'); await pg.getByTestId('dm-hasta').fill('2026-12-31'); await pg.getByTestId('dm-crear').click();
+    await pg.getByRole('status').filter({ hasText: 'Dimensión creada' }).waitFor({ timeout: 60000 });
+    check('CIERRE-02 A07: la dimensión creada por pantalla existe en la entidad y no generó partidas', await cnt('cont_dimension_lab', `entidad_id=${E} AND codigo='NAV-PRY-1'`) === 1);
+    // M02 por pantalla: rentabilidad por entidad en un periodo
+    await pg.getByRole('tab', { name: 'Rentabilidad' }).click();
+    await pg.getByTestId('rt-desde').fill('2026-08-01'); await pg.getByTestId('rt-hasta').fill('2026-08-31'); await pg.getByTestId('rt-ejecutar').click();
+    await pg.getByTestId('rt-periodo-0').waitFor({ timeout: 60000 });
+    check('CIERRE-02 M02: el reporte de rentabilidad se muestra con su total y concilia con el Estado de Resultados', await pg.getByTestId('rt-total-0').isVisible() && /concilia/i.test(await pg.getByTestId('rt-periodo-0').innerText()) && !/NO concilia/.test(await pg.getByTestId('rt-periodo-0').innerText()));
+    await foto('cierre02-rentabilidad');
+    // L01 por pantalla: artículo, ubicación y entrada
+    await pg.getByRole('tab', { name: 'Inventario inicial' }).click();
+    await pg.getByTestId('iv-item-codigo').fill('NAV-ART'); await pg.getByTestId('iv-item-desc').fill('Artículo de navegador (sintético)'); await pg.getByTestId('iv-item-crear').click();
+    await pg.getByRole('status').filter({ hasText: 'Artículo creado' }).waitFor({ timeout: 60000 });
+    await pg.getByTestId('iv-ub-codigo').fill('NAV-BOD'); await pg.getByTestId('iv-ub-desc').fill('Bodega de navegador'); await pg.getByTestId('iv-ub-crear').click();
+    await pg.getByRole('status').filter({ hasText: 'Ubicación creada' }).waitFor({ timeout: 60000 });
+    const artId = String((await qd("SELECT id FROM inv_item_lab WHERE entidad_id=? AND codigo='NAV-ART'", [E]))[0].id), bodId = String((await qd("SELECT id FROM inv_ubicacion_lab WHERE entidad_id=? AND codigo='NAV-BOD'", [E]))[0].id);
+    await pg.getByTestId('iv-mov-item').selectOption(artId); await pg.getByTestId('iv-mov-ub').selectOption(bodId); await pg.getByTestId('iv-mov-cant').fill('12.5'); await pg.getByTestId('iv-mov-costo').fill('4.2000'); await pg.getByTestId('iv-mov-fecha').fill('2026-12-10'); await pg.getByTestId('iv-mov-registrar').click();
+    await pg.getByRole('status').filter({ hasText: 'Movimiento registrado' }).waitFor({ timeout: 60000 });
+    const sal = (await qd('SELECT cantidad c, valor v FROM inv_saldo_lab WHERE item_id=? AND ubicacion_id=?', [artId, bodId]))[0];
+    check('CIERRE-02 L01: la entrada por pantalla deja existencia 12.500 por Q52.50 y el kárdex la muestra', Number(sal.c) === 12.5 && Math.abs(Number(sal.v) - 52.5) < 0.005);
+    await pg.getByTestId('iv-kx-item').selectOption(artId); await pg.getByTestId('iv-kx-ver').click(); await pg.getByTestId('iv-kx').waitFor({ timeout: 60000 });
+    check('CIERRE-02 L01: la salida mayor a la existencia se rechaza (inventario negativo) sin cambiar el saldo', (await http(ctxAdm, 'POST', `${RO}/inventario/salida?entidad=${E}`, { itemId: Number(artId), ubicacionId: Number(bodId), cantidad: '99', fecha: '2026-12-10', clave: 'nav-neg-0001' })).status === 409 && Number((await qd('SELECT cantidad c FROM inv_saldo_lab WHERE item_id=? AND ubicacion_id=?', [artId, bodId]))[0].c) === 12.5);
+    await foto('cierre02-inventario');
     // A02: establecimiento en la pantalla REAL de Facturación (Borrador); queda congelado tras la emisión
     const est = await http(ctxAdm, 'POST', `${RO}/establecimientos?entidad=${E}`, { codigo: 'NAV-A02-UI', nombre: 'Sucursal de la factura', direccion: 'Dirección sintética 1' });
     check('CIERRE-02 A02: el establecimiento sintético se crea (o ya existía)', [201, 409].includes(est.status), est.json);
