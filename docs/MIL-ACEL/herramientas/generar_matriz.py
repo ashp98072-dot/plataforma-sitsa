@@ -1308,8 +1308,16 @@ for _f in FILAS:
         for kk, nuevo in (("arch", _impl.get(_f["id"], "")), ("pruebas", _pr)):
             previo = str(_f.get(kk, "") or "")
             _f[kk] = ";".join(x for x in dict.fromkeys((previo + ";" + nuevo).strip(";").split(";")) if x)
+import evidencia_18 as _E18
+for _f in FILAS:
+    if _f["id"] in _E18.E:
+        _a, _j, _t = _E18.E[_f["id"]]
+        _f["pend"] = (str(_f.get("pend", "")) + " | MIL-CONSOL-18: " + _t + " [" + _j + "; SHA " + _E18.SHA_FUNCIONAL + "]").strip(" |")
+        previo = str(_f.get("pruebas", "") or "")
+        _f["pruebas"] = ";".join(x for x in dict.fromkeys((previo + ";" + _a).strip(";").split(";")) if x)
 CAMBIOS += [
   ("2026-12-23", ",".join(_E17.E), "MIL-CONSOL-17: evidencia explícita (recorrido integrado REP-SEM+MILENIUM, scripts de navegador de Tesorería/estados/cierre/laboratorio, A11 inventario de parámetros, R04 bitácora de accesos) sin cambio de clase histórica"),
+  ("2026-12-23", ",".join(_E18.E), "MIL-CONSOL-18: evidencia explícita reutilizando pruebas acreditadas en CI (Tesorería, CxP, adjuntos, FEL-3a) y bloque G08 nuevo; sin cambio de clase histórica"),
 ]
 
 

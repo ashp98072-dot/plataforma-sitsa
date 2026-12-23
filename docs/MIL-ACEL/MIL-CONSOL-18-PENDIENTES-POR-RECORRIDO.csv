@@ -1,0 +1,5 @@
+﻿ID,Funcionalidad,Recorrido compartido propuesto,Prioridad
+D01,Facturación manual con líneas (borrador),por definir,P0
+E01,Cartera y saldos por cliente,volumen (R08),P0
+O07,Vigencias de configuración fiscal e historial,J5,P1
+R05,"Búsquedas, filtros y paginación en reportes",volumen (R05),P1
