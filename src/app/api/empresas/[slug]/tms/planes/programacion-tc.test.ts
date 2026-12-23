@@ -95,6 +95,13 @@ function crearConexion() {
 
 const insertPlan = () => conexion.execute.mock.calls.find((c) => String(c[0]).includes("INSERT INTO tms_planes_viaje")) as unknown as [string, unknown[]] | undefined;
 const updatePlan = () => conexion.execute.mock.calls.find((c) => String(c[0]).includes("UPDATE tms_planes_viaje")) as unknown as [string, unknown[]] | undefined;
+// La posición se obtiene del PROPIO SQL (cuántos «?» preceden a la columna), no de un desplazamiento desde el final: el UPDATE puede añadir columnas después
+// (tipo_traslado, vehículo solicitado) sin cambiar el significado de los parámetros del TC.
+const paramsDeColumna = (columna: string, cuantos: number) => {
+  const [sql, p] = updatePlan()!;
+  const inicio = (String(sql).slice(0, String(sql).indexOf(`${columna} = CASE WHEN ?`)).match(/\?/g) ?? []).length;
+  return (p as unknown[]).slice(inicio, inicio + cuantos);
+};
 const consultaTc = () => consultas.filter((c) => c.sql.includes("FROM flota_vehiculos v"));
 
 const TC_045 = { id: 45, placa: "TC-045", activo: 1, en_taller: 0, tipo_unidad: "TC" };
@@ -323,10 +330,7 @@ describe("PATCH — editar el TC de un viaje PROPIO", () => {
     }) as never);
   };
   // Parámetros del UPDATE: los 6 últimos antes de (id, empresa, estado).
-  const paramsTc = () => {
-    const p = updatePlan()![1];
-    return p.slice(p.length - 9, p.length - 3);
-  };
+  const paramsTc = () => paramsDeColumna("tc_vehiculo_id", 6);
 
   it("editar OTROS campos conserva el TC (no reescribe las columnas TC) y el propio plan se autoexcluye de la validación", async () => {
     usarPlan(fila());
@@ -414,8 +418,7 @@ describe("PATCH — TC de un viaje TERCERIZADO y cambio de tipo", () => {
     usarPlan(filaT());
     const res = await patch({ id: 41, tcExternoPlaca: "tc-778" });
     expect(res.status).toBe(200);
-    const p = updatePlan()![1];
-    expect(p.slice(p.length - 5, p.length - 3)).toEqual([true, "TC-778"]);
+    expect(paramsDeColumna("tc_externo_placa", 2)).toEqual([true, "TC-778"]);
     expect(obtenerVehiculoAccesible).not.toHaveBeenCalled();
     expect(consultaTc()).toEqual([]);
   });

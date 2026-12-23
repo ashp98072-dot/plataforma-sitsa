@@ -3,6 +3,9 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 
 vi.mock("@/lib/db", () => ({ query: vi.fn() }));
 vi.mock("@/lib/tenant", () => ({ requireTenantGastos: vi.fn() }));
+// Contrato vigente: el catálogo de vehículos pasa además por la resolución de alias de fusión / identidad física (lecturas opcionales de esquema). Esta prueba evalúa
+// la regla de ACCESO (propios + compartidos, activos, sin duplicados) con el helper real de Flota, así que la resolución de alias se simula sin alias ni fusiones.
+vi.mock("@/lib/flota/vehiculos-alias", () => ({ catalogoSinAlias: vi.fn(async (v: unknown[]) => v), canonicosDeAlias: vi.fn(async () => new Map()) }));
 
 import { query } from "@/lib/db";
 import { requireTenantGastos } from "@/lib/tenant";
@@ -56,7 +59,8 @@ describe("GET catálogos de Gastos/Fondos", () => {
       empleadoPuesto: "Piloto", empleadoCuenta: "123456", empleadoTelefono: null,
     }]);
     expect(body.usuarios).toHaveLength(2);
-    expect(body.solicitantes).toEqual([{ id: 5, nombre: "Operador Uno" }]);
+    // Contrato vigente (identidad-administrativa.ts, ROLES_SOLICITANTE_FONDOS_GASTOS): en Fondos y Gastos también solicitan Contabilidad, Admin, Facturador, RRHH y coordinadores.
+    expect(body.solicitantes).toEqual([{ id: 5, nombre: "Operador Uno" }, { id: 6, nombre: "Contadora" }]);
     expect(body.usuariosOperaciones).toEqual(body.solicitantes);
     expect(body.entidadesRequirentes).toEqual([
       { id: 10, codigo: "KT", nombre: "Kuiqtrans" },

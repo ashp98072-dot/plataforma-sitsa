@@ -171,7 +171,7 @@ describe("Planes — proyección equivalente al GET real de /tms/catalogos", () 
     const head = await (await GET(req, ctx)).text();
     const headQueries = vi.mocked(query).mock.calls.length;
     expect(JSON.parse(head)).toEqual(proyectar(JSON.parse(base)));
-    expect([baseQueries, headQueries]).toEqual([7, 4]);
+    expect([baseQueries, headQueries]).toEqual([8, 4]);   // el GET completo vigente suma 1 detección de esquema opcional (flota); la proyección de Planes conserva sus 4 consultas
     expect(Buffer.byteLength(head)).toBeLessThan(Buffer.byteLength(base));
     expect(Object.keys(JSON.parse(head))).toEqual(["clientes", "unidades", "pilotos"]);
     for (const lista of Object.values(JSON.parse(head)) as Row[][]) {
