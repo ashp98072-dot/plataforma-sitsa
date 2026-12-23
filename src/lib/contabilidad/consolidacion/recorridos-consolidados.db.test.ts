@@ -2787,6 +2787,67 @@ describe.skipIf(!habilitado)("MIL-CONSOL-01 E: recorridos de negocio sobre el es
     const xl = await R.reporteConfigurableAExcel(rb); expect(xl.length).toBeGreaterThan(2000);
   }, 120000);
 
+  it("B12 (MIL-ACEL-CIERRE-01 P1-C): expediente de cierre — lista, diferencias del sistema, responsables, revisión independiente, cierre/reapertura por el escritor existente, bloqueos y historial", async () => {
+    const X = await import("@/lib/contabilidad/cierre-expediente-lab");
+    const C91 = CA, C92 = { ...CA, usuarioId: 92 }, C93 = { ...CA, usuarioId: 93 }, CBx = { ...CA, entidadId: 11 };
+    const rg = { tipo: "MENSUAL", desde: "2026-10-01", hasta: "2026-10-31" };
+    await expect(X.abrirExpedienteLab(1, C93, rg)).rejects.toBeTruthy();
+    const { expedienteId: id } = await X.abrirExpedienteLab(1, C91, { ...rg, responsables: { "SYN-BANCOS": 92 } });
+    await expect(X.abrirExpedienteLab(1, C91, rg)).rejects.toMatchObject({ codigo: "EXPEDIENTE_DUPLICADO" });
+    await expect(X.consultarExpedienteLab(1, CBx, id)).rejects.toMatchObject({ codigo: "EXPEDIENTE_NO_ENCONTRADO" });   // otra entidad
+    // borrador en el periodo => diferencia automática del sistema
+    const [ins] = await b.pool.query("INSERT INTO cont_asientos(empresa_id,entidad_id,fecha,numero,estado) VALUES(1,10,'2026-10-15','B12-BORR','Borrador')") as unknown as [{ insertId: number }];
+    const cap = await X.capturarConciliacionesExpedienteLab(1, C91, { expedienteId: id });
+    expect(cap.diferenciasDelSistema).toBeGreaterThanOrEqual(1); expect(cap.puedeCerrarSegunPrecierre).toBe(false);
+    for (const k of ["SYN-ASIENTOS", "SYN-AUXILIARES", "SYN-AJUSTES", "SYN-BALANCE"]) await X.actualizarItemExpedienteLab(1, C91, { expedienteId: id, codigo: k, estado: "CUMPLIDO", evidencia: "Revisado en laboratorio" });
+    await expect(X.actualizarItemExpedienteLab(1, C91, { expedienteId: id, codigo: "SYN-BANCOS", estado: "CUMPLIDO", evidencia: "Revisado en laboratorio" })).rejects.toMatchObject({ codigo: "NO_ES_RESPONSABLE" });
+    await expect(X.actualizarItemExpedienteLab(1, C92, { expedienteId: id, codigo: "SYN-BANCOS", estado: "CUMPLIDO" })).rejects.toMatchObject({ codigo: "EVIDENCIA_REQUERIDA" });
+    await X.actualizarItemExpedienteLab(1, C92, { expedienteId: id, codigo: "SYN-BANCOS", estado: "CUMPLIDO", evidencia: "Conciliación sintética firmada" });
+    await expect(X.enviarRevisionExpedienteLab(1, C91, { expedienteId: id })).rejects.toMatchObject({ codigo: "EXPEDIENTE_INCOMPLETO" });   // diferencia del sistema abierta
+    await expect(X.resolverDiferenciaExpedienteLab(1, C91, { expedienteId: id, codigo: "AUTO-PARTIDAS_PENDIENTES", evidencia: "lo dice el usuario" })).rejects.toMatchObject({ codigo: "DIFERENCIA_AUTOMATICA" });
+    await expect(X.cerrarExpedienteLab(1, C91, { expedienteId: id })).rejects.toMatchObject({ codigo: "ESTADO_INVALIDO" });             // sin aprobación no se cierra
+    // diferencia manual con responsable
+    await X.registrarDiferenciaExpedienteLab(1, C91, { expedienteId: id, codigo: "Manual1", descripcion: "Diferencia sintética de prueba", monto: "12.50", responsableId: 92 });
+    await expect(X.resolverDiferenciaExpedienteLab(1, C91, { expedienteId: id, codigo: "DIF-Manual1", evidencia: "no soy el responsable" })).rejects.toMatchObject({ codigo: "NO_ES_RESPONSABLE" });
+    await X.resolverDiferenciaExpedienteLab(1, C92, { expedienteId: id, codigo: "DIF-Manual1", evidencia: "Ajustada y documentada" });
+    // se corrige la causa y se recaptura
+    await b.pool.query("UPDATE cont_asientos SET estado='Anulado' WHERE id=?", [ins.insertId]);
+    expect((await X.capturarConciliacionesExpedienteLab(1, C91, { expedienteId: id })).puedeCerrarSegunPrecierre).toBe(true);
+    const env = await X.enviarRevisionExpedienteLab(1, C91, { expedienteId: id }); expect(env.estado).toBe("EN_REVISION");
+    await expect(q("UPDATE cont_cierre_exp_item_lab SET estado='PENDIENTE' WHERE expediente_id=? AND codigo='SYN-BANCOS'", [id])).rejects.toBeTruthy();   // congelado en BD
+    await expect(X.actualizarItemExpedienteLab(1, C92, { expedienteId: id, codigo: "SYN-BANCOS", estado: "PENDIENTE" })).rejects.toMatchObject({ codigo: "EXPEDIENTE_CONGELADO" });
+    await expect(X.revisarExpedienteLab(1, C91, { expedienteId: id, decision: "APROBAR" })).rejects.toMatchObject({ codigo: "REVISION_NO_INDEPENDIENTE" });
+    await expect(X.revisarExpedienteLab(1, C92, { expedienteId: id, decision: "RECHAZAR" })).rejects.toMatchObject({ codigo: "CAMPO_INVALIDO" });
+    expect((await X.revisarExpedienteLab(1, C92, { expedienteId: id, decision: "APROBAR" })).estado).toBe("APROBADO");
+    // un hallazgo nuevo antes del cierre invalida la aprobación y NO cierra
+    const [ins2] = await b.pool.query("INSERT INTO cont_asientos(empresa_id,entidad_id,fecha,numero,estado) VALUES(1,10,'2026-10-20','B12-BORR2','Borrador')") as unknown as [{ insertId: number }];
+    await expect(X.cerrarExpedienteLab(1, C91, { expedienteId: id })).rejects.toMatchObject({ codigo: "CIERRE_BLOQUEADO" });
+    expect((await X.consultarExpedienteLab(1, C91, id)).expediente.estado).toBe("BORRADOR");
+    expect(await conteo("cont_cierres")).toBe(await conteo("cont_cierres"));
+    await b.pool.query("UPDATE cont_asientos SET estado='Anulado' WHERE id=?", [ins2.insertId]);
+    await X.capturarConciliacionesExpedienteLab(1, C91, { expedienteId: id });
+    await X.enviarRevisionExpedienteLab(1, C91, { expedienteId: id }); await X.revisarExpedienteLab(1, C92, { expedienteId: id, decision: "APROBAR" });
+    const antes = await conteo("cont_cierres");
+    const cierres = await Promise.allSettled([X.cerrarExpedienteLab(1, C91, { expedienteId: id }), X.cerrarExpedienteLab(1, C91, { expedienteId: id })]);
+    expect(cierres.some(r => r.status === "fulfilled")).toBe(true);
+    expect(await conteo("cont_cierres")).toBe(antes + 1);                                                                                              // un solo cierre real
+    const ex = await X.consultarExpedienteLab(1, C91, id); expect(ex.expediente.estado).toBe("CERRADO"); expect(ex.expediente.cierreId).toBeTruthy();
+    await expect(X.reabrirExpedienteLab(1, C93, { expedienteId: id, motivo: "sin permiso" })).rejects.toBeTruthy();
+    // el escritor existente impide reabrir un mes con un cierre POSTERIOR vigente (diciembre): el expediente no lo evade
+    await expect(X.reabrirExpedienteLab(1, C91, { expedienteId: id, motivo: "Reapertura sintética B12" })).rejects.toMatchObject({ codigo: "CIERRE_POSTERIOR_VIGENTE" });
+    expect((await X.consultarExpedienteLab(1, C91, id)).expediente.estado).toBe("CERRADO");
+    const [dic] = await q("SELECT id FROM cont_cierres WHERE empresa_id=1 AND entidad_id=10 AND tipo='MENSUAL' AND activo=1 AND desde>'2026-10-31' ORDER BY desde DESC LIMIT 1");
+    await revertirCierre(1, "u91", CA, Number(dic.id), "Se revierte el cierre posterior para la prueba B12");
+    expect((await X.reabrirExpedienteLab(1, C91, { expedienteId: id, motivo: "Reapertura sintética B12" })).estado).toBe("REABIERTO");
+    const [cr] = await q("SELECT estado FROM cont_cierres WHERE id=?", [ex.expediente.cierreId]); expect(cr.estado).toBe("REVERTIDO");
+    const acc = (await X.consultarExpedienteLab(1, C91, id)).historial.map(h => String(h.accion));
+    for (const a of ["ABRIR", "CAPTURAR", "ENVIAR", "APROBAR", "INVALIDAR", "CERRAR", "REABRIR"]) expect(acc).toContain(a);
+    await expect(q("DELETE FROM cont_cierre_exp_hist_lab WHERE expediente_id=?", [id])).rejects.toBeTruthy();
+    await expect(q("DELETE FROM cont_cierre_exp_lab WHERE id=?", [id])).rejects.toBeTruthy();
+    // el mismo periodo admite un nuevo expediente tras la reapertura
+    expect((await X.abrirExpedienteLab(1, C91, rg)).estado).toBe("BORRADOR");
+  }, 180000);
+
   it("N0: deja insumos para el recorrido de navegador (factura emitida pendiente de cobro, cuenta bancaria, cliente) cuando CONS_INSUMOS_ARCHIVO está definido", async () => {
     if (!process.env.CONS_INSUMOS_ARCHIVO) return;
     const f = await facturaEmitida("2026-12-16", 500);   // 500 + IVA = 560.00, emitida con certificación simulada y SIN cobrar

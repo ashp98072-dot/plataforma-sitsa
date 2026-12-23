@@ -18,6 +18,7 @@ import { aprobarBorradorPartidaLab, cambiarEstadoPartidaRecurrenteLab, crearPart
 import { activarPoliticaLab, crearPoliticaLab, huellaPoliticaParaAutorizar, listarPoliticasLab, revocarPoliticaLab } from "@/lib/contabilidad/politicas-autorizacion-lab";
 import { diagnosticarSegregacionLab } from "@/lib/contabilidad/segregacion-diagnostico-lab";
 import { activarConfigContadoLab, autorizarCompraContadoLab, conciliarCompraContadoLab, ejecutarCompraContadoLab, listarContadoLab, prepararCompraContadoLab, proponerConfigContadoLab, revertirCompraContadoLab, revocarConfigContadoLab } from "@/lib/contabilidad/cxp/compra-contado-lab";
+import { abrirExpedienteLab, actualizarItemExpedienteLab, cerrarExpedienteLab, capturarConciliacionesExpedienteLab, consultarExpedienteLab, enviarRevisionExpedienteLab, listarExpedientesLab, reabrirExpedienteLab, registrarDiferenciaExpedienteLab, resolverDiferenciaExpedienteLab, revisarExpedienteLab } from "@/lib/contabilidad/cierre-expediente-lab";
 import { archivarPlantillaReporteLab, ejecutarPlantillaReporteLab, ejecutarReporteConfigurableLab, guardarPlantillaReporteLab, listarPlantillasReporteLab, reporteConfigurableAExcel } from "@/lib/contabilidad/reportes/reportes-configurables-lab";
 import { asociarEstablecimientoFacturaLab, cambiarEstadoEstablecimientoLab, consultarEstablecimientoFacturaLab, crearEstablecimientoLab, editarEstablecimientoLab, listarEstablecimientosLab } from "@/lib/facturacion/establecimientos-lab";
 import { cambiarEstadoRecurrenciaLab, crearRecurrenciaLab, generarBorradorPeriodoLab, ejecutarRecurrenciasLab, planificacionRecurrenciasLab, listarRecurrenciasLab, previsualizarPeriodoLab } from "../facturacion-recurrente-lab";
@@ -126,6 +127,20 @@ export async function operacionesHttp(req: Request, slug: string, ruta: string[]
       if (b === "ejecutar" && m === "POST") return json(await ejecutarCompraContadoLab(e, ambito, await cuerpo(req) as never));
       if (b === "revertir" && m === "POST") return json(await revertirCompraContadoLab(e, ambito, await cuerpo(req) as never));
       if (b === "conciliar" && m === "GET") return json(await conciliarCompraContadoLab(e, ambito, Number(new URL(req.url).searchParams.get("operacionId"))));
+    }
+    // MIL-ACEL-CIERRE-01 P1-C (B12): expediente de cierre (laboratorio); el cierre/reapertura los ejecutan los escritores existentes.
+    if (a === "expediente-cierre") {
+      if (!b && m === "GET") { const id = new URL(req.url).searchParams.get("expedienteId"); return json(id ? await consultarExpedienteLab(e, ambito, id) : await listarExpedientesLab(e, ambito)); }
+      const x = m === "POST" ? await cuerpo(req) : {};
+      if (!b && m === "POST") return json(await abrirExpedienteLab(e, ambito, x as never), 201);
+      if (b === "item" && m === "POST") return json(await actualizarItemExpedienteLab(e, ambito, x as never));
+      if (b === "diferencia" && m === "POST") return json(await registrarDiferenciaExpedienteLab(e, ambito, x as never), 201);
+      if (b === "resolver" && m === "POST") return json(await resolverDiferenciaExpedienteLab(e, ambito, x as never));
+      if (b === "capturar" && m === "POST") return json(await capturarConciliacionesExpedienteLab(e, ambito, x as never));
+      if (b === "enviar" && m === "POST") return json(await enviarRevisionExpedienteLab(e, ambito, x as never));
+      if (b === "revisar" && m === "POST") return json(await revisarExpedienteLab(e, ambito, x as never));
+      if (b === "cerrar" && m === "POST") return json(await cerrarExpedienteLab(e, ambito, x as never));
+      if (b === "reabrir" && m === "POST") return json(await reabrirExpedienteLab(e, ambito, x as never));
     }
     // MIL-ACEL-CIERRE-01 P1-B (N09): reportes contables configurables sobre fuentes existentes (laboratorio; configuración declarativa, sin SQL del usuario).
     if (a === "reportes-configurables") {
