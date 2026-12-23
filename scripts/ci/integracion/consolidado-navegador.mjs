@@ -2183,6 +2183,9 @@ try {
     }
     // N09 por pantalla: previsualizar el Libro diario y comprobar totales
     await pg.getByRole('tab', { name: 'Reportes configurables' }).click();
+    await pg.getByTestId('rc-fuente').selectOption('DIARIO');
+    await pg.getByTestId('rc-par-desde').fill('2026-08-01'); await pg.getByTestId('rc-par-hasta').fill('2026-08-31');
+    await pg.getByTestId('rc-col-numero').check(); await pg.getByTestId('rc-col-fecha').check(); await pg.getByTestId('rc-col-debe').check(); await pg.getByTestId('rc-col-haber').check();
     await pg.getByTestId('rc-vista').click(); await pg.getByTestId('rc-resultado').waitFor({ timeout: 60000 });
     check('CIERRE-02 N09: la vista previa por pantalla muestra resultado y totales sin escribir', await pg.getByTestId('rc-totales').count() >= 0 && await pg.getByTestId('rc-resultado').isVisible());
     // A07 por pantalla: crear un proyecto y verlo en la lista
