@@ -15,6 +15,7 @@ import { CxcAbiertosLab } from '@/components/contabilidad/cxc-abiertos-lab';
 import { CxcCarteraUnificadaLab } from '@/components/contabilidad/cxc-cartera-unificada-lab';
 import { CxcLimitesLab } from '@/components/contabilidad/cxc-limites-lab';
 import { CxcEstadoCuentaLab } from '@/components/contabilidad/cxc-estado-cuenta-lab';
+import { CxcEstadoCuentaPresentacionLab } from '@/components/contabilidad/cxc-estado-cuenta-presentacion-lab';
 
 type Entidad = { id: number; codigo: string; nombre: string; activa: number };
 type Documento = {
@@ -94,6 +95,7 @@ export function CxcClient({ slug, puedeVer, puedeCobrar, puedeVerBitacora = fals
       {vista === "devoluciones" && anticiposLab && <CxcDevolucionesLab key={`dev${entidadId}`} slug={slug} entidadId={entidadId} puedeEditar={puedeCobrar} puedeReversar={puedeAnularCobro} sesion={sesionAnticipos} />}
       {vista === "migrados" && anticiposLab && <CxcAbiertosLab key={`mi${entidadId}`} slug={slug} entidadId={entidadId} puedeCobrar={puedeCobrar} puedeReversar={puedeAnularCobro} sesion={sesionAnticipos} />}
       {vista === "estado" && anticiposLab && <CxcEstadoCuentaLab key={`ec${entidadId}`} slug={slug} entidadId={entidadId} />}
+      {vista === "estado" && anticiposLab && <CxcEstadoCuentaPresentacionLab key={`ep${entidadId}`} slug={slug} entidadId={entidadId} />}
       {vista === "cobros" && <Cobros key={`c${entidadId}`} slug={slug} entidadId={entidadId} />}
       {vista === "aplicados" && <CobrosAplicadosPanel key={`a${entidadId}`} slug={slug} entidadId={entidadId} puedeCobrar={puedeCobrar} puedeAnular={puedeAnularCobro} laboratorio={anticiposLab} />}
       {vista === "anticipos" && anticiposLab && <AnticiposCxcLab key={`an${entidadId}`} slug={slug} entidadId={entidadId} puedeCobrar={puedeCobrar} puedeReversar={puedeAnularCobro} sesion={sesionAnticipos} />}

@@ -2710,6 +2710,31 @@ describe.skipIf(!habilitado)("MIL-CONSOL-01 E: recorridos de negocio sobre el es
     await expect(q("DELETE FROM cxp_contado_op_lab")).rejects.toThrow(/no se borra/);
   }, 240000);
 
+  it("E09 (MIL-ACEL-CIERRE-01 P1-A): presentación configurable del estado de cuenta sobre la cartera REAL — cambiar columnas, orden, filtros y totales no altera el resultado financiero ni escribe, y no filtra otras entidades/empresas", async () => {
+    const P = await import("@/lib/contabilidad/cxc/estado-cuenta-presentacion-lab");
+    await facturaEmitida("2026-12-14", 400); await facturaEmitida("2026-12-15", 250);
+    const leer = async (emp: number, ent: number) => { const cx = await b.pool.getConnection(); try { return await estadoCuentaLab(cx, emp, ent, cliente, "GTQ"); } finally { cx.release(); } };
+    const tablas = ["fact_facturas", "fact_cobros", "fact_pagos", "cont_asientos", "cont_asiento_detalle", "cont_eventos"];
+    const huellaBd = async () => JSON.stringify(await Promise.all(tablas.map(t => conteo(t))));
+    const bd0 = await huellaBd(), est = await leer(1, 10);
+    expect(est.facturas.length).toBeGreaterThanOrEqual(2);
+    const variantes = [P.PLANTILLAS_SINTETICAS.COMPLETO, P.PLANTILLAS_SINTETICAS.CONSULTA_RAPIDA, { seccion: "FACTURAS" as const, columnas: ["saldo", "numero_factura", "id"], orden: { columna: "monto", direccion: "DESC" as const }, totales: true }, { seccion: "FACTURAS" as const, columnas: ["fecha", "moneda"], filtros: { estado: "Emitida", saldoMinimo: "0.01" }, totales: true }];
+    const resultados = variantes.map(v => P.presentarEstadoCuenta(est, v));
+    expect(new Set(resultados.map(r => r.huellaFuente)).size).toBe(1);                       // la fuente financiera es la misma para toda presentación
+    for (const r of resultados) expect(r.totalesFuente).toEqual(est.totales);
+    expect(resultados[0].totales.saldo).toBe(est.totales.saldoFacturas);                    // sin filtros, la suma mostrada = saldo de cartera
+    const conSaldo = est.facturas.filter((x: { saldo: string | null }) => x.saldo !== null && Number(x.saldo) > 0);
+    expect(resultados[1].filasMostradas).toBe(conSaldo.length);
+    expect(resultados[1].totales.saldo).toBe(conSaldo.reduce((n: Decimal, x: { saldo: string | null }) => n.plus(String(x.saldo)), new Decimal(0)).toFixed(2));
+    expect(await huellaBd()).toBe(bd0);                                                      // presentar y leer no escriben
+    expect(JSON.stringify(await leer(1, 10))).toBe(JSON.stringify(est));                    // releer da el mismo resultado financiero
+    // Excel de la presentación
+    const xl = await P.presentacionAExcel(resultados[1], cliente, "GTQ"); expect(xl.length).toBeGreaterThan(2000);
+    // aislamiento: otra entidad de la misma empresa y otra empresa no muestran estas facturas
+    const estB = await leer(1, 11), estO = await leer(2, 20);
+    for (const e of [estB, estO]) { const p = P.presentarEstadoCuenta(e, P.PLANTILLAS_SINTETICAS.COMPLETO); expect(p.filasMostradas).toBe(0); expect(p.filas).toEqual([]); expect(p.totales.saldo).toBe("0.00"); }
+  }, 120000);
+
   it("N0: deja insumos para el recorrido de navegador (factura emitida pendiente de cobro, cuenta bancaria, cliente) cuando CONS_INSUMOS_ARCHIVO está definido", async () => {
     if (!process.env.CONS_INSUMOS_ARCHIVO) return;
     const f = await facturaEmitida("2026-12-16", 500);   // 500 + IVA = 560.00, emitida con certificación simulada y SIN cobrar
