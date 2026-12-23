@@ -4833,6 +4833,13 @@ describe.skipIf(!habilitado)("MIL-CONSOL-01 E: recorridos de negocio sobre el es
         let n = 0, sd = new Decimal(0), saldo = new Decimal(0);
         for (const [d1, d2] of [["2026-07-01", "2026-07-31"], ["2026-08-01", "2026-08-31"], ["2026-09-01", "2026-09-30"]]) { const mm = await med(`mayor_mes_${a.ent}_${d1}`, () => may(a.e, a.ent, a.c1, { desde: d1, hasta: d2 })); n += mm.movimientos.length; sd = sd.plus(mm.totales.debe); saldo = new Decimal(mm.totales.saldoFinal); }
         expect(n).toBe(ex.n); expect(sd.toFixed(2)).toBe(ex.debe.toFixed(2)); expect(saldo.toFixed(2)).toBe(ex.debe.toFixed(2)); }
+      // Mayor PAGINADO (CIERRE-02 B5): acceso a TODO el rango, también por encima de 5,000 movimientos, por páginas de 1,000 con saldo continuo; la guarda de libroMayor sigue intacta
+      { const { libroMayorPaginado: pag } = await import("@/lib/contabilidad/reportes/reportes"); let pg = 1, n = 0, sd = new Decimal(0), ultimoSaldo = "0.00", prevFinal = ""; const ids = new Set<string>();
+        for (;;) { const t = Date.now(); const m = await pag(a.e, a.ent, a.c1, { ...rg, pagina: pg }); tiempos[`mayor_pag_max_${a.ent}`] = Math.max(tiempos[`mayor_pag_max_${a.ent}`] ?? 0, Date.now() - t);
+          expect(m.movimientos.length).toBeLessThanOrEqual(1000); expect(m.totalMovimientos).toBe(ex.n); if (prevFinal) expect(m.saldoInicialPagina).toBe(prevFinal);
+          for (const x of m.movimientos) { const k = `${x.asientoId}`; expect(ids.has(k)).toBe(false); ids.add(k); } n += m.movimientos.length; sd = sd.plus(m.movimientos.reduce((q, x) => q.plus(x.debe), new Decimal(0))); ultimoSaldo = m.movimientos.at(-1)?.saldo ?? ultimoSaldo; prevFinal = ultimoSaldo;
+          if (pg >= m.totalPaginas) { expect(m.totalesRango.debe).toBe(ex.debe.toFixed(2)); expect(m.totalesRango.saldoFinal).toBe(ex.debe.toFixed(2)); break; } pg++; }
+        expect(n).toBe(ex.n); expect(sd.toFixed(2)).toBe(ex.debe.toFixed(2)); expect(ultimoSaldo).toBe(ex.debe.toFixed(2)); tiempos[`mayor_pag_paginas_${a.ent}`] = pg; }
       // Balance de comprobación: las dos cuentas sintéticas, y el total del periodo cuadra
       const bl = await med(`balance_${a.ent}`, () => bal(a.e, a.ent, rg));
       const f1 = bl.filas.find(f => f.codigo === "R08-1"), f2 = bl.filas.find(f => f.codigo === "R08-2");
@@ -4864,6 +4871,10 @@ describe.skipIf(!habilitado)("MIL-CONSOL-01 E: recorridos de negocio sobre el es
     const nueva = async (cod: string, nombre: string, tipo: string) => Number((await b.pool.query<ResultSetHeader>("INSERT INTO cont_cuentas(empresa_id,entidad_id,codigo,nombre,tipo) VALUES (1,10,?,?,?)", [cod, nombre, tipo]))[0].insertId);
     const ing = await nueva("A07-ING", "A07 ingreso (sintética)", "Ingreso"), cst = await nueva("A07-CST", "A07 costo (sintética)", "Gasto"), gas = await nueva("A07-GAS", "A07 gasto (sintética)", "Gasto"), caj = await nueva("A07-CAJ", "A07 caja (sintética)", "Activo");
     await guardarClasificacion(1, "t", CA, [{ cuentaId: ing, grupo: "INGRESO", seccion: "Ventas A07" }, { cuentaId: cst, grupo: "GASTO", seccion: "Costo A07" }, { cuentaId: gas, grupo: "GASTO", seccion: "Administración A07" }, { cuentaId: caj, grupo: "ACTIVO", seccion: "Corriente" }]);
+    { const sinCl = await q("SELECT c.id, c.tipo FROM cont_cuentas c WHERE c.empresa_id=1 AND c.entidad_id=10 AND NOT EXISTS (SELECT 1 FROM cont_estado_clasificacion k WHERE k.empresa_id=1 AND k.entidad_id=10 AND k.cuenta_id=c.id)");   // p. ej. cuentas del volumen R08x
+      if (sinCl.length) await guardarClasificacion(1, "t", CA, sinCl.map(c => ({ cuentaId: Number(c.id), grupo: c.tipo === "Pasivo" ? "PASIVO" : c.tipo === "Ingreso" ? "INGRESO" : c.tipo === "Gasto" ? "GASTO" : "ACTIVO", seccion: "Corriente" }))); }
+    { const sin11 = await q("SELECT c.id, c.tipo FROM cont_cuentas c WHERE c.empresa_id=1 AND c.entidad_id=11 AND NOT EXISTS (SELECT 1 FROM cont_estado_clasificacion k WHERE k.empresa_id=1 AND k.entidad_id=11 AND k.cuenta_id=c.id)");
+      if (sin11.length) await guardarClasificacion(1, "t", CBx, sin11.map(c => ({ cuentaId: Number(c.id), grupo: c.tipo === "Pasivo" ? "PASIVO" : c.tipo === "Ingreso" ? "INGRESO" : c.tipo === "Gasto" ? "GASTO" : "ACTIVO", seccion: "Corriente" }))); }
     const asiento = async (num: string, fecha: string, lineas: { cuentaId: number; debe: number; haber: number }[]) => { const r = await registrarAsiento(1, "u91", { numero: num, fecha, lineas }, CA); return typeof r === "number" ? r : Number((r as { id?: number; asientoId?: number }).id ?? (r as { asientoId?: number }).asientoId); };
     // Partidas SINTÉTICAS (cantidades exactas)
     const a1 = await asiento("A07-1", "2026-08-10", [{ cuentaId: caj, debe: 1000, haber: 0 }, { cuentaId: ing, debe: 0, haber: 1000 }]);
@@ -5015,4 +5026,26 @@ describe.skipIf(!habilitado)("MIL-CONSOL-01 E: recorridos de negocio sobre el es
       fs.writeFileSync(process.env.CONS_INSUMOS_ARCHIVO, JSON.stringify(ins, null, 2));
     }
   }, 120000);
+
+  it("R08 paginación del Mayor (MIL-ACEL-CIERRE-02 B5): más de una página con saldo continuo, totales exactos, orden determinista, aislamiento por empresa/entidad y la guarda de libroMayor intacta", async () => {
+    const { libroMayorPaginado, libroMayor: mayorBase, TAM_PAGINA_MAYOR } = await import("@/lib/contabilidad/reportes/reportes");
+    for (const [n, cod] of [[8, "2026-08"], [9, "2026-09"]] as const) if (!(await conteo("cont_periodos", `entidad_id=10 AND codigo='${cod}'`))) await b.pool.query("INSERT INTO cont_periodos (empresa_id,entidad_id,ejercicio_id,codigo,orden,fecha_inicio,fecha_fin,estado,creado_por) VALUES (1,10,1,?,?,?,LAST_DAY(?),'ABIERTO',91)", [cod, n, `${cod}-01`, `${cod}-01`]);
+    const cta = Number((await b.pool.query<ResultSetHeader>("INSERT INTO cont_cuentas(empresa_id,entidad_id,codigo,nombre,tipo) VALUES (1,10,'R08P-1','R08 paginación (sintética)','Activo')", []))[0].insertId);
+    const cnt = Number((await b.pool.query<ResultSetHeader>("INSERT INTO cont_cuentas(empresa_id,entidad_id,codigo,nombre,tipo) VALUES (1,10,'R08P-2','R08 contrapartida (sintética)','Pasivo')", []))[0].insertId);
+    const N = TAM_PAGINA_MAYOR + 137; let esperado = new Decimal(0);
+    for (let i = 1; i <= N; i++) { const m = new Decimal(((i * 53) % 997) + 1).div(100); esperado = esperado.plus(m);
+      await registrarAsiento(1, "u91", { numero: `R08P-${i}`, fecha: `2026-08-${String((i % 27) + 1).padStart(2, "0")}`, glosa: `R08P ${i}`, lineas: [{ cuentaId: cta, debe: m.toNumber(), haber: 0 }, { cuentaId: cnt, debe: 0, haber: m.toNumber() }] }, CA); }
+    const rg = { desde: "2026-08-01", hasta: "2026-08-31" };
+    const p1 = await libroMayorPaginado(1, 10, cta, { ...rg, pagina: 1 }), p2 = await libroMayorPaginado(1, 10, cta, { ...rg, pagina: 2 });
+    expect([p1.movimientos.length, p2.movimientos.length, p1.totalPaginas, p1.totalMovimientos]).toEqual([TAM_PAGINA_MAYOR, 137, 2, N]);
+    expect(p1.saldoInicialPagina).toBe("0.00"); expect(p2.saldoInicialPagina).toBe(p1.movimientos.at(-1)!.saldo);   // saldo continuo entre páginas
+    expect(p2.movimientos.at(-1)!.saldo).toBe(esperado.toFixed(2)); expect(p1.totalesRango).toMatchObject({ debe: esperado.toFixed(2), saldoFinal: esperado.toFixed(2) });
+    const ids = new Set([...p1.movimientos, ...p2.movimientos].map(x => x.asientoId)); expect(ids.size).toBe(N);
+    const completo = await mayorBase(1, 10, cta, rg); expect(completo.movimientos.map(x => x.saldo)).toEqual([...p1.movimientos, ...p2.movimientos].map(x => x.saldo));   // coincide con el Mayor completo
+    expect((await libroMayorPaginado(1, 10, cta, { ...rg, pagina: 3 })).movimientos).toHaveLength(0);
+    // con saldo anterior al rango: la página 1 arranca con la historia previa
+    const sep = await libroMayorPaginado(1, 10, cta, { desde: "2026-09-01", hasta: "2026-09-30", pagina: 1 }); expect(sep.saldoInicialPagina).toBe(esperado.toFixed(2)); expect(sep.movimientos).toHaveLength(0);
+    // aislamiento: otra entidad / otra empresa no accede a la cuenta
+    await expect(libroMayorPaginado(1, 11, cta, { ...rg })).rejects.toBeTruthy(); await expect(libroMayorPaginado(2, 20, cta, { ...rg })).rejects.toBeTruthy();
+  }, 240000);
 });

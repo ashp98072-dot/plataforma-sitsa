@@ -195,3 +195,40 @@ export async function balanceComprobacion(empresaId: number, entidadId: number, 
       totales: totalesBalance(filas) };
   },empresaId,entidadId,f);
 }
+
+/* ------------------------------------------------------------------ Libro Mayor PAGINADO (rangos de más de 5,000 movimientos) ------------------------------------------------------------------ */
+export const TAM_PAGINA_MAYOR = 1000;
+/**
+ * MIL-ACEL-CIERRE-02 B5 (R08): acceso consultable a cuentas con MÁS de MAX_LINEAS_MAYOR movimientos por PÁGINAS de TAM_PAGINA_MAYOR líneas, con el mismo orden determinista (fecha, asiento, línea) y
+ * saldo acumulado continuo entre páginas (saldo inicial de la página = historia anterior + suma de las líneas de las páginas previas). El límite de `libroMayor` NO se elimina: este lector es aditivo.
+ * Devuelve además los totales de TODO el rango (para conciliar sin recorrer las páginas). Solo lectura, acotado por empresa/entidad, misma transacción de lectura.
+ */
+export async function libroMayorPaginado(empresaId: number, entidadId: number, cuentaId: number, f: FiltrosFecha & { pagina?: number } = {}) {
+  const pagina = Number.isSafeInteger(f.pagina) && (f.pagina as number) >= 1 ? (f.pagina as number) : 1;
+  return enSolicitudDeLectura(async (c, f) => {
+    const entidad = await exigirEntidad(c, empresaId, entidadId);
+    const [cu] = await c.query<RowDataPacket[]>("SELECT id, codigo, nombre, tipo FROM cont_cuentas WHERE empresa_id = ? AND entidad_id = ? AND id = ?", [empresaId, entidadId, cuentaId]);
+    if (!cu[0]) throw new AccesoContable("Cuenta no disponible en esta entidad.", 404);
+    const { w, p } = condicionesAsiento(empresaId, entidadId, f);
+    w.push("d.cuenta_id = ?", "d.empresa_id = a.empresa_id", "d.entidad_id = a.entidad_id"); p.push(cuentaId);
+    const donde = w.join(" AND "), base = `FROM cont_asiento_detalle d JOIN cont_asientos a ON a.id = d.asiento_id WHERE ${donde}`;
+    const [tot] = await c.query<RowDataPacket[]>(`SELECT COUNT(*) AS n, CAST(COALESCE(SUM(d.debe),0) AS CHAR) AS debe, CAST(COALESCE(SUM(d.haber),0) AS CHAR) AS haber ${base}`, p);
+    const total = Number(tot[0].n), offset = (pagina - 1) * TAM_PAGINA_MAYOR;
+    const anterior = (await anteriores(c, empresaId, entidadId, f.desde, cuentaId))[0];
+    let previoDebe = BigInt(0), previoHaber = BigInt(0);
+    if (offset > 0) {
+      const [pre] = await c.query<RowDataPacket[]>(`SELECT CAST(COALESCE(SUM(t.debe),0) AS CHAR) AS debe, CAST(COALESCE(SUM(t.haber),0) AS CHAR) AS haber FROM (SELECT d.debe, d.haber ${base} ORDER BY a.fecha, a.id, d.id LIMIT ?) t`, [...p, offset]);
+      previoDebe = aCentavos(pre[0].debe); previoHaber = aCentavos(pre[0].haber);
+    }
+    const inicial = aCentavos(anterior?.debito) - aCentavos(anterior?.credito) + previoDebe - previoHaber;
+    const [rows] = await c.query<RowDataPacket[]>(`SELECT a.id AS asiento_id, a.numero, DATE_FORMAT(a.fecha, '%Y-%m-%d') AS fecha, a.glosa, CAST(d.debe AS CHAR) AS debe, CAST(d.haber AS CHAR) AS haber ${base} ORDER BY a.fecha, a.id, d.id LIMIT ? OFFSET ?`, [...p, TAM_PAGINA_MAYOR, offset]);
+    const movimientos = conSaldoAcumulado(rows.map((r) => ({ asientoId: Number(r.asiento_id), numero: String(r.numero), fecha: String(r.fecha), glosa: r.glosa != null ? String(r.glosa) : null, debe: deCentavos(aCentavos(r.debe)), haber: deCentavos(aCentavos(r.haber)) })), inicial);
+    const inicialRango = aCentavos(anterior?.debito) - aCentavos(anterior?.credito);
+    return {
+      entidad, cuenta: { id: Number(cu[0].id), codigo: String(cu[0].codigo), nombre: String(cu[0].nombre), tipo: String(cu[0].tipo) }, desde: f.desde ?? null, hasta: f.hasta ?? null,
+      pagina, tamanoPagina: TAM_PAGINA_MAYOR, totalMovimientos: total, totalPaginas: Math.max(1, Math.ceil(total / TAM_PAGINA_MAYOR)), saldoInicialPagina: deCentavos(inicial), movimientos,
+      totalesRango: { debe: deCentavos(aCentavos(tot[0].debe)), haber: deCentavos(aCentavos(tot[0].haber)), saldoInicial: deCentavos(inicialRango), saldoFinal: deCentavos(inicialRango + aCentavos(tot[0].debe) - aCentavos(tot[0].haber)) },
+      nota: NOTA_SALDO_ACUMULADO,
+    };
+  }, empresaId, entidadId, f);
+}
