@@ -19,16 +19,16 @@ export function EstablecimientoFacturaLab({ slug, facturaId, entidadId, borrador
   useEffect(() => {
     if (!entidadId) return;
     const ac = new AbortController(), q = `entidad=${entidadId}`;
-    Promise.all([
-      fetch(`${base(slug)}?${q}`, { cache: "no-store", signal: ac.signal }).then(async r => ({ ok: r.ok, d: await r.json().catch(() => ({})) })),
-      fetch(`${base(slug)}/factura?${q}&facturaId=${facturaId}`, { cache: "no-store", signal: ac.signal }).then(async r => ({ ok: r.ok, d: await r.json().catch(() => ({})) })),
-    ]).then(([l, f]) => {
+    const leer = async (u: string) => { for (let i = 0; ; i++) { const r = await fetch(u, { cache: "no-store", signal: ac.signal }); if (r.status === 409 && i < 2) { await new Promise(res => setTimeout(res, 300)); continue; } return { ok: r.ok, d: await r.json().catch(() => ({})) }; } };   // 409 transitorio por lecturas simultáneas: reintento acotado
+    // En serie (no en paralelo): cada lectura abre su propia transacción con la autorización B1 y las dos simultáneas pueden chocar entre sí.
+    (async () => {
+      const l = await leer(`${base(slug)}?${q}`), f = await leer(`${base(slug)}/factura?${q}&facturaId=${facturaId}`);
       if (ac.signal.aborted) return;
       if (!l.ok || !f.ok) { setVisible(false); return; }
       setEsts((l.d.establecimientos ?? []) as Est[]);
       const a = (f.d.establecimiento ?? null) as Est | null;
       setActual(a); setSel(a ? String(a.id) : "");
-    }).catch(() => { if (!ac.signal.aborted) setVisible(false); });
+    })().catch(() => { if (!ac.signal.aborted) setVisible(false); });
     return () => ac.abort();
   }, [slug, facturaId, entidadId]);
   if (!visible || !entidadId || ests === null) return null;
