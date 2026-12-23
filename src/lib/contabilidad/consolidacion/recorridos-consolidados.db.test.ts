@@ -5032,6 +5032,7 @@ describe.skipIf(!habilitado)("MIL-CONSOL-01 E: recorridos de negocio sobre el es
     for (const [n, cod] of [[8, "2026-08"], [9, "2026-09"]] as const) if (!(await conteo("cont_periodos", `entidad_id=10 AND codigo='${cod}'`))) await b.pool.query("INSERT INTO cont_periodos (empresa_id,entidad_id,ejercicio_id,codigo,orden,fecha_inicio,fecha_fin,estado,creado_por) VALUES (1,10,1,?,?,?,LAST_DAY(?),'ABIERTO',91)", [cod, n, `${cod}-01`, `${cod}-01`]);
     const cta = Number((await b.pool.query<ResultSetHeader>("INSERT INTO cont_cuentas(empresa_id,entidad_id,codigo,nombre,tipo) VALUES (1,10,'R08P-1','R08 paginación (sintética)','Activo')", []))[0].insertId);
     const cnt = Number((await b.pool.query<ResultSetHeader>("INSERT INTO cont_cuentas(empresa_id,entidad_id,codigo,nombre,tipo) VALUES (1,10,'R08P-2','R08 contrapartida (sintética)','Pasivo')", []))[0].insertId);
+    await guardarClasificacion(1, "t", CA, [{ cuentaId: cta, grupo: "ACTIVO", seccion: "Corriente" }, { cuentaId: cnt, grupo: "PASIVO", seccion: "Corriente" }]);   // los estados exigen todas las cuentas con movimiento clasificadas
     const N = TAM_PAGINA_MAYOR + 137; let esperado = new Decimal(0);
     for (let i = 1; i <= N; i++) { const m = new Decimal(((i * 53) % 997) + 1).div(100); esperado = esperado.plus(m);
       await registrarAsiento(1, "u91", { numero: `R08P-${i}`, fecha: `2026-08-${String((i % 27) + 1).padStart(2, "0")}`, glosa: `R08P ${i}`, lineas: [{ cuentaId: cta, debe: m.toNumber(), haber: 0 }, { cuentaId: cnt, debe: 0, haber: m.toNumber() }] }, CA); }
