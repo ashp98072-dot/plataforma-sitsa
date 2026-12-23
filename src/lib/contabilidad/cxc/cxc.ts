@@ -1,5 +1,7 @@
 import type { RowDataPacket } from "mysql2/promise";
 import { query } from "@/lib/db";
+import { clasificarFacturasLote } from "./estado-contable-factura-lab";
+import { modoLaboratorioSintetico } from "@/lib/contabilidad/reportes/modo-laboratorio";
 import { AccesoContable } from "@/lib/contabilidad/ambito";
 import { listarCuentasPorCobrar } from "@/lib/facturacion/cuentas-por-cobrar";
 import { importe, paginacionEfectiva, type FiltrosCxc, type RespuestaListaCxc } from "@/lib/facturacion/cuentas-por-cobrar-shared";
@@ -22,9 +24,12 @@ export async function exigirEntidadActiva(empresaId: number, entidadId: number):
 }
 
 /** Documentos de CxC (facturas Emitidas y Anuladas) de UN libro. El filtro de entidad del cliente HTTP se ignora: manda `entidadId`. */
-export async function listarDocumentosCxc(empresaId: number, entidadId: number, filtros: FiltrosCxc): Promise<RespuestaListaCxc> {
+export async function listarDocumentosCxc(empresaId: number, entidadId: number, filtros: FiltrosCxc): Promise<RespuestaListaCxc & { filas: { claseContable: string | null }[] }> {
   await exigirEntidadActiva(empresaId, entidadId);
-  return listarCuentasPorCobrar(empresaId, { ...filtros, vista: "historial", entidad: entidadId });
+  const r = await listarCuentasPorCobrar(empresaId, { ...filtros, vista: "historial", entidad: entidadId });
+  // MIL-CONSOL-20: la vista de Contabilidad distingue la obligación contabilizada de la exposición pendiente (la CxC de Facturación M-2a no toca contabilidad ni FEL).
+  const clases = modoLaboratorioSintetico() ? await clasificarFacturasLote((sql, params) => query<RowDataPacket[]>(sql, params as never), empresaId, r.filas.map(f => f.facturaId)) : new Map<number, string>();
+  return { ...r, filas: r.filas.map(f => ({ ...f, claseContable: clases.get(f.facturaId) ?? null })) };
 }
 
 /** Bitácora de CxC (auditoría de Facturación) de UN libro. Solo lectura; reutiliza la tabla `auditoria`. */

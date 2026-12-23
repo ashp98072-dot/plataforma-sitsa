@@ -1,3 +1,4 @@
+import { validarFacturaLiquidable } from "@/lib/contabilidad/cxc/estado-contable-factura-lab";
 import { compensacionesPorFacturasTx, expresionCompensacionesVigentesTx, tieneHistorialCompensacionTx } from '@/lib/contabilidad/cxc/compensaciones-saldo-lab';
 import { modoLaboratorioSintetico } from '@/lib/contabilidad/reportes/modo-laboratorio';
 import { createHash } from "node:crypto";
@@ -199,6 +200,8 @@ export async function registrarCobro(actor: ActorCobro, entidadId: number, entra
         if (f.entidad_id == null || Number(f.entidad_id) !== entidadId) throw new ErrorCobro("Una factura no pertenece a esta entidad (libro contable).", 409, "ENTIDAD_DISTINTA");
         if (Number(f.cliente_id) !== v.clienteId) throw new ErrorCobro("Una factura pertenece a otro cliente: un cobro se aplica a facturas de un solo cliente.", 409, "CLIENTE_DISTINTO");
         if (String(f.estado_admin) !== "Emitida") throw new ErrorCobro(`La factura ${doc(f)} no está Emitida y no admite cobros.`, 409, "FACTURA_NO_EMITIDA");
+        const liq = await validarFacturaLiquidable(c, actor.empresaId, entidadId, Number(f.id));
+        if (!liq.ok) throw new ErrorCobro(`La factura ${doc(f)} no admite cobros: ${liq.mensaje}`, 409, liq.codigo);
         if ((!modoLaboratorioSintetico() || process.env.MIL_CXC_CUOTAS_LAB !== 'si') && await existePlanCuotasTx(c,actor.empresaId,entidadId,Number(f.id))) throw new ErrorCobro('La factura tiene un plan de cuotas; el perfil requerido no está activo.',409,'PLAN_CUOTAS_INACTIVO');
       }
       if (facturas.some(f => !f.moneda || !String(f.moneda).trim())) throw new ErrorCobro("Una factura no tiene moneda registrada.", 409, "MONEDA_NO_REGISTRADA");

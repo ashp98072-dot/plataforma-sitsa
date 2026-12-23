@@ -12,6 +12,7 @@ import { conConexionFiscalLectura } from "@/lib/contabilidad/conexion-fiscal-lec
 import { conexionFiscalActual } from "@/lib/contabilidad/conexion-fiscal-contexto";
 import { autorizarViajeFiscalTx, ErrorAtribucionFiscalViaje } from "@/lib/tms/atribucion-fiscal-viaje";
 import { acreditarVencimientoEnEmisionTx, ErrorVencimientoEmision } from "@/lib/contabilidad/cxc/condiciones";
+import { validarFacturaLiquidable } from "@/lib/contabilidad/cxc/estado-contable-factura-lab";
 import { entidadContableDeLaboratorio, bloquearAmbitoFactura, contabilizarAlEmitirTx, revertirAlAnularTx } from "./contabilizacion";
 import { controlarEmisionCreditoLabTx, controlCreditoLabHabilitado } from "@/lib/contabilidad/cxc/credito-emision-lab";
 import { estadoFiscalFactura, rechazoAnulacionPorEstadoFiscal } from "./estado-fiscal-factura";
@@ -2021,6 +2022,7 @@ export async function registrarPago(actor: ActorFacturacion, facturaId: number, 
     if (String(factura.estado_admin) !== "Emitida") {
       return { ok: false, error: "Solo se pueden registrar pagos contra una factura Emitida.", status: 409 };
     }
+    { const liq = await validarFacturaLiquidable(conn, actor.empresaId, entidadId, facturaId); if (!liq.ok) return { ok: false, error: `No se registró el pago: ${liq.mensaje}`, status: 409 }; }
 
     // Cobrado = pagos legados + aplicaciones de cobros VIGENTES (CxC-1), en aritmética decimal exacta.
     const [sumaRows] = await conn.query<RowDataPacket[]>(

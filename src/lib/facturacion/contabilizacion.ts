@@ -5,7 +5,7 @@ import { ConfiguracionContableInvalida, resolverCuentaPorRol, type RolContable }
 import { evaluarContabilizacionFactura, construirSnapshotFacturaEmitida, type CodigoBloqueoFactura, type FacturaContabilizable } from "@/lib/contabilidad/factura-emitida";
 import { registrarEventoContableTx } from "@/lib/contabilidad/eventos";
 import { esLaboratorioTx, reversarEventoTx, MotorContableError } from "@/lib/contabilidad/motor";
-import { query } from "@/lib/db";
+import { getPool, query } from "@/lib/db";
 import type { ClasificacionLinea, CondicionPago } from "./lineas-factura";
 
 /**
@@ -145,4 +145,29 @@ export async function revertirAlAnularTx(conn: PoolConnection, actor: ActorContF
   if (r.estado === "CONTABILIZADA") return { ok: true, contabilizacion: { estado: "REVERTIDA", eventoId: r.eventoId, asientoId: r.asientoId } };
   if (r.codigo === "SIN_EVENTO") return { ok: true, contabilizacion: { estado: "NO_APLICA", motivo: r.mensaje } };
   return { ok: false, error: `No se anuló: el reverso contable de laboratorio no pudo generarse (${r.mensaje})`, status: 409 };
+}
+
+
+/**
+ * MIL-CONSOL-20 P0-A — REGULARIZACIÓN EXPLÍCITA (laboratorio): contabiliza una factura Emitida que se certificó DESPUÉS de emitirse (o cuya contabilización
+ * quedó pendiente). Es una acción deliberada de un usuario con autorización fiscal vigente, nunca automática ni retroactiva por lote: reutiliza el mismo
+ * adaptador (una sola contabilización por factura, el reintento devuelve el mismo evento). Sin certificación vigente queda BLOQUEADA y no escribe nada.
+ */
+export async function regularizarContabilizacionFactura(actor: ActorContFactura, facturaId: number): Promise<ResultadoContFactura> {
+  for (let intento = 0; ; intento++) {
+    const conn = await getPool().getConnection();
+    let activo = false, limpio = false;
+    try {
+      await conn.beginTransaction(); activo = true;
+      const r = await contabilizarFacturaTx(conn, actor, facturaId);
+      if (r.estado === "CONTABILIZADA") { await conn.commit(); } else { await conn.rollback(); }
+      activo = false; limpio = true;
+      return r;
+    } catch (e) {
+      if (activo) { try { await conn.rollback(); limpio = true; } catch { /* descartar conexión */ } }
+      const errno = (e as { errno?: number }).errno;
+      if (limpio && intento < 3 && (errno === 1213 || errno === 1205)) continue;
+      throw e;
+    } finally { if (limpio) conn.release(); else conn.destroy(); }
+  }
 }

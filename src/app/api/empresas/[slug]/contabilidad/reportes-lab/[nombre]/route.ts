@@ -7,6 +7,7 @@ import { csvComprasVentas, reporteComprasVentas } from "@/lib/contabilidad/repor
 import { bancosVsMayor, csvBancosMayor, csvProveedoresMayor, proveedoresVsMayor } from "@/lib/contabilidad/reportes/auxiliares-mayor";
 import { proyeccionFlujoAExcel, proyeccionFlujoLab } from "@/lib/contabilidad/reportes/flujo-efectivo-lab";
 import { diferenciaCarteraMayor } from "@/lib/contabilidad/notas/diferencia-cartera-mayor";
+import { conciliacionCarteraContable } from "@/lib/contabilidad/cxc/conciliacion-cartera-contable-lab";
 
 /** MIL-CONSOL-02 Bloque B — reportes de conciliación auxiliar-vs-Mayor (solo lectura, B1 consulta): `anticipos-clientes` y `cartera-mayor`. */
 const PARAMS = ["entidad", "hasta", "desde", "cliente", "formato", "corte", "granularidad", "periodos"];
@@ -27,6 +28,11 @@ export async function GET(req: Request, ctx: { params: Promise<{ slug: string; n
     if (nombre === "cartera-mayor") {
       const r = await diferenciaCarteraMayor(e, ambito);
       if (fo === "csv") return csv(["# Cartera (auxiliar) vs Mayor de Clientes (laboratorio)", "concepto,monto", `auxiliar_cartera,${r.auxiliarCartera}`, `mayor_clientes,${r.mayorClientes ?? ""}`, `diferencia,${r.diferencia ?? ""}`, `efecto_neto_notas,${r.efectoNetoNotas}`, `residuo_no_explicado,${r.residuoNoExplicado ?? ""}`, `estado,${r.estado}`].join("\n"), "cartera-vs-mayor.csv");
+      return json({ reporte: r });
+    }
+    if (nombre === "cartera-contable") {
+      const r = await conciliacionCarteraContable(e, ambito);
+      if (fo === "csv") return csv(["# Cartera contabilizada vs Mayor de Clientes y exposición pendiente (laboratorio)", "concepto,documentos,saldo", ...r.porClase.map(x => `${x.clase},${x.documentos},${x.saldo}`), `cartera_contabilizada,,${r.carteraContabilizada}`, `mayor_clientes,,${r.mayorClientes ?? ""}`, `diferencia,,${r.diferencia ?? ""}`, `notas_sin_asiento,,${r.notasSinAsiento}`, `residuo_no_explicado,,${r.residuoNoExplicado ?? ""}`, `exposicion_comercial_pendiente,,${r.exposicionComercialPendiente}`, `estado,,${r.estado}`].join("\n"), "cartera-contable.csv");
       return json({ reporte: r });
     }
     if (nombre === "compras-ventas") {

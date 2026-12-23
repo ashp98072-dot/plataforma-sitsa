@@ -1,3 +1,4 @@
+import { validarFacturaLiquidable } from "@/lib/contabilidad/cxc/estado-contable-factura-lab";
 import {aplicacionesMigradasPor} from '@/lib/contabilidad/cxc/anticipos-migrados-saldo-lab';
 import {createHash} from 'node:crypto';
 import Decimal from 'decimal.js';
@@ -39,6 +40,7 @@ export async function aplicarAnticipoLab(actor:ActorCobro,entidad:number,e:Entra
   if(await existePlanCuotasTx(c,actor.empresaId,entidad,e.facturaId))throw new ErrorCobro('La factura tiene un plan de cuotas incompatible con anticipos.',409,'PLAN_CUOTAS_INCOMPATIBLE');
   if(Number(f.cliente_id)!==Number(a.cliente_id))throw new ErrorCobro('Cliente distinto.',409,'CLIENTE_DISTINTO');
   if(f.estado_admin!=='Emitida')throw new ErrorCobro('Factura no emitida.',409,'FACTURA_NO_EMITIDA');
+  {const liq=await validarFacturaLiquidable(c,actor.empresaId,entidad,e.facturaId);if(!liq.ok)throw new ErrorCobro(liq.mensaje,409,liq.codigo);}
   if(!a.moneda||!f.moneda||a.moneda!==f.moneda)throw new ErrorCobro('Moneda desconocida o incompatible.',409,'MONEDA_DISTINTA');
   if(e.fecha<String(a.fecha)||!f.fecha||e.fecha<String(f.fecha))throw new ErrorCobro('La fecha precede al anticipo o a la factura.',409,'FECHA_INVALIDA');
   const [usados]=await c.query<RowDataPacket[]>('SELECT COALESCE(SUM(monto),0) total FROM fact_anticipo_aplicacion_lab WHERE empresa_id=? AND entidad_id=? AND anticipo_id=? AND reversado_en IS NULL',[actor.empresaId,entidad,e.anticipoId]);
