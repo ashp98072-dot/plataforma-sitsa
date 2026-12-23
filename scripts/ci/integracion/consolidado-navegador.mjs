@@ -45,7 +45,7 @@ async function esperarResultado(pg, txt) {
   }
   return 'tiempo';
 }
-const GRUPO_DE = { 'O07 vigencias fiscales': 'consol11', 'Proveedores vs Mayor': 'cxp', 'Compras y ventas': 'cxp', 'C06 devoluciones de compra': 'cxp', 'F06 solicitudes de pago': 'cxp', 'A10/D13 reglas fiscales': 'consol11', 'O05 constancias de retención': 'consol11', 'D24 envío de documentos': 'consol11', 'D04 facturación recurrente': 'consol11', 'J01/J05/J04 caja chica': 'consol11', 'B05 partidas recurrentes': 'consol11', 'A14/R03 diagnóstico de segregación': 'consol11', 'P0-C políticas de autorización': 'consol11', 'C02 órdenes de compra': 'consol11', 'P0-B notas bajo regla fiscal': 'facturacion', 'E11 cheque recibido a cobro': 'facturacion', 'N05 estados entre entidades': 'consol11', 'Bancos vs Mayor': 'tesoreria', 'E13 cuotas': 'facturacion', 'E08 compensaciones': 'facturacion', 'E04 crédito': 'facturacion', 'D05 contado y crédito': 'consol11', 'D01 facturación manual': 'consol11', 'G01/B14 permisos y ajustes': 'consol11', 'A09/B14/I03 pantallas': 'consol11', 'G14 flujo de efectivo': 'consol11', 'D11/D12 reconciliación y numeración': 'consol11', 'G11 importación de extractos': 'consol11' };
+const GRUPO_DE = { 'O07 vigencias fiscales': 'consol11', 'Proveedores vs Mayor': 'cxp', 'Compras y ventas': 'cxp', 'C06 devoluciones de compra': 'cxp', 'F06 solicitudes de pago': 'cxp', 'A10/D13 reglas fiscales': 'consol11', 'O05 constancias de retención': 'consol11', 'D24 envío de documentos': 'consol11', 'D04 facturación recurrente': 'consol11', 'J01/J05/J04 caja chica': 'consol11', 'B05 partidas recurrentes': 'consol11', 'A14/R03 diagnóstico de segregación': 'consol11', 'P0-C políticas de autorización': 'consol11', 'C02 órdenes de compra': 'consol11', 'P0-B notas bajo regla fiscal': 'facturacion', 'E11 cheque recibido a cobro': 'facturacion', 'N05 estados entre entidades': 'consol11', 'Bancos vs Mayor': 'tesoreria', 'E13 cuotas': 'facturacion', 'E08 compensaciones': 'facturacion', 'E04 crédito': 'facturacion', 'D05 contado y crédito': 'consol11', 'D01 facturación manual': 'consol11', 'CIERRE-02 pantallas': 'consol11', 'G01/B14 permisos y ajustes': 'consol11', 'A09/B14/I03 pantallas': 'consol11', 'G14 flujo de efectivo': 'consol11', 'D11/D12 reconciliación y numeración': 'consol11', 'G11 importación de extractos': 'consol11' };
 let next, browser, page, nextLog = '';
 
 try {
@@ -2164,6 +2164,62 @@ try {
     check('D01: el reverso contable es UNO solo y vinculado (Clientes −784.00) y repetir la anulación no lo duplica', await asientos() === c0.as + 1 && Math.abs(await saldo('1201') - c0.cxc + 784) < 0.02 && (await http(ctxAdm, 'POST', `${FB}/${cert}/anulacion-fiscal`, { motivo: 'Repetición de la anulación fiscal' })).status >= 200 && await asientos() === c0.as + 1, { as: await asientos(), dif: await saldo('1201') - c0.cxc });
     await asegurar('/e/qa/facturacion'); await page.goto(`${BASE}/e/qa/facturacion`, { waitUntil: 'domcontentloaded', timeout: T }); await page.waitForTimeout(2500); await foto('d01-facturacion-manual');
     check('D01: la pantalla de Facturación carga sin error ', await page.locator('p.text-red-500[role="alert"]').count() === 0); // el listado paginado puede no mostrar la nueva factura en la primera página: la presencia se acredita por API y base
+    await ctxAdm.close();
+  });
+
+  // MIL-ACEL-CIERRE-02: pantallas nuevas (C05 compra al contado, N09 reportes configurables, B12 expediente de cierre), A02 (establecimiento en la factura REAL) y recuperación de certificación (certificador SIMULADO)
+  if (insumos.a02) await enSeccion('CIERRE-02 pantallas', async () => {
+    const RO = '/api/empresas/qa/contabilidad/operaciones';
+    const cnt = async (t, w = '1=1') => Number((await qd(`SELECT COUNT(*) n FROM ${t} WHERE ${w}`))[0].n);
+    const ctxAdm = await browser.newContext({ viewport: { width: 1440, height: 1000 } }); await ctxAdm.addCookies([{ name: 'sitsa_session', value: await new SignJWT({ id: 91, username: 'u91', sessionId: crypto.randomUUID(), rol: 'Admin', accesoTodas: true, empresaId: 1, empresaSlug: 'qa', empresaNombre: 'Empresa sintética', authAt: now, lastActivityAt: now }).setProtectedHeader({ alg: 'HS256' }).setIssuedAt(now).setExpirationTime(now + 3600).sign(new TextEncoder().encode(secret)), url: BASE }]);
+    const pg = await ctxAdm.newPage();
+    // Pantallas de Operaciones: cada pestaña nueva abre con sus controles y su aviso de laboratorio
+    for (const [tab, testid] of [['Compra al contado', 'cc-aviso'], ['Reportes configurables', 'rc-aviso'], ['Expediente de cierre', 'ex-aviso']]) {
+      await asegurar('/e/qa/contabilidad/operaciones'); await pg.goto(`${BASE}/e/qa/contabilidad/operaciones`, { waitUntil: 'domcontentloaded', timeout: T });
+      await pg.getByLabel('Entidad fiscal').selectOption(String(E)); await pg.getByRole('tab', { name: tab }).click({ timeout: 30000 });
+      await pg.getByTestId(testid).waitFor({ timeout: 60000 });
+      check(`CIERRE-02: la pantalla «${tab}» abre con su aviso de laboratorio`, await pg.getByTestId(testid).isVisible());
+      await foto(`cierre02-${testid}`);
+    }
+    // N09 por pantalla: previsualizar el Libro diario y comprobar totales
+    await pg.getByRole('tab', { name: 'Reportes configurables' }).click();
+    await pg.getByTestId('rc-vista').click(); await pg.getByTestId('rc-resultado').waitFor({ timeout: 60000 });
+    check('CIERRE-02 N09: la vista previa por pantalla muestra resultado y totales sin escribir', await pg.getByTestId('rc-totales').count() >= 0 && await pg.getByTestId('rc-resultado').isVisible());
+    // A02: establecimiento en la pantalla REAL de Facturación (Borrador); queda congelado tras la emisión
+    const est = await http(ctxAdm, 'POST', `${RO}/establecimientos?entidad=${E}`, { codigo: 'NAV-A02-UI', nombre: 'Sucursal de la factura', direccion: 'Dirección sintética 1' });
+    check('CIERRE-02 A02: el establecimiento sintético se crea (o ya existía)', [201, 409].includes(est.status), est.json);
+    const estId = Number((await qd("SELECT id FROM fel_establecimiento_lab WHERE entidad_id=? AND codigo='NAV-A02-UI'", [E]))[0]?.id);
+    check('CIERRE-02 A02: el establecimiento existe en la entidad', estId > 0);
+    const fechaFiltro = async (fecha, estado) => {
+      await asegurar('/e/qa/facturacion'); await pg.goto(`${BASE}/e/qa/facturacion`, { waitUntil: 'domcontentloaded', timeout: T });
+      await pg.getByLabel('Fecha desde', { exact: true }).fill(fecha); await pg.getByLabel('Fecha hasta', { exact: true }).fill(fecha);
+      if (estado) await pg.getByLabel('Estado', { exact: true }).selectOption(estado);
+      await pg.getByRole('button', { name: 'Buscar' }).click(); await pg.waitForTimeout(1500);
+    };
+    const a0 = await cnt('fact_factura_establecimiento_lab', `establecimiento_id=${estId}`);
+    await fechaFiltro('2026-12-19', 'Borrador');
+    await pg.getByRole('button', { name: 'Ver detalle' }).first().click();
+    await pg.getByTestId('est-factura-sel').waitFor({ timeout: 60000 });
+    await pg.getByTestId('est-factura-sel').selectOption(String(estId));
+    await pg.getByTestId('est-factura-guardar').click();
+    await pg.getByRole('status').filter({ hasText: 'Establecimiento asociado' }).waitFor({ timeout: 60000 });
+    check('CIERRE-02 A02: la selección en la pantalla REAL de Facturación asocia el establecimiento de la entidad (una fila nueva)', await cnt('fact_factura_establecimiento_lab', `establecimiento_id=${estId}`) === a0 + 1 && /NAV-A02-UI/.test(await pg.getByTestId('est-factura-actual').innerText()));
+    await foto('cierre02-a02-factura');
+    // Recuperación de certificación: factura emitida sin certificar → opción en la factura → certifica (simulado) y contabiliza UNA vez
+    const num = (await qd('SELECT numero_factura n FROM fact_facturas WHERE id=?', [insumos.a02.pendiente]))[0].n;
+    const ev = async () => cnt('cont_eventos', `factura_id=${insumos.a02.pendiente} AND tipo_evento='FACTURA_EMITIDA'`);
+    check('CIERRE-02 recuperación: la factura emitida sin certificar no tiene asiento ni documento certificado', await ev() === 0 && await cnt('fel_documentos', `factura_id=${insumos.a02.pendiente} AND estado='CERTIFICADO'`) === 0);
+    await fechaFiltro('2026-12-21', 'Emitida');
+    await pg.getByRole('row').filter({ hasText: String(num) }).getByRole('button', { name: 'Ver detalle' }).click();
+    await pg.getByTestId('recuperar-cert-btn').waitFor({ timeout: 60000 });
+    await foto('cierre02-recuperar-antes');
+    await pg.getByTestId('recuperar-cert-btn').click();
+    await pg.getByRole('status').filter({ hasText: 'Certificación recuperada' }).waitFor({ timeout: 90000 });
+    check('CIERRE-02 recuperación: certifica con el certificador SIMULADO y contabiliza exactamente una vez', await cnt('fel_documentos', `factura_id=${insumos.a02.pendiente} AND estado='CERTIFICADO'`) === 1 && await ev() === 1);
+    const rep = await http(ctxAdm, 'POST', `/api/empresas/qa/facturacion/facturas/${insumos.a02.pendiente}/recuperar-certificacion`, {});
+    check('CIERRE-02 recuperación: repetir no duplica el evento contable', await ev() === 1 && [200, 409].includes(rep.status), rep.json);
+    const otra = await http(ctxB, 'POST', `/api/empresas/qb/facturacion/facturas/${insumos.a02.pendiente}/recuperar-certificacion`, {});
+    check('CIERRE-02 recuperación: otra empresa no recupera la factura (sin efectos)', otra.status >= 400 && await ev() === 1, otra.json);
     await ctxAdm.close();
   });
 

@@ -240,6 +240,18 @@ describe.skipIf(!habilitado)("MIL-CONSOL-01 E: recorridos de negocio sobre el es
     return id;
   };
   /** Borrador REAL + certificación simulada REAL, SIN emitir (la emisión la ejecuta quien llama). */
+  /** MIL-ACEL-CIERRE-02 (A02/recuperación, navegador): factura REAL EMITIDA sin certificar (certificador simulado disponible para recuperarla por pantalla). */
+  const facturaEmitidaSinCertificar = async (fecha: string, precio = 700) => {
+    const fx = fixtures(b.pool, "real");
+    const plan = await fx.plan(1, clienteTms);
+    await b.pool.query("UPDATE tms_planes_viaje SET entidad_fiscal_id=10, tarifa_comercial=?, tarifa_moneda_historico='GTQ', ruta_codigo_historico='RUTA-LAB' WHERE id=?", [precio, plan]);
+    const c = await crearFactura(actorCobro, { clienteId: cliente, entidadId: 10, condicionPago: "CREDITO" as const, fechaEmision: fecha, planes: [{ planId: plan, precioIncluyeIva: false }],
+      lineas: [{ planIds: [plan], cantidad: 1, descripcion: "Servicio sintético sin certificar", precioUnitario: precio, clasificacion: "SERVICIO", precioIncluyeIva: false }] });
+    expect(c.ok, JSON.stringify(c)).toBe(true); if (!c.ok) throw new Error("sin factura");
+    const e = await emitirFactura(actorCobro, c.facturaId, { numeroFactura: `F-SC-${++nFac}` });
+    expect(e.ok, JSON.stringify(e)).toBe(true);
+    return c.facturaId;
+  };
   const facturaCertificada = async (fecha: string, precio = 1000, contado = false) => {
     const fx = fixtures(b.pool, "real");
     const plan = await fx.plan(1, clienteTms);
@@ -2917,7 +2929,8 @@ describe.skipIf(!habilitado)("MIL-CONSOL-01 E: recorridos de negocio sobre el es
     const d01Planes: number[] = [];
     for (const tarifa of [1000, 500, 250, 100]) { const fxd = fixtures(b.pool, "real"); const pl = await fxd.plan(1, clienteTms); await b.pool.query("UPDATE tms_planes_viaje SET entidad_fiscal_id=10, tarifa_comercial=?, tarifa_moneda_historico='GTQ', ruta_codigo_historico='RUTA-LAB' WHERE id=?", [tarifa, pl]); d01Planes.push(pl); }
     const d01 = { planes: d01Planes, certificada: await facturaEmitida("2026-12-16", 700), certificadaBorrador: await facturaCertificada("2026-12-18", 1000) };   // 700 + IVA = 784.00
-    const insumos = { d01, c06: { facturaId: fc06.factura.id }, d05, e04, e13: { facturaId: fE13 }, e08: { proveedorId: 5, facturaCxpId: fcp.factura.id, facturaCxcId: fE08c }, ...(e11Insumos ? { e11: e11Insumos } : {}), db: b.db, empresaSlug: "qa", entidadId: 10, entidadMigracionId: 11, clienteId: cliente, clienteTmsId: clienteTms, cuentaBancariaId: banco, facturaPendienteId: f, facturaPendienteTotal: "560.00",
+    const a02 = { pendiente: await facturaEmitidaSinCertificar("2026-12-21", 700), borrador: await facturaCertificada("2026-12-19", 300) };
+    const insumos = { a02, d01, c06: { facturaId: fc06.factura.id }, d05, e04, e13: { facturaId: fE13 }, e08: { proveedorId: 5, facturaCxpId: fcp.factura.id, facturaCxcId: fE08c }, ...(e11Insumos ? { e11: e11Insumos } : {}), db: b.db, empresaSlug: "qa", entidadId: 10, entidadMigracionId: 11, clienteId: cliente, clienteTmsId: clienteTms, cuentaBancariaId: banco, facturaPendienteId: f, facturaPendienteTotal: "560.00",
       anticipoPrevioId: (ant as { id?: number }).id ?? null, ultimoCobroVigenteId: g ? Number(g.id) : null, saldo1201: await saldo(A, "1201"), saldo2205: await saldo(A, "2205"), saldo4101: await saldo(A, "4101"), lotesMigracion: await conteo("cont_mig_lotes", "empresa_id=1 AND entidad_id=11") };
     (await import("node:fs")).writeFileSync(process.env.CONS_INSUMOS_ARCHIVO, JSON.stringify(insumos, null, 2));
   }, 120000);

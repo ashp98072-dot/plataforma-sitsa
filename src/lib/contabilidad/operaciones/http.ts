@@ -36,7 +36,7 @@ export async function operacionesHttp(req: Request, slug: string, ruta: string[]
   if (g.error) { g.error.headers.set("Cache-Control", NO_STORE["Cache-Control"]); return g.error as NextResponse; }
   try {
     const sp = new URL(req.url).searchParams;
-    for (const k of sp.keys()) if (!["entidad", "tipo", "hasta", "linea", "desde", "proveedor", "corte", "moneda", "formato", "rol", "factura", "id", "estado"].includes(k)) throw new AccesoContable("Parámetro no admitido.", 400);
+    for (const k of sp.keys()) if (!["entidad", "tipo", "hasta", "linea", "desde", "proveedor", "corte", "moneda", "formato", "rol", "factura", "facturaId", "id", "estado"].includes(k)) throw new AccesoContable("Parámetro no admitido.", 400);
     const [a, b, c] = ruta;
     if (a === "catalogo" && m === "GET") return json({ catalogo: catalogoPublico() });
     const ambito = ambitoDesdeRequest(req, g.session), e = g.empresa.id;
