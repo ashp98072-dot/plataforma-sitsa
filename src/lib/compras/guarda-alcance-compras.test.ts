@@ -32,6 +32,12 @@ describe("guarda de alcance de Compras (candidato por commit)", () => {
     expect(violaciones(conCandidatos)).not.toEqual(CANDIDATOS_A_RATIFICAR.slice(0, 1));
   });
 
+  it.skipIf(!baseDisponible || !process.env.COMPRAS_SALIDA)("INVENTARIO (no afirma nada): lista TODAS las desviaciones reales por commit y archivo, con autor, fecha y si son candidatas listadas", () => {
+    const ok = new Set(CANDIDATOS_A_RATIFICAR.map(c => c.commit + c.archivo));
+    const info = (c: string) => execFileSync("git", ["log", "-1", "--format=%an|%ad|%s", "--date=short", c], { encoding: "utf8" }).trim();
+    writeFileSync(process.env.COMPRAS_SALIDA as string, violaciones(cambiosPorCommitCompras()).map(v => [v.commit, info(v.commit), v.archivo, ok.has(v.commit + v.archivo) ? "CANDIDATO_LISTADO" : "NO_LISTADA"].join("\t")).join("\n") + "\n");
+  });
+
   it.skipIf(!baseDisponible)("HISTORIAL REAL: las únicas desviaciones de los commits de Compras posteriores a la base son EXACTAMENTE las cuatro pendientes de ratificar (si aparece otra, falla)", () => {
     expect(violaciones(cambiosPorCommitCompras())).toEqual([...CANDIDATOS_A_RATIFICAR].sort((a, b) => (a.commit + a.archivo).localeCompare(b.commit + b.archivo)));
   });

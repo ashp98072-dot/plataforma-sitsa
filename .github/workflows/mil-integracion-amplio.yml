@@ -556,15 +556,19 @@ jobs:
       - name: Guarda candidata de Compras con historial REAL (debe pasar; nada se omite)
         env:
           COMPRAS_EXIGIR_HISTORIAL: 'SI'
+          COMPRAS_SALIDA: ${{ runner.temp }}/compras-desviaciones.tsv
         run: npx vitest run src/lib/compras/guarda-alcance-compras.test.ts --reporter=verbose
-      - name: Guardas heredadas con historial real (informativo, fallan de forma CONOCIDA hasta la ratificación de Walter)
+      - if: always()
+        name: Guardas heredadas con historial real (informativo, fallan de forma CONOCIDA hasta la ratificación de Walter)
         run: npx vitest run src/lib/compras/contratos.test.ts src/lib/compras/requerimiento-ui.test.ts || true
-      - name: Suite sin BD con historial completo
+      - if: always()
+        name: Suite sin BD con historial completo
         run: >-
           npx vitest run --exclude '**/*.db.test.ts' --exclude '**/*.local.test.ts'
           --exclude '**/*.integration.test.ts' --exclude 'node_modules/**'
           --reporter=json --outputFile=vitest-historial-completo.json || true
-      - name: Inventario de pruebas dependientes del historial
+      - if: always()
+        name: Inventario de pruebas dependientes del historial
         run: node scripts/ci/integracion/inventario-fetch-completo.mjs vitest-historial-completo.json ci/integracion/fallas-conocidas.tsv inventario-historial-completo
       - uses: actions/upload-artifact@v4.6.2
         if: always()
@@ -574,6 +578,7 @@ jobs:
             inventario-historial-completo.md
             inventario-historial-completo.tsv
             vitest-historial-completo.json
+            ${{ runner.temp }}/compras-desviaciones.tsv
           if-no-files-found: warn
   respaldo-restauracion-r09:
     runs-on: ubuntu-24.04

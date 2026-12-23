@@ -1,0 +1,25 @@
+070f6685b2ea9a65328e8d207c31961493d779c8	ashp98072-dot|2026-09-29|feat(compras): crear proveedores desde requerimientos y evitar duplicados	sql/migrate-2026-09-compras-proveedores-unicidad.sql	NO_LISTADA
+070f6685b2ea9a65328e8d207c31961493d779c8	ashp98072-dot|2026-09-29|feat(compras): crear proveedores desde requerimientos y evitar duplicados	sql/postcheck-2026-09-compras-proveedores-unicidad.sql	NO_LISTADA
+070f6685b2ea9a65328e8d207c31961493d779c8	ashp98072-dot|2026-09-29|feat(compras): crear proveedores desde requerimientos y evitar duplicados	sql/preflight-2026-09-compras-proveedores-unicidad.sql	NO_LISTADA
+08a2cc681bcbf8468fd6c7bf58ce001480cda317	ashp98072-dot|2026-10-12|fix(compras): incluir al solicitante efectivo en la huella de idempotencia (PR B)	sql/migrate-2026-10-compras-idempotencia-requerimientos.sql	NO_LISTADA
+12cc9d5bd0551985ff18c060cf7a897e040ee71d	ashp98072-dot|2026-10-06|docs(sql): alinear migración de Compras con el estado real aplicado en producción	sql/migrate-2026-10-vehiculos-compartidos-global.sql	NO_LISTADA
+12cc9d5bd0551985ff18c060cf7a897e040ee71d	ashp98072-dot|2026-10-06|docs(sql): alinear migración de Compras con el estado real aplicado en producción	sql/preflight-2026-10-vehiculos-compartidos-global.sql	NO_LISTADA
+2396fe778245e094a7cad2186af4d9f4520c1443	ashp98072-dot|2026-10-03|feat(validacion): errores claros y por línea en Fondos, Gastos, Compras y Programación	src/app/e/[slug]/programacion/plan-form.tsx	NO_LISTADA
+449bc7bdaa9a13c086a9229663faac56b2ea5392	ashp98072-dot|2026-09-25|feat(compras): migracion UNIQUE de facturas por proveedor (sin ejecutar)	sql/migrate-2026-09-compras-facturas-unicas.sql	NO_LISTADA
+6253e186d5648dc49f73f1a62356c2b925ec5722	Codex|2026-12-03|Ensayar núcleo transaccional de recepción aislado	sql/postcheck-mil-cont04-recepcion-candidato.sql	CANDIDATO_LISTADO
+6253e186d5648dc49f73f1a62356c2b925ec5722	Codex|2026-12-03|Ensayar núcleo transaccional de recepción aislado	sql/preflight-mil-cont04-recepcion-candidato.sql	CANDIDATO_LISTADO
+c4ca56797f37785e221a00f51271be12dc3e84f2	ashp98072-dot|2026-10-06|feat(permisos): acciones reales y sidebar activo único	src/app/api/empresas/[slug]/portales-proveedores/[id]/revelar/route.ts	NO_LISTADA
+c4ca56797f37785e221a00f51271be12dc3e84f2	ashp98072-dot|2026-10-06|feat(permisos): acciones reales y sidebar activo único	src/app/api/empresas/[slug]/portales-proveedores/[id]/route.ts	NO_LISTADA
+c4ca56797f37785e221a00f51271be12dc3e84f2	ashp98072-dot|2026-10-06|feat(permisos): acciones reales y sidebar activo único	src/app/api/empresas/[slug]/portales-proveedores/route.test.ts	NO_LISTADA
+c4ca56797f37785e221a00f51271be12dc3e84f2	ashp98072-dot|2026-10-06|feat(permisos): acciones reales y sidebar activo único	src/app/api/empresas/[slug]/portales-proveedores/route.ts	NO_LISTADA
+c4ca56797f37785e221a00f51271be12dc3e84f2	ashp98072-dot|2026-10-06|feat(permisos): acciones reales y sidebar activo único	src/components/proveedores/portales-proveedores-client.tsx	NO_LISTADA
+c4ca56797f37785e221a00f51271be12dc3e84f2	ashp98072-dot|2026-10-06|feat(permisos): acciones reales y sidebar activo único	src/lib/rrhh/requerimiento-acceso-rrhh.test.ts	NO_LISTADA
+c54497caf52aa9cf98b68beb96e4c997eda04b04	ashp98072-dot|2026-10-12|feat(compras): idempotencia de creación de Requerimientos y Excel con observaciones sin recortes (PR B)	sql/diagnostico-2026-10-posibles-duplicados-compras.sql	NO_LISTADA
+c54497caf52aa9cf98b68beb96e4c997eda04b04	ashp98072-dot|2026-10-12|feat(compras): idempotencia de creación de Requerimientos y Excel con observaciones sin recortes (PR B)	sql/migrate-2026-10-compras-idempotencia-requerimientos.sql	NO_LISTADA
+c54497caf52aa9cf98b68beb96e4c997eda04b04	ashp98072-dot|2026-10-12|feat(compras): idempotencia de creación de Requerimientos y Excel con observaciones sin recortes (PR B)	sql/preflight-2026-10-compras-idempotencia-requerimientos.sql	NO_LISTADA
+c54497caf52aa9cf98b68beb96e4c997eda04b04	ashp98072-dot|2026-10-12|feat(compras): idempotencia de creación de Requerimientos y Excel con observaciones sin recortes (PR B)	sql/verificar-2026-10-compras-idempotencia-requerimientos.sql	NO_LISTADA
+d91645105eeb404eb9ebe64f4d5d6872f5acd8c3	ashp98072-dot|2026-09-25|feat(compras): bloqueo de facturas duplicadas en requerimientos	sql/preflight-2026-09-compras-facturas-unicas.sql	NO_LISTADA
+dd042e6992f7f29a5a840e9553dee478e66bc233	Codex|2026-12-03|Preparar integración de recepción deshabilitada	sql/postcheck-mil-cont04-recepcion-candidato.sql	CANDIDATO_LISTADO
+dd042e6992f7f29a5a840e9553dee478e66bc233	Codex|2026-12-03|Preparar integración de recepción deshabilitada	sql/preflight-mil-cont04-recepcion-candidato.sql	CANDIDATO_LISTADO
+e2243c8951b282c053803466d236cdc9566f399c	ashp98072-dot|2026-10-06|feat(flota): vehículos compartidos en todos los módulos operativos (fuente única de acceso)	sql/migrate-2026-10-vehiculos-compartidos-global.sql	NO_LISTADA
+e2243c8951b282c053803466d236cdc9566f399c	ashp98072-dot|2026-10-06|feat(flota): vehículos compartidos en todos los módulos operativos (fuente única de acceso)	sql/preflight-2026-10-vehiculos-compartidos-global.sql	NO_LISTADA

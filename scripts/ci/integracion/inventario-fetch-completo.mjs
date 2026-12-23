@@ -4,7 +4,7 @@
 import fs from 'node:fs';
 const [json, conocidasTsv, salida = 'inventario-fetch-completo'] = process.argv.slice(2);
 const d = JSON.parse(fs.readFileSync(json, 'utf8'));
-const norm = (p) => p.split(/novalvion-[a-z]+\/|plataforma-sitsa\//).pop();
+const norm = (p) => p.split(/novalvion-[a-z]+\/|plataforma-sitsa\/|\/consol\//).pop();
 const conocidas = new Set(fs.existsSync(conocidasTsv ?? '') ? fs.readFileSync(conocidasTsv, 'utf8').split('\n').filter((l) => l.trim() && !l.startsWith('#')).map((l) => l.split('\t').slice(1, 3).join('\t')) : []);
 const area = (f) => (/flota/i.test(f) ? 'Flota' : /programacion/i.test(f) ? 'Programación' : /compras/i.test(f) ? 'Compras' : /rrhh|planillas|vacaciones/i.test(f) ? 'RRHH' : /tms|viaje/i.test(f) ? 'TMS' : 'Otra');
 const dependeHistorial = (f) => { try { return /aebfdc1e|cat-file|\["diff"|\["log"|git log|git diff/.test(fs.readFileSync(f, 'utf8')); } catch { return false; } };
