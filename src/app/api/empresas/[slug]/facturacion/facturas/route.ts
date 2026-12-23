@@ -1,4 +1,5 @@
 import { NextResponse } from "next/server";
+import { registrarAccesoRespuesta } from "@/lib/contabilidad/acceso-log";
 import { z } from "zod";
 import { requireTenantFacturacion } from "@/lib/tenant";
 import { crearFactura, listarFacturas, type EstadoAdminFactura } from "@/lib/facturacion/facturas";
@@ -52,12 +53,13 @@ export async function GET(req: Request, ctx: Ctx) {
     page: Number.isInteger(page) && page > 0 ? page : undefined,
     pageSize: Number.isInteger(pageSize) && pageSize > 0 ? pageSize : undefined,
   }));
+  await registrarAccesoRespuesta(req, { empresaId: guard.empresa.id, entidadId: entidad.entidadId ?? null, usuarioId: guard.session.id, modulo: "facturacion" }, 200);   // R04 (laboratorio)
   return NextResponse.json(
     { facturas: resultado.items, totalReal: resultado.totalReal, page: resultado.page, pageSize: resultado.pageSize },
     { headers: { "Cache-Control": "private, no-store" } },
   );
   } catch (e) {
-    if (e instanceof AccesoFiscalB1) return NextResponse.json({ error: e.message, codigo: "SIN_AUTORIZACION_FISCAL" }, { status: 403 });
+    if (e instanceof AccesoFiscalB1) { await registrarAccesoRespuesta(req, { empresaId: guard.empresa.id, entidadId: entidad.entidadId ?? null, usuarioId: guard.session.id, modulo: "facturacion" }, 403); return NextResponse.json({ error: e.message, codigo: "SIN_AUTORIZACION_FISCAL" }, { status: 403 }); }
     return NextResponse.json({ error: "No se pudo consultar las facturas." }, { status: 503 });
   }
 }

@@ -120,10 +120,14 @@ export const perfilRestringidoSinB1 = () => {
  * después de bloquear empresa y entidad, que el usuario de la sesión tenga una asignación fiscal vigente de gestión o de aprobación sobre ESA entidad. Falla cerrada:
  * esquema ausente, usuario inactivo, sin vínculo con la empresa, asignación revocada o de otra entidad → 403.
  */
+/** Tablas que solo existen en una instalación consolidada/laboratorio: su presencia con el esquema B1 incompleto impide el perfil restringido. */
+export const MARCAS_INSTALACION_CONSOLIDADA = ["cont_fiscal_autoridades", "cont_fiscal_eventos", "cont_fiscal_estado_reportes", "cont_motor_laboratorio", "cont_lab_desechable", "rep_arnes_identidad", "cont_acceso_log"] as const;
 export async function exigirFiscalEscrituraTx(conn: PoolConnection, s: { usuarioId: number; empresaId: number; entidadId: number }): Promise<void> {
   if (perfilRestringidoSinB1()) {
-    const [t] = await conn.query<RowDataPacket[]>("SELECT COUNT(*) n FROM information_schema.tables WHERE table_schema=DATABASE() AND table_name='cont_fiscal_asignaciones'");
-    if (Number(t[0]?.n) === 0) return;
+    // MIL-CONSOL-18: incluso en CI, una instalación CONSOLIDADA incompleta (falta la asignación pero existen otras tablas del esquema fiscal/laboratorio) NO omite B1: falla cerrado.
+    const [t] = await conn.query<RowDataPacket[]>(`SELECT SUM(table_name='cont_fiscal_asignaciones') asignaciones, SUM(table_name IN (${MARCAS_INSTALACION_CONSOLIDADA.map(() => "?").join(",")})) consolidadas
+      FROM information_schema.tables WHERE table_schema=DATABASE()`, [...MARCAS_INSTALACION_CONSOLIDADA]);
+    if (Number(t[0]?.asignaciones ?? 0) === 0 && Number(t[0]?.consolidadas ?? 0) === 0) return;
   }
   for (const accion of ["gestion", "aprobacion"] as const) {
     const r = await autorizarFiscalB1Tx(conn, { ...s, accion });

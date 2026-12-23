@@ -1,4 +1,5 @@
 import { historialImportaciones, importarExtractoMapeado, previsualizarExtracto } from "./importar-extracto-mapeado";
+import { registrarAccesoRespuesta } from "@/lib/contabilidad/acceso-log";
 import { autorizarPosfechado, cancelarPosfechado, configurarPoliticaPosfechados, declararPosfechado, historialPosfechado, listarPosfechados, obtenerPoliticaPosfechados, rechazarPosfechado, reponerPosfechado } from "./cheques-posfechados";
 import { NextResponse } from "next/server";
 import { requireTenantTes } from "@/lib/tenant";
@@ -54,8 +55,14 @@ async function proteger(req: Request, slug: string, fila: Fila, accion: "ver" | 
   if (g.error) return g.error;
   try {
     const { entidadId } = ambitoDesdeRequest(req, g.session);
-    return await fn({ req, empresaId: g.empresa.id, entidadId, actor: { id: g.session.id }, sp: new URL(req.url).searchParams });
-  } catch (e) { return responderError(e); }
+    const r = await fn({ req, empresaId: g.empresa.id, entidadId, actor: { id: g.session.id }, sp: new URL(req.url).searchParams });
+    if (accion === "ver") await registrarAccesoRespuesta(req, { empresaId: g.empresa.id, entidadId, usuarioId: g.session.id, modulo: "tesoreria" }, r.status);   // R04 (laboratorio)
+    return r;
+  } catch (e) {
+    const r = responderError(e);
+    if (accion === "ver") { const v = new URL(req.url).searchParams.getAll("entidad"); await registrarAccesoRespuesta(req, { empresaId: g.empresa.id, entidadId: v.length === 1 && /^[1-9]\d{0,9}$/.test(v[0]) ? Number(v[0]) : null, usuarioId: g.session.id, modulo: "tesoreria" }, r.status); }
+    return r;
+  }
 }
 const amb = (c: Contexto) => ({ empresaId: c.empresaId, entidadId: c.entidadId });
 

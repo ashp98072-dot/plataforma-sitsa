@@ -1,4 +1,4 @@
-import { registrarAcceso } from "../acceso-log";
+import { registrarAcceso, registrarAccesoRespuesta } from "../acceso-log";
 import { NextResponse } from "next/server";
 import type { RowDataPacket } from "mysql2";
 import { query } from "@/lib/db";
@@ -22,6 +22,7 @@ function fechas(sp: URLSearchParams) {
   if (desde && hasta && desde > hasta) throw new AccesoContable("La fecha «desde» no puede ser posterior a «hasta».", 400);
   return { desde, hasta };
 }
+const entidadDeUrl = (req: Request) => { const v = new URL(req.url).searchParams.getAll("entidad"); return v.length === 1 && /^[1-9]\d{0,9}$/.test(v[0]) ? Number(v[0]) : null; };
 const entero = (v: string | null) => (v && /^[1-9]\d{0,9}$/.test(v) && Number(v) <= 2147483647 ? Number(v) : undefined);
 
 /** GET de un reporte. La empresa sale de la sesión (guard); la entidad es obligatoria y se valida contra esa empresa dentro de la consulta. */
@@ -55,7 +56,7 @@ export async function reporteHttp(req: Request, slug: string, tipo: TipoReporte)
     return NextResponse.json(datos, { headers: NO_STORE });
   } catch (e) {
     const acceso = errorAmbito(e);
-    if (acceso) return acceso;
+    if (acceso) { await registrarAccesoRespuesta(req, { empresaId: g.empresa.id, entidadId: entidadDeUrl(req), usuarioId: g.session.id, modulo: "contabilidad" }, acceso.status); return acceso; }
     console.error("[contabilidad-reportes]", { tipo, code: (e as { code?: string })?.code ?? "desconocido" });
     return NextResponse.json({ error: "No se pudo generar el reporte." }, { status: 500 });
   }

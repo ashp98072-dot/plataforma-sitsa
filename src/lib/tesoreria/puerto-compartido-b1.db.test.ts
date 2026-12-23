@@ -79,4 +79,20 @@ describe.skipIf(!habilitado)("B1 en el puerto compartido de Tesorería / MariaDB
       expect((await q("SELECT COUNT(*) n FROM marca_efecto"))[0].n).toBe(0);
     } finally { (process.env as Record<string, string | undefined>).NODE_ENV = prev; await admin.query("RENAME TABLE cont_fiscal_asignaciones_x TO cont_fiscal_asignaciones"); }
   });
+  it("instalación consolidada INCOMPLETA en CI: con la variable puesta y GitHub Actions, si faltan las asignaciones pero existen otras tablas fiscales, NO se omite B1", async () => {
+    await admin.query("RENAME TABLE cont_fiscal_asignaciones TO cont_fiscal_asignaciones_x");
+    const prev = { ga: process.env.GITHUB_ACTIONS, ci: process.env.CI };
+    try {
+      process.env.MIL_PERFIL_RESTRINGIDO_SIN_B1 = "SI"; process.env.GITHUB_ACTIONS = "true"; process.env.CI = "true";
+      await expect(dentro(3, amb(7, 1))).rejects.toBeDefined();   // hay cont_fiscal_autoridades: instalación consolidada, no un esquema mínimo de prueba
+      expect((await q("SELECT COUNT(*) n FROM marca_efecto"))[0].n).toBe(0);
+      await admin.query("RENAME TABLE cont_fiscal_autoridades TO cont_fiscal_autoridades_x"); await admin.query("RENAME TABLE cont_fiscal_eventos TO cont_fiscal_eventos_x");
+      await admin.query("RENAME TABLE cont_fiscal_estado_reportes TO cont_fiscal_estado_reportes_x").catch(() => undefined);
+      await dentro(3, amb(7, 1));   // esquema mínimo sin NINGUNA tabla fiscal: el perfil restringido sí aplica
+      expect((await q("SELECT COUNT(*) n FROM marca_efecto"))[0].n).toBe(2);
+    } finally {
+      for (const [a, b] of [["cont_fiscal_autoridades_x", "cont_fiscal_autoridades"], ["cont_fiscal_eventos_x", "cont_fiscal_eventos"], ["cont_fiscal_estado_reportes_x", "cont_fiscal_estado_reportes"]]) await admin.query(`RENAME TABLE ${a} TO ${b}`).catch(() => undefined);
+      await admin.query("RENAME TABLE cont_fiscal_asignaciones_x TO cont_fiscal_asignaciones"); process.env.GITHUB_ACTIONS = prev.ga; process.env.CI = prev.ci;
+    }
+  });
 });

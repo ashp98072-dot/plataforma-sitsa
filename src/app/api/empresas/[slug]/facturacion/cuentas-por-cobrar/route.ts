@@ -1,4 +1,5 @@
 import { NextResponse } from "next/server";
+import { registrarAccesoRespuesta } from "@/lib/contabilidad/acceso-log";
 import { requireTenantFacturacion } from "@/lib/tenant";
 import { listarCuentasPorCobrar } from "@/lib/facturacion/cuentas-por-cobrar";
 import { filtrosDesdeParams } from "@/lib/facturacion/cuentas-por-cobrar-shared";
@@ -26,9 +27,10 @@ export async function GET(req: Request, ctx: Ctx) {
       const [datos, todas] = await Promise.all([listarCuentasPorCobrar(guard.empresa.id, { ...filtros, entidadesPermitidas: ids }), listarEntidadesEmisoras(guard.empresa.id)]);
       return [datos, todas.filter(e => ids.includes(e.id))] as const;
     });
+    await registrarAccesoRespuesta(req, { empresaId: guard.empresa.id, entidadId: entidad.entidadId ?? null, usuarioId: guard.session.id, modulo: "facturacion" }, 200);
     return NextResponse.json({ ...resultado, entidades }, { headers: { "Cache-Control": "private, no-store" } });
   } catch (e) {
-    if (e instanceof AccesoFiscalB1) return NextResponse.json({ error: e.message, codigo: "SIN_AUTORIZACION_FISCAL" }, { status: 403 });
+    if (e instanceof AccesoFiscalB1) { await registrarAccesoRespuesta(req, { empresaId: guard.empresa.id, entidadId: entidad.entidadId ?? null, usuarioId: guard.session.id, modulo: "facturacion" }, 403); return NextResponse.json({ error: e.message, codigo: "SIN_AUTORIZACION_FISCAL" }, { status: 403 }); }
     return NextResponse.json({ error: "No se pudo consultar la cartera." }, { status: 503 });
   }
 }

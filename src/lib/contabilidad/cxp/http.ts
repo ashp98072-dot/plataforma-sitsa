@@ -1,4 +1,5 @@
 import { NextResponse } from "next/server";
+import { registrarAccesoRespuesta } from "@/lib/contabilidad/acceso-log";
 import { requireTenantCxp } from "@/lib/tenant";
 import { ambitoDesdeRequest, errorAmbito } from "@/lib/contabilidad/ambito";
 import { ErrorCxp } from "./errores";
@@ -26,7 +27,17 @@ function responderError(e: unknown) {
 }
 
 async function conAmbito(req: Request, g: Ok, fn: (entidadId: number) => Promise<NextResponse>) {
-  try { return await fn(ambitoDesdeRequest(req, g.session).entidadId); } catch (e) { return responderError(e); }
+  let entidadId: number | null = null;
+  try {
+    entidadId = ambitoDesdeRequest(req, g.session).entidadId;
+    const r = await fn(entidadId);
+    await registrarAccesoRespuesta(req, { empresaId: g.empresa.id, entidadId, usuarioId: g.session.id, modulo: "cxp" }, r.status);   // R04 (laboratorio; solo GET)
+    return r;
+  } catch (e) {
+    const r = responderError(e);
+    await registrarAccesoRespuesta(req, { empresaId: g.empresa.id, entidadId, usuarioId: g.session.id, modulo: "cxp" }, r.status);
+    return r;
+  }
 }
 const json = (data: unknown, status = 200) => NextResponse.json(data, { status, headers: NO_STORE });
 const cuerpo = async (req: Request) => {

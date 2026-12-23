@@ -1,4 +1,5 @@
 import { NextResponse } from "next/server";
+import { registrarAccesoRespuesta } from "@/lib/contabilidad/acceso-log";
 import { z } from "zod";
 import { requireTenantCxc } from "@/lib/tenant";
 import { ambitoDesdeRequest, errorAmbito } from "@/lib/contabilidad/ambito";
@@ -24,8 +25,14 @@ function responderError(e: unknown) {
 async function conAmbito(req: Request, g: Ok, fn: (entidadId: number) => Promise<NextResponse>, lectura = true) {
   try {
     const entidadId = ambitoDesdeRequest(req, g.session).entidadId;
-    return lectura ? await conConsultaFiscalB1({ empresaId: g.empresa.id, usuarioId: g.session.id, entidadId }, () => fn(entidadId)) : await fn(entidadId);
-  } catch (e) { return responderError(e); }
+    const r = lectura ? await conConsultaFiscalB1({ empresaId: g.empresa.id, usuarioId: g.session.id, entidadId }, () => fn(entidadId)) : await fn(entidadId);
+    if (lectura) await registrarAccesoRespuesta(req, { empresaId: g.empresa.id, entidadId, usuarioId: g.session.id, modulo: "cxc" }, r.status);   // R04 (laboratorio)
+    return r;
+  } catch (e) {
+    const r = responderError(e);
+    if (lectura) { const v = new URL(req.url).searchParams.getAll("entidad"); await registrarAccesoRespuesta(req, { empresaId: g.empresa.id, entidadId: v.length === 1 && /^[1-9]\d{0,9}$/.test(v[0]) ? Number(v[0]) : null, usuarioId: g.session.id, modulo: "cxc" }, r.status); }
+    return r;
+  }
 }
 
 /** Documentos (facturas Emitidas/Anuladas) del libro. Permiso cxc_cuentas:ver. */
