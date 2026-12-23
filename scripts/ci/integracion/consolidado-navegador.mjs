@@ -2121,8 +2121,9 @@ try {
     check('D01: sin certificación no hay partida contable (NO_APLICA): ni asiento ni evento FACTURA_EMITIDA ni cambio en el Mayor de Clientes', await asientos() === base0.as && await cnt('cont_eventos', `factura_id=${fid}`) === 0 && Math.abs(await saldo('1201') - base0.cxc) < 0.005, { as: await asientos(), base: base0.as, cxc: await saldo('1201') - base0.cxc });
     const ve = (await qd('SELECT condicion_tipo t, condicion_dias dd, DATE_FORMAT(fecha_vencimiento,\'%Y-%m-%d\') v FROM cxc_emision_vencimiento_lab WHERE factura_id=?', [fid]))[0];
     check('D01: el vencimiento es emisión + 30 días (2027-01-17) y la condición de crédito quedó registrada', ve?.t === 'CREDITO' && Number(ve.dd) === 30 && ve.v === '2027-01-17', ve);
-    const cartera = await http(ctxA, 'GET', `/api/empresas/qa/facturacion/cuentas-por-cobrar`);
-    check('D01: la cartera de CxC incluye la factura emitida por su saldo (Facturación = CxC)', cartera.status === 200 && JSON.stringify(cartera.json).includes('F-NAV-D01-1'), { st: cartera.status });
+    const cartera = await http(ctxA, 'GET', `/api/empresas/qa/facturacion/cuentas-por-cobrar?vista=cartera&numeroFactura=F-NAV-D01-1`);   // filtra por número: la primera página (25) puede no traerla
+    const filaCart = (cartera.json?.filas ?? []).find(f => f.numeroFactura === 'F-NAV-D01-1');
+    check('D01: la cartera de CxC incluye la factura emitida por su saldo exacto (Facturación = CxC)', cartera.status === 200 && !!filaCart && Math.abs(Number(filaCart.saldoInformativo) - 2714) < 0.005, { st: cartera.status, filaCart, claves: Object.keys(cartera.json ?? {}) });
     check('D01: la factura emitida conserva importes y líneas congelados (saldo = total, sin cobros)', Number((await qd('SELECT COUNT(*) n FROM fact_cobro_aplicaciones WHERE factura_id=?', [fid]))[0].n) === 0 && Math.abs(Number((await fila(fid)).t) - 2714) < 0.005);
     // 11. Idempotencia: repetir la emisión no duplica vencimiento; editar una emitida se rechaza
     const rep = await http(ctxAdm, 'POST', `${FB}/${fid}/emitir`, { numeroFactura: 'F-NAV-D01-1' });
@@ -2138,8 +2139,9 @@ try {
     const repC = await http(ctxAdm, 'POST', `${FB}/${cb}/emitir`, { numeroFactura: 'F-NAV-D01-2' });
     check('D01: repetir la emisión certificada no duplica asiento ni vencimiento', await asientos() === b0.as + 1 && await cnt('cont_eventos', `factura_id=${cb} AND tipo_evento='FACTURA_EMITIDA'`) === 1 && await cnt('cxc_emision_vencimiento_lab', `factura_id=${cb}`) === 1, { st: repC.status });
     const veC = (await qd('SELECT DATE_FORMAT(fecha_vencimiento,\'%Y-%m-%d\') v FROM cxc_emision_vencimiento_lab WHERE factura_id=?', [cb]))[0];
-    const carteraC = await http(ctxA, 'GET', `/api/empresas/qa/facturacion/cuentas-por-cobrar`);
-    check('D01: la factura certificada emitida está en la cartera y vence a 30 días (2027-01-17)', carteraC.status === 200 && JSON.stringify(carteraC.json).includes('F-NAV-D01-2') && veC?.v === '2027-01-17', { v: veC });
+    const carteraC = await http(ctxA, 'GET', `/api/empresas/qa/facturacion/cuentas-por-cobrar?vista=cartera&numeroFactura=F-NAV-D01-2`);
+    const filaC = (carteraC.json?.filas ?? []).find(f => f.numeroFactura === 'F-NAV-D01-2');
+    check('D01: la factura certificada emitida está en la cartera por Q1,120.00 y vence a 30 días (2027-01-17)', carteraC.status === 200 && !!filaC && Math.abs(Number(filaC.saldoInformativo) - 1120) < 0.005 && veC?.v === '2027-01-17', { v: veC, filaC });
     // 8, 15. Certificación simulada (MOCK) y anulación fiscal simulada con su reverso contable
     const cert = d.certificada, c0 = { as: await asientos(), cxc: await saldo('1201') };
     check('D01: la factura certificada (MOCK) y emitida no se anula por el flujo interno (409: exige anulación fiscal previa)', (await http(ctxAdm, 'POST', `${FB}/${cert}/anular`, { motivo: 'Intento sin anulación fiscal' })).status === 409 && (await fila(cert)).e === 'Emitida');
