@@ -9,6 +9,8 @@ vi.mock("./combustible-staff", () => ({ guardarCombustibleStaff: m.guardar, cata
 vi.mock("./combustible", () => ({ listarCargasCombustibleRevision: m.listar, revisarCargaCombustible: m.revisar, obtenerArchivoCargaCombustiblePorEmpresa: m.archivo, resumenCombustibleMensual: m.resumen }));
 vi.mock("./combustible-estaciones", async original => ({ ...await original<typeof import("./combustible-estaciones")>(), guardarEstacion: m.guardarEstacion, listarEstaciones: m.estaciones, listarProveedoresActivos: m.proveedores }));
 vi.mock("@/lib/auditoria", () => ({ registrarAuditoria: vi.fn() }));
+// La ruta de catálogos lee ahora empleados, terceros y detecciones de esquema opcional por la base: la prueba de AUTORIZACIÓN las responde vacías (sin base real) para que la decisión del guard sea lo único que se evalúe.
+vi.mock("@/lib/db", async original => ({ ...await original<typeof import("@/lib/db")>(), query: vi.fn(async () => []), execute: vi.fn(async () => [{ affectedRows: 0 }]) }));
 vi.mock("./combustible-conciliacion-consultas", () => ({ listarConciliacionesCombustible: async () => [], obtenerConciliacionCombustible: async () => null, obtenerArchivoConciliacionCombustible: async () => null }));
 import { getSession } from "@/lib/session";
 import { obtenerEmpresaPorSlug, empresasParaUsuario } from "@/lib/empresas";
@@ -59,7 +61,7 @@ beforeEach(() => {
   vi.mocked(obtenerEmpresaPorSlug).mockResolvedValue(empresa as never);
   vi.mocked(empresasParaUsuario).mockResolvedValue([empresa] as never);
   vi.mocked(permisosEfectivos).mockResolvedValue(base);
-  m.guardar.mockResolvedValue(5); m.catalogos.mockResolvedValue({ estaciones: [{ id: 55, proveedorId: 3, nombre: "Activa" }] });
+  m.guardar.mockResolvedValue(5); m.catalogos.mockResolvedValue({ estaciones: [{ id: 55, proveedorId: 3, nombre: "Activa" }], vehiculos: [] });
   m.listar.mockResolvedValue({ items: [], resumen: {} }); m.revisar.mockResolvedValue({ ok: true });
   m.archivo.mockResolvedValue(null); m.resumen.mockResolvedValue({}); m.estaciones.mockResolvedValue([]); m.proveedores.mockResolvedValue([]); m.guardarEstacion.mockResolvedValue(55);
 });

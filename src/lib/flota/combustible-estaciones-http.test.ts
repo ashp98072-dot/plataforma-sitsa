@@ -3,10 +3,12 @@ const m = vi.hoisted(() => ({ guard: vi.fn(), guardar: vi.fn(), listar: vi.fn(),
 vi.mock("@/lib/tenant", () => ({ requireTenantFlotaCombustible: m.guard }));
 vi.mock("./combustible-estaciones", async original => ({ ...await original<typeof import("./combustible-estaciones")>(), guardarEstacion: m.guardar, listarEstaciones: m.listar, listarProveedoresActivos: m.proveedores }));
 vi.mock("./combustible-staff", () => ({ catalogosCombustible: m.catalogos }));
+// La ruta de catálogos lee ahora empleados, terceros y detecciones de esquema opcional por la base: se responden vacías para evaluar solo el permiso «ver».
+vi.mock("@/lib/db", async original => ({ ...await original<typeof import("@/lib/db")>(), query: vi.fn(async () => []), execute: vi.fn(async () => [{ affectedRows: 0 }]) }));
 import { estacionGuardar, estacionesGet } from "./combustible-estaciones-http";
 import { GET as catalogosGet } from "@/app/api/empresas/[slug]/flota/combustible/catalogos/route";
 const req = (body: object) => new Request("http://localhost/x", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
-beforeEach(() => { vi.resetAllMocks(); m.guard.mockResolvedValue({ empresa: { id: 7 }, session: { id: 9, username: "op" } }); m.guardar.mockResolvedValue(11); m.listar.mockResolvedValue([]); m.proveedores.mockResolvedValue([]); m.catalogos.mockResolvedValue({ estaciones: [] }); });
+beforeEach(() => { vi.resetAllMocks(); m.guard.mockResolvedValue({ empresa: { id: 7 }, session: { id: 9, username: "op" } }); m.guardar.mockResolvedValue(11); m.listar.mockResolvedValue([]); m.proveedores.mockResolvedValue([]); m.catalogos.mockResolvedValue({ estaciones: [], vehiculos: [] }); });
 it("ver consume catálogo sin exigir editar", async () => {
   expect((await catalogosGet(new Request("http://localhost/x"), { params: Promise.resolve({ slug: "a" }) })).status).toBe(200);
   expect(m.guard).toHaveBeenCalledWith("a", "ver"); expect(m.catalogos).toHaveBeenCalledWith(7);
