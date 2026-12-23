@@ -2640,6 +2640,76 @@ describe.skipIf(!habilitado)("MIL-CONSOL-01 E: recorridos de negocio sobre el es
     for (const x of ["CREAR", "EDITAR", "DESACTIVAR", "ACTIVAR", "ASOCIAR_CAMBIO"]) expect(acciones).toContain(x);
   }, 120000);
 
+  it("C05 (MIL-ACEL-CIERRE-01 P0-D): compra al contado configurable — configuración sintética con activación independiente; preparar/autorizar sin efectos; ejecución ATÓMICA (emisión + liquidación); conciliación contra el Mayor; idempotencia; rollback sin efectos parciales; revocación B1; reverso autorizado", async () => {
+    const C = await import("@/lib/contabilidad/cxp/compra-contado-lab");
+    const CA2 = { entidadId: 10, usuarioId: 92, admin: false }, CSIN = { entidadId: 10, usuarioId: 93, admin: false };
+    const snap = async () => ({ cxp: await saldo(A, "2101"), transito: await saldo(A, "1105"), pagos: await conteo("cxp_pagos", "entidad_id=10 AND estado<>'REVERSADO'"), desembolsos: await conteo("tes_desembolsos", "entidad_id=10 AND estado NOT IN ('ANULADO','BORRADOR','SOLICITADO','AUTORIZADO')"), eventos: await conteo("cont_eventos", "entidad_id=10") });
+    const facturaContado = async (numero: string) => {
+      const fk = await registrarFactura(1, 10, actor, { proveedorId: 5, serie: "K", numero, fechaDocumento: "2026-12-17", fechaVencimiento: "2026-12-17", baseNeto: "446.43", ivaMonto: "53.57" });
+      await registrarMonedaFacturaCxpLab(1, 10, actor, fk.factura.id, "GTQ"); await contabilizarObligacionCxp(1, CA, { facturaId: fk.factura.id, sinRecepcion: true }); return fk.factura.id as number;
+    };
+    const f1 = await facturaContado("C05-1");
+    // sin configuración vigente no se prepara nada
+    await expect(C.prepararCompraContadoLab(1, CA, { facturaId: f1, clave: "c05-clave-0001" })).rejects.toMatchObject({ codigo: "SIN_CONFIG_CONTADO" });
+    // configuración SINTÉTICA: método soportado, cuenta autorizada, activación independiente
+    await expect(C.proponerConfigContadoLab(1, CA, { metodo: "CHEQUE", cuentaBancariaId: banco })).rejects.toMatchObject({ codigo: "METODO_NO_SOPORTADO" });
+    await expect(C.proponerConfigContadoLab(1, CA, { metodo: "TRANSFERENCIA", cuentaBancariaId: 999999 })).rejects.toMatchObject({ codigo: "CUENTA_NO_AUTORIZABLE" });
+    const cfg = await C.proponerConfigContadoLab(1, CA, { metodo: "TRANSFERENCIA", cuentaBancariaId: banco, motivo: "Configuración sintética C05" });
+    await expect(C.activarConfigContadoLab(1, CA, { configId: cfg.configId })).rejects.toMatchObject({ codigo: "AUTORIZACION_INDEPENDIENTE_REQUERIDA" });
+    await expect(C.activarConfigContadoLab(1, CSIN, { configId: cfg.configId })).rejects.toBeDefined();   // sin B1
+    expect(await C.activarConfigContadoLab(1, CA2, { configId: cfg.configId })).toMatchObject({ estado: "VIGENTE", repetido: false });
+    expect(await C.activarConfigContadoLab(1, CA2, { configId: cfg.configId })).toMatchObject({ repetido: true });
+    const s0 = await snap();
+    // PREPARAR: sin dinero, sin asiento
+    const op = await C.prepararCompraContadoLab(1, CA, { facturaId: f1, clave: "c05-clave-0001" });
+    expect(op).toMatchObject({ estado: "PREPARADA", monto: "500.00", repetido: false });
+    expect(await C.prepararCompraContadoLab(1, CA, { facturaId: f1, clave: "c05-clave-0001" })).toMatchObject({ operacionId: op.operacionId, repetido: true });
+    await expect(C.prepararCompraContadoLab(1, CA, { facturaId: f1, clave: "c05-clave-0002" })).rejects.toMatchObject({ codigo: "CONTADO_YA_PREPARADO" });
+    expect(await snap()).toEqual(s0);
+    // EJECUTAR sin autorización: rechazo sin efectos; AUTORIZAR por quien preparó: rechazo (Tesorería); por otra persona: sin dinero todavía
+    await expect(C.ejecutarCompraContadoLab(1, CA, { operacionId: op.operacionId, referenciaPago: "TRF-C05-0" })).rejects.toMatchObject({ codigo: "NO_AUTORIZADA" });
+    await expect(C.autorizarCompraContadoLab(1, CA, { operacionId: op.operacionId })).rejects.toBeDefined();
+    expect(await C.autorizarCompraContadoLab(1, CA2, { operacionId: op.operacionId })).toMatchObject({ estado: "AUTORIZADA", repetido: false });
+    expect(await snap()).toEqual(s0);
+    // ROLLBACK: un fallo DESPUÉS de emitir (al insertar el pago) deshace también la emisión y el asiento
+    await b.pool.query("DROP TRIGGER IF EXISTS trg_zz_c05_fallo"); await b.pool.query("CREATE TRIGGER trg_zz_c05_fallo BEFORE INSERT ON cxp_pagos FOR EACH ROW SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'fallo inyectado C05'");
+    try { await expect(C.ejecutarCompraContadoLab(1, CA, { operacionId: op.operacionId, referenciaPago: "TRF-C05-FALLO" })).rejects.toThrow(/fallo inyectado/); } finally { await b.pool.query("DROP TRIGGER IF EXISTS trg_zz_c05_fallo"); }
+    expect(await snap()).toEqual(s0);
+    expect(String((await q("SELECT estado FROM tes_desembolsos WHERE id=?", [op.desembolsoId]))[0].estado)).toBe("AUTORIZADO");
+    expect(String((await q("SELECT estado FROM cxp_contado_op_lab WHERE id=?", [op.operacionId]))[0].estado)).toBe("AUTORIZADA");
+    // B1 revocada: no se ejecuta ni deja efectos
+    await q("UPDATE cont_fiscal_asignaciones SET vigente=0 WHERE empresa_id=1 AND entidad_id=10 AND usuario_id=91");
+    try { await expect(C.ejecutarCompraContadoLab(1, CA, { operacionId: op.operacionId, referenciaPago: "TRF-C05-B1" })).rejects.toBeDefined(); } finally { await q("UPDATE cont_fiscal_asignaciones SET vigente=1 WHERE empresa_id=1 AND entidad_id=10 AND usuario_id=91"); }
+    expect(await snap()).toEqual(s0);
+    // EJECUCIÓN ATÓMICA (con tres intentos concurrentes: un solo efecto)
+    const rs = await Promise.allSettled([1, 2, 3].map(() => C.ejecutarCompraContadoLab(1, CA, { operacionId: op.operacionId, referenciaPago: "TRF-C05-1" })));
+    expect(rs.filter(r => r.status === "fulfilled").length).toBeGreaterThanOrEqual(1);
+    const s1 = await snap();
+    expect({ cxp: s1.cxp - s0.cxp, transito: s1.transito - s0.transito, pagos: s1.pagos - s0.pagos, desembolsos: s1.desembolsos - s0.desembolsos, eventos: s1.eventos - s0.eventos }).toEqual({ cxp: 500, transito: -500, pagos: 1, desembolsos: 1, eventos: 1 });   // Dr Proveedores 500 / Cr Tránsito 500: un asiento, un pago, un desembolso
+    expect(await C.ejecutarCompraContadoLab(1, CA, { operacionId: op.operacionId, referenciaPago: "TRF-C05-1" })).toMatchObject({ estado: "EJECUTADA", repetido: true });
+    expect(await snap()).toEqual(s1);
+    // CONCILIACIÓN contra auxiliares y Mayor
+    const cn = await C.conciliarCompraContadoLab(1, CA, op.operacionId);
+    expect(cn, JSON.stringify(cn)).toMatchObject({ conciliado: true, factura: { total: "500.00", aplicado: "500.00", saldo: "0.00" }, desembolso: { estado: "EMITIDO", monto: "500.00" }, pago: { monto: "500.00" } });
+    expect(cn.asientosTesoreria).toHaveLength(1); expect(cn.asientosTesoreria[0]).toMatchObject({ debe: "500.00", haber: "500.00" });
+    // aislamiento: otra entidad no ve ni concilia la operación
+    await expect(C.conciliarCompraContadoLab(1, CB, op.operacionId)).rejects.toMatchObject({ codigo: "OPERACION_NO_ENCONTRADA" });
+    expect((await C.listarContadoLab(1, CB)).operaciones).toHaveLength(0);
+    // REVERSO AUTORIZADO: no lo hace quien ejecutó; otra persona con B1 de aprobación; restaura la obligación abierta
+    await expect(C.revertirCompraContadoLab(1, CA, { operacionId: op.operacionId, motivo: "Reverso sintético C05" })).rejects.toMatchObject({ codigo: "AUTORIZACION_INDEPENDIENTE_REQUERIDA" });
+    expect(await C.revertirCompraContadoLab(1, CA2, { operacionId: op.operacionId, motivo: "Reverso sintético C05" })).toMatchObject({ estado: "REVERTIDA", repetido: false });
+    expect(await C.revertirCompraContadoLab(1, CA2, { operacionId: op.operacionId, motivo: "Reverso sintético C05" })).toMatchObject({ repetido: true });
+    const s2 = await snap();
+    expect({ cxp: s2.cxp - s0.cxp, transito: s2.transito - s0.transito, pagos: s2.pagos - s0.pagos, desembolsos: s2.desembolsos - s0.desembolsos }).toEqual({ cxp: 0, transito: 0, pagos: 0, desembolsos: 0 });
+    const cr = await C.conciliarCompraContadoLab(1, CA, op.operacionId); expect(cr, JSON.stringify(cr)).toMatchObject({ estado: "REVERTIDA", conciliado: true, factura: { aplicado: "0.00", saldo: "500.00" } });
+    // revocar la configuración: sin vigente no se prepara más; el historial es insert-only
+    const f2 = await facturaContado("C05-2");
+    await C.revocarConfigContadoLab(1, CA2, { configId: cfg.configId, motivo: "Fin de la prueba C05" });
+    await expect(C.prepararCompraContadoLab(1, CA, { facturaId: f2, clave: "c05-clave-0003" })).rejects.toMatchObject({ codigo: "SIN_CONFIG_CONTADO" });
+    await expect(q("UPDATE cxp_contado_hist_lab SET accion='X'")).rejects.toThrow(/insert-only/);
+    await expect(q("DELETE FROM cxp_contado_op_lab")).rejects.toThrow(/no se borra/);
+  }, 240000);
+
   it("N0: deja insumos para el recorrido de navegador (factura emitida pendiente de cobro, cuenta bancaria, cliente) cuando CONS_INSUMOS_ARCHIVO está definido", async () => {
     if (!process.env.CONS_INSUMOS_ARCHIVO) return;
     const f = await facturaEmitida("2026-12-16", 500);   // 500 + IVA = 560.00, emitida con certificación simulada y SIN cobrar

@@ -10,7 +10,7 @@
  */
 import { createHash } from "node:crypto";
 import Decimal from "decimal.js";
-import type { ResultSetHeader, RowDataPacket } from "mysql2/promise";
+import type { PoolConnection, ResultSetHeader, RowDataPacket } from "mysql2/promise";
 import { registrarAuditoriaTx } from "@/lib/auditoria";
 import { type AmbitoContable } from "@/lib/contabilidad/ambito";
 import { conTx, exigirGestionTx } from "@/lib/contabilidad/estados/estados";
@@ -24,11 +24,17 @@ import { validarPago } from "./pagos";
 const idv = (v: unknown, n: string) => { const x = Number(v); if (!Number.isSafeInteger(x) || x < 1) throw new ErrorOperaciones(`${n} inválido.`, "CAMPO_INVALIDO", 400); return x; };
 
 export async function pagarFacturasConDesembolsoCxp(empresaId: number, ambito: AmbitoContable, d: { desembolsoId: unknown; aplicaciones: unknown; claveIdempotencia: unknown; observaciones?: unknown }) {
+  // Normaliza (sin tocar la BD) antes de abrir la transacción; el cuerpo transaccional vive en la variante Tx (reutilizable en la conexión del llamador).
+  idv(d.desembolsoId, "Desembolso"); validarPago({ proveedorId: 1, fechaPago: "2000-01-01", medioPago: "", referencia: "", observaciones: d.observaciones, claveIdempotencia: d.claveIdempotencia, aplicaciones: d.aplicaciones });
+  return conTx(c => pagarFacturasConDesembolsoCxpTx(c, empresaId, ambito, d));
+}
+
+/** MIL-ACEL-CIERRE-01 P0-D: mismo escritor, en la CONEXIÓN del llamador (no abre, confirma ni deshace). El dueño de la transacción bloquea las facturas (id asc) ANTES de empresa/entidad, como el protocolo de bloqueos. */
+export async function pagarFacturasConDesembolsoCxpTx(c: PoolConnection, empresaId: number, ambito: AmbitoContable, d: { desembolsoId: unknown; aplicaciones: unknown; claveIdempotencia: unknown; observaciones?: unknown }) {
   const desembolsoId = idv(d.desembolsoId, "Desembolso");
-  // Normaliza y ordena las aplicaciones (sin tocar la BD); el proveedor y la fecha reales salen del servidor bajo bloqueo.
   const pre = validarPago({ proveedorId: 1, fechaPago: "2000-01-01", medioPago: "", referencia: "", observaciones: d.observaciones, claveIdempotencia: d.claveIdempotencia, aplicaciones: d.aplicaciones });
   const ids = pre.aplicaciones.map(a => a.facturaId);
-  return conTx(async c => {
+  {
     const [fs] = await c.query<RowDataPacket[]>(`SELECT id, proveedor_id, estado_admin, total_neto_pagar, serie, numero FROM cxp_facturas WHERE empresa_id=? AND entidad_id=? AND id IN (${ids.map(() => "?").join(",")}) ORDER BY id FOR UPDATE`, [empresaId, ambito.entidadId, ...ids]);
     await exigirGestionTx(c, empresaId, ambito, "gestion");
     if (fs.length !== ids.length) throw new ErrorOperaciones("Alguna factura no existe en esta entidad.", "FACTURA_NO_ENCONTRADA", 404);
@@ -73,7 +79,7 @@ export async function pagarFacturasConDesembolsoCxp(empresaId: number, ambito: A
     const [u] = await c.query<RowDataPacket[]>("SELECT username FROM usuarios WHERE id=?", [ambito.usuarioId]);
     await registrarAuditoriaTx(c, { empresaId, usuario: String(u[0]?.username ?? ambito.usuarioId), modulo: "contabilidad", accion: "cxp_pago_con_desembolso", detalle: JSON.stringify({ entidadId: ambito.entidadId, pagoId, desembolsoId, proveedorId, montoTotal: v.montoTotal, aplicaciones: v.aplicaciones }) });
     return { pagoId, desembolsoId, repetido: false };
-  });
+  }
 }
 
 export { reversarPagoVinculadoTx, desembolsoVigenteDePagoTx } from "./reversa-vinculada";   // MIL-ACEL-19: viven en un módulo mínimo (sin dependencias de CxP) para poder incorporarse por separado

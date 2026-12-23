@@ -17,6 +17,7 @@ import { cerrarFondoLab, crearFondoLab, entregarAnticipoLab, liquidarAnticipoLab
 import { aprobarBorradorPartidaLab, cambiarEstadoPartidaRecurrenteLab, crearPartidaRecurrenteLab, descartarBorradorPartidaLab, generarBorradorPartidaLab, listarPartidasRecurrentesLab } from "@/lib/contabilidad/partidas-recurrentes-lab";
 import { activarPoliticaLab, crearPoliticaLab, huellaPoliticaParaAutorizar, listarPoliticasLab, revocarPoliticaLab } from "@/lib/contabilidad/politicas-autorizacion-lab";
 import { diagnosticarSegregacionLab } from "@/lib/contabilidad/segregacion-diagnostico-lab";
+import { activarConfigContadoLab, autorizarCompraContadoLab, conciliarCompraContadoLab, ejecutarCompraContadoLab, listarContadoLab, prepararCompraContadoLab, proponerConfigContadoLab, revertirCompraContadoLab, revocarConfigContadoLab } from "@/lib/contabilidad/cxp/compra-contado-lab";
 import { asociarEstablecimientoFacturaLab, cambiarEstadoEstablecimientoLab, consultarEstablecimientoFacturaLab, crearEstablecimientoLab, editarEstablecimientoLab, listarEstablecimientosLab } from "@/lib/facturacion/establecimientos-lab";
 import { cambiarEstadoRecurrenciaLab, crearRecurrenciaLab, generarBorradorPeriodoLab, ejecutarRecurrenciasLab, planificacionRecurrenciasLab, listarRecurrenciasLab, previsualizarPeriodoLab } from "../facturacion-recurrente-lab";
 import { crearOcLab, huellaOcParaAutorizar, listarOcLab, modificarOcLab, recibirOcLab, transicionarOcLab, vincularFacturaOcLab } from "../ordenes-compra-lab";
@@ -112,6 +113,18 @@ export async function operacionesHttp(req: Request, slug: string, ruta: string[]
       if (b === "ejecutar" && m === "POST") return json(await ejecutarRecurrenciasLab(e, ambito, g.session.username, { maxPeriodos: (await cuerpo(req)).maxPeriodos }));
       if (b === "generar" && m === "POST") return json(await generarBorradorPeriodoLab(e, ambito, g.session.username, { recurrenciaId: (await cuerpo(req)).recurrenciaId }), 201);
       if (b === "estado" && m === "POST") return json(await cambiarEstadoRecurrenciaLab(e, ambito, await cuerpo(req) as { recurrenciaId: unknown; accion: unknown; motivo?: unknown }));
+    }
+    // MIL-ACEL-CIERRE-01 P0-D (C05): compra al contado configurable sobre los escritores existentes (laboratorio; configuración SINTÉTICA).
+    if (a === "compra-contado") {
+      if (!b && m === "GET") return json(await listarContadoLab(e, ambito));
+      if (b === "config" && m === "POST") return json(await proponerConfigContadoLab(e, ambito, await cuerpo(req) as never), 201);
+      if (b === "config-activar" && m === "POST") return json(await activarConfigContadoLab(e, ambito, await cuerpo(req) as never));
+      if (b === "config-revocar" && m === "POST") return json(await revocarConfigContadoLab(e, ambito, await cuerpo(req) as never));
+      if (b === "preparar" && m === "POST") return json(await prepararCompraContadoLab(e, ambito, await cuerpo(req) as never), 201);
+      if (b === "autorizar" && m === "POST") return json(await autorizarCompraContadoLab(e, ambito, await cuerpo(req) as never));
+      if (b === "ejecutar" && m === "POST") return json(await ejecutarCompraContadoLab(e, ambito, await cuerpo(req) as never));
+      if (b === "revertir" && m === "POST") return json(await revertirCompraContadoLab(e, ambito, await cuerpo(req) as never));
+      if (b === "conciliar" && m === "GET") return json(await conciliarCompraContadoLab(e, ambito, Number(new URL(req.url).searchParams.get("operacionId"))));
     }
     // MIL-ACEL-CIERRE-01 P0-C (A02): establecimientos/sucursales ligados a la entidad fiscal (laboratorio; códigos INTERNOS).
     if (a === "establecimientos") {
