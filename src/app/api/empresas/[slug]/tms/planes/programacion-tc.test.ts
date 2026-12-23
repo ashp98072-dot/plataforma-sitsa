@@ -1,5 +1,5 @@
 import { modeloSqlUnidadTms } from "@/lib/tms/unidad-canonica-sql.fixture";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 /**
  * PROGRAMACION-TC-CAJA-REMOLQUE-1 — POST/PATCH /tms/planes con TC / caja /
@@ -101,7 +101,10 @@ const TC_045 = { id: 45, placa: "TC-045", activo: 1, en_taller: 0, tipo_unidad: 
 const usarVehiculos = (vehiculos: Record<number, Record<string, unknown> | null>) =>
   vi.mocked(obtenerVehiculoAccesible).mockImplementation((async (_e: number, id: number) => vehiculos[id] ?? null) as never);
 
+afterEach(() => { vi.useRealTimers(); });
 beforeEach(() => {
+  // El reloj se fija antes de las fechas de los fixtures (2026-09-23..25): la regla «no reprogramar hacia fecha pasada» depende de la fecha real y hacía fallar la prueba al pasar esa fecha.
+  vi.useFakeTimers({ now: new Date("2026-09-20T12:00:00-06:00"), toFake: ["Date"] });
   vi.resetAllMocks();
   consultas = [];
   ocupacionesTc = [];

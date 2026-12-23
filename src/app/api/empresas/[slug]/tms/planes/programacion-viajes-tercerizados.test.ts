@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 /**
  * PROGRAMACION-VIAJES-TERCERIZADOS-1 (ticket sección 27) — cobertura
@@ -75,7 +75,10 @@ function crearConexion() {
 const insertPlan = () => conexion.execute.mock.calls.find((c) => String(c[0]).includes("INSERT INTO tms_planes_viaje")) as unknown as [string, unknown[]] | undefined;
 const insertPlanUpdate = () => conexion.execute.mock.calls.find((c) => String(c[0]).includes("UPDATE tms_planes_viaje")) as unknown as [string, unknown[]] | undefined;
 
+afterEach(() => { vi.useRealTimers(); });
 beforeEach(() => {
+  // El reloj se fija a la fecha de los fixtures (2026-09-30): la regla «no reprogramar hacia fecha pasada» depende de la fecha real y hacía fallar la prueba al pasar esa fecha.
+  vi.useFakeTimers({ now: new Date("2026-09-30T12:00:00-06:00"), toFake: ["Date"] });
   vi.resetAllMocks();
   sqlDeConsultas = [];
   conexion = crearConexion();

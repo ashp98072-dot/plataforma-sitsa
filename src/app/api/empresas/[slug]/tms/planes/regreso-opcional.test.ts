@@ -1,6 +1,6 @@
 import { modeloSqlUnidadTms } from "@/lib/tms/unidad-canonica-sql.fixture";
 import { readFileSync } from "node:fs";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 /**
  * PROGRAMACIÓN — regreso estimado OPCIONAL. Prueba de comportamiento de POST/PATCH /tms/planes con la validación
@@ -90,7 +90,10 @@ function crearConexion() {
   };
 }
 
+afterEach(() => { vi.useRealTimers(); });
 beforeEach(() => {
+  // El reloj se fija a la fecha de los fixtures (2026-09-30): la regla «no reprogramar hacia fecha pasada» depende de la fecha real y hacía fallar la prueba al pasar esa fecha.
+  vi.useFakeTimers({ now: new Date("2026-09-30T12:00:00-06:00"), toFake: ["Date"] });
   vi.resetAllMocks();
   candidatosPiloto = [];
   sqlDeConsultas = [];
