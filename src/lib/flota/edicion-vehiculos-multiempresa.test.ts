@@ -10,14 +10,14 @@ vi.mock("@/lib/flota/acceso", () => ({
 }));
 vi.mock("@/lib/flota/filtros", () => ({ guardarFiltrosVehiculo: vi.fn(), listarFiltrosPorVehiculos: vi.fn(async () => new Map()) }));
 vi.mock("@/lib/empresas", () => ({ obtenerEmpresaPorId: vi.fn() }));
-vi.mock("@/lib/auditoria", () => ({ registrarAuditoria: vi.fn() }));
+vi.mock("@/lib/auditoria", () => ({ registrarAuditoria: vi.fn(), registrarAuditoriaTx: vi.fn() }));
 
-import { execute, query } from "@/lib/db";
+import { execute, getPool, query } from "@/lib/db";
 import { requireTenantFlota, requireTenantFlotaAny, sesionPuedeEditarVehiculosOtrasEmpresas } from "@/lib/tenant";
 import { listarVehiculosAccesibles, obtenerVehiculoAccesible, guardarAccesoVehiculo } from "@/lib/flota/acceso";
 import { guardarFiltrosVehiculo } from "@/lib/flota/filtros";
 import { obtenerEmpresaPorId } from "@/lib/empresas";
-import { registrarAuditoria } from "@/lib/auditoria";
+import { registrarAuditoria, registrarAuditoriaTx } from "@/lib/auditoria";
 import { GET, PATCH } from "../../app/api/empresas/[slug]/flota/vehiculos/route";
 import {
   MENSAJE_SOLO_EMPRESA_DUENA, avisoEdicionOtraEmpresa, decidirEdicionVehiculo,
@@ -50,6 +50,21 @@ function escenario(o: { rol?: string; permiso?: boolean; vehiculo?: Record<strin
   vi.mocked(obtenerEmpresaPorId).mockResolvedValue({ id: FRESCOFRESH, nombre: "Frescofresh" } as never);
   vi.mocked(execute).mockResolvedValue([{ affectedRows: 1 }] as never);
   vi.mocked(query).mockResolvedValue([] as never);
+  // Contrato vigente del escritor: toda edición va en UNA transacción sobre una conexión del pool que bloquea la fila de la empresa propietaria
+  // (escribirVehiculos), relee el vehículo FOR UPDATE y escribe por esa MISMA conexión. La conexión simulada delega los UPDATE en `execute`
+  // (para conservar las aserciones sobre el SQL y su acotación por empresa propietaria) y la auditoría transaccional en `registrarAuditoria`.
+  const fila = (o.vehiculo === undefined ? vehiculo() : o.vehiculo);
+  const conn = {
+    beginTransaction: vi.fn(async () => undefined), commit: vi.fn(async () => undefined), rollback: vi.fn(async () => undefined), release: vi.fn(), destroy: vi.fn(),
+    query: vi.fn(async (sql: string) => {
+      if (/FROM empresas WHERE id=\? AND activa=1/i.test(sql)) return [[{ id: FRESCOFRESH }], []];
+      if (/FROM flota_vehiculos WHERE id=\? AND empresa_id=\?/i.test(sql)) return [fila ? [fila] : [], []];
+      return [[], []];   // sin tabla de equivalencias, sin accesos adicionales, etc.
+    }),
+    execute: vi.fn(async (sql: string, params?: unknown[]) => (await execute(sql, params as never)) as never),
+  };
+  vi.mocked(getPool).mockReturnValue({ getConnection: vi.fn(async () => conn) } as never);
+  vi.mocked(registrarAuditoriaTx).mockImplementation(async (_c, entrada) => { await registrarAuditoria(entrada); });
 }
 const updates = () => vi.mocked(execute).mock.calls.map((c) => ({ sql: String(c[0]), params: c[1] as unknown[] })).filter((c) => /^\s*UPDATE flota_vehiculos/i.test(c.sql));
 
@@ -134,7 +149,7 @@ describe("PATCH /flota/vehiculos — backend", () => {
     expect(u.params.slice(-2)).toEqual([5, FRESCOFRESH]);
     expect(u.params).not.toContain(MONACO);
     expect(u.params).toEqual(expect.arrayContaining(["C-091BXF", "Hino 500", 1500]));
-    expect(guardarFiltrosVehiculo).toHaveBeenCalledWith(FRESCOFRESH, 5, [{ tipo: "Aceite", codigo: "F-1" }]);
+    expect(guardarFiltrosVehiculo).toHaveBeenCalledWith(FRESCOFRESH, 5, [{ tipo: "Aceite", codigo: "F-1" }], expect.anything());   // 4.º argumento: la conexión de la MISMA transacción del escritor
   });
 
   it("C2. un empresa_id enviado por el cliente se ignora: manda la propietaria leída de la BD", async () => {
