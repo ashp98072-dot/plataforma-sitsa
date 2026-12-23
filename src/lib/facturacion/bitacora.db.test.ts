@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
+import { instalarDependenciasFiscales, instalarStubReportesVacio } from "./fixture-fiscal-db";
 import { join } from "node:path";
 import mysql, { type Connection, type Pool, type RowDataPacket } from "mysql2/promise";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
@@ -40,14 +41,14 @@ async function crearPlan(over: Record<string, unknown> = {}) {
   const n = ++seq;
   const base: Record<string, unknown> = {
     empresa_id: E1, codigo: `BP-${n}`, cliente_id: 501, lugar_carga_id: 11, lugar_descarga_id: 12, fecha_plan: "2026-10-01", tarifa_comercial: 1000,
-    ruta_codigo_historico: "RUTA-01", lugar_descarga_historico: "Xela", tarifa_moneda_historico: "GTQ", estado: "Cerrado", ...over,
+    ruta_codigo_historico: "RUTA-01", lugar_descarga_historico: "Xela", tarifa_moneda_historico: "GTQ", estado: "Cerrado", entidad_fiscal_id: entKT, ...over,
   };
   const cols = Object.keys(base);
   return (await admin.query<mysql.ResultSetHeader>(`INSERT INTO tms_planes_viaje (${cols.join(", ")}) VALUES (${cols.map(() => "?").join(", ")})`, cols.map((c) => base[c]) as never))[0].insertId;
 }
 const lineaPara = (planId: number, precio = 1000) => ({ planIds: [planId], cantidad: 1, descripcion: "Servicio de transporte", precioUnitario: precio, clasificacion: "SERVICIO" as const, precioIncluyeIva: true });
 async function borrador(actor: ActorFacturacion, numero: string, entidad: number, precio = 1000) {
-  const plan = await crearPlan({ tarifa_comercial: precio });
+  const plan = await crearPlan({ tarifa_comercial: precio, entidad_fiscal_id: entidad });
   const r = await crearFactura(actor, { clienteId: 20, planes: [{ planId: plan, precioIncluyeIva: true }], lineas: [lineaPara(plan, precio)], entidadId: entidad, condicionPago: "CREDITO", retencionIvaPct: 0, numeroFactura: numero, fechaEmision: "2026-10-19" });
   if (!r.ok) throw new Error(`crearFactura falló: ${r.error}`);
   return { id: r.facturaId, plan };
@@ -61,7 +62,7 @@ describe.skipIf(!port)("Bitácora de Facturación + CxC / MariaDB 11.8.9 SOLO LO
     await admin.query(`CREATE DATABASE ${database} CHARACTER SET utf8mb4`);
     await admin.query(`USE ${database}`);
     const schema = leer("sql/schema.sql");
-    for (const t of ["empresas", "auditoria", "tms_clientes", "tms_lugares", "tms_unidades", "tms_personal", "tms_planes_viaje", "clientes", "cont_entidades", "cont_cuentas", "fact_cliente_perfil"]) await admin.query(extraerCreate(schema, t));
+    for (const t of ["empresas", "usuarios", "auditoria", "tms_clientes", "tms_lugares", "tms_unidades", "tms_personal", "tms_planes_viaje", "clientes", "cont_entidades", "cont_cuentas", "fact_cliente_perfil"]) await admin.query(extraerCreate(schema, t));
     holder.pool = mysql.createPool({ host: "127.0.0.1", port, user: "root", password: "", database, connectionLimit: 8, timezone: "local" });
     await asegurarSchemaClientes();
     for (const f of ["migrate-2026-08-fact-1-facturas-pagos", "migrate-2026-10-fact-2-borrador-snapshots-iva", "migrate-2026-10-fact-3-anuladas-historico", "migrate-2026-10-fact-4-lineas-contado-retencion"]) await admin.query(leer(`sql/${f}.sql`));
@@ -73,7 +74,19 @@ describe.skipIf(!port)("Bitácora de Facturación + CxC / MariaDB 11.8.9 SOLO LO
     await admin.query(`INSERT INTO tms_lugares (id, empresa_id, nombre) VALUES (11, ${E1}, 'Guatemala'), (12, ${E1}, 'Quetzaltenango')`);
     entKT = (await admin.query<mysql.ResultSetHeader>("INSERT INTO cont_entidades (empresa_id, codigo, nombre) VALUES (?, 'KT', 'Kuiqtrans')", [E1]))[0].insertId;
     entMON = (await admin.query<mysql.ResultSetHeader>("INSERT INTO cont_entidades (empresa_id, codigo, nombre) VALUES (?, 'MON', 'Mónaco')", [E1]))[0].insertId;
-  }, 90000);
+    // MIL-CONSOL-20 P1-B: los escritores de Facturación exigen hoy la autorización fiscal B1 (deriva del esquema). Se aplican las migraciones REALES y se asigna a los actores
+    // del fixture; no se debilita ningún control: los tests de revocación/empresa ajena siguen ejerciendo el rechazo real.
+    await admin.query(`INSERT INTO usuarios (id, username, password_hash, salt) VALUES (31, 'ana', 'x', 's'), (32, 'beto', 'x', 's'), (99, 'zeta', 'x', 's')`);
+    await admin.query("CREATE TABLE usuario_empresa(empresa_id INT NOT NULL, usuario_id INT NOT NULL, PRIMARY KEY(empresa_id,usuario_id)) ENGINE=InnoDB");
+    await admin.query(`INSERT INTO usuario_empresa VALUES (${E1},31),(${E1},32),(${E2},99)`);
+    await instalarDependenciasFiscales(async a => { await admin.query(leer(a)); }, { reportes: true, atribucionViaje: true });
+    await instalarStubReportesVacio(async q => { await admin.query(q); });
+    await admin.query(`INSERT INTO tms_cliente_entidad_fiscal(empresa_id,cliente_id,entidad_id,vigente) VALUES (${E1},501,${entKT},1),(${E1},501,${entMON},1)`);
+    await admin.query("CREATE TABLE IF NOT EXISTS rep_linea_facturas (id INT PRIMARY KEY, empresa_id INT NOT NULL, linea_id INT NOT NULL, factura_id INT NULL, vigente TINYINT NOT NULL DEFAULT 1, cerrado_motivo VARCHAR(200) NULL, cerrado_en DATETIME NULL) ENGINE=InnoDB");
+    await admin.query(`INSERT INTO cont_fiscal_estado_reportes(empresa_id,estado,version,actualizado_por) VALUES (${E1},'HABILITADO',1,31),(${E2},'HABILITADO',1,31)`);
+    await admin.query(`INSERT INTO cont_fiscal_asignaciones(empresa_id,entidad_id,usuario_id,vigente,actualizado_por,puede_consultar,puede_gestionar) VALUES
+      (${E1},${entKT},31,1,31,1,1),(${E1},${entKT},32,1,31,1,1),(${E1},${entMON},31,1,31,1,1),(${E1},${entMON},32,1,31,1,1)`);
+  }, 120000);
   afterAll(async () => {
     await holder.pool?.end().catch(() => undefined);
     if (admin) { if (/^bit_test_[a-f0-9]{32}$/.test(database)) await admin.query(`DROP DATABASE IF EXISTS ${database}`); await admin.end(); }
@@ -82,15 +95,21 @@ describe.skipIf(!port)("Bitácora de Facturación + CxC / MariaDB 11.8.9 SOLO LO
   describe("ciclo completo: cada evento con actor, entidad, documento y valores", () => {
     let id = 0;
     it("crear borrador: usuario, usuario ID, entidad, número visible y monto", async () => {
-      const b = await borrador(ana, "TEST-CXC-001", entKT);
+      const b = await borrador(ana, "TEST-CXC-001", entMON);
       id = b.id;
       const ev = (await listarBitacoraFactura(E1, id))[0];
-      expect(ev).toMatchObject({ accion: "crear_factura", etiqueta: "Creó borrador", usuario: "ana", usuarioId: 31, facturaId: id, numeroFactura: "TEST-CXC-001", entidadId: entKT, monto: "1000.00" });
+      expect(ev).toMatchObject({ accion: "crear_factura", etiqueta: "Creó borrador", usuario: "ana", usuarioId: 31, facturaId: id, numeroFactura: "TEST-CXC-001", entidadId: entMON, monto: "1000.00" });
       expect(ev.fecha).toMatch(/^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$/);
     });
     it("editar borrador: quién y QUÉ cambió (número, fecha, líneas, totales, impuestos, entidad, cliente)", async () => {
-      const plan2 = await crearPlan({ tarifa_comercial: 500 });
+      const plan2 = await crearPlan({ tarifa_comercial: 500, entidad_fiscal_id: entMON });
       const planActual = Number((await filas("SELECT plan_id FROM fact_factura_viajes WHERE factura_id = ?", [id]))[0].plan_id);
+      // B1 (MIL-CONSOL-20 P1-B): los viajes están atribuidos a MON; cambiar la entidad del borrador a KT queda RECHAZADO sin escribir (control vigente, no se debilita).
+      const bloqueada = await actualizarFacturaBorrador(beto, id, {
+        clienteId: 20, planes: [{ planId: planActual, precioIncluyeIva: true }], lineas: [{ ...lineaPara(planActual, 1000) }], entidadId: entKT, condicionPago: "CREDITO", retencionIvaPct: 0,
+        numeroFactura: "TEST-CXC-001", fechaEmision: "2026-10-19",
+      });
+      expect(bloqueada).toMatchObject({ ok: false, status: 403 });
       const r = await actualizarFacturaBorrador(beto, id, {
         clienteId: 20, planes: [{ planId: planActual, precioIncluyeIva: true }, { planId: plan2, precioIncluyeIva: true }],
         lineas: [{ ...lineaPara(planActual, 1000) }, { ...lineaPara(plan2, 500), descripcion: "Segundo servicio" }], entidadId: entMON, condicionPago: "CREDITO", retencionIvaPct: 0,
@@ -103,7 +122,7 @@ describe.skipIf(!port)("Bitácora de Facturación + CxC / MariaDB 11.8.9 SOLO LO
       expect(campos.numero).toEqual(["TEST-CXC-001", "TEST-CXC-001B"]);
       expect(campos.fecha).toEqual(["2026-10-19", "2026-10-20"]);
       expect(campos.total).toEqual(["1000.00", "1500.00"]);
-      expect(campos.entidad).toEqual([String(entKT), String(entMON)]);
+      expect(campos.entidad).toBeUndefined(); // la entidad NO cambió (cambiarla está bloqueado por B1)
       expect(campos.lineas).toEqual(["1", "2"]);
       expect(campos.subtotal).toBeDefined(); expect(campos.iva).toBeDefined();
       expect(campos.cliente).toBeUndefined(); // no cambió
@@ -121,7 +140,7 @@ describe.skipIf(!port)("Bitácora de Facturación + CxC / MariaDB 11.8.9 SOLO LO
       expect(r.ok).toBe(true);
       const ev = (await listarBitacoraFactura(E1, id))[0];
       expect(ev).toMatchObject({ accion: "registrar_pago", usuario: "beto", usuarioId: 32, monto: "1000.00", medioPago: "Transferencia", referencia: "PRUEBA-CXC-001", numeroFactura: "TEST-CXC-001B", entidadId: entMON });
-      expect(ev.resumen).toBe("Registró cobro TEST-CXC-001B · Q1,000.00 · Transferencia · PRUEBA-CXC-001");
+      expect(ev.resumen).toBe("Registró cobro TEST-CXC-001B · GTQ 1,000.00 · Transferencia · PRUEBA-CXC-001");
       expect(ev.cambios).toEqual([{ campo: "saldo", antes: "1500.00", despues: "500.00" }]);
       expect((await filas("SELECT registrado_por FROM fact_pagos WHERE factura_id = ?", [id]))[0].registrado_por).toBe(32); // fact_pagos conserva el actor
     });

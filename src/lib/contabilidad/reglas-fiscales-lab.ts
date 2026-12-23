@@ -77,6 +77,9 @@ async function exigirSinEfectoRetroactivoTx(c: PoolConnection, e: number, ent: n
 }
 
 export async function crearReglaFiscalLab(empresaId: number, ambito: AmbitoContable, x: Record<string, unknown>) {
+  return reintentandoBloqueos(() => crearReglaUnaVez(empresaId, ambito, x));
+}
+async function crearReglaUnaVez(empresaId: number, ambito: AmbitoContable, x: Record<string, unknown>) {
   const tipo = String(x.tipo ?? ""); if (!(TIPOS_REGLA as readonly string[]).includes(tipo)) throw err("Tipo de impuesto desconocido.", "CAMPO_INVALIDO", 400);
   const redondeo = String(x.redondeo ?? ""); if (!(REDONDEOS as readonly string[]).includes(redondeo)) throw err("Método de redondeo desconocido.", "CAMPO_INVALIDO", 400);
   const tasa = tasaTexto(x.tasa), desde = fechaOk(x.vigenteDesde, "vigenteDesde"), hasta = x.vigenteHasta == null || x.vigenteHasta === "" ? null : fechaOk(x.vigenteHasta, "vigenteHasta");
@@ -113,11 +116,11 @@ export async function huellaReglaParaAutorizar(empresaId: number, ambito: Ambito
   });
 }
 
-/** Un interbloqueo (1213) o la espera de bloqueo agotada (1205) deshacen la transacción ENTERA (también el consumo de la autorización): se reintenta desde cero, nunca a medias. */
+/** Un interbloqueo (1213), la espera de bloqueo agotada (1205) o el conflicto de instantánea de MariaDB 11.8 (1020 "Record has changed since last read", innodb_snapshot_isolation) deshacen la transacción ENTERA (también el consumo de la autorización): se reintenta desde cero, nunca a medias. */
 async function reintentandoBloqueos<T>(op: () => Promise<T>): Promise<T> {
   for (let i = 0; ; i++) {
     try { return await op(); }
-    catch (e) { const x = e as { errno?: number; code?: string }; if (i < 7 && (x.errno === 1213 || x.errno === 1205 || x.code === "ER_LOCK_DEADLOCK" || x.code === "ER_LOCK_WAIT_TIMEOUT")) { await new Promise(r => setTimeout(r, 20 * (i + 1) + Math.floor(Math.random() * 30))); continue; } throw e; }
+    catch (e) { const x = e as { errno?: number; code?: string }; if (i < 7 && (x.errno === 1213 || x.errno === 1205 || x.errno === 1020 || x.code === "ER_LOCK_DEADLOCK" || x.code === "ER_LOCK_WAIT_TIMEOUT" || x.code === "ER_CHECKREAD")) { await new Promise(r => setTimeout(r, 20 * (i + 1) + Math.floor(Math.random() * 30))); continue; } throw e; }
   }
 }
 export async function autorizarReglaFiscalLab(empresaId: number, ambito: AmbitoContable, x: { reglaId: unknown; autorizacionId: unknown }) {

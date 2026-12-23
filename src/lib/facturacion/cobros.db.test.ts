@@ -19,6 +19,7 @@ import { registrarPago, anularFactura, emitirFactura } from "./facturas";
 import { anularCobro, clientesConSaldo, facturasPendientesCliente, listarCobros, obtenerCobro, registrarCobro, type ActorCobro } from "./cobros";
 import { anularConfirmacionBancaria, confirmarIngresoBancario } from "./confirmaciones-bancarias";
 import { listarBitacoraFactura } from "./bitacora";
+import { instalarDependenciasFiscales, instalarStubReportesVacio } from "./fixture-fiscal-db";
 import { listarCuentasPorCobrar } from "./cuentas-por-cobrar";
 
 /**
@@ -51,6 +52,10 @@ async function factura(o: { cliente?: number; empresa?: number; entidad?: number
     `INSERT INTO fact_facturas (id, empresa_id, cliente_id, numero_factura, fecha_emision, monto_total, estado_admin, creado_por, moneda, entidad_id, condicion_pago)
      VALUES (?, ?, ?, ?, '2026-10-01', ?, ?, 31, ?, ?, 'CREDITO')`,
     [id, o.empresa ?? E1, o.cliente ?? 20, `F-${id}`, o.monto ?? "1000.00", o.estado ?? "Emitida", o.moneda ?? "GTQ", o.entidad ?? KT]);
+  // MIL-CONSOL-20 P1-B: los escritores B1 exigen que la factura tenga viajes atribuidos a su entidad; cada factura del fixture lleva el suyo (la factura de otra empresa, el de esa empresa).
+  const empresa = o.empresa ?? E1, tmsCliente = (o.cliente ?? 20) === 30 ? 601 : (o.cliente ?? 20) === 21 ? 502 : 501;
+  const plan = (await admin.query<mysql.ResultSetHeader>("INSERT INTO tms_planes_viaje (empresa_id, codigo, cliente_id, lugar_carga_id, lugar_descarga_id, fecha_plan, tarifa_comercial, ruta_codigo_historico, lugar_descarga_historico, tarifa_moneda_historico, estado, entidad_fiscal_id) VALUES (?, ?, ?, 11, 12, '2026-10-01', ?, 'RUTA-01', 'Xela', 'GTQ', 'Cerrado', ?)", [empresa, `CB-${id}`, tmsCliente, o.monto ?? "1000.00", o.entidad ?? KT]))[0].insertId;
+  await admin.query("INSERT INTO fact_factura_viajes (factura_id, plan_id, monto_asignado) VALUES (?, ?, ?)", [id, plan, o.monto ?? "1000.00"]);
   return id;
 }
 const entrada = (aplicaciones: [number, string][], over: Record<string, unknown> = {}) => ({
@@ -85,12 +90,17 @@ describe.skipIf(!port)("CxC-1 cobro multi-factura / MariaDB 11.8.9 SOLO LOCAL", 
     await admin.query(`INSERT INTO usuarios (id, username, password_hash, salt) VALUES (31, 'ana', 'x', 's'), (32, 'beto', 'x', 's'), (99, 'zeta', 'x', 's')`);
     await admin.query(`INSERT INTO tms_clientes (id, empresa_id, nombre) VALUES (501, ${E1}, 'Cliente X'), (502, ${E1}, 'Cliente Y'), (601, ${E2}, 'Cliente Z')`);
     await admin.query(`INSERT INTO clientes (id, empresa_id, nombre, razon_social, nit, direccion, tms_cliente_id) VALUES (20, ${E1}, 'Comercial X', 'Cliente X, S.A.', '1234567-8', 'Zona 1', 501), (21, ${E1}, 'Comercial Y', 'Cliente Y', '7654321-0', 'Zona 2', 502), (30, ${E2}, 'Comercial Z', NULL, NULL, NULL, 601)`);
+    await admin.query(`INSERT INTO tms_lugares (id, empresa_id, nombre) VALUES (11, ${E1}, 'Guatemala'), (12, ${E1}, 'Quetzaltenango'), (13, ${E2}, 'Guatemala'), (14, ${E2}, 'Xela')`);
     KT = (await admin.query<mysql.ResultSetHeader>("INSERT INTO cont_entidades (empresa_id, codigo, nombre) VALUES (?, 'KT', 'Kuiqtrans')", [E1]))[0].insertId;
     MON = (await admin.query<mysql.ResultSetHeader>("INSERT INTO cont_entidades (empresa_id, codigo, nombre) VALUES (?, 'MON', 'Mónaco')", [E1]))[0].insertId;
     OTRA = (await admin.query<mysql.ResultSetHeader>("INSERT INTO cont_entidades (empresa_id, codigo, nombre) VALUES (?, 'OTR', 'Otra')", [E2]))[0].insertId;
     await admin.query('CREATE TABLE usuario_empresa(empresa_id INT NOT NULL, usuario_id INT NOT NULL, PRIMARY KEY(empresa_id,usuario_id)) ENGINE=InnoDB');
     await admin.query(`INSERT INTO usuario_empresa VALUES (${E1},31),(${E1},32),(${E2},99)`);
-    for (const f of ['migrate-2026-12-fiscal-fuente-preparada','migrate-2026-12-fiscal-version-asignacion','migrate-2026-12-fiscal-permisos-b1']) await admin.query(leer(`sql/${f}.sql`));
+    await instalarDependenciasFiscales(async a => { await admin.query(leer(a)); }, { reportes: true, atribucionViaje: true });
+    await instalarStubReportesVacio(async q => { await admin.query(q); });
+    await admin.query("CREATE TABLE IF NOT EXISTS rep_linea_facturas (id INT PRIMARY KEY, empresa_id INT NOT NULL, linea_id INT NOT NULL, factura_id INT NULL, vigente TINYINT NOT NULL DEFAULT 1, cerrado_motivo VARCHAR(200) NULL, cerrado_en DATETIME NULL) ENGINE=InnoDB");
+    await admin.query(`INSERT INTO cont_fiscal_estado_reportes(empresa_id,estado,version,actualizado_por) VALUES (${E1},'HABILITADO',1,31),(${E2},'HABILITADO',1,99)`);
+    await admin.query(`INSERT INTO tms_cliente_entidad_fiscal(empresa_id,cliente_id,entidad_id,vigente) VALUES (${E1},501,${KT},1),(${E1},501,${MON},1),(${E1},502,${KT},1),(${E1},502,${MON},1),(${E2},601,${OTRA},1)`);
     await admin.query(`INSERT INTO cont_fiscal_asignaciones(empresa_id,entidad_id,usuario_id,vigente,actualizado_por,puede_consultar,puede_gestionar) VALUES
       (${E1},${KT},31,1,31,1,1),(${E1},${KT},32,1,31,1,1),(${E1},${MON},31,1,31,1,1),(${E1},${MON},32,1,31,1,1),(${E2},${OTRA},99,1,99,1,1)`);
   }, 120000);
@@ -126,9 +136,10 @@ describe.skipIf(!port)("CxC-1 cobro multi-factura / MariaDB 11.8.9 SOLO LOCAL", 
     const f = await factura();
     await admin.query('UPDATE cont_fiscal_asignaciones SET puede_gestionar=0 WHERE empresa_id=? AND entidad_id=? AND usuario_id=?', [E1, KT, ana.usuarioId]);
     try {
-      expect(await anularFactura(ana, f, "sin alcance")).toMatchObject({ ok: false, status: 404 });
-      expect(await emitirFactura(ana, f)).toMatchObject({ ok: false, status: 404 });
-      expect(await anularFactura({ ...ana, empresaId: E2 }, f, "empresa ajena")).toMatchObject({ ok: false, status: 403 });
+      // MIL-CONSOL-20 P1-B: los escritores B1 vigentes responden 403 al usuario SIN gestión fiscal de la entidad y 404 a la empresa ajena (no revela la factura); ambos rechazan sin escribir.
+      expect(await anularFactura(ana, f, "sin alcance")).toMatchObject({ ok: false, status: 403 });
+      expect(await emitirFactura(ana, f)).toMatchObject({ ok: false, status: 403 });
+      expect(await anularFactura({ ...ana, empresaId: E2 }, f, "empresa ajena")).toMatchObject({ ok: false, status: 404 });
       const [rows] = await admin.query<RowDataPacket[]>("SELECT estado_admin FROM fact_facturas WHERE id=?", [f]);
       expect(rows[0].estado_admin).toBe("Emitida");
     } finally {
@@ -167,8 +178,8 @@ describe.skipIf(!port)("CxC-1 cobro multi-factura / MariaDB 11.8.9 SOLO LOCAL", 
       await expect(registrarCobro(ana, KT, entrada([[fx, "10.00"], [fy, "10.00"]]))).rejects.toMatchObject({ codigo: "CLIENTE_DISTINTO" });
       await expect(registrarCobro(ana, KT, entrada([[fm, "10.00"]]))).rejects.toMatchObject({ codigo: "ENTIDAD_DISTINTA" });
       await expect(registrarCobro(ana, KT, entrada([[fz, "10.00"]], { clienteId: 30 }))).rejects.toMatchObject({ codigo: "FACTURA_NO_ENCONTRADA", status: 404 }); // factura de OTRA empresa
-      await expect(registrarCobro(zeta, KT, entrada([[fx, "10.00"]]))).rejects.toMatchObject({ status: 403, codigo: "SIN_AUTORIZACION_FISCAL" }); // empresa 8 con la entidad de la empresa 7
-      await expect(registrarCobro(ana, OTRA, entrada([[fx, "10.00"]]))).rejects.toMatchObject({ status: 403, codigo: "SIN_AUTORIZACION_FISCAL" }); // entidad de otra empresa
+      await expect(registrarCobro(zeta, KT, entrada([[fx, "10.00"]]))).rejects.toMatchObject({ status: 403 }); // empresa 8 con la entidad de la empresa 7: el ámbito (EntidadInvalida) la rechaza ANTES de la autorización fiscal, sin código SIN_AUTORIZACION_FISCAL (MIL-CONSOL-20 P1-B)
+      await expect(registrarCobro(ana, OTRA, entrada([[fx, "10.00"]]))).rejects.toMatchObject({ status: 403 }); // entidad de otra empresa (rechazo de ámbito, MIL-CONSOL-20 P1-B)
       await expect(registrarCobro(ana, KT, entrada([[fb, "10.00"]]))).rejects.toMatchObject({ codigo: "FACTURA_NO_EMITIDA" });
       await expect(registrarCobro(ana, KT, entrada([[fa, "10.00"]]))).rejects.toMatchObject({ codigo: "FACTURA_NO_EMITIDA" });
       await expect(registrarCobro(ana, KT, entrada([[fx, "10.00"], [fusd, "10.00"]]))).rejects.toMatchObject({ codigo: "MONEDA_DISTINTA" });

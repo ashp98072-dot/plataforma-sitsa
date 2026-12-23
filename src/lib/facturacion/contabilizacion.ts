@@ -166,7 +166,7 @@ export async function regularizarContabilizacionFactura(actor: ActorContFactura,
     } catch (e) {
       if (activo) { try { await conn.rollback(); limpio = true; } catch { /* descartar conexión */ } }
       const errno = (e as { errno?: number }).errno;
-      if (limpio && intento < 3 && (errno === 1213 || errno === 1205)) continue;
+      if (limpio && intento < 7 && (errno === 1213 || errno === 1205 || errno === 1020)) { await new Promise(r => setTimeout(r, 10 + Math.floor(Math.random() * 40))); continue; }
       throw e;
     } finally { if (limpio) conn.release(); else conn.destroy(); }
   }

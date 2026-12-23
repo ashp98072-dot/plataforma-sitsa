@@ -124,6 +124,12 @@ jobs:
       - run: npx vitest run src/lib/contabilidad/cxc/condiciones.db.test.ts src/lib/facturacion/anticipos-protocolo.db.test.ts --no-file-parallelism
         env:
           CXC_TEST_DB_PORT: '3407'
+      # MIL-CONSOL-20 P1-B: cobertura EXCLUSIVA del workflow heredado mil-cont05d-cxc.yml (solo push a ramas codex/*), recuperada aquí contra MariaDB 11.8.9:
+      # cobros multi-factura, cartera/antigüedad y bitácora de Facturación+CxC sobre el esquema real con B1.
+      - name: Suites heredadas CxC-1 / cartera / antigüedad / bitácora (MariaDB 11.8.9)
+        run: npx vitest run src/lib/facturacion/cobros.db.test.ts src/lib/contabilidad/cxc/cxc.db.test.ts src/lib/facturacion/antiguedad-cxc.db.test.ts src/lib/facturacion/bitacora.db.test.ts --no-file-parallelism
+        env:
+          LIQ_TEST_DB_PORT: '3407'
   filtros-anticipos:
     runs-on: ubuntu-24.04
     steps:
