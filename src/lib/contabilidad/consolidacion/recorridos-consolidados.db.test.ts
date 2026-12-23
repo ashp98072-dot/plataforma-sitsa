@@ -2735,6 +2735,58 @@ describe.skipIf(!habilitado)("MIL-CONSOL-01 E: recorridos de negocio sobre el es
     for (const e of [estB, estO]) { const p = P.presentarEstadoCuenta(e, P.PLANTILLAS_SINTETICAS.COMPLETO); expect(p.filasMostradas).toBe(0); expect(p.filas).toEqual([]); expect(p.totales.saldo).toBe("0.00"); }
   }, 120000);
 
+  it("N09 (MIL-ACEL-CIERRE-01 P1-B): reportes contables configurables sobre Diario, Mayor, Balance, CxC y CxP existentes — mismas cifras que la fuente, plantillas por ámbito, sin SQL del usuario, permisos y aislamiento", async () => {
+    const R = await import("@/lib/contabilidad/reportes/reportes-configurables-lab");
+    const { balanceComprobacion: bal, libroDiario: dia } = await import("@/lib/contabilidad/reportes/reportes");
+    const CA93 = { ...CA, usuarioId: 93 }, CB = { ...CA, entidadId: 11 }, COb = { ...CA, usuarioId: 98, entidadId: 20 };
+    await facturaEmitida("2026-12-17", 300);
+    // Balance: las filas y la suma de débito/crédito mostradas = las del reporte existente
+    const fuente = await bal(1, 10, { desde: "2026-01-01", hasta: "2026-12-31" });
+    const rb = await R.ejecutarReporteConfigurableLab(1, CA, { fuente: "BALANCE", parametros: { desde: "2026-01-01", hasta: "2026-12-31" }, columnas: ["codigo", "nombre", "debito", "credito"], orden: { columna: "codigo", direccion: "ASC" }, totales: true });
+    expect(rb.filas.length).toBe(fuente.filas.length);
+    expect(rb.totales.debito).toBe(fuente.filas.reduce((n: Decimal, f: { debito: string }) => n.plus(f.debito), new Decimal(0)).toFixed(2));
+    expect(rb.totalesFuente).toEqual(fuente.totales as never);
+    const soloCaja = await R.ejecutarReporteConfigurableLab(1, CA, { fuente: "BALANCE", parametros: { desde: "2026-01-01", hasta: "2026-12-31" }, columnas: ["codigo", "debito"], filtros: [{ columna: "codigo", op: "CONTIENE", valor: "2101" }], agruparPor: "codigo" });
+    expect(soloCaja.filas.every((f: Record<string, unknown>) => String(f.codigo).includes("2101"))).toBe(true);
+    // Diario: todas las líneas del rango, con debe/haber que cuadran
+    const rd = await R.ejecutarReporteConfigurableLab(1, CA, { fuente: "DIARIO", parametros: { desde: "2026-12-01", hasta: "2026-12-31" }, columnas: ["numero", "fecha", "codigo", "debe", "haber"], totales: true });
+    const d1 = await dia(1, 10, { desde: "2026-12-01", hasta: "2026-12-31", page: 1 });
+    expect(rd.filas.length).toBeGreaterThanOrEqual(d1.asientos.reduce((n: number, a: { lineas: unknown[] }) => n + a.lineas.length, 0));
+    expect(rd.totales.debe).toBe(rd.totales.haber);
+    // Mayor
+    const [cu] = await q("SELECT id FROM cont_cuentas WHERE empresa_id=1 AND entidad_id=10 AND codigo='2101' LIMIT 1");
+    if (cu) { const rm = await R.ejecutarReporteConfigurableLab(1, CA, { fuente: "MAYOR", parametros: { cuentaId: Number(cu.id) }, columnas: ["numero", "debe", "haber", "saldo"], orden: { columna: "fecha", direccion: "DESC" } }); expect(rm.filasFuente).toBeGreaterThan(0); }
+    // CxC: el saldo mostrado = el saldo de cartera de la fuente
+    const cx = await b.pool.getConnection(); let estC; try { estC = await estadoCuentaLab(cx, 1, 10, cliente, "GTQ"); } finally { cx.release(); }
+    const rc = await R.ejecutarReporteConfigurableLab(1, CA, { fuente: "CXC_FACTURAS", parametros: { clienteId: cliente, moneda: "GTQ" }, columnas: ["numero_factura", "monto", "saldo"], totales: true });
+    expect(rc.filas.length).toBe(estC.facturas.length); expect(rc.totales.saldo).toBe(estC.totales.saldoFacturas);
+    // sin SQL del usuario ni columnas ajenas
+    await expect(R.ejecutarReporteConfigurableLab(1, CA, { fuente: "BALANCE", parametros: {}, columnas: ["codigo; DROP TABLE cont_asientos"] })).rejects.toMatchObject({ codigo: "CONFIGURACION_INVALIDA" });
+    await expect(R.ejecutarReporteConfigurableLab(1, CA, { fuente: "CXC_FACTURAS", parametros: { moneda: "GTQ" }, columnas: ["saldo"] })).rejects.toMatchObject({ codigo: "CONFIGURACION_INVALIDA" });
+    // permisos: sin B1 no ejecuta ni guarda
+    await expect(R.ejecutarReporteConfigurableLab(1, CA93, { fuente: "BALANCE", parametros: {}, columnas: ["codigo"] })).rejects.toBeTruthy();
+    await expect(R.guardarPlantillaReporteLab(1, CA93, { nombre: "X", configuracion: { fuente: "BALANCE", parametros: {}, columnas: ["codigo"] } })).rejects.toBeTruthy();
+    // plantillas por ámbito
+    const cfg = { fuente: "BALANCE", parametros: { desde: "2026-01-01", hasta: "2026-12-31" }, columnas: ["codigo", "debito", "credito"], totales: true };
+    const { plantillaId } = await R.guardarPlantillaReporteLab(1, CA, { nombre: "Balance resumido", configuracion: cfg });
+    await expect(R.guardarPlantillaReporteLab(1, CA, { nombre: "  balance   RESUMIDO ", configuracion: cfg })).rejects.toMatchObject({ codigo: "PLANTILLA_DUPLICADA" });
+    const pr = await R.ejecutarPlantillaReporteLab(1, CA, { plantillaId });
+    expect(pr.totales).toEqual(rb.totales.debito ? { debito: rb.totales.debito, credito: rb.totales.credito } : pr.totales);
+    await expect(R.ejecutarPlantillaReporteLab(1, CB, { plantillaId })).rejects.toMatchObject({ codigo: "PLANTILLA_NO_ENCONTRADA" });   // otra entidad
+    await expect(R.ejecutarPlantillaReporteLab(1, COb, { plantillaId })).rejects.toBeTruthy();                                       // otra empresa
+    expect((await R.listarPlantillasReporteLab(1, CB)).plantillas).toEqual([]);
+    await expect(q("DELETE FROM cont_reporte_plantilla_lab WHERE id=?", [plantillaId])).rejects.toBeTruthy();
+    await b.pool.query("UPDATE cont_reporte_plantilla_lab SET configuracion=JSON_SET(configuracion,'$.columnas',JSON_ARRAY('x; DROP')) WHERE id=?", [plantillaId]);   // plantilla manipulada: se REVALIDA al ejecutar
+    await expect(R.ejecutarPlantillaReporteLab(1, CA, { plantillaId })).rejects.toMatchObject({ codigo: "CONFIGURACION_INVALIDA" });
+    await b.pool.query("UPDATE cont_reporte_plantilla_lab SET configuracion=? WHERE id=?", [JSON.stringify(cfg), plantillaId]);
+    expect((await R.archivarPlantillaReporteLab(1, CA, { plantillaId })).repetido).toBe(false);
+    await expect(R.ejecutarPlantillaReporteLab(1, CA, { plantillaId })).rejects.toMatchObject({ codigo: "PLANTILLA_ARCHIVADA" });
+    const [h] = await q("SELECT COUNT(*) n FROM cont_reporte_plantilla_hist_lab WHERE plantilla_id=?", [plantillaId]); expect(Number(h.n)).toBe(2);
+    await expect(q("UPDATE cont_reporte_plantilla_hist_lab SET accion='X' WHERE plantilla_id=?", [plantillaId])).rejects.toBeTruthy();
+    // Excel
+    const xl = await R.reporteConfigurableAExcel(rb); expect(xl.length).toBeGreaterThan(2000);
+  }, 120000);
+
   it("N0: deja insumos para el recorrido de navegador (factura emitida pendiente de cobro, cuenta bancaria, cliente) cuando CONS_INSUMOS_ARCHIVO está definido", async () => {
     if (!process.env.CONS_INSUMOS_ARCHIVO) return;
     const f = await facturaEmitida("2026-12-16", 500);   // 500 + IVA = 560.00, emitida con certificación simulada y SIN cobrar

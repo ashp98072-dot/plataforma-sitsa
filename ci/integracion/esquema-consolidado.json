@@ -92,6 +92,7 @@
   "sql/mil-facturacion-recurrente-lab.sql",
     "sql/mil-establecimientos-lab.sql",
     "sql/mil-cxp-compra-contado-lab.sql",
+    "sql/mil-reportes-configurables-lab.sql",
   "sql/mil-ordenes-compra-lab.sql",
   "sql/mil-notas-reglas-fiscales-lab.sql",
   "sql/mil-caja-chica-lab.sql",
