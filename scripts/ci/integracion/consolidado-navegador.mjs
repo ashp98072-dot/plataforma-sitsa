@@ -234,6 +234,15 @@ try {
   check('cartera vs Mayor: la diferencia por notas sin asiento se muestra y no hay residuo no explicado', cRep.status === 200 && cRep.json.reporte.residuoNoExplicado === '0.00' && ['CONCILIADO', 'DIFERENCIA_POR_NOTAS_SIN_ASIENTO'].includes(cRep.json.reporte.estado), cRep.json);
   result.montos.carteraMayor = { auxiliar: cRep.json.reporte.auxiliarCartera, mayor: cRep.json.reporte.mayorClientes, diferencia: cRep.json.reporte.diferencia, efectoNotas: cRep.json.reporte.efectoNetoNotas };
   await foto('r03-cartera-vs-mayor');
+  // P0-A (MIL-CONSOL-20): cartera CONTABILIZADA (la que cuadra con el Mayor) separada de la exposición comercial pendiente de certificación; lectura, CSV y aislamiento por empresa. Sin escritura.
+  const ccRep = await http(ctxA, 'GET', `/api/empresas/qa/contabilidad/reportes-lab/cartera-contable?entidad=${E}`);
+  const cc = ccRep.json?.reporte;
+  check('P0-A: el reporte cartera-contable responde 200 con las clases contables, la exposición pendiente y el estado de conciliación', ccRep.status === 200 && Array.isArray(cc?.porClase) && cc.porClase.some(x => x.clase === 'CONTABILIZADA') && typeof cc.exposicionComercialPendiente === 'string' && typeof cc.diferencia === 'string', ccRep.json);
+  check('P0-A: la cartera contabilizada cuadra con el Mayor de Clientes salvo diferencias EXPLICADAS (notas/pagos legados sin asiento): sin residuo no explicado', ['CONCILIADO', 'DIFERENCIA_EXPLICADA'].includes(cc?.estado) && cc.residuoNoExplicado === '0.00', cc);
+  const ccCsv = await ctxA.request.get(`${BASE}/api/empresas/qa/contabilidad/reportes-lab/cartera-contable?entidad=${E}&formato=csv`);
+  check('P0-A: el CSV de cartera contable sale con la exposición pendiente identificada aparte', ccCsv.status() === 200 && /csv/.test(ccCsv.headers()['content-type'] ?? '') && /CONTABILIZADA/.test(await ccCsv.text()));
+  check('P0-A: otra empresa no accede al reporte de cartera contable; un parámetro no admitido se rechaza (400)', (await http(ctxB, 'GET', `/api/empresas/qb/contabilidad/reportes-lab/cartera-contable?entidad=${E}`)).status >= 400 && (await http(ctxA, 'GET', `/api/empresas/qa/contabilidad/reportes-lab/cartera-contable?entidad=${E}&x=1`)).status === 400);
+  result.montos.carteraContable = cc ? { clases: cc.porClase.map(x => `${x.clase}:${x.documentos}/${x.saldo}`), diferencia: cc.diferencia, estado: cc.estado, exposicionPendiente: cc.exposicionComercialPendiente } : null;
   // B08: proveedores (auxiliar CxP) y bancos (libro) frente al Mayor — pantalla, invariantes, CSV, aislamiento
   }   // fin grupo contab (reportes)
   await enSeccion('Proveedores vs Mayor', async () => {
@@ -1337,6 +1346,11 @@ try {
       check('O07: un documento POSTERIOR al fin de la versión 1 sin versión siguiente vigente (2026-12-20) se bloquea (409)', tras.status === 409 && tras.json?.codigo === 'FALTA_REGLA_FISCAL', { st: tras.status });
       const apD = await doc(dentro.json.factura.id);
       check('O07: el documento conserva la versión 1 y su tasa (12 %) como evidencia de la regla aplicada', apD?.version === v1antes.version && apD.tasa === '12.000000', apD);
+      // P0-C (MIL-CONSOL-20): una versión ABIERTA con inicio retroactivo (2026-12-10) sustituiría la versión 1 sobre un documento ya registrado (2026-12-15): se rechaza ENTERA, sin fila nueva.
+      const nR0 = Number((await qd("SELECT COUNT(*) n FROM cont_regla_fiscal_lab WHERE empresa_id=1 AND entidad_id=? AND tipo='IVA_COMPRAS'", [E]))[0].n);
+      const retro = await http(ctxA, 'POST', `${RF}?entidad=${E}`, { tipo: 'IVA_COMPRAS', tasa: '12', redondeo: 'HALF_UP', cuentaRol: 'IVA_CREDITO', cuentaId: cuenta, vigenteDesde: '2026-12-10', motivo: 'Versión retroactiva de prueba' });
+      check('P0-C: una versión retroactiva que alteraría un documento ya registrado se rechaza (409 EFECTO_RETROACTIVO_BLOQUEADO) sin crear fila y la versión 1 sigue intacta', retro.status === 409 && (retro.json?.codigo === 'EFECTO_RETROACTIVO_BLOQUEADO' || /alteraría lo ya registrado/.test(JSON.stringify(retro.json))) && Number((await qd("SELECT COUNT(*) n FROM cont_regla_fiscal_lab WHERE empresa_id=1 AND entidad_id=? AND tipo='IVA_COMPRAS'", [E]))[0].n) === nR0 && (await regla(v1.id)).hasta === v1antes.hasta, { st: retro.status, j: retro.json });
+      check('P0-C: el documento sigue con la versión 1 y su tasa tras el intento retroactivo', (await doc(dentro.json.factura.id))?.version === v1antes.version);
       // 3. Versión 3 acotada (2026-12-22 → 2026-12-31): creación (91), autorización independiente (94) y consumo (92) desde la interfaz
       await abrirOp(page, 'Reglas fiscales');
       await page.getByTestId('rf-tasa').fill('10'); await page.getByTestId('rf-rol').fill('IVA_CREDITO'); await page.getByTestId('rf-cuenta').fill(String(cuenta)); await page.getByTestId('rf-desde').fill('2026-12-22'); await page.getByTestId('rf-hasta').fill('2026-12-31'); await page.getByTestId('rf-motivo-nueva').fill('Versión sintética acotada (O07)');
