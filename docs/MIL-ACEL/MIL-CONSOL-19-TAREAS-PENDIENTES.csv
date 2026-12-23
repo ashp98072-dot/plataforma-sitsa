@@ -1,0 +1,68 @@
+﻿ID,Estado refinado,Tarea concreta / motivo,Dependencia,Prioridad,Funcionalidad
+A02,Decisión empresarial indispensable,Modelo de establecimientos/sucursales fiscales,negocio,P0,Sucursales y establecimientos fiscales
+A07,Homologación pendiente,Levantar evidencia con la administración/otras empresas (no es programación),datos,P3,Departamentos y proyectos
+A08,Decisión empresarial indispensable,"Reinicio por ejercicio, reutilización de anulados y formato legal de numeraciones: decisión de Contabilidad",negocio,P0,"Numeraciones y correlativos contables (pólizas, vouchers, documentos)"
+A10,Decisión empresarial indispensable,Ratificar IVA/redondeo y retención de IVA; ISR proveedor M3B1_V1 ya confirmado,negocio,P0,"Configuración fiscal por entidad (IVA, retenciones, ISR proveedor)"
+A12,Homologación pendiente,Homologar clientes de Milenium con el catálogo (comparación por NIT) cuando existan los datos neutros; decidir autorización fiscal por entidad para clientes,negocio+datos,P0,Catálogo maestro de clientes
+A13,Homologación pendiente,"Homologar proveedores (código, NIT, cuentas, duplicados) cuando existan los datos neutros",datos,P0,Catálogo maestro de proveedores
+A14,Decisión empresarial indispensable,Ratificar la política única de segregación de funciones,negocio,P0,Segregación de funciones transversal
+B01,Migración postergada,Importar las 658 cuentas por entidad (requiere extracción DBF y autorización),migración,P0,Catálogo de cuentas
+B04,Fuera del alcance activo,"Ventas, cobros, pagos, compras y bancos ya tienen partida idempotente acreditada (f8, consolidado, recorridos CxP). El evento de PLANILLA depende de RRHH/SKAS, que no se inicia",SKAS,P0,"Partidas automáticas (ventas, cobros, pagos, compras, bancos, planilla)"
+B12,Decisión empresarial indispensable,Expediente de cierre aprobado por Contabilidad (política de cierre pendiente); el mecanismo técnico ya está acreditado (E6),negocio,P1,"Cierre mensual (precontable, expediente, evidencia)"
+B16,Migración postergada,Saldos iniciales requieren datos históricos/migración real (no autorizada),migración,P0,Saldos iniciales
+B19,Decisión empresarial indispensable,Política contable de diferencia cambiaria (ganancia/pérdida) no definida; no se inventa,negocio,P2,Multimoneda y diferencias cambiarias en partidas
+C05,Decisión empresarial indispensable,"Compras al contado (factura + pago atómicos) no existe como flujo: requiere decidir cuenta/medio de pago, autorización de Tesorería y tratamiento de la obligación",negocio,P1,Compras al crédito y al contado
+C10,Decisión empresarial indispensable,Decidir si alguna entidad es agente retenedor de IVA,negocio,P1,Retención de IVA a proveedores (agente retenedor)
+C11,Decisión empresarial indispensable,Resolver la autorización fiscal por entidad (503 AUTORIZACION_ENTIDAD_PENDIENTE) para Compras→CxP,negocio,P1,Integración Compras → CxP (preparar factura desde Compras)
+D03,Decisión empresarial indispensable,Aprobación de negocio de la facturación consolidada (varios viajes por factura),negocio,P0,Facturación consolidada (varios viajes por factura)
+D06,Dependencia externa,Proveedor FEL real (INFILE): documentación y sandbox,externa,P0,"Dominio FEL (estados, intentos, huella, redacción de secretos, credenciales cifradas)"
+D07,Dependencia externa,Adaptador INFILE: bloqueado hasta recibir documentación y sandbox,externa,P0,Certificación FEL real con INFILE (factura cambiaria FCAM)
+D09,Dependencia externa,Factura especial (FESP): requiere certificador real,externa,P1,Factura especial (FESP)
+D10,Dependencia externa,Anulación fiscal FEL real; la simulada ya está acreditada en laboratorio,externa,P0,Anulación de factura
+D13,Decisión empresarial indispensable,Ratificar IVA y redondeo de ventas (valor en el motor es sintético),negocio,P0,IVA y tratamiento de impuestos en facturas
+D14,Decisión empresarial indispensable,Confirmar si se retiene IVA/ISR en ventas,negocio,P2,Retenciones sobre ventas (IVA/ISR que retiene el cliente)
+D15,Decisión empresarial indispensable,Facturación en moneda extranjera: depende de tipo de cambio autorizado (A04),negocio,P2,Facturación en moneda extranjera
+D22,Dependencia externa,PDF oficial del DTE emitido por el certificador,externa,P0,"Consulta, PDF y exportación de documentos fiscales"
+E02,Homologación pendiente,Homologar tramos de antigüedad con Contabilidad,negocio,P0,Antigüedad de saldos
+E09,Decisión empresarial indispensable,El estado de cuenta por cliente existe y concilia con el Mayor (CONSOL-10); falta el FORMATO oficial aprobado por Contabilidad,negocio,P0,Estados de cuenta de clientes
+E12,Decisión empresarial indispensable,"Política de diferencias cambiarias en cartera (método, cuentas, momento de reconocimiento) no definida; se conservan las restricciones USD actuales",negocio,P2,Diferencias cambiarias en cartera
+F12,Migración postergada,Histórico cont_cxp legado,migración,P1,Histórico cont_cxp legado
+G02,Migración postergada,Saldos iniciales bancarios requieren migración real (no autorizada),migración,P0,Saldos iniciales bancarios
+J02,Decisión empresarial indispensable,Cuenta por categoría y atribución de entidad cuando la solicitud no la trae (regla SINTÉTICA ya probada),negocio,P1,Fondos y solicitudes de fondos (módulo propio)
+J03,Decisión empresarial indispensable,Anticipo vs gasto y entidad del viático (tms_viaticos no la tiene),negocio,P1,Viáticos y liquidaciones
+J06,Decisión empresarial indispensable,Qué gastos operativos TMS generan partida,negocio,P1,Integración contable de gastos operativos (TMS)
+L01,Homologación pendiente,Levantar evidencia con la administración/otras empresas (no es programación),datos,P3,"Inventarios, kárdex, valuación y costos"
+M02,Homologación pendiente,Levantar evidencia con la administración/otras empresas (no es programación),datos,P3,Rentabilidad e indicadores
+N09,Homologación pendiente,Levantar evidencia con la administración/otras empresas (no es programación),datos,P0,Reportes personalizados utilizados por Contabilidad
+O03,Dependencia externa,Formato oficial vigente de ASISTE LIBROS de la SAT,externa,P0,Archivo ASISTE LIBROS de la SAT
+O04,Decisión empresarial indispensable,Tratamiento de gastos no deducibles y validación del cuadre de IVA por Contabilidad,negocio,P1,Cuadre de IVA y gastos no deducibles
+O06,Homologación pendiente,Levantar evidencia con la administración/otras empresas (no es programación),datos,P1,Declaraciones y pagos de impuestos
+O08,Migración postergada,Preservar f61 y XML (depende de migración histórica),migración,P0,Conservación de XML y documentos certificados históricos
+O09,Decisión empresarial indispensable,Aprobación de A+B1 por la administración (NO APROBADO hoy),negocio,P0,Autorización fiscal por entidad (B1) en rutas financieras
+P01,Homologación pendiente,Levantar evidencia con la administración/otras empresas (no es programación),datos,P1,Importación de resultados de SKAS
+P02,Fuera del alcance activo,Obligaciones con colaboradores: depende de SKAS,SKAS,P1,Obligaciones con colaboradores y pagos (cheques/transferencias)
+P03,Homologación pendiente,Levantar evidencia con la administración/otras empresas (no es programación),datos,P1,"Partidas contables de planilla, prestaciones y retenciones"
+P04,Fuera del alcance activo,Conciliación de planilla: depende de SKAS,SKAS,P1,"Conciliación, duplicidad, reprocesamiento e historial de importaciones"
+P05,Homologación pendiente,Levantar evidencia con la administración/otras empresas (no es programación),datos,P1,Distribución por empresa y centro de costo
+P06,Fuera del alcance activo,RRHH/SKAS (no se inicia),SKAS,P0,"Módulo RRHH de planillas existente en NOVALVION (devengo, ISR/IGSS 2026, autorización)"
+Q02,Decisión empresarial indispensable,Qué gastos de TMS/Flota generan partida,negocio,P1,TMS y Flota: gastos operativos y mantenimiento
+Q03,Decisión empresarial indispensable,Consumo vs factura del proveedor y redondeo en combustibles,negocio,P1,"Combustibles (consumos, fondos, conciliación con proveedor)"
+Q04,Decisión empresarial indispensable,Método de costeo y facturación de canecas; la venta queda BLOQUEADA hasta decidir FEL/costeo,negocio,P1,"Gestión de Canecas (ventas, compras, comprobante)"
+Q05,Fuera del alcance activo,RRHH/SKAS (no se inicia),SKAS,P1,"Recursos Humanos (nómina, prestaciones, inventario)"
+Q06,Decisión empresarial indispensable,Qué operaciones de Compras/Reciclaje/Tarimas generan partida,negocio,P2,"Compras, Reciclaje y Tarimas"
+R01,Dependencia externa,PR #708 (límite de intentos de login) de Codex abierto,externa,P0,Seguridad de sesiones y autenticación
+R03,Decisión empresarial indispensable,Decisión transversal de permisos por entidad fiscal individual (#555),negocio,P0,Permisos por entidad fiscal individual (#555)
+R08,Homologación pendiente,Levantar evidencia con la administración/otras empresas (no es programación),datos,P1,Rendimiento con volumen de Milenium
+R09,Homologación pendiente,Levantar evidencia con la administración/otras empresas (no es programación),datos,P0,Copias de seguridad y restauración recuperable
+R10,Dependencia externa,Confirmar versión de MariaDB y privilegio TRIGGER del hosting,externa,P0,Compatibilidad con Hostinger y MariaDB 11.8.9
+R11,Fuera del alcance activo,UAT con usuarios reales: fase posterior,usuarios,P0,Operación diaria con usuarios reales (UAT y capacitación)
+R12,Decisión empresarial indispensable,De 39 fallas heredadas quedan 2 (src/lib/compras/contratos.test.ts y requerimiento-ui.test.ts): guardas que comparan contra el commit base aebfdc1e y fallan porque desde entonces hay migraciones SQL y cambios de RRHH/portales de otros trabajos. Requieren ratificar la NUEVA base de referencia; no se debilitan ni se borran,negocio,P1,Pruebas automatizadas de Facturación en CI
+S01,Migración postergada,Extracción DBF,migración,P0,Extracción de las tablas DBF a un formato neutral con inventario
+S02,Migración postergada,Depende de migración histórica,migración,P0,"Migración de catálogo de cuentas, clientes, proveedores y centros"
+S03,Migración postergada,Saldos y apertura 2027,migración,P0,Saldos contables y apertura 2027
+S04,Migración postergada,CxC/CxP abiertas históricas,migración,P0,"CxC y CxP pendientes, anticipos y notas"
+S05,Migración postergada,Depende de migración histórica,migración,P0,"Bancos, cheques pendientes y última conciliación"
+S06,Migración postergada,Partidas históricas,migración,P1,Partidas históricas (archivo consultable)
+S07,Migración postergada,XML FEL históricos de f61,migración,P0,Documentos FEL históricos (XML de f61) y respaldos
+S08,Migración postergada,Depende de migración histórica,migración,P0,"Ensayos de migración, corte y reversión"
+S09,Migración postergada,Paralelo y control de doble facturación,migración,P0,Plan de contingencia y operación en paralelo
