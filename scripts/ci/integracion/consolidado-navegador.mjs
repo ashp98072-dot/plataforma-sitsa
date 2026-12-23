@@ -2222,7 +2222,7 @@ try {
     const fechaFiltro = async (fecha, estado) => {
       await asegurar('/e/qa/facturacion'); await pg.goto(`${BASE}/e/qa/facturacion`, { waitUntil: 'domcontentloaded', timeout: T });
       await pg.getByLabel('Fecha desde', { exact: true }).fill(fecha); await pg.getByLabel('Fecha hasta', { exact: true }).fill(fecha);
-      if (estado) await pg.locator('label', { hasText: /^\s*Estado\s/ }).locator('select').first().selectOption(estado);
+      if (estado) await pg.locator('select:has(option[value="Borrador"])').first().selectOption(estado);
       await pg.getByRole('button', { name: 'Buscar' }).click(); await pg.waitForTimeout(1500);
     };
     const a0 = await cnt('fact_factura_establecimiento_lab', `establecimiento_id=${estId}`);
