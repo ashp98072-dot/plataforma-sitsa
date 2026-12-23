@@ -103,7 +103,7 @@ describe("corte temporal del resumen integrado", () => {
         expect(m.query).toHaveBeenCalledTimes(2);
         const [[sqlHistorico, argsHistorico], [sqlCB2, argsCB2]] = m.query.mock.calls;
         expect(sqlHistorico).toContain("c.empresa_id=? AND c.estado='APROBADO'");
-        expect(argsHistorico).toEqual([empresa, "2026-08-01", "2026-09-01", "2026-08-01", "2026-09-01"]);
+        expect(argsHistorico).toEqual([empresa, "2026-08-01", "2026-09-01"]);
         expect(sqlCB2).toContain("c.empresa_id=? AND c.fecha_consumo>=? AND c.fecha_consumo<?");
         expect(argsCB2).toEqual([empresa, "2026-08-01", "2026-09-01"]);
         for (const [sql] of m.query.mock.calls) expect(sql).toMatch(/^SELECT /);

@@ -52,7 +52,8 @@ beforeEach(() => {
     else if (sql.includes("FROM flota_combustible_conciliaciones WHERE")) rows = tablas.flota_combustible_conciliaciones.filter(r => ambito(r, p) && r.archivo_sha256 === p[2]);
     else if (sql.includes("FROM flota_combustible_conciliacion_filas")) {
       rows = tablas.flota_combustible_conciliacion_filas.filter(r => tablas.flota_combustible_conciliaciones.some(h => h.id === r.conciliacion_id && ambito(h, p) && h.perfil_parser === "HALEL") && (p.length === 2 || p.slice(2).includes(r.clave_operacion)));
-    } else throw Error(`SQL mock no previsto: ${sql}`);
+    } else if (sql.includes("FROM information_schema.TABLES")) rows = []; // detecciones de esquema opcional vigentes (placas/pilotos reportados/fusiones): ninguna tabla opcional instalada en este adaptador
+    else throw Error(`SQL mock no previsto: ${sql}`);
     return [rows];
   });
   m.execute.mockImplementation(async (sql: string, p: unknown[]) => {
