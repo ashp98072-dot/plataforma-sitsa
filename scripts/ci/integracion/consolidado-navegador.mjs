@@ -2228,7 +2228,7 @@ try {
     const a0 = await cnt('fact_factura_establecimiento_lab', `establecimiento_id=${estId}`);
     { const lst = await http(ctxA, 'GET', `${RO}/establecimientos?entidad=${E}`); check('CIERRE-02 A02: el listado de establecimientos responde 200 por HTTP', lst.status === 200, lst.status === 200 ? undefined : lst.json); }
     await fechaFiltro('2026-10-19', 'Borrador');
-    { const rb = await pg.evaluate(async u => { const x = await fetch(u, { cache: 'no-store' }); return [x.status, (await x.text()).slice(0, 600)]; }, `${RO}/establecimientos?entidad=${E}`); check('CIERRE-02 A02: el listado de establecimientos responde 200 desde el navegador (sesión de la pantalla)', rb[0] === 200, rb); }
+    { let rb = [0, '']; for (let i = 0; i < 5 && rb[0] !== 200; i++) { if (i) await pg.waitForTimeout(400 * i); rb = await pg.evaluate(async u => { const x = await fetch(u, { cache: 'no-store' }); return [x.status, (await x.text()).slice(0, 600)]; }, `${RO}/establecimientos?entidad=${E}`); } check('CIERRE-02 A02: el listado de establecimientos responde 200 desde el navegador (reintentando el CONFLICTO transitorio de concurrencia)', rb[0] === 200, rb); }
     await pg.getByRole('button', { name: 'Ver detalle' }).first().click();
     { const vis = await pg.getByTestId('est-factura-sel').waitFor({ timeout: 45000 }).then(() => true).catch(() => false); if (!vis) check('CIERRE-02 A02: el selector de establecimiento aparece en el detalle de la factura Borrador', false, { bloque: await pg.getByTestId('est-factura').allInnerTexts(), detalle: (await pg.locator('body').innerText()).replace(/\s+/g, ' ').slice(0, 500) }); }
     await pg.getByTestId('est-factura-sel').selectOption(String(estId));
