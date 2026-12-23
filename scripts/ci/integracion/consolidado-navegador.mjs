@@ -45,7 +45,7 @@ async function esperarResultado(pg, txt) {
   }
   return 'tiempo';
 }
-const GRUPO_DE = { 'Proveedores vs Mayor': 'cxp', 'Compras y ventas': 'cxp', 'C06 devoluciones de compra': 'cxp', 'F06 solicitudes de pago': 'cxp', 'A10/D13 reglas fiscales': 'consol11', 'O05 constancias de retención': 'consol11', 'D24 envío de documentos': 'consol11', 'D04 facturación recurrente': 'consol11', 'J01/J05/J04 caja chica': 'consol11', 'B05 partidas recurrentes': 'consol11', 'A14/R03 diagnóstico de segregación': 'consol11', 'P0-C políticas de autorización': 'consol11', 'C02 órdenes de compra': 'consol11', 'P0-B notas bajo regla fiscal': 'facturacion', 'E11 cheque recibido a cobro': 'facturacion', 'N05 estados entre entidades': 'consol11', 'Bancos vs Mayor': 'tesoreria', 'E13 cuotas': 'facturacion', 'E08 compensaciones': 'facturacion', 'E04 crédito': 'facturacion', 'D05 contado y crédito': 'consol11', 'D01 facturación manual': 'consol11', 'G01/B14 permisos y ajustes': 'consol11', 'A09/B14/I03 pantallas': 'consol11', 'G14 flujo de efectivo': 'consol11', 'D11/D12 reconciliación y numeración': 'consol11', 'G11 importación de extractos': 'consol11' };
+const GRUPO_DE = { 'O07 vigencias fiscales': 'consol11', 'Proveedores vs Mayor': 'cxp', 'Compras y ventas': 'cxp', 'C06 devoluciones de compra': 'cxp', 'F06 solicitudes de pago': 'cxp', 'A10/D13 reglas fiscales': 'consol11', 'O05 constancias de retención': 'consol11', 'D24 envío de documentos': 'consol11', 'D04 facturación recurrente': 'consol11', 'J01/J05/J04 caja chica': 'consol11', 'B05 partidas recurrentes': 'consol11', 'A14/R03 diagnóstico de segregación': 'consol11', 'P0-C políticas de autorización': 'consol11', 'C02 órdenes de compra': 'consol11', 'P0-B notas bajo regla fiscal': 'facturacion', 'E11 cheque recibido a cobro': 'facturacion', 'N05 estados entre entidades': 'consol11', 'Bancos vs Mayor': 'tesoreria', 'E13 cuotas': 'facturacion', 'E08 compensaciones': 'facturacion', 'E04 crédito': 'facturacion', 'D05 contado y crédito': 'consol11', 'D01 facturación manual': 'consol11', 'G01/B14 permisos y ajustes': 'consol11', 'A09/B14/I03 pantallas': 'consol11', 'G14 flujo de efectivo': 'consol11', 'D11/D12 reconciliación y numeración': 'consol11', 'G11 importación de extractos': 'consol11' };
 let next, browser, page, nextLog = '';
 
 try {
@@ -1306,6 +1306,83 @@ try {
       await foto('a10-final');
     } finally { await http(c94, 'PUT', `${RF}/exigencia?entidad=${E}`, { tipo: 'IVA_COMPRAS', activa: false }); }
     check('A10: la exigencia del laboratorio quedó desactivada para el resto de los recorridos', Number((await qd("SELECT COUNT(*) n FROM cont_regla_fiscal_exigencia_lab WHERE empresa_id=1 AND entidad_id=? AND activa=1", [E]))[0].n) === 0);
+  }));
+  // O07 (MIL-CONSOL-19): vigencias y versiones de la configuración fiscal — recorrido completo con la interfaz y la API reales, sobre el estado que deja A10 (versión 1 de IVA de compras cerrada el 2026-12-19, versión 2 revocada).
+  //   Tasas e importes SINTÉTICOS: no se inventa ni se aprueba ninguna tasa de negocio.
+  if (insumos) await enSeccion('O07 vigencias fiscales', () => con92Edicion(async () => {
+    const RF = '/api/empresas/qa/contabilidad/operaciones/reglas-fiscales', RA = '/api/empresas/qa/contabilidad/operaciones/autorizaciones', FC = '/api/empresas/qa/contabilidad/cxp/facturas';
+    const mk = async u => { const c = await browser.newContext({ viewport: { width: 1440, height: 1000 } }); await c.addCookies([{ name: 'sitsa_session', value: await token(u, `u${u}`, 1, 'qa'), url: BASE }]); return c; };
+    const c92 = await mk(92), c94 = await mk(94), c93 = await mk(93); const p92 = await c92.newPage(), p94 = await c94.newPage();
+    const abrirOp = async (pg, tab) => { await asegurar('/e/qa/contabilidad/operaciones'); await pg.goto(`${BASE}/e/qa/contabilidad/operaciones`, { waitUntil: 'domcontentloaded', timeout: T }); await pg.getByLabel('Entidad fiscal').selectOption(String(E)); await pg.getByRole('tab', { name: tab }).click({ timeout: 30000 }); };
+    const estadoDe = async (pg, txt) => { const r = await esperarResultado(pg, txt); if (r !== 'ok') throw new Error(`Se esperaba «${txt}» y la pantalla mostró ${r}: ${JSON.stringify({ alertas: await pg.getByRole('alert').allInnerTexts().catch(() => []) })}`); };
+    const regla = async id => (await qd("SELECT estado, version, tasa, autorizado_por, creado_por, DATE_FORMAT(vigente_desde,'%Y-%m-%d') desde, DATE_FORMAT(vigente_hasta,'%Y-%m-%d') hasta FROM cont_regla_fiscal_lab WHERE id=?", [id]))[0];
+    const [{ id: cuenta }] = await qd("SELECT id FROM cont_cuentas WHERE empresa_id=1 AND entidad_id=? AND codigo='2101'", [E]);
+    const factura = (ctx, num, fecha, iva) => http(ctx, 'POST', `${FC}?entidad=${E}`, { proveedorId: 5, serie: 'NO07', numero: num, fechaDocumento: fecha, fechaVencimiento: '2027-02-14', baseNeto: '1000.00', ivaMonto: iva });
+    const filas = async () => Number((await qd('SELECT COUNT(*) n FROM cxp_facturas WHERE entidad_id=?', [E]))[0].n);
+    const doc = async id => (await http(ctxA, 'GET', `${RF}/documento?entidad=${E}&tipo=CXP_FACTURA&id=${id}`)).json?.aplicaciones?.[0];
+    const [v1] = await qd("SELECT id FROM cont_regla_fiscal_lab WHERE empresa_id=1 AND entidad_id=? AND tipo='IVA_COMPRAS' AND estado='VIGENTE' AND vigente_hasta='2026-12-19' ORDER BY version DESC LIMIT 1", [E]);
+    check('O07: se parte del estado de A10 (la versión 1 de IVA de compras sigue VIGENTE, cerrada el 2026-12-19)', !!v1 && (await regla(v1.id)).tasa !== undefined && (await regla(v1.id)).desde === '2026-12-01', v1);
+    const v1antes = await regla(v1.id);
+    try {
+      // 1. Un usuario sin permisos no gestiona versiones
+      const c93x = await http(c93, 'POST', `${RF}?entidad=${E}`, { tipo: 'IVA_COMPRAS', tasa: '12', redondeo: 'HALF_UP', cuentaRol: 'XX', cuentaId: cuenta, vigenteDesde: '2026-12-22', motivo: 'Sin permiso' });
+      const c93r = await http(c93, 'POST', `${RF}/revocar?entidad=${E}`, { reglaId: v1.id, motivo: 'Sin permiso' }), c93a = await http(c93, 'POST', `${RF}/autorizar?entidad=${E}`, { reglaId: v1.id, autorizacionId: 1 });
+      check('O07: un usuario sin permisos (93) no crea, autoriza ni revoca versiones (403)', c93x.status === 403 && c93r.status === 403 && c93a.status === 403 && (await regla(v1.id)).estado === 'VIGENTE', { a: c93x.status, b: c93r.status, c: c93a.status });
+      const ex = await http(c94, 'PUT', `${RF}/exigencia?entidad=${E}`, { tipo: 'IVA_COMPRAS', activa: true }); check('O07: 94 declara obligatoria la regla de IVA de compras', ex.status === 200, ex.json);
+      // 2. Vigencia inicial y posterior sobre la versión 1 (2026-12-01 → 2026-12-19)
+      const n0 = await filas();
+      const antes = await factura(ctxA, 'O1', '2026-11-30', '120.00'), dentro = await factura(ctxA, 'O2', '2026-12-15', '120.00'), tras = await factura(ctxA, 'O3', '2026-12-20', '120.00');
+      check('O07: un documento ANTERIOR al inicio de toda vigencia (2026-11-30) se bloquea (409 FALTA_REGLA_FISCAL) sin dejar filas', antes.status === 409 && antes.json?.codigo === 'FALTA_REGLA_FISCAL' && await filas() === n0 + (dentro.status === 201 ? 1 : 0), { st: antes.status, j: antes.json });
+      check('O07: un documento dentro de la vigencia de la versión 1 (2026-12-15) se registra aunque ya existan versiones posteriores revocadas', dentro.status === 201 && dentro.json?.factura?.id > 0, dentro.json);
+      check('O07: un documento POSTERIOR al fin de la versión 1 sin versión siguiente vigente (2026-12-20) se bloquea (409)', tras.status === 409 && tras.json?.codigo === 'FALTA_REGLA_FISCAL', { st: tras.status });
+      const apD = await doc(dentro.json.factura.id);
+      check('O07: el documento conserva la versión 1 y su tasa (12 %) como evidencia de la regla aplicada', apD?.version === v1antes.version && apD.tasa === '12.000000', apD);
+      // 3. Versión 3 acotada (2026-12-22 → 2026-12-31): creación (91), autorización independiente (94) y consumo (92) desde la interfaz
+      await abrirOp(page, 'Reglas fiscales');
+      await page.getByTestId('rf-tasa').fill('10'); await page.getByTestId('rf-rol').fill('IVA_CREDITO'); await page.getByTestId('rf-cuenta').fill(String(cuenta)); await page.getByTestId('rf-desde').fill('2026-12-22'); await page.getByTestId('rf-hasta').fill('2026-12-31'); await page.getByTestId('rf-motivo-nueva').fill('Versión sintética acotada (O07)');
+      await page.getByTestId('rf-crear').click(); await estadoDe(page, 'BORRADOR');
+      const [r3] = await qd("SELECT id FROM cont_regla_fiscal_lab WHERE empresa_id=1 AND entidad_id=? AND tipo='IVA_COMPRAS' AND estado='BORRADOR' ORDER BY id DESC LIMIT 1", [E]);
+      const v3b = await regla(r3.id);
+      check('O07: la versión nueva nace en BORRADOR, con su vigencia 2026-12-22 → 2026-12-31, preparada por 91, y todavía NO rige (2026-12-24 sigue bloqueado)', v3b.estado === 'BORRADOR' && v3b.desde === '2026-12-22' && v3b.hasta === '2026-12-31' && v3b.creado_por === 91 && v3b.version > v1antes.version && (await factura(ctxA, 'O4', '2026-12-24', '100.00')).status === 409);
+      await abrirOp(p94, 'Autorizaciones'); await p94.getByTestId('aut-operacion').selectOption('A10_REGLA_AUTORIZAR'); await p94.getByTestId('aut-contenido').fill(JSON.stringify({ reglaId: r3.id })); await p94.getByTestId('aut-emitir').click();
+      const aut3 = Number(/#(\d+)/.exec(await p94.getByRole('status').filter({ hasText: /Autorización #\d+ emitida/ }).first().textContent({ timeout: 60000 }))[1]);
+      const auto = await http(c94, 'POST', `${RF}/autorizar?entidad=${E}`, { reglaId: r3.id, autorizacionId: aut3 });
+      check('O07: quien emitió la autorización no puede consumirla (4xx) y la versión sigue en BORRADOR', auto.status >= 400 && auto.status < 500 && (await regla(r3.id)).estado === 'BORRADOR', { st: auto.status });
+      await abrirOp(p92, 'Reglas fiscales'); await p92.getByTestId(`rf-autorizar-${r3.id}`).waitFor({ timeout: 60000 }); await p92.getByTestId('rf-autorizacion').fill(String(aut3)); await p92.getByTestId(`rf-autorizar-${r3.id}`).click(); await estadoDe(p92, 'autorizar');
+      const v3 = await regla(r3.id);
+      check('O07: 92 activa la versión 3 con la autorización de 94 (VIGENTE, autorizado_por 94) y la versión 1 NO se altera', v3.estado === 'VIGENTE' && v3.autorizado_por === 94 && JSON.stringify(await regla(v1.id)) === JSON.stringify(v1antes), { v3, v1: await regla(v1.id) });
+      // 4. La versión posterior rige solo dentro de su vigencia; el hueco entre versiones sigue bloqueado
+      const enV3 = await factura(ctxA, 'O5', '2026-12-24', '100.00'), malV3 = await factura(ctxA, 'O6', '2026-12-24', '120.00'), hueco = await factura(ctxA, 'O7', '2026-12-21', '100.00');
+      check('O07: un documento dentro de la versión 3 (2026-12-24) con el IVA de la versión 3 (10 %) se registra', enV3.status === 201, enV3.json);
+      check('O07: con el IVA de la versión 1 (12 %) dentro de la vigencia de la versión 3 se rechaza (422 IVA_NO_COINCIDE_REGLA)', malV3.status === 422 && malV3.json?.codigo === 'IVA_NO_COINCIDE_REGLA', { st: malV3.status, j: malV3.json });
+      check('O07: el hueco entre versiones (2026-12-21) sigue bloqueado (409)', hueco.status === 409 && hueco.json?.codigo === 'FALTA_REGLA_FISCAL', { st: hueco.status });
+      const apV3 = await doc(enV3.json.factura.id), apD2 = await doc(dentro.json.factura.id);
+      check('O07: cada documento conserva SU versión (la del 2026-12-15 la 1, 12 %; la del 2026-12-24 la 3, 10 %) — la versión nueva no reescribe lo registrado', apD2?.version === v1antes.version && apD2.tasa === '12.000000' && apV3?.version === v3.version && apV3.tasa === '10.000000', { apD2, apV3 });
+      // 5. Una versión que se solapa con una vigente no se activa (no se modifica el pasado ni el presente por la puerta de atrás)
+      const v4 = await http(ctxA, 'POST', `${RF}?entidad=${E}`, { tipo: 'IVA_COMPRAS', tasa: '9', redondeo: 'HALF_UP', cuentaRol: 'IVA_CREDITO', cuentaId: cuenta, vigenteDesde: '2026-12-28', vigenteHasta: '2026-12-30', motivo: 'Versión sintética solapada (O07)' });
+      const au4 = await http(c94, 'POST', `${RA}?entidad=${E}`, { operacion: 'A10_REGLA_AUTORIZAR', contenido: { reglaId: v4.json?.reglaId } });
+      const ok4 = await http(c92, 'POST', `${RF}/autorizar?entidad=${E}`, { reglaId: v4.json?.reglaId, autorizacionId: au4.json?.autorizacionId });
+      check('O07: una versión acotada que se solapa con la versión 3 se rechaza al activarla (409) y queda en BORRADOR', v4.status === 201 && au4.status === 201 && ok4.status === 409 && (await regla(v4.json.reglaId)).estado === 'BORRADOR' && (await regla(r3.id)).estado === 'VIGENTE', { v4: v4.status, au4: au4.status, ok4: ok4.status, j: ok4.json });
+      const an4 = await http(ctxA, 'POST', `${RF}/anular?entidad=${E}`, { reglaId: v4.json.reglaId, motivo: 'Se descarta la versión solapada' });
+      check('O07: la versión descartada se ANULA (solo un borrador se anula) y conserva su historial', an4.status === 200 && (await regla(v4.json.reglaId)).estado === 'ANULADA' && (await http(ctxA, 'POST', `${RF}/anular?entidad=${E}`, { reglaId: r3.id, motivo: 'Una vigente no se anula' })).status === 409);
+      // 6. Revocación: exige permiso y motivo; las compras posteriores se bloquean y las anteriores conservan su aplicación
+      const sinMotivo = await http(c94, 'POST', `${RF}/revocar?entidad=${E}`, { reglaId: r3.id });
+      check('O07: revocar sin motivo se rechaza (400) y la versión sigue VIGENTE', sinMotivo.status === 400 && (await regla(r3.id)).estado === 'VIGENTE');
+      const ivaAntes = (await qd('SELECT iva_monto i FROM cxp_facturas WHERE id=?', [enV3.json.factura.id]))[0].i;
+      await abrirOp(p94, 'Reglas fiscales'); await p94.getByTestId('rf-motivo').fill('Versión sintética retirada (O07)'); await p94.getByTestId(`rf-revocar-${r3.id}`).click(); await estadoDe(p94, 'revocar');
+      check('O07: 94 revoca la versión 3 desde la pantalla y la compra del 2026-12-24 se bloquea de nuevo', (await regla(r3.id)).estado === 'REVOCADA' && (await factura(ctxA, 'O8', '2026-12-24', '100.00')).status === 409);
+      const apV3d = await doc(enV3.json.factura.id), ivaDespues = (await qd('SELECT iva_monto i FROM cxp_facturas WHERE id=?', [enV3.json.factura.id]))[0].i;
+      check('O07: el documento registrado bajo la versión 3 NO cambia tras revocarla (misma versión, tasa e IVA): lo registrado es inmodificable retroactivamente', apV3d?.version === v3.version && apV3d.tasa === '10.000000' && String(ivaAntes) === String(ivaDespues), { apV3d, ivaAntes, ivaDespues });
+      await abrirOp(page, 'Reglas fiscales');   // recarga: el historial refleja lo hecho por las otras sesiones
+      check('O07: el historial de la pantalla muestra las altas, autorizaciones, anulación y revocación de las versiones', await contiene('rf-historial', 'CREAR') && await contiene('rf-historial', 'AUTORIZAR') && await contiene('rf-historial', 'ANULAR') && await contiene('rf-historial', 'REVOCAR'));
+      // 7. Aislamiento por entidad y por empresa
+      const otraEnt = await http(ctxA, 'GET', `${RF}?entidad=11`), ajena = await http(ctxB, 'GET', `/api/empresas/qb/contabilidad/operaciones/reglas-fiscales?entidad=${E}`);
+      const idsE10 = new Set((await qd('SELECT id FROM cont_regla_fiscal_lab WHERE entidad_id=?', [E])).map(r => r.id));
+      check('O07: las versiones de la entidad 10 no aparecen en la entidad 11', otraEnt.status !== 200 || !(otraEnt.json?.reglas ?? []).some(r => idsE10.has(r.id)), { st: otraEnt.status });
+      check('O07: otra empresa no ve ni opera las versiones (denegado o vacío)', [403, 404].includes(ajena.status) || (ajena.status === 200 && (ajena.json?.reglas ?? []).length === 0), { st: ajena.status });
+      await foto('o07-vigencias-fiscales');
+    } finally { await http(c94, 'PUT', `${RF}/exigencia?entidad=${E}`, { tipo: 'IVA_COMPRAS', activa: false }); }
+    check('O07: la exigencia del laboratorio quedó desactivada para el resto de los recorridos', Number((await qd("SELECT COUNT(*) n FROM cont_regla_fiscal_exigencia_lab WHERE empresa_id=1 AND entidad_id=? AND activa=1", [E]))[0].n) === 0);
   }));
   // O05 (MIL-CONSOL-13 P1-A): constancias INTERNAS de retención de ISR (documento sintético sin validez fiscal)
   if (insumos.o05) await enSeccion('O05 constancias de retención', async () => {
