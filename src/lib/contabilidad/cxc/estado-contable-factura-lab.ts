@@ -57,11 +57,11 @@ const MENSAJE: Record<ClaseContableFactura, string> = {
 };
 
 /**
- * GUARDA transaccional (misma conexión que bloquea la factura): con el motor en laboratorio, solo una factura CONTABILIZADA admite cobros, anticipos,
- * notas o compensaciones. Sin motor de laboratorio no aplica. `MIL_CXC_EXIGIR_CONTABILIZADA_LAB=no` la apaga SOLO para reproducir el defecto en pruebas negativas.
+ * GUARDA transaccional (misma conexión que bloquea la factura): con el perfil activo y el motor en laboratorio, solo una factura CONTABILIZADA admite cobros, anticipos,
+ * notas o compensaciones. Sin motor de laboratorio no aplica. Se ACTIVA con `MIL_CXC_EXIGIR_CONTABILIZADA_LAB=si` (perfil opt-in: por defecto los escritores conservan su comportamiento y la clase contable se informa igualmente en listados y conciliación).
  */
 export async function validarFacturaLiquidable(c: PoolConnection, empresaId: number, entidadId: number, facturaId: number): Promise<ResultadoLiquidable> {
-  if (process.env.MIL_CXC_EXIGIR_CONTABILIZADA_LAB === "no") return { ok: true };
+  if (process.env.MIL_CXC_EXIGIR_CONTABILIZADA_LAB !== "si") return { ok: true };   // perfil de laboratorio opt-in: las facturas migradas/legadas sin evento requieren una decisión de Contabilidad antes de activarlo por defecto
   if (!(await esLaboratorioTx(c))) return { ok: true };
   let clase: ClaseContableFactura | undefined;
   try {

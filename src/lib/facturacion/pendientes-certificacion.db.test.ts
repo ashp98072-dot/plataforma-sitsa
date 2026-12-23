@@ -93,6 +93,7 @@ describe.skipIf(!habilitado)("MIL-CONSOL-20 P0-A: pendientes de certificación, 
   const mayor = async () => Number((await q("SELECT COALESCE(SUM(debe-haber),0) s FROM cont_asiento_detalle WHERE empresa_id=? AND entidad_id=? AND cuenta_id=?", [empresa, entidad, K.cxc]))[0].s);
 
   beforeAll(async () => {
+    process.env.MIL_CXC_EXIGIR_CONTABILIZADA_LAB = "si";
     ent = (await import(/* @vite-ignore */ join(process.cwd(), "scripts/ci/rep-sem/lib/entorno.mjs"))) as unknown as Entorno;
     amb = await ent.crearEntorno({ modo: "real", salida: "artifacts/fiscal-fact" });
     ent.instalarModelo(amb.db); ent.instalarTarifas(amb.db); ent.instalarEconomia(amb.db); ent.instalarExportaciones(amb.db);
@@ -136,7 +137,7 @@ describe.skipIf(!habilitado)("MIL-CONSOL-20 P0-A: pendientes de certificación, 
     const [e] = await pool.execute<mysql.ResultSetHeader>("INSERT INTO fel_emisores (empresa_id, entidad_id, modo) VALUES (?, ?, 'TEST')", [empresa, entidad]);
     await pool.execute("INSERT INTO fel_emisor_ambientes (empresa_id, emisor_id, ambiente, proveedor, nit_emisor, nombre_fiscal) VALUES (?, ?, 'TEST', 'MOCK', 'NIT-PRUEBA-EMISOR', 'Emisor de prueba')", [empresa, e.insertId]);
   }, 240_000);
-  afterAll(async () => { await pool?.end(); if (amb) await ent.eliminarEntorno(amb); }, 120_000);
+  afterAll(async () => { delete process.env.MIL_CXC_EXIGIR_CONTABILIZADA_LAB; await pool?.end(); if (amb) await ent.eliminarEntorno(amb); }, 120_000);
 
   const PEND = ["PENDIENTE_CERTIFICACION", "CERTIFICACION_RECHAZADA", "CERTIFICADA_SIN_ASIENTO"];
   const filaClase = (r: Awaited<ReturnType<typeof conc>>, k: string) => r.porClase.find(x => x.clase === k)!;
@@ -298,5 +299,18 @@ describe.skipIf(!habilitado)("MIL-CONSOL-20 P0-A: pendientes de certificación, 
     const pendiente = PEND.reduce((t, k) => t.plus(filaClase(c, k).saldo), new Decimal(0));
     expect(c.exposicionComercialPendiente).toBe(pendiente.toFixed(2));
     expect(Number(c.exposicionComercialPendiente)).toBeGreaterThan(0);
+  });
+
+  it("9. perfil APAGADO (comportamiento heredado): el cobro sobre un documento pendiente se acepta pero NO es silencioso — la clase sigue siendo pendiente y la conciliación expone el residuo", async () => {
+    const f = await facturaEmitida("2026-12-17", false);
+    process.env.MIL_CXC_EXIGIR_CONTABILIZADA_LAB = "no";
+    try {
+      const r = await pagar(f.facturaId, 200);
+      expect(r.ok, JSON.stringify(r)).toBe(true);
+    } finally { process.env.MIL_CXC_EXIGIR_CONTABILIZADA_LAB = "si"; }
+    expect(await clase(f.facturaId)).toBe("PENDIENTE_CERTIFICACION");
+    const c = await conc();
+    expect(c.liquidadoSobreNoContabilizadas).toBe("200.00");   // visible: un cobro sobre un documento sin asiento
+    expect(c.carteraContabilizada).toBe(new Decimal(c.carteraContabilizada).toFixed(2));
   });
 });

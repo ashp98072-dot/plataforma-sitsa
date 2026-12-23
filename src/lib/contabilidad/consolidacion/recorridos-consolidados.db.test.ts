@@ -151,6 +151,7 @@ const clave = (p: string) => `${p}-${String(++nClave).padStart(6, "0")}-${random
 
 describe.skipIf(!habilitado)("MIL-CONSOL-01 E: recorridos de negocio sobre el esquema consolidado", () => {
   beforeAll(async () => {
+    process.env.MIL_CXC_EXIGIR_CONTABILIZADA_LAB = "si";   // MIL-CONSOL-20: todo el recorrido consolidado corre bajo la guarda de elegibilidad
     const db = nuevoNombreBase();
     process.env.MIL04_LAB = "aislado-3407"; process.env.MIL04_DB = db; process.env.MIL06_ESTADOS_LAB = "si"; process.env.MIL07_CXP_ANTICIPOS_LAB = "si";
     b = await montarBase(db); state.pool = b.pool;
