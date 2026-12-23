@@ -448,3 +448,52 @@ jobs:
             artifacts/evidencia-f7
             /tmp/rep-lab/next.log
           if-no-files-found: warn
+
+  rep-sem-integrado-navegador:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 50
+    services:
+      mariadb:
+        image: mirror.gcr.io/library/mariadb:11.8.9@sha256:e1d5495f445654134f226f55a41ce0da227116f6f27f283101f405c794d841fc
+        env:
+          MARIADB_ALLOW_EMPTY_ROOT_PASSWORD: '1'
+          MARIADB_ROOT_HOST: '%'
+        ports: ['3416:3306']
+        options: >-
+          --health-cmd="healthcheck.sh --connect --innodb_initialized"
+          --health-interval=5s --health-timeout=5s --health-retries=20
+    steps:
+      - uses: actions/checkout@v4.2.2
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4.4.0
+        with:
+          node-version: '22'
+          cache: npm
+      - run: npm ci --no-audit --no-fund
+      - name: Pruebas del perfil integrado y del instalador estricto (unitarias)
+        run: npx vitest run src/lib/contabilidad/reportes/estados-lab-perfil-integrado.test.ts src/lib/contabilidad/reportes/estados-lab-perfiles.test.ts src/lib/contabilidad/consolidacion/instalador-integrado.test.ts
+      - name: Cliente mariadb y Playwright fuera del repositorio
+        run: |
+          sudo apt-get update -qq && sudo apt-get install -y -qq mariadb-client
+          mkdir -p "$RUNNER_TEMP/pw" && cd "$RUNNER_TEMP/pw"
+          npm init -y >/dev/null && npm install --no-audit --no-fund --ignore-scripts playwright
+      - name: Recorrido de navegador INTEGRADO REP-SEM+MILENIUM (viaje→reporte→factura→cobro→Mayor→reversión→refacturación) (base desechable, MariaDB 11.8.9)
+        env:
+          REP_ARNES_DESTRUCTIVO: 'SI'
+          REP_DB_HOST: '127.0.0.1'
+          REP_DB_PORT: '3416'
+          REP_LAB_DB_PUERTO: '3416'
+          REP_LAB_SIN_TLS: 'SI'
+          CHROME_BIN: /usr/bin/google-chrome
+        run: |
+          export PW_NODE_MODULES="$RUNNER_TEMP/pw/node_modules/"
+          bash scripts/ci/rep-sem/recorrido-f8.sh --salida=artifacts/evidencia-f8
+      - uses: actions/upload-artifact@v4.6.2
+        if: always()
+        with:
+          name: rep-sem-integrado-navegador
+          path: |
+            artifacts/evidencia-f8
+            /tmp/rep-lab/next.log
+          if-no-files-found: warn

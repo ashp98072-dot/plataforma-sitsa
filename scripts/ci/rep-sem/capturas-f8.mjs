@@ -1,0 +1,169 @@
+// MIL-CONSOL-17 P0-A — RECORRIDO ÚNICO integrado en UNA base desechable con el perfil `rep-sem-integrado-ci` y los escritores REALES:
+// reporte aprobado → factura (UI, idempotente) → certificación simulada (servicio real + MOCK) → condición de crédito → emisión (UI, con partida y vencimiento) → cobro → conciliación → Mayor →
+// desconciliación → reversión del cobro → anulación fiscal simulada (UI) con reversión contable → refacturación autorizada → vínculos históricos. Datos SINTÉTICOS.
+// Se ejecuta con recorrido-f8.sh:  node capturas-f8.mjs [--salida=artifacts/evidencia-f8]
+import { createRequire } from "node:module";
+import { conexionCli } from "./lib/cli.mjs";
+import { execFileSync, spawnSync } from "node:child_process";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+const require = createRequire(process.env.PW_NODE_MODULES || "/opt/npm-tools/node_modules/");
+const { chromium } = require("playwright");
+const arg = Object.fromEntries(process.argv.slice(2).filter((a) => a.startsWith("--")).map((a) => a.slice(2).split("=")));
+const OUT = arg.salida || "artifacts/evidencia-f8"; mkdirSync(OUT, { recursive: true });
+const lab = JSON.parse(readFileSync(arg.lab || "/tmp/rep-lab/laboratorio-f2.json", "utf8"));
+const ins = JSON.parse(readFileSync("/tmp/rep-lab/integrado-insumos.json", "utf8"));
+const BASE = arg.base || "http://127.0.0.1:3111", slug = lab.empresas.e1, slug2 = lab.empresas.e2;
+const resultados = [];
+const marca = (id, ok, detalle = "") => { resultados.push({ id, ok, detalle }); console.log(`${ok ? "OK   " : "FALLA"} ${id} ${detalle}`); if (!ok) throw new Error(`${id}: ${detalle}`); };
+const mdb = (q) => execFileSync("mariadb", [...conexionCli(), "-uroot", ...(process.env.REP_DB_PASSWORD ? [`-p${process.env.REP_DB_PASSWORD}`] : []), "-N", "-B", lab.env.DB_NAME, "-e", q], { encoding: "utf8" }).trim();
+const sql = (q) => mdb(q);
+const num = (q) => Number(sql(q) || 0);
+const hasta = async (fn, ms = 40000) => { const t = Date.now(); while (Date.now() - t < ms) { if (await fn()) return true; await new Promise((x) => setTimeout(x, 500)); } return false; };
+async function api(fn) { let r; for (let i = 0; i < 4; i++) { r = await fn(); if (r.status() !== 500) return r; await new Promise((x) => setTimeout(x, 2500)); } return r; }
+const A = ins.entidadA, B = ins.entidadB, E1 = ins.empresaId;
+const saldo = (codigo) => num(`SELECT COALESCE(SUM(d.debe-d.haber),0) FROM cont_asiento_detalle d JOIN cont_cuentas c ON c.id=d.cuenta_id AND c.empresa_id=d.empresa_id AND c.entidad_id=d.entidad_id WHERE d.empresa_id=${E1} AND d.entidad_id=${A} AND c.codigo='${codigo}'`);
+const cuentaId = (codigo) => num(`SELECT id FROM cont_cuentas WHERE empresa_id=${E1} AND entidad_id=${A} AND codigo='${codigo}'`);
+const reporteId = num("SELECT id FROM rep_reportes ORDER BY id LIMIT 1");
+marca("I0", sql(`SELECT estado FROM rep_reportes WHERE id=${reporteId}`) === "APROBADO", "precondición: reporte semanal APROBADO por el recorrido F3–F6 (revisión y aprobación independientes en el navegador)");
+marca("I0b", sql("SELECT COUNT(*) FROM rep_aprobaciones WHERE accion='APROBAR'") !== "0" || num("SELECT COUNT(*) FROM rep_aprobaciones") > 0, "la aprobación quedó registrada en el historial inmutable");
+
+const browser = await chromium.launch({ executablePath: process.env.CHROME_BIN || "/usr/bin/google-chrome", args: ["--no-sandbox"] });
+async function sesion(u) {
+  const ctx = await browser.newContext({ viewport: { width: 1440, height: 900 } });
+  const r = await ctx.request.post(`${BASE}/api/auth/login`, { data: { username: u.username, password: u.password } });
+  if (!r.ok()) throw new Error(`login ${u.username}: ${r.status()}`);
+  return ctx;
+}
+const adm = await sesion(lab.usuarios.admin), sinFiscal = await sesion(lab.usuarios.sinFiscal), lector = await sesion(lab.usuarios.lector);
+const URL_R = `${BASE}/e/${slug}/admin/reportes-semanales/reportes/${reporteId}`;
+const RC = `${BASE}/api/empresas/${slug}/contabilidad`, FC = `${BASE}/api/empresas/${slug}/facturacion`;
+const post = (ctx, url, data) => api(() => ctx.request.post(url, { data, headers: { "content-type": "application/json" }, failOnStatusCode: false }));
+const get = (ctx, url) => api(() => ctx.request.get(url, { failOnStatusCode: false }));
+const nFact = () => num("SELECT COUNT(*) FROM fact_facturas WHERE estado_admin<>'Anulada' AND id IN (SELECT factura_id FROM rep_linea_facturas WHERE vigente=1)");
+async function abrir(ctx) {
+  const pg = await ctx.newPage();
+  for (let i = 0; i < 3; i++) { await pg.goto(URL_R, { waitUntil: "networkidle" }); try { await pg.getByTestId("factura-panel").waitFor({ timeout: 40000 }); break; } catch { /* next dev compila bajo demanda */ } }
+  return pg;
+}
+// Línea base contable ANTES de facturar
+const base = { cxc: saldo("1201"), banco: saldo("1101"), ventas: saldo("4101"), asientos: num(`SELECT COUNT(*) FROM cont_asientos WHERE empresa_id=${E1}`), ingresos: num("SELECT COUNT(*) FROM tes_ingresos_lab") };
+
+// ── 1) Factura desde el reporte (UI) con B1 real y aislamiento
+let pg = await abrir(lector);
+marca("I1", (await pg.getByTestId("factura-generar").count()) === 0, "un usuario de solo lectura no ve el botón de generar");
+await pg.close();
+const sinB1 = await post(sinFiscal, `${BASE}/api/empresas/${slug}/reportes-semanales/reportes/${reporteId}/factura`, {});
+marca("I2", [401, 403, 404].includes(sinB1.status()) && nFact() === 0, `usuario sin B1/permiso: ${sinB1.status()} y sin facturas`);
+const cruz = await post(adm, `${BASE}/api/empresas/${slug2}/reportes-semanales/reportes/${reporteId}/factura`, {});
+marca("I3", cruz.status() >= 400 && nFact() === 0, `otra empresa (${slug2}) no genera facturas del reporte (${cruz.status()})`);
+pg = await abrir(adm);
+await pg.getByTestId("factura-generar").click();
+marca("I4", await hasta(async () => nFact() === 1), "UI: «Generar borrador de factura» crea UNA factura");
+await pg.getByTestId("factura-tabla").waitFor({ timeout: 30000 }); await pg.screenshot({ path: `${OUT}/01-factura-generada.png`, fullPage: true }); await pg.close();
+const fid = num("SELECT MIN(factura_id) FROM rep_linea_facturas WHERE vigente=1");
+const rs = await Promise.all([1, 2, 3, 4].map(() => post(adm, `${BASE}/api/empresas/${slug}/reportes-semanales/reportes/${reporteId}/factura`, {})));
+const cs = await Promise.all(rs.map((r) => r.json()));
+marca("I5", rs.every((r) => r.status() === 200) && cs.every((c) => String(c.facturaId) === String(fid)) && nFact() === 1, "4 reintentos simultáneos: la MISMA factura (idempotente)");
+const total = sql(`SELECT CAST(monto_total AS CHAR) FROM fact_facturas WHERE id=${fid}`), clienteId = num(`SELECT cliente_id FROM fact_facturas WHERE id=${fid}`);
+marca("I6", sql(`SELECT estado_admin FROM fact_facturas WHERE id=${fid}`) === "Borrador" && num(`SELECT COUNT(*) FROM rep_linea_facturas WHERE factura_id=${fid} AND vigente=1`) === num(`SELECT COUNT(*) FROM rep_reporte_lineas WHERE reporte_id=${reporteId} AND vigente=1`), `borrador ${total} con un vínculo vigente por línea del reporte`);
+marca("I6b", num(`SELECT COUNT(*) FROM cont_asientos WHERE empresa_id=${E1}`) === base.asientos, "el borrador no genera partidas");
+
+// ── 2) Certificación simulada (servicio real + proveedor MOCK, sin red). Datos fiscales sintéticos del receptor y fecha de emisión del documento (en la UI se captura al emitir).
+sql(`UPDATE clientes SET nit='NIT-PRUEBA-CLI', razon_social='Cliente Prueba, S.A.', direccion='Zona 1' WHERE id=${clienteId}`);
+sql(`UPDATE fact_facturas SET fecha_emision='2026-12-14' WHERE id=${fid} AND estado_admin='Borrador'`);
+const cert = spawnSync("npx", ["vitest", "run", "src/lib/contabilidad/consolidacion/fel-rep-sem-integrado.db.test.ts", "--no-file-parallelism"], { env: { ...process.env, REP_INT_FEL: arg.lab || "/tmp/rep-lab/laboratorio-f2.json", REP_INT_FACTURA: String(fid) }, encoding: "utf8" });
+marca("I7", cert.status === 0 && num(`SELECT COUNT(*) FROM fel_documentos WHERE factura_id=${fid} AND estado='CERTIFICADO' AND proveedor='MOCK'`) === 1, `certificación simulada con el servicio real (MOCK): ${cert.status === 0 ? "CERTIFICADO" : (cert.stdout + cert.stderr).slice(-600)}`);
+
+// ── 3) Vencimiento: condición de crédito a 30 días y emisión desde la pantalla (con partida)
+const cond = await post(adm, `${RC}/cxc/condiciones-lab?entidad=${A}`, { accion: "condicion", clienteId, tipo: "CREDITO", dias: 30, procedencia: "Condición del recorrido integrado", clave: "int-cond-credito-0001" });
+marca("I8", cond.status() === 201, `condición CREDITO a 30 días acreditada (${cond.status()})`);
+// Política de crédito: la solicita el administrador y la aprueba OTRA persona (independencia); sin política aprobada la emisión se rechaza
+const sinPol = await post(adm, `${FC}/facturas/${fid}/emitir`, { numeroFactura: "A-0001", fechaEmision: "2026-12-14" });
+marca("I8b", sinPol.status() === 409 && sql(`SELECT estado_admin FROM fact_facturas WHERE id=${fid}`) === "Borrador", `sin política de crédito aprobada la emisión se rechaza sin efectos (${sinPol.status()})`);
+const pol = await post(adm, `${RC}/cxc/limites-lab?entidad=${A}`, { operacion: "crear", clienteId, moneda: "GTQ", limite: "1000000.00", accion: "BLOQUEAR" }); const polJ = await pol.json().catch(() => ({}));
+const pid = polJ.politica?.id ?? polJ.id;
+marca("I8c", pol.status() === 201 && (await post(adm, `${RC}/cxc/limites-lab?entidad=${A}`, { operacion: "solicitar", id: pid })).status() === 200, `política de crédito creada y solicitada (${pol.status()})`);
+const propia = await post(adm, `${RC}/cxc/limites-lab?entidad=${A}`, { operacion: "aprobar", id: pid });
+const aprobadorCtx = await sesion(lab.usuarios.aprobador);
+const ajena = await post(aprobadorCtx, `${RC}/cxc/limites-lab?entidad=${A}`, { operacion: "aprobar", id: pid });
+marca("I8d", propia.status() === 403 && ajena.status() === 200, `el solicitante no aprueba su política (${propia.status()}); la aprueba otra persona (${ajena.status()})`);
+const fz = await adm.newPage();
+async function filaEstado(estado) {
+  for (let i = 0; i < 3; i++) { await fz.goto(`${BASE}/e/${slug}/facturacion`, { waitUntil: "networkidle" }); if (await fz.locator("tbody tr", { hasText: estado }).first().isVisible().catch(() => false)) break; await new Promise((x) => setTimeout(x, 3000)); }
+  await fz.locator("tbody tr", { hasText: estado }).first().getByRole("button", { name: "Ver detalle" }).click();
+}
+await filaEstado("Borrador");
+await fz.getByRole("button", { name: "Emitir factura" }).click();
+await fz.getByPlaceholder("Requerido").fill("A-0001");
+await fz.locator('input[type="date"]').last().fill("2026-12-14");
+await fz.getByRole("button", { name: "Confirmar emisión" }).click();
+marca("I9", await hasta(async () => sql(`SELECT estado_admin FROM fact_facturas WHERE id=${fid}`) === "Emitida"), "UI: Borrador → Emitida con número y fecha (factura certificada)");
+await fz.screenshot({ path: `${OUT}/02-emitida.png`, fullPage: true });
+marca("I10", sql(`SELECT DATE_FORMAT(fecha_vencimiento,'%Y-%m-%d') FROM cxc_emision_vencimiento_lab WHERE factura_id=${fid}`) === "2027-01-13", "vencimiento acreditado en la emisión: 2026-12-14 + 30 días = 2027-01-13");
+const t = Number(total);
+marca("I11", Math.abs(saldo("1201") - base.cxc - t) < 0.005 && num(`SELECT COUNT(*) FROM tes_ingresos_lab`) === base.ingresos, `la emisión contabiliza la venta: Clientes +${t.toFixed(2)} sin ingresar dinero`);
+const asientosEmision = num(`SELECT COUNT(*) FROM cont_eventos WHERE factura_id=${fid}`);
+marca("I11b", asientosEmision >= 1, `evento contable ligado a la factura (${asientosEmision})`);
+
+// ── 4) Cobro, conciliación, Mayor
+const cobroCuerpo = { clienteId, fechaCobro: "2026-12-15", referencia: "DEP-INT-1", claveIdempotencia: "int-cobro-0000000001", cuentaBancariaId: ins.bancoId, aplicaciones: [{ facturaId: fid, monto: total }] };
+const c1 = await post(adm, `${RC}/cxc/cobros-aplicados?entidad=${A}`, cobroCuerpo); const cobro = await c1.json().catch(() => ({}));
+marca("I12", c1.status() === 201 && Math.abs(saldo("1201") - base.cxc) < 0.005 && Math.abs(saldo("1101") - base.banco - t) < 0.005, `cobro REAL de ${total}: Clientes vuelve al inicial y Banco +${total} (${c1.status()})`);
+const c2 = await post(adm, `${RC}/cxc/cobros-aplicados?entidad=${A}`, cobroCuerpo);
+marca("I13", [200, 201].includes(c2.status()) && num(`SELECT COUNT(*) FROM fact_cobros WHERE entidad_id=${A} AND estado<>'ANULADO'`) === 1 && num("SELECT COUNT(*) FROM tes_ingresos_lab WHERE estado='REGISTRADO'") === base.ingresos + 1, "repetir el cobro con la misma clave no duplica cobro ni ingreso");
+const sobre = await post(adm, `${RC}/cxc/cobros-aplicados?entidad=${A}`, { ...cobroCuerpo, claveIdempotencia: "int-cobro-sobreaplic-1", aplicaciones: [{ facturaId: fid, monto: "0.01" }] });
+marca("I14", sobre.status() >= 400 && num(`SELECT COUNT(*) FROM fact_cobros WHERE entidad_id=${A} AND estado<>'ANULADO'`) === 1, `sobreaplicación rechazada sin efectos (${sobre.status()})`);
+const sinPerm = await post(lector, `${RC}/cxc/cobros-aplicados?entidad=${A}`, { ...cobroCuerpo, claveIdempotencia: "int-cobro-lector-0001" });
+const otraEnt = await post(adm, `${RC}/cxc/cobros-aplicados?entidad=${B}`, { ...cobroCuerpo, claveIdempotencia: "int-cobro-entidadb-01" });
+marca("I15", sinPerm.status() >= 400 && otraEnt.status() >= 400 && num(`SELECT COUNT(*) FROM fact_cobros WHERE estado<>'ANULADO'`) === 1, `cobro rechazado sin permiso (${sinPerm.status()}) y sobre una entidad ajena sin la factura (${otraEnt.status()})`);
+const ext = await post(adm, `${RC}/tesoreria/importacion-extractos/importar?entidad=${A}`, { cuentaBancariaId: ins.bancoId, nombreArchivo: "integrado.csv", contenidoTexto: `fecha,descripcion,referencia,monto\n2026-12-15,Deposito cliente,DEP-INT-1,${total}\n`, saldoInicial: "0.00", saldoFinal: total, mapeo: { tipo: "CSV", delimitador: ",", tieneEncabezado: true, formatoFecha: "AAAA-MM-DD", separadorDecimal: ".", columnas: { fecha: "fecha", descripcion: "descripcion", referencia: "referencia", monto: "monto" } } });
+const extJ = await ext.json().catch(() => ({}));
+marca("I16", ext.status() === 201 && extJ.extracto?.lineas === 1, `extracto sintético importado (${ext.status()})`);
+const co = await post(adm, `${RC}/tesoreria/extractos/${extJ.extracto.id}/conciliar-ingresos?entidad=${A}`, {}); const coJ = await co.json().catch(() => ({}));
+marca("I17", co.status() === 200 && coJ.resultado?.conciliadas === 1, `conciliación automática: 1 ingreso conciliado (${co.status()})`);
+const mayor = await get(adm, `${RC}/reportes/mayor?entidad=${A}&cuentaId=${cuentaId("1201")}&desde=2026-12-01&hasta=2026-12-31`); const mayorTxt = await mayor.text();
+marca("I18", mayor.status() === 200 && mayorTxt.includes(String(Number(total))), `Mayor de Clientes (1201) muestra el cargo y el abono de ${total} (${mayor.status()})`);
+const banco = await get(adm, `${RC}/reportes/mayor?entidad=${A}&cuentaId=${cuentaId("1101")}&desde=2026-12-01&hasta=2026-12-31`);
+marca("I18b", banco.status() === 200 && (await banco.text()).includes(String(Number(total))), "Mayor de Bancos (1101) muestra el ingreso conciliado");
+const mayorAjeno = await get(adm, `${BASE}/api/empresas/${slug2}/contabilidad/reportes/mayor?entidad=${A}&cuentaId=${cuentaId("1201")}&desde=2026-12-01&hasta=2026-12-31`);
+marca("I19", mayorAjeno.status() >= 400 || !(await mayorAjeno.text()).includes(String(Number(total))), `el Mayor no se filtra a otra empresa (${mayorAjeno.status()})`);
+
+// ── 5) Rechazo con cobro vigente; desconciliación; reversión del cobro
+const intento = await post(adm, `${FC}/facturas/${fid}/anular`, { motivo: "Intento con cobro y conciliación vigentes" });
+marca("I20", intento.status() >= 400 && sql(`SELECT estado_admin FROM fact_facturas WHERE id=${fid}`) === "Emitida", `anular con cobro/conciliación vigentes se rechaza (${intento.status()})`);
+const intCobro = await post(adm, `${RC}/cxc/cobros-aplicados/${cobro.cobro?.id ?? cobro.id}/anular?entidad=${A}`, { motivo: "Intento con conciliación vigente" });
+marca("I21", intCobro.status() >= 400 && num(`SELECT COUNT(*) FROM fact_cobros WHERE estado='ANULADO'`) === 0, `anular el cobro con la conciliación vigente se rechaza (${intCobro.status()})`);
+const hist = await (await get(adm, `${RC}/tesoreria/conciliaciones-ingreso?entidad=${A}`)).json();
+const concId = hist.conciliaciones?.[0]?.id;
+const bancoAntes = saldo("1101");
+const des = await post(adm, `${RC}/tesoreria/conciliaciones-ingreso/${concId}/deshacer?entidad=${A}`, { motivo: "Desconciliación sintética del recorrido integrado" });
+marca("I22", des.status() === 200 && num(`SELECT COUNT(*) FROM tes_ingresos_lab WHERE estado='REGISTRADO'`) === base.ingresos + 1 && Math.abs(saldo("1101") - bancoAntes) < 0.005, `desconciliación autorizada: el ingreso sigue registrado y el Mayor no cambia (${des.status()})`);
+const anC = await post(adm, `${RC}/cxc/cobros-aplicados/${cobro.cobro?.id ?? cobro.id}/anular?entidad=${A}`, { motivo: "Reversión sintética del cobro del recorrido integrado" });
+marca("I23", anC.status() === 200 && Math.abs(saldo("1201") - base.cxc - t) < 0.005 && Math.abs(saldo("1101") - base.banco) < 0.005 && num(`SELECT COUNT(*) FROM fact_cobros WHERE estado='ANULADO'`) === 1, `reversión del cobro: cartera restituida (+${total}), Banco vuelve al inicial y el cobro anulado se conserva (${anC.status()})`);
+
+// ── 6) Anulación fiscal simulada (UI) con reversión contable
+await filaEstado("Emitida");
+await fz.getByRole("button", { name: "Anular factura" }).first().click();
+await fz.getByLabel(/Motivo de la anula/).fill("Anulación del recorrido integrado");
+await fz.getByRole("button", { name: "Confirmar anulación" }).click();
+await fz.getByTestId("anulacion-fiscal-solicitar").waitFor({ timeout: 30000 });
+marca("I24", sql(`SELECT estado_admin FROM fact_facturas WHERE id=${fid}`) === "Emitida", "UI: la anulación interna de una factura CERTIFICADA se rechaza y ofrece la anulación fiscal");
+await fz.getByTestId("anulacion-fiscal-solicitar").click();
+marca("I25", await hasta(async () => sql(`SELECT estado_admin FROM fact_facturas WHERE id=${fid}`) === "Anulada") && num("SELECT COUNT(*) FROM fel_intentos WHERE tipo='ANULAR'") === 1, "anulación fiscal SIMULADA confirmada (una sola solicitud) → factura Anulada");
+await fz.screenshot({ path: `${OUT}/03-anulada.png`, fullPage: true }); await fz.close();
+marca("I26", Math.abs(saldo("1201") - base.cxc) < 0.005 && Math.abs(saldo("4101") - base.ventas) < 0.005 && num(`SELECT COUNT(*) FROM cont_asientos WHERE empresa_id=${E1}`) > base.asientos, "reversión contable: Clientes y Ventas vuelven al inicial con contra-asientos (los originales se conservan)");
+marca("I27", num(`SELECT COUNT(*) FROM rep_linea_facturas WHERE factura_id=${fid} AND vigente=1`) === 0 && num(`SELECT COUNT(*) FROM rep_linea_facturas WHERE factura_id=${fid}`) > 0, "el vínculo vigente se libera y las filas históricas se conservan");
+
+// ── 7) Refacturación autorizada y vínculos históricos
+pg = await abrir(adm);
+await pg.getByTestId("factura-generar").waitFor({ timeout: 30000 });
+await pg.getByTestId("factura-generar").click();
+marca("I28", await hasta(async () => nFact() === 1 && num("SELECT COUNT(DISTINCT factura_id) FROM rep_linea_facturas") === 2), "UI: tras anular se refactura: nueva factura vigente y vínculo histórico conservado");
+await pg.getByTestId("factura-tabla").waitFor({ timeout: 30000 }); await pg.screenshot({ path: `${OUT}/04-refacturacion.png`, fullPage: true }); await pg.close();
+const fid2 = num("SELECT MAX(factura_id) FROM rep_linea_facturas WHERE vigente=1");
+marca("I29", fid2 !== fid && sql(`SELECT estado_admin FROM fact_facturas WHERE id=${fid2}`) === "Borrador" && num(`SELECT COUNT(*) FROM cont_eventos WHERE factura_id=${fid2}`) === 0, "la nueva factura es otro borrador, sin partidas ni cobros heredados");
+marca("I30", num("SELECT COUNT(*) FROM cont_asiento_detalle d JOIN cont_asientos a ON a.id=d.asiento_id AND a.empresa_id=d.empresa_id AND a.entidad_id=d.entidad_id WHERE a.estado='Registrado' GROUP BY a.id HAVING SUM(d.debe)<>SUM(d.haber) LIMIT 1") === 0, "todas las partidas del recorrido cuadran (Debe = Haber)");
+for (const c of [adm, sinFiscal, lector]) await c.close();
+await browser.close();
+writeFileSync(`${OUT}/resultados.json`, JSON.stringify({ total: resultados.length, fallas: 0, resultados }, null, 2));
+console.log(`\nF8: ${resultados.length}/${resultados.length} verificaciones correctas`);

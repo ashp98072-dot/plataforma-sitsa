@@ -4,6 +4,7 @@ import { getPool } from '@/lib/db';
 import { registrarAuditoriaTx } from '@/lib/auditoria';
 import { calcularEstadosConPeriodos, type GrupoEstado } from './estados-provisionales';
 import { AccesoContable, bloquearAmbito } from '../ambito';
+import { timingSafeEqual } from 'node:crypto';
 
 const grupos = ['ACTIVO','PASIVO','PATRIMONIO','INGRESO','GASTO'] as const;
 const RECHAZO_LAB = () => new AccesoContable('Laboratorio no disponible.',404);
@@ -50,6 +51,40 @@ async function exigirPerfilClaude(c: ConsultaLab) {
     if (m.length !== 1 || m[0].token !== TOKEN_LAB_CI || l.length !== 1) throw RECHAZO_LAB();
   } catch { throw RECHAZO_LAB(); }
 }
+/**
+ * MIL-CONSOL-17 P0-A: perfil COMBINADO REP-SEM + MILENIUM (`MIL_LAB_PERFIL=rep-sem-integrado-ci`), solo GitHub Actions + MariaDB desechable. Es un perfil INDEPENDIENTE:
+ * no relaja ninguno de los tres perfiles existentes (cada uno conserva todas sus comprobaciones) y exige TODO a la vez; una variable de entorno por sí sola no basta.
+ *   entorno: Linux, GitHub Actions + CI, modo sintético, NODE_ENV≠production, host 127.0.0.1 y puerto de laboratorio 3414, base rep_sem_arnes_<12 hex>, usuario rep_int_<8 hex>,
+ *            tokens REP_SEM_LAB_TOKEN y MIL_REP_INT_TOKEN (32 hex) y NINGUNA declaración del perfil Codex.
+ *   base:    la conexión SQL real reporta esa misma base y ese usuario (usuario@host), MariaDB 11.8.9, marcador rep_arnes_identidad con el token REP-SEM, marca cont_motor_laboratorio,
+ *            token de la ejecución integrada en cont_lab_desechable (id=2) y autorizaciones B1 reales vigentes (cont_fiscal_asignaciones).
+ */
+export const PERFIL_REP_SEM_INTEGRADO = 'rep-sem-integrado-ci';
+const RE_BASE_INT = /^rep_sem_arnes_[a-f0-9]{12}$/, RE_USUARIO_INT = /^rep_int_[a-f0-9]{8}$/, RE_TOKEN_INT = /^[a-f0-9]{32}$/;
+const PUERTOS_INT = new Set(['3416']);
+const iguales = (a: string, b: string) => a.length === b.length && timingSafeEqual(Buffer.from(a), Buffer.from(b));
+function perfilRepSemIntegrado() {
+  return modoLaboratorioSintetico() && process.platform === 'linux' && process.env.GITHUB_ACTIONS === 'true' && process.env.CI === 'true'
+    && process.env.MIL_LAB_PERFIL === PERFIL_REP_SEM_INTEGRADO && (process.env.MIL06_PERFIL_LAB ?? '') === ''
+    && RE_BASE_INT.test(process.env.DB_NAME ?? '') && RE_USUARIO_INT.test(process.env.DB_USER ?? '') && process.env.DB_HOST === '127.0.0.1' && PUERTOS_INT.has(process.env.DB_PORT ?? '')
+    && RE_TOKEN_INT.test(process.env.REP_SEM_LAB_TOKEN ?? '') && RE_TOKEN_INT.test(process.env.MIL_REP_INT_TOKEN ?? '');
+}
+async function exigirPerfilRepSemIntegrado(c: ConsultaLab) {
+  if (!perfilRepSemIntegrado()) throw RECHAZO_LAB();
+  try {
+    const [rows] = await c.query<RowDataPacket[]>('SELECT DATABASE() db, @@datadir datadir, @@bind_address binding, @@port port, VERSION() version, CURRENT_USER() usuario');
+    const r = rows[0];
+    if (r?.db !== process.env.DB_NAME || !String(r.version).startsWith('11.8.9-MariaDB') || !String(r.usuario).startsWith(`${process.env.DB_USER}@`)) throw new Error('identidad');
+    const [m] = await c.query<RowDataPacket[]>('SELECT token FROM rep_arnes_identidad');
+    if (m.length !== 1 || !RE_TOKEN_INT.test(String(m[0].token)) || !iguales(String(m[0].token), process.env.REP_SEM_LAB_TOKEN!)) throw new Error('marcador REP-SEM');
+    const [t] = await c.query<RowDataPacket[]>('SELECT token FROM cont_lab_desechable WHERE id=2');
+    if (t.length !== 1 || !iguales(String(t[0].token), `rep-sem-integrado:${process.env.MIL_REP_INT_TOKEN}`)) throw new Error('token integrado');
+    const [l] = await c.query<RowDataPacket[]>('SELECT id FROM cont_motor_laboratorio WHERE id=1');
+    if (l.length !== 1) throw new Error('marca motor');
+    const [b1] = await c.query<RowDataPacket[]>('SELECT COUNT(*) n FROM cont_fiscal_asignaciones WHERE vigente=1');
+    if (Number(b1[0]?.n) < 1) throw new Error('sin B1 real');
+  } catch { throw RECHAZO_LAB(); }
+}
 async function exigirPerfilWindows(c: ConsultaLab) {
   if (!perfilWindows()) throw RECHAZO_LAB();
   const [rows] = await c.query<RowDataPacket[]>('SELECT DATABASE() db, @@datadir datadir, @@bind_address binding, @@port port, VERSION() version, CURRENT_USER() usuario');
@@ -66,6 +101,7 @@ export async function exigirLab(c: ConsultaLab) {
   const codex = process.env.MIL06_PERFIL_LAB ?? '', claude = process.env.MIL_LAB_PERFIL ?? '';
   if (codex !== '' && claude !== '') throw RECHAZO_LAB();                                  // declaraciones mezcladas
   if (codex !== '') { if (codex !== 'github-actions-linux') throw RECHAZO_LAB(); return exigirPerfilCodex(c); }
+  if (claude === PERFIL_REP_SEM_INTEGRADO) return exigirPerfilRepSemIntegrado(c);
   if (claude !== '') { if (claude !== 'ci-desechable') throw RECHAZO_LAB(); return exigirPerfilClaude(c); }
   return exigirPerfilWindows(c);
 }

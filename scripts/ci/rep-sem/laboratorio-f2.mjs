@@ -13,6 +13,7 @@ const arg = Object.fromEntries(process.argv.slice(2).filter((a) => a.startsWith(
 const salida = arg.salida || "/tmp/rep-lab";
 const archivo = `${salida}/laboratorio-f2.json`;
 const accion = arg.accion || "crear";
+const integrado = arg.perfil === "integrado";   // MIL-CONSOL-17: perfil combinado rep-sem-integrado-ci (solo GitHub Actions; la guarda lo exige además en tiempo de ejecución)
 const puertoApp = Number(process.env.REP_LAB_DB_PUERTO || 3410);
 // En CI la base corre en un contenedor: las conexiones llegan desde la pasarela de Docker, no desde 127.0.0.1.
 const HOST_USUARIO = process.env.REP_DB_HOST ? "%" : "127.0.0.1";
@@ -163,7 +164,7 @@ try {
   await c.execute("INSERT INTO rep_lab_fiscal_atribucion(empresa_id,plan_id,entidad_id) SELECT empresa_id,id,? FROM tms_planes_viaje WHERE empresa_id=? AND cliente_id=?", [entidad, e1, alfa]);
 
   // Usuario de BD acotado a ESTA base (la aplicación de laboratorio no usa root).
-  const dbUser = `rep_lab_${aleatorio(4)}`;
+  const dbUser = integrado ? `rep_int_${aleatorio(4)}` : `rep_lab_${aleatorio(4)}`;
   const dbPass = `lab${aleatorio(10)}`;
   const root = await conectar(undefined);
   try {
@@ -179,6 +180,7 @@ try {
     REP_SEM_LABORATORIO: "SI",
     FEL_ANULACION_SIMULADA: "LABORATORIO",   // MIL-ACEL-08: servicio de anulación fiscal SIMULADO, solo en este entorno aislado (nunca en producción)
     REP_SEM_LAB_TOKEN: amb.token,
+    ...(integrado ? { MIL_LAB_PERFIL: "rep-sem-integrado-ci", MIL_REP_INT_TOKEN: aleatorio(16), MIL06_ESTADOS_LAB: "si", MIL07_CXP_ANTICIPOS_LAB: "si", MIL_CXC_COMPENSACIONES_LAB: "si", MIL_CXC_CONTROL_CREDITO_LAB: "si", MIL_CXC_CUOTAS_LAB: "si", MIL_CXC_CHEQUES_LAB: "si", MIL_CXC_NOTAS_CONTABLES_LAB: "si" } : {}),
     // formato usuario:empresa:entidades(|):permiso:fiscal[:L][:T1|2|3][:A][:E][:P][:W][:R][:V][:N][:J][:C][:G]. G=generar borrador de factura (F7). W=enviar a revisión; R=revisar/devolver; V=aprobar; N=anular aprobados; J=autorizar ajustes; C=configurar política. E = exportar reportes; P = configurar plantillas de exportación. El admin gestiona LAB-A y LAB-B (no LAB-C); el segundo admin tiene permiso pero NO autorización fiscal.
     REP_SEM_LAB_AUTORIZADOS: `${admin}:${e1}:${entidad}|${entidad2}:1:1:T3:A:E:P:W:G,${sinFiscal}:${e1}:${entidad}:1:0,${lector}:${e1}:${entidad}|${entidad2}:1:1:L,${gestor}:${e1}:${entidad}|${entidad2}:1:1:T2,${consultor}:${e1}:${entidad}|${entidad2}:1:1:T1:E,${unaEntidad}:${e1}:${entidad}:1:1:T3:A,${aprobador}:${e1}:${entidad}|${entidad2}:1:1:T3:R:V:N:J,${revisor}:${e1}:${entidad}|${entidad2}:1:1:T3:R,${politica}:${e1}:${entidad}|${entidad2}:1:1:C`,
   };
