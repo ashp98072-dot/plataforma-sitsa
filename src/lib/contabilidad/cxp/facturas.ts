@@ -167,6 +167,14 @@ export async function registrarFacturaTx(conn: PoolConnection, empresaId: number
     if (!transaccionesFactura.has(conn)) throw new Error("TRANSACCION_CXP_REQUERIDA");
     const [estadoTx] = await conn.query<RowDataPacket[]>("SELECT @@in_transaction AS activa");
     if (Number(estadoTx[0]?.activa) !== 1) throw new Error("TRANSACCION_CXP_NO_ACTIVA");
+    return registrarFacturaNucleoTx(conn, empresaId, entidadId, actor, entrada);
+}
+
+/**
+ * Núcleo del registro SIN gestionar la transacción: lo usa registrarFacturaTx y la compra al contado atómica (C05), que registra factura, obligación y pago en UNA transacción del llamador.
+ * El llamador es responsable de que `conn` esté dentro de una transacción activa.
+ */
+export async function registrarFacturaNucleoTx(conn: PoolConnection, empresaId: number, entidadId: number, actor: Actor, entrada: EntradaFactura): Promise<{ id: number; advertencias: string[] }> {
     await exigirFiscalCxpTx(conn, empresaId, entidadId, actor.id);   // MIL-CONSOL-16: autorización fiscal por entidad dentro de la transacción
     if (entrada.ivaMonto == null) throw new ErrorCxp("IVA: indica el importe explícitamente.", 400, "IVA_REQUERIDO");
     const v = validar(entrada);

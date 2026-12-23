@@ -165,6 +165,20 @@ export async function ejecutarPlantillaReporteLab(empresaId: number, ambito: Amb
   });
   return ejecutarReporteConfigurableLab(empresaId, ambito, { ...cfg, parametros: { ...cfg.parametros, ...((x.parametros as object) ?? {}) } });   // se revalida SIEMPRE antes de ejecutar
 }
+/** Edita una plantilla: la configuración se REVALIDA, la versión sube y queda constancia en el historial. Con `version` esperada se evita pisar una edición concurrente. */
+export async function editarPlantillaReporteLab(empresaId: number, ambito: AmbitoContable, x: { plantillaId: unknown; version: unknown; nombre?: unknown; configuracion: unknown }) {
+  const id = Number(x.plantillaId), ver = Number(x.version); if (!Number.isSafeInteger(id) || id < 1 || !Number.isSafeInteger(ver) || ver < 1) throw bad("plantillaId/version inválidos.");
+  const cfg = validarConfiguracion(x.configuracion), nombre = x.nombre == null ? null : String(x.nombre).trim().replace(/\s+/g, " "); if (nombre !== null && (!nombre || nombre.length > 80)) throw bad("Nombre de 1 a 80 caracteres.");
+  return conTx(async c => {
+    await exigirGestionTx(c, empresaId, ambito, "gestion"); await labTx(c);
+    const [r] = await c.query<RowDataPacket[]>("SELECT estado, version FROM cont_reporte_plantilla_lab WHERE empresa_id=? AND entidad_id=? AND id=? FOR UPDATE", [empresaId, ambito.entidadId, id]);
+    if (!r[0]) throw bad("Plantilla no encontrada en esta entidad.", "PLANTILLA_NO_ENCONTRADA", 404); if (r[0].estado !== "ACTIVA") throw bad("La plantilla está archivada.", "PLANTILLA_ARCHIVADA", 409);
+    if (Number(r[0].version) !== ver) throw bad("La plantilla cambió: recárgala antes de editar.", "VERSION_DESACTUALIZADA", 409);
+    try { await c.execute("UPDATE cont_reporte_plantilla_lab SET fuente=?, configuracion=?, version=version+1" + (nombre ? ", nombre=?, nombre_norm=?" : "") + " WHERE id=?", nombre ? [cfg.fuente, JSON.stringify(cfg), nombre, normalizar(nombre), id] : [cfg.fuente, JSON.stringify(cfg), id]); }
+    catch (e) { if ((e as { errno?: number }).errno === 1062) throw bad("Ya existe una plantilla con ese nombre en la entidad.", "PLANTILLA_DUPLICADA", 409); throw e; }
+    await histP(c, empresaId, ambito.entidadId, id, "EDITAR", ambito.usuarioId, cfg.fuente); return { plantillaId: id, version: ver + 1 };
+  });
+}
 export async function archivarPlantillaReporteLab(empresaId: number, ambito: AmbitoContable, x: { plantillaId: unknown }) {
   const id = Number(x.plantillaId); if (!Number.isSafeInteger(id) || id < 1) throw bad("plantillaId inválido.");
   return conTx(async c => {

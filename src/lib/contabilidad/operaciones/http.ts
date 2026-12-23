@@ -17,9 +17,9 @@ import { cerrarFondoLab, crearFondoLab, entregarAnticipoLab, liquidarAnticipoLab
 import { aprobarBorradorPartidaLab, cambiarEstadoPartidaRecurrenteLab, crearPartidaRecurrenteLab, descartarBorradorPartidaLab, generarBorradorPartidaLab, listarPartidasRecurrentesLab } from "@/lib/contabilidad/partidas-recurrentes-lab";
 import { activarPoliticaLab, crearPoliticaLab, huellaPoliticaParaAutorizar, listarPoliticasLab, revocarPoliticaLab } from "@/lib/contabilidad/politicas-autorizacion-lab";
 import { diagnosticarSegregacionLab } from "@/lib/contabilidad/segregacion-diagnostico-lab";
-import { activarConfigContadoLab, autorizarCompraContadoLab, conciliarCompraContadoLab, ejecutarCompraContadoLab, listarContadoLab, prepararCompraContadoLab, proponerConfigContadoLab, revertirCompraContadoLab, revocarConfigContadoLab } from "@/lib/contabilidad/cxp/compra-contado-lab";
+import { prepararCompraContadoNuevaLab, activarConfigContadoLab, autorizarCompraContadoLab, conciliarCompraContadoLab, ejecutarCompraContadoLab, listarContadoLab, prepararCompraContadoLab, proponerConfigContadoLab, revertirCompraContadoLab, revocarConfigContadoLab } from "@/lib/contabilidad/cxp/compra-contado-lab";
 import { abrirExpedienteLab, actualizarItemExpedienteLab, cerrarExpedienteLab, capturarConciliacionesExpedienteLab, consultarExpedienteLab, enviarRevisionExpedienteLab, listarExpedientesLab, reabrirExpedienteLab, registrarDiferenciaExpedienteLab, resolverDiferenciaExpedienteLab, revisarExpedienteLab } from "@/lib/contabilidad/cierre-expediente-lab";
-import { archivarPlantillaReporteLab, ejecutarPlantillaReporteLab, ejecutarReporteConfigurableLab, guardarPlantillaReporteLab, listarPlantillasReporteLab, reporteConfigurableAExcel } from "@/lib/contabilidad/reportes/reportes-configurables-lab";
+import { archivarPlantillaReporteLab, editarPlantillaReporteLab, ejecutarPlantillaReporteLab, ejecutarReporteConfigurableLab, guardarPlantillaReporteLab, listarPlantillasReporteLab, reporteConfigurableAExcel } from "@/lib/contabilidad/reportes/reportes-configurables-lab";
 import { asociarEstablecimientoFacturaLab, cambiarEstadoEstablecimientoLab, consultarEstablecimientoFacturaLab, crearEstablecimientoLab, editarEstablecimientoLab, listarEstablecimientosLab } from "@/lib/facturacion/establecimientos-lab";
 import { cambiarEstadoRecurrenciaLab, crearRecurrenciaLab, generarBorradorPeriodoLab, ejecutarRecurrenciasLab, planificacionRecurrenciasLab, listarRecurrenciasLab, previsualizarPeriodoLab } from "../facturacion-recurrente-lab";
 import { crearOcLab, huellaOcParaAutorizar, listarOcLab, modificarOcLab, recibirOcLab, transicionarOcLab, vincularFacturaOcLab } from "../ordenes-compra-lab";
@@ -123,6 +123,7 @@ export async function operacionesHttp(req: Request, slug: string, ruta: string[]
       if (b === "config-activar" && m === "POST") return json(await activarConfigContadoLab(e, ambito, await cuerpo(req) as never));
       if (b === "config-revocar" && m === "POST") return json(await revocarConfigContadoLab(e, ambito, await cuerpo(req) as never));
       if (b === "preparar" && m === "POST") return json(await prepararCompraContadoLab(e, ambito, await cuerpo(req) as never), 201);
+      if (b === "preparar-nueva" && m === "POST") return json(await prepararCompraContadoNuevaLab(e, ambito, await cuerpo(req) as never), 201);
       if (b === "autorizar" && m === "POST") return json(await autorizarCompraContadoLab(e, ambito, await cuerpo(req) as never));
       if (b === "ejecutar" && m === "POST") return json(await ejecutarCompraContadoLab(e, ambito, await cuerpo(req) as never));
       if (b === "revertir" && m === "POST") return json(await revertirCompraContadoLab(e, ambito, await cuerpo(req) as never));
@@ -148,6 +149,7 @@ export async function operacionesHttp(req: Request, slug: string, ruta: string[]
       if (b === "ejecutar" && m === "POST") { const x = await cuerpo(req); return json(await (x.plantillaId != null ? ejecutarPlantillaReporteLab(e, ambito, { plantillaId: x.plantillaId, parametros: x.parametros }) : ejecutarReporteConfigurableLab(e, ambito, x.configuracion))); }
       if (b === "excel" && m === "POST") { const x = await cuerpo(req); const r = await (x.plantillaId != null ? ejecutarPlantillaReporteLab(e, ambito, { plantillaId: x.plantillaId, parametros: x.parametros }) : ejecutarReporteConfigurableLab(e, ambito, x.configuracion)); return json({ nombre: "reporte-configurable.xlsx", base64: (await reporteConfigurableAExcel(r)).toString("base64") }); }
       if (b === "plantilla" && m === "POST") return json(await guardarPlantillaReporteLab(e, ambito, await cuerpo(req) as never), 201);
+      if (b === "editar" && m === "POST") return json(await editarPlantillaReporteLab(e, ambito, await cuerpo(req) as never));
       if (b === "archivar" && m === "POST") return json(await archivarPlantillaReporteLab(e, ambito, await cuerpo(req) as never));
     }
     // MIL-ACEL-CIERRE-01 P0-C (A02): establecimientos/sucursales ligados a la entidad fiscal (laboratorio; códigos INTERNOS).

@@ -18,8 +18,13 @@ const dec2 = (v: unknown) => { const s = String(v); if (!/^\d+(\.\d{1,2})?$/.tes
 const sumaCent = (a: unknown, b: unknown) => { const c = (v: unknown) => { const [e, f = ""] = dec2(v).split("."); return BigInt(e) * BigInt(100) + BigInt(f); }; const t = c(a) + c(b); return `${t / BigInt(100)}.${String(t % BigInt(100)).padStart(2, "0")}`; };
 
 export async function contabilizarObligacionCxp(empresaId: number, ambito: AmbitoContable, d: { facturaId: unknown; centroId?: unknown; sinRecepcion?: unknown }) {
+  return conTx(c => contabilizarObligacionCxpTx(c, empresaId, ambito, d));
+}
+
+/** Mismo escritor dentro de la transacción del llamador (compra al contado atómica, C05). */
+export async function contabilizarObligacionCxpTx(c: import("mysql2/promise").PoolConnection, empresaId: number, ambito: AmbitoContable, d: { facturaId: unknown; centroId?: unknown; sinRecepcion?: unknown }) {
   const facturaId = idv(d.facturaId, "Factura"), centroId = d.centroId == null || d.centroId === "" ? null : idv(d.centroId, "Centro de costo");
-  return conTx(async c => {
+  return (async () => {
     const [fs] = await c.query<RowDataPacket[]>("SELECT id, proveedor_id, serie_norm, numero_norm, estado_admin, total_documento, total_neto_pagar, iva_monto, isr_monto, DATE_FORMAT(fecha_documento,'%Y-%m-%d') fecha FROM cxp_facturas WHERE empresa_id=? AND entidad_id=? AND id=? FOR UPDATE", [empresaId, ambito.entidadId, facturaId]);
     const f = fs[0];
     const lineas = f ? await lineasDeFacturaTx(c, empresaId, { proveedorId: Number(f.proveedor_id), serieNorm: String(f.serie_norm), numeroNorm: String(f.numero_norm) }, true) : [];
@@ -52,7 +57,7 @@ export async function contabilizarObligacionCxp(empresaId: number, ambito: Ambit
     if (otra && otra.tipoEvento !== tipoEvento) throw new ErrorOperaciones("La factura ya tiene una obligación contabilizada con otra regla.", "OBLIGACION_OTRA_REGLA");
     return postearHechoTx(c, empresaId, ambito, { tipoEvento, origenTipo: ORIGEN_FACTURA_CXP, origenId: facturaId, centroId, confirmarEntidad: false,
       hecho: { fecha: String(f.fecha), importes: conRetencion ? { BRUTO: dec2(f.total_documento), NETO: dec2(f.total_neto_pagar), RETENCION: dec2(f.isr_monto) } : { MONTO: dec2(f.total_documento) }, entidadFuente: ambito.entidadId, referencia: `factura CxP ${facturaId}` } });
-  });
+  })();
 }
 
 /** Facturas de la entidad con su situación contable (PENDIENTE / CONTABILIZADO / REVERSADO). Solo lectura, B1 de consulta. */
