@@ -536,6 +536,45 @@ jobs:
 
   # MIL-ACEL-CIERRE-01 P0-B (R09): respaldo completo (mariadb-dump 11.8.9) del esquema consolidado con datos SINTÉTICOS → restauración en OTRA instancia independiente.
   # Laboratorio desechable: no toca respaldos de negocio ni servidores reales; NO es recuperación acreditada de producción.
+  historial-completo-compras:
+    # MIL-ACEL-CIERRE-01 P1-E: job INDEPENDIENTE con historial git COMPLETO. (1) Las pruebas de la guarda candidata de Compras corren de verdad (no se omiten) y DEBEN pasar.
+    # (2) Se mide la suite sin BD con historial completo y se INVENTARÍAN las pruebas que solo allí se ejecutan/fallan (Flota, Programación, guardas heredadas); NO bloquea ni oculta nada.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4.2.2
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@v4.4.0
+        with:
+          node-version: '22'
+          cache: npm
+      - run: npm ci --no-audit --no-fund
+      - name: La base histórica inmutable existe en el checkout
+        run: git cat-file -e aebfdc1ee46f6fe2bac4b80612db928e0a10c71b^{commit} && echo "base aebfdc1e presente"
+      - name: Guarda candidata de Compras con historial REAL (debe pasar; nada se omite)
+        env:
+          COMPRAS_EXIGIR_HISTORIAL: 'SI'
+        run: npx vitest run src/lib/compras/guarda-alcance-compras.test.ts --reporter=verbose
+      - name: Guardas heredadas con historial real (informativo, fallan de forma CONOCIDA hasta la ratificación de Walter)
+        run: npx vitest run src/lib/compras/contratos.test.ts src/lib/compras/requerimiento-ui.test.ts || true
+      - name: Suite sin BD con historial completo
+        run: >-
+          npx vitest run --exclude '**/*.db.test.ts' --exclude '**/*.local.test.ts'
+          --exclude '**/*.integration.test.ts' --exclude 'node_modules/**'
+          --reporter=json --outputFile=vitest-historial-completo.json || true
+      - name: Inventario de pruebas dependientes del historial
+        run: node scripts/ci/integracion/inventario-fetch-completo.mjs vitest-historial-completo.json ci/integracion/fallas-conocidas.tsv inventario-historial-completo
+      - uses: actions/upload-artifact@v4.6.2
+        if: always()
+        with:
+          name: inventario-historial-completo
+          path: |
+            inventario-historial-completo.md
+            inventario-historial-completo.tsv
+            vitest-historial-completo.json
+          if-no-files-found: warn
   respaldo-restauracion-r09:
     runs-on: ubuntu-24.04
     timeout-minutes: 40

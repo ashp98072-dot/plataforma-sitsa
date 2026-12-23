@@ -29,13 +29,13 @@ export function violaciones(porCommit: Record<string, string[]>): Violacion[] {
   for (const [commit, archivos] of Object.entries(porCommit)) for (const archivo of archivos) if (archivoProhibido(archivo)) v.push({ commit, archivo });
   return v.sort((a, b) => (a.commit + a.archivo).localeCompare(b.commit + b.archivo));
 }
-const git = (args: string[]) => execFileSync("git", args, { encoding: "utf8", maxBuffer: 64 * 1024 * 1024 }).trim();
+const git = (args: string[], cwd?: string) => execFileSync("git", args, { encoding: "utf8", maxBuffer: 64 * 1024 * 1024, ...(cwd ? { cwd } : {}) }).trim();
 /** Archivos que cambia CADA commit posterior a la base que toca rutas de Compras (diff exacto del commit, no del repositorio). */
-export function cambiosPorCommitCompras(base = BASE_COMPRAS, rutas: readonly string[] = RUTAS_COMPRAS): Record<string, string[]> {
-  git(["cat-file", "-e", `${base}^{commit}`]);   // falla con claridad si el historial no incluye la base inmutable
-  const commits = git(["log", "--format=%H", `${base}..HEAD`, "--", ...rutas]).split(/\r?\n/).filter(Boolean);
+export function cambiosPorCommitCompras(base = BASE_COMPRAS, rutas: readonly string[] = RUTAS_COMPRAS, cwd?: string): Record<string, string[]> {
+  git(["cat-file", "-e", `${base}^{commit}`], cwd);   // falla con claridad si el historial no incluye la base inmutable
+  const commits = git(["log", "--format=%H", `${base}..HEAD`, "--", ...rutas], cwd).split(/\r?\n/).filter(Boolean);
   const out: Record<string, string[]> = {};
-  for (const c of commits) out[c] = git(["diff-tree", "--no-commit-id", "--name-only", "-r", "-m", "--first-parent", c]).split(/\r?\n/).filter(Boolean);
+  for (const c of commits) out[c] = git(["diff-tree", "--no-commit-id", "--name-only", "-r", "-m", "--first-parent", c], cwd).split(/\r?\n/).filter(Boolean);
   return out;
 }
 
@@ -49,3 +49,9 @@ export const CANDIDATOS_A_RATIFICAR: Violacion[] = [
   { commit: "dd042e6992f7f29a5a840e9553dee478e66bc233", archivo: "sql/postcheck-mil-cont04-recepcion-candidato.sql" },
   { commit: "dd042e6992f7f29a5a840e9553dee478e66bc233", archivo: "sql/preflight-mil-cont04-recepcion-candidato.sql" },
 ];
+
+/** Violaciones que NO están ratificadas: un mismo archivo candidato en OTRO commit, o cualquier otro archivo prohibido, sigue siendo desviación (la ratificación es por par commit+archivo). */
+export function violacionesNoRatificadas(porCommit: Record<string, string[]>, ratificadas: readonly Violacion[] = []): Violacion[] {
+  const ok = new Set(ratificadas.map(r => `${r.commit}\u0000${r.archivo}`));
+  return violaciones(porCommit).filter(v => !ok.has(`${v.commit}\u0000${v.archivo}`));
+}
