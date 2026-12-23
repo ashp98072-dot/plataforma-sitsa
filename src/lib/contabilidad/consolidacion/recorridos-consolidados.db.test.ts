@@ -2538,7 +2538,12 @@ describe.skipIf(!habilitado)("MIL-CONSOL-01 E: recorridos de negocio sobre el es
     await habilitarOp10b(1, CA, "CXP_NOTA_CREDITO_DIRECTA", true);
     const fc06 = await registrarFactura(1, 10, actor, { proveedorId: 5, serie: "NAV", numero: "C06-1", fechaDocumento: "2026-12-10", baseNeto: "892.86", ivaMonto: "107.14" });
     await registrarMonedaFacturaCxpLab(1, 10, actor, fc06.factura.id, "GTQ"); await contabilizarObligacionCxp(1, CA, { facturaId: fc06.factura.id, sinRecepcion: true });
-    const insumos = { c06: { facturaId: fc06.factura.id }, d05, e04, e13: { facturaId: fE13 }, e08: { proveedorId: 5, facturaCxpId: fcp.factura.id, facturaCxcId: fE08c }, ...(e11Insumos ? { e11: e11Insumos } : {}), db: b.db, empresaSlug: "qa", entidadId: 10, entidadMigracionId: 11, clienteId: cliente, clienteTmsId: clienteTms, cuentaBancariaId: banco, facturaPendienteId: f, facturaPendienteTotal: "560.00",
+    // D01 (MIL-CONSOL-19, navegador): tres viajes CERRADOS de la entidad fiscal para la factura manual (el recorrido los factura por los escritores reales de Facturación)
+    // y una factura certificada (MOCK) y emitida para la anulación fiscal simulada con su reverso contable.
+    const d01Planes: number[] = [];
+    for (const tarifa of [1000, 500, 250, 100]) { const fxd = fixtures(b.pool, "real"); const pl = await fxd.plan(1, clienteTms); await b.pool.query("UPDATE tms_planes_viaje SET entidad_fiscal_id=10, tarifa_comercial=?, tarifa_moneda_historico='GTQ', ruta_codigo_historico='RUTA-LAB' WHERE id=?", [tarifa, pl]); d01Planes.push(pl); }
+    const d01 = { planes: d01Planes, certificada: await facturaEmitida("2026-12-16", 700) };   // 700 + IVA = 784.00
+    const insumos = { d01, c06: { facturaId: fc06.factura.id }, d05, e04, e13: { facturaId: fE13 }, e08: { proveedorId: 5, facturaCxpId: fcp.factura.id, facturaCxcId: fE08c }, ...(e11Insumos ? { e11: e11Insumos } : {}), db: b.db, empresaSlug: "qa", entidadId: 10, entidadMigracionId: 11, clienteId: cliente, clienteTmsId: clienteTms, cuentaBancariaId: banco, facturaPendienteId: f, facturaPendienteTotal: "560.00",
       anticipoPrevioId: (ant as { id?: number }).id ?? null, ultimoCobroVigenteId: g ? Number(g.id) : null, saldo1201: await saldo(A, "1201"), saldo2205: await saldo(A, "2205"), saldo4101: await saldo(A, "4101"), lotesMigracion: await conteo("cont_mig_lotes", "empresa_id=1 AND entidad_id=11") };
     (await import("node:fs")).writeFileSync(process.env.CONS_INSUMOS_ARCHIVO, JSON.stringify(insumos, null, 2));
   }, 120000);

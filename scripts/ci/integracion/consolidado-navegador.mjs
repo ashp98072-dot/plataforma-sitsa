@@ -45,7 +45,7 @@ async function esperarResultado(pg, txt) {
   }
   return 'tiempo';
 }
-const GRUPO_DE = { 'Proveedores vs Mayor': 'cxp', 'Compras y ventas': 'cxp', 'C06 devoluciones de compra': 'cxp', 'F06 solicitudes de pago': 'cxp', 'A10/D13 reglas fiscales': 'consol11', 'O05 constancias de retención': 'consol11', 'D24 envío de documentos': 'consol11', 'D04 facturación recurrente': 'consol11', 'J01/J05/J04 caja chica': 'consol11', 'B05 partidas recurrentes': 'consol11', 'A14/R03 diagnóstico de segregación': 'consol11', 'P0-C políticas de autorización': 'consol11', 'C02 órdenes de compra': 'consol11', 'P0-B notas bajo regla fiscal': 'facturacion', 'E11 cheque recibido a cobro': 'facturacion', 'N05 estados entre entidades': 'consol11', 'Bancos vs Mayor': 'tesoreria', 'E13 cuotas': 'facturacion', 'E08 compensaciones': 'facturacion', 'E04 crédito': 'facturacion', 'D05 contado y crédito': 'consol11', 'G01/B14 permisos y ajustes': 'consol11', 'A09/B14/I03 pantallas': 'consol11', 'G14 flujo de efectivo': 'consol11', 'D11/D12 reconciliación y numeración': 'consol11', 'G11 importación de extractos': 'consol11' };
+const GRUPO_DE = { 'Proveedores vs Mayor': 'cxp', 'Compras y ventas': 'cxp', 'C06 devoluciones de compra': 'cxp', 'F06 solicitudes de pago': 'cxp', 'A10/D13 reglas fiscales': 'consol11', 'O05 constancias de retención': 'consol11', 'D24 envío de documentos': 'consol11', 'D04 facturación recurrente': 'consol11', 'J01/J05/J04 caja chica': 'consol11', 'B05 partidas recurrentes': 'consol11', 'A14/R03 diagnóstico de segregación': 'consol11', 'P0-C políticas de autorización': 'consol11', 'C02 órdenes de compra': 'consol11', 'P0-B notas bajo regla fiscal': 'facturacion', 'E11 cheque recibido a cobro': 'facturacion', 'N05 estados entre entidades': 'consol11', 'Bancos vs Mayor': 'tesoreria', 'E13 cuotas': 'facturacion', 'E08 compensaciones': 'facturacion', 'E04 crédito': 'facturacion', 'D05 contado y crédito': 'consol11', 'D01 facturación manual': 'consol11', 'G01/B14 permisos y ajustes': 'consol11', 'A09/B14/I03 pantallas': 'consol11', 'G14 flujo de efectivo': 'consol11', 'D11/D12 reconciliación y numeración': 'consol11', 'G11 importación de extractos': 'consol11' };
 let next, browser, page, nextLog = '';
 
 try {
@@ -1985,6 +1985,80 @@ try {
     check('D05 contado: el cobro (único escritor) crea EXACTAMENTE un ingreso y un cobro; Banco +560', cr.status === 201 && (await cnt('tes_ingresos_lab', `entidad_id=${E} AND estado='REGISTRADO'`)) === m1.ing + 1 && (await cnt('fact_cobros', `entidad_id=${E} AND estado<>'ANULADO'`)) === m1.cobros + 1 && Math.abs((await saldo('1101')) - m1.banco - 560) < 0.005, cr.json);
     check('D05 contado: la confirmación repetida con la misma clave no duplica nada', [200, 201].includes((await http(ctxA, 'POST', `/api/empresas/qa/facturacion/facturas/${d.contado}/confirmaciones-bancarias`, ck)).status) && (await cnt('fact_pago_confirmaciones', `factura_id=${d.contado} AND estado='CONFIRMADA'`)) === 1 && (await cnt('tes_ingresos_lab', `entidad_id=${E} AND estado='REGISTRADO'`)) === m1.ing + 1);
     check('D05 contado: otra empresa no confirma ni cobra sobre la factura', (await http(ctxB, 'POST', `/api/empresas/qb/facturacion/facturas/${d.contado}/confirmaciones-bancarias`, { ...ck, idempotencyKey: 'nav-d05-confirmacion-aj' })).status >= 400 && (await http(ctxB, 'POST', `/api/empresas/qb/contabilidad/cxc/cobros-aplicados?entidad=20`, { clienteId: insumos.clienteId, fechaCobro: '2026-12-13', referencia: 'AJ', claveIdempotencia: 'nav-d05-cobro-ajeno-001', cuentaBancariaId: insumos.cuentaBancariaId, aplicaciones: [{ facturaId: d.contado, monto: '1.00' }] })).status >= 400);
+    await ctxAdm.close();
+  });
+
+  // D01 (MIL-CONSOL-19): facturación MANUAL completa por los escritores reales (crear, editar, emitir, anulación fiscal simulada), con cartera y Mayor; SIN FEL real y sin escritor alternativo.
+  if (insumos.d01 && insumos.d05) await enSeccion('D01 facturación manual', async () => {
+    const d = insumos.d01, FB = '/api/empresas/qa/facturacion/facturas', RC = '/api/empresas/qa/contabilidad/cxc';
+    const ctxAdm = await browser.newContext(); await ctxAdm.addCookies([{ name: 'sitsa_session', value: await new SignJWT({ id: 91, username: 'u91', sessionId: crypto.randomUUID(), rol: 'Admin', accesoTodas: true, empresaId: 1, empresaSlug: 'qa', empresaNombre: 'Empresa sintética', authAt: now, lastActivityAt: now }).setProtectedHeader({ alg: 'HS256' }).setIssuedAt(now).setExpirationTime(now + 3600).sign(new TextEncoder().encode(secret)), url: BASE }]);
+    const cnt = async (t, w = '1=1') => Number((await qd(`SELECT COUNT(*) n FROM ${t} WHERE ${w}`))[0].n);
+    const fila = async id => (await qd('SELECT estado_admin e, monto_total t, numero_factura n, DATE_FORMAT(fecha_emision,\'%Y-%m-%d\') f FROM fact_facturas WHERE id=?', [id]))[0];
+    const asientos = () => cnt('cont_asientos', `entidad_id=${E}`);
+    const L1 = (plan, cantidad, precio, incluye = false, desc = 'Servicio de transporte') => ({ planIds: [plan], cantidad, descripcion: desc, precioUnitario: precio, clasificacion: 'SERVICIO', precioIncluyeIva: incluye });
+    const cuerpo = (lineas, extra = {}) => ({ clienteId: insumos.clienteId, planes: lineas.flatMap(l => l.planIds.map(planId => ({ planId, precioIncluyeIva: l.precioIncluyeIva }))), lineas, entidadId: E, condicionPago: 'CREDITO', retencionIvaPct: 0, fechaEmision: '2026-12-18', observaciones: 'Factura manual sintética D01', ...extra });
+    const [p1, p2, p3] = d.planes;
+    const base0 = { as: await asientos(), cxc: await saldo('1201'), ven: await saldo('4101'), iva: await saldo('2201') };
+    const nFac0 = await cnt('fact_facturas');
+    // 1–4. Vista previa (no escribe) y borrador manual con dos líneas: base 1,500.00 + IVA 180.00 = 1,680.00
+    const lin2 = [L1(p1, 1, 1000), L1(p2, 1, 500, false, 'Segundo servicio')];
+    const pv = await http(ctxAdm, 'POST', `${FB}/preview`, cuerpo(lin2));
+    check('D01: la vista previa responde 200 y NO escribe (ni factura ni asiento)', pv.status === 200 && await cnt('fact_facturas') === nFac0 && await asientos() === base0.as, { st: pv.status, j: pv.json });
+    const cr = await http(ctxAdm, 'POST', FB, cuerpo(lin2));
+    check('D01: el borrador manual con dos líneas se crea por el escritor real (201)', cr.status === 201 && cr.json?.id > 0, cr.json);
+    const fid = cr.json.id;
+    check('D01: el borrador queda en Borrador por Q1,680.00 (base 1,500.00 + IVA 180.00), con dos líneas y sin partida contable', (await fila(fid)).e === 'Borrador' && Math.abs(Number((await fila(fid)).t) - 1680) < 0.005 && await cnt('fact_factura_viajes', `factura_id=${fid}`) === 2 && await asientos() === base0.as);
+    // 5. Edición de cantidades y precios (Q2,200 + 264) y tercera línea con IVA incluido (Q250): total exacto 2,714.00
+    const ed1 = await http(ctxAdm, 'PATCH', `${FB}/${fid}`, cuerpo([L1(p1, 1, 1000), L1(p2, 2, 600, false, 'Segundo servicio')]));
+    check('D01: la edición de cantidad y precio recalcula en el servidor (base 2,200.00 + IVA 264.00 = 2,464.00)', ed1.status === 200 && Math.abs(Number((await fila(fid)).t) - 2464) < 0.005, ed1.json);
+    const lin3 = [L1(p1, 1, 1000), L1(p2, 2, 600, false, 'Segundo servicio'), L1(p3, 1, 250, true, 'Tercer servicio (IVA incluido)')];
+    const ed2 = await http(ctxAdm, 'PATCH', `${FB}/${fid}`, cuerpo(lin3));
+    check('D01: la tercera línea con IVA incluido deja el total exacto en Q2,714.00 y tres vínculos vigentes', ed2.status === 200 && Math.abs(Number((await fila(fid)).t) - 2714) < 0.005 && await cnt('fact_factura_viajes', `factura_id=${fid}`) === 3, ed2.json);
+    check('D01: ningún edit generó partida contable (el borrador no afecta el Mayor)', await asientos() === base0.as && Math.abs(await saldo('1201') - base0.cxc) < 0.005);
+    // 6. Validaciones de cliente, viaje y entidad / empresa
+    const nIn = await cnt('fact_facturas');
+    const malCli = await http(ctxAdm, 'POST', FB, { ...cuerpo([L1(d.planes[3], 1, 100)]), clienteId: 999999 });
+    check('D01: un cliente inexistente se rechaza sin crear nada', malCli.status >= 400 && malCli.status < 500 && await cnt('fact_facturas') === nIn, malCli.json);
+    const dup = await http(ctxAdm, 'POST', FB, cuerpo([L1(p1, 1, 1000)]));
+    check('D01: un viaje ya vinculado a otra factura viva se rechaza (409) sin crear nada', dup.status === 409 && await cnt('fact_facturas') === nIn, dup.json);
+    check('D01: otra empresa no puede crear, ver ni editar la factura', aislado(await http(ctxB, 'POST', `/api/empresas/qb/facturacion/facturas`, cuerpo([L1(d.planes[3], 1, 100)]))) && aislado(await http(ctxB, 'PATCH', `/api/empresas/qb/facturacion/facturas/${fid}`, cuerpo(lin3))) && await cnt('fact_facturas') === nIn);
+    // 7. Condición de pago y vencimiento: crédito a 30 días (cliente), emisión inválida rechazada, emisión real
+    check('D01: la condición de crédito a 30 días se acredita (201)', (await http(ctxA, 'POST', `${RC}/condiciones-lab?entidad=${E}`, { accion: 'condicion', clienteId: insumos.clienteId, tipo: 'CREDITO', dias: 30, procedencia: 'Condición del recorrido D01', clave: 'nav-d01-cond-credito-01' })).status === 201);
+    const sinNum = await http(ctxAdm, 'POST', `${FB}/${fid}/emitir`, {});
+    check('D01: emisión inválida (sin número de factura) → rechazo sin efectos', sinNum.status >= 400 && sinNum.status < 500 && (await fila(fid)).e === 'Borrador' && await asientos() === base0.as, sinNum.json);
+    const dupNum = await http(ctxAdm, 'POST', `${FB}/${fid}/emitir`, { numeroFactura: 'F-NAV-D05-1' });
+    check('D01: emisión con un número ya usado → rechazo (409) sin efectos', dupNum.status === 409 && (await fila(fid)).e === 'Borrador' && await asientos() === base0.as, dupNum.json);
+    // 13–14. Revocación de B1: la emisión falla cerrado y NO deja efectos parciales; al restituir B1 la misma emisión procede
+    let rechB1;
+    try {
+      await root.query('UPDATE cont_fiscal_asignaciones SET vigente=0 WHERE empresa_id=1 AND entidad_id=? AND usuario_id=91', [E]);
+      rechB1 = await http(ctxAdm, 'POST', `${FB}/${fid}/emitir`, { numeroFactura: 'F-NAV-D01-1' });
+      var crB1 = await http(ctxAdm, 'POST', FB, cuerpo([L1(d.planes[3], 1, 100)]));
+    } finally { await root.query('UPDATE cont_fiscal_asignaciones SET vigente=1 WHERE empresa_id=1 AND entidad_id=? AND usuario_id=91', [E]); }
+    check('D01: con la autorización fiscal B1 revocada la emisión se rechaza (4xx), no emite y no deja asiento, vencimiento ni cambio de Mayor', rechB1.status >= 400 && rechB1.status < 500 && (await fila(fid)).e === 'Borrador' && await asientos() === base0.as && await cnt('cxc_emision_vencimiento_lab', `factura_id=${fid}`) === 0 && Math.abs(await saldo('1201') - base0.cxc) < 0.005, rechB1.json);
+    check('D01: con B1 revocada tampoco se crea un borrador (403)', crB1.status === 403 && await cnt('fact_facturas') === nIn, crB1.json);
+    // 7–11. Emisión real: asiento único (Clientes +2,714.00, ingreso −2,423.21, IVA −290.79), cartera y vencimiento a 30 días
+    const em = await http(ctxAdm, 'POST', `${FB}/${fid}/emitir`, { numeroFactura: 'F-NAV-D01-1' });
+    check('D01: la emisión real responde 200 y deja la factura Emitida con su número y fecha', em.status === 200 && (await fila(fid)).e === 'Emitida' && (await fila(fid)).n === 'F-NAV-D01-1' && (await fila(fid)).f === '2026-12-18', em.json);
+    check('D01: genera exactamente UN asiento y mueve el Mayor por los importes exactos (Clientes +2,714.00, Ventas −2,423.21, IVA −290.79)', await asientos() === base0.as + 1 && Math.abs(await saldo('1201') - base0.cxc - 2714) < 0.02 && Math.abs(await saldo('4101') - base0.ven + 2423.21) < 0.02 && Math.abs(await saldo('2201') - base0.iva + 290.79) < 0.02, { as: await asientos(), cxc: await saldo('1201') - base0.cxc, ven: await saldo('4101') - base0.ven, iva: await saldo('2201') - base0.iva });
+    const ve = (await qd('SELECT condicion_tipo t, condicion_dias dd, DATE_FORMAT(fecha_vencimiento,\'%Y-%m-%d\') v FROM cxc_emision_vencimiento_lab WHERE factura_id=?', [fid]))[0];
+    check('D01: el vencimiento es emisión + 30 días (2027-01-17) y la condición de crédito quedó registrada', ve?.t === 'CREDITO' && Number(ve.dd) === 30 && ve.v === '2027-01-17', ve);
+    const cartera = await http(ctxA, 'GET', `/api/empresas/qa/facturacion/cuentas-por-cobrar`);
+    check('D01: la cartera de CxC incluye la factura emitida por su saldo (Facturación = CxC)', cartera.status === 200 && JSON.stringify(cartera.json).includes('F-NAV-D01-1'), { st: cartera.status });
+    check('D01: la factura emitida conserva importes y líneas congelados (saldo = total, sin cobros)', Number((await qd('SELECT COUNT(*) n FROM fact_cobro_aplicaciones WHERE factura_id=?', [fid]))[0].n) === 0 && Math.abs(Number((await fila(fid)).t) - 2714) < 0.005);
+    // 11. Idempotencia: repetir la emisión no duplica asiento ni vencimiento; editar una emitida se rechaza
+    const rep = await http(ctxAdm, 'POST', `${FB}/${fid}/emitir`, { numeroFactura: 'F-NAV-D01-1' });
+    check('D01: repetir la emisión no duplica el asiento ni el vencimiento', await asientos() === base0.as + 1 && await cnt('cxc_emision_vencimiento_lab', `factura_id=${fid}`) === 1, { st: rep.status });
+    const edEm = await http(ctxAdm, 'PATCH', `${FB}/${fid}`, cuerpo([L1(p1, 1, 1)]));
+    check('D01: una factura emitida no se edita retroactivamente (4xx) y conserva el total', edEm.status >= 400 && edEm.status < 500 && Math.abs(Number((await fila(fid)).t) - 2714) < 0.005, edEm.json);
+    // 8, 15. Certificación simulada (MOCK) y anulación fiscal simulada con su reverso contable
+    const cert = d.certificada, c0 = { as: await asientos(), cxc: await saldo('1201') };
+    check('D01: la factura certificada (MOCK) y emitida no se anula por el flujo interno (409: exige anulación fiscal previa)', (await http(ctxAdm, 'POST', `${FB}/${cert}/anular`, { motivo: 'Intento sin anulación fiscal' })).status === 409 && (await fila(cert)).e === 'Emitida');
+    const an = await http(ctxAdm, 'POST', `${FB}/${cert}/anulacion-fiscal`, { motivo: 'Anulación fiscal simulada del recorrido D01' });
+    check('D01: la anulación fiscal simulada confirma y deja la factura Anulada', an.status === 200 && (await fila(cert)).e === 'Anulada', an.json);
+    check('D01: el reverso contable es UNO solo y vinculado (Clientes −784.00) y repetir la anulación no lo duplica', await asientos() === c0.as + 1 && Math.abs(await saldo('1201') - c0.cxc + 784) < 0.02 && (await http(ctxAdm, 'POST', `${FB}/${cert}/anulacion-fiscal`, { motivo: 'Repetición de la anulación fiscal' })).status >= 200 && await asientos() === c0.as + 1, { as: await asientos(), dif: await saldo('1201') - c0.cxc });
+    await asegurar('/e/qa/facturacion'); await page.goto(`${BASE}/e/qa/facturacion`, { waitUntil: 'domcontentloaded', timeout: T }); await page.waitForTimeout(2500); await foto('d01-facturacion-manual');
+    check('D01: la pantalla de Facturación carga sin error ', await page.locator('p.text-red-500[role="alert"]').count() === 0); // el listado paginado puede no mostrar la nueva factura en la primera página: la presencia se acredita por API y base
     await ctxAdm.close();
   });
 
