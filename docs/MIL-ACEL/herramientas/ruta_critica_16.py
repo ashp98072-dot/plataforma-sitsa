@@ -14,7 +14,7 @@ NAV = "scripts/ci/integracion/consolidado-navegador.mjs"
 EVID_NAVEGADOR = {i: NAV for i in ("A09 A10 A14 B02 B05 B14 B15 B20 C02 C06 D04 D05 D11 D12 D13 D24 E04 E07 E08 E11 E13 F06 G01 G11 G14 H11 H12 H13 I03 I04 J01 J04 J05 N05 O05 R03").split()}
 EVID_NAVEGADOR.update({"A03": "pantalla de monedas (CI)", "B21": "migración neutral (CI Playwright)", "B11": "cierre/reapertura (CI Playwright)", "H05": "reimpresión controlada (CI Playwright 61)",
                        "D19": "scripts/ci/rep-sem/recorrido-f6.sh", "D20": "scripts/ci/rep-sem/capturas-f7.mjs", "D21": "scripts/ci/rep-sem/capturas-f7.mjs",
-                       "K01": NAV + " (MIL-CONSOL-16 P0-B; CI pendiente de confirmar)", "K02": NAV + " (MIL-CONSOL-16 P0-B; CI pendiente de confirmar)", "M01": NAV + " (MIL-CONSOL-16 P0-B; CI pendiente de confirmar)"})
+                       "K01": NAV + "", "K02": NAV + " (MIL-CONSOL-16 P0-B; CI pendiente de confirmar)", "M01": NAV + " (MIL-CONSOL-16 P0-B; CI pendiente de confirmar)"})
 # ── 2. Pendientes explícitos por requisito: ID → (estado, tarea concreta, dependencia)
 T = {
  # Programación / prueba funcional integrada
@@ -94,6 +94,7 @@ for f in filas:
     elif cl == "1": est, tarea, dep = TT, "—", "ninguna"
     elif cl == "3" and ev: est, tarea, dep = TT, "—", "ninguna"
     elif cl == "3": est, tarea, dep = PF, f"Playwright de «{f['Funcionalidad'][:60]}» en el grupo «{grupo(i)}» del navegador consolidado (backend y MariaDB ya acreditados)", "ninguna"
+    elif cl == "2" and ev: est, tarea, dep = TT, "Con evidencia de navegador en CI; el residuo descrito en la matriz es de negocio/datos, no de programación", "ninguna"
     elif cl == "10": est, tarea, dep = HO, "Levantar evidencia con la administración/otras empresas (no es programación)", "datos"
     elif cl == "2": est, tarea, dep = PP, f["Trabajo pendiente"][:200] or "Revisar", "ninguna"
     else: est, tarea, dep = DE, f["Trabajo pendiente"][:200] or "Decisión de negocio", "negocio"

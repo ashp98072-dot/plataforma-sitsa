@@ -6,8 +6,8 @@ Generado por `docs/MIL-ACEL/herramientas/ruta_critica_16.py`. Sustituye la asign
 
 | Estado | Requisitos |
 |---|---|
-| Terminado técnicamente en laboratorio | 63 |
-| Programación pendiente | 8 |
+| Terminado técnicamente en laboratorio | 68 |
+| Programación pendiente | 3 |
 | Prueba funcional pendiente | 74 |
 | Homologación pendiente | 13 |
 | Decisión empresarial indispensable | 15 |
@@ -26,7 +26,6 @@ Total: 195.
 | A06 | Prueba funcional pendiente | Playwright de «Centros de costo en contabilidad» en el grupo «contab» del navegador consolidado (backend y MariaDB ya acreditados) | ninguna |
 | A07 | Homologación pendiente | Levantar evidencia con la administración/otras empresas (no es programación) | datos |
 | A08 | Prueba funcional pendiente | Playwright de «Numeraciones y correlativos contables (pólizas, vouchers, do» en el grupo «contab» del navegador consolidado (backend y MariaDB ya acreditados) | ninguna |
-| A09 | Programación pendiente | Roles hoy: 7 de ventas/anticipos/tránsito; falta VENTAS_BIENES y los roles de compras, pagos, bancos, planilla / MIL-CONSOL-10B: Cuentas por rol (control): asignación con autorizador independiente (B1 | ninguna |
 | A10 | Decisión empresarial indispensable | Ratificar IVA/redondeo y retención de IVA; ISR proveedor M3B1_V1 ya confirmado | negocio |
 | A11 | Programación pendiente | Inventario de parámetros por módulo contable en pantalla de solo lectura generado desde la configuración real | ninguna |
 | A12 | Homologación pendiente | Homologar clientes de Milenium con el catálogo (comparación por NIT) cuando existan los datos neutros; decidir autorización fiscal por entidad para clientes | negocio+datos |
@@ -36,14 +35,11 @@ Total: 195.
 | B01 | Migración postergada | Importar las 658 cuentas por entidad (requiere extracción DBF y autorización) | migración |
 | B04 | Prueba funcional pendiente | Playwright de «Partidas automáticas (ventas, cobros, pagos, compras, bancos» en el grupo «contab» del navegador consolidado (backend y MariaDB ya acreditados) | ninguna |
 | B08 | Prueba funcional pendiente | Playwright de «Auxiliares contables por tercero (clientes, proveedores, ban» en el grupo «contab» del navegador consolidado (backend y MariaDB ya acreditados) | ninguna |
-| B11 | Programación pendiente | Recorrido real de cierre/reapertura con operarPeriodo (SHA ef10aade): diagnóstico, cierre con evidencia, bloqueo efectivo sin documentos parciales, reapertura autorizada por dos personas, nuevo cierre | ninguna |
 | B12 | Prueba funcional pendiente | Playwright de «Cierre mensual (precontable, expediente, evidencia)» en el grupo «contab» del navegador consolidado (backend y MariaDB ya acreditados) | ninguna |
 | B13 | Prueba funcional pendiente | Playwright de «Cierre anual y regularización de resultados» en el grupo «contab» del navegador consolidado (backend y MariaDB ya acreditados) | ninguna |
-| B14 | Programación pendiente | Solo vía partida manual; sin tipo de póliza de ajuste / MIL-CONSOL-10B: Ajustes contables: tipo cerrado SINTÉTICO, motivo, respaldo con hash, autorizador independiente, período abierto, contra-asiento | ninguna |
 | B16 | Prueba funcional pendiente | Playwright de «Saldos iniciales» en el grupo «contab» del navegador consolidado (backend y MariaDB ya acreditados) | ninguna |
 | B17 | Prueba funcional pendiente | Playwright de «Traslado de saldos entre ejercicios» en el grupo «contab» del navegador consolidado (backend y MariaDB ya acreditados) | ninguna |
 | B19 | Prueba funcional pendiente | Playwright de «Multimoneda y diferencias cambiarias en partidas» en el grupo «contab» del navegador consolidado (backend y MariaDB ya acreditados) | ninguna |
-| B21 | Programación pendiente | Migración neutral con recorrido de navegador en CI (Playwright, MariaDB 11.8.9): plantilla, carga con filas inválidas y repetidas, vista previa sin escritura, informe de errores, importación autorizad | ninguna |
 | C03 | Prueba funcional pendiente | Playwright de «Recepciones de mercancía/servicio» en el grupo «cxp» del navegador consolidado (backend y MariaDB ya acreditados) | ninguna |
 | C05 | Prueba funcional pendiente | Navegador de compra al contado vs crédito con autorización de Tesorería | ninguna |
 | C07 | Prueba funcional pendiente | Playwright de «Notas de crédito/débito de proveedor» en el grupo «cxp» del navegador consolidado (backend y MariaDB ya acreditados) | ninguna |
@@ -94,7 +90,6 @@ Total: 195.
 | H02 | Prueba funcional pendiente | Playwright de «Correlativos sin duplicados y disponibilidad» en el grupo «tesorería» del navegador consolidado (backend y MariaDB ya acreditados) | ninguna |
 | H03 | Prueba funcional pendiente | Playwright de «Preparación y autorización de cheques» en el grupo «tesorería» del navegador consolidado (backend y MariaDB ya acreditados) | ninguna |
 | H04 | Prueba funcional pendiente | Playwright de «Emisión e impresión de cheques» en el grupo «tesorería» del navegador consolidado (backend y MariaDB ya acreditados) | ninguna |
-| H05 | Programación pendiente | Reimpresión controlada de comprobantes con pantalla y recorrido de navegador en CI (Playwright 61 pruebas, SHA 11bfd40a): libro, TIPOTR, exportaciones, anulados y reimpresiones de ingreso y egreso, co | ninguna |
 | H06 | Prueba funcional pendiente | Playwright de «Entrega y cobro de cheques» en el grupo «tesorería» del navegador consolidado (backend y MariaDB ya acreditados) | ninguna |
 | H07 | Prueba funcional pendiente | Playwright de «Cheques pendientes de entrega y cobro» en el grupo «tesorería» del navegador consolidado (backend y MariaDB ya acreditados) | ninguna |
 | H08 | Prueba funcional pendiente | Navegador de anulación de cheque completo | ninguna |
