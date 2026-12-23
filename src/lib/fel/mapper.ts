@@ -21,6 +21,8 @@ export const BLOQUEOS_FEL = {
   EMISOR_SIN_DATOS_FISCALES: "El emisor no tiene NIT y nombre fiscal configurados para este ambiente.",
   RECEPTOR_SIN_NIT: "El cliente no tiene NIT.",
   RECEPTOR_SIN_NOMBRE_FISCAL: "El cliente no tiene razón social.",
+  RECUPERACION_FACTURA_NO_EMITIDA: "La recuperación solo aplica a una factura Emitida sin certificar.",
+  RECUPERACION_RECHAZO_DEFINITIVO: "La certificación fue RECHAZADA de forma definitiva: no se recupera; requiere corrección y un documento nuevo (decisión pendiente).",
 } as const;
 export type CodigoBloqueoFel = keyof typeof BLOQUEOS_FEL;
 

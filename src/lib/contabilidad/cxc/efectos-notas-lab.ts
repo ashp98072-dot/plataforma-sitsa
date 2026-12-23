@@ -28,7 +28,8 @@ export const REGLAS_NOTA_SUGERIDAS={
 } as const;
 const contabilizaNotas=()=>modoLaboratorioSintetico()&&process.env.MIL_CXC_NOTAS_CONTABLES_LAB==='si';
 /** MIL-CONSOL-20 P0-B: modo FAIL-CLOSED opcional. Con MIL_CXC_NOTAS_EXIGIR_ASIENTO='si' un efecto que NO pueda asentarse (bandera contable apagada o regla ausente) se rechaza ENTERO: la cartera nunca se mueve sin el Mayor. Apagado, el efecto queda solo en cartera y se informa como tal (contabilizado:false) y en la conciliación. */
-const exigeAsiento=()=>modoLaboratorioSintetico()&&process.env.MIL_CXC_NOTAS_EXIGIR_ASIENTO==='si';
+// CIERRE-01: el perfil estricto de cartera (MIL_CXC_EXIGIR_CONTABILIZADA_LAB) implica efecto contable OBLIGATORIO en notas.
+const exigeAsiento=()=>modoLaboratorioSintetico()&&(process.env.MIL_CXC_NOTAS_EXIGIR_ASIENTO==='si'||process.env.MIL_CXC_EXIGIR_CONTABILIZADA_LAB==='si');
 const hoyGt=()=>new Date(Date.now()-6*3600000).toISOString().slice(0,10);
 async function contabilizarEfectoNotaTx(c:PoolConnection,empresaId:number,usuario:string,ambito:AmbitoContable,e:{id:number;efecto:string;monto:string}){
  try{

@@ -7,7 +7,7 @@ import { ErrorConfigFel, descifrarSecretoFel } from "./credenciales";
 import { estadoIntentoDe, estadoTrasResultado, type OrigenResultado, type ResultadoProveedorEstado } from "./estados";
 import { artefactosDeProveedor, certificadosSinXml, guardarArtefactosTx } from "./artefactos";
 import { huellaDe } from "./huella";
-import { construirDtoCorrectivo, construirDtoFactura, type FacturaParaFel, type ImportesCorrectivo } from "./mapper";
+import { BLOQUEOS_FEL, construirDtoCorrectivo, construirDtoFactura, type FacturaParaFel, type ImportesCorrectivo } from "./mapper";
 import type {
   ContextoProveedor,
   FelProvider,
@@ -610,9 +610,10 @@ export function crearServicioFel(opciones: OpcionesServicioFel) {
 
   /** TX1 común de facturas (certificación directa y refacturación). */
   async function prepararFactura(
-    c: PoolConnection, actor: ActorFel, facturaId: number, clave: string, huella: string, origen: FilaDoc | null,
+    c: PoolConnection, actor: ActorFel, facturaId: number, clave: string, huella: string, origen: FilaDoc | null, recuperacion = false,
   ): Promise<Plan> {
     const fac = await bloquearFactura(c, actor.empresaId, facturaId);
+    if (recuperacion && fac.estado_admin !== "Emitida") return { accion: "RETORNAR", resultado: { resultado: "BLOQUEADO", bloqueos: [{ codigo: "RECUPERACION_FACTURA_NO_EMITIDA", mensaje: BLOQUEOS_FEL.RECUPERACION_FACTURA_NO_EMITIDA }] } };
 
     const replica = await replicaPorClave(c, actor, clave, huella);
     if (replica) return continuarDocumento(c, actor, replica, clave, huella);
@@ -623,6 +624,11 @@ export function crearServicioFel(opciones: OpcionesServicioFel) {
       [actor.empresaId, facturaId],
     );
     if (vivo[0]) return continuarDocumento(c, actor, vivo[0], clave, huella);
+    if (recuperacion) {
+      // Un RECHAZO es terminal: la recuperación solo repone certificaciones que nunca se intentaron o cuyo intento se perdió; no "reintenta" un rechazo del certificador.
+      const [rech] = await c.query<RowDataPacket[]>("SELECT 1 FROM fel_documentos WHERE empresa_id = ? AND factura_id = ? AND tipo_documento = 'FACTURA' AND estado = 'RECHAZADO' LIMIT 1", [actor.empresaId, facturaId]);
+      if (rech.length) return { accion: "RETORNAR", resultado: { resultado: "BLOQUEADO", bloqueos: [{ codigo: "RECUPERACION_RECHAZO_DEFINITIVO", mensaje: BLOQUEOS_FEL.RECUPERACION_RECHAZO_DEFINITIVO }] } };
+    }
 
     if (origen && fac.entidad_id != null && Number(fac.entidad_id) !== Number(origen.entidad_id)) {
       throw new ErrorFel("ORIGEN_INVALIDO", "La nueva factura debe pertenecer a la misma entidad emisora del documento origen.");
@@ -634,7 +640,9 @@ export function crearServicioFel(opciones: OpcionesServicioFel) {
       if ("error" in r) return { accion: "RETORNAR", resultado: r.resultado };
       cfg = r;
     }
-    const mapeo = construirDtoFactura(await facturaParaFel(c, fac, { nit: cfg?.nitEmisor ?? null, nombreFiscal: cfg?.nombreFiscal ?? null }));
+    const paraFel = await facturaParaFel(c, fac, { nit: cfg?.nitEmisor ?? null, nombreFiscal: cfg?.nombreFiscal ?? null });
+    // Recuperación: la factura ya está Emitida (conserva número, fecha e importes). Se mapea como el documento original; NO se consume ningún correlativo ni se modifica fact_facturas.
+    const mapeo = construirDtoFactura(recuperacion ? { ...paraFel, estadoAdmin: "Borrador" } : paraFel);
     if (!mapeo.ok || !cfg || entidadId == null) {
       return { accion: "RETORNAR", resultado: { resultado: "BLOQUEADO", bloqueos: mapeo.ok ? [] : mapeo.bloqueos } };
     }
@@ -677,6 +685,17 @@ export function crearServicioFel(opciones: OpcionesServicioFel) {
     claveValida(entrada.claveSolicitud);
     const huella = huellaDe({ op: "CERTIFICAR_FACTURA", facturaId: entrada.facturaId });
     return ejecutarPlan(actor, (c) => prepararFactura(c, actor, entrada.facturaId, entrada.claveSolicitud, huella, null));
+  }
+
+  /**
+   * MIL-ACEL-CIERRE-01 P0-A: RECUPERACIÓN controlada de una factura ya Emitida sin certificación (solo certificador SIMULADO en laboratorio).
+   * Misma máquina de estados y misma idempotencia que la certificación: ante un documento PENDIENTE/INCIERTO CONSULTA antes de reenviar (continuarDocumento);
+   * un RECHAZO definitivo no se recupera; no cambia `fact_facturas`, no consume correlativos ni crea otra factura. No tiene ruta ni UI (la guarda FEL-2A lo impide).
+   */
+  async function solicitarRecuperacionCertificacion(actor: ActorFel, entrada: { facturaId: number; claveSolicitud: string }): Promise<ResultadoFel> {
+    claveValida(entrada.claveSolicitud);
+    const huella = huellaDe({ op: "RECUPERAR_CERTIFICACION", facturaId: entrada.facturaId });
+    return ejecutarPlan(actor, (c) => prepararFactura(c, actor, entrada.facturaId, entrada.claveSolicitud, huella, null, true));
   }
 
   const tieneXml = async (c: PoolConnection, empresaId: number, documentoId: number) =>
@@ -884,7 +903,7 @@ export function crearServicioFel(opciones: OpcionesServicioFel) {
   const tieneXmlPool = async (empresaId: number, documentoId: number) =>
     ((await getPool().query<RowDataPacket[]>("SELECT 1 FROM fel_artefactos WHERE empresa_id=? AND documento_id=? AND tipo='XML' LIMIT 1", [empresaId, documentoId]))[0]).length > 0;
 
-  return { solicitarCertificacion, reconciliarDocumento, reconciliarPendientes, reintentarDocumento, anularDocumento, solicitarDocumentoCorrectivo, solicitarRefacturacion };
+  return { solicitarCertificacion, solicitarRecuperacionCertificacion, reconciliarDocumento, reconciliarPendientes, reintentarDocumento, anularDocumento, solicitarDocumentoCorrectivo, solicitarRefacturacion };
 }
 
 export type ResumenReconciliacion = {

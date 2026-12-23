@@ -22,7 +22,8 @@ import { solicitarAnulacionFactura } from "./anulacion-fiscal-solicitada";
 import { instalarDependenciasFiscales } from "./fixture-fiscal-db";
 import { regularizarContabilizacionFactura } from "./contabilizacion";
 import { conciliacionCarteraContable } from "@/lib/contabilidad/cxc/conciliacion-cartera-contable-lab";
-import { clasificarFacturasLote } from "@/lib/contabilidad/cxc/estado-contable-factura-lab";
+import { clasificarFacturasLote, validarFacturaLiquidable, PERFIL_RESTRINGIDO_CXC_LEGADO } from "@/lib/contabilidad/cxc/estado-contable-factura-lab";
+import { recuperarFacturaPendienteLab } from "./recuperacion-certificacion-lab";
 import { crearServicioFel } from "@/lib/fel/servicio";
 import { MockFelProvider } from "@/lib/fel/providers/mock";
 import { guardarClasificacion } from "@/lib/contabilidad/estados/estados";
@@ -312,5 +313,112 @@ describe.skipIf(!habilitado)("MIL-CONSOL-20 P0-A: pendientes de certificación, 
     const c = await conc();
     expect(c.liquidadoSobreNoContabilizadas).toBe("200.00");   // visible: un cobro sobre un documento sin asiento
     expect(c.carteraContabilizada).toBe(new Decimal(c.carteraContabilizada).toFixed(2));
+  });
+
+  // ───────────── MIL-ACEL-CIERRE-01 P0-A: recuperación controlada (certificador SIMULADO) y guarda fail-closed ─────────────
+  const felCon = (m: MockFelProvider) => crearServicioFel({ proveedores: nm => (nm === m.nombre ? m : null) });
+  const clv = (t: string) => `rec-${t}-${Math.random().toString(16).slice(2)}`.padEnd(28, "0");
+  const recuperar = (id: number, m: MockFelProvider, clave: string, a = actor()) => recuperarFacturaPendienteLab(a, id, felCon(m) as never, clave);
+  const nFacturas = () => conteo("fact_facturas", "empresa_id=?", [empresa]);
+  const docsFel = (id: number) => q("SELECT estado FROM fel_documentos WHERE empresa_id=? AND factura_id=? AND tipo_documento='FACTURA'", [empresa, id]);
+
+  it("10. recuperación: una factura Emitida sin certificar se certifica (simulado) y se contabiliza UNA vez; conserva número e importe; sin facturas ni correlativos nuevos; repetir es idempotente", async () => {
+    const f = await facturaEmitida("2026-12-18", false);
+    const m = new MockFelProvider({ certificar: "CERTIFICA" });
+    const antes = { fact: await nFacturas(), mayor: await mayor(), num: (await q("SELECT numero_factura n FROM fact_facturas WHERE id=?", [f.facturaId]))[0].n };
+    expect(await clase(f.facturaId)).toBe("PENDIENTE_CERTIFICACION");
+    const k = clv("ok");
+    expect(await recuperar(f.facturaId, m, k)).toMatchObject({ estado: "RECUPERADA", documentoEstado: "CERTIFICADO" });
+    expect(await clase(f.facturaId)).toBe("CONTABILIZADA");
+    expect(await nFacturas()).toBe(antes.fact);
+    expect((await q("SELECT numero_factura n FROM fact_facturas WHERE id=?", [f.facturaId]))[0].n).toBe(antes.num);
+    expect(await docsFel(f.facturaId)).toEqual([{ estado: "CERTIFICADO" }]);
+    expect(await conteo("cont_eventos", "factura_id=? AND tipo_evento='FACTURA_EMITIDA'", [f.facturaId])).toBe(1);
+    expect(+(await mayor() - antes.mayor).toFixed(2)).toBe(1120);
+    expect(await recuperar(f.facturaId, m, k)).toMatchObject({ estado: "YA_CONTABILIZADA" });
+    expect(m.certificacionesEfectivas).toBe(1);
+    expect((await conc()).residuoNoExplicado).toBe("0.00");
+  });
+
+  it("11. incertidumbre: «certificó pero perdí la respuesta» → PENDIENTE_CONFIRMACION; la siguiente llamada CONSULTA antes de reenviar; una sola certificación efectiva y un solo asiento", async () => {
+    const f = await facturaEmitida("2026-12-18", false);
+    const m = new MockFelProvider({ certificar: "PROCESA_Y_PIERDE_RESPUESTA" });
+    const k = clv("inc");
+    const r1 = await recuperar(f.facturaId, m, k);
+    expect(r1.estado, JSON.stringify(r1)).toBe("PENDIENTE_CONFIRMACION");
+    expect(await clase(f.facturaId)).toBe("PENDIENTE_CERTIFICACION");
+    expect(m.certificacionesEfectivas).toBe(1);
+    // el servicio reconcilia contra el certificador (consulta) y no reenvía a ciegas
+    const svc = felCon(m); const doc = (await q("SELECT id FROM fel_documentos WHERE empresa_id=? AND factura_id=?", [empresa, f.facturaId]))[0].id;
+    await svc.reconciliarDocumento({ empresaId: empresa, usuarioId: usuario, usuario: "contador-lab" }, Number(doc));
+    expect(m.llamadas.consultar).toBeGreaterThanOrEqual(1);
+    const r2 = await recuperar(f.facturaId, m, k);
+    expect(r2, JSON.stringify(r2)).toMatchObject({ estado: "RECUPERADA" });
+    expect(m.certificacionesEfectivas).toBe(1);   // jamás doble certificación
+    expect(await docsFel(f.facturaId)).toEqual([{ estado: "CERTIFICADO" }]);
+    expect(await conteo("cont_eventos", "factura_id=? AND tipo_evento='FACTURA_EMITIDA'", [f.facturaId])).toBe(1);
+  });
+
+  it("12. fallo temporal (reintentable con la MISMA clave) vs rechazo definitivo (no se recupera, sin documento nuevo)", async () => {
+    const f = await facturaEmitida("2026-12-18", false);
+    const m = new MockFelProvider({ certificar: "ERROR_CONFIG" });
+    const k = clv("tmp");
+    const t1 = await recuperar(f.facturaId, m, k);
+    expect(["FALLO_TEMPORAL", "PENDIENTE_CONFIRMACION"]).toContain(t1.estado);
+    expect(await clase(f.facturaId)).toBe("PENDIENTE_CERTIFICACION");
+    m.programar({ certificar: "CERTIFICA", consultar: "SEGUN_ESTADO_REMOTO" });
+    const t2 = await recuperar(f.facturaId, m, k);
+    expect(["RECUPERADA", "PENDIENTE_CONFIRMACION"]).toContain(t2.estado);
+    if (t2.estado !== "RECUPERADA") { const d = (await q("SELECT id FROM fel_documentos WHERE empresa_id=? AND factura_id=?", [empresa, f.facturaId]))[0].id; await felCon(m).reconciliarDocumento({ empresaId: empresa, usuarioId: usuario, usuario: "contador-lab" }, Number(d)); expect(await recuperar(f.facturaId, m, k)).toMatchObject({ estado: "RECUPERADA" }); }
+    expect(await conteo("cont_eventos", "factura_id=? AND tipo_evento='FACTURA_EMITIDA'", [f.facturaId])).toBe(1);
+    // rechazo definitivo
+    const g = await facturaEmitida("2026-12-18", false);
+    const rm = new MockFelProvider({ certificar: "RECHAZA" });
+    expect((await recuperar(g.facturaId, rm, clv("rej"))).estado).toBe("RECHAZO_DEFINITIVO");
+    const docs = (await docsFel(g.facturaId)).length;
+    expect((await recuperar(g.facturaId, new MockFelProvider({ certificar: "CERTIFICA" }), clv("rej2"))).estado).toBe("RECHAZO_DEFINITIVO");
+    expect((await docsFel(g.facturaId)).length).toBe(docs);   // ningún documento nuevo
+    expect(await conteo("cont_eventos", "factura_id=? AND tipo_evento='FACTURA_EMITIDA'", [g.facturaId])).toBe(0);
+  });
+
+  it("13. concurrencia (5 llamadas), revocación B1 sin pérdida y aislamiento por empresa", async () => {
+    const f = await facturaEmitida("2026-12-19", false);
+    const m = new MockFelProvider({ certificar: "CERTIFICA" });
+    const k = clv("con");
+    const rs = await Promise.allSettled(Array.from({ length: 5 }, () => recuperar(f.facturaId, m, k)));
+    for (const r of rs) if (r.status === "rejected") expect(String((r.reason as Error).message)).not.toMatch(/Deadlock|Record has changed/);
+    expect(await clase(f.facturaId)).toBe("CONTABILIZADA");
+    expect(m.certificacionesEfectivas).toBe(1);
+    expect(await docsFel(f.facturaId)).toEqual([{ estado: "CERTIFICADO" }]);
+    expect(await conteo("cont_eventos", "factura_id=? AND tipo_evento='FACTURA_EMITIDA'", [f.facturaId])).toBe(1);
+    // B1 revocada: el escritor contable rechaza; la certificación NO se pierde (CERTIFICADA_SIN_ASIENTO) y al restituir B1 se completa una sola vez
+    const g = await facturaEmitida("2026-12-19", false);
+    const m2 = new MockFelProvider({ certificar: "CERTIFICA" });
+    await pool.query("UPDATE cont_fiscal_asignaciones SET vigente=0 WHERE empresa_id=? AND entidad_id=? AND usuario_id=?", [empresa, entidad, usuario]);
+    try {
+      const r = await recuperar(g.facturaId, m2, clv("b1")).catch(e => ({ estado: "RECHAZADA", e }));
+      expect(r.estado).not.toBe("RECUPERADA");
+    } finally { await pool.query("UPDATE cont_fiscal_asignaciones SET vigente=1 WHERE empresa_id=? AND entidad_id=? AND usuario_id=?", [empresa, entidad, usuario]); }
+    expect(await conteo("cont_eventos", "factura_id=? AND tipo_evento='FACTURA_EMITIDA'", [g.facturaId])).toBe(0);
+    expect(await recuperar(g.facturaId, m2, clv("b1b"))).toMatchObject({ estado: "RECUPERADA" });
+    expect(m2.certificacionesEfectivas).toBeLessThanOrEqual(1);
+    expect(await conteo("cont_eventos", "factura_id=? AND tipo_evento='FACTURA_EMITIDA'", [g.facturaId])).toBe(1);
+    // otra empresa no recupera
+    expect(await recuperar(f.facturaId, m, clv("ot"), { empresaId: empresa + 9999, usuarioId: usuario, usuario: "x" })).toMatchObject({ estado: "BLOQUEADA" });
+  });
+
+  it("14. guarda FAIL-CLOSED: bajo el perfil estricto una instalación sin FEL/motor RECHAZA (ESQUEMA_CONTABLE_INCOMPLETO); solo el perfil restringido nombrado la admite", async () => {
+    const f = await facturaEmitida("2026-12-19", true);
+    const c = await pool.getConnection();
+    try {
+      await c.query("RENAME TABLE fel_documentos TO fel_documentos_oculta");
+      try {
+        expect(await validarFacturaLiquidable(c, empresa, entidad, f.facturaId)).toMatchObject({ ok: false, codigo: "ESQUEMA_CONTABLE_INCOMPLETO" });
+        process.env.MIL_CXC_PERFIL_RESTRINGIDO_LAB = "cualquier-otro";   // un nombre distinto NO es excepción
+        expect(await validarFacturaLiquidable(c, empresa, entidad, f.facturaId)).toMatchObject({ ok: false, codigo: "ESQUEMA_CONTABLE_INCOMPLETO" });
+        process.env.MIL_CXC_PERFIL_RESTRINGIDO_LAB = PERFIL_RESTRINGIDO_CXC_LEGADO;
+        expect(await validarFacturaLiquidable(c, empresa, entidad, f.facturaId)).toEqual({ ok: true });
+      } finally { delete process.env.MIL_CXC_PERFIL_RESTRINGIDO_LAB; await c.query("RENAME TABLE fel_documentos_oculta TO fel_documentos"); }
+    } finally { c.release(); }
   });
 });
