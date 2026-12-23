@@ -1,0 +1,37 @@
+﻿ID,Funcionalidad,Recorrido compartido propuesto,Prioridad
+A08,"Numeraciones y correlativos contables (pólizas, vouchers, documentos)",J5 cierre/numeraciones,P0
+A15,Flujos de autorización contable,J3/J2 autorizaciones,P0
+B04,"Partidas automáticas (ventas, cobros, pagos, compras, bancos, planilla)",J2 compras→CxP→pago + J1 (falta bienes/pagos en navegador),P0
+B12,"Cierre mensual (precontable, expediente, evidencia)",J5 cierre mensual,P1
+B16,Saldos iniciales,J5 saldos iniciales,P0
+B19,Multimoneda y diferencias cambiarias en partidas,J6 multimoneda,P2
+C03,Recepciones de mercancía/servicio,J2,P2
+C05,Compras al crédito y al contado,J2,P1
+C07,Notas de crédito/débito de proveedor,J2,P1
+C08,Anticipos a proveedores,J4 anticipos,P1
+E01,Cartera y saldos por cliente,volumen (R08),P0
+E09,Estados de cuenta de clientes,J1,P0
+E12,Diferencias cambiarias en cartera,J6 multimoneda,P2
+F05,Programación de pagos,J2,P1
+F07,Notas de crédito/débito de proveedor y compensaciones,J2,P1
+G02,Saldos iniciales bancarios,migración saldos bancarios,P0
+G04,Depósitos y traslados en tránsito,J3,P0
+G06,Ingresos y egresos varios (notas bancarias),J3,P1
+G07,Transferencias entre cuentas propias,J3,P1
+G08,"Comisiones, intereses y ajustes bancarios",J3,P1
+G09,Confirmaciones bancarias de cobro,J1/J3,P0
+G12,Partidas en tránsito,J3,P0
+G13,Disponibilidad bancaria,J3,P1
+H06,Entrega y cobro de cheques,J3 cheques,P0
+H07,Cheques pendientes de entrega y cobro,J3 cheques,P0
+J02,Fondos y solicitudes de fondos (módulo propio),fondos/viáticos,P1
+J03,Viáticos y liquidaciones,fondos/viáticos,P1
+O04,Cuadre de IVA y gastos no deducibles,J5,P1
+O07,Vigencias de configuración fiscal e historial,J5,P1
+Q04,"Gestión de Canecas (ventas, compras, comprobante)",otros,P1
+R05,"Búsquedas, filtros y paginación en reportes",volumen (R05),P1
+R06,Documentos adjuntos,adjuntos,P1
+S02,"Migración de catálogo de cuentas, clientes, proveedores y centros",migración,P0
+S05,"Bancos, cheques pendientes y última conciliación",migración,P0
+S08,"Ensayos de migración, corte y reversión",migración,P0
+D25,Conservación de XML/PDF certificados (almacén con hash y consulta),J1 (XML/PDF),P0

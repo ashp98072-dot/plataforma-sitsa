@@ -727,9 +727,6 @@ _A16 = {
         dict(arch="src/lib/tesoreria/comprobante-egreso.ts;src/lib/tesoreria/comprobante-reimpresion.ts", pruebas="reportes-cheques.db.test.ts")),
  "B11": (None, "Recorrido real de cierre/reapertura con operarPeriodo (SHA ef10aade): diagnóstico, cierre con evidencia, bloqueo efectivo sin documentos parciales, reapertura autorizada por dos personas, nuevo cierre con historial, permisos, aislamiento y concurrencia contra emisiones de Tesorería. Falta aprobación de Contabilidad y aplicación sobre datos reales", None,
         dict(pruebas="cierre-operaciones-reales.db.test.ts;cierre-periodos.db.test.ts")),
- "K01": ("Playwright (CI, aacc017d): registro desde pantalla, vínculo al documento de adquisición (idempotente, sin asientos/facturas/desembolsos), reporte por categoría y ubicación, CSV, rechazo 403 sin B1 y aislamiento entre entidad/empresa.", dict(arch="src/components/contabilidad/activos-presupuestos-pantalla.tsx", pruebas="scripts/ci/integracion/consolidado-navegador.mjs")),
- "K02": ("Playwright (CI, aacc017d): conciliación registro↔Mayor desde pantalla y API.", dict(arch="src/components/contabilidad/activos-presupuestos-pantalla.tsx", pruebas="scripts/ci/integracion/consolidado-navegador.mjs")),
- "M01": ("Playwright (CI, aacc017d): presupuesto vigente vs ejecución del Mayor, trazabilidad de partidas con suma exacta, filtros por período/cuenta/centro, CSV, comparativo por entidad, rechazos y aislamiento.", dict(arch="src/components/contabilidad/activos-presupuestos-pantalla.tsx", pruebas="scripts/ci/integracion/consolidado-navegador.mjs")),
 }
 for _f in FILAS:
     if _f["id"] in _A16:
@@ -1281,6 +1278,9 @@ _A16 = {
  "R07": ("Idempotencia verificada sobre los mismos escritores (reintento sin duplicar efectos) y guarda estática: todo escritor de facturas/cobros/viajes exige protocolo B1.", dict(arch="src/lib/contabilidad/autorizacion-fiscal-b1.ts", pruebas=_CONS + ";src/lib/contabilidad/auditoria-escritores-fiscales.test.ts")),
  "D18": ("Auditoría de escritores de facturas/cobros/viajes (3 archivos, todos con B1/transacción fiscal) y guarda estática que impide escritores nuevos sin protocolo.", dict(arch="src/lib/tms/atribucion-fiscal-viaje.ts", pruebas="src/lib/contabilidad/auditoria-escritores-fiscales.test.ts")),
  "D16": ("Rutas indirectas de cartera cubiertas por la misma guarda estática de escritores.", dict(arch="src/lib/facturacion/cobros.ts", pruebas="src/lib/contabilidad/auditoria-escritores-fiscales.test.ts")),
+ "K01": ("Playwright (CI, aacc017d): registro desde pantalla, vínculo al documento de adquisición (idempotente, sin asientos/facturas/desembolsos), reporte por categoría y ubicación, CSV, rechazo 403 sin B1 y aislamiento entre entidad/empresa.", dict(arch="src/components/contabilidad/activos-presupuestos-pantalla.tsx", pruebas="scripts/ci/integracion/consolidado-navegador.mjs")),
+ "K02": ("Playwright (CI, aacc017d): conciliación registro↔Mayor desde pantalla y API.", dict(arch="src/components/contabilidad/activos-presupuestos-pantalla.tsx", pruebas="scripts/ci/integracion/consolidado-navegador.mjs")),
+ "M01": ("Playwright (CI, aacc017d): presupuesto vigente vs ejecución del Mayor, trazabilidad de partidas con suma exacta, filtros por período/cuenta/centro, CSV, comparativo por entidad, rechazos y aislamiento.", dict(arch="src/components/contabilidad/activos-presupuestos-pantalla.tsx", pruebas="scripts/ci/integracion/consolidado-navegador.mjs")),
 }
 for _f in FILAS:
     if _f["id"] in _A16:
@@ -1291,6 +1291,25 @@ for _f in FILAS:
             _f[kk] = ";".join(x for x in dict.fromkeys((previo + ";" + extra[kk]).strip(";").split(";")) if x)
 CAMBIOS += [
   ("2026-12-22", "R02,R07,D16,D18,K01,K02,M01", "MIL-CONSOL-16: evidencia añadida (B1 en Tesorería/CxP legado, guarda estática de escritores, Playwright de activos/presupuestos) sin cambio de clase"),
+]
+
+
+# ── MIL-CONSOL-17: evidencia explícita (navegador en CI, recorrido integrado REP-SEM+MILENIUM, A11 y R04). Sin cambio de clase histórica.
+import sys as _sys, os as _os
+_sys.path.insert(0, _os.path.dirname(_os.path.abspath(__file__)))
+import evidencia_17 as _E17
+for _f in FILAS:
+    if _f["id"] in _E17.E:
+        _a, _j, _t = _E17.E[_f["id"]]
+        _f["pend"] = (str(_f.get("pend", "")) + " | MIL-CONSOL-17: " + _t + " [" + _j + "; SHA " + _E17.SHA_FUNCIONAL + "]").strip(" |")
+        _impl = {"A11": "src/lib/contabilidad/parametros-inventario.ts;src/lib/contabilidad/parametros-http.ts;src/components/contabilidad/parametros-pantalla.tsx",
+                 "R04": "src/lib/contabilidad/acceso-log.ts;sql/lab-2026-12-acceso-log-migrate.sql"}
+        _pr = {"A11": "src/lib/contabilidad/parametros-inventario.test.ts", "R04": "src/lib/contabilidad/acceso-log.db.test.ts"}.get(_f["id"], _a)
+        for kk, nuevo in (("arch", _impl.get(_f["id"], "")), ("pruebas", _pr)):
+            previo = str(_f.get(kk, "") or "")
+            _f[kk] = ";".join(x for x in dict.fromkeys((previo + ";" + nuevo).strip(";").split(";")) if x)
+CAMBIOS += [
+  ("2026-12-23", ",".join(_E17.E), "MIL-CONSOL-17: evidencia explícita (recorrido integrado REP-SEM+MILENIUM, scripts de navegador de Tesorería/estados/cierre/laboratorio, A11 inventario de parámetros, R04 bitácora de accesos) sin cambio de clase histórica"),
 ]
 
 
