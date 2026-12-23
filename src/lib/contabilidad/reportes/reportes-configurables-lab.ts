@@ -5,7 +5,6 @@
  * No se declara reproducido ningún reporte real de Milenium: el formato definitivo del negocio no está aprobado.
  */
 import Decimal from "decimal.js";
-import ExcelJS from "exceljs";
 import type { RowDataPacket } from "mysql2/promise";
 import { AccesoContable, type AmbitoContable } from "@/lib/contabilidad/ambito";
 import { autorizarFiscalB1Tx } from "@/lib/contabilidad/autorizacion-fiscal-b1";
@@ -123,6 +122,7 @@ export async function ejecutarReporteConfigurableLab(empresaId: number, ambito: 
 }
 
 export async function reporteConfigurableAExcel(r: Awaited<ReturnType<typeof ejecutarReporteConfigurableLab>>): Promise<Buffer> {
+  const ExcelJS = (await import("exceljs")).default;   // carga dinámica: ExcelJS no se importa de forma estática en los módulos de reportes
   const libro = new ExcelJS.Workbook(), h = libro.addWorksheet("Reporte"); h.addRow([r.fuente]); h.getRow(1).font = { bold: true }; h.addRow([r.aviso]); h.addRow([`Filas mostradas ${r.filasMostradas} de ${r.filasFuente}`]); h.addRow([]);
   h.addRow(r.columnas.map(c => c.etiqueta)).font = { bold: true };
   for (const f of r.filas) h.addRow(r.columnas.map(c => { const v = f[c.clave]; return v == null ? null : c.tipo === "decimal" || c.tipo === "entero" ? Number(v) : String(v); }));
