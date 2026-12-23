@@ -120,7 +120,7 @@ export async function huellaReglaParaAutorizar(empresaId: number, ambito: Ambito
 async function reintentandoBloqueos<T>(op: () => Promise<T>): Promise<T> {
   for (let i = 0; ; i++) {
     try { return await op(); }
-    catch (e) { const x = e as { errno?: number; code?: string }; if (i < 7 && (x.errno === 1213 || x.errno === 1205 || x.errno === 1020 || x.code === "ER_LOCK_DEADLOCK" || x.code === "ER_LOCK_WAIT_TIMEOUT" || x.code === "ER_CHECKREAD")) { await new Promise(r => setTimeout(r, 20 * (i + 1) + Math.floor(Math.random() * 30))); continue; } throw e; }
+    catch (e) { const x = e as { errno?: number; code?: string }; if (i < 25 && (x.errno === 1213 || x.errno === 1205 || x.errno === 1020 || x.code === "ER_LOCK_DEADLOCK" || x.code === "ER_LOCK_WAIT_TIMEOUT" || x.code === "ER_CHECKREAD")) { await new Promise(r => setTimeout(r, Math.min(20 * (i + 1), 300) + Math.floor(Math.random() * 40))); continue; } throw e; }
   }
 }
 export async function autorizarReglaFiscalLab(empresaId: number, ambito: AmbitoContable, x: { reglaId: unknown; autorizacionId: unknown }) {
