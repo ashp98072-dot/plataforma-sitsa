@@ -16,6 +16,8 @@ jobs:
       - uses: actions/checkout@v4.2.2
         with:
           persist-credentials: false
+          # MIL-CONSOL-20 P1-A: las guardas de Compras comparan contra la base inmutable aebfdc1e; con checkout superficial el objeto no existe («bad object») y fallan por una causa distinta a la real.
+          fetch-depth: 0
       - uses: actions/setup-node@v4.4.0
         with:
           node-version: '22'

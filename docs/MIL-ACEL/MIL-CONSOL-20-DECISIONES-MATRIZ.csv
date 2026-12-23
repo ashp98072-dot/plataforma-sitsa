@@ -1,0 +1,27 @@
+﻿ID,Tema,Mecanismo existente,Configuración disponible,Funcionalidad no programada,Alternativa sintética segura,Decisión empresarial indispensable,Evidencia necesaria / existente
+A02,Sucursales/establecimientos fiscales,Entidades fiscales (cont_entidades) y asignación B1,Alta de entidades por empresa,Modelo de establecimiento/sucursal fiscal,Entidad = establecimiento sintético,Qué es un establecimiento y su numeración fiscal,—
+A08,Numeraciones contables,Correlativo por entidad/tipo de partida en el motor; numeración de facturas por serie,Serie/prefijo por entidad (existente),"Reinicio por ejercicio, reutilización de anulados, formato legal",Correlativo continuo sin reutilizar anulados (comportamiento actual),Reinicio anual sí/no; reutilizar anulados sí/no; formato legal,Prueba de concurrencia de correlativos + secuencia sin huecos por ejercicio
+A10,Configuración fiscal por entidad,"Reglas versionadas (BORRADOR→VIGENTE→REVOCADA), aplicación congelada, autorización independiente, protección retroactiva (CONSOL-20)","Tasa, redondeo, cuenta, vigencia por versión",Ninguna,Tasas sintéticas,Tasas/redondeo reales y ratificación de ISR proveedor,Acta de aprobación de tasas
+A14,Segregación de funciones,"Autorizaciones independientes (consumo único), permisos B1 por entidad",Políticas de autorización sintéticas,Política única transversal,Perfil sintético de segregación,Política única de segregación,Matriz aprobada rol×operación
+B12,Cierre mensual,"cierre-contable/cierre-periodos, diagnóstico de cierre y expediente técnico (E6)",Estados de cierre y guardas por período,Expediente de cierre aprobado y checklist oficial,Checklist sintético del diagnóstico,Contenido y aprobador del expediente,Expediente firmado de un período de prueba
+B19,Multimoneda/diferencias cambiarias,"Facturas extranjeras con valor histórico, evento propio",Tipo de cambio autorizado (A04) por documento,Diferencia cambiaria en partidas,Sin reconocimiento: conserva restricción USD,"Método, cuentas y momento",—
+C05,Compras al contado,CxP (factura→pago) por escritores separados; caja chica lab,Medio de pago por operación (Tesorería),Flujo atómico factura+pago,Dos pasos existentes en una sola solicitud de usuario (sin atomicidad nueva),"Cuenta/medio, autorización de Tesorería, tratamiento de la obligación",Prueba atómica una vez definida la política
+C10,Retención de IVA a proveedores,Regla fiscal RETENCION_IVA versionable,Regla sintética por entidad,Ninguna técnica pendiente,Desactivada por defecto,Si alguna entidad es agente retenedor,—
+C11,Compras→CxP,Preparación de factura; bloqueo 503 AUTORIZACION_ENTIDAD_PENDIENTE,B1 por entidad (asignaciones),Decisión de autorización por entidad,Asignación sintética de laboratorio,Quién autoriza por entidad,—
+D03,Facturación consolidada,Facturas con varios viajes por escritor real (D01),—,Aprobación de negocio,Se mantiene permitida en laboratorio,Aprobar el modelo,—
+D13,IVA/redondeo ventas,Reglas fiscales IVA_VENTAS con exigencia,Tasa/redondeo sintéticos,Ninguna técnica,—,Tasa y redondeo oficiales,—
+D14,Retenciones sobre ventas,Campo retención IVA en factura (FACT-4),Porcentaje por cliente/factura,Asiento de retención sufrida,—,Si se retiene IVA/ISR,—
+D15,Facturación moneda extranjera,FACTURA_EXTRANJERA_LAB + valor histórico,Tipo de cambio por documento,Política cambiaria,—,Tipo de cambio autorizado,—
+E09,Estado de cuenta (formato),"estado-cuenta-lab + estado-cuenta-excel (concilia con Mayor, CONSOL-10)",Columnas actuales fijas,Formato oficial configurable,Plantilla sintética de columnas seleccionable (no programada: depende de la lista de columnas aprobada),Formato oficial aprobado,Estado de cuenta contra el Mayor ya probado
+E12,Diferencias cambiarias en cartera,moneda-extranjera-lab,—,Reconocimiento,Se conserva restricción actual,Método/cuentas/momento,—
+J02,Fondos y solicitudes de fondos,caja-chica-lab con regla sintética por categoría,Cuenta por categoría sintética,Atribución de entidad cuando la solicitud no la trae,Rechazar solicitudes sin entidad (actual),Cuenta por categoría y entidad por defecto,—
+J03,Viáticos y liquidaciones,Catálogo de operaciones (viáticos) con roles configurables,Roles contables configurables,Entidad del viático (tms_viaticos no la tiene),Rechazar sin entidad,Anticipo vs gasto; entidad,—
+J06,Gastos operativos TMS,Catálogo de operaciones,Habilitación por operación,Qué gastos generan partida,Ninguno habilitado,Lista de gastos,—
+O04,IVA y no deducibles,Reglas fiscales y reportes IVA,—,Tratamiento de no deducibles,—,Política de no deducibles,—
+O09,A+B1,Autorización B1 en rutas financieras,Asignaciones por entidad,—,—,Aprobación de la administración,NO APROBADO
+Q02,TMS/Flota gastos,Catálogo de operaciones,Habilitación,Qué gastos generan partida,Ninguno,Lista,—
+Q03,Combustibles,Preparación de consumos/facturas,—,"Consumo vs factura del proveedor, redondeo",—,Regla de conciliación,—
+Q04,Canecas,Venta bloqueada hasta decidir FEL/costeo,—,Costeo,Bloqueada,Método de costeo y FEL,—
+Q06,Compras/Reciclaje/Tarimas,—,Habilitación por operación,Qué operaciones generan partida,Ninguna,Lista,—
+R03,Permisos por entidad fiscal,"B1 por entidad, revocación en transacción",Asignaciones,—,—,Decisión transversal #555,Pruebas de revocación (existentes)
+R12,Pruebas CI Facturación,Guardas Compras vs base aebfdc1e,—,Guarda por commit (candidato CONSOL-20),"Candidato listo, 6 pruebas",Ratificar 4 pares commit/archivo,Ver D-7

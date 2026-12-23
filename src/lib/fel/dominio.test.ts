@@ -278,7 +278,7 @@ describe("FEL-2A · arquitectura: sin contabilidad, sin UI productiva, sin tocar
       // MIL-ACEL-15: la prueba de aceptación Facturación↔CxC (emisión certificada para ejercer la contabilización) usa el mismo MockFelProvider. Excepción EXACTA por archivo y solo de prueba; ningún módulo productivo puede importar FEL.
       // MIL-CONSOL-17 P0-A: el recorrido integrado REP-SEM (solo prueba, MariaDB desechable, perfil rep-sem-integrado-ci) certifica con el MockFelProvider. Excepción EXACTA por archivo de prueba; el guardia sigue idéntico para todo módulo no-prueba.
       // MIL-CONSOL-01 E2: los recorridos consolidados (solo prueba, MariaDB desechable) certifican con el MockFelProvider antes de contabilizar. Excepción EXACTA por archivo de prueba; ningún módulo productivo puede importar FEL.
-      .filter((p) => !/\.test\.tsx?$/.test(p) || !["src/lib/facturacion/recorrido-contable-factura.db.test.ts", "src/lib/facturacion/emision-vencimiento.db.test.ts", "src/lib/contabilidad/consolidacion/recorridos-consolidados.db.test.ts", "src/lib/contabilidad/consolidacion/fel-rep-sem-integrado.db.test.ts"].includes(p));
+      .filter((p) => !/\.test\.tsx?$/.test(p) || !["src/lib/facturacion/recorrido-contable-factura.db.test.ts", "src/lib/facturacion/emision-vencimiento.db.test.ts", "src/lib/contabilidad/consolidacion/recorridos-consolidados.db.test.ts", "src/lib/contabilidad/consolidacion/fel-rep-sem-integrado.db.test.ts", "src/lib/facturacion/pendientes-certificacion.db.test.ts"].includes(p));   // MIL-CONSOL-20 P0-A: pendientes de certificación (solo prueba, MariaDB desechable) certifica/rechaza con el MockFelProvider. Excepción EXACTA por archivo de prueba; ningún módulo productivo puede importarlo.
     expect(importadores).toEqual([]);
   });
 
