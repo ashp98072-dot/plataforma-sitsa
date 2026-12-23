@@ -5,6 +5,10 @@
  *  - Una regla no se edita: un cambio es una versión nueva (la anterior se cierra con vigente_hasta al autorizar la nueva; el historial se conserva).
  *  - Si la entidad declara un tipo como OBLIGATORIO y no hay regla aplicable a la fecha del documento, el documento se bloquea.
  *  - Cada documento conserva la versión que se le aplicó (congelada): cambiar la configuración después no altera documentos ya registrados.
+ *  - MIL-CONSOL-20 P0-C: PROTECCIÓN DE VIGENCIAS. Una versión (al crearse y otra vez al autorizarse) que alcance fechas con documentos YA registrados bajo una versión
+ *    que sustituiría, o fechas dentro de un período CERRADO, se rechaza entera (EFECTO_RETROACTIVO_BLOQUEADO): no se recorta ni se reinterpreta lo histórico y no hay
+ *    recálculo. La excepción de negocio (permitir esos casos) NO existe todavía: queda bloqueada hasta que Contabilidad la defina y la autorice. Se evalúa con lecturas
+ *    bloqueantes (lectura actual), de modo que un documento que se confirma a la vez que la autorización se serializa con ella.
  */
 import Decimal from "decimal.js";
 import type { PoolConnection, RowDataPacket } from "mysql2/promise";
@@ -40,6 +44,38 @@ const hist = (c: PoolConnection, e: number, ent: number, regla: number, accion: 
 export const calcularConRegla = (base: string | number, r: Pick<ReglaFiscal, "tasa" | "redondeo">) => new Decimal(String(base)).mul(new Decimal(r.tasa)).div(100).toDecimalPlaces(2, MODO[r.redondeo]).toFixed(2);
 export const huellaRegla = (r: Pick<ReglaFiscal, "id" | "tipo" | "version" | "tasa" | "redondeo" | "cuentaRol" | "cuentaId" | "vigenteDesde" | "vigenteHasta">) => huellaContenido("A10_REGLA_AUTORIZAR", [r.id, r.tipo, r.version, r.tasa, r.redondeo, r.cuentaRol, r.cuentaId, r.vigenteDesde, r.vigenteHasta]);
 
+/**
+ * Evidencia de que una versión [desde, hasta] alteraría la interpretación histórica: documentos ya aplicados (con su fecha) bajo las versiones VIGENTES que traslapa,
+ * y períodos CERRADOS dentro del rango. Lecturas bloqueantes (lectura actual) para serializarse con la confirmación de documentos. Nunca escribe.
+ */
+export async function evidenciaEfectoRetroactivoTx(c: PoolConnection, e: number, ent: number, tipo: TipoRegla, desde: string, hasta: string | null, idPropia: number | null) {
+  const fin = hasta ?? "9999-12-31";
+  const [sol] = await c.query<RowDataPacket[]>(`SELECT ${COLS} FROM cont_regla_fiscal_lab WHERE empresa_id=? AND entidad_id=? AND tipo=? AND estado='VIGENTE' AND vigente_desde<=? AND COALESCE(vigente_hasta,'9999-12-31')>=? AND id<>? FOR UPDATE`, [e, ent, tipo, fin, desde, idPropia ?? 0]);
+  const ids = sol.map(x => Number(x.id));
+  let documentos = 0;
+  if (ids.length) {
+    const [d] = await c.query<RowDataPacket[]>(
+      `SELECT COUNT(*) n FROM cont_regla_fiscal_aplicacion_lab a
+         LEFT JOIN fact_facturas ff ON a.documento_tipo='FACT_FACTURA' AND ff.empresa_id=a.empresa_id AND ff.id=a.documento_id
+         LEFT JOIN cxp_facturas cf ON a.documento_tipo='CXP_FACTURA' AND cf.empresa_id=a.empresa_id AND cf.id=a.documento_id
+        WHERE a.empresa_id=? AND a.entidad_id=? AND a.tipo=? AND a.regla_id IN (${ids.map(() => "?").join(",")})
+          AND COALESCE(ff.fecha_emision, cf.fecha_documento, DATE(a.creado_en)) BETWEEN ? AND ? LOCK IN SHARE MODE`, [e, ent, tipo, ...ids, desde, fin]);
+    documentos = Number(d[0].n);
+  }
+  let periodosCerrados = 0;
+  try {
+    const [p] = await c.query<RowDataPacket[]>("SELECT COUNT(*) n FROM cont_periodos WHERE empresa_id=? AND entidad_id=? AND estado='CERRADO' AND fecha_inicio<=? AND fecha_fin>=? LOCK IN SHARE MODE", [e, ent, fin, desde]);
+    periodosCerrados = Number(p[0].n);
+  } catch (x) { if (!sinTabla(x)) throw x; }
+  return { solapadas: sol.map(mapa), documentos, periodosCerrados };
+}
+async function exigirSinEfectoRetroactivoTx(c: PoolConnection, e: number, ent: number, tipo: TipoRegla, desde: string, hasta: string | null, idPropia: number | null) {
+  const ev = await evidenciaEfectoRetroactivoTx(c, e, ent, tipo, desde, hasta, idPropia);
+  if (ev.documentos > 0 || ev.periodosCerrados > 0)
+    throw err(`La vigencia alteraría lo ya registrado (${ev.documentos} documento(s) con la versión que sustituye, ${ev.periodosCerrados} período(s) cerrado(s)): se rechaza. Los documentos conservan su versión; una excepción requiere una definición de Contabilidad que todavía no existe.`, "EFECTO_RETROACTIVO_BLOQUEADO", 409);
+  return ev;
+}
+
 export async function crearReglaFiscalLab(empresaId: number, ambito: AmbitoContable, x: Record<string, unknown>) {
   const tipo = String(x.tipo ?? ""); if (!(TIPOS_REGLA as readonly string[]).includes(tipo)) throw err("Tipo de impuesto desconocido.", "CAMPO_INVALIDO", 400);
   const redondeo = String(x.redondeo ?? ""); if (!(REDONDEOS as readonly string[]).includes(redondeo)) throw err("Método de redondeo desconocido.", "CAMPO_INVALIDO", 400);
@@ -52,6 +88,7 @@ export async function crearReglaFiscalLab(empresaId: number, ambito: AmbitoConta
     const [cu] = await c.query<RowDataPacket[]>("SELECT id FROM cont_cuentas WHERE empresa_id=? AND entidad_id=? AND id=?", [empresaId, ambito.entidadId, cuentaId]);
     if (!cu[0]) throw err("La cuenta no existe en la entidad.", "CUENTA_NO_ENCONTRADA", 404);
     const [m] = await c.query<RowDataPacket[]>("SELECT COALESCE(MAX(version),0) v FROM cont_regla_fiscal_lab WHERE empresa_id=? AND entidad_id=? AND tipo=? FOR UPDATE", [empresaId, ambito.entidadId, tipo]);
+    await exigirSinEfectoRetroactivoTx(c, empresaId, ambito.entidadId, tipo as TipoRegla, desde, hasta, null);
     const version = Number(m[0].v) + 1;
     const [r] = await c.execute("INSERT INTO cont_regla_fiscal_lab (empresa_id, entidad_id, tipo, version, tasa, redondeo, cuenta_rol, cuenta_id, vigente_desde, vigente_hasta, motivo, creado_por) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)", [empresaId, ambito.entidadId, tipo, version, tasa, redondeo, cuentaRol, cuentaId, desde, hasta, motivo, ambito.usuarioId]) as unknown as [{ insertId: number }];
     await hist(c, empresaId, ambito.entidadId, Number(r.insertId), "CREAR", ambito.usuarioId, motivo, null);
@@ -76,8 +113,18 @@ export async function huellaReglaParaAutorizar(empresaId: number, ambito: Ambito
   });
 }
 
+/** Un interbloqueo (1213) o la espera de bloqueo agotada (1205) deshacen la transacción ENTERA (también el consumo de la autorización): se reintenta desde cero, nunca a medias. */
+async function reintentandoBloqueos<T>(op: () => Promise<T>): Promise<T> {
+  for (let i = 0; ; i++) {
+    try { return await op(); }
+    catch (e) { const x = e as { errno?: number; code?: string }; if (i < 7 && (x.errno === 1213 || x.errno === 1205 || x.code === "ER_LOCK_DEADLOCK" || x.code === "ER_LOCK_WAIT_TIMEOUT")) { await new Promise(r => setTimeout(r, 20 * (i + 1) + Math.floor(Math.random() * 30))); continue; } throw e; }
+  }
+}
 export async function autorizarReglaFiscalLab(empresaId: number, ambito: AmbitoContable, x: { reglaId: unknown; autorizacionId: unknown }) {
   const id = entero(x.reglaId, "reglaId"), aut = entero(x.autorizacionId, "autorizacionId");
+  return reintentandoBloqueos(() => autorizarUnaVez(empresaId, ambito, id, aut));
+}
+async function autorizarUnaVez(empresaId: number, ambito: AmbitoContable, id: number, aut: number) {
   return conTx(async c => {
     await exigirGestionTx(c, empresaId, ambito, "gestion"); await labTx(c);
     const r = await leerReglaTx(c, empresaId, ambito.entidadId, id);
@@ -85,6 +132,7 @@ export async function autorizarReglaFiscalLab(empresaId: number, ambito: AmbitoC
     const autorizador = await consumirAutorizacionTx(c, empresaId, ambito.entidadId, aut, "A10_REGLA_AUTORIZAR", huellaRegla(r), ambito.usuarioId);
     if (autorizador === r.creadoPor) throw err("Quien prepara la regla no puede autorizarla.", "AUTORIZADOR_NO_INDEPENDIENTE", 403);
     const [otras] = await c.query<RowDataPacket[]>(`SELECT ${COLS} FROM cont_regla_fiscal_lab WHERE empresa_id=? AND entidad_id=? AND tipo=? AND estado='VIGENTE' FOR UPDATE`, [empresaId, ambito.entidadId, r.tipo]);
+    await exigirSinEfectoRetroactivoTx(c, empresaId, ambito.entidadId, r.tipo, r.vigenteDesde, r.vigenteHasta, r.id);
     for (const o of otras.map(mapa)) {
       const finO = o.vigenteHasta ?? "9999-12-31", finN = r.vigenteHasta ?? "9999-12-31";
       if (o.vigenteDesde > finN || r.vigenteDesde > finO) continue;   // no se solapan

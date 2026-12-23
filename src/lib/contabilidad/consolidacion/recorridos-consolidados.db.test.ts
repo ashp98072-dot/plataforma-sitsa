@@ -3779,6 +3779,66 @@ describe.skipIf(!habilitado)("MIL-CONSOL-01 E: recorridos de negocio sobre el es
     } finally { delete process.env.MIL_CXC_NOTAS_CONTABLES_LAB; }
   }, 300000);
 
+  it("P0-C (MIL-CONSOL-20): protección de vigencias fiscales — una versión retroactiva que alteraría documentos ya registrados o períodos cerrados se rechaza ENTERA (al crear y al autorizar); lo histórico conserva su versión, importes y trazabilidad; lo prospectivo sí procede; autorización y emisión concurrentes quedan consistentes; la revocación no toca lo aplicado", async () => {
+    const CA92 = { ...CA, usuarioId: 92 }, CA94 = { ...CA, usuarioId: 94 };
+    const rech = async (p: Promise<unknown>, codigo: string) => { await expect(p).rejects.toMatchObject({ codigo }); };
+    const c2101 = Number((await b.pool.query<RowDataPacket[]>("SELECT id FROM cont_cuentas WHERE empresa_id=1 AND entidad_id=10 AND codigo='2101'"))[0][0].id);
+    const nueva = (tipo: string, x: Record<string, unknown>) => crearReglaFiscalLab(1, CA, { tipo, tasa: "12", redondeo: "HALF_UP", cuentaRol: "IVA_DEBITO", cuentaId: c2101, motivo: "Regla sintética MIL-CONSOL-20 P0-C", ...x });
+    const autorizar = async (reglaId: number) => { const a = await emitirAutorizacionContenidoLab(1, CA94, "A10_REGLA_AUTORIZAR", await huellaReglaParaAutorizar(1, CA94, reglaId)); return autorizarReglaFiscalLab(1, CA92, { reglaId, autorizacionId: a.autorizacionId }); };
+    const fila = async (id: number) => (await b.pool.query<RowDataPacket[]>("SELECT estado, version, DATE_FORMAT(vigente_desde,'%Y-%m-%d') desde, DATE_FORMAT(vigente_hasta,'%Y-%m-%d') hasta FROM cont_regla_fiscal_lab WHERE id=?", [id]))[0][0];
+    const reglas = (tipo: string) => conteo("cont_regla_fiscal_lab", `entidad_id=10 AND tipo='${tipo}'`);
+    // 1. Documento ya registrado (factura 2026-12-12 bajo la versión VIGENTE de IVA_VENTAS): ninguna versión que lo alcance se crea
+    await fijarExigenciaReglaLab(1, CA94, { tipo: "IVA_VENTAS", activa: true });
+    const base0 = await nueva("IVA_VENTAS", { vigenteDesde: "2026-12-01", tasa: "12" }); await autorizar(base0.reglaId);
+    const fHist = await facturaEmitida("2026-12-12", 1000);
+    const apl0 = (await aplicacionesDocumentoLab(1, CA, "FACT_FACTURA", fHist)).aplicaciones;
+    expect(apl0).toHaveLength(1);
+    const n0 = await reglas("IVA_VENTAS");
+    await rech(nueva("IVA_VENTAS", { vigenteDesde: "2026-12-10", tasa: "10" }), "EFECTO_RETROACTIVO_BLOQUEADO");   // abierta: recortaría la versión usada
+    await rech(nueva("IVA_VENTAS", { vigenteDesde: "2026-12-12", vigenteHasta: "2026-12-12", tasa: "10" }), "EFECTO_RETROACTIVO_BLOQUEADO");   // acotada: igual
+    expect(await reglas("IVA_VENTAS")).toBe(n0);   // rechazo entero: ni fila ni historial
+    expect((await aplicacionesDocumentoLab(1, CA, "FACT_FACTURA", fHist)).aplicaciones).toEqual(apl0);   // la factura conserva su versión, tasa y redondeo
+    expect((await prevalidarReglasLab(1, CA, { tipos: ["IVA_VENTAS"], fecha: "2026-12-12" })).tipos[0].regla?.id).toBe(apl0[0].reglaId);
+    expect(Number((await q("SELECT iva_monto m FROM fact_facturas WHERE id=?", [fHist]))[0].m)).toBe(120);   // sin recálculo retrospectivo
+    // 2. Período CERRADO (noviembre): una versión que lo alcanza se rechaza aunque no haya documentos
+    await rech(nueva("RETENCION_IVA", { vigenteDesde: "2026-11-15", cuentaRol: "RET_IVA" }), "EFECTO_RETROACTIVO_BLOQUEADO");
+    expect(await reglas("RETENCION_IVA")).toBe(0);
+    // 3. Retroactiva SIN evidencia (ningún documento aplicado, sin período cerrado) procede; en cuanto un documento la usa, ya no se puede recortar
+    const v1 = await nueva("RETENCION_ISR", { vigenteDesde: "2026-12-01", tasa: "3", cuentaRol: "RET_ISR" }); await autorizar(v1.reglaId);
+    const v2 = await nueva("RETENCION_ISR", { vigenteDesde: "2026-12-10", tasa: "5", cuentaRol: "RET_ISR" }); await autorizar(v2.reglaId);
+    expect(await fila(v1.reglaId)).toMatchObject({ estado: "VIGENTE", hasta: "2026-12-09" });   // sin documentos, el cierre del día anterior es el comportamiento A10 vigente
+    await b.pool.query("INSERT INTO cont_regla_fiscal_aplicacion_lab (empresa_id, entidad_id, documento_tipo, documento_id, tipo, regla_id, version, tasa, redondeo) VALUES (1,10,'FACT_FACTURA',?,'RETENCION_ISR',?,?,5,'HALF_UP')", [fHist, v2.reglaId, v2.version]);   // evidencia sintética: la factura del 12-12 quedó bajo v2
+    await rech(nueva("RETENCION_ISR", { vigenteDesde: "2026-12-11", tasa: "7", cuentaRol: "RET_ISR" }), "EFECTO_RETROACTIVO_BLOQUEADO");   // alcanzaría el 12-12
+    const v3 = await nueva("RETENCION_ISR", { vigenteDesde: "2026-12-13", tasa: "7", cuentaRol: "RET_ISR" });   // posterior al último documento
+    // 3b. Entre la creación y la autorización aparece evidencia: la autorización vuelve a evaluar y rechaza (queda en BORRADOR, v3 intacta)
+    await autorizar(v3.reglaId);
+    expect(await fila(v2.reglaId)).toMatchObject({ estado: "VIGENTE", hasta: "2026-12-12" });   // v2 conserva el 12-12 (y hasta ahí)
+    expect((await prevalidarReglasLab(1, CA, { tipos: ["RETENCION_ISR"], fecha: "2026-12-12" })).tipos[0].regla?.version).toBe(v2.version);
+    expect((await prevalidarReglasLab(1, CA, { tipos: ["RETENCION_ISR"], fecha: "2026-12-14" })).tipos[0].regla?.version).toBe(v3.version);
+    const v4 = await nueva("RETENCION_ISR", { vigenteDesde: "2026-12-15", tasa: "8", cuentaRol: "RET_ISR" });   // sin evidencia todavía: se crea
+    const fTarde = await facturaEmitida("2026-12-16", 1000);
+    await b.pool.query("INSERT INTO cont_regla_fiscal_aplicacion_lab (empresa_id, entidad_id, documento_tipo, documento_id, tipo, regla_id, version, tasa, redondeo) VALUES (1,10,'FACT_FACTURA',?,'RETENCION_ISR',?,?,7,'HALF_UP')", [fTarde, v3.reglaId, v3.version]);
+    await rech(autorizar(v4.reglaId), "EFECTO_RETROACTIVO_BLOQUEADO");
+    expect(await fila(v4.reglaId)).toMatchObject({ estado: "BORRADOR" }); expect(await fila(v3.reglaId)).toMatchObject({ estado: "VIGENTE", hasta: null });
+    // 4. Concurrencia: autorizar una versión prospectiva de IVA_VENTAS mientras se registra un documento en su rango — el resultado es siempre consistente
+    const vx = await nueva("IVA_VENTAS", { vigenteDesde: "2026-12-20", tasa: "12" });
+    const [aut, doc] = await Promise.allSettled([autorizar(vx.reglaId), facturaEmitida("2026-12-21", 1000)]);
+    expect(doc.status, JSON.stringify(doc)).toBe("fulfilled");
+    const incoherentes = await q(`SELECT a.documento_id FROM cont_regla_fiscal_aplicacion_lab a JOIN cont_regla_fiscal_lab r ON r.id=a.regla_id JOIN fact_facturas f ON a.documento_tipo='FACT_FACTURA' AND f.id=a.documento_id AND f.empresa_id=a.empresa_id
+       WHERE a.empresa_id=1 AND a.entidad_id=10 AND a.tipo='IVA_VENTAS' AND (f.fecha_emision < r.vigente_desde OR (r.vigente_hasta IS NOT NULL AND f.fecha_emision > r.vigente_hasta))`);
+    expect(incoherentes).toEqual([]);   // ningún documento queda bajo una versión que NO cubre su fecha (ni antes ni después de la carrera)
+    if (aut.status === "rejected") expect((aut.reason as { codigo?: string }).codigo, String((aut.reason as Error)?.message)).toBe("EFECTO_RETROACTIVO_BLOQUEADO");
+    // 5. Revocar una versión usada no toca lo aplicado
+    const vigente = (await q("SELECT id, version FROM cont_regla_fiscal_lab WHERE entidad_id=10 AND tipo='RETENCION_ISR' AND estado='VIGENTE' ORDER BY version DESC LIMIT 1"))[0];
+    await revocarReglaFiscalLab(1, CA94, { reglaId: Number(vigente.id), motivo: "Revocación sintética P0-C" });
+    expect((await q("SELECT regla_id, version, tasa FROM cont_regla_fiscal_aplicacion_lab WHERE documento_id=? AND tipo='RETENCION_ISR'", [fHist])).map((x: RowDataPacket) => [Number(x.regla_id), Number(x.version)])).toEqual([[v2.reglaId, v2.version]]);
+    // 6. Aislamiento: otra entidad no ve ni se afecta
+    expect(await conteo("cont_regla_fiscal_lab", "entidad_id=11 AND tipo='RETENCION_ISR'")).toBe(0);
+    // Cierre: la configuración de la prueba se retira (lo aplicado a documentos queda congelado)
+    for (const r of await q("SELECT id FROM cont_regla_fiscal_lab WHERE entidad_id=10 AND estado='VIGENTE' AND tipo IN ('IVA_VENTAS','RETENCION_ISR')")) await revocarReglaFiscalLab(1, CA94, { reglaId: Number(r.id), motivo: "Fin de la prueba MIL-CONSOL-20" });
+    await fijarExigenciaReglaLab(1, CA94, { tipo: "IVA_VENTAS", activa: false });
+  }, 240000);
+
   it("A14/A15/R03 (MIL-CONSOL-13 P0-B): permisos revocados DESPUÉS de abrir la sesión/pantalla y ANTES de ejecutar la operación financiera — rechazo 403, sin efectos, la autorización sigue vigente; con el permiso restituido la operación procede una sola vez", async () => {
     const CA92 = { ...CA, usuarioId: 92 }, CA94 = { ...CA, usuarioId: 94 };
     const rech = async (p: Promise<unknown>, codigo: string) => { await expect(p).rejects.toMatchObject({ codigo }); };
