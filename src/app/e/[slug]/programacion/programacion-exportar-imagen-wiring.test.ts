@@ -110,7 +110,8 @@ describe("programacion-client.tsx — Exportar imagen", () => {
       ["grep", "-l", "-E", "programacion-exportar-imagen|programacion-imagen", "--", "src"],
       { encoding: "utf8" },
     ).trim().split(/\r?\n/).filter(Boolean);
-    const fueraDePrograma = salida.filter((p) => !p.includes("/programacion/") && !p.includes("/tms/programacion-"));
+    // Las pruebas del propio dominio TMS (src/lib/tms/*.test.ts: cuadrilla-integracion/-reportes) ejercen el layout de imagen desde su módulo dueño; no son otro módulo de producto.
+    const fueraDePrograma = salida.filter((p) => !p.includes("/programacion/") && !p.includes("/tms/programacion-") && !(p.startsWith("src/lib/tms/") && p.endsWith(".test.ts")));
     expect(fueraDePrograma).toEqual([]);
   });
 });
