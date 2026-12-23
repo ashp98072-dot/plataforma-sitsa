@@ -33,7 +33,8 @@ const CLASES_RECUPERABLES: ClaseContableFactura[] = ["PENDIENTE_CERTIFICACION", 
 export async function recuperarFacturaPendienteLab(actor: ActorRecuperacion, facturaId: number, fel: ServicioRecuperacionFel, claveSolicitud: string): Promise<ResultadoRecuperacion> {
   // Gate de laboratorio: base MARCADA como laboratorio (cont_motor_laboratorio) y fuera de producción; sin certificador real posible (el servicio inyectado es el simulado).
   const cn = await getPool().getConnection();
-  const lab = await esLaboratorioTx(cn).finally(() => cn.release());
+  let lab = false;
+  try { lab = await esLaboratorioTx(cn); } finally { cn.release(); }
   if (process.env.NODE_ENV === "production" || !lab) return { estado: "BLOQUEADA", codigo: "SOLO_LABORATORIO", mensaje: "La recuperación de certificación solo existe en laboratorio con certificador simulado." };
   const clase = (await clasificarFacturasLote(async (sql, p) => (await query(sql, p as never)) as never, actor.empresaId, [facturaId])).get(facturaId);
   if (!clase) return { estado: "BLOQUEADA", codigo: "FACTURA_INEXISTENTE", mensaje: "Factura no encontrada." };

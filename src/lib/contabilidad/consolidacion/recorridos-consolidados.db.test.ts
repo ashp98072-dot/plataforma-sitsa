@@ -2583,6 +2583,63 @@ describe.skipIf(!habilitado)("MIL-CONSOL-01 E: recorridos de negocio sobre el es
     } finally { delete process.env.MIL_CXC_MONEDA_EXTRANJERA_LAB; }
   }, 300000);
 
+  it("A02 (MIL-ACEL-CIERRE-01 P0-C): establecimientos/sucursales — dos de una entidad y de entidades independientes, duplicados, edición versionada, inactivación, selección desde Facturación solo en borrador, B1, historial insert-only y aislamiento", async () => {
+    const E = await import("@/lib/facturacion/establecimientos-lab");
+    const base = { direccion: "Zona 1, Ciudad sintética", municipio: "Municipio sintético", departamento: "Departamento sintético" };
+    const a1 = await E.crearEstablecimientoLab(1, CA, { codigo: "s01", nombre: "Casa matriz sintética", ...base, codigoFiscalDeclarado: "DECL-1" });
+    const a2 = await E.crearEstablecimientoLab(1, CA, { codigo: "S02", nombre: "Sucursal Norte", ...base });
+    const b1 = await E.crearEstablecimientoLab(1, CB, { codigo: "S01", nombre: "Casa matriz sintética", ...base });   // mismo código/nombre en OTRA entidad de la misma empresa: independiente
+    const o1 = await E.crearEstablecimientoLab(2, { ...CO }, { codigo: "S01", nombre: "Casa matriz sintética", ...base });  // otra empresa
+    const [emA] = await q("SELECT id FROM fel_emisores WHERE empresa_id=1 AND entidad_id=10");
+    if (emA) expect(a1.emisorId).toBe(Number(emA.id)); else expect(a1.emisorId).toBeNull();
+    expect(a1.emisorId).toBe(a2.emisorId);                               // dos establecimientos del MISMO emisor/entidad fiscal
+    // duplicados (código normalizado y nombre sin acentos/mayúsculas) y validaciones
+    await expect(E.crearEstablecimientoLab(1, CA, { codigo: "S01", nombre: "Otro", ...base })).rejects.toMatchObject({ codigo: "ESTABLECIMIENTO_DUPLICADO" });
+    await expect(E.crearEstablecimientoLab(1, CA, { codigo: "S09", nombre: "CASA MATRIZ SINTÉTICA", ...base })).rejects.toMatchObject({ codigo: "ESTABLECIMIENTO_DUPLICADO" });
+    await expect(E.crearEstablecimientoLab(1, CA, { codigo: "bad code!", nombre: "X", ...base })).rejects.toMatchObject({ codigo: "CAMPO_INVALIDO" });
+    await expect(E.crearEstablecimientoLab(1, CA, { codigo: "S10", nombre: "Sin dirección" })).rejects.toMatchObject({ codigo: "CAMPO_INVALIDO" });
+    // B1: sin asignación (u93), solo consulta (u92) y asignación revocada
+    await expect(E.crearEstablecimientoLab(1, { entidadId: 10, usuarioId: 93, admin: false }, { codigo: "S11", nombre: "Sin B1", ...base })).rejects.toBeDefined();
+    await expect(E.listarEstablecimientosLab(1, { entidadId: 10, usuarioId: 93, admin: false })).rejects.toMatchObject({ codigo: "SIN_AUTORIZACION_FISCAL" });
+    await q("UPDATE cont_fiscal_asignaciones SET vigente=0 WHERE empresa_id=1 AND entidad_id=10 AND usuario_id=91");
+    try { await expect(E.crearEstablecimientoLab(1, CA, { codigo: "S12", nombre: "Revocado", ...base })).rejects.toBeDefined(); } finally { await q("UPDATE cont_fiscal_asignaciones SET vigente=1 WHERE empresa_id=1 AND entidad_id=10 AND usuario_id=91"); }
+    expect(await conteo("fel_establecimiento_lab", "codigo IN ('S11','S12','S09','S10')")).toBe(0);
+    // edición versionada
+    const ed = await E.editarEstablecimientoLab(1, CA, { establecimientoId: a2.establecimientoId, version: 1, codigo: "S02", nombre: "Sucursal Norte (editada)", ...base, telefono: "5555-0000" });
+    expect(ed.version).toBe(2);
+    await expect(E.editarEstablecimientoLab(1, CA, { establecimientoId: a2.establecimientoId, version: 1, codigo: "S02", nombre: "Stale", ...base })).rejects.toMatchObject({ codigo: "VERSION_OBSOLETA" });
+    await expect(E.editarEstablecimientoLab(1, CA, { establecimientoId: a2.establecimientoId, version: 2, codigo: "S01", nombre: "Choque de código", ...base })).rejects.toMatchObject({ codigo: "ESTABLECIMIENTO_DUPLICADO" });
+    // aislamiento: la entidad B y la otra empresa no ven ni editan los de A
+    const lA = await E.listarEstablecimientosLab(1, CA), lB = await E.listarEstablecimientosLab(1, CB), lO = await E.listarEstablecimientosLab(2, CO);
+    expect(lA.establecimientos.map(x => x.codigo)).toEqual(["S01", "S02"]); expect(lB.establecimientos.map(x => x.id)).toEqual([b1.establecimientoId]); expect(lO.establecimientos.map(x => x.id)).toEqual([o1.establecimientoId]);
+    await expect(E.editarEstablecimientoLab(1, CB, { establecimientoId: a1.establecimientoId, version: 1, codigo: "ZZ", nombre: "Intruso", ...base })).rejects.toMatchObject({ codigo: "ESTABLECIMIENTO_NO_ENCONTRADO" });
+    // selección desde Facturación (BORRADOR certificado)
+    const f = await facturaCertificada("2026-12-16", 300);
+    expect(await E.asociarEstablecimientoFacturaLab(1, CA, { facturaId: f, establecimientoId: a1.establecimientoId })).toMatchObject({ repetido: false });
+    expect(await E.asociarEstablecimientoFacturaLab(1, CA, { facturaId: f, establecimientoId: a1.establecimientoId })).toMatchObject({ repetido: true });
+    await expect(E.asociarEstablecimientoFacturaLab(1, CA, { facturaId: f, establecimientoId: b1.establecimientoId })).rejects.toMatchObject({ codigo: "ESTABLECIMIENTO_NO_ENCONTRADO" });   // establecimiento de otra entidad
+    await expect(E.asociarEstablecimientoFacturaLab(1, CB, { facturaId: f, establecimientoId: b1.establecimientoId })).rejects.toMatchObject({ codigo: "FACTURA_NO_ENCONTRADA" });   // factura de otra entidad
+    // inactivar: exige motivo, cuenta borradores afectados, impide nuevas asociaciones; reactivar
+    await expect(E.cambiarEstadoEstablecimientoLab(1, CA, { establecimientoId: a2.establecimientoId, accion: "DESACTIVAR", version: 2 })).rejects.toMatchObject({ codigo: "CAMPO_INVALIDO" });
+    const des = await E.cambiarEstadoEstablecimientoLab(1, CA, { establecimientoId: a2.establecimientoId, accion: "DESACTIVAR", motivo: "Cierre de sucursal sintética", version: 2 });
+    expect(des).toMatchObject({ estado: "INACTIVO", version: 3 });
+    await expect(E.asociarEstablecimientoFacturaLab(1, CA, { facturaId: f, establecimientoId: a2.establecimientoId })).rejects.toMatchObject({ codigo: "ESTABLECIMIENTO_INACTIVO" });
+    await E.cambiarEstadoEstablecimientoLab(1, CA, { establecimientoId: a2.establecimientoId, accion: "ACTIVAR", version: 3 });
+    expect(await E.asociarEstablecimientoFacturaLab(1, CA, { facturaId: f, establecimientoId: a2.establecimientoId })).toMatchObject({ repetido: false });   // cambio permitido en borrador
+    expect((await E.consultarEstablecimientoFacturaLab(1, CA, f)).establecimiento?.codigo).toBe("S02");
+    // al emitir, la asociación se congela (escritor y disparador)
+    const e = await emitirFactura(actorCobro, f, { numeroFactura: `F-A02-${++nFac}` }); expect(e.ok, JSON.stringify(e)).toBe(true);
+    await expect(E.asociarEstablecimientoFacturaLab(1, CA, { facturaId: f, establecimientoId: a1.establecimientoId })).rejects.toMatchObject({ codigo: "FACTURA_NO_BORRADOR" });
+    await expect(q("UPDATE fact_factura_establecimiento_lab SET establecimiento_id=? WHERE factura_id=?", [a1.establecimientoId, f])).rejects.toThrow(/no borrador/);
+    expect((await E.consultarEstablecimientoFacturaLab(1, CA, f)).establecimiento?.codigo).toBe("S02");
+    // inmutabilidad: nada se borra, el historial es insert-only y quedó trazado
+    await expect(q("DELETE FROM fel_establecimiento_lab WHERE id=?", [a1.establecimientoId])).rejects.toThrow(/no se borra/);
+    await expect(q("DELETE FROM fel_establecimiento_hist_lab")).rejects.toThrow(/insert-only/);
+    await expect(q("UPDATE fel_establecimiento_hist_lab SET accion='X'")).rejects.toThrow(/insert-only/);
+    const acciones = (await E.listarEstablecimientosLab(1, CA)).historial.filter(h => h.establecimientoId === a2.establecimientoId).map(h => h.accion);
+    for (const x of ["CREAR", "EDITAR", "DESACTIVAR", "ACTIVAR", "ASOCIAR_CAMBIO"]) expect(acciones).toContain(x);
+  }, 120000);
+
   it("N0: deja insumos para el recorrido de navegador (factura emitida pendiente de cobro, cuenta bancaria, cliente) cuando CONS_INSUMOS_ARCHIVO está definido", async () => {
     if (!process.env.CONS_INSUMOS_ARCHIVO) return;
     const f = await facturaEmitida("2026-12-16", 500);   // 500 + IVA = 560.00, emitida con certificación simulada y SIN cobrar

@@ -17,6 +17,7 @@ import { cerrarFondoLab, crearFondoLab, entregarAnticipoLab, liquidarAnticipoLab
 import { aprobarBorradorPartidaLab, cambiarEstadoPartidaRecurrenteLab, crearPartidaRecurrenteLab, descartarBorradorPartidaLab, generarBorradorPartidaLab, listarPartidasRecurrentesLab } from "@/lib/contabilidad/partidas-recurrentes-lab";
 import { activarPoliticaLab, crearPoliticaLab, huellaPoliticaParaAutorizar, listarPoliticasLab, revocarPoliticaLab } from "@/lib/contabilidad/politicas-autorizacion-lab";
 import { diagnosticarSegregacionLab } from "@/lib/contabilidad/segregacion-diagnostico-lab";
+import { asociarEstablecimientoFacturaLab, cambiarEstadoEstablecimientoLab, consultarEstablecimientoFacturaLab, crearEstablecimientoLab, editarEstablecimientoLab, listarEstablecimientosLab } from "@/lib/facturacion/establecimientos-lab";
 import { cambiarEstadoRecurrenciaLab, crearRecurrenciaLab, generarBorradorPeriodoLab, ejecutarRecurrenciasLab, planificacionRecurrenciasLab, listarRecurrenciasLab, previsualizarPeriodoLab } from "../facturacion-recurrente-lab";
 import { crearOcLab, huellaOcParaAutorizar, listarOcLab, modificarOcLab, recibirOcLab, transicionarOcLab, vincularFacturaOcLab } from "../ordenes-compra-lab";
 import { cancelarEnvioLab, listarEnviosLab, prepararEnvioLab, previsualizarEnvioLab, procesarEnvioLab } from "../envio-documentos-lab";
@@ -111,6 +112,15 @@ export async function operacionesHttp(req: Request, slug: string, ruta: string[]
       if (b === "ejecutar" && m === "POST") return json(await ejecutarRecurrenciasLab(e, ambito, g.session.username, { maxPeriodos: (await cuerpo(req)).maxPeriodos }));
       if (b === "generar" && m === "POST") return json(await generarBorradorPeriodoLab(e, ambito, g.session.username, { recurrenciaId: (await cuerpo(req)).recurrenciaId }), 201);
       if (b === "estado" && m === "POST") return json(await cambiarEstadoRecurrenciaLab(e, ambito, await cuerpo(req) as { recurrenciaId: unknown; accion: unknown; motivo?: unknown }));
+    }
+    // MIL-ACEL-CIERRE-01 P0-C (A02): establecimientos/sucursales ligados a la entidad fiscal (laboratorio; códigos INTERNOS).
+    if (a === "establecimientos") {
+      if (!b && m === "GET") return json(await listarEstablecimientosLab(e, ambito));
+      if (!b && m === "POST") return json(await crearEstablecimientoLab(e, ambito, await cuerpo(req)), 201);
+      if (b === "editar" && m === "POST") return json(await editarEstablecimientoLab(e, ambito, await cuerpo(req)));
+      if (b === "estado" && m === "POST") return json(await cambiarEstadoEstablecimientoLab(e, ambito, await cuerpo(req) as never));
+      if (b === "factura" && m === "POST") return json(await asociarEstablecimientoFacturaLab(e, ambito, await cuerpo(req) as never));
+      if (b === "factura" && m === "GET") return json(await consultarEstablecimientoFacturaLab(e, ambito, Number(new URL(req.url).searchParams.get("facturaId"))));
     }
     if (a === "segregacion" && !b && m === "GET") return json(await diagnosticarSegregacionLab(e, ambito));   // MIL-CONSOL-14 (A14/R03): diagnóstico de solo lectura
     // MIL-CONSOL-15 (A14/A15/R03): políticas SINTÉTICAS versionadas de autorización (solo añaden requisitos; propuesta de laboratorio). El activador lo emite otra persona por A15.

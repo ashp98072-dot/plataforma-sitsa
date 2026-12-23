@@ -90,6 +90,7 @@
   "sql/mil-constancias-retencion-lab.sql",
   "sql/mil-envio-documentos-lab.sql",
   "sql/mil-facturacion-recurrente-lab.sql",
+    "sql/mil-establecimientos-lab.sql",
   "sql/mil-ordenes-compra-lab.sql",
   "sql/mil-notas-reglas-fiscales-lab.sql",
   "sql/mil-caja-chica-lab.sql",
