@@ -451,6 +451,29 @@ try {
   await page.getByRole('status').filter({ hasText: 'Movimiento revertido.' }).waitFor({ timeout: 60000 });
   check('movimiento: reverso vinculado restaura el Mayor y deja el historial completo', Math.abs(await saldo('1101') - m0.banco) < 0.005 && Math.abs(await saldo('5101') - m0.gasto) < 0.005 && Number((await qd("SELECT COUNT(*) n FROM tes_eventos WHERE objeto='MOVIMIENTO' AND objeto_id=?", [mv.id]))[0].n) === 6);
   check('movimiento: otra empresa no accede', aislado(await http(ctxB, 'GET', `/api/empresas/qb/contabilidad/tesoreria/movimientos?entidad=${E}`)));
+  // G08 (CONSOL-18): comisión (SALIDA→gasto) e interés (ENTRADA→ingreso) bancarios por el MISMO escritor configurable, reglas sintéticas, autorización independiente, un solo asiento, idempotencia y reverso vinculado.
+  {
+    const MV = `/api/empresas/qa/contabilidad/tesoreria/movimientos`, g0 = { banco: await saldo('1101'), gasto: await saldo('5101'), ingreso: await saldo('4101') };
+    const asientos0 = Number((await qd("SELECT COUNT(*) n FROM cont_asientos WHERE empresa_id=1 AND entidad_id=?", [E]))[0].n);
+    check('G08: la regla de comisión (SALIDA→gastos) y la de interés (ENTRADA→ingresos) se configuran', (await http(ctxA, 'POST', `${MV}/regla?entidad=${E}`, { tipo: 'COMISION', sentido: 'SALIDA', rolContra: 'GASTOS_OPERATIVOS' })).status === 201 && (await http(ctxA, 'POST', `${MV}/regla?entidad=${E}`, { tipo: 'INTERES', sentido: 'ENTRADA', rolContra: 'VENTAS_SERVICIOS' })).status === 201);
+    const base = { cuentaBancariaId: insumos.cuentaBancariaId, fecha: '2026-12-17', moneda: 'GTQ', evidencia: 'ESTADO-CUENTA-DIC (sintético)' };
+    const sol = async (tipo, monto, clave) => http(ctxA, 'POST', `${MV}?entidad=${E}`, { ...base, tipo, monto, motivo: `Cargo ${tipo.toLowerCase()} del recorrido G08`, claveIdempotencia: clave });
+    const com = await sol('COMISION', '35.50', 'G08-COMISION-0001'), int = await sol('INTERES', '12.25', 'G08-INTERES-0001'), rep = await sol('COMISION', '35.50', 'G08-COMISION-0001');
+    check('G08: la comisión y el interés se solicitan con el sentido propio de su tipo y el reintento con la misma clave no duplica', com.status === 201 && int.status === 201 && com.json.movimiento.sentido === 'SALIDA' && int.json.movimiento.sentido === 'ENTRADA' && rep.json.reutilizado === true && rep.json.movimiento.id === com.json.movimiento.id, { com: com.json, int: int.json, rep: rep.json });
+    check('G08: la clave reutilizada con otro contenido se rechaza (409)', (await sol('COMISION', '99.99', 'G08-COMISION-0001')).status === 409);
+    check('G08: el tipo con sentido contrario se rechaza (400)', (await http(ctxA, 'POST', `${MV}?entidad=${E}`, { ...base, tipo: 'COMISION', sentido: 'ENTRADA', monto: '1.00', motivo: 'Comisión con sentido contrario', claveIdempotencia: 'G08-CONTRARIO-01' })).status === 400);
+    const idC = com.json.movimiento.id, idI = int.json.movimiento.id;
+    { const au = await http(ctxA, 'POST', `${MV}/autorizar/${idC}?entidad=${E}`, {}); check('G08: quien solicita NO autoriza su propio movimiento', au.status >= 400 && (await qd("SELECT estado FROM tes_movimientos_lab WHERE id=?", [idC]))[0].estado === 'SOLICITADO', au.json); }
+    check('G08: sin autorización el Mayor no se mueve', Math.abs(await saldo('1101') - g0.banco) < 0.005);
+    check('G08: autorización independiente (usuario 94) de ambos', (await http(ctx94, 'POST', `${MV}/autorizar/${idC}?entidad=${E}`, {})).status === 200 && (await http(ctx94, 'POST', `${MV}/autorizar/${idI}?entidad=${E}`, {})).status === 200);
+    const cc = await http(ctxA, 'POST', `${MV}/contabilizar/${idC}?entidad=${E}`, {}), ci = await http(ctxA, 'POST', `${MV}/contabilizar/${idI}?entidad=${E}`, {});
+    check('G08: se contabilizan por el escritor (comisión: banco −35.50, gasto +35.50 · interés: banco +12.25, ingreso −12.25)', cc.status === 200 && ci.status === 200 && Math.abs(await saldo('1101') - (g0.banco - 35.5 + 12.25)) < 0.005 && Math.abs(await saldo('5101') - (g0.gasto + 35.5)) < 0.005 && Math.abs(await saldo('4101') - (g0.ingreso - 12.25)) < 0.005, { cc: cc.json, ci: ci.json });
+    { const rc = await http(ctxA, 'POST', `${MV}/contabilizar/${idC}?entidad=${E}`, {}); check('G08: un solo asiento por movimiento (2 en total) y repetir la contabilización no duplica', rc.status >= 400 && Number((await qd("SELECT COUNT(*) n FROM cont_asientos WHERE empresa_id=1 AND entidad_id=?", [E]))[0].n) === asientos0 + 2, rc.json); }
+    check('G08: ningún asiento descuadrado entre los generados', Number((await qd("SELECT COUNT(*) n FROM (SELECT asiento_id FROM cont_asiento_detalle WHERE empresa_id=1 AND entidad_id=? GROUP BY asiento_id HAVING ROUND(SUM(debe)-SUM(haber),2)<>0) x", [E]))[0].n) === 0);
+    check('G08: otra empresa no contabiliza ni autoriza el movimiento', aislado(await http(ctxB, 'POST', `/api/empresas/qb/contabilidad/tesoreria/movimientos/contabilizar/${idC}?entidad=${E}`, {})));
+    const rv1 = await http(ctxA, 'POST', `${MV}/revertir/${idC}?entidad=${E}`, { motivo: 'Reverso del cargo de comisión del recorrido' }), rv2 = await http(ctxA, 'POST', `${MV}/revertir/${idI}?entidad=${E}`, { motivo: 'Reverso del interés del recorrido' });
+    check('G08: el reverso vinculado restaura el Mayor', [200, 201].includes(rv1.status) && [200, 201].includes(rv2.status) && Math.abs(await saldo('1101') - g0.banco) < 0.005 && Math.abs(await saldo('5101') - g0.gasto) < 0.005 && Math.abs(await saldo('4101') - g0.ingreso) < 0.005, { rv1: rv1.json, rv2: rv2.json });
+  }
 
   // 5e) MIL-CONSOL-06 A — H12: formatos de cheque por cuenta (SINTÉTICOS) con escritores reales: muestra controlada, aprobación independiente, huella, vista previa, historial, retiro y aislamiento
   { const ctx92 = await browser.newContext(); await ctx92.addCookies([{ name: 'sitsa_session', value: await token(92, 'u92', 1, 'qa'), url: BASE }]);

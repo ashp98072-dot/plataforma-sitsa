@@ -36,7 +36,7 @@ jobs:
       - name: Cobros, saldos y antiguedad MariaDB aislada
         env:
           LIQ_TEST_DB_PORT: '3407'
-        run: npx vitest run src/lib/facturacion/cobros.db.test.ts src/lib/contabilidad/cxc/cxc.db.test.ts src/lib/facturacion/antiguedad-cxc.db.test.ts --no-file-parallelism --reporter=default --reporter=json --outputFile=artifacts/mil-cont05d/mariadb.json
+        run: npx vitest run src/lib/facturacion/cobros.db.test.ts src/lib/contabilidad/cxc/cxc.db.test.ts src/lib/facturacion/antiguedad-cxc.db.test.ts src/lib/facturacion/bitacora.db.test.ts --no-file-parallelism --reporter=default --reporter=json --outputFile=artifacts/mil-cont05d/mariadb.json
       - run: node scripts/ci/mil-cont05d/validar.mjs
       - uses: actions/upload-artifact@v4.6.2
         if: always()
