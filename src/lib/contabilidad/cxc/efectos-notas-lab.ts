@@ -27,6 +27,8 @@ export const REGLAS_NOTA_SUGERIDAS={
  ND:[{rol:'CLIENTES',lado:'DEBE',concepto:'MONTO'},{rol:'VENTAS_SERVICIOS',lado:'HABER',concepto:'MONTO'}],
 } as const;
 const contabilizaNotas=()=>modoLaboratorioSintetico()&&process.env.MIL_CXC_NOTAS_CONTABLES_LAB==='si';
+/** MIL-CONSOL-20 P0-B: modo FAIL-CLOSED opcional. Con MIL_CXC_NOTAS_EXIGIR_ASIENTO='si' un efecto que NO pueda asentarse (bandera contable apagada o regla ausente) se rechaza ENTERO: la cartera nunca se mueve sin el Mayor. Apagado, el efecto queda solo en cartera y se informa como tal (contabilizado:false) y en la conciliación. */
+const exigeAsiento=()=>modoLaboratorioSintetico()&&process.env.MIL_CXC_NOTAS_EXIGIR_ASIENTO==='si';
 const hoyGt=()=>new Date(Date.now()-6*3600000).toISOString().slice(0,10);
 async function contabilizarEfectoNotaTx(c:PoolConnection,empresaId:number,usuario:string,ambito:AmbitoContable,e:{id:number;efecto:string;monto:string}){
  try{
@@ -66,6 +68,16 @@ async function reglaFiscalEfectoTx(c:PoolConnection,empresaId:number,ambito:Ambi
  if(!Number.isSafeInteger(aid)||aid<1)throw new ErrorCobro('La reversión de una nota aplicada bajo regla fiscal requiere la autorización de otra persona (A15).',409,'REVERSO_REQUIERE_AUTORIZACION');
  await consumirAutorizacionTx(c,empresaId,ambito.entidadId,aid,'NOTA_FISCAL_REVERSO',huellaReversoNota(efecto.id,efecto.notaId,efecto.facturaId,efecto.efecto,new Decimal(efecto.monto).toFixed(2)),ambito.usuarioId);
  await revertirDesgloseNotaTx(c,empresaId,ambito.entidadId,'CXC_EFECTO_NOTA',Number(o[0].id),ambito.usuarioId,{documentoTipo:'CXC_EFECTO_NOTA',documentoId:efecto.id});
+}
+
+/** ¿Tiene el efecto su asiento? Aplicar/cargar: evento propio. Revertir: el original estaba asentado (su reverso se generó en la misma transacción). Solo lectura. */
+async function efectoAsentadoTx(c:PoolConnection,empresaId:number,entidadId:number,e:{id:number;notaId:number;efecto:string}):Promise<boolean>{
+ if(e.efecto==='APLICAR_NC_CXC'||e.efecto==='CARGAR_ND_CXC'){
+  const [r]=await c.query<RowDataPacket[]>('SELECT 1 FROM cont_eventos WHERE empresa_id=? AND entidad_id=? AND origen_tipo=? AND origen_id=? LIMIT 1',[empresaId,entidadId,ORIGEN_EFECTO_NOTA,e.id]);
+  return r.length>0;
+ }
+ const [r]=await c.query<RowDataPacket[]>(`SELECT 1 FROM cxc_efectos_nota_lab o JOIN cont_eventos ev ON ev.empresa_id=o.empresa_id AND ev.entidad_id=o.entidad_id AND ev.origen_tipo=? AND ev.origen_id=o.efecto_id WHERE o.empresa_id=? AND o.entidad_id=? AND o.nota_id=? AND o.efecto=? LIMIT 1`,[ORIGEN_EFECTO_NOTA,empresaId,entidadId,e.notaId,e.efecto==='REVERTIR_NC_CXC'?'APLICAR_NC_CXC':'CARGAR_ND_CXC']);
+ return r.length>0;
 }
 
 const signos:Record<string,number>={APLICAR_NC_CXC:-1,CARGAR_ND_CXC:1,REVERTIR_NC_CXC:1,REVERTIR_ND_CXC:-1};
@@ -115,13 +127,20 @@ export async function aplicarEfectoNotaLab(empresaId:number,ambito:AmbitoContabl
     }
     const saldo=new Decimal(await saldoConNotasTx(c,empresaId,ambito.entidadId,facturaId)).plus(new Decimal(efecto.monto).mul(signos[efecto.efecto]));
     if(saldo.lt(0))throw new ErrorCobro('El efecto supera el saldo; la compensación requiere una política aprobada.',409,'SALDO_INSUFICIENTE');
+    const revierte=efecto.efecto.startsWith('REVERTIR_');
+    if(!contabilizaNotas()){
+     if(!revierte&&exigeAsiento())throw new ErrorCobro('La política de contabilización de notas está apagada y se exige asiento: el efecto no se aplica a la cartera.',409,'NOTA_SIN_POLITICA');
+     // Un efecto YA asentado no se revierte solo en cartera: dejaría el asiento original vivo y el Mayor distinto del auxiliar.
+     if(revierte&&await efectoAsentadoTx(c,empresaId,ambito.entidadId,efecto))throw new ErrorCobro('El efecto original está asentado y la política de contabilización está apagada: no se revierte solo en cartera.',409,'NOTA_SIN_POLITICA');
+    }
     await c.execute<ResultSetHeader>('INSERT INTO cxc_efectos_nota_lab(empresa_id,entidad_id,factura_id,nota_id,efecto_id,efecto,monto,creado_por) VALUES(?,?,?,?,?,?,?,?)',[empresaId,ambito.entidadId,facturaId,efecto.notaId,efecto.id,efecto.efecto,efecto.monto,ambito.usuarioId]);
     await reglaFiscalEfectoTx(c,empresaId,ambito,efecto,extra.autorizacionId);
     if(contabilizaNotas())await contabilizarEfectoNotaTx(c,empresaId,usuario,ambito,{id:efecto.id,efecto:efecto.efecto,monto:efecto.monto});
     await confirmarEfectoCxcTx(c,empresaId,ambito,efecto.id,referencia);
    }
    const saldo=await saldoConNotasTx(c,empresaId,ambito.entidadId,facturaId);
-   activo=false;await c.commit();limpio=true;return {efectoId:efecto.id,facturaId,saldo,repetido:efecto.estado==='APLICADO'};
+   const contabilizado=await efectoAsentadoTx(c,empresaId,ambito.entidadId,efecto);
+   activo=false;await c.commit();limpio=true;return {efectoId:efecto.id,facturaId,saldo,repetido:efecto.estado==='APLICADO',contabilizado};
   }catch(e){
    if(activo){try{await c.rollback();limpio=true;}catch{/* descartar conexión */}}
    if(intento<4&&esErrorReintentable(e)&&limpio)continue;

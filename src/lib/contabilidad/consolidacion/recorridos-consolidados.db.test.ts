@@ -2425,6 +2425,63 @@ describe.skipIf(!habilitado)("MIL-CONSOL-01 E: recorridos de negocio sobre el es
     } finally { delete process.env.MIL_CXC_NOTAS_CONTABLES_LAB; }
   }, 240000);
 
+  it("P0-B (MIL-CONSOL-20): notas con la política contable APAGADA — el efecto solo-cartera se informa como tal (contabilizado:false) y queda clasificado en la conciliación; con EXIGIR_ASIENTO se rechaza entero; un efecto asentado no se revierte solo en cartera; con la política encendida cartera y Mayor se mueven igual", async () => {
+    const { conciliacionCarteraContable } = await import("@/lib/contabilidad/cxc/conciliacion-cartera-contable-lab");
+    let sesion = 500;
+    const puerto = (): N.PuertoCertificadorNota => ({
+      certificar: async s => ({ tipo: "CERTIFICADO", autorizacion: `AUT-${s.referenciaEmisor.slice(0, 8)}`, serie: "NC-LAB", numero: String(++sesion), fechaCertificacion: "2026-12-16T10:00:00" }),
+      consultar: async () => ({ tipo: "NO_ENCONTRADO" }), anular: async () => ({ tipo: "ANULADO" }),
+    });
+    const f = await facturaEmitida("2026-12-12", 1000);   // 1,120.00
+    const nc = (await N.crearNota(1, CA, { facturaId: f, tipo: "NOTA_CREDITO", monto: "200.00", motivo: "Descuento sintético P0-B", claveIdempotencia: "cons-p0b-nota-credito-01" })).nota;
+    const nd = (await N.crearNota(1, CA, { facturaId: f, tipo: "NOTA_DEBITO", monto: "150.00", motivo: "Cargo sintético P0-B", claveIdempotencia: "cons-p0b-nota-debito-001" })).nota;
+    await N.solicitarCertificacion(1, CA, nc.id, puerto()); await N.solicitarCertificacion(1, CA, nd.id, puerto());
+    const pend = await N.efectosPendientes(1, CA);
+    const efDe = (id: number, pe: typeof pend = pend) => pe.find((e: { nota_id?: number; notaId?: number }) => Number(e.nota_id ?? e.notaId) === id)!;
+    const dom = async () => ({ cxc: await saldo(A, "1201"), dev: await saldo(A, "4105"), eventos: await conteo("cont_eventos", "entidad_id=10"), efectos: await conteo("cxc_efectos_nota_lab", "entidad_id=10") });
+    const efectoDe = async (notaId: number, efecto: string) => Number((await q("SELECT id FROM fact_notas_efectos_lab WHERE nota_id=? AND efecto=?", [notaId, efecto]))[0].id);
+    const c0 = await conciliacionCarteraContable(1, CA), d0 = await dom();
+    try {
+      // 1. Modo fail-closed: política apagada + exigir asiento → rechazo ENTERO, nada se escribe
+      process.env.MIL_CXC_NOTAS_EXIGIR_ASIENTO = "si";
+      await expect(aplicarEfectoNotaLab(1, CA, Number(efDe(nc.id).id))).rejects.toMatchObject({ codigo: "NOTA_SIN_POLITICA" });
+      expect(await dom()).toEqual(d0);
+      delete process.env.MIL_CXC_NOTAS_EXIGIR_ASIENTO;
+      // 2. Política apagada, sin exigir: efecto SOLO cartera, informado como tal y clasificado (no residuo)
+      const r = await aplicarEfectoNotaLab(1, CA, Number(efDe(nc.id).id));
+      expect(r).toMatchObject({ saldo: "920.00", contabilizado: false, repetido: false });
+      expect(await dom()).toEqual({ ...d0, efectos: d0.efectos + 1 });   // ni asiento ni Mayor
+      const c1 = await conciliacionCarteraContable(1, CA);
+      expect(c1.efectosNotaSinAsiento.some(e => e.efecto === "APLICAR_NC_CXC" && e.notaId === nc.id && e.monto === "200.00")).toBe(true);
+      expect(new Decimal(c1.notasSinAsiento).minus(c0.notasSinAsiento).toFixed(2)).toBe("-200.00");
+      expect(c1.residuoNoExplicado).toBe(c0.residuoNoExplicado);   // la diferencia con el Mayor está explicada, no oculta ni ajustada
+      expect((await aplicarEfectoNotaLab(1, CA, Number(efDe(nc.id).id))).repetido).toBe(true);   // idempotente
+      // 3. Revertir un efecto SIN asiento con la política apagada se permite (no hay asiento que revertir) y también informa contabilizado:false
+      expect((await N.anularNota(1, CA, nc.id, "Anulación sintética P0-B", puerto())).estado).toBe("ANULADA");
+      const rev = await efectoDe(nc.id, "REVERTIR_NC_CXC");
+      expect(await aplicarEfectoNotaLab(1, CA, rev)).toMatchObject({ saldo: "1120.00", contabilizado: false });
+      expect(await dom()).toEqual({ ...d0, efectos: d0.efectos + 2 });
+      // 4. Política encendida: la ND se asienta (misma transacción) y el Mayor se mueve igual que la cartera
+      process.env.MIL_CXC_NOTAS_CONTABLES_LAB = "si";
+      const rn = await aplicarEfectoNotaLab(1, CA, Number(efDe(nd.id).id));
+      expect(rn).toMatchObject({ saldo: "1270.00", contabilizado: true });
+      let d = await dom(); expect({ cxc: d.cxc - d0.cxc, eventos: d.eventos - d0.eventos }).toEqual({ cxc: 150, eventos: 1 });
+      // 5. Un efecto ASENTADO no se revierte solo en cartera: con la política apagada se rechaza y nada cambia; encendida, se revierte con su asiento
+      expect((await N.anularNota(1, CA, nd.id, "Anulación ND sintética P0-B", puerto())).estado).toBe("ANULADA");
+      const revNd = await efectoDe(nd.id, "REVERTIR_ND_CXC");
+      delete process.env.MIL_CXC_NOTAS_CONTABLES_LAB;
+      const dAntes = await dom();
+      await expect(aplicarEfectoNotaLab(1, CA, revNd)).rejects.toMatchObject({ codigo: "NOTA_SIN_POLITICA" });
+      expect(await dom()).toEqual(dAntes);
+      process.env.MIL_CXC_NOTAS_CONTABLES_LAB = "si";
+      expect(await aplicarEfectoNotaLab(1, CA, revNd)).toMatchObject({ saldo: "1120.00", contabilizado: true });
+      d = await dom(); expect({ cxc: d.cxc - d0.cxc }).toEqual({ cxc: 0 });
+      // 6. Cierre: sin efectos de nota sin asiento pendientes sobre esta factura que expliquen diferencias nuevas; residuo igual al inicial
+      const c2 = await conciliacionCarteraContable(1, CA);
+      expect(c2.residuoNoExplicado).toBe(c0.residuoNoExplicado);
+    } finally { delete process.env.MIL_CXC_NOTAS_CONTABLES_LAB; delete process.env.MIL_CXC_NOTAS_EXIGIR_ASIENTO; }
+  }, 240000);
+
   it("E12 (MIL-CONSOL-09 D): cobro REAL en USD — factura USD sintética con valor histórico acreditado (Q750), cobro por registrarCobro con liquidación Q780 (ganancia Q30) / Q720 (pérdida Q30) / misma tasa; parciales, rechazos, idempotencia, reversión conjunta y conciliación con el Mayor", async () => {
     process.env.MIL_CXC_MONEDA_EXTRANJERA_LAB = "si";
     const { contabilizarFacturaExtranjeraLab, TIPO_EVENTO_FACTURA_EXTRANJERA, REGLA_FACTURA_EXTRANJERA_SUGERIDA } = await import("@/lib/contabilidad/cxc/moneda-extranjera-lab");

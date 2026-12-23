@@ -15,7 +15,7 @@ export type FilaClase = { clase: ClaseContableFactura; documentos: number; total
 export type ConciliacionCarteraContable = {
   moneda: "GTQ"; porClase: FilaClase[];
   carteraContabilizada: string; mayorClientes: string | null; diferencia: string | null;
-  notasSinAsiento: string; pagosLegadosSinAsiento: string; residuoNoExplicado: string | null;
+  efectosNotaSinAsiento: { efectoId: number; notaId: number; facturaId: number; efecto: string; monto: string }[]; notasSinAsiento: string; pagosLegadosSinAsiento: string; residuoNoExplicado: string | null;
   exposicionComercialPendiente: string; liquidadoSobreNoContabilizadas: string;
   estado: "CONCILIADO" | "DIFERENCIA_EXPLICADA" | "RESIDUO_NO_EXPLICADO" | "SIN_CUENTA_CLIENTES";
   aviso: string;
@@ -41,7 +41,7 @@ export const conciliacionCarteraContable = (empresaId: number, ambito: AmbitoCon
   const liqNoContab = filas.filter(x => ["PENDIENTE_CERTIFICACION", "CERTIFICACION_RECHAZADA", "CERTIFICADA_SIN_ASIENTO"].includes(String(x.clase))).reduce((t, x) => t.plus(String(x.liq)), new Decimal(0));
   // Efectos de nota SIN asiento sobre facturas contabilizadas: bajan/suben la cartera sin tocar el Mayor (efecto conocido, no un residuo).
   const [ef] = await c.query<RowDataPacket[]>(
-    `SELECT e.efecto, e.monto FROM cxc_efectos_nota_lab e JOIN fact_facturas f ON f.empresa_id=e.empresa_id AND f.entidad_id=e.entidad_id AND f.id=e.factura_id
+    `SELECT e.efecto, e.monto, e.efecto_id, e.nota_id, e.factura_id FROM cxc_efectos_nota_lab e JOIN fact_facturas f ON f.empresa_id=e.empresa_id AND f.entidad_id=e.entidad_id AND f.id=e.factura_id
       WHERE e.empresa_id=? AND e.entidad_id=? AND ${SQL_CLASE_CONTABLE}='CONTABILIZADA'
         AND NOT EXISTS (SELECT 1 FROM cont_eventos ev WHERE ev.empresa_id=e.empresa_id AND ev.entidad_id=e.entidad_id AND ev.origen_tipo='CXC_EFECTO_NOTA' AND ev.origen_id=e.efecto_id)
         AND NOT (e.efecto LIKE 'REVERTIR_%' AND EXISTS (SELECT 1 FROM cxc_efectos_nota_lab o JOIN cont_eventos ev ON ev.empresa_id=o.empresa_id AND ev.entidad_id=o.entidad_id AND ev.origen_tipo='CXC_EFECTO_NOTA' AND ev.origen_id=o.efecto_id
@@ -52,7 +52,7 @@ export const conciliacionCarteraContable = (empresaId: number, ambito: AmbitoCon
   const [pl] = await c.query<RowDataPacket[]>(`SELECT COALESCE(SUM(p.monto),0) s FROM fact_pagos p JOIN fact_facturas f ON f.empresa_id=p.empresa_id AND f.id=p.factura_id WHERE f.empresa_id=? AND f.entidad_id=? AND f.moneda='GTQ' AND f.estado_admin='Emitida' AND ${SQL_CLASE_CONTABLE}='CONTABILIZADA'`, [empresaId, ambito.entidadId]);
   const pagosLegados = new Decimal(String(pl[0].s));
   const aviso = "Cartera contabilizada = saldo de facturas con evento FACTURA_EMITIDA vigente. Los documentos pendientes de certificación o sin asiento son EXPOSICIÓN COMERCIAL y se informan aparte; no se generan asientos para cuadrar ni se ajusta el residuo (laboratorio).";
-  const base = { moneda: "GTQ" as const, porClase, carteraContabilizada: cartera.toFixed(2), notasSinAsiento: sinAsiento.toFixed(2), pagosLegadosSinAsiento: pagosLegados.toFixed(2), exposicionComercialPendiente: exposicion.toFixed(2), liquidadoSobreNoContabilizadas: liqNoContab.toFixed(2), aviso };
+  const base = { moneda: "GTQ" as const, porClase, carteraContabilizada: cartera.toFixed(2), efectosNotaSinAsiento: ef.map(e => ({ efectoId: Number(e.efecto_id), notaId: Number(e.nota_id), facturaId: Number(e.factura_id), efecto: String(e.efecto), monto: new Decimal(String(e.monto)).toFixed(2) })), notasSinAsiento: sinAsiento.toFixed(2), pagosLegadosSinAsiento: pagosLegados.toFixed(2), exposicionComercialPendiente: exposicion.toFixed(2), liquidadoSobreNoContabilizadas: liqNoContab.toFixed(2), aviso };
   const [cta] = await c.query<RowDataPacket[]>("SELECT cuenta_id FROM cont_cuentas_rol WHERE empresa_id=? AND entidad_id=? AND rol='CLIENTES' AND activa=1", [empresaId, ambito.entidadId]);
   if (cta.length !== 1) return { ...base, mayorClientes: null, diferencia: null, residuoNoExplicado: null, estado: "SIN_CUENTA_CLIENTES" as const };
   const [m] = await c.query<RowDataPacket[]>("SELECT COALESCE(SUM(debe-haber),0) s FROM cont_asiento_detalle WHERE empresa_id=? AND entidad_id=? AND cuenta_id=?", [empresaId, ambito.entidadId, Number(cta[0].cuenta_id)]);
