@@ -5,7 +5,6 @@ import { type LineaBorrador } from "@/components/facturacion/factura-borrador-fo
 import { FacturaFormulario } from "@/components/facturacion/factura-formulario";
 import { ConfirmacionesBancariasPanel } from "@/components/facturacion/confirmaciones-bancarias-panel";
 import { BitacoraFacturaPanel } from "@/components/facturacion/bitacora-factura-panel";
-import { RecuperarCertificacionLab } from "@/components/facturacion/recuperar-certificacion-lab";
 import { EstablecimientoFacturaLab } from "@/components/facturacion/establecimiento-factura-lab";
 import { parsearMontoCobro } from "@/lib/contabilidad/cxc/monto";
 import {
@@ -605,7 +604,6 @@ export function FacturasPanel({ slug, puedeEditar, puedeEmitir, puedeAnular, pue
 
                           <ConfirmacionesBancariasPanel key={`${slug}:${f.id}`} slug={slug} facturaId={f.id} />
                           <EstablecimientoFacturaLab key={`est:${slug}:${f.id}:${detalle.factura.estadoAdmin}`} slug={slug} facturaId={f.id} entidadId={detalle.contabilidad?.entidadId ?? null} borrador={esBorrador(detalle.factura.estadoAdmin)} />
-                          {esEmitida(detalle.factura.estadoAdmin) ? <RecuperarCertificacionLab key={`rec:${slug}:${f.id}`} slug={slug} facturaId={f.id} onCambio={() => void refrescarDetalle(f.id)} /> : null}
                           <BitacoraFacturaPanel key={`bit:${slug}:${f.id}`} slug={slug} facturaId={f.id} />
                           {/* Fase J: pagos — solo Emitida. HOTFIX PR #114
                               (Hallazgo 3): con saldo 0 no se ofrece registrar

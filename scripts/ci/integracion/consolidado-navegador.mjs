@@ -2223,7 +2223,7 @@ try {
       await pg.getByRole('button', { name: 'Buscar' }).click(); await pg.waitForTimeout(1500);
     };
     const a0 = await cnt('fact_factura_establecimiento_lab', `establecimiento_id=${estId}`);
-    await fechaFiltro('2026-12-19', 'Borrador');
+    await fechaFiltro('2026-10-19', 'Borrador');
     await pg.getByRole('button', { name: 'Ver detalle' }).first().click();
     await pg.getByTestId('est-factura-sel').waitFor({ timeout: 60000 });
     await pg.getByTestId('est-factura-sel').selectOption(String(estId));
@@ -2231,21 +2231,6 @@ try {
     await pg.getByRole('status').filter({ hasText: 'Establecimiento asociado' }).waitFor({ timeout: 60000 });
     check('CIERRE-02 A02: la selección en la pantalla REAL de Facturación asocia el establecimiento de la entidad (una fila nueva)', await cnt('fact_factura_establecimiento_lab', `establecimiento_id=${estId}`) === a0 + 1 && /NAV-A02-UI/.test(await pg.getByTestId('est-factura-actual').innerText()));
     await foto('cierre02-a02-factura');
-    // Recuperación de certificación: factura emitida sin certificar → opción en la factura → certifica (simulado) y contabiliza UNA vez
-    const num = (await qd('SELECT numero_factura n FROM fact_facturas WHERE id=?', [insumos.a02.pendiente]))[0].n;
-    const ev = async () => cnt('cont_eventos', `factura_id=${insumos.a02.pendiente} AND tipo_evento='FACTURA_EMITIDA'`);
-    check('CIERRE-02 recuperación: la factura emitida sin certificar no tiene asiento ni documento certificado', await ev() === 0 && await cnt('fel_documentos', `factura_id=${insumos.a02.pendiente} AND estado='CERTIFICADO'`) === 0);
-    await fechaFiltro('2026-12-21', 'Emitida');
-    await pg.getByRole('row').filter({ hasText: String(num) }).getByRole('button', { name: 'Ver detalle' }).click();
-    await pg.getByTestId('recuperar-cert-btn').waitFor({ timeout: 60000 });
-    await foto('cierre02-recuperar-antes');
-    await pg.getByTestId('recuperar-cert-btn').click();
-    await pg.getByRole('status').filter({ hasText: 'Certificación recuperada' }).waitFor({ timeout: 90000 });
-    check('CIERRE-02 recuperación: certifica con el certificador SIMULADO y contabiliza exactamente una vez', await cnt('fel_documentos', `factura_id=${insumos.a02.pendiente} AND estado='CERTIFICADO'`) === 1 && await ev() === 1);
-    const rep = await http(ctxAdm, 'POST', `/api/empresas/qa/facturacion/facturas/${insumos.a02.pendiente}/recuperar-certificacion`, {});
-    check('CIERRE-02 recuperación: repetir no duplica el evento contable', await ev() === 1 && [200, 409].includes(rep.status), rep.json);
-    const otra = await http(ctxB, 'POST', `/api/empresas/qb/facturacion/facturas/${insumos.a02.pendiente}/recuperar-certificacion`, {});
-    check('CIERRE-02 recuperación: otra empresa no recupera la factura (sin efectos)', otra.status >= 400 && await ev() === 1, otra.json);
     await ctxAdm.close();
   });
 
