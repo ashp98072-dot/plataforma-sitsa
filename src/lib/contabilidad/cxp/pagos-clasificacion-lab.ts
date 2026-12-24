@@ -28,11 +28,18 @@ const vacio = (): ClasificacionPagosCxp["porClase"] => Object.fromEntries(CLASES
 export async function clasificarPagosCxpTx(c: PoolConnection, empresaId: number, entidadId: number, asientoPorFactura: Map<number, number>): Promise<ClasificacionPagosCxp> {
   const [pg] = await c.query<RowDataPacket[]>(
     `SELECT p.id, p.proveedor_id, DATE_FORMAT(p.fecha_pago,'%Y-%m-%d') fecha, p.monto_total, p.estado,
-            d.id des_id, d.estado des_estado, d.monto des_monto,
-            COALESCE(d.asiento_id,(SELECT ev.asiento_id FROM cont_eventos ev WHERE ev.empresa_id=d.empresa_id AND ev.entidad_id=d.entidad_id AND ev.origen_tipo='TES_DESEMBOLSO' AND ev.origen_id=d.id AND ev.asiento_id IS NOT NULL AND ev.tipo_evento<>'REVERSO' ORDER BY ev.id LIMIT 1)) des_asiento_ref,
-            (SELECT a.id FROM cont_asientos a WHERE a.empresa_id=d.empresa_id AND a.entidad_id=d.entidad_id AND a.estado='Registrado'
-                AND a.id=COALESCE(d.asiento_id,(SELECT ev2.asiento_id FROM cont_eventos ev2 WHERE ev2.empresa_id=d.empresa_id AND ev2.entidad_id=d.entidad_id AND ev2.origen_tipo='TES_DESEMBOLSO' AND ev2.origen_id=d.id AND ev2.asiento_id IS NOT NULL AND ev2.tipo_evento<>'REVERSO' ORDER BY ev2.id LIMIT 1))
-                AND (SELECT COALESCE(SUM(l.debe),0) FROM cont_asiento_detalle l WHERE l.asiento_id=a.id AND l.empresa_id=a.empresa_id AND l.entidad_id=a.entidad_id)=d.monto) des_asiento
+            d.id des_id, d.estado des_estado, d.monto des_monto, d.beneficiario_tipo des_benef_tipo, d.beneficiario_ref des_benef_ref,
+            (SELECT COUNT(*) FROM tes_desembolsos x WHERE x.empresa_id=p.empresa_id AND x.entidad_id=p.entidad_id AND x.cxp_pago_id=p.id) des_vinculos,
+            -- CIERRE-09 P0-C: «contabilizado» exige EVIDENCIA vigente y correctamente vinculada: el asiento nace del evento TES_DESEMBOLSO cuyo origen económico es ESTE desembolso (misma empresa/entidad), está Registrado,
+            -- no tiene reverso, coincide con la vinculación persistida (d.asiento_id) y su debe sobre la cuenta del rol PROVEEDORES iguala el importe del pago. Un asiento existente con el mismo importe NO basta.
+            (SELECT a.id FROM cont_eventos ev
+               JOIN cont_asientos a ON a.empresa_id=ev.empresa_id AND a.entidad_id=ev.entidad_id AND a.id=ev.asiento_id AND a.estado='Registrado'
+              WHERE ev.empresa_id=d.empresa_id AND ev.entidad_id=d.entidad_id AND ev.origen_tipo='TES_DESEMBOLSO' AND ev.origen_id=d.id AND ev.tipo_evento<>'REVERSO'
+                AND (d.asiento_id IS NULL OR d.asiento_id=a.id)
+                AND NOT EXISTS (SELECT 1 FROM cont_eventos rv WHERE rv.empresa_id=ev.empresa_id AND rv.entidad_id=ev.entidad_id AND rv.reverso_de_id=ev.id)
+                AND (SELECT COALESCE(SUM(l.debe),0) FROM cont_asiento_detalle l JOIN cont_cuentas_rol r ON r.empresa_id=l.empresa_id AND r.entidad_id=l.entidad_id AND r.cuenta_id=l.cuenta_id AND r.rol='PROVEEDORES' AND r.activa=1
+                      WHERE l.asiento_id=a.id AND l.empresa_id=a.empresa_id AND l.entidad_id=a.entidad_id)=p.monto_total
+              ORDER BY ev.id LIMIT 1) des_asiento
        FROM cxp_pagos p LEFT JOIN tes_desembolsos d ON d.empresa_id=p.empresa_id AND d.entidad_id=p.entidad_id AND d.cxp_pago_id=p.id
       WHERE p.empresa_id=? AND p.entidad_id=? ORDER BY p.id`, [empresaId, entidadId]);
   const [ap] = await c.query<RowDataPacket[]>("SELECT a.pago_id, a.factura_id, a.monto FROM cxp_pago_aplicaciones a WHERE a.empresa_id=? AND a.entidad_id=?", [empresaId, entidadId]);
@@ -43,7 +50,7 @@ export async function clasificarPagosCxpTx(c: PoolConnection, empresaId: number,
     const monto = d(r.monto_total), vig = r.des_id != null && ["EMITIDO", "LIQUIDADO"].includes(String(r.des_estado));
     const clase: ClasePagoCxp = String(r.estado) === "REVERSADO" ? (vig ? "PAGO_VINCULADO_INCONSISTENTE" : "PAGO_REVERTIDO")
       : r.des_id == null ? "PAGO_ADMINISTRATIVO_SIN_CONTABILIZACION"
-      : vig && r.des_asiento != null && d(r.des_monto).eq(monto) ? "PAGO_CONTABILIZADO" : "PAGO_VINCULADO_INCONSISTENTE";
+      : vig && Number(r.des_vinculos) === 1 && String(r.des_benef_tipo) === "PROVEEDOR" && String(r.des_benef_ref ?? "") === String(r.proveedor_id) && r.des_asiento != null && d(r.des_monto).eq(monto) ? "PAGO_CONTABILIZADO" : "PAGO_VINCULADO_INCONSISTENTE";
     const so = sobreObl.get(Number(r.id)) ?? new Decimal(0);
     porClase[clase] = { pagos: porClase[clase].pagos + 1, monto: d(porClase[clase].monto).plus(monto).toFixed(2) };
     if (clase === "PAGO_ADMINISTRATIVO_SIN_CONTABILIZACION") admin = admin.plus(so); if (clase === "PAGO_VINCULADO_INCONSISTENTE" && String(r.estado) !== "REVERSADO") incons = incons.plus(so);

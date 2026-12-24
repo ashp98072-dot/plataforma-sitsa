@@ -6701,6 +6701,55 @@ describe.skipIf(!habilitado)("MIL-CONSOL-01 E: recorridos de negocio sobre el es
     expect((await cp.listarExpedientesAcreditables(e, { entidadId: 11, usuarioId: 91, admin: false }).catch(() => [])).filter(x => x.cierreId === Number(a2.id))).toHaveLength(0);
   }, 150000);
 
+  it("P0-C (MIL-ACEL-CIERRE-09): PAGO_CONTABILIZADO exige evidencia vigente y vinculada — asiento de otra entidad, anulado o revertido, importe incorrecto, de otra operación, desembolso inconsistente, vinculación duplicada y reversión", async () => {
+    const { clasificarPagosCxpTx } = await import("@/lib/contabilidad/cxp/pagos-clasificacion-lab");
+    const cn = await b.pool.getConnection(); const E = 97, EO = 96;
+    try {
+      await cn.query("SET FOREIGN_KEY_CHECKS=0");
+      await cn.query("INSERT INTO cont_cuentas_rol (empresa_id, entidad_id, rol, cuenta_id, activa) VALUES (1,97,'PROVEEDORES',970001,1),(1,97,'BANCOS',970002,1)").catch(async () => { await cn.query("INSERT INTO cont_cuentas_rol (empresa_id, entidad_id, rol, cuenta_id) VALUES (1,97,'PROVEEDORES',970001),(1,97,'BANCOS',970002)"); });
+      let n = 0;
+      type Op = { monto?: string; desMonto?: string; benefRef?: string; asientoEnt?: number; asientoEstado?: string; debeProv?: string; cuentaDebe?: number; origenId?: number | "otro"; revertido?: boolean; pagoEstado?: string; desEstado?: string; sinDesembolso?: boolean; desembolsos?: number; sinEvento?: boolean };
+      const mk = async (o: Op) => {
+        n++; const id = 970000 + n, A = 9700000 + n, EV = 9700000 + n, monto = o.monto ?? "100.00";
+        await cn.query("INSERT INTO cxp_pagos (id, empresa_id, entidad_id, proveedor_id, fecha_pago, monto_total, estado, clave_idempotencia, huella, creado_por, reversado_por, reversado_en, motivo_reversion) VALUES (?,1,?,5,'2027-03-10',?,?,?,REPEAT('d',64),91,?,?,?)", [id, E, monto, o.pagoEstado ?? "REGISTRADO", `c09-pago-${n}`, o.pagoEstado === "REVERSADO" ? 91 : null, o.pagoEstado === "REVERSADO" ? new Date() : null, o.pagoEstado === "REVERSADO" ? "reverso c09" : null]);
+        if (o.sinDesembolso) return id;
+        const nd = o.desembolsos ?? 1;
+        for (let k = 0; k < nd; k++) await cn.query("INSERT INTO tes_desembolsos (id, empresa_id, entidad_id, cuenta_bancaria_id, instrumento, moneda, monto, fecha_documento, beneficiario_tipo, beneficiario_ref, beneficiario_nombre, concepto, clave_idempotencia, huella, preparado_por, estado, numero_voucher, autorizado_por, autorizado_en, cxp_pago_id, asiento_id, anulado_por, anulado_en, motivo_anulacion) VALUES (?,1,?,1,'TRANSFERENCIA','GTQ',?,'2027-03-10','PROVEEDOR',?,'Proveedor 5','Pago c09',?,REPEAT('e',64),91,?,?,92,NOW(),?,?,?,?,?)",
+          [id * 10 + k, E, o.desMonto ?? monto, o.benefRef ?? "5", `c09d-${n}-${k}`, o.desEstado ?? "EMITIDO", `V-${n}-${k}`, id, A, (o.desEstado ?? "EMITIDO") === "ANULADO" ? 91 : null, (o.desEstado ?? "EMITIDO") === "ANULADO" ? new Date() : null, (o.desEstado ?? "EMITIDO") === "ANULADO" ? "anulado c09" : null]);
+        const aEnt = o.asientoEnt ?? E;
+        await cn.query("INSERT INTO cont_asientos (id, empresa_id, entidad_id, fecha, numero, estado, creado_por) VALUES (?,1,?,'2027-03-10',?,?,'c09')", [A, aEnt, `C09P-${n}`, o.asientoEstado ?? "Registrado"]);
+        await cn.query("INSERT INTO cont_asiento_detalle (empresa_id, entidad_id, asiento_id, cuenta_id, debe, haber) VALUES (1,?,?,?,?,0),(1,?,?,970002,0,?)", [aEnt, A, o.cuentaDebe ?? 970001, o.debeProv ?? monto, aEnt, A, o.debeProv ?? monto]);
+        if (!o.sinEvento) await cn.query("INSERT INTO cont_eventos (id, empresa_id, entidad_id, factura_id, tipo_evento, origen_tipo, origen_id, moneda, regla_id, asiento_id, clave_evento, huella, fecha_contable, datos_snapshot, creado_por) VALUES (?,1,?,NULL,'TES_DESEMBOLSO_EMITIDO','TES_DESEMBOLSO',?,'GTQ',1,?,?,REPEAT('a',64),'2027-03-10','{\"version\":1}',91)", [EV, E, o.origenId === "otro" ? 5550000 + n : id * 10, A, `c09-pg-${n}`]);
+        if (o.revertido) { await cn.query("INSERT INTO cont_asientos (id, empresa_id, entidad_id, fecha, numero, estado, creado_por) VALUES (?,1,?,'2027-03-12',?,'Registrado','c09')", [A + 5000000, E, `C09R-${n}`]); await cn.query("INSERT INTO cont_eventos (id, empresa_id, entidad_id, factura_id, tipo_evento, origen_tipo, origen_id, moneda, regla_id, asiento_id, clave_evento, huella, fecha_contable, datos_snapshot, creado_por, reverso_de_id) VALUES (?,1,?,NULL,'REVERSO','TES_DESEMBOLSO',?,'GTQ',NULL,?,?,REPEAT('a',64),'2027-03-12','{\"version\":1}',91,?)", [EV + 5000000, E, id * 10, A + 5000000, `c09-rv-${n}`, EV]); }
+        return id;
+      };
+      const casos: [string, Op, string][] = [
+        ["bueno", {}, "PAGO_CONTABILIZADO"],
+        ["asiento de otra entidad", { asientoEnt: EO }, "PAGO_VINCULADO_INCONSISTENTE"],
+        ["asiento anulado", { asientoEstado: "Anulado" }, "PAGO_VINCULADO_INCONSISTENTE"],
+        ["asiento revertido", { revertido: true }, "PAGO_VINCULADO_INCONSISTENTE"],
+        ["importe incorrecto en el asiento", { debeProv: "99.99" }, "PAGO_VINCULADO_INCONSISTENTE"],
+        ["asiento de otra operación (otro origen)", { origenId: "otro" }, "PAGO_VINCULADO_INCONSISTENTE"],
+        ["asiento sin su evento de origen", { sinEvento: true }, "PAGO_VINCULADO_INCONSISTENTE"],
+        ["debe en otra cuenta (no Proveedores)", { cuentaDebe: 970002 }, "PAGO_VINCULADO_INCONSISTENTE"],
+        ["desembolso con otro importe", { desMonto: "100.01" }, "PAGO_VINCULADO_INCONSISTENTE"],
+        ["desembolso de otro proveedor", { benefRef: "6" }, "PAGO_VINCULADO_INCONSISTENTE"],
+        ["vinculación duplicada", { desembolsos: 2 }, "PAGO_VINCULADO_INCONSISTENTE"],
+        ["desembolso anulado con pago vigente", { desEstado: "ANULADO" }, "PAGO_VINCULADO_INCONSISTENTE"],
+        ["pago revertido con desembolso aún emitido", { pagoEstado: "REVERSADO" }, "PAGO_VINCULADO_INCONSISTENTE"],
+        ["pago revertido y desembolso anulado", { pagoEstado: "REVERSADO", desEstado: "ANULADO" }, "PAGO_REVERTIDO"],
+        ["pago administrativo sin desembolso", { sinDesembolso: true }, "PAGO_ADMINISTRATIVO_SIN_CONTABILIZACION"],
+      ];
+      const ids: number[] = []; for (const [, o] of casos) ids.push(await mk(o));
+      await cn.query("SET FOREIGN_KEY_CHECKS=1");
+      const r = await clasificarPagosCxpTx(cn, 1, E, new Map());
+      for (let i = 0; i < casos.length; i++) expect(r.pagos.find(x => x.pagoId === ids[i])?.clase, casos[i][0]).toBe(casos[i][2]);
+      expect(r.porClase.PAGO_CONTABILIZADO.pagos).toBe(1);   // solo el caso bueno
+      // aislamiento: la otra entidad no ve estos pagos
+      expect((await clasificarPagosCxpTx(cn, 1, EO, new Map())).pagos).toHaveLength(0);
+    } finally { await cn.query("SET FOREIGN_KEY_CHECKS=1").catch(() => null); cn.release(); }
+  }, 120000);
+
   it("P0-B (MIL-ACEL-CIERRE-08): una configuración ausente o un resultado nulo NO es «conciliado» — saldos sin cuenta configurada fallan de forma segura en el cierre acreditable; los cinco estados se distinguen con evidencia", async () => {
     const e = 1, ent = 32, AM = { entidadId: ent, usuarioId: 91, admin: false }, u91 = { id: 91, username: "u91" };
     await q("INSERT INTO cont_entidades (id, empresa_id, codigo, nombre, activa) VALUES (32,1,'N','Entidad N sin configurar (CIERRE-08)',1)");
