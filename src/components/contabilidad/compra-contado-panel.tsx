@@ -39,7 +39,7 @@ export function CompraContadoPanel({ ctx }: { ctx: ContextoLab }) {
       <button data-testid="cc-preparar-nueva" className={CLASE_BOTON} type="submit">Preparar</button></form>
     <form className="grid max-w-xl gap-2 print:hidden" aria-label="Preparar compra con factura existente" onSubmit={e => { e.preventDefault(); run(() => post("/preparar", { clave: clave(), facturaId: Number(existente) }), "Compra preparada.")(); }}>
       <h2 className="text-lg font-semibold">Preparar con factura ya registrada y contabilizada</h2>
-      <label>Id de la factura <input data-testid="cc-existente" inputMode="numeric" className={CLASE_CAMPO} value={existente} onChange={e => setExistente(e.target.value)} required /></label>
+      <label>Id de factura existente <input data-testid="cc-existente" inputMode="numeric" className={CLASE_CAMPO} value={existente} onChange={e => setExistente(e.target.value)} required /></label>
       <button data-testid="cc-preparar" className={CLASE_BOTON} type="submit">Preparar</button></form>
     <label className="grid max-w-xl gap-1 print:hidden">Motivo (revertir/revocar) <input data-testid="cc-motivo" className={CLASE_CAMPO} value={motivo} onChange={e => setMotivo(e.target.value)} /></label>
     <div className={CLASE_TABLA}><table className="w-full text-left text-sm"><caption className="pb-2 text-left">Operaciones</caption>

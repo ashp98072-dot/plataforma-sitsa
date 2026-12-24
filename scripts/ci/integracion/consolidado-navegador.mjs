@@ -2299,6 +2299,19 @@ try {
     await pg.getByText(/segregaci|Quien solicita/i).first().waitFor({ timeout: 60000 });
     check('CIERRE-03 J06: quien solicita no puede autorizar su propia operación (segregación)', /SOLICITADA/.test(await pg.getByTestId('gop-operacion').filter({ hasText: 'OT-NAV-1' }).innerText()));
     check('CIERRE-03 J06: el historial de la configuración y la conciliación con el Mayor son visibles', /concilia/.test(await pg.getByTestId('gop-conciliacion').innerText()) && /CREAR/.test(await pg.getByTestId('gop-historial').innerText()));
+    // Q03 combustible: el consumo registrado desde la pantalla queda pendiente de facturar y NO genera asientos
+    await pg.getByRole('tab', { name: 'Combustible' }).click({ timeout: 30000 }); await pg.getByTestId('comb-aviso').waitFor({ timeout: 60000 });
+    const asC = await cnt('cont_asientos');
+    await pg.getByTestId('comb-prov').fill('5'); await pg.getByTestId('comb-ref').fill('VALE-NAV-1'); await pg.getByTestId('comb-fecha').fill('2026-10-05'); await pg.getByTestId('comb-gal').fill('25.000'); await pg.getByTestId('comb-imp').fill('187.50');
+    await pg.getByTestId('comb-registrar').click(); const kc = pg.getByTestId('comb-consumo').filter({ hasText: 'VALE-NAV-1' }); await kc.waitFor({ timeout: 60000 });
+    check('CIERRE-03 Q03: el consumo registrado queda PENDIENTE_FACTURAR y no genera asientos', /PENDIENTE_FACTURAR/.test(await kc.innerText()) && await cnt('cont_asientos') === asC);
+    // O06 obligaciones fiscales: tipo y expediente con vencimiento capturado; sin soporte no avanza
+    await pg.getByRole('tab', { name: 'Obligaciones fiscales' }).click({ timeout: 30000 }); await pg.getByTestId('obl-aviso').waitFor({ timeout: 60000 });
+    await pg.getByTestId('obl-t-codigo').fill('NAVOBL'); await pg.getByTestId('obl-t-nombre').fill('Obligación sintética'); await pg.getByTestId('obl-t-crear').click();
+    await pg.getByTestId('obl-x-tipo').selectOption({ label: 'NAVOBL' }); await pg.getByTestId('obl-x-periodo').fill('2026-10'); await pg.getByTestId('obl-x-resp').fill('92'); await pg.getByTestId('obl-x-venc').fill('2099-01-31');
+    await pg.getByTestId('obl-x-crear').click(); const xo = pg.getByTestId('obl-expediente').filter({ hasText: 'NAVOBL' }); await xo.waitFor({ timeout: 60000 });
+    await xo.getByTestId('obl-avanzar').click(); await pg.getByText(/soporte/i).first().waitFor({ timeout: 60000 });
+    check('CIERRE-03 O06: sin documento de soporte el expediente no pasa a revisión', /PENDIENTE/.test(await pg.getByTestId('obl-expediente').filter({ hasText: 'NAVOBL' }).innerText()) && await cnt('cont_asientos') === asC);
     await foto('cierre03-gastos-operativos'); await ctxAdm.close();
   });
 

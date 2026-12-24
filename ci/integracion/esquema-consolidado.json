@@ -97,6 +97,8 @@
     "sql/mil-dimensiones-lab.sql",
     "sql/mil-inventario-inicial-lab.sql",
     "sql/mil-gastos-operativos-lab.sql",
+    "sql/mil-combustible-conciliacion-lab.sql",
+    "sql/mil-obligaciones-fiscales-lab.sql",
   "sql/mil-ordenes-compra-lab.sql",
   "sql/mil-notas-reglas-fiscales-lab.sql",
   "sql/mil-caja-chica-lab.sql",

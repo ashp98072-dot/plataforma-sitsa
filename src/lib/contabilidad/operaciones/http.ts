@@ -24,6 +24,8 @@ import { cambiarEstadoCatalogoInventarioLab, catalogoInventarioLab, crearItemInv
 import { asociarOrigenDimensionLab, cambiarEstadoDimensionLab, crearDimensionLab, editarDimensionLab, listarDimensionesLab, retirarOrigenDimensionLab } from "@/lib/contabilidad/dimensiones/dimensiones-lab";
 import { csvRentabilidad, rentabilidadLab, xlsxRentabilidad } from "@/lib/contabilidad/rentabilidad/rentabilidad-lab";
 import { autorizarOperacionGopLab, cambiarEstadoConfigGopLab, confirmarEventoGopLab, contabilizarOperacionGopLab, crearConfigGopLab, editarConfigGopLab, listarGopLab, reversarOperacionGopLab, solicitarOperacionGopLab } from "@/lib/contabilidad/gastos-operativos/gastos-op-lab";
+import { anularEnlaceCombLab, configurarToleranciasCombLab, enlazarFacturaCombLab, listarCombLab, registrarConsumoCombLab } from "@/lib/contabilidad/controles-lab/combustible-lab";
+import { agregarDocumentoOblLab, avanzarExpedienteOblLab, consultaPendienteOblLab, crearExpedienteOblLab, crearTipoOblLab, listarOblLab } from "@/lib/contabilidad/controles-lab/obligaciones-lab";
 import { consultarRecuperacionLab, recuperarCertificacionLab } from "@/lib/contabilidad/operaciones/recuperacion-lab";
 import { asociarEstablecimientoFacturaLab, cambiarEstadoEstablecimientoLab, consultarEstablecimientoFacturaLab, crearEstablecimientoLab, editarEstablecimientoLab, listarEstablecimientosLab } from "@/lib/facturacion/establecimientos-lab";
 import { cambiarEstadoRecurrenciaLab, crearRecurrenciaLab, generarBorradorPeriodoLab, ejecutarRecurrenciasLab, planificacionRecurrenciasLab, listarRecurrenciasLab, previsualizarPeriodoLab } from "../facturacion-recurrente-lab";
@@ -207,6 +209,23 @@ async function operacionesHttpUna(req: Request, slug: string, ruta: string[]): P
       if (b === "estado" && m === "POST") return json(await cambiarEstadoEstablecimientoLab(e, ambito, await cuerpo(req) as never));
       if (b === "factura" && m === "POST") return json(await asociarEstablecimientoFacturaLab(e, ambito, await cuerpo(req) as never));
       if (b === "factura" && m === "GET") return json(await consultarEstablecimientoFacturaLab(e, ambito, Number(new URL(req.url).searchParams.get("facturaId"))));
+    }
+    // MIL-ACEL-CIERRE-03 P1-A (Q03): conciliación de combustible consumo ↔ factura ↔ obligación ↔ pago (laboratorio, sin asientos)
+    if (a === "combustible") {
+      if (!b && m === "GET") return json(await listarCombLab(e, ambito));
+      if (b === "tolerancias" && m === "POST") return json(await configurarToleranciasCombLab(e, ambito, await cuerpo(req) as never));
+      if (b === "consumo" && m === "POST") return json(await registrarConsumoCombLab(e, ambito, await cuerpo(req)), 201);
+      if (b === "enlace" && m === "POST") return json(await enlazarFacturaCombLab(e, ambito, await cuerpo(req)), 201);
+      if (b === "enlace-anular" && m === "POST") return json(await anularEnlaceCombLab(e, ambito, await cuerpo(req) as never));
+    }
+    // MIL-ACEL-CIERRE-03 P1-C (O06): expediente administrativo de obligaciones fiscales (laboratorio; sin SAT, pagos ni asientos)
+    if (a === "obligaciones-fiscales") {
+      if (!b && m === "GET") return json(await listarOblLab(e, ambito, new Date().toISOString().slice(0, 10)));
+      if (b === "tipo" && m === "POST") return json(await crearTipoOblLab(e, ambito, await cuerpo(req) as never), 201);
+      if (b === "expediente" && m === "POST") return json(await crearExpedienteOblLab(e, ambito, await cuerpo(req)), 201);
+      if (b === "documento" && m === "POST") return json(await agregarDocumentoOblLab(e, ambito, await cuerpo(req) as never), 201);
+      if (b === "avanzar" && m === "POST") return json(await avanzarExpedienteOblLab(e, ambito, await cuerpo(req) as never));
+      if (b === "consulta" && m === "POST") return json(await consultaPendienteOblLab(e, ambito, await cuerpo(req) as never));
     }
     // MIL-ACEL-CIERRE-03 P0-C/P1-B (J06/Q02/Q06): gastos operativos configurables (TMS, Flota, Compras, Reciclaje, Tarimas) → motor contable (laboratorio)
     if (a === "gastos-operativos") {

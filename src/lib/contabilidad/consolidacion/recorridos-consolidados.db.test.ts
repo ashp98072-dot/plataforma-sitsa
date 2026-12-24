@@ -5140,6 +5140,96 @@ describe.skipIf(!habilitado)("MIL-CONSOL-01 E: recorridos de negocio sobre el es
     function CBx2() { return { entidadId: 11, usuarioId: 91, admin: false }; }
   }, 120000);
 
+  it("Q03 (MIL-ACEL-CIERRE-03): conciliación de combustible consumo ↔ factura ↔ obligación ↔ pago, sin gasto duplicado", async () => {
+    const K = await import("@/lib/contabilidad/controles-lab/combustible-lab");
+    const CA93k = { entidadId: 10, usuarioId: 93, admin: false }, CBk = { entidadId: 11, usuarioId: 91, admin: false };
+    const as0 = await conteo("cont_asientos", "empresa_id=1 AND entidad_id=10"), ev0 = await conteo("cont_eventos", "empresa_id=1 AND entidad_id=10");
+    const fact = async (num: string, base: string, iva: string) => { const f = await registrarFactura(1, 10, actor, { proveedorId: 5, serie: "COMB", numero: num, fechaDocumento: "2026-10-06", fechaVencimiento: "2026-11-06", baseNeto: base, ivaMonto: iva }); return f.factura.id as number; };
+    const f1 = await fact("8001", "669.64", "80.36"), f2 = await fact("8002", "89.29", "10.71"), f3 = await fact("8003", "357.14", "42.86"), f4 = await fact("8004", "89.29", "10.71");
+    const reg = (ref: string, g: string, i: string, cl: string, f = "2026-10-05") => K.registrarConsumoCombLab(1, CA, { proveedorId: 5, referencia: ref, fecha: f, galones: g, importe: i, clave: cl });
+    await expect(reg("V-0", "1.2345", "10.00", "comb-clave-0000")).rejects.toMatchObject({ codigo: "CAMPO_INVALIDO" });
+    await expect(K.registrarConsumoCombLab(1, CA, { proveedorId: 999, referencia: "V-X", fecha: "2026-10-05", galones: "1", importe: "1", clave: "comb-clave-0001" })).rejects.toMatchObject({ codigo: "PROVEEDOR_NO_ENCONTRADO" });
+    await expect(K.registrarConsumoCombLab(1, CA93k, { proveedorId: 5, referencia: "V-X", fecha: "2026-10-05", galones: "1", importe: "1", clave: "comb-clave-0002" })).rejects.toBeTruthy();
+    const c1 = await reg("V-1", "100.000", "750.00", "comb-clave-0011"), c2 = await reg("V-2", "100.000", "750.00", "comb-clave-0012"), c3 = await reg("V-3", "50.000", "400.00", "comb-clave-0013"), c4 = await reg("V-4", "50.000", "400.00", "comb-clave-0014"), c5 = await reg("V-5", "10.000", "100.00", "comb-clave-0015");
+    expect((await reg("V-1", "100.000", "750.00", "comb-clave-0011")).repetido).toBe(true);
+    await expect(reg("V-1", "101.000", "750.00", "comb-clave-0011")).rejects.toMatchObject({ codigo: "CLAVE_REUTILIZADA" });
+    await expect(reg("V-1", "100.000", "750.00", "comb-clave-0099")).rejects.toMatchObject({ codigo: "VALE_DUPLICADO" });
+    const est = async (id: number) => (await K.listarCombLab(1, CA)).consumos.find(x => x.id === id)!;
+    expect((await est(c1.consumoId)).estado).toBe("PENDIENTE_FACTURAR");
+    const enl = (cid: number, fid: number, g: string, i: string, cl: string) => K.enlazarFacturaCombLab(1, CA, { consumoId: cid, facturaId: fid, galones: g, importe: i, clave: cl });
+    await enl(c1.consumoId, f1, "40.000", "300.00", "comb-enl-0001");
+    expect((await est(c1.consumoId)).estado).toBe("PARCIAL");
+    const e2 = await enl(c1.consumoId, f1, "60.000", "450.00", "comb-enl-0002"); expect((await est(c1.consumoId)).estado).toBe("FACTURADO");
+    expect((await enl(c1.consumoId, f1, "60.000", "450.00", "comb-enl-0002")).repetido).toBe(true);
+    await expect(enl(c1.consumoId, f1, "0.001", "0.01", "comb-enl-0003")).rejects.toMatchObject({ codigo: "FACTURA_SOBREASIGNADA" });
+    await enl(c2.consumoId, f2, "100.000", "100.00", "comb-enl-0004"); expect((await est(c2.consumoId)).estado).toBe("DIFERENCIA_IMPORTE");
+    await enl(c3.consumoId, f3, "55.000", "400.00", "comb-enl-0005"); const k3 = await est(c3.consumoId); expect(k3.estado).toBe("DIFERENCIA_CANTIDAD"); expect(k3.difGalones).toBe("5.000");
+    expect((await est(c4.consumoId)).posibleDuplicadoDe).toEqual(["V-3"]); expect((await est(c3.consumoId)).posibleDuplicadoDe).toEqual(["V-4"]);
+    // concurrencia: dos enlaces que no caben a la vez en la factura → solo uno
+    const rs = await Promise.allSettled([enl(c5.consumoId, f4, "10.000", "100.00", "comb-enl-0006"), enl(c5.consumoId, f4, "10.000", "100.00", "comb-enl-0007")]);
+    expect(rs.filter(x => x.status === "fulfilled")).toHaveLength(1); expect((await est(c5.consumoId)).estado).toBe("FACTURADO");
+    // tolerancias configurables (laboratorio) y anulación
+    await expect(K.configurarToleranciasCombLab(1, CA93k, { tolGalones: "5", tolImporte: "0" })).rejects.toBeTruthy();
+    await K.configurarToleranciasCombLab(1, CA, { tolGalones: "5.000", tolImporte: "0.00" }); expect((await est(c3.consumoId)).estado).toBe("FACTURADO");
+    await K.configurarToleranciasCombLab(1, CA, { tolGalones: "0", tolImporte: "0" }); expect((await est(c3.consumoId)).estado).toBe("DIFERENCIA_CANTIDAD");
+    await expect(K.anularEnlaceCombLab(1, CA, { enlaceId: e2.enlaceId, motivo: "x" })).rejects.toMatchObject({ codigo: "CAMPO_INVALIDO" });
+    await K.anularEnlaceCombLab(1, CA, { enlaceId: e2.enlaceId, motivo: "Enlace de prueba anulado" }); expect((await est(c1.consumoId)).estado).toBe("PARCIAL");
+    expect((await K.anularEnlaceCombLab(1, CA, { enlaceId: e2.enlaceId, motivo: "Enlace de prueba anulado" })).repetido).toBe(true);
+    const lst = await K.listarCombLab(1, CA); const fa = lst.facturas.find(x => x.id === f1)!; expect(fa.total).toBe("750.00"); expect(fa.pagado).toBe("0.00"); expect(fa.saldo).toBe("750.00"); expect(lst.resumen.posiblesDuplicados).toBe(4);
+    // el consumo y los enlaces NO generan asientos ni eventos (el gasto lo reconoce la factura por CxP)
+    expect(await conteo("cont_asientos", "empresa_id=1 AND entidad_id=10")).toBe(as0); expect(await conteo("cont_eventos", "empresa_id=1 AND entidad_id=10")).toBe(ev0);
+    // aislamiento y permisos
+    expect((await K.listarCombLab(1, CBk)).consumos).toHaveLength(0);
+    await expect(K.enlazarFacturaCombLab(1, CBk, { consumoId: c1.consumoId, facturaId: f1, galones: "1", importe: "1", clave: "comb-enl-0009" })).rejects.toMatchObject({ codigo: "FACTURA_NO_ENCONTRADA" });
+    await expect(K.listarCombLab(1, CA93k)).rejects.toBeTruthy(); await expect(K.listarCombLab(2, CO)).resolves.toMatchObject({ consumos: [] });
+    await expect(b.pool.query("UPDATE cont_comb_consumo_lab SET importe=1 WHERE id=?", [c1.consumoId])).rejects.toBeTruthy(); await expect(b.pool.query("DELETE FROM cont_comb_enlace_lab WHERE id>0")).rejects.toBeTruthy();
+  }, 120000);
+
+  it("O06 (MIL-ACEL-CIERRE-03): expediente administrativo de obligaciones fiscales por entidad, sin SAT, pagos ni asientos", async () => {
+    const O = await import("@/lib/contabilidad/controles-lab/obligaciones-lab");
+    const CA93o = { entidadId: 10, usuarioId: 93, admin: false }, CBo = { entidadId: 11, usuarioId: 91, admin: false };
+    const as0 = await conteo("cont_asientos", "empresa_id=1 AND entidad_id=10"), pg0 = await conteo("cxp_pagos", "empresa_id=1 AND entidad_id=10");
+    await expect(O.crearTipoOblLab(1, CA93o, { codigo: "TIPO_A", nombre: "Tipo A" })).rejects.toBeTruthy();
+    await expect(O.crearTipoOblLab(1, CA, { codigo: "mal codigo", nombre: "x" })).rejects.toMatchObject({ codigo: "CAMPO_INVALIDO" });
+    const t = await O.crearTipoOblLab(1, CA, { codigo: "TIPO_A", nombre: "Obligación configurable A (sintética)" });
+    await expect(O.crearTipoOblLab(1, CA, { codigo: "TIPO_A", nombre: "Otra" })).rejects.toMatchObject({ codigo: "CODIGO_DUPLICADO" });
+    const base = { tipoId: t.tipoId, periodo: "2026-10", responsableId: 92, fechaVencimiento: "2099-01-31" };
+    await expect(O.crearExpedienteOblLab(1, CA, { ...base, fechaVencimiento: "" })).rejects.toMatchObject({ codigo: "CAMPO_INVALIDO" });   // el vencimiento se captura expresamente
+    await expect(O.crearExpedienteOblLab(1, CA, { ...base, periodo: "2026-13" })).rejects.toMatchObject({ codigo: "CAMPO_INVALIDO" });
+    await expect(O.crearExpedienteOblLab(1, CA, { ...base, responsableId: 93 })).rejects.toMatchObject({ codigo: "RESPONSABLE_SIN_ACCESO" });
+    await expect(O.crearExpedienteOblLab(1, CA, { ...base, responsableId: 98 })).rejects.toMatchObject({ codigo: "RESPONSABLE_SIN_ACCESO" });
+    const x = await O.crearExpedienteOblLab(1, CA, base); expect(x.estado).toBe("PENDIENTE");
+    await expect(O.crearExpedienteOblLab(1, CA, base)).rejects.toMatchObject({ codigo: "EXPEDIENTE_DUPLICADO" });
+    const vencido = await O.crearExpedienteOblLab(1, CA, { ...base, periodo: "2026-09", fechaVencimiento: "2000-01-01" });
+    // flujo con controles de soporte y evidencia de revisión
+    await expect(O.avanzarExpedienteOblLab(1, CA, { expedienteId: x.expedienteId, version: 1 })).rejects.toMatchObject({ codigo: "FALTA_SOPORTE" });
+    await O.agregarDocumentoOblLab(1, CA, { expedienteId: x.expedienteId, clase: "SOPORTE", descripcion: "Papel de trabajo sintético", referencia: "PT-001" });
+    expect((await O.avanzarExpedienteOblLab(1, CA, { expedienteId: x.expedienteId, version: 1 })).estado).toBe("EN_REVISION");
+    await expect(O.avanzarExpedienteOblLab(1, CA, { expedienteId: x.expedienteId, version: 1 })).rejects.toMatchObject({ codigo: "VERSION_DESACTUALIZADA" });
+    await expect(O.avanzarExpedienteOblLab(1, CA, { expedienteId: x.expedienteId, version: 2, refPresentacion: "REF-1" })).rejects.toMatchObject({ codigo: "FALTA_EVIDENCIA_REVISION" });
+    await O.agregarDocumentoOblLab(1, CA, { expedienteId: x.expedienteId, clase: "REVISION", descripcion: "Revisión sintética", referencia: "REV-001" });
+    await expect(O.avanzarExpedienteOblLab(1, CA, { expedienteId: x.expedienteId, version: 2 })).rejects.toMatchObject({ codigo: "CAMPO_INVALIDO" });
+    expect((await O.avanzarExpedienteOblLab(1, CA, { expedienteId: x.expedienteId, version: 2, refPresentacion: "PRES-SINTETICA-1" })).estado).toBe("PRESENTADA");
+    await O.consultaPendienteOblLab(1, CA, { expedienteId: x.expedienteId, consulta: "Pendiente confirmar el soporte con el responsable" });
+    expect((await O.listarOblLab(1, CA, "2026-12-01")).expedientes.find(e => e.id === x.expedienteId)?.consultaPendiente).toContain("Pendiente confirmar");
+    await O.consultaPendienteOblLab(1, CA, { expedienteId: x.expedienteId, consulta: "" });
+    await expect(O.avanzarExpedienteOblLab(1, CA, { expedienteId: x.expedienteId, version: 3 })).rejects.toMatchObject({ codigo: "CAMPO_INVALIDO" });
+    expect((await O.avanzarExpedienteOblLab(1, CA, { expedienteId: x.expedienteId, version: 3, refPago: "PAGO-SINTETICO-1" })).estado).toBe("PAGADA");
+    await expect(O.avanzarExpedienteOblLab(1, CA, { expedienteId: x.expedienteId, version: 4 })).rejects.toMatchObject({ codigo: "ESTADO_INVALIDO" });
+    await expect(O.agregarDocumentoOblLab(1, CA, { expedienteId: x.expedienteId, clase: "SOPORTE", descripcion: "Tardío", referencia: "PT-002" })).rejects.toMatchObject({ codigo: "ESTADO_INVALIDO" });
+    const lst = await O.listarOblLab(1, CA, "2026-12-01"); const ex = lst.expedientes.find(e => e.id === x.expedienteId)!;
+    expect(ex).toMatchObject({ estado: "PAGADA", refPresentacion: "PRES-SINTETICA-1", refPago: "PAGO-SINTETICO-1", soportes: 1, revisiones: 1, vencido: false, consultaPendiente: null });
+    expect(lst.expedientes.find(e => e.id === vencido.expedienteId)?.vencido).toBe(true);
+    expect(lst.historial.filter(h => h.expedienteId === x.expedienteId).length).toBeGreaterThanOrEqual(8);
+    // no hay asientos ni pagos: es solo control administrativo
+    expect(await conteo("cont_asientos", "empresa_id=1 AND entidad_id=10")).toBe(as0); expect(await conteo("cxp_pagos", "empresa_id=1 AND entidad_id=10")).toBe(pg0);
+    // aislamiento y permisos
+    expect((await O.listarOblLab(1, CBo, "2026-12-01")).expedientes).toHaveLength(0);
+    await expect(O.agregarDocumentoOblLab(1, CBo, { expedienteId: x.expedienteId, clase: "SOPORTE", descripcion: "Ajeno", referencia: "X" })).rejects.toMatchObject({ codigo: "EXPEDIENTE_NO_ENCONTRADO" });
+    await expect(O.listarOblLab(1, CA93o, "2026-12-01")).rejects.toBeTruthy(); await expect(O.avanzarExpedienteOblLab(2, CO, { expedienteId: x.expedienteId, version: 1 })).rejects.toBeTruthy();
+    await expect(b.pool.query("UPDATE cont_obl_doc_lab SET referencia='X' WHERE id>0")).rejects.toBeTruthy(); await expect(b.pool.query("DELETE FROM cont_obl_expediente_lab WHERE id>0")).rejects.toBeTruthy();
+  }, 120000);
+
   it("R08 multiempresa/multientidad con CxP y Tesorería (MIL-ACEL-CIERRE-03): facturas, obligaciones, desembolsos, pagos, ingresos, conciliaciones, Mayor y aislamiento en la entidad B y en otra empresa", async () => {
     const { balanceComprobacion: balR } = await import("@/lib/contabilidad/reportes/reportes");
     const { registrarIngresoTx: regIng } = await import("@/lib/tesoreria/ingresos");
