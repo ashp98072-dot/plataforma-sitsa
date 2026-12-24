@@ -241,6 +241,7 @@ export async function contabilizarOperacionGopLab(empresaId: number, ambito: Amb
       const cand = await facturasCxpCoincidentesTx(c, empresaId, ambito.entidadId, op.origenId!);
       if (cand.length && (op.facturaCxpId == null || cand.some(f => f !== op.facturaCxpId))) throw err(cand.length > 1 ? "El requerimiento coincide con varias facturas CxP: el vínculo no es inequívoco, la operación queda pendiente hasta declararlo." : `El requerimiento coincide con la factura CxP ${cand[0]} que no fue declarada: declárala o anula una de las dos (un solo reconocimiento).`, cand.length > 1 ? "VINCULO_CXP_AMBIGUO" : "FACTURA_CXP_NO_DECLARADA");
     }
+    if (op.origenTipo === "TMS_FONDO" && op.origenId != null) await exigirSinFondoLiquidacionTx(c, empresaId, ambito.entidadId, op.origenId);
     if (op.facturaCxpId != null) {   // control de duplicidad con Compras/CxP: la factura declarada ya tiene obligación vigente → este gasto ya está reconocido
       const [ev] = await c.query<RowDataPacket[]>("SELECT e.id FROM cont_eventos e WHERE e.empresa_id=? AND e.entidad_id=? AND e.origen_tipo='CXP_FACTURA' AND e.origen_id=? AND e.tipo_evento LIKE 'CXP_OBLIGACION%' AND e.reverso_de_id IS NULL AND NOT EXISTS (SELECT 1 FROM cont_eventos r WHERE r.empresa_id=e.empresa_id AND r.entidad_id=e.entidad_id AND r.reverso_de_id=e.id) LIMIT 1 LOCK IN SHARE MODE", [empresaId, ambito.entidadId, op.facturaCxpId]);   // lectura con bloqueo: ve lo ya confirmado por CxP aunque la transacción tenga instantánea previa
       if (ev[0]) throw err("La factura CxP declarada ya está contabilizada: contabilizar este gasto duplicaría el reconocimiento.", "DUPLICA_COMPRAS_CXP");
@@ -383,30 +384,97 @@ export async function listarAsociacionesOrigenGopLab(empresaId: number, ambito: 
   });
 }
 
-/** Registra la EVIDENCIA de ejecución/entrega/recepción/liquidación (insert-only). Debe corresponder al momento configurado. */
-export async function registrarEvidenciaGopLab(empresaId: number, ambito: AmbitoContable, x: { operacionId?: unknown; tipo?: unknown; referencia?: unknown }) {
-  const id = entero(x.operacionId, "operacionId"), referencia = texto(x.referencia, "Referencia de la evidencia", 120, 3);
+export const DOCUMENTOS_EVIDENCIA = ["OC_RECIBIDA", "TMS_FONDO", "FDL_FONDO"] as const;
+type DocEvid = { tipo: string; id: number };
+const d2 = (v: unknown) => new Decimal(String(v ?? "0")).toDecimalPlaces(2).toFixed(2);
+
+/** Documento económico verificable que ya existe en NOVALVION para el origen y el momento configurados (null si no hay uno acreditable). */
+async function candidatoEvidenciaTx(c: PoolConnection, empresaId: number, entidadId: number, op: { origenTipo: string; origenId: number | null }, momento: string): Promise<DocEvid | null> {
+  if (op.origenId == null) return null;
+  if (op.origenTipo === "COMPRAS_REQ" && momento === "RECEPCION") {
+    const [o] = await c.query<RowDataPacket[]>("SELECT id FROM cont_oc_lab WHERE empresa_id=? AND entidad_id=? AND requerimiento_id=? AND estado IN ('PARCIAL','RECIBIDA') ORDER BY id LIMIT 1", [empresaId, entidadId, op.origenId]);
+    return o[0] ? { tipo: "OC_RECIBIDA", id: Number(o[0].id) } : null;
+  }
+  if (op.origenTipo === "TMS_FONDO" && (momento === "LIQUIDACION" || momento === "ENTREGA")) {
+    const [f] = await c.query<RowDataPacket[]>("SELECT id FROM cont_fdl_lab WHERE empresa_id=? AND entidad_id=? AND solicitud_id=? AND estado IN ('ENTREGADO','LIQUIDADO','LIQUIDADO_PENDIENTE_REINTEGRO') ORDER BY id LIMIT 1", [empresaId, entidadId, op.origenId]).catch(e => { if ((e as { code?: string }).code === "ER_NO_SUCH_TABLE") return [[]] as unknown as [RowDataPacket[]]; throw e; });
+    if (f[0] && momento === "ENTREGA") return { tipo: "FDL_FONDO", id: Number(f[0].id) };
+    if (momento === "LIQUIDACION") return { tipo: "TMS_FONDO", id: op.origenId };
+  }
+  return null;
+}
+
+/** Valida el documento de evidencia: identificador, estado, importe y pertenencia (empresa/entidad fiscal). Devuelve el importe acreditado por el documento. */
+async function verificarDocumentoEvidenciaTx(c: PoolConnection, empresaId: number, entidadId: number, op: { origenTipo: string; origenId: number | null; monto: string }, momento: string, d: DocEvid, lock = "LOCK IN SHARE MODE"): Promise<string> {
+  const malo = (m: string, k = "EVIDENCIA_DOCUMENTO_INVALIDO") => err(m, k);
+  if (d.tipo === "OC_RECIBIDA") {
+    if (op.origenTipo !== "COMPRAS_REQ" || momento !== "RECEPCION") throw malo("La recepción de compras solo evidencia un requerimiento de Compras en el momento RECEPCION.");
+    const [o] = await c.query<RowDataPacket[]>("SELECT id, estado, requerimiento_id FROM cont_oc_lab WHERE empresa_id=? AND entidad_id=? AND id=? "+lock, [empresaId, entidadId, d.id]);
+    if (!o[0]) throw err("La orden de compra no existe en esta entidad fiscal.", "EVIDENCIA_DOCUMENTO_NO_ENCONTRADO", 404);
+    if (Number(o[0].requerimiento_id) !== op.origenId) throw malo("La orden de compra no pertenece al requerimiento de origen.");
+    if (!["PARCIAL", "RECIBIDA"].includes(String(o[0].estado))) throw malo(`La orden está ${o[0].estado}: sin recepción no hay evidencia de ejecución.`);
+    const [r] = await c.query<RowDataPacket[]>("SELECT CAST(COALESCE(SUM(l.recibido*l.precio_unitario),0) AS CHAR) v, (SELECT COUNT(*) FROM cont_oc_recepcion_lab x WHERE x.oc_id=? AND x.empresa_id=? AND x.entidad_id=?) n FROM cont_oc_linea_lab l WHERE l.oc_id=? AND l.empresa_id=? AND l.entidad_id=? "+lock, [d.id, empresaId, entidadId, d.id, empresaId, entidadId]);
+    if (!Number(r[0].n)) throw malo("La orden no tiene recepciones registradas.");
+    const v = d2(r[0].v); if (new Decimal(v).lt(op.monto)) throw malo(`El importe recibido (${v}) no cubre el de la operación (${op.monto}).`, "EVIDENCIA_IMPORTE_INSUFICIENTE");
+    return v;
+  }
+  if (d.tipo === "TMS_FONDO") {
+    if (op.origenTipo !== "TMS_FONDO" || momento !== "LIQUIDACION" || d.id !== op.origenId) throw malo("El fondo de evidencia debe ser el propio fondo de origen en el momento LIQUIDACION.");
+    const [f] = await c.query<RowDataPacket[]>("SELECT estado, liquidado_en, entidad_requirente_id, CAST(total AS CHAR) total FROM tms_solicitudes_fondo WHERE empresa_id=? AND id=? "+lock, [empresaId, d.id]);
+    if (!f[0]) throw err("El fondo no existe en esta empresa.", "EVIDENCIA_DOCUMENTO_NO_ENCONTRADO", 404);
+    if (String(f[0].estado) !== "Liquidada" || !f[0].liquidado_en) throw err("El fondo no está liquidado: su autorización no es un gasto devengado.", "EVIDENCIA_EJECUCION_REQUERIDA");
+    if (f[0].entidad_requirente_id != null && Number(f[0].entidad_requirente_id) !== entidadId) throw malo("El fondo pertenece a otra entidad fiscal.", "EVIDENCIA_OTRA_ENTIDAD");
+    const v = d2(f[0].total); if (new Decimal(v).lt(op.monto)) throw malo(`El importe del fondo (${v}) no cubre el de la operación (${op.monto}).`, "EVIDENCIA_IMPORTE_INSUFICIENTE");
+    return v;
+  }
+  if (d.tipo === "FDL_FONDO") {
+    if (op.origenTipo !== "TMS_FONDO" || !["ENTREGA", "LIQUIDACION"].includes(momento)) throw malo("El fondo de Tesorería solo evidencia un fondo TMS en los momentos ENTREGA o LIQUIDACION.");
+    const [f] = await c.query<RowDataPacket[]>("SELECT estado, solicitud_id, CAST(monto_entregado AS CHAR) ent, CAST(comprobado AS CHAR) comp FROM cont_fdl_lab WHERE empresa_id=? AND entidad_id=? AND id=? "+lock, [empresaId, entidadId, d.id]);
+    if (!f[0]) throw err("El fondo no existe en esta entidad fiscal.", "EVIDENCIA_DOCUMENTO_NO_ENCONTRADO", 404);
+    if (Number(f[0].solicitud_id) !== op.origenId) throw malo("El fondo de Tesorería no corresponde a la solicitud de origen.");
+    const ok = momento === "ENTREGA" ? ["ENTREGADO", "LIQUIDADO", "LIQUIDADO_PENDIENTE_REINTEGRO"] : ["LIQUIDADO", "LIQUIDADO_PENDIENTE_REINTEGRO"];
+    if (!ok.includes(String(f[0].estado))) throw malo(`El fondo está ${f[0].estado}: no acredita ${momento.toLowerCase()}.`);
+    const v = d2(momento === "ENTREGA" ? f[0].ent : f[0].comp); if (new Decimal(v).lt(op.monto)) throw malo(`El importe acreditado (${v}) no cubre el de la operación (${op.monto}).`, "EVIDENCIA_IMPORTE_INSUFICIENTE");
+    return v;
+  }
+  throw malo("Tipo de documento de evidencia no soportado.", "CAMPO_INVALIDO");
+}
+
+/**
+ * Registra la EVIDENCIA de ejecución/entrega/recepción/liquidación (insert-only). CIERRE-06: la evidencia es un DOCUMENTO ECONÓMICO VERIFICABLE de NOVALVION (documentoTipo + documentoId: recepción de Compras, fondo TMS liquidado
+ * o fondo de Tesorería); se valida identificador, estado, importe y pertenencia fiscal. Una referencia textual NO sustituye al documento: si existe un documento acreditable se exige; si no puede acreditarse la operación queda PENDIENTE.
+ */
+export async function registrarEvidenciaGopLab(empresaId: number, ambito: AmbitoContable, x: { operacionId?: unknown; tipo?: unknown; referencia?: unknown; documentoTipo?: unknown; documentoId?: unknown }) {
+  const id = entero(x.operacionId, "operacionId"), nota = x.referencia == null || x.referencia === "" ? null : texto(x.referencia, "Nota de la evidencia", 120, 3);
   return conTx(async c => {
     await exigirGestionTx(c, empresaId, ambito, "gestion"); await labTx(c);
     const { op, cfg } = await operacionBloqueada(c, empresaId, ambito.entidadId, id);
     const tipo = String(x.tipo ?? cfg.momento); if (tipo !== cfg.momento) throw err(`La evidencia debe corresponder al momento configurado (${cfg.momento}).`, "EVIDENCIA_NO_CORRESPONDE", 400);
     if (!["SOLICITADA", "AUTORIZADA", "EVENTO_CONFIRMADO"].includes(op.estado)) throw err(`La operación está ${op.estado}: no admite evidencia nueva.`, "ESTADO_INVALIDO");
-    const [e] = await c.query<RowDataPacket[]>("SELECT referencia FROM cont_gop_evidencia_lab WHERE empresa_id=? AND entidad_id=? AND operacion_id=? AND tipo=? FOR UPDATE", [empresaId, ambito.entidadId, id, tipo]);
-    if (e[0]) { if (String(e[0].referencia) === referencia) return { operacionId: id, tipo, repetido: true }; throw err("La operación ya tiene una evidencia distinta de este tipo (es inmutable).", "EVIDENCIA_EXISTENTE"); }
-    await c.execute("INSERT INTO cont_gop_evidencia_lab (empresa_id, entidad_id, operacion_id, tipo, referencia, registrado_por) VALUES (?,?,?,?,?,?)", [empresaId, ambito.entidadId, id, tipo, referencia, ambito.usuarioId]);
-    await hist(c, empresaId, ambito.entidadId, "OPERACION", id, "EVIDENCIA", ambito.usuarioId, { tipo, referencia });
-    return { operacionId: id, tipo, repetido: false };
+    const dt = x.documentoTipo == null || x.documentoTipo === "" ? null : String(x.documentoTipo);
+    if (dt == null) {
+      const cand = await candidatoEvidenciaTx(c, empresaId, ambito.entidadId, op, tipo);
+      if (cand) throw err(`Existe un documento verificable (${cand.tipo} #${cand.id}): la referencia textual no lo sustituye. Indica documentoTipo y documentoId.`, "EVIDENCIA_DOCUMENTO_VERIFICABLE_EXISTE");
+      throw err("No hay un documento económico acreditable para este origen y momento: la operación queda PENDIENTE (no se acepta evidencia escrita a mano).", "EVIDENCIA_NO_ACREDITABLE");
+    }
+    if (!(DOCUMENTOS_EVIDENCIA as readonly string[]).includes(dt)) throw err("Tipo de documento de evidencia no soportado.", "CAMPO_INVALIDO", 400);
+    const did = entero(x.documentoId, "documentoId");
+    const [e] = await c.query<RowDataPacket[]>("SELECT doc_tipo, doc_id FROM cont_gop_evidencia_lab WHERE empresa_id=? AND entidad_id=? AND operacion_id=? AND tipo=? FOR UPDATE", [empresaId, ambito.entidadId, id, tipo]);
+    if (e[0]) { if (e[0].doc_tipo === dt && Number(e[0].doc_id) === did) return { operacionId: id, tipo, repetido: true }; throw err("La operación ya tiene una evidencia distinta de este tipo (es inmutable).", "EVIDENCIA_EXISTENTE"); }
+    const importe = await verificarDocumentoEvidenciaTx(c, empresaId, ambito.entidadId, op, tipo, { tipo: dt, id: did }, "FOR UPDATE");
+    const [uso] = await c.query<RowDataPacket[]>("SELECT v.operacion_id FROM cont_gop_evidencia_lab v JOIN cont_gop_operacion_lab o ON o.id=v.operacion_id AND o.empresa_id=v.empresa_id WHERE v.empresa_id=? AND v.doc_tipo=? AND v.doc_id=? AND o.id<>? AND o.estado NOT IN ('RECHAZADA','REVERSADA') FOR UPDATE", [empresaId, dt, did, id]);
+    if (uso[0]) throw err("Ese documento ya evidencia otra operación (un documento no se consume dos veces).", "EVIDENCIA_DOCUMENTO_EN_USO");
+    await c.execute("INSERT INTO cont_gop_evidencia_lab (empresa_id, entidad_id, operacion_id, tipo, referencia, doc_tipo, doc_id, doc_importe, registrado_por) VALUES (?,?,?,?,?,?,?,?,?)", [empresaId, ambito.entidadId, id, tipo, nota ?? `${dt} #${did}`, dt, did, importe, ambito.usuarioId]);
+    await hist(c, empresaId, ambito.entidadId, "OPERACION", id, "EVIDENCIA", ambito.usuarioId, { tipo, documento: { tipo: dt, id: did, importe } });
+    return { operacionId: id, tipo, repetido: false, documentoTipo: dt, documentoId: did, importe };
   });
 }
 
-async function exigirEvidenciaEjecucionTx(c: PoolConnection, empresaId: number, entidadId: number, op: { id: number; origenTipo: string; origenId: number | null }, momento: string) {
+async function exigirEvidenciaEjecucionTx(c: PoolConnection, empresaId: number, entidadId: number, op: { id: number; origenTipo: string; origenId: number | null; monto: string }, momento: string) {
   if (!(ORIGENES_AUTORIZACION_SOLA as readonly string[]).includes(op.origenTipo)) return;
-  if (op.origenTipo === "TMS_FONDO" && momento === "LIQUIDACION") {   // la liquidación sale del propio módulo: el fondo debe estar LIQUIDADO
-    const [f] = await c.query<RowDataPacket[]>("SELECT estado, liquidado_en FROM tms_solicitudes_fondo WHERE empresa_id=? AND id=? LOCK IN SHARE MODE", [empresaId, op.origenId]);
-    if (!f[0] || String(f[0].estado) !== "Liquidada" || !f[0].liquidado_en) throw err("El fondo no está liquidado: su autorización no es un gasto devengado.", "EVIDENCIA_EJECUCION_REQUERIDA");
-  }
-  const [e] = await c.query<RowDataPacket[]>("SELECT id FROM cont_gop_evidencia_lab WHERE empresa_id=? AND entidad_id=? AND operacion_id=? AND tipo=? LIMIT 1 LOCK IN SHARE MODE", [empresaId, entidadId, op.id, momento]);
-  if (!e[0]) throw err(`Un ${op.origenTipo === "TMS_FONDO" ? "fondo autorizado" : "requerimiento autorizado"} no es un gasto devengado por su sola autorización: registra la evidencia de ${momento.toLowerCase()}.`, "EVIDENCIA_EJECUCION_REQUERIDA");
+  const [e] = await c.query<RowDataPacket[]>("SELECT doc_tipo, doc_id FROM cont_gop_evidencia_lab WHERE empresa_id=? AND entidad_id=? AND operacion_id=? AND tipo=? LIMIT 1 LOCK IN SHARE MODE", [empresaId, entidadId, op.id, momento]);
+  if (!e[0] || e[0].doc_tipo == null) throw err(`Un ${op.origenTipo === "TMS_FONDO" ? "fondo autorizado" : "requerimiento autorizado"} no es un gasto devengado por su sola autorización: registra la evidencia documental de ${momento.toLowerCase()}.`, "EVIDENCIA_EJECUCION_REQUERIDA");
+  // el documento se VUELVE a verificar al confirmar: si dejó de acreditar (fondo no liquidado, orden sin recepción, importe insuficiente) no hay devengo
+  await verificarDocumentoEvidenciaTx(c, empresaId, entidadId, op, momento, { tipo: String(e[0].doc_tipo), id: Number(e[0].doc_id) });
 }
 
 /** Facturas CxP (no anuladas) de la entidad que coinciden con las líneas de un requerimiento de Compras por proveedor + serie + número normalizados. */
@@ -418,5 +486,16 @@ export async function facturasCxpCoincidentesTx(c: PoolConnection, empresaId: nu
     const [f] = await c.query<RowDataPacket[]>("SELECT id FROM cxp_facturas WHERE empresa_id=? AND entidad_id=? AND proveedor_id=? AND serie_norm=? AND numero_norm=? AND estado_admin<>'ANULADA' LOCK IN SHARE MODE", [empresaId, entidadId, Number(l.proveedor_id), n.serie, n.numero]);
     for (const r of f) ids.add(Number(r.id));
   }
+  // Vínculo INEQUÍVOCO (no por coincidencia de texto): la factura enlazada por la orden de compra del requerimiento (cont_oc_factura_lab) es la misma obligación.
+  const [oc] = await c.query<RowDataPacket[]>("SELECT f.factura_id FROM cont_oc_factura_lab f JOIN cont_oc_lab o ON o.id=f.oc_id AND o.empresa_id=f.empresa_id AND o.entidad_id=f.entidad_id JOIN cxp_facturas x ON x.empresa_id=f.empresa_id AND x.entidad_id=f.entidad_id AND x.id=f.factura_id WHERE f.empresa_id=? AND f.entidad_id=? AND o.requerimiento_id=? AND x.estado_admin<>'ANULADA' LOCK IN SHARE MODE", [empresaId, entidadId, requerimientoId])
+    .catch(e => { if ((e as { code?: string }).code === "ER_NO_SUCH_TABLE") return [[]] as unknown as [RowDataPacket[]]; throw e; });
+  for (const r of oc) ids.add(Number(r.factura_id));
   return [...ids].sort((a, b) => a - b);
+}
+
+/** Duplicidad GOP ↔ fondos (Tesorería): un fondo TMS con entrega/liquidación vigente en el módulo de fondos NO se reconoce también como gasto operativo (y a la inversa en `solicitarEntregaFdlLab`). */
+export async function exigirSinFondoLiquidacionTx(c: PoolConnection, empresaId: number, entidadId: number, solicitudId: number) {
+  const [f] = await c.query<RowDataPacket[]>("SELECT id FROM cont_fdl_lab WHERE empresa_id=? AND entidad_id=? AND solicitud_id=? AND estado<>'LIQUIDACION_REVERSADA' LIMIT 1 LOCK IN SHARE MODE", [empresaId, entidadId, solicitudId])
+    .catch(e => { if ((e as { code?: string }).code === "ER_NO_SUCH_TABLE") return [[]] as unknown as [RowDataPacket[]]; throw e; });
+  if (f.length) throw err(`El fondo ya tiene un recorrido de entrega/liquidación por Tesorería (#${f[0].id}): reconocerlo también como gasto operativo duplicaría el registro.`, "DUPLICA_FONDO_LIQUIDACION");
 }

@@ -55,3 +55,10 @@ CREATE TRIGGER trg_gop_evidencia_sin_update BEFORE UPDATE ON cont_gop_evidencia_
 DROP TRIGGER IF EXISTS trg_gop_evidencia_sin_delete;
 CREATE TRIGGER trg_gop_evidencia_sin_delete BEFORE DELETE ON cont_gop_evidencia_lab FOR EACH ROW SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'la evidencia es insert-only';
 ALTER TABLE cont_gop_operacion_lab ADD COLUMN IF NOT EXISTS asociacion_id INT NULL;
+
+-- MIL-ACEL-CIERRE-06 P0-C: la evidencia de ejecución es un DOCUMENTO ECONÓMICO verificable (tipo + id + importe); un mismo documento no evidencia dos operaciones vigentes (el control está en el escritor, bajo bloqueo del documento).
+ALTER TABLE cont_gop_evidencia_lab ADD COLUMN IF NOT EXISTS doc_tipo VARCHAR(16) NULL;
+ALTER TABLE cont_gop_evidencia_lab ADD COLUMN IF NOT EXISTS doc_id INT NULL;
+ALTER TABLE cont_gop_evidencia_lab ADD COLUMN IF NOT EXISTS doc_importe DECIMAL(14,2) NULL;
+ALTER TABLE cont_gop_evidencia_lab ADD INDEX IF NOT EXISTS ix_gop_evid_doc (empresa_id, doc_tipo, doc_id);
+

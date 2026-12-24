@@ -116,6 +116,8 @@ export async function solicitarEntregaFdlLab(empresaId: number, ambito: AmbitoCo
     if (!s[0]) throw err("La solicitud de fondos no existe en esta empresa.", "SOLICITUD_NO_ENCONTRADA", 404);
     if (Number(s[0].entidad_requirente_id) !== ambito.entidadId) throw err("La solicitud de fondos pertenece a otra entidad fiscal.", "SOLICITUD_OTRA_ENTIDAD", 403);
     if (String(s[0].estado) !== "Autorizada") throw err(`La solicitud está ${s[0].estado}: solo una solicitud AUTORIZADA se entrega.`, "SOLICITUD_NO_AUTORIZADA");
+    const [gp] = await c.query<RowDataPacket[]>("SELECT id FROM cont_gop_operacion_lab WHERE empresa_id=? AND entidad_id=? AND origen_tipo='TMS_FONDO' AND origen_id=? AND estado IN ('EVENTO_CONFIRMADO','CONTABILIZADA') LIMIT 1 LOCK IN SHARE MODE", [empresaId, ambito.entidadId, solicitudId]).catch(e => { if ((e as { code?: string }).code === "ER_NO_SUCH_TABLE") return [[]] as unknown as [RowDataPacket[]]; throw e; });
+    if (gp.length) throw err(`La solicitud ya está reconocida como gasto operativo (#${gp[0].id}): entregarla por el módulo de fondos duplicaría el registro.`, "DUPLICA_GASTO_OPERATIVO");
     const monto = importe2(s[0].total, "Total de la solicitud"); if (new Decimal(monto).lte(0)) throw err("La solicitud no tiene total.", "SOLICITUD_SIN_TOTAL");
     const h = huella({ solicitudId, cuentaId, f, ref, monto, alt: cfg.alternativa });
     const [pv] = await c.query<RowDataPacket[]>("SELECT id, huella FROM cont_fdl_lab WHERE empresa_id=? AND (solicitud_id=? OR (entidad_id=? AND clave=?)) FOR UPDATE", [empresaId, solicitudId, ambito.entidadId, cl]);
