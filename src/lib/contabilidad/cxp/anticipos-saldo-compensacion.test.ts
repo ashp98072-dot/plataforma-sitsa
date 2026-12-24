@@ -8,6 +8,7 @@ it('suma notas y compensaciones vigentes al saldo utilizado por los escritores C
   const query = vi.fn(async (sql: string) => {
     if (sql.includes('cxp_nota_credito_lab')) return [[{ factura_id: 4, total: '50.00' }]];
     if (sql.includes('cxp_compensacion_aplicacion_lab')) return [[{ factura_id: 4, total: '400.00' }]];
+    if (sql.includes('cont_retc_lab')) return [[]];
     throw new Error('Consulta inesperada');
   });
   const saldo = await anticiposAplicadosLab({ query } as unknown as PoolConnection, 1, 10, [4]);
