@@ -1,0 +1,61 @@
+"use client";
+import { useEffect, useState } from "react";
+import { Aviso, CLASE_BOTON, CLASE_CAMPO, CLASE_TABLA, CLASE_TH } from "./tesoreria-comun";
+import { api, type ContextoLab } from "./lab-shell";
+
+/**
+ * Gastos operativos configurables (MIL-ACEL-CIERRE-03 J06/Q02/Q06, SOLO laboratorio): TMS, Flota, Compras, Reciclaje y Tarimas usan el mismo mecanismo.
+ * Una solicitud NO genera partida: se autoriza (otro usuario), se confirma el evento económico y solo entonces se contabiliza con el motor existente.
+ */
+type Cfg = { id: number; codigo: string; modulo: string; categoria: string; momento: string; rolDebe: string; rolHaber: string; requiereAutorizacion: boolean; estado: string; vigenteDesde: string | null; vigenteHasta: string | null; version: number };
+type Op = { id: number; configId: number; origenRef: string; descripcion: string; monto: string; estado: string; fechaEvento: string | null; eventoId: number | null; asientoId: number | null };
+type Lista = { aviso: string; configuraciones: Cfg[]; operaciones: Op[]; historial: { accion: string; refTipo: string; refId: number; usuarioId: number }[]; conciliacion: { contabilizado: string; mayorDebe: string; coincide: boolean } };
+const msg = (x: unknown) => (x as Error).message;
+const clave = () => `gop-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
+const MODULOS = ["TMS", "FLOTA", "COMPRAS", "RECICLAJE", "TARIMAS", "SINTETICO"], MOMENTOS = ["ENTREGA", "EJECUCION", "LIQUIDACION", "RECEPCION"];
+
+export function GopPanel({ ctx }: { ctx: ContextoLab }) {
+  const base = `${ctx.raiz}/operaciones/gastos-operativos`, [d, setD] = useState<Lista | null>(null), [error, setError] = useState(""), [ok, setOk] = useState("");
+  const [f, setF] = useState({ codigo: "", modulo: "TMS", categoria: "", momento: "EJECUCION", rolDebe: "GASTOS_OPERATIVOS", rolHaber: "OBLIGACIONES_OPERATIVAS", vigenteDesde: "", vigenteHasta: "" });
+  const [o, setO] = useState({ configId: "", origenRef: "", descripcion: "", monto: "" }), [fechas, setFechas] = useState<Record<number, string>>({}), [claveSol, setClaveSol] = useState(clave), [recarga, setRecarga] = useState(0);
+  useEffect(() => { api(`${base}?${ctx.q}`).then(r => setD(r as Lista)).catch(e => setError(msg(e))); }, [base, ctx.q, recarga]);
+  const post = (ruta: string, body: unknown, texto: string) => async () => { setError(""); setOk(""); try { await api(`${base}/${ruta}?${ctx.q}`, { method: "POST", body }); setOk(texto); setRecarga(n => n + 1); if (ruta === "operacion") setClaveSol(clave()); } catch (e) { setError(msg(e)); } };
+  return <div className="space-y-4"><Aviso error={error} ok={ok} />
+    <p role="note" data-testid="gop-aviso" className="font-semibold">Laboratorio con datos SINTÉTICOS: no define qué gastos reales se contabilizan. Toda configuración inicia DESHABILITADA; crear una solicitud no genera asientos.</p>
+    <section className="space-y-2 print:hidden"><h3 className="font-semibold">Configuración por entidad</h3>
+      <div className="flex flex-wrap items-end gap-2">
+        <label>Código <input data-testid="gop-codigo" className={CLASE_CAMPO} value={f.codigo} onChange={e => setF({ ...f, codigo: e.target.value.toUpperCase() })} /></label>
+        <label>Módulo <select data-testid="gop-modulo" className={CLASE_CAMPO} value={f.modulo} onChange={e => setF({ ...f, modulo: e.target.value })}>{MODULOS.map(m => <option key={m}>{m}</option>)}</select></label>
+        <label>Categoría <input data-testid="gop-categoria" className={CLASE_CAMPO} value={f.categoria} onChange={e => setF({ ...f, categoria: e.target.value })} /></label>
+        <label>Momento <select data-testid="gop-momento" className={CLASE_CAMPO} value={f.momento} onChange={e => setF({ ...f, momento: e.target.value })}>{MOMENTOS.map(m => <option key={m}>{m}</option>)}</select></label>
+        <label>Vigente desde <input data-testid="gop-desde" type="date" className={CLASE_CAMPO} value={f.vigenteDesde} onChange={e => setF({ ...f, vigenteDesde: e.target.value })} /></label>
+        <label>Vigente hasta <input data-testid="gop-hasta" type="date" className={CLASE_CAMPO} value={f.vigenteHasta} onChange={e => setF({ ...f, vigenteHasta: e.target.value })} /></label>
+        <button data-testid="gop-crear-config" className={CLASE_BOTON} disabled={!f.codigo || !f.categoria} onClick={post("config", { ...f, vigenteDesde: f.vigenteDesde || null, vigenteHasta: f.vigenteHasta || null, requiereAutorizacion: true }, "Configuración creada (deshabilitada)")}>Crear configuración</button>
+      </div>
+      <table className={CLASE_TABLA}><thead><tr>{["Código", "Módulo", "Categoría", "Momento", "Debe → Haber", "Vigencia", "Estado", ""].map(h => <th key={h} className={CLASE_TH}>{h}</th>)}</tr></thead>
+        <tbody>{(d?.configuraciones ?? []).map(c => <tr key={c.id} data-testid="gop-config">
+          <td>{c.codigo}</td><td>{c.modulo}</td><td>{c.categoria}</td><td>{c.momento}</td><td>{c.rolDebe} → {c.rolHaber}</td><td>{c.vigenteDesde ?? "—"} a {c.vigenteHasta ?? "—"}</td><td>{c.estado}</td>
+          <td>{c.estado === "DESHABILITADA" ? <button data-testid="gop-habilitar" className={CLASE_BOTON} onClick={post("config-estado", { configId: c.id, accion: "HABILITAR", version: c.version }, "Configuración habilitada")}>Habilitar</button>
+            : <button data-testid="gop-deshabilitar" className={CLASE_BOTON} onClick={post("config-estado", { configId: c.id, accion: "DESHABILITAR", version: c.version, motivo: "Deshabilitada desde la pantalla" }, "Configuración deshabilitada")}>Deshabilitar</button>}</td></tr>)}</tbody></table>
+    </section>
+    <section className="space-y-2 print:hidden"><h3 className="font-semibold">Operaciones</h3>
+      <div className="flex flex-wrap items-end gap-2">
+        <label>Configuración <select data-testid="gop-op-config" className={CLASE_CAMPO} value={o.configId} onChange={e => setO({ ...o, configId: e.target.value })}><option value="">—</option>{(d?.configuraciones ?? []).filter(c => c.estado === "HABILITADA").map(c => <option key={c.id} value={c.id}>{c.codigo}</option>)}</select></label>
+        <label>Origen <input data-testid="gop-op-origen" className={CLASE_CAMPO} value={o.origenRef} onChange={e => setO({ ...o, origenRef: e.target.value })} /></label>
+        <label>Descripción <input data-testid="gop-op-desc" className={CLASE_CAMPO} value={o.descripcion} onChange={e => setO({ ...o, descripcion: e.target.value })} /></label>
+        <label>Monto <input data-testid="gop-op-monto" inputMode="decimal" className={CLASE_CAMPO} value={o.monto} onChange={e => setO({ ...o, monto: e.target.value })} /></label>
+        <button data-testid="gop-solicitar" className={CLASE_BOTON} disabled={!o.configId || !o.origenRef || !o.descripcion || !o.monto} onClick={post("operacion", { configId: Number(o.configId), origenRef: o.origenRef, descripcion: o.descripcion, monto: o.monto, clave: claveSol }, "Operación registrada (sin asiento)")}>Registrar operación</button>
+      </div>
+      <table className={CLASE_TABLA}><thead><tr>{["Origen", "Descripción", "Monto", "Estado", "Fecha evento", "Asiento", "Acciones"].map(h => <th key={h} className={CLASE_TH}>{h}</th>)}</tr></thead>
+        <tbody>{(d?.operaciones ?? []).map(x => <tr key={x.id} data-testid="gop-operacion"><td>{x.origenRef}</td><td>{x.descripcion}</td><td>{x.monto}</td><td>{x.estado}</td><td>{x.fechaEvento ?? "—"}</td><td>{x.asientoId ?? "—"}</td>
+          <td className="space-x-1">
+            {x.estado === "SOLICITADA" && <button data-testid="gop-autorizar" className={CLASE_BOTON} onClick={post("autorizar", { operacionId: x.id, decision: "AUTORIZAR" }, "Operación autorizada")}>Autorizar</button>}
+            {(x.estado === "AUTORIZADA" || x.estado === "SOLICITADA") && <><input data-testid="gop-fecha-evento" type="date" aria-label="Fecha del evento económico" className={CLASE_CAMPO} value={fechas[x.id] ?? ""} onChange={e => setFechas({ ...fechas, [x.id]: e.target.value })} /><button data-testid="gop-confirmar" className={CLASE_BOTON} disabled={!fechas[x.id]} onClick={post("confirmar", { operacionId: x.id, fechaEvento: fechas[x.id] }, "Evento económico confirmado")}>Confirmar evento</button></>}
+            {x.estado === "EVENTO_CONFIRMADO" && <button data-testid="gop-contabilizar" className={CLASE_BOTON} onClick={post("contabilizar", { operacionId: x.id }, "Operación contabilizada")}>Contabilizar</button>}
+            {x.estado === "CONTABILIZADA" && <button data-testid="gop-reversar" className={CLASE_BOTON} onClick={post("reversar", { operacionId: x.id, fecha: x.fechaEvento, motivo: "Reverso desde la pantalla" }, "Operación reversada")}>Reversar</button>}
+          </td></tr>)}</tbody></table>
+    </section>
+    {d && <p data-testid="gop-conciliacion">Contabilizado {d.conciliacion.contabilizado} · Mayor (debe) {d.conciliacion.mayorDebe} · {d.conciliacion.coincide ? "concilia" : "NO concilia"}</p>}
+    <section><h3 className="font-semibold">Historial</h3><ul data-testid="gop-historial" className="text-sm">{(d?.historial ?? []).slice(0, 15).map((h, i) => <li key={i}>{h.refTipo} #{h.refId}: {h.accion} (u{h.usuarioId})</li>)}</ul></section>
+  </div>;
+}

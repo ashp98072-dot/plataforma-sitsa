@@ -2280,6 +2280,28 @@ try {
     await ctx93.close(); await ctxAdm.close();
   });
 
+  if (insumos.rec) await enSeccion('CIERRE-03 gastos operativos', async () => {
+    const cnt = async (t, w = '1=1') => Number((await qd(`SELECT COUNT(*) n FROM ${t} WHERE ${w}`))[0].n);
+    const ctxAdm = await browser.newContext(); await ctxAdm.addCookies([{ name: 'sitsa_session', value: await new SignJWT({ id: 91, username: 'u91', sessionId: crypto.randomUUID(), rol: 'Admin', accesoTodas: true, empresaId: 1, empresaSlug: 'qa', empresaNombre: 'Empresa sintética', authAt: now, lastActivityAt: now }).setProtectedHeader({ alg: 'HS256' }).setIssuedAt(now).setExpirationTime(now + 3600).sign(new TextEncoder().encode(secret)), url: BASE }]);
+    const pg = await ctxAdm.newPage();
+    await asegurar('/e/qa/contabilidad/operaciones'); await pg.goto(`${BASE}/e/qa/contabilidad/operaciones`, { waitUntil: 'domcontentloaded', timeout: T });
+    await pg.getByLabel('Entidad fiscal').selectOption(String(E)); await pg.getByRole('tab', { name: 'Gastos operativos' }).click({ timeout: 30000 });
+    await pg.getByTestId('gop-aviso').waitFor({ timeout: 60000 });
+    const as0 = await cnt('cont_asientos'), ev0 = await cnt('cont_eventos');
+    await pg.getByTestId('gop-codigo').fill('NAVGOP'); await pg.getByTestId('gop-categoria').fill('Mantenimiento sintético'); await pg.getByTestId('gop-modulo').selectOption('FLOTA');
+    await pg.getByTestId('gop-crear-config').click(); const fila = pg.getByTestId('gop-config').filter({ hasText: 'NAVGOP' }); await fila.waitFor({ timeout: 60000 });
+    check('CIERRE-03 J06: la configuración nueva inicia DESHABILITADA', /DESHABILITADA/.test(await fila.innerText()));
+    await fila.getByTestId('gop-habilitar').click(); await pg.getByTestId('gop-config').filter({ hasText: 'NAVGOP' }).getByTestId('gop-deshabilitar').waitFor({ timeout: 60000 });
+    await pg.getByTestId('gop-op-config').selectOption({ label: 'NAVGOP' }); await pg.getByTestId('gop-op-origen').fill('OT-NAV-1'); await pg.getByTestId('gop-op-desc').fill('Orden de mantenimiento sintética'); await pg.getByTestId('gop-op-monto').fill('120.00');
+    await pg.getByTestId('gop-solicitar').click(); const op = pg.getByTestId('gop-operacion').filter({ hasText: 'OT-NAV-1' }); await op.waitFor({ timeout: 60000 });
+    check('CIERRE-03 J06/Q02: registrar la operación NO genera evento ni asiento', /SOLICITADA/.test(await op.innerText()) && await cnt('cont_asientos') === as0 && await cnt('cont_eventos') === ev0, { as0 });
+    await op.getByTestId('gop-autorizar').click();
+    await pg.getByText(/segregaci|Quien solicita/i).first().waitFor({ timeout: 60000 });
+    check('CIERRE-03 J06: quien solicita no puede autorizar su propia operación (segregación)', /SOLICITADA/.test(await pg.getByTestId('gop-operacion').filter({ hasText: 'OT-NAV-1' }).innerText()));
+    check('CIERRE-03 J06: el historial de la configuración y la conciliación con el Mayor son visibles', /concilia/.test(await pg.getByTestId('gop-conciliacion').innerText()) && /CREAR/.test(await pg.getByTestId('gop-historial').innerText()));
+    await foto('cierre03-gastos-operativos'); await ctxAdm.close();
+  });
+
   if (G('contab')) {
   // Recorrido de CIERRE CONTABLE en la base consolidada: precierre desde la pantalla; período vacío y lejano para no alterar el resto de la prueba
   await page.goto(`${BASE}/e/qa/contabilidad/estados`, { waitUntil: 'domcontentloaded', timeout: T });

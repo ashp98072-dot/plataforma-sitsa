@@ -23,6 +23,7 @@ import { archivarPlantillaReporteLab, editarPlantillaReporteLab, ejecutarPlantil
 import { cambiarEstadoCatalogoInventarioLab, catalogoInventarioLab, crearItemInventarioLab, crearUbicacionInventarioLab, definirMetodoInventarioLab, entradaInventarioLab, existenciasInventarioLab, kardexInventarioLab, reversarMovimientoInventarioLab, salidaInventarioLab, trasladoInventarioLab } from "@/lib/contabilidad/inventario/inventario-lab";
 import { asociarOrigenDimensionLab, cambiarEstadoDimensionLab, crearDimensionLab, editarDimensionLab, listarDimensionesLab, retirarOrigenDimensionLab } from "@/lib/contabilidad/dimensiones/dimensiones-lab";
 import { csvRentabilidad, rentabilidadLab, xlsxRentabilidad } from "@/lib/contabilidad/rentabilidad/rentabilidad-lab";
+import { autorizarOperacionGopLab, cambiarEstadoConfigGopLab, confirmarEventoGopLab, contabilizarOperacionGopLab, crearConfigGopLab, editarConfigGopLab, listarGopLab, reversarOperacionGopLab, solicitarOperacionGopLab } from "@/lib/contabilidad/gastos-operativos/gastos-op-lab";
 import { consultarRecuperacionLab, recuperarCertificacionLab } from "@/lib/contabilidad/operaciones/recuperacion-lab";
 import { asociarEstablecimientoFacturaLab, cambiarEstadoEstablecimientoLab, consultarEstablecimientoFacturaLab, crearEstablecimientoLab, editarEstablecimientoLab, listarEstablecimientosLab } from "@/lib/facturacion/establecimientos-lab";
 import { cambiarEstadoRecurrenciaLab, crearRecurrenciaLab, generarBorradorPeriodoLab, ejecutarRecurrenciasLab, planificacionRecurrenciasLab, listarRecurrenciasLab, previsualizarPeriodoLab } from "../facturacion-recurrente-lab";
@@ -53,7 +54,7 @@ async function operacionesHttpUna(req: Request, slug: string, ruta: string[]): P
   if (g.error) { g.error.headers.set("Cache-Control", NO_STORE["Cache-Control"]); return g.error as NextResponse; }
   try {
     const sp = new URL(req.url).searchParams;
-    for (const k of sp.keys()) if (!["entidad", "tipo", "hasta", "linea", "desde", "proveedor", "corte", "moneda", "formato", "rol", "factura", "facturaId", "id", "estado", "q", "vigenteEn", "itemId", "ubicacionId", "page"].includes(k)) throw new AccesoContable("Parámetro no admitido.", 400);
+    for (const k of sp.keys()) if (!["entidad", "tipo", "hasta", "linea", "desde", "proveedor", "corte", "moneda", "formato", "rol", "factura", "facturaId", "id", "estado", "q", "vigenteEn", "itemId", "ubicacionId", "page", "configId"].includes(k)) throw new AccesoContable("Parámetro no admitido.", 400);
     const [a, b, c] = ruta;
     if (a === "catalogo" && m === "GET") return json({ catalogo: catalogoPublico() });
     const ambito = ambitoDesdeRequest(req, g.session), e = g.empresa.id;
@@ -206,6 +207,18 @@ async function operacionesHttpUna(req: Request, slug: string, ruta: string[]): P
       if (b === "estado" && m === "POST") return json(await cambiarEstadoEstablecimientoLab(e, ambito, await cuerpo(req) as never));
       if (b === "factura" && m === "POST") return json(await asociarEstablecimientoFacturaLab(e, ambito, await cuerpo(req) as never));
       if (b === "factura" && m === "GET") return json(await consultarEstablecimientoFacturaLab(e, ambito, Number(new URL(req.url).searchParams.get("facturaId"))));
+    }
+    // MIL-ACEL-CIERRE-03 P0-C/P1-B (J06/Q02/Q06): gastos operativos configurables (TMS, Flota, Compras, Reciclaje, Tarimas) → motor contable (laboratorio)
+    if (a === "gastos-operativos") {
+      if (!b && m === "GET") { const k = new URL(req.url).searchParams; return json(await listarGopLab(e, ambito, { estado: k.get("estado") ?? undefined, configId: k.get("configId") ? Number(k.get("configId")) : undefined })); }
+      if (b === "config" && m === "POST") return json(await crearConfigGopLab(e, ambito, await cuerpo(req)), 201);
+      if (b === "config-editar" && m === "POST") return json(await editarConfigGopLab(e, ambito, await cuerpo(req)));
+      if (b === "config-estado" && m === "POST") return json(await cambiarEstadoConfigGopLab(e, ambito, await cuerpo(req) as never));
+      if (b === "operacion" && m === "POST") return json(await solicitarOperacionGopLab(e, ambito, await cuerpo(req)), 201);
+      if (b === "autorizar" && m === "POST") return json(await autorizarOperacionGopLab(e, ambito, await cuerpo(req) as never));
+      if (b === "confirmar" && m === "POST") return json(await confirmarEventoGopLab(e, ambito, await cuerpo(req) as never));
+      if (b === "contabilizar" && m === "POST") return json(await contabilizarOperacionGopLab(e, ambito, await cuerpo(req) as never));
+      if (b === "reversar" && m === "POST") return json(await reversarOperacionGopLab(e, ambito, await cuerpo(req) as never));
     }
     // MIL-ACEL-CIERRE-03 P0-A: recuperación de certificación desde Contabilidad (certificador SIMULADO inyectado; laboratorio). Facturación no participa.
     if (a === "recuperacion-certificacion") {
