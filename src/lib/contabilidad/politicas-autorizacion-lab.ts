@@ -19,21 +19,26 @@ import { esLaboratorioTx } from "@/lib/contabilidad/motor";
 export class ErrorPolitica extends AccesoContable { constructor(message: string, readonly codigo: string, status = 409) { super(message, status); } }
 const err = (m: string, c: string, s = 409) => new ErrorPolitica(m, c, s);
 /** Operaciones con importe sobre las que una política puede exigir más autorizaciones (la validación está cableada en su escritor). */
-export const OPERACIONES_CON_IMPORTE = ["B14_AJUSTE", "F06_PAGO_AUTORIZAR", "C02_OC_AUTORIZAR", "GOP_CONTABILIZAR", "GOP_REVERSO", "FDL_ENTREGA", "FDL_REINTEGRO", "FDL_REVERSO", "RETC_REVERSO", "TES_DESEMBOLSO_AUTORIZAR", "TES_DESEMBOLSO_ANULAR"] as const;
+export const OPERACIONES_CON_IMPORTE = ["B14_AJUSTE", "F06_PAGO_AUTORIZAR", "C02_OC_AUTORIZAR", "GOP_CONTABILIZAR", "GOP_REVERSO", "FDL_ENTREGA", "FDL_REINTEGRO", "FDL_REVERSO", "RETC_REVERSO", "TES_DESEMBOLSO_AUTORIZAR", "TES_DESEMBOLSO_ANULAR", "NOTA_FISCAL_REVERSO"] as const;
+/** CIERRE-07 P1-A: operaciones SIN importe: la política se define por TIPO de operación (criterio 'OPERACION'), sin simular un importe Q0. NOTA_FISCAL_REVERSO admite ambos criterios (con importe acreditado y por tipo). */
+export const OPERACIONES_SIN_IMPORTE = ["CIERRE_CONTABLE", "REAPERTURA_CONTABLE", "NOTA_FISCAL_REVERSO", "A09_REVOCACION"] as const;
 const entero = (v: unknown, campo: string) => { const n = Number(v); if (!Number.isSafeInteger(n) || n < 1 || n > 2147483647) throw err(`${campo} inválido.`, "CAMPO_INVALIDO", 400); return n; };
 const imp = (v: unknown, campo: string, nulo = false) => { if (nulo && (v == null || v === "")) return null; const t = String(v ?? "").trim(); if (!/^\d{1,12}(\.\d{1,2})?$/.test(t)) throw err(`${campo} debe ser un importe con hasta 2 decimales.`, "IMPORTE_INVALIDO", 400); return new Decimal(t); };
 /** Compatibilidad EXCLUSIVA de perfiles de prueba restringidos identificados explícitamente (nunca una instalación consolidada). */
 export const perfilRestringidoSinPoliticas = () => process.env.MIL_PERFIL_RESTRINGIDO_SIN_POLITICAS === "SI";
 const labTx = async (c: PoolConnection) => { if (!(await esLaboratorioTx(c))) throw err("Funcionalidad de laboratorio: la base no está marcada como laboratorio.", "LABORATORIO_NO_DISPONIBLE", 403); };
 const hist = (c: PoolConnection, e: number, ent: number, id: number, accion: string, u: number, motivo: string | null, huella: string | null) => c.execute("INSERT INTO cont_politica_aut_hist_lab (politica_id, empresa_id, entidad_id, accion, usuario_id, motivo, huella) VALUES (?,?,?,?,?,?,?)", [id, e, ent, accion, u, motivo, huella]);
-type Pol = { id: number; operacion: string; desde: string; hasta: string | null; requeridas: number; version: number; estado: string; creadoPor: number; autorizadoPor: number | null; ratificada: false; nota: string | null };
-const COLS = "id, operacion, monto_desde, monto_hasta, autorizaciones_requeridas, version, estado, creado_por, autorizado_por, nota";
-const mapa = (x: RowDataPacket): Pol => ({ id: Number(x.id), operacion: String(x.operacion), desde: new Decimal(String(x.monto_desde)).toFixed(2), hasta: x.monto_hasta == null ? null : new Decimal(String(x.monto_hasta)).toFixed(2), requeridas: Number(x.autorizaciones_requeridas), version: Number(x.version), estado: String(x.estado), creadoPor: Number(x.creado_por), autorizadoPor: x.autorizado_por == null ? null : Number(x.autorizado_por), ratificada: false, nota: x.nota ?? null });
-export const huellaPolitica = (e: number, ent: number, p: Pol) => createHash("sha256").update(JSON.stringify(["A14_POLITICA_AUTORIZAR", e, ent, p.id, p.operacion, p.desde, p.hasta, p.requeridas, p.version])).digest("hex");
-const traslapa = (a: { desde: string; hasta: string | null }, b: { desde: string; hasta: string | null }) => new Decimal(a.desde).lt(b.hasta ?? "1e15") && new Decimal(b.desde).lt(a.hasta ?? "1e15");
+type Pol = { id: number; operacion: string; criterio?: "IMPORTE" | "OPERACION"; desde: string | null; hasta: string | null; requeridas: number; version: number; estado: string; creadoPor: number; autorizadoPor: number | null; ratificada: false; nota: string | null };
+const COLS = "id, operacion, criterio, monto_desde, monto_hasta, autorizaciones_requeridas, version, estado, creado_por, autorizado_por, nota";
+const mapa = (x: RowDataPacket): Pol => ({ id: Number(x.id), operacion: String(x.operacion), criterio: x.criterio === "OPERACION" ? "OPERACION" : "IMPORTE", desde: x.monto_desde == null ? null : new Decimal(String(x.monto_desde)).toFixed(2), hasta: x.monto_hasta == null ? null : new Decimal(String(x.monto_hasta)).toFixed(2), requeridas: Number(x.autorizaciones_requeridas), version: Number(x.version), estado: String(x.estado), creadoPor: Number(x.creado_por), autorizadoPor: x.autorizado_por == null ? null : Number(x.autorizado_por), ratificada: false, nota: x.nota ?? null });
+export const huellaPolitica = (e: number, ent: number, p: Pol) => createHash("sha256").update(JSON.stringify(p.criterio === "OPERACION" ? ["A14_POLITICA_AUTORIZAR", e, ent, p.id, p.operacion, "OPERACION", p.requeridas, p.version] : ["A14_POLITICA_AUTORIZAR", e, ent, p.id, p.operacion, p.desde, p.hasta, p.requeridas, p.version])).digest("hex");
+const traslapa = (a: { desde: string | null; hasta: string | null }, b: { desde: string | null; hasta: string | null }) => a.desde !== null && b.desde !== null && new Decimal(a.desde).lt(b.hasta ?? "1e15") && new Decimal(b.desde).lt(a.hasta ?? "1e15");
 
 export async function crearPoliticaLab(e: number, ambito: AmbitoContable, x: Record<string, unknown>) {
-  const operacion = String(x.operacion ?? ""); if (!(OPERACIONES_CON_IMPORTE as readonly string[]).includes(operacion)) throw err(`Operación sin validación de importe (${OPERACIONES_CON_IMPORTE.join(", ")}).`, "OPERACION_NO_SOPORTADA", 400);
+  const operacion = String(x.operacion ?? "");
+  if (x.criterio === "OPERACION") return crearPoliticaOperacionLab(e, ambito, operacion, x);
+  if (x.criterio != null && x.criterio !== "IMPORTE") throw err("Criterio de política desconocido (IMPORTE u OPERACION).", "CAMPO_INVALIDO", 400);
+  if (!(OPERACIONES_CON_IMPORTE as readonly string[]).includes(operacion)) throw err(`Operación sin validación de importe (${OPERACIONES_CON_IMPORTE.join(", ")}).`, "OPERACION_NO_SOPORTADA", 400);
   const desde = imp(x.montoDesde, "montoDesde")!, hasta = imp(x.montoHasta, "montoHasta", true), n = Number(x.autorizacionesRequeridas);
   if (!Number.isInteger(n) || n < 2 || n > 3) throw err("La política exige 2 o 3 autorizaciones: una sola es el mínimo existente y no se reduce.", "NIVELES_INVALIDOS", 400);
   if (hasta && hasta.lte(desde)) throw err("El rango de importes no es coherente.", "CAMPO_INVALIDO", 400);
@@ -43,6 +48,21 @@ export async function crearPoliticaLab(e: number, ambito: AmbitoContable, x: Rec
     const [r] = await c.execute<ResultSetHeader>("INSERT INTO cont_politica_aut_lab (empresa_id, entidad_id, operacion, monto_desde, monto_hasta, autorizaciones_requeridas, version, nota, creado_por) VALUES (?,?,?,?,?,?,?,?,?)", [e, ambito.entidadId, operacion, desde.toFixed(2), hasta ? hasta.toFixed(2) : null, n, Number(v[0].n), "Propuesta de laboratorio, pendiente de ratificación empresarial", ambito.usuarioId]);
     await hist(c, e, ambito.entidadId, Number(r.insertId), "CREAR", ambito.usuarioId, null, null);
     return { id: Number(r.insertId), version: Number(v[0].n), estado: "BORRADOR" as const };
+  });
+}
+
+/** CIERRE-07 P1-A: política por TIPO de operación (sin importe). Mismas garantías: BORRADOR → activación por otra persona con A15, N de 2 a 3, historial inmutable; nunca reduce el mínimo ni concede permisos. */
+async function crearPoliticaOperacionLab(e: number, ambito: AmbitoContable, operacion: string, x: Record<string, unknown>) {
+  if (!(OPERACIONES_SIN_IMPORTE as readonly string[]).includes(operacion)) throw err(`Operación sin criterio por tipo (${OPERACIONES_SIN_IMPORTE.join(", ")}).`, "OPERACION_NO_SOPORTADA", 400);
+  if (x.montoDesde != null && x.montoDesde !== "" || x.montoHasta != null && x.montoHasta !== "") throw err("Una política por tipo de operación no admite rangos de importe (no se simula un importe).", "CAMPO_INVALIDO", 400);
+  const n = Number(x.autorizacionesRequeridas);
+  if (!Number.isInteger(n) || n < 2 || n > 3) throw err("La política exige 2 o 3 autorizaciones: una sola es el mínimo existente y no se reduce.", "NIVELES_INVALIDOS", 400);
+  return conTx(async c => {
+    await exigirGestionTx(c, e, ambito, "gestion"); await labTx(c);
+    const [v] = await c.query<RowDataPacket[]>("SELECT COALESCE(MAX(version),0)+1 n FROM cont_politica_aut_lab WHERE empresa_id=? AND entidad_id=? AND operacion=? AND criterio='OPERACION' FOR UPDATE", [e, ambito.entidadId, operacion]);
+    const [r] = await c.execute<ResultSetHeader>("INSERT INTO cont_politica_aut_lab (empresa_id, entidad_id, operacion, criterio, monto_desde, monto_hasta, autorizaciones_requeridas, version, nota, creado_por) VALUES (?,?,?,'OPERACION',NULL,NULL,?,?,?,?)", [e, ambito.entidadId, operacion, n, Number(v[0].n), x.nota == null ? null : String(x.nota).slice(0, 200), ambito.usuarioId]);
+    await hist(c, e, ambito.entidadId, Number(r.insertId), "CREAR", ambito.usuarioId, null, null);
+    return { id: Number(r.insertId), version: Number(v[0].n), estado: "BORRADOR" as const, criterio: "OPERACION" as const };
   });
 }
 
@@ -71,6 +91,8 @@ export async function activarPoliticaLab(e: number, ambito: AmbitoContable, x: {
     if (por === p.creadoPor) throw err("Quien propone la política no puede activarla.", "AUTORIZADOR_NO_INDEPENDIENTE", 403);
     const [vig] = await c.query<RowDataPacket[]>(`SELECT ${COLS} FROM cont_politica_aut_lab WHERE empresa_id=? AND entidad_id=? AND operacion=? AND estado='VIGENTE' FOR UPDATE`, [e, ambito.entidadId, p.operacion]);
     for (const o of vig.map(mapa)) {
+      if (o.criterio !== p.criterio) continue;   // los criterios por importe y por tipo coexisten: se aplica el más exigente
+      if (p.criterio === "OPERACION") { await c.execute("UPDATE cont_politica_aut_lab SET estado='REVOCADA' WHERE id=?", [o.id]); await hist(c, e, ambito.entidadId, o.id, "REEMPLAZAR", ambito.usuarioId, `Reemplazada por la versión ${p.version}`, null); continue; }
       if (!traslapa(o, p)) continue;
       if (o.desde === p.desde) { await c.execute("UPDATE cont_politica_aut_lab SET estado='REVOCADA' WHERE id=?", [o.id]); await hist(c, e, ambito.entidadId, o.id, "REEMPLAZAR", ambito.usuarioId, `Reemplazada por la versión ${p.version}`, null); continue; }
       throw err(`El rango se solapa con la política #${o.id} vigente.`, "RANGO_SOLAPADO");
@@ -102,10 +124,47 @@ export async function exigirPoliticaTx(c: PoolConnection, e: number, ent: number
   // FALLA SEGURA: sin la tabla de políticas (errno 1146) solo un perfil de pruebas RESTRINGIDO explícito (MIL_PERFIL_RESTRINGIDO_SIN_POLITICAS=SI) conserva el mínimo anterior; cualquier otra instalación (consolidada) rechaza la operación.
   const [rows] = await c.query<RowDataPacket[]>(`SELECT ${COLS} FROM cont_politica_aut_lab WHERE empresa_id=? AND entidad_id=? AND operacion=? AND estado='VIGENTE' AND monto_desde<=? AND (monto_hasta IS NULL OR ?<monto_hasta) ORDER BY monto_desde DESC LIMIT 1 LOCK IN SHARE MODE`, [e, ent, operacion, importe.toFixed(2), importe.toFixed(2)]).catch((x: { errno?: number }) => { if (x?.errno === 1146) { if (perfilRestringidoSinPoliticas()) return [[] as RowDataPacket[]] as unknown as [RowDataPacket[]]; throw err("El esquema está incompleto: falta la tabla de políticas de autorización. La operación se rechaza por seguridad (sin consumir autorizaciones).", "ESQUEMA_POLITICAS_INCOMPLETO", 500); } throw x; });
   if (!rows[0]) return { aplicada: false as const };
-  const pol = mapa(rows[0]), faltan = pol.requeridas - 1;
+  return aplicarPoliticaTx(c, e, ent, operacion, mapa(rows[0]), ctx);
+}
+
+/** CIERRE-07 P1-A: política por TIPO de operación (criterio 'OPERACION'); mismo contrato que `exigirPoliticaTx` pero sin importe. Falla segura idéntica ante tabla/columna ausentes. */
+export async function exigirPoliticaOperacionTx(c: PoolConnection, e: number, ent: number, operacion: OperacionAut, ctx: { primario: number | null; preparadorId: number; huella: string; extras: unknown; participantes?: number[] }) {
+  const [rows] = await c.query<RowDataPacket[]>(`SELECT ${COLS} FROM cont_politica_aut_lab WHERE empresa_id=? AND entidad_id=? AND operacion=? AND criterio='OPERACION' AND estado='VIGENTE' ORDER BY version DESC LIMIT 1 LOCK IN SHARE MODE`, [e, ent, operacion])
+    .catch((x: { errno?: number }) => { if (x?.errno === 1146 || x?.errno === 1054) { if (perfilRestringidoSinPoliticas()) return [[] as RowDataPacket[]] as unknown as [RowDataPacket[]]; throw err("El esquema está incompleto: falta la tabla/columna de políticas de autorización. La operación se rechaza por seguridad (sin consumir autorizaciones).", "ESQUEMA_POLITICAS_INCOMPLETO", 500); } throw x; });
+  if (!rows[0]) return { aplicada: false as const };
+  return aplicarPoliticaTx(c, e, ent, operacion, mapa(rows[0]), ctx);
+}
+/** Variante con autorización ligada al contenido (como `exigirPoliticaContenidoTx`): consume la primaria y las adicionales en la misma transacción. */
+export async function exigirPoliticaOperacionContenidoTx(c: PoolConnection, e: number, ent: number, usuarioId: number, operacion: OperacionAut, huella: string, x: { autorizacionId?: unknown; autorizacionesAdicionales?: unknown }) {
+  const ctx = (primario: number | null) => ({ primario, preparadorId: usuarioId, huella, extras: x.autorizacionesAdicionales });
+  try { return await exigirPoliticaOperacionTx(c, e, ent, operacion, ctx(null)); }
+  catch (er) {
+    if ((er as { codigo?: string }).codigo !== "POLITICA_REQUIERE_AUTORIZACION_CONTENIDO") throw er;
+    const id = Number(x.autorizacionId); if (!Number.isSafeInteger(id) || id < 1) throw er;
+    const por = await consumirAutorizacionTx(c, e, ent, id, operacion, huella, usuarioId);
+    return exigirPoliticaOperacionTx(c, e, ent, operacion, ctx(por));
+  }
+}
+
+/**
+ * CIERRE-07 P1-A: operaciones con importe Y por tipo a la vez (NOTA_FISCAL_REVERSO): se aplica la política MÁS EXIGENTE de las vigentes (por importe y por tipo) UNA sola vez,
+ * de modo que las autorizaciones adicionales se consumen una vez. `importe` null = solo criterio por tipo.
+ */
+export async function exigirPoliticaCombinadaTx(c: PoolConnection, e: number, ent: number, operacion: OperacionAut, importe: Decimal | null, ctx: { primario: number | null; preparadorId: number; huella: string; extras: unknown; participantes?: number[] }) {
+  const falla = (x: { errno?: number }) => { if (x?.errno === 1146 || x?.errno === 1054) { if (perfilRestringidoSinPoliticas()) return [[] as RowDataPacket[]] as unknown as [RowDataPacket[]]; throw err("El esquema está incompleto: falta la tabla/columna de políticas de autorización. La operación se rechaza por seguridad (sin consumir autorizaciones).", "ESQUEMA_POLITICAS_INCOMPLETO", 500); } throw x; };
+  const candidatas: Pol[] = [];
+  if (importe) { const [r] = await c.query<RowDataPacket[]>(`SELECT ${COLS} FROM cont_politica_aut_lab WHERE empresa_id=? AND entidad_id=? AND operacion=? AND criterio='IMPORTE' AND estado='VIGENTE' AND monto_desde<=? AND (monto_hasta IS NULL OR ?<monto_hasta) ORDER BY monto_desde DESC LIMIT 1 LOCK IN SHARE MODE`, [e, ent, operacion, importe.toFixed(2), importe.toFixed(2)]).catch(falla); if (r[0]) candidatas.push(mapa(r[0])); }
+  { const [r] = await c.query<RowDataPacket[]>(`SELECT ${COLS} FROM cont_politica_aut_lab WHERE empresa_id=? AND entidad_id=? AND operacion=? AND criterio='OPERACION' AND estado='VIGENTE' ORDER BY version DESC LIMIT 1 LOCK IN SHARE MODE`, [e, ent, operacion]).catch(falla); if (r[0]) candidatas.push(mapa(r[0])); }
+  if (!candidatas.length) return { aplicada: false as const };
+  const pol = candidatas.reduce((a, b) => (b.requeridas > a.requeridas ? b : a));
+  return aplicarPoliticaTx(c, e, ent, operacion, pol, ctx);
+}
+
+async function aplicarPoliticaTx(c: PoolConnection, e: number, ent: number, operacion: OperacionAut, pol: Pol, ctx: { primario: number | null; preparadorId: number; huella: string; extras: unknown; participantes?: number[] }) {
+  const faltan = pol.requeridas - 1;
   if (ctx.primario === null) throw err(`La política #${pol.id} exige autorizaciones ligadas al contenido (A15) para este importe: la vía sin autorización por contenido no cumple.`, "POLITICA_REQUIERE_AUTORIZACION_CONTENIDO", 409);
   const ids = ctx.extras == null ? [] : Array.isArray(ctx.extras) ? ctx.extras : [ctx.extras];
-  if (ids.length !== faltan) throw err(`La política #${pol.id} (v${pol.version}) exige ${pol.requeridas} autorizaciones distintas para importes desde Q${pol.desde}${pol.hasta ? ` hasta Q${pol.hasta}` : ""}: faltan ${Math.max(0, faltan - ids.length)} (se enviaron ${ids.length}, se esperaban ${faltan} adicionales).`, "POLITICA_REQUIERE_AUTORIZACIONES", 409);
+  if (ids.length !== faltan) throw err(`La política #${pol.id} (v${pol.version}) exige ${pol.requeridas} autorizaciones distintas ${pol.criterio === "OPERACION" ? "para esta operación" : `para importes desde Q${pol.desde}${pol.hasta ? ` hasta Q${pol.hasta}` : ""}`}: faltan ${Math.max(0, faltan - ids.length)} (se enviaron ${ids.length}, se esperaban ${faltan} adicionales).`, "POLITICA_REQUIERE_AUTORIZACIONES", 409);
   const vistos = new Set<number>([ctx.primario, ...(ctx.participantes ?? [])]);
   for (const raw of ids) {
     const por = await consumirAutorizacionTx(c, e, ent, entero(raw, "autorización adicional"), operacion, ctx.huella, ctx.preparadorId);

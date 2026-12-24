@@ -23,6 +23,6 @@ export async function GET(req:Request,ctx:Contexto){
 export async function POST(req:Request,ctx:Contexto){
  const g=await requireTenantCxc((await ctx.params).slug,'cxc_cobros','editar');if(g.error)return g.error;
  try{const entidad=ambitoDesdeRequest(req,g.session).entidadId,b=await req.json();if(!b||typeof b!=='object'||Array.isArray(b))throw new ErrorCobro('Solicitud invalida.',400,'DATOS_INVALIDOS');
-  const r=await aplicarEfectoNotaLab(g.empresa.id,{entidadId:entidad,usuarioId:g.session.id,admin:false},b.efectoId,g.session.username,{autorizacionId:b.autorizacionId});return NextResponse.json(r,{status:r.repetido?200:201,headers});
+  const r=await aplicarEfectoNotaLab(g.empresa.id,{entidadId:entidad,usuarioId:g.session.id,admin:false},b.efectoId,g.session.username,{autorizacionId:b.autorizacionId,autorizacionesAdicionales:b.autorizacionesAdicionales});return NextResponse.json(r,{status:r.repetido?200:201,headers});
  }catch(e){return error(e);}
 }

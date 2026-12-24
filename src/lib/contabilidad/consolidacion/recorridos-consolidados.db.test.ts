@@ -51,7 +51,7 @@ import { guardarCondicion } from "@/lib/contabilidad/cxc/condiciones";
 import { confirmarIngresoBancario, anularConfirmacionBancaria } from "@/lib/facturacion/confirmaciones-bancarias";
 import { anularReglaFiscalLab, aplicacionesDocumentoLab, autorizarReglaFiscalLab, crearReglaFiscalLab, fijarExigenciaReglaLab, huellaReglaParaAutorizar, listarReglasFiscalesLab, prevalidarReglasLab, revocarReglaFiscalLab } from "@/lib/contabilidad/reglas-fiscales-lab";
 import { anularConstanciaLab, conciliarConstanciasLab, descargarConstanciaLab, emitirConstanciaLab, listarConstanciasLab } from "@/lib/contabilidad/constancias-retencion-lab";
-import { activarPoliticaLab, crearPoliticaLab, huellaPolitica, huellaPoliticaParaAutorizar, listarPoliticasLab, revocarPoliticaLab } from "@/lib/contabilidad/politicas-autorizacion-lab";
+import { activarPoliticaLab, crearPoliticaLab, exigirPoliticaCombinadaTx, huellaPolitica, huellaPoliticaParaAutorizar, listarPoliticasLab, revocarPoliticaLab } from "@/lib/contabilidad/politicas-autorizacion-lab";
 import { diagnosticarSegregacionLab } from "@/lib/contabilidad/segregacion-diagnostico-lab";
 import { aprobarBorradorPartidaLab, cambiarEstadoPartidaRecurrenteLab, crearPartidaRecurrenteLab, descartarBorradorPartidaLab, generarBorradorPartidaLab, listarPartidasRecurrentesLab } from "@/lib/contabilidad/partidas-recurrentes-lab";
 import { consultaFinancieraCajaLab, desvincularOrigenCajaLab, vincularOrigenCajaLab } from "@/lib/contabilidad/caja-chica-vinculos-lab";
@@ -81,7 +81,7 @@ import type { FormatoNeutro } from "@/lib/contabilidad/migracion/formatos-neutro
 import { cobrarAbiertoLab, reversarCobroAbiertoLab } from "@/lib/contabilidad/cxc/cobros-abiertos-lab";
 import { consultarCxcAbiertosTx } from "@/lib/contabilidad/cxc/abiertos-neutros-lab";
 import { estadoCuentaLab } from "@/lib/contabilidad/cxc/estado-cuenta-lab";
-import { cerrarMes, precierre, revertirCierre } from "@/lib/contabilidad/cierre-contable";
+import { cerrarMes, huellaCierreContable, huellaReaperturaContable, precierre, revertirCierre } from "@/lib/contabilidad/cierre-contable";
 import { generarEstado, verificarEstado } from "@/lib/contabilidad/estados/estados";
 import * as N from "@/lib/facturacion/notas-fiscales-lab";
 import { aplicarEfectoNotaLab } from "@/lib/contabilidad/cxc/efectos-notas-lab";
@@ -6417,6 +6417,85 @@ describe.skipIf(!habilitado)("MIL-CONSOL-01 E: recorridos de negocio sobre el es
     expect(asientos0).toBeLessThan(antes.a); expect(eventos0).toBeLessThan(antes.e);
     // 7. Aislamiento: la entidad B no refleja los pagos de la A
     const pB = await proveedoresVsMayor(1, CB); expect(pB.pagos.pagos.some(x => [adm.id].includes(x.pagoId) && x.proveedorId === 5 && x.monto === "400.00")).toBe(false);
+  }, 120000);
+
+  it("P1-A (MIL-ACEL-CIERRE-07): políticas por TIPO de operación (sin importe) para cierre y reapertura contable, reversión de notas y revocación sensible — autorización independiente, huella completa, uso único, revocación, rollback, historial y sin simular importes", async () => {
+    const CA92p = { entidadId: 10, usuarioId: 92, admin: false }, CA94p = { ...CA, usuarioId: 94 };
+    const cod = async (p: Promise<unknown>) => { const e = await p.then(() => null, x => x); expect(e, "debía rechazar").not.toBeNull(); return (e as { codigo?: string; message?: string }).codigo ?? (e as Error).message; };
+    const polTipo = async (operacion: string, req: number) => { const p = await crearPoliticaLab(1, CA, { operacion, criterio: "OPERACION", autorizacionesRequeridas: req, nota: "Propuesta sintética CIERRE-07" }); const au = (await emitirAutorizacionContenidoLab(1, CA92p, "A14_POLITICA_AUTORIZAR", await huellaPoliticaParaAutorizar(1, CA92p, p.id))).autorizacionId; await activarPoliticaLab(1, CA, { politicaId: p.id, autorizacionId: au }); return p.id as number; };
+    const rg = { desde: "2027-02-01", hasta: "2027-02-28" }, rg2 = { desde: "2027-03-01", hasta: "2027-03-31" };
+    const nCierres = async (r = rg) => conteo("cont_cierres", `empresa_id=1 AND entidad_id=10 AND tipo='MENSUAL' AND desde='${r.desde}' AND activo=1`);
+    const aut = async (a: typeof CA, op: string, h: string) => (await emitirAutorizacionContenidoLab(1, a, op, h)).autorizacionId;
+    // 0. Validaciones de creación: sin importe simulado, solo operaciones con criterio por tipo y 2 o 3 niveles
+    expect(await cod(crearPoliticaLab(1, CA, { operacion: "CIERRE_CONTABLE", criterio: "OPERACION", montoDesde: "0", autorizacionesRequeridas: 2 }))).toBe("CAMPO_INVALIDO");
+    expect(await cod(crearPoliticaLab(1, CA, { operacion: "B14_AJUSTE", criterio: "OPERACION", autorizacionesRequeridas: 2 }))).toBe("OPERACION_NO_SOPORTADA");
+    expect(await cod(crearPoliticaLab(1, CA, { operacion: "CIERRE_CONTABLE", criterio: "OPERACION", autorizacionesRequeridas: 1 }))).toBe("NIVELES_INVALIDOS");
+    expect(await cod(crearPoliticaLab(1, CA, { operacion: "CIERRE_CONTABLE", criterio: "IMPORTE", montoDesde: "0", autorizacionesRequeridas: 2 }))).toBe("OPERACION_NO_SOPORTADA");   // por importe solo las operaciones con importe
+    expect(await cod(crearPoliticaLab(1, { ...CA, usuarioId: 93 }, { operacion: "CIERRE_CONTABLE", criterio: "OPERACION", autorizacionesRequeridas: 2 }))).toBeTruthy();   // sin permiso de gestión/B1
+    // 1. Sin política vigente rige el mínimo propio (HTTP incluido): se cierra y se reabre sin autorizaciones adicionales
+    const sin = await q("SELECT c.id, c.tipo FROM cont_cuentas c WHERE c.empresa_id=1 AND c.entidad_id=10 AND NOT EXISTS (SELECT 1 FROM cont_estado_clasificacion k WHERE k.empresa_id=1 AND k.entidad_id=10 AND k.cuenta_id=c.id)");
+    if (sin.length) await guardarClasificacion(1, "t", CA, sin.map(c => ({ cuentaId: Number(c.id), grupo: c.tipo === "Pasivo" ? "PASIVO" : c.tipo === "Ingreso" ? "INGRESO" : c.tipo === "Gasto" ? "GASTO" : "ACTIVO", seccion: "Corriente", ...(c.tipo === "Ingreso" || c.tipo === "Gasto" ? { flujoCategoria: "OPERACION" } : {}) })));
+    expect((await precierre(1, 10, { tipo: "MENSUAL", ...rg })).bloqueantes, "precierre P1-A").toEqual([]);
+    const c0 = await cerrarMes(1, "u91", CA, { ...rg, aplicarPoliticaAut: true }); expect(c0.estado).toBe("EJECUTADO");
+    expect((await revertirCierre(1, "u91", CA, Number(c0.id), "Reapertura sin política", { aplicarPoliticaAut: true })).estado).toBe("REVERTIDO");
+    // 2. Política de cierre y de reapertura (por tipo, 2 autorizaciones); persistida con criterio OPERACION y SIN importes
+    const pc = await polTipo("CIERRE_CONTABLE", 2), pr = await polTipo("REAPERTURA_CONTABLE", 2);
+    expect((await q("SELECT criterio, monto_desde md, monto_hasta mh, estado, ratificada FROM cont_politica_aut_lab WHERE id=?", [pc]))[0]).toMatchObject({ criterio: "OPERACION", md: null, mh: null, estado: "VIGENTE", ratificada: 0 });
+    await expect(b.pool.query("UPDATE cont_politica_aut_lab SET autorizaciones_requeridas=3, criterio='IMPORTE' WHERE id=?", [pc])).resolves.toBeTruthy();   // el contenido es inmutable: el trigger restaura
+    expect((await q("SELECT criterio, autorizaciones_requeridas n FROM cont_politica_aut_lab WHERE id=?", [pc]))[0]).toMatchObject({ criterio: "OPERACION", n: 2 });
+    await expect(b.pool.query("UPDATE cont_politica_aut_hist_lab SET motivo='x' WHERE politica_id=?", [pc])).rejects.toBeTruthy();   // historial inmutable
+    const lp = (await listarPoliticasLab(1, CA)).politicas.find(x => x.id === pc)!; expect(lp).toMatchObject({ operacion: "CIERRE_CONTABLE", criterio: "OPERACION", desde: null, hasta: null, requeridas: 2, estado: "VIGENTE" });
+    // 3. Cierre con política: sin autorización → rechazo íntegro (nada se crea ni consume)
+    expect(await cod(cerrarMes(1, "u91", CA, { ...rg, aplicarPoliticaAut: true }))).toBe("POLITICA_REQUIERE_AUTORIZACION_CONTENIDO"); expect(await nCierres()).toBe(0);
+    const hC = huellaCierreContable(1, 10, "MENSUAL", rg.desde, rg.hasta), hOtro = huellaCierreContable(1, 10, "MENSUAL", rg2.desde, rg2.hasta);
+    const a94 = await aut(CA94p, "CIERRE_CONTABLE", hC), a92 = await aut(CA92p, "CIERRE_CONTABLE", hC), aAjena = await aut(CA92p, "CIERRE_CONTABLE", hOtro), a91 = await aut(CA, "CIERRE_CONTABLE", hC);
+    expect(await cod(cerrarMes(1, "u91", CA, { ...rg, aplicarPoliticaAut: true, autorizacionId: a94 }))).toBeTruthy();   // faltan las autorizaciones adicionales
+    expect(await cod(cerrarMes(1, "u91", CA, { ...rg, aplicarPoliticaAut: true, autorizacionId: a94, autorizacionesAdicionales: [aAjena] }))).toBeTruthy();   // contenido de otro mes
+    expect(await cod(cerrarMes(1, "u91", CA, { ...rg, aplicarPoliticaAut: true, autorizacionId: a94, autorizacionesAdicionales: [a91] }))).toBeTruthy();   // quien prepara no autoriza
+    expect(await cod(cerrarMes(1, "u91", CA, { ...rg, aplicarPoliticaAut: true, autorizacionId: a94, autorizacionesAdicionales: [a94] }))).toBeTruthy();   // misma persona dos veces
+    expect(await nCierres()).toBe(0);
+    const est = async (id: number) => String((await listarAutorizacionesContenidoLab(1, CA94p)).find(x => x.id === id)?.estado ?? (await listarAutorizacionesContenidoLab(1, CA92p)).find(x => x.id === id)?.estado);
+    expect(await est(a94)).toBe("VIGENTE"); expect(await est(a92)).toBe("VIGENTE");   // lo fallido no consume
+    // revocación efectiva: una autorización revocada ya no sirve
+    expect(await revocarAutorizacionContenidoLab(1, CA92p, a92)).toMatchObject({ estado: "REVOCADA" });
+    expect(await cod(cerrarMes(1, "u91", CA, { ...rg, aplicarPoliticaAut: true, autorizacionId: a94, autorizacionesAdicionales: [a92] }))).toBeTruthy(); expect(await nCierres()).toBe(0);
+    const a92b = await aut(CA92p, "CIERRE_CONTABLE", hC);
+    // cumplida la política: se cierra UNA vez aunque se reintente simultáneamente; ambas autorizaciones se consumen
+    const rs = await Promise.allSettled([1, 2].map(() => cerrarMes(1, "u91", CA, { ...rg, aplicarPoliticaAut: true, autorizacionId: a94, autorizacionesAdicionales: [a92b] })));
+    expect(rs.filter(x => x.status === "fulfilled").length).toBeGreaterThanOrEqual(1); expect(await nCierres()).toBe(1);
+    expect(await est(a94)).toBe("CONSUMIDA"); expect(await est(a92b)).toBe("CONSUMIDA");
+    const cid = Number((await q("SELECT id FROM cont_cierres WHERE empresa_id=1 AND entidad_id=10 AND tipo='MENSUAL' AND desde=? AND activo=1", [rg.desde]))[0].id);
+    // una autorización consumida no se reutiliza para otro cierre
+    expect(await cod(cerrarMes(1, "u91", CA, { ...rg2, aplicarPoliticaAut: true, autorizacionId: a94, autorizacionesAdicionales: [a92b] }))).toBeTruthy(); expect(await nCierres(rg2)).toBe(0);
+    // 4. Reapertura con política: el MOTIVO forma parte del contenido autorizado
+    const motivo = "Reapertura autorizada por política de tipo";
+    expect(await cod(revertirCierre(1, "u91", CA, cid, motivo, { aplicarPoliticaAut: true }))).toBe("POLITICA_REQUIERE_AUTORIZACION_CONTENIDO");
+    const hR = huellaReaperturaContable(1, 10, cid, motivo);
+    const r94 = await aut(CA94p, "REAPERTURA_CONTABLE", hR), r92 = await aut(CA92p, "REAPERTURA_CONTABLE", hR);
+    expect(await cod(revertirCierre(1, "u91", CA, cid, "Otro motivo distinto de la autorización", { aplicarPoliticaAut: true, autorizacionId: r94, autorizacionesAdicionales: [r92] }))).toBeTruthy();   // el motivo cambió
+    expect((await q("SELECT estado FROM cont_cierres WHERE id=?", [cid]))[0].estado).toBe("EJECUTADO");   // rollback íntegro
+    expect((await revertirCierre(1, "u91", CA, cid, motivo, { aplicarPoliticaAut: true, autorizacionId: r94, autorizacionesAdicionales: [r92] })).estado).toBe("REVERTIDO");
+    expect(await est(r94)).toBe("CONSUMIDA");
+    // 5. NOTAS: con importe acreditado conservan la política monetaria y además admiten política por tipo; se aplica la MÁS exigente una sola vez
+    const pnImp = (await crearPoliticaLab(1, CA, { operacion: "NOTA_FISCAL_REVERSO", montoDesde: "100", montoHasta: null, autorizacionesRequeridas: 2 })).id;
+    await activarPoliticaLab(1, CA, { politicaId: pnImp, autorizacionId: await aut(CA92p, "A14_POLITICA_AUTORIZAR", await huellaPoliticaParaAutorizar(1, CA92p, pnImp)) });
+    const pnTipo = await polTipo("NOTA_FISCAL_REVERSO", 3);
+    const combinada = async (importe: string | null, extras: number[], primario: number | null) => { const cx = await b.pool.getConnection(); try { await cx.beginTransaction(); const r = await exigirPoliticaCombinadaTx(cx, 1, 10, "NOTA_FISCAL_REVERSO", importe == null ? null : new Decimal(importe), { primario, preparadorId: 99, huella: "a".repeat(64), extras }); await cx.rollback(); return r; } catch (e) { await cx.rollback(); throw e; } finally { cx.release(); } };
+    const e92 = await aut(CA92p, "NOTA_FISCAL_REVERSO", "a".repeat(64)), e91 = await aut(CA, "NOTA_FISCAL_REVERSO", "a".repeat(64));
+    expect(await cod(combinada("50.00", [], 94))).toBeTruthy();   // bajo el umbral monetario rige igualmente la política por tipo (3 niveles): faltan adicionales
+    expect(await cod(combinada("500.00", [e92], 94))).toBeTruthy();   // la política más exigente (3) prevalece sobre la monetaria (2)
+    expect(await combinada("500.00", [e92, e91], 94)).toMatchObject({ aplicada: true, requeridas: 3 });
+    expect(await combinada(null, [e92, e91], 94)).toMatchObject({ aplicada: true, requeridas: 3 });
+    expect(await cod(combinada("50.00", [e92, e92], 94))).toBeTruthy();   // personas repetidas
+    // 6. Revocación sensible (A09_REVOCACION): la política por tipo se crea/activa con las mismas garantías (el escritor la valida con la misma función)
+    const pa = await polTipo("A09_REVOCACION", 2); expect((await listarPoliticasLab(1, CA)).politicas.find(x => x.id === pa)).toMatchObject({ operacion: "A09_REVOCACION", criterio: "OPERACION", estado: "VIGENTE" });
+    // 7. Revocar las políticas devuelve el mínimo existente (cierre/reapertura sin adicionales) y deja historial
+    for (const [id, m] of [[pc, "CIERRE"], [pr, "REAPERTURA"], [pnImp, "NOTA IMPORTE"], [pnTipo, "NOTA TIPO"], [pa, "A09"]] as const) await revocarPoliticaLab(1, CA, { politicaId: id, motivo: `Revocación de prueba P1-A ${m}` });
+    const c2 = await cerrarMes(1, "u91", CA, { ...rg2, aplicarPoliticaAut: true }); expect(c2.estado).toBe("EJECUTADO");
+    expect((await revertirCierre(1, "u91", CA, Number(c2.id), "Reapertura final de prueba P1-A", { aplicarPoliticaAut: true })).estado).toBe("REVERTIDO");
+    expect(Number((await q("SELECT COUNT(*) n FROM cont_politica_aut_hist_lab WHERE politica_id=? AND accion IN ('CREAR','ACTIVAR','REVOCAR')", [pc]))[0].n)).toBe(3);
+    // 8. Aislamiento: la otra entidad no ve ni hereda las políticas de la A
+    expect((await listarPoliticasLab(1, CB)).politicas.some(x => x.criterio === "OPERACION")).toBe(false);
   }, 120000);
 
   it("P1-E (MIL-ACEL-CIERRE-06): simulación de cierre empresarial SINTÉTICA sobre lo ya ejecutado por los recorridos — partida doble, eventos con asiento, auxiliares contra Mayor (proveedores, bancos, cartera, retenciones, fondos) y estados financieros, por entidad", async () => {

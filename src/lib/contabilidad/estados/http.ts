@@ -67,10 +67,10 @@ export async function estadosHttp(req: Request, slug: string, ruta: string[]) {
       if (m === "GET" && b === "lista") return json({ cierres: await listarCierres(empresaId, ambito.entidadId) });
       if (m === "GET" && b === "apertura") return json(await saldosApertura(empresaId, ambito.entidadId, sp.get("fecha")));
       if (m === "GET" && ruta[2] === "verificar") return json(await verificarApertura(empresaId, ambito.entidadId, id(b)));
-      if (m === "POST" && b === "mensual") { const x = await body(); return json(await cerrarMes(empresaId, usuario, ambito, { desde: x.desde, hasta: x.hasta }), 201); }
-      if (m === "POST" && b === "anual") { const x = await body(); return json(await cerrarEjercicio(empresaId, usuario, ambito, { desde: x.desde, hasta: x.hasta }), 201); }
+      if (m === "POST" && b === "mensual") { const x = await body(); return json(await cerrarMes(empresaId, usuario, ambito, { desde: x.desde, hasta: x.hasta, aplicarPoliticaAut: true, autorizacionId: x.autorizacionId, autorizacionesAdicionales: x.autorizacionesAdicionales }), 201); }
+      if (m === "POST" && b === "anual") { const x = await body(); return json(await cerrarEjercicio(empresaId, usuario, ambito, { desde: x.desde, hasta: x.hasta, aplicarPoliticaAut: true, autorizacionId: x.autorizacionId, autorizacionesAdicionales: x.autorizacionesAdicionales }), 201); }
       if (m === "POST" && b === "ajuste") { const x = await body(); return json(await registrarAjuste(empresaId, usuario, ambito, { fecha: x.fecha, motivo: x.motivo, lineas: x.lineas }), 201); }
-      if (m === "POST" && ruta[2] === "revertir") return json(await revertirCierre(empresaId, usuario, ambito, id(b), (await body()).motivo));
+      if (m === "POST" && ruta[2] === "revertir") { const x = await body(); return json(await revertirCierre(empresaId, usuario, ambito, id(b), x.motivo, { aplicarPoliticaAut: true, autorizacionId: x.autorizacionId, autorizacionesAdicionales: x.autorizacionesAdicionales })); }
     }
     if (a === "saldos") {
       if (m === "GET" && b === "lotes" && ruta.length === 2) return json({ lotes: await listarLotes(empresaId, ambito.entidadId) });

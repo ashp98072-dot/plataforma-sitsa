@@ -12,7 +12,7 @@ import { conTx, exigirGestionTx } from "@/lib/contabilidad/estados/estados";
 import { esLaboratorioTx } from "@/lib/contabilidad/motor";
 import { ErrorOperaciones } from "@/lib/contabilidad/operaciones/operaciones";
 
-export const OPERACIONES_AUT = ["A09_ROL", "A09_REVOCACION", "B14_AJUSTE", "B14_REVERSO", "C06_REVERSO", "F06_PAGO_AUTORIZAR", "A10_REGLA_AUTORIZAR", "C02_OC_AUTORIZAR", "NOTA_FISCAL_REVERSO", "A14_POLITICA_AUTORIZAR", "GOP_CONTABILIZAR", "GOP_REVERSO", "FDL_ENTREGA", "FDL_REINTEGRO", "FDL_REVERSO", "RETC_REVERSO", "TES_DESEMBOLSO_AUTORIZAR", "TES_DESEMBOLSO_ANULAR"] as const;
+export const OPERACIONES_AUT = ["A09_ROL", "A09_REVOCACION", "B14_AJUSTE", "B14_REVERSO", "C06_REVERSO", "F06_PAGO_AUTORIZAR", "A10_REGLA_AUTORIZAR", "C02_OC_AUTORIZAR", "NOTA_FISCAL_REVERSO", "A14_POLITICA_AUTORIZAR", "GOP_CONTABILIZAR", "GOP_REVERSO", "FDL_ENTREGA", "FDL_REINTEGRO", "FDL_REVERSO", "RETC_REVERSO", "TES_DESEMBOLSO_AUTORIZAR", "TES_DESEMBOLSO_ANULAR", "CIERRE_CONTABLE", "REAPERTURA_CONTABLE"] as const;
 export type OperacionAut = (typeof OPERACIONES_AUT)[number];
 export const huellaContenido = (op: OperacionAut, partes: unknown) => createHash("sha256").update(JSON.stringify([op, partes])).digest("hex");
 

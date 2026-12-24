@@ -16,6 +16,7 @@ import { ROLES_CONTABLES } from "@/lib/contabilidad/cuentas-rol";
 import { ROLES_MOTOR } from "@/lib/contabilidad/evento-snapshot";
 import { conTx, exigirGestionTx } from "@/lib/contabilidad/estados/estados";
 import { esLaboratorioTx } from "@/lib/contabilidad/motor";
+import { exigirPoliticaCombinadaTx } from "@/lib/contabilidad/politicas-autorizacion-lab";
 import { CATALOGO, EVENTOS_BAJA_VARIANTES, EVENTOS_CXP } from "@/lib/contabilidad/operaciones/catalogo";
 import { ErrorOperaciones } from "@/lib/contabilidad/operaciones/operaciones";
 
@@ -23,7 +24,7 @@ const ROLES = [...ROLES_CONTABLES, ...ROLES_MOTOR] as readonly string[];
 const iso = (v: unknown) => typeof v === "string" && /^\d{4}-\d{2}-\d{2}$/.test(v) && !Number.isNaN(Date.parse(`${v}T12:00:00Z`)) ? v : (() => { throw new ErrorOperaciones("Vigencia inválida (AAAA-MM-DD).", "FECHA_INVALIDA", 400); })();
 const txt = (v: unknown, n: string, min: number, max: number) => { const s = typeof v === "string" ? v.trim() : ""; if (s.length < min || s.length > max) throw new ErrorOperaciones(`${n} inválido (${min}-${max} caracteres).`, "CAMPO_INVALIDO", 400); return s; };
 
-export type EntradaRol = { rol: unknown; cuentaId: unknown; vigenteDesde: unknown; motivo: unknown; autorizadoPor?: unknown; autorizacionId?: unknown; clave: unknown };
+export type EntradaRol = { rol: unknown; cuentaId: unknown; vigenteDesde: unknown; motivo: unknown; autorizadoPor?: unknown; autorizacionId?: unknown; autorizacionesAdicionales?: unknown; clave: unknown };
 /** Huella del CONTENIDO (sin autorizador): es lo que liga la autorización de la segunda persona. */
 export const huellaContenidoRol = (d: { rol: unknown; cuentaId: unknown; vigenteDesde: unknown; motivo: unknown }) => huellaContenido("A09_ROL", [String(d.rol), Number(d.cuentaId), String(d.vigenteDesde), typeof d.motivo === "string" ? d.motivo.trim() : d.motivo]);
 
@@ -70,7 +71,7 @@ export async function asignarRolControladoLab(empresaId: number, ambito: AmbitoC
   });
 }
 
-export type EntradaRevocacion = { rol: unknown; vigenteDesde: unknown; motivo: unknown; autorizacionId?: unknown; clave: unknown };
+export type EntradaRevocacion = { rol: unknown; vigenteDesde: unknown; motivo: unknown; autorizacionId?: unknown; autorizacionesAdicionales?: unknown; clave: unknown };
 /** Huella del CONTENIDO de una revocación (sin autorizador): liga la autorización de la segunda persona. */
 export const huellaContenidoRevocacion = (d: { rol: unknown; vigenteDesde: unknown; motivo: unknown }) => huellaContenido("A09_REVOCACION", [String(d.rol), String(d.vigenteDesde), typeof d.motivo === "string" ? d.motivo.trim() : d.motivo]);
 
@@ -94,6 +95,8 @@ export async function revocarRolControladoLab(empresaId: number, ambito: AmbitoC
     const [previa] = await c.query<RowDataPacket[]>("SELECT id, huella FROM cont_cuentas_rol_hist_lab WHERE empresa_id=? AND entidad_id=? AND clave=? FOR UPDATE", [empresaId, ambito.entidadId, clave]);
     if (previa.length) { if (previa[0].huella !== huella) throw new ErrorOperaciones("La clave ya se usó con otro contenido.", "CLAVE_REUTILIZADA"); return { historialId: Number(previa[0].id), repetido: true }; }
     const autorizadoPor = await consumirAutorizacionTx(c, empresaId, ambito.entidadId, autorizacionId, "A09_REVOCACION", huellaContenidoRevocacion({ rol, vigenteDesde: vigente, motivo }), ambito.usuarioId);
+    // CIERRE-07 P1-A: política por TIPO de operación (revocación de una configuración sensible); sin política vigente no añade nada. Las adicionales (si se exigen) son de personas distintas.
+    await exigirPoliticaCombinadaTx(c, empresaId, ambito.entidadId, "A09_REVOCACION", null, { primario: autorizadoPor, preparadorId: ambito.usuarioId, huella: huellaContenidoRevocacion({ rol, vigenteDesde: vigente, motivo }), extras: d.autorizacionesAdicionales });
     const b = await autorizarFiscalB1Tx(c, { usuarioId: autorizadoPor, empresaId, entidadId: ambito.entidadId, accion: "aprobacion" });
     if (!b.permitido) throw new ErrorOperaciones("Quien autoriza no tiene autorización fiscal vigente.", "AUTORIZADOR_SIN_B1", 403);
     const [act] = await c.query<RowDataPacket[]>("SELECT cuenta_id, activa FROM cont_cuentas_rol WHERE empresa_id=? AND entidad_id=? AND rol=? FOR UPDATE", [empresaId, ambito.entidadId, rol]);

@@ -4,6 +4,8 @@ import { registrarAuditoriaTx } from "@/lib/auditoria";
 import type { AmbitoContable } from "./ambito";
 import { registrarAsientoTx } from "./asientos";
 import { esLaboratorioTx } from "./motor";
+import { huellaContenido } from "./autorizaciones-contenido-lab";
+import { exigirPoliticaOperacionContenidoTx } from "./politicas-autorizacion-lab";
 import { aCentavos, deCentavos } from "./reportes/calculo";
 import { cargarFilas, conTx, ErrorEstados, exigirEntidadYOrigen, exigirGestionTx, generarEstadoTx, lectura } from "./estados/estados";
 
@@ -88,16 +90,27 @@ export async function registrarAjuste(empresaId: number, usuario: string, ambito
   });
 }
 
+/** CIERRE-07 P1-A: huellas de contenido completo del cierre (tipo y rango) y de la reapertura (cierre y motivo) para la autorización ligada al contenido. */
+export const huellaCierreContable = (empresaId: number, entidadId: number, tipo: "MENSUAL" | "ANUAL", desde: string, hasta: string) => huellaContenido("CIERRE_CONTABLE", [empresaId, entidadId, tipo, desde, hasta]);
+export const huellaReaperturaContable = (empresaId: number, entidadId: number, cierreId: number, motivo: string) => huellaContenido("REAPERTURA_CONTABLE", [empresaId, entidadId, cierreId, motivo.trim()]);
+/** Política por TIPO de operación (sin importe). Solo la piden las rutas HTTP (`aplicarPoliticaAut`) y solo en laboratorio; sin política vigente no añade requisitos. */
+export type PoliticaCierre = { aplicarPoliticaAut?: boolean; autorizacionId?: unknown; autorizacionesAdicionales?: unknown };
+async function politicaCierreTx(c: PoolConnection, empresaId: number, ambito: AmbitoContable, operacion: "CIERRE_CONTABLE" | "REAPERTURA_CONTABLE", huella: string, d: PoliticaCierre | undefined) {
+  if (!d || d.aplicarPoliticaAut !== true || !(await esLaboratorioTx(c))) return;
+  await exigirPoliticaOperacionContenidoTx(c, empresaId, ambito.entidadId, ambito.usuarioId, operacion, huella, { autorizacionId: d.autorizacionId, autorizacionesAdicionales: d.autorizacionesAdicionales });
+}
+
 type Fila = { id: number; tipo: string; desde: string; hasta: string; estado: string; asientoCierreId: number | null; resultado: string | null; huella: string };
 const FILA_SQL = "SELECT id, tipo, DATE_FORMAT(desde,'%Y-%m-%d') desde, DATE_FORMAT(hasta,'%Y-%m-%d') hasta, estado, asiento_cierre_id asientoCierreId, CAST(resultado AS CHAR) resultado, huella FROM cont_cierres";
 
 /** Cierre mensual: valida, deja constancia (estado de resultados y balance de comprobación guardados) y registra el cierre. NO cambia el estado del período (Codex: `operarPeriodo`). Idempotente. */
-export async function cerrarMes(empresaId: number, usuario: string, ambito: AmbitoContable, d: { desde: unknown; hasta: unknown }) {
+export async function cerrarMes(empresaId: number, usuario: string, ambito: AmbitoContable, d: { desde: unknown; hasta: unknown } & PoliticaCierre) {
   const rg = rangoDe(d);
   return conTx(async c => {
     await exigirGestionTx(c, empresaId, ambito, "aprobacion"); await exigirLaboratorio(c);
     const [ya] = await c.query<RowDataPacket[]>(`${FILA_SQL} WHERE empresa_id=? AND entidad_id=? AND tipo='MENSUAL' AND desde=? AND hasta=? AND activo=1`, [empresaId, ambito.entidadId, rg.desde, rg.hasta]);
     if (ya.length) return { ...(ya[0] as unknown as Fila), reutilizado: true };
+    await politicaCierreTx(c, empresaId, ambito, "CIERRE_CONTABLE", huellaCierreContable(empresaId, ambito.entidadId, "MENSUAL", rg.desde, rg.hasta), d);
     const p = await precierreTx(c, empresaId, ambito.entidadId, "MENSUAL", rg);
     if (p.bloqueantes.length) throw new ErrorCierre("El precierre tiene hallazgos que impiden cerrar.", "CIERRE_BLOQUEADO", 409, p.bloqueantes);
     const er = await generarEstadoTx(c, empresaId, usuario, ambito, "ESTADO_RESULTADOS", rg);
@@ -111,12 +124,13 @@ export async function cerrarMes(empresaId: number, usuario: string, ambito: Ambi
 }
 
 /** Cierre anual: asiento de cierre (ingresos/gastos → cuenta de resultado del ejercicio) + saldos de apertura derivados + estados de constancia, TODO en una transacción. Idempotente y a prueba de duplicados. */
-export async function cerrarEjercicio(empresaId: number, usuario: string, ambito: AmbitoContable, d: { desde: unknown; hasta: unknown }) {
+export async function cerrarEjercicio(empresaId: number, usuario: string, ambito: AmbitoContable, d: { desde: unknown; hasta: unknown } & PoliticaCierre) {
   const rg = rangoDe(d);
   return conTx(async c => {
     await exigirGestionTx(c, empresaId, ambito, "aprobacion"); await exigirLaboratorio(c);
     const [solap] = await c.query<RowDataPacket[]>(`${FILA_SQL} WHERE empresa_id=? AND entidad_id=? AND tipo='ANUAL' AND activo=1 AND desde<=? AND hasta>=? FOR UPDATE`, [empresaId, ambito.entidadId, rg.hasta, rg.desde]);
     if (solap.length) { const x = solap[0] as unknown as Fila; if (x.desde === rg.desde && x.hasta === rg.hasta) return { ...x, reutilizado: true }; throw new ErrorCierre(`El rango se solapa con el cierre anual #${x.id} (${x.desde} a ${x.hasta}).`, "CIERRE_SOLAPADO"); }
+    await politicaCierreTx(c, empresaId, ambito, "CIERRE_CONTABLE", huellaCierreContable(empresaId, ambito.entidadId, "ANUAL", rg.desde, rg.hasta), d);
     const p = await precierreTx(c, empresaId, ambito.entidadId, "ANUAL", rg);
     if (p.bloqueantes.length) throw new ErrorCierre("El precierre tiene hallazgos que impiden cerrar.", "CIERRE_BLOQUEADO", 409, p.bloqueantes);
     const [n] = await c.query<RowDataPacket[]>("SELECT COUNT(*) n FROM cont_cierres WHERE empresa_id=? AND entidad_id=? AND tipo='ANUAL' AND desde=? AND hasta=?", [empresaId, ambito.entidadId, rg.desde, rg.hasta]);
@@ -144,7 +158,7 @@ export async function cerrarEjercicio(empresaId: number, usuario: string, ambito
 }
 
 /** Reapertura autorizada: contra-asiento del cierre (el período debe estar abierto: lo reabre Codex) y marca el cierre REVERTIDO. No se revierte si hay un cierre posterior vigente. */
-export async function revertirCierre(empresaId: number, usuario: string, ambito: AmbitoContable, cierreId: number, motivo: unknown) {
+export async function revertirCierre(empresaId: number, usuario: string, ambito: AmbitoContable, cierreId: number, motivo: unknown, politica?: PoliticaCierre) {
   const m = typeof motivo === "string" ? motivo.trim() : ""; if (m.length < 5 || m.length > 300) throw new ErrorCierre("El motivo de la reapertura es obligatorio (5 a 300 caracteres).", "MOTIVO_REQUERIDO", 400);
   if (!Number.isSafeInteger(cierreId) || cierreId < 1) throw new ErrorCierre("Cierre inválido.", "CAMPO_INVALIDO", 400);
   return conTx(async c => {
@@ -152,6 +166,7 @@ export async function revertirCierre(empresaId: number, usuario: string, ambito:
     const [r] = await c.query<RowDataPacket[]>(`${FILA_SQL} WHERE empresa_id=? AND entidad_id=? AND id=? FOR UPDATE`, [empresaId, ambito.entidadId, cierreId]);
     if (!r.length) throw new ErrorCierre("Cierre no encontrado.", "NO_ENCONTRADO", 404);
     const x = r[0] as unknown as Fila; if (x.estado !== "EJECUTADO") throw new ErrorCierre("El cierre ya fue revertido.", "CIERRE_YA_REVERTIDO");
+    await politicaCierreTx(c, empresaId, ambito, "REAPERTURA_CONTABLE", huellaReaperturaContable(empresaId, ambito.entidadId, cierreId, m), politica);
     const [post] = await c.query<RowDataPacket[]>("SELECT id FROM cont_cierres WHERE empresa_id=? AND entidad_id=? AND tipo=? AND activo=1 AND desde>? LIMIT 1", [empresaId, ambito.entidadId, x.tipo, x.hasta]);
     if (post.length) throw new ErrorCierre(`Hay un cierre posterior vigente (#${post[0].id}): revierte primero el más reciente.`, "CIERRE_POSTERIOR_VIGENTE");
     let reversoId: number | null = null;
