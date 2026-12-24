@@ -10,6 +10,8 @@ import { aprobarReglaLaboratorio, depreciarPeriodo, contabilizarBaja, conciliarA
 import { crearPresupuesto, definirLineasPresupuesto, avanzarPresupuesto, ejecucionPorDimension, comparativoPorEntidad, csvDimension } from "../activos-presupuestos/presupuestos";
 import { contabilizarTx } from "@/lib/contabilidad/motor";
 import { guardarClasificacion } from "@/lib/contabilidad/estados/estados";
+import { confirmarRecepcion } from "@/lib/canecas/confirmar";
+import { registrarSalidaFifo, reversarSalidaFifo } from "@/lib/canecas/salidas-fifo";
 
 const state = vi.hoisted(() => ({ pool: null as Pool | null }));
 vi.mock("@/lib/db", () => ({ getPool: () => state.pool, query: async (s: string, p: never[] = []) => (await state.pool!.query(s, p))[0], execute: async (s: string, p: never[] = []) => (await state.pool!.execute(s, p))[0] }));
@@ -85,8 +87,28 @@ describe.skipIf(!habilitado)("Operaciones → Contabilidad / MariaDB desechable"
   const fondo = async (estado: string, total: string, ent: number | null, liq: string | null, cod = `F-${Math.random().toString(36).slice(2, 8)}`) => Number((await state.pool!.query<mysql.ResultSetHeader>("INSERT INTO tms_solicitudes_fondo (empresa_id, codigo, entidad_requirente_id, estado, total, liquidado_en) VALUES (1,?,?,?,?,?)", [cod, ent, estado, total, liq]))[0].insertId);
   const saldoCuenta = async (e: typeof A, codigo: string) => { const r = await q("SELECT COALESCE(SUM(d.debe),0) d, COALESCE(SUM(d.haber),0) h FROM cont_asiento_detalle d WHERE d.empresa_id=? AND d.entidad_id=? AND d.cuenta_id=?", [e.empresaId, e.entidadId, await cc(e, codigo)]); return { debe: Number(r[0].d), haber: Number(r[0].h) }; };
   const huella = async () => ({ ev: await conteo("cont_eventos"), as: await conteo("cont_asientos"), det: await conteo("cont_asiento_detalle"), at: await conteo("cont_op_atribuciones"), cc: await conteo("cont_cc_asignaciones") });
+  // CIERRE-06 P1-A: escritores REALES del módulo de canecas (compra → recepción → capa de costo → movimiento → salida FIFO → reverso)
+  let claveN = 0; const uuid = () => `00000000-0000-4000-8000-${String(++claveN).padStart(12, "0")}`;
+  const compraCan = async (cant: number, precio: number | null, gastos: number | null, moneda: string | null, producto = 1, empresa = 1) => Number((await state.pool!.query<mysql.ResultSetHeader>("INSERT INTO canecas_compras (empresa_id,proveedor_id,referencia,producto_id,cantidad,creado_por,clave_operacion,precio_unitario_centavos,gastos_centavos,moneda) VALUES (?,?,?,?,?,91,?,?,?,?)", [empresa, empresa === 1 ? 1 : 2, `CAN-${claveN + 1}`, producto, cant, uuid(), precio, gastos, moneda]))[0].insertId);
+  const recepcionCan = async (compraId: number, cant: number, empresa = 1, confirmar = true) => { const id = Number((await state.pool!.query<mysql.ResultSetHeader>("INSERT INTO canecas_recepciones (empresa_id,compra_id,ubicacion_id,recibido_por_empleado_id,clave_operacion,cantidad,creado_por) VALUES (?,?,?,?,?,?,91)", [empresa, compraId, empresa === 1 ? 1 : 2, empresa === 1 ? 1 : 2, uuid(), cant]))[0].insertId); if (confirmar) await confirmarRecepcion(state.pool!, empresa, id, 91); return id; };
+  const salidaCan = (cant: number, producto = 1) => registrarSalidaFifo(state.pool!, 1, 91, { productoId: producto, ubicacionId: 1, cantidad: cant, documento: `FAC-${claveN + 1}`, claveOperacion: uuid() });
+  const capasCan = async (producto: number) => (await q("SELECT id, cantidad_disponible d, CAST(costo_unitario_centavos AS CHAR) cu FROM canecas_capas_costo WHERE empresa_id=1 AND producto_id=? ORDER BY creado_en, id", [producto])).map(x => ({ id: Number(x.id), d: Number(x.d), cu: BigInt(String(x.cu)) }));
+  const valorCapas = async (producto: number) => (await capasCan(producto)).reduce((t, x) => t + BigInt(x.d) * x.cu, BigInt(0));   // centavos
+  const aQ = (c: bigint) => `${c / BigInt(100)}.${String(c % BigInt(100)).padStart(2, "0")}`;
+  const hoy = async () => String((await q("SELECT CURDATE() f"))[0].f);
+  const asegurarPeriodoActual = async () => { const f = await hoy(); if (!(await q("SELECT id FROM cont_periodos WHERE empresa_id=1 AND entidad_id=10 AND ? BETWEEN fecha_inicio AND fecha_fin", [f])).length) await state.pool!.query("INSERT INTO cont_periodos (empresa_id,entidad_id,fecha_inicio,fecha_fin,estado) VALUES (1,10,DATE_FORMAT(?,'%Y-%m-01'),LAST_DAY(?),'ABIERTO')", [f, f]); };
 
   it("preparación: cuentas, roles sintéticos, reglas SINTÉTICAS, centros y tablas fuente (stand-ins mínimos)", async () => {
+    // CIERRE-06 P1-A (Q04): estructuras REALES del módulo de canecas (migraciones del repositorio) en la base desechable; ningún sustituto.
+    const schema = readFileSync("sql/schema.sql", "utf8"); const tabla = (n: string) => { const i = schema.indexOf(`CREATE TABLE IF NOT EXISTS ${n} (`); if (i < 0) throw new Error(n); return schema.slice(i, schema.indexOf(";", i) + 1); };
+    for (const t of ["empleados", "compras_proveedores"]) await state.pool!.query(tabla(t));
+    await state.pool!.query(readFileSync("sql/migrate-2026-11-canecas-fase1.sql", "utf8"));
+    const instalarConTriggers = async (archivo: string) => { const [ddl, trig] = readFileSync(archivo, "utf8").replace(/^--.*$/gm, "").split("DELIMITER //"); for (const st of ddl.split(";").map(x => x.trim()).filter(Boolean)) await state.pool!.query(st); for (const t of trig.split("//").map(x => x.trim()).filter(x => x.startsWith("CREATE TRIGGER"))) await state.pool!.query(t); };
+    await instalarConTriggers("sql/migrate-2026-11-canecas-costos-wip.sql");
+    await instalarConTriggers("sql/migrate-2026-11-canecas-salidas-fifo-wip.sql");
+    await state.pool!.query(`INSERT INTO canecas_productos (id,empresa_id,codigo,nombre,presentacion,capacidad,unidad_capacidad,unidad_inventario) VALUES (1,1,'CAN-A','Caneca A (sintética)','Caneca',5,'galones','caneca'),(3,1,'CAN-B','Caneca B (sintética)','Caneca',5,'galones','caneca'),(2,2,'CAN-X','Caneca otra empresa','Caneca',5,'galones','caneca');
+      INSERT INTO canecas_ubicaciones (id,empresa_id,nombre) VALUES (1,1,'Bodega'),(2,2,'Bodega X');
+      INSERT INTO empleados (id,empresa_id,codigo,nombre) VALUES (1,1,'E1','Ana'),(2,2,'E2','Beto'); INSERT INTO compras_proveedores (id,empresa_id,nombre_comercial,nombre_normalizado) VALUES (1,1,'Prov','PROV'),(2,2,'ProvX','PROVX');`);
     await state.pool!.query(`INSERT INTO usuarios (id, username) VALUES (94,'u94'); INSERT INTO usuario_empresa VALUES (1,94);
       INSERT INTO cont_fiscal_asignaciones (empresa_id,entidad_id,usuario_id,vigente,actualizado_por,puede_consultar,puede_gestionar,puede_aprobar) VALUES (1,10,94,1,92,1,1,0);
       INSERT INTO cont_cuentas (empresa_id, entidad_id, codigo, nombre, tipo) VALUES (1,10,'5101','Gastos operativos','Gasto'),(1,10,'2201','Obligaciones operativas','Pasivo'),(1,10,'2301','Recepciones por facturar','Pasivo'),(1,10,'1401','Inventario canecas','Activo'),
@@ -95,10 +117,6 @@ describe.skipIf(!habilitado)("Operaciones → Contabilidad / MariaDB desechable"
       CREATE TABLE tms_solicitudes_fondo (id INT AUTO_INCREMENT PRIMARY KEY, empresa_id INT NOT NULL, codigo VARCHAR(40) NOT NULL, entidad_requirente_id INT NULL, estado VARCHAR(30) NOT NULL, total DECIMAL(12,2) NOT NULL, liquidado_en DATETIME NULL, UNIQUE KEY uq (empresa_id, codigo)) ENGINE=InnoDB;
       CREATE TABLE tms_viaticos (id INT AUTO_INCREMENT PRIMARY KEY, empresa_id INT NOT NULL, plan_id INT NOT NULL, estado VARCHAR(30) NOT NULL, monto_asignado DECIMAL(12,2) NOT NULL, liquidado_en DATETIME NULL) ENGINE=InnoDB;
       CREATE TABLE tms_viatico_requerimientos (id INT AUTO_INCREMENT PRIMARY KEY, empresa_id INT NOT NULL, codigo VARCHAR(40) NOT NULL, estado VARCHAR(20) NOT NULL, total DECIMAL(14,2) NOT NULL, liquidado_en DATETIME NULL) ENGINE=InnoDB;
-      CREATE TABLE canecas_recepciones (id INT AUTO_INCREMENT PRIMARY KEY, empresa_id INT NOT NULL, estado VARCHAR(20) NOT NULL, confirmado_en DATETIME NULL) ENGINE=InnoDB;
-      CREATE TABLE canecas_salidas_fifo (id BIGINT AUTO_INCREMENT PRIMARY KEY, empresa_id INT NOT NULL, cantidad INT NOT NULL, documento VARCHAR(250) NOT NULL, costo_centavos DECIMAL(38,0) NOT NULL, moneda CHAR(3) NOT NULL, creado_en DATETIME NOT NULL DEFAULT '2026-12-14 09:00:00', reversado_en DATETIME NULL) ENGINE=InnoDB;
-      CREATE TABLE canecas_salidas_fifo_capas (empresa_id INT NOT NULL, salida_id BIGINT NOT NULL, capa_id BIGINT NOT NULL, cantidad INT NOT NULL, costo_unitario_centavos BIGINT NOT NULL, moneda CHAR(3) NOT NULL, PRIMARY KEY (empresa_id, salida_id, capa_id)) ENGINE=InnoDB;
-      CREATE TABLE canecas_capas_costo (id BIGINT AUTO_INCREMENT PRIMARY KEY, empresa_id INT NOT NULL, recepcion_id INT NULL, cantidad_inicial INT NOT NULL, costo_unitario_centavos BIGINT NULL, moneda CHAR(3) NULL) ENGINE=InnoDB;
       CREATE TABLE compras_requerimientos (id INT AUTO_INCREMENT PRIMARY KEY, empresa_id INT NOT NULL, codigo VARCHAR(40) NOT NULL, fecha_requerimiento DATE NOT NULL, entidad_requirente_id INT NULL, estado VARCHAR(20) NOT NULL, autorizado_en DATETIME NULL) ENGINE=InnoDB;
       CREATE TABLE compras_requerimiento_lineas (id INT AUTO_INCREMENT PRIMARY KEY, empresa_id INT NOT NULL, requerimiento_id INT NOT NULL, proveedor_id INT NOT NULL, serie_factura VARCHAR(100) NULL, numero_factura VARCHAR(100) NULL, total DECIMAL(12,2) NOT NULL) ENGINE=InnoDB;
       CREATE TABLE mil04_eventos_lab (id BIGINT AUTO_INCREMENT PRIMARY KEY, empresa_id INT NOT NULL, requerimiento_id INT NOT NULL, linea_id INT NOT NULL, tipo VARCHAR(30) NOT NULL, registrado_en DATETIME(6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6)) ENGINE=InnoDB;
@@ -186,41 +204,69 @@ describe.skipIf(!habilitado)("Operaciones → Contabilidad / MariaDB desechable"
     expect((await contabilizarOperacion(1, CA, { tipoEvento: "OP_VIATICO_LIQUIDADO", origenId: viat, confirmarEntidad: true })).reutilizado).toBe(false);
     const rq = Number((await state.pool!.query<mysql.ResultSetHeader>("INSERT INTO tms_viatico_requerimientos (empresa_id, codigo, estado, total, liquidado_en) VALUES (1,'VR-1','LIQUIDADO',300.00,'2026-12-12 08:00:00')"))[0].insertId);
     expect((await contabilizarOperacion(1, CA, { tipoEvento: "OP_VIATICO_REQ_LIQUIDADO", origenId: rq, confirmarEntidad: true })).reutilizado).toBe(false);
-    // canecas: sin costo / otra moneda / costo exacto
-    const rc = async (estado: string, capas: [number, number | null, string | null][]) => { const id = Number((await state.pool!.query<mysql.ResultSetHeader>("INSERT INTO canecas_recepciones (empresa_id, estado, confirmado_en) VALUES (1,?,'2026-12-13 08:00:00')", [estado]))[0].insertId); for (const [qn, cu, m] of capas) await state.pool!.query("INSERT INTO canecas_capas_costo (empresa_id, recepcion_id, cantidad_inicial, costo_unitario_centavos, moneda) VALUES (1,?,?,?,?)", [id, qn, cu, m]); return id; };
-    await rechaza(contabilizarOperacion(1, CA, { tipoEvento: "OP_CANECA_RECEPCION", origenId: await rc("BORRADOR", [[1, 100, "GTQ"]]), confirmarEntidad: true }), /NO_ES_HECHO_ECONOMICO/);
-    await rechaza(contabilizarOperacion(1, CA, { tipoEvento: "OP_CANECA_RECEPCION", origenId: await rc("CONFIRMADA", [[3, null, null]]), confirmarEntidad: true }), /COSTO_NO_DEFINIDO/);
-    await rechaza(contabilizarOperacion(1, CA, { tipoEvento: "OP_CANECA_RECEPCION", origenId: await rc("CONFIRMADA", [[3, 12500, "USD"]]), confirmarEntidad: true }), /MONEDA_NO_SOPORTADA/);
-    const ok = await rc("CONFIRMADA", [[3, 12500, "GTQ"], [2, 12501, "GTQ"]]);
+    // canecas (estructuras reales): recepción sin confirmar / sin costo / otra moneda / costo exacto con gastos repartidos
+    await asegurarPeriodoActual(); await habilitarOperacion(1, CA, "OP_CANECA_RECEPCION", true);
+    await rechaza(contabilizarOperacion(1, CA, { tipoEvento: "OP_CANECA_RECEPCION", origenId: await recepcionCan(await compraCan(2, 10000, 0, "GTQ"), 2, 1, false), confirmarEntidad: true }), /NO_ES_HECHO_ECONOMICO/);
+    await rechaza(contabilizarOperacion(1, CA, { tipoEvento: "OP_CANECA_RECEPCION", origenId: await recepcionCan(await compraCan(3, null, null, null), 3), confirmarEntidad: true }), /COSTO_NO_DEFINIDO/);
+    await rechaza(contabilizarOperacion(1, CA, { tipoEvento: "OP_CANECA_RECEPCION", origenId: await recepcionCan(await compraCan(3, 12500, 0, "USD"), 3), confirmarEntidad: true }), /MONEDA_NO_SOPORTADA/);
+    const ok = await recepcionCan(await compraCan(5, 12500, 2, "GTQ"), 5);
     const r = await contabilizarOperacion(1, CA, { tipoEvento: "OP_CANECA_RECEPCION", origenId: ok, confirmarEntidad: true });
-    expect(Number((await q("SELECT debe FROM cont_asiento_detalle WHERE asiento_id=? AND debe>0", [r.asientoId]))[0].debe)).toBe(625.02);   // 3×125.00 + 2×125.01
+    expect(Number((await q("SELECT debe FROM cont_asiento_detalle WHERE asiento_id=? AND debe>0", [r.asientoId]))[0].debe)).toBe(625.02);   // 5×125.00 + 2 centavos de gastos repartidos por las capas reales
     await state.pool!.query("INSERT INTO tms_viaticos (empresa_id, plan_id, estado, monto_asignado, liquidado_en) VALUES (1,78,'LIQUIDADO',100.005,'2026-12-11 08:00:00')").catch(() => null);
   });
 
-  it("Q04 (MIL-ACEL-CIERRE-05): costo de venta de canecas — solo la salida FIFO vigente cuyo costo concilia con sus capas; sin costo, otra moneda, reversada o inconsistente se rechaza; un asiento por salida; Mayor = capas", async () => {
-    const sal = async (cant: number, costo: string, capas: [number, number, string][], moneda = "GTQ", reversada = false) => {
-      const id = Number((await state.pool!.query<mysql.ResultSetHeader>("INSERT INTO canecas_salidas_fifo (empresa_id, cantidad, documento, costo_centavos, moneda, reversado_en) VALUES (1,?,?,?,?,?)", [cant, `FAC-${Math.random().toString(36).slice(2, 7)}`, costo, moneda, reversada ? "2026-12-15 10:00:00" : null]))[0].insertId);
-      let n = 100 * id; for (const [qn, cu, m] of capas) await state.pool!.query("INSERT INTO canecas_salidas_fifo_capas (empresa_id, salida_id, capa_id, cantidad, costo_unitario_centavos, moneda) VALUES (1,?,?,?,?,?)", [id, ++n, qn, cu, m]); return id;
-    };
-    await habilitarOperacion(1, CA, "OP_CANECA_VENTA_COSTO", true);
-    const inv0 = await saldoCuenta(A, "1401"), cv0 = await saldoCuenta(A, "5401"), h0 = await huella();
-    await rechaza(contabilizarOperacion(1, CA, { tipoEvento: "OP_CANECA_VENTA_COSTO", origenId: 987654, confirmarEntidad: true }), /DOCUMENTO_NO_ENCONTRADO/);
-    await rechaza(contabilizarOperacion(1, CA, { tipoEvento: "OP_CANECA_VENTA_COSTO", origenId: await sal(2, "25000", [[2, 12500, "GTQ"]], "GTQ", true), confirmarEntidad: true }), /NO_ES_HECHO_ECONOMICO/);
-    await rechaza(contabilizarOperacion(1, CA, { tipoEvento: "OP_CANECA_VENTA_COSTO", origenId: await sal(2, "25000", [[2, 12500, "USD"]], "USD"), confirmarEntidad: true }), /MONEDA_NO_SOPORTADA/);
-    await rechaza(contabilizarOperacion(1, CA, { tipoEvento: "OP_CANECA_VENTA_COSTO", origenId: await sal(2, "0", [[2, 0, "GTQ"]]), confirmarEntidad: true }), /COSTO_NO_DEFINIDO/);
-    await rechaza(contabilizarOperacion(1, CA, { tipoEvento: "OP_CANECA_VENTA_COSTO", origenId: await sal(3, "37500", [[2, 12500, "GTQ"]]), confirmarEntidad: true }), /COSTO_NO_CONCILIA_CAPAS/);   // cantidad de capas ≠ salida
-    await rechaza(contabilizarOperacion(1, CA, { tipoEvento: "OP_CANECA_VENTA_COSTO", origenId: await sal(2, "25001", [[2, 12500, "GTQ"]]), confirmarEntidad: true }), /COSTO_NO_CONCILIA_CAPAS/);   // costo ≠ suma de capas
-    expect(await huella()).toEqual(h0);   // ningún rechazo escribe
-    const ok = await sal(5, "62503", [[3, 12500, "GTQ"], [2, 12501, "GTQ"]]);   // 3×125.00 + 2×125.01 con 1 centavo de más → inconsistente
-    await rechaza(contabilizarOperacion(1, CA, { tipoEvento: "OP_CANECA_VENTA_COSTO", origenId: ok, confirmarEntidad: true }), /COSTO_NO_CONCILIA_CAPAS/);
-    const buena = await sal(5, "62502", [[3, 12500, "GTQ"], [2, 12501, "GTQ"]]);
-    const [a, b2] = await Promise.all([contabilizarOperacion(1, CA, { tipoEvento: "OP_CANECA_VENTA_COSTO", origenId: buena, confirmarEntidad: true }), contabilizarOperacion(1, CA, { tipoEvento: "OP_CANECA_VENTA_COSTO", origenId: buena, confirmarEntidad: true })]);
-    expect(a.asientoId).toBe(b2.asientoId); expect([a, b2].filter(x => x.reutilizado)).toHaveLength(1);
+  it("Q04 (MIL-ACEL-CIERRE-06): costo de venta de canecas sobre las estructuras REALES — compra → recepciones parciales → capas → salida FIFO → costo → Mayor → reverso; saldo negativo, concurrencia, aislamiento y conciliación inventario–Mayor", async () => {
+    await asegurarPeriodoActual(); await habilitarOperacion(1, CA, "OP_CANECA_RECEPCION", true); await habilitarOperacion(1, CA, "OP_CANECA_VENTA_COSTO", true);
+    const inv0 = await saldoCuenta(A, "1401"), cv0 = await saldoCuenta(A, "5401"), neto = (x: { debe: number; haber: number }) => Math.round((x.debe - x.haber) * 100);
+    const invDelta = async () => neto(await saldoCuenta(A, "1401")) - neto(inv0);
+    // 1. compra de 6 (precio 125.00, gastos 3 centavos) en dos recepciones parciales y compra de 4 a 130.00
+    const c1 = await compraCan(6, 12500, 3, "GTQ", 3), rA = await recepcionCan(c1, 2), rB = await recepcionCan(c1, 4), c2 = await compraCan(4, 13000, 0, "GTQ", 3), rC = await recepcionCan(c2, 4);
+    expect(await valorCapas(3)).toBe(BigInt(75003 + 52000));   // el costo total de las capas es exactamente el de las compras
+    await rechaza(contabilizarOperacion(1, CB, { tipoEvento: "OP_CANECA_RECEPCION", origenId: rA, confirmarEntidad: true }), /./);   // otra entidad: sin atribución
+    const [e1, e1b] = await Promise.all([contabilizarOperacion(1, CA, { tipoEvento: "OP_CANECA_RECEPCION", origenId: rA, confirmarEntidad: true }), contabilizarOperacion(1, CA, { tipoEvento: "OP_CANECA_RECEPCION", origenId: rA, confirmarEntidad: true })]);
+    expect(e1.asientoId).toBe(e1b.asientoId);
+    for (const rid of [rB, rC]) await contabilizarOperacion(1, CA, { tipoEvento: "OP_CANECA_RECEPCION", origenId: rid, confirmarEntidad: true });
+    expect(await invDelta()).toBe(Number(await valorCapas(3)));   // inventario (Mayor) = capas
+    await rechaza(contabilizarOperacion(1, CA, { tipoEvento: "OP_CANECA_RECEPCION", origenId: 98765432, confirmarEntidad: true }), /DOCUMENTO_NO_ENCONTRADO/);
+    const rX = await recepcionCan(await compraCan(1, 100, 0, "GTQ", 2, 2), 1, 2);
+    await rechaza(contabilizarOperacion(1, CA, { tipoEvento: "OP_CANECA_RECEPCION", origenId: rX, confirmarEntidad: true }), /DOCUMENTO_NO_ENCONTRADO/);   // recepción de otra empresa
+    // 2. salida parcial que cruza capas: costo exacto = Σ capas consumidas (cálculo independiente sobre las capas previas)
+    const antes = await capasCan(3); let pend = 5, esperado1 = BigInt(0); for (const cp of antes) { const t = Math.min(pend, cp.d); esperado1 += cp.cu * BigInt(t); pend -= t; if (!pend) break; }   // FIFO calculado de forma independiente sobre las capas previas
+    const s1 = await salidaCan(5, 3); expect(s1).toMatchObject({ costoCentavos: String(esperado1), moneda: "GTQ", yaRegistrada: false });
+    expect((await capasCan(3)).map(x => x.d)).toEqual([0, 0, 1, 4]);   // agotamiento de capas en orden FIFO
+    const h0 = await huella(); const cv1 = await saldoCuenta(A, "5401");
+    const [a, b2] = await Promise.all([contabilizarOperacion(1, CA, { tipoEvento: "OP_CANECA_VENTA_COSTO", origenId: Number(s1.id), confirmarEntidad: true }), contabilizarOperacion(1, CA, { tipoEvento: "OP_CANECA_VENTA_COSTO", origenId: Number(s1.id), confirmarEntidad: true })]);
+    expect(a.asientoId).toBe(b2.asientoId); expect([a, b2].filter(x => x.reutilizado)).toHaveLength(1); void h0;
     const det = await q("SELECT c.codigo, d.debe, d.haber FROM cont_asiento_detalle d JOIN cont_cuentas c ON c.id=d.cuenta_id WHERE d.asiento_id=? ORDER BY d.debe DESC", [a.asientoId]);
-    expect(det.map(x => `${x.codigo}:${x.debe}:${x.haber}`)).toEqual(["5401:625.02:0.00", "1401:0.00:625.02"]);   // costo exacto de las capas; Dr costo de ventas / Cr inventario
-    expect((await saldoCuenta(A, "5401")).debe - cv0.debe).toBe(625.02); expect((await saldoCuenta(A, "1401")).haber - inv0.haber).toBe(625.02);
+    expect(det.map(x => `${x.codigo}:${x.debe}:${x.haber}`)).toEqual([`5401:${aQ(esperado1)}:0.00`, `1401:0.00:${aQ(esperado1)}`]);   // Dr costo de ventas / Cr inventario
+    expect(Math.round(((await saldoCuenta(A, "5401")).debe - cv1.debe) * 100)).toBe(Number(esperado1));
+    expect(await invDelta()).toBe(Number(await valorCapas(3)));   // conciliación inventario–Mayor tras la salida
     expect(await conteo("cont_eventos", "tipo_evento='OP_CANECA_VENTA_COSTO'")).toBe(1);
-    await rechaza(contabilizarOperacion(1, CB, { tipoEvento: "OP_CANECA_VENTA_COSTO", origenId: buena, confirmarEntidad: true }), /./);   // otra entidad: sin atribución ni habilitación
+    // 3. saldo negativo imposible, sin escrituras parciales; concurrencia sobre el saldo restante (5 uds)
+    const fis0 = Number((await q("SELECT fisico FROM canecas_saldos WHERE empresa_id=1 AND producto_id=3 AND ubicacion_id=1"))[0].fisico); expect(fis0).toBe(5);
+    await expect(salidaCan(6, 3)).rejects.toThrow("SALDO_INSUFICIENTE");
+    expect(Number((await q("SELECT fisico FROM canecas_saldos WHERE empresa_id=1 AND producto_id=3 AND ubicacion_id=1"))[0].fisico)).toBe(5); expect((await capasCan(3)).map(x => x.d)).toEqual([0, 0, 1, 4]);
+    const par = await Promise.allSettled([salidaCan(3, 3), salidaCan(3, 3)]);
+    expect(par.filter(x => x.status === "fulfilled")).toHaveLength(1);   // 5 uds no alcanzan para dos salidas de 3
+    const s2 = (par.find(x => x.status === "fulfilled") as PromiseFulfilledResult<{ id: string; costoCentavos: string }>).value;
+    await contabilizarOperacion(1, CA, { tipoEvento: "OP_CANECA_VENTA_COSTO", origenId: Number(s2.id), confirmarEntidad: true });
+    expect(await invDelta()).toBe(Number(await valorCapas(3)));
+    // 4. reverso: el módulo reintegra capas y movimiento; hasta reversar el asiento la conciliación MUESTRA la diferencia (no se oculta ni se ajusta); luego queda exacta
+    expect(await reversarSalidaFifo(state.pool!, 1, 91, s2.id, "Devolución sintética")).toEqual({ yaReversada: false });
+    expect(Number(await valorCapas(3)) - (await invDelta())).toBe(Number(s2.costoCentavos));
+    await rechaza(contabilizarOperacion(1, CA, { tipoEvento: "OP_CANECA_VENTA_COSTO", origenId: Number(s2.id), confirmarEntidad: true }), /NO_ES_HECHO_ECONOMICO|YA_|CONTABILIZ/i);
+    const rev = await reversarOperacion(1, CA, { tipoEvento: "OP_CANECA_VENTA_COSTO", origenId: Number(s2.id), fecha: await hoy(), motivo: "Reverso de la salida (sintético)" });
+    expect(rev.reutilizado ?? false).toBe(false);
+    expect(await invDelta()).toBe(Number(await valorCapas(3)));
+    await rechaza(reversarOperacion(1, CA, { tipoEvento: "OP_CANECA_VENTA_COSTO", origenId: Number(s2.id), fecha: await hoy(), motivo: "Reverso de la salida (sintético)" }), /ya fue reversado/i);   // un solo reverso por hecho
+    expect(await conteo("cont_eventos", `origen_tipo='CANECA_SALIDA' AND origen_id=${Number(s2.id)}`)).toBe(2);   // hecho + su único reverso
+    const neto2 = await q("SELECT ROUND(SUM(d.debe)-SUM(d.haber),2) n FROM cont_asiento_detalle d JOIN cont_eventos e ON e.asiento_id=d.asiento_id WHERE e.origen_tipo='CANECA_SALIDA' AND e.origen_id=?", [Number(s2.id)]); expect(Number(neto2[0].n)).toBe(0);
+    // 5. integridad del registro real: la salida y sus capas son inmutables
+    await expect(state.pool!.query("UPDATE canecas_salidas_fifo SET costo_centavos=1 WHERE id=?", [s1.id])).rejects.toThrow(/CANECAS_SALIDA_INMUTABLE/);
+    await expect(state.pool!.query("DELETE FROM canecas_salidas_fifo_capas WHERE salida_id=?", [s1.id])).rejects.toThrow(/CANECAS_DETALLE_SALIDA_NO_ELIMINABLE/);
+    // 6. costo no definido en la capa: el módulo rechaza la salida (COSTO_PENDIENTE) y no hay costo estimado
+    const sinCosto = await recepcionCan(await compraCan(2, null, null, null, 1), 2); void sinCosto;
+    await expect(salidaCan(1, 1)).rejects.toThrow(/COSTO_PENDIENTE|CAPAS_NO_CONCILIADAS|MONEDA_INCOMPATIBLE/);
   });
 
   it("rollback integral: período cerrado, centro inválido o inactivo no dejan evento, asiento, atribución ni asignación", async () => {
