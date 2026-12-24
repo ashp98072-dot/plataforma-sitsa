@@ -5812,6 +5812,9 @@ describe.skipIf(!habilitado)("MIL-CONSOL-01 E: recorridos de negocio sobre el es
     // revocar la política devuelve el mínimo existente: no concede nada nuevo
     await revocarPoliticaLab(1, CA, { politicaId: polEnt, motivo: "Revocación de prueba A14" });
     const sin = await nuevo("FDLP-5", "990.00", "e"); expect((await F.autorizarEntregaFdlLab(1, CA92p, { fondoId: sin })).estado).toBe("ENTREGADO");
+    // la base queda como nace: ambas alternativas sintéticas deshabilitadas (el navegador las habilita desde la pantalla)
+    { const c2 = (await F.listarFdlLab(1, CA)).configuracion!; await F.configurarFdlLab(1, CA92p, { accion: "DESHABILITAR", version: c2.version, motivo: "Fin de la prueba P1-C" }); }
+    await T.configurarContabRetLab(1, CA92p, { accion: "DESHABILITAR", motivo: "Fin de la prueba P1-C" });
   }, 240000);
 
   it("A14/R03 (MIL-ACEL-CIERRE-04): políticas de autorización por importe en gastos operativos (contabilizar y reversar): solo añaden requisitos, contenido ligado, un solo uso, revocación y concurrencia", async () => {

@@ -2326,14 +2326,15 @@ try {
     }
     await pg.getByRole('tab', { name: 'Fondos y liquidaciones', exact: true }).click({ timeout: 30000 });
     await pg.getByTestId('fdl-aviso').waitFor({ timeout: 30000 });
-    check('CIERRE-05 J02/J03: la integración de fondos nace sin configurar (deshabilitada) y es sintética', /sin configurar/.test(await pg.getByTestId('fdl-config-estado').innerText()) && /SINTÉTICO/.test(await pg.getByTestId('fdl-aviso').innerText()));
+    check('CIERRE-05 J02/J03: la integración de fondos nace sin configurar (deshabilitada) y es sintética', /sin configurar|DESHABILITADA/.test(await pg.getByTestId('fdl-config-estado').innerText()) && /SINTÉTICO/.test(await pg.getByTestId('fdl-aviso').innerText()));
     await pg.getByTestId('fdl-habilitar').click(); await pg.waitForFunction(() => /· HABILITADA ·/.test(document.querySelector('[data-testid="fdl-config-estado"]')?.textContent ?? ''), null, { timeout: 30000 }).catch(() => null);
     check('CIERRE-05 J02/J03: la alternativa queda HABILITADA y versionada desde la pantalla', /ANTICIPO · HABILITADA · v\d+/.test(await pg.getByTestId('fdl-config-estado').innerText()), { texto: await pg.getByTestId('fdl-config-estado').innerText(), alerta: await pg.getByRole('alert').allInnerTexts().catch(() => []) });
     const [sb] = await root.query("INSERT INTO tms_solicitudes_fondo (empresa_id, codigo, entidad_requirente_id, fecha_requerimiento, total, estado) VALUES (1,'NAVFDL-BORR',?,'2026-12-15',100.00,'Borrador')", [E]);
     await pg.getByTestId('fdl-solicitud').fill(String(sb.insertId)); await pg.getByTestId('fdl-cuenta').fill('1'); await pg.getByTestId('fdl-referencia').fill('ENTREGA-NAV-BORR');
+    const [[nf0]] = await root.query('SELECT COUNT(*) n FROM cont_fdl_lab WHERE empresa_id=1 AND entidad_id=?', [E]);
     await pg.getByTestId('fdl-solicitar').click(); await pg.getByText(/solo una solicitud AUTORIZADA/i).first().waitFor({ timeout: 30000 });
     const [[nf]] = await root.query('SELECT COUNT(*) n FROM cont_fdl_lab WHERE empresa_id=1 AND entidad_id=?', [E]);
-    check('CIERRE-05 J02/J03: una solicitud no autorizada no se entrega y no deja fondo, desembolso ni asiento', Number(nf.n) === 0, { n: nf.n });
+    check('CIERRE-05 J02/J03: una solicitud no autorizada no se entrega y no deja fondo, desembolso ni asiento', Number(nf.n) === Number(nf0.n), { antes: nf0.n, despues: nf.n });
     // Q03 combustible: el consumo registrado desde la pantalla queda pendiente de facturar y NO genera asientos
     await pg.getByRole('tab', { name: 'Combustible' }).click({ timeout: 30000 }); await pg.getByTestId('comb-aviso').waitFor({ timeout: 60000 });
     const asC = await cnt('cont_asientos');
