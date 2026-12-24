@@ -408,7 +408,7 @@ try {
   // Configuración: reglas sintéticas, roles y habilitación (B1 aprobación: 93)
   await page.getByRole('tab', { name: 'Configuración' }).click();
   await page.getByRole('button', { name: 'Sembrar reglas sintéticas' }).click(); await estado(/sembradas/);   // repetible: el calentamiento ya las sembró y no se duplican
-  check('siembra repetible: una regla SINTÉTICA por tipo, sin duplicados', (await n1("SELECT COUNT(*) n FROM cont_reglas WHERE tipo_evento LIKE 'OP\\\\_%'")) === 9);
+  check('siembra repetible: una regla SINTÉTICA por tipo, sin duplicados', (await n1("SELECT COUNT(*) n FROM cont_reglas WHERE tipo_evento LIKE 'OP\\\\_%'")) === 10);
   check('reglas sintéticas sembradas, ninguna aprobada', (await n1("SELECT COUNT(*) n FROM cont_reglas WHERE estado='SINTETICA'")) >= 7 && (await n1("SELECT COUNT(*) n FROM cont_reglas WHERE estado='APROBADA'")) === 0);
   const asignar = async (rol, cod) => { await page.getByLabel('Rol', { exact: true }).selectOption(rol); await page.getByLabel('Id de la cuenta', { exact: true }).fill(String(await id(cod))); await page.getByRole('button', { name: 'Asignar cuenta' }).click(); await estado(new RegExp(`Rol ${rol} asignado`)); };
   await asignar('GASTOS_OPERATIVOS', '5101'); await asignar('OBLIGACIONES_OPERATIVAS', '2201');
