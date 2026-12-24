@@ -2332,7 +2332,7 @@ try {
     // CIERRE-04 C10 retenciones en compras: la entidad nace deshabilitada; la versión no la activa quien la creó; sin asientos
     const asRet = await cnt('cont_asientos');
     await pg.getByRole('tab', { name: 'Retenciones en compras' }).click({ timeout: 30000 }); await pg.getByTestId('retc-aviso').waitFor({ timeout: 60000 });
-    check('CIERRE-04 C10: la entidad nace DESHABILITADA como agente de retención', /Deshabilitado/.test(await pg.getByTestId('retc-entidad').innerText()));
+    check('CIERRE-04 C10: la entidad nace DESHABILITADA como agente de retención', /Deshabilitado/.test(await pg.getByTestId('retc-entidad').innerText()), { texto: await pg.getByTestId('retc-entidad').innerText(), db: (await root.query('SELECT habilitado, fuente FROM cont_retc_entidad_lab WHERE empresa_id=1 AND entidad_id=10'))[0] });
     await pg.getByTestId('retc-r-fact').fill('987654321'); await pg.getByTestId('retc-registrar').click();
     await pg.getByText(/no está habilitada como agente de retención/i).first().waitFor({ timeout: 60000 });
     await pg.getByTestId('retc-fuente').fill('Designación sintética de navegador'); await pg.getByTestId('retc-habilitar').click(); await pg.getByText('Entidad habilitada (laboratorio)').waitFor({ timeout: 60000 });
