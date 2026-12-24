@@ -27,7 +27,7 @@ import { autorizarOperacionGopLab, cambiarEstadoConfigGopLab, confirmarEventoGop
 import { activarConfigRetLab, configurarEntidadRetLab, constanciaRetLab, crearConfigRetLab, listarRetLab, previsualizarRetencionRetLab, registrarRetencionRetLab, reversarRetencionRetLab } from "@/lib/contabilidad/controles-lab/retenciones-compras-lab";
 import { conciliarCombustibleReal, csvCombustibleReal, normalizarFiltrosCombReal, xlsxCombustibleReal } from "@/lib/contabilidad/controles-lab/combustible-real-lab";
 import { anularEnlaceCombLab, configurarToleranciasCombLab, enlazarFacturaCombLab, listarCombLab, registrarConsumoCombLab } from "@/lib/contabilidad/controles-lab/combustible-lab";
-import { agregarDocumentoOblLab, avanzarExpedienteOblLab, consultaPendienteOblLab, crearExpedienteOblLab, crearTipoOblLab, listarOblLab } from "@/lib/contabilidad/controles-lab/obligaciones-lab";
+import { agregarDocumentoOblLab, avanzarExpedienteOblLab, consultaPendienteOblLab, crearExpedienteOblLab, crearTipoOblLab, csvOblLab, listarOblLab } from "@/lib/contabilidad/controles-lab/obligaciones-lab";
 import { consultarRecuperacionLab, recuperarCertificacionLab } from "@/lib/contabilidad/operaciones/recuperacion-lab";
 import { asociarEstablecimientoFacturaLab, cambiarEstadoEstablecimientoLab, consultarEstablecimientoFacturaLab, crearEstablecimientoLab, editarEstablecimientoLab, listarEstablecimientosLab } from "@/lib/facturacion/establecimientos-lab";
 import { cambiarEstadoRecurrenciaLab, crearRecurrenciaLab, generarBorradorPeriodoLab, ejecutarRecurrenciasLab, planificacionRecurrenciasLab, listarRecurrenciasLab, previsualizarPeriodoLab } from "../facturacion-recurrente-lab";
@@ -237,6 +237,7 @@ async function operacionesHttpUna(req: Request, slug: string, ruta: string[]): P
     // MIL-ACEL-CIERRE-03 P1-C (O06): expediente administrativo de obligaciones fiscales (laboratorio; sin SAT, pagos ni asientos)
     if (a === "obligaciones-fiscales") {
       if (!b && m === "GET") return json(await listarOblLab(e, ambito, new Date().toISOString().slice(0, 10)));
+      if (b === "csv" && m === "GET") return json({ nombre: "obligaciones-fiscales.csv", contenido: csvOblLab(await listarOblLab(e, ambito, new Date().toISOString().slice(0, 10))) });
       if (b === "tipo" && m === "POST") return json(await crearTipoOblLab(e, ambito, await cuerpo(req) as never), 201);
       if (b === "expediente" && m === "POST") return json(await crearExpedienteOblLab(e, ambito, await cuerpo(req)), 201);
       if (b === "documento" && m === "POST") return json(await agregarDocumentoOblLab(e, ambito, await cuerpo(req) as never), 201);
@@ -245,7 +246,7 @@ async function operacionesHttpUna(req: Request, slug: string, ruta: string[]): P
     }
     // MIL-ACEL-CIERRE-03 P0-C/P1-B (J06/Q02/Q06): gastos operativos configurables (TMS, Flota, Compras, Reciclaje, Tarimas) → motor contable (laboratorio)
     if (a === "gastos-operativos") {
-      if (!b && m === "GET") { const k = new URL(req.url).searchParams; return json(await listarGopLab(e, ambito, { estado: k.get("estado") ?? undefined, configId: k.get("configId") ? Number(k.get("configId")) : undefined })); }
+      if (!b && m === "GET") { const k = new URL(req.url).searchParams; return json(await listarGopLab(e, ambito, { estado: k.get("estado") ?? undefined, configId: k.get("configId") ? Number(k.get("configId")) : undefined, page: Number(k.get("page") ?? 1), pageSize: Number(k.get("pageSize") ?? 100) })); }
       if (b === "config" && m === "POST") return json(await crearConfigGopLab(e, ambito, await cuerpo(req)), 201);
       if (b === "config-editar" && m === "POST") return json(await editarConfigGopLab(e, ambito, await cuerpo(req)));
       if (b === "config-estado" && m === "POST") return json(await cambiarEstadoConfigGopLab(e, ambito, await cuerpo(req) as never));

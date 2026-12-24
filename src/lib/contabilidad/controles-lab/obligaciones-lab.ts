@@ -104,3 +104,11 @@ export async function listarOblLab(empresaId: number, ambito: AmbitoContable, ho
       historial: h.map(y => ({ expedienteId: Number(y.expediente_id), accion: String(y.accion), usuarioId: Number(y.usuario_id), creadoEn: String(y.creado_en) })) };
   });
 }
+
+/** MIL-ACEL-CIERRE-04 (O06): exportación CSV del expediente administrativo (solo lectura; neutraliza fórmulas de hoja de cálculo). */
+const celdaCsv = (v: unknown) => { let s = v == null ? "" : String(v); if (/^[=+\-@\t\r]/.test(s)) s = `'${s}`; return /[",\n\r]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s; };
+export function csvOblLab(l: Awaited<ReturnType<typeof listarOblLab>>): string {
+  const cab = ["Expediente", "Tipo", "Período", "Responsable", "Vencimiento", "Estado", "Vencido", "Referencia de presentación", "Referencia de pago", "Soportes", "Revisiones", "Estado del período contable", "Consulta pendiente"];
+  const f = l.expedientes.map(x => [x.id, x.tipo, x.periodo, x.responsableId, x.fechaVencimiento, x.estado, x.vencido ? "Sí" : "No", x.refPresentacion, x.refPago, x.soportes, x.revisiones, x.estadoPeriodoContable, x.consultaPendiente]);
+  return `\uFEFF# ${l.aviso}\r\n${[cab, ...f].map(r => r.map(celdaCsv).join(",")).join("\r\n")}\r\n`;
+}

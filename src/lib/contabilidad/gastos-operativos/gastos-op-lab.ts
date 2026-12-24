@@ -258,18 +258,21 @@ export async function reversarOperacionGopLab(empresaId: number, ambito: AmbitoC
 }
 
 /** Listado con conciliación contra el Mayor: Σ de operaciones CONTABILIZADAS (vigentes) = Σ del asiento de cada evento. */
-export async function listarGopLab(empresaId: number, ambito: AmbitoContable, filtro: { estado?: string; configId?: number } = {}) {
+export async function listarGopLab(empresaId: number, ambito: AmbitoContable, filtro: { estado?: string; configId?: number; page?: number; pageSize?: number } = {}) {
   return conTx(async c => {
     await consultaTx(c, empresaId, ambito); await labTx(c);
     const [g] = await c.query<RowDataPacket[]>(`SELECT ${COLS} FROM cont_gop_config_lab WHERE empresa_id=? AND entidad_id=? ORDER BY codigo`, [empresaId, ambito.entidadId]);
     const w = ["empresa_id=?", "entidad_id=?"], p: unknown[] = [empresaId, ambito.entidadId];
     if (filtro.estado) { w.push("estado=?"); p.push(filtro.estado); } if (filtro.configId) { w.push("config_id=?"); p.push(filtro.configId); }
-    const [o] = await c.query<RowDataPacket[]>(`SELECT ${OP_COLS} FROM cont_gop_operacion_lab WHERE ${w.join(" AND ")} ORDER BY id DESC LIMIT 500`, p);
+    // R08: paginación con total exacto (tamaño acotado); los totales de conciliación NO dependen de la página.
+    const pageSize = Math.min(Math.max(1, Number(filtro.pageSize) || 100), 500), page = Math.max(1, Number(filtro.page) || 1);
+    const [cnt] = await c.query<RowDataPacket[]>(`SELECT COUNT(*) n FROM cont_gop_operacion_lab WHERE ${w.join(" AND ")}`, p);
+    const [o] = await c.query<RowDataPacket[]>(`SELECT ${OP_COLS} FROM cont_gop_operacion_lab WHERE ${w.join(" AND ")} ORDER BY id DESC LIMIT ? OFFSET ?`, [...p, pageSize, (page - 1) * pageSize]);
     const [h] = await c.query<RowDataPacket[]>("SELECT ref_tipo, ref_id, accion, usuario_id, detalle, creado_en FROM cont_gop_hist_lab WHERE empresa_id=? AND entidad_id=? ORDER BY id DESC LIMIT 300", [empresaId, ambito.entidadId]);
     const [t] = await c.query<RowDataPacket[]>("SELECT CAST(COALESCE(SUM(CASE WHEN estado='CONTABILIZADA' THEN monto END),0) AS CHAR) contab, CAST(COALESCE(SUM(CASE WHEN estado='REVERSADA' THEN monto END),0) AS CHAR) revers FROM cont_gop_operacion_lab WHERE empresa_id=? AND entidad_id=?", [empresaId, ambito.entidadId]);
     const [m] = await c.query<RowDataPacket[]>(`SELECT CAST(COALESCE(SUM(d.debe),0) AS CHAR) debe FROM cont_gop_operacion_lab o JOIN cont_eventos e ON e.empresa_id=o.empresa_id AND e.entidad_id=o.entidad_id AND e.id=o.evento_id
       JOIN cont_asiento_detalle d ON d.empresa_id=e.empresa_id AND d.entidad_id=e.entidad_id AND d.asiento_id=e.asiento_id WHERE o.empresa_id=? AND o.entidad_id=? AND o.estado='CONTABILIZADA'`, [empresaId, ambito.entidadId]);
-    return { entidadId: ambito.entidadId, aviso: "Laboratorio: configuraciones y operaciones SINTÉTICAS. No determina qué gastos reales se contabilizan ni reemplaza la política de Contabilidad.", configuraciones: g.map(mapaConfig), operaciones: o.map(mapaOp),
+    return { entidadId: ambito.entidadId, aviso: "Laboratorio: configuraciones y operaciones SINTÉTICAS. No determina qué gastos reales se contabilizan ni reemplaza la política de Contabilidad.", configuraciones: g.map(mapaConfig), operaciones: o.map(mapaOp), paginacion: { page, pageSize, total: Number(cnt[0].n) },
       historial: h.map(x => ({ refTipo: String(x.ref_tipo), refId: Number(x.ref_id), accion: String(x.accion), usuarioId: Number(x.usuario_id), detalle: x.detalle == null ? null : String(x.detalle), creadoEn: String(x.creado_en) })),
       conciliacion: { contabilizado: String(t[0].contab), mayorDebe: String(m[0].debe), coincide: Number(t[0].contab) === Number(m[0].debe) } };
   });

@@ -5484,6 +5484,9 @@ describe.skipIf(!habilitado)("MIL-CONSOL-01 E: recorridos de negocio sobre el es
     const sig = await listo("2200.00"); expect(await cod(G.contabilizarOperacionGopLab(1, CA, { operacionId: sig }))).toBe("POLITICA_REQUIERE_AUTORIZACION_CONTENIDO");
     await revocarPoliticaLab(1, CA, { politicaId: pol, motivo: "Revocación de prueba A14" });
     expect((await G.contabilizarOperacionGopLab(1, CA, { operacionId: sig })).asientoId).toBeGreaterThan(0);
+    // R08: la lista de operaciones se pagina con total exacto y la conciliación no depende de la página
+    const todas = await G.listarGopLab(1, CA, {}), p1 = await G.listarGopLab(1, CA, { page: 1, pageSize: 2 }), p2 = await G.listarGopLab(1, CA, { page: 2, pageSize: 2 });
+    expect(p1.paginacion).toMatchObject({ page: 1, pageSize: 2, total: todas.paginacion.total }); expect(p1.operaciones).toHaveLength(2); expect(p2.operaciones[0].id).toBeLessThan(p1.operaciones[1].id); expect(p1.conciliacion).toEqual(todas.conciliacion);
     // quien no tiene permisos no los obtiene por la política
     expect(await cod(G.contabilizarOperacionGopLab(1, CA93p, { operacionId: await listo("100.00") }))).toBeTruthy();
   }, 240000);
@@ -5524,6 +5527,8 @@ describe.skipIf(!habilitado)("MIL-CONSOL-01 E: recorridos de negocio sobre el es
     expect(ex).toMatchObject({ estado: "PAGADA", refPresentacion: "PRES-SINTETICA-1", refPago: "PAGO-SINTETICO-1", soportes: 1, revisiones: 1, vencido: false, consultaPendiente: null });
     expect(lst.expedientes.find(e => e.id === vencido.expedienteId)?.vencido).toBe(true);
     expect(lst.historial.filter(h => h.expedienteId === x.expedienteId).length).toBeGreaterThanOrEqual(8);
+    const csvO = O.csvOblLab(lst); expect(csvO).toContain("PAGADA"); expect(csvO.split("\r\n").length).toBeGreaterThanOrEqual(4);
+    expect(O.csvOblLab({ ...lst, expedientes: [{ ...lst.expedientes[0], consultaPendiente: "=HYPERLINK(\"x\")" }] })).toContain("'=HYPERLINK");   // sin fórmulas inyectables
     // no hay asientos ni pagos: es solo control administrativo
     expect(await conteo("cont_asientos", "empresa_id=1 AND entidad_id=10")).toBe(as0); expect(await conteo("cxp_pagos", "empresa_id=1 AND entidad_id=10")).toBe(pg0);
     // aislamiento y permisos
