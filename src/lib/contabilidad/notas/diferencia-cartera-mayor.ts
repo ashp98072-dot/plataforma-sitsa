@@ -9,6 +9,7 @@ import type { RowDataPacket } from "mysql2/promise";
 import type { AmbitoContable } from "@/lib/contabilidad/ambito";
 import { lector } from "@/lib/contabilidad/migracion/importador";
 import { ORIGEN_EFECTO_NOTA } from "@/lib/contabilidad/cxc/efectos-notas-lab";
+import { expresionCompensacionesVigentesTx } from "@/lib/contabilidad/cxc/compensaciones-saldo-lab";
 import { SQL_COBRADO } from "@/lib/facturacion/cobrado";
 import { SQL_CLASE_CONTABLE } from "@/lib/contabilidad/cxc/estado-contable-factura-lab";
 
@@ -27,10 +28,13 @@ const SIGNO: Record<string, 1 | -1> = { APLICAR_NC_CXC: -1, CARGAR_ND_CXC: 1, RE
 export const diferenciaCarteraMayor = (empresaId: number, ambito: AmbitoContable): Promise<DiferenciaCarteraMayor> => lector(empresaId, ambito, async c => {
   const [tAnt] = await c.query<RowDataPacket[]>("SELECT COUNT(*) n FROM information_schema.TABLES WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='fact_anticipo_aplicacion_lab'");
   const anticipado = Number(tAnt[0].n) === 0 ? "0" : "(SELECT COALESCE(SUM(monto),0) FROM fact_anticipo_aplicacion_lab WHERE empresa_id=f.empresa_id AND entidad_id=f.entidad_id AND factura_id=f.id AND reversado_en IS NULL)";
+  // CIERRE-07 P0-A: las compensaciones vigentes (lector canónico, sin constantes) reducen el saldo del auxiliar igual que reducen Clientes en el Mayor; una compensación revertida no cuenta.
+  const comp = await expresionCompensacionesVigentesTx(c);
   const [aux] = await c.query<RowDataPacket[]>(
     `SELECT COALESCE(SUM(f.monto_total
         - (SELECT COALESCE(SUM(monto),0) FROM ${SQL_COBRADO} WHERE empresa_id=f.empresa_id AND factura_id=f.id)
         - ${anticipado}
+        - ${comp}
         + (SELECT COALESCE(SUM(CASE efecto WHEN 'APLICAR_NC_CXC' THEN -monto WHEN 'CARGAR_ND_CXC' THEN monto WHEN 'REVERTIR_NC_CXC' THEN monto ELSE -monto END),0) FROM cxc_efectos_nota_lab WHERE empresa_id=f.empresa_id AND entidad_id=f.entidad_id AND factura_id=f.id)),0) saldo
      FROM fact_facturas f WHERE f.empresa_id=? AND f.entidad_id=? AND f.estado_admin='Emitida' AND f.moneda='GTQ'`, [empresaId, ambito.entidadId]);
   const [ef] = await c.query<RowDataPacket[]>("SELECT nota_id, factura_id, efecto, monto, efecto_id FROM cxc_efectos_nota_lab WHERE empresa_id=? AND entidad_id=? ORDER BY id", [empresaId, ambito.entidadId]);
@@ -47,7 +51,7 @@ export const diferenciaCarteraMayor = (empresaId: number, ambito: AmbitoContable
   const sinAsiento = await c.query<RowDataPacket[]>(
     `SELECT x.id, x.clase, x.saldo FROM (SELECT f.id, ${SQL_CLASE_CONTABLE} clase,
         f.monto_total - (SELECT COALESCE(SUM(monto),0) FROM ${SQL_COBRADO} WHERE empresa_id=f.empresa_id AND factura_id=f.id)
-        - ${anticipado} saldo
+        - ${anticipado} - ${comp} saldo
        FROM fact_facturas f WHERE f.empresa_id=? AND f.entidad_id=? AND f.estado_admin='Emitida' AND f.moneda='GTQ') x
       WHERE x.clase IN ('PENDIENTE_CERTIFICACION','CERTIFICACION_RECHAZADA','CERTIFICADA_SIN_ASIENTO') ORDER BY x.id`, [empresaId, ambito.entidadId]).then(r => r[0]).catch(e => { if (["ER_NO_SUCH_TABLE", "ER_BAD_FIELD_ERROR"].includes((e as { code?: string })?.code ?? "")) return [] as RowDataPacket[]; throw e; });
   const facturasSinAsiento = sinAsiento.map(r => ({ facturaId: Number(r.id), clase: String(r.clase), saldo: new Decimal(String(r.saldo)).toFixed(2) }));

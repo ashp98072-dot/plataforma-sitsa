@@ -6312,9 +6312,68 @@ describe.skipIf(!habilitado)("MIL-CONSOL-01 E: recorridos de negocio sobre el es
     { const c2 = (await F.listarFdlLab(1, CA)).configuracion!; await F.configurarFdlLab(1, CA92g, { accion: "DESHABILITAR", version: c2.version, motivo: "Fin de la prueba R08 CIERRE-06" }); }
   });
 
+  it("P0-A (MIL-ACEL-CIERRE-07): compensaciones CxC vigentes reducen el auxiliar de cartera igual que Clientes en el Mayor — residuo inexplicado Q0 (sin constantes), reversión, parciales múltiples, aislamiento e idempotencia", async () => {
+    process.env.MIL_CXC_COMPENSACIONES_LAB = "si";
+    const clienteExt = cliente, clienteTmsExt = clienteTms;
+    const nit0 = String((await q("SELECT nit FROM compras_proveedores WHERE id=5 AND empresa_id=1"))[0].nit ?? "");
+    try {
+      { const fx = fixtures(b.pool, "real"); clienteTms = await fx.clienteTms(1); cliente = await fx.clienteComercial(1, clienteTms); }
+      await b.pool.query("UPDATE clientes SET nit='NIT-C07-CLI', razon_social='Cliente C07, S.A.', direccion='Zona 1' WHERE id=?", [cliente]);
+      await b.pool.query("INSERT INTO tms_cliente_entidad_fiscal(empresa_id,cliente_id,entidad_id,vigente) VALUES (1,?,10,1)", [clienteTms]);
+      await q("UPDATE compras_proveedores SET nit='NIT-C07-CLI' WHERE id=5 AND empresa_id=1");
+      const aut94 = { empresaId: 1, usuarioId: 94, usuario: "u94" };
+      const fcx = await facturaEmitida("2026-12-10", 1000), fcx2 = await facturaEmitida("2026-12-10", 500);
+      const totalFcx = new Decimal(String((await q("SELECT monto_total t FROM fact_facturas WHERE id=?", [fcx]))[0].t)), totalFcx2 = new Decimal(String((await q("SELECT monto_total t FROM fact_facturas WHERE id=?", [fcx2]))[0].t));
+      const cxp = async (n: string, base: string, iva: string) => { const f = await registrarFactura(1, 10, actor, { proveedorId: 5, serie: "K", numero: n, fechaDocumento: "2026-12-10", fechaVencimiento: "2027-01-10", baseNeto: base, ivaMonto: iva }); await registrarMonedaFacturaCxpLab(1, 10, actor, f.factura.id, "GTQ"); await contabilizarObligacionCxp(1, CA, { facturaId: f.factura.id, sinRecepcion: true }); return f.factura.id; };
+      const fp1 = await cxp("C07-1", "1785.71", "214.29"), fp2 = await cxp("C07-2", "892.86", "107.14");   // 2000.00 y 1000.00
+      const n2 = (x: Decimal.Value) => new Decimal(x).toFixed(2);
+      const comp = async (cxpL: [number, string][], cxcL: [number, string][], fecha = "2026-12-12") => {
+        const contenido = { proveedorId: 5, clienteId: cliente, fecha, aplicacionesCxp: cxpL.map(([facturaId, monto]) => ({ facturaId, monto })), aplicacionesCxc: cxcL.map(([facturaId, monto]) => ({ facturaId, monto })) };
+        const a = await autorizarCompensacionCxcLab(aut94, 10, { operacion: "APLICAR", ...contenido }); const clv = clave("c07");
+        const r = await aplicarCompensacionCxcLab(actorCobro, 10, { ...contenido, clave: clv, autorizacionId: a.id } as Parameters<typeof aplicarCompensacionCxcLab>[2]); return { r, a, contenido, clv };
+      };
+      const rev = async (id: number, motivo = "Reversión C07 autorizada") => { const ar = await autorizarCompensacionCxcLab(aut94, 10, { operacion: "REVERTIR", compensacionId: id, fecha: "2026-12-13", motivo }); return reversarCompensacionCxcLab(actorCobro, 10, id, "2026-12-13", motivo, ar.id); };
+      // 0. El baseline del arnés está limpio: el cierre acreditable exige residuo inexplicado Q0 ABSOLUTO (no comparado con uno previo)
+      const d0 = await diferenciaCarteraMayor(1, CA); expect(d0.residuoNoExplicado, JSON.stringify(d0)).toBe("0.00");
+      const eventos0 = await conteo("cont_eventos", "empresa_id=1 AND entidad_id=10"), dB0 = await diferenciaCarteraMayor(1, CB);
+      // 1. Compensación de Q200 sobre la factura de Q1,000 (el importe nominal sale de la factura, no del reporte)
+      const c1 = await comp([[fp1, "200.00"]], [[fcx, "200.00"]]); expect(c1.r).toMatchObject({ monto: "200.00", estado: "VIGENTE" });
+      const d1 = await diferenciaCarteraMayor(1, CA);
+      expect(n2(new Decimal(d0.auxiliarCartera).minus(d1.auxiliarCartera))).toBe("200.00");   // la cartera restante baja Q200
+      expect(n2(new Decimal(d0.mayorClientes!).minus(d1.mayorClientes!))).toBe("200.00");     // y Clientes en el Mayor baja los mismos Q200
+      expect(d1.residuoNoExplicado, JSON.stringify(d1)).toBe("0.00"); expect(d1.estado).toBe(d0.estado);
+      expect((await obtenerFactura(1, fcx))!.factura.saldo).toBe(totalFcx.minus(200).toNumber());
+      // idempotencia: mismo contenido y clave → misma compensación, sin efectos nuevos
+      const ev1 = await conteo("cont_eventos", "empresa_id=1 AND entidad_id=10"); expect(ev1).toBe(eventos0 + 1);
+      const aRep = await autorizarCompensacionCxcLab(aut94, 10, { operacion: "APLICAR", ...c1.contenido });
+      expect(await aplicarCompensacionCxcLab(actorCobro, 10, { ...c1.contenido, clave: c1.clv, autorizacionId: aRep.id } as Parameters<typeof aplicarCompensacionCxcLab>[2])).toMatchObject({ id: c1.r.id, repetido: true });
+      expect(await conteo("cont_eventos", "empresa_id=1 AND entidad_id=10")).toBe(ev1); expect((await diferenciaCarteraMayor(1, CA)).residuoNoExplicado).toBe("0.00");
+      // 2. Parciales y múltiples sobre varias facturas (una compensación con dos aplicaciones + otra parcial sobre la misma factura)
+      const c2 = await comp([[fp1, "150.00"], [fp2, "100.00"]], [[fcx, "150.00"], [fcx2, "100.00"]]);
+      const c3 = await comp([[fp2, "50.00"]], [[fcx2, "50.00"]]);
+      const d2 = await diferenciaCarteraMayor(1, CA);
+      expect(n2(new Decimal(d0.auxiliarCartera).minus(d2.auxiliarCartera))).toBe("500.00"); expect(n2(new Decimal(d0.mayorClientes!).minus(d2.mayorClientes!))).toBe("500.00"); expect(d2.residuoNoExplicado, JSON.stringify(d2)).toBe("0.00");
+      // 3. Combinación con un cobro parcial real de la misma factura: el auxiliar baja Q336 más; el Mayor también (cobro asentado) y el residuo sigue en Q0
+      const bancoCta = Number((await q("SELECT id FROM cont_cuentas_bancarias WHERE empresa_id=1 AND entidad_id=10 LIMIT 1"))[0].id);
+      await registrarCobro(actorCobro, 10, { clienteId: cliente, fechaCobro: "2026-12-14", referencia: "COBRO-C07", claveIdempotencia: `cons-c07-cobro-${randomUUID().slice(0, 8)}`, cuentaBancariaId: bancoCta, aplicaciones: [{ facturaId: fcx, monto: "336.00" }] });
+      const d3 = await diferenciaCarteraMayor(1, CA); expect(d3.residuoNoExplicado, JSON.stringify(d3)).toBe("0.00");
+      expect(n2(new Decimal(d2.auxiliarCartera).minus(d3.auxiliarCartera))).toBe("336.00");
+      // 4. Reversión autorizada de la primera: restaura saldo y Mayor (sin tocar las demás); la reversión no se repite
+      await rev(c1.r.id);
+      const d4 = await diferenciaCarteraMayor(1, CA);
+      expect(n2(new Decimal(d4.auxiliarCartera).minus(d3.auxiliarCartera))).toBe("200.00"); expect(n2(new Decimal(d4.mayorClientes!).minus(d3.mayorClientes!))).toBe("200.00"); expect(d4.residuoNoExplicado, JSON.stringify(d4)).toBe("0.00");
+      const evRev = await conteo("cont_eventos", "empresa_id=1 AND entidad_id=10"); await rev(c1.r.id).then(() => undefined, () => undefined); expect(await conteo("cont_eventos", "empresa_id=1 AND entidad_id=10"), "la reversión repetida no duplica el reverso").toBe(evRev); expect((await diferenciaCarteraMayor(1, CA)).auxiliarCartera).toBe(d4.auxiliarCartera);
+      // 5. Aislamiento: la otra entidad y la otra empresa no ven ni heredan la compensación
+      expect(await diferenciaCarteraMayor(1, CB), "la entidad B no cambia por compensaciones de la A").toEqual(dB0);
+      // 6. Limpieza: se revierten las vigentes de la prueba (la compensación no queda como residuo para otros recorridos)
+      await rev(c2.r.id); await rev(c3.r.id);
+      const dF = await diferenciaCarteraMayor(1, CA); expect(dF.residuoNoExplicado, JSON.stringify(dF)).toBe("0.00");
+      expect(totalFcx2.toFixed(2)).toBeTruthy();
+    } finally { await q("UPDATE compras_proveedores SET nit=? WHERE id=5 AND empresa_id=1", [nit0 || null]); cliente = clienteExt; clienteTms = clienteTmsExt; delete process.env.MIL_CXC_COMPENSACIONES_LAB; }
+  }, 120000);
+
   it("P1-E (MIL-ACEL-CIERRE-06): simulación de cierre empresarial SINTÉTICA sobre lo ya ejecutado por los recorridos — partida doble, eventos con asiento, auxiliares contra Mayor (proveedores, bancos, cartera, retenciones, fondos) y estados financieros, por entidad", async () => {
     const T = await import("@/lib/contabilidad/controles-lab/retenciones-compras-lab"), F = await import("@/lib/contabilidad/fondos-liquidacion/fondos-liq-lab");
-    const residuoCarteraInicio = (await diferenciaCarteraMayor(1, CA)).residuoNoExplicado;
     for (const [ent, amb] of [[10, CA], [11, CB]] as const) {
       // 1. partida doble global de la entidad y ningún evento vigente sin asiento
       const pd = (await q("SELECT ROUND(COALESCE(SUM(debe),0)-COALESCE(SUM(haber),0),2) d FROM cont_asiento_detalle WHERE empresa_id=1 AND entidad_id=?", [ent]))[0]; expect(Number(pd.d), `partida doble entidad ${ent}`).toBe(0);
@@ -6329,7 +6388,7 @@ describe.skipIf(!habilitado)("MIL-CONSOL-01 E: recorridos de negocio sobre el es
       const f = await registrarFactura(1, 10, actor, { proveedorId: 5, serie: "P1E", numero: "9001", fechaDocumento: "2026-12-21", fechaVencimiento: "2027-01-21", baseNeto: "446.43", ivaMonto: "53.57" }); await registrarMonedaFacturaCxpLab(1, 10, actor, f.factura.id, "GTQ"); await contabilizarObligacionCxp(1, CA, { facturaId: f.factura.id, sinRecepcion: true });
       const p1 = await proveedoresVsMayor(1, CA); expect(Number(p1.auxiliarCxp) - aux0).toBeCloseTo(500, 2); expect(Number(p1.mayorProveedores ?? 0) - may0).toBeCloseTo(500, 2);   // auxiliar +500 y Mayor de Proveedores (acreedor) +500: ambos lados se mueven igual
       expect(p1.residuoNoExplicado, "el recorrido no añade residuo").toBe(p0.residuoNoExplicado); }
-    const dc = await diferenciaCarteraMayor(1, CA); expect(dc.residuoNoExplicado, `cartera vs Mayor: ${JSON.stringify({ estado: dc.estado, diferencia: dc.diferencia, efectoNetoNotas: dc.efectoNetoNotas, exposicionSinAsiento: dc.exposicionSinAsiento, porEfecto: dc.porEfecto, sinAsiento: dc.facturasSinAsiento })}`).toBe(residuoCarteraInicio);   // el cierre simulado NO añade residuo (el baseline compartido del arnés lo fija el recorrido P4, que exige 0.00 en su punto)   // lo certificado sin asiento se muestra como integridad, nunca como residuo oculto
+    const dc = await diferenciaCarteraMayor(1, CA); expect(dc.residuoNoExplicado, `cartera vs Mayor: ${JSON.stringify({ estado: dc.estado, diferencia: dc.diferencia, efectoNetoNotas: dc.efectoNetoNotas, exposicionSinAsiento: dc.exposicionSinAsiento, porEfecto: dc.porEfecto, sinAsiento: dc.facturasSinAsiento })}`).toBe("0.00");   // CIERRE-07: el cierre acreditable exige residuo inexplicado Q0 ABSOLUTO (no comparado con uno previo)   // lo certificado sin asiento se muestra como integridad, nunca como residuo oculto
     const rl = await T.listarRetLab(1, CA); expect(rl.contab.conciliado, "retenciones auxiliar vs Mayor").toBe(true);
     // 3. fondos: lo pendiente por liquidar de los fondos vigentes coincide con la cuenta FONDOS_POR_LIQUIDAR del Mayor
     const fl = await F.listarFdlLab(1, CA); const pend = fl.fondos.filter(x => x.alternativa === "ANTICIPO").reduce((a, x) => a + (["ENTREGADO", "LIQUIDACION_REVERSADA"].includes(x.estado) ? Number(x.montoEntregado) : ["LIQUIDADO", "LIQUIDADO_PENDIENTE_REINTEGRO"].includes(x.estado) ? Number(x.pendienteLiquidar ?? 0) : 0), 0);
