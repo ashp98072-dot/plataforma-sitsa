@@ -24,6 +24,7 @@ import { cambiarEstadoCatalogoInventarioLab, catalogoInventarioLab, crearItemInv
 import { asociarOrigenDimensionLab, cambiarEstadoDimensionLab, crearDimensionLab, editarDimensionLab, listarDimensionesLab, retirarOrigenDimensionLab } from "@/lib/contabilidad/dimensiones/dimensiones-lab";
 import { csvRentabilidad, rentabilidadLab, xlsxRentabilidad } from "@/lib/contabilidad/rentabilidad/rentabilidad-lab";
 import { autorizarOperacionGopLab, cambiarEstadoConfigGopLab, confirmarEventoGopLab, contabilizarOperacionGopLab, crearConfigGopLab, editarConfigGopLab, listarGopLab, reversarOperacionGopLab, solicitarOperacionGopLab } from "@/lib/contabilidad/gastos-operativos/gastos-op-lab";
+import { conciliarCombustibleReal, csvCombustibleReal, normalizarFiltrosCombReal, xlsxCombustibleReal } from "@/lib/contabilidad/controles-lab/combustible-real-lab";
 import { anularEnlaceCombLab, configurarToleranciasCombLab, enlazarFacturaCombLab, listarCombLab, registrarConsumoCombLab } from "@/lib/contabilidad/controles-lab/combustible-lab";
 import { agregarDocumentoOblLab, avanzarExpedienteOblLab, consultaPendienteOblLab, crearExpedienteOblLab, crearTipoOblLab, listarOblLab } from "@/lib/contabilidad/controles-lab/obligaciones-lab";
 import { consultarRecuperacionLab, recuperarCertificacionLab } from "@/lib/contabilidad/operaciones/recuperacion-lab";
@@ -213,6 +214,9 @@ async function operacionesHttpUna(req: Request, slug: string, ruta: string[]): P
     // MIL-ACEL-CIERRE-03 P1-A (Q03): conciliación de combustible consumo ↔ factura ↔ obligación ↔ pago (laboratorio, sin asientos)
     if (a === "combustible") {
       if (!b && m === "GET") return json(await listarCombLab(e, ambito));
+      if (b === "real" && m === "POST") return json(await conciliarCombustibleReal(e, ambito, normalizarFiltrosCombReal(await cuerpo(req))));
+      if (b === "real-csv" && m === "POST") return json({ nombre: "combustible-conciliacion.csv", contenido: csvCombustibleReal(await conciliarCombustibleReal(e, ambito, normalizarFiltrosCombReal(await cuerpo(req)))) });
+      if (b === "real-excel" && m === "POST") return json({ nombre: "combustible-conciliacion.xlsx", base64: (await xlsxCombustibleReal(await conciliarCombustibleReal(e, ambito, normalizarFiltrosCombReal(await cuerpo(req))))).toString("base64") });
       if (b === "tolerancias" && m === "POST") return json(await configurarToleranciasCombLab(e, ambito, await cuerpo(req) as never));
       if (b === "consumo" && m === "POST") return json(await registrarConsumoCombLab(e, ambito, await cuerpo(req)), 201);
       if (b === "enlace" && m === "POST") return json(await enlazarFacturaCombLab(e, ambito, await cuerpo(req)), 201);

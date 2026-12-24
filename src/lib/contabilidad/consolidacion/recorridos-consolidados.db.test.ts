@@ -5281,6 +5281,59 @@ describe.skipIf(!habilitado)("MIL-CONSOL-01 E: recorridos de negocio sobre el es
     await expect(b.pool.query("UPDATE cont_comb_consumo_lab SET importe=1 WHERE id=?", [c1.consumoId])).rejects.toBeTruthy(); await expect(b.pool.query("DELETE FROM cont_comb_enlace_lab WHERE id>0")).rejects.toBeTruthy();
   }, 120000);
 
+  it("Q03 real (MIL-ACEL-CIERRE-04): consumos y facturas del módulo de combustible ↔ CxP con saldo canónico, pagos parciales, nota de crédito, anulación, duplicados y aislamiento", async () => {
+    const R = await import("@/lib/contabilidad/controles-lab/combustible-real-lab");
+    const CA93r = { entidadId: 10, usuarioId: 93, admin: false }, CBr = { entidadId: 11, usuarioId: 91, admin: false };
+    const as0 = await conteo("cont_asientos", "empresa_id=1 AND entidad_id=10"), ev0 = await conteo("cont_eventos", "empresa_id=1 AND entidad_id=10");
+    await habilitarOp10b(1, CA, "CXP_NOTA_CREDITO_DIRECTA", true);
+    const [vh] = await b.pool.query<ResultSetHeader>("INSERT INTO flota_vehiculos (empresa_id, placa) VALUES (1, 'CB2-001')");
+    const [im] = await b.pool.query<ResultSetHeader>("INSERT INTO flota_cb2_importaciones (empresa_id, proveedor_id, proveedor_nombre, perfil, version_contrato, version_parser, archivo_nombre, archivo_ruta, archivo_mime, archivo_tamano, archivo_sha256, estado, revision, resumen_actual, creado_por, creado_en, actualizado_por, actualizado_en) VALUES (1,5,'Proveedor 5','HALEL',2,1,'a.csv','/x/a.csv','text/csv',10,?,'COMPLETA',1,'{}',91,NOW(6),91,NOW(6))", [randomUUID().replace(/-/g, "").padEnd(64, "0")]);
+    const cb2F = async (num: string, total: string | null) => Number((await b.pool.query<ResultSetHeader>("INSERT INTO flota_cb2_facturas (empresa_id, proveedor_id, serie, numero, serie_norm, numero_norm, fecha_factura, moneda, total_documental, creado_por, creado_en) VALUES (1,5,'CB4',?,'CB4',?,'2026-12-10','GTQ',?,91,NOW(6))", [num, num, total]))[0].insertId);
+    let nc = 0;
+    const cons = async (fid: number | null, vale: string, g: string, pr: string, m: string) => { nc++; return Number((await b.pool.query<ResultSetHeader>("INSERT INTO flota_cb2_consumos (empresa_id, proveedor_id, importacion_origen_id, vehiculo_id, factura_id, fecha_consumo, numero_vale, vale_norm, placa_original, placa_normalizada, version_clave, clave_candidata, version_huella, huella_operacion, payload_operacion, galones, precio, monto, galones_calculados, moneda, creado_por, creado_en, factura_asociada_por, factura_asociada_en) VALUES (1,5,?,?,?,'2026-12-09',?,?,'CB2-001','CB2001',1,?,1,?,'{}',?,?,?,0,'GTQ',91,NOW(6),?,?)",
+      [im.insertId, vh.insertId, fid, vale, vale, String(nc).padStart(64, "a"), String(nc).padStart(64, "b"), g, pr, m, fid ? 91 : null, fid ? new Date() : null]))[0].insertId); };
+    const cxp = async (num: string, base: string, iva: string, obl = true) => { const f = await registrarFactura(1, 10, actor, { proveedorId: 5, serie: "CB4", numero: num, fechaDocumento: "2026-12-10", fechaVencimiento: "2027-01-10", baseNeto: base, ivaMonto: iva }); await registrarMonedaFacturaCxpLab(1, 10, actor, f.factura.id, "GTQ"); if (obl) await contabilizarObligacionCxp(1, CA, { facturaId: f.factura.id, sinRecepcion: true }); return f.factura.id as number; };
+    // F1: conciliada, luego pago parcial + nota de crédito · F2: factura mayor que los consumos · F3: sin factura en CxP · F4: anulada en CxP · F5: consumos mayores que la factura
+    const x1 = await cxp("9001", "892.86", "107.14"), x2 = await cxp("9002", "892.86", "107.14"), x4 = await cxp("9004", "89.29", "10.71", false), x5 = await cxp("9005", "446.43", "53.57");
+    const c1 = await cb2F("9001", "1000.00"), c2 = await cb2F("9002", "1000.00"), c3 = await cb2F("9003", "500.00"), c4 = await cb2F("9004", "100.00"), c5 = await cb2F("9005", "500.00");
+    await cons(c1, "VB-1", "50.000", "10.000000", "500.00"); await cons(c1, "VB-2", "50.000", "10.000000", "500.00");
+    await cons(c2, "VB-3", "40.000", "10.000000", "400.00"); await cons(c2, "VB-4", "40.000", "10.000000", "400.00");   // 800 < 1000
+    await cons(c3, "VB-5", "50.000", "10.000000", "500.00"); await cons(c4, "VB-6", "10.000", "10.000000", "100.00");
+    await cons(c5, "VB-7", "30.000", "10.000000", "300.00"); await cons(c5, "VB-8", "30.000", "10.000000", "300.00");   // 600 > 500
+    await cons(null, "VB-9", "20.000", "10.000000", "200.00");          // pendiente de factura
+    await cons(null, "VB-9", "20.000", "10.000000", "200.01");          // mismo vale, otra huella: posible duplicado
+    await cons(null, "VB-10", "10.000", "10.000000", "150.00");         // monto ≠ galones × precio
+    await anularFactura(1, 10, x4, actor, "Factura de combustible anulada en laboratorio");
+    const L = async (a = CA, f: Record<string, unknown> = {}) => R.conciliarCombustibleReal(1, a, R.normalizarFiltrosCombReal(f));
+    const fila = (r: Awaited<ReturnType<typeof L>>, id: number) => r.facturas.find(x => x.facturaCombustibleId === id)!;
+    let r = await L();
+    expect(fila(r, c1)).toMatchObject({ estado: "CONCILIADA", facturaCxpId: x1, saldoPendiente: "1000.00", contabilizadaEnCxp: true, consumos: 2 });
+    expect(fila(r, c2).estado).toBe("FACTURA_MAYOR_QUE_CONSUMOS"); expect(fila(r, c2).diferencia).toBe("-200.00");
+    expect(fila(r, c3)).toMatchObject({ estado: "SIN_FACTURA_CXP", facturaCxpId: null, saldoPendiente: null });
+    expect(fila(r, c4).estado).toBe("FACTURA_ANULADA_EN_CXP"); expect(fila(r, c5).estado).toBe("CONSUMOS_MAYORES_QUE_FACTURA");
+    expect(r.consumos.filter(k => k.estado === "PENDIENTE_FACTURA")).toHaveLength(3);
+    expect(r.consumos.filter(k => k.vale === "VB-9").every(k => k.posibleDuplicadoDe.length === 1)).toBe(true); expect(r.consumos.find(k => k.vale === "VB-10")!.diferenciaCantidad).toBe(true);
+    // pago PARCIAL por Tesorería (escritor real de CxP): el saldo sale del cálculo canónico
+    let d: Desembolso = await crearDesembolso(A, U, { cuentaBancariaId: banco, instrumento: "TRANSFERENCIA", moneda: "GTQ", monto: "400.00", fechaDocumento: "2026-12-16", beneficiarioTipo: "PROVEEDOR", beneficiarioRef: 5, beneficiarioNombre: "Proveedor 5", concepto: "Pago parcial combustible", claveIdempotencia: clave("des") });
+    d = await solicitarDesembolso(A, U, d.id, { version: d.version }); d = await autorizarDesembolso(A, U2, d.id, { version: d.version }); d = await emitirTransferencia(A, U, d.id, { version: d.version, referenciaPago: "TRF-CB4" });
+    await pagarFacturasConDesembolsoCxp(1, CA, { desembolsoId: d.id, aplicaciones: [{ facturaId: x1, monto: "400.00" }], claveIdempotencia: clave("pago") });
+    r = await L(); expect(fila(r, c1)).toMatchObject({ pagado: "400.00", saldoPendiente: "600.00", estadoCxp: "PARCIAL" });
+    // nota de crédito: reduce el saldo pendiente según CxP
+    await registrarNotaCreditoCxp(1, CA, { facturaId: x1, fecha: "2026-12-19", monto: "100.00", serie: "NC", numero: "CB4-1", motivo: "Descuento combustible", claveIdempotencia: clave("ncb4") });
+    r = await L(); expect(fila(r, c1)).toMatchObject({ notaCredito: "100.00", saldoPendiente: "500.00" });
+    expect(r.resumen.saldoPendienteTotal).toBe("2000.00");   // F1 500 (tras pago parcial y NC) + F2 1000 + F5 500; la anulada y la ausente en CxP no suman
+    expect((await L(CA, { proveedorId: 5, desde: "2026-12-09", hasta: "2026-12-09", pageSize: 3 })).consumos).toHaveLength(3);
+    expect((await L(CA, { proveedorId: 6 })).consumos).toHaveLength(0);
+    // la conciliación no genera asientos ni eventos; la salida CSV/Excel refleja los mismos importes sin fórmulas inyectables
+    const a0 = await conteo("cont_asientos", "empresa_id=1 AND entidad_id=10"), a1 = await conteo("cont_eventos", "empresa_id=1 AND entidad_id=10"); await L(); await R.xlsxCombustibleReal(await L());
+    expect(await conteo("cont_asientos", "empresa_id=1 AND entidad_id=10")).toBe(a0); expect(await conteo("cont_eventos", "empresa_id=1 AND entidad_id=10")).toBe(a1); expect(a0).toBeGreaterThanOrEqual(as0); expect(a1).toBeGreaterThanOrEqual(ev0);
+    expect(R.csvCombustibleReal(r)).toContain("500.00"); expect((await R.xlsxCombustibleReal(r)).length).toBeGreaterThan(1000);
+    // aislamiento y permisos: la entidad B no ve las facturas de CxP de A; sin autorización fiscal no hay acceso
+    const rb = await L(CBr); expect(rb.facturas.every(x => x.estado === "SIN_FACTURA_CXP")).toBe(true);
+    await expect(L(CA93r)).rejects.toBeTruthy(); await expect(R.conciliarCombustibleReal(2, CO, R.normalizarFiltrosCombReal({}))).resolves.toMatchObject({ consumos: [] });
+    await expect(L(CA, { desde: "2026-13-40" })).rejects.toMatchObject({ codigo: "CAMPO_INVALIDO" });
+  }, 120000);
+
   it("O06 (MIL-ACEL-CIERRE-03): expediente administrativo de obligaciones fiscales por entidad, sin SAT, pagos ni asientos", async () => {
     const O = await import("@/lib/contabilidad/controles-lab/obligaciones-lab");
     const CA93o = { entidadId: 10, usuarioId: 93, admin: false }, CBo = { entidadId: 11, usuarioId: 91, admin: false };
