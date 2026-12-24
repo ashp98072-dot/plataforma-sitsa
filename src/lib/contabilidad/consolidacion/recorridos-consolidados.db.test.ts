@@ -6711,7 +6711,10 @@ describe.skipIf(!habilitado)("MIL-CONSOL-01 E: recorridos de negocio sobre el es
       // 2. el balance de comprobación cuadra y los auxiliares no tienen residuo no explicado
       const bal = await balanceComprobacion(1, ent, { desde: "2026-01-01", hasta: "2027-12-31", incluirSinMovimiento: false } as never); expect(bal.totales.cuadra, `balance de comprobación ${ent}`).toBe(true); expect(bal.totales.totalDebe).toBe(bal.totales.totalHaber);
       const pv = await proveedoresVsMayor(1, amb);  expect(pv.residuoNoExplicado, `proveedores ${ent}: ${await diagProv(ent, pv)}`).toBe("0.00");   // el residuo absoluto del arnés compartido proviene de pagos CxP registrados SIN asiento por escenarios previos; el control de cierre mide el DELTA de un recorrido nuevo (abajo)
-      const bk = await bancosVsMayor(1, amb, { desde: "2026-01-01", hasta: "2026-12-31" }); expect(bk, `bancos ${ent}`).toBeTruthy();
+      const bk = await bancosVsMayor(1, amb, { desde: "2026-01-01", hasta: "2026-12-31" });
+      expect(bk.estado, `bancos ${ent}: ${JSON.stringify({ d: bk.diferencia, r: bk.residuoNoExplicado, sl: bk.mayorSinLibro, as: bk.auxiliarSinAsiento })}`).not.toBe("RESIDUO_NO_EXPLICADO");
+      expect(bk.residuoNoExplicado, `bancos ${ent} residuo absoluto Q0`).toBe("0.00");   // CIERRE-08: sin tolerancias ni líneas base
+      const dup = await q("SELECT origen_tipo, origen_id, tipo_evento, COUNT(*) n FROM cont_eventos WHERE empresa_id=1 AND entidad_id=? AND origen_tipo LIKE 'TES_%' AND reverso_de_id IS NULL AND tipo_evento<>'REVERSO' GROUP BY origen_tipo, origen_id, tipo_evento HAVING COUNT(*)>1", [ent]); expect(dup, `movimientos bancarios (eventos de Tesorería) duplicados en ${ent}`).toEqual([]);
     }
     // Recorrido 1 (compra → obligación → pago por Tesorería → Mayor) sobre datos nuevos: NO añade residuo auxiliar–Mayor y mueve ambos lados en el mismo importe
     { const p0 = await proveedoresVsMayor(1, CA); const aux0 = Number(p0.auxiliarCxp), may0 = Number(p0.mayorProveedores ?? 0);

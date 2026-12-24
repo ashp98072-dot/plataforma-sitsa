@@ -29,7 +29,10 @@ export async function clasificarPagosCxpTx(c: PoolConnection, empresaId: number,
   const [pg] = await c.query<RowDataPacket[]>(
     `SELECT p.id, p.proveedor_id, DATE_FORMAT(p.fecha_pago,'%Y-%m-%d') fecha, p.monto_total, p.estado,
             d.id des_id, d.estado des_estado, d.monto des_monto,
-            COALESCE(d.asiento_id,(SELECT ev.asiento_id FROM cont_eventos ev WHERE ev.empresa_id=d.empresa_id AND ev.entidad_id=d.entidad_id AND ev.origen_tipo='TES_DESEMBOLSO' AND ev.origen_id=d.id AND ev.asiento_id IS NOT NULL AND ev.tipo_evento<>'REVERSO' ORDER BY ev.id LIMIT 1)) des_asiento
+            COALESCE(d.asiento_id,(SELECT ev.asiento_id FROM cont_eventos ev WHERE ev.empresa_id=d.empresa_id AND ev.entidad_id=d.entidad_id AND ev.origen_tipo='TES_DESEMBOLSO' AND ev.origen_id=d.id AND ev.asiento_id IS NOT NULL AND ev.tipo_evento<>'REVERSO' ORDER BY ev.id LIMIT 1)) des_asiento_ref,
+            (SELECT a.id FROM cont_asientos a WHERE a.empresa_id=d.empresa_id AND a.entidad_id=d.entidad_id AND a.estado='Registrado'
+                AND a.id=COALESCE(d.asiento_id,(SELECT ev2.asiento_id FROM cont_eventos ev2 WHERE ev2.empresa_id=d.empresa_id AND ev2.entidad_id=d.entidad_id AND ev2.origen_tipo='TES_DESEMBOLSO' AND ev2.origen_id=d.id AND ev2.asiento_id IS NOT NULL AND ev2.tipo_evento<>'REVERSO' ORDER BY ev2.id LIMIT 1))
+                AND (SELECT COALESCE(SUM(l.debe),0) FROM cont_asiento_detalle l WHERE l.asiento_id=a.id AND l.empresa_id=a.empresa_id AND l.entidad_id=a.entidad_id)=d.monto) des_asiento
        FROM cxp_pagos p LEFT JOIN tes_desembolsos d ON d.empresa_id=p.empresa_id AND d.entidad_id=p.entidad_id AND d.cxp_pago_id=p.id
       WHERE p.empresa_id=? AND p.entidad_id=? ORDER BY p.id`, [empresaId, entidadId]);
   const [ap] = await c.query<RowDataPacket[]>("SELECT a.pago_id, a.factura_id, a.monto FROM cxp_pago_aplicaciones a WHERE a.empresa_id=? AND a.entidad_id=?", [empresaId, entidadId]);
