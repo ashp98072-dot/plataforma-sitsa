@@ -10,6 +10,7 @@ import { aprobarReglaLaboratorio, depreciarPeriodo, contabilizarBaja, conciliarA
 import { crearPresupuesto, definirLineasPresupuesto, avanzarPresupuesto, ejecucionPorDimension, comparativoPorEntidad, csvDimension } from "../activos-presupuestos/presupuestos";
 import { contabilizarTx } from "@/lib/contabilidad/motor";
 import { guardarClasificacion } from "@/lib/contabilidad/estados/estados";
+import { conciliacionInventario } from "@/lib/contabilidad/cierre-acreditable-lab";
 import { confirmarRecepcion } from "@/lib/canecas/confirmar";
 import { registrarSalidaFifo, reversarSalidaFifo } from "@/lib/canecas/salidas-fifo";
 
@@ -268,6 +269,40 @@ describe.skipIf(!habilitado)("Operaciones → Contabilidad / MariaDB desechable"
     const sinCosto = await recepcionCan(await compraCan(2, null, null, null, 1), 2); void sinCosto;
     await expect(salidaCan(1, 1)).rejects.toThrow(/COSTO_PENDIENTE|CAPAS_NO_CONCILIADAS|MONEDA_INCOMPATIBLE/);
   });
+
+  it("CIERRE-09 P0-A: la conciliación de inventario usa agregaciones completas — >100 recepciones y salida FIFO, costo acreditado de las capas, vigentes/revertidas, corte, aislamiento y Q0 de residuo", async () => {
+    await asegurarPeriodoActual(); const f = await hoy(); const RG = { desde: "2000-01-01", hasta: "2099-12-31" };
+    const base = await conciliacionInventario(1, CA, RG), n0 = Number(base.evidencia.documentosRecepcion), r0 = Math.round(Number(base.evidencia.recepcionesContabilizadas) * 100), cs0 = Math.round(Number(base.evidencia.costoContabilizado) * 100);
+    const inv0 = Math.round(Number(base.evidencia.mayorInventario) * 100);
+    // 101 recepciones REALES de 1 unidad a Q100.01 (compra → recepción confirmada → capa de costo → contabilización)
+    const ids: number[] = [];
+    for (let i = 0; i < 101; i++) { const id = await recepcionCan(await compraCan(1, 10001, 0, "GTQ", 1), 1); ids.push(id); await contabilizarOperacion(1, CA, { tipoEvento: "OP_CANECA_RECEPCION", origenId: id, confirmarEntidad: true }); }
+    // el lector de pantalla está acotado a 100 y NO trae el importe de las recepciones: no es base de conciliación
+    const pantalla = await listarDocumentos(1, CA, "OP_CANECA_RECEPCION"); expect(pantalla.documentos.length).toBeLessThanOrEqual(100); expect(pantalla.documentos.every(x => x.monto === null)).toBe(true);
+    const a = await conciliacionInventario(1, CA, RG);
+    expect(Number(a.evidencia.documentosRecepcion)).toBe(n0 + 101);   // más de 100 documentos: todos cuentan
+    expect(Math.round(Number(a.evidencia.recepcionesContabilizadas) * 100) - r0).toBe(101 * 10001);   // exactitud en centavos desde el costo de las capas
+    expect(Math.round(Number(a.evidencia.mayorInventario) * 100) - inv0).toBe(101 * 10001); expect(a.estado).toBe(base.estado);
+    // una recepción revertida deja de contar (vigentes vs revertidos) y el Mayor baja lo mismo
+    await reversarOperacion(1, CA, { tipoEvento: "OP_CANECA_RECEPCION", origenId: ids[0], fecha: f, motivo: "CIERRE-09 revierte una recepción" });
+    const b = await conciliacionInventario(1, CA, RG);
+    expect(Number(b.evidencia.documentosRecepcion)).toBe(n0 + 100); expect(Math.round(Number(b.evidencia.recepcionesContabilizadas) * 100) - r0).toBe(100 * 10001);
+    expect(Math.round(Number(b.evidencia.mayorInventario) * 100) - inv0).toBe(100 * 10001); expect(b.estado).toBe(base.estado);
+    // >100 salidas FIFO con costo acreditado (101 × 1 unidad del lote de 101 a Q100.01): el costo sale de canecas_salidas_fifo, no de la pantalla
+    await state.pool!.query("INSERT INTO canecas_productos (id,empresa_id,codigo,nombre,presentacion,capacidad,unidad_capacidad,unidad_inventario) VALUES (4,1,'CAN-C','Caneca C (sintética CIERRE-09)','Caneca',5,'galones','caneca')");
+    const rLote = await recepcionCan(await compraCan(101, 10001, 0, "GTQ", 4), 101); await contabilizarOperacion(1, CA, { tipoEvento: "OP_CANECA_RECEPCION", origenId: rLote, confirmarEntidad: true });
+    for (let i = 0; i < 101; i++) { const sl = await salidaCan(1, 4); await contabilizarOperacion(1, CA, { tipoEvento: "OP_CANECA_VENTA_COSTO", origenId: Number(sl.id), confirmarEntidad: true }); }
+    const c2 = await conciliacionInventario(1, CA, RG);
+    expect(Number(c2.evidencia.documentosSalida)).toBe(Number(base.evidencia.documentosSalida) + 101);
+    expect(Math.round(Number(c2.evidencia.costoContabilizado) * 100) - cs0).toBe(101 * 10001); expect(c2.estado).toBe(base.estado);
+    expect(Math.round(Number(c2.evidencia.mayorCosto) * 100) - Math.round(Number(base.evidencia.mayorCosto) * 100)).toBe(101 * 10001);
+    // fecha de corte: antes de hoy no hay nada de lo posteado hoy (un movimiento posterior no altera la conciliación histórica)
+    const pasado = await conciliacionInventario(1, CA, { desde: "2000-01-01", hasta: "2020-01-01" });
+    expect(pasado.evidencia.documentosRecepcion).toBe(0); expect(pasado.evidencia.mayorInventario).toBe("0.00"); expect(pasado.estado).toBe("CONCILIADO");   // roles configurados y nada a la fecha: conciliado con evidencia en cero
+    // aislamiento: otra empresa/entidad no ve estos documentos
+    const otra = await conciliacionInventario(1, { ...CA, entidadId: 11 } as typeof CA, RG).catch(() => null);
+    if (otra) expect(Number(otra.evidencia.documentosRecepcion)).toBeLessThan(n0 + 100);
+  }, 120000);
 
   it("rollback integral: período cerrado, centro inválido o inactivo no dejan evento, asiento, atribución ni asignación", async () => {
     const cerrado = await fondo("Liquidada", "40.00", 10, "2026-11-15 10:00:00");

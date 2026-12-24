@@ -6729,6 +6729,55 @@ describe.skipIf(!habilitado)("MIL-CONSOL-01 E: recorridos de negocio sobre el es
     expect(Math.round(mayorFz * 100) / 100, "fondos por liquidar auxiliar vs Mayor").toBeCloseTo(pend, 2);
   });
 
+  it("CIERRE-09 P0-A: retenciones (>500) y fondos (>200) se agregan COMPLETOS en SQL con empresa, entidad y fecha de corte; vigentes/revertidos, centavos exactos y aislamiento", async () => {
+    const { retencionesAsentadasTx, fondosPendientesTx } = await import("@/lib/contabilidad/cierre-agregados-lab");
+    const cn = await b.pool.getConnection();
+    try {
+      await cn.query("SET FOREIGN_KEY_CHECKS=0");   // volumen sintético SOLO en la base desechable: los padres no son el objeto de esta prueba
+      await cn.query("CREATE TEMPORARY TABLE sq (n INT PRIMARY KEY)"); await cn.query("INSERT INTO sq WITH RECURSIVE s(n) AS (SELECT 1 UNION ALL SELECT n+1 FROM s WHERE n<600) SELECT n FROM s");
+      const seq = (_n: number) => "";
+      // asientos/eventos: 600 retenciones de la entidad 99 (asiento 2026-12-10); 50 de ellas con reverso fechado 2026-12-12; 20 de la entidad 98
+      await cn.query("INSERT INTO cont_asientos (id, empresa_id, entidad_id, fecha, numero, estado, creado_por) SELECT 8000000+n, 1, 99, '2026-12-10', CONCAT('C09R-',n), 'Registrado', 'c09' FROM sq WHERE n<=600");
+      await cn.query("INSERT INTO cont_asientos (id, empresa_id, entidad_id, fecha, numero, estado, creado_por) SELECT 8100000+n, 1, 98, '2026-12-10', CONCAT('C09R98-',n), 'Registrado', 'c09' FROM sq WHERE n<=20");
+      await cn.query("INSERT INTO cont_asientos (id, empresa_id, entidad_id, fecha, numero, estado, creado_por) SELECT 8200000+n, 1, 99, '2026-12-12', CONCAT('C09V-',n), 'Registrado', 'c09' FROM sq WHERE n<=50");
+      await cn.query("INSERT INTO cont_asientos (id, empresa_id, entidad_id, fecha, numero, estado, creado_por) SELECT 8300000+n, 1, 99, '2027-01-05', CONCAT('C09F-',n), 'Registrado', 'c09' FROM sq WHERE n<=3");
+      const ev = (idb: number, ent: number, asb: number, n: number, rev: string) => `INSERT INTO cont_eventos (id, empresa_id, entidad_id, factura_id, tipo_evento, origen_tipo, origen_id, moneda, regla_id, asiento_id, clave_evento, huella, fecha_contable, datos_snapshot, creado_por${rev ? ", reverso_de_id" : ""}) SELECT ${idb}+n, 1, ${ent}, NULL, '${rev ? "REVERSO" : "C09_EVENTO"}', 'C09_ORIGEN', ${idb}+n, 'GTQ', ${rev ? "NULL" : "1"}, ${asb}+n, CONCAT('c09-${idb}-',n), REPEAT('a',64), '2026-12-10', '{"version":1}', 91${rev ? `, ${rev}+n` : ""} FROM sq WHERE n<=${n}`;
+      await cn.query(ev(8000000, 99, 8000000, 600, "")); await cn.query(ev(8100000, 98, 8100000, 20, "")); await cn.query(ev(8200000, 99, 8200000, 50, "8000000+500"));
+      const ret = (ent: number, n: number, ini: number, monto: string, asentada: number, estado: string, evBase: number, rvBase: string | null) => seq(n) + `INSERT INTO cont_retc_lab (empresa_id, entidad_id, factura_id, proveedor_id, proveedor_nit, config_id, config_version, tipo, base_importe, porcentaje, monto_retenido, bruto, neto, constancia, estado, clave, huella, creado_por, asentada, evento_id${rvBase ? ", reverso_evento_id" : ""}) SELECT 1, ${ent}, ${ini}+n, 1, '1234567-8', 1, 1, 'ISR', 100.00, 5.0000, ${monto}, 1000.00, 1000.00-${monto}, CONCAT('C09-${ent}-${ini}-',n), '${estado}', CONCAT('c09-${ent}-${ini}-',n), REPEAT('b',64), 91, ${asentada}, ${evBase}+n${rvBase ? `, ${rvBase}+n` : ""} FROM sq WHERE n<=${n}`;
+      await cn.query(ret(99, 500, 0, "10.01", 1, "VIGENTE", 8000000, null));            // 500 asentadas vigentes
+      await cn.query(ret(99, 50, 1000, "10.01", 0, "VIGENTE", 8000550, null));   // 50 sin asentar: no cuentan
+      await cn.query(ret(99, 50, 2000, "10.01", 1, "REVERSADA", 8000500, "8200000"));       // 50 reversadas el 12-12 (vigentes al 12-11)
+      await cn.query(ret(98, 20, 0, "99.99", 1, "VIGENTE", 8100000, null));               // otra entidad
+    } finally { await cn.query("DROP TEMPORARY TABLE IF EXISTS sq").catch(() => null); await cn.query("SET FOREIGN_KEY_CHECKS=1").catch(() => null); cn.release(); }
+    const c = await b.pool.getConnection();
+    try {
+      const r31 = await retencionesAsentadasTx(c, 1, 99, "2026-12-31"), r11 = await retencionesAsentadasTx(c, 1, 99, "2026-12-11"), r09 = await retencionesAsentadasTx(c, 1, 99, "2026-12-09"), r98 = await retencionesAsentadasTx(c, 1, 98, "2026-12-31"), rOtra = await retencionesAsentadasTx(c, 2, 99, "2026-12-31");
+      expect(r31).toEqual({ asentadasVigentes: "5005.00", cantidad: 500 });   // 500 × 10.01 (más de 500 filas en la tabla); las reversadas y las no asentadas no cuentan
+      expect(r11).toEqual({ asentadasVigentes: "5505.50", cantidad: 550 });   // al 2026-12-11 las 50 aún no estaban reversadas: un movimiento posterior no altera la conciliación histórica
+      expect(r09).toEqual({ asentadasVigentes: "0.00", cantidad: 0 });
+      expect(r98).toEqual({ asentadasVigentes: "1999.80", cantidad: 20 }); expect(rOtra).toEqual({ asentadasVigentes: "0.00", cantidad: 0 });   // aislamiento por entidad y por empresa
+    } finally { c.release(); }
+    // fondos: 201 entregados (Q100.01) + 30 liquidados con saldo (Q100 − 60.50 − 10.25 = 29.25) + 19 liquidados en cero + 10 gasto directo; 5 de otra entidad
+    const cf = await b.pool.getConnection();
+    try {
+      await cf.query("SET FOREIGN_KEY_CHECKS=0"); await cf.query("DROP TEMPORARY TABLE IF EXISTS sq"); await cf.query("CREATE TEMPORARY TABLE sq (n INT PRIMARY KEY)"); await cf.query("INSERT INTO sq WITH RECURSIVE s(n) AS (SELECT 1 UNION ALL SELECT n+1 FROM s WHERE n<300) SELECT n FROM s");
+      const fd = (ent: number, ini: number, n: number, alt: string, monto: string, estado: string, comp: string | null, dev: string | null, entregaAsiento = "NULL") => `INSERT INTO cont_fdl_lab (empresa_id, entidad_id, solicitud_id, alternativa, config_version, monto_entregado, estado, origen_tes, cuenta_bancaria_id, referencia, comprobado, devuelto, solicitado_por, clave, huella, entrega_asiento_id) SELECT 1, ${ent}, ${ent * 10000 + ini}+n, '${alt}', 1, ${monto}, '${estado}', 'FDL_ANTICIPO', 1, CONCAT('C09-',n), ${comp ?? "NULL"}, ${dev ?? "NULL"}, 91, CONCAT('c09-${ent}-${ini}-',n), REPEAT('c',64), ${entregaAsiento} FROM sq WHERE n<=${n}`;
+      await cf.query(fd(99, 0, 201, "ANTICIPO", "100.01", "ENTREGADO", null, null));
+      await cf.query(fd(99, 1000, 30, "ANTICIPO", "100.00", "LIQUIDADO", "60.50", "10.25"));
+      await cf.query(fd(99, 2000, 19, "ANTICIPO", "100.00", "LIQUIDADO", "70.00", "30.00"));
+      await cf.query(fd(99, 3000, 10, "GASTO_DIRECTO", "500.00", "ENTREGADO", null, null));
+      await cf.query(fd(98, 0, 5, "ANTICIPO", "999.00", "ENTREGADO", null, null));
+      await cf.query("UPDATE cont_fdl_lab SET entrega_asiento_id=8300000+(solicitud_id-990000) WHERE empresa_id=1 AND entidad_id=99 AND solicitud_id BETWEEN 990001 AND 990003");   // 3 entregas con asiento 2027-01-05
+    } finally { await cf.query("DROP TEMPORARY TABLE IF EXISTS sq").catch(() => null); await cf.query("SET FOREIGN_KEY_CHECKS=1").catch(() => null); cf.release(); }
+    const c2 = await b.pool.getConnection();
+    try {
+      const f1 = await fondosPendientesTx(c2, 1, 99, "2026-12-31"), f2 = await fondosPendientesTx(c2, 1, 99, "2027-12-31"), f98 = await fondosPendientesTx(c2, 1, 98, "2026-12-31"), fx = await fondosPendientesTx(c2, 2, 99, "2026-12-31");
+      expect(f1).toEqual({ fondos: 260, pendientePorLiquidar: "20979.51", fondosConActividadPosterior: 3 });   // 201×100.01 + 30×29.25; más de 200 filas; 3 con actividad posterior al corte → saldo histórico no reconstruible
+      expect(f2.fondosConActividadPosterior).toBe(0); expect(f2.pendientePorLiquidar).toBe("20979.51");
+      expect(f98).toEqual({ fondos: 5, pendientePorLiquidar: "4995.00", fondosConActividadPosterior: 0 }); expect(fx.fondos).toBe(0);   // aislamiento
+    } finally { c2.release(); }
+  }, 120000);
+
   it("CIERRE-05: las cuentas sintéticas creadas por los recorridos de fondos, retenciones y canecas quedan clasificadas para los estados (insumo del navegador)", async () => {
     for (const [ent, amb] of [[10, CA], [11, { ...CA, entidadId: 11 }]] as const) {
       const sin = await q("SELECT c.id, c.tipo FROM cont_cuentas c WHERE c.empresa_id=1 AND c.entidad_id=? AND NOT EXISTS (SELECT 1 FROM cont_estado_clasificacion k WHERE k.empresa_id=1 AND k.entidad_id=? AND k.cuenta_id=c.id)", [ent, ent]);

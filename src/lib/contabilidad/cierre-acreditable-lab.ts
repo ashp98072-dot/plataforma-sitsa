@@ -10,6 +10,7 @@ import type { AmbitoContable } from "@/lib/contabilidad/ambito";
 import { lector } from "@/lib/contabilidad/migracion/importador";
 import { diferenciaCarteraMayor } from "@/lib/contabilidad/notas/diferencia-cartera-mayor";
 import { bancosVsMayor, proveedoresVsMayor } from "@/lib/contabilidad/reportes/auxiliares-mayor";
+import { canecasContabilizadasTx, fondosPendientesTx, mayorRolHastaTx, retencionesAsentadasTx } from "@/lib/contabilidad/cierre-agregados-lab";
 
 export type IncidenteCierre = { codigo: string; mensaje: string };
 export type EstadoConciliacion = "CONCILIADO" | "NO_APLICABLE" | "CONFIGURACION_INCOMPLETA" | "DIFERENCIA_EXPLICADA" | "INCIDENTE";
@@ -20,12 +21,10 @@ const CERO = "0.00";
 const BLOQUEAN: EstadoConciliacion[] = ["CONFIGURACION_INCOMPLETA", "INCIDENTE"];
 const CATEGORIAS_TRANSITO_LEGITIMO = new Set(["TRANSITOS_G04", "MOVIMIENTOS_G06_G08", "LIQUIDACIONES_DE_EGRESOS", "REVERSOS"]);
 
-const mayorRol = (empresaId: number, ambito: AmbitoContable, rol: string) => lector(empresaId, ambito, async c => {
-  const [cta] = await c.query<RowDataPacket[]>("SELECT cuenta_id FROM cont_cuentas_rol WHERE empresa_id=? AND entidad_id=? AND rol=? AND activa=1", [empresaId, ambito.entidadId, rol]);
-  if (cta.length !== 1) return { configurada: false as const, cuentas: cta.length, neto: CERO, movimientos: 0 };
-  const [s] = await c.query<RowDataPacket[]>("SELECT CAST(COALESCE(SUM(d.debe-d.haber),0) AS CHAR) s, COUNT(*) n FROM cont_asiento_detalle d WHERE d.empresa_id=? AND d.entidad_id=? AND d.cuenta_id=?", [empresaId, ambito.entidadId, Number(cta[0].cuenta_id)]);
-  return { configurada: true as const, cuentas: 1, neto: Number(s[0].s).toFixed(2), movimientos: Number(s[0].n) };
-});
+/** Lectura con la conexión del cierre si existe; si no, el lector canónico (B1 de consulta). */
+const leer = <T,>(empresaId: number, ambito: AmbitoContable, conn: PoolConnection | undefined, fn: (c: PoolConnection) => Promise<T>) => conn ? fn(conn) : lector(empresaId, ambito, fn);
+/** Tabla de laboratorio ausente = sin datos (la configuración ausente se evalúa aparte; nunca equivale a «conciliado»). */
+const sinTabla = async <T,>(fn: () => Promise<T>, vacio: T): Promise<T> => { try { return await fn(); } catch (x) { const k = (x as { code?: string }).code; if (k === "ER_NO_SUCH_TABLE" || k === "ER_BAD_FIELD_ERROR") return vacio; throw x; } };
 
 async function conciliacionCartera(empresaId: number, ambito: AmbitoContable): Promise<Conciliacion> {
   const dc = await diferenciaCarteraMayor(empresaId, ambito);
@@ -66,39 +65,48 @@ async function conciliacionBancos(empresaId: number, ambito: AmbitoContable, rg:
   return { area: "BANCOS", estado: bk.estado === "CONCILIADO" ? "CONCILIADO" : "DIFERENCIA_EXPLICADA", evidencia: ev, detalle: bk.estado === "CONCILIADO" ? "Libro de bancos igual al Mayor." : "Diferencia explicada solo por movimientos de Tesorería en tránsito, acreditados y reversos." };
 }
 
-async function conciliacionRetenciones(empresaId: number, ambito: AmbitoContable, conn?: PoolConnection): Promise<Conciliacion> {
-  const T = await import("@/lib/contabilidad/controles-lab/retenciones-compras-lab");
-  const { contab } = await T.listarRetLab(empresaId, ambito, conn);
-  const ev = { habilitada: contab.habilitada, mayor: contab.obligacionRetencionesMayor, asentadasVigentes: contab.retencionesAsentadasVigentes, conciliado: contab.conciliado };
-  if (!contab.conciliado) return { area: "RETENCIONES", estado: "INCIDENTE", evidencia: ev, detalle: "Retenciones asentadas vigentes distintas del saldo del Mayor de retenciones." };
-  const vacio = contab.obligacionRetencionesMayor === CERO && contab.retencionesAsentadasVigentes === CERO;
-  return { area: "RETENCIONES", estado: vacio && !contab.habilitada ? "NO_APLICABLE" : "CONCILIADO", evidencia: ev, detalle: vacio && !contab.habilitada ? "Contabilización de retenciones deshabilitada, sin retenciones asentadas ni saldo." : "Retenciones asentadas vigentes iguales al Mayor." };
+export async function conciliacionRetenciones(empresaId: number, ambito: AmbitoContable, rg: RangoCierre, conn?: PoolConnection): Promise<Conciliacion> {
+  return leer(empresaId, ambito, conn, async c => {
+    const cb = await sinTabla(async () => (await c.query<RowDataPacket[]>("SELECT habilitada FROM cont_retc_contab_lab WHERE empresa_id=? AND entidad_id=?", [empresaId, ambito.entidadId]))[0], [] as RowDataPacket[]);
+    const habilitada = Number(cb[0]?.habilitada ?? 0) === 1;
+    const rt = await sinTabla(() => retencionesAsentadasTx(c, empresaId, ambito.entidadId, rg.hasta), { asentadasVigentes: CERO, cantidad: 0 });
+    const my = await mayorRolHastaTx(c, empresaId, ambito.entidadId, "RETENCIONES_PROVEEDOR_POR_PAGAR", rg.hasta, true);
+    const mayor = my.configurada ? my.neto : CERO;
+    const ev = { habilitada, corte: rg.hasta, mayor, asentadasVigentes: rt.asentadasVigentes, retencionesAsentadas: rt.cantidad, rolConfigurado: my.configurada };
+    if (!my.configurada) return rt.cantidad === 0 && my.cuentas === 0 && !habilitada ? { area: "RETENCIONES", estado: "NO_APLICABLE", evidencia: ev, detalle: "Contabilización de retenciones deshabilitada, sin retenciones asentadas ni cuenta del rol." } : { area: "RETENCIONES", estado: "CONFIGURACION_INCOMPLETA", evidencia: ev, detalle: "Hay retenciones asentadas o la contabilización está habilitada, pero falta una única cuenta RETENCIONES_PROVEEDOR_POR_PAGAR." };
+    if (mayor !== rt.asentadasVigentes) return { area: "RETENCIONES", estado: "INCIDENTE", evidencia: ev, detalle: "Retenciones asentadas vigentes a la fecha de corte distintas del saldo del Mayor de retenciones." };
+    const vacio = mayor === CERO && rt.cantidad === 0 && my.movimientos === 0;
+    return { area: "RETENCIONES", estado: vacio && !habilitada ? "NO_APLICABLE" : "CONCILIADO", evidencia: ev, detalle: vacio && !habilitada ? "Sin retenciones asentadas ni saldo." : "Retenciones asentadas vigentes a la fecha de corte iguales al Mayor." };
+  });
 }
 
-async function conciliacionFondos(empresaId: number, ambito: AmbitoContable, conn?: PoolConnection): Promise<Conciliacion> {
-  const F = await import("@/lib/contabilidad/fondos-liquidacion/fondos-liq-lab");
-  const fl = await F.listarFdlLab(empresaId, ambito, conn), m = await mayorRol(empresaId, ambito, "FONDOS_POR_LIQUIDAR");
-  const pend = fl.fondos.filter(x => x.alternativa === "ANTICIPO").reduce((a, x) => a + (["ENTREGADO", "LIQUIDACION_REVERSADA"].includes(x.estado) ? Number(x.montoEntregado) : ["LIQUIDADO", "LIQUIDADO_PENDIENTE_REINTEGRO"].includes(x.estado) ? Number(x.pendienteLiquidar ?? 0) : 0), 0);
-  const ev = { fondos: fl.fondos.length, pendientePorLiquidar: pend.toFixed(2), mayor: m.neto, rolConfigurado: m.configurada, movimientosMayor: m.movimientos };
-  if (!m.configurada) return fl.fondos.length === 0 && m.cuentas === 0 ? { area: "FONDOS", estado: "NO_APLICABLE", evidencia: ev, detalle: "Sin fondos ni cuenta FONDOS_POR_LIQUIDAR." } : { area: "FONDOS", estado: "CONFIGURACION_INCOMPLETA", evidencia: ev, detalle: "Hay fondos o configuración ambigua del rol FONDOS_POR_LIQUIDAR." };
-  if (Math.abs(Number(m.neto) - pend) >= 0.005) return { area: "FONDOS", estado: "INCIDENTE", evidencia: ev, detalle: "Lo pendiente por liquidar de los fondos no coincide con el Mayor." };
-  return { area: "FONDOS", estado: "CONCILIADO", evidencia: ev, detalle: "Fondos por liquidar iguales al Mayor." };
+export async function conciliacionFondos(empresaId: number, ambito: AmbitoContable, rg: RangoCierre, conn?: PoolConnection): Promise<Conciliacion> {
+  return leer(empresaId, ambito, conn, async c => {
+    const fl = await sinTabla(() => fondosPendientesTx(c, empresaId, ambito.entidadId, rg.hasta), { fondos: 0, pendientePorLiquidar: CERO, fondosConActividadPosterior: 0 });
+    const m = await mayorRolHastaTx(c, empresaId, ambito.entidadId, "FONDOS_POR_LIQUIDAR", rg.hasta);
+    const ev = { corte: rg.hasta, fondos: fl.fondos, pendientePorLiquidar: fl.pendientePorLiquidar, mayor: m.neto, rolConfigurado: m.configurada, movimientosMayor: m.movimientos, fondosConActividadPosterior: fl.fondosConActividadPosterior };
+    if (!m.configurada) return fl.fondos === 0 && m.cuentas === 0 ? { area: "FONDOS", estado: "NO_APLICABLE", evidencia: ev, detalle: "Sin fondos ni cuenta FONDOS_POR_LIQUIDAR." } : { area: "FONDOS", estado: "CONFIGURACION_INCOMPLETA", evidencia: ev, detalle: "Hay fondos o configuración ambigua del rol FONDOS_POR_LIQUIDAR." };
+    if (fl.fondosConActividadPosterior > 0) return { area: "FONDOS", estado: "CONFIGURACION_INCOMPLETA", evidencia: ev, detalle: "SALDO_HISTORICO_NO_RECONSTRUIBLE: hay fondos con actividad posterior a la fecha de corte y el registro de fondos solo conserva su estado actual; no se acredita este alcance." };
+    if (m.neto !== fl.pendientePorLiquidar) return { area: "FONDOS", estado: "INCIDENTE", evidencia: ev, detalle: "Lo pendiente por liquidar de los fondos no coincide con el Mayor." };
+    return { area: "FONDOS", estado: "CONCILIADO", evidencia: ev, detalle: "Fondos por liquidar iguales al Mayor." };
+  });
 }
 
-async function conciliacionInventario(empresaId: number, ambito: AmbitoContable, conn?: PoolConnection): Promise<Conciliacion> {
-  const { listarDocumentos } = await import("@/lib/contabilidad/operaciones/operaciones");
-  const sumar = async (tipo: string) => { const r = await listarDocumentos(empresaId, ambito, tipo, conn); return r.documentos.filter(x => x.situacion === "CONTABILIZADO").reduce((a, x) => a + Number(x.monto ?? 0), 0); };
-  const recepciones = await sumar("OP_CANECA_RECEPCION"), costo = await sumar("OP_CANECA_VENTA_COSTO");
-  const inv = await mayorRol(empresaId, ambito, "INVENTARIO_CANECAS"), cv = await mayorRol(empresaId, ambito, "COSTO_VENTAS_CANECAS");
-  const ev = { recepcionesContabilizadas: recepciones.toFixed(2), costoContabilizado: costo.toFixed(2), mayorInventario: inv.neto, mayorCosto: cv.neto, rolInventario: inv.configurada, rolCosto: cv.configurada };
-  if (!inv.configurada || !cv.configurada) return recepciones === 0 && costo === 0 && inv.movimientos === 0 && cv.movimientos === 0 ? { area: "INVENTARIO_COSTOS", estado: "NO_APLICABLE", evidencia: ev, detalle: "Sin documentos de canecas contabilizados ni movimientos en inventario/costo." } : { area: "INVENTARIO_COSTOS", estado: "CONFIGURACION_INCOMPLETA", evidencia: ev, detalle: "Hay canecas contabilizadas o movimientos pero faltan los roles INVENTARIO_CANECAS/COSTO_VENTAS_CANECAS." };
-  if (Math.abs(Number(inv.neto) - (recepciones - costo)) >= 0.005 || Math.abs(Number(cv.neto) - costo) >= 0.005) return { area: "INVENTARIO_COSTOS", estado: "INCIDENTE", evidencia: ev, detalle: "Inventario/costo del Mayor distinto de lo contabilizado por los documentos de canecas." };
-  return { area: "INVENTARIO_COSTOS", estado: "CONCILIADO", evidencia: ev, detalle: "Inventario y costo del Mayor iguales a lo contabilizado por documentos." };
+export async function conciliacionInventario(empresaId: number, ambito: AmbitoContable, rg: RangoCierre, conn?: PoolConnection): Promise<Conciliacion> {
+  return leer(empresaId, ambito, conn, async c => {
+    const k = await sinTabla(() => canecasContabilizadasTx(c, empresaId, ambito.entidadId, rg.hasta), { recepciones: CERO, documentosRecepcion: 0, costo: CERO, documentosSalida: 0 });
+    const inv = await mayorRolHastaTx(c, empresaId, ambito.entidadId, "INVENTARIO_CANECAS", rg.hasta), cv = await mayorRolHastaTx(c, empresaId, ambito.entidadId, "COSTO_VENTAS_CANECAS", rg.hasta);
+    const esperadoInv = (Math.round(Number(k.recepciones) * 100) - Math.round(Number(k.costo) * 100)) / 100;
+    const ev = { corte: rg.hasta, recepcionesContabilizadas: k.recepciones, documentosRecepcion: k.documentosRecepcion, costoContabilizado: k.costo, documentosSalida: k.documentosSalida, mayorInventario: inv.neto, mayorCosto: cv.neto, rolInventario: inv.configurada, rolCosto: cv.configurada };
+    if (!inv.configurada || !cv.configurada) return k.documentosRecepcion === 0 && k.documentosSalida === 0 && inv.movimientos === 0 && cv.movimientos === 0 ? { area: "INVENTARIO_COSTOS", estado: "NO_APLICABLE", evidencia: ev, detalle: "Sin documentos de canecas contabilizados ni movimientos en inventario/costo." } : { area: "INVENTARIO_COSTOS", estado: "CONFIGURACION_INCOMPLETA", evidencia: ev, detalle: "Hay canecas contabilizadas o movimientos en inventario/costo, pero falta una única cuenta INVENTARIO_CANECAS y/o COSTO_VENTAS_CANECAS." };
+    if (Math.abs(Number(inv.neto) - esperadoInv) >= 0.005 || Math.abs(Number(cv.neto) - Number(k.costo)) >= 0.005) return { area: "INVENTARIO_COSTOS", estado: "INCIDENTE", evidencia: ev, detalle: "Inventario/costo del Mayor a la fecha de corte distinto de lo contabilizado por los documentos de canecas." };
+    return { area: "INVENTARIO_COSTOS", estado: "CONCILIADO", evidencia: ev, detalle: "Inventario y costo del Mayor iguales a lo contabilizado por documentos (costo acreditado de capas/FIFO sintético; FIFO no es política aprobada)." };
+  });
 }
 
 /** Estado de cada conciliación del alcance del período, sin colapsar «sin configuración» en «conciliado». */
 export async function estadoConciliaciones(empresaId: number, ambito: AmbitoContable, rg: RangoCierre = RANGO_TOTAL, conn?: PoolConnection): Promise<Conciliacion[]> {
-  return [await conciliacionCartera(empresaId, ambito), await conciliacionProveedores(empresaId, ambito), await conciliacionBancos(empresaId, ambito, rg), await conciliacionRetenciones(empresaId, ambito, conn), await conciliacionFondos(empresaId, ambito, conn), await conciliacionInventario(empresaId, ambito, conn)];
+  return [await conciliacionCartera(empresaId, ambito), await conciliacionProveedores(empresaId, ambito), await conciliacionBancos(empresaId, ambito, rg), await conciliacionRetenciones(empresaId, ambito, rg, conn), await conciliacionFondos(empresaId, ambito, rg, conn), await conciliacionInventario(empresaId, ambito, rg, conn)];
 }
 
 export async function incidentesCierreAcreditable(empresaId: number, ambito: AmbitoContable, rg: RangoCierre = RANGO_TOTAL, conn?: PoolConnection): Promise<IncidenteCierre[]> {
