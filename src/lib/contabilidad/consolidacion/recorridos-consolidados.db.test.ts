@@ -6247,6 +6247,54 @@ describe.skipIf(!habilitado)("MIL-CONSOL-01 E: recorridos de negocio sobre el es
     const d3 = await nuevo("7000.00", "Tras revocar"); expect((await T.autorizarDesembolso(A, U2, d3.id, { version: d3.version, aplicarPoliticaAut: true })).estado).toBe("AUTORIZADO");
   });
 
+  it("P1-C R08 (MIL-ACEL-CIERRE-06): carga sintética CONFIGURABLE (R08_ESCALA) — fondos con devolución por Tesorería y gastos operativos en lotes concurrentes; tiempos, concurrencia, conciliación con el Mayor y aislamiento entre entidades", async () => {
+    const F = await import("@/lib/contabilidad/fondos-liquidacion/fondos-liq-lab"), G = await import("@/lib/contabilidad/gastos-operativos/gastos-op-lab");
+    const N = Math.max(4, Math.min(200, Number(process.env.R08_ESCALA ?? 12))), LOTE = 4;
+    const CA92g = { entidadId: 10, usuarioId: 92, admin: false };
+    const sr = async (rol: string) => Math.round(Number((await q("SELECT COALESCE(SUM(d.debe-d.haber),0) s FROM cont_asiento_detalle d JOIN cont_cuentas_rol r ON r.empresa_id=d.empresa_id AND r.entidad_id=d.entidad_id AND r.cuenta_id=d.cuenta_id AND r.rol=? WHERE d.empresa_id=1 AND d.entidad_id=10", [rol]))[0].s) * 100) / 100;
+    const banco = Number((await q("SELECT id FROM cont_cuentas_bancarias WHERE empresa_id=1 AND entidad_id=10 LIMIT 1"))[0].id);
+    const lotes = async <T>(n: number, fn: (i: number) => Promise<T>) => { const out: T[] = []; for (let i = 0; i < n; i += LOTE) out.push(...await Promise.all(Array.from({ length: Math.min(LOTE, n - i) }, (_, k) => fn(i + k)))); return out; };
+    const tiempos: Record<string, number> = {}; const medir = async <T>(k: string, f: () => Promise<T>) => { const t0 = Date.now(); const r = await f(); tiempos[k] = Date.now() - t0; return r; };
+    const ent11 = { fondos: await conteo("cont_fdl_lab", "entidad_id=11"), ops: await conteo("cont_gop_operacion_lab", "entidad_id=11"), asientos: await conteo("cont_asientos", "entidad_id=11") };
+    // ── fondos: entrega (100.00) → respaldo (80.00) → liquidación con devolución (20.00) por el puerto de ingresos de Tesorería
+    const cfg0 = (await F.listarFdlLab(1, CA)).configuracion; if (!cfg0 || cfg0.estado !== "HABILITADA") await F.configurarFdlLab(1, CA92g, { accion: "HABILITAR", alternativa: "ANTICIPO", ...(cfg0 ? { version: cfg0.version } : {}) });
+    const fz0 = await sr("FONDOS_POR_LIQUIDAR"), bc0 = await sr("BANCOS"), gs0 = await sr("GASTOS_OPERATIVOS"), ing0 = await conteo("tes_ingresos_lab", "origen_tipo='FDL_DEVOLUCION_ANTICIPO' AND estado<>'REVERSADO'");
+    const nF = Math.max(2, Math.floor(N / 2));
+    const fondos = await medir("fondos_entrega_ms", () => lotes(nF, async i => {
+      const sol = Number((await b.pool.query<ResultSetHeader>("INSERT INTO tms_solicitudes_fondo (empresa_id, codigo, entidad_requirente_id, fecha_requerimiento, total, estado) VALUES (1,?,10,'2026-12-15',100.00,'Autorizada')", [`R08C6-${i}`]))[0].insertId);
+      const e = await F.solicitarEntregaFdlLab(1, CA, { solicitudId: sol, cuentaBancariaId: banco, fecha: "2026-12-16", referencia: `R08C6-ENT-${i}`, clave: `fdl-r08c6-${String(i).padStart(8, "0")}` }); await F.autorizarEntregaFdlLab(1, CA92g, { fondoId: e.fondoId });
+      return e.fondoId as number;
+    }));
+    await medir("fondos_liquidacion_ms", () => lotes(nF, async i => { await F.registrarRespaldoFdlLab(1, CA, { fondoId: fondos[i], referencia: `R08C6-FAC-${i}`, descripcion: "Gasto sintético", monto: "80.00" }); await F.liquidarFdlLab(1, CA, { fondoId: fondos[i], fecha: "2026-12-18", devolucionReferencia: `R08C6-BOL-${i}`, devolucionCuentaBancariaId: banco }); }));
+    // conciliación: Σ entregas − Σ gasto comprobado − Σ devoluciones = 0 por fondo; el Mayor refleja exactamente N fondos
+    expect((await sr("GASTOS_OPERATIVOS")) - gs0).toBeCloseTo(80 * nF, 2); expect((await sr("BANCOS")) - bc0).toBeCloseTo(20 * nF, 2);   // la entrega sale por tránsito bancario; solo la devolución acredita Bancos expect((await sr("FONDOS_POR_LIQUIDAR")) - fz0).toBeCloseTo(0, 2);
+    expect(await conteo("tes_ingresos_lab", "origen_tipo='FDL_DEVOLUCION_ANTICIPO' AND estado<>'REVERSADO'")).toBe(ing0 + nF);
+    const lista = (await F.listarFdlLab(1, CA)).fondos.filter(x => fondos.includes(x.id)); expect(lista).toHaveLength(nF); expect(lista.every(x => x.estado === "LIQUIDADO" && x.pendienteLiquidar === "0.00")).toBe(true);
+    // ── gastos operativos sintéticos: ciclo completo en lotes concurrentes
+    const base = { modulo: "SINTETICO", categoria: "Carga R08C6", momento: "EJECUCION", rolDebe: "GASTOS_OPERATIVOS", rolHaber: "OBLIGACIONES_OPERATIVAS", vigenteDesde: "2026-10-01", vigenteHasta: "2026-12-31", requiereAutorizacion: true };
+    const k = await G.crearConfigGopLab(1, CA, { ...base, codigo: `R08C6_${N}` }); await G.cambiarEstadoConfigGopLab(1, CA, { configId: k.id, accion: "HABILITAR", version: 1 });
+    const og0 = await sr("OBLIGACIONES_OPERATIVAS"), gs1 = await sr("GASTOS_OPERATIVOS"), as0 = await conteo("cont_asientos", "entidad_id=10");
+    await medir("gop_ciclo_ms", () => lotes(N, async i => {
+      const so = await G.solicitarOperacionGopLab(1, CA, { configId: k.id, origenRef: `R08C6-DOC-${i}`, descripcion: "Gasto sintético de carga", monto: "10.00", clave: `gop-r08c6-${String(i).padStart(8, "0")}` });
+      await G.autorizarOperacionGopLab(1, CA92g, { operacionId: so.operacionId, decision: "AUTORIZAR" }); await G.confirmarEventoGopLab(1, CA, { operacionId: so.operacionId, fechaEvento: "2026-12-18" });
+      return G.contabilizarOperacionGopLab(1, CA, { operacionId: so.operacionId });
+    }));
+    expect(await conteo("cont_asientos", "entidad_id=10")).toBe(as0 + N);   // un asiento por operación, sin duplicados
+    expect((await sr("GASTOS_OPERATIVOS")) - gs1).toBeCloseTo(10 * N, 2); expect((await sr("OBLIGACIONES_OPERATIVAS")) - og0).toBeCloseTo(-10 * N, 2);
+    // reintento simultáneo de todo el lote: idempotente (no crea más asientos)
+    const ops = await q("SELECT id FROM cont_gop_operacion_lab WHERE empresa_id=1 AND entidad_id=10 AND clave LIKE 'gop-r08c6-%'");
+    await lotes(ops.length, async i => G.contabilizarOperacionGopLab(1, CA, { operacionId: Number(ops[i].id) })); expect(await conteo("cont_asientos", "entidad_id=10")).toBe(as0 + N);
+    // aislamiento: la entidad B no recibió nada
+    expect({ fondos: await conteo("cont_fdl_lab", "entidad_id=11"), ops: await conteo("cont_gop_operacion_lab", "entidad_id=11"), asientos: await conteo("cont_asientos", "entidad_id=11") }).toEqual(ent11);
+    // paginación/lectura: el listado devuelve acotado y estable (orden determinista) aun con volumen
+    const l1 = (await F.listarFdlLab(1, CA)).fondos.map(x => x.id), l2 = (await F.listarFdlLab(1, CA)).fondos.map(x => x.id); expect(l2).toEqual(l1);
+    // presupuesto de tiempo GENEROSO (no es una homologación del volumen de Milenium): detecta degradaciones groseras
+    const porOp = { fondo: (tiempos.fondos_entrega_ms + tiempos.fondos_liquidacion_ms) / nF, gop: tiempos.gop_ciclo_ms / N };
+    expect(porOp.fondo).toBeLessThan(4000); expect(porOp.gop).toBeLessThan(4000);
+    console.log(`R08-CIERRE06 escala=${N} tiempos_ms=${JSON.stringify(tiempos)} por_operacion_ms=${JSON.stringify({ fondo: Math.round(porOp.fondo), gop: Math.round(porOp.gop) })} (volumen sintético; no homologa Milenium)`);
+    { const c2 = (await F.listarFdlLab(1, CA)).configuracion!; await F.configurarFdlLab(1, CA92g, { accion: "DESHABILITAR", version: c2.version, motivo: "Fin de la prueba R08 CIERRE-06" }); }
+  });
+
   it("CIERRE-05: las cuentas sintéticas creadas por los recorridos de fondos, retenciones y canecas quedan clasificadas para los estados (insumo del navegador)", async () => {
     for (const [ent, amb] of [[10, CA], [11, { ...CA, entidadId: 11 }]] as const) {
       const sin = await q("SELECT c.id, c.tipo FROM cont_cuentas c WHERE c.empresa_id=1 AND c.entidad_id=? AND NOT EXISTS (SELECT 1 FROM cont_estado_clasificacion k WHERE k.empresa_id=1 AND k.entidad_id=? AND k.cuenta_id=c.id)", [ent, ent]);
