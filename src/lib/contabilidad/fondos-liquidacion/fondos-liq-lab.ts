@@ -16,7 +16,7 @@ import { AccesoContable, type AmbitoContable } from "@/lib/contabilidad/ambito";
 import { huellaContenido } from "@/lib/contabilidad/autorizaciones-contenido-lab";
 import { exigirPoliticaContenidoTx } from "@/lib/contabilidad/politicas-autorizacion-lab";
 import { autorizarFiscalB1Tx } from "@/lib/contabilidad/autorizacion-fiscal-b1";
-import { conTx, exigirGestionTx } from "@/lib/contabilidad/estados/estados";
+import { conTx, enConexion, exigirGestionTx } from "@/lib/contabilidad/estados/estados";
 import { MONEDA_LIBRO, definirReglaTx, esLaboratorioTx, reversarEventoTx } from "@/lib/contabilidad/motor";
 import { importe2, postearHechoTx } from "@/lib/contabilidad/operaciones/operaciones";
 import { ORIGENES_INGRESO_FONDOS_LAB } from "@/lib/tesoreria/ingresos-origenes";
@@ -281,8 +281,8 @@ export async function reversarLiquidacionFdlLab(empresaId: number, ambito: Ambit
 }
 
 /** Listado con trazabilidad y conciliación: Σ saldo de FONDOS_POR_LIQUIDAR (Mayor) = entregado − liquidado − devuelto de los fondos abiertos (alternativa ANTICIPO). */
-export async function listarFdlLab(empresaId: number, ambito: AmbitoContable) {
-  return conTx(async c => {
+export async function listarFdlLab(empresaId: number, ambito: AmbitoContable, conn?: PoolConnection) {
+  return enConexion(conn, async c => {
     await consultaTx(c, empresaId, ambito); await labTx(c);
     const cfg = await configTx(c, empresaId, ambito.entidadId);
     const [fs] = await c.query<RowDataPacket[]>(`SELECT ${FDL_COLS} FROM cont_fdl_lab WHERE empresa_id=? AND entidad_id=? ORDER BY id DESC LIMIT 200`, [empresaId, ambito.entidadId]);

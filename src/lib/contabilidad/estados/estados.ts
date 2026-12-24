@@ -139,6 +139,8 @@ export async function conTx<T>(fn: (c: PoolConnection) => Promise<T>): Promise<T
   catch (e) { if (st === "activo") { st = "incierto"; try { await c.rollback(); st = "limpio"; } catch { /* descartar */ } } throw e; }
   finally { if (st === "limpio") c.release(); else c.destroy(); }
 }
+/** CIERRE-08: ejecuta `fn` en la conexión/transacción del llamador cuando existe (mismo mutex de empresa/entidad, sin autobloqueo) o en una transacción propia. */
+export const enConexion = <T>(conn: PoolConnection | undefined, fn: (c: PoolConnection) => Promise<T>): Promise<T> => conn ? fn(conn) : conTx(fn);
 export async function exigirGestionTx(c: PoolConnection, empresaId: number, ambito: AmbitoContable, accion: "gestion" | "aprobacion" = "gestion") {
   await bloquearAmbito(c, empresaId, ambito, true);
   const r = await autorizarFiscalB1Tx(c, { usuarioId: ambito.usuarioId, empresaId, entidadId: ambito.entidadId, accion });

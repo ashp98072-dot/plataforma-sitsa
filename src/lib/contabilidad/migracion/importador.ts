@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from "node:async_hooks";
 /**
  * Importador de LABORATORIO sobre formatos SINTÉTICOS (MIL-ACEL-08 §8): inventario de fuente → mapeo de campos → previsualización con validación, detección de duplicados y
  * rechazos → importación idempotente → conciliación → reversión controlada. NO conoce formatos reales de Milenium (están pendientes de recibir y aprobar) y NO se ejecuta contra
@@ -18,11 +19,13 @@ const CAMPOS: Record<Formato, { obligatorios: string[]; opcionales: string[] }> 
 };
 /** Tipos de cuenta aceptados por el laboratorio; la lista definitiva depende del catálogo aprobado (decisión pendiente). */
 export const TIPOS_CUENTA = ["Activo", "Pasivo", "Patrimonio", "Ingreso", "Gasto", "Costo"] as const;
-export const lector = <T>(e: number, a: AmbitoContable, fn: (c: PoolConnection) => Promise<T>) => conTx(async c => {
+/** CIERRE-08: conexión de la transacción de un cierre acreditable en curso. Los lectores canónicos la reutilizan (el cierre ya conserva el mutex de empresa/entidad y ya autorizó a la persona), evitando el autobloqueo de abrir otra transacción. */
+export const conexionDeCierre = new AsyncLocalStorage<PoolConnection>();
+export const lector = <T>(e: number, a: AmbitoContable, fn: (c: PoolConnection) => Promise<T>) => { const propia = conexionDeCierre.getStore(); return propia ? fn(propia) : conTx(async c => {
   const r = await autorizarFiscalB1Tx(c, { usuarioId: a.usuarioId, empresaId: e, entidadId: a.entidadId, accion: "consulta" });
   if (!r.permitido) throw new ErrorMigracion("El usuario no tiene autorización fiscal vigente para esta entidad.", "SIN_AUTORIZACION_FISCAL", 403);
   return fn(c);
-});
+}); };
 export const escritor = <T>(e: number, a: AmbitoContable, fn: (c: PoolConnection) => Promise<T>, accion: "gestion" | "aprobacion" = "gestion") => conTx(async c => { await exigirGestionTx(c, e, a, accion); return fn(c); });
 /** Campos destino de cada formato sintético (para que la pantalla ofrezca el mapeo). */
 export const camposDeFormato = (f: Formato) => CAMPOS[f];

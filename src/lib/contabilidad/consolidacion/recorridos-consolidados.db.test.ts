@@ -6549,10 +6549,157 @@ describe.skipIf(!habilitado)("MIL-CONSOL-01 E: recorridos de negocio sobre el es
     // ── En la entidad A (con incidentes reales sembrados por otros recorridos) el cierre acreditable se RECHAZA con la evidencia concreta
     const inc = await incidentesCierreAcreditable(1, CA); const codigos = new Set(inc.map(x => x.codigo));
     expect(codigos.has("FACTURA_CERTIFICADA_SIN_ASIENTO") || codigos.has("PAGO_CXP_SIN_ASIENTO") || codigos.has("FACTURA_PENDIENTE_CERTIFICACION"), JSON.stringify(inc)).toBe(true);
-    const rA = await cod(cerrarMes(1, "u91", CA, { desde: "2027-08-01", hasta: "2027-08-31", cierreAcreditable: true })); expect(rA.codigo).toBe("CIERRE_ACREDITABLE_RECHAZADO");
-    expect(await conteo("cont_cierres", "empresa_id=1 AND entidad_id=10 AND desde='2027-08-01'")).toBe(0);
+    const rA = await cod(cerrarMes(1, "u91", CA, { desde: "2026-08-01", hasta: "2026-08-31", cierreAcreditable: true })); expect(rA.codigo).toBe("CIERRE_ACREDITABLE_RECHAZADO");
+    expect(await conteo("cont_cierres", "empresa_id=1 AND entidad_id=10 AND desde='2026-08-01'")).toBe(0);
     // ── Aislamiento: la entidad B no hereda ni oculta los incidentes de la limpia ni de la A
     expect((await proveedoresVsMayor(1, CB)).pagos.pagos.some(x => x.pagoId === adm.id && x.proveedorId === 5 && x.monto === "300.00")).toBe(false);
+  }, 120000);
+
+  it("P0-A (MIL-ACEL-CIERRE-08): atomicidad del cierre acreditable — incidentes, autorización y registro bajo el mismo mutex transaccional; el cierre acreditable queda diferenciado y verificable; reintento no degrada ni asciende; concurrencia, rollback, período incorrecto y reapertura", async () => {
+    const PG = await import("@/lib/contabilidad/cxp/pagos");
+    const e = 1, ent = 31, AM = { entidadId: ent, usuarioId: 91, admin: false }, AMt = { empresaId: e, entidadId: ent }, u91 = { id: 91, username: "u91" };
+    const cod = async (p: Promise<unknown>) => { const x = await p.then(() => null, y => y); expect(x, "debía rechazar").not.toBeNull(); return x as { codigo?: string; detalle?: { codigo: string }[] }; };
+    await q("INSERT INTO cont_entidades (id, empresa_id, codigo, nombre, activa) VALUES (31,1,'M','Entidad M limpia (CIERRE-08)',1)");
+    await q("INSERT INTO cont_control_libro (empresa_id,entidad_id,estado,activado_en) VALUES (1,31,'ACTIVO',NOW())");
+    await q("INSERT INTO cont_fiscal_asignaciones (empresa_id,entidad_id,usuario_id,vigente,actualizado_por,puede_consultar,puede_gestionar,puede_aprobar) VALUES (1,31,91,1,92,1,1,1),(1,31,92,1,92,1,0,1),(1,31,94,1,92,1,1,1)");
+    for (const [cod2, nom, tipo] of [["1101", "Banco M", "Activo"], ["1105", "Tránsito M", "Activo"], ["2101", "Proveedores M", "Pasivo"], ["5101", "Gastos M", "Gasto"], ["2301", "Recepciones por facturar M", "Pasivo"]] as const) await q("INSERT INTO cont_cuentas(empresa_id,entidad_id,codigo,nombre,tipo) VALUES (1,31,?,?,?)", [cod2, nom, tipo]);
+    await q("INSERT INTO cont_ejercicios (empresa_id,entidad_id,codigo,fecha_inicio,fecha_fin,estado,creado_por) VALUES (1,31,'EJ2027','2027-01-01','2027-12-31','CONFIGURADO',91)");
+    const ejId = Number((await q("SELECT id FROM cont_ejercicios WHERE empresa_id=1 AND entidad_id=31"))[0].id);
+    for (const [o, m] of [[7, "07"], [8, "08"], [9, "09"], [10, "10"]] as const) await q("INSERT INTO cont_periodos (empresa_id,entidad_id,ejercicio_id,codigo,orden,fecha_inicio,fecha_fin,estado,creado_por) VALUES (1,31,?,?,?,?,?,'ABIERTO',91)", [ejId, `2027-${m}`, o, `2027-${m}-01`, `2027-${m}-28`]);
+    const ids = { g: await cc(AMt, "5101"), pr: await cc(AMt, "2101"), r: await cc(AMt, "2301"), bn: await cc(AMt, "1101"), tr: await cc(AMt, "1105") };
+    await guardarClasificacion(e, "t", AM, [{ cuentaId: ids.g, grupo: "GASTO", seccion: "Operación", flujoCategoria: "OPERACION" } as never, { cuentaId: ids.pr, grupo: "PASIVO", seccion: "Operación" }, { cuentaId: ids.r, grupo: "PASIVO", seccion: "Operación" }, { cuentaId: ids.bn, grupo: "ACTIVO", seccion: "Corriente", esEfectivo: true }, { cuentaId: ids.tr, grupo: "ACTIVO", seccion: "Corriente" }]);
+    await configurarRol(e, AM, "GASTOS_OPERATIVOS", ids.g); await configurarRol(e, AM, "PROVEEDORES", ids.pr); await configurarRol(e, AM, "RECEPCIONES_POR_FACTURAR", ids.r); await configurarRol(e, AM, "BANCOS", ids.bn);
+    await sembrarReglasSinteticas(e, AM); for (const t of ["CXP_OBLIGACION_DIRECTA", "CXP_OBLIGACION"]) await habilitarOperacion(e, AM, t, true);
+    await q("INSERT INTO cxp_proveedor_fiscal (empresa_id, entidad_id, proveedor_id, regimen_fiscal, sujeto_isr, activo, creado_por, actualizado_por) VALUES (1,31,5,'GENERAL',0,1,91,91)");
+    const f = await registrarFactura(e, ent, u91, { proveedorId: 5, serie: "M", numero: "1", fechaDocumento: "2027-07-10", fechaVencimiento: "2027-08-10", baseNeto: "892.86", ivaMonto: "107.14" });
+    await registrarMonedaFacturaCxpLab(e, ent, u91, f.factura.id, "GTQ"); await contabilizarObligacionCxp(e, AM, { facturaId: f.factura.id, sinRecepcion: true });
+    const R7 = { desde: "2027-07-01", hasta: "2027-07-28" }, R8 = { desde: "2027-08-01", hasta: "2027-08-28" }, R9 = { desde: "2027-09-01", hasta: "2027-09-28" }, R10 = { desde: "2027-10-01", hasta: "2027-10-28" };
+    const cierres = async (w = "1=1") => await q(`SELECT id, tipo, DATE_FORMAT(desde,'%Y-%m-%d') desde, estado, huella, CAST(evidencia AS CHAR) ev FROM cont_cierres WHERE empresa_id=1 AND entidad_id=31 AND ${w} ORDER BY id`);
+    const cp = await import("@/lib/contabilidad/cierre-contable");
+    // 1. Estado de cada conciliación: nada «nulo = conciliado»; la entidad limpia sin cartera/fondos/canecas es NO_APLICABLE con evidencia
+    const { estadoConciliaciones } = await import("@/lib/contabilidad/cierre-acreditable-lab");
+    const est = await estadoConciliaciones(e, AM, R7); const porArea = Object.fromEntries(est.map(x => [x.area, x.estado]));
+    expect(porArea).toEqual({ CARTERA: "NO_APLICABLE", PROVEEDORES: "CONCILIADO", BANCOS: "CONCILIADO", RETENCIONES: expect.stringMatching(/NO_APLICABLE|CONCILIADO/), FONDOS: "NO_APLICABLE", INVENTARIO_COSTOS: "NO_APLICABLE" });
+    expect(est.find(x => x.area === "CARTERA")!.evidencia).toMatchObject({ auxiliar: "0.00", mayor: null });
+    // 2. Cierre ORDINARIO: queda marcado como no acreditable; un reintento acreditable NO lo devuelve como acreditable
+    const o1 = await cerrarMes(e, "u91", AM, R7); expect(o1.acreditable).toBe(0);
+    expect((await cod(cerrarMes(e, "u91", AM, { ...R7, cierreAcreditable: true }))).codigo).toBe("CIERRE_ORDINARIO_EXISTENTE");
+    expect(await cerrarMes(e, "u91", AM, R7)).toMatchObject({ id: o1.id, reutilizado: true, acreditable: 0 });
+    expect((await cierres())).toHaveLength(1); expect(String((await cierres())[0].ev)).not.toContain("acreditable");
+    // 3. Se reabre (revierte) con motivo y se cierra como ACREDITABLE: evidencia, alcance, huella y responsable persisten
+    await cp.revertirCierre(e, "u91", AM, Number(o1.id), "Reapertura para cierre acreditable");
+    const a1 = await cerrarMes(e, "u91", AM, { ...R7, cierreAcreditable: true }); expect(a1).toMatchObject({ estado: "EJECUTADO", acreditable: 1, reutilizado: false });
+    const fila = (await cierres("estado='EJECUTADO'"))[0], ev = JSON.parse(String(fila.ev));
+    expect(ev).toMatchObject({ acreditable: "SI", incidentesVerificados: 0, periodo: R7, cierreEfectivoDelPeriodo: "PENDIENTE_OPERAR_PERIODO" }); expect(ev.conciliaciones.map((x: { area: string }) => x.area)).toEqual(["CARTERA", "PROVEEDORES", "BANCOS", "RETENCIONES", "FONDOS", "INVENTARIO_COSTOS"]); expect(String(fila.huella)).toMatch(/^[a-f0-9]{64}$/);
+    expect((await q("SELECT empresa_id, entidad_id, creado_por FROM cont_cierres WHERE id=?", [a1.id]))[0]).toMatchObject({ empresa_id: 1, entidad_id: 31, creado_por: 91 });
+    expect(await cerrarMes(e, "u91", AM, { ...R7, cierreAcreditable: true })).toMatchObject({ id: a1.id, reutilizado: true, acreditable: 1 });   // idempotente
+    expect(await cerrarMes(e, "u91", AM, R7)).toMatchObject({ id: a1.id, reutilizado: true, acreditable: 1 });   // el ordinario reutiliza el acreditable (más fuerte), nunca al revés
+    expect(((await cp.listarCierres(e, 31)) as { id: number }[]).find((x: { id?: number }) => x.id === Number(a1.id))).toMatchObject({ acreditable: 1 });
+    expect(await cod(cerrarMes(e, "u94", { ...AM, usuarioId: 93 }, { ...R8, cierreAcreditable: true }))).toBeTruthy();   // sin B1: ni siquiera se comprueban incidentes ni se escribe
+    // 4. Rollback: con un incidente real no queda ningún cierre, ningún estado financiero guardado ni historial parcial
+    const adm = (await PG.registrarPago(e, ent, u91, { proveedorId: 5, fechaPago: "2027-08-12", medioPago: "Efectivo", referencia: "ADM-M1", claveIdempotencia: clave("admM"), aplicaciones: [{ facturaId: f.factura.id, monto: "300.00" }] })).pago;
+    const est0 = await conteo("cont_estado_snapshots", "empresa_id=1 AND entidad_id=31");
+    expect((await cod(cerrarMes(e, "u91", AM, { ...R8, cierreAcreditable: true }))).codigo).toBe("CIERRE_ACREDITABLE_RECHAZADO");
+    expect(await cierres(`desde='2027-08-01'`)).toHaveLength(0); expect(await conteo("cont_estado_snapshots", "empresa_id=1 AND entidad_id=31")).toBe(est0);
+    const o8 = await cerrarMes(e, "u91", AM, R8); expect(o8.acreditable).toBe(0);   // el ordinario sigue siendo posible: el acreditable es un opt-in más estricto
+    await cp.revertirCierre(e, "u91", AM, Number(o8.id), "Reapertura por incidente de pago");
+    // 5. Concurrencia: pago administrativo vs cierre acreditable del mismo período limpio. Ningún orden deja un cierre acreditable que ignore un pago anterior.
+    await PG.reversarPago(e, ent, adm.id, u91, "Resolución del incidente");
+    const pagar = () => PG.registrarPago(e, ent, u91, { proveedorId: 5, fechaPago: "2027-09-12", medioPago: "Efectivo", referencia: "ADM-M2", claveIdempotencia: clave("admM2"), aplicaciones: [{ facturaId: f.factura.id, monto: "100.00" }] });
+    const [rc, rp] = await Promise.allSettled([cerrarMes(e, "u91", AM, { ...R9, cierreAcreditable: true }), pagar()]);
+    const cierre9 = await cierres(`desde='2027-09-01' AND estado='EJECUTADO'`), pago9 = await q("SELECT id, CAST(creado_en AS CHAR) c FROM cxp_pagos WHERE empresa_id=1 AND entidad_id=31 AND referencia='ADM-M2' AND estado='REGISTRADO'");
+    if (rc.status === "fulfilled") { expect(cierre9).toHaveLength(1); const cr = (await q("SELECT CAST(creado_en AS CHAR) c FROM cont_cierres WHERE id=?", [cierre9[0].id]))[0].c; if (pago9.length) expect(String(pago9[0].c) >= String(cr), "el pago no pudo entrar antes del cierre sin ser detectado").toBe(true); }
+    else { expect(cierre9).toHaveLength(0); expect(String((rc.reason as { codigo?: string }).codigo)).toBe("CIERRE_ACREDITABLE_RECHAZADO"); expect(pago9).toHaveLength(1); }
+    expect(rp.status === "fulfilled" || /Lock|Deadlock|1213|1205|conflicto/i.test(String((rp as PromiseRejectedResult).reason?.message)), `pago concurrente: ${String((rp as PromiseRejectedResult).reason?.message)}`).toBe(true);   // un interbloqueo/espera del motor es reintentable con la misma clave
+    // 6. Período incorrecto: un rango que no coincide con períodos de la entidad se rechaza y no escribe
+    const antes = await cierres();
+    expect((await cod(cerrarMes(e, "u91", AM, { desde: "2028-01-01", hasta: "2028-01-28", cierreAcreditable: true }))).codigo).toBe("PERIODO_INCORRECTO");
+    expect((await cod(cerrarMes(e, "u91", AM, { desde: "2027-07-02", hasta: "2027-07-28", cierreAcreditable: true }))).codigo).toBe("PERIODO_INCORRECTO");   // rango parcial
+    expect(await cierres()).toHaveLength(antes.length);
+    // 7. Reapertura autorizada del acreditable y nuevo cierre acreditable (con incidente resuelto)
+    if (cierre9.length) await cp.revertirCierre(e, "u91", AM, Number(cierre9[0].id), "Reapertura del cierre acreditable");
+    await PG.reversarPago(e, ent, Number(pago9[0]?.id ?? 0), u91, "Resolución del pago concurrente").catch(() => null);
+    const a10 = await cerrarMes(e, "u91", AM, { ...R10, cierreAcreditable: true }); expect(a10.acreditable).toBe(1);
+    await cp.revertirCierre(e, "u91", AM, Number(a10.id), "Reapertura del acreditable de octubre"); expect((await cierres(`id=${a10.id}`))[0].estado).toBe("REVERTIDO");
+    // 8. Aislamiento: la otra entidad no ve ni hereda estos cierres
+    expect(await conteo("cont_cierres", "empresa_id=1 AND entidad_id=11 AND desde>='2027-07-01'")).toBe(0);
+  }, 150000);
+
+  it("P0-B (MIL-ACEL-CIERRE-08): una configuración ausente o un resultado nulo NO es «conciliado» — saldos sin cuenta configurada fallan de forma segura en el cierre acreditable; los cinco estados se distinguen con evidencia", async () => {
+    const e = 1, ent = 32, AM = { entidadId: ent, usuarioId: 91, admin: false }, u91 = { id: 91, username: "u91" };
+    await q("INSERT INTO cont_entidades (id, empresa_id, codigo, nombre, activa) VALUES (32,1,'N','Entidad N sin configurar (CIERRE-08)',1)");
+    await q("INSERT INTO cont_control_libro (empresa_id,entidad_id,estado,activado_en) VALUES (1,32,'ACTIVO',NOW())");
+    await q("INSERT INTO cont_fiscal_asignaciones (empresa_id,entidad_id,usuario_id,vigente,actualizado_por,puede_consultar,puede_gestionar,puede_aprobar) VALUES (1,32,91,1,92,1,1,1),(1,32,92,1,92,1,0,1)");
+    await q("INSERT INTO cont_ejercicios (empresa_id,entidad_id,codigo,fecha_inicio,fecha_fin,estado,creado_por) VALUES (1,32,'EJ2027','2027-01-01','2027-12-31','CONFIGURADO',91)");
+    const ejId = Number((await q("SELECT id FROM cont_ejercicios WHERE empresa_id=1 AND entidad_id=32"))[0].id);
+    await q("INSERT INTO cont_periodos (empresa_id,entidad_id,ejercicio_id,codigo,orden,fecha_inicio,fecha_fin,estado,creado_por) VALUES (1,32,?,'2027-11',11,'2027-11-01','2027-11-28','ABIERTO',91)", [ejId]);
+    await q("INSERT INTO cxp_proveedor_fiscal (empresa_id, entidad_id, proveedor_id, regimen_fiscal, sujeto_isr, activo, creado_por, actualizado_por) VALUES (1,32,5,'GENERAL',0,1,91,91)");
+    const { estadoConciliaciones, incidentesCierreAcreditable } = await import("@/lib/contabilidad/cierre-acreditable-lab");
+    const rg = { desde: "2027-11-01", hasta: "2027-11-28" };
+    // sin saldos ni configuración: todo NO_APLICABLE con evidencia (no «conciliado» por omisión)
+    const e0 = await estadoConciliaciones(e, AM, rg); expect(e0.map(x => x.estado)).toEqual(["NO_APLICABLE", "NO_APLICABLE", "NO_APLICABLE", "NO_APLICABLE", "NO_APLICABLE", "NO_APLICABLE"]);
+    expect(e0.every(x => x.detalle.length > 10 && Object.keys(x.evidencia).length > 0)).toBe(true);
+    // una factura de proveedor con saldo y SIN cuenta del rol PROVEEDORES: configuración incompleta (no conciliado, no nula-ok)
+    const fN = await registrarFactura(e, ent, u91, { proveedorId: 5, serie: "N", numero: "1", fechaDocumento: "2027-11-10", fechaVencimiento: "2027-12-10", baseNeto: "892.86", ivaMonto: "107.14" }); await registrarMonedaFacturaCxpLab(e, ent, u91, fN.factura.id, "GTQ");
+    const e1 = await estadoConciliaciones(e, AM, rg); expect(e1.find(x => x.area === "PROVEEDORES")).toMatchObject({ estado: "CONFIGURACION_INCOMPLETA", evidencia: { auxiliar: "1000.00", mayor: null } });
+    const inc = await incidentesCierreAcreditable(e, AM, rg); expect(inc.map(x => x.codigo)).toContain("PROVEEDORES_CONFIGURACION_INCOMPLETA");
+    const x = await cerrarMes(e, "u91", AM, { ...rg, cierreAcreditable: true }).then(() => null, y => y); expect(x).toMatchObject({ codigo: "CIERRE_ACREDITABLE_RECHAZADO" });
+    expect(await conteo("cont_cierres", "empresa_id=1 AND entidad_id=32")).toBe(0);
+    // el residuo inexplicado se exige en Q0 absoluto, sin tolerancias, en las entidades con datos reales de los recorridos
+    for (const c of [CA, CB]) { const r = await estadoConciliaciones(1, c, { desde: "2026-01-01", hasta: "2026-12-31" }); for (const a of r) expect(["CONCILIADO", "NO_APLICABLE", "CONFIGURACION_INCOMPLETA", "DIFERENCIA_EXPLICADA", "INCIDENTE"]).toContain(a.estado); expect(r.find(a => a.area === "BANCOS")!.evidencia).toHaveProperty("residuo"); }
+    // solo lectura: no creó asientos ni eventos
+    expect(await conteo("cont_asientos", "empresa_id=1 AND entidad_id=32")).toBe(0);
+  }, 90000);
+
+  it("P0-C (MIL-ACEL-CIERRE-08): con una política vigente ningún llamador puede omitirla por parámetro — llamada directa y HTTP, revocación efectiva, autorización reutilizada, y sin consumo parcial ante rechazo", async () => {
+    const CA92p = { entidadId: 10, usuarioId: 92, admin: false }, CA94p = { ...CA, usuarioId: 94 };
+    const cod = async (p: Promise<unknown>) => { const x = await p.then(() => null, y => y); expect(x, "debía rechazar").not.toBeNull(); return (x as { codigo?: string; message?: string }).codigo ?? (x as Error).message; };
+    const polTipo = async (operacion: string, req: number) => { const p = await crearPoliticaLab(1, CA, { operacion, criterio: "OPERACION", autorizacionesRequeridas: req, nota: "Propuesta sintética CIERRE-08" }); const au = (await emitirAutorizacionContenidoLab(1, CA92p, "A14_POLITICA_AUTORIZAR", await huellaPoliticaParaAutorizar(1, CA92p, p.id))).autorizacionId; await activarPoliticaLab(1, CA, { politicaId: p.id, autorizacionId: au }); return p.id as number; };
+    const revocar = (id: number) => revocarPoliticaLab(1, CA, { politicaId: id, motivo: "Fin de la prueba CIERRE-08" });
+    const rg = { desde: "2027-04-01", hasta: "2027-04-28" };
+    const nC = () => conteo("cont_cierres", `empresa_id=1 AND entidad_id=10 AND tipo='MENSUAL' AND desde='${rg.desde}' AND activo=1`);
+    const estA = async (id: number) => (await listarAutorizacionesContenidoLab(1, CA94p)).find(x => x.id === id)!.estado;
+    const sin = await q("SELECT c.id, c.tipo FROM cont_cuentas c WHERE c.empresa_id=1 AND c.entidad_id=10 AND NOT EXISTS (SELECT 1 FROM cont_estado_clasificacion k WHERE k.empresa_id=1 AND k.entidad_id=10 AND k.cuenta_id=c.id)");
+    if (sin.length) await guardarClasificacion(1, "t", CA, sin.map(c => ({ cuentaId: Number(c.id), grupo: c.tipo === "Pasivo" ? "PASIVO" : c.tipo === "Ingreso" ? "INGRESO" : c.tipo === "Gasto" ? "GASTO" : "ACTIVO", seccion: "Corriente", ...(c.tipo === "Ingreso" || c.tipo === "Gasto" ? { flujoCategoria: "OPERACION" } : {}) })));
+    const pc = await polTipo("CIERRE_CONTABLE", 2);
+    // 1. Llamada directa sin parámetros, con el parámetro obsoleto en falso y con basura: la política se aplica siempre
+    expect(await cod(cerrarMes(1, "u91", CA, rg))).toBe("POLITICA_REQUIERE_AUTORIZACION_CONTENIDO");
+    expect(await cod(cerrarMes(1, "u91", CA, { ...rg, aplicarPoliticaAut: false } as never))).toBe("POLITICA_REQUIERE_AUTORIZACION_CONTENIDO");
+    expect(await cod(cerrarMes(1, "u91", CA, { ...rg, aplicarPoliticaAut: "no", autorizacionId: "x" } as never))).toBeTruthy(); expect(await nC()).toBe(0);
+    // 2. Autorizaciones ligadas al contenido; un cierre ACREDITABLE de un rango sin períodos se rechaza ANTES de consumirlas (sin consumo parcial)
+    const h = huellaCierreContable(1, 10, "MENSUAL", rg.desde, rg.hasta);
+    const a94 = (await emitirAutorizacionContenidoLab(1, CA94p, "CIERRE_CONTABLE", h)).autorizacionId, a92 = (await emitirAutorizacionContenidoLab(1, CA92p, "CIERRE_CONTABLE", h)).autorizacionId;
+    expect(await cod(cerrarMes(1, "u91", CA, { ...rg, cierreAcreditable: true, autorizacionId: a94, autorizacionesAdicionales: [a92] }))).toBe("PERIODO_INCORRECTO");
+    expect(await estA(a94)).toBe("VIGENTE"); expect(await estA(a92)).toBe("VIGENTE"); expect(await nC()).toBe(0);
+    // 3. Con las autorizaciones correctas se cierra UNA vez y se consumen exactamente una vez; reutilizarlas falla
+    const c1 = await cerrarMes(1, "u91", CA, { ...rg, autorizacionId: a94, autorizacionesAdicionales: [a92] }); expect(c1.estado).toBe("EJECUTADO");
+    expect(await estA(a94)).toBe("CONSUMIDA"); expect(await estA(a92)).toBe("CONSUMIDA"); expect(await nC()).toBe(1);
+    expect(await cerrarMes(1, "u91", CA, rg)).toMatchObject({ id: c1.id, reutilizado: true });   // idempotente: ya existe, no vuelve a exigir ni a consumir
+    // 4. Reapertura: la política de REAPERTURA también se aplica siempre; autorización reutilizada rechazada
+    const pr = await polTipo("REAPERTURA_CONTABLE", 2); const mot = "Reapertura de prueba CIERRE-08";
+    expect(await cod(revertirCierre(1, "u91", CA, Number(c1.id), mot))).toBe("POLITICA_REQUIERE_AUTORIZACION_CONTENIDO");
+    expect(await cod(revertirCierre(1, "u91", CA, Number(c1.id), mot, { aplicarPoliticaAut: false }))).toBe("POLITICA_REQUIERE_AUTORIZACION_CONTENIDO");
+    const hr = huellaReaperturaContable(1, 10, Number(c1.id), mot);
+    const r94 = (await emitirAutorizacionContenidoLab(1, CA94p, "REAPERTURA_CONTABLE", hr)).autorizacionId, r92 = (await emitirAutorizacionContenidoLab(1, CA92p, "REAPERTURA_CONTABLE", hr)).autorizacionId;
+    expect(await cod(revertirCierre(1, "u91", CA, Number(c1.id), mot, { autorizacionId: a94, autorizacionesAdicionales: [r92] }))).toBeTruthy();   // autorización de otra operación/consumida
+    expect((await revertirCierre(1, "u91", CA, Number(c1.id), mot, { autorizacionId: r94, autorizacionesAdicionales: [r92] })).estado).toBe("REVERTIDO");
+    expect(await estA(r94)).toBe("CONSUMIDA");
+    // 5. Cambio de política en el tiempo: la revocación es efectiva de inmediato y vuelve el mínimo propio; una política nueva vuelve a exigir
+    await revocar(pc); await revocar(pr);
+    const c2 = await cerrarMes(1, "u91", CA, rg); expect(c2.estado).toBe("EJECUTADO");
+    expect((await revertirCierre(1, "u91", CA, Number(c2.id), "Reapertura sin política vigente")).estado).toBe("REVERTIDO");
+    const pc2 = await polTipo("CIERRE_CONTABLE", 3); expect(await cod(cerrarMes(1, "u91", CA, rg))).toBe("POLITICA_REQUIERE_AUTORIZACION_CONTENIDO"); await revocar(pc2);
+    // 6. Tesorería: autorizar un desembolso por la vía directa bajo política vigente no admite omisión por parámetro
+    const T = await import("@/lib/tesoreria/desembolsos");
+    const banco = Number((await q("SELECT id FROM cont_cuentas_bancarias WHERE empresa_id=1 AND entidad_id=10 LIMIT 1"))[0].id);
+    const pd = await (async () => { const p = await crearPoliticaLab(1, CA, { operacion: "TES_DESEMBOLSO_AUTORIZAR", montoDesde: "1000", montoHasta: null, autorizacionesRequeridas: 2 }); const au = (await emitirAutorizacionContenidoLab(1, CA92p, "A14_POLITICA_AUTORIZAR", await huellaPoliticaParaAutorizar(1, CA92p, p.id))).autorizacionId; await activarPoliticaLab(1, CA, { politicaId: p.id, autorizacionId: au }); return p.id as number; })();
+    let d: Desembolso = await crearDesembolso(A, U, { cuentaBancariaId: banco, instrumento: "TRANSFERENCIA", moneda: "GTQ", monto: "3000.00", fechaDocumento: "2026-12-18", beneficiarioTipo: "PROVEEDOR", beneficiarioRef: 5, beneficiarioNombre: "Proveedor 5", concepto: "P0-C CIERRE-08", claveIdempotencia: clave("p0c") });
+    d = await solicitarDesembolso(A, U, d.id, { version: d.version });
+    expect(await cod(T.autorizarDesembolso(A, U2, d.id, { version: d.version }))).toBe("POLITICA_REQUIERE_AUTORIZACION_CONTENIDO");
+    expect(await cod(T.autorizarDesembolso(A, U2, d.id, { version: d.version, aplicarPoliticaAut: false }))).toBe("POLITICA_REQUIERE_AUTORIZACION_CONTENIDO");
+    expect((await q("SELECT estado FROM tes_desembolsos WHERE id=?", [d.id]))[0].estado).toBe("SOLICITADO");
+    await revocar(pd);
+    expect((await T.autorizarDesembolso(A, U2, d.id, { version: d.version })).estado).toBe("AUTORIZADO");   // sin política vigente rige el mínimo propio de Tesorería
   }, 120000);
 
   it("P1-E (MIL-ACEL-CIERRE-06): simulación de cierre empresarial SINTÉTICA sobre lo ya ejecutado por los recorridos — partida doble, eventos con asiento, auxiliares contra Mayor (proveedores, bancos, cartera, retenciones, fondos) y estados financieros, por entidad", async () => {

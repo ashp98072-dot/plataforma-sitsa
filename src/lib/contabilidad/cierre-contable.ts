@@ -93,52 +93,66 @@ export async function registrarAjuste(empresaId: number, usuario: string, ambito
 /** CIERRE-07 P1-A: huellas de contenido completo del cierre (tipo y rango) y de la reapertura (cierre y motivo) para la autorización ligada al contenido. */
 export const huellaCierreContable = (empresaId: number, entidadId: number, tipo: "MENSUAL" | "ANUAL", desde: string, hasta: string) => huellaContenido("CIERRE_CONTABLE", [empresaId, entidadId, tipo, desde, hasta]);
 export const huellaReaperturaContable = (empresaId: number, entidadId: number, cierreId: number, motivo: string) => huellaContenido("REAPERTURA_CONTABLE", [empresaId, entidadId, cierreId, motivo.trim()]);
-/** Política por TIPO de operación (sin importe). Solo la piden las rutas HTTP (`aplicarPoliticaAut`) y solo en laboratorio; sin política vigente no añade requisitos. */
+/** Política por TIPO de operación (sin importe). CIERRE-08: se aplica SIEMPRE en laboratorio (llamada directa o HTTP); `aplicarPoliticaAut` quedó obsoleto e IGNORADO (ya no omite nada). Sin política vigente no añade requisitos. */
 export type PoliticaCierre = { cierreAcreditable?: boolean; aplicarPoliticaAut?: boolean; autorizacionId?: unknown; autorizacionesAdicionales?: unknown };
-/** CIERRE-07 P0-D: con `cierreAcreditable` el cierre se rechaza ante cualquier incidente financiero real (lectores canónicos; no crea ni ajusta nada). */
-async function incidentesAcreditableTx(empresaId: number, ambito: AmbitoContable, d: PoliticaCierre | undefined) {
-  if (!d || d.cierreAcreditable !== true) return;
-  const { incidentesCierreAcreditable } = await import("./cierre-acreditable-lab");
-  const inc = await incidentesCierreAcreditable(empresaId, ambito);
+/**
+ * CIERRE-07 P0-D / CIERRE-08 P0-A: con `cierreAcreditable` el cierre se rechaza ante cualquier incidente financiero real. La comprobación corre DENTRO de la transacción del cierre, después de `exigirGestionTx`
+ * (que conserva empresa y entidad FOR UPDATE: el mismo mutex que toman los escritores de asientos, pagos, Tesorería y períodos), por lo que ninguna operación concurrente puede invalidarla antes del commit.
+ * Devuelve la EVIDENCIA persistida (`acreditable: "SI"`, huella de lo comprobado); null si el cierre es ordinario. Los lectores no bloquean ni escriben.
+ */
+async function incidentesAcreditableTx(c: PoolConnection, empresaId: number, ambito: AmbitoContable, rg: { desde: string; hasta: string }, d: PoliticaCierre | undefined) {
+  if (!d || d.cierreAcreditable !== true) return null;
+  const { incidentesCierreAcreditable, estadoConciliaciones } = await import("./cierre-acreditable-lab");
+  const { conexionDeCierre } = await import("@/lib/contabilidad/migracion/importador");
+  // Período correcto: el rango debe coincidir exactamente con períodos CONTIGUOS de ESTA entidad (cerrar un rango ajeno o inexistente no es un cierre acreditable). Se registra su estado: generar estados y cerrar el período efectivamente son pasos distintos.
+  const [ps] = await c.query<RowDataPacket[]>("SELECT id, estado, DATE_FORMAT(fecha_inicio,'%Y-%m-%d') ini, DATE_FORMAT(fecha_fin,'%Y-%m-%d') fin FROM cont_periodos WHERE empresa_id=? AND entidad_id=? AND fecha_inicio>=? AND fecha_fin<=? ORDER BY fecha_inicio", [empresaId, ambito.entidadId, rg.desde, rg.hasta]);
+  const dia = (f: string, n: number) => new Date(new Date(`${f}T00:00:00Z`).getTime() + n * 86400000).toISOString().slice(0, 10);
+  const contiguos = ps.length > 0 && String(ps[0].ini) === rg.desde && String(ps[ps.length - 1].fin) === rg.hasta && ps.every((x, i) => i === 0 || String(x.ini) === dia(String(ps[i - 1].fin), 1));
+  if (!contiguos) throw new ErrorCierre("El rango no coincide con períodos contiguos de esta entidad: no se puede acreditar el cierre.", "PERIODO_INCORRECTO", 409, { desde: rg.desde, hasta: rg.hasta, periodos: ps.length });
+  return conexionDeCierre.run(c, async () => {
+  const inc = await incidentesCierreAcreditable(empresaId, ambito, rg, c);
   if (inc.length) throw new ErrorCierre("El cierre acreditable se rechaza: existen incidentes financieros sin resolver.", "CIERRE_ACREDITABLE_RECHAZADO", 409, inc);
+  const conc = await estadoConciliaciones(empresaId, ambito, rg, c);
+  return { acreditable: "SI", acreditableVersion: 1, incidentesVerificados: 0, conciliaciones: conc, huellaConciliaciones: sha(conc), periodo: rg, periodos: ps.map(x => ({ id: Number(x.id), estado: String(x.estado) })), cierreEfectivoDelPeriodo: ps.every(x => String(x.estado) === "CERRADO") ? "PERIODOS_CERRADOS" : "PENDIENTE_OPERAR_PERIODO" };
+  });
 }
 async function politicaCierreTx(c: PoolConnection, empresaId: number, ambito: AmbitoContable, operacion: "CIERRE_CONTABLE" | "REAPERTURA_CONTABLE", huella: string, d: PoliticaCierre | undefined) {
-  if (!d || d.aplicarPoliticaAut !== true || !(await esLaboratorioTx(c))) return;
-  await exigirPoliticaOperacionContenidoTx(c, empresaId, ambito.entidadId, ambito.usuarioId, operacion, huella, { autorizacionId: d.autorizacionId, autorizacionesAdicionales: d.autorizacionesAdicionales });
+  if (!(await esLaboratorioTx(c))) return;   // CIERRE-08 P0-C: con una política vigente NO existe parámetro que la omita; solo se omite fuera del laboratorio o con el perfil restringido explícito (tabla ausente)
+  await exigirPoliticaOperacionContenidoTx(c, empresaId, ambito.entidadId, ambito.usuarioId, operacion, huella, { autorizacionId: d?.autorizacionId, autorizacionesAdicionales: d?.autorizacionesAdicionales });
 }
 
-type Fila = { id: number; tipo: string; desde: string; hasta: string; estado: string; asientoCierreId: number | null; resultado: string | null; huella: string };
-const FILA_SQL = "SELECT id, tipo, DATE_FORMAT(desde,'%Y-%m-%d') desde, DATE_FORMAT(hasta,'%Y-%m-%d') hasta, estado, asiento_cierre_id asientoCierreId, CAST(resultado AS CHAR) resultado, huella FROM cont_cierres";
+type Fila = { id: number; tipo: string; desde: string; hasta: string; estado: string; asientoCierreId: number | null; resultado: string | null; huella: string; acreditable?: number };
+const FILA_SQL = "SELECT id, tipo, DATE_FORMAT(desde,'%Y-%m-%d') desde, DATE_FORMAT(hasta,'%Y-%m-%d') hasta, estado, asiento_cierre_id asientoCierreId, CAST(resultado AS CHAR) resultado, huella, (COALESCE(JSON_VALUE(evidencia,'$.acreditable'),'NO')='SI') acreditable FROM cont_cierres";
 
 /** Cierre mensual: valida, deja constancia (estado de resultados y balance de comprobación guardados) y registra el cierre. NO cambia el estado del período (Codex: `operarPeriodo`). Idempotente. */
 export async function cerrarMes(empresaId: number, usuario: string, ambito: AmbitoContable, d: { desde: unknown; hasta: unknown } & PoliticaCierre) {
   const rg = rangoDe(d);
-  await incidentesAcreditableTx(empresaId, ambito, d);   // lectores canónicos fuera de la transacción de cierre (sin bloqueos cruzados)
   return conTx(async c => {
     await exigirGestionTx(c, empresaId, ambito, "aprobacion"); await exigirLaboratorio(c);
     const [ya] = await c.query<RowDataPacket[]>(`${FILA_SQL} WHERE empresa_id=? AND entidad_id=? AND tipo='MENSUAL' AND desde=? AND hasta=? AND activo=1`, [empresaId, ambito.entidadId, rg.desde, rg.hasta]);
-    if (ya.length) return { ...(ya[0] as unknown as Fila), reutilizado: true };
+    if (ya.length) { if (d.cierreAcreditable === true && !Number((ya[0] as unknown as Fila).acreditable)) throw new ErrorCierre(`Ya existe el cierre ORDINARIO #${ya[0].id} de este período: no es acreditable. Reviértelo con autorización y vuelve a cerrar como acreditable.`, "CIERRE_ORDINARIO_EXISTENTE", 409); return { ...(ya[0] as unknown as Fila), reutilizado: true }; }
+    const acr = await incidentesAcreditableTx(c, empresaId, ambito, rg, d);
     await politicaCierreTx(c, empresaId, ambito, "CIERRE_CONTABLE", huellaCierreContable(empresaId, ambito.entidadId, "MENSUAL", rg.desde, rg.hasta), d);
     const p = await precierreTx(c, empresaId, ambito.entidadId, "MENSUAL", rg);
     if (p.bloqueantes.length) throw new ErrorCierre("El precierre tiene hallazgos que impiden cerrar.", "CIERRE_BLOQUEADO", 409, p.bloqueantes);
     const er = await generarEstadoTx(c, empresaId, usuario, ambito, "ESTADO_RESULTADOS", rg);
     const bc = await generarEstadoTx(c, empresaId, usuario, ambito, "BALANCE_COMPROBACION", rg);
-    const huella = sha({ empresaId, entidadId: ambito.entidadId, tipo: "MENSUAL", ...rg, er: er.huella, bc: bc.huella });
-    const evidencia = { estadoResultadosId: er.id, balanceComprobacionId: bc.id, advertencias: p.advertencias };
+    const huella = sha({ empresaId, entidadId: ambito.entidadId, tipo: "MENSUAL", ...rg, er: er.huella, bc: bc.huella, ...(acr ? { acreditable: acr.huellaConciliaciones } : {}) });
+    const evidencia = { estadoResultadosId: er.id, balanceComprobacionId: bc.id, advertencias: p.advertencias, ...(acr ?? {}) };
     const [r] = await c.execute<ResultSetHeader>("INSERT INTO cont_cierres (empresa_id, entidad_id, tipo, desde, hasta, siguiente_desde, resultado, huella, evidencia, creado_por) VALUES (?,?,'MENSUAL',?,?,?,?,?,?,?)", [empresaId, ambito.entidadId, rg.desde, rg.hasta, siguiente(rg.hasta), deCentavos(p.resultado), huella, JSON.stringify(evidencia), ambito.usuarioId]);
     await registrarAuditoriaTx(c, { empresaId, usuario, modulo: "contabilidad", accion: "cierre_mensual", detalle: `Entidad #${ambito.entidadId}; ${rg.desde}..${rg.hasta}; cierre #${r.insertId}.` });
-    return { id: Number(r.insertId), tipo: "MENSUAL", ...rg, estado: "EJECUTADO", asientoCierreId: null, resultado: deCentavos(p.resultado), huella, reutilizado: false, advertencias: p.advertencias };
+    return { id: Number(r.insertId), tipo: "MENSUAL", ...rg, estado: "EJECUTADO", asientoCierreId: null, resultado: deCentavos(p.resultado), huella, acreditable: acr ? 1 : 0, reutilizado: false, advertencias: p.advertencias };
   });
 }
 
 /** Cierre anual: asiento de cierre (ingresos/gastos → cuenta de resultado del ejercicio) + saldos de apertura derivados + estados de constancia, TODO en una transacción. Idempotente y a prueba de duplicados. */
 export async function cerrarEjercicio(empresaId: number, usuario: string, ambito: AmbitoContable, d: { desde: unknown; hasta: unknown } & PoliticaCierre) {
   const rg = rangoDe(d);
-  await incidentesAcreditableTx(empresaId, ambito, d);
   return conTx(async c => {
     await exigirGestionTx(c, empresaId, ambito, "aprobacion"); await exigirLaboratorio(c);
     const [solap] = await c.query<RowDataPacket[]>(`${FILA_SQL} WHERE empresa_id=? AND entidad_id=? AND tipo='ANUAL' AND activo=1 AND desde<=? AND hasta>=? FOR UPDATE`, [empresaId, ambito.entidadId, rg.hasta, rg.desde]);
-    if (solap.length) { const x = solap[0] as unknown as Fila; if (x.desde === rg.desde && x.hasta === rg.hasta) return { ...x, reutilizado: true }; throw new ErrorCierre(`El rango se solapa con el cierre anual #${x.id} (${x.desde} a ${x.hasta}).`, "CIERRE_SOLAPADO"); }
+    if (solap.length) { const x = solap[0] as unknown as Fila; if (x.desde === rg.desde && x.hasta === rg.hasta) { if (d.cierreAcreditable === true && !Number(x.acreditable)) throw new ErrorCierre(`Ya existe el cierre ORDINARIO #${x.id} de este ejercicio: no es acreditable. Reviértelo con autorización y vuelve a cerrar como acreditable.`, "CIERRE_ORDINARIO_EXISTENTE", 409); return { ...x, reutilizado: true }; } throw new ErrorCierre(`El rango se solapa con el cierre anual #${x.id} (${x.desde} a ${x.hasta}).`, "CIERRE_SOLAPADO"); }
+    const acr = await incidentesAcreditableTx(c, empresaId, ambito, rg, d);
     await politicaCierreTx(c, empresaId, ambito, "CIERRE_CONTABLE", huellaCierreContable(empresaId, ambito.entidadId, "ANUAL", rg.desde, rg.hasta), d);
     const p = await precierreTx(c, empresaId, ambito.entidadId, "ANUAL", rg);
     if (p.bloqueantes.length) throw new ErrorCierre("El precierre tiene hallazgos que impiden cerrar.", "CIERRE_BLOQUEADO", 409, p.bloqueantes);
@@ -146,9 +160,9 @@ export async function cerrarEjercicio(empresaId: number, usuario: string, ambito
     const veces = Number(n[0].n) + 1;
     let asientoId: number | null = null;
     if (p.lineas.length) asientoId = await registrarAsientoTx(c, empresaId, usuario, { numero: `CI-${rg.desde.replaceAll("-", "")}-${rg.hasta.replaceAll("-", "")}-${veces}`, fecha: rg.hasta, glosa: `CIERRE DEL EJERCICIO ${rg.desde} a ${rg.hasta}`, lineas: p.lineas.map(l => ({ cuentaId: l.cuentaId, debe: dec(l.debe), haber: dec(l.haber) })) }, ambito);
-    const huella = sha({ empresaId, entidadId: ambito.entidadId, tipo: "ANUAL", ...rg, veces, lineas: p.lineas.map(l => [l.cuentaId, String(l.debe), String(l.haber)]) });
+    const huella = sha({ empresaId, entidadId: ambito.entidadId, tipo: "ANUAL", ...rg, veces, lineas: p.lineas.map(l => [l.cuentaId, String(l.debe), String(l.haber)]), ...(acr ? { acreditable: acr.huellaConciliaciones } : {}) });
     const [r] = await c.execute<ResultSetHeader>("INSERT INTO cont_cierres (empresa_id, entidad_id, tipo, desde, hasta, siguiente_desde, asiento_cierre_id, resultado, huella, evidencia, creado_por) VALUES (?,?,'ANUAL',?,?,?,?,?,?,?,?)",
-      [empresaId, ambito.entidadId, rg.desde, rg.hasta, siguiente(rg.hasta), asientoId, deCentavos(p.resultado), huella, JSON.stringify({ lineasCierre: p.lineas.length, advertencias: p.advertencias, version: veces }), ambito.usuarioId]);
+      [empresaId, ambito.entidadId, rg.desde, rg.hasta, siguiente(rg.hasta), asientoId, deCentavos(p.resultado), huella, JSON.stringify({ lineasCierre: p.lineas.length, advertencias: p.advertencias, version: veces, ...(acr ?? {}) }), ambito.usuarioId]);
     const cierreId = Number(r.insertId);
     // Saldos de apertura DERIVADOS (después del asiento de cierre, que esta transacción ya ve): solo cuentas de balance.
     const filas = await cargarFilas(c, empresaId, ambito.entidadId, rg.desde, rg.hasta);
@@ -162,7 +176,7 @@ export async function cerrarEjercicio(empresaId: number, usuario: string, ambito
     const bg = await generarEstadoTx(c, empresaId, usuario, ambito, "BALANCE_GENERAL", { desde: rg.desde, hasta: rg.hasta });
     const er = await generarEstadoTx(c, empresaId, usuario, ambito, "ESTADO_RESULTADOS", { desde: rg.desde, hasta: rg.hasta });
     await registrarAuditoriaTx(c, { empresaId, usuario, modulo: "contabilidad", accion: "cierre_anual", detalle: `Entidad #${ambito.entidadId}; ${rg.desde}..${rg.hasta}; cierre #${cierreId}; asiento ${asientoId ?? "—"}; ${cuentas} saldos de apertura.` });
-    return { id: cierreId, tipo: "ANUAL", ...rg, estado: "EJECUTADO", asientoCierreId: asientoId, resultado: deCentavos(p.resultado), huella, reutilizado: false, saldosApertura: cuentas, balanceGeneralId: bg.id, estadoResultadosId: er.id, advertencias: p.advertencias };
+    return { id: cierreId, tipo: "ANUAL", ...rg, estado: "EJECUTADO", asientoCierreId: asientoId, resultado: deCentavos(p.resultado), huella, acreditable: acr ? 1 : 0, reutilizado: false, saldosApertura: cuentas, balanceGeneralId: bg.id, estadoResultadosId: er.id, advertencias: p.advertencias };
   });
 }
 

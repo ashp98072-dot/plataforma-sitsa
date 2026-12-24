@@ -9,7 +9,7 @@
 import type { PoolConnection, RowDataPacket } from "mysql2/promise";
 import { AccesoContable, type AmbitoContable } from "@/lib/contabilidad/ambito";
 import { autorizarFiscalB1Tx } from "@/lib/contabilidad/autorizacion-fiscal-b1";
-import { conTx, exigirGestionTx } from "@/lib/contabilidad/estados/estados";
+import { conTx, enConexion, exigirGestionTx } from "@/lib/contabilidad/estados/estados";
 import { MotorContableError, MONEDA_LIBRO, asignarRolMotorTx, contabilizarTx, definirReglaTx, reversarEventoTx, type EstadoRegla } from "@/lib/contabilidad/motor";
 import { claveEventoGeneral, ROLES_MOTOR } from "@/lib/contabilidad/evento-snapshot";
 import { CATALOGO, SEMILLAS_REGLAS, TIPOS_OPERACION } from "./catalogo";
@@ -224,10 +224,10 @@ const FUENTES: Record<string, { sql: string; etiqueta: string }> = {
   OP_COMPRA_RECEPCION: { sql: "SELECT l.id, CONCAT(r.codigo,'/',l.id) ref, r.estado, l.total monto, r.entidad_requirente_id ent FROM compras_requerimiento_lineas l JOIN compras_requerimientos r ON r.empresa_id=l.empresa_id AND r.id=l.requerimiento_id WHERE l.empresa_id=? ORDER BY l.id DESC LIMIT 100", etiqueta: "Línea de compra" },
 };
 /** Documentos de la empresa por tipo con su situación contable en la entidad: PENDIENTE, CONTABILIZADO, REVERSADO o de OTRA ENTIDAD (sin revelar cuál). */
-export async function listarDocumentos(empresaId: number, ambito: AmbitoContable, tipoEvento: unknown) {
+export async function listarDocumentos(empresaId: number, ambito: AmbitoContable, tipoEvento: unknown, conn?: PoolConnection) {
   const tipo = String(tipoEvento), f = FUENTES[tipo], p = CATALOGO.find(x => x.adaptador?.tipoEvento === tipo);
   if (!f || !p) throw new ErrorOperaciones("Tipo de operación sin adaptador.", "TIPO_NO_SOPORTADO", 400);
-  return conTx(async c => {
+  return enConexion(conn, async c => {
     const r = await autorizarFiscalB1Tx(c, { usuarioId: ambito.usuarioId, empresaId, entidadId: ambito.entidadId, accion: "consulta" });
     if (!r.permitido) throw new ErrorOperaciones("El usuario no tiene autorización fiscal vigente para esta entidad.", "SIN_AUTORIZACION_FISCAL", 403);
     let docs: RowDataPacket[] = [];

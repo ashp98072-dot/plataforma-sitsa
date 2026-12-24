@@ -14,7 +14,7 @@ import { AccesoContable, type AmbitoContable } from "@/lib/contabilidad/ambito";
 import { huellaContenido } from "@/lib/contabilidad/autorizaciones-contenido-lab";
 import { exigirPoliticaContenidoTx } from "@/lib/contabilidad/politicas-autorizacion-lab";
 import { autorizarFiscalB1Tx } from "@/lib/contabilidad/autorizacion-fiscal-b1";
-import { conTx, exigirGestionTx } from "@/lib/contabilidad/estados/estados";
+import { conTx, enConexion, exigirGestionTx } from "@/lib/contabilidad/estados/estados";
 import { MONEDA_LIBRO, definirReglaTx, esLaboratorioTx, reversarEventoTx } from "@/lib/contabilidad/motor";
 import { postearHechoTx } from "@/lib/contabilidad/operaciones/operaciones";
 import { obtenerAplicado } from "@/lib/contabilidad/cxp/aplicaciones";
@@ -207,8 +207,8 @@ export async function reversarRetencionRetLab(empresaId: number, ambito: AmbitoC
   });
 }
 
-export async function listarRetLab(empresaId: number, ambito: AmbitoContable) {
-  return conTx(async c => {
+export async function listarRetLab(empresaId: number, ambito: AmbitoContable, conn?: PoolConnection) {
+  return enConexion(conn, async c => {
     await consultaTx(c, empresaId, ambito); await labTx(c);
     const q = (s: string) => c.query<RowDataPacket[]>(s, [empresaId, ambito.entidadId]).then(r => r[0]);
     const en = await q("SELECT habilitado, fuente FROM cont_retc_entidad_lab WHERE empresa_id=? AND entidad_id=?");

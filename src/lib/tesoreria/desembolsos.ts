@@ -127,7 +127,7 @@ export async function huellaDesembolsoParaAutorizar(a: AmbitoTes, id: number, ac
 }
 /** Política configurable por importe: solo AÑADE requisitos y solo en laboratorio; sin política vigente no cambia nada. La consume la vía de autorización directa de Tesorería (cada módulo de origen conserva la suya). */
 async function politicaDesembolsoTx(c: PoolConnection, a: AmbitoTes, actor: ActorTes, r: { id: number; monto: string; moneda: string; cuenta_bancaria_id: number; instrumento: string }, accion: "TES_DESEMBOLSO_AUTORIZAR" | "TES_DESEMBOLSO_ANULAR", d: Record<string, unknown>, motivo?: string) {
-  if (d.aplicarPoliticaAut !== true || !(await esLaboratorioTx(c))) return;
+  if (!(await esLaboratorioTx(c))) return;   // CIERRE-08 P0-C: sin parámetro de omisión
   const huella = huellaDesembolsoAut(a, { id: Number(r.id), monto: String(r.monto), moneda: String(r.moneda), cuentaBancariaId: Number(r.cuenta_bancaria_id), instrumento: String(r.instrumento) }, accion, motivo);
   await exigirPoliticaContenidoTx(c, a.empresaId, a.entidadId, actor.id, accion, new Decimal(String(r.monto)), huella, { autorizacionId: d.autorizacionId, autorizacionesAdicionales: d.autorizacionesAdicionales });
 }
