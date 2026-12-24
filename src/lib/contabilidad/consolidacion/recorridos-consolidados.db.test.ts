@@ -6372,6 +6372,10 @@ describe.skipIf(!habilitado)("MIL-CONSOL-01 E: recorridos de negocio sobre el es
     } finally { await q("UPDATE compras_proveedores SET nit=? WHERE id=5 AND empresa_id=1", [nit0 || null]); cliente = clienteExt; clienteTms = clienteTmsExt; delete process.env.MIL_CXC_COMPENSACIONES_LAB; }
   }, 120000);
 
+  const diagProv = async (ent: number, pv: Awaited<ReturnType<typeof proveedoresVsMayor>>) => JSON.stringify({ e: pv.estado, d: pv.diferencia, ex: pv.explicacion, pg: pv.pagos.pagos.filter(x => x.clase !== "PAGO_REVERTIDO").map(x => [x.pagoId, x.monto, x.clase[6], x.desembolsoId]),
+    ds: (await q("SELECT id,estado,monto,cxp_pago_id FROM tes_desembolsos WHERE entidad_id=? AND beneficiario_tipo='PROVEEDOR' AND estado NOT IN ('ANULADO') ORDER BY id", [ent])).map((x: RowDataPacket) => [x.id, x.estado, x.monto, x.cxp_pago_id]),
+    rt: (await q("SELECT id,factura_id,tipo,monto_retenido,estado FROM cont_retc_lab WHERE entidad_id=? ORDER BY id", [ent])).map((x: RowDataPacket) => [x.id, x.factura_id, x.tipo, x.monto_retenido, x.estado]),
+    fa: (await q("SELECT id,numero,estado_admin FROM cxp_facturas WHERE entidad_id=? AND estado_admin<>'REGISTRADA' ORDER BY id", [ent])).map((x: RowDataPacket) => [x.id, x.numero, x.estado_admin]) });
   it("P0-B (MIL-ACEL-CIERRE-07): pagos de CxP clasificados por evidencia persistida — contabilizado, administrativo sin asiento (explicado pero incidente), revertido, desembolso sin aplicación y diferencia real; sin asientos retroactivos", async () => {
     const PG = await import("@/lib/contabilidad/cxp/pagos");
     const fac = async (num: string) => { const f = await registrarFactura(1, 10, actor, { proveedorId: 5, serie: "C07B", numero: num, fechaDocumento: "2026-12-20", fechaVencimiento: "2027-02-10", baseNeto: "892.86", ivaMonto: "107.14" }); await registrarMonedaFacturaCxpLab(1, 10, actor, f.factura.id, "GTQ"); await contabilizarObligacionCxp(1, CA, { facturaId: f.factura.id, sinRecepcion: true }); return f.factura.id; };
@@ -6380,7 +6384,7 @@ describe.skipIf(!habilitado)("MIL-CONSOL-01 E: recorridos de negocio sobre el es
     const n2 = (x: Decimal.Value) => new Decimal(x).toFixed(2);
     const desemb = async (monto: string, nom: string) => { let d: Desembolso = await crearDesembolso(A, U, { cuentaBancariaId: banco, instrumento: "TRANSFERENCIA", moneda: "GTQ", monto, fechaDocumento: "2026-12-21", beneficiarioTipo: "PROVEEDOR", beneficiarioRef: 5, beneficiarioNombre: "Proveedor 5", concepto: `Pago ${nom}`, claveIdempotencia: clave("des") });
       d = await solicitarDesembolso(A, U, d.id, { version: d.version }); d = await autorizarDesembolso(A, U2, d.id, { version: d.version }); return emitirTransferencia(A, U, d.id, { version: d.version, referenciaPago: `TRF-${nom}` }); };
-    const p0 = await proveedoresVsMayor(1, CA); expect(p0.residuoNoExplicado, "base limpia").toBe("0.00");
+    const p0 = await proveedoresVsMayor(1, CA); expect(p0.residuoNoExplicado, "base limpia " + await diagProv(10, p0)).toBe("0.00");
     const asientos0 = await conteo("cont_asientos", "empresa_id=1 AND entidad_id=10"), eventos0 = await conteo("cont_eventos", "empresa_id=1 AND entidad_id=10");
     const f1 = await fac("1"), f2 = await fac("2"), f3 = await fac("3");
     const p1 = await proveedoresVsMayor(1, CA); expect(p1.residuoNoExplicado).toBe("0.00");
@@ -6556,7 +6560,7 @@ describe.skipIf(!habilitado)("MIL-CONSOL-01 E: recorridos de negocio sobre el es
       expect(await conteo("cont_eventos", `empresa_id=1 AND entidad_id=${ent} AND asiento_id IS NULL`), `eventos sin asiento ${ent}`).toBe(0);
       // 2. el balance de comprobación cuadra y los auxiliares no tienen residuo no explicado
       const bal = await balanceComprobacion(1, ent, { desde: "2026-01-01", hasta: "2027-12-31", incluirSinMovimiento: false } as never); expect(bal.totales.cuadra, `balance de comprobación ${ent}`).toBe(true); expect(bal.totales.totalDebe).toBe(bal.totales.totalHaber);
-      const pv = await proveedoresVsMayor(1, amb); expect(pv.residuoNoExplicado, `proveedores ${ent}: ${JSON.stringify({ e: pv.estado, d: pv.diferencia, ex: pv.explicacion, pc: pv.pagos.pagos, ds: await q("SELECT id,estado,monto,asiento_id,cxp_pago_id FROM tes_desembolsos WHERE entidad_id=? AND beneficiario_tipo='PROVEEDOR'", [ent]), fac: await q("SELECT e.tipo_evento,e.origen_tipo,e.origen_id,d.debe,d.haber,a.fecha FROM cont_asiento_detalle d JOIN cont_cuentas_rol r ON r.empresa_id=d.empresa_id AND r.entidad_id=d.entidad_id AND r.cuenta_id=d.cuenta_id AND r.rol='PROVEEDORES' JOIN cont_asientos a ON a.id=d.asiento_id LEFT JOIN cont_eventos e ON e.asiento_id=d.asiento_id WHERE d.entidad_id=?", [ent]) })}`).toBe("0.00");   // el residuo absoluto del arnés compartido proviene de pagos CxP registrados SIN asiento por escenarios previos; el control de cierre mide el DELTA de un recorrido nuevo (abajo)
+      const pv = await proveedoresVsMayor(1, amb);  expect(pv.residuoNoExplicado, `proveedores ${ent}: ${await diagProv(ent, pv)}`).toBe("0.00");   // el residuo absoluto del arnés compartido proviene de pagos CxP registrados SIN asiento por escenarios previos; el control de cierre mide el DELTA de un recorrido nuevo (abajo)
       const bk = await bancosVsMayor(1, amb, { desde: "2026-01-01", hasta: "2026-12-31" }); expect(bk, `bancos ${ent}`).toBeTruthy();
     }
     // Recorrido 1 (compra → obligación → pago por Tesorería → Mayor) sobre datos nuevos: NO añade residuo auxiliar–Mayor y mueve ambos lados en el mismo importe
