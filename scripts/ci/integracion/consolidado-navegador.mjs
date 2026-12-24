@@ -2416,6 +2416,91 @@ try {
     await foto('cierre03-gastos-operativos'); await ctxAdm.close();
   });
 
+  // MIL-ACEL-CIERRE-09 P1-A: recorridos obligatorios — reintegro de fondos por desembolso de Tesorería, conciliación y desconciliación de la devolución, exportaciones CSV (fondos, retenciones, gastos operativos),
+  // banner de factura certificada sin asiento y clasificación de pagos CxP con sus incidentes. Cada escritura con contrato de idempotencia se repite UNA vez para probar que no duplica; el resto no se repite.
+  if (insumos.rec) await enSeccion('CIERRE-09 P1-A fondos y exportaciones', async () => {
+    const FL = '/api/empresas/qa/contabilidad/operaciones/fondos-liquidacion', TS = '/api/empresas/qa/contabilidad/tesoreria', OP = '/api/empresas/qa/contabilidad/operaciones';
+    const cnt9 = async (t, w = '1=1') => Number((await qd(`SELECT COUNT(*) n FROM ${t} WHERE ${w}`))[0].n);
+    const hoy9 = new Date().toISOString().slice(0, 10);
+    const mayor9 = async (rol) => Number((await qd("SELECT COALESCE(SUM(d.debe-d.haber),0) s FROM cont_asiento_detalle d JOIN cont_cuentas_rol r ON r.cuenta_id=d.cuenta_id AND r.empresa_id=d.empresa_id AND r.entidad_id=d.entidad_id WHERE d.empresa_id=1 AND d.entidad_id=? AND r.rol=?", [E, rol]))[0].s);
+    const [[bq9]] = await root.query('SELECT id FROM cont_cuentas_bancarias WHERE empresa_id=1 AND entidad_id=? ORDER BY id LIMIT 1', [E]);
+    // 1. Reintegro por diferencia pagado por Tesorería: Q500 entregados, Q600 comprobados → Q100 al empleado; un solo desembolso y el Mayor de obligaciones vuelve a su saldo previo
+    const [s5] = await root.query("INSERT INTO tms_solicitudes_fondo (empresa_id, codigo, entidad_requirente_id, fecha_requerimiento, total, estado, creado_por) VALUES (1,'NAVFDL-500',?,?,500.00,'Autorizada',91)", [E, hoy9]);
+    const e5 = await http(ctxA, 'POST', `${FL}/entrega?entidad=${E}`, { solicitudId: s5.insertId, cuentaBancariaId: bq9.id, fecha: hoy9, referencia: 'ENTREGA-NAV-500', clave: 'nav-fdl-c09-500-0001' });
+    check('CIERRE-09 fondos: la entrega de Q500 se solicita por HTTP real (201)', e5.status === 201 && Number(e5.json?.fondoId) > 0, e5);
+    const fid = Number(e5.json.fondoId);
+    const a5 = await http(ctx94, 'POST', `${FL}/autorizar-entrega?entidad=${E}`, { fondoId: fid });
+    check('CIERRE-09 fondos: otra persona autoriza y Tesorería emite la entrega (ENTREGADO)', a5.status === 200 && a5.json?.estado === 'ENTREGADO', a5);
+    const r5 = await http(ctxA, 'POST', `${FL}/respaldo?entidad=${E}`, { fondoId: fid, referencia: 'COMP-NAV-600', descripcion: 'Comprobante de gasto', monto: '600.00' });
+    check('CIERRE-09 fondos: el respaldo de Q600 se registra (201)', r5.status === 201, r5);
+    const l5 = await http(ctxA, 'POST', `${FL}/liquidar?entidad=${E}`, { fondoId: fid, fecha: hoy9 });
+    const [[f5]] = await root.query("SELECT estado, CAST(monto_entregado AS CHAR) ent, CAST(comprobado AS CHAR) c, CAST(reintegro AS CHAR) r FROM cont_fdl_lab WHERE id=?", [fid]);
+    check('CIERRE-09 fondos: Q600 comprobados sobre Q500 dejan un reintegro de Q100 pendiente', l5.status === 200 && f5.estado === 'LIQUIDADO_PENDIENTE_REINTEGRO' && f5.ent === '500.00' && f5.c === '600.00' && f5.r === '100.00', { l5, f5 });
+    const ob0 = await mayor9('OBLIGACIONES_OPERATIVAS');
+    const rS = await http(ctxA, 'POST', `${FL}/reintegro?entidad=${E}`, { fondoId: fid, fecha: hoy9 });
+    check('CIERRE-09 fondos: quien solicitó y liquidó no autoriza el reintegro (segregación, 403) y no deja asiento', rS.status === 403 && Math.abs(await mayor9('OBLIGACIONES_OPERATIVAS') - ob0) < 0.005, rS);
+    const aR = await http(ctx94, 'POST', `${FL}/reintegro?entidad=${E}`, { fondoId: fid, fecha: hoy9 });
+    const ob1 = await mayor9('OBLIGACIONES_OPERATIVAS');
+    check('CIERRE-09 fondos: otra persona autoriza el reintegro: la obligación con el empleado cambia exactamente Q100', aR.status === 200 && Math.abs(Math.abs(ob1 - ob0) - 100) < 0.005, { aR, ob0, ob1 });
+    const des0 = await cnt9('tes_desembolso_origen_lab', "origen_tipo='FDL_REINTEGRO_PAGO'");
+    const p1 = await http(ctxA, 'POST', `${FL}/reintegro-pago?entidad=${E}`, { fondoId: fid, cuentaBancariaId: bq9.id, fecha: hoy9, referencia: 'PAGO-REINT-NAV' });
+    check('CIERRE-09 fondos: el pago del reintegro se solicita a Tesorería como desembolso (201)', p1.status === 201 && Number(p1.json?.desembolsoId) > 0, p1);
+    const p1b = await http(ctxA, 'POST', `${FL}/reintegro-pago?entidad=${E}`, { fondoId: fid, cuentaBancariaId: bq9.id, fecha: hoy9, referencia: 'PAGO-REINT-NAV' });
+    check('CIERRE-09 fondos: repetir la solicitud es idempotente (mismo desembolso, sin duplicado)', p1b.json?.repetido === true && Number(p1b.json?.desembolsoId) === Number(p1.json.desembolsoId) && (await cnt9('tes_desembolso_origen_lab', "origen_tipo='FDL_REINTEGRO_PAGO'")) === des0 + 1, { p1b });
+    const pa = await http(ctx94, 'POST', `${FL}/reintegro-pago-autorizar?entidad=${E}`, { fondoId: fid });
+    const [[ds]] = await root.query("SELECT estado, CAST(monto AS CHAR) m FROM tes_desembolsos WHERE id=?", [p1.json.desembolsoId]);
+    check('CIERRE-09 fondos: Tesorería autoriza y emite exactamente Q100 con su asiento', pa.status === 200 && Number(pa.json?.asientoId) > 0 && ds.estado === 'EMITIDO' && ds.m === '100.00', { pa, ds });
+    check('CIERRE-09 fondos: tras el pago el Mayor de obligaciones vuelve a su saldo previo', Math.abs(await mayor9('OBLIGACIONES_OPERATIVAS') - ob0) < 0.005, { ob0, ahora: await mayor9('OBLIGACIONES_OPERATIVAS') });
+    // 2. Conciliación y desconciliación de la devolución del fondo de Q1,000 (ingreso de Q150): conciliar, el reverso se bloquea, desconciliar con motivo
+    const [[f1k]] = await root.query("SELECT f.id, f.dev_ingreso_id ing FROM cont_fdl_lab f JOIN tms_solicitudes_fondo s ON s.id=f.solicitud_id WHERE f.entidad_id=? AND s.codigo='NAVFDL-1000'", [E]);
+    check('CIERRE-09 devolución: el fondo de Q1,000 tiene su ingreso de Tesorería', Number(f1k?.ing) > 0, f1k);
+    const exD = await http(ctxA, 'POST', `${TS}/extractos?entidad=${E}`, { cuentaBancariaId: bq9.id, saldoInicial: '0.00', saldoFinal: '150.00', csv: `fecha,descripcion,referencia,monto\n${hoy9},Depósito devolución fondo,DEP-NAV-C09,150.00` });
+    check('CIERRE-09 devolución: el extracto con el depósito de Q150 se importa', exD.status === 200 || exD.status === 201, exD);
+    const lnD = (await qd("SELECT id FROM tes_extracto_lineas WHERE entidad_id=? AND referencia='DEP-NAV-C09'", [E]))[0].id;
+    const cD = await http(ctxA, 'POST', `${TS}/conciliaciones-ingreso?entidad=${E}`, { lineaId: lnD, ingresoId: f1k.ing, motivo: 'Boleta de depósito NAV CIERRE-09' });
+    const cid = Number(cD.json?.conciliacionId ?? cD.json?.id);
+    check('CIERRE-09 devolución: el ingreso de la devolución se concilia contra el crédito exacto del extracto', (cD.status === 200 || cD.status === 201) && cid > 0, cD);
+    const listaFondos = async () => (await http(ctxA, 'GET', `${FL}?entidad=${E}`)).json.fondos.find(x => x.id === f1k.id);
+    check('CIERRE-09 devolución: el fondo muestra la devolución CONCILIADA', (await listaFondos()).devolucionIngreso?.conciliacion === 'CONCILIADO');
+    const as9 = await cnt9('cont_asientos', `entidad_id=${E}`);
+    const rvC = await http(ctx94, 'POST', `${FL}/reversar?entidad=${E}`, { fondoId: f1k.id, fecha: hoy9, motivo: 'Reverso con ingreso conciliado (NAV)' });
+    check('CIERRE-09 devolución: un ingreso conciliado impide revertir la liquidación (INGRESO_CONCILIADO) y no deja asientos', rvC.status >= 400 && /INGRESO_CONCILIADO/.test(JSON.stringify(rvC.json)) && await cnt9('cont_asientos', `entidad_id=${E}`) === as9, rvC);
+    const dsc = await http(ctxA, 'POST', `${TS}/conciliaciones-ingreso/${cid}/deshacer?entidad=${E}`, { motivo: 'Desconciliación autorizada NAV CIERRE-09' });
+    check('CIERRE-09 devolución: la desconciliación con motivo devuelve el ingreso a PENDIENTE sin tocar el Mayor', dsc.status >= 200 && dsc.status < 300 && (await listaFondos()).devolucionIngreso?.conciliacion === 'PENDIENTE' && await cnt9('cont_asientos', `entidad_id=${E}`) === as9, dsc);
+    // 3. Exportaciones CSV (lectores canónicos): columnas históricas conservadas, importes exactos, sin filas duplicadas y aisladas por empresa
+    const cF = await http(ctxA, 'GET', `${FL}/csv?entidad=${E}`), txF = String(cF.json?.contenido ?? '');
+    const filasF = txF.split('\r\n').filter(x => /^\d+,/.test(x));
+    check('CIERRE-09 CSV fondos: encabezado histórico, Q500/Q600 y Q1,000/Q850/Q150 exactos y una sola fila por fondo', cF.status === 200 && cF.json.nombre === 'fondos-liquidacion.csv' && txF.includes('Fondo,Solicitud,Alternativa,Estado,Entregado,Comprobado,Devuelto,Reintegro,Pendiente por liquidar,Referencia,Devolución (ingreso),Conciliación del ingreso') && filasF.some(x => x.startsWith(`${fid},`) && /,LIQUIDADO,500\.00,600\.00,/.test(x)) && filasF.some(x => x.startsWith(`${f1k.id},`) && /,LIQUIDADO,1000\.00,850\.00,150\.00,/.test(x)) && new Set(filasF.map(x => x.split(',')[0])).size === filasF.length, { cab: txF.slice(0, 400), filas: filasF.length });
+    const cR = await http(ctxA, 'GET', `${OP}/retenciones-compras/csv?entidad=${E}`), txR = String(cR.json?.contenido ?? '');
+    check('CIERRE-09 CSV retenciones: encabezado histórico y la conciliación con el Mayor visible al pie', cR.status === 200 && cR.json.nombre === 'retenciones-compras.csv' && txR.includes('Retención,Factura,Proveedor,NIT,Tipo,Versión,Base,Porcentaje,Monto,Bruto,Neto,Constancia,Estado,Saldo CxP,Conciliación') && /# Obligación de retenciones en el Mayor: -?\d+\.\d{2}/.test(txR) && /# Conciliado: /.test(txR), { cab: txR.slice(0, 300) });
+    const cG = await http(ctxA, 'GET', `${OP}/gastos-operativos/csv?entidad=${E}`), txG = String(cG.json?.contenido ?? '');
+    check('CIERRE-09 CSV gastos operativos: encabezado histórico, la operación de Flota con Q120.00 y el aviso de paginación', cG.status === 200 && cG.json.nombre === 'gastos-operativos.csv' && txG.includes('Operación,Configuración,Versión,Origen,Origen ID,Referencia,Tipo de evento,Monto,Estado,Fecha del evento,Evento,Asiento,Factura CxP') && /FLOTA_SERVICIO,\d+,[^\r\n]*120\.00/.test(txG) && /# Página \d+: la exportación cubre solo esta página/.test(txG), { cab: txG.slice(0, 400) });
+    check('CIERRE-09 CSV: otra empresa no accede a las exportaciones de la entidad', aislado(await http(ctxB, 'GET', `/api/empresas/qb/contabilidad/operaciones/fondos-liquidacion/csv?entidad=${E}`)) && aislado(await http(ctxB, 'GET', `/api/empresas/qb/contabilidad/operaciones/retenciones-compras/csv?entidad=${E}`)) && aislado(await http(ctxB, 'GET', `/api/empresas/qb/contabilidad/operaciones/gastos-operativos/csv?entidad=${E}`)));
+    // 4. Evidencia verificable de gastos operativos: una referencia escrita a mano NO sustituye al documento económico acreditable
+    const opsG = await http(ctxA, 'GET', `${OP}/gastos-operativos?entidad=${E}`);
+    const opF = (opsG.json?.operaciones ?? []).find(x => x.origenTipo === 'FLOTA_SERVICIO');
+    check('CIERRE-09 gastos operativos: la operación de Flota existe con su importe documental', !!opF && String(opF.monto) === '120.00', opsG.json?.operaciones?.slice(0, 3));
+    const evT = await http(ctxA, 'POST', `${OP}/gastos-operativos/evidencia?entidad=${E}`, { operacionId: opF.id, referencia: 'Referencia escrita a mano' });
+    check('CIERRE-09 gastos operativos: sin documento verificable no se acepta evidencia escrita (rechazo y nada persistido)', evT.status >= 400 && /EVIDENCIA_NO_ACREDITABLE|EVIDENCIA_DOCUMENTO_VERIFICABLE_EXISTE/.test(JSON.stringify(evT.json)) && await cnt9('cont_gop_evidencia_lab', `operacion_id=${opF.id}`) === 0, evT);
+    // 5. Banner de factura certificada SIN asiento (incidente de integridad) desde la pantalla de cartera
+    const cu = await http(ctxA, 'GET', `/api/empresas/qa/contabilidad/cxc/cartera-unificada-lab?entidad=${E}`);
+    const nInc = Number(cu.json?.incidentesIntegridad ?? 0);
+    check('CIERRE-09 banner: la cartera unificada reporta al menos una factura certificada sin asiento', cu.status === 200 && nInc >= 1 && cu.json.filas.filter(f => f.incidenteIntegridad).length === nInc, { nInc });
+    await page.goto(`${BASE}/e/qa/contabilidad/cxc`, { waitUntil: 'domcontentloaded', timeout: T }); await page.getByLabel('Entidad', { exact: true }).selectOption(String(E), { timeout: 40000 });
+    await page.getByRole('button', { name: 'Cartera unificada' }).click({ timeout: 40000 }); await page.getByRole('button', { name: 'Consultar cartera' }).click({ timeout: 40000 });
+    await page.getByTestId('cartera-incidentes').waitFor({ timeout: 60000 });
+    const txBan = await page.getByTestId('cartera-incidentes').innerText();
+    check('CIERRE-09 banner: la pantalla muestra el INCIDENTE DE INTEGRIDAD con el mismo conteo que el servidor', /INCIDENTE DE INTEGRIDAD/.test(txBan) && new RegExp(`\\b${nInc}\\b`).test(txBan), { txBan, nInc });
+    await foto('cierre09-banner-certificada-sin-asiento');
+    // 6. Clasificación de pagos CxP e incidentes en el reporte (Proveedores vs Mayor): cada pago en una sola clase, contabilizado solo con desembolso y asiento, incidentes reportados en alertas
+    const pv9 = await http(ctxA, 'GET', `/api/empresas/qa/contabilidad/reportes-lab/proveedores-mayor?entidad=${E}`), rp9 = pv9.json?.reporte;
+    const CL = ['PAGO_CONTABILIZADO', 'PAGO_ADMINISTRATIVO_SIN_CONTABILIZACION', 'PAGO_VINCULADO_INCONSISTENTE', 'PAGO_REVERTIDO'], pg9 = rp9?.pagos?.pagos ?? [];
+    const suma = CL.reduce((t, k) => t + Number(rp9?.pagos?.porClase?.[k]?.pagos ?? -1e6), 0);
+    check('CIERRE-09 pagos CxP: cada pago pertenece a exactamente una de las cuatro clases y los totales por clase cuadran', pv9.status === 200 && pg9.length === suma && pg9.every(x => CL.includes(x.clase)), { suma, n: pg9.length });
+    check('CIERRE-09 pagos CxP: PAGO_CONTABILIZADO solo con desembolso y asiento vigentes; el administrativo nunca tiene asiento', pg9.filter(x => x.clase === 'PAGO_CONTABILIZADO').every(x => x.desembolsoId != null && x.asientoId != null) && pg9.filter(x => x.clase === 'PAGO_ADMINISTRATIVO_SIN_CONTABILIZACION').every(x => x.asientoId == null), pg9.slice(0, 5));
+    check('CIERRE-09 pagos CxP: los incidentes (administrativos e inconsistentes) aparecen en las alertas del reporte', pg9.filter(x => ['PAGO_ADMINISTRATIVO_SIN_CONTABILIZACION', 'PAGO_VINCULADO_INCONSISTENTE'].includes(x.clase)).every(x => (rp9.alertas ?? []).some(t => t.includes(`Pago CxP ${x.pagoId} `))), { alertas: (rp9?.alertas ?? []).slice(0, 5) });
+  });
+
   if (G('contab')) {
   // Recorrido de CIERRE CONTABLE en la base consolidada: precierre desde la pantalla; período vacío y lejano para no alterar el resto de la prueba
   await page.goto(`${BASE}/e/qa/contabilidad/estados`, { waitUntil: 'domcontentloaded', timeout: T });
