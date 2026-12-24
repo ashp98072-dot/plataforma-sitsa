@@ -17,6 +17,8 @@ const MODULOS = ["TMS", "FLOTA", "COMPRAS", "RECICLAJE", "TARIMAS", "SINTETICO"]
 
 export function GopPanel({ ctx }: { ctx: ContextoLab }) {
   const base = `${ctx.raiz}/operaciones/gastos-operativos`, [d, setD] = useState<Lista | null>(null), [error, setError] = useState(""), [ok, setOk] = useState("");
+  const [aut, setAut] = useState({ id: "", extras: "" });
+  const autBody = () => ({ ...(aut.id ? { autorizacionId: Number(aut.id) } : {}), ...(aut.extras.trim() ? { autorizacionesAdicionales: aut.extras.split(",").map(v => Number(v.trim())).filter(v => Number.isInteger(v) && v > 0) } : {}) });
   const [f, setF] = useState({ codigo: "", modulo: "TMS", categoria: "", momento: "EJECUCION", rolDebe: "GASTOS_OPERATIVOS", rolHaber: "OBLIGACIONES_OPERATIVAS", vigenteDesde: "", vigenteHasta: "" });
   const [o, setO] = useState({ configId: "", origenTipo: "", origenId: "", origenRef: "", descripcion: "", monto: "" }), [fechas, setFechas] = useState<Record<number, string>>({}), [claveSol, setClaveSol] = useState(clave), [recarga, setRecarga] = useState(0);
   useEffect(() => { api(`${base}?${ctx.q}`).then(r => setD(r as Lista)).catch(e => setError(msg(e))); }, [base, ctx.q, recarga]);
@@ -40,6 +42,10 @@ export function GopPanel({ ctx }: { ctx: ContextoLab }) {
             : <button data-testid="gop-deshabilitar" className={CLASE_BOTON} onClick={post("config-estado", { configId: c.id, accion: "DESHABILITAR", version: c.version, motivo: "Deshabilitada desde la pantalla" }, "Configuración deshabilitada")}>Deshabilitar</button>}</td></tr>)}</tbody></table>
     </section>
     <section className="space-y-2 print:hidden"><h3 className="font-semibold">Operaciones</h3>
+      <div className="flex flex-wrap items-end gap-2" data-testid="gop-aut">
+        <label>Autorización por contenido (id; solo si una política lo exige) <input data-testid="gop-aut-id" inputMode="numeric" className={CLASE_CAMPO} value={aut.id} onChange={e => setAut({ ...aut, id: e.target.value.replace(/\D/g, "") })} /></label>
+        <label>Autorizaciones adicionales (ids separados por coma) <input data-testid="gop-aut-extras" className={CLASE_CAMPO} value={aut.extras} onChange={e => setAut({ ...aut, extras: e.target.value.replace(/[^\d,\s]/g, "") })} /></label>
+      </div>
       <div className="flex flex-wrap items-end gap-2">
         <label>Configuración <select data-testid="gop-op-config" className={CLASE_CAMPO} value={o.configId} onChange={e => setO({ ...o, configId: e.target.value })}><option value="">—</option>{(d?.configuraciones ?? []).filter(c => c.estado === "HABILITADA").map(c => <option key={c.id} value={c.id}>{c.codigo}</option>)}</select></label>
         <label>Tipo de origen <select data-testid="gop-op-origen-tipo" className={CLASE_CAMPO} value={o.origenTipo} onChange={e => setO({ ...o, origenTipo: e.target.value })}><option value="">—</option>{(ORIGENES[(d?.configuraciones ?? []).find(c => String(c.id) === o.configId)?.modulo ?? ""] ?? []).map(t => <option key={t}>{t}</option>)}</select></label>
@@ -54,8 +60,8 @@ export function GopPanel({ ctx }: { ctx: ContextoLab }) {
           <td className="space-x-1">
             {x.estado === "SOLICITADA" && <button data-testid="gop-autorizar" className={CLASE_BOTON} onClick={post("autorizar", { operacionId: x.id, decision: "AUTORIZAR" }, "Operación autorizada")}>Autorizar</button>}
             {(x.estado === "AUTORIZADA" || x.estado === "SOLICITADA") && <><input data-testid="gop-fecha-evento" type="date" aria-label="Fecha del evento económico" className={CLASE_CAMPO} value={fechas[x.id] ?? ""} onChange={e => setFechas({ ...fechas, [x.id]: e.target.value })} /><button data-testid="gop-confirmar" className={CLASE_BOTON} disabled={!fechas[x.id]} onClick={post("confirmar", { operacionId: x.id, fechaEvento: fechas[x.id] }, "Evento económico confirmado")}>Confirmar evento</button></>}
-            {x.estado === "EVENTO_CONFIRMADO" && <button data-testid="gop-contabilizar" className={CLASE_BOTON} onClick={post("contabilizar", { operacionId: x.id }, "Operación contabilizada")}>Contabilizar</button>}
-            {x.estado === "CONTABILIZADA" && <button data-testid="gop-reversar" className={CLASE_BOTON} onClick={post("reversar", { operacionId: x.id, fecha: x.fechaEvento, motivo: "Reverso desde la pantalla" }, "Operación reversada")}>Reversar</button>}
+            {x.estado === "EVENTO_CONFIRMADO" && <button data-testid="gop-contabilizar" className={CLASE_BOTON} onClick={post("contabilizar", { operacionId: x.id, ...autBody() }, "Operación contabilizada")}>Contabilizar</button>}
+            {x.estado === "CONTABILIZADA" && <button data-testid="gop-reversar" className={CLASE_BOTON} onClick={post("reversar", { operacionId: x.id, fecha: x.fechaEvento, motivo: "Reverso desde la pantalla", ...autBody() }, "Operación reversada")}>Reversar</button>}
           </td></tr>)}</tbody></table>
     </section>
     {d && <p data-testid="gop-conciliacion">Contabilizado {d.conciliacion.contabilizado} · Mayor (debe) {d.conciliacion.mayorDebe} · {d.conciliacion.coincide ? "concilia" : "NO concilia"}</p>}

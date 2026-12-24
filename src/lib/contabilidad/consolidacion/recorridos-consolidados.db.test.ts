@@ -5443,6 +5443,51 @@ describe.skipIf(!habilitado)("MIL-CONSOL-01 E: recorridos de negocio sobre el es
     await expect(b.pool.query("UPDATE cont_retc_config_lab SET porcentaje=50 WHERE id=?", [v1.configId])).rejects.toBeTruthy(); await expect(b.pool.query("DELETE FROM cont_retc_hist_lab WHERE id>0")).rejects.toBeTruthy();
   }, 180000);
 
+  it("A14/R03 (MIL-ACEL-CIERRE-04): políticas de autorización por importe en gastos operativos (contabilizar y reversar): solo añaden requisitos, contenido ligado, un solo uso, revocación y concurrencia", async () => {
+    const G = await import("@/lib/contabilidad/gastos-operativos/gastos-op-lab");
+    const CA92p = { entidadId: 10, usuarioId: 92, admin: false }, CA94p = { ...CA, usuarioId: 94 }, CA93p = { entidadId: 10, usuarioId: 93, admin: false };
+    const cod = async (p: Promise<unknown>) => { const e = await p.then(() => null, x => x); expect(e).not.toBeNull(); return (e as { codigo?: string }).codigo; };
+    const tg = async (m: string) => { const [r] = await b.pool.query<ResultSetHeader>("INSERT INTO tms_gastos_operativos (empresa_id, fecha_solicitud, categoria, descripcion, monto) VALUES (1,'2026-10-13','Peaje','Gasto sintético de política',?)", [m]); return { origenTipo: "TMS_GASTO", origenId: Number(r.insertId), monto: m }; };
+    const cfg = await G.crearConfigGopLab(1, CA, { modulo: "TMS", categoria: "Peaje", momento: "EJECUCION", rolDebe: "GASTOS_OPERATIVOS", rolHaber: "OBLIGACIONES_OPERATIVAS", vigenteDesde: "2026-10-01", vigenteHasta: "2026-12-31", requiereAutorizacion: true, codigo: "POL_TMS" });
+    await G.cambiarEstadoConfigGopLab(1, CA, { configId: cfg.id, accion: "HABILITAR", version: 1 });
+    let nOp = 0;
+    const listo = async (monto: string) => { const o = await tg(monto), sol = await G.solicitarOperacionGopLab(1, CA, { configId: cfg.id, ...o, descripcion: "Operación de política", clave: `gop-pol-${++nOp}-0000001` }); await G.autorizarOperacionGopLab(1, CA92p, { operacionId: sol.operacionId, decision: "AUTORIZAR" }); await G.confirmarEventoGopLab(1, CA, { operacionId: sol.operacionId, fechaEvento: "2026-10-13" }); return sol.operacionId; };
+    const auth = async (U: typeof CA, op: number, accion: "GOP_CONTABILIZAR" | "GOP_REVERSO") => (await emitirAutorizacionContenidoLab(1, U, accion, (await G.huellaGopParaAutorizar(1, CA, { operacionId: op, accion })).huella)).autorizacionId;
+    const politica = async (operacion: string, desde: string, req: number) => { const p = await crearPoliticaLab(1, CA, { operacion, montoDesde: desde, montoHasta: null, autorizacionesRequeridas: req }); const au = (await emitirAutorizacionContenidoLab(1, CA92p, "A14_POLITICA_AUTORIZAR", await huellaPoliticaParaAutorizar(1, CA92p, p.id))).autorizacionId; await activarPoliticaLab(1, CA, { politicaId: p.id, autorizacionId: au }); return p.id as number; };
+    const pol = await politica("GOP_CONTABILIZAR", "1000", 2);
+    expect(await cod(huellaPoliticaParaAutorizar(1, CA93p, pol))).toBeTruthy();   // sin permiso no hay huella
+    // por debajo del rango: el mínimo existente (gestión) basta; la política no añade ni quita nada
+    const chico = await listo("300.00"); expect((await G.contabilizarOperacionGopLab(1, CA, { operacionId: chico })).asientoId).toBeGreaterThan(0);
+    // dentro del rango: sin autorización, con una sola, con una de contenido ajeno y con la misma persona dos veces → sin efectos
+    const grande = await listo("2000.00"), as0 = await conteo("cont_asientos", "empresa_id=1 AND entidad_id=10");
+    expect(await cod(G.contabilizarOperacionGopLab(1, CA, { operacionId: grande }))).toBe("POLITICA_REQUIERE_AUTORIZACION_CONTENIDO");
+    const a92 = await auth(CA92p, grande, "GOP_CONTABILIZAR");
+    expect(await cod(G.contabilizarOperacionGopLab(1, CA, { operacionId: grande, autorizacionId: a92 }))).toBe("POLITICA_REQUIERE_AUTORIZACIONES");
+    const otra = await listo("2100.00"), ajena = await auth(CA94p, otra, "GOP_CONTABILIZAR");
+    expect(await cod(G.contabilizarOperacionGopLab(1, CA, { operacionId: grande, autorizacionId: ajena, autorizacionesAdicionales: [a92] }))).toBeTruthy();   // la autorización es de OTRO contenido
+    expect(await cod(G.contabilizarOperacionGopLab(1, CA, { operacionId: grande, autorizacionId: a92, autorizacionesAdicionales: [a92] }))).toBeTruthy();   // misma persona dos veces
+    expect(await conteo("cont_asientos", "empresa_id=1 AND entidad_id=10")).toBe(as0);
+    expect((await listarAutorizacionesContenidoLab(1, CA92p)).find(x => x.id === a92)).toMatchObject({ estado: "VIGENTE" });   // lo fallido no consume
+    const a94 = await auth(CA94p, grande, "GOP_CONTABILIZAR");
+    const rs = await Promise.allSettled([G.contabilizarOperacionGopLab(1, CA, { operacionId: grande, autorizacionId: a92, autorizacionesAdicionales: [a94] }), G.contabilizarOperacionGopLab(1, CA, { operacionId: grande, autorizacionId: a92, autorizacionesAdicionales: [a94] })]);
+    expect(rs.filter(x => x.status === "fulfilled").length).toBeGreaterThanOrEqual(1); expect(await conteo("cont_asientos", "empresa_id=1 AND entidad_id=10")).toBe(as0 + 1);   // una sola contabilización
+    expect((await listarAutorizacionesContenidoLab(1, CA92p)).find(x => x.id === a92)).toMatchObject({ estado: "CONSUMIDA" });
+    // reverso: política propia (3 autorizaciones) desde 1000; sin ellas no se reversa; con ellas sí, una vez
+    await politica("GOP_REVERSO", "1000", 2);
+    const as1 = await conteo("cont_asientos", "empresa_id=1 AND entidad_id=10");
+    expect(await cod(G.reversarOperacionGopLab(1, CA, { operacionId: grande, fecha: "2026-10-20", motivo: "Reverso con política" }))).toBe("POLITICA_REQUIERE_AUTORIZACION_CONTENIDO");
+    expect(await conteo("cont_asientos", "empresa_id=1 AND entidad_id=10")).toBe(as1);
+    const r92 = await auth(CA92p, grande, "GOP_REVERSO"), r94 = await auth(CA94p, grande, "GOP_REVERSO");
+    expect((await G.reversarOperacionGopLab(1, CA, { operacionId: grande, fecha: "2026-10-20", motivo: "Reverso con política", autorizacionId: r92, autorizacionesAdicionales: [r94] })).repetido).toBe(false);
+    expect(await conteo("cont_asientos", "empresa_id=1 AND entidad_id=10")).toBe(as1 + 1);
+    // revocar la política devuelve el mínimo existente (no concede nada nuevo): la de contabilizar ya no exige adicionales
+    const sig = await listo("2200.00"); expect(await cod(G.contabilizarOperacionGopLab(1, CA, { operacionId: sig }))).toBe("POLITICA_REQUIERE_AUTORIZACION_CONTENIDO");
+    await revocarPoliticaLab(1, CA, { politicaId: pol, motivo: "Revocación de prueba A14" });
+    expect((await G.contabilizarOperacionGopLab(1, CA, { operacionId: sig })).asientoId).toBeGreaterThan(0);
+    // quien no tiene permisos no los obtiene por la política
+    expect(await cod(G.contabilizarOperacionGopLab(1, CA93p, { operacionId: await listo("100.00") }))).toBeTruthy();
+  }, 240000);
+
   it("O06 (MIL-ACEL-CIERRE-03): expediente administrativo de obligaciones fiscales por entidad, sin SAT, pagos ni asientos", async () => {
     const O = await import("@/lib/contabilidad/controles-lab/obligaciones-lab");
     const CA93o = { entidadId: 10, usuarioId: 93, admin: false }, CBo = { entidadId: 11, usuarioId: 91, admin: false };

@@ -23,7 +23,7 @@ import { archivarPlantillaReporteLab, editarPlantillaReporteLab, ejecutarPlantil
 import { cambiarEstadoCatalogoInventarioLab, catalogoInventarioLab, crearItemInventarioLab, crearUbicacionInventarioLab, definirMetodoInventarioLab, entradaInventarioLab, existenciasInventarioLab, kardexInventarioLab, reversarMovimientoInventarioLab, salidaInventarioLab, trasladoInventarioLab } from "@/lib/contabilidad/inventario/inventario-lab";
 import { asociarOrigenDimensionLab, cambiarEstadoDimensionLab, crearDimensionLab, editarDimensionLab, listarDimensionesLab, retirarOrigenDimensionLab } from "@/lib/contabilidad/dimensiones/dimensiones-lab";
 import { csvRentabilidad, rentabilidadLab, xlsxRentabilidad } from "@/lib/contabilidad/rentabilidad/rentabilidad-lab";
-import { autorizarOperacionGopLab, cambiarEstadoConfigGopLab, confirmarEventoGopLab, contabilizarOperacionGopLab, crearConfigGopLab, editarConfigGopLab, listarGopLab, reversarOperacionGopLab, solicitarOperacionGopLab } from "@/lib/contabilidad/gastos-operativos/gastos-op-lab";
+import { autorizarOperacionGopLab, cambiarEstadoConfigGopLab, confirmarEventoGopLab, contabilizarOperacionGopLab, crearConfigGopLab, huellaGopParaAutorizar, editarConfigGopLab, listarGopLab, reversarOperacionGopLab, solicitarOperacionGopLab } from "@/lib/contabilidad/gastos-operativos/gastos-op-lab";
 import { activarConfigRetLab, configurarEntidadRetLab, constanciaRetLab, crearConfigRetLab, listarRetLab, previsualizarRetencionRetLab, registrarRetencionRetLab, reversarRetencionRetLab } from "@/lib/contabilidad/controles-lab/retenciones-compras-lab";
 import { conciliarCombustibleReal, csvCombustibleReal, normalizarFiltrosCombReal, xlsxCombustibleReal } from "@/lib/contabilidad/controles-lab/combustible-real-lab";
 import { anularEnlaceCombLab, configurarToleranciasCombLab, enlazarFacturaCombLab, listarCombLab, registrarConsumoCombLab } from "@/lib/contabilidad/controles-lab/combustible-lab";
@@ -252,6 +252,7 @@ async function operacionesHttpUna(req: Request, slug: string, ruta: string[]): P
       if (b === "operacion" && m === "POST") return json(await solicitarOperacionGopLab(e, ambito, await cuerpo(req)), 201);
       if (b === "autorizar" && m === "POST") return json(await autorizarOperacionGopLab(e, ambito, await cuerpo(req) as never));
       if (b === "confirmar" && m === "POST") return json(await confirmarEventoGopLab(e, ambito, await cuerpo(req) as never));
+      if (b === "huella" && m === "POST") return json(await huellaGopParaAutorizar(e, ambito, await cuerpo(req) as never));
       if (b === "contabilizar" && m === "POST") return json(await contabilizarOperacionGopLab(e, ambito, await cuerpo(req) as never));
       if (b === "reversar" && m === "POST") return json(await reversarOperacionGopLab(e, ambito, await cuerpo(req) as never));
     }
@@ -306,7 +307,7 @@ async function operacionesHttpUna(req: Request, slug: string, ruta: string[]): P
     if (a === "autorizaciones" && !b && m === "POST") {
       const x = await cuerpo(req), k = (x.contenido ?? {}) as Record<string, unknown>;
       const huella = x.operacion === "A09_ROL" ? huellaContenidoRol(k as never) : x.operacion === "A09_REVOCACION" ? huellaContenidoRevocacion(k as never) : x.operacion === "B14_AJUSTE" ? huellaContenidoAjuste(k as never) : x.operacion === "B14_REVERSO" ? huellaContenidoReverso(k as never) : x.operacion === "C06_REVERSO" ? huellaContenidoReversoDevolucion(k as never) : "";
-      const huellaFinal = x.operacion === "F06_PAGO_AUTORIZAR" ? await huellaProgramacionParaAutorizar(e, ambito, k.programacionId) : x.operacion === "C02_OC_AUTORIZAR" ? await huellaOcParaAutorizar(e, ambito, k.ocId) : x.operacion === "A14_POLITICA_AUTORIZAR" ? await huellaPoliticaParaAutorizar(e, ambito, k.politicaId) : x.operacion === "NOTA_FISCAL_REVERSO" ? await huellaReversoNotaParaAutorizar(e, ambito, Number(k.efectoId)) : x.operacion === "A10_REGLA_AUTORIZAR" ? await huellaReglaParaAutorizar(e, ambito, Number(k.reglaId)) : huella;
+      const huellaFinal = x.operacion === "F06_PAGO_AUTORIZAR" ? await huellaProgramacionParaAutorizar(e, ambito, k.programacionId) : x.operacion === "C02_OC_AUTORIZAR" ? await huellaOcParaAutorizar(e, ambito, k.ocId) : x.operacion === "A14_POLITICA_AUTORIZAR" ? await huellaPoliticaParaAutorizar(e, ambito, k.politicaId) : x.operacion === "NOTA_FISCAL_REVERSO" ? await huellaReversoNotaParaAutorizar(e, ambito, Number(k.efectoId)) : x.operacion === "A10_REGLA_AUTORIZAR" ? await huellaReglaParaAutorizar(e, ambito, Number(k.reglaId)) : x.operacion === "GOP_CONTABILIZAR" || x.operacion === "GOP_REVERSO" ? (await huellaGopParaAutorizar(e, ambito, { operacionId: k.operacionId, accion: x.operacion })).huella : huella;
       return json(await emitirAutorizacionContenidoLab(e, ambito, String(x.operacion), huellaFinal), 201);
     }
     if (a === "autorizaciones" && b === "revocar" && m === "POST") { const x = await cuerpo(req); return json(await revocarAutorizacionContenidoLab(e, ambito, Number(x.autorizacionId))); }

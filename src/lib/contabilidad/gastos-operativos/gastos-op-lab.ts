@@ -14,7 +14,10 @@ import { conTx, exigirGestionTx } from "@/lib/contabilidad/estados/estados";
 import { ROLES_SNAPSHOT } from "@/lib/contabilidad/evento-snapshot";
 import { MONEDA_LIBRO, definirReglaTx, esLaboratorioTx, reversarEventoTx } from "@/lib/contabilidad/motor";
 import { importe2, postearHechoTx } from "@/lib/contabilidad/operaciones/operaciones";
+import Decimal from "decimal.js";
 import { ErrorOrigen, resolverOrigenTx } from "./origenes";
+import { consumirAutorizacionTx, huellaContenido } from "@/lib/contabilidad/autorizaciones-contenido-lab";
+import { exigirPoliticaTx } from "@/lib/contabilidad/politicas-autorizacion-lab";
 
 export class ErrorGop extends AccesoContable { constructor(message: string, readonly codigo: string, status = 409) { super(message, status); } }
 const err = (m: string, c: string, s = 409) => new ErrorGop(m, c, s);
@@ -151,6 +154,27 @@ async function operacionBloqueada(c: PoolConnection, e: number, ent: number, id:
   return { op: mapaOp(o[0]), cfg: mapaConfig(g[0]) };
 }
 
+/**
+ * MIL-ACEL-CIERRE-04 P1-C (A14/R03): contabilizar y reversar un gasto operativo admiten políticas configurables de autorización por importe (A15 ligada al contenido).
+ * La política SOLO añade requisitos al mínimo vigente (gestión / aprobación B1): sin política vigente para el importe nada cambia; no concede permisos ni reduce segregaciones.
+ */
+export const huellaGopAutorizar = (e: number, ent: number, op: { id: number; tipoEvento: string; monto: string; origenTipo: string; origenId: number | null }, accion: "GOP_CONTABILIZAR" | "GOP_REVERSO") => huellaContenido(accion, [e, ent, op.id, op.tipoEvento, op.monto, op.origenTipo, op.origenId]);
+async function politicaGopTx(c: PoolConnection, e: number, ambito: AmbitoContable, op: { id: number; tipoEvento: string; monto: string; origenTipo: string; origenId: number | null }, accion: "GOP_CONTABILIZAR" | "GOP_REVERSO", x: { autorizacionId?: unknown; autorizacionesAdicionales?: unknown }) {
+  const huella = huellaGopAutorizar(e, ambito.entidadId, op, accion), importe = new Decimal(op.monto);
+  const ctx = (primario: number | null) => ({ primario, preparadorId: ambito.usuarioId, huella, extras: x.autorizacionesAdicionales });
+  try { return await exigirPoliticaTx(c, e, ambito.entidadId, accion, importe, ctx(null)); }
+  catch (er) {
+    if ((er as { codigo?: string }).codigo !== "POLITICA_REQUIERE_AUTORIZACION_CONTENIDO") throw er;
+    const id = Number(x.autorizacionId); if (!Number.isSafeInteger(id) || id < 1) throw er;
+    const por = await consumirAutorizacionTx(c, e, ambito.entidadId, id, accion, huella, ambito.usuarioId);
+    return exigirPoliticaTx(c, e, ambito.entidadId, accion, importe, ctx(por));
+  }
+}
+export async function huellaGopParaAutorizar(empresaId: number, ambito: AmbitoContable, x: { operacionId?: unknown; accion?: unknown }) {
+  const id = entero(x.operacionId, "operacionId"), accion = x.accion === "GOP_REVERSO" ? "GOP_REVERSO" : x.accion === "GOP_CONTABILIZAR" ? "GOP_CONTABILIZAR" : null; if (!accion) throw err("Acción a autorizar inválida.", "CAMPO_INVALIDO", 400);
+  return conTx(async c => { await exigirGestionTx(c, empresaId, ambito, "gestion"); await labTx(c); const { op } = await operacionBloqueada(c, empresaId, ambito.entidadId, id); return { huella: huellaGopAutorizar(empresaId, ambito.entidadId, op, accion) }; });
+}
+
 /** Autorización INDEPENDIENTE: quien solicitó no autoriza (B1 de aprobación). Rechazar es terminal. */
 export async function autorizarOperacionGopLab(empresaId: number, ambito: AmbitoContable, x: { operacionId?: unknown; decision?: unknown; motivo?: unknown }) {
   const id = entero(x.operacionId, "operacionId"), decision = x.decision === "RECHAZAR" ? "RECHAZAR" : x.decision === "AUTORIZAR" ? "AUTORIZAR" : null; if (!decision) throw err("Decisión inválida (AUTORIZAR o RECHAZAR).", "CAMPO_INVALIDO", 400);
@@ -183,7 +207,7 @@ export async function confirmarEventoGopLab(empresaId: number, ambito: AmbitoCon
   });
 }
 
-export async function contabilizarOperacionGopLab(empresaId: number, ambito: AmbitoContable, x: { operacionId?: unknown }) {
+export async function contabilizarOperacionGopLab(empresaId: number, ambito: AmbitoContable, x: { operacionId?: unknown; autorizacionId?: unknown; autorizacionesAdicionales?: unknown }) {
   const id = entero(x.operacionId, "operacionId");
   return conTx(async c => {
     await labTx(c);
@@ -206,6 +230,7 @@ export async function contabilizarOperacionGopLab(empresaId: number, ambito: Amb
       const [ev] = await c.query<RowDataPacket[]>("SELECT e.id FROM cont_eventos e WHERE e.empresa_id=? AND e.entidad_id=? AND e.origen_tipo='CXP_FACTURA' AND e.origen_id=? AND e.tipo_evento LIKE 'CXP_OBLIGACION%' AND e.reverso_de_id IS NULL AND NOT EXISTS (SELECT 1 FROM cont_eventos r WHERE r.empresa_id=e.empresa_id AND r.entidad_id=e.entidad_id AND r.reverso_de_id=e.id) LIMIT 1 LOCK IN SHARE MODE", [empresaId, ambito.entidadId, op.facturaCxpId]);   // lectura con bloqueo: ve lo ya confirmado por CxP aunque la transacción tenga instantánea previa
       if (ev[0]) throw err("La factura CxP declarada ya está contabilizada: contabilizar este gasto duplicaría el reconocimiento.", "DUPLICA_COMPRAS_CXP");
     }
+    await politicaGopTx(c, empresaId, ambito, op, "GOP_CONTABILIZAR", x);   // política de autorización configurable: solo añade requisitos
     const r = await postearHechoTx(c, empresaId, ambito, { tipoEvento: op.tipoEvento, origenTipo: ORIGEN_GOP, origenId: op.id, hecho: { fecha: op.fechaEvento, importes: { MONTO: op.monto }, entidadFuente: ambito.entidadId, referencia: `${cfg.codigo} v${op.configVersion} ${op.origenRef}` }, centroId: cfg.centroId });
     await c.execute("UPDATE cont_gop_operacion_lab SET estado='CONTABILIZADA', evento_id=?, asiento_id=? WHERE empresa_id=? AND entidad_id=? AND id=?", [r.eventoId, r.asientoId, empresaId, ambito.entidadId, id]);
     await hist(c, empresaId, ambito.entidadId, "OPERACION", id, "CONTABILIZAR", ambito.usuarioId, { eventoId: r.eventoId, asientoId: r.asientoId });
@@ -213,7 +238,7 @@ export async function contabilizarOperacionGopLab(empresaId: number, ambito: Amb
   });
 }
 
-export async function reversarOperacionGopLab(empresaId: number, ambito: AmbitoContable, x: { operacionId?: unknown; fecha?: unknown; motivo?: unknown }) {
+export async function reversarOperacionGopLab(empresaId: number, ambito: AmbitoContable, x: { operacionId?: unknown; fecha?: unknown; motivo?: unknown; autorizacionId?: unknown; autorizacionesAdicionales?: unknown }) {
   const id = entero(x.operacionId, "operacionId"), f = fecha(x.fecha, "Fecha del reverso", true)!, motivo = texto(x.motivo, "Motivo", 300, 5);
   return conTx(async c => {
     await labTx(c);
@@ -221,6 +246,7 @@ export async function reversarOperacionGopLab(empresaId: number, ambito: AmbitoC
     await exigirGestionTx(c, empresaId, ambito, "aprobacion");
     if (op.estado === "REVERSADA") return { operacionId: id, reversoEventoId: op.reversoEventoId!, repetido: true };
     if (op.estado !== "CONTABILIZADA" || op.eventoId == null) throw err("Solo una operación contabilizada se reversa.", "OPERACION_NO_CONTABILIZADA");
+    await politicaGopTx(c, empresaId, ambito, op, "GOP_REVERSO", x);
     const r = await reversarEventoTx(c, empresaId, `u${ambito.usuarioId}`, ambito, { eventoId: op.eventoId, fecha: f, motivo });
     const [lo] = await c.query<RowDataPacket[]>("SELECT id FROM cont_asiento_detalle WHERE empresa_id=? AND entidad_id=? AND asiento_id=? ORDER BY id", [empresaId, ambito.entidadId, op.asientoId]);
     const [lr] = await c.query<RowDataPacket[]>("SELECT id FROM cont_asiento_detalle WHERE empresa_id=? AND entidad_id=? AND asiento_id=? ORDER BY id", [empresaId, ambito.entidadId, r.asientoId]);

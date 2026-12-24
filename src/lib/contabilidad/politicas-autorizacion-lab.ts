@@ -19,7 +19,7 @@ import { esLaboratorioTx } from "@/lib/contabilidad/motor";
 export class ErrorPolitica extends AccesoContable { constructor(message: string, readonly codigo: string, status = 409) { super(message, status); } }
 const err = (m: string, c: string, s = 409) => new ErrorPolitica(m, c, s);
 /** Operaciones con importe sobre las que una política puede exigir más autorizaciones (la validación está cableada en su escritor). */
-export const OPERACIONES_CON_IMPORTE = ["B14_AJUSTE", "F06_PAGO_AUTORIZAR", "C02_OC_AUTORIZAR"] as const;
+export const OPERACIONES_CON_IMPORTE = ["B14_AJUSTE", "F06_PAGO_AUTORIZAR", "C02_OC_AUTORIZAR", "GOP_CONTABILIZAR", "GOP_REVERSO"] as const;
 const entero = (v: unknown, campo: string) => { const n = Number(v); if (!Number.isSafeInteger(n) || n < 1 || n > 2147483647) throw err(`${campo} inválido.`, "CAMPO_INVALIDO", 400); return n; };
 const imp = (v: unknown, campo: string, nulo = false) => { if (nulo && (v == null || v === "")) return null; const t = String(v ?? "").trim(); if (!/^\d{1,12}(\.\d{1,2})?$/.test(t)) throw err(`${campo} debe ser un importe con hasta 2 decimales.`, "IMPORTE_INVALIDO", 400); return new Decimal(t); };
 /** Compatibilidad EXCLUSIVA de perfiles de prueba restringidos identificados explícitamente (nunca una instalación consolidada). */
