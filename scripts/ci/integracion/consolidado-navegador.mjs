@@ -358,6 +358,96 @@ try {
     check('CIERRE-11 B: otra empresa no puede generar un cierre acreditable sobre esta entidad y no se crea ninguna fila', [401, 403, 404].includes(cierreAjeno.status) && await cierresN() === 3, cierreAjeno);
     await cx91.close(); await cx92.close(); await cx94.close();
   });
+  if (insumos.c11can) await enSeccion('CIERRE-11 canecas', async () => {
+    const c = insumos.c11can, EN = c.entidadId, API = '/api/empresas/qa/contabilidad', CAN = '/api/empresas/qa/canecas', OPS = `${API}/operaciones`;
+    await qd("UPDATE empresas SET modulos_json='[\"contabilidad\",\"facturacion\",\"compras\",\"reportes\",\"tms\",\"canecas\"]' WHERE id=1");
+    const cxAdm = await browser.newContext({ viewport: { width: 1440, height: 1000 } });
+    await cxAdm.addCookies([{ name: 'sitsa_session', value: await new SignJWT({ id: 91, username: 'u91', sessionId: crypto.randomUUID(), rol: 'Admin', accesoTodas: true, empresaId: 1, empresaSlug: 'qa', empresaNombre: 'Empresa sintética', authAt: now, lastActivityAt: now }).setProtectedHeader({ alg: 'HS256' }).setIssuedAt(now).setExpirationTime(now + 3600).sign(new TextEncoder().encode(secret)), url: BASE }]);
+    const cx91 = await browser.newContext({ viewport: { width: 1440, height: 1000 } }); await cx91.addCookies([{ name: 'sitsa_session', value: await token(91, 'u91', 1, 'qa'), url: BASE }]);
+    const p91 = await cx91.newPage();
+    const n = async (sql, par = []) => Number((await qd(sql, par))[0].n);
+    const uuid = () => crypto.randomUUID();
+    const eventos = tipo => n("SELECT COUNT(*) n FROM cont_eventos WHERE empresa_id=1 AND entidad_id=? AND tipo_evento=?", [EN, tipo]);
+    const invMayor = async () => Math.round(Number((await qd("SELECT COALESCE(SUM(d.debe)-SUM(d.haber),0) n FROM cont_asiento_detalle d JOIN cont_cuentas k ON k.id=d.cuenta_id WHERE d.empresa_id=1 AND d.entidad_id=? AND k.codigo='1401'", [EN]))[0].n) * 100);
+    const valorCapas = async () => Number((await qd("SELECT COALESCE(SUM(cantidad_disponible*costo_unitario_centavos),0) n FROM canecas_capas_costo WHERE empresa_id=1 AND producto_id=?", [c.productoId]))[0].n);
+    const fisico = async () => Number((await qd("SELECT COALESCE(SUM(fisico),0) n FROM canecas_saldos WHERE empresa_id=1 AND producto_id=?", [c.productoId]))[0].n);
+    // ── 1. Recepción parcial → confirmación → capas de costo (rutas reales del módulo, sesión con acceso a Canecas) ──
+    const recibir = async (compraId, cantidad) => { const r = await http(cxAdm, 'POST', `${CAN}/recepciones`, { compra_id: compraId, ubicacion_id: c.ubicacionId, recibido_por_empleado_id: c.empleadoId, cantidad, clave_operacion: uuid() }); check(`CIERRE-11 C: la recepción de ${cantidad} sobre la compra ${compraId} se registra`, r.status === 201 && Number(r.json.id) > 0, r); const k = await http(cxAdm, 'POST', `${CAN}/confirmar`, { id: r.json.id }); check(`CIERRE-11 C: la recepción ${r.json.id} se confirma`, k.status === 200, k); return Number(r.json.id); };
+    const rA1 = await recibir(c.compraA, 2), rA2 = await recibir(c.compraA, 4), rB = await recibir(c.compraB, 4);
+    check('CIERRE-11 C: 3 capas de costo y existencia física exacta de 10', await n("SELECT COUNT(*) n FROM canecas_capas_costo WHERE empresa_id=1 AND producto_id=?", [c.productoId]) === 3 && await fisico() === 10);
+    check('CIERRE-11 C: el costo total de las capas es EXACTAMENTE el de las compras (6×Q125.00+Q0.03 gastos, 4×Q130.00)', await valorCapas() === 75003 + 52000, await valorCapas());
+    check('CIERRE-11 C: las capas conservan su orden de entrada y su cantidad inicial', JSON.stringify((await qd("SELECT cantidad_inicial q FROM canecas_capas_costo WHERE empresa_id=1 AND producto_id=? ORDER BY creado_en, id", [c.productoId])).map(x => Number(x.q))) === '[2,4,4]');
+    const inv = await http(cxAdm, 'GET', `${CAN}/inventario`); const filaInv = (inv.json?.datos ?? []).find(x => Number(x.producto_id ?? c.productoId) === c.productoId && Number(x.disponible) === 10);
+    check('CIERRE-11 C: la consulta de inventario del módulo muestra las 10 canecas disponibles', inv.status === 200 && Boolean(filaInv), inv);
+    const val = await http(cxAdm, 'GET', `${CAN}/valoracion_inventario`); check('CIERRE-11 C: la valoración del inventario del módulo responde con costos', val.status === 200 && JSON.stringify(val.json).length > 20, val);
+    // ── 2. Contabilización de las recepciones desde Contabilidad › Operaciones › Documentos ──
+    await qd("INSERT INTO usuario_modulo (usuario_id, empresa_id, modulo, puede_ver, puede_crear, puede_editar, puede_eliminar) SELECT 91, NULL, 'contabilidad_operaciones', 1, 1, 1, 0 FROM DUAL WHERE NOT EXISTS (SELECT 1 FROM usuario_modulo WHERE usuario_id=91 AND modulo='contabilidad_operaciones')").catch(() => null);
+    const abrirDocs = async tipo => { await asegurar('/e/qa/contabilidad/operaciones'); await p91.goto(`${BASE}/e/qa/contabilidad/operaciones`, { waitUntil: 'domcontentloaded', timeout: T }); await p91.getByLabel('Entidad fiscal').selectOption(String(EN)); await p91.getByRole('tab', { name: 'Documentos', exact: true }).click({ timeout: 30000 }); await p91.getByLabel('Tipo de documento').selectOption(tipo); await p91.getByText('Documentos fuente').waitFor({ timeout: 60000 }); };
+    await abrirDocs('OP_CANECA_RECEPCION');
+    check('CIERRE-11 C: la pantalla indica contabilización habilitada y lista las tres recepciones', await p91.getByText('Contabilización habilitada para esta entidad.').isVisible() && await p91.getByRole('button', { name: /^Contabilizar recepción \d+$/ }).count() === 3);
+    const inv0 = await invMayor();
+    await p91.getByRole('button', { name: `Contabilizar recepción ${rA1}` }).click({ timeout: 30000 }).catch(() => null);
+    check('CIERRE-11 C: sin confirmar la pertenencia a la entidad la pantalla NO contabiliza', await eventos('OP_CANECA_RECEPCION') === 0);
+    await p91.getByLabel('Confirmo que el documento pertenece a esta entidad').check();
+    for (const r of [rA1, rA2, rB]) { await p91.getByRole('button', { name: `Contabilizar recepción ${r}` }).click({ timeout: 30000 }); await p91.getByText(`Documento ${r} contabilizado.`).waitFor({ timeout: 60000 }); }
+    await foto('cierre11-canecas-recepciones-contabilizadas');
+    check('CIERRE-11 C: tres eventos y tres asientos de recepción, uno por documento', await eventos('OP_CANECA_RECEPCION') === 3 && await n("SELECT COUNT(DISTINCT asiento_id) n FROM cont_eventos WHERE empresa_id=1 AND entidad_id=? AND tipo_evento='OP_CANECA_RECEPCION'", [EN]) === 3);
+    const detRec = await qd("SELECT k.codigo, ROUND(SUM(d.debe)*100) debe, ROUND(SUM(d.haber)*100) haber FROM cont_asiento_detalle d JOIN cont_cuentas k ON k.id=d.cuenta_id JOIN cont_eventos v ON v.asiento_id=d.asiento_id WHERE v.empresa_id=1 AND v.entidad_id=? AND v.tipo_evento='OP_CANECA_RECEPCION' GROUP BY k.codigo ORDER BY k.codigo", [EN]);
+    check('CIERRE-11 C: Dr Inventario canecas (1401) = Cr Recepciones por facturar (2301) = costo exacto de las capas', JSON.stringify(detRec.map(x => `${x.codigo}:${Number(x.debe)}:${Number(x.haber)}`)) === JSON.stringify(['1401:127003:0', '2301:0:127003']), detRec);
+    check('CIERRE-11 C: conciliación inventario–Mayor: el saldo de 1401 = valor de las capas disponibles', await invMayor() - inv0 === await valorCapas(), [await invMayor(), inv0, await valorCapas()]);
+    const repetida = await http(cx91, 'POST', `${OPS}/contabilizar?entidad=${EN}`, { tipoEvento: 'OP_CANECA_RECEPCION', origenId: rA1, confirmarEntidad: true });
+    check('CIERRE-11 C: contabilizar de nuevo la misma recepción reutiliza el asiento y no duplica', repetida.status === 200 && repetida.json.reutilizado === true && await eventos('OP_CANECA_RECEPCION') === 3, repetida);
+    // ── 3. Salida FIFO sintética que cruza capas: costo calculado de forma independiente ──
+    const capas = (await qd("SELECT cantidad_disponible d, costo_unitario_centavos cu FROM canecas_capas_costo WHERE empresa_id=1 AND producto_id=? ORDER BY creado_en, id", [c.productoId])).map(x => ({ d: Number(x.d), cu: Number(x.cu) }));
+    let pend = 5, esperado = 0; for (const k of capas) { const t = Math.min(pend, k.d); esperado += t * k.cu; pend -= t; if (!pend) break; }
+    const sal = async (cantidad, doc = `NAV-FAC-${uuid().slice(0, 8)}`, clave = uuid()) => http(cxAdm, 'POST', `${CAN}/salidas`, { producto_id: c.productoId, ubicacion_id: c.ubicacionId, cantidad, documento: doc, clave_operacion: clave });
+    const clave1 = uuid(), s1 = await sal(5, 'NAV-FAC-1', clave1);
+    check('CIERRE-11 C: la salida de 5 canecas se registra con costo FIFO exacto y moneda GTQ', s1.status === 200 && String(s1.json.costoCentavos) === String(esperado) && s1.json.moneda === 'GTQ' && s1.json.yaRegistrada === false, { s1, esperado });
+    check('CIERRE-11 C: agotamiento de capas en orden FIFO [0,0,1,4] y existencia física 5', JSON.stringify((await qd("SELECT cantidad_disponible d FROM canecas_capas_costo WHERE empresa_id=1 AND producto_id=? ORDER BY creado_en, id", [c.productoId])).map(x => Number(x.d))) === '[0,0,1,4]' && await fisico() === 5);
+    const s1b = await sal(5, 'NAV-FAC-1', clave1);
+    check('CIERRE-11 C: repetir la misma clave de operación no duplica la salida ni descuenta de nuevo', s1b.status === 200 && s1b.json.yaRegistrada === true && await n("SELECT COUNT(*) n FROM canecas_salidas_fifo WHERE empresa_id=1 AND producto_id=?", [c.productoId]) === 1 && await fisico() === 5, s1b);
+    const exceso = await sal(6);
+    check('CIERRE-11 C: una salida mayor a la existencia se rechaza sin escrituras parciales', exceso.status >= 400 && exceso.status < 500 && await fisico() === 5 && await n("SELECT COUNT(*) n FROM canecas_salidas_fifo WHERE empresa_id=1 AND producto_id=?", [c.productoId]) === 1, exceso);
+    // ── 4. Reconocimiento del costo desde la pantalla ──
+    await abrirDocs('OP_CANECA_VENTA_COSTO');
+    await p91.getByLabel('Confirmo que el documento pertenece a esta entidad').check();
+    await p91.getByRole('button', { name: `Contabilizar salida ${s1.json.id}` }).click({ timeout: 30000 }); await p91.getByText(`Documento ${s1.json.id} contabilizado.`).waitFor({ timeout: 60000 });
+    await foto('cierre11-canecas-salida-contabilizada');
+    const detSal = await qd("SELECT k.codigo, ROUND(SUM(d.debe)*100) debe, ROUND(SUM(d.haber)*100) haber FROM cont_asiento_detalle d JOIN cont_cuentas k ON k.id=d.cuenta_id JOIN cont_eventos v ON v.asiento_id=d.asiento_id WHERE v.empresa_id=1 AND v.entidad_id=? AND v.tipo_evento='OP_CANECA_VENTA_COSTO' AND v.origen_id=? GROUP BY k.codigo ORDER BY k.codigo", [EN, Number(s1.json.id)]);
+    check('CIERRE-11 C: Dr Costo de ventas (5401) / Cr Inventario (1401) por el costo FIFO exacto', JSON.stringify(detSal.map(x => `${x.codigo}:${Number(x.debe)}:${Number(x.haber)}`)) === JSON.stringify([`1401:0:${esperado}`, `5401:${esperado}:0`]), { detSal, esperado });
+    check('CIERRE-11 C: conciliación inventario–Mayor tras la salida (1401 = capas disponibles)', await invMayor() - inv0 === await valorCapas(), [await invMayor(), inv0, await valorCapas()]);
+    const dup = await http(cx91, 'POST', `${OPS}/contabilizar?entidad=${EN}`, { tipoEvento: 'OP_CANECA_VENTA_COSTO', origenId: Number(s1.json.id), confirmarEntidad: true });
+    check('CIERRE-11 C: no hay doble contabilización del costo de la salida', dup.status === 200 && dup.json.reutilizado === true && await eventos('OP_CANECA_VENTA_COSTO') === 1, dup);
+    // ── 5. Segunda salida, contabilización y reverso (módulo + Contabilidad) ──
+    const s2 = await sal(3); check('CIERRE-11 C: segunda salida de 3 canecas registrada', s2.status === 200 && Number(s2.json.costoCentavos) > 0, s2);
+    const c2 = await http(cx91, 'POST', `${OPS}/contabilizar?entidad=${EN}`, { tipoEvento: 'OP_CANECA_VENTA_COSTO', origenId: Number(s2.json.id), confirmarEntidad: true });
+    check('CIERRE-11 C: la segunda salida se contabiliza', c2.status === 200 && c2.json.reutilizado === false, c2);
+    check('CIERRE-11 C: conciliación inventario–Mayor con dos salidas', await invMayor() - inv0 === await valorCapas() && await fisico() === 2);
+    const rev = await http(cxAdm, 'POST', `${CAN}/reversar_salida`, { salida_id: String(s2.json.id), motivo: 'Devolución sintética de navegador' });
+    check('CIERRE-11 C: el módulo reversa la salida y reintegra capas y existencia', rev.status === 200 && await fisico() === 5, rev);
+    check('CIERRE-11 C: hasta reversar el asiento la conciliación MUESTRA la diferencia (no se oculta ni se ajusta)', await valorCapas() - (await invMayor() - inv0) === Number(s2.json.costoCentavos));
+    const reCont = await http(cx91, 'POST', `${OPS}/contabilizar?entidad=${EN}`, { tipoEvento: 'OP_CANECA_VENTA_COSTO', origenId: Number(s2.json.id), confirmarEntidad: true });
+    check('CIERRE-11 C: una salida reversada ya no es hecho económico contabilizable de nuevo', reCont.status >= 400 && reCont.status < 500 && await eventos('OP_CANECA_VENTA_COSTO') === 2, reCont);
+    await abrirDocs('OP_CANECA_VENTA_COSTO');
+    await p91.getByLabel('Motivo del reverso').fill('Reverso contable de la devolución (navegador)');
+    await p91.getByRole('button', { name: `Reversar salida ${s2.json.id}` }).click({ timeout: 30000 }); await p91.getByText(`Documento ${s2.json.id} reversado.`).waitFor({ timeout: 60000 });
+    await foto('cierre11-canecas-reverso');
+    check('CIERRE-11 C: tras el reverso contable la conciliación inventario–Mayor vuelve a ser exacta', await invMayor() - inv0 === await valorCapas());
+    check('CIERRE-11 C: hecho + un solo reverso, neto cero para la salida reversada', await n("SELECT COUNT(*) n FROM cont_eventos WHERE empresa_id=1 AND entidad_id=? AND origen_tipo='CANECA_SALIDA' AND origen_id=?", [EN, Number(s2.json.id)]) === 2 && Number((await qd("SELECT ROUND(SUM(d.debe)-SUM(d.haber),2) n FROM cont_asiento_detalle d JOIN cont_eventos v ON v.asiento_id=d.asiento_id WHERE v.origen_tipo='CANECA_SALIDA' AND v.origen_id=?", [Number(s2.json.id)]))[0].n) === 0);
+    const reRev = await http(cx91, 'POST', `${OPS}/reversar?entidad=${EN}`, { tipoEvento: 'OP_CANECA_VENTA_COSTO', origenId: Number(s2.json.id), fecha: new Date().toISOString().slice(0, 10), motivo: 'Segundo reverso (debe rechazarse)' });
+    check('CIERRE-11 C: un segundo reverso del mismo hecho se rechaza', reRev.status >= 400 && reRev.status < 500, reRev);
+    // ── 6. Inmutabilidad del registro real e integridad ──
+    const upd = await qd("UPDATE canecas_salidas_fifo SET costo_centavos=1 WHERE id=?", [Number(s1.json.id)]).then(() => 'ok', e => String(e.message ?? e));
+    check('CIERRE-11 C: la salida registrada es inmutable (trigger de la migración)', /CANECAS_SALIDA_INMUTABLE/.test(upd), upd);
+    // ── 7. Aislamiento por empresa ──
+    const ajeno1 = await http(ctxB, 'GET', `/api/empresas/qb/canecas/inventario`); const ajeno2 = await http(ctxB, 'POST', `/api/empresas/qb/canecas/salidas`, { producto_id: c.productoId, ubicacion_id: c.ubicacionId, cantidad: 1, documento: 'AJENO', clave_operacion: uuid() });
+    check('CIERRE-11 C: la otra empresa no ve el inventario de esta ni puede registrar salidas contra sus capas', !JSON.stringify(ajeno1.json ?? {}).includes('Caneca navegador') && ajeno2.status >= 400 && await n("SELECT COUNT(*) n FROM canecas_salidas_fifo WHERE empresa_id=2") === 0 && await fisico() === 5, { ajeno1: ajeno1.status, ajeno2 });
+    const ajeno3 = await http(ctxB, 'POST', `/api/empresas/qb/contabilidad/operaciones/contabilizar?entidad=${EN}`, { tipoEvento: 'OP_CANECA_VENTA_COSTO', origenId: Number(s1.json.id), confirmarEntidad: true });
+    check('CIERRE-11 C: la otra empresa no puede contabilizar documentos de esta entidad', ajeno3.status >= 400 && await eventos('OP_CANECA_VENTA_COSTO') === 2, ajeno3);
+    const cruz = await http(cxAdm, 'POST', `${CAN}/recepciones`, { compra_id: c.compraA, ubicacion_id: 7002, recibido_por_empleado_id: 7002, cantidad: 1, clave_operacion: uuid() });
+    check('CIERRE-11 C: no se puede recibir con ubicación o empleado de otra empresa', cruz.status >= 400 && cruz.status < 500, cruz);
+    await cxAdm.close(); await cx91.close();
+  });
   if (G('facturacion')) {
   // ---------- 3) Cobros, anticipos, anulación y aislamiento por HTTP REAL ----------
   const antes1201 = await saldo('1201'), antes2205 = await saldo('2205'), antes4101 = await saldo('4101');

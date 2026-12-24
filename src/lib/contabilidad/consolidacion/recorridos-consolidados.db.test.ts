@@ -7150,4 +7150,37 @@ describe.skipIf(!habilitado)("MIL-CONSOL-01 E: recorridos de negocio sobre el es
       expect((await q("SELECT COUNT(*) n FROM cont_cuentas c WHERE c.empresa_id=1 AND c.entidad_id=? AND NOT EXISTS (SELECT 1 FROM cont_estado_clasificacion k WHERE k.empresa_id=1 AND k.entidad_id=? AND k.cuenta_id=c.id)", [ent, ent]))[0].n).toBe(0);
     }
   }, 60000);
+
+  it("C (MIL-ACEL-CIERRE-11): canecas — instala SOLO las migraciones de canecas necesarias en la base desechable y prepara una entidad sintética (cuentas, roles, reglas, compras) para el recorrido de navegador recepción → capas → salida FIFO → costo → inventario → Mayor", async () => {
+    const { readFileSync } = await import("node:fs");
+    const hay = Number((await q("SELECT COUNT(*) n FROM information_schema.TABLES WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME IN ('canecas_recepciones','canecas_capas_costo','canecas_salidas_fifo')"))[0].n);
+    if (hay === 0) {
+      await b.pool.query(readFileSync("sql/migrate-2026-11-canecas-fase1.sql", "utf8"));
+      const conTriggers = async (archivo: string) => { const [ddl, trig] = readFileSync(archivo, "utf8").replace(/^--.*$/gm, "").split("DELIMITER //"); for (const st of ddl.split(";").map(x => x.trim()).filter(Boolean)) await b.pool.query(st); for (const t of trig.split("//").map(x => x.trim()).filter(x => x.startsWith("CREATE TRIGGER"))) await b.pool.query(t); };
+      await conTriggers("sql/migrate-2026-11-canecas-costos-wip.sql"); await conTriggers("sql/migrate-2026-11-canecas-salidas-fifo-wip.sql");
+    }
+    expect(Number((await q("SELECT COUNT(*) n FROM information_schema.TABLES WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME IN ('canecas_recepciones','canecas_capas_costo','canecas_salidas_fifo','canecas_salidas_fifo_capas','canecas_saldos','canecas_compras')"))[0].n)).toBe(6);
+    const ent = 37, e = 1, AM = { entidadId: ent, usuarioId: 91, admin: false }, AMt = { empresaId: e, entidadId: ent };
+    await q("INSERT INTO cont_entidades (id, empresa_id, codigo, nombre, activa) VALUES (?,1,'P13','Entidad P13 canecas (CIERRE-11)',1)", [ent]);
+    await q("INSERT INTO cont_control_libro (empresa_id,entidad_id,estado,activado_en) VALUES (1,?,'ACTIVO',NOW())", [ent]);
+    await q("INSERT INTO cont_fiscal_asignaciones (empresa_id,entidad_id,usuario_id,vigente,actualizado_por,puede_consultar,puede_gestionar,puede_aprobar) VALUES (1,?,91,1,92,1,1,1),(1,?,92,1,92,1,1,1)", [ent, ent]);
+    for (const [c2, nom, tipo] of [["1401", "Inventario canecas", "Activo"], ["5401", "Costo de ventas canecas (sintética)", "Gasto"], ["2301", "Recepciones por facturar", "Pasivo"]] as const) await q("INSERT INTO cont_cuentas(empresa_id,entidad_id,codigo,nombre,tipo) VALUES (1,?,?,?,?)", [ent, c2, nom, tipo]);
+    await q("INSERT INTO cont_ejercicios (empresa_id,entidad_id,codigo,fecha_inicio,fecha_fin,estado,creado_por) VALUES (1,?,'EJ-ACTUAL',DATE_FORMAT(CURDATE(),'%Y-01-01'),DATE_FORMAT(CURDATE(),'%Y-12-31'),'CONFIGURADO',91)", [ent]);
+    const ejId = Number((await q("SELECT id FROM cont_ejercicios WHERE empresa_id=1 AND entidad_id=?", [ent]))[0].id);
+    await q("INSERT INTO cont_periodos (empresa_id,entidad_id,ejercicio_id,codigo,orden,fecha_inicio,fecha_fin,estado,creado_por) VALUES (1,?,?,'ANIO-ACTUAL',1,DATE_FORMAT(CURDATE(),'%Y-01-01'),DATE_FORMAT(CURDATE(),'%Y-12-31'),'ABIERTO',91)", [ent, ejId]);
+    await configurarRol(e, AM, "INVENTARIO_CANECAS", await cc(AMt, "1401")); await configurarRol(e, AM, "COSTO_VENTAS_CANECAS", await cc(AMt, "5401")); await configurarRol(e, AM, "RECEPCIONES_POR_FACTURAR", await cc(AMt, "2301"));
+    await sembrarReglasSinteticas(e, AM); for (const t of ["OP_CANECA_RECEPCION", "OP_CANECA_VENTA_COSTO"]) await habilitarOperacion(e, AM, t, true);
+    // catálogo y compras sintéticas (la compra con catálogo de proveedores exige la cadena completa de instaladores, fuera de este alcance): producto, ubicación, empleado y dos compras con costo
+    await q("INSERT INTO canecas_productos (id,empresa_id,codigo,nombre,presentacion,capacidad,unidad_capacidad,unidad_inventario) VALUES (7001,1,'CAN-NAV','Caneca navegador (sintética)','Caneca',5,'galones','caneca'),(7002,2,'CAN-NAV-X','Caneca de otra empresa','Caneca',5,'galones','caneca')");
+    await q("INSERT INTO canecas_ubicaciones (id,empresa_id,nombre) VALUES (7001,1,'Bodega navegador'),(7002,2,'Bodega otra empresa')");
+    await q("INSERT INTO empleados (id,empresa_id,codigo,nombre) VALUES (7001,1,'NAV-E1','Receptor navegador'),(7002,2,'NAV-E2','Receptor otra empresa')");
+    const compra = async (ref: string, cant: number, precio: number, gastos: number) => Number((await b.pool.query<ResultSetHeader>("INSERT INTO canecas_compras (empresa_id,proveedor_id,referencia,producto_id,cantidad,creado_por,clave_operacion,precio_unitario_centavos,gastos_centavos,moneda) VALUES (1,5,?,7001,?,91,?,?,?,'GTQ')", [ref, cant, randomUUID(), precio, gastos]))[0].insertId);
+    const cA = await compra("NAV-CAN-A", 6, 12500, 3), cB = await compra("NAV-CAN-B", 4, 13000, 0);
+    expect((await q("SELECT COUNT(*) n FROM canecas_recepciones WHERE empresa_id=1"))[0].n).toBe(0);   // la recepción, su confirmación y las capas las produce el navegador por las rutas reales
+    if (process.env.CONS_INSUMOS_ARCHIVO) {
+      const fs = await import("node:fs"), ins = JSON.parse(fs.readFileSync(process.env.CONS_INSUMOS_ARCHIVO, "utf8"));
+      ins.c11can = { entidadId: ent, productoId: 7001, ubicacionId: 7001, empleadoId: 7001, compraA: cA, compraB: cB, productoAjenoId: 7002 };
+      fs.writeFileSync(process.env.CONS_INSUMOS_ARCHIVO, JSON.stringify(ins, null, 2));
+    }
+  }, 120000);
 });
