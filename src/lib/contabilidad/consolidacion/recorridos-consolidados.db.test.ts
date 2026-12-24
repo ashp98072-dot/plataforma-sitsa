@@ -5050,6 +5050,88 @@ describe.skipIf(!habilitado)("MIL-CONSOL-01 E: recorridos de negocio sobre el es
     }
   }, 120000);
 
+  it("R08 multiempresa/multientidad con CxP y Tesorería (MIL-ACEL-CIERRE-03): facturas, obligaciones, desembolsos, pagos, ingresos, conciliaciones, Mayor y aislamiento en la entidad B y en otra empresa", async () => {
+    const { balanceComprobacion: balR } = await import("@/lib/contabilidad/reportes/reportes");
+    const { registrarIngresoTx: regIng } = await import("@/lib/tesoreria/ingresos");
+    const ambs = [
+      { e: 1, ent: 11, am: CB, A: B, u: { id: 91 }, prov: 5, nom: "B" },
+      { e: 2, ent: 20, am: CO, A: OTRA, u: { id: 98 }, prov: 6, nom: "X" },
+    ];
+    // Configuración sintética por entidad (periodo de agosto abierto, cuentas, roles, reglas, proveedor fiscal, segundo usuario con B1 para segregar)
+    await b.pool.query("INSERT IGNORE INTO usuario_empresa (usuario_id, empresa_id) VALUES (92,1),(92,2)");
+    for (const a of ambs) {
+      await b.pool.query("INSERT IGNORE INTO cont_fiscal_asignaciones (empresa_id,entidad_id,usuario_id,vigente,actualizado_por,puede_consultar,puede_gestionar,puede_aprobar) VALUES (?,?,92,1,92,1,0,1)", [a.e, a.ent]);
+      if (!(await conteo("cont_periodos", `empresa_id=${a.e} AND entidad_id=${a.ent} AND codigo='2026-08'`))) { const [ej] = await b.pool.query<RowDataPacket[]>("SELECT ejercicio_id FROM cont_periodos WHERE empresa_id=? AND entidad_id=? LIMIT 1", [a.e, a.ent]); await b.pool.query("INSERT INTO cont_periodos (empresa_id,entidad_id,ejercicio_id,codigo,orden,fecha_inicio,fecha_fin,estado,creado_por) VALUES (?,?,?,'2026-08',8,'2026-08-01','2026-08-31','ABIERTO',?)", [a.e, a.ent, ej[0].ejercicio_id, a.u.id]); }
+      for (const [cod, nom, tipo] of [["5101", "Gastos", "Gasto"], ["2301", "Recepciones por facturar", "Pasivo"]] as const) if (!(await conteo("cont_cuentas", `empresa_id=${a.e} AND entidad_id=${a.ent} AND codigo='${cod}'`))) await b.pool.query("INSERT INTO cont_cuentas(empresa_id,entidad_id,codigo,nombre,tipo) VALUES (?,?,?,?,?)", [a.e, a.ent, cod, `${nom} ${a.nom} (sintética)`, tipo]);
+      const ids = { g: await cc(a.A, "5101"), pr: await cc(a.A, "2101"), r: await cc(a.A, "2301"), bn: await cc(a.A, "1101"), tr: await cc(a.A, "1105") };
+      await guardarClasificacion(a.e, "t", a.am, [{ cuentaId: ids.g, grupo: "GASTO", seccion: "Operación" }, { cuentaId: ids.pr, grupo: "PASIVO", seccion: "Operación" }, { cuentaId: ids.r, grupo: "PASIVO", seccion: "Operación" }, { cuentaId: ids.bn, grupo: "ACTIVO", seccion: "Corriente", esEfectivo: true }, { cuentaId: ids.tr, grupo: "ACTIVO", seccion: "Corriente" }]);
+      await configurarRol(a.e, a.am, "GASTOS_OPERATIVOS", ids.g); await configurarRol(a.e, a.am, "PROVEEDORES", ids.pr); await configurarRol(a.e, a.am, "RECEPCIONES_POR_FACTURAR", ids.r); await configurarRol(a.e, a.am, "BANCOS", ids.bn);
+      await b.pool.query("INSERT INTO cont_cuentas_rol (empresa_id,entidad_id,cuenta_id,rol) VALUES (?,?,?,'TRANSITO_BANCARIO')", [a.e, a.ent, ids.tr]);
+      await sembrarReglasSinteticas(a.e, a.am); for (const t of ["CXP_OBLIGACION_DIRECTA", "CXP_OBLIGACION"]) await habilitarOperacion(a.e, a.am, t, true);
+      const c = await b.pool.getConnection();
+      try { await c.beginTransaction();
+        await definirReglaTx(c, a.e, a.am, { tipo: TIPO_EMITIDO, moneda: "GTQ", estado: "SINTETICA", lineas: [{ rol: "PROVEEDORES", lado: "DEBE", concepto: "MONTO" }, { rol: "TRANSITO_BANCARIO", lado: "HABER", concepto: "MONTO" }] });
+        await definirReglaTx(c, a.e, a.am, { tipo: TIPO_LIQUIDADO, moneda: "GTQ", estado: "SINTETICA", lineas: [{ rol: "TRANSITO_BANCARIO", lado: "DEBE", concepto: "MONTO" }, { rol: "BANCOS", lado: "HABER", concepto: "MONTO" }] });
+        await definirReglaTx(c, a.e, a.am, { tipo: ORIGENES_INGRESO.CXP_DEVOLUCION_ANTICIPO.tipoEvento, moneda: "GTQ", estado: "SINTETICA", lineas: ORIGENES_INGRESO.CXP_DEVOLUCION_ANTICIPO.regla as never });
+        await c.commit(); } finally { c.release(); }
+      await b.pool.query("INSERT IGNORE INTO cxp_proveedor_fiscal (empresa_id, entidad_id, proveedor_id, regimen_fiscal, sujeto_isr, activo, creado_por, actualizado_por) VALUES (?,?,?,'GENERAL',0,1,?,?)", [a.e, a.ent, a.prov, a.u.id, a.u.id]);
+    }
+    const sal = async (a: { A: { empresaId: number; entidadId: number } }, cod: string) => saldo(a.A as typeof A, cod);
+    const base10 = { prov: await saldo(A, "2101"), banco: await saldo(A, "1101"), asientos: await conteo("cont_asientos", "empresa_id=1 AND entidad_id=10") };
+    const resumen: Record<string, unknown> = {};
+    for (const a of ambs) {
+      const ya = await q("SELECT id FROM cont_cuentas_bancarias WHERE empresa_id=? AND entidad_id=? AND cuenta_id=?", [a.e, a.ent, await cc(a.A, "1101")]);
+      const bancoId = ya[0] ? Number(ya[0].id) : (await crearCuentaBancaria(a.A, a.u, { cuentaContableId: await cc(a.A, "1101"), banco: `Banco ${a.nom}`, alias: `R08M-${a.nom}`, moneda: "GTQ" })).id;
+      await guardarPolitica(a.A, a.u, { voucherPrefijo: "EGR", numeracionCheque: "AL_EMITIR", contabilizacion: "LABORATORIO" }).catch(() => null);
+      const s0 = { prov: await sal(a, "2101"), gasto: await sal(a, "5101"), banco: await sal(a, "1101"), transito: await sal(a, "1105") };
+      // CxP: 8 facturas reales con IVA calculado por el escritor, obligación contabilizada
+      let total = new Decimal(0); const fact: { id: number; tot: Decimal }[] = [];
+      for (let i = 1; i <= 8; i++) {
+        const base = new Decimal(100 * i).plus(i).div(1), iva = base.mul("0.12").toDecimalPlaces(2), tot = base.plus(iva);
+        const f = await registrarFactura(a.e, a.ent, { id: a.u.id, username: `u${a.u.id}` }, { proveedorId: a.prov, serie: "R8M", numero: `${a.ent}-${i}`, fechaDocumento: "2026-08-07", fechaVencimiento: "2026-09-07", baseNeto: base.toFixed(2), ivaMonto: iva.toFixed(2) });
+        expect(f.factura.totalDocumento).toBe(tot.toFixed(2));
+        await registrarMonedaFacturaCxpLab(a.e, a.ent, { id: a.u.id, username: `u${a.u.id}` }, f.factura.id, "GTQ");
+        await contabilizarObligacionCxp(a.e, a.am, { facturaId: f.factura.id, sinRecepcion: true });
+        total = total.plus(tot); fact.push({ id: f.factura.id, tot });
+      }
+      expect(await sal(a, "2101")).toBe(s0.prov - total.toNumber()); expect(await sal(a, "5101")).toBe(Number(new Decimal(s0.gasto).plus(total).toFixed(2)));
+      // Desembolso con segregación (solicita 91/98, autoriza 92) → emisión → pago de las 3 primeras → conciliación
+      const pagadas = fact.slice(0, 3), monto = pagadas.reduce((t, x) => t.plus(x.tot), new Decimal(0));
+      let d: Desembolso = await crearDesembolso(a.A, a.u, { cuentaBancariaId: bancoId, instrumento: "TRANSFERENCIA", moneda: "GTQ", monto: monto.toFixed(2), fechaDocumento: "2026-08-10", beneficiarioTipo: "PROVEEDOR", beneficiarioRef: a.prov, beneficiarioNombre: `Proveedor ${a.prov}`, concepto: `Pago R08M ${a.nom}`, claveIdempotencia: clave("des") });
+      d = await solicitarDesembolso(a.A, a.u, d.id, { version: d.version });
+      await expect(autorizarDesembolso(a.A, a.u, d.id, { version: d.version })).rejects.toMatchObject({ codigo: expect.stringMatching(/SEGREGACION/i) });
+      d = await autorizarDesembolso(a.A, U2, d.id, { version: d.version });
+      d = await emitirTransferencia(a.A, a.u, d.id, { version: d.version, referenciaPago: `TRF-R08M-${a.nom}` });
+      const kp = clave("pago"), apl = pagadas.map(x => ({ facturaId: x.id, monto: x.tot.toFixed(2) }));
+      await expect(pagarFacturasConDesembolsoCxp(a.e, a.am, { desembolsoId: d.id, aplicaciones: [{ facturaId: pagadas[0].id, monto: pagadas[0].tot.plus("0.01").toFixed(2) }, ...apl.slice(1)], claveIdempotencia: clave("pago") })).rejects.toBeTruthy();   // excede el saldo
+      await pagarFacturasConDesembolsoCxp(a.e, a.am, { desembolsoId: d.id, aplicaciones: apl, claveIdempotencia: kp });
+      await pagarFacturasConDesembolsoCxp(a.e, a.am, { desembolsoId: d.id, aplicaciones: apl, claveIdempotencia: kp }).catch(() => null);   // reintento idempotente
+      expect(await conteo("cxp_pagos", `empresa_id=${a.e} AND entidad_id=${a.ent}`)).toBe(1);
+      expect(await sal(a, "2101")).toBe(Number(new Decimal(s0.prov).minus(total).plus(monto).toFixed(2)));
+      const ex = await importarExtracto(a.A, a.u, { cuentaBancariaId: bancoId, saldoInicial: "5000.00", saldoFinal: new Decimal(5000).minus(monto).toFixed(2), csv: `fecha,descripcion,referencia,monto\n2026-08-12,Transferencia proveedor,TRF-R08M-${a.nom},-${monto.toFixed(2)}` });
+      const lineas = await listarLineas(a.A, ex.id);
+      await conciliarManual(a.A, a.u, { lineaId: lineas[0].id, desembolsoId: d.id });
+      expect(await sal(a, "1105")).toBe(s0.transito); expect(await sal(a, "1101")).toBe(Number(new Decimal(s0.banco).minus(monto).toFixed(2)));
+      // Ingreso a Tesorería (devolución de anticipo con auxiliar de origen) y su conciliación automática
+      const oid = 9100 + a.ent; await auxOrigen(oid, "250.00", a.ent, a.e);
+      const cn = await b.pool.getConnection(); try { await cn.beginTransaction(); await regIng(cn, a.A, a.u, { origenTipo: "CXP_DEVOLUCION_ANTICIPO", origenId: oid, cuentaBancariaId: bancoId, fecha: "2026-08-14", moneda: "GTQ", monto: "250.00", referencia: `DEP-R08M-${a.nom}` }); await cn.commit(); } catch (e) { await cn.rollback(); throw e; } finally { cn.release(); }
+      const exI = await importarExtracto(a.A, a.u, { cuentaBancariaId: bancoId, saldoInicial: new Decimal(5000).minus(monto).toFixed(2), saldoFinal: new Decimal(5250).minus(monto).toFixed(2), csv: `fecha,descripcion,referencia,monto\n2026-08-14,Depósito,DEP-R08M-${a.nom},250.00` });
+      expect((await conciliarIngresosAutomatico(a.A, a.u, exI.id)).conciliadas).toBe(1);
+      expect(await sal(a, "1101")).toBe(Number(new Decimal(s0.banco).minus(monto).plus(250).toFixed(2)));
+      // Mayor exacto (todas las cuentas del escenario) y balance cuadrado
+      const mayorProv = await libroMayor(a.e, a.ent, await cc(a.A, "2101"), { desde: "2026-08-01", hasta: "2026-08-31" });
+      expect(mayorProv.totales.saldoFinal).toBe(new Decimal(s0.prov).minus(total).plus(monto).minus(250).toFixed(2).replace(/^(-?)0*(\d)/, "$1$2"));
+      const bl = await balR(a.e, a.ent, { desde: "2026-08-01", hasta: "2026-08-31" }); expect(new Decimal(bl.totales.diferencia).toFixed(2)).toBe("0.00");
+      resumen[a.nom] = { total: total.toFixed(2), pagado: monto.toFixed(2) };
+      // Aislamiento: ni el usuario de la otra empresa/entidad ni el Mayor cruzan ámbitos
+      await expect(libroMayor(a.e, a.ent, await cc(A, "2101"), { desde: "2026-08-01", hasta: "2026-08-31" })).rejects.toBeTruthy();   // cuenta de la entidad A, no de ésta
+      await expect(crearDesembolso(a.A, { id: a.e === 1 ? 98 : 91 }, { cuentaBancariaId: bancoId, instrumento: "TRANSFERENCIA", moneda: "GTQ", monto: "1.00", fechaDocumento: "2026-08-10", beneficiarioTipo: "PROVEEDOR", beneficiarioRef: a.prov, beneficiarioNombre: "x", concepto: "cruce", claveIdempotencia: clave("des") })).rejects.toBeTruthy();
+    }
+    // La entidad A (10) no se movió con nada de lo anterior
+    expect({ prov: await saldo(A, "2101"), banco: await saldo(A, "1101"), asientos: await conteo("cont_asientos", "empresa_id=1 AND entidad_id=10") }).toEqual(base10);
+    console.log("R08M resumen", JSON.stringify(resumen));
+  }, 240000);
+
   it("R08 paginación del Mayor (MIL-ACEL-CIERRE-02 B5): más de una página con saldo continuo, totales exactos, orden determinista, aislamiento por empresa/entidad y la guarda de libroMayor intacta", async () => {
     const { libroMayorPaginado, libroMayor: mayorBase, TAM_PAGINA_MAYOR } = await import("@/lib/contabilidad/reportes/reportes");
     for (const [n, cod] of [[8, "2026-08"], [9, "2026-09"]] as const) if (!(await conteo("cont_periodos", `entidad_id=10 AND codigo='${cod}'`))) await b.pool.query("INSERT INTO cont_periodos (empresa_id,entidad_id,ejercicio_id,codigo,orden,fecha_inicio,fecha_fin,estado,creado_por) VALUES (1,10,1,?,?,?,LAST_DAY(?),'ABIERTO',91)", [cod, n, `${cod}-01`, `${cod}-01`]);
