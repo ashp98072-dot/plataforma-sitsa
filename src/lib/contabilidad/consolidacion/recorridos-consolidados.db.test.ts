@@ -143,6 +143,12 @@ vi.mock("@/lib/clientes/repository", () => ({ asegurarVinculosTmsClientes: async
 const U = { id: 91 }, U2 = { id: 92 }, actor = { id: 91, username: "u91" };
 let b: Base, banco = 0, nClave = 0;
 const tx0 = async <T,>(fn: (c: PoolConnection) => Promise<T>) => { const c = await b.pool.getConnection(); try { await c.beginTransaction(); const r = await fn(c); await c.commit(); return r; } catch (e) { await c.rollback(); throw e; } finally { c.release(); } };
+/** CIERRE-09: base AUXILIAR desechable (mismas estructuras por `CREATE TABLE … LIKE`, sin claves foráneas ni disparadores) para volumen sintético y casos de evidencia; NO ensucia la base consolidada (huérfanos/entidades ajenas) que auditan respaldo y aislamiento. */
+const baseAux = async (tablas: string[]) => {
+  const cn = await b.pool.getConnection(); const principal = String(((await cn.query("SELECT DATABASE() d"))[0] as { d: string }[])[0].d), aux = `c09_${randomUUID().replace(/-/g, "").slice(0, 16)}`;
+  await cn.query(`CREATE DATABASE \`${aux}\``); for (const t of tablas) await cn.query(`CREATE TABLE \`${aux}\`.\`${t}\` LIKE \`${principal}\`.\`${t}\``); await cn.query(`USE \`${aux}\``);
+  return { cn, cerrar: async () => { await cn.query("DROP TEMPORARY TABLE IF EXISTS sq").catch(() => null); await cn.query(`USE \`${principal}\``).catch(() => null); await cn.query(`DROP DATABASE IF EXISTS \`${aux}\``).catch(() => null); cn.release(); } };
+};
 const q = (s: string, p: unknown[] = []) => b.q(s, p);
 /** CIERRE-05 P0-A: los orígenes operativos no registran entidad fiscal; la pertenencia es una asociación explícita, propuesta por gestión y AUTORIZADA por otra persona. */
 const asociarGop = async <T extends { origenTipo: string; origenId: number }>(o: T, entidadId = 10, parte?: string): Promise<T> => {
@@ -6703,7 +6709,7 @@ describe.skipIf(!habilitado)("MIL-CONSOL-01 E: recorridos de negocio sobre el es
 
   it("P0-C (MIL-ACEL-CIERRE-09): PAGO_CONTABILIZADO exige evidencia vigente y vinculada — asiento de otra entidad, anulado o revertido, importe incorrecto, de otra operación, desembolso inconsistente, vinculación duplicada y reversión", async () => {
     const { clasificarPagosCxpTx } = await import("@/lib/contabilidad/cxp/pagos-clasificacion-lab");
-    const cn = await b.pool.getConnection(); const E = 97, EO = 96;
+    const { cn, cerrar } = await baseAux(["cont_cuentas_rol", "cxp_pagos", "cxp_pago_aplicaciones", "tes_desembolsos", "cont_asientos", "cont_asiento_detalle", "cont_eventos"]); const E = 97, EO = 96;
     try {
       await cn.query("SET FOREIGN_KEY_CHECKS=0");
       await cn.query("INSERT INTO cont_cuentas_rol (empresa_id, entidad_id, rol, cuenta_id, activa) VALUES (1,97,'PROVEEDORES',970001,1),(1,97,'BANCOS',970002,1)").catch(async () => { await cn.query("INSERT INTO cont_cuentas_rol (empresa_id, entidad_id, rol, cuenta_id) VALUES (1,97,'PROVEEDORES',970001),(1,97,'BANCOS',970002)"); });
@@ -6747,7 +6753,7 @@ describe.skipIf(!habilitado)("MIL-CONSOL-01 E: recorridos de negocio sobre el es
       expect(r.porClase.PAGO_CONTABILIZADO.pagos).toBe(1);   // solo el caso bueno
       // aislamiento: la otra entidad no ve estos pagos
       expect((await clasificarPagosCxpTx(cn, 1, EO, new Map())).pagos).toHaveLength(0);
-    } finally { await cn.query("SET FOREIGN_KEY_CHECKS=1").catch(() => null); cn.release(); }
+    } finally { await cn.query("SET FOREIGN_KEY_CHECKS=1").catch(() => null); await cerrar(); }
   }, 120000);
 
   it("P0-B (MIL-ACEL-CIERRE-08): una configuración ausente o un resultado nulo NO es «conciliado» — saldos sin cuenta configurada fallan de forma segura en el cierre acreditable; los cinco estados se distinguen con evidencia", async () => {
@@ -6856,7 +6862,7 @@ describe.skipIf(!habilitado)("MIL-CONSOL-01 E: recorridos de negocio sobre el es
 
   it("CIERRE-09 P0-A: retenciones (>500) y fondos (>200) se agregan COMPLETOS en SQL con empresa, entidad y fecha de corte; vigentes/revertidos, centavos exactos y aislamiento", async () => {
     const { retencionesAsentadasTx, fondosPendientesTx } = await import("@/lib/contabilidad/cierre-agregados-lab");
-    const cn = await b.pool.getConnection();
+    const { cn, cerrar } = await baseAux(["cont_asientos", "cont_asiento_detalle", "cont_eventos", "cont_retc_lab", "cont_fdl_lab"]);
     try {
       await cn.query("SET FOREIGN_KEY_CHECKS=0");   // volumen sintético SOLO en la base desechable: los padres no son el objeto de esta prueba
       await cn.query("CREATE TEMPORARY TABLE sq (n INT PRIMARY KEY)"); await cn.query("INSERT INTO sq WITH RECURSIVE s(n) AS (SELECT 1 UNION ALL SELECT n+1 FROM s WHERE n<600) SELECT n FROM s");
@@ -6873,17 +6879,17 @@ describe.skipIf(!habilitado)("MIL-CONSOL-01 E: recorridos de negocio sobre el es
       await cn.query(ret(99, 50, 1000, "10.01", 0, "VIGENTE", 8000550, null));   // 50 sin asentar: no cuentan
       await cn.query(ret(99, 50, 2000, "10.01", 1, "REVERSADA", 8000500, "8200000"));       // 50 reversadas el 12-12 (vigentes al 12-11)
       await cn.query(ret(98, 20, 0, "99.99", 1, "VIGENTE", 8100000, null));               // otra entidad
-    } finally { await cn.query("DROP TEMPORARY TABLE IF EXISTS sq").catch(() => null); await cn.query("SET FOREIGN_KEY_CHECKS=1").catch(() => null); cn.release(); }
-    const c = await b.pool.getConnection();
+    } finally { await cn.query("DROP TEMPORARY TABLE IF EXISTS sq").catch(() => null); await cn.query("SET FOREIGN_KEY_CHECKS=1").catch(() => null); }
+    const c = cn;
     try {
       const r31 = await retencionesAsentadasTx(c, 1, 99, "2026-12-31"), r11 = await retencionesAsentadasTx(c, 1, 99, "2026-12-11"), r09 = await retencionesAsentadasTx(c, 1, 99, "2026-12-09"), r98 = await retencionesAsentadasTx(c, 1, 98, "2026-12-31"), rOtra = await retencionesAsentadasTx(c, 2, 99, "2026-12-31");
       expect(r31).toEqual({ asentadasVigentes: "5005.00", cantidad: 500 });   // 500 × 10.01 (más de 500 filas en la tabla); las reversadas y las no asentadas no cuentan
       expect(r11).toEqual({ asentadasVigentes: "5505.50", cantidad: 550 });   // al 2026-12-11 las 50 aún no estaban reversadas: un movimiento posterior no altera la conciliación histórica
       expect(r09).toEqual({ asentadasVigentes: "0.00", cantidad: 0 });
       expect(r98).toEqual({ asentadasVigentes: "1999.80", cantidad: 20 }); expect(rOtra).toEqual({ asentadasVigentes: "0.00", cantidad: 0 });   // aislamiento por entidad y por empresa
-    } finally { c.release(); }
+    } finally { /* misma conexión auxiliar */ }
     // fondos: 201 entregados (Q100.01) + 30 liquidados con saldo (Q100 − 60.50 − 10.25 = 29.25) + 19 liquidados en cero + 10 gasto directo; 5 de otra entidad
-    const cf = await b.pool.getConnection();
+    const cf = cn;
     try {
       await cf.query("SET FOREIGN_KEY_CHECKS=0"); await cf.query("DROP TEMPORARY TABLE IF EXISTS sq"); await cf.query("CREATE TEMPORARY TABLE sq (n INT PRIMARY KEY)"); await cf.query("INSERT INTO sq WITH RECURSIVE s(n) AS (SELECT 1 UNION ALL SELECT n+1 FROM s WHERE n<300) SELECT n FROM s");
       const fd = (ent: number, ini: number, n: number, alt: string, monto: string, estado: string, comp: string | null, dev: string | null, entregaAsiento = "NULL") => `INSERT INTO cont_fdl_lab (empresa_id, entidad_id, solicitud_id, alternativa, config_version, monto_entregado, estado, origen_tes, cuenta_bancaria_id, referencia, comprobado, devuelto, solicitado_por, clave, huella, entrega_asiento_id) SELECT 1, ${ent}, ${ent * 10000 + ini}+n, '${alt}', 1, ${monto}, '${estado}', 'FDL_ANTICIPO', 1, CONCAT('C09-',n), ${comp ?? "NULL"}, ${dev ?? "NULL"}, 91, CONCAT('c09-${ent}-${ini}-',n), REPEAT('c',64), ${entregaAsiento} FROM sq WHERE n<=${n}`;
@@ -6893,14 +6899,14 @@ describe.skipIf(!habilitado)("MIL-CONSOL-01 E: recorridos de negocio sobre el es
       await cf.query(fd(99, 3000, 10, "GASTO_DIRECTO", "500.00", "ENTREGADO", null, null));
       await cf.query(fd(98, 0, 5, "ANTICIPO", "999.00", "ENTREGADO", null, null));
       await cf.query("UPDATE cont_fdl_lab SET entrega_asiento_id=8300000+(solicitud_id-990000) WHERE empresa_id=1 AND entidad_id=99 AND solicitud_id BETWEEN 990001 AND 990003");   // 3 entregas con asiento 2027-01-05
-    } finally { await cf.query("DROP TEMPORARY TABLE IF EXISTS sq").catch(() => null); await cf.query("SET FOREIGN_KEY_CHECKS=1").catch(() => null); cf.release(); }
-    const c2 = await b.pool.getConnection();
+    } finally { await cf.query("DROP TEMPORARY TABLE IF EXISTS sq").catch(() => null); await cf.query("SET FOREIGN_KEY_CHECKS=1").catch(() => null); }
+    const c2 = cn;
     try {
       const f1 = await fondosPendientesTx(c2, 1, 99, "2026-12-31"), f2 = await fondosPendientesTx(c2, 1, 99, "2027-12-31"), f98 = await fondosPendientesTx(c2, 1, 98, "2026-12-31"), fx = await fondosPendientesTx(c2, 2, 99, "2026-12-31");
       expect(f1).toEqual({ fondos: 260, pendientePorLiquidar: "20979.51", fondosConActividadPosterior: 3 });   // 201×100.01 + 30×29.25; más de 200 filas; 3 con actividad posterior al corte → saldo histórico no reconstruible
       expect(f2.fondosConActividadPosterior).toBe(0); expect(f2.pendientePorLiquidar).toBe("20979.51");
       expect(f98).toEqual({ fondos: 5, pendientePorLiquidar: "4995.00", fondosConActividadPosterior: 0 }); expect(fx.fondos).toBe(0);   // aislamiento
-    } finally { c2.release(); }
+    } finally { await cerrar(); }
   }, 120000);
 
   it("CIERRE-05: las cuentas sintéticas creadas por los recorridos de fondos, retenciones y canecas quedan clasificadas para los estados (insumo del navegador)", async () => {
