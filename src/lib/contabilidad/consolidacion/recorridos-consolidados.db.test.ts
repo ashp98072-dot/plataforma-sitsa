@@ -6257,7 +6257,9 @@ describe.skipIf(!habilitado)("MIL-CONSOL-01 E: recorridos de negocio sobre el es
   });
 
   it("P1-C R08 (MIL-ACEL-CIERRE-06): carga sintética CONFIGURABLE (R08_ESCALA) — fondos con devolución por Tesorería y gastos operativos en lotes concurrentes; tiempos, concurrencia, conciliación con el Mayor y aislamiento entre entidades", async () => {
-    const F = await import("@/lib/contabilidad/fondos-liquidacion/fondos-liq-lab"), G = await import("@/lib/contabilidad/gastos-operativos/gastos-op-lab");
+    // Bajo concurrencia, MariaDB 11.8 (innodb_snapshot_isolation) puede devolver 1020/1213/1205 en operaciones SIN efecto parcial (rollback): el cliente reintenta con la misma clave de idempotencia, como ya hacen los flujos del producto.
+    const conReintento = <M extends Record<string, unknown>>(m: M): M => new Proxy(m, { get: (t, k) => { const v = (t as Record<string | symbol, unknown>)[k]; if (typeof v !== "function") return v; return async (...a: unknown[]) => { for (let i = 0; ; i++) { try { return await (v as (...x: unknown[]) => unknown)(...a); } catch (e) { const n = (e as { errno?: number }).errno; if (i < 8 && (n === 1020 || n === 1213 || n === 1205)) { await new Promise(r => setTimeout(r, 15 + Math.floor(Math.random() * 60))); continue; } throw e; } } }; } });
+    const F = conReintento(await import("@/lib/contabilidad/fondos-liquidacion/fondos-liq-lab")), G = conReintento(await import("@/lib/contabilidad/gastos-operativos/gastos-op-lab"));
     const N = Math.max(4, Math.min(200, Number(process.env.R08_ESCALA ?? 12))), LOTE = 4;
     const CA92g = { entidadId: 10, usuarioId: 92, admin: false };
     const sr = async (rol: string) => Math.round(Number((await q("SELECT COALESCE(SUM(d.debe-d.haber),0) s FROM cont_asiento_detalle d JOIN cont_cuentas_rol r ON r.empresa_id=d.empresa_id AND r.entidad_id=d.entidad_id AND r.cuenta_id=d.cuenta_id AND r.rol=? WHERE d.empresa_id=1 AND d.entidad_id=10", [rol]))[0].s) * 100) / 100;

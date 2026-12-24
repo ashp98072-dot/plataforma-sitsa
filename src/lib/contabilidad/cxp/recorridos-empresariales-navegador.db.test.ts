@@ -58,6 +58,7 @@ const estado = async () => ({ ev: await conteo("cont_eventos"), as: await conteo
 
 describe.skipIf(!habilitado)("MIL-ACEL-20 P2-A: recorrido empresarial en navegador (Compra → Recepción → Factura → CxP → Pago → Emisión → Conciliación → Mayor)", () => {
   beforeAll(async () => {
+    process.env.MIL_PERFIL_RESTRINGIDO_SIN_POLITICAS = "SI";   // perfil restringido explícito (CIERRE-06 P1-B): este esquema de Tesorería+CxP no incluye la tabla de política de autorización; solo se conserva el mínimo propio de Tesorería
     admin = await mysql.createConnection({ ...conf(), user: "root", password: "", multipleStatements: true });
     const version = String((await admin.query<RowDataPacket[]>("SELECT VERSION() v"))[0][0].v);
     if (process.env.TES_EXIGIR_11_8_9 === "SI") expect(version).toContain("11.8.9");
