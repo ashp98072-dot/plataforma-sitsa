@@ -24,5 +24,11 @@ export async function anticiposAplicadosLab(c: PoolConnection, empresa: number, 
       WHERE x.empresa_id=? AND x.entidad_id=? AND x.factura_id IN (${ids.map(() => '?').join(',')}) AND k.reversado_en IS NULL GROUP BY x.factura_id`, [empresa, entidad, ...ids]);
     for (const row of cp) resultado.set(Number(row.factura_id), (resultado.get(Number(row.factura_id)) ?? new Decimal(0)).plus(String(row.total)));
   } catch (e) { if ((e as { code?: string }).code !== 'ER_NO_SUCH_TABLE') throw e; }
+  // CIERRE-05 P0-C (C10): retenciones en compras ASENTADAS por la alternativa contable sintética (vigentes): reducen el saldo del auxiliar en el mismo importe que su asiento. Tolera bases sin la tabla/columna.
+  try {
+    const [rt] = await c.query<RowDataPacket[]>(`SELECT factura_id, SUM(monto_retenido) total FROM cont_retc_lab
+      WHERE empresa_id=? AND entidad_id=? AND factura_id IN (${ids.map(() => '?').join(',')}) AND estado='VIGENTE' AND asentada=1 GROUP BY factura_id`, [empresa, entidad, ...ids]);
+    for (const row of rt) resultado.set(Number(row.factura_id), (resultado.get(Number(row.factura_id)) ?? new Decimal(0)).plus(String(row.total)));
+  } catch (e) { const code = (e as { code?: string }).code; if (code !== 'ER_NO_SUCH_TABLE' && code !== 'ER_BAD_FIELD_ERROR') throw e; }
   return resultado;
 }

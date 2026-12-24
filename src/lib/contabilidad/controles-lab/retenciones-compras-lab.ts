@@ -3,7 +3,9 @@
  *  - NO trae tasas reales ni decide quién es agente de retención: la entidad nace DESHABILITADA; tasa, base, mínimo y fuente los captura quien configura y la versión se activa por OTRA persona (aprobación B1).
  *  - Se registra sobre una factura de CxP REGISTRADA y ya contabilizada por su escritor; el tope es el saldo CANÓNICO de CxP (obtenerEstadoCuentaCxp), sin fórmula paralela. Proveedor identificado por NIT.
  *  - Bruto / retenido / neto, versión de configuración vigente a la fecha del documento, constancia INTERNA sin validez fiscal, historial insert-only, reversión y conciliación contra CxP.
- *  - NO modifica la factura ni crea asiento: el efecto en el auxiliar/Mayor del proveedor es decisión de Contabilidad (documentado). Pendiente de aprobación para uso real.
+ *  - CIERRE-05 (P0-C): ALTERNATIVA contable SINTÉTICA, DESHABILITADA por defecto y por entidad (configurarContabRetLab): al registrar, la MISMA transacción (con la factura bloqueada FOR UPDATE, igual que los pagos)
+ *    contabiliza Dr PROVEEDORES / Cr RETENCIONES_PROVEEDOR_POR_PAGAR con el motor, y la retención reduce el saldo del auxiliar (anticiposAplicadosLab: pagos, notas de crédito, programación y anulación la ven). El reverso exige otra persona (aprobación B1).
+ *    Sin la alternativa habilitada NO hay asiento ni efecto en el auxiliar (comportamiento original). Pendiente de aprobación de Contabilidad para uso real.
  */
 import { createHash } from "node:crypto";
 import Decimal from "decimal.js";
@@ -11,7 +13,8 @@ import type { PoolConnection, RowDataPacket } from "mysql2/promise";
 import { AccesoContable, type AmbitoContable } from "@/lib/contabilidad/ambito";
 import { autorizarFiscalB1Tx } from "@/lib/contabilidad/autorizacion-fiscal-b1";
 import { conTx, exigirGestionTx } from "@/lib/contabilidad/estados/estados";
-import { esLaboratorioTx } from "@/lib/contabilidad/motor";
+import { MONEDA_LIBRO, definirReglaTx, esLaboratorioTx, reversarEventoTx } from "@/lib/contabilidad/motor";
+import { postearHechoTx } from "@/lib/contabilidad/operaciones/operaciones";
 import { obtenerEstadoCuentaCxp } from "@/lib/contabilidad/cxp/estado-cuenta";
 
 export const LEYENDA_CONSTANCIA_RET = "Constancia INTERNA de laboratorio, sin validez fiscal: no sustituye la constancia de retención oficial.";
@@ -90,7 +93,7 @@ async function calcular(c: PoolConnection, empresaId: number, entidadId: number,
   const baseImporte = D(cf[0].base === "IVA_DOCUMENTO" ? f[0].iva : cf[0].base === "BASE_NETO" ? f[0].base_neto : f[0].total);
   if (baseImporte.lte(0) || baseImporte.lt(D(cf[0].minimo))) throw err("La base no alcanza el monto mínimo configurado.", "BAJO_MINIMO");
   const monto = baseImporte.times(D(cf[0].pct)).div(100).toDecimalPlaces(2, Decimal.ROUND_HALF_UP); if (monto.lte(0)) throw err("La retención calculada es cero.", "RETENCION_CERO");
-  const [ya] = await c.query<RowDataPacket[]>("SELECT CAST(COALESCE(SUM(monto_retenido),0) AS CHAR) t FROM cont_retc_lab WHERE empresa_id=? AND entidad_id=? AND factura_id=? AND estado='VIGENTE'", [empresaId, entidadId, facturaId]);
+  const [ya] = await c.query<RowDataPacket[]>("SELECT CAST(COALESCE(SUM(monto_retenido),0) AS CHAR) t FROM cont_retc_lab WHERE empresa_id=? AND entidad_id=? AND factura_id=? AND estado='VIGENTE' AND asentada=0", [empresaId, entidadId, facturaId]);
   const saldo = await saldoCanonico(empresaId, entidadId, Number(f[0].proveedor_id), facturaId);
   if (monto.plus(D(ya[0].t)).gt(D(saldo))) throw err(`La retención (${monto.toFixed(2)}) excede el saldo pendiente de CxP (${saldo}).`, "RETENCION_EXCEDE_SALDO");
   return { facturaId, proveedorId: Number(f[0].proveedor_id), proveedorNit: nit, tipo, configId: Number(cf[0].id), configVersion: Number(cf[0].version), porcentaje: D(cf[0].pct).toFixed(4), base: String(cf[0].base), baseImporte: baseImporte.toFixed(2), monto: monto.toFixed(2), bruto: D(f[0].pagadero).toFixed(2), neto: D(f[0].pagadero).minus(monto).toFixed(2), saldoCxp: saldo };
@@ -106,13 +109,43 @@ async function saldoCanonico(empresaId: number, entidadId: number, proveedorId: 
   throw err("No se pudo determinar el saldo de CxP de la factura.", "SALDO_NO_DISPONIBLE");
 }
 
+async function contabCfgTx(c: PoolConnection, e: number, ent: number, bloqueo = false) {
+  const [r] = await c.query<RowDataPacket[]>(`SELECT habilitada, version FROM cont_retc_contab_lab WHERE empresa_id=? AND entidad_id=?${bloqueo ? " FOR UPDATE" : ""}`, [e, ent]);
+  return r[0] ? { habilitada: Number(r[0].habilitada) === 1, version: Number(r[0].version) } : null;
+}
+
+/** Alternativa contable SINTÉTICA (deshabilitada por defecto). Habilitar = aprobación B1 + roles PROVEEDORES y RETENCIONES_PROVEEDOR_POR_PAGAR configurados + regla sintética versionada. Deshabilitar solo afecta retenciones nuevas. */
+export async function configurarContabRetLab(empresaId: number, ambito: AmbitoContable, x: { accion?: unknown; motivo?: unknown }) {
+  const accion = String(x.accion ?? ""); if (accion !== "HABILITAR" && accion !== "DESHABILITAR") throw err("Acción inválida (HABILITAR o DESHABILITAR).", "CAMPO_INVALIDO", 400);
+  return conTx(async c => {
+    await exigirGestionTx(c, empresaId, ambito, "aprobacion"); await labTx(c);
+    const [en] = await c.query<RowDataPacket[]>("SELECT habilitado FROM cont_retc_entidad_lab WHERE empresa_id=? AND entidad_id=? FOR UPDATE", [empresaId, ambito.entidadId]);
+    if (!en[0] || Number(en[0].habilitado) !== 1) throw err("La entidad no está habilitada como agente de retención en este laboratorio.", "AGENTE_NO_HABILITADO");
+    const cfg = await contabCfgTx(c, empresaId, ambito.entidadId, true);
+    if (accion === "DESHABILITAR") {
+      texto(x.motivo, "Motivo", 300, 5); if (!cfg || !cfg.habilitada) return { habilitada: false, version: cfg?.version ?? 0, repetido: true };
+      await c.execute("UPDATE cont_retc_contab_lab SET habilitada=0, actualizado_por=? WHERE empresa_id=? AND entidad_id=?", [ambito.usuarioId, empresaId, ambito.entidadId]);
+      await hist(c, empresaId, ambito.entidadId, "CONTAB", 0, "DESHABILITAR", ambito.usuarioId, { motivo: x.motivo }); return { habilitada: false, version: cfg.version, repetido: false };
+    }
+    if (cfg?.habilitada) return { habilitada: true, version: cfg.version, repetido: true };
+    for (const rol of ["PROVEEDORES", "RETENCIONES_PROVEEDOR_POR_PAGAR"]) { const [cr] = await c.query<RowDataPacket[]>("SELECT cuenta_id FROM cont_cuentas_rol WHERE empresa_id=? AND entidad_id=? AND rol=?", [empresaId, ambito.entidadId, rol]); if (!cr[0]) throw err(`El rol ${rol} no tiene cuenta configurada en la entidad.`, "ROL_SIN_CUENTA"); }
+    const version = (cfg?.version ?? 0) + 1;
+    await c.execute("INSERT INTO cont_retc_contab_lab (empresa_id, entidad_id, habilitada, version, actualizado_por) VALUES (?,?,1,?,?) ON DUPLICATE KEY UPDATE habilitada=1, version=VALUES(version), actualizado_por=VALUES(actualizado_por)", [empresaId, ambito.entidadId, version, ambito.usuarioId]);
+    const tipo = `RETC_ASIENTO_V${version}`;
+    await definirReglaTx(c, empresaId, ambito, { tipo, moneda: MONEDA_LIBRO, estado: "SINTETICA", lineas: [{ rol: "PROVEEDORES", lado: "DEBE", concepto: "MONTO" }, { rol: "RETENCIONES_PROVEEDOR_POR_PAGAR", lado: "HABER", concepto: "MONTO" }] as never });
+    await c.query("INSERT INTO cont_op_habilitadas (empresa_id, entidad_id, tipo_evento, habilitada, actualizado_por) VALUES (?,?,?,1,?) ON DUPLICATE KEY UPDATE habilitada=1, actualizado_por=VALUES(actualizado_por)", [empresaId, ambito.entidadId, tipo, ambito.usuarioId]);
+    await hist(c, empresaId, ambito.entidadId, "CONTAB", 0, "HABILITAR", ambito.usuarioId, { version });
+    return { habilitada: true, version, repetido: false };
+  });
+}
+
 export async function previsualizarRetencionRetLab(empresaId: number, ambito: AmbitoContable, x: { facturaId?: unknown; tipo?: unknown }) {
   const fid = entero(x.facturaId, "facturaId"), tipo = tipoOk(x.tipo);
   return conTx(async c => { await consultaTx(c, empresaId, ambito); await labTx(c); return calcular(c, empresaId, ambito.entidadId, fid, tipo); });
 }
 
-export async function registrarRetencionRetLab(empresaId: number, ambito: AmbitoContable, x: { facturaId?: unknown; tipo?: unknown; clave?: unknown }) {
-  const fid = entero(x.facturaId, "facturaId"), tipo = tipoOk(x.tipo), cl = clave(x.clave), h = huella({ fid, tipo });
+export async function registrarRetencionRetLab(empresaId: number, ambito: AmbitoContable, x: { facturaId?: unknown; tipo?: unknown; clave?: unknown; fecha?: unknown }) {
+  const fid = entero(x.facturaId, "facturaId"), tipo = tipoOk(x.tipo), cl = clave(x.clave), fch = x.fecha == null || x.fecha === "" ? null : fecha(x.fecha, "Fecha contable"), h = huella(fch ? { fid, tipo, fch } : { fid, tipo });
   return conTx(async c => {
     await exigirGestionTx(c, empresaId, ambito, "gestion"); await labTx(c);
     const [en] = await c.query<RowDataPacket[]>("SELECT habilitado FROM cont_retc_entidad_lab WHERE empresa_id=? AND entidad_id=? FOR UPDATE", [empresaId, ambito.entidadId]);   // serializa la numeración de constancias
@@ -126,19 +159,36 @@ export async function registrarRetencionRetLab(empresaId: number, ambito: Ambito
       const [r] = await c.execute("INSERT INTO cont_retc_lab (empresa_id, entidad_id, factura_id, proveedor_id, proveedor_nit, config_id, config_version, tipo, base_importe, porcentaje, monto_retenido, bruto, neto, constancia, clave, huella, creado_por) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
         [empresaId, ambito.entidadId, fid, k.proveedorId, k.proveedorNit, k.configId, k.configVersion, tipo, k.baseImporte, k.porcentaje, k.monto, k.bruto, k.neto, constancia, cl, h, ambito.usuarioId]);
       const id = Number((r as { insertId: number }).insertId); await hist(c, empresaId, ambito.entidadId, "RETENCION", id, "REGISTRAR", ambito.usuarioId, { fid, tipo, monto: k.monto, config: k.configVersion });
-      return { retencionId: id, repetido: false, constancia, monto: k.monto, neto: k.neto, configVersion: k.configVersion };
+      const cb = await contabCfgTx(c, empresaId, ambito.entidadId); let eventoId: number | null = null;
+      if (cb?.habilitada) {
+        if (!fch) throw err("La fecha contable es obligatoria cuando la contabilización de retenciones está habilitada.", "FECHA_REQUERIDA", 400);   // alternativa SINTÉTICA: misma transacción (factura bloqueada) → asiento del motor + reducción del saldo del auxiliar de CxP
+        await c.execute("UPDATE cont_retc_lab SET asentada=1 WHERE empresa_id=? AND entidad_id=? AND id=?", [empresaId, ambito.entidadId, id]);
+        eventoId = (await postearHechoTx(c, empresaId, ambito, { tipoEvento: `RETC_ASIENTO_V${cb.version}`, origenTipo: "RETC_LAB", origenId: id, hecho: { fecha: fch, importes: { MONTO: k.monto }, entidadFuente: ambito.entidadId, referencia: constancia } })).eventoId;
+        await c.execute("UPDATE cont_retc_lab SET evento_id=? WHERE empresa_id=? AND entidad_id=? AND id=?", [eventoId, empresaId, ambito.entidadId, id]);
+        await hist(c, empresaId, ambito.entidadId, "RETENCION", id, "CONTABILIZAR", ambito.usuarioId, { eventoId, version: cb.version });
+      }
+      return { retencionId: id, repetido: false, constancia, monto: k.monto, neto: k.neto, configVersion: k.configVersion, asentada: eventoId != null, eventoId };
     } catch (e) { if ((e as { errno?: number }).errno === 1062) throw err("La factura ya tiene una retención vigente de ese tipo.", "RETENCION_DUPLICADA"); throw e; }
   });
 }
 
-export async function reversarRetencionRetLab(empresaId: number, ambito: AmbitoContable, x: { retencionId?: unknown; motivo?: unknown }) {
+export async function reversarRetencionRetLab(empresaId: number, ambito: AmbitoContable, x: { retencionId?: unknown; motivo?: unknown; fecha?: unknown }) {
   const id = entero(x.retencionId, "retencionId"), motivo = texto(x.motivo, "Motivo", 300, 5);
   return conTx(async c => {
     await exigirGestionTx(c, empresaId, ambito, "gestion"); await labTx(c);
-    const [r] = await c.query<RowDataPacket[]>("SELECT estado FROM cont_retc_lab WHERE empresa_id=? AND entidad_id=? AND id=? FOR UPDATE", [empresaId, ambito.entidadId, id]);
+    const [fq] = await c.query<RowDataPacket[]>("SELECT factura_id FROM cont_retc_lab WHERE empresa_id=? AND entidad_id=? AND id=?", [empresaId, ambito.entidadId, id]);
+    if (fq[0]) await c.query("SELECT id FROM cxp_facturas WHERE empresa_id=? AND entidad_id=? AND id=? FOR UPDATE", [empresaId, ambito.entidadId, fq[0].factura_id]);   // mismo orden de bloqueo que registrar y pagos: factura → retención
+    const [r] = await c.query<RowDataPacket[]>("SELECT estado, asentada, evento_id, creado_por FROM cont_retc_lab WHERE empresa_id=? AND entidad_id=? AND id=? FOR UPDATE", [empresaId, ambito.entidadId, id]);
     if (!r[0]) throw err("Retención no encontrada.", "RETENCION_NO_ENCONTRADA", 404); if (r[0].estado === "REVERSADA") return { retencionId: id, repetido: true };
-    await c.execute("UPDATE cont_retc_lab SET estado='REVERSADA', reversado_por=?, motivo_reverso=? WHERE empresa_id=? AND entidad_id=? AND id=?", [ambito.usuarioId, motivo, empresaId, ambito.entidadId, id]);
-    await hist(c, empresaId, ambito.entidadId, "RETENCION", id, "REVERSAR", ambito.usuarioId, { motivo }); return { retencionId: id, repetido: false };
+    let reversoEventoId: number | null = null, autorizadoPor: number | null = null;
+    if (Number(r[0].asentada) === 1) {   // reverso AUTORIZADO: aprobación B1 de otra persona distinta de quien registró la retención; contra-asiento exacto
+      await exigirGestionTx(c, empresaId, ambito, "aprobacion");
+      if (Number(r[0].creado_por) === ambito.usuarioId) throw err("Quien registró la retención no autoriza su reverso (segregación).", "SEGREGACION_FUNCIONES", 403);
+      const fch = fecha(x.fecha, "Fecha del reverso"); autorizadoPor = ambito.usuarioId;
+      reversoEventoId = (await reversarEventoTx(c, empresaId, `u${ambito.usuarioId}`, ambito, { eventoId: Number(r[0].evento_id), fecha: fch, motivo })).eventoId;
+    }
+    await c.execute("UPDATE cont_retc_lab SET estado='REVERSADA', reversado_por=?, motivo_reverso=?, reverso_evento_id=?, reverso_autorizado_por=? WHERE empresa_id=? AND entidad_id=? AND id=?", [ambito.usuarioId, motivo, reversoEventoId, autorizadoPor, empresaId, ambito.entidadId, id]);
+    await hist(c, empresaId, ambito.entidadId, "RETENCION", id, "REVERSAR", ambito.usuarioId, { motivo, reversoEventoId }); return { retencionId: id, repetido: false, reversoEventoId };
   });
 }
 
@@ -148,16 +198,20 @@ export async function listarRetLab(empresaId: number, ambito: AmbitoContable) {
     const q = (s: string) => c.query<RowDataPacket[]>(s, [empresaId, ambito.entidadId]).then(r => r[0]);
     const en = await q("SELECT habilitado, fuente FROM cont_retc_entidad_lab WHERE empresa_id=? AND entidad_id=?");
     const cfg = await q("SELECT id, tipo, version, CAST(porcentaje AS CHAR) porcentaje, base, CAST(monto_minimo AS CHAR) minimo, DATE_FORMAT(vigente_desde,'%Y-%m-%d') desde, DATE_FORMAT(vigente_hasta,'%Y-%m-%d') hasta, fuente, estado FROM cont_retc_config_lab WHERE empresa_id=? AND entidad_id=? ORDER BY tipo, version");
-    const rt = await q("SELECT r.id, r.factura_id, r.proveedor_id, r.proveedor_nit, r.config_version, r.tipo, CAST(r.base_importe AS CHAR) base_importe, CAST(r.porcentaje AS CHAR) porcentaje, CAST(r.monto_retenido AS CHAR) monto, CAST(r.bruto AS CHAR) bruto, CAST(r.neto AS CHAR) neto, r.constancia, r.estado, f.estado_admin FROM cont_retc_lab r JOIN cxp_facturas f ON f.empresa_id=r.empresa_id AND f.entidad_id=r.entidad_id AND f.id=r.factura_id WHERE r.empresa_id=? AND r.entidad_id=? ORDER BY r.id DESC LIMIT 500");
+    const rt = await q("SELECT r.asentada, r.evento_id, r.reverso_evento_id, r.id, r.factura_id, r.proveedor_id, r.proveedor_nit, r.config_version, r.tipo, CAST(r.base_importe AS CHAR) base_importe, CAST(r.porcentaje AS CHAR) porcentaje, CAST(r.monto_retenido AS CHAR) monto, CAST(r.bruto AS CHAR) bruto, CAST(r.neto AS CHAR) neto, r.constancia, r.estado, f.estado_admin FROM cont_retc_lab r JOIN cxp_facturas f ON f.empresa_id=r.empresa_id AND f.entidad_id=r.entidad_id AND f.id=r.factura_id WHERE r.empresa_id=? AND r.entidad_id=? ORDER BY r.id DESC LIMIT 500");
     const saldos = new Map<number, string>();
     for (const r of rt) if (r.estado === "VIGENTE" && r.estado_admin === "REGISTRADA" && !saldos.has(Number(r.factura_id))) saldos.set(Number(r.factura_id), await saldoCanonico(empresaId, ambito.entidadId, Number(r.proveedor_id), Number(r.factura_id)).catch(() => "?"));
-    const vig = new Map<number, Decimal>(); for (const r of rt) if (r.estado === "VIGENTE") vig.set(Number(r.factura_id), (vig.get(Number(r.factura_id)) ?? new Decimal(0)).plus(D(r.monto)));
+    const vig = new Map<number, Decimal>(); for (const r of rt) if (r.estado === "VIGENTE" && Number(r.asentada) === 0) vig.set(Number(r.factura_id), (vig.get(Number(r.factura_id)) ?? new Decimal(0)).plus(D(r.monto)));
     const retenciones = rt.map(r => {
       const s = saldos.get(Number(r.factura_id)); let conciliacion = "OK";
       if (r.estado === "VIGENTE") { if (r.estado_admin === "ANULADA") conciliacion = "FACTURA_ANULADA_CON_RETENCION"; else if (s === "?" || s == null) conciliacion = "SALDO_NO_DISPONIBLE"; else if ((vig.get(Number(r.factura_id)) ?? new Decimal(0)).gt(D(s))) conciliacion = "RETENCION_EXCEDE_SALDO_ACTUAL"; }
-      return { id: Number(r.id), facturaId: Number(r.factura_id), proveedorId: Number(r.proveedor_id), nit: String(r.proveedor_nit), tipo: String(r.tipo), configVersion: Number(r.config_version), baseImporte: String(r.base_importe), porcentaje: String(r.porcentaje), monto: String(r.monto), bruto: String(r.bruto), neto: String(r.neto), constancia: String(r.constancia), estado: String(r.estado), saldoCxp: s ?? null, conciliacion };
+      return { id: Number(r.id), facturaId: Number(r.factura_id), proveedorId: Number(r.proveedor_id), nit: String(r.proveedor_nit), tipo: String(r.tipo), configVersion: Number(r.config_version), baseImporte: String(r.base_importe), porcentaje: String(r.porcentaje), monto: String(r.monto), bruto: String(r.bruto), neto: String(r.neto), constancia: String(r.constancia), estado: String(r.estado), saldoCxp: s ?? null, conciliacion, asentada: Number(r.asentada) === 1, eventoId: r.evento_id == null ? null : Number(r.evento_id), reversoEventoId: r.reverso_evento_id == null ? null : Number(r.reverso_evento_id) };
     });
-    return { aviso: `Laboratorio: tasas SINTÉTICAS capturadas por la entidad; no hay agente de retención ni tasa real determinados. ${LEYENDA_CONSTANCIA_RET} No genera asientos ni modifica la factura de CxP.`,
+    const cb = await contabCfgTx(c, empresaId, ambito.entidadId);
+    const [my] = await c.query<RowDataPacket[]>("SELECT CAST(COALESCE(SUM(d.haber-d.debe),0) AS CHAR) s FROM cont_asiento_detalle d JOIN cont_cuentas_rol r ON r.empresa_id=d.empresa_id AND r.entidad_id=d.entidad_id AND r.cuenta_id=d.cuenta_id AND r.rol='RETENCIONES_PROVEEDOR_POR_PAGAR' WHERE d.empresa_id=? AND d.entidad_id=?", [empresaId, ambito.entidadId]);
+    const asentadasVig = rt.filter(r => r.estado === "VIGENTE" && Number(r.asentada) === 1).reduce((a, r) => a.plus(D(r.monto)), new Decimal(0));
+    const contab = { habilitada: !!cb?.habilitada, version: cb?.version ?? 0, obligacionRetencionesMayor: D(my[0].s).toFixed(2), retencionesAsentadasVigentes: asentadasVig.toFixed(2), conciliado: D(my[0].s).eq(asentadasVig) };
+    return { contab, aviso: `Laboratorio: tasas SINTÉTICAS capturadas por la entidad; no hay agente de retención ni tasa real determinados. ${LEYENDA_CONSTANCIA_RET} Sin la alternativa contable habilitada (SINTÉTICA, pendiente de aprobación) no genera asientos ni modifica el saldo de CxP.`,
       entidad: { habilitado: Number(en[0]?.habilitado ?? 0) === 1, fuente: en[0]?.fuente ?? null }, configuraciones: cfg.map(x => ({ id: Number(x.id), tipo: String(x.tipo), version: Number(x.version), porcentaje: String(x.porcentaje), base: String(x.base), montoMinimo: String(x.minimo), desde: String(x.desde), hasta: x.hasta ?? null, fuente: String(x.fuente), estado: String(x.estado) })),
       retenciones, resumen: { vigentes: retenciones.filter(x => x.estado === "VIGENTE").length, totalRetenido: retenciones.filter(x => x.estado === "VIGENTE").reduce((a, x) => a.plus(D(x.monto)), new Decimal(0)).toFixed(2), conDiferencia: retenciones.filter(x => x.conciliacion !== "OK").length } };
   });

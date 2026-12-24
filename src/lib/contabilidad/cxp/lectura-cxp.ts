@@ -33,13 +33,17 @@ export const monedaCxpSql = (lab: boolean) => lab ? "COALESCE(m.moneda,'SIN_MONE
  * Notas de crédito vigentes del proveedor aplicadas a la factura `x`. Independiente de la bandera de anticipos: depende solo de que la tabla exista
  * (se verifica una vez por proceso con `precalentarNotasCredito`, que cada entrada de lectura llama antes de armar el SQL). Las notas son siempre GTQ.
  */
-let ncDisponible: boolean | null = null;
+let ncDisponible: boolean | null = null, retDisponible = false;
 export async function precalentarNotasCredito(): Promise<void> {
   if (ncDisponible !== null) return;
   try { const [r] = await getPool().query<RowDataPacket[]>("SELECT 1 FROM information_schema.tables WHERE table_schema = DATABASE() AND table_name = 'cxp_nota_credito_lab' LIMIT 1"); ncDisponible = r.length > 0; }
   catch { ncDisponible = false; }
+  // CIERRE-05 P0-C (C10): retenciones en compras asentadas por la alternativa contable sintética (tabla y columna `asentada`).
+  try { const [r] = await getPool().query<RowDataPacket[]>("SELECT 1 FROM information_schema.columns WHERE table_schema = DATABASE() AND table_name = 'cont_retc_lab' AND column_name = 'asentada' LIMIT 1"); retDisponible = r.length > 0; }
+  catch { retDisponible = false; }
 }
-export const creditoCxpSql = (_lab: boolean) => ncDisponible ? "COALESCE((SELECT SUM(n.monto) FROM cxp_nota_credito_lab n WHERE n.empresa_id=x.empresa_id AND n.entidad_id=x.entidad_id AND n.factura_id=x.id AND n.reversado_en IS NULL),0)" : '0';
+const retencionCxpSql = () => retDisponible ? "COALESCE((SELECT SUM(r.monto_retenido) FROM cont_retc_lab r WHERE r.empresa_id=x.empresa_id AND r.entidad_id=x.entidad_id AND r.factura_id=x.id AND r.estado='VIGENTE' AND r.asentada=1),0)" : '0';
+export const creditoCxpSql = (_lab: boolean) => `(${ncDisponible ? "COALESCE((SELECT SUM(n.monto) FROM cxp_nota_credito_lab n WHERE n.empresa_id=x.empresa_id AND n.entidad_id=x.entidad_id AND n.factura_id=x.id AND n.reversado_en IS NULL),0)" : '0'} + ${retencionCxpSql()})`;
 export const anticipoCxpSql = (lab: boolean) => lab ? "COALESCE((SELECT SUM(a.monto) FROM cxp_anticipo_aplicacion_lab a WHERE a.empresa_id=x.empresa_id AND a.entidad_id=x.entidad_id AND a.factura_id=x.id AND a.moneda=m.moneda AND a.reversado_en IS NULL),0)" : '0';
 
 /**

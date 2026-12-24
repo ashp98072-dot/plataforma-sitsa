@@ -5470,6 +5470,70 @@ describe.skipIf(!habilitado)("MIL-CONSOL-01 E: recorridos de negocio sobre el es
     await expect(b.pool.query("UPDATE cont_retc_config_lab SET porcentaje=50 WHERE id=?", [v1.configId])).rejects.toBeTruthy(); await expect(b.pool.query("DELETE FROM cont_retc_hist_lab WHERE id>0")).rejects.toBeTruthy();
   }, 180000);
 
+  it("C10 (MIL-ACEL-CIERRE-05): retenciones en compras con alternativa contable SINTÉTICA — asiento y auxiliar coordinados en una transacción, pago neto, nota de crédito, anulación, concurrencia con pagos, reverso autorizado y conciliación con el Mayor", async () => {
+    const T = await import("@/lib/contabilidad/controles-lab/retenciones-compras-lab"), PG = await import("@/lib/contabilidad/cxp/pagos"), EC = await import("@/lib/contabilidad/cxp/estado-cuenta");
+    const CA92c = { entidadId: 10, usuarioId: 92, admin: false }, CA93c = { entidadId: 10, usuarioId: 93, admin: false }, CBc = { entidadId: 11, usuarioId: 91, admin: false };
+    const cod = async (p: Promise<unknown>) => { const e = await p.then(() => null, x => x); expect(e).not.toBeNull(); return (e as { codigo?: string }).codigo; };
+    const sr = async (rol: string, signo: 1 | -1) => Math.round(signo * Number((await q("SELECT COALESCE(SUM(d.debe-d.haber),0) s FROM cont_asiento_detalle d JOIN cont_cuentas_rol r ON r.empresa_id=d.empresa_id AND r.entidad_id=d.entidad_id AND r.cuenta_id=d.cuenta_id AND r.rol=? WHERE d.empresa_id=1 AND d.entidad_id=10", [rol]))[0].s) * 100) / 100;
+    const saldoF = async (fid: number) => { const r = await EC.obtenerEstadoCuentaCxp(1, 10, { proveedorId: 5, incluirPagadas: true, incluirAnuladas: true, moneda: "GTQ", page: 1, pageSize: 500 }, { verPagos: false, verFiscal: false }); return r.filas.find(x => x.facturaId === fid)!.saldo; };
+    const fac = async (num: string) => { const f = await registrarFactura(1, 10, actor, { proveedorId: 5, serie: "RC5", numero: num, fechaDocumento: "2026-12-20", fechaVencimiento: "2027-02-10", baseNeto: "892.86", ivaMonto: "107.14" }); await registrarMonedaFacturaCxpLab(1, 10, actor, f.factura.id, "GTQ"); await contabilizarObligacionCxp(1, CA, { facturaId: f.factura.id, sinRecepcion: true } as never); return f.factura.id as number; };
+    const reg = (fid: number, k: string, fecha: string | null = "2026-12-22", a = CA) => T.registrarRetencionRetLab(1, a, { facturaId: fid, tipo: "IVA", clave: k, ...(fecha ? { fecha } : {}) });
+    const pagar = (fid: number, monto: string, k: string) => PG.registrarPago(1, 10, actor, { proveedorId: 5, fechaPago: "2026-12-23", medioPago: "Transferencia", referencia: k, claveIdempotencia: k, aplicaciones: [{ facturaId: fid, monto }] });
+    const nEv = async () => conteo("cont_eventos", "tipo_evento LIKE 'RETC\\_ASIENTO\\_V%'");
+    const g1 = await fac("101"), g2 = await fac("102"), g3 = await fac("103"), g4 = await fac("104"), g5 = await fac("105");
+
+    // 0) deshabilitada por defecto: registrar NO asienta ni toca el auxiliar (comportamiento original)
+    const rOff = await reg(g5, "ret5-clave-off-0001", null);
+    expect(rOff).toMatchObject({ asentada: false, eventoId: null, monto: "10.71" }); expect(await saldoF(g5)).toBe("1000.00"); expect(await nEv()).toBe(0);
+    // 1) habilitar: aprobación B1, roles y regla sintética versionada
+    expect(await cod(T.configurarContabRetLab(1, CA93c, { accion: "HABILITAR" }))).toBeTruthy();
+    expect(await cod(T.configurarContabRetLab(1, CA92c, { accion: "HABILITAR" }))).toBe("ROL_SIN_CUENTA");
+    const ctaRet = Number((await b.pool.query<ResultSetHeader>("INSERT INTO cont_cuentas(empresa_id,entidad_id,codigo,nombre,tipo) VALUES (1,10,'2305','Retenciones a proveedores por pagar (sintética)','Pasivo')"))[0].insertId);
+    await b.pool.query("INSERT INTO cont_cuentas_rol(empresa_id,entidad_id,rol,cuenta_id) VALUES (1,10,'RETENCIONES_PROVEEDOR_POR_PAGAR',?)", [ctaRet]);
+    expect(await T.configurarContabRetLab(1, CA92c, { accion: "HABILITAR" })).toMatchObject({ habilitada: true, version: 1, repetido: false });
+    expect(await cod(T.configurarContabRetLab(1, CBc, { accion: "HABILITAR" }))).toBe("AGENTE_NO_HABILITADO");   // aislamiento por entidad
+    // 2) fecha obligatoria y todo-o-nada
+    const ret0 = await conteo("cont_retc_lab"), as0 = await conteo("cont_asientos", "entidad_id=10");
+    expect(await cod(reg(g1, "ret5-clave-sinfecha1", null))).toBe("FECHA_REQUERIDA");
+    expect(await cod(reg(g1, "ret5-clave-fechamala", "2026-02-31"))).toBe("CAMPO_INVALIDO");
+    expect(await conteo("cont_retc_lab")).toBe(ret0); expect(await conteo("cont_asientos", "entidad_id=10")).toBe(as0);
+    // 3) registro asentado: Dr PROVEEDORES / Cr RETENCIONES, auxiliar reducido en el mismo importe, constancia interna
+    const prov0 = await sr("PROVEEDORES", -1), ret0m = await sr("RETENCIONES_PROVEEDOR_POR_PAGAR", -1);
+    const r1 = await reg(g1, "ret5-clave-0000001"); expect(r1).toMatchObject({ asentada: true, monto: "10.71", repetido: false }); expect(r1.eventoId).toBeGreaterThan(0);
+    expect((await reg(g1, "ret5-clave-0000001")).repetido).toBe(true); expect(await nEv()).toBe(1);
+    expect(await sr("PROVEEDORES", -1)).toBe(Math.round((prov0 - 10.71) * 100) / 100); expect(await sr("RETENCIONES_PROVEEDOR_POR_PAGAR", -1)).toBe(Math.round((ret0m + 10.71) * 100) / 100);
+    expect(await saldoF(g1)).toBe("989.29");
+    // 4) pago NETO: no se puede pagar el bruto; el neto salda la factura
+    expect(await cod(pagar(g1, "1000.00", "pg5-bruto-000001"))).toBe("SOBREAPLICACION");
+    await pagar(g1, "989.29", "pg5-neto-0000001"); expect(await saldoF(g1)).toBe("0.00");
+    // 5) nota de crédito y anulación respetan la retención
+    await habilitarOp10b(1, CA, "CXP_NOTA_CREDITO_DIRECTA", true);
+    await reg(g2, "ret5-clave-0000002");
+    expect(await cod(registrarNotaCreditoCxp(1, CA, { facturaId: g2, fecha: "2026-12-23", monto: "995.00", serie: "NC", numero: "RC5-1", motivo: "Excede neto", claveIdempotencia: clave("ncrc5a") }))).toBeTruthy();
+    await registrarNotaCreditoCxp(1, CA, { facturaId: g2, fecha: "2026-12-23", monto: "500.00", serie: "NC", numero: "RC5-2", motivo: "Descuento", claveIdempotencia: clave("ncrc5b") });
+    expect(await saldoF(g2)).toBe("489.29");
+    await reg(g4, "ret5-clave-0000004"); expect(await cod(anularFactura(1, 10, g4, actor, "Anulación con retención asentada"))).toBe("TIENE_PAGOS");
+    // 6) retención vs pago simultáneos sobre la misma factura: exactamente uno gana y el saldo nunca queda negativo
+    const sim = await Promise.allSettled([reg(g3, "ret5-clave-0000003"), pagar(g3, "995.00", "pg5-simul-000001")]);
+    expect(sim.filter(x => x.status === "fulfilled")).toHaveLength(1); expect(["5.00", "989.29"]).toContain(await saldoF(g3));
+    // 7) reverso AUTORIZADO: otra persona, fecha obligatoria, contra-asiento exacto, idempotente; el saldo vuelve a exponerse
+    expect(await cod(T.reversarRetencionRetLab(1, CA, { retencionId: r1.retencionId, motivo: "Corrección sintética", fecha: "2026-12-24" }))).toBe("SEGREGACION_FUNCIONES");
+    expect(await cod(T.reversarRetencionRetLab(1, CA92c, { retencionId: r1.retencionId, motivo: "Corrección sintética" }))).toBe("CAMPO_INVALIDO");
+    const ev1 = await nEv(), r1r = await T.reversarRetencionRetLab(1, CA92c, { retencionId: r1.retencionId, motivo: "Corrección sintética", fecha: "2026-12-24" });
+    expect(r1r.repetido).toBe(false); expect(r1r.reversoEventoId).toBeGreaterThan(0); expect((await T.reversarRetencionRetLab(1, CA92c, { retencionId: r1.retencionId, motivo: "Corrección sintética", fecha: "2026-12-24" })).repetido).toBe(true);
+    expect(await saldoF(g1)).toBe("10.71"); expect(await nEv()).toBe(ev1);   // el reverso es un evento REVERSO, no otro RETC_ASIENTO
+    await expect(b.pool.query("UPDATE cont_retc_lab SET evento_id=999999 WHERE id=?", [r1.retencionId])).rejects.toBeTruthy();
+    // 8) conciliación: obligación de retenciones del Mayor = retenciones asentadas vigentes; auxiliar de CxP = Mayor de Proveedores en los efectos
+    const lst = await T.listarRetLab(1, CA); expect(lst.contab).toMatchObject({ habilitada: true, version: 1, conciliado: true });
+    expect(Number(lst.contab.obligacionRetencionesMayor)).toBe(Number(lst.contab.retencionesAsentadasVigentes));
+    expect(lst.retenciones.filter(x => x.estado === "VIGENTE" && x.asentada).every(x => x.conciliacion === "OK")).toBe(true);
+    // 9) deshabilitar solo afecta a las nuevas: no asienta ni reduce el auxiliar
+    await T.configurarContabRetLab(1, CA92c, { accion: "DESHABILITAR", motivo: "Fin de la prueba C10" });
+    const saldoAntes = await saldoF(g2), evAntes = await nEv(); const g6 = await fac("106"); const rNo = await reg(g6, "ret5-clave-0000006");
+    expect(rNo.asentada).toBe(false); expect(await saldoF(g6)).toBe("1000.00"); expect(await nEv()).toBe(evAntes); expect(await saldoF(g2)).toBe(saldoAntes);
+    expect((await T.listarRetLab(1, CA)).contab.conciliado).toBe(true);
+  }, 180000);
+
   it("P0-A (MIL-ACEL-CIERRE-05): gastos operativos — pertenencia a la entidad fiscal (asociación autorizada y distribución), evidencia de ejecución, origen anulado, vínculo CxP no declarado en ambos órdenes, concurrencia, rollback y Mayor", async () => {
     const G = await import("@/lib/contabilidad/gastos-operativos/gastos-op-lab");
     const CA92g = { entidadId: 10, usuarioId: 92, admin: false }, CBg = { entidadId: 11, usuarioId: 91, admin: false }, CB92 = { entidadId: 11, usuarioId: 92, admin: false };

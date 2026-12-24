@@ -25,7 +25,7 @@ import { asociarOrigenDimensionLab, cambiarEstadoDimensionLab, crearDimensionLab
 import { csvRentabilidad, rentabilidadLab, xlsxRentabilidad } from "@/lib/contabilidad/rentabilidad/rentabilidad-lab";
 import { autorizarEntregaFdlLab, autorizarReintegroFdlLab, configurarFdlLab, liquidarFdlLab, listarFdlLab, registrarRespaldoFdlLab, reversarLiquidacionFdlLab, solicitarEntregaFdlLab } from "@/lib/contabilidad/fondos-liquidacion/fondos-liq-lab";
 import { proponerAsociacionOrigenGopLab, resolverAsociacionOrigenGopLab, registrarEvidenciaGopLab, autorizarOperacionGopLab, cambiarEstadoConfigGopLab, confirmarEventoGopLab, contabilizarOperacionGopLab, crearConfigGopLab, huellaGopParaAutorizar, editarConfigGopLab, listarGopLab, reversarOperacionGopLab, solicitarOperacionGopLab } from "@/lib/contabilidad/gastos-operativos/gastos-op-lab";
-import { activarConfigRetLab, configurarEntidadRetLab, constanciaRetLab, crearConfigRetLab, listarRetLab, previsualizarRetencionRetLab, registrarRetencionRetLab, reversarRetencionRetLab } from "@/lib/contabilidad/controles-lab/retenciones-compras-lab";
+import { activarConfigRetLab, configurarContabRetLab, configurarEntidadRetLab, constanciaRetLab, crearConfigRetLab, listarRetLab, previsualizarRetencionRetLab, registrarRetencionRetLab, reversarRetencionRetLab } from "@/lib/contabilidad/controles-lab/retenciones-compras-lab";
 import { conciliarCombustibleReal, csvCombustibleReal, normalizarFiltrosCombReal, xlsxCombustibleReal } from "@/lib/contabilidad/controles-lab/combustible-real-lab";
 import { anularEnlaceCombLab, configurarToleranciasCombLab, enlazarFacturaCombLab, listarCombLab, registrarConsumoCombLab } from "@/lib/contabilidad/controles-lab/combustible-lab";
 import { agregarDocumentoOblLab, avanzarExpedienteOblLab, consultaPendienteOblLab, crearExpedienteOblLab, crearTipoOblLab, csvOblLab, listarOblLab } from "@/lib/contabilidad/controles-lab/obligaciones-lab";
@@ -230,6 +230,7 @@ async function operacionesHttpUna(req: Request, slug: string, ruta: string[]): P
       if (b === "entidad" && m === "POST") return json(await configurarEntidadRetLab(e, ambito, await cuerpo(req) as never));
       if (b === "config" && m === "POST") return json(await crearConfigRetLab(e, ambito, await cuerpo(req)), 201);
       if (b === "config-activar" && m === "POST") return json(await activarConfigRetLab(e, ambito, await cuerpo(req) as never));
+      if (b === "contab" && m === "POST") return json(await configurarContabRetLab(e, ambito, await cuerpo(req) as never));
       if (b === "calcular" && m === "POST") return json(await previsualizarRetencionRetLab(e, ambito, await cuerpo(req) as never));
       if (b === "registrar" && m === "POST") return json(await registrarRetencionRetLab(e, ambito, await cuerpo(req) as never), 201);
       if (b === "reversar" && m === "POST") return json(await reversarRetencionRetLab(e, ambito, await cuerpo(req) as never));
