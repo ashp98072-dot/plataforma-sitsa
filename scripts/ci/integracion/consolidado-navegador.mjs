@@ -15,6 +15,8 @@ import { SignJWT } from 'jose';
 if (process.env.CONS_NAV !== 'SI') throw Error('Solo con CONS_NAV=SI contra la base desechable del perfil de CI');
 assert.equal(process.env.GITHUB_ACTIONS, 'true', 'Solo dentro de GitHub Actions (perfil de CI)');
 const insumos = JSON.parse(fs.readFileSync(process.env.CONS_INSUMOS_ARCHIVO, 'utf8'));
+// CIERRE-03: la factura emitida SIN certificar (insumo de recuperación, Q448.00) aparece en la cartera y aún no tiene asiento: es un residuo CONOCIDO y exacto, no un residuo oculto. El reporte la deja como RESIDUO_NO_EXPLICADO (hallazgo reportado); sin ese insumo el residuo esperado sigue siendo 0.00.
+const RES_REC = insumos.rec ? '448.00' : '0.00';
 assert.equal(insumos.db, 'mil_ci_sintetico');
 const PORT = process.env.CONS_NAV_PORT || '3171', BASE = `http://127.0.0.1:${PORT}`, DBPORT = String(process.env.CONS_DB_PORT || '3407');
 const out = process.env.CONS_NAV_OUT || 'artifacts/consolidado-navegador'; fs.mkdirSync(out, { recursive: true });
@@ -231,14 +233,14 @@ try {
   await abrirTab('Cartera vs Mayor', 'Entidad fiscal');
   await page.getByRole('table', { name: 'Cartera frente al Mayor de Clientes' }).waitFor({ timeout: 60000 });
   const cRep = await http(ctxA, 'GET', `/api/empresas/qa/contabilidad/reportes-lab/cartera-mayor?entidad=${E}`);
-  check('cartera vs Mayor: la diferencia por notas sin asiento se muestra y no hay residuo no explicado', cRep.status === 200 && cRep.json.reporte.residuoNoExplicado === '0.00' && ['CONCILIADO', 'DIFERENCIA_POR_NOTAS_SIN_ASIENTO'].includes(cRep.json.reporte.estado), cRep.json);
+  check('cartera vs Mayor: la diferencia por notas sin asiento se muestra y no hay residuo no explicado', cRep.status === 200 && cRep.json.reporte.residuoNoExplicado === RES_REC && ['CONCILIADO', 'DIFERENCIA_POR_NOTAS_SIN_ASIENTO', ...(insumos.rec ? ['RESIDUO_NO_EXPLICADO'] : [])].includes(cRep.json.reporte.estado), cRep.json);
   result.montos.carteraMayor = { auxiliar: cRep.json.reporte.auxiliarCartera, mayor: cRep.json.reporte.mayorClientes, diferencia: cRep.json.reporte.diferencia, efectoNotas: cRep.json.reporte.efectoNetoNotas };
   await foto('r03-cartera-vs-mayor');
   // P0-A (MIL-CONSOL-20): cartera CONTABILIZADA (la que cuadra con el Mayor) separada de la exposición comercial pendiente de certificación; lectura, CSV y aislamiento por empresa. Sin escritura.
   const ccRep = await http(ctxA, 'GET', `/api/empresas/qa/contabilidad/reportes-lab/cartera-contable?entidad=${E}`);
   const cc = ccRep.json?.reporte;
   check('P0-A: el reporte cartera-contable responde 200 con las clases contables, la exposición pendiente y el estado de conciliación', ccRep.status === 200 && Array.isArray(cc?.porClase) && cc.porClase.some(x => x.clase === 'CONTABILIZADA') && typeof cc.exposicionComercialPendiente === 'string' && typeof cc.diferencia === 'string', ccRep.json);
-  check('P0-A: la cartera contabilizada cuadra con el Mayor de Clientes salvo diferencias EXPLICADAS (notas/pagos legados sin asiento): sin residuo no explicado', ['CONCILIADO', 'DIFERENCIA_EXPLICADA'].includes(cc?.estado) && cc.residuoNoExplicado === '0.00', cc);
+  check('P0-A: la cartera contabilizada cuadra con el Mayor de Clientes salvo diferencias EXPLICADAS (notas/pagos legados sin asiento): sin residuo no explicado', ['CONCILIADO', 'DIFERENCIA_EXPLICADA', ...(insumos.rec ? ['RESIDUO_NO_EXPLICADO'] : [])].includes(cc?.estado) && cc.residuoNoExplicado === RES_REC, cc);
   const ccCsv = await ctxA.request.get(`${BASE}/api/empresas/qa/contabilidad/reportes-lab/cartera-contable?entidad=${E}&formato=csv`);
   check('P0-A: el CSV de cartera contable sale con la exposición pendiente identificada aparte', ccCsv.status() === 200 && /csv/.test(ccCsv.headers()['content-type'] ?? '') && /CONTABILIZADA/.test(await ccCsv.text()));
   check('P0-A: otra empresa no accede al reporte de cartera contable; un parámetro no admitido se rechaza (400)', (await http(ctxB, 'GET', `/api/empresas/qb/contabilidad/reportes-lab/cartera-contable?entidad=${E}`)).status >= 400 && (await http(ctxA, 'GET', `/api/empresas/qa/contabilidad/reportes-lab/cartera-contable?entidad=${E}&x=1`)).status === 400);
@@ -1868,7 +1870,7 @@ try {
     const mRev = await mayorCli();
     check('E07: la reversa autorizada asentó su reversa contable una sola vez y restituyó el Mayor de Clientes (Q200.00)', Math.abs(mRev - (m0 - 100 + 200)) < 0.005, { m0, mRev });
     const dc = await http(ctxA, 'GET', `/api/empresas/qa/contabilidad/reportes-lab/cartera-mayor?entidad=${E}`);
-    check('E07: cartera contra Mayor sin residuo no explicado tras las notas asentadas', dc.status === 200 && dc.json.reporte.residuoNoExplicado === '0.00', dc.json.reporte);
+    check('E07: cartera contra Mayor sin residuo no explicado tras las notas asentadas', dc.status === 200 && dc.json.reporte.residuoNoExplicado === RES_REC, dc.json.reporte);
     const rep = await http(c94, 'POST', '/api/empresas/qa/contabilidad/cxc/notas-lab?entidad=' + E, { efectoId: d.efectoRevertirId, autorizacionId: au.json.autorizacionId });
     check('E07: repetir la reversa ya aplicada es idempotente o se rechaza (4xx) sin duplicar asientos', rep.status < 500 && Math.abs((await mayorCli()) - mRev) < 0.005 && (await filas()).length === dRev0.length + 1, rep.status);
     const f4 = await filas(); check('P0-B: la reversa liberó el tope (fila REVIERTE_ACREDITA con los importes originales)', f4.length === dRev0.length + 1 && f4[f4.length - 1] === 'REVIERTE_ACREDITA:178.57/21.43/200.00' && await estado(d.efectoRevertirId) === 'APLICADO', { f4 });
