@@ -2302,7 +2302,8 @@ try {
     const [sr] = await root.query("SELECT id FROM flota_servicios WHERE empresa_id=1 AND vehiculo_id=? ORDER BY id DESC LIMIT 1", [vr[0].id]);
     await pg.getByTestId('gop-op-origen-id').fill(String(sr[0].id));
     await pg.getByTestId('gop-solicitar').click(); const op = pg.getByTestId('gop-operacion').filter({ hasText: 'FLOTA_SERVICIO' }); await op.waitFor({ timeout: 60000 });
-    check('CIERRE-04 P0-B: el importe de la operación sale del servicio de Flota (120.00), no de un texto escrito', /120\.00/.test(await op.innerText()) && veh !== undefined);
+    const [[dbOp]] = await root.query("SELECT CAST(monto AS CHAR) monto, origen_ref, origen_id FROM cont_gop_operacion_lab WHERE origen_tipo='FLOTA_SERVICIO' AND origen_id=?", [sr[0].id]); const txtOp = await op.first().innerText();
+    check('CIERRE-04 P0-B: el importe de la operación sale del servicio de Flota (120.00), no de un texto escrito', /120\.00/.test(await op.innerText()) && veh !== undefined, { dbOp, txtOp });
     check('CIERRE-03 J06/Q02: registrar la operación NO genera evento ni asiento', /SOLICITADA/.test(await op.innerText()) && await cnt('cont_asientos') === as0 && await cnt('cont_eventos') === ev0, { as0 });
     await op.getByTestId('gop-autorizar').click();
     await pg.getByText(/segregaci|Quien solicita/i).first().waitFor({ timeout: 60000 });
