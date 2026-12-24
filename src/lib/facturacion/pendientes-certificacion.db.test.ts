@@ -421,4 +421,31 @@ describe.skipIf(!habilitado)("MIL-CONSOL-20 P0-A: pendientes de certificación, 
       } finally { delete process.env.MIL_CXC_PERFIL_RESTRINGIDO_LAB; await c.query("RENAME TABLE fel_documentos_oculta TO fel_documentos"); }
     } finally { c.release(); }
   });
+
+  it("12. CIERRE-03 P0-A: la recuperación desde Contabilidad/Operaciones exige B1 de gestión en la entidad de la factura, no cruza entidades ni empresas, sin servicio responde NO_DISPONIBLE, y certifica y contabiliza UNA vez (idempotente por clave)", async () => {
+    const { recuperarCertificacionLab, consultarRecuperacionLab } = await import("@/lib/contabilidad/operaciones/recuperacion-lab");
+    const { registrarServicioRecuperacionCertificacion } = await import("./servicio-recuperacion-certificacion");
+    const ambito = { entidadId: entidad, usuarioId: usuario, admin: false }, sinB1 = { entidadId: entidad, usuarioId: otroUsuario, admin: false };
+    const f = await facturaEmitida("2026-12-19", false), k = clv("op").slice(0, 30), antesMayor = await mayor();
+    registrarServicioRecuperacionCertificacion(null);
+    await expect(recuperarCertificacionLab(empresa, ambito, { facturaId: f.facturaId, clave: k })).rejects.toMatchObject({ codigo: "NO_DISPONIBLE" });
+    expect(await consultarRecuperacionLab(empresa, ambito, f.facturaId)).toMatchObject({ disponible: false });
+    registrarServicioRecuperacionCertificacion(felCon(new MockFelProvider({ certificar: "CERTIFICA" })) as never);
+    try {
+      expect(await consultarRecuperacionLab(empresa, ambito, f.facturaId)).toMatchObject({ disponible: true, clase: "PENDIENTE_CERTIFICACION" });
+      await expect(recuperarCertificacionLab(empresa, sinB1, { facturaId: f.facturaId, clave: k })).rejects.toBeTruthy();                       // sin B1 de gestión
+      await expect(consultarRecuperacionLab(empresa, sinB1, f.facturaId)).rejects.toBeTruthy();
+      const otraEntidad = await fx.entidad(empresa);
+      await expect(recuperarCertificacionLab(empresa, { entidadId: otraEntidad, usuarioId: usuario, admin: false }, { facturaId: f.facturaId, clave: k })).rejects.toBeTruthy();   // otra entidad
+      await expect(recuperarCertificacionLab(empresa + 999, ambito, { facturaId: f.facturaId, clave: k })).rejects.toBeTruthy();                // otra empresa
+      await expect(recuperarCertificacionLab(empresa, ambito, { facturaId: f.facturaId })).rejects.toMatchObject({ codigo: "CLAVE_INVALIDA" });
+      expect(await clase(f.facturaId)).toBe("PENDIENTE_CERTIFICACION");                                                                          // los rechazos no escribieron nada
+      expect(await recuperarCertificacionLab(empresa, ambito, { facturaId: f.facturaId, clave: k })).toMatchObject({ estado: "RECUPERADA", documentoEstado: "CERTIFICADO" });
+      expect(await clase(f.facturaId)).toBe("CONTABILIZADA");
+      expect(await recuperarCertificacionLab(empresa, ambito, { facturaId: f.facturaId, clave: k })).toMatchObject({ estado: "YA_CONTABILIZADA" });
+      expect(await conteo("cont_eventos", "factura_id=? AND tipo_evento='FACTURA_EMITIDA'", [f.facturaId])).toBe(1);
+      expect(+(await mayor() - antesMayor).toFixed(2)).toBe(1120);
+      expect((await conc()).residuoNoExplicado).toBe("0.00");
+    } finally { registrarServicioRecuperacionCertificacion(null); }
+  });
 });

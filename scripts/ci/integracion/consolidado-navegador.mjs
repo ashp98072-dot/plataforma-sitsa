@@ -2242,6 +2242,44 @@ try {
     await ctxAdm.close();
   });
 
+  // MIL-ACEL-CIERRE-03 P0-A: recuperación de certificación desde Contabilidad/Operaciones (certificador SIMULADO; Facturación no participa)
+  if (insumos.rec) await enSeccion('CIERRE-03 recuperación', async () => {
+    const RO = '/api/empresas/qa/contabilidad/operaciones';
+    const cnt = async (t, w = '1=1') => Number((await qd(`SELECT COUNT(*) n FROM ${t} WHERE ${w}`))[0].n);
+    const ctxAdm = await browser.newContext(); await ctxAdm.addCookies([{ name: 'sitsa_session', value: await new SignJWT({ id: 91, username: 'u91', sessionId: crypto.randomUUID(), rol: 'Admin', accesoTodas: true, empresaId: 1, empresaSlug: 'qa', empresaNombre: 'Empresa sintética', authAt: now, lastActivityAt: now }).setProtectedHeader({ alg: 'HS256' }).setIssuedAt(now).setExpirationTime(now + 3600).sign(new TextEncoder().encode(secret)), url: BASE }]);
+    const pg = await ctxAdm.newPage(), fid = insumos.rec.factura;
+    const ctx93 = await browser.newContext(); await ctx93.addCookies([{ name: 'sitsa_session', value: await token(93, 'u93', 1, 'qa'), url: BASE }]);
+    await asegurar('/e/qa/contabilidad/operaciones'); await pg.goto(`${BASE}/e/qa/contabilidad/operaciones`, { waitUntil: 'domcontentloaded', timeout: T });
+    await pg.getByLabel('Entidad fiscal').selectOption(String(E)); await pg.getByRole('tab', { name: 'Recuperar certificación' }).click({ timeout: 30000 });
+    await pg.getByTestId('rcp-aviso').waitFor({ timeout: 60000 });
+    const ev0 = await cnt('cont_eventos', `factura_id=${fid} AND tipo_evento='FACTURA_EMITIDA'`), as0 = await cnt('cont_asientos');
+    await pg.getByTestId('rcp-factura').fill(String(fid)); await pg.getByTestId('rcp-consultar').click(); await pg.getByTestId('rcp-clase').waitFor({ timeout: 60000 });
+    check('CIERRE-03 recuperación: la pantalla muestra la factura emitida SIN certificar como PENDIENTE_CERTIFICACION y sin evento contable', /PENDIENTE_CERTIFICACION/.test(await pg.getByTestId('rcp-clase').innerText()) && ev0 === 0, { ev0 });
+    await pg.getByTestId('rcp-recuperar').click(); await pg.getByTestId('rcp-resultado').waitFor({ timeout: 90000 });
+    check('CIERRE-03 recuperación: la pantalla certifica (simulado) y contabiliza UNA sola vez', /RECUPERADA/.test(await pg.getByTestId('rcp-resultado').innerText()) && await cnt('cont_eventos', `factura_id=${fid} AND tipo_evento='FACTURA_EMITIDA'`) === 1 && await cnt('cont_asientos') === as0 + 1);
+    await pg.getByTestId('rcp-clase').filter({ hasText: 'CONTABILIZADA' }).waitFor({ timeout: 60000 });
+    check('CIERRE-03 recuperación: tras recuperar, la clase es CONTABILIZADA y la acción queda deshabilitada (sin reproceso)', await pg.getByTestId('rcp-recuperar').isDisabled());
+    await foto('cierre03-recuperacion');
+    const rep = await http(ctxA, 'POST', `${RO}/recuperacion-certificacion?entidad=${E}`, { facturaId: fid, clave: 'rec-nav-repeticion-0001' }, { idempotente: true });
+    check('CIERRE-03 recuperación: repetir por HTTP devuelve YA_CONTABILIZADA sin nuevo asiento', rep.status === 200 && rep.json.estado === 'YA_CONTABILIZADA' && await cnt('cont_asientos') === as0 + 1, rep.json);
+    const sinB1 = await http(ctx93, 'POST', `${RO}/recuperacion-certificacion?entidad=${E}`, { facturaId: fid, clave: 'rec-nav-sin-permiso-01' }, { idempotente: true });
+    check('CIERRE-03 recuperación: el usuario sin B1 de gestión es rechazado', [401, 403, 409].includes(sinB1.status) && sinB1.json?.estado == null, sinB1.json);
+    const otra = await http(ctxB, 'POST', `/api/empresas/qb/contabilidad/operaciones/recuperacion-certificacion?entidad=${E}`, { facturaId: fid, clave: 'rec-nav-otra-empresa-1' }, { idempotente: true });
+    check('CIERRE-03 recuperación: otra empresa no puede recuperar ni ver la factura', aislado(otra) || [400, 401, 403, 404, 409].includes(otra.status), otra.json);
+    // C05 integrado: la MISMA interfaz de compra al contado, también desde Compras, Cuentas por pagar y Tesorería (mismo escritor/estado)
+    for (const tab of ['Compras', 'Cuentas por pagar']) {
+      await pg.goto(`${BASE}/e/qa/contabilidad/operaciones`, { waitUntil: 'domcontentloaded', timeout: T });
+      await pg.getByLabel('Entidad fiscal').selectOption(String(E)); await pg.getByRole('tab', { name: tab }).click({ timeout: 30000 });
+      const det = pg.getByTestId(tab === 'Compras' ? 'cc-integrado-compras' : 'cc-integrado-cxp'); await det.waitFor({ timeout: 60000 });
+      await det.locator('summary').click(); await det.getByTestId('cc-aviso').waitFor({ state: 'visible', timeout: 60000 });
+      check(`CIERRE-03 C05: la compra al contado está integrada en «${tab}» con su aviso de laboratorio`, await det.getByTestId('cc-aviso').isVisible());
+    }
+    await pg.goto(`${BASE}/e/qa/contabilidad/tesoreria`, { waitUntil: 'domcontentloaded', timeout: T });
+    await pg.getByLabel('Entidad contable').selectOption(String(E)); await pg.getByRole('tab', { name: 'Compra al contado' }).click({ timeout: 30000 }); await pg.getByTestId('cc-aviso').waitFor({ timeout: 60000 });
+    check('CIERRE-03 C05: la compra al contado está integrada en Tesorería con su aviso de laboratorio', await pg.getByTestId('cc-aviso').isVisible());
+    await ctx93.close(); await ctxAdm.close();
+  });
+
   if (G('contab')) {
   // Recorrido de CIERRE CONTABLE en la base consolidada: precierre desde la pantalla; período vacío y lejano para no alterar el resto de la prueba
   await page.goto(`${BASE}/e/qa/contabilidad/estados`, { waitUntil: 'domcontentloaded', timeout: T });

@@ -240,13 +240,14 @@ describe.skipIf(!habilitado)("MIL-CONSOL-01 E: recorridos de negocio sobre el es
     return id;
   };
   /** Borrador REAL + certificación simulada REAL, SIN emitir (la emisión la ejecuta quien llama). */
-  const facturaCertificada = async (fecha: string, precio = 1000, contado = false) => {
+  const facturaCertificada = async (fecha: string, precio = 1000, contado = false, sinCertificar = false) => {
     const fx = fixtures(b.pool, "real");
     const plan = await fx.plan(1, clienteTms);
     await b.pool.query("UPDATE tms_planes_viaje SET entidad_fiscal_id=10, tarifa_comercial=?, tarifa_moneda_historico='GTQ', ruta_codigo_historico='RUTA-LAB' WHERE id=?", [precio, plan]);
     const c = await crearFactura(actorCobro, { clienteId: cliente, entidadId: 10, ...(contado ? { condicionPago: "CONTADO" as const, cuentaBancariaId: banco } : { condicionPago: "CREDITO" as const }), fechaEmision: fecha, planes: [{ planId: plan, precioIncluyeIva: false }],
       lineas: [{ planIds: [plan], cantidad: 1, descripcion: "Servicio sintético", precioUnitario: precio, clasificacion: "SERVICIO", precioIncluyeIva: false }] });
     expect(c.ok, JSON.stringify(c)).toBe(true); if (!c.ok) throw new Error("sin factura");
+    if (sinCertificar) return c.facturaId;
     const cert = await fel().solicitarCertificacion({ empresaId: 1, usuarioId: 91, usuario: "u91" }, { facturaId: c.facturaId, claveSolicitud: `clave-${c.facturaId}-${Math.random().toString(16).slice(2)}`.padEnd(24, "0") });
     expect(JSON.stringify(cert)).toMatch(/CERTIFICADO/);
     return c.facturaId;
@@ -5044,6 +5045,7 @@ describe.skipIf(!habilitado)("MIL-CONSOL-01 E: recorridos de negocio sobre el es
     if (process.env.CONS_INSUMOS_ARCHIVO) {
       const fs = await import("node:fs"), ins = JSON.parse(fs.readFileSync(process.env.CONS_INSUMOS_ARCHIVO, "utf8"));
       ins.a02 = { borrador: await facturaCertificada("2026-10-19", 300) };
+      { const fr = await facturaCertificada("2026-10-20", 400, false, true); const em = await emitirFactura(actorCobro, fr, { numeroFactura: `F-REC-${++nFac}` }); expect(em.ok, JSON.stringify(em)).toBe(true); ins.rec = { factura: fr }; }   // CIERRE-03: emitida SIN certificar, para la recuperación desde Operaciones (al final: no altera las conciliaciones anteriores)
       fs.writeFileSync(process.env.CONS_INSUMOS_ARCHIVO, JSON.stringify(ins, null, 2));
     }
   }, 120000);

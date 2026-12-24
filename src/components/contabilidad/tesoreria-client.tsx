@@ -1,5 +1,6 @@
 "use client";
 import { useCallback, useEffect, useState } from "react";
+import { CompraContadoPanel } from "./compra-contado-panel";
 import { libroUnicoActivo } from "@/lib/contabilidad/seleccion-libro";
 import { PanelCheques, PanelDesembolsos } from "./tesoreria-pagos";
 import { PanelConciliacion } from "./tesoreria-conciliacion";
@@ -21,7 +22,7 @@ type Chequera = { id: number; cuentaBancariaId: number; serie: string; numeroIni
 type Numero = { id: number; numero: number; estado: string; referencia: string | null; motivo: string | null };
 type Evento = { id: number; objeto: string; objetoId: number; accion: string; anterior: string | null; nuevo: string | null; usuarioId: number; motivo: string | null; creadoEn: string };
 type Politica = { configurada: boolean; numeracionCheque: string | null; voucherPrefijo: string | null; contabilizacion?: string | null; segregacionModo: string; segundaFirmaDesde: string | null; vigenciaChequeDias: number | null; provisional: boolean };
-const TABS = ["Cuentas bancarias", "Chequeras y numeración", "Desembolsos", "Cheques", "Conciliación", "Reportes de cheques", "Libro y comprobantes", "Tránsitos", "Transferencias", "Movimientos bancarios", "Disponibilidad", "Cheques y obligaciones", "Cheques recibidos", "Series y vouchers", "Cheques posfechados", "Formatos de cheque", "Política", "Historial"] as const;
+const TABS = ["Cuentas bancarias", "Chequeras y numeración", "Desembolsos", "Cheques", "Conciliación", "Reportes de cheques", "Libro y comprobantes", "Tránsitos", "Transferencias", "Movimientos bancarios", "Disponibilidad", "Cheques y obligaciones", "Cheques recibidos", "Series y vouchers", "Cheques posfechados", "Formatos de cheque", "Política", "Historial", "Compra al contado"] as const;
 
 export function TesoreriaClient({ slug }: { slug: string }) {
   const [entidades, setEntidades] = useState<Entidad[] | null>(null), [entidad, setEntidad] = useState(""), [error, setError] = useState("");
@@ -70,6 +71,7 @@ function Panel({ base, entidad, raiz, tab, setTab }: { base: string; entidad: st
       {tab === "Cheques y obligaciones" && <PanelChequesObligaciones base={base} q={q} />}
       {tab === "Movimientos bancarios" && <PanelMovimientos base={base} q={q} cuentas={cuentas} />}
       {tab === "Disponibilidad" && <PanelDisponibilidad base={base} q={q} />}
+      {tab === "Compra al contado" && <CompraContadoPanel ctx={{ slug: raiz.split("/")[3] ? decodeURIComponent(raiz.split("/")[3]) : "", entidad, raiz, q: `entidad=${entidad}` }} />}
       {tab === "Transferencias" && <PanelTransferencias base={base} q={q} cuentas={cuentas} />}
       {tab === "Tránsitos" && <PanelTransitos base={base} q={q} cuentas={cuentas} />}
       {tab === "Cheques recibidos" && <PanelChequesRecibidos base={base} q={q} cuentas={cuentas} />}

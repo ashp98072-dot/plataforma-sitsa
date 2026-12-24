@@ -23,6 +23,7 @@ import { archivarPlantillaReporteLab, editarPlantillaReporteLab, ejecutarPlantil
 import { cambiarEstadoCatalogoInventarioLab, catalogoInventarioLab, crearItemInventarioLab, crearUbicacionInventarioLab, definirMetodoInventarioLab, entradaInventarioLab, existenciasInventarioLab, kardexInventarioLab, reversarMovimientoInventarioLab, salidaInventarioLab, trasladoInventarioLab } from "@/lib/contabilidad/inventario/inventario-lab";
 import { asociarOrigenDimensionLab, cambiarEstadoDimensionLab, crearDimensionLab, editarDimensionLab, listarDimensionesLab, retirarOrigenDimensionLab } from "@/lib/contabilidad/dimensiones/dimensiones-lab";
 import { csvRentabilidad, rentabilidadLab, xlsxRentabilidad } from "@/lib/contabilidad/rentabilidad/rentabilidad-lab";
+import { consultarRecuperacionLab, recuperarCertificacionLab } from "@/lib/contabilidad/operaciones/recuperacion-lab";
 import { asociarEstablecimientoFacturaLab, cambiarEstadoEstablecimientoLab, consultarEstablecimientoFacturaLab, crearEstablecimientoLab, editarEstablecimientoLab, listarEstablecimientosLab } from "@/lib/facturacion/establecimientos-lab";
 import { cambiarEstadoRecurrenciaLab, crearRecurrenciaLab, generarBorradorPeriodoLab, ejecutarRecurrenciasLab, planificacionRecurrenciasLab, listarRecurrenciasLab, previsualizarPeriodoLab } from "../facturacion-recurrente-lab";
 import { crearOcLab, huellaOcParaAutorizar, listarOcLab, modificarOcLab, recibirOcLab, transicionarOcLab, vincularFacturaOcLab } from "../ordenes-compra-lab";
@@ -205,6 +206,11 @@ async function operacionesHttpUna(req: Request, slug: string, ruta: string[]): P
       if (b === "estado" && m === "POST") return json(await cambiarEstadoEstablecimientoLab(e, ambito, await cuerpo(req) as never));
       if (b === "factura" && m === "POST") return json(await asociarEstablecimientoFacturaLab(e, ambito, await cuerpo(req) as never));
       if (b === "factura" && m === "GET") return json(await consultarEstablecimientoFacturaLab(e, ambito, Number(new URL(req.url).searchParams.get("facturaId"))));
+    }
+    // MIL-ACEL-CIERRE-03 P0-A: recuperación de certificación desde Contabilidad (certificador SIMULADO inyectado; laboratorio). Facturación no participa.
+    if (a === "recuperacion-certificacion") {
+      if (!b && m === "GET") return json(await consultarRecuperacionLab(e, ambito, new URL(req.url).searchParams.get("facturaId")));
+      if (!b && m === "POST") { const r = await recuperarCertificacionLab(e, ambito, await cuerpo(req)); return json(r, r.estado === "BLOQUEADA" || r.estado === "RECHAZO_DEFINITIVO" ? 409 : r.estado === "PENDIENTE_CONFIRMACION" ? 202 : r.estado === "FALLO_TEMPORAL" ? 503 : 200); }
     }
     if (a === "segregacion" && !b && m === "GET") return json(await diagnosticarSegregacionLab(e, ambito));   // MIL-CONSOL-14 (A14/R03): diagnóstico de solo lectura
     // MIL-CONSOL-15 (A14/A15/R03): políticas SINTÉTICAS versionadas de autorización (solo añaden requisitos; propuesta de laboratorio). El activador lo emite otra persona por A15.
