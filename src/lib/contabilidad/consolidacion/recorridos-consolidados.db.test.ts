@@ -6498,6 +6498,56 @@ describe.skipIf(!habilitado)("MIL-CONSOL-01 E: recorridos de negocio sobre el es
     expect((await listarPoliticasLab(1, CB)).politicas.some(x => x.criterio === "OPERACION")).toBe(false);
   }, 120000);
 
+  it("P0-D (MIL-ACEL-CIERRE-07): cierre ACREDITABLE sobre una entidad sintética LIMPIA (sin residuos heredados) — se acepta sin incidentes, se rechaza ante un incidente financiero real y vuelve a aceptarse al resolverlo; en la entidad con incidentes reales se rechaza", async () => {
+    const PG = await import("@/lib/contabilidad/cxp/pagos");
+    const e = 1, ent = 30, AM = { entidadId: ent, usuarioId: 91, admin: false }, AMt = { empresaId: e, entidadId: ent }, u91 = { id: 91, username: "u91" };
+    const cod = async (p: Promise<unknown>) => { const x = await p.then(() => null, y => y); expect(x, "debía rechazar").not.toBeNull(); return x as { codigo?: string; detalle?: { codigo: string }[] }; };
+    // ── Entidad nueva y vacía: cuentas, ejercicio/período, roles, reglas sintéticas, B1 y proveedor fiscal. Nada heredado de otros recorridos.
+    await q("INSERT INTO cont_entidades (id, empresa_id, codigo, nombre, activa) VALUES (30,1,'L','Entidad L limpia (CIERRE-07)',1)");
+    await q("INSERT INTO cont_control_libro (empresa_id,entidad_id,estado,activado_en) VALUES (1,30,'ACTIVO',NOW())");
+    await q("INSERT INTO cont_fiscal_asignaciones (empresa_id,entidad_id,usuario_id,vigente,actualizado_por,puede_consultar,puede_gestionar,puede_aprobar) VALUES (1,30,91,1,92,1,1,1),(1,30,92,1,92,1,0,1),(1,30,94,1,92,1,1,1)");
+    for (const [cod2, nom, tipo] of [["1101", "Banco L", "Activo"], ["1105", "Tránsito L", "Activo"], ["2101", "Proveedores L", "Pasivo"], ["5101", "Gastos L", "Gasto"], ["2301", "Recepciones por facturar L", "Pasivo"], ["1201", "Clientes L", "Activo"]] as const) await q("INSERT INTO cont_cuentas(empresa_id,entidad_id,codigo,nombre,tipo) VALUES (1,30,?,?,?)", [cod2, nom, tipo]);
+    await q("INSERT INTO cont_ejercicios (empresa_id,entidad_id,codigo,fecha_inicio,fecha_fin,estado,creado_por) VALUES (1,30,'EJ2027','2027-01-01','2027-12-31','CONFIGURADO',91)");
+    const ejId = Number((await q("SELECT id FROM cont_ejercicios WHERE empresa_id=1 AND entidad_id=30"))[0].id);
+    await q("INSERT INTO cont_periodos (empresa_id,entidad_id,ejercicio_id,codigo,orden,fecha_inicio,fecha_fin,estado,creado_por) VALUES (1,30,?,'2027-05',5,'2027-05-01','2027-05-31','ABIERTO',91)", [ejId]);
+    const ids = { g: await cc(AMt, "5101"), pr: await cc(AMt, "2101"), r: await cc(AMt, "2301"), bn: await cc(AMt, "1101"), tr: await cc(AMt, "1105"), cl: await cc(AMt, "1201") };
+    await guardarClasificacion(e, "t", AM, [{ cuentaId: ids.g, grupo: "GASTO", seccion: "Operación", flujoCategoria: "OPERACION" } as never, { cuentaId: ids.pr, grupo: "PASIVO", seccion: "Operación" }, { cuentaId: ids.r, grupo: "PASIVO", seccion: "Operación" }, { cuentaId: ids.bn, grupo: "ACTIVO", seccion: "Corriente", esEfectivo: true }, { cuentaId: ids.tr, grupo: "ACTIVO", seccion: "Corriente" }, { cuentaId: ids.cl, grupo: "ACTIVO", seccion: "Corriente" }]);
+    await configurarRol(e, AM, "GASTOS_OPERATIVOS", ids.g); await configurarRol(e, AM, "PROVEEDORES", ids.pr); await configurarRol(e, AM, "RECEPCIONES_POR_FACTURAR", ids.r); await configurarRol(e, AM, "BANCOS", ids.bn);
+    await sembrarReglasSinteticas(e, AM); for (const t of ["CXP_OBLIGACION_DIRECTA", "CXP_OBLIGACION"]) await habilitarOperacion(e, AM, t, true);
+    await q("INSERT INTO cxp_proveedor_fiscal (empresa_id, entidad_id, proveedor_id, regimen_fiscal, sujeto_isr, activo, creado_por, actualizado_por) VALUES (1,30,5,'GENERAL',0,1,91,91)");
+    const rg = { desde: "2027-05-01", hasta: "2027-05-31" };
+    // ── Recorrido 1 (parcial, sobre la entidad limpia): factura → obligación (asiento) → Proveedores del auxiliar = Mayor
+    const f = await registrarFactura(e, ent, u91, { proveedorId: 5, serie: "L", numero: "1", fechaDocumento: "2027-05-10", fechaVencimiento: "2027-06-10", baseNeto: "892.86", ivaMonto: "107.14" });
+    await registrarMonedaFacturaCxpLab(e, ent, u91, f.factura.id, "GTQ"); await contabilizarObligacionCxp(e, AM, { facturaId: f.factura.id, sinRecepcion: true });
+    const pv0 = await proveedoresVsMayor(e, AM); expect(pv0.estado).toBe("CONCILIADO"); expect(pv0.residuoNoExplicado).toBe("0.00"); expect(pv0.auxiliarCxp).toBe("1000.00"); expect(pv0.mayorProveedores).toBe("1000.00"); expect(pv0.alertaIntegridad).toBe(false);
+    expect([null, "0.00"]).toContain((await diferenciaCarteraMayor(e, AM)).residuoNoExplicado);   // sin cuenta de Clientes ni facturas: nada que conciliar
+    const pd = (await q("SELECT ROUND(COALESCE(SUM(debe)-SUM(haber),0),2) d FROM cont_asiento_detalle WHERE empresa_id=1 AND entidad_id=30"))[0]; expect(Number(pd.d)).toBe(0);
+    expect(await conteo("cont_eventos", "empresa_id=1 AND entidad_id=30 AND asiento_id IS NULL")).toBe(0);
+    const { incidentesCierreAcreditable } = await import("@/lib/contabilidad/cierre-acreditable-lab");
+    expect(await incidentesCierreAcreditable(e, AM)).toEqual([]);
+    // ── Incidente financiero REAL: un pago administrativo sin desembolso ni asiento
+    const adm = (await PG.registrarPago(e, ent, u91, { proveedorId: 5, fechaPago: "2027-05-12", medioPago: "Efectivo", referencia: "ADM-L1", claveIdempotencia: clave("adm"), aplicaciones: [{ facturaId: f.factura.id, monto: "300.00" }] })).pago;
+    const ex = await cod(cerrarMes(e, "u91", AM, { ...rg, cierreAcreditable: true }));
+    expect(ex.codigo).toBe("CIERRE_ACREDITABLE_RECHAZADO"); expect(ex.detalle!.map(x => x.codigo)).toContain("PAGO_CXP_SIN_ASIENTO");
+    expect(await conteo("cont_cierres", `empresa_id=1 AND entidad_id=30`)).toBe(0);   // el rechazo no deja nada a medias
+    // la misma entidad cierra con el cierre ordinario (opt-in): el incidente solo bloquea el cierre ACREDITABLE
+    // ── Se resuelve el incidente por el escritor existente (reversa del pago): el cierre acreditable se acepta y queda la evidencia
+    await PG.reversarPago(e, ent, adm.id, u91, "Resolución del incidente de la entidad limpia");
+    expect(await incidentesCierreAcreditable(e, AM)).toEqual([]);
+    const cierre = await cerrarMes(e, "u91", AM, { ...rg, cierreAcreditable: true }); expect(cierre.estado).toBe("EJECUTADO");
+    // ── Recorrido 5: cierre → estados con huella verificable → reapertura autorizada (reversión) → idempotencia
+    const er = await generarEstado(e, "u91", AM, { tipo: "ESTADO_RESULTADOS", ...rg }); expect(er.huella).toMatch(/^[a-f0-9]{64}$/);
+    const ver = await verificarEstado(e, ent, er.id); expect(ver.estado).toBe("VIGENTE"); expect(ver.huellaGuardada).toBe(ver.huellaActual);
+    expect((await revertirCierre(e, "u91", AM, Number(cierre.id), "Reapertura autorizada de la entidad limpia")).estado).toBe("REVERTIDO");
+    // ── En la entidad A (con incidentes reales sembrados por otros recorridos) el cierre acreditable se RECHAZA con la evidencia concreta
+    const inc = await incidentesCierreAcreditable(1, CA); const codigos = new Set(inc.map(x => x.codigo));
+    expect(codigos.has("FACTURA_CERTIFICADA_SIN_ASIENTO") || codigos.has("PAGO_CXP_SIN_ASIENTO") || codigos.has("FACTURA_PENDIENTE_CERTIFICACION"), JSON.stringify(inc)).toBe(true);
+    const rA = await cod(cerrarMes(1, "u91", CA, { desde: "2027-08-01", hasta: "2027-08-31", cierreAcreditable: true })); expect(rA.codigo).toBe("CIERRE_ACREDITABLE_RECHAZADO");
+    expect(await conteo("cont_cierres", "empresa_id=1 AND entidad_id=10 AND desde='2027-08-01'")).toBe(0);
+    // ── Aislamiento: la entidad B no hereda ni oculta los incidentes de la limpia ni de la A
+    expect((await proveedoresVsMayor(1, CB)).pagos.pagos.some(x => x.pagoId === adm.id && x.proveedorId === 5 && x.monto === "300.00")).toBe(false);
+  }, 120000);
+
   it("P1-E (MIL-ACEL-CIERRE-06): simulación de cierre empresarial SINTÉTICA sobre lo ya ejecutado por los recorridos — partida doble, eventos con asiento, auxiliares contra Mayor (proveedores, bancos, cartera, retenciones, fondos) y estados financieros, por entidad", async () => {
     const T = await import("@/lib/contabilidad/controles-lab/retenciones-compras-lab"), F = await import("@/lib/contabilidad/fondos-liquidacion/fondos-liq-lab");
     for (const [ent, amb] of [[10, CA], [11, CB]] as const) {

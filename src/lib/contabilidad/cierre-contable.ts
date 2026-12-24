@@ -94,7 +94,14 @@ export async function registrarAjuste(empresaId: number, usuario: string, ambito
 export const huellaCierreContable = (empresaId: number, entidadId: number, tipo: "MENSUAL" | "ANUAL", desde: string, hasta: string) => huellaContenido("CIERRE_CONTABLE", [empresaId, entidadId, tipo, desde, hasta]);
 export const huellaReaperturaContable = (empresaId: number, entidadId: number, cierreId: number, motivo: string) => huellaContenido("REAPERTURA_CONTABLE", [empresaId, entidadId, cierreId, motivo.trim()]);
 /** Política por TIPO de operación (sin importe). Solo la piden las rutas HTTP (`aplicarPoliticaAut`) y solo en laboratorio; sin política vigente no añade requisitos. */
-export type PoliticaCierre = { aplicarPoliticaAut?: boolean; autorizacionId?: unknown; autorizacionesAdicionales?: unknown };
+export type PoliticaCierre = { cierreAcreditable?: boolean; aplicarPoliticaAut?: boolean; autorizacionId?: unknown; autorizacionesAdicionales?: unknown };
+/** CIERRE-07 P0-D: con `cierreAcreditable` el cierre se rechaza ante cualquier incidente financiero real (lectores canónicos; no crea ni ajusta nada). */
+async function incidentesAcreditableTx(empresaId: number, ambito: AmbitoContable, d: PoliticaCierre | undefined) {
+  if (!d || d.cierreAcreditable !== true) return;
+  const { incidentesCierreAcreditable } = await import("./cierre-acreditable-lab");
+  const inc = await incidentesCierreAcreditable(empresaId, ambito);
+  if (inc.length) throw new ErrorCierre("El cierre acreditable se rechaza: existen incidentes financieros sin resolver.", "CIERRE_ACREDITABLE_RECHAZADO", 409, inc);
+}
 async function politicaCierreTx(c: PoolConnection, empresaId: number, ambito: AmbitoContable, operacion: "CIERRE_CONTABLE" | "REAPERTURA_CONTABLE", huella: string, d: PoliticaCierre | undefined) {
   if (!d || d.aplicarPoliticaAut !== true || !(await esLaboratorioTx(c))) return;
   await exigirPoliticaOperacionContenidoTx(c, empresaId, ambito.entidadId, ambito.usuarioId, operacion, huella, { autorizacionId: d.autorizacionId, autorizacionesAdicionales: d.autorizacionesAdicionales });
@@ -106,6 +113,7 @@ const FILA_SQL = "SELECT id, tipo, DATE_FORMAT(desde,'%Y-%m-%d') desde, DATE_FOR
 /** Cierre mensual: valida, deja constancia (estado de resultados y balance de comprobación guardados) y registra el cierre. NO cambia el estado del período (Codex: `operarPeriodo`). Idempotente. */
 export async function cerrarMes(empresaId: number, usuario: string, ambito: AmbitoContable, d: { desde: unknown; hasta: unknown } & PoliticaCierre) {
   const rg = rangoDe(d);
+  await incidentesAcreditableTx(empresaId, ambito, d);   // lectores canónicos fuera de la transacción de cierre (sin bloqueos cruzados)
   return conTx(async c => {
     await exigirGestionTx(c, empresaId, ambito, "aprobacion"); await exigirLaboratorio(c);
     const [ya] = await c.query<RowDataPacket[]>(`${FILA_SQL} WHERE empresa_id=? AND entidad_id=? AND tipo='MENSUAL' AND desde=? AND hasta=? AND activo=1`, [empresaId, ambito.entidadId, rg.desde, rg.hasta]);
@@ -126,6 +134,7 @@ export async function cerrarMes(empresaId: number, usuario: string, ambito: Ambi
 /** Cierre anual: asiento de cierre (ingresos/gastos → cuenta de resultado del ejercicio) + saldos de apertura derivados + estados de constancia, TODO en una transacción. Idempotente y a prueba de duplicados. */
 export async function cerrarEjercicio(empresaId: number, usuario: string, ambito: AmbitoContable, d: { desde: unknown; hasta: unknown } & PoliticaCierre) {
   const rg = rangoDe(d);
+  await incidentesAcreditableTx(empresaId, ambito, d);
   return conTx(async c => {
     await exigirGestionTx(c, empresaId, ambito, "aprobacion"); await exigirLaboratorio(c);
     const [solap] = await c.query<RowDataPacket[]>(`${FILA_SQL} WHERE empresa_id=? AND entidad_id=? AND tipo='ANUAL' AND activo=1 AND desde<=? AND hasta>=? FOR UPDATE`, [empresaId, ambito.entidadId, rg.hasta, rg.desde]);
