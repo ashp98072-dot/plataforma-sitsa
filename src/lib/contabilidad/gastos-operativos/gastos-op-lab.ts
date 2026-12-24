@@ -16,6 +16,7 @@ import { MONEDA_LIBRO, definirReglaTx, esLaboratorioTx, reversarEventoTx } from 
 import { importe2, postearHechoTx } from "@/lib/contabilidad/operaciones/operaciones";
 import Decimal from "decimal.js";
 import { ErrorOrigen, resolverOrigenTx } from "./origenes";
+import { normalizarFacturaCompra } from "@/lib/compras/factura-compra";
 import { consumirAutorizacionTx, huellaContenido } from "@/lib/contabilidad/autorizaciones-contenido-lab";
 import { exigirPoliticaTx } from "@/lib/contabilidad/politicas-autorizacion-lab";
 
@@ -36,8 +37,8 @@ const rol = (v: unknown, campo: string) => { const s = String(v ?? ""); if (!(RO
 
 const COLS = "id, codigo, modulo, categoria, momento, rol_debe, rol_haber, centro_id, requiere_autorizacion, estado, DATE_FORMAT(vigente_desde,'%Y-%m-%d') vigente_desde, DATE_FORMAT(vigente_hasta,'%Y-%m-%d') vigente_hasta, tipo_evento, version";
 const mapaConfig = (x: RowDataPacket) => ({ id: Number(x.id), codigo: String(x.codigo), modulo: String(x.modulo), categoria: String(x.categoria), momento: String(x.momento), rolDebe: String(x.rol_debe), rolHaber: String(x.rol_haber), centroId: x.centro_id == null ? null : Number(x.centro_id), requiereAutorizacion: Number(x.requiere_autorizacion) === 1, estado: String(x.estado), vigenteDesde: x.vigente_desde ?? null, vigenteHasta: x.vigente_hasta ?? null, tipoEvento: String(x.tipo_evento), version: Number(x.version) });
-const OP_COLS = "id, config_id, config_version, origen_tipo, origen_id, tipo_evento, origen_ref, descripcion, CAST(monto AS CHAR) monto, estado, DATE_FORMAT(fecha_evento,'%Y-%m-%d') fecha_evento, solicitado_por, autorizado_por, evento_confirmado_por, factura_cxp_id, evento_id, asiento_id, reverso_evento_id";
-const mapaOp = (x: RowDataPacket) => ({ id: Number(x.id), configId: Number(x.config_id), configVersion: Number(x.config_version), origenTipo: String(x.origen_tipo), origenId: x.origen_id == null ? null : Number(x.origen_id), tipoEvento: String(x.tipo_evento), origenRef: String(x.origen_ref), descripcion: String(x.descripcion), monto: String(x.monto), estado: String(x.estado), fechaEvento: x.fecha_evento ?? null, solicitadoPor: Number(x.solicitado_por), autorizadoPor: x.autorizado_por == null ? null : Number(x.autorizado_por), eventoConfirmadoPor: x.evento_confirmado_por == null ? null : Number(x.evento_confirmado_por), facturaCxpId: x.factura_cxp_id == null ? null : Number(x.factura_cxp_id), eventoId: x.evento_id == null ? null : Number(x.evento_id), asientoId: x.asiento_id == null ? null : Number(x.asiento_id), reversoEventoId: x.reverso_evento_id == null ? null : Number(x.reverso_evento_id) });
+const OP_COLS = "id, config_id, config_version, origen_tipo, origen_id, tipo_evento, origen_ref, descripcion, CAST(monto AS CHAR) monto, estado, DATE_FORMAT(fecha_evento,'%Y-%m-%d') fecha_evento, solicitado_por, autorizado_por, evento_confirmado_por, factura_cxp_id, evento_id, asiento_id, reverso_evento_id, asociacion_id";
+const mapaOp = (x: RowDataPacket) => ({ id: Number(x.id), configId: Number(x.config_id), configVersion: Number(x.config_version), origenTipo: String(x.origen_tipo), origenId: x.origen_id == null ? null : Number(x.origen_id), tipoEvento: String(x.tipo_evento), origenRef: String(x.origen_ref), descripcion: String(x.descripcion), monto: String(x.monto), estado: String(x.estado), fechaEvento: x.fecha_evento ?? null, solicitadoPor: Number(x.solicitado_por), autorizadoPor: x.autorizado_por == null ? null : Number(x.autorizado_por), eventoConfirmadoPor: x.evento_confirmado_por == null ? null : Number(x.evento_confirmado_por), facturaCxpId: x.factura_cxp_id == null ? null : Number(x.factura_cxp_id), eventoId: x.evento_id == null ? null : Number(x.evento_id), asientoId: x.asiento_id == null ? null : Number(x.asiento_id), reversoEventoId: x.reverso_evento_id == null ? null : Number(x.reverso_evento_id), asociacionId: x.asociacion_id == null ? null : Number(x.asociacion_id) });
 
 function camposConfig(x: Record<string, unknown>) {
   const codigo = texto(x.codigo, "Código", 30, 2).toUpperCase(); if (!/^[A-Z][A-Z0-9_]{1,29}$/.test(codigo)) throw err("Código: letras mayúsculas, dígitos y guion bajo (empieza con letra).", "CAMPO_INVALIDO", 400);
@@ -125,15 +126,18 @@ export async function solicitarOperacionGopLab(empresaId: number, ambito: Ambito
     let origen; try { origen = await resolverOrigenTx(c, empresaId, cfg.modulo, origenTipo, origenId); } catch (e) { if (e instanceof ErrorOrigen) throw err(e.message, e.codigo, e.status); throw e; }
     const ref = origen ? origen.referencia : texto(x.origenRef, "Referencia de origen", 60);
     const desc = x.descripcion != null && String(x.descripcion).trim() ? texto(x.descripcion, "Descripción", 200) : origen ? origen.descripcion : texto(x.descripcion, "Descripción", 200);
-    if (origen && x.monto != null && x.monto !== "" && importe2(x.monto, "Monto") !== origen.monto) throw err(`El monto indicado no coincide con el del documento de origen (${origen.monto}).`, "MONTO_NO_COINCIDE");
-    const monto = origen ? origen.monto : importe2(x.monto, "Monto"), h = huella({ configId, origenTipo, origenId, ref, desc, monto, cxp });
+    // P0-A (CIERRE-05): el documento de origen debe PERTENECER a la entidad fiscal: asociación explícita, autorizada y persistida (los módulos operativos no registran entidad fiscal).
+    const asoc = origen ? await exigirAsociacionTx(c, empresaId, ambito.entidadId, origenTipo, origenId!, origen.monto) : null;
+    const monto = asoc ? asoc.monto : importe2(x.monto, "Monto");
+    if (asoc && x.monto != null && x.monto !== "" && importe2(x.monto, "Monto") !== asoc.monto) throw err(`El monto indicado no coincide con el asignado a esta entidad (${asoc.monto}).`, "MONTO_NO_COINCIDE");
+    const h = huella({ configId, origenTipo, origenId, ref, desc, monto, cxp, asociacion: asoc?.id ?? null });
     const [pv] = await c.query<RowDataPacket[]>("SELECT id, huella FROM cont_gop_operacion_lab WHERE empresa_id=? AND entidad_id=? AND clave=? FOR UPDATE", [empresaId, ambito.entidadId, cl]);
     if (pv[0]) { if (String(pv[0].huella) !== h) throw err("La clave ya se usó con otro contenido.", "CLAVE_REUTILIZADA"); return { operacionId: Number(pv[0].id), repetido: true }; }
     if (cfg.estado !== "HABILITADA") throw err("La configuración está deshabilitada: la operación no se acepta.", "CONFIG_DESHABILITADA");
     if (cxp != null) { const [f] = await c.query<RowDataPacket[]>("SELECT id FROM cxp_facturas WHERE empresa_id=? AND entidad_id=? AND id=?", [empresaId, ambito.entidadId, cxp]); if (!f[0]) throw err("La factura CxP declarada no existe en esta entidad.", "FACTURA_CXP_NO_ENCONTRADA", 404); }
     try {
-      const [r] = await c.execute("INSERT INTO cont_gop_operacion_lab (empresa_id, entidad_id, config_id, config_version, origen_tipo, origen_id, origen_clave, tipo_evento, origen_ref, descripcion, monto, factura_cxp_id, solicitado_por, clave, huella) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
-        [empresaId, ambito.entidadId, configId, cfg.version, origenTipo, origenId, `${origenTipo}:${origenId ?? ref}`.slice(0, 90), cfg.tipoEvento, ref, desc, monto, cxp, ambito.usuarioId, cl, h]);
+      const [r] = await c.execute("INSERT INTO cont_gop_operacion_lab (empresa_id, entidad_id, config_id, config_version, origen_tipo, origen_id, origen_clave, tipo_evento, origen_ref, descripcion, monto, factura_cxp_id, solicitado_por, clave, huella, asociacion_id) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+        [empresaId, ambito.entidadId, configId, cfg.version, origenTipo, origenId, (asoc?.parcial ? `${origenTipo}:${origenId}@E${ambito.entidadId}` : `${origenTipo}:${origenId ?? ref}`).slice(0, 90), cfg.tipoEvento, ref, desc, monto, cxp, ambito.usuarioId, cl, h, asoc?.id ?? null]);
       const id = Number((r as { insertId: number }).insertId); await hist(c, empresaId, ambito.entidadId, "OPERACION", id, "SOLICITAR", ambito.usuarioId, { configId, origenTipo, origenId, ref, monto, cxp, tipoEvento: cfg.tipoEvento });
       return { operacionId: id, repetido: false, estado: "SOLICITADA", monto };
     } catch (e) { if ((e as { errno?: number }).errno === 1062) throw err("Ese documento de origen ya está registrado como gasto operativo (en esta u otra configuración o versión).", "ORIGEN_DUPLICADO"); throw e; }
@@ -145,6 +149,10 @@ export async function exigirSinGastoOperativoTx(c: PoolConnection, empresaId: nu
   const [o] = await c.query<RowDataPacket[]>("SELECT id FROM cont_gop_operacion_lab WHERE empresa_id=? AND entidad_id=? AND factura_cxp_id=? AND estado='CONTABILIZADA' LIMIT 1 LOCK IN SHARE MODE", [empresaId, entidadId, facturaId])
     .catch(e => { if (["ER_NO_SUCH_TABLE"].includes((e as { code?: string }).code ?? "")) return [[] as RowDataPacket[]] as unknown as [RowDataPacket[]]; throw e; });
   if (o.length) throw err("La factura está declarada por un gasto operativo ya contabilizado: contabilizar la obligación duplicaría el reconocimiento.", "DUPLICA_GASTO_OPERATIVO");
+  // Vínculo NO declarado: un requerimiento de Compras ya contabilizado como gasto cuyas líneas coinciden con esta factura (proveedor + serie + número) bloquea la obligación.
+  const [ops] = await c.query<RowDataPacket[]>("SELECT id, origen_id FROM cont_gop_operacion_lab WHERE empresa_id=? AND entidad_id=? AND origen_tipo='COMPRAS_REQ' AND estado='CONTABILIZADA' LOCK IN SHARE MODE", [empresaId, entidadId])
+    .catch(e => { if (["ER_NO_SUCH_TABLE"].includes((e as { code?: string }).code ?? "")) return [[] as RowDataPacket[]] as unknown as [RowDataPacket[]]; throw e; });
+  for (const r of ops) if ((await facturasCxpCoincidentesTx(c, empresaId, entidadId, Number(r.origen_id))).includes(facturaId)) throw err(`La factura coincide con el requerimiento de compras ${r.origen_id} ya contabilizado como gasto operativo (vínculo no declarado): contabilizar la obligación duplicaría el reconocimiento.`, "DUPLICA_GASTO_OPERATIVO");
 }
 
 async function operacionBloqueada(c: PoolConnection, e: number, ent: number, id: number) {
@@ -200,6 +208,7 @@ export async function confirmarEventoGopLab(empresaId: number, ambito: AmbitoCon
     if (op.estado === "EVENTO_CONFIRMADO" && op.fechaEvento === f) return { operacionId: id, estado: op.estado, repetido: true };
     if (cfg.requiereAutorizacion ? op.estado !== "AUTORIZADA" : !["SOLICITADA", "AUTORIZADA"].includes(op.estado)) throw err(cfg.requiereAutorizacion && op.estado === "SOLICITADA" ? "La operación requiere autorización antes de confirmar el evento económico." : `La operación está ${op.estado}.`, "ESTADO_INVALIDO");
     if (cfg.estado !== "HABILITADA") throw err("La configuración está deshabilitada.", "CONFIG_DESHABILITADA");
+    await exigirEvidenciaEjecucionTx(c, empresaId, ambito.entidadId, op, cfg.momento);   // autorizado ≠ devengado: fondos y requerimientos exigen evidencia de ejecución/liquidación
     if ((cfg.vigenteDesde && f < cfg.vigenteDesde) || (cfg.vigenteHasta && f > cfg.vigenteHasta)) throw err("La fecha del evento está fuera de la vigencia de la configuración.", "FUERA_DE_VIGENCIA");
     await c.execute("UPDATE cont_gop_operacion_lab SET estado='EVENTO_CONFIRMADO', fecha_evento=?, evento_confirmado_por=? WHERE empresa_id=? AND entidad_id=? AND id=?", [f, ambito.usuarioId, empresaId, ambito.entidadId, id]);
     await hist(c, empresaId, ambito.entidadId, "OPERACION", id, "CONFIRMAR_EVENTO", ambito.usuarioId, { fecha: f, momento: cfg.momento });
@@ -224,7 +233,13 @@ export async function contabilizarOperacionGopLab(empresaId: number, ambito: Amb
     if (op.tipoEvento !== cfg.tipoEvento || !hb[0] || Number(hb[0].habilitada) !== 1) throw err("La configuración cambió de versión desde que se aceptó la operación: registra la operación de nuevo bajo la versión vigente.", "CONFIG_VERSION_OBSOLETA");
     if (op.origenTipo !== "SINTETICO") {   // el documento de origen debe seguir vigente y con el mismo importe
       let o; try { o = await resolverOrigenTx(c, empresaId, cfg.modulo, op.origenTipo, op.origenId); } catch (e) { if (e instanceof ErrorOrigen) throw err(e.message, e.codigo, e.status); throw e; }
-      if (!o || o.monto !== op.monto) throw err("El documento de origen cambió de importe desde que se registró la operación.", "ORIGEN_CAMBIO");
+      const asoc = await exigirAsociacionTx(c, empresaId, ambito.entidadId, op.origenTipo, op.origenId!, o!.monto);   // la asociación sigue autorizada y la distribución sigue siendo coherente
+      if (!o || asoc.id !== op.asociacionId || asoc.monto !== op.monto) throw err("El documento de origen o su asociación a la entidad cambió desde que se registró la operación.", "ORIGEN_CAMBIO");
+    }
+    // Doble reconocimiento con CxP: una factura que coincide con el documento de origen y NO fue declarada bloquea (pendiente de vínculo explícito); si no es inequívoca también.
+    if (op.origenTipo === "COMPRAS_REQ") {
+      const cand = await facturasCxpCoincidentesTx(c, empresaId, ambito.entidadId, op.origenId!);
+      if (cand.length && (op.facturaCxpId == null || cand.some(f => f !== op.facturaCxpId))) throw err(cand.length > 1 ? "El requerimiento coincide con varias facturas CxP: el vínculo no es inequívoco, la operación queda pendiente hasta declararlo." : `El requerimiento coincide con la factura CxP ${cand[0]} que no fue declarada: declárala o anula una de las dos (un solo reconocimiento).`, cand.length > 1 ? "VINCULO_CXP_AMBIGUO" : "FACTURA_CXP_NO_DECLARADA");
     }
     if (op.facturaCxpId != null) {   // control de duplicidad con Compras/CxP: la factura declarada ya tiene obligación vigente → este gasto ya está reconocido
       const [ev] = await c.query<RowDataPacket[]>("SELECT e.id FROM cont_eventos e WHERE e.empresa_id=? AND e.entidad_id=? AND e.origen_tipo='CXP_FACTURA' AND e.origen_id=? AND e.tipo_evento LIKE 'CXP_OBLIGACION%' AND e.reverso_de_id IS NULL AND NOT EXISTS (SELECT 1 FROM cont_eventos r WHERE r.empresa_id=e.empresa_id AND r.entidad_id=e.entidad_id AND r.reverso_de_id=e.id) LIMIT 1 LOCK IN SHARE MODE", [empresaId, ambito.entidadId, op.facturaCxpId]);   // lectura con bloqueo: ve lo ya confirmado por CxP aunque la transacción tenga instantánea previa
@@ -272,8 +287,136 @@ export async function listarGopLab(empresaId: number, ambito: AmbitoContable, fi
     const [t] = await c.query<RowDataPacket[]>("SELECT CAST(COALESCE(SUM(CASE WHEN estado='CONTABILIZADA' THEN monto END),0) AS CHAR) contab, CAST(COALESCE(SUM(CASE WHEN estado='REVERSADA' THEN monto END),0) AS CHAR) revers FROM cont_gop_operacion_lab WHERE empresa_id=? AND entidad_id=?", [empresaId, ambito.entidadId]);
     const [m] = await c.query<RowDataPacket[]>(`SELECT CAST(COALESCE(SUM(d.debe),0) AS CHAR) debe FROM cont_gop_operacion_lab o JOIN cont_eventos e ON e.empresa_id=o.empresa_id AND e.entidad_id=o.entidad_id AND e.id=o.evento_id
       JOIN cont_asiento_detalle d ON d.empresa_id=e.empresa_id AND d.entidad_id=e.entidad_id AND d.asiento_id=e.asiento_id WHERE o.empresa_id=? AND o.entidad_id=? AND o.estado='CONTABILIZADA'`, [empresaId, ambito.entidadId]);
-    return { entidadId: ambito.entidadId, aviso: "Laboratorio: configuraciones y operaciones SINTÉTICAS. No determina qué gastos reales se contabilizan ni reemplaza la política de Contabilidad.", configuraciones: g.map(mapaConfig), operaciones: o.map(mapaOp), paginacion: { page, pageSize, total: Number(cnt[0].n) },
+    const [asocs] = await c.query<RowDataPacket[]>("SELECT id, entidad_id, origen_tipo, origen_id, CAST(monto_asignado AS CHAR) monto_asignado, estado, propuesto_por, autorizado_por FROM cont_gop_origen_entidad_lab WHERE empresa_id=? AND entidad_id=? ORDER BY id DESC LIMIT 100", [empresaId, ambito.entidadId]);
+    const asociaciones = asocs.map(x => ({ ...mapaAsoc(x), origenTipo: String(x.origen_tipo), origenId: Number(x.origen_id) }));
+    return { entidadId: ambito.entidadId, aviso: "Laboratorio: configuraciones y operaciones SINTÉTICAS. No determina qué gastos reales se contabilizan ni reemplaza la política de Contabilidad.", configuraciones: g.map(mapaConfig), asociaciones, operaciones: o.map(mapaOp), paginacion: { page, pageSize, total: Number(cnt[0].n) },
       historial: h.map(x => ({ refTipo: String(x.ref_tipo), refId: Number(x.ref_id), accion: String(x.accion), usuarioId: Number(x.usuario_id), detalle: x.detalle == null ? null : String(x.detalle), creadoEn: String(x.creado_en) })),
       conciliacion: { contabilizado: String(t[0].contab), mayorDebe: String(m[0].debe), coincide: Number(t[0].contab) === Number(m[0].debe) } };
   });
+}
+
+
+// ───────────────────────── MIL-ACEL-CIERRE-05 P0-A: pertenencia a la entidad fiscal, evidencia de ejecución y vínculo CxP no declarado ─────────────────────────
+const MODULO_DE_ORIGEN: Record<string, string> = { TMS_GASTO: "TMS", TMS_FONDO: "TMS", FLOTA_SERVICIO: "FLOTA", COMPRAS_REQ: "COMPRAS" };
+/** Orígenes cuya sola AUTORIZACIÓN no es un hecho económico devengado: exigen evidencia de ejecución/liquidación. */
+export const ORIGENES_AUTORIZACION_SOLA = ["TMS_FONDO", "COMPRAS_REQ"] as const;
+
+async function resolverAsociacionesTx(c: PoolConnection, empresaId: number, origenTipo: string, origenId: number) {
+  const [a] = await c.query<RowDataPacket[]>("SELECT id, entidad_id, CAST(monto_asignado AS CHAR) monto_asignado, estado, propuesto_por FROM cont_gop_origen_entidad_lab WHERE empresa_id=? AND origen_tipo=? AND origen_id=? ORDER BY id FOR UPDATE", [empresaId, origenTipo, origenId]);
+  return a;
+}
+const mapaAsoc = (x: RowDataPacket) => ({ id: Number(x.id), entidadId: Number(x.entidad_id), montoAsignado: x.monto_asignado == null ? null : String(x.monto_asignado), estado: String(x.estado), propuestoPor: Number(x.propuesto_por) });
+
+/** La asociación AUTORIZADA de ESTA entidad con el documento: monto completo (única) o parte acreditada de una distribución. Bloquea las filas del origen (lectura consistente). */
+export async function exigirAsociacionTx(c: PoolConnection, empresaId: number, entidadId: number, origenTipo: string, origenId: number, montoOrigen: string) {
+  const todas = (await resolverAsociacionesTx(c, empresaId, origenTipo, origenId)).map(mapaAsoc), aut = todas.filter(a => a.estado === "AUTORIZADA"), mia = aut.find(a => a.entidadId === entidadId);
+  if (!mia) throw err("El documento de origen no está asociado a esta entidad fiscal: se exige una asociación explícita y autorizada (los módulos operativos no registran entidad fiscal).", "ORIGEN_SIN_ASOCIACION_ENTIDAD");
+  if (mia.montoAsignado == null) { if (aut.length !== 1) throw err("El documento tiene varias asociaciones autorizadas sin distribución acreditada.", "ORIGEN_EN_VARIAS_ENTIDADES"); return { id: mia.id, monto: montoOrigen, parcial: false }; }
+  const suma = aut.reduce((t, a) => t.plus(a.montoAsignado ?? 0), new Decimal(0));
+  if (aut.some(a => a.montoAsignado == null) || suma.gt(montoOrigen)) throw err("La distribución acreditada del documento excede su importe o mezcla partes con el total.", "DISTRIBUCION_INCOHERENTE");
+  return { id: mia.id, monto: new Decimal(mia.montoAsignado).toFixed(2), parcial: true };
+}
+
+/** Propone asociar el documento de origen a la entidad fiscal activa (total o una parte de una distribución). No habilita nada hasta que otra persona la autorice. */
+export async function proponerAsociacionOrigenGopLab(empresaId: number, ambito: AmbitoContable, x: { origenTipo?: unknown; origenId?: unknown; montoAsignado?: unknown }) {
+  const tipo = String(x.origenTipo ?? ""), modulo = MODULO_DE_ORIGEN[tipo]; if (!modulo) throw err("Tipo de origen inválido.", "CAMPO_INVALIDO", 400);
+  const origenId = entero(x.origenId, "origenId"), parte = x.montoAsignado == null || x.montoAsignado === "" ? null : importe2(x.montoAsignado, "Monto asignado");
+  return conTx(async c => {
+    await exigirGestionTx(c, empresaId, ambito, "gestion"); await labTx(c);
+    let o; try { o = await resolverOrigenTx(c, empresaId, modulo, tipo, origenId); } catch (e) { if (e instanceof ErrorOrigen) throw err(e.message, e.codigo, e.status); throw e; }
+    if (parte != null && new Decimal(parte).gt(o!.monto)) throw err("El monto asignado excede el importe del documento.", "DISTRIBUCION_INCOHERENTE");
+    const [ex] = await c.query<RowDataPacket[]>("SELECT id, estado FROM cont_gop_origen_entidad_lab WHERE empresa_id=? AND entidad_id=? AND origen_tipo=? AND origen_id=? FOR UPDATE", [empresaId, ambito.entidadId, tipo, origenId]);
+    if (ex[0]) {   // una asociación rechazada o revocada puede proponerse de nuevo (queda en el historial); una vigente o propuesta no
+      if (!["RECHAZADA", "REVOCADA"].includes(String(ex[0].estado))) throw err("Ya existe una asociación de este documento con esta entidad.", "ASOCIACION_DUPLICADA");
+      await c.execute("UPDATE cont_gop_origen_entidad_lab SET estado='PROPUESTA', monto_asignado=?, propuesto_por=?, autorizado_por=NULL, autorizado_en=NULL, motivo=NULL WHERE id=?", [parte, ambito.usuarioId, ex[0].id]);
+      await hist(c, empresaId, ambito.entidadId, "ORIGEN", Number(ex[0].id), "PROPONER", ambito.usuarioId, { tipo, origenId, parte, reproposicion: true });
+      return { asociacionId: Number(ex[0].id), estado: "PROPUESTA" };
+    }
+    try {
+      const [r] = await c.execute("INSERT INTO cont_gop_origen_entidad_lab (empresa_id, entidad_id, origen_tipo, origen_id, monto_asignado, propuesto_por) VALUES (?,?,?,?,?,?)", [empresaId, ambito.entidadId, tipo, origenId, parte, ambito.usuarioId]);
+      const id = Number((r as { insertId: number }).insertId); await hist(c, empresaId, ambito.entidadId, "ORIGEN", id, "PROPONER", ambito.usuarioId, { tipo, origenId, parte });
+      return { asociacionId: id, estado: "PROPUESTA" };
+    } catch (e) { if ((e as { errno?: number }).errno === 1062) throw err("Ya existe una asociación de este documento con esta entidad.", "ASOCIACION_DUPLICADA"); throw e; }
+  });
+}
+
+/** Autorización INDEPENDIENTE de la asociación (B1 de aprobación; quien la propuso no la autoriza). Impide que el mismo documento pertenezca a dos entidades sin distribución acreditada. */
+export async function resolverAsociacionOrigenGopLab(empresaId: number, ambito: AmbitoContable, x: { asociacionId?: unknown; decision?: unknown; motivo?: unknown }) {
+  const id = entero(x.asociacionId, "asociacionId"), decision = x.decision === "RECHAZAR" ? "RECHAZAR" : x.decision === "AUTORIZAR" ? "AUTORIZAR" : x.decision === "REVOCAR" ? "REVOCAR" : null; if (!decision) throw err("Decisión inválida (AUTORIZAR, RECHAZAR o REVOCAR).", "CAMPO_INVALIDO", 400);
+  const motivo = decision === "AUTORIZAR" ? null : texto(x.motivo, "Motivo", 300, 5);
+  return conTx(async c => {
+    await exigirGestionTx(c, empresaId, ambito, "aprobacion"); await labTx(c);
+    const [p] = await c.query<RowDataPacket[]>("SELECT origen_tipo, origen_id FROM cont_gop_origen_entidad_lab WHERE empresa_id=? AND entidad_id=? AND id=?", [empresaId, ambito.entidadId, id]);
+    if (!p[0]) throw err("Asociación no encontrada en esta entidad.", "ASOCIACION_NO_ENCONTRADA", 404);
+    const tipo = String(p[0].origen_tipo), origenId = Number(p[0].origen_id);
+    const todas = (await resolverAsociacionesTx(c, empresaId, tipo, origenId)).map(mapaAsoc), esta = todas.find(a => a.id === id)!;
+    if (decision === "REVOCAR") {
+      if (esta.estado !== "AUTORIZADA") throw err(`La asociación está ${esta.estado}.`, "ESTADO_INVALIDO");
+      const [u] = await c.query<RowDataPacket[]>("SELECT id FROM cont_gop_operacion_lab WHERE empresa_id=? AND entidad_id=? AND asociacion_id=? AND estado NOT IN ('RECHAZADA','REVERSADA') LIMIT 1 FOR UPDATE", [empresaId, ambito.entidadId, id]);
+      if (u[0]) throw err("Hay operaciones vigentes que usan la asociación: recházalas o reviértelas antes de revocarla.", "ASOCIACION_EN_USO");
+    } else {
+      if (esta.estado !== "PROPUESTA") throw err(`La asociación está ${esta.estado}.`, "ESTADO_INVALIDO");
+      if (esta.propuestoPor === ambito.usuarioId) throw err("Quien propone la asociación no la autoriza (segregación).", "SEGREGACION_FUNCIONES", 403);
+      if (decision === "AUTORIZAR") {
+        let o; try { o = await resolverOrigenTx(c, empresaId, MODULO_DE_ORIGEN[tipo], tipo, origenId); } catch (e) { if (e instanceof ErrorOrigen) throw err(e.message, e.codigo, e.status); throw e; }
+        const otras = todas.filter(a => a.estado === "AUTORIZADA" && a.id !== id);
+        if (esta.montoAsignado == null) { if (otras.length) throw err("El documento ya está asociado a otra entidad: pertenecer a dos entidades exige una distribución acreditada con importes.", "ORIGEN_EN_OTRA_ENTIDAD"); }
+        else {
+          if (otras.some(a => a.montoAsignado == null)) throw err("El documento ya está asociado por completo a otra entidad.", "ORIGEN_EN_OTRA_ENTIDAD");
+          const suma = otras.reduce((t, a) => t.plus(a.montoAsignado ?? 0), new Decimal(esta.montoAsignado));
+          if (suma.gt(o!.monto)) throw err("La distribución excede el importe del documento de origen.", "DISTRIBUCION_INCOHERENTE");
+        }
+      }
+    }
+    const nuevo = decision === "AUTORIZAR" ? "AUTORIZADA" : decision === "RECHAZAR" ? "RECHAZADA" : "REVOCADA";
+    await c.execute("UPDATE cont_gop_origen_entidad_lab SET estado=?, autorizado_por=?, autorizado_en=NOW(3), motivo=? WHERE empresa_id=? AND entidad_id=? AND id=?", [nuevo, ambito.usuarioId, motivo, empresaId, ambito.entidadId, id]);
+    await hist(c, empresaId, ambito.entidadId, "ORIGEN", id, decision, ambito.usuarioId, { motivo, tipo, origenId });
+    return { asociacionId: id, estado: nuevo };
+  });
+}
+
+export async function listarAsociacionesOrigenGopLab(empresaId: number, ambito: AmbitoContable) {
+  return conTx(async c => {
+    await consultaTx(c, empresaId, ambito); await labTx(c);
+    const [r] = await c.query<RowDataPacket[]>("SELECT id, entidad_id, origen_tipo, origen_id, CAST(monto_asignado AS CHAR) monto_asignado, estado, propuesto_por, autorizado_por FROM cont_gop_origen_entidad_lab WHERE empresa_id=? AND entidad_id=? ORDER BY id DESC LIMIT 200", [empresaId, ambito.entidadId]);
+    return { asociaciones: r.map(x => ({ ...mapaAsoc(x), origenTipo: String(x.origen_tipo), origenId: Number(x.origen_id), autorizadoPor: x.autorizado_por == null ? null : Number(x.autorizado_por) })) };
+  });
+}
+
+/** Registra la EVIDENCIA de ejecución/entrega/recepción/liquidación (insert-only). Debe corresponder al momento configurado. */
+export async function registrarEvidenciaGopLab(empresaId: number, ambito: AmbitoContable, x: { operacionId?: unknown; tipo?: unknown; referencia?: unknown }) {
+  const id = entero(x.operacionId, "operacionId"), referencia = texto(x.referencia, "Referencia de la evidencia", 120, 3);
+  return conTx(async c => {
+    await exigirGestionTx(c, empresaId, ambito, "gestion"); await labTx(c);
+    const { op, cfg } = await operacionBloqueada(c, empresaId, ambito.entidadId, id);
+    const tipo = String(x.tipo ?? cfg.momento); if (tipo !== cfg.momento) throw err(`La evidencia debe corresponder al momento configurado (${cfg.momento}).`, "EVIDENCIA_NO_CORRESPONDE", 400);
+    if (!["SOLICITADA", "AUTORIZADA", "EVENTO_CONFIRMADO"].includes(op.estado)) throw err(`La operación está ${op.estado}: no admite evidencia nueva.`, "ESTADO_INVALIDO");
+    const [e] = await c.query<RowDataPacket[]>("SELECT referencia FROM cont_gop_evidencia_lab WHERE empresa_id=? AND entidad_id=? AND operacion_id=? AND tipo=? FOR UPDATE", [empresaId, ambito.entidadId, id, tipo]);
+    if (e[0]) { if (String(e[0].referencia) === referencia) return { operacionId: id, tipo, repetido: true }; throw err("La operación ya tiene una evidencia distinta de este tipo (es inmutable).", "EVIDENCIA_EXISTENTE"); }
+    await c.execute("INSERT INTO cont_gop_evidencia_lab (empresa_id, entidad_id, operacion_id, tipo, referencia, registrado_por) VALUES (?,?,?,?,?,?)", [empresaId, ambito.entidadId, id, tipo, referencia, ambito.usuarioId]);
+    await hist(c, empresaId, ambito.entidadId, "OPERACION", id, "EVIDENCIA", ambito.usuarioId, { tipo, referencia });
+    return { operacionId: id, tipo, repetido: false };
+  });
+}
+
+async function exigirEvidenciaEjecucionTx(c: PoolConnection, empresaId: number, entidadId: number, op: { id: number; origenTipo: string; origenId: number | null }, momento: string) {
+  if (!(ORIGENES_AUTORIZACION_SOLA as readonly string[]).includes(op.origenTipo)) return;
+  if (op.origenTipo === "TMS_FONDO" && momento === "LIQUIDACION") {   // la liquidación sale del propio módulo: el fondo debe estar LIQUIDADO
+    const [f] = await c.query<RowDataPacket[]>("SELECT estado, liquidado_en FROM tms_solicitudes_fondo WHERE empresa_id=? AND id=? LOCK IN SHARE MODE", [empresaId, op.origenId]);
+    if (!f[0] || String(f[0].estado) !== "Liquidada" || !f[0].liquidado_en) throw err("El fondo no está liquidado: su autorización no es un gasto devengado.", "EVIDENCIA_EJECUCION_REQUERIDA");
+  }
+  const [e] = await c.query<RowDataPacket[]>("SELECT id FROM cont_gop_evidencia_lab WHERE empresa_id=? AND entidad_id=? AND operacion_id=? AND tipo=? LIMIT 1 LOCK IN SHARE MODE", [empresaId, entidadId, op.id, momento]);
+  if (!e[0]) throw err(`Un ${op.origenTipo === "TMS_FONDO" ? "fondo autorizado" : "requerimiento autorizado"} no es un gasto devengado por su sola autorización: registra la evidencia de ${momento.toLowerCase()}.`, "EVIDENCIA_EJECUCION_REQUERIDA");
+}
+
+/** Facturas CxP (no anuladas) de la entidad que coinciden con las líneas de un requerimiento de Compras por proveedor + serie + número normalizados. */
+export async function facturasCxpCoincidentesTx(c: PoolConnection, empresaId: number, entidadId: number, requerimientoId: number): Promise<number[]> {
+  const [ls] = await c.query<RowDataPacket[]>("SELECT proveedor_id, serie_factura, numero_factura FROM compras_requerimiento_lineas WHERE empresa_id=? AND requerimiento_id=? AND numero_factura IS NOT NULL AND numero_factura<>'' AND proveedor_id IS NOT NULL", [empresaId, requerimientoId]);
+  const ids = new Set<number>();
+  for (const l of ls) {
+    const n = normalizarFacturaCompra(l.serie_factura == null ? null : String(l.serie_factura), String(l.numero_factura)); if (!n) continue;
+    const [f] = await c.query<RowDataPacket[]>("SELECT id FROM cxp_facturas WHERE empresa_id=? AND entidad_id=? AND proveedor_id=? AND serie_norm=? AND numero_norm=? AND estado_admin<>'ANULADA' LOCK IN SHARE MODE", [empresaId, entidadId, Number(l.proveedor_id), n.serie, n.numero]);
+    for (const r of f) ids.add(Number(r.id));
+  }
+  return [...ids].sort((a, b) => a - b);
 }

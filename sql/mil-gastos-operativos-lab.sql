@@ -33,3 +33,25 @@ DROP TRIGGER IF EXISTS trg_gop_hist_sin_update;
 CREATE TRIGGER trg_gop_hist_sin_update BEFORE UPDATE ON cont_gop_hist_lab FOR EACH ROW SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'el historial es insert-only';
 DROP TRIGGER IF EXISTS trg_gop_hist_sin_delete;
 CREATE TRIGGER trg_gop_hist_sin_delete BEFORE DELETE ON cont_gop_hist_lab FOR EACH ROW SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'el historial es insert-only';
+-- MIL-ACEL-CIERRE-05 P0-A: pertenencia del documento de origen a la entidad fiscal (asociación explícita, autorizada y persistida; distribución acreditada) y evidencia de ejecución.
+CREATE TABLE IF NOT EXISTS cont_gop_origen_entidad_lab (
+ id INT AUTO_INCREMENT PRIMARY KEY, empresa_id INT NOT NULL, entidad_id INT NOT NULL, origen_tipo VARCHAR(20) NOT NULL, origen_id INT NOT NULL, monto_asignado DECIMAL(14,2) NULL,
+ estado VARCHAR(12) NOT NULL DEFAULT 'PROPUESTA', propuesto_por INT NOT NULL, autorizado_por INT NULL, autorizado_en DATETIME(3) NULL, motivo VARCHAR(300) NULL,
+ creado_en DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3), actualizado_en DATETIME(3) NULL DEFAULT NULL ON UPDATE CURRENT_TIMESTAMP(3),
+ UNIQUE KEY uq_gop_origen_ent (empresa_id, origen_tipo, origen_id, entidad_id), KEY ix_gop_origen (empresa_id, origen_tipo, origen_id),
+ CONSTRAINT fk_gop_origen_ent FOREIGN KEY (empresa_id, entidad_id) REFERENCES cont_entidades (empresa_id, id),
+ CONSTRAINT ck_gop_origen_estado CHECK (estado IN ('PROPUESTA','AUTORIZADA','RECHAZADA','REVOCADA')), CONSTRAINT ck_gop_origen_monto CHECK (monto_asignado IS NULL OR monto_asignado > 0)
+) ENGINE=InnoDB;
+DROP TRIGGER IF EXISTS trg_gop_origen_sin_delete;
+CREATE TRIGGER trg_gop_origen_sin_delete BEFORE DELETE ON cont_gop_origen_entidad_lab FOR EACH ROW SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'una asociación de origen no se borra: se revoca';
+CREATE TABLE IF NOT EXISTS cont_gop_evidencia_lab (
+ id INT AUTO_INCREMENT PRIMARY KEY, empresa_id INT NOT NULL, entidad_id INT NOT NULL, operacion_id INT NOT NULL, tipo VARCHAR(12) NOT NULL, referencia VARCHAR(120) NOT NULL, registrado_por INT NOT NULL,
+ creado_en DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3), UNIQUE KEY uq_gop_evidencia (empresa_id, entidad_id, operacion_id, tipo),
+ CONSTRAINT fk_gop_evidencia_op FOREIGN KEY (operacion_id) REFERENCES cont_gop_operacion_lab (id),
+ CONSTRAINT ck_gop_evidencia_tipo CHECK (tipo IN ('ENTREGA','EJECUCION','LIQUIDACION','RECEPCION'))
+) ENGINE=InnoDB;
+DROP TRIGGER IF EXISTS trg_gop_evidencia_sin_update;
+CREATE TRIGGER trg_gop_evidencia_sin_update BEFORE UPDATE ON cont_gop_evidencia_lab FOR EACH ROW SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'la evidencia es insert-only';
+DROP TRIGGER IF EXISTS trg_gop_evidencia_sin_delete;
+CREATE TRIGGER trg_gop_evidencia_sin_delete BEFORE DELETE ON cont_gop_evidencia_lab FOR EACH ROW SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'la evidencia es insert-only';
+ALTER TABLE cont_gop_operacion_lab ADD COLUMN IF NOT EXISTS asociacion_id INT NULL;

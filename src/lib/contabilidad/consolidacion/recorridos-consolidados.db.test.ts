@@ -144,6 +144,13 @@ const U = { id: 91 }, U2 = { id: 92 }, actor = { id: 91, username: "u91" };
 let b: Base, banco = 0, nClave = 0;
 const tx0 = async <T,>(fn: (c: PoolConnection) => Promise<T>) => { const c = await b.pool.getConnection(); try { await c.beginTransaction(); const r = await fn(c); await c.commit(); return r; } catch (e) { await c.rollback(); throw e; } finally { c.release(); } };
 const q = (s: string, p: unknown[] = []) => b.q(s, p);
+/** CIERRE-05 P0-A: los orígenes operativos no registran entidad fiscal; la pertenencia es una asociación explícita, propuesta por gestión y AUTORIZADA por otra persona. */
+const asociarGop = async <T extends { origenTipo: string; origenId: number }>(o: T, entidadId = 10, parte?: string): Promise<T> => {
+  const G = await import("@/lib/contabilidad/gastos-operativos/gastos-op-lab");
+  const prop = await G.proponerAsociacionOrigenGopLab(1, { entidadId, usuarioId: 91, admin: false }, { ...o, montoAsignado: parte });
+  await G.resolverAsociacionOrigenGopLab(1, { entidadId, usuarioId: 92, admin: false }, { asociacionId: prop.asociacionId, decision: "AUTORIZAR" });
+  return o;
+};
 const cc = async (e: { empresaId: number; entidadId: number }, codigo: string) => Number((await q("SELECT id FROM cont_cuentas WHERE empresa_id=? AND entidad_id=? AND codigo=?", [e.empresaId, e.entidadId, codigo]))[0].id);
 const conteo = async (t: string, w = "1=1") => Number((await q(`SELECT COUNT(*) n FROM ${t} WHERE ${w}`))[0].n);
 const saldo = async (e: typeof A, codigo: string) => Math.round(Number((await q("SELECT COALESCE(SUM(d.debe-d.haber),0) s FROM cont_asiento_detalle d WHERE d.empresa_id=? AND d.entidad_id=? AND d.cuenta_id=?", [e.empresaId, e.entidadId, await cc(e, codigo)]))[0].s) * 100) / 100;
@@ -5157,7 +5164,7 @@ describe.skipIf(!habilitado)("MIL-CONSOL-01 E: recorridos de negocio sobre el es
     const gasto = await cc(A, "5101"); let obl = (await q("SELECT id FROM cont_cuentas WHERE empresa_id=1 AND entidad_id=10 AND codigo='2401'"))[0]?.id;
     if (!obl) obl = Number((await b.pool.query<ResultSetHeader>("INSERT INTO cont_cuentas(empresa_id,entidad_id,codigo,nombre,tipo) VALUES (1,10,'2401','Obligaciones operativas (sintética)','Pasivo')"))[0].insertId);
     await guardarClasificacion(1, "t", CA, [{ cuentaId: Number(obl), grupo: "PASIVO", seccion: "Operación" }]);
-    const tg = async (m: string) => { const [r] = await b.pool.query<ResultSetHeader>("INSERT INTO tms_gastos_operativos (empresa_id, fecha_solicitud, categoria, descripcion, monto) VALUES (1,'2026-10-12','Combustible','Gasto sintético',?)", [m]); return { origenTipo: "TMS_GASTO", origenId: Number(r.insertId) }; };
+    const tg = async (m: string) => { const [r] = await b.pool.query<ResultSetHeader>("INSERT INTO tms_gastos_operativos (empresa_id, fecha_solicitud, categoria, descripcion, monto) VALUES (1,'2026-10-12','Combustible','Gasto sintético',?)", [m]); return await asociarGop({ origenTipo: "TMS_GASTO", origenId: Number(r.insertId) }); };
     const base = { modulo: "TMS", categoria: "Combustible", momento: "EJECUCION", rolDebe: "GASTOS_OPERATIVOS", rolHaber: "OBLIGACIONES_OPERATIVAS", vigenteDesde: "2026-10-01", vigenteHasta: "2026-12-31", requiereAutorizacion: true };
     const as0 = await conteo("cont_asientos", "empresa_id=1 AND entidad_id=10"), ev0 = await conteo("cont_eventos", "empresa_id=1 AND entidad_id=10");
     // 1. configuración: sin permiso no, deshabilitada por defecto, habilitar solo con roles acreditados
@@ -5214,7 +5221,7 @@ describe.skipIf(!habilitado)("MIL-CONSOL-01 E: recorridos de negocio sobre el es
     // 7. Q06: las demás configuraciones usan el mismo mecanismo (módulos Compras, Reciclaje, Tarimas, Flota)
     const [vh] = await b.pool.query<ResultSetHeader>("INSERT INTO flota_vehiculos (empresa_id, placa) VALUES (1, 'GOP-001')"); const [sv] = await b.pool.query<ResultSetHeader>("INSERT INTO flota_servicios (empresa_id, vehiculo_id, tipo, fecha_servicio, costo) VALUES (1, ?, 'Mantenimiento sintético', '2026-10-14', 60.00)", [vh.insertId]);
     const [rq] = await b.pool.query<ResultSetHeader>("INSERT INTO compras_requerimientos (empresa_id, codigo, fecha_requerimiento, estado, total) VALUES (1, 'GOP-REQ-1', '2026-10-14', 'Autorizada', 60.00)");
-    const origenes: Record<string, { origenTipo: string; origenId: number }> = { FLOTA: { origenTipo: "FLOTA_SERVICIO", origenId: Number(sv.insertId) }, COMPRAS: { origenTipo: "COMPRAS_REQ", origenId: Number(rq.insertId) } };
+    const origenes: Record<string, { origenTipo: string; origenId: number }> = { FLOTA: await asociarGop({ origenTipo: "FLOTA_SERVICIO", origenId: Number(sv.insertId) }), COMPRAS: await asociarGop({ origenTipo: "COMPRAS_REQ", origenId: Number(rq.insertId) }) };
     for (const [codigo, modulo, momento] of [["MANT_FLOTA", "FLOTA", "LIQUIDACION"], ["COMPRA_REC", "RECICLAJE", "RECEPCION"], ["COMPRA_TAR", "TARIMAS", "RECEPCION"], ["COMPRA_GEN", "COMPRAS", "RECEPCION"]] as const) {
       const k = await G.crearConfigGopLab(1, CA, { ...base, codigo, modulo, momento, categoria: `Cat ${modulo}` }); await G.cambiarEstadoConfigGopLab(1, CA, { configId: k.id, accion: "HABILITAR", version: 1 });
       if (!origenes[modulo]) {   // limitación documentada: Reciclaje y Tarimas no tienen estructura operativa con importe; no se acepta un monto escrito a mano
@@ -5224,7 +5231,12 @@ describe.skipIf(!habilitado)("MIL-CONSOL-01 E: recorridos de negocio sobre el es
       }
       const so = await G.solicitarOperacionGopLab(1, CA, { configId: k.id, ...origenes[modulo], clave: `gop-${codigo.toLowerCase()}-0001` });
       await expect(G.solicitarOperacionGopLab(1, CA, { configId: cfg.id, ...origenes[modulo], clave: `gop-${codigo.toLowerCase()}-0002` })).rejects.toMatchObject({ codigo: "ORIGEN_NO_PERMITIDO" });
-      await G.autorizarOperacionGopLab(1, CA92g, { operacionId: so.operacionId, decision: "AUTORIZAR" }); await G.confirmarEventoGopLab(1, CA, { operacionId: so.operacionId, fechaEvento: "2026-10-14" });
+      await G.autorizarOperacionGopLab(1, CA92g, { operacionId: so.operacionId, decision: "AUTORIZAR" });
+      if (modulo === "COMPRAS") {   // un requerimiento autorizado no es un gasto devengado: exige evidencia de recepción
+        await expect(G.confirmarEventoGopLab(1, CA, { operacionId: so.operacionId, fechaEvento: "2026-10-14" })).rejects.toMatchObject({ codigo: "EVIDENCIA_EJECUCION_REQUERIDA" });
+        await G.registrarEvidenciaGopLab(1, CA, { operacionId: so.operacionId, referencia: "RECEPCION-LAB-0001" });
+      }
+      await G.confirmarEventoGopLab(1, CA, { operacionId: so.operacionId, fechaEvento: "2026-10-14" });
       expect((await G.contabilizarOperacionGopLab(1, CA, { operacionId: so.operacionId })).reutilizado).toBe(false);
     }
     await expect(G.solicitarOperacionGopLab(1, CA, { configId: cfg.id, origenTipo: "TMS_GASTO", origenId: 987654321, clave: "gop-clave-0020" })).rejects.toMatchObject({ codigo: "ORIGEN_NO_ENCONTRADO" });   // el origen se valida contra el módulo, no contra texto
@@ -5255,7 +5267,7 @@ describe.skipIf(!habilitado)("MIL-CONSOL-01 E: recorridos de negocio sobre el es
   it("P0-B (MIL-ACEL-CIERRE-04): gastos operativos — origen validado contra el módulo, sin duplicidad entre configuraciones/versiones, protección bidireccional con CxP (ambos órdenes y concurrencia), regla ligada a la versión y trazabilidad hasta el Mayor", async () => {
     const G = await import("@/lib/contabilidad/gastos-operativos/gastos-op-lab");
     const CA92g = { entidadId: 10, usuarioId: 92, admin: false };
-    const tg = async (m: string) => { const [r] = await b.pool.query<ResultSetHeader>("INSERT INTO tms_gastos_operativos (empresa_id, fecha_solicitud, categoria, descripcion, monto) VALUES (1,'2026-10-15','Peaje','Gasto sintético C04',?)", [m]); return { origenTipo: "TMS_GASTO", origenId: Number(r.insertId) }; };
+    const tg = async (m: string) => { const [r] = await b.pool.query<ResultSetHeader>("INSERT INTO tms_gastos_operativos (empresa_id, fecha_solicitud, categoria, descripcion, monto) VALUES (1,'2026-10-15','Peaje','Gasto sintético C04',?)", [m]); return await asociarGop({ origenTipo: "TMS_GASTO", origenId: Number(r.insertId) }); };
     const base = { modulo: "TMS", categoria: "Peajes", momento: "EJECUCION", rolDebe: "GASTOS_OPERATIVOS", rolHaber: "OBLIGACIONES_OPERATIVAS", vigenteDesde: "2026-10-01", vigenteHasta: "2026-12-31", requiereAutorizacion: true };
     const nueva = async (codigo: string) => { const k = await G.crearConfigGopLab(1, CA, { ...base, codigo }); await G.cambiarEstadoConfigGopLab(1, CA, { configId: k.id, accion: "HABILITAR", version: 1 }); return k.id as number; };
     const fx = async (num: string, base0: string, iva: string) => { const f = await registrarFactura(1, 10, actor, { proveedorId: 5, serie: "GOP4", numero: num, fechaDocumento: "2026-10-16", fechaVencimiento: "2026-11-16", baseNeto: base0, ivaMonto: iva }); await registrarMonedaFacturaCxpLab(1, 10, actor, f.factura.id, "GTQ"); return f.factura.id as number; };
@@ -5458,11 +5470,213 @@ describe.skipIf(!habilitado)("MIL-CONSOL-01 E: recorridos de negocio sobre el es
     await expect(b.pool.query("UPDATE cont_retc_config_lab SET porcentaje=50 WHERE id=?", [v1.configId])).rejects.toBeTruthy(); await expect(b.pool.query("DELETE FROM cont_retc_hist_lab WHERE id>0")).rejects.toBeTruthy();
   }, 180000);
 
+  it("P0-A (MIL-ACEL-CIERRE-05): gastos operativos — pertenencia a la entidad fiscal (asociación autorizada y distribución), evidencia de ejecución, origen anulado, vínculo CxP no declarado en ambos órdenes, concurrencia, rollback y Mayor", async () => {
+    const G = await import("@/lib/contabilidad/gastos-operativos/gastos-op-lab");
+    const CA92g = { entidadId: 10, usuarioId: 92, admin: false }, CBg = { entidadId: 11, usuarioId: 91, admin: false }, CB92 = { entidadId: 11, usuarioId: 92, admin: false };
+    const tgx = async (m: string) => { const [r] = await b.pool.query<ResultSetHeader>("INSERT INTO tms_gastos_operativos (empresa_id, fecha_solicitud, categoria, descripcion, monto) VALUES (1,'2026-10-17','Peaje','Gasto sintético C05',?)", [m]); return { origenTipo: "TMS_GASTO", origenId: Number(r.insertId) }; };
+    const base = { modulo: "TMS", categoria: "Peajes", momento: "EJECUCION", rolDebe: "GASTOS_OPERATIVOS", rolHaber: "OBLIGACIONES_OPERATIVAS", vigenteDesde: "2026-10-01", vigenteHasta: "2026-12-31", requiereAutorizacion: true };
+    const cfgNueva = async (codigo: string, extra: Record<string, unknown> = {}) => { const k = await G.crearConfigGopLab(1, CA, { ...base, codigo, ...extra }); await G.cambiarEstadoConfigGopLab(1, CA, { configId: k.id, accion: "HABILITAR", version: 1 }); return k.id as number; };
+    const ciclo = async (cid: number, o: Record<string, unknown>, k: string, fecha = "2026-10-17") => { const so = await G.solicitarOperacionGopLab(1, CA, { configId: cid, ...o, clave: k }); await G.autorizarOperacionGopLab(1, CA92g, { operacionId: so.operacionId, decision: "AUTORIZAR" }); await G.confirmarEventoGopLab(1, CA, { operacionId: so.operacionId, fechaEvento: fecha }); return so.operacionId as number; };
+    const cEjec = await cfgNueva("C05_EJEC");
+    // 1. pertenencia: sin asociación autorizada no hay operación; la asociación la autoriza otra persona y no puede pertenecer a dos entidades sin distribución acreditada
+    const o1 = await tgx("120.00");
+    await expect(G.solicitarOperacionGopLab(1, CA, { configId: cEjec, ...o1, clave: "c05-clave-0001" })).rejects.toMatchObject({ codigo: "ORIGEN_SIN_ASOCIACION_ENTIDAD" });
+    const p1 = await G.proponerAsociacionOrigenGopLab(1, CA, o1);
+    await expect(G.resolverAsociacionOrigenGopLab(1, CA, { asociacionId: p1.asociacionId, decision: "AUTORIZAR" })).rejects.toBeTruthy();   // quien propone no autoriza
+    await expect(G.solicitarOperacionGopLab(1, CA, { configId: cEjec, ...o1, clave: "c05-clave-0001" })).rejects.toMatchObject({ codigo: "ORIGEN_SIN_ASOCIACION_ENTIDAD" });   // propuesta ≠ autorizada
+    await expect(G.proponerAsociacionOrigenGopLab(1, CA, o1)).rejects.toMatchObject({ codigo: "ASOCIACION_DUPLICADA" });
+    await G.resolverAsociacionOrigenGopLab(1, CA92g, { asociacionId: p1.asociacionId, decision: "AUTORIZAR" });
+    const p1b = await G.proponerAsociacionOrigenGopLab(1, CBg, o1);   // la misma documentación, ahora hacia la OTRA entidad, sin distribución
+    await expect(G.resolverAsociacionOrigenGopLab(1, CB92, { asociacionId: p1b.asociacionId, decision: "AUTORIZAR" })).rejects.toMatchObject({ codigo: "ORIGEN_EN_OTRA_ENTIDAD" });
+    await expect(G.solicitarOperacionGopLab(1, CBg, { configId: cEjec, ...o1, clave: "c05-clave-0002" })).rejects.toBeTruthy();   // la entidad 11 no ve ni la configuración de la 10 ni el documento
+    expect((await q("SELECT estado FROM cont_gop_origen_entidad_lab WHERE id=?", [p1b.asociacionId]))[0].estado).toBe("PROPUESTA");
+    const op1 = await ciclo(cEjec, o1, "c05-clave-0003");
+    expect((await q("SELECT CAST(monto AS CHAR) m FROM cont_gop_operacion_lab WHERE id=?", [op1]))[0].m).toBe("120.00");
+    // 2. distribución acreditada: 70 + 50 = 120 en dos entidades; 70 + 60 excede
+    const o2 = await tgx("120.00");
+    const d10 = await G.proponerAsociacionOrigenGopLab(1, CA, { ...o2, montoAsignado: "70.00" }); await G.resolverAsociacionOrigenGopLab(1, CA92g, { asociacionId: d10.asociacionId, decision: "AUTORIZAR" });
+    const d11x = await G.proponerAsociacionOrigenGopLab(1, CBg, { ...o2, montoAsignado: "60.00" });
+    await expect(G.resolverAsociacionOrigenGopLab(1, CB92, { asociacionId: d11x.asociacionId, decision: "AUTORIZAR" })).rejects.toMatchObject({ codigo: "DISTRIBUCION_INCOHERENTE" });
+    await G.resolverAsociacionOrigenGopLab(1, CB92, { asociacionId: d11x.asociacionId, decision: "RECHAZAR", motivo: "Excede el documento" });
+    const d11 = await G.proponerAsociacionOrigenGopLab(1, { entidadId: 11, usuarioId: 91, admin: false }, { ...o2, montoAsignado: "50.00" }); await G.resolverAsociacionOrigenGopLab(1, CB92, { asociacionId: d11.asociacionId, decision: "AUTORIZAR" });
+    await expect(G.solicitarOperacionGopLab(1, CA, { configId: cEjec, ...o2, monto: "120.00", clave: "c05-clave-0004" })).rejects.toMatchObject({ codigo: "MONTO_NO_COINCIDE" });
+    const op2 = await ciclo(cEjec, o2, "c05-clave-0005");
+    expect((await q("SELECT CAST(monto AS CHAR) m, origen_clave k FROM cont_gop_operacion_lab WHERE id=?", [op2]))[0]).toMatchObject({ m: "70.00", k: `TMS_GASTO:${o2.origenId}@E10` });
+    // 3. evidencia de ejecución: un fondo AUTORIZADO no es gasto devengado; con momento LIQUIDACION el fondo debe estar Liquidado en su módulo
+    const cLiq = await cfgNueva("C05_LIQ", { momento: "LIQUIDACION" });
+    const [fn] = await b.pool.query<ResultSetHeader>("INSERT INTO tms_solicitudes_fondo (empresa_id, codigo, entidad_requirente_id, entidad_requirente_nombre, fecha_requerimiento, total, estado, creado_por) VALUES (1, 'C05-FONDO-1', 10, 'Req', '2026-10-17', 1000.00, 'Autorizada', 91)");
+    const oF = await asociarGop({ origenTipo: "TMS_FONDO", origenId: Number(fn.insertId) });
+    const soF = await G.solicitarOperacionGopLab(1, CA, { configId: cLiq, ...oF, clave: "c05-clave-0006" }); await G.autorizarOperacionGopLab(1, CA92g, { operacionId: soF.operacionId, decision: "AUTORIZAR" });
+    await expect(G.confirmarEventoGopLab(1, CA, { operacionId: soF.operacionId, fechaEvento: "2026-10-18" })).rejects.toMatchObject({ codigo: "EVIDENCIA_EJECUCION_REQUERIDA" });
+    await expect(G.registrarEvidenciaGopLab(1, CA, { operacionId: soF.operacionId, tipo: "RECEPCION", referencia: "X-0001" })).rejects.toMatchObject({ codigo: "EVIDENCIA_NO_CORRESPONDE" });
+    await G.registrarEvidenciaGopLab(1, CA, { operacionId: soF.operacionId, referencia: "LIQ-C05-0001" });
+    expect((await G.registrarEvidenciaGopLab(1, CA, { operacionId: soF.operacionId, referencia: "LIQ-C05-0001" })).repetido).toBe(true);
+    await expect(G.registrarEvidenciaGopLab(1, CA, { operacionId: soF.operacionId, referencia: "LIQ-OTRA-0002" })).rejects.toMatchObject({ codigo: "EVIDENCIA_EXISTENTE" });
+    await expect(G.confirmarEventoGopLab(1, CA, { operacionId: soF.operacionId, fechaEvento: "2026-10-18" })).rejects.toMatchObject({ codigo: "EVIDENCIA_EJECUCION_REQUERIDA" });   // hay evidencia, pero el fondo sigue sin liquidar en su módulo
+    await b.pool.query("UPDATE tms_solicitudes_fondo SET estado='Liquidada', liquidado_en=NOW() WHERE id=?", [fn.insertId]);
+    await G.confirmarEventoGopLab(1, CA, { operacionId: soF.operacionId, fechaEvento: "2026-10-18" });
+    await expect(b.pool.query("UPDATE cont_gop_evidencia_lab SET referencia='X' WHERE operacion_id=?", [soF.operacionId])).rejects.toBeTruthy(); await expect(b.pool.query("DELETE FROM cont_gop_evidencia_lab WHERE operacion_id=?", [soF.operacionId])).rejects.toBeTruthy();
+    expect((await G.contabilizarOperacionGopLab(1, CA, { operacionId: soF.operacionId })).reutilizado).toBe(false);
+    // 4. origen anulado/inactivo tras confirmar: no se contabiliza y no deja rastro contable
+    const oV = await asociarGop((await tgx("33.00"))); const opV = await ciclo(cEjec, oV, "c05-clave-0007");
+    await b.pool.query("UPDATE tms_gastos_operativos SET activo=0 WHERE id=?", [oV.origenId]);
+    const asV = await conteo("cont_asientos", "empresa_id=1 AND entidad_id=10"), evV = await conteo("cont_eventos", "empresa_id=1 AND entidad_id=10");
+    await expect(G.contabilizarOperacionGopLab(1, CA, { operacionId: opV })).rejects.toMatchObject({ codigo: "ORIGEN_NO_VIGENTE" });
+    expect(await conteo("cont_asientos", "empresa_id=1 AND entidad_id=10")).toBe(asV); expect(await conteo("cont_eventos", "empresa_id=1 AND entidad_id=10")).toBe(evV);   // rollback íntegro
+    expect((await q("SELECT estado FROM cont_gop_operacion_lab WHERE id=?", [opV]))[0].estado).toBe("EVENTO_CONFIRMADO");
+    // 5. vínculo CxP NO declarado (requerimiento de Compras ↔ factura CxP por proveedor+serie+número): ambos órdenes
+    const cComp = await cfgNueva("C05_COMP", { modulo: "COMPRAS", momento: "RECEPCION" });
+    const req = async (cod: string, serie: string, numero: string, total: string) => {
+      const [r] = await b.pool.query<ResultSetHeader>("INSERT INTO compras_requerimientos (empresa_id, codigo, fecha_requerimiento, estado, total) VALUES (1, ?, '2026-10-17', 'Autorizada', ?)", [cod, total]);
+      await b.pool.query("INSERT INTO compras_requerimiento_lineas (empresa_id, requerimiento_id, orden, fecha, serie_factura, numero_factura, proveedor_id, proveedor_nombre_snapshot, proveedor_razon_social_snapshot, proveedor_nit_snapshot, repuesto_descripcion, total) VALUES (1, ?, 1, '2026-10-17', ?, ?, 5, 'Proveedor sintético', 'Proveedor sintético, S.A.', 'CF', 'Repuesto sintético', ?)", [r.insertId, serie, numero, total]);
+      return await asociarGop({ origenTipo: "COMPRAS_REQ", origenId: Number(r.insertId) });
+    };
+    const fxc = async (serie: string, numero: string) => { const f = await registrarFactura(1, 10, actor, { proveedorId: 5, serie, numero, fechaDocumento: "2026-10-17", fechaVencimiento: "2026-11-17", baseNeto: "89.29", ivaMonto: "10.71" }); await registrarMonedaFacturaCxpLab(1, 10, actor, f.factura.id, "GTQ"); return f.factura.id as number; };
+    const cicloComp = async (o: Record<string, unknown>, k: string, extra: Record<string, unknown> = {}) => { const so = await G.solicitarOperacionGopLab(1, CA, { configId: cComp, ...o, ...extra, clave: k }); await G.autorizarOperacionGopLab(1, CA92g, { operacionId: so.operacionId, decision: "AUTORIZAR" }); await G.registrarEvidenciaGopLab(1, CA, { operacionId: so.operacionId, referencia: `REC-${k}` }); await G.confirmarEventoGopLab(1, CA, { operacionId: so.operacionId, fechaEvento: "2026-10-17" }); return so.operacionId as number; };
+    //  a) la factura CxP existe y NO se declaró: el gasto queda bloqueado (pendiente) hasta declarar el vínculo
+    const rA = await req("C05-REQ-A", "C05S", "7001", "100.00"), fA = await fxc("C05S", "7001"); const opA = await cicloComp(rA, "c05-clave-0008");
+    await expect(G.contabilizarOperacionGopLab(1, CA, { operacionId: opA })).rejects.toMatchObject({ codigo: "FACTURA_CXP_NO_DECLARADA" });
+    const opA2 = await (async () => { await G.autorizarOperacionGopLab(1, CA92g, { operacionId: opA, decision: "RECHAZAR", motivo: "Se vuelve a registrar declarando la factura CxP" }); return cicloComp(rA, "c05-clave-0009", { facturaCxpId: fA }); })();
+    expect((await G.contabilizarOperacionGopLab(1, CA, { operacionId: opA2 })).reutilizado).toBe(false);   // declarada y CxP aún sin obligación: el gasto se reconoce UNA vez…
+    await expect(contabilizarObligacionCxp(1, CA, { facturaId: fA, sinRecepcion: true })).rejects.toMatchObject({ codigo: "DUPLICA_GASTO_OPERATIVO" });   // …y la obligación de esa factura queda bloqueada
+    //  b) gasto operativo primero (sin factura todavía) → luego llega la factura y CxP NO duplica el reconocimiento
+    const rB = await req("C05-REQ-B", "C05S", "7002", "100.00"); const opB = await cicloComp(rB, "c05-clave-0010");
+    await G.contabilizarOperacionGopLab(1, CA, { operacionId: opB });
+    const fB = await fxc("C05S", "7002");
+    await expect(contabilizarObligacionCxp(1, CA, { facturaId: fB, sinRecepcion: true })).rejects.toMatchObject({ codigo: "DUPLICA_GASTO_OPERATIVO" });
+    //  c) vínculo ambiguo: dos facturas coinciden con el mismo requerimiento
+    const rC = await req("C05-REQ-C", "C05S", "7003", "100.00"); await b.pool.query("INSERT INTO compras_requerimiento_lineas (empresa_id, requerimiento_id, orden, fecha, serie_factura, numero_factura, proveedor_id, proveedor_nombre_snapshot, proveedor_razon_social_snapshot, proveedor_nit_snapshot, repuesto_descripcion, total) VALUES (1, ?, 2, '2026-10-17', 'C05S', '7004', 5, 'Proveedor sintético', 'Proveedor sintético, S.A.', 'CF', 'Otra línea', 0)", [rC.origenId]);
+    const opC = await cicloComp(rC, "c05-clave-0011"); await fxc("C05S", "7003"); await fxc("C05S", "7004");
+    await expect(G.contabilizarOperacionGopLab(1, CA, { operacionId: opC })).rejects.toMatchObject({ codigo: "VINCULO_CXP_AMBIGUO" });
+    // 6. concurrencia e idempotencia: contabilizar dos veces en paralelo = un solo evento/asiento; solicitar dos veces con la misma clave = una operación
+    const oK = await asociarGop(await tgx("45.00")); const opK = await ciclo(cEjec, oK, "c05-clave-0012");
+    const rs = await Promise.allSettled([G.contabilizarOperacionGopLab(1, CA, { operacionId: opK }), G.contabilizarOperacionGopLab(1, CA, { operacionId: opK })]);
+    expect(rs.filter(r => r.status === "fulfilled").length).toBeGreaterThanOrEqual(1);
+    expect(await conteo("cont_eventos", `empresa_id=1 AND entidad_id=10 AND origen_tipo='GASTO_OP_LAB' AND origen_id=${opK} AND reverso_de_id IS NULL`)).toBe(1);
+    const oQ = await asociarGop(await tgx("12.00")); const ps = await Promise.allSettled([G.solicitarOperacionGopLab(1, CA, { configId: cEjec, ...oQ, clave: "c05-clave-0013" }), G.solicitarOperacionGopLab(1, CA, { configId: cEjec, ...oQ, clave: "c05-clave-0014" })]);
+    expect(ps.filter(r => r.status === "fulfilled").length).toBe(1); expect(await conteo("cont_gop_operacion_lab", `empresa_id=1 AND origen_clave='TMS_GASTO:${oQ.origenId}'`)).toBe(1);
+    // 7. una asociación en uso no se revoca; sin uso sí, y después ya no admite operaciones
+    await expect(G.resolverAsociacionOrigenGopLab(1, CA92g, { asociacionId: p1.asociacionId, decision: "REVOCAR", motivo: "Ya hay operación vigente" })).rejects.toMatchObject({ codigo: "ASOCIACION_EN_USO" });
+    const oR = await tgx("8.00"); const pR = await G.proponerAsociacionOrigenGopLab(1, CA, oR); await G.resolverAsociacionOrigenGopLab(1, CA92g, { asociacionId: pR.asociacionId, decision: "AUTORIZAR" });
+    await G.resolverAsociacionOrigenGopLab(1, CA92g, { asociacionId: pR.asociacionId, decision: "REVOCAR", motivo: "Asociación equivocada" });
+    await expect(G.solicitarOperacionGopLab(1, CA, { configId: cEjec, ...oR, clave: "c05-clave-0015" })).rejects.toMatchObject({ codigo: "ORIGEN_SIN_ASOCIACION_ENTIDAD" });
+    await expect(b.pool.query("DELETE FROM cont_gop_origen_entidad_lab WHERE id=?", [pR.asociacionId])).rejects.toBeTruthy();
+    // 8. conciliación con el Mayor y aislamiento entre entidades
+    const lst = await G.listarGopLab(1, CA); expect(lst.conciliacion.coincide).toBe(true);
+    expect((await G.listarAsociacionesOrigenGopLab(1, CA)).asociaciones.every(a => a.entidadId === 10)).toBe(true);
+    await expect(G.listarAsociacionesOrigenGopLab(1, CA93g_c05())).rejects.toBeTruthy();
+    function CA93g_c05() { return { entidadId: 10, usuarioId: 93, admin: false }; }
+  }, 180000);
+
+  it("P0-B J02/J03 (MIL-ACEL-CIERRE-05): fondo Q1,000 → entrega por Tesorería → respaldos Q850 → devolución Q150; reintegro por diferencia, reverso, GASTO_DIRECTO, idempotencia, concurrencia, aislamiento y Mayor", async () => {
+    const F = await import("@/lib/contabilidad/fondos-liquidacion/fondos-liq-lab");
+    const CA92g = { entidadId: 10, usuarioId: 92, admin: false }, CB92 = { entidadId: 11, usuarioId: 92, admin: false }, CBg = { entidadId: 11, usuarioId: 91, admin: false };
+    const sr = async (ent: number, rol: string) => Math.round(Number((await q("SELECT COALESCE(SUM(d.debe-d.haber),0) s FROM cont_asiento_detalle d JOIN cont_cuentas_rol r ON r.empresa_id=d.empresa_id AND r.entidad_id=d.entidad_id AND r.cuenta_id=d.cuenta_id AND r.rol=? WHERE d.empresa_id=1 AND d.entidad_id=?", [rol, ent]))[0].s) * 100) / 100;
+    const sol = async (cod: string, estado: string, ent: number, total: string) => Number((await b.pool.query<ResultSetHeader>("INSERT INTO tms_solicitudes_fondo (empresa_id, codigo, entidad_requirente_id, fecha_requerimiento, total, estado) VALUES (1,?,?,?,?,?)", [cod, ent, "2026-12-15", total, estado]))[0].insertId);
+    const ctaFdl = Number((await b.pool.query<ResultSetHeader>("INSERT INTO cont_cuentas(empresa_id,entidad_id,codigo,nombre,tipo) VALUES (1,10,'1106','Fondos por liquidar (sintética)','Activo')"))[0].insertId);
+    await b.pool.query("INSERT INTO cont_cuentas_rol(empresa_id,entidad_id,rol,cuenta_id) VALUES (1,10,'FONDOS_POR_LIQUIDAR',?)", [ctaFdl]);
+    const nEv = async (like: string) => conteo("cont_eventos", `tipo_evento LIKE '${like}'`);
+    const entrega = async (s: number, k: string, f = "2026-12-16") => F.solicitarEntregaFdlLab(1, CA, { solicitudId: s, cuentaBancariaId: banco, fecha: f, referencia: `ENTREGA-${k}`, clave: `fdl-ent-${k}-0001` });
+
+    // 0) deshabilitada por defecto: nada se entrega
+    const s1 = await sol("FDL-1", "Autorizada", 10, "1000.00");
+    await expect(entrega(s1, "a")).rejects.toMatchObject({ codigo: "CONFIG_DESHABILITADA" });
+    expect(await conteo("cont_fdl_lab")).toBe(0);
+    // habilitar la alternativa ANTICIPO (SINTÉTICA): aprobación B1 y roles
+    await expect(F.configurarFdlLab(1, { entidadId: 10, usuarioId: 93, admin: false }, { accion: "HABILITAR", alternativa: "ANTICIPO" })).rejects.toBeTruthy();   // sin B1
+    const cfg = await F.configurarFdlLab(1, CA92g, { accion: "HABILITAR", alternativa: "ANTICIPO" });
+    expect(cfg).toMatchObject({ estado: "HABILITADA", alternativa: "ANTICIPO", version: 1 });
+    expect(await F.configurarFdlLab(1, CA92g, { accion: "HABILITAR", alternativa: "ANTICIPO" })).toMatchObject({ repetido: true });
+
+    // 1) solicitud no autorizada / de otra entidad / inexistente
+    await expect(entrega(await sol("FDL-BORR", "Borrador", 10, "100.00"), "b")).rejects.toMatchObject({ codigo: "SOLICITUD_NO_AUTORIZADA" });
+    await expect(entrega(await sol("FDL-OTRA", "Autorizada", 11, "100.00"), "c")).rejects.toMatchObject({ codigo: "SOLICITUD_OTRA_ENTIDAD" });
+    await expect(entrega(987654, "d")).rejects.toMatchObject({ codigo: "SOLICITUD_NO_ENCONTRADA" });
+    expect(await conteo("cont_fdl_lab")).toBe(0);
+
+    // 2) entrega: idempotente, un fondo = una entrega, segregación, Tesorería (escritor propietario) y Mayor
+    const gasto0 = await sr(10, "GASTOS_OPERATIVOS"), banc0 = await sr(10, "BANCOS"), transito0 = await sr(10, "TRANSITO_BANCARIO");
+    const e1 = await entrega(s1, "1");
+    expect(e1).toMatchObject({ repetido: false, estado: "ENTREGA_SOLICITADA", monto: "1000.00" });
+    expect(await entrega(s1, "1")).toMatchObject({ repetido: true, fondoId: e1.fondoId });
+    await expect(F.solicitarEntregaFdlLab(1, CA, { solicitudId: s1, cuentaBancariaId: banco, fecha: "2026-12-16", referencia: "ENTREGA-OTRA", clave: "fdl-ent-otra-0001" })).rejects.toMatchObject({ codigo: "FONDO_YA_ENTREGADO" });
+    await expect(F.autorizarEntregaFdlLab(1, CA, { fondoId: e1.fondoId })).rejects.toMatchObject({ codigo: "SEGREGACION_FUNCIONES" });
+    expect(await sr(10, "FONDOS_POR_LIQUIDAR")).toBe(0);
+    const au = await F.autorizarEntregaFdlLab(1, CA92g, { fondoId: e1.fondoId });
+    expect(au).toMatchObject({ estado: "ENTREGADO", repetido: false });
+    expect(await F.autorizarEntregaFdlLab(1, CA92g, { fondoId: e1.fondoId })).toMatchObject({ repetido: true });
+    expect(await conteo("tes_desembolso_origen_lab", "origen_tipo='FDL_ENTREGA_ANTICIPO'")).toBe(1);
+    expect(await sr(10, "FONDOS_POR_LIQUIDAR")).toBe(1000); expect(await sr(10, "TRANSITO_BANCARIO")).toBe(transito0 - 1000);
+    expect(await sr(10, "GASTOS_OPERATIVOS")).toBe(gasto0);   // la entrega NO es gasto
+
+    // 3) respaldos y liquidación: Q850 comprobados, Q150 devueltos
+    await expect(F.liquidarFdlLab(1, CA, { fondoId: e1.fondoId, fecha: "2026-12-18", devolucionReferencia: "DEP-1" })).rejects.toMatchObject({ codigo: "SIN_RESPALDO" });
+    await F.registrarRespaldoFdlLab(1, CA, { fondoId: e1.fondoId, referencia: "FAC-001", descripcion: "Combustible", monto: "500.00" });
+    await expect(F.registrarRespaldoFdlLab(1, CA, { fondoId: e1.fondoId, referencia: "FAC-001", descripcion: "Combustible", monto: "500.00" })).rejects.toMatchObject({ codigo: "RESPALDO_DUPLICADO" });
+    await F.registrarRespaldoFdlLab(1, CA, { fondoId: e1.fondoId, referencia: "FAC-002", descripcion: "Peajes", monto: "350.00" });
+    await expect(q("UPDATE cont_fdl_respaldo_lab SET monto=1 WHERE fdl_id=?", [e1.fondoId])).rejects.toThrow();   // insert-only
+    const ev0 = await nEv("FDL\\_%"), as0 = await conteo("cont_asientos");
+    await expect(F.liquidarFdlLab(1, CA, { fondoId: e1.fondoId, fecha: "2026-12-18" })).rejects.toMatchObject({ codigo: "SOBRANTE_SIN_DEVOLUCION" });
+    expect(await nEv("FDL\\_%")).toBe(ev0); expect(await conteo("cont_asientos")).toBe(as0);   // rollback total
+    const [l1, l2] = await Promise.all([F.liquidarFdlLab(1, CA, { fondoId: e1.fondoId, fecha: "2026-12-18", devolucionReferencia: "DEP-1" }), F.liquidarFdlLab(1, CA, { fondoId: e1.fondoId, fecha: "2026-12-18", devolucionReferencia: "DEP-1" })]);
+    expect([l1, l2].filter(r => !r.repetido)).toHaveLength(1);
+    expect(l1).toMatchObject({ estado: "LIQUIDADO", comprobado: "850.00", devuelto: "150.00", reintegro: "0.00" });
+    expect(await nEv("FDL\\_%")).toBe(ev0 + 2);   // LIQ + DEV, una sola vez
+    expect(await sr(10, "FONDOS_POR_LIQUIDAR")).toBe(0); expect(await sr(10, "GASTOS_OPERATIVOS")).toBe(gasto0 + 850); expect(await sr(10, "BANCOS")).toBe(banc0 + 150);
+    await expect(F.registrarRespaldoFdlLab(1, CA, { fondoId: e1.fondoId, referencia: "FAC-003", descripcion: "Tardío", monto: "10.00" })).rejects.toMatchObject({ codigo: "ESTADO_INVALIDO" });
+
+    // 4) reintegro por diferencia (Q500 entregados, Q600 comprobados) con autorización independiente, y reverso
+    const s2 = await sol("FDL-2", "Autorizada", 10, "500.00");
+    const e2 = await entrega(s2, "2"); await F.autorizarEntregaFdlLab(1, CA92g, { fondoId: e2.fondoId });
+    await F.registrarRespaldoFdlLab(1, CA, { fondoId: e2.fondoId, referencia: "FAC-101", descripcion: "Hospedaje", monto: "600.00" });
+    await expect(F.liquidarFdlLab(1, CA, { fondoId: e2.fondoId, fecha: "2026-12-19", devolucionReferencia: "DEP-X" })).rejects.toMatchObject({ codigo: "SIN_SOBRANTE" });
+    const l3 = await F.liquidarFdlLab(1, CA, { fondoId: e2.fondoId, fecha: "2026-12-19" });
+    expect(l3).toMatchObject({ estado: "LIQUIDADO_PENDIENTE_REINTEGRO", comprobado: "600.00", devuelto: "0.00", reintegro: "100.00" });
+    const oblig0 = await sr(10, "OBLIGACIONES_OPERATIVAS");
+    expect(await sr(10, "FONDOS_POR_LIQUIDAR")).toBe(0);   // el fondo se consumió por Q500
+    await expect(F.autorizarReintegroFdlLab(1, CA, { fondoId: e2.fondoId, fecha: "2026-12-19" })).rejects.toMatchObject({ codigo: "SEGREGACION_FUNCIONES" });   // 91 liquidó: no autoriza
+    const r1 = await F.autorizarReintegroFdlLab(1, CA92g, { fondoId: e2.fondoId, fecha: "2026-12-19" });
+    expect(r1).toMatchObject({ estado: "LIQUIDADO", repetido: false });
+    expect(await F.autorizarReintegroFdlLab(1, CA92g, { fondoId: e2.fondoId, fecha: "2026-12-19" })).toMatchObject({ repetido: true });
+    expect(await sr(10, "OBLIGACIONES_OPERATIVAS")).toBe(oblig0 - 100); expect(await sr(10, "GASTOS_OPERATIVOS")).toBe(gasto0 + 850 + 600);
+    const rv = await F.reversarLiquidacionFdlLab(1, CA92g, { fondoId: e2.fondoId, fecha: "2026-12-20", motivo: "Corrección sintética" });
+    expect(rv.estado).toBe("LIQUIDACION_REVERSADA");
+    expect(await sr(10, "GASTOS_OPERATIVOS")).toBe(gasto0 + 850); expect(await sr(10, "OBLIGACIONES_OPERATIVAS")).toBe(oblig0); expect(await sr(10, "FONDOS_POR_LIQUIDAR")).toBe(500);
+
+    // 5) conciliación con el Mayor y aislamiento
+    const lst = await F.listarFdlLab(1, CA);
+    expect(lst.fondos.map(x => x.estado).sort()).toEqual(["LIQUIDACION_REVERSADA", "LIQUIDADO"]);
+    expect(Number(lst.conciliacion.mayorFondosPorLiquidar)).toBe(Number(lst.conciliacion.esperadoAbiertos)); expect(lst.conciliacion.esperadoAbiertos).toBe("500.00");
+    expect(lst.historial.length).toBeGreaterThan(8);
+    expect((await F.listarFdlLab(1, CB92)).fondos).toHaveLength(0);
+    await expect(F.autorizarEntregaFdlLab(1, CB92, { fondoId: e1.fondoId })).rejects.toMatchObject({ codigo: "FONDO_NO_ENCONTRADO" });
+    await expect(F.listarFdlLab(1, { entidadId: 10, usuarioId: 93, admin: false })).rejects.toBeTruthy();   // sin B1
+    await expect(q("DELETE FROM cont_fdl_lab WHERE id=?", [e1.fondoId])).rejects.toThrow();
+
+    // 6) cambio de alternativa con fondos en curso bloqueado; GASTO_DIRECTO (entidad 11) sin liquidación propia
+    await F.configurarFdlLab(1, CA92g, { accion: "DESHABILITAR", version: 1, motivo: "Prueba de cambio" });
+    await expect(entrega(await sol("FDL-3", "Autorizada", 10, "50.00"), "3")).rejects.toMatchObject({ codigo: "CONFIG_DESHABILITADA" });
+    await expect(F.configurarFdlLab(1, CA92g, { accion: "HABILITAR", alternativa: "GASTO_DIRECTO", version: 2 })).rejects.toMatchObject({ codigo: "FONDOS_EN_CURSO" });
+    const idB = async (cod: string, nombre: string, tipo: string) => Number((await b.pool.query<ResultSetHeader>("INSERT INTO cont_cuentas(empresa_id,entidad_id,codigo,nombre,tipo) VALUES (1,11,?,?,?)", [cod, nombre, tipo]))[0].insertId);
+    for (const [cod, rol, tipo] of [["FDL-5101", "GASTOS_OPERATIVOS", "Gasto"], ["FDL-2301", "OBLIGACIONES_OPERATIVAS", "Pasivo"], ["FDL-1105", "TRANSITO_BANCARIO", "Activo"]] as const) await b.pool.query("INSERT INTO cont_cuentas_rol(empresa_id,entidad_id,rol,cuenta_id) VALUES (1,11,?,?)", [rol, await idB(cod, `${rol} (sintética)`, tipo)]);
+    const bancoB = Number((await q("SELECT id FROM cont_cuentas_bancarias WHERE empresa_id=1 AND entidad_id=11 LIMIT 1"))[0].id);
+    await F.configurarFdlLab(1, CB92, { accion: "HABILITAR", alternativa: "GASTO_DIRECTO" });
+    const s4 = await sol("FDL-4", "Autorizada", 11, "300.00");
+    const e4 = await F.solicitarEntregaFdlLab(1, CBg, { solicitudId: s4, cuentaBancariaId: bancoB, fecha: "2026-12-16", referencia: "ENTREGA-GD", clave: "fdl-ent-gd-0001" });
+    await F.autorizarEntregaFdlLab(1, CB92, { fondoId: e4.fondoId });
+    expect(await sr(11, "GASTOS_OPERATIVOS")).toBe(300);
+    await F.registrarRespaldoFdlLab(1, CBg, { fondoId: e4.fondoId, referencia: "GD-1", descripcion: "Gasto", monto: "260.00" });
+    const l4 = await F.liquidarFdlLab(1, CBg, { fondoId: e4.fondoId, fecha: "2026-12-18", devolucionReferencia: "DEP-GD" });
+    expect(l4).toMatchObject({ estado: "LIQUIDADO", comprobado: "260.00", devuelto: "40.00" });
+    expect(await sr(11, "GASTOS_OPERATIVOS")).toBe(260);   // 300 de la entrega − 40 devueltos: sin gasto duplicado
+    expect(await sr(10, "GASTOS_OPERATIVOS")).toBe(gasto0 + 850);   // aislamiento entre entidades
+  }, 120000);
+
   it("A14/R03 (MIL-ACEL-CIERRE-04): políticas de autorización por importe en gastos operativos (contabilizar y reversar): solo añaden requisitos, contenido ligado, un solo uso, revocación y concurrencia", async () => {
     const G = await import("@/lib/contabilidad/gastos-operativos/gastos-op-lab");
     const CA92p = { entidadId: 10, usuarioId: 92, admin: false }, CA94p = { ...CA, usuarioId: 94 }, CA93p = { entidadId: 10, usuarioId: 93, admin: false };
     const cod = async (p: Promise<unknown>) => { const e = await p.then(() => null, x => x); expect(e).not.toBeNull(); return (e as { codigo?: string }).codigo; };
-    const tg = async (m: string) => { const [r] = await b.pool.query<ResultSetHeader>("INSERT INTO tms_gastos_operativos (empresa_id, fecha_solicitud, categoria, descripcion, monto) VALUES (1,'2026-10-13','Peaje','Gasto sintético de política',?)", [m]); return { origenTipo: "TMS_GASTO", origenId: Number(r.insertId), monto: m }; };
+    const tg = async (m: string) => { const [r] = await b.pool.query<ResultSetHeader>("INSERT INTO tms_gastos_operativos (empresa_id, fecha_solicitud, categoria, descripcion, monto) VALUES (1,'2026-10-13','Peaje','Gasto sintético de política',?)", [m]); return { ...(await asociarGop({ origenTipo: "TMS_GASTO", origenId: Number(r.insertId) })), monto: m }; };
     const cfg = await G.crearConfigGopLab(1, CA, { modulo: "TMS", categoria: "Peaje", momento: "EJECUCION", rolDebe: "GASTOS_OPERATIVOS", rolHaber: "OBLIGACIONES_OPERATIVAS", vigenteDesde: "2026-10-01", vigenteHasta: "2026-12-31", requiereAutorizacion: true, codigo: "POL_TMS" });
     await G.cambiarEstadoConfigGopLab(1, CA, { configId: cfg.id, accion: "HABILITAR", version: 1 });
     let nOp = 0;
@@ -5569,7 +5783,7 @@ describe.skipIf(!habilitado)("MIL-CONSOL-01 E: recorridos de negocio sobre el es
       const ids = { g: await cc(a.A, "5101"), pr: await cc(a.A, "2101"), r: await cc(a.A, "2301"), bn: await cc(a.A, "1101"), tr: await cc(a.A, "1105") };
       await guardarClasificacion(a.e, "t", a.am, [{ cuentaId: ids.g, grupo: "GASTO", seccion: "Operación" }, { cuentaId: ids.pr, grupo: "PASIVO", seccion: "Operación" }, { cuentaId: ids.r, grupo: "PASIVO", seccion: "Operación" }, { cuentaId: ids.bn, grupo: "ACTIVO", seccion: "Corriente", esEfectivo: true }, { cuentaId: ids.tr, grupo: "ACTIVO", seccion: "Corriente" }]);
       await configurarRol(a.e, a.am, "GASTOS_OPERATIVOS", ids.g); await configurarRol(a.e, a.am, "PROVEEDORES", ids.pr); await configurarRol(a.e, a.am, "RECEPCIONES_POR_FACTURAR", ids.r); await configurarRol(a.e, a.am, "BANCOS", ids.bn);
-      await b.pool.query("INSERT INTO cont_cuentas_rol (empresa_id,entidad_id,cuenta_id,rol) VALUES (?,?,?,'TRANSITO_BANCARIO')", [a.e, a.ent, ids.tr]);
+      await b.pool.query("INSERT INTO cont_cuentas_rol (empresa_id,entidad_id,cuenta_id,rol) VALUES (?,?,?,'TRANSITO_BANCARIO') ON DUPLICATE KEY UPDATE cuenta_id=VALUES(cuenta_id)", [a.e, a.ent, ids.tr]);
       await sembrarReglasSinteticas(a.e, a.am); for (const t of ["CXP_OBLIGACION_DIRECTA", "CXP_OBLIGACION"]) await habilitarOperacion(a.e, a.am, t, true);
       const c = await b.pool.getConnection();
       try { await c.beginTransaction();

@@ -2303,6 +2303,14 @@ try {
     await qd("INSERT INTO flota_servicios (empresa_id, vehiculo_id, tipo, fecha_servicio, costo) VALUES (1, ?, 'Mantenimiento sintético', '2026-10-12', 120.00)", [vr[0].id]);
     const [sr] = await root.query("SELECT id FROM flota_servicios WHERE empresa_id=1 AND vehiculo_id=? ORDER BY id DESC LIMIT 1", [vr[0].id]);
     await pg.getByTestId('gop-op-origen-id').fill(String(sr[0].id));
+    // CIERRE-05 P0-A: el servicio de Flota no registra entidad fiscal → sin asociación autorizada a la entidad NO se acepta; quien la propone no la autoriza
+    await pg.getByTestId('gop-solicitar').click(); await pg.getByText(/no está asociado a esta entidad fiscal/i).first().waitFor({ timeout: 60000 });
+    check('CIERRE-05 P0-A: un documento sin asociación autorizada a la entidad fiscal no genera operación desde la pantalla', await cnt('cont_gop_operacion_lab', `origen_tipo='FLOTA_SERVICIO' AND origen_id=${sr[0].id}`) === 0);
+    await pg.getByTestId('gop-asoc-proponer').click(); const asocFila = pg.getByTestId('gop-asoc').filter({ hasText: new RegExp('FLOTA_SERVICIO ' + sr[0].id + '(?!\\d)') }); await asocFila.waitFor({ timeout: 60000 });
+    await asocFila.getByTestId('gop-asoc-autorizar').click(); await pg.getByText(/Quien propone la asociación|segregaci/i).first().waitFor({ timeout: 60000 });
+    check('CIERRE-05 P0-A: quien propone la asociación no puede autorizarla (segregación) y queda PROPUESTA', /PROPUESTA/.test(await asocFila.innerText()) && await cnt('cont_gop_origen_entidad_lab', `origen_tipo='FLOTA_SERVICIO' AND origen_id=${sr[0].id} AND estado='PROPUESTA'`) === 1);
+    // la autorización la da OTRA persona (aquí se fija con la identidad del autorizador 92; la regla de B1/segregación se prueba en el arnés de BD con ambos usuarios)
+    await root.query("UPDATE cont_gop_origen_entidad_lab SET estado='AUTORIZADA', autorizado_por=92, autorizado_en=NOW(3) WHERE origen_tipo='FLOTA_SERVICIO' AND origen_id=?", [sr[0].id]);
     await pg.getByTestId('gop-solicitar').click(); const op = pg.getByTestId('gop-operacion').filter({ hasText: new RegExp('FLOTA_SERVICIO ' + sr[0].id + '(?!\\d)') }); await op.waitFor({ timeout: 60000 });
     const [[dbOp]] = await root.query("SELECT CAST(monto AS CHAR) monto, origen_ref, origen_id FROM cont_gop_operacion_lab WHERE origen_tipo='FLOTA_SERVICIO' AND origen_id=?", [sr[0].id]); const txtOp = await op.first().innerText();
     check('CIERRE-04 P0-B: el importe de la operación sale del servicio de Flota (120.00), no de un texto escrito', /120\.00/.test(await op.innerText()) && veh !== undefined, { dbOp, txtOp });
@@ -2311,6 +2319,21 @@ try {
     await pg.getByText(/segregaci|Quien solicita/i).first().waitFor({ timeout: 60000 });
     check('CIERRE-03 J06: quien solicita no puede autorizar su propia operación (segregación)', /SOLICITADA/.test(await op.innerText()));
     check('CIERRE-03 J06: el historial de la configuración y la conciliación con el Mayor son visibles', /concilia/.test(await pg.getByTestId('gop-conciliacion').innerText()) && /CREAR/.test(await pg.getByTestId('gop-historial').innerText()));
+    // CIERRE-05 P0-B J02/J03: fondos y liquidaciones — la integración nace deshabilitada; habilitada desde la pantalla, una solicitud NO autorizada no se entrega y no deja filas
+    for (const [rol, cod] of [['BANCOS', 'NAVFDL-1101'], ['TRANSITO_BANCARIO', 'NAVFDL-1105'], ['FONDOS_POR_LIQUIDAR', 'NAVFDL-1106'], ['OBLIGACIONES_OPERATIVAS', 'NAVFDL-2301'], ['GASTOS_OPERATIVOS', 'NAVFDL-5101']]) {
+      const [ex] = await root.query('SELECT 1 FROM cont_cuentas_rol WHERE empresa_id=1 AND entidad_id=? AND rol=?', [E, rol]);
+      if (!ex.length) { const [ins] = await root.query("INSERT INTO cont_cuentas(empresa_id,entidad_id,codigo,nombre,tipo) VALUES (1,?,?,?,'Activo')", [E, cod, `${rol} (sintética)`]); await root.query('INSERT INTO cont_cuentas_rol(empresa_id,entidad_id,rol,cuenta_id) VALUES (1,?,?,?)', [E, rol, ins.insertId]); }
+    }
+    await pg.getByRole('tab', { name: 'Fondos y liquidaciones', exact: true }).click({ timeout: 30000 });
+    await pg.getByTestId('fdl-aviso').waitFor({ timeout: 30000 });
+    check('CIERRE-05 J02/J03: la integración de fondos nace sin configurar (deshabilitada) y es sintética', /sin configurar/.test(await pg.getByTestId('fdl-config-estado').innerText()) && /SINTÉTICO/.test(await pg.getByTestId('fdl-aviso').innerText()));
+    await pg.getByTestId('fdl-habilitar').click(); await pg.getByText('Alternativa habilitada').first().waitFor({ timeout: 30000 });
+    check('CIERRE-05 J02/J03: la alternativa queda HABILITADA y versionada desde la pantalla', /ANTICIPO · HABILITADA · v1/.test(await pg.getByTestId('fdl-config-estado').innerText()), { texto: await pg.getByTestId('fdl-config-estado').innerText() });
+    const [sb] = await root.query("INSERT INTO tms_solicitudes_fondo (empresa_id, codigo, entidad_requirente_id, fecha_requerimiento, total, estado) VALUES (1,'NAVFDL-BORR',?,'2026-12-15',100.00,'Borrador')", [E]);
+    await pg.getByTestId('fdl-solicitud').fill(String(sb.insertId)); await pg.getByTestId('fdl-cuenta').fill('1'); await pg.getByTestId('fdl-referencia').fill('ENTREGA-NAV-BORR');
+    await pg.getByTestId('fdl-solicitar').click(); await pg.getByText(/solo una solicitud AUTORIZADA/i).first().waitFor({ timeout: 30000 });
+    const [[nf]] = await root.query('SELECT COUNT(*) n FROM cont_fdl_lab WHERE empresa_id=1 AND entidad_id=?', [E]);
+    check('CIERRE-05 J02/J03: una solicitud no autorizada no se entrega y no deja fondo, desembolso ni asiento', Number(nf.n) === 0, { n: nf.n });
     // Q03 combustible: el consumo registrado desde la pantalla queda pendiente de facturar y NO genera asientos
     await pg.getByRole('tab', { name: 'Combustible' }).click({ timeout: 30000 }); await pg.getByTestId('comb-aviso').waitFor({ timeout: 60000 });
     const asC = await cnt('cont_asientos');

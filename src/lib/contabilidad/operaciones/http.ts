@@ -23,7 +23,8 @@ import { archivarPlantillaReporteLab, editarPlantillaReporteLab, ejecutarPlantil
 import { cambiarEstadoCatalogoInventarioLab, catalogoInventarioLab, crearItemInventarioLab, crearUbicacionInventarioLab, definirMetodoInventarioLab, entradaInventarioLab, existenciasInventarioLab, kardexInventarioLab, reversarMovimientoInventarioLab, salidaInventarioLab, trasladoInventarioLab } from "@/lib/contabilidad/inventario/inventario-lab";
 import { asociarOrigenDimensionLab, cambiarEstadoDimensionLab, crearDimensionLab, editarDimensionLab, listarDimensionesLab, retirarOrigenDimensionLab } from "@/lib/contabilidad/dimensiones/dimensiones-lab";
 import { csvRentabilidad, rentabilidadLab, xlsxRentabilidad } from "@/lib/contabilidad/rentabilidad/rentabilidad-lab";
-import { autorizarOperacionGopLab, cambiarEstadoConfigGopLab, confirmarEventoGopLab, contabilizarOperacionGopLab, crearConfigGopLab, huellaGopParaAutorizar, editarConfigGopLab, listarGopLab, reversarOperacionGopLab, solicitarOperacionGopLab } from "@/lib/contabilidad/gastos-operativos/gastos-op-lab";
+import { autorizarEntregaFdlLab, autorizarReintegroFdlLab, configurarFdlLab, liquidarFdlLab, listarFdlLab, registrarRespaldoFdlLab, reversarLiquidacionFdlLab, solicitarEntregaFdlLab } from "@/lib/contabilidad/fondos-liquidacion/fondos-liq-lab";
+import { proponerAsociacionOrigenGopLab, resolverAsociacionOrigenGopLab, registrarEvidenciaGopLab, autorizarOperacionGopLab, cambiarEstadoConfigGopLab, confirmarEventoGopLab, contabilizarOperacionGopLab, crearConfigGopLab, huellaGopParaAutorizar, editarConfigGopLab, listarGopLab, reversarOperacionGopLab, solicitarOperacionGopLab } from "@/lib/contabilidad/gastos-operativos/gastos-op-lab";
 import { activarConfigRetLab, configurarEntidadRetLab, constanciaRetLab, crearConfigRetLab, listarRetLab, previsualizarRetencionRetLab, registrarRetencionRetLab, reversarRetencionRetLab } from "@/lib/contabilidad/controles-lab/retenciones-compras-lab";
 import { conciliarCombustibleReal, csvCombustibleReal, normalizarFiltrosCombReal, xlsxCombustibleReal } from "@/lib/contabilidad/controles-lab/combustible-real-lab";
 import { anularEnlaceCombLab, configurarToleranciasCombLab, enlazarFacturaCombLab, listarCombLab, registrarConsumoCombLab } from "@/lib/contabilidad/controles-lab/combustible-lab";
@@ -244,6 +245,17 @@ async function operacionesHttpUna(req: Request, slug: string, ruta: string[]): P
       if (b === "avanzar" && m === "POST") return json(await avanzarExpedienteOblLab(e, ambito, await cuerpo(req) as never));
       if (b === "consulta" && m === "POST") return json(await consultaPendienteOblLab(e, ambito, await cuerpo(req) as never));
     }
+    // MIL-ACEL-CIERRE-05 P0-B (J02/J03): fondos, viáticos y liquidaciones con entrega por Tesorería (laboratorio)
+    if (a === "fondos-liquidacion") {
+      if (!b && m === "GET") return json(await listarFdlLab(e, ambito));
+      if (b === "config" && m === "POST") return json(await configurarFdlLab(e, ambito, await cuerpo(req) as never));
+      if (b === "entrega" && m === "POST") return json(await solicitarEntregaFdlLab(e, ambito, await cuerpo(req) as never), 201);
+      if (b === "autorizar-entrega" && m === "POST") return json(await autorizarEntregaFdlLab(e, ambito, await cuerpo(req) as never));
+      if (b === "respaldo" && m === "POST") return json(await registrarRespaldoFdlLab(e, ambito, await cuerpo(req) as never), 201);
+      if (b === "liquidar" && m === "POST") return json(await liquidarFdlLab(e, ambito, await cuerpo(req) as never));
+      if (b === "reintegro" && m === "POST") return json(await autorizarReintegroFdlLab(e, ambito, await cuerpo(req) as never));
+      if (b === "reversar" && m === "POST") return json(await reversarLiquidacionFdlLab(e, ambito, await cuerpo(req) as never));
+    }
     // MIL-ACEL-CIERRE-03 P0-C/P1-B (J06/Q02/Q06): gastos operativos configurables (TMS, Flota, Compras, Reciclaje, Tarimas) → motor contable (laboratorio)
     if (a === "gastos-operativos") {
       if (!b && m === "GET") { const k = new URL(req.url).searchParams; return json(await listarGopLab(e, ambito, { estado: k.get("estado") ?? undefined, configId: k.get("configId") ? Number(k.get("configId")) : undefined, page: Number(k.get("page") ?? 1), pageSize: Number(k.get("pageSize") ?? 100) })); }
@@ -251,6 +263,9 @@ async function operacionesHttpUna(req: Request, slug: string, ruta: string[]): P
       if (b === "config-editar" && m === "POST") return json(await editarConfigGopLab(e, ambito, await cuerpo(req)));
       if (b === "config-estado" && m === "POST") return json(await cambiarEstadoConfigGopLab(e, ambito, await cuerpo(req) as never));
       if (b === "operacion" && m === "POST") return json(await solicitarOperacionGopLab(e, ambito, await cuerpo(req)), 201);
+      if (b === "asociacion" && m === "POST") return json(await proponerAsociacionOrigenGopLab(e, ambito, await cuerpo(req) as never), 201);
+      if (b === "asociacion-resolver" && m === "POST") return json(await resolverAsociacionOrigenGopLab(e, ambito, await cuerpo(req) as never));
+      if (b === "evidencia" && m === "POST") return json(await registrarEvidenciaGopLab(e, ambito, await cuerpo(req) as never), 201);
       if (b === "autorizar" && m === "POST") return json(await autorizarOperacionGopLab(e, ambito, await cuerpo(req) as never));
       if (b === "confirmar" && m === "POST") return json(await confirmarEventoGopLab(e, ambito, await cuerpo(req) as never));
       if (b === "huella" && m === "POST") return json(await huellaGopParaAutorizar(e, ambito, await cuerpo(req) as never));

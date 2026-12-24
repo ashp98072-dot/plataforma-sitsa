@@ -72,6 +72,7 @@
   "sql/mil-cont07-anticipos-cxp-lab.sql",
   "sql/mil-cxp-anticipo-devolucion-lab.sql",
   "sql/mil-cxp-devolucion-tesoreria-lab.sql",
+  "sql/mil-fondos-liquidacion-lab.sql",
   "sql/mil-cxp-reversion-devolucion-lab.sql",
   "sql/mil-cxp-programacion-pagos-lab.sql",
   "sql/mil-cxp-compensacion-lab.sql",

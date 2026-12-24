@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import type { PoolConnection, ResultSetHeader, RowDataPacket } from "mysql2/promise";
 import { ErrorTes } from "./errores";
 import { autorizarDesembolso, anularDesembolso, crearDesembolso, emitirTransferencia, solicitarDesembolso, type EstadoDesembolso } from "./desembolsos";
-import { ORIGENES_DESEMBOLSO } from "./desembolsos-origenes";
+import { origenDesembolso } from "./desembolsos-origenes";
 import { bloquear, conTxTes, entero, registrarEvento, texto, type ActorTes, type AmbitoTes } from "./nucleo";
 
 /**
@@ -23,7 +23,7 @@ export type EstadoDesembolsoOrigen = {
 type Vinculo = { desembolsoId: number; referencia: string; huella: string };
 
 const normalizar = (s: string) => s.replace(/\s+/g, " ").trim();
-const origenOk = (t: string) => { if (!ORIGENES_DESEMBOLSO[t]) throw new ErrorTes("Origen de desembolso no soportado.", 400, "ORIGEN_NO_SOPORTADO"); return ORIGENES_DESEMBOLSO[t]; };
+const origenOk = (t: string) => { const o = origenDesembolso(t); if (!o) throw new ErrorTes("Origen de desembolso no soportado.", 400, "ORIGEN_NO_SOPORTADO"); return o; };
 
 async function vinculo(c: PoolConnection, a: AmbitoTes, tipo: string, id: number, bloqueo = false): Promise<Vinculo | null> {
   const [r] = await c.query<RowDataPacket[]>(`SELECT desembolso_id, referencia, huella FROM tes_desembolso_origen_lab WHERE empresa_id=? AND entidad_id=? AND origen_tipo=? AND origen_id=?${bloqueo ? " FOR UPDATE" : ""}`, [a.empresaId, a.entidadId, tipo, id]);
