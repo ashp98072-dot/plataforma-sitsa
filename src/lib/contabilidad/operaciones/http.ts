@@ -29,6 +29,7 @@ import { proponerAsociacionOrigenGopLab, resolverAsociacionOrigenGopLab, registr
 import { activarConfigRetLab, configurarContabRetLab, huellaRetReversoParaAutorizar, configurarEntidadRetLab, constanciaRetLab, crearConfigRetLab, listarRetLab, previsualizarRetencionRetLab, registrarRetencionRetLab, reversarRetencionRetLab } from "@/lib/contabilidad/controles-lab/retenciones-compras-lab";
 import { conciliarCombustibleReal, csvCombustibleReal, normalizarFiltrosCombReal, xlsxCombustibleReal } from "@/lib/contabilidad/controles-lab/combustible-real-lab";
 import { anularEnlaceCombLab, configurarToleranciasCombLab, enlazarFacturaCombLab, listarCombLab, registrarConsumoCombLab } from "@/lib/contabilidad/controles-lab/combustible-lab";
+import { csvFdlLab, csvGopLab, csvRetLab } from "@/lib/contabilidad/reportes-lab-csv";
 import { agregarDocumentoOblLab, avanzarExpedienteOblLab, consultaPendienteOblLab, crearExpedienteOblLab, crearTipoOblLab, csvOblLab, listarOblLab } from "@/lib/contabilidad/controles-lab/obligaciones-lab";
 import { consultarRecuperacionLab, recuperarCertificacionLab } from "@/lib/contabilidad/operaciones/recuperacion-lab";
 import { asociarEstablecimientoFacturaLab, cambiarEstadoEstablecimientoLab, consultarEstablecimientoFacturaLab, crearEstablecimientoLab, editarEstablecimientoLab, listarEstablecimientosLab } from "@/lib/facturacion/establecimientos-lab";
@@ -228,6 +229,7 @@ async function operacionesHttpUna(req: Request, slug: string, ruta: string[]): P
     // MIL-ACEL-CIERRE-04 P1-B (C10): retenciones en compras configurables (laboratorio; sin tasas reales, sin asientos)
     if (a === "retenciones-compras") {
       if (!b && m === "GET") return json(await listarRetLab(e, ambito));
+      if (b === "csv" && m === "GET") return json({ nombre: "retenciones-compras.csv", contenido: csvRetLab(await listarRetLab(e, ambito)) });
       if (b === "entidad" && m === "POST") return json(await configurarEntidadRetLab(e, ambito, await cuerpo(req) as never));
       if (b === "config" && m === "POST") return json(await crearConfigRetLab(e, ambito, await cuerpo(req)), 201);
       if (b === "config-activar" && m === "POST") return json(await activarConfigRetLab(e, ambito, await cuerpo(req) as never));
@@ -251,6 +253,7 @@ async function operacionesHttpUna(req: Request, slug: string, ruta: string[]): P
     // MIL-ACEL-CIERRE-05 P0-B (J02/J03): fondos, viáticos y liquidaciones con entrega por Tesorería (laboratorio)
     if (a === "fondos-liquidacion") {
       if (!b && m === "GET") return json(await listarFdlLab(e, ambito));
+      if (b === "csv" && m === "GET") return json({ nombre: "fondos-liquidacion.csv", contenido: csvFdlLab(await listarFdlLab(e, ambito)) });
       if (b === "config" && m === "POST") return json(await configurarFdlLab(e, ambito, await cuerpo(req) as never));
       if (b === "huella" && m === "POST") return json(await huellaFdlParaAutorizar(e, ambito, await cuerpo(req) as never));
       if (b === "entrega" && m === "POST") return json(await solicitarEntregaFdlLab(e, ambito, await cuerpo(req) as never), 201);
@@ -264,6 +267,7 @@ async function operacionesHttpUna(req: Request, slug: string, ruta: string[]): P
     }
     // MIL-ACEL-CIERRE-03 P0-C/P1-B (J06/Q02/Q06): gastos operativos configurables (TMS, Flota, Compras, Reciclaje, Tarimas) → motor contable (laboratorio)
     if (a === "gastos-operativos") {
+      if (b === "csv" && m === "GET") { const k = new URL(req.url).searchParams; return json({ nombre: "gastos-operativos.csv", contenido: csvGopLab(await listarGopLab(e, ambito, { estado: k.get("estado") ?? undefined, page: k.get("page") ? Number(k.get("page")) : undefined })) }); }
       if (!b && m === "GET") { const k = new URL(req.url).searchParams; return json(await listarGopLab(e, ambito, { estado: k.get("estado") ?? undefined, configId: k.get("configId") ? Number(k.get("configId")) : undefined, page: Number(k.get("page") ?? 1), pageSize: Number(k.get("pageSize") ?? 100) })); }
       if (b === "config" && m === "POST") return json(await crearConfigGopLab(e, ambito, await cuerpo(req)), 201);
       if (b === "config-editar" && m === "POST") return json(await editarConfigGopLab(e, ambito, await cuerpo(req)));

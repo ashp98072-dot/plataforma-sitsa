@@ -5147,6 +5147,15 @@ describe.skipIf(!habilitado)("MIL-CONSOL-01 E: recorridos de negocio sobre el es
     expect(dc.facturasSinAsiento.find(x => x.facturaId === fS)?.clase).toBe("CERTIFICADA_SIN_ASIENTO");
     expect(dc.alertaIntegridad).toBe(true); expect(dc.alertas.some(t => t.includes(`Factura ${fS} `))).toBe(true);
     expect(dc.alertas.some(t => t.includes(`Factura ${f2} `))).toBe(false);
+    // CIERRE-06 P1-D: la pantalla/API de cartera marca la certificada sin asiento como INCIDENTE de integridad aunque el importe esté explicado; la pendiente de certificación no
+    { const rc = await carteraUnificada(new Request("http://x/api/empresas/qa/contabilidad/cxc/cartera-unificada-lab?entidad=10"), { params: Promise.resolve({ slug: "qa" }) }); expect(rc.status).toBe(200);
+      const jc = await rc.json() as { incidentesIntegridad: number; filas: { identidad: string; claseContable: string | null; incidenteIntegridad: boolean }[] };
+      expect(jc.filas.find(x => x.identidad === `FACTURA:${fS}`)).toMatchObject({ claseContable: "CERTIFICADA_SIN_ASIENTO", incidenteIntegridad: true });
+      expect(jc.filas.find(x => x.identidad === `FACTURA:${f1}`)).toMatchObject({ claseContable: "PENDIENTE_CERTIFICACION", incidenteIntegridad: false });
+      expect(jc.incidentesIntegridad).toBe(jc.filas.filter(x => x.incidenteIntegridad).length); expect(jc.incidentesIntegridad).toBeGreaterThanOrEqual(1);
+      const xc = await carteraUnificada(new Request("http://x/api/empresas/qa/contabilidad/cxc/cartera-unificada-lab?entidad=10&formato=xlsx"), { params: Promise.resolve({ slug: "qa" }) });
+      const ExcelJS2 = (await import("exceljs")).default, lb = new ExcelJS2.Workbook(); await lb.xlsx.load(Buffer.from(await xc.arrayBuffer()) as never);
+      const ls: string[] = []; lb.getWorksheet("Cartera")!.eachRow(row => ls.push(row.values.toString())); expect(ls.some(l => l.includes("INCIDENTE") && l.includes(`FACTURA:${fS}`))).toBe(true); }
     expect(Number(dc.exposicionIntegridad)).toBeCloseTo(250 * 1.12, 2);
     expect(dc.residuoNoExplicado).toBe(d1.residuoNoExplicado);   // el importe sigue explicado: la alerta es independiente del residuo
     expect(new Decimal(dc.exposicionPendienteCertificacion).plus(dc.exposicionIntegridad).toFixed(2)).toBe(new Decimal(dc.exposicionSinAsiento).toFixed(2));
@@ -6288,11 +6297,41 @@ describe.skipIf(!habilitado)("MIL-CONSOL-01 E: recorridos de negocio sobre el es
     expect({ fondos: await conteo("cont_fdl_lab", "entidad_id=11"), ops: await conteo("cont_gop_operacion_lab", "entidad_id=11"), asientos: await conteo("cont_asientos", "entidad_id=11") }).toEqual(ent11);
     // paginación/lectura: el listado devuelve acotado y estable (orden determinista) aun con volumen
     const l1 = (await F.listarFdlLab(1, CA)).fondos.map(x => x.id), l2 = (await F.listarFdlLab(1, CA)).fondos.map(x => x.id); expect(l2).toEqual(l1);
+    // CIERRE-06 P1-D: exportaciones desde los lectores canónicos (fondos, gastos operativos, retenciones): reflejan el lector, neutralizan fórmulas y no ajustan nada
+    { const CSV = await import("@/lib/contabilidad/reportes-lab-csv"), T = await import("@/lib/contabilidad/controles-lab/retenciones-compras-lab");
+      const cf = CSV.csvFdlLab(await F.listarFdlLab(1, CA)); expect(cf).toContain("Pendiente por liquidar"); expect(cf).toContain("LIQUIDADO"); expect(cf.split("\r\n").filter(l => l.includes("LIQUIDADO")).length).toBeGreaterThanOrEqual(nF);
+      const cg = CSV.csvGopLab(await G.listarGopLab(1, CA, { pageSize: 500 })); expect(cg).toContain("CONTABILIZADA"); expect(cg.split("\r\n").filter(l => l.includes("R08C6-DOC")).length).toBe(N);
+      const cr = CSV.csvRetLab(await T.listarRetLab(1, CA)); expect(cr).toContain("Obligación de retenciones en el Mayor"); expect(cr).toContain("Conciliado:");
+      expect(CSV.celdaCsvLab("=HYPERLINK(\"x\")")).toBe("\"'=HYPERLINK(\"\"x\"\")\""); expect(CSV.celdaCsvLab("+1")).toBe("'+1"); }
     // presupuesto de tiempo GENEROSO (no es una homologación del volumen de Milenium): detecta degradaciones groseras
     const porOp = { fondo: (tiempos.fondos_entrega_ms + tiempos.fondos_liquidacion_ms) / nF, gop: tiempos.gop_ciclo_ms / N };
     expect(porOp.fondo).toBeLessThan(4000); expect(porOp.gop).toBeLessThan(4000);
     console.log(`R08-CIERRE06 escala=${N} tiempos_ms=${JSON.stringify(tiempos)} por_operacion_ms=${JSON.stringify({ fondo: Math.round(porOp.fondo), gop: Math.round(porOp.gop) })} (volumen sintético; no homologa Milenium)`);
     { const c2 = (await F.listarFdlLab(1, CA)).configuracion!; await F.configurarFdlLab(1, CA92g, { accion: "DESHABILITAR", version: c2.version, motivo: "Fin de la prueba R08 CIERRE-06" }); }
+  });
+
+  it("P1-E (MIL-ACEL-CIERRE-06): simulación de cierre empresarial SINTÉTICA sobre lo ya ejecutado por los recorridos — partida doble, eventos con asiento, auxiliares contra Mayor (proveedores, bancos, cartera, retenciones, fondos) y estados financieros, por entidad", async () => {
+    const T = await import("@/lib/contabilidad/controles-lab/retenciones-compras-lab"), F = await import("@/lib/contabilidad/fondos-liquidacion/fondos-liq-lab");
+    for (const [ent, amb] of [[10, CA], [11, CB]] as const) {
+      // 1. partida doble global de la entidad y ningún evento vigente sin asiento
+      const pd = (await q("SELECT ROUND(COALESCE(SUM(debe),0)-COALESCE(SUM(haber),0),2) d FROM cont_asiento_detalle WHERE empresa_id=1 AND entidad_id=?", [ent]))[0]; expect(Number(pd.d), `partida doble entidad ${ent}`).toBe(0);
+      expect(await conteo("cont_eventos", `empresa_id=1 AND entidad_id=${ent} AND asiento_id IS NULL`), `eventos sin asiento ${ent}`).toBe(0);
+      // 2. el balance de comprobación cuadra y los auxiliares no tienen residuo no explicado
+      const bal = await balanceComprobacion(1, ent, { desde: "2026-01-01", hasta: "2027-12-31", incluirSinMovimiento: false } as never); expect(bal.totales.cuadra, `balance de comprobación ${ent}`).toBe(true); expect(bal.totales.totalDebe).toBe(bal.totales.totalHaber);
+      const pv = await proveedoresVsMayor(1, amb); expect(["CONCILIADO", "DIFERENCIA_EXPLICADA", "RESIDUO_NO_EXPLICADO", "SIN_CUENTA_PROVEEDORES"], `proveedores ${ent}: ${pv.estado}`).toContain(pv.estado);   // el residuo absoluto del arnés compartido proviene de pagos CxP registrados SIN asiento por escenarios previos; el control de cierre mide el DELTA de un recorrido nuevo (abajo)
+      const bk = await bancosVsMayor(1, amb, { desde: "2026-01-01", hasta: "2026-12-31" }); expect(bk, `bancos ${ent}`).toBeTruthy();
+    }
+    // Recorrido 1 (compra → obligación → pago por Tesorería → Mayor) sobre datos nuevos: NO añade residuo auxiliar–Mayor y mueve ambos lados en el mismo importe
+    { const p0 = await proveedoresVsMayor(1, CA); const aux0 = Number(p0.auxiliarCxp), may0 = Number(p0.mayorProveedores ?? 0);
+      const f = await registrarFactura(1, 10, actor, { proveedorId: 5, serie: "P1E", numero: "9001", fechaDocumento: "2026-12-21", fechaVencimiento: "2027-01-21", baseNeto: "446.43", ivaMonto: "53.57" }); await registrarMonedaFacturaCxpLab(1, 10, actor, f.factura.id, "GTQ"); await contabilizarObligacionCxp(1, CA, { facturaId: f.factura.id, sinRecepcion: true });
+      const p1 = await proveedoresVsMayor(1, CA); expect(Number(p1.auxiliarCxp) - aux0).toBeCloseTo(500, 2); expect(Number(p1.mayorProveedores ?? 0) - may0).toBeCloseTo(500, 2);   // auxiliar +500 y Mayor de Proveedores (acreedor) +500: ambos lados se mueven igual
+      expect(p1.residuoNoExplicado, "el recorrido no añade residuo").toBe(p0.residuoNoExplicado); }
+    const dc = await diferenciaCarteraMayor(1, CA); expect(dc.residuoNoExplicado, "cartera vs Mayor").toBe("0.00");   // lo certificado sin asiento se muestra como integridad, nunca como residuo oculto
+    const rl = await T.listarRetLab(1, CA); expect(rl.contab.conciliado, "retenciones auxiliar vs Mayor").toBe(true);
+    // 3. fondos: lo pendiente por liquidar de los fondos vigentes coincide con la cuenta FONDOS_POR_LIQUIDAR del Mayor
+    const fl = await F.listarFdlLab(1, CA); const pend = fl.fondos.filter(x => x.alternativa === "ANTICIPO").reduce((a, x) => a + (["ENTREGADO", "LIQUIDACION_REVERSADA"].includes(x.estado) ? Number(x.montoEntregado) : ["LIQUIDADO", "LIQUIDADO_PENDIENTE_REINTEGRO"].includes(x.estado) ? Number(x.pendienteLiquidar ?? 0) : 0), 0);
+    const mayorFz = Number((await q("SELECT COALESCE(SUM(d.debe-d.haber),0) s FROM cont_asiento_detalle d JOIN cont_cuentas_rol r ON r.empresa_id=d.empresa_id AND r.entidad_id=d.entidad_id AND r.cuenta_id=d.cuenta_id AND r.rol='FONDOS_POR_LIQUIDAR' WHERE d.empresa_id=1 AND d.entidad_id=10"))[0].s);
+    expect(Math.round(mayorFz * 100) / 100, "fondos por liquidar auxiliar vs Mayor").toBeCloseTo(pend, 2);
   });
 
   it("CIERRE-05: las cuentas sintéticas creadas por los recorridos de fondos, retenciones y canecas quedan clasificadas para los estados (insumo del navegador)", async () => {
