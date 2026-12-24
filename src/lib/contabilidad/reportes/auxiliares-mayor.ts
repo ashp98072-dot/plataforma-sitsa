@@ -11,6 +11,7 @@ import type { RowDataPacket } from "mysql2/promise";
 import { AccesoContable, type AmbitoContable } from "@/lib/contabilidad/ambito";
 import { lector } from "@/lib/contabilidad/migracion/importador";
 import { listarAntiguedadCxp } from "@/lib/contabilidad/cxp/antiguedad";
+import { clasificarPagosCxpTx, type ClasificacionPagosCxp } from "@/lib/contabilidad/cxp/pagos-clasificacion-lab";
 import { libroBancos } from "@/lib/tesoreria/libro-bancos";
 
 const d = (v: unknown) => new Decimal(String(v ?? 0));
@@ -19,7 +20,9 @@ const fechaOk = (s: string) => /^\d{4}-\d{2}-\d{2}$/.test(s) && new Date(`${s}T0
 export type ProveedorAux = { proveedorId: number; proveedor: string; facturas: number; saldo: string; saldoSinObligacion: string };
 export type FacturaAux = { facturaId: number; proveedorId: number; documento: string; saldo: string; obligacionAsientoId: number | null };
 export type ReporteProveedoresMayor = { empresaId: number; entidadId: number; moneda: "GTQ"; auxiliarCxp: string; mayorProveedores: string | null; diferencia: string | null;
-  explicacion: { facturasSinObligacion: string; desembolsosSinPagoCxp: string }; residuoNoExplicado: string | null; estado: "CONCILIADO" | "DIFERENCIA_EXPLICADA" | "RESIDUO_NO_EXPLICADO" | "SIN_CUENTA_PROVEEDORES";
+  explicacion: { facturasSinObligacion: string; desembolsosSinPagoCxp: string; pagosAdministrativosSinAsiento: string; devolucionesAnticipoSinAsientoOriginal: string };
+  /** CIERRE-07 P0-B: clasificación persistida de los pagos de CxP; un pago administrativo sin asiento se EXPLICA pero es un incidente de integridad (nunca «sano»). */
+  pagos: ClasificacionPagosCxp; alertaIntegridad: boolean; alertas: string[]; residuoNoExplicado: string | null; estado: "CONCILIADO" | "DIFERENCIA_EXPLICADA" | "RESIDUO_NO_EXPLICADO" | "SIN_CUENTA_PROVEEDORES";
   porProveedor: ProveedorAux[]; facturas: FacturaAux[]; desembolsosSinPago: { desembolsoId: number; voucher: string | null; proveedor: string; monto: string; asientoId: number | null }[]; aviso: string };
 
 export const proveedoresVsMayor = (empresaId: number, ambito: AmbitoContable): Promise<ReporteProveedoresMayor> => lector(empresaId, ambito, async c => {
@@ -37,11 +40,25 @@ export const proveedoresVsMayor = (empresaId: number, ambito: AmbitoContable): P
   const desembolsosSinPago = ds.map(x => ({ desembolsoId: Number(x.id), voucher: x.numero_voucher ?? null, proveedor: String(x.beneficiario_nombre), monto: d(x.monto).toFixed(2), asientoId: x.asiento_id == null ? null : Number(x.asiento_id) }));
   const sinPago = desembolsosSinPago.reduce((t, x) => t.plus(x.monto), new Decimal(0));
   const aviso = "Auxiliar = antigüedad de saldos de CxP en GTQ. Mayor = saldo acreedor del rol PROVEEDORES. La diferencia se explica solo con lo comprobable; el residuo NO se ajusta ni se oculta (laboratorio).";
-  const base = { empresaId, entidadId: e, moneda: "GTQ" as const, auxiliarCxp: auxiliar.toFixed(2), porProveedor: [...porMapa.values()], facturas, desembolsosSinPago, aviso, explicacion: { facturasSinObligacion: sinObl.toFixed(2), desembolsosSinPagoCxp: sinPago.toFixed(2) } };
+  const pagos = await clasificarPagosCxpTx(c, empresaId, e, asiento), admin = d(pagos.administrativoSobreObligacion);
+  const alertas = [
+    ...pagos.pagos.filter(p => p.clase === "PAGO_ADMINISTRATIVO_SIN_CONTABILIZACION").map(p => `Pago CxP ${p.pagoId} (Q${p.monto}) registrado SIN desembolso de Tesorería ni asiento: pago administrativo sin contabilización (incidente de integridad aunque la diferencia se explique).`),
+    ...pagos.pagos.filter(p => p.clase === "PAGO_VINCULADO_INCONSISTENTE").map(p => `Pago CxP ${p.pagoId} (Q${p.monto}) con desembolso vinculado inconsistente (estado, asiento o importe): diferencia real, no se explica.`),
+  ];
+  const base = { empresaId, entidadId: e, moneda: "GTQ" as const, auxiliarCxp: auxiliar.toFixed(2), porProveedor: [...porMapa.values()], facturas, desembolsosSinPago, aviso, explicacion: { facturasSinObligacion: sinObl.toFixed(2), desembolsosSinPagoCxp: sinPago.toFixed(2), pagosAdministrativosSinAsiento: admin.toFixed(2), devolucionesAnticipoSinAsientoOriginal: "0.00" }, pagos, alertaIntegridad: alertas.length > 0, alertas };
   const [cta] = await c.query<RowDataPacket[]>("SELECT cuenta_id FROM cont_cuentas_rol WHERE empresa_id=? AND entidad_id=? AND rol='PROVEEDORES' AND activa=1", [empresaId, e]);
   if (cta.length !== 1) return { ...base, mayorProveedores: null, diferencia: null, residuoNoExplicado: null, estado: "SIN_CUENTA_PROVEEDORES" as const };
   const [m] = await c.query<RowDataPacket[]>("SELECT COALESCE(SUM(haber-debe),0) s FROM cont_asiento_detalle WHERE empresa_id=? AND entidad_id=? AND cuenta_id=?", [empresaId, e, Number(cta[0].cuenta_id)]);
-  const mayor = d(m[0].s), dif = auxiliar.minus(mayor), residuo = dif.minus(sinObl).minus(sinPago);
+  // CIERRE-07 P0-B: las devoluciones de anticipo a proveedor acreditan Proveedores (Cr) por el puerto de ingresos de Tesorería, pero el registro del anticipo en CxP no genera asiento (el Mayor no tiene el cargo original).
+  // Se explican SOLO con evidencia persistida (devolución en cxp_anticipo_devolucion_lab ⇄ evento con asiento, neto de reversos) y se marcan como incidente: no es una conciliación sana.
+  const devAnt = await c.query<RowDataPacket[]>(`SELECT COALESCE(SUM(dt.haber-dt.debe),0) s FROM cont_asiento_detalle dt
+      JOIN cont_eventos ev ON ev.empresa_id=dt.empresa_id AND ev.entidad_id=dt.entidad_id AND ev.asiento_id=dt.asiento_id AND ev.origen_tipo='CXP_DEVOLUCION_ANTICIPO'
+      JOIN cxp_anticipo_devolucion_lab dv ON dv.empresa_id=ev.empresa_id AND dv.entidad_id=ev.entidad_id AND dv.id=ev.origen_id
+     WHERE dt.empresa_id=? AND dt.entidad_id=? AND dt.cuenta_id=?`, [empresaId, e, Number(cta[0].cuenta_id)]).then(r => r[0], x => { if ((x as { code?: string })?.code === "ER_NO_SUCH_TABLE") return [{ s: 0 }] as RowDataPacket[]; throw x; });
+  const devolAnt = d(devAnt[0].s);
+  if (!devolAnt.isZero()) alertas.push(`Devoluciones de anticipo a proveedor por Q${devolAnt.toFixed(2)} acreditadas en Proveedores sin asiento del anticipo original: explicadas por evidencia, pero NO es una conciliación sana.`);
+  base.explicacion.devolucionesAnticipoSinAsientoOriginal = devolAnt.toFixed(2); base.alertaIntegridad = alertas.length > 0;
+  const mayor = d(m[0].s), dif = auxiliar.minus(mayor), residuo = dif.minus(sinObl).minus(sinPago).plus(admin).plus(devolAnt);
   return { ...base, mayorProveedores: mayor.toFixed(2), diferencia: dif.toFixed(2), residuoNoExplicado: residuo.toFixed(2), estado: !residuo.isZero() ? "RESIDUO_NO_EXPLICADO" as const : dif.isZero() ? "CONCILIADO" as const : "DIFERENCIA_EXPLICADA" as const };
 });
 
