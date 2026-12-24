@@ -2294,7 +2294,7 @@ try {
     await fila.getByTestId('gop-habilitar').click(); await pg.getByTestId('gop-config').filter({ hasText: 'NAVGOP' }).getByTestId('gop-deshabilitar').waitFor({ timeout: 60000 });
     await pg.getByTestId('gop-op-config').selectOption({ label: 'NAVGOP' }); await pg.getByTestId('gop-op-origen-tipo').selectOption('FLOTA_SERVICIO'); await pg.getByTestId('gop-op-origen-id').fill('987654321'); await pg.getByTestId('gop-solicitar').click();
     await pg.getByText(/no existe en esta empresa/i).first().waitFor({ timeout: 60000 });
-    check('CIERRE-04 P0-B: un documento de origen inexistente en el módulo operativo se rechaza desde la pantalla', await cnt('cont_gop_operacion_lab', "origen_tipo='FLOTA_SERVICIO'") === 0);
+    check('CIERRE-04 P0-B: un documento de origen inexistente en el módulo operativo se rechaza desde la pantalla', await cnt('cont_gop_operacion_lab', "origen_tipo='FLOTA_SERVICIO' AND origen_id=987654321") === 0);
     // documento de origen REAL en el módulo de Flota (servicio con costo): el importe sale del documento
     const veh = (await qd("INSERT INTO flota_vehiculos (empresa_id, placa) VALUES (1, 'NAV-GOP')"))[0] ?? null;
     const [vr] = await root.query("SELECT id FROM flota_vehiculos WHERE empresa_id=1 AND placa='NAV-GOP' ORDER BY id DESC LIMIT 1");
