@@ -17,6 +17,8 @@ export type DiferenciaCarteraMayor = {
   moneda: "GTQ"; auxiliarCartera: string; mayorClientes: string | null; diferencia: string | null; efectoNetoNotas: string; residuoNoExplicado: string | null;
   /** Saldo (sin efectos de nota) de facturas emitidas SIN asiento por evidencia persistida (pendiente/rechazada/certificada sin asiento): explicado, no es residuo. */
   exposicionSinAsiento: string; facturasSinAsiento: { facturaId: number; clase: string; saldo: string }[];
+  /** Pendientes de certificación (legítimo: el documento aún no es fiscal) vs. certificadas SIN asiento (defecto de integridad: alerta aunque el importe se explique). */
+  exposicionPendienteCertificacion: string; exposicionIntegridad: string; alertaIntegridad: boolean; alertas: string[];
   estado: "CONCILIADO" | "DIFERENCIA_POR_NOTAS_SIN_ASIENTO" | "DIFERENCIA_EXPLICADA" | "RESIDUO_NO_EXPLICADO" | "SIN_CUENTA_CLIENTES";
   porEfecto: EfectoNeto[]; aviso: string;
 };
@@ -50,12 +52,16 @@ export const diferenciaCarteraMayor = (empresaId: number, ambito: AmbitoContable
       WHERE x.clase IN ('PENDIENTE_CERTIFICACION','CERTIFICACION_RECHAZADA','CERTIFICADA_SIN_ASIENTO') ORDER BY x.id`, [empresaId, ambito.entidadId]).then(r => r[0]).catch(e => { if (["ER_NO_SUCH_TABLE", "ER_BAD_FIELD_ERROR"].includes((e as { code?: string })?.code ?? "")) return [] as RowDataPacket[]; throw e; });
   const facturasSinAsiento = sinAsiento.map(r => ({ facturaId: Number(r.id), clase: String(r.clase), saldo: new Decimal(String(r.saldo)).toFixed(2) }));
   const exposicion = facturasSinAsiento.reduce((t, r) => t.plus(r.saldo), new Decimal(0));
+  const sumaClase = (clases: string[]) => facturasSinAsiento.filter(r => clases.includes(r.clase)).reduce((t, r) => t.plus(r.saldo), new Decimal(0));
+  const expPend = sumaClase(["PENDIENTE_CERTIFICACION", "CERTIFICACION_RECHAZADA"]), expInteg = sumaClase(["CERTIFICADA_SIN_ASIENTO"]);
+  const alertas = facturasSinAsiento.filter(r => r.clase === "CERTIFICADA_SIN_ASIENTO").map(r => `Factura ${r.facturaId} certificada SIN asiento contable (saldo ${r.saldo}): defecto de integridad, aunque el importe esté explicado.`);
+  const extra = { exposicionPendienteCertificacion: expPend.toFixed(2), exposicionIntegridad: expInteg.toFixed(2), alertaIntegridad: alertas.length > 0, alertas };
   const auxiliar = new Decimal(String(aux[0].saldo));
   const [cta] = await c.query<RowDataPacket[]>("SELECT cuenta_id FROM cont_cuentas_rol WHERE empresa_id=? AND entidad_id=? AND rol='CLIENTES' AND activa=1", [empresaId, ambito.entidadId]);
   const aviso = "Los efectos de notas NO generan asiento (política contable sin aprobar) y las facturas pendientes de certificación o sin asiento no están en el Mayor: ambas diferencias se identifican por evidencia persistida y NO se ajustan ni se asientan. Ver contrato-contabilizacion.ts.";
-  if (cta.length !== 1) return { moneda: "GTQ", auxiliarCartera: auxiliar.toFixed(2), mayorClientes: null, diferencia: null, efectoNetoNotas: neto.toFixed(2), residuoNoExplicado: null, exposicionSinAsiento: exposicion.toFixed(2), facturasSinAsiento, estado: "SIN_CUENTA_CLIENTES", porEfecto, aviso };
+  if (cta.length !== 1) return { moneda: "GTQ", auxiliarCartera: auxiliar.toFixed(2), mayorClientes: null, diferencia: null, efectoNetoNotas: neto.toFixed(2), residuoNoExplicado: null, exposicionSinAsiento: exposicion.toFixed(2), facturasSinAsiento, ...extra, estado: "SIN_CUENTA_CLIENTES", porEfecto, aviso };
   const [m] = await c.query<RowDataPacket[]>("SELECT COALESCE(SUM(debe-haber),0) s FROM cont_asiento_detalle WHERE empresa_id=? AND entidad_id=? AND cuenta_id=?", [empresaId, ambito.entidadId, Number(cta[0].cuenta_id)]);
   const mayor = new Decimal(String(m[0].s)), dif = auxiliar.minus(mayor), residuo = dif.minus(neto).minus(exposicion);
   const estado = !residuo.isZero() ? "RESIDUO_NO_EXPLICADO" : !exposicion.isZero() ? "DIFERENCIA_EXPLICADA" : neto.isZero() ? "CONCILIADO" : "DIFERENCIA_POR_NOTAS_SIN_ASIENTO";
-  return { moneda: "GTQ", auxiliarCartera: auxiliar.toFixed(2), mayorClientes: mayor.toFixed(2), diferencia: dif.toFixed(2), efectoNetoNotas: neto.toFixed(2), residuoNoExplicado: residuo.toFixed(2), exposicionSinAsiento: exposicion.toFixed(2), facturasSinAsiento, estado, porEfecto, aviso };
+  return { moneda: "GTQ", auxiliarCartera: auxiliar.toFixed(2), mayorClientes: mayor.toFixed(2), diferencia: dif.toFixed(2), efectoNetoNotas: neto.toFixed(2), residuoNoExplicado: residuo.toFixed(2), exposicionSinAsiento: exposicion.toFixed(2), facturasSinAsiento, ...extra, estado, porEfecto, aviso };
 });

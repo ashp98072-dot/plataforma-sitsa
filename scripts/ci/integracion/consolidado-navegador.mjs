@@ -28,6 +28,8 @@ const check = (n, cond, extra) => { assert.ok(cond, `${n}${extra ? ' · ' + JSON
 // aislado: 401/403/404, o 200 con cuerpo JSON cuyo contenido de DATOS está vacío (todas las listas vacías y toda hoja de datos nula/0/''/false). Se ignoran SOLO las hojas de metadatos del propio solicitante (ids de ámbito y textos de advertencia) y nunca un 5xx.
 const METADATOS = /^(empresaId|entidadId|advertencia|aviso|mensaje|nota|moneda)$/;
 const aislado = r => [401, 403, 404].includes(r.status) || (r.status === 200 && r.json && typeof r.json === 'object' && (() => { const arr = [], hojas = []; const rec = (v, k) => { if (Array.isArray(v)) { arr.push(v); v.forEach(x => rec(x, k)); } else if (v && typeof v === 'object') Object.entries(v).forEach(([kk, x]) => rec(x, kk)); else if (!METADATOS.test(k ?? '')) hojas.push(v); }; rec(r.json); return (arr.length > 0 || hojas.length > 0) && arr.every(x => x.length === 0) && hojas.every(h => h === null || h === false || h === '' || h === 0 || h === '0' || h === '0.00'); })());
+// Comparaciones monetarias EXACTAS: se convierten a centavos enteros (sin tolerancias).
+const centavos = v => Math.round(Number(v) * 100);
 const saldo = async codigo => Number((await qd("SELECT COALESCE(SUM(d.debe-d.haber),0) s FROM cont_asiento_detalle d JOIN cont_cuentas c ON c.id=d.cuenta_id WHERE d.empresa_id=1 AND d.entidad_id=10 AND c.codigo=?", [codigo]))[0].s);
 // MIL-CONSOL-12 P0-A: grupos independientes (CONS_GRUPO). Cada grupo corre en su propio job con su base desechable, sus insumos y su servidor Next.
 const GRUPO = process.env.CONS_GRUPO ?? 'todos', G = g => GRUPO === 'todos' || GRUPO === g;
@@ -1987,14 +1989,14 @@ try {
     // acreditación única con la nota de crédito del proveedor
     await page.getByTestId(`dv-nc-${d1.id}`).fill('NC-NAV-1'); await page.getByTestId(`dv-acreditar-${d1.id}`).click(); await estado('acreditada con la nota');
     const [n1] = await qd("SELECT n.id, n.monto, n.reversado_en FROM cxp_nota_credito_lab n JOIN cxp_devolucion_compra_lab v ON v.nota_credito_id=n.id WHERE v.id=?", [d1.id]);
-    check('C06: la acreditación creó UNA nota por Q240.00 y el pasivo con proveedores bajó Q240.00 una sola vez', Number(n1.monto) === 240 && await cnt('cxp_nota_credito_lab', `factura_id=${F}`) === 1 && Math.abs(await saldo('2101') - (prov0 + 240)) < 0.005, { n1, prov0, ahora: await saldo('2101') });
+    check('C06: la acreditación creó UNA nota por Q240.00 y el pasivo con proveedores bajó Q240.00 una sola vez', centavos(n1.monto) === 24000 && await cnt('cxp_nota_credito_lab', `factura_id=${F}`) === 1 && centavos(await saldo('2101')) === centavos(prov0) + 24000, { n1, prov0, ahora: await saldo('2101') });
     check('C06: la lista muestra la devolución ACREDITADA', await contiene(`dv-fila-${d1.id}`, 'ACREDITADO'));
     // devolución del resto y su reverso autorizado por una segunda persona desde su sesión
     await page.getByTestId('dv-cant-1').fill('6'); await page.getByTestId('dv-cant-2').fill('3'); await page.getByTestId('dv-fecha').fill('2026-12-16'); await page.getByTestId('dv-motivo').fill('Devolución del resto'); await page.getByTestId('dv-registrar').click(); await estado('registrada por Q760.00');
     const [d2] = await qd("SELECT id FROM cxp_devolucion_compra_lab WHERE factura_id=? ORDER BY id DESC LIMIT 1", [F]);
     check('C06: toda la compra quedó devuelta (disponible 0 en ambas líneas)', await contiene('dv-linea-1', '0.000') && await contiene('dv-linea-2', '0.00'));
     await page.getByTestId(`dv-nc-${d2.id}`).fill('NC-NAV-2'); await page.getByTestId(`dv-acreditar-${d2.id}`).click(); await estado('acreditada con la nota');
-    check('C06: con ambas notas el pasivo bajó Q1,000.00 (sin saldo a favor)', Math.abs(await saldo('2101') - (prov0 + 1000)) < 0.005, { prov0, ahora: await saldo('2101') });
+    check('C06: con ambas notas el pasivo bajó Q1,000.00 (sin saldo a favor)', centavos(await saldo('2101')) === centavos(prov0) + 100000, { prov0, ahora: await saldo('2101') });
     const motivoRv = 'Devolución registrada por error', contRv = JSON.stringify({ devolucionId: d2.id, fecha: '2026-12-18', motivo: motivoRv });
     await abrir(p94, 'devoluciones-compra'); await p94.getByRole('tab', { name: 'Autorizar' }).click();
     await p94.getByTestId('aut-operacion').selectOption('C06_REVERSO'); await p94.getByTestId('aut-contenido').fill(contRv); await p94.getByTestId('aut-emitir').click();
@@ -2005,7 +2007,7 @@ try {
     await page.getByTestId('rv-autorizacion').fill(String(autRv)); await page.getByTestId('rv-ejecutar').click(); await estado('revertida');
     const [r2] = await qd("SELECT v.estado, v.rev_por, v.rev_autorizado_por, n.reversado_en FROM cxp_devolucion_compra_lab v JOIN cxp_nota_credito_lab n ON n.id=v.nota_credito_id WHERE v.id=?", [d2.id]);
     check('C06: el reverso dejó la devolución REVERSADA, preparada por 91 y autorizada por 94, con la nota reversada', r2.estado === 'REVERSADA' && r2.rev_por === 91 && r2.rev_autorizado_por === 94 && r2.reversado_en !== null, r2);
-    check('C06: tras el reverso el pasivo queda en la primera nota (Q240.00) y las cantidades se liberan', Math.abs(await saldo('2101') - (prov0 + 240)) < 0.005 && await contiene('dv-linea-1', '6.000') && await contiene('dv-linea-2', '3.000'));
+    check('C06: tras el reverso el pasivo queda en la primera nota (Q240.00) y las cantidades se liberan', centavos(await saldo('2101')) === centavos(prov0) + 24000 && await contiene('dv-linea-1', '6.000') && await contiene('dv-linea-2', '3.000'));
     await foto('c06-revertida');
     await page.getByTestId('dv-conciliar').click(); await page.getByTestId('dv-conciliacion').waitFor({ timeout: 60000 });
     check('C06: la conciliación de devoluciones cuadra (acreditadas = notas vigentes vinculadas)', await contiene('dv-conciliacion', 'Cuadra') && !(await page.getByTestId('dv-conciliacion').textContent()).includes('No cuadra'));

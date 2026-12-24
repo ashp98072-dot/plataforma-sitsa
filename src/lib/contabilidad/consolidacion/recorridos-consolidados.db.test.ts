@@ -5120,6 +5120,19 @@ describe.skipIf(!habilitado)("MIL-CONSOL-01 E: recorridos de negocio sobre el es
     expect(d1.residuoNoExplicado, JSON.stringify({ d0, d1 })).toBe(d0.residuoNoExplicado); if (d0.residuoNoExplicado === "0.00") expect(d1.estado).toBe("DIFERENCIA_EXPLICADA");   // las dos facturas nuevas no añaden residuo (el baseline puede traer el de otros recorridos)
     expect(await conteo("cont_asientos", "empresa_id=1 AND entidad_id=10")).toBe(as0); expect(await conteo("cont_eventos", "empresa_id=1 AND entidad_id=10")).toBe(ev0);   // el reporte no asienta nada
     expect((await conciliacionCarteraContable(1, CA)).residuoNoExplicado).toBe("0.00");   // el reporte contable estricto no incluye pendientes y cuadra
+    // P1-D (CIERRE-05): pendiente de certificación = legítimo (sin alerta); certificada sin asiento = defecto de integridad que MANTIENE la alerta aunque el importe se explique
+    expect(d1.alertas.some(t => t.includes(`Factura ${f1} `))).toBe(false);
+    // certificada y emitida con el motor contable apagado (la guarda de laboratorio retirada solo durante la emisión): queda certificada SIN asiento
+    const fS = await facturaCertificada("2026-10-22", 250);
+    await b.pool.query("DELETE FROM cont_motor_laboratorio");
+    try { const emS = await emitirFactura(actorCobro, fS, { numeroFactura: `F-C5-${++nFac}` }); expect(emS.ok, JSON.stringify(emS)).toBe(true); } finally { await b.pool.query("INSERT IGNORE INTO cont_motor_laboratorio (id) VALUES (1)"); }
+    const dc = await diferenciaCarteraMayor(1, CA);
+    expect(dc.facturasSinAsiento.find(x => x.facturaId === fS)?.clase).toBe("CERTIFICADA_SIN_ASIENTO");
+    expect(dc.alertaIntegridad).toBe(true); expect(dc.alertas.some(t => t.includes(`Factura ${fS} `))).toBe(true);
+    expect(dc.alertas.some(t => t.includes(`Factura ${f2} `))).toBe(false);
+    expect(Number(dc.exposicionIntegridad)).toBeCloseTo(250 * 1.12, 2);
+    expect(dc.residuoNoExplicado).toBe(d1.residuoNoExplicado);   // el importe sigue explicado: la alerta es independiente del residuo
+    expect(new Decimal(dc.exposicionPendienteCertificacion).plus(dc.exposicionIntegridad).toFixed(2)).toBe(new Decimal(dc.exposicionSinAsiento).toFixed(2));
     // otra entidad no ve estas facturas
     expect((await diferenciaCarteraMayor(1, CB)).facturasSinAsiento.some(x => [f1, f2].includes(x.facturaId))).toBe(false);
     // recuperación por el puerto existente; concurrente e idempotente por clave
@@ -5128,10 +5141,12 @@ describe.skipIf(!habilitado)("MIL-CONSOL-01 E: recorridos de negocio sobre el es
     expect(rs.some(x => x.status === "fulfilled")).toBe(true);
     expect(await conteo("cont_eventos", `factura_id=${f1} AND tipo_evento='FACTURA_EMITIDA'`)).toBe(1);
     await recuperarFacturaPendienteLab(actorCobro, f2, fel() as never, "c04-rec-" + Math.random().toString(16).slice(2, 14));
+    { const rr = await recuperarFacturaPendienteLab(actorCobro, fS, fel() as never, "c05-rec-" + Math.random().toString(16).slice(2, 14)); expect(JSON.stringify(rr)).toMatch(/RECUPERADA/);   // la regularización explícita elimina la alerta
+      expect((await diferenciaCarteraMayor(1, CA)).alertas.some(t => t.includes(`Factura ${fS} `))).toBe(false); }
     const d2 = await diferenciaCarteraMayor(1, CA);
     expect(d2.facturasSinAsiento.some(x => [f1, f2].includes(x.facturaId))).toBe(false);
     expect(d2.residuoNoExplicado, JSON.stringify({ d0, d2 })).toBe(d0.residuoNoExplicado); expect(Number(d2.exposicionSinAsiento)).toBeCloseTo(Number(d0.exposicionSinAsiento), 2);
-    expect(await conteo("cont_eventos", "empresa_id=1 AND entidad_id=10")).toBe(ev0 + 2);   // un evento por factura recuperada, ninguno ficticio
+    expect(await conteo("cont_eventos", "empresa_id=1 AND entidad_id=10")).toBe(ev0 + 3);   // un evento por factura recuperada, ninguno ficticio
     expect((await conciliacionCarteraContable(1, CA)).residuoNoExplicado).toBe("0.00");
   }, 120000);
 
