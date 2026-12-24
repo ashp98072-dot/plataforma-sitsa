@@ -6308,9 +6308,9 @@ describe.skipIf(!habilitado)("MIL-CONSOL-01 E: recorridos de negocio sobre el es
     const l1 = (await F.listarFdlLab(1, CA)).fondos.map(x => x.id), l2 = (await F.listarFdlLab(1, CA)).fondos.map(x => x.id); expect(l2).toEqual(l1);
     // CIERRE-06 P1-D: exportaciones desde los lectores canónicos (fondos, gastos operativos, retenciones): reflejan el lector, neutralizan fórmulas y no ajustan nada
     { const CSV = await import("@/lib/contabilidad/reportes-lab-csv"), T = await import("@/lib/contabilidad/controles-lab/retenciones-compras-lab");
-      const cf = CSV.csvFdlLab(await F.listarFdlLab(1, CA)); expect(cf).toContain("Pendiente por liquidar"); expect(cf).toContain("LIQUIDADO"); expect(cf.split("\r\n").filter(l => l.includes("LIQUIDADO")).length).toBeGreaterThanOrEqual(nF);
+      const cf = CSV.csvFdlLab(await F.listarFdlLab(1, CA)); expect(cf).toContain("Pendiente por liquidar"); expect(cf).toMatch(/# Alcance: \d+ fondos \(límite de pantalla 200/); expect(cf).toContain("LIQUIDADO"); expect(cf.split("\r\n").filter(l => l.includes("LIQUIDADO")).length).toBeGreaterThanOrEqual(nF);
       const cg = CSV.csvGopLab(await G.listarGopLab(1, CA, { pageSize: 500 })); expect(cg).toContain("CONTABILIZADA"); expect(cg.split("\r\n").filter(l => l.includes("R08C6-DOC")).length).toBe(N);
-      const cr = CSV.csvRetLab(await T.listarRetLab(1, CA)); expect(cr).toContain("Obligación de retenciones en el Mayor"); expect(cr).toContain("Conciliado:");
+      const cr = CSV.csvRetLab(await T.listarRetLab(1, CA)); expect(cr).toContain("Obligación de retenciones en el Mayor"); expect(cr).toMatch(/# Alcance: \d+ retenciones \(límite de pantalla 500/); expect(cr).toContain("Conciliado:");
       expect(CSV.celdaCsvLab("=HYPERLINK(\"x\")")).toBe("\"'=HYPERLINK(\"\"x\"\")\""); expect(CSV.celdaCsvLab("+1")).toBe("'+1"); }
     // presupuesto de tiempo GENEROSO (no es una homologación del volumen de Milenium): detecta degradaciones groseras
     const porOp = { fondo: (tiempos.fondos_entrega_ms + tiempos.fondos_liquidacion_ms) / nF, gop: tiempos.gop_ciclo_ms / N };
@@ -6801,8 +6801,11 @@ describe.skipIf(!habilitado)("MIL-CONSOL-01 E: recorridos de negocio sobre el es
     try {
       await hold.beginTransaction(); await exigirGestionTx(hold, e, AM, "gestion");
       let terminado = false; const espera = registrarAsiento(e, "u91", { numero: "C10-LOCK-1", fecha: "2028-08-12", lineas: [{ cuentaId: g2, debe: 1, haber: 0 }, { cuentaId: a2c, debe: 0, haber: 1 }] }, AM).then(r => { terminado = true; return r; });
-      let bloqueado = false; for (let i = 0; i < 150 && !bloqueado; i++) { const w = await q("SELECT COUNT(*) n FROM information_schema.INNODB_TRX WHERE trx_state='LOCK WAIT'"); bloqueado = Number(w[0].n) > 0; if (!bloqueado) await new Promise(r => setTimeout(r, 100)); }
-      expect(bloqueado, "el escritor de asientos queda esperando el candado de gestión (transacción en LOCK WAIT)").toBe(true); expect(terminado).toBe(false);
+      // el candado está EFECTIVAMENTE retenido (sonda independiente: otra conexión no lo obtiene) y, mientras lo esté, el escritor no puede terminar
+      const sonda = await b.pool.getConnection();
+      try { await sonda.query("SET SESSION innodb_lock_wait_timeout=1"); await expect(sonda.query("SELECT id FROM empresas WHERE id=? FOR UPDATE", [e])).rejects.toMatchObject({ code: "ER_LOCK_WAIT_TIMEOUT" }); } finally { await sonda.query("SET SESSION innodb_lock_wait_timeout=50").catch(() => null); sonda.release(); }
+      await Promise.race([espera.catch(() => null), new Promise(r => setTimeout(r, 1500))]);
+      expect(terminado, "el escritor de asientos espera el candado de gestión mientras otra transacción lo retiene").toBe(false);
       await hold.commit(); liberado = true; await espera; expect(terminado).toBe(true);
     } finally { if (!liberado) await hold.rollback().catch(() => null); hold.release(); }
     // 6. revocación: una autorización revocada no cierra; con la política cumplida el cierre consume ambas y deja sus actores en la evidencia
@@ -6819,17 +6822,15 @@ describe.skipIf(!habilitado)("MIL-CONSOL-01 E: recorridos de negocio sobre el es
     await revocarPoliticaLab(e, AM, { politicaId: pol.id, motivo: "Fin de la prueba CIERRE-10" }).catch(() => null);
     // P0-C: una tabla obligatoria ausente BLOQUEA la acreditación (no equivale a «sin movimientos»); solo el perfil restringido explícito la tolera
     const { conciliacionFondos } = await import("@/lib/contabilidad/cierre-acreditable-lab");
-    await q("RENAME TABLE cont_fdl_hist_lab TO zz_c10_fdl_hist");
+    // (sin DDL en la base compartida: la ausencia se simula con una conexión que responde ER_NO_SUCH_TABLE a las consultas del objeto indicado)
+    const sinObjeto = (cx: PoolConnection, objeto: string) => new Proxy(cx, { get(t, k) { if (k === "query") return (sql: unknown, ...r: unknown[]) => String(typeof sql === "string" ? sql : (sql as { sql?: string }).sql).includes(objeto) ? Promise.reject(Object.assign(new Error(`Table '${objeto}' doesn't exist`), { code: "ER_NO_SUCH_TABLE" })) : (t.query as (...x: unknown[]) => Promise<unknown>)(sql, ...r); const v = (t as unknown as Record<string | symbol, unknown>)[k]; return typeof v === "function" ? (v as (...x: unknown[]) => unknown).bind(t) : v; } }) as PoolConnection;
+    const cx = await b.pool.getConnection();
     try {
-      expect((await cod(conciliacionFondos(e, AM, RJ))).codigo).toBe("ESQUEMA_ACREDITACION_INCOMPLETO");
-      process.env.MIL_PERFIL_RESTRINGIDO_SIN_POLITICAS = "SI";
-      try { expect((await conciliacionFondos(e, AM, RJ)).area).toBe("FONDOS"); } finally { delete process.env.MIL_PERFIL_RESTRINGIDO_SIN_POLITICAS; }
-    } finally { await q("RENAME TABLE zz_c10_fdl_hist TO cont_fdl_hist_lab"); }
-    await q("RENAME TABLE cont_cierres TO zz_c10_cierres");
-    try {
-      const cx = await b.pool.getConnection();
-      try { await expect(cp.exigirExpedienteVigenteTx(cx, e, ent, 91, "2028-10-01", "2028-10-31")).rejects.toMatchObject({ codigo: "ESQUEMA_ACREDITACION_INCOMPLETO" }); } finally { cx.release(); }
-    } finally { await q("RENAME TABLE zz_c10_cierres TO cont_cierres"); }
+      expect((await cod(conciliacionFondos(e, AM, RJ, sinObjeto(cx, "cont_fdl_hist_lab")))).codigo, "tabla obligatoria ausente BLOQUEA").toBe("ESQUEMA_ACREDITACION_INCOMPLETO");
+      await expect(cp.exigirExpedienteVigenteTx(sinObjeto(cx, "FROM cont_cierres"), e, ent, 91, "2028-10-01", "2028-10-31")).rejects.toMatchObject({ codigo: "ESQUEMA_ACREDITACION_INCOMPLETO" });
+      process.env.MIL_PERFIL_RESTRINGIDO_SIN_POLITICAS = "SI";   // solo un perfil de pruebas explícitamente restringido tolera el esquema reducido
+      try { expect((await conciliacionFondos(e, AM, RJ, sinObjeto(cx, "cont_fdl_hist_lab"))).area).toBe("FONDOS"); await expect(cp.exigirExpedienteVigenteTx(sinObjeto(cx, "FROM cont_cierres"), e, ent, 91, "2028-10-01", "2028-10-31")).resolves.toBeUndefined(); } finally { delete process.env.MIL_PERFIL_RESTRINGIDO_SIN_POLITICAS; }
+    } finally { cx.release(); }
     // aislamiento: otra entidad no ve estos expedientes
     expect((await cp.listarExpedientesAcreditables(e, { entidadId: 11, usuarioId: 91, admin: false }).catch(() => [])).filter(x => x.cierreId === Number(a3.id))).toHaveLength(0);
   }, 180000);

@@ -163,6 +163,16 @@ await pg.getByTestId("factura-tabla").waitFor({ timeout: 30000 }); await pg.scre
 const fid2 = num("SELECT MAX(factura_id) FROM rep_linea_facturas WHERE vigente=1");
 marca("I29", fid2 !== fid && sql(`SELECT estado_admin FROM fact_facturas WHERE id=${fid2}`) === "Borrador" && num(`SELECT COUNT(*) FROM cont_eventos WHERE factura_id=${fid2}`) === 0, "la nueva factura es otro borrador, sin partidas ni cobros heredados");
 marca("I30", num("SELECT COUNT(*) FROM cont_asiento_detalle d JOIN cont_asientos a ON a.id=d.asiento_id AND a.empresa_id=d.empresa_id AND a.entidad_id=d.entidad_id WHERE a.estado='Registrado' GROUP BY a.id HAVING SUM(d.debe)<>SUM(d.haber) LIMIT 1") === 0, "todas las partidas del recorrido cuadran (Debe = Haber)");
+// ── 8) CIERRE-10 P1-A: conciliación FINAL con los lectores canónicos vigentes (solo lectura): tras facturar, cobrar, desconciliar, revertir, anular fiscalmente y refacturar,
+//    la cartera contra el Mayor de Clientes no deja residuo no explicado y el libro de bancos contra el Mayor tampoco; ninguna de las lecturas escribe asientos.
+const asientosAntesConc = num(`SELECT COUNT(*) FROM cont_asientos WHERE empresa_id=${E1}`);
+const cm = await get(adm, `${RC}/reportes-lab/cartera-mayor?entidad=${A}`); const cmJ = await cm.json().catch(() => ({}));
+marca("I31", cm.status() === 200 && cmJ.reporte?.residuoNoExplicado === "0.00" && ["CONCILIADO", "DIFERENCIA_POR_NOTAS_SIN_ASIENTO", "DIFERENCIA_EXPLICADA"].includes(cmJ.reporte?.estado), `cartera contra Mayor de Clientes sin residuo no explicado (estado ${cmJ.reporte?.estado})`);
+const bm = await get(adm, `${RC}/reportes-lab/bancos-mayor?entidad=${A}&desde=2026-01-01&hasta=2026-12-31`); const bmJ = await bm.json().catch(() => ({}));
+marca("I32", bm.status() === 200 && bmJ.reporte?.residuoNoExplicado === "0.00", `libro de bancos contra Mayor de Bancos sin residuo no explicado (estado ${bmJ.reporte?.estado})`);
+const cmAjena = await get(adm, `${BASE}/api/empresas/${slug2}/contabilidad/reportes-lab/cartera-mayor?entidad=${A}`);
+marca("I33", cmAjena.status() >= 400 || !(await cmAjena.text()).includes(String(Number(total))), `la conciliación no se filtra a otra empresa (${cmAjena.status()})`);
+marca("I34", num(`SELECT COUNT(*) FROM cont_asientos WHERE empresa_id=${E1}`) === asientosAntesConc, "las conciliaciones finales son de solo lectura: no escriben asientos");
 for (const c of [adm, sinFiscal, lector]) await c.close();
 await browser.close();
 writeFileSync(`${OUT}/resultados.json`, JSON.stringify({ total: resultados.length, fallas: 0, resultados }, null, 2));
