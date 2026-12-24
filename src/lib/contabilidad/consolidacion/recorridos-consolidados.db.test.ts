@@ -5117,7 +5117,7 @@ describe.skipIf(!habilitado)("MIL-CONSOL-01 E: recorridos de negocio sobre el es
     const ids = d1.facturasSinAsiento.map(x => x.facturaId); expect(ids).toEqual(expect.arrayContaining([f1, f2]));
     expect(d1.facturasSinAsiento.filter(x => [f1, f2].includes(x.facturaId)).every(x => x.clase === "PENDIENTE_CERTIFICACION")).toBe(true);
     expect(+(Number(d1.exposicionSinAsiento) - Number(d0.exposicionSinAsiento)).toFixed(2)).toBe(+(250 * 1.12 + 125 * 1.12).toFixed(2));
-    expect(d1.residuoNoExplicado, JSON.stringify(d1)).toBe("0.00"); expect(d1.estado).toBe("DIFERENCIA_EXPLICADA");
+    expect(d1.residuoNoExplicado, JSON.stringify({ d0, d1 })).toBe(d0.residuoNoExplicado); if (d0.residuoNoExplicado === "0.00") expect(d1.estado).toBe("DIFERENCIA_EXPLICADA");   // las dos facturas nuevas no añaden residuo (el baseline puede traer el de otros recorridos)
     expect(await conteo("cont_asientos", "empresa_id=1 AND entidad_id=10")).toBe(as0); expect(await conteo("cont_eventos", "empresa_id=1 AND entidad_id=10")).toBe(ev0);   // el reporte no asienta nada
     expect((await conciliacionCarteraContable(1, CA)).residuoNoExplicado).toBe("0.00");   // el reporte contable estricto no incluye pendientes y cuadra
     // otra entidad no ve estas facturas
@@ -5130,7 +5130,7 @@ describe.skipIf(!habilitado)("MIL-CONSOL-01 E: recorridos de negocio sobre el es
     await recuperarFacturaPendienteLab(actorCobro, f2, fel() as never, "c04-rec-" + Math.random().toString(16).slice(2, 14));
     const d2 = await diferenciaCarteraMayor(1, CA);
     expect(d2.facturasSinAsiento.some(x => [f1, f2].includes(x.facturaId))).toBe(false);
-    expect(d2.residuoNoExplicado, JSON.stringify(d2)).toBe("0.00"); expect(Number(d2.exposicionSinAsiento)).toBeCloseTo(Number(d0.exposicionSinAsiento), 2);
+    expect(d2.residuoNoExplicado, JSON.stringify({ d0, d2 })).toBe(d0.residuoNoExplicado); expect(Number(d2.exposicionSinAsiento)).toBeCloseTo(Number(d0.exposicionSinAsiento), 2);
     expect(await conteo("cont_eventos", "empresa_id=1 AND entidad_id=10")).toBe(ev0 + 2);   // un evento por factura recuperada, ninguno ficticio
     expect((await conciliacionCarteraContable(1, CA)).residuoNoExplicado).toBe("0.00");
   }, 120000);
