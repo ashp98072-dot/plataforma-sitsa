@@ -15,15 +15,15 @@
   "total": 196,
   "por_clase": {
     "1": 24,
-    "2": 46,
+    "2": 53,
     "3": 94,
     "4": 4,
     "5": 3,
     "6": 6,
     "7": 3,
-    "8": 10,
+    "8": 4,
     "9": 1,
-    "10": 5
+    "10": 4
   },
   "por_prioridad": {
     "P0": 111,
@@ -70,21 +70,21 @@
       "1": 17,
       "2": 32,
       "3": 48,
-      "8": 3,
       "4": 3,
       "5": 1,
+      "6": 4,
       "7": 3,
-      "6": 4
+      "8": 3
     },
     "P1": {
-      "3": 26,
-      "2": 10,
       "1": 5,
-      "8": 5,
+      "2": 15,
+      "3": 26,
       "4": 1,
+      "5": 2,
       "6": 2,
-      "10": 5,
-      "5": 2
+      "8": 1,
+      "10": 4
     },
     "P3": {
       "2": 3,
@@ -92,10 +92,9 @@
       "9": 1
     },
     "P2": {
-      "3": 16,
-      "2": 1,
-      "8": 2,
-      "1": 2
+      "1": 2,
+      "2": 3,
+      "3": 16
     }
   },
   "p0_total": 111,
@@ -103,8 +102,8 @@
   "mil_acel_09_dimensiones": {
     "universo": "195 filas (se excluye clase 9, no aplicable)",
     "implementacion_en_laboratorio_o_produccion": {
-      "filas": 168,
-      "porcentaje": 86.2,
+      "filas": 175,
+      "porcentaje": 89.7,
       "criterio": "clase 1–4: existe código (completo o parcial) con evidencia citada"
     },
     "implementacion_completa": {
@@ -113,8 +112,8 @@
       "criterio": "clase 1 o 4"
     },
     "verificacion_tecnica": {
-      "filas": 168,
-      "porcentaje": 86.2,
+      "filas": 175,
+      "porcentaje": 89.7,
       "criterio": "clase 1–4: código con pruebas citadas (MariaDB/CI/navegador) — no equivale a prueba funcional con Contabilidad"
     },
     "integracion": {
