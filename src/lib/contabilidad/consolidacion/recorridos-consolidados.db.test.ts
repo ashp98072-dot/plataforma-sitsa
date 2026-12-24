@@ -2584,6 +2584,61 @@ describe.skipIf(!habilitado)("MIL-CONSOL-01 E: recorridos de negocio sobre el es
     } finally { delete process.env.MIL_CXC_MONEDA_EXTRANJERA_LAB; }
   }, 300000);
 
+  it("D15 (MIL-ACEL-CIERRE-04): Facturación real rechaza USD sin efectos (FACT-2); factura USD emitida → valuación a tasa autorizada → cartera por moneda → cobro USD con ganancia cambiaria → reversión → conciliación; sin tasa o sin perfil se rechaza sin efectos", async () => {
+    process.env.MIL_CXC_MONEDA_EXTRANJERA_LAB = "si";
+    const { contabilizarFacturaExtranjeraLab, reversarFacturaExtranjeraLab } = await import("@/lib/contabilidad/cxc/moneda-extranjera-lab");
+    const CA94d = { ...CA, usuarioId: 94 };
+    const codigoDe = async (p: Promise<unknown>) => { const e = await p.then(() => null, x => x); expect(e).not.toBeNull(); return (e as { codigo?: string; code?: string }).codigo ?? (e as { code?: string }).code; };
+    const dom = async () => ({ banco: await saldo(A, "1101"), cxc: await saldo(A, "1201"), gan: await saldo(A, "4301"), per: await saldo(A, "5301"), ventas: await saldo(A, "4101"), eventos: await conteo("cont_eventos", "entidad_id=10") });
+    const tasa = async (fecha: string, v: string, autorizar = true) => { const t = await registrarTipoCambio(1, 91, CA, { origen: "USD", destino: "GTQ", fecha, tasa: v, tipoFuente: "SINTETICO", fuente: `Tasa sintética D15 ${fecha}` }); if (autorizar) await autorizarTipoCambio(1, CA94d, t.id); return t; };
+    try {
+      const fx = fixtures(b.pool, "real"), plan = await fx.plan(1, clienteTms);
+      await b.pool.query("UPDATE tms_planes_viaje SET entidad_fiscal_id=10, tarifa_comercial=200, tarifa_moneda_historico='USD', ruta_codigo_historico='RUTA-USD' WHERE id=?", [plan]);
+      const c = await crearFactura(actorCobro, { clienteId: cliente, entidadId: 10, condicionPago: "CREDITO" as const, fechaEmision: "2026-12-21", planes: [{ planId: plan, precioIncluyeIva: false }],
+        lineas: [{ planIds: [plan], cantidad: 1, descripcion: "Servicio en dólares sintético", precioUnitario: 200, clasificacion: "SERVICIO", precioIncluyeIva: false }] });
+      // El flujo REAL de Facturación rechaza USD (FACT-2: tratamiento fiscal de moneda extranjera sin definir): sin factura, sin viaje ligado, sin efectos.
+      expect(c).toMatchObject({ ok: false, status: 409 }); expect(JSON.stringify(c)).toMatch(/solo admite GTQ/);
+      expect(await conteo("fact_factura_lineas", `plan_id=${plan}`).catch(() => 0)).toBe(0);
+      // La factura USD del laboratorio se registra como las del recorrido E12 (insumo sintético emitido); la valuación y el cobro sí son escritores reales
+      const fid = 890000 + (++nFac);
+      await b.pool.query("INSERT INTO fact_facturas (id, empresa_id, entidad_id, cliente_id, estado_admin, monto_total, moneda, fecha_emision, creado_por, numero_factura) VALUES (?,1,10,?,'Emitida',224.00,'USD','2026-12-21',91,?)", [fid, cliente, `F-USD-${nFac}`]);
+      expect((await q("SELECT moneda FROM fact_facturas WHERE id=?", [fid]))[0].moneda).toBe("USD");
+      const total = String((await q("SELECT monto_total FROM fact_facturas WHERE id=?", [fid]))[0].monto_total);
+      expect(Number(total)).toBeCloseTo(224, 2);
+      // cartera por moneda: la factura USD no se mezcla con GTQ
+      const porMon = await resumenFacturasPorMoneda(1, [10]); expect(porMon.find(x => x.moneda === "USD")?.facturas ?? 0).toBeGreaterThanOrEqual(1);
+      // sin tasa autorizada de la emisión no hay valuación ni escritura
+      const d0 = await dom();
+      expect(await codigoDe(contabilizarFacturaExtranjeraLab(actorCobro, 10, { facturaId: fid, clave: "d15-sin-tasa-000000001" }))).toMatch(/TASA/);
+      expect(await dom()).toEqual(d0);
+      const t1 = await tasa("2026-12-21", "7.40", false);
+      expect(await codigoDe(contabilizarFacturaExtranjeraLab(actorCobro, 10, { facturaId: fid, clave: "d15-tasa-no-aut-0000001" }))).toMatch(/TASA/); expect(await dom()).toEqual(d0);
+      await autorizarTipoCambio(1, CA94d, t1.id);
+      const v = await contabilizarFacturaExtranjeraLab(actorCobro, 10, { facturaId: fid, clave: "d15-valuacion-0000000001" });
+      expect(v.valorFuncional).toBe((224 * 7.4).toFixed(2));   // 1657.60: tasa autorizada exacta de la fecha de emisión
+      expect((await contabilizarFacturaExtranjeraLab(actorCobro, 10, { facturaId: fid, clave: "d15-valuacion-0000000001" })).repetido).toBe(true);
+      const d1 = await dom(); expect(d1.cxc - d0.cxc).toBeCloseTo(1657.6, 2);
+      // cobro total en USD a otra tasa: Bancos al valor de la liquidación, Clientes por el valor histórico, ganancia por la diferencia
+      const bancoUsd = Number((await q("SELECT id FROM cont_cuentas_bancarias WHERE empresa_id=1 AND entidad_id=10 AND moneda='USD' ORDER BY id LIMIT 1"))[0].id);
+      await tasa("2026-12-22", "7.60");
+      const cobro = (k: string) => registrarCobro(actorCobro, 10, { clienteId: cliente, fechaCobro: "2026-12-22", referencia: k, claveIdempotencia: k, cuentaBancariaId: bancoUsd, aplicaciones: [{ facturaId: fid, monto: total }] });
+      const co = await cobro("d15-cobro-usd-000000001");
+      const d2 = await dom(); expect(d2.banco - d1.banco).toBeCloseTo(224 * 7.6, 2); expect(d2.cxc - d1.cxc).toBeCloseTo(-1657.6, 2); expect(d2.gan - d1.gan).toBeCloseTo(-(224 * 7.6 - 1657.6), 2);
+      expect(await codigoDe(cobro("d15-cobro-usd-000000002"))).toBeTruthy();   // ya saldada: no se vuelve a cobrar
+      expect(await dom()).toEqual(d2);
+      // reversión por los escritores del propietario: cobro y luego valuación; el Mayor vuelve al inicio
+      await anularCobro(actorCobro, 10, co.cobro.id, "Anulación sintética D15");
+      await reversarFacturaExtranjeraLab(actorCobro, 10, { facturaId: fid, fecha: "2026-12-23", motivo: "Cierre D15" });
+      const d3 = await dom(); expect({ banco: d3.banco, cxc: d3.cxc, gan: d3.gan, per: d3.per, ventas: d3.ventas }).toEqual({ banco: d0.banco, cxc: d0.cxc, gan: d0.gan, per: d0.per, ventas: d0.ventas });
+      // sin el perfil de laboratorio el cobro USD se rechaza y no hay efectos
+      delete process.env.MIL_CXC_MONEDA_EXTRANJERA_LAB;
+      expect(await codigoDe(cobro("d15-sin-perfil-0000000001"))).toBeTruthy(); expect(await dom()).toEqual(d3);
+      // aislamiento
+      process.env.MIL_CXC_MONEDA_EXTRANJERA_LAB = "si";
+      expect(await codigoDe(contabilizarFacturaExtranjeraLab(actorCobro, 11, { facturaId: fid, clave: "d15-aislamiento-000000001" }))).toBe("FACTURA_NO_ENCONTRADA");
+    } finally { delete process.env.MIL_CXC_MONEDA_EXTRANJERA_LAB; }
+  }, 300000);
+
   it("A02 (MIL-ACEL-CIERRE-01 P0-C): establecimientos/sucursales — dos de una entidad y de entidades independientes, duplicados, edición versionada, inactivación, selección desde Facturación solo en borrador, B1, historial insert-only y aislamiento", async () => {
     const E = await import("@/lib/facturacion/establecimientos-lab");
     const base = { direccion: "Zona 1, Ciudad sintética", municipio: "Municipio sintético", departamento: "Departamento sintético" };
@@ -5333,6 +5388,60 @@ describe.skipIf(!habilitado)("MIL-CONSOL-01 E: recorridos de negocio sobre el es
     await expect(L(CA93r)).rejects.toBeTruthy(); await expect(R.conciliarCombustibleReal(2, CO, R.normalizarFiltrosCombReal({}))).resolves.toMatchObject({ consumos: [] });
     await expect(L(CA, { desde: "2026-13-40" })).rejects.toMatchObject({ codigo: "CAMPO_INVALIDO" });
   }, 120000);
+
+  it("C10 (MIL-ACEL-CIERRE-04): retenciones en compras configurables — entidad deshabilitada por defecto, versiones con segunda persona, cálculo exacto por fecha del documento, tope por saldo canónico de CxP, duplicados, concurrencia, reversión, constancia interna y aislamiento", async () => {
+    const T = await import("@/lib/contabilidad/controles-lab/retenciones-compras-lab");
+    const CA92c = { entidadId: 10, usuarioId: 92, admin: false }, CA93c = { entidadId: 10, usuarioId: 93, admin: false }, CBc = { entidadId: 11, usuarioId: 91, admin: false };
+    const as0 = await conteo("cont_asientos", "empresa_id=1 AND entidad_id=10"), ev0 = await conteo("cont_eventos", "empresa_id=1 AND entidad_id=10");
+    const cod = async (p: Promise<unknown>) => { const e = await p.then(() => null, x => x); expect(e).not.toBeNull(); return (e as { codigo?: string }).codigo; };
+    const fac = async (num: string, fecha: string, base = "892.86", iva = "107.14") => { const f = await registrarFactura(1, 10, actor, { proveedorId: 5, serie: "RC10", numero: num, fechaDocumento: fecha, fechaVencimiento: "2027-02-10", baseNeto: base, ivaMonto: iva }); await registrarMonedaFacturaCxpLab(1, 10, actor, f.factura.id, "GTQ"); await contabilizarObligacionCxp(1, CA, { facturaId: f.factura.id, sinRecepcion: true }); return f.factura.id as number; };
+    const f1 = await fac("1", "2026-12-10"), f2 = await fac("2", "2026-12-20"), f0 = await fac("0", "2026-12-02");
+    const reg = (fid: number, tipo: string, k: string, a = CA) => T.registrarRetencionRetLab(1, a, { facturaId: fid, tipo, clave: k });
+    // la entidad nace deshabilitada: nada se retiene ni se calcula
+    expect(await cod(reg(f1, "IVA", "ret-clave-00000001"))).toBe("AGENTE_NO_HABILITADO");
+    expect(await cod(T.configurarEntidadRetLab(1, CA93c, { habilitado: true, fuente: "Designación sintética" }))).toBeTruthy();
+    expect(await cod(T.configurarEntidadRetLab(1, CA, { habilitado: true, fuente: "" }))).toBe("CAMPO_INVALIDO");
+    await T.configurarEntidadRetLab(1, CA, { habilitado: true, fuente: "Designación sintética de laboratorio" });
+    expect(await cod(reg(f1, "IVA", "ret-clave-00000002"))).toBe("SIN_CONFIGURACION_VIGENTE");   // sin configuración activa no hay tasa implícita
+    // configuración versionada: la crea 91, NO puede activarla 91; la activa 92
+    expect(await cod(T.crearConfigRetLab(1, CA, { tipo: "IVA", porcentaje: "0", base: "IVA_DOCUMENTO", vigenteDesde: "2026-12-01", fuente: "Sintética" }))).toBe("CAMPO_INVALIDO");
+    const v1 = await T.crearConfigRetLab(1, CA, { tipo: "IVA", porcentaje: "15", base: "IVA_DOCUMENTO", vigenteDesde: "2026-12-05", fuente: "Tasa sintética de laboratorio v1" });
+    expect(await cod(T.activarConfigRetLab(1, CA, { configId: v1.configId }))).toBe("SEGREGACION_FUNCIONES");
+    expect(await cod(reg(f1, "IVA", "ret-clave-00000003"))).toBe("SIN_CONFIGURACION_VIGENTE");   // propuesta no vigente
+    await T.activarConfigRetLab(1, CA92c, { configId: v1.configId }); expect((await T.activarConfigRetLab(1, CA92c, { configId: v1.configId })).repetido).toBe(true);
+    expect(await cod(reg(f0, "IVA", "ret-clave-00000004"))).toBe("SIN_CONFIGURACION_VIGENTE");   // documento anterior a la vigencia
+    const pv = await T.previsualizarRetencionRetLab(1, CA, { facturaId: f1, tipo: "IVA" }); expect(pv).toMatchObject({ monto: "16.07", configVersion: 1, baseImporte: "107.14", proveedorNit: expect.any(String) });
+    // registro: bruto/retenido/neto, constancia interna, idempotencia, duplicado, concurrencia
+    const r1 = await reg(f1, "IVA", "ret-clave-00000005"); expect(r1).toMatchObject({ monto: "16.07", neto: "983.93", repetido: false, constancia: "RETC-10-000001" });
+    expect((await reg(f1, "IVA", "ret-clave-00000005")).repetido).toBe(true); expect(await cod(reg(f1, "ISR", "ret-clave-00000005"))).toBe("CLAVE_REUTILIZADA");
+    expect(await cod(reg(f1, "IVA", "ret-clave-00000006"))).toBe("RETENCION_DUPLICADA");
+    // versión 2 (10 %) desde 2026-12-15: el documento del 20 usa v2; el del 10 conserva v1; vigencias sin solape
+    const v2 = await T.crearConfigRetLab(1, CA, { tipo: "IVA", porcentaje: "10", base: "IVA_DOCUMENTO", vigenteDesde: "2026-12-15", fuente: "Tasa sintética de laboratorio v2" });
+    await T.activarConfigRetLab(1, CA92c, { configId: v2.configId });
+    const v3 = await T.crearConfigRetLab(1, CA, { tipo: "IVA", porcentaje: "5", base: "IVA_DOCUMENTO", vigenteDesde: "2026-12-07", fuente: "Solapada" }); expect(await cod(T.activarConfigRetLab(1, CA92c, { configId: v3.configId }))).toBe("VIGENCIA_SOLAPADA");
+    const rs = await Promise.allSettled([reg(f2, "IVA", "ret-clave-00000007"), reg(f2, "IVA", "ret-clave-00000008")]); expect(rs.filter(x => x.status === "fulfilled")).toHaveLength(1);
+    const lst = await T.listarRetLab(1, CA); const r2 = lst.retenciones.find(x => x.facturaId === f2 && x.estado === "VIGENTE")!; expect(r2).toMatchObject({ monto: "10.71", configVersion: 2, porcentaje: "10.0000", conciliacion: "OK" });   // 107.14 × 10 % = 10.714 → 10.71
+    expect(lst.retenciones.find(x => x.facturaId === f1)).toMatchObject({ configVersion: 1, monto: "16.07", bruto: "1000.00", neto: "983.93" });
+    expect(lst.configuraciones.map(x => `${x.version}:${x.estado}:${x.hasta ?? "-"}`)).toEqual(["1:REEMPLAZADA:2026-12-14", "2:VIGENTE:-", "3:PROPUESTA:-"]);
+    // tope por saldo canónico de CxP: una nota de crédito reduce el saldo y una retención mayor se rechaza
+    await habilitarOp10b(1, CA, "CXP_NOTA_CREDITO_DIRECTA", true);
+    const cfgTot = await T.crearConfigRetLab(1, CA, { tipo: "ISR", porcentaje: "100", base: "TOTAL_DOCUMENTO", vigenteDesde: "2026-12-01", fuente: "Sintética para probar el tope" }); await T.activarConfigRetLab(1, CA92c, { configId: cfgTot.configId });
+    const f3 = await fac("3", "2026-12-20"); await registrarNotaCreditoCxp(1, CA, { facturaId: f3, fecha: "2026-12-21", monto: "100.00", serie: "NC", numero: "RC10-1", motivo: "Descuento", claveIdempotencia: clave("ncrc10") });
+    expect(await cod(reg(f3, "ISR", "ret-clave-00000009"))).toBe("RETENCION_EXCEDE_SALDO");
+    // reversión idempotente y nuevo registro con nueva constancia; constancia interna con leyenda
+    expect(await cod(T.reversarRetencionRetLab(1, CA, { retencionId: r1.retencionId, motivo: "x" }))).toBe("CAMPO_INVALIDO");
+    await T.reversarRetencionRetLab(1, CA, { retencionId: r1.retencionId, motivo: "Reversión de prueba C10" }); expect((await T.reversarRetencionRetLab(1, CA, { retencionId: r1.retencionId, motivo: "Reversión de prueba C10" })).repetido).toBe(true);
+    const r1b = await reg(f1, "IVA", "ret-clave-00000010"); expect(r1b.constancia).not.toBe(r1.constancia);
+    expect((await T.constanciaRetLab(1, CA, { retencionId: r1b.retencionId })).leyenda).toMatch(/sin validez fiscal/);
+    // sin asientos ni eventos, y sin tocar la factura
+    expect(await conteo("cont_asientos", "empresa_id=1 AND entidad_id=10")).toBeGreaterThanOrEqual(as0); const ev1 = await conteo("cont_eventos", "empresa_id=1 AND entidad_id=10"); await T.listarRetLab(1, CA); expect(await conteo("cont_eventos", "empresa_id=1 AND entidad_id=10")).toBe(ev1); expect(ev1).toBeGreaterThanOrEqual(ev0);
+    expect((await q("SELECT total_neto_pagar FROM cxp_facturas WHERE id=?", [f1]))[0].total_neto_pagar).toBe("1000.00");
+    // aislamiento, permisos e inmutabilidad
+    expect((await T.listarRetLab(1, CBc)).retenciones).toHaveLength(0); expect(await cod(T.reversarRetencionRetLab(1, CBc, { retencionId: r1b.retencionId, motivo: "Ajena" }))).toBe("RETENCION_NO_ENCONTRADA");
+    expect(await cod(reg(f1, "IVA", "ret-clave-00000011", CBc))).toBeTruthy(); expect(await cod(T.listarRetLab(1, CA93c))).toBeTruthy();
+    await expect(b.pool.query("UPDATE cont_retc_lab SET monto_retenido=1 WHERE id=?", [r1b.retencionId])).rejects.toBeTruthy(); await expect(b.pool.query("DELETE FROM cont_retc_lab WHERE id>0")).rejects.toBeTruthy();
+    await expect(b.pool.query("UPDATE cont_retc_config_lab SET porcentaje=50 WHERE id=?", [v1.configId])).rejects.toBeTruthy(); await expect(b.pool.query("DELETE FROM cont_retc_hist_lab WHERE id>0")).rejects.toBeTruthy();
+  }, 180000);
 
   it("O06 (MIL-ACEL-CIERRE-03): expediente administrativo de obligaciones fiscales por entidad, sin SAT, pagos ni asientos", async () => {
     const O = await import("@/lib/contabilidad/controles-lab/obligaciones-lab");

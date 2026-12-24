@@ -155,6 +155,9 @@ try {
   await page.getByLabel('Vigencia del cheque').fill('90');
   await page.getByRole('button', { name: 'Guardar política' }).click();
   await page.getByRole('status').filter({ hasText: 'Política guardada' }).waitFor({ timeout: 30000 });
+  // Regresión (CIERRE-04): lo guardado en la base es EXACTAMENTE lo capturado; una lectura tardía del formulario no debe haber restablecido los campos antes de guardar.
+  const [[polGuardada]] = await c.query("SELECT numeracion_cheque, voucher_prefijo, vigencia_cheque_dias FROM tes_politica_entidad LIMIT 1");
+  check('la política guardada conserva lo capturado (numeración AL_EMITIR, prefijo EGR, vigencia 90)', polGuardada?.numeracion_cheque === 'AL_EMITIR' && polGuardada?.voucher_prefijo === 'EGR' && Number(polGuardada?.vigencia_cheque_dias) === 90);
   await foto('06-politica-provisional');
   await page.getByRole('tab', { name: 'Chequeras y numeración' }).click();
   await page.getByLabel('Cuenta bancaria').selectOption({ label: 'Banco Sintetico — Operativa (GTQ)' });

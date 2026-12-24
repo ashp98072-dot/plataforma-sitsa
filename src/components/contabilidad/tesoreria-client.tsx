@@ -1,5 +1,5 @@
 "use client";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { CompraContadoPanel } from "./compra-contado-panel";
 import { libroUnicoActivo } from "@/lib/contabilidad/seleccion-libro";
 import { PanelCheques, PanelDesembolsos } from "./tesoreria-pagos";
@@ -183,16 +183,18 @@ function Numeracion({ base, q, chequeraId, alCambiar }: { base: string; q: strin
 
 function PanelPolitica({ base, q }: { base: string; q: string }) {
   const [p, setP] = useState<Politica | null>(null), [error, setError] = useState(""), [ok, setOk] = useState("");
-  const [f, setF] = useState({ numeracionCheque: "", voucherPrefijo: "", contabilizacion: "", segregacionModo: "ESTRICTA", segundaFirmaDesde: "", vigenciaChequeDias: "" });
-  const aForm = (d: Politica) => setF({ numeracionCheque: d.numeracionCheque ?? "", voucherPrefijo: d.voucherPrefijo ?? "", contabilizacion: d.contabilizacion ?? "", segregacionModo: d.segregacionModo, segundaFirmaDesde: d.segundaFirmaDesde ?? "", vigenciaChequeDias: d.vigenciaChequeDias == null ? "" : String(d.vigenciaChequeDias) });
-  useEffect(() => { fetch(`${base}/politica${q}`, { cache: "no-store" }).then(leer).then(d => { setP(d.politica); aForm(d.politica); }).catch(e => setError(e.message)); }, [base, q]);
+  const [f, setFRaw] = useState({ numeracionCheque: "", voucherPrefijo: "", contabilizacion: "", segregacionModo: "ESTRICTA", segundaFirmaDesde: "", vigenciaChequeDias: "" });
+  const tocado = useRef(false), aForm = (d: Politica) => setFRaw({ numeracionCheque: d.numeracionCheque ?? "", voucherPrefijo: d.voucherPrefijo ?? "", contabilizacion: d.contabilizacion ?? "", segregacionModo: d.segregacionModo, segundaFirmaDesde: d.segundaFirmaDesde ?? "", vigenciaChequeDias: d.vigenciaChequeDias == null ? "" : String(d.vigenciaChequeDias) });
+  const setF = (v: typeof f) => { tocado.current = true; setFRaw(v); };
+  // Una lectura (re)iniciada o tardía NUNCA pisa lo que la persona ya editó en el formulario (defecto: el GET inicial repetido restablecía el formulario justo antes de «Guardar» y guardaba una política vacía).
+  useEffect(() => { let vigente = true; fetch(`${base}/politica${q}`, { cache: "no-store" }).then(leer).then(d => { if (!vigente) return; setP(d.politica); if (!tocado.current) aForm(d.politica); }).catch(e => { if (vigente) setError(e.message); }); return () => { vigente = false; }; }, [base, q]);
   async function guardar() {
     setError(""); setOk("");
     try {
       const d = await fetch(`${base}/politica${q}`, { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify({
         numeracionCheque: f.numeracionCheque || null, voucherPrefijo: f.voucherPrefijo || null, contabilizacion: f.contabilizacion || null, segregacionModo: f.segregacionModo,
         segundaFirmaDesde: f.segundaFirmaDesde || null, vigenciaChequeDias: f.vigenciaChequeDias ? Number(f.vigenciaChequeDias) : null }) }).then(leer);
-      setP(d.politica); aForm(d.politica); setOk("Política guardada (provisional).");
+      setP(d.politica); tocado.current = false; aForm(d.politica); setOk("Política guardada (provisional).");
     } catch (e) { setError((e as Error).message); }
   }
   return <div className="space-y-2">

@@ -24,6 +24,7 @@ import { cambiarEstadoCatalogoInventarioLab, catalogoInventarioLab, crearItemInv
 import { asociarOrigenDimensionLab, cambiarEstadoDimensionLab, crearDimensionLab, editarDimensionLab, listarDimensionesLab, retirarOrigenDimensionLab } from "@/lib/contabilidad/dimensiones/dimensiones-lab";
 import { csvRentabilidad, rentabilidadLab, xlsxRentabilidad } from "@/lib/contabilidad/rentabilidad/rentabilidad-lab";
 import { autorizarOperacionGopLab, cambiarEstadoConfigGopLab, confirmarEventoGopLab, contabilizarOperacionGopLab, crearConfigGopLab, editarConfigGopLab, listarGopLab, reversarOperacionGopLab, solicitarOperacionGopLab } from "@/lib/contabilidad/gastos-operativos/gastos-op-lab";
+import { activarConfigRetLab, configurarEntidadRetLab, constanciaRetLab, crearConfigRetLab, listarRetLab, previsualizarRetencionRetLab, registrarRetencionRetLab, reversarRetencionRetLab } from "@/lib/contabilidad/controles-lab/retenciones-compras-lab";
 import { conciliarCombustibleReal, csvCombustibleReal, normalizarFiltrosCombReal, xlsxCombustibleReal } from "@/lib/contabilidad/controles-lab/combustible-real-lab";
 import { anularEnlaceCombLab, configurarToleranciasCombLab, enlazarFacturaCombLab, listarCombLab, registrarConsumoCombLab } from "@/lib/contabilidad/controles-lab/combustible-lab";
 import { agregarDocumentoOblLab, avanzarExpedienteOblLab, consultaPendienteOblLab, crearExpedienteOblLab, crearTipoOblLab, listarOblLab } from "@/lib/contabilidad/controles-lab/obligaciones-lab";
@@ -221,6 +222,17 @@ async function operacionesHttpUna(req: Request, slug: string, ruta: string[]): P
       if (b === "consumo" && m === "POST") return json(await registrarConsumoCombLab(e, ambito, await cuerpo(req)), 201);
       if (b === "enlace" && m === "POST") return json(await enlazarFacturaCombLab(e, ambito, await cuerpo(req)), 201);
       if (b === "enlace-anular" && m === "POST") return json(await anularEnlaceCombLab(e, ambito, await cuerpo(req) as never));
+    }
+    // MIL-ACEL-CIERRE-04 P1-B (C10): retenciones en compras configurables (laboratorio; sin tasas reales, sin asientos)
+    if (a === "retenciones-compras") {
+      if (!b && m === "GET") return json(await listarRetLab(e, ambito));
+      if (b === "entidad" && m === "POST") return json(await configurarEntidadRetLab(e, ambito, await cuerpo(req) as never));
+      if (b === "config" && m === "POST") return json(await crearConfigRetLab(e, ambito, await cuerpo(req)), 201);
+      if (b === "config-activar" && m === "POST") return json(await activarConfigRetLab(e, ambito, await cuerpo(req) as never));
+      if (b === "calcular" && m === "POST") return json(await previsualizarRetencionRetLab(e, ambito, await cuerpo(req) as never));
+      if (b === "registrar" && m === "POST") return json(await registrarRetencionRetLab(e, ambito, await cuerpo(req) as never), 201);
+      if (b === "reversar" && m === "POST") return json(await reversarRetencionRetLab(e, ambito, await cuerpo(req) as never));
+      if (b === "constancia" && m === "POST") return json(await constanciaRetLab(e, ambito, await cuerpo(req) as never));
     }
     // MIL-ACEL-CIERRE-03 P1-C (O06): expediente administrativo de obligaciones fiscales (laboratorio; sin SAT, pagos ni asientos)
     if (a === "obligaciones-fiscales") {

@@ -2328,6 +2328,18 @@ try {
     check('CIERRE-04 Q03: la factura de combustible sin factura en CxP se señala y el consumo sin factura queda PENDIENTE_FACTURA', /SIN_FACTURA_CXP/.test(await fr.innerText()) && /PENDIENTE_FACTURA/.test(await pg.getByTestId('comb-real-consumo').filter({ hasText: 'NAV-V2' }).innerText()));
     const [dl] = await Promise.all([pg.waitForEvent('download', { timeout: 60000 }), pg.getByTestId('comb-real-csv').click()]);
     check('CIERRE-04 Q03: la exportación CSV se descarga y la conciliación no genera asientos', /\.csv$/.test(dl.suggestedFilename()) && await cnt('cont_asientos') === asR);
+    // CIERRE-04 C10 retenciones en compras: la entidad nace deshabilitada; la versión no la activa quien la creó; sin asientos
+    const asRet = await cnt('cont_asientos');
+    await pg.getByRole('tab', { name: 'Retenciones en compras' }).click({ timeout: 30000 }); await pg.getByTestId('retc-aviso').waitFor({ timeout: 60000 });
+    check('CIERRE-04 C10: la entidad nace DESHABILITADA como agente de retención', /Deshabilitado/.test(await pg.getByTestId('retc-entidad').innerText()));
+    await pg.getByTestId('retc-r-fact').fill('987654321'); await pg.getByTestId('retc-registrar').click();
+    await pg.getByText(/no está habilitada como agente de retención/i).first().waitFor({ timeout: 60000 });
+    await pg.getByTestId('retc-fuente').fill('Designación sintética de navegador'); await pg.getByTestId('retc-habilitar').click(); await pg.getByText('Entidad habilitada (laboratorio)').waitFor({ timeout: 60000 });
+    await pg.getByTestId('retc-c-pct').fill('15'); await pg.getByTestId('retc-c-desde').fill('2026-12-01'); await pg.getByTestId('retc-c-fuente').fill('Tasa sintética de navegador'); await pg.getByTestId('retc-c-crear').click();
+    const cfgFila = pg.getByTestId('retc-config').filter({ hasText: 'PROPUESTA' }).first(); await cfgFila.waitFor({ timeout: 60000 });
+    await cfgFila.getByTestId('retc-activar').click(); await pg.getByText(/persona distinta de quien la creó/i).first().waitFor({ timeout: 60000 });
+    await pg.getByTestId('retc-r-fact').fill('987654321'); await pg.getByTestId('retc-calcular').click(); await pg.getByText(/Factura no encontrada/i).first().waitFor({ timeout: 60000 });
+    check('CIERRE-04 C10: quien crea la versión no la activa, la factura ajena no se calcula y no hay asientos', await cnt('cont_asientos') === asRet && (await qd("SELECT COUNT(*) n FROM cont_retc_config_lab WHERE estado='VIGENTE'"))[0].n === 0);
     // O06 obligaciones fiscales: tipo y expediente con vencimiento capturado; sin soporte no avanza
     await pg.getByRole('tab', { name: 'Obligaciones fiscales' }).click({ timeout: 30000 }); await pg.getByTestId('obl-aviso').waitFor({ timeout: 60000 });
     await pg.getByTestId('obl-t-codigo').fill('NAVOBL'); await pg.getByTestId('obl-t-nombre').fill('Obligación sintética'); await pg.getByTestId('obl-t-crear').click();
