@@ -4,13 +4,13 @@
  *   TMS      → tms_gastos_operativos (gasto activo) · tms_solicitudes_fondo (fondo Autorizada o Liquidada)
  *   FLOTA    → flota_servicios (servicio con costo)
  *   COMPRAS  → compras_requerimientos (requerimiento Autorizada)
- *   RECICLAJE / TARIMAS → LIMITACIÓN: mod_reciclaje_lotes y mod_tarimas_ordenes son esqueletos sin importe económico ni estado contable; no hay estructura de la cual
- *   tomar un monto, por lo que solo aceptan el origen SINTETICO. No se inventa costeo ni se acepta un monto escrito a mano como si viniera del módulo.
+ *   RECICLAJE / TARIMAS → mod_reciclaje_lotes y mod_tarimas_ordenes son esqueletos sin importe: CIERRE-05 P1-B agrega SOLO un documento económico mínimo (cont_gop_doc_modulo_lab) propuesto por una
+ *   persona y AUTORIZADO por otra, del que sale el importe acreditado. Sin documento autorizado no hay origen; no se inventa costeo ni se acepta un monto escrito a mano.
  */
 import type { PoolConnection, RowDataPacket } from "mysql2/promise";
 
 export type OrigenResuelto = { monto: string; fecha: string; descripcion: string; referencia: string };
-export const ORIGENES_POR_MODULO: Record<string, readonly string[]> = { TMS: ["TMS_GASTO", "TMS_FONDO"], FLOTA: ["FLOTA_SERVICIO"], COMPRAS: ["COMPRAS_REQ"], RECICLAJE: [], TARIMAS: [], SINTETICO: ["SINTETICO"] };
+export const ORIGENES_POR_MODULO: Record<string, readonly string[]> = { TMS: ["TMS_GASTO", "TMS_FONDO"], FLOTA: ["FLOTA_SERVICIO"], COMPRAS: ["COMPRAS_REQ"], RECICLAJE: ["RECICLAJE_LOTE"], TARIMAS: ["TARIMAS_ORDEN"], SINTETICO: ["SINTETICO"] };
 export class ErrorOrigen extends Error { constructor(message: string, readonly codigo: string, readonly status = 409) { super(message); } }
 const d2 = (v: unknown) => { const [a, b = ""] = String(v).split("."); return `${a}.${b.padEnd(2, "0").slice(0, 2)}`; };
 
@@ -38,6 +38,14 @@ export async function resolverOrigenTx(c: PoolConnection, empresaId: number, mod
       const r = await q("SELECT CAST(costo AS CHAR) monto, DATE_FORMAT(fecha_servicio,'%Y-%m-%d') fecha, tipo FROM flota_servicios WHERE empresa_id=? AND id=? LOCK IN SHARE MODE");
       if (!r) throw noExiste(); if (Number(r.monto) <= 0) throw new ErrorOrigen("El servicio de flota no tiene costo registrado.", "ORIGEN_NO_VIGENTE");
       return { monto: d2(r.monto), fecha: String(r.fecha), descripcion: `Servicio de flota ${r.tipo}`.slice(0, 200), referencia: `FLOTA_SERVICIO ${origenId}` };
+    }
+    case "RECICLAJE_LOTE": case "TARIMAS_ORDEN": {
+      const mod = origenTipo === "RECICLAJE_LOTE" ? "RECICLAJE" : "TARIMAS", tabla = origenTipo === "RECICLAJE_LOTE" ? "mod_reciclaje_lotes" : "mod_tarimas_ordenes";
+      const o = await q(`SELECT codigo, DATE_FORMAT(fecha,'%Y-%m-%d') fecha FROM ${tabla} WHERE empresa_id=? AND id=? LOCK IN SHARE MODE`);
+      if (!o) throw noExiste();
+      const [dd] = await c.query<RowDataPacket[]>("SELECT CAST(monto AS CHAR) monto, concepto FROM cont_gop_doc_modulo_lab WHERE empresa_id=? AND modulo=? AND origen_id=? AND estado='AUTORIZADO' LOCK IN SHARE MODE", [empresaId, mod, origenId]);
+      if (!dd[0]) throw new ErrorOrigen(`El ${origenTipo === "RECICLAJE_LOTE" ? "lote" : "la orden"} no tiene documento económico AUTORIZADO: el importe debe estar acreditado.`, "ORIGEN_NO_VIGENTE");
+      return { monto: d2(dd[0].monto), fecha: String(o.fecha), descripcion: `${mod === "RECICLAJE" ? "Lote de reciclaje" : "Orden de tarimas"} ${o.codigo} — ${dd[0].concepto}`.slice(0, 200), referencia: `${origenTipo} ${o.codigo}` };
     }
     case "COMPRAS_REQ": {
       const r = await q("SELECT CAST(total AS CHAR) monto, DATE_FORMAT(fecha_requerimiento,'%Y-%m-%d') fecha, codigo, estado FROM compras_requerimientos WHERE empresa_id=? AND id=? LOCK IN SHARE MODE");

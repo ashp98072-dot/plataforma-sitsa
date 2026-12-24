@@ -1,8 +1,5 @@
 -- MIL-ACEL-CIERRE-05 P0-B (J02/J03, SOLO laboratorio): fondos, viáticos y liquidaciones integrados con Tesorería (entrega), anticipo pendiente de liquidar, respaldo, devolución del sobrante,
 -- reintegro autorizado por diferencia, Contabilidad y Mayor. Las ALTERNATIVAS de contabilización (ANTICIPO / GASTO_DIRECTO) son SINTÉTICAS y quedan pendientes de aprobación de Contabilidad.
-ALTER TABLE cont_cuentas_rol DROP CONSTRAINT IF EXISTS ck_cont_rol_valido;
-ALTER TABLE cont_cuentas_rol ADD CONSTRAINT ck_cont_rol_valido CHECK (rol IN ('CLIENTES','IVA_POR_PAGAR','VENTAS_SERVICIOS','RETENCION_IVA','TRANSITO_BANCARIO','ANTICIPOS','DEVOLUCIONES_VENTAS','VENTAS_BIENES','PROVEEDORES','BANCOS','RESULTADO_EJERCICIO',
-  'GASTOS_OPERATIVOS','OBLIGACIONES_OPERATIVAS','RECEPCIONES_POR_FACTURAR','INVENTARIO_CANECAS','GASTO_DEPRECIACION','DEPRECIACION_ACUMULADA','ACTIVOS_FIJOS','RESULTADO_BAJA_ACTIVOS','RETENCIONES_PROVEEDOR_POR_PAGAR','ANTICIPOS_PROVEEDORES','GANANCIA_CAMBIARIA','PERDIDA_CAMBIARIA','FONDOS_POR_LIQUIDAR'));
 ALTER TABLE tes_desembolso_origen_lab DROP CONSTRAINT IF EXISTS ck_tesdo_origen;
 ALTER TABLE tes_desembolso_origen_lab ADD CONSTRAINT ck_tesdo_origen CHECK (origen_tipo IN ('CXC_DEVOLUCION_ANTICIPO','FDL_ENTREGA_ANTICIPO','FDL_ENTREGA_GASTO'));
 CREATE TABLE IF NOT EXISTS cont_fdl_config_lab (

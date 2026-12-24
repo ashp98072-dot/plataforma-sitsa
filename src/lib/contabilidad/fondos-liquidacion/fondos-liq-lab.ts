@@ -13,6 +13,8 @@ import { createHash } from "node:crypto";
 import Decimal from "decimal.js";
 import type { PoolConnection, RowDataPacket } from "mysql2/promise";
 import { AccesoContable, type AmbitoContable } from "@/lib/contabilidad/ambito";
+import { huellaContenido } from "@/lib/contabilidad/autorizaciones-contenido-lab";
+import { exigirPoliticaContenidoTx } from "@/lib/contabilidad/politicas-autorizacion-lab";
 import { autorizarFiscalB1Tx } from "@/lib/contabilidad/autorizacion-fiscal-b1";
 import { conTx, exigirGestionTx } from "@/lib/contabilidad/estados/estados";
 import { MONEDA_LIBRO, definirReglaTx, esLaboratorioTx, reversarEventoTx } from "@/lib/contabilidad/motor";
@@ -31,6 +33,14 @@ const huella = (x: unknown) => createHash("sha256").update(JSON.stringify(x)).di
 const labTx = async (c: PoolConnection) => { if (!(await esLaboratorioTx(c))) throw err("Funcionalidad de laboratorio: la base no está marcada como laboratorio.", "LABORATORIO_NO_DISPONIBLE", 404); };
 const consultaTx = async (c: PoolConnection, e: number, a: AmbitoContable) => { const r = await autorizarFiscalB1Tx(c, { usuarioId: a.usuarioId, empresaId: e, entidadId: a.entidadId, accion: "consulta" }); if (!r.permitido) throw err("El usuario no tiene acceso a esta entidad.", "SIN_ACCESO", 403); };
 const hist = (c: PoolConnection, e: number, ent: number, tipo: string, id: number, accion: string, u: number, d: unknown) => c.execute("INSERT INTO cont_fdl_hist_lab (empresa_id, entidad_id, ref_tipo, ref_id, accion, usuario_id, detalle) VALUES (?,?,?,?,?,?,?)", [e, ent, tipo, id, accion, u, JSON.stringify(d ?? {}).slice(0, 1500)]);
+
+/** Huella del contenido que se autoriza (A15): ligada a entidad, fondo, importe y acción; si el contenido cambia, la autorización no sirve. */
+export const huellaFdl = (e: number, ent: number, f: { id: number; montoEntregado: string; comprobado: string | null; reintegro: string | null }, accion: "FDL_ENTREGA" | "FDL_REINTEGRO" | "FDL_REVERSO") => huellaContenido(accion, [e, ent, f.id, f.montoEntregado, f.comprobado ?? null, f.reintegro ?? null]);
+const importePolitica = (f: { montoEntregado: string; reintegro: string | null }, accion: "FDL_ENTREGA" | "FDL_REINTEGRO" | "FDL_REVERSO") => new Decimal(accion === "FDL_REINTEGRO" ? f.reintegro ?? "0" : f.montoEntregado);
+export async function huellaFdlParaAutorizar(empresaId: number, ambito: AmbitoContable, x: { fondoId?: unknown; accion?: unknown }) {
+  const id = entero(x.fondoId, "fondoId"), accion = String(x.accion ?? ""); if (accion !== "FDL_ENTREGA" && accion !== "FDL_REINTEGRO" && accion !== "FDL_REVERSO") throw err("Acción a autorizar inválida.", "CAMPO_INVALIDO", 400);
+  return conTx(async c => { await consultaTx(c, empresaId, ambito); await labTx(c); const f = await fdlTx(c, empresaId, ambito.entidadId, id); return { huella: huellaFdl(empresaId, ambito.entidadId, f, accion), importe: importePolitica(f, accion).toFixed(2), operacion: accion }; });
+}
 
 type Etapa = "LIQ" | "DEV" | "REINT";
 const ETAPAS: Record<string, Etapa[]> = { ANTICIPO: ["LIQ", "DEV", "REINT"], GASTO_DIRECTO: ["DEV", "REINT"] };
@@ -116,13 +126,14 @@ export async function solicitarEntregaFdlLab(empresaId: number, ambito: AmbitoCo
 }
 
 /** Autoriza y EMITE la entrega por Tesorería (otra persona distinta de quien la solicitó): Mayor según la alternativa (Dr FONDOS o GASTOS / Cr TRÁNSITO). */
-export async function autorizarEntregaFdlLab(empresaId: number, ambito: AmbitoContable, x: { fondoId?: unknown }) {
+export async function autorizarEntregaFdlLab(empresaId: number, ambito: AmbitoContable, x: { fondoId?: unknown; autorizacionId?: unknown; autorizacionesAdicionales?: unknown }) {
   const id = entero(x.fondoId, "fondoId");
   return conTx(async c => {
     await exigirGestionTx(c, empresaId, ambito, "aprobacion"); await labTx(c);
     const f = await fdlTx(c, empresaId, ambito.entidadId, id);
     if (f.estado === "ENTREGADO" || f.estado.startsWith("LIQUIDADO")) return { fondoId: id, estado: f.estado, repetido: true };
     if (f.solicitadoPor === ambito.usuarioId) throw err("Quien solicita la entrega no la autoriza (segregación).", "SEGREGACION_FUNCIONES", 403);
+    await exigirPoliticaContenidoTx(c, empresaId, ambito.entidadId, ambito.usuarioId, "FDL_ENTREGA", importePolitica(f, "FDL_ENTREGA"), huellaFdl(empresaId, ambito.entidadId, f, "FDL_ENTREGA"), x);
     const a = { empresaId, entidadId: ambito.entidadId }, actor = { id: ambito.usuarioId };
     const t0 = await autorizarDesembolsoOrigenTx(c, a, actor, { origenTipo: f.origenTes, origenId: id, version: await versionDesembolso(c, empresaId, ambito.entidadId, f.origenTes, id) });
     const t1 = await emitirDesembolsoOrigenTx(c, a, actor, { origenTipo: f.origenTes, origenId: id, version: t0.version });
@@ -181,7 +192,7 @@ export async function liquidarFdlLab(empresaId: number, ambito: AmbitoContable, 
 }
 
 /** Reintegro por diferencia (gasto comprobado > entregado): autorización INDEPENDIENTE (quien liquidó no autoriza); genera la obligación con el empleado, sin pago. */
-export async function autorizarReintegroFdlLab(empresaId: number, ambito: AmbitoContable, x: { fondoId?: unknown; fecha?: unknown }) {
+export async function autorizarReintegroFdlLab(empresaId: number, ambito: AmbitoContable, x: { fondoId?: unknown; fecha?: unknown; autorizacionId?: unknown; autorizacionesAdicionales?: unknown }) {
   const id = entero(x.fondoId, "fondoId"), fch = fecha(x.fecha, "Fecha del reintegro");
   return conTx(async c => {
     await exigirGestionTx(c, empresaId, ambito, "aprobacion"); await labTx(c);
@@ -189,6 +200,7 @@ export async function autorizarReintegroFdlLab(empresaId: number, ambito: Ambito
     if (f.estado === "LIQUIDADO" && f.reintEventoId != null) return { fondoId: id, estado: f.estado, eventoId: f.reintEventoId, repetido: true };
     if (f.estado !== "LIQUIDADO_PENDIENTE_REINTEGRO") throw err(`El fondo está ${f.estado}: no hay reintegro pendiente.`, "SIN_REINTEGRO_PENDIENTE");
     if (f.liquidadoPor === ambito.usuarioId || f.solicitadoPor === ambito.usuarioId) throw err("Quien solicitó o liquidó el fondo no autoriza el reintegro (segregación).", "SEGREGACION_FUNCIONES", 403);
+    await exigirPoliticaContenidoTx(c, empresaId, ambito.entidadId, ambito.usuarioId, "FDL_REINTEGRO", importePolitica(f, "FDL_REINTEGRO"), huellaFdl(empresaId, ambito.entidadId, f, "FDL_REINTEGRO"), x);
     const r = await postear(c, empresaId, ambito, f, "REINT", f.reintegro!, fch);
     await c.execute("UPDATE cont_fdl_lab SET estado='LIQUIDADO', reint_evento_id=?, reint_autorizado_por=? WHERE empresa_id=? AND entidad_id=? AND id=?", [r.eventoId, ambito.usuarioId, empresaId, ambito.entidadId, id]);
     await hist(c, empresaId, ambito.entidadId, "FONDO", id, "AUTORIZAR_REINTEGRO", ambito.usuarioId, { monto: f.reintegro, eventoId: r.eventoId });
@@ -197,12 +209,13 @@ export async function autorizarReintegroFdlLab(empresaId: number, ambito: Ambito
 }
 
 /** Reversa la liquidación (contra-asientos exactos de liquidación/devolución/reintegro) y deja el fondo en LIQUIDACION_REVERSADA (terminal: el motor admite un solo evento por hecho; la corrección es una nueva solicitud y la entrega se regulariza por Tesorería). Autorización de aprobación. */
-export async function reversarLiquidacionFdlLab(empresaId: number, ambito: AmbitoContable, x: { fondoId?: unknown; fecha?: unknown; motivo?: unknown }) {
+export async function reversarLiquidacionFdlLab(empresaId: number, ambito: AmbitoContable, x: { fondoId?: unknown; fecha?: unknown; motivo?: unknown; autorizacionId?: unknown; autorizacionesAdicionales?: unknown }) {
   const id = entero(x.fondoId, "fondoId"), fch = fecha(x.fecha, "Fecha del reverso"), motivo = texto(x.motivo, "Motivo", 300, 5);
   return conTx(async c => {
     await exigirGestionTx(c, empresaId, ambito, "aprobacion"); await labTx(c);
     const f = await fdlTx(c, empresaId, ambito.entidadId, id);
     if (f.estado !== "LIQUIDADO" && f.estado !== "LIQUIDADO_PENDIENTE_REINTEGRO") throw err(`El fondo está ${f.estado}: no hay liquidación que reversar.`, "ESTADO_INVALIDO");
+    await exigirPoliticaContenidoTx(c, empresaId, ambito.entidadId, ambito.usuarioId, "FDL_REVERSO", importePolitica(f, "FDL_REVERSO"), huellaFdl(empresaId, ambito.entidadId, f, "FDL_REVERSO"), x);
     const reversos: number[] = [];
     for (const ev of [f.liqEventoId, f.devEventoId, f.reintEventoId]) if (ev != null) reversos.push((await reversarEventoTx(c, empresaId, `u${ambito.usuarioId}`, ambito, { eventoId: ev, fecha: fch, motivo })).eventoId);
     await c.execute("UPDATE cont_fdl_lab SET estado='LIQUIDACION_REVERSADA' WHERE empresa_id=? AND entidad_id=? AND id=?", [empresaId, ambito.entidadId, id]);

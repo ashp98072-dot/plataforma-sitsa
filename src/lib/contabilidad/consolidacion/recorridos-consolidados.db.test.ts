@@ -5222,6 +5222,25 @@ describe.skipIf(!habilitado)("MIL-CONSOL-01 E: recorridos de negocio sobre el es
     const [vh] = await b.pool.query<ResultSetHeader>("INSERT INTO flota_vehiculos (empresa_id, placa) VALUES (1, 'GOP-001')"); const [sv] = await b.pool.query<ResultSetHeader>("INSERT INTO flota_servicios (empresa_id, vehiculo_id, tipo, fecha_servicio, costo) VALUES (1, ?, 'Mantenimiento sintético', '2026-10-14', 60.00)", [vh.insertId]);
     const [rq] = await b.pool.query<ResultSetHeader>("INSERT INTO compras_requerimientos (empresa_id, codigo, fecha_requerimiento, estado, total) VALUES (1, 'GOP-REQ-1', '2026-10-14', 'Autorizada', 60.00)");
     const origenes: Record<string, { origenTipo: string; origenId: number }> = { FLOTA: await asociarGop({ origenTipo: "FLOTA_SERVICIO", origenId: Number(sv.insertId) }), COMPRAS: await asociarGop({ origenTipo: "COMPRAS_REQ", origenId: Number(rq.insertId) }) };
+    // CIERRE-05 P1-B: Reciclaje y Tarimas — el lote/orden no tiene importe; el documento económico (propuesto por 91, autorizado por 92) lo acredita
+    const DM = await import("@/lib/contabilidad/gastos-operativos/documentos-modulo");
+    const [lote] = await b.pool.query<ResultSetHeader>("INSERT INTO mod_reciclaje_lotes (empresa_id, codigo, material, peso_kg, fecha) VALUES (1,'LOTE-C05','Cartón',120.50,'2026-10-14')");
+    const [ord] = await b.pool.query<ResultSetHeader>("INSERT INTO mod_tarimas_ordenes (empresa_id, codigo, cliente, cantidad, fecha) VALUES (1,'ORD-C05','Cliente sintético',40,'2026-10-14')");
+    const [lote2] = await b.pool.query<ResultSetHeader>("INSERT INTO mod_reciclaje_lotes (empresa_id, codigo, material, peso_kg, fecha) VALUES (1,'LOTE-C05B','Plástico',10.00,'2026-10-14')");
+    await expect(DM.proponerDocumentoModuloLab(1, CA, { modulo: "RECICLAJE", origenId: 987654, monto: "10.00", concepto: "Inexistente", clave: "dm-clave-00000001" })).rejects.toMatchObject({ codigo: "ORIGEN_NO_ENCONTRADO" });
+    const dmL = await DM.proponerDocumentoModuloLab(1, CA, { modulo: "RECICLAJE", origenId: Number(lote.insertId), monto: "75.50", concepto: "Venta de cartón (sintético)", clave: "dm-clave-00000002" });
+    expect((await DM.proponerDocumentoModuloLab(1, CA, { modulo: "RECICLAJE", origenId: Number(lote.insertId), monto: "75.50", concepto: "Venta de cartón (sintético)", clave: "dm-clave-00000002" })).repetido).toBe(true);
+    await expect(DM.proponerDocumentoModuloLab(1, CA, { modulo: "RECICLAJE", origenId: Number(lote.insertId), monto: "80.00", concepto: "Otro importe", clave: "dm-clave-00000003" })).rejects.toMatchObject({ codigo: "DOCUMENTO_DUPLICADO" });
+    await expect(DM.resolverDocumentoModuloLab(1, CA, { documentoId: dmL.documentoId, decision: "AUTORIZAR" })).rejects.toMatchObject({ codigo: "SEGREGACION_FUNCIONES" });
+    const dmN = await DM.proponerDocumentoModuloLab(1, CA, { modulo: "RECICLAJE", origenId: Number(lote2.insertId), monto: "20.00", concepto: "Plástico sin autorizar", clave: "dm-clave-00000004" });
+    const cfgSinDoc = await G.crearConfigGopLab(1, CA, { ...base, codigo: "REC_SINDOC", modulo: "RECICLAJE", momento: "RECEPCION", categoria: "Sin documento" }); await G.cambiarEstadoConfigGopLab(1, CA, { configId: cfgSinDoc.id, accion: "HABILITAR", version: 1 });
+    await expect(G.solicitarOperacionGopLab(1, CA, { configId: cfgSinDoc.id, origenTipo: "RECICLAJE_LOTE", origenId: Number(lote2.insertId), clave: "gop-recsd-0001" })).rejects.toMatchObject({ codigo: "ORIGEN_NO_VIGENTE" });   // propuesto ≠ acreditado
+    expect(dmN.estado).toBe("PROPUESTO");
+    await DM.resolverDocumentoModuloLab(1, CA92g, { documentoId: dmL.documentoId, decision: "AUTORIZAR" }); expect((await DM.resolverDocumentoModuloLab(1, CA92g, { documentoId: dmL.documentoId, decision: "AUTORIZAR" })).repetido).toBe(true);
+    await expect(b.pool.query("UPDATE cont_gop_doc_modulo_lab SET monto=1 WHERE id=?", [dmL.documentoId])).rejects.toBeTruthy(); await expect(b.pool.query("DELETE FROM cont_gop_doc_modulo_lab WHERE id=?", [dmL.documentoId])).rejects.toBeTruthy();
+    const dmT = await DM.proponerDocumentoModuloLab(1, CA, { modulo: "TARIMAS", origenId: Number(ord.insertId), monto: "310.25", concepto: "Orden de tarimas (sintético)", clave: "dm-clave-00000005" }); await DM.resolverDocumentoModuloLab(1, CA92g, { documentoId: dmT.documentoId, decision: "AUTORIZAR" });
+    origenes.RECICLAJE = await asociarGop({ origenTipo: "RECICLAJE_LOTE", origenId: Number(lote.insertId) }); origenes.TARIMAS = await asociarGop({ origenTipo: "TARIMAS_ORDEN", origenId: Number(ord.insertId) });
+    await expect(G.solicitarOperacionGopLab(1, CA, { configId: cfgSinDoc.id, origenRef: "DOC-MANO", descripcion: "Monto escrito a mano", monto: "60.00", clave: "gop-recsd-0002" })).rejects.toMatchObject({ codigo: "ORIGEN_REAL_REQUERIDO" });   // nunca un monto a mano
     for (const [codigo, modulo, momento] of [["MANT_FLOTA", "FLOTA", "LIQUIDACION"], ["COMPRA_REC", "RECICLAJE", "RECEPCION"], ["COMPRA_TAR", "TARIMAS", "RECEPCION"], ["COMPRA_GEN", "COMPRAS", "RECEPCION"]] as const) {
       const k = await G.crearConfigGopLab(1, CA, { ...base, codigo, modulo, momento, categoria: `Cat ${modulo}` }); await G.cambiarEstadoConfigGopLab(1, CA, { configId: k.id, accion: "HABILITAR", version: 1 });
       if (!origenes[modulo]) {   // limitación documentada: Reciclaje y Tarimas no tienen estructura operativa con importe; no se acepta un monto escrito a mano
@@ -5239,7 +5258,9 @@ describe.skipIf(!habilitado)("MIL-CONSOL-01 E: recorridos de negocio sobre el es
       await G.confirmarEventoGopLab(1, CA, { operacionId: so.operacionId, fechaEvento: "2026-10-14" });
       expect((await G.contabilizarOperacionGopLab(1, CA, { operacionId: so.operacionId })).reutilizado).toBe(false);
     }
-    await expect(G.solicitarOperacionGopLab(1, CA, { configId: cfg.id, origenTipo: "TMS_GASTO", origenId: 987654321, clave: "gop-clave-0020" })).rejects.toMatchObject({ codigo: "ORIGEN_NO_ENCONTRADO" });   // el origen se valida contra el módulo, no contra texto
+    await expect(G.solicitarOperacionGopLab(1, CA, { configId: cfg.id, origenTipo: "TMS_GASTO", origenId: 987654321, clave: "gop-clave-0020" })).rejects.toMatchObject({ codigo: "ORIGEN_NO_ENCONTRADO" });
+    await expect(DM.resolverDocumentoModuloLab(1, CA92g, { documentoId: dmL.documentoId, decision: "ANULAR", motivo: "Anulación con operación" })).rejects.toMatchObject({ codigo: "DOCUMENTO_EN_USO" });   // el documento acreditado no se anula mientras respalda una operación
+    expect((await DM.resolverDocumentoModuloLab(1, CA92g, { documentoId: dmN.documentoId, decision: "ANULAR", motivo: "Propuesta descartada" })).estado).toBe("ANULADO");   // el origen se valida contra el módulo, no contra texto
     // 8. reversión: contra-asiento exacto, una vez; no se recontabiliza
     const g1 = await saldo(A, "5101");
     await expect(G.reversarOperacionGopLab(1, CA, { operacionId: sol.operacionId, fecha: "2026-10-20", motivo: "x" })).rejects.toMatchObject({ codigo: "CAMPO_INVALIDO" });
@@ -5249,7 +5270,7 @@ describe.skipIf(!habilitado)("MIL-CONSOL-01 E: recorridos de negocio sobre el es
     await expect(G.contabilizarOperacionGopLab(1, CA, { operacionId: sol.operacionId })).rejects.toBeTruthy();   // reversada: no se recontabiliza sola
     // 9. conciliación con el Mayor, historial y deshabilitación
     const lst = await G.listarGopLab(1, CA);
-    expect(lst.conciliacion.coincide).toBe(true); expect(lst.configuraciones.length).toBe(5); expect(lst.historial.length).toBeGreaterThan(10);
+    expect(lst.conciliacion.coincide).toBe(true); expect(lst.configuraciones.length).toBe(6); expect(lst.historial.length).toBeGreaterThan(10);
     expect(lst.operaciones.find(o => o.id === sol.operacionId)?.estado).toBe("REVERSADA"); expect(lst.operaciones.find(o => o.id === sol3.operacionId)?.estado).toBe("EVENTO_CONFIRMADO");
     await expect(G.cambiarEstadoConfigGopLab(1, CA, { configId: cfg.id, accion: "DESHABILITAR", version: 99, motivo: "Cierre de prueba" })).rejects.toMatchObject({ codigo: "VERSION_DESACTUALIZADA" });
     const ver = (await q("SELECT version FROM cont_gop_config_lab WHERE id=?", [cfg.id]))[0].version;
@@ -5735,6 +5756,63 @@ describe.skipIf(!habilitado)("MIL-CONSOL-01 E: recorridos de negocio sobre el es
     expect(await sr(11, "GASTOS_OPERATIVOS")).toBe(260);   // 300 de la entrega − 40 devueltos: sin gasto duplicado
     expect(await sr(10, "GASTOS_OPERATIVOS")).toBe(gasto0 + 850);   // aislamiento entre entidades
   }, 120000);
+
+  it("P1-C A14/R03 (MIL-ACEL-CIERRE-05): políticas por importe en entrega, reintegro y reverso de fondos y en el reverso de retenciones asentadas — solo añaden requisitos; revocación efectiva de permisos, sin autoaprobación, contenido ligado y un solo uso", async () => {
+    const F = await import("@/lib/contabilidad/fondos-liquidacion/fondos-liq-lab"), T = await import("@/lib/contabilidad/controles-lab/retenciones-compras-lab");
+    const CA92p = { entidadId: 10, usuarioId: 92, admin: false }, CA94p = { ...CA, usuarioId: 94 }, CA91 = { ...CA };
+    const cod = async (p: Promise<unknown>) => { const e = await p.then(() => null, x => x); expect(e).not.toBeNull(); return (e as { codigo?: string }).codigo; };
+    const politica = async (operacion: string, desde: string, req: number) => { const p = await crearPoliticaLab(1, CA, { operacion, montoDesde: desde, montoHasta: null, autorizacionesRequeridas: req }); const au = (await emitirAutorizacionContenidoLab(1, CA92p, "A14_POLITICA_AUTORIZAR", await huellaPoliticaParaAutorizar(1, CA92p, p.id))).autorizacionId; await activarPoliticaLab(1, CA, { politicaId: p.id, autorizacionId: au }); return p.id as number; };
+    const authF = async (U: typeof CA, fondoId: number, accion: "FDL_ENTREGA" | "FDL_REINTEGRO" | "FDL_REVERSO") => (await emitirAutorizacionContenidoLab(1, U, accion, (await F.huellaFdlParaAutorizar(1, CA, { fondoId, accion })).huella)).autorizacionId;
+    const sol = async (cod2: string, total: string) => Number((await b.pool.query<ResultSetHeader>("INSERT INTO tms_solicitudes_fondo (empresa_id, codigo, entidad_requirente_id, fecha_requerimiento, total, estado) VALUES (1,?,10,'2026-12-15',?,'Autorizada')", [cod2, total]))[0].insertId);
+    const cfg = (await F.listarFdlLab(1, CA)).configuracion!; await F.configurarFdlLab(1, CA92p, { accion: "HABILITAR", alternativa: "ANTICIPO", version: cfg.version });
+    const nuevo = async (c2: string, total: string, k: string) => { const e = await F.solicitarEntregaFdlLab(1, CA, { solicitudId: await sol(c2, total), cuentaBancariaId: banco, fecha: "2026-12-16", referencia: `ENTREGA-${k}`, clave: `fdl-pol-${k}-0001` }); return e.fondoId as number; };
+    const polEnt = await politica("FDL_ENTREGA", "500", 2);
+    // por debajo del rango no cambia nada: el mínimo existente (aprobación B1 de otra persona) basta
+    const chico = await nuevo("FDLP-1", "100.00", "a"); expect((await F.autorizarEntregaFdlLab(1, CA92p, { fondoId: chico })).estado).toBe("ENTREGADO");
+    // dentro del rango: sin autorización, con una sola, de otro contenido/operación, autoemitida → sin efectos
+    const grande = await nuevo("FDLP-2", "900.00", "b"), otro = await nuevo("FDLP-3", "950.00", "c"), as0 = await conteo("cont_asientos", "empresa_id=1 AND entidad_id=10");
+    expect(await cod(F.autorizarEntregaFdlLab(1, CA92p, { fondoId: grande }))).toBe("POLITICA_REQUIERE_AUTORIZACION_CONTENIDO");
+    const a94 = await authF(CA94p, grande, "FDL_ENTREGA");
+    expect(await cod(F.autorizarEntregaFdlLab(1, CA92p, { fondoId: grande, autorizacionId: a94 }))).toBe("POLITICA_REQUIERE_AUTORIZACIONES");
+    const ajena = await authF(CA94p, otro, "FDL_ENTREGA"), porOtraOp = await authF(CA94p, grande, "FDL_REVERSO"), a91 = await authF(CA91, grande, "FDL_ENTREGA");
+    expect(await cod(F.autorizarEntregaFdlLab(1, CA92p, { fondoId: grande, autorizacionId: ajena, autorizacionesAdicionales: [a91] }))).toBeTruthy();   // contenido de otro fondo
+    expect(await cod(F.autorizarEntregaFdlLab(1, CA92p, { fondoId: grande, autorizacionId: porOtraOp, autorizacionesAdicionales: [a91] }))).toBeTruthy();   // operación distinta
+    const propia = await authF(CA92p, grande, "FDL_ENTREGA");
+    expect(await cod(F.autorizarEntregaFdlLab(1, CA92p, { fondoId: grande, autorizacionId: propia, autorizacionesAdicionales: [a94] }))).toBeTruthy();   // quien ejecuta no se autoriza a sí mismo
+    expect(await conteo("cont_asientos", "empresa_id=1 AND entidad_id=10")).toBe(as0);
+    expect((await listarAutorizacionesContenidoLab(1, CA94p)).find(x => x.id === a94)).toMatchObject({ estado: "VIGENTE" });   // lo fallido no consume
+    // revocación EFECTIVA de permisos: si a 94 se le retira la aprobación, su autorización emitida antes ya no vale
+    await b.pool.query("UPDATE cont_fiscal_asignaciones SET puede_aprobar=0 WHERE empresa_id=1 AND entidad_id=10 AND usuario_id=94");
+    expect(await cod(F.autorizarEntregaFdlLab(1, CA92p, { fondoId: grande, autorizacionId: a94, autorizacionesAdicionales: [a91] }))).toBeTruthy();
+    expect(await conteo("cont_asientos", "empresa_id=1 AND entidad_id=10")).toBe(as0);
+    await b.pool.query("UPDATE cont_fiscal_asignaciones SET puede_aprobar=1 WHERE empresa_id=1 AND entidad_id=10 AND usuario_id=94");
+    // cumplida la política: se entrega una sola vez (simultáneas) y las autorizaciones quedan consumidas
+    const rs = await Promise.allSettled([F.autorizarEntregaFdlLab(1, CA92p, { fondoId: grande, autorizacionId: a94, autorizacionesAdicionales: [a91] }), F.autorizarEntregaFdlLab(1, CA92p, { fondoId: grande, autorizacionId: a94, autorizacionesAdicionales: [a91] })]);
+    expect(rs.filter(x => x.status === "fulfilled").length).toBeGreaterThanOrEqual(1); expect(await conteo("cont_asientos", "empresa_id=1 AND entidad_id=10")).toBe(as0 + 1);
+    expect((await listarAutorizacionesContenidoLab(1, CA94p)).find(x => x.id === a94)).toMatchObject({ estado: "CONSUMIDA" });
+    // reintegro por diferencia con política propia (quien liquida no autoriza; la política suma requisitos al mínimo)
+    const polRei = await politica("FDL_REINTEGRO", "50", 2);
+    const f2 = await nuevo("FDLP-4", "200.00", "d"); await F.autorizarEntregaFdlLab(1, CA92p, { fondoId: f2 });
+    await F.registrarRespaldoFdlLab(1, CA91, { fondoId: f2, referencia: "FAC-P1", descripcion: "Gasto mayor", monto: "300.00" }); await F.liquidarFdlLab(1, CA91, { fondoId: f2, fecha: "2026-12-19" });
+    expect(await cod(F.autorizarReintegroFdlLab(1, CA92p, { fondoId: f2, fecha: "2026-12-19" }))).toBe("POLITICA_REQUIERE_AUTORIZACION_CONTENIDO");
+    const r94 = await authF(CA94p, f2, "FDL_REINTEGRO"), r91 = await authF(CA91, f2, "FDL_REINTEGRO");
+    expect((await F.autorizarReintegroFdlLab(1, CA92p, { fondoId: f2, fecha: "2026-12-19", autorizacionId: r94, autorizacionesAdicionales: [r91] })).repetido).toBe(false);
+    // reverso de retención asentada con política: sin autorizaciones no se reversa; con ellas, una vez
+    await T.configurarContabRetLab(1, CA92p, { accion: "HABILITAR" });
+    const fr = await registrarFactura(1, 10, actor, { proveedorId: 5, serie: "RC5P", numero: "201", fechaDocumento: "2026-12-20", fechaVencimiento: "2027-02-10", baseNeto: "892.86", ivaMonto: "107.14" }); await registrarMonedaFacturaCxpLab(1, 10, actor, fr.factura.id, "GTQ"); await contabilizarObligacionCxp(1, CA, { facturaId: fr.factura.id, sinRecepcion: true } as never);
+    const rt = await T.registrarRetencionRetLab(1, CA, { facturaId: fr.factura.id, tipo: "IVA", clave: "ret5p-clave-0000001", fecha: "2026-12-22" }); expect(rt.asentada).toBe(true);
+    await politica("RETC_REVERSO", "5", 2);
+    const as1 = await conteo("cont_asientos", "empresa_id=1 AND entidad_id=10");
+    expect(await cod(T.reversarRetencionRetLab(1, CA92p, { retencionId: rt.retencionId, motivo: "Reverso con política", fecha: "2026-12-24" }))).toBe("POLITICA_REQUIERE_AUTORIZACION_CONTENIDO");
+    expect(await conteo("cont_asientos", "empresa_id=1 AND entidad_id=10")).toBe(as1);
+    const hr = (await T.huellaRetReversoParaAutorizar(1, CA, { retencionId: rt.retencionId })).huella;
+    const x94 = (await emitirAutorizacionContenidoLab(1, CA94p, "RETC_REVERSO", hr)).autorizacionId, x91 = (await emitirAutorizacionContenidoLab(1, CA91, "RETC_REVERSO", hr)).autorizacionId;
+    expect((await T.reversarRetencionRetLab(1, CA92p, { retencionId: rt.retencionId, motivo: "Reverso con política", fecha: "2026-12-24", autorizacionId: x94, autorizacionesAdicionales: [x91] })).repetido).toBe(false);
+    expect(await conteo("cont_asientos", "empresa_id=1 AND entidad_id=10")).toBe(as1 + 1);
+    // revocar la política devuelve el mínimo existente: no concede nada nuevo
+    await revocarPoliticaLab(1, CA, { politicaId: polEnt, motivo: "Revocación de prueba A14" });
+    const sin = await nuevo("FDLP-5", "990.00", "e"); expect((await F.autorizarEntregaFdlLab(1, CA92p, { fondoId: sin })).estado).toBe("ENTREGADO");
+  }, 240000);
 
   it("A14/R03 (MIL-ACEL-CIERRE-04): políticas de autorización por importe en gastos operativos (contabilizar y reversar): solo añaden requisitos, contenido ligado, un solo uso, revocación y concurrencia", async () => {
     const G = await import("@/lib/contabilidad/gastos-operativos/gastos-op-lab");

@@ -52,7 +52,7 @@ function Clasificacion({ ctx }: { ctx: ContextoLab }) {
       <tbody>{l.map(p => <tr key={p.id} className="border-t border-[var(--border)]"><td className="p-2">{p.modulo}</td><td className="p-2">{p.nombre}</td><td className="p-2">{p.clase}</td><td className="p-2">{p.tipoEvento ? "Sí" : "No"}</td><td className="p-2">{p.decisionPendiente ?? p.motivo}</td></tr>)}</tbody></table></div></div>;
 }
 
-const TIPOS = [["OP_FONDO_LIQUIDADO", "Solicitudes de fondos liquidadas"], ["OP_VIATICO_LIQUIDADO", "Viáticos liquidados"], ["OP_VIATICO_REQ_LIQUIDADO", "Requerimientos de viáticos liquidados"], ["OP_CANECA_RECEPCION", "Recepciones de canecas"], ["OP_COMPRA_RECEPCION", "Compras recibidas"]] as const;
+const TIPOS = [["OP_FONDO_LIQUIDADO", "Solicitudes de fondos liquidadas"], ["OP_VIATICO_LIQUIDADO", "Viáticos liquidados"], ["OP_VIATICO_REQ_LIQUIDADO", "Requerimientos de viáticos liquidados"], ["OP_CANECA_RECEPCION", "Recepciones de canecas"], ["OP_CANECA_VENTA_COSTO", "Salidas de canecas (costo de venta)"], ["OP_COMPRA_RECEPCION", "Compras recibidas"]] as const;
 const TIPOS_CXP = [["CXP_OBLIGACION", "CxP: obligación con recepción"], ["CXP_OBLIGACION_DIRECTA", "CxP: obligación sin recepción"], ["CXP_OBLIGACION_RET", "CxP: obligación con retención (recepción, sintética)"], ["CXP_OBLIGACION_DIRECTA_RET", "CxP: obligación con retención (directa, sintética)"], ["CXP_NOTA_CREDITO_DIRECTA", "CxP: nota de crédito del proveedor"]] as const;
 function Documentos({ ctx }: { ctx: ContextoLab }) {
   const base = `${ctx.raiz}/operaciones`, [tipo, setTipo] = useState<string>(TIPOS[0][0]), [d, setD] = useState<{ habilitada: boolean; documentos: Doc[] } | null>(null), [error, setError] = useState(""), [ok, setOk] = useState("");

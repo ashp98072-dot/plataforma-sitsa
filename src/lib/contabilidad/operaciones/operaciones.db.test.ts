@@ -67,7 +67,7 @@ describe.skipIf(!habilitado)("Operaciones → Contabilidad / MariaDB desechable"
     for (const f of ["lab-2026-12-motor-contable-migrate.sql"]) await state.pool.query(readFileSync(`sql/${f}`, "utf8"));
     await state.pool.query("CREATE TABLE centros_costo (id INT AUTO_INCREMENT PRIMARY KEY, empresa_id INT NOT NULL, codigo VARCHAR(30) NOT NULL, nombre VARCHAR(150) NOT NULL, activo TINYINT(1) NOT NULL DEFAULT 1) ENGINE=InnoDB; INSERT INTO centros_costo (empresa_id,codigo,nombre) VALUES (1,'RH-1','Operaciones RRHH'),(2,'RH-X','Otra empresa')");
     for (const f of ["lab-2026-12-roles-unificados-migrate.sql", "lab-2026-12-motor-marca-laboratorio.sql", "migrate-2026-12-fiscal-fuente-preparada.sql", "migrate-2026-12-fiscal-version-asignacion.sql", "migrate-2026-12-fiscal-permisos-b1.sql"]) await state.pool.query(readFileSync(`sql/${f}`, "utf8"));
-    for (const f of ["lab-2026-12-estados-cierre-migrate.sql", "lab-2026-12-cierre-guarda-migrate.sql", "lab-2026-12-centros-costo-migrate.sql", "lab-2026-12-monedas-migrate.sql", "lab-2026-12-activos-presupuestos-migrate.sql", "lab-2026-12-operaciones-migrate.sql"]) await state.pool.query(readFileSync(`sql/${f}`, "utf8"));
+    for (const f of ["lab-2026-12-estados-cierre-migrate.sql", "lab-2026-12-cierre-guarda-migrate.sql", "lab-2026-12-centros-costo-migrate.sql", "lab-2026-12-monedas-migrate.sql", "lab-2026-12-activos-presupuestos-migrate.sql", "lab-2026-12-operaciones-migrate.sql", "mil-roles-cierre05-lab.sql"]) await state.pool.query(readFileSync(`sql/${f}`, "utf8"));
     await state.pool.query("INSERT INTO cont_fiscal_asignaciones (empresa_id,entidad_id,usuario_id,vigente,actualizado_por,puede_consultar,puede_gestionar,puede_aprobar) VALUES (1,10,91,1,92,1,1,1),(1,11,91,1,92,1,1,1),(2,20,91,1,92,1,1,1)");
   }, 120000);
   afterAll(async () => { await state.pool?.end(); if (admin) { if (!/^op_conta_[a-f0-9]{32}$/.test(db)) throw Error("BD no desechable"); await admin.query(`DROP DATABASE IF EXISTS ${db}`); await admin.end(); } });
@@ -90,12 +90,14 @@ describe.skipIf(!habilitado)("Operaciones → Contabilidad / MariaDB desechable"
     await state.pool!.query(`INSERT INTO usuarios (id, username) VALUES (94,'u94'); INSERT INTO usuario_empresa VALUES (1,94);
       INSERT INTO cont_fiscal_asignaciones (empresa_id,entidad_id,usuario_id,vigente,actualizado_por,puede_consultar,puede_gestionar,puede_aprobar) VALUES (1,10,94,1,92,1,1,0);
       INSERT INTO cont_cuentas (empresa_id, entidad_id, codigo, nombre, tipo) VALUES (1,10,'5101','Gastos operativos','Gasto'),(1,10,'2201','Obligaciones operativas','Pasivo'),(1,10,'2301','Recepciones por facturar','Pasivo'),(1,10,'1401','Inventario canecas','Activo'),
-        (1,10,'5201','Gasto depreciación','Gasto'),(1,10,'1501','Activos fijos','Activo'),(1,10,'1502','Depreciación acumulada','Activo'),(1,10,'5301','Pérdida por baja','Gasto'),(1,10,'4101','Ventas','Ingreso'),
+        (1,10,'5201','Gasto depreciación','Gasto'),(1,10,'1501','Activos fijos','Activo'),(1,10,'1502','Depreciación acumulada','Activo'),(1,10,'5301','Pérdida por baja','Gasto'),(1,10,'4101','Ventas','Ingreso'),(1,10,'5401','Costo de ventas canecas (sintética)','Gasto'),
         (1,11,'5101','Gastos B','Gasto'),(1,11,'2201','Obligaciones B','Pasivo');
       CREATE TABLE tms_solicitudes_fondo (id INT AUTO_INCREMENT PRIMARY KEY, empresa_id INT NOT NULL, codigo VARCHAR(40) NOT NULL, entidad_requirente_id INT NULL, estado VARCHAR(30) NOT NULL, total DECIMAL(12,2) NOT NULL, liquidado_en DATETIME NULL, UNIQUE KEY uq (empresa_id, codigo)) ENGINE=InnoDB;
       CREATE TABLE tms_viaticos (id INT AUTO_INCREMENT PRIMARY KEY, empresa_id INT NOT NULL, plan_id INT NOT NULL, estado VARCHAR(30) NOT NULL, monto_asignado DECIMAL(12,2) NOT NULL, liquidado_en DATETIME NULL) ENGINE=InnoDB;
       CREATE TABLE tms_viatico_requerimientos (id INT AUTO_INCREMENT PRIMARY KEY, empresa_id INT NOT NULL, codigo VARCHAR(40) NOT NULL, estado VARCHAR(20) NOT NULL, total DECIMAL(14,2) NOT NULL, liquidado_en DATETIME NULL) ENGINE=InnoDB;
       CREATE TABLE canecas_recepciones (id INT AUTO_INCREMENT PRIMARY KEY, empresa_id INT NOT NULL, estado VARCHAR(20) NOT NULL, confirmado_en DATETIME NULL) ENGINE=InnoDB;
+      CREATE TABLE canecas_salidas_fifo (id BIGINT AUTO_INCREMENT PRIMARY KEY, empresa_id INT NOT NULL, cantidad INT NOT NULL, documento VARCHAR(250) NOT NULL, costo_centavos DECIMAL(38,0) NOT NULL, moneda CHAR(3) NOT NULL, creado_en DATETIME NOT NULL DEFAULT '2026-12-14 09:00:00', reversado_en DATETIME NULL) ENGINE=InnoDB;
+      CREATE TABLE canecas_salidas_fifo_capas (empresa_id INT NOT NULL, salida_id BIGINT NOT NULL, capa_id BIGINT NOT NULL, cantidad INT NOT NULL, costo_unitario_centavos BIGINT NOT NULL, moneda CHAR(3) NOT NULL, PRIMARY KEY (empresa_id, salida_id, capa_id)) ENGINE=InnoDB;
       CREATE TABLE canecas_capas_costo (id BIGINT AUTO_INCREMENT PRIMARY KEY, empresa_id INT NOT NULL, recepcion_id INT NULL, cantidad_inicial INT NOT NULL, costo_unitario_centavos BIGINT NULL, moneda CHAR(3) NULL) ENGINE=InnoDB;
       CREATE TABLE compras_requerimientos (id INT AUTO_INCREMENT PRIMARY KEY, empresa_id INT NOT NULL, codigo VARCHAR(40) NOT NULL, fecha_requerimiento DATE NOT NULL, entidad_requirente_id INT NULL, estado VARCHAR(20) NOT NULL, autorizado_en DATETIME NULL) ENGINE=InnoDB;
       CREATE TABLE compras_requerimiento_lineas (id INT AUTO_INCREMENT PRIMARY KEY, empresa_id INT NOT NULL, requerimiento_id INT NOT NULL, proveedor_id INT NOT NULL, serie_factura VARCHAR(100) NULL, numero_factura VARCHAR(100) NULL, total DECIMAL(12,2) NOT NULL) ENGINE=InnoDB;
@@ -106,16 +108,16 @@ describe.skipIf(!habilitado)("Operaciones → Contabilidad / MariaDB desechable"
       CREATE TABLE cxp_pago_aplicaciones (id INT AUTO_INCREMENT PRIMARY KEY, empresa_id INT NOT NULL, entidad_id INT NOT NULL, pago_id INT NOT NULL, factura_id INT NOT NULL, monto DECIMAL(14,2) NOT NULL) ENGINE=InnoDB;
       CREATE TABLE tes_desembolsos (id INT AUTO_INCREMENT PRIMARY KEY, empresa_id INT NOT NULL, entidad_id INT NOT NULL, estado VARCHAR(12) NOT NULL, cxp_pago_id INT NULL) ENGINE=InnoDB;
       INSERT INTO cont_centros_costo (empresa_id, entidad_id, codigo, nombre, nivel, activo, creado_por) VALUES (1,10,'OP-1','Operaciones',1,1,91),(1,10,'OP-2','Administración',1,1,91),(1,10,'OP-X','Inactivo',1,0,91),(1,11,'B-1','Centro de B',1,1,91);`);
-    await guardarClasificacion(1, "t", CA, await Promise.all([["5101", "GASTO"], ["5201", "GASTO"], ["5301", "GASTO"], ["4101", "INGRESO"], ["2201", "PASIVO"], ["2301", "PASIVO"], ["2101", "PASIVO"], ["1401", "ACTIVO"], ["1501", "ACTIVO"], ["1502", "ACTIVO"], ["1101", "ACTIVO"]].map(async ([k, g]) => ({ cuentaId: await cc(A, k), grupo: g, seccion: "Operación" }))));
-    for (const [rol, cod] of [["GASTOS_OPERATIVOS", "5101"], ["OBLIGACIONES_OPERATIVAS", "2201"], ["RECEPCIONES_POR_FACTURAR", "2301"], ["INVENTARIO_CANECAS", "1401"], ["GASTO_DEPRECIACION", "5201"], ["DEPRECIACION_ACUMULADA", "1502"], ["ACTIVOS_FIJOS", "1501"], ["RESULTADO_BAJA_ACTIVOS", "5301"], ["PROVEEDORES", "2101"]]) await configurarRol(1, CA, rol, await cc(A, cod));
-    expect((await sembrarReglasSinteticas(1, CA)).creadas.length).toBe(14);
+    await guardarClasificacion(1, "t", CA, await Promise.all([["5101", "GASTO"], ["5201", "GASTO"], ["5301", "GASTO"], ["4101", "INGRESO"], ["5401", "GASTO"], ["2201", "PASIVO"], ["2301", "PASIVO"], ["2101", "PASIVO"], ["1401", "ACTIVO"], ["1501", "ACTIVO"], ["1502", "ACTIVO"], ["1101", "ACTIVO"]].map(async ([k, g]) => ({ cuentaId: await cc(A, k), grupo: g, seccion: "Operación" }))));
+    for (const [rol, cod] of [["GASTOS_OPERATIVOS", "5101"], ["OBLIGACIONES_OPERATIVAS", "2201"], ["RECEPCIONES_POR_FACTURAR", "2301"], ["INVENTARIO_CANECAS", "1401"], ["COSTO_VENTAS_CANECAS", "5401"], ["GASTO_DEPRECIACION", "5201"], ["DEPRECIACION_ACUMULADA", "1502"], ["ACTIVOS_FIJOS", "1501"], ["RESULTADO_BAJA_ACTIVOS", "5301"], ["PROVEEDORES", "2101"]]) await configurarRol(1, CA, rol, await cc(A, cod));
+    expect((await sembrarReglasSinteticas(1, CA)).creadas.length).toBe(15);
     expect((await sembrarReglasSinteticas(1, CA)).creadas.length).toBe(0);   // repetible
     expect(Number((await q("SELECT COUNT(*) n FROM cont_reglas WHERE estado='APROBADA'"))[0].n)).toBe(0);   // nunca crea reglas aprobadas
   });
 
   it("clasificación: solo los hechos económicos tienen adaptador; solicitudes, reservas y movimientos no se contabilizan", async () => {
     const cat = catalogoPublico(), con = cat.filter(x => x.tipoEvento).map(x => x.id).sort();
-    expect(con).toEqual(["ACTIVO_BAJA", "ACTIVO_DEPRECIACION", "CANECA_RECEPCION", "COMPRA_RECEPCION", "FONDO_LIQUIDADO", "VIATICO_LIQUIDADO", "VIATICO_REQ_LIQUIDADO"]);
+    expect(con).toEqual(["ACTIVO_BAJA", "ACTIVO_DEPRECIACION", "CANECA_RECEPCION", "CANECA_VENTA", "COMPRA_RECEPCION", "FONDO_LIQUIDADO", "VIATICO_LIQUIDADO", "VIATICO_REQ_LIQUIDADO"]);
     for (const id of ["COMPRA_SOLICITUD", "COMPRA_AUTORIZADA", "FONDO_SOLICITUD", "FONDO_AUTORIZADO", "VIATICO_RESERVA", "VIATICO_ENTREGADO", "GASTO_OPERATIVO", "COMBUSTIBLE_VALE", "CANECA_MOVIMIENTO", "LIQUIDACION_VIAJE", "ACTIVO_REGISTRO"]) expect(cat.find(x => x.id === id)!.tipoEvento).toBeNull();
     expect(cat.filter(x => x.clase === "OBLIGACION_CXP").map(x => x.id).sort()).toEqual(["COMBUSTIBLE_FACTURA", "COMPRA_DOCUMENTO"]);   // su escritor es cxp/obligacion.ts, no el catálogo de adaptadores
     const antes = await huella();
@@ -193,6 +195,32 @@ describe.skipIf(!habilitado)("Operaciones → Contabilidad / MariaDB desechable"
     const r = await contabilizarOperacion(1, CA, { tipoEvento: "OP_CANECA_RECEPCION", origenId: ok, confirmarEntidad: true });
     expect(Number((await q("SELECT debe FROM cont_asiento_detalle WHERE asiento_id=? AND debe>0", [r.asientoId]))[0].debe)).toBe(625.02);   // 3×125.00 + 2×125.01
     await state.pool!.query("INSERT INTO tms_viaticos (empresa_id, plan_id, estado, monto_asignado, liquidado_en) VALUES (1,78,'LIQUIDADO',100.005,'2026-12-11 08:00:00')").catch(() => null);
+  });
+
+  it("Q04 (MIL-ACEL-CIERRE-05): costo de venta de canecas — solo la salida FIFO vigente cuyo costo concilia con sus capas; sin costo, otra moneda, reversada o inconsistente se rechaza; un asiento por salida; Mayor = capas", async () => {
+    const sal = async (cant: number, costo: string, capas: [number, number, string][], moneda = "GTQ", reversada = false) => {
+      const id = Number((await state.pool!.query<mysql.ResultSetHeader>("INSERT INTO canecas_salidas_fifo (empresa_id, cantidad, documento, costo_centavos, moneda, reversado_en) VALUES (1,?,?,?,?,?)", [cant, `FAC-${Math.random().toString(36).slice(2, 7)}`, costo, moneda, reversada ? "2026-12-15 10:00:00" : null]))[0].insertId);
+      let n = 100 * id; for (const [qn, cu, m] of capas) await state.pool!.query("INSERT INTO canecas_salidas_fifo_capas (empresa_id, salida_id, capa_id, cantidad, costo_unitario_centavos, moneda) VALUES (1,?,?,?,?,?)", [id, ++n, qn, cu, m]); return id;
+    };
+    await habilitarOperacion(1, CA, "OP_CANECA_VENTA_COSTO", true);
+    const inv0 = await saldoCuenta(A, "1401"), cv0 = await saldoCuenta(A, "5401"), h0 = await huella();
+    await rechaza(contabilizarOperacion(1, CA, { tipoEvento: "OP_CANECA_VENTA_COSTO", origenId: 987654, confirmarEntidad: true }), /DOCUMENTO_NO_ENCONTRADO/);
+    await rechaza(contabilizarOperacion(1, CA, { tipoEvento: "OP_CANECA_VENTA_COSTO", origenId: await sal(2, "25000", [[2, 12500, "GTQ"]], "GTQ", true), confirmarEntidad: true }), /NO_ES_HECHO_ECONOMICO/);
+    await rechaza(contabilizarOperacion(1, CA, { tipoEvento: "OP_CANECA_VENTA_COSTO", origenId: await sal(2, "25000", [[2, 12500, "USD"]], "USD"), confirmarEntidad: true }), /MONEDA_NO_SOPORTADA/);
+    await rechaza(contabilizarOperacion(1, CA, { tipoEvento: "OP_CANECA_VENTA_COSTO", origenId: await sal(2, "0", [[2, 0, "GTQ"]]), confirmarEntidad: true }), /COSTO_NO_DEFINIDO/);
+    await rechaza(contabilizarOperacion(1, CA, { tipoEvento: "OP_CANECA_VENTA_COSTO", origenId: await sal(3, "37500", [[2, 12500, "GTQ"]]), confirmarEntidad: true }), /COSTO_NO_CONCILIA_CAPAS/);   // cantidad de capas ≠ salida
+    await rechaza(contabilizarOperacion(1, CA, { tipoEvento: "OP_CANECA_VENTA_COSTO", origenId: await sal(2, "25001", [[2, 12500, "GTQ"]]), confirmarEntidad: true }), /COSTO_NO_CONCILIA_CAPAS/);   // costo ≠ suma de capas
+    expect(await huella()).toEqual(h0);   // ningún rechazo escribe
+    const ok = await sal(5, "62503", [[3, 12500, "GTQ"], [2, 12501, "GTQ"]]);   // 3×125.00 + 2×125.01 con 1 centavo de más → inconsistente
+    await rechaza(contabilizarOperacion(1, CA, { tipoEvento: "OP_CANECA_VENTA_COSTO", origenId: ok, confirmarEntidad: true }), /COSTO_NO_CONCILIA_CAPAS/);
+    const buena = await sal(5, "62502", [[3, 12500, "GTQ"], [2, 12501, "GTQ"]]);
+    const [a, b2] = await Promise.all([contabilizarOperacion(1, CA, { tipoEvento: "OP_CANECA_VENTA_COSTO", origenId: buena, confirmarEntidad: true }), contabilizarOperacion(1, CA, { tipoEvento: "OP_CANECA_VENTA_COSTO", origenId: buena, confirmarEntidad: true })]);
+    expect(a.asientoId).toBe(b2.asientoId); expect([a, b2].filter(x => x.reutilizado)).toHaveLength(1);
+    const det = await q("SELECT c.codigo, d.debe, d.haber FROM cont_asiento_detalle d JOIN cont_cuentas c ON c.id=d.cuenta_id WHERE d.asiento_id=? ORDER BY d.debe DESC", [a.asientoId]);
+    expect(det.map(x => `${x.codigo}:${x.debe}:${x.haber}`)).toEqual(["5401:625.02:0.00", "1401:0.00:625.02"]);   // costo exacto de las capas; Dr costo de ventas / Cr inventario
+    expect((await saldoCuenta(A, "5401")).debe - cv0.debe).toBe(625.02); expect((await saldoCuenta(A, "1401")).haber - inv0.haber).toBe(625.02);
+    expect(await conteo("cont_eventos", "tipo_evento='OP_CANECA_VENTA_COSTO'")).toBe(1);
+    await rechaza(contabilizarOperacion(1, CB, { tipoEvento: "OP_CANECA_VENTA_COSTO", origenId: buena, confirmarEntidad: true }), /./);   // otra entidad: sin atribución ni habilitación
   });
 
   it("rollback integral: período cerrado, centro inválido o inactivo no dejan evento, asiento, atribución ni asignación", async () => {

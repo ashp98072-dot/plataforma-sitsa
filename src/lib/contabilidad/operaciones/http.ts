@@ -23,9 +23,10 @@ import { archivarPlantillaReporteLab, editarPlantillaReporteLab, ejecutarPlantil
 import { cambiarEstadoCatalogoInventarioLab, catalogoInventarioLab, crearItemInventarioLab, crearUbicacionInventarioLab, definirMetodoInventarioLab, entradaInventarioLab, existenciasInventarioLab, kardexInventarioLab, reversarMovimientoInventarioLab, salidaInventarioLab, trasladoInventarioLab } from "@/lib/contabilidad/inventario/inventario-lab";
 import { asociarOrigenDimensionLab, cambiarEstadoDimensionLab, crearDimensionLab, editarDimensionLab, listarDimensionesLab, retirarOrigenDimensionLab } from "@/lib/contabilidad/dimensiones/dimensiones-lab";
 import { csvRentabilidad, rentabilidadLab, xlsxRentabilidad } from "@/lib/contabilidad/rentabilidad/rentabilidad-lab";
-import { autorizarEntregaFdlLab, autorizarReintegroFdlLab, configurarFdlLab, liquidarFdlLab, listarFdlLab, registrarRespaldoFdlLab, reversarLiquidacionFdlLab, solicitarEntregaFdlLab } from "@/lib/contabilidad/fondos-liquidacion/fondos-liq-lab";
+import { listarDocumentosModuloLab, proponerDocumentoModuloLab, resolverDocumentoModuloLab } from "@/lib/contabilidad/gastos-operativos/documentos-modulo";
+import { huellaFdlParaAutorizar, autorizarEntregaFdlLab, autorizarReintegroFdlLab, configurarFdlLab, liquidarFdlLab, listarFdlLab, registrarRespaldoFdlLab, reversarLiquidacionFdlLab, solicitarEntregaFdlLab } from "@/lib/contabilidad/fondos-liquidacion/fondos-liq-lab";
 import { proponerAsociacionOrigenGopLab, resolverAsociacionOrigenGopLab, registrarEvidenciaGopLab, autorizarOperacionGopLab, cambiarEstadoConfigGopLab, confirmarEventoGopLab, contabilizarOperacionGopLab, crearConfigGopLab, huellaGopParaAutorizar, editarConfigGopLab, listarGopLab, reversarOperacionGopLab, solicitarOperacionGopLab } from "@/lib/contabilidad/gastos-operativos/gastos-op-lab";
-import { activarConfigRetLab, configurarContabRetLab, configurarEntidadRetLab, constanciaRetLab, crearConfigRetLab, listarRetLab, previsualizarRetencionRetLab, registrarRetencionRetLab, reversarRetencionRetLab } from "@/lib/contabilidad/controles-lab/retenciones-compras-lab";
+import { activarConfigRetLab, configurarContabRetLab, huellaRetReversoParaAutorizar, configurarEntidadRetLab, constanciaRetLab, crearConfigRetLab, listarRetLab, previsualizarRetencionRetLab, registrarRetencionRetLab, reversarRetencionRetLab } from "@/lib/contabilidad/controles-lab/retenciones-compras-lab";
 import { conciliarCombustibleReal, csvCombustibleReal, normalizarFiltrosCombReal, xlsxCombustibleReal } from "@/lib/contabilidad/controles-lab/combustible-real-lab";
 import { anularEnlaceCombLab, configurarToleranciasCombLab, enlazarFacturaCombLab, listarCombLab, registrarConsumoCombLab } from "@/lib/contabilidad/controles-lab/combustible-lab";
 import { agregarDocumentoOblLab, avanzarExpedienteOblLab, consultaPendienteOblLab, crearExpedienteOblLab, crearTipoOblLab, csvOblLab, listarOblLab } from "@/lib/contabilidad/controles-lab/obligaciones-lab";
@@ -230,6 +231,7 @@ async function operacionesHttpUna(req: Request, slug: string, ruta: string[]): P
       if (b === "entidad" && m === "POST") return json(await configurarEntidadRetLab(e, ambito, await cuerpo(req) as never));
       if (b === "config" && m === "POST") return json(await crearConfigRetLab(e, ambito, await cuerpo(req)), 201);
       if (b === "config-activar" && m === "POST") return json(await activarConfigRetLab(e, ambito, await cuerpo(req) as never));
+      if (b === "huella-reverso" && m === "POST") return json(await huellaRetReversoParaAutorizar(e, ambito, await cuerpo(req) as never));
       if (b === "contab" && m === "POST") return json(await configurarContabRetLab(e, ambito, await cuerpo(req) as never));
       if (b === "calcular" && m === "POST") return json(await previsualizarRetencionRetLab(e, ambito, await cuerpo(req) as never));
       if (b === "registrar" && m === "POST") return json(await registrarRetencionRetLab(e, ambito, await cuerpo(req) as never), 201);
@@ -250,6 +252,7 @@ async function operacionesHttpUna(req: Request, slug: string, ruta: string[]): P
     if (a === "fondos-liquidacion") {
       if (!b && m === "GET") return json(await listarFdlLab(e, ambito));
       if (b === "config" && m === "POST") return json(await configurarFdlLab(e, ambito, await cuerpo(req) as never));
+      if (b === "huella" && m === "POST") return json(await huellaFdlParaAutorizar(e, ambito, await cuerpo(req) as never));
       if (b === "entrega" && m === "POST") return json(await solicitarEntregaFdlLab(e, ambito, await cuerpo(req) as never), 201);
       if (b === "autorizar-entrega" && m === "POST") return json(await autorizarEntregaFdlLab(e, ambito, await cuerpo(req) as never));
       if (b === "respaldo" && m === "POST") return json(await registrarRespaldoFdlLab(e, ambito, await cuerpo(req) as never), 201);
@@ -264,6 +267,9 @@ async function operacionesHttpUna(req: Request, slug: string, ruta: string[]): P
       if (b === "config-editar" && m === "POST") return json(await editarConfigGopLab(e, ambito, await cuerpo(req)));
       if (b === "config-estado" && m === "POST") return json(await cambiarEstadoConfigGopLab(e, ambito, await cuerpo(req) as never));
       if (b === "operacion" && m === "POST") return json(await solicitarOperacionGopLab(e, ambito, await cuerpo(req)), 201);
+      if (b === "documentos-modulo" && m === "GET") return json({ documentos: await listarDocumentosModuloLab(e, ambito) });
+      if (b === "documento-modulo" && m === "POST") return json(await proponerDocumentoModuloLab(e, ambito, await cuerpo(req)), 201);
+      if (b === "documento-modulo-resolver" && m === "POST") return json(await resolverDocumentoModuloLab(e, ambito, await cuerpo(req)));
       if (b === "asociacion" && m === "POST") return json(await proponerAsociacionOrigenGopLab(e, ambito, await cuerpo(req) as never), 201);
       if (b === "asociacion-resolver" && m === "POST") return json(await resolverAsociacionOrigenGopLab(e, ambito, await cuerpo(req) as never));
       if (b === "evidencia" && m === "POST") return json(await registrarEvidenciaGopLab(e, ambito, await cuerpo(req) as never), 201);

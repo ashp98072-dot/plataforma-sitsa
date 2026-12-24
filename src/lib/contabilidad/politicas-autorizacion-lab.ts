@@ -19,7 +19,7 @@ import { esLaboratorioTx } from "@/lib/contabilidad/motor";
 export class ErrorPolitica extends AccesoContable { constructor(message: string, readonly codigo: string, status = 409) { super(message, status); } }
 const err = (m: string, c: string, s = 409) => new ErrorPolitica(m, c, s);
 /** Operaciones con importe sobre las que una política puede exigir más autorizaciones (la validación está cableada en su escritor). */
-export const OPERACIONES_CON_IMPORTE = ["B14_AJUSTE", "F06_PAGO_AUTORIZAR", "C02_OC_AUTORIZAR", "GOP_CONTABILIZAR", "GOP_REVERSO"] as const;
+export const OPERACIONES_CON_IMPORTE = ["B14_AJUSTE", "F06_PAGO_AUTORIZAR", "C02_OC_AUTORIZAR", "GOP_CONTABILIZAR", "GOP_REVERSO", "FDL_ENTREGA", "FDL_REINTEGRO", "FDL_REVERSO", "RETC_REVERSO"] as const;
 const entero = (v: unknown, campo: string) => { const n = Number(v); if (!Number.isSafeInteger(n) || n < 1 || n > 2147483647) throw err(`${campo} inválido.`, "CAMPO_INVALIDO", 400); return n; };
 const imp = (v: unknown, campo: string, nulo = false) => { if (nulo && (v == null || v === "")) return null; const t = String(v ?? "").trim(); if (!/^\d{1,12}(\.\d{1,2})?$/.test(t)) throw err(`${campo} debe ser un importe con hasta 2 decimales.`, "IMPORTE_INVALIDO", 400); return new Decimal(t); };
 /** Compatibilidad EXCLUSIVA de perfiles de prueba restringidos identificados explícitamente (nunca una instalación consolidada). */
@@ -113,6 +113,22 @@ export async function exigirPoliticaTx(c: PoolConnection, e: number, ent: number
     vistos.add(por);
   }
   return { aplicada: true as const, politicaId: pol.id, version: pol.version, requeridas: pol.requeridas };
+}
+
+/**
+ * CIERRE-05 P1-C: patrón común para operaciones financieras que admiten política por importe. Sin política vigente NO añade requisitos (rige el mínimo propio de la operación);
+ * con política exige la autorización ligada al contenido (`autorizacionId`) y las adicionales (`autorizacionesAdicionales`) de personas distintas entre sí y de quien prepara.
+ * La autorización se consume en la misma transacción (no se reutiliza) y su huella liga el contenido: si el contenido cambia, no sirve.
+ */
+export async function exigirPoliticaContenidoTx(c: PoolConnection, e: number, ent: number, usuarioId: number, operacion: OperacionAut, importe: Decimal, huella: string, x: { autorizacionId?: unknown; autorizacionesAdicionales?: unknown }) {
+  const ctx = (primario: number | null) => ({ primario, preparadorId: usuarioId, huella, extras: x.autorizacionesAdicionales });
+  try { return await exigirPoliticaTx(c, e, ent, operacion, importe, ctx(null)); }
+  catch (er) {
+    if ((er as { codigo?: string }).codigo !== "POLITICA_REQUIERE_AUTORIZACION_CONTENIDO") throw er;
+    const id = Number(x.autorizacionId); if (!Number.isSafeInteger(id) || id < 1) throw er;
+    const por = await consumirAutorizacionTx(c, e, ent, id, operacion, huella, usuarioId);
+    return exigirPoliticaTx(c, e, ent, operacion, importe, ctx(por));
+  }
 }
 
 /** Diagnóstico por política: ¿hay suficientes autorizadores B1 de aprobación distintos de quienes pueden preparar? Solo lectura. */

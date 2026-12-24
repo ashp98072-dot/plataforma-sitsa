@@ -297,7 +297,7 @@ export async function listarGopLab(empresaId: number, ambito: AmbitoContable, fi
 
 
 // ───────────────────────── MIL-ACEL-CIERRE-05 P0-A: pertenencia a la entidad fiscal, evidencia de ejecución y vínculo CxP no declarado ─────────────────────────
-const MODULO_DE_ORIGEN: Record<string, string> = { TMS_GASTO: "TMS", TMS_FONDO: "TMS", FLOTA_SERVICIO: "FLOTA", COMPRAS_REQ: "COMPRAS" };
+const MODULO_DE_ORIGEN: Record<string, string> = { TMS_GASTO: "TMS", TMS_FONDO: "TMS", FLOTA_SERVICIO: "FLOTA", COMPRAS_REQ: "COMPRAS", RECICLAJE_LOTE: "RECICLAJE", TARIMAS_ORDEN: "TARIMAS" };
 /** Orígenes cuya sola AUTORIZACIÓN no es un hecho económico devengado: exigen evidencia de ejecución/liquidación. */
 export const ORIGENES_AUTORIZACION_SOLA = ["TMS_FONDO", "COMPRAS_REQ"] as const;
 

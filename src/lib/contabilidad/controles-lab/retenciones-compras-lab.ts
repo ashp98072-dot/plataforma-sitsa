@@ -11,6 +11,8 @@ import { createHash } from "node:crypto";
 import Decimal from "decimal.js";
 import type { PoolConnection, RowDataPacket } from "mysql2/promise";
 import { AccesoContable, type AmbitoContable } from "@/lib/contabilidad/ambito";
+import { huellaContenido } from "@/lib/contabilidad/autorizaciones-contenido-lab";
+import { exigirPoliticaContenidoTx } from "@/lib/contabilidad/politicas-autorizacion-lab";
 import { autorizarFiscalB1Tx } from "@/lib/contabilidad/autorizacion-fiscal-b1";
 import { conTx, exigirGestionTx } from "@/lib/contabilidad/estados/estados";
 import { MONEDA_LIBRO, definirReglaTx, esLaboratorioTx, reversarEventoTx } from "@/lib/contabilidad/motor";
@@ -172,19 +174,28 @@ export async function registrarRetencionRetLab(empresaId: number, ambito: Ambito
   });
 }
 
-export async function reversarRetencionRetLab(empresaId: number, ambito: AmbitoContable, x: { retencionId?: unknown; motivo?: unknown; fecha?: unknown }) {
+export const huellaRetReverso = (e: number, ent: number, r: { id: number; facturaId: number; monto: string; eventoId: number | null }) => huellaContenido("RETC_REVERSO", [e, ent, r.id, r.facturaId, r.monto, r.eventoId]);
+export async function huellaRetReversoParaAutorizar(empresaId: number, ambito: AmbitoContable, x: { retencionId?: unknown }) {
+  const id = entero(x.retencionId, "retencionId");
+  return conTx(async c => { await consultaTx(c, empresaId, ambito); await labTx(c);
+    const [r] = await c.query<RowDataPacket[]>("SELECT factura_id, CAST(monto_retenido AS CHAR) monto, evento_id FROM cont_retc_lab WHERE empresa_id=? AND entidad_id=? AND id=?", [empresaId, ambito.entidadId, id]);
+    if (!r[0]) throw err("Retención no encontrada.", "RETENCION_NO_ENCONTRADA", 404);
+    return { huella: huellaRetReverso(empresaId, ambito.entidadId, { id, facturaId: Number(r[0].factura_id), monto: String(r[0].monto), eventoId: r[0].evento_id == null ? null : Number(r[0].evento_id) }), importe: D(r[0].monto).toFixed(2), operacion: "RETC_REVERSO" }; });
+}
+export async function reversarRetencionRetLab(empresaId: number, ambito: AmbitoContable, x: { retencionId?: unknown; motivo?: unknown; fecha?: unknown; autorizacionId?: unknown; autorizacionesAdicionales?: unknown }) {
   const id = entero(x.retencionId, "retencionId"), motivo = texto(x.motivo, "Motivo", 300, 5);
   return conTx(async c => {
     await exigirGestionTx(c, empresaId, ambito, "gestion"); await labTx(c);
     const [fq] = await c.query<RowDataPacket[]>("SELECT factura_id FROM cont_retc_lab WHERE empresa_id=? AND entidad_id=? AND id=?", [empresaId, ambito.entidadId, id]);
     if (fq[0]) await c.query("SELECT id FROM cxp_facturas WHERE empresa_id=? AND entidad_id=? AND id=? FOR UPDATE", [empresaId, ambito.entidadId, fq[0].factura_id]);   // mismo orden de bloqueo que registrar y pagos: factura → retención
-    const [r] = await c.query<RowDataPacket[]>("SELECT estado, asentada, evento_id, creado_por FROM cont_retc_lab WHERE empresa_id=? AND entidad_id=? AND id=? FOR UPDATE", [empresaId, ambito.entidadId, id]);
+    const [r] = await c.query<RowDataPacket[]>("SELECT estado, asentada, evento_id, creado_por, factura_id, CAST(monto_retenido AS CHAR) monto FROM cont_retc_lab WHERE empresa_id=? AND entidad_id=? AND id=? FOR UPDATE", [empresaId, ambito.entidadId, id]);
     if (!r[0]) throw err("Retención no encontrada.", "RETENCION_NO_ENCONTRADA", 404); if (r[0].estado === "REVERSADA") return { retencionId: id, repetido: true };
     let reversoEventoId: number | null = null, autorizadoPor: number | null = null;
     if (Number(r[0].asentada) === 1) {   // reverso AUTORIZADO: aprobación B1 de otra persona distinta de quien registró la retención; contra-asiento exacto
       await exigirGestionTx(c, empresaId, ambito, "aprobacion");
       if (Number(r[0].creado_por) === ambito.usuarioId) throw err("Quien registró la retención no autoriza su reverso (segregación).", "SEGREGACION_FUNCIONES", 403);
       const fch = fecha(x.fecha, "Fecha del reverso"); autorizadoPor = ambito.usuarioId;
+      await exigirPoliticaContenidoTx(c, empresaId, ambito.entidadId, ambito.usuarioId, "RETC_REVERSO", D(r[0].monto), huellaRetReverso(empresaId, ambito.entidadId, { id, facturaId: Number(r[0].factura_id), monto: String(r[0].monto), eventoId: Number(r[0].evento_id) }), x);
       reversoEventoId = (await reversarEventoTx(c, empresaId, `u${ambito.usuarioId}`, ambito, { eventoId: Number(r[0].evento_id), fecha: fch, motivo })).eventoId;
     }
     await c.execute("UPDATE cont_retc_lab SET estado='REVERSADA', reversado_por=?, motivo_reverso=?, reverso_evento_id=?, reverso_autorizado_por=? WHERE empresa_id=? AND entidad_id=? AND id=?", [ambito.usuarioId, motivo, reversoEventoId, autorizadoPor, empresaId, ambito.entidadId, id]);

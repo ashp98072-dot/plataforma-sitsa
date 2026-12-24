@@ -64,6 +64,18 @@ export const LECTORES: Record<string, Lector> = {
     if (cent <= BigInt(0)) falta("El costo total de la recepción es cero.", "IMPORTE_INVALIDO");
     return { fecha: String(r[0].f), importes: { MONTO: `${cent / BigInt(100)}.${String(cent % BigInt(100)).padStart(2, "0")}` }, entidadFuente: null, referencia: `recepción canecas ${id}` };
   },
+  async OP_CANECA_VENTA_COSTO(c, e, id) {
+    const [r] = await c.query<RowDataPacket[]>("SELECT cantidad, CAST(costo_centavos AS CHAR) costo, moneda, reversado_en, DATE_FORMAT(creado_en,'%Y-%m-%d') f, documento FROM canecas_salidas_fifo WHERE empresa_id=? AND id=? FOR UPDATE", [e, id]);
+    if (!r.length) falta("Salida de canecas no encontrada.", "DOCUMENTO_NO_ENCONTRADO", 404);
+    if (r[0].reversado_en) falta("La salida está reversada: no es un hecho económico vigente.", "NO_ES_HECHO_ECONOMICO");
+    if (r[0].moneda !== MONEDA_LIBRO) falta("La salida tiene costo en otra moneda.", "MONEDA_NO_SOPORTADA");
+    const cent = BigInt(String(r[0].costo ?? "0")); if (cent <= BigInt(0)) falta("La salida no tiene costo definido: no se estima ni se contabiliza.", "COSTO_NO_DEFINIDO");
+    // trazabilidad: el costo debe ser exactamente la suma de sus capas FIFO (cantidad × costo unitario) y la cantidad la de la salida
+    const [k] = await c.query<RowDataPacket[]>("SELECT cantidad q, costo_unitario_centavos cu, moneda m FROM canecas_salidas_fifo_capas WHERE empresa_id=? AND salida_id=? FOR UPDATE", [e, id]);
+    const sumaCapas = k.reduce((s, x) => s + BigInt(String(x.cu)) * BigInt(Number(x.q)), BigInt(0)), cantCapas = k.reduce((s, x) => s + Number(x.q), 0);
+    if (!k.length || sumaCapas !== cent || cantCapas !== Number(r[0].cantidad) || k.some(x => x.m !== MONEDA_LIBRO)) falta("El costo de la salida no concilia con sus capas FIFO.", "COSTO_NO_CONCILIA_CAPAS");
+    return { fecha: String(r[0].f), importes: { MONTO: `${cent / BigInt(100)}.${String(cent % BigInt(100)).padStart(2, "0")}` }, entidadFuente: null, referencia: `costo venta canecas salida ${id}` };
+  },
   async OP_COMPRA_RECEPCION(c, e, id) {
     const [l] = await c.query<RowDataPacket[]>(`SELECT l.id, l.requerimiento_id req, l.total, r.estado, r.entidad_requirente_id ent FROM compras_requerimiento_lineas l
       JOIN compras_requerimientos r ON r.empresa_id=l.empresa_id AND r.id=l.requerimiento_id WHERE l.empresa_id=? AND l.id=? FOR UPDATE`, [e, id]);
@@ -208,6 +220,7 @@ const FUENTES: Record<string, { sql: string; etiqueta: string }> = {
   OP_VIATICO_LIQUIDADO: { sql: "SELECT id, CONCAT('plan ',plan_id) ref, estado, monto_asignado monto, NULL ent FROM tms_viaticos WHERE empresa_id=? ORDER BY id DESC LIMIT 100", etiqueta: "Viático" },
   OP_VIATICO_REQ_LIQUIDADO: { sql: "SELECT id, codigo ref, estado, total monto, NULL ent FROM tms_viatico_requerimientos WHERE empresa_id=? ORDER BY id DESC LIMIT 100", etiqueta: "Requerimiento de viáticos" },
   OP_CANECA_RECEPCION: { sql: "SELECT id, CONCAT('recepción ',id) ref, estado, NULL monto, NULL ent FROM canecas_recepciones WHERE empresa_id=? ORDER BY id DESC LIMIT 100", etiqueta: "Recepción de canecas" },
+  OP_CANECA_VENTA_COSTO: { sql: "SELECT id, CONCAT('salida ',id) ref, IF(reversado_en IS NULL, 'VIGENTE', 'REVERSADA') estado, CAST(costo_centavos/100 AS CHAR) monto, NULL ent FROM canecas_salidas_fifo WHERE empresa_id=? ORDER BY id DESC LIMIT 100", etiqueta: "Salida de canecas (costo de venta)" },
   OP_COMPRA_RECEPCION: { sql: "SELECT l.id, CONCAT(r.codigo,'/',l.id) ref, r.estado, l.total monto, r.entidad_requirente_id ent FROM compras_requerimiento_lineas l JOIN compras_requerimientos r ON r.empresa_id=l.empresa_id AND r.id=l.requerimiento_id WHERE l.empresa_id=? ORDER BY l.id DESC LIMIT 100", etiqueta: "Línea de compra" },
 };
 /** Documentos de la empresa por tipo con su situación contable en la entidad: PENDIENTE, CONTABILIZADO, REVERSADO o de OTRA ENTIDAD (sin revelar cuál). */
