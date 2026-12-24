@@ -2307,7 +2307,7 @@ try {
     check('CIERRE-03 J06/Q02: registrar la operación NO genera evento ni asiento', /SOLICITADA/.test(await op.innerText()) && await cnt('cont_asientos') === as0 && await cnt('cont_eventos') === ev0, { as0 });
     await op.getByTestId('gop-autorizar').click();
     await pg.getByText(/segregaci|Quien solicita/i).first().waitFor({ timeout: 60000 });
-    check('CIERRE-03 J06: quien solicita no puede autorizar su propia operación (segregación)', /SOLICITADA/.test(await pg.getByTestId('gop-operacion').filter({ hasText: 'FLOTA_SERVICIO' }).innerText()));
+    check('CIERRE-03 J06: quien solicita no puede autorizar su propia operación (segregación)', /SOLICITADA/.test(await op.innerText()));
     check('CIERRE-03 J06: el historial de la configuración y la conciliación con el Mayor son visibles', /concilia/.test(await pg.getByTestId('gop-conciliacion').innerText()) && /CREAR/.test(await pg.getByTestId('gop-historial').innerText()));
     // Q03 combustible: el consumo registrado desde la pantalla queda pendiente de facturar y NO genera asientos
     await pg.getByRole('tab', { name: 'Combustible' }).click({ timeout: 30000 }); await pg.getByTestId('comb-aviso').waitFor({ timeout: 60000 });
