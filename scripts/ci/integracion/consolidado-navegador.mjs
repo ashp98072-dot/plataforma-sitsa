@@ -361,8 +361,9 @@ try {
   if (insumos.c11can) await enSeccion('CIERRE-11 canecas', async () => {
     const c = insumos.c11can, EN = c.entidadId, API = '/api/empresas/qa/contabilidad', CAN = '/api/empresas/qa/canecas', OPS = `${API}/operaciones`;
     await qd("UPDATE empresas SET modulos_json='[\"contabilidad\",\"facturacion\",\"compras\",\"reportes\",\"tms\",\"canecas\"]' WHERE id=1");
+    await qd("INSERT INTO usuarios (id, username, nombre, password_hash, salt, rol_global) VALUES (7091,'u7091','Administrador de canecas (sintético)','x','x','Admin')"); await qd("INSERT INTO usuario_empresa (empresa_id, usuario_id) VALUES (1,7091)");
     const cxAdm = await browser.newContext({ viewport: { width: 1440, height: 1000 } });
-    await cxAdm.addCookies([{ name: 'sitsa_session', value: await new SignJWT({ id: 91, username: 'u91', sessionId: crypto.randomUUID(), rol: 'Admin', accesoTodas: true, empresaId: 1, empresaSlug: 'qa', empresaNombre: 'Empresa sintética', authAt: now, lastActivityAt: now }).setProtectedHeader({ alg: 'HS256' }).setIssuedAt(now).setExpirationTime(now + 3600).sign(new TextEncoder().encode(secret)), url: BASE }]);
+    await cxAdm.addCookies([{ name: 'sitsa_session', value: await new SignJWT({ id: 7091, username: 'u7091', sessionId: crypto.randomUUID(), rol: 'Admin', accesoTodas: true, empresaId: 1, empresaSlug: 'qa', empresaNombre: 'Empresa sintética', authAt: now, lastActivityAt: now }).setProtectedHeader({ alg: 'HS256' }).setIssuedAt(now).setExpirationTime(now + 3600).sign(new TextEncoder().encode(secret)), url: BASE }]);
     const cx91 = await browser.newContext({ viewport: { width: 1440, height: 1000 } }); await cx91.addCookies([{ name: 'sitsa_session', value: await token(91, 'u91', 1, 'qa'), url: BASE }]);
     const p91 = await cx91.newPage();
     const n = async (sql, par = []) => Number((await qd(sql, par))[0].n);
@@ -371,7 +372,7 @@ try {
     const invMayor = async () => Math.round(Number((await qd("SELECT COALESCE(SUM(d.debe)-SUM(d.haber),0) n FROM cont_asiento_detalle d JOIN cont_cuentas k ON k.id=d.cuenta_id WHERE d.empresa_id=1 AND d.entidad_id=? AND k.codigo='1401'", [EN]))[0].n) * 100);
     const valorCapas = async () => Number((await qd("SELECT COALESCE(SUM(cantidad_disponible*costo_unitario_centavos),0) n FROM canecas_capas_costo WHERE empresa_id=1 AND producto_id=?", [c.productoId]))[0].n);
     const fisico = async () => Number((await qd("SELECT COALESCE(SUM(fisico),0) n FROM canecas_saldos WHERE empresa_id=1 AND producto_id=?", [c.productoId]))[0].n);
-    // ── 1. Recepción parcial → confirmación → capas de costo (rutas reales del módulo, sesión con acceso a Canecas) ──
+    // ── 1. Recepción parcial → confirmación → capas de costo (rutas reales del módulo, usuario con los permisos de Canecas) ──
     const recibir = async (compraId, cantidad) => { const r = await http(cxAdm, 'POST', `${CAN}/recepciones`, { compra_id: compraId, ubicacion_id: c.ubicacionId, recibido_por_empleado_id: c.empleadoId, cantidad, clave_operacion: uuid() }); check(`CIERRE-11 C: la recepción de ${cantidad} sobre la compra ${compraId} se registra`, r.status === 201 && Number(r.json.id) > 0, r); const k = await http(cxAdm, 'POST', `${CAN}/confirmar`, { id: r.json.id }); check(`CIERRE-11 C: la recepción ${r.json.id} se confirma`, k.status === 200, k); return Number(r.json.id); };
     const rA1 = await recibir(c.compraA, 2), rA2 = await recibir(c.compraA, 4), rB = await recibir(c.compraB, 4);
     check('CIERRE-11 C: 3 capas de costo y existencia física exacta de 10', await n("SELECT COUNT(*) n FROM canecas_capas_costo WHERE empresa_id=1 AND producto_id=?", [c.productoId]) === 3 && await fisico() === 10);
