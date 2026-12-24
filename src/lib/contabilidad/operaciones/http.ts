@@ -35,6 +35,19 @@ import { catalogoPublico, configurarRol, contabilizarOperacion, habilitarOperaci
 
 /** Operaciones empresariales → Contabilidad (MIL-ACEL-10, laboratorio). Empresa y usuario salen de la sesión; los importes los lee el servidor del documento; B1 revalidada dentro de cada transacción. */
 export async function operacionesHttp(req: Request, slug: string, ruta: string[]): Promise<NextResponse> {
+  // CIERRE-03: las CONSULTAS (GET) toman el bloqueo de autorización B1 (revocación segura) y dos lecturas simultáneas pueden chocar (deadlock/espera) → «CONFLICTO» transitorio.
+  // Reintento estrictamente acotado (3 intentos, solo GET y solo ese código); la autorización y sus bloqueos NO se tocan; escrituras jamás se reintentan aquí.
+  let r = await operacionesHttpUna(req.clone(), slug, ruta);
+  if (req.method !== "GET") return r;
+  for (let i = 1; i < 3; i++) {
+    const conflicto = r.status === 409 && (await r.clone().json().catch(() => null))?.codigo === "CONFLICTO";
+    if (!conflicto) break;
+    await new Promise(res => setTimeout(res, 40 * i + Math.floor(Math.random() * 40)));
+    r = await operacionesHttpUna(req.clone(), slug, ruta);
+  }
+  return r;
+}
+async function operacionesHttpUna(req: Request, slug: string, ruta: string[]): Promise<NextResponse> {
   const m = req.method, g = await requireTenantModulo(slug, "contabilidad", m !== "GET");
   if (g.error) { g.error.headers.set("Cache-Control", NO_STORE["Cache-Control"]); return g.error as NextResponse; }
   try {

@@ -103,7 +103,7 @@ export class MockFelProvider implements FelProvider {
     return {
       autorizacion: `MOCK-${hex.slice(0, 32).toUpperCase()}`,
       serie: "MOCK",
-      numero: String(parseInt(hex.slice(0, 7), 16) % 100000000),
+      numero: String(BigInt("0x" + hex.slice(0, 12))),
       fechaCertificacion: this.ahora().toISOString(),
     };
   }

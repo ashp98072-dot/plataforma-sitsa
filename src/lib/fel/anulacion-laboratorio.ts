@@ -12,7 +12,7 @@ export function servicioAnulacionSimulado() {
     anular: (referencia) => {
       if (!mock.remoto.has(referencia)) {
         const hex = createHash("sha256").update(referencia).digest("hex");
-        mock.remoto.set(referencia, { estado: "CERTIFICADO", identidad: { autorizacion: `MOCK-${hex.slice(0, 32).toUpperCase()}`, serie: "MOCK", numero: String(parseInt(hex.slice(0, 7), 16) % 100000000), fechaCertificacion: "2026-12-14T12:00:00.000Z" } });
+        mock.remoto.set(referencia, { estado: "CERTIFICADO", identidad: { autorizacion: `MOCK-${hex.slice(0, 32).toUpperCase()}`, serie: "MOCK", numero: String(BigInt("0x" + hex.slice(0, 12))), fechaCertificacion: "2026-12-14T12:00:00.000Z" } });
       }
       return referencia.startsWith("99999999-") ? "INCIERTO" : "ANULA";
     },

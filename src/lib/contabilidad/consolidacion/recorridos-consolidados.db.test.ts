@@ -4933,6 +4933,21 @@ describe.skipIf(!habilitado)("MIL-CONSOL-01 E: recorridos de negocio sobre el es
     await asignarLinea(1, 91, CA, lin, { asignaciones: [{ centroId: ccId, monto: "1000.00" }] });
     const rc = await rentabilidadLab(1, CA, { ...cfg, agrupar: "CENTRO", comparar: undefined });
     expect(rc.periodos[0].grupos.find(g => g.codigo === "A07-CC1")!.ingresos).toBe("1000.00"); expect(rc.periodos[0].conciliacion.conciliado).toBe(true);
+    // 7b. CIERRE-03 P0-B (M02): atribución PARCIAL por centro — solo la línea 1 está asignada; el remanente (línea 4 y demás) queda SIN ATRIBUIR y grupos + remanente = total exacto; sobre/subasignación de una línea se rechazan
+    const lin4 = (await q("SELECT id FROM cont_asiento_detalle WHERE asiento_id=? AND cuenta_id=?", [a4, ing]))[0].id;
+    await expect(asignarLinea(1, 91, CA, lin4, { asignaciones: [{ centroId: ccId, monto: "500.01" }] })).rejects.toMatchObject({ codigo: "MONTOS_NO_SUMAN" });   // sobreasignación (línea de 500.00)
+    await expect(asignarLinea(1, 91, CA, lin4, { asignaciones: [{ centroId: ccId, monto: "200.00" }] })).rejects.toMatchObject({ codigo: "MONTOS_NO_SUMAN" });   // subasignación
+    const rp = await rentabilidadLab(1, CA, { ...cfg, agrupar: "CENTRO", comparar: undefined }), pp = rp.periodos[0];
+    expect(pp.grupos.find(g => g.codigo === "A07-CC1")!.ingresos).toBe("1000.00");
+    expect(new Decimal(pp.sinAtribuir!.ingresos).toFixed(2)).toBe(new Decimal(pp.total.ingresos).minus(1000).toFixed(2)); expect(Number(pp.sinAtribuir!.ingresos)).toBeGreaterThanOrEqual(500);
+    expect(pp.conciliacion.gruposMasSinAtribuirIgualTotal).toBe(true); expect(pp.conciliacion.conciliado).toBe(true);
+    expect(pp.grupos.reduce((t, g) => t.plus(g.ingresos), new Decimal(0)).plus(pp.sinAtribuir!.ingresos).toFixed(2)).toBe(new Decimal(pp.total.ingresos).toFixed(2));
+    // 7c. CIERRE-03 P0-B (A07): el responsable debe pertenecer a la empresa y tener acceso B1 expreso al ámbito, no solo existir
+    const dbase = { tipo: "DEPARTAMENTO", descripcion: "Responsable (sintético)", vigenteDesde: "2026-08-01", vigenteHasta: "2026-09-30" };
+    await expect(crearDimensionLab(1, CA, { ...dbase, codigo: "d-resp93", responsableId: 93 })).rejects.toMatchObject({ codigo: "RESPONSABLE_SIN_ACCESO" });   // existe pero sin B1
+    await expect(crearDimensionLab(1, CA, { ...dbase, codigo: "d-resp98", responsableId: 98 })).rejects.toMatchObject({ codigo: "RESPONSABLE_SIN_ACCESO" });   // usuario de otra empresa
+    await expect(crearDimensionLab(1, CA, { ...dbase, codigo: "d-resp0", responsableId: 999999 })).rejects.toMatchObject({ codigo: "RESPONSABLE_NO_ENCONTRADO" });
+    expect((await crearDimensionLab(1, CA, { ...dbase, codigo: "d-resp91", responsableId: 91 })).codigo).toBe("D-RESP91");
     // 8. por ENTIDAD, exportaciones y aislamiento
     const re = await rentabilidadLab(1, CA, { ...cfg, agrupar: "ENTIDAD", comparar: undefined }); expect(re.periodos[0].sinAtribuir).toBeNull(); expect(re.periodos[0].conciliacion.conciliado).toBe(true);
     expect(csvRentabilidad(r)).toContain("P-ALFA"); expect((await xlsxRentabilidad(r)).length).toBeGreaterThan(1000);
@@ -4962,7 +4977,7 @@ describe.skipIf(!habilitado)("MIL-CONSOL-01 E: recorridos de negocio sobre el es
     await expect(X.crearItemInventarioLab(1, CA, { codigo: "INV-PROM", descripcion: "otra", unidad: "KG" })).rejects.toMatchObject({ codigo: "CODIGO_DUPLICADO" });
     const u1 = (await X.crearUbicacionInventarioLab(1, CA, { codigo: "BOD-1", descripcion: "Bodega sintética 1" })).id, u2 = (await X.crearUbicacionInventarioLab(1, CA, { codigo: "BOD-2", descripcion: "Bodega sintética 2" })).id;
     expect((await X.catalogoInventarioLab(1, CA)).metodo).toBe("PROMEDIO");
-    const e1 = await X.entradaInventarioLab(1, CA, { itemId: i1, ubicacionId: u1, cantidad: "100", costoUnitario: "10.00", fecha: "2026-12-01", clave: k("e1"), referencia: "SALDO-INICIAL" });
+    const ke1 = k("e1"), e1 = await X.entradaInventarioLab(1, CA, { itemId: i1, ubicacionId: u1, cantidad: "100", costoUnitario: "10.00", fecha: "2026-12-01", clave: ke1, referencia: "SALDO-INICIAL" });
     await X.entradaInventarioLab(1, CA, { itemId: i1, ubicacionId: u1, cantidad: "50", costoUnitario: "16.00", fecha: "2026-12-02", clave: k("e2") });
     expect(await ex(CA, i1)).toEqual([{ u: u1, c: "150.000", v: "1800.00", ok: true }]);
     const claveS = k("s1"), s1 = await X.salidaInventarioLab(1, CA, { itemId: i1, ubicacionId: u1, cantidad: "30", fecha: "2026-12-03", clave: claveS });
@@ -4970,6 +4985,12 @@ describe.skipIf(!habilitado)("MIL-CONSOL-01 E: recorridos de negocio sobre el es
     const rep = await X.salidaInventarioLab(1, CA, { itemId: i1, ubicacionId: u1, cantidad: "30", fecha: "2026-12-03", clave: claveS });
     expect(rep).toMatchObject({ repetido: true, movimientoId: s1.movimientoId });
     await expect(X.salidaInventarioLab(1, CA, { itemId: i1, ubicacionId: u1, cantidad: "31", fecha: "2026-12-03", clave: claveS })).rejects.toMatchObject({ codigo: "CLAVE_REUTILIZADA" });
+    // CIERRE-03 P0-B: un reintento con otra fecha, otra referencia o repetido sin ellas NO aparenta modificar el movimiento original
+    await expect(X.salidaInventarioLab(1, CA, { itemId: i1, ubicacionId: u1, cantidad: "30", fecha: "2026-12-04", clave: claveS })).rejects.toMatchObject({ codigo: "CLAVE_REUTILIZADA" });
+    await expect(X.salidaInventarioLab(1, CA, { itemId: i1, ubicacionId: u1, cantidad: "30", fecha: "2026-12-03", referencia: "OTRA-REF", clave: claveS })).rejects.toMatchObject({ codigo: "CLAVE_REUTILIZADA" });
+    await expect(X.entradaInventarioLab(1, CA, { itemId: i1, ubicacionId: u1, cantidad: "100", costoUnitario: "10.00", fecha: "2026-12-01", clave: ke1, referencia: "OTRA-REF" })).rejects.toMatchObject({ codigo: "CLAVE_REUTILIZADA" });
+    expect((await X.entradaInventarioLab(1, CA, { itemId: i1, ubicacionId: u1, cantidad: "100", costoUnitario: "10.00", fecha: "2026-12-01", clave: ke1, referencia: "SALDO-INICIAL" })).repetido).toBe(true);
+    expect(await ex(CA, i1)).toEqual([{ u: u1, c: "120.000", v: "1440.00", ok: true }]);   // ningún reintento cambió las existencias
     await expect(X.salidaInventarioLab(1, CA, { itemId: i1, ubicacionId: u1, cantidad: "500", fecha: "2026-12-03", clave: k("neg") })).rejects.toMatchObject({ codigo: "INVENTARIO_NEGATIVO" });
     expect(await ex(CA, i1)).toEqual([{ u: u1, c: "120.000", v: "1440.00", ok: true }]);
     await expect(X.salidaInventarioLab(1, CA, { itemId: i1, ubicacionId: u1, cantidad: "0", fecha: "2026-12-03", clave: k("cero") })).rejects.toMatchObject({ codigo: "CANTIDAD_INVALIDA" });

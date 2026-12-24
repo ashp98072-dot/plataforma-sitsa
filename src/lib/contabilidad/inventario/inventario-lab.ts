@@ -124,7 +124,7 @@ async function crearCapa(c: PoolConnection, e: number, ent: number, itemId: numb
 
 export async function entradaInventarioLab(empresaId: number, ambito: AmbitoContable, x: Record<string, unknown>) {
   const itemId = entero(x.itemId, "itemId"), ub = entero(x.ubicacionId, "ubicacionId"), qty = cantidad(x.cantidad), cu = costo(x.costoUnitario), f = fecha(x.fecha), cl = clave(x.clave), rf = ref(x.referencia);
-  const h = huella({ t: "E", itemId, ub, q: qty.toFixed(3), cu: cu.toFixed(4), f });
+  const h = huella({ t: "E", itemId, ub, q: qty.toFixed(3), cu: cu.toFixed(4), f, rf });
   return conTx(async c => {
     await exigirGestionTx(c, empresaId, ambito, "gestion"); await labTx(c);
     const prev = await repetido(c, empresaId, ambito.entidadId, cl, h); if (prev) return { movimientoId: prev, repetido: true };
@@ -139,7 +139,7 @@ export async function entradaInventarioLab(empresaId: number, ambito: AmbitoCont
 }
 export async function salidaInventarioLab(empresaId: number, ambito: AmbitoContable, x: Record<string, unknown>) {
   const itemId = entero(x.itemId, "itemId"), ub = entero(x.ubicacionId, "ubicacionId"), qty = cantidad(x.cantidad), f = fecha(x.fecha), cl = clave(x.clave), rf = ref(x.referencia);
-  const h = huella({ t: "S", itemId, ub, q: qty.toFixed(3), f });
+  const h = huella({ t: "S", itemId, ub, q: qty.toFixed(3), f, rf });
   return conTx(async c => {
     await exigirGestionTx(c, empresaId, ambito, "gestion"); await labTx(c);
     const prev = await repetido(c, empresaId, ambito.entidadId, cl, h); if (prev) return { movimientoId: prev, repetido: true };
@@ -155,7 +155,7 @@ export async function salidaInventarioLab(empresaId: number, ambito: AmbitoConta
 export async function trasladoInventarioLab(empresaId: number, ambito: AmbitoContable, x: Record<string, unknown>) {
   const itemId = entero(x.itemId, "itemId"), o = entero(x.origenId, "origenId"), d = entero(x.destinoId, "destinoId"), qty = cantidad(x.cantidad), f = fecha(x.fecha), cl = clave(x.clave), rf = ref(x.referencia);
   if (o === d) throw err("El origen y el destino deben ser distintos.", "TRASLADO_MISMA_UBICACION", 400);
-  const h = huella({ t: "T", itemId, o, d, q: qty.toFixed(3), f });
+  const h = huella({ t: "T", itemId, o, d, q: qty.toFixed(3), f, rf });
   return conTx(async c => {
     await exigirGestionTx(c, empresaId, ambito, "gestion"); await labTx(c);
     const prev = await repetido(c, empresaId, ambito.entidadId, cl, h); if (prev) return { movimientoId: prev, repetido: true };
@@ -175,7 +175,7 @@ export async function trasladoInventarioLab(empresaId: number, ambito: AmbitoCon
 export async function reversarMovimientoInventarioLab(empresaId: number, ambito: AmbitoContable, x: { movimientoId: unknown; motivo: unknown; clave: unknown; fecha?: unknown }) {
   const movId = entero(x.movimientoId, "movimientoId"), cl = clave(x.clave), motivo = String(x.motivo ?? "").trim();
   if (motivo.length < 5 || motivo.length > 300) throw err("El motivo es obligatorio (5 a 300 caracteres).", "MOTIVO_OBLIGATORIO", 400);
-  const h = huella({ t: "R", movId });
+  const h = huella({ t: "R", movId, motivo, f: x.fecha ?? null });
   return conTx(async c => {
     await exigirGestionTx(c, empresaId, ambito, "aprobacion"); await labTx(c);
     const prev = await repetido(c, empresaId, ambito.entidadId, cl, h); if (prev) return { movimientoId: prev, repetido: true };

@@ -33,10 +33,14 @@ async function validarCentro(c: PoolConnection, e: number, ent: number, centroId
   if (!r[0]) throw err("El centro de costo no existe en esta entidad.", "CENTRO_NO_ENCONTRADO", 404);
   if (Number(r[0].activo) !== 1) throw err("El centro de costo está inactivo.", "CENTRO_INACTIVO");
 }
-async function validarResponsable(c: PoolConnection, _e: number, id: number | null) {
+async function validarResponsable(c: PoolConnection, empresaId: number, entidadId: number, id: number | null) {
   if (id == null) return;
   const [r] = await c.query<RowDataPacket[]>("SELECT id FROM usuarios WHERE id=?", [id]);
   if (!r[0]) throw err("El responsable no existe.", "RESPONSABLE_NO_ENCONTRADO", 404);
+  // CIERRE-03 P0-B: no basta con que exista; debe pertenecer a la empresa y tener acceso fiscal B1 expreso al ámbito (empresa+entidad).
+  const [ue] = await c.query<RowDataPacket[]>("SELECT usuario_id FROM usuario_empresa WHERE empresa_id=? AND usuario_id=?", [empresaId, id]);
+  const b = ue[0] ? await autorizarFiscalB1Tx(c, { usuarioId: id, empresaId, entidadId, accion: "consulta" }) : { permitido: false };
+  if (!b.permitido) throw err("El responsable no tiene acceso autorizado a esta empresa y entidad.", "RESPONSABLE_SIN_ACCESO", 403);
 }
 function campos(x: Record<string, unknown>) {
   const codigo = String(x.codigo ?? "").trim().toUpperCase(); if (!/^[A-Z0-9][A-Z0-9._-]{0,29}$/.test(codigo)) throw err("Código inválido (A-Z, 0-9, punto, guion; hasta 30).", "CAMPO_INVALIDO", 400);
@@ -49,7 +53,7 @@ export async function crearDimensionLab(empresaId: number, ambito: AmbitoContabl
   const tipo = tipoDe(x.tipo), k = campos(x);
   return conTx(async c => {
     await exigirGestionTx(c, empresaId, ambito, "gestion"); await labTx(c);
-    await validarCentro(c, empresaId, ambito.entidadId, k.centroId); await validarResponsable(c, empresaId, k.responsableId);
+    await validarCentro(c, empresaId, ambito.entidadId, k.centroId); await validarResponsable(c, empresaId, ambito.entidadId, k.responsableId);
     try {
       const [r] = await c.execute("INSERT INTO cont_dimension_lab (empresa_id, entidad_id, tipo, codigo, descripcion, responsable_id, vigente_desde, vigente_hasta, centro_id, creado_por) VALUES (?,?,?,?,?,?,?,?,?,?)", [empresaId, ambito.entidadId, tipo, k.codigo, k.descripcion, k.responsableId, k.desde, k.hasta, k.centroId, ambito.usuarioId]);
       const id = Number((r as { insertId: number }).insertId); await hist(c, empresaId, ambito.entidadId, id, "CREAR", ambito.usuarioId, { tipo, codigo: k.codigo });
@@ -66,7 +70,7 @@ export async function editarDimensionLab(empresaId: number, ambito: AmbitoContab
     if (!a[0]) throw err("Dimensión no encontrada en esta entidad.", "DIMENSION_NO_ENCONTRADA", 404);
     if (Number(a[0].version) !== version) throw err("La dimensión cambió: recarga e intenta de nuevo.", "VERSION_DESACTUALIZADA");
     if (String(a[0].codigo) !== k.codigo) throw err("El código no se cambia (es la clave de las asociaciones).", "CODIGO_INMUTABLE");
-    await validarCentro(c, empresaId, ambito.entidadId, k.centroId); await validarResponsable(c, empresaId, k.responsableId);
+    await validarCentro(c, empresaId, ambito.entidadId, k.centroId); await validarResponsable(c, empresaId, ambito.entidadId, k.responsableId);
     // Acortar la vigencia no puede dejar fuera orígenes ya asociados (se conserva la asociación histórica coherente).
     if (k.desde || k.hasta) {
       const [f] = await c.query<RowDataPacket[]>("SELECT COUNT(*) n FROM cont_dimension_asoc_lab WHERE empresa_id=? AND entidad_id=? AND dimension_id=? AND activa=1", [empresaId, ambito.entidadId, id]);

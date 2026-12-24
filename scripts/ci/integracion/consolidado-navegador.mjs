@@ -2186,8 +2186,12 @@ try {
     await pg.getByTestId('rc-fuente').selectOption('DIARIO');
     await pg.getByTestId('rc-par-desde').fill('2026-08-01'); await pg.getByTestId('rc-par-hasta').fill('2026-08-31');
     await pg.getByTestId('rc-col-numero').check(); await pg.getByTestId('rc-col-fecha').check(); await pg.getByTestId('rc-col-debe').check(); await pg.getByTestId('rc-col-haber').check();
+    const w0 = [await cnt('cont_asientos'), await cnt('cont_asiento_detalle'), await cnt('cont_reporte_plantilla_lab')];
     await pg.getByTestId('rc-vista').click(); await pg.getByTestId('rc-resultado').waitFor({ timeout: 60000 });
-    check('CIERRE-02 N09: la vista previa por pantalla muestra resultado y totales sin escribir', await pg.getByTestId('rc-totales').count() >= 0 && await pg.getByTestId('rc-resultado').isVisible());
+    const apiVista = await http(ctxA, 'POST', `${RO}/reportes-configurables/ejecutar?entidad=${E}`, { configuracion: { fuente: 'DIARIO', parametros: { desde: '2026-08-01', hasta: '2026-08-31' }, columnas: ['numero', 'fecha', 'debe', 'haber'], totales: true } }, { idempotente: true });
+    const totDebe = (await pg.getByTestId('rc-tot-debe').innerText()).trim(), totHaber = (await pg.getByTestId('rc-tot-haber').innerText()).trim();
+    check('CIERRE-02 N09: los totales de la pantalla coinciden con los del servidor, están balanceados y no son vacíos', apiVista.status === 200 && /^\d+(\.\d+)?$/.test(totDebe) && Number(totDebe) > 0 && Number(totDebe) === Number(totHaber) && Number(totDebe) === Number(apiVista.json.totales.debe), { totDebe, totHaber, api: apiVista.json?.totales });
+    check('CIERRE-02 N09: la vista previa no escribe nada (asientos, líneas y plantillas sin cambios)', JSON.stringify(w0) === JSON.stringify([await cnt('cont_asientos'), await cnt('cont_asiento_detalle'), await cnt('cont_reporte_plantilla_lab')]), w0);
     // A07 por pantalla: crear un proyecto y verlo en la lista
     await pg.getByRole('tab', { name: 'Departamentos y proyectos' }).click();
     await pg.getByTestId('dm-tipo').selectOption('PROYECTO'); await pg.getByTestId('dm-codigo').fill('NAV-PRY-1'); await pg.getByTestId('dm-desc').fill('Proyecto de navegador (sintético)');
