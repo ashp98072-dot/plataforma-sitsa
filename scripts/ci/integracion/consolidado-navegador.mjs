@@ -2327,7 +2327,7 @@ try {
     await pg.getByRole('tab', { name: 'Fondos y liquidaciones', exact: true }).click({ timeout: 30000 });
     await pg.getByTestId('fdl-aviso').waitFor({ timeout: 30000 });
     check('CIERRE-05 J02/J03: la integración de fondos nace sin configurar (deshabilitada) y es sintética', /sin configurar/.test(await pg.getByTestId('fdl-config-estado').innerText()) && /SINTÉTICO/.test(await pg.getByTestId('fdl-aviso').innerText()));
-    await pg.getByTestId('fdl-habilitar').click(); await pg.getByText('Alternativa habilitada').first().waitFor({ timeout: 30000 });
+    await pg.getByTestId('fdl-habilitar').click(); await pg.waitForFunction(() => /HABILITADA · v1/.test(document.querySelector('[data-testid="fdl-config-estado"]')?.textContent ?? ''), null, { timeout: 30000 });
     check('CIERRE-05 J02/J03: la alternativa queda HABILITADA y versionada desde la pantalla', /ANTICIPO · HABILITADA · v1/.test(await pg.getByTestId('fdl-config-estado').innerText()), { texto: await pg.getByTestId('fdl-config-estado').innerText() });
     const [sb] = await root.query("INSERT INTO tms_solicitudes_fondo (empresa_id, codigo, entidad_requirente_id, fecha_requerimiento, total, estado) VALUES (1,'NAVFDL-BORR',?,'2026-12-15',100.00,'Borrador')", [E]);
     await pg.getByTestId('fdl-solicitud').fill(String(sb.insertId)); await pg.getByTestId('fdl-cuenta').fill('1'); await pg.getByTestId('fdl-referencia').fill('ENTREGA-NAV-BORR');
