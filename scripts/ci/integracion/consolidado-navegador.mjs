@@ -2337,6 +2337,30 @@ try {
     await pg.getByTestId('fdl-solicitar').click(); await pg.getByText(/solo una solicitud AUTORIZADA/i).first().waitFor({ timeout: 30000 });
     const [[nf]] = await root.query('SELECT COUNT(*) n FROM cont_fdl_lab WHERE empresa_id=1 AND entidad_id=?', [E]);
     check('CIERRE-05 J02/J03: una solicitud no autorizada no se entrega y no deja fondo, desembolso ni asiento', Number(nf.n) === Number(nf0.n), { antes: nf0.n, despues: nf.n });
+    // CIERRE-07 P0-C: recorrido completo del fondo desde la pantalla — Q1,000 entregados, Q850 liquidados, Q150 devueltos por INGRESO de Tesorería, saldo cero, exactamente un ingreso y un desembolso.
+    {
+      const [[bq]] = await root.query('SELECT id FROM cont_cuentas_bancarias WHERE empresa_id=1 AND entidad_id=? ORDER BY id LIMIT 1', [E]);
+      const [sf] = await root.query("INSERT INTO tms_solicitudes_fondo (empresa_id, codigo, entidad_requirente_id, fecha_requerimiento, total, estado, creado_por) VALUES (1,'NAVFDL-1000',?,'2026-12-15',1000.00,'Autorizada',91)", [E]);
+      const mayorFondos = async () => (await qd("SELECT COALESCE(SUM(d.debe-d.haber),0) s FROM cont_asiento_detalle d JOIN cont_cuentas_rol r ON r.cuenta_id=d.cuenta_id AND r.empresa_id=d.empresa_id AND r.entidad_id=d.entidad_id WHERE d.empresa_id=1 AND d.entidad_id=? AND r.rol='FONDOS_POR_LIQUIDAR'", [E]))[0].s;
+      const f0 = Number(await mayorFondos()), ing0 = await cnt('tes_ingresos_lab', "origen_tipo='FDL_DEVOLUCION_ANTICIPO'"), des0 = await cnt('tes_desembolso_origen_lab', "origen_tipo='FDL_ENTREGA_ANTICIPO'");
+      await pg.getByTestId('fdl-solicitud').fill(String(sf.insertId)); await pg.getByTestId('fdl-cuenta').fill(String(bq.id)); await pg.getByTestId('fdl-referencia').fill('ENTREGA-NAV-1000');
+      await pg.getByTestId('fdl-solicitar').click(); const filaF = pg.getByTestId('fdl-fondo').filter({ hasText: /ENTREGA_SOLICITADA/ }); await filaF.first().waitFor({ timeout: 60000 });
+      const [[fq]] = await root.query('SELECT id FROM cont_fdl_lab WHERE empresa_id=1 AND entidad_id=? AND solicitud_id=?', [E, sf.insertId]);
+      await pg.getByTestId('fdl-fondo').filter({ hasText: /ENTREGA_SOLICITADA/ }).getByTestId('fdl-autorizar-entrega').first().click(); await pg.getByText(/segregaci|Quien solicita/i).first().waitFor({ timeout: 60000 });
+      check('CIERRE-07 P0-C fondos: quien solicita la entrega no puede autorizarla desde su propia pantalla (segregación)', (await qd('SELECT estado FROM cont_fdl_lab WHERE id=?', [fq.id]))[0].estado === 'ENTREGA_SOLICITADA');
+      const aE = await http(ctx94, 'POST', `/api/empresas/qa/contabilidad/operaciones/fondos-liquidacion/autorizar-entrega?entidad=${E}`, { fondoId: fq.id });
+      check('CIERRE-07 P0-C fondos: otra persona (94) autoriza y emite la entrega por Tesorería', aE.status === 200 && aE.json?.estado === 'ENTREGADO', aE);
+      await pg.reload({ waitUntil: 'domcontentloaded' }); await pg.getByRole('tab', { name: 'Fondos y liquidaciones', exact: true }).click({ timeout: 30000 }); await pg.locator('[data-testid="fdl-config-estado"][data-cargado="1"]').waitFor({ timeout: 30000 });
+      const filaE = pg.getByTestId('fdl-fondo').filter({ hasText: /ENTREGADO/ }).last(); await filaE.waitFor({ timeout: 60000 });
+      await filaE.getByTestId('fdl-resp-ref').fill('COMPROBANTE-NAV-850'); await filaE.getByTestId('fdl-resp-monto').fill('850.00'); await filaE.getByTestId('fdl-respaldo').click(); await pg.getByText('Respaldo registrado').first().waitFor({ timeout: 60000 });
+      await filaE.getByTestId('fdl-dev-ref').fill('DEP-NAV-150'); await filaE.getByTestId('fdl-dev-cuenta').fill(String(bq.id)); await filaE.getByTestId('fdl-liquidar').click(); await pg.getByText('Fondo liquidado').first().waitFor({ timeout: 60000 });
+      const [[ff]] = await root.query('SELECT estado, CAST(monto_entregado AS CHAR) ent FROM cont_fdl_lab WHERE id=?', [fq.id]);
+      const nIng = (await cnt('tes_ingresos_lab', "origen_tipo='FDL_DEVOLUCION_ANTICIPO'")) - ing0, nDes = (await cnt('tes_desembolso_origen_lab', "origen_tipo='FDL_ENTREGA_ANTICIPO'")) - des0;
+      const [[ing]] = await root.query("SELECT CAST(monto AS CHAR) m FROM tes_ingresos_lab WHERE origen_tipo='FDL_DEVOLUCION_ANTICIPO' ORDER BY id DESC LIMIT 1");
+      check('CIERRE-07 P0-C fondos: Q1,000 entregados, Q850 liquidados y Q150 devueltos; exactamente un ingreso de Tesorería y un desembolso', ff.estado === 'LIQUIDADO' && ff.ent === '1000.00' && nIng === 1 && nDes === 1 && Number(ing.m) === 150, { ff, nIng, nDes, ing });
+      check('CIERRE-07 P0-C fondos: el saldo de Fondos por liquidar del fondo queda en cero en el Mayor', Math.abs(Number(await mayorFondos()) - f0) < 0.005, { f0, ahora: await mayorFondos() });
+      check('CIERRE-07 P0-C fondos: la pantalla muestra el ingreso de la devolución con su asiento (sin referencia de texto sustituta)', /Ingreso #\d+ · .* asiento \d+/.test(await pg.getByTestId('fdl-ingreso').last().innerText()));
+    }
     // Q03 combustible: el consumo registrado desde la pantalla queda pendiente de facturar y NO genera asientos
     await pg.getByRole('tab', { name: 'Combustible' }).click({ timeout: 30000 }); await pg.getByTestId('comb-aviso').waitFor({ timeout: 60000 });
     const asC = await cnt('cont_asientos');
