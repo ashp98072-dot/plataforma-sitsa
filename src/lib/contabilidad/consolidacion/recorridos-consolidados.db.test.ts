@@ -5123,7 +5123,8 @@ describe.skipIf(!habilitado)("MIL-CONSOL-01 E: recorridos de negocio sobre el es
     if (process.env.CONS_INSUMOS_ARCHIVO) {
       const fs = await import("node:fs"), ins = JSON.parse(fs.readFileSync(process.env.CONS_INSUMOS_ARCHIVO, "utf8"));
       ins.a02 = { borrador: await facturaCertificada("2026-10-19", 300) };
-      { const fr = await facturaCertificada("2026-10-20", 400, false, true); const em = await emitirFactura(actorCobro, fr, { numeroFactura: `F-REC-${++nFac}` }); expect(em.ok, JSON.stringify(em)).toBe(true); ins.rec = { factura: fr }; }   // CIERRE-03: emitida SIN certificar, para la recuperación desde Operaciones (al final: no altera las conciliaciones anteriores)
+      { const fr = await facturaCertificada("2026-10-20", 400, false, true); const em = await emitirFactura(actorCobro, fr, { numeroFactura: `F-REC-${++nFac}` }); expect(em.ok, JSON.stringify(em)).toBe(true); ins.rec = { factura: fr }; }
+      { const fr = await facturaCertificada("2026-10-21", 250, false, true); const em = await emitirFactura(actorCobro, fr, { numeroFactura: `F-C09-${++nFac}` }); expect(em.ok, JSON.stringify(em)).toBe(true); ins.c09 = { facturaIncidente: fr }; }   // CIERRE-09: emitida sin certificar ni asiento; el navegador le agrega una certificación simulada para provocar el incidente CERTIFICADA_SIN_ASIENTO   // CIERRE-03: emitida SIN certificar, para la recuperación desde Operaciones (al final: no altera las conciliaciones anteriores)
       fs.writeFileSync(process.env.CONS_INSUMOS_ARCHIVO, JSON.stringify(ins, null, 2));
     }
   }, 120000);
