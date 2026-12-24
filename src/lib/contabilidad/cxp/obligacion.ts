@@ -10,6 +10,7 @@ import { type AmbitoContable } from "@/lib/contabilidad/ambito";
 import { autorizarFiscalB1Tx } from "@/lib/contabilidad/autorizacion-fiscal-b1";
 import { conTx, exigirGestionTx } from "@/lib/contabilidad/estados/estados";
 import { ErrorOperaciones, postearHechoTx } from "@/lib/contabilidad/operaciones/operaciones";
+import { exigirSinGastoOperativoTx } from "@/lib/contabilidad/gastos-operativos/gastos-op-lab";
 import { lineasDeFacturaTx, obligacionDeFacturaTx, ORIGEN_FACTURA_CXP, SQL_TIPOS_OBLIGACION } from "@/lib/contabilidad/operaciones/vinculos-compra";
 
 const idv = (v: unknown, n: string) => { const x = Number(v); if (!Number.isSafeInteger(x) || x < 1) throw new ErrorOperaciones(`${n} inválido.`, "CAMPO_INVALIDO", 400); return x; };
@@ -31,6 +32,7 @@ export async function contabilizarObligacionCxpTx(c: import("mysql2/promise").Po
     await exigirGestionTx(c, empresaId, ambito, "gestion");   // sin autorización no se revela el estado de la factura
     if (!f) throw new ErrorOperaciones("Factura no encontrada en esta entidad.", "DOCUMENTO_NO_ENCONTRADO", 404);
     if (f.estado_admin !== "REGISTRADA") throw new ErrorOperaciones("La factura está anulada: no genera obligación.", "FACTURA_ANULADA");
+    await exigirSinGastoOperativoTx(c, empresaId, ambito.entidadId, facturaId);   // CIERRE-04: un solo reconocimiento económico frente a gastos operativos (bidireccional)
     // Moneda original controlada: sin moneda registrada o distinta de GTQ no se contabiliza ni se convierte.
     const [mo] = await c.query<RowDataPacket[]>("SELECT moneda FROM cxp_factura_moneda_lab WHERE empresa_id=? AND entidad_id=? AND factura_id=?", [empresaId, ambito.entidadId, facturaId]).catch(e => { if ((e as { code?: string }).code === "ER_NO_SUCH_TABLE") return [[]] as unknown as [RowDataPacket[]]; throw e; });
     if (!mo.length) throw new ErrorOperaciones("La moneda original de la factura no está registrada: no se contabiliza.", "MONEDA_DESCONOCIDA");

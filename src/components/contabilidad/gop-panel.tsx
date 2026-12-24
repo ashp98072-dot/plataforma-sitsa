@@ -12,12 +12,13 @@ type Op = { id: number; configId: number; origenRef: string; descripcion: string
 type Lista = { aviso: string; configuraciones: Cfg[]; operaciones: Op[]; historial: { accion: string; refTipo: string; refId: number; usuarioId: number }[]; conciliacion: { contabilizado: string; mayorDebe: string; coincide: boolean } };
 const msg = (x: unknown) => (x as Error).message;
 const clave = () => `gop-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
+const ORIGENES: Record<string, string[]> = { TMS: ["TMS_GASTO", "TMS_FONDO"], FLOTA: ["FLOTA_SERVICIO"], COMPRAS: ["COMPRAS_REQ"], RECICLAJE: [], TARIMAS: [], SINTETICO: ["SINTETICO"] };
 const MODULOS = ["TMS", "FLOTA", "COMPRAS", "RECICLAJE", "TARIMAS", "SINTETICO"], MOMENTOS = ["ENTREGA", "EJECUCION", "LIQUIDACION", "RECEPCION"];
 
 export function GopPanel({ ctx }: { ctx: ContextoLab }) {
   const base = `${ctx.raiz}/operaciones/gastos-operativos`, [d, setD] = useState<Lista | null>(null), [error, setError] = useState(""), [ok, setOk] = useState("");
   const [f, setF] = useState({ codigo: "", modulo: "TMS", categoria: "", momento: "EJECUCION", rolDebe: "GASTOS_OPERATIVOS", rolHaber: "OBLIGACIONES_OPERATIVAS", vigenteDesde: "", vigenteHasta: "" });
-  const [o, setO] = useState({ configId: "", origenRef: "", descripcion: "", monto: "" }), [fechas, setFechas] = useState<Record<number, string>>({}), [claveSol, setClaveSol] = useState(clave), [recarga, setRecarga] = useState(0);
+  const [o, setO] = useState({ configId: "", origenTipo: "", origenId: "", origenRef: "", descripcion: "", monto: "" }), [fechas, setFechas] = useState<Record<number, string>>({}), [claveSol, setClaveSol] = useState(clave), [recarga, setRecarga] = useState(0);
   useEffect(() => { api(`${base}?${ctx.q}`).then(r => setD(r as Lista)).catch(e => setError(msg(e))); }, [base, ctx.q, recarga]);
   const post = (ruta: string, body: unknown, texto: string) => async () => { setError(""); setOk(""); try { await api(`${base}/${ruta}?${ctx.q}`, { method: "POST", body }); setOk(texto); setRecarga(n => n + 1); if (ruta === "operacion") setClaveSol(clave()); } catch (e) { setError(msg(e)); } };
   return <div className="space-y-4"><Aviso error={error} ok={ok} />
@@ -41,10 +42,12 @@ export function GopPanel({ ctx }: { ctx: ContextoLab }) {
     <section className="space-y-2 print:hidden"><h3 className="font-semibold">Operaciones</h3>
       <div className="flex flex-wrap items-end gap-2">
         <label>Configuración <select data-testid="gop-op-config" className={CLASE_CAMPO} value={o.configId} onChange={e => setO({ ...o, configId: e.target.value })}><option value="">—</option>{(d?.configuraciones ?? []).filter(c => c.estado === "HABILITADA").map(c => <option key={c.id} value={c.id}>{c.codigo}</option>)}</select></label>
-        <label>Origen <input data-testid="gop-op-origen" className={CLASE_CAMPO} value={o.origenRef} onChange={e => setO({ ...o, origenRef: e.target.value })} /></label>
-        <label>Descripción <input data-testid="gop-op-desc" className={CLASE_CAMPO} value={o.descripcion} onChange={e => setO({ ...o, descripcion: e.target.value })} /></label>
-        <label>Monto <input data-testid="gop-op-monto" inputMode="decimal" className={CLASE_CAMPO} value={o.monto} onChange={e => setO({ ...o, monto: e.target.value })} /></label>
-        <button data-testid="gop-solicitar" className={CLASE_BOTON} disabled={!o.configId || !o.origenRef || !o.descripcion || !o.monto} onClick={post("operacion", { configId: Number(o.configId), origenRef: o.origenRef, descripcion: o.descripcion, monto: o.monto, clave: claveSol }, "Operación registrada (sin asiento)")}>Registrar operación</button>
+        <label>Tipo de origen <select data-testid="gop-op-origen-tipo" className={CLASE_CAMPO} value={o.origenTipo} onChange={e => setO({ ...o, origenTipo: e.target.value })}><option value="">—</option>{(ORIGENES[(d?.configuraciones ?? []).find(c => String(c.id) === o.configId)?.modulo ?? ""] ?? []).map(t => <option key={t}>{t}</option>)}</select></label>
+        {o.origenTipo && o.origenTipo !== "SINTETICO" ? <label>Documento de origen (id) <input data-testid="gop-op-origen-id" inputMode="numeric" className={CLASE_CAMPO} value={o.origenId} onChange={e => setO({ ...o, origenId: e.target.value.replace(/\D/g, "") })} /></label>
+          : <><label>Referencia <input data-testid="gop-op-origen" className={CLASE_CAMPO} value={o.origenRef} onChange={e => setO({ ...o, origenRef: e.target.value })} /></label>
+            <label>Descripción <input data-testid="gop-op-desc" className={CLASE_CAMPO} value={o.descripcion} onChange={e => setO({ ...o, descripcion: e.target.value })} /></label>
+            <label>Monto <input data-testid="gop-op-monto" inputMode="decimal" className={CLASE_CAMPO} value={o.monto} onChange={e => setO({ ...o, monto: e.target.value })} /></label></>}
+        <button data-testid="gop-solicitar" className={CLASE_BOTON} disabled={!o.configId || !o.origenTipo || (o.origenTipo === "SINTETICO" ? !o.origenRef || !o.descripcion || !o.monto : !o.origenId)} onClick={post("operacion", { configId: Number(o.configId), origenTipo: o.origenTipo, origenId: o.origenId ? Number(o.origenId) : undefined, origenRef: o.origenRef || undefined, descripcion: o.descripcion || undefined, monto: o.monto || undefined, clave: claveSol }, "Operación registrada (sin asiento)")}>Registrar operación</button>
       </div>
       <table className={CLASE_TABLA}><thead><tr>{["Origen", "Descripción", "Monto", "Estado", "Fecha evento", "Asiento", "Acciones"].map(h => <th key={h} className={CLASE_TH}>{h}</th>)}</tr></thead>
         <tbody>{(d?.operaciones ?? []).map(x => <tr key={x.id} data-testid="gop-operacion"><td>{x.origenRef}</td><td>{x.descripcion}</td><td>{x.monto}</td><td>{x.estado}</td><td>{x.fechaEvento ?? "—"}</td><td>{x.asientoId ?? "—"}</td>

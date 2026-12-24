@@ -13,11 +13,11 @@ CREATE TABLE IF NOT EXISTS cont_gop_config_lab (
  CONSTRAINT ck_gop_estado CHECK (estado IN ('HABILITADA','DESHABILITADA')), CONSTRAINT ck_gop_vigencia CHECK (vigente_desde IS NULL OR vigente_hasta IS NULL OR vigente_desde <= vigente_hasta)
 ) ENGINE=InnoDB;
 CREATE TABLE IF NOT EXISTS cont_gop_operacion_lab (
- id INT AUTO_INCREMENT PRIMARY KEY, empresa_id INT NOT NULL, entidad_id INT NOT NULL, config_id INT NOT NULL, config_version INT NOT NULL, origen_ref VARCHAR(60) NOT NULL, descripcion VARCHAR(200) NOT NULL,
+ id INT AUTO_INCREMENT PRIMARY KEY, empresa_id INT NOT NULL, entidad_id INT NOT NULL, config_id INT NOT NULL, config_version INT NOT NULL, origen_tipo VARCHAR(20) NOT NULL DEFAULT 'SINTETICO', origen_id INT NULL, origen_clave VARCHAR(90) NULL, tipo_evento VARCHAR(40) NOT NULL, origen_ref VARCHAR(60) NOT NULL, descripcion VARCHAR(200) NOT NULL,
  monto DECIMAL(14,2) NOT NULL, estado VARCHAR(20) NOT NULL DEFAULT 'SOLICITADA', fecha_evento DATE NULL, solicitado_por INT NOT NULL, autorizado_por INT NULL, autorizado_en DATETIME(3) NULL,
  evento_confirmado_por INT NULL, factura_cxp_id INT NULL, evento_id INT NULL, asiento_id INT NULL, reverso_evento_id INT NULL, clave VARCHAR(64) NOT NULL, huella CHAR(64) NOT NULL,
  creado_en DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3), actualizado_en DATETIME(3) NULL DEFAULT NULL ON UPDATE CURRENT_TIMESTAMP(3),
- UNIQUE KEY uq_gop_oper_clave (empresa_id, entidad_id, clave), UNIQUE KEY uq_gop_oper_origen (empresa_id, entidad_id, config_id, origen_ref),
+ UNIQUE KEY uq_gop_oper_clave (empresa_id, entidad_id, clave), UNIQUE KEY uq_gop_oper_origen (empresa_id, origen_clave),
  CONSTRAINT fk_gop_oper_config FOREIGN KEY (empresa_id, entidad_id, config_id) REFERENCES cont_gop_config_lab (empresa_id, entidad_id, id),
  CONSTRAINT ck_gop_oper_estado CHECK (estado IN ('SOLICITADA','AUTORIZADA','EVENTO_CONFIRMADO','CONTABILIZADA','REVERSADA','RECHAZADA')), CONSTRAINT ck_gop_oper_monto CHECK (monto > 0)
 ) ENGINE=InnoDB;

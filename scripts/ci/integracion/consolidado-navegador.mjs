@@ -15,8 +15,6 @@ import { SignJWT } from 'jose';
 if (process.env.CONS_NAV !== 'SI') throw Error('Solo con CONS_NAV=SI contra la base desechable del perfil de CI');
 assert.equal(process.env.GITHUB_ACTIONS, 'true', 'Solo dentro de GitHub Actions (perfil de CI)');
 const insumos = JSON.parse(fs.readFileSync(process.env.CONS_INSUMOS_ARCHIVO, 'utf8'));
-// CIERRE-03: la factura emitida SIN certificar (insumo de recuperación, Q448.00) aparece en la cartera y aún no tiene asiento: es un residuo CONOCIDO y exacto, no un residuo oculto. El reporte la deja como RESIDUO_NO_EXPLICADO (hallazgo reportado); sin ese insumo el residuo esperado sigue siendo 0.00.
-const RES_REC = insumos.rec ? '448.00' : '0.00';
 assert.equal(insumos.db, 'mil_ci_sintetico');
 const PORT = process.env.CONS_NAV_PORT || '3171', BASE = `http://127.0.0.1:${PORT}`, DBPORT = String(process.env.CONS_DB_PORT || '3407');
 const out = process.env.CONS_NAV_OUT || 'artifacts/consolidado-navegador'; fs.mkdirSync(out, { recursive: true });
@@ -233,7 +231,7 @@ try {
   await abrirTab('Cartera vs Mayor', 'Entidad fiscal');
   await page.getByRole('table', { name: 'Cartera frente al Mayor de Clientes' }).waitFor({ timeout: 60000 });
   const cRep = await http(ctxA, 'GET', `/api/empresas/qa/contabilidad/reportes-lab/cartera-mayor?entidad=${E}`);
-  check('cartera vs Mayor: la diferencia por notas sin asiento se muestra y no hay residuo no explicado', cRep.status === 200 && cRep.json.reporte.residuoNoExplicado === RES_REC && ['CONCILIADO', 'DIFERENCIA_POR_NOTAS_SIN_ASIENTO', ...(insumos.rec ? ['RESIDUO_NO_EXPLICADO'] : [])].includes(cRep.json.reporte.estado), cRep.json);
+  check('cartera vs Mayor: la diferencia por notas sin asiento se muestra y no hay residuo no explicado', cRep.status === 200 && cRep.json.reporte.residuoNoExplicado === '0.00' && ['CONCILIADO', 'DIFERENCIA_POR_NOTAS_SIN_ASIENTO', 'DIFERENCIA_EXPLICADA'].includes(cRep.json.reporte.estado) && (!insumos.rec || cRep.json.reporte.facturasSinAsiento.some(f => f.facturaId === insumos.rec.factura)), cRep.json);
   result.montos.carteraMayor = { auxiliar: cRep.json.reporte.auxiliarCartera, mayor: cRep.json.reporte.mayorClientes, diferencia: cRep.json.reporte.diferencia, efectoNotas: cRep.json.reporte.efectoNetoNotas };
   await foto('r03-cartera-vs-mayor');
   // P0-A (MIL-CONSOL-20): cartera CONTABILIZADA (la que cuadra con el Mayor) separada de la exposición comercial pendiente de certificación; lectura, CSV y aislamiento por empresa. Sin escritura.
@@ -1870,7 +1868,7 @@ try {
     const mRev = await mayorCli();
     check('E07: la reversa autorizada asentó su reversa contable una sola vez y restituyó el Mayor de Clientes (Q200.00)', Math.abs(mRev - (m0 - 100 + 200)) < 0.005, { m0, mRev });
     const dc = await http(ctxA, 'GET', `/api/empresas/qa/contabilidad/reportes-lab/cartera-mayor?entidad=${E}`);
-    check('E07: cartera contra Mayor sin residuo no explicado tras las notas asentadas', dc.status === 200 && dc.json.reporte.residuoNoExplicado === RES_REC, dc.json.reporte);
+    check('E07: cartera contra Mayor sin residuo no explicado tras las notas asentadas', dc.status === 200 && dc.json.reporte.residuoNoExplicado === '0.00', dc.json.reporte);
     const rep = await http(c94, 'POST', '/api/empresas/qa/contabilidad/cxc/notas-lab?entidad=' + E, { efectoId: d.efectoRevertirId, autorizacionId: au.json.autorizacionId });
     check('E07: repetir la reversa ya aplicada es idempotente o se rechaza (4xx) sin duplicar asientos', rep.status < 500 && Math.abs((await mayorCli()) - mRev) < 0.005 && (await filas()).length === dRev0.length + 1, rep.status);
     const f4 = await filas(); check('P0-B: la reversa liberó el tope (fila REVIERTE_ACREDITA con los importes originales)', f4.length === dRev0.length + 1 && f4[f4.length - 1] === 'REVIERTE_ACREDITA:178.57/21.43/200.00' && await estado(d.efectoRevertirId) === 'APLICADO', { f4 });
@@ -2294,12 +2292,21 @@ try {
     await pg.getByTestId('gop-crear-config').click(); const fila = pg.getByTestId('gop-config').filter({ hasText: 'NAVGOP' }); await fila.waitFor({ timeout: 60000 });
     check('CIERRE-03 J06: la configuración nueva inicia DESHABILITADA', /DESHABILITADA/.test(await fila.innerText()));
     await fila.getByTestId('gop-habilitar').click(); await pg.getByTestId('gop-config').filter({ hasText: 'NAVGOP' }).getByTestId('gop-deshabilitar').waitFor({ timeout: 60000 });
-    await pg.getByTestId('gop-op-config').selectOption({ label: 'NAVGOP' }); await pg.getByTestId('gop-op-origen').fill('OT-NAV-1'); await pg.getByTestId('gop-op-desc').fill('Orden de mantenimiento sintética'); await pg.getByTestId('gop-op-monto').fill('120.00');
-    await pg.getByTestId('gop-solicitar').click(); const op = pg.getByTestId('gop-operacion').filter({ hasText: 'OT-NAV-1' }); await op.waitFor({ timeout: 60000 });
+    await pg.getByTestId('gop-op-config').selectOption({ label: 'NAVGOP' }); await pg.getByTestId('gop-op-origen-tipo').selectOption('FLOTA_SERVICIO'); await pg.getByTestId('gop-op-origen-id').fill('987654321'); await pg.getByTestId('gop-solicitar').click();
+    await pg.getByText(/no existe en esta empresa/i).first().waitFor({ timeout: 60000 });
+    check('CIERRE-04 P0-B: un documento de origen inexistente en el módulo operativo se rechaza desde la pantalla', await cnt('cont_gop_operacion_lab', "origen_tipo='FLOTA_SERVICIO'") === 0);
+    // documento de origen REAL en el módulo de Flota (servicio con costo): el importe sale del documento
+    const veh = (await qd("INSERT INTO flota_vehiculos (empresa_id, placa) VALUES (1, 'NAV-GOP')"))[0] ?? null;
+    const [vr] = await root.query("SELECT id FROM flota_vehiculos WHERE empresa_id=1 AND placa='NAV-GOP' ORDER BY id DESC LIMIT 1");
+    await qd("INSERT INTO flota_servicios (empresa_id, vehiculo_id, tipo, fecha_servicio, costo) VALUES (1, ?, 'Mantenimiento sintético', '2026-10-12', 120.00)", [vr[0].id]);
+    const [sr] = await root.query("SELECT id FROM flota_servicios WHERE empresa_id=1 AND vehiculo_id=? ORDER BY id DESC LIMIT 1", [vr[0].id]);
+    await pg.getByTestId('gop-op-origen-id').fill(String(sr[0].id));
+    await pg.getByTestId('gop-solicitar').click(); const op = pg.getByTestId('gop-operacion').filter({ hasText: 'FLOTA_SERVICIO' }); await op.waitFor({ timeout: 60000 });
+    check('CIERRE-04 P0-B: el importe de la operación sale del servicio de Flota (120.00), no de un texto escrito', /120\.00/.test(await op.innerText()) && veh !== undefined);
     check('CIERRE-03 J06/Q02: registrar la operación NO genera evento ni asiento', /SOLICITADA/.test(await op.innerText()) && await cnt('cont_asientos') === as0 && await cnt('cont_eventos') === ev0, { as0 });
     await op.getByTestId('gop-autorizar').click();
     await pg.getByText(/segregaci|Quien solicita/i).first().waitFor({ timeout: 60000 });
-    check('CIERRE-03 J06: quien solicita no puede autorizar su propia operación (segregación)', /SOLICITADA/.test(await pg.getByTestId('gop-operacion').filter({ hasText: 'OT-NAV-1' }).innerText()));
+    check('CIERRE-03 J06: quien solicita no puede autorizar su propia operación (segregación)', /SOLICITADA/.test(await pg.getByTestId('gop-operacion').filter({ hasText: 'FLOTA_SERVICIO' }).innerText()));
     check('CIERRE-03 J06: el historial de la configuración y la conciliación con el Mayor son visibles', /concilia/.test(await pg.getByTestId('gop-conciliacion').innerText()) && /CREAR/.test(await pg.getByTestId('gop-historial').innerText()));
     // Q03 combustible: el consumo registrado desde la pantalla queda pendiente de facturar y NO genera asientos
     await pg.getByRole('tab', { name: 'Combustible' }).click({ timeout: 30000 }); await pg.getByTestId('comb-aviso').waitFor({ timeout: 60000 });

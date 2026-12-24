@@ -644,8 +644,8 @@ describe.skipIf(!habilitado)("MIL-CONSOL-01 E: recorridos de negocio sobre el es
     const d = await diferenciaCarteraMayor(1, CA);
     expect(d.porEfecto.length, "E5 dejó efectos de notas en la entidad A").toBeGreaterThan(0);
     expect(d.residuoNoExplicado, JSON.stringify(d)).toBe("0.00");           // TODO el desvío es explicable por los efectos de notas
-    expect(d.estado).toBe(Number(d.efectoNetoNotas) === 0 ? "CONCILIADO" : "DIFERENCIA_POR_NOTAS_SIN_ASIENTO");
-    expect(Number(d.diferencia)).toBeCloseTo(Number(d.efectoNetoNotas), 2);
+    expect(d.estado).toBe(Number(d.exposicionSinAsiento) !== 0 ? "DIFERENCIA_EXPLICADA" : Number(d.efectoNetoNotas) === 0 ? "CONCILIADO" : "DIFERENCIA_POR_NOTAS_SIN_ASIENTO");
+    expect(Number(d.diferencia)).toBeCloseTo(Number(d.efectoNetoNotas) + Number(d.exposicionSinAsiento), 2);
     expect(Number(d.mayorClientes)).toBeCloseTo(await saldo(A, "1201"), 2);
     // Solo lectura: nada cambió y la política sigue sin habilitar la contabilización
     expect(await conteo("cont_asientos", "1=1")).toBe(asientos0); expect(await conteo("cont_eventos", "1=1")).toBe(eventos0); expect(await conteo("cxc_efectos_nota_lab", "1=1")).toBe(efectos0);
@@ -5050,6 +5050,36 @@ describe.skipIf(!habilitado)("MIL-CONSOL-01 E: recorridos de negocio sobre el es
     }
   }, 120000);
 
+  it("P0-A (MIL-ACEL-CIERRE-04): la factura pendiente de certificación se explica por evidencia persistida (sin importes fijos) y tras recuperarla no queda residuo; concurrencia, idempotencia y aislamiento", async () => {
+    const { recuperarFacturaPendienteLab } = await import("@/lib/facturacion/recuperacion-certificacion-lab");
+    const { conciliacionCarteraContable } = await import("@/lib/contabilidad/cxc/conciliacion-cartera-contable-lab");
+    const emitir = async (precio: number) => { const fr = await facturaCertificada("2026-10-21", precio, false, true); const em = await emitirFactura(actorCobro, fr, { numeroFactura: `F-C4-${++nFac}` }); expect(em.ok, JSON.stringify(em)).toBe(true); return fr; };
+    const d0 = await diferenciaCarteraMayor(1, CA);
+    const f1 = await emitir(250), f2 = await emitir(125);
+    const as0 = await conteo("cont_asientos", "empresa_id=1 AND entidad_id=10"), ev0 = await conteo("cont_eventos", "empresa_id=1 AND entidad_id=10");
+    const d1 = await diferenciaCarteraMayor(1, CA);
+    // las dos facturas se identifican por su clase persistida; el importe sale de la factura (no de una constante) y el residuo sigue en cero
+    const ids = d1.facturasSinAsiento.map(x => x.facturaId); expect(ids).toEqual(expect.arrayContaining([f1, f2]));
+    expect(d1.facturasSinAsiento.filter(x => [f1, f2].includes(x.facturaId)).every(x => x.clase === "PENDIENTE_CERTIFICACION")).toBe(true);
+    expect(+(Number(d1.exposicionSinAsiento) - Number(d0.exposicionSinAsiento)).toFixed(2)).toBe(+(250 * 1.12 + 125 * 1.12).toFixed(2));
+    expect(d1.residuoNoExplicado, JSON.stringify(d1)).toBe("0.00"); expect(d1.estado).toBe("DIFERENCIA_EXPLICADA");
+    expect(await conteo("cont_asientos", "empresa_id=1 AND entidad_id=10")).toBe(as0); expect(await conteo("cont_eventos", "empresa_id=1 AND entidad_id=10")).toBe(ev0);   // el reporte no asienta nada
+    expect((await conciliacionCarteraContable(1, CA)).residuoNoExplicado).toBe("0.00");   // el reporte contable estricto no incluye pendientes y cuadra
+    // otra entidad no ve estas facturas
+    expect((await diferenciaCarteraMayor(1, CB)).facturasSinAsiento.some(x => [f1, f2].includes(x.facturaId))).toBe(false);
+    // recuperación por el puerto existente; concurrente e idempotente por clave
+    const kr = "c04-rec-" + Math.random().toString(16).slice(2, 14);
+    const rs = await Promise.allSettled([recuperarFacturaPendienteLab(actorCobro, f1, fel() as never, kr), recuperarFacturaPendienteLab(actorCobro, f1, fel() as never, kr)]);
+    expect(rs.some(x => x.status === "fulfilled")).toBe(true);
+    expect(await conteo("cont_eventos", `factura_id=${f1} AND tipo_evento='FACTURA_EMITIDA'`)).toBe(1);
+    await recuperarFacturaPendienteLab(actorCobro, f2, fel() as never, "c04-rec-" + Math.random().toString(16).slice(2, 14));
+    const d2 = await diferenciaCarteraMayor(1, CA);
+    expect(d2.facturasSinAsiento.some(x => [f1, f2].includes(x.facturaId))).toBe(false);
+    expect(d2.residuoNoExplicado, JSON.stringify(d2)).toBe("0.00"); expect(Number(d2.exposicionSinAsiento)).toBeCloseTo(Number(d0.exposicionSinAsiento), 2);
+    expect(await conteo("cont_eventos", "empresa_id=1 AND entidad_id=10")).toBe(ev0 + 2);   // un evento por factura recuperada, ninguno ficticio
+    expect((await conciliacionCarteraContable(1, CA)).residuoNoExplicado).toBe("0.00");
+  }, 120000);
+
   it("J06/Q02/Q06 (MIL-ACEL-CIERRE-03): gastos operativos configurables TMS/Flota/Compras/Reciclaje/Tarimas — operación → autorización → evento económico → asiento → Mayor → reversión, con idempotencia, concurrencia, rollback, duplicidad con CxP y aislamiento", async () => {
     const G = await import("@/lib/contabilidad/gastos-operativos/gastos-op-lab");
     const CA93g = { entidadId: 10, usuarioId: 93, admin: false }, CA92g = { entidadId: 10, usuarioId: 92, admin: false };
@@ -5057,6 +5087,7 @@ describe.skipIf(!habilitado)("MIL-CONSOL-01 E: recorridos de negocio sobre el es
     const gasto = await cc(A, "5101"); let obl = (await q("SELECT id FROM cont_cuentas WHERE empresa_id=1 AND entidad_id=10 AND codigo='2401'"))[0]?.id;
     if (!obl) obl = Number((await b.pool.query<ResultSetHeader>("INSERT INTO cont_cuentas(empresa_id,entidad_id,codigo,nombre,tipo) VALUES (1,10,'2401','Obligaciones operativas (sintética)','Pasivo')"))[0].insertId);
     await guardarClasificacion(1, "t", CA, [{ cuentaId: Number(obl), grupo: "PASIVO", seccion: "Operación" }]);
+    const tg = async (m: string) => { const [r] = await b.pool.query<ResultSetHeader>("INSERT INTO tms_gastos_operativos (empresa_id, fecha_solicitud, categoria, descripcion, monto) VALUES (1,'2026-10-12','Combustible','Gasto sintético',?)", [m]); return { origenTipo: "TMS_GASTO", origenId: Number(r.insertId) }; };
     const base = { modulo: "TMS", categoria: "Combustible", momento: "EJECUCION", rolDebe: "GASTOS_OPERATIVOS", rolHaber: "OBLIGACIONES_OPERATIVAS", vigenteDesde: "2026-10-01", vigenteHasta: "2026-12-31", requiereAutorizacion: true };
     const as0 = await conteo("cont_asientos", "empresa_id=1 AND entidad_id=10"), ev0 = await conteo("cont_eventos", "empresa_id=1 AND entidad_id=10");
     // 1. configuración: sin permiso no, deshabilitada por defecto, habilitar solo con roles acreditados
@@ -5068,15 +5099,16 @@ describe.skipIf(!habilitado)("MIL-CONSOL-01 E: recorridos de negocio sobre el es
     await expect(G.crearConfigGopLab(1, CA, { ...base, codigo: "COMB_TMS" })).rejects.toMatchObject({ codigo: "CODIGO_DUPLICADO" });
     await expect(G.cambiarEstadoConfigGopLab(1, CA, { configId: cfg.id, accion: "HABILITAR", version: 1 })).rejects.toMatchObject({ codigo: "ROL_SIN_CUENTA" });   // el rol no tiene cuenta: no acreditada
     await configurarRol(1, CA, "OBLIGACIONES_OPERATIVAS", Number(obl));
-    await expect(G.solicitarOperacionGopLab(1, CA, { configId: cfg.id, origenRef: "VALE-1", descripcion: "Vale sintético", monto: "250.00", clave: "gop-clave-0001" })).rejects.toMatchObject({ codigo: "CONFIG_DESHABILITADA" });   // sin configuración acreditada la operación sigue deshabilitada
+    const g0o = await tg("250.00"); await expect(G.solicitarOperacionGopLab(1, CA, { configId: cfg.id, ...g0o, descripcion: "Vale sintético", clave: "gop-clave-0001" })).rejects.toMatchObject({ codigo: "CONFIG_DESHABILITADA" });   // sin configuración acreditada la operación sigue deshabilitada
     expect(await G.cambiarEstadoConfigGopLab(1, CA, { configId: cfg.id, accion: "HABILITAR", version: 1 })).toMatchObject({ estado: "HABILITADA" });
     await expect(G.editarConfigGopLab(1, CA, { ...base, codigo: "COMB_TMS", configId: cfg.id, version: 2 })).rejects.toMatchObject({ codigo: "CONFIG_HABILITADA" });
     // 2. la solicitud NO genera partidas
-    const sol = await G.solicitarOperacionGopLab(1, CA, { configId: cfg.id, origenRef: "VALE-1", descripcion: "Vale sintético", monto: "250.00", clave: "gop-clave-0001" });
+    const g1o = await tg("250.00"), sol = await G.solicitarOperacionGopLab(1, CA, { configId: cfg.id, ...g1o, descripcion: "Vale sintético", clave: "gop-clave-0001" });
     expect(sol.repetido).toBe(false); expect(await conteo("cont_asientos", "empresa_id=1 AND entidad_id=10")).toBe(as0); expect(await conteo("cont_eventos", "empresa_id=1 AND entidad_id=10")).toBe(ev0);
-    expect((await G.solicitarOperacionGopLab(1, CA, { configId: cfg.id, origenRef: "VALE-1", descripcion: "Vale sintético", monto: "250.00", clave: "gop-clave-0001" })).repetido).toBe(true);
-    await expect(G.solicitarOperacionGopLab(1, CA, { configId: cfg.id, origenRef: "VALE-1", descripcion: "Vale sintético", monto: "251.00", clave: "gop-clave-0001" })).rejects.toMatchObject({ codigo: "CLAVE_REUTILIZADA" });
-    await expect(G.solicitarOperacionGopLab(1, CA, { configId: cfg.id, origenRef: "VALE-1", descripcion: "Otro intento", monto: "250.00", clave: "gop-clave-0002" })).rejects.toMatchObject({ codigo: "ORIGEN_DUPLICADO" });
+    expect((await G.solicitarOperacionGopLab(1, CA, { configId: cfg.id, ...g1o, descripcion: "Vale sintético", clave: "gop-clave-0001" })).repetido).toBe(true);
+    await expect(G.solicitarOperacionGopLab(1, CA, { configId: cfg.id, ...g1o, descripcion: "Otra descripción", clave: "gop-clave-0001" })).rejects.toMatchObject({ codigo: "CLAVE_REUTILIZADA" });
+    await expect(G.solicitarOperacionGopLab(1, CA, { configId: cfg.id, ...g1o, monto: "251.00", clave: "gop-clave-0010" })).rejects.toMatchObject({ codigo: "MONTO_NO_COINCIDE" });   // el importe sale del documento de origen
+    await expect(G.solicitarOperacionGopLab(1, CA, { configId: cfg.id, ...g1o, descripcion: "Otro intento", clave: "gop-clave-0002" })).rejects.toMatchObject({ codigo: "ORIGEN_DUPLICADO" });
     // 3. autorización independiente y evento económico confirmado
     await expect(G.confirmarEventoGopLab(1, CA, { operacionId: sol.operacionId, fechaEvento: "2026-10-12" })).rejects.toMatchObject({ codigo: "ESTADO_INVALIDO" });   // falta autorización
     await expect(G.contabilizarOperacionGopLab(1, CA, { operacionId: sol.operacionId })).rejects.toMatchObject({ codigo: "NO_ES_HECHO_ECONOMICO" });
@@ -5093,7 +5125,7 @@ describe.skipIf(!habilitado)("MIL-CONSOL-01 E: recorridos de negocio sobre el es
     expect(await conteo("cont_asientos", "empresa_id=1 AND entidad_id=10")).toBe(as0 + 1); expect(await conteo("cont_eventos", "empresa_id=1 AND entidad_id=10 AND origen_tipo='GASTO_OP_LAB'")).toBe(1);
     expect(await saldo(A, "5101")).toBe(g0 + 250); expect(await saldo(A, "2401")).toBe(o0 - 250);
     // 5. rollback: período cerrado → no queda evento ni asiento y la operación sigue EVENTO_CONFIRMADO
-    const sol2 = await G.solicitarOperacionGopLab(1, CA, { configId: cfg.id, origenRef: "VALE-2", descripcion: "Vale en período cerrado", monto: "80.00", clave: "gop-clave-0003" });
+    const sol2 = await G.solicitarOperacionGopLab(1, CA, { configId: cfg.id, ...(await tg("80.00")), descripcion: "Vale en período cerrado", clave: "gop-clave-0003" });
     await G.autorizarOperacionGopLab(1, CA92g, { operacionId: sol2.operacionId, decision: "AUTORIZAR" });
     await b.pool.query("UPDATE cont_gop_config_lab SET vigente_desde='2026-01-01' WHERE id=?", [cfg.id]);   // (solo laboratorio) amplía la vigencia para probar el período cerrado de noviembre
     await G.confirmarEventoGopLab(1, CA, { operacionId: sol2.operacionId, fechaEvento: "2026-11-10" });
@@ -5103,19 +5135,29 @@ describe.skipIf(!habilitado)("MIL-CONSOL-01 E: recorridos de negocio sobre el es
     // 6. duplicidad con Compras/CxP: una factura ya contabilizada en CxP no se reconoce otra vez como gasto operativo
     const fx = await registrarFactura(1, 10, actor, { proveedorId: 5, serie: "GOP", numero: "7001", fechaDocumento: "2026-10-05", fechaVencimiento: "2026-11-05", baseNeto: "89.29", ivaMonto: "10.71" });
     await registrarMonedaFacturaCxpLab(1, 10, actor, fx.factura.id, "GTQ"); await contabilizarObligacionCxp(1, CA, { facturaId: fx.factura.id, sinRecepcion: true });
-    const sol3 = await G.solicitarOperacionGopLab(1, CA, { configId: cfg.id, origenRef: "VALE-3", descripcion: "Gasto ya facturado en CxP", monto: "100.00", facturaCxpId: fx.factura.id, clave: "gop-clave-0004" });
+    const sol3 = await G.solicitarOperacionGopLab(1, CA, { configId: cfg.id, ...(await tg("100.00")), descripcion: "Gasto ya facturado en CxP", facturaCxpId: fx.factura.id, clave: "gop-clave-0004" });
     await G.autorizarOperacionGopLab(1, CA92g, { operacionId: sol3.operacionId, decision: "AUTORIZAR" }); await G.confirmarEventoGopLab(1, CA, { operacionId: sol3.operacionId, fechaEvento: "2026-10-13" });
     const as2 = await conteo("cont_asientos", "empresa_id=1 AND entidad_id=10");
     await expect(G.contabilizarOperacionGopLab(1, CA, { operacionId: sol3.operacionId })).rejects.toMatchObject({ codigo: "DUPLICA_COMPRAS_CXP" });
     expect(await conteo("cont_asientos", "empresa_id=1 AND entidad_id=10")).toBe(as2);
-    await expect(G.solicitarOperacionGopLab(1, CA, { configId: cfg.id, origenRef: "VALE-4", descripcion: "Factura inexistente", monto: "5.00", facturaCxpId: 99999999, clave: "gop-clave-0005" })).rejects.toMatchObject({ codigo: "FACTURA_CXP_NO_ENCONTRADA" });
+    await expect(G.solicitarOperacionGopLab(1, CA, { configId: cfg.id, ...(await tg("5.00")), descripcion: "Factura inexistente", facturaCxpId: 99999999, clave: "gop-clave-0005" })).rejects.toMatchObject({ codigo: "FACTURA_CXP_NO_ENCONTRADA" });
     // 7. Q06: las demás configuraciones usan el mismo mecanismo (módulos Compras, Reciclaje, Tarimas, Flota)
+    const [vh] = await b.pool.query<ResultSetHeader>("INSERT INTO flota_vehiculos (empresa_id, placa) VALUES (1, 'GOP-001')"); const [sv] = await b.pool.query<ResultSetHeader>("INSERT INTO flota_servicios (empresa_id, vehiculo_id, tipo, fecha_servicio, costo) VALUES (1, ?, 'Mantenimiento sintético', '2026-10-14', 60.00)", [vh.insertId]);
+    const [rq] = await b.pool.query<ResultSetHeader>("INSERT INTO compras_requerimientos (empresa_id, codigo, fecha_requerimiento, estado, total) VALUES (1, 'GOP-REQ-1', '2026-10-14', 'Autorizada', 60.00)");
+    const origenes: Record<string, { origenTipo: string; origenId: number }> = { FLOTA: { origenTipo: "FLOTA_SERVICIO", origenId: Number(sv.insertId) }, COMPRAS: { origenTipo: "COMPRAS_REQ", origenId: Number(rq.insertId) } };
     for (const [codigo, modulo, momento] of [["MANT_FLOTA", "FLOTA", "LIQUIDACION"], ["COMPRA_REC", "RECICLAJE", "RECEPCION"], ["COMPRA_TAR", "TARIMAS", "RECEPCION"], ["COMPRA_GEN", "COMPRAS", "RECEPCION"]] as const) {
       const k = await G.crearConfigGopLab(1, CA, { ...base, codigo, modulo, momento, categoria: `Cat ${modulo}` }); await G.cambiarEstadoConfigGopLab(1, CA, { configId: k.id, accion: "HABILITAR", version: 1 });
-      const so = await G.solicitarOperacionGopLab(1, CA, { configId: k.id, origenRef: `DOC-${codigo}`, descripcion: `Documento ${modulo}`, monto: "60.00", clave: `gop-${codigo.toLowerCase()}-0001` });
+      if (!origenes[modulo]) {   // limitación documentada: Reciclaje y Tarimas no tienen estructura operativa con importe; no se acepta un monto escrito a mano
+        await expect(G.solicitarOperacionGopLab(1, CA, { configId: k.id, origenRef: `DOC-${codigo}`, descripcion: `Documento ${modulo}`, monto: "60.00", clave: `gop-${codigo.toLowerCase()}-0001` })).rejects.toMatchObject({ codigo: "ORIGEN_REAL_REQUERIDO" });
+        await expect(G.solicitarOperacionGopLab(1, CA, { configId: k.id, origenTipo: "TMS_GASTO", origenId: 1, clave: `gop-${codigo.toLowerCase()}-0002` })).rejects.toMatchObject({ codigo: "ORIGEN_SIN_ESTRUCTURA" });
+        continue;
+      }
+      const so = await G.solicitarOperacionGopLab(1, CA, { configId: k.id, ...origenes[modulo], clave: `gop-${codigo.toLowerCase()}-0001` });
+      await expect(G.solicitarOperacionGopLab(1, CA, { configId: cfg.id, ...origenes[modulo], clave: `gop-${codigo.toLowerCase()}-0002` })).rejects.toMatchObject({ codigo: "ORIGEN_NO_PERMITIDO" });
       await G.autorizarOperacionGopLab(1, CA92g, { operacionId: so.operacionId, decision: "AUTORIZAR" }); await G.confirmarEventoGopLab(1, CA, { operacionId: so.operacionId, fechaEvento: "2026-10-14" });
       expect((await G.contabilizarOperacionGopLab(1, CA, { operacionId: so.operacionId })).reutilizado).toBe(false);
     }
+    await expect(G.solicitarOperacionGopLab(1, CA, { configId: cfg.id, origenTipo: "TMS_GASTO", origenId: 987654321, clave: "gop-clave-0020" })).rejects.toMatchObject({ codigo: "ORIGEN_NO_ENCONTRADO" });   // el origen se valida contra el módulo, no contra texto
     // 8. reversión: contra-asiento exacto, una vez; no se recontabiliza
     const g1 = await saldo(A, "5101");
     await expect(G.reversarOperacionGopLab(1, CA, { operacionId: sol.operacionId, fecha: "2026-10-20", motivo: "x" })).rejects.toMatchObject({ codigo: "CAMPO_INVALIDO" });
@@ -5130,7 +5172,7 @@ describe.skipIf(!habilitado)("MIL-CONSOL-01 E: recorridos de negocio sobre el es
     await expect(G.cambiarEstadoConfigGopLab(1, CA, { configId: cfg.id, accion: "DESHABILITAR", version: 99, motivo: "Cierre de prueba" })).rejects.toMatchObject({ codigo: "VERSION_DESACTUALIZADA" });
     const ver = (await q("SELECT version FROM cont_gop_config_lab WHERE id=?", [cfg.id]))[0].version;
     await G.cambiarEstadoConfigGopLab(1, CA, { configId: cfg.id, accion: "DESHABILITAR", version: Number(ver), motivo: "Cierre de prueba" });
-    await expect(G.solicitarOperacionGopLab(1, CA, { configId: cfg.id, origenRef: "VALE-9", descripcion: "Tras deshabilitar", monto: "1.00", clave: "gop-clave-0009" })).rejects.toMatchObject({ codigo: "CONFIG_DESHABILITADA" });
+    await expect(G.solicitarOperacionGopLab(1, CA, { configId: cfg.id, ...(await tg("1.00")), descripcion: "Tras deshabilitar", clave: "gop-clave-0009" })).rejects.toMatchObject({ codigo: "CONFIG_DESHABILITADA" });
     await expect(b.pool.query("DELETE FROM cont_gop_config_lab WHERE id=?", [cfg.id])).rejects.toBeTruthy(); await expect(b.pool.query("UPDATE cont_gop_hist_lab SET accion='X' WHERE id>0")).rejects.toBeTruthy();
     // 10. aislamiento
     expect((await G.listarGopLab(1, CBx2())).configuraciones).toHaveLength(0);
@@ -5138,6 +5180,60 @@ describe.skipIf(!habilitado)("MIL-CONSOL-01 E: recorridos de negocio sobre el es
     await expect(G.contabilizarOperacionGopLab(1, CBx2(), { operacionId: sol3.operacionId })).rejects.toMatchObject({ codigo: "OPERACION_NO_ENCONTRADA" });
     await expect(G.contabilizarOperacionGopLab(2, CO, { operacionId: sol3.operacionId })).rejects.toBeTruthy();
     function CBx2() { return { entidadId: 11, usuarioId: 91, admin: false }; }
+  }, 120000);
+
+  it("P0-B (MIL-ACEL-CIERRE-04): gastos operativos — origen validado contra el módulo, sin duplicidad entre configuraciones/versiones, protección bidireccional con CxP (ambos órdenes y concurrencia), regla ligada a la versión y trazabilidad hasta el Mayor", async () => {
+    const G = await import("@/lib/contabilidad/gastos-operativos/gastos-op-lab");
+    const CA92g = { entidadId: 10, usuarioId: 92, admin: false };
+    const tg = async (m: string) => { const [r] = await b.pool.query<ResultSetHeader>("INSERT INTO tms_gastos_operativos (empresa_id, fecha_solicitud, categoria, descripcion, monto) VALUES (1,'2026-10-15','Peaje','Gasto sintético C04',?)", [m]); return { origenTipo: "TMS_GASTO", origenId: Number(r.insertId) }; };
+    const base = { modulo: "TMS", categoria: "Peajes", momento: "EJECUCION", rolDebe: "GASTOS_OPERATIVOS", rolHaber: "OBLIGACIONES_OPERATIVAS", vigenteDesde: "2026-10-01", vigenteHasta: "2026-12-31", requiereAutorizacion: true };
+    const nueva = async (codigo: string) => { const k = await G.crearConfigGopLab(1, CA, { ...base, codigo }); await G.cambiarEstadoConfigGopLab(1, CA, { configId: k.id, accion: "HABILITAR", version: 1 }); return k.id as number; };
+    const fx = async (num: string, base0: string, iva: string) => { const f = await registrarFactura(1, 10, actor, { proveedorId: 5, serie: "GOP4", numero: num, fechaDocumento: "2026-10-16", fechaVencimiento: "2026-11-16", baseNeto: base0, ivaMonto: iva }); await registrarMonedaFacturaCxpLab(1, 10, actor, f.factura.id, "GTQ"); return f.factura.id as number; };
+    const ciclo = async (cid: number, o: Record<string, unknown>, k: string, fecha = "2026-10-16") => { const so = await G.solicitarOperacionGopLab(1, CA, { configId: cid, ...o, clave: k }); await G.autorizarOperacionGopLab(1, CA92g, { operacionId: so.operacionId, decision: "AUTORIZAR" }); await G.confirmarEventoGopLab(1, CA, { operacionId: so.operacionId, fechaEvento: fecha }); return so.operacionId as number; };
+    const reconocimientos = (fid: number, opId: number) => conteo("cont_eventos", `empresa_id=1 AND entidad_id=10 AND reverso_de_id IS NULL AND NOT EXISTS (SELECT 1 FROM cont_eventos rv WHERE rv.empresa_id=1 AND rv.entidad_id=10 AND rv.reverso_de_id=cont_eventos.id) AND ((origen_tipo='CXP_FACTURA' AND origen_id=${fid} AND tipo_evento LIKE 'CXP_OBLIGACION%') OR (origen_tipo='GASTO_OP_LAB' AND origen_id=${opId}))`);
+    const c1 = await nueva("C04_A"), c2 = await nueva("C04_B");
+    // 1. identidad y duplicidad entre configuraciones/versiones: un documento de origen = un gasto operativo
+    const o1 = await tg("90.00"); const op1 = await ciclo(c1, o1, "c04-clave-0001");
+    await expect(G.solicitarOperacionGopLab(1, CA, { configId: c2, ...o1, clave: "c04-clave-0002" })).rejects.toMatchObject({ codigo: "ORIGEN_DUPLICADO" });   // otra configuración
+    await expect(G.solicitarOperacionGopLab(1, CA, { configId: c1, ...o1, clave: "c04-clave-0003" })).rejects.toMatchObject({ codigo: "ORIGEN_DUPLICADO" });   // misma configuración
+    const [{ n: nOps }] = (await q("SELECT COUNT(*) n FROM cont_gop_operacion_lab WHERE empresa_id=1 AND origen_clave=?", [`TMS_GASTO:${o1.origenId}`])) as { n: number }[]; expect(Number(nOps)).toBe(1);
+    // 2. regla ligada a la versión: tras deshabilitar y habilitar de nuevo, la operación de la versión anterior no se contabiliza con la regla nueva
+    const tipo1 = (await q("SELECT tipo_evento t FROM cont_gop_operacion_lab WHERE id=?", [op1]))[0].t as string;
+    let ver = Number((await q("SELECT version v FROM cont_gop_config_lab WHERE id=?", [c1]))[0].v);
+    await G.cambiarEstadoConfigGopLab(1, CA, { configId: c1, accion: "DESHABILITAR", version: ver, motivo: "Cambio de versión de prueba" });
+    await expect(G.contabilizarOperacionGopLab(1, CA, { operacionId: op1 })).rejects.toMatchObject({ codigo: "CONFIG_DESHABILITADA" });
+    ver = Number((await q("SELECT version v FROM cont_gop_config_lab WHERE id=?", [c1]))[0].v);
+    await G.cambiarEstadoConfigGopLab(1, CA, { configId: c1, accion: "HABILITAR", version: ver });
+    const tipo2 = (await q("SELECT tipo_evento t FROM cont_gop_config_lab WHERE id=?", [c1]))[0].t as string; expect(tipo2).not.toBe(tipo1);
+    await expect(G.contabilizarOperacionGopLab(1, CA, { operacionId: op1 })).rejects.toMatchObject({ codigo: "CONFIG_VERSION_OBSOLETA" });
+    expect(Number((await q("SELECT habilitada h FROM cont_op_habilitadas WHERE empresa_id=1 AND entidad_id=10 AND tipo_evento=?", [tipo1]))[0].h)).toBe(0);
+    await G.autorizarOperacionGopLab(1, CA92g, { operacionId: op1, decision: "RECHAZAR", motivo: "Versión de configuración obsoleta" });   // libera el origen
+    const op1b = await ciclo(c1, o1, "c04-clave-0004");   // misma documentación, bajo la versión vigente
+    const e1 = await G.contabilizarOperacionGopLab(1, CA, { operacionId: op1b });
+    // 3. trazabilidad hasta el Mayor: evento → regla de la versión → asiento → cuentas; la reversa restituye el Mayor
+    const ev = (await q("SELECT e.regla_id, e.asiento_id, r.tipo_evento tr FROM cont_eventos e JOIN cont_reglas r ON r.id=e.regla_id WHERE e.id=?", [e1.eventoId]))[0];
+    expect(ev.tr).toBe(tipo2); expect(Number(ev.asiento_id)).toBe(e1.asientoId);
+    const det = await q("SELECT c.codigo, d.debe, d.haber FROM cont_asiento_detalle d JOIN cont_cuentas c ON c.id=d.cuenta_id WHERE d.asiento_id=? ORDER BY d.id", [e1.asientoId]);
+    expect(det.map(x => [x.codigo, Number(x.debe), Number(x.haber)])).toEqual([["5101", 90, 0], ["2401", 0, 90]]);
+    const m0 = await saldo(A, "5101"); await G.reversarOperacionGopLab(1, CA, { operacionId: op1b, fecha: "2026-10-20", motivo: "Reverso de trazabilidad" }); expect(await saldo(A, "5101")).toBe(m0 - 90);
+    // 4. CxP primero → el gasto operativo declarado no se contabiliza
+    const fA = await fx("9001", "89.29", "10.71"); await contabilizarObligacionCxp(1, CA, { facturaId: fA, sinRecepcion: true });
+    const opA = await ciclo(c2, { ...(await tg("100.00")), facturaCxpId: fA }, "c04-clave-0005");
+    await expect(G.contabilizarOperacionGopLab(1, CA, { operacionId: opA })).rejects.toMatchObject({ codigo: "DUPLICA_COMPRAS_CXP" });
+    expect(await reconocimientos(fA, opA)).toBe(1);
+    // 5. gasto operativo primero → CxP no contabiliza la obligación; tras reversar el gasto, CxP sí (un solo reconocimiento a la vez)
+    const fB = await fx("9002", "89.29", "10.71"); const opB = await ciclo(c2, { ...(await tg("100.00")), facturaCxpId: fB }, "c04-clave-0006");
+    await G.contabilizarOperacionGopLab(1, CA, { operacionId: opB }); expect(await reconocimientos(fB, opB)).toBe(1);
+    await expect(contabilizarObligacionCxp(1, CA, { facturaId: fB, sinRecepcion: true })).rejects.toMatchObject({ codigo: "DUPLICA_GASTO_OPERATIVO" });
+    expect(await reconocimientos(fB, opB)).toBe(1);
+    await G.reversarOperacionGopLab(1, CA, { operacionId: opB, fecha: "2026-10-21", motivo: "Se reconocerá por CxP" });
+    expect(await reconocimientos(fB, opB)).toBe(0); await contabilizarObligacionCxp(1, CA, { facturaId: fB, sinRecepcion: true }); expect(await reconocimientos(fB, opB)).toBe(1);
+    // 6. ejecución concurrente de ambos escritores: exactamente un reconocimiento
+    const fC = await fx("9003", "89.29", "10.71"); const opC = await ciclo(c2, { ...(await tg("100.00")), facturaCxpId: fC }, "c04-clave-0007");
+    const rs = await Promise.allSettled([G.contabilizarOperacionGopLab(1, CA, { operacionId: opC }), contabilizarObligacionCxp(1, CA, { facturaId: fC, sinRecepcion: true })]);
+    expect(rs.filter(x => x.status === "fulfilled")).toHaveLength(1); expect(await reconocimientos(fC, opC)).toBe(1);
+    // 7. aislamiento: otra entidad no ve ni contabiliza la operación
+    await expect(G.contabilizarOperacionGopLab(1, { entidadId: 11, usuarioId: 91, admin: false }, { operacionId: opC })).rejects.toMatchObject({ codigo: "OPERACION_NO_ENCONTRADA" });
   }, 120000);
 
   it("Q03 (MIL-ACEL-CIERRE-03): conciliación de combustible consumo ↔ factura ↔ obligación ↔ pago, sin gasto duplicado", async () => {

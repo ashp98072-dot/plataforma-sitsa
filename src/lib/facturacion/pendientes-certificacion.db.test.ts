@@ -446,6 +446,12 @@ describe.skipIf(!habilitado)("MIL-CONSOL-20 P0-A: pendientes de certificación, 
       expect(await conteo("cont_eventos", "factura_id=? AND tipo_evento='FACTURA_EMITIDA'", [f.facturaId])).toBe(1);
       expect(+(await mayor() - antesMayor).toFixed(2)).toBe(1120);
       expect((await conc()).residuoNoExplicado).toBe("0.00");
+      // concurrencia: dos recuperaciones simultáneas de otra factura pendiente (misma clave) → un solo evento y un solo asiento
+      const g = await facturaEmitida("2026-12-19", false), kg = clv("cc").slice(0, 30), eventos0 = await conteo("cont_eventos", "tipo_evento='FACTURA_EMITIDA'");
+      const rs = await Promise.allSettled([recuperarCertificacionLab(empresa, ambito, { facturaId: g.facturaId, clave: kg }), recuperarCertificacionLab(empresa, ambito, { facturaId: g.facturaId, clave: kg })]);
+      expect(rs.filter(x => x.status === "fulfilled").length).toBeGreaterThanOrEqual(1);
+      expect(await conteo("cont_eventos", "tipo_evento='FACTURA_EMITIDA'")).toBe(eventos0 + 1); expect(await conteo("cont_eventos", "factura_id=? AND tipo_evento='FACTURA_EMITIDA'", [g.facturaId])).toBe(1);
+      expect((await conc()).residuoNoExplicado).toBe("0.00");
     } finally { registrarServicioRecuperacionCertificacion(null); }
   });
 });
