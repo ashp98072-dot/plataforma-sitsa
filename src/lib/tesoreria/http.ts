@@ -9,7 +9,7 @@ import { ErrorTes } from "./errores";
 import { actualizarCuentaBancaria, crearCuentaBancaria, listarCuentasBancarias } from "./cuentas";
 import { anularNumero, cambiarEstadoChequera, consumirNumero, crearChequera, inutilizarNumero, listarChequeras, listarEventos, listarNumeros } from "./chequeras";
 import { guardarPolitica, obtenerPolitica } from "./politica";
-import { anularDesembolso, autorizarDesembolso, crearDesembolso, devolverDesembolso, emitirTransferencia, listarDesembolsos, obtenerDesembolso, solicitarDesembolso } from "./desembolsos";
+import { anularDesembolso, autorizarDesembolso, huellaDesembolsoParaAutorizar, crearDesembolso, devolverDesembolso, emitirTransferencia, listarDesembolsos, obtenerDesembolso, solicitarDesembolso } from "./desembolsos";
 import { anularCheque, emitirCheque, entregarCheque, imprimirCheque, listarCheques } from "./cheques";
 import { conciliarAutomatico, conciliarManual, deshacerConciliacion, importarExtracto, listarExtractos, listarLineas, obtenerExtracto, resumenConciliacion } from "./conciliacion";
 import { conciliacionesIngresoDeExtracto, conciliarIngresoManual, conciliarIngresosAutomatico, deshacerConciliacionIngreso, historialConciliacionesIngreso, listarIngresos } from "./conciliacion-ingresos";
@@ -103,8 +103,9 @@ export const crearDesembolsoHttp = (req: Request, slug: string) => proteger(req,
 export const obtenerDesembolsoHttp = (req: Request, slug: string, id: string) => proteger(req, slug, "tes_desembolsos", "ver", async c => json({ desembolso: await obtenerDesembolso(amb(c), entero(id, "Desembolso")) }));
 export const solicitarDesembolsoHttp = (req: Request, slug: string, id: string) => proteger(req, slug, "tes_desembolsos", "editar", async c => json({ desembolso: await solicitarDesembolso(amb(c), c.actor, entero(id, "Desembolso"), await cuerpo(req)) }));
 export const devolverDesembolsoHttp = (req: Request, slug: string, id: string) => proteger(req, slug, "tes_autorizar", "editar", async c => json({ desembolso: await devolverDesembolso(amb(c), c.actor, entero(id, "Desembolso"), await cuerpo(req)) }));
-export const autorizarDesembolsoHttp = (req: Request, slug: string, id: string) => proteger(req, slug, "tes_autorizar", "editar", async c => json({ desembolso: await autorizarDesembolso(amb(c), c.actor, entero(id, "Desembolso"), await cuerpo(req)) }));
-export const anularDesembolsoHttp = (req: Request, slug: string, id: string) => proteger(req, slug, "tes_desembolsos", "editar", async c => json({ desembolso: await anularDesembolso(amb(c), c.actor, entero(id, "Desembolso"), await cuerpo(req)) }));
+export const autorizarDesembolsoHttp = (req: Request, slug: string, id: string) => proteger(req, slug, "tes_autorizar", "editar", async c => json({ desembolso: await autorizarDesembolso(amb(c), c.actor, entero(id, "Desembolso"), { ...(await cuerpo(req)), aplicarPoliticaAut: true }) }));
+export const huellaDesembolsoHttp = (req: Request, slug: string, id: string) => proteger(req, slug, "tes_autorizar", "editar", async c => { const b = await cuerpo(req); return json(await huellaDesembolsoParaAutorizar(amb(c), entero(id, "Desembolso"), String(b.accion ?? ""), b.motivo)); });
+export const anularDesembolsoHttp = (req: Request, slug: string, id: string) => proteger(req, slug, "tes_desembolsos", "editar", async c => json({ desembolso: await anularDesembolso(amb(c), c.actor, entero(id, "Desembolso"), { ...(await cuerpo(req)), aplicarPoliticaAut: true }) }));
 /** Emitir es una operación de tesorería (tes_cheques): cheque → número + registro de cheque; transferencia → referencia bancaria. */
 export const emitirDesembolsoHttp = (req: Request, slug: string, id: string) => proteger(req, slug, "tes_cheques", "editar", async c => {
   const did = entero(id, "Desembolso"), b = await cuerpo(req), d = await obtenerDesembolso(amb(c), did);

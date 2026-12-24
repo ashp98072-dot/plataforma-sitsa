@@ -113,6 +113,7 @@
   "sql/mil-partidas-recurrentes-lab.sql",
   "sql/mil-politicas-autorizacion-lab.sql",
   "sql/mil-autorizaciones-cierre05-lab.sql",
+  "sql/mil-autorizaciones-cierre06-lab.sql",
   "sql/mil-cxc-devolucion-reserva-lab.sql",
   "sql/mil-cxc-limite-credito-lab.sql",
   "sql/mil-cxc-decision-credito-lab.sql",

@@ -1,0 +1,3 @@
+-- MIL-ACEL-CIERRE-06 P1-B (A14/R03, SOLO laboratorio): autorización ligada al contenido y políticas por importe para la autorización y la anulación de desembolsos de Tesorería. Repetible.
+ALTER TABLE cont_autorizaciones_contenido_lab DROP CONSTRAINT IF EXISTS ck_cont_aut_cont_op;
+ALTER TABLE cont_autorizaciones_contenido_lab ADD CONSTRAINT ck_cont_aut_cont_op CHECK (operacion IN ('A09_ROL','A09_REVOCACION','B14_AJUSTE','B14_REVERSO','C06_REVERSO','F06_PAGO_AUTORIZAR','A10_REGLA_AUTORIZAR','C02_OC_AUTORIZAR','NOTA_FISCAL_REVERSO','A14_POLITICA_AUTORIZAR','GOP_CONTABILIZAR','GOP_REVERSO','FDL_ENTREGA','FDL_REINTEGRO','FDL_REVERSO','RETC_REVERSO','TES_DESEMBOLSO_AUTORIZAR','TES_DESEMBOLSO_ANULAR'));

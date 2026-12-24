@@ -1,9 +1,13 @@
 import { createHash } from "node:crypto";
+import Decimal from "decimal.js";
 import type { PoolConnection, ResultSetHeader, RowDataPacket } from "mysql2/promise";
 import { getPool } from "@/lib/db";
 import { ErrorTes, ErroresTes } from "./errores";
 import { bloquear, conTxTes, entero, registrarEvento, texto, type ActorTes, type AmbitoTes } from "./nucleo";
 import { obtenerPoliticaTx } from "./politica";
+import { huellaContenido } from "@/lib/contabilidad/autorizaciones-contenido-lab";
+import { exigirPoliticaContenidoTx } from "@/lib/contabilidad/politicas-autorizacion-lab";
+import { esLaboratorioTx } from "@/lib/contabilidad/motor";
 
 /**
  * T2 — Desembolsos y vouchers (LABORATORIO).
@@ -112,6 +116,21 @@ export async function devolverDesembolso(a: AmbitoTes, actor: ActorTes, id: numb
   });
 }
 
+/**
+ * CIERRE-06 P1-B (A14/R03): huella del CONTENIDO de un desembolso para autorizarlo o anularlo (id, monto, moneda, cuenta, instrumento y, al anular, el motivo). Si el contenido cambia, la autorización no sirve.
+ */
+export const huellaDesembolsoAut = (a: AmbitoTes, r: { id: number; monto: string; moneda: string; cuentaBancariaId: number; instrumento: string }, accion: "TES_DESEMBOLSO_AUTORIZAR" | "TES_DESEMBOLSO_ANULAR", motivo?: string) => huellaContenido(accion, [a.empresaId, a.entidadId, r.id, r.monto, r.moneda, r.cuentaBancariaId, r.instrumento, accion === "TES_DESEMBOLSO_ANULAR" ? (motivo ?? "") : null]);
+export async function huellaDesembolsoParaAutorizar(a: AmbitoTes, id: number, accion: string, motivo?: unknown) {
+  const acc = accion === "TES_DESEMBOLSO_ANULAR" ? "TES_DESEMBOLSO_ANULAR" : accion === "TES_DESEMBOLSO_AUTORIZAR" ? "TES_DESEMBOLSO_AUTORIZAR" : null; if (!acc) throw new ErrorTes("Acción a autorizar inválida.", 400, "CAMPO_INVALIDO");
+  const d = await obtenerDesembolso(a, entero(id, "Desembolso"));
+  return { huella: huellaDesembolsoAut(a, d, acc, acc === "TES_DESEMBOLSO_ANULAR" ? texto(motivo, "Motivo", 500)! : undefined) };
+}
+/** Política configurable por importe: solo AÑADE requisitos y solo en laboratorio; sin política vigente no cambia nada. La consume la vía de autorización directa de Tesorería (cada módulo de origen conserva la suya). */
+async function politicaDesembolsoTx(c: PoolConnection, a: AmbitoTes, actor: ActorTes, r: { id: number; monto: string; moneda: string; cuenta_bancaria_id: number; instrumento: string }, accion: "TES_DESEMBOLSO_AUTORIZAR" | "TES_DESEMBOLSO_ANULAR", d: Record<string, unknown>, motivo?: string) {
+  if (d.aplicarPoliticaAut !== true || !(await esLaboratorioTx(c))) return;
+  const huella = huellaDesembolsoAut(a, { id: Number(r.id), monto: String(r.monto), moneda: String(r.moneda), cuentaBancariaId: Number(r.cuenta_bancaria_id), instrumento: String(r.instrumento) }, accion, motivo);
+  await exigirPoliticaContenidoTx(c, a.empresaId, a.entidadId, actor.id, accion, new Decimal(String(r.monto)), huella, { autorizacionId: d.autorizacionId, autorizacionesAdicionales: d.autorizacionesAdicionales });
+}
 export async function autorizarDesembolso(a: AmbitoTes, actor: ActorTes, id: number, d: Record<string, unknown>, existente?: PoolConnection): Promise<Desembolso> {
   const v = versionEsperada(d.version), did = entero(id, "Desembolso");
   return conTxTes(a, actor, async c => {
@@ -123,6 +142,7 @@ export async function autorizarDesembolso(a: AmbitoTes, actor: ActorTes, id: num
     const firmas = Number(r.firmas);
     const completa = firmas + 1 >= requeridas;
     if (completa && !politica.voucherPrefijo) throw ErroresTes.politica();
+    if (completa) await politicaDesembolsoTx(c, a, actor, r as never, "TES_DESEMBOLSO_AUTORIZAR", d);   // CIERRE-06 P1-B: la política se consume solo con la firma que completa la autorización
     const ya = await bloquear(c, "SELECT 1 FROM tes_desembolso_firmas WHERE empresa_id=? AND entidad_id=? AND desembolso_id=? AND usuario_id=?", [a.empresaId, a.entidadId, did, actor.id]);
     if (ya.length) throw new ErrorTes("Ya firmaste este desembolso; la segunda firma debe ser de otra persona.", 409, "FIRMA_DUPLICADA");
     await c.query("INSERT INTO tes_desembolso_firmas (empresa_id, entidad_id, desembolso_id, orden, usuario_id) VALUES (?,?,?,?,?)", [a.empresaId, a.entidadId, did, firmas + 1, actor.id]);
@@ -148,6 +168,7 @@ export async function anularDesembolso(a: AmbitoTes, actor: ActorTes, id: number
     if (r.estado === "ANULADO") throw new ErrorTes("El desembolso ya está anulado.", 409, "TRANSICION_INVALIDA");
     if (r.estado === "LIQUIDADO") throw new ErrorTes("Un desembolso liquidado no se anula: requiere un reverso contable (pendiente de contrato).", 409, "TRANSICION_INVALIDA");
     if (r.estado === "EMITIDO" && r.instrumento === "CHEQUE") throw new ErrorTes("Para anular un desembolso con cheque emitido, anula el cheque.", 409, "ANULAR_CHEQUE");
+    if (r.estado === "AUTORIZADO" || r.estado === "EMITIDO") await politicaDesembolsoTx(c, a, actor, r as never, "TES_DESEMBOLSO_ANULAR", d, motivo);   // CIERRE-06 P1-B
     await c.query("UPDATE tes_desembolsos SET estado='ANULADO', anulado_por=?, anulado_en=CURRENT_TIMESTAMP, motivo_anulacion=?, version=version+1 WHERE empresa_id=? AND entidad_id=? AND id=?", [actor.id, motivo, a.empresaId, a.entidadId, did]);
     await registrarEvento(c, a, actor, { objeto: "DESEMBOLSO", objetoId: did, accion: "ANULAR", anterior: r.estado, nuevo: "ANULADO", motivo, detalle: { voucher: r.numero_voucher ?? null } });
     if (r.estado === "EMITIDO") await reversarHecho(c, a, actor, { tipo: await tipoEmisionDeDesembolso(c, a, did), origen: { tipo: "TES_DESEMBOLSO", id: did }, motivo, fecha: typeof d.fechaReverso === "string" ? d.fechaReverso : null });

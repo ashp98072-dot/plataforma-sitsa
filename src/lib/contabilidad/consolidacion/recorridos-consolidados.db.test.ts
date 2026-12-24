@@ -6205,6 +6205,48 @@ describe.skipIf(!habilitado)("MIL-CONSOL-01 E: recorridos de negocio sobre el es
     expect((await q("SELECT estado FROM cont_gop_operacion_lab WHERE id=?", [opF]))[0].estado).toBe("EVENTO_CONFIRMADO");   // sin asiento: queda pendiente
   });
 
+  it("P1-B A14/R03 (MIL-ACEL-CIERRE-06): política por importe para autorizar y anular desembolsos de Tesorería — contenido ligado, independencia, uso único, revocación efectiva, rollback, solo añade requisitos", async () => {
+    const CA92p = { entidadId: 10, usuarioId: 92, admin: false }, CA94p = { ...CA, usuarioId: 94 }, CA91 = { ...CA };
+    const A = { empresaId: 1, entidadId: 10 };
+    const cod = async (p: Promise<unknown>) => { const e = await p.then(() => null, x => x); expect(e).not.toBeNull(); return (e as { codigo?: string; message?: string }).codigo ?? (e as Error).message; };
+    const banco = Number((await q("SELECT id FROM cont_cuentas_bancarias WHERE empresa_id=1 AND entidad_id=10 LIMIT 1"))[0].id);
+    const politica = async (operacion: string, desde: string, req: number) => { const p = await crearPoliticaLab(1, CA, { operacion, montoDesde: desde, montoHasta: null, autorizacionesRequeridas: req }); const au = (await emitirAutorizacionContenidoLab(1, CA92p, "A14_POLITICA_AUTORIZAR", await huellaPoliticaParaAutorizar(1, CA92p, p.id))).autorizacionId; await activarPoliticaLab(1, CA, { politicaId: p.id, autorizacionId: au }); return p.id as number; };
+    const nuevo = async (monto: string, ref: string) => { let d: Desembolso = await crearDesembolso(A, U, { cuentaBancariaId: banco, instrumento: "TRANSFERENCIA", moneda: "GTQ", monto, fechaDocumento: "2026-12-18", beneficiarioTipo: "PROVEEDOR", beneficiarioRef: 5, beneficiarioNombre: "Proveedor 5", concepto: ref, claveIdempotencia: clave("des") }); d = await solicitarDesembolso(A, U, d.id, { version: d.version }); return d; };
+    const T = await import("@/lib/tesoreria/desembolsos");
+    // sin política vigente nada cambia (ni la vía HTTP): rige el mínimo propio de Tesorería
+    const d0 = await nuevo("5000.00", "Sin política");
+    expect((await T.autorizarDesembolso(A, U2, d0.id, { version: d0.version, aplicarPoliticaAut: true })).estado).toBe("AUTORIZADO");
+    const pol = await politica("TES_DESEMBOLSO_AUTORIZAR", "1000", 2);
+    const bajo = await nuevo("999.00", "Bajo el umbral"); expect((await T.autorizarDesembolso(A, U2, bajo.id, { version: bajo.version, aplicarPoliticaAut: true })).estado).toBe("AUTORIZADO");
+    const d1 = await nuevo("2500.00", "Con política");
+    const as0 = await conteo("tes_eventos", "1=1").catch(() => 0);
+    expect(await cod(T.autorizarDesembolso(A, U2, d1.id, { version: d1.version, aplicarPoliticaAut: true }))).toBe("POLITICA_REQUIERE_AUTORIZACION_CONTENIDO");
+    expect((await q("SELECT estado FROM tes_desembolsos WHERE id=?", [d1.id]))[0].estado).toBe("SOLICITADO");   // rollback íntegro: sin firma ni voucher
+    expect((await q("SELECT COUNT(*) n FROM tes_desembolso_firmas WHERE desembolso_id=?", [d1.id]))[0].n).toBe(0); void as0;
+    const h1 = (await T.huellaDesembolsoParaAutorizar(A, d1.id, "TES_DESEMBOLSO_AUTORIZAR")).huella, hOtro = (await T.huellaDesembolsoParaAutorizar(A, d0.id, "TES_DESEMBOLSO_AUTORIZAR")).huella;
+    const a94 = (await emitirAutorizacionContenidoLab(1, CA94p, "TES_DESEMBOLSO_AUTORIZAR", h1)).autorizacionId, a91 = (await emitirAutorizacionContenidoLab(1, CA91, "TES_DESEMBOLSO_AUTORIZAR", h1)).autorizacionId;
+    const ajena = (await emitirAutorizacionContenidoLab(1, CA94p, "TES_DESEMBOLSO_AUTORIZAR", hOtro)).autorizacionId;
+    expect(await cod(T.autorizarDesembolso(A, U2, d1.id, { version: d1.version, aplicarPoliticaAut: true, autorizacionId: ajena, autorizacionesAdicionales: [a91] }))).toBeTruthy();   // contenido de otro desembolso
+    expect(await cod(T.autorizarDesembolso(A, U2, d1.id, { version: d1.version, aplicarPoliticaAut: true, autorizacionId: a94 }))).toBeTruthy();   // faltan autorizaciones
+    expect((await listarAutorizacionesContenidoLab(1, CA94p)).find(x => x.id === a94)).toMatchObject({ estado: "VIGENTE" });   // lo fallido no consume
+    // cumplida la política, una sola vez aunque se reintente simultáneamente
+    const rs = await Promise.allSettled([T.autorizarDesembolso(A, U2, d1.id, { version: d1.version, aplicarPoliticaAut: true, autorizacionId: a94, autorizacionesAdicionales: [a91] }), T.autorizarDesembolso(A, U2, d1.id, { version: d1.version, aplicarPoliticaAut: true, autorizacionId: a94, autorizacionesAdicionales: [a91] })]);
+    expect(rs.filter(x => x.status === "fulfilled")).toHaveLength(1);
+    expect((await q("SELECT estado FROM tes_desembolsos WHERE id=?", [d1.id]))[0].estado).toBe("AUTORIZADO");
+    expect((await listarAutorizacionesContenidoLab(1, CA94p)).find(x => x.id === a94)).toMatchObject({ estado: "CONSUMIDA" });
+    // anulación con política: el motivo forma parte del contenido autorizado
+    const polA = await politica("TES_DESEMBOLSO_ANULAR", "1000", 2);
+    const dv = (await q("SELECT version FROM tes_desembolsos WHERE id=?", [d1.id]))[0].version;
+    expect(await cod(T.anularDesembolso(A, U2, d1.id, { version: dv, motivo: "Duplicado del proveedor", aplicarPoliticaAut: true }))).toBe("POLITICA_REQUIERE_AUTORIZACION_CONTENIDO");
+    const hA = (await T.huellaDesembolsoParaAutorizar(A, d1.id, "TES_DESEMBOLSO_ANULAR", "Duplicado del proveedor")).huella;
+    const n94 = (await emitirAutorizacionContenidoLab(1, CA94p, "TES_DESEMBOLSO_ANULAR", hA)).autorizacionId, n91 = (await emitirAutorizacionContenidoLab(1, CA91, "TES_DESEMBOLSO_ANULAR", hA)).autorizacionId;
+    expect(await cod(T.anularDesembolso(A, U2, d1.id, { version: dv, motivo: "Otro motivo distinto", aplicarPoliticaAut: true, autorizacionId: n94, autorizacionesAdicionales: [n91] }))).toBeTruthy();   // el motivo cambió: la autorización no sirve
+    expect((await T.anularDesembolso(A, U2, d1.id, { version: dv, motivo: "Duplicado del proveedor", aplicarPoliticaAut: true, autorizacionId: n94, autorizacionesAdicionales: [n91] })).estado).toBe("ANULADO");
+    // revocar las políticas devuelve el mínimo existente
+    await revocarPoliticaLab(1, CA, { politicaId: pol, motivo: "Revocación de prueba P1-B" }); await revocarPoliticaLab(1, CA, { politicaId: polA, motivo: "Revocación de prueba P1-B" });
+    const d3 = await nuevo("7000.00", "Tras revocar"); expect((await T.autorizarDesembolso(A, U2, d3.id, { version: d3.version, aplicarPoliticaAut: true })).estado).toBe("AUTORIZADO");
+  });
+
   it("CIERRE-05: las cuentas sintéticas creadas por los recorridos de fondos, retenciones y canecas quedan clasificadas para los estados (insumo del navegador)", async () => {
     for (const [ent, amb] of [[10, CA], [11, { ...CA, entidadId: 11 }]] as const) {
       const sin = await q("SELECT c.id, c.tipo FROM cont_cuentas c WHERE c.empresa_id=1 AND c.entidad_id=? AND NOT EXISTS (SELECT 1 FROM cont_estado_clasificacion k WHERE k.empresa_id=1 AND k.entidad_id=? AND k.cuenta_id=c.id)", [ent, ent]);

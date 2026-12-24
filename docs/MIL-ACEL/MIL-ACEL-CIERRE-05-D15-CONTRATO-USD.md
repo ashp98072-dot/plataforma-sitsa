@@ -15,3 +15,8 @@ Estado: **BLOQUEADO POR CONTRATO (no se tocó ninguna guarda).** A+B1 permanece 
 - Definir la regla de valoración (tipo de cambio, fecha, fuente) — hoy sintética.
 
 Sin esa autorización no se modifica el contrato; el resto de bloques continúa.
+
+## CIERRE-06 P0-D — estado
+- FACT-2 / FEL-2A **sin modificar**; USD **no** habilitado en Facturación; la autorización expresa de Walter sigue pendiente.
+- Pruebas negativas nuevas: `src/lib/facturacion/usd-guardas-d15.test.ts` (alcance GTQ, aislamiento del laboratorio USD del escritor real, códigos de rechazo del contrato de valoración).
+- Contrato de valoración ya cubierto por E12 y `moneda-extranjera-lab.ts` (tasa autorizada por fecha, valor histórico acreditado y conciliado con el Mayor, tasa inmutable tras acreditar). Si Walter autoriza el perfil de laboratorio combinado, el recorrido completo (factura → certificación simulada → cartera → cobro → FX) se desarrolla con los escritores reales sin FEL/INFILE/SAT reales y solo en laboratorio.
