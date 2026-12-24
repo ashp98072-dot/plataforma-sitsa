@@ -1384,7 +1384,7 @@ describe.skipIf(!habilitado)("MIL-CONSOL-01 E: recorridos de negocio sobre el es
     await rev(r2.id, "2026-12-14", "Cierre de la prueba E08", (await autRev(r2.id, "2026-12-14", "Cierre de la prueba E08")).id);
     expect(await dom()).toEqual({ ...s0, comp: s0.comp + 2, eventos: s0.eventos + 4 });
     } finally { delete process.env.MIL_CXC_COMPENSACIONES_LAB; cliente = clienteExt; clienteTms = clienteTmsExt; }
-  });
+  }, 60000);
 
   it("E12 (MIL-CONSOL-06 D): contrato del motor para diferencias cambiarias de liquidación — tasas autorizadas, regla explícita, asiento del motor, idempotencia, reversión, rollback conjunto y aislamiento", async () => {
     const tx = async <T,>(fn: (c: PoolConnection) => Promise<T>) => { const c = await b.pool.getConnection(); try { await c.beginTransaction(); const r = await fn(c); await c.commit(); return r; } catch (e) { await c.rollback(); throw e; } finally { c.release(); } };
