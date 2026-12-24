@@ -6013,4 +6013,11 @@ describe.skipIf(!habilitado)("MIL-CONSOL-01 E: recorridos de negocio sobre el es
     // aislamiento: otra entidad / otra empresa no accede a la cuenta
     await expect(libroMayorPaginado(1, 11, cta, { ...rg })).rejects.toBeTruthy(); await expect(libroMayorPaginado(2, 20, cta, { ...rg })).rejects.toBeTruthy();
   }, 240000);
+  it("CIERRE-05: las cuentas sintéticas creadas por los recorridos de fondos, retenciones y canecas quedan clasificadas para los estados (insumo del navegador)", async () => {
+    for (const [ent, amb] of [[10, CA], [11, { ...CA, entidadId: 11 }]] as const) {
+      const sin = await q("SELECT c.id, c.tipo FROM cont_cuentas c WHERE c.empresa_id=1 AND c.entidad_id=? AND NOT EXISTS (SELECT 1 FROM cont_estado_clasificacion k WHERE k.empresa_id=1 AND k.entidad_id=? AND k.cuenta_id=c.id)", [ent, ent]);
+      if (sin.length) await guardarClasificacion(1, "t", amb, sin.map(c => ({ cuentaId: Number(c.id), grupo: c.tipo === "Pasivo" ? "PASIVO" : c.tipo === "Ingreso" ? "INGRESO" : c.tipo === "Gasto" ? "GASTO" : "ACTIVO", seccion: "Corriente", ...(c.tipo === "Ingreso" || c.tipo === "Gasto" ? { flujoCategoria: "OPERACION" } : {}) })));
+      expect((await q("SELECT COUNT(*) n FROM cont_cuentas c WHERE c.empresa_id=1 AND c.entidad_id=? AND NOT EXISTS (SELECT 1 FROM cont_estado_clasificacion k WHERE k.empresa_id=1 AND k.entidad_id=? AND k.cuenta_id=c.id)", [ent, ent]))[0].n).toBe(0);
+    }
+  }, 60000);
 });
