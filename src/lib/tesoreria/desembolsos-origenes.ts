@@ -32,6 +32,7 @@ export async function tipoEmisionDeDesembolso(c: PoolConnection, a: AmbitoTes, d
  */
 export const ORIGENES_DESEMBOLSO_FONDOS_LAB: Record<string, OrigenDesembolso> = {
   FDL_ENTREGA_ANTICIPO: { tipoEvento: "TES_DESEMBOLSO_FONDO_ANTICIPO", regla: [{ rol: "FONDOS_POR_LIQUIDAR", lado: "DEBE", concepto: "MONTO" }, { rol: "TRANSITO_BANCARIO", lado: "HABER", concepto: "MONTO" }] },
+  FDL_REINTEGRO_PAGO: { tipoEvento: "TES_DESEMBOLSO_FONDO_REINTEGRO", regla: [{ rol: "OBLIGACIONES_OPERATIVAS", lado: "DEBE", concepto: "MONTO" }, { rol: "TRANSITO_BANCARIO", lado: "HABER", concepto: "MONTO" }] },   // CIERRE-06: pago del reintegro por diferencia (cancela la obligación con el empleado)
   FDL_ENTREGA_GASTO: { tipoEvento: "TES_DESEMBOLSO_FONDO_GASTO", regla: [{ rol: "GASTOS_OPERATIVOS", lado: "DEBE", concepto: "MONTO" }, { rol: "TRANSITO_BANCARIO", lado: "HABER", concepto: "MONTO" }] },
 };
 /** Búsqueda de origen: producción + laboratorio de fondos. */

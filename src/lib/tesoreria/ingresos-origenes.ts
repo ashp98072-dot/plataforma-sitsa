@@ -15,3 +15,14 @@ export const ORIGENES_INGRESO: Record<string, OrigenIngreso> = {
   CXC_COBRO: { tipoEvento: TIPO_INGRESO_COBRO_CXC, regla: banco("CLIENTES") },
   CXC_ANTICIPO_CLIENTE: { tipoEvento: TIPO_INGRESO_ANTICIPO_CXC, regla: banco("ANTICIPOS") },
 };
+
+/**
+ * MIL-ACEL-CIERRE-06 (J02/J03, SOLO laboratorio): ORÍGENES de ingreso por DEVOLUCIÓN DEL SOBRANTE de un fondo/viático liquidado. Catálogo APARTE del de producción (ORIGENES_INGRESO no cambia; el tránsito no los admite).
+ * ALTERNATIVAS SINTÉTICAS pendientes de aprobación: ANTICIPO (Dr BANCOS / Cr FONDOS_POR_LIQUIDAR) o GASTO_DIRECTO (Dr BANCOS / Cr GASTOS_OPERATIVOS). origenId = id del fondo (un fondo = una devolución).
+ */
+export const ORIGENES_INGRESO_FONDOS_LAB: Record<string, OrigenIngreso> = {
+  FDL_DEVOLUCION_ANTICIPO: { tipoEvento: "TES_INGRESO_DEVOLUCION_FONDO_ANTICIPO", regla: banco("FONDOS_POR_LIQUIDAR") },
+  FDL_DEVOLUCION_GASTO: { tipoEvento: "TES_INGRESO_DEVOLUCION_FONDO_GASTO", regla: banco("GASTOS_OPERATIVOS") },
+};
+/** Búsqueda de origen de ingreso: producción + laboratorio de fondos. */
+export const origenIngreso = (tipo: string): OrigenIngreso | undefined => ORIGENES_INGRESO[tipo] ?? ORIGENES_INGRESO_FONDOS_LAB[tipo];

@@ -1,7 +1,7 @@
 /**
  * MIL-ACEL-CIERRE-04 P1-B (C10) — SOLO laboratorio: retenciones en compras CONFIGURABLES (IVA/ISR sobre facturas de proveedor).
  *  - NO trae tasas reales ni decide quién es agente de retención: la entidad nace DESHABILITADA; tasa, base, mínimo y fuente los captura quien configura y la versión se activa por OTRA persona (aprobación B1).
- *  - Se registra sobre una factura de CxP REGISTRADA y ya contabilizada por su escritor; el tope es el saldo CANÓNICO de CxP (obtenerEstadoCuentaCxp), sin fórmula paralela. Proveedor identificado por NIT.
+ *  - Se registra sobre una factura de CxP REGISTRADA y ya contabilizada por su escritor; el tope es el saldo CANÓNICO de CxP calculado con los MISMOS lectores del escritor de pagos (obtenerAplicado + anticiposAplicadosLab + calcularSaldo) sobre la conexión transaccional que bloquea la factura (nunca una transacción aparte), con la moneda validada (solo GTQ). Proveedor identificado por NIT.
  *  - Bruto / retenido / neto, versión de configuración vigente a la fecha del documento, constancia INTERNA sin validez fiscal, historial insert-only, reversión y conciliación contra CxP.
  *  - CIERRE-05 (P0-C): ALTERNATIVA contable SINTÉTICA, DESHABILITADA por defecto y por entidad (configurarContabRetLab): al registrar, la MISMA transacción (con la factura bloqueada FOR UPDATE, igual que los pagos)
  *    contabiliza Dr PROVEEDORES / Cr RETENCIONES_PROVEEDOR_POR_PAGAR con el motor, y la retención reduce el saldo del auxiliar (anticiposAplicadosLab: pagos, notas de crédito, programación y anulación la ven). El reverso exige otra persona (aprobación B1).
@@ -17,7 +17,9 @@ import { autorizarFiscalB1Tx } from "@/lib/contabilidad/autorizacion-fiscal-b1";
 import { conTx, exigirGestionTx } from "@/lib/contabilidad/estados/estados";
 import { MONEDA_LIBRO, definirReglaTx, esLaboratorioTx, reversarEventoTx } from "@/lib/contabilidad/motor";
 import { postearHechoTx } from "@/lib/contabilidad/operaciones/operaciones";
-import { obtenerEstadoCuentaCxp } from "@/lib/contabilidad/cxp/estado-cuenta";
+import { obtenerAplicado } from "@/lib/contabilidad/cxp/aplicaciones";
+import { anticiposAplicadosLab } from "@/lib/contabilidad/cxp/anticipos-saldo-lab";
+import { calcularSaldo } from "@/lib/contabilidad/cxp/saldo";
 
 export const LEYENDA_CONSTANCIA_RET = "Constancia INTERNA de laboratorio, sin validez fiscal: no sustituye la constancia de retención oficial.";
 export class ErrorRet extends AccesoContable { constructor(message: string, readonly codigo: string, status = 409) { super(message, status); } }
@@ -96,19 +98,21 @@ async function calcular(c: PoolConnection, empresaId: number, entidadId: number,
   if (baseImporte.lte(0) || baseImporte.lt(D(cf[0].minimo))) throw err("La base no alcanza el monto mínimo configurado.", "BAJO_MINIMO");
   const monto = baseImporte.times(D(cf[0].pct)).div(100).toDecimalPlaces(2, Decimal.ROUND_HALF_UP); if (monto.lte(0)) throw err("La retención calculada es cero.", "RETENCION_CERO");
   const [ya] = await c.query<RowDataPacket[]>("SELECT CAST(COALESCE(SUM(monto_retenido),0) AS CHAR) t FROM cont_retc_lab WHERE empresa_id=? AND entidad_id=? AND factura_id=? AND estado='VIGENTE' AND asentada=0", [empresaId, entidadId, facturaId]);
-  const saldo = await saldoCanonico(empresaId, entidadId, Number(f[0].proveedor_id), facturaId);
+  // Moneda original validada expresamente: sin registro o distinta de GTQ no se retiene ni se contabiliza (no se convierten monedas sin tasa ni política aprobadas).
+  const [mo] = await c.query<RowDataPacket[]>("SELECT moneda FROM cxp_factura_moneda_lab WHERE empresa_id=? AND entidad_id=? AND factura_id=?", [empresaId, entidadId, facturaId]).catch(e => { if ((e as { code?: string }).code === "ER_NO_SUCH_TABLE") return [[]] as unknown as [RowDataPacket[]]; throw e; });
+  if (!mo.length) throw err("La moneda original de la factura no está registrada: no se calcula la retención.", "MONEDA_DESCONOCIDA");
+  if (mo[0].moneda !== "GTQ") throw err(`La factura está en ${mo[0].moneda}: no se retiene ni se contabiliza en otra moneda sin tasa ni política aprobadas.`, "MONEDA_NO_SOPORTADA");
+  const saldo = await saldoCanonicoTx(c, empresaId, entidadId, facturaId, String(f[0].pagadero));
   if (monto.plus(D(ya[0].t)).gt(D(saldo))) throw err(`La retención (${monto.toFixed(2)}) excede el saldo pendiente de CxP (${saldo}).`, "RETENCION_EXCEDE_SALDO");
   return { facturaId, proveedorId: Number(f[0].proveedor_id), proveedorNit: nit, tipo, configId: Number(cf[0].id), configVersion: Number(cf[0].version), porcentaje: D(cf[0].pct).toFixed(4), base: String(cf[0].base), baseImporte: baseImporte.toFixed(2), monto: monto.toFixed(2), bruto: D(f[0].pagadero).toFixed(2), neto: D(f[0].pagadero).minus(monto).toFixed(2), saldoCxp: saldo };
 }
 
-/** Saldo pendiente según el cálculo canónico de CxP (pagos registrados, anticipos, notas de crédito, anulación). */
-async function saldoCanonico(empresaId: number, entidadId: number, proveedorId: number, facturaId: number): Promise<string> {
-  for (const moneda of ["SIN_MONEDA", "GTQ", "USD"] as const) for (let page = 1; page <= 50; page++) {
-    const r = await obtenerEstadoCuentaCxp(empresaId, entidadId, { proveedorId, incluirPagadas: true, incluirAnuladas: true, moneda, page, pageSize: 500 }, { verPagos: false, verFiscal: false });
-    const fila = r.filas.find(x => x.facturaId === facturaId); if (fila) return fila.saldo;
-    if (page * r.pageSize >= r.totalReal) break;
-  }
-  throw err("No se pudo determinar el saldo de CxP de la factura.", "SALDO_NO_DISPONIBLE");
+/** Saldo pendiente CANÓNICO de CxP sobre la conexión transaccional de la escritura (la factura ya está bloqueada FOR UPDATE): pagos REGISTRADOS + créditos del laboratorio (anticipos, notas de crédito, compensaciones y retenciones ASENTADAS vigentes), misma fórmula que el escritor de pagos. La sobreaplicación previa no se normaliza: se rechaza. */
+async function saldoCanonicoTx(c: PoolConnection, empresaId: number, entidadId: number, facturaId: number, totalNetoPagar: string): Promise<string> {
+  const aplicado = await obtenerAplicado(empresaId, entidadId, [facturaId], c);
+  const creditos = await anticiposAplicadosLab(c, empresaId, entidadId, [facturaId]);
+  const liquidado = new Decimal(aplicado.get(facturaId) ?? "0.00").plus(creditos.get(facturaId) ?? 0).toFixed(2);
+  try { return calcularSaldo({ totalNetoPagar }, liquidado); } catch (e) { if (e instanceof RangeError) throw err("La factura está sobreaplicada en CxP: no se registran retenciones.", "FACTURA_SOBREAPLICADA"); throw e; }
 }
 
 async function contabCfgTx(c: PoolConnection, e: number, ent: number, bloqueo = false) {
@@ -174,13 +178,13 @@ export async function registrarRetencionRetLab(empresaId: number, ambito: Ambito
   });
 }
 
-export const huellaRetReverso = (e: number, ent: number, r: { id: number; facturaId: number; monto: string; eventoId: number | null }) => huellaContenido("RETC_REVERSO", [e, ent, r.id, r.facturaId, r.monto, r.eventoId]);
-export async function huellaRetReversoParaAutorizar(empresaId: number, ambito: AmbitoContable, x: { retencionId?: unknown }) {
-  const id = entero(x.retencionId, "retencionId");
+export const huellaRetReverso = (e: number, ent: number, r: { id: number; facturaId: number; monto: string; eventoId: number | null; fecha: string; motivo: string }) => huellaContenido("RETC_REVERSO", [e, ent, r.id, r.facturaId, r.monto, r.eventoId, r.fecha, r.motivo]);   // CONTENIDO COMPLETO del reverso: retención, factura, importe, evento, fecha y motivo
+export async function huellaRetReversoParaAutorizar(empresaId: number, ambito: AmbitoContable, x: { retencionId?: unknown; fecha?: unknown; motivo?: unknown }) {
+  const id = entero(x.retencionId, "retencionId"), fch = fecha(x.fecha, "Fecha del reverso"), mot = texto(x.motivo, "Motivo", 300, 5);
   return conTx(async c => { await consultaTx(c, empresaId, ambito); await labTx(c);
     const [r] = await c.query<RowDataPacket[]>("SELECT factura_id, CAST(monto_retenido AS CHAR) monto, evento_id FROM cont_retc_lab WHERE empresa_id=? AND entidad_id=? AND id=?", [empresaId, ambito.entidadId, id]);
     if (!r[0]) throw err("Retención no encontrada.", "RETENCION_NO_ENCONTRADA", 404);
-    return { huella: huellaRetReverso(empresaId, ambito.entidadId, { id, facturaId: Number(r[0].factura_id), monto: String(r[0].monto), eventoId: r[0].evento_id == null ? null : Number(r[0].evento_id) }), importe: D(r[0].monto).toFixed(2), operacion: "RETC_REVERSO" }; });
+    return { huella: huellaRetReverso(empresaId, ambito.entidadId, { id, facturaId: Number(r[0].factura_id), monto: String(r[0].monto), eventoId: r[0].evento_id == null ? null : Number(r[0].evento_id), fecha: fch, motivo: mot }), importe: D(r[0].monto).toFixed(2), operacion: "RETC_REVERSO" }; });
 }
 export async function reversarRetencionRetLab(empresaId: number, ambito: AmbitoContable, x: { retencionId?: unknown; motivo?: unknown; fecha?: unknown; autorizacionId?: unknown; autorizacionesAdicionales?: unknown }) {
   const id = entero(x.retencionId, "retencionId"), motivo = texto(x.motivo, "Motivo", 300, 5);
@@ -195,7 +199,7 @@ export async function reversarRetencionRetLab(empresaId: number, ambito: AmbitoC
       await exigirGestionTx(c, empresaId, ambito, "aprobacion");
       if (Number(r[0].creado_por) === ambito.usuarioId) throw err("Quien registró la retención no autoriza su reverso (segregación).", "SEGREGACION_FUNCIONES", 403);
       const fch = fecha(x.fecha, "Fecha del reverso"); autorizadoPor = ambito.usuarioId;
-      await exigirPoliticaContenidoTx(c, empresaId, ambito.entidadId, ambito.usuarioId, "RETC_REVERSO", D(r[0].monto), huellaRetReverso(empresaId, ambito.entidadId, { id, facturaId: Number(r[0].factura_id), monto: String(r[0].monto), eventoId: Number(r[0].evento_id) }), x);
+      await exigirPoliticaContenidoTx(c, empresaId, ambito.entidadId, ambito.usuarioId, "RETC_REVERSO", D(r[0].monto), huellaRetReverso(empresaId, ambito.entidadId, { id, facturaId: Number(r[0].factura_id), monto: String(r[0].monto), eventoId: Number(r[0].evento_id), fecha: fch, motivo }), x);
       reversoEventoId = (await reversarEventoTx(c, empresaId, `u${ambito.usuarioId}`, ambito, { eventoId: Number(r[0].evento_id), fecha: fch, motivo })).eventoId;
     }
     await c.execute("UPDATE cont_retc_lab SET estado='REVERSADA', reversado_por=?, motivo_reverso=?, reverso_evento_id=?, reverso_autorizado_por=? WHERE empresa_id=? AND entidad_id=? AND id=?", [ambito.usuarioId, motivo, reversoEventoId, autorizadoPor, empresaId, ambito.entidadId, id]);
@@ -211,7 +215,10 @@ export async function listarRetLab(empresaId: number, ambito: AmbitoContable) {
     const cfg = await q("SELECT id, tipo, version, CAST(porcentaje AS CHAR) porcentaje, base, CAST(monto_minimo AS CHAR) minimo, DATE_FORMAT(vigente_desde,'%Y-%m-%d') desde, DATE_FORMAT(vigente_hasta,'%Y-%m-%d') hasta, fuente, estado FROM cont_retc_config_lab WHERE empresa_id=? AND entidad_id=? ORDER BY tipo, version");
     const rt = await q("SELECT r.asentada, r.evento_id, r.reverso_evento_id, r.id, r.factura_id, r.proveedor_id, r.proveedor_nit, r.config_version, r.tipo, CAST(r.base_importe AS CHAR) base_importe, CAST(r.porcentaje AS CHAR) porcentaje, CAST(r.monto_retenido AS CHAR) monto, CAST(r.bruto AS CHAR) bruto, CAST(r.neto AS CHAR) neto, r.constancia, r.estado, f.estado_admin FROM cont_retc_lab r JOIN cxp_facturas f ON f.empresa_id=r.empresa_id AND f.entidad_id=r.entidad_id AND f.id=r.factura_id WHERE r.empresa_id=? AND r.entidad_id=? ORDER BY r.id DESC LIMIT 500");
     const saldos = new Map<number, string>();
-    for (const r of rt) if (r.estado === "VIGENTE" && r.estado_admin === "REGISTRADA" && !saldos.has(Number(r.factura_id))) saldos.set(Number(r.factura_id), await saldoCanonico(empresaId, ambito.entidadId, Number(r.proveedor_id), Number(r.factura_id)).catch(() => "?"));
+    for (const r of rt) if (r.estado === "VIGENTE" && r.estado_admin === "REGISTRADA" && !saldos.has(Number(r.factura_id))) {
+      const [pf] = await c.query<RowDataPacket[]>("SELECT CAST(total_neto_pagar AS CHAR) t FROM cxp_facturas WHERE empresa_id=? AND entidad_id=? AND id=?", [empresaId, ambito.entidadId, Number(r.factura_id)]);
+      saldos.set(Number(r.factura_id), await saldoCanonicoTx(c, empresaId, ambito.entidadId, Number(r.factura_id), String(pf[0]?.t ?? "0")).catch(() => "?"));
+    }
     const vig = new Map<number, Decimal>(); for (const r of rt) if (r.estado === "VIGENTE" && Number(r.asentada) === 0) vig.set(Number(r.factura_id), (vig.get(Number(r.factura_id)) ?? new Decimal(0)).plus(D(r.monto)));
     const retenciones = rt.map(r => {
       const s = saldos.get(Number(r.factura_id)); let conciliacion = "OK";

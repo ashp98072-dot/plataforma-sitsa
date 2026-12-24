@@ -24,7 +24,7 @@ import { cambiarEstadoCatalogoInventarioLab, catalogoInventarioLab, crearItemInv
 import { asociarOrigenDimensionLab, cambiarEstadoDimensionLab, crearDimensionLab, editarDimensionLab, listarDimensionesLab, retirarOrigenDimensionLab } from "@/lib/contabilidad/dimensiones/dimensiones-lab";
 import { csvRentabilidad, rentabilidadLab, xlsxRentabilidad } from "@/lib/contabilidad/rentabilidad/rentabilidad-lab";
 import { listarDocumentosModuloLab, proponerDocumentoModuloLab, resolverDocumentoModuloLab } from "@/lib/contabilidad/gastos-operativos/documentos-modulo";
-import { huellaFdlParaAutorizar, autorizarEntregaFdlLab, autorizarReintegroFdlLab, configurarFdlLab, liquidarFdlLab, listarFdlLab, registrarRespaldoFdlLab, reversarLiquidacionFdlLab, solicitarEntregaFdlLab } from "@/lib/contabilidad/fondos-liquidacion/fondos-liq-lab";
+import { huellaFdlParaAutorizar, autorizarEntregaFdlLab, autorizarReintegroFdlLab, configurarFdlLab, liquidarFdlLab, listarFdlLab, solicitarPagoReintegroFdlLab, autorizarPagoReintegroFdlLab, registrarRespaldoFdlLab, reversarLiquidacionFdlLab, solicitarEntregaFdlLab } from "@/lib/contabilidad/fondos-liquidacion/fondos-liq-lab";
 import { proponerAsociacionOrigenGopLab, resolverAsociacionOrigenGopLab, registrarEvidenciaGopLab, autorizarOperacionGopLab, cambiarEstadoConfigGopLab, confirmarEventoGopLab, contabilizarOperacionGopLab, crearConfigGopLab, huellaGopParaAutorizar, editarConfigGopLab, listarGopLab, reversarOperacionGopLab, solicitarOperacionGopLab } from "@/lib/contabilidad/gastos-operativos/gastos-op-lab";
 import { activarConfigRetLab, configurarContabRetLab, huellaRetReversoParaAutorizar, configurarEntidadRetLab, constanciaRetLab, crearConfigRetLab, listarRetLab, previsualizarRetencionRetLab, registrarRetencionRetLab, reversarRetencionRetLab } from "@/lib/contabilidad/controles-lab/retenciones-compras-lab";
 import { conciliarCombustibleReal, csvCombustibleReal, normalizarFiltrosCombReal, xlsxCombustibleReal } from "@/lib/contabilidad/controles-lab/combustible-real-lab";
@@ -258,6 +258,8 @@ async function operacionesHttpUna(req: Request, slug: string, ruta: string[]): P
       if (b === "respaldo" && m === "POST") return json(await registrarRespaldoFdlLab(e, ambito, await cuerpo(req) as never), 201);
       if (b === "liquidar" && m === "POST") return json(await liquidarFdlLab(e, ambito, await cuerpo(req) as never));
       if (b === "reintegro" && m === "POST") return json(await autorizarReintegroFdlLab(e, ambito, await cuerpo(req) as never));
+      if (b === "reintegro-pago" && m === "POST") return json(await solicitarPagoReintegroFdlLab(e, ambito, await cuerpo(req) as never), 201);
+      if (b === "reintegro-pago-autorizar" && m === "POST") return json(await autorizarPagoReintegroFdlLab(e, ambito, await cuerpo(req) as never));
       if (b === "reversar" && m === "POST") return json(await reversarLiquidacionFdlLab(e, ambito, await cuerpo(req) as never));
     }
     // MIL-ACEL-CIERRE-03 P0-C/P1-B (J06/Q02/Q06): gastos operativos configurables (TMS, Flota, Compras, Reciclaje, Tarimas) → motor contable (laboratorio)

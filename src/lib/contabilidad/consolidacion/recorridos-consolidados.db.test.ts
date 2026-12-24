@@ -5695,18 +5695,22 @@ describe.skipIf(!habilitado)("MIL-CONSOL-01 E: recorridos de negocio sobre el es
     expect(await sr(10, "GASTOS_OPERATIVOS")).toBe(gasto0);   // la entrega NO es gasto
 
     // 3) respaldos y liquidación: Q850 comprobados, Q150 devueltos
-    await expect(F.liquidarFdlLab(1, CA, { fondoId: e1.fondoId, fecha: "2026-12-18", devolucionReferencia: "DEP-1" })).rejects.toMatchObject({ codigo: "SIN_RESPALDO" });
+    await expect(F.liquidarFdlLab(1, CA, { fondoId: e1.fondoId, fecha: "2026-12-18", devolucionReferencia: "DEP-1", devolucionCuentaBancariaId: banco })).rejects.toMatchObject({ codigo: "SIN_RESPALDO" });
     await F.registrarRespaldoFdlLab(1, CA, { fondoId: e1.fondoId, referencia: "FAC-001", descripcion: "Combustible", monto: "500.00" });
     await expect(F.registrarRespaldoFdlLab(1, CA, { fondoId: e1.fondoId, referencia: "FAC-001", descripcion: "Combustible", monto: "500.00" })).rejects.toMatchObject({ codigo: "RESPALDO_DUPLICADO" });
     await F.registrarRespaldoFdlLab(1, CA, { fondoId: e1.fondoId, referencia: "FAC-002", descripcion: "Peajes", monto: "350.00" });
     await expect(q("UPDATE cont_fdl_respaldo_lab SET monto=1 WHERE fdl_id=?", [e1.fondoId])).rejects.toThrow();   // insert-only
     const ev0 = await nEv("FDL\\_%"), as0 = await conteo("cont_asientos");
     await expect(F.liquidarFdlLab(1, CA, { fondoId: e1.fondoId, fecha: "2026-12-18" })).rejects.toMatchObject({ codigo: "SOBRANTE_SIN_DEVOLUCION" });
+    await expect(F.liquidarFdlLab(1, CA, { fondoId: e1.fondoId, fecha: "2026-12-18", devolucionReferencia: "DEP-1" })).rejects.toBeTruthy();   // sin cuenta bancaria acreditada
+    await expect(F.liquidarFdlLab(1, CA, { fondoId: e1.fondoId, fecha: "2026-12-18", devolucionReferencia: "DEP-1", devolucionCuentaBancariaId: Number((await q("SELECT id FROM cont_cuentas_bancarias WHERE empresa_id=1 AND entidad_id=11 ORDER BY id LIMIT 1"))[0].id) })).rejects.toBeTruthy();   // cuenta de otra entidad
     expect(await nEv("FDL\\_%")).toBe(ev0); expect(await conteo("cont_asientos")).toBe(as0);   // rollback total
-    const [l1, l2] = await Promise.all([F.liquidarFdlLab(1, CA, { fondoId: e1.fondoId, fecha: "2026-12-18", devolucionReferencia: "DEP-1" }), F.liquidarFdlLab(1, CA, { fondoId: e1.fondoId, fecha: "2026-12-18", devolucionReferencia: "DEP-1" })]);
+    const [l1, l2] = await Promise.all([F.liquidarFdlLab(1, CA, { fondoId: e1.fondoId, fecha: "2026-12-18", devolucionReferencia: "DEP-1", devolucionCuentaBancariaId: banco }), F.liquidarFdlLab(1, CA, { fondoId: e1.fondoId, fecha: "2026-12-18", devolucionReferencia: "DEP-1", devolucionCuentaBancariaId: banco })]);
     expect([l1, l2].filter(r => !r.repetido)).toHaveLength(1);
     expect(l1).toMatchObject({ estado: "LIQUIDADO", comprobado: "850.00", devuelto: "150.00", reintegro: "0.00" });
-    expect(await nEv("FDL\\_%")).toBe(ev0 + 2);   // LIQ + DEV, una sola vez
+    expect(await nEv("FDL\\_%")).toBe(ev0 + 1);   // LIQ una sola vez; la devolución es un ingreso de Tesorería (evento propio)
+    expect(await conteo("tes_ingresos_lab", "origen_tipo='FDL_DEVOLUCION_ANTICIPO'")).toBe(1); expect(await conteo("tes_desembolso_origen_lab", "origen_tipo='FDL_ENTREGA_ANTICIPO'")).toBe(1);
+    expect(await conteo("cont_eventos", "tipo_evento='TES_INGRESO_DEVOLUCION_FONDO_ANTICIPO'")).toBe(1);
     expect(await sr(10, "FONDOS_POR_LIQUIDAR")).toBe(0); expect(await sr(10, "GASTOS_OPERATIVOS")).toBe(gasto0 + 850); expect(await sr(10, "BANCOS")).toBe(banc0 + 150);
     await expect(F.registrarRespaldoFdlLab(1, CA, { fondoId: e1.fondoId, referencia: "FAC-003", descripcion: "Tardío", monto: "10.00" })).rejects.toMatchObject({ codigo: "ESTADO_INVALIDO" });
 
@@ -5751,7 +5755,7 @@ describe.skipIf(!habilitado)("MIL-CONSOL-01 E: recorridos de negocio sobre el es
     await F.autorizarEntregaFdlLab(1, CB92, { fondoId: e4.fondoId });
     expect(await sr(11, "GASTOS_OPERATIVOS")).toBe(300);
     await F.registrarRespaldoFdlLab(1, CBg, { fondoId: e4.fondoId, referencia: "GD-1", descripcion: "Gasto", monto: "260.00" });
-    const l4 = await F.liquidarFdlLab(1, CBg, { fondoId: e4.fondoId, fecha: "2026-12-18", devolucionReferencia: "DEP-GD" });
+    const l4 = await F.liquidarFdlLab(1, CBg, { fondoId: e4.fondoId, fecha: "2026-12-18", devolucionReferencia: "DEP-GD", devolucionCuentaBancariaId: bancoB });
     expect(l4).toMatchObject({ estado: "LIQUIDADO", comprobado: "260.00", devuelto: "40.00" });
     expect(await sr(11, "GASTOS_OPERATIVOS")).toBe(260);   // 300 de la entrega − 40 devueltos: sin gasto duplicado
     expect(await sr(10, "GASTOS_OPERATIVOS")).toBe(gasto0 + 850);   // aislamiento entre entidades
@@ -5801,20 +5805,74 @@ describe.skipIf(!habilitado)("MIL-CONSOL-01 E: recorridos de negocio sobre el es
     await T.configurarContabRetLab(1, CA92p, { accion: "HABILITAR" });
     const fr = await registrarFactura(1, 10, actor, { proveedorId: 5, serie: "RC5P", numero: "201", fechaDocumento: "2026-12-20", fechaVencimiento: "2027-02-10", baseNeto: "892.86", ivaMonto: "107.14" }); await registrarMonedaFacturaCxpLab(1, 10, actor, fr.factura.id, "GTQ"); await contabilizarObligacionCxp(1, CA, { facturaId: fr.factura.id, sinRecepcion: true } as never);
     const rt = await T.registrarRetencionRetLab(1, CA, { facturaId: fr.factura.id, tipo: "IVA", clave: "ret5p-clave-0000001", fecha: "2026-12-22" }); expect(rt.asentada).toBe(true);
-    await politica("RETC_REVERSO", "5", 2);
+    const polRet = await politica("RETC_REVERSO", "5", 2);
     const as1 = await conteo("cont_asientos", "empresa_id=1 AND entidad_id=10");
     expect(await cod(T.reversarRetencionRetLab(1, CA92p, { retencionId: rt.retencionId, motivo: "Reverso con política", fecha: "2026-12-24" }))).toBe("POLITICA_REQUIERE_AUTORIZACION_CONTENIDO");
     expect(await conteo("cont_asientos", "empresa_id=1 AND entidad_id=10")).toBe(as1);
-    const hr = (await T.huellaRetReversoParaAutorizar(1, CA, { retencionId: rt.retencionId })).huella;
+    const hr = (await T.huellaRetReversoParaAutorizar(1, CA, { retencionId: rt.retencionId, fecha: "2026-12-24", motivo: "Reverso con política" })).huella;
     const x94 = (await emitirAutorizacionContenidoLab(1, CA94p, "RETC_REVERSO", hr)).autorizacionId, x91 = (await emitirAutorizacionContenidoLab(1, CA91, "RETC_REVERSO", hr)).autorizacionId;
     expect((await T.reversarRetencionRetLab(1, CA92p, { retencionId: rt.retencionId, motivo: "Reverso con política", fecha: "2026-12-24", autorizacionId: x94, autorizacionesAdicionales: [x91] })).repetido).toBe(false);
     expect(await conteo("cont_asientos", "empresa_id=1 AND entidad_id=10")).toBe(as1 + 1);
     // revocar la política devuelve el mínimo existente: no concede nada nuevo
     await revocarPoliticaLab(1, CA, { politicaId: polEnt, motivo: "Revocación de prueba A14" });
+    await revocarPoliticaLab(1, CA, { politicaId: polRei, motivo: "Revocación de prueba A14 (reintegro)" });
+    await revocarPoliticaLab(1, CA, { politicaId: polRet, motivo: "Revocación de prueba A14 (retenciones)" });
     const sin = await nuevo("FDLP-5", "990.00", "e"); expect((await F.autorizarEntregaFdlLab(1, CA92p, { fondoId: sin })).estado).toBe("ENTREGADO");
     // la base queda como nace: ambas alternativas sintéticas deshabilitadas (el navegador las habilita desde la pantalla)
     { const c2 = (await F.listarFdlLab(1, CA)).configuracion!; await F.configurarFdlLab(1, CA92p, { accion: "DESHABILITAR", version: c2.version, motivo: "Fin de la prueba P1-C" }); }
     await T.configurarContabRetLab(1, CA92p, { accion: "DESHABILITAR", motivo: "Fin de la prueba P1-C" });
+  }, 240000);
+
+  it("P0-B C10 (MIL-ACEL-CIERRE-06): saldo canónico en la MISMA transacción — IVA e ISR sobre una factura, sobreaplicación, simultaneidad con pago, nota de crédito y anulación, reverso tras pago parcial, autorización ligada a fecha y motivo, moneda validada y configuración incompleta", async () => {
+    const T = await import("@/lib/contabilidad/controles-lab/retenciones-compras-lab"), PG = await import("@/lib/contabilidad/cxp/pagos"), EC = await import("@/lib/contabilidad/cxp/estado-cuenta");
+    const CA92c = { entidadId: 10, usuarioId: 92, admin: false }, CA94c = { entidadId: 10, usuarioId: 94, admin: false };
+    const cod = async (p: Promise<unknown>) => { const e = await p.then(() => null, x => x); expect(e).not.toBeNull(); return (e as { codigo?: string }).codigo; };
+    const saldoF = async (fid: number) => { const r = await EC.obtenerEstadoCuentaCxp(1, 10, { proveedorId: 5, incluirPagadas: true, incluirAnuladas: true, moneda: "GTQ", page: 1, pageSize: 500 }, { verPagos: false, verFiscal: false }); return r.filas.find(x => x.facturaId === fid)!.saldo; };
+    const fac = async (num: string, moneda = "GTQ") => { const f = await registrarFactura(1, 10, actor, { proveedorId: 5, serie: "RC6", numero: num, fechaDocumento: "2026-12-30", fechaVencimiento: "2027-02-10", baseNeto: "892.86", ivaMonto: "107.14" }); await registrarMonedaFacturaCxpLab(1, 10, actor, f.factura.id, moneda); if (moneda === "GTQ") await contabilizarObligacionCxp(1, CA, { facturaId: f.factura.id, sinRecepcion: true } as never); return f.factura.id as number; };
+    const reg = (fid: number, tipo: "IVA" | "ISR", k: string) => T.registrarRetencionRetLab(1, CA, { facturaId: fid, tipo, clave: k, fecha: "2026-12-22" });
+    const pagar = (fid: number, monto: string, k: string) => PG.registrarPago(1, 10, actor, { proveedorId: 5, fechaPago: "2026-12-23", medioPago: "Transferencia", referencia: k, claveIdempotencia: k, aplicaciones: [{ facturaId: fid, monto }] });
+    await T.configurarContabRetLab(1, CA92c, { accion: "HABILITAR" });
+    const vIsr = await T.crearConfigRetLab(1, CA, { tipo: "ISR", porcentaje: "5", base: "BASE_NETO", vigenteDesde: "2026-12-28", fuente: "Tasa sintética ISR de laboratorio" }); await T.activarConfigRetLab(1, CA92c, { configId: vIsr.configId });
+    const politicaRet = async (desde: string, req: number) => { const p = await crearPoliticaLab(1, CA, { operacion: "RETC_REVERSO", montoDesde: desde, montoHasta: null, autorizacionesRequeridas: req }); const au2 = (await emitirAutorizacionContenidoLab(1, CA92c, "A14_POLITICA_AUTORIZAR", await huellaPoliticaParaAutorizar(1, CA92c, p.id))).autorizacionId; await activarPoliticaLab(1, CA, { politicaId: p.id, autorizacionId: au2 }); return p.id as number; };
+    const asientos = () => conteo("cont_asientos", "entidad_id=10"), rets = () => conteo("cont_retc_lab");
+    // 1) IVA (10 % de 107.14 = 10.71, versión vigente) e ISR (5 % de 892.86 = 44.64) sobre la MISMA factura: ambos reducen el saldo canónico y nunca lo exceden
+    const a = await fac("201"); const ri = await reg(a, "IVA", "ret6-iva-0000001"), rs = await reg(a, "ISR", "ret6-isr-0000001");
+    expect([ri.monto, rs.monto]).toEqual(["10.71", "44.64"]); expect(await saldoF(a)).toBe("944.65");
+    await pagar(a, "900.00", "pg6-parcial-0001"); expect(await saldoF(a)).toBe("44.65");
+    // 2) reverso DESPUÉS de pago parcial: autorización ligada a fecha, motivo y contenido; cambiar la fecha o el motivo invalida; el saldo vuelve a incluir la retención
+    const motivo = "Reverso tras pago parcial", fechaRev = "2026-12-24";
+    const h = await T.huellaRetReversoParaAutorizar(1, CA, { retencionId: ri.retencionId, fecha: fechaRev, motivo });
+    const au = (await emitirAutorizacionContenidoLab(1, CA94c, "RETC_REVERSO", h.huella)).autorizacionId;
+    const au91 = (await emitirAutorizacionContenidoLab(1, CA, "RETC_REVERSO", h.huella)).autorizacionId; const pol = await politicaRet("5", 2);
+    expect(await cod(T.reversarRetencionRetLab(1, CA92c, { retencionId: ri.retencionId, motivo, fecha: "2026-12-23", autorizacionId: au, autorizacionesAdicionales: [au91] }))).toBeTruthy();   // otra fecha
+    expect(await cod(T.reversarRetencionRetLab(1, CA92c, { retencionId: ri.retencionId, motivo: "Otro motivo distinto", fecha: fechaRev, autorizacionId: au, autorizacionesAdicionales: [au91] }))).toBeTruthy();   // otro motivo
+    expect((await listarAutorizacionesContenidoLab(1, CA94c)).find(x => x.id === au)).toMatchObject({ estado: "VIGENTE" });
+    const as0 = await asientos();
+    expect((await T.reversarRetencionRetLab(1, CA92c, { retencionId: ri.retencionId, motivo, fecha: fechaRev, autorizacionId: au, autorizacionesAdicionales: [au91] })).repetido).toBe(false);
+    expect(await asientos()).toBe(as0 + 1); expect(await saldoF(a)).toBe("55.36");
+    // 3) sobreaplicación: la retención que excede el saldo se rechaza sin escribir
+    const b2 = await fac("202"); await pagar(b2, "980.00", "pg6-casi-00001"); const n0 = await rets(), a1 = await asientos();
+    expect(await cod(reg(b2, "ISR", "ret6-isr-0000002"))).toBe("RETENCION_EXCEDE_SALDO"); expect(await rets()).toBe(n0); expect(await asientos()).toBe(a1);
+    // 4) simultaneidad: retención + nota de crédito, retención + anulación, retención + pago (nunca saldo negativo ni doble efecto)
+    await habilitarOp10b(1, CA, "CXP_NOTA_CREDITO_DIRECTA", true);
+    const c3 = await fac("203"); const s1 = await Promise.allSettled([reg(c3, "ISR", "ret6-isr-0000003"), registrarNotaCreditoCxp(1, CA, { facturaId: c3, fecha: "2026-12-23", monto: "970.00", serie: "NC", numero: "RC6-3", motivo: "Simultánea", claveIdempotencia: clave("ncrc6c") })]);
+    expect(Number(await saldoF(c3))).toBeGreaterThanOrEqual(0); expect(s1.filter(x => x.status === "fulfilled").length).toBeGreaterThanOrEqual(1);
+    const d4 = await fac("204"); const s2 = await Promise.allSettled([reg(d4, "ISR", "ret6-isr-0000004"), anularFactura(1, 10, d4, actor, "Anulación simultánea con retención")]);
+    expect(s2.filter(x => x.status === "fulfilled").length).toBeGreaterThanOrEqual(1);
+    const est = (await q("SELECT estado_admin e, (SELECT COUNT(*) FROM cont_retc_lab WHERE empresa_id=1 AND entidad_id=10 AND factura_id=? AND estado='VIGENTE') n FROM cxp_facturas WHERE empresa_id=1 AND entidad_id=10 AND id=?", [d4, d4]))[0];
+    expect(!(est.e === "ANULADA" && Number(est.n) > 0)).toBe(true);   // una factura anulada no conserva una retención vigente asentada
+    const e5 = await fac("205"); const s3 = await Promise.allSettled([reg(e5, "ISR", "ret6-isr-0000005"), pagar(e5, "990.00", "pg6-simul-00001")]);
+    expect(s3.filter(x => x.status === "fulfilled").length).toBe(1); expect(Number(await saldoF(e5))).toBeGreaterThanOrEqual(0);
+    // 5) moneda validada: USD o sin moneda no se retienen ni se contabilizan como GTQ
+    const u = await fac("206", "USD"); const a2 = await asientos();
+    expect(await cod(reg(u, "ISR", "ret6-isr-0000006"))).toBeTruthy(); expect(await asientos()).toBe(a2);
+    // 6) configuración incompleta: deshabilitar la contabilización NO hace que las retenciones ya asentadas dejen de reducir el saldo
+    const f6 = await fac("207"); await reg(f6, "ISR", "ret6-isr-0000007"); const sPrev = await saldoF(f6);
+    await T.configurarContabRetLab(1, CA92c, { accion: "DESHABILITAR", motivo: "Configuración incompleta de prueba" });
+    expect(await saldoF(f6)).toBe(sPrev); expect(await cod(pagar(f6, "1000.00", "pg6-bruto-00001"))).toBe("SOBREAPLICACION");
+    // 7) conciliación del auxiliar con el Mayor
+    const conc = (await T.listarRetLab(1, CA)).contab; expect(conc.conciliado).toBe(true);
+    await revocarPoliticaLab(1, CA, { politicaId: pol, motivo: "Fin de la prueba P0-B" });
   }, 240000);
 
   it("A14/R03 (MIL-ACEL-CIERRE-04): políticas de autorización por importe en gastos operativos (contabilizar y reversar): solo añaden requisitos, contenido ligado, un solo uso, revocación y concurrencia", async () => {
@@ -6016,6 +6074,66 @@ describe.skipIf(!habilitado)("MIL-CONSOL-01 E: recorridos de negocio sobre el es
     // aislamiento: otra entidad / otra empresa no accede a la cuenta
     await expect(libroMayorPaginado(1, 11, cta, { ...rg })).rejects.toBeTruthy(); await expect(libroMayorPaginado(2, 20, cta, { ...rg })).rejects.toBeTruthy();
   }, 240000);
+  it("P0-A J02/J03 (MIL-ACEL-CIERRE-06): devolución del sobrante como INGRESO de Tesorería — Q1,000 / Q850 / Q150, saldo pendiente Q0, un desembolso y un ingreso, conciliación bancaria, reverso bloqueado hasta desconciliar, revocación B1, atomicidad y aislamiento", async () => {
+    const F = await import("@/lib/contabilidad/fondos-liquidacion/fondos-liq-lab"), CI = await import("@/lib/tesoreria/conciliacion-ingresos");
+    const CA92g = { entidadId: 10, usuarioId: 92, admin: false }, CA93x = { entidadId: 10, usuarioId: 93, admin: false }, CB92 = { entidadId: 11, usuarioId: 92, admin: false };
+    const AT = { empresaId: 1, entidadId: 10 }, UT = { id: 91 };
+    const sr = async (rol: string) => Math.round(Number((await q("SELECT COALESCE(SUM(d.debe-d.haber),0) s FROM cont_asiento_detalle d JOIN cont_cuentas_rol r ON r.empresa_id=d.empresa_id AND r.entidad_id=d.entidad_id AND r.cuenta_id=d.cuenta_id AND r.rol=? WHERE d.empresa_id=1 AND d.entidad_id=10", [rol]))[0].s) * 100) / 100;
+    const cod = async (p: Promise<unknown>) => { const e = await p.then(() => null, x => x); expect(e).not.toBeNull(); return (e as { codigo?: string }).codigo; };
+    const cfg0 = (await F.listarFdlLab(1, CA)).configuracion; if (!cfg0 || cfg0.estado !== "HABILITADA") await F.configurarFdlLab(1, CA92g, { accion: "HABILITAR", alternativa: "ANTICIPO", ...(cfg0 ? { version: cfg0.version } : {}) });
+    const sol = Number((await b.pool.query<ResultSetHeader>("INSERT INTO tms_solicitudes_fondo (empresa_id, codigo, entidad_requirente_id, fecha_requerimiento, total, estado) VALUES (1,'FDL-P0A',10,'2026-12-15',1000.00,'Autorizada')"))[0].insertId);
+    const e = await F.solicitarEntregaFdlLab(1, CA, { solicitudId: sol, cuentaBancariaId: banco, fecha: "2026-12-16", referencia: "ENTREGA-P0A", clave: "fdl-p0a-0000001" }); await F.autorizarEntregaFdlLab(1, CA92g, { fondoId: e.fondoId });
+    await F.registrarRespaldoFdlLab(1, CA, { fondoId: e.fondoId, referencia: "P0A-FAC-1", descripcion: "Combustible", monto: "850.00" });
+    const fz0 = await sr("FONDOS_POR_LIQUIDAR"), bc0 = await sr("BANCOS"), gs0 = await sr("GASTOS_OPERATIVOS"), as0 = await conteo("cont_asientos", "entidad_id=10"), ing0 = await conteo("tes_ingresos_lab", "origen_tipo='FDL_DEVOLUCION_ANTICIPO'");
+    // atomicidad: cuenta inexistente / otra entidad → nada queda a medias
+    expect(await cod(F.liquidarFdlLab(1, CA, { fondoId: e.fondoId, fecha: "2026-12-18", devolucionReferencia: "BOLETA-P0A-1", devolucionCuentaBancariaId: 999999 }))).toBeTruthy();
+    expect(await conteo("cont_asientos", "entidad_id=10")).toBe(as0); expect(await conteo("tes_ingresos_lab", "origen_tipo='FDL_DEVOLUCION_ANTICIPO'")).toBe(ing0); expect((await F.listarFdlLab(1, CA)).fondos.find(x => x.id === e.fondoId)!.estado).toBe("ENTREGADO");
+    // sin B1 no liquida (revocación efectiva): se retira la gestión a 93 si la tuviera → rechazo
+    expect(await cod(F.liquidarFdlLab(1, CA93x, { fondoId: e.fondoId, fecha: "2026-12-18", devolucionReferencia: "BOLETA-P0A-1", devolucionCuentaBancariaId: banco }))).toBeTruthy();
+    // liquidación simultánea: UN solo ingreso y UN solo asiento de devolución
+    const lq = await Promise.allSettled([F.liquidarFdlLab(1, CA, { fondoId: e.fondoId, fecha: "2026-12-18", devolucionReferencia: "BOLETA-P0A-1", devolucionCuentaBancariaId: banco }), F.liquidarFdlLab(1, CA, { fondoId: e.fondoId, fecha: "2026-12-18", devolucionReferencia: "BOLETA-P0A-1", devolucionCuentaBancariaId: banco })]);
+    expect(lq.filter(x => x.status === "fulfilled")).toHaveLength(2);
+    expect(await conteo("tes_ingresos_lab", "origen_tipo='FDL_DEVOLUCION_ANTICIPO'")).toBe(ing0 + 1); expect(await conteo("cont_asientos", "entidad_id=10")).toBe(as0 + 2);   // liquidación + devolución
+    expect(await sr("FONDOS_POR_LIQUIDAR")).toBe(fz0 - 1000); expect(await sr("GASTOS_OPERATIVOS")).toBe(gs0 + 850); expect(await sr("BANCOS")).toBe(bc0 + 150);
+    const f = (await F.listarFdlLab(1, CA)).fondos.find(x => x.id === e.fondoId)!;
+    expect(f).toMatchObject({ estado: "LIQUIDADO", comprobado: "850.00", devuelto: "150.00", pendienteLiquidar: "0.00", devCuentaBancariaId: banco });
+    expect(f.devolucionIngreso).toMatchObject({ estado: "REGISTRADO", conciliacion: "PENDIENTE", referencia: "BOLETA-P0A-1", cuentaBancariaId: banco }); expect(f.devolucionIngreso!.asientoId).toBeGreaterThan(0);   // fondo → ingreso → evento → asiento
+    expect(await conteo("tes_desembolso_origen_lab", `origen_tipo='FDL_ENTREGA_ANTICIPO' AND origen_id=${e.fondoId}`)).toBe(1);
+    // conciliación bancaria del ingreso contra un crédito exacto del extracto
+    const ex = await importarExtracto(AT, UT, { cuentaBancariaId: banco, saldoInicial: "0.00", saldoFinal: "150.00", csv: "fecha,descripcion,referencia,monto\n2026-12-19,Depósito devolución fondo,BOLETA-P0A-1,150.00" });
+    const ln = (await listarLineas(AT, ex.id, {}))[0]; const conc = await CI.conciliarIngresoManual(AT, UT, { lineaId: ln.id, ingresoId: f.devIngresoId, motivo: "Boleta de depósito P0-A" });
+    expect((await F.listarFdlLab(1, CA)).fondos.find(x => x.id === e.fondoId)!.devolucionIngreso).toMatchObject({ conciliacion: "CONCILIADO" });
+    // un ingreso CONCILIADO no se revierte: la reversión de la liquidación falla completa (nada a medias)
+    const as1 = await conteo("cont_asientos", "entidad_id=10");
+    expect(await cod(F.reversarLiquidacionFdlLab(1, CA92g, { fondoId: e.fondoId, fecha: "2026-12-20", motivo: "Reverso con ingreso conciliado" }))).toBe("INGRESO_CONCILIADO");
+    expect(await conteo("cont_asientos", "entidad_id=10")).toBe(as1); expect((await F.listarFdlLab(1, CA)).fondos.find(x => x.id === e.fondoId)!.estado).toBe("LIQUIDADO");
+    // desconciliación autorizada (con motivo) y reversión completa: contra-asientos exactos, ingreso REVERTIDO
+    await CI.deshacerConciliacionIngreso(AT, UT, conc.conciliacionId, { motivo: "Desconciliación autorizada P0-A" });
+    const rv = await F.reversarLiquidacionFdlLab(1, CA92g, { fondoId: e.fondoId, fecha: "2026-12-20", motivo: "Reverso tras desconciliar" });
+    expect(rv.estado).toBe("LIQUIDACION_REVERSADA"); expect(rv.reversos).toHaveLength(2);
+    expect(await sr("FONDOS_POR_LIQUIDAR")).toBe(fz0); expect(await sr("GASTOS_OPERATIVOS")).toBe(gs0); expect(await sr("BANCOS")).toBe(bc0);
+    expect((await F.listarFdlLab(1, CA)).fondos.find(x => x.id === e.fondoId)!.devolucionIngreso).toMatchObject({ estado: "REVERTIDO" });
+    // reintegro por diferencia pagado POR TESORERÍA (puerto de desembolsos): Q500 entregados, Q600 comprobados → Q100 al empleado
+    const sol2 = Number((await b.pool.query<ResultSetHeader>("INSERT INTO tms_solicitudes_fondo (empresa_id, codigo, entidad_requirente_id, fecha_requerimiento, total, estado) VALUES (1,'FDL-P0A2',10,'2026-12-15',500.00,'Autorizada')"))[0].insertId);
+    const e2 = await F.solicitarEntregaFdlLab(1, CA, { solicitudId: sol2, cuentaBancariaId: banco, fecha: "2026-12-16", referencia: "ENTREGA-P0A2", clave: "fdl-p0a-0000002" }); await F.autorizarEntregaFdlLab(1, CA92g, { fondoId: e2.fondoId });
+    await F.registrarRespaldoFdlLab(1, CA, { fondoId: e2.fondoId, referencia: "P0A-FAC-2", descripcion: "Hospedaje", monto: "600.00" }); await F.liquidarFdlLab(1, CA, { fondoId: e2.fondoId, fecha: "2026-12-19" });
+    expect(await cod(F.solicitarPagoReintegroFdlLab(1, CA, { fondoId: e2.fondoId, cuentaBancariaId: banco, fecha: "2026-12-21", referencia: "PAGO-REINT-1" }))).toBe("SIN_REINTEGRO_AUTORIZADO");   // aún no autorizado
+    await F.autorizarReintegroFdlLab(1, CA92g, { fondoId: e2.fondoId, fecha: "2026-12-19" });
+    const ob0 = await sr("OBLIGACIONES_OPERATIVAS"), tr0 = await sr("TRANSITO_BANCARIO"), d0 = await conteo("tes_desembolso_origen_lab", "origen_tipo='FDL_REINTEGRO_PAGO'");
+    const sp = await F.solicitarPagoReintegroFdlLab(1, CA, { fondoId: e2.fondoId, cuentaBancariaId: banco, fecha: "2026-12-21", referencia: "PAGO-REINT-1" });
+    expect((await F.solicitarPagoReintegroFdlLab(1, CA, { fondoId: e2.fondoId, cuentaBancariaId: banco, fecha: "2026-12-21", referencia: "PAGO-REINT-1" })).repetido).toBe(true); expect(sp.repetido).toBe(false);
+    expect(await cod(F.autorizarPagoReintegroFdlLab(1, CA, { fondoId: e2.fondoId }))).toBe("SEGREGACION_FUNCIONES");   // quien liquidó/solicitó no autoriza el pago
+    expect(await sr("OBLIGACIONES_OPERATIVAS")).toBe(ob0);   // solicitar no contabiliza
+    const pg = await Promise.allSettled([F.autorizarPagoReintegroFdlLab(1, CA92g, { fondoId: e2.fondoId }), F.autorizarPagoReintegroFdlLab(1, CA92g, { fondoId: e2.fondoId })]);
+    expect(pg.filter(x => x.status === "fulfilled")).toHaveLength(2);
+    expect(await conteo("tes_desembolso_origen_lab", "origen_tipo='FDL_REINTEGRO_PAGO'")).toBe(d0 + 1);
+    expect(await sr("OBLIGACIONES_OPERATIVAS")).toBe(ob0 + 100); expect(await sr("TRANSITO_BANCARIO")).toBe(tr0 - 100);   // la obligación se cancela UNA sola vez
+    expect(await cod(F.reversarLiquidacionFdlLab(1, CA92g, { fondoId: e2.fondoId, fecha: "2026-12-22", motivo: "Con pago en curso" }))).toBe("PAGO_REINTEGRO_EN_CURSO");
+    // aislamiento: otra entidad no ve el fondo ni su ingreso
+    expect((await F.listarFdlLab(1, CB92)).fondos.find(x => x.id === e.fondoId)).toBeUndefined();
+    const cfg1 = (await F.listarFdlLab(1, CA)).configuracion!; await F.configurarFdlLab(1, CA92g, { accion: "DESHABILITAR", version: cfg1.version, motivo: "Fin de la prueba P0-A" });
+  }, 240000);
+
   it("CIERRE-05: las cuentas sintéticas creadas por los recorridos de fondos, retenciones y canecas quedan clasificadas para los estados (insumo del navegador)", async () => {
     for (const [ent, amb] of [[10, CA], [11, { ...CA, entidadId: 11 }]] as const) {
       const sin = await q("SELECT c.id, c.tipo FROM cont_cuentas c WHERE c.empresa_id=1 AND c.entidad_id=? AND NOT EXISTS (SELECT 1 FROM cont_estado_clasificacion k WHERE k.empresa_id=1 AND k.entidad_id=? AND k.cuenta_id=c.id)", [ent, ent]);

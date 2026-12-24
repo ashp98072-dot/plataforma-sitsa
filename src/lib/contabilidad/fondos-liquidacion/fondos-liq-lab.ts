@@ -19,6 +19,8 @@ import { autorizarFiscalB1Tx } from "@/lib/contabilidad/autorizacion-fiscal-b1";
 import { conTx, exigirGestionTx } from "@/lib/contabilidad/estados/estados";
 import { MONEDA_LIBRO, definirReglaTx, esLaboratorioTx, reversarEventoTx } from "@/lib/contabilidad/motor";
 import { importe2, postearHechoTx } from "@/lib/contabilidad/operaciones/operaciones";
+import { ORIGENES_INGRESO_FONDOS_LAB } from "@/lib/tesoreria/ingresos-origenes";
+import { registrarIngresoTx, reversarIngresoTx } from "@/lib/tesoreria/ingresos";
 import { ORIGENES_DESEMBOLSO_FONDOS_LAB } from "@/lib/tesoreria/desembolsos-origenes";
 import { autorizarDesembolsoOrigenTx, emitirDesembolsoOrigenTx, prepararDesembolsoOrigenTx } from "@/lib/tesoreria/desembolsos-origen";
 
@@ -42,13 +44,14 @@ export async function huellaFdlParaAutorizar(empresaId: number, ambito: AmbitoCo
   return conTx(async c => { await consultaTx(c, empresaId, ambito); await labTx(c); const f = await fdlTx(c, empresaId, ambito.entidadId, id); return { huella: huellaFdl(empresaId, ambito.entidadId, f, accion), importe: importePolitica(f, accion).toFixed(2), operacion: accion }; });
 }
 
-type Etapa = "LIQ" | "DEV" | "REINT";
-const ETAPAS: Record<string, Etapa[]> = { ANTICIPO: ["LIQ", "DEV", "REINT"], GASTO_DIRECTO: ["DEV", "REINT"] };
+type Etapa = "LIQ" | "REINT";
+const ETAPAS: Record<string, Etapa[]> = { ANTICIPO: ["LIQ", "REINT"], GASTO_DIRECTO: ["REINT"] };
 const LINEAS: Record<string, Record<string, [string, string]>> = {
-  ANTICIPO: { LIQ: ["GASTOS_OPERATIVOS", "FONDOS_POR_LIQUIDAR"], DEV: ["BANCOS", "FONDOS_POR_LIQUIDAR"], REINT: ["GASTOS_OPERATIVOS", "OBLIGACIONES_OPERATIVAS"] },
-  GASTO_DIRECTO: { DEV: ["BANCOS", "GASTOS_OPERATIVOS"], REINT: ["GASTOS_OPERATIVOS", "OBLIGACIONES_OPERATIVAS"] },
+  ANTICIPO: { LIQ: ["GASTOS_OPERATIVOS", "FONDOS_POR_LIQUIDAR"], REINT: ["GASTOS_OPERATIVOS", "OBLIGACIONES_OPERATIVAS"] },
+  GASTO_DIRECTO: { REINT: ["GASTOS_OPERATIVOS", "OBLIGACIONES_OPERATIVAS"] },
 };
 const tipoEvento = (alt: string, e: Etapa, version: number) => `FDL_${alt === "ANTICIPO" ? "ANT" : "GD"}_${e}_V${version}`;
+const origenIngresoDev = (alt: string) => alt === "ANTICIPO" ? "FDL_DEVOLUCION_ANTICIPO" : "FDL_DEVOLUCION_GASTO";
 const origenTes = (alt: string) => alt === "ANTICIPO" ? "FDL_ENTREGA_ANTICIPO" : "FDL_ENTREGA_GASTO";
 
 async function configTx(c: PoolConnection, e: number, ent: number, bloqueo = false) {
@@ -85,14 +88,16 @@ export async function configurarFdlLab(empresaId: number, ambito: AmbitoContable
     for (const et of ETAPAS[alt]) await defRegla(tipoEvento(alt, et, version), LINEAS[alt][et]);
     const o = ORIGENES_DESEMBOLSO_FONDOS_LAB[origenTes(alt)]; const [rg2] = await c.query<RowDataPacket[]>("SELECT id FROM cont_reglas WHERE empresa_id=? AND entidad_id=? AND tipo_evento=? AND estado IN ('SINTETICA','APROBADA') LIMIT 1", [empresaId, ambito.entidadId, o.tipoEvento]);
     if (!rg2[0]) await definirReglaTx(c, empresaId, ambito, { tipo: o.tipoEvento, moneda: MONEDA_LIBRO, estado: "SINTETICA", lineas: o.regla as never });
+    const oi = ORIGENES_INGRESO_FONDOS_LAB[origenIngresoDev(alt)]; const [rg3] = await c.query<RowDataPacket[]>("SELECT id FROM cont_reglas WHERE empresa_id=? AND entidad_id=? AND tipo_evento=? AND estado IN ('SINTETICA','APROBADA') LIMIT 1", [empresaId, ambito.entidadId, oi.tipoEvento]);
+    if (!rg3[0]) await definirReglaTx(c, empresaId, ambito, { tipo: oi.tipoEvento, moneda: MONEDA_LIBRO, estado: "SINTETICA", lineas: oi.regla as never });   // CIERRE-06: la devolución es un ingreso de Tesorería
     await hist(c, empresaId, ambito.entidadId, "CONFIG", cfg.id, "HABILITAR", ambito.usuarioId, { alternativa: alt, version });
     return { estado: "HABILITADA", alternativa: alt, version, repetido: false };
   });
 }
 
-const FDL_COLS = "id, solicitud_id, alternativa, config_version, CAST(monto_entregado AS CHAR) monto_entregado, estado, origen_tes, cuenta_bancaria_id, referencia, CAST(comprobado AS CHAR) comprobado, CAST(devuelto AS CHAR) devuelto, CAST(reintegro AS CHAR) reintegro, devolucion_ref, entrega_asiento_id, liq_evento_id, dev_evento_id, reint_evento_id, reint_autorizado_por, solicitado_por, entrega_autorizada_por, liquidado_por";
+const FDL_COLS = "id, solicitud_id, alternativa, config_version, CAST(monto_entregado AS CHAR) monto_entregado, estado, origen_tes, cuenta_bancaria_id, referencia, CAST(comprobado AS CHAR) comprobado, CAST(devuelto AS CHAR) devuelto, CAST(reintegro AS CHAR) reintegro, devolucion_ref, reint_desembolso_id, reint_pago_asiento_id, reint_pago_solicitado_por, dev_ingreso_id, dev_cuenta_bancaria_id, entrega_asiento_id, liq_evento_id, dev_evento_id, reint_evento_id, reint_autorizado_por, solicitado_por, entrega_autorizada_por, liquidado_por";
 const mapa = (x: RowDataPacket) => ({ id: Number(x.id), solicitudId: Number(x.solicitud_id), alternativa: String(x.alternativa), configVersion: Number(x.config_version), montoEntregado: String(x.monto_entregado), estado: String(x.estado), origenTes: String(x.origen_tes), cuentaBancariaId: Number(x.cuenta_bancaria_id), referencia: String(x.referencia),
-  comprobado: x.comprobado == null ? null : String(x.comprobado), devuelto: x.devuelto == null ? null : String(x.devuelto), reintegro: x.reintegro == null ? null : String(x.reintegro), devolucionRef: x.devolucion_ref ?? null,
+  comprobado: x.comprobado == null ? null : String(x.comprobado), devuelto: x.devuelto == null ? null : String(x.devuelto), reintegro: x.reintegro == null ? null : String(x.reintegro), devolucionRef: x.devolucion_ref ?? null, reintDesembolsoId: x.reint_desembolso_id == null ? null : Number(x.reint_desembolso_id), reintPagoAsientoId: x.reint_pago_asiento_id == null ? null : Number(x.reint_pago_asiento_id), reintPagoSolicitadoPor: x.reint_pago_solicitado_por == null ? null : Number(x.reint_pago_solicitado_por), devIngresoId: x.dev_ingreso_id == null ? null : Number(x.dev_ingreso_id), devCuentaBancariaId: x.dev_cuenta_bancaria_id == null ? null : Number(x.dev_cuenta_bancaria_id),
   entregaAsientoId: x.entrega_asiento_id == null ? null : Number(x.entrega_asiento_id), liqEventoId: x.liq_evento_id == null ? null : Number(x.liq_evento_id), devEventoId: x.dev_evento_id == null ? null : Number(x.dev_evento_id), reintEventoId: x.reint_evento_id == null ? null : Number(x.reint_evento_id),
   reintAutorizadoPor: x.reint_autorizado_por == null ? null : Number(x.reint_autorizado_por), solicitadoPor: Number(x.solicitado_por), entregaAutorizadaPor: x.entrega_autorizada_por == null ? null : Number(x.entrega_autorizada_por), liquidadoPor: x.liquidado_por == null ? null : Number(x.liquidado_por) });
 async function fdlTx(c: PoolConnection, e: number, ent: number, id: number) {
@@ -168,7 +173,7 @@ async function postear(c: PoolConnection, e: number, ambito: AmbitoContable, f: 
 }
 
 /** Liquida el fondo con sus respaldos: sobrante → devolución con referencia; faltante → reintegro pendiente de autorización independiente. Todo o nada (una transacción). */
-export async function liquidarFdlLab(empresaId: number, ambito: AmbitoContable, x: { fondoId?: unknown; fecha?: unknown; devolucionReferencia?: unknown }) {
+export async function liquidarFdlLab(empresaId: number, ambito: AmbitoContable, x: { fondoId?: unknown; fecha?: unknown; devolucionReferencia?: unknown; devolucionCuentaBancariaId?: unknown }) {
   const id = entero(x.fondoId, "fondoId"), fch = fecha(x.fecha, "Fecha de liquidación");
   return conTx(async c => {
     await exigirGestionTx(c, empresaId, ambito, "gestion"); await labTx(c);
@@ -181,11 +186,18 @@ export async function liquidarFdlLab(empresaId: number, ambito: AmbitoContable, 
     const devRef = x.devolucionReferencia == null || x.devolucionReferencia === "" ? null : texto(x.devolucionReferencia, "Referencia de la devolución", 120, 3);
     if (sobrante.gt(0) && !devRef) throw err(`Sobran Q${sobrante.toFixed(2)}: la liquidación exige la referencia de la devolución del sobrante.`, "SOBRANTE_SIN_DEVOLUCION");
     if (sobrante.isZero() && devRef) throw err("No hay sobrante que devolver.", "SIN_SOBRANTE");
+    if (sobrante.isZero() && x.devolucionCuentaBancariaId != null && x.devolucionCuentaBancariaId !== "") throw err("No hay sobrante que devolver: no se indica cuenta bancaria de devolución.", "SIN_SOBRANTE");
+    const cuentaDev = sobrante.gt(0) ? entero(x.devolucionCuentaBancariaId, "devolucionCuentaBancariaId (cuenta bancaria acreditada con la devolución)") : null;
     let liqEv: number | null = null, devEv: number | null = null;
     if (f.alternativa === "ANTICIPO") liqEv = (await postear(c, empresaId, ambito, f, "LIQ", Decimal.min(C, E).toFixed(2), fch)).eventoId;
-    if (sobrante.gt(0)) devEv = (await postear(c, empresaId, ambito, f, "DEV", sobrante.toFixed(2), fch)).eventoId;
+    let ingresoId: number | null = null;
+    if (sobrante.gt(0)) {   // la devolución del sobrante es un INGRESO de Tesorería (puerto propietario): cuenta acreditada, referencia bancaria, contabilización única y conciliable
+      const ing = await registrarIngresoTx(c, { empresaId, entidadId: ambito.entidadId }, { id: ambito.usuarioId }, { origenTipo: origenIngresoDev(f.alternativa), origenId: f.id, cuentaBancariaId: cuentaDev!, fecha: fch, moneda: "GTQ", monto: sobrante.toFixed(2), referencia: devRef });
+      ingresoId = ing.ingresoId; devEv = ing.contabilizacion?.eventoId ?? null;
+      if (devEv == null) throw err("La política de contabilización de Tesorería no genera asiento para el ingreso de la devolución: no se registra la liquidación.", "TESORERIA_SIN_CONTABILIZACION");
+    }
     const estado = faltante.gt(0) ? "LIQUIDADO_PENDIENTE_REINTEGRO" : "LIQUIDADO";
-    await c.execute("UPDATE cont_fdl_lab SET estado=?, comprobado=?, devuelto=?, reintegro=?, devolucion_ref=?, liq_evento_id=?, dev_evento_id=?, liquidado_por=? WHERE empresa_id=? AND entidad_id=? AND id=?", [estado, C.toFixed(2), sobrante.toFixed(2), faltante.toFixed(2), devRef, liqEv, devEv, ambito.usuarioId, empresaId, ambito.entidadId, id]);
+    await c.execute("UPDATE cont_fdl_lab SET estado=?, comprobado=?, devuelto=?, reintegro=?, devolucion_ref=?, liq_evento_id=?, dev_evento_id=?, dev_ingreso_id=?, dev_cuenta_bancaria_id=?, liquidado_por=? WHERE empresa_id=? AND entidad_id=? AND id=?", [estado, C.toFixed(2), sobrante.toFixed(2), faltante.toFixed(2), devRef, liqEv, devEv, ingresoId, cuentaDev, ambito.usuarioId, empresaId, ambito.entidadId, id]);
     await hist(c, empresaId, ambito.entidadId, "FONDO", id, "LIQUIDAR", ambito.usuarioId, { comprobado: C.toFixed(2), sobrante: sobrante.toFixed(2), faltante: faltante.toFixed(2), devRef });
     return { fondoId: id, estado, comprobado: C.toFixed(2), devuelto: sobrante.toFixed(2), reintegro: faltante.toFixed(2), repetido: false };
   });
@@ -208,6 +220,43 @@ export async function autorizarReintegroFdlLab(empresaId: number, ambito: Ambito
   });
 }
 
+/** Pago del reintegro por diferencia POR TESORERÍA (puerto propietario de desembolsos): la obligación con el empleado (Dr gasto / Cr OBLIGACIONES_OPERATIVAS) se cancela con Dr OBLIGACIONES_OPERATIVAS / Cr TRÁNSITO. Solicita; otra persona autoriza y emite. */
+export async function solicitarPagoReintegroFdlLab(empresaId: number, ambito: AmbitoContable, x: { fondoId?: unknown; cuentaBancariaId?: unknown; fecha?: unknown; referencia?: unknown }) {
+  const id = entero(x.fondoId, "fondoId"), cuentaId = entero(x.cuentaBancariaId, "cuentaBancariaId"), fch = fecha(x.fecha, "Fecha del pago"), ref = texto(x.referencia, "Referencia del pago", 120, 3);
+  return conTx(async c => {
+    await exigirGestionTx(c, empresaId, ambito, "gestion"); await labTx(c);
+    const f = await fdlTx(c, empresaId, ambito.entidadId, id);
+    if (f.reintDesembolsoId != null) return { fondoId: id, desembolsoId: f.reintDesembolsoId, repetido: true };
+    if (f.estado !== "LIQUIDADO" || f.reintEventoId == null || new Decimal(f.reintegro ?? "0").lte(0)) throw err("Solo un reintegro por diferencia ya AUTORIZADO se paga por Tesorería.", "SIN_REINTEGRO_AUTORIZADO");
+    const tipo = "FDL_REINTEGRO_PAGO", o = ORIGENES_DESEMBOLSO_FONDOS_LAB[tipo];
+    const [rg] = await c.query<RowDataPacket[]>("SELECT id FROM cont_reglas WHERE empresa_id=? AND entidad_id=? AND tipo_evento=? AND estado IN ('SINTETICA','APROBADA') LIMIT 1", [empresaId, ambito.entidadId, o.tipoEvento]);
+    if (!rg[0]) await definirReglaTx(c, empresaId, ambito, { tipo: o.tipoEvento, moneda: MONEDA_LIBRO, estado: "SINTETICA", lineas: o.regla as never });
+    const [s] = await c.query<RowDataPacket[]>("SELECT codigo, requirente_empleado_id, requirente_nombre FROM tms_solicitudes_fondo WHERE empresa_id=? AND id=?", [empresaId, f.solicitudId]);
+    const t = await prepararDesembolsoOrigenTx(c, { empresaId, entidadId: ambito.entidadId }, { id: ambito.usuarioId }, { origenTipo: tipo, origenId: id, cuentaBancariaId: cuentaId, fecha: fch, monto: f.reintegro!, moneda: "GTQ", referencia: ref,
+      beneficiarioRef: s[0]?.requirente_empleado_id != null ? Number(s[0].requirente_empleado_id) : f.solicitudId, beneficiarioNombre: String(s[0]?.requirente_nombre ?? `Solicitud ${f.solicitudId}`).slice(0, 200), concepto: `Reintegro por diferencia fondo ${f.id}` });
+    await c.execute("UPDATE cont_fdl_lab SET reint_desembolso_id=?, reint_pago_solicitado_por=? WHERE empresa_id=? AND entidad_id=? AND id=?", [t.desembolsoId, ambito.usuarioId, empresaId, ambito.entidadId, id]);
+    await hist(c, empresaId, ambito.entidadId, "FONDO", id, "SOLICITAR_PAGO_REINTEGRO", ambito.usuarioId, { desembolsoId: t.desembolsoId, monto: f.reintegro });
+    return { fondoId: id, desembolsoId: t.desembolsoId, repetido: false };
+  });
+}
+export async function autorizarPagoReintegroFdlLab(empresaId: number, ambito: AmbitoContable, x: { fondoId?: unknown }) {
+  const id = entero(x.fondoId, "fondoId");
+  return conTx(async c => {
+    await exigirGestionTx(c, empresaId, ambito, "aprobacion"); await labTx(c);
+    const f = await fdlTx(c, empresaId, ambito.entidadId, id);
+    if (f.reintPagoAsientoId != null) return { fondoId: id, asientoId: f.reintPagoAsientoId, repetido: true };
+    if (f.reintDesembolsoId == null) throw err("El reintegro no tiene pago solicitado por Tesorería.", "SIN_PAGO_SOLICITADO");
+    if (f.reintPagoSolicitadoPor === ambito.usuarioId || f.liquidadoPor === ambito.usuarioId) throw err("Quien solicitó el pago o liquidó el fondo no autoriza el pago (segregación).", "SEGREGACION_FUNCIONES", 403);
+    const a = { empresaId, entidadId: ambito.entidadId }, actor = { id: ambito.usuarioId }, tipo = "FDL_REINTEGRO_PAGO";
+    const t0 = await autorizarDesembolsoOrigenTx(c, a, actor, { origenTipo: tipo, origenId: id, version: await versionDesembolso(c, empresaId, ambito.entidadId, tipo, id) });
+    const t1 = await emitirDesembolsoOrigenTx(c, a, actor, { origenTipo: tipo, origenId: id, version: t0.version });
+    if (!t1.emision) throw err("Tesorería no generó el asiento del pago.", "PAGO_SIN_ASIENTO", 500);
+    await c.execute("UPDATE cont_fdl_lab SET reint_pago_asiento_id=? WHERE empresa_id=? AND entidad_id=? AND id=?", [t1.emision.asientoId, empresaId, ambito.entidadId, id]);
+    await hist(c, empresaId, ambito.entidadId, "FONDO", id, "PAGAR_REINTEGRO", ambito.usuarioId, { desembolsoId: t1.desembolsoId, asientoId: t1.emision.asientoId });
+    return { fondoId: id, asientoId: t1.emision.asientoId, repetido: false };
+  });
+}
+
 /** Reversa la liquidación (contra-asientos exactos de liquidación/devolución/reintegro) y deja el fondo en LIQUIDACION_REVERSADA (terminal: el motor admite un solo evento por hecho; la corrección es una nueva solicitud y la entrega se regulariza por Tesorería). Autorización de aprobación. */
 export async function reversarLiquidacionFdlLab(empresaId: number, ambito: AmbitoContable, x: { fondoId?: unknown; fecha?: unknown; motivo?: unknown; autorizacionId?: unknown; autorizacionesAdicionales?: unknown }) {
   const id = entero(x.fondoId, "fondoId"), fch = fecha(x.fecha, "Fecha del reverso"), motivo = texto(x.motivo, "Motivo", 300, 5);
@@ -216,8 +265,13 @@ export async function reversarLiquidacionFdlLab(empresaId: number, ambito: Ambit
     const f = await fdlTx(c, empresaId, ambito.entidadId, id);
     if (f.estado !== "LIQUIDADO" && f.estado !== "LIQUIDADO_PENDIENTE_REINTEGRO") throw err(`El fondo está ${f.estado}: no hay liquidación que reversar.`, "ESTADO_INVALIDO");
     await exigirPoliticaContenidoTx(c, empresaId, ambito.entidadId, ambito.usuarioId, "FDL_REVERSO", importePolitica(f, "FDL_REVERSO"), huellaFdl(empresaId, ambito.entidadId, f, "FDL_REVERSO"), x);
+    if (f.reintDesembolsoId != null) throw err("El reintegro ya tiene un desembolso de Tesorería: se revierte primero por Tesorería (no se reversa la liquidación con un pago en curso).", "PAGO_REINTEGRO_EN_CURSO");
     const reversos: number[] = [];
-    for (const ev of [f.liqEventoId, f.devEventoId, f.reintEventoId]) if (ev != null) reversos.push((await reversarEventoTx(c, empresaId, `u${ambito.usuarioId}`, ambito, { eventoId: ev, fecha: fch, motivo })).eventoId);
+    for (const ev of [f.liqEventoId, f.reintEventoId]) if (ev != null) reversos.push((await reversarEventoTx(c, empresaId, `u${ambito.usuarioId}`, ambito, { eventoId: ev, fecha: fch, motivo })).eventoId);
+    if (f.devIngresoId != null) {   // el ingreso de Tesorería se revierte por SU escritor: un ingreso CONCILIADO no se revierte sin desconciliación autorizada previa (INGRESO_CONCILIADO)
+      const rv = await reversarIngresoTx(c, { empresaId, entidadId: ambito.entidadId }, { id: ambito.usuarioId }, { origenTipo: origenIngresoDev(f.alternativa), origenId: f.id, motivo, fecha: fch });
+      if (rv.reverso) reversos.push(rv.reverso.eventoId);
+    }
     await c.execute("UPDATE cont_fdl_lab SET estado='LIQUIDACION_REVERSADA' WHERE empresa_id=? AND entidad_id=? AND id=?", [empresaId, ambito.entidadId, id]);
     await hist(c, empresaId, ambito.entidadId, "FONDO", id, "REVERSAR_LIQUIDACION", ambito.usuarioId, { motivo, reversos });
     return { fondoId: id, estado: "LIQUIDACION_REVERSADA", reversos };
@@ -233,9 +287,15 @@ export async function listarFdlLab(empresaId: number, ambito: AmbitoContable) {
     const [rs] = await c.query<RowDataPacket[]>("SELECT fdl_id, referencia, descripcion, CAST(monto AS CHAR) monto FROM cont_fdl_respaldo_lab WHERE empresa_id=? AND entidad_id=? ORDER BY id DESC LIMIT 400", [empresaId, ambito.entidadId]);
     const [h] = await c.query<RowDataPacket[]>("SELECT ref_tipo, ref_id, accion, usuario_id FROM cont_fdl_hist_lab WHERE empresa_id=? AND entidad_id=? ORDER BY id DESC LIMIT 100", [empresaId, ambito.entidadId]);
     const [m] = await c.query<RowDataPacket[]>("SELECT CAST(COALESCE(SUM(d.debe-d.haber),0) AS CHAR) s FROM cont_asiento_detalle d JOIN cont_cuentas_rol r ON r.empresa_id=d.empresa_id AND r.entidad_id=d.entidad_id AND r.cuenta_id=d.cuenta_id AND r.rol='FONDOS_POR_LIQUIDAR' WHERE d.empresa_id=? AND d.entidad_id=?", [empresaId, ambito.entidadId]);
+    const idsIng = fs.filter(x => x.dev_ingreso_id != null).map(x => Number(x.dev_ingreso_id));
+    const ingresos = new Map<number, { estado: string; conciliacion: string; referencia: string | null; cuentaBancariaId: number; asientoId: number | null; reversoAsientoId: number | null }>();
+    if (idsIng.length) {
+      const [ig] = await c.query<RowDataPacket[]>(`SELECT i.id, i.estado, i.conciliacion, i.referencia, i.cuenta_bancaria_id, e.asiento_id, r.asiento_id reverso_asiento_id FROM tes_ingresos_lab i LEFT JOIN cont_eventos e ON e.empresa_id=i.empresa_id AND e.entidad_id=i.entidad_id AND e.id=i.evento_id LEFT JOIN cont_eventos r ON r.empresa_id=i.empresa_id AND r.entidad_id=i.entidad_id AND r.id=i.evento_reverso_id WHERE i.empresa_id=? AND i.entidad_id=? AND i.id IN (${idsIng.map(() => "?").join(",")})`, [empresaId, ambito.entidadId, ...idsIng]);
+      for (const x of ig) ingresos.set(Number(x.id), { estado: String(x.estado), conciliacion: String(x.conciliacion), referencia: x.referencia == null ? null : String(x.referencia), cuentaBancariaId: Number(x.cuenta_bancaria_id), asientoId: x.asiento_id == null ? null : Number(x.asiento_id), reversoAsientoId: x.reverso_asiento_id == null ? null : Number(x.reverso_asiento_id) });
+    }
     const abiertos = fs.filter(x => String(x.alternativa) === "ANTICIPO" && ["ENTREGADO", "LIQUIDACION_REVERSADA"].includes(String(x.estado)));
     const esperado = abiertos.reduce((t, x) => t.plus(String(x.estado) === "LIQUIDADO_PENDIENTE_REINTEGRO" ? 0 : String(x.monto_entregado)), new Decimal(0));
-    return { entidadId: ambito.entidadId, aviso: "Laboratorio SINTÉTICO: las alternativas de contabilización (ANTICIPO / GASTO_DIRECTO) están pendientes de aprobación de Contabilidad.", configuracion: cfg, fondos: fs.map(mapa),
+    return { entidadId: ambito.entidadId, aviso: "Laboratorio SINTÉTICO: las alternativas de contabilización (ANTICIPO / GASTO_DIRECTO) están pendientes de aprobación de Contabilidad.", configuracion: cfg, fondos: fs.map(x => { const f = mapa(x); const comp = new Decimal(f.comprobado ?? "0"), dev = new Decimal(f.devuelto ?? "0"); return { ...f, pendienteLiquidar: f.alternativa === "ANTICIPO" && ["LIQUIDADO", "LIQUIDADO_PENDIENTE_REINTEGRO"].includes(f.estado) ? Decimal.max(new Decimal(f.montoEntregado).minus(comp).minus(dev), 0).toFixed(2) : null, devolucionIngreso: f.devIngresoId == null ? null : ingresos.get(f.devIngresoId) ?? null }; }),
       respaldos: rs.map(x => ({ fondoId: Number(x.fdl_id), referencia: String(x.referencia), descripcion: String(x.descripcion), monto: String(x.monto) })), historial: h.map(x => ({ refTipo: String(x.ref_tipo), refId: Number(x.ref_id), accion: String(x.accion), usuarioId: Number(x.usuario_id) })),
       conciliacion: { mayorFondosPorLiquidar: String(m[0].s), esperadoAbiertos: esperado.toFixed(2) } };
   });

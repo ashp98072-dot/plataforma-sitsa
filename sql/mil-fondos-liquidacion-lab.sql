@@ -1,7 +1,7 @@
 -- MIL-ACEL-CIERRE-05 P0-B (J02/J03, SOLO laboratorio): fondos, viáticos y liquidaciones integrados con Tesorería (entrega), anticipo pendiente de liquidar, respaldo, devolución del sobrante,
 -- reintegro autorizado por diferencia, Contabilidad y Mayor. Las ALTERNATIVAS de contabilización (ANTICIPO / GASTO_DIRECTO) son SINTÉTICAS y quedan pendientes de aprobación de Contabilidad.
 ALTER TABLE tes_desembolso_origen_lab DROP CONSTRAINT IF EXISTS ck_tesdo_origen;
-ALTER TABLE tes_desembolso_origen_lab ADD CONSTRAINT ck_tesdo_origen CHECK (origen_tipo IN ('CXC_DEVOLUCION_ANTICIPO','FDL_ENTREGA_ANTICIPO','FDL_ENTREGA_GASTO'));
+ALTER TABLE tes_desembolso_origen_lab ADD CONSTRAINT ck_tesdo_origen CHECK (origen_tipo IN ('CXC_DEVOLUCION_ANTICIPO','FDL_ENTREGA_ANTICIPO','FDL_ENTREGA_GASTO','FDL_REINTEGRO_PAGO'));
 CREATE TABLE IF NOT EXISTS cont_fdl_config_lab (
  id INT AUTO_INCREMENT PRIMARY KEY, empresa_id INT NOT NULL, entidad_id INT NOT NULL, alternativa VARCHAR(16) NOT NULL, estado VARCHAR(16) NOT NULL DEFAULT 'DESHABILITADA', version INT NOT NULL DEFAULT 1,
  habilitado_por INT NULL, creado_en DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3), actualizado_en DATETIME(3) NULL DEFAULT NULL ON UPDATE CURRENT_TIMESTAMP(3),
@@ -40,3 +40,12 @@ DROP TRIGGER IF EXISTS trg_fdl_hist_sin_update;
 CREATE TRIGGER trg_fdl_hist_sin_update BEFORE UPDATE ON cont_fdl_hist_lab FOR EACH ROW SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'el historial es insert-only';
 DROP TRIGGER IF EXISTS trg_fdl_hist_sin_delete;
 CREATE TRIGGER trg_fdl_hist_sin_delete BEFORE DELETE ON cont_fdl_hist_lab FOR EACH ROW SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'el historial es insert-only';
+
+-- MIL-ACEL-CIERRE-06 P0-A: la devolución del sobrante es un INGRESO de Tesorería (puerto propietario tes_ingresos_lab) con cuenta bancaria acreditada y referencia bancaria.
+ALTER TABLE tes_ingresos_lab DROP CONSTRAINT IF EXISTS ck_tesing_origen;
+ALTER TABLE tes_ingresos_lab ADD CONSTRAINT ck_tesing_origen CHECK (origen_tipo IN ('CXP_DEVOLUCION_ANTICIPO','CXC_COBRO','CXC_ANTICIPO_CLIENTE','FDL_DEVOLUCION_ANTICIPO','FDL_DEVOLUCION_GASTO'));
+ALTER TABLE cont_fdl_lab ADD COLUMN IF NOT EXISTS dev_ingreso_id INT NULL;
+ALTER TABLE cont_fdl_lab ADD COLUMN IF NOT EXISTS dev_cuenta_bancaria_id INT NULL;
+ALTER TABLE cont_fdl_lab ADD COLUMN IF NOT EXISTS reint_desembolso_id INT NULL;
+ALTER TABLE cont_fdl_lab ADD COLUMN IF NOT EXISTS reint_pago_asiento_id INT NULL;
+ALTER TABLE cont_fdl_lab ADD COLUMN IF NOT EXISTS reint_pago_solicitado_por INT NULL;

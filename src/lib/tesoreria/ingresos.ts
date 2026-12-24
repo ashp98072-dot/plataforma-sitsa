@@ -3,11 +3,11 @@ import type { PoolConnection, ResultSetHeader, RowDataPacket } from "mysql2/prom
 import { bloquearAmbito } from "@/lib/contabilidad/ambito";
 import { ErrorTes } from "./errores";
 import { contabilizarIngreso, reversarHecho } from "./contabilizacion";
-import { ORIGENES_INGRESO } from "./ingresos-origenes";
+import { origenIngreso } from "./ingresos-origenes";
 import { registrarEvento, type ActorTes, type AmbitoTes } from "./nucleo";
 
 /**
- * Escritor GENÉRICO de ingresos de Tesorería (MIL-ACEL-14). El origen debe estar en el catálogo `ORIGENES_INGRESO`; cada origen fija su tipo de evento contable.
+ * Escritor GENÉRICO de ingresos de Tesorería (MIL-ACEL-14). El origen debe estar en el catálogo `ORIGENES_INGRESO` (o el de laboratorio de fondos, ver `origenIngreso`); cada origen fija su tipo de evento contable.
  * Protocolo, idempotencia y ORDEN DE BLOQUEOS idénticos a los de la devolución de proveedor (ver `ingresos-devolucion.ts`): empresa → entidad → cuenta bancaria → ingreso → motor → auditoría.
  * No toca los escritores de CxP ni de CxC: quien llame debe pasar su conexión y tomar empresa antes que entidad.
  */
@@ -18,7 +18,7 @@ const hash = (v: unknown) => createHash("sha256").update(JSON.stringify(v)).dige
 const id = (n: unknown, campo: string) => { if (!Number.isSafeInteger(n) || (n as number) <= 0 || (n as number) > 2147483647) throw new ErrorTes(`${campo} inválido.`, 400, "CAMPO_INVALIDO"); return n as number; };
 
 export async function registrarIngresoTx(c: PoolConnection, a: AmbitoTes, actor: ActorTes, e: EntradaIngreso): Promise<ResultadoIngreso> {
-  const origen = ORIGENES_INGRESO[e.origenTipo]; if (!origen) throw new ErrorTes("Origen de ingreso no soportado.", 400, "ORIGEN_NO_SOPORTADO");
+  const origen = origenIngreso(e.origenTipo); if (!origen) throw new ErrorTes("Origen de ingreso no soportado.", 400, "ORIGEN_NO_SOPORTADO");
   const origenId = id(e.origenId, "Origen"), cuentaId = id(e.cuentaBancariaId, "Cuenta bancaria");
   if (!/^\d{4}-\d{2}-\d{2}$/.test(e.fecha)) throw new ErrorTes("Fecha inválida.", 400, "CAMPO_INVALIDO");
   if (!/^\d{1,12}\.\d{2}$/.test(e.monto) || Number(e.monto) <= 0) throw new ErrorTes("Monto inválido (dos decimales, mayor que cero).", 400, "CAMPO_INVALIDO");
@@ -55,7 +55,7 @@ export async function registrarIngresoTx(c: PoolConnection, a: AmbitoTes, actor:
 }
 
 export async function reversarIngresoTx(c: PoolConnection, a: AmbitoTes, actor: ActorTes, d: { origenTipo: string; origenId: number; motivo: string; fecha?: string | null }): Promise<{ ingresoId: number; reutilizado: boolean; reverso: { eventoId: number; asientoId: number; reutilizado: boolean } | null }> {
-  const origen = ORIGENES_INGRESO[d.origenTipo]; if (!origen) throw new ErrorTes("Origen de ingreso no soportado.", 400, "ORIGEN_NO_SOPORTADO");
+  const origen = origenIngreso(d.origenTipo); if (!origen) throw new ErrorTes("Origen de ingreso no soportado.", 400, "ORIGEN_NO_SOPORTADO");
   const motivo = d.motivo.replace(/\s+/g, " ").trim();
   if (motivo.length < 5 || motivo.length > 300) throw new ErrorTes("El motivo debe tener entre 5 y 300 caracteres.", 400, "CAMPO_INVALIDO");
   await bloquearAmbito(c, a.empresaId, { entidadId: a.entidadId, usuarioId: actor.id, admin: false }, true);
