@@ -6625,6 +6625,82 @@ describe.skipIf(!habilitado)("MIL-CONSOL-01 E: recorridos de negocio sobre el es
     expect(await conteo("cont_cierres", "empresa_id=1 AND entidad_id=11 AND desde>='2027-07-01'")).toBe(0);
   }, 150000);
 
+  it("P0-B (MIL-ACEL-CIERRE-09): estados del expediente acreditable — validado, período pendiente/cerrado, invalidado por operaciones posteriores, reapertura; el escritor de períodos (operarPeriodo) exige el expediente vigente, ambos órdenes, rollback e idempotencia", async () => {
+    const PG = await import("@/lib/contabilidad/cxp/pagos");
+    const { operarPeriodo } = await import("@/lib/contabilidad/periodos");
+    const { CAPACIDADES_PERIODOS, permisoPeriodo } = await import("@/lib/contabilidad/periodos-contrato");
+    const e = 1, ent = 33, AM = { entidadId: ent, usuarioId: 91, admin: false }, AMt = { empresaId: e, entidadId: ent }, u91 = { id: 91, username: "u91" };
+    const cod = async (p: Promise<unknown>) => { const x = await p.then(() => null, y => y); expect(x, "debía rechazar").not.toBeNull(); return x as { codigo?: string; detalle?: { codigo: string }[] }; };
+    await q("INSERT INTO cont_entidades (id, empresa_id, codigo, nombre, activa) VALUES (33,1,'P','Entidad P expediente (CIERRE-09)',1)");
+    await q("INSERT INTO cont_control_libro (empresa_id,entidad_id,estado,activado_en) VALUES (1,33,'ACTIVO',NOW())");
+    await q("INSERT INTO cont_fiscal_asignaciones (empresa_id,entidad_id,usuario_id,vigente,actualizado_por,puede_consultar,puede_gestionar,puede_aprobar) VALUES (1,33,91,1,92,1,1,1),(1,33,92,1,92,1,0,1),(1,33,94,1,92,1,1,1)");
+    for (const [cod2, nom, tipo] of [["1101", "Banco M", "Activo"], ["1105", "Tránsito M", "Activo"], ["2101", "Proveedores M", "Pasivo"], ["5101", "Gastos M", "Gasto"], ["2301", "Recepciones por facturar M", "Pasivo"]] as const) await q("INSERT INTO cont_cuentas(empresa_id,entidad_id,codigo,nombre,tipo) VALUES (1,33,?,?,?)", [cod2, nom, tipo]);
+    await q("INSERT INTO cont_ejercicios (empresa_id,entidad_id,codigo,fecha_inicio,fecha_fin,estado,creado_por) VALUES (1,33,'EJ2027','2027-01-01','2027-12-31','CONFIGURADO',91)");
+    const ejId = Number((await q("SELECT id FROM cont_ejercicios WHERE empresa_id=1 AND entidad_id=33"))[0].id);
+    for (let m = 1; m <= 12; m++) { const mm = String(m).padStart(2, "0"), fin = new Date(Date.UTC(2027, m, 0)).toISOString().slice(0, 10); await q("INSERT INTO cont_periodos (empresa_id,entidad_id,ejercicio_id,codigo,orden,fecha_inicio,fecha_fin,estado,creado_por) VALUES (1,33,?,?,?,?,?,'ABIERTO',91)", [ejId, `2027-${mm}`, m, `2027-${mm}-01`, fin]); }
+    const ids = { g: await cc(AMt, "5101"), pr: await cc(AMt, "2101"), r: await cc(AMt, "2301"), bn: await cc(AMt, "1101"), tr: await cc(AMt, "1105") };
+    await guardarClasificacion(e, "t", AM, [{ cuentaId: ids.g, grupo: "GASTO", seccion: "Operación", flujoCategoria: "OPERACION" } as never, { cuentaId: ids.pr, grupo: "PASIVO", seccion: "Operación" }, { cuentaId: ids.r, grupo: "PASIVO", seccion: "Operación" }, { cuentaId: ids.bn, grupo: "ACTIVO", seccion: "Corriente", esEfectivo: true }, { cuentaId: ids.tr, grupo: "ACTIVO", seccion: "Corriente" }]);
+    await configurarRol(e, AM, "GASTOS_OPERATIVOS", ids.g); await configurarRol(e, AM, "PROVEEDORES", ids.pr); await configurarRol(e, AM, "RECEPCIONES_POR_FACTURAR", ids.r); await configurarRol(e, AM, "BANCOS", ids.bn);
+    await sembrarReglasSinteticas(e, AM); for (const t of ["CXP_OBLIGACION_DIRECTA", "CXP_OBLIGACION"]) await habilitarOperacion(e, AM, t, true);
+    await q("INSERT INTO cxp_proveedor_fiscal (empresa_id, entidad_id, proveedor_id, regimen_fiscal, sujeto_isr, activo, creado_por, actualizado_por) VALUES (1,33,5,'GENERAL',0,1,91,91)");
+    const f = await registrarFactura(e, ent, u91, { proveedorId: 5, serie: "P", numero: "1", fechaDocumento: "2027-07-10", fechaVencimiento: "2027-08-10", baseNeto: "892.86", ivaMonto: "107.14" });
+    await registrarMonedaFacturaCxpLab(e, ent, u91, f.factura.id, "GTQ"); await contabilizarObligacionCxp(e, AM, { facturaId: f.factura.id, sinRecepcion: true });
+    // control efectivo de períodos: usuario 91 con capacidades y operador habilitado (el escritor real de períodos, sin modificarlo)
+    for (const cap of ["contabilidad_calendario_ver", ...CAPACIDADES_PERIODOS.map(permisoPeriodo)]) await q("INSERT INTO usuario_modulo (usuario_id, empresa_id, modulo, puede_ver) VALUES (91,NULL,?,1) ON DUPLICATE KEY UPDATE puede_ver=1", [cap]).catch(() => null);
+    await q("INSERT IGNORE INTO usuario_empresa (usuario_id, empresa_id) VALUES (91,1)").catch(() => null);
+    for (const cap of CAPACIDADES_PERIODOS) await q("INSERT INTO cont_periodos_operadores (empresa_id,entidad_id,usuario_id,capacidad,activo,otorgado_por) VALUES (1,33,91,?,1,94)", [cap]);
+    const ctxP = { empresaId: 1, entidadId: 33, actor: { id: 91, username: "u91" } };
+    const julio = async () => (await q("SELECT id, version, estado FROM cont_periodos WHERE empresa_id=1 AND entidad_id=33 AND codigo='2027-07'"))[0] as { id: number; version: number; estado: string };
+    const cerrarPer = async (op = crypto.randomUUID()) => { const p = await julio(); return operarPeriodo(ctxP, { accion: "cerrar", periodoId: p.id, version: p.version, motivo: "Cierre efectivo de julio (CIERRE-09)", operacion: op }); };
+    const RJ = { desde: "2027-07-01", hasta: "2027-07-31" };
+    const cp = await import("@/lib/contabilidad/cierre-contable");
+    const estadoExp = async (id: number) => (await cp.listarExpedientesAcreditables(e, AM)).find(x => x.cierreId === id)!.estadoExpediente;
+    // 1. expediente acreditable generado: VALIDADO y el período sigue PENDIENTE de cierre efectivo (generar el expediente no cierra el período)
+    const a1 = await cerrarMes(e, "u91", AM, { ...RJ, cierreAcreditable: true }); expect(a1.acreditable).toBe(1);
+    expect(await estadoExp(Number(a1.id))).toBe("EXPEDIENTE_VALIDADO"); expect((await julio()).estado).toBe("ABIERTO");
+    // 2. una operación posterior a la generación modifica sus saldos (nueva obligación en el mismo período): el expediente queda INVALIDADO
+    const f2 = await registrarFactura(e, ent, u91, { proveedorId: 5, serie: "P", numero: "2", fechaDocumento: "2027-07-20", fechaVencimiento: "2027-08-20", baseNeto: "100.00", ivaMonto: "12.00" });
+    await registrarMonedaFacturaCxpLab(e, ent, u91, f2.factura.id, "GTQ"); await contabilizarObligacionCxp(e, AM, { facturaId: f2.factura.id, sinRecepcion: true });
+    expect(await estadoExp(Number(a1.id))).toBe("EXPEDIENTE_INVALIDADO");
+    // 3. la evidencia anterior NO cierra el período: rechazo atómico (sin cierre de período, sin historial, estado intacto) y el mismo identificador se puede reutilizar tras corregir
+    const op1 = crypto.randomUUID(), cierresPer0 = await conteo("cont_periodos_cierres", "empresa_id=1 AND entidad_id=33"), hist0 = await conteo("cont_periodos_historial", "empresa_id=1 AND entidad_id=33");
+    expect((await cod(cerrarPer(op1))).codigo).toBe("EXPEDIENTE_INVALIDADO");
+    expect((await julio()).estado).toBe("ABIERTO"); expect(await conteo("cont_periodos_cierres", "empresa_id=1 AND entidad_id=33")).toBe(cierresPer0); expect(await conteo("cont_periodos_historial", "empresa_id=1 AND entidad_id=33")).toBe(hist0);
+    // 4. reapertura autorizada del expediente (reversión con motivo) y nuevo expediente sobre el estado actual: VALIDADO; el cierre efectivo del período ahora procede
+    await cp.revertirCierre(e, "u91", AM, Number(a1.id), "Reapertura: operación posterior al expediente");
+    expect(await estadoExp(Number(a1.id))).toBe("REAPERTURA_AUTORIZADA");
+    const a2 = await cerrarMes(e, "u91", AM, { ...RJ, cierreAcreditable: true }); expect(Number(a2.id)).not.toBe(Number(a1.id)); expect(await estadoExp(Number(a2.id))).toBe("EXPEDIENTE_VALIDADO");
+    const cerrado = await cerrarPer(op1); expect(cerrado).toMatchObject({ estado: "CERRADO" });     expect(await estadoExp(Number(a2.id))).toBe("PERIODO_CERRADO");
+    // idempotencia: el mismo identificador devuelve el mismo resultado sin cerrar dos veces
+    expect(await cerrarPer(op1).catch(x => x)).toBeTruthy(); expect(await conteo("cont_periodos_cierres", "empresa_id=1 AND entidad_id=33")).toBe(cierresPer0 + 1);
+    // 4b. contención por INVARIANTES (no por timestamps): con la factura ya registrada (expediente invalidado), el cierre efectivo compite con la obligación contable por el mismo mutex; los dos órdenes deterministas están en los pasos 3 (operación primero → cierre rechazado) y 5 (cierre primero → operación rechazada)
+    for (const [ronda, dia] of [[1, "05"], [2, "12"]] as const) {
+      const mes = ronda === 1 ? "08" : "09"; const RG = { desde: `2027-${mes}-01`, hasta: ronda === 1 ? "2027-08-31" : "2027-09-30" };
+      const acr = await cerrarMes(e, "u91", AM, { ...RG, cierreAcreditable: true }); expect(await estadoExp(Number(acr.id))).toBe("EXPEDIENTE_VALIDADO");
+      const fN = await registrarFactura(e, ent, u91, { proveedorId: 5, serie: "P", numero: `C${ronda}`, fechaDocumento: `2027-${mes}-${dia}`, fechaVencimiento: `2027-${mes}-28`, baseNeto: "10.00", ivaMonto: "1.20" });
+      await registrarMonedaFacturaCxpLab(e, ent, u91, fN.factura.id, "GTQ");
+      // la factura registrada (auxiliar) ya modifica el expediente; la obligación contable y el cierre efectivo compiten por el mismo mutex
+      const per = (await q("SELECT id, version FROM cont_periodos WHERE empresa_id=1 AND entidad_id=33 AND codigo=?", [`2027-${mes}`]))[0] as { id: number; version: number };
+      const [rc, ro] = await Promise.allSettled([operarPeriodo(ctxP, { accion: "cerrar", periodoId: per.id, version: per.version, motivo: "Cierre efectivo concurrente", operacion: crypto.randomUUID() }), contabilizarObligacionCxp(e, AM, { facturaId: fN.factura.id, sinRecepcion: true })]);
+      const estPer = String((await q("SELECT estado FROM cont_periodos WHERE id=?", [per.id]))[0].estado), est = await estadoExp(Number(acr.id));
+      const razon = (r: PromiseSettledResult<unknown>) => r.status === "rejected" ? String((r.reason as { codigo?: string; message?: string }).codigo ?? (r.reason as Error).message) : "";
+      // jamás: período CERRADO con un expediente ya invalidado por operaciones anteriores al cierre; jamás ambos éxitos con el cierre sobre saldos distintos de los acreditados
+      if (estPer === "CERRADO") { expect(rc.status).toBe("fulfilled"); expect(est, `ronda ${ronda}: cerrado con ${razon(ro)}`).toBe("PERIODO_CERRADO"); expect(ro.status === "rejected" || (await q("SELECT 1 FROM cont_periodos_cierres WHERE periodo_id=? AND huella IS NOT NULL", [per.id])).length > 0).toBe(true); }
+      else { expect(razon(rc), `ronda ${ronda}`).toMatch(/EXPEDIENTE_INVALIDADO|Lock|Deadlock|conflicto|TRANSICION|VERSION/i); expect(est).toBe("EXPEDIENTE_INVALIDADO"); }
+      expect(estPer === "CERRADO" && est === "EXPEDIENTE_INVALIDADO").toBe(false);
+      if (ronda === 1) await q("UPDATE cont_periodos SET estado='ABIERTO' WHERE id=? AND estado='CERRADO' AND 1=0", [per.id]);   // sin atajos: el siguiente período es independiente
+    }
+    // 5. orden inverso: con el período CERRADO una operación posterior no puede modificar los saldos del expediente (el control de períodos la rechaza) y el expediente sigue válido
+    const f3 = await registrarFactura(e, ent, u91, { proveedorId: 5, serie: "P", numero: "3", fechaDocumento: "2027-07-25", fechaVencimiento: "2027-08-25", baseNeto: "50.00", ivaMonto: "6.00" });
+    await registrarMonedaFacturaCxpLab(e, ent, u91, f3.factura.id, "GTQ");
+    const as0 = await conteo("cont_asientos", "entidad_id=33"); await contabilizarObligacionCxp(e, AM, { facturaId: f3.factura.id, sinRecepcion: true }).then(() => null, () => null);
+    expect(await conteo("cont_asientos", "entidad_id=33"), "con el período cerrado no se registra un asiento fechado dentro de él").toBe(as0);
+    // la factura registrada (auxiliar) sin obligación contabilizada cambia el auxiliar de CxP del expediente: se SEÑALA como invalidado (nunca se oculta un movimiento posterior), sin tocar el Mayor del período cerrado
+    expect(await estadoExp(Number(a2.id))).toBe("EXPEDIENTE_INVALIDADO");
+    // 6. aislamiento: otra entidad no ve estos expedientes
+    expect((await cp.listarExpedientesAcreditables(e, { entidadId: 11, usuarioId: 91, admin: false }).catch(() => [])).filter(x => x.cierreId === Number(a2.id))).toHaveLength(0);
+  }, 150000);
+
   it("P0-B (MIL-ACEL-CIERRE-08): una configuración ausente o un resultado nulo NO es «conciliado» — saldos sin cuenta configurada fallan de forma segura en el cierre acreditable; los cinco estados se distinguen con evidencia", async () => {
     const e = 1, ent = 32, AM = { entidadId: ent, usuarioId: 91, admin: false }, u91 = { id: 91, username: "u91" };
     await q("INSERT INTO cont_entidades (id, empresa_id, codigo, nombre, activa) VALUES (32,1,'N','Entidad N sin configurar (CIERRE-08)',1)");

@@ -26,7 +26,11 @@ const leer = <T,>(empresaId: number, ambito: AmbitoContable, conn: PoolConnectio
 /** Tabla de laboratorio ausente = sin datos (la configuración ausente se evalúa aparte; nunca equivale a «conciliado»). */
 const sinTabla = async <T,>(fn: () => Promise<T>, vacio: T): Promise<T> => { try { return await fn(); } catch (x) { const k = (x as { code?: string }).code; if (k === "ER_NO_SUCH_TABLE" || k === "ER_BAD_FIELD_ERROR") return vacio; throw x; } };
 
-async function conciliacionCartera(empresaId: number, ambito: AmbitoContable): Promise<Conciliacion> {
+/** Cartera/Proveedores: sus lectores canónicos comparan el estado ACTUAL del auxiliar con el Mayor completo; si hay movimientos del rol posteriores al corte el saldo a la fecha NO es reconstruible: se bloquea y se documenta (no se inventa). */
+const posteriorAlCorte = (empresaId: number, ambito: AmbitoContable, rg: RangoCierre, conn: PoolConnection | undefined, rol: string) => leer(empresaId, ambito, conn, async c => (await mayorRolHastaTx(c, empresaId, ambito.entidadId, rol, rg.hasta)).posterior);
+const NO_RECONSTRUIBLE = (area: string, rol: string, hasta: string, n: number): Conciliacion => ({ area, estado: "CONFIGURACION_INCOMPLETA", evidencia: { corte: hasta, movimientosPosteriores: n, rol }, detalle: `SALDO_HISTORICO_NO_RECONSTRUIBLE: hay ${n} movimiento(s) del Mayor (${rol}) posteriores al ${hasta} y el lector canónico del auxiliar solo conserva su estado actual; no se acredita este alcance.` });
+
+async function conciliacionCartera(empresaId: number, ambito: AmbitoContable, rg: RangoCierre, conn?: PoolConnection): Promise<Conciliacion> {
   const dc = await diferenciaCarteraMayor(empresaId, ambito);
   const ev = { auxiliar: dc.auxiliarCartera, mayor: dc.mayorClientes, diferencia: dc.diferencia, residuo: dc.residuoNoExplicado, facturasSinAsiento: dc.facturasSinAsiento.length, estadoLector: dc.estado };
   if (dc.estado === "SIN_CUENTA_CLIENTES") {
@@ -34,11 +38,12 @@ async function conciliacionCartera(empresaId: number, ambito: AmbitoContable): P
     return vacio ? { area: "CARTERA", estado: "NO_APLICABLE", evidencia: ev, detalle: "Sin cuenta de Clientes y sin saldo, facturas ni notas de cartera: nada que conciliar." }
       : { area: "CARTERA", estado: "CONFIGURACION_INCOMPLETA", evidencia: ev, detalle: "Hay cartera, facturas o notas pero no una única cuenta del rol CLIENTES: no se puede conciliar." };
   }
+  const postC = await posteriorAlCorte(empresaId, ambito, rg, conn, "CLIENTES"); if (postC > 0) return NO_RECONSTRUIBLE("CARTERA", "CLIENTES", rg.hasta, postC);
   if (dc.residuoNoExplicado !== CERO || dc.facturasSinAsiento.length) return { area: "CARTERA", estado: "INCIDENTE", evidencia: ev, detalle: `Residuo inexplicado ${dc.residuoNoExplicado} y/o ${dc.facturasSinAsiento.length} factura(s) sin su asiento.` };
   return { area: "CARTERA", estado: dc.estado === "CONCILIADO" ? "CONCILIADO" : "DIFERENCIA_EXPLICADA", evidencia: ev, detalle: "Cartera contra Mayor de Clientes sin residuo inexplicado." };
 }
 
-async function conciliacionProveedores(empresaId: number, ambito: AmbitoContable): Promise<Conciliacion> {
+async function conciliacionProveedores(empresaId: number, ambito: AmbitoContable, rg: RangoCierre, conn?: PoolConnection): Promise<Conciliacion> {
   const pv = await proveedoresVsMayor(empresaId, ambito);
   const ev = { auxiliar: pv.auxiliarCxp, mayor: pv.mayorProveedores, diferencia: pv.diferencia, residuo: pv.residuoNoExplicado, facturasSinObligacion: pv.explicacion.facturasSinObligacion, pagosAdministrativosSinAsiento: pv.explicacion.pagosAdministrativosSinAsiento, desembolsosSinPagoCxp: pv.explicacion.desembolsosSinPagoCxp, devolucionesAnticipoSinAsientoOriginal: pv.explicacion.devolucionesAnticipoSinAsientoOriginal, alertas: pv.alertas.length, estadoLector: pv.estado };
   if (pv.estado === "SIN_CUENTA_PROVEEDORES") {
@@ -46,6 +51,7 @@ async function conciliacionProveedores(empresaId: number, ambito: AmbitoContable
     return vacio ? { area: "PROVEEDORES", estado: "NO_APLICABLE", evidencia: ev, detalle: "Sin cuenta de Proveedores y sin saldo, pagos ni desembolsos a proveedor: nada que conciliar." }
       : { area: "PROVEEDORES", estado: "CONFIGURACION_INCOMPLETA", evidencia: ev, detalle: "Hay obligaciones, pagos o desembolsos pero no una única cuenta del rol PROVEEDORES." };
   }
+  const postP = await posteriorAlCorte(empresaId, ambito, rg, conn, "PROVEEDORES"); if (postP > 0) return NO_RECONSTRUIBLE("PROVEEDORES", "PROVEEDORES", rg.hasta, postP);
   const real = pv.residuoNoExplicado !== CERO || pv.alertaIntegridad || pv.explicacion.facturasSinObligacion !== CERO || pv.explicacion.desembolsosSinPagoCxp !== CERO || pv.explicacion.devolucionesAnticipoSinAsientoOriginal !== CERO || pv.pagos.desembolsosSinAplicacion.length > 0;
   if (real) return { area: "PROVEEDORES", estado: "INCIDENTE", evidencia: ev, detalle: "Residuo inexplicado, pago sin asiento, factura sin obligación, desembolso sin aplicación en CxP o devolución de anticipo sin su asiento original." };
   return { area: "PROVEEDORES", estado: pv.estado === "CONCILIADO" ? "CONCILIADO" : "DIFERENCIA_EXPLICADA", evidencia: ev, detalle: "Proveedores contra Mayor sin residuo inexplicado ni incidentes de pagos." };
@@ -106,7 +112,7 @@ export async function conciliacionInventario(empresaId: number, ambito: AmbitoCo
 
 /** Estado de cada conciliación del alcance del período, sin colapsar «sin configuración» en «conciliado». */
 export async function estadoConciliaciones(empresaId: number, ambito: AmbitoContable, rg: RangoCierre = RANGO_TOTAL, conn?: PoolConnection): Promise<Conciliacion[]> {
-  return [await conciliacionCartera(empresaId, ambito), await conciliacionProveedores(empresaId, ambito), await conciliacionBancos(empresaId, ambito, rg), await conciliacionRetenciones(empresaId, ambito, rg, conn), await conciliacionFondos(empresaId, ambito, rg, conn), await conciliacionInventario(empresaId, ambito, rg, conn)];
+  return [await conciliacionCartera(empresaId, ambito, rg, conn), await conciliacionProveedores(empresaId, ambito, rg, conn), await conciliacionBancos(empresaId, ambito, rg), await conciliacionRetenciones(empresaId, ambito, rg, conn), await conciliacionFondos(empresaId, ambito, rg, conn), await conciliacionInventario(empresaId, ambito, rg, conn)];
 }
 
 export async function incidentesCierreAcreditable(empresaId: number, ambito: AmbitoContable, rg: RangoCierre = RANGO_TOTAL, conn?: PoolConnection): Promise<IncidenteCierre[]> {
