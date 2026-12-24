@@ -43,3 +43,31 @@ Rama `claude/milenium-consolidacion-lab`. SHA funcional: ver último commit `MIL
 2. Decisiones de negocio anteriores registradas o aceptadas explícitamente como pendientes.
 3. Recorridos Playwright de P1-B completados o aceptados como pendientes.
 4. Auditoría independiente (ChatGPT) y aprobación final; esto NO es APROBADO PARA PRODUCCIÓN.
+
+---
+
+## Addendum CIERRE-09 — Validación financiera final (2026-12-24)
+
+Rama `claude/milenium-consolidacion-lab`. Base auditada: da167137. La matriz NO se reclasifica (177/195 = 90,8 %).
+
+### Defectos corregidos
+- **Canecas, recepción a Q0:** la conciliación de inventario sumaba el `monto` del lector de pantalla (NULL en recepciones). Ahora el monto sale del costo acreditado de las capas (`canecas_capas_costo`).
+- **Conciliaciones acotadas por pantalla:** inventario (100 docs), fondos (200) y retenciones (500) usaban lectores paginados. Ahora usan agregados SQL completos (`cierre-agregados-lab.ts`) con empresa, entidad, fecha de corte y estados. La paginación de pantalla no cambió.
+- **Fecha de corte:** retenciones, canecas y Mayor por rol se reconstruyen por fecha de asiento. Fondos, Cartera y Proveedores solo guardan el estado actual: con actividad posterior al corte, la conciliación queda `CONFIGURACION_INCOMPLETA` (`SALDO_HISTORICO_NO_RECONSTRUIBLE`) y bloquea la acreditación de ese alcance.
+- **Expediente vs. período:** estados EXPEDIENTE_VALIDADO / PERIODO_PENDIENTE_DE_CIERRE / PERIODO_CERRADO / EXPEDIENTE_INVALIDADO / REAPERTURA_AUTORIZADA. `operarPeriodo` (cerrar) recomputa la huella de conciliaciones y rechaza con `EXPEDIENTE_INVALIDADO` (409) si un movimiento posterior la cambió.
+- **PAGO_CONTABILIZADO:** exige un único desembolso vinculado, beneficiario = proveedor del pago, asiento Registrado del mismo ámbito y sin reverso, y debe en PROVEEDORES = monto del pago. 15 casos negativos.
+
+### Pruebas
+- Arnés consolidado (113 pasan, 3 omitidos), arnés de operaciones (21) y tsc en verde en local. El volumen sintético (>500 retenciones, >200 fondos) corre en una base auxiliar desechable.
+- Playwright (sección «CIERRE-09 P1-A fondos y exportaciones»): reintegro por desembolso, conciliación/desconciliación de devolución, CSV de fondos/retenciones/gastos operativos, evidencia de gastos operativos, banner de cartera y clasificación de pagos. Su resultado depende del CI del SHA funcional.
+
+### Lista finita de pendientes
+| Tipo | Pendiente |
+|---|---|
+| Defecto técnico | Ninguno conocido sin cubrir. Los CSV de fondos/retenciones/gastos usan lectores paginados (200/500/página); son exportaciones de pantalla, no cálculos financieros. |
+| Prueba funcional pendiente | Carrera real en dos órdenes del cierre (hoy se prueba por invariantes y rollback). Recorrido F8 semanal→factura→cobro de extremo a extremo (cubierto por tramos). Resultado Playwright de CIERRE-09 en CI. |
+| Decisión empresarial | Costeo FIFO de canecas como política; ratificación de las 24 desviaciones históricas de Compras (`historial-completo-compras` rojo por diseño); niveles definitivos de políticas de autorización; saldos históricos de Fondos/Cartera/Proveedores (requieren snapshots por fecha, no existentes). |
+| Dependencia externa | D15 (autorización de Walter para USD); auditoría independiente de ChatGPT. |
+| Migración pospuesta | Migraciones reales, extracción DBF, FEL real, merge a main y despliegue. |
+
+A+B1: NO APROBADO. Esto NO es APROBADO PARA PRODUCCIÓN.
