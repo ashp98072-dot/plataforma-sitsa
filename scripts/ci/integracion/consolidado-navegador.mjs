@@ -2376,9 +2376,9 @@ try {
       const [ex] = await root.query('SELECT 1 FROM cont_cuentas_rol WHERE empresa_id=1 AND entidad_id=? AND rol=?', [E, rol]);
       if (!ex.length) { const [ins] = await root.query("INSERT INTO cont_cuentas(empresa_id,entidad_id,codigo,nombre,tipo) VALUES (1,?,?,?,'Pasivo')", [E, cod, `${rol} (sintética)`]); await root.query('INSERT INTO cont_cuentas_rol(empresa_id,entidad_id,rol,cuenta_id) VALUES (1,?,?,?)', [E, rol, ins.insertId]); }
     }
-    await pg.getByTestId('retc-contab-habilitar').click(); await pg.getByText('Contabilización habilitada').first().waitFor({ timeout: 60000 });
-    check('CIERRE-05 C10: la alternativa queda habilitada, versionada y conciliada con el Mayor sin retenciones asentadas', /Habilitada v\d+/.test(await pg.getByTestId('retc-contab-estado').innerText()) && /Conciliado/.test(await pg.getByTestId('retc-contab-estado').innerText()), { texto: await pg.getByTestId('retc-contab-estado').innerText() });
-    await pg.getByTestId('retc-contab-deshabilitar').click(); await pg.getByText('Contabilización deshabilitada').first().waitFor({ timeout: 60000 });
+    await pg.getByTestId('retc-contab-habilitar').click(); await pg.getByText('Contabilización habilitada').first().waitFor({ timeout: 60000 }); await pg.waitForFunction(() => /Habilitada v\d+/.test(document.querySelector('[data-testid="retc-contab-estado"]')?.textContent ?? ''), null, { timeout: 30000 });
+    check('CIERRE-05 C10: la alternativa queda habilitada, versionada y conciliada con el Mayor', /Habilitada v\d+/.test(await pg.getByTestId('retc-contab-estado').innerText()) && /Conciliado/.test(await pg.getByTestId('retc-contab-estado').innerText()), { texto: await pg.getByTestId('retc-contab-estado').innerText() });
+    await pg.getByTestId('retc-contab-deshabilitar').click(); await pg.getByText('Contabilización deshabilitada').first().waitFor({ timeout: 60000 }); await pg.waitForFunction(() => /Deshabilitada/.test(document.querySelector('[data-testid="retc-contab-estado"]')?.textContent ?? ''), null, { timeout: 30000 });
     check('CIERRE-05 C10: deshabilitar la alternativa no altera lo ya registrado', /Deshabilitada/.test(await pg.getByTestId('retc-contab-estado').innerText()) && /Conciliado/.test(await pg.getByTestId('retc-contab-estado').innerText()));
     // O06 obligaciones fiscales: tipo y expediente con vencimiento capturado; sin soporte no avanza
     await pg.getByRole('tab', { name: 'Obligaciones fiscales' }).click({ timeout: 30000 }); await pg.getByTestId('obl-aviso').waitFor({ timeout: 60000 });
