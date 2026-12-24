@@ -21,6 +21,7 @@ import { MONEDA_LIBRO, definirReglaTx, esLaboratorioTx, reversarEventoTx } from 
 import { importe2, postearHechoTx } from "@/lib/contabilidad/operaciones/operaciones";
 import { ORIGENES_INGRESO_FONDOS_LAB } from "@/lib/tesoreria/ingresos-origenes";
 import { registrarIngresoTx, reversarIngresoTx } from "@/lib/tesoreria/ingresos";
+import { ErrorTes } from "@/lib/tesoreria/errores";
 import { ORIGENES_DESEMBOLSO_FONDOS_LAB } from "@/lib/tesoreria/desembolsos-origenes";
 import { autorizarDesembolsoOrigenTx, emitirDesembolsoOrigenTx, prepararDesembolsoOrigenTx } from "@/lib/tesoreria/desembolsos-origen";
 
@@ -271,7 +272,7 @@ export async function reversarLiquidacionFdlLab(empresaId: number, ambito: Ambit
     const reversos: number[] = [];
     for (const ev of [f.liqEventoId, f.reintEventoId]) if (ev != null) reversos.push((await reversarEventoTx(c, empresaId, `u${ambito.usuarioId}`, ambito, { eventoId: ev, fecha: fch, motivo })).eventoId);
     if (f.devIngresoId != null) {   // el ingreso de Tesorería se revierte por SU escritor: un ingreso CONCILIADO no se revierte sin desconciliación autorizada previa (INGRESO_CONCILIADO)
-      const rv = await reversarIngresoTx(c, { empresaId, entidadId: ambito.entidadId }, { id: ambito.usuarioId }, { origenTipo: origenIngresoDev(f.alternativa), origenId: f.id, motivo, fecha: fch });
+      const rv = await reversarIngresoTx(c, { empresaId, entidadId: ambito.entidadId }, { id: ambito.usuarioId }, { origenTipo: origenIngresoDev(f.alternativa), origenId: f.id, motivo, fecha: fch }).catch(e => { if (e instanceof ErrorTes) throw err(e.message, e.codigo, e.status); throw e; });   // el error de Tesorería (p. ej. INGRESO_CONCILIADO) se traduce a error de dominio: no debe llegar al cliente como 500
       if (rv.reverso) reversos.push(rv.reverso.eventoId);
     }
     await c.execute("UPDATE cont_fdl_lab SET estado='LIQUIDACION_REVERSADA' WHERE empresa_id=? AND entidad_id=? AND id=?", [empresaId, ambito.entidadId, id]);
