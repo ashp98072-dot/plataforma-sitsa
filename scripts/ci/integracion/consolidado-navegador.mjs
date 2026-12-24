@@ -1987,14 +1987,14 @@ try {
     // acreditación única con la nota de crédito del proveedor
     await page.getByTestId(`dv-nc-${d1.id}`).fill('NC-NAV-1'); await page.getByTestId(`dv-acreditar-${d1.id}`).click(); await estado('acreditada con la nota');
     const [n1] = await qd("SELECT n.id, n.monto, n.reversado_en FROM cxp_nota_credito_lab n JOIN cxp_devolucion_compra_lab v ON v.nota_credito_id=n.id WHERE v.id=?", [d1.id]);
-    check('C06: la acreditación creó UNA nota por Q240.00 y el pasivo con proveedores bajó Q240.00 una sola vez', Number(n1.monto) === 240 && await cnt('cxp_nota_credito_lab', `factura_id=${F}`) === 1 && await saldo('2101') === prov0 + 240, { n1, prov0, ahora: await saldo('2101') });
+    check('C06: la acreditación creó UNA nota por Q240.00 y el pasivo con proveedores bajó Q240.00 una sola vez', Number(n1.monto) === 240 && await cnt('cxp_nota_credito_lab', `factura_id=${F}`) === 1 && Math.abs(await saldo('2101') - (prov0 + 240)) < 0.005, { n1, prov0, ahora: await saldo('2101') });
     check('C06: la lista muestra la devolución ACREDITADA', await contiene(`dv-fila-${d1.id}`, 'ACREDITADO'));
     // devolución del resto y su reverso autorizado por una segunda persona desde su sesión
     await page.getByTestId('dv-cant-1').fill('6'); await page.getByTestId('dv-cant-2').fill('3'); await page.getByTestId('dv-fecha').fill('2026-12-16'); await page.getByTestId('dv-motivo').fill('Devolución del resto'); await page.getByTestId('dv-registrar').click(); await estado('registrada por Q760.00');
     const [d2] = await qd("SELECT id FROM cxp_devolucion_compra_lab WHERE factura_id=? ORDER BY id DESC LIMIT 1", [F]);
     check('C06: toda la compra quedó devuelta (disponible 0 en ambas líneas)', await contiene('dv-linea-1', '0.000') && await contiene('dv-linea-2', '0.00'));
     await page.getByTestId(`dv-nc-${d2.id}`).fill('NC-NAV-2'); await page.getByTestId(`dv-acreditar-${d2.id}`).click(); await estado('acreditada con la nota');
-    check('C06: con ambas notas el pasivo bajó Q1,000.00 (sin saldo a favor)', await saldo('2101') === prov0 + 1000);
+    check('C06: con ambas notas el pasivo bajó Q1,000.00 (sin saldo a favor)', Math.abs(await saldo('2101') - (prov0 + 1000)) < 0.005, { prov0, ahora: await saldo('2101') });
     const motivoRv = 'Devolución registrada por error', contRv = JSON.stringify({ devolucionId: d2.id, fecha: '2026-12-18', motivo: motivoRv });
     await abrir(p94, 'devoluciones-compra'); await p94.getByRole('tab', { name: 'Autorizar' }).click();
     await p94.getByTestId('aut-operacion').selectOption('C06_REVERSO'); await p94.getByTestId('aut-contenido').fill(contRv); await p94.getByTestId('aut-emitir').click();
@@ -2005,7 +2005,7 @@ try {
     await page.getByTestId('rv-autorizacion').fill(String(autRv)); await page.getByTestId('rv-ejecutar').click(); await estado('revertida');
     const [r2] = await qd("SELECT v.estado, v.rev_por, v.rev_autorizado_por, n.reversado_en FROM cxp_devolucion_compra_lab v JOIN cxp_nota_credito_lab n ON n.id=v.nota_credito_id WHERE v.id=?", [d2.id]);
     check('C06: el reverso dejó la devolución REVERSADA, preparada por 91 y autorizada por 94, con la nota reversada', r2.estado === 'REVERSADA' && r2.rev_por === 91 && r2.rev_autorizado_por === 94 && r2.reversado_en !== null, r2);
-    check('C06: tras el reverso el pasivo queda en la primera nota (Q240.00) y las cantidades se liberan', await saldo('2101') === prov0 + 240 && await contiene('dv-linea-1', '6.000') && await contiene('dv-linea-2', '3.000'));
+    check('C06: tras el reverso el pasivo queda en la primera nota (Q240.00) y las cantidades se liberan', Math.abs(await saldo('2101') - (prov0 + 240)) < 0.005 && await contiene('dv-linea-1', '6.000') && await contiene('dv-linea-2', '3.000'));
     await foto('c06-revertida');
     await page.getByTestId('dv-conciliar').click(); await page.getByTestId('dv-conciliacion').waitFor({ timeout: 60000 });
     check('C06: la conciliación de devoluciones cuadra (acreditadas = notas vigentes vinculadas)', await contiene('dv-conciliacion', 'Cuadra') && !(await page.getByTestId('dv-conciliacion').textContent()).includes('No cuadra'));
@@ -2269,7 +2269,7 @@ try {
     // C05 integrado: la MISMA interfaz de compra al contado, también desde Compras, Cuentas por pagar y Tesorería (mismo escritor/estado)
     for (const tab of ['Compras', 'Cuentas por pagar']) {
       await pg.goto(`${BASE}/e/qa/contabilidad/operaciones`, { waitUntil: 'domcontentloaded', timeout: T });
-      await pg.getByLabel('Entidad fiscal').selectOption(String(E)); await pg.getByRole('tab', { name: tab }).click({ timeout: 30000 });
+      await pg.getByLabel('Entidad fiscal').selectOption(String(E)); await pg.getByRole('tab', { name: tab, exact: true }).click({ timeout: 30000 });
       const det = pg.getByTestId(tab === 'Compras' ? 'cc-integrado-compras' : 'cc-integrado-cxp'); await det.waitFor({ timeout: 60000 });
       await det.locator('summary').click(); await det.getByTestId('cc-aviso').waitFor({ state: 'visible', timeout: 60000 });
       check(`CIERRE-03 C05: la compra al contado está integrada en «${tab}» con su aviso de laboratorio`, await det.getByTestId('cc-aviso').isVisible());
