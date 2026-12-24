@@ -7,7 +7,8 @@ import { esLaboratorioTx } from "./motor";
 import { huellaContenido } from "./autorizaciones-contenido-lab";
 import { exigirPoliticaOperacionContenidoTx } from "./politicas-autorizacion-lab";
 import { aCentavos, deCentavos } from "./reportes/calculo";
-import { cargarFilas, conTx, ErrorEstados, exigirEntidadYOrigen, exigirGestionTx, generarEstadoTx, lectura } from "./estados/estados";
+import { calcularEstadoTx, cargarFilas, conTx, ErrorEstados, exigirEntidadYOrigen, exigirGestionTx, generarEstadoTx, lectura } from "./estados/estados";
+import { perfilRestringidoSinPoliticas } from "./politicas-autorizacion-lab";
 
 /**
  * Cierre contable (MIL-ACEL-05 §3). SOLO LABORATORIO: las reglas definitivas de cierre las aprueba Contabilidad (no se asumen). Módulo propio: usa `registrarAsientoTx` y lee las tablas
@@ -21,6 +22,52 @@ import { cargarFilas, conTx, ErrorEstados, exigirEntidadYOrigen, exigirGestionTx
 export class ErrorCierre extends ErrorEstados { constructor(message: string, codigo: string, status = 409, readonly detalle?: unknown) { super(message, codigo, status); } }
 export type Hallazgo = { codigo: string; mensaje: string };
 const sha = (x: unknown) => createHash("sha256").update(JSON.stringify(x)).digest("hex");
+/**
+ * CIERRE-10 P0-C: una tabla/columna obligatoria ausente BLOQUEA la acreditación; solo un perfil de pruebas explícitamente restringido (MIL_PERFIL_RESTRINGIDO_SIN_POLITICAS=SI) devuelve `vacio`.
+ * La ausencia nunca se interpreta como «sin movimientos».
+ */
+export async function esquemaObligatorio<T>(fn: () => Promise<T>, vacio: T, objeto: string): Promise<T> {
+  try { return await fn(); } catch (x) {
+    const k = (x as { code?: string }).code;
+    if (k === "ER_NO_SUCH_TABLE" || k === "ER_BAD_FIELD_ERROR") {
+      if (perfilRestringidoSinPoliticas()) return vacio;
+      throw new ErrorCierre(`La instalación no tiene el esquema obligatorio para acreditar el cierre (${objeto}): la ausencia NO se interpreta como falta de movimientos.`, "ESQUEMA_ACREDITACION_INCOMPLETO", 409, { objeto, errno: k });
+    }
+    throw x;
+  }
+}
+
+/** CIERRE-10 P0-A: evidencia INTEGRAL del expediente. Cada componente tiene su huella; `huellaExpediente` las encadena. Se calcula con los lectores canónicos y la conexión del cierre (mismo candado). */
+export type EvidenciaIntegral = {
+  version: 1;
+  movimientos: { cantidad: number; debe: string; haber: string; huella: string };
+  balanza: { cuentas: number; huella: string };
+  estados: { configHuella: string; huella: string };
+  configuracion: { huella: string };
+  conciliaciones: { huella: string };
+  huellaExpediente: string;
+};
+export async function evidenciaIntegralTx(c: PoolConnection, empresaId: number, ambito: AmbitoContable, rg: { desde: string; hasta: string }, conciliaciones: unknown): Promise<EvidenciaIntegral> {
+  // 1. Movimientos contables registrados comprendidos en el alcance (cualquier estado: una anulación posterior también cambia la evidencia)
+  const [mv] = await c.query<RowDataPacket[]>(`SELECT a.id, DATE_FORMAT(a.fecha,'%Y-%m-%d') fecha, a.estado, CAST(COALESCE(SUM(d.debe),0) AS CHAR) debe, CAST(COALESCE(SUM(d.haber),0) AS CHAR) haber, COUNT(d.id) n
+      FROM cont_asientos a LEFT JOIN cont_asiento_detalle d ON d.empresa_id=a.empresa_id AND d.entidad_id=a.entidad_id AND d.asiento_id=a.id
+     WHERE a.empresa_id=? AND a.entidad_id=? AND a.fecha>=? AND a.fecha<=? GROUP BY a.id, a.fecha, a.estado ORDER BY a.id`, [empresaId, ambito.entidadId, rg.desde, rg.hasta]);
+  let debe = BigInt(0), haber = BigInt(0); for (const x of mv) { debe += aCentavos(String(x.debe)); haber += aCentavos(String(x.haber)); }
+  const movimientos = { cantidad: mv.length, debe: deCentavos(debe), haber: deCentavos(haber), huella: sha(mv.map(x => [Number(x.id), String(x.fecha), String(x.estado), String(x.debe), String(x.haber), Number(x.n)])) };
+  // 2. Balance de comprobación (balanza por cuenta, acumulado anterior + período) y 3. estados financieros derivados de la misma clasificación configurada
+  const filas = await cargarFilas(c, empresaId, ambito.entidadId, rg.desde, rg.hasta);
+  const balanza = { cuentas: filas.length, huella: sha(filas) };
+  const er = await calcularEstadoTx(c, empresaId, ambito.entidadId, "ESTADO_RESULTADOS", rg), bg = await calcularEstadoTx(c, empresaId, ambito.entidadId, "BALANCE_GENERAL", rg);
+  const estados = { configHuella: er.configHuella, huella: sha({ er: er.resultado, bg: bg.resultado, configHuella: er.configHuella }) };
+  // 4. Configuración contable aplicable: roles de cuenta activos y reglas de eventos (versión/estado)
+  const [roles] = await c.query<RowDataPacket[]>("SELECT rol, cuenta_id, activa FROM cont_cuentas_rol WHERE empresa_id=? AND entidad_id=? ORDER BY rol, cuenta_id, activa", [empresaId, ambito.entidadId]);
+  const reglas = await esquemaObligatorio(async () => (await c.query<RowDataPacket[]>("SELECT tipo_evento, version, estado, moneda FROM cont_reglas WHERE empresa_id=? AND entidad_id=? ORDER BY tipo_evento, version", [empresaId, ambito.entidadId]))[0], [] as RowDataPacket[], "cont_reglas");
+  const configuracion = { huella: sha({ roles: roles.map(x => [String(x.rol), Number(x.cuenta_id), Number(x.activa)]), reglas: reglas.map(x => [String(x.tipo_evento), Number(x.version), String(x.estado), String(x.moneda)]), clasificacion: er.configHuella }) };
+  const cc = { huella: sha(conciliaciones) };
+  return { version: 1, movimientos, balanza, estados, configuracion, conciliaciones: cc, huellaExpediente: sha({ empresaId, entidadId: ambito.entidadId, ...rg, m: movimientos.huella, b: balanza.huella, e: estados.huella, k: configuracion.huella, c: cc.huella }) };
+}
+const COMPONENTES = ["movimientos", "balanza", "estados", "configuracion", "conciliaciones"] as const;
+const causasDe = (a: EvidenciaIntegral, b: EvidenciaIntegral) => COMPONENTES.filter(k => a[k].huella !== b[k].huella).map(k => k.toUpperCase());
 const f = (v: unknown, campo: string) => { if (typeof v !== "string" || !/^[1-9]\d{3}-\d{2}-\d{2}$/.test(v) || new Date(`${v}T00:00:00Z`).toISOString().slice(0, 10) !== v) throw new ErrorCierre(`${campo} inválida (AAAA-MM-DD).`, "FECHA_INVALIDA", 400); return v; };
 const rangoDe = (d: { desde: unknown; hasta: unknown }) => { const desde = f(d.desde, "Fecha «desde»"), hasta = f(d.hasta, "Fecha «hasta»"); if (desde > hasta) throw new ErrorCierre("«desde» no puede ser posterior a «hasta».", "FECHA_INVALIDA", 400); return { desde, hasta }; };
 const siguiente = (hasta: string) => new Date(Date.parse(`${hasta}T00:00:00Z`) + 86400000).toISOString().slice(0, 10);
@@ -100,7 +147,7 @@ export type PoliticaCierre = { cierreAcreditable?: boolean; aplicarPoliticaAut?:
  * (que conserva empresa y entidad FOR UPDATE: el mismo mutex que toman los escritores de asientos, pagos, Tesorería y períodos), por lo que ninguna operación concurrente puede invalidarla antes del commit.
  * Devuelve la EVIDENCIA persistida (`acreditable: "SI"`, huella de lo comprobado); null si el cierre es ordinario. Los lectores no bloquean ni escriben.
  */
-async function incidentesAcreditableTx(c: PoolConnection, empresaId: number, ambito: AmbitoContable, rg: { desde: string; hasta: string }, d: PoliticaCierre | undefined) {
+async function incidentesAcreditableTx(c: PoolConnection, empresaId: number, ambito: AmbitoContable, rg: { desde: string; hasta: string }, d: PoliticaCierre | undefined, anual = false) {
   if (!d || d.cierreAcreditable !== true) return null;
   const { incidentesCierreAcreditable, estadoConciliaciones } = await import("./cierre-acreditable-lab");
   const { conexionDeCierre } = await import("@/lib/contabilidad/migracion/importador");
@@ -113,7 +160,9 @@ async function incidentesAcreditableTx(c: PoolConnection, empresaId: number, amb
   const inc = await incidentesCierreAcreditable(empresaId, ambito, rg, c);
   if (inc.length) throw new ErrorCierre("El cierre acreditable se rechaza: existen incidentes financieros sin resolver.", "CIERRE_ACREDITABLE_RECHAZADO", 409, inc);
   const conc = await estadoConciliaciones(empresaId, ambito, rg, c);
-  return { acreditable: "SI", acreditableVersion: 1, incidentesVerificados: 0, conciliaciones: conc, huellaConciliaciones: sha(conc), periodo: rg, periodos: ps.map(x => ({ id: Number(x.id), estado: String(x.estado) })), cierreEfectivoDelPeriodo: ps.every(x => String(x.estado) === "CERRADO") ? "PERIODOS_CERRADOS" : "PENDIENTE_OPERAR_PERIODO" };
+  const autorizaciones = { actorId: ambito.usuarioId, autorizacionId: d.autorizacionId ?? null, autorizacionesAdicionales: d.autorizacionesAdicionales ?? null };
+  const integral = anual ? null : await evidenciaIntegralTx(c, empresaId, ambito, rg, conc);   // anual: se calcula DESPUÉS del asiento de cierre (cerrarEjercicio)
+  return { acreditable: "SI", acreditableVersion: 2, incidentesVerificados: 0, conciliaciones: conc, huellaConciliaciones: sha(conc), ...(integral ? { integral, huellaExpediente: integral.huellaExpediente } : {}), autorizaciones, huellaAutorizaciones: sha(autorizaciones), periodo: rg, periodos: ps.map(x => ({ id: Number(x.id), estado: String(x.estado) })), cierreEfectivoDelPeriodo: ps.every(x => String(x.estado) === "CERRADO") ? "PERIODOS_CERRADOS" : "PENDIENTE_OPERAR_PERIODO" };
   });
 }
 async function politicaCierreTx(c: PoolConnection, empresaId: number, ambito: AmbitoContable, operacion: "CIERRE_CONTABLE" | "REAPERTURA_CONTABLE", huella: string, d: PoliticaCierre | undefined) {
@@ -137,7 +186,7 @@ export async function cerrarMes(empresaId: number, usuario: string, ambito: Ambi
     if (p.bloqueantes.length) throw new ErrorCierre("El precierre tiene hallazgos que impiden cerrar.", "CIERRE_BLOQUEADO", 409, p.bloqueantes);
     const er = await generarEstadoTx(c, empresaId, usuario, ambito, "ESTADO_RESULTADOS", rg);
     const bc = await generarEstadoTx(c, empresaId, usuario, ambito, "BALANCE_COMPROBACION", rg);
-    const huella = sha({ empresaId, entidadId: ambito.entidadId, tipo: "MENSUAL", ...rg, er: er.huella, bc: bc.huella, ...(acr ? { acreditable: acr.huellaConciliaciones } : {}) });
+    const huella = sha({ empresaId, entidadId: ambito.entidadId, tipo: "MENSUAL", ...rg, er: er.huella, bc: bc.huella, ...(acr ? { acreditable: acr.huellaConciliaciones, expediente: (acr as { huellaExpediente?: string }).huellaExpediente ?? null } : {}) });
     const evidencia = { estadoResultadosId: er.id, balanceComprobacionId: bc.id, advertencias: p.advertencias, ...(acr ?? {}) };
     const [r] = await c.execute<ResultSetHeader>("INSERT INTO cont_cierres (empresa_id, entidad_id, tipo, desde, hasta, siguiente_desde, resultado, huella, evidencia, creado_por) VALUES (?,?,'MENSUAL',?,?,?,?,?,?,?)", [empresaId, ambito.entidadId, rg.desde, rg.hasta, siguiente(rg.hasta), deCentavos(p.resultado), huella, JSON.stringify(evidencia), ambito.usuarioId]);
     await registrarAuditoriaTx(c, { empresaId, usuario, modulo: "contabilidad", accion: "cierre_mensual", detalle: `Entidad #${ambito.entidadId}; ${rg.desde}..${rg.hasta}; cierre #${r.insertId}.` });
@@ -152,7 +201,7 @@ export async function cerrarEjercicio(empresaId: number, usuario: string, ambito
     await exigirGestionTx(c, empresaId, ambito, "aprobacion"); await exigirLaboratorio(c);
     const [solap] = await c.query<RowDataPacket[]>(`${FILA_SQL} WHERE empresa_id=? AND entidad_id=? AND tipo='ANUAL' AND activo=1 AND desde<=? AND hasta>=? FOR UPDATE`, [empresaId, ambito.entidadId, rg.hasta, rg.desde]);
     if (solap.length) { const x = solap[0] as unknown as Fila; if (x.desde === rg.desde && x.hasta === rg.hasta) { if (d.cierreAcreditable === true && !Number(x.acreditable)) throw new ErrorCierre(`Ya existe el cierre ORDINARIO #${x.id} de este ejercicio: no es acreditable. Reviértelo con autorización y vuelve a cerrar como acreditable.`, "CIERRE_ORDINARIO_EXISTENTE", 409); return { ...x, reutilizado: true }; } throw new ErrorCierre(`El rango se solapa con el cierre anual #${x.id} (${x.desde} a ${x.hasta}).`, "CIERRE_SOLAPADO"); }
-    const acr = await incidentesAcreditableTx(c, empresaId, ambito, rg, d);
+    const acr = await incidentesAcreditableTx(c, empresaId, ambito, rg, d, true);
     await politicaCierreTx(c, empresaId, ambito, "CIERRE_CONTABLE", huellaCierreContable(empresaId, ambito.entidadId, "ANUAL", rg.desde, rg.hasta), d);
     const p = await precierreTx(c, empresaId, ambito.entidadId, "ANUAL", rg);
     if (p.bloqueantes.length) throw new ErrorCierre("El precierre tiene hallazgos que impiden cerrar.", "CIERRE_BLOQUEADO", 409, p.bloqueantes);
@@ -160,9 +209,10 @@ export async function cerrarEjercicio(empresaId: number, usuario: string, ambito
     const veces = Number(n[0].n) + 1;
     let asientoId: number | null = null;
     if (p.lineas.length) asientoId = await registrarAsientoTx(c, empresaId, usuario, { numero: `CI-${rg.desde.replaceAll("-", "")}-${rg.hasta.replaceAll("-", "")}-${veces}`, fecha: rg.hasta, glosa: `CIERRE DEL EJERCICIO ${rg.desde} a ${rg.hasta}`, lineas: p.lineas.map(l => ({ cuentaId: l.cuentaId, debe: dec(l.debe), haber: dec(l.haber) })) }, ambito);
+    const integralAnual = acr ? await evidenciaIntegralTx(c, empresaId, ambito, rg, (acr as { conciliaciones: unknown }).conciliaciones) : null;   // CIERRE-10: tras el asiento de cierre, que forma parte del expediente
     const huella = sha({ empresaId, entidadId: ambito.entidadId, tipo: "ANUAL", ...rg, veces, lineas: p.lineas.map(l => [l.cuentaId, String(l.debe), String(l.haber)]), ...(acr ? { acreditable: acr.huellaConciliaciones } : {}) });
     const [r] = await c.execute<ResultSetHeader>("INSERT INTO cont_cierres (empresa_id, entidad_id, tipo, desde, hasta, siguiente_desde, asiento_cierre_id, resultado, huella, evidencia, creado_por) VALUES (?,?,'ANUAL',?,?,?,?,?,?,?,?)",
-      [empresaId, ambito.entidadId, rg.desde, rg.hasta, siguiente(rg.hasta), asientoId, deCentavos(p.resultado), huella, JSON.stringify({ lineasCierre: p.lineas.length, advertencias: p.advertencias, version: veces, ...(acr ?? {}) }), ambito.usuarioId]);
+      [empresaId, ambito.entidadId, rg.desde, rg.hasta, siguiente(rg.hasta), asientoId, deCentavos(p.resultado), huella, JSON.stringify({ lineasCierre: p.lineas.length, advertencias: p.advertencias, version: veces, ...(acr ?? {}), ...(integralAnual ? { integral: integralAnual, huellaExpediente: integralAnual.huellaExpediente } : {}) }), ambito.usuarioId]);
     const cierreId = Number(r.insertId);
     // Saldos de apertura DERIVADOS (después del asiento de cierre, que esta transacción ya ve): solo cuentas de balance.
     const filas = await cargarFilas(c, empresaId, ambito.entidadId, rg.desde, rg.hasta);
@@ -203,29 +253,53 @@ export async function revertirCierre(empresaId: number, usuario: string, ambito:
   });
 }
 export type EstadoExpediente = "EXPEDIENTE_VALIDADO" | "PERIODO_PENDIENTE_DE_CIERRE" | "PERIODO_CERRADO" | "EXPEDIENTE_INVALIDADO" | "REAPERTURA_AUTORIZADA";
+export type ResultadoExpediente = { estado: EstadoExpediente; huellaPersistida: string | null; huellaActual: string | null; alcance: "INTEGRAL" | "SOLO_CONCILIACIONES"; causas: string[] };
 /**
- * CIERRE-09 P0-B: estado del expediente acreditable de un cierre. Se RECALCULA el expediente (mismos lectores canónicos, mismo rango y fecha de corte) y se compara su huella con la persistida:
- *  - cierre REVERTIDO (o períodos reabiertos tras cerrar) → REAPERTURA_AUTORIZADA;  - huella distinta → EXPEDIENTE_INVALIDADO (una operación posterior modificó los saldos que lo sustentan);
- *  - igual y períodos CERRADOS → PERIODO_CERRADO;  - igual y períodos abiertos → EXPEDIENTE_VALIDADO (período efectivo aún PENDIENTE de cierre). Solo lectura; sin escritura de asientos.
+ * CIERRE-10 P0-A/P0-B: estado del expediente acreditable de un cierre.
+ *  - REVERTIDO → REAPERTURA_AUTORIZADA (la evidencia anterior queda como historial; un nuevo cierre acreditable la sustituye).
+ *  - Períodos ya CERRADOS → PERIODO_CERRADO: la evidencia persistida al corte queda CONGELADA. Los movimientos legítimos posteriores (otros períodos, configuración, auxiliares actuales) no la invalidan;
+ *    se informan en `causas` como cambios posteriores (el período cerrado es inmutable: el bloqueo del libro impide alterar su contenido).
+ *  - Períodos abiertos: se RECALCULA la evidencia integral (movimientos, balanza, estados, configuración, conciliaciones) y se compara componente a componente:
+ *    cualquier diferencia → EXPEDIENTE_INVALIDADO (con la lista de causas); igual → EXPEDIENTE_VALIDADO (el período efectivo sigue PENDIENTE de cierre).
+ * Evidencia anterior a CIERRE-10 (sin `integral`) se compara solo por conciliaciones y se rotula `SOLO_CONCILIACIONES`. Solo lectura.
  */
-export async function estadoExpedienteTx(c: PoolConnection, empresaId: number, ambito: AmbitoContable, cierre: { estado: string; desde: string; hasta: string; evidencia: unknown }): Promise<{ estado: EstadoExpediente; huellaPersistida: string | null; huellaActual: string | null }> {
-  const ev = (typeof cierre.evidencia === "string" ? JSON.parse(cierre.evidencia) : cierre.evidencia ?? {}) as { huellaConciliaciones?: string };
-  const persistida = ev.huellaConciliaciones ?? null;
-  if (cierre.estado === "REVERTIDO") return { estado: "REAPERTURA_AUTORIZADA", huellaPersistida: persistida, huellaActual: null };
+export async function estadoExpedienteTx(c: PoolConnection, empresaId: number, ambito: AmbitoContable, cierre: { estado: string; desde: string; hasta: string; evidencia: unknown }): Promise<ResultadoExpediente> {
+  const ev = (typeof cierre.evidencia === "string" ? JSON.parse(cierre.evidencia) : cierre.evidencia ?? {}) as { huellaConciliaciones?: string; huellaExpediente?: string; integral?: EvidenciaIntegral };
+  const integral = ev.integral ?? null, alcance = integral ? "INTEGRAL" as const : "SOLO_CONCILIACIONES" as const;
+  const persistida = ev.huellaExpediente ?? ev.huellaConciliaciones ?? null;
+  if (cierre.estado === "REVERTIDO") return { estado: "REAPERTURA_AUTORIZADA", huellaPersistida: persistida, huellaActual: null, alcance, causas: [] };
+  const [ps] = await c.query<RowDataPacket[]>("SELECT estado FROM cont_periodos WHERE empresa_id=? AND entidad_id=? AND fecha_inicio>=? AND fecha_fin<=?", [empresaId, ambito.entidadId, cierre.desde, cierre.hasta]);
+  const cerrado = ps.length > 0 && ps.every(x => String(x.estado) === "CERRADO");
   const { estadoConciliaciones } = await import("./cierre-acreditable-lab");
   const { conexionDeCierre } = await import("@/lib/contabilidad/migracion/importador");
-  const actual = await conexionDeCierre.run(c, async () => sha(await estadoConciliaciones(empresaId, ambito, { desde: cierre.desde, hasta: cierre.hasta }, c)));
-  if (!persistida || actual !== persistida) return { estado: "EXPEDIENTE_INVALIDADO", huellaPersistida: persistida, huellaActual: actual };
-  const [ps] = await c.query<RowDataPacket[]>("SELECT estado FROM cont_periodos WHERE empresa_id=? AND entidad_id=? AND fecha_inicio>=? AND fecha_fin<=?", [empresaId, ambito.entidadId, cierre.desde, cierre.hasta]);
-  return { estado: ps.length > 0 && ps.every(x => String(x.estado) === "CERRADO") ? "PERIODO_CERRADO" : "EXPEDIENTE_VALIDADO", huellaPersistida: persistida, huellaActual: actual };
+  let causas: string[] = [], huellaActual: string | null = null;
+  try {
+    const rg = { desde: cierre.desde, hasta: cierre.hasta };
+    const conc = await conexionDeCierre.run(c, () => estadoConciliaciones(empresaId, ambito, rg, c));
+    if (integral) { const act = await evidenciaIntegralTx(c, empresaId, ambito, rg, conc); huellaActual = act.huellaExpediente; causas = causasDe(integral, act); }
+    else { huellaActual = sha(conc); if (huellaActual !== persistida) causas = ["CONCILIACIONES"]; }
+  } catch (x) { causas = [`RECALCULO_NO_POSIBLE:${(x as { codigo?: string; code?: string }).codigo ?? (x as { code?: string }).code ?? "ERROR"}`]; }
+  if (!persistida) return { estado: cerrado ? "PERIODO_CERRADO" : "EXPEDIENTE_INVALIDADO", huellaPersistida: persistida, huellaActual, alcance, causas: ["SIN_HUELLA_PERSISTIDA", ...causas] };
+  if (cerrado) return { estado: "PERIODO_CERRADO", huellaPersistida: persistida, huellaActual, alcance, causas };   // evidencia al corte congelada; `causas` = cambios posteriores informativos
+  return { estado: causas.length ? "EXPEDIENTE_INVALIDADO" : "EXPEDIENTE_VALIDADO", huellaPersistida: persistida, huellaActual, alcance, causas };
 }
-/** Llamado por el escritor de períodos (`operarPeriodo`, acción cerrar) BAJO sus locks: si un expediente acreditable vigente cubre el período, debe seguir válido; una evidencia anterior no cierra un período cuyos saldos cambiaron. */
+/**
+ * Llamado por el escritor de períodos (`operarPeriodo`, acción cerrar) BAJO sus locks: si un expediente acreditable vigente cubre el período, debe seguir válido; una evidencia anterior no cierra un período cuyos saldos cambiaron.
+ * Fallo cerrado: en una instalación de laboratorio una tabla/columna obligatoria ausente BLOQUEA (no equivale a «sin expedientes»); solo el perfil restringido explícito o una instalación sin laboratorio la toleran.
+ * Si el expediente es válido, deja constancia INMUTABLE (auditoría) de la huella con la que se cerró el período.
+ */
 export async function exigirExpedienteVigenteTx(c: PoolConnection, empresaId: number, entidadId: number, usuarioId: number, fechaInicio: string, fechaFin: string) {
   let cs: RowDataPacket[] = [];
-  try { [cs] = await c.query<RowDataPacket[]>("SELECT id, estado, DATE_FORMAT(desde,'%Y-%m-%d') desde, DATE_FORMAT(hasta,'%Y-%m-%d') hasta, evidencia FROM cont_cierres WHERE empresa_id=? AND entidad_id=? AND activo=1 AND estado='EJECUTADO' AND desde<=? AND hasta>=? AND COALESCE(JSON_VALUE(evidencia,'$.acreditable'),'NO')='SI' ORDER BY id", [empresaId, entidadId, fechaInicio, fechaFin]); } catch (x) { if ((x as { code?: string }).code !== "ER_NO_SUCH_TABLE") throw x; }
+  try { [cs] = await c.query<RowDataPacket[]>("SELECT id, estado, DATE_FORMAT(desde,'%Y-%m-%d') desde, DATE_FORMAT(hasta,'%Y-%m-%d') hasta, evidencia FROM cont_cierres WHERE empresa_id=? AND entidad_id=? AND activo=1 AND estado='EJECUTADO' AND desde<=? AND hasta>=? AND COALESCE(JSON_VALUE(evidencia,'$.acreditable'),'NO')='SI' ORDER BY id", [empresaId, entidadId, fechaInicio, fechaFin]); }
+  catch (x) {
+    const k = (x as { code?: string }).code;
+    if (k !== "ER_NO_SUCH_TABLE" && k !== "ER_BAD_FIELD_ERROR") throw x;
+    if (!perfilRestringidoSinPoliticas() && (k === "ER_BAD_FIELD_ERROR" || await esLaboratorioTx(c))) throw new ErrorCierre("La instalación no tiene el esquema obligatorio de cierres acreditables (cont_cierres): el período no se cierra sin poder verificar su expediente.", "ESQUEMA_ACREDITACION_INCOMPLETO", 409, { objeto: "cont_cierres", errno: k });
+  }
   for (const x of cs) {
     const r = await estadoExpedienteTx(c, empresaId, { entidadId, usuarioId, admin: false }, { estado: String(x.estado), desde: String(x.desde), hasta: String(x.hasta), evidencia: x.evidencia });
-    if (r.estado === "EXPEDIENTE_INVALIDADO") throw new ErrorCierre("El expediente acreditable del cierre quedó invalidado por operaciones posteriores a su generación: genera un nuevo cierre acreditable antes de cerrar el período.", "EXPEDIENTE_INVALIDADO", 409, { cierreId: Number(x.id), huellaPersistida: r.huellaPersistida, huellaActual: r.huellaActual });
+    if (r.estado === "EXPEDIENTE_INVALIDADO") throw new ErrorCierre("El expediente acreditable del cierre quedó invalidado por operaciones posteriores a su generación: genera un nuevo cierre acreditable antes de cerrar el período.", "EXPEDIENTE_INVALIDADO", 409, { cierreId: Number(x.id), huellaPersistida: r.huellaPersistida, huellaActual: r.huellaActual, causas: r.causas, alcance: r.alcance });
+    await registrarAuditoriaTx(c, { empresaId, usuario: `u${usuarioId}`, modulo: "contabilidad", accion: "periodo_cierre_con_expediente", detalle: `Entidad #${entidadId}; período ${fechaInicio}..${fechaFin}; expediente del cierre #${x.id} (${x.desde}..${x.hasta}); huella ${r.huellaPersistida}; alcance ${r.alcance}.` });
   }
 }
 
@@ -237,8 +311,8 @@ export async function listarExpedientesAcreditables(empresaId: number, ambito: A
   const { lector } = await import("@/lib/contabilidad/migracion/importador");
   return lector(empresaId, ambito, async c => {
     const [cs] = await c.query<RowDataPacket[]>("SELECT id, tipo, estado, DATE_FORMAT(desde,'%Y-%m-%d') desde, DATE_FORMAT(hasta,'%Y-%m-%d') hasta, evidencia FROM cont_cierres WHERE empresa_id=? AND entidad_id=? AND COALESCE(JSON_VALUE(evidencia,'$.acreditable'),'NO')='SI' ORDER BY id DESC LIMIT 50", [empresaId, ambito.entidadId]);
-    const out: { cierreId: number; tipo: string; desde: string; hasta: string; estadoExpediente: EstadoExpediente; huellaPersistida: string | null }[] = [];
-    for (const x of cs) { const r = await estadoExpedienteTx(c, empresaId, ambito, { estado: String(x.estado), desde: String(x.desde), hasta: String(x.hasta), evidencia: x.evidencia }); out.push({ cierreId: Number(x.id), tipo: String(x.tipo), desde: String(x.desde), hasta: String(x.hasta), estadoExpediente: r.estado, huellaPersistida: r.huellaPersistida }); }
+    const out: { cierreId: number; tipo: string; desde: string; hasta: string; estadoExpediente: EstadoExpediente; huellaPersistida: string | null; alcance: string; causas: string[] }[] = [];
+    for (const x of cs) { const r = await estadoExpedienteTx(c, empresaId, ambito, { estado: String(x.estado), desde: String(x.desde), hasta: String(x.hasta), evidencia: x.evidencia }); out.push({ cierreId: Number(x.id), tipo: String(x.tipo), desde: String(x.desde), hasta: String(x.hasta), estadoExpediente: r.estado, huellaPersistida: r.huellaPersistida, alcance: r.alcance, causas: r.causas }); }
     return out;
   });
 }
