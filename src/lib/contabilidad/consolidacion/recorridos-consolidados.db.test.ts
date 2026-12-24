@@ -6829,11 +6829,117 @@ describe.skipIf(!habilitado)("MIL-CONSOL-01 E: recorridos de negocio sobre el es
       expect((await cod(conciliacionFondos(e, AM, RJ, sinObjeto(cx, "cont_fdl_hist_lab")))).codigo, "tabla obligatoria ausente BLOQUEA").toBe("ESQUEMA_ACREDITACION_INCOMPLETO");
       await expect(cp.exigirExpedienteVigenteTx(sinObjeto(cx, "FROM cont_cierres"), e, ent, 91, "2028-10-01", "2028-10-31")).rejects.toMatchObject({ codigo: "ESQUEMA_ACREDITACION_INCOMPLETO" });
       process.env.MIL_PERFIL_RESTRINGIDO_SIN_POLITICAS = "SI";   // solo un perfil de pruebas explícitamente restringido tolera el esquema reducido
-      try { expect((await conciliacionFondos(e, AM, RJ, sinObjeto(cx, "cont_fdl_hist_lab"))).area).toBe("FONDOS"); await expect(cp.exigirExpedienteVigenteTx(sinObjeto(cx, "FROM cont_cierres"), e, ent, 91, "2028-10-01", "2028-10-31")).resolves.toBeUndefined(); } finally { delete process.env.MIL_PERFIL_RESTRINGIDO_SIN_POLITICAS; }
+      try { expect((await conciliacionFondos(e, AM, RJ, sinObjeto(cx, "cont_fdl_hist_lab"))).area).toBe("FONDOS"); await expect(cp.exigirExpedienteVigenteTx(sinObjeto(cx, "FROM cont_cierres"), e, ent, 91, "2028-10-01", "2028-10-31")).resolves.toEqual([]); } finally { delete process.env.MIL_PERFIL_RESTRINGIDO_SIN_POLITICAS; }
     } finally { cx.release(); }
     // aislamiento: otra entidad no ve estos expedientes
     expect((await cp.listarExpedientesAcreditables(e, { entidadId: 11, usuarioId: 91, admin: false }).catch(() => [])).filter(x => x.cierreId === Number(a3.id))).toHaveLength(0);
   }, 180000);
+
+  it("A/B (MIL-ACEL-CIERRE-11): acreditación VERIFICADA del período (expediente íntegro + período cerrado + vínculo con la revisión efectiva del cierre), conciliaciones y requisitos de solo lectura, cierre ordinario que no acredita, reapertura con historial; y dos entidades sintéticas para el navegador", async () => {
+    const { operarPeriodo } = await import("@/lib/contabilidad/periodos");
+    const { CAPACIDADES_PERIODOS, permisoPeriodo } = await import("@/lib/contabilidad/periodos-contrato");
+    const cp = await import("@/lib/contabilidad/cierre-contable");
+    const e = 1, u91 = { id: 91, username: "u91" };
+    const cod = async (p: Promise<unknown>) => { const x = await p.then(() => null, y => y); expect(x, "debía rechazar").not.toBeNull(); return x as { codigo?: string; status?: number }; };
+    for (const cap of ["contabilidad_calendario_ver", ...CAPACIDADES_PERIODOS.map(permisoPeriodo)]) await q("INSERT INTO usuario_modulo (usuario_id, empresa_id, modulo, puede_ver) VALUES (91,NULL,?,1) ON DUPLICATE KEY UPDATE puede_ver=1", [cap]).catch(() => null);
+    for (const cap of ["contabilidad_calendario_ver", permisoPeriodo("reabrir_aprobar")]) await q("INSERT INTO usuario_modulo (usuario_id, empresa_id, modulo, puede_ver) VALUES (94,NULL,?,1) ON DUPLICATE KEY UPDATE puede_ver=1", [cap]).catch(() => null);
+    await q("INSERT IGNORE INTO usuario_empresa (usuario_id, empresa_id) VALUES (91,1),(94,1)").catch(() => null);
+    // entidad sintética completa: libro con control ACTIVO, calendario 2029, cuentas, clasificación, roles, reglas, una obligación de proveedor contabilizada (marzo) y una POLÍTICA de cierre de dos autorizaciones
+    const preparar = async (ent: number, codigo: string, fechaFactura: string, vence: string) => {
+      const AM = { entidadId: ent, usuarioId: 91, admin: false }, AMt = { empresaId: e, entidadId: ent };
+      await q("INSERT INTO cont_entidades (id, empresa_id, codigo, nombre, activa) VALUES (?,1,?,?,1)", [ent, codigo, `Entidad ${codigo} (CIERRE-11)`]);
+      await q("INSERT INTO cont_control_libro (empresa_id,entidad_id,estado,activado_en) VALUES (1,?,'ACTIVO',NOW())", [ent]);
+      await q("INSERT INTO cont_fiscal_asignaciones (empresa_id,entidad_id,usuario_id,vigente,actualizado_por,puede_consultar,puede_gestionar,puede_aprobar) VALUES (1,?,91,1,92,1,1,1),(1,?,92,1,92,1,1,1),(1,?,94,1,92,1,1,1)", [ent, ent, ent]);
+      for (const [c2, nom, tipo] of [["1101", "Banco", "Activo"], ["1105", "Tránsito", "Activo"], ["2101", "Proveedores", "Pasivo"], ["5101", "Gastos", "Gasto"], ["2301", "Recepciones por facturar", "Pasivo"], ["5102", "Gasto sin rol", "Gasto"], ["1201", "Activo sin rol", "Activo"]] as const) await q("INSERT INTO cont_cuentas(empresa_id,entidad_id,codigo,nombre,tipo) VALUES (1,?,?,?,?)", [ent, c2, nom, tipo]);
+      await q("INSERT INTO cont_ejercicios (empresa_id,entidad_id,codigo,fecha_inicio,fecha_fin,estado,creado_por) VALUES (1,?,'EJ2029','2029-01-01','2029-12-31','CONFIGURADO',91)", [ent]);
+      const ejId = Number((await q("SELECT id FROM cont_ejercicios WHERE empresa_id=1 AND entidad_id=?", [ent]))[0].id);
+      for (let m = 1; m <= 12; m++) { const mm = String(m).padStart(2, "0"), fin = new Date(Date.UTC(2029, m, 0)).toISOString().slice(0, 10); await q("INSERT INTO cont_periodos (empresa_id,entidad_id,ejercicio_id,codigo,orden,fecha_inicio,fecha_fin,estado,creado_por) VALUES (1,?,?,?,?,?,?,'ABIERTO',91)", [ent, ejId, `2029-${mm}`, m, `2029-${mm}-01`, fin]); }
+      const ids = { g: await cc(AMt, "5101"), pr: await cc(AMt, "2101"), r: await cc(AMt, "2301"), bn: await cc(AMt, "1101"), tr: await cc(AMt, "1105"), g2: await cc(AMt, "5102"), a2: await cc(AMt, "1201") };
+      await guardarClasificacion(e, "t", AM, [{ cuentaId: ids.g, grupo: "GASTO", seccion: "Operación", flujoCategoria: "OPERACION" } as never, { cuentaId: ids.g2, grupo: "GASTO", seccion: "Operación", flujoCategoria: "OPERACION" } as never, { cuentaId: ids.pr, grupo: "PASIVO", seccion: "Operación" }, { cuentaId: ids.r, grupo: "PASIVO", seccion: "Operación" }, { cuentaId: ids.bn, grupo: "ACTIVO", seccion: "Corriente", esEfectivo: true }, { cuentaId: ids.tr, grupo: "ACTIVO", seccion: "Corriente" }, { cuentaId: ids.a2, grupo: "ACTIVO", seccion: "Corriente" }]);
+      await configurarRol(e, AM, "GASTOS_OPERATIVOS", ids.g); await configurarRol(e, AM, "PROVEEDORES", ids.pr); await configurarRol(e, AM, "RECEPCIONES_POR_FACTURAR", ids.r); await configurarRol(e, AM, "BANCOS", ids.bn);
+      await sembrarReglasSinteticas(e, AM); for (const t of ["CXP_OBLIGACION_DIRECTA", "CXP_OBLIGACION"]) await habilitarOperacion(e, AM, t, true);
+      await q("INSERT INTO cxp_proveedor_fiscal (empresa_id, entidad_id, proveedor_id, regimen_fiscal, sujeto_isr, activo, creado_por, actualizado_por) VALUES (1,?,5,'GENERAL',0,1,91,91)", [ent]);
+      const f = await registrarFactura(e, ent, u91, { proveedorId: 5, serie: codigo, numero: "1", fechaDocumento: fechaFactura, fechaVencimiento: vence, baseNeto: "892.86", ivaMonto: "107.14" });
+      await registrarMonedaFacturaCxpLab(e, ent, u91, f.factura.id, "GTQ"); await contabilizarObligacionCxp(e, AM, { facturaId: f.factura.id, sinRecepcion: true });
+      for (const cap of CAPACIDADES_PERIODOS) await q("INSERT INTO cont_periodos_operadores (empresa_id,entidad_id,usuario_id,capacidad,activo,otorgado_por) VALUES (1,?,91,?,1,94)", [ent, cap]);
+      await q("INSERT INTO cont_periodos_operadores (empresa_id,entidad_id,usuario_id,capacidad,activo,otorgado_por) VALUES (1,?,94,'reabrir_aprobar',1,91)", [ent]);
+      const AM92 = { ...AM, usuarioId: 92 };
+      const pol = await crearPoliticaLab(e, AM, { operacion: "CIERRE_CONTABLE", criterio: "OPERACION", autorizacionesRequeridas: 2, nota: "CIERRE-11" });
+      await activarPoliticaLab(e, AM, { politicaId: pol.id, autorizacionId: (await emitirAutorizacionContenidoLab(e, AM92, "A14_POLITICA_AUTORIZAR", await huellaPoliticaParaAutorizar(e, AM92, pol.id))).autorizacionId });
+      return { AM, AM92, AM94: { ...AM, usuarioId: 94 }, ids, ctxP: { empresaId: 1, entidadId: ent, actor: u91 }, ctx94: { empresaId: 1, entidadId: ent, actor: { id: 94, username: "u94" } } };
+    };
+    // ───── Entidad 35: recorrido servidor (consume sus autorizaciones) ─────
+    const P = await preparar(35, "P11", "2029-03-10", "2029-04-10"), ent = 35, AM = P.AM;
+    const auts = async (rg: { desde: string; hasta: string }) => { const h = huellaCierreContable(e, ent, "MENSUAL", rg.desde, rg.hasta); return [(await emitirAutorizacionContenidoLab(e, P.AM94, "CIERRE_CONTABLE", h)).autorizacionId, (await emitirAutorizacionContenidoLab(e, P.AM92, "CIERRE_CONTABLE", h)).autorizacionId]; };
+    const per = async (codigo: string) => (await q("SELECT id, version, estado, revision_cierre FROM cont_periodos WHERE empresa_id=1 AND entidad_id=? AND codigo=?", [ent, codigo]))[0] as { id: number; version: number; estado: string; revision_cierre: number };
+    const operar = async (ctx: typeof P.ctxP, codigo: string, accion: "cerrar", motivo: string) => { const p = await per(codigo); return operarPeriodo(ctx, { accion, periodoId: p.id, version: p.version, motivo, operacion: crypto.randomUUID() }); };
+    const lista = async () => cp.listarExpedientesAcreditables(e, AM);
+    // 1. requisitos y conciliaciones: solo lectura
+    const rq = await cp.requisitosCierre(e, AM);
+    expect(rq.cierre.politicas).toHaveLength(1); expect(rq.cierre.politicas[0]).toMatchObject({ requeridas: 2 }); expect(rq.reapertura.politicas).toHaveLength(0); expect(rq.reglaBase).toMatch(/otra persona/);
+    const n0 = [await conteo("cont_asientos", "empresa_id=1 AND entidad_id=35"), await conteo("cont_cierres", "empresa_id=1 AND entidad_id=35")];
+    const R3 = { desde: "2029-03-01", hasta: "2029-03-31" };
+    const cn = await cp.conciliacionesDeRango(e, AM, R3);
+    expect(cn.conciliaciones.map(k => k.area).sort()).toEqual(["BANCOS", "CARTERA", "FONDOS", "INVENTARIO_COSTOS", "PROVEEDORES", "RETENCIONES"]);
+    expect(cn.bloqueantes).toBe(0); expect(cn.huella).toMatch(/^[0-9a-f]{64}$/); expect(cn.conciliaciones.find(k => k.area === "PROVEEDORES")!.estado).toBe("CONCILIADO");
+    expect(await cod(cp.conciliacionesDeRango(e, AM, { desde: "2029-13-01", hasta: "2029-03-31" }))).toMatchObject({ codigo: "FECHA_INVALIDA", status: 400 });
+    expect([await conteo("cont_asientos", "empresa_id=1 AND entidad_id=35"), await conteo("cont_cierres", "empresa_id=1 AND entidad_id=35")]).toEqual(n0);   // las lecturas no escriben
+    // 2. cierre acreditable de marzo con DOS autorizaciones independientes: expediente válido, período PENDIENTE de cierre efectivo
+    const [a94, a92] = await auts(R3);
+    const c3 = await cp.cerrarMes(e, "u91", AM, { ...R3, cierreAcreditable: true, autorizacionId: a94, autorizacionesAdicionales: [a92] });
+    let x3 = (await lista()).find(x => x.cierreId === Number(c3.id))!;
+    expect(x3).toMatchObject({ estadoExpediente: "EXPEDIENTE_VALIDADO", acreditacion: "PENDIENTE_CIERRE_EFECTIVO", evidenciaIntegra: true, alcance: "INTEGRAL", estadoCierre: "EJECUTADO", causas: [] });
+    expect(x3.huellas.expediente).toMatch(/^[0-9a-f]{64}$/); expect(Object.keys(x3.huellas.componentes).sort()).toEqual(["balanza", "conciliaciones", "configuracion", "estados", "movimientos"]);
+    expect(x3.autorizaciones).toMatchObject({ actorId: 91, autorizacionId: a94, autorizacionesAdicionales: [a92] }); expect(x3.conciliaciones).toHaveLength(6);
+    expect(x3.periodos).toEqual([expect.objectContaining({ codigo: "2029-03", estado: "ABIERTO", vinculado: false })]); expect(x3.reapertura).toBeNull();
+    // 3. cierre efectivo del período con el expediente vigente → ACREDITADO y vinculado en la evidencia inmutable de la revisión efectiva
+    await operar(P.ctxP, "2029-03", "cerrar", "Cierre efectivo de marzo con expediente (CIERRE-11)");
+    x3 = (await lista()).find(x => x.cierreId === Number(c3.id))!;
+    expect(x3).toMatchObject({ estadoExpediente: "PERIODO_CERRADO", acreditacion: "ACREDITADO" }); expect(x3.periodos[0]).toMatchObject({ estado: "CERRADO", vinculado: true });
+    const pc3 = (await q("SELECT evidencia FROM cont_periodos_cierres WHERE empresa_id=1 AND entidad_id=35 AND periodo_id=? AND revision=1", [(await per("2029-03")).id]))[0];
+    const ev3 = typeof pc3.evidencia === "string" ? JSON.parse(pc3.evidencia) : pc3.evidencia; expect(ev3.expedientesAcreditables).toEqual([{ cierreId: Number(c3.id), huellaExpediente: x3.huellas.expediente, alcance: "INTEGRAL" }]);
+    // 4. un movimiento legítimo de OTRO período (junio, abierto) no cambia la acreditación del período cerrado
+    await registrarAsiento(1, "u91", { numero: "C11-ABR-1", fecha: "2029-06-05", glosa: "Movimiento legítimo posterior", lineas: [{ cuentaId: P.ids.g2, debe: 10, haber: 0 }, { cuentaId: P.ids.a2, debe: 0, haber: 10 }] }, AM);
+    expect((await lista()).find(x => x.cierreId === Number(c3.id))!.acreditacion).toBe("ACREDITADO");
+    // 5. cierre ORDINARIO de abril (consume sus autorizaciones) + cierre efectivo del período SIN expediente: no acredita; la evidencia del período no lleva vínculo
+    const R4 = { desde: "2029-04-01", hasta: "2029-04-30" }, [b94, b92] = await auts(R4);
+    const c4 = await cp.cerrarMes(e, "u91", AM, { ...R4, autorizacionId: b94, autorizacionesAdicionales: [b92] });
+    expect((await cp.listarCierres(e, ent)).find(x => x.id === Number(c4.id))).toMatchObject({ estado: "EJECUTADO", acreditable: 0 });
+    await operar(P.ctxP, "2029-04", "cerrar", "Cierre efectivo de abril ordinario (CIERRE-11)");
+    expect((await lista()).filter(x => x.desde === R4.desde)).toHaveLength(0);   // un cierre ordinario NO es un expediente acreditable
+    const pc4 = (await q("SELECT evidencia FROM cont_periodos_cierres WHERE empresa_id=1 AND entidad_id=35 AND periodo_id=? AND revision=1", [(await per("2029-04")).id]))[0];
+    expect(JSON.stringify(typeof pc4.evidencia === "string" ? JSON.parse(pc4.evidencia) : pc4.evidencia)).not.toContain("expedientesAcreditables");
+    // 6. período CERRADO primero y cierre acreditable después: el estado CERRADO por sí solo NO acredita (sin vínculo con la revisión efectiva)
+    await operar(P.ctxP, "2029-05", "cerrar", "Cierre efectivo de mayo sin expediente (CIERRE-11)");
+    const R5 = { desde: "2029-05-01", hasta: "2029-05-31" }, [d94, d92] = await auts(R5);
+    const c5 = await cp.cerrarMes(e, "u91", AM, { ...R5, cierreAcreditable: true, autorizacionId: d94, autorizacionesAdicionales: [d92] });
+    const x5 = (await lista()).find(x => x.cierreId === Number(c5.id))!;
+    expect(x5).toMatchObject({ estadoExpediente: "PERIODO_CERRADO", acreditacion: "CERRADO_SIN_VINCULO" }); expect(x5.periodos[0]).toMatchObject({ estado: "CERRADO", vinculado: false });
+    // 7. reapertura autorizada: el período se reabre con dos personas, el cierre contable se revierte y la evidencia anterior queda como historial
+    const p3 = await per("2029-03");
+    const sol = await operarPeriodo(P.ctxP, { accion: "reabrir_solicitar", periodoId: p3.id, version: p3.version, motivo: "Reapertura solicitada de marzo (CIERRE-11)", operacion: crypto.randomUUID() }) as { solicitudId?: number; id?: number };
+    const sId = Number(sol.solicitudId ?? sol.id ?? (await q("SELECT id FROM cont_periodos_solicitudes WHERE empresa_id=1 AND entidad_id=35 AND tipo='REABRIR' AND estado='PENDIENTE'"))[0].id);
+    const so = (await q("SELECT version FROM cont_periodos_solicitudes WHERE id=?", [sId]))[0];
+    await operarPeriodo(P.ctx94, { accion: "resolver", solicitudId: sId, version: Number(so.version), aprobar: true, motivo: "Reapertura aprobada de marzo (CIERRE-11)", operacion: crypto.randomUUID() });
+    expect((await per("2029-03")).estado).toBe("ABIERTO");
+    expect(await cod(cp.revertirCierre(e, "u91", AM, Number(c3.id), "Reapertura autorizada de marzo (CIERRE-11)"))).toMatchObject({ codigo: "CIERRE_POSTERIOR_VIGENTE" });   // protocolo existente: se revierte primero el más reciente
+    await cp.revertirCierre(e, "u91", AM, Number(c5.id), "Reapertura de mayo (CIERRE-11)"); await cp.revertirCierre(e, "u91", AM, Number(c4.id), "Reapertura de abril (CIERRE-11)");
+    expect((await lista()).find(x => x.cierreId === Number(c5.id))!.acreditacion).toBe("REAPERTURA_AUTORIZADA");
+    await cp.revertirCierre(e, "u91", AM, Number(c3.id), "Reapertura autorizada de marzo (CIERRE-11)");
+    const x3r = (await lista()).find(x => x.cierreId === Number(c3.id))!;
+    expect(x3r).toMatchObject({ estadoCierre: "REVERTIDO", estadoExpediente: "REAPERTURA_AUTORIZADA", acreditacion: "REAPERTURA_AUTORIZADA" });
+    expect(x3r.reapertura).toMatchObject({ revertidoPor: 91, motivo: "Reapertura autorizada de marzo (CIERRE-11)" }); expect(x3r.huellas.expediente).toBe(x3.huellas.expediente);   // la evidencia anterior se conserva
+    expect(Number((await q("SELECT COUNT(*) n FROM cont_periodos_cierres WHERE empresa_id=1 AND entidad_id=35 AND periodo_id=?", [p3.id]))[0].n)).toBe(1);   // el historial de cierres del período se conserva
+    // 8. aislamiento: otra entidad/empresa no ve estos expedientes ni requisitos
+    expect((await cp.listarExpedientesAcreditables(e, { entidadId: 11, usuarioId: 91, admin: false }).catch(() => [])).filter(x => x.cierreId === Number(c3.id))).toHaveLength(0);
+    // ───── Entidad 36: INTACTA para el recorrido del navegador (nada consumido) ─────
+    const N = await preparar(36, "P12", "2029-01-10", "2029-02-10");   // la obligación es ANTERIOR a todos los cortes que recorre el navegador (feb–abr): no hay actividad administrativa posterior que impida reconstruir saldos
+    if (process.env.CONS_INSUMOS_ARCHIVO) {
+      const fs = await import("node:fs"), ins = JSON.parse(fs.readFileSync(process.env.CONS_INSUMOS_ARCHIVO, "utf8"));
+      ins.c11 = { entidadId: 36, entidadAjenaId: 11, cuentaGastoSinRol: N.ids.g2, cuentaActivoSinRol: N.ids.a2 };
+      fs.writeFileSync(process.env.CONS_INSUMOS_ARCHIVO, JSON.stringify(ins, null, 2));
+    }
+  }, 240000);
 
   it("P0-C (MIL-ACEL-CIERRE-09): PAGO_CONTABILIZADO exige evidencia vigente y vinculada — asiento de otra entidad, anulado o revertido, importe incorrecto, de otra operación, desembolso inconsistente, vinculación duplicada y reversión", async () => {
     const { clasificarPagosCxpTx } = await import("@/lib/contabilidad/cxp/pagos-clasificacion-lab");

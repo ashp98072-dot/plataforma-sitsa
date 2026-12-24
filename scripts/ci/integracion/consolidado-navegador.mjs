@@ -47,7 +47,7 @@ async function esperarResultado(pg, txt) {
   }
   return 'tiempo';
 }
-const GRUPO_DE = { 'O07 vigencias fiscales': 'consol11', 'Proveedores vs Mayor': 'cxp', 'Compras y ventas': 'cxp', 'C06 devoluciones de compra': 'cxp', 'F06 solicitudes de pago': 'cxp', 'A10/D13 reglas fiscales': 'consol11', 'O05 constancias de retención': 'consol11', 'D24 envío de documentos': 'consol11', 'D04 facturación recurrente': 'consol11', 'J01/J05/J04 caja chica': 'consol11', 'B05 partidas recurrentes': 'consol11', 'A14/R03 diagnóstico de segregación': 'consol11', 'P0-C políticas de autorización': 'consol11', 'C02 órdenes de compra': 'consol11', 'P0-B notas bajo regla fiscal': 'facturacion', 'E11 cheque recibido a cobro': 'facturacion', 'N05 estados entre entidades': 'consol11', 'Bancos vs Mayor': 'tesoreria', 'E13 cuotas': 'facturacion', 'E08 compensaciones': 'facturacion', 'E04 crédito': 'facturacion', 'D05 contado y crédito': 'consol11', 'D01 facturación manual': 'consol11', 'CIERRE-02 pantallas': 'consol11', 'G01/B14 permisos y ajustes': 'consol11', 'A09/B14/I03 pantallas': 'consol11', 'G14 flujo de efectivo': 'consol11', 'D11/D12 reconciliación y numeración': 'consol11', 'G11 importación de extractos': 'consol11' };
+const GRUPO_DE = { 'CIERRE-11 cierre acreditable': 'cierre11', 'CIERRE-11 canecas': 'cierre11', 'O07 vigencias fiscales': 'consol11', 'Proveedores vs Mayor': 'cxp', 'Compras y ventas': 'cxp', 'C06 devoluciones de compra': 'cxp', 'F06 solicitudes de pago': 'cxp', 'A10/D13 reglas fiscales': 'consol11', 'O05 constancias de retención': 'consol11', 'D24 envío de documentos': 'consol11', 'D04 facturación recurrente': 'consol11', 'J01/J05/J04 caja chica': 'consol11', 'B05 partidas recurrentes': 'consol11', 'A14/R03 diagnóstico de segregación': 'consol11', 'P0-C políticas de autorización': 'consol11', 'C02 órdenes de compra': 'consol11', 'P0-B notas bajo regla fiscal': 'facturacion', 'E11 cheque recibido a cobro': 'facturacion', 'N05 estados entre entidades': 'consol11', 'Bancos vs Mayor': 'tesoreria', 'E13 cuotas': 'facturacion', 'E08 compensaciones': 'facturacion', 'E04 crédito': 'facturacion', 'D05 contado y crédito': 'consol11', 'D01 facturación manual': 'consol11', 'CIERRE-02 pantallas': 'consol11', 'G01/B14 permisos y ajustes': 'consol11', 'A09/B14/I03 pantallas': 'consol11', 'G14 flujo de efectivo': 'consol11', 'D11/D12 reconciliación y numeración': 'consol11', 'G11 importación de extractos': 'consol11' };
 let next, browser, page, nextLog = '';
 
 try {
@@ -178,6 +178,186 @@ try {
   check('auditoría de lotes: otra empresa no accede a la entidad B', ajena.status >= 400, { status: ajena.status });
 
   }   // fin grupo contab
+
+  // ───────────────────────── MIL-ACEL-CIERRE-11 (A/B): cierre acreditable, cierre efectivo y reapertura DESDE LAS PANTALLAS ─────────────────────────
+  // Entidad sintética propia (`insumos.c11`, política de cierre de DOS autorizaciones independientes). Tres meses de 2029: febrero (expediente que se invalida), marzo (recorrido completo con reapertura) y abril (cierre ordinario sin acreditación).
+  if (insumos.c11) await enSeccion('CIERRE-11 cierre acreditable', async () => {
+    const c11 = insumos.c11, EN = c11.entidadId, API = '/api/empresas/qa/contabilidad';
+    for (const u of [91, 92, 94]) for (const m of ['contabilidad_balance', 'contabilidad_calendario_ver']) await qd("INSERT INTO usuario_modulo (usuario_id, empresa_id, modulo, puede_ver, puede_crear, puede_editar, puede_eliminar) SELECT ?, NULL, ?, 1, 0, 0, 0 FROM DUAL WHERE NOT EXISTS (SELECT 1 FROM usuario_modulo x WHERE x.usuario_id=? AND x.empresa_id IS NULL AND x.modulo=?)", [u, m, u, m]);
+    const mk = async (id, nombre) => { const cx = await browser.newContext({ viewport: { width: 1440, height: 1000 }, acceptDownloads: true }); await cx.addCookies([{ name: 'sitsa_session', value: await token(id, nombre, 1, 'qa'), url: BASE }]); return cx; };
+    const cx91 = await mk(91, 'u91'), cx92 = await mk(92, 'u92'), cx94 = await mk(94, 'u94'), ctx92x = cx92;
+    const p91 = await cx91.newPage(), p92 = await cx92.newPage(), p94 = await cx94.newPage();
+    const cnt = async (t, w = '1=1') => Number((await qd(`SELECT COUNT(*) n FROM ${t} WHERE ${w}`))[0].n);
+    const cierresN = () => cnt('cont_cierres', `empresa_id=1 AND entidad_id=${EN}`);
+    const asientosN = () => cnt('cont_asientos', `empresa_id=1 AND entidad_id=${EN}`);
+    const perDb = async codigo => (await qd("SELECT id, version, estado, revision_cierre FROM cont_periodos WHERE empresa_id=1 AND entidad_id=? AND codigo=?", [EN, codigo]))[0];
+    const cierreDe = async desde => (await qd("SELECT id, estado, JSON_VALUE(evidencia,'$.acreditable') acr, JSON_VALUE(evidencia,'$.huellaExpediente') huella FROM cont_cierres WHERE empresa_id=1 AND entidad_id=? AND desde=? ORDER BY id DESC LIMIT 1", [EN, desde]))[0];
+    const abrirCierre = async (pg, rg) => {
+      await asegurar('/e/qa/contabilidad/estados'); await pg.goto(`${BASE}/e/qa/contabilidad/estados`, { waitUntil: 'domcontentloaded', timeout: T });
+      await pg.getByTestId('entidad').selectOption(String(EN)); await pg.getByTestId('tab-cierre').click(); await pg.getByTestId('panel-acreditable').waitFor({ timeout: 60000 });
+      await pg.getByTestId('tipo-cierre').selectOption('MENSUAL'); await pg.getByTestId('cdesde').fill(rg.desde); await pg.getByTestId('chasta').fill(rg.hasta);
+    };
+    const cambiarRango = async (pg, rg) => { await pg.getByTestId('cdesde').fill(rg.desde); await pg.getByTestId('chasta').fill(rg.hasta); };
+    const emitirPorPantalla = async (pg, contenido) => {   // segunda persona, desde SU sesión y su pantalla
+      await pg.getByText('Autorizar como segunda persona').click();
+      await pg.getByTestId('aut-operacion').selectOption('CIERRE_CONTABLE'); await pg.getByTestId('aut-contenido').fill(contenido); await pg.getByTestId('aut-emitir').click();
+      await pg.getByText(/Autorización #\d+ emitida/).waitFor({ timeout: 60000 });
+    };
+    const ultimaAut = async u => Number((await qd("SELECT id FROM cont_autorizaciones_contenido_lab WHERE empresa_id=1 AND entidad_id=? AND operacion='CIERRE_CONTABLE' AND autorizado_por=? AND estado='VIGENTE' ORDER BY id DESC LIMIT 1", [EN, u]))[0]?.id ?? 0);
+    const autApi = async (cx, u, rg) => { const r = await (u === 92 ? con92Edicion(() => http(cx, 'POST', `${API}/operaciones/autorizaciones?entidad=${EN}`, { operacion: 'CIERRE_CONTABLE', contenido: { tipo: 'MENSUAL', ...rg } })) : http(cx, 'POST', `${API}/operaciones/autorizaciones?entidad=${EN}`, { operacion: 'CIERRE_CONTABLE', contenido: { tipo: 'MENSUAL', ...rg } })); check(`CIERRE-11: la autorización de ${rg.desde} la emite el usuario ${u} desde su sesión (201)`, r.status === 201 && Number(r.json?.autorizacionId) > 0, r); return Number(r.json.autorizacionId); };
+    const fijarAut = async (pg, a, b) => { await pg.getByTestId('acr-aut-id').fill(String(a)); await pg.getByTestId('acr-aut-adic').fill(String(b)); };
+    const mensajeError = async pg => { await pg.getByTestId('error').waitFor({ timeout: 60000 }); return (await pg.getByTestId('error').innerText()).trim(); };
+    const R2 = { desde: '2029-02-01', hasta: '2029-02-28' }, R3 = { desde: '2029-03-01', hasta: '2029-03-31' }, R4 = { desde: '2029-04-01', hasta: '2029-04-30' };
+    const abrirPeriodos = async (pg) => { await asegurar('/e/qa/contabilidad/periodos'); await pg.goto(`${BASE}/e/qa/contabilidad/periodos`, { waitUntil: 'domcontentloaded', timeout: T }); await pg.getByLabel('Libro contable').selectOption(String(EN)); await pg.getByRole('heading', { name: 'Períodos', exact: true }).waitFor({ timeout: 60000 }); };
+    const motivo = async (pg, t) => { await pg.locator('#motivo-periodo').fill(t); };
+
+    // ── A. Pantalla: requisitos, diferencia ordinario/acreditable, conciliaciones (solo lectura) ──
+    await abrirCierre(p91, R3);
+    check('CIERRE-11 A: la pantalla distingue el cierre ordinario del acreditable y advierte que CERRADO no es acreditado', /Cierre ordinario[\s\S]*no acredita[\s\S]*Cierre acreditable[\s\S]*no es, por sí solo, un período acreditado/.test(await p91.getByTestId('acr-diferencia').innerText()));
+    await p91.getByTestId('acr-req-cierre').waitFor({ timeout: 60000 });
+    check('CIERRE-11 A: las autorizaciones requeridas muestran la política de cierre de 2 autorizaciones y la reapertura sin política', /2 autorización/.test(await p91.getByTestId('acr-req-cierre').innerText()) && /sin política vigente/.test(await p91.getByTestId('acr-req-reapertura').innerText()));
+    check('CIERRE-11 A: no existen expedientes antes de generar el primero', await p91.getByTestId('acr-sin-expedientes').isVisible());
+    const w0 = [await asientosN(), await cierresN()];
+    await p91.getByTestId('acr-consultar').click(); await p91.getByTestId('acr-conciliaciones').waitFor({ timeout: 60000 });
+    const areas = ['BANCOS', 'CARTERA', 'FONDOS', 'INVENTARIO_COSTOS', 'PROVEEDORES', 'RETENCIONES'];
+    for (const a of areas) await p91.getByTestId(`conc-${a}`).waitFor({ timeout: 30000 });
+    const apiConc = (await http(ctxA, 'GET', `${API}/estados/cierre/conciliaciones?entidad=${EN}&desde=${R3.desde}&hasta=${R3.hasta}`)).json;
+    check('CIERRE-11 A: la consulta de conciliaciones de la pantalla coincide con el servidor (seis áreas, 0 bloqueantes) y no escribe', apiConc?.conciliaciones?.length === 6 && (await p91.getByTestId('acr-bloqueantes').innerText()).trim() === '0' && apiConc.bloqueantes === 0 && (await p91.getByTestId('conc-PROVEEDORES').innerText()).includes('CONCILIADO') && JSON.stringify(w0) === JSON.stringify([await asientosN(), await cierresN()]), { apiConc, w0 });
+    await foto('c11-a-conciliaciones');
+    await p91.getByTestId('precierre').click(); await p91.getByTestId('precierre-ok').waitFor({ timeout: 60000 });
+
+    // ── B1. Sin autorizaciones el cierre acreditable se rechaza y NO deja nada ──
+    const c0 = await cierresN();
+    await p91.getByTestId('acr-generar').click(); const e0 = await mensajeError(p91);
+    check('CIERRE-11 B: sin autorizaciones la política de cierre rechaza el cierre acreditable y no deja registros', /autorizaci/i.test(e0) && await cierresN() === c0, e0);
+
+    // ── B2. Autorización independiente: cada persona autoriza desde su propia pantalla; un permiso revocado no cierra ──
+    const contenido3 = (await p91.getByTestId('acr-contenido').innerText()).trim();
+    check('CIERRE-11 B: el contenido a autorizar es el del cierre mensual de marzo', JSON.parse(contenido3).desde === R3.desde && JSON.parse(contenido3).tipo === 'MENSUAL', contenido3);
+    await abrirCierre(p94, R3); await emitirPorPantalla(p94, contenido3); const a94 = await ultimaAut(94);
+    await con92Edicion(async () => {
+      await abrirCierre(p92, R3); await emitirPorPantalla(p92, contenido3); const revocada = await ultimaAut(92);
+      await p92.getByRole('button', { name: 'Ver mis autorizaciones' }).click(); await p92.getByRole('button', { name: 'Revocar' }).first().click();
+      await p92.getByText(/Autorización #\d+ revocada/).waitFor({ timeout: 60000 });
+      check('CIERRE-11 B: la autorización revocada por su autor queda REVOCADA', (await qd('SELECT estado FROM cont_autorizaciones_contenido_lab WHERE id=?', [revocada]))[0].estado === 'REVOCADA');
+      await fijarAut(p91, a94, revocada); await p91.getByTestId('acr-generar').click(); const er = await mensajeError(p91);
+      check('CIERRE-11 B: una autorización REVOCADA no cierra: el cierre se rechaza, no queda ninguna fila y la otra autorización no se consume', /no está vigente/i.test(er) && await cierresN() === c0 && (await qd('SELECT estado FROM cont_autorizaciones_contenido_lab WHERE id=?', [a94]))[0].estado === 'VIGENTE', er);
+      await p92.getByTestId('aut-emitir').click(); await p92.getByText(/Autorización #\d+ emitida/).last().waitFor({ timeout: 60000 });
+    });
+    const a92 = await ultimaAut(92);
+    check('CIERRE-11 B: la segunda autorización es nueva (la revocada no se reutiliza)', a92 > 0 && a92 !== a94);
+
+    // ── B3. Generación del expediente acreditable (dos autorizaciones independientes, actor distinto) ──
+    await fijarAut(p91, a94, a92); await p91.getByTestId('acr-generar').click();
+    await p91.getByTestId('msg').filter({ hasText: /Cierre #\d+ ejecutado \(acreditable\)/ }).waitFor({ timeout: 90000 });
+    const k3 = await cierreDe(R3.desde), idk = k3.id;
+    check('CIERRE-11 B: el cierre acreditable queda EJECUTADO con huella de expediente de 64 caracteres', k3.estado === 'EJECUTADO' && k3.acr === 'SI' && /^[0-9a-f]{64}$/.test(k3.huella), k3);
+    check('CIERRE-11 B: las dos autorizaciones quedan CONSUMIDAS (un solo uso)', (await qd("SELECT COUNT(*) n FROM cont_autorizaciones_contenido_lab WHERE id IN (?,?) AND estado='CONSUMIDA'", [a94, a92]))[0].n === 2);
+    await p91.getByTestId(`exp-${idk}`).waitFor({ timeout: 60000 });
+    const txt = async (pg, id) => (await pg.getByTestId(id).innerText()).replace(/\s+/g, ' ').trim();
+    check('CIERRE-11 A: estado del expediente VALIDADO y período PENDIENTE de cierre efectivo (no acreditado)', (await txt(p91, `exp-estado-${idk}`)).includes('EXPEDIENTE_VALIDADO') && await p91.getByTestId(`exp-acred-${idk}`).getAttribute('data-acreditacion') === 'PENDIENTE_CIERRE_EFECTIVO' && /ABIERTO/.test(await txt(p91, `exp-periodos-${idk}`)));
+    check('CIERRE-11 A: la pantalla muestra la huella del expediente, los cinco componentes y las autorizaciones con su actor', (await txt(p91, `exp-huella-${idk}`)).includes(k3.huella) && /movimientos[\s\S]*balanza[\s\S]*estados[\s\S]*configuracion[\s\S]*conciliaciones/.test(await txt(p91, `exp-componentes-${idk}`)) && new RegExp(`actor 91 · autorización ${a94}`).test(await txt(p91, `exp-aut-${idk}`)) && (await txt(p91, `exp-aut-${idk}`)).includes(String(a92)));
+    await foto('c11-b-expediente-pendiente');
+    // Autorización reutilizada: las consumidas no autorizan otro cierre (abril) y no dejan nada
+    await cambiarRango(p91, R4); const cA = await cierresN(); await p91.getByTestId('acr-generar').click(); const eu = await mensajeError(p91);
+    check('CIERRE-11 B: una autorización ya CONSUMIDA no autoriza otro cierre (se rechaza y no deja registros)', /no está vigente/i.test(eu) && await cierresN() === cA, eu);
+    await cambiarRango(p91, R3);
+
+    // ── B4. Permiso revocado: sin la capacidad «cerrar» el período no se cierra (ni se ofrece) ──
+    await qd("UPDATE cont_periodos_operadores SET activo=0 WHERE empresa_id=1 AND entidad_id=? AND usuario_id=91 AND capacidad='cerrar'", [EN]);
+    const pm = await perDb('2029-03');
+    await abrirPeriodos(p91); const filaM = p91.getByRole('row', { name: /2029-03/ });
+    check('CIERRE-11 B: con el permiso «cerrar» revocado la pantalla no ofrece cerrar el período', await filaM.getByRole('button', { name: 'Cerrar para nuevos registros' }).count() === 0);
+    const cerrarSinPermiso = await http(ctxA, 'POST', `${API}/periodos-control?entidad=${EN}`, { accion: 'cerrar', periodoId: pm.id, version: pm.version, motivo: 'Intento sin permiso de cierre efectivo', operacion: crypto.randomUUID() });
+    check('CIERRE-11 B: el servidor también rechaza el cierre efectivo sin permiso y el período sigue ABIERTO', cerrarSinPermiso.status >= 400 && cerrarSinPermiso.status < 500 && (await perDb('2029-03')).estado === 'ABIERTO', cerrarSinPermiso);
+    await qd("UPDATE cont_periodos_operadores SET activo=1 WHERE empresa_id=1 AND entidad_id=? AND usuario_id=91 AND capacidad='cerrar'", [EN]);
+
+    // ── B5. Cierre efectivo del período desde su pantalla: queda ACREDITADO y vinculado a la revisión efectiva ──
+    await abrirPeriodos(p91); await motivo(p91, 'Cierre efectivo de marzo 2029 con expediente acreditable (CIERRE-11)');
+    await p91.getByRole('row', { name: /2029-03/ }).getByRole('button', { name: 'Cerrar para nuevos registros' }).click();
+    await p91.getByRole('status').filter({ hasText: 'Operación confirmada.' }).waitFor({ timeout: 60000 });
+    const pm2 = await perDb('2029-03');
+    const ev = (await qd('SELECT evidencia FROM cont_periodos_cierres WHERE empresa_id=1 AND entidad_id=? AND periodo_id=? AND revision=?', [EN, pm2.id, pm2.revision_cierre]))[0].evidencia; const evj = typeof ev === 'string' ? JSON.parse(ev) : ev;
+    check('CIERRE-11 B: el período queda CERRADO y la evidencia inmutable de su revisión efectiva vincula el expediente (cierre y huella)', pm2.estado === 'CERRADO' && evj.expedientesAcreditables?.[0]?.cierreId === idk && evj.expedientesAcreditables[0].huellaExpediente === k3.huella, evj.expedientesAcreditables);
+    await abrirCierre(p91, R3); await p91.getByTestId(`exp-${idk}`).waitFor({ timeout: 60000 });
+    check('CIERRE-11 A: tras el cierre efectivo la pantalla muestra ACREDITADO, período CERRADO vinculado a la revisión 1 y el expediente PERIODO_CERRADO', await p91.getByTestId(`exp-acred-${idk}`).getAttribute('data-acreditacion') === 'ACREDITADO' && (await txt(p91, `exp-estado-${idk}`)).includes('PERIODO_CERRADO') && /CERRADO \(vinculado a la revisión 1\)/.test(await txt(p91, `exp-periodos-${idk}`)));
+    await foto('c11-b-periodo-acreditado');
+    // Consulta de estados y evidencia del período cerrado
+    const evApi = await http(ctxA, 'GET', `${API}/periodos-control?entidad=${EN}&cierre=${(await qd('SELECT id FROM cont_periodos_cierres WHERE empresa_id=1 AND entidad_id=? AND periodo_id=?', [EN, pm2.id]))[0].id}`);
+    check('CIERRE-11 B: la evidencia del cierre efectivo se consulta por su enlace y contiene el vínculo al expediente', evApi.status === 200 && evApi.json?.evidencia?.expedientesAcreditables?.[0]?.cierreId === idk, evApi);
+    await p91.getByTestId('tab-estados').click(); await p91.getByTestId('tipo').selectOption('ESTADO_RESULTADOS'); await p91.getByTestId('desde').fill(R3.desde); await p91.getByTestId('hasta').fill(R3.hasta); await p91.getByTestId('consultar').click(); await p91.getByTestId('resultado').waitFor({ timeout: 60000 });
+    const erApi = (await http(ctxA, 'GET', `${API}/estados/vivo?entidad=${EN}&tipo=ESTADO_RESULTADOS&desde=${R3.desde}&hasta=${R3.hasta}`)).json;
+    check('CIERRE-11 B: el estado de resultados de la pantalla coincide con el servidor tras el cierre efectivo', erApi?.resultado && (await p91.getByTestId('resultado').innerText()).replace(/,/g, '').trim() === String(Number(erApi.resultado.resultado).toFixed(2)), erApi?.resultado);
+
+    // ── B6. Operación sobre un período cerrado: ninguna partida de marzo entra ──
+    const a0 = await asientosN();
+    const sobreCerrado = await http(ctxA, 'POST', `${API}/asientos?entidad=${EN}`, { numero: 'C11-CERRADO-1', fecha: '2029-03-20', glosa: 'Intento sobre período cerrado', lineas: [{ cuentaId: c11.cuentaGastoSinRol, debe: 5, haber: 0 }, { cuentaId: c11.cuentaActivoSinRol, debe: 0, haber: 5 }], operacion: crypto.randomUUID() });
+    check('CIERRE-11 B: una partida fechada en un período cerrado se rechaza sin 5xx y no deja asiento', sobreCerrado.status >= 400 && sobreCerrado.status < 500 && await asientosN() === a0, sobreCerrado);
+    // El expediente de un período cerrado queda congelado ante un movimiento legítimo de otro período (abril sigue abierto)
+    const abr = await http(ctxA, 'POST', `${API}/asientos?entidad=${EN}`, { numero: 'C11-ABRIL-1', fecha: '2029-04-12', glosa: 'Movimiento legítimo de abril', lineas: [{ cuentaId: c11.cuentaGastoSinRol, debe: 7, haber: 0 }, { cuentaId: c11.cuentaActivoSinRol, debe: 0, haber: 7 }], operacion: crypto.randomUUID() });
+    check('CIERRE-11 B: un movimiento legítimo de un período abierto se registra (200)', abr.status === 200, abr);
+    await abrirCierre(p91, R3); await p91.getByTestId(`exp-${idk}`).waitFor({ timeout: 60000 });
+    check('CIERRE-11 A: ese movimiento posterior NO invalida el período cerrado: sigue ACREDITADO', await p91.getByTestId(`exp-acred-${idk}`).getAttribute('data-acreditacion') === 'ACREDITADO');
+
+    // ── B7. Reapertura autorizada: dos personas reabren el período, se revierte el cierre contable y se conserva el historial ──
+    await abrirPeriodos(p91); await motivo(p91, 'Solicitud de reapertura de marzo 2029 por corrección autorizada (CIERRE-11)');
+    await p91.getByRole('row', { name: /2029-03/ }).getByRole('button', { name: 'Solicitar reapertura' }).click();
+    await p91.getByRole('status').filter({ hasText: 'Operación confirmada.' }).waitFor({ timeout: 60000 });
+    await abrirPeriodos(p94); await motivo(p94, 'Aprobación independiente de la reapertura de marzo 2029 (CIERRE-11)');
+    check('CIERRE-11 B: quien solicitó la reapertura no puede aprobarla (la pantalla no se lo ofrece)', await p91.getByRole('button', { name: 'Aprobar y ejecutar' }).count() === 0);
+    await p94.getByRole('button', { name: 'Aprobar y ejecutar' }).first().click(); await p94.getByRole('status').filter({ hasText: 'Operación confirmada.' }).waitFor({ timeout: 60000 });
+    check('CIERRE-11 B: con la aprobación independiente el período vuelve a ABIERTO', (await perDb('2029-03')).estado === 'ABIERTO');
+    await abrirCierre(p91, R3); await p91.getByTestId(`exp-${idk}`).waitFor({ timeout: 60000 });
+    check('CIERRE-11 A: tras reabrir el período (sin revertir el cierre contable) el expediente se recalcula: ya no está ACREDITADO', await p91.getByTestId(`exp-acred-${idk}`).getAttribute('data-acreditacion') !== 'ACREDITADO');
+    const motReap = 'Reapertura autorizada de marzo 2029 (CIERRE-11)';
+    await p91.getByTestId('acr-motivo-reap').fill(motReap); await p91.getByTestId(`acr-reabrir-${idk}`).click();
+    await p91.getByTestId('msg').filter({ hasText: `Cierre #${idk} revertido` }).waitFor({ timeout: 90000 });
+    await p91.getByTestId(`exp-reapertura-${idk}`).waitFor({ timeout: 60000 });
+    check('CIERRE-11 A: el historial de reapertura muestra quién, cuándo y por qué; el expediente queda en REAPERTURA_AUTORIZADA con la huella anterior intacta', await p91.getByTestId(`exp-acred-${idk}`).getAttribute('data-acreditacion') === 'REAPERTURA_AUTORIZADA' && (await txt(p91, `exp-reapertura-${idk}`)).includes('usuario 91') && (await txt(p91, `exp-reapertura-${idk}`)).includes(motReap) && (await txt(p91, `exp-huella-${idk}`)).includes(k3.huella));
+    check('CIERRE-11 B: el historial se conserva: el cierre REVERTIDO y la revisión efectiva del período siguen en la base', (await cierreDe(R3.desde)).estado === 'REVERTIDO' && await cnt('cont_periodos_cierres', `empresa_id=1 AND entidad_id=${EN} AND periodo_id=${pm2.id}`) === 1);
+    await foto('c11-b-reapertura');
+
+    // ── B8. Expediente INVALIDADO (febrero): una partida que cambia resultados sin cambiar las conciliaciones invalida el expediente y el período no se cierra ──
+    const [f94, f92] = [await autApi(ctx94, 94, R2), await autApi(ctx92x, 92, R2)];
+    await abrirCierre(p91, R2); await fijarAut(p91, f94, f92); await p91.getByTestId('precierre').click(); await p91.getByTestId('precierre-ok').waitFor({ timeout: 60000 });
+    await p91.getByTestId('acr-generar').click(); await p91.getByTestId('msg').filter({ hasText: /Cierre #\d+ ejecutado \(acreditable\)/ }).waitFor({ timeout: 90000 });
+    const k2 = await cierreDe(R2.desde);
+    const inval = await http(ctxA, 'POST', `${API}/asientos?entidad=${EN}`, { numero: 'C11-FEB-1', fecha: '2029-02-10', glosa: 'Partida que cambia resultados sin tocar conciliaciones', lineas: [{ cuentaId: c11.cuentaGastoSinRol, debe: 25, haber: 0 }, { cuentaId: c11.cuentaActivoSinRol, debe: 0, haber: 25 }], operacion: crypto.randomUUID() });
+    check('CIERRE-11 B: la partida de febrero se registra (200)', inval.status === 200, inval);
+    await abrirCierre(p91, R2); await p91.getByTestId(`exp-${k2.id}`).waitFor({ timeout: 60000 });
+    check('CIERRE-11 A: el expediente de febrero queda INVALIDADO con sus causas (movimientos y resultados) y NO por las conciliaciones', await p91.getByTestId(`exp-acred-${k2.id}`).getAttribute('data-acreditacion') === 'INVALIDADO' && (await txt(p91, `exp-estado-${k2.id}`)).includes('EXPEDIENTE_INVALIDADO') && /MOVIMIENTOS/.test(await txt(p91, `exp-causas-${k2.id}`)) && /ESTADOS|BALANZA/.test(await txt(p91, `exp-causas-${k2.id}`)) && !/CONCILIACIONES/.test(await txt(p91, `exp-causas-${k2.id}`)));
+    await foto('c11-b-expediente-invalidado');
+    const pf = await perDb('2029-02'), hf0 = await cnt('cont_periodos_cierres', `empresa_id=1 AND entidad_id=${EN}`);
+    await abrirPeriodos(p91); await motivo(p91, 'Intento de cierre efectivo con expediente invalidado (CIERRE-11)');
+    await p91.getByRole('row', { name: /2029-02/ }).getByRole('button', { name: 'Cerrar para nuevos registros' }).click();
+    const eInv = await p91.getByRole('alert').filter({ hasText: /invalidado/i }).first().innerText({ timeout: 60000 });
+    check('CIERRE-11 B: con el expediente INVALIDADO el cierre efectivo del período se rechaza, el período sigue ABIERTO y no se crea evidencia', /invalidado/i.test(eInv) && (await perDb('2029-02')).estado === 'ABIERTO' && (await perDb('2029-02')).version === pf.version && await cnt('cont_periodos_cierres', `empresa_id=1 AND entidad_id=${EN}`) === hf0, eInv);
+
+    // ── B9. Cierre ORDINARIO sin acreditación (abril): se cierra el mes y el período, pero nada se acredita ──
+    const [o94, o92] = [await autApi(ctx94, 94, R4), await autApi(ctx92x, 92, R4)];
+    await abrirCierre(p91, R4); await fijarAut(p91, o94, o92); await p91.getByTestId('precierre').click(); await p91.getByTestId('precierre-ok').waitFor({ timeout: 60000 });
+    await p91.getByTestId('ejecutar-cierre').click(); await p91.getByTestId('msg').filter({ hasText: /Cierre #\d+ ejecutado \(ordinario\)/ }).waitFor({ timeout: 90000 });
+    const k4 = await cierreDe(R4.desde);
+    check('CIERRE-11 B: el cierre ordinario de abril queda EJECUTADO pero NO acreditable', k4.estado === 'EJECUTADO' && k4.acr !== 'SI', k4);
+    await abrirPeriodos(p91); await motivo(p91, 'Cierre efectivo ordinario de abril 2029 sin acreditación (CIERRE-11)');
+    await p91.getByRole('row', { name: /2029-04/ }).getByRole('button', { name: 'Cerrar para nuevos registros' }).click(); await p91.getByRole('status').filter({ hasText: 'Operación confirmada.' }).waitFor({ timeout: 60000 });
+    await abrirCierre(p91, R4); await p91.getByTestId(`cierre-tipo-${k4.id}`).waitFor({ timeout: 60000 });
+    check('CIERRE-11 A: abril está CERRADO pero la pantalla lo rotula «Ordinario (no acredita)» y no existe ningún expediente de abril', (await txt(p91, `cierre-tipo-${k4.id}`)).includes('Ordinario (no acredita)') && await p91.getByTestId('panel-acreditable').getByText('2029-04-01 a 2029-04-30').count() === 0 && (await perDb('2029-04')).estado === 'CERRADO');
+    await foto('c11-b-cierre-ordinario');
+
+    // ── B10. Otra empresa o entidad: aislamiento en lectura y en escritura ──
+    const ajeno = await http(ctxB, 'GET', `/api/empresas/qb/contabilidad/estados/cierre/expedientes?entidad=${EN}`);
+    check('CIERRE-11 B: otra empresa no ve los expedientes de la entidad (aislado)', aislado(ajeno) && !JSON.stringify(ajeno.json ?? {}).includes(k3.huella), ajeno);
+    const ajenoQa = await http(ctxB, 'GET', `${API}/estados/cierre/expedientes?entidad=${EN}`);
+    check('CIERRE-11 B: otra empresa tampoco entra por la ruta de esta empresa', aislado(ajenoQa), ajenoQa);
+    const otraEnt = await http(ctxA, 'GET', `${API}/estados/cierre/expedientes?entidad=20`);
+    check('CIERRE-11 B: una entidad de otra empresa no devuelve expedientes', aislado(otraEnt), otraEnt);
+    const otraConc = await http(ctxA, 'GET', `${API}/estados/cierre/conciliaciones?entidad=20&desde=${R3.desde}&hasta=${R3.hasta}`);
+    check('CIERRE-11 B: las conciliaciones de una entidad de otra empresa no se consultan', aislado(otraConc), otraConc);
+    const cierreAjeno = await http(ctxB, 'POST', `/api/empresas/qb/contabilidad/estados/cierre/mensual?entidad=${EN}`, { desde: R3.desde, hasta: R3.hasta, acreditable: true });
+    check('CIERRE-11 B: otra empresa no puede generar un cierre acreditable sobre esta entidad y no se crea ninguna fila', [401, 403, 404].includes(cierreAjeno.status) && await cierresN() === 3, cierreAjeno);
+    await cx91.close(); await cx92.close(); await cx94.close();
+  });
   if (G('facturacion')) {
   // ---------- 3) Cobros, anticipos, anulación y aislamiento por HTTP REAL ----------
   const antes1201 = await saldo('1201'), antes2205 = await saldo('2205'), antes4101 = await saldo('4101');

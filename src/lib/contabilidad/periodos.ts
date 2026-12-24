@@ -93,8 +93,10 @@ export async function operarPeriodo(ctx:Contexto,input:unknown){
         if(diag.bloqueantes.length)throw new ErrorPeriodo('INTEGRIDAD','Calendario inconsistente.');
         const dates=data.periodos.find(x=>x.id===p!.id)!;
         // CIERRE-09 P0-B: un expediente de cierre acreditable vigente que cubra este período debe seguir válido (misma huella de conciliaciones a su fecha de corte), bajo los locks de este escritor.
-        {const {exigirExpedienteVigenteTx}=await import('./cierre-contable');await exigirExpedienteVigenteTx(c,ctx.empresaId,ctx.entidadId,ctx.actor.id,dates.fechaInicio,dates.fechaFin);}
-        const evidence={...evidenciaMovimientos(data.movimientos.filter(r=>r.fecha>=dates.fechaInicio&&r.fecha<=dates.fechaFin)),
+        const {exigirExpedienteVigenteTx}=await import('./cierre-contable');
+        const expedientes=await exigirExpedienteVigenteTx(c,ctx.empresaId,ctx.entidadId,ctx.actor.id,dates.fechaInicio,dates.fechaFin);
+        // CIERRE-11: la revisión efectiva del cierre queda VINCULADA (en su evidencia inmutable) al expediente acreditable con el que se cerró. Sin expediente, la evidencia no cambia.
+        const evidence={...evidenciaMovimientos(data.movimientos.filter(r=>r.fecha>=dates.fechaInicio&&r.fecha<=dates.fechaFin)),...(expedientes.length?{expedientesAcreditables:expedientes}:{}),
           periodo:{id:p!.id,codigo:dates.codigo,fechaInicio:dates.fechaInicio,fechaFin:dates.fechaFin},revision:Number(p!.revision_cierre)+1,versionPeriodo:Number(p!.version),actorId:ctx.actor.id};
         const saved=await ejecutar(c,'INSERT INTO cont_periodos_cierres (empresa_id,entidad_id,periodo_id,revision,actor_id,motivo,huella,evidencia) VALUES (?,?,?,?,?,?,?,?)',[...scope(ctx),p!.id,Number(p!.revision_cierre)+1,ctx.actor.id,action.motivo,huellaPeriodo(evidence),JSON.stringify(evidence)]);cierreId=saved.insertId;
       }

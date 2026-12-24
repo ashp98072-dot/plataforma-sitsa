@@ -19,7 +19,7 @@ export type Conciliacion = { area: string; estado: EstadoConciliacion; evidencia
 export type RangoCierre = { desde: string; hasta: string };
 const RANGO_TOTAL: RangoCierre = { desde: "2000-01-01", hasta: "2099-12-31" };
 const CERO = "0.00";
-const BLOQUEAN: EstadoConciliacion[] = ["CONFIGURACION_INCOMPLETA", "INCIDENTE"];
+export const BLOQUEAN: EstadoConciliacion[] = ["CONFIGURACION_INCOMPLETA", "INCIDENTE"];
 const CATEGORIAS_TRANSITO_LEGITIMO = new Set(["TRANSITOS_G04", "MOVIMIENTOS_G06_G08", "LIQUIDACIONES_DE_EGRESOS", "REVERSOS"]);
 
 /** Lectura con la conexión del cierre si existe; si no, el lector canónico (B1 de consulta). */

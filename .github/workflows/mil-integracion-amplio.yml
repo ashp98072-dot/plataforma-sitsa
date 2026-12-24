@@ -119,7 +119,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        grupo: [contab, tesoreria, facturacion, cxp, consol11]
+        grupo: [contab, tesoreria, facturacion, cxp, consol11, cierre11]
     services:
       mariadb:
         image: mirror.gcr.io/library/mariadb:11.8.9@sha256:e1d5495f445654134f226f55a41ce0da227116f6f27f283101f405c794d841fc

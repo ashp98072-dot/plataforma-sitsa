@@ -6,7 +6,7 @@ import { auxiliarCuenta, compararEstado, consultarEstado, generarEstado, guardar
 import { reversarAsientoManual, trazarAsiento } from "../trazabilidad";
 import { asignarJerarquia, csvCatalogoJerarquico, leerCatalogoJerarquico } from "./jerarquia";
 import { EstadoInvalido } from "./calculo";
-import { cerrarEjercicio, cerrarMes, listarCierres, precierre, registrarAjuste, revertirCierre, saldosApertura, verificarApertura } from "../cierre-contable";
+import { cerrarEjercicio, cerrarMes, conciliacionesDeRango, listarCierres, listarExpedientesAcreditables, requisitosCierre, precierre, registrarAjuste, revertirCierre, saldosApertura, verificarApertura } from "../cierre-contable";
 import { conciliarLote, importarSaldos, leerLote, listarLotes, previsualizarSaldos, revertirLote } from "../saldos-iniciales";
 
 const NO_STORE = { "Cache-Control": "private, no-store" };
@@ -65,6 +65,9 @@ export async function estadosHttp(req: Request, slug: string, ruta: string[]) {
     if (a === "cierre") {
       if (m === "GET" && b === "precierre") return json(await precierre(empresaId, ambito.entidadId, { tipo: sp.get("tipo"), desde: sp.get("desde"), hasta: sp.get("hasta") }));
       if (m === "GET" && b === "lista") return json({ cierres: await listarCierres(empresaId, ambito.entidadId) });
+      if (m === "GET" && b === "expedientes") return json({ expedientes: await listarExpedientesAcreditables(empresaId, ambito) });
+      if (m === "GET" && b === "conciliaciones") return json(await conciliacionesDeRango(empresaId, ambito, { desde: sp.get("desde"), hasta: sp.get("hasta") }));
+      if (m === "GET" && b === "requisitos") return json(await requisitosCierre(empresaId, ambito));
       if (m === "GET" && b === "apertura") return json(await saldosApertura(empresaId, ambito.entidadId, sp.get("fecha")));
       if (m === "GET" && ruta[2] === "verificar") return json(await verificarApertura(empresaId, ambito.entidadId, id(b)));
       if (m === "POST" && b === "mensual") { const x = await body(); return json(await cerrarMes(empresaId, usuario, ambito, { desde: x.desde, hasta: x.hasta, cierreAcreditable: x.acreditable === true, aplicarPoliticaAut: true, autorizacionId: x.autorizacionId, autorizacionesAdicionales: x.autorizacionesAdicionales }), 201); }
