@@ -24,7 +24,7 @@ export function FondosLiqPanel({ ctx }: { ctx: ContextoLab }) {
   return <div className="space-y-4"><Aviso error={error} ok={ok} />
     <p role="note" data-testid="fdl-aviso" className="font-semibold">Laboratorio SINTÉTICO: las alternativas de contabilización (ANTICIPO / GASTO_DIRECTO) están pendientes de aprobación de Contabilidad. Deshabilitado por defecto; un fondo = una entrega.</p>
     <section className="space-y-2 print:hidden"><h3 className="font-semibold">Configuración por entidad</h3>
-      <p data-testid="fdl-config-estado">Alternativa: {cfg ? `${cfg.alternativa} · ${cfg.estado} · v${cfg.version}` : "sin configurar (DESHABILITADA)"}</p>
+      <p data-testid="fdl-config-estado" data-cargado={d ? "1" : "0"}>Alternativa: {cfg ? `${cfg.alternativa} · ${cfg.estado} · v${cfg.version}` : "sin configurar (DESHABILITADA)"}</p>
       <div className="flex flex-wrap items-end gap-2">
         <label>Alternativa <select data-testid="fdl-alternativa" className={CLASE_CAMPO} value={alt} onChange={x => setAlt(x.target.value)}><option>ANTICIPO</option><option>GASTO_DIRECTO</option></select></label>
         {cfg?.estado === "HABILITADA" ? <button data-testid="fdl-deshabilitar" className={CLASE_BOTON} onClick={post("config", { accion: "DESHABILITAR", version: cfg.version, motivo: "Deshabilitada desde la pantalla" }, "Alternativa deshabilitada")}>Deshabilitar</button>

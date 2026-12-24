@@ -2326,8 +2326,8 @@ try {
     }
     await pg.getByRole('tab', { name: 'Fondos y liquidaciones', exact: true }).click({ timeout: 30000 });
     await pg.getByTestId('fdl-aviso').waitFor({ timeout: 30000 });
-    // la lista llega por GET: si la base ya tiene configuración (el arnés la deja DESHABILITADA) se espera a verla antes de actuar; en una base limpia se queda «sin configurar»
-    await pg.waitForFunction(() => /DESHABILITADA/.test(document.querySelector('[data-testid="fdl-config-estado"]')?.textContent ?? ''), null, { timeout: 15000 }).catch(() => null);
+    // la lista llega por GET: se espera a que el panel la haya cargado (data-cargado) antes de actuar, de modo que el clic lleve la versión vigente
+    await pg.locator('[data-testid="fdl-config-estado"][data-cargado="1"]').waitFor({ timeout: 30000 });
     check('CIERRE-05 J02/J03: la integración de fondos nace sin configurar (deshabilitada) y es sintética', /sin configurar|DESHABILITADA/.test(await pg.getByTestId('fdl-config-estado').innerText()) && /SINTÉTICO/.test(await pg.getByTestId('fdl-aviso').innerText()));
     await pg.getByTestId('fdl-habilitar').click(); await pg.waitForFunction(() => /· HABILITADA ·/.test(document.querySelector('[data-testid="fdl-config-estado"]')?.textContent ?? ''), null, { timeout: 30000 }).catch(() => null);
     check('CIERRE-05 J02/J03: la alternativa queda HABILITADA y versionada desde la pantalla', /ANTICIPO · HABILITADA · v\d+/.test(await pg.getByTestId('fdl-config-estado').innerText()), { texto: await pg.getByTestId('fdl-config-estado').innerText(), alerta: await pg.getByRole('alert').allInnerTexts().catch(() => []) });
