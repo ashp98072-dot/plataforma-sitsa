@@ -143,11 +143,11 @@ vi.mock("@/lib/clientes/repository", () => ({ asegurarVinculosTmsClientes: async
 const U = { id: 91 }, U2 = { id: 92 }, actor = { id: 91, username: "u91" };
 let b: Base, banco = 0, nClave = 0;
 const tx0 = async <T,>(fn: (c: PoolConnection) => Promise<T>) => { const c = await b.pool.getConnection(); try { await c.beginTransaction(); const r = await fn(c); await c.commit(); return r; } catch (e) { await c.rollback(); throw e; } finally { c.release(); } };
-/** CIERRE-09: base AUXILIAR desechable (mismas estructuras por `CREATE TABLE … LIKE`, sin claves foráneas ni disparadores) para volumen sintético y casos de evidencia; NO ensucia la base consolidada (huérfanos/entidades ajenas) que auditan respaldo y aislamiento. */
+/** CIERRE-09: volumen sintético en TABLAS TEMPORALES de la conexión (mismas estructuras por `CREATE TEMPORARY TABLE … LIKE`, sin claves foráneas ni disparadores, privadas de la sesión): NO ensucian la base consolidada (huérfanos/entidades ajenas) que auditan respaldo y aislamiento, y no exigen privilegios de CREATE DATABASE. */
 const baseAux = async (tablas: string[]) => {
-  const cn = await b.pool.getConnection(); const principal = String(((await cn.query("SELECT DATABASE() d"))[0] as { d: string }[])[0].d), aux = `c09_${randomUUID().replace(/-/g, "").slice(0, 16)}`;
-  await cn.query(`CREATE DATABASE \`${aux}\``); for (const t of tablas) await cn.query(`CREATE TABLE \`${aux}\`.\`${t}\` LIKE \`${principal}\`.\`${t}\``); await cn.query(`USE \`${aux}\``);
-  return { cn, cerrar: async () => { await cn.query("DROP TEMPORARY TABLE IF EXISTS sq").catch(() => null); await cn.query(`USE \`${principal}\``).catch(() => null); await cn.query(`DROP DATABASE IF EXISTS \`${aux}\``).catch(() => null); cn.release(); } };
+  const cn = await b.pool.getConnection(); const bd = String(((await cn.query("SELECT DATABASE() d"))[0] as { d: string }[])[0].d);
+  for (const t of tablas) { await cn.query(`DROP TEMPORARY TABLE IF EXISTS \`${t}\``); await cn.query(`CREATE TEMPORARY TABLE \`zz_${t}\` LIKE \`${bd}\`.\`${t}\``); await cn.query(`ALTER TABLE \`zz_${t}\` RENAME \`${t}\``); }
+  return { cn, cerrar: async () => { for (const t of [...tablas, "sq"]) await cn.query(`DROP TEMPORARY TABLE IF EXISTS \`${t}\``).catch(() => null); cn.release(); } };
 };
 const q = (s: string, p: unknown[] = []) => b.q(s, p);
 /** CIERRE-05 P0-A: los orígenes operativos no registran entidad fiscal; la pertenencia es una asociación explícita, propuesta por gestión y AUTORIZADA por otra persona. */
