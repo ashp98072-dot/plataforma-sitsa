@@ -431,7 +431,8 @@ try {
     check('CIERRE-11 C: hasta reversar el asiento la conciliación MUESTRA la diferencia (no se oculta ni se ajusta)', await valorCapas() - (await invMayor() - inv0) === Number(s2.json.costoCentavos));
     const reCont = await http(cx91, 'POST', `${OPS}/contabilizar?entidad=${EN}`, { tipoEvento: 'OP_CANECA_VENTA_COSTO', origenId: Number(s2.json.id), confirmarEntidad: true });
     check('CIERRE-11 C: una salida reversada ya no es hecho económico contabilizable de nuevo', reCont.status >= 400 && reCont.status < 500 && await eventos('OP_CANECA_VENTA_COSTO') === 2, reCont);
-    await abrirDocs('OP_CANECA_VENTA_COSTO'); await p91.getByRole('button', { name: `Reversar salida ${s2.json.id}` }).waitFor({ timeout: 60000 });
+    await abrirDocs('OP_CANECA_VENTA_COSTO'); const hayReversar = await p91.getByRole('button', { name: `Reversar salida ${s2.json.id}` }).waitFor({ timeout: 45000 }).then(() => true, () => false);
+    check('CIERRE-11 C: la pantalla ofrece «Reversar» para la salida contabilizada cuyo documento fuente ya fue devuelto', hayReversar, { tabla: (await p91.locator('table').first().innerText().catch(() => '')).slice(0, 800), eventos: await qd("SELECT id, origen_id, reverso_de_id FROM cont_eventos WHERE empresa_id=1 AND entidad_id=? AND tipo_evento='OP_CANECA_VENTA_COSTO'", [EN]), atrib: await qd("SELECT origen_id, entidad_id, evento_id FROM cont_op_atribuciones WHERE empresa_id=1 AND tipo_evento='OP_CANECA_VENTA_COSTO'") });
     await p91.getByLabel('Motivo del reverso').fill('Reverso contable de la devolución (navegador)');
     await p91.getByRole('button', { name: `Reversar salida ${s2.json.id}` }).click({ timeout: 30000 }); await p91.getByText(`Documento ${s2.json.id} reversado.`).waitFor({ timeout: 60000 });
     await foto('cierre11-canecas-reverso');
