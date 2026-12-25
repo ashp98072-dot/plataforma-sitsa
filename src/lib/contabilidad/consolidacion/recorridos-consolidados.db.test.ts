@@ -7155,11 +7155,14 @@ describe.skipIf(!habilitado)("MIL-CONSOL-01 E: recorridos de negocio sobre el es
     const { readFileSync } = await import("node:fs");
     const hay = Number((await q("SELECT COUNT(*) n FROM information_schema.TABLES WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME IN ('canecas_recepciones','canecas_capas_costo','canecas_salidas_fifo')"))[0].n);
     if (hay === 0) {
-      await b.pool.query(readFileSync("sql/migrate-2026-11-canecas-fase1.sql", "utf8"));
-      const conTriggers = async (archivo: string) => { const [ddl, trig] = readFileSync(archivo, "utf8").replace(/^--.*$/gm, "").split("DELIMITER //"); for (const st of ddl.split(";").map(x => x.trim()).filter(Boolean)) await b.pool.query(st); for (const t of trig.split("//").map(x => x.trim()).filter(x => x.startsWith("CREATE TRIGGER"))) await b.pool.query(t); };
-      await conTriggers("sql/migrate-2026-11-canecas-costos-wip.sql"); await conTriggers("sql/migrate-2026-11-canecas-salidas-fifo-wip.sql");
+      // migraciones del repositorio, tal cual, en su orden; las que declaran triggers (DELIMITER //) se aplican por tramos. La ruta «reversar_salida» consulta canecas_ventas, de modo que la cadena llega hasta ventas.
+      const aplicarMigracion = async (archivo: string) => {
+        const texto = readFileSync(archivo, "utf8").replace(/^--.*$/gm, "");
+        for (const [k, tramo] of texto.split(/^DELIMITER (?:\/\/|;)\s*$/m).entries()) { const sep = k % 2 === 0 ? ";" : "//"; for (const st of tramo.split(sep).map(x => x.trim()).filter(Boolean)) await b.pool.query(st); }
+      };
+      for (const f of ["fase1", "costos-wip", "salidas-fifo-wip", "redistribucion-wip", "catalogos-wip", "ventas-wip"]) await aplicarMigracion(`sql/migrate-2026-11-canecas-${f}.sql`);
     }
-    expect(Number((await q("SELECT COUNT(*) n FROM information_schema.TABLES WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME IN ('canecas_recepciones','canecas_capas_costo','canecas_salidas_fifo','canecas_salidas_fifo_capas','canecas_saldos','canecas_compras')"))[0].n)).toBe(6);
+    expect(Number((await q("SELECT COUNT(*) n FROM information_schema.TABLES WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME IN ('canecas_recepciones','canecas_capas_costo','canecas_salidas_fifo','canecas_salidas_fifo_capas','canecas_saldos','canecas_compras','canecas_ventas','canecas_clientes','canecas_proveedores')"))[0].n)).toBe(9);
     const ent = 37, e = 1, AM = { entidadId: ent, usuarioId: 91, admin: false }, AMt = { empresaId: e, entidadId: ent };
     await q("INSERT INTO cont_entidades (id, empresa_id, codigo, nombre, activa) VALUES (?,1,'P13','Entidad P13 canecas (CIERRE-11)',1)", [ent]);
     await q("INSERT INTO cont_control_libro (empresa_id,entidad_id,estado,activado_en) VALUES (1,?,'ACTIVO',NOW())", [ent]);
