@@ -17,7 +17,8 @@
 cd D:\Desarrollo\Novalvion
 git clone --branch claude/milenium-consolidacion-lab --single-branch https://github.com/ashp98072-dot/plataforma-sitsa.git homologacion-cierre11
 cd homologacion-cierre11
-git checkout b92e238b        # HEAD documental; el SHA funcional es 95af4be5
+# quedarse en la punta de la rama (solo agrega herramientas y documentación sobre el SHA funcional 95af4be5)
+git log --oneline -1          # debe mostrar el commit de HOMOLOGACION-01 (o uno posterior solo documental)
 npm ci --no-audit --no-fund
 ```
 Si pide credenciales de GitHub, use las que ya usa. No cambie nada dentro de esa carpeta.
