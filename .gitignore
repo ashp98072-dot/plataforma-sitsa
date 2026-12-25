@@ -49,3 +49,4 @@ next-env.d.ts
 
 # MariaDB portable: binarios, bases sinteticas y evidencia local
 /.lab-runtime/
+.lab-homologacion/
