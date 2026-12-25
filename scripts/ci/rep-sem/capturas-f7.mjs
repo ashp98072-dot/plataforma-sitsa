@@ -78,6 +78,8 @@ marca("F5", sql("SELECT COUNT(*) FROM fel_documentos") === "0" && sql("SELECT CO
 
 // 3) Recargar: ya no ofrece generar (idempotencia en pantalla) y el reintento por API devuelve la MISMA factura
 await pg.reload({ waitUntil: "networkidle" }); await facturaPanel(pg).waitFor({ timeout: 40000 });
+// Causa del fallo del run 51707696735: el panel se pinta con «Cargando…» y la consulta de facturas vinculadas termina después de la red inactiva; la aserción F6 (sin cambios) se evaluaba antes de que terminara la carga. Se espera el final de la carga (tabla o aviso de vacío), no se relaja la aserción.
+await pg.locator('[data-testid="factura-tabla"], [data-testid="factura-vacio"]').first().waitFor({ timeout: 40000 });
 marca("F6", (await pg.getByTestId("factura-generar").count()) === 0 && (await pg.getByTestId("factura-tabla").count()) === 1, "tras recargar se muestra la factura vinculada y no se ofrece generar otra");
 await pg.close();
 const antes = sql("SELECT MIN(factura_id) FROM rep_linea_facturas");
