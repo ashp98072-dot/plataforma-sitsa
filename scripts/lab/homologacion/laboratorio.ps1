@@ -1,8 +1,8 @@
 # MIL-ACEL-HOMOLOGACION-02 - Envoltorio PowerShell 5.1 del laboratorio de demostración (solo base SINTÉTICA, solo 127.0.0.1:3407).
-# Uso:  .\scripts\lab\homologacion\laboratorio.ps1 preflight | sembrar | usuarios | iniciar | detener | estado
+# Uso:  .\scripts\lab\homologacion\laboratorio.ps1 preflight | preparar | sembrar | usuarios | iniciar | detener | estado
 # No admite opciones: no existe forma de recrear, redirigir ni borrar bases desde aquí.
 param(
-  [Parameter(Mandatory = $true, Position = 0)][ValidateSet('preflight', 'sembrar', 'usuarios', 'iniciar', 'detener', 'estado')][string]$Comando
+  [Parameter(Mandatory = $true, Position = 0)][ValidateSet('preflight', 'preparar', 'sembrar', 'usuarios', 'iniciar', 'detener', 'estado')][string]$Comando
 )
 $ErrorActionPreference = 'Stop'
 $raiz = (Resolve-Path (Join-Path $PSScriptRoot '..\..\..')).Path

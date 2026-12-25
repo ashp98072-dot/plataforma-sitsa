@@ -1,8 +1,8 @@
-# MIL-ACEL-HOMOLOGACION-02 — Levantar el candidato en el laboratorio local de Walter (Windows, PowerShell 5.1)
+# MIL-ACEL-HOMOLOGACION-02B — Levantar el candidato en el laboratorio local de Walter (Windows, PowerShell 5.1)
 
 Reemplaza a la guía de HOMOLOGACION-01 (retirada: permitía recrear bases, aceptaba variables que redirigían el laboratorio y publicaba una contraseña fija). **Candidato:** rama `claude/milenium-consolidacion-lab`; el SHA definitivo lo informa el mensaje de entrega. Solo hay herramientas de laboratorio (`scripts/lab/homologacion/`), ninguna funcionalidad contable nueva.
 
-> **Estado de verificación (honesto).** IMPLEMENTADO y VERIFICADO TÉCNICAMENTE en Linux con MariaDB 10.11 (ciclo completo sembrar → usuarios → iniciar → inicio de sesión → detener; 27 pruebas, 10 de ellas contra una base local desechable). **No** se ha ejecutado en Windows ni con MariaDB 11.8.9: ese es precisamente el objetivo de la primera corrida de Walter. NO APROBADO PARA PRODUCCIÓN.
+> **Estado de verificación (honesto).** IMPLEMENTADO y VERIFICADO TÉCNICAMENTE en Linux con MariaDB 10.11 (ciclo completo sembrar → usuarios → iniciar → inicio de sesión → detener; 43 pruebas, 18 de ellas contra una base local desechable). **No** se ha ejecutado en Windows ni con MariaDB 11.8.9: ese es precisamente el objetivo de la primera corrida de Walter. NO APROBADO PARA PRODUCCIÓN.
 
 ## 0. Qué protege el laboratorio (y qué NO hace)
 - **Identidad exacta, comprobada antes de CADA operación que escribe:** MariaDB **11.8.9**, escuchando solo en `127.0.0.1:3407`, datadir `D:\Desarrollo\Novalvion\Milenium-Laboratorio\datos-sinteticos`, base `mil06_sintetico`, usuario de la aplicación `mil06_app`. Todo está fijo en el código: **no existe ninguna variable ni opción** para cambiar servidor, puerto, socket, base ni usuario (`LAB_DB_*`, `LAB_PRUEBA_LOCAL`, `CONS_DB_SOCKET`, `CONS_DB_NOMBRE`… se **rechazan** si están definidas). Si la identidad no coincide: «BLOQUEADO», sin escribir nada.
@@ -10,16 +10,14 @@ Reemplaza a la guía de HOMOLOGACION-01 (retirada: permitía recrear bases, acep
 - **Solo base vacía y sembrada por el arnés oficial.** Los usuarios solo se preparan si la base lleva la marca de origen (`lab_homologacion_origen`: huella del volcado, tablas, triggers, asientos) y los usuarios 91–94 y 98 conservan su marca sintética de fábrica. Un usuario previo de procedencia no acreditada detiene el paso sin modificar nada.
 - **Privilegios mínimos:** solo una lista enumerada sobre `mil06_sintetico`, solo a `mil06_app` en `127.0.0.1`/`localhost`/`::1`. Nunca `GRANT ALL`, nunca host `%`; no crea el usuario de la aplicación (debe existir).
 - **Contraseñas:** la de los usuarios de demostración se genera al azar, se guarda **solo** en `.lab-homologacion\usuarios.txt` y no aparece en pantalla, argumentos ni bitácoras. `root` debe poder entrar **sin contraseña** (convención del laboratorio); si tiene contraseña, la herramienta falla **antes de escribir nada** (no se admite pasarla).
-- **Servidor web:** solo `127.0.0.1:3171`, entorno de lista blanca (no hereda `DB_*`, correo, FEL ni `NODE_OPTIONS`), se niega si hay archivos `.env*` en la copia, si el puerto está ocupado, y verifica que el proceso que responde sea el lanzado. **Detener** comprueba la línea de comandos del PID antes de cerrarlo (si otro proceso reutilizó el número, no toca nada) y **nunca** detiene MariaDB.
+- **Permisos de `mil06_app`:** antes de escribir se revisan los permisos que ya tenga (en todos sus hosts): solo se admiten los de la lista enumerada, solo sobre `mil06_sintetico` (escapada, sin comodín `_`), sin GRANT OPTION, sin permisos globales ni desde hosts no locales. Si excede el ámbito, **BLOQUEADO** sin modificar nada. Además se abre una conexión real como `mil06_app` y debe ver **solo** `mil06_sintetico` y no poder leer `mysql.*` (se repite en `usuarios` e `iniciar`). Si ve la base `test` es el acceso anónimo que MariaDB instala por defecto (tabla `mysql.db`): retírelo usted como administrador y repita; el arnés no altera permisos ajenos.
+- **Servidor web:** solo `127.0.0.1:3171`, entorno de lista blanca (no hereda `DB_*`, correo, FEL ni `NODE_OPTIONS`), se niega si hay archivos `.env*` en la copia, si el puerto está ocupado, y verifica que el proceso que responde sea el lanzado. **Detener** verifica, antes de cerrar nada: ruta de Next de **esta** copia, PID, hora real de inicio del proceso (leída del sistema operativo y registrada al arrancar), puerto y que ese proceso sea quien escucha en él; un proceso ajeno se rechaza aunque sea Next.js en el mismo puerto. **Nunca** detiene MariaDB.
 - La guarda del producto (MIL-06 «Windows») queda intacta.
 
 ## 1. Requisitos (una sola vez)
 1. Node.js 22 o superior y Git (en el PATH).
 2. El MariaDB 11.8.9 del laboratorio sintético **iniciado** (puerto 3407).
-3. `root` sin contraseña; la base **vacía** y el usuario de la aplicación, creados por usted una sola vez (cliente `mariadb`, como `root`):
-```powershell
-mariadb -h 127.0.0.1 -P 3407 -u root -e "CREATE DATABASE IF NOT EXISTS mil06_sintetico CHARACTER SET utf8mb4; CREATE USER IF NOT EXISTS 'mil06_app'@'127.0.0.1' IDENTIFIED BY '';"
-```
+3. `root` sin contraseña (convención del laboratorio). **No ejecute `CREATE DATABASE` ni `CREATE USER` a mano**: el comando `preparar` (sección 3) los hace solo después de verificar la identidad exacta del servidor, y nunca modifica una base o un usuario que ya existan (ni sus contraseñas ni sus permisos).
 4. Si `mariadb.exe`/`mariadb-dump.exe` no están en el PATH: `$env:LAB_MARIADB_BIN = 'D:\Desarrollo\Novalvion\Milenium-Laboratorio\mariadb\bin'` (solo localiza los ejecutables).
 
 ## 2. Preparar la copia del candidato (una sola vez)
@@ -30,11 +28,13 @@ cd homologacion-cierre11
 git log --oneline -1          # debe coincidir con el SHA de la entrega
 npm ci --no-audit --no-fund
 ```
-No cree ni copie archivos `.env` en esa carpeta. Si ya existe `homologacion-cierre11` de la entrega anterior, **bórrela usted** y clone de nuevo (o use otra carpeta): la herramienta no borra nada.
+No cree ni copie archivos `.env` en esa carpeta (`preparar`, `sembrar` e `iniciar` se niegan si existe alguno; `.env.example` no cuenta). Si ya existe `homologacion-cierre11` de la entrega anterior, **bórrela usted** y clone de nuevo (o use otra carpeta): la herramienta no borra nada.
 
 ## 3. Comprobar, sembrar y crear usuarios
 ```powershell
-.\scripts\lab\homologacion\laboratorio.ps1 preflight     # solo lectura: informa identidad, base, usuario, .env, puertos
+.\scripts\lab\homologacion\laboratorio.ps1 preflight     # solo lectura: identidad, .env, permisos de mil06_app
+.\scripts\lab\homologacion\laboratorio.ps1 preparar      # verifica identidad y SOLO ENTONCES crea mil06_sintetico vacía y mil06_app@127.0.0.1 si no existen
+.\scripts\lab\homologacion\laboratorio.ps1 preflight     # de nuevo: debe quedar sin fallas
 .\scripts\lab\homologacion\laboratorio.ps1 sembrar       # arnés oficial + traslado a mil06_sintetico (varios minutos)
 .\scripts\lab\homologacion\laboratorio.ps1 usuarios      # usuarios, módulos y lista de entidades; contraseña en .lab-homologacion\usuarios.txt
 ```
@@ -83,8 +83,9 @@ Para cada caso de la sección 6: **funciona / no funciona / difiere de Milenium*
 |---|---|
 | `BLOQUEADO … NO es el laboratorio sintético autorizado` | No es el MariaDB exigido. No continúe; avise con el texto completo. |
 | `BLOQUEADO … Variables no soportadas` | Hay variables heredadas (`LAB_DB_*`, `CONS_DB_SOCKET`…): ciérrelas con una consola nueva; no se admiten. |
+| `Los permisos existentes de mil06_app exceden…` / `ve bases distintas` | La cuenta ya tenía permisos fuera del ámbito sintético (o el acceso anónimo a `test`). No se modifican: corríjalos usted como administrador del laboratorio y repita. |
 | `No se pudo conectar` como root | `root` debe entrar sin contraseña al 127.0.0.1:3407; no se admite pasar contraseñas. |
-| `la base … no existe` / `ya tiene tablas` | Cree la base vacía (sección 1) o pida instrucción específica; la herramienta no recrea ni borra. |
+| `la base … no existe` / `ya tiene tablas` | Ejecute `preparar` (base ausente) o pida instrucción específica; la herramienta no recrea ni borra. |
 | `sembrar` falla en `mariadb-dump` | Defina `$env:LAB_MARIADB_BIN`. |
 | `sembrar` falla en el arnés | Envíe `.lab-homologacion\sembrado.log`; la base temporal queda para diagnóstico. |
 | Pantallas de laboratorio dicen «Laboratorio no disponible» | La identidad de MariaDB no es la exigida por la guarda (se muestra en `preflight`). |
