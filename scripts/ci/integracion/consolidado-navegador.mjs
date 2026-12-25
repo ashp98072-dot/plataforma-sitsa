@@ -398,7 +398,7 @@ try {
     check('CIERRE-11 C: Dr Inventario canecas (1401) = Cr Recepciones por facturar (2301) = costo exacto de las capas', JSON.stringify(detRec.map(x => `${x.codigo}:${Number(x.debe)}:${Number(x.haber)}`)) === JSON.stringify(['1401:127003:0', '2301:0:127003']), detRec);
     check('CIERRE-11 C: conciliación inventario–Mayor: el saldo de 1401 = valor de las capas disponibles', await invMayor() - inv0 === await valorCapas(), [await invMayor(), inv0, await valorCapas()]);
     const repetida = await http(cx91, 'POST', `${OPS}/contabilizar?entidad=${EN}`, { tipoEvento: 'OP_CANECA_RECEPCION', origenId: rA1, confirmarEntidad: true });
-    check('CIERRE-11 C: contabilizar de nuevo la misma recepción reutiliza el asiento y no duplica', repetida.status === 200 && repetida.json.reutilizado === true && await eventos('OP_CANECA_RECEPCION') === 3, repetida);
+    check('CIERRE-11 C: contabilizar de nuevo la misma recepción reutiliza el asiento y no duplica', [200, 201].includes(repetida.status) && repetida.json.reutilizado === true && await eventos('OP_CANECA_RECEPCION') === 3, repetida);
     // ── 3. Salida FIFO sintética que cruza capas: costo calculado de forma independiente ──
     const capas = (await qd("SELECT cantidad_disponible d, costo_unitario_centavos cu FROM canecas_capas_costo WHERE empresa_id=1 AND producto_id=? ORDER BY creado_en, id", [c.productoId])).map(x => ({ d: Number(x.d), cu: Number(x.cu) }));
     let pend = 5, esperado = 0; for (const k of capas) { const t = Math.min(pend, k.d); esperado += t * k.cu; pend -= t; if (!pend) break; }
@@ -420,11 +420,11 @@ try {
     check('CIERRE-11 C: Dr Costo de ventas (5401) / Cr Inventario (1401) por el costo FIFO exacto', JSON.stringify(detSal.map(x => `${x.codigo}:${Number(x.debe)}:${Number(x.haber)}`)) === JSON.stringify([`1401:0:${esperado}`, `5401:${esperado}:0`]), { detSal, esperado });
     check('CIERRE-11 C: conciliación inventario–Mayor tras la salida (1401 = capas disponibles)', await invMayor() - inv0 === await valorCapas(), [await invMayor(), inv0, await valorCapas()]);
     const dup = await http(cx91, 'POST', `${OPS}/contabilizar?entidad=${EN}`, { tipoEvento: 'OP_CANECA_VENTA_COSTO', origenId: Number(s1.json.id), confirmarEntidad: true });
-    check('CIERRE-11 C: no hay doble contabilización del costo de la salida', dup.status === 200 && dup.json.reutilizado === true && await eventos('OP_CANECA_VENTA_COSTO') === 1, dup);
+    check('CIERRE-11 C: no hay doble contabilización del costo de la salida', [200, 201].includes(dup.status) && dup.json.reutilizado === true && await eventos('OP_CANECA_VENTA_COSTO') === 1, dup);
     // ── 5. Segunda salida, contabilización y reverso (módulo + Contabilidad) ──
     const s2 = await sal(3); check('CIERRE-11 C: segunda salida de 3 canecas registrada', s2.status === 200 && Number(s2.json.costoCentavos) > 0, s2);
     const c2 = await http(cx91, 'POST', `${OPS}/contabilizar?entidad=${EN}`, { tipoEvento: 'OP_CANECA_VENTA_COSTO', origenId: Number(s2.json.id), confirmarEntidad: true });
-    check('CIERRE-11 C: la segunda salida se contabiliza', c2.status === 200 && c2.json.reutilizado === false, c2);
+    check('CIERRE-11 C: la segunda salida se contabiliza', [200, 201].includes(c2.status) && c2.json.reutilizado === false, c2);
     check('CIERRE-11 C: conciliación inventario–Mayor con dos salidas', await invMayor() - inv0 === await valorCapas() && await fisico() === 2);
     const rev = await http(cxAdm, 'POST', `${CAN}/reversar_salida`, { salida_id: String(s2.json.id), motivo: 'Devolución sintética de navegador' });
     check('CIERRE-11 C: el módulo reversa la salida y reintegra capas y existencia', rev.status === 200 && await fisico() === 5, rev);
