@@ -383,9 +383,15 @@ try {
     const val = await http(cxAdm, 'GET', `${CAN}/valoracion_inventario`); check('CIERRE-11 C: la valoración del inventario del módulo responde con costos', val.status === 200 && JSON.stringify(val.json).length > 20, val);
     // ── 2. Contabilización de las recepciones desde Contabilidad › Operaciones › Documentos ──
     await qd("INSERT INTO usuario_modulo (usuario_id, empresa_id, modulo, puede_ver, puede_crear, puede_editar, puede_eliminar) SELECT 91, NULL, 'contabilidad_operaciones', 1, 1, 1, 0 FROM DUAL WHERE NOT EXISTS (SELECT 1 FROM usuario_modulo WHERE usuario_id=91 AND modulo='contabilidad_operaciones')").catch(() => null);
-    const abrirDocs = async tipo => { await asegurar('/e/qa/contabilidad/operaciones'); await p91.goto(`${BASE}/e/qa/contabilidad/operaciones`, { waitUntil: 'domcontentloaded', timeout: T }); await p91.getByLabel('Entidad fiscal').selectOption(String(EN)); await p91.getByRole('tab', { name: 'Documentos', exact: true }).click({ timeout: 30000 }); await p91.getByLabel('Tipo de documento').selectOption(tipo); await p91.getByText('Documentos fuente').waitFor({ timeout: 60000 }); };
-    await abrirDocs('OP_CANECA_RECEPCION');
-    await p91.getByRole('button', { name: `Contabilizar recepción ${rA1}` }).waitFor({ timeout: 60000 });
+    const abrirDocs = async (tipo, boton) => {   // el servidor de desarrollo puede recargar la página completa al compilar otra ruta: se reabre hasta ver el control esperado (cada intento se registra)
+      for (let i = 1; i <= 4; i++) {
+        await asegurar('/e/qa/contabilidad/operaciones'); await p91.goto(`${BASE}/e/qa/contabilidad/operaciones`, { waitUntil: 'domcontentloaded', timeout: T });
+        const ok = await (async () => { await p91.getByLabel('Entidad fiscal').selectOption(String(EN), { timeout: 30000 }); await p91.getByRole('tab', { name: 'Documentos', exact: true }).click({ timeout: 30000 }); await p91.getByLabel('Tipo de documento').selectOption(tipo, { timeout: 30000 }); await p91.getByText('Documentos fuente').waitFor({ timeout: 30000 }); await p91.getByRole('button', { name: boton }).waitFor({ timeout: 40000 }); return true; })().catch(() => false);
+        if (ok) return; (result.reintentos ??= []).push({ donde: `abrirDocs ${tipo} ${boton}`, intento: i });
+      }
+      await p91.getByRole('button', { name: boton }).waitFor({ timeout: 5000 });
+    };
+    await abrirDocs('OP_CANECA_RECEPCION', `Contabilizar recepción ${rA1}`);
     check('CIERRE-11 C: la pantalla indica contabilización habilitada y lista las tres recepciones', await p91.getByText('Contabilización habilitada para esta entidad.').isVisible() && await p91.getByRole('button', { name: /^Contabilizar recepción \d+$/ }).count() === 3);
     const inv0 = await invMayor();
     await p91.getByRole('button', { name: `Contabilizar recepción ${rA1}` }).click({ timeout: 30000 }).catch(() => null);
@@ -412,7 +418,7 @@ try {
     const exceso = await sal(6);
     check('CIERRE-11 C: una salida mayor a la existencia se rechaza sin escrituras parciales', exceso.status >= 400 && exceso.status < 500 && await fisico() === 5 && await n("SELECT COUNT(*) n FROM canecas_salidas_fifo WHERE empresa_id=1 AND producto_id=?", [c.productoId]) === 1, exceso);
     // ── 4. Reconocimiento del costo desde la pantalla ──
-    await abrirDocs('OP_CANECA_VENTA_COSTO'); await p91.getByRole('button', { name: `Contabilizar salida ${s1.json.id}` }).waitFor({ timeout: 60000 });
+    await abrirDocs('OP_CANECA_VENTA_COSTO', `Contabilizar salida ${s1.json.id}`);
     await p91.getByLabel('Confirmo que el documento pertenece a esta entidad').check();
     await p91.getByRole('button', { name: `Contabilizar salida ${s1.json.id}` }).click({ timeout: 30000 }); await p91.getByText(`Documento ${s1.json.id} contabilizado.`).waitFor({ timeout: 60000 });
     await foto('cierre11-canecas-salida-contabilizada');
@@ -431,7 +437,7 @@ try {
     check('CIERRE-11 C: hasta reversar el asiento la conciliación MUESTRA la diferencia (no se oculta ni se ajusta)', await valorCapas() - (await invMayor() - inv0) === Number(s2.json.costoCentavos));
     const reCont = await http(cx91, 'POST', `${OPS}/contabilizar?entidad=${EN}`, { tipoEvento: 'OP_CANECA_VENTA_COSTO', origenId: Number(s2.json.id), confirmarEntidad: true });
     check('CIERRE-11 C: una salida reversada ya no es hecho económico contabilizable de nuevo', reCont.status >= 400 && reCont.status < 500 && await eventos('OP_CANECA_VENTA_COSTO') === 2, reCont);
-    await abrirDocs('OP_CANECA_VENTA_COSTO'); const hayReversar = await p91.getByRole('button', { name: `Reversar salida ${s2.json.id}` }).waitFor({ timeout: 45000 }).then(() => true, () => false);
+    const hayReversar = await abrirDocs('OP_CANECA_VENTA_COSTO', `Reversar salida ${s2.json.id}`).then(() => true, () => false);
     check('CIERRE-11 C: la pantalla ofrece «Reversar» para la salida contabilizada cuyo documento fuente ya fue devuelto', hayReversar, { tabla: (await p91.locator('table').first().innerText().catch(() => '')).slice(0, 800), eventos: await qd("SELECT id, origen_id, reverso_de_id FROM cont_eventos WHERE empresa_id=1 AND entidad_id=? AND tipo_evento='OP_CANECA_VENTA_COSTO'", [EN]), atrib: await qd("SELECT origen_id, entidad_id, evento_id FROM cont_op_atribuciones WHERE empresa_id=1 AND tipo_evento='OP_CANECA_VENTA_COSTO'") });
     await p91.getByLabel('Motivo del reverso').fill('Reverso contable de la devolución (navegador)');
     await p91.getByRole('button', { name: `Reversar salida ${s2.json.id}` }).click({ timeout: 30000 }); await p91.getByText(`Documento ${s2.json.id} reversado.`).waitFor({ timeout: 60000 });
