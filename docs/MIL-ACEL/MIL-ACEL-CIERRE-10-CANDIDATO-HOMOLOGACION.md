@@ -39,5 +39,20 @@ Rama `claude/milenium-consolidacion-lab`. **SHA funcional candidato: `e63bbc27`.
 
 **Funcionalidades postergadas:** migraciones reales, extracción DBF, FEL real, merge a main, despliegue, RRHH, SKAS y PriceSmart.
 
+## Actualización MIL-ACEL-CIERRE-11 (interfaces y recorridos de navegador)
+SHA funcional: **`95af4be5`** (rama `claude/milenium-consolidacion-lab`). Los tres pendientes funcionales de CIERRE-10 quedan resueltos en laboratorio:
+
+| Pendiente | Resultado | Evidencia |
+|---|---|---|
+| Opción «cierre acreditable» y estado del expediente en pantalla | IMPLEMENTADO y VERIFICADO TÉCNICAMENTE | Panel en Estados › Cierre: diferencia ordinario/acreditable, requisitos de autorización, conciliaciones de solo lectura, expediente (estado, huella, componentes, causas de invalidación, autorizaciones, reapertura). Un período **no** se muestra como acreditado solo por estar CERRADO: la acreditación exige evidencia íntegra y el vínculo del expediente con la revisión del cierre efectivo (`ACREDITADO`, `PENDIENTE_CIERRE_EFECTIVO`, `CERRADO_SIN_VINCULO`, `INVALIDADO`, `REAPERTURA_AUTORIZADA`, `EVIDENCIA_INCONSISTENTE`). |
+| Cierre efectivo y reapertura en pantalla | VERIFICADO TÉCNICAMENTE (Playwright en CI) | Grupo `navegador-consolidado (cierre11)`, entidad sintética propia: generar expediente, conciliaciones, dos autorizaciones independientes desde sesiones distintas, cierre efectivo del período, consulta de estados y evidencia, reapertura autorizada con historial. Negativos: sin autorizaciones, autorización revocada, autorización reutilizada, permiso de operador revocado, período cerrado, expediente invalidado, otra empresa/entidad, cierre ordinario sin acreditación. |
+| Canecas en navegador | VERIFICADO TÉCNICAMENTE (Playwright en CI) | Migraciones de canecas instaladas solo en la base desechable de CI (fase 1, costos, salidas FIFO, redistribución, catálogos, ventas). Recepción parcial → confirmación → capas → contabilización desde pantalla → salida FIFO (costo calculado de forma independiente) → costo de venta → conciliación inventario–Mayor → idempotencia sin doble contabilización → reverso del módulo y contable → aislamiento por empresa. FIFO sigue siendo una alternativa sintética pendiente de ratificación. |
+
+**Cambios de código:** cálculo de `acreditacion` en el servidor; el cierre efectivo del período graba en su evidencia los expedientes acreditables vigentes; rutas de solo lectura de expedientes, conciliaciones y requisitos; validación de fechas inválidas como 400. Ninguna guarda, permiso ni prueba se debilitó; FACT-2 y FEL-2A intactas.
+
+**Hallazgo de prueba:** el servidor de desarrollo puede recargar la página completa al compilar otra ruta; el recorrido reabre la pantalla y lo registra (`diagnosticos`/`reintentos`) en lugar de ocultarlo.
+
+**CI:** ver el resultado final del SHA en el informe; el único rojo esperado es `historial-completo-compras` (por diseño). Pendientes de decisión, dependencias externas y alcance postergado: sin cambios respecto a la lista de CIERRE-10. Matriz 177/195 = 90,8 % sin reclasificar. A+B1: **NO APROBADO**.
+
 ## Estado
 A+B1: **NO APROBADO**. Este candidato está IMPLEMENTADO y VERIFICADO TÉCNICAMENTE en laboratorio. **No** es PROBADO por Contabilidad ni APROBADO PARA PRODUCCIÓN.
