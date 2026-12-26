@@ -44,7 +44,7 @@ jobs:
           test -f .next/BUILD_ID
       - name: Base vacía desechable para el arranque (esquema base, sin datos de negocio)
         run: |
-          sudo apt-get install -y -qq mariadb-client >/dev/null
+          sudo apt-get update -qq && sudo apt-get install -y -qq mariadb-client >/dev/null
           mariadb -h 127.0.0.1 -P 3306 -u root -e "CREATE DATABASE hst_ci CHARACTER SET utf8mb4; CREATE USER 'hst_ci'@'%' IDENTIFIED BY 'ci-desechable'; GRANT ALL ON hst_ci.* TO 'hst_ci'@'%'"
           mariadb -h 127.0.0.1 -P 3306 -u root --force hst_ci < sql/schema.sql > /dev/null 2>&1 || true
       - name: Arranque con next start (start-hostinger) y comprobaciones HTTP sin base de datos
