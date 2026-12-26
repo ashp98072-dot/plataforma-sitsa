@@ -1,0 +1,14 @@
+# MariaDB 11.8.9 EXCLUSIVA de homologación (instancia, puerto, datadir, socket y usuario propios; nada compartido con producción). Plantilla.
+[mariadbd]
+bind-address        = 127.0.0.1
+port                = 3418
+datadir             = /var/lib/hom-mysql/
+socket              = /run/hom-mysqld/hom-mysqld.sock
+user                = hom-mysql
+skip-name-resolve
+skip-symbolic-links
+local_infile        = 0
+secure_file_priv    = /var/lib/hom-mysql/exportar
+character-set-server = utf8mb4
+sql_mode            = STRICT_TRANS_TABLES,ERROR_FOR_DIVISION_BY_ZERO,NO_ENGINE_SUBSTITUTION
+log_error           = /var/lib/hom-mysql/error.log

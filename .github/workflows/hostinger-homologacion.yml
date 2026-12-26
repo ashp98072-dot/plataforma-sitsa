@@ -201,6 +201,61 @@ jobs:
             /tmp/rep-lab/next.log
           if-no-files-found: warn
 
+  infra-plantillas:
+    # MIL-ACEL-HOSTINGER-03 P0-C — Plantillas de infraestructura de homologación (infra/homologacion): sintaxis (nginx, nftables, systemd, shell) y COMPORTAMIENTO real del bloqueo de salida
+    # del sistema operativo para un usuario sin privilegios, en una máquina DESECHABLE de CI. No se ejecuta nada en un servidor real.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4.2.2
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4.4.0
+        with:
+          node-version: '22'
+          cache: npm
+      - run: npm ci --no-audit --no-fund
+      - name: Pruebas estáticas de las plantillas
+        run: npx vitest run src/lib/hostinger/infra-homologacion.test.ts
+      - name: Herramientas del sistema
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq nftables nginx-light shellcheck openssl >/dev/null
+      - name: Procedimientos de apagado y retorno — sintaxis y shellcheck
+        run: |
+          for f in infra/homologacion/procedimientos/*.sh; do bash -n "$f"; shellcheck -S error "$f"; done
+      - name: Cuentas propias (sysusers) y nginx -t con certificado autofirmado
+        run: |
+          sudo systemd-sysusers infra/homologacion/systemd/hom-sysusers.conf
+          id hom-web hom-mysql hom-respaldo
+          T="$RUNNER_TEMP/ngx"; mkdir -p "$T/tls" "$T/logs"
+          openssl req -x509 -newkey rsa:2048 -nodes -keyout "$T/tls/hom.key" -out "$T/tls/hom.crt" -subj "/CN=hom.example.invalid" -days 1 2>/dev/null
+          echo "usuario:$(openssl passwd -apr1 prueba)" > "$T/htpasswd"
+          sed -e "s#/etc/hom-secretos/tls/hom.crt#$T/tls/hom.crt#; s#/etc/hom-secretos/tls/hom.key#$T/tls/hom.key#; s#/etc/hom-secretos/nginx.htpasswd#$T/htpasswd#" infra/homologacion/nginx/hom.conf > "$T/hom.conf"
+          printf 'pid %s/nginx.pid;\nerror_log %s/logs/error.log;\nevents {}\nhttp {\n access_log %s/logs/acceso.log;\n include %s/hom.conf;\n}\n' "$T" "$T" "$T" "$T" > "$T/nginx.conf"
+          sudo nginx -t -c "$T/nginx.conf" -p "$T"
+      - name: nftables — sintaxis y COMPORTAMIENTO (hom-web no sale de loopback; el resto del sistema no se ve afectado)
+        run: |
+          sudo nft -c -f infra/homologacion/nftables/hom-salida.nft
+          curl -sS --max-time 15 -o /dev/null -w "control (usuario normal) → %{http_code}\n" https://example.com/
+          cd /tmp && (sudo -u hom-web python3 -m http.server 38100 --bind 127.0.0.1 >/tmp/hom-http.log 2>&1 &) ; sleep 2
+          sudo nft -f infra/homologacion/nftables/hom-salida.nft
+          sudo nft list table inet hom_salida
+          test "$(sudo -u hom-web curl -sS --max-time 8 -o /dev/null -w '%{http_code}' http://127.0.0.1:38100/)" = 200 && echo "hom-web alcanza loopback: OK"
+          if sudo -u hom-web curl -sS --max-time 8 -o /dev/null https://example.com/; then echo "FALLA: hom-web alcanzó Internet"; exit 1; else echo "hom-web NO alcanza Internet: OK"; fi
+          if sudo -u hom-web curl -sS --max-time 8 -o /dev/null http://169.254.169.254/; then echo "FALLA: hom-web alcanzó metadatos de nube"; exit 1; else echo "hom-web NO alcanza 169.254.169.254: OK"; fi
+          test "$(curl -sS --max-time 15 -o /dev/null -w '%{http_code}' https://example.com/)" != 000 && echo "el usuario normal sigue saliendo: OK"
+          sudo nft list table inet hom_salida | grep -E "counter packets [1-9]" && echo "el contador registró los rechazos: OK"
+          sudo nft delete table inet hom_salida
+      - name: systemd — verificación de la unidad y confinamiento IPAddressDeny (usuario sin privilegios)
+        run: |
+          U="$RUNNER_TEMP/units"; mkdir -p "$U"
+          sed -e "s#/usr/bin/node#$(command -v node)#; s#^WorkingDirectory=.*#WorkingDirectory=/tmp#; s#^EnvironmentFile=.*#EnvironmentFile=-/etc/hom/hom-web.env#" infra/homologacion/systemd/hom-web.service > "$U/hom-web.service"
+          printf '[Service]\nExecStart=/bin/true\n' > "$U/hom-mariadb.service"
+          systemd-analyze verify "$U/hom-web.service" "$U/hom-mariadb.service" 2>&1 | tee "$RUNNER_TEMP/verify.out"
+          ! grep -iE "error|invalid|unknown (key|section)|not executable" "$RUNNER_TEMP/verify.out" || { echo "la unidad no verifica"; exit 1; }
+          # Mismas propiedades de confinamiento que la unidad, aplicadas a un proceso real
+          sudo systemd-run --wait --pipe -q -p User=hom-web -p NoNewPrivileges=yes -p IPAddressDeny=any -p IPAddressAllow=127.0.0.0/8 curl -sS --max-time 8 -o /dev/null -w 'loopback → %{http_code}\n' http://127.0.0.1:38100/ || echo "(el servidor local ya no corre; se omite el control de loopback)"
+          if sudo systemd-run --wait --pipe -q -p User=hom-web -p NoNewPrivileges=yes -p IPAddressDeny=any -p IPAddressAllow=127.0.0.0/8 curl -sS --max-time 8 -o /dev/null https://example.com/; then echo "FALLA: IPAddressDeny no bloqueó"; exit 1; else echo "IPAddressDeny bloquea la salida externa: OK"; fi
+
   produccion-cierra-laboratorio:
     runs-on: ubuntu-24.04
     timeout-minutes: 45

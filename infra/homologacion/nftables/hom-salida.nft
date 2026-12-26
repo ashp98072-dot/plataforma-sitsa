@@ -1,0 +1,10 @@
+#!/usr/sbin/nft -f
+# Bloqueo de salida a nivel de SO para los procesos de homologación: todo lo que NO sea loopback se RECHAZA (no se descarta en silencio: falla de inmediato y queda contado).
+# Plantilla: se carga con `nft -f` en el servidor de homologación (nunca en producción). Independiente del bloqueo de sockets de la aplicación.
+table inet hom_salida {
+  chain salida {
+    type filter hook output priority 0; policy accept;
+    meta skuid { "hom-web", "hom-mysql" } oifname "lo" accept
+    meta skuid { "hom-web", "hom-mysql" } counter reject comment "homologacion: salida externa bloqueada"
+  }
+}

@@ -1,0 +1,55 @@
+# Servicio de la aplicación en HOMOLOGACIÓN. Plantilla: ajustar solo las rutas marcadas con «AJUSTAR». No se instala desde este repositorio.
+[Unit]
+Description=Plataforma SITSA — homologación (datos sintéticos, no es producción)
+After=network.target hom-mariadb.service
+Requires=hom-mariadb.service
+
+[Service]
+Type=simple
+User=hom-web
+Group=hom-web
+# AJUSTAR: carpeta del artefacto de homologación ya compilado (propiedad de root, solo lectura para el servicio)
+WorkingDirectory=/opt/hom/app
+ExecStart=/usr/bin/node node_modules/next/dist/bin/next start --hostname 127.0.0.1 --port 3100
+# Secretos FUERA del paquete: archivo generado por `homologacion-servidor.mjs preparar` (0640 root:hom-web)
+EnvironmentFile=/etc/hom/hom-web.env
+Environment=NODE_ENV=production
+Environment=NEXT_TELEMETRY_DISABLED=1
+Restart=on-failure
+# El perfil termina el proceso con código 78 si se invalida (fail-closed): NO se reinicia automáticamente.
+RestartPreventExitStatus=78
+RestartSec=5
+# --- Sin privilegios ---
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+AmbientCapabilities=
+PrivateTmp=yes
+PrivateDevices=yes
+PrivateUsers=yes
+ProtectSystem=strict
+ProtectHome=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=no
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+RestrictNamespaces=yes
+SystemCallArchitectures=native
+UMask=0077
+ReadWritePaths=/var/lib/hom-web /var/log/hom-web
+# --- Solo loopback (además del bloqueo nftables y del bloqueo en Node) ---
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+IPAddressDeny=any
+IPAddressAllow=127.0.0.0/8 ::1/128
+# --- Límites ---
+MemoryMax=3G
+TasksMax=512
+LimitNOFILE=8192
+
+[Install]
+WantedBy=multi-user.target
