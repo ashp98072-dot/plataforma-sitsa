@@ -62,6 +62,10 @@ hPanel → Import Git Repository → rama `main`.
 | Output | `.next` |
 | Start | `npm run start:hostinger` (recomendado) o `npm run start` |
 
+### Memoria del build (HOSTINGER-01)
+
+`next build` necesita ≈ 3,5–4,5 GB de RAM; con el heap por defecto de Node (≈ 2 GB) falla en la fase TypeScript con «JavaScript heap out of memory». Defina en el sitio `NODE_OPTIONS=--max-old-space-size=4096` para el comando de build; si el plan no ofrece esa memoria, compile fuera (CI/VPS). El ZIP se genera con `npm run pack:hostinger`, que usa lista permitida, se niega a empaquetar archivos privados y verifica el ZIP final (`node scripts/hostinger/verificar-paquete.mjs <zip>`). Los secretos van en `.builds/config/.env`, nunca dentro del paquete.
+
 ### Dependencias y arranque de producción
 
 Instala desde el lockfile con `npm ci` antes de `npm run build`: Tailwind,

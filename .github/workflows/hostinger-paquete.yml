@@ -1,0 +1,74 @@
+name: MIL-ACEL Hostinger paquete
+on:
+  push:
+    branches: ['claude/milenium-consolidacion-lab']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  paquete-seguro-y-produccion:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    services:
+      mariadb:
+        image: mirror.gcr.io/library/mariadb:11.8.9@sha256:e1d5495f445654134f226f55a41ce0da227116f6f27f283101f405c794d841fc
+        env:
+          MARIADB_ALLOW_EMPTY_ROOT_PASSWORD: '1'
+          MARIADB_ROOT_HOST: '%'
+        ports: ['127.0.0.1:3306:3306']
+        options: >-
+          --health-cmd="healthcheck.sh --connect --innodb_initialized"
+          --health-interval=5s --health-timeout=5s --health-retries=20
+    steps:
+      - uses: actions/checkout@v4.2.2
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4.4.0
+        with:
+          node-version: '22'
+          cache: npm
+      - run: npm ci --no-audit --no-fund
+      - name: Pruebas negativas del empaquetado
+        run: npx vitest run src/lib/hostinger
+      - name: Empaquetar y verificar el ZIP (fail-closed)
+        run: |
+          npm run pack:hostinger
+          node scripts/hostinger/verificar-paquete.mjs dist-hostinger/plataforma-sitsa.zip
+      - name: Compilar EN PRODUCCIÓN desde el contenido del ZIP (no desde el árbol de trabajo)
+        env:
+          NODE_ENV: production
+          NODE_OPTIONS: --max-old-space-size=4096
+        run: |
+          mkdir -p "$RUNNER_TEMP/paquete" && cd "$RUNNER_TEMP/paquete"
+          unzip -q "$GITHUB_WORKSPACE/dist-hostinger/plataforma-sitsa.zip"
+          npm ci --no-audit --no-fund
+          npm run build 2>&1 | tee "$RUNNER_TEMP/build.log"
+          test -f .next/BUILD_ID
+      - name: Base vacía desechable para el arranque (esquema base, sin datos de negocio)
+        run: |
+          sudo apt-get install -y -qq mariadb-client >/dev/null
+          mariadb -h 127.0.0.1 -P 3306 -u root -e "CREATE DATABASE hst_ci CHARACTER SET utf8mb4; CREATE USER 'hst_ci'@'%' IDENTIFIED BY 'ci-desechable'; GRANT ALL ON hst_ci.* TO 'hst_ci'@'%'"
+          mariadb -h 127.0.0.1 -P 3306 -u root --force hst_ci < sql/schema.sql > /dev/null 2>&1 || true
+      - name: Arranque con next start (start-hostinger) y comprobaciones HTTP sin base de datos
+        env:
+          NODE_ENV: production
+          PORT: '3191'
+          DB_HOST: 127.0.0.1
+          DB_PORT: '3306'
+          DB_USER: hst_ci
+          DB_PASSWORD: ci-desechable
+          DB_NAME: hst_ci
+          AUTH_SECRET: ci-desechable-0123456789abcdef
+        run: |
+          cd "$RUNNER_TEMP/paquete"
+          for f in .env .env.production .env.local; do test ! -e "$f"; done
+          (node scripts/start-hostinger.mjs > "$RUNNER_TEMP/start.log" 2>&1 &)
+          for i in $(seq 1 30); do curl -fsS -o /dev/null http://127.0.0.1:3191/login && break; sleep 2; done
+          test "$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:3191/login)" = 200
+          curl -sI http://127.0.0.1:3191/login | grep -i 'cache-control: private, no-store'
+          ! curl -sI http://127.0.0.1:3191/login | grep -i 'x-powered-by'
+          # las guardas de laboratorio siguen cerradas en producción: ninguna ruta *-lab responde con datos
+          for r in estados-lab fiscal-lab conciliacion-lab importacion-lab; do
+            c=$(curl -s -o /dev/null -w '%{http_code}' "http://127.0.0.1:3191/api/empresas/qa/contabilidad/$r"); echo "$r -> $c"; case "$c" in 200) echo 'GUARDA ABIERTA'; exit 1;; esac
+          done
+          pkill -f next-server || true
