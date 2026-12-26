@@ -176,6 +176,22 @@ export async function sellar(cfg, artefacto, { log = console.log } = {}) {
 export async function endurecer(cfg, { log = console.log } = {}) {
   await conIdentidad(cfg, 'endurecer', async c => {
     const [m] = await c.query(`SELECT sintetico FROM ${HOM.tablaMarca} WHERE id=1`).catch(() => [[]]); if (!m.length) throw new Bloqueo('la base no está sellada: ejecute «sellar» antes de «endurecer».');
+    // MariaDB comprueba, al EJECUTAR un trigger, que su DEFINER conserve el privilegio TRIGGER sobre la tabla: los triggers creados por la siembra con la propia hom_app dejarían de
+    // funcionar al retirárselo. Se recrean (mismo cuerpo, evento y momento ⇒ la huella no cambia) con el definidor administrativo del instalador.
+    const definidor = String((await c.query('SELECT CURRENT_USER() u'))[0][0].u).split('@'), recreados = [];
+    const [propios] = await c.query("SELECT TRIGGER_NAME n FROM information_schema.TRIGGERS WHERE TRIGGER_SCHEMA=? AND DEFINER LIKE ?", [HOM.db, `${HOM.usuario}@%`]);
+    for (const { n } of propios) {
+      const [[t]] = await c.query(`SHOW CREATE TRIGGER \`${HOM.db}\`.\`${n}\``);
+      const sentencia = String(t['SQL Original Statement']).replace(/^CREATE\s+DEFINER\s*=\s*\S+\s+TRIGGER/i, `CREATE DEFINER=\`${definidor[0]}\`@\`${definidor.slice(1).join('@')}\` TRIGGER`);
+      if (sentencia === String(t['SQL Original Statement'])) throw new Bloqueo(`no se pudo reasignar el definidor del trigger ${n}`);
+      await c.query('SET SESSION sql_mode=?', [t.sql_mode ?? '']);
+      await c.query(`DROP TRIGGER \`${HOM.db}\`.\`${n}\``); await c.query(`USE \`${HOM.db}\``); await c.query(sentencia); recreados.push(n);
+    }
+    const [[resto]] = await c.query("SELECT COUNT(*) n FROM information_schema.TRIGGERS WHERE TRIGGER_SCHEMA=? AND DEFINER LIKE ?", [HOM.db, `${HOM.usuario}@%`]);
+    if (Number(resto.n)) throw new Bloqueo('quedan triggers con el definidor de ejecución');
+    const [[otros]] = await c.query("SELECT (SELECT COUNT(*) FROM information_schema.ROUTINES WHERE ROUTINE_SCHEMA=? AND DEFINER LIKE ?) r", [HOM.db, `${HOM.usuario}@%`]);
+    if (Number(otros.r)) throw new Bloqueo('existen rutinas con el definidor de ejecución');
+    if (recreados.length) log(`  [OK]    ${recreados.length} triggers creados por la siembra pasan al definidor administrativo (${definidor[0]}), sin cambiar su definición`);
     await c.query(`REVOKE ${PRIVILEGIOS_RETIRADOS.join(', ')} ON \`${patronBase(HOM.db)}\`.* FROM ?@'127.0.0.1'`, [HOM.usuario]);
     await c.query('FLUSH PRIVILEGES');
     const lineas = (await c.query('SHOW GRANTS FOR ?@?', [HOM.usuario, '127.0.0.1']))[0].map(f => Object.values(f)[0]);
