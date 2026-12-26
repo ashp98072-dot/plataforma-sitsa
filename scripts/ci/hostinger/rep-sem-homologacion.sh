@@ -13,10 +13,11 @@ trap 'node scripts/ci/hostinger/servir-homologacion.mjs --detener --salida="$LAB
 node scripts/ci/hostinger/servir-homologacion.mjs --dir="$RUNNER_TEMP/hom" --puerto=3111 --lab="$LAB/laboratorio-f2.json" --salida="$LAB"
 node scripts/ci/rep-sem/capturas-f4.mjs --salida=/tmp/f4-previo >/dev/null 2>&1 || true
 node scripts/ci/rep-sem/capturas-f6.mjs --salida=/tmp/f6-previo --detener=aprobado >/dev/null
+# En el perfil de homologación la emisión de una factura CERTIFICADA genera su partida de laboratorio: exige el plan de cuentas y los roles del laboratorio (como F8).
+REP_INT_PREPARAR="$LAB/laboratorio-f2.json" npx vitest run src/lib/contabilidad/consolidacion/preparar-rep-sem-integrado.db.test.ts --no-file-parallelism
 if [ "$FASE" = f7 ]; then
   node scripts/ci/rep-sem/capturas-f7.mjs --salida="$SAL"
 else
-  REP_INT_PREPARAR="$LAB/laboratorio-f2.json" npx vitest run src/lib/contabilidad/consolidacion/preparar-rep-sem-integrado.db.test.ts --no-file-parallelism
   node scripts/ci/rep-sem/capturas-f8.mjs --salida="$SAL"
   node scripts/ci/hostinger/controles-reportes-fondos.mjs --db-port="$REP_DB_PORT" --solo-reportes
 fi
