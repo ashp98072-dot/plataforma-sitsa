@@ -42,7 +42,7 @@ jobs:
           npm ci --no-audit --no-fund
           NODE_ENV=production NODE_OPTIONS=--max-old-space-size=4096 npm run build 2>&1 | tee "$RUNNER_TEMP/build.log"
           test -f .next/BUILD_ID
-      - name: Base desechable para el arranque (instalador consolidado ESTRICTO: sin --force, sin ignorar errores SQL)
+      - name: 'Base desechable para el arranque (instalador consolidado estricto, sin --force y sin ignorar errores SQL)'
         run: |
           DB=$(node scripts/ci/hostinger/instalar-base-estricta.mjs 3306 hst_ci ci-desechable | tail -1)
           echo "HST_DB=$DB" >> "$GITHUB_ENV"
