@@ -169,7 +169,11 @@ async function emitirEn(pagina, facturaId, numero) {
   await pagina.getByRole("button", { name: "Emitir factura" }).click();
   await pagina.getByPlaceholder("Requerido").fill(numero);
   await pagina.locator('input[type="date"]').last().fill("2026-12-14");
+  const respuesta = pagina.waitForResponse((r) => /\/facturas\/\d+\/emitir/.test(r.url()), { timeout: 30000 }).catch(() => null);
   await pagina.getByRole("button", { name: "Confirmar emisión" }).click();
+  const rr = await respuesta;
+  if (!rr) console.log("DIAGNÓSTICO emitirEn: sin respuesta de /emitir en 30 s");
+  else if (rr.status() !== 200) console.log(`DIAGNÓSTICO emitirEn: POST emitir → ${rr.status()} ${(await rr.text()).slice(0, 300)}`);
   return hasta(async () => sql(`SELECT estado_admin FROM fact_facturas WHERE id=${facturaId}`) === "Emitida");
 }
 marca("F14", fidA > 0 && await emitirEn(fa, fidA, "A-0002"), "factura con documento fiscal simulado CERTIFICADO: se emite desde la pantalla");
