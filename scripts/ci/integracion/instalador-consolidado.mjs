@@ -4,15 +4,18 @@ import mysql from 'mysql2/promise';
 
 export async function instalarConsolidado({ conf, db, crearBase = true, conservar = false, verificar = true, repetir = true, exigir1189 = false }) {
   const baseCi = db === 'mil_ci_sintetico' && process.env.GITHUB_ACTIONS === 'true' && process.env.CI === 'true';   // MIL-CONSOL-02 P3: base del perfil de CI (solo dentro de GitHub Actions)
-  if (!/^[a-z0-9_]{3,64}$/.test(db) || (!baseCi && !/^(arn_[a-f0-9]{16}|mil04_lab_[a-f0-9]{32}|cons_[a-f0-9]{16,32})$/.test(db))) throw Error('Nombre de base no desechable');
+  // MIL-ACEL-HOSTINGER-02: base del perfil «homologacion-servidor»: solo con el instalador de homologación declarado y solo en loopback; nunca se recrea (CREATE DATABASE falla si existe).
+  const baseHom = db === 'hom_sintetico' && process.env.HOM_INSTALADOR === 'si' && conf.host === '127.0.0.1';
+  const credAdmin = baseHom ? { user: process.env.HOM_ADMIN_USER || 'root', password: process.env.HOM_ADMIN_PASSWORD ?? '' } : { user: 'root', password: '' };
+  if (!/^[a-z0-9_]{3,64}$/.test(db) || (!baseCi && !baseHom && !/^(arn_[a-f0-9]{16}|mil04_lab_[a-f0-9]{32}|cons_[a-f0-9]{16,32})$/.test(db))) throw Error('Nombre de base no desechable');
   const manifiesto = JSON.parse(readFileSync('ci/integracion/esquema-consolidado.json', 'utf8'));
 const DEPENDENCIA = new Set([1005, 1215, 1824, 1146, 1451, 1452]);   // error por tabla/clave referenciada aún inexistente: se reintenta tras instalar otras unidades
-  const conectar = () => mysql.createConnection({ ...conf, user: 'root', password: '', database: db, multipleStatements: true });
+  const conectar = () => mysql.createConnection({ ...conf, ...credAdmin, database: db, multipleStatements: true });
 // Las migraciones oficiales con bloque anónimo usan DELIMITER (cosa del cliente mariadb): se envían al servidor sin él, cerrando el bloque con «;».
   const normalizar = (sql) => sql.replace(/^\s*DELIMITER\s+\S+\s*$/gim, '').replace(/(^|\S)[ \t]*\/\/[ \t]*$/gm, (_m, a) => `${a};`).replace(/\{\{\w*SCHEMA\w*\}\}/g, db);
   const aplicar = async (sql0) => { const sql = normalizar(sql0); const c = await conectar(); try { await c.query('SET SESSION foreign_key_checks=1'); await c.query(sql); return { ok: true }; } catch (e) { return { ok: false, errno: e.errno, error: `${e.code ?? ''} ${String(e.message).slice(0, 200)}` }; } finally { await c.end(); } };
 
-const admin = await mysql.createConnection({ ...conf, user: 'root', password: '' });
+const admin = await mysql.createConnection({ ...conf, ...credAdmin });
 const informe = { excluidas: manifiesto.excluidas ?? [], base: db, version: '', archivos: [], faseOficial: { unidades: 0, pases: 0, pendientes: [] }, residuoSchema: null, verificacion: {}, repeticion: [], tablas: 0 };
 let fallas = 0;
 try {

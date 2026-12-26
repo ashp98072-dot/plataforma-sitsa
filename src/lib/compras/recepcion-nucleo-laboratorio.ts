@@ -1,4 +1,5 @@
 import type { PoolConnection, RowDataPacket } from "mysql2/promise";
+import { homologacionActiva } from "@/lib/homologacion/estado";
 import { getPool } from "@/lib/db";
 import { registrarAuditoriaTx } from "@/lib/auditoria";
 import { createHash } from "node:crypto";
@@ -8,7 +9,7 @@ type Operacion = { empresaId: number; requerimientoId: number; lineaId: number; 
 
 /** Solo laboratorio: no es autorización ni debe conectarse a rutas. La conexión es siempre propia. */
 export async function registrarRecepcionEnLaboratorio(op: Operacion): Promise<{ id: string; repetido: boolean }> {
-  if (process.env.MIL04_LAB !== "aislado-3407" || !/^mil04_lab_[a-f0-9]{32}$/.test(process.env.MIL04_DB ?? "")) throw new Error("SOLO_LABORATORIO");
+  if (!(homologacionActiva() && process.env.MIL_LAB_PERFIL === "homologacion-servidor") && (process.env.MIL04_LAB !== "aislado-3407" || !/^mil04_lab_[a-f0-9]{32}$/.test(process.env.MIL04_DB ?? ""))) throw new Error("SOLO_LABORATORIO");
   for (const v of [op.empresaId, op.requerimientoId, op.lineaId, op.actorId, op.version]) if (!Number.isSafeInteger(v) || v < 1 || v > 2147483647) throw new Error("AMBITO_INVALIDO");
   if (!op || Object.keys(op).some(k => !["empresaId", "requerimientoId", "lineaId", "actorId", "version", "clave", "hecho"].includes(k)) || typeof op.clave !== "string" || !/^[A-Za-z0-9_-]{16,128}$/.test(op.clave)) throw new Error("ENTRADA_INVALIDA");
   const canon = canonico(op.hecho, { empresa: op.empresaId, requerimiento: op.requerimientoId, linea: op.lineaId, actor: op.actorId, version: op.version });

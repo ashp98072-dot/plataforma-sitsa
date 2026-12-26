@@ -1,0 +1,197 @@
+#!/usr/bin/env node
+// MIL-ACEL-HOSTINGER-02 — Instalador del perfil «homologacion-servidor» (MariaDB 11.8.9, base EXCLUSIVAMENTE sintética `hom_sintetico`, cuenta `hom_app`).
+// Reutiliza el instalador consolidado (scripts/ci/integracion/instalador-consolidado.mjs) y las primitivas del laboratorio (identidad, patrón de permisos).
+// Reglas: identidad del servidor validada ANTES de cada escritura; nunca `schema.sql --force`; errores SQL = falla; no se recrea ni borra una base poblada;
+// solo se borra (en la prueba de restauración) una base que ESTA corrida creó con nombre estricto. Sin datos reales de Milenium.
+//
+// Uso: node scripts/hostinger/homologacion-servidor.mjs <preflight|preparar|instalar|sellar|usuarios|respaldar|probar-restauracion> [--artefacto hom-<64hex>]
+// Variables: HOM_DB_HOST (127.0.0.1), HOM_DB_PORT (3306), HOM_ADMIN_USER (root), HOM_ADMIN_PASSWORD, HOM_DATADIR (opcional: exige ese datadir), HOM_SECRETOS (carpeta 0700, fuera del paquete).
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import path from 'node:path';
+import { spawnSync } from 'node:child_process';
+import mysql from 'mysql2/promise';
+import { huellaEsquema } from './huella-esquema.mjs';
+
+export const HOM = Object.freeze({ db: 'hom_sintetico', usuario: 'hom_app', version: '11.8.9-MariaDB', hostsApp: Object.freeze(['127.0.0.1']), tablaMarca: 'hom_perfil_origen', perfil: 'homologacion-servidor' });
+export const PRIVILEGIOS_APP = Object.freeze(['SELECT', 'INSERT', 'UPDATE', 'DELETE', 'CREATE', 'ALTER', 'DROP', 'INDEX', 'REFERENCES', 'TRIGGER', 'EXECUTE', 'CREATE ROUTINE', 'ALTER ROUTINE', 'LOCK TABLES', 'CREATE TEMPORARY TABLES']);
+export class Bloqueo extends Error { constructor(m) { super(m); this.bloqueo = true; } }
+export const patronBase = db => db.replace(/[\\_%]/g, m => '\\' + m);
+const normalizar = d => String(d ?? '').replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase();
+
+export function cfgDeEntorno(env = process.env) {
+  const host = env.HOM_DB_HOST || '127.0.0.1', puerto = Number(env.HOM_DB_PORT || 3306);
+  if (host !== '127.0.0.1') throw new Bloqueo(`HOM_DB_HOST debe ser 127.0.0.1 (hay «${host}»): el servidor de homologación es local.`);
+  if (!Number.isInteger(puerto) || puerto < 1 || puerto > 65535) throw new Bloqueo('HOM_DB_PORT inválido.');
+  return { host, puerto, adminUser: env.HOM_ADMIN_USER || 'root', adminPassword: env.HOM_ADMIN_PASSWORD ?? '', datadir: env.HOM_DATADIR ? normalizar(env.HOM_DATADIR) : null, secretos: env.HOM_SECRETOS || null };
+}
+/** Pura: identidad del servidor frente a lo exigido. */
+export function evaluarIdentidad(info, cfg) {
+  const f = [];
+  if (!String(info.version).startsWith(HOM.version)) f.push(`versión ${info.version} (se exige ${HOM.version})`);
+  if (!['127.0.0.1', '::1'].includes(String(info.bind))) f.push(`escucha en ${info.bind} (se exige loopback)`);
+  if (Number(info.puerto) !== cfg.puerto) f.push(`puerto ${info.puerto} (se esperaba ${cfg.puerto})`);
+  if (cfg.datadir && normalizar(info.datadir) !== cfg.datadir) f.push(`datadir ${normalizar(info.datadir)} (se exige ${cfg.datadir})`);
+  return { ok: f.length === 0, fallas: f };
+}
+const conectar = (cfg, extra = {}) => mysql.createConnection({ host: cfg.host, port: cfg.puerto, user: cfg.adminUser, password: cfg.adminPassword, multipleStatements: true, ...extra });
+export async function exigirIdentidad(cfg, operacion) {
+  let c; try { c = await conectar(cfg); } catch (e) { throw new Bloqueo(`[${operacion}] no se pudo conectar como ${cfg.adminUser} a ${cfg.host}:${cfg.puerto} (${e.code ?? e.message}).`); }
+  const [[r]] = await c.query('SELECT VERSION() v, @@datadir d, @@bind_address b, @@port p, @@hostname h');
+  const ev = evaluarIdentidad({ version: r.v, datadir: r.d, bind: r.b, puerto: r.p }, cfg);
+  if (!ev.ok) { await c.end(); throw new Bloqueo(`[${operacion}] el servidor NO es el de homologación autorizado: ${ev.fallas.join('; ')}. No se escribe nada.`); }
+  c.servidor = { version: r.v, datadir: r.d, puerto: Number(r.p), hostname: r.h };
+  return c;
+}
+const conIdentidad = async (cfg, op, fn) => { const c = await exigirIdentidad(cfg, op); try { return await fn(c); } finally { await c.end().catch(() => null); } };
+const existeBase = async (c, db) => Number((await c.query('SELECT COUNT(*) n FROM information_schema.SCHEMATA WHERE SCHEMA_NAME=?', [db]))[0][0].n) > 0;
+const tablas = async (c, db) => Number((await c.query('SELECT COUNT(*) n FROM information_schema.TABLES WHERE TABLE_SCHEMA=?', [db]))[0][0].n);
+const escribirSecreto = (cfg, nombre, texto) => {
+  if (!cfg.secretos) throw new Bloqueo('HOM_SECRETOS (carpeta fuera del paquete) es obligatoria para guardar credenciales.');
+  fs.mkdirSync(cfg.secretos, { recursive: true, mode: 0o700 }); const ruta = path.join(cfg.secretos, nombre);
+  fs.writeFileSync(ruta, texto, { mode: 0o600 }); return ruta;
+};
+const leerSecretos = cfg => { const r = path.join(cfg.secretos ?? '', 'hom-secretos.env'); if (!cfg.secretos || !fs.existsSync(r)) throw new Bloqueo('Falta hom-secretos.env: ejecute «preparar» primero.'); return Object.fromEntries(fs.readFileSync(r, 'utf8').split('\n').filter(l => l.includes('=')).map(l => [l.slice(0, l.indexOf('=')), l.slice(l.indexOf('=') + 1)])); };
+
+/** Permisos EXISTENTES de hom_app: fuera del ámbito sintético ⇒ Bloqueo (no se modifican). */
+export async function excesosDePermisos(c) {
+  const [cuentas] = await c.query('SELECT Host h FROM mysql.global_priv WHERE User=?', [HOM.usuario]); const excesos = [], ambito = `\`${patronBase(HOM.db)}\`.*`;
+  for (const { h } of cuentas) {
+    if (!HOM.hostsApp.includes(h)) { excesos.push(`${HOM.usuario}@${h}: host no permitido`); continue; }
+    for (const fila of (await c.query('SHOW GRANTS FOR ?@?', [HOM.usuario, h]))[0]) {
+      const l = String(Object.values(fila)[0]), m = /^GRANT (.+?) ON (.+?) TO /s.exec(l); if (!m) { excesos.push('concesión no reconocida'); continue; }
+      const privs = m[1].split(',').map(x => x.trim().toUpperCase()), solo = privs.length === 1 && privs[0] === 'USAGE';
+      if (m[2] === '*.*') { if (!solo) excesos.push(`permisos globales (${m[1]})`); } else if (m[2] !== ambito) excesos.push(`permisos sobre ${m[2]}`); else if (privs.some(p => !PRIVILEGIOS_APP.includes(p))) excesos.push('privilegios no autorizados');
+      if (/WITH GRANT OPTION/i.test(l)) excesos.push('GRANT OPTION');
+    }
+  }
+  return { cuentas: cuentas.map(x => x.h), excesos };
+}
+
+export async function preflight(cfg, log = console.log) {
+  const falla = [], ok = m => log(`  [OK]    ${m}`), mal = m => { log(`  [FALLA] ${m}`); falla.push(m); };
+  const [maj] = process.versions.node.split('.').map(Number); (maj >= 22 ? ok : mal)(`Node ${process.versions.node} (se exige 22 o superior)`);
+  let c; try { c = await exigirIdentidad(cfg, 'preflight'); ok(`Identidad: MariaDB ${c.servidor.version} en ${cfg.host}:${cfg.puerto}`); } catch (e) { mal(e.message); return { fallas: falla }; }
+  try {
+    const existe = await existeBase(c, HOM.db); ok(existe ? `${HOM.db} existe con ${await tablas(c, HOM.db)} tablas (no se recrea)` : `${HOM.db} no existe (se creará vacía)`);
+    const { excesos } = await excesosDePermisos(c); (excesos.length ? mal : ok)(excesos.length ? `permisos de ${HOM.usuario} fuera del ámbito: ${excesos.join(' | ')}` : `permisos de ${HOM.usuario} dentro del ámbito sintético`);
+  } finally { await c.end(); }
+  return { fallas: falla };
+}
+
+/** Crea la base VACÍA y la cuenta exclusiva (contraseña aleatoria guardada en HOM_SECRETOS). No toca bases ni cuentas existentes. */
+export async function preparar(cfg, log = console.log) {
+  await conIdentidad(cfg, 'preparar', async c => {
+    if (await existeBase(c, HOM.db)) throw new Bloqueo(`${HOM.db} ya existe: no se recrea ni se toca.`);
+    const [u] = await c.query('SELECT Host h FROM mysql.global_priv WHERE User=?', [HOM.usuario]); if (u.length) throw new Bloqueo(`${HOM.usuario} ya existe (${u.map(x => x.h).join(', ')}): no se modifican credenciales de cuentas existentes.`);
+    const clave = crypto.randomBytes(24).toString('base64url');
+    await c.query(`CREATE DATABASE \`${HOM.db}\` CHARACTER SET utf8mb4`);
+    await c.query(`CREATE USER ?@'127.0.0.1' IDENTIFIED BY ?`, [HOM.usuario, clave]);
+    await c.query(`GRANT ${PRIVILEGIOS_APP.join(', ')} ON \`${patronBase(HOM.db)}\`.* TO ?@'127.0.0.1'`, [HOM.usuario]);
+    const ruta = escribirSecreto(cfg, 'hom-secretos.env', `DB_HOST=127.0.0.1\nDB_PORT=${cfg.puerto}\nDB_USER=${HOM.usuario}\nDB_PASSWORD=${clave}\nDB_NAME=${HOM.db}\nHOM_TOKEN=${crypto.randomBytes(32).toString('hex')}\nAUTH_SECRET=${crypto.randomBytes(48).toString('base64url')}\n`);
+    log(`  [OK]    ${HOM.db} creada vacía y ${HOM.usuario}@127.0.0.1 con permisos solo sobre ella; credenciales en ${ruta} (0600, fuera del paquete)`);
+  });
+}
+
+/** Instala el esquema consolidado (instalador existente, SIN --force, errores = falla) y verifica objetos obligatorios. */
+export async function instalar(cfg, { log = console.log } = {}) {
+  await conIdentidad(cfg, 'instalar:comprobar', async c => {
+    if (!(await existeBase(c, HOM.db))) throw new Bloqueo(`${HOM.db} no existe: ejecute «preparar».`);
+    if (await tablas(c, HOM.db) > 0) throw new Bloqueo(`${HOM.db} ya tiene tablas: no se reinstala sobre una base poblada.`);
+    const { excesos } = await excesosDePermisos(c); if (excesos.length) throw new Bloqueo(`permisos de ${HOM.usuario} fuera del ámbito: ${excesos.join(' | ')}`);
+  });
+  process.env.HOM_INSTALADOR = 'si'; process.env.HOM_ADMIN_USER = cfg.adminUser; process.env.HOM_ADMIN_PASSWORD = cfg.adminPassword;
+  const { instalarConsolidado } = await import('../ci/integracion/instalador-consolidado.mjs');
+  await exigirIdentidad(cfg, 'instalar:escribir').then(c => c.end());   // revalida justo antes de escribir
+  const informe = await instalarConsolidado({ conf: { host: cfg.host, port: cfg.puerto }, db: HOM.db, crearBase: false, conservar: true, verificar: true, repetir: false, exigir1189: true });
+  const problemas = verificarInforme(informe);
+  if (problemas.length) throw new Bloqueo(`instalación con fallas:\n  - ${problemas.join('\n  - ')}`);
+  log(`  [OK]    esquema consolidado instalado: ${informe.tablas} tablas, ${informe.verificacion.disparadores} triggers, ${informe.verificacion.clavesForaneas} FK; 0 fallas`);
+  return informe;
+}
+/** Pura: el informe del instalador debe estar completamente limpio. */
+export function verificarInforme(i) {
+  const p = [];
+  if (!i || !i.resumen) return ['sin resumen del instalador'];
+  if (i.resumen.falla) p.push(`${i.resumen.falla} falla(s) de instalación`);
+  if (i.resumen.ausentes) p.push(`${i.resumen.ausentes} archivo(s) ausente(s)`);
+  if (i.faseOficial?.pendientes?.length) p.push(`unidades pendientes: ${i.faseOficial.pendientes.map(x => x.unidad).join(', ')}`);
+  if (i.residuoSchema !== 'OK') p.push(`residuo de schema.sql: ${i.residuoSchema}`);
+  for (const a of i.archivos ?? []) if (a.estado !== 'OK') p.push(`${a.archivo}: ${a.estado}`);
+  if (i.verificacion?.fkDeclaradasAusentes?.length) p.push(`FK declaradas ausentes: ${i.verificacion.fkDeclaradasAusentes.join(', ')}`);
+  if (!i.verificacion?.foreignKeyChecksActivo) p.push('foreign_key_checks inactivo');
+  if (!(i.tablas > 0) || !(i.verificacion?.disparadores > 0)) p.push('sin tablas o sin triggers');
+  return p;
+}
+
+/** Sella: verifica objetos obligatorios y registra la marca persistida (token, artefacto, identidad del servidor, huella de esquema). Una sola vez. */
+export async function sellar(cfg, artefacto, { log = console.log } = {}) {
+  if (!/^hom-[a-f0-9]{64}$/.test(artefacto ?? '')) throw new Bloqueo('--artefacto hom-<64 hex> es obligatorio (lo imprime pack-homologacion).');
+  const s = leerSecretos(cfg); if (!/^[a-f0-9]{64}$/.test(s.HOM_TOKEN ?? '')) throw new Bloqueo('HOM_TOKEN inválido en hom-secretos.env.');
+  await conIdentidad(cfg, 'sellar', async c => {
+    await c.query(`USE \`${HOM.db}\``);
+    const [t] = await c.query(`SHOW TABLES LIKE '${HOM.tablaMarca}'`); if (t.length) throw new Bloqueo('la base ya está sellada (no se vuelve a sellar).');
+    const [lab] = await c.query('SELECT COUNT(*) n FROM cont_motor_laboratorio'); if (!Number(lab[0].n)) throw new Bloqueo('falta la marca cont_motor_laboratorio (instalación incompleta).');
+    for (const tabla of ['usuarios', 'empresas', 'cont_asientos', 'cont_motor_laboratorio']) { const [r] = await c.query('SELECT COUNT(*) n FROM information_schema.TABLES WHERE TABLE_SCHEMA=? AND TABLE_NAME=?', [HOM.db, tabla]); if (!Number(r[0].n)) throw new Bloqueo(`falta el objeto obligatorio ${tabla}`); }
+    const [[trg]] = await c.query('SELECT COUNT(*) n FROM information_schema.TRIGGERS WHERE TRIGGER_SCHEMA=?', [HOM.db]); if (!Number(trg.n)) throw new Bloqueo('sin triggers de inmutabilidad');
+    const h = await huellaEsquema(async (q, p) => (await c.query(q, p ?? []))[0], HOM.db);
+    await c.query(`CREATE TABLE ${HOM.tablaMarca} (id TINYINT PRIMARY KEY, perfil VARCHAR(40) NOT NULL, token_sha256 CHAR(64) NOT NULL, artefacto_sha256 CHAR(64) NOT NULL, sintetico TINYINT NOT NULL, version_servidor VARCHAR(80) NOT NULL, puerto INT NOT NULL, datadir VARCHAR(255) NOT NULL, hostname VARCHAR(128) NOT NULL, huella_esquema CHAR(64) NOT NULL, tablas INT NOT NULL, creado_en DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP) ENGINE=InnoDB`);
+    const sha = x => crypto.createHash('sha256').update(x).digest('hex');
+    await c.query(`INSERT INTO ${HOM.tablaMarca} (id, perfil, token_sha256, artefacto_sha256, sintetico, version_servidor, puerto, datadir, hostname, huella_esquema, tablas) VALUES (1,?,?,?,1,?,?,?,?,?,?)`, [HOM.perfil, sha(s.HOM_TOKEN), sha(artefacto), c.servidor.version, c.servidor.puerto, c.servidor.datadir, c.servidor.hostname, h.huella, h.tablas]);
+    // la cuenta no puede alterar la marca (solo lectura): se revoca escritura sobre esa tabla concediendo todo lo demás a nivel de tabla no es posible con un GRANT de base; la protección es el trigger de solo lectura
+    await c.query(`CREATE TRIGGER hom_perfil_origen_nu BEFORE UPDATE ON ${HOM.tablaMarca} FOR EACH ROW SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='hom_perfil_origen es inmutable'`);
+    await c.query(`CREATE TRIGGER hom_perfil_origen_nd BEFORE DELETE ON ${HOM.tablaMarca} FOR EACH ROW SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='hom_perfil_origen es inmutable'`);
+    log(`  [OK]    base sellada: ${h.tablas} tablas, huella ${h.huella.slice(0, 16)}…, artefacto ${artefacto.slice(0, 12)}…`);
+  });
+}
+
+/** Usuario administrador sintético propio (contraseña aleatoria en HOM_SECRETOS). Solo en una base sellada; nunca modifica usuarios existentes. */
+export async function usuarios(cfg, { log = console.log } = {}) {
+  await conIdentidad(cfg, 'usuarios', async c => {
+    await c.query(`USE \`${HOM.db}\``);
+    const [m] = await c.query(`SELECT sintetico FROM ${HOM.tablaMarca} WHERE id=1`).catch(() => [[]]); if (!m.length || Number(m[0].sintetico) !== 1) throw new Bloqueo('la base no está sellada como sintética.');
+    const [ex] = await c.query("SELECT id FROM usuarios WHERE username='admin_hom' OR id=7090"); if (ex.length) throw new Bloqueo('admin_hom o el id 7090 ya existen: no se modifica nada.');
+    const clave = crypto.randomBytes(12).toString('base64url') + '9!', salt = crypto.randomBytes(32).toString('hex'), h = crypto.scryptSync(clave, salt, 64).toString('hex');   // mismo algoritmo que src/lib/password.ts
+    await c.query("INSERT INTO usuarios (id, username, nombre, password_hash, salt, rol_global, acceso_todas_empresas) VALUES (7090,'admin_hom','Administrador de homologación (sintético)',?,?,'Admin',1)", [h, salt]);
+    await c.query('INSERT IGNORE INTO usuario_empresa (empresa_id, usuario_id) SELECT id, 7090 FROM empresas');
+    const ruta = escribirSecreto(cfg, 'hom-usuarios.txt', `admin_hom / ${clave}\n`); log(`  [OK]    admin_hom creado; contraseña en ${ruta} (0600)`);
+  });
+}
+
+const bin = n => process.env.HOM_MARIADB_BIN ? path.join(process.env.HOM_MARIADB_BIN, n) : n;
+const cli = cfg => ['--no-defaults', '--protocol=tcp', '-h', cfg.host, '-P', String(cfg.puerto), `-u${cfg.adminUser}`];
+const entorno = cfg => ({ PATH: process.env.PATH, MYSQL_PWD: cfg.adminPassword });
+/** Respaldo lógico de hom_sintetico en HOM_SECRETOS (0600, fuera del paquete). Sin --force. */
+export async function respaldar(cfg, { log = console.log } = {}) {
+  await exigirIdentidad(cfg, 'respaldar').then(c => c.end());
+  const destino = path.join(cfg.secretos ?? '', `hom-respaldo-${Date.now()}.sql`); if (!cfg.secretos) throw new Bloqueo('HOM_SECRETOS es obligatoria.');
+  fs.mkdirSync(cfg.secretos, { recursive: true, mode: 0o700 }); const fd = fs.openSync(destino, 'w', 0o600);
+  const d = spawnSync(bin('mariadb-dump'), [...cli(cfg), '--single-transaction', '--routines', '--triggers', '--events', '--hex-blob', '--default-character-set=utf8mb4', HOM.db], { stdio: ['ignore', fd, 'pipe'], encoding: 'utf8', maxBuffer: 1 << 28, env: entorno(cfg) });
+  fs.closeSync(fd); if (d.status !== 0) throw new Bloqueo(`mariadb-dump falló: ${String(d.stderr).slice(0, 300)}`);
+  log(`  [OK]    respaldo ${path.basename(destino)} (${Math.round(fs.statSync(destino).size / 1024)} KB, sha256 ${crypto.createHash('sha256').update(fs.readFileSync(destino)).digest('hex').slice(0, 16)}…)`); return destino;
+}
+/** Restaura el último respaldo en una base DESECHABLE creada por esta corrida (hom_restore_<hex>), compara esquema y conteos y la elimina. NUNCA toca hom_sintetico. */
+export async function probarRestauracion(cfg, respaldo, { log = console.log } = {}) {
+  const tmp = `hom_restore_${crypto.randomBytes(8).toString('hex')}`;
+  if (!/^hom_restore_[a-f0-9]{16}$/.test(tmp)) throw new Bloqueo('nombre de base de restauración inválido');
+  const c = await exigirIdentidad(cfg, 'probar-restauracion');
+  try {
+    await c.query(`CREATE DATABASE \`${tmp}\` CHARACTER SET utf8mb4`);
+    const fi = fs.openSync(respaldo, 'r'); const m = spawnSync(bin('mariadb'), [...cli(cfg), '--default-character-set=utf8mb4', tmp], { stdio: [fi, 'ignore', 'pipe'], encoding: 'utf8', maxBuffer: 1 << 26, env: entorno(cfg) }); fs.closeSync(fi);
+    if (m.status !== 0) throw new Bloqueo(`la restauración falló: ${String(m.stderr).slice(0, 300)}`);
+    const q = async (s, p) => (await c.query(s, p ?? []))[0];
+    const a = await huellaEsquema(q, HOM.db), b = await huellaEsquema(q, tmp);
+    if (a.huella !== b.huella) throw new Bloqueo('la base restaurada tiene un esquema distinto');
+    const lista = (await q("SELECT TABLE_NAME t FROM information_schema.TABLES WHERE TABLE_SCHEMA=? AND TABLE_TYPE='BASE TABLE' AND TABLE_NAME NOT LIKE 'hom\\_%'", [HOM.db])).map(x => x.t);
+    for (const t of lista) { const [[x]] = await c.query(`SELECT COUNT(*) n FROM \`${HOM.db}\`.\`${t}\``); const [[y]] = await c.query(`SELECT COUNT(*) n FROM \`${tmp}\`.\`${t}\``); if (Number(x.n) !== Number(y.n)) throw new Bloqueo(`conteo distinto en ${t}: ${x.n} vs ${y.n}`); }
+    log(`  [OK]    restauración probada en ${tmp}: esquema idéntico (${b.tablas} tablas, ${b.triggers} triggers) y conteos iguales en ${lista.length} tablas`);
+  } finally { await c.query(`DROP DATABASE IF EXISTS \`${tmp}\``).catch(() => null); await c.end().catch(() => null); }   // solo la base creada por ESTA corrida, nombre estricto
+}
+
+async function main() {
+  const [cmd, ...resto] = process.argv.slice(2), cfg = cfgDeEntorno(), ai = resto.indexOf('--artefacto'), artefacto = ai >= 0 ? resto[ai + 1] : null;
+  const m = { preflight: async () => { const r = await preflight(cfg); if (r.fallas.length) process.exitCode = 1; }, preparar: () => preparar(cfg), instalar: () => instalar(cfg), sellar: () => sellar(cfg, artefacto), usuarios: () => usuarios(cfg), respaldar: () => respaldar(cfg), 'probar-restauracion': async () => probarRestauracion(cfg, await respaldar(cfg)) };
+  if (!m[cmd]) { console.error('Uso: homologacion-servidor.mjs <preflight|preparar|instalar|sellar|usuarios|respaldar|probar-restauracion> [--artefacto hom-<64hex>]'); process.exit(2); }
+  await m[cmd]();
+}
+if (process.argv[1] && path.resolve(process.argv[1]) === path.resolve(new URL(import.meta.url).pathname)) main().catch(e => { console.error(e.bloqueo ? `BLOQUEADO: ${e.message}` : e.stack); process.exit(1); });

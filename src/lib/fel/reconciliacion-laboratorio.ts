@@ -6,6 +6,7 @@
  *  - Historial por empresa (y entidad opcional). El programa guarda intervalo y lote; `ejecutarSiCorresponde` lo invoca un planificador externo.
  * Exige NODE_ENV≠production y FEL_ANULACION_SIMULADA=LABORATORIO (mismo contrato que la anulación simulada): el servicio recibido solo resuelve el proveedor MOCK.
  */
+import { produccionReal } from "@/lib/homologacion/estado";
 import type { RowDataPacket } from "mysql2";
 import { getPool } from "@/lib/db";
 import { resumenNumeracionFiscal } from "./numeracion";
@@ -16,7 +17,7 @@ export class ErrorReconciliacion extends Error { constructor(readonly codigo: st
 
 type Servicio = { reconciliarPendientes(actor: ActorFel, opc?: { limite?: number; entidadId?: number }): Promise<unknown> };
 export const ARRENDAMIENTO_SEGUNDOS = 600;
-const lab = () => { if (process.env.NODE_ENV === "production" || process.env.FEL_ANULACION_SIMULADA !== "LABORATORIO") throw new ErrorReconciliacion("NO_DISPONIBLE", "La reconciliación periódica solo existe en el entorno de laboratorio con proveedor simulado.", 503); };
+const lab = () => { if (produccionReal() || process.env.FEL_ANULACION_SIMULADA !== "LABORATORIO") throw new ErrorReconciliacion("NO_DISPONIBLE", "La reconciliación periódica solo existe en el entorno de laboratorio con proveedor simulado.", 503); };
 const lim = (v: unknown) => { const n = Number(v ?? 50); if (!Number.isSafeInteger(n) || n < 1 || n > 200) throw new ErrorReconciliacion("CAMPO_INVALIDO", "El lote debe estar entre 1 y 200 documentos.", 400); return n; };
 
 export async function ejecutarReconciliacionLab(servicio: Servicio, actor: ActorFel, opc: { modo?: "MANUAL" | "PROGRAMADA"; limite?: unknown; entidadId?: number | null } = {}) {

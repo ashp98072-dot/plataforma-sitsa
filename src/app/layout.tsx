@@ -1,6 +1,7 @@
 import type { Metadata } from "next";
 import "./globals.css";
 import { SessionInactivityGuard } from "@/components/session-inactivity-guard";
+import { HomologacionBanner } from "@/components/homologacion-banner";
 
 export const metadata: Metadata = {
   title: "Novalvion | Plataforma Corporativa",
@@ -28,6 +29,7 @@ export default function RootLayout({
         <script dangerouslySetInnerHTML={{ __html: themeBoot }} />
       </head>
       <body>
+        <HomologacionBanner />
         <SessionInactivityGuard />
         {children}
       </body>

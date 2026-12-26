@@ -15,11 +15,13 @@ import { SignJWT } from 'jose';
 if (process.env.CONS_NAV !== 'SI') throw Error('Solo con CONS_NAV=SI contra la base desechable del perfil de CI');
 assert.equal(process.env.GITHUB_ACTIONS, 'true', 'Solo dentro de GitHub Actions (perfil de CI)');
 const insumos = JSON.parse(fs.readFileSync(process.env.CONS_INSUMOS_ARCHIVO, 'utf8'));
-assert.equal(insumos.db, 'mil_ci_sintetico');
+// MIL-ACEL-HOSTINGER-02: `CONS_NEXT_MODO=homologacion` ejecuta el MISMO recorrido contra el ARTEFACTO de homologación en `next start` con NODE_ENV=production y el perfil «homologacion-servidor».
+const HOMOLOGACION = process.env.CONS_NEXT_MODO === 'homologacion';
+assert.equal(insumos.db, HOMOLOGACION ? 'hom_sintetico' : 'mil_ci_sintetico');
 const PORT = process.env.CONS_NAV_PORT || '3171', BASE = `http://127.0.0.1:${PORT}`, DBPORT = String(process.env.CONS_DB_PORT || '3407');
 const out = process.env.CONS_NAV_OUT || 'artifacts/consolidado-navegador'; fs.mkdirSync(out, { recursive: true });
 const secret = crypto.randomBytes(32).toString('hex');
-const root = await mysql.createConnection({ host: '127.0.0.1', port: Number(DBPORT), user: 'root', password: '', database: insumos.db, multipleStatements: true });
+const root = await mysql.createConnection({ host: '127.0.0.1', port: Number(DBPORT), user: HOMOLOGACION ? (process.env.HOM_ADMIN_USER || 'root') : 'root', password: HOMOLOGACION ? (process.env.HOM_ADMIN_PASSWORD ?? '') : '', database: insumos.db, multipleStatements: true });
 const qd = async (s, p = []) => (await root.query(s, p))[0];
 const { chromium } = await import(pathToFileURL(process.env.PLAYWRIGHT_MODULE).href);
 const result = { ok: false, grupo: process.env.CONS_GRUPO ?? 'todos', version: null, pruebas: [], capturas: [], montos: {}, http: [] };
@@ -58,12 +60,14 @@ try {
   }
   await qd("INSERT INTO usuario_modulo (usuario_id, empresa_id, modulo, puede_ver, puede_crear, puede_editar, puede_eliminar) SELECT 94, NULL, m.n, 1, 0, 1, 0 FROM (SELECT 'contabilidad' n UNION SELECT 'tes_autorizar') m WHERE NOT EXISTS (SELECT 1 FROM usuario_modulo u WHERE u.usuario_id=94 AND u.modulo=m.n)");
   await qd("UPDATE empresas SET modulos_json='[\"contabilidad\",\"facturacion\",\"compras\",\"reportes\",\"tms\"]' WHERE id IN (1,2)");
-  const env = { ...process.env, DB_HOST: '127.0.0.1', DB_PORT: DBPORT, DB_USER: 'mil_ci_app', DB_PASSWORD: '', DB_NAME: insumos.db, AUTH_SECRET: secret, NEXT_TELEMETRY_DISABLED: '1', CONS_NAV_RETENCION: 'SI', NODE_OPTIONS: `${process.env.NODE_OPTIONS ?? ''} --max-old-space-size=7168`.trim(),
-    MIL_LAB_PERFIL: 'ci-desechable', FEL_ANULACION_SIMULADA: 'LABORATORIO', MIL06_ESTADOS_LAB: 'si', MIL07_CXP_ANTICIPOS_LAB: 'si', MIL_CXC_COMPENSACIONES_LAB: 'si', MIL_CXC_CONTROL_CREDITO_LAB: 'si', MIL_CXC_CUOTAS_LAB: 'si', MIL_CXC_CHEQUES_LAB: 'si', MIL_CXC_NOTAS_CONTABLES_LAB: 'si', MIL04_LAB: 'aislado-3407', MIL04_DB: insumos.db, NOTAS_FISCALES_PUERTO: 'SIMULADO_LABORATORIO' };
+  const env = { ...process.env, DB_HOST: '127.0.0.1', DB_PORT: DBPORT, DB_USER: HOMOLOGACION ? 'hom_app' : 'mil_ci_app', DB_PASSWORD: HOMOLOGACION ? process.env.DB_PASSWORD : '', DB_NAME: insumos.db, AUTH_SECRET: secret, NEXT_TELEMETRY_DISABLED: '1', CONS_NAV_RETENCION: 'SI', NODE_OPTIONS: `${process.env.NODE_OPTIONS ?? ''} --max-old-space-size=7168`.trim(),
+    MIL_LAB_PERFIL: HOMOLOGACION ? 'homologacion-servidor' : 'ci-desechable', FEL_ANULACION_SIMULADA: 'LABORATORIO', MIL06_ESTADOS_LAB: 'si', MIL07_CXP_ANTICIPOS_LAB: 'si', MIL_CXC_COMPENSACIONES_LAB: 'si', MIL_CXC_CONTROL_CREDITO_LAB: 'si', MIL_CXC_CUOTAS_LAB: 'si', MIL_CXC_CHEQUES_LAB: 'si', MIL_CXC_NOTAS_CONTABLES_LAB: 'si', MIL04_LAB: 'aislado-3407', MIL04_DB: insumos.db, NOTAS_FISCALES_PUERTO: 'SIMULADO_LABORATORIO' };
   // Servidor: `CONS_NEXT_MODO=dev` (por defecto, next dev) o `compilado` (next start). HALLAZGO MIL-CONSOL-04: un build de producción hornea NODE_ENV=production en los bundles y la guarda de laboratorio (modoLaboratorioSintetico, que NO se modifica) rechaza los endpoints de laboratorio con «Laboratorio no disponible»; por eso el CI usa `dev` con calentamiento secuencial y reintentos. El modo compilado sirve solo para recorridos que no usan endpoints de laboratorio.
-  const compilado = (process.env.CONS_NEXT_MODO ?? 'dev') === 'compilado';
-  if (compilado) assert(fs.existsSync('.next/BUILD_ID'), 'CONS_NEXT_MODO=compilado exige haber compilado antes (.next/BUILD_ID)');
-  next = spawn(process.execPath, ['node_modules/next/dist/bin/next', compilado ? 'start' : 'dev', '--hostname', '127.0.0.1', '--port', PORT, ...(compilado ? [] : ['--webpack'])], { env: compilado ? { ...env, NODE_ENV: 'test' } : env, stdio: ['ignore', 'pipe', 'pipe'] });   // `next start` fuerza NODE_ENV=production y la guarda de laboratorio (modoLaboratorioSintetico) lo rechaza a propósito: este proceso de CI desechable declara NODE_ENV=test; la guarda NO se modifica
+  const compilado = HOMOLOGACION || (process.env.CONS_NEXT_MODO ?? 'dev') === 'compilado';
+  const dirNext = HOMOLOGACION ? path.resolve(process.env.CONS_NEXT_DIR) : process.cwd();   // homologación: carpeta del paquete extraído y compilado
+  if (HOMOLOGACION) { assert(process.env.CONS_NEXT_DIR && process.env.HOM_TOKEN && process.env.HOM_ARTEFACTO_ID && process.env.DB_PASSWORD, 'homologación exige CONS_NEXT_DIR, HOM_TOKEN, HOM_ARTEFACTO_ID y DB_PASSWORD'); env.NODE_ENV = 'production'; const PERMITIDAS = /^(PATH|HOME|TMPDIR|NODE_ENV|NODE_OPTIONS|NEXT_TELEMETRY_DISABLED|DB_HOST|DB_PORT|DB_USER|DB_PASSWORD|DB_NAME|AUTH_SECRET|CONS_NAV_RETENCION|MIL_LAB_PERFIL|FEL_ANULACION_SIMULADA|NOTAS_FISCALES_PUERTO|HOM_ARTEFACTO_ID|HOM_TOKEN|MIL06_ESTADOS_LAB|MIL04_LAB|MIL04_DB|MIL07_[A-Z_]+|MIL_CXC_[A-Z_]+)$/; for (const k of Object.keys(env)) if (!PERMITIDAS.test(k)) delete env[k]; }   // lista BLANCA: el servidor de homologación no hereda nada más del entorno de CI (ni GITHUB_ACTIONS/CI, que no existen en un servidor)
+  if (compilado) assert(fs.existsSync(path.join(dirNext, '.next/BUILD_ID')), 'CONS_NEXT_MODO=compilado exige haber compilado antes (.next/BUILD_ID)');
+  next = spawn(process.execPath, [path.join(dirNext, 'node_modules/next/dist/bin/next'), compilado ? 'start' : 'dev', '--hostname', '127.0.0.1', '--port', PORT, ...(compilado ? [] : ['--webpack'])], { cwd: dirNext, env: HOMOLOGACION ? env : compilado ? { ...env, NODE_ENV: 'test' } : env, stdio: ['ignore', 'pipe', 'pipe'] });   // `next start` fuerza NODE_ENV=production y la guarda de laboratorio (modoLaboratorioSintetico) lo rechaza a propósito: este proceso de CI desechable declara NODE_ENV=test; la guarda NO se modifica
   console.log(`Servidor Next: ${compilado ? 'compilado (next start)' : 'desarrollo (next dev)'}`);
   next.stdout.on('data', d => { nextLog += d; }); next.stderr.on('data', d => { nextLog += d; });
   let ready = false;

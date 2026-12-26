@@ -1,0 +1,225 @@
+name: MIL-ACEL Hostinger homologación
+# MIL-ACEL-HOSTINGER-02 — Perfil «homologacion-servidor»: MariaDB 11.8.9 exclusiva (127.0.0.1), base `hom_sintetico`, cuenta `hom_app`, artefacto de homologación compilado y
+# servido con `next start` (NODE_ENV=production). NO despliega nada, NO usa datos reales, FEL solo simulado.
+on:
+  push:
+    branches: ['claude/milenium-consolidacion-lab']
+  workflow_dispatch:
+permissions:
+  contents: read
+env:
+  MARIADB_IMAGE: mirror.gcr.io/library/mariadb:11.8.9@sha256:e1d5495f445654134f226f55a41ce0da227116f6f27f283101f405c794d841fc
+jobs:
+  paquetes-y-pruebas-negativas:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4.2.2
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4.4.0
+        with:
+          node-version: '22'
+          cache: npm
+      - run: npm ci --no-audit --no-fund
+      - name: Pruebas negativas (perfil, aislamiento, salida externa, empaquetado, instalador)
+        run: npx vitest run src/lib/homologacion src/lib/hostinger
+      - name: Paquete productivo y paquete de homologación (ambos verificados)
+        run: |
+          npm run pack:hostinger
+          node scripts/hostinger/verificar-paquete.mjs dist-hostinger/plataforma-sitsa.zip
+          node scripts/hostinger/pack-homologacion.mjs dist-hostinger/homologacion-servidor.zip
+          node scripts/hostinger/verificar-paquete.mjs dist-hostinger/homologacion-servidor.zip --homologacion
+      - name: El verificador productivo RECHAZA el artefacto de homologación (y viceversa)
+        run: |
+          ! node scripts/hostinger/verificar-paquete.mjs dist-hostinger/homologacion-servidor.zip
+          ! node scripts/hostinger/verificar-paquete.mjs dist-hostinger/plataforma-sitsa.zip --homologacion
+      - name: Ningún secreto de homologación en ningún ZIP
+        run: |
+          for z in plataforma-sitsa homologacion-servidor; do
+            mkdir -p "$RUNNER_TEMP/$z" && unzip -q -o "dist-hostinger/$z.zip" -d "$RUNNER_TEMP/$z"
+            ! grep -rEl 'HOM_TOKEN\s*[=:]\s*["'"'"']?[a-f0-9]{64}' "$RUNNER_TEMP/$z" || { echo "TOKEN EN $z"; exit 1; }
+            ! find "$RUNNER_TEMP/$z" \( -name 'hom-secretos*' -o -name 'hom-usuarios*' -o -name 'hom-respaldo*' -o -name '.env*' \) | grep .
+          done
+          grep -q 'ARTEFACTO_HOMOLOGACION: string | null = null;' "$RUNNER_TEMP/plataforma-sitsa/src/lib/homologacion/artefacto.ts"
+          ! grep -rEl 'hom-[a-f0-9]{64}' "$RUNNER_TEMP/plataforma-sitsa" || { echo 'ID DE ARTEFACTO EN PRODUCTIVO'; exit 1; }
+
+  recorridos-produccion:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 75
+    strategy:
+      fail-fast: false
+      matrix:
+        grupo: [contab, tesoreria, facturacion, cxp, consol11, cierre11]
+    env:
+      HOM_DB_PORT: '3418'
+      HOM_DATADIR: /var/lib/mysql/
+      HOM_SECRETOS: ${{ github.workspace }}/../hom-secretos
+      HOM_MARIADB_BIN: /usr/bin
+    steps:
+      - uses: actions/checkout@v4.2.2
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4.4.0
+        with:
+          node-version: '22'
+          cache: npm
+      - run: npm ci --no-audit --no-fund
+      - name: Playwright fuera del repositorio
+        run: |
+          mkdir -p "$RUNNER_TEMP/pw" && cd "$RUNNER_TEMP/pw"
+          npm init -y >/dev/null && npm install --no-audit --no-fund --ignore-scripts playwright
+      - name: Cliente MariaDB (respaldo/restauración)
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq mariadb-client >/dev/null
+      - name: MariaDB 11.8.9 exclusiva (red del host, solo 127.0.0.1)
+        run: |
+          docker run -d --name hommdb --network host -e MARIADB_ALLOW_EMPTY_ROOT_PASSWORD=1 -e MARIADB_ROOT_HOST='%' "$MARIADB_IMAGE" --bind-address=127.0.0.1 --port=3418 >/dev/null
+          for i in $(seq 1 60); do docker exec hommdb healthcheck.sh --connect --innodb_initialized >/dev/null 2>&1 && break; sleep 2; done
+          mariadb --no-defaults -h127.0.0.1 -P3418 -uroot -e "SELECT VERSION(), @@bind_address, @@port, @@datadir"
+      - name: Artefacto de homologación (ZIP verificado) y compilación en producción desde el ZIP
+        run: |
+          node scripts/hostinger/pack-homologacion.mjs "$RUNNER_TEMP/hom.zip" | tee "$RUNNER_TEMP/pack.out"
+          echo "HOM_ARTEFACTO_ID=$(cat "$RUNNER_TEMP/hom.zip.id")" >> "$GITHUB_ENV"
+          mkdir -p "$RUNNER_TEMP/hom" && cd "$RUNNER_TEMP/hom" && unzip -q "$RUNNER_TEMP/hom.zip"
+          npm ci --no-audit --no-fund
+          NODE_ENV=production NODE_OPTIONS=--max-old-space-size=4096 npm run build > "$RUNNER_TEMP/build.log" 2>&1 || { tail -40 "$RUNNER_TEMP/build.log"; exit 1; }
+          test -f .next/BUILD_ID
+      - name: Instalador de homologación — preflight y preparación (identidad ANTES de escribir)
+        run: |
+          node scripts/hostinger/homologacion-servidor.mjs preflight
+          node scripts/hostinger/homologacion-servidor.mjs preparar
+          ! node scripts/hostinger/homologacion-servidor.mjs preparar   # no se recrea ni se sobrescribe nada existente
+      - name: Siembra sintética (arnés de recorridos reales contra hom_sintetico con la cuenta hom_app)
+        run: |
+          set -a; . "$HOM_SECRETOS/hom-secretos.env"; set +a
+          mkdir -p "$RUNNER_TEMP/consolidado-navegador"
+          CONS_E2E=SI CONS_DB_PORT=3418 CONS_DB_NOMBRE=hom_sintetico CONS_DB_USUARIO=hom_app CONS_DB_PASSWORD="$DB_PASSWORD" HOM_INSTALADOR=si CONS_CONSERVAR=SI CONS_EXIGIR_11_8_9=SI \
+            CONS_INSUMOS_ARCHIVO="$RUNNER_TEMP/consolidado-navegador/insumos.json" npx vitest run src/lib/contabilidad/consolidacion/recorridos-consolidados.db.test.ts --no-file-parallelism
+      - name: Sellado, usuarios sintéticos y reintento rechazado
+        run: |
+          node scripts/hostinger/homologacion-servidor.mjs sellar --artefacto "$HOM_ARTEFACTO_ID"
+          node scripts/hostinger/homologacion-servidor.mjs usuarios
+          ! node scripts/hostinger/homologacion-servidor.mjs sellar --artefacto "$HOM_ARTEFACTO_ID"
+          ! node scripts/hostinger/homologacion-servidor.mjs usuarios
+      - if: matrix.grupo == 'contab'
+        name: Cierre fail-closed — artefacto de homologación con token alterado NO arranca
+        run: |
+          set -a; . "$HOM_SECRETOS/hom-secretos.env"; set +a
+          NEXT_DIR="$RUNNER_TEMP/hom" CONS_NAV_PORT=3191 node scripts/ci/hostinger/verificar-cierre-laboratorio.mjs hom-fallo
+        env:
+          DB_PORT: '3418'
+      - if: matrix.grupo == 'contab'
+        name: Artefacto de homologación — perfil verificado, banner y laboratorio abierto solo aquí
+        run: |
+          set -a; . "$HOM_SECRETOS/hom-secretos.env"; set +a
+          NEXT_DIR="$RUNNER_TEMP/hom" CONS_NAV_PORT=3192 node scripts/ci/hostinger/verificar-cierre-laboratorio.mjs homologacion
+        env:
+          DB_PORT: '3418'
+      - name: Recorrido de navegador contra el artefacto en next start (NODE_ENV=production, perfil homologacion-servidor)
+        env:
+          CONS_NAV: 'SI'
+          CONS_GRUPO: ${{ matrix.grupo }}
+          CONS_NEXT_MODO: homologacion
+          CONS_NEXT_DIR: ${{ runner.temp }}/hom
+          CONS_NAV_OUT: ${{ runner.temp }}/consolidado-navegador
+          CONS_DB_PORT: '3418'
+          CONS_INSUMOS_ARCHIVO: ${{ runner.temp }}/consolidado-navegador/insumos.json
+          CHROME_BIN: /usr/bin/google-chrome
+        run: |
+          set -a; . "$HOM_SECRETOS/hom-secretos.env"; set +a
+          export PLAYWRIGHT_MODULE="$RUNNER_TEMP/pw/node_modules/playwright/index.mjs"
+          node scripts/ci/integracion/consolidado-navegador.mjs
+      - uses: actions/upload-artifact@v4.6.2
+        if: always()
+        with:
+          name: homologacion-navegador-${{ matrix.grupo }}
+          path: ${{ runner.temp }}/consolidado-navegador
+          if-no-files-found: warn
+
+  produccion-cierra-laboratorio:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    env:
+      HOM_DB_PORT: '3418'
+      HOM_DATADIR: /var/lib/mysql/
+      HOM_SECRETOS: ${{ github.workspace }}/../hom-secretos
+    steps:
+      - uses: actions/checkout@v4.2.2
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4.4.0
+        with:
+          node-version: '22'
+          cache: npm
+      - run: npm ci --no-audit --no-fund
+      - name: MariaDB 11.8.9 exclusiva
+        run: |
+          docker run -d --name hommdb --network host -e MARIADB_ALLOW_EMPTY_ROOT_PASSWORD=1 -e MARIADB_ROOT_HOST='%' "$MARIADB_IMAGE" --bind-address=127.0.0.1 --port=3418 >/dev/null
+          for i in $(seq 1 60); do docker exec hommdb healthcheck.sh --connect --innodb_initialized >/dev/null 2>&1 && break; sleep 2; done
+      - name: Base de homologación sembrada y sellada con el id de un artefacto de homologación
+        run: |
+          node scripts/hostinger/pack-homologacion.mjs "$RUNNER_TEMP/hom.zip" > /dev/null
+          echo "HOM_ARTEFACTO_ID=$(cat "$RUNNER_TEMP/hom.zip.id")" >> "$GITHUB_ENV"
+          node scripts/hostinger/homologacion-servidor.mjs preparar
+          set -a; . "$HOM_SECRETOS/hom-secretos.env"; set +a
+          CONS_E2E=SI CONS_DB_PORT=3418 CONS_DB_NOMBRE=hom_sintetico CONS_DB_USUARIO=hom_app CONS_DB_PASSWORD="$DB_PASSWORD" HOM_INSTALADOR=si CONS_CONSERVAR=SI CONS_EXIGIR_11_8_9=SI \
+            CONS_INSUMOS_ARCHIVO="$RUNNER_TEMP/insumos.json" npx vitest run src/lib/contabilidad/consolidacion/recorridos-consolidados.db.test.ts --no-file-parallelism
+          node scripts/hostinger/homologacion-servidor.mjs sellar --artefacto "$(cat "$RUNNER_TEMP/hom.zip.id")"
+          node scripts/hostinger/homologacion-servidor.mjs usuarios
+      - name: Paquete PRODUCTIVO compilado desde su ZIP
+        run: |
+          npm run pack:hostinger
+          mkdir -p "$RUNNER_TEMP/prod" && cd "$RUNNER_TEMP/prod" && unzip -q "$GITHUB_WORKSPACE/dist-hostinger/plataforma-sitsa.zip"
+          npm ci --no-audit --no-fund
+          NODE_ENV=production NODE_OPTIONS=--max-old-space-size=4096 npm run build > "$RUNNER_TEMP/build.log" 2>&1 || { tail -40 "$RUNNER_TEMP/build.log"; exit 1; }
+      - name: Productivo + TODO el entorno de homologación + base sellada + ADMIN autenticado ⇒ laboratorio CERRADO
+        run: |
+          set -a; . "$HOM_SECRETOS/hom-secretos.env"; set +a
+          DB_PORT=3418 NEXT_DIR="$RUNNER_TEMP/prod" CONS_NAV_PORT=3193 node scripts/ci/hostinger/verificar-cierre-laboratorio.mjs productivo
+
+  instalador-servidor:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      HOM_DB_PORT: '3418'
+      HOM_DATADIR: /var/lib/mysql/
+      HOM_SECRETOS: ${{ github.workspace }}/../hom-secretos
+      HOM_MARIADB_BIN: /usr/bin
+    steps:
+      - uses: actions/checkout@v4.2.2
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4.4.0
+        with:
+          node-version: '22'
+          cache: npm
+      - run: npm ci --no-audit --no-fund
+      - run: sudo apt-get update -qq && sudo apt-get install -y -qq mariadb-client >/dev/null
+      - name: Identidad errónea ⇒ se rechaza ANTES de escribir (MariaDB 10.11, otro puerto)
+        run: |
+          docker run -d --name viejo --network host -e MARIADB_ALLOW_EMPTY_ROOT_PASSWORD=1 mirror.gcr.io/library/mariadb:10.11 --bind-address=127.0.0.1 --port=3419 >/dev/null
+          for i in $(seq 1 60); do docker exec viejo healthcheck.sh --connect --innodb_initialized >/dev/null 2>&1 && break; sleep 2; done
+          ! HOM_DB_PORT=3419 node scripts/hostinger/homologacion-servidor.mjs preparar
+          test "$(mariadb --no-defaults -h127.0.0.1 -P3419 -uroot -N -e "SELECT COUNT(*) FROM information_schema.SCHEMATA WHERE SCHEMA_NAME='hom_sintetico'")" = 0
+      - name: MariaDB 11.8.9 exclusiva
+        run: |
+          docker run -d --name hommdb --network host -e MARIADB_ALLOW_EMPTY_ROOT_PASSWORD=1 -e MARIADB_ROOT_HOST='%' "$MARIADB_IMAGE" --bind-address=127.0.0.1 --port=3418 >/dev/null
+          for i in $(seq 1 60); do docker exec hommdb healthcheck.sh --connect --innodb_initialized >/dev/null 2>&1 && break; sleep 2; done
+      - name: preparar → instalar (estricto, instalador consolidado) → sellar → usuarios
+        run: |
+          node scripts/hostinger/homologacion-servidor.mjs preflight
+          node scripts/hostinger/homologacion-servidor.mjs preparar
+          node scripts/hostinger/homologacion-servidor.mjs instalar
+          node scripts/hostinger/homologacion-servidor.mjs sellar --artefacto "hom-$(printf 'b%.0s' $(seq 64))"
+          node scripts/hostinger/homologacion-servidor.mjs usuarios
+      - name: Reinstalar sobre una base poblada y re-sellar se RECHAZAN
+        run: |
+          ! node scripts/hostinger/homologacion-servidor.mjs instalar
+          ! node scripts/hostinger/homologacion-servidor.mjs sellar --artefacto "hom-$(printf 'b%.0s' $(seq 64))"
+      - name: Respaldo y restauración en base desechable (esquema idéntico, mismos conteos)
+        run: node scripts/hostinger/homologacion-servidor.mjs probar-restauracion
+      - name: Solo hom_sintetico y hom_app quedan; ninguna base de restauración residual
+        run: |
+          test "$(mariadb --no-defaults -h127.0.0.1 -P3418 -uroot -N -e "SELECT COUNT(*) FROM information_schema.SCHEMATA WHERE SCHEMA_NAME LIKE 'hom\\_restore\\_%'")" = 0
+          set -a; . "$HOM_SECRETOS/hom-secretos.env"; set +a
+          test "$(mariadb --no-defaults -h127.0.0.1 -P3418 -uhom_app -p"$DB_PASSWORD" -N -e "SHOW DATABASES" | grep -v information_schema | tr '\n' ' ')" = "hom_sintetico "

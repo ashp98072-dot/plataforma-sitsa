@@ -16,7 +16,7 @@ const PRUEBA = /\.(test|spec)\.(ts|tsx|mts|mjs|js)$/;
 const SEGMENTOS_PROHIBIDOS = new Set(['.lab-homologacion', 'artifacts', 'C:', '__pycache__', '.git', '.github', '.claude', 'node_modules', '.next', 'dist-hostinger', 'uploads', 'coverage', '.builds', '.vscode', '.idea', '.vercel']);
 /** Carpetas de documentación/evidencias/infraestructura: prohibidas fuera del código fuente (src/ y scripts/ tienen carpetas legítimas con esos nombres, p. ej. rutas «evidencias»). */
 const SEGMENTOS_FUERA_DE_CODIGO = new Set(['docs', 'infra', 'ci', 'lab', 'evidence', 'evidencias', 'logs']);
-const NOMBRES_PROHIBIDOS = new Set(['usuarios.txt', 'auth.secret', 'base-sintetica.sql', 'base-temporal.txt', 'insumos.json', 'sembrado.log', 'next.log', 'next.pid', '.npmrc', '.netrc', '.htpasswd', 'id_rsa', 'id_ed25519', 'credentials.json', 'service-account.json']);
+const NOMBRES_PROHIBIDOS = new Set(['hom-secretos.env', 'hom-usuarios.txt', 'hom-token.txt', 'usuarios.txt', 'auth.secret', 'base-sintetica.sql', 'base-temporal.txt', 'insumos.json', 'sembrado.log', 'next.log', 'next.pid', '.npmrc', '.netrc', '.htpasswd', 'id_rsa', 'id_ed25519', 'credentials.json', 'service-account.json']);
 const EXTENSIONES_PROHIBIDAS = /\.(log|pid|pem|key|pfx|p12|jks|keystore|bak|dump|sqlite|sqlite3|db|zip|tar|gz|tgz|7z|rar|swp|orig|rej)$/i;
 const TEXTO = /\.(ts|tsx|mts|js|mjs|cjs|json|txt|md|sql|yml|yaml|conf|sh|ps1|css|html|example|env|ini|cfg|toml)$|^[^.]+$/i;
 const MAX_ESCANEO = 4 * 1024 * 1024;
@@ -27,6 +27,8 @@ const REGLAS_CONTENIDO = [
   ['token de GitHub', t => /\b(?:gh[pousr]_[A-Za-z0-9]{30,}|github_pat_[A-Za-z0-9_]{30,})\b/.test(t)],
   ['credencial de AWS', t => /\bAKIA[0-9A-Z]{16}\b/.test(t)],
   ['secreto asignado en formato de archivo de entorno', t => /^\s*(?:export\s+)?(?:DB_PASSWORD|AUTH_SECRET|PORTAL_CREDENTIALS_KEY|SMTP_PASSWORD|MAIL_PASSWORD|FEL_[A-Z0-9_]*(?:CLAVE|PASSWORD|LLAVE|TOKEN|SECRET)|LAB_DB_PASSWORD|LAB_DB_ROOT_PASSWORD)\s*=\s*(?!tu_|secreto|cambia|changeme|xxx|<|\.\.\.|\s*$|["']?\s*["']?\s*$)[^\s#]{8,}/im.test(t)],
+  // MIL-ACEL-HOSTINGER-02: el token de homologación (64 hex) o una contraseña de hom_app jamás viajan en ningún paquete.
+  ['token o contraseña del perfil de homologación', t => /\bHOM_TOKEN\s*[=:]\s*["']?[a-f0-9]{64}\b/i.test(t) || /\bhom_app\b[^\n]{0,40}(?:IDENTIFIED BY|password|contraseña)\s*[:=]?\s*["'][^"']{6,}["']/i.test(t)],
 ];
 /** Un archivo .sql solo viaja dentro de `sql/` y nunca si parece un volcado de datos. */
 const MARCAS_VOLCADO = /^-- (?:MariaDB|MySQL) dump|^-- Dump completed|^\/\*M?!999999\\- enable the sandbox mode \*\//m;
@@ -96,22 +98,97 @@ export function verificarArchivos(rutas, leer) {
 export const leerDe = raiz => ruta => { try { return readFileSync(join(raiz, ruta)); } catch { return null; } };
 
 /** Copia el plan a `stage` verificando ANTES: si hay violaciones lanza y no copia nada. Devuelve la lista copiada. */
+/** Enlaces simbólicos dentro de lo que entraría al paquete: el empaquetado NO los omite en silencio, los rechaza. */
+export function enlacesEnPlan(raiz) {
+  const o = [];
+  const rec = rel => { const st = lstatSync(join(raiz, rel)); if (st.isSymbolicLink()) o.push(rel); else if (st.isDirectory()) for (const n of readdirSync(join(raiz, rel)).sort()) rec(`${rel}/${n}`); };
+  for (const e of RAIZ_PERMITIDA) if (existsSync(join(raiz, e))) rec(e);
+  return o;
+}
 export function prepararStage(raiz, stage) {
+  const enl = enlacesEnPlan(raiz);
+  if (enl.length) { const e = new Error(`Paquete RECHAZADO: enlaces simbólicos en el origen\n` + enl.map(x => `  - ${x}: enlace simbólico`).join('\n')); e.violaciones = enl.map(ruta => ({ ruta, regla: 'enlace simbólico' })); throw e; }
   const plan = planDelPaquete(raiz);
   const viol = verificarArchivos(plan, leerDe(raiz));
   if (viol.length) { const e = new Error(`Paquete RECHAZADO: ${viol.length} violación(es)\n` + viol.map(x => `  - ${x.ruta}: ${x.regla}`).join('\n')); e.violaciones = viol; throw e; }
   for (const f of plan) { const d = join(stage, f); mkdirSync(dirname(d), { recursive: true }); cpSync(join(raiz, f), d); }
   return plan;
 }
-export const lista = raiz => { const o = []; recorrer(resolve(raiz), '', o); return o.map(aPosix); };
+export const lista = raiz => { const o = []; recorrer(resolve(raiz), "", o); return o.map(aPosix); };
 
-/** Verifica el contenido REAL de un ZIP: lo extrae en una carpeta temporal y aplica las mismas reglas al contenido extraído. */
-export function verificarZip(zipPath) {
+/** Extensiones binarias legítimas de `public/` (imágenes y fuentes): las únicas que pueden superar el tamaño escaneable. */
+const BINARIOS_PUBLICOS = /\.(png|jpe?g|gif|webp|avif|ico|svg|woff2?|ttf|otf|pdf)$/i;
+const RE_ARTEFACTO_NULO = /export const ARTEFACTO_HOMOLOGACION: string \| null = null;/;
+const RE_ARTEFACTO_ID = /export const ARTEFACTO_HOMOLOGACION: string \| null = "hom-[a-f0-9]{64}";/;
+
+/** Recorre SIN seguir enlaces: devuelve archivos, enlaces simbólicos y otros tipos especiales. */
+function inspeccionarArbol(raiz) {
+  const archivos = [], enlaces = [], especiales = [];
+  const rec = rel => {
+    const abs = rel ? join(raiz, rel) : raiz, st = lstatSync(abs);
+    if (st.isSymbolicLink()) { enlaces.push(rel); return; }
+    if (st.isDirectory()) { for (const n of readdirSync(abs).sort()) rec(rel ? `${rel}/${n}` : n); return; }
+    if (st.isFile()) { archivos.push({ ruta: rel, bytes: st.size }); return; }
+    especiales.push(rel);
+  };
+  rec('');
+  return { archivos, enlaces, especiales };
+}
+
+/**
+ * Verificación COMPLETA de un conjunto de archivos ya extraído (MIL-ACEL-HOSTINGER-02, P0-D):
+ *  - lista permitida cerrada: entradas de la raíz, scripts (base + clausura calculada desde `src`) y ausencia de pruebas;
+ *  - ningún enlace simbólico ni archivo especial; ninguna ruta absoluta o con «..»;
+ *  - ningún archivo que el escáner no pueda inspeccionar (más de 4 MB o binario) fuera de los binarios de `public/`;
+ *  - las reglas de denegación y de contenido de siempre;
+ *  - perfil «productivo»: el artefacto de homologación DEBE ser null; perfil «homologacion»: DEBE llevar un identificador.
+ */
+export function verificarArbol(raiz, { perfil = 'productivo' } = {}) {
+  const v = [], viol = (ruta, regla) => v.push({ ruta, regla });
+  const { archivos, enlaces, especiales } = inspeccionarArbol(raiz);
+  for (const e of enlaces) viol(e, 'enlace simbólico');
+  for (const e of especiales) viol(e, 'archivo especial (no regular)');
+  const rutas = archivos.map(a => a.ruta);
+  const permitidasRaiz = new Set([...RAIZ_PERMITIDA, 'scripts', 'HOSTINGER-ENV.txt', ...(perfil === 'homologacion' ? ['HOMOLOGACION-ENV.txt'] : [])]);
+  for (const r of rutas) {
+    if (r.startsWith('/') || /^[A-Za-z]:/.test(r) || r.split('/').includes('..') || r.includes('\\') || r.includes('\0')) viol(r, 'ruta absoluta, con «..» o con caracteres no admitidos');
+    const primero = r.split('/')[0];
+    if (!permitidasRaiz.has(primero)) viol(r, `entrada de la raíz fuera de la lista permitida («${primero}»)`);
+  }
+  const src = rutas.filter(r => r.startsWith('src/'));
+  const esperadosScripts = new Set(clausuraDeScripts(raiz, src));
+  for (const r of rutas.filter(x => x.startsWith('scripts/'))) if (!esperadosScripts.has(r)) viol(r, 'script fuera de la lista permitida (base + clausura de src)');
+  for (const f of esperadosScripts) if (!rutas.includes(f)) viol(f, 'script requerido por el paquete y ausente');
+  for (const { ruta, bytes } of archivos) {
+    if (bytes > MAX_ESCANEO && !(/^(?:public|src)\//.test(ruta) && BINARIOS_PUBLICOS.test(ruta))) viol(ruta, `archivo de ${Math.round(bytes / 1048576)} MB que el escáner no puede inspeccionar`);
+    else if (!esTexto(ruta) && !(/^(?:public|src)\//.test(ruta) && BINARIOS_PUBLICOS.test(ruta)) && !/^public\//.test(ruta)) viol(ruta, 'archivo no textual no reconocido (no inspeccionable)');
+  }
+  for (const x of verificarArchivos(rutas, leerDe(raiz))) viol(x.ruta, x.regla);
+  const art = leerDe(raiz)('src/lib/homologacion/artefacto.ts');
+  const textoArt = art ? art.toString('utf8') : '';
+  if (perfil === 'productivo' && !RE_ARTEFACTO_NULO.test(textoArt)) viol('src/lib/homologacion/artefacto.ts', 'el paquete productivo debe llevar ARTEFACTO_HOMOLOGACION = null');
+  if (perfil === 'homologacion' && !RE_ARTEFACTO_ID.test(textoArt)) viol('src/lib/homologacion/artefacto.ts', 'el paquete de homologación debe llevar un identificador de artefacto válido');
+  if (perfil === 'productivo') for (const r of rutas) if (r !== 'src/lib/homologacion/artefacto.ts' && /\bhom-[a-f0-9]{64}\b/.test((leerDe(raiz)(r) ?? Buffer.alloc(0)).subarray(0, MAX_ESCANEO).toString('latin1'))) viol(r, 'identificador de artefacto de homologación en un paquete productivo');
+  return { archivos: rutas.length, violaciones: v };
+}
+
+/** Verifica el contenido REAL de un ZIP: lista las entradas ANTES de extraer (rutas peligrosas, enlaces), extrae y verifica el árbol completo. */
+export function verificarZip(zipPath, opciones = {}) {
   const tmp = mkdtempSync(join(tmpdir(), 'sitsa-verif-'));
+  const previas = [];
   try {
+    if (process.platform !== 'win32') {
+      const z = execFileSync('unzip', ['-Z', zipPath], { encoding: 'utf8', maxBuffer: 1 << 28 });
+      for (const l of z.split('\n')) {
+        const m = /^(\S{10})\s+\S+\s+\S+\s+\d+\s+\S+\s+\S+\s+\S+\s+\S+\s+(.+)$/.exec(l); if (!m) continue;
+        const [, modo, nombre] = m;
+        if (modo.startsWith('l')) previas.push({ ruta: nombre, regla: 'enlace simbólico en el ZIP' });
+        if (nombre.startsWith('/') || nombre.split('/').includes('..') || /^[A-Za-z]:/.test(nombre)) previas.push({ ruta: nombre, regla: 'ruta absoluta o con «..» en el ZIP' });
+      }
+    }
+    if (previas.length) return { archivos: 0, violaciones: previas };   // no se extrae un ZIP con rutas peligrosas
     if (process.platform === 'win32') execFileSync('tar', ['-xf', zipPath, '-C', tmp], { stdio: 'ignore' });
     else execFileSync('unzip', ['-q', '-o', zipPath, '-d', tmp], { stdio: 'ignore' });
-    const rutas = lista(tmp);
-    return { archivos: rutas.length, violaciones: verificarArchivos(rutas, leerDe(tmp)) };
+    return verificarArbol(tmp, opciones);
   } finally { rmSync(tmp, { recursive: true, force: true }); }
 }

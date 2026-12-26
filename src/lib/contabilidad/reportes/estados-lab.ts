@@ -1,4 +1,5 @@
 import { modoLaboratorioSintetico } from '@/lib/contabilidad/reportes/modo-laboratorio';
+import { homologacionActiva, HOM } from '@/lib/homologacion/estado';
 import type { PoolConnection, RowDataPacket } from 'mysql2/promise';
 import { getPool } from '@/lib/db';
 import { registrarAuditoriaTx } from '@/lib/auditoria';
@@ -92,6 +93,22 @@ async function exigirPerfilWindows(c: ConsultaLab) {
   if (r?.db !== 'mil06_sintetico' || String(r.datadir).replaceAll('\\','/').replace(/\/$/,'').toLowerCase() !== 'd:/desarrollo/novalvion/milenium-laboratorio/datos-sinteticos' || r.binding !== '127.0.0.1' || Number(r.port) !== 3407 || !String(r.version).startsWith('11.8.9-MariaDB')) throw RECHAZO_LAB();
 }
 /**
+ * Perfil «homologacion-servidor» (MIL-ACEL-HOSTINGER-02). INDEPENDIENTE de los tres anteriores (no relaja ninguno): exige que el proceso haya superado la verificación
+ * completa (artefacto horneado + entorno + marca/identidad/esquema en la base; ver src/lib/homologacion/verificar.ts) y, en CADA uso, que la conexión real
+ * sea hom_sintetico/hom_app y lleve la marca persistida de procedencia sintética y la del motor de laboratorio.
+ */
+async function exigirPerfilHomologacion(c: ConsultaLab) {
+  if (!homologacionActiva() || process.env.NODE_ENV !== 'production' || process.env.MIL_LAB_PERFIL !== HOM.perfil) throw RECHAZO_LAB();
+  try {
+    const [rows] = await c.query<RowDataPacket[]>('SELECT DATABASE() db, VERSION() version, CURRENT_USER() usuario');
+    const r = rows[0];
+    if (r?.db !== HOM.db || !String(r.version).startsWith(`${HOM.versionMariaDb}-MariaDB`) || !String(r.usuario).startsWith(`${HOM.usuario}@`)) throw new Error('identidad');
+    const [m] = await c.query<RowDataPacket[]>(`SELECT sintetico FROM ${HOM.tablaMarca} WHERE id=1`);
+    const [l] = await c.query<RowDataPacket[]>('SELECT id FROM cont_motor_laboratorio WHERE id=1');
+    if (m.length !== 1 || Number(m[0].sintetico) !== 1 || l.length !== 1) throw new Error('marca');
+  } catch { throw RECHAZO_LAB(); }
+}
+/**
  * Guarda de laboratorio con TRES perfiles EXCLUYENTES (MIL-CONSOL-01 B). El perfil se elige por una declaración EXPLÍCITA y cada uno exige TODAS sus comprobaciones originales;
  * no existe un OR de condiciones: con ambas declaraciones, con un valor desconocido, o con identidades de otro perfil, se rechaza.
  *  - MIL06_PERFIL_LAB=github-actions-linux  → perfil Codex.      - MIL_LAB_PERFIL=ci-desechable → perfil Claude.      - ninguna declaración → perfil Windows (mil06_app/mil06_sintetico).
@@ -101,6 +118,7 @@ export async function exigirLab(c: ConsultaLab) {
   const codex = process.env.MIL06_PERFIL_LAB ?? '', claude = process.env.MIL_LAB_PERFIL ?? '';
   if (codex !== '' && claude !== '') throw RECHAZO_LAB();                                  // declaraciones mezcladas
   if (codex !== '') { if (codex !== 'github-actions-linux') throw RECHAZO_LAB(); return exigirPerfilCodex(c); }
+  if (claude === HOM.perfil) return exigirPerfilHomologacion(c);
   if (claude === PERFIL_REP_SEM_INTEGRADO) return exigirPerfilRepSemIntegrado(c);
   if (claude !== '') { if (claude !== 'ci-desechable') throw RECHAZO_LAB(); return exigirPerfilClaude(c); }
   return exigirPerfilWindows(c);

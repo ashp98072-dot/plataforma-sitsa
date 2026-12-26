@@ -206,7 +206,7 @@ describe.skipIf(!habilitado)("MIL-CONSOL-01 E: recorridos de negocio sobre el es
     // Recepción REAL (escritor de laboratorio con idempotencia y auditoría)
     // Con la guarda REAL del perfil de CI (BD mil_ci_sintetico) el escritor de recepción —que exige su propio perfil mil04_lab_<hex>— no es alcanzable:
     // ese escritor queda acreditado en la pasada del job instalacion-consolidada; aquí solo se siembra el evento para continuar el recorrido.
-    const rec = process.env.CONS_GUARDA_REAL === "SI"
+    const rec = (process.env.CONS_GUARDA_REAL === "SI" || process.env.CONS_DB_NOMBRE === "hom_sintetico")
       ? { repetido: false, id: String(Number((await b.pool.query<ResultSetHeader>("INSERT INTO mil04_eventos_lab (empresa_id,requerimiento_id,linea_id,actor_id,version_requerimiento,tipo,contenido) VALUES (1,?,?,91,?,'BIEN_ACEPTADO','{}')", [r, l, Number(ver.version)]))[0].insertId)) }
       : await registrarRecepcionEnLaboratorio({ empresaId: 1, requerimientoId: r, lineaId: l, actorId: 91, version: Number(ver.version), clave: clave("recepcion").padEnd(16, "x"), hecho: { tipo: "BIEN_ACEPTADO", receptor: "Bodega A", cantidad: "10", unidad: "UND" } });
     expect(rec.repetido).toBe(false);

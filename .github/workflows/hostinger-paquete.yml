@@ -42,11 +42,10 @@ jobs:
           npm ci --no-audit --no-fund
           NODE_ENV=production NODE_OPTIONS=--max-old-space-size=4096 npm run build 2>&1 | tee "$RUNNER_TEMP/build.log"
           test -f .next/BUILD_ID
-      - name: Base vacía desechable para el arranque (esquema base, sin datos de negocio)
+      - name: Base desechable para el arranque (instalador consolidado ESTRICTO: sin --force, sin ignorar errores SQL)
         run: |
-          sudo apt-get update -qq && sudo apt-get install -y -qq mariadb-client >/dev/null
-          mariadb -h 127.0.0.1 -P 3306 -u root -e "CREATE DATABASE hst_ci CHARACTER SET utf8mb4; CREATE USER 'hst_ci'@'%' IDENTIFIED BY 'ci-desechable'; GRANT ALL ON hst_ci.* TO 'hst_ci'@'%'"
-          mariadb -h 127.0.0.1 -P 3306 -u root --force hst_ci < sql/schema.sql > /dev/null 2>&1 || true
+          DB=$(node scripts/ci/hostinger/instalar-base-estricta.mjs 3306 hst_ci ci-desechable | tail -1)
+          echo "HST_DB=$DB" >> "$GITHUB_ENV"
       - name: Arranque con next start (start-hostinger) y comprobaciones HTTP sin base de datos
         env:
           NODE_ENV: production
@@ -55,7 +54,7 @@ jobs:
           DB_PORT: '3306'
           DB_USER: hst_ci
           DB_PASSWORD: ci-desechable
-          DB_NAME: hst_ci
+          DB_NAME: ${{ env.HST_DB }}
           AUTH_SECRET: ci-desechable-0123456789abcdef
         run: |
           cd "$RUNNER_TEMP/paquete"

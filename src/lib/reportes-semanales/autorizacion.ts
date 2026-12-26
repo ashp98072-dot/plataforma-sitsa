@@ -1,4 +1,5 @@
 import { NextResponse } from "next/server";
+import { homologacionActiva } from "@/lib/homologacion/estado";
 import { timingSafeEqual } from "node:crypto";
 import { requireTenant } from "@/lib/tenant";
 import type { SessionPayload } from "@/lib/session";
@@ -166,6 +167,9 @@ const igualesCte = (a: string, b: string) => a.length === b.length && timingSafe
  */
 export async function laboratorioVerificado(leer: LectorMarcador = leerMarcadorDeBd): Promise<boolean> {
   if (process.env.REP_SEM_LABORATORIO !== "SI") return false;
+  // Perfil «homologacion-servidor» (MIL-ACEL-HOSTINGER-02): la identidad, la marca sintética y el esquema ya fueron verificados por `homologacion/verificar.ts`
+  // (artefacto horneado + token + base hom_sintetico); solo con ese latch se omiten las condiciones del arnés REP-SEM. Sin él, la regla original queda intacta.
+  if (homologacionActiva() && process.env.MIL_LAB_PERFIL === "homologacion-servidor") return true;
   if (process.env.NODE_ENV === "production") return false;
   if (!RE_BASE_SINTETICA.test(process.env.DB_NAME ?? "")) return false;
   const token = process.env.REP_SEM_LAB_TOKEN ?? "";

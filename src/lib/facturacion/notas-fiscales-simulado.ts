@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { produccionReal } from "@/lib/homologacion/estado";
 import type { PuertoCertificadorNota, ResultadoAnularNota, ResultadoCertificarNota, ResultadoConsultaNota, SolicitudNota } from "./notas-fiscales-lab";
 
 /**
@@ -36,5 +37,5 @@ export const PUERTO_SIMULADO: PuertoCertificadorNota = {
 };
 /** Resuelve el puerto del certificador: sin adaptador real, solo el simulado explícitamente habilitado fuera de producción; si no, null (la API responde 503). */
 export function resolverPuertoNotas(): PuertoCertificadorNota | null {
-  return process.env.NOTAS_FISCALES_PUERTO === "SIMULADO_LABORATORIO" && process.env.NODE_ENV !== "production" ? PUERTO_SIMULADO : null;
+  return process.env.NOTAS_FISCALES_PUERTO === "SIMULADO_LABORATORIO" && !produccionReal() ? PUERTO_SIMULADO : null;
 }

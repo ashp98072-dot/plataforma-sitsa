@@ -6,6 +6,7 @@
  * No consume correlativos ni crea facturas; B1 y permisos los aplican los escritores reutilizados. Importa el servicio FEL por INYECCIÓN (la guarda FEL-2A prohíbe importarlo desde fuera de src/lib/fel).
  * Sin ruta ni UI por la misma razón; el rechazo definitivo NO se recupera (decisión de negocio pendiente).
  */
+import { produccionReal } from "@/lib/homologacion/estado";
 import { esLaboratorioTx } from "@/lib/contabilidad/motor";
 import { clasificarFacturasLote, type ClaseContableFactura } from "@/lib/contabilidad/cxc/estado-contable-factura-lab";
 import { getPool, query } from "@/lib/db";
@@ -35,7 +36,7 @@ export async function recuperarFacturaPendienteLab(actor: ActorRecuperacion, fac
   const cn = await getPool().getConnection();
   let lab = false;
   try { lab = await esLaboratorioTx(cn); } finally { cn.release(); }
-  if (process.env.NODE_ENV === "production" || !lab) return { estado: "BLOQUEADA", codigo: "SOLO_LABORATORIO", mensaje: "La recuperación de certificación solo existe en laboratorio con certificador simulado." };
+  if (produccionReal() || !lab) return { estado: "BLOQUEADA", codigo: "SOLO_LABORATORIO", mensaje: "La recuperación de certificación solo existe en laboratorio con certificador simulado." };
   const clase = (await clasificarFacturasLote(async (sql, p) => (await query(sql, p as never)) as never, actor.empresaId, [facturaId])).get(facturaId);
   if (!clase) return { estado: "BLOQUEADA", codigo: "FACTURA_INEXISTENTE", mensaje: "Factura no encontrada." };
   if (clase === "CONTABILIZADA") return { estado: "YA_CONTABILIZADA" };

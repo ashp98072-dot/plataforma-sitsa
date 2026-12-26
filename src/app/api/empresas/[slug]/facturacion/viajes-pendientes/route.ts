@@ -1,4 +1,5 @@
 import { NextResponse } from "next/server";
+import { produccionReal } from "@/lib/homologacion/estado";
 import { requireTenantFacturacion } from "@/lib/tenant";
 import { listarViajesPendientes } from "@/lib/facturacion/facturas";
 import { AccesoFiscalB1, conConsultaFiscalB1 } from "@/lib/contabilidad/autorizacion-fiscal-b1";
@@ -13,7 +14,7 @@ export async function GET(req: Request, ctx: Ctx) {
   const guard = await requireTenantFacturacion(slug, "ver");
   if (guard.error) return guard.error;
   // La apertura de esta lectura aún no está aprobada para producción (A+B1).
-  if (process.env.NODE_ENV === "production") return NextResponse.json(
+  if (produccionReal()) return NextResponse.json(
     { error: "La consulta de viajes facturables requiere atribución y autorización fiscal por entidad." },
     { status: 503, headers: { "Cache-Control": "private, no-store" } },
   );
