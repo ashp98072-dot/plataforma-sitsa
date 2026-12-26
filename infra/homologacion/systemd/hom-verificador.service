@@ -1,0 +1,54 @@
+# Servicio VERIFICADOR de homologación (HOSTINGER-03B). Es el ÚNICO proceso que conoce las credenciales de la cuenta `hom_verif` (lectura de catálogos, marca y manifiesto sellado).
+# Publica un latido firmado (Ed25519) que el servicio web SOLO lee. Cuenta, archivo de secretos y proceso distintos de hom-web: el web no puede leer ni heredar estas credenciales.
+# Plantilla: ajustar solo las rutas marcadas con «AJUSTAR». No se instala desde este repositorio.
+[Unit]
+Description=Plataforma SITSA — verificador de homologación (solo lectura de catálogos)
+After=network.target hom-mariadb.service
+Requires=hom-mariadb.service
+Before=hom-web.service
+
+[Service]
+Type=simple
+User=hom-verif
+Group=hom-verif
+# AJUSTAR: carpeta con verificador-hom.mjs, verificador-nucleo.mjs, huella-esquema.mjs y mysql2 (propiedad de root, solo lectura)
+WorkingDirectory=/opt/hom/verificador
+# Las credenciales se leen del archivo (0600 hom-verif:hom-verif, directorio 0700); NO se pasan por entorno ni por la línea de comandos.
+ExecStart=/usr/bin/node verificador-hom.mjs --env=/etc/hom-verificador/hom-verificador.env --latido=/run/hom-verificador --artefacto=AJUSTAR-hom-id-del-artefacto --intervalo=120
+# El latido vive en /run/hom-verificador: 0755 para que hom-web pueda LEERLO, pero solo hom-verif puede escribir en él.
+RuntimeDirectory=hom-verificador
+RuntimeDirectoryMode=0755
+# El verificador se reinicia siempre: mientras no publique un latido nuevo, el web (fail-closed) se invalida por antigüedad.
+Restart=always
+RestartSec=5
+# --- Sin privilegios ---
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+AmbientCapabilities=
+PrivateTmp=yes
+PrivateDevices=yes
+PrivateUsers=yes
+ProtectSystem=strict
+ProtectHome=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+LockPersonality=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+RestrictNamespaces=yes
+SystemCallArchitectures=native
+UMask=0022
+ReadOnlyPaths=/etc/hom-verificador
+# --- Solo loopback ---
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+IPAddressDeny=any
+IPAddressAllow=127.0.0.0/8 ::1/128
+MemoryMax=512M
+TasksMax=64
+
+[Install]
+WantedBy=multi-user.target

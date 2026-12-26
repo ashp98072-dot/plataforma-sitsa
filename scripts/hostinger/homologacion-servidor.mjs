@@ -4,14 +4,15 @@
 // Reglas: identidad del servidor validada ANTES de cada escritura; nunca `schema.sql --force`; errores SQL = falla; no se recrea ni borra una base poblada;
 // solo se borra (en la prueba de restauración) una base que ESTA corrida creó con nombre estricto. Sin datos reales de Milenium.
 //
-// Uso: node scripts/hostinger/homologacion-servidor.mjs <preflight|preparar|instalar|sellar|endurecer|probar-aislamiento|usuarios|respaldar|probar-restauracion> [--artefacto hom-<64hex>]
+// Uso: node scripts/hostinger/homologacion-servidor.mjs <preflight|preparar|instalar|sellar|endurecer|probar-aislamiento|usuarios|respaldar|probar-restauracion|verificar-restauracion [respaldo.sql]> [--artefacto hom-<64hex>]
 // Variables: HOM_DB_HOST (127.0.0.1), HOM_DB_PORT (3306), HOM_ADMIN_USER (root), HOM_ADMIN_PASSWORD, HOM_DATADIR (opcional: exige ese datadir), HOM_SECRETOS (carpeta 0700, fuera del paquete).
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import mysql from 'mysql2/promise';
-import { huellaEsquema } from './huella-esquema.mjs';
+import { huellaEsquema, inventarioEsquema, huellaDeInventario, compararInventario } from './huella-esquema.mjs';
+import { generarClaves } from './verificador-hom.mjs';
 export const TABLA_MANIFIESTO = 'hom_control.hom_esquema_sellado';
 
 export const HOM = Object.freeze({ db: 'hom_sintetico', dbControl: 'hom_control', usuario: 'hom_app', usuarioVerif: 'hom_verif', version: '11.8.9-MariaDB', hostsApp: Object.freeze(['127.0.0.1']), tablaMarca: 'hom_control.hom_perfil_origen', perfil: 'homologacion-servidor' });
@@ -57,6 +58,8 @@ const escribirSecreto = (cfg, nombre, texto) => {
   fs.mkdirSync(cfg.secretos, { recursive: true, mode: 0o700 }); const ruta = path.join(cfg.secretos, nombre);
   fs.writeFileSync(ruta, texto, { mode: 0o600 }); return ruta;
 };
+/** Credenciales del SERVICIO VERIFICADOR (archivo propio; el proceso web nunca lo recibe). */
+const leerVerificador = cfg => { const r = path.join(cfg.secretos ?? '', 'hom-verificador.env'); if (!cfg.secretos || !fs.existsSync(r)) throw new Bloqueo('Falta hom-verificador.env: ejecute «preparar» primero.'); return Object.fromEntries(fs.readFileSync(r, 'utf8').split('\n').filter(l => l.includes('=')).map(l => [l.slice(0, l.indexOf('=')), l.slice(l.indexOf('=') + 1)])); };
 const leerSecretos = cfg => { const r = path.join(cfg.secretos ?? '', 'hom-secretos.env'); if (!cfg.secretos || !fs.existsSync(r)) throw new Bloqueo('Falta hom-secretos.env: ejecute «preparar» primero.'); return Object.fromEntries(fs.readFileSync(r, 'utf8').split('\n').filter(l => l.includes('=')).map(l => [l.slice(0, l.indexOf('=')), l.slice(l.indexOf('=') + 1)])); };
 
 /** Analiza las concesiones EXISTENTES de una cuenta contra sus alcances admitidos. */
@@ -114,8 +117,10 @@ export async function preparar(cfg, log = console.log) {
     await c.query(`GRANT SELECT ON \`${patronBase(HOM.dbControl)}\`.* TO ?@'127.0.0.1'`, [HOM.usuario]);
     await c.query(`GRANT ${PRIVILEGIOS_VERIFICADOR.join(', ')} ON \`${patronBase(HOM.db)}\`.* TO ?@'127.0.0.1'`, [HOM.usuarioVerif]);
     await c.query(`GRANT SELECT, TRIGGER ON \`${patronBase(HOM.dbControl)}\`.* TO ?@'127.0.0.1'`, [HOM.usuarioVerif]);
-    const ruta = escribirSecreto(cfg, 'hom-secretos.env', `DB_HOST=127.0.0.1\nDB_PORT=${cfg.puerto}\nDB_USER=${HOM.usuario}\nDB_PASSWORD=${clave}\nDB_NAME=${HOM.db}\nHOM_VERIF_USER=${HOM.usuarioVerif}\nHOM_VERIF_PASSWORD=${claveVerif}\nHOM_TOKEN=${crypto.randomBytes(32).toString('hex')}\nAUTH_SECRET=${crypto.randomBytes(48).toString('base64url')}\n`);
-    log(`  [OK]    ${HOM.db} y ${HOM.dbControl} creadas vacías; ${HOM.usuario} (instalación provisional) y ${HOM.usuarioVerif} (solo lectura de catálogos) para 127.0.0.1; credenciales en ${ruta} (0600, fuera del paquete)`);
+    const claves = generarClaves();   // Ed25519: la PRIVADA solo la conoce el servicio verificador; el proceso web recibe la PÚBLICA para validar su latido
+    const ruta = escribirSecreto(cfg, 'hom-secretos.env', `DB_HOST=127.0.0.1\nDB_PORT=${cfg.puerto}\nDB_USER=${HOM.usuario}\nDB_PASSWORD=${clave}\nDB_NAME=${HOM.db}\nHOM_VERIF_CLAVE_PUBLICA=${claves.publica}\nHOM_TOKEN=${crypto.randomBytes(32).toString('hex')}\nAUTH_SECRET=${crypto.randomBytes(48).toString('base64url')}\n`);
+    const rutaVerif = escribirSecreto(cfg, 'hom-verificador.env', `DB_HOST=127.0.0.1\nDB_PORT=${cfg.puerto}\nHOM_VERIF_USER=${HOM.usuarioVerif}\nHOM_VERIF_PASSWORD=${claveVerif}\nHOM_VERIF_CLAVE_PRIVADA=${claves.privada}\n`);
+    log(`  [OK]    ${HOM.db} y ${HOM.dbControl} creadas vacías; ${HOM.usuario} (instalación provisional) y ${HOM.usuarioVerif} (solo lectura de catálogos) para 127.0.0.1; credenciales del proceso web en ${ruta} y de la verificadora en ${rutaVerif} (0600, fuera del paquete; el web NUNCA recibe la segunda)`);
   });
 }
 
@@ -225,11 +230,28 @@ export async function probarAislamiento(cfg, { log = console.log } = {}) {
     if (bases.join(',') !== [HOM.db, HOM.dbControl].sort().join(',')) fallas.push(`bases visibles: ${bases.join(', ')}`);
     if (await marca() !== antes) fallas.push('la marca cambió');
   } finally { await a.end().catch(() => null); }
-  // La cuenta verificadora tampoco puede escribir datos ni tocar la marca.
-  const v = await conectarComo(HOM.usuarioVerif, s.HOM_VERIF_PASSWORD);
-  try { for (const q of [`UPDATE ${HOM.tablaMarca} SET sintetico=0`, `DELETE FROM ${HOM.tablaMarca}`, `DROP TABLE ${HOM.tablaMarca}`, `INSERT INTO ${HOM.db}.cont_motor_laboratorio (id) VALUES (999)`, `CREATE TABLE ${HOM.db}.hom_falsa2 (id INT)`]) { try { await v.query(q); fallas.push(`VERIFICADORA PERMITIDO: ${q.slice(0, 80)}`); } catch { /* esperado */ } } } finally { await v.end().catch(() => null); }
+  // La cuenta VERIFICADORA (solo existe en el servicio verificador) tampoco puede escribir datos, tocar la marca/manifiesto, crear objetos, conceder permisos ni leer mysql.*.
+  const sv = leerVerificador(cfg), v = await conectarComo(HOM.usuarioVerif, sv.HOM_VERIF_PASSWORD), M = HOM.tablaMarca, S = `${HOM.dbControl}.hom_esquema_sellado`;
+  const ataquesVerif = [`UPDATE ${M} SET sintetico=0`, `DELETE FROM ${M}`, `TRUNCATE TABLE ${M}`, `INSERT INTO ${M} (id, perfil, token_sha256, artefacto_sha256, sintetico, version_servidor, puerto, datadir, hostname, huella_esquema, tablas) VALUES (2,'x','x','x',1,'x',1,'x','x','x',1)`, `REPLACE INTO ${S} (categoria, objeto, firma) VALUES ('x','x','x')`,
+    `UPDATE ${S} SET firma='x'`, `DELETE FROM ${S}`, `DROP TABLE ${M}`, `DROP TABLE ${S}`, `ALTER TABLE ${M} ADD COLUMN x INT`, `CREATE TABLE ${HOM.dbControl}.hom_falsa3 (id INT)`, `INSERT INTO ${HOM.db}.cont_motor_laboratorio (id) VALUES (999)`, `UPDATE ${HOM.db}.usuarios SET password_hash='x'`, `DELETE FROM ${HOM.db}.usuarios`,
+    `CREATE TABLE ${HOM.db}.hom_falsa2 (id INT)`, `DROP DATABASE ${HOM.dbControl}`, `DROP DATABASE ${HOM.db}`, `CREATE DATABASE hom_otra2`, `GRANT ALL ON *.* TO ${HOM.usuarioVerif}@'127.0.0.1'`, `GRANT INSERT ON ${HOM.dbControl}.* TO ${HOM.usuario}@'127.0.0.1'`, `CREATE USER hom_intruso2@'127.0.0.1'`,
+    `SET PASSWORD FOR ${HOM.usuario}@'127.0.0.1'=PASSWORD('x')`, `SELECT 1 FROM mysql.global_priv LIMIT 1`, `SELECT 1 FROM mysql.user LIMIT 1`, `SELECT 'x' INTO OUTFILE '/tmp/hom-verif-salida.txt'`, `SET GLOBAL read_only=1`, `FLUSH PRIVILEGES`];
+  const intentosVerif = [];
+  try {
+    for (const q of ataquesVerif) { try { await v.query(q); fallas.push(`VERIFICADORA PERMITIDO: ${q.slice(0, 80)}`); intentosVerif.push({ q, permitido: true }); } catch (e) { intentosVerif.push({ q, permitido: false, errno: e.errno }); } }
+    { const [[lf]] = await v.query("SELECT LOAD_FILE('/etc/passwd') v"); if (lf.v !== null) fallas.push('VERIFICADORA PERMITIDO: LOAD_FILE devolvió contenido'); }   // sin privilegio FILE devuelve NULL (no error)
+    // Control positivo: la verificadora SÍ lee la marca y el manifiesto (si no, las negativas no probarían nada) y solo ve las dos bases del perfil.
+    const [[m1]] = await v.query(`SELECT COUNT(*) n FROM ${M}`); const [[m2]] = await v.query(`SELECT COUNT(*) n FROM ${S}`);
+    if (Number(m1.n) !== 1 || Number(m2.n) < 1) fallas.push('la verificadora no puede leer la marca o el manifiesto');
+    const basesV = (await v.query('SHOW DATABASES'))[0].map(x => Object.values(x)[0]).filter(d => d !== 'information_schema').sort();
+    if (basesV.join(',') !== [HOM.db, HOM.dbControl].sort().join(',')) fallas.push(`la verificadora ve bases no previstas: ${basesV.join(', ')}`);
+  } finally { await v.end().catch(() => null); }
+  // Las credenciales de la verificadora NO deben estar en el archivo del proceso web ni coincidir con ninguna de sus variables.
+  const web = leerSecretos(cfg);
+  for (const k of Object.keys(web)) if (/^HOM_VERIF_(?!CLAVE_PUBLICA$)/.test(k)) fallas.push(`hom-secretos.env (proceso web) contiene ${k}`);
+  for (const [k, val] of Object.entries(web)) if (val && (val === sv.HOM_VERIF_PASSWORD || val === sv.HOM_VERIF_CLAVE_PRIVADA)) fallas.push(`hom-secretos.env (proceso web) repite un secreto de la verificadora en ${k}`);
   if (fallas.length) throw new Bloqueo(`aislamiento insuficiente:\n  - ${fallas.join('\n  - ')}`);
-  log(`  [OK]    aislamiento: ${intentos.length} intentos con la cuenta de ejecución rechazados (marca, triggers, catálogo, otras bases, GRANT, mysql.*) + 5 con la verificadora; la marca no cambió`);
+  log(`  [OK]    aislamiento: ${intentos.length} intentos con la cuenta de ejecución rechazados (marca, triggers, catálogo, otras bases, GRANT, mysql.*) + ${intentosVerif.length} con la verificadora (todos rechazados, con control positivo de lectura); sus credenciales no están en el entorno del proceso web; la marca no cambió`);
   return intentos;
 }
 
@@ -264,6 +286,11 @@ export async function respaldar(cfg, { log = console.log } = {}) {
   fs.mkdirSync(cfg.secretos, { recursive: true, mode: 0o700 }); const fd = fs.openSync(destino, 'w', 0o600);
   const d = spawnSync(bin('mariadb-dump'), [...cli(cfg), '--single-transaction', '--routines', '--triggers', '--events', '--hex-blob', '--default-character-set=utf8mb4', HOM.db], { stdio: ['ignore', fd, 'pipe'], encoding: 'utf8', maxBuffer: 1 << 28, env: entorno(cfg) });
   fs.closeSync(fd); if (d.status !== 0) throw new Bloqueo(`mariadb-dump falló: ${String(d.stderr).slice(0, 300)}`);
+  // HOSTINGER-03B: la base de CONTROL (marca y manifiesto sellado) se respalda en un archivo APARTE. Solo sirve para COMPARAR tras una restauración: nunca se restaura sobre la vigente.
+  const destinoControl = destino.replace('hom-respaldo-', 'hom-respaldo-control-'); const fc = fs.openSync(destinoControl, 'w', 0o600);
+  const dc = spawnSync(bin('mariadb-dump'), [...cli(cfg), '--single-transaction', '--skip-triggers', '--hex-blob', '--default-character-set=utf8mb4', HOM.dbControl], { stdio: ['ignore', fc, 'pipe'], encoding: 'utf8', maxBuffer: 1 << 26, env: entorno(cfg) });
+  fs.closeSync(fc); if (dc.status !== 0) throw new Bloqueo(`mariadb-dump (control) falló: ${String(dc.stderr).slice(0, 300)}`);
+  log(`  [OK]    respaldo de control ${path.basename(destinoControl)} (marca + manifiesto sellado; solo para comparar)`);
   log(`  [OK]    respaldo ${path.basename(destino)} (${Math.round(fs.statSync(destino).size / 1024)} KB, sha256 ${crypto.createHash('sha256').update(fs.readFileSync(destino)).digest('hex').slice(0, 16)}…)`); return destino;
 }
 /** Restaura el último respaldo en una base DESECHABLE creada por esta corrida (hom_restore_<hex>), compara esquema y conteos y la elimina. NUNCA toca hom_sintetico. */
@@ -284,10 +311,42 @@ export async function probarRestauracion(cfg, respaldo, { log = console.log } = 
   } finally { await c.query(`DROP DATABASE IF EXISTS \`${tmp}\``).catch(() => null); await c.end().catch(() => null); }   // solo la base creada por ESTA corrida, nombre estricto
 }
 
+/**
+ * HOSTINGER-03B — Verifica una RESTAURACIÓN sin aprobar nada: restaura el respaldo en una base TEMPORAL y comprueba que su esquema cumple el MANIFIESTO SELLADO vigente
+ * (hom_control) y que el control respaldado es idéntico al vigente. NUNCA escribe en hom_control, NUNCA vuelve a sellar y nunca toca hom_sintetico: una diferencia es un
+ * RECHAZO que exige decisión humana (no existe ningún modo automático de «aceptar» un esquema alterado: `sellar` solo funciona una vez y exige una base nueva).
+ */
+export async function verificarRestauracion(cfg, respaldo, { log = console.log } = {}) {
+  const tmp = `hom_restore_${crypto.randomBytes(8).toString('hex')}`, tmpC = `hom_restore_${crypto.randomBytes(8).toString('hex')}`;
+  const control = respaldo.replace('hom-respaldo-', 'hom-respaldo-control-'); if (!fs.existsSync(control)) throw new Bloqueo(`falta el respaldo de control ${path.basename(control)}`);
+  const c = await exigirIdentidad(cfg, 'verificar-restauracion'); const problemas = [];
+  const restaurar = (db, archivo) => { const fi = fs.openSync(archivo, 'r'); const m = spawnSync(bin('mariadb'), [...cli(cfg), '--default-character-set=utf8mb4', db], { stdio: [fi, 'ignore', 'pipe'], encoding: 'utf8', maxBuffer: 1 << 26, env: entorno(cfg) }); fs.closeSync(fi); if (m.status !== 0) throw new Bloqueo(`la restauración de ${path.basename(archivo)} falló: ${String(m.stderr).slice(0, 300)}`); };
+  try {
+    for (const t of [tmp, tmpC]) await c.query(`CREATE DATABASE \`${t}\` CHARACTER SET utf8mb4`);
+    restaurar(tmp, respaldo); restaurar(tmpC, control);
+    const q = async (sql, p) => (await c.query(sql, p ?? []))[0];
+    const sellado = (await q('SELECT categoria cat, objeto obj, firma FROM hom_control.hom_esquema_sellado ORDER BY categoria, objeto')).map(r => ({ cat: String(r.cat), obj: String(r.obj), firma: String(r.firma) }));
+    const [marca] = await q(`SELECT huella_esquema, artefacto_sha256, token_sha256, sintetico FROM ${HOM.tablaMarca} WHERE id=1`);
+    if (!marca) throw new Bloqueo('la base vigente no tiene marca: no hay con qué comparar.');
+    if (huellaDeInventario(sellado) !== String(marca.huella_esquema)) problemas.push('el manifiesto vigente no corresponde a la huella de la marca vigente (¡alteración del control!)');
+    // 1) el ESQUEMA restaurado debe cumplir el manifiesto sellado (triggers, vistas y rutinas exactos; tablas/columnas selladas presentes e iguales)
+    const dif = compararInventario(sellado, await inventarioEsquema(q, tmp)); if (dif.length) problemas.push(`el esquema restaurado difiere del manifiesto sellado: ${dif.join('; ')}`);
+    // 2) el CONTROL respaldado debe ser idéntico al vigente (marca y manifiesto)
+    const [mr] = await q(`SELECT huella_esquema, artefacto_sha256, token_sha256, sintetico FROM \`${tmpC}\`.hom_perfil_origen WHERE id=1`);
+    if (!mr || JSON.stringify(mr) !== JSON.stringify(marca)) problemas.push('la marca del respaldo de control difiere de la vigente');
+    const sr = (await q(`SELECT categoria cat, objeto obj, firma FROM \`${tmpC}\`.hom_esquema_sellado ORDER BY categoria, objeto`)).map(r => ({ cat: String(r.cat), obj: String(r.obj), firma: String(r.firma) }));
+    if (huellaDeInventario(sr) !== huellaDeInventario(sellado)) problemas.push('el manifiesto del respaldo de control difiere del vigente');
+    // 3) el respaldo de datos no debe traer marca ni manifiesto propios (son de la base de control)
+    const extra = await q("SELECT TABLE_NAME t FROM information_schema.TABLES WHERE TABLE_SCHEMA=? AND TABLE_NAME IN ('hom_perfil_origen','hom_esquema_sellado')", [tmp]); if (extra.length) problemas.push(`el respaldo de datos contiene tablas de control: ${extra.map(x => x.t).join(', ')}`);
+  } finally { for (const t of [tmp, tmpC]) await c.query(`DROP DATABASE IF EXISTS \`${t}\``).catch(() => null); await c.end().catch(() => null); }   // solo las bases creadas por ESTA corrida
+  if (problemas.length) throw new Bloqueo(`RESTAURACIÓN NO APROBADA (no se modificó nada; requiere decisión humana):\n  - ${problemas.join('\n  - ')}`);
+  log('  [OK]    restauración verificada contra el manifiesto sellado: esquema conforme, control respaldado idéntico al vigente, sin cambios en hom_control');
+}
+
 async function main() {
   const [cmd, ...resto] = process.argv.slice(2), cfg = cfgDeEntorno(), ai = resto.indexOf('--artefacto'), artefacto = ai >= 0 ? resto[ai + 1] : null;
-  const m = { preflight: async () => { const r = await preflight(cfg); if (r.fallas.length) process.exitCode = 1; }, preparar: () => preparar(cfg), instalar: () => instalar(cfg), sellar: () => sellar(cfg, artefacto), endurecer: () => endurecer(cfg), 'probar-aislamiento': () => probarAislamiento(cfg), usuarios: () => usuarios(cfg), respaldar: () => respaldar(cfg), 'probar-restauracion': async () => probarRestauracion(cfg, await respaldar(cfg)) };
-  if (!m[cmd]) { console.error('Uso: homologacion-servidor.mjs <preflight|preparar|instalar|sellar|endurecer|probar-aislamiento|usuarios|respaldar|probar-restauracion> [--artefacto hom-<64hex>]'); process.exit(2); }
+  const m = { preflight: async () => { const r = await preflight(cfg); if (r.fallas.length) process.exitCode = 1; }, preparar: () => preparar(cfg), instalar: () => instalar(cfg), sellar: () => sellar(cfg, artefacto), endurecer: () => endurecer(cfg), 'probar-aislamiento': () => probarAislamiento(cfg), usuarios: () => usuarios(cfg), respaldar: () => respaldar(cfg), 'probar-restauracion': async () => probarRestauracion(cfg, await respaldar(cfg)), 'verificar-restauracion': async () => verificarRestauracion(cfg, resto.find(a => !a.startsWith('--') && a !== artefacto) ?? await respaldar(cfg)) };
+  if (!m[cmd]) { console.error('Uso: homologacion-servidor.mjs <preflight|preparar|instalar|sellar|endurecer|probar-aislamiento|usuarios|respaldar|probar-restauracion|verificar-restauracion [respaldo.sql]> [--artefacto hom-<64hex>]'); process.exit(2); }
   await m[cmd]();
 }
 if (process.argv[1] && path.resolve(process.argv[1]) === path.resolve(new URL(import.meta.url).pathname)) main().catch(e => { console.error(e.bloqueo ? `BLOQUEADO: ${e.message}` : e.stack); process.exit(1); });

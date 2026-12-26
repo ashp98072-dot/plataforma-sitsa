@@ -4,7 +4,7 @@
 set -euo pipefail
 [ "$(id -u)" = 0 ] || { echo "ejecute con sudo"; exit 1; }
 echo "1) cerrar el acceso HTTPS"; rm -f /etc/nginx/conf.d/hom.conf /etc/nginx/sites-enabled/hom.conf; nginx -t && systemctl reload nginx
-echo "2) detener la aplicación"; systemctl stop hom-web.service || true; systemctl disable hom-web.service || true
+echo "2) detener la aplicación y el servicio verificador"; systemctl stop hom-web.service || true; systemctl disable hom-web.service || true; systemctl stop hom-verificador.service || true; systemctl disable hom-verificador.service || true
 echo "3) respaldo final (solo datos sintéticos) y detención de la base"
 if systemctl is-active --quiet hom-mariadb.service; then
   install -d -m 0700 -o hom-respaldo -g hom-respaldo /var/backups/hom

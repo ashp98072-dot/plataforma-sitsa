@@ -53,3 +53,50 @@ describe("documentos del paquete", () => {
     for (const ref of ["Q1,680.00", "2,464.00", "Q2,714.00", "196.67", "373.33", "112.00", "Q240.00", "3250.00", "35.50", "Q850", "Q820.00"]) { expect(t).toContain(ref); expect(g).toContain(ref); }
   });
 });
+
+describe("guía rápida de homologación inicial (HOSTINGER-03B)", () => {
+  const guia = leer("GUIA-RAPIDA-HOMOLOGACION-INICIAL.md"), guion = filasCsv(leer("GUION-PRUEBAS-MANUALES.csv").replace(/^\ufeff/, "")).slice(1).filter((f) => f.length > 1);
+  const pos = new Map(guion.map((f, i) => [f[0], i]));
+  const filas = guia.split("\n").filter((l) => /^\| R\d\d \|/.test(l)).map((l) => l.split("|").map((c) => c.trim()));
+  it("tiene entre 10 y 15 recorridos, cada uno con rol, filas del guion y cifra de control", () => {
+    expect(filas.length).toBeGreaterThanOrEqual(10); expect(filas.length).toBeLessThanOrEqual(15);
+    for (const f of filas) { expect(f[2].length).toBeGreaterThan(5); expect(f[3].length).toBeGreaterThan(3); expect(f[6].length).toBeGreaterThan(10); }
+  });
+  it("cada tramo de filas existe en el guion completo, en orden, y el número de pasos declarado es exacto", () => {
+    let total = 0;
+    for (const f of filas) {
+      let n = 0;
+      for (const tramo of f[4].split(";").map((t) => t.trim())) {
+        const [a, b] = tramo.split("…").map((x) => x.trim()); expect(pos.has(a), a).toBe(true); expect(pos.has(b), b).toBe(true);
+        const d = pos.get(b)! - pos.get(a)! + 1; expect(d, tramo).toBeGreaterThan(0); n += d;
+      }
+      expect(Number(f[5]), f[1]).toBe(n); total += n;
+    }
+    expect(guia).toContain(`cubren ${total} pasos`);
+  });
+  it("reutiliza el guion completo sin eliminar ni reducir criterios, y no afirma aprobación", () => {
+    expect(guia).toMatch(/770 pasos/); expect(guia).toMatch(/No sustituye/); expect(guia).toMatch(/siguen íntegros/); expect(guia).toMatch(/NO APROBADO/); expect(guia).toMatch(/90,8 %/);
+    expect(guion.length).toBe(770);
+  });
+  it("las cifras de control de la guía existen en el guion", () => {
+    const g = leer("GUION-PRUEBAS-MANUALES.csv");
+    for (const c of ["Q1,680.00", "2,464.00", "196.67", "373.33", "112.00", "Q240.00", "Q250.00", "3250.00", "Q850", "Q820.00", "1,700.00"]) { expect(guia, c).toContain(c); expect(g, c).toContain(c); }
+  });
+});
+
+describe("restauración y verificación del manifiesto (HOSTINGER-03B)", () => {
+  const t = leer("RESTAURACION-Y-VERIFICACION.md");
+  it("documenta que una restauración nunca aprueba un esquema alterado ni vuelve a sellar", () => {
+    expect(t).toMatch(/nunca aprueba/); expect(t).toMatch(/RESTAURACIÓN NO APROBADA/); expect(t).toMatch(/No ejecutar `sellar`/); expect(t).toMatch(/nunca se restaura sobre la base de control vigente/i);
+    expect(t).toMatch(/no se ejecutó en ningún servidor real/i);
+  });
+  it("cubre verificación rutinaria, mismo servidor, servidor nuevo, diferencias, credenciales y límite conocido", () => {
+    for (const s of ["## 2. Verificación rutinaria", "## 3. Restaurar datos en el MISMO servidor", "## 4. Servidor nuevo", "## 5. Si el esquema restaurado difiere", "## 6. Credenciales", "## 7. Límite conocido"]) expect(t).toContain(s);
+  });
+  it("el instalador implementa los comandos documentados y no modifica hom_control al verificar", () => {
+    const i = readFileSync(path.join(RAIZ, "scripts/hostinger/homologacion-servidor.mjs"), "utf8");
+    expect(i).toContain("'verificar-restauracion'"); expect(i).toContain("RESTAURACIÓN NO APROBADA");
+    const cuerpo = i.slice(i.indexOf("export async function verificarRestauracion"), i.indexOf("async function main()"));
+    expect(cuerpo).not.toMatch(/INSERT INTO hom_control|UPDATE hom_control|DELETE FROM hom_control|sellar\(/);
+  });
+});

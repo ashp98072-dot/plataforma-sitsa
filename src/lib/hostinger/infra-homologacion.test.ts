@@ -26,9 +26,9 @@ describe("servicio systemd sin privilegios", () => {
 
 describe("bloqueo de salida del SO (nftables)", () => {
   const n = sinComentarios(leer("nftables/hom-salida.nft"));
-  it("solo permite loopback a hom-web y hom-mysql y rechaza el resto", () => {
-    expect(n).toMatch(/meta skuid \{ "hom-web", "hom-mysql" \} oifname "lo" accept/);
-    expect(n).toMatch(/meta skuid \{ "hom-web", "hom-mysql" \} counter reject/);
+  it("solo permite loopback a hom-web, hom-mysql y hom-verif y rechaza el resto", () => {
+    expect(n).toMatch(/meta skuid \{ "hom-web", "hom-mysql", "hom-verif" \} oifname "lo" accept/);
+    expect(n).toMatch(/meta skuid \{ "hom-web", "hom-mysql", "hom-verif" \} counter reject/);
     expect(n.indexOf("accept")).toBeLessThan(n.indexOf("reject"));
     expect(n).toMatch(/hook output/);
   });
@@ -56,14 +56,14 @@ describe("MariaDB 11.8.9 exclusiva", () => {
 describe("separación de secretos, usuarios y respaldos", () => {
   it("las cuentas y rutas de homologación son propias y los respaldos no comparten dueño ni ruta", () => {
     const su = leer("systemd/hom-sysusers.conf"), tf = leer("systemd/hom-tmpfiles.conf");
-    for (const u of ["hom-web", "hom-mysql", "hom-respaldo"]) expect(su).toContain(u);
-    expect(su.match(/\/usr\/sbin\/nologin/g)?.length).toBe(3);
+    for (const u of ["hom-web", "hom-mysql", "hom-respaldo", "hom-verif"]) expect(su).toContain(u);
+    expect(su.match(/\/usr\/sbin\/nologin/g)?.length).toBe(4);
     expect(tf).toMatch(/^d \/var\/backups\/hom\s+0700 hom-respaldo hom-respaldo/m); expect(tf).toMatch(/^d \/etc\/hom-secretos\s+0700 root\s+root/m); expect(tf).toMatch(/^d \/etc\/hom\s+0750 root\s+hom-web/m);
     expect(tf).not.toMatch(/\/var\/backups\/(?!hom\b)/);
   });
   it("la plantilla de entorno no trae valores y prohíbe servicios externos; ningún archivo de la carpeta contiene secretos", () => {
     const e = leer("hom-web.env.example");
-    for (const k of ["DB_PASSWORD", "HOM_VERIF_PASSWORD", "HOM_TOKEN", "HOM_ARTEFACTO_ID", "AUTH_SECRET"]) expect(e).toMatch(new RegExp(`^${k}=$`, "m"));
+    for (const k of ["DB_PASSWORD", "HOM_VERIF_CLAVE_PUBLICA", "HOM_TOKEN", "HOM_ARTEFACTO_ID", "AUTH_SECRET"]) expect(e).toMatch(new RegExp(`^${k}=$`, "m"));
     expect(e).toMatch(/^FEL_ANULACION_SIMULADA=LABORATORIO$/m); expect(e).toMatch(/^DB_NAME=hom_sintetico$/m); expect(e).toMatch(/^DB_HOST=127\.0\.0\.1$/m);
     for (const f of todos()) { const t = readFileSync(f, "utf8"); expect(t, f).not.toMatch(/(?:PASSWORD|SECRET|TOKEN)[ \t]*=[ \t]*[A-Za-z0-9_\-+/]{12,}/); expect(t, f).not.toMatch(/BEGIN (?:RSA |EC )?PRIVATE KEY/); }
   });
@@ -81,4 +81,26 @@ describe("procedimientos de apagado y retorno", () => {
     const rm = [...r.matchAll(/rm -rf ([^\n]+)/g)].map((m) => m[1]); for (const x of rm) expect(x).toMatch(/hom/);
   });
   it("las plantillas no mencionan rutas de producción", () => { for (const f of todos()) if (!f.endsWith("README.md") && !f.endsWith("secretos.md")) expect(readFileSync(f, "utf8"), f).not.toMatch(/\/var\/www|\/home\/|sitsa-prod/); });
+});
+
+describe("HOSTINGER-03B — servicio verificador independiente (credenciales de hom_verif fuera del proceso web)", () => {
+  const web = sinComentarios(leer("hom-web.env.example")), ver = sinComentarios(leer("hom-verificador.env.example")), unidad = sinComentarios(leer("systemd/hom-verificador.service")), uweb = sinComentarios(leer("systemd/hom-web.service"));
+  it("el entorno del web no contiene ninguna credencial de la verificadora, solo la clave pública y la ruta del latido", () => {
+    expect(web).not.toMatch(/HOM_VERIF_(USER|PASSWORD|CLAVE_PRIVADA)/); expect(web).toMatch(/^HOM_VERIF_CLAVE_PUBLICA=$/m); expect(web).toMatch(/^HOM_LATIDO_RUTA=\/run\/hom-verificador\/latido\.json$/m);
+    expect(uweb).not.toMatch(/hom-verificador\.env/);
+  });
+  it("las credenciales de la verificadora viven en un archivo propio, con dueño propio y directorio 0700 inaccesible para hom-web", () => {
+    for (const k of ["HOM_VERIF_USER=hom_verif", "HOM_VERIF_PASSWORD=", "HOM_VERIF_CLAVE_PRIVADA="]) expect(ver).toContain(k);
+    const tf = leer("systemd/hom-tmpfiles.conf"); expect(tf).toMatch(/^d \/etc\/hom-verificador\s+0700 hom-verif hom-verif/m);
+    expect(unidad).toMatch(/^User=hom-verif$/m); expect(unidad).not.toMatch(/^EnvironmentFile=/m); expect(unidad).not.toMatch(/HOM_VERIF_PASSWORD/);   // el servicio lee el archivo por ruta; nada por entorno ni por línea de comandos
+    expect(unidad).toMatch(/--env=\/etc\/hom-verificador\/hom-verificador\.env/);
+  });
+  it("el latido es legible por el web pero solo escribible por el verificador, y el web depende de que el verificador esté vigente", () => {
+    expect(unidad).toMatch(/^RuntimeDirectory=hom-verificador$/m); expect(unidad).toMatch(/^RuntimeDirectoryMode=0755$/m); expect(unidad).toMatch(/^Restart=always$/m);
+    expect(uweb).toMatch(/Requires=.*hom-verificador\.service/); expect(uweb).toMatch(/After=.*hom-verificador\.service/);
+  });
+  it("el verificador está igual de confinado que el web (sin privilegios, solo loopback)", () => {
+    for (const d of ["NoNewPrivileges=yes", "ProtectSystem=strict", "PrivateUsers=yes", "IPAddressDeny=any", "ReadOnlyPaths=/etc/hom-verificador"]) expect(unidad).toContain(d);
+    expect(unidad).toMatch(/^CapabilityBoundingSet=$/m); expect(unidad).not.toMatch(/^User=root/m);
+  });
 });

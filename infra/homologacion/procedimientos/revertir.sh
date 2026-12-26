@@ -6,8 +6,8 @@ set -euo pipefail
 DESTRUIR=no; [ "${1:-}" = "--destruir-datos" ] && DESTRUIR=si
 bash "$(dirname "$0")/apagar.sh"
 echo "5) retirar unidades y plantillas instaladas"
-rm -f /etc/systemd/system/hom-web.service; rm -rf /etc/systemd/system/hom-mariadb.service.d; systemctl daemon-reload
-rm -f /etc/hom/hom-web.env
+rm -f /etc/systemd/system/hom-web.service /etc/systemd/system/hom-verificador.service; rm -rf /etc/systemd/system/hom-mariadb.service.d; systemctl daemon-reload
+rm -f /etc/hom/hom-web.env; rm -rf /etc/hom-verificador
 nft delete table inet hom_salida 2>/dev/null || true
 if [ "$DESTRUIR" = si ]; then
   echo "6) DESTRUCCIÓN confirmada de los datos de homologación (solo sintéticos)"

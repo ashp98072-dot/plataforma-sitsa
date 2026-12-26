@@ -8,10 +8,10 @@
  *   3. BASE: identidad del servidor (MariaDB 11.8.9, bind local, puerto/datadir/hostname iguales a los sellados), marca persistida `hom_perfil_origen`
  *      (token y artefacto por huella SHA-256, procedencia sintética), cuenta `hom_app` sin acceso a otras bases y huella de esquema idéntica a la sellada.
  */
-import { createHash, timingSafeEqual } from "node:crypto";
+import { createHash, createPublicKey, timingSafeEqual, verify as verificarFirma } from "node:crypto";
 import { ARTEFACTO_HOMOLOGACION } from "./artefacto";
 import { HOM, activarHomologacion, desactivarHomologacion, homologacionActiva } from "./estado";
-import { inventarioEsquema, huellaDeInventario, compararInventario } from "../../../scripts/hostinger/huella-esquema.mjs";
+import { evaluarConcesiones } from "../../../scripts/hostinger/verificador-nucleo.mjs";
 
 type Consulta = (sql: string, params?: unknown[]) => Promise<Record<string, unknown>[]>;
 export type ResultadoPerfil = { ok: true } | { ok: false; fallas: string[] };
@@ -20,17 +20,40 @@ export type ResultadoPerfil = { ok: true } | { ok: false; fallas: string[] };
 export const PRIVILEGIOS_INSTALACION = Object.freeze(["SELECT", "INSERT", "UPDATE", "DELETE", "CREATE", "ALTER", "DROP", "INDEX", "REFERENCES", "TRIGGER", "EXECUTE", "CREATE ROUTINE", "ALTER ROUTINE", "LOCK TABLES", "CREATE TEMPORARY TABLES"]);
 /** Privilegios de EJECUCIÓN de `hom_app` sobre `hom_sintetico` (tras `endurecer`): sin DROP, TRIGGER ni rutinas. Se conservan CREATE/ALTER/INDEX/REFERENCES porque la aplicación ejecuta DDL idempotente propio (`ensureColumn`, `CREATE TABLE IF NOT EXISTS`). */
 export const PRIVILEGIOS_EJECUCION = Object.freeze(["SELECT", "INSERT", "UPDATE", "DELETE", "CREATE", "ALTER", "INDEX", "REFERENCES", "EXECUTE", "LOCK TABLES", "CREATE TEMPORARY TABLES"]);
-/** Cuenta verificadora (solo lectura de catálogos y cuerpos de triggers/rutinas/vistas). */
-export const PRIVILEGIOS_VERIFICADOR = Object.freeze(["SELECT", "TRIGGER", "EXECUTE", "SHOW VIEW"]);
-export const COLUMNAS_MARCA = Object.freeze(["id", "perfil", "token_sha256", "artefacto_sha256", "sintetico", "version_servidor", "puerto", "datadir", "hostname", "huella_esquema", "tablas", "creado_en"]);
-export const COLUMNAS_MANIFIESTO = Object.freeze(["categoria", "objeto", "firma"]);
-export const TRIGGERS_MARCA = Object.freeze(["hom_esquema_sellado_nd", "hom_esquema_sellado_ni", "hom_esquema_sellado_nu", "hom_perfil_origen_nd", "hom_perfil_origen_ni", "hom_perfil_origen_nu"]);
 /** Variables que indicarían correo, certificación u otras operaciones externas reales: su sola presencia impide el perfil. */
 const PREFIJOS_PROHIBIDOS = [/^SMTP_/i, /^MAIL_/i, /^SENDGRID/i, /^MAILGUN/i, /^POSTMARK/i, /^SES_/i, /^INFILE_/i, /^FEL_(?!ANULACION_SIMULADA$)/i, /^SAT_/i, /^WHATSAPP_/i, /^TWILIO/i, /^AWS_/i, /^PRICESMART_/i];
 const RE_ID = /^hom-[a-f0-9]{64}$/, RE_TOKEN = /^[a-f0-9]{64}$/;
 const sha = (t: string) => createHash("sha256").update(t).digest("hex");
 const iguales = (a: string, b: string) => a.length === b.length && timingSafeEqual(Buffer.from(a), Buffer.from(b));
 const patron = (db: string) => `\`${db.replace(/[\\_%]/g, (m) => "\\" + m)}\`.*`;
+
+function clavePublicaValida(b64: string | undefined): boolean {
+  try { const k = createPublicKey({ key: Buffer.from(b64 ?? "", "base64"), format: "der", type: "spki" }); return k.asymmetricKeyType === "ed25519"; } catch { return false; }
+}
+
+/** Edad máxima admitida del latido del servicio verificador (el servicio publica cada 120 s por defecto). Más antiguo ⇒ el verificador no está vigilando ⇒ el perfil se invalida. */
+export const EDAD_MAXIMA_LATIDO_S = 420;
+/**
+ * HOSTINGER-03B — Pura: valida el LATIDO firmado del servicio verificador independiente. El web no consulta el catálogo con ninguna cuenta privilegiada:
+ * confía solo en una firma Ed25519 que únicamente el servicio verificador puede producir, ligada al artefacto y a la huella sellada en la marca.
+ */
+export function evaluarLatido(texto: string | null, clavePublicaB64: string | undefined, artefacto: string, huellaSellada: string, ahoraS: number = Math.floor(Date.now() / 1000)): string[] {
+  if (texto === null) return ["latido del servicio verificador ausente (¿el servicio verificador está detenido?)"];
+  let l: { v?: number; artefacto_sha256?: string; huella?: string; ts?: number; ok?: boolean; fallas?: string[]; firma?: string };
+  try { l = JSON.parse(texto); } catch { return ["latido del servicio verificador ilegible"]; }
+  if (l.v !== 1 || typeof l.artefacto_sha256 !== "string" || typeof l.huella !== "string" || typeof l.ts !== "number" || typeof l.ok !== "boolean" || typeof l.firma !== "string") return ["latido del servicio verificador con formato inválido"];
+  try {
+    const clave = createPublicKey({ key: Buffer.from(clavePublicaB64 ?? "", "base64"), format: "der", type: "spki" });
+    if (!verificarFirma(null, Buffer.from(`v1|${l.artefacto_sha256}|${l.huella}|${l.ts}|${l.ok ? 1 : 0}`), clave, Buffer.from(l.firma, "base64"))) return ["la firma del latido del servicio verificador no es válida"];
+  } catch { return ["la firma del latido del servicio verificador no es válida"]; }
+  const f: string[] = [];
+  if (!l.ok) f.push(`el servicio verificador reporta alteración del catálogo${Array.isArray(l.fallas) ? `: ${l.fallas.slice(0, 5).join(" | ")}` : ""}`);   // `fallas` es informativo (no firmado): la decisión la da `ok`, que sí está firmado
+  if (l.artefacto_sha256 !== sha(artefacto)) f.push("el latido corresponde a otro artefacto");
+  if (l.huella !== huellaSellada) f.push("el latido corresponde a otra huella de esquema que la sellada en la marca");
+  if (l.ts > ahoraS + 30) f.push("el latido está fechado en el futuro");
+  else if (ahoraS - l.ts > EDAD_MAXIMA_LATIDO_S) f.push(`el latido del servicio verificador está vencido (${ahoraS - l.ts} s)`);
+  return f;
+}
 
 /** Comprobaciones SOLO de entorno (puras, sin base de datos). */
 export function evaluarEntorno(env: NodeJS.ProcessEnv, artefacto: string | null): string[] {
@@ -44,9 +67,11 @@ export function evaluarEntorno(env: NodeJS.ProcessEnv, artefacto: string | null)
   if ((env.MIL06_PERFIL_LAB ?? "") !== "") f.push("declaración de otro perfil (MIL06_PERFIL_LAB)");
   if (env.DB_NAME !== HOM.db) f.push("DB_NAME debe ser hom_sintetico");
   if (env.DB_USER !== HOM.usuario) f.push("DB_USER debe ser hom_app");
-  if (env.HOM_VERIF_USER !== HOM.usuarioVerif) f.push("HOM_VERIF_USER debe ser hom_verif");
-  if ((env.HOM_VERIF_PASSWORD ?? "").length < 16) f.push("HOM_VERIF_PASSWORD ausente o débil");
-  if (env.HOM_VERIF_PASSWORD && env.HOM_VERIF_PASSWORD === env.DB_PASSWORD) f.push("las cuentas de ejecución y verificación deben tener secretos distintos");
+  // HOSTINGER-03B: el proceso web NO conoce ninguna credencial de la cuenta verificadora (vive solo en el servicio verificador). Solo trae la clave PÚBLICA para validar su latido.
+  const verif = Object.keys(env).filter((k) => (env[k] ?? "") !== "" && /^HOM_VERIF_(?!CLAVE_PUBLICA$)/.test(k));
+  if (verif.length) f.push(`el proceso web no debe recibir credenciales de la cuenta verificadora (${verif.join(", ")})`);
+  if (!clavePublicaValida(env.HOM_VERIF_CLAVE_PUBLICA)) f.push("HOM_VERIF_CLAVE_PUBLICA ausente o inválida (clave pública Ed25519 del servicio verificador)");
+  if (!/^\/[^\0]+$/.test(env.HOM_LATIDO_RUTA ?? "")) f.push("HOM_LATIDO_RUTA debe ser una ruta absoluta al latido del servicio verificador");
   if (!HOM.hostsApp.includes((env.DB_HOST ?? "").trim())) f.push("DB_HOST debe ser local");
   if (env.MIL06_ESTADOS_LAB !== "si") f.push("MIL06_ESTADOS_LAB debe ser si");
   if (env.FEL_ANULACION_SIMULADA !== "LABORATORIO") f.push("FEL debe ser exclusivamente simulado (FEL_ANULACION_SIMULADA=LABORATORIO)");
@@ -55,30 +80,11 @@ export function evaluarEntorno(env: NodeJS.ProcessEnv, artefacto: string | null)
   return f;
 }
 
-export type EjecutarVerif = <T>(fn: (q: Consulta) => Promise<T>) => Promise<T>;
+/** Lee el latido publicado por el servicio verificador (o null si no existe). */
+export type LeerLatido = () => Promise<string | null>;
 type Alcance = { permitidos: readonly string[]; exactos?: boolean };
 
-/** Pura: analiza líneas `GRANT … ON … TO …` contra los alcances admitidos (clave = patrón de base). Devuelve fallas. */
-export function evaluarConcesiones(lineas: string[], alcances: Record<string, Alcance>, etiqueta: string): string[] {
-  const f: string[] = []; const vistos = new Set<string>();
-  for (const l of lineas) {
-    const m = /^GRANT ([\s\S]+?) ON ([\s\S]+?) TO /.exec(l);
-    if (!m) { f.push(`${etiqueta}: concesión no reconocida`); continue; }
-    const privs = m[1].split(",").map((x) => x.trim().toUpperCase()), solo = privs.length === 1 && privs[0] === "USAGE";
-    if (/WITH GRANT OPTION/i.test(l)) f.push(`${etiqueta}: GRANT OPTION`);
-    if (m[2] === "*.*") { if (!solo) f.push(`${etiqueta}: permisos globales (${m[1]})`); continue; }
-    const a = alcances[m[2]];
-    if (!a) { f.push(`${etiqueta}: permisos sobre ${m[2]}`); continue; }
-    vistos.add(m[2]);
-    const sobran = privs.filter((p) => !a.permitidos.includes(p));
-    if (sobran.length) f.push(`${etiqueta}: privilegios no autorizados sobre ${m[2]} (${sobran.join(", ")})`);
-    if (a.exactos) { const faltan = a.permitidos.filter((p) => !privs.includes(p)); if (faltan.length) f.push(`${etiqueta}: faltan privilegios sobre ${m[2]} (${faltan.join(", ")})`); }
-  }
-  for (const k of Object.keys(alcances)) if (!vistos.has(k)) f.push(`${etiqueta}: sin concesión sobre ${k}`);
-  return f;
-}
 export const ALCANCE_APP = { [patron(HOM.db)]: { permitidos: PRIVILEGIOS_EJECUCION }, [patron(HOM.dbControl)]: { permitidos: ["SELECT"], exactos: true } } as Record<string, Alcance>;
-export const ALCANCE_VERIF = { [patron(HOM.db)]: { permitidos: PRIVILEGIOS_VERIFICADOR, exactos: true }, [patron(HOM.dbControl)]: { permitidos: ["SELECT", "TRIGGER"], exactos: true } } as Record<string, Alcance>;
 
 /** Comprobaciones LIVIANAS contra la base (cuenta de ejecución `hom_app`): identidad, marca, cuenta, bases visibles y permisos EXACTOS. */
 export async function evaluarBase(consulta: Consulta, env: NodeJS.ProcessEnv, artefacto: string): Promise<{ fallas: string[]; huellaSellada: string | null }> {
@@ -106,60 +112,35 @@ export async function evaluarBase(consulta: Consulta, env: NodeJS.ProcessEnv, ar
   return { fallas: f, huellaSellada: String(marca.huella_esquema) };
 }
 
-/** Comprobaciones PESADAS (cuenta verificadora): huella completa del esquema, estructura y triggers de la marca, permisos de la propia cuenta verificadora. */
-export async function evaluarCatalogo(consulta: Consulta, huellaSellada: string): Promise<string[]> {
-  const f: string[] = [];
-  const [u] = await consulta("SELECT CURRENT_USER() u"); if (String(u.u).split("@")[0] !== HOM.usuarioVerif) f.push(`cuenta verificadora inesperada ${String(u.u)}`);
-  f.push(...evaluarConcesiones((await consulta("SHOW GRANTS FOR CURRENT_USER()")).map((r) => String(Object.values(r)[0])), ALCANCE_VERIF, "hom_verif"));
-  const tablasControl = (await consulta("SELECT TABLE_NAME t FROM information_schema.TABLES WHERE TABLE_SCHEMA=? ORDER BY TABLE_NAME", [HOM.dbControl])).map((r) => String(r.t));
-  if (tablasControl.join(",") !== "hom_esquema_sellado,hom_perfil_origen") f.push(`la base de control contiene objetos no previstos (${tablasControl.join(", ") || "ninguno"})`);
-  for (const [tabla, esperadas] of [["hom_perfil_origen", COLUMNAS_MARCA], ["hom_esquema_sellado", COLUMNAS_MANIFIESTO]] as const) {
-    const cols = (await consulta("SELECT COLUMN_NAME c FROM information_schema.COLUMNS WHERE TABLE_SCHEMA=? AND TABLE_NAME=? ORDER BY ORDINAL_POSITION", [HOM.dbControl, tabla])).map((r) => String(r.c));
-    if (cols.join(",") !== esperadas.join(",")) f.push(`la estructura de ${tabla} fue alterada`);
-  }
-  const trg = await consulta("SELECT TRIGGER_NAME n, ACTION_TIMING ti, EVENT_MANIPULATION ev, ACTION_STATEMENT st FROM information_schema.TRIGGERS WHERE TRIGGER_SCHEMA=? ORDER BY TRIGGER_NAME", [HOM.dbControl]);
-  if (trg.map((r) => String(r.n)).join(",") !== [...TRIGGERS_MARCA].sort().join(",")) f.push("los triggers de protección de la marca y del manifiesto no son los esperados");
-  else for (const r of trg) if (String(r.ti) !== "BEFORE" || !/SIGNAL SQLSTATE '45000'/i.test(String(r.st))) f.push(`el trigger ${String(r.n)} fue alterado`);
-  // Manifiesto sellado: debe corresponder EXACTAMENTE a la huella de la marca (no se puede sustituir) y el esquema actual no puede haberlo contradicho.
-  const sellado = (await consulta("SELECT categoria cat, objeto obj, firma FROM hom_control.hom_esquema_sellado ORDER BY categoria, objeto")).map((r) => ({ cat: String(r.cat), obj: String(r.obj), firma: String(r.firma) }));
-  if (!iguales(huellaDeInventario(sellado), huellaSellada)) f.push("el manifiesto sellado no corresponde a la huella de la marca");
-  else {
-    const actual = await inventarioEsquema(async (s: string, p?: unknown[]) => consulta(s, p ?? []), HOM.db);
-    const dif = compararInventario(sellado, actual);
-    if (dif.length) f.push(`el esquema difiere del sellado: ${dif.join("; ")}`);
-  }
-  return f;
-}
-
-export const INTERVALO_LIVIANO_MS = 60_000, INTERVALO_COMPLETO_MS = 300_000;
+export const INTERVALO_VERIFICACION_MS = 60_000;
 let temporizadores: NodeJS.Timeout[] = [];
 export function detenerVerificacionPeriodica(): void { temporizadores.forEach(clearInterval); temporizadores = []; }
 /**
  * Arranque (llamado por `instrumentation.ts`). Artefacto productivo ⇒ no hace nada. Artefacto de homologación ⇒ verifica o TERMINA el proceso.
- * Revalida cada minuto lo liviano (identidad, marca, permisos exactos) y cada 5 minutos el catálogo completo (huella, triggers y marca) con la cuenta verificadora.
+ * Cada minuto revalida: entorno (sin credenciales de la verificadora), identidad, marca, permisos EXACTOS de `hom_app` y el LATIDO FIRMADO del servicio verificador
+ * independiente (huella completa del esquema, triggers y manifiesto sellado). Sin latido vigente y válido el perfil se invalida (fail-closed).
  */
-export async function iniciarPerfilHomologacion(consulta: Consulta, conVerif: EjecutarVerif, opc: { env?: NodeJS.ProcessEnv; salir?: (codigo: number) => never; log?: (m: string) => void; intervalos?: { liviano: number; completo: number } } = {}): Promise<ResultadoPerfil> {
+export async function iniciarPerfilHomologacion(consulta: Consulta, leerLatido: LeerLatido, opc: { env?: NodeJS.ProcessEnv; salir?: (codigo: number) => never; log?: (m: string) => void; intervalo?: number; ahora?: () => number } = {}): Promise<ResultadoPerfil> {
   const env = opc.env ?? process.env, log = opc.log ?? ((m: string) => console.log(m));
   const salir = opc.salir ?? ((c: number) => process.exit(c));
   const artefacto = ARTEFACTO_HOMOLOGACION;
   if (artefacto === null) return { ok: false, fallas: ["artefacto productivo: perfil inexistente"] };
-  const verificar = async (completa: boolean): Promise<string[]> => {
+  const verificar = async (): Promise<string[]> => {
     const f = evaluarEntorno(env, artefacto);
     if (f.length) return f;
     try {
       const { fallas, huellaSellada } = await evaluarBase(consulta, env, artefacto);
-      if (!completa || huellaSellada === null) return fallas;
-      return [...fallas, ...(await conVerif((q) => evaluarCatalogo(q, huellaSellada)))];
+      if (huellaSellada === null) return fallas;
+      return [...fallas, ...evaluarLatido(await leerLatido(), env.HOM_VERIF_CLAVE_PUBLICA, artefacto, huellaSellada, opc.ahora?.())];
     } catch (e) { return [`error de verificación: ${(e as Error).message}`]; }
   };
-  const fallas = await verificar(true);
+  const fallas = await verificar();
   if (fallas.length) { desactivarHomologacion(); log(`[homologacion] PERFIL RECHAZADO (fail-closed): ${fallas.join(" | ")}`); salir(78); return { ok: false, fallas }; }
-  activarHomologacion(); log("[homologacion] perfil homologacion-servidor VERIFICADO (MariaDB 11.8.9, hom_sintetico, marca sintética, permisos exactos, esquema sellado).");
+  activarHomologacion(); log("[homologacion] perfil homologacion-servidor VERIFICADO (MariaDB 11.8.9, hom_sintetico, marca sintética, permisos exactos, latido firmado del servicio verificador).");
   const invalidar = (f: string[]) => { desactivarHomologacion(); detenerVerificacionPeriodica(); log(`[homologacion] PERFIL INVALIDADO en ejecución: ${f.join(" | ")}`); salir(78); };
-  const iv = opc.intervalos ?? { liviano: INTERVALO_LIVIANO_MS, completo: INTERVALO_COMPLETO_MS };
   let ocupado = false;
-  const ciclo = (completa: boolean) => async () => { if (ocupado) return; ocupado = true; try { const f = await verificar(completa); if (f.length) invalidar(f); } finally { ocupado = false; } };
-  temporizadores = [setInterval(ciclo(false), iv.liviano), setInterval(ciclo(true), iv.completo)];
+  const ciclo = async () => { if (ocupado) return; ocupado = true; try { const f = await verificar(); if (f.length) invalidar(f); } finally { ocupado = false; } };
+  temporizadores = [setInterval(ciclo, opc.intervalo ?? INTERVALO_VERIFICACION_MS)];
   temporizadores.forEach((t) => t.unref());
   return { ok: true };
 }

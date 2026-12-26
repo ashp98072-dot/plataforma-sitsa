@@ -2,7 +2,9 @@
 import { describe, it, expect, vi, afterEach, beforeEach } from "vitest";
 import { createHash } from "node:crypto";
 import net from "node:net";
-import { evaluarEntorno, evaluarBase, evaluarCatalogo, evaluarConcesiones, iniciarPerfilHomologacion, ALCANCE_APP, ALCANCE_VERIF, PRIVILEGIOS_INSTALACION, PRIVILEGIOS_EJECUCION, PRIVILEGIOS_VERIFICADOR, COLUMNAS_MARCA, COLUMNAS_MANIFIESTO, TRIGGERS_MARCA } from "./verificar";
+import { evaluarEntorno, evaluarBase, evaluarLatido, EDAD_MAXIMA_LATIDO_S, iniciarPerfilHomologacion, ALCANCE_APP, PRIVILEGIOS_INSTALACION, PRIVILEGIOS_EJECUCION } from "./verificar";
+import { evaluarCatalogo, evaluarConcesiones, ALCANCE_VERIF, PRIVILEGIOS_VERIFICADOR, COLUMNAS_MARCA, COLUMNAS_MANIFIESTO, TRIGGERS_MARCA } from "../../../scripts/hostinger/verificador-nucleo.mjs";
+import { generarClaves, firmarLatido } from "../../../scripts/hostinger/verificador-hom.mjs";
 import { ARTEFACTO_HOMOLOGACION } from "./artefacto";
 import { activarHomologacion, desactivarHomologacion, homologacionActiva, produccionReal } from "./estado";
 import { modoLaboratorioSintetico } from "@/lib/contabilidad/reportes/modo-laboratorio";
@@ -10,7 +12,8 @@ import { destinoDeConexion, instalarBloqueoSalidaExterna } from "./salida-extern
 import { inventarioEsquema, huellaDeInventario, compararInventario } from "../../../scripts/hostinger/huella-esquema.mjs";
 
 const ID = "hom-" + "a".repeat(64), TOKEN = "b".repeat(64), sha = (t: string) => createHash("sha256").update(t).digest("hex");
-const ENV: NodeJS.ProcessEnv = { NODE_ENV: "production", HOM_ARTEFACTO_ID: ID, HOM_TOKEN: TOKEN, HOM_VERIF_USER: "hom_verif", HOM_VERIF_PASSWORD: "v".repeat(24), DB_PASSWORD: "d".repeat(24), MIL_LAB_PERFIL: "homologacion-servidor", DB_NAME: "hom_sintetico", DB_USER: "hom_app", DB_HOST: "127.0.0.1", MIL06_ESTADOS_LAB: "si", FEL_ANULACION_SIMULADA: "LABORATORIO", PATH: "/bin" };
+const CLAVES = generarClaves(), AHORA = 1_800_000_000;
+const ENV: NodeJS.ProcessEnv = { NODE_ENV: "production", HOM_ARTEFACTO_ID: ID, HOM_TOKEN: TOKEN, HOM_VERIF_CLAVE_PUBLICA: CLAVES.publica, HOM_LATIDO_RUTA: "/run/hom-verificador/latido.json", DB_PASSWORD: "d".repeat(24), MIL_LAB_PERFIL: "homologacion-servidor", DB_NAME: "hom_sintetico", DB_USER: "hom_app", DB_HOST: "127.0.0.1", MIL06_ESTADOS_LAB: "si", FEL_ANULACION_SIMULADA: "LABORATORIO", PATH: "/bin" };
 const conEnv = (o: Record<string, string | undefined>) => ({ ...ENV, ...o }) as NodeJS.ProcessEnv;
 
 afterEach(() => { desactivarHomologacion(); vi.unstubAllEnvs(); });
@@ -50,9 +53,14 @@ describe("entorno", () => {
     ["credenciales de correo", { SMTP_HOST: "smtp.real.com" }, /servicios externos/],
     ["credenciales de certificador", { FEL_USUARIO: "x" }, /servicios externos/],
     ["INFILE", { INFILE_TOKEN: "x" }, /servicios externos/],
-    ["sin cuenta verificadora", { HOM_VERIF_USER: undefined }, /HOM_VERIF_USER/],
-    ["verificadora sin contraseña", { HOM_VERIF_PASSWORD: undefined }, /HOM_VERIF_PASSWORD/],
-    ["verificadora con la misma contraseña que la app", { HOM_VERIF_PASSWORD: "d".repeat(24) }, /secretos distintos/],
+    ["el web recibe el usuario de la verificadora", { HOM_VERIF_USER: "hom_verif" }, /no debe recibir credenciales de la cuenta verificadora \(HOM_VERIF_USER\)/],
+    ["el web recibe la contraseña de la verificadora", { HOM_VERIF_PASSWORD: "v".repeat(24) }, /no debe recibir credenciales de la cuenta verificadora \(HOM_VERIF_PASSWORD\)/],
+    ["el web recibe la clave PRIVADA del latido", { HOM_VERIF_CLAVE_PRIVADA: "k".repeat(40) }, /HOM_VERIF_CLAVE_PRIVADA/],
+    ["el web recibe cualquier otra variable HOM_VERIF_*", { HOM_VERIF_OTRA: "x" }, /HOM_VERIF_OTRA/],
+    ["sin clave pública del verificador", { HOM_VERIF_CLAVE_PUBLICA: undefined }, /HOM_VERIF_CLAVE_PUBLICA/],
+    ["clave pública que no es Ed25519 válida", { HOM_VERIF_CLAVE_PUBLICA: "AAAA" }, /HOM_VERIF_CLAVE_PUBLICA/],
+    ["sin ruta del latido", { HOM_LATIDO_RUTA: undefined }, /HOM_LATIDO_RUTA/],
+    ["ruta del latido relativa", { HOM_LATIDO_RUTA: "latido.json" }, /HOM_LATIDO_RUTA/],
     ["laboratorio apagado", { MIL06_ESTADOS_LAB: "no" }, /MIL06_ESTADOS_LAB/],
   ])("rechaza: %s", (_n, cambio, re) => { expect(evaluarEntorno(conEnv(cambio as never), ID).join("|")).toMatch(re as RegExp); });
   it("un artefacto con formato inválido se rechaza", () => { expect(evaluarEntorno(ENV, "hom-corto").join()).toMatch(/inválido/); });
@@ -187,42 +195,96 @@ describe("catálogo completo (cuenta verificadora): marca, manifiesto, triggers 
   });
 });
 
+const latidoDe = (huella: string, mod: Record<string, unknown> = {}, claves = CLAVES, ts = AHORA) => JSON.stringify(firmarLatido({ artefacto_sha256: sha(ID), huella, ts, ok: true, fallas: [], ...mod } as never, claves.privada));
+
+describe("latido firmado del servicio verificador (el web no consulta el catálogo con ninguna cuenta privilegiada)", () => {
+  const H = "f".repeat(64), ev = (t: string | null, o: { clave?: string; art?: string; huella?: string; ahora?: number } = {}) => evaluarLatido(t, o.clave ?? CLAVES.publica, o.art ?? ID, o.huella ?? H, o.ahora ?? AHORA + 10);
+  it("un latido vigente, firmado por el verificador y ligado al artefacto y a la huella sellada no tiene fallas", () => { expect(ev(latidoDe(H))).toEqual([]); });
+  it("sin latido (servicio detenido o ruta inexistente) se rechaza", () => { expect(ev(null).join()).toMatch(/ausente/); });
+  it.each([
+    ["JSON ilegible", "{no", /ilegible/],
+    ["formato incompleto", JSON.stringify({ v: 1, ok: true }), /formato inválido/],
+    ["versión desconocida", latidoDe(H).replace('"v":1', '"v":2'), /formato inválido|firma/],
+  ])("rechaza: %s", (_n, t, re) => { expect(ev(t as string).join()).toMatch(re as RegExp); });
+  it("un latido firmado con OTRA clave (p. ej. fabricado por el proceso web) se rechaza", () => { expect(ev(latidoDe(H, {}, generarClaves())).join()).toMatch(/firma/); });
+  it("cualquier campo alterado después de firmar invalida la firma (ok, ts, huella, artefacto)", () => {
+    const l = JSON.parse(latidoDe(H, { ok: false, fallas: ["x"] })); l.ok = true; expect(ev(JSON.stringify(l)).join()).toMatch(/firma/);
+    const l2 = JSON.parse(latidoDe(H)); l2.ts += 100; expect(ev(JSON.stringify(l2)).join()).toMatch(/firma/);
+    const l3 = JSON.parse(latidoDe(H)); l3.huella = "0".repeat(64); expect(ev(JSON.stringify(l3)).join()).toMatch(/firma/);
+    const l4 = JSON.parse(latidoDe(H)); l4.artefacto_sha256 = "0".repeat(64); expect(ev(JSON.stringify(l4)).join()).toMatch(/firma/);
+  });
+  it("un latido que reporta alteración (ok:false, firmado) se rechaza y conserva el motivo informativo", () => { expect(ev(latidoDe(H, { ok: false, fallas: ["el trigger X fue alterado"] })).join()).toMatch(/alteración del catálogo.*trigger X/); });
+  it("un latido de otro artefacto o de otra huella de esquema se rechaza", () => {
+    expect(ev(latidoDe(H, { artefacto_sha256: sha("hom-" + "c".repeat(64)) })).join()).toMatch(/otro artefacto/);
+    expect(ev(latidoDe("0".repeat(64))).join()).toMatch(/otra huella/);
+  });
+  it("un latido vencido (verificador detenido) o fechado en el futuro se rechaza; el límite exacto aún es válido", () => {
+    expect(ev(latidoDe(H), { ahora: AHORA + EDAD_MAXIMA_LATIDO_S + 1 }).join()).toMatch(/vencido/);
+    expect(ev(latidoDe(H), { ahora: AHORA + EDAD_MAXIMA_LATIDO_S })).toEqual([]);
+    expect(ev(latidoDe(H, {}, CLAVES, AHORA + 500)).join()).toMatch(/futuro/);
+  });
+  it("sin clave pública configurada ningún latido es válido", () => { expect(ev(latidoDe(H), { clave: "" }).join()).toMatch(/firma/); });
+});
+
 describe("arranque y verificación periódica con un artefacto de homologación (artefacto simulado)", () => {
   beforeEach(() => { vi.resetModules(); });
   afterEach(() => { vi.doUnmock("./artefacto"); });
+  const salidasDe = () => { const s: number[] = []; return { s, salir: ((c: number) => { s.push(c); return undefined as never; }) }; };
   it("entorno o base inválidos ⇒ el proceso TERMINA (fail-closed) y el perfil queda inactivo", async () => {
     vi.doMock("./artefacto", () => ({ ARTEFACTO_HOMOLOGACION: ID }));
     const v = await import("./verificar"); const e = await import("./estado");
-    const salidas: number[] = [];
-    const salir = ((c: number) => { salidas.push(c); return undefined as never; });
-    const noVerif = (async () => { throw new Error("no debe llegar a la verificadora"); }) as never;
-    const mal = await v.iniciarPerfilHomologacion(baseFalsa(), noVerif, { env: conEnv({ DB_NAME: "otra" }), salir, log: () => null });
+    const { s: salidas, salir } = salidasDe();
+    const noLatido = (async () => { throw new Error("no debe llegar al latido"); }) as never;
+    const mal = await v.iniciarPerfilHomologacion(baseFalsa(), noLatido, { env: conEnv({ DB_NAME: "otra" }), salir, log: () => null });
     expect(mal.ok).toBe(false); expect(salidas).toEqual([78]); expect(e.homologacionActiva()).toBe(false);
-    const malBase = await v.iniciarPerfilHomologacion(baseFalsa({ ident: { v: "10.11.1-MariaDB" } }), noVerif, { env: ENV, salir, log: () => null });
+    const malBase = await v.iniciarPerfilHomologacion(baseFalsa({ ident: { v: "10.11.1-MariaDB" } }), noLatido, { env: ENV, salir, log: () => null });
     expect(malBase.ok).toBe(false); expect(salidas).toEqual([78, 78]); expect(e.homologacionActiva()).toBe(false);
   });
-  it("activa con todo correcto; una manipulación posterior de la huella o de la marca invalida el perfil y termina el proceso", async () => {
+  it("el proceso web que recibe credenciales de la verificadora NO arranca aunque todo lo demás sea correcto", async () => {
     vi.doMock("./artefacto", () => ({ ARTEFACTO_HOMOLOGACION: ID }));
-    const v = await import("./verificar"); const e = await import("./estado"); const { inv, huella } = await sellarFalso();
+    const v = await import("./verificar"); const e = await import("./estado"); const { huella } = await sellarFalso(); const { s, salir } = salidasDe(); const logs: string[] = [];
+    const r = await v.iniciarPerfilHomologacion(baseFalsa({ marca: { huella_esquema: huella } }), async () => latidoDe(huella), { env: conEnv({ HOM_VERIF_PASSWORD: "v".repeat(24) }), salir, log: (m) => logs.push(m), ahora: () => AHORA });
+    expect(r.ok).toBe(false); expect(s).toEqual([78]); expect(e.homologacionActiva()).toBe(false); expect(logs.join()).toMatch(/credenciales de la cuenta verificadora/);
+    expect(logs.join()).not.toContain("v".repeat(24));   // el valor del secreto jamás se imprime
+  });
+  it("sin latido, con latido ajeno o con latido que reporta alteración, el arranque se rechaza", async () => {
+    vi.doMock("./artefacto", () => ({ ARTEFACTO_HOMOLOGACION: ID }));
+    const v = await import("./verificar"); const e = await import("./estado"); const { huella } = await sellarFalso();
+    for (const [leer, re] of [[async () => null, /ausente/], [async () => latidoDe(huella, {}, generarClaves()), /firma/], [async () => latidoDe(huella, { ok: false, fallas: ["manifiesto"] }), /alteración/]] as const) {
+      const { s, salir } = salidasDe(); const logs: string[] = [];
+      const r = await v.iniciarPerfilHomologacion(baseFalsa({ marca: { huella_esquema: huella } }), leer as never, { env: ENV, salir, log: (m) => logs.push(m), ahora: () => AHORA });
+      expect(r.ok).toBe(false); expect(s).toEqual([78]); expect(e.homologacionActiva()).toBe(false); expect(logs.join()).toMatch(re);
+    }
+  });
+  it("activa con todo correcto; el latido que se vence, se falsifica o reporta alteración invalida el perfil y termina el proceso", async () => {
+    vi.doMock("./artefacto", () => ({ ARTEFACTO_HOMOLOGACION: ID }));
+    const v = await import("./verificar"); const e = await import("./estado"); const { huella } = await sellarFalso();
     const marcaOk = baseFalsa({ marca: { huella_esquema: huella } });
-    let alterada = false;
-    const consulta = (async (sql: string, p?: unknown[]) => marcaOk(sql, p)) as never;
-    const conVerif = (async (fn: (q: never) => Promise<unknown>) => fn((alterada ? catalogoFalso({ esquema: { triggers: [] } }, inv) : catalogoFalso({}, inv)) as never)) as never;
-    const salidas: number[] = [], logs: string[] = [];
-    const r = await v.iniciarPerfilHomologacion(consulta, conVerif, { env: ENV, salir: ((c: number) => { salidas.push(c); return undefined as never; }), log: (m) => logs.push(m), intervalos: { liviano: 15, completo: 25 } });
+    const actual: string | null = latidoDe(huella); let reloj = AHORA;
+    const { s: salidas, salir } = salidasDe(), logs: string[] = [];
+    const r = await v.iniciarPerfilHomologacion(marcaOk as never, async () => actual, { env: ENV, salir, log: (m) => logs.push(m), intervalo: 15, ahora: () => reloj });
     expect(r.ok).toBe(true); expect(e.homologacionActiva()).toBe(true);
-    await new Promise((res) => setTimeout(res, 80)); expect(salidas).toEqual([]);   // periódico sin cambios: sigue activo
-    alterada = true; await new Promise((res) => setTimeout(res, 120));
-    expect(salidas[0]).toBe(78); expect(e.homologacionActiva()).toBe(false); expect(logs.join()).toMatch(/INVALIDADO/);
+    await new Promise((res) => setTimeout(res, 70)); expect(salidas).toEqual([]);   // periódico sin cambios: sigue activo
+    reloj = AHORA + EDAD_MAXIMA_LATIDO_S + 5;   // el verificador dejó de latir
+    await new Promise((res) => setTimeout(res, 70));
+    expect(salidas[0]).toBe(78); expect(e.homologacionActiva()).toBe(false); expect(logs.join()).toMatch(/INVALIDADO.*vencido/);
     v.detenerVerificacionPeriodica();
   });
-  it("la marca borrada entre ciclos (comprobación liviana) también invalida el perfil", async () => {
+  it("el verificador que detecta alteración del esquema publica ok:false firmado y el web termina en el siguiente ciclo", async () => {
     vi.doMock("./artefacto", () => ({ ARTEFACTO_HOMOLOGACION: ID }));
-    const v = await import("./verificar"); const e = await import("./estado"); const { inv, huella } = await sellarFalso(); const marcaOk = baseFalsa({ marca: { huella_esquema: huella } });
-    let borrada = false; const salidas: number[] = [];
+    const v = await import("./verificar"); const e = await import("./estado"); const { huella } = await sellarFalso(); const marcaOk = baseFalsa({ marca: { huella_esquema: huella } });
+    let actual = latidoDe(huella); const { s: salidas, salir } = salidasDe();
+    await v.iniciarPerfilHomologacion(marcaOk as never, async () => actual, { env: ENV, salir, log: () => null, intervalo: 15, ahora: () => AHORA });
+    actual = latidoDe(huella, { ok: false, fallas: ["el esquema difiere del sellado: triggers"] });
+    await new Promise((res) => setTimeout(res, 90));
+    expect(salidas[0]).toBe(78); expect(e.homologacionActiva()).toBe(false); v.detenerVerificacionPeriodica();
+  });
+  it("la marca borrada entre ciclos también invalida el perfil", async () => {
+    vi.doMock("./artefacto", () => ({ ARTEFACTO_HOMOLOGACION: ID }));
+    const v = await import("./verificar"); const e = await import("./estado"); const { huella } = await sellarFalso(); const marcaOk = baseFalsa({ marca: { huella_esquema: huella } });
+    let borrada = false; const { s: salidas, salir } = salidasDe();
     const consulta = (async (sql: string, p?: unknown[]) => (borrada && /FROM hom_control\.hom_perfil_origen/.test(sql) ? [] : marcaOk(sql, p))) as never;
-    const conVerif = (async (fn: (q: never) => Promise<unknown>) => fn(catalogoFalso({}, inv) as never)) as never;
-    await v.iniciarPerfilHomologacion(consulta, conVerif, { env: ENV, salir: ((c: number) => { salidas.push(c); return undefined as never; }), log: () => null, intervalos: { liviano: 15, completo: 10_000 } });
+    await v.iniciarPerfilHomologacion(consulta, async () => latidoDe(huella), { env: ENV, salir, log: () => null, intervalo: 15, ahora: () => AHORA });
     borrada = true; await new Promise((res) => setTimeout(res, 100));
     expect(salidas[0]).toBe(78); expect(e.homologacionActiva()).toBe(false); v.detenerVerificacionPeriodica();
   });

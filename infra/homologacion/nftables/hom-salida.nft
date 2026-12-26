@@ -4,7 +4,7 @@
 table inet hom_salida {
   chain salida {
     type filter hook output priority 0; policy accept;
-    meta skuid { "hom-web", "hom-mysql" } oifname "lo" accept
-    meta skuid { "hom-web", "hom-mysql" } counter reject comment "homologacion: salida externa bloqueada"
+    meta skuid { "hom-web", "hom-mysql", "hom-verif" } oifname "lo" accept
+    meta skuid { "hom-web", "hom-mysql", "hom-verif" } counter reject comment "homologacion: salida externa bloqueada"
   }
 }

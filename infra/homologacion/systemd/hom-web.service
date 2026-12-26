@@ -1,8 +1,8 @@
 # Servicio de la aplicación en HOMOLOGACIÓN. Plantilla: ajustar solo las rutas marcadas con «AJUSTAR». No se instala desde este repositorio.
 [Unit]
 Description=Plataforma SITSA — homologación (datos sintéticos, no es producción)
-After=network.target hom-mariadb.service
-Requires=hom-mariadb.service
+After=network.target hom-mariadb.service hom-verificador.service
+Requires=hom-mariadb.service hom-verificador.service
 
 [Service]
 Type=simple

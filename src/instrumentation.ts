@@ -17,13 +17,11 @@ export async function register() {
       const { getPool } = await import("./lib/db");
       const { iniciarPerfilHomologacion } = await import("./lib/homologacion/verificar");
       const { instalarBloqueoSalidaExterna } = await import("./lib/homologacion/salida-externa");
-      // Cuenta VERIFICADORA (solo lectura de catálogos): conexión efímera por verificación completa; nunca se comparte con el pool de la aplicación.
-      const mysql = (await import("mysql2/promise")).default;
-      const conVerif = async <T,>(fn: (q: (sql: string, params?: unknown[]) => Promise<Record<string, unknown>[]>) => Promise<T>): Promise<T> => {
-        const c = await mysql.createConnection({ host: process.env.DB_HOST, port: Number(process.env.DB_PORT || 3306), user: process.env.HOM_VERIF_USER, password: process.env.HOM_VERIF_PASSWORD, connectTimeout: 10000 });
-        try { return await fn(async (sql, params) => { const [rows] = await c.query(sql, params ?? []); return rows as Record<string, unknown>[]; }); } finally { await c.end().catch(() => null); }
-      };
-      const r = await iniciarPerfilHomologacion(async (sql, params) => { const [rows] = await getPool().query(sql, params ?? []); return rows as Record<string, unknown>[]; }, conVerif);
+      // HOSTINGER-03B: este proceso NO tiene ninguna credencial de la cuenta verificadora. La vigilancia del catálogo (huella, triggers, manifiesto sellado) la hace el servicio
+      // verificador independiente, que publica un latido firmado (Ed25519); aquí solo se LEE ese archivo y se valida con la clave pública.
+      const { readFile } = await import("node:fs/promises");
+      const leerLatido = async () => readFile(process.env.HOM_LATIDO_RUTA ?? "", "utf8").catch(() => null);
+      const r = await iniciarPerfilHomologacion(async (sql, params) => { const [rows] = await getPool().query(sql, params ?? []); return rows as Record<string, unknown>[]; }, leerLatido);
       if (r.ok) instalarBloqueoSalidaExterna();
     }
     const { homologacionActiva } = await import("./lib/homologacion/estado");

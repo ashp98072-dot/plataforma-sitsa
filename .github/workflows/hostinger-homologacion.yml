@@ -111,6 +111,15 @@ jobs:
         env:
           DB_PORT: '3418'
       - if: matrix.grupo == 'contab'
+        name: Verificadora independiente — el web con credenciales de hom_verif, sin latido o con latido ajeno NO arranca (fail-closed)
+        run: |
+          set -a; . "$HOM_SECRETOS/hom-secretos.env"; set +a
+          for m in hom-credencial-verif hom-sin-latido hom-latido-ajeno; do
+            NEXT_DIR="$RUNNER_TEMP/hom" CONS_NAV_PORT=3191 node scripts/ci/hostinger/verificar-cierre-laboratorio.mjs "$m"
+          done
+        env:
+          DB_PORT: '3418'
+      - if: matrix.grupo == 'contab'
         name: Artefacto de homologación — perfil verificado, banner y laboratorio abierto solo aquí
         run: |
           set -a; . "$HOM_SECRETOS/hom-secretos.env"; set +a
@@ -250,7 +259,19 @@ jobs:
           U="$RUNNER_TEMP/units"; mkdir -p "$U"
           sed -e "s#/usr/bin/node#$(command -v node)#; s#^WorkingDirectory=.*#WorkingDirectory=/tmp#; s#^EnvironmentFile=.*#EnvironmentFile=-/etc/hom/hom-web.env#" "$GITHUB_WORKSPACE"/infra/homologacion/systemd/hom-web.service > "$U/hom-web.service"
           printf '[Service]\nExecStart=/bin/true\n' > "$U/hom-mariadb.service"
-          systemd-analyze verify "$U/hom-web.service" "$U/hom-mariadb.service" 2>&1 | tee "$RUNNER_TEMP/verify.out"
+          sed -e "s#/usr/bin/node#$(command -v node)#; s#^WorkingDirectory=.*#WorkingDirectory=/tmp#" "$GITHUB_WORKSPACE"/infra/homologacion/systemd/hom-verificador.service > "$U/hom-verificador.service"
+          # HOSTINGER-03B — separación REAL entre cuentas del sistema: el archivo de credenciales del verificador (0600 hom-verif) no es legible por hom-web, ni la clave privada, ni por entorno
+          sudo install -d -m 0700 -o hom-verif -g hom-verif /tmp/hom-verificador-prueba
+          printf 'HOM_VERIF_PASSWORD=secreto-de-prueba-verificador\n' | sudo -u hom-verif tee /tmp/hom-verificador-prueba/hom-verificador.env >/dev/null
+          sudo chmod 0600 /tmp/hom-verificador-prueba/hom-verificador.env
+          if sudo -u hom-web cat /tmp/hom-verificador-prueba/hom-verificador.env 2>/dev/null; then echo "FALLA: hom-web leyó las credenciales del verificador"; exit 1; else echo "hom-web NO puede leer hom-verificador.env: OK"; fi
+          if sudo -u hom-web ls /tmp/hom-verificador-prueba 2>/dev/null; then echo "FALLA: hom-web listó el directorio del verificador"; exit 1; else echo "hom-web NO puede listar el directorio del verificador: OK"; fi
+          sudo mkdir -p /tmp/hom-latido-prueba && sudo chown hom-verif:hom-verif /tmp/hom-latido-prueba && sudo chmod 0755 /tmp/hom-latido-prueba
+          echo '{}' | sudo -u hom-verif tee /tmp/hom-latido-prueba/latido.json >/dev/null
+          sudo -u hom-web cat /tmp/hom-latido-prueba/latido.json >/dev/null && echo "hom-web LEE el latido: OK"
+          if echo x | sudo -u hom-web tee /tmp/hom-latido-prueba/latido.json >/dev/null 2>&1; then echo "FALLA: hom-web pudo escribir el latido"; exit 1; else echo "hom-web NO puede escribir el latido: OK"; fi
+          sudo rm -rf /tmp/hom-verificador-prueba /tmp/hom-latido-prueba
+          systemd-analyze verify "$U/hom-web.service" "$U/hom-mariadb.service" "$U/hom-verificador.service" 2>&1 | tee "$RUNNER_TEMP/verify.out"
           ! grep -iE "error|invalid|unknown (key|section)|not executable" "$RUNNER_TEMP/verify.out" || { echo "la unidad no verifica"; exit 1; }
           # Mismas propiedades de confinamiento que la unidad, aplicadas a un proceso real
           sudo systemd-run --wait --pipe -q -p User=hom-web -p NoNewPrivileges=yes -p IPAddressDeny=any -p IPAddressAllow=127.0.0.0/8 curl -sS --max-time 8 -o /dev/null -w 'loopback → %{http_code}\n' http://127.0.0.1:38100/ || echo "(el servidor local ya no corre; se omite el control de loopback)"
@@ -341,6 +362,16 @@ jobs:
           ! node scripts/hostinger/homologacion-servidor.mjs sellar --artefacto "hom-$(printf 'b%.0s' $(seq 64))"
       - name: Respaldo y restauración en base desechable (esquema idéntico, mismos conteos)
         run: node scripts/hostinger/homologacion-servidor.mjs probar-restauracion
+      - name: Restauración verificada contra el manifiesto sellado; un respaldo alterado NO se aprueba y no cambia hom_control
+        run: |
+          node scripts/hostinger/homologacion-servidor.mjs verificar-restauracion
+          B="$(ls -t "$HOM_SECRETOS"/hom-respaldo-[0-9]*.sql | head -1)"; C="${B/hom-respaldo-/hom-respaldo-control-}"
+          cp "$B" "$HOM_SECRETOS/hom-respaldo-9999.sql"; cp "$C" "$HOM_SECRETOS/hom-respaldo-control-9999.sql"
+          printf '\nDELIMITER ;;\nCREATE TRIGGER x_evil BEFORE INSERT ON usuarios FOR EACH ROW SET @a=1;;\nDELIMITER ;\n' >> "$HOM_SECRETOS/hom-respaldo-9999.sql"
+          if node scripts/hostinger/homologacion-servidor.mjs verificar-restauracion "$HOM_SECRETOS/hom-respaldo-9999.sql" > "$RUNNER_TEMP/vr.out" 2>&1; then echo "FALLA: se aprobó un respaldo con un trigger ajeno"; exit 1; fi
+          grep -q "RESTAURACIÓN NO APROBADA" "$RUNNER_TEMP/vr.out" && grep -q "x_evil" "$RUNNER_TEMP/vr.out" && echo "respaldo alterado rechazado: OK"
+          rm -f "$HOM_SECRETOS"/hom-respaldo-9999.sql "$HOM_SECRETOS"/hom-respaldo-control-9999.sql
+          ! node scripts/hostinger/homologacion-servidor.mjs sellar --artefacto "hom-$(printf 'b%.0s' $(seq 64))"
       - name: Solo hom_control, hom_sintetico, hom_app y hom_verif quedan; ninguna base de restauración residual
         run: |
           test "$(mariadb --no-defaults -h127.0.0.1 -P3418 -uroot -N -e "SELECT COUNT(*) FROM information_schema.SCHEMATA WHERE SCHEMA_NAME LIKE 'hom\\_restore\\_%'")" = 0

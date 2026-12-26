@@ -11,6 +11,7 @@ import { spawn } from 'node:child_process';
 import { pathToFileURL } from 'node:url';
 import mysql from 'mysql2/promise';
 import { SignJWT } from 'jose';
+import { arrancarVerificador } from '../hostinger/verificador-proceso.mjs';
 
 if (process.env.CONS_NAV !== 'SI') throw Error('Solo con CONS_NAV=SI contra la base desechable del perfil de CI');
 assert.equal(process.env.GITHUB_ACTIONS, 'true', 'Solo dentro de GitHub Actions (perfil de CI)');
@@ -50,7 +51,7 @@ async function esperarResultado(pg, txt) {
   return 'tiempo';
 }
 const GRUPO_DE = { 'CIERRE-11 cierre acreditable': 'cierre11', 'CIERRE-11 canecas': 'cierre11', 'O07 vigencias fiscales': 'consol11', 'Proveedores vs Mayor': 'cxp', 'Compras y ventas': 'cxp', 'C06 devoluciones de compra': 'cxp', 'F06 solicitudes de pago': 'cxp', 'A10/D13 reglas fiscales': 'consol11', 'O05 constancias de retención': 'consol11', 'D24 envío de documentos': 'consol11', 'D04 facturación recurrente': 'consol11', 'J01/J05/J04 caja chica': 'consol11', 'B05 partidas recurrentes': 'consol11', 'A14/R03 diagnóstico de segregación': 'consol11', 'P0-C políticas de autorización': 'consol11', 'C02 órdenes de compra': 'consol11', 'P0-B notas bajo regla fiscal': 'facturacion', 'E11 cheque recibido a cobro': 'facturacion', 'N05 estados entre entidades': 'consol11', 'Bancos vs Mayor': 'tesoreria', 'E13 cuotas': 'facturacion', 'E08 compensaciones': 'facturacion', 'E04 crédito': 'facturacion', 'D05 contado y crédito': 'consol11', 'D01 facturación manual': 'consol11', 'CIERRE-02 pantallas': 'consol11', 'G01/B14 permisos y ajustes': 'consol11', 'A09/B14/I03 pantallas': 'consol11', 'G14 flujo de efectivo': 'consol11', 'D11/D12 reconciliación y numeración': 'consol11', 'G11 importación de extractos': 'consol11' };
-let next, browser, page, nextLog = '';
+let next, browser, page, nextLog = '', verificadorHom;
 
 try {
   const [[v]] = await root.query('SELECT VERSION() v'); result.version = v.v; assert.match(v.v, /^11\.8\.9-MariaDB/);
@@ -65,7 +66,7 @@ try {
   // Servidor: `CONS_NEXT_MODO=dev` (por defecto, next dev) o `compilado` (next start). HALLAZGO MIL-CONSOL-04: un build de producción hornea NODE_ENV=production en los bundles y la guarda de laboratorio (modoLaboratorioSintetico, que NO se modifica) rechaza los endpoints de laboratorio con «Laboratorio no disponible»; por eso el CI usa `dev` con calentamiento secuencial y reintentos. El modo compilado sirve solo para recorridos que no usan endpoints de laboratorio.
   const compilado = HOMOLOGACION || (process.env.CONS_NEXT_MODO ?? 'dev') === 'compilado';
   const dirNext = HOMOLOGACION ? path.resolve(process.env.CONS_NEXT_DIR) : process.cwd();   // homologación: carpeta del paquete extraído y compilado
-  if (HOMOLOGACION) { assert(process.env.CONS_NEXT_DIR && process.env.HOM_TOKEN && process.env.HOM_ARTEFACTO_ID && process.env.DB_PASSWORD && process.env.HOM_VERIF_PASSWORD, 'homologación exige CONS_NEXT_DIR, HOM_TOKEN, HOM_ARTEFACTO_ID, HOM_VERIF_PASSWORD y DB_PASSWORD'); env.NODE_ENV = 'production'; const PERMITIDAS = /^(PATH|HOME|TMPDIR|NODE_ENV|HOM_VERIF_USER|HOM_VERIF_PASSWORD|NODE_OPTIONS|NEXT_TELEMETRY_DISABLED|DB_HOST|DB_PORT|DB_USER|DB_PASSWORD|DB_NAME|AUTH_SECRET|CONS_NAV_RETENCION|MIL_LAB_PERFIL|FEL_ANULACION_SIMULADA|NOTAS_FISCALES_PUERTO|HOM_ARTEFACTO_ID|HOM_TOKEN|MIL06_ESTADOS_LAB|MIL04_LAB|MIL04_DB|MIL07_[A-Z_]+|MIL_CXC_[A-Z_]+)$/; for (const k of Object.keys(env)) if (!PERMITIDAS.test(k)) delete env[k]; }   // lista BLANCA: el servidor de homologación no hereda nada más del entorno de CI (ni GITHUB_ACTIONS/CI, que no existen en un servidor)
+  if (HOMOLOGACION) { assert(process.env.CONS_NEXT_DIR && process.env.HOM_TOKEN && process.env.HOM_ARTEFACTO_ID && process.env.DB_PASSWORD && process.env.HOM_VERIF_CLAVE_PUBLICA && process.env.HOM_SECRETOS, 'homologación exige CONS_NEXT_DIR, HOM_TOKEN, HOM_ARTEFACTO_ID, HOM_VERIF_CLAVE_PUBLICA, HOM_SECRETOS y DB_PASSWORD'); env.NODE_ENV = 'production'; verificadorHom = await arrancarVerificador({ secretos: process.env.HOM_SECRETOS, artefacto: process.env.HOM_ARTEFACTO_ID, intervalo: 60 }); env.HOM_LATIDO_RUTA = verificadorHom.ruta;   /* HOSTINGER-03B: el servicio verificador es otro proceso; el web no recibe credenciales de hom_verif */ const PERMITIDAS = /^(PATH|HOME|TMPDIR|NODE_ENV|HOM_VERIF_CLAVE_PUBLICA|HOM_LATIDO_RUTA|NODE_OPTIONS|NEXT_TELEMETRY_DISABLED|DB_HOST|DB_PORT|DB_USER|DB_PASSWORD|DB_NAME|AUTH_SECRET|CONS_NAV_RETENCION|MIL_LAB_PERFIL|FEL_ANULACION_SIMULADA|NOTAS_FISCALES_PUERTO|HOM_ARTEFACTO_ID|HOM_TOKEN|MIL06_ESTADOS_LAB|MIL04_LAB|MIL04_DB|MIL07_[A-Z_]+|MIL_CXC_[A-Z_]+)$/; for (const k of Object.keys(env)) if (!PERMITIDAS.test(k)) delete env[k]; }   // lista BLANCA: el servidor de homologación no hereda nada más del entorno de CI (ni GITHUB_ACTIONS/CI, que no existen en un servidor)
   if (compilado) assert(fs.existsSync(path.join(dirNext, '.next/BUILD_ID')), 'CONS_NEXT_MODO=compilado exige haber compilado antes (.next/BUILD_ID)');
   next = spawn(process.execPath, [path.join(dirNext, 'node_modules/next/dist/bin/next'), compilado ? 'start' : 'dev', '--hostname', '127.0.0.1', '--port', PORT, ...(compilado ? [] : ['--webpack'])], { cwd: dirNext, env: HOMOLOGACION ? env : compilado ? { ...env, NODE_ENV: 'test' } : env, stdio: ['ignore', 'pipe', 'pipe'] });   // `next start` fuerza NODE_ENV=production y la guarda de laboratorio (modoLaboratorioSintetico) lo rechaza a propósito: este proceso de CI desechable declara NODE_ENV=test; la guarda NO se modifica
   console.log(`Servidor Next: ${compilado ? 'compilado (next start)' : 'desarrollo (next dev)'}`);
@@ -2813,7 +2814,7 @@ try {
   throw e;
 } finally {
   fs.writeFileSync(`${out}/resultados.json`, JSON.stringify(result, null, 2));
-  await browser?.close().catch(() => {}); next?.kill('SIGTERM'); await root.end().catch(() => {});
+  await browser?.close().catch(() => {}); next?.kill('SIGTERM'); verificadorHom?.detener(); await root.end().catch(() => {});
 }
 { const f5 = result.http.filter(h => h.status >= 500); result.http5xxFinales = f5; if (f5.length) { console.log('RESPUESTAS 5xx FINALES (tras los reintentos permitidos):', JSON.stringify(f5.slice(0, 20))); process.exitCode = 1; } }
 console.log(JSON.stringify({ ok: result.ok, pruebas: result.pruebas.length, capturas: result.capturas.length, montos: result.montos }));
