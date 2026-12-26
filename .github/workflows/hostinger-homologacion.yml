@@ -131,11 +131,74 @@ jobs:
           set -a; . "$HOM_SECRETOS/hom-secretos.env"; set +a
           export PLAYWRIGHT_MODULE="$RUNNER_TEMP/pw/node_modules/playwright/index.mjs"
           node scripts/ci/integracion/consolidado-navegador.mjs
+      - if: matrix.grupo == 'contab'
+        name: Fondos y liquidaciones — controles explícitos (recorridos de navegador exigidos y saldos/liquidaciones íntegros)
+        run: node scripts/ci/hostinger/controles-reportes-fondos.mjs --db-port=3418 --solo-fondos --resultados="$RUNNER_TEMP/consolidado-navegador"
       - uses: actions/upload-artifact@v4.6.2
         if: always()
         with:
           name: homologacion-navegador-${{ matrix.grupo }}
           path: ${{ runner.temp }}/consolidado-navegador
+          if-no-files-found: warn
+
+  reportes-semanales-produccion:
+    # MIL-ACEL-HOSTINGER-03 P0-B — Reportes Semanales F7/F8 DENTRO del artefacto de homologación (`next start`, NODE_ENV=production, perfil verificado y revalidado en ejecución).
+    runs-on: ubuntu-24.04
+    timeout-minutes: 70
+    strategy:
+      fail-fast: false
+      matrix:
+        fase: [f7, f8]
+    env:
+      HOM_DB_PORT: '3418'
+      HOM_DATADIR: /var/lib/mysql/
+      HOM_SECRETOS: ${{ github.workspace }}/../hom-secretos
+      HOM_MARIADB_BIN: /usr/bin
+    steps:
+      - uses: actions/checkout@v4.2.2
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4.4.0
+        with:
+          node-version: '22'
+          cache: npm
+      - run: npm ci --no-audit --no-fund
+      - name: Playwright fuera del repositorio y cliente MariaDB
+        run: |
+          mkdir -p "$RUNNER_TEMP/pw" && cd "$RUNNER_TEMP/pw"
+          npm init -y >/dev/null && npm install --no-audit --no-fund --ignore-scripts playwright
+          sudo apt-get update -qq && sudo apt-get install -y -qq mariadb-client >/dev/null
+      - name: MariaDB 11.8.9 exclusiva (red del host, solo 127.0.0.1)
+        run: |
+          docker run -d --name hommdb --network host -e MARIADB_ALLOW_EMPTY_ROOT_PASSWORD=1 -e MARIADB_ROOT_HOST='%' "$MARIADB_IMAGE" --bind-address=127.0.0.1 --port=3418 >/dev/null
+          for i in $(seq 1 60); do docker exec hommdb healthcheck.sh --connect --innodb_initialized >/dev/null 2>&1 && break; sleep 2; done
+      - name: Artefacto de homologación (ZIP verificado) y compilación en producción desde el ZIP
+        run: |
+          node scripts/hostinger/pack-homologacion.mjs "$RUNNER_TEMP/hom.zip" | tee "$RUNNER_TEMP/pack.out"
+          echo "HOM_ARTEFACTO_ID=$(cat "$RUNNER_TEMP/hom.zip.id")" >> "$GITHUB_ENV"
+          mkdir -p "$RUNNER_TEMP/hom" && cd "$RUNNER_TEMP/hom" && unzip -q "$RUNNER_TEMP/hom.zip"
+          npm ci --no-audit --no-fund
+          NODE_ENV=production NODE_OPTIONS=--max-old-space-size=4096 npm run build > "$RUNNER_TEMP/build.log" 2>&1 || { tail -40 "$RUNNER_TEMP/build.log"; exit 1; }
+          test -f .next/BUILD_ID
+      - name: preparar → instalar (estricto) → siembra REP-SEM sintética → sellar → endurecer → aislamiento negativo
+        run: |
+          node scripts/hostinger/homologacion-servidor.mjs preflight
+          node scripts/hostinger/homologacion-servidor.mjs preparar
+          node scripts/hostinger/homologacion-servidor.mjs instalar
+          mkdir -p /tmp/rep-lab
+          REP_ARNES_DESTRUCTIVO=SI REP_DB_HOST=127.0.0.1 REP_DB_PORT=3418 node scripts/ci/rep-sem/laboratorio-f2.mjs --accion=crear --perfil=homologacion --salida=/tmp/rep-lab
+          node scripts/hostinger/homologacion-servidor.mjs sellar --artefacto "$HOM_ARTEFACTO_ID"
+          node scripts/hostinger/homologacion-servidor.mjs endurecer
+          node scripts/hostinger/homologacion-servidor.mjs probar-aislamiento
+      - name: Recorrido REP-SEM ${{ matrix.fase }} en el artefacto (next start, perfil homologacion-servidor)
+        run: bash scripts/ci/hostinger/rep-sem-homologacion.sh ${{ matrix.fase }} artifacts/evidencia-hom-${{ matrix.fase }}
+      - uses: actions/upload-artifact@v4.6.2
+        if: always()
+        with:
+          name: homologacion-rep-sem-${{ matrix.fase }}
+          path: |
+            artifacts/evidencia-hom-${{ matrix.fase }}
+            /tmp/rep-lab/next.log
           if-no-files-found: warn
 
   produccion-cierra-laboratorio:

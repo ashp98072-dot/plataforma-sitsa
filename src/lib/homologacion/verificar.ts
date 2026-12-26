@@ -11,7 +11,7 @@
 import { createHash, timingSafeEqual } from "node:crypto";
 import { ARTEFACTO_HOMOLOGACION } from "./artefacto";
 import { HOM, activarHomologacion, desactivarHomologacion, homologacionActiva } from "./estado";
-import { huellaEsquema } from "../../../scripts/hostinger/huella-esquema.mjs";
+import { inventarioEsquema, huellaDeInventario, compararInventario } from "../../../scripts/hostinger/huella-esquema.mjs";
 
 type Consulta = (sql: string, params?: unknown[]) => Promise<Record<string, unknown>[]>;
 export type ResultadoPerfil = { ok: true } | { ok: false; fallas: string[] };
@@ -23,7 +23,8 @@ export const PRIVILEGIOS_EJECUCION = Object.freeze(["SELECT", "INSERT", "UPDATE"
 /** Cuenta verificadora (solo lectura de catálogos y cuerpos de triggers/rutinas/vistas). */
 export const PRIVILEGIOS_VERIFICADOR = Object.freeze(["SELECT", "TRIGGER", "EXECUTE", "SHOW VIEW"]);
 export const COLUMNAS_MARCA = Object.freeze(["id", "perfil", "token_sha256", "artefacto_sha256", "sintetico", "version_servidor", "puerto", "datadir", "hostname", "huella_esquema", "tablas", "creado_en"]);
-export const TRIGGERS_MARCA = Object.freeze(["hom_perfil_origen_ni", "hom_perfil_origen_nu", "hom_perfil_origen_nd"]);
+export const COLUMNAS_MANIFIESTO = Object.freeze(["categoria", "objeto", "firma"]);
+export const TRIGGERS_MARCA = Object.freeze(["hom_esquema_sellado_nd", "hom_esquema_sellado_ni", "hom_esquema_sellado_nu", "hom_perfil_origen_nd", "hom_perfil_origen_ni", "hom_perfil_origen_nu"]);
 /** Variables que indicarían correo, certificación u otras operaciones externas reales: su sola presencia impide el perfil. */
 const PREFIJOS_PROHIBIDOS = [/^SMTP_/i, /^MAIL_/i, /^SENDGRID/i, /^MAILGUN/i, /^POSTMARK/i, /^SES_/i, /^INFILE_/i, /^FEL_(?!ANULACION_SIMULADA$)/i, /^SAT_/i, /^WHATSAPP_/i, /^TWILIO/i, /^AWS_/i, /^PRICESMART_/i];
 const RE_ID = /^hom-[a-f0-9]{64}$/, RE_TOKEN = /^[a-f0-9]{64}$/;
@@ -111,15 +112,22 @@ export async function evaluarCatalogo(consulta: Consulta, huellaSellada: string)
   const [u] = await consulta("SELECT CURRENT_USER() u"); if (String(u.u).split("@")[0] !== HOM.usuarioVerif) f.push(`cuenta verificadora inesperada ${String(u.u)}`);
   f.push(...evaluarConcesiones((await consulta("SHOW GRANTS FOR CURRENT_USER()")).map((r) => String(Object.values(r)[0])), ALCANCE_VERIF, "hom_verif"));
   const tablasControl = (await consulta("SELECT TABLE_NAME t FROM information_schema.TABLES WHERE TABLE_SCHEMA=? ORDER BY TABLE_NAME", [HOM.dbControl])).map((r) => String(r.t));
-  if (tablasControl.join(",") !== "hom_perfil_origen") f.push(`la base de control contiene objetos no previstos (${tablasControl.join(", ") || "ninguno"})`);
-  const cols = (await consulta("SELECT COLUMN_NAME c FROM information_schema.COLUMNS WHERE TABLE_SCHEMA=? AND TABLE_NAME='hom_perfil_origen' ORDER BY ORDINAL_POSITION", [HOM.dbControl])).map((r) => String(r.c));
-  if (cols.join(",") !== COLUMNAS_MARCA.join(",")) f.push("la estructura de la marca fue alterada");
+  if (tablasControl.join(",") !== "hom_esquema_sellado,hom_perfil_origen") f.push(`la base de control contiene objetos no previstos (${tablasControl.join(", ") || "ninguno"})`);
+  for (const [tabla, esperadas] of [["hom_perfil_origen", COLUMNAS_MARCA], ["hom_esquema_sellado", COLUMNAS_MANIFIESTO]] as const) {
+    const cols = (await consulta("SELECT COLUMN_NAME c FROM information_schema.COLUMNS WHERE TABLE_SCHEMA=? AND TABLE_NAME=? ORDER BY ORDINAL_POSITION", [HOM.dbControl, tabla])).map((r) => String(r.c));
+    if (cols.join(",") !== esperadas.join(",")) f.push(`la estructura de ${tabla} fue alterada`);
+  }
   const trg = await consulta("SELECT TRIGGER_NAME n, ACTION_TIMING ti, EVENT_MANIPULATION ev, ACTION_STATEMENT st FROM information_schema.TRIGGERS WHERE TRIGGER_SCHEMA=? ORDER BY TRIGGER_NAME", [HOM.dbControl]);
-  const esperados = [...TRIGGERS_MARCA].sort();
-  if (trg.map((r) => String(r.n)).join(",") !== esperados.join(",")) f.push("los triggers de protección de la marca no son los esperados");
+  if (trg.map((r) => String(r.n)).join(",") !== [...TRIGGERS_MARCA].sort().join(",")) f.push("los triggers de protección de la marca y del manifiesto no son los esperados");
   else for (const r of trg) if (String(r.ti) !== "BEFORE" || !/SIGNAL SQLSTATE '45000'/i.test(String(r.st))) f.push(`el trigger ${String(r.n)} fue alterado`);
-  const h = await huellaEsquema(async (s: string, p?: unknown[]) => consulta(s, p ?? []), HOM.db);
-  if (!iguales(h.huella, huellaSellada)) f.push("el esquema (tablas, columnas, índices, restricciones, triggers, vistas o rutinas) difiere del sellado");
+  // Manifiesto sellado: debe corresponder EXACTAMENTE a la huella de la marca (no se puede sustituir) y el esquema actual no puede haberlo contradicho.
+  const sellado = (await consulta("SELECT categoria cat, objeto obj, firma FROM hom_control.hom_esquema_sellado ORDER BY categoria, objeto")).map((r) => ({ cat: String(r.cat), obj: String(r.obj), firma: String(r.firma) }));
+  if (!iguales(huellaDeInventario(sellado), huellaSellada)) f.push("el manifiesto sellado no corresponde a la huella de la marca");
+  else {
+    const actual = await inventarioEsquema(async (s: string, p?: unknown[]) => consulta(s, p ?? []), HOM.db);
+    const dif = compararInventario(sellado, actual);
+    if (dif.length) f.push(`el esquema difiere del sellado: ${dif.join("; ")}`);
+  }
   return f;
 }
 

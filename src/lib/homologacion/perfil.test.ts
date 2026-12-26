@@ -2,12 +2,12 @@
 import { describe, it, expect, vi, afterEach, beforeEach } from "vitest";
 import { createHash } from "node:crypto";
 import net from "node:net";
-import { evaluarEntorno, evaluarBase, evaluarCatalogo, evaluarConcesiones, iniciarPerfilHomologacion, ALCANCE_APP, ALCANCE_VERIF, PRIVILEGIOS_INSTALACION, PRIVILEGIOS_EJECUCION, PRIVILEGIOS_VERIFICADOR, COLUMNAS_MARCA } from "./verificar";
+import { evaluarEntorno, evaluarBase, evaluarCatalogo, evaluarConcesiones, iniciarPerfilHomologacion, ALCANCE_APP, ALCANCE_VERIF, PRIVILEGIOS_INSTALACION, PRIVILEGIOS_EJECUCION, PRIVILEGIOS_VERIFICADOR, COLUMNAS_MARCA, COLUMNAS_MANIFIESTO, TRIGGERS_MARCA } from "./verificar";
 import { ARTEFACTO_HOMOLOGACION } from "./artefacto";
 import { activarHomologacion, desactivarHomologacion, homologacionActiva, produccionReal } from "./estado";
 import { modoLaboratorioSintetico } from "@/lib/contabilidad/reportes/modo-laboratorio";
 import { destinoDeConexion, instalarBloqueoSalidaExterna } from "./salida-externa";
-import { huellaEsquema } from "../../../scripts/hostinger/huella-esquema.mjs";
+import { inventarioEsquema, huellaDeInventario, compararInventario } from "../../../scripts/hostinger/huella-esquema.mjs";
 
 const ID = "hom-" + "a".repeat(64), TOKEN = "b".repeat(64), sha = (t: string) => createHash("sha256").update(t).digest("hex");
 const ENV: NodeJS.ProcessEnv = { NODE_ENV: "production", HOM_ARTEFACTO_ID: ID, HOM_TOKEN: TOKEN, HOM_VERIF_USER: "hom_verif", HOM_VERIF_PASSWORD: "v".repeat(24), DB_PASSWORD: "d".repeat(24), MIL_LAB_PERFIL: "homologacion-servidor", DB_NAME: "hom_sintetico", DB_USER: "hom_app", DB_HOST: "127.0.0.1", MIL06_ESTADOS_LAB: "si", FEL_ANULACION_SIMULADA: "LABORATORIO", PATH: "/bin" };
@@ -125,42 +125,65 @@ describe("separación de permisos de instalación y de ejecución", () => {
   });
 });
 
+type Inv = { cat: string; obj: string; firma: string };
+const ESQ = { tablas: [{ t: "a", ty: "BASE TABLE", e: "InnoDB", c: "c" }, { t: "b", ty: "BASE TABLE", e: "InnoDB", c: "c" }], columnas: [{ t: "a", c: "id", ty: "int", n: "NO", d: "∅", e: "", co: "", g: "" }], triggers: [{ t: "tg1", o: "a", ev: "INSERT", ti: "BEFORE", ori: "ROW", st: "SET NEW.x=1" }], rutinas: [] as unknown[] };
+/** Esquema de la base de datos simulado (hom_sintetico) para el inventario. */
+const esquemaFalso = (extra: Partial<typeof ESQ> = {}) => async (sql: string, p?: unknown[]) => {
+  if (p?.[0] !== "hom_sintetico") return [];
+  const e = { ...ESQ, ...extra };
+  if (/information_schema\.TABLES/.test(sql)) return e.tablas; if (/information_schema\.COLUMNS/.test(sql)) return e.columnas;
+  if (/information_schema\.TRIGGERS/.test(sql)) return e.triggers; if (/information_schema\.ROUTINES/.test(sql)) return e.rutinas;
+  return [];
+};
+const sellarFalso = async () => { const inv = (await inventarioEsquema(esquemaFalso(), "hom_sintetico")) as Inv[]; return { inv, huella: huellaDeInventario(inv) as string }; };
+
 /** Catálogo simulado de la cuenta VERIFICADORA. */
-function catalogoFalso(mod: { grants?: string[]; tablas?: string[]; cols?: string[]; triggers?: Array<{ n: string; ti: string; ev: string; st: string }>; u?: string } = {}) {
-  const trg = mod.triggers ?? ["nd", "ni", "nu"].map((x) => ({ n: `hom_perfil_origen_${x}`, ti: "BEFORE", ev: "X", st: "SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='inmutable'" }));
-  return async (sql: string, p?: unknown[]) => {
+function catalogoFalso(mod: { grants?: string[]; tablas?: string[]; cols?: Record<string, string[]>; triggers?: Array<{ n: string; ti: string; ev: string; st: string }>; u?: string; manifiesto?: Inv[]; esquema?: Partial<typeof ESQ> } = {}, inv: Inv[] = []) {
+  const trg = mod.triggers ?? [...TRIGGERS_MARCA].sort().map((n) => ({ n, ti: "BEFORE", ev: "X", st: "SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='inmutable'" }));
+  const hijo = esquemaFalso(mod.esquema);
+  return (async (sql: string, p?: unknown[]) => {
     const ctl = p?.[0] === "hom_control";
     if (/CURRENT_USER\(\) u/.test(sql) && !/GRANTS/.test(sql)) return [{ u: mod.u ?? "hom_verif@127.0.0.1" }];
     if (/SHOW GRANTS/.test(sql)) return (mod.grants ?? G_VERIF).map((g) => ({ g }));
-    if (ctl && /FROM information_schema\.TABLES WHERE TABLE_SCHEMA=\? ORDER BY TABLE_NAME/.test(sql)) return (mod.tablas ?? ["hom_perfil_origen"]).map((t) => ({ t }));
-    if (ctl && /COLUMN_NAME c FROM information_schema\.COLUMNS/.test(sql)) return (mod.cols ?? [...COLUMNAS_MARCA]).map((c) => ({ c }));
+    if (ctl && /FROM information_schema\.TABLES WHERE TABLE_SCHEMA=\? ORDER BY TABLE_NAME/.test(sql)) return (mod.tablas ?? ["hom_esquema_sellado", "hom_perfil_origen"]).map((t) => ({ t }));
+    if (ctl && /COLUMN_NAME c FROM information_schema\.COLUMNS/.test(sql)) return ((mod.cols ?? {})[String(p?.[1])] ?? (p?.[1] === "hom_perfil_origen" ? [...COLUMNAS_MARCA] : [...COLUMNAS_MANIFIESTO])).map((c) => ({ c }));
     if (ctl && /FROM information_schema\.TRIGGERS WHERE TRIGGER_SCHEMA=\? ORDER BY TRIGGER_NAME/.test(sql)) return trg;
-    return [];
-  };
+    if (/FROM hom_control\.hom_esquema_sellado/.test(sql)) return mod.manifiesto ?? inv;
+    return hijo(sql, p);
+  }) as never;
 }
-describe("catálogo completo (cuenta verificadora): marca, triggers de protección y huella del esquema", () => {
-  let huella = "";
-  beforeEach(async () => { huella = (await huellaEsquema(async () => [], "hom_sintetico")).huella; });
-  it("un catálogo íntegro no tiene fallas", async () => { expect(await evaluarCatalogo(catalogoFalso(), huella)).toEqual([]); });
-  it("una huella sellada distinta (objeto alterado en la base) se rechaza", async () => { expect((await evaluarCatalogo(catalogoFalso(), "0".repeat(64))).join()).toMatch(/difiere del sellado/); });
+describe("catálogo completo (cuenta verificadora): marca, manifiesto, triggers de protección y esquema", () => {
+  it("un catálogo íntegro no tiene fallas", async () => { const { inv, huella } = await sellarFalso(); expect(await evaluarCatalogo(catalogoFalso({}, inv), huella)).toEqual([]); });
+  it("una marca con otra huella (manifiesto sustituido o marca alterada) se rechaza", async () => { const { inv } = await sellarFalso(); expect((await evaluarCatalogo(catalogoFalso({}, inv), "0".repeat(64))).join()).toMatch(/manifiesto sellado no corresponde/); });
+  it("un manifiesto manipulado (firma cambiada) no coincide con la marca", async () => { const { inv, huella } = await sellarFalso(); const m = inv.map((x, i) => (i === 0 ? { ...x, firma: "z".repeat(24) } : x)); expect((await evaluarCatalogo(catalogoFalso({ manifiesto: m }, inv), huella)).join()).toMatch(/manifiesto sellado no corresponde/); });
   it.each([
     ["otra cuenta verificadora", { u: "root@localhost" }, /verificadora inesperada/],
     ["verificadora con escritura", { grants: [G_VERIF[0], G_VERIF[1].replace("SELECT,", "SELECT, DELETE,"), G_VERIF[2]] }, /DELETE/],
-    ["tabla extra en la base de control", { tablas: ["hom_perfil_origen", "hom_falsa"] }, /no previstos/],
+    ["tabla extra en la base de control", { tablas: ["hom_esquema_sellado", "hom_perfil_origen", "hom_falsa"] }, /no previstos/],
     ["marca sustituida (otra tabla)", { tablas: ["otra"] }, /no previstos/],
-    ["columna de la marca eliminada", { cols: COLUMNAS_MARCA.slice(1) as string[] }, /estructura de la marca/],
-    ["trigger de la marca eliminado", { triggers: [{ n: "hom_perfil_origen_ni", ti: "BEFORE", ev: "INSERT", st: "SIGNAL SQLSTATE '45000'" }] }, /triggers de protección/],
-    ["trigger de la marca neutralizado", { triggers: ["nd", "ni", "nu"].map((x, i) => ({ n: `hom_perfil_origen_${x}`, ti: "BEFORE", ev: "X", st: i === 1 ? "SET @a=1" : "SIGNAL SQLSTATE '45000'" })) }, /fue alterado/],
-    ["trigger de la marca cambiado a AFTER", { triggers: ["nd", "ni", "nu"].map((x, i) => ({ n: `hom_perfil_origen_${x}`, ti: i === 2 ? "AFTER" : "BEFORE", ev: "X", st: "SIGNAL SQLSTATE '45000'" })) }, /fue alterado/],
-  ])("rechaza: %s", async (_n, mod, re) => { expect((await evaluarCatalogo(catalogoFalso(mod as never), huella)).join("|")).toMatch(re as RegExp); });
-  it("la huella cambia si se altera un trigger, una restricción o una rutina", async () => {
-    const tabla = (extra: Record<string, unknown[]>) => async (sql: string) => { for (const [k, v] of Object.entries(extra)) if (new RegExp(k, "i").test(sql)) return v; return []; };
-    const base = (await huellaEsquema(tabla({}), "x")).huella;
-    const conTrigger = (await huellaEsquema(tabla({ "information_schema\\.TRIGGERS": [{ n: "t1", ev: "INSERT", ti: "BEFORE", st: "SET NEW.a=1" }] }), "x")).huella;
-    const triggerAlterado = (await huellaEsquema(tabla({ "information_schema\\.TRIGGERS": [{ n: "t1", ev: "INSERT", ti: "BEFORE", st: "SET NEW.a=2" }] }), "x")).huella;
-    expect(new Set([base, conTrigger, triggerAlterado]).size).toBe(3);
-    const r1 = (await huellaEsquema(tabla({ "information_schema\\.ROUTINES": [{ n: "p", ty: "PROCEDURE", df: "BEGIN SELECT 1; END" }] }), "x")).huella;
-    expect(r1).not.toBe(base);
+    ["columna de la marca eliminada", { cols: { hom_perfil_origen: COLUMNAS_MARCA.slice(1) as string[] } }, /estructura de hom_perfil_origen/],
+    ["columna del manifiesto alterada", { cols: { hom_esquema_sellado: ["categoria", "objeto"] } }, /estructura de hom_esquema_sellado/],
+    ["trigger de protección eliminado", { triggers: [{ n: "hom_perfil_origen_ni", ti: "BEFORE", ev: "INSERT", st: "SIGNAL SQLSTATE '45000'" }] }, /triggers de protección/],
+    ["trigger de la marca neutralizado", { triggers: [...TRIGGERS_MARCA].sort().map((n, i) => ({ n, ti: "BEFORE", ev: "X", st: i === 4 ? "SET @a=1" : "SIGNAL SQLSTATE '45000'" })) }, /fue alterado/],
+    ["trigger del manifiesto cambiado a AFTER", { triggers: [...TRIGGERS_MARCA].sort().map((n, i) => ({ n, ti: i === 1 ? "AFTER" : "BEFORE", ev: "X", st: "SIGNAL SQLSTATE '45000'" })) }, /fue alterado/],
+  ])("rechaza: %s", async (_n, mod, re) => { const { inv, huella } = await sellarFalso(); expect((await evaluarCatalogo(catalogoFalso(mod as never, inv), huella)).join("|")).toMatch(re as RegExp); });
+  it.each([
+    ["trigger de negocio eliminado", { triggers: [] }, /triggers:falta ×1/],
+    ["trigger de negocio reescrito", { triggers: [{ ...ESQ.triggers[0], st: "SET NEW.x=2" }] }, /triggers:alterado ×1/],
+    ["trigger nuevo", { triggers: [...ESQ.triggers, { t: "tg2", o: "a", ev: "UPDATE", ti: "BEFORE", ori: "ROW", st: "SET @a=1" }] }, /triggers:nuevo ×1/],
+    ["rutina nueva", { rutinas: [{ n: "p", ty: "PROCEDURE", df: "BEGIN SELECT 1; END", s: "DEFINER", r: "" }] }, /rutinas:nuevo ×1/],
+    ["tabla sellada eliminada", { tablas: [ESQ.tablas[0]] }, /tablas:falta ×1/],
+    ["columna sellada modificada", { columnas: [{ ...ESQ.columnas[0], ty: "bigint" }] }, /columnas:alterado ×1/],
+    ["columna sellada eliminada", { columnas: [] }, /columnas:falta ×1/],
+  ])("el esquema alterado se rechaza: %s", async (_n, esquema, re) => { const { inv, huella } = await sellarFalso(); expect((await evaluarCatalogo(catalogoFalso({ esquema: esquema as never }, inv), huella)).join("|")).toMatch(re as RegExp); });
+  it("se toleran tablas y columnas NUEVAS (las crea la propia aplicación de forma perezosa), no triggers ni rutinas", async () => {
+    const { inv, huella } = await sellarFalso();
+    const nuevas = { tablas: [...ESQ.tablas, { t: "c", ty: "BASE TABLE", e: "InnoDB", c: "c" }], columnas: [...ESQ.columnas, { ...ESQ.columnas[0], c: "extra" }] };
+    expect(await evaluarCatalogo(catalogoFalso({ esquema: nuevas }, inv), huella)).toEqual([]);
+  });
+  it("compararInventario y la huella son deterministas y sensibles al cuerpo del trigger", async () => {
+    const a = await inventarioEsquema(esquemaFalso(), "hom_sintetico"), b = await inventarioEsquema(esquemaFalso({ triggers: [{ ...ESQ.triggers[0], st: "SET NEW.x=2" }] }), "hom_sintetico");
+    expect(huellaDeInventario(a)).toBe(huellaDeInventario([...a].reverse())); expect(huellaDeInventario(a)).not.toBe(huellaDeInventario(b)); expect(compararInventario(a, a)).toEqual([]); expect(compararInventario(a, b).length).toBe(1);
   });
 });
 
@@ -180,12 +203,11 @@ describe("arranque y verificación periódica con un artefacto de homologación 
   });
   it("activa con todo correcto; una manipulación posterior de la huella o de la marca invalida el perfil y termina el proceso", async () => {
     vi.doMock("./artefacto", () => ({ ARTEFACTO_HOMOLOGACION: ID }));
-    const v = await import("./verificar"); const e = await import("./estado"); const { huellaEsquema: hue } = await import("../../../scripts/hostinger/huella-esquema.mjs");
-    const huella = (await hue(async () => [], "hom_sintetico")).huella;
+    const v = await import("./verificar"); const e = await import("./estado"); const { inv, huella } = await sellarFalso();
     const marcaOk = baseFalsa({ marca: { huella_esquema: huella } });
     let alterada = false;
     const consulta = (async (sql: string, p?: unknown[]) => marcaOk(sql, p)) as never;
-    const conVerif = (async (fn: (q: never) => Promise<unknown>) => fn((alterada ? catalogoFalso({ tablas: ["hom_perfil_origen", "x"] }) : catalogoFalso()) as never)) as never;
+    const conVerif = (async (fn: (q: never) => Promise<unknown>) => fn((alterada ? catalogoFalso({ esquema: { triggers: [] } }, inv) : catalogoFalso({}, inv)) as never)) as never;
     const salidas: number[] = [], logs: string[] = [];
     const r = await v.iniciarPerfilHomologacion(consulta, conVerif, { env: ENV, salir: ((c: number) => { salidas.push(c); return undefined as never; }), log: (m) => logs.push(m), intervalos: { liviano: 15, completo: 25 } });
     expect(r.ok).toBe(true); expect(e.homologacionActiva()).toBe(true);
@@ -196,11 +218,10 @@ describe("arranque y verificación periódica con un artefacto de homologación 
   });
   it("la marca borrada entre ciclos (comprobación liviana) también invalida el perfil", async () => {
     vi.doMock("./artefacto", () => ({ ARTEFACTO_HOMOLOGACION: ID }));
-    const v = await import("./verificar"); const e = await import("./estado"); const { huellaEsquema: hue } = await import("../../../scripts/hostinger/huella-esquema.mjs");
-    const huella = (await hue(async () => [], "hom_sintetico")).huella; const marcaOk = baseFalsa({ marca: { huella_esquema: huella } });
+    const v = await import("./verificar"); const e = await import("./estado"); const { inv, huella } = await sellarFalso(); const marcaOk = baseFalsa({ marca: { huella_esquema: huella } });
     let borrada = false; const salidas: number[] = [];
     const consulta = (async (sql: string, p?: unknown[]) => (borrada && /FROM hom_control\.hom_perfil_origen/.test(sql) ? [] : marcaOk(sql, p))) as never;
-    const conVerif = (async (fn: (q: never) => Promise<unknown>) => fn(catalogoFalso() as never)) as never;
+    const conVerif = (async (fn: (q: never) => Promise<unknown>) => fn(catalogoFalso({}, inv) as never)) as never;
     await v.iniciarPerfilHomologacion(consulta, conVerif, { env: ENV, salir: ((c: number) => { salidas.push(c); return undefined as never; }), log: () => null, intervalos: { liviano: 15, completo: 10_000 } });
     borrada = true; await new Promise((res) => setTimeout(res, 100));
     expect(salidas[0]).toBe(78); expect(e.homologacionActiva()).toBe(false); v.detenerVerificacionPeriodica();

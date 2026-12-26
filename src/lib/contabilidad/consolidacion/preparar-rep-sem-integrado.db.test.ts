@@ -25,6 +25,9 @@ describe.skipIf(!archivoLab)("preparación contable del laboratorio REP-SEM inte
   it("siembra ejercicio, cuentas, roles, clasificación, reglas, emisor MOCK, banco, política y permisos", async () => {
     const lab = JSON.parse(readFileSync(archivoLab, "utf8")) as { env: Record<string, string>; entidades: { a: number; b: number }; empresas: { e1: string } };
     Object.assign(process.env, lab.env);
+    // HOSTINGER-03: con el perfil de homologación el proceso de PRUEBA (no la aplicación) activa el latch en memoria; la guarda `exigirPerfilHomologacion` sigue comprobando en CADA uso la identidad real
+    // (hom_sintetico/hom_app, MariaDB 11.8.9), la marca persistida de procedencia sintética y la del motor de laboratorio. No cambia nada de la aplicación ni de sus guardas.
+    if (lab.env.MIL_LAB_PERFIL === "homologacion-servidor") (await import("@/lib/homologacion/estado")).activarHomologacion();
     state.pool = mysql.createPool({ host: lab.env.DB_HOST, port: Number(lab.env.DB_PORT), user: lab.env.DB_USER, password: lab.env.DB_PASSWORD, database: lab.env.DB_NAME, connectionLimit: 8, dateStrings: true, ...(process.env.REP_LAB_SIN_TLS === "SI" ? { ssl: undefined } : {}) });
     const p = state.pool as Pool;
     const q = async (s: string, a: unknown[] = []) => (await p.query<RowDataPacket[]>(s, a))[0];

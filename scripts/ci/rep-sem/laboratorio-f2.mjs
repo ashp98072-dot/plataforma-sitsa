@@ -7,12 +7,13 @@
 // queda fuera del repositorio). `eliminar` borra la base (con todas las guardas del arnés) y el usuario de BD.
 import { randomBytes, scryptSync } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
-import { conectar, crearEntorno, eliminarEntorno, fixtures, instalarModelo, instalarTarifas, instalarEconomia, instalarExportaciones, instalarAprobacion, instalarInmutabilidad, instalarFiscalLab } from "./lib/entorno.mjs";
+import { conectar, crearEntorno, eliminarEntorno, fixtures, instalarModelo, instalarTarifas, instalarEconomia, instalarExportaciones, instalarAprobacion, instalarInmutabilidad, instalarFiscalLab, instalarComplementoTms } from "./lib/entorno.mjs";
 
 const arg = Object.fromEntries(process.argv.slice(2).filter((a) => a.startsWith("--")).map((a) => a.slice(2).split("=")));
 const salida = arg.salida || "/tmp/rep-lab";
 const archivo = `${salida}/laboratorio-f2.json`;
 const accion = arg.accion || "crear";
+const hom = arg.perfil === "homologacion";   // MIL-ACEL-HOSTINGER-03 P0-B: siembra REP-SEM en `hom_sintetico` (esquema consolidado ya instalado, ANTES de sellar). No relaja ninguna guarda del arnés: las comprobaciones de `rep_sem_arnes_*` siguen vigentes para los demás perfiles.
 const integrado = arg.perfil === "integrado";   // MIL-CONSOL-17: perfil combinado rep-sem-integrado-ci (solo GitHub Actions; la guarda lo exige además en tiempo de ejecución)
 const puertoApp = Number(process.env.REP_LAB_DB_PUERTO || 3410);
 // En CI la base corre en un contenedor: las conexiones llegan desde la pasarela de Docker, no desde 127.0.0.1.
@@ -32,8 +33,24 @@ if (accion === "eliminar") {
 }
 
 mkdirSync(salida, { recursive: true });
-const amb = await crearEntorno({ modo: "real", salida });
-instalarModelo(amb.db); instalarTarifas(amb.db); instalarEconomia(amb.db); instalarExportaciones(amb.db); instalarAprobacion(amb.db); instalarInmutabilidad(amb.db); instalarFiscalLab(amb.db);
+let amb, secretosHom = {};
+if (hom) {
+  // El esquema (incluido el modelo rep_*) lo instaló `homologacion-servidor.mjs instalar`; aquí solo se verifica y se añaden las tablas del proveedor fiscal SINTÉTICO.
+  if (process.env.HOM_SEGURO !== "SI" && !/^(127\.0\.0\.1|localhost)$/.test(process.env.REP_DB_HOST || "127.0.0.1")) throw new Error("La siembra de homologación solo opera sobre un servidor local");
+  secretosHom = Object.fromEntries(readFileSync(`${process.env.HOM_SECRETOS}/hom-secretos.env`, "utf8").split("\n").filter(Boolean).map((l) => [l.slice(0, l.indexOf("=")), l.slice(l.indexOf("=") + 1)]));
+  amb = { db: "hom_sintetico", token: null };
+  const v = await conectar(amb.db);
+  try {
+    const [[t]] = await v.query("SELECT COUNT(*) n FROM information_schema.TABLES WHERE TABLE_SCHEMA='hom_sintetico' AND TABLE_NAME IN ('rep_reportes','tms_planes_viaje','cont_motor_laboratorio')");
+    if (Number(t.n) !== 3) throw new Error("hom_sintetico no tiene el esquema consolidado: ejecute «instalar» antes");
+    const [[m]] = await v.query("SELECT COUNT(*) n FROM information_schema.TABLES WHERE TABLE_SCHEMA='hom_control'");
+    if (Number(m.n) !== 0) throw new Error("la base ya está sellada: la siembra va ANTES de «sellar»");
+  } finally { await v.end(); }
+  await instalarComplementoTms(amb.db); await instalarFiscalLab(amb.db);
+} else {
+  amb = await crearEntorno({ modo: "real", salida });
+  instalarModelo(amb.db); instalarTarifas(amb.db); instalarEconomia(amb.db); instalarExportaciones(amb.db); instalarAprobacion(amb.db); instalarInmutabilidad(amb.db); instalarFiscalLab(amb.db);
+}
 const c = await conectar(amb.db);
 const fx = fixtures(c, "real");
 const ins = async (sql, p = []) => Number((await c.execute(sql, p))[0].insertId);
@@ -164,22 +181,25 @@ try {
   await c.execute("INSERT INTO rep_lab_fiscal_atribucion(empresa_id,plan_id,entidad_id) SELECT empresa_id,id,? FROM tms_planes_viaje WHERE empresa_id=? AND cliente_id=?", [entidad, e1, alfa]);
 
   // Usuario de BD acotado a ESTA base (la aplicación de laboratorio no usa root).
-  const dbUser = integrado ? `rep_int_${aleatorio(4)}` : `rep_lab_${aleatorio(4)}`;
-  const dbPass = `lab${aleatorio(10)}`;
-  const root = await conectar(undefined);
-  try {
-    await root.query(`CREATE USER '${dbUser}'@'${HOST_USUARIO}' IDENTIFIED BY '${dbPass}'`);
-    await root.query(`GRANT ALL PRIVILEGES ON \`${amb.db}\`.* TO '${dbUser}'@'${HOST_USUARIO}'`);
-  } finally { await root.end(); }
+  let dbUser = hom ? secretosHom.DB_USER : integrado ? `rep_int_${aleatorio(4)}` : `rep_lab_${aleatorio(4)}`;
+  let dbPass = hom ? secretosHom.DB_PASSWORD : `lab${aleatorio(10)}`;
+  if (!hom) {
+    const root = await conectar(undefined);
+    try {
+      await root.query(`CREATE USER '${dbUser}'@'${HOST_USUARIO}' IDENTIFIED BY '${dbPass}'`);
+      await root.query(`GRANT ALL PRIVILEGES ON \`${amb.db}\`.* TO '${dbUser}'@'${HOST_USUARIO}'`);
+    } finally { await root.end(); }
+  }
 
-  const authSecret = aleatorio(32);
+  const authSecret = hom ? secretosHom.AUTH_SECRET : aleatorio(32);
   const env = {
-    NODE_ENV: "development", NEXT_TELEMETRY_DISABLED: "1",
-    DB_HOST: "127.0.0.1", DB_PORT: String(puertoApp), DB_NAME: amb.db, DB_USER: dbUser, DB_PASSWORD: dbPass,
+    NODE_ENV: hom ? "production" : "development", NEXT_TELEMETRY_DISABLED: "1",
+    DB_HOST: "127.0.0.1", DB_PORT: hom ? String(secretosHom.DB_PORT) : String(puertoApp), DB_NAME: amb.db, DB_USER: dbUser, DB_PASSWORD: dbPass,
     AUTH_SECRET: authSecret,
     REP_SEM_LABORATORIO: "SI",
     FEL_ANULACION_SIMULADA: "LABORATORIO",   // MIL-ACEL-08: servicio de anulación fiscal SIMULADO, solo en este entorno aislado (nunca en producción)
-    REP_SEM_LAB_TOKEN: amb.token,
+    ...(hom ? {} : { REP_SEM_LAB_TOKEN: amb.token }),
+    ...(hom ? { MIL_LAB_PERFIL: "homologacion-servidor", MIL06_ESTADOS_LAB: "si", MIL07_CXP_ANTICIPOS_LAB: "si", MIL_CXC_COMPENSACIONES_LAB: "si", MIL_CXC_CONTROL_CREDITO_LAB: "si", MIL_CXC_CUOTAS_LAB: "si", MIL_CXC_CHEQUES_LAB: "si", MIL_CXC_NOTAS_CONTABLES_LAB: "si", NOTAS_FISCALES_PUERTO: "SIMULADO_LABORATORIO" } : {}),
     ...(integrado ? { MIL_LAB_PERFIL: "rep-sem-integrado-ci", MIL_REP_INT_TOKEN: aleatorio(16), MIL06_ESTADOS_LAB: "si", MIL07_CXP_ANTICIPOS_LAB: "si", MIL_CXC_COMPENSACIONES_LAB: "si", MIL_CXC_CONTROL_CREDITO_LAB: "si", MIL_CXC_CUOTAS_LAB: "si", MIL_CXC_CHEQUES_LAB: "si", MIL_CXC_NOTAS_CONTABLES_LAB: "si" } : {}),
     // formato usuario:empresa:entidades(|):permiso:fiscal[:L][:T1|2|3][:A][:E][:P][:W][:R][:V][:N][:J][:C][:G]. G=generar borrador de factura (F7). W=enviar a revisión; R=revisar/devolver; V=aprobar; N=anular aprobados; J=autorizar ajustes; C=configurar política. E = exportar reportes; P = configurar plantillas de exportación. El admin gestiona LAB-A y LAB-B (no LAB-C); el segundo admin tiene permiso pero NO autorización fiscal.
     REP_SEM_LAB_AUTORIZADOS: `${admin}:${e1}:${entidad}|${entidad2}:1:1:T3:A:E:P:W:G,${sinFiscal}:${e1}:${entidad}:1:0,${lector}:${e1}:${entidad}|${entidad2}:1:1:L,${gestor}:${e1}:${entidad}|${entidad2}:1:1:T2,${consultor}:${e1}:${entidad}|${entidad2}:1:1:T1:E,${unaEntidad}:${e1}:${entidad}:1:1:T3:A,${aprobador}:${e1}:${entidad}|${entidad2}:1:1:T3:R:V:N:J,${revisor}:${e1}:${entidad}|${entidad2}:1:1:T3:R,${politica}:${e1}:${entidad}|${entidad2}:1:1:C`,

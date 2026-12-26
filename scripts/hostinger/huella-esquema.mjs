@@ -18,13 +18,48 @@ const CONSULTAS = (db) => ([
   ['parametros', "SELECT SPECIFIC_NAME n, ORDINAL_POSITION o, COALESCE(PARAMETER_MODE,'') m, COALESCE(PARAMETER_NAME,'') p, COALESCE(DTD_IDENTIFIER,'') ty FROM information_schema.PARAMETERS WHERE SPECIFIC_SCHEMA=? ORDER BY SPECIFIC_NAME, ORDINAL_POSITION"],
 ].map(([nombre, sql]) => [nombre, sql, [db]]));
 
-export async function huellaEsquema(consulta, db) {
-  const h = createHash('sha256'), conteos = {};
+/** Número de campos iniciales que identifican al objeto (el resto forma su firma). */
+const CLAVE = { tablas: 1, columnas: 2, indices: 3, restricciones: 2, claves: 3, fk: 2, checks: 2, triggers: 1, vistas: 1, rutinas: 2, parametros: 2 };
+/** Categorías en las que NO se tolera ningún cambio (ni siquiera objetos nuevos): la cuenta de ejecución no puede crear triggers, rutinas ni vistas. */
+export const CATEGORIAS_ESTRICTAS = Object.freeze(['triggers', 'vistas', 'rutinas', 'parametros']);
+const sha = (t) => createHash('sha256').update(t).digest('hex');
+const texto = (v) => (v === null || v === undefined ? '∅' : String(v));
+
+/** Inventario ordenado: [{cat, obj, firma}]. `obj` identifica el objeto; `firma` resume su definición completa (tipo, nulabilidad, defecto, cuerpo del trigger…). */
+export async function inventarioEsquema(consulta, db) {
+  const inv = [];
   for (const [nombre, sql, params] of CONSULTAS(db)) {
-    const filas = await consulta(sql, params);
-    conteos[nombre] = filas.length;
-    h.update(`#${nombre}:${filas.length}\n`);
-    for (const r of filas) h.update(Object.values(r).map(v => (v === null || v === undefined ? '∅' : String(v))).join('\u001f') + '\n');
+    for (const r of await consulta(sql, params)) {
+      const v = Object.values(r).map(texto), k = CLAVE[nombre];
+      inv.push({ cat: nombre, obj: v.slice(0, k).join('.'), firma: sha(v.slice(k).join('\u001f')).slice(0, 24) });
+    }
   }
-  return { huella: h.digest('hex'), tablas: conteos.tablas - 0, columnas: conteos.columnas, triggers: conteos.triggers, fk: conteos.fk, rutinas: conteos.rutinas, checks: conteos.checks, indices: conteos.indices, detalle: conteos };
+  return inv.sort((a, b) => (a.cat + '\u0000' + a.obj < b.cat + '\u0000' + b.obj ? -1 : 1));
+}
+/** Huella global del inventario (se guarda en la marca y se recalcula a partir del manifiesto sellado). */
+export function huellaDeInventario(inv) {
+  const h = createHash('sha256');
+  for (const x of [...inv].sort((a, b) => (a.cat + '\u0000' + a.obj < b.cat + '\u0000' + b.obj ? -1 : 1))) h.update(`${x.cat}\u001f${x.obj}\u001f${x.firma}\n`);
+  return h.digest('hex');
+}
+/**
+ * Compara el manifiesto SELLADO con el inventario ACTUAL. Cualquier objeto sellado que falte o cambie es una falla; en las categorías estrictas también lo es cualquier objeto nuevo.
+ * Se toleran objetos NUEVOS de tablas/columnas/índices/restricciones: la propia aplicación crea tablas y columnas de forma perezosa (CREATE TABLE IF NOT EXISTS / ensureColumn),
+ * lo que exige CREATE/ALTER a la cuenta de ejecución; lo que NO puede hacer (DROP, TRIGGER, rutinas) queda cubierto por los privilegios y por esta comparación.
+ */
+export function compararInventario(sellado, actual) {
+  const fallas = [], act = new Map(actual.map((x) => [`${x.cat}\u0000${x.obj}`, x.firma])), sel = new Map(sellado.map((x) => [`${x.cat}\u0000${x.obj}`, x.firma]));
+  const por = {};
+  const nota = (cat, tipo, obj) => { (por[`${cat}:${tipo}`] ??= []).push(obj); };
+  for (const [k, f] of sel) { const [cat, obj] = k.split('\u0000'); if (!act.has(k)) nota(cat, 'falta', obj); else if (act.get(k) !== f) nota(cat, 'alterado', obj); }
+  for (const [k] of act) { const [cat, obj] = k.split('\u0000'); if (!sel.has(k) && CATEGORIAS_ESTRICTAS.includes(cat)) nota(cat, 'nuevo', obj); }
+  for (const [k, v] of Object.entries(por)) fallas.push(`${k} ×${v.length} (${v.slice(0, 3).join(', ')}${v.length > 3 ? ', …' : ''})`);
+  return fallas;
+}
+
+export async function huellaEsquema(consulta, db) {
+  const inv = await inventarioEsquema(consulta, db), conteos = {};
+  for (const x of inv) conteos[x.cat] = (conteos[x.cat] ?? 0) + 1;
+  const n = (c) => conteos[c] ?? 0;
+  return { huella: huellaDeInventario(inv), inventario: inv, tablas: n('tablas'), columnas: n('columnas'), triggers: n('triggers'), fk: n('fk'), rutinas: n('rutinas'), checks: n('checks'), indices: n('indices'), detalle: conteos };
 }

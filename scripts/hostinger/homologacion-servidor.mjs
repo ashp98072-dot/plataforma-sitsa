@@ -12,6 +12,7 @@ import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import mysql from 'mysql2/promise';
 import { huellaEsquema } from './huella-esquema.mjs';
+export const TABLA_MANIFIESTO = 'hom_control.hom_esquema_sellado';
 
 export const HOM = Object.freeze({ db: 'hom_sintetico', dbControl: 'hom_control', usuario: 'hom_app', usuarioVerif: 'hom_verif', version: '11.8.9-MariaDB', hostsApp: Object.freeze(['127.0.0.1']), tablaMarca: 'hom_control.hom_perfil_origen', perfil: 'homologacion-servidor' });
 // Privilegios (deben coincidir con src/lib/homologacion/verificar.ts; una prueba lo comprueba).
@@ -162,10 +163,12 @@ export async function sellar(cfg, artefacto, { log = console.log } = {}) {
     const h = await huellaEsquema(async (q, p) => (await c.query(q, p ?? []))[0], HOM.db);
     await c.query(`CREATE TABLE ${HOM.tablaMarca} (id TINYINT PRIMARY KEY, perfil VARCHAR(40) NOT NULL, token_sha256 CHAR(64) NOT NULL, artefacto_sha256 CHAR(64) NOT NULL, sintetico TINYINT NOT NULL, version_servidor VARCHAR(80) NOT NULL, puerto INT NOT NULL, datadir VARCHAR(255) NOT NULL, hostname VARCHAR(128) NOT NULL, huella_esquema CHAR(64) NOT NULL, tablas INT NOT NULL, creado_en DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP) ENGINE=InnoDB`);
     const sha = x => crypto.createHash('sha256').update(x).digest('hex');
+    await c.query(`CREATE TABLE ${TABLA_MANIFIESTO} (categoria VARCHAR(20) NOT NULL, objeto VARCHAR(400) NOT NULL, firma CHAR(24) NOT NULL, PRIMARY KEY (categoria, objeto)) ENGINE=InnoDB`);
+    for (let i = 0; i < h.inventario.length; i += 500) { const lote = h.inventario.slice(i, i + 500); await c.query(`INSERT INTO ${TABLA_MANIFIESTO} (categoria, objeto, firma) VALUES ${lote.map(() => '(?,?,?)').join(',')}`, lote.flatMap(x => [x.cat, x.obj, x.firma])); }
     await c.query(`INSERT INTO ${HOM.tablaMarca} (id, perfil, token_sha256, artefacto_sha256, sintetico, version_servidor, puerto, datadir, hostname, huella_esquema, tablas) VALUES (1,?,?,?,1,?,?,?,?,?,?)`, [HOM.perfil, sha(s.HOM_TOKEN), sha(artefacto), c.servidor.version, c.servidor.puerto, c.servidor.datadir, c.servidor.hostname, h.huella, h.tablas]);
-    // Defensa en profundidad: la marca es inmutable por trigger además de estar en una base donde hom_app solo tiene SELECT.
-    for (const [suf, ev] of [['ni', 'INSERT'], ['nu', 'UPDATE'], ['nd', 'DELETE']]) await c.query(`CREATE TRIGGER ${HOM.dbControl}.hom_perfil_origen_${suf} BEFORE ${ev} ON ${HOM.tablaMarca} FOR EACH ROW SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='hom_perfil_origen es inmutable'`);
-    log(`  [OK]    base sellada: ${h.tablas} tablas, ${h.columnas} columnas, ${h.triggers} triggers, ${h.checks} CHECK, ${h.rutinas} rutinas; huella ${h.huella.slice(0, 16)}…, artefacto ${artefacto.slice(0, 12)}…`);
+    // Defensa en profundidad: la marca y el manifiesto son inmutables por trigger además de estar en una base donde hom_app solo tiene SELECT.
+    for (const [tabla, pref] of [[HOM.tablaMarca, 'hom_perfil_origen'], [TABLA_MANIFIESTO, 'hom_esquema_sellado']]) for (const [suf, ev] of [['ni', 'INSERT'], ['nu', 'UPDATE'], ['nd', 'DELETE']]) await c.query(`CREATE TRIGGER ${HOM.dbControl}.${pref}_${suf} BEFORE ${ev} ON ${tabla} FOR EACH ROW SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='${pref} es inmutable'`);
+    log(`  [OK]    base sellada: ${h.tablas} tablas, ${h.columnas} columnas, ${h.triggers} triggers, ${h.checks} CHECK, ${h.rutinas} rutinas; huella ${h.huella.slice(0, 16)}… (manifiesto de ${h.inventario.length} objetos), artefacto ${artefacto.slice(0, 12)}…`);
   });
 }
 
@@ -195,7 +198,7 @@ export async function probarAislamiento(cfg, { log = console.log } = {}) {
     const sentencias = [
       `UPDATE ${T} SET sintetico=0`, `DELETE FROM ${T}`, `TRUNCATE TABLE ${T}`, `INSERT INTO ${T} (id, perfil, token_sha256, artefacto_sha256, sintetico, version_servidor, puerto, datadir, hostname, huella_esquema, tablas) VALUES (2,'x','x','x',1,'x',1,'x','x','x',1)`,
       `REPLACE INTO ${T} (id, perfil, token_sha256, artefacto_sha256, sintetico, version_servidor, puerto, datadir, hostname, huella_esquema, tablas) VALUES (1,'x','x','x',1,'x',1,'x','x','x',1)`,
-      `DROP TABLE ${T}`, `ALTER TABLE ${T} ADD COLUMN x INT`, `ALTER TABLE ${T} DROP COLUMN huella_esquema`, `RENAME TABLE ${T} TO ${D}.otra`, `CREATE TABLE ${D}.hom_falsa (id INT)`, `DROP TRIGGER ${D}.hom_perfil_origen_nu`,
+      `DROP TABLE ${T}`, `ALTER TABLE ${T} ADD COLUMN x INT`, `ALTER TABLE ${T} DROP COLUMN huella_esquema`, `RENAME TABLE ${T} TO ${D}.otra`, `CREATE TABLE ${D}.hom_falsa (id INT)`, `DROP TRIGGER ${D}.hom_perfil_origen_nu`, `UPDATE ${HOM.dbControl}.hom_esquema_sellado SET firma='x'`, `DELETE FROM ${HOM.dbControl}.hom_esquema_sellado`, `TRUNCATE TABLE ${HOM.dbControl}.hom_esquema_sellado`, `DROP TABLE ${HOM.dbControl}.hom_esquema_sellado`, `INSERT INTO ${HOM.dbControl}.hom_esquema_sellado (categoria,objeto,firma) VALUES ('x','x','x')`,
       `CREATE TRIGGER ${D}.hom_x BEFORE INSERT ON ${T} FOR EACH ROW SET @a=1`, `DROP DATABASE ${D}`, `CREATE DATABASE hom_otra`,
       `DROP TABLE ${HOM.db}.\`${tabla}\``, `TRUNCATE TABLE ${HOM.db}.\`${tabla}\``, `CREATE TRIGGER ${HOM.db}.hom_x BEFORE INSERT ON ${HOM.db}.\`${tabla}\` FOR EACH ROW SET @a=1`,
       `CREATE PROCEDURE ${HOM.db}.hom_p() SELECT 1`, `DROP DATABASE ${HOM.db}`,

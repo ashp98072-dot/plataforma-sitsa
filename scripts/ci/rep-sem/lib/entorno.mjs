@@ -175,6 +175,9 @@ export async function crearEntorno({ modo, salida = "artifacts/rep-sem" }) {
   return { db, token, modo };
 }
 
+/** HOSTINGER-03: tablas TMS que la aplicación crea de forma perezosa (paradas, auxiliares…); la siembra de homologación las crea ANTES de sellar. Solo CREATE TABLE IF NOT EXISTS; sin guardas relajadas. */
+export async function instalarComplementoTms(db) { const c = await conectar(db); try { await c.query(DDL_PARADAS); for (const d of DDL_COMPLEMENTO_TMS) await c.query(d); } finally { await c.end(); } }
+
 export async function eliminarEntorno({ db, token }) {
   await exigirEntornoDesechable(db, token);
   const c = await conectar(undefined);
