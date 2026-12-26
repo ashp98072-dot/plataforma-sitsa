@@ -131,9 +131,9 @@ jobs:
           set -a; . "$HOM_SECRETOS/hom-secretos.env"; set +a
           export PLAYWRIGHT_MODULE="$RUNNER_TEMP/pw/node_modules/playwright/index.mjs"
           node scripts/ci/integracion/consolidado-navegador.mjs
-      - if: matrix.grupo == 'contab'
+      - if: matrix.grupo == 'contab' || matrix.grupo == 'consol11'
         name: Fondos y liquidaciones — controles explícitos (recorridos de navegador exigidos y saldos/liquidaciones íntegros)
-        run: node scripts/ci/hostinger/controles-reportes-fondos.mjs --db-port=3418 --solo-fondos --resultados="$RUNNER_TEMP/consolidado-navegador"
+        run: node scripts/ci/hostinger/controles-reportes-fondos.mjs --db-port=3418 --solo-fondos --exigir=${{ matrix.grupo }} --resultados="$RUNNER_TEMP/consolidado-navegador"
       - uses: actions/upload-artifact@v4.6.2
         if: always()
         with:
@@ -224,7 +224,7 @@ jobs:
           for f in infra/homologacion/procedimientos/*.sh; do bash -n "$f"; shellcheck -S error "$f"; done
       - name: Cuentas propias (sysusers) y nginx -t con certificado autofirmado
         run: |
-          sudo systemd-sysusers infra/homologacion/systemd/hom-sysusers.conf
+          sudo systemd-sysusers "$PWD/infra/homologacion/systemd/hom-sysusers.conf"
           id hom-web hom-mysql hom-respaldo
           T="$RUNNER_TEMP/ngx"; mkdir -p "$T/tls" "$T/logs"
           openssl req -x509 -newkey rsa:2048 -nodes -keyout "$T/tls/hom.key" -out "$T/tls/hom.crt" -subj "/CN=hom.example.invalid" -days 1 2>/dev/null

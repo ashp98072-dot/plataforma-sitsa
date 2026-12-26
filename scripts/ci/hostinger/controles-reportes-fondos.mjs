@@ -30,7 +30,10 @@ try {
     const dirs = [].concat(arg.resultados ?? []).flatMap(x => String(x).split(','));
     const nombres = dirs.flatMap(d => { const f = `${d}/resultados.json`; return existsSync(f) ? (JSON.parse(readFileSync(f, 'utf8')).pruebas ?? []).map(String) : []; });
     if (dirs.length) {
-      const exigidas = [/J01: el fondo queda abierto/, /J04: una liquidación que no cuadra se rechaza/, /J05: el faltante queda registrado/, /J01: el fondo queda cerrado/, /CIERRE-05 J02\/J03: la integración de fondos nace sin configurar/, /CIERRE-05 J02\/J03: una solicitud no autorizada no se entrega/];
+      // Cada recorrido corre en su grupo de CI (GRUPO_DE en consolidado-navegador.mjs): caja chica J01/J04/J05 en consol11; la integración de fondos CIERRE-05 en contab.
+      const porGrupo = { consol11: [/J01: el fondo queda abierto/, /J04: una liquidación que no cuadra se rechaza/, /J05: el faltante queda registrado/, /J01: el fondo queda cerrado/], contab: [/CIERRE-05 J02\/J03: la integración de fondos nace sin configurar/, /CIERRE-05 J02\/J03: una solicitud no autorizada no se entrega/] };
+      const exigidas = arg.exigir ? porGrupo[arg.exigir] : [...porGrupo.consol11, ...porGrupo.contab];
+      if (!exigidas) throw new Error(`--exigir desconocido: ${arg.exigir}`);
       for (const re of exigidas) { const hit = nombres.filter(p => re.test(p)); ok(`R:${re.source.slice(0, 48)}`, hit.length >= 1, `${hit.length} comprobación(es) de navegador superadas (una fallida habría abortado el recorrido)`); }
     }
   }
