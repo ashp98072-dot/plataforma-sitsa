@@ -242,7 +242,15 @@ export async function usuarios(cfg, { log = console.log } = {}) {
     const clave = crypto.randomBytes(12).toString('base64url') + '9!', salt = crypto.randomBytes(32).toString('hex'), h = crypto.scryptSync(clave, salt, 64).toString('hex');   // mismo algoritmo que src/lib/password.ts
     await c.query("INSERT INTO usuarios (id, username, nombre, password_hash, salt, rol_global, acceso_todas_empresas) VALUES (7090,'admin_hom','Administrador de homologación (sintético)',?,?,'Admin',1)", [h, salt]);
     await c.query('INSERT IGNORE INTO usuario_empresa (empresa_id, usuario_id) SELECT id, 7090 FROM empresas');
-    const ruta = escribirSecreto(cfg, 'hom-usuarios.txt', `admin_hom / ${clave}\n`); log(`  [OK]    admin_hom creado; contraseña en ${ruta} (0600)`);
+    // Usuarios sintéticos de aceptación sembrados por el arnés (u91 Contador A, u92 Autorizador A, u93 Sin B1, u94 Aprobador, u98 Contador B): nacen SIN contraseña utilizable («x»).
+    // Solo a esos, y solo si siguen sin contraseña, se les asigna una aleatoria propia; nunca se toca un usuario con contraseña ni se crean usuarios nuevos.
+    const lineas = [`admin_hom / ${clave}`];
+    const [demo] = await c.query("SELECT id, username FROM usuarios WHERE username IN ('u91','u92','u93','u94','u98') AND password_hash='x' AND salt='x' ORDER BY id");
+    for (const u of demo) {
+      const k = crypto.randomBytes(12).toString('base64url') + '9!', sl = crypto.randomBytes(32).toString('hex');
+      await c.query("UPDATE usuarios SET password_hash=?, salt=? WHERE id=? AND password_hash='x' AND salt='x'", [crypto.scryptSync(k, sl, 64).toString('hex'), sl, u.id]); lineas.push(`${u.username} / ${k}`);
+    }
+    const ruta = escribirSecreto(cfg, 'hom-usuarios.txt', lineas.join('\n') + '\n'); log(`  [OK]    admin_hom creado${demo.length ? ` y ${demo.length} usuarios de aceptación con contraseña propia` : ''}; credenciales en ${ruta} (0600)`);
   });
 }
 
