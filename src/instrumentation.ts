@@ -17,7 +17,13 @@ export async function register() {
       const { getPool } = await import("./lib/db");
       const { iniciarPerfilHomologacion } = await import("./lib/homologacion/verificar");
       const { instalarBloqueoSalidaExterna } = await import("./lib/homologacion/salida-externa");
-      const r = await iniciarPerfilHomologacion(async (sql, params) => { const [rows] = await getPool().query(sql, params ?? []); return rows as Record<string, unknown>[]; });
+      // Cuenta VERIFICADORA (solo lectura de catálogos): conexión efímera por verificación completa; nunca se comparte con el pool de la aplicación.
+      const mysql = (await import("mysql2/promise")).default;
+      const conVerif = async <T,>(fn: (q: (sql: string, params?: unknown[]) => Promise<Record<string, unknown>[]>) => Promise<T>): Promise<T> => {
+        const c = await mysql.createConnection({ host: process.env.DB_HOST, port: Number(process.env.DB_PORT || 3306), user: process.env.HOM_VERIF_USER, password: process.env.HOM_VERIF_PASSWORD, connectTimeout: 10000 });
+        try { return await fn(async (sql, params) => { const [rows] = await c.query(sql, params ?? []); return rows as Record<string, unknown>[]; }); } finally { await c.end().catch(() => null); }
+      };
+      const r = await iniciarPerfilHomologacion(async (sql, params) => { const [rows] = await getPool().query(sql, params ?? []); return rows as Record<string, unknown>[]; }, conVerif);
       if (r.ok) instalarBloqueoSalidaExterna();
     }
     const { homologacionActiva } = await import("./lib/homologacion/estado");

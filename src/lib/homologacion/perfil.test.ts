@@ -2,7 +2,7 @@
 import { describe, it, expect, vi, afterEach, beforeEach } from "vitest";
 import { createHash } from "node:crypto";
 import net from "node:net";
-import { evaluarEntorno, evaluarBase, iniciarPerfilHomologacion } from "./verificar";
+import { evaluarEntorno, evaluarBase, evaluarCatalogo, evaluarConcesiones, iniciarPerfilHomologacion, ALCANCE_APP, ALCANCE_VERIF, PRIVILEGIOS_INSTALACION, PRIVILEGIOS_EJECUCION, PRIVILEGIOS_VERIFICADOR, COLUMNAS_MARCA } from "./verificar";
 import { ARTEFACTO_HOMOLOGACION } from "./artefacto";
 import { activarHomologacion, desactivarHomologacion, homologacionActiva, produccionReal } from "./estado";
 import { modoLaboratorioSintetico } from "@/lib/contabilidad/reportes/modo-laboratorio";
@@ -10,7 +10,7 @@ import { destinoDeConexion, instalarBloqueoSalidaExterna } from "./salida-extern
 import { huellaEsquema } from "../../../scripts/hostinger/huella-esquema.mjs";
 
 const ID = "hom-" + "a".repeat(64), TOKEN = "b".repeat(64), sha = (t: string) => createHash("sha256").update(t).digest("hex");
-const ENV: NodeJS.ProcessEnv = { NODE_ENV: "production", HOM_ARTEFACTO_ID: ID, HOM_TOKEN: TOKEN, MIL_LAB_PERFIL: "homologacion-servidor", DB_NAME: "hom_sintetico", DB_USER: "hom_app", DB_HOST: "127.0.0.1", MIL06_ESTADOS_LAB: "si", FEL_ANULACION_SIMULADA: "LABORATORIO", PATH: "/bin" };
+const ENV: NodeJS.ProcessEnv = { NODE_ENV: "production", HOM_ARTEFACTO_ID: ID, HOM_TOKEN: TOKEN, HOM_VERIF_USER: "hom_verif", HOM_VERIF_PASSWORD: "v".repeat(24), DB_PASSWORD: "d".repeat(24), MIL_LAB_PERFIL: "homologacion-servidor", DB_NAME: "hom_sintetico", DB_USER: "hom_app", DB_HOST: "127.0.0.1", MIL06_ESTADOS_LAB: "si", FEL_ANULACION_SIMULADA: "LABORATORIO", PATH: "/bin" };
 const conEnv = (o: Record<string, string | undefined>) => ({ ...ENV, ...o }) as NodeJS.ProcessEnv;
 
 afterEach(() => { desactivarHomologacion(); vi.unstubAllEnvs(); });
@@ -18,7 +18,7 @@ afterEach(() => { desactivarHomologacion(); vi.unstubAllEnvs(); });
 describe("artefacto: el perfil no existe en un paquete productivo", () => {
   it("el código versionado trae artefacto null", () => { expect(ARTEFACTO_HOMOLOGACION).toBeNull(); });
   it("con artefacto null, ni todas las variables correctas ni una base perfecta activan el perfil", async () => {
-    const r = await iniciarPerfilHomologacion(async () => { throw new Error("no debe consultarse la base"); }, { env: ENV, salir: (() => { throw new Error("no debe terminar un paquete productivo"); }) as never, log: () => null });
+    const r = await iniciarPerfilHomologacion(async () => { throw new Error("no debe consultarse la base"); }, (async () => { throw new Error("no debe usarse la verificadora"); }) as never, { env: ENV, salir: (() => { throw new Error("no debe terminar un paquete productivo"); }) as never, log: () => null });
     expect(r.ok).toBe(false); expect(homologacionActiva()).toBe(false);
     expect(evaluarEntorno(ENV, null)[0]).toMatch(/no es de homologación/);
   });
@@ -50,29 +50,35 @@ describe("entorno", () => {
     ["credenciales de correo", { SMTP_HOST: "smtp.real.com" }, /servicios externos/],
     ["credenciales de certificador", { FEL_USUARIO: "x" }, /servicios externos/],
     ["INFILE", { INFILE_TOKEN: "x" }, /servicios externos/],
+    ["sin cuenta verificadora", { HOM_VERIF_USER: undefined }, /HOM_VERIF_USER/],
+    ["verificadora sin contraseña", { HOM_VERIF_PASSWORD: undefined }, /HOM_VERIF_PASSWORD/],
+    ["verificadora con la misma contraseña que la app", { HOM_VERIF_PASSWORD: "d".repeat(24) }, /secretos distintos/],
     ["laboratorio apagado", { MIL06_ESTADOS_LAB: "no" }, /MIL06_ESTADOS_LAB/],
   ])("rechaza: %s", (_n, cambio, re) => { expect(evaluarEntorno(conEnv(cambio as never), ID).join("|")).toMatch(re as RegExp); });
   it("un artefacto con formato inválido se rechaza", () => { expect(evaluarEntorno(ENV, "hom-corto").join()).toMatch(/inválido/); });
 });
 
-/** Base simulada: responde a las consultas del perfil. `mod` altera un aspecto para cada caso negativo. */
-function baseFalsa(mod: { ident?: Record<string, unknown>; marca?: Record<string, unknown> | null; bases?: string[]; grants?: string[]; lee?: boolean; lab?: number; huella?: string } = {}) {
-  const huellaBase = "h".repeat(64);
+const G_APP = ["GRANT USAGE ON *.* TO `hom_app`@`127.0.0.1`", `GRANT ${PRIVILEGIOS_EJECUCION.join(", ")} ON \`hom\\_sintetico\`.* TO \`hom_app\`@\`127.0.0.1\``, "GRANT SELECT ON `hom\\_control`.* TO `hom_app`@`127.0.0.1`"];
+const G_VERIF = ["GRANT USAGE ON *.* TO `hom_verif`@`127.0.0.1`", `GRANT ${PRIVILEGIOS_VERIFICADOR.join(", ")} ON \`hom\\_sintetico\`.* TO \`hom_verif\`@\`127.0.0.1\``, "GRANT SELECT, TRIGGER ON `hom\\_control`.* TO `hom_verif`@`127.0.0.1`"];
+const HUELLA = "h".repeat(64);
+
+/** Base simulada de la cuenta de EJECUCIÓN. `mod` altera un aspecto para cada caso negativo. */
+function baseFalsa(mod: { ident?: Record<string, unknown>; marca?: Record<string, unknown> | null; bases?: string[]; grants?: string[]; lee?: boolean; lab?: number } = {}) {
   const ident = { db: "hom_sintetico", u: "hom_app@127.0.0.1", v: "11.8.9-MariaDB-ubu2404", p: 3306, b: "127.0.0.1", d: "/var/lib/mysql/", h: "srv1", ...mod.ident };
-  const marca = mod.marca === null ? undefined : { perfil: "homologacion-servidor", token_sha256: sha(TOKEN), artefacto_sha256: sha(ID), sintetico: 1, version_servidor: "11.8.9-MariaDB-ubu2404", puerto: 3306, datadir: "/var/lib/mysql/", hostname: "srv1", huella_esquema: mod.huella ?? huellaBase, ...mod.marca };
-  const grants = mod.grants ?? ["GRANT USAGE ON *.* TO `hom_app`@`127.0.0.1`", "GRANT SELECT, INSERT, UPDATE, DELETE, CREATE, ALTER, DROP, INDEX, REFERENCES, TRIGGER, EXECUTE, CREATE ROUTINE, ALTER ROUTINE, LOCK TABLES, CREATE TEMPORARY TABLES ON `hom\\_sintetico`.* TO `hom_app`@`127.0.0.1`"];
+  const marca = mod.marca === null ? undefined : { perfil: "homologacion-servidor", token_sha256: sha(TOKEN), artefacto_sha256: sha(ID), sintetico: 1, version_servidor: "11.8.9-MariaDB-ubu2404", puerto: 3306, datadir: "/var/lib/mysql/", hostname: "srv1", huella_esquema: HUELLA, ...mod.marca };
+  const grants = mod.grants ?? G_APP;
   return async (sql: string, ..._resto: unknown[]) => { void _resto;
     if (/SELECT DATABASE\(\)/.test(sql)) return [ident];
-    if (/FROM hom_perfil_origen/.test(sql)) return marca ? [marca] : (() => { throw new Error("no existe"); })();
-    if (/SHOW DATABASES/.test(sql)) return (mod.bases ?? ["information_schema", "hom_sintetico"]).map((d) => ({ Database: d }));
+    if (/FROM hom_control\.hom_perfil_origen/.test(sql)) return marca ? [marca] : (() => { throw new Error("no existe"); })();
+    if (/SHOW DATABASES/.test(sql)) return (mod.bases ?? ["information_schema", "hom_control", "hom_sintetico"]).map((d) => ({ Database: d }));
     if (/mysql\.global_priv/.test(sql)) { if (mod.lee) return [{ "1": 1 }]; throw new Error("denegado"); }
     if (/SHOW GRANTS/.test(sql)) return grants.map((g) => ({ g }));
     if (/cont_motor_laboratorio/.test(sql)) return [{ n: mod.lab ?? 1 }];
     return [];
   };
 }
-describe("base: identidad, marca, cuenta y esquema (fail-closed)", () => {
-  it("una base correcta no tiene fallas (sin comprobar la huella)", async () => { expect(await evaluarBase(baseFalsa(), ENV, ID, false)).toEqual([]); });
+describe("base: identidad, marca (en la base de control) y cuenta de ejecución (fail-closed)", () => {
+  it("una base correcta no tiene fallas y devuelve la huella sellada", async () => { expect(await evaluarBase(baseFalsa(), ENV, ID)).toEqual({ fallas: [], huellaSellada: HUELLA }); });
   it.each([
     ["otra base conectada", { ident: { db: "produccion" } }, /base conectada/],
     ["otra cuenta", { ident: { u: "root@localhost" } }, /cuenta/],
@@ -86,40 +92,118 @@ describe("base: identidad, marca, cuenta y esquema (fail-closed)", () => {
     ["artefacto distinto", { marca: { artefacto_sha256: sha("otro") } }, /artefacto/],
     ["otro servidor (puerto)", { marca: { puerto: 3307 } }, /identidad del servidor/],
     ["otro servidor (hostname)", { marca: { hostname: "otro" } }, /identidad del servidor/],
-    ["ve otras bases", { bases: ["information_schema", "hom_sintetico", "produccion"] }, /otras bases/],
-    ["no ve ninguna base", { bases: ["information_schema"] }, /otras bases/],
+    ["ve otras bases", { bases: ["information_schema", "hom_control", "hom_sintetico", "produccion"] }, /bases no previstas/],
+    ["no ve la base de control", { bases: ["information_schema", "hom_sintetico"] }, /bases no previstas/],
     ["lee mysql.*", { lee: true }, /mysql/],
-    ["permisos globales", { grants: ["GRANT ALL PRIVILEGES ON *.* TO `hom_app`@`127.0.0.1`"] }, /globales/],
-    ["permisos sobre otra base", { grants: ["GRANT SELECT ON `produccion`.* TO `hom_app`@`127.0.0.1`"] }, /permisos sobre/],
-    ["comodín sin escapar", { grants: ["GRANT SELECT ON `hom_sintetico`.* TO `hom_app`@`127.0.0.1`"] }, /permisos sobre/],
-    ["GRANT OPTION", { grants: ["GRANT SELECT ON `hom\\_sintetico`.* TO `hom_app`@`127.0.0.1` WITH GRANT OPTION"] }, /GRANT OPTION/],
-    ["privilegio FILE", { grants: ["GRANT FILE, SELECT ON `hom\\_sintetico`.* TO `hom_app`@`127.0.0.1`"] }, /no autorizados/],
+    ["permisos globales", { grants: ["GRANT ALL PRIVILEGES ON *.* TO `hom_app`@`127.0.0.1`", ...G_APP.slice(1)] }, /globales/],
+    ["permisos sobre otra base", { grants: [...G_APP, "GRANT SELECT ON `produccion`.* TO `hom_app`@`127.0.0.1`"] }, /permisos sobre/],
+    ["comodín sin escapar", { grants: [G_APP[0], "GRANT SELECT ON `hom_sintetico`.* TO `hom_app`@`127.0.0.1`", G_APP[2]] }, /permisos sobre/],
+    ["GRANT OPTION", { grants: [...G_APP, "GRANT SELECT ON `hom\\_sintetico`.* TO `hom_app`@`127.0.0.1` WITH GRANT OPTION"] }, /GRANT OPTION/],
+    ["privilegio FILE", { grants: [G_APP[0], "GRANT FILE, SELECT ON `hom\\_sintetico`.* TO `hom_app`@`127.0.0.1`", G_APP[2]] }, /no autorizados/],
+    ["DROP sin retirar tras el endurecimiento", { grants: [G_APP[0], "GRANT SELECT, INSERT, UPDATE, DELETE, CREATE, ALTER, DROP, INDEX ON `hom\\_sintetico`.* TO `hom_app`@`127.0.0.1`", G_APP[2]] }, /DROP/],
+    ["TRIGGER sin retirar", { grants: [G_APP[0], "GRANT SELECT, TRIGGER ON `hom\\_sintetico`.* TO `hom_app`@`127.0.0.1`", G_APP[2]] }, /TRIGGER/],
+    ["escritura sobre la base de control", { grants: [...G_APP.slice(0, 2), "GRANT SELECT, INSERT, UPDATE, DELETE ON `hom\\_control`.* TO `hom_app`@`127.0.0.1`"] }, /no autorizados sobre `hom\\_control`/],
+    ["sin acceso a la base de control", { grants: G_APP.slice(0, 2) }, /sin concesión/],
     ["sin marca del motor de laboratorio", { lab: 0 }, /motor contable/],
-  ])("rechaza: %s", async (_n, mod, re) => { expect((await evaluarBase(baseFalsa(mod as never), ENV, ID, false)).join("|")).toMatch(re as RegExp); });
-  it("la huella de esquema distinta (tabla/columna/trigger alterado) se rechaza", async () => {
-    const consultaEsq = async (sql: string) => (/COLUMNS/.test(sql) ? [{ t: "a", c: "id", ty: "int", n: "NO", d: "∅", e: "" }] : []);
-    const real = (await huellaEsquema(consultaEsq, "x")).huella;
-    const base = baseFalsa({ huella: real });
-    const conEsq = async (sql: string, p?: unknown[]) => (/information_schema\.(COLUMNS|TABLES|TRIGGERS|REFERENTIAL|ROUTINES)/.test(sql) ? consultaEsq(sql) : base(sql, p as never));
-    expect(await evaluarBase(conEsq as never, ENV, ID, true)).toEqual([]);
-    const alterada = baseFalsa({ huella: "0".repeat(64) });
-    const conEsq2 = async (sql: string, p?: unknown[]) => (/information_schema\.(COLUMNS|TABLES|TRIGGERS|REFERENTIAL|ROUTINES)/.test(sql) ? consultaEsq(sql) : alterada(sql, p as never));
-    expect((await evaluarBase(conEsq2 as never, ENV, ID, true)).join()).toMatch(/esquema/);
+  ])("rechaza: %s", async (_n, mod, re) => { expect((await evaluarBase(baseFalsa(mod as never), ENV, ID)).fallas.join("|")).toMatch(re as RegExp); });
+});
+
+describe("separación de permisos de instalación y de ejecución", () => {
+  it("la ejecución es la instalación menos DROP, TRIGGER y rutinas", () => {
+    const retirados = PRIVILEGIOS_INSTALACION.filter((p) => !PRIVILEGIOS_EJECUCION.includes(p));
+    expect([...retirados].sort()).toEqual(["ALTER ROUTINE", "CREATE ROUTINE", "DROP", "TRIGGER"]);
+  });
+  it("la cuenta de ejecución solo tiene SELECT sobre la base de control y la verificadora no escribe datos", () => {
+    expect(ALCANCE_APP["`hom\\_control`.*"].permitidos).toEqual(["SELECT"]);
+    expect(PRIVILEGIOS_VERIFICADOR.some((p) => ["INSERT", "UPDATE", "DELETE", "DROP", "ALTER", "CREATE"].includes(p))).toBe(false);
+    expect(ALCANCE_VERIF["`hom\\_sintetico`.*"].exactos).toBe(true);
+  });
+  it("evaluarConcesiones exige exactitud en la verificadora", () => {
+    expect(evaluarConcesiones(G_VERIF, ALCANCE_VERIF, "v")).toEqual([]);
+    expect(evaluarConcesiones([G_VERIF[0], G_VERIF[1].replace(", SHOW VIEW", ""), G_VERIF[2]], ALCANCE_VERIF, "v").join()).toMatch(/faltan privilegios/);
+    expect(evaluarConcesiones([G_VERIF[0], G_VERIF[1].replace("SELECT,", "SELECT, DELETE,"), G_VERIF[2]], ALCANCE_VERIF, "v").join()).toMatch(/DELETE/);
   });
 });
 
-describe("arranque del perfil con un artefacto de homologación (artefacto simulado)", () => {
+/** Catálogo simulado de la cuenta VERIFICADORA. */
+function catalogoFalso(mod: { grants?: string[]; tablas?: string[]; cols?: string[]; triggers?: Array<{ n: string; ti: string; ev: string; st: string }>; u?: string } = {}) {
+  const trg = mod.triggers ?? ["nd", "ni", "nu"].map((x) => ({ n: `hom_perfil_origen_${x}`, ti: "BEFORE", ev: "X", st: "SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='inmutable'" }));
+  return async (sql: string, p?: unknown[]) => {
+    const ctl = p?.[0] === "hom_control";
+    if (/CURRENT_USER\(\) u/.test(sql) && !/GRANTS/.test(sql)) return [{ u: mod.u ?? "hom_verif@127.0.0.1" }];
+    if (/SHOW GRANTS/.test(sql)) return (mod.grants ?? G_VERIF).map((g) => ({ g }));
+    if (ctl && /FROM information_schema\.TABLES WHERE TABLE_SCHEMA=\? ORDER BY TABLE_NAME/.test(sql)) return (mod.tablas ?? ["hom_perfil_origen"]).map((t) => ({ t }));
+    if (ctl && /COLUMN_NAME c FROM information_schema\.COLUMNS/.test(sql)) return (mod.cols ?? [...COLUMNAS_MARCA]).map((c) => ({ c }));
+    if (ctl && /FROM information_schema\.TRIGGERS WHERE TRIGGER_SCHEMA=\? ORDER BY TRIGGER_NAME/.test(sql)) return trg;
+    return [];
+  };
+}
+describe("catálogo completo (cuenta verificadora): marca, triggers de protección y huella del esquema", () => {
+  let huella = "";
+  beforeEach(async () => { huella = (await huellaEsquema(async () => [], "hom_sintetico")).huella; });
+  it("un catálogo íntegro no tiene fallas", async () => { expect(await evaluarCatalogo(catalogoFalso(), huella)).toEqual([]); });
+  it("una huella sellada distinta (objeto alterado en la base) se rechaza", async () => { expect((await evaluarCatalogo(catalogoFalso(), "0".repeat(64))).join()).toMatch(/difiere del sellado/); });
+  it.each([
+    ["otra cuenta verificadora", { u: "root@localhost" }, /verificadora inesperada/],
+    ["verificadora con escritura", { grants: [G_VERIF[0], G_VERIF[1].replace("SELECT,", "SELECT, DELETE,"), G_VERIF[2]] }, /DELETE/],
+    ["tabla extra en la base de control", { tablas: ["hom_perfil_origen", "hom_falsa"] }, /no previstos/],
+    ["marca sustituida (otra tabla)", { tablas: ["otra"] }, /no previstos/],
+    ["columna de la marca eliminada", { cols: COLUMNAS_MARCA.slice(1) as string[] }, /estructura de la marca/],
+    ["trigger de la marca eliminado", { triggers: [{ n: "hom_perfil_origen_ni", ti: "BEFORE", ev: "INSERT", st: "SIGNAL SQLSTATE '45000'" }] }, /triggers de protección/],
+    ["trigger de la marca neutralizado", { triggers: ["nd", "ni", "nu"].map((x, i) => ({ n: `hom_perfil_origen_${x}`, ti: "BEFORE", ev: "X", st: i === 1 ? "SET @a=1" : "SIGNAL SQLSTATE '45000'" })) }, /fue alterado/],
+    ["trigger de la marca cambiado a AFTER", { triggers: ["nd", "ni", "nu"].map((x, i) => ({ n: `hom_perfil_origen_${x}`, ti: i === 2 ? "AFTER" : "BEFORE", ev: "X", st: "SIGNAL SQLSTATE '45000'" })) }, /fue alterado/],
+  ])("rechaza: %s", async (_n, mod, re) => { expect((await evaluarCatalogo(catalogoFalso(mod as never), huella)).join("|")).toMatch(re as RegExp); });
+  it("la huella cambia si se altera un trigger, una restricción o una rutina", async () => {
+    const tabla = (extra: Record<string, unknown[]>) => async (sql: string) => { for (const [k, v] of Object.entries(extra)) if (new RegExp(k, "i").test(sql)) return v; return []; };
+    const base = (await huellaEsquema(tabla({}), "x")).huella;
+    const conTrigger = (await huellaEsquema(tabla({ "information_schema\\.TRIGGERS": [{ n: "t1", ev: "INSERT", ti: "BEFORE", st: "SET NEW.a=1" }] }), "x")).huella;
+    const triggerAlterado = (await huellaEsquema(tabla({ "information_schema\\.TRIGGERS": [{ n: "t1", ev: "INSERT", ti: "BEFORE", st: "SET NEW.a=2" }] }), "x")).huella;
+    expect(new Set([base, conTrigger, triggerAlterado]).size).toBe(3);
+    const r1 = (await huellaEsquema(tabla({ "information_schema\\.ROUTINES": [{ n: "p", ty: "PROCEDURE", df: "BEGIN SELECT 1; END" }] }), "x")).huella;
+    expect(r1).not.toBe(base);
+  });
+});
+
+describe("arranque y verificación periódica con un artefacto de homologación (artefacto simulado)", () => {
   beforeEach(() => { vi.resetModules(); });
-  it("entorno inválido ⇒ el proceso TERMINA (fail-closed) y el perfil queda inactivo; entorno y base correctos ⇒ activo", async () => {
+  afterEach(() => { vi.doUnmock("./artefacto"); });
+  it("entorno o base inválidos ⇒ el proceso TERMINA (fail-closed) y el perfil queda inactivo", async () => {
     vi.doMock("./artefacto", () => ({ ARTEFACTO_HOMOLOGACION: ID }));
     const v = await import("./verificar"); const e = await import("./estado");
     const salidas: number[] = [];
     const salir = ((c: number) => { salidas.push(c); return undefined as never; });
-    const mal = await v.iniciarPerfilHomologacion(baseFalsa(), { env: conEnv({ DB_NAME: "otra" }), salir, log: () => null });
+    const noVerif = (async () => { throw new Error("no debe llegar a la verificadora"); }) as never;
+    const mal = await v.iniciarPerfilHomologacion(baseFalsa(), noVerif, { env: conEnv({ DB_NAME: "otra" }), salir, log: () => null });
     expect(mal.ok).toBe(false); expect(salidas).toEqual([78]); expect(e.homologacionActiva()).toBe(false);
-    const malBase = await v.iniciarPerfilHomologacion(baseFalsa({ ident: { v: "10.11.1-MariaDB" } }), { env: ENV, salir, log: () => null });
+    const malBase = await v.iniciarPerfilHomologacion(baseFalsa({ ident: { v: "10.11.1-MariaDB" } }), noVerif, { env: ENV, salir, log: () => null });
     expect(malBase.ok).toBe(false); expect(salidas).toEqual([78, 78]); expect(e.homologacionActiva()).toBe(false);
-    vi.doUnmock("./artefacto");
+  });
+  it("activa con todo correcto; una manipulación posterior de la huella o de la marca invalida el perfil y termina el proceso", async () => {
+    vi.doMock("./artefacto", () => ({ ARTEFACTO_HOMOLOGACION: ID }));
+    const v = await import("./verificar"); const e = await import("./estado"); const { huellaEsquema: hue } = await import("../../../scripts/hostinger/huella-esquema.mjs");
+    const huella = (await hue(async () => [], "hom_sintetico")).huella;
+    const marcaOk = baseFalsa({ marca: { huella_esquema: huella } });
+    let alterada = false;
+    const consulta = (async (sql: string, p?: unknown[]) => marcaOk(sql, p)) as never;
+    const conVerif = (async (fn: (q: never) => Promise<unknown>) => fn((alterada ? catalogoFalso({ tablas: ["hom_perfil_origen", "x"] }) : catalogoFalso()) as never)) as never;
+    const salidas: number[] = [], logs: string[] = [];
+    const r = await v.iniciarPerfilHomologacion(consulta, conVerif, { env: ENV, salir: ((c: number) => { salidas.push(c); return undefined as never; }), log: (m) => logs.push(m), intervalos: { liviano: 15, completo: 25 } });
+    expect(r.ok).toBe(true); expect(e.homologacionActiva()).toBe(true);
+    await new Promise((res) => setTimeout(res, 80)); expect(salidas).toEqual([]);   // periódico sin cambios: sigue activo
+    alterada = true; await new Promise((res) => setTimeout(res, 120));
+    expect(salidas[0]).toBe(78); expect(e.homologacionActiva()).toBe(false); expect(logs.join()).toMatch(/INVALIDADO/);
+    v.detenerVerificacionPeriodica();
+  });
+  it("la marca borrada entre ciclos (comprobación liviana) también invalida el perfil", async () => {
+    vi.doMock("./artefacto", () => ({ ARTEFACTO_HOMOLOGACION: ID }));
+    const v = await import("./verificar"); const e = await import("./estado"); const { huellaEsquema: hue } = await import("../../../scripts/hostinger/huella-esquema.mjs");
+    const huella = (await hue(async () => [], "hom_sintetico")).huella; const marcaOk = baseFalsa({ marca: { huella_esquema: huella } });
+    let borrada = false; const salidas: number[] = [];
+    const consulta = (async (sql: string, p?: unknown[]) => (borrada && /FROM hom_control\.hom_perfil_origen/.test(sql) ? [] : marcaOk(sql, p))) as never;
+    const conVerif = (async (fn: (q: never) => Promise<unknown>) => fn(catalogoFalso() as never)) as never;
+    await v.iniciarPerfilHomologacion(consulta, conVerif, { env: ENV, salir: ((c: number) => { salidas.push(c); return undefined as never; }), log: () => null, intervalos: { liviano: 15, completo: 10_000 } });
+    borrada = true; await new Promise((res) => setTimeout(res, 100));
+    expect(salidas[0]).toBe(78); expect(e.homologacionActiva()).toBe(false); v.detenerVerificacionPeriodica();
   });
 });
 

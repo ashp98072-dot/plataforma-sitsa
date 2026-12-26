@@ -16,7 +16,14 @@ import { huellaEsquema } from "../../../scripts/hostinger/huella-esquema.mjs";
 type Consulta = (sql: string, params?: unknown[]) => Promise<Record<string, unknown>[]>;
 export type ResultadoPerfil = { ok: true } | { ok: false; fallas: string[] };
 
-export const PRIVILEGIOS_HOM = Object.freeze(["SELECT", "INSERT", "UPDATE", "DELETE", "CREATE", "ALTER", "DROP", "INDEX", "REFERENCES", "TRIGGER", "EXECUTE", "CREATE ROUTINE", "ALTER ROUTINE", "LOCK TABLES", "CREATE TEMPORARY TABLES"]);
+/** Privilegios de INSTALACIÓN de `hom_app` (solo mientras se instala y siembra). */
+export const PRIVILEGIOS_INSTALACION = Object.freeze(["SELECT", "INSERT", "UPDATE", "DELETE", "CREATE", "ALTER", "DROP", "INDEX", "REFERENCES", "TRIGGER", "EXECUTE", "CREATE ROUTINE", "ALTER ROUTINE", "LOCK TABLES", "CREATE TEMPORARY TABLES"]);
+/** Privilegios de EJECUCIÓN de `hom_app` sobre `hom_sintetico` (tras `endurecer`): sin DROP, TRIGGER ni rutinas. Se conservan CREATE/ALTER/INDEX/REFERENCES porque la aplicación ejecuta DDL idempotente propio (`ensureColumn`, `CREATE TABLE IF NOT EXISTS`). */
+export const PRIVILEGIOS_EJECUCION = Object.freeze(["SELECT", "INSERT", "UPDATE", "DELETE", "CREATE", "ALTER", "INDEX", "REFERENCES", "EXECUTE", "LOCK TABLES", "CREATE TEMPORARY TABLES"]);
+/** Cuenta verificadora (solo lectura de catálogos y cuerpos de triggers/rutinas/vistas). */
+export const PRIVILEGIOS_VERIFICADOR = Object.freeze(["SELECT", "TRIGGER", "EXECUTE", "SHOW VIEW"]);
+export const COLUMNAS_MARCA = Object.freeze(["id", "perfil", "token_sha256", "artefacto_sha256", "sintetico", "version_servidor", "puerto", "datadir", "hostname", "huella_esquema", "tablas", "creado_en"]);
+export const TRIGGERS_MARCA = Object.freeze(["hom_perfil_origen_ni", "hom_perfil_origen_nu", "hom_perfil_origen_nd"]);
 /** Variables que indicarían correo, certificación u otras operaciones externas reales: su sola presencia impide el perfil. */
 const PREFIJOS_PROHIBIDOS = [/^SMTP_/i, /^MAIL_/i, /^SENDGRID/i, /^MAILGUN/i, /^POSTMARK/i, /^SES_/i, /^INFILE_/i, /^FEL_(?!ANULACION_SIMULADA$)/i, /^SAT_/i, /^WHATSAPP_/i, /^TWILIO/i, /^AWS_/i, /^PRICESMART_/i];
 const RE_ID = /^hom-[a-f0-9]{64}$/, RE_TOKEN = /^[a-f0-9]{64}$/;
@@ -36,6 +43,9 @@ export function evaluarEntorno(env: NodeJS.ProcessEnv, artefacto: string | null)
   if ((env.MIL06_PERFIL_LAB ?? "") !== "") f.push("declaración de otro perfil (MIL06_PERFIL_LAB)");
   if (env.DB_NAME !== HOM.db) f.push("DB_NAME debe ser hom_sintetico");
   if (env.DB_USER !== HOM.usuario) f.push("DB_USER debe ser hom_app");
+  if (env.HOM_VERIF_USER !== HOM.usuarioVerif) f.push("HOM_VERIF_USER debe ser hom_verif");
+  if ((env.HOM_VERIF_PASSWORD ?? "").length < 16) f.push("HOM_VERIF_PASSWORD ausente o débil");
+  if (env.HOM_VERIF_PASSWORD && env.HOM_VERIF_PASSWORD === env.DB_PASSWORD) f.push("las cuentas de ejecución y verificación deben tener secretos distintos");
   if (!HOM.hostsApp.includes((env.DB_HOST ?? "").trim())) f.push("DB_HOST debe ser local");
   if (env.MIL06_ESTADOS_LAB !== "si") f.push("MIL06_ESTADOS_LAB debe ser si");
   if (env.FEL_ANULACION_SIMULADA !== "LABORATORIO") f.push("FEL debe ser exclusivamente simulado (FEL_ANULACION_SIMULADA=LABORATORIO)");
@@ -44,8 +54,33 @@ export function evaluarEntorno(env: NodeJS.ProcessEnv, artefacto: string | null)
   return f;
 }
 
-/** Comprobaciones contra la base (usa la conexión del propio usuario `hom_app`). */
-export async function evaluarBase(consulta: Consulta, env: NodeJS.ProcessEnv, artefacto: string, completa: boolean): Promise<string[]> {
+export type EjecutarVerif = <T>(fn: (q: Consulta) => Promise<T>) => Promise<T>;
+type Alcance = { permitidos: readonly string[]; exactos?: boolean };
+
+/** Pura: analiza líneas `GRANT … ON … TO …` contra los alcances admitidos (clave = patrón de base). Devuelve fallas. */
+export function evaluarConcesiones(lineas: string[], alcances: Record<string, Alcance>, etiqueta: string): string[] {
+  const f: string[] = []; const vistos = new Set<string>();
+  for (const l of lineas) {
+    const m = /^GRANT ([\s\S]+?) ON ([\s\S]+?) TO /.exec(l);
+    if (!m) { f.push(`${etiqueta}: concesión no reconocida`); continue; }
+    const privs = m[1].split(",").map((x) => x.trim().toUpperCase()), solo = privs.length === 1 && privs[0] === "USAGE";
+    if (/WITH GRANT OPTION/i.test(l)) f.push(`${etiqueta}: GRANT OPTION`);
+    if (m[2] === "*.*") { if (!solo) f.push(`${etiqueta}: permisos globales (${m[1]})`); continue; }
+    const a = alcances[m[2]];
+    if (!a) { f.push(`${etiqueta}: permisos sobre ${m[2]}`); continue; }
+    vistos.add(m[2]);
+    const sobran = privs.filter((p) => !a.permitidos.includes(p));
+    if (sobran.length) f.push(`${etiqueta}: privilegios no autorizados sobre ${m[2]} (${sobran.join(", ")})`);
+    if (a.exactos) { const faltan = a.permitidos.filter((p) => !privs.includes(p)); if (faltan.length) f.push(`${etiqueta}: faltan privilegios sobre ${m[2]} (${faltan.join(", ")})`); }
+  }
+  for (const k of Object.keys(alcances)) if (!vistos.has(k)) f.push(`${etiqueta}: sin concesión sobre ${k}`);
+  return f;
+}
+export const ALCANCE_APP = { [patron(HOM.db)]: { permitidos: PRIVILEGIOS_EJECUCION }, [patron(HOM.dbControl)]: { permitidos: ["SELECT"], exactos: true } } as Record<string, Alcance>;
+export const ALCANCE_VERIF = { [patron(HOM.db)]: { permitidos: PRIVILEGIOS_VERIFICADOR, exactos: true }, [patron(HOM.dbControl)]: { permitidos: ["SELECT", "TRIGGER"], exactos: true } } as Record<string, Alcance>;
+
+/** Comprobaciones LIVIANAS contra la base (cuenta de ejecución `hom_app`): identidad, marca, cuenta, bases visibles y permisos EXACTOS. */
+export async function evaluarBase(consulta: Consulta, env: NodeJS.ProcessEnv, artefacto: string): Promise<{ fallas: string[]; huellaSellada: string | null }> {
   const f: string[] = [];
   const [i] = await consulta("SELECT DATABASE() db, CURRENT_USER() u, VERSION() v, @@port p, @@bind_address b, @@datadir d, @@hostname h");
   const usuarioHost = String(i.u).split("@");
@@ -55,35 +90,47 @@ export async function evaluarBase(consulta: Consulta, env: NodeJS.ProcessEnv, ar
   if (!["127.0.0.1", "::1", "localhost"].includes(String(i.b))) f.push(`MariaDB escucha en ${String(i.b)} (se exige loopback)`);
   let marca: Record<string, unknown> | undefined;
   try { [marca] = await consulta(`SELECT perfil, token_sha256, artefacto_sha256, sintetico, version_servidor, puerto, datadir, hostname, huella_esquema FROM ${HOM.tablaMarca} WHERE id=1`); } catch { /* ausente */ }
-  if (!marca) return [...f, "marca persistida de procedencia sintética ausente"];
+  if (!marca) return { fallas: [...f, "marca persistida de procedencia sintética ausente"], huellaSellada: null };
   if (marca.perfil !== HOM.perfil || Number(marca.sintetico) !== 1) f.push("la marca no declara procedencia sintética del perfil");
   if (!iguales(String(marca.token_sha256), sha(env.HOM_TOKEN ?? ""))) f.push("el token no corresponde a la marca de la base");
   if (!iguales(String(marca.artefacto_sha256), sha(artefacto))) f.push("el artefacto no corresponde a la marca de la base");
   if (Number(marca.puerto) !== Number(i.p) || String(marca.datadir) !== String(i.d) || String(marca.hostname) !== String(i.h) || !String(marca.version_servidor).startsWith(HOM.versionMariaDb)) f.push("la identidad del servidor no coincide con la sellada (base restaurada en otro servidor)");
-  const bases = (await consulta("SHOW DATABASES")).map((r) => String(Object.values(r)[0])).filter((d) => d !== "information_schema");
-  if (bases.length !== 1 || bases[0] !== HOM.db) f.push(`la cuenta ve otras bases: ${bases.join(", ")}`);
+  const bases = (await consulta("SHOW DATABASES")).map((r) => String(Object.values(r)[0])).filter((d) => d !== "information_schema").sort();
+  if (bases.join(",") !== [HOM.dbControl, HOM.db].sort().join(",")) f.push(`la cuenta ve bases no previstas: ${bases.join(", ")}`);
   const lee = await consulta("SELECT 1 FROM mysql.global_priv LIMIT 1").then(() => true, () => false);
   if (lee) f.push("la cuenta puede leer mysql.*");
-  for (const fila of await consulta("SHOW GRANTS FOR CURRENT_USER()")) {
-    const l = String(Object.values(fila)[0]); const m = /^GRANT ([\s\S]+?) ON ([\s\S]+?) TO /.exec(l);
-    if (!m) { f.push("concesión no reconocida"); continue; }
-    const privs = m[1].split(",").map((x) => x.trim().toUpperCase()), solo = privs.length === 1 && privs[0] === "USAGE";
-    if (m[2] === "*.*") { if (!solo) f.push(`permisos globales (${m[1]})`); } else if (m[2] !== patron(HOM.db)) f.push(`permisos sobre ${m[2]}`);
-    else if (privs.some((p) => !PRIVILEGIOS_HOM.includes(p))) f.push("privilegios no autorizados");
-    if (/WITH GRANT OPTION/i.test(l)) f.push("GRANT OPTION");
-  }
+  f.push(...evaluarConcesiones((await consulta("SHOW GRANTS FOR CURRENT_USER()")).map((r) => String(Object.values(r)[0])), ALCANCE_APP, "hom_app"));
   const [lab] = await consulta("SELECT COUNT(*) n FROM cont_motor_laboratorio");
   if (Number(lab?.n) < 1) f.push("falta la marca de laboratorio del motor contable");
-  if (completa) {
-    const h = await huellaEsquema(async (s: string, p?: unknown[]) => consulta(s, p ?? []), HOM.db);
-    if (!iguales(h.huella, String(marca.huella_esquema))) f.push("el esquema (tablas/columnas/triggers) difiere del sellado");
-  }
+  return { fallas: f, huellaSellada: String(marca.huella_esquema) };
+}
+
+/** Comprobaciones PESADAS (cuenta verificadora): huella completa del esquema, estructura y triggers de la marca, permisos de la propia cuenta verificadora. */
+export async function evaluarCatalogo(consulta: Consulta, huellaSellada: string): Promise<string[]> {
+  const f: string[] = [];
+  const [u] = await consulta("SELECT CURRENT_USER() u"); if (String(u.u).split("@")[0] !== HOM.usuarioVerif) f.push(`cuenta verificadora inesperada ${String(u.u)}`);
+  f.push(...evaluarConcesiones((await consulta("SHOW GRANTS FOR CURRENT_USER()")).map((r) => String(Object.values(r)[0])), ALCANCE_VERIF, "hom_verif"));
+  const tablasControl = (await consulta("SELECT TABLE_NAME t FROM information_schema.TABLES WHERE TABLE_SCHEMA=? ORDER BY TABLE_NAME", [HOM.dbControl])).map((r) => String(r.t));
+  if (tablasControl.join(",") !== "hom_perfil_origen") f.push(`la base de control contiene objetos no previstos (${tablasControl.join(", ") || "ninguno"})`);
+  const cols = (await consulta("SELECT COLUMN_NAME c FROM information_schema.COLUMNS WHERE TABLE_SCHEMA=? AND TABLE_NAME='hom_perfil_origen' ORDER BY ORDINAL_POSITION", [HOM.dbControl])).map((r) => String(r.c));
+  if (cols.join(",") !== COLUMNAS_MARCA.join(",")) f.push("la estructura de la marca fue alterada");
+  const trg = await consulta("SELECT TRIGGER_NAME n, ACTION_TIMING ti, EVENT_MANIPULATION ev, ACTION_STATEMENT st FROM information_schema.TRIGGERS WHERE TRIGGER_SCHEMA=? ORDER BY TRIGGER_NAME", [HOM.dbControl]);
+  const esperados = [...TRIGGERS_MARCA].sort();
+  if (trg.map((r) => String(r.n)).join(",") !== esperados.join(",")) f.push("los triggers de protección de la marca no son los esperados");
+  else for (const r of trg) if (String(r.ti) !== "BEFORE" || !/SIGNAL SQLSTATE '45000'/i.test(String(r.st))) f.push(`el trigger ${String(r.n)} fue alterado`);
+  const h = await huellaEsquema(async (s: string, p?: unknown[]) => consulta(s, p ?? []), HOM.db);
+  if (!iguales(h.huella, huellaSellada)) f.push("el esquema (tablas, columnas, índices, restricciones, triggers, vistas o rutinas) difiere del sellado");
   return f;
 }
 
-let temporizador: NodeJS.Timeout | null = null;
-/** Arranque (llamado por `instrumentation.ts`). Artefacto productivo ⇒ no hace nada. Artefacto de homologación ⇒ verifica o TERMINA el proceso. */
-export async function iniciarPerfilHomologacion(consulta: Consulta, opc: { env?: NodeJS.ProcessEnv; salir?: (codigo: number) => never; log?: (m: string) => void } = {}): Promise<ResultadoPerfil> {
+export const INTERVALO_LIVIANO_MS = 60_000, INTERVALO_COMPLETO_MS = 300_000;
+let temporizadores: NodeJS.Timeout[] = [];
+export function detenerVerificacionPeriodica(): void { temporizadores.forEach(clearInterval); temporizadores = []; }
+/**
+ * Arranque (llamado por `instrumentation.ts`). Artefacto productivo ⇒ no hace nada. Artefacto de homologación ⇒ verifica o TERMINA el proceso.
+ * Revalida cada minuto lo liviano (identidad, marca, permisos exactos) y cada 5 minutos el catálogo completo (huella, triggers y marca) con la cuenta verificadora.
+ */
+export async function iniciarPerfilHomologacion(consulta: Consulta, conVerif: EjecutarVerif, opc: { env?: NodeJS.ProcessEnv; salir?: (codigo: number) => never; log?: (m: string) => void; intervalos?: { liviano: number; completo: number } } = {}): Promise<ResultadoPerfil> {
   const env = opc.env ?? process.env, log = opc.log ?? ((m: string) => console.log(m));
   const salir = opc.salir ?? ((c: number) => process.exit(c));
   const artefacto = ARTEFACTO_HOMOLOGACION;
@@ -91,15 +138,21 @@ export async function iniciarPerfilHomologacion(consulta: Consulta, opc: { env?:
   const verificar = async (completa: boolean): Promise<string[]> => {
     const f = evaluarEntorno(env, artefacto);
     if (f.length) return f;
-    try { return await evaluarBase(consulta, env, artefacto, completa); } catch (e) { return [`error de verificación: ${(e as Error).message}`]; }
+    try {
+      const { fallas, huellaSellada } = await evaluarBase(consulta, env, artefacto);
+      if (!completa || huellaSellada === null) return fallas;
+      return [...fallas, ...(await conVerif((q) => evaluarCatalogo(q, huellaSellada)))];
+    } catch (e) { return [`error de verificación: ${(e as Error).message}`]; }
   };
   const fallas = await verificar(true);
   if (fallas.length) { desactivarHomologacion(); log(`[homologacion] PERFIL RECHAZADO (fail-closed): ${fallas.join(" | ")}`); salir(78); return { ok: false, fallas }; }
-  activarHomologacion(); log("[homologacion] perfil homologacion-servidor VERIFICADO (MariaDB 11.8.9, hom_sintetico, marca sintética, esquema sellado).");
-  temporizador = setInterval(async () => {
-    const f = await verificar(false);   // la huella de esquema completa se comprueba al arrancar (el esquema no cambia en ejecución)
-    if (f.length) { desactivarHomologacion(); log(`[homologacion] PERFIL INVALIDADO en ejecución: ${f.join(" | ")}`); salir(78); }
-  }, 60_000); temporizador.unref();
+  activarHomologacion(); log("[homologacion] perfil homologacion-servidor VERIFICADO (MariaDB 11.8.9, hom_sintetico, marca sintética, permisos exactos, esquema sellado).");
+  const invalidar = (f: string[]) => { desactivarHomologacion(); detenerVerificacionPeriodica(); log(`[homologacion] PERFIL INVALIDADO en ejecución: ${f.join(" | ")}`); salir(78); };
+  const iv = opc.intervalos ?? { liviano: INTERVALO_LIVIANO_MS, completo: INTERVALO_COMPLETO_MS };
+  let ocupado = false;
+  const ciclo = (completa: boolean) => async () => { if (ocupado) return; ocupado = true; try { const f = await verificar(completa); if (f.length) invalidar(f); } finally { ocupado = false; } };
+  temporizadores = [setInterval(ciclo(false), iv.liviano), setInterval(ciclo(true), iv.completo)];
+  temporizadores.forEach((t) => t.unref());
   return { ok: true };
 }
 export { homologacionActiva };

@@ -13,7 +13,10 @@ export const HOM = Object.freeze({
   db: "hom_sintetico",
   usuario: "hom_app",
   versionMariaDb: "11.8.9",
-  tablaMarca: "hom_perfil_origen",
+  /** Base de CONTROL: contiene solo la marca; `hom_app` tiene únicamente SELECT sobre ella (HOSTINGER-03). */
+  dbControl: "hom_control",
+  usuarioVerif: "hom_verif",
+  tablaMarca: "hom_control.hom_perfil_origen",
   hostsApp: Object.freeze(["127.0.0.1", "localhost", "::1"]),
 });
 

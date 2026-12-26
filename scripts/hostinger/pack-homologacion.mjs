@@ -12,7 +12,7 @@ import { prepararStage, verificarZip } from './paquete.mjs';
 
 const raiz = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..');
 const salida = resolve(process.argv[2] ?? join(raiz, 'dist-hostinger', 'homologacion-servidor.zip'));
-const NOTA = ['ARTEFACTO DE HOMOLOGACIÓN — no es producción.', 'Variables (en un archivo FUERA de este paquete, generado por «homologacion-servidor.mjs preparar»):', '  DB_HOST DB_PORT DB_USER=hom_app DB_PASSWORD DB_NAME=hom_sintetico AUTH_SECRET', '  HOM_ARTEFACTO_ID (el de este paquete) HOM_TOKEN MIL_LAB_PERFIL=homologacion-servidor MIL06_ESTADOS_LAB=si FEL_ANULACION_SIMULADA=LABORATORIO NODE_ENV=production', 'No definir variables de correo, certificadores ni servicios externos: el perfil se niega a arrancar.', ''].join('\n');
+const NOTA = ['ARTEFACTO DE HOMOLOGACIÓN — no es producción.', 'Variables (en un archivo FUERA de este paquete, generado por «homologacion-servidor.mjs preparar»):', '  DB_HOST DB_PORT DB_USER=hom_app DB_PASSWORD DB_NAME=hom_sintetico AUTH_SECRET HOM_VERIF_USER=hom_verif HOM_VERIF_PASSWORD', '  HOM_ARTEFACTO_ID (el de este paquete) HOM_TOKEN MIL_LAB_PERFIL=homologacion-servidor MIL06_ESTADOS_LAB=si FEL_ANULACION_SIMULADA=LABORATORIO NODE_ENV=production', 'No definir variables de correo, certificadores ni servicios externos: el perfil se niega a arrancar.', ''].join('\n');
 
 mkdirSync(dirname(salida), { recursive: true }); if (existsSync(salida)) rmSync(salida, { force: true });
 const stage = mkdtempSync(join(tmpdir(), 'hom-pack-'));

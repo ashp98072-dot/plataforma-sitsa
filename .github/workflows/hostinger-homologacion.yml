@@ -98,7 +98,9 @@ jobs:
       - name: Sellado, usuarios sintéticos y reintento rechazado
         run: |
           node scripts/hostinger/homologacion-servidor.mjs sellar --artefacto "$HOM_ARTEFACTO_ID"
+          node scripts/hostinger/homologacion-servidor.mjs endurecer
           node scripts/hostinger/homologacion-servidor.mjs usuarios
+          node scripts/hostinger/homologacion-servidor.mjs probar-aislamiento
           ! node scripts/hostinger/homologacion-servidor.mjs sellar --artefacto "$HOM_ARTEFACTO_ID"
           ! node scripts/hostinger/homologacion-servidor.mjs usuarios
       - if: matrix.grupo == 'contab'
@@ -165,6 +167,7 @@ jobs:
           CONS_E2E=SI CONS_DB_PORT=3418 CONS_DB_NOMBRE=hom_sintetico CONS_DB_USUARIO=hom_app CONS_DB_PASSWORD="$DB_PASSWORD" HOM_INSTALADOR=si CONS_CONSERVAR=SI CONS_EXIGIR_11_8_9=SI \
             CONS_INSUMOS_ARCHIVO="$RUNNER_TEMP/insumos.json" npx vitest run src/lib/contabilidad/consolidacion/recorridos-consolidados.db.test.ts --no-file-parallelism
           node scripts/hostinger/homologacion-servidor.mjs sellar --artefacto "$(cat "$RUNNER_TEMP/hom.zip.id")"
+          node scripts/hostinger/homologacion-servidor.mjs endurecer
           node scripts/hostinger/homologacion-servidor.mjs usuarios
       - name: Paquete PRODUCTIVO compilado desde su ZIP
         run: |
@@ -205,21 +208,23 @@ jobs:
         run: |
           docker run -d --name hommdb --network host -e MARIADB_ALLOW_EMPTY_ROOT_PASSWORD=1 -e MARIADB_ROOT_HOST='%' "$MARIADB_IMAGE" --bind-address=127.0.0.1 --port=3418 >/dev/null
           for i in $(seq 1 60); do docker exec hommdb healthcheck.sh --connect --innodb_initialized >/dev/null 2>&1 && break; sleep 2; done
-      - name: preparar → instalar (estricto, instalador consolidado) → sellar → usuarios
+      - name: preparar → instalar (estricto) → sellar → endurecer → usuarios → aislamiento negativo
         run: |
           node scripts/hostinger/homologacion-servidor.mjs preflight
           node scripts/hostinger/homologacion-servidor.mjs preparar
           node scripts/hostinger/homologacion-servidor.mjs instalar
           node scripts/hostinger/homologacion-servidor.mjs sellar --artefacto "hom-$(printf 'b%.0s' $(seq 64))"
+          node scripts/hostinger/homologacion-servidor.mjs endurecer
           node scripts/hostinger/homologacion-servidor.mjs usuarios
+          node scripts/hostinger/homologacion-servidor.mjs probar-aislamiento
       - name: Reinstalar sobre una base poblada y re-sellar se RECHAZAN
         run: |
           ! node scripts/hostinger/homologacion-servidor.mjs instalar
           ! node scripts/hostinger/homologacion-servidor.mjs sellar --artefacto "hom-$(printf 'b%.0s' $(seq 64))"
       - name: Respaldo y restauración en base desechable (esquema idéntico, mismos conteos)
         run: node scripts/hostinger/homologacion-servidor.mjs probar-restauracion
-      - name: Solo hom_sintetico y hom_app quedan; ninguna base de restauración residual
+      - name: Solo hom_control, hom_sintetico, hom_app y hom_verif quedan; ninguna base de restauración residual
         run: |
           test "$(mariadb --no-defaults -h127.0.0.1 -P3418 -uroot -N -e "SELECT COUNT(*) FROM information_schema.SCHEMATA WHERE SCHEMA_NAME LIKE 'hom\\_restore\\_%'")" = 0
           set -a; . "$HOM_SECRETOS/hom-secretos.env"; set +a
-          test "$(mariadb --no-defaults -h127.0.0.1 -P3418 -uhom_app -p"$DB_PASSWORD" -N -e "SHOW DATABASES" | grep -v information_schema | tr '\n' ' ')" = "hom_sintetico "
+          test "$(mariadb --no-defaults -h127.0.0.1 -P3418 -uhom_app -p"$DB_PASSWORD" -N -e "SHOW DATABASES" | grep -v information_schema | tr '\n' ' ')" = "hom_control hom_sintetico "

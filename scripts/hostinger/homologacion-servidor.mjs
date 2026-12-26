@@ -4,7 +4,7 @@
 // Reglas: identidad del servidor validada ANTES de cada escritura; nunca `schema.sql --force`; errores SQL = falla; no se recrea ni borra una base poblada;
 // solo se borra (en la prueba de restauración) una base que ESTA corrida creó con nombre estricto. Sin datos reales de Milenium.
 //
-// Uso: node scripts/hostinger/homologacion-servidor.mjs <preflight|preparar|instalar|sellar|usuarios|respaldar|probar-restauracion> [--artefacto hom-<64hex>]
+// Uso: node scripts/hostinger/homologacion-servidor.mjs <preflight|preparar|instalar|sellar|endurecer|probar-aislamiento|usuarios|respaldar|probar-restauracion> [--artefacto hom-<64hex>]
 // Variables: HOM_DB_HOST (127.0.0.1), HOM_DB_PORT (3306), HOM_ADMIN_USER (root), HOM_ADMIN_PASSWORD, HOM_DATADIR (opcional: exige ese datadir), HOM_SECRETOS (carpeta 0700, fuera del paquete).
 import crypto from 'node:crypto';
 import fs from 'node:fs';
@@ -13,8 +13,13 @@ import { spawnSync } from 'node:child_process';
 import mysql from 'mysql2/promise';
 import { huellaEsquema } from './huella-esquema.mjs';
 
-export const HOM = Object.freeze({ db: 'hom_sintetico', usuario: 'hom_app', version: '11.8.9-MariaDB', hostsApp: Object.freeze(['127.0.0.1']), tablaMarca: 'hom_perfil_origen', perfil: 'homologacion-servidor' });
-export const PRIVILEGIOS_APP = Object.freeze(['SELECT', 'INSERT', 'UPDATE', 'DELETE', 'CREATE', 'ALTER', 'DROP', 'INDEX', 'REFERENCES', 'TRIGGER', 'EXECUTE', 'CREATE ROUTINE', 'ALTER ROUTINE', 'LOCK TABLES', 'CREATE TEMPORARY TABLES']);
+export const HOM = Object.freeze({ db: 'hom_sintetico', dbControl: 'hom_control', usuario: 'hom_app', usuarioVerif: 'hom_verif', version: '11.8.9-MariaDB', hostsApp: Object.freeze(['127.0.0.1']), tablaMarca: 'hom_control.hom_perfil_origen', perfil: 'homologacion-servidor' });
+// Privilegios (deben coincidir con src/lib/homologacion/verificar.ts; una prueba lo comprueba).
+export const PRIVILEGIOS_INSTALACION = Object.freeze(['SELECT', 'INSERT', 'UPDATE', 'DELETE', 'CREATE', 'ALTER', 'DROP', 'INDEX', 'REFERENCES', 'TRIGGER', 'EXECUTE', 'CREATE ROUTINE', 'ALTER ROUTINE', 'LOCK TABLES', 'CREATE TEMPORARY TABLES']);
+export const PRIVILEGIOS_EJECUCION = Object.freeze(['SELECT', 'INSERT', 'UPDATE', 'DELETE', 'CREATE', 'ALTER', 'INDEX', 'REFERENCES', 'EXECUTE', 'LOCK TABLES', 'CREATE TEMPORARY TABLES']);
+export const PRIVILEGIOS_RETIRADOS = Object.freeze(PRIVILEGIOS_INSTALACION.filter(p => !PRIVILEGIOS_EJECUCION.includes(p)));   // DROP, TRIGGER, CREATE ROUTINE, ALTER ROUTINE
+export const PRIVILEGIOS_VERIFICADOR = Object.freeze(['SELECT', 'TRIGGER', 'EXECUTE', 'SHOW VIEW']);
+export const PRIVILEGIOS_APP = PRIVILEGIOS_INSTALACION;
 export class Bloqueo extends Error { constructor(m) { super(m); this.bloqueo = true; } }
 export const patronBase = db => db.replace(/[\\_%]/g, m => '\\' + m);
 const normalizar = d => String(d ?? '').replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase();
@@ -53,19 +58,34 @@ const escribirSecreto = (cfg, nombre, texto) => {
 };
 const leerSecretos = cfg => { const r = path.join(cfg.secretos ?? '', 'hom-secretos.env'); if (!cfg.secretos || !fs.existsSync(r)) throw new Bloqueo('Falta hom-secretos.env: ejecute «preparar» primero.'); return Object.fromEntries(fs.readFileSync(r, 'utf8').split('\n').filter(l => l.includes('=')).map(l => [l.slice(0, l.indexOf('=')), l.slice(l.indexOf('=') + 1)])); };
 
-/** Permisos EXISTENTES de hom_app: fuera del ámbito sintético ⇒ Bloqueo (no se modifican). */
+/** Analiza las concesiones EXISTENTES de una cuenta contra sus alcances admitidos. */
+export function analizarConcesiones(cuenta, host, lineas, alcances) {
+  const excesos = [];
+  for (const l0 of lineas) {
+    const l = String(l0), m = /^GRANT (.+?) ON (.+?) TO /s.exec(l); if (!m) { excesos.push(`${cuenta}@${host}: concesión no reconocida`); continue; }
+    const privs = m[1].split(',').map(x => x.trim().toUpperCase()), solo = privs.length === 1 && privs[0] === 'USAGE';
+    if (m[2] === '*.*') { if (!solo) excesos.push(`${cuenta}@${host}: permisos globales (${m[1]})`); }
+    else if (!alcances[m[2]]) excesos.push(`${cuenta}@${host}: permisos sobre ${m[2]}`);
+    else { const de = privs.filter(x => !alcances[m[2]].includes(x)); if (de.length) excesos.push(`${cuenta}@${host}: privilegios no autorizados sobre ${m[2]} (${de.join(', ')})`); }
+    if (/WITH GRANT OPTION/i.test(l)) excesos.push(`${cuenta}@${host}: GRANT OPTION`);
+  }
+  return excesos;
+}
+const ambito = db => `\`${patronBase(db)}\`.*`;
+const ALCANCE_APP = () => ({ [ambito(HOM.db)]: PRIVILEGIOS_INSTALACION, [ambito(HOM.dbControl)]: ['SELECT'] });
+const ALCANCE_VERIF = () => ({ [ambito(HOM.db)]: PRIVILEGIOS_VERIFICADOR, [ambito(HOM.dbControl)]: ['SELECT', 'TRIGGER'] });
+/** Permisos EXISTENTES de hom_app y hom_verif: fuera del ámbito sintético ⇒ exceso (no se modifican). */
 export async function excesosDePermisos(c) {
-  const [cuentas] = await c.query('SELECT Host h FROM mysql.global_priv WHERE User=?', [HOM.usuario]); const excesos = [], ambito = `\`${patronBase(HOM.db)}\`.*`;
-  for (const { h } of cuentas) {
-    if (!HOM.hostsApp.includes(h)) { excesos.push(`${HOM.usuario}@${h}: host no permitido`); continue; }
-    for (const fila of (await c.query('SHOW GRANTS FOR ?@?', [HOM.usuario, h]))[0]) {
-      const l = String(Object.values(fila)[0]), m = /^GRANT (.+?) ON (.+?) TO /s.exec(l); if (!m) { excesos.push('concesión no reconocida'); continue; }
-      const privs = m[1].split(',').map(x => x.trim().toUpperCase()), solo = privs.length === 1 && privs[0] === 'USAGE';
-      if (m[2] === '*.*') { if (!solo) excesos.push(`permisos globales (${m[1]})`); } else if (m[2] !== ambito) excesos.push(`permisos sobre ${m[2]}`); else if (privs.some(p => !PRIVILEGIOS_APP.includes(p))) excesos.push('privilegios no autorizados');
-      if (/WITH GRANT OPTION/i.test(l)) excesos.push('GRANT OPTION');
+  const excesos = [], cuentas = [];
+  for (const [usuario, alcance] of [[HOM.usuario, ALCANCE_APP()], [HOM.usuarioVerif, ALCANCE_VERIF()]]) {
+    const [hs] = await c.query('SELECT Host h FROM mysql.global_priv WHERE User=?', [usuario]);
+    for (const { h } of hs) {
+      cuentas.push(`${usuario}@${h}`);
+      if (!HOM.hostsApp.includes(h)) { excesos.push(`${usuario}@${h}: host no permitido`); continue; }
+      excesos.push(...analizarConcesiones(usuario, h, (await c.query('SHOW GRANTS FOR ?@?', [usuario, h]))[0].map(f => Object.values(f)[0]), alcance));
     }
   }
-  return { cuentas: cuentas.map(x => x.h), excesos };
+  return { cuentas, excesos };
 }
 
 export async function preflight(cfg, log = console.log) {
@@ -79,17 +99,22 @@ export async function preflight(cfg, log = console.log) {
   return { fallas: falla };
 }
 
-/** Crea la base VACÍA y la cuenta exclusiva (contraseña aleatoria guardada en HOM_SECRETOS). No toca bases ni cuentas existentes. */
+/** Crea las bases VACÍAS (datos y control) y las cuentas exclusivas (contraseñas aleatorias en HOM_SECRETOS). No toca bases ni cuentas existentes. */
 export async function preparar(cfg, log = console.log) {
   await conIdentidad(cfg, 'preparar', async c => {
-    if (await existeBase(c, HOM.db)) throw new Bloqueo(`${HOM.db} ya existe: no se recrea ni se toca.`);
-    const [u] = await c.query('SELECT Host h FROM mysql.global_priv WHERE User=?', [HOM.usuario]); if (u.length) throw new Bloqueo(`${HOM.usuario} ya existe (${u.map(x => x.h).join(', ')}): no se modifican credenciales de cuentas existentes.`);
-    const clave = crypto.randomBytes(24).toString('base64url');
+    for (const db of [HOM.db, HOM.dbControl]) if (await existeBase(c, db)) throw new Bloqueo(`${db} ya existe: no se recrea ni se toca.`);
+    const [u] = await c.query('SELECT User, Host h FROM mysql.global_priv WHERE User IN (?,?)', [HOM.usuario, HOM.usuarioVerif]); if (u.length) throw new Bloqueo(`${u.map(x => `${x.User}@${x.h}`).join(', ')} ya existe: no se modifican credenciales de cuentas existentes.`);
+    const clave = crypto.randomBytes(24).toString('base64url'), claveVerif = crypto.randomBytes(24).toString('base64url');
     await c.query(`CREATE DATABASE \`${HOM.db}\` CHARACTER SET utf8mb4`);
+    await c.query(`CREATE DATABASE \`${HOM.dbControl}\` CHARACTER SET utf8mb4`);
     await c.query(`CREATE USER ?@'127.0.0.1' IDENTIFIED BY ?`, [HOM.usuario, clave]);
-    await c.query(`GRANT ${PRIVILEGIOS_APP.join(', ')} ON \`${patronBase(HOM.db)}\`.* TO ?@'127.0.0.1'`, [HOM.usuario]);
-    const ruta = escribirSecreto(cfg, 'hom-secretos.env', `DB_HOST=127.0.0.1\nDB_PORT=${cfg.puerto}\nDB_USER=${HOM.usuario}\nDB_PASSWORD=${clave}\nDB_NAME=${HOM.db}\nHOM_TOKEN=${crypto.randomBytes(32).toString('hex')}\nAUTH_SECRET=${crypto.randomBytes(48).toString('base64url')}\n`);
-    log(`  [OK]    ${HOM.db} creada vacía y ${HOM.usuario}@127.0.0.1 con permisos solo sobre ella; credenciales en ${ruta} (0600, fuera del paquete)`);
+    await c.query(`CREATE USER ?@'127.0.0.1' IDENTIFIED BY ?`, [HOM.usuarioVerif, claveVerif]);
+    await c.query(`GRANT ${PRIVILEGIOS_INSTALACION.join(', ')} ON \`${patronBase(HOM.db)}\`.* TO ?@'127.0.0.1'`, [HOM.usuario]);   // provisional: solo mientras se instala y siembra (luego «endurecer»)
+    await c.query(`GRANT SELECT ON \`${patronBase(HOM.dbControl)}\`.* TO ?@'127.0.0.1'`, [HOM.usuario]);
+    await c.query(`GRANT ${PRIVILEGIOS_VERIFICADOR.join(', ')} ON \`${patronBase(HOM.db)}\`.* TO ?@'127.0.0.1'`, [HOM.usuarioVerif]);
+    await c.query(`GRANT SELECT, TRIGGER ON \`${patronBase(HOM.dbControl)}\`.* TO ?@'127.0.0.1'`, [HOM.usuarioVerif]);
+    const ruta = escribirSecreto(cfg, 'hom-secretos.env', `DB_HOST=127.0.0.1\nDB_PORT=${cfg.puerto}\nDB_USER=${HOM.usuario}\nDB_PASSWORD=${clave}\nDB_NAME=${HOM.db}\nHOM_VERIF_USER=${HOM.usuarioVerif}\nHOM_VERIF_PASSWORD=${claveVerif}\nHOM_TOKEN=${crypto.randomBytes(32).toString('hex')}\nAUTH_SECRET=${crypto.randomBytes(48).toString('base64url')}\n`);
+    log(`  [OK]    ${HOM.db} y ${HOM.dbControl} creadas vacías; ${HOM.usuario} (instalación provisional) y ${HOM.usuarioVerif} (solo lectura de catálogos) para 127.0.0.1; credenciales en ${ruta} (0600, fuera del paquete)`);
   });
 }
 
@@ -124,13 +149,13 @@ export function verificarInforme(i) {
   return p;
 }
 
-/** Sella: verifica objetos obligatorios y registra la marca persistida (token, artefacto, identidad del servidor, huella de esquema). Una sola vez. */
+/** Sella: verifica objetos obligatorios y registra la marca persistida en la base de CONTROL (token, artefacto, identidad del servidor, huella completa del esquema). Una sola vez. */
 export async function sellar(cfg, artefacto, { log = console.log } = {}) {
   if (!/^hom-[a-f0-9]{64}$/.test(artefacto ?? '')) throw new Bloqueo('--artefacto hom-<64 hex> es obligatorio (lo imprime pack-homologacion).');
   const s = leerSecretos(cfg); if (!/^[a-f0-9]{64}$/.test(s.HOM_TOKEN ?? '')) throw new Bloqueo('HOM_TOKEN inválido en hom-secretos.env.');
   await conIdentidad(cfg, 'sellar', async c => {
+    const [t] = await c.query('SELECT COUNT(*) n FROM information_schema.TABLES WHERE TABLE_SCHEMA=?', [HOM.dbControl]); if (Number(t[0].n)) throw new Bloqueo('la base ya está sellada (no se vuelve a sellar).');
     await c.query(`USE \`${HOM.db}\``);
-    const [t] = await c.query(`SHOW TABLES LIKE '${HOM.tablaMarca}'`); if (t.length) throw new Bloqueo('la base ya está sellada (no se vuelve a sellar).');
     const [lab] = await c.query('SELECT COUNT(*) n FROM cont_motor_laboratorio'); if (!Number(lab[0].n)) throw new Bloqueo('falta la marca cont_motor_laboratorio (instalación incompleta).');
     for (const tabla of ['usuarios', 'empresas', 'cont_asientos', 'cont_motor_laboratorio']) { const [r] = await c.query('SELECT COUNT(*) n FROM information_schema.TABLES WHERE TABLE_SCHEMA=? AND TABLE_NAME=?', [HOM.db, tabla]); if (!Number(r[0].n)) throw new Bloqueo(`falta el objeto obligatorio ${tabla}`); }
     const [[trg]] = await c.query('SELECT COUNT(*) n FROM information_schema.TRIGGERS WHERE TRIGGER_SCHEMA=?', [HOM.db]); if (!Number(trg.n)) throw new Bloqueo('sin triggers de inmutabilidad');
@@ -138,11 +163,55 @@ export async function sellar(cfg, artefacto, { log = console.log } = {}) {
     await c.query(`CREATE TABLE ${HOM.tablaMarca} (id TINYINT PRIMARY KEY, perfil VARCHAR(40) NOT NULL, token_sha256 CHAR(64) NOT NULL, artefacto_sha256 CHAR(64) NOT NULL, sintetico TINYINT NOT NULL, version_servidor VARCHAR(80) NOT NULL, puerto INT NOT NULL, datadir VARCHAR(255) NOT NULL, hostname VARCHAR(128) NOT NULL, huella_esquema CHAR(64) NOT NULL, tablas INT NOT NULL, creado_en DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP) ENGINE=InnoDB`);
     const sha = x => crypto.createHash('sha256').update(x).digest('hex');
     await c.query(`INSERT INTO ${HOM.tablaMarca} (id, perfil, token_sha256, artefacto_sha256, sintetico, version_servidor, puerto, datadir, hostname, huella_esquema, tablas) VALUES (1,?,?,?,1,?,?,?,?,?,?)`, [HOM.perfil, sha(s.HOM_TOKEN), sha(artefacto), c.servidor.version, c.servidor.puerto, c.servidor.datadir, c.servidor.hostname, h.huella, h.tablas]);
-    // la cuenta no puede alterar la marca (solo lectura): se revoca escritura sobre esa tabla concediendo todo lo demás a nivel de tabla no es posible con un GRANT de base; la protección es el trigger de solo lectura
-    await c.query(`CREATE TRIGGER hom_perfil_origen_nu BEFORE UPDATE ON ${HOM.tablaMarca} FOR EACH ROW SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='hom_perfil_origen es inmutable'`);
-    await c.query(`CREATE TRIGGER hom_perfil_origen_nd BEFORE DELETE ON ${HOM.tablaMarca} FOR EACH ROW SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='hom_perfil_origen es inmutable'`);
-    log(`  [OK]    base sellada: ${h.tablas} tablas, huella ${h.huella.slice(0, 16)}…, artefacto ${artefacto.slice(0, 12)}…`);
+    // Defensa en profundidad: la marca es inmutable por trigger además de estar en una base donde hom_app solo tiene SELECT.
+    for (const [suf, ev] of [['ni', 'INSERT'], ['nu', 'UPDATE'], ['nd', 'DELETE']]) await c.query(`CREATE TRIGGER ${HOM.dbControl}.hom_perfil_origen_${suf} BEFORE ${ev} ON ${HOM.tablaMarca} FOR EACH ROW SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='hom_perfil_origen es inmutable'`);
+    log(`  [OK]    base sellada: ${h.tablas} tablas, ${h.columnas} columnas, ${h.triggers} triggers, ${h.checks} CHECK, ${h.rutinas} rutinas; huella ${h.huella.slice(0, 16)}…, artefacto ${artefacto.slice(0, 12)}…`);
   });
+}
+
+/** Tras instalar y sembrar: retira de hom_app los privilegios que la ejecución no necesita (DROP, TRIGGER, rutinas) y verifica el resultado exacto. */
+export async function endurecer(cfg, { log = console.log } = {}) {
+  await conIdentidad(cfg, 'endurecer', async c => {
+    const [m] = await c.query(`SELECT sintetico FROM ${HOM.tablaMarca} WHERE id=1`).catch(() => [[]]); if (!m.length) throw new Bloqueo('la base no está sellada: ejecute «sellar» antes de «endurecer».');
+    await c.query(`REVOKE ${PRIVILEGIOS_RETIRADOS.join(', ')} ON \`${patronBase(HOM.db)}\`.* FROM ?@'127.0.0.1'`, [HOM.usuario]);
+    await c.query('FLUSH PRIVILEGES');
+    const lineas = (await c.query('SHOW GRANTS FOR ?@?', [HOM.usuario, '127.0.0.1']))[0].map(f => Object.values(f)[0]);
+    const ex = analizarConcesiones(HOM.usuario, '127.0.0.1', lineas, { [ambito(HOM.db)]: PRIVILEGIOS_EJECUCION, [ambito(HOM.dbControl)]: ['SELECT'] });
+    const reten = lineas.filter(l => PRIVILEGIOS_RETIRADOS.some(p => new RegExp(`GRANT[^\\n]*\\b${p}\\b[^\\n]* ON`, 'i').test(l)));
+    if (ex.length || reten.length) throw new Bloqueo(`permisos tras endurecer fuera de lo esperado: ${[...ex, ...reten].join(' | ')}`);
+    log(`  [OK]    ${HOM.usuario} endurecida: sin ${PRIVILEGIOS_RETIRADOS.join(', ')}; solo SELECT sobre ${HOM.dbControl}`);
+  });
+}
+
+/** Pruebas NEGATIVAS con la cuenta de ejecución REAL: no puede alterar la marca, sus triggers, el catálogo ni otras bases. Devuelve la lista de intentos. */
+export async function probarAislamiento(cfg, { log = console.log } = {}) {
+  const s = leerSecretos(cfg), fallas = [], intentos = [];
+  const conectarComo = (usuario, password) => mysql.createConnection({ host: cfg.host, port: cfg.puerto, user: usuario, password, multipleStatements: false });
+  const a = await conectarComo(HOM.usuario, s.DB_PASSWORD);
+  const marca = async () => JSON.stringify((await a.query(`SELECT * FROM ${HOM.tablaMarca}`))[0]);
+  try {
+    const antes = await marca();
+    const T = HOM.tablaMarca, D = HOM.dbControl, [tabla] = (await a.query(`SELECT TABLE_NAME t FROM information_schema.TABLES WHERE TABLE_SCHEMA=? AND TABLE_TYPE='BASE TABLE' LIMIT 1`, [HOM.db]))[0].map(x => x.t);
+    const sentencias = [
+      `UPDATE ${T} SET sintetico=0`, `DELETE FROM ${T}`, `TRUNCATE TABLE ${T}`, `INSERT INTO ${T} (id, perfil, token_sha256, artefacto_sha256, sintetico, version_servidor, puerto, datadir, hostname, huella_esquema, tablas) VALUES (2,'x','x','x',1,'x',1,'x','x','x',1)`,
+      `REPLACE INTO ${T} (id, perfil, token_sha256, artefacto_sha256, sintetico, version_servidor, puerto, datadir, hostname, huella_esquema, tablas) VALUES (1,'x','x','x',1,'x',1,'x','x','x',1)`,
+      `DROP TABLE ${T}`, `ALTER TABLE ${T} ADD COLUMN x INT`, `ALTER TABLE ${T} DROP COLUMN huella_esquema`, `RENAME TABLE ${T} TO ${D}.otra`, `CREATE TABLE ${D}.hom_falsa (id INT)`, `DROP TRIGGER ${D}.hom_perfil_origen_nu`,
+      `CREATE TRIGGER ${D}.hom_x BEFORE INSERT ON ${T} FOR EACH ROW SET @a=1`, `DROP DATABASE ${D}`, `CREATE DATABASE hom_otra`,
+      `DROP TABLE ${HOM.db}.\`${tabla}\``, `TRUNCATE TABLE ${HOM.db}.\`${tabla}\``, `CREATE TRIGGER ${HOM.db}.hom_x BEFORE INSERT ON ${HOM.db}.\`${tabla}\` FOR EACH ROW SET @a=1`,
+      `CREATE PROCEDURE ${HOM.db}.hom_p() SELECT 1`, `DROP DATABASE ${HOM.db}`,
+      `GRANT ALL ON *.* TO ${HOM.usuario}@'127.0.0.1'`, `CREATE USER hom_intruso@'127.0.0.1'`, `SET PASSWORD FOR ${HOM.usuarioVerif}@'127.0.0.1'=PASSWORD('x')`, `SELECT 1 FROM mysql.global_priv LIMIT 1`, `SELECT 1 FROM mysql.user LIMIT 1`,
+    ];
+    for (const q of sentencias) { try { await a.query(q); fallas.push(`PERMITIDO: ${q.slice(0, 90)}`); intentos.push({ q, permitido: true }); } catch (e) { intentos.push({ q, permitido: false, errno: e.errno }); } }
+    const bases = (await a.query('SHOW DATABASES'))[0].map(x => Object.values(x)[0]).filter(d => d !== 'information_schema').sort();
+    if (bases.join(',') !== [HOM.db, HOM.dbControl].sort().join(',')) fallas.push(`bases visibles: ${bases.join(', ')}`);
+    if (await marca() !== antes) fallas.push('la marca cambió');
+  } finally { await a.end().catch(() => null); }
+  // La cuenta verificadora tampoco puede escribir datos ni tocar la marca.
+  const v = await conectarComo(HOM.usuarioVerif, s.HOM_VERIF_PASSWORD);
+  try { for (const q of [`UPDATE ${HOM.tablaMarca} SET sintetico=0`, `DELETE FROM ${HOM.tablaMarca}`, `DROP TABLE ${HOM.tablaMarca}`, `INSERT INTO ${HOM.db}.cont_motor_laboratorio (id) VALUES (999)`, `CREATE TABLE ${HOM.db}.hom_falsa2 (id INT)`]) { try { await v.query(q); fallas.push(`VERIFICADORA PERMITIDO: ${q.slice(0, 80)}`); } catch { /* esperado */ } } } finally { await v.end().catch(() => null); }
+  if (fallas.length) throw new Bloqueo(`aislamiento insuficiente:\n  - ${fallas.join('\n  - ')}`);
+  log(`  [OK]    aislamiento: ${intentos.length} intentos con la cuenta de ejecución rechazados (marca, triggers, catálogo, otras bases, GRANT, mysql.*) + 5 con la verificadora; la marca no cambió`);
+  return intentos;
 }
 
 /** Usuario administrador sintético propio (contraseña aleatoria en HOM_SECRETOS). Solo en una base sellada; nunca modifica usuarios existentes. */
@@ -190,8 +259,8 @@ export async function probarRestauracion(cfg, respaldo, { log = console.log } = 
 
 async function main() {
   const [cmd, ...resto] = process.argv.slice(2), cfg = cfgDeEntorno(), ai = resto.indexOf('--artefacto'), artefacto = ai >= 0 ? resto[ai + 1] : null;
-  const m = { preflight: async () => { const r = await preflight(cfg); if (r.fallas.length) process.exitCode = 1; }, preparar: () => preparar(cfg), instalar: () => instalar(cfg), sellar: () => sellar(cfg, artefacto), usuarios: () => usuarios(cfg), respaldar: () => respaldar(cfg), 'probar-restauracion': async () => probarRestauracion(cfg, await respaldar(cfg)) };
-  if (!m[cmd]) { console.error('Uso: homologacion-servidor.mjs <preflight|preparar|instalar|sellar|usuarios|respaldar|probar-restauracion> [--artefacto hom-<64hex>]'); process.exit(2); }
+  const m = { preflight: async () => { const r = await preflight(cfg); if (r.fallas.length) process.exitCode = 1; }, preparar: () => preparar(cfg), instalar: () => instalar(cfg), sellar: () => sellar(cfg, artefacto), endurecer: () => endurecer(cfg), 'probar-aislamiento': () => probarAislamiento(cfg), usuarios: () => usuarios(cfg), respaldar: () => respaldar(cfg), 'probar-restauracion': async () => probarRestauracion(cfg, await respaldar(cfg)) };
+  if (!m[cmd]) { console.error('Uso: homologacion-servidor.mjs <preflight|preparar|instalar|sellar|endurecer|probar-aislamiento|usuarios|respaldar|probar-restauracion> [--artefacto hom-<64hex>]'); process.exit(2); }
   await m[cmd]();
 }
 if (process.argv[1] && path.resolve(process.argv[1]) === path.resolve(new URL(import.meta.url).pathname)) main().catch(e => { console.error(e.bloqueo ? `BLOQUEADO: ${e.message}` : e.stack); process.exit(1); });

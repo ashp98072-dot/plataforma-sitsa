@@ -3,7 +3,7 @@
 //                       sin banner y sin mensajes del perfil. Un entorno completo + admin NO abre el laboratorio.
 //   modo=homologacion : artefacto de homologación con entorno y base correctos → perfil verificado, banner permanente y rutas de laboratorio con 200.
 //   modo=hom-fallo    : artefacto de homologación con HOM_TOKEN alterado → el proceso TERMINA (fail-closed) y no sirve nada.
-// Uso: NEXT_DIR=… CONS_NAV_PORT=… DB_PASSWORD=… HOM_TOKEN=… HOM_ARTEFACTO_ID=… node verificar-cierre-laboratorio.mjs <modo>
+// Uso: NEXT_DIR=… CONS_NAV_PORT=… DB_PASSWORD=… HOM_VERIF_PASSWORD=… HOM_TOKEN=… HOM_ARTEFACTO_ID=… node verificar-cierre-laboratorio.mjs <modo>
 import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
 import path from 'node:path';
@@ -15,7 +15,7 @@ assert(['productivo', 'homologacion', 'hom-fallo'].includes(modo), 'modo inváli
 const secret = crypto.randomBytes(32).toString('hex');
 const env = { PATH: process.env.PATH, HOME: process.env.HOME, NODE_ENV: 'production', NEXT_TELEMETRY_DISABLED: '1', NODE_OPTIONS: '--max-old-space-size=2048',
   DB_HOST: '127.0.0.1', DB_PORT: process.env.DB_PORT || '3418', DB_USER: 'hom_app', DB_PASSWORD: process.env.DB_PASSWORD, DB_NAME: 'hom_sintetico', AUTH_SECRET: secret,
-  MIL_LAB_PERFIL: 'homologacion-servidor', MIL06_ESTADOS_LAB: 'si', FEL_ANULACION_SIMULADA: 'LABORATORIO', HOM_ARTEFACTO_ID: process.env.HOM_ARTEFACTO_ID, HOM_TOKEN: modo === 'hom-fallo' ? '0'.repeat(64) : process.env.HOM_TOKEN,
+  MIL_LAB_PERFIL: 'homologacion-servidor', MIL06_ESTADOS_LAB: 'si', FEL_ANULACION_SIMULADA: 'LABORATORIO', HOM_VERIF_USER: 'hom_verif', HOM_VERIF_PASSWORD: process.env.HOM_VERIF_PASSWORD, HOM_ARTEFACTO_ID: process.env.HOM_ARTEFACTO_ID, HOM_TOKEN: modo === 'hom-fallo' ? '0'.repeat(64) : process.env.HOM_TOKEN,
   MIL07_CXP_ANTICIPOS_LAB: 'si', MIL_CXC_COMPENSACIONES_LAB: 'si', MIL_CXC_CONTROL_CREDITO_LAB: 'si', MIL_CXC_CUOTAS_LAB: 'si', MIL_CXC_CHEQUES_LAB: 'si', MIL_CXC_NOTAS_CONTABLES_LAB: 'si', NOTAS_FISCALES_PUERTO: 'SIMULADO_LABORATORIO' };
 let log = ''; const next = spawn(process.execPath, [path.join(dir, 'node_modules/next/dist/bin/next'), 'start', '--hostname', '127.0.0.1', '--port', PORT], { cwd: dir, env, stdio: ['ignore', 'pipe', 'pipe'] });
 next.stdout.on('data', d => { log += d; }); next.stderr.on('data', d => { log += d; });
