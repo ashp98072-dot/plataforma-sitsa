@@ -35,14 +35,12 @@ jobs:
           npm run pack:hostinger
           node scripts/hostinger/verificar-paquete.mjs dist-hostinger/plataforma-sitsa.zip
       - name: Compilar EN PRODUCCIÓN desde el contenido del ZIP (no desde el árbol de trabajo)
-        env:
-          NODE_ENV: production
-          NODE_OPTIONS: --max-old-space-size=4096
         run: |
           mkdir -p "$RUNNER_TEMP/paquete" && cd "$RUNNER_TEMP/paquete"
           unzip -q "$GITHUB_WORKSPACE/dist-hostinger/plataforma-sitsa.zip"
+          # npm ci SIN NODE_ENV=production: con él npm omitiría las dependencias de desarrollo (Tailwind, TypeScript) que el build necesita
           npm ci --no-audit --no-fund
-          npm run build 2>&1 | tee "$RUNNER_TEMP/build.log"
+          NODE_ENV=production NODE_OPTIONS=--max-old-space-size=4096 npm run build 2>&1 | tee "$RUNNER_TEMP/build.log"
           test -f .next/BUILD_ID
       - name: Base vacía desechable para el arranque (esquema base, sin datos de negocio)
         run: |
