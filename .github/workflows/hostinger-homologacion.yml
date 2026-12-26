@@ -186,7 +186,7 @@ jobs:
           node scripts/hostinger/homologacion-servidor.mjs preparar
           node scripts/hostinger/homologacion-servidor.mjs instalar
           mkdir -p /tmp/rep-lab
-          REP_ARNES_DESTRUCTIVO=SI REP_DB_HOST=127.0.0.1 REP_DB_PORT=3418 node scripts/ci/rep-sem/laboratorio-f2.mjs --accion=crear --perfil=homologacion --salida=/tmp/rep-lab
+          REP_ARNES_DESTRUCTIVO=SI REP_DB_HOST=127.0.0.1 REP_DB_PORT=3418 node scripts/ci/rep-sem/laboratorio-f2.mjs --accion=crear --perfil=homologacion ${{ matrix.fase == 'f7' && '--sin-control-credito' || '' }} --salida=/tmp/rep-lab
           node scripts/hostinger/homologacion-servidor.mjs sellar --artefacto "$HOM_ARTEFACTO_ID"
           node scripts/hostinger/homologacion-servidor.mjs endurecer
           node scripts/hostinger/homologacion-servidor.mjs probar-aislamiento
@@ -234,10 +234,10 @@ jobs:
           sudo nginx -t -c "$T/nginx.conf" -p "$T"
       - name: nftables — sintaxis y COMPORTAMIENTO (hom-web no sale de loopback; el resto del sistema no se ve afectado)
         run: |
-          sudo nft -c -f infra/homologacion/nftables/hom-salida.nft
+          sudo nft -c -f "$GITHUB_WORKSPACE"/infra/homologacion/nftables/hom-salida.nft
           curl -sS --max-time 15 -o /dev/null -w "control (usuario normal) → %{http_code}\n" https://example.com/
           cd /tmp && (sudo -u hom-web python3 -m http.server 38100 --bind 127.0.0.1 >/tmp/hom-http.log 2>&1 &) ; sleep 2
-          sudo nft -f infra/homologacion/nftables/hom-salida.nft
+          sudo nft -f "$GITHUB_WORKSPACE"/infra/homologacion/nftables/hom-salida.nft
           sudo nft list table inet hom_salida
           test "$(sudo -u hom-web curl -sS --max-time 8 -o /dev/null -w '%{http_code}' http://127.0.0.1:38100/)" = 200 && echo "hom-web alcanza loopback: OK"
           if sudo -u hom-web curl -sS --max-time 8 -o /dev/null https://example.com/; then echo "FALLA: hom-web alcanzó Internet"; exit 1; else echo "hom-web NO alcanza Internet: OK"; fi
@@ -248,7 +248,7 @@ jobs:
       - name: systemd — verificación de la unidad y confinamiento IPAddressDeny (usuario sin privilegios)
         run: |
           U="$RUNNER_TEMP/units"; mkdir -p "$U"
-          sed -e "s#/usr/bin/node#$(command -v node)#; s#^WorkingDirectory=.*#WorkingDirectory=/tmp#; s#^EnvironmentFile=.*#EnvironmentFile=-/etc/hom/hom-web.env#" infra/homologacion/systemd/hom-web.service > "$U/hom-web.service"
+          sed -e "s#/usr/bin/node#$(command -v node)#; s#^WorkingDirectory=.*#WorkingDirectory=/tmp#; s#^EnvironmentFile=.*#EnvironmentFile=-/etc/hom/hom-web.env#" "$GITHUB_WORKSPACE"/infra/homologacion/systemd/hom-web.service > "$U/hom-web.service"
           printf '[Service]\nExecStart=/bin/true\n' > "$U/hom-mariadb.service"
           systemd-analyze verify "$U/hom-web.service" "$U/hom-mariadb.service" 2>&1 | tee "$RUNNER_TEMP/verify.out"
           ! grep -iE "error|invalid|unknown (key|section)|not executable" "$RUNNER_TEMP/verify.out" || { echo "la unidad no verifica"; exit 1; }
