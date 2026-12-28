@@ -1073,7 +1073,11 @@ describe.skipIf(!habilitado)("MIL-CONSOL-01 E: recorridos de negocio sobre el es
     const P2 = await proveedoresVsMayor(1, CA);
     expect(P2.explicacion.desembolsosSinPagoCxp).toBe(dec(num(P1.explicacion.desembolsosSinPagoCxp) + 60)); expect(P2.diferencia).toBe(dec(num(P1.diferencia) + 60)); expect(P2.residuoNoExplicado).toBe(P1.residuoNoExplicado);
     expect(P2.desembolsosSinPago.find(x => x.desembolsoId === dS.id)).toMatchObject({ monto: "60.00" });
-    const csvP = csvProveedoresMayor(P2); expect(csvP).toContain("SIN_OBLIGACION"); expect(csvP).toContain("desembolsos_sin_pago_cxp");
+    // UAT-01 P0-1: el desembolso con asiento baja el Mayor por su débito REAL; la identidad de la fórmula se cumple con TODOS los componentes y nada se oculta.
+    expect(P2.desembolsosSinPago.find(x => x.desembolsoId === dS.id)).toMatchObject({ clase: "CON_ASIENTO", efectoMayor: "60.00" });
+    { const x = P2.explicacion, comp = num(x.facturasSinObligacion) + num(x.desembolsosSinPagoCxp) - num(x.pagosAdministrativosSinAsiento) - num(x.devolucionesAnticipoSinAsientoOriginal);
+      expect(Math.abs(Math.round((num(P2.diferencia!) - comp - num(P2.residuoNoExplicado!)) * 100))).toBe(0); expect(P2.formula).toContain("residuo"); expect(x).toHaveProperty("desembolsosSinPagoSinAsiento"); expect(x).toHaveProperty("pagosVinculadosInconsistentes"); }
+    const csvP = csvProveedoresMayor(P2); expect(csvP).toContain("SIN_OBLIGACION"); expect(csvP).toContain("desembolsos_sin_pago_cxp_efecto_mayor"); expect(csvP).toContain("pagos_administrativos_sin_asiento"); expect(csvP).toContain("alerta_integridad");
     await anularCheque(A, U, kS.id, { version: kS.version, motivo: "Cierre del caso B08 (sintético)" });
     expect((await proveedoresVsMayor(1, CA)).explicacion.desembolsosSinPagoCxp).toBe(P1.explicacion.desembolsosSinPagoCxp);
     // Bancos: libro vs Mayor (BANCOS + TRANSITO) con el mismo método de deltas

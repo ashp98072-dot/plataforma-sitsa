@@ -58,12 +58,16 @@ export const proveedoresVsMayor = (empresaId: number, ambito: AmbitoContable): P
   const [cta] = await c.query<RowDataPacket[]>("SELECT cuenta_id FROM cont_cuentas_rol WHERE empresa_id=? AND entidad_id=? AND rol='PROVEEDORES' AND activa=1", [empresaId, e]);
   if (cta.length !== 1) return { ...base, mayorProveedores: null, diferencia: null, residuoNoExplicado: null, estado: "SIN_CUENTA_PROVEEDORES" as const };
   // UAT-01: desembolsos a proveedores sin pago de CxP vinculado. Solo bajan el Mayor si tienen asiento Registrado; su efecto es el DÉBITO REAL sobre PROVEEDORES en ese asiento (no el importe nominal).
-  const [ds] = await c.query<RowDataPacket[]>(`SELECT d.id, d.numero_voucher, d.beneficiario_nombre, d.monto, d.asiento_id, a.id asiento_ok,
-      (SELECT COALESCE(SUM(l.debe-l.haber),0) FROM cont_asiento_detalle l WHERE l.empresa_id=a.empresa_id AND l.entidad_id=a.entidad_id AND l.asiento_id=a.id AND l.cuenta_id=?) efecto
-    FROM tes_desembolsos d LEFT JOIN cont_asientos a ON a.empresa_id=d.empresa_id AND a.entidad_id=d.entidad_id AND a.id=d.asiento_id AND a.estado='Registrado'
-    WHERE d.empresa_id=? AND d.entidad_id=? AND d.beneficiario_tipo='PROVEEDOR' AND d.estado IN ('EMITIDO','LIQUIDADO') AND d.cxp_pago_id IS NULL ORDER BY d.id`, [Number(cta[0].cuenta_id), empresaId, e]);
-  const desembolsosSinPago: DesembolsoSinPago[] = ds.map(x => { const monto = d(x.monto), efecto = x.asiento_ok == null ? d(0) : d(x.efecto);
-    return { desembolsoId: Number(x.id), voucher: x.numero_voucher ?? null, proveedor: String(x.beneficiario_nombre), monto: monto.toFixed(2), asientoId: x.asiento_id == null ? null : Number(x.asiento_id), efectoMayor: efecto.toFixed(2), clase: x.asiento_ok == null ? "SIN_ASIENTO" as const : efecto.eq(monto) ? "CON_ASIENTO" as const : "ASIENTO_DISTINTO_DEL_IMPORTE" as const }; });
+  const [ds] = await c.query<RowDataPacket[]>(`SELECT d.id, d.numero_voucher, d.beneficiario_nombre, d.monto, d.asiento_id,
+      (SELECT a.id FROM cont_eventos ev JOIN cont_asientos a ON a.empresa_id=ev.empresa_id AND a.entidad_id=ev.entidad_id AND a.id=ev.asiento_id AND a.estado='Registrado'
+        WHERE ev.empresa_id=d.empresa_id AND ev.entidad_id=d.entidad_id AND ev.origen_tipo='TES_DESEMBOLSO' AND ev.origen_id=d.id AND ev.tipo_evento<>'REVERSO'
+          AND NOT EXISTS (SELECT 1 FROM cont_eventos rv WHERE rv.empresa_id=ev.empresa_id AND rv.entidad_id=ev.entidad_id AND rv.reverso_de_id=ev.id) ORDER BY ev.id LIMIT 1) asiento_ok
+    FROM tes_desembolsos d
+    WHERE d.empresa_id=? AND d.entidad_id=? AND d.beneficiario_tipo='PROVEEDOR' AND d.estado IN ('EMITIDO','LIQUIDADO') AND d.cxp_pago_id IS NULL ORDER BY d.id`, [empresaId, e]);
+  const efectos = new Map<number, Decimal>();
+  for (const x of ds) if (x.asiento_ok != null) { const [r] = await c.query<RowDataPacket[]>("SELECT COALESCE(SUM(debe-haber),0) s FROM cont_asiento_detalle WHERE empresa_id=? AND entidad_id=? AND asiento_id=? AND cuenta_id=?", [empresaId, e, Number(x.asiento_ok), Number(cta[0].cuenta_id)]); efectos.set(Number(x.id), d(r[0].s)); }
+  const desembolsosSinPago: DesembolsoSinPago[] = ds.map(x => { const monto = d(x.monto), efecto = x.asiento_ok == null ? d(0) : efectos.get(Number(x.id)) ?? d(0);
+    return { desembolsoId: Number(x.id), voucher: x.numero_voucher ?? null, proveedor: String(x.beneficiario_nombre), monto: monto.toFixed(2), asientoId: x.asiento_ok != null ? Number(x.asiento_ok) : x.asiento_id == null ? null : Number(x.asiento_id), efectoMayor: efecto.toFixed(2), clase: x.asiento_ok == null ? "SIN_ASIENTO" as const : efecto.eq(monto) ? "CON_ASIENTO" as const : "ASIENTO_DISTINTO_DEL_IMPORTE" as const }; });
   const sinPago = desembolsosSinPago.reduce((t, x) => t.plus(x.efectoMayor), new Decimal(0)), sinPagoSinAsiento = desembolsosSinPago.filter(x => x.clase === "SIN_ASIENTO").reduce((t, x) => t.plus(x.monto), new Decimal(0));
   for (const x of desembolsosSinPago) {
     if (x.clase === "SIN_ASIENTO") alertas.push(`Desembolso ${x.voucher ?? `#${x.desembolsoId}`} a ${x.proveedor} (Q${x.monto}) emitido sin pago de CxP y SIN asiento: no baja el Mayor ni el auxiliar, por lo que NO explica diferencia alguna (incidente de integridad).`);
