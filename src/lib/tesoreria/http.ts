@@ -1,3 +1,4 @@
+import { listarProveedoresParaDesembolso, prepararDesembolsoDesdeProgramacion } from "./desembolso-programacion";
 import { historialImportaciones, importarExtractoMapeado, previsualizarExtracto } from "./importar-extracto-mapeado";
 import { registrarAccesoRespuesta } from "@/lib/contabilidad/acceso-log";
 import { autorizarPosfechado, cancelarPosfechado, configurarPoliticaPosfechados, declararPosfechado, historialPosfechado, listarPosfechados, obtenerPoliticaPosfechados, rechazarPosfechado, reponerPosfechado } from "./cheques-posfechados";
@@ -100,6 +101,11 @@ export const crearDesembolsoHttp = (req: Request, slug: string) => proteger(req,
   const r = await crearDesembolso(amb(c), c.actor, await cuerpo(req));
   return json({ desembolso: r, repetido: r.repetido }, r.repetido ? 200 : 201);
 });
+export const desembolsoDesdeProgramacionHttp = (req: Request, slug: string) => proteger(req, slug, "tes_desembolsos", "editar", async c => {
+  const r = await prepararDesembolsoDesdeProgramacion(amb(c), c.actor, await cuerpo(req));
+  return json({ desembolso: r, repetido: r.repetido }, r.repetido ? 200 : 201);
+});
+export const proveedoresDesembolsoHttp = (req: Request, slug: string) => proteger(req, slug, "tes_desembolsos", "ver", async c => json({ proveedores: await listarProveedoresParaDesembolso(amb(c), c.sp.get("q") ?? "") }));
 export const obtenerDesembolsoHttp = (req: Request, slug: string, id: string) => proteger(req, slug, "tes_desembolsos", "ver", async c => json({ desembolso: await obtenerDesembolso(amb(c), entero(id, "Desembolso")) }));
 export const solicitarDesembolsoHttp = (req: Request, slug: string, id: string) => proteger(req, slug, "tes_desembolsos", "editar", async c => json({ desembolso: await solicitarDesembolso(amb(c), c.actor, entero(id, "Desembolso"), await cuerpo(req)) }));
 export const devolverDesembolsoHttp = (req: Request, slug: string, id: string) => proteger(req, slug, "tes_autorizar", "editar", async c => json({ desembolso: await devolverDesembolso(amb(c), c.actor, entero(id, "Desembolso"), await cuerpo(req)) }));

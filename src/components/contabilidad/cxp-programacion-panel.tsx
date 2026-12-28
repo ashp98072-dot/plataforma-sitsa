@@ -7,9 +7,11 @@ import { api, type ContextoLab } from "./lab-shell";
  * Programación de pagos de CxP (MIL-ACEL-12, laboratorio): PREVISIÓN de desembolsos. No crea movimientos bancarios ni asientos; la ejecución es de Tesorería.
  * Calendario de vencimientos solo con fechas registradas (sin vencimiento se muestra como tal). Quien programa no autoriza (pregunta #14 pendiente).
  */
-type Linea = { facturaId: number; factura: string; proveedorId: number; monto: string; pagoId: number | null; ejecucion: string };
+type Desemb = { id: number; voucher: string | null; estado: string; monto: string; moneda: string; instrumento: string; anulados: number };
+type Linea = { desembolso?: Desemb | null; facturaId: number; factura: string; proveedorId: number; monto: string; pagoId: number | null; ejecucion: string };
 type Prog = { id: number; referencia: string; fechaProgramada: string; estado: string; version: number; total: string; lineas: Linea[]; porProveedor: { proveedorId: number; total: string }[]; historial: { accion: string; de: string | null; a: string; usuarioId: number; motivo: string | null; momento: string }[] };
 type Cal = { documentos: { facturaId: number; factura: string; proveedorId: number; vence: string | null; saldo: string; programado: string; sinProgramar: string }[]; vencimientos: { fecha: string; saldo: string }[]; previsionDesembolsos: { fecha: string; estado: string; total: string }[] };
+type CuentaB = { id: number; banco: string; alias: string; moneda: string; activa: boolean };
 const msg = (x: unknown) => (x as Error).message;
 const hoy = () => new Date().toISOString().slice(0, 10);
 const clave = () => `ui-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
@@ -19,6 +21,8 @@ export function CxpProgramacionPanel({ ctx }: { ctx: ContextoLab }) {
   const [f, setF] = useState({ referencia: "", fecha: hoy(), lineas: [{ facturaId: "", monto: "" }] }), [motivo, setMotivo] = useState(""), [autId, setAutId] = useState(""), [ejec, setEjec] = useState({ programacionId: "", facturaId: "", desembolsoId: "" }), [vinc, setVinc] = useState({ programacionId: "", facturaId: "", pagoId: "" });
   const cargar = useCallback(async () => { try { const [a, b] = await Promise.all([api(`${base}/programaciones?${ctx.q}`), api(`${base}/calendario?${ctx.q}`)]); setProgs(a.programaciones); setCal(b); setError(""); } catch (e) { setError(msg(e)); } }, [base, ctx.q]);
   useEffect(() => { Promise.all([api(`${base}/programaciones?${ctx.q}`), api(`${base}/calendario?${ctx.q}`)]).then(([a, b]) => { setProgs(a.programaciones); setCal(b); setError(""); }).catch(e => setError(msg(e))); }, [base, ctx.q]);
+  const [cuentas, setCuentas] = useState<CuentaB[]>([]), [selLinea, setSelLinea] = useState<Record<string, { cuenta: string; instrumento: string }>>({});
+  useEffect(() => { api(`${ctx.raiz}/tesoreria/cuentas?${ctx.q}`).then(d => setCuentas((d.cuentas as CuentaB[]).filter(c => c.activa))).catch(() => setCuentas([])); }, [ctx.raiz, ctx.q]);
   const run = (fn: () => Promise<unknown>, texto: string) => async () => { setError(""); setOk(""); try { await fn(); await cargar(); setOk(texto); } catch (e) { setError(msg(e)); } };
   const mover = (p: Prog, accion: string) => run(() => api(`${base}/programacion/transicion?${ctx.q}`, { method: "POST", body: { programacionId: p.id, accion, version: p.version, motivo: motivo || undefined, autorizacionId: accion === "autorizar" && autId ? Number(autId) : undefined } }), `Programación ${p.referencia}: ${accion}.`);
   const acciones = (p: Prog) => p.estado === "BORRADOR" ? ["solicitar", "cancelar"] : p.estado === "SOLICITADA" ? ["revisar", "rechazar", "devolver", "cancelar"] : p.estado === "REVISADA" ? ["autorizar", "rechazar", "devolver", "cancelar"] : p.estado === "AUTORIZADA" ? ["revocar", "cancelar"] : [];
@@ -47,7 +51,17 @@ export function CxpProgramacionPanel({ ctx }: { ctx: ContextoLab }) {
     <div className={CLASE_TABLA}><table className="w-full text-left text-sm"><caption className="pb-2 text-left">Programaciones de pago</caption>
       <thead><tr>{["Id", "Referencia", "Fecha", "Estado", "Total", "Documentos", "Historial", "Acción"].map(h => <th key={h} scope="col" className={CLASE_TH}>{h}</th>)}</tr></thead>
       <tbody>{progs.map(p => <tr key={p.id} data-testid={`pg-fila-${p.id}`} className="border-t border-[var(--border)] align-top"><td className="p-2">{p.id}</td><td className="p-2">{p.referencia}</td><td className="p-2">{p.fechaProgramada}</td><td className="p-2">{p.estado}</td><td className="p-2">{p.total}</td>
-        <td className="p-2">{p.lineas.map(l => <div key={l.facturaId}>{l.factura}: {l.monto} · {l.ejecucion}</div>)}</td>
+        <td className="p-2">{p.lineas.map(l => { const k = `${p.id}-${l.facturaId}`, sel = selLinea[k] ?? { cuenta: "", instrumento: "TRANSFERENCIA" };
+          return <div key={l.facturaId} data-testid={`pg-linea-${p.id}-${l.facturaId}`} className="mb-2 space-y-1 border-b border-[var(--border)] pb-2">
+            <div>{l.factura}: {l.monto} · {l.ejecucion}</div>
+            {l.desembolso && <div data-testid={`pg-des-${p.id}-${l.facturaId}`} className="text-xs">Desembolso #{l.desembolso.id}{l.desembolso.voucher ? ` · voucher ${l.desembolso.voucher}` : ""} · {l.desembolso.estado} · {l.desembolso.moneda} {l.desembolso.monto}
+              {!["EMITIDO", "LIQUIDADO"].includes(l.desembolso.estado) && l.ejecucion === "PENDIENTE" && <span className="block">Continúa en Tesorería → Desembolsos: solicitar, autorizar (otra persona) y emitir.</span>}</div>}
+            {p.estado === "AUTORIZADA" && l.ejecucion === "PENDIENTE" && !l.desembolso && <div className="flex flex-wrap items-center gap-1 print:hidden">
+              <select aria-label={`Cuenta bancaria para ${l.factura}`} className={CLASE_CAMPO} value={sel.cuenta} onChange={e => setSelLinea({ ...selLinea, [k]: { ...sel, cuenta: e.target.value } })}><option value="">Cuenta bancaria…</option>{cuentas.map(c => <option key={c.id} value={c.id}>{c.banco} — {c.alias} ({c.moneda})</option>)}</select>
+              <select aria-label={`Instrumento para ${l.factura}`} className={CLASE_CAMPO} value={sel.instrumento} onChange={e => setSelLinea({ ...selLinea, [k]: { ...sel, instrumento: e.target.value } })}><option value="TRANSFERENCIA">Transferencia</option><option value="CHEQUE">Cheque</option></select>
+              <button type="button" disabled={!sel.cuenta} className={CLASE_BOTON} data-testid={`pg-preparar-${p.id}-${l.facturaId}`} onClick={run(() => api(`${ctx.raiz}/tesoreria/desembolsos/desde-programacion?${ctx.q}`, { method: "POST", body: { programacionId: p.id, facturaId: l.facturaId, cuentaBancariaId: Number(sel.cuenta), instrumento: sel.instrumento } }), `Desembolso preparado para ${l.factura}: proveedor, moneda e importe recuperados de la programación.`)}>Preparar desembolso</button></div>}
+            {p.estado === "AUTORIZADA" && l.ejecucion === "PENDIENTE" && l.desembolso && ["EMITIDO", "LIQUIDADO"].includes(l.desembolso.estado) && <button type="button" className={CLASE_BOTON} data-testid={`pg-aplicar-${p.id}-${l.facturaId}`} onClick={run(() => api(`${base}/programacion/ejecutar-linea?${ctx.q}`, { method: "POST", body: { programacionId: p.id, facturaId: l.facturaId, desembolsoId: l.desembolso!.id } }), `Pago de CxP aplicado a ${l.factura}.`)}>Aplicar pago a CxP</button>}
+          </div>; })}</td>
         <td className="p-2">{p.historial.map((h, i) => <div key={i}>{h.accion} (usuario {h.usuarioId}){h.motivo ? ` — ${h.motivo}` : ""}</div>)}</td>
         <td className="p-2 print:hidden">{acciones(p).map(a => <button key={a} type="button" className={CLASE_BOTON} aria-label={`${a} programación ${p.referencia}`} data-testid={`pg-${a}-${p.id}`} onClick={mover(p, a)}>{a[0].toUpperCase() + a.slice(1)}</button>)}</td></tr>)}
         {!progs.length && <tr><td className="p-2" colSpan={8}>Sin programaciones.</td></tr>}</tbody></table></div>

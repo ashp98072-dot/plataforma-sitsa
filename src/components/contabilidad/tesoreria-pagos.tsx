@@ -21,7 +21,9 @@ function useAccion() {
 
 export function PanelDesembolsos({ base, q, cuentas }: { base: string; q: string; cuentas: CuentaBanc[] }) {
   const [lista, setLista] = useState<Desembolso[] | null>(null), [chequeras, setChequeras] = useState<Record<number, Chequera[]>>({});
-  const [f, setF] = useState({ cuentaBancariaId: "", instrumento: "TRANSFERENCIA", monto: "", fechaDocumento: "", beneficiarioTipo: "PROVEEDOR", beneficiarioNombre: "", concepto: "" });
+  const [f, setF] = useState({ cuentaBancariaId: "", instrumento: "TRANSFERENCIA", monto: "", fechaDocumento: "", beneficiarioTipo: "PROVEEDOR", beneficiarioRef: "", beneficiarioNombre: "", concepto: "" });
+  const [proveedores, setProveedores] = useState<{ id: number; nombre: string }[]>([]), [buscaProv, setBuscaProv] = useState("");
+  useEffect(() => { if (f.beneficiarioTipo !== "PROVEEDOR") return; const ac = new AbortController(); fetch(`${base}/proveedores${q}&q=${encodeURIComponent(buscaProv)}`, { cache: "no-store", signal: ac.signal }).then(leer).then(d => setProveedores(d.proveedores)).catch(() => undefined); return () => ac.abort(); }, [base, q, f.beneficiarioTipo, buscaProv]);
   const [motivo, setMotivo] = useState(""), [referencia, setReferencia] = useState(""), [chequeraSel, setChequeraSel] = useState<Record<number, string>>({});
   const { error, ok, ocupado, ejecutar } = useAccion();
   const cargar = useCallback(async () => {
@@ -63,8 +65,8 @@ export function PanelDesembolsos({ base, q, cuentas }: { base: string; q: string
     </div>
     <Aviso error={error} ok={ok} />
     <form className="grid max-w-2xl gap-2" onSubmit={e => { e.preventDefault(); ejecutar(async () => {
-      await post(`${base}/desembolsos${q}`, { ...f, cuentaBancariaId: Number(f.cuentaBancariaId), moneda: cuenta?.moneda, claveIdempotencia: nuevaClave("des") }).then(leer);
-      setF({ ...f, monto: "", beneficiarioNombre: "", concepto: "" }); await cargar();
+      await post(`${base}/desembolsos${q}`, { ...f, beneficiarioRef: f.beneficiarioTipo === "PROVEEDOR" && f.beneficiarioRef ? Number(f.beneficiarioRef) : null, cuentaBancariaId: Number(f.cuentaBancariaId), moneda: cuenta?.moneda, claveIdempotencia: nuevaClave("des") }).then(leer);
+      setF({ ...f, monto: "", beneficiarioRef: "", beneficiarioNombre: "", concepto: "" }); await cargar();
     }, "Desembolso creado en borrador."); }}>
       <h2 className="font-semibold">Nuevo desembolso</h2>
       <label>Cuenta bancaria <select required aria-label="Cuenta del desembolso" className={CLASE_CAMPO} value={f.cuentaBancariaId} onChange={e => setF({ ...f, cuentaBancariaId: e.target.value })}><option value="">Seleccionar</option>
@@ -72,8 +74,14 @@ export function PanelDesembolsos({ base, q, cuentas }: { base: string; q: string
       <label>Instrumento <select aria-label="Instrumento" className={CLASE_CAMPO} value={f.instrumento} onChange={e => setF({ ...f, instrumento: e.target.value })}><option value="TRANSFERENCIA">Transferencia</option><option value="CHEQUE">Cheque</option></select></label>
       <label>Monto <input required inputMode="decimal" aria-label="Monto" className={CLASE_CAMPO} value={f.monto} onChange={e => setF({ ...f, monto: e.target.value })} /></label>
       <label>Fecha del documento <input required type="date" aria-label="Fecha del documento" className={CLASE_CAMPO} value={f.fechaDocumento} onChange={e => setF({ ...f, fechaDocumento: e.target.value })} /></label>
-      <label>Tipo de beneficiario <select aria-label="Tipo de beneficiario" className={CLASE_CAMPO} value={f.beneficiarioTipo} onChange={e => setF({ ...f, beneficiarioTipo: e.target.value })}><option value="PROVEEDOR">Proveedor</option><option value="EMPLEADO">Empleado</option><option value="OTRO">Otro</option></select></label>
-      <label>Beneficiario <input required aria-label="Beneficiario" className={CLASE_CAMPO} value={f.beneficiarioNombre} onChange={e => setF({ ...f, beneficiarioNombre: e.target.value })} /></label>
+      <label>Tipo de beneficiario <select aria-label="Tipo de beneficiario" className={CLASE_CAMPO} value={f.beneficiarioTipo} onChange={e => setF({ ...f, beneficiarioTipo: e.target.value, beneficiarioRef: "", beneficiarioNombre: "" })}><option value="PROVEEDOR">Proveedor</option><option value="EMPLEADO">Empleado</option><option value="OTRO">Otro</option></select></label>
+      {f.beneficiarioTipo === "PROVEEDOR" && <>
+        <label>Buscar proveedor <input type="search" aria-label="Buscar proveedor" className={CLASE_CAMPO} placeholder="Nombre o NIT" value={buscaProv} onChange={e => setBuscaProv(e.target.value)} /></label>
+        <label>Proveedor registrado <select aria-label="Proveedor registrado" className={CLASE_CAMPO} value={f.beneficiarioRef} onChange={e => { const p = proveedores.find(x => String(x.id) === e.target.value); setF({ ...f, beneficiarioRef: e.target.value, beneficiarioNombre: p?.nombre ?? "" }); }}>
+          <option value="">Seleccionar proveedor</option>{proveedores.map(p => <option key={p.id} value={p.id}>{p.nombre}</option>)}</select></label>
+        {!f.beneficiarioRef && <p role="note" data-testid="aviso-sin-proveedor" className="text-xs">Sin proveedor registrado, este desembolso NO podrá aplicarse a facturas de Cuentas por pagar. Elige un proveedor de la lista; si no existe, regístralo primero.</p>}
+      </>}
+      <label>Beneficiario <input required aria-label="Beneficiario" className={CLASE_CAMPO} readOnly={f.beneficiarioTipo === "PROVEEDOR" && !!f.beneficiarioRef} value={f.beneficiarioNombre} onChange={e => setF({ ...f, beneficiarioNombre: e.target.value })} /></label>
       <label>Concepto <input required aria-label="Concepto" className={CLASE_CAMPO} value={f.concepto} onChange={e => setF({ ...f, concepto: e.target.value })} /></label>
       <button disabled={ocupado} className={CLASE_BOTON} type="submit">Crear desembolso</button>
     </form>

@@ -33,6 +33,7 @@ import { pagarFacturasConDesembolsoCxp } from "@/lib/contabilidad/cxp/pago-tesor
 import { descargarAdjuntoLab, historialAdjuntoLab, listarAdjuntosLab, retirarAdjuntoLab, subirAdjuntoLab } from "@/lib/tesoreria/adjuntos-lab";
 import { actualizarCuentaBancaria, crearCuentaBancaria, listarCuentasBancarias } from "@/lib/tesoreria/cuentas";
 import { crearChequera } from "@/lib/tesoreria/chequeras";
+import { prepararDesembolsoDesdeProgramacion } from "@/lib/tesoreria/desembolso-programacion";
 import { anularDesembolso, autorizarDesembolso, crearDesembolso, emitirTransferencia, solicitarDesembolso, type Desembolso } from "@/lib/tesoreria/desembolsos";
 import { conciliarManual, importarExtracto, listarLineas } from "@/lib/tesoreria/conciliacion";
 import { guardarPolitica } from "@/lib/tesoreria/politica";
@@ -3951,6 +3952,27 @@ describe.skipIf(!habilitado)("MIL-CONSOL-01 E: recorridos de negocio sobre el es
     expect(await estadoDe(p3)).toMatchObject({ estado: "REVOCADA", autorizado_por: null });
     await rech(mover(CA92, p3, "autorizar", v3, { autorizacionId: aut3.autorizacionId }), "TRANSICION_INVALIDA");
     expect(await dom()).toEqual(antes);
+    // UAT-02 P0-2: iniciar el desembolso DESDE la línea autorizada; proveedor, moneda e importe salen del servidor; sin duplicidad
+    {
+      const dp1 = await prepararDesembolsoDesdeProgramacion(A, U, { programacionId: p1, facturaId: f1, cuentaBancariaId: banco, instrumento: "TRANSFERENCIA" });
+      expect(dp1).toMatchObject({ estado: "BORRADOR", moneda: "GTQ", monto: "600.00", beneficiarioTipo: "PROVEEDOR", repetido: false });
+      expect(dp1.beneficiarioRef).not.toBeNull();
+      const dp2 = await prepararDesembolsoDesdeProgramacion(A, U, { programacionId: p1, facturaId: f1, cuentaBancariaId: banco, instrumento: "TRANSFERENCIA" });
+      expect(dp2).toMatchObject({ id: dp1.id, repetido: true });   // repetir no duplica
+      const conc = await Promise.allSettled([1, 2, 3].map(() => prepararDesembolsoDesdeProgramacion(A, U, { programacionId: p1, facturaId: f1, cuentaBancariaId: banco, instrumento: "TRANSFERENCIA" })));
+      expect(new Set(conc.filter(x => x.status === "fulfilled").map(x => (x as PromiseFulfilledResult<{ id: number }>).value.id))).toEqual(new Set([dp1.id]));
+      expect(Number((await b.pool.query<RowDataPacket[]>("SELECT COUNT(*) n FROM tes_desembolsos WHERE clave_idempotencia LIKE ?", [`prog-1-10-${p1}-${f1}-%`]))[0][0].n)).toBe(1);
+      await rech(prepararDesembolsoDesdeProgramacion(A, U, { programacionId: p3, facturaId: f3, cuentaBancariaId: banco, instrumento: "TRANSFERENCIA" }), "PROGRAMACION_NO_AUTORIZADA");   // revocada
+      await rech(prepararDesembolsoDesdeProgramacion(A, U, { programacionId: p1, facturaId: f3, cuentaBancariaId: banco, instrumento: "TRANSFERENCIA" }), "LINEA_NO_ENCONTRADA");   // factura ajena a la programación
+      await expect(prepararDesembolsoDesdeProgramacion(B, U, { programacionId: p1, facturaId: f1, cuentaBancariaId: banco, instrumento: "TRANSFERENCIA" })).rejects.toBeTruthy();   // otra entidad: sin autorización fiscal / sin programación
+      await rech(prepararDesembolsoDesdeProgramacion(A, U, { programacionId: p1, facturaId: f1, cuentaBancariaId: banco, instrumento: "EFECTIVO" }), "CAMPO_INVALIDO");
+      // anulado el borrador, la línea admite uno nuevo con la siguiente secuencia (el anulado se conserva)
+      await anularDesembolso(A, U, dp1.id, { version: dp1.version, motivo: "Prueba UAT-02: reemplazo del borrador" });
+      const dp3 = await prepararDesembolsoDesdeProgramacion(A, U, { programacionId: p1, facturaId: f1, cuentaBancariaId: banco, instrumento: "TRANSFERENCIA" });
+      expect(dp3.id).not.toBe(dp1.id); expect(dp3.repetido).toBe(false);
+      await anularDesembolso(A, U, dp3.id, { version: dp3.version, motivo: "Prueba UAT-02: cierre del borrador" });
+      expect((await dom()).pagos).toBe(antes.pagos);   // nada de esto crea pagos ni asientos
+    }
     // 5. ejecución por el escritor de Tesorería: solo AUTORIZADA; desembolso emitido por Tesorería; sin doble pago
     const desembolsoEmitido = async (monto: string, ref: string) => { let d: Desembolso = await crearDesembolso(A, U, { cuentaBancariaId: banco, instrumento: "TRANSFERENCIA", moneda: "GTQ", monto, fechaDocumento: "2026-12-28", beneficiarioTipo: "PROVEEDOR", beneficiarioRef: 5, beneficiarioNombre: "Proveedor 5", concepto: ref, claveIdempotencia: clave("des") }); d = await solicitarDesembolso(A, U, d.id, { version: d.version }); d = await autorizarDesembolso(A, U2, d.id, { version: d.version }); return emitirTransferencia(A, U, d.id, { version: d.version, referenciaPago: ref }); };
     const dRev = await desembolsoEmitido("250.00", "TRF-F6-REV");
