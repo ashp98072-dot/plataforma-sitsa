@@ -1618,6 +1618,8 @@ try {
     const cnt = async (t, w = 'entidad_id=10') => Number((await qd(`SELECT COUNT(*) n FROM ${t} WHERE ${w}`))[0].n);
     const abrirOp = async (pg, tab) => { await asegurar('/e/qa/contabilidad/operaciones'); await pg.goto(`${BASE}/e/qa/contabilidad/operaciones`, { waitUntil: 'domcontentloaded', timeout: T }); await pg.getByLabel('Entidad fiscal').selectOption(String(E)); await pg.getByRole('tab', { name: tab }).click({ timeout: 30000 }); };
     const abrirTes = async (pg) => { await pg.goto(`${BASE}/e/qa/contabilidad/tesoreria`, { waitUntil: 'domcontentloaded', timeout: T }); await pg.getByLabel('Entidad contable').selectOption(String(E)); await pg.getByRole('tab', { name: 'Desembolsos' }).click({ timeout: 30000 }); };
+    // UAT-03: la lista de desembolsos se carga de forma diferida; si el botón no aparece se reabre la pestaña (hasta 3 veces) en lugar de fallar por una carga lenta de `next dev`.
+    const abrirTesBoton = async (pg, nombre) => { for (let i = 0; i < 3; i++) { await abrirTes(pg); try { await pg.getByRole('button', { name: nombre, exact: true }).waitFor({ timeout: 40000 }); return pg.getByRole('button', { name: nombre, exact: true }); } catch (e) { if (i === 2) throw e; console.log(`AVISO botón «${nombre}» no apareció; se reabre Tesorería (${i + 1})`); } } };
     const ok = async (pg, rx) => pg.getByRole('status').filter({ hasText: rx }).first().waitFor({ timeout: 60000 });
     const as0 = await cnt('cont_asientos'), prov0 = await saldo('2101'), pg0 = await cnt('cxp_pagos', "estado<>'REVERSADO'"), des0 = await cnt('tes_desembolsos');
     // 1) 91 crea la programación eligiendo la factura de una lista (sin escribir ids)
@@ -1642,9 +1644,9 @@ try {
     check('UAT-02 ciclo: preparar no creó pagos ni asientos; un solo desembolso', await cnt('cxp_pagos', "estado<>'REVERSADO'") === pg0 && await cnt('cont_asientos') === as0 && await cnt('tes_desembolsos') === des0 + 1);
     await foto('uat02-ciclo-desembolso-preparado');
     // 3) Tesorería: 91 solicita, 94 (otra persona) autoriza, 91 emite
-    await abrirTes(page); await page.getByRole('button', { name: `Solicitar ${D.id}`, exact: true }).click(); await ok(page, /solicitado/);
-    await abrirTes(p94); await p94.getByRole('button', { name: `Autorizar ${D.id}`, exact: true }).click(); await ok(p94, /autorizado/);
-    await abrirTes(page); await page.getByLabel('Referencia de transferencia').fill('TRF-UAT02-01'); await page.getByRole('button', { name: `Emitir transferencia ${D.id}`, exact: true }).click(); await ok(page, /emitida/);
+    await (await abrirTesBoton(page, `Solicitar ${D.id}`)).click(); await ok(page, /solicitado/);
+    await (await abrirTesBoton(p94, `Autorizar ${D.id}`)).click(); await ok(p94, /autorizado/);
+    { const bE = await abrirTesBoton(page, `Emitir transferencia ${D.id}`); await page.getByLabel('Referencia de transferencia').fill('TRF-UAT02-01'); await bE.click(); } await ok(page, /emitida/);
     check('UAT-02 ciclo: el desembolso quedó EMITIDO por el flujo de Tesorería (solicitó 91, autorizó otra persona)', (await qd('SELECT estado FROM tes_desembolsos WHERE id=?', [D.id]))[0].estado === 'EMITIDO');
     // 4) aplicar el pago a CxP desde la línea
     await abrirOp(page, 'Programación de pagos'); await page.getByTestId(`pg-aplicar-${P}-${FC}`).click(); await ok(page, /Pago de CxP aplicado/);

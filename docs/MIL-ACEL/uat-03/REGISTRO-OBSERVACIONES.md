@@ -15,7 +15,26 @@ Estados usados (no equivalentes): IMPLEMENTADO · VERIFICADO TÉCNICAMENTE · PR
 | P1-01 | Usabilidad de devoluciones | Buscador de cliente por nombre/razón social/NIT/código (acotado a la empresa; mínimo 2 caracteres), selección guiada, beneficiario tomado del cliente, cuentas bancarias filtradas por la moneda del anticipo, identificador interno relegado a «avanzado». Controles de servidor intactos | IMPLEMENTADO · VERIFICADO TÉCNICAMENTE (tsc, guardas de UI) · PRUEBA DE UI EN CI PENDIENTE | `cobro-integrado.db.test.ts` (ajustado al nuevo orden) |
 | P1-02 | Comprobante liquidado sin asiento de liquidación ni transición; beneficiario «OTRO» | `comprobante-egreso.ts`: eventos de emisión **y** liquidación (por la conciliación persistida), asiento de reverso, conciliaciones vigentes/deshechas con usuario, fecha y motivo, transición EMITIDO→LIQUIDADO en el historial, beneficiario clasificado «Cliente — devolución de anticipo». Documentos e historial originales intactos (solo lectura) | IMPLEMENTADO · VERIFICADO TÉCNICAMENTE | E3 (comprobante liquidado y tras desconciliar) |
 
+## Cierre técnico UAT-03 (regresiones de CI y correcciones)
+
+| Fallo en CI (`44f970fc`) | Causa | Corrección | Estado |
+|---|---|---|---|
+| Homologación `consolidado-navegador.mjs:516` (CSV de anticipos) | La verificación dependía de un patrón con número fijo de comas y el CSV tenía nuevas columnas | Lectura estructurada: encabezado, filas = filas del informe, totales AUXILIAR/MAYOR/DIFERENCIA = informe JSON, suma de saldos = auxiliar | Corregido; homologación 12/12 verde |
+| `reportes-cheques.db.test.ts` (4 pruebas, `tes_conciliaciones` inexistente) | El comprobante consultaba conciliaciones sin tolerar esquemas que aún no las tienen | La consulta tolera tabla/columna ausente (no oculta otros errores SQL) | Corregido; 11/11 en MariaDB local y en CI |
+| `tesoreria-navegador` (timeout) | El libro de bancos (503) consultaba tablas del motor contable que no existen en el esquema de solo Tesorería; descubierto con el diagnóstico que ahora imprime el log del CI | Reintento acotado a ER_NO_SUCH_TABLE/ER_BAD_FIELD_ERROR con la columna propia del desembolso | Corregido |
+| `navegador-consolidado (cxp)` | En una ejecución, la lista de desembolsos no pintó el botón «Solicitar» a tiempo (en otra del mismo código pasó): espera diferida de `next dev` | `abrirTesBoton`: reabre Tesorería hasta 3 veces con espera acotada (no solo más tiempo) | Corregido (ver CI final) |
+| `historial-completo-compras` | 24 filas / 14 commits históricos (sep–dic 2026) de Compras y afines fuera de la lista ratificada; ninguno es de UAT-01/02/03 | **Sin cambios ni excepciones.** Evidencia en `EVIDENCIA-HISTORIAL-COMPRAS-DESVIACIONES.tsv`; requiere ratificación de negocio/auditoría | **BLOQUEO INDEPENDIENTE abierto** |
+
+### Integridad del informe de anticipos (verificado)
+- Corte histórico: `clasificarDevolucion` (puro, 6 pruebas) y el recorrido real E3 (corte antes de emisión, en emisión, tras reversión). Una reversión posterior al corte no altera el corte; la aplicación reversada cuenta como vigente hasta su fecha de reversión.
+- Reserva = solo disponible operativo; emitida/liquidada se descuenta una vez; la liquidación se decide por la conciliación vigente a la fecha de corte.
+- Moneda ausente → `SIN_MONEDA` (alerta, fuera del auxiliar GTQ); devolución emitida/liquidada sin asiento → `SIN_EVIDENCIA_CONTABLE`, nunca `CONCILIADO`.
+- Limitación declarada: una reserva CANCELADA/REVERTIDA sin evento contable después del corte no se reconstruye como reserva a esa fecha (no hay evidencia fechada en el modelo actual).
+
+### Capturas
+`r02-anticipos-clientes-{light,dark}.png` y `r05-bancos-vs-mayor-{light,dark}.png` salen del recorrido `consolidado-navegador` (artefactos `consolidado-navegador-*` de los runs de CI; el entorno del agente no puede descargar artefactos).
+
 ## Pendiente / límites declarados
 - Autorizaciones por contenido de otras operaciones contables: se mantiene el patrón de bandeja de UAT-02 (programación de pagos); no se extendió a más operaciones en UAT-03.
 - Sincronización automática CxC↔Tesorería: **no** se implementó; se mantiene la acción explícita «Sincronizar» (decisión de diseño que evita debilitar controles transaccionales); queda como propuesta.
-- Capturas en tema claro/oscuro y resultados de CI del SHA final: ver sección «Cierre» (se completa al terminar los workflows).
+- IDs de CI del SHA final: ver «CI final».
