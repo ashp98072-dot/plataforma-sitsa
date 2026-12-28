@@ -27,6 +27,10 @@ async function transicionar(c: PoolConnection, a: AmbitoTes, usuarioId: number, 
 
 /** Deriva y aplica el estado de la devolución de anticipo ligada al desembolso (si la hay). Devuelve los cambios hechos (vacío si no hay devolución o ya está al día). */
 export async function sincronizarDevolucionDeDesembolsoTx(c: PoolConnection, a: AmbitoTes, usuarioId: number, desembolsoId: number, causa: string, motivoExacto?: string): Promise<CambioDevolucion[]> {
+  // Esquemas parciales (solo Tesorería, sin CxC/contabilidad): no hay devolución que sincronizar. Todas las lecturas preceden a las escrituras, así que tolerar aquí no deja estado parcial.
+  try { return await sincronizarInterna(c, a, usuarioId, desembolsoId, causa, motivoExacto); } catch (e) { if (sinTabla(e)) return []; throw e; }
+}
+async function sincronizarInterna(c: PoolConnection, a: AmbitoTes, usuarioId: number, desembolsoId: number, causa: string, motivoExacto?: string): Promise<CambioDevolucion[]> {
   let o: RowDataPacket[];
   try { [o] = await c.query<RowDataPacket[]>("SELECT origen_id FROM tes_desembolso_origen_lab WHERE empresa_id=? AND entidad_id=? AND desembolso_id=? AND origen_tipo=?", [a.empresaId, a.entidadId, desembolsoId, ORIGEN]); }
   catch (e) { if (sinTabla(e)) return []; throw e; }
