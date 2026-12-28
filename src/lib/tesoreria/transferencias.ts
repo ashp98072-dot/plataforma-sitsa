@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import type { PoolConnection, ResultSetHeader, RowDataPacket } from "mysql2/promise";
 import { getPool } from "@/lib/db";
+import { nombresUsuarios } from "@/lib/usuarios-nombres";
 import { registrarAsientoTx } from "@/lib/contabilidad/asientos";
 import { ErrorTes, ErroresTes } from "./errores";
 import { bloquear, conTxTes, entero, registrarEvento, texto, type ActorTes, type AmbitoTes } from "./nucleo";
@@ -161,7 +162,8 @@ export async function listarTransferencias(a: AmbitoTes, f: { estado?: string; c
 export async function historialTransferencia(a: AmbitoTes, id: number) {
   const tid = entero(id, "Transferencia");
   const [r] = await getPool().query<RowDataPacket[]>("SELECT id, accion, estado_anterior anterior, estado_nuevo nuevo, usuario_id, motivo, DATE_FORMAT(creado_en,'%Y-%m-%d %H:%i:%s') en FROM tes_eventos WHERE empresa_id=? AND entidad_id=? AND objeto='TRANSFERENCIA' AND objeto_id=? ORDER BY id", [a.empresaId, a.entidadId, tid]);
-  return r.map(x => ({ id: Number(x.id), accion: String(x.accion), anterior: x.anterior ?? null, nuevo: x.nuevo ?? null, usuarioId: Number(x.usuario_id), motivo: x.motivo ?? null, en: String(x.en) }));
+  const nombres = await nombresUsuarios(getPool(), r.map(z => Number(z.usuario_id)));
+  return r.map(x => ({ id: Number(x.id), accion: String(x.accion), anterior: x.anterior ?? null, nuevo: x.nuevo ?? null, usuarioId: Number(x.usuario_id), usuario: nombres.get(Number(x.usuario_id)) ?? null, motivo: x.motivo ?? null, en: String(x.en) }));
 }
 /** Saldo contable por cuenta bancaria (suma de su cuenta contable) + total del conjunto: una transferencia ejecutada NO cambia el total. */
 export async function saldosCuentasPropias(a: AmbitoTes) {

@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import Decimal from "decimal.js";
 import type { PoolConnection, ResultSetHeader, RowDataPacket } from "mysql2/promise";
 import { getPool } from "@/lib/db";
+import { nombresUsuarios } from "@/lib/usuarios-nombres";
 import { ErrorTes } from "./errores";
 import { bloquear, conTxTes, entero, texto, type ActorTes, type AmbitoTes } from "./nucleo";
 
@@ -129,7 +130,8 @@ export async function listarChequesRecibidos(a: AmbitoTes, f: { estado?: string;
 }
 export async function historialChequeRecibido(a: AmbitoTes, id: number) {
   const [r] = await getPool().query<RowDataPacket[]>("SELECT id, accion, estado_anterior, estado_nuevo, usuario_id, motivo, DATE_FORMAT(creado_en,'%Y-%m-%d %H:%i:%s') en FROM tes_cheques_recibidos_eventos_lab WHERE empresa_id=? AND entidad_id=? AND cheque_id=? ORDER BY id", [a.empresaId, a.entidadId, entero(id, "Cheque recibido")]);
-  return r.map(e => ({ id: Number(e.id), accion: e.accion, anterior: e.estado_anterior ?? null, nuevo: e.estado_nuevo ?? null, usuarioId: Number(e.usuario_id), motivo: e.motivo ?? null, en: e.en }));
+  const nombres = await nombresUsuarios(getPool(), r.map(z => Number(z.usuario_id)));
+  return r.map(e => ({ id: Number(e.id), accion: e.accion, anterior: e.estado_anterior ?? null, nuevo: e.estado_nuevo ?? null, usuarioId: Number(e.usuario_id), usuario: nombres.get(Number(e.usuario_id)) ?? null, motivo: e.motivo ?? null, en: e.en }));
 }
 export const csvChequesRecibidos = (fs: Awaited<ReturnType<typeof listarChequesRecibidos>>) => ["id,tercero,banco,numero,monto,fecha_cheque,posfechado,estado", ...fs.map(x => [x.id, x.terceroNombre, x.bancoEmisor, x.numeroCheque, x.monto, x.fechaCheque, x.posfechado ? "SI" : "NO", x.estado].map(v => { const t = String(v); return /^[=+\-@\t\r]/.test(t) ? `'${t}` : t; }).map(t => /[",\n]/.test(t) ? `"${t.replace(/"/g, '""')}"` : t).join(","))].join("\n");
 

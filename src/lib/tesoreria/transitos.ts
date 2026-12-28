@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import type { PoolConnection, ResultSetHeader, RowDataPacket } from "mysql2/promise";
 import { getPool } from "@/lib/db";
+import { nombresUsuarios } from "@/lib/usuarios-nombres";
 import { ErrorTes, ErroresTes } from "./errores";
 import { bloquear, conTxTes, entero, registrarEvento, texto, type ActorTes, type AmbitoTes } from "./nucleo";
 import { contabilizarIngreso, reversarHecho, type ResultadoContTes } from "./contabilizacion";
@@ -186,7 +187,8 @@ export async function listarTransitos(a: AmbitoTes, f: { estado?: string; cuenta
 export async function historialTransito(a: AmbitoTes, id: number) {
   const [r] = await getPool().query<RowDataPacket[]>(
     "SELECT id, accion, estado_anterior, estado_nuevo, usuario_id, motivo, detalle, creado_en FROM tes_eventos WHERE empresa_id=? AND entidad_id=? AND objeto='TRANSITO' AND objeto_id=? ORDER BY id", [a.empresaId, a.entidadId, entero(id, "Tránsito")]);
-  return r.map(x => ({ id: Number(x.id), accion: String(x.accion), anterior: x.estado_anterior ?? null, nuevo: x.estado_nuevo ?? null, usuarioId: Number(x.usuario_id), motivo: x.motivo ?? null, detalle: typeof x.detalle === "string" ? JSON.parse(x.detalle) : x.detalle ?? null, en: String(x.creado_en) }));
+  const nombres = await nombresUsuarios(getPool(), r.map(z => Number(z.usuario_id)));
+  return r.map(x => ({ id: Number(x.id), accion: String(x.accion), anterior: x.estado_anterior ?? null, nuevo: x.estado_nuevo ?? null, usuarioId: Number(x.usuario_id), usuario: nombres.get(Number(x.usuario_id)) ?? null, motivo: x.motivo ?? null, detalle: typeof x.detalle === "string" ? JSON.parse(x.detalle) : x.detalle ?? null, en: String(x.creado_en) }));
 }
 
 /** Resumen por cuenta y moneda: EN TRÁNSITO = RECIBIDO + PREPARADO + CONFIRMADO (aún sin respaldo del banco); LIQUIDADO y REVERTIDO se muestran aparte. Solo lectura. */

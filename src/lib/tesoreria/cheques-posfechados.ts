@@ -1,6 +1,7 @@
 import Decimal from "decimal.js";
 import type { PoolConnection, ResultSetHeader, RowDataPacket } from "mysql2/promise";
 import { getPool } from "@/lib/db";
+import { nombresUsuarios } from "@/lib/usuarios-nombres";
 import { anularCheque } from "./cheques";
 import { ErrorTes } from "./errores";
 import { bloquear, conTxTes, entero, texto, type ActorTes, type AmbitoTes } from "./nucleo";
@@ -126,7 +127,8 @@ export async function listarPosfechados(a: AmbitoTes, f: { estado?: string } = {
 }
 export async function historialPosfechado(a: AmbitoTes, id: number) {
   const [r] = await getPool().query<RowDataPacket[]>("SELECT id, accion, estado_anterior, estado_nuevo, usuario_id, motivo, DATE_FORMAT(creado_en,'%Y-%m-%d %H:%i:%s') en FROM tes_cheque_posfechado_eventos_lab WHERE empresa_id=? AND entidad_id=? AND posfechado_id=? ORDER BY id", [a.empresaId, a.entidadId, entero(id, "Posfechado")]);
-  return r.map(e => ({ id: Number(e.id), accion: e.accion, anterior: e.estado_anterior ?? null, nuevo: e.estado_nuevo ?? null, usuarioId: Number(e.usuario_id), motivo: e.motivo ?? null, en: e.en }));
+  const nombres = await nombresUsuarios(getPool(), r.map(z => Number(z.usuario_id)));
+  return r.map(e => ({ id: Number(e.id), accion: e.accion, anterior: e.estado_anterior ?? null, nuevo: e.estado_nuevo ?? null, usuarioId: Number(e.usuario_id), usuario: nombres.get(Number(e.usuario_id)) ?? null, motivo: e.motivo ?? null, en: e.en }));
 }
 /** Guardas llamadas por los escritores propietarios de cheques y conciliación (en su transacción). Toleran bases sin la tabla. */
 export async function exigirPosfechadoEntregableTx(c: PoolConnection, a: AmbitoTes, chequeId: number) {
