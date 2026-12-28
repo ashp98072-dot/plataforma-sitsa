@@ -4029,10 +4029,10 @@ describe.skipIf(!habilitado)("MIL-CONSOL-01 E: recorridos de negocio sobre el es
     // 7. insumos para el recorrido del NAVEGADOR (dos obligaciones contabilizadas y un desembolso emitido de Tesorería; el navegador crea, autoriza y ejecuta)
     const fN1 = await mkFactura("611", "357.14", "42.86"), fN2 = await mkFactura("612", "267.86", "32.14"), dN = await desembolsoEmitido("400.00", "TRF-F6-NAV");
     const arch = process.env.CONS_INSUMOS_ARCHIVO; const fs = await import("node:fs");
-    // UAT-02: equivalente sintético y reproducible de HOM-CXP-01 (factura C07B-1 de Q100.00, proveedor registrado, GTQ, obligación contabilizada) para el ciclo completo desde la pantalla
-    const fCiclo = await registrarFactura(1, 10, actor, { proveedorId: 5, serie: "C07B", numero: "1", fechaDocumento: "2026-12-14", fechaVencimiento: "2027-01-14", baseNeto: "89.29", ivaMonto: "10.71" });
+    // UAT-02: equivalente sintético y reproducible de HOM-CXP-01 (factura UAT2-1 de Q100.00, proveedor registrado, GTQ, obligación contabilizada; la serie C07B ya la usan otras pruebas) para el ciclo completo desde la pantalla
+    const fCiclo = await registrarFactura(1, 10, actor, { proveedorId: 5, serie: "UAT2", numero: "1", fechaDocumento: "2026-12-14", fechaVencimiento: "2027-01-14", baseNeto: "89.29", ivaMonto: "10.71" });
     await registrarMonedaFacturaCxpLab(1, 10, actor, fCiclo.factura.id, "GTQ"); await contabilizarObligacionCxp(1, CA, { facturaId: fCiclo.factura.id, sinRecepcion: true });
-    if (arch) { const ins = JSON.parse(fs.readFileSync(arch, "utf8")); ins.f06 = { facturaIds: [fN1, fN2], desembolsoId: dN.id, montos: ["400.00", "300.00"] }; ins.f06ciclo = { facturaId: fCiclo.factura.id, proveedorId: 5, documento: "C07B-1", monto: "100.00" }; fs.writeFileSync(arch, JSON.stringify(ins, null, 2)); }
+    if (arch) { const ins = JSON.parse(fs.readFileSync(arch, "utf8")); ins.f06 = { facturaIds: [fN1, fN2], desembolsoId: dN.id, montos: ["400.00", "300.00"] }; ins.f06ciclo = { facturaId: fCiclo.factura.id, proveedorId: 5, documento: "UAT2-1", monto: "100.00" }; fs.writeFileSync(arch, JSON.stringify(ins, null, 2)); }
   }, 240000);
 
   it("A10/D13 (MIL-CONSOL-13 P0-C): reglas fiscales SINTÉTICAS versionadas por entidad — autorización independiente, vigencias, bloqueo si falta una regla obligatoria, versión aplicada a compras y ventas con trazabilidad, revocación y aislamiento", async () => {
