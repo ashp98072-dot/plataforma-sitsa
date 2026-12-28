@@ -346,8 +346,14 @@ describe.skipIf(!habilitado)("MIL-CONSOL-01 E: recorridos de negocio sobre el es
       expect(ld, "devolución en el libro").toBeTruthy(); expect(ld!.asientoId, "asiento de emisión resuelto por vínculo de origen").not.toBeNull(); expect(ld!.asientoId).toBe(r.devoluciones[0].asientoEmisionId);
       const bm = await bancosVsMayor(1, CA, { desde: "2026-12-01", hasta: "2026-12-31" }); expect(bm.trazabilidad.find(t => t.documento === ld!.documento)!.asientoId).not.toBeNull(); expect(bm.alertas.filter(x => x.includes(String(ld!.documento)))).toEqual([]); }
     await expect(anularDevolucionLab(actorCobro, 10, reserva.id, "Reversión sintética")).rejects.toMatchObject({ codigo: "DEVOLUCION_CONCILIADA" });
+    // UAT-03 P1-02: el comprobante liquidado conserva la emisión, agrega la liquidación y la transición, y clasifica al beneficiario como cliente
+    { const cp = await comprobanteEgreso(A, liq.desembolso.desembolsoId); expect(cp.contabilidad.map(x => x.etapa)).toEqual(["EMISION", "LIQUIDACION"]); expect(cp.contabilidad.every(x => !x.revertido)).toBe(true);
+      expect(cp.origen?.etiqueta).toBe("Cliente — devolución de anticipo"); expect(cp.conciliaciones.map(x => x.vigente)).toEqual([true]); expect(cp.historial.some(h => h.nuevo === "LIQUIDADO")).toBe(true);
+      const txt = (await comprobanteEgresoPdf(cp)).toString("latin1"); expect(txt.length).toBeGreaterThan(1000); }
     await deshacerConciliacion(A, U, liq.desembolso.liquidacion!.conciliacionId, { motivo: "Desconciliación sintética" });
     expect((await sincronizarDevolucionLab(actorCobro, 10, reserva.id)).estado).toBe("EMITIDA");
+    { const cp = await comprobanteEgreso(A, liq.desembolso.desembolsoId); const l = cp.contabilidad.find(x => x.etapa === "LIQUIDACION")!; expect(l.revertido).toBe(true); expect(l.reversoAsientoId).not.toBeNull(); expect(cp.contabilidad.find(x => x.etapa === "EMISION")!.revertido).toBe(false);
+      expect(cp.conciliaciones.map(x => x.vigente)).toEqual([false]); expect(cp.conciliaciones[0].motivo).toBe("Desconciliación sintética"); }
     expect((await anularDevolucionLab(actorCobro, 10, reserva.id, "Reversión sintética")).estado).toBe("REVERTIDA");
     expect(await disponible()).toBe("600.00"); expect(await saldo(A, "2205")).toBe(-600);
     { const r = await filaAnt(); expect([r.saldo, r.disponibleOperativo, r.devueltoEmitido, r.devueltoLiquidado]).toEqual(["600.00", "600.00", "0.00", "0.00"]); expect(r.devoluciones.map(x => x.tratamiento)).toEqual(["SIN_EFECTO"]); expect((await reporteAnticipos(1, CA)).diferencia).toBe("0.00"); }
