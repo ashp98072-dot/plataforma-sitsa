@@ -1552,7 +1552,7 @@ try {
     const sinAut = await trans(ctxA, p1, 'autorizar'); const sinAut92 = await trans(c92, p1, 'autorizar');
     check('F06: autorizar por API sin autorización de contenido se rechaza (4xx) y no cambia el estado', sinAut.status >= 400 && sinAut.status < 500 && sinAut92.status >= 400 && sinAut92.status < 500 && (await fila(p1)).estado === 'REVISADA', { a: sinAut.status, b: sinAut92.status });
     // UAT-02 P1-4: 94 firma desde la BANDEJA «Pendientes de autorizar» (contenido legible, sin JSON ni ids); quien prepara (91) y quien revisa (92) no pueden firmar
-    await abrirOp(page, 'Programación de pagos');
+    await abrirOp(page, 'Programación de pagos'); await page.getByTestId(`bj-fila-${p1}`).waitFor({ timeout: 60000 }); await page.getByTestId(`bj-sin-permiso-${p1}`).waitFor({ timeout: 30000 });
     check('F06/UAT-02: la bandeja muestra el contenido legible y a 91 (preparador) sin botón de firma', await page.getByTestId(`bj-fila-${p1}`).isVisible() && await page.getByTestId(`bj-sin-permiso-${p1}`).isVisible() && await page.getByTestId(`bj-firmar-${p1}`).count() === 0 && /proveedor|F1|Q|GTQ/.test(await page.getByTestId(`bj-fila-${p1}`).textContent()));
     { // capturas de la bandeja en tema claro, oscuro y pantalla reducida (UAT-02 P2)
       const temaU = t => page.evaluate(x => document.documentElement.setAttribute('data-theme', x), t);
