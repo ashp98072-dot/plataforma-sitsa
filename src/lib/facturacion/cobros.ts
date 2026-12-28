@@ -357,6 +357,8 @@ export type CobroDetalle = {
   medioPago: string | null; referencia: string | null; observaciones: string | null; estado: "VIGENTE" | "ANULADO";
   creadoPor: string | null; creadoEn: string; anuladoPor: string | null; anuladoEn: string | null; motivoAnulacion: string | null;
   confirmacionActiva: boolean; aplicaciones: AplicacionDetalle[];
+  /** UAT-01 P0-3: estado en Tesorería del ingreso de este cobro (solo lectura). `null` = cobro administrativo, sin ingreso integrado. Un ingreso CONCILIADO no se puede anular (el servidor lo rechaza con INGRESO_CONCILIADO). */
+  ingresoTesoreria: { ingresoId: number; estado: string; conciliacion: string } | null;
 };
 const SELECT_COBRO = `SELECT c.id, c.empresa_id, c.entidad_id, c.cliente_id, COALESCE(cl.nombre, '') AS cliente, c.moneda, DATE_FORMAT(c.fecha_cobro, '%Y-%m-%d') AS fecha_cobro,
   c.monto_total, c.medio_pago, c.referencia, c.observaciones, c.estado, uc.username AS creado_por, DATE_FORMAT(c.creado_en, '%Y-%m-%d %H:%i:%s') AS creado_en,
@@ -375,7 +377,11 @@ async function mapear(leer: Lector, filas: RowDataPacket[]): Promise<CobroDetall
   const apl = await leer(
     `SELECT a.cobro_id, a.factura_id, a.monto, f.numero_factura FROM fact_cobro_aplicaciones a JOIN fact_facturas f ON f.id = a.factura_id
       WHERE a.cobro_id IN (${ids.map(() => "?").join(",")}) ORDER BY a.cobro_id, a.factura_id`, ids);
+  let ing: RowDataPacket[] = [];
+  try { ing = await leer(`SELECT origen_id, id, estado, conciliacion FROM tes_ingresos_lab WHERE origen_tipo='CXC_COBRO' AND empresa_id=? AND entidad_id=? AND origen_id IN (${ids.map(() => "?").join(",")})`, [Number(filas[0].empresa_id), Number(filas[0].entidad_id), ...ids]); }
+  catch (e) { if ((e as { code?: string })?.code !== "ER_NO_SUCH_TABLE") throw e; }
   return filas.map((r) => ({
+    ingresoTesoreria: (() => { const i = ing.find((x) => Number(x.origen_id) === Number(r.id)); return i ? { ingresoId: Number(i.id), estado: String(i.estado), conciliacion: String(i.conciliacion) } : null; })(),
     id: Number(r.id), empresaId: Number(r.empresa_id), entidadId: Number(r.entidad_id), clienteId: Number(r.cliente_id), cliente: String(r.cliente), moneda: String(r.moneda),
     fechaCobro: String(r.fecha_cobro), montoTotal: num(r.monto_total), medioPago: r.medio_pago != null ? String(r.medio_pago) : null,
     referencia: r.referencia != null ? String(r.referencia) : null, observaciones: r.observaciones != null ? String(r.observaciones) : null,

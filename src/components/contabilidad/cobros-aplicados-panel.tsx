@@ -14,7 +14,7 @@ type Cobro = {
   moneda: string | null;
   id: number; cliente: string; fechaCobro: string; montoTotal: string; medioPago: string | null; referencia: string | null; observaciones: string | null;
   estado: "VIGENTE" | "ANULADO"; creadoPor: string | null; creadoEn: string; anuladoPor: string | null; anuladoEn: string | null; motivoAnulacion: string | null;
-  confirmacionActiva: boolean; aplicaciones: { facturaId: number; numeroFactura: string | null; monto: string }[];
+  confirmacionActiva: boolean; ingresoTesoreria?: { ingresoId: number; estado: string; conciliacion: string } | null; aplicaciones: { facturaId: number; numeroFactura: string | null; monto: string }[];
 };
 
 const campo = "rounded border border-[var(--border)] bg-[var(--input)] p-2 text-sm";
@@ -155,8 +155,10 @@ export function CobrosAplicadosPanel({ slug, entidadId, puedeCobrar, puedeAnular
         ? <span className="mt-1 flex gap-1"><input className={campo} placeholder="Motivo de la anulación" maxLength={500} value={motivo} onChange={e => setMotivo(e.target.value)} />
           <button type="button" className={boton} disabled={busy || motivo.trim().length < 3} onClick={() => anular(c.id)}>Confirmar anulación</button>
           <button type="button" className={boton} onClick={() => setAnulando(null)}>Cancelar</button></span>
-        : <button type="button" className={`${boton} mt-1`} disabled={c.confirmacionActiva} title={c.confirmacionActiva ? "Tiene una confirmación bancaria activa: anúlala primero." : undefined}
+        : <button type="button" className={`${boton} mt-1`} disabled={c.confirmacionActiva} title={c.confirmacionActiva ? "Tiene una confirmación bancaria activa: anúlala primero." : c.ingresoTesoreria?.conciliacion === "CONCILIADO" ? "Su ingreso está conciliado: el servidor rechazará la anulación hasta desconciliar." : undefined}
             onClick={() => { setAnulando(c.id); setMotivo(""); }}>Anular cobro</button>)}
+      <p className="text-xs" data-testid={`cobro-tipo-${c.id}`}>{c.ingresoTesoreria ? <>Cobro integrado a Tesorería (ingreso #{c.ingresoTesoreria.ingresoId}) · <strong data-testid={`cobro-conciliacion-${c.id}`}>{c.ingresoTesoreria.estado === "REVERTIDO" ? "Ingreso revertido" : c.ingresoTesoreria.conciliacion === "CONCILIADO" ? "CONCILIADO con el banco" : "Sin conciliar"}</strong></> : "Cobro administrativo (sin ingreso en Tesorería)"}</p>
+      {c.estado === "VIGENTE" && c.ingresoTesoreria?.estado !== "REVERTIDO" && c.ingresoTesoreria?.conciliacion === "CONCILIADO" && <small className="block text-xs text-amber-400" data-testid={`cobro-no-anulable-${c.id}`}>No se puede anular: su ingreso está conciliado con el extracto bancario. Primero deshaz la conciliación en Tesorería; después podrás anular el cobro (el servidor rechaza la anulación mientras siga conciliado).</small>}
       {c.estado === "VIGENTE" && c.confirmacionActiva && <small className="block text-xs text-amber-400">Tiene confirmación bancaria activa: no se puede anular hasta anular esa confirmación.</small>}
     </li>)}</ul>
     {lista && lista.cobros.length === 0 && <p className="text-sm">No hay cobros aplicados todavía.</p>}
