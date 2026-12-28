@@ -23,13 +23,14 @@ Estados usados (no equivalentes): IMPLEMENTADO · VERIFICADO TÉCNICAMENTE · PR
 | `reportes-cheques.db.test.ts` (4 pruebas, `tes_conciliaciones` inexistente) | El comprobante consultaba conciliaciones sin tolerar esquemas que aún no las tienen | La consulta tolera tabla/columna ausente (no oculta otros errores SQL) | Corregido; 11/11 en MariaDB local y en CI |
 | `tesoreria-navegador` (timeout) | El libro de bancos (503) consultaba tablas del motor contable que no existen en el esquema de solo Tesorería; descubierto con el diagnóstico que ahora imprime el log del CI | Reintento acotado a ER_NO_SUCH_TABLE/ER_BAD_FIELD_ERROR con la columna propia del desembolso | Corregido |
 | `navegador-consolidado (cxp)` | En una ejecución, la lista de desembolsos no pintó el botón «Solicitar» a tiempo (en otra del mismo código pasó): espera diferida de `next dev` | `abrirTesBoton`: reabre Tesorería hasta 3 veces con espera acotada (no solo más tiempo) | Corregido (ver CI final) |
-| `historial-completo-compras` | 24 filas / 14 commits históricos (sep–dic 2026) de Compras y afines fuera de la lista ratificada; ninguno es de UAT-01/02/03 | **Sin cambios ni excepciones.** Evidencia en `EVIDENCIA-HISTORIAL-COMPRAS-DESVIACIONES.tsv`; requiere ratificación de negocio/auditoría | **BLOQUEO INDEPENDIENTE abierto** |
+| `historial-completo-compras` | 25 filas / 11 commits históricos (sep–dic 2026; corrige el «24 / 14» de un informe previo) de Compras y afines fuera de la lista ratificada; ninguno es de UAT-01/02/03 | **Sin cambios ni excepciones.** Evidencia en `EVIDENCIA-HISTORIAL-COMPRAS-DESVIACIONES.tsv`; requiere ratificación de negocio/auditoría | **BLOQUEO INDEPENDIENTE abierto** |
 
 ### Integridad del informe de anticipos (verificado)
 - Corte histórico: `clasificarDevolucion` (puro, 6 pruebas) y el recorrido real E3 (corte antes de emisión, en emisión, tras reversión). Una reversión posterior al corte no altera el corte; la aplicación reversada cuenta como vigente hasta su fecha de reversión.
 - Reserva = solo disponible operativo; emitida/liquidada se descuenta una vez; la liquidación se decide por la conciliación vigente a la fecha de corte.
 - Moneda ausente → `SIN_MONEDA` (alerta, fuera del auxiliar GTQ); devolución emitida/liquidada sin asiento → `SIN_EVIDENCIA_CONTABLE`, nunca `CONCILIADO`.
-- Limitación declarada: una reserva CANCELADA/REVERTIDA sin evento contable después del corte no se reconstruye como reserva a esa fecha (no hay evidencia fechada en el modelo actual).
+- Anticipo original revertido: existe hasta la fecha contable del asiento de reverso de su ingreso (`evento_reverso_id`; si no hay, `revertido_en`); prueba `UAT-03 (anticipo original)`.
+- Devoluciones: la clasificación al corte usa el historial de transiciones (`fact_anticipo_devolucion_historial_lab.creado_en`) y las conciliaciones vigentes **y deshechas** (`conciliado_en`/`deshecho_en`). Si una devolución no tiene historial suficiente y el corte es histórico, el informe agrega una alerta «NO es información definitiva» (limitación declarada, no se reconstruye).
 
 ### Capturas
 `r02-anticipos-clientes-{light,dark}.png` y `r05-bancos-vs-mayor-{light,dark}.png` salen del recorrido `consolidado-navegador` (artefactos `consolidado-navegador-*` de los runs de CI; el entorno del agente no puede descargar artefactos).

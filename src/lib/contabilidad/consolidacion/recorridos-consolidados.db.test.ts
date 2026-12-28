@@ -7274,4 +7274,15 @@ describe.skipIf(!habilitado)("MIL-CONSOL-01 E: recorridos de negocio sobre el es
       fs.writeFileSync(process.env.CONS_INSUMOS_ARCHIVO, JSON.stringify(ins, null, 2));
     }
   }, 120000);
+
+  it("UAT-03 (anticipo original): existe hasta la FECHA CONTABLE de la reversión de su ingreso y no después (se ejecuta al final para no alterar los auxiliares de otros recorridos)", async () => {
+    { const efimero = await registrarAnticipoLab(actorCobro, 10, { clienteId: cliente, fecha: "2026-12-13", monto: "75.00", referencia: "ANT-C-EFIMERO", clave: "cons-anticipo-efimero-01", moneda: "GTQ", cuentaBancariaId: banco });
+      const hayAntes = async (h?: string) => (await reporteAnticipos(1, CA, h ? { hasta: h } : {})).filas.some(x => x.anticipoId === efimero.id);
+      await reversarAnticipoIntegradoLab(actorCobro, 10, efimero.id, "Reversión del anticipo sintética");
+      const rf = String((await q("SELECT DATE_FORMAT(a.fecha,'%Y-%m-%d') f FROM tes_ingresos_lab i JOIN cont_eventos e ON e.id=i.evento_reverso_id JOIN cont_asientos a ON a.id=e.asiento_id WHERE i.origen_tipo='CXC_ANTICIPO_CLIENTE' AND i.origen_id=?", [efimero.id]))[0].f);
+      expect(await hayAntes(), "hoy ya no existe").toBe(false); expect(await hayAntes(rf), "en la fecha contable de la reversión ya no existe").toBe(false);
+      expect(await hayAntes("2026-12-13"), "antes de la reversión sí existía").toBe(true);
+      const d = new Date(`${rf}T00:00:00Z`); d.setUTCDate(d.getUTCDate() - 1); const vispera = d.toISOString().slice(0, 10); if (vispera >= "2026-12-13") expect(await hayAntes(vispera), "la víspera de la reversión sí existía").toBe(true);
+      expect((await reporteAnticipos(1, CA)).diferencia).toBe("0.00"); }
+  }, 120000);
 });
