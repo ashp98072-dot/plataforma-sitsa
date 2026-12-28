@@ -220,7 +220,7 @@ function Cobros({ slug, entidadId }: { slug: string; entidadId: string }) {
       <span>{lista ? `${lista.totalReal} cobros · página ${page} de ${paginas}` : "Cargando…"}</span>
       <button type="button" className={boton} disabled={page >= paginas} onClick={() => setPage(page + 1)}>Siguiente</button>
     </div>
-    <p className="text-xs text-[var(--muted)]">Los cobros se registran desde la pestaña Documentos. No existe reversión de cobros en la plataforma todavía.</p>
+    <p className="text-xs text-[var(--muted)]">Los cobros se registran desde la pestaña Documentos. La anulación se hace en «Cobros aplicados»: un cobro administrativo se anula con motivo; uno integrado a Tesorería y Contabilidad se anula con su reverso contable. Un cobro conciliado con el banco o con confirmación bancaria activa NO puede anularse: primero debe desconciliarse (el servidor lo rechaza).</p>
   </section>;
 }
 
