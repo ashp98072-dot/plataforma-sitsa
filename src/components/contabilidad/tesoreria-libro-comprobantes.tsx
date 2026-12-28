@@ -15,7 +15,7 @@ export function PanelLibroComprobantes({ base, q, cuentas }: { base: string; q: 
   const [cuenta, setCuenta] = useState(""), [desde, setDesde] = useState(`${hoy.slice(0, 8)}01`), [hasta, setHasta] = useState(hoy), [saldo, setSaldo] = useState("");
   const [libro, setLibro] = useState<Libro | null>(null), [tipotr, setTipotr] = useState<Tipotr | null>(null), [docs, setDocs] = useState<Doc[]>([]);
   const [sel, setSel] = useState<Doc | null>(null), [motivo, setMotivo] = useState(""), [hist, setHist] = useState<Reimp[]>([]);
-  const [error, setError] = useState(""), [ok, setOk] = useState(""), [ocupado, setOcupado] = useState(false);
+  const [error, setError] = useState(""), [ok, setOk] = useState(""), [ocupado, setOcupado] = useState(false), [errReimp, setErrReimp] = useState(""), [sinPermisoReimp, setSinPermisoReimp] = useState<Record<string, boolean>>({});
   const rutaDoc = (d: Doc) => d.tipo === "egreso" ? `${base}/desembolsos/${d.id}` : `${base}/ingresos/${d.id}`;
   const cargarDocs = useCallback(async () => {
     try {
@@ -38,9 +38,13 @@ export function PanelLibroComprobantes({ base, q, cuentas }: { base: string; q: 
     try { await fetch(`${base}/tipotr${q}`, { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ clave, tipotr: valor.trim() || null }) }).then(leer); setOk(`Clasificación de ${clave} guardada.`); await cargarDocs(); } catch (e) { setError((e as Error).message); }
   };
   const reimprimir = async () => {
-    if (!sel) return; setOcupado(true); setError(""); setOk("");
+    if (!sel) return; setOcupado(true); setError(""); setOk(""); setErrReimp("");
     try { const r = await fetch(`${rutaDoc(sel)}/reimpresion${q}`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ motivo }) }).then(leer); setOk(`Reimpresión ${r.reimpresion.secuencia} registrada para ${sel.etiqueta}. No se creó ningún movimiento.`); setMotivo(""); await cargarHist(sel); }
-    catch (e) { setError((e as Error).message); } finally { setOcupado(false); }
+    catch (e) {
+      // UAT-02 P1-6: el mensaje se muestra JUNTO a la acción y, ante 403, el botón queda bloqueado para ese comprobante (el servidor sigue siendo quien decide).
+      if ((e as { status?: number }).status === 403) { setSinPermisoReimp(p => ({ ...p, [`${sel.tipo}`]: true })); setErrReimp(`No tienes permiso para reimprimir este comprobante (${sel.tipo === "ingreso" ? "se requiere edición en Conciliación bancaria" : "se requiere edición en Desembolsos"}). No se registró ninguna reimpresión. Pide el acceso a quien administra los permisos o solicita la reimpresión a otra persona autorizada. Puedes seguir consultando el PDF.`); }
+      else setErrReimp((e as Error).message);
+    } finally { setOcupado(false); }
   };
   const rango = `${q}&cuenta=${cuenta}&desde=${desde}&hasta=${hasta}${saldo ? `&saldoInicial=${encodeURIComponent(saldo)}` : ""}`;
   return <section className="space-y-6" aria-label="Libro de bancos y comprobantes">
@@ -81,12 +85,13 @@ export function PanelLibroComprobantes({ base, q, cuentas }: { base: string; q: 
         <tbody>{docs.length === 0 && <tr><td colSpan={4} className="p-2">No hay comprobantes.</td></tr>}
           {docs.map(d => <tr key={`${d.tipo}-${d.id}`} className="border-t border-[var(--border)]"><td className="p-2">{d.etiqueta}</td><td className="p-2">{d.estado}</td><td className={CLASE_NUM}>{d.moneda} {fmtMonto(d.monto)}</td>
             <td className="flex flex-wrap gap-2 p-2"><a className={CLASE_BOTON} target="_blank" rel="noopener" href={`${rutaDoc(d)}/comprobante${q}&formato=pdf`}>Ver PDF</a>
-              <button className={CLASE_BOTON} aria-label={`Reimprimir ${d.etiqueta}`} onClick={() => { setSel(d); setHist([]); setOk(""); setError(""); cargarHist(d); }}>Reimprimir…</button></td></tr>)}</tbody></table></div>
+              <button className={CLASE_BOTON} aria-label={`Reimprimir ${d.etiqueta}`} onClick={() => { setSel(d); setHist([]); setOk(""); setError(""); setErrReimp(""); cargarHist(d); }}>Reimprimir…</button></td></tr>)}</tbody></table></div>
       {sel && <div className="space-y-2 rounded border border-[var(--border)] p-3 print:hidden" role="group" aria-label={`Reimpresión de ${sel.etiqueta}`}>
         <p className="font-medium">Reimprimir {sel.etiqueta}</p>
         <label className="block">Motivo (obligatorio, mínimo 5 caracteres) <input aria-label="Motivo de la reimpresión" className={`${CLASE_CAMPO} w-full`} value={motivo} maxLength={300} onChange={e => setMotivo(e.target.value)} /></label>
-        <button className={CLASE_BOTON} disabled={ocupado || motivo.trim().length < 5} onClick={reimprimir}>Registrar reimpresión</button>
-        <ol className="list-decimal pl-5 text-sm" aria-label="Historial de reimpresiones">{hist.length === 0 && <li className="list-none">Sin reimpresiones.</li>}{hist.map(h => <li key={h.secuencia}>Reimpresión {h.secuencia} — usuario {h.usuarioId} — {h.en} — {h.motivo}</li>)}</ol>
+        <button className={CLASE_BOTON} disabled={ocupado || motivo.trim().length < 5 || !!sinPermisoReimp[sel.tipo]} onClick={reimprimir}>Registrar reimpresión</button>
+        {errReimp && <p role="alert" data-testid="reimp-error" className="text-sm text-red-500">{errReimp}</p>}
+        <ol className="list-decimal pl-5 text-sm" aria-label="Historial de reimpresiones">{hist.length === 0 && <li className="list-none">Sin reimpresiones.</li>}{hist.map(h => <li key={h.secuencia} data-testid={`reimp-${h.secuencia}`}>Reimpresión {h.secuencia} — usuario {h.usuarioId} — {h.en} — {h.motivo} · <a className="underline" target="_blank" rel="noopener" href={`${rutaDoc(sel)}/comprobante${q}&formato=pdf&reimpresion=${h.secuencia}`}>Abrir reimpresión {h.secuencia} (PDF)</a></li>)}</ol>
       </div>}
     </div>
     <div className="flex flex-wrap gap-3 print:hidden">

@@ -130,7 +130,7 @@ import { desglosarNotaTx, huellaReversoNotaParaAutorizar, listarDesglosesNotaLab
 import { emitirAutorizacionContenidoLab, listarAutorizacionesContenidoLab, revocarAutorizacionContenidoLab } from "@/lib/contabilidad/autorizaciones-contenido-lab";
 import { huellaContenidoAjuste, huellaContenidoReverso } from "@/lib/contabilidad/ajustes-contables-lab";
 import { estadoRolesLab, inventarioRolesOperacionesLab, huellaContenidoRevocacion, huellaContenidoRol, revocarRolControladoLab } from "@/lib/contabilidad/cuentas-rol-control-lab";
-import { calendarioPagosCxp, listarProgramacionesPagos, crearProgramacionPagos, ejecutarLineaProgramacionLab, huellaProgramacionParaAutorizar, transicionarProgramacionPagos } from "@/lib/contabilidad/cxp/programacion-pagos";
+import { bandejaAutorizacionProgramaciones, firmarProgramacionDesdeBandeja, calendarioPagosCxp, listarProgramacionesPagos, crearProgramacionPagos, ejecutarLineaProgramacionLab, huellaProgramacionParaAutorizar, transicionarProgramacionPagos } from "@/lib/contabilidad/cxp/programacion-pagos";
 import { proyeccionFlujoAExcel, proyeccionFlujoLab } from "@/lib/contabilidad/reportes/flujo-efectivo-lab";
 import { historialImportaciones, importarExtractoMapeado, previsualizarExtracto } from "@/lib/tesoreria/importar-extracto-mapeado";
 import ExcelJS from "exceljs";
@@ -3941,6 +3941,30 @@ describe.skipIf(!habilitado)("MIL-CONSOL-01 E: recorridos de negocio sobre el es
     await rech(mover(CA92, p2, "revisar", v2), "TRANSICION_INVALIDA");
     const p2b = await prog(f2, "500.00", "Reprogramación F6-602");   // el rechazo liberó el saldo completo
     await mover(CA, p2b, "cancelar", 1, { motivo: "Duplicada por error" });
+    // 3b. UAT-02 P1-4: bandeja «Pendientes de autorizar» y vínculo automático de la firma (sin copiar ids)
+    {
+      const p4 = await prog(f2, "200.00", "Pago F6-602B");
+      let v4 = (await mover(CA, p4, "solicitar", 1)).version; v4 = (await mover(CA92, p4, "revisar", v4)).version;
+      const bj = async (u: typeof CA) => (await bandejaAutorizacionProgramaciones(1, u)).find(x => x.programacionId === p4);
+      const x94 = (await bj(CA94))!;
+      expect(x94).toMatchObject({ referencia: "Pago F6-602B", preparadoPor: 91, revisadoPor: 92, puedeFirmar: true, puedeAutorizar: false, firmas: [] });
+      expect(x94.lineas).toHaveLength(1); expect(x94.lineas[0]).toMatchObject({ monto: "200.00", moneda: expect.any(String) }); expect(x94.huellaCorta).toMatch(/^[0-9a-f]{12}$/);
+      expect((await bj(CA))!.puedeFirmar).toBe(false); expect((await bj(CA92))!.puedeFirmar).toBe(false);   // preparador y revisor no firman
+      await rech(firmarProgramacionDesdeBandeja(1, CA, p4), "AUTORIZADOR_NO_INDEPENDIENTE");
+      await rech(firmarProgramacionDesdeBandeja(1, CA92, p4), "AUTORIZADOR_NO_INDEPENDIENTE");
+      await rech(mover(CA92, p4, "autorizar", v4, { vincularAutorizacion: true }), "AUTORIZACION_REQUERIDA");   // aún no hay firma independiente
+      const fir = await firmarProgramacionDesdeBandeja(1, CA94, p4);
+      expect((await firmarProgramacionDesdeBandeja(1, CA94, p4))).toMatchObject({ autorizacionId: fir.autorizacionId, repetida: true });
+      expect((await bj(CA92))).toMatchObject({ puedeAutorizar: true, firmas: [{ autorizacionId: fir.autorizacionId, autorizadoPor: 94, esMia: false }] });
+      await rech(mover(CA94, p4, "autorizar", v4, { vincularAutorizacion: true }), "AUTORIZACION_REQUERIDA");   // quien firmó no ejecuta la transición con su propia firma
+      await rech(mover(CA, p4, "autorizar", v4, { vincularAutorizacion: true }), "AUTORIZADOR_IGUAL_A_CREADOR");
+      v4 = (await mover(CA92, p4, "autorizar", v4, { vincularAutorizacion: true })).version;
+      expect(await estadoDe(p4)).toMatchObject({ estado: "AUTORIZADA", autorizado_por: 94, revisado_por: 92 });
+      expect((await b.pool.query<RowDataPacket[]>("SELECT estado, consumido_por FROM cont_autorizaciones_contenido_lab WHERE id=?", [fir.autorizacionId]))[0][0]).toMatchObject({ estado: "CONSUMIDA", consumido_por: 92 });
+      expect(await bj(CA94)).toBeUndefined();   // sale de la bandeja
+      await mover(CA94, p4, "revocar", v4, { motivo: "Cierre de la prueba de bandeja" });
+      expect(await dom()).toEqual(antes);
+    }
     // 4. revocación de una programación autorizada antes de ejecutarse; ya no puede ejecutarse ni autorizarse de nuevo
     const p3 = await prog(f3, "250.00", "Pago F6-603");
     let v3 = (await mover(CA, p3, "solicitar", 1)).version; v3 = (await mover(CA92, p3, "revisar", v3)).version;
@@ -4005,7 +4029,10 @@ describe.skipIf(!habilitado)("MIL-CONSOL-01 E: recorridos de negocio sobre el es
     // 7. insumos para el recorrido del NAVEGADOR (dos obligaciones contabilizadas y un desembolso emitido de Tesorería; el navegador crea, autoriza y ejecuta)
     const fN1 = await mkFactura("611", "357.14", "42.86"), fN2 = await mkFactura("612", "267.86", "32.14"), dN = await desembolsoEmitido("400.00", "TRF-F6-NAV");
     const arch = process.env.CONS_INSUMOS_ARCHIVO; const fs = await import("node:fs");
-    if (arch) { const ins = JSON.parse(fs.readFileSync(arch, "utf8")); ins.f06 = { facturaIds: [fN1, fN2], desembolsoId: dN.id, montos: ["400.00", "300.00"] }; fs.writeFileSync(arch, JSON.stringify(ins, null, 2)); }
+    // UAT-02: equivalente sintético y reproducible de HOM-CXP-01 (factura C07B-1 de Q100.00, proveedor registrado, GTQ, obligación contabilizada) para el ciclo completo desde la pantalla
+    const fCiclo = await registrarFactura(1, 10, actor, { proveedorId: 5, serie: "C07B", numero: "1", fechaDocumento: "2026-12-14", fechaVencimiento: "2027-01-14", baseNeto: "89.29", ivaMonto: "10.71" });
+    await registrarMonedaFacturaCxpLab(1, 10, actor, fCiclo.factura.id, "GTQ"); await contabilizarObligacionCxp(1, CA, { facturaId: fCiclo.factura.id, sinRecepcion: true });
+    if (arch) { const ins = JSON.parse(fs.readFileSync(arch, "utf8")); ins.f06 = { facturaIds: [fN1, fN2], desembolsoId: dN.id, montos: ["400.00", "300.00"] }; ins.f06ciclo = { facturaId: fCiclo.factura.id, proveedorId: 5, documento: "C07B-1", monto: "100.00" }; fs.writeFileSync(arch, JSON.stringify(ins, null, 2)); }
   }, 240000);
 
   it("A10/D13 (MIL-CONSOL-13 P0-C): reglas fiscales SINTÉTICAS versionadas por entidad — autorización independiente, vigencias, bloqueo si falta una regla obligatoria, versión aplicada a compras y ventas con trazabilidad, revocación y aislamiento", async () => {

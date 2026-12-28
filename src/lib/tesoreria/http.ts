@@ -181,13 +181,16 @@ export const controlCorrelativosHttp = (req: Request, slug: string) => proteger(
 export const reimprimirComprobanteHttp = (req: Request, slug: string, id: string) => proteger(req, slug, "tes_desembolsos", "editar", async c => {
   const { reimpresion, comprobante } = await reimprimirComprobante(amb(c), c.actor, entero(id, "Desembolso"), await cuerpo(req));
   if (c.sp.get("formato") !== "pdf") return json({ reimpresion, comprobante }, 201);
-  return new NextResponse(new Uint8Array(await reimpresionPdf(comprobante, reimpresion)), { status: 201, headers: { ...NO_STORE, "Content-Type": "application/pdf", "Content-Disposition": `inline; filename="reimpresion-${reimpresion.secuencia}-${reimpresion.numeroVoucher}.pdf"` } });
+  return new NextResponse(new Uint8Array(await reimpresionPdf(comprobante, reimpresion, await listarReimpresiones(amb(c), entero(id, "Desembolso")))), { status: 201, headers: { ...NO_STORE, "Content-Type": "application/pdf", "Content-Disposition": `inline; filename="reimpresion-${reimpresion.secuencia}-${reimpresion.numeroVoucher}.pdf"` } });
 });
 export const listarReimpresionesHttp = (req: Request, slug: string, id: string) => proteger(req, slug, "tes_desembolsos", "ver", async c => json({ reimpresiones: await listarReimpresiones(amb(c), entero(id, "Desembolso")) }));
 export const comprobanteEgresoHttp = (req: Request, slug: string, id: string) => proteger(req, slug, "tes_desembolsos", "ver", async c => {
   const comp = await comprobanteEgreso(amb(c), entero(id, "Desembolso"));
   if (c.sp.get("formato") !== "pdf") return json({ comprobante: comp });
-  return new NextResponse(new Uint8Array(await comprobanteEgresoPdf(comp)), { headers: { ...NO_STORE, "Content-Type": "application/pdf", "Content-Disposition": `inline; filename="comprobante-${comp.desembolso.numeroVoucher ?? comp.desembolso.id}.pdf"` } });
+  const lista = await listarReimpresiones(amb(c), entero(id, "Desembolso")), n = c.sp.get("reimpresion");
+  const sello = n == null ? undefined : lista.find(r => r.secuencia === Number(n));
+  if (n != null && !sello) return json({ error: "Reimpresión no encontrada para este comprobante." }, 404);
+  return new NextResponse(new Uint8Array(await comprobanteEgresoPdf(comp, sello, lista)), { headers: { ...NO_STORE, "Content-Type": "application/pdf", "Content-Disposition": `inline; filename="${sello ? `reimpresion-${sello.secuencia}-` : "comprobante-"}${comp.desembolso.numeroVoucher ?? comp.desembolso.id}.pdf"` } });
 });
 
 // ── Libro de bancos neutral, TIPOTR configurable, cheques anulados y comprobante de ingreso (MIL-ACEL-17 C, laboratorio) ──
@@ -212,12 +215,15 @@ export const chequesAnuladosHttp = (req: Request, slug: string) => proteger(req,
 export const comprobanteIngresoHttp = (req: Request, slug: string, id: string) => proteger(req, slug, "tes_conciliacion", "ver", async c => {
   const comp = await comprobanteIngreso(amb(c), entero(id, "Ingreso"));
   if (c.sp.get("formato") !== "pdf") return json({ comprobante: comp });
-  return new NextResponse(new Uint8Array(await comprobanteIngresoPdf(comp)), { headers: { ...NO_STORE, "Content-Type": "application/pdf", "Content-Disposition": `inline; filename="comprobante-${comp.ingreso.numero}.pdf"` } });
+  const lista = await listarReimpresionesIngreso(amb(c), entero(id, "Ingreso")), n = c.sp.get("reimpresion");
+  const sello = n == null ? undefined : lista.find(r => r.secuencia === Number(n));
+  if (n != null && !sello) return json({ error: "Reimpresión no encontrada para este comprobante." }, 404);
+  return new NextResponse(new Uint8Array(await comprobanteIngresoPdf(comp, sello, lista)), { headers: { ...NO_STORE, "Content-Type": "application/pdf", "Content-Disposition": `inline; filename="${sello ? `reimpresion-${sello.secuencia}-` : "comprobante-"}${comp.ingreso.numero}.pdf"` } });
 });
 export const reimprimirComprobanteIngresoHttp = (req: Request, slug: string, id: string) => proteger(req, slug, "tes_conciliacion", "editar", async c => {
   const { reimpresion, comprobante } = await reimprimirComprobanteIngreso(amb(c), c.actor, entero(id, "Ingreso"), await cuerpo(req));
   if (c.sp.get("formato") !== "pdf") return json({ reimpresion, comprobante }, 201);
-  return new NextResponse(new Uint8Array(await comprobanteIngresoPdf(comprobante, reimpresion)), { status: 201, headers: { ...NO_STORE, "Content-Type": "application/pdf", "Content-Disposition": `inline; filename="reimpresion-${reimpresion.secuencia}-${comprobante.ingreso.numero}.pdf"` } });
+  return new NextResponse(new Uint8Array(await comprobanteIngresoPdf(comprobante, reimpresion, await listarReimpresionesIngreso(amb(c), entero(id, "Ingreso")))), { status: 201, headers: { ...NO_STORE, "Content-Type": "application/pdf", "Content-Disposition": `inline; filename="reimpresion-${reimpresion.secuencia}-${comprobante.ingreso.numero}.pdf"` } });
 });
 export const listarReimpresionesIngresoHttp = (req: Request, slug: string, id: string) => proteger(req, slug, "tes_conciliacion", "ver", async c => json({ reimpresiones: await listarReimpresionesIngreso(amb(c), entero(id, "Ingreso")) }));
 

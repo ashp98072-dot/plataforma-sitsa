@@ -50,7 +50,7 @@ async function esperarResultado(pg, txt) {
   }
   return 'tiempo';
 }
-const GRUPO_DE = { 'CIERRE-11 cierre acreditable': 'cierre11', 'CIERRE-11 canecas': 'cierre11', 'O07 vigencias fiscales': 'consol11', 'Proveedores vs Mayor': 'cxp', 'Compras y ventas': 'cxp', 'C06 devoluciones de compra': 'cxp', 'F06 solicitudes de pago': 'cxp', 'A10/D13 reglas fiscales': 'consol11', 'O05 constancias de retención': 'consol11', 'D24 envío de documentos': 'consol11', 'D04 facturación recurrente': 'consol11', 'J01/J05/J04 caja chica': 'consol11', 'B05 partidas recurrentes': 'consol11', 'A14/R03 diagnóstico de segregación': 'consol11', 'P0-C políticas de autorización': 'consol11', 'C02 órdenes de compra': 'consol11', 'P0-B notas bajo regla fiscal': 'facturacion', 'E11 cheque recibido a cobro': 'facturacion', 'N05 estados entre entidades': 'consol11', 'Bancos vs Mayor': 'tesoreria', 'E13 cuotas': 'facturacion', 'E08 compensaciones': 'facturacion', 'E04 crédito': 'facturacion', 'D05 contado y crédito': 'consol11', 'D01 facturación manual': 'consol11', 'CIERRE-02 pantallas': 'consol11', 'G01/B14 permisos y ajustes': 'consol11', 'A09/B14/I03 pantallas': 'consol11', 'G14 flujo de efectivo': 'consol11', 'D11/D12 reconciliación y numeración': 'consol11', 'G11 importación de extractos': 'consol11' };
+const GRUPO_DE = { 'CIERRE-11 cierre acreditable': 'cierre11', 'CIERRE-11 canecas': 'cierre11', 'O07 vigencias fiscales': 'consol11', 'Proveedores vs Mayor': 'cxp', 'Compras y ventas': 'cxp', 'C06 devoluciones de compra': 'cxp', 'F06 solicitudes de pago': 'cxp', 'UAT-02 ciclo programación a CxP': 'cxp', 'A10/D13 reglas fiscales': 'consol11', 'O05 constancias de retención': 'consol11', 'D24 envío de documentos': 'consol11', 'D04 facturación recurrente': 'consol11', 'J01/J05/J04 caja chica': 'consol11', 'B05 partidas recurrentes': 'consol11', 'A14/R03 diagnóstico de segregación': 'consol11', 'P0-C políticas de autorización': 'consol11', 'C02 órdenes de compra': 'consol11', 'P0-B notas bajo regla fiscal': 'facturacion', 'E11 cheque recibido a cobro': 'facturacion', 'N05 estados entre entidades': 'consol11', 'Bancos vs Mayor': 'tesoreria', 'E13 cuotas': 'facturacion', 'E08 compensaciones': 'facturacion', 'E04 crédito': 'facturacion', 'D05 contado y crédito': 'consol11', 'D01 facturación manual': 'consol11', 'CIERRE-02 pantallas': 'consol11', 'G01/B14 permisos y ajustes': 'consol11', 'A09/B14/I03 pantallas': 'consol11', 'G14 flujo de efectivo': 'consol11', 'D11/D12 reconciliación y numeración': 'consol11', 'G11 importación de extractos': 'consol11' };
 let next, browser, page, nextLog = '', verificadorHom;
 
 try {
@@ -1551,13 +1551,18 @@ try {
     check('F06: 92 revisó (REVISADA, revisado_por 92)', (await fila(p1)).estado === 'REVISADA' && (await fila(p1)).revisado_por === 92);
     const sinAut = await trans(ctxA, p1, 'autorizar'); const sinAut92 = await trans(c92, p1, 'autorizar');
     check('F06: autorizar por API sin autorización de contenido se rechaza (4xx) y no cambia el estado', sinAut.status >= 400 && sinAut.status < 500 && sinAut92.status >= 400 && sinAut92.status < 500 && (await fila(p1)).estado === 'REVISADA', { a: sinAut.status, b: sinAut92.status });
-    // 94 emite la autorización ligada al contenido desde su sesión
-    await abrirOp(p94, 'Autorizaciones'); await p94.getByTestId('aut-operacion').selectOption('F06_PAGO_AUTORIZAR'); await p94.getByTestId('aut-contenido').fill(JSON.stringify({ programacionId: p1 })); await p94.getByTestId('aut-emitir').click();
-    const aut1 = Number(/#(\d+)/.exec(await p94.getByRole('status').filter({ hasText: /Autorización #\d+ emitida/ }).first().textContent({ timeout: 60000 }))[1]);
+    // UAT-02 P1-4: 94 firma desde la BANDEJA «Pendientes de autorizar» (contenido legible, sin JSON ni ids); quien prepara (91) y quien revisa (92) no pueden firmar
+    await abrirOp(page, 'Programación de pagos');
+    check('F06/UAT-02: la bandeja muestra el contenido legible y a 91 (preparador) sin botón de firma', await page.getByTestId(`bj-fila-${p1}`).isVisible() && await page.getByTestId(`bj-sin-permiso-${p1}`).isVisible() && await page.getByTestId(`bj-firmar-${p1}`).count() === 0 && /proveedor|F1|Q|GTQ/.test(await page.getByTestId(`bj-fila-${p1}`).textContent()));
+    await abrirOp(p92, 'Programación de pagos'); await p92.getByTestId(`bj-fila-${p1}`).waitFor({ timeout: 60000 });
+    check('F06/UAT-02: 92 (revisor) tampoco puede firmar desde la bandeja', await p92.getByTestId(`bj-firmar-${p1}`).count() === 0 && await p92.getByTestId(`bj-sin-permiso-${p1}`).isVisible());
+    await abrirOp(p94, 'Programación de pagos'); await p94.getByTestId(`bj-firmar-${p1}`).click(); await p94.getByRole('status').filter({ hasText: /Firma registrada/ }).first().waitFor({ timeout: 60000 });
+    const aut1 = Number((await qd("SELECT id FROM cont_autorizaciones_contenido_lab WHERE operacion='F06_PAGO_AUTORIZAR' AND autorizado_por=94 AND estado='VIGENTE' ORDER BY id DESC LIMIT 1"))[0].id);
+    check('F06/UAT-02: la firma de 94 quedó ligada a la programación sin copiar ids ni JSON', aut1 > 0 && await p94.getByTestId(`bj-firmada-${p1}`).isVisible());
     const prop = await trans(c94, p1, 'autorizar', { autorizacionId: aut1 });
     check('F06: quien emitió la autorización no puede consumirla (4xx)', prop.status >= 400 && prop.status < 500 && (await fila(p1)).estado === 'REVISADA', { st: prop.status, json: prop.json });
     check('F06: solicitud, revisión y autorización no crearon asientos, pagos ni movimiento del pasivo', await cnt('cont_asientos') === as0 && await pagos() === pg0 && await saldo('2101') === prov0);
-    await p92.getByTestId('pg-autorizacion').fill(String(aut1)); await p92.getByTestId(`pg-autorizar-${p1}`).click(); await estadoDe(p92, 'autorizar');
+    await p92.getByTestId(`pg-autorizar-${p1}`).click(); check('F06/UAT-02: autorizar pide confirmación en pantalla (sin cuadro del navegador)', await p92.getByTestId('pg-confirmar-caja').isVisible() && (await fila(p1)).estado === 'REVISADA'); await p92.getByTestId('pg-confirmar').click(); await estadoDe(p92, 'autorizar');
     const f1 = await fila(p1);
     check('F06: 92 consume la autorización de 94 → AUTORIZADA (autorizado_por 94, revisado_por 92)', f1.estado === 'AUTORIZADA' && f1.autorizado_por === 94 && f1.revisado_por === 92, f1);
     const reuso = await trans(c92, p1, 'autorizar', { autorizacionId: aut1 });
@@ -1565,7 +1570,7 @@ try {
     check('F06: autorizada, todavía NO hay pago ni asiento (la ejecución es de Tesorería)', await cnt('cont_asientos') === as0 && await pagos() === pg0);
     // ejecución por Tesorería con el desembolso emitido, desde la pantalla de 91
     await page.reload({ waitUntil: 'domcontentloaded', timeout: T }).catch(() => {}); await page.getByLabel('Entidad fiscal').selectOption(String(E)); await page.getByRole('tab', { name: 'Programación de pagos' }).click();
-    await page.getByTestId('pg-ej-prog').fill(String(p1)); await page.getByTestId('pg-ej-fact').fill(String(F1)); await page.getByTestId('pg-ej-des').fill(String(DES)); await page.getByTestId('pg-ejecutar').click(); await estadoDe(page, 'Línea ejecutada');
+    await page.getByTestId('pg-avanzado').locator('summary').click(); await page.getByTestId('pg-ej-prog').fill(String(p1)); await page.getByTestId('pg-ej-fact').fill(String(F1)); await page.getByTestId('pg-ej-des').fill(String(DES)); await page.getByTestId('pg-ejecutar').click(); await estadoDe(page, 'Línea ejecutada');
     check('F06: la ejecución creó UN pago de Tesorería y la programación quedó EJECUTADA', await pagos() === pg0 + 1 && (await fila(p1)).estado === 'EJECUTADA', { pagos: await pagos(), pg0 });
     const dup = await http(ctxA, 'POST', `${PG}/ejecutar-linea?entidad=${E}`, { programacionId: p1, facturaId: F1, desembolsoId: DES });
     check('F06: ejecutar de nuevo no duplica el pago (4xx, un solo pago con la clave determinista)', dup.status >= 400 && dup.status < 500 && await pagos() === pg0 + 1 && Number((await qd('SELECT COUNT(*) n FROM cxp_pagos WHERE clave_idempotencia=?', [`f06-1-${E}-${p1}-${F1}`]))[0].n) === 1, { st: dup.status });
@@ -1585,6 +1590,67 @@ try {
     const otra = await http(ctxB, 'GET', `/api/empresas/qb/contabilidad/operaciones/cxp/programaciones?entidad=${E}`);
     check('F06: otra empresa no ve las solicitudes de pago (denegada o lista vacía)', [403, 404].includes(otra.status) || (otra.status === 200 && (otra.json?.programaciones ?? []).length === 0), { st: otra.status });
     await foto('f06-final');
+  }));
+
+  // UAT-02 P0-2/P1-4: ciclo COMPLETO desde la pantalla, equivalente sintético y reproducible de HOM-CXP-01 (programación → bandeja de firma → autorización →
+  // desembolso preparado desde la línea con proveedor registrado → Tesorería (solicitar/autorizar por otra persona/emitir) → aplicar a CxP → reverso → conciliación contra el Mayor).
+  if (insumos.f06ciclo) await enSeccion('UAT-02 ciclo programación a CxP', () => con92Edicion(async () => {
+    const { facturaId: FC, proveedorId: PV, documento: DOC } = insumos.f06ciclo, PG = '/api/empresas/qa/contabilidad/operaciones/cxp/programacion';
+    for (const [u, m, c, e] of [[91, 'tes_desembolsos', 1, 1], [94, 'tes_desembolsos', 0, 1], [91, 'cxp_pagos', 1, 1]]) await qd("INSERT INTO usuario_modulo (usuario_id, empresa_id, modulo, puede_ver, puede_crear, puede_editar, puede_eliminar) SELECT ?, NULL, ?, 1, ?, ?, 0 FROM DUAL WHERE NOT EXISTS (SELECT 1 FROM usuario_modulo WHERE usuario_id=? AND modulo=?)", [u, m, c, e, u, m]);
+    const mk = async u => { const c = await browser.newContext({ viewport: { width: 1440, height: 1000 } }); await c.addCookies([{ name: 'sitsa_session', value: await token(u, `u${u}`, 1, 'qa'), url: BASE }]); return c; };
+    const c92 = await mk(92), c94 = await mk(94); const p92 = await c92.newPage(), p94 = await c94.newPage();
+    const cnt = async (t, w = 'entidad_id=10') => Number((await qd(`SELECT COUNT(*) n FROM ${t} WHERE ${w}`))[0].n);
+    const abrirOp = async (pg, tab) => { await asegurar('/e/qa/contabilidad/operaciones'); await pg.goto(`${BASE}/e/qa/contabilidad/operaciones`, { waitUntil: 'domcontentloaded', timeout: T }); await pg.getByLabel('Entidad fiscal').selectOption(String(E)); await pg.getByRole('tab', { name: tab }).click({ timeout: 30000 }); };
+    const abrirTes = async (pg) => { await pg.goto(`${BASE}/e/qa/contabilidad/tesoreria`, { waitUntil: 'domcontentloaded', timeout: T }); await pg.getByLabel('Entidad contable').selectOption(String(E)); await pg.getByRole('tab', { name: 'Desembolsos' }).click({ timeout: 30000 }); };
+    const ok = async (pg, rx) => pg.getByRole('status').filter({ hasText: rx }).first().waitFor({ timeout: 60000 });
+    const as0 = await cnt('cont_asientos'), prov0 = await saldo('2101'), pg0 = await cnt('cxp_pagos', "estado<>'REVERSADO'"), des0 = await cnt('tes_desembolsos');
+    // 1) 91 crea la programación eligiendo la factura de una lista (sin escribir ids)
+    await abrirOp(page, 'Programación de pagos');
+    await page.getByLabel('Referencia de la programación').fill('HOM-CXP-01 equivalente'); await page.getByLabel('Documento 1 (factura)').selectOption(String(FC)); await page.getByLabel('Monto a programar 1').fill('100.00');
+    await page.getByRole('button', { name: 'Crear programación' }).click(); await ok(page, /creada|borrador/i);
+    const P = Number((await qd("SELECT id FROM cxp_programacion_lab WHERE empresa_id=1 AND entidad_id=? AND referencia='HOM-CXP-01 equivalente' ORDER BY id DESC LIMIT 1", [E]))[0].id);
+    const filaP = async () => (await qd('SELECT estado FROM cxp_programacion_lab WHERE id=?', [P]))[0].estado;
+    check('UAT-02 ciclo: la programación se crea en BORRADOR desde un selector de facturas (sin escribir ids)', P > 0 && await filaP() === 'BORRADOR');
+    await page.getByTestId(`pg-solicitar-${P}`).click(); await ok(page, /solicitar/);
+    await abrirOp(p92, 'Programación de pagos'); await p92.getByTestId(`pg-revisar-${P}`).click(); await ok(p92, /revisar/);
+    await abrirOp(p94, 'Programación de pagos'); await p94.getByTestId(`bj-firmar-${P}`).click(); await ok(p94, /Firma registrada/);
+    await p92.reload({ waitUntil: 'domcontentloaded', timeout: T }); await p92.getByLabel('Entidad fiscal').selectOption(String(E)); await p92.getByRole('tab', { name: 'Programación de pagos' }).click();
+    await p92.getByTestId(`pg-autorizar-${P}`).click(); await p92.getByTestId('pg-confirmar').click(); await ok(p92, /autorizar/);
+    check('UAT-02 ciclo: autorizada con firma independiente vinculada automáticamente (sin ids ni JSON)', await filaP() === 'AUTORIZADA');
+    // 2) 91 prepara el desembolso DESDE la línea: proveedor, moneda e importe salen de la programación
+    await page.reload({ waitUntil: 'domcontentloaded', timeout: T }); await page.getByLabel('Entidad fiscal').selectOption(String(E)); await page.getByRole('tab', { name: 'Programación de pagos' }).click();
+    const lin = page.getByTestId(`pg-linea-${P}-${FC}`); await lin.waitFor({ timeout: 60000 });
+    await lin.getByLabel(/Cuenta bancaria para/).selectOption({ index: 1 }); await page.getByTestId(`pg-preparar-${P}-${FC}`).click(); await ok(page, /Desembolso preparado/);
+    const D = (await qd("SELECT id, beneficiario_tipo, beneficiario_ref, moneda, CAST(monto AS CHAR) monto, estado FROM tes_desembolsos WHERE clave_idempotencia LIKE ? AND estado<>'ANULADO' ORDER BY id DESC LIMIT 1", [`prog-1-${E}-${P}-${FC}-%`]))[0];
+    check('UAT-02 ciclo: el desembolso nace BORRADOR con beneficiario PROVEEDOR (id registrado), GTQ y Q100.00, sin teclear proveedor', D && D.estado === 'BORRADOR' && D.beneficiario_tipo === 'PROVEEDOR' && Number(D.beneficiario_ref) === PV && D.moneda === 'GTQ' && D.monto === '100.00', D);
+    check('UAT-02 ciclo: preparar no creó pagos ni asientos; un solo desembolso', await cnt('cxp_pagos', "estado<>'REVERSADO'") === pg0 && await cnt('cont_asientos') === as0 && await cnt('tes_desembolsos') === des0 + 1);
+    await foto('uat02-ciclo-desembolso-preparado');
+    // 3) Tesorería: 91 solicita, 94 (otra persona) autoriza, 91 emite
+    await abrirTes(page); await page.getByRole('button', { name: `Solicitar ${D.id}`, exact: true }).click(); await ok(page, /solicitado/);
+    await abrirTes(p94); await p94.getByRole('button', { name: `Autorizar ${D.id}`, exact: true }).click(); await ok(p94, /autorizado/);
+    await abrirTes(page); await page.getByLabel('Referencia de transferencia').fill('TRF-UAT02-01'); await page.getByRole('button', { name: `Emitir transferencia ${D.id}`, exact: true }).click(); await ok(page, /emitida/);
+    check('UAT-02 ciclo: el desembolso quedó EMITIDO por el flujo de Tesorería (solicitó 91, autorizó otra persona)', (await qd('SELECT estado FROM tes_desembolsos WHERE id=?', [D.id]))[0].estado === 'EMITIDO');
+    // 4) aplicar el pago a CxP desde la línea
+    await abrirOp(page, 'Programación de pagos'); await page.getByTestId(`pg-aplicar-${P}-${FC}`).click(); await ok(page, /Pago de CxP aplicado/);
+    const pagoOk = await qd("SELECT p.id, CAST(p.monto_total AS CHAR) m FROM cxp_pagos p JOIN cxp_programacion_linea_lab l ON l.pago_id=p.id WHERE l.programacion_id=? AND p.estado<>'REVERSADO'", [P]);
+    check('UAT-02 ciclo: UN pago de CxP por Q100.00 ligado a la línea; programación EJECUTADA', pagoOk.length === 1 && pagoOk[0].m === '100.00' && await cnt('cxp_pagos', "estado<>'REVERSADO'") === pg0 + 1 && await filaP() === 'EJECUTADA');
+    const dupAplicar = await http(ctxA, 'POST', `${PG}/ejecutar-linea?entidad=${E}`, { programacionId: P, facturaId: FC, desembolsoId: D.id });
+    check('UAT-02 ciclo: aplicar otra vez no duplica pago (4xx)', dupAplicar.status >= 400 && dupAplicar.status < 500 && await cnt('cxp_pagos', "estado<>'REVERSADO'") === pg0 + 1, { st: dupAplicar.status });
+    const dupPrep = await http(ctxA, 'POST', `/api/empresas/qa/contabilidad/tesoreria/desembolsos/desde-programacion?entidad=${E}`, { programacionId: P, facturaId: FC, cuentaBancariaId: Number((await qd('SELECT cuenta_bancaria_id c FROM tes_desembolsos WHERE id=?', [D.id]))[0].c), instrumento: 'TRANSFERENCIA' });
+    check('UAT-02 ciclo: la línea ya pagada no admite otro desembolso (4xx)', dupPrep.status >= 400 && dupPrep.status < 500 && await cnt('tes_desembolsos') === des0 + 1, { st: dupPrep.status });
+    const prov1 = await saldo('2101');
+    check('UAT-02 ciclo: el asiento del desembolso movió el pasivo Proveedores exactamente Q100.00 (conciliación pagos ↔ Mayor)', Math.abs((prov0 - prov1) - 100) < 0.005, { prov0, prov1 });
+    // el historial de pagos y la programación identifican la MONEDA
+    await page.goto(`${BASE}/e/qa/contabilidad/cxp`, { waitUntil: 'domcontentloaded', timeout: T }); await page.getByLabel('Entidad').selectOption(String(E)); await page.getByRole('button', { name: 'Pagos', exact: true }).click({ timeout: 30000 }).catch(() => {});
+    const txtPago = await page.getByTestId(`pago-moneda-${pagoOk[0].id}`).textContent({ timeout: 30000 }).catch(() => '');
+    check('UAT-02 monedas: el historial de pagos de CxP muestra GTQ (no «SIN MONEDA») para un pago con moneda registrada', /GTQ/.test(txtPago) && !/SIN MONEDA/.test(txtPago), { txtPago });
+    await foto('uat02-ciclo-pago-aplicado');
+    // 5) reverso: anular el desembolso reversa el pago de CxP y el asiento; sin movimientos adicionales
+    await abrirTes(page); await page.getByLabel('Motivo del desembolso').fill('Prueba UAT-02: reverso del ciclo'); await page.getByRole('button', { name: `Anular desembolso ${D.id}`, exact: true }).click(); await ok(page, /anulado/);
+    const prov2 = await saldo('2101');
+    check('UAT-02 ciclo: el reverso deja el pago REVERSADO, el desembolso ANULADO y el pasivo Proveedores como al inicio', (await qd('SELECT estado FROM tes_desembolsos WHERE id=?', [D.id]))[0].estado === 'ANULADO' && await cnt('cxp_pagos', "estado<>'REVERSADO'") === pg0 && Math.abs(prov2 - prov0) < 0.005, { prov0, prov2 });
+    check('UAT-02 ciclo: el historial conserva desembolso y pago (nada se borra)', await cnt('tes_desembolsos') === des0 + 1 && Number((await qd('SELECT COUNT(*) n FROM cxp_pagos WHERE id=?', [pagoOk[0].id]))[0].n) === 1);
+    await foto('uat02-ciclo-reversado');
   }));
   // A10/D13 (MIL-CONSOL-13 P0-C): reglas fiscales SINTÉTICAS versionadas; autorización independiente; permiso de B1 revocado tras abrir la pantalla; bloqueo sin regla; versión aplicada a la compra
   if (insumos) await enSeccion('A10/D13 reglas fiscales', () => con92Edicion(async () => {

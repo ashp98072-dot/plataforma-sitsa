@@ -69,7 +69,7 @@ export async function listarReimpresionesIngreso(a: AmbitoTes, ingresoId: number
   return rows.map(fila);
 }
 
-export function comprobanteIngresoPdf(c: ComprobanteIngreso, sello?: ReimpresionIngreso): Promise<Buffer> {
+export function comprobanteIngresoPdf(c: ComprobanteIngreso, sello?: ReimpresionIngreso, reimpresiones: readonly ReimpresionIngreso[] = []): Promise<Buffer> {
   return new Promise((resolve, reject) => {
     const i = c.ingreso, doc = new PDFDocument({ size: "LETTER", margin: 48, info: { Title: `${sello ? `REIMPRESIÓN ${sello.secuencia} del comprobante` : "Comprobante de ingreso"} ${i.numero} (formato sintético)`, Producer: "Plataforma SITSA — laboratorio" }, compress: false });
     const parts: Buffer[] = [];
@@ -89,6 +89,9 @@ export function comprobanteIngresoPdf(c: ComprobanteIngreso, sello?: Reimpresion
     doc.text(c.contabilidad ? `  Evento ${c.contabilidad.eventoId}${c.contabilidad.asientoId != null ? `, asiento ${c.contabilidad.asientoId}` : ""}${c.contabilidad.revertido ? " (REVERTIDO)" : ""}` : "  Sin contabilización de este ingreso.");
     doc.moveDown().text("Historial:");
     for (const h of c.historial) doc.fontSize(8).text(`  ${h.en} — ${h.accion} (usuario ${h.usuarioId})${h.motivo ? ` — ${h.motivo}` : ""}`);
+    // UAT-02 P1-7: el comprobante consultado identifica TODAS las reimpresiones registradas (secuencia, usuario, fecha y motivo); no son movimientos financieros.
+    doc.moveDown().fontSize(10).text(`Reimpresiones registradas: ${reimpresiones.length}${reimpresiones.length ? " (no crean movimientos financieros)" : ""}`);
+    for (const r of reimpresiones) doc.fontSize(8).text(`  Reimpresión ${r.secuencia} — usuario ${r.usuarioId} — ${r.en} — ${r.motivo}`);
     doc.end();
   });
 }

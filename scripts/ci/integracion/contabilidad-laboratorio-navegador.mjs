@@ -609,10 +609,10 @@ try {
   check('el calendario no inventa vencimientos: sin fecha registrada se muestra «Sin vencimiento registrado»', (await page.getByRole('cell', { name: 'Sin vencimiento registrado' }).count()) >= 1);
   const antesProg = await snapProg();
   await page.getByLabel('Referencia de la programación').fill('Semana QA');
-  await page.getByLabel('Documento 1 (id de factura)').fill(String(fB1)); await page.getByLabel('Monto a programar 1').fill('300.00');
+  await page.getByLabel('Documento 1 (factura)').selectOption(String(fB1)); await page.getByLabel('Monto a programar 1').fill('300.00');
   await page.getByRole('button', { name: 'Crear programación' }).click(); await estado(/Programación creada/);
   check('programación BORRADOR creada sin movimientos bancarios, desembolsos, eventos ni asientos', (await snapProg()) === antesProg && (await n1("SELECT COUNT(*) n FROM cxp_programacion_lab WHERE estado='BORRADOR'")) === 1);
-  await page.getByLabel('Documento 1 (id de factura)').fill(String(fB1)); await page.getByLabel('Monto a programar 1').fill('1.00');
+  await page.getByLabel('Documento 1 (factura)').selectOption(String(fB1)); await page.getByLabel('Monto a programar 1').fill('1.00');
   await page.getByRole('button', { name: 'Crear programación' }).click(); await alerta(/solo tiene|sin programar/i);
   check('doble programación del mismo saldo: rechazada (PROGRAMACION_EXCEDE_SALDO) sin efectos', (await n1('SELECT COUNT(*) n FROM cxp_programacion_lab')) === 1);
   await page.getByRole('button', { name: 'solicitar programación Semana QA' }).click(); await estado(/solicitar/);

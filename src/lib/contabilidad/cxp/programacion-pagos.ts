@@ -15,7 +15,7 @@ import { autorizarFiscalB1Tx } from "@/lib/contabilidad/autorizacion-fiscal-b1";
 import { conTx, exigirGestionTx } from "@/lib/contabilidad/estados/estados";
 import { ErrorOperaciones } from "@/lib/contabilidad/operaciones/operaciones";
 import { exigirPoliticaTx } from "@/lib/contabilidad/politicas-autorizacion-lab";
-import { consumirAutorizacionTx, huellaContenido } from "@/lib/contabilidad/autorizaciones-contenido-lab";
+import { consumirAutorizacionTx, emitirAutorizacionContenidoLab, huellaContenido } from "@/lib/contabilidad/autorizaciones-contenido-lab";
 import { pagarFacturasConDesembolsoCxp } from "./pago-tesoreria";
 import { obligacionDeFacturaTx } from "@/lib/contabilidad/operaciones/vinculos-compra";
 import { esLaboratorioTx } from "@/lib/contabilidad/motor";
@@ -116,7 +116,8 @@ export async function huellaProgramacionParaAutorizar(empresaId: number, ambito:
     return (await huellaActualTx(c, empresaId, ambito.entidadId, id)).huella;
   });
 }
-export async function transicionarProgramacionPagos(empresaId: number, ambito: AmbitoContable, d: { programacionId: unknown; accion: unknown; version: unknown; motivo?: unknown; autorizacionId?: unknown; autorizacionesAdicionales?: unknown; exigirContenido?: boolean }) {
+export async function transicionarProgramacionPagos(empresaId: number, ambito: AmbitoContable, d0: { programacionId: unknown; accion: unknown; version: unknown; motivo?: unknown; autorizacionId?: unknown; autorizacionesAdicionales?: unknown; exigirContenido?: boolean; vincularAutorizacion?: boolean }) {
+  let d = d0;
   const id = idv(d.programacionId, "Programación"), version = idv(d.version, "Versión");
   const accion = String(d.accion) as Accion, t = TRANSICIONES[accion]; if (!t) throw new ErrorOperaciones("Acción inválida.", "CAMPO_INVALIDO", 400);
   const motivo = t.motivo ? txt(d.motivo, "Motivo", 3, 500) : null;
@@ -133,6 +134,14 @@ export async function transicionarProgramacionPagos(empresaId: number, ambito: A
     if (accion === "autorizar" && Number(p.creado_por) === ambito.usuarioId) throw new ErrorOperaciones("Quien programa no puede autorizar la misma programación (pregunta #14 pendiente de Contabilidad).", "AUTORIZADOR_IGUAL_A_CREADOR", 403);
     if (accion === "revisar" && Number(p.creado_por) === ambito.usuarioId) throw new ErrorOperaciones("Quien prepara la programación no la revisa (segregación preparación/revisión).", "REVISOR_IGUAL_A_CREADOR", 403);
     let autorizadoPor = ambito.usuarioId;
+    if (accion === "autorizar" && d.autorizacionId == null && d.vincularAutorizacion === true) {
+      // UAT-02 P1-4: la autorización de la otra persona se localiza por CONTENIDO (operación + huella vigente) y por independencia; el usuario no copia ids. Se sigue consumiendo una sola vez dentro de esta transacción.
+      if (p.estado !== "REVISADA") throw new ErrorOperaciones("La autorización por contenido exige una programación REVISADA.", "TRANSICION_INVALIDA", 409);
+      const h = (await huellaActualTx(c, empresaId, ambito.entidadId, id)).huella;
+      const [v] = await c.query<RowDataPacket[]>("SELECT id FROM cont_autorizaciones_contenido_lab WHERE empresa_id=? AND entidad_id=? AND operacion='F06_PAGO_AUTORIZAR' AND huella=? AND estado='VIGENTE' AND autorizado_por NOT IN (?,?,?) ORDER BY id LIMIT 1 FOR UPDATE", [empresaId, ambito.entidadId, h, ambito.usuarioId, Number(p.creado_por), Number(p.revisado_por ?? 0)]);
+      if (!v[0]) throw new ErrorOperaciones("Falta la firma de autorización de una persona independiente (distinta de quien prepara, revisa y ejecuta) sobre el contenido vigente de esta programación. Pídela desde la bandeja «Pendientes de autorizar».", "AUTORIZACION_REQUERIDA", 409);
+      d = { ...d, autorizacionId: Number(v[0].id) };
+    }
     if (accion === "autorizar") {
       if (d.autorizacionId != null) {   // F06: autorización de una segunda persona ligada al contenido, de un solo uso, consumida en esta misma transacción
         if (p.estado !== "REVISADA") throw new ErrorOperaciones("La autorización por contenido exige una programación REVISADA.", "TRANSICION_INVALIDA", 409);
@@ -275,4 +284,42 @@ export async function calendarioPagosCxp(empresaId: number, ambito: AmbitoContab
     return { documentos: docs, vencimientos: [...porFecha].map(([k, t]) => ({ fecha: k.split("|")[0], moneda: k.split("|")[1], saldo: t.toFixed(2) })).sort((a, b) => a.fecha.localeCompare(b.fecha) || a.moneda.localeCompare(b.moneda)),
       previsionDesembolsos: prev.map(r => ({ fecha: String(r.fecha), estado: String(r.estado), moneda: String(r.moneda), total: new Decimal(String(r.t)).toFixed(2) })) };
   });
+}
+
+/**
+ * UAT-02 P1-4 — Bandeja «Pendientes de autorizar»: programaciones REVISADAS con su contenido legible (documentos, proveedor, moneda, importes), los roles de cada persona
+ * (preparó, revisó) y las firmas vigentes sobre el contenido ACTUAL. La huella nunca viaja desde el cliente: el servidor la recalcula al firmar y al autorizar.
+ */
+export async function bandejaAutorizacionProgramaciones(empresaId: number, ambito: AmbitoContable) {
+  return conTx(async c => {
+    const b = await autorizarFiscalB1Tx(c, { usuarioId: ambito.usuarioId, empresaId, entidadId: ambito.entidadId, accion: "consulta" });
+    if (!b.permitido) throw new ErrorOperaciones("El usuario no tiene autorización fiscal vigente para esta entidad.", "SIN_AUTORIZACION_FISCAL", 403);
+    await laboratorio(c);
+    const [ps] = await c.query<RowDataPacket[]>("SELECT id, referencia, DATE_FORMAT(fecha_programada,'%Y-%m-%d') fecha, version, creado_por, revisado_por FROM cxp_programacion_lab WHERE empresa_id=? AND entidad_id=? AND estado='REVISADA' ORDER BY id", [empresaId, ambito.entidadId]);
+    const out = [];
+    for (const p of ps) {
+      const [ls] = await c.query<RowDataPacket[]>(`SELECT l.factura_id, l.monto, f.serie, f.numero, f.proveedor_id, pr.nombre_comercial proveedor, COALESCE(m.moneda,'SIN_MONEDA') moneda FROM cxp_programacion_linea_lab l JOIN cxp_facturas f ON f.empresa_id=l.empresa_id AND f.entidad_id=l.entidad_id AND f.id=l.factura_id
+        LEFT JOIN compras_proveedores pr ON pr.empresa_id=f.empresa_id AND pr.id=f.proveedor_id LEFT JOIN cxp_factura_moneda_lab m ON m.empresa_id=l.empresa_id AND m.entidad_id=l.entidad_id AND m.factura_id=l.factura_id
+        WHERE l.empresa_id=? AND l.entidad_id=? AND l.programacion_id=? ORDER BY l.factura_id`, [empresaId, ambito.entidadId, p.id]);
+      const h = (await huellaActualTx(c, empresaId, ambito.entidadId, Number(p.id))).huella;
+      const [fs] = await c.query<RowDataPacket[]>("SELECT id, autorizado_por FROM cont_autorizaciones_contenido_lab WHERE empresa_id=? AND entidad_id=? AND operacion='F06_PAGO_AUTORIZAR' AND huella=? AND estado='VIGENTE' ORDER BY id", [empresaId, ambito.entidadId, h]);
+      const tot = new Map<string, Decimal>(); for (const l of ls) tot.set(String(l.moneda), (tot.get(String(l.moneda)) ?? new Decimal(0)).plus(String(l.monto)));
+      const creado = Number(p.creado_por), revisado = p.revisado_por == null ? null : Number(p.revisado_por), yo = ambito.usuarioId;
+      out.push({ programacionId: Number(p.id), referencia: String(p.referencia), fechaProgramada: String(p.fecha), version: Number(p.version), preparadoPor: creado, revisadoPor: revisado,
+        lineas: ls.map(l => ({ facturaId: Number(l.factura_id), documento: `${l.serie ? `${l.serie}-` : ""}${l.numero}`, proveedorId: Number(l.proveedor_id), proveedor: l.proveedor ? String(l.proveedor) : null, moneda: String(l.moneda), monto: new Decimal(String(l.monto)).toFixed(2) })),
+        totalesPorMoneda: [...tot].map(([moneda, t]) => ({ moneda, total: t.toFixed(2) })), huellaCorta: h.slice(0, 12),
+        firmas: fs.map(x => ({ autorizacionId: Number(x.id), autorizadoPor: Number(x.autorizado_por), esMia: Number(x.autorizado_por) === yo })),
+        puedeFirmar: yo !== creado && yo !== revisado, puedeAutorizar: yo !== creado && fs.some(x => Number(x.autorizado_por) !== yo && Number(x.autorizado_por) !== creado && Number(x.autorizado_por) !== revisado) });
+    }
+    return out;
+  });
+}
+/** Firma de la segunda persona desde la bandeja: el servidor recalcula la huella del contenido vigente; quien prepara o revisa no puede firmar. */
+export async function firmarProgramacionDesdeBandeja(empresaId: number, ambito: AmbitoContable, programacionId: unknown) {
+  const id = idv(programacionId, "Programación");
+  const [p] = await conTx(async c => c.query<RowDataPacket[]>("SELECT creado_por, revisado_por FROM cxp_programacion_lab WHERE empresa_id=? AND entidad_id=? AND id=?", [empresaId, ambito.entidadId, id]));
+  if (!p[0]) throw new ErrorOperaciones("Programación no encontrada.", "DOCUMENTO_NO_ENCONTRADO", 404);
+  if (Number(p[0].creado_por) === ambito.usuarioId || Number(p[0].revisado_por) === ambito.usuarioId) throw new ErrorOperaciones("Quien prepara o revisa la programación no puede firmar su autorización: debe hacerlo otra persona.", "AUTORIZADOR_NO_INDEPENDIENTE", 403);
+  const huella = await huellaProgramacionParaAutorizar(empresaId, ambito, id);
+  return emitirAutorizacionContenidoLab(empresaId, ambito, "F06_PAGO_AUTORIZAR", huella);
 }

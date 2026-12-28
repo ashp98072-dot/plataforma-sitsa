@@ -39,4 +39,4 @@ export async function listarReimpresiones(a: AmbitoTes, desembolsoId: number): P
 }
 
 /** PDF de la reimpresión: el MISMO comprobante original (mismo voucher y datos) con el sello «REIMPRESIÓN n», motivo, usuario, fecha y huella del original. */
-export const reimpresionPdf = (c: ComprobanteEgreso, r: Reimpresion): Promise<Buffer> => comprobanteEgresoPdf(c, r);
+export const reimpresionPdf = (c: ComprobanteEgreso, r: Reimpresion, todas: readonly Reimpresion[] = []): Promise<Buffer> => comprobanteEgresoPdf(c, r, todas);

@@ -1,5 +1,5 @@
 "use client";
-import { useCallback, useEffect, useState } from "react";
+import { useRef, useCallback, useEffect, useState } from "react";
 import { Aviso, CLASE_BOTON, CLASE_CAMPO, CLASE_NUM, CLASE_TABLA, CLASE_TH } from "./tesoreria-comun";
 import { api, LabShell, type ContextoLab } from "./lab-shell";
 
@@ -122,7 +122,8 @@ type RepCV = { desde: string; hasta: string; ventas: { documentos: number; base:
 function ComprasVentas({ ctx }: { ctx: ContextoLab }) {
   const [desde, setDesde] = useState(""), [hasta, setHasta] = useState(""), [d, setD] = useState<RepCV | null>(null), [error, setError] = useState("");
   const url = `${ctx.raiz}/reportes-lab/compras-ventas?${ctx.q}${desde ? `&desde=${desde}` : ""}${hasta ? `&hasta=${hasta}` : ""}`;
-  const cargar = useCallback(() => { setError(""); api(url).then(x => setD(x.reporte)).catch(e => { setD(null); setError(e.message); }); }, [url]);
+  const ultima = useRef(0);   // UAT-02: una respuesta tardía de un rango anterior no debe pisar la del rango vigente
+  const cargar = useCallback(() => { setError(""); const n = ++ultima.current; api(url).then(x => { if (n === ultima.current) setD(x.reporte); }).catch(e => { if (n === ultima.current) { setD(null); setError(e.message); } }); }, [url]);
   useEffect(() => { Promise.resolve().then(cargar); }, [cargar]);
   return <div className="space-y-4"><Aviso error={error} ok="" />
     <div className="flex flex-wrap items-end gap-3 print:hidden"><label>Desde <input aria-label="Desde (compras y ventas)" type="date" className={CLASE_CAMPO} value={desde} onChange={e => setDesde(e.target.value)} /></label>

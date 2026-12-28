@@ -46,7 +46,7 @@ export async function comprobanteEgreso(a: AmbitoTes, desembolsoId: number): Pro
 }
 
 export type SelloReimpresion = { secuencia: number; numeroVoucher: string; motivo: string; usuarioId: number; en: string; huellaOriginal: string };
-export function comprobanteEgresoPdf(c: ComprobanteEgreso, sello?: SelloReimpresion): Promise<Buffer> {
+export function comprobanteEgresoPdf(c: ComprobanteEgreso, sello?: SelloReimpresion, reimpresiones: readonly { secuencia: number; usuarioId: number; en: string; motivo: string }[] = []): Promise<Buffer> {
   return new Promise((resolve, reject) => {
     const d = c.desembolso, doc = new PDFDocument({ size: "LETTER", margin: 48, info: { Title: `${sello ? `REIMPRESIÓN ${sello.secuencia} del comprobante` : "Comprobante de egreso"} ${d.numeroVoucher ?? `#${d.id}`} (formato sintético)`, Producer: "Plataforma SITSA — laboratorio" }, compress: false });
     const parts: Buffer[] = [];
@@ -72,6 +72,9 @@ export function comprobanteEgresoPdf(c: ComprobanteEgreso, sello?: SelloReimpres
     if (c.cxpPagoId != null) doc.text(`  Pago de CxP vinculado: ${c.cxpPagoId}`);
     doc.moveDown().text("Historial:");
     for (const h of c.historial) doc.fontSize(8).text(`  ${h.en} — ${h.accion} ${h.anterior ?? ""}→${h.nuevo ?? ""} (usuario ${h.usuarioId})${h.motivo ? ` — ${h.motivo}` : ""}`);
+    // UAT-02 P1-7: el comprobante consultado identifica todas las reimpresiones registradas (no son movimientos financieros).
+    doc.moveDown().fontSize(10).text(`Reimpresiones registradas: ${reimpresiones.length}${reimpresiones.length ? " (no crean movimientos financieros)" : ""}`);
+    for (const r of reimpresiones) doc.fontSize(8).text(`  Reimpresión ${r.secuencia} — usuario ${r.usuarioId} — ${r.en} — ${r.motivo}`);
     doc.end();
   });
 }

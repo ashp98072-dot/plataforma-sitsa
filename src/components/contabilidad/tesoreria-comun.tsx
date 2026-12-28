@@ -2,7 +2,7 @@
 export type Entidad = { id: number; codigo: string; nombre: string; activa: number };
 export async function leer(res: Response) {
   const data = await res.json().catch(() => null);
-  if (!res.ok || !data) throw Object.assign(Error(data?.error ?? "No se pudo completar la operación."), { codigo: data?.codigo });
+  if (!res.ok || !data) throw Object.assign(Error(data?.error ?? "No se pudo completar la operación."), { codigo: data?.codigo, status: res.status });
   return data;
 }
 export const CLASE_CAMPO = "rounded border border-[var(--border)] bg-[var(--input)] p-2 focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--ring,currentColor)]";

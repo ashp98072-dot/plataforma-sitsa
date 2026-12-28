@@ -425,6 +425,11 @@ try {
   await foto('09b-reimpresion-ingreso');
   const pdfIng = await context.request.get(`${API}/ingresos/${ingId.id}/comprobante?entidad=5&formato=pdf`);
   check('comprobante de ingreso en PDF', pdfIng.status() === 200 && /pdf/.test(pdfIng.headers()['content-type'] || '') && (await pdfIng.body()).subarray(0, 5).toString() === '%PDF-');
+  // UAT-02 P1-7: la reimpresión se abre desde el historial (enlace «Abrir reimpresión n») y el servidor la sirve sellada; una secuencia inexistente da 404 sin crear nada
+  const enlaceRei = await grupoRei.getByRole('link', { name: /Abrir reimpresión 1/ }).getAttribute('href');
+  const pdfRei = await context.request.get(enlaceRei.startsWith('http') ? enlaceRei : `${BASE}${enlaceRei}`);
+  check('reimpresión de ingreso: se abre el PDF de la reimpresión 1 desde el historial', pdfRei.status() === 200 && /pdf/.test(pdfRei.headers()['content-type'] || '') && /reimpresion-1-/.test(pdfRei.headers()['content-disposition'] || '') && (await pdfRei.body()).subarray(0, 5).toString() === '%PDF-');
+  check('reimpresión de ingreso: una secuencia inexistente devuelve 404', (await context.request.get(`${API}/ingresos/${ingId.id}/comprobante?entidad=5&formato=pdf&reimpresion=99`)).status() === 404);
   // Reimpresión de egreso
   const [vch] = await c.query('SELECT id, numero_voucher FROM tes_desembolsos WHERE numero_voucher IS NOT NULL ORDER BY id LIMIT 1');
   if (vch.length) {
