@@ -58,7 +58,7 @@ import { aprobarBorradorPartidaLab, cambiarEstadoPartidaRecurrenteLab, crearPart
 import { consultaFinancieraCajaLab, desvincularOrigenCajaLab, vincularOrigenCajaLab } from "@/lib/contabilidad/caja-chica-vinculos-lab";
 import { cerrarFondoLab, crearFondoLab, entregarAnticipoLab, liquidarAnticipoLab, listarCajaLab, registrarArqueoLab, registrarMovimientoCajaLab, reversarMovimientoCajaLab } from "@/lib/contabilidad/caja-chica-lab";
 import { planificacionRecurrenciasLab, ejecutarRecurrenciasLab, cambiarEstadoRecurrenciaLab, crearRecurrenciaLab, generarBorradorPeriodoLab, listarRecurrenciasLab, previsualizarPeriodoLab } from "@/lib/contabilidad/facturacion-recurrente-lab";
-import { crearOcLab, huellaOcParaAutorizar, listarOcLab, modificarOcLab, recibirOcLab, transicionarOcLab, vincularFacturaOcLab } from "@/lib/contabilidad/ordenes-compra-lab";
+import { bandejaAutorizacionOc, firmarOcDesdeBandeja, crearOcLab, huellaOcParaAutorizar, listarOcLab, modificarOcLab, recibirOcLab, transicionarOcLab, vincularFacturaOcLab } from "@/lib/contabilidad/ordenes-compra-lab";
 import { cancelarEnvioLab, listarEnviosLab, prepararEnvioLab, previsualizarEnvioLab, procesarEnvioLab } from "@/lib/contabilidad/envio-documentos-lab";
 import { crearFactura, emitirFactura, obtenerFactura, resumenFacturasPorMoneda } from "@/lib/facturacion/facturas";
 import { listarCuentasPorCobrar, listarParaExportar, resumenCliente } from "@/lib/facturacion/cuentas-por-cobrar";
@@ -3641,7 +3641,13 @@ describe.skipIf(!habilitado)("MIL-CONSOL-01 E: recorridos de negocio sobre el es
     await modificarOcLab(1, CA, { ocId: oc.ocId, version: 1, lineas: [{ descripcion: "Repuesto A", cantidad: "10", precioUnitario: "100.00" }, { descripcion: "Repuesto B", cantidad: "4", precioUnitario: "250.50" }, { descripcion: "Flete", cantidad: "1", precioUnitario: "50.00" }] });
     await expect(transicionarOcLab(1, CA94, { ocId: oc.ocId, accion: "autorizar", version: 2, autorizacionId: a1.autorizacionId })).rejects.toBeTruthy();   // el contenido cambió
     const h2 = await huellaOcParaAutorizar(1, CA92, oc.ocId); expect(h2).not.toBe(h1);
-    const a2 = await emitirAutorizacionContenidoLab(1, CA92, "C02_OC_AUTORIZAR", h2);
+    // MIL-ACEL post-UAT-03 Bloque 2: bandeja de autorización de OC con contenido legible; el preparador no firma; la firma se liga al contenido vigente
+    const bj = await bandejaAutorizacionOc(1, CA92); const pj = bj.find(x => x.ocId === oc.ocId)!;
+    expect(pj).toMatchObject({ referencia: "OC-1", moneda: "SIN_MONEDA", puedeFirmar: true, preparadoPor: 91 }); expect(pj.total).toBe("2052.00"); expect(pj.lineas).toHaveLength(3); expect(pj.huellaCorta).toBe(h2.slice(0, 12)); expect(pj.firmas).toEqual([]);
+    expect((await bandejaAutorizacionOc(1, CA)).find(x => x.ocId === oc.ocId)!.puedeFirmar).toBe(false);
+    await rech(firmarOcDesdeBandeja(1, CA, oc.ocId), "AUTORIZADOR_NO_INDEPENDIENTE");
+    const a2 = await firmarOcDesdeBandeja(1, CA92, oc.ocId);
+    expect((await bandejaAutorizacionOc(1, CA92)).find(x => x.ocId === oc.ocId)!.firmas).toMatchObject([{ autorizacionId: a2.autorizacionId, esMia: true }]);
     await expect(transicionarOcLab(1, CA92, { ocId: oc.ocId, accion: "autorizar", version: 2, autorizacionId: a2.autorizacionId })).rejects.toBeTruthy();   // el autorizador no consume su propia autorización
     await rech(transicionarOcLab(1, CA94, { ocId: oc.ocId, accion: "autorizar", version: 1, autorizacionId: a2.autorizacionId }), "VERSION_OBSOLETA");
     await rech(recibirOcLab(1, CA, { ocId: oc.ocId, lineaN: 1, cantidad: "1", clave: "rec-prematura-1" }), "TRANSICION_INVALIDA");   // sin autorizar no se recibe

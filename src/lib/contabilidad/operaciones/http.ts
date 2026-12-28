@@ -35,7 +35,7 @@ import { agregarDocumentoOblLab, avanzarExpedienteOblLab, consultaPendienteOblLa
 import { consultarRecuperacionLab, recuperarCertificacionLab } from "@/lib/contabilidad/operaciones/recuperacion-lab";
 import { asociarEstablecimientoFacturaLab, cambiarEstadoEstablecimientoLab, consultarEstablecimientoFacturaLab, crearEstablecimientoLab, editarEstablecimientoLab, listarEstablecimientosLab } from "@/lib/facturacion/establecimientos-lab";
 import { cambiarEstadoRecurrenciaLab, crearRecurrenciaLab, generarBorradorPeriodoLab, ejecutarRecurrenciasLab, planificacionRecurrenciasLab, listarRecurrenciasLab, previsualizarPeriodoLab } from "../facturacion-recurrente-lab";
-import { crearOcLab, huellaOcParaAutorizar, listarOcLab, modificarOcLab, recibirOcLab, transicionarOcLab, vincularFacturaOcLab } from "../ordenes-compra-lab";
+import { bandejaAutorizacionOc, firmarOcDesdeBandeja, crearOcLab, huellaOcParaAutorizar, listarOcLab, modificarOcLab, recibirOcLab, transicionarOcLab, vincularFacturaOcLab } from "../ordenes-compra-lab";
 import { cancelarEnvioLab, listarEnviosLab, prepararEnvioLab, previsualizarEnvioLab, procesarEnvioLab } from "../envio-documentos-lab";
 import { anularConstanciaLab, conciliarConstanciasLab, descargarConstanciaLab, emitirConstanciaLab, listarConstanciasLab } from "../constancias-retencion-lab";
 import { anularReglaFiscalLab, aplicacionesDocumentoLab, autorizarReglaFiscalLab, crearReglaFiscalLab, fijarExigenciaReglaLab, huellaReglaParaAutorizar, listarReglasFiscalesLab, prevalidarReglasLab, revocarReglaFiscalLab } from "../reglas-fiscales-lab";
@@ -127,6 +127,8 @@ async function operacionesHttpUna(req: Request, slug: string, ruta: string[]): P
     }
     // MIL-CONSOL-13 (C02): órdenes de compra. La OC no crea gasto ni asiento; la autorización la emite otra persona sobre el contenido.
     if (a === "ordenes-compra") {
+      if (b === "bandeja" && m === "GET") return json({ pendientes: await bandejaAutorizacionOc(e, ambito), usuarioActual: ambito.usuarioId });
+      if (b === "firmar" && m === "POST") { const x = await cuerpo(req); return json(await firmarOcDesdeBandeja(e, ambito, x.ocId), 201); }
       if (!b && m === "GET") return json(await listarOcLab(e, ambito));
       if (!b && m === "POST") { const x = await cuerpo(req); sinAutorizadorCliente(x); return json(await crearOcLab(e, ambito, x), 201); }
       if (b === "modificar" && m === "POST") { const x = await cuerpo(req); return json(await modificarOcLab(e, ambito, { ocId: x.ocId, version: x.version, lineas: x.lineas })); }

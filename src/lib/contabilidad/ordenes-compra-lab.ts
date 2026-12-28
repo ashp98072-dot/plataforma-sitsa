@@ -11,7 +11,7 @@ import { registrarAuditoriaTx } from "@/lib/auditoria";
 import { type AmbitoContable } from "@/lib/contabilidad/ambito";
 import { autorizarFiscalB1Tx } from "@/lib/contabilidad/autorizacion-fiscal-b1";
 import { exigirPoliticaTx } from "@/lib/contabilidad/politicas-autorizacion-lab";
-import { consumirAutorizacionTx, huellaContenido } from "@/lib/contabilidad/autorizaciones-contenido-lab";
+import { consumirAutorizacionTx, emitirAutorizacionContenidoLab, huellaContenido } from "@/lib/contabilidad/autorizaciones-contenido-lab";
 import { conTx, exigirGestionTx } from "@/lib/contabilidad/estados/estados";
 import { esLaboratorioTx } from "@/lib/contabilidad/motor";
 import { ErrorOperaciones } from "@/lib/contabilidad/operaciones/operaciones";
@@ -173,4 +173,36 @@ export async function listarOcLab(empresaId: number, ambito: AmbitoContable) {
       historial: hs.map(h => ({ ocId: Number(h.oc_id), accion: String(h.accion), usuarioId: Number(h.usuario_id), motivo: h.motivo == null ? null : String(h.motivo) })),
     };
   });
+}
+
+/** Bandeja de autorización de órdenes de compra en BORRADOR: contenido legible + firmas vigentes. La OC no tiene moneda en su modelo: se informa "SIN_MONEDA" (no se supone GTQ). */
+export async function bandejaAutorizacionOc(empresaId: number, ambito: AmbitoContable) {
+  return conTx(async c => {
+    await exigirGestionTx(c, empresaId, ambito, "gestion"); await lab(c);
+    const [os] = await c.query<RowDataPacket[]>(`SELECT o.id, o.referencia, o.version, o.proveedor_id, pr.nombre_comercial proveedor, o.creado_por, COALESCE(NULLIF(u.nombre,''), u.username) preparador, DATE_FORMAT(o.creado_en,'%Y-%m-%d %H:%i') creado
+      FROM cont_oc_lab o LEFT JOIN compras_proveedores pr ON pr.empresa_id=o.empresa_id AND pr.id=o.proveedor_id LEFT JOIN usuarios u ON u.id=o.creado_por
+      WHERE o.empresa_id=? AND o.entidad_id=? AND o.estado='BORRADOR' ORDER BY o.id DESC LIMIT 100`, [empresaId, ambito.entidadId]);
+    const out = [];
+    for (const o of os) {
+      const id = Number(o.id), h = await huellaTx(c, empresaId, ambito.entidadId, id);
+      const [ls] = await c.query<RowDataPacket[]>("SELECT n, descripcion, cantidad, precio_unitario FROM cont_oc_linea_lab WHERE oc_id=? ORDER BY n", [id]);
+      const total = ls.reduce((a, l) => a.plus(new Decimal(String(l.cantidad)).times(String(l.precio_unitario)).toDecimalPlaces(2)), new Decimal(0));
+      const [fs] = await c.query<RowDataPacket[]>(`SELECT a.id, a.autorizado_por, COALESCE(NULLIF(u.nombre,''), u.username) nombre FROM cont_autorizaciones_contenido_lab a LEFT JOIN usuarios u ON u.id=a.autorizado_por WHERE a.empresa_id=? AND a.entidad_id=? AND a.operacion='C02_OC_AUTORIZAR' AND a.huella=? AND a.estado='VIGENTE' ORDER BY a.id`, [empresaId, ambito.entidadId, h.huella]);
+      const creado = Number(o.creado_por), yo = ambito.usuarioId;
+      out.push({ ocId: id, referencia: String(o.referencia), version: Number(o.version), proveedorId: Number(o.proveedor_id), proveedor: o.proveedor ? String(o.proveedor) : null, preparadoPor: creado, preparador: o.preparador ? String(o.preparador) : null, creadoEn: String(o.creado),
+        moneda: "SIN_MONEDA", total: total.toFixed(2), lineas: ls.map(l => ({ n: Number(l.n), descripcion: String(l.descripcion), cantidad: new Decimal(String(l.cantidad)).toFixed(4), precioUnitario: new Decimal(String(l.precio_unitario)).toFixed(2) })), huellaCorta: h.huella.slice(0, 12),
+        firmas: fs.map(x => ({ autorizacionId: Number(x.id), autorizadoPor: Number(x.autorizado_por), nombre: x.nombre ? String(x.nombre) : null, esMia: Number(x.autorizado_por) === yo })),
+        puedeFirmar: yo !== creado });
+    }
+    return out;
+  });
+}
+/** Firma desde la bandeja: el servidor recalcula la huella vigente de la OC; quien la preparó no puede firmar. */
+export async function firmarOcDesdeBandeja(empresaId: number, ambito: AmbitoContable, ocId: unknown) {
+  const id = idv(ocId, "OC");
+  const [o] = await conTx(async c => c.query<RowDataPacket[]>("SELECT creado_por FROM cont_oc_lab WHERE empresa_id=? AND entidad_id=? AND id=?", [empresaId, ambito.entidadId, id]));
+  if (!o[0]) throw new ErrorOperaciones("Orden de compra no encontrada.", "OC_NO_ENCONTRADA", 404);
+  if (Number(o[0].creado_por) === ambito.usuarioId) throw new ErrorOperaciones("Quien preparó la orden no puede firmar su autorización: debe hacerlo otra persona.", "AUTORIZADOR_NO_INDEPENDIENTE", 403);
+  const huella = await huellaOcParaAutorizar(empresaId, ambito, id);
+  return emitirAutorizacionContenidoLab(empresaId, ambito, "C02_OC_AUTORIZAR", huella);
 }
