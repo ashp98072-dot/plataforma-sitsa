@@ -543,6 +543,61 @@ try {
     const rutaPv = `${out}/proveedores-mayor.csv`; await descargar(page.getByRole('link', { name: 'Exportar CSV' }), rutaPv); check('proveedores vs Mayor: CSV con explicación y trazabilidad', /desembolsos_sin_pago_cxp/.test(fs.readFileSync(rutaPv, 'utf8')) && /factura_id,documento,saldo,asiento_obligacion/.test(fs.readFileSync(rutaPv, 'utf8')));
     check('proveedores vs Mayor: otra empresa no accede a la entidad A', (await http(ctxB, 'GET', `/api/empresas/qb/contabilidad/reportes-lab/proveedores-mayor?entidad=${E}`)).status >= 400);
   });
+  // MIL-ACEL-UAT-01 — correcciones de la homologación manual (28/12/2026): exactitud de información, usabilidad y capturas en tema claro y oscuro
+  await enSeccion('UAT-01 homologación manual', async () => {
+    const tema = t => page.evaluate(x => document.documentElement.setAttribute('data-theme', x), t);
+    const fotoTemas = async n => { for (const t of ['light', 'dark']) { await tema(t); await foto(`${n}-${t}`); } await tema('dark'); };
+    const fondo = loc => loc.evaluate(el => getComputedStyle(el).backgroundColor);
+    // P0-1: Proveedores vs Mayor con TODOS los componentes (pantalla y CSV)
+    await page.goto(`${BASE}/e/qa/contabilidad/reportes-financieros`, { waitUntil: 'domcontentloaded', timeout: T }); await page.getByLabel('Entidad fiscal').selectOption(String(E));
+    await abrirTab('Proveedores vs Mayor', 'Entidad fiscal');
+    await page.getByRole('table', { name: 'Proveedores (auxiliar de CxP) frente al Mayor' }).waitFor({ timeout: 60000 });
+    const rpU = (await http(ctxA, 'GET', `/api/empresas/qa/contabilidad/reportes-lab/proveedores-mayor?entidad=${E}`)).json.reporte;
+    for (const k of ['facturasSinObligacion', 'desembolsosSinPagoCxp', 'pagosAdministrativosSinAsiento', 'devolucionesAnticipoSinAsientoOriginal', 'desembolsosSinPagoSinAsiento', 'pagosVinculadosInconsistentes']) check(`UAT-01 P0-1: la explicación expone ${k}`, rpU.explicacion && rpU.explicacion[k] !== undefined, rpU.explicacion);
+    for (const t of ['Pagos administrativos sin asiento', 'Devoluciones de anticipo sin asiento original', 'Desembolsos sin pago y sin asiento', 'Pagos con desembolso inconsistente', 'Residuo no explicado']) check(`UAT-01 P0-1: la pantalla muestra «${t}»`, await page.getByRole('table', { name: 'Proveedores (auxiliar de CxP) frente al Mayor' }).getByText(t, { exact: false }).count() >= 1);
+    check('UAT-01 P0-1: la pantalla muestra la fórmula y las alertas de integridad cuando existen', await page.getByText('Fórmula:').count() === 1 && (!rpU.alertas.length || await page.getByRole('alert').filter({ hasText: 'Alertas de integridad' }).count() === 1));
+    check('UAT-01 P0-1: la fórmula del servidor cierra con TODOS los componentes', Math.abs(Number(rpU.residuoNoExplicado) - (Number(rpU.diferencia) - Number(rpU.explicacion.facturasSinObligacion) - Number(rpU.explicacion.desembolsosSinPagoCxp) + Number(rpU.explicacion.pagosAdministrativosSinAsiento) + Number(rpU.explicacion.devolucionesAnticipoSinAsientoOriginal))) < 0.005, rpU);
+    const rutaU = `${out}/uat01-proveedores-mayor.csv`; await descargar(page.getByRole('link', { name: 'Exportar CSV' }), rutaU); const csvU = fs.readFileSync(rutaU, 'utf8');
+    for (const k of ['pagos_administrativos_sin_asiento', 'devoluciones_anticipo_sin_asiento_original', 'desembolsos_sin_pago_y_sin_asiento_no_explican', 'pagos_vinculados_inconsistentes_no_explican', 'alerta_integridad', 'formula,']) check(`UAT-01 P0-1: el CSV contiene ${k}`, csvU.includes(k));
+    await fotoTemas('uat01-proveedores-vs-mayor');
+    // P1-4/5/6: menú único, pestañas agrupadas y pestaña activa visible
+    await page.goto(`${BASE}/e/qa/contabilidad`, { waitUntil: 'domcontentloaded', timeout: T });
+    const nav = page.getByRole('navigation', { name: 'Contabilidad' }); await nav.waitFor({ timeout: 60000 });
+    check('UAT-01 P1-4: la barra marca la sección activa con aria-current', (await nav.locator('a[aria-current="page"]').allInnerTexts()).join('|') === 'Cuentas y asientos');
+    check('UAT-01 P1-5: la portada agrupa los módulos en 6 áreas en lugar de enlaces sueltos', await page.locator('[data-grupo-menu]').count() === 6);
+    await fotoTemas('uat01-menu-portada');
+    await page.goto(`${BASE}/e/qa/contabilidad/reportes`, { waitUntil: 'domcontentloaded', timeout: T });
+    for (const nombre of ['Diario', 'Mayor', 'Balance de comprobación']) {
+      await page.getByRole('button', { name: nombre, exact: true }).click({ timeout: 30000 });
+      const activo = page.getByRole('button', { name: nombre, exact: true }), otros = page.locator('button[aria-pressed="false"][data-activa="no"]');
+      check(`UAT-01 P1-6: «${nombre}» queda resaltada (aria-pressed y estilo) en tema claro y oscuro`, await activo.getAttribute('aria-pressed') === 'true' && await activo.getAttribute('data-activa') === 'si');
+      for (const t of ['light', 'dark']) { await tema(t); check(`UAT-01 P1-6: «${nombre}» se distingue de las inactivas en tema ${t}`, await otros.count() === 0 || (await fondo(activo)) !== (await fondo(otros.first()))); }
+      await foto(`uat01-reportes-${nombre.split(' ')[0].toLowerCase()}-activa`);
+    }
+    await tema('dark');
+    await page.goto(`${BASE}/e/qa/contabilidad/tesoreria`, { waitUntil: 'domcontentloaded', timeout: T }); await page.getByLabel('Entidad contable').selectOption(String(E));
+    await page.getByRole('tab', { name: 'Conciliación', exact: true }).click({ timeout: 60000 });
+    check('UAT-01 P1-5: las pestañas de Tesorería están agrupadas por área y ninguna se perdió', await page.locator('[data-grupo-pestanas]').count() === 4 && await page.getByRole('tab').count() >= 19);
+    check('UAT-01 P1-6: la pestaña activa de Tesorería se resalta', await page.getByRole('tab', { name: 'Conciliación', exact: true }).getAttribute('data-activa') === 'si');
+    await fotoTemas('uat01-tesoreria-pestanas');
+    // P1-5/8/9 y P0-3: CxC agrupado, cobros administrativos/integrados, cliente actual/histórico y conciliación
+    await page.goto(`${BASE}/e/qa/contabilidad/cxc`, { waitUntil: 'domcontentloaded', timeout: T }); await page.getByLabel('Entidad', { exact: true }).selectOption(String(E), { timeout: 40000 });
+    for (const g of ['Cartera', 'Cobros', 'Control']) check(`UAT-01 P1-5: CxC tiene el grupo «${g}»`, await page.getByRole('group', { name: g, exact: true }).count() === 1);
+    await page.getByRole('button', { name: 'Cobros a varias facturas', exact: true }).click({ timeout: 30000 }); await page.getByLabel('Cliente del cobro').waitFor({ timeout: 30000 });
+    check('UAT-01 P1-6: la vista activa de CxC se resalta', await page.getByRole('button', { name: 'Cobros a varias facturas', exact: true }).getAttribute('data-activa') === 'si');
+    check('UAT-01 P1-8: el formulario explica si el cobro es administrativo o integrado', /ADMINISTRATIVO|INTEGRADO|cuenta bancaria/.test(await page.getByTestId('tipo-cobro-nuevo').innerText()));
+    const listaU = (await http(ctxA, 'GET', `/api/empresas/qa/contabilidad/cxc/cobros-aplicados?entidad=${E}`)).json;
+    check('UAT-01 P0-3/P1-9: cada cobro informa su ingreso en Tesorería y su nombre histórico (solo lectura)', Array.isArray(listaU.cobros) && listaU.cobros.every(c => 'ingresoTesoreria' in c && Array.isArray(c.clienteHistorico)), listaU.cobros?.slice(0, 2));
+    check('UAT-01 P1-8: cada cobro del historial dice a cuántas facturas se aplicó', await page.locator('[data-testid^="cobro-alcance-"]').count() === (await page.locator('ul.space-y-2 > li').count()));
+    const conc = listaU.cobros.filter(c => c.ingresoTesoreria?.conciliacion === 'CONCILIADO' && c.estado === 'VIGENTE');
+    for (const c of conc) check(`UAT-01 P0-3: el cobro conciliado #${c.id} muestra por qué no se puede anular`, await page.getByTestId(`cobro-no-anulable-${c.id}`).count() === 1 && /CONCILIADO/.test(await page.getByTestId(`cobro-conciliacion-${c.id}`).innerText()));
+    for (const c of conc) { const r = await http(ctxA, 'POST', `/api/empresas/qa/contabilidad/cxc/cobros-aplicados/${c.id}/anular?entidad=${E}`, { motivo: 'Prueba UAT-01: debe rechazarse' }); check(`UAT-01 P0-3: el servidor sigue rechazando anular el cobro conciliado #${c.id}`, r.status === 409, r.json); }
+    await fotoTemas('uat01-cxc-cobros');
+    // P1-7: formulario de cobros en pantalla angosta sin desbordar
+    await page.setViewportSize({ width: 390, height: 844 });
+    check('UAT-01 P1-7: en pantalla angosta el formulario de cobros no desborda horizontalmente', await page.evaluate(() => [...document.querySelectorAll('fieldset')].every(f => f.scrollWidth <= f.clientWidth + 1)));
+    await foto('uat01-cxc-cobros-angosta'); await page.setViewportSize({ width: 1440, height: 1000 });
+  });
   await enSeccion('Bancos vs Mayor', async () => {
     await page.goto(`${BASE}/e/qa/contabilidad/reportes-financieros`, { waitUntil: 'domcontentloaded', timeout: T }); await page.getByLabel('Entidad fiscal').selectOption(String(E));
     await abrirTab('Bancos vs Mayor', 'Entidad fiscal');
