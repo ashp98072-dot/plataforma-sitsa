@@ -2,6 +2,8 @@ import type { ResultSetHeader, RowDataPacket } from "mysql2/promise";
 import { getPool } from "@/lib/db";
 import { ErrorTes, ErroresTes } from "./errores";
 import { conTxTes, entero, texto, type ActorTes, type AmbitoTes } from "./nucleo";
+import { ORIGENES_DESEMBOLSO, ORIGENES_DESEMBOLSO_FONDOS_LAB } from "./desembolsos-origenes";
+import { TIPO_EMITIDO } from "./contabilizacion";
 
 /**
  * Libro de bancos NEUTRAL y reportes de cheques anulados (MIL-ACEL-17 C; laboratorio). Es una VISTA sobre movimientos que Tesorería ya acreditó (egresos EMITIDOS/LIQUIDADOS e ingresos REGISTRADOS):
@@ -57,7 +59,15 @@ export async function libroBancos(a: AmbitoTes, f: { cuentaBancariaId: number; d
   if (!cb.length) throw ErroresTes.noEncontrado("Cuenta bancaria");
   const cfg = new Map((await tolera(() => leerVigentes(a), [] as ConfigTipotr[])).map(x => [x.clave as string, x.tipotr]));
   const tipotr = (clave: string) => cfg.get(clave) ?? SIN_CLASIFICAR;
-  const [eg] = await p.query<RowDataPacket[]>(`SELECT d.id, d.instrumento, d.numero_voucher, d.referencia_pago, d.beneficiario_nombre, d.monto, d.estado, DATE_FORMAT(d.fecha_documento,'%Y-%m-%d') fecha, d.asiento_id,
+  // UAT-03 P0-02: el asiento de EMISIÓN de cada desembolso se resuelve por la relación persistida (vínculo de origen → tipo de evento del contrato propietario → evento con origen TES_DESEMBOLSO), nunca por importe ni fecha.
+  // Un desembolso con origen externo (p. ej. devolución de anticipo) NO usa el evento genérico de proveedores; sin vínculo se usa TES_DESEMBOLSO_EMITIDO. El reverso (reverso_de_id) no es la emisión.
+  const origenes = { ...ORIGENES_DESEMBOLSO, ...ORIGENES_DESEMBOLSO_FONDOS_LAB }, hayOrigen = await tolera(async () => { await p.query("SELECT 1 FROM tes_desembolso_origen_lab LIMIT 1"); return true; }, false);
+  const tipoEmision = hayOrigen
+    ? `COALESCE((SELECT CASE o2.origen_tipo ${Object.entries(origenes).map(([k, v]) => `WHEN '${k}' THEN '${v.tipoEvento}'`).join(" ")} ELSE '__ORIGEN_DESCONOCIDO__' END FROM tes_desembolso_origen_lab o2 WHERE o2.empresa_id=d.empresa_id AND o2.entidad_id=d.entidad_id AND o2.desembolso_id=d.id LIMIT 1), '${TIPO_EMITIDO}')`
+    : `'${TIPO_EMITIDO}'`;
+  const [eg] = await p.query<RowDataPacket[]>(`SELECT d.id, d.instrumento, d.numero_voucher, d.referencia_pago, d.beneficiario_nombre, d.monto, d.estado, DATE_FORMAT(d.fecha_documento,'%Y-%m-%d') fecha,
+      COALESCE(d.asiento_id, (SELECT ev.asiento_id FROM cont_eventos ev JOIN cont_asientos ax ON ax.empresa_id=ev.empresa_id AND ax.entidad_id=ev.entidad_id AND ax.id=ev.asiento_id AND ax.estado='Registrado'
+         WHERE ev.empresa_id=d.empresa_id AND ev.entidad_id=d.entidad_id AND ev.origen_tipo='TES_DESEMBOLSO' AND ev.origen_id=d.id AND ev.reverso_de_id IS NULL AND ev.tipo_evento=${tipoEmision} ORDER BY ev.id LIMIT 1)) asiento_id,
       ${await (async () => ((await tolera(async () => { await p.query("SELECT 1 FROM tes_desembolso_origen_lab LIMIT 1"); return true; }, false)) ? "EXISTS (SELECT 1 FROM tes_desembolso_origen_lab o WHERE o.empresa_id=d.empresa_id AND o.entidad_id=d.entidad_id AND o.desembolso_id=d.id AND o.origen_tipo='CXC_DEVOLUCION_ANTICIPO')" : "0"))()} dev
     FROM tes_desembolsos d WHERE d.empresa_id=? AND d.entidad_id=? AND d.cuenta_bancaria_id=? AND d.estado IN ('EMITIDO','LIQUIDADO') AND d.fecha_documento BETWEEN ? AND ? ORDER BY d.fecha_documento, d.id`, [...w, f.desde, f.hasta]);
   const [ig] = await tolera(() => p.query<RowDataPacket[]>(`SELECT i.id, i.origen_tipo, i.origen_id, i.referencia, i.monto, i.conciliacion, i.evento_id, DATE_FORMAT(i.fecha,'%Y-%m-%d') fecha, (SELECT e.asiento_id FROM cont_eventos e WHERE e.id=i.evento_id) asiento_id

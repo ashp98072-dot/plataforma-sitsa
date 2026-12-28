@@ -718,13 +718,13 @@ describe.skipIf(!habilitado)("MIL-CONSOL-01 E: recorridos de negocio sobre el es
     expect(r.filas.length, "E/F dejaron anticipos en la entidad A").toBeGreaterThan(0);
     // Las aplicaciones reversadas NO cuentan: el aplicado de cada anticipo es exactamente la suma de sus aplicaciones vigentes
     for (const f of r.filas) expect(Number(f.aplicado)).toBeCloseTo(f.aplicaciones.reduce((t, x) => t + Number(x.monto), 0), 2);
-    for (const f of r.filas) { expect(Number(f.saldo)).toBeCloseTo(Number(f.anticipado) - Number(f.aplicado), 2); expect(Number(f.saldo)).toBeGreaterThanOrEqual(0); }
+    for (const f of r.filas) { expect(Number(f.saldo)).toBeCloseTo(Number(f.anticipado) - Number(f.aplicado) - Number(f.aplicadoMigrado) - Number(f.devueltoEmitido) - Number(f.devueltoLiquidado), 2); expect(Number(f.saldo)).toBeGreaterThanOrEqual(0); expect(Number(f.disponibleOperativo)).toBeLessThanOrEqual(Number(f.saldo) + 0.005); }
     expect(r.mayorAnticipos, JSON.stringify({ aux: r.auxiliarSaldo, may: r.mayorAnticipos })).not.toBeNull();
     expect(Number(r.mayorAnticipos)).toBeCloseTo(-(await saldo(A, "2205")), 2);
     expect(r.estado, JSON.stringify(r)).toBe("CONCILIADO"); expect(r.diferencia).toBe("0.00");
     const unCliente = await reporteAnticipos(1, CA, { clienteId: r.filas[0].clienteId }); expect(unCliente.estado).toBe("SOLO_GTQ_CONCILIABLE"); expect(unCliente.filas.every(x => x.clienteId === r.filas[0].clienteId)).toBe(true);
     const antes = await reporteAnticipos(1, CA, { hasta: "2000-01-01" }); expect(antes.filas).toEqual([]); expect(antes.auxiliarSaldo).toBe("0.00");
-    const csvA = csvReporteAnticipos(r); expect(csvA).toContain("DIFERENCIA,,,,,,,,0.00");
+    const csvA = csvReporteAnticipos(r); expect(csvA).toContain("DIFERENCIA,,,,,,,,,,,,,0.00");
     expect(await conteo("cont_asientos", "1=1")).toBe(asientos0);
     expect((await reporteAnticipos(1, CB)).filas).toEqual([]); expect((await reporteAnticipos(2, CO)).filas).toEqual([]);
     await expect(reporteAnticipos(1, { ...CA, usuarioId: 93 })).rejects.toBeTruthy();
@@ -7137,7 +7137,7 @@ describe.skipIf(!habilitado)("MIL-CONSOL-01 E: recorridos de negocio sobre el es
       const bal = await balanceComprobacion(1, ent, { desde: "2026-01-01", hasta: "2027-12-31", incluirSinMovimiento: false } as never); expect(bal.totales.cuadra, `balance de comprobación ${ent}`).toBe(true); expect(bal.totales.totalDebe).toBe(bal.totales.totalHaber);
       const pv = await proveedoresVsMayor(1, amb);  expect(pv.residuoNoExplicado, `proveedores ${ent}: ${await diagProv(ent, pv)}`).toBe("0.00");   // el residuo absoluto del arnés compartido proviene de pagos CxP registrados SIN asiento por escenarios previos; el control de cierre mide el DELTA de un recorrido nuevo (abajo)
       const bk = await bancosVsMayor(1, amb, { desde: "2026-01-01", hasta: "2026-12-31" });
-      expect(bk.estado, `bancos ${ent}: ${JSON.stringify({ d: bk.diferencia, r: bk.residuoNoExplicado, sl: bk.mayorSinLibro, as: bk.auxiliarSinAsiento })}`).not.toBe("RESIDUO_NO_EXPLICADO");
+      expect(bk.estado, `bancos ${ent}:  ${JSON.stringify({ d: bk.diferencia, r: bk.residuoNoExplicado, sl: bk.mayorSinLibro, as: bk.auxiliarSinAsiento, tr: bk.trazabilidad.filter(t => t.clave.startsWith("EGRESO")), al: bk.alertas })}`).not.toBe("RESIDUO_NO_EXPLICADO");
       expect(bk.residuoNoExplicado, `bancos ${ent} residuo absoluto Q0`).toBe("0.00");   // CIERRE-08: sin tolerancias ni líneas base
       const dup = await q("SELECT origen_tipo, origen_id, tipo_evento, COUNT(*) n FROM cont_eventos WHERE empresa_id=1 AND entidad_id=? AND origen_tipo LIKE 'TES_%' AND reverso_de_id IS NULL AND tipo_evento<>'REVERSO' GROUP BY origen_tipo, origen_id, tipo_evento HAVING COUNT(*)>1", [ent]); expect(dup, `movimientos bancarios (eventos de Tesorería) duplicados en ${ent}`).toEqual([]);
     }

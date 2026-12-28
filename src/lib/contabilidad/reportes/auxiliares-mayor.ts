@@ -90,35 +90,41 @@ export const proveedoresVsMayor = (empresaId: number, ambito: AmbitoContable): P
 
 export type CuentaBancoAux = { cuentaBancariaId: number; banco: string; alias: string; ingresos: string; egresos: string; neto: string; sinAsiento: string; lineas: number };
 export type ReporteBancosMayor = { empresaId: number; entidadId: number; desde: string; hasta: string; moneda: "GTQ"; auxiliarNeto: string; auxiliarSinAsiento: string; mayorNeto: string | null; diferencia: string | null;
-  mayorSinLibro: { categoria: string; monto: string; asientos: number }[]; mayorSinLibroTotal: string; residuoNoExplicado: string | null; estado: "CONCILIADO" | "DIFERENCIA_EXPLICADA" | "RESIDUO_NO_EXPLICADO" | "SIN_CUENTAS_BANCOS";
-  porCuenta: CuentaBancoAux[]; trazabilidad: { cuentaBancariaId: number; documento: string | null; clave: string; monto: string; asientoId: number | null }[]; aviso: string };
+  mayorSinLibro: { categoria: string; monto: string; asientos: number }[]; mayorSinLibroTotal: string; libroConAsientoFueraDeBancos: { documento: string | null; asientoId: number; monto: string }[]; libroConAsientoFueraDeBancosTotal: string; residuoNoExplicado: string | null; estado: "CONCILIADO" | "DIFERENCIA_EXPLICADA" | "RESIDUO_NO_EXPLICADO" | "SIN_CUENTAS_BANCOS";
+  alertas: string[]; porCuenta: CuentaBancoAux[]; trazabilidad: { cuentaBancariaId: number; documento: string | null; clave: string; monto: string; asientoId: number | null }[]; aviso: string };
 
 export const bancosVsMayor = (empresaId: number, ambito: AmbitoContable, f: { desde: string; hasta: string }): Promise<ReporteBancosMayor> => lector(empresaId, ambito, async c => {
   if (!fechaOk(f.desde) || !fechaOk(f.hasta) || f.desde > f.hasta) throw new AccesoContable("Rango de fechas inválido.", 400);
   const e = ambito.entidadId, a = { empresaId, entidadId: e };
   const [cb] = await c.query<RowDataPacket[]>("SELECT id FROM cont_cuentas_bancarias WHERE empresa_id=? AND entidad_id=? AND activa=1 AND moneda='GTQ' ORDER BY id", [empresaId, e]);
-  const porCuenta: CuentaBancoAux[] = [], traza: ReporteBancosMayor["trazabilidad"] = [], conAsiento = new Set<number>(); let sinAsiento = new Decimal(0), neto = new Decimal(0);
+  const porCuenta: CuentaBancoAux[] = [], traza: ReporteBancosMayor["trazabilidad"] = [], conAsiento = new Set<number>(); let sinAsiento = new Decimal(0), neto = new Decimal(0); const sinAsientoDes = new Map<number, string>(), libroAsientos: { documento: string | null; asientoId: number; monto: Decimal }[] = [];
   for (const x of cb) {
     const l = await libroBancos(a, { cuentaBancariaId: Number(x.id), desde: f.desde, hasta: f.hasta });
     let sa = new Decimal(0);
-    for (const ln of l.lineas) { const monto = d(ln.debe).minus(ln.haber); traza.push({ cuentaBancariaId: Number(x.id), documento: ln.documento, clave: String(ln.clave), monto: monto.toFixed(2), asientoId: ln.asientoId }); if (ln.asientoId == null) sa = sa.plus(monto); else conAsiento.add(ln.asientoId); }
+    for (const ln of l.lineas) { const monto = d(ln.debe).minus(ln.haber); traza.push({ cuentaBancariaId: Number(x.id), documento: ln.documento, clave: String(ln.clave), monto: monto.toFixed(2), asientoId: ln.asientoId }); if (ln.asientoId == null) { sa = sa.plus(monto); if (ln.origen.tipo === "DESEMBOLSO") sinAsientoDes.set(ln.origen.id, ln.documento ?? `#${ln.origen.id}`); } else { conAsiento.add(ln.asientoId); libroAsientos.push({ documento: ln.documento, asientoId: ln.asientoId, monto }); } }
     porCuenta.push({ cuentaBancariaId: Number(x.id), banco: l.banco.banco, alias: l.banco.alias, ingresos: l.totales.ingresos, egresos: l.totales.egresos, neto: l.totales.neto, sinAsiento: sa.toFixed(2), lineas: l.lineas.length });
     sinAsiento = sinAsiento.plus(sa); neto = neto.plus(l.totales.neto);
   }
   const base = { empresaId, entidadId: e, desde: f.desde, hasta: f.hasta, moneda: "GTQ" as const, auxiliarNeto: neto.toFixed(2), auxiliarSinAsiento: sinAsiento.toFixed(2), porCuenta, trazabilidad: traza,
-    aviso: "Auxiliar = libro de bancos (ingresos − egresos acreditados por Tesorería). Mayor = movimiento de los roles BANCOS + TRANSITO_BANCARIO en el período. Lo que el Mayor tiene sin libro se clasifica por origen; el residuo NO se ajusta (laboratorio)." };
+    alertas: [] as string[], aviso: "Auxiliar = libro de bancos (ingresos − egresos acreditados por Tesorería). Mayor = movimiento de los roles BANCOS + TRANSITO_BANCARIO en el período. Lo que el Mayor tiene sin libro se clasifica por origen; el residuo NO se ajusta (laboratorio)." };
   const [roles] = await c.query<RowDataPacket[]>("SELECT cuenta_id FROM cont_cuentas_rol WHERE empresa_id=? AND entidad_id=? AND rol IN ('BANCOS','TRANSITO_BANCARIO') AND activa=1", [empresaId, e]);
-  if (!roles.length) return { ...base, mayorNeto: null, diferencia: null, mayorSinLibro: [], mayorSinLibroTotal: "0.00", residuoNoExplicado: null, estado: "SIN_CUENTAS_BANCOS" as const };
+  if (!roles.length) return { ...base, mayorNeto: null, diferencia: null, mayorSinLibro: [], mayorSinLibroTotal: "0.00", libroConAsientoFueraDeBancos: [], libroConAsientoFueraDeBancosTotal: "0.00", residuoNoExplicado: null, estado: "SIN_CUENTAS_BANCOS" as const };
   const ids = roles.map(r => Number(r.cuenta_id));
-  const [mv] = await c.query<RowDataPacket[]>(`SELECT a.id asiento_id, SUM(dt.debe-dt.haber) neto, (SELECT ev.tipo_evento FROM cont_eventos ev WHERE ev.empresa_id=a.empresa_id AND ev.entidad_id=a.entidad_id AND ev.asiento_id=a.id LIMIT 1) tipo
+  const [mv] = await c.query<RowDataPacket[]>(`SELECT a.id asiento_id, SUM(dt.debe-dt.haber) neto, (SELECT ev.tipo_evento FROM cont_eventos ev WHERE ev.empresa_id=a.empresa_id AND ev.entidad_id=a.entidad_id AND ev.asiento_id=a.id LIMIT 1) tipo,
+      (SELECT ev.origen_id FROM cont_eventos ev WHERE ev.empresa_id=a.empresa_id AND ev.entidad_id=a.entidad_id AND ev.asiento_id=a.id AND ev.origen_tipo='TES_DESEMBOLSO' LIMIT 1) origen_desembolso
       FROM cont_asientos a JOIN cont_asiento_detalle dt ON dt.asiento_id=a.id AND dt.empresa_id=a.empresa_id AND dt.entidad_id=a.entidad_id
      WHERE a.empresa_id=? AND a.entidad_id=? AND a.estado='Registrado' AND a.fecha BETWEEN ? AND ? AND dt.cuenta_id IN (${ids.map(() => "?").join(",")}) GROUP BY a.id, a.empresa_id, a.entidad_id ORDER BY a.id`, [empresaId, e, f.desde, f.hasta, ...ids]);
   let mayor = new Decimal(0); const cat = new Map<string, { monto: Decimal; asientos: number }>(); let fuera = new Decimal(0);
   for (const r of mv) { const m = d(r.neto); mayor = mayor.plus(m); if (conAsiento.has(Number(r.asiento_id))) continue;
+    // UAT-03: un mismo movimiento no puede figurar a la vez como «auxiliar sin asiento» y «Mayor sin libro»: el vínculo persistido (evento con origen TES_DESEMBOLSO) lo delata; se avisa, NO se ajusta ni se oculta.
+    if (r.origen_desembolso != null && sinAsientoDes.has(Number(r.origen_desembolso))) base.alertas.push(`El desembolso ${sinAsientoDes.get(Number(r.origen_desembolso))} figura SIN ASIENTO en el libro y, a la vez, su asiento #${r.asiento_id} figura como Mayor sin libro: el vínculo existe en la evidencia persistida y no fue resuelto por el libro (un residuo de cero no prueba trazabilidad).`);
     const t = String(r.tipo ?? ""), k = t.startsWith("TES_TRANSITO") ? "TRANSITOS_G04" : t.startsWith("TES_MOV_") ? "MOVIMIENTOS_G06_G08" : t === "TES_DESEMBOLSO_LIQUIDADO" ? "LIQUIDACIONES_DE_EGRESOS" : t === "REVERSO" ? "REVERSOS" : t ? "OTROS_EVENTOS" : "ASIENTOS_MANUALES";
     const x = cat.get(k) ?? { monto: new Decimal(0), asientos: 0 }; cat.set(k, { monto: x.monto.plus(m), asientos: x.asientos + 1 }); fuera = fuera.plus(m); }
-  const dif = neto.minus(mayor), residuo = dif.minus(sinAsiento).plus(fuera);
-  return { ...base, mayorNeto: mayor.toFixed(2), diferencia: dif.toFixed(2), mayorSinLibro: [...cat].map(([categoria, v]) => ({ categoria, monto: v.monto.toFixed(2), asientos: v.asientos })), mayorSinLibroTotal: fuera.toFixed(2), residuoNoExplicado: residuo.toFixed(2),
+  // UAT-03 P0-02: el libro acredita un asiento REAL (por relación persistida) que no mueve BANCOS ni TRÁNSITO (p. ej. emisión de fondos contra otra cuenta): no es «sin asiento» ni «Mayor sin libro»; es una diferencia explicada por evidencia y se muestra aparte (no se oculta ni se ajusta).
+  const enMayor = new Set(mv.map(r => Number(r.asiento_id))), fueraBancos = libroAsientos.filter(x => !enMayor.has(x.asientoId)), fueraBancosTotal = fueraBancos.reduce((t, x) => t.plus(x.monto), new Decimal(0));
+  for (const x of fueraBancos) base.alertas.push(`El movimiento ${x.documento ?? "s/n"} (${x.monto.toFixed(2)}) tiene su asiento #${x.asientoId}, pero ese asiento no mueve Bancos ni Tránsito bancario en el período: el libro de bancos lo acredita y el Mayor de Bancos no.`);
+  const dif = neto.minus(mayor), residuo = dif.minus(sinAsiento).minus(fueraBancosTotal).plus(fuera);
+  return { ...base, mayorNeto: mayor.toFixed(2), diferencia: dif.toFixed(2), mayorSinLibro: [...cat].map(([categoria, v]) => ({ categoria, monto: v.monto.toFixed(2), asientos: v.asientos })), mayorSinLibroTotal: fuera.toFixed(2), libroConAsientoFueraDeBancos: fueraBancos.map(x => ({ documento: x.documento, asientoId: x.asientoId, monto: x.monto.toFixed(2) })), libroConAsientoFueraDeBancosTotal: fueraBancosTotal.toFixed(2), residuoNoExplicado: residuo.toFixed(2),
     estado: !residuo.isZero() ? "RESIDUO_NO_EXPLICADO" as const : dif.isZero() ? "CONCILIADO" as const : "DIFERENCIA_EXPLICADA" as const };
 });
 
@@ -131,4 +137,4 @@ export const csvProveedoresMayor = (r: ReporteProveedoresMayor) => ["# Proveedor
 export const csvBancosMayor = (r: ReporteBancosMayor) => [`# Bancos (libro) vs Mayor ${r.desde}..${r.hasta} (laboratorio)`, "concepto,monto", `auxiliar_neto,${r.auxiliarNeto}`, `auxiliar_sin_asiento,${r.auxiliarSinAsiento}`, `mayor_neto,${r.mayorNeto ?? ""}`, `diferencia,${r.diferencia ?? ""}`, `mayor_sin_libro,${r.mayorSinLibroTotal}`, `residuo_no_explicado,${r.residuoNoExplicado ?? ""}`, `estado,${r.estado}`,
   "", "categoria_mayor_sin_libro,monto,asientos", ...r.mayorSinLibro.map(x => [x.categoria, x.monto, x.asientos].map(celda).join(",")),
   "", "cuenta_bancaria_id,banco,alias,ingresos,egresos,neto,sin_asiento,lineas", ...r.porCuenta.map(x => [x.cuentaBancariaId, x.banco, x.alias, x.ingresos, x.egresos, x.neto, x.sinAsiento, x.lineas].map(celda).join(",")),
-  "", "cuenta_bancaria_id,documento,clave,monto,asiento", ...r.trazabilidad.map(t => [t.cuentaBancariaId, t.documento ?? "", t.clave, t.monto, t.asientoId ?? "SIN_ASIENTO"].map(celda).join(","))].join("\n");
+  ...r.alertas.map(a => `# ALERTA: ${a.replace(/[\r\n]+/g, " ")}`), "", "cuenta_bancaria_id,documento,clave,monto,asiento", ...r.trazabilidad.map(t => [t.cuentaBancariaId, t.documento ?? "", t.clave, t.monto, t.asientoId ?? "SIN_ASIENTO"].map(celda).join(","))].join("\n");
