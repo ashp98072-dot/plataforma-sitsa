@@ -14,7 +14,7 @@ type Cobro = {
   moneda: string | null;
   id: number; cliente: string; fechaCobro: string; montoTotal: string; medioPago: string | null; referencia: string | null; observaciones: string | null;
   estado: "VIGENTE" | "ANULADO"; creadoPor: string | null; creadoEn: string; anuladoPor: string | null; anuladoEn: string | null; motivoAnulacion: string | null;
-  confirmacionActiva: boolean; ingresoTesoreria?: { ingresoId: number; estado: string; conciliacion: string } | null; aplicaciones: { facturaId: number; numeroFactura: string | null; monto: string }[];
+  confirmacionActiva: boolean; ingresoTesoreria?: { ingresoId: number; estado: string; conciliacion: string } | null; clienteHistorico?: string[]; aplicaciones: { facturaId: number; numeroFactura: string | null; monto: string }[];
 };
 
 const campo = "rounded border border-[var(--border)] bg-[var(--input)] p-2 text-sm";
@@ -78,6 +78,9 @@ export function CobrosAplicadosPanel({ slug, entidadId, puedeCobrar, puedeAnular
   const filas = facturas.map(x => ({ x, texto: (montos[x.facturaId] ?? "").trim(), monto: parsearMontoCobro(montos[x.facturaId] ?? "") }))
     .filter(r => r.texto !== "");
   const invalida = filas.some(r => r.monto === null || centavos(r.monto) > centavos(Number(r.x.saldo)));
+  const [busquedaFactura, setBusquedaFactura] = useState("");
+  const termino = busquedaFactura.trim().toLowerCase();
+  const facturasVisibles = !termino ? facturas : facturas.filter(x => (montos[x.facturaId] ?? "").trim() !== "" || [x.numeroFactura ?? `#${x.facturaId}`, x.fechaEmision, x.saldo, x.total].some(v => String(v).toLowerCase().includes(termino)));
   const monedas = new Set(filas.map(r => r.x.moneda));
   const monedaSeleccionada = filas[0]?.x.moneda ?? null;
   const mezclaMonedas = monedas.size > 1 || (filas.length > 0 && !monedaSeleccionada);
@@ -114,19 +117,21 @@ export function CobrosAplicadosPanel({ slug, entidadId, puedeCobrar, puedeAnular
     {puedeCobrar && <fieldset disabled={busy} className="space-y-3 rounded border border-[var(--border)] p-3">
       <legend className="px-1 text-sm font-medium">Registrar cobro a varias facturas</legend>
       <p className="text-xs text-[var(--muted)]">Un cobro es de UN cliente y se aplica a una o varias de sus facturas emitidas de este libro. El total del cobro es la suma de lo aplicado; no se puede aplicar más que el saldo de cada factura.</p>
-      <div className="grid gap-2 sm:grid-cols-4">
-        <select className={campo} aria-label="Cliente del cobro" value={clienteId} onChange={e => { setClienteId(e.target.value); setMontos({}); setFacturas([]); setCuentas([]); setCuentaBancariaId(""); clave.current = null; }}>
-          <option value="">Cliente con saldo</option>{clientes.filter((c, i) => clientes.findIndex(x => x.clienteId === c.clienteId) === i).map(c => <option key={c.clienteId} value={c.clienteId}>{c.cliente} — {clientes.filter(x => x.clienteId === c.clienteId).map(x => `${x.facturas} fact. · ${q(x.saldo, x.moneda)}`).join(" / ")}</option>)}</select>
+      <div className="grid grid-cols-1 gap-2 sm:grid-cols-2 xl:grid-cols-4">
+        <label className="text-xs sm:col-span-2">Cliente del cobro<select className={`${campo} block w-full`} aria-label="Cliente del cobro" value={clienteId} onChange={e => { setClienteId(e.target.value); setMontos({}); setFacturas([]); setCuentas([]); setCuentaBancariaId(""); clave.current = null; }}>
+          <option value="">Cliente con saldo</option>{clientes.filter((c, i) => clientes.findIndex(x => x.clienteId === c.clienteId) === i).map(c => <option key={c.clienteId} value={c.clienteId}>{c.cliente} — {clientes.filter(x => x.clienteId === c.clienteId).map(x => `${x.facturas} fact. · ${q(x.saldo, x.moneda)}`).join(" / ")}</option>)}</select></label>
         <label className="text-xs">Fecha del cobro<input type="date" className={`${campo} block w-full`} value={f.fechaCobro} onChange={e => setF({ ...f, fechaCobro: e.target.value })} /></label>
-        <input className={campo} placeholder="Medio (transferencia, cheque…)" maxLength={40} value={f.medioPago} onChange={e => setF({ ...f, medioPago: e.target.value })} />
+        <label className="text-xs">Medio de pago<input className={`${campo} block w-full`} placeholder="Medio (transferencia, cheque…)" maxLength={40} value={f.medioPago} onChange={e => setF({ ...f, medioPago: e.target.value })} /></label>
         {laboratorio && <label className="text-xs">Cuenta bancaria<select className={`${campo} block w-full`} value={cuentaBancariaId} onChange={e=>setCuentaBancariaId(e.target.value)}><option value="">Seleccionar</option>{cuentas.filter(c=>!monedaSeleccionada||c.moneda===monedaSeleccionada).map(c=><option key={c.id} value={c.id}>{c.banco} - {c.alias} ({c.moneda})</option>)}</select></label>}
         {laboratorio && <label className="text-xs">Cheque recibido acreditado (ID opcional)<input className={`${campo} block w-full`} inputMode="numeric" value={chequeRecibidoId} onChange={e=>setChequeRecibidoId(e.target.value)} /></label>}
-        <input className={campo} placeholder="Referencia / boleta" maxLength={120} value={f.referencia} onChange={e => setF({ ...f, referencia: e.target.value })} />
-        <input className={`${campo} sm:col-span-4`} placeholder="Observaciones" maxLength={2000} value={f.observaciones} onChange={e => setF({ ...f, observaciones: e.target.value })} />
+        <label className="text-xs">Referencia / boleta<input className={`${campo} block w-full`} placeholder="Referencia / boleta" maxLength={120} value={f.referencia} onChange={e => setF({ ...f, referencia: e.target.value })} /></label>
+        <label className="text-xs sm:col-span-2 xl:col-span-4">Observaciones<input className={`${campo} block w-full`} placeholder="Observaciones" maxLength={2000} value={f.observaciones} onChange={e => setF({ ...f, observaciones: e.target.value })} /></label>
       </div>
+      <p className="rounded border border-[var(--border)] p-2 text-xs" data-testid="tipo-cobro-nuevo" role="note">{laboratorio ? (cuentaBancariaId ? "Cobro INTEGRADO a Tesorería y Contabilidad: además de bajar los saldos de las facturas seleccionadas, crea el ingreso bancario y su asiento." : "Elige la cuenta bancaria: sin ella no se puede registrar un cobro integrado a Tesorería y Contabilidad.") : "Cobro ADMINISTRATIVO: baja los saldos de las facturas seleccionadas; no crea ingreso en Tesorería ni asiento contable."} {filas.length === 0 ? "Aún no has seleccionado facturas." : filas.length === 1 ? "Se aplicará a UNA factura." : `Se aplicará a ${filas.length} facturas.`}</p>
+      {clienteId && facturas.length > 6 && <label className="block text-xs">Buscar factura<input className={`${campo} block w-full max-w-sm`} type="search" aria-label="Buscar factura" placeholder="Número, fecha o saldo" value={busquedaFactura} onChange={e => setBusquedaFactura(e.target.value)} /></label>}
       {clienteId && (facturas.length === 0 ? <p className="text-sm">Este cliente no tiene facturas con saldo en este libro.</p>
         : <div className="overflow-auto"><table className="w-full text-sm"><thead><tr>{["Factura", "Fecha", "Total", "Pagado / aplicado", "Saldo", "Monto a aplicar"].map(t => <th key={t} className="p-2 text-left">{t}</th>)}</tr></thead>
-          <tbody>{facturas.map(x => {
+          <tbody>{facturasVisibles.map(x => {
             const texto = (montos[x.facturaId] ?? "").trim(), m = parsearMontoCobro(montos[x.facturaId] ?? "");
             const mal = texto !== "" && (m === null || centavos(m) > centavos(Number(x.saldo)));
             return <tr key={x.facturaId} className="border-t border-[var(--border)]">
@@ -136,6 +141,7 @@ export function CobrosAplicadosPanel({ slug, entidadId, puedeCobrar, puedeAnular
                 <button type="button" className={boton} onClick={() => setMontos({ ...montos, [x.facturaId]: x.saldo })}>Saldo</button>
                 {mal && <small className="text-red-500">Importe inválido o mayor al saldo</small>}</span></td></tr>;
           })}</tbody></table></div>)}
+      {clienteId && facturasVisibles.length < facturas.length && <p className="text-xs text-[var(--muted)]" role="status">Mostrando {facturasVisibles.length} de {facturas.length} facturas (las que ya tienen monto escrito siempre se muestran).</p>}
       <div className="flex flex-wrap items-center gap-3">
         <button type="button" className={boton} disabled={!puedeRegistrar} onClick={registrar}>Registrar cobro</button>
         <span className="text-sm">{mezclaMonedas ? "Selecciona facturas con la misma moneda registrada." : <>Total del cobro (suma aplicada): <strong>{q(total, monedaSeleccionada)}</strong> · Facturas: {filas.length}</>}</span>
@@ -147,8 +153,10 @@ export function CobrosAplicadosPanel({ slug, entidadId, puedeCobrar, puedeAnular
       <span className="text-xs text-[var(--muted)]">{lista ? `${lista.totalReal} cobros.` : "Cargando…"}</span>
     </div>
     <ul className="space-y-2 text-sm">{lista?.cobros.map(c => <li key={c.id} className="rounded border border-[var(--border)] p-2">
-      <p className="font-medium">#{c.id} · {c.fechaCobro} · {c.cliente} · {q(c.montoTotal, c.moneda)} · <span className={c.estado === "ANULADO" ? "text-red-500" : "text-emerald-400"}>{c.estado === "ANULADO" ? "Anulado" : "Vigente"}</span>
+      <p className="font-medium">#{c.id} · {c.fechaCobro} · <span data-testid={`cobro-cliente-${c.id}`}>{c.cliente}</span> · {q(c.montoTotal, c.moneda)} · <span className={c.estado === "ANULADO" ? "text-red-500" : "text-emerald-400"}>{c.estado === "ANULADO" ? "Anulado" : "Vigente"}</span>
         <small className="text-[var(--muted)]"> · {[c.medioPago, c.referencia].filter(Boolean).join(" · ") || "sin medio/referencia"}{c.creadoPor ? ` · registró ${c.creadoPor}` : ""}</small></p>
+      {!!c.clienteHistorico?.length && <p className="text-xs text-[var(--muted)]" data-testid={`cobro-cliente-historico-${c.id}`}>Cliente actual: <strong>{c.cliente}</strong> · Nombre en el documento al emitirse: {c.clienteHistorico.join(" / ")} (los documentos originales no se modifican).</p>}
+      <p className="text-xs text-[var(--muted)]" data-testid={`cobro-alcance-${c.id}`}>{c.aplicaciones.length === 1 ? "Aplicado a UNA factura" : `Aplicado a ${c.aplicaciones.length} facturas`}</p>
       <ul className="ml-3 list-disc text-xs">{c.aplicaciones.map(a => <li key={a.facturaId}>{a.numeroFactura ?? `#${a.facturaId}`}: {q(a.monto, c.moneda)}</li>)}</ul>
       {c.estado === "ANULADO" && <p className="text-xs text-[var(--muted)]">Anulado {c.anuladoEn}{c.anuladoPor ? ` por ${c.anuladoPor}` : ""} — {c.motivoAnulacion}. Se conserva para auditoría y ya no afecta saldos.</p>}
       {puedeAnular && c.estado === "VIGENTE" && (anulando === c.id

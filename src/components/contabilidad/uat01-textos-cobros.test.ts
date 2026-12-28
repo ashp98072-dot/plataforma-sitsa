@@ -24,3 +24,26 @@ describe("UAT-01 P0-3 cobros conciliados", () => {
     expect(p).toMatch(/el servidor rechaza la anulación mientras siga conciliado/);
   });
 });
+
+describe("UAT-01 P1-7/8/9/10 cobros y conciliación", () => {
+  const p = leer("cobros-aplicados-panel.tsx"), c = leer("tesoreria-conciliacion.tsx");
+  it("formulario adaptable a pantallas angostas y con etiquetas visibles", () => {
+    expect(p).toMatch(/grid grid-cols-1 gap-2 sm:grid-cols-2 xl:grid-cols-4/);
+    for (const t of ["Cliente del cobro", "Medio de pago", "Referencia / boleta", "Observaciones"]) expect(p).toContain(t);
+  });
+  it("búsqueda de facturas que nunca oculta filas con monto capturado", () => {
+    expect(p).toMatch(/aria-label="Buscar factura"/); expect(p).toMatch(/\(montos\[x\.facturaId\] \?\? ""\)\.trim\(\) !== ""/); expect(p).toMatch(/facturasVisibles\.map/);
+    // el cálculo del cobro sigue usando TODAS las facturas, no solo las visibles
+    expect(p).toMatch(/const filas = facturas\.map/);
+  });
+  it("distingue cobro administrativo e integrado, y una factura de varias", () => {
+    expect(p).toMatch(/Cobro ADMINISTRATIVO/); expect(p).toMatch(/Cobro INTEGRADO a Tesorería y Contabilidad/); expect(p).toMatch(/Aplicado a UNA factura/); expect(p).toMatch(/Se aplicará a UNA factura/);
+  });
+  it("muestra el cliente actual y el nombre histórico sin modificar documentos", () => {
+    expect(p).toMatch(/Cliente actual:/); expect(p).toMatch(/los documentos originales no se modifican/);
+    expect(readFileSync("src/lib/facturacion/cobros.ts", "utf8")).toMatch(/cliente_nombre_snapshot/);
+  });
+  it("la conciliación distingue débitos y créditos conciliados y tipo de cada línea", () => {
+    expect(c).toMatch(/débitos conciliados \(salidas del banco\)/); expect(c).toMatch(/créditos conciliados \(entradas al banco\)/); expect(c).toMatch(/Débito \(salida\)/); expect(c).toMatch(/Crédito \(entrada\)/);
+  });
+});

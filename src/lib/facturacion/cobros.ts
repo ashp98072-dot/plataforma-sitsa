@@ -359,6 +359,8 @@ export type CobroDetalle = {
   confirmacionActiva: boolean; aplicaciones: AplicacionDetalle[];
   /** UAT-01 P0-3: estado en Tesorería del ingreso de este cobro (solo lectura). `null` = cobro administrativo, sin ingreso integrado. Un ingreso CONCILIADO no se puede anular (el servidor lo rechaza con INGRESO_CONCILIADO). */
   ingresoTesoreria: { ingresoId: number; estado: string; conciliacion: string } | null;
+  /** UAT-01 P1-9: nombres con que las facturas aplicadas se emitieron (snapshot del documento) cuando difieren del nombre ACTUAL del cliente. Solo lectura: no se altera ningún documento. */
+  clienteHistorico: string[];
 };
 const SELECT_COBRO = `SELECT c.id, c.empresa_id, c.entidad_id, c.cliente_id, COALESCE(cl.nombre, '') AS cliente, c.moneda, DATE_FORMAT(c.fecha_cobro, '%Y-%m-%d') AS fecha_cobro,
   c.monto_total, c.medio_pago, c.referencia, c.observaciones, c.estado, uc.username AS creado_por, DATE_FORMAT(c.creado_en, '%Y-%m-%d %H:%i:%s') AS creado_en,
@@ -380,7 +382,11 @@ async function mapear(leer: Lector, filas: RowDataPacket[]): Promise<CobroDetall
   let ing: RowDataPacket[] = [];
   try { ing = await leer(`SELECT origen_id, id, estado, conciliacion FROM tes_ingresos_lab WHERE origen_tipo='CXC_COBRO' AND empresa_id=? AND entidad_id=? AND origen_id IN (${ids.map(() => "?").join(",")})`, [Number(filas[0].empresa_id), Number(filas[0].entidad_id), ...ids]); }
   catch (e) { if ((e as { code?: string })?.code !== "ER_NO_SUCH_TABLE") throw e; }
+  let snap: RowDataPacket[] = [];
+  try { snap = await leer(`SELECT a.cobro_id, f.cliente_nombre_snapshot nombre FROM fact_cobro_aplicaciones a JOIN fact_facturas f ON f.id = a.factura_id AND f.empresa_id = ? WHERE a.cobro_id IN (${ids.map(() => "?").join(",")}) AND f.cliente_nombre_snapshot IS NOT NULL`, [Number(filas[0].empresa_id), ...ids]); }
+  catch (e) { if ((e as { code?: string })?.code !== "ER_BAD_FIELD_ERROR") throw e; }
   return filas.map((r) => ({
+    clienteHistorico: [...new Set(snap.filter((x) => Number(x.cobro_id) === Number(r.id)).map((x) => String(x.nombre).trim()).filter((n) => n && n !== String(r.cliente).trim()))],
     ingresoTesoreria: (() => { const i = ing.find((x) => Number(x.origen_id) === Number(r.id)); return i ? { ingresoId: Number(i.id), estado: String(i.estado), conciliacion: String(i.conciliacion) } : null; })(),
     id: Number(r.id), empresaId: Number(r.empresa_id), entidadId: Number(r.entidad_id), clienteId: Number(r.cliente_id), cliente: String(r.cliente), moneda: String(r.moneda),
     fechaCobro: String(r.fecha_cobro), montoTotal: num(r.monto_total), medioPago: r.medio_pago != null ? String(r.medio_pago) : null,
