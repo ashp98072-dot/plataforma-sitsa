@@ -12,9 +12,17 @@ $procesosPrueba = New-Object System.Collections.ArrayList
 function Verificar([bool]$cond, [string]$nombre) { if ($cond) { Write-Host ("  [OK]    " + $nombre) } else { Write-Host ("  [FALLA] " + $nombre); [void]$fallos.Add($nombre) } }
 function Puerto-Libre() { $l = New-Object System.Net.Sockets.TcpListener([System.Net.IPAddress]::Parse('127.0.0.1'), 0); $l.Start(); $p = $l.LocalEndpoint.Port; $l.Stop(); return $p }
 function Ejecutar([string]$script, [string[]]$argumentos) {
-  $todos = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', (Join-Path $scripts $script)) + $argumentos
-  $salida = & powershell @todos 2>&1 | Out-String
-  return @{ Codigo = $LASTEXITCODE; Salida = $salida }
+  # Salida a ARCHIVOS (no a tuberias): un proceso hijo de larga vida (la instancia desechable) heredaria la tuberia y bloquearia la lectura.
+  $out = Join-Path $Raiz ('salida-' + [guid]::NewGuid().ToString('N').Substring(0, 6) + '.txt'); $err = $out + '.err'
+  $lista = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', ('"' + (Join-Path $scripts $script) + '"'))
+  foreach ($a in $argumentos) { $lista += ('"' + $a + '"') }
+  $p = Start-Process -FilePath 'powershell.exe' -ArgumentList $lista -PassThru -WindowStyle Hidden -RedirectStandardOutput $out -RedirectStandardError $err
+  $null = $p.Handle
+  if (-not $p.WaitForExit(120000)) { try { $p.Kill() } catch { }; return @{ Codigo = 99; Salida = 'TIEMPO AGOTADO' } }
+  $txt = ''
+  if (Test-Path -LiteralPath $out) { $txt += (Get-Content -LiteralPath $out -Raw) }
+  if (Test-Path -LiteralPath $err) { $txt += (Get-Content -LiteralPath $err -Raw) }
+  return @{ Codigo = $p.ExitCode; Salida = [string]$txt }
 }
 function Nuevo-Stub([string]$ruta, [string]$codigo) { Add-Type -TypeDefinition $codigo -OutputAssembly $ruta -OutputType ConsoleApplication }
 

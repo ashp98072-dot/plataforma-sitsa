@@ -7348,4 +7348,53 @@ describe.skipIf(!habilitado)("MIL-CONSOL-01 E: recorridos de negocio sobre el es
     expect(await asientos()).toBe(a1); expect((await historial(m2.r.id)).length).toBe(h1);
     expect((await sincronizarDevolucionLab(actorCobro, 10, m2.r.id)).repetida).toBe(true);
   }, 180000);
+
+  it("POST-UAT-03 P1: simulación integral SINTÉTICA de enero de 2027 — ventas, anticipos y aplicaciones, devoluciones con Tesorería, compras CxP; saldos, cartera, proveedores, bancos y balance sin diferencias ocultas", async () => {
+    // Las operaciones de enero de 2027 rechazan fechas futuras: se fija SOLO la fecha del sistema (Date) a 2027-02-01 durante esta simulación.
+    vi.useFakeTimers({ toFake: ["Date"] }); vi.setSystemTime(new Date("2027-02-01T12:00:00Z"));
+    try {
+    const autorizador = { empresaId: 1, usuarioId: 92, usuario: "u92" };
+    const bal = async (desde: string, hasta: string) => (await balanceComprobacion(1, 10, { desde, hasta, incluirSinMovimiento: false } as never)).totales;
+    // Calendario sintético de 2027 para la entidad A (solo la base desechable): ejercicio y período de enero abiertos
+    if (!(await conteo("cont_ejercicios", "empresa_id=1 AND entidad_id=10 AND codigo='EJ2027'"))) await q("INSERT INTO cont_ejercicios (empresa_id,entidad_id,codigo,fecha_inicio,fecha_fin,estado,creado_por) VALUES (1,10,'EJ2027','2027-01-01','2027-12-31','CONFIGURADO',91)");
+    if (!(await conteo("cont_periodos", "empresa_id=1 AND entidad_id=10 AND codigo='2027-01'"))) await q("INSERT INTO cont_periodos (empresa_id,entidad_id,ejercicio_id,codigo,orden,fecha_inicio,fecha_fin,estado,creado_por) VALUES (1,10,(SELECT id FROM cont_ejercicios WHERE empresa_id=1 AND entidad_id=10 AND codigo='EJ2027'),'2027-01',1,'2027-01-01','2027-01-31','ABIERTO',91)");
+    const antes = { acum: await bal("2026-01-01", "2026-12-31"), cxc: await diferenciaCarteraMayor(1, CA), pv: await proveedoresVsMayor(1, CA) };
+    expect(antes.acum.cuadra).toBe(true);
+    // Ventas de enero (variedad de importes y fechas): 12 facturas emitidas con el escritor real
+    const facturas: number[] = []; const dias = ["04", "05", "07", "11", "12", "14", "18", "19", "21", "25", "27", "28"];
+    for (let i = 0; i < dias.length; i++) facturas.push(await facturaEmitida(`2027-01-${dias[i]}`, 250 + i * 137.5));
+    // Anticipos de clientes y aplicaciones parciales a las facturas de enero
+    let aplicado = 0;
+    for (let i = 0; i < 4; i++) {
+      const ant = await registrarAnticipoLab(actorCobro, 10, { clienteId: cliente, fecha: `2027-01-${dias[i + 2]}`, monto: "300.00", referencia: `ANT-ENE-${i}`, clave: `sim-enero2027-anticipo-${i}`, moneda: "GTQ", cuentaBancariaId: banco });
+      await aplicarAnticipoLab(actorCobro, 10, { anticipoId: ant.id, facturaId: facturas[i + 2], fecha: `2027-01-${dias[i + 3]}`, monto: "100.00", clave: `sim-enero2027-aplicacion-${i}` }); aplicado += 100;
+    }
+    // Devoluciones de anticipo a clientes por Tesorería, conciliadas en el extracto de enero
+    for (let i = 0; i < 3; i++) {
+      const ant = await registrarAnticipoLab(actorCobro, 10, { clienteId: cliente, fecha: "2027-01-10", monto: "80.00", referencia: `ANT-ENE-D${i}`, clave: `sim-enero2027-antdevol-${i}`, moneda: "GTQ", cuentaBancariaId: banco });
+      const r = await reservarDevolucionLab(actorCobro, 10, { anticipoId: ant.id, fecha: "2027-01-15", monto: "80.00", referencia: `DEV-ENE-${i}`, cuentaBancariaId: banco, clave: `sim-enero2027-reserva-${i}` }, { beneficiarioNombre: "Cliente sintético" });
+      await autorizarDevolucionLab(autorizador, 10, r.id); await emitirDevolucionLab(actorCobro, 10, r.id);
+      const ext = await importarExtracto(A, U, { cuentaBancariaId: banco, saldoInicial: "0.00", saldoFinal: "-80.00", csv: `fecha,descripcion,referencia,monto\n2027-01-15,Devolución enero,DEV-ENE-${i},-80.00` });
+      expect((await conciliarAutomatico(A, U, ext.id)).conciliadas).toBe(1);
+      expect(String((await q("SELECT estado FROM fact_anticipo_devolucion_lab WHERE id=?", [r.id]))[0].estado)).toBe("LIQUIDADA");
+    }
+    // Compras de enero: facturas de proveedor contabilizadas
+    let compras = 0;
+    for (let i = 0; i < 6; i++) { const f = await registrarFactura(1, 10, actor, { proveedorId: 5, serie: "ENE27", numero: String(100 + i), fechaDocumento: `2027-01-${dias[i]}`, fechaVencimiento: "2027-02-20", baseNeto: "892.86", ivaMonto: "107.14" }); await registrarMonedaFacturaCxpLab(1, 10, actor, f.factura.id, "GTQ"); await contabilizarObligacionCxp(1, CA, { facturaId: f.factura.id, sinRecepcion: true }); compras += 1000; }
+    // Verificaciones sin tolerancias
+    const pd = (await q("SELECT ROUND(COALESCE(SUM(debe),0)-COALESCE(SUM(haber),0),2) d FROM cont_asiento_detalle WHERE empresa_id=1 AND entidad_id=10"))[0]; expect(Number(pd.d), "partida doble").toBe(0);
+    expect(await conteo("cont_eventos", "empresa_id=1 AND entidad_id=10 AND asiento_id IS NULL")).toBe(0);
+    const ene = await bal("2027-01-01", "2027-01-31"), acum = await bal("2026-01-01", "2027-01-31");
+    expect(ene.cuadra && acum.cuadra, "balance de enero y acumulado cuadran").toBe(true);
+    expect(Number(acum.totalDebe) - Number(antes.acum.totalDebe), "saldo inicial + movimientos de enero = acumulado (debe)").toBeCloseTo(Number(ene.totalDebe), 2);
+    expect(Number(acum.totalHaber) - Number(antes.acum.totalHaber), "(haber)").toBeCloseTo(Number(ene.totalHaber), 2);
+    const dc = await diferenciaCarteraMayor(1, CA); expect(dc.residuoNoExplicado, "cartera vs Mayor").toBe("0.00");
+    const pv = await proveedoresVsMayor(1, CA); expect(pv.residuoNoExplicado, "proveedores vs Mayor").toBe("0.00"); expect(Number(pv.auxiliarCxp) - Number(antes.pv.auxiliarCxp)).toBeCloseTo(compras, 2);
+    const bk = await bancosVsMayor(1, CA, { desde: "2026-01-01", hasta: "2027-01-31" }); expect(bk.residuoNoExplicado, "bancos vs Mayor").toBe("0.00");
+    const ra = await reporteAnticipos(1, CA, { hasta: "2027-01-31" }); expect(ra.diferencia, "anticipos vs Mayor").toBe("0.00");
+    expect(aplicado).toBe(400);
+    const dup = await q("SELECT origen_tipo, origen_id, tipo_evento, COUNT(*) n FROM cont_eventos WHERE empresa_id=1 AND entidad_id=10 AND origen_tipo LIKE 'TES_%' AND reverso_de_id IS NULL AND tipo_evento<>'REVERSO' GROUP BY origen_tipo, origen_id, tipo_evento HAVING COUNT(*)>1"); expect(dup).toEqual([]);
+    expect((await sincronizarPendientesDevolucionesLab(actorCobro, 10)).cambios).toEqual([]);
+    } finally { vi.useRealTimers(); }
+  }, 240000);
 });
