@@ -119,6 +119,7 @@ const normal = (s: unknown) => String(s ?? "").trim().toUpperCase();
 const referenciasDe = (d: RowDataPacket) => [d.numero_voucher, d.referencia_pago, d.numero != null ? String(d.numero) : null, d.numero != null ? `${d.serie}${d.numero}` : null].filter(Boolean).map(normal);
 
 import { contabilizarDesembolso, reversarHecho, TIPO_LIQUIDADO } from "./contabilizacion";
+import { sincronizarDevolucionDeDesembolsoTx } from "./propagacion-origen-devolucion";
 import { exigirCobroNoAnticipadoTx } from "./cheques-posfechados";
 async function aplicarTx(c: PoolConnection, a: AmbitoTes, actor: ActorTes, linea: RowDataPacket, d: RowDataPacket, tipo: "AUTOMATICA" | "MANUAL", regla: string | null) {
   if (d.instrumento === "CHEQUE") {
@@ -134,6 +135,7 @@ async function aplicarTx(c: PoolConnection, a: AmbitoTes, actor: ActorTes, linea
   const fechaLinea = linea.fecha instanceof Date ? new Date(linea.fecha.getTime() - linea.fecha.getTimezoneOffset() * 60000).toISOString().slice(0, 10) : String(linea.fecha).slice(0, 10);
   const [dd] = await c.query<RowDataPacket[]>("SELECT moneda, monto FROM tes_desembolsos WHERE empresa_id=? AND entidad_id=? AND id=?", [a.empresaId, a.entidadId, d.id]);
   await contabilizarDesembolso(c, a, actor, { tipo: TIPO_LIQUIDADO, origen: { tipo: "TES_CONCILIACION", id: Number(ins.insertId) }, fecha: fechaLinea, moneda: dd[0].moneda, monto: dd[0].monto });
+  await sincronizarDevolucionDeDesembolsoTx(c, a, actor.id, Number(d.id), `conciliación ${ins.insertId}`);
   return Number(ins.insertId);
 }
 
@@ -210,6 +212,7 @@ export async function deshacerConciliacion(a: AmbitoTes, actor: ActorTes, id: nu
     if (des.instrumento === "CHEQUE") await c.query("UPDATE tes_cheques SET estado='ENTREGADO', version=version+1 WHERE empresa_id=? AND entidad_id=? AND desembolso_id=? AND estado='COBRADO'", [a.empresaId, a.entidadId, des.id]);
     await registrarEvento(c, a, actor, { objeto: "CONCILIACION", objetoId: cid, accion: "DESHACER", anterior: "LIQUIDADO", nuevo: "EMITIDO", motivo, detalle: { lineaId: Number(k.linea_id), desembolsoId: Number(des.id) } });
     await reversarHecho(c, a, actor, { tipo: TIPO_LIQUIDADO, origen: { tipo: "TES_CONCILIACION", id: cid }, motivo, fecha: typeof d.fechaReverso === "string" ? d.fechaReverso : null });
+    await sincronizarDevolucionDeDesembolsoTx(c, a, actor.id, Number(des.id), `desconciliación ${cid}`);
   });
 }
 

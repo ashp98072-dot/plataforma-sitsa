@@ -25,6 +25,7 @@ export type Desembolso = {
 import { reversarVinculosTx } from "./puertos-vinculos";
 import { contabilizarDesembolso, reversarHecho } from "./contabilizacion";
 import { tipoEmisionDeDesembolso } from "./desembolsos-origenes";
+import { sincronizarDevolucionDeDesembolsoTx } from "./propagacion-origen-devolucion";
 const COLS = `d.id, d.cuenta_bancaria_id, d.instrumento, d.numero_voucher, d.moneda, d.monto, DATE_FORMAT(d.fecha_documento,'%Y-%m-%d') AS fecha_documento, d.beneficiario_tipo, d.beneficiario_ref,
   d.beneficiario_nombre, d.concepto, d.estado, d.referencia_pago, d.version, d.preparado_por, d.autorizado_por, d.motivo_anulacion, d.huella, d.clave_idempotencia,
   (SELECT COUNT(*) FROM tes_desembolso_firmas f WHERE f.desembolso_id = d.id) AS firmas`;
@@ -173,6 +174,7 @@ export async function anularDesembolso(a: AmbitoTes, actor: ActorTes, id: number
     await registrarEvento(c, a, actor, { objeto: "DESEMBOLSO", objetoId: did, accion: "ANULAR", anterior: r.estado, nuevo: "ANULADO", motivo, detalle: { voucher: r.numero_voucher ?? null } });
     if (r.estado === "EMITIDO") await reversarHecho(c, a, actor, { tipo: await tipoEmisionDeDesembolso(c, a, did), origen: { tipo: "TES_DESEMBOLSO", id: did }, motivo, fecha: typeof d.fechaReverso === "string" ? d.fechaReverso : null });
     await reversarVinculosTx(c, a, actor.id, did, motivo);   // MIL-ACEL-11: el pago de CxP aplicado se reversa en el mismo acto
+    await sincronizarDevolucionDeDesembolsoTx(c, a, actor.id, did, "anulación del desembolso", motivo);
     return des(await cargarBloqueado(c, a, did));
   }, existente);
 }
@@ -189,6 +191,7 @@ export async function emitirTransferencia(a: AmbitoTes, actor: ActorTes, id: num
     await c.query("UPDATE tes_desembolsos SET estado='EMITIDO', referencia_pago=?, version=version+1 WHERE empresa_id=? AND entidad_id=? AND id=?", [ref, a.empresaId, a.entidadId, did]);
     await registrarEvento(c, a, actor, { objeto: "DESEMBOLSO", objetoId: did, accion: "EMITIR", anterior: "AUTORIZADO", nuevo: "EMITIDO", detalle: { referencia: ref } });
     await contabilizarDesembolso(c, a, actor, { tipo: await tipoEmisionDeDesembolso(c, a, did), origen: { tipo: "TES_DESEMBOLSO", id: did }, fecha: r.fecha_documento, moneda: r.moneda, monto: r.monto });
+    await sincronizarDevolucionDeDesembolsoTx(c, a, actor.id, did, "emisión del desembolso");
     return des(await cargarBloqueado(c, a, did));
   }, existente);
 }

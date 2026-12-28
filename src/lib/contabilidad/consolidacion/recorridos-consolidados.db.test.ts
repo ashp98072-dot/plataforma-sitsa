@@ -74,7 +74,7 @@ import { consultarExposicionCreditoLab, crearPoliticaCreditoLab, transicionarPol
 import { listarAnticiposLab, registrarAnticipoLab, reversarAnticipoIntegradoLab } from "@/lib/facturacion/anticipos-lab";
 import { aplicarAnticipoLab, reversarAplicacionAnticipoLab } from "@/lib/facturacion/aplicaciones-anticipo-lab";
 import { reservarDevolucionLab } from "@/lib/contabilidad/cxc/devolucion-reserva-lab";
-import { anularDevolucionLab, autorizarDevolucionLab, emitirDevolucionLab, sincronizarDevolucionLab } from "@/lib/contabilidad/cxc/devolucion-integrada-lab";
+import { anularDevolucionLab, autorizarDevolucionLab, emitirDevolucionLab, sincronizarDevolucionLab, sincronizarPendientesDevolucionesLab } from "@/lib/contabilidad/cxc/devolucion-integrada-lab";
 import { importarNeutro, previsualizarNeutro, revertirNeutro, type OpcionesNeutro } from "@/lib/contabilidad/migracion/motor-neutro";
 import { PUERTOS, promover, revertirPromocionCxcAbiertos, type Puertos } from "@/lib/contabilidad/migracion/promocion";
 import { tablaDesdeCsv } from "@/lib/contabilidad/migracion/adaptadores";
@@ -337,6 +337,16 @@ describe.skipIf(!habilitado)("MIL-CONSOL-01 E: recorridos de negocio sobre el es
     { const r = await filaAnt(); expect([r.saldo, r.disponibleOperativo, r.reservadoPendiente, r.devueltoEmitido, r.devueltoLiquidado]).toEqual(["400.00", "400.00", "0.00", "200.00", "0.00"]); expect((await reporteAnticipos(1, CA)).diferencia).toBe("0.00"); }
     const ext = await importarExtracto(A, U, { cuentaBancariaId: banco, saldoInicial: "0.00", saldoFinal: "-200.00", csv: "fecha,descripcion,referencia,monto\n2026-12-14,Devolución anticipo,DEV-C-1,-200.00" });
     expect((await conciliarAutomatico(A, U, ext.id)).conciliadas).toBe(1);
+    // CIERRE POST-UAT-03 B1: la conciliación en Tesorería sincroniza la devolución SIN acción manual, con historial y sin movimientos nuevos
+    const estDev = async () => String((await q("SELECT estado FROM fact_anticipo_devolucion_lab WHERE id=?", [reserva.id]))[0].estado);
+    expect(await estDev()).toBe("LIQUIDADA");
+    { const h = await q("SELECT estado, motivo FROM fact_anticipo_devolucion_historial_lab WHERE devolucion_id=? ORDER BY version", [reserva.id]); expect(h.map(x => x.estado)).toEqual(["RESERVADA", "EMITIDA", "LIQUIDADA"]); expect(String(h[2].motivo)).toContain("Sincronización automática"); }
+    const asientosAntesSync = await conteo("cont_asientos", "entidad_id=10");
+    const manual = await Promise.all([1, 2, 3].map(() => sincronizarDevolucionLab(actorCobro, 10, reserva.id)));   // idempotente y concurrente
+    expect(manual.every(x => x.estado === "LIQUIDADA" && x.repetida)).toBe(true);
+    expect((await sincronizarPendientesDevolucionesLab(actorCobro, 10)).cambios).toEqual([]);
+    expect(await conteo("cont_asientos", "entidad_id=10")).toBe(asientosAntesSync);
+    expect((await q("SELECT COUNT(*) n FROM fact_anticipo_devolucion_historial_lab WHERE devolucion_id=?", [reserva.id]))[0].n).toBe(3);
     const liq = await sincronizarDevolucionLab(actorCobro, 10, reserva.id);
     expect(liq.estado).toBe("LIQUIDADA");
     expect(await saldo(A, "2205")).toBe(-400);   // 1000 anticipo − 400 aplicado − 200 devuelto
@@ -351,6 +361,7 @@ describe.skipIf(!habilitado)("MIL-CONSOL-01 E: recorridos de negocio sobre el es
       expect(cp.origen?.etiqueta).toBe("Cliente — devolución de anticipo"); expect(cp.conciliaciones.map(x => x.vigente)).toEqual([true]); expect(cp.historial.some(h => h.nuevo === "LIQUIDADO")).toBe(true);
       const txt = (await comprobanteEgresoPdf(cp)).toString("latin1"); expect(txt.length).toBeGreaterThan(1000); }
     await deshacerConciliacion(A, U, liq.desembolso.liquidacion!.conciliacionId, { motivo: "Desconciliación sintética" });
+    expect(await estDev(), "la desconciliación devuelve la devolución a EMITIDA automáticamente").toBe("EMITIDA");
     expect((await sincronizarDevolucionLab(actorCobro, 10, reserva.id)).estado).toBe("EMITIDA");
     { const cp = await comprobanteEgreso(A, liq.desembolso.desembolsoId); const l = cp.contabilidad.find(x => x.etapa === "LIQUIDACION")!; expect(l.revertido).toBe(true); expect(l.reversoAsientoId).not.toBeNull(); expect(cp.contabilidad.find(x => x.etapa === "EMISION")!.revertido).toBe(false);
       expect(cp.conciliaciones.map(x => x.vigente)).toEqual([false]); expect(cp.conciliaciones[0].motivo).toBe("Desconciliación sintética"); }

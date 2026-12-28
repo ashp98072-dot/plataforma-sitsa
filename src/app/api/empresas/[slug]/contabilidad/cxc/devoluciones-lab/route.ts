@@ -7,7 +7,7 @@ import {exigirAccesoTx} from '@/lib/facturacion/anticipos-lab';
 import {ErrorCobro,transaccionCobro} from '@/lib/facturacion/cobros';
 import {ErrorTes} from '@/lib/tesoreria/errores';
 import {reservarDevolucionLab} from '@/lib/contabilidad/cxc/devolucion-reserva-lab';
-import {anularDevolucionLab,autorizarDevolucionLab,emitirDevolucionLab,sincronizarDevolucionLab} from '@/lib/contabilidad/cxc/devolucion-integrada-lab';
+import {anularDevolucionLab,autorizarDevolucionLab,emitirDevolucionLab,sincronizarDevolucionLab,sincronizarPendientesDevolucionesLab} from '@/lib/contabilidad/cxc/devolucion-integrada-lab';
 const headers={'Cache-Control':'private, no-store'};
 function error(e:unknown){if(e instanceof ErrorCobro||e instanceof ErrorTes)return NextResponse.json({error:e.message,codigo:e.codigo},{status:e.status,headers});return errorAmbito(e)??NextResponse.json({error:'No se pudo procesar la devolucion.'},{status:500,headers});}
 type Contexto={params:Promise<{slug:string}>};
@@ -27,6 +27,7 @@ export async function POST(req:Request,ctx:Contexto){
   if(b.accion==='reservar'){if(typeof b.beneficiarioNombre!=='string'||!b.beneficiarioNombre.trim())throw new ErrorCobro('Beneficiario requerido.',400,'DATOS_INVALIDOS');const r=await reservarDevolucionLab(actor,entidad,{anticipoId:b.anticipoId,fecha:b.fecha,monto:b.monto,referencia:b.referencia,cuentaBancariaId:b.cuentaBancariaId,clave:b.clave},{beneficiarioNombre:b.beneficiarioNombre});return NextResponse.json(r,{status:r.repetida?200:201,headers});}
   if(b.accion==='autorizar')return NextResponse.json(await autorizarDevolucionLab(actor,entidad,b.id),{headers});
   if(b.accion==='emitir')return NextResponse.json(await emitirDevolucionLab(actor,entidad,b.id),{headers});
+  if(b.accion==='sincronizar_pendientes')return NextResponse.json(await sincronizarPendientesDevolucionesLab(actor,entidad),{headers});
   if(b.accion==='sincronizar')return NextResponse.json(await sincronizarDevolucionLab(actor,entidad,b.id),{headers});
   if(b.accion==='anular'){const permiso=await requireTenantCxc(slug,'cxc_anular_cobro','editar');if(permiso.error)return permiso.error;return NextResponse.json(await anularDevolucionLab(actor,entidad,b.id,b.motivo),{headers});}
   throw new ErrorCobro('Accion invalida.',400,'DATOS_INVALIDOS');

@@ -3,6 +3,7 @@ import {bloquearAmbito} from '../ambito';
 import {exigirLab} from '../reportes/estados-lab';
 import {exigirAccesoTx} from '@/lib/facturacion/anticipos-lab';
 import {ErrorCobro,transaccionCobro,type ActorCobro} from '@/lib/facturacion/cobros';
+import {sincronizarDevolucionesPendientesTx} from '@/lib/tesoreria/propagacion-origen-devolucion';
 import {anularDesembolsoOrigenTx,autorizarDesembolsoOrigenTx,consultarDesembolsoOrigenTx,emitirDesembolsoOrigenTx} from '@/lib/tesoreria/desembolsos-origen';
 
 const tipo='CXC_DEVOLUCION_ANTICIPO';
@@ -21,7 +22,9 @@ async function contexto(c:PoolConnection,actor:ActorCobro,entidad:number,id:numb
  if(!desembolso)throw new ErrorCobro('Falta el desembolso vinculado.',409,'DESEMBOLSO_NO_ACREDITADO');
  return {r:r[0],a,d,tesActor,desembolso};
 }
-async function actualizar(c:PoolConnection,actor:ActorCobro,entidad:number,id:number,actual:RowDataPacket,estado:string,motivo?:string){
+async function actualizar(c:PoolConnection,actor:ActorCobro,entidad:number,id:number,_previo:RowDataPacket,estado:string,motivo?:string){
+ // La sincronización automática de Tesorería pudo adelantar el estado dentro de esta misma transacción: se re-lee la fila bloqueada (idempotente, sin duplicar historial).
+ const [vig]=await c.query<RowDataPacket[]>('SELECT estado,version FROM fact_anticipo_devolucion_lab WHERE empresa_id=? AND entidad_id=? AND id=? FOR UPDATE',[actor.empresaId,entidad,id]);const actual=vig[0];
  if(actual.estado===estado)return false;
  const version=Number(actual.version)+1;
  await c.execute('UPDATE fact_anticipo_devolucion_lab SET estado=?,version=? WHERE empresa_id=? AND entidad_id=? AND id=?',[estado,version,actor.empresaId,entidad,id]);
@@ -69,3 +72,12 @@ export async function anularDevolucionLab(actor:ActorCobro,entidad:number,id:num
   const cambio=await actualizar(c,actor,entidad,id,x.r,estado,motivo.trim());return {estado,repetida:!cambio,desembolso:resultado};
  });
 }
+
+/** Pone al día (solo desde POST) las devoluciones cuyo desembolso ya cambió en Tesorería antes de existir la propagación automática. Idempotente; no crea asientos ni movimientos. */
+export async function sincronizarPendientesDevolucionesLab(actor:ActorCobro,entidad:number){return transaccionCobro(async c=>{
+ if(!Number.isSafeInteger(entidad)||entidad<=0)throw new ErrorCobro('Identificador invalido.',400,'DATOS_INVALIDOS');
+ await exigirLab(c);await bloquearAmbito(c,actor.empresaId,{entidadId:entidad,usuarioId:actor.usuarioId,admin:false},true);
+ await exigirAccesoTx(c,actor,entidad,true,'cxc_cobros');
+ const cambios=await sincronizarDevolucionesPendientesTx(c,{empresaId:actor.empresaId,entidadId:entidad},actor.usuarioId);
+ return {cambios};
+});}
