@@ -25,3 +25,26 @@ Detener `npm run dev` de la carpeta del candidato y, si se desea, eliminar **sol
 
 ## Lo que este procedimiento NO hace
 No despliega a producción, no hace merge a `main`, no ejecuta migraciones reales, no usa FEL real, no toca PriceSmart, RRHH ni SKAS.
+
+## Anexo — Windows (PowerShell), paso a paso
+Sustituir `D:\hom\candidato-uat03` y `hom_uat03` si ya existen (si existen, **detenerse** y elegir otros nombres).
+```powershell
+# 1. Código del SHA definitivo en una carpeta NUEVA (no toca el laboratorio anterior)
+git fetch github claude/mil-acel-uat-01
+git worktree add D:\hom\candidato-uat03 eb89f808080c3fb05b609e684cd94e56d80261ee
+cd D:\hom\candidato-uat03
+npm ci
+
+# 2. Comprobar que la base nueva NO existe (solo lectura)
+mariadb -u <usuario_admin> -p -e "SHOW DATABASES LIKE 'hom_uat03';"   # debe devolver vacío
+
+# 3. Archivo de variables NUEVO (no copiar el del laboratorio anterior; no pegar credenciales en chats)
+Copy-Item .env.example .env.local   # editar: base hom_uat03, puerto distinto (p. ej. 3100)
+
+# 4. Crear SOLO la base nueva con el instalador consolidado del candidato
+node scripts/ci/integracion/instalador-consolidado.mjs   # variables de conexión apuntan a hom_uat03
+
+# 5. Arrancar en otro puerto
+$env:PORT = "3100"; npm run dev
+```
+Verificación: guía reducida + R01 y R13 del paquete; el laboratorio anterior sigue intacto (misma huella/manifiesto). Reversa: detener `npm run dev` y, si se desea, que la persona administradora elimine **solo** `hom_uat03`. No ejecutar `DROP`/`TRUNCATE`/restauraciones sobre bases existentes. El instalador debe revisarse antes (variables de entorno que exige) por una persona; el agente no lo ha ejecutado contra ningún servidor real.

@@ -39,3 +39,21 @@ Estados usados (no equivalentes): IMPLEMENTADO · VERIFICADO TÉCNICAMENTE · PR
 - Autorizaciones por contenido de otras operaciones contables: se mantiene el patrón de bandeja de UAT-02 (programación de pagos); no se extendió a más operaciones en UAT-03.
 - Sincronización automática CxC↔Tesorería: **no** se implementó; se mantiene la acción explícita «Sincronizar» (decisión de diseño que evita debilitar controles transaccionales); queda como propuesta.
 - IDs de CI del SHA final: ver «CI final».
+
+## CI final (SHA de código definitivo `eb89f808080c3fb05b609e684cd94e56d80261ee`)
+
+| Workflow | Run | Resultado |
+|---|---|---|
+| MIL-ACEL Hostinger homologación (12 jobs) | 52385164474 | éxito |
+| MIL-ACEL Hostinger paquete | 52385178062 | éxito |
+| MIL-ACEL CxC | 52385173978 | éxito |
+| MIL integración amplia | 52385169244 | 15/16 — único fallo: `historial-completo-compras` (bloqueo independiente conocido) |
+
+Ejecuciones previas relevantes: `cf7f87c3` (homologación 52380466059, amplia 52380470878 con el mismo único fallo, CxC 52380475171, paquete 52380479242); `4c9ed144` UAT-02 (homologación 52363741759).
+Los commits posteriores a `eb89f808` son solo de documentación y no alteran el código verificado.
+
+### Bloqueo independiente abierto
+`historial-completo-compras`: 25 filas / 11 commits históricos (sep–dic 2026, ninguno de UAT-01/02/03). Guarda intacta, sin excepciones. Propuesta de clasificación en `PROPUESTA-DESVIACIONES-HISTORIAL-COMPRAS.md`; requiere decisión de Walter y de la auditoría. Un rojo conocido no equivale a aprobación.
+
+### Estado
+UAT-03: IMPLEMENTADO y VERIFICADO TÉCNICAMENTE (CI, MariaDB 11.8.9 en homologación e instalador). No PROBADO en entorno empresarial ni APROBADO PARA PRODUCCIÓN. A+B1 permanece NO APROBADO.
