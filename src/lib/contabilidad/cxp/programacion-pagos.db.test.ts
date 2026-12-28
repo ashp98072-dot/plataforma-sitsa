@@ -167,7 +167,7 @@ describe.skipIf(!habilitado)("Programación de pagos CxP / MariaDB desechable", 
     await rechaza(crearProgramacionPagos(1, CA, { referencia: "Otra", fechaProgramada: "2026-12-20", claveIdempotencia: clave, lineas }), /CLAVE_REUTILIZADA/);
     const [p] = await listarProgramacionesPagos(1, CA);
     expect(p).toMatchObject({ id: P1, estado: "BORRADOR", total: "700.00", version: 1 });
-    expect(p.porProveedor).toEqual([{ proveedorId: 5, total: "700.00" }]);
+    expect(p.porProveedor).toEqual([{ proveedorId: 5, moneda: expect.stringMatching(/^(GTQ|USD|SIN_MONEDA)$/), total: "700.00" }]);   // UAT-02 P0-3: por proveedor Y moneda
     expect(p.historial.map(h => h.accion)).toEqual(["CREAR"]);
   });
 

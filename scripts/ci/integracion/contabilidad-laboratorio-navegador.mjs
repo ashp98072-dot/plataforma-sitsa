@@ -605,6 +605,7 @@ try {
   const snapProg = async () => JSON.stringify([await n1('SELECT COUNT(*) n FROM cont_eventos'), await n1('SELECT COUNT(*) n FROM cont_asientos'), await n1('SELECT COUNT(*) n FROM tes_desembolsos'), await n1('SELECT COUNT(*) n FROM cxp_pagos')]);
   await page.getByRole('tab', { name: 'Programación de pagos' }).click();
   await page.getByRole('heading', { name: 'Nueva programación (borrador)' }).waitFor({ timeout: W });
+  await page.getByText('Consultas: vencimientos, documentos y previsión').click();   // UAT-02: las consultas van aparte, plegadas
   await page.getByRole('cell', { name: 'B-201', exact: true }).first().waitFor({ timeout: W });
   check('el calendario no inventa vencimientos: sin fecha registrada se muestra «Sin vencimiento registrado»', (await page.getByRole('cell', { name: 'Sin vencimiento registrado' }).count()) >= 1);
   const antesProg = await snapProg();
@@ -619,7 +620,7 @@ try {
   await page.getByRole('button', { name: 'revisar programación Semana QA' }).click(); await alerta(/no la revisa/i);
   check('segregación: quien programó no revisa ni autoriza su propia programación (MIL-CONSOL-13)', (await n1("SELECT COUNT(*) n FROM cxp_programacion_lab WHERE estado='SOLICITADA'")) === 1);
   await page.getByLabel('Motivo (rechazar, revocar, cancelar o devolver)').fill('Se pospone el pago');
-  await page.getByRole('button', { name: 'cancelar programación Semana QA' }).click(); await estado(/cancelar/);
+  await page.getByRole('button', { name: 'cancelar programación Semana QA' }).click(); await page.getByTestId('pg-confirmar').click(); await estado(/cancelar/);
   check('cancelación con motivo e historial completo (CREAR, SOLICITAR, CANCELAR)', (await n1("SELECT COUNT(*) n FROM cxp_programacion_hist_lab WHERE accion IN ('CREAR','SOLICITAR','CANCELAR')")) === 3 && (await page.getByText(/CANCELAR \(usuario/).count()) >= 1);
   await foto('33-cxp-programacion');
   const gProg = (await ctx94.request.get(`${API}/operaciones/cxp/programaciones?entidad=5`)).status();
