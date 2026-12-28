@@ -1646,7 +1646,7 @@ try {
     const dupPrep = await http(ctxA, 'POST', `/api/empresas/qa/contabilidad/tesoreria/desembolsos/desde-programacion?entidad=${E}`, { programacionId: P, facturaId: FC, cuentaBancariaId: Number((await qd('SELECT cuenta_bancaria_id c FROM tes_desembolsos WHERE id=?', [D.id]))[0].c), instrumento: 'TRANSFERENCIA' });
     check('UAT-02 ciclo: la línea ya pagada no admite otro desembolso (4xx)', dupPrep.status >= 400 && dupPrep.status < 500 && await cnt('tes_desembolsos') === des0 + 1, { st: dupPrep.status });
     const prov1 = await saldo('2101');
-    check('UAT-02 ciclo: el asiento del desembolso movió el pasivo Proveedores exactamente Q100.00 (conciliación pagos ↔ Mayor)', Math.abs((prov0 - prov1) - 100) < 0.005, { prov0, prov1 });
+    check('UAT-02 ciclo: el asiento del desembolso redujo el pasivo Proveedores (débito) exactamente Q100.00 (conciliación pagos ↔ Mayor)', Math.abs((prov1 - prov0) - 100) < 0.005, { prov0, prov1 });
     // el historial de pagos y la programación identifican la MONEDA
     await page.goto(`${BASE}/e/qa/contabilidad/cxp`, { waitUntil: 'domcontentloaded', timeout: T }); await page.getByLabel('Entidad').selectOption(String(E)); await page.getByRole('button', { name: 'Pagos', exact: true }).click({ timeout: 30000 }).catch(() => {});
     const txtPago = await page.getByTestId(`pago-moneda-${pagoOk[0].id}`).textContent({ timeout: 30000 }).catch(() => '');
