@@ -75,8 +75,8 @@ describe("guía rápida de homologación inicial (HOSTINGER-03B)", () => {
     expect(guia).toContain(`cubren ${total} pasos`);
   });
   it("reutiliza el guion completo sin eliminar ni reducir criterios, y no afirma aprobación", () => {
-    expect(guia).toMatch(/797 pasos/); expect(guia).toMatch(/No sustituye/); expect(guia).toMatch(/siguen íntegros/); expect(guia).toMatch(/NO APROBADO/); expect(guia).toMatch(/90,8 %/);
-    expect(guion.length).toBe(797);   // UAT-01 añadió 11 criterios y UAT-02 otros 16 (nunca se elimina ni se reduce ninguno)
+    expect(guia).toMatch(/798 pasos/); expect(guia).toMatch(/No sustituye/); expect(guia).toMatch(/siguen íntegros/); expect(guia).toMatch(/NO APROBADO/); expect(guia).toMatch(/90,8 %/);
+    expect(guion.length).toBe(798);   // UAT-01 añadió 11 criterios y UAT-02 otros 17 (nunca se elimina ni se reduce ninguno)
   });
   it("las cifras de control de la guía existen en el guion", () => {
     const g = leer("GUION-PRUEBAS-MANUALES.csv");

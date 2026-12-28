@@ -1554,6 +1554,13 @@ try {
     // UAT-02 P1-4: 94 firma desde la BANDEJA «Pendientes de autorizar» (contenido legible, sin JSON ni ids); quien prepara (91) y quien revisa (92) no pueden firmar
     await abrirOp(page, 'Programación de pagos');
     check('F06/UAT-02: la bandeja muestra el contenido legible y a 91 (preparador) sin botón de firma', await page.getByTestId(`bj-fila-${p1}`).isVisible() && await page.getByTestId(`bj-sin-permiso-${p1}`).isVisible() && await page.getByTestId(`bj-firmar-${p1}`).count() === 0 && /proveedor|F1|Q|GTQ/.test(await page.getByTestId(`bj-fila-${p1}`).textContent()));
+    { // capturas de la bandeja en tema claro, oscuro y pantalla reducida (UAT-02 P2)
+      const temaU = t => page.evaluate(x => document.documentElement.setAttribute('data-theme', x), t);
+      for (const t of ['light', 'dark']) { await temaU(t); await foto(`uat02-bandeja-${t}`); } await temaU('dark');
+      await page.setViewportSize({ width: 390, height: 844 });
+      check('UAT-02 P1-5: en pantalla reducida la bandeja de autorizaciones no desborda horizontalmente', await page.getByTestId(`bj-fila-${p1}`).evaluate(e => e.scrollWidth <= e.clientWidth + 1));
+      await foto('uat02-bandeja-angosta'); await page.setViewportSize({ width: 1440, height: 1000 });
+    }
     await abrirOp(p92, 'Programación de pagos'); await p92.getByTestId(`bj-fila-${p1}`).waitFor({ timeout: 60000 });
     check('F06/UAT-02: 92 (revisor) tampoco puede firmar desde la bandeja', await p92.getByTestId(`bj-firmar-${p1}`).count() === 0 && await p92.getByTestId(`bj-sin-permiso-${p1}`).isVisible());
     await abrirOp(p94, 'Programación de pagos'); await p94.getByTestId(`bj-firmar-${p1}`).click(); await p94.getByRole('status').filter({ hasText: /Firma registrada/ }).first().waitFor({ timeout: 60000 });
