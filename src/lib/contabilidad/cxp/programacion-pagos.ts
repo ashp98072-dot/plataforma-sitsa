@@ -222,6 +222,12 @@ export async function ejecutarLineaProgramacionLab(empresaId: number, ambito: Am
   }
 }
 
+/** UAT-02 P0-3: moneda REGISTRADA por factura (`cxp_factura_moneda_lab`); sin registro → SIN_MONEDA. Nunca se infiere ni se convierte. */
+async function monedasRegistradas(c: PoolConnection, empresaId: number, entidadId: number, ids: number[]): Promise<Map<number, string>> {
+  if (!ids.length) return new Map();
+  const [r] = await c.query<RowDataPacket[]>(`SELECT factura_id, moneda FROM cxp_factura_moneda_lab WHERE empresa_id=? AND entidad_id=? AND factura_id IN (${ids.map(() => "?").join(",")})`, [empresaId, entidadId, ...ids]).catch(e => { if ((e as { code?: string }).code === "ER_NO_SUCH_TABLE") return [[] as RowDataPacket[]]; throw e; });
+  return new Map(r.map(x => [Number(x.factura_id), String(x.moneda)]));
+}
 export async function listarProgramacionesPagos(empresaId: number, ambito: AmbitoContable) {
   return conTx(async c => {
     const b = await autorizarFiscalB1Tx(c, { usuarioId: ambito.usuarioId, empresaId, entidadId: ambito.entidadId, accion: "consulta" });
@@ -233,12 +239,14 @@ export async function listarProgramacionesPagos(empresaId: number, ambito: Ambit
     const [hs] = ids.length ? await c.query<RowDataPacket[]>(`SELECT programacion_id, accion, de_estado, a_estado, usuario_id, motivo, DATE_FORMAT(momento,'%Y-%m-%d %H:%i:%s') momento FROM cxp_programacion_hist_lab WHERE empresa_id=? AND entidad_id=? AND programacion_id IN (${ids.map(() => "?").join(",")}) ORDER BY id`, [empresaId, ambito.entidadId, ...ids]) : [[]];
     // UAT-02: desembolso de Tesorería iniciado desde cada línea (clave determinista `prog-empresa-entidad-programación-factura-n`); el vigente = no anulado.
     const [dsx] = ids.length ? await c.query<RowDataPacket[]>("SELECT id, clave_idempotencia, numero_voucher, estado, monto, moneda, instrumento FROM tes_desembolsos WHERE empresa_id=? AND entidad_id=? AND clave_idempotencia LIKE ? ORDER BY id", [empresaId, ambito.entidadId, `prog-${empresaId}-${ambito.entidadId}-%`]).catch(e => { if ((e as { code?: string }).code === "ER_NO_SUCH_TABLE") return [[] as RowDataPacket[]]; throw e; }) : [[]];
+    const monedas = await monedasRegistradas(c, empresaId, ambito.entidadId, [...new Set(ls.map(l => Number(l.factura_id)))]);
     const desembolsoDe = (prog: number, fact: number) => { const pref = `prog-${empresaId}-${ambito.entidadId}-${prog}-${fact}-`, m = dsx.filter(x => String(x.clave_idempotencia).startsWith(pref)), v = m.find(x => x.estado !== "ANULADO") ?? null;
       return v ? { id: Number(v.id), voucher: v.numero_voucher ?? null, estado: String(v.estado), monto: new Decimal(String(v.monto)).toFixed(2), moneda: String(v.moneda), instrumento: String(v.instrumento), anulados: m.length - 1 } : null; };
     return ps.map(p => {
-      const lineas = ls.filter(l => Number(l.programacion_id) === Number(p.id)).map(l => ({ desembolso: desembolsoDe(Number(p.id), Number(l.factura_id)), facturaId: Number(l.factura_id), factura: `${l.serie ? `${l.serie}-` : ""}${l.numero}`, proveedorId: Number(l.proveedor_id), monto: new Decimal(String(l.monto)).toFixed(2), pagoId: l.pago_id ? Number(l.pago_id) : null, ejecucion: !l.pago_id ? "PENDIENTE" : l.pago_estado === "REVERSADO" ? "PAGO_REVERSADO" : "PAGADA" }));
-      const porProveedor = [...lineas.reduce((m, l) => m.set(l.proveedorId, (m.get(l.proveedorId) ?? new Decimal(0)).plus(l.monto)), new Map<number, Decimal>())].map(([proveedorId, t]) => ({ proveedorId, total: t.toFixed(2) }));
-      return { id: Number(p.id), referencia: String(p.referencia), fechaProgramada: String(p.fecha), estado: String(p.estado), version: Number(p.version), creadoPor: Number(p.creado_por), autorizadoPor: p.autorizado_por ? Number(p.autorizado_por) : null, revisadoPor: p.revisado_por ? Number(p.revisado_por) : null, total: lineas.reduce((s, l) => s.plus(l.monto), new Decimal(0)).toFixed(2), lineas, porProveedor, historial: hs.filter(h => Number(h.programacion_id) === Number(p.id)).map(h => ({ accion: String(h.accion), de: h.de_estado ? String(h.de_estado) : null, a: String(h.a_estado), usuarioId: Number(h.usuario_id), motivo: h.motivo ? String(h.motivo) : null, momento: String(h.momento) })) };
+      const lineas = ls.filter(l => Number(l.programacion_id) === Number(p.id)).map(l => ({ desembolso: desembolsoDe(Number(p.id), Number(l.factura_id)), facturaId: Number(l.factura_id), factura: `${l.serie ? `${l.serie}-` : ""}${l.numero}`, proveedorId: Number(l.proveedor_id), monto: new Decimal(String(l.monto)).toFixed(2), moneda: monedas.get(Number(l.factura_id)) ?? "SIN_MONEDA", pagoId: l.pago_id ? Number(l.pago_id) : null, ejecucion: !l.pago_id ? "PENDIENTE" : l.pago_estado === "REVERSADO" ? "PAGO_REVERSADO" : "PAGADA" }));
+      const porProveedor = [...lineas.reduce((m, l) => m.set(`${l.proveedorId}|${l.moneda}`, (m.get(`${l.proveedorId}|${l.moneda}`) ?? new Decimal(0)).plus(l.monto)), new Map<string, Decimal>())].map(([k, t]) => ({ proveedorId: Number(k.split("|")[0]), moneda: k.split("|")[1], total: t.toFixed(2) }));
+      const totalesPorMoneda = [...lineas.reduce((m, l) => m.set(l.moneda, (m.get(l.moneda) ?? new Decimal(0)).plus(l.monto)), new Map<string, Decimal>())].map(([moneda, t]) => ({ moneda, total: t.toFixed(2) }));
+      return { id: Number(p.id), referencia: String(p.referencia), fechaProgramada: String(p.fecha), estado: String(p.estado), version: Number(p.version), creadoPor: Number(p.creado_por), autorizadoPor: p.autorizado_por ? Number(p.autorizado_por) : null, revisadoPor: p.revisado_por ? Number(p.revisado_por) : null, total: totalesPorMoneda.length <= 1 ? (totalesPorMoneda[0]?.total ?? "0.00") : null, totalesPorMoneda, lineas, porProveedor, historial: hs.filter(h => Number(h.programacion_id) === Number(p.id)).map(h => ({ accion: String(h.accion), de: h.de_estado ? String(h.de_estado) : null, a: String(h.a_estado), usuarioId: Number(h.usuario_id), motivo: h.motivo ? String(h.motivo) : null, momento: String(h.momento) })) };
     });
   });
 }
@@ -255,14 +263,16 @@ export async function calendarioPagosCxp(empresaId: number, ambito: AmbitoContab
     const cred = ids.length ? await anticiposAplicadosLab(c, empresaId, ambito.entidadId, ids) : new Map<number, Decimal>();
     const [pr] = await c.query<RowDataPacket[]>(`SELECT l.factura_id, SUM(l.monto) t FROM cxp_programacion_linea_lab l JOIN cxp_programacion_lab p ON p.empresa_id=l.empresa_id AND p.entidad_id=l.entidad_id AND p.id=l.programacion_id WHERE l.empresa_id=? AND l.entidad_id=? AND p.estado IN ('BORRADOR','SOLICITADA','AUTORIZADA') AND l.pago_id IS NULL GROUP BY l.factura_id`, [empresaId, ambito.entidadId]);
     const programado = new Map(pr.map(r => [Number(r.factura_id), new Decimal(String(r.t))]));
+    const monedasCal = await monedasRegistradas(c, empresaId, ambito.entidadId, ids);
     const docs = fs.map(f => { const fid = Number(f.id); const saldo = new Decimal(String(f.total_neto_pagar)).minus(pagado.get(fid) ?? "0").minus(cred.get(fid) ?? 0); const prog = programado.get(fid) ?? new Decimal(0);
-      return { facturaId: fid, factura: `${f.serie ? `${f.serie}-` : ""}${f.numero}`, proveedorId: Number(f.proveedor_id), vence: f.vence ? String(f.vence) : null, saldo: saldo.toFixed(2), programado: prog.toFixed(2), sinProgramar: Decimal.max(saldo.minus(prog), 0).toFixed(2) }; })
+      return { facturaId: fid, moneda: monedasCal.get(fid) ?? "SIN_MONEDA", factura: `${f.serie ? `${f.serie}-` : ""}${f.numero}`, proveedorId: Number(f.proveedor_id), vence: f.vence ? String(f.vence) : null, saldo: saldo.toFixed(2), programado: prog.toFixed(2), sinProgramar: Decimal.max(saldo.minus(prog), 0).toFixed(2) }; })
       .filter(x => new Decimal(x.saldo).gt(0) && (!desde || !x.vence || x.vence >= desde) && (!hasta || !x.vence || x.vence <= hasta));
-    const porFecha = new Map<string, Decimal>();
-    for (const x of docs) porFecha.set(x.vence ?? "SIN_VENCIMIENTO", (porFecha.get(x.vence ?? "SIN_VENCIMIENTO") ?? new Decimal(0)).plus(x.saldo));
-    const [prev] = await c.query<RowDataPacket[]>(`SELECT DATE_FORMAT(p.fecha_programada,'%Y-%m-%d') fecha, p.estado, SUM(l.monto) t FROM cxp_programacion_lab p JOIN cxp_programacion_linea_lab l ON l.empresa_id=p.empresa_id AND l.entidad_id=p.entidad_id AND l.programacion_id=p.id
-      WHERE p.empresa_id=? AND p.entidad_id=? AND p.estado IN ('SOLICITADA','AUTORIZADA') AND l.pago_id IS NULL GROUP BY p.fecha_programada, p.estado ORDER BY p.fecha_programada`, [empresaId, ambito.entidadId]);
-    return { documentos: docs, vencimientos: [...porFecha].map(([fecha, t]) => ({ fecha, saldo: t.toFixed(2) })).sort((a, b) => a.fecha.localeCompare(b.fecha)),
-      previsionDesembolsos: prev.map(r => ({ fecha: String(r.fecha), estado: String(r.estado), total: new Decimal(String(r.t)).toFixed(2) })) };
+    const porFecha = new Map<string, Decimal>();   // clave fecha|moneda: GTQ y USD (y SIN_MONEDA) nunca se suman entre sí
+    for (const x of docs) { const k = `${x.vence ?? "SIN_VENCIMIENTO"}|${x.moneda}`; porFecha.set(k, (porFecha.get(k) ?? new Decimal(0)).plus(x.saldo)); }
+    const [prev] = await c.query<RowDataPacket[]>(`SELECT DATE_FORMAT(p.fecha_programada,'%Y-%m-%d') fecha, p.estado, COALESCE(m.moneda,'SIN_MONEDA') moneda, SUM(l.monto) t FROM cxp_programacion_lab p JOIN cxp_programacion_linea_lab l ON l.empresa_id=p.empresa_id AND l.entidad_id=p.entidad_id AND l.programacion_id=p.id
+      LEFT JOIN cxp_factura_moneda_lab m ON m.empresa_id=l.empresa_id AND m.entidad_id=l.entidad_id AND m.factura_id=l.factura_id
+      WHERE p.empresa_id=? AND p.entidad_id=? AND p.estado IN ('SOLICITADA','AUTORIZADA') AND l.pago_id IS NULL GROUP BY p.fecha_programada, p.estado, COALESCE(m.moneda,'SIN_MONEDA') ORDER BY p.fecha_programada`, [empresaId, ambito.entidadId]);
+    return { documentos: docs, vencimientos: [...porFecha].map(([k, t]) => ({ fecha: k.split("|")[0], moneda: k.split("|")[1], saldo: t.toFixed(2) })).sort((a, b) => a.fecha.localeCompare(b.fecha) || a.moneda.localeCompare(b.moneda)),
+      previsionDesembolsos: prev.map(r => ({ fecha: String(r.fecha), estado: String(r.estado), moneda: String(r.moneda), total: new Decimal(String(r.t)).toFixed(2) })) };
   });
 }

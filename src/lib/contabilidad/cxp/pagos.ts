@@ -31,11 +31,14 @@ export type EntradaPago = {
   proveedorId?: unknown; fechaPago?: unknown; medioPago?: unknown; referencia?: unknown; observaciones?: unknown; claveIdempotencia?: unknown;
   aplicaciones?: unknown;
 };
-export type AplicacionPago = { facturaId: number; documento?: string; monto: string };
+export type MonedaPago = "GTQ" | "USD" | "SIN_MONEDA" | "MIXTA";
+export type AplicacionPago = { facturaId: number; documento?: string; monto: string; moneda?: "GTQ" | "USD" | "SIN_MONEDA" };
 export type PagoCxp = {
   id: number; empresaId: number; entidadId: number; proveedorId: number; proveedorNombre: string; fechaPago: string; montoTotal: string; medioPago: string;
   referencia: string; observaciones: string | null; estado: EstadoPago; creadoPor: number; creadoEn: string; reversadoPor: number | null;
   reversadoEn: string | null; motivoReversion: string | null; aplicaciones: AplicacionPago[];
+  /** UAT-02 P0-3: moneda del pago por EVIDENCIA, nunca inferida. `monedaOrigen`: FACTURAS (todas con moneda registrada), DESEMBOLSO (moneda del desembolso de Tesorería vinculado), SIN_EVIDENCIA (SIN_MONEDA). */
+  moneda?: MonedaPago; monedaOrigen?: "FACTURAS" | "DESEMBOLSO" | "SIN_EVIDENCIA"; alertaMoneda?: string | null;
 };
 
 export const MAX_APLICACIONES = 50;
@@ -94,6 +97,30 @@ async function cargarAplicaciones(empresaId: number, entidadId: number, pagoIds:
   return mapa;
 }
 
+/**
+ * UAT-02 P0-3 — moneda de cada pago a partir de evidencia persistida: la moneda REGISTRADA de las facturas aplicadas (`cxp_factura_moneda_lab`) y la del desembolso de Tesorería vinculado.
+ * Facturas sin moneda registrada → SIN_MONEDA (no se infiere); mezcla de monedas → MIXTA (no se suma); desembolso y facturas con monedas distintas → alerta (sin elegir una).
+ */
+export async function enriquecerMonedaPagos(empresaId: number, entidadId: number, pagos: PagoCxp[]): Promise<PagoCxp[]> {
+  if (!pagos.length) return pagos;
+  const fids = [...new Set(pagos.flatMap(p => p.aplicaciones.map(a => a.facturaId)))], pids = pagos.map(p => p.id);
+  const sinTabla = (e: unknown) => { if ((e as { code?: string })?.code === "ER_NO_SUCH_TABLE") return [] as RowDataPacket[]; throw e; };
+  const ms = fids.length ? await query<RowDataPacket[]>(`SELECT factura_id, moneda FROM cxp_factura_moneda_lab WHERE empresa_id = ? AND entidad_id = ? AND factura_id IN (${fids.map(() => "?").join(",")})`, [empresaId, entidadId, ...fids]).catch(sinTabla) : [];
+  const ds = await query<RowDataPacket[]>(`SELECT cxp_pago_id, moneda FROM tes_desembolsos WHERE empresa_id = ? AND entidad_id = ? AND cxp_pago_id IN (${pids.map(() => "?").join(",")})`, [empresaId, entidadId, ...pids]).catch(sinTabla);
+  const mf = new Map(ms.map(r => [Number(r.factura_id), String(r.moneda) as "GTQ" | "USD"])), md = new Map(ds.map(r => [Number(r.cxp_pago_id), String(r.moneda) as "GTQ" | "USD"]));
+  return pagos.map(p => {
+    const aplicaciones = p.aplicaciones.map(a => ({ ...a, moneda: mf.get(a.facturaId) ?? ("SIN_MONEDA" as const) }));
+    const conocidas = new Set(aplicaciones.filter(a => a.moneda !== "SIN_MONEDA").map(a => a.moneda)), faltan = aplicaciones.some(a => a.moneda === "SIN_MONEDA"), des = md.get(p.id) ?? null;
+    let moneda: MonedaPago = "SIN_MONEDA", monedaOrigen: PagoCxp["monedaOrigen"] = "SIN_EVIDENCIA", alertaMoneda: string | null = null;
+    if (conocidas.size > 1) { moneda = "MIXTA"; monedaOrigen = "FACTURAS"; alertaMoneda = "El pago aplica a facturas de monedas distintas: no se suma ni se convierte."; }
+    else if (conocidas.size === 1 && !faltan) { moneda = [...conocidas][0] as MonedaPago; monedaOrigen = "FACTURAS"; }
+    else if (des) { moneda = des; monedaOrigen = "DESEMBOLSO"; }
+    if (des && conocidas.size === 1 && !faltan && [...conocidas][0] !== des) alertaMoneda = `La moneda de las facturas (${[...conocidas][0]}) difiere de la del desembolso (${des}): revisar; no se elige una por el usuario.`;
+    if (des && conocidas.size === 0 && faltan) alertaMoneda = "Las facturas aplicadas no tienen moneda registrada; se muestra la moneda del desembolso de Tesorería vinculado.";
+    return { ...p, aplicaciones, moneda, monedaOrigen, alertaMoneda };
+  });
+}
+
 function mapearPago(r: RowDataPacket, aplicaciones: AplicacionPago[]): PagoCxp {
   return {
     id: Number(r.id), empresaId: Number(r.empresa_id), entidadId: Number(r.entidad_id), proveedorId: Number(r.proveedor_id), proveedorNombre: String(r.nombre_comercial),
@@ -107,7 +134,7 @@ function mapearPago(r: RowDataPacket, aplicaciones: AplicacionPago[]): PagoCxp {
 export async function obtenerPago(empresaId: number, entidadId: number, id: number): Promise<PagoCxp | null> {
   const rows = await query<RowDataPacket[]>(`${SELECT_PAGO} WHERE p.empresa_id = ? AND p.entidad_id = ? AND p.id = ?`, [empresaId, entidadId, id]);
   if (!rows[0]) return null;
-  return mapearPago(rows[0], (await cargarAplicaciones(empresaId, entidadId, [id])).get(id) ?? []);
+  return (await enriquecerMonedaPagos(empresaId, entidadId, [mapearPago(rows[0], (await cargarAplicaciones(empresaId, entidadId, [id])).get(id) ?? [])]))[0];
 }
 
 export type FiltrosPagos = { proveedorId?: number; facturaId?: number; estado?: EstadoPago; desde?: string; hasta?: string; page?: number; pageSize?: number };
@@ -123,7 +150,7 @@ export async function listarPagos(empresaId: number, entidadId: number, f: Filtr
   const [tot] = await query<RowDataPacket[]>(`SELECT COUNT(*) AS n FROM cxp_pagos p WHERE ${donde}`, params);
   const rows = await query<RowDataPacket[]>(`${SELECT_PAGO} WHERE ${donde} ORDER BY p.fecha_pago DESC, p.id DESC LIMIT ? OFFSET ?`, [...params, pageSize, (page - 1) * pageSize]);
   const apl = await cargarAplicaciones(empresaId, entidadId, rows.map(r => Number(r.id)));
-  return { total: Number(tot?.n ?? 0), page, pageSize, pagos: rows.map(r => mapearPago(r, apl.get(Number(r.id)) ?? [])) };
+  return { total: Number(tot?.n ?? 0), page, pageSize, pagos: await enriquecerMonedaPagos(empresaId, entidadId, rows.map(r => mapearPago(r, apl.get(Number(r.id)) ?? []))) };
 }
 
 async function pagoPorClave(c: Conexion, empresaId: number, entidadId: number, clave: string) {

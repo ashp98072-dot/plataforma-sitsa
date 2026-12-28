@@ -8,11 +8,12 @@ import { api, type ContextoLab } from "./lab-shell";
  * Calendario de vencimientos solo con fechas registradas (sin vencimiento se muestra como tal). Quien programa no autoriza (pregunta #14 pendiente).
  */
 type Desemb = { id: number; voucher: string | null; estado: string; monto: string; moneda: string; instrumento: string; anulados: number };
-type Linea = { desembolso?: Desemb | null; facturaId: number; factura: string; proveedorId: number; monto: string; pagoId: number | null; ejecucion: string };
-type Prog = { id: number; referencia: string; fechaProgramada: string; estado: string; version: number; total: string; lineas: Linea[]; porProveedor: { proveedorId: number; total: string }[]; historial: { accion: string; de: string | null; a: string; usuarioId: number; motivo: string | null; momento: string }[] };
-type Cal = { documentos: { facturaId: number; factura: string; proveedorId: number; vence: string | null; saldo: string; programado: string; sinProgramar: string }[]; vencimientos: { fecha: string; saldo: string }[]; previsionDesembolsos: { fecha: string; estado: string; total: string }[] };
+type Linea = { desembolso?: Desemb | null; moneda: string; facturaId: number; factura: string; proveedorId: number; monto: string; pagoId: number | null; ejecucion: string };
+type Prog = { id: number; referencia: string; fechaProgramada: string; estado: string; version: number; total: string | null; totalesPorMoneda: { moneda: string; total: string }[]; lineas: Linea[]; porProveedor: { proveedorId: number; moneda: string; total: string }[]; historial: { accion: string; de: string | null; a: string; usuarioId: number; motivo: string | null; momento: string }[] };
+type Cal = { documentos: { facturaId: number; moneda: string; factura: string; proveedorId: number; vence: string | null; saldo: string; programado: string; sinProgramar: string }[]; vencimientos: { fecha: string; moneda: string; saldo: string }[]; previsionDesembolsos: { fecha: string; estado: string; moneda: string; total: string }[] };
 type CuentaB = { id: number; banco: string; alias: string; moneda: string; activa: boolean };
 const msg = (x: unknown) => (x as Error).message;
+const mon = (m: string) => (m === "SIN_MONEDA" ? "SIN MONEDA" : m);
 const hoy = () => new Date().toISOString().slice(0, 10);
 const clave = () => `ui-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
 
@@ -29,16 +30,16 @@ export function CxpProgramacionPanel({ ctx }: { ctx: ContextoLab }) {
   return <div className="space-y-4"><Aviso error={error} ok={ok} />
     <p role="note">Laboratorio. La programación es una PREVISIÓN: no genera movimientos bancarios ni asientos; Tesorería ejecuta el pago y aquí solo se vincula. No se inventan vencimientos ni condiciones comerciales.</p>
     <div className={CLASE_TABLA}><table className="w-full text-left text-sm"><caption className="pb-2 text-left">Vencimientos de obligaciones pendientes</caption>
-      <thead><tr>{["Fecha de vencimiento", "Saldo pendiente"].map(h => <th key={h} scope="col" className={CLASE_TH}>{h}</th>)}</tr></thead>
-      <tbody>{cal?.vencimientos.map(v => <tr key={v.fecha} className="border-t border-[var(--border)]"><td className="p-2">{v.fecha === "SIN_VENCIMIENTO" ? "Sin vencimiento registrado" : v.fecha}</td><td className="p-2">{v.saldo}</td></tr>)}
-        {cal && !cal.vencimientos.length && <tr><td className="p-2" colSpan={2}>Sin obligaciones pendientes.</td></tr>}</tbody></table></div>
+      <thead><tr>{["Fecha de vencimiento", "Moneda", "Saldo pendiente"].map(h => <th key={h} scope="col" className={CLASE_TH}>{h}</th>)}</tr></thead>
+      <tbody>{cal?.vencimientos.map(v => <tr key={`${v.fecha}|${v.moneda}`} className="border-t border-[var(--border)]"><td className="p-2">{v.fecha === "SIN_VENCIMIENTO" ? "Sin vencimiento registrado" : v.fecha}</td><td className="p-2">{mon(v.moneda)}</td><td className="p-2">{v.saldo}</td></tr>)}
+        {cal && !cal.vencimientos.length && <tr><td className="p-2" colSpan={3}>Sin obligaciones pendientes.</td></tr>}</tbody></table></div>
     <div className={CLASE_TABLA}><table className="w-full text-left text-sm"><caption className="pb-2 text-left">Obligaciones pendientes (saldo, programado y sin programar)</caption>
-      <thead><tr>{["Factura (id)", "Documento", "Proveedor", "Vence", "Saldo", "Programado", "Sin programar"].map(h => <th key={h} scope="col" className={CLASE_TH}>{h}</th>)}</tr></thead>
-      <tbody>{cal?.documentos.map(d => <tr key={d.facturaId} className="border-t border-[var(--border)]"><td className="p-2">{d.facturaId}</td><td className="p-2">{d.factura}</td><td className="p-2">{d.proveedorId}</td><td className="p-2">{d.vence ?? "Sin vencimiento"}</td><td className="p-2">{d.saldo}</td><td className="p-2">{d.programado}</td><td className="p-2">{d.sinProgramar}</td></tr>)}</tbody></table></div>
+      <thead><tr>{["Factura (id)", "Documento", "Proveedor", "Moneda", "Vence", "Saldo", "Programado", "Sin programar"].map(h => <th key={h} scope="col" className={CLASE_TH}>{h}</th>)}</tr></thead>
+      <tbody>{cal?.documentos.map(d => <tr key={d.facturaId} className="border-t border-[var(--border)]"><td className="p-2">{d.facturaId}</td><td className="p-2">{d.factura}</td><td className="p-2">{d.proveedorId}</td><td className="p-2">{mon(d.moneda)}</td><td className="p-2">{d.vence ?? "Sin vencimiento"}</td><td className="p-2">{d.saldo}</td><td className="p-2">{d.programado}</td><td className="p-2">{d.sinProgramar}</td></tr>)}</tbody></table></div>
     <div className={CLASE_TABLA}><table className="w-full text-left text-sm"><caption className="pb-2 text-left">Previsión de desembolsos (programaciones solicitadas y autorizadas)</caption>
-      <thead><tr>{["Fecha", "Estado", "Total previsto"].map(h => <th key={h} scope="col" className={CLASE_TH}>{h}</th>)}</tr></thead>
-      <tbody>{cal?.previsionDesembolsos.map((x, i) => <tr key={i} className="border-t border-[var(--border)]"><td className="p-2">{x.fecha}</td><td className="p-2">{x.estado}</td><td className="p-2">{x.total}</td></tr>)}
-        {cal && !cal.previsionDesembolsos.length && <tr><td className="p-2" colSpan={3}>Sin desembolsos previstos.</td></tr>}</tbody></table></div>
+      <thead><tr>{["Fecha", "Estado", "Moneda", "Total previsto"].map(h => <th key={h} scope="col" className={CLASE_TH}>{h}</th>)}</tr></thead>
+      <tbody>{cal?.previsionDesembolsos.map((x, i) => <tr key={i} className="border-t border-[var(--border)]"><td className="p-2">{x.fecha}</td><td className="p-2">{x.estado}</td><td className="p-2">{mon(x.moneda)}</td><td className="p-2">{x.total}</td></tr>)}
+        {cal && !cal.previsionDesembolsos.length && <tr><td className="p-2" colSpan={4}>Sin desembolsos previstos.</td></tr>}</tbody></table></div>
     <form className="grid max-w-xl gap-2 print:hidden" aria-label="Nueva programación de pagos" onSubmit={e => { e.preventDefault(); run(() => api(`${base}/programacion?${ctx.q}`, { method: "POST", body: { referencia: f.referencia, fechaProgramada: f.fecha, claveIdempotencia: clave(), lineas: f.lineas.map(l => ({ facturaId: Number(l.facturaId), monto: l.monto })) } }), "Programación creada.")(); }}>
       <h2 className="text-lg font-semibold">Nueva programación (borrador)</h2>
       <label>Referencia de la programación <input className={CLASE_CAMPO} value={f.referencia} onChange={e => setF({ ...f, referencia: e.target.value })} required /></label>
@@ -50,10 +51,10 @@ export function CxpProgramacionPanel({ ctx }: { ctx: ContextoLab }) {
     <label className="grid max-w-xl gap-1 print:hidden">N.º de autorización de la segunda persona (para autorizar; ligada al contenido, de un solo uso) <input data-testid="pg-autorizacion" inputMode="numeric" className={CLASE_CAMPO} value={autId} onChange={e => setAutId(e.target.value)} /></label>
     <div className={CLASE_TABLA}><table className="w-full text-left text-sm"><caption className="pb-2 text-left">Programaciones de pago</caption>
       <thead><tr>{["Id", "Referencia", "Fecha", "Estado", "Total", "Documentos", "Historial", "Acción"].map(h => <th key={h} scope="col" className={CLASE_TH}>{h}</th>)}</tr></thead>
-      <tbody>{progs.map(p => <tr key={p.id} data-testid={`pg-fila-${p.id}`} className="border-t border-[var(--border)] align-top"><td className="p-2">{p.id}</td><td className="p-2">{p.referencia}</td><td className="p-2">{p.fechaProgramada}</td><td className="p-2">{p.estado}</td><td className="p-2">{p.total}</td>
+      <tbody>{progs.map(p => <tr key={p.id} data-testid={`pg-fila-${p.id}`} className="border-t border-[var(--border)] align-top"><td className="p-2">{p.id}</td><td className="p-2">{p.referencia}</td><td className="p-2">{p.fechaProgramada}</td><td className="p-2">{p.estado}</td><td className="p-2" data-testid={`pg-total-${p.id}`}>{p.totalesPorMoneda.map(t => <div key={t.moneda}>{mon(t.moneda)} {t.total}</div>)}</td>
         <td className="p-2">{p.lineas.map(l => { const k = `${p.id}-${l.facturaId}`, sel = selLinea[k] ?? { cuenta: "", instrumento: "TRANSFERENCIA" };
           return <div key={l.facturaId} data-testid={`pg-linea-${p.id}-${l.facturaId}`} className="mb-2 space-y-1 border-b border-[var(--border)] pb-2">
-            <div>{l.factura}: {l.monto} · {l.ejecucion}</div>
+            <div>{l.factura}: {mon(l.moneda)} {l.monto} · {l.ejecucion}</div>
             {l.desembolso && <div data-testid={`pg-des-${p.id}-${l.facturaId}`} className="text-xs">Desembolso #{l.desembolso.id}{l.desembolso.voucher ? ` · voucher ${l.desembolso.voucher}` : ""} · {l.desembolso.estado} · {l.desembolso.moneda} {l.desembolso.monto}
               {!["EMITIDO", "LIQUIDADO"].includes(l.desembolso.estado) && l.ejecucion === "PENDIENTE" && <span className="block">Continúa en Tesorería → Desembolsos: solicitar, autorizar (otra persona) y emitir.</span>}</div>}
             {p.estado === "AUTORIZADA" && l.ejecucion === "PENDIENTE" && !l.desembolso && <div className="flex flex-wrap items-center gap-1 print:hidden">

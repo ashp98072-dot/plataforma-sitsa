@@ -25,7 +25,8 @@ type Calculo = {
 };
 type Pago = {
   id: number; proveedorNombre: string; fechaPago: string; montoTotal: string; medioPago: string; referencia: string; observaciones: string | null; estado: "REGISTRADO" | "REVERSADO";
-  motivoReversion: string | null; aplicaciones: { facturaId: number; documento?: string; monto: string }[];
+  motivoReversion: string | null; aplicaciones: { facturaId: number; documento?: string; monto: string; moneda?: "GTQ" | "USD" | "SIN_MONEDA" }[];
+  moneda?: "GTQ" | "USD" | "SIN_MONEDA" | "MIXTA"; monedaOrigen?: string; alertaMoneda?: string | null;
 };
 
 const campo = "rounded border border-[var(--border)] bg-[var(--input)] p-2 text-sm";
@@ -269,7 +270,7 @@ function Pagos({ slug, entidadId, puedeRegistrar, puedeReversar }: { slug: strin
     <div className="overflow-auto"><table className="w-full text-sm"><thead><tr>{["Fecha", "Proveedor", "Medio / referencia", "Facturas aplicadas", "Total pagado", "Estado", ""].map(t => <th key={t} className="p-2 text-left">{t}</th>)}</tr></thead>
       <tbody>{lista?.pagos.map(p => <tr key={p.id} className="border-t border-[var(--border)] align-top">
         <td className="p-2">{p.fechaPago}</td><td>{p.proveedorNombre}</td><td>{[p.medioPago, p.referencia].filter(Boolean).join(" · ") || "—"}</td>
-        <td>{p.aplicaciones.map(a => <span key={a.facturaId} className="block">{a.documento}: {q(a.monto)}</span>)}</td><td>{q(p.montoTotal)}</td>
+        <td>{p.aplicaciones.map(a => <span key={a.facturaId} className="block">{a.documento}: {q(a.monto, a.moneda ?? "SIN_MONEDA")}</span>)}</td><td data-testid={`pago-moneda-${p.id}`}>{p.moneda === "MIXTA" ? <>MONEDAS MIXTAS (no se suman)</> : q(p.montoTotal, p.moneda ?? "SIN_MONEDA")}{p.monedaOrigen === "DESEMBOLSO" && <small className="block text-[var(--muted)]">moneda del desembolso de Tesorería</small>}{p.alertaMoneda && <small role="note" className="block text-amber-400">{p.alertaMoneda}</small>}</td>
         <td>{p.estado === "REVERSADO" ? "Reversado" : "Registrado"}{p.motivoReversion && <small className="block">{p.motivoReversion}</small>}</td>
         <td>{puedeReversar && p.estado === "REGISTRADO" && (reversando === p.id
           ? <span className="flex gap-1"><input className={campo} placeholder="Motivo" value={motivo} onChange={e => setMotivo(e.target.value)} /><button type="button" className={boton} disabled={busy || motivo.trim().length < 3} onClick={() => reversar(p.id)}>Confirmar</button><button type="button" className={boton} onClick={() => setReversando(null)}>Cancelar</button></span>

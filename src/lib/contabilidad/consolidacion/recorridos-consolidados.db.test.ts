@@ -130,7 +130,7 @@ import { desglosarNotaTx, huellaReversoNotaParaAutorizar, listarDesglosesNotaLab
 import { emitirAutorizacionContenidoLab, listarAutorizacionesContenidoLab, revocarAutorizacionContenidoLab } from "@/lib/contabilidad/autorizaciones-contenido-lab";
 import { huellaContenidoAjuste, huellaContenidoReverso } from "@/lib/contabilidad/ajustes-contables-lab";
 import { estadoRolesLab, inventarioRolesOperacionesLab, huellaContenidoRevocacion, huellaContenidoRol, revocarRolControladoLab } from "@/lib/contabilidad/cuentas-rol-control-lab";
-import { crearProgramacionPagos, ejecutarLineaProgramacionLab, huellaProgramacionParaAutorizar, transicionarProgramacionPagos } from "@/lib/contabilidad/cxp/programacion-pagos";
+import { calendarioPagosCxp, listarProgramacionesPagos, crearProgramacionPagos, ejecutarLineaProgramacionLab, huellaProgramacionParaAutorizar, transicionarProgramacionPagos } from "@/lib/contabilidad/cxp/programacion-pagos";
 import { proyeccionFlujoAExcel, proyeccionFlujoLab } from "@/lib/contabilidad/reportes/flujo-efectivo-lab";
 import { historialImportaciones, importarExtractoMapeado, previsualizarExtracto } from "@/lib/tesoreria/importar-extracto-mapeado";
 import ExcelJS from "exceljs";
@@ -3972,6 +3972,13 @@ describe.skipIf(!habilitado)("MIL-CONSOL-01 E: recorridos de negocio sobre el es
       expect(dp3.id).not.toBe(dp1.id); expect(dp3.repetido).toBe(false);
       await anularDesembolso(A, U, dp3.id, { version: dp3.version, motivo: "Prueba UAT-02: cierre del borrador" });
       expect((await dom()).pagos).toBe(antes.pagos);   // nada de esto crea pagos ni asientos
+      // UAT-02 P0-3: la programación identifica la moneda REGISTRADA de cada línea y no suma monedas distintas
+      const lp = (await listarProgramacionesPagos(1, CA)).find((x: { id: number }) => x.id === p1)!;
+      expect(lp.lineas.every((l: { moneda: string }) => ["GTQ", "USD", "SIN_MONEDA"].includes(l.moneda))).toBe(true);
+      expect(lp.totalesPorMoneda.length).toBeGreaterThan(0);
+      if (lp.totalesPorMoneda.length > 1) expect(lp.total).toBeNull();
+      const cal = await calendarioPagosCxp(1, CA, {});
+      expect(cal.vencimientos.every((v: { moneda?: string }) => typeof v.moneda === "string")).toBe(true);
     }
     // 5. ejecución por el escritor de Tesorería: solo AUTORIZADA; desembolso emitido por Tesorería; sin doble pago
     const desembolsoEmitido = async (monto: string, ref: string) => { let d: Desembolso = await crearDesembolso(A, U, { cuentaBancariaId: banco, instrumento: "TRANSFERENCIA", moneda: "GTQ", monto, fechaDocumento: "2026-12-28", beneficiarioTipo: "PROVEEDOR", beneficiarioRef: 5, beneficiarioNombre: "Proveedor 5", concepto: ref, claveIdempotencia: clave("des") }); d = await solicitarDesembolso(A, U, d.id, { version: d.version }); d = await autorizarDesembolso(A, U2, d.id, { version: d.version }); return emitirTransferencia(A, U, d.id, { version: d.version, referenciaPago: ref }); };
