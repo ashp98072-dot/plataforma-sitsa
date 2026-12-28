@@ -1,9 +1,9 @@
 'use client';
-import {useRef,useState} from 'react';
+import {useEffect,useRef,useState} from 'react';
 type Cuenta={id:number;banco:string;alias:string;moneda:string};
 type Anticipo={id:number;referencia:string;disponible:string;moneda:string|null};
 type Devolucion={id:number;anticipo_id:number;cliente_id:number;fecha:string;monto:string;moneda:string;referencia:string;estado:string;desembolso_id:number|null;estado_desembolso:string|null};
-type Historial={devolucion_id:number;version:number;estado:string;usuario_id:number;motivo:string|null;fecha:string};
+type Historial={devolucion_id:number;version:number;estado:string;usuario_id:number;usuario_nombre?:string|null;motivo:string|null;fecha:string};
 type ClienteBuscado={id:number;codigo:string|null;nombre:string;nit:string|null};
 type Peticion={accion:string;[clave:string]:unknown};
 const campo='rounded border border-[var(--border)] bg-[var(--input)] p-2 text-sm',boton='rounded border border-[var(--border)] px-3 py-1 text-sm disabled:opacity-50';
@@ -11,7 +11,9 @@ export function CxcDevolucionesLab({slug,entidadId,puedeEditar,puedeReversar,ses
  const base=`/api/empresas/${encodeURIComponent(slug)}/contabilidad/cxc`,url=`${base}/devoluciones-lab?entidad=${encodeURIComponent(entidadId)}`,key=`cxc-devolucion:${slug}:${entidadId}:${sesion}`;
  const [cliente,setCliente]=useState(''),[cuentas,setCuentas]=useState<Cuenta[]>([]),[anticipos,setAnticipos]=useState<Anticipo[]>([]),[cuenta,setCuenta]=useState(''),[anticipo,setAnticipo]=useState(''),[fecha,setFecha]=useState(''),[monto,setMonto]=useState(''),[referencia,setReferencia]=useState(''),[beneficiario,setBeneficiario]=useState(''),[motivo,setMotivo]=useState(''),[texto,setTexto]=useState(''),[encontrados,setEncontrados]=useState<ClienteBuscado[]>([]),[elegido,setElegido]=useState<ClienteBuscado|null>(null);
  const [devoluciones,setDevoluciones]=useState<Devolucion[]>([]),[historial,setHistorial]=useState<Historial[]>([]),[error,setError]=useState(''),[mensaje,setMensaje]=useState(''),[busy,setBusy]=useState(false),[pendiente,setPendiente]=useState(false),bloqueo=useRef(false);
- async function listar(){setError('');try{const r=await fetch(url,{cache:'no-store'}),d=await r.json();if(!r.ok)throw Error(d.error);setDevoluciones(d.devoluciones);setHistorial(d.historial);}catch(e){setError(e instanceof Error?e.message:'No se pudo consultar.');}}
+ async function listar(){setError('');try{if(puedeEditar){await fetch(url,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({accion:'sincronizar_pendientes'})}).catch(()=>null);}const r=await fetch(url,{cache:'no-store'}),d=await r.json();if(!r.ok)throw Error(d.error);setDevoluciones(d.devoluciones);setHistorial(d.historial);}catch(e){setError(e instanceof Error?e.message:'No se pudo consultar.');}}
+ useEffect(()=>{void listar();// eslint-disable-next-line react-hooks/exhaustive-deps
+ },[]);
  async function buscarClientes(){setError('');setEncontrados([]);try{const p=new URLSearchParams({entidad:entidadId,buscar:texto});const r=await fetch(`${base}/abiertos-lab?${p}`,{cache:'no-store'}),d=await r.json();if(!r.ok)throw Error(d.error);setEncontrados(d.clientes);if(!d.clientes.length)setError('No se encontraron clientes con ese nombre o identificación.');}catch(e){setError(e instanceof Error?e.message:'No se pudo buscar.');}}
  function elegirCliente(c:ClienteBuscado){setElegido(c);setCliente(String(c.id));setBeneficiario(c.nombre);setEncontrados([]);void cargarOpciones(String(c.id));}
  async function cargarOpciones(id:string=cliente){setError('');try{const p=new URLSearchParams({entidad:entidadId,opciones:'1',clienteId:id});const r=await fetch(`${base}/abiertos-lab?${p}`,{cache:'no-store'}),d=await r.json();if(!r.ok)throw Error(d.error);setCuentas(d.cuentas);setAnticipos(d.anticipos);setCuenta('');setAnticipo('');}catch(e){setError(e instanceof Error?e.message:'No se pudieron cargar opciones.');}}
@@ -35,5 +37,5 @@ export function CxcDevolucionesLab({slug,entidadId,puedeEditar,puedeReversar,ses
  <label>Fecha <input className={campo} type="date" value={fecha} onChange={e=>setFecha(e.target.value)} /></label> <label>Monto <input className={campo} inputMode="decimal" value={monto} onChange={e=>setMonto(e.target.value)} /></label> <label>Referencia bancaria <input className={campo} maxLength={120} value={referencia} onChange={e=>setReferencia(e.target.value)} /></label> <label>Beneficiario <input className={campo} maxLength={200} value={beneficiario} onChange={e=>setBeneficiario(e.target.value)} /></label> <button className={boton} disabled={busy||!anticipo||!cuenta||!fecha||!monto||!referencia||!beneficiario} onClick={reservar}>Reservar y preparar</button></div>}
  {puedeReversar&&<label>Motivo de anulación o reversión <input className={campo} value={motivo} onChange={e=>setMotivo(e.target.value)} /></label>}
  <div className="overflow-auto"><table className="w-full text-sm"><thead><tr>{['ID','Anticipo','Fecha','Monto','Referencia','Estado CxC','Desembolso','Estado Tesorería','Acciones'].map(x=><th key={x} className="p-2 text-left">{x}</th>)}</tr></thead><tbody>{devoluciones.map(d=><tr key={d.id}><td>{d.id}</td><td>{d.anticipo_id}</td><td>{d.fecha}</td><td>{d.moneda} {d.monto}</td><td>{d.referencia}</td><td>{d.estado}</td><td>{d.desembolso_id??'—'}</td><td>{d.estado_desembolso??'—'}</td><td>{acciones(d)}</td></tr>)}</tbody></table></div>
- <h3>Historial</h3><ul>{historial.map(h=><li key={`${h.devolucion_id}-${h.version}`}>Devolución #{h.devolucion_id} · v{h.version} · {h.estado} · usuario #{h.usuario_id} · {h.fecha}{h.motivo?` · ${h.motivo}`:''}</li>)}</ul></section>;
+ <h3>Historial</h3><ul>{historial.map(h=><li key={`${h.devolucion_id}-${h.version}`}>Devolución #{h.devolucion_id} · v{h.version} · {h.estado} · {h.usuario_nombre?`${h.usuario_nombre} (usuario #${h.usuario_id})`:`usuario #${h.usuario_id}`} · {h.fecha}{h.motivo?` · ${h.motivo}`:''}</li>)}</ul></section>;
 }
