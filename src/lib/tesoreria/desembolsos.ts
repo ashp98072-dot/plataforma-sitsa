@@ -25,7 +25,7 @@ export type Desembolso = {
 import { reversarVinculosTx } from "./puertos-vinculos";
 import { contabilizarDesembolso, reversarHecho } from "./contabilizacion";
 import { tipoEmisionDeDesembolso } from "./desembolsos-origenes";
-import { sincronizarDevolucionDeDesembolsoTx } from "./propagacion-origen-devolucion";
+import { prebloquearCadenaDevolucionTx, sincronizarDevolucionDeDesembolsoTx } from "./propagacion-origen-devolucion";
 const COLS = `d.id, d.cuenta_bancaria_id, d.instrumento, d.numero_voucher, d.moneda, d.monto, DATE_FORMAT(d.fecha_documento,'%Y-%m-%d') AS fecha_documento, d.beneficiario_tipo, d.beneficiario_ref,
   d.beneficiario_nombre, d.concepto, d.estado, d.referencia_pago, d.version, d.preparado_por, d.autorizado_por, d.motivo_anulacion, d.huella, d.clave_idempotencia,
   (SELECT COUNT(*) FROM tes_desembolso_firmas f WHERE f.desembolso_id = d.id) AS firmas`;
@@ -165,6 +165,7 @@ export async function autorizarDesembolso(a: AmbitoTes, actor: ActorTes, id: num
 export async function anularDesembolso(a: AmbitoTes, actor: ActorTes, id: number, d: Record<string, unknown>, existente?: PoolConnection): Promise<Desembolso> {
   const v = versionEsperada(d.version), did = entero(id, "Desembolso"), motivo = texto(d.motivo, "Motivo", 500)!;
   return conTxTes(a, actor, async c => {
+    await prebloquearCadenaDevolucionTx(c, a, [did]);   // orden canónico: anticipo → devolución → cuenta → desembolso
     const r = await cargarConCuenta(c, a, did); exigirVersion(r, v);
     if (r.estado === "ANULADO") throw new ErrorTes("El desembolso ya está anulado.", 409, "TRANSICION_INVALIDA");
     if (r.estado === "LIQUIDADO") throw new ErrorTes("Un desembolso liquidado no se anula: requiere un reverso contable (pendiente de contrato).", 409, "TRANSICION_INVALIDA");
@@ -183,6 +184,7 @@ export async function anularDesembolso(a: AmbitoTes, actor: ActorTes, id: number
 export async function emitirTransferencia(a: AmbitoTes, actor: ActorTes, id: number, d: Record<string, unknown>, existente?: PoolConnection): Promise<Desembolso> {
   const v = versionEsperada(d.version), did = entero(id, "Desembolso"), ref = texto(d.referenciaPago, "Referencia de la transferencia", 120)!;
   return conTxTes(a, actor, async c => {
+    await prebloquearCadenaDevolucionTx(c, a, [did]);   // orden canónico: anticipo → devolución → cuenta → desembolso
     const r = await cargarConCuenta(c, a, did); exigirVersion(r, v);
     if (r.instrumento !== "TRANSFERENCIA") throw new ErrorTes("El desembolso es con cheque: emítelo desde Cheques.", 409, "INSTRUMENTO_INCORRECTO");
     if (r.estado !== "AUTORIZADO") throw transicionInvalida(r, "emitir");

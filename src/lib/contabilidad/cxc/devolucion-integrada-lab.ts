@@ -35,7 +35,7 @@ export async function autorizarDevolucionLab(actor:ActorCobro,entidad:number,id:
  if(x.r.estado!=='RESERVADA')throw new ErrorCobro('Transicion invalida.',409,'TRANSICION_INVALIDA');
  if(Number(x.r.creado_por)===actor.usuarioId)throw new ErrorCobro('El preparador no puede autorizar.',403,'SEGREGACION_FUNCIONES');
  return autorizarDesembolsoOrigenTx(c,x.a,x.tesActor,{...x.d,version:x.desembolso.version});
-});}
+},3);}
 export async function emitirDevolucionLab(actor:ActorCobro,entidad:number,id:number){return transaccionCobro(async c=>{
  const x=await contexto(c,actor,entidad,id,'emitir');
  if(!['RESERVADA','EMITIDA','LIQUIDADA'].includes(x.r.estado))throw new ErrorCobro('Transicion invalida.',409,'TRANSICION_INVALIDA');
@@ -43,7 +43,7 @@ export async function emitirDevolucionLab(actor:ActorCobro,entidad:number,id:num
  if(!resultado.emision||!['EMITIDO','LIQUIDADO'].includes(resultado.estado))throw new ErrorCobro('Falta evidencia contable de la emision.',409,'EMISION_NO_ACREDITADA');
  if(x.r.estado==='RESERVADA')await actualizar(c,actor,entidad,id,x.r,'EMITIDA');
  return resultado;
-});}
+},3);}
 export async function sincronizarDevolucionLab(actor:ActorCobro,entidad:number,id:number){return transaccionCobro(async c=>{
  const x=await contexto(c,actor,entidad,id,'sincronizar');
  if(!x.desembolso.emision)throw new ErrorCobro('Falta evidencia de emision.',409,'EMISION_NO_ACREDITADA');
@@ -53,7 +53,7 @@ export async function sincronizarDevolucionLab(actor:ActorCobro,entidad:number,i
  else throw new ErrorCobro('No hay evidencia bancaria para sincronizar.',409,'ESTADO_NO_ACREDITADO');
  if(!['EMITIDA','LIQUIDADA'].includes(x.r.estado))throw new ErrorCobro('Transicion invalida.',409,'TRANSICION_INVALIDA');
  const cambio=await actualizar(c,actor,entidad,id,x.r,siguiente);return {estado:siguiente,repetida:!cambio,desembolso:x.desembolso};
-});}
+},3);}
 export async function anularDevolucionLab(actor:ActorCobro,entidad:number,id:number,motivo:string){
  if(typeof motivo!=='string'||motivo.trim().length<5||motivo.trim().length>500)throw new ErrorCobro('Motivo invalido.',400,'DATOS_INVALIDOS');
  return transaccionCobro(async c=>{
@@ -70,7 +70,7 @@ export async function anularDevolucionLab(actor:ActorCobro,entidad:number,id:num
   if(resultado.estado!=='ANULADO'||(x.r.estado==='EMITIDA'&&!resultado.reverso))throw new ErrorCobro('Falta evidencia de anulacion.',409,'REVERSO_NO_ACREDITADO');
   const estado=x.r.estado==='RESERVADA'?'CANCELADA':x.r.estado==='EMITIDA'?'REVERTIDA':String(x.r.estado);
   const cambio=await actualizar(c,actor,entidad,id,x.r,estado,motivo.trim());return {estado,repetida:!cambio,desembolso:resultado};
- });
+ },3);
 }
 
 /** Pone al día (solo desde POST) las devoluciones cuyo desembolso ya cambió en Tesorería antes de existir la propagación automática. Idempotente; no crea asientos ni movimientos. */
@@ -80,4 +80,4 @@ export async function sincronizarPendientesDevolucionesLab(actor:ActorCobro,enti
  await exigirAccesoTx(c,actor,entidad,true,'cxc_cobros');
  const cambios=await sincronizarDevolucionesPendientesTx(c,{empresaId:actor.empresaId,entidadId:entidad},actor.usuarioId);
  return {cambios};
-});}
+},3);}

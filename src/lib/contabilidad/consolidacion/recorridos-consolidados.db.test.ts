@@ -7302,4 +7302,50 @@ describe.skipIf(!habilitado)("MIL-CONSOL-01 E: recorridos de negocio sobre el es
       const d = new Date(`${rf}T00:00:00Z`); d.setUTCDate(d.getUTCDate() - 1); const vispera = d.toISOString().slice(0, 10); if (vispera >= "2026-12-13") expect(await hayAntes(vispera), "la víspera de la reversión sí existía").toBe(true);
       expect((await reporteAnticipos(1, CA)).diferencia).toBe("0.00"); }
   }, 120000);
+
+  it("POST-UAT-03 P0: concurrencia cruzada Tesorería↔CxC (conciliar ⇄ anular), rollback ante falla de esquema, idempotencia y sin deadlock sin reintento", async () => {
+    const autorizador = { empresaId: 1, usuarioId: 92, usuario: "u92" };
+    const montar = async (n: string) => {
+      const ant = await registrarAnticipoLab(actorCobro, 10, { clienteId: cliente, fecha: "2026-12-13", monto: "50.00", referencia: `ANT-${n}`, clave: `cons-cruce-ant-${n}`, moneda: "GTQ", cuentaBancariaId: banco });
+      const r = await reservarDevolucionLab(actorCobro, 10, { anticipoId: ant.id, fecha: "2026-12-14", monto: "50.00", referencia: `DEV-${n}`, cuentaBancariaId: banco, clave: `cons-cruce-res-${n}` }, { beneficiarioNombre: "Cliente sintético" });
+      await autorizarDevolucionLab(autorizador, 10, r.id); await emitirDevolucionLab(actorCobro, 10, r.id);
+      const ext = await importarExtracto(A, U, { cuentaBancariaId: banco, saldoInicial: "0.00", saldoFinal: "-50.00", csv: `fecha,descripcion,referencia,monto\n2026-12-14,Devolución ${n},DEV-${n},-50.00` });
+      const des = Number((await q("SELECT desembolso_id d FROM tes_desembolso_origen_lab WHERE origen_tipo='CXC_DEVOLUCION_ANTICIPO' AND origen_id=?", [r.id]))[0].d);
+      const lin = Number((await q("SELECT id FROM tes_extracto_lineas WHERE extracto_id=?", [ext.id]))[0].id);
+      return { ant, r, ext, des, lin };
+    };
+    const estado = async (id: number) => String((await q("SELECT estado FROM fact_anticipo_devolucion_lab WHERE id=?", [id]))[0].estado);
+    const estDes = async (id: number) => String((await q("SELECT estado FROM tes_desembolsos WHERE id=?", [id]))[0].estado);
+    const historial = async (id: number) => (await q("SELECT version, estado FROM fact_anticipo_devolucion_historial_lab WHERE devolucion_id=? ORDER BY version", [id])) as { version: number; estado: string }[];
+    const PROHIBIDOS = ["ER_LOCK_DEADLOCK", "ER_LOCK_WAIT_TIMEOUT", "CONFLICTO", "CONFLICTO_CONCURRENCIA"];
+    // 1) carrera conciliar ⇄ anular, 4 rondas: el resultado es SIEMPRE uno de los dos estados coherentes, nunca un deadlock visible
+    for (let n = 0; n < 4; n++) {
+      const m = await montar(`X${n}`);
+      const res = await Promise.allSettled([conciliarAutomatico(A, U, m.ext.id), anularDevolucionLab(actorCobro, 10, m.r.id, "Carrera sintética de anulación")]);
+      for (const x of res) if (x.status === "rejected") { const e = x.reason as { code?: string; codigo?: string }; expect(PROHIBIDOS, JSON.stringify(e)).not.toContain(e.code ?? e.codigo ?? ""); }
+      const par = `${await estado(m.r.id)}/${await estDes(m.des)}`;
+      expect(["REVERTIDA/ANULADO", "LIQUIDADA/LIQUIDADO"], `ronda ${n}: ${par}`).toContain(par);
+      const h = await historial(m.r.id); expect(h.map(x => x.version)).toEqual(h.map((_, i) => i + 1)); expect(h[h.length - 1].estado).toBe(await estado(m.r.id));
+      const ev = await q("SELECT COUNT(*) n FROM cont_eventos WHERE origen_tipo='TES_DESEMBOLSO' AND origen_id=? AND tipo_evento='TES_DESEMBOLSO_DEVOLUCION_CLIENTE' AND reverso_de_id IS NULL", [m.des]); expect(Number(ev[0].n)).toBe(1);
+      const rv = await q("SELECT COUNT(*) n FROM cont_eventos r JOIN cont_eventos e ON e.id=r.reverso_de_id WHERE e.origen_tipo='TES_DESEMBOLSO' AND e.origen_id=? AND e.tipo_evento='TES_DESEMBOLSO_DEVOLUCION_CLIENTE'", [m.des]); expect(Number(rv[0].n)).toBe(par.startsWith("REVERTIDA") ? 1 : 0);
+      const co = await q("SELECT COUNT(*) n FROM tes_conciliaciones WHERE desembolso_id=? AND activa=1", [m.des]); expect(Number(co[0].n)).toBe(par.startsWith("LIQUIDADA") ? 1 : 0);
+    }
+    // 2) rollback integral: una falla de esquema al registrar el historial NO deja conciliación, ni cambio de estado, ni movimiento
+    const m2 = await montar("R1");
+    const asientos = async () => Number((await q("SELECT COUNT(*) n FROM cont_asientos"))[0].n);
+    const a0 = await asientos(), h0 = (await historial(m2.r.id)).length;
+    await b.pool.query("RENAME TABLE fact_anticipo_devolucion_historial_lab TO fact_anticipo_devolucion_historial_lab_tmp");
+    try { await expect(conciliarManual(A, U, { lineaId: m2.lin, desembolsoId: m2.des })).rejects.toMatchObject({ code: "ER_NO_SUCH_TABLE" }); }
+    finally { await b.pool.query("RENAME TABLE fact_anticipo_devolucion_historial_lab_tmp TO fact_anticipo_devolucion_historial_lab"); }
+    expect(await estado(m2.r.id)).toBe("EMITIDA"); expect(await estDes(m2.des)).toBe("EMITIDO"); expect(await asientos()).toBe(a0);
+    expect(Number((await q("SELECT COUNT(*) n FROM tes_conciliaciones WHERE desembolso_id=?", [m2.des]))[0].n)).toBe(0);
+    expect(String((await q("SELECT estado FROM tes_extracto_lineas WHERE id=?", [m2.lin]))[0].estado)).toBe("PENDIENTE"); expect((await historial(m2.r.id)).length).toBe(h0);
+    // 3) con el esquema restaurado la misma operación se aplica UNA vez; el reintento es idempotente (sin duplicar conciliación, historial ni asientos)
+    await conciliarManual(A, U, { lineaId: m2.lin, desembolsoId: m2.des });
+    expect(await estado(m2.r.id)).toBe("LIQUIDADA"); const a1 = await asientos(), h1 = (await historial(m2.r.id)).length;
+    await expect(conciliarManual(A, U, { lineaId: m2.lin, desembolsoId: m2.des })).rejects.toBeTruthy();
+    expect((await sincronizarPendientesDevolucionesLab(actorCobro, 10)).cambios).toEqual([]);
+    expect(await asientos()).toBe(a1); expect((await historial(m2.r.id)).length).toBe(h1);
+    expect((await sincronizarDevolucionLab(actorCobro, 10, m2.r.id)).repetida).toBe(true);
+  }, 180000);
 });

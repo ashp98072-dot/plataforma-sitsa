@@ -119,7 +119,7 @@ const normal = (s: unknown) => String(s ?? "").trim().toUpperCase();
 const referenciasDe = (d: RowDataPacket) => [d.numero_voucher, d.referencia_pago, d.numero != null ? String(d.numero) : null, d.numero != null ? `${d.serie}${d.numero}` : null].filter(Boolean).map(normal);
 
 import { contabilizarDesembolso, reversarHecho, TIPO_LIQUIDADO } from "./contabilizacion";
-import { sincronizarDevolucionDeDesembolsoTx } from "./propagacion-origen-devolucion";
+import { prebloquearCadenaDevolucionTx, sincronizarDevolucionDeDesembolsoTx } from "./propagacion-origen-devolucion";
 import { exigirCobroNoAnticipadoTx } from "./cheques-posfechados";
 async function aplicarTx(c: PoolConnection, a: AmbitoTes, actor: ActorTes, linea: RowDataPacket, d: RowDataPacket, tipo: "AUTOMATICA" | "MANUAL", regla: string | null) {
   if (d.instrumento === "CHEQUE") {
@@ -154,6 +154,10 @@ export type ResultadoAuto = { revisadas: number; conciliadas: number; ambiguas: 
 export async function conciliarAutomatico(a: AmbitoTes, actor: ActorTes, extractoId: number): Promise<ResultadoAuto> {
   const eid = entero(extractoId, "Extracto");
   return conTxTes(a, actor, async c => {
+    { // orden canónico: las devoluciones de anticipo ligadas a los candidatos se bloquean antes que cuenta y desembolsos
+      const ex = await bloquear(c, "SELECT cuenta_bancaria_id FROM tes_extractos WHERE empresa_id=? AND entidad_id=? AND id=?", [a.empresaId, a.entidadId, eid]);
+      if (ex.length) { const ds = await bloquear(c, "SELECT id FROM tes_desembolsos WHERE empresa_id=? AND entidad_id=? AND cuenta_bancaria_id=? AND estado='EMITIDO'", [a.empresaId, a.entidadId, ex[0].cuenta_bancaria_id]); await prebloquearCadenaDevolucionTx(c, a, ds.map(x => Number(x.id))); }
+    }
     const cuentaId = await cuentaDeExtractoTx(c, a, eid);
     const lineas = await bloquear(c, "SELECT * FROM tes_extracto_lineas WHERE empresa_id=? AND entidad_id=? AND extracto_id=? AND estado='PENDIENTE' AND monto<0 ORDER BY linea_no FOR UPDATE", [a.empresaId, a.entidadId, eid]);
     const cands = await candidatosTx(c, a, cuentaId);
@@ -179,6 +183,7 @@ export async function conciliarAutomatico(a: AmbitoTes, actor: ActorTes, extract
 export async function conciliarManual(a: AmbitoTes, actor: ActorTes, d: Record<string, unknown>): Promise<{ conciliacionId: number }> {
   const lid = entero(d.lineaId, "Línea"), did = entero(d.desembolsoId, "Desembolso");
   return conTxTes(a, actor, async c => {
+    await prebloquearCadenaDevolucionTx(c, a, [did]);   // orden canónico: anticipo → devolución → cuenta → desembolso
     const pre = await bloquear(c, "SELECT cuenta_bancaria_id FROM tes_extracto_lineas WHERE empresa_id=? AND entidad_id=? AND id=?", [a.empresaId, a.entidadId, lid]);
     if (!pre.length) throw ErroresTes.noEncontrado("Línea de extracto");
     await bloquear(c, "SELECT id FROM cont_cuentas_bancarias WHERE empresa_id=? AND entidad_id=? AND id=? FOR UPDATE", [a.empresaId, a.entidadId, pre[0].cuenta_bancaria_id]);
@@ -200,6 +205,7 @@ export async function conciliarManual(a: AmbitoTes, actor: ActorTes, d: Record<s
 export async function deshacerConciliacion(a: AmbitoTes, actor: ActorTes, id: number, d: Record<string, unknown>): Promise<void> {
   const cid = entero(id, "Conciliación"), motivo = texto(d.motivo, "Motivo", 500)!;
   await conTxTes(a, actor, async c => {
+    { const previo = await bloquear(c, "SELECT desembolso_id FROM tes_conciliaciones WHERE empresa_id=? AND entidad_id=? AND id=?", [a.empresaId, a.entidadId, cid]); if (previo.length) await prebloquearCadenaDevolucionTx(c, a, [Number(previo[0].desembolso_id)]); }   // orden canónico
     const pre = await bloquear(c, "SELECT l.cuenta_bancaria_id FROM tes_conciliaciones k JOIN tes_extracto_lineas l ON l.id=k.linea_id WHERE k.empresa_id=? AND k.entidad_id=? AND k.id=?", [a.empresaId, a.entidadId, cid]);
     if (!pre.length) throw ErroresTes.noEncontrado("Conciliación");
     await bloquear(c, "SELECT id FROM cont_cuentas_bancarias WHERE empresa_id=? AND entidad_id=? AND id=? FOR UPDATE", [a.empresaId, a.entidadId, pre[0].cuenta_bancaria_id]);

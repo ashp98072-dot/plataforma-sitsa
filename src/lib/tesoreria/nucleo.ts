@@ -17,20 +17,26 @@ export async function conTxTes<T>(ambito: AmbitoTes, actor: ActorTes, fn: (c: Po
     await exigirFiscalEscrituraTx(existente, { usuarioId: actor.id, empresaId: ambito.empresaId, entidadId: ambito.entidadId });
     return fn(existente);
   }
-  const c = await getPool().getConnection();
-  try {
-    await c.beginTransaction();
-    await bloquearAmbito(c, ambito.empresaId, { entidadId: ambito.entidadId, usuarioId: actor.id, admin: false }, true);
-    await exigirFiscalEscrituraTx(c, { usuarioId: actor.id, empresaId: ambito.empresaId, entidadId: ambito.entidadId });   // MIL-CONSOL-16 R02: autorización fiscal por entidad dentro de la transacción
-    const r = await fn(c);
-    await c.commit();
-    return r;
-  } catch (e) {
-    try { await c.rollback(); } catch { /* conexión ya caída */ }
-    if (esConflictoBloqueo(e)) throw new ErrorTes("Conflicto de concurrencia. Reintenta la operación.", 409, "CONFLICTO_CONCURRENCIA");
-    throw e;
-  } finally { c.release(); }
+  // Reintentos ACOTADOS (máx. 3 intentos) solo ante deadlock: la transacción se revierte por completo antes de repetir, así que no se duplica ningún efecto (el callback solo opera sobre la base).
+  // El timeout de espera de bloqueo NO se reintenta (ya esperó): se informa 409.
+  for (let intento = 1; ; intento++) {
+    const c = await getPool().getConnection();
+    try {
+      await c.beginTransaction();
+      await bloquearAmbito(c, ambito.empresaId, { entidadId: ambito.entidadId, usuarioId: actor.id, admin: false }, true);
+      await exigirFiscalEscrituraTx(c, { usuarioId: actor.id, empresaId: ambito.empresaId, entidadId: ambito.entidadId });   // MIL-CONSOL-16 R02: autorización fiscal por entidad dentro de la transacción
+      const r = await fn(c);
+      await c.commit();
+      return r;
+    } catch (e) {
+      try { await c.rollback(); } catch { /* conexión ya caída */ }
+      if ((e as { code?: string })?.code === "ER_LOCK_DEADLOCK" && intento < MAX_INTENTOS_DEADLOCK) { await new Promise(r => setTimeout(r, 25 * intento + Math.floor(Math.random() * 25))); continue; }
+      if (esConflictoBloqueo(e)) throw new ErrorTes("Conflicto de concurrencia. Reintenta la operación.", 409, "CONFLICTO_CONCURRENCIA");
+      throw e;
+    } finally { c.release(); }
+  }
 }
+export const MAX_INTENTOS_DEADLOCK = 3;
 function esConflictoBloqueo(e: unknown) {
   const code = (e as { code?: string })?.code;
   return code === "ER_LOCK_DEADLOCK" || code === "ER_LOCK_WAIT_TIMEOUT";

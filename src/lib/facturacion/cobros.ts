@@ -95,7 +95,15 @@ export function validarCobro(e: EntradaCobro, empresaId: number, entidadId: numb
   return { clienteId: e.clienteId, fechaCobro: e.fechaCobro, medioPago, referencia, observaciones, clave: e.claveIdempotencia, aplicaciones, total: total.toFixed(2), huella };
 }
 
-export async function transaccionCobro<T>(fn: (c: PoolConnection) => Promise<T>): Promise<T> {
+class DeadlockCobro extends ErrorCobro { constructor() { super("Operación en conflicto. Actualiza y vuelve a intentar.", 409, "CONFLICTO"); } }
+/** `reintentosDeadlock` (0 por defecto = comportamiento anterior): intentos ADICIONALES solo ante deadlock; cada intento corre en una transacción nueva tras el rollback completo, sin duplicar efectos. */
+export async function transaccionCobro<T>(fn: (c: PoolConnection) => Promise<T>, reintentosDeadlock = 0): Promise<T> {
+  for (let intento = 0; ; intento++) {
+    try { return await transaccionCobroUnaVez(fn, true); }
+    catch (e) { if (e instanceof DeadlockCobro && intento < reintentosDeadlock) { await new Promise(r => setTimeout(r, 25 * (intento + 1) + Math.floor(Math.random() * 25))); continue; } throw e instanceof DeadlockCobro ? new ErrorCobro(e.message, 409, "CONFLICTO") : e; }
+  }
+}
+async function transaccionCobroUnaVez<T>(fn: (c: PoolConnection) => Promise<T>, _marcarDeadlock: boolean): Promise<T> {
   const c = await getPool().getConnection();
   let estado: 'incierto' | 'activo' | 'limpio' = 'incierto';
   try {
@@ -113,7 +121,8 @@ export async function transaccionCobro<T>(fn: (c: PoolConnection) => Promise<T>)
       try { await c.rollback(); estado = 'limpio'; } catch { /* conservar el error y descartar conexión */ }
     }
     const code = (e as { code?: string })?.code;
-    if (code === "ER_LOCK_DEADLOCK" || code === "ER_LOCK_WAIT_TIMEOUT") throw new ErrorCobro("Operación en conflicto. Actualiza y vuelve a intentar.", 409, "CONFLICTO");
+    if (code === "ER_LOCK_DEADLOCK") throw new DeadlockCobro();
+    if (code === "ER_LOCK_WAIT_TIMEOUT") throw new ErrorCobro("Operación en conflicto. Actualiza y vuelve a intentar.", 409, "CONFLICTO");
     throw e;
   } finally { if (estado === 'limpio') c.release(); else c.destroy(); }
 }
