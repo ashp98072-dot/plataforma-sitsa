@@ -4,12 +4,13 @@ import { describe, expect, it } from "vitest";
 const leer = (r: string) => readFileSync(r, "utf8");
 const sinComentarios = (t: string) => t.replace(/<#[\s\S]*?#>/g, "").replace(/^\s*#.*$/gm, "");
 const PRE_RAW = leer("scripts/hostinger/windows/preflight-candidato.ps1"), LAB_RAW = leer("scripts/hostinger/windows/laboratorio.ps1");
-const PRE = sinComentarios(PRE_RAW), LAB = sinComentarios(LAB_RAW);
+const LIB_RAW = leer("scripts/hostinger/windows/lib-laboratorio.ps1"), FUN_RAW = leer("scripts/hostinger/windows/pruebas-funcionales.ps1");
+const PRE = sinComentarios(PRE_RAW), LAB = sinComentarios(LAB_RAW), LIB = sinComentarios(LIB_RAW);
 const DOC = leer("docs/MIL-ACEL/uat-03/PROCEDIMIENTO-NUEVO-CANDIDATO.md");
 
 describe("MIL-ACEL post-UAT-03 · procedimiento de candidato en Windows PowerShell 5.1", () => {
   it("los scripts son ASCII (PowerShell 5.1 sin BOM lee ANSI) y no usan sintaxis de PowerShell 7", () => {
-    for (const s of [PRE_RAW, LAB_RAW]) {
+    for (const s of [PRE_RAW, LAB_RAW, LIB_RAW, FUN_RAW]) {
       expect(/[^\x00-\x7F]/.test(s)).toBe(false);
       expect(/\?\?|\?\.|\s\?\s.*\s:\s|&&|\|\|(?!\s*\{)/.test(s.replace(/#.*$/gm, "").replace(/"[^"]*"/g, '""'))).toBe(false);
       expect(s).not.toMatch(/ForEach-Object\s+-Parallel|Get-Content\s+-AsByteStream/);
@@ -24,8 +25,12 @@ describe("MIL-ACEL post-UAT-03 · procedimiento de candidato en Windows PowerShe
     expect(LAB).not.toMatch(/Stop-Process|taskkill/i);                      // solo apagado ordenado
     expect(LAB).toMatch(/hom-laboratorio-nuevo\.marca/);                    // no reutiliza datadir ajeno
     expect(LAB).toMatch(/--bind-address=127\.0\.0\.1/);                     // solo loopback
-    expect(LAB).toMatch(/okDir -and \$okPort/);                             // datadir Y puerto
-    expect(LAB).toMatch(/preflight-candidato\.ps1/);
+    expect(LAB).toMatch(/preflight-candidato\.ps1/); expect(LAB).toMatch(/-Modo Instalacion/);   // la carpeta YA existe al iniciar: sin contradicción con el preflight previo
+    expect(LAB).toMatch(/Puerto-Pertenece-A/);                              // el socket en escucha pertenece al PID
+    // identidad: igualdad EXACTA de ejecutable, datadir y puerto; nunca coincidencias parciales
+    expect(LIB).toMatch(/-ne \$exeEsperado/); expect(LIB).toMatch(/-ne \$dirEsperado/); expect(LIB).toMatch(/-ne \[string\]\$puerto/);
+    expect(LIB).not.toMatch(/\.Contains\(|-like\b|\.StartsWith\(|\.IndexOf\(/);
+    expect(PRE).toMatch(/-Modo|\$Modo/);
   });
   it("el procedimiento usa el instalador OFICIAL y no el arnés de CI", () => {
     const anexo = DOC.slice(DOC.indexOf("## Anexo — Windows"));

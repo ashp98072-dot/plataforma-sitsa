@@ -1,0 +1,30 @@
+name: MIL-ACEL Windows PowerShell 5.1 (instalacion segura)
+on:
+  workflow_dispatch:
+  push:
+    branches: ['claude/mil-acel-cierre-post-uat03']
+    paths: ['scripts/hostinger/windows/**', '.github/workflows/windows-powershell-51.yml']
+permissions:
+  contents: read
+jobs:
+  ps51-funcional:
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - name: Version de Windows PowerShell
+        shell: powershell
+        run: $PSVersionTable | Format-List
+      - name: Analisis de sintaxis (parser de PowerShell 5.1)
+        shell: powershell
+        run: |
+          $mal = 0
+          Get-ChildItem scripts\hostinger\windows\*.ps1 | ForEach-Object {
+            $errores = $null; $tokens = $null
+            [void][System.Management.Automation.Language.Parser]::ParseFile($_.FullName, [ref]$tokens, [ref]$errores)
+            if ($errores.Count -gt 0) { $mal++; $errores | ForEach-Object { Write-Host ($_.Extent.File + ':' + $_.Extent.StartLineNumber + ' ' + $_.Message) } } else { Write-Host ('OK ' + $_.Name) }
+          }
+          if ($mal -gt 0) { exit 1 }
+      - name: Pruebas funcionales con instancias desechables
+        shell: powershell
+        run: powershell -NoProfile -ExecutionPolicy Bypass -File scripts\hostinger\windows\pruebas-funcionales.ps1

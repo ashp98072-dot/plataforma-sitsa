@@ -8,9 +8,12 @@ param(
   [Parameter(Mandatory = $true)][string]$Carpeta,
   [Parameter(Mandatory = $true)][string]$Datadir,
   [Parameter(Mandatory = $true)][int]$Puerto,
-  [Parameter(Mandatory = $true)][string]$MariaDbBin
+  [Parameter(Mandatory = $true)][string]$MariaDbBin,
+  # Previo: la carpeta del candidato aun NO debe existir. Instalacion: la carpeta ya existe (worktree creado) y debe contener el proyecto.
+  [ValidateSet('Previo', 'Instalacion')][string]$Modo = 'Previo'
 )
 $ErrorActionPreference = 'Stop'
+. (Join-Path $PSScriptRoot 'lib-laboratorio.ps1')
 $fallas = New-Object System.Collections.ArrayList
 function Ok($m)  { Write-Host ("  [OK]    " + $m) }
 function Mal($m) { Write-Host ("  [FALLA] " + $m); [void]$fallas.Add($m) }
@@ -42,25 +45,39 @@ else {
 }
 if (-not (Test-Path -LiteralPath $instalador)) { Mal ("No existe " + $instalador) } else { Ok "mariadb-install-db.exe disponible" }
 
-# Puerto libre (no se usa uno ocupado: pertenece a otra instancia que NO se debe tocar)
+# Puerto: libre, o en uso EXACTAMENTE por la instancia propia (mismo ejecutable, datadir y puerto). Cualquier otro uso = falla; no se toca.
 if ($Puerto -lt 1024 -or $Puerto -gt 65535) { Mal "Puerto fuera de 1024-65535" }
 else {
+  $propia = Buscar-Instancia $MariaDbBin $Datadir $Puerto
   $oc = $false
   try {
     $l = New-Object System.Net.Sockets.TcpListener([System.Net.IPAddress]::Parse('127.0.0.1'), $Puerto)
     $l.Start(); $l.Stop()
   } catch { $oc = $true }
-  if ($oc) { Mal ("El puerto " + $Puerto + " ya esta en uso: elija otro; no se toca la instancia que lo usa") } else { Ok ("Puerto " + $Puerto + " libre") }
+  if ($oc -and $propia) { Ok ("Puerto " + $Puerto + " en uso por la instancia propia (PID " + $propia.ProcessId + ")") }
+  elseif ($oc) { Mal ("El puerto " + $Puerto + " ya esta en uso por otro proceso: elija otro; no se toca la instancia que lo usa") }
+  else { Ok ("Puerto " + $Puerto + " libre") }
 }
 
-# Rutas: deben ser NUEVAS (o carpeta de datos vacia). Nunca se reutiliza una existente con contenido.
-if (Test-Path -LiteralPath $Carpeta) { Mal ("La carpeta del candidato ya existe: " + $Carpeta + " (elija otra; no se reutiliza)") } else { Ok ("Carpeta del candidato nueva: " + $Carpeta) }
+# Rutas segun el modo. El datadir nunca se reutiliza si tiene contenido ajeno.
+$existeCarpeta = Test-Path -LiteralPath $Carpeta
+if ($Modo -eq 'Previo') {
+  if ($existeCarpeta) { Mal ("La carpeta del candidato ya existe: " + $Carpeta + " (elija otra; no se reutiliza)") } else { Ok ("Carpeta del candidato nueva: " + $Carpeta) }
+} else {
+  if (-not $existeCarpeta) { Mal ("La carpeta del candidato no existe: " + $Carpeta + " (cree primero el worktree)") }
+  elseif (-not (Test-Path -LiteralPath (Join-Path $Carpeta 'package.json'))) { Mal "La carpeta del candidato no contiene package.json" }
+  elseif (-not (Test-Path -LiteralPath (Join-Path $Carpeta 'scripts\hostinger\homologacion-servidor.mjs'))) { Mal "La carpeta no contiene scripts\hostinger\homologacion-servidor.mjs (no es un candidato de homologacion)" }
+  else { Ok ("Carpeta del candidato presente: " + $Carpeta) }
+}
 if (Test-Path -LiteralPath $Datadir) {
   $n = @(Get-ChildItem -LiteralPath $Datadir -Force -ErrorAction SilentlyContinue).Count
-  if ($n -gt 0) { Mal ("El datadir ya existe y tiene contenido (" + $n + " elementos): " + $Datadir + ". Es una base existente: NO se usa ni se modifica") } else { Ok "Datadir existe y esta vacio" }
+  $marca = Test-Path -LiteralPath (Join-Path $Datadir 'hom-laboratorio-nuevo.marca')
+  if ($n -eq 0) { Ok "Datadir existe y esta vacio" }
+  elseif ($marca -and $Modo -eq 'Instalacion') { Ok "Datadir creado por esta herramienta (marca presente)" }
+  else { Mal ("El datadir ya existe y tiene contenido (" + $n + " elementos): " + $Datadir + ". Es una base existente: NO se usa ni se modifica") }
 } else { Ok ("Datadir nuevo: " + $Datadir) }
-$c1 = [System.IO.Path]::GetFullPath($Carpeta).TrimEnd('\').ToLower()
-$d1 = [System.IO.Path]::GetFullPath($Datadir).TrimEnd('\').ToLower()
+$c1 = Normalizar-Ruta $Carpeta
+$d1 = Normalizar-Ruta $Datadir
 if ($d1 -eq $c1 -or $d1.StartsWith($c1 + '\') -or $c1.StartsWith($d1 + '\')) { Mal "El datadir y la carpeta del candidato no pueden anidarse ni coincidir" }
 
 # Informativo: instancias mariadbd en ejecucion (no se tocan)
