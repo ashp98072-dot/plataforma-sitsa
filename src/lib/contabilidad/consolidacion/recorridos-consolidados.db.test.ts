@@ -327,20 +327,30 @@ describe.skipIf(!habilitado)("MIL-CONSOL-01 E: recorridos de negocio sobre el es
     const sim = await Promise.all(Array.from({ length: 3 }, () => reservarDevolucionLab(actorCobro, 10, entrada, { beneficiarioNombre: "Cliente sintético" })));
     expect(sim.filter(x => !x.repetida)).toHaveLength(1);
     const reserva = sim[0]; expect(await disponible()).toBe("400.00");
+    // UAT-03 P0-01: la RESERVA baja el disponible operativo pero NO el saldo contable (el Mayor sigue en 600 hasta la emisión)
+    const filaAnt = async () => (await reporteAnticipos(1, CA)).filas.find(x => x.anticipoId === ant.id)!;
+    { const r = await filaAnt(); expect([r.saldo, r.disponibleOperativo, r.reservadoPendiente, r.devueltoEmitido, r.devueltoLiquidado]).toEqual(["600.00", "400.00", "200.00", "0.00", "0.00"]); expect((await reporteAnticipos(1, CA)).diferencia).toBe("0.00"); }
     await expect(autorizarDevolucionLab(actorCobro, 10, reserva.id)).rejects.toMatchObject({ codigo: "SEGREGACION_FUNCIONES" });
     expect((await autorizarDevolucionLab(autorizador, 10, reserva.id)).estado).toBe("AUTORIZADO");
     const emision = await emitirDevolucionLab(actorCobro, 10, reserva.id);
     expect(emision.estado).toBe("EMITIDO");
+    { const r = await filaAnt(); expect([r.saldo, r.disponibleOperativo, r.reservadoPendiente, r.devueltoEmitido, r.devueltoLiquidado]).toEqual(["400.00", "400.00", "0.00", "200.00", "0.00"]); expect((await reporteAnticipos(1, CA)).diferencia).toBe("0.00"); }
     const ext = await importarExtracto(A, U, { cuentaBancariaId: banco, saldoInicial: "0.00", saldoFinal: "-200.00", csv: "fecha,descripcion,referencia,monto\n2026-12-14,Devolución anticipo,DEV-C-1,-200.00" });
     expect((await conciliarAutomatico(A, U, ext.id)).conciliadas).toBe(1);
     const liq = await sincronizarDevolucionLab(actorCobro, 10, reserva.id);
     expect(liq.estado).toBe("LIQUIDADA");
     expect(await saldo(A, "2205")).toBe(-400);   // 1000 anticipo − 400 aplicado − 200 devuelto
+    // UAT-03 P0-01/P0-02: liquidada NO se descuenta dos veces; auxiliar = Mayor; el libro de bancos resuelve el asiento de emisión por el vínculo de origen
+    { const r = await filaAnt(), rep = await reporteAnticipos(1, CA); expect([r.saldo, r.disponibleOperativo, r.devueltoEmitido, r.devueltoLiquidado]).toEqual(["400.00", "400.00", "0.00", "200.00"]); expect(r.devoluciones.map(x => x.tratamiento)).toEqual(["LIQUIDADA"]); expect(rep.diferencia).toBe("0.00"); expect(rep.alertas).toEqual([]);
+      const lb = await libroBancos(A, { cuentaBancariaId: banco, desde: "2026-12-01", hasta: "2026-12-31" }); const ld = lb.lineas.find(x => x.clave === "EGRESO_DEVOLUCION_CLIENTE" && x.referencia === "DEV-C-1");
+      expect(ld, "devolución en el libro").toBeTruthy(); expect(ld!.asientoId, "asiento de emisión resuelto por vínculo de origen").not.toBeNull(); expect(ld!.asientoId).toBe(r.devoluciones[0].asientoEmisionId);
+      const bm = await bancosVsMayor(1, CA, { desde: "2026-12-01", hasta: "2026-12-31" }); expect(bm.trazabilidad.find(t => t.documento === ld!.documento)!.asientoId).not.toBeNull(); expect(bm.alertas.filter(x => x.includes(String(ld!.documento)))).toEqual([]); }
     await expect(anularDevolucionLab(actorCobro, 10, reserva.id, "Reversión sintética")).rejects.toMatchObject({ codigo: "DEVOLUCION_CONCILIADA" });
     await deshacerConciliacion(A, U, liq.desembolso.liquidacion!.conciliacionId, { motivo: "Desconciliación sintética" });
     expect((await sincronizarDevolucionLab(actorCobro, 10, reserva.id)).estado).toBe("EMITIDA");
     expect((await anularDevolucionLab(actorCobro, 10, reserva.id, "Reversión sintética")).estado).toBe("REVERTIDA");
     expect(await disponible()).toBe("600.00"); expect(await saldo(A, "2205")).toBe(-600);
+    { const r = await filaAnt(); expect([r.saldo, r.disponibleOperativo, r.devueltoEmitido, r.devueltoLiquidado]).toEqual(["600.00", "600.00", "0.00", "0.00"]); expect(r.devoluciones.map(x => x.tratamiento)).toEqual(["SIN_EFECTO"]); expect((await reporteAnticipos(1, CA)).diferencia).toBe("0.00"); }
     expect((await anularDevolucionLab(actorCobro, 10, reserva.id, "Reversión sintética")).repetida).toBe(true);
     await reversarAplicacionAnticipoLab(actorCobro, 10, aplic.id, "Reversión sintética");
     expect(await disponible()).toBe("1000.00"); expect(await saldo(A, "2205")).toBe(-1000);
