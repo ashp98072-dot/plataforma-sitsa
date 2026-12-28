@@ -19,11 +19,23 @@ const fechaOk = (s: string) => /^\d{4}-\d{2}-\d{2}$/.test(s) && new Date(`${s}T0
 
 export type ProveedorAux = { proveedorId: number; proveedor: string; facturas: number; saldo: string; saldoSinObligacion: string };
 export type FacturaAux = { facturaId: number; proveedorId: number; documento: string; saldo: string; obligacionAsientoId: number | null };
+/** `efectoMayor` = débito REAL del desembolso sobre el rol PROVEEDORES en su asiento Registrado (lo único que baja el Mayor); sin asiento vale 0 y el desembolso NO explica diferencia alguna (es un incidente que se muestra aparte). */
+export type DesembolsoSinPago = { desembolsoId: number; voucher: string | null; proveedor: string; monto: string; asientoId: number | null; efectoMayor: string; clase: "CON_ASIENTO" | "SIN_ASIENTO" | "ASIENTO_DISTINTO_DEL_IMPORTE" };
+export const FORMULA_PROVEEDORES_MAYOR = "diferencia = auxiliar CxP − Mayor Proveedores; residuo = diferencia − facturas sin obligación − desembolsos sin pago CxP (efecto real en el Mayor) + pagos administrativos sin asiento + devoluciones de anticipo sin asiento original";
+/** UAT-01 — la aritmética del reporte, pura y verificable: nada se ajusta; cualquier diferencia que no sea un componente queda en el residuo. */
+export function conciliarProveedoresMayor(i: { auxiliar: Decimal.Value; mayor: Decimal.Value; facturasSinObligacion: Decimal.Value; desembolsosSinPagoEfecto: Decimal.Value; pagosAdministrativos: Decimal.Value; devolucionesAnticipo: Decimal.Value }) {
+  const dif = d(i.auxiliar).minus(d(i.mayor));
+  const residuo = dif.minus(d(i.facturasSinObligacion)).minus(d(i.desembolsosSinPagoEfecto)).plus(d(i.pagosAdministrativos)).plus(d(i.devolucionesAnticipo));
+  return { diferencia: dif, residuo };
+}
 export type ReporteProveedoresMayor = { empresaId: number; entidadId: number; moneda: "GTQ"; auxiliarCxp: string; mayorProveedores: string | null; diferencia: string | null;
-  explicacion: { facturasSinObligacion: string; desembolsosSinPagoCxp: string; pagosAdministrativosSinAsiento: string; devolucionesAnticipoSinAsientoOriginal: string };
+  /** UAT-01: TODOS los componentes que explican la diferencia (cada uno con su signo en `formula`) más los que se muestran sin explicar nada (`desembolsosSinPagoSinAsiento`, `pagosVinculadosInconsistentes`). */
+  explicacion: { facturasSinObligacion: string; desembolsosSinPagoCxp: string; pagosAdministrativosSinAsiento: string; devolucionesAnticipoSinAsientoOriginal: string; desembolsosSinPagoSinAsiento: string; pagosVinculadosInconsistentes: string };
+  /** UAT-01: la fórmula aplicada, en texto, para que quien lee la pantalla o el CSV pueda reproducir el residuo. */
+  formula: string;
   /** CIERRE-07 P0-B: clasificación persistida de los pagos de CxP; un pago administrativo sin asiento se EXPLICA pero es un incidente de integridad (nunca «sano»). */
   pagos: ClasificacionPagosCxp; alertaIntegridad: boolean; alertas: string[]; residuoNoExplicado: string | null; estado: "CONCILIADO" | "DIFERENCIA_EXPLICADA" | "RESIDUO_NO_EXPLICADO" | "SIN_CUENTA_PROVEEDORES";
-  porProveedor: ProveedorAux[]; facturas: FacturaAux[]; desembolsosSinPago: { desembolsoId: number; voucher: string | null; proveedor: string; monto: string; asientoId: number | null }[]; aviso: string };
+  porProveedor: ProveedorAux[]; facturas: FacturaAux[]; desembolsosSinPago: DesembolsoSinPago[]; aviso: string };
 
 export const proveedoresVsMayor = (empresaId: number, ambito: AmbitoContable): Promise<ReporteProveedoresMayor> => lector(empresaId, ambito, async c => {
   const e = ambito.entidadId;
@@ -36,18 +48,27 @@ export const proveedoresVsMayor = (empresaId: number, ambito: AmbitoContable): P
   for (const f of filas) { const x = porMapa.get(f.proveedorId) ?? { proveedorId: f.proveedorId, proveedor: f.proveedor, facturas: 0, saldo: "0.00", saldoSinObligacion: "0.00" }; const sin = asiento.has(f.facturaId) ? d(0) : d(f.saldo);
     porMapa.set(f.proveedorId, { ...x, facturas: x.facturas + 1, saldo: d(x.saldo).plus(f.saldo).toFixed(2), saldoSinObligacion: d(x.saldoSinObligacion).plus(sin).toFixed(2) }); }
   const auxiliar = filas.reduce((t, f) => t.plus(f.saldo), new Decimal(0)), sinObl = facturas.filter(f => f.obligacionAsientoId == null).reduce((t, f) => t.plus(f.saldo), new Decimal(0));
-  const [ds] = await c.query<RowDataPacket[]>("SELECT d.id, d.numero_voucher, d.beneficiario_nombre, d.monto, d.asiento_id FROM tes_desembolsos d WHERE d.empresa_id=? AND d.entidad_id=? AND d.beneficiario_tipo='PROVEEDOR' AND d.estado IN ('EMITIDO','LIQUIDADO') AND d.cxp_pago_id IS NULL ORDER BY d.id", [empresaId, e]);
-  const desembolsosSinPago = ds.map(x => ({ desembolsoId: Number(x.id), voucher: x.numero_voucher ?? null, proveedor: String(x.beneficiario_nombre), monto: d(x.monto).toFixed(2), asientoId: x.asiento_id == null ? null : Number(x.asiento_id) }));
-  const sinPago = desembolsosSinPago.reduce((t, x) => t.plus(x.monto), new Decimal(0));
   const aviso = "Auxiliar = antigüedad de saldos de CxP en GTQ. Mayor = saldo acreedor del rol PROVEEDORES. La diferencia se explica solo con lo comprobable; el residuo NO se ajusta ni se oculta (laboratorio).";
   const pagos = await clasificarPagosCxpTx(c, empresaId, e, asiento), admin = d(pagos.administrativoSobreObligacion);
   const alertas = [
     ...pagos.pagos.filter(p => p.clase === "PAGO_ADMINISTRATIVO_SIN_CONTABILIZACION").map(p => `Pago CxP ${p.pagoId} (Q${p.monto}) registrado SIN desembolso de Tesorería ni asiento: pago administrativo sin contabilización (incidente de integridad aunque la diferencia se explique).`),
     ...pagos.pagos.filter(p => p.clase === "PAGO_VINCULADO_INCONSISTENTE").map(p => `Pago CxP ${p.pagoId} (Q${p.monto}) con desembolso vinculado inconsistente (estado, asiento o importe): diferencia real, no se explica.`),
   ];
-  const base = { empresaId, entidadId: e, moneda: "GTQ" as const, auxiliarCxp: auxiliar.toFixed(2), porProveedor: [...porMapa.values()], facturas, desembolsosSinPago, aviso, explicacion: { facturasSinObligacion: sinObl.toFixed(2), desembolsosSinPagoCxp: sinPago.toFixed(2), pagosAdministrativosSinAsiento: admin.toFixed(2), devolucionesAnticipoSinAsientoOriginal: "0.00" }, pagos, alertaIntegridad: alertas.length > 0, alertas };
+  const base = { empresaId, entidadId: e, moneda: "GTQ" as const, auxiliarCxp: auxiliar.toFixed(2), porProveedor: [...porMapa.values()], facturas, desembolsosSinPago: [] as DesembolsoSinPago[], aviso, explicacion: { facturasSinObligacion: sinObl.toFixed(2), desembolsosSinPagoCxp: "0.00", pagosAdministrativosSinAsiento: admin.toFixed(2), devolucionesAnticipoSinAsientoOriginal: "0.00", desembolsosSinPagoSinAsiento: "0.00", pagosVinculadosInconsistentes: d(pagos.inconsistenteSobreObligacion).toFixed(2) }, formula: FORMULA_PROVEEDORES_MAYOR, pagos, alertaIntegridad: alertas.length > 0, alertas };
   const [cta] = await c.query<RowDataPacket[]>("SELECT cuenta_id FROM cont_cuentas_rol WHERE empresa_id=? AND entidad_id=? AND rol='PROVEEDORES' AND activa=1", [empresaId, e]);
   if (cta.length !== 1) return { ...base, mayorProveedores: null, diferencia: null, residuoNoExplicado: null, estado: "SIN_CUENTA_PROVEEDORES" as const };
+  // UAT-01: desembolsos a proveedores sin pago de CxP vinculado. Solo bajan el Mayor si tienen asiento Registrado; su efecto es el DÉBITO REAL sobre PROVEEDORES en ese asiento (no el importe nominal).
+  const [ds] = await c.query<RowDataPacket[]>(`SELECT d.id, d.numero_voucher, d.beneficiario_nombre, d.monto, d.asiento_id, a.id asiento_ok,
+      (SELECT COALESCE(SUM(l.debe-l.haber),0) FROM cont_asiento_detalle l WHERE l.empresa_id=a.empresa_id AND l.entidad_id=a.entidad_id AND l.asiento_id=a.id AND l.cuenta_id=?) efecto
+    FROM tes_desembolsos d LEFT JOIN cont_asientos a ON a.empresa_id=d.empresa_id AND a.entidad_id=d.entidad_id AND a.id=d.asiento_id AND a.estado='Registrado'
+    WHERE d.empresa_id=? AND d.entidad_id=? AND d.beneficiario_tipo='PROVEEDOR' AND d.estado IN ('EMITIDO','LIQUIDADO') AND d.cxp_pago_id IS NULL ORDER BY d.id`, [Number(cta[0].cuenta_id), empresaId, e]);
+  const desembolsosSinPago: DesembolsoSinPago[] = ds.map(x => { const monto = d(x.monto), efecto = x.asiento_ok == null ? d(0) : d(x.efecto);
+    return { desembolsoId: Number(x.id), voucher: x.numero_voucher ?? null, proveedor: String(x.beneficiario_nombre), monto: monto.toFixed(2), asientoId: x.asiento_id == null ? null : Number(x.asiento_id), efectoMayor: efecto.toFixed(2), clase: x.asiento_ok == null ? "SIN_ASIENTO" as const : efecto.eq(monto) ? "CON_ASIENTO" as const : "ASIENTO_DISTINTO_DEL_IMPORTE" as const }; });
+  const sinPago = desembolsosSinPago.reduce((t, x) => t.plus(x.efectoMayor), new Decimal(0)), sinPagoSinAsiento = desembolsosSinPago.filter(x => x.clase === "SIN_ASIENTO").reduce((t, x) => t.plus(x.monto), new Decimal(0));
+  for (const x of desembolsosSinPago) {
+    if (x.clase === "SIN_ASIENTO") alertas.push(`Desembolso ${x.voucher ?? `#${x.desembolsoId}`} a ${x.proveedor} (Q${x.monto}) emitido sin pago de CxP y SIN asiento: no baja el Mayor ni el auxiliar, por lo que NO explica diferencia alguna (incidente de integridad).`);
+    else if (x.clase === "ASIENTO_DISTINTO_DEL_IMPORTE") alertas.push(`Desembolso ${x.voucher ?? `#${x.desembolsoId}`} a ${x.proveedor}: su asiento baja Proveedores en Q${x.efectoMayor} y no en Q${x.monto}; se explica solo lo que realmente bajó el Mayor, la diferencia de importe queda en el residuo.`);
+  }
   const [m] = await c.query<RowDataPacket[]>("SELECT COALESCE(SUM(haber-debe),0) s FROM cont_asiento_detalle WHERE empresa_id=? AND entidad_id=? AND cuenta_id=?", [empresaId, e, Number(cta[0].cuenta_id)]);
   // CIERRE-07 P0-B: las devoluciones de anticipo a proveedor acreditan Proveedores (Cr) por el puerto de ingresos de Tesorería, pero el registro del anticipo en CxP no genera asiento (el Mayor no tiene el cargo original).
   // Se explican SOLO con evidencia persistida (devolución en cxp_anticipo_devolucion_lab ⇄ evento con asiento, neto de reversos) y se marcan como incidente: no es una conciliación sana.
@@ -57,8 +78,9 @@ export const proveedoresVsMayor = (empresaId: number, ambito: AmbitoContable): P
      WHERE dt.empresa_id=? AND dt.entidad_id=? AND dt.cuenta_id=?`, [empresaId, e, Number(cta[0].cuenta_id)]).then(r => r[0], x => { if ((x as { code?: string })?.code === "ER_NO_SUCH_TABLE") return [{ s: 0 }] as RowDataPacket[]; throw x; });
   const devolAnt = d(devAnt[0].s);
   if (!devolAnt.isZero()) alertas.push(`Devoluciones de anticipo a proveedor por Q${devolAnt.toFixed(2)} acreditadas en Proveedores sin asiento del anticipo original: explicadas por evidencia, pero NO es una conciliación sana.`);
-  base.explicacion.devolucionesAnticipoSinAsientoOriginal = devolAnt.toFixed(2); base.alertaIntegridad = alertas.length > 0;
-  const mayor = d(m[0].s), dif = auxiliar.minus(mayor), residuo = dif.minus(sinObl).minus(sinPago).plus(admin).plus(devolAnt);
+  if (pagos.pagos.some(p => p.clase === "PAGO_VINCULADO_INCONSISTENTE") && !d(pagos.inconsistenteSobreObligacion).isZero()) alertas.push(`Pagos de CxP con desembolso vinculado inconsistente por Q${d(pagos.inconsistenteSobreObligacion).toFixed(2)} sobre obligaciones contabilizadas: NO se explican (permanecen en el residuo).`);
+  base.explicacion.devolucionesAnticipoSinAsientoOriginal = devolAnt.toFixed(2); base.explicacion.desembolsosSinPagoCxp = sinPago.toFixed(2); base.explicacion.desembolsosSinPagoSinAsiento = sinPagoSinAsiento.toFixed(2); base.desembolsosSinPago = desembolsosSinPago; base.alertaIntegridad = alertas.length > 0;
+  const mayor = d(m[0].s), { diferencia: dif, residuo } = conciliarProveedoresMayor({ auxiliar, mayor, facturasSinObligacion: sinObl, desembolsosSinPagoEfecto: sinPago, pagosAdministrativos: admin, devolucionesAnticipo: devolAnt });
   return { ...base, mayorProveedores: mayor.toFixed(2), diferencia: dif.toFixed(2), residuoNoExplicado: residuo.toFixed(2), estado: !residuo.isZero() ? "RESIDUO_NO_EXPLICADO" as const : dif.isZero() ? "CONCILIADO" as const : "DIFERENCIA_EXPLICADA" as const };
 });
 
@@ -97,7 +119,9 @@ export const bancosVsMayor = (empresaId: number, ambito: AmbitoContable, f: { de
 });
 
 const celda = (v: string | number | null) => { const t = String(v ?? ""); const s = /^[=+\-@\t\r]/.test(t) ? `'${t}` : t; return /[",\n\r]/.test(s) ? `"${s.replaceAll('"', '""')}"` : s; };
-export const csvProveedoresMayor = (r: ReporteProveedoresMayor) => ["# Proveedores (auxiliar CxP) vs Mayor (laboratorio)", "concepto,monto", `auxiliar_cxp,${r.auxiliarCxp}`, `mayor_proveedores,${r.mayorProveedores ?? ""}`, `diferencia,${r.diferencia ?? ""}`, `facturas_sin_obligacion,${r.explicacion.facturasSinObligacion}`, `desembolsos_sin_pago_cxp,${r.explicacion.desembolsosSinPagoCxp}`, `residuo_no_explicado,${r.residuoNoExplicado ?? ""}`, `estado,${r.estado}`,
+export const csvProveedoresMayor = (r: ReporteProveedoresMayor) => ["# Proveedores (auxiliar CxP) vs Mayor (laboratorio)", "concepto,monto", `auxiliar_cxp,${r.auxiliarCxp}`, `mayor_proveedores,${r.mayorProveedores ?? ""}`, `diferencia,${r.diferencia ?? ""}`, `facturas_sin_obligacion,${r.explicacion.facturasSinObligacion}`, `desembolsos_sin_pago_cxp_efecto_mayor,${r.explicacion.desembolsosSinPagoCxp}`, `pagos_administrativos_sin_asiento,${r.explicacion.pagosAdministrativosSinAsiento}`, `devoluciones_anticipo_sin_asiento_original,${r.explicacion.devolucionesAnticipoSinAsientoOriginal}`, `desembolsos_sin_pago_y_sin_asiento_no_explican,${r.explicacion.desembolsosSinPagoSinAsiento}`, `pagos_vinculados_inconsistentes_no_explican,${r.explicacion.pagosVinculadosInconsistentes}`, `alerta_integridad,${r.alertaIntegridad ? "SI" : "NO"}`, `residuo_no_explicado,${r.residuoNoExplicado ?? ""}`, `estado,${r.estado}`, ["formula", r.formula].map(celda).join(","),
+  "", "alerta", ...r.alertas.map(a => celda(a)),
+  "", "desembolso_id,voucher,proveedor,monto,asiento,efecto_mayor,clase", ...r.desembolsosSinPago.map(x => [x.desembolsoId, x.voucher ?? "", x.proveedor, x.monto, x.asientoId ?? "SIN_ASIENTO", x.efectoMayor, x.clase].map(celda).join(",")),
   "", "proveedor_id,proveedor,facturas,saldo,saldo_sin_obligacion", ...r.porProveedor.map(p => [p.proveedorId, p.proveedor, p.facturas, p.saldo, p.saldoSinObligacion].map(celda).join(",")),
   "", "factura_id,documento,saldo,asiento_obligacion", ...r.facturas.map(f => [f.facturaId, f.documento, f.saldo, f.obligacionAsientoId ?? "SIN_OBLIGACION"].map(celda).join(","))].join("\n");
 export const csvBancosMayor = (r: ReporteBancosMayor) => [`# Bancos (libro) vs Mayor ${r.desde}..${r.hasta} (laboratorio)`, "concepto,monto", `auxiliar_neto,${r.auxiliarNeto}`, `auxiliar_sin_asiento,${r.auxiliarSinAsiento}`, `mayor_neto,${r.mayorNeto ?? ""}`, `diferencia,${r.diferencia ?? ""}`, `mayor_sin_libro,${r.mayorSinLibroTotal}`, `residuo_no_explicado,${r.residuoNoExplicado ?? ""}`, `estado,${r.estado}`,
