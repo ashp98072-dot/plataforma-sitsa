@@ -4,13 +4,14 @@ import { describe, expect, it } from "vitest";
 const leer = (r: string) => readFileSync(r, "utf8");
 const sinComentarios = (t: string) => t.replace(/<#[\s\S]*?#>/g, "").replace(/^\s*#.*$/gm, "");
 const PRE_RAW = leer("scripts/hostinger/windows/preflight-candidato.ps1"), LAB_RAW = leer("scripts/hostinger/windows/laboratorio.ps1");
+const INS_RAW = leer("scripts/hostinger/windows/instalar-candidato.ps1");
 const LIB_RAW = leer("scripts/hostinger/windows/lib-laboratorio.ps1"), FUN_RAW = leer("scripts/hostinger/windows/pruebas-funcionales.ps1");
 const PRE = sinComentarios(PRE_RAW), LAB = sinComentarios(LAB_RAW), LIB = sinComentarios(LIB_RAW);
 const DOC = leer("docs/MIL-ACEL/uat-03/PROCEDIMIENTO-NUEVO-CANDIDATO.md");
 
 describe("MIL-ACEL post-UAT-03 · procedimiento de candidato en Windows PowerShell 5.1", () => {
   it("los scripts son ASCII (PowerShell 5.1 sin BOM lee ANSI) y no usan sintaxis de PowerShell 7", () => {
-    for (const s of [PRE_RAW, LAB_RAW, LIB_RAW, FUN_RAW]) {
+    for (const s of [PRE_RAW, LAB_RAW, LIB_RAW, FUN_RAW, INS_RAW]) {
       expect(/[^\x00-\x7F]/.test(s)).toBe(false);
       expect(/\?\?|\?\.|\s\?\s.*\s:\s|&&|\|\|(?!\s*\{)/.test(s.replace(/#.*$/gm, "").replace(/"[^"]*"/g, '""'))).toBe(false);
       expect(s).not.toMatch(/ForEach-Object\s+-Parallel|Get-Content\s+-AsByteStream/);
@@ -39,5 +40,11 @@ describe("MIL-ACEL post-UAT-03 · procedimiento de candidato en Windows PowerShe
     expect(comandos).not.toMatch(/instalador-consolidado\.mjs/);
     expect(comandos).toMatch(/preflight-candidato\.ps1/); expect(comandos).toMatch(/laboratorio\.ps1/);
     expect(comandos).not.toMatch(/\bDROP\b|\bTRUNCATE\b|Remove-Item/i);
+  });
+  it("instalar-candidato.ps1 usa el instalador oficial, el preflight previo y nunca comandos destructivos", () => {
+    const I = sinComentarios(INS_RAW);
+    expect(I).toMatch(/preflight-candidato\.ps1/); expect(I).toMatch(/-Modo Previo/); expect(I).toMatch(/laboratorio\.ps1/); expect(I).toMatch(/homologacion-servidor\.mjs/);
+    expect(I).not.toMatch(/instalador-consolidado\.mjs/); expect(I).not.toMatch(/\b(DROP|TRUNCATE|Remove-Item|rmdir|reset|rebase|merge|checkout|pull|git push)\b/i);
+    expect(I).toMatch(/git worktree add/);
   });
 });

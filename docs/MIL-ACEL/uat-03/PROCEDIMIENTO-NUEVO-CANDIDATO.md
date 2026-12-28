@@ -32,6 +32,8 @@ No despliega a producción, no hace merge a `main`, no ejecuta migraciones reale
 > Corrección: la versión anterior de este anexo apuntaba a `scripts/ci/integracion/instalador-consolidado.mjs`, que es un **arnés de CI**. El instalador oficial del perfil de homologación es `scripts/hostinger/homologacion-servidor.mjs` (usa internamente el instalador consolidado, pero primero valida identidad del servidor: MariaDB 11.8.9, solo loopback, puerto y datadir; nunca recrea una base poblada ni modifica cuentas existentes).
 > El perfil oficial usa nombres FIJOS (`hom_sintetico`, `hom_control`, `hom_app`, `hom_verif`). Por eso **un candidato nuevo se aísla con una instancia MariaDB NUEVA** (datadir y puerto propios), no con otro nombre de base en la instancia de Walter.
 
+> Atajo: `scripts\hostinger\windows\instalar-candidato.ps1` ejecuta los pasos 0 a 3 en orden (ver `cierre-post-uat03/GUIA-ACEPTACION-WALTER.md`).
+
 Elegir rutas/puerto que no existan: `D:\hom\candidato-uat03` (código), `D:\hom\datos-uat03` (datadir), puerto `3417`, binarios `C:\Program Files\MariaDB 11.8\bin`. Si el preflight dice que algo existe, **detenerse** y elegir otros valores.
 
 ```powershell
