@@ -25,7 +25,8 @@ try {
   if (crearBase) await admin.query(`CREATE DATABASE \`${db}\` CHARACTER SET utf8mb4 COLLATE utf8mb4_uca1400_ai_ci`).catch(() => admin.query(`CREATE DATABASE \`${db}\` CHARACTER SET utf8mb4`));
 
   // ---- Fase oficial: schema.sql (por tabla) + migraciones FACT/FEL/fiscal/CxP, hasta punto fijo, con FK activas ----
-  const { bloques: bloquesTabla, residuo: residuoSchema } = bloquesSchema(readFileSync('sql/schema.sql', 'utf8'));
+  const schema = leerSql('sql/schema.sql');   // UAT-02: `schema` se conserva (lo usa la verificación de FK declaradas más abajo) y ya viene normalizado a LF
+  const { bloques: bloquesTabla, residuo: residuoSchema } = bloquesSchema(schema);
   const bloques = bloquesTabla.map(b => ({ nombre: `schema.sql:${b.nombre}`, sql: b.sql })); let residuo = residuoSchema;
   // MIL-CONSOL-02: el defecto RRHH de schema.sql (comentario sin «--») se corrigió en el origen; la prueba schema-sql-sintaxis.test.ts impide que reaparezca.
   informe.defectosSchemaOficial = [];
