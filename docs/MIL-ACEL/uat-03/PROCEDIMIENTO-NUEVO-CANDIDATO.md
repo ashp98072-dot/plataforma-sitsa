@@ -26,25 +26,44 @@ Detener `npm run dev` de la carpeta del candidato y, si se desea, eliminar **sol
 ## Lo que este procedimiento NO hace
 No despliega a producción, no hace merge a `main`, no ejecuta migraciones reales, no usa FEL real, no toca PriceSmart, RRHH ni SKAS.
 
-## Anexo — Windows (PowerShell), paso a paso
-Sustituir `D:\hom\candidato-uat03` y `hom_uat03` si ya existen (si existen, **detenerse** y elegir otros nombres).
+## Anexo — Windows (PowerShell 5.1), paso a paso — CORREGIDO post-UAT-03
+
+> Corrección: la versión anterior de este anexo apuntaba a `scripts/ci/integracion/instalador-consolidado.mjs`, que es un **arnés de CI**. El instalador oficial del perfil de homologación es `scripts/hostinger/homologacion-servidor.mjs` (usa internamente el instalador consolidado, pero primero valida identidad del servidor: MariaDB 11.8.9, solo loopback, puerto y datadir; nunca recrea una base poblada ni modifica cuentas existentes).
+> El perfil oficial usa nombres FIJOS (`hom_sintetico`, `hom_control`, `hom_app`, `hom_verif`). Por eso **un candidato nuevo se aísla con una instancia MariaDB NUEVA** (datadir y puerto propios), no con otro nombre de base en la instancia de Walter.
+
+Elegir rutas/puerto que no existan: `D:\hom\candidato-uat03` (código), `D:\hom\datos-uat03` (datadir), puerto `3417`, binarios `C:\Program Files\MariaDB 11.8\bin`. Si el preflight dice que algo existe, **detenerse** y elegir otros valores.
+
 ```powershell
+# 0. Preflight SOLO LECTURA (versiones, puerto libre, rutas nuevas, instancias en ejecución). Exit 1 = no continuar.
+powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\hostinger\windows\preflight-candidato.ps1 `
+  -Carpeta D:\hom\candidato-uat03 -Datadir D:\hom\datos-uat03 -Puerto 3417 -MariaDbBin "C:\Program Files\MariaDB 11.8\bin"
+
 # 1. Código del SHA definitivo en una carpeta NUEVA (no toca el laboratorio anterior)
-git fetch github claude/mil-acel-uat-01
-git worktree add D:\hom\candidato-uat03 eb89f808080c3fb05b609e684cd94e56d80261ee
+git fetch github claude/mil-acel-cierre-post-uat03
+git worktree add D:\hom\candidato-uat03 <SHA_DEFINITIVO>
 cd D:\hom\candidato-uat03
 npm ci
 
-# 2. Comprobar que la base nueva NO existe (solo lectura)
-mariadb -u <usuario_admin> -p -e "SHOW DATABASES LIKE 'hom_uat03';"   # debe devolver vacío
+# 2. Instancia MariaDB NUEVA (crea el datadir nuevo y arranca solo en 127.0.0.1:3417; no toca otras instancias)
+.\scripts\hostinger\windows\laboratorio.ps1 -Accion iniciar -Datadir D:\hom\datos-uat03 -Puerto 3417 `
+  -MariaDbBin "C:\Program Files\MariaDB 11.8\bin" -Carpeta D:\hom\candidato-uat03
 
-# 3. Archivo de variables NUEVO (no copiar el del laboratorio anterior; no pegar credenciales en chats)
-Copy-Item .env.example .env.local   # editar: base hom_uat03, puerto distinto (p. ej. 3100)
+# 3. Instalador OFICIAL del perfil (variables solo en esta sesión de PowerShell; no pegar contraseñas en chats)
+$env:HOM_DB_HOST = "127.0.0.1"; $env:HOM_DB_PORT = "3417"
+$env:HOM_DATADIR = "D:/hom/datos-uat03"; $env:HOM_SECRETOS = "D:\hom\secretos-uat03"   # carpeta fuera del paquete
+$env:HOM_ADMIN_USER = "root"; $env:HOM_ADMIN_PASSWORD = ""
+node scripts/hostinger/homologacion-servidor.mjs preflight
+node scripts/hostinger/homologacion-servidor.mjs preparar
+node scripts/hostinger/homologacion-servidor.mjs instalar
+# sellar / endurecer / probar-aislamiento / respaldar / verificar-restauracion: ver MIL-ACEL-HOSTINGER-02-SERVIDOR-HOMOLOGACION.md
 
-# 4. Crear SOLO la base nueva con el instalador consolidado del candidato
-node scripts/ci/integracion/instalador-consolidado.mjs   # variables de conexión apuntan a hom_uat03
-
-# 5. Arrancar en otro puerto
+# 4. Aplicación en otro puerto, con variables NUEVAS apuntando al puerto 3417
 $env:PORT = "3100"; npm run dev
+
+# 5. Estado / parada ordenada de SU instancia (solo la que coincide en datadir Y puerto)
+.\scripts\hostinger\windows\laboratorio.ps1 -Accion estado  -Datadir D:\hom\datos-uat03 -Puerto 3417 -MariaDbBin "C:\Program Files\MariaDB 11.8\bin"
+.\scripts\hostinger\windows\laboratorio.ps1 -Accion detener -Datadir D:\hom\datos-uat03 -Puerto 3417 -MariaDbBin "C:\Program Files\MariaDB 11.8\bin"
 ```
-Verificación: guía reducida + R01 y R13 del paquete; el laboratorio anterior sigue intacto (misma huella/manifiesto). Reversa: detener `npm run dev` y, si se desea, que la persona administradora elimine **solo** `hom_uat03`. No ejecutar `DROP`/`TRUNCATE`/restauraciones sobre bases existentes. El instalador debe revisarse antes (variables de entorno que exige) por una persona; el agente no lo ha ejecutado contra ningún servidor real.
+Protecciones: los scripts no se conectan a bases existentes, no ejecutan `DROP`/`TRUNCATE`, no borran carpetas, rechazan un datadir existente que no hayan creado ellos (marca `hom-laboratorio-nuevo.marca`) y solo detienen la instancia cuyo datadir y puerto coinciden. Verificación: guía reducida + R01 y R13; el laboratorio anterior sigue intacto (misma huella/manifiesto). Reversa: detener la instancia nueva; la eliminación de `D:\hom\datos-uat03` queda a cargo de la persona administradora.
+
+**Limitación declarada:** los scripts PowerShell fueron escritos para 5.1 y validados estáticamente en CI (sintaxis prohibida de PowerShell 7, protecciones presentes); **no se ejecutaron en un Windows real** desde este entorno. La primera ejecución en la máquina de Walter es la prueba real y debe empezar por el preflight.
