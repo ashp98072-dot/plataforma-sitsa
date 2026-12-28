@@ -96,7 +96,7 @@ try {
 
   // 1) Acceso desde Contabilidad
   await page.goto(`${BASE}/e/qa/contabilidad`, { waitUntil: 'domcontentloaded', timeout: T });
-  await page.getByRole('link', { name: /Tesorería/ }).click();
+  await page.getByRole('link', { name: /Tesorería/ }).first().click();
   await page.getByRole('heading', { name: 'Tesorería' }).waitFor({ timeout: 60000 });
   await page.getByLabel('Entidad contable').waitFor({ timeout: 60000 });
   check('enlace desde Contabilidad y pantalla', true);

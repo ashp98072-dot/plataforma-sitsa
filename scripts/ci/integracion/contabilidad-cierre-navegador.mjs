@@ -85,7 +85,7 @@ try {
 
   // 1) Acceso desde Contabilidad
   await page.goto(`${BASE}/e/qa/contabilidad`, { waitUntil: 'domcontentloaded', timeout: T });
-  await page.getByRole('link', { name: /Estados financieros, cierre y saldos iniciales/ }).click();
+  await page.getByRole('link', { name: /Estados financieros, cierre y saldos iniciales/ }).first().click();
   await page.getByRole('heading', { name: 'Estados financieros' }).waitFor({ timeout: 60000 });
   await page.getByTestId('entidad').selectOption('5');
   check('enlace desde Contabilidad y pantalla (con la advertencia de laboratorio)', (await page.getByText(/no están homologadas con Milenium/).count()) === 1);

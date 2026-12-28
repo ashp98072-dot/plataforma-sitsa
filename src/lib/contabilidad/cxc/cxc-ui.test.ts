@@ -7,14 +7,15 @@ import { CxcClient } from "@/components/contabilidad/cxc-client";
 const leer = (f: string) => readFileSync(f, "utf8");
 const cliente = leer("src/components/contabilidad/cxc-client.tsx");
 const general = leer("src/app/e/[slug]/contabilidad/page.tsx");
-const layout = leer("src/app/e/[slug]/contabilidad/layout.tsx");
+// UAT-01 movió la definición del menú a menu-contable.ts (única fuente, agrupada); el layout solo lo compone.
+const layout = leer("src/lib/contabilidad/menu-contable.ts");
 
 describe("navegación de Contabilidad", () => {
   it("el menú separa Cuentas y asientos, Cuentas por cobrar, Cuentas por pagar y Configurar libros contables, en ese orden", () => {
-    const i = [">Cuentas y asientos<", ">Cuentas por cobrar<", ">Cuentas por pagar<", ">Configurar libros contables<"].map((t) => layout.indexOf(t));
+    const i = ['texto: "Cuentas y asientos"', 'texto: "Cuentas por cobrar"', 'texto: "Cuentas por pagar"', 'texto: "Configurar libros contables"'].map((t) => layout.indexOf(t));
     expect(i.every((x) => x > -1)).toBe(true);
     expect([...i].sort((a, b) => a - b)).toEqual(i);
-    expect(layout).toContain("/contabilidad/cxc`");
+    expect(layout).toContain('href: "/cxc"');
     expect(existsSync("src/app/e/[slug]/contabilidad/cxc/page.tsx")).toBe(true);
   });
   it("la página de CxC exige el permiso propio cxc_cuentas y pasa cxc_cobros a la UI (nunca permisos de Facturación)", () => {
@@ -41,7 +42,7 @@ describe("pantalla de CxC", () => {
     expect(html).not.toContain("Cobrar");
   });
   it("pestañas Documentos, Cobros y Registros manuales (legado); sin pestaña de configuración/clientes (no hay lógica que la respalde)", () => {
-    for (const t of [">Documentos<", ">Cobros<", ">Registros manuales (legado)<"]) expect(cliente).toContain(t);
+    for (const t of ["Documentos", "Cobros", "Registros manuales (legado)"]) expect(cliente).toContain(`vb("${t === "Documentos" ? "documentos" : t === "Cobros" ? "cobros" : "legado"}", "${t}")`);
     expect(cliente).not.toMatch(/Clientes y configuración|Configuración de clientes/);
   });
   it("columnas de documentos: Fecha, Cliente, Documento, Total, Cobrado, Saldo, Situación; filtros y búsqueda", () => {

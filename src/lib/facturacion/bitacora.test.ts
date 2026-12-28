@@ -69,7 +69,7 @@ describe("arquitectura de la bitácora", () => {
     expect(panel).toContain("if (!puedeVer) return null;");
     expect(src("src/components/facturacion/facturas-panel.tsx")).toContain("<BitacoraFacturaPanel");
     const cxc = src("src/components/contabilidad/cxc-client.tsx");
-    expect(cxc).toContain("{puedeVerBitacora && <button");
+    expect(cxc).toMatch(/\{puedeVerBitacora && (<button|vb\("bitacora")/);
     expect(cxc).toContain('vista === "bitacora" && puedeVerBitacora');
     expect(src("src/app/e/[slug]/contabilidad/cxc/page.tsx")).toContain('puedeVerBitacora={p("cxc_bitacora", "ver")}');
   });

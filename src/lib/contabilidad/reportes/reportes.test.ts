@@ -152,7 +152,7 @@ describe("arquitectura: fuente única, solo lectura, Excel bajo demanda", () => 
     expect(readFileSync("src/components/contabilidad/reportes-client.tsx", "utf8")).not.toMatch(/exceljs/i);
   });
   it("la página y el menú de Contabilidad", () => {
-    expect(readFileSync("src/app/e/[slug]/contabilidad/layout.tsx", "utf8")).toContain("/contabilidad/reportes");
+    expect(readFileSync("src/lib/contabilidad/menu-contable.ts", "utf8")).toContain('href: "/reportes"');   // el menú vive en menu-contable.ts desde UAT-01
     const pagina = readFileSync("src/app/e/[slug]/contabilidad/reportes/page.tsx", "utf8");
     for (const fila of PERMISOS_CONT_REPORTES) expect(pagina).toContain(`p("${fila}")`);
   });

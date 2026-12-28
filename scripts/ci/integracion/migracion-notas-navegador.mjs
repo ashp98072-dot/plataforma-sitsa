@@ -92,7 +92,7 @@ try {
 
   // ===== MIGRACIÓN =====
   await page.goto(`${BASE}/e/qa/contabilidad`, { waitUntil: 'domcontentloaded', timeout: T });
-  await page.getByRole('link', { name: /Migración operativa/ }).click();
+  await page.getByRole('link', { name: /Migración operativa/ }).first().click();
   await page.getByRole('heading', { name: /Migración operativa/ }).waitFor({ timeout: 60000 });
   await page.getByLabel('Entidad fiscal').selectOption('10');
   await page.getByLabel('Formato neutral').waitFor({ timeout: 60000 });
@@ -184,7 +184,7 @@ try {
 
   // ===== NOTAS DE CRÉDITO/DÉBITO =====
   await page.goto(`${BASE}/e/qa/contabilidad`, { waitUntil: 'domcontentloaded', timeout: T });
-  await page.getByRole('link', { name: /Notas de crédito y débito/ }).click();
+  await page.getByRole('link', { name: /Notas de crédito y débito/ }).first().click();
   await page.getByRole('heading', { name: /Notas de crédito y débito/ }).waitFor({ timeout: 60000 });
   await page.getByLabel('Entidad fiscal').selectOption('10');
   await page.getByRole('tab', { name: 'Nueva nota' }).click();

@@ -118,7 +118,7 @@ try {
 
   // ───────────── Centros de costo ─────────────
   await page.goto(`${BASE}/e/qa/contabilidad`, { waitUntil: 'domcontentloaded', timeout: T });
-  await page.getByRole('link', { name: /Centros de costo/ }).click();
+  await page.getByRole('link', { name: /Centros de costo/ }).first().click();
   await page.getByRole('heading', { name: 'Centros de costo' }).waitFor({ timeout: 60000 });
   await page.getByRole('tab', { name: 'Catálogo' }).waitFor({ timeout: 60000 });
   check('enlace desde Contabilidad; entidad única seleccionada automáticamente; advertencia de laboratorio', (await page.getByLabel('Entidad fiscal').inputValue()) === '5' && (await page.getByText(/no son una política empresarial aprobada/).count()) === 1);
@@ -187,7 +187,7 @@ try {
 
   // ───────────── Multimoneda ─────────────
   await page.goto(`${BASE}/e/qa/contabilidad`, { waitUntil: 'domcontentloaded', timeout: T });
-  await page.getByRole('link', { name: /Multimoneda/ }).click();
+  await page.getByRole('link', { name: /Multimoneda/ }).first().click();
   await page.getByRole('heading', { name: 'Multimoneda' }).waitFor({ timeout: 60000 });
   await page.getByText('Sin monedas definidas.').waitFor({ timeout: W });
   check('advertencia: no se inventan tasas ni se convierten obligaciones automáticamente', (await page.getByText(/no se inventan tasas/).count()) === 1);
@@ -246,7 +246,7 @@ try {
 
   // ───────────── Reportes fiscales ─────────────
   await page.goto(`${BASE}/e/qa/contabilidad`, { waitUntil: 'domcontentloaded', timeout: T });
-  await page.getByRole('link', { name: /Reportes fiscales/ }).click();
+  await page.getByRole('link', { name: /Reportes fiscales/ }).first().click();
   await page.getByRole('heading', { name: 'Reportes fiscales' }).waitFor({ timeout: 60000 });
   await page.getByRole('tab', { name: 'Libro de ventas' }).waitFor({ timeout: 60000 });
   check('advertencia visible: NO es declaración ni ASISTE LIBROS homologado', (await page.getByText(/NO es una declaración ni el formato ASISTE LIBROS, que no está homologado/).count()) === 1);
@@ -281,7 +281,7 @@ try {
 
   // ───────────── Herramientas de migración ─────────────
   await page.goto(`${BASE}/e/qa/contabilidad`, { waitUntil: 'domcontentloaded', timeout: T });
-  await page.getByRole('link', { name: /Herramientas de migración/ }).click();
+  await page.getByRole('link', { name: /Herramientas de migración/ }).first().click();
   await page.getByRole('heading', { name: 'Herramientas de migración' }).waitFor({ timeout: 60000 });
   await page.getByLabel('Contenido del archivo de origen').waitFor({ timeout: 60000 });
   check('advertencia: solo formatos sintéticos, sin formatos reales de Milenium ni datos productivos', (await page.getByText(/no se conocen ni se inventan formatos reales de Milenium/).count()) >= 1);
@@ -323,7 +323,7 @@ try {
 
   // ───────────── Activos fijos y presupuestos ─────────────
   await page.goto(`${BASE}/e/qa/contabilidad`, { waitUntil: 'domcontentloaded', timeout: T });
-  await page.getByRole('link', { name: /Activos fijos y presupuestos/ }).click();
+  await page.getByRole('link', { name: /Activos fijos y presupuestos/ }).first().click();
   await page.getByRole('heading', { name: 'Activos fijos y presupuestos' }).waitFor({ timeout: 60000 });
   await page.getByText('Sin activos registrados.').waitFor({ timeout: W });
   check('advertencia: reglas no aprobadas, sin asientos, presupuesto informativo', (await page.getByText(/NO están aprobadas/).count()) === 1);
@@ -388,7 +388,7 @@ try {
   await page.getByLabel('Entidad fiscal').waitFor({ timeout: 60000 });
   check('operaciones: calentamiento sin efectos', (await n1('SELECT (SELECT COUNT(*) FROM cont_eventos WHERE tipo_evento LIKE "OP\\_%")+(SELECT COUNT(*) FROM cont_op_atribuciones)+(SELECT COUNT(*) FROM cont_op_habilitadas)+(SELECT COUNT(*) FROM cont_reglas WHERE estado="APROBADA") n')) === 0);
   await page.goto(`${BASE}/e/qa/contabilidad`, { waitUntil: 'domcontentloaded', timeout: T });
-  await page.getByRole('link', { name: /Operaciones → Contabilidad/ }).click();
+  await page.getByRole('link', { name: /Operaciones → Contabilidad/ }).first().click();
   await page.getByRole('heading', { name: 'Operaciones → Contabilidad' }).waitFor({ timeout: 60000 });
   await page.getByRole('cell', { name: 'Solicitudes de fondos liquidadas' }).first().waitFor({ timeout: W }).catch(() => {});
   await page.getByText('Puntos de conexión con Contabilidad').waitFor({ timeout: W });
