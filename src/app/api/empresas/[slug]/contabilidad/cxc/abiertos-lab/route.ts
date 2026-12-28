@@ -15,6 +15,13 @@ type Contexto={params:Promise<{slug:string}>};
 export async function GET(req:Request,ctx:Contexto){
  const g=await requireTenantCxc((await ctx.params).slug,'cxc_cuentas','ver');if(g.error)return g.error;
  try{const entidad=ambitoDesdeRequest(req,g.session).entidadId,p=new URL(req.url).searchParams,corte=p.get('corte')??'',cliente=p.get('clienteId'),clienteId=cliente===null?undefined:Number(cliente);
+  if(p.get('buscar')!==null){   // UAT-03 P1-01: buscador de clientes por nombre, razón social, NIT o código (acotado a la empresa de la sesión; el personal administrativo no maneja identificadores)
+   const permiso=await requireTenantCxc((await ctx.params).slug,'cxc_cobros','ver');if(permiso.error)return permiso.error;
+   const texto=(p.get('buscar')??'').trim().slice(0,80);if(texto.length<2)throw new ErrorCobro('Escribe al menos 2 caracteres para buscar.',400,'DATOS_INVALIDOS');
+   const like='%'+texto.replace(/[\\%_]/g,m=>'\\'+m)+'%';
+   const clientes=await transaccionCobro(async c=>{const [r]=await c.query<RowDataPacket[]>("SELECT id,codigo,nombre,nit FROM clientes WHERE empresa_id=? AND estado='Activo' AND (nombre LIKE ? OR razon_social LIKE ? OR nit LIKE ? OR codigo LIKE ?) ORDER BY nombre,id LIMIT 15",[g.empresa.id,like,like,like,like]);return r.map(x=>({id:Number(x.id),codigo:x.codigo??null,nombre:String(x.nombre),nit:x.nit??null}));});
+   return NextResponse.json({clientes},{headers});
+  }
   if(p.get('opciones')==='1'){
    const permiso=await requireTenantCxc((await ctx.params).slug,'cxc_cobros','ver');if(permiso.error)return permiso.error;
    if(!Number.isSafeInteger(clienteId)||!clienteId||clienteId<1||clienteId>2147483647)throw new ErrorCobro('Cliente invalido.',400,'DATOS_INVALIDOS');
