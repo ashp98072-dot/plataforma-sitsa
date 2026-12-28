@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import type { PoolConnection, ResultSetHeader, RowDataPacket } from "mysql2/promise";
 import { getPool } from "@/lib/db";
+import { nombresUsuarios } from "@/lib/usuarios-nombres";
 import { definirReglaTx, MotorContableError } from "@/lib/contabilidad/motor";
 import { ErrorTes, ErroresTes } from "./errores";
 import { bloquear, conTxTes, entero, registrarEvento, texto, type ActorTes, type AmbitoTes } from "./nucleo";
@@ -154,7 +155,8 @@ export async function listarMovimientos(a: AmbitoTes, f: { estado?: string; tipo
 }
 export async function historialMovimiento(a: AmbitoTes, id: number) {
   const [r] = await getPool().query<RowDataPacket[]>("SELECT id, accion, estado_anterior, estado_nuevo, usuario_id, motivo, DATE_FORMAT(creado_en,'%Y-%m-%d %H:%i:%s') en FROM tes_eventos WHERE empresa_id=? AND entidad_id=? AND objeto='MOVIMIENTO' AND objeto_id=? ORDER BY id", [a.empresaId, a.entidadId, entero(id, "Movimiento")]);
-  return r.map(x => ({ id: Number(x.id), accion: String(x.accion), anterior: x.estado_anterior ?? null, nuevo: x.estado_nuevo ?? null, usuarioId: Number(x.usuario_id), motivo: x.motivo ?? null, en: String(x.en) }));
+  const nombres = await nombresUsuarios(getPool(), r.map(x => Number(x.usuario_id)));
+  return r.map(x => ({ id: Number(x.id), accion: String(x.accion), anterior: x.estado_anterior ?? null, nuevo: x.estado_nuevo ?? null, usuarioId: Number(x.usuario_id), usuario: nombres.get(Number(x.usuario_id)) ?? null, motivo: x.motivo ?? null, en: String(x.en) }));
 }
 const celda = (v: string) => { const t = /^[=+\-@\t\r]/.test(v) ? `'${v}` : v; return /[",\n\r]/.test(t) ? `"${t.replaceAll('"', '""')}"` : t; };
 export const csvMovimientos = (f: Movimiento[]) => ["# Movimientos bancarios configurables (laboratorio)", "id,fecha,cuenta,tipo,sentido,monto,moneda,estado,motivo,evidencia,asiento,linea_extracto",

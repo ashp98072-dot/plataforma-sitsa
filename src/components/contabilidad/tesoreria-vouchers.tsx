@@ -4,7 +4,7 @@ import { Aviso, CLASE_BOTON, CLASE_CAMPO, CLASE_TABLA, CLASE_TH, leer } from "./
 
 type Serie = { id: number; tipo: string; codigo: string; prefijo: string; ancho: number; siguiente: number; estado: string };
 type Vo = { id: number; serieId: number; codigo: string; tipo: string; origenTipo: string; origenId: number; concepto: string; monto: string | null; estado: string; reimpresiones: number; version: number };
-type Ev = { id: number; accion: string; anterior: string | null; nuevo: string | null; usuarioId: number; motivo: string | null; en: string };
+type Ev = { id: number; accion: string; anterior: string | null; nuevo: string | null; usuarioId: number; usuario?: string | null; motivo: string | null; en: string };
 const nuevaClave = () => `vch-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
 
 /** MIL-CONSOL-07 C — I04: series y vouchers con numeración SINTÉTICA de laboratorio. No usa numeración oficial ni contabiliza. */
@@ -53,6 +53,6 @@ export function PanelVouchers({ base, q }: { base: string; q: string }) {
           <button className={CLASE_BOTON} onClick={() => verHistorial(x.id)}>Historial voucher {x.id}</button></div></td></tr>)}
         {!filas.length && <tr><td className="p-2" colSpan={8}>No hay vouchers.</td></tr>}</tbody></table></div>
     {hist && <div className={CLASE_TABLA}><table className="w-full text-left text-sm"><caption className="pb-2 text-left">Historial del voucher {hist.id}</caption><thead><tr>{["Acción", "De", "A", "Usuario", "Motivo", "Fecha"].map(h => <th key={h} scope="col" className={CLASE_TH}>{h}</th>)}</tr></thead>
-      <tbody>{hist.ev.map(e => <tr key={e.id} className="border-t border-[var(--border)]"><td className="p-2">{e.accion}</td><td className="p-2">{e.anterior ?? "—"}</td><td className="p-2">{e.nuevo ?? "—"}</td><td className="p-2">u{e.usuarioId}</td><td className="p-2">{e.motivo ?? ""}</td><td className="p-2">{e.en}</td></tr>)}</tbody></table></div>}
+      <tbody>{hist.ev.map(e => <tr key={e.id} className="border-t border-[var(--border)]"><td className="p-2">{e.accion}</td><td className="p-2">{e.anterior ?? "—"}</td><td className="p-2">{e.nuevo ?? "—"}</td><td className="p-2">{e.usuario ? `${e.usuario} (u${e.usuarioId})` : `u${e.usuarioId}`}</td><td className="p-2">{e.motivo ?? ""}</td><td className="p-2">{e.en}</td></tr>)}</tbody></table></div>}
   </div>;
 }

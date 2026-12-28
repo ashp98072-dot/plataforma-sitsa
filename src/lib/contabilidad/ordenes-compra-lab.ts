@@ -13,6 +13,7 @@ import { autorizarFiscalB1Tx } from "@/lib/contabilidad/autorizacion-fiscal-b1";
 import { exigirPoliticaTx } from "@/lib/contabilidad/politicas-autorizacion-lab";
 import { consumirAutorizacionTx, emitirAutorizacionContenidoLab, huellaContenido } from "@/lib/contabilidad/autorizaciones-contenido-lab";
 import { conTx, exigirGestionTx } from "@/lib/contabilidad/estados/estados";
+import { nombresUsuarios } from "@/lib/usuarios-nombres";
 import { esLaboratorioTx } from "@/lib/contabilidad/motor";
 import { ErrorOperaciones } from "@/lib/contabilidad/operaciones/operaciones";
 
@@ -164,13 +165,14 @@ export async function listarOcLab(empresaId: number, ambito: AmbitoContable) {
     const [ls] = await c.query<RowDataPacket[]>("SELECT oc_id, n, descripcion, cantidad, precio_unitario, recibido FROM cont_oc_linea_lab WHERE empresa_id=? AND entidad_id=? ORDER BY oc_id, n", [empresaId, ambito.entidadId]);
     const [fs] = await c.query<RowDataPacket[]>("SELECT oc_id, factura_id, base_neto FROM cont_oc_factura_lab WHERE empresa_id=? AND entidad_id=?", [empresaId, ambito.entidadId]);
     const [hs] = await c.query<RowDataPacket[]>("SELECT oc_id, accion, usuario_id, motivo FROM cont_oc_hist_lab WHERE empresa_id=? AND entidad_id=? ORDER BY id DESC LIMIT 400", [empresaId, ambito.entidadId]);
+    const nombres = await nombresUsuarios(c, [...hs.map(h => Number(h.usuario_id)), ...os.map(o => Number(o.creado_por))]);
     return {
       ordenes: os.map(o => { const lin = ls.filter(l => Number(l.oc_id) === Number(o.id)), fac = fs.filter(f => Number(f.oc_id) === Number(o.id)); return {
         id: Number(o.id), proveedorId: Number(o.proveedor_id), requerimientoId: o.requerimiento_id == null ? null : Number(o.requerimiento_id), referencia: String(o.referencia), estado: String(o.estado), version: Number(o.version), creadoPor: Number(o.creado_por), autorizadoPor: o.autorizado_por == null ? null : Number(o.autorizado_por),
         lineas: lin.map(l => ({ n: Number(l.n), descripcion: String(l.descripcion), cantidad: new Decimal(String(l.cantidad)).toFixed(4), precioUnitario: new Decimal(String(l.precio_unitario)).toFixed(2), recibido: new Decimal(String(l.recibido)).toFixed(4) })),
         total: lin.reduce((a, l) => a.plus(valorLinea(String(l.cantidad), String(l.precio_unitario))), new Decimal(0)).toFixed(2), valorRecibido: lin.reduce((a, l) => a.plus(valorLinea(String(l.recibido), String(l.precio_unitario))), new Decimal(0)).toFixed(2),
         facturas: fac.map(f => ({ facturaId: Number(f.factura_id), base: new Decimal(String(f.base_neto)).toFixed(2) })) }; }),
-      historial: hs.map(h => ({ ocId: Number(h.oc_id), accion: String(h.accion), usuarioId: Number(h.usuario_id), motivo: h.motivo == null ? null : String(h.motivo) })),
+      historial: hs.map(h => ({ ocId: Number(h.oc_id), accion: String(h.accion), usuarioId: Number(h.usuario_id), usuario: nombres.get(Number(h.usuario_id)) ?? null, motivo: h.motivo == null ? null : String(h.motivo) })),
     };
   });
 }

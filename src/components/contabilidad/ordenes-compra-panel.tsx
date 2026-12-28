@@ -10,7 +10,7 @@ import { api, type ContextoLab } from "./lab-shell";
 type Linea = { n: number; descripcion: string; cantidad: string; precioUnitario: string; recibido: string };
 type Pendiente = { ocId: number; referencia: string; version: number; proveedor: string | null; proveedorId: number; preparador: string | null; preparadoPor: number; moneda: string; total: string; lineas: { n: number; descripcion: string; cantidad: string; precioUnitario: string }[]; huellaCorta: string; firmas: { autorizacionId: number; autorizadoPor: number; nombre: string | null; esMia: boolean }[]; puedeFirmar: boolean };
 type Oc = { id: number; proveedorId: number; referencia: string; estado: string; version: number; creadoPor: number; autorizadoPor: number | null; lineas: Linea[]; total: string; valorRecibido: string; facturas: { facturaId: number; base: string }[] };
-type Datos = { ordenes: Oc[]; historial: { ocId: number; accion: string; usuarioId: number; motivo: string | null }[] };
+type Datos = { ordenes: Oc[]; historial: { ocId: number; accion: string; usuarioId: number; usuario?: string | null; motivo: string | null }[] };
 const msg = (x: unknown) => (x as Error).message;
 const clave = () => `ui-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
 
@@ -71,6 +71,6 @@ export function OrdenesCompraPanel({ ctx }: { ctx: ContextoLab }) {
         {d && !d.ordenes.length && <tr><td className="p-2" colSpan={8}>Sin órdenes.</td></tr>}</tbody></table></div>
     <div className={CLASE_TABLA}><table className="w-full text-left text-sm"><caption className="pb-2 text-left">Historial</caption>
       <thead><tr>{["Orden", "Acción", "Usuario", "Detalle"].map(h => <th key={h} scope="col" className={CLASE_TH}>{h}</th>)}</tr></thead>
-      <tbody data-testid="oc-historial">{d?.historial.map((h, i) => <tr key={i} className="border-t border-[var(--border)]"><td className="p-2">{h.ocId}</td><td className="p-2">{h.accion}</td><td className="p-2">{h.usuarioId}</td><td className="p-2">{h.motivo ?? ""}</td></tr>)}</tbody></table></div>
+      <tbody data-testid="oc-historial">{d?.historial.map((h, i) => <tr key={i} className="border-t border-[var(--border)]"><td className="p-2">{h.ocId}</td><td className="p-2">{h.accion}</td><td className="p-2">{h.usuario ? `${h.usuario} (#${h.usuarioId})` : `#${h.usuarioId}`}</td><td className="p-2">{h.motivo ?? ""}</td></tr>)}</tbody></table></div>
   </div>;
 }
