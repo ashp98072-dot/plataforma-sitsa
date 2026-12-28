@@ -3,6 +3,7 @@
 // Local:  TES_E2E_WEBPACK=SI TES_E2E=SI TES_DB_PORT=3410 PLAYWRIGHT_MODULE=/tmp/pw/node_modules/playwright/index.mjs node scripts/ci/integracion/contabilidad-cierre-navegador.mjs
 // CI:     TES_E2E=SI TES_DB_PORT=3412 TES_EXIGIR_11_8_9=SI CI=true ...
 import assert from 'node:assert/strict';
+import { tablaSchema } from '../lib/leer-sql.mjs';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import { spawn } from 'node:child_process';
@@ -35,7 +36,7 @@ try {
   await c.query(`CREATE DATABASE \`${db}\` CHARACTER SET utf8mb4 COLLATE utf8mb4_uca1400_ai_ci`).catch(() => c.query(`CREATE DATABASE \`${db}\` CHARACTER SET utf8mb4`));
   await c.query(`USE \`${db}\``);
   const schema = fs.readFileSync('sql/schema.sql', 'utf8');
-  const tabla = n => { const i = schema.indexOf(`CREATE TABLE IF NOT EXISTS ${n} (`); if (i < 0) throw Error(n); return schema.slice(i, schema.indexOf(';', i) + 1); };
+  const tabla = n => tablaSchema(schema, n);
   await c.query(`
     CREATE TABLE empresas(id INT PRIMARY KEY,codigo VARCHAR(40),nombre VARCHAR(100),slug VARCHAR(80),logo_url VARCHAR(255),activa TINYINT,modulos_json TEXT) ENGINE=InnoDB;
     INSERT INTO empresas VALUES(1,'QA','Empresa sintetica','qa',NULL,1,'["contabilidad"]'),(2,'QB','Empresa ajena','qb',NULL,1,'["contabilidad"]');

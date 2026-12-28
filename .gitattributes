@@ -1,2 +1,3 @@
 sql/import-phpmyadmin-2026-10-combustibles-pr2.sql text eol=lf
 sql/postcheck-phpmyadmin-2026-10-combustibles-pr2.sql text eol=lf
+sql/schema.sql text eol=lf

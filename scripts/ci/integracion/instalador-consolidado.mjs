@@ -1,5 +1,6 @@
 // MIL-CONSOL-01 — Instalador consolidado reutilizable (arnés de CI y pruebas de recorridos). Instala AMBAS líneas con FK activas en una base DESECHABLE.
 import { readFileSync, existsSync } from 'node:fs';
+import { bloquesSchema, leerSql } from '../lib/leer-sql.mjs';
 import mysql from 'mysql2/promise';
 
 export async function instalarConsolidado({ conf, db, crearBase = true, conservar = false, verificar = true, repetir = true, exigir1189 = false }) {
@@ -24,13 +25,12 @@ try {
   if (crearBase) await admin.query(`CREATE DATABASE \`${db}\` CHARACTER SET utf8mb4 COLLATE utf8mb4_uca1400_ai_ci`).catch(() => admin.query(`CREATE DATABASE \`${db}\` CHARACTER SET utf8mb4`));
 
   // ---- Fase oficial: schema.sql (por tabla) + migraciones FACT/FEL/fiscal/CxP, hasta punto fijo, con FK activas ----
-  const schema = readFileSync('sql/schema.sql', 'utf8');
-  const bloques = []; let residuo = schema;
-  for (const m of schema.matchAll(/CREATE TABLE IF NOT EXISTS (\w+) \([\s\S]*?\n\)[^;]*;\n/g)) { bloques.push({ nombre: `schema.sql:${m[1]}`, sql: m[0] }); residuo = residuo.replace(m[0], ''); }
+  const { bloques: bloquesTabla, residuo: residuoSchema } = bloquesSchema(readFileSync('sql/schema.sql', 'utf8'));
+  const bloques = bloquesTabla.map(b => ({ nombre: `schema.sql:${b.nombre}`, sql: b.sql })); let residuo = residuoSchema;
   // MIL-CONSOL-02: el defecto RRHH de schema.sql (comentario sin «--») se corrigió en el origen; la prueba schema-sql-sintaxis.test.ts impide que reaparezca.
   informe.defectosSchemaOficial = [];
   residuo = residuo.replace(/^\s*SET\s+FOREIGN_KEY_CHECKS\s*=\s*[01]\s*;\s*$/gim, '');
-  const migraciones = manifiesto.oficial.filter(x => typeof x === 'string').map(f => ({ nombre: f, sql: readFileSync(f, 'utf8') }));
+  const migraciones = manifiesto.oficial.filter(x => typeof x === 'string').map(f => ({ nombre: f, sql: leerSql(f) }));
   let unidades = [...bloques, ...migraciones]; informe.faseOficial.unidades = unidades.length;
   const instaladas = [];
   for (let pase = 1; unidades.length; pase++) {
