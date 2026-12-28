@@ -41,7 +41,7 @@ export async function comprobanteEgreso(a: AmbitoTes, desembolsoId: number): Pro
       .catch((x: { code?: string }) => { if (x?.code === "ER_NO_SUCH_TABLE" || x?.code === "ER_BAD_FIELD_ERROR") return [[] as RowDataPacket[]]; throw x; }),
     p.query<RowDataPacket[]>("SELECT cxp_pago_id FROM tes_desembolsos WHERE empresa_id=? AND entidad_id=? AND id=?", w),
     tolera(p.query<RowDataPacket[]>("SELECT origen_tipo, referencia FROM tes_desembolso_origen_lab WHERE empresa_id=? AND entidad_id=? AND desembolso_id=? LIMIT 1", w), [[] as RowDataPacket[]] as never),
-    p.query<RowDataPacket[]>("SELECT id, activa, tipo, conciliado_por, DATE_FORMAT(conciliado_en,'%Y-%m-%d %H:%i:%s') c_en, deshecho_por, DATE_FORMAT(deshecho_en,'%Y-%m-%d %H:%i:%s') d_en, motivo_deshacer FROM tes_conciliaciones WHERE empresa_id=? AND entidad_id=? AND desembolso_id=? ORDER BY id", w),
+    tolera(p.query<RowDataPacket[]>("SELECT id, activa, tipo, conciliado_por, DATE_FORMAT(conciliado_en,'%Y-%m-%d %H:%i:%s') c_en, deshecho_por, DATE_FORMAT(deshecho_en,'%Y-%m-%d %H:%i:%s') d_en, motivo_deshacer FROM tes_conciliaciones WHERE empresa_id=? AND entidad_id=? AND desembolso_id=? ORDER BY id", w), [[] as RowDataPacket[]] as never),
   ]);
   // La liquidación bancaria contabiliza con origen TES_CONCILIACION (no TES_DESEMBOLSO): se resuelve por la relación persistida (conciliación del desembolso), nunca por importe ni fecha.
   const idsCon = cc.map(x => Number(x.id));

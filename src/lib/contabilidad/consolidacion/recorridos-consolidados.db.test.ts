@@ -361,6 +361,18 @@ describe.skipIf(!habilitado)("MIL-CONSOL-01 E: recorridos de negocio sobre el es
     await reversarAplicacionAnticipoLab(actorCobro, 10, aplic.id, "Reversión sintética");
     expect(await disponible()).toBe("1000.00"); expect(await saldo(A, "2205")).toBe(-1000);
     expect(await saldo(A, "1105")).toBe(base1105);   // la devolución revertida no deja tránsito
+    // UAT-03 P0: cortes históricos sobre la evidencia real (el anticipo ya está revertido por completo HOY)
+    { const rv = (await q("SELECT DATE_FORMAT(a.fecha,'%Y-%m-%d') f FROM cont_eventos r JOIN cont_eventos e ON e.id=r.reverso_de_id AND e.tipo_evento='TES_DESEMBOLSO_DEVOLUCION_CLIENTE' JOIN cont_asientos a ON a.id=r.asiento_id WHERE e.origen_id=? ORDER BY r.id DESC LIMIT 1", [liq.desembolso.desembolsoId]))[0]?.f as string | undefined; if (!rv) throw new Error("reverso de la devolución ausente");
+      const hoy = await filaAnt(); expect([hoy.saldo, hoy.disponibleOperativo]).toEqual(["1000.00", "1000.00"]);
+      const antesEmision = (await reporteAnticipos(1, CA, { hasta: "2026-12-13" })).filas.find(x => x.anticipoId === ant.id)!; expect([antesEmision.saldo, antesEmision.devueltoEmitido, antesEmision.devueltoLiquidado, antesEmision.reservadoPendiente]).toEqual(["600.00", "0.00", "0.00", "0.00"]);   // aplicación 400 vigente, sin devolución
+      const enEmision = (await reporteAnticipos(1, CA, { hasta: "2026-12-14" })).filas.find(x => x.anticipoId === ant.id)!;
+      if (rv > "2026-12-14") { expect(Number(enEmision.devueltoEmitido) + Number(enEmision.devueltoLiquidado), "reversión posterior al corte no altera el corte").toBe(200); expect(enEmision.saldo).toBe("400.00"); }
+      const tras = (await reporteAnticipos(1, CA, { hasta: rv })).filas.find(x => x.anticipoId === ant.id)!; expect(tras.devoluciones.map(x => x.tratamiento)).toEqual(["SIN_EFECTO"]); const fRevApl = String((await q("SELECT DATE_FORMAT(reversado_en,'%Y-%m-%d') f FROM fact_anticipo_aplicacion_lab WHERE id=?", [aplic.id]))[0].f); expect(tras.saldo, "la aplicación reversada cuenta como vigente hasta su fecha de reversión").toBe(rv >= fRevApl ? "1000.00" : "600.00"); }
+    // moneda ausente: no se convierte a GTQ ni entra en el auxiliar en GTQ; se avisa y la diferencia se muestra (no CONCILIADO falso)
+    { const antes = await reporteAnticipos(1, CA); await b.pool.query("UPDATE fact_anticipo_lab SET moneda=NULL WHERE id=?", [ant.id]);
+      try { const r = await reporteAnticipos(1, CA); expect(r.filas.find(x => x.anticipoId === ant.id)!.moneda).toBe("SIN_MONEDA"); expect(r.alertas.some(x => x.includes(`#${ant.id}`) && x.includes("SIN_MONEDA"))).toBe(true); expect(r.auxiliarSaldo).not.toBe(antes.auxiliarSaldo); }
+      finally { await b.pool.query("UPDATE fact_anticipo_lab SET moneda='GTQ' WHERE id=?", [ant.id]); }
+      expect((await reporteAnticipos(1, CA)).auxiliarSaldo).toBe(antes.auxiliarSaldo); }
     void base1101;
   }, 120000);
 

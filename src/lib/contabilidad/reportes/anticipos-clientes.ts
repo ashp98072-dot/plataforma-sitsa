@@ -20,15 +20,27 @@ export type AnticipoFila = { anticipoId: number; clienteId: number; cliente: str
   aplicaciones: { aplicacionId: number; facturaId: number; fecha: string; monto: string }[]; devoluciones: DevolucionFila[] };
 export type ClienteAnticipos = { clienteId: number; cliente: string | null; moneda: string; anticipado: string; aplicado: string; saldo: string; devuelto: string; disponibleOperativo: string };
 export type ReporteAnticipos = { corte: string | null; filas: AnticipoFila[]; porCliente: ClienteAnticipos[]; auxiliarSaldo: string; alertas: string[]; mayorAnticipos: string | null; diferencia: string | null;
-  estado: "CONCILIADO" | "DIFERENCIA" | "SIN_CUENTA_ANTICIPOS" | "SOLO_GTQ_CONCILIABLE"; aviso: string };
+  estado: "CONCILIADO" | "DIFERENCIA" | "SIN_EVIDENCIA_CONTABLE" | "SIN_CUENTA_ANTICIPOS" | "SOLO_GTQ_CONCILIABLE"; aviso: string };
 const d = (v: unknown) => new Decimal(String(v ?? 0));
 
+/** Clasificación de una devolución AL CORTE a partir de evidencia persistida (puro, probado sin base). Sin evidencia de asiento, una devolución EMITIDA/LIQUIDADA NO se da por descontada. */
+export function clasificarDevolucion(x: { estado: string; fecha: string; tieneEvento: boolean; asientoFecha: string | null; reversoFecha: string | null; desembolsoLiquidado: boolean; liquidacionFecha: string | null }, hasta?: string): TratamientoDevolucion {
+  const alCorte = (f: string | null) => f != null && (!hasta || f <= hasta);
+  const emitida = x.tieneEvento && alCorte(x.asientoFecha), reversada = alCorte(x.reversoFecha);
+  const liquidada = x.desembolsoLiquidado && (!hasta || (x.liquidacionFecha != null && x.liquidacionFecha <= hasta));
+  if (emitida && !reversada) return liquidada ? "LIQUIDADA" : "EMITIDA";
+  if (emitida && reversada) return "SIN_EFECTO";
+  if (x.tieneEvento && x.asientoFecha != null && hasta && x.asientoFecha > hasta && x.fecha <= hasta) return "RESERVA";   // emitida DESPUÉS del corte: al corte era solo una reserva
+  if (x.estado === "RESERVADA" && alCorte(x.fecha)) return "RESERVA";
+  if ((x.estado === "EMITIDA" || x.estado === "LIQUIDADA") && alCorte(x.fecha)) return "SIN_EVIDENCIA";
+  return "SIN_EFECTO";
+}
 export const reporteAnticipos = (empresaId: number, ambito: AmbitoContable, filtros: { hasta?: string; clienteId?: number } = {}): Promise<ReporteAnticipos> => lector(empresaId, ambito, async c => {
   const { hasta, clienteId } = filtros;
   if (hasta && !(/^\d{4}-\d{2}-\d{2}$/.test(hasta) && new Date(`${hasta}T00:00:00Z`).toISOString().slice(0, 10) === hasta)) throw new AccesoContable("Fecha de corte inválida.", 400);
   const e = ambito.entidadId;
   const [an] = await c.query<RowDataPacket[]>(
-    `SELECT a.id, a.cliente_id, cl.nombre cliente, DATE_FORMAT(a.fecha,'%Y-%m-%d') fecha, a.referencia, COALESCE(a.moneda,'GTQ') moneda, a.monto
+    `SELECT a.id, a.cliente_id, cl.nombre cliente, DATE_FORMAT(a.fecha,'%Y-%m-%d') fecha, a.referencia, a.moneda moneda, a.monto
        FROM fact_anticipo_lab a LEFT JOIN clientes cl ON cl.empresa_id=a.empresa_id AND cl.id=a.cliente_id
       WHERE a.empresa_id=? AND a.entidad_id=? AND (? IS NULL OR a.fecha<=?) AND (? IS NULL OR a.cliente_id=?)
         AND NOT EXISTS (SELECT 1 FROM tes_ingresos_lab i WHERE i.empresa_id=a.empresa_id AND i.entidad_id=a.entidad_id AND i.origen_tipo='CXC_ANTICIPO_CLIENTE' AND i.origen_id=a.id AND i.estado='REVERTIDO') ORDER BY a.fecha, a.id`, [empresaId, e, hasta ?? null, hasta ?? null, clienteId ?? null, clienteId ?? null]);
@@ -52,27 +64,24 @@ export const reporteAnticipos = (empresaId: number, ambito: AmbitoContable, filt
        LEFT JOIN cont_eventos rv ON rv.empresa_id=ev.empresa_id AND rv.entidad_id=ev.entidad_id AND rv.reverso_de_id=ev.id
        LEFT JOIN cont_asientos ar ON ar.empresa_id=rv.empresa_id AND ar.entidad_id=rv.entidad_id AND ar.id=rv.asiento_id AND ar.estado='Registrado'
       WHERE d.empresa_id=? AND d.entidad_id=? ORDER BY d.id`, [empresaId, e]).catch(sinTabla);
+  // Fecha de la conciliación VIGENTE de cada desembolso: sirve para decidir, en un corte histórico, si la devolución ya estaba liquidada (la liquidación no cambia el saldo contable, solo su clasificación).
+  const [cn] = await c.query<RowDataPacket[]>("SELECT desembolso_id, DATE_FORMAT(conciliado_en,'%Y-%m-%d') f FROM tes_conciliaciones WHERE empresa_id=? AND entidad_id=? AND activa=1", [empresaId, e]).catch(sinTabla);
   const alertas: string[] = [];
+  for (const a of an) if (a.moneda == null) alertas.push(`El anticipo #${a.id} no tiene moneda registrada: se muestra como SIN_MONEDA, no se convierte a GTQ y no entra en el auxiliar en GTQ.`);
   const filas: AnticipoFila[] = an.map(a => {
     const aplicaciones = ap.filter(x => Number(x.anticipo_id) === Number(a.id)).map(x => ({ aplicacionId: Number(x.id), facturaId: Number(x.factura_id), fecha: String(x.fecha), monto: d(x.monto).toFixed(2) }));
     const aplicado = aplicaciones.reduce((t, x) => t.plus(x.monto), new Decimal(0));
     const migrado = d(mig.find(x => Number(x.anticipo_id) === Number(a.id))?.t);
     let reservado = new Decimal(0), emitido = new Decimal(0), liquidado = new Decimal(0), sinEv = new Decimal(0);
     const devoluciones: DevolucionFila[] = dv.filter(x => Number(x.anticipo_id) === Number(a.id)).map(x => {
-      const monto = d(x.monto), emitidaAlCorte = x.evento_id != null && x.asiento_fecha != null && (!hasta || String(x.asiento_fecha) <= hasta);
-      const reversadaAlCorte = x.reverso_id != null && x.reverso_fecha != null && (!hasta || String(x.reverso_fecha) <= hasta);
-      let t: TratamientoDevolucion;
-      if (emitidaAlCorte && !reversadaAlCorte) t = x.ds_estado === "LIQUIDADO" ? "LIQUIDADA" : "EMITIDA";
-      else if (emitidaAlCorte && reversadaAlCorte) t = "SIN_EFECTO";
-      else if (x.estado === "RESERVADA" && (!hasta || String(x.fecha) <= hasta)) t = "RESERVA";
-      else if ((x.estado === "EMITIDA" || x.estado === "LIQUIDADA") && (!hasta || String(x.fecha) <= hasta)) t = "SIN_EVIDENCIA";
-      else t = "SIN_EFECTO";
+      const monto = d(x.monto), fLiq = cn.find(k => Number(k.desembolso_id) === Number(x.desembolso_id))?.f as string | undefined;
+      const t = clasificarDevolucion({ estado: String(x.estado), fecha: String(x.fecha), tieneEvento: x.evento_id != null, asientoFecha: x.asiento_fecha ?? null, reversoFecha: x.reverso_id != null ? (x.reverso_fecha ?? null) : null, desembolsoLiquidado: x.ds_estado === "LIQUIDADO", liquidacionFecha: fLiq ?? null }, hasta);
       if (t === "RESERVA") reservado = reservado.plus(monto); else if (t === "EMITIDA") emitido = emitido.plus(monto); else if (t === "LIQUIDADA") liquidado = liquidado.plus(monto); else if (t === "SIN_EVIDENCIA") sinEv = sinEv.plus(monto);
       if (t === "SIN_EVIDENCIA") alertas.push(`La devolución #${x.id} figura ${x.estado} pero no tiene asiento de emisión vigente (evento TES_DESEMBOLSO_DEVOLUCION_CLIENTE): no se descuenta del saldo contable y se muestra aparte.`);
       return { devolucionId: Number(x.id), estado: String(x.estado), fecha: String(x.fecha), monto: monto.toFixed(2), tratamiento: t, desembolsoId: x.desembolso_id == null ? null : Number(x.desembolso_id), estadoDesembolso: x.ds_estado == null ? null : String(x.ds_estado), eventoEmisionId: x.evento_id == null ? null : Number(x.evento_id), asientoEmisionId: x.asiento_id == null ? null : Number(x.asiento_id) };
     });
     const contable = d(a.monto).minus(aplicado).minus(migrado).minus(emitido).minus(liquidado);
-    return { anticipoId: Number(a.id), clienteId: Number(a.cliente_id), cliente: a.cliente == null ? null : String(a.cliente), fecha: String(a.fecha), referencia: String(a.referencia), moneda: String(a.moneda),
+    return { anticipoId: Number(a.id), clienteId: Number(a.cliente_id), cliente: a.cliente == null ? null : String(a.cliente), fecha: String(a.fecha), referencia: String(a.referencia), moneda: a.moneda == null ? "SIN_MONEDA" : String(a.moneda),
       anticipado: d(a.monto).toFixed(2), aplicado: aplicado.toFixed(2), aplicadoMigrado: migrado.toFixed(2), reservadoPendiente: reservado.toFixed(2), devueltoEmitido: emitido.toFixed(2), devueltoLiquidado: liquidado.toFixed(2), devolucionesSinEvidencia: sinEv.toFixed(2),
       saldo: contable.toFixed(2), disponibleOperativo: contable.minus(reservado).minus(sinEv).toFixed(2), aplicaciones, devoluciones };
   });
@@ -90,7 +99,7 @@ export const reporteAnticipos = (empresaId: number, ambito: AmbitoContable, filt
     "SELECT COALESCE(SUM(d.haber-d.debe),0) s FROM cont_asiento_detalle d JOIN cont_asientos a ON a.empresa_id=d.empresa_id AND a.entidad_id=d.entidad_id AND a.id=d.asiento_id AND a.estado='Registrado' WHERE d.empresa_id=? AND d.entidad_id=? AND d.cuenta_id=? AND (? IS NULL OR a.fecha<=?)",
     [empresaId, e, Number(cta[0].cuenta_id), hasta ?? null, hasta ?? null]);
   const mayor = d(m[0].s), dif = auxiliar.minus(mayor);
-  return { ...base, mayorAnticipos: mayor.toFixed(2), diferencia: dif.toFixed(2), estado: dif.isZero() ? "CONCILIADO" : "DIFERENCIA" };
+  return { ...base, mayorAnticipos: mayor.toFixed(2), diferencia: dif.toFixed(2), estado: !dif.isZero() ? "DIFERENCIA" : filas.some(f => f.devolucionesSinEvidencia !== "0.00") ? "SIN_EVIDENCIA_CONTABLE" : "CONCILIADO" };   // una devolución sin asiento no puede cerrar como CONCILIADO
 });
 
 const celda = (v: string) => { const t = /^[=+\-@\t\r]/.test(v) ? `'${v}` : v; return /[",\n\r]/.test(t) ? `"${t.replaceAll('"', '""')}"` : t; };

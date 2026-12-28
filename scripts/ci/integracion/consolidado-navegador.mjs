@@ -512,8 +512,17 @@ try {
   const aRep = await http(ctxA, 'GET', `/api/empresas/qa/contabilidad/reportes-lab/anticipos-clientes?entidad=${E}`);
   check('anticipos: concilian con el Mayor de Anticipos tras las escrituras HTTP (diferencia 0.00)', aRep.status === 200 && aRep.json.reporte.estado === 'CONCILIADO' && aRep.json.reporte.diferencia === '0.00', aRep.json);
   await page.waitForFunction(() => /CONCILIADO/.test(document.body.innerText), null, { timeout: 60000 });
-  await foto('r02-anticipos-clientes');
-  const rutaAn = `${out}/anticipos-clientes.csv`; await descargar(page.getByRole('link', { name: 'Exportar CSV' }), rutaAn); check('anticipos: CSV con auxiliar, Mayor y diferencia', /DIFERENCIA,,,,,,,,0\.00/.test(fs.readFileSync(rutaAn, 'utf8')));
+  for (const t of ['light', 'dark']) { await page.evaluate(x => document.documentElement.setAttribute('data-theme', x), t); await foto('r02-anticipos-clientes-' + t); } await page.evaluate(() => document.documentElement.setAttribute('data-theme', 'dark'));
+  const rutaAn = `${out}/anticipos-clientes.csv`; await descargar(page.getByRole('link', { name: 'Exportar CSV' }), rutaAn); {
+    // Lectura estructurada del CSV (UAT-03): columnas, filas, totales y coherencia con el informe JSON, sin depender del número de comas.
+    const celdas = linea => { const o = []; let c = '', q = false; for (let i = 0; i < linea.length; i++) { const ch = linea[i]; if (q) { if (ch === '"' && linea[i + 1] === '"') { c += '"'; i++; } else if (ch === '"') q = false; else c += ch; } else if (ch === '"') q = true; else if (ch === ',') { o.push(c); c = ''; } else c += ch; } o.push(c); return o; };
+    const lineas = fs.readFileSync(rutaAn, 'utf8').split(/\r?\n/).filter(l => l.length && !l.startsWith('#')).map(celdas);
+    const enc = lineas.find(l => l[0] === 'anticipo'), iSaldo = enc ? enc.indexOf('saldo_contable') : -1, iDisp = enc ? enc.indexOf('disponible_operativo') : -1;
+    const tot = n => { const f = lineas.find(l => l[0].startsWith(n)); return f ? f[f.length - 1] : null; };
+    const filasCsv = lineas.filter(l => /^\d+$/.test(l[0]) && enc && l.length === enc.length && l[1] !== undefined && iSaldo > 0);
+    const suma = filasCsv.reduce((t, l) => t + Math.round(Number(l[iSaldo]) * 100), 0), rj = aRep.json.reporte;
+    check('anticipos: CSV con auxiliar, Mayor y diferencia', !!enc && iSaldo > 0 && iDisp > 0 && filasCsv.length === rj.filas.length && tot('AUXILIAR') === rj.auxiliarSaldo && tot('MAYOR') === rj.mayorAnticipos && tot('DIFERENCIA') === '0.00' && rj.diferencia === '0.00' && suma === Math.round(Number(rj.auxiliarSaldo) * 100), { enc, filas: filasCsv.length, filasJson: rj.filas.length, aux: tot('AUXILIAR'), mayor: tot('MAYOR'), dif: tot('DIFERENCIA'), suma });
+  }
   check('anticipos: otra empresa no accede', (await http(ctxB, 'GET', `/api/empresas/qb/contabilidad/reportes-lab/anticipos-clientes?entidad=${E}`)).status >= 400);
   await abrirTab('Cartera vs Mayor', 'Entidad fiscal');
   await page.getByRole('table', { name: 'Cartera frente al Mayor de Clientes' }).waitFor({ timeout: 60000 });
@@ -606,7 +615,7 @@ try {
     check('bancos vs Mayor: diferencia = libro − Mayor y residuo = diferencia − libro sin asiento + Mayor sin libro (nada oculto)', bRep.status === 200 && Math.abs(Number(rb.diferencia) - (Number(rb.auxiliarNeto) - Number(rb.mayorNeto))) < 0.005 && Math.abs(Number(rb.residuoNoExplicado) - (Number(rb.diferencia) - Number(rb.auxiliarSinAsiento) + Number(rb.mayorSinLibroTotal))) < 0.005, rb);
     check('bancos vs Mayor: totales por cuenta bancaria y trazabilidad a asientos en pantalla', rb.porCuenta.length > 0 && await page.getByRole('table', { name: 'Totales por cuenta bancaria' }).count() === 1 && await page.getByRole('table', { name: 'Trazabilidad a documentos y asientos' }).count() === 1);
     await page.getByLabel('Desde (bancos vs Mayor)').fill('2026-12-01'); await page.getByLabel('Hasta (bancos vs Mayor)').fill('2026-12-31'); await page.getByText('Período 2026-12-01 a 2026-12-31').waitFor({ timeout: 60000 });
-    await foto('r05-bancos-vs-mayor');
+    for (const t of ['light', 'dark']) { await page.evaluate(x => document.documentElement.setAttribute('data-theme', x), t); await foto('r05-bancos-vs-mayor-' + t); } await page.evaluate(() => document.documentElement.setAttribute('data-theme', 'dark'));
     const rutaBm = `${out}/bancos-mayor.csv`; await descargar(page.getByRole('link', { name: 'Exportar CSV' }), rutaBm); check('bancos vs Mayor: CSV con el período, el residuo y la trazabilidad', /2026-12-01\.\.2026-12-31/.test(fs.readFileSync(rutaBm, 'utf8')) && /residuo_no_explicado/.test(fs.readFileSync(rutaBm, 'utf8')));
     check('bancos vs Mayor: rango inválido rechazado (400) y otra empresa sin acceso', (await http(ctxA, 'GET', `/api/empresas/qa/contabilidad/reportes-lab/bancos-mayor?entidad=${E}&desde=2026-12-31&hasta=2026-01-01`)).status === 400 && (await http(ctxB, 'GET', `/api/empresas/qb/contabilidad/reportes-lab/bancos-mayor?entidad=${E}`)).status >= 400);
   });
