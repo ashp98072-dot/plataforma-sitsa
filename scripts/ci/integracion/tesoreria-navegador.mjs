@@ -493,6 +493,7 @@ try {
   try { result.dump = { numeros: (await c.query('SELECT * FROM tes_cheque_numeros ORDER BY id'))[0], eventos: (await c.query('SELECT * FROM tes_eventos ORDER BY id'))[0] }; } catch (x) { result.dumpError = String(x); }
   if (page) await page.screenshot({ path: `${out}/error.png`, fullPage: true }).catch(() => {});
   if (pAut) await pAut.screenshot({ path: `${out}/error-autorizador.png`, fullPage: true }).catch(() => {});
+  result.texto_pantalla = await page?.locator('body').innerText({ timeout: 5000 }).then(t => t.replace(/\s+/g, ' ').slice(0, 1500)).catch(() => null);
   process.exitCode = 1;
 } finally {
   if (browser) await browser.close();
@@ -503,4 +504,10 @@ try {
   fs.writeFileSync(`${out}/resultado.json`, JSON.stringify(result, null, 2));
   fs.mkdirSync(destino, { recursive: true }); fs.cpSync(out, destino, { recursive: true });
   console.log(JSON.stringify({ ok: result.ok, pruebas: result.tests.length, capturas: result.screenshots.length, error: result.error?.split('\n')[0] }));
+  if (!result.ok) {   // UAT-03: diagnóstico visible en el log del CI (los artefactos no siempre son descargables)
+    console.log('DIAG línea del fallo:', (result.error || '').split('\n').find(l => /tesoreria-navegador\.mjs:\d+/.test(l)));
+    console.log('DIAG últimas pruebas:', JSON.stringify(result.tests.slice(-3)));
+    console.log('DIAG cola del servidor:', (result.next_log_tail || '').slice(-1500));
+    console.log('DIAG texto de pantalla:', result.texto_pantalla || '(no capturado)');
+  }
 }
