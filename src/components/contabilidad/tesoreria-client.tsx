@@ -22,6 +22,14 @@ type Chequera = { id: number; cuentaBancariaId: number; serie: string; numeroIni
 type Numero = { id: number; numero: number; estado: string; referencia: string | null; motivo: string | null };
 type Evento = { id: number; objeto: string; objetoId: number; accion: string; anterior: string | null; nuevo: string | null; usuarioId: number; motivo: string | null; creadoEn: string };
 type Politica = { configurada: boolean; numeracionCheque: string | null; voucherPrefijo: string | null; contabilizacion?: string | null; segregacionModo: string; segundaFirmaDesde: string | null; vigenciaChequeDias: number | null; provisional: boolean };
+import { PestanasAgrupadas, type GrupoPestanas } from "./pestanas-agrupadas";
+/** UAT-01 P1-5: las 19 pestañas se presentan por área; ninguna cambia de nombre ni de contenido. */
+const GRUPOS_TESORERIA: readonly GrupoPestanas[] = [
+  { titulo: "Bancos", tabs: ["Cuentas bancarias", "Chequeras y numeración", "Series y vouchers", "Formatos de cheque", "Movimientos bancarios", "Transferencias", "Tránsitos", "Disponibilidad"] },
+  { titulo: "Cheques", tabs: ["Cheques", "Cheques recibidos", "Cheques posfechados", "Cheques y obligaciones", "Reportes de cheques"] },
+  { titulo: "Pagos y conciliación", tabs: ["Desembolsos", "Compra al contado", "Conciliación", "Libro y comprobantes"] },
+  { titulo: "Control", tabs: ["Política", "Historial"] },
+];
 const TABS = ["Cuentas bancarias", "Chequeras y numeración", "Desembolsos", "Cheques", "Conciliación", "Reportes de cheques", "Libro y comprobantes", "Tránsitos", "Transferencias", "Movimientos bancarios", "Disponibilidad", "Cheques y obligaciones", "Cheques recibidos", "Series y vouchers", "Cheques posfechados", "Formatos de cheque", "Política", "Historial", "Compra al contado"] as const;
 
 export function TesoreriaClient({ slug }: { slug: string }) {
@@ -56,9 +64,7 @@ function Panel({ base, entidad, raiz, tab, setTab }: { base: string; entidad: st
   useEffect(() => { cargar(); }, [cargar]);
   const tabs = [...TABS];
   return <div className="space-y-4">
-    <div role="tablist" aria-label="Secciones de Tesorería" className="flex flex-wrap gap-2 border-b border-[var(--border)] pb-2 print:hidden">
-      {tabs.map(t => <button key={t} role="tab" aria-selected={tab === t} className={`${CLASE_BOTON} ${tab === t ? "border-b-2 border-b-current font-semibold underline" : ""}`} onClick={() => setTab(t)}>{t}</button>)}
-    </div>
+    <PestanasAgrupadas etiqueta="Secciones de Tesorería" tabs={tabs} grupos={GRUPOS_TESORERIA} activa={tab} onSelect={setTab} />
     {error && (tab === TABS[0] || tab === TABS[1]) && <p role="alert">{error}</p>}
     {cuentas === null ? (error ? null : <p role="status">Cargando…</p>) : <>
       {tab === TABS[0] && <PanelCuentas base={base} q={q} raiz={raiz} entidad={entidad} cuentas={cuentas} recargar={cargar} />}

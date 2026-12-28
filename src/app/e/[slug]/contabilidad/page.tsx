@@ -4,6 +4,7 @@ import { useCallback, useEffect, useState, useRef, type FormEvent } from "react"
 import { useParams } from "next/navigation";
 import { CapturaPartida } from "@/components/contabilidad/captura-partida";
 import { libroUnicoActivo } from "@/lib/contabilidad/seleccion-libro";
+import { IndiceModulos } from "@/components/contabilidad/indice-modulos";
 import { ConsultaPartidas } from "@/components/contabilidad/consulta-partidas";
 
 type Entidad = { id: number; codigo: string; nombre: string; activa: number; puede_editar?: number };
@@ -44,27 +45,7 @@ function SeleccionContable({ slug }: { slug: string }) {
   const entidad = entidades.find((e) => String(e.id) === seleccion);
   return <div className="space-y-4">
     <h1 className="text-2xl font-semibold">Contabilidad{empresa ? ` — ${empresa}` : ""}</h1>
-    <a className="underline" href={`/e/${encodeURIComponent(slug)}/contabilidad/bancos`}>Consultar cuentas bancarias contables</a>
-    <a className="underline" href={`/e/${encodeURIComponent(slug)}/contabilidad/tesoreria`}>Tesorería (laboratorio)</a>
-    <a className="underline" href={`/e/${encodeURIComponent(slug)}/contabilidad/centros-costo`}>Centros de costo (laboratorio)</a>
-    <a className="underline" href={`/e/${encodeURIComponent(slug)}/contabilidad/monedas`}>Multimoneda (laboratorio)</a>
-    <a className="underline" href={`/e/${encodeURIComponent(slug)}/contabilidad/reportes-fiscales`}>Reportes fiscales (laboratorio)</a>
-    <a className="underline" href={`/e/${encodeURIComponent(slug)}/contabilidad/migracion`}>Herramientas de migración (laboratorio)</a>
-    <a className="underline" href={`/e/${encodeURIComponent(slug)}/contabilidad/reportes-financieros`}>Reportes financieros — jerarquía, anticipos y cartera (laboratorio)</a>
-    <a className="underline" href={`/e/${encodeURIComponent(slug)}/contabilidad/migracion-neutral`}>Migración operativa — formatos neutrales (laboratorio)</a>
-    <a className="underline" href={`/e/${encodeURIComponent(slug)}/contabilidad/notas-fiscales`}>Notas de crédito y débito — neutrales (laboratorio)</a>
-    <a className="underline" href={`/e/${encodeURIComponent(slug)}/contabilidad/activos-presupuestos`}>Activos fijos y presupuestos (laboratorio)</a>
-    <a className="underline" href={`/e/${encodeURIComponent(slug)}/contabilidad/operaciones`}>Operaciones → Contabilidad (laboratorio)</a>
-    <a className="underline" href={`/e/${encodeURIComponent(slug)}/contabilidad/numeraciones`}>Numeraciones configurables (laboratorio)</a>
-    <a className="underline" href={`/e/${encodeURIComponent(slug)}/contabilidad/catalogo-grupos`}>Catálogo por grupos 1–5 (laboratorio)</a>
-    <a className="underline" href={`/e/${encodeURIComponent(slug)}/contabilidad/roles-cuentas`}>Cuentas por rol (laboratorio)</a>
-    <a className="underline" href={`/e/${encodeURIComponent(slug)}/contabilidad/flujo-efectivo`}>Proyección de flujo de efectivo (laboratorio)</a>
-    <a className="underline" href={`/e/${encodeURIComponent(slug)}/contabilidad/importacion-extractos`}>Importación de extractos bancarios (laboratorio)</a>
-    <a className="underline" href={`/e/${encodeURIComponent(slug)}/contabilidad/estados-entre-entidades`}>Estados entre entidades (laboratorio)</a>
-    <a className="underline" href={`/e/${encodeURIComponent(slug)}/contabilidad/devoluciones-compra`}>Devoluciones de compra (laboratorio)</a>
-    <a className="underline" href={`/e/${encodeURIComponent(slug)}/contabilidad/ajustes`}>Ajustes contables (laboratorio)</a>
-    <a className="underline" href={`/e/${encodeURIComponent(slug)}/contabilidad/reconciliacion-fiscal`}>Reconciliación y numeración fiscal (laboratorio)</a>
-    <a className="underline" href={`/e/${encodeURIComponent(slug)}/contabilidad/tesoreria-adjuntos`}>Adjuntos financieros — documentos de respaldo (laboratorio)</a>
+    <IndiceModulos slug={slug} />
     <p>Se usa la empresa donde ingresaste. Los permisos se administran en Administración → Usuarios.</p>
     {entidades.length > 1 ? <label>Libro contable <select aria-label="Libro contable" value={seleccion} onChange={(e) => setSeleccion(e.target.value)} className="rounded border border-[var(--border)] bg-[var(--input)] p-2">
       <option value="">Seleccionar libro</option>
@@ -72,7 +53,6 @@ function SeleccionContable({ slug }: { slug: string }) {
     </select></label> : entidad && <p>Libro contable: {entidad.codigo} — {entidad.nombre}</p>}
     {entidades.length > 1 && <p className="text-sm">Cada libro es independiente. KT y Mónaco no comparten cuentas ni partidas.</p>}
     {!entidades.length && !error && <p className="text-sm">Si no hay libros disponibles, Admin debe configurarlos. No se crean ni reasignan datos automáticamente.</p>}
-    <a className="underline" href={`/e/${encodeURIComponent(slug)}/contabilidad/estados`}>Estados financieros, cierre y saldos iniciales (laboratorio)</a>
     {admin && <a className="text-sm underline" href={`/e/${slug}/contabilidad/entidades`}>Configurar libros contables</a>}
     {error && <p role="alert" className="text-red-500">{error}</p>}
     {idempotenciaLab && !sesionLab && <p role="alert">Inicia sesión nuevamente para habilitar la recuperación segura de partidas.</p>}

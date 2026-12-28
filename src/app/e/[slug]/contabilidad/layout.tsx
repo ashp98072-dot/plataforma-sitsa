@@ -1,19 +1,19 @@
-import Link from "next/link";
 import type { ReactNode } from "react";
+import { NavContable } from "@/components/contabilidad/nav-contable";
+import { MENU_CONTABLE, itemVisible } from "@/lib/contabilidad/menu-contable";
+import { getSession } from "@/lib/session";
+import { permisosEfectivos } from "@/lib/permisos";
+import { tienePermiso } from "@/lib/permisos-shared";
 
 export default async function ContabilidadLayout({ children, params }: { children: ReactNode; params: Promise<{ slug: string }> }) {
   const { slug } = await params;
+  const session = await getSession();
+  const admin = session?.rol === "Admin";
+  const permisos = !session || admin ? [] : await permisosEfectivos(session.id, session.rol);
+  const puede = (fila: string) => tienePermiso(permisos, fila, "ver");
+  const visibles = MENU_CONTABLE.flatMap(g => g.items).filter(i => itemVisible(i, puede, admin)).map(i => i.href);
   return <>
-    <nav aria-label="Contabilidad" className="flex flex-wrap gap-4 border-b border-[var(--border)] p-4 text-sm">
-      <Link href={`/e/${slug}/contabilidad`}>Cuentas y asientos</Link>
-      <Link href={`/e/${slug}/contabilidad/cxc`}>Cuentas por cobrar</Link>
-      <Link href={`/e/${slug}/contabilidad/cxp`}>Cuentas por pagar</Link>
-      <Link href={`/e/${slug}/contabilidad/reportes`}>Reportes</Link>
-      <Link href={`/e/${slug}/contabilidad/calendario`}>Calendario contable</Link>
-      <Link href={`/e/${slug}/contabilidad/periodos`}>Control de períodos</Link>
-      <Link href={`/e/${slug}/contabilidad/configuracion`}>Configuración contable</Link>
-      <Link href={`/e/${slug}/contabilidad/entidades`} className="underline">Configurar libros contables</Link>
-    </nav>
+    <NavContable slug={slug} visibles={visibles} />
     {children}
   </>;
 }

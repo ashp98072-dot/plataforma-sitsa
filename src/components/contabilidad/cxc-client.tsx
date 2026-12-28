@@ -27,6 +27,7 @@ type Cobro = { moneda: string | null; id: number; facturaId: number; numeroFactu
 type Legado = { id: number; cliente: string; documento: string | null; fecha: string; vencimiento: string | null; monto: string; saldo: string; estado: string };
 
 const campo = "rounded border border-[var(--border)] bg-[var(--input)] p-2 text-sm";
+import { GrupoBotones, clasePestana } from "./pestanas-agrupadas";
 const boton = "rounded border border-[var(--border)] px-3 py-1 text-sm hover:bg-[var(--input)] disabled:opacity-50";
 const q = (n: string | null, moneda: string | null = null) => n == null ? "—" : `${moneda ?? "Moneda no registrada"} ${Number(n).toLocaleString("es-GT", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
 const SITUACION: Record<Documento["estadoFinanciero"], string> = { SIN_PAGOS: "Sin liquidar", PARCIAL: "Parcial", PAGADA: "Liquidada", ANULADA: "Anulada" };
@@ -42,6 +43,7 @@ export function CxcClient({ slug, puedeVer, puedeCobrar, puedeVerBitacora = fals
   const [entidades, setEntidades] = useState<Entidad[]>([]);
   const [entidadId, setEntidadId] = useState("");
   const [vista, setVista] = useState<"documentos" | "cobros" | "aplicados" | "bitacora" | "legado" | "anticipos" | "antiguedad" | "condiciones" | "estado" | "migrados" | "devoluciones" | "notas" | "cartera-unificada" | "limites" | "cuotas" | "compensaciones">("documentos");
+  const vb = (id: typeof vista, texto: string) => <button type="button" className={clasePestana(vista === id)} aria-pressed={vista === id} aria-current={vista === id ? "true" : undefined} data-activa={vista === id ? "si" : "no"} onClick={() => setVista(id)}>{texto}</button>;
   const [error, setError] = useState("");
   useEffect(() => {
     const ac = new AbortController();
@@ -65,24 +67,24 @@ export function CxcClient({ slug, puedeVer, puedeCobrar, puedeVerBitacora = fals
       </select></label>
     {error && <p role="alert" className="text-sm text-red-500">{error}</p>}
     {entidadId && puedeVer && <>
-      <div className="flex gap-2">
-        <button type="button" className={boton} aria-pressed={vista === "documentos"} onClick={() => setVista("documentos")}>Documentos</button>
-        <button type="button" className={boton} aria-pressed={vista === "antiguedad"} onClick={() => setVista("antiguedad")}>Antigüedad</button>
-        {anticiposLab && <button type="button" className={boton} aria-pressed={vista === "cartera-unificada"} onClick={() => setVista("cartera-unificada")}>Cartera unificada</button>}
-        {anticiposLab && <a className={boton} href={`/e/${encodeURIComponent(slug)}/contabilidad/monedas`}>Simular diferencia cambiaria</a>}
-        {anticiposLab && <button type="button" className={boton} aria-pressed={vista === "limites"} onClick={() => setVista("limites")}>Límites de crédito</button>}
-        {anticiposLab && <button type="button" className={boton} aria-pressed={vista === "condiciones"} onClick={() => setVista("condiciones")}>Condiciones</button>}
-        {anticiposLab && <button type="button" className={boton} aria-pressed={vista === "cuotas"} onClick={() => setVista("cuotas")}>Planes de cuotas</button>}
-        {anticiposLab && <button type="button" className={boton} aria-pressed={vista === "compensaciones"} onClick={() => setVista("compensaciones")}>Compensaciones</button>}
-        {anticiposLab && <button type="button" className={boton} aria-pressed={vista === "notas"} onClick={() => setVista("notas")}>Notas de cartera</button>}
-        {anticiposLab && <button type="button" className={boton} aria-pressed={vista === "devoluciones"} onClick={() => setVista("devoluciones")}>Devoluciones</button>}
-        {anticiposLab && <button type="button" className={boton} aria-pressed={vista === "migrados"} onClick={() => setVista("migrados")}>Documentos migrados</button>}
-        {anticiposLab && <button type="button" className={boton} aria-pressed={vista === "estado"} onClick={() => setVista("estado")}>Estado de cuenta</button>}
-        <button type="button" className={boton} aria-pressed={vista === "cobros"} onClick={() => setVista("cobros")}>Cobros</button>
-        <button type="button" className={boton} aria-pressed={vista === "aplicados"} onClick={() => setVista("aplicados")}>Cobros a varias facturas</button>
-        {anticiposLab && <button type="button" className={boton} aria-pressed={vista === "anticipos"} onClick={() => setVista("anticipos")}>Anticipos sintéticos</button>}
-        {puedeVerBitacora && <button type="button" className={boton} aria-pressed={vista === "bitacora"} onClick={() => setVista("bitacora")}>Bitácora</button>}
-        <button type="button" className={boton} aria-pressed={vista === "legado"} onClick={() => setVista("legado")}>Registros manuales (legado)</button>
+      <div className="space-y-2" role="toolbar" aria-label="Vistas de Cuentas por cobrar">
+        <GrupoBotones titulo="Cartera">
+          {vb("documentos", "Documentos")}{vb("antiguedad", "Antigüedad")}
+          {anticiposLab && vb("cartera-unificada", "Cartera unificada")}
+          {anticiposLab && vb("limites", "Límites de crédito")}{anticiposLab && vb("condiciones", "Condiciones")}{anticiposLab && vb("cuotas", "Planes de cuotas")}
+          {anticiposLab && vb("estado", "Estado de cuenta")}
+        </GrupoBotones>
+        <GrupoBotones titulo="Cobros">
+          {vb("cobros", "Cobros")}{vb("aplicados", "Cobros a varias facturas")}
+          {anticiposLab && vb("anticipos", "Anticipos sintéticos")}{anticiposLab && vb("compensaciones", "Compensaciones")}
+        </GrupoBotones>
+        {anticiposLab && <GrupoBotones titulo="Notas y devoluciones">
+          {vb("notas", "Notas de cartera")}{vb("devoluciones", "Devoluciones")}{vb("migrados", "Documentos migrados")}
+          <a className={boton} href={`/e/${encodeURIComponent(slug)}/contabilidad/monedas`}>Simular diferencia cambiaria</a>
+        </GrupoBotones>}
+        <GrupoBotones titulo="Control">
+          {puedeVerBitacora && vb("bitacora", "Bitácora")}{vb("legado", "Registros manuales (legado)")}
+        </GrupoBotones>
       </div>
       {vista === "documentos" && <Documentos key={`d${entidadId}`} slug={slug} entidadId={entidadId} puedeCobrar={puedeCobrar} />}
       {vista === "antiguedad" && <CxcAntiguedad key={`g${entidadId}`} slug={slug} entidadId={entidadId} />}

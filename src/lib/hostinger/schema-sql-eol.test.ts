@@ -1,7 +1,6 @@
 /** MIL-ACEL-UAT-01 P2-11 — el analizador de schema.sql debe dar el MISMO resultado con LF y con CRLF (Windows + autocrlf). */
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
-// @ts-expect-error módulo .mjs de scripts
 import { bloquesSchema, normalizarEol, tablaSchema } from "../../../scripts/ci/lib/leer-sql.mjs";
 
 const lf = normalizarEol(readFileSync("sql/schema.sql", "utf8")), crlf = lf.replace(/\n/g, "\r\n");

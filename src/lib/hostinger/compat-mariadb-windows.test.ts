@@ -1,7 +1,6 @@
 /** MIL-ACEL-UAT-01 P2-12 — GSSAPI vs mysql2 y PUBLIC sobre `test` en MariaDB 11.8.9: solo diagnóstico, sin tocar permisos. */
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
-// @ts-expect-error módulo .mjs de scripts
 import { clasificarPluginAutenticacion, detectarPublicSobreTest } from "../../../scripts/ci/lib/diagnostico-mariadb.mjs";
 
 describe("plugin de autenticación frente a mysql2", () => {

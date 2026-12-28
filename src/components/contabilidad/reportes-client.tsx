@@ -1,5 +1,6 @@
 "use client";
 
+import { clasePestana } from "./pestanas-agrupadas";
 import { useEffect, useState } from "react";
 import {SelectorPeriodoReporte,ResumenPeriodoReporte,type OpcionPeriodo} from "./reporte-periodo";
 import type {PeriodoReporte} from "@/lib/contabilidad/reportes/periodo";
@@ -87,7 +88,7 @@ function ReportesLibro({ slug, puedeDiario, puedeMayor, puedeBalance }: { slug: 
   }, [clave]);
 
   const cambiar = (k: keyof typeof f) => (e: { target: { value: string } }) => { setF({ ...f, [k]: e.target.value }); setPage(1); };
-  const pestana = (v: Vista, texto: string, permitido: boolean) => permitido && <button type="button" className={boton} aria-pressed={vista === v} onClick={() => { setVista(v); setPage(1); }}>{texto}</button>;
+  const pestana = (v: Vista, texto: string, permitido: boolean) => permitido && <button type="button" className={clasePestana(vista === v)} aria-pressed={vista === v} aria-current={vista === v ? "true" : undefined} data-activa={vista === v ? "si" : "no"} onClick={() => { setVista(v); setPage(1); }}>{texto}</button>;
   const actual = resultado?.clave === clave && clave ? resultado : null;
   const d = (actual?.datos ?? null) as (DiarioApi & MayorApi & BalanceApi & {periodoSeleccionado?:PeriodoReporte|null}) | null;
   const error = errorOpciones || actual?.error || "";
