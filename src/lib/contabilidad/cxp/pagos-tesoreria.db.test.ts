@@ -229,6 +229,21 @@ describe.skipIf(!habilitado)("Operaciones → Contabilidad / MariaDB desechable"
     expect(await q("SELECT 1 FROM cont_eventos WHERE reverso_de_id IS NOT NULL LIMIT 1")).toHaveLength(1);
   });
 
+  // B07 P0: un desembolso a un PROVEEDOR sin obligación/factura vinculada NO se reclasifica ni se aplica a ninguna factura: reduce el Mayor de Proveedores
+  // (clasificación acreditada del evento genérico) y deja el auxiliar intacto, de modo que queda como partida conciliatoria explícita. Un beneficiario OTRO se rechaza sin efectos.
+  it("B07: desembolso a proveedor SIN obligación vinculada: no toca el auxiliar ni se aplica solo; beneficiario OTRO rechazado sin efectos", async () => {
+    const sub0 = await saldoSub(), may0 = await saldoMayor("2101"), pagos0 = await conteo("cxp_pagos"), apl0 = await conteo("cxp_pago_aplicaciones");
+    const d = await emitido("40.00");
+    expect(await saldoMayor("2101")).toBe(may0 - 40);                 // Dr Proveedores (clasificación acreditada)
+    expect(await saldoSub()).toBe(sub0);                              // el auxiliar no se mueve: no hay factura
+    expect(await conteo("cxp_pagos")).toBe(pagos0); expect(await conteo("cxp_pago_aplicaciones")).toBe(apl0);   // nada se aplica por omisión
+    expect(Number((await q("SELECT COALESCE(SUM(d.debe),0) s FROM cont_asiento_detalle d JOIN cont_asientos a ON a.id=d.asiento_id WHERE a.entidad_id=10 AND d.cuenta_id=?", [await cc(A, "2101")]))[0].s)).toBeGreaterThanOrEqual(40);
+    const antes = await huella();
+    await rechaza(emitido("15.00", { beneficiarioTipo: "OTRO", beneficiarioRef: null, beneficiarioNombre: "Tercero sin clasificar" }), /DESEMBOLSO_SIN_CLASIFICACION_CONTABLE/);
+    expect(await huella()).toEqual(antes);                            // la transacción de emisión completa se revirtió
+    expect(d.id).toBeGreaterThan(0);
+  });
+
   it("MIL-ACEL-19 A: desembolsos de origen CxC y pagos vinculados de CxP en el MISMO esquema: ninguno altera al otro y la reversa de CxP no se omite", async () => {
     await state.pool!.query(readFileSync("src/lib/tesoreria/sql/tes-t8-desembolsos-origen-laboratorio.sql", "utf8"));
     await state.pool!.query("CREATE TABLE arnes_cxc_devolucion (id INT PRIMARY KEY, estado VARCHAR(12) NOT NULL) ENGINE=InnoDB");   // ARNÉS: no es el esquema de CxC (Codex)
