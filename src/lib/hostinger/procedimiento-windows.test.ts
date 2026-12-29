@@ -68,7 +68,6 @@ describe("laboratorio.ps1: base predeterminada test", () => {
 
 describe("huella de esquema: finales de línea", () => {
   it("CRLF y LF dan la misma firma (checkout de Windows vs respaldo restaurado)", async () => {
-    // @ts-expect-error módulo .mjs sin tipos
     const { inventarioEsquema } = await import("../../../scripts/hostinger/huella-esquema.mjs");
     const mk = (cuerpo: string) => async (sql: string) => (sql.includes("information_schema.TRIGGERS") ? [{ t: "trg", o: "tab", ev: "INSERT", ti: "BEFORE", ori: "ROW", st: cuerpo }] : []);
     const a = await inventarioEsquema(mk("BEGIN\r\n SET @a=1;\r\nEND"), "x"), b = await inventarioEsquema(mk("BEGIN\n SET @a=1;\nEND"), "x"), c = await inventarioEsquema(mk("BEGIN\n SET @a=2;\nEND"), "x");
