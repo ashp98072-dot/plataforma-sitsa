@@ -7488,4 +7488,110 @@ describe.skipIf(!habilitado)("MIL-CONSOL-01 E: recorridos de negocio sobre el es
     }
     const final = await controlesConsistencia(b.pool, act); expect(final.ok && final.hallazgos.filter(h => h.severidad === "ERROR")).toEqual([]);
   }, 120000);
+
+  it("NOVALVION 2027 P3: simulación empresarial SINTÉTICA multi-cliente/multi-viaje — programación REAL → cierre → reportes → facturas → cobros total/parcial/revertido → conciliación, con controles de consistencia, duplicidad y concurrencia", async () => {
+    const TODOS = ["ver_reportes", "ver_tarifas", "gestionar_borradores", "enviar_revision", "revisar_reportes", "aprobar_reportes", "anular_aprobados", "autorizar_ajustes", "configurar_politica", "facturar_reportes"];
+    const fx = fixtures(b.pool, "real");
+    const actRep = { usuarioId: 91, empresaId: 1, entidadIds: [10], fiscal: adaptadorMileniumLab };
+    const actAprob = (u: number): ActorAprob => ({ usuarioId: u, empresaId: 1, entidadIds: [10], fiscal: adaptadorMileniumLab, permisos: new Set(TODOS) });
+    const actFact = { empresaId: 1, usuarioId: 91, usuario: "u91" };
+    const perfil = (await b.pool.query<ResultSetHeader>("INSERT INTO tms_cotizacion_costeo_perfiles(empresa_id,codigo,nombre,activo,dias_operacion_mes,vida_util_aceite_km,vida_util_llantas_km,rendimiento_km_galon) VALUES (1,'CAM-P3','Camión sintético P3',1,26,10000,40000,8)"))[0].insertId;
+    const okR = <T extends { ok: boolean }>(r: T) => { expect(r.ok, JSON.stringify(r)).toBe(true); return r; };
+    type Cli = { tms: number; com: number; planes: number[]; rep: number; total: number; factura?: number };
+    const tiempos: Record<string, number> = {}; const t0 = performance.now(); let marca = t0;
+    const lap = (k: string) => { const n = performance.now(); tiempos[k] = Math.round((tiempos[k] ?? 0) + n - marca); marca = n; };
+
+    const montar = async (i: number, viajes: number, precio: number): Promise<Cli> => {
+      const tms = await fx.clienteTms(1), com = await fx.clienteComercial(1, tms);
+      await b.pool.query("INSERT INTO tms_cliente_entidad_fiscal(empresa_id,cliente_id,entidad_id,vigente) VALUES (1,?,10,1)", [tms]);
+      await b.pool.query("UPDATE clientes SET nit=?, razon_social=?, direccion='Zona 1' WHERE id=?", [`NIT-P3-${i}`, `Cliente P3 ${i}, S.A.`, com]);
+      const ruta = (await b.pool.query<ResultSetHeader>("INSERT INTO tms_cliente_rutas(empresa_id,cliente_id,codigo,nombre,activo) VALUES (1,?,?,?,1)", [tms, `RUTA-P3-${i}`, `Ruta P3 ${i}`]))[0].insertId;
+      const PL = await fx.plantilla(1, tms); await fx.plantillaEntidad(1, PL, 10); await b.pool.query("UPDATE rep_plantillas SET estado='VIGENTE', iva_tratamiento='INCLUIDO' WHERE id=?", [PL]);
+      okR(await crearTarifa(b.pool, actRep, { clienteId: tms, rutaId: ruta, tamano: "", modo: "FIJA", monto: precio.toFixed(2), moneda: "GTQ", vigenteDesde: "2026-01-01", motivo: "alta sintética P3", clave: clave("t3") }));
+      lap("alta cliente/ruta/plantilla/tarifa");
+      const planes: number[] = [];
+      for (let k = 0; k < viajes; k++) {
+        const r = await crearViajeProgramacion(new Request("http://x/api/empresas/e1/tms/planes", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ fechaPlan: `2026-12-1${4 + k}`, horaCarga: `${String(6 + i).padStart(2, "0")}:00`, clienteId: tms, rutaId: ruta, rutaCodigo: `RUTA-P3-${i}`, tipoViaje: "Tercerizado", pilotoExternoNombre: `Piloto P3-${i}-${k}`, transportistaExterno: "Transportes Sintéticos", vehiculoSolicitadoPerfilId: perfil, tarifaComercial: precio }) }), { params: Promise.resolve({ slug: "e1" }) });
+        const j = await r.json() as { id?: number; plan?: { id: number } }; expect(r.status, JSON.stringify(j)).toBeLessThan(300); planes.push(Number(j.id ?? j.plan?.id));
+      }
+      lap("programación (POST /tms/planes)");
+      for (const plan of planes) {
+        await confirmarReporteRecibido({ empresaId: 1, usuarioId: 91, usuario: "u91" }, { planId: plan });
+        expect((await cerrarViajeManual({ empresaId: 1, planId: plan, usuario: "u91", motivo: "Viaje concluido (simulación P3)" })).ok).toBe(true);
+        await asignarEntidadFiscalViaje({ empresaId: 1, usuarioId: 91, planId: plan, entidadId: 10, motivo: "Clasificación sintética P3" });
+      }
+      lap("cierre y atribución fiscal");
+      const cr = okR(await crearBorrador(b.pool, actRep, { clienteId: tms, entidadId: 10, periodoDesde: "2026-12-14", periodoHasta: "2026-12-18", planIds: planes, clave: clave("b3") }));
+      const rep = (cr as { reporte: { reporteId: number; lineas: number } }).reporte; expect(rep.lineas).toBe(viajes);
+      const version = async () => Number((await q("SELECT version_fila v FROM rep_reportes WHERE id=?", [rep.reporteId]))[0].v);
+      okR(await calcularReporte(b.pool, actRep, rep.reporteId, { clave: clave("c3"), versionEsperada: await version() }));
+      for (const l of await q("SELECT id FROM rep_reporte_lineas WHERE reporte_id=? AND vigente=1 ORDER BY id", [rep.reporteId]))
+        okR(await corregirLinea(b.pool, { ...actRep, permisos: new Set(TODOS) } as never, rep.reporteId, Number(l.id), { tipo: "CONFIRMAR_MONEDA", valor: "GTQ", motivo: "Moneda del servicio confirmada (GTQ)", clave: clave("m3"), versionEsperada: await version() }));
+      okR(await calcularReporte(b.pool, actRep, rep.reporteId, { clave: clave("c4"), versionEsperada: await version() }));
+      const total = Number((await q("SELECT SUM(monto_final) t FROM rep_reporte_lineas WHERE reporte_id=? AND vigente=1", [rep.reporteId]))[0].t); expect(total).toBe(precio * viajes);
+      okR(await operarReporte(b.pool, actAprob(91), adaptadorMileniumLab, rep.reporteId, "ENVIAR", { clave: clave("o3"), versionEsperada: await version() }));
+      const ids: number[] = [];
+      for (const l of await q("SELECT id FROM rep_reporte_lineas WHERE reporte_id=? AND vigente=1 ORDER BY id", [rep.reporteId])) {
+        const h = await historialEconomico(b.pool, { ...actRep, permisos: new Set(TODOS) } as never, rep.reporteId, Number(l.id)); expect(h.ok, JSON.stringify(h)).toBe(true);
+        for (const ev of (h as unknown as { eventos: { id: number; origen: string }[] }).eventos) if (ev.origen === "AJUSTE") ids.push(Number(ev.id));
+      }
+      expect(ids.length).toBeGreaterThan(0);
+      okR(await autorizarAjustes(b.pool, actAprob(92), adaptadorMileniumLab, rep.reporteId, { historialIds: ids, motivo: "Moneda GTQ confirmada por el revisor" }));
+      okR(await operarReporte(b.pool, actAprob(92), adaptadorMileniumLab, rep.reporteId, "APROBAR", { clave: clave("o4"), versionEsperada: await version() }));
+      lap("reporte: cálculo → revisión → aprobación");
+      return { tms, com, planes, rep: rep.reporteId, total };
+    };
+    const emitir = async (c: Cli) => {
+      const g = await generarBorradorDesdeReporte(actFact, c.rep, { fiscal: adaptadorMileniumLab, actorAprob: actAprob(92), fechaEmision: "2026-12-15", condicionPago: "CREDITO" as const });
+      expect(g, JSON.stringify(g)).toMatchObject({ estado: "CREADA", lineas: c.planes.length }); c.factura = (g as { facturaId: number }).facturaId;
+      const cert = await fel().solicitarCertificacion(actFact, { facturaId: c.factura, claveSolicitud: `clave-${c.factura}-${Math.random().toString(16).slice(2)}`.padEnd(24, "0") }); expect(JSON.stringify(cert)).toMatch(/CERTIFICADO/);
+      const em = await emitirFactura(actorCobro, c.factura, { numeroFactura: `F-P3-${++nFac}` }); expect(em.ok, JSON.stringify(em)).toBe(true);
+      lap("factura desde reporte → certificación simulada → emisión");
+    };
+    const cobrar = async (c: Cli, monto: number, ref: string) => {
+      const r = await registrarCobro(actorCobro, 10, { clienteId: c.com, fechaCobro: "2026-12-16", referencia: ref, claveIdempotencia: `p3-${ref}-0000001`, cuentaBancariaId: banco, aplicaciones: [{ facturaId: c.factura!, monto: monto.toFixed(2) }] });
+      lap("cobro"); return r;
+    };
+
+    const saldo0 = await saldo(A, "1201"), asientos0 = await conteo("cont_asientos", "entidad_id=10");
+    const C = [await montar(1, 3, 500), await montar(2, 2, 750), await montar(3, 2, 900), await montar(4, 2, 1200)];
+    // X4: reporte aprobado SIN facturar aún; las demás se facturan. Cuatro generaciones simultáneas del mismo reporte ⇒ una sola factura.
+    const sim = await Promise.all([1, 2, 3, 4].map(() => generarBorradorDesdeReporte(actFact, C[3].rep, { fiscal: adaptadorMileniumLab, actorAprob: actAprob(92), fechaEmision: "2026-12-15", condicionPago: "CREDITO" as const })));
+    expect(new Set(sim.map(r => (r as { facturaId: number }).facturaId)).size, "una sola factura por reporte").toBe(1); expect(sim.filter(r => (r as { estado: string }).estado === "CREADA")).toHaveLength(1);
+    C[3].factura = (sim[0] as { facturaId: number }).facturaId;
+    for (const c of C.slice(0, 3)) await emitir(c);
+    expect(await saldo(A, "1201")).toBe(saldo0 + 1500 + 1500 + 1800);
+    // Cobros: X1 total + conciliación, X2 parcial (50 %), X3 total + conciliación → desconciliación → reversión
+    const k1 = await cobrar(C[0], 1500, "DEP-P3-X1"), k2 = await cobrar(C[1], 750, "DEP-P3-X2"), k3 = await cobrar(C[2], 1800, "DEP-P3-X3");
+    const concil = async (ref: string, monto: number) => { const ex = await importarExtracto(A, U, { cuentaBancariaId: banco, saldoInicial: "0.00", saldoFinal: monto.toFixed(2), csv: `fecha,descripcion,referencia,monto\n2026-12-16,Depósito ${ref},${ref},${monto.toFixed(2)}` }); expect((await conciliarIngresosAutomatico(A, U, ex.id)).conciliadas, ref).toBe(1); lap("extracto y conciliación"); };
+    await concil("DEP-P3-X1", 1500); await concil("DEP-P3-X3", 1800);
+    expect(await saldo(A, "1201")).toBe(saldo0 + 750);
+    const ing3 = Number((await q("SELECT id FROM tes_ingresos_lab WHERE empresa_id=1 AND entidad_id=10 AND origen_tipo='CXC_COBRO' AND origen_id=?", [k3.cobro.id]))[0].id);
+    await deshacerConciliacionIngreso(A, U, (await historialConciliacionesIngreso(A, { ingresoId: ing3 }))[0].id, { motivo: "Desconciliación sintética P3" });
+    await anularCobro(actorCobro, 10, Number(k3.cobro.id), "Reversión sintética P3");
+    expect(await saldo(A, "1201")).toBe(saldo0 + 1800 + 750);   // X3 vuelve a deber su total; X1 saldada; X2 debe 750
+    lap("reverso de cobro");
+
+    // Integridad global
+    expect(await conteo("fact_cobros", `id IN (${[k1, k2, k3].map(k => Number(k.cobro.id)).join(",")}) AND estado='ANULADO'`)).toBe(1);
+    const dupViaje = await q("SELECT fv.plan_id, COUNT(*) n FROM fact_factura_viajes fv JOIN fact_facturas f ON f.id = fv.factura_id WHERE f.empresa_id = 1 AND f.estado_admin <> 'Anulada' AND fv.plan_id IN (" + C.flatMap(c => c.planes).join(",") + ") GROUP BY fv.plan_id HAVING COUNT(*) > 1");
+    expect(dupViaje, "ningún viaje en más de una factura vigente").toEqual([]);
+    expect(await conteo("rep_linea_facturas", "vigente=1 AND reporte_id IN (" + C.map(c => c.rep).join(",") + ")")).toBe(C.reduce((n, c) => n + c.planes.length, 0));
+    expect(Number((await q("SELECT ROUND(COALESCE(SUM(debe),0)-COALESCE(SUM(haber),0),2) d FROM cont_asiento_detalle WHERE empresa_id=1 AND entidad_id=10"))[0].d)).toBe(0);
+    expect(await conteo("cont_eventos", "empresa_id=1 AND entidad_id=10 AND asiento_id IS NULL")).toBe(0);
+    expect(await conteo("cont_asientos", "entidad_id=10")).toBeGreaterThan(asientos0);
+    expect((await diferenciaCarteraMayor(1, CA)).residuoNoExplicado).toBe("0.00");
+    // Controles y trazabilidad sobre TODA la simulación
+    const act = { usuarioId: 91, empresaId: 1, entidadIds: [10] };
+    const ctl = await controlesConsistencia(b.pool, act); expect(ctl.ok).toBe(true);
+    expect(ctl.ok && ctl.hallazgos.filter(h => h.severidad === "ERROR"), "sin errores de consistencia").toEqual([]);
+    const esperado = [[C[0], "1500.00"], [C[1], "750.00"], [C[2], "0.00"], [C[3], "0.00"]] as const;
+    for (const [c, cobrado] of esperado) for (const plan of c.planes) {
+      const t = await trazabilidadServicio(b.pool, act, plan); expect(t.ok, JSON.stringify(t)).toBe(true); if (!t.ok) continue;
+      expect(t.reportesVigentes).toBe(1); expect(t.facturasVigentes).toBe(1); expect(t.cobradoVigente, `cobrado del viaje ${plan}`).toBe(cobrado);
+      expect(t.pasos.map(p => p.etapa)).toEqual(expect.arrayContaining(["VIAJE", "LINEA_REPORTE", "FACTURA"]));
+    }
+    expect((await trazabilidadServicio(b.pool, { ...act, empresaId: 2 }, C[0].planes[0]))).toMatchObject({ ok: false, codigo: "NO_ENCONTRADO" });
+    console.log("SIM_P3_JSON:" + JSON.stringify({ advertencia: "Simulación SINTÉTICA; no es capacidad de producción", clientes: C.length, viajes: C.reduce((n, c) => n + c.planes.length, 0), reportes: C.length, facturas: C.length, cobros: 3, reversos: 1, conciliaciones: 2, total_ms: Math.round(performance.now() - t0), por_etapa_ms: tiempos }));
+  }, 280000);
 });
