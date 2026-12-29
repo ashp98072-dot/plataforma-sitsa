@@ -2947,6 +2947,9 @@ try {
   // (El cierre de viaje, la incorporación a reportes y la prevención de duplicados se verifican con los servicios reales en la prueba de BD y, en navegador, con la cadena f8 de REP-SEM.)
   if (G('operaciones')) {
     const P6 = '/api/empresas/qa/tms/planes';
+    // Permiso EXPLÍCITO de Programación (crear/editar) solo para u91; u94 queda SIN permiso (negativo por perfil).
+    await root.query("INSERT INTO usuario_modulo (usuario_id, empresa_id, modulo, puede_ver, puede_crear, puede_editar, puede_eliminar) SELECT 91, NULL, 'programacion', 1, 1, 1, 0 FROM DUAL WHERE NOT EXISTS (SELECT 1 FROM usuario_modulo WHERE usuario_id=91 AND modulo='programacion')");
+    await root.query("DELETE FROM usuario_modulo WHERE usuario_id=94 AND modulo='programacion'");
     const cliNom = 'Cliente B06 Operaciones';
     const [{ insertId: cli6 }] = await root.query('INSERT INTO tms_clientes (empresa_id, nombre) VALUES (1, ?)', [cliNom]);
     const [{ insertId: rt6 }] = await root.query("INSERT INTO tms_cliente_rutas(empresa_id,cliente_id,codigo,nombre,activo) VALUES (1,?,'RUTA-B06','Ruta B06',1)", [cli6]);
@@ -2960,6 +2963,8 @@ try {
     check('B06 operaciones: un usuario de OTRA empresa no puede programar viajes en QA y no deja registro', [401, 403, 404].includes(ajena.status) && (await total6()) === n0, { st: ajena.status });
     const sinSesion = await (await browser.newContext()).request.fetch(`${BASE}${P6}`, { method: 'POST', data: base6({ fechaPlan: '2027-02-01', horaCarga: '08:00', regresoEstimado: '2027-02-01T12:00' }), failOnStatusCode: false });
     check('B06 operaciones: sin sesión no se programa nada', [401, 403].includes(sinSesion.status()) && (await total6()) === n0, { st: sinSesion.status() });
+    const sinPermiso = await http(ctx94, 'POST', P6, base6({ fechaPlan: '2027-02-01', horaCarga: '08:00', regresoEstimado: '2027-02-01T12:00' }));
+    check('B06 operaciones: un perfil de la misma empresa SIN permiso de Programación no crea viajes (403) y no deja registro', sinPermiso.status === 403 && (await total6()) === n0, { st: sinPermiso.status, j: sinPermiso.json });
     const a6 = await http(ctxA, 'POST', P6, base6({ fechaPlan: '2027-02-01', horaCarga: '08:00', regresoEstimado: '2027-02-01T12:00' }));
     check('B06 operaciones: viaje propio con unidad y piloto se programa', a6.status < 300 && idDe(a6) > 0, { st: a6.status, j: a6.json });
     const n1 = await total6();
