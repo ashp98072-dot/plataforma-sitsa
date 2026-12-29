@@ -377,6 +377,25 @@ jobs:
           ! node scripts/hostinger/sembrar-homologacion.mjs   # segunda carga bloqueada
           mkdir -p "$RUNNER_TEMP/latido2"
           node scripts/hostinger/verificador-hom.mjs --env="$HOM_SECRETOS/hom-verificador.env" --latido="$RUNNER_TEMP/latido2" --artefacto="$ART" --una-vez
+      - name: Complemento financiero sintético (UAT-04) POST-SELLO en MariaDB 11.8.9 — ensayo, carga, idempotencia, conflicto y latido
+        run: |
+          export HOM_LATIDO_RUTA="$RUNNER_TEMP/latido/latido.json"
+          Q() { mariadb --no-defaults -h127.0.0.1 -P3418 -uroot -N -e "$1"; }
+          PREV="$(Q "SELECT CONCAT((SELECT COUNT(*) FROM hom_sintetico.usuarios),'|',(SELECT COUNT(*) FROM hom_sintetico.cont_asientos),'|',(SELECT COUNT(*) FROM hom_sintetico.cont_eventos))")"
+          node scripts/hostinger/sembrar-complemento-financiero.mjs --ensayo
+          test "$(Q "SELECT COUNT(*) FROM hom_sintetico.cont_reglas")" = 0
+          node scripts/hostinger/sembrar-complemento-financiero.mjs      # exit 0 = carga confirmada Y latido posterior válido
+          test "$(Q "SELECT COUNT(*) FROM hom_sintetico.cont_reglas WHERE estado='SINTETICA'")" = 6
+          test "$(Q "SELECT COUNT(*) FROM hom_sintetico.cont_cuentas_rol WHERE rol IN ('PROVEEDORES','BANCOS','TRANSITO_BANCARIO')")" = 9
+          test "$PREV" = "$(Q "SELECT CONCAT((SELECT COUNT(*) FROM hom_sintetico.usuarios),'|',(SELECT COUNT(*) FROM hom_sintetico.cont_asientos),'|',(SELECT COUNT(*) FROM hom_sintetico.cont_eventos))")"
+          node scripts/hostinger/sembrar-complemento-financiero.mjs | tee "$RUNNER_TEMP/comp2.out"      # idempotente
+          grep -q "0 elemento(s) nuevo(s)" "$RUNNER_TEMP/comp2.out"
+          test "$(Q "SELECT COUNT(*) FROM hom_sintetico.cont_reglas")" = 6
+          # conflicto: un rol apuntado a otra cuenta bloquea y no escribe
+          Q "UPDATE hom_sintetico.cont_cuentas_rol SET cuenta_id=(SELECT id FROM hom_sintetico.cont_cuentas WHERE empresa_id=1 AND entidad_id=10 AND codigo='5101') WHERE empresa_id=1 AND entidad_id=10 AND rol='PROVEEDORES'"
+          ! node scripts/hostinger/sembrar-complemento-financiero.mjs > "$RUNNER_TEMP/comp3.out" 2>&1
+          grep -q "CONFLICTO" "$RUNNER_TEMP/comp3.out"
+          node scripts/hostinger/verificador-hom.mjs --env="$HOM_SECRETOS/hom-verificador.env" --latido="$RUNNER_TEMP/latido2" --artefacto="hom-$(printf 'b%.0s' $(seq 64))" --una-vez
           pkill -f verificador-hom.mjs || true
       - name: Reinstalar sobre una base poblada y re-sellar se RECHAZAN
         run: |

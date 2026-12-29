@@ -1,6 +1,10 @@
 // NOVALVION — Cargador sintético de homologación contra MariaDB REAL (instancia nueva y aislada, esquema consolidado completo, base «sellada» simulada con la misma marca).
 // Solo con HOM_CARGA_E2E=SI y HOM_CARGA_PUERTO=<puerto de una instancia VACÍA>. Nunca toca una base existente: exige que `hom_sintetico` no exista.
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import type { Pool, RowDataPacket } from "mysql2/promise";
+
+const estado = vi.hoisted(() => ({ pool: null as Pool | null }));
+vi.mock("@/lib/db", () => ({ getPool: () => estado.pool, query: async (s: string, p: never[] = []) => (await estado.pool!.query(s, p))[0], execute: async (s: string, p: never[] = []) => (await estado.pool!.execute(s, p))[0] }));
 import crypto from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
@@ -10,6 +14,10 @@ import { instalarConsolidado } from "../../../scripts/ci/integracion/instalador-
 import { huellaEsquema } from "../../../scripts/hostinger/huella-esquema.mjs";
 import { esperarLatido, clasificarLatido, codigoSalida, sembrar, cfgDeEntorno, leerLatido, evaluarIdentidad, Bloqueo } from "../../../scripts/hostinger/sembrar-homologacion.mjs";
 import { verifyPassword } from "@/lib/password";
+import { complementar, planificar, ENTIDADES_DEFECTO } from "../../../scripts/hostinger/sembrar-complemento-financiero.mjs";
+import { registrarAsiento } from "@/lib/contabilidad/asientos";
+import { guardarPolitica } from "@/lib/tesoreria/politica";
+import { type Desembolso, crearDesembolso, solicitarDesembolso, autorizarDesembolso, emitirTransferencia } from "@/lib/tesoreria/desembolsos";
 
 const activo = process.env.HOM_CARGA_E2E === "SI" && Boolean(process.env.HOM_CARGA_PUERTO);
 const PUERTO = Number(process.env.HOM_CARGA_PUERTO);
@@ -151,5 +159,95 @@ d("cargador de datos sintéticos de homologación (MariaDB real)", () => {
     expect(l).toBeNull(); expect(clasificarLatido(l).estado).toBe("PENDIENTE");
     expect(clasificarLatido({ ts: 1, ok: false }).estado).toBe("FALLIDA"); expect(clasificarLatido({ ts: 1, ok: true }).estado).toBe("CONFIRMADA");
     expect([codigoSalida("CONFIRMADA"), codigoSalida("NO_APLICA"), codigoSalida("FALLIDA"), codigoSalida("PENDIENTE"), codigoSalida("NO_CONFIGURADA"), codigoSalida("OMITIDA")]).toEqual([0, 0, 3, 4, 4, 4]);
+  });
+
+  // ───────────────────────── UAT-04: carga COMPLEMENTARIA financiera sobre la base ya poblada y sellada ─────────────────────────
+  describe("complemento financiero sintético (UAT-04)", () => {
+    const TA = { empresaId: 1, entidadId: 10 }, T91 = { id: 91 }, T92 = { id: 92 };
+    const cnt = async (t: string, w = "1=1") => Number(((await root.query(`SELECT COUNT(*) n FROM hom_sintetico.${t} WHERE ${w}`))[0] as RowDataPacket[])[0].n);
+    const foto = async () => ({ ev: await cnt("cont_eventos"), as: await cnt("cont_asientos"), det: await cnt("cont_asiento_detalle"), des: JSON.stringify((await root.query("SELECT id,estado,version FROM hom_sintetico.tes_desembolsos ORDER BY id"))[0]), te: await cnt("tes_eventos"), mov: await cnt("tes_movimientos_bancarios_lab").catch(() => -1) });
+    let desembolsoId = 0, versionAut = 0;
+    const cuentaId = async (cod: string) => Number(((await root.query("SELECT id FROM hom_sintetico.cont_cuentas WHERE empresa_id=1 AND entidad_id=10 AND codigo=?", [cod]))[0] as RowDataPacket[])[0].id);
+
+    it("estado previo que debe CONSERVARSE (como el de Walter): GTQ en Entidad A, política de Tesorería, dos asientos y un desembolso AUTORIZADO cuya emisión se rechaza por falta de regla, sin dejar rastro", async () => {
+      estado.pool = mysql.createPool({ host: "127.0.0.1", port: PUERTO, user: "root", password: "", database: "hom_sintetico", connectionLimit: 5 });
+      await root.query("INSERT INTO hom_sintetico.cont_monedas (empresa_id, entidad_id, codigo, nombre, decimales, activa, creado_por) VALUES (1,10,'GTQ','Quetzal',2,1,7090)");
+      await root.query("INSERT INTO hom_sintetico.cont_moneda_config (empresa_id, entidad_id, moneda_funcional, moneda_operativa, actualizado_por) VALUES (1,10,'GTQ','GTQ',7090)");
+      const amb = { entidadId: 10, usuarioId: 91, admin: false };
+      const a1 = await cuentaId("1101"), a2 = await cuentaId("5101");
+      await registrarAsiento(1, "u91", { numero: "UAT04-001", fecha: "2026-12-10", lineas: [{ cuentaId: a2, debe: 50, haber: 0 }, { cuentaId: a1, debe: 0, haber: 50 }] }, amb);
+      await registrarAsiento(1, "u91", { numero: "REV-UAT04-001", fecha: "2026-12-10", lineas: [{ cuentaId: a1, debe: 50, haber: 0 }, { cuentaId: a2, debe: 0, haber: 50 }] }, amb);
+      const banco = Number(((await root.query("SELECT id FROM hom_sintetico.cont_cuentas_bancarias WHERE empresa_id=1 AND entidad_id=10"))[0] as RowDataPacket[])[0].id);
+      await guardarPolitica(TA, T91, { voucherPrefijo: "UAT04", numeracionCheque: "AL_EMITIR", contabilizacion: "LABORATORIO" });
+      let dd: Desembolso = await crearDesembolso(TA, T91, { cuentaBancariaId: banco, instrumento: "TRANSFERENCIA", moneda: "GTQ", monto: "100.00", fechaDocumento: "2026-12-10", beneficiarioTipo: "PROVEEDOR", beneficiarioRef: 5, beneficiarioNombre: "Proveedor 5", concepto: "UAT-04", claveIdempotencia: "uat04-0000001" });
+      dd = await solicitarDesembolso(TA, T91, dd.id, { version: dd.version }); dd = await autorizarDesembolso(TA, T92, dd.id, { version: dd.version });
+      desembolsoId = dd.id; versionAut = dd.version; expect(dd.estado).toBe("AUTORIZADO");
+      const antes = await foto();
+      await expect(emitirTransferencia(TA, T91, desembolsoId, { version: versionAut, referenciaPago: "TRF-UAT04" })).rejects.toThrow(/regla|CONTAB/i);
+      expect(await foto()).toEqual(antes);                                  // emisión rechazada: sin eventos, asientos, movimientos ni cambios parciales
+      expect(await cnt("cont_asientos")).toBe(2);
+    });
+
+    it("ENSAYO: planifica y deshace; no cambia nada", async () => {
+      const f0 = await foto(), reglas0 = await cnt("cont_reglas"), roles0 = await cnt("cont_cuentas_rol");
+      const r = await complementar(cfg(), { ensayo: true, log });
+      expect(r.ensayo).toBe(true); expect(r.nuevos).toBeGreaterThan(0);
+      expect(await cnt("cont_reglas")).toBe(reglas0); expect(await cnt("cont_cuentas_rol")).toBe(roles0); expect(await foto()).toEqual(f0);
+    });
+
+    it("CONFLICTO: un rol ya configurado con OTRA cuenta bloquea todo, sin escribir en ninguna entidad", async () => {
+      await root.query("INSERT INTO hom_sintetico.cont_cuentas_rol (empresa_id, entidad_id, rol, cuenta_id) SELECT 1, 11, 'PROVEEDORES', id FROM hom_sintetico.cont_cuentas WHERE empresa_id=1 AND entidad_id=11 AND codigo='1101'");
+      const r0 = await cnt("cont_reglas"), ro0 = await cnt("cont_cuentas_rol");
+      await expect(complementar(cfg(), { log })).rejects.toThrow(/CONFLICTO[\s\S]*PROVEEDORES/);
+      expect(await cnt("cont_reglas")).toBe(r0); expect(await cnt("cont_cuentas_rol")).toBe(ro0); expect(await cnt("cont_moneda_config", "entidad_id=11")).toBe(0);
+      await root.query("DELETE FROM hom_sintetico.cont_cuentas_rol WHERE entidad_id=11 AND rol='PROVEEDORES'");     // solo el laboratorio de prueba lo retira (root)
+    });
+
+    it("carga real: configura y CONSERVA lo previo; el latido posterior es válido; esquema, marca y privilegios intactos; segunda ejecución sin cambios", async () => {
+      const antes = await huella(); const marca = JSON.stringify((await root.query("SELECT * FROM hom_control.hom_perfil_origen"))[0]);
+      const [priv0] = (await root.query("SHOW GRANTS FOR 'hom_app'@'127.0.0.1'")) as unknown as [Record<string, string>[]];
+      const usr0 = JSON.stringify((await root.query("SELECT id,username,password_hash,salt FROM hom_sintetico.usuarios ORDER BY id"))[0]);
+      const prev = { asientos: JSON.stringify((await root.query("SELECT numero,estado FROM hom_sintetico.cont_asientos ORDER BY id"))[0]), des: JSON.stringify((await root.query("SELECT id,estado,version FROM hom_sintetico.tes_desembolsos"))[0]), cfgA: JSON.stringify((await root.query("SELECT * FROM hom_sintetico.cont_moneda_config WHERE entidad_id=10"))[0]), pol: JSON.stringify((await root.query("SELECT * FROM hom_sintetico.tes_politica_entidad"))[0]) };
+      const latidoRuta = path.join(dirSecretos, "latido.json"), firmar = (ts: number) => { const cad = `v1|${"a".repeat(64)}|h|${ts}|1`; const k = crypto.createPrivateKey({ key: Buffer.from(claves.privada, "base64"), format: "der", type: "pkcs8" }); fs.writeFileSync(latidoRuta, JSON.stringify({ v: 1, artefacto_sha256: "a".repeat(64), huella: "h", ts, ok: true, firma: crypto.sign(null, Buffer.from(cad), k).toString("base64") })); };
+      firmar(Math.floor(Date.now() / 1000) - 60);
+      const lanzar = setTimeout(() => firmar(Math.floor(Date.now() / 1000) + 2), 1500);
+      const r = await complementar({ ...cfg(), latido: latidoRuta, pasoLatidoMs: 500 } as never, { log }); clearTimeout(lanzar);
+      expect(r.cargaConfirmada).toBe(true); expect(r.verificacion.estado).toBe("CONFIRMADA"); expect(codigoSalida(r.verificacion.estado)).toBe(0);
+      expect(await cnt("cont_cuentas_rol", "rol IN ('PROVEEDORES','BANCOS','TRANSITO_BANCARIO')")).toBe(9); expect(await cnt("cont_reglas", "estado='SINTETICA'")).toBe(6);
+      expect(await cnt("cont_moneda_config")).toBe(3); expect(await cnt("cont_monedas")).toBe(3);
+      // lo previo (configuración manual, asientos, desembolso, política) quedó EXACTAMENTE igual
+      expect(JSON.stringify((await root.query("SELECT numero,estado FROM hom_sintetico.cont_asientos ORDER BY id"))[0])).toBe(prev.asientos);
+      expect(JSON.stringify((await root.query("SELECT id,estado,version FROM hom_sintetico.tes_desembolsos"))[0])).toBe(prev.des);
+      expect(JSON.stringify((await root.query("SELECT * FROM hom_sintetico.cont_moneda_config WHERE entidad_id=10"))[0])).toBe(prev.cfgA);
+      expect(JSON.stringify((await root.query("SELECT * FROM hom_sintetico.tes_politica_entidad"))[0])).toBe(prev.pol);
+      expect(JSON.stringify((await root.query("SELECT id,username,password_hash,salt FROM hom_sintetico.usuarios ORDER BY id"))[0])).toBe(usr0);
+      expect(await huella()).toEqual(antes); expect(JSON.stringify((await root.query("SELECT * FROM hom_control.hom_perfil_origen"))[0])).toBe(marca);
+      const [priv1] = (await root.query("SHOW GRANTS FOR 'hom_app'@'127.0.0.1'")) as unknown as [Record<string, string>[]]; expect(priv1).toEqual(priv0);
+      // idempotencia: sin cambios, sin esperar latido
+      const r2 = await complementar(cfg(), { log }); expect(r2.nuevos).toBe(0); expect(r2.verificacion.estado).toBe("NO_APLICA");
+      expect(await cnt("cont_reglas", "estado='SINTETICA'")).toBe(6);
+    }, 60000);
+
+    it("TRAS el complemento, la emisión autorizada del desembolso #1 se contabiliza (Dr 2101 / Cr 1105) con los escritores reales y el voucher UAT04-000001 se conserva", async () => {
+      const e = await emitirTransferencia(TA, T91, desembolsoId, { version: versionAut, referenciaPago: "TRF-UAT04" });
+      expect(e.estado).not.toBe("AUTORIZADO");
+      expect(await cnt("cont_eventos", "tipo_evento='TES_DESEMBOLSO_EMITIDO'")).toBe(1);
+      const det = (await root.query("SELECT c.codigo, d.debe, d.haber FROM hom_sintetico.cont_asiento_detalle d JOIN hom_sintetico.cont_cuentas c ON c.id=d.cuenta_id JOIN hom_sintetico.cont_eventos ev ON ev.asiento_id=d.asiento_id WHERE ev.tipo_evento='TES_DESEMBOLSO_EMITIDO' ORDER BY d.id"))[0] as RowDataPacket[];
+      expect(det.map((x) => [x.codigo, Number(x.debe), Number(x.haber)])).toEqual([["2101", 100, 0], ["1105", 0, 100]]);
+      expect(JSON.stringify((await root.query("SELECT * FROM hom_sintetico.tes_desembolsos WHERE id=?", [desembolsoId]))[0])).toContain("UAT04");
+      await estado.pool?.end();
+    });
+
+    it("una regla vigente con OTRA definición también bloquea (nunca se versiona sobre ella) y no escribe nada", async () => {
+      const [[v]] = (await root.query("SELECT MAX(version) v FROM hom_sintetico.cont_reglas WHERE entidad_id=20 AND tipo_evento='TES_DESEMBOLSO_EMITIDO'")) as unknown as [[{ v: number }]];
+      await root.query("INSERT INTO hom_sintetico.cont_reglas (empresa_id, entidad_id, tipo_evento, version, estado, moneda, creado_por) VALUES (2,20,'TES_DESEMBOLSO_EMITIDO',?,'SINTETICA','GTQ',7090)", [Number(v.v) + 1]);
+      const id = Number(((await root.query("SELECT id FROM hom_sintetico.cont_reglas WHERE entidad_id=20 AND tipo_evento='TES_DESEMBOLSO_EMITIDO' ORDER BY version DESC LIMIT 1"))[0] as RowDataPacket[])[0].id);
+      await root.query("INSERT INTO hom_sintetico.cont_regla_lineas (empresa_id, entidad_id, regla_id, orden, rol, lado, concepto) VALUES (2,20,?,1,'BANCOS','DEBE','MONTO'),(2,20,?,2,'PROVEEDORES','HABER','MONTO')", [id, id]);
+      const r0 = await cnt("cont_reglas");
+      await expect(complementar(cfg(), { log })).rejects.toThrow(/CONFLICTO[\s\S]*TES_DESEMBOLSO_EMITIDO/);
+      expect(await cnt("cont_reglas")).toBe(r0);
+      // acotado a otras entidades, el complemento sigue funcionando (la entidad en conflicto no se toca)
+      const ok = await complementar(cfg(), { entidades: ENTIDADES_DEFECTO.filter(([, e]) => e !== 20), log }); expect(ok.nuevos).toBe(0);
+    });
   });
 });
