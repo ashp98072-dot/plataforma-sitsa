@@ -2,6 +2,8 @@
  Instalador reproducible de un NUEVO candidato de homologacion en Windows PowerShell 5.1. Orquesta, en orden y deteniendose ante cualquier falla:
    0 preflight previo (solo lectura) -> 1 worktree nuevo del SHA -> 2 npm ci -> 3 instancia MariaDB nueva (laboratorio.ps1) -> 4 instalador oficial (preflight, preparar, instalar).
  No usa la base ni el datadir de ningun laboratorio anterior; no ejecuta DROP/TRUNCATE; no toca main ni produccion.
+ -ConDatos (RECOMENDADO para una instalacion NUEVA): ademas siembra los datos sinteticos de aceptacion ANTES de sellar y deja la base sellada, endurecida y con el aislamiento probado (orden correcto).
+ Sin -ConDatos la base queda instalada y VACIA (hay que sembrar antes de sellar: sin datos el selector de empresas queda vacio).
  Uso: .\instalar-candidato.ps1 -Sha <sha> -Carpeta D:\hom\candidato -Datadir D:\hom\datos -Puerto 3417 -MariaDbBin "C:\Program Files\MariaDB 11.8\bin" -Secretos D:\hom\secretos [-SoloPreflight]
  Contrasena del administrador de la instancia NUEVA (root): por defecto vacia (instancia recien creada); si la cambia, defina $env:HOM_ADMIN_PASSWORD antes.
 #>
@@ -13,7 +15,8 @@ param(
   [Parameter(Mandatory = $true)][string]$MariaDbBin,
   [Parameter(Mandatory = $true)][string]$Secretos,
   [string]$Remoto = 'origin',
-  [switch]$SoloPreflight
+  [switch]$SoloPreflight,
+  [switch]$ConDatos
 )
 $ErrorActionPreference = 'Stop'
 function Paso([string]$t) { Write-Host ""; Write-Host ("=== " + $t + " ===") }
@@ -58,8 +61,35 @@ try {
     & node scripts/hostinger/homologacion-servidor.mjs $cmd
     Exigir ("homologacion-servidor.mjs " + $cmd)
   }
+
+  if ($ConDatos) {
+    Paso "5. Datos sinteticos de aceptacion (ANTES de sellar)"
+    # a) Empresas QA/QB, usuarios por rol, clientes, bancos, unidades, pilotos y una semana de viajes. Solo DML; las contrasenas se guardan en la carpeta de secretos (no se muestran).
+    & node scripts/hostinger/sembrar-homologacion.mjs --sin-latido
+    Exigir "sembrar-homologacion.mjs"
+    # b) Datos de Reportes Semanales (empresas LAB1/LAB2, usuarios lab.*): usa el sembrador oficial del perfil de homologacion (crea sus tablas sinteticas: por eso va antes de sellar).
+    $env:REP_ARNES_DESTRUCTIVO = 'SI'; $env:REP_DB_HOST = '127.0.0.1'; $env:REP_DB_PORT = [string]$Puerto; $env:REP_DB_USER = 'root'; $env:REP_DB_PASSWORD = $env:HOM_ADMIN_PASSWORD
+    $salidaRep = Join-Path $Secretos 'rep-lab'
+    & node scripts/ci/rep-sem/laboratorio-f2.mjs --accion=crear --perfil=homologacion ("--salida=" + $salidaRep)
+    Exigir "laboratorio-f2.mjs (Reportes Semanales)"
+
+    Paso "6. Artefacto, sellado, endurecimiento y aislamiento"
+    $zip = Join-Path $Carpeta 'dist-hostinger\homologacion-servidor.zip'
+    & node scripts/hostinger/pack-homologacion.mjs $zip
+    Exigir "pack-homologacion.mjs"
+    $artefacto = (Get-Content -LiteralPath ($zip + '.id') -Raw).Trim()
+    foreach ($cmd in @('sellar', 'endurecer', 'probar-aislamiento', 'usuarios')) {
+      if ($cmd -eq 'sellar') { & node scripts/hostinger/homologacion-servidor.mjs sellar --artefacto $artefacto } else { & node scripts/hostinger/homologacion-servidor.mjs $cmd }
+      Exigir ("homologacion-servidor.mjs " + $cmd)
+    }
+    Write-Host ""
+    Write-Host ("ARTEFACTO=" + $artefacto)
+    Write-Host ("Credenciales: " + (Join-Path $Secretos 'hom-usuarios-sinteticos.txt') + " y hom-usuarios.txt (carpeta de secretos; no se muestran).")
+    Write-Host ("Configuracion de Reportes Semanales (variables REP_SEM_LAB_*): " + (Join-Path $salidaRep 'laboratorio-f2.json'))
+  }
 } finally { Pop-Location }
 
 Write-Host ""
-Write-Host "INSTALACION COMPLETA. Siguientes pasos: sellar, endurecer y probar-aislamiento (ver PROCEDIMIENTO-NUEVO-CANDIDATO.md), luego la guia de aceptacion."
+if ($ConDatos) { Write-Host "INSTALACION COMPLETA CON DATOS: base sembrada, sellada y endurecida. Siguiente: construir y arrancar la aplicacion con ese artefacto y seguir la guia de aceptacion." }
+else { Write-Host "INSTALACION COMPLETA (SIN DATOS). Siguientes pasos: sembrar, sellar, endurecer y probar-aislamiento (o repita con -ConDatos en una instalacion nueva)." }
 exit 0

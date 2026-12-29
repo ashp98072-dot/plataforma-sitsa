@@ -192,3 +192,16 @@ export function verificarZip(zipPath, opciones = {}) {
     return verificarArbol(tmp, opciones);
   } finally { rmSync(tmp, { recursive: true, force: true }); }
 }
+
+/** Crea el ZIP de `stage` en `salida`. Usa `zip` si existe; si no (Windows sin zip.exe) usa `tar -a` (bsdtar de Windows 10+ escribe ZIP por la extensión). Falla con un mensaje claro si no hay ninguno. */
+export function crearZip(stage, salida, { ejecutar = execFileSync, plataforma = process.platform } = {}) {
+  const intentos = plataforma === 'win32'
+    ? [['tar', ['-a', '-c', '-f', salida, '.']], ['zip', ['-q', '-r', salida, '.']]]
+    : [['zip', ['-q', '-r', salida, '.']], ['tar', ['-a', '-c', '-f', salida, '.']]];
+  const errores = [];
+  for (const [bin, args] of intentos) {
+    try { ejecutar(bin, args, { cwd: stage, stdio: 'inherit' }); return bin; }
+    catch (e) { errores.push(`${bin}: ${e.code === 'ENOENT' ? 'no disponible' : e.message}`); }
+  }
+  throw new Error(`No se pudo crear el ZIP (${errores.join('; ')}). Instale zip o use Windows 10+ (tar.exe).`);
+}

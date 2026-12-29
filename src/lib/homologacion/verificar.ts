@@ -56,6 +56,12 @@ export function evaluarLatido(texto: string | null, clavePublicaB64: string | un
 }
 
 /** Comprobaciones SOLO de entorno (puras, sin base de datos). */
+/** Ruta ABSOLUTA nativa: POSIX (`/run/…`) o Windows con letra de unidad (`D:\\hom\\latido.json` o `D:/hom/latido.json`). Rechaza relativas, `D:latido.json` (relativa a la unidad), UNC y NUL. */
+export function rutaAbsoluta(ruta: string): boolean {
+  if (ruta.includes("\0")) return false;
+  return /^\/(?!\/)[^\0]+$/.test(ruta) || /^[A-Za-z]:[\\/][^\0]+$/.test(ruta);
+}
+
 export function evaluarEntorno(env: NodeJS.ProcessEnv, artefacto: string | null): string[] {
   const f: string[] = [];
   if (artefacto === null) return ["artefacto no horneado: este paquete no es de homologación"];
@@ -71,7 +77,7 @@ export function evaluarEntorno(env: NodeJS.ProcessEnv, artefacto: string | null)
   const verif = Object.keys(env).filter((k) => (env[k] ?? "") !== "" && /^HOM_VERIF_(?!CLAVE_PUBLICA$)/.test(k));
   if (verif.length) f.push(`el proceso web no debe recibir credenciales de la cuenta verificadora (${verif.join(", ")})`);
   if (!clavePublicaValida(env.HOM_VERIF_CLAVE_PUBLICA)) f.push("HOM_VERIF_CLAVE_PUBLICA ausente o inválida (clave pública Ed25519 del servicio verificador)");
-  if (!/^\/[^\0]+$/.test(env.HOM_LATIDO_RUTA ?? "")) f.push("HOM_LATIDO_RUTA debe ser una ruta absoluta al latido del servicio verificador");
+  if (!rutaAbsoluta(env.HOM_LATIDO_RUTA ?? "")) f.push("HOM_LATIDO_RUTA debe ser una ruta absoluta al latido del servicio verificador");
   if (!HOM.hostsApp.includes((env.DB_HOST ?? "").trim())) f.push("DB_HOST debe ser local");
   if (env.MIL06_ESTADOS_LAB !== "si") f.push("MIL06_ESTADOS_LAB debe ser si");
   if (env.FEL_ANULACION_SIMULADA !== "LABORATORIO") f.push("FEL debe ser exclusivamente simulado (FEL_ANULACION_SIMULADA=LABORATORIO)");
