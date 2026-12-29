@@ -46,23 +46,23 @@ try {
     const cnt = { intentos: 0, reintentosIdempotentes: 0, confirmadas: 0, repetidasIdempotentes: 0, rechazosEsperados: 0, inesperados: [] };
     const reg = (c, r, esperado) => { cnt.intentos++; cat[c].push(r.ms); if (!esperado(r)) cnt.inesperados.push({ c, status: r.status, cuerpo: JSON.stringify(r.json).slice(0, 200) }); };
     const claves = [];
-    const cuerpo = (clave, monto) => ({ clienteId: insumos.clienteId, fechaCobro: '2026-12-16', referencia: 'B09-' + clave.slice(-12), claveIdempotencia: clave, cuentaBancariaId: insumos.cuentaBancariaId, aplicaciones: [{ facturaId: F, monto }] });
+    const cuerpo = (clave, monto) => ({ clienteId: insumos.clienteId, fechaCobro: '2026-12-16', referencia: 'B09-' + clave.slice(-14), claveIdempotencia: clave, cuentaBancariaId: insumos.cuentaBancariaId, aplicaciones: [{ facturaId: F, monto }] });
     const timer = setInterval(muestrear, 500); muestrear();
     const t0 = performance.now();
     await Promise.all(toks.map(async (tk, j) => {
-      const k1 = `b09-${N}-${j}-a`, k2 = `b09-${N}-${j}-b`; claves.push(k1, k2);
+      const k1 = `b09-carga-n${N}-uv${j}-a`, k2 = `b09-carga-n${N}-uv${j}-b`; claves.push(k1, k2);
       const a = await pet(tk, 'POST', COBROS, cuerpo(k1, '0.50')); reg('cobro_nuevo', a, r => r.status === 201 || r.status === 409 || r.status === 422); if (a.status === 201) cnt.confirmadas++;
       const b = await pet(tk, 'POST', COBROS, cuerpo(k2, '0.50')); reg('cobro_nuevo', b, r => r.status === 201 || r.status === 409 || r.status === 422); if (b.status === 201) cnt.confirmadas++;
       cnt.reintentosIdempotentes++; const rep = await pet(tk, 'POST', COBROS, cuerpo(k1, '0.50'));            // reintento del cliente con la MISMA clave: no debe duplicar
       reg('cobro_reintento', rep, r => (r.status === 200 && r.json?.repetido === true) || r.status === 409 || r.status === 422); if (rep.status === 200 && rep.json?.repetido === true) cnt.repetidasIdempotentes++;
-      const so = await pet(tk, 'POST', COBROS, { ...cuerpo(`b09-${N}-${j}-sobre`, '9999.00') }); reg('sobreaplicacion', so, r => r.status >= 400 && r.status < 500); if (so.status >= 400 && so.status < 500) cnt.rechazosEsperados++;
+      const so = await pet(tk, 'POST', COBROS, { ...cuerpo(`b09-carga-n${N}-uv${j}-sobre`, '9999.00') }); reg('sobreaplicacion', so, r => r.status >= 400 && r.status < 500); if (so.status >= 400 && so.status < 500) cnt.rechazosEsperados++;
       const l = await pet(tk, 'GET', COBROS); reg('lectura', l, r => r.status === 200);
-      if (j % 5 === 0) { const ajeno = await pet(tokB[(j / 5) | 0 % tokB.length] ?? tokB[0], 'POST', COBROS, cuerpo(`b09-${N}-${j}-ajeno`, '0.50')); reg('otra_empresa', ajeno, r => r.status >= 400 && r.status < 500); if (ajeno.status >= 400 && ajeno.status < 500) cnt.rechazosEsperados++;
-        const sin = await pet(tokSin, 'POST', COBROS, cuerpo(`b09-${N}-${j}-sinaut`, '0.50')); reg('sin_autorizacion', sin, r => r.status >= 400 && r.status < 500); if (sin.status >= 400 && sin.status < 500) cnt.rechazosEsperados++; }
+      if (j % 5 === 0) { const ajeno = await pet(tokB[(j / 5) | 0 % tokB.length] ?? tokB[0], 'POST', COBROS, cuerpo(`b09-carga-n${N}-uv${j}-ajeno`, '0.50')); reg('otra_empresa', ajeno, r => r.status >= 400 && r.status < 500); if (ajeno.status >= 400 && ajeno.status < 500) cnt.rechazosEsperados++;
+        const sin = await pet(tokSin, 'POST', COBROS, cuerpo(`b09-carga-n${N}-uv${j}-sinaut`, '0.50')); reg('sin_autorizacion', sin, r => r.status >= 400 && r.status < 500); if (sin.status >= 400 && sin.status < 500) cnt.rechazosEsperados++; }
     }));
     const seg = (performance.now() - t0) / 1000; clearInterval(timer);
     // ── Invariantes de ESTE nivel, contra la base ──
-    const filas = await qd("SELECT clave_idempotencia c, COUNT(*) n FROM fact_cobros WHERE empresa_id=1 AND clave_idempotencia LIKE ? GROUP BY clave_idempotencia", [`b09-${N}-%`]);
+    const filas = await qd("SELECT clave_idempotencia c, COUNT(*) n FROM fact_cobros WHERE empresa_id=1 AND clave_idempotencia LIKE ? GROUP BY clave_idempotencia", [`b09-carga-n${N}-%`]);
     inv(`N=${N}: ninguna clave de idempotencia con más de un cobro`, filas.every(f => Number(f.n) === 1), filas.filter(f => Number(f.n) > 1));
     inv(`N=${N}: los cobros confirmados por HTTP (201) coinciden con las filas únicas en la base`, filas.length === cnt.confirmadas, { filas: filas.length, confirmadas: cnt.confirmadas });
     inv(`N=${N}: sobreaplicaciones, otra empresa y usuario sin autorización NO escribieron nada`, !filas.some(f => /-(sobre|ajeno|sinaut)$/.test(f.c)) && Number((await qd("SELECT COUNT(*) n FROM fact_cobros WHERE empresa_id=2"))[0].n) === 0);
