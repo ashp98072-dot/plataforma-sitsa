@@ -19,4 +19,16 @@ describe("escritores de facturas/cobros/viajes usan el protocolo fiscal B1", () 
     const con = recorrer(join(process.cwd(), "src")).filter(f => ESCRIBE.test(readFileSync(f, "utf8")));
     expect(con.length).toBeGreaterThanOrEqual(3);
   });
+
+  // B08 D18: la ATRIBUCIÓN FISCAL del viaje (tms_planes_viaje.entidad_fiscal_id) solo puede escribirla un archivo con protocolo B1. Los demás escritores de
+  // tms_planes_viaje (programación, cierre, edición rápida, fondos, salida) NO pueden tocar esa columna: nacen sin entidad fiscal y la bandeja SIN_CLASIFICACION_FISCAL las expone.
+  it("D18: ningún escritor de tms_planes_viaje fuera del protocolo fiscal toca entidad_fiscal_id", () => {
+    const ESCRIBE_PLAN = /(INSERT INTO|UPDATE)\s+tms_planes_viaje\b/;
+    const infractores = recorrer(join(process.cwd(), "src")).filter(f => { const t = readFileSync(f, "utf8"); return ESCRIBE_PLAN.test(t) && /entidad_fiscal_id/.test(t) && !PROTOCOLO.test(t); });
+    expect(infractores).toEqual([]);
+  });
+  it("D18: el escritor de atribución fiscal existe y usa el protocolo (la guarda no está vacía)", () => {
+    const t = readFileSync(join(process.cwd(), "src/lib/tms/atribucion-fiscal-viaje.ts"), "utf8");
+    expect(/UPDATE\s+tms_planes_viaje/.test(t) && /entidad_fiscal_id/.test(t) && PROTOCOLO.test(t)).toBe(true);
+  });
 });
