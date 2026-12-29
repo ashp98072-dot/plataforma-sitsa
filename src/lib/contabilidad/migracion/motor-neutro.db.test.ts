@@ -1,4 +1,4 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
 import mysql, { type Pool, type PoolConnection, type RowDataPacket } from "mysql2/promise";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
@@ -287,4 +287,40 @@ describe.skipIf(!habilitado)("Migración NEUTRAL (MIL-ACEL-17 §A) / MariaDB des
     const libre = Number((await q("SELECT c.id FROM cont_cuentas c WHERE c.empresa_id=1 AND c.entidad_id=10 AND NOT EXISTS (SELECT 1 FROM cont_cuentas_jerarquia_lab j WHERE j.entidad_id=10 AND (j.cuenta_id=c.id OR j.padre_id=c.id)) LIMIT 1"))[0].id);
     await state.pool!.query("INSERT INTO cont_asiento_detalle (empresa_id, entidad_id, asiento_id, cuenta_id, debe, haber) VALUES (1,10,?,?,5,0)", [b.insertId, libre]);
   }, 120000);
+  // ───────── B08 P4: ENSAYO INTEGRAL — respaldo lógico → restauración en OTRA base → mismo contenido → reintento idempotente ─────────
+  // Respaldo/restauración LÓGICOS por tabla (sin herramientas externas, determinista en CI); el respaldo físico mariadb-dump del esquema consolidado lo acredita el job R09.
+  it("B08 P4 ensayo integral: lo migrado (10 formatos × 2 entidades) se respalda, se restaura en otra base con el MISMO contenido y repetir la importación sigue siendo idempotente", async () => {
+    const TABLAS = ["cont_cuentas", "cont_cuentas_jerarquia_lab", "cont_centros_costo", "cont_asientos", "cont_asiento_detalle", ...(await q("SELECT table_name n FROM information_schema.tables WHERE table_schema=DATABASE() AND table_name LIKE 'cont_mig_%' ORDER BY 1")).map(r => String(r.n))];
+    const huella = async (pool: Pool) => { const o: Record<string, string> = {}; for (const t of TABLAS) { const [rows] = await pool.query<RowDataPacket[]>(`SELECT * FROM \`${t}\` ORDER BY 1, 2, 3`); o[t] = `${rows.length}:${createHash("sha256").update(JSON.stringify(rows)).digest("hex")}`; } return o; };
+    const origen = await huella(state.pool!);
+    expect(Object.keys(origen).length).toBeGreaterThan(5);
+    const lotesAntes = (await listarLotes(1, CA)).filter(l => l.formato.startsWith("NEUTRO-") && l.estado === "IMPORTADO");
+    expect(lotesAntes.length).toBe(FORMATOS_NEUTROS.length);
+    // respaldo + restauración en una base NUEVA (desechable)
+    const db2 = `mig_rest_${randomUUID().replaceAll("-", "")}`;
+    await admin.query(`CREATE DATABASE ${db2} CHARACTER SET utf8mb4`);
+    const pool2 = mysql.createPool({ ...conf(), user: "root", password: "", database: db2, multipleStatements: true, connectionLimit: 10, dateStrings: true });
+    try {
+      const c = await pool2.getConnection();
+      try {
+        await c.query("SET FOREIGN_KEY_CHECKS=0");
+        for (const t of ["empresas", "usuarios", "usuario_empresa", "cont_entidades", "cont_control_libro", "cont_periodos", "cont_fiscal_asignaciones", "auditoria", ...TABLAS]) {
+          const [[cr]] = await state.pool!.query<RowDataPacket[]>(`SHOW CREATE TABLE \`${t}\``); await c.query(String((cr as Record<string, unknown>)["Create Table"]));   // con FOREIGN_KEY_CHECKS=0 las FK a tablas no copiadas no estorban
+        }
+        for (const t of ["empresas", "usuarios", "usuario_empresa", "cont_entidades", "cont_control_libro", "cont_periodos", "cont_fiscal_asignaciones", ...TABLAS]) {
+          const [rows] = await state.pool!.query<RowDataPacket[]>(`SELECT * FROM \`${t}\``);
+          for (let i = 0; i < rows.length; i += 200) { const ch = rows.slice(i, i + 200), cols = Object.keys(ch[0]); await c.query(`INSERT INTO \`${t}\` (${cols.map(x => `\`${x}\``).join(",")}) VALUES ?`, [ch.map(r => cols.map(k => { const v = r[k]; return v !== null && typeof v === "object" && !(v instanceof Date) && !Buffer.isBuffer(v) ? JSON.stringify(v) : v; }))]); }
+        }
+        await c.query("SET FOREIGN_KEY_CHECKS=1");
+      } finally { c.release(); }
+      // 1) contenido idéntico tabla por tabla
+      expect(await huella(pool2)).toEqual(origen);
+      // 2) sobre la base RESTAURADA: el lote ya importado es repetido y NO escribe; la misma fuente devuelve el mismo lote
+      const orig = state.pool; state.pool = pool2;
+      try {
+        for (const l of lotesAntes) { const r = await importarNeutro(1, 91, CA, l.loteId); expect(r.repetido, `lote ${l.loteId} (${l.formato})`).toBe(true); }
+        expect(await huella(pool2)).toEqual(origen);   // reintentar tras restaurar no cambió nada
+      } finally { state.pool = orig; }
+    } finally { await pool2.end(); await admin.query(`DROP DATABASE IF EXISTS ${db2}`); }
+  }, 240000);
 });
