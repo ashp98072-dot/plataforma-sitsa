@@ -25,6 +25,25 @@ Los datos de **Reportes Semanales (REP-SEM, empresas LAB1/LAB2, usuarios `lab.*`
 
 Los escenarios que dependen de estados creados por el arnés automático de navegador no están en la semilla estática: se crean desde la interfaz.
 
+## 4b. Código de salida (carga confirmada ≠ verificación posterior)
+| Salida | Significado |
+|---|---|
+| 0 | Carga confirmada **y** latido posterior válido (o ensayo) |
+| 3 | Carga confirmada pero el latido posterior es **inválido**: no continuar |
+| 4 | Carga confirmada pero la verificación posterior está **pendiente** (sin latido nuevo, `HOM_LATIDO_RUTA` sin definir o `--sin-latido`): ejecute el verificador y revise |
+| otro | BLOQUEO/error: no se escribió nada (rollback) |
+
+## 5a. Descargar el cargador SIN tocar el candidato congelado
+```powershell
+cd D:\Desarrollo\Novalvion
+git clone --no-checkout --branch claude/hom-carga-sintetica --single-branch https://github.com/ashp98072-dot/plataforma-sitsa.git cargador-hom
+cd cargador-hom
+git checkout <SHA-corregido>
+# Dependencias: junction (solo lectura) hacia node_modules del candidato; ESM no usa NODE_PATH. Alternativa: npm ci
+cmd /c mklink /J node_modules D:\Desarrollo\Novalvion\plataforma-sitsa-791eec50\node_modules
+```
+(La carpeta `cargador-hom` es independiente; el worktree `791eec50` no se modifica.)
+
 ## 5. Instrucciones — instalación actual (PowerShell 5.1)
 Ajuste las rutas a su equipo. Puerto de la instalación: 3417.
 ```powershell
@@ -40,7 +59,7 @@ node scripts/hostinger/sembrar-homologacion.mjs
 # 3) Verificacion
 mariadb -h127.0.0.1 -P3417 -uroot -p -e "SELECT COUNT(*) FROM hom_sintetico.empresas"
 ```
-Resultado esperado: empresas 2, usuarios 8, entidades 3, ejercicios 3, períodos 4, clientes 4, cuentas bancarias 3, viajes 12. El latido sigue válido (el verificador compara esquema, manifiesto, marca y privilegios; la carga no los toca). Si el verificador corre como servicio, espere ≤ 2 minutos al siguiente latido.
+Resultado esperado: empresas 2, usuarios **9** (8 sintéticos + `admin_hom`, que se conserva intacto con su contraseña), usuarios sintéticos 8, entidades 3, ejercicios 3, períodos 4, clientes 4, cuentas bancarias 3, viajes 12. El latido sigue válido (el verificador compara esquema, manifiesto, marca y privilegios; la carga no los toca). Si el verificador corre como servicio, espere ≤ 2 minutos al siguiente latido.
 
 Usuarios (las contraseñas están en `hom-usuarios-sinteticos.txt`): `u91` Contador A, `u92` Autorizador A, `u93` Sin B1, `u94` Aprobador, `u98` Contador B, `admin_qa` Admin (empresas 1 y 2), `operaciones_qa` Operaciones, `facturacion_qa` Facturación. Si un campo no cabe (columna ausente) el cargador lo informa como «omitido» y no inventa datos.
 

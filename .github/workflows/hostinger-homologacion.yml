@@ -356,6 +356,28 @@ jobs:
           node scripts/hostinger/homologacion-servidor.mjs endurecer
           node scripts/hostinger/homologacion-servidor.mjs usuarios
           node scripts/hostinger/homologacion-servidor.mjs probar-aislamiento
+      - name: Cargador sintético POST-SELLO (procedimiento de Walter) con MariaDB 11.8.9 real — ensayo, rollback, carga y latido del verificador
+        run: |
+          ART="hom-$(printf 'b%.0s' $(seq 64))"
+          mkdir -p "$RUNNER_TEMP/latido"
+          nohup node scripts/hostinger/verificador-hom.mjs --env="$HOM_SECRETOS/hom-verificador.env" --latido="$RUNNER_TEMP/latido" --artefacto="$ART" --intervalo=5 > "$RUNNER_TEMP/verif.log" 2>&1 &
+          for i in $(seq 1 30); do test -s "$RUNNER_TEMP/latido/latido.json" && break; sleep 2; done
+          test -s "$RUNNER_TEMP/latido/latido.json"
+          export HOM_LATIDO_RUTA="$RUNNER_TEMP/latido/latido.json"
+          HASH_ADMIN="$(mariadb --no-defaults -h127.0.0.1 -P3418 -uroot -N -e "SELECT SHA2(CONCAT(password_hash,salt),256) FROM hom_sintetico.usuarios WHERE id=7090")"
+          test "$(mariadb --no-defaults -h127.0.0.1 -P3418 -uroot -N -e "SELECT COUNT(*) FROM hom_sintetico.empresas")" = 0
+          node scripts/hostinger/sembrar-homologacion.mjs --ensayo
+          test "$(mariadb --no-defaults -h127.0.0.1 -P3418 -uroot -N -e "SELECT COUNT(*) FROM hom_sintetico.empresas")" = 0
+          test ! -e "$HOM_SECRETOS/hom-usuarios-sinteticos.txt"
+          node scripts/hostinger/sembrar-homologacion.mjs     # exit 0 solo si la carga está confirmada Y el latido posterior es válido
+          test "$(mariadb --no-defaults -h127.0.0.1 -P3418 -uroot -N -e "SELECT COUNT(*) FROM hom_sintetico.empresas")" = 2
+          test "$(mariadb --no-defaults -h127.0.0.1 -P3418 -uroot -N -e "SELECT COUNT(*) FROM hom_sintetico.usuarios")" = 9
+          test "$(mariadb --no-defaults -h127.0.0.1 -P3418 -uroot -N -e "SELECT SHA2(CONCAT(password_hash,salt),256) FROM hom_sintetico.usuarios WHERE id=7090")" = "$HASH_ADMIN"
+          test "$(mariadb --no-defaults -h127.0.0.1 -P3418 -uroot -N -e "SELECT COUNT(*) FROM hom_sintetico.tms_planes_viaje p JOIN hom_sintetico.tms_cliente_rutas r ON r.id=p.ruta_id WHERE r.cliente_id<>p.cliente_id")" = 0
+          ! node scripts/hostinger/sembrar-homologacion.mjs   # segunda carga bloqueada
+          mkdir -p "$RUNNER_TEMP/latido2"
+          node scripts/hostinger/verificador-hom.mjs --env="$HOM_SECRETOS/hom-verificador.env" --latido="$RUNNER_TEMP/latido2" --artefacto="$ART" --una-vez
+          pkill -f verificador-hom.mjs || true
       - name: Reinstalar sobre una base poblada y re-sellar se RECHAZAN
         run: |
           ! node scripts/hostinger/homologacion-servidor.mjs instalar
