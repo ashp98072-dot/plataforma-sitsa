@@ -97,7 +97,7 @@ import { POST as crearViajeProgramacion } from "@/app/api/empresas/[slug]/tms/pl
 import { cerrarViajeManual } from "@/lib/tms/cierre-viaje";
 import { confirmarReporteRecibido } from "@/lib/tms/liquidacion-viaje";
 import { asignarEntidadFiscalViaje } from "@/lib/tms/atribucion-fiscal-viaje";
-import { crearBorrador } from "@/lib/reportes-semanales/borradores";
+import { crearBorrador, listarReportes } from "@/lib/reportes-semanales/borradores";
 import { calcularReporte, corregirLinea, historialEconomico } from "@/lib/reportes-semanales/economia";
 import { autorizarAjustes, operarReporte, type ActorAprob } from "@/lib/reportes-semanales/aprobacion";
 import { adaptadorMileniumLab } from "@/lib/reportes-semanales/fiscal-milenium-lab";
@@ -7463,6 +7463,13 @@ describe.skipIf(!habilitado)("MIL-CONSOL-01 E: recorridos de negocio sobre el es
     const limpio = await controlesConsistencia(b.pool, act); expect(limpio.ok).toBe(true); if (!limpio.ok) return;
     expect(limpio.hallazgos.filter(h => h.severidad === "ERROR"), JSON.stringify(limpio.hallazgos)).toEqual([]);
     expect(limpio.revisados).toBeGreaterThan(0);
+    // 1b. Seguimiento en la lista: filtro por facturación e importes aprobado/facturado
+    const lf = async (facturacion?: string) => { const r = await listarReportes(b.pool, act, { facturacion, page: 1, pageSize: 100 }); expect(r.ok, JSON.stringify(r)).toBe(true); return r.ok ? r.reportes : []; };
+    const conF = await lf("CON_FACTURA"), sinF = await lf("SIN_FACTURA"), todos = await lf();
+    const mio = conF.find(r => r.id === reporte); expect(mio, "el reporte facturado aparece con factura vigente").toBeTruthy();
+    expect(mio!.facturas).toBe(1); expect(mio!.importeFacturado).toBe(mio!.importeAprobado); expect(sinF.some(r => r.id === reporte)).toBe(false);
+    expect(conF.length + sinF.length).toBe(todos.length);
+    expect(await listarReportes(b.pool, act, { facturacion: "OTRA", page: 1, pageSize: 10 })).toMatchObject({ ok: false, codigo: "VALIDACION" });
     // 2. Alcance: sin entidades autorizadas o con otra entidad, el servicio no se revela ni se revisan sus reportes
     expect((await trazabilidadServicio(b.pool, { ...act, entidadIds: [] }, plan))).toMatchObject({ ok: false, codigo: "NO_ENCONTRADO" });
     expect((await trazabilidadServicio(b.pool, { ...act, entidadIds: [11] }, plan))).toMatchObject({ ok: false, codigo: "NO_ENCONTRADO" });

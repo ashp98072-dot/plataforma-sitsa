@@ -3,14 +3,16 @@
 import { useCallback, useEffect, useState } from "react";
 import { fechaVisible } from "@/lib/reportes-semanales/presentacion";
 
-type Resumen = { id: number; numero: string | null; clienteNombre: string; entidadNombre: string | null; estado: string; periodoDesde: string; periodoHasta: string; lineas: number; noCerrados: number; version: number; actualizadoEn: string };
+type Resumen = { id: number; numero: string | null; clienteNombre: string; entidadNombre: string | null; estado: string; periodoDesde: string; periodoHasta: string; lineas: number; noCerrados: number; version: number; actualizadoEn: string; importeAprobado: string | null; importeFacturado: string; facturas: number };
 type Lista = { reportes: Resumen[]; total: number; page: number; pageSize: number; totalPaginas: number; permisos?: { gestionar: boolean } };
 type Cliente = { id: number; nombre: string; codigo: string | null };
 const campo = "w-full rounded border border-[var(--border)] bg-[var(--card)] px-2 py-1.5 text-sm text-[var(--text)]";
+const FACTURACION = [["", "Todas"], ["SIN_FACTURA", "Sin factura vigente"], ["CON_FACTURA", "Con factura vigente"]];
 const ESTADOS = [["", "Todos"], ["BORRADOR", "Borrador"], ["EN_REVISION", "En revisión"], ["APROBADO", "Aprobado"], ["ANULADO", "Anulado"]];
 
 export default function ReportesClient({ slug }: { slug: string }) {
   const [estado, setEstado] = useState("");
+  const [facturacion, setFacturacion] = useState("");
   const [desde, setDesde] = useState("");
   const [hasta, setHasta] = useState("");
   const [clienteTexto, setClienteTexto] = useState("");
@@ -22,10 +24,11 @@ export default function ReportesClient({ slug }: { slug: string }) {
   const [cargando, setCargando] = useState(true);
   const [error, setError] = useState<{ mensaje: string; bloqueado: boolean } | null>(null);
 
-  const cargar = useCallback(async (p: number, f: { estado: string; desde: string; hasta: string; clienteId: number | null }) => {
+  const cargar = useCallback(async (p: number, f: { estado: string; desde: string; hasta: string; clienteId: number | null; facturacion?: string }) => {
     setCargando(true); setError(null);
     const q = new URLSearchParams({ page: String(p), pageSize: "25" });
     if (f.estado) q.set("estado", f.estado);
+    if (f.facturacion) q.set("facturacion", f.facturacion);
     if (f.desde) q.set("desde", f.desde);
     if (f.hasta) q.set("hasta", f.hasta);
     if (f.clienteId) q.set("clienteId", String(f.clienteId));
@@ -50,7 +53,7 @@ export default function ReportesClient({ slug }: { slug: string }) {
     return () => { clearTimeout(t); ctl.abort(); };
   }, [abierto, clienteTexto, slug]);
 
-  const filtros = () => ({ estado, desde, hasta, clienteId: cliente?.id ?? null });
+  const filtros = () => ({ estado, desde, hasta, clienteId: cliente?.id ?? null, facturacion });
   const aplicar = (e: React.FormEvent) => { e.preventDefault(); setPage(1); void cargar(1, filtros()); };
   const ir = (p: number) => { setPage(p); void cargar(p, filtros()); };
   const base = `/e/${slug}/admin/reportes-semanales`;
@@ -77,11 +80,14 @@ export default function ReportesClient({ slug }: { slug: string }) {
         <label className="block text-xs text-[var(--muted)]">Estado
           <select className={`${campo} mt-1`} value={estado} onChange={(e) => setEstado(e.target.value)}>{ESTADOS.map(([v, t]) => <option key={v} value={v}>{t}</option>)}</select>
         </label>
+        <label className="block text-xs text-[var(--muted)]">Facturación
+          <select className={`${campo} mt-1`} data-testid="rep-filtro-facturacion" value={facturacion} onChange={(e) => setFacturacion(e.target.value)}>{FACTURACION.map(([v, t]) => <option key={v} value={v}>{t}</option>)}</select>
+        </label>
         <label className="block text-xs text-[var(--muted)]">Período desde<input type="date" className={`${campo} mt-1`} value={desde} onChange={(e) => setDesde(e.target.value)} /></label>
         <label className="block text-xs text-[var(--muted)]">Período hasta<input type="date" className={`${campo} mt-1`} value={hasta} onChange={(e) => setHasta(e.target.value)} /></label>
         <div className="flex items-end gap-2">
           <button type="submit" disabled={cargando} className="rounded bg-[var(--accent)] px-4 py-2 text-sm font-medium text-white disabled:opacity-60">Filtrar</button>
-          <button type="button" className="rounded border border-[var(--border)] px-3 py-2 text-xs" onClick={() => { setEstado(""); setDesde(""); setHasta(""); setCliente(null); setClienteTexto(""); setPage(1); void cargar(1, { estado: "", desde: "", hasta: "", clienteId: null }); }}>Limpiar</button>
+          <button type="button" className="rounded border border-[var(--border)] px-3 py-2 text-xs" onClick={() => { setEstado(""); setFacturacion(""); setDesde(""); setHasta(""); setCliente(null); setClienteTexto(""); setPage(1); void cargar(1, { estado: "", desde: "", hasta: "", clienteId: null }); }}>Limpiar</button>
         </div>
       </form>
 
@@ -94,7 +100,7 @@ export default function ReportesClient({ slug }: { slug: string }) {
             <div className="overflow-x-auto rounded-xl border border-[var(--border)] bg-[var(--card)]">
               <table className="min-w-full text-left text-xs">
                 <thead><tr className="border-b border-[var(--border)] text-[11px] font-semibold uppercase tracking-wide text-[var(--muted)]">
-                  <th className="px-3 py-2">Número</th><th className="px-3 py-2">Cliente</th><th className="px-3 py-2">Entidad</th><th className="px-3 py-2">Período</th><th className="px-3 py-2">Estado</th><th className="px-3 py-2">Viajes</th><th className="px-3 py-2">Actualizado</th><th className="px-3 py-2" />
+                  <th className="px-3 py-2">Número</th><th className="px-3 py-2">Cliente</th><th className="px-3 py-2">Entidad</th><th className="px-3 py-2">Período</th><th className="px-3 py-2">Estado</th><th className="px-3 py-2">Viajes</th><th className="px-3 py-2">Aprobado</th><th className="px-3 py-2">Facturado</th><th className="px-3 py-2">Actualizado</th><th className="px-3 py-2" />
                 </tr></thead>
                 <tbody>
                   {datos.reportes.map((r) => (
@@ -104,6 +110,8 @@ export default function ReportesClient({ slug }: { slug: string }) {
                       <td className="whitespace-nowrap px-3 py-2">{fechaVisible(r.periodoDesde)} – {fechaVisible(r.periodoHasta)}</td>
                       <td className="px-3 py-2"><span className="rounded border border-[var(--border)] px-1.5 py-0.5 text-[11px]">{r.estado === "BORRADOR" ? "Borrador" : r.estado}</span></td>
                       <td className="px-3 py-2">{r.lineas}{r.noCerrados > 0 && <span className="block text-[11px] text-amber-400">{r.noCerrados} sin cerrar</span>}</td>
+                      <td className="whitespace-nowrap px-3 py-2 text-right">{r.importeAprobado ?? "—"}</td>
+                      <td className="whitespace-nowrap px-3 py-2 text-right" data-testid="rep-lista-facturado">{r.facturas > 0 ? `${r.importeFacturado} (${r.facturas} fact.)` : "—"}</td>
                       <td className="whitespace-nowrap px-3 py-2 text-[var(--muted)]">{fechaVisible(r.actualizadoEn.slice(0, 10))} {r.actualizadoEn.slice(11, 16)}</td>
                       <td className="px-3 py-2"><a className="underline" href={`${base}/reportes/${r.id}`}>Abrir</a></td>
                     </tr>

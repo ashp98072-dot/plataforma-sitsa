@@ -87,7 +87,7 @@ export async function responderLista(slug: string, url: URL, deps: DepsBorradore
   const clienteId = enteroOpc(q.get("clienteId")), entidadId = enteroOpc(q.get("entidadId")), page = enteroOpc(q.get("page")) ?? 1, pageSize = enteroOpc(q.get("pageSize")) ?? 25;
   if ([clienteId, entidadId, page, pageSize].some((n) => n !== undefined && Number.isNaN(n))) return json({ error: "Parámetros no válidos.", codigo: "VALIDACION" }, 400);
   try {
-    const r = await deps.servicio.listarReportes(deps.pool(), a.actor, { clienteId, entidadId, estado: q.get("estado") || undefined, desde: q.get("desde") || undefined, hasta: q.get("hasta") || undefined, page, pageSize });
+    const r = await deps.servicio.listarReportes(deps.pool(), a.actor, { clienteId, entidadId, estado: q.get("estado") || undefined, desde: q.get("desde") || undefined, hasta: q.get("hasta") || undefined, facturacion: q.get("facturacion") || undefined, page, pageSize });
     return r.ok ? json({ reportes: r.reportes, total: r.total, page: r.page, pageSize: r.pageSize, totalPaginas: r.totalPaginas, permisos: { gestionar: await puedeGestionarBorradores(slug, deps.guard) } }) : responderFallo(r);
   } catch (e) { return error500("lista", e); }
 }

@@ -431,12 +431,14 @@ async function conCarrera<T extends Resultado<object>>(f: () => Promise<T>): Pro
 
 // --- lectura: lista, detalle, historial -------------------------------------------------------------------------------------------------
 
-export type FiltrosLista = { clienteId?: number; entidadId?: number; estado?: string; desde?: string; hasta?: string; page: number; pageSize: number };
-export type ReporteResumen = { id: number; numero: string | null; clienteId: number; clienteNombre: string; entidadId: number | null; entidadNombre: string | null; estado: string; periodoDesde: string; periodoHasta: string; lineas: number; noCerrados: number; version: number; creadoEn: string; actualizadoEn: string };
+export type FiltrosLista = { clienteId?: number; entidadId?: number; estado?: string; desde?: string; hasta?: string; /** NOVALVION 2027: seguimiento de facturación del reporte. */ facturacion?: string; page: number; pageSize: number };
+export type ReporteResumen = { id: number; numero: string | null; clienteId: number; clienteNombre: string; entidadId: number | null; entidadNombre: string | null; estado: string; periodoDesde: string; periodoHasta: string; lineas: number; noCerrados: number; version: number; creadoEn: string; actualizadoEn: string; /** Importe congelado por la aprobación (solo reportes aprobados). */ importeAprobado: string | null; /** Suma de los vínculos de factura VIGENTES (0.00 si no hay). */ importeFacturado: string; facturas: number };
 const ESTADOS = ["BORRADOR", "EN_REVISION", "APROBADO", "ANULADO"];
+const FACTURACION = ["SIN_FACTURA", "CON_FACTURA"];
 
 export async function listarReportes(pool: PoolBorradores, a: Actor, f: FiltrosLista): Promise<Resultado<{ reportes: ReporteResumen[]; total: number; page: number; pageSize: number; totalPaginas: number }>> {
   if (f.estado !== undefined && !ESTADOS.includes(f.estado)) return fallo("VALIDACION", "Estado no válido.");
+  if (f.facturacion !== undefined && !FACTURACION.includes(f.facturacion)) return fallo("VALIDACION", "Filtro de facturación no válido.");
   for (const x of [f.desde, f.hasta]) if (x !== undefined && !fechaValida(x)) return fallo("VALIDACION", "Fecha no válida.");
   if (!Number.isInteger(f.page) || f.page < 1 || !Number.isInteger(f.pageSize) || f.pageSize < 1 || f.pageSize > 100) return fallo("VALIDACION", "Paginación no válida.");
   // Sin entidades autorizadas no hay nada que listar (y nunca se arma `IN ()`).
@@ -447,6 +449,12 @@ export async function listarReportes(pool: PoolBorradores, a: Actor, f: FiltrosL
     { const m = await sondearModelo(c); if (!m.completo) return NO_DISPONIBLE(m.faltantes); }
     const w = ["r.empresa_id = ?", `r.entidad_id IN (${permitidas.map(() => "?").join(",")})`];
     const p: (string | number)[] = [a.empresaId, ...permitidas];
+    // Facturación (F7) es opcional en el esquema: sin la tabla de vínculos no hay facturas y el filtro CON_FACTURA no devuelve nada.
+    const [tf] = await c.query<RowDataPacket[]>("SELECT 1 FROM information_schema.TABLES WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'rep_linea_facturas' LIMIT 1");
+    const hayFact = tf.length > 0;
+    const vigFact = "EXISTS (SELECT 1 FROM rep_linea_facturas lf WHERE lf.empresa_id = r.empresa_id AND lf.reporte_id = r.id AND lf.vigente = 1)";
+    if (f.facturacion === "CON_FACTURA") w.push(hayFact ? vigFact : "1 = 0");
+    if (f.facturacion === "SIN_FACTURA" && hayFact) w.push(`NOT ${vigFact}`);
     if (f.clienteId !== undefined) { w.push("r.cliente_tms_id = ?"); p.push(f.clienteId); }
     if (f.estado) { w.push("r.estado = ?"); p.push(f.estado); }
     // Período que se TRASLAPA con el rango pedido.
@@ -461,7 +469,10 @@ export async function listarReportes(pool: PoolBorradores, a: Actor, f: FiltrosL
       `SELECT r.id, r.numero, r.cliente_tms_id, cl.nombre AS cliente, r.entidad_id, en.nombre AS entidad, r.estado, DATE_FORMAT(r.periodo_desde,'%Y-%m-%d') AS d, DATE_FORMAT(r.periodo_hasta,'%Y-%m-%d') AS h,
               r.version_fila, DATE_FORMAT(r.creado_en,'%Y-%m-%d %H:%i:%s') AS creado, DATE_FORMAT(r.actualizado_en,'%Y-%m-%d %H:%i:%s') AS actualizado,
               (SELECT COUNT(*) FROM rep_reporte_lineas l WHERE l.empresa_id = r.empresa_id AND l.reporte_id = r.id AND l.vigente = 1) AS lineas,
-              (SELECT COUNT(*) FROM rep_reporte_lineas l WHERE l.empresa_id = r.empresa_id AND l.reporte_id = r.id AND l.vigente = 1 AND l.estado_viaje <> 'Cerrado') AS no_cerrados
+              (SELECT COUNT(*) FROM rep_reporte_lineas l WHERE l.empresa_id = r.empresa_id AND l.reporte_id = r.id AND l.vigente = 1 AND l.estado_viaje <> 'Cerrado') AS no_cerrados,
+              r.aprobado_total AS aprobado_total,
+              ${hayFact ? "(SELECT COALESCE(SUM(lf.monto_facturado), 0) FROM rep_linea_facturas lf WHERE lf.empresa_id = r.empresa_id AND lf.reporte_id = r.id AND lf.vigente = 1)" : "0"} AS facturado,
+              ${hayFact ? "(SELECT COUNT(DISTINCT lf.factura_id) FROM rep_linea_facturas lf WHERE lf.empresa_id = r.empresa_id AND lf.reporte_id = r.id AND lf.vigente = 1)" : "0"} AS n_facturas
          FROM rep_reportes r
          JOIN tms_clientes cl ON cl.empresa_id = r.empresa_id AND cl.id = r.cliente_tms_id
          LEFT JOIN cont_entidades en ON en.empresa_id = r.empresa_id AND en.id = r.entidad_id
@@ -469,7 +480,7 @@ export async function listarReportes(pool: PoolBorradores, a: Actor, f: FiltrosL
     return {
       ok: true as const, total, page: f.page, pageSize: f.pageSize, totalPaginas,
       reportes: rows.map((r) => ({ id: Number(r.id), numero: txt(r.numero), clienteId: Number(r.cliente_tms_id), clienteNombre: String(r.cliente), entidadId: r.entidad_id === null ? null : Number(r.entidad_id), entidadNombre: txt(r.entidad),
-        estado: String(r.estado), periodoDesde: String(r.d), periodoHasta: String(r.h), lineas: Number(r.lineas), noCerrados: Number(r.no_cerrados), version: Number(r.version_fila), creadoEn: String(r.creado), actualizadoEn: String(r.actualizado) })),
+        estado: String(r.estado), periodoDesde: String(r.d), periodoHasta: String(r.h), lineas: Number(r.lineas), noCerrados: Number(r.no_cerrados), version: Number(r.version_fila), creadoEn: String(r.creado), actualizadoEn: String(r.actualizado), importeAprobado: r.aprobado_total === null || r.aprobado_total === undefined ? null : Number(r.aprobado_total).toFixed(2), importeFacturado: Number(r.facturado).toFixed(2), facturas: Number(r.n_facturas) })),
     };
   });
 }
