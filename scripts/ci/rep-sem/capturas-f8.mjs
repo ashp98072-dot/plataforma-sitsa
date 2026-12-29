@@ -200,7 +200,7 @@ marca("I41", sgCsv.status() === 200 && (sgCsv.headers()["content-type"] ?? "").i
 const sgLector = await get(lector, `${BASE}/api/empresas/${slug}/reportes-semanales/seguimiento?${qSeg}&formato=csv`);
 marca("I42", sgLector.status() >= 400, `la exportación exige permiso de exportar (lector: ${sgLector.status()})`);
 const ex = await get(adm, `${BASE}/api/empresas/${slug}/reportes-semanales/seguimiento?${qSeg}&vista=excepciones`); const exJ = await ex.json().catch(() => ({}));
-marca("I43", ex.status() === 200 && Array.isArray(exJ.servicios) && exJ.servicios.every((x) => ["SIN_REPORTAR", "EN_REVISION", "APROBADO_SIN_FACTURAR"].includes(x.etapa)), `excepciones operativas solo con etapas de excepción (${(exJ.servicios ?? []).length})`);
+marca("I43", ex.status() === 200 && Array.isArray(exJ.servicios) && exJ.servicios.every((x) => ["SIN_REPORTAR", "EN_REVISION", "APROBADO_SIN_FACTURAR", "SIN_CLASIFICACION_FISCAL"].includes(x.etapa)), `excepciones operativas solo con etapas de excepción (${(exJ.servicios ?? []).length})`);
 const ccA = await get(adm, `${BASE}/api/empresas/${slug}/reportes-semanales/seguimiento?${qSeg}&vista=control`); const ccJ = await ccA.json().catch(() => ({}));
 marca("I47", ccA.status() === 200 && Array.isArray(ccJ.indicadores) && ccJ.indicadores.length === 7 && ccJ.indicadores.every((x) => x.enlace && x.enlace.ruta), `Centro de control (API): siete indicadores con enlace (${(ccJ.indicadores ?? []).length})`);
 const ccL = await get(lector, `${BASE}/api/empresas/${slug}/reportes-semanales/seguimiento?${qSeg}&vista=control`); const ccLJ = await ccL.json().catch(() => ({}));
