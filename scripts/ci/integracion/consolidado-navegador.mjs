@@ -2943,6 +2943,48 @@ try {
   const cierrePrueba = await http(ctxB, 'GET', `/api/empresas/qb/contabilidad/estados/cierre/lista?entidad=${E}`);
   check('cierre contable: otra empresa no ve los cierres de la entidad', aislado(cierrePrueba));
   }   // fin grupo contab
+  // ── NOVALVION B06 · OPERACIONES (Bloques 04/05) por HTTP real: programación de viaje propio, solape, reprogramación, cancelación y liberación de ventana, con negativos por perfil y aislamiento ──
+  // (El cierre de viaje, la incorporación a reportes y la prevención de duplicados se verifican con los servicios reales en la prueba de BD y, en navegador, con la cadena f8 de REP-SEM.)
+  if (G('operaciones')) {
+    const P6 = '/api/empresas/qa/tms/planes';
+    const cliNom = 'Cliente B06 Operaciones';
+    const [{ insertId: cli6 }] = await root.query('INSERT INTO tms_clientes (empresa_id, nombre) VALUES (1, ?)', [cliNom]);
+    const [{ insertId: rt6 }] = await root.query("INSERT INTO tms_cliente_rutas(empresa_id,cliente_id,codigo,nombre,activo) VALUES (1,?,'RUTA-B06','Ruta B06',1)", [cli6]);
+    const [{ insertId: pf6 }] = await root.query("INSERT INTO tms_cotizacion_costeo_perfiles(empresa_id,codigo,nombre,activo,dias_operacion_mes,vida_util_aceite_km,vida_util_llantas_km,rendimiento_km_galon) VALUES (1,'CAM-B06','Camión B06',1,26,10000,40000,8)");
+    const base6 = (extra) => ({ clienteId: cli6, rutaId: rt6, rutaCodigo: 'RUTA-B06', tipoViaje: 'Propio', placa: 'P-B06-001', pilotoNombre: 'Piloto B06', tarifaComercial: 500, vehiculoSolicitadoPerfilId: pf6, ...extra });
+    const total6 = async () => Number((await qd('SELECT COUNT(*) n FROM tms_planes_viaje WHERE empresa_id=1 AND cliente_id=?', [cli6]))[0].n);
+    const idDe = (r) => Number(r.json?.id ?? r.json?.plan?.id);
+    // negativos de perfil/empresa: otra empresa y sin sesión no crean nada
+    const n0 = await total6();
+    const ajena = await http(ctxB, 'POST', P6, base6({ fechaPlan: '2027-02-01', horaCarga: '08:00', regresoEstimado: '2027-02-01T12:00' }));
+    check('B06 operaciones: un usuario de OTRA empresa no puede programar viajes en QA y no deja registro', [401, 403, 404].includes(ajena.status) && (await total6()) === n0, { st: ajena.status });
+    const sinSesion = await (await browser.newContext()).request.fetch(`${BASE}${P6}`, { method: 'POST', data: base6({ fechaPlan: '2027-02-01', horaCarga: '08:00', regresoEstimado: '2027-02-01T12:00' }), failOnStatusCode: false });
+    check('B06 operaciones: sin sesión no se programa nada', [401, 403].includes(sinSesion.status()) && (await total6()) === n0, { st: sinSesion.status() });
+    const a6 = await http(ctxA, 'POST', P6, base6({ fechaPlan: '2027-02-01', horaCarga: '08:00', regresoEstimado: '2027-02-01T12:00' }));
+    check('B06 operaciones: viaje propio con unidad y piloto se programa', a6.status < 300 && idDe(a6) > 0, { st: a6.status, j: a6.json });
+    const n1 = await total6();
+    const choque6 = await http(ctxA, 'POST', P6, base6({ fechaPlan: '2027-02-01', horaCarga: '10:00', regresoEstimado: '2027-02-01T14:00' }));
+    check('B06 operaciones: el solape de la MISMA unidad se rechaza (409) y no deja registro', choque6.status === 409 && (await total6()) === n1, { st: choque6.status, j: choque6.json });
+    const b6 = await http(ctxA, 'POST', P6, base6({ fechaPlan: '2027-02-01', horaCarga: '13:00', regresoEstimado: '2027-02-01T17:00' }));
+    const bid6 = idDe(b6);
+    check('B06 operaciones: un viaje en ventana libre de la misma unidad se programa', b6.status < 300 && bid6 > 0, { st: b6.status, j: b6.json });
+    const rep6 = await http(ctxA, 'PATCH', P6, { id: bid6, fechaPlan: '2027-02-02', horaCarga: '08:00', regresoEstimado: '2027-02-02T12:00', motivoCambio: 'Reprogramado por el cliente' });
+    check('B06 operaciones: la reprogramación a un día libre se acepta y cambia la fecha', rep6.status === 200 && String((await qd("SELECT DATE_FORMAT(fecha_plan,'%Y-%m-%d') f FROM tms_planes_viaje WHERE id=?", [bid6]))[0].f) === '2027-02-02', { st: rep6.status, j: rep6.json });
+    const rep6b = await http(ctxA, 'PATCH', P6, { id: bid6, fechaPlan: '2027-02-01', horaCarga: '09:00', regresoEstimado: '2027-02-01T11:00', motivoCambio: 'Intento en ventana ocupada' });
+    check('B06 operaciones: reprogramar a una ventana ocupada se rechaza (409) y conserva la fecha', rep6b.status === 409 && String((await qd("SELECT DATE_FORMAT(fecha_plan,'%Y-%m-%d') f FROM tms_planes_viaje WHERE id=?", [bid6]))[0].f) === '2027-02-02', { st: rep6b.status });
+    const ajenaEd = await http(ctxB, 'PATCH', P6, { id: bid6, notas: 'intruso' });
+    check('B06 operaciones: otra empresa no edita el viaje', [401, 403, 404].includes(ajenaEd.status) && (await qd('SELECT notas FROM tms_planes_viaje WHERE id=?', [bid6]))[0].notas !== 'intruso', { st: ajenaEd.status });
+    const canc6 = await http(ctxA, 'PATCH', P6, { id: bid6, estado: 'Cancelado', motivoCambio: 'Cancelado por el cliente' });
+    const edCan = await http(ctxA, 'PATCH', P6, { id: bid6, notas: 'x' });
+    check('B06 operaciones: la cancelación se acepta y el viaje cancelado ya no admite ediciones (409)', canc6.status === 200 && edCan.status === 409 && String((await qd('SELECT estado FROM tms_planes_viaje WHERE id=?', [bid6]))[0].estado) === 'Cancelado', { c: canc6.status, e: edCan.status });
+    const libre6 = await http(ctxA, 'POST', P6, base6({ fechaPlan: '2027-02-02', horaCarga: '09:00', regresoEstimado: '2027-02-02T11:00' }));
+    check('B06 operaciones: la ventana liberada por la cancelación se puede reutilizar', libre6.status < 300 && idDe(libre6) > 0, { st: libre6.status, j: libre6.json });
+    // pantalla de programación: el viaje programado es visible para el perfil autorizado
+    const pgP = await ctxA.newPage();
+    await pgP.goto(`${BASE}/e/qa/programacion`, { waitUntil: 'domcontentloaded', timeout: T });
+    check('B06 operaciones: la pantalla de Programación abre para el perfil autorizado (sin error de acceso)', !(await pgP.locator('body').innerText()).match(/no autorizado|sin acceso|403/i), (await pgP.url()));
+    await pgP.screenshot({ path: `${out}/b06-programacion.png`, fullPage: true }); result.capturas.push('b06-programacion.png'); await pgP.close();
+  }   // fin grupo operaciones
   check('la guarda de laboratorio REAL estuvo activa (sin 404 «Laboratorio no disponible»)', !result.http.some(h => h.status === 404 && /cobros-aplicados|anticipos-lab/.test(h.ruta) && h.metodo === 'POST' && h.ruta.indexOf('/anular') < 0 && h.status === 404 && false) && !/Laboratorio no disponible/.test(nextLog));
   result.ok = true;
 } catch (e) {
