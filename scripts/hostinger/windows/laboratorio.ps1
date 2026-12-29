@@ -42,7 +42,12 @@ if ($Accion -eq 'iniciar') {
     # (borrado NO recursivo: falla si tuviera algo dentro; nunca se toca otra cosa).
     $testDir = Join-Path $datadirN 'test'
     if (Test-Path -LiteralPath $testDir) {
-      if (@(Get-ChildItem -LiteralPath $testDir -Force -ErrorAction SilentlyContinue).Count -eq 0) { [System.IO.Directory]::Delete($testDir, $false); Write-Host "Base vacia 'test' predeterminada retirada del datadir nuevo." }
+      $dentro = @(Get-ChildItem -LiteralPath $testDir -Force -ErrorAction SilentlyContinue)
+      $soloOpt = ($dentro.Count -eq 0) -or (($dentro.Count -eq 1) -and ($dentro[0].Name -eq 'db.opt'))
+      if ($soloOpt) {
+        if ($dentro.Count -eq 1) { [System.IO.File]::Delete($dentro[0].FullName) }
+        [System.IO.Directory]::Delete($testDir, $false); Write-Host "Base vacia 'test' predeterminada retirada del datadir nuevo."
+      }
       else { Write-Host "La carpeta 'test' no esta vacia: no se toca (el instalador la rechazara)." }
     }
   } else { Write-Host "Reinicio de un datadir creado por esta herramienta (marca encontrada)." }
