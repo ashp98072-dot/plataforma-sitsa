@@ -38,6 +38,13 @@ if ($Accion -eq 'iniciar') {
     & $instalador ("--datadir=" + $datadirN) '--password='
     if ($LASTEXITCODE -ne 0) { throw "mariadb-install-db fallo; no se arranca." }
     Set-Content -LiteralPath $marcaRuta -Value ("creado " + (Get-Date -Format s)) -Encoding ASCII
+    # MariaDB para Windows crea una base vacia 'test'; el instalador exige que NO haya bases ajenas. Se quita SOLO esa carpeta vacia, del datadir recien creado
+    # (borrado NO recursivo: falla si tuviera algo dentro; nunca se toca otra cosa).
+    $testDir = Join-Path $datadirN 'test'
+    if (Test-Path -LiteralPath $testDir) {
+      if (@(Get-ChildItem -LiteralPath $testDir -Force -ErrorAction SilentlyContinue).Count -eq 0) { [System.IO.Directory]::Delete($testDir, $false); Write-Host "Base vacia 'test' predeterminada retirada del datadir nuevo." }
+      else { Write-Host "La carpeta 'test' no esta vacia: no se toca (el instalador la rechazara)." }
+    }
   } else { Write-Host "Reinicio de un datadir creado por esta herramienta (marca encontrada)." }
   $args2 = @('--no-defaults', ('--datadir="' + $datadirN + '"'), ('--port=' + $Puerto), '--bind-address=127.0.0.1', '--console')
   $log = Join-Path (Split-Path -Parent $datadirN) ('mariadb-' + $Puerto + '.log')

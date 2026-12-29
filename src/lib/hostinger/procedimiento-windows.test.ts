@@ -57,3 +57,11 @@ describe("instalador: ejecución directa en Windows", () => {
     expect(src).not.toMatch(/new URL\(import\.meta\.url\)\.pathname/);
   });
 });
+
+describe("laboratorio.ps1: base predeterminada test", () => {
+  it("la retira solo vacía y sin borrado recursivo", () => {
+    const L = readFileSync("scripts/hostinger/windows/laboratorio.ps1", "utf8");
+    expect(L).toMatch(/\[System\.IO\.Directory\]::Delete\(\$testDir, \$false\)/);
+    expect(L).not.toMatch(/Directory\]::Delete\([^)]*\$true/);
+  });
+});
