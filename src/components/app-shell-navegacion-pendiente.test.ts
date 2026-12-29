@@ -262,6 +262,15 @@ describe("AppShell real — cambio de pestaña de Flota (mismo pathname)", () =>
     expect(norm(b)).toEqual(norm(a));
     expect(norm(b).length).toBeGreaterThan(10);
   });
+
+  // B06 P2: evidencia EQUIVALENTE y autónoma (no depende de ningún commit histórico) para el requisito funcional «los menús y su orden no cambian sin que se vea»:
+  // la lista vigente de enlaces y etiquetas queda fijada por instantánea. Cambiarla exige actualizar la instantánea de forma deliberada y revisable.
+  it("menú vigente: enlaces y etiquetas fijados por instantánea (sin base histórica)", () => {
+    const b = montar("nuevo"); b.abrirGrupos();
+    const lista = b.enlaces().map(l => `${l.href} | ${l.label}`);
+    expect(lista.length).toBeGreaterThan(10);
+    expect(lista).toMatchSnapshot();
+  });
 });
 
 describe.skipIf(!hasBase)("medición antes/después (harness local, timers controlados)", () => {
