@@ -305,7 +305,7 @@ export async function probarRestauracion(cfg, respaldo, { log = console.log } = 
     if (m.status !== 0) throw new Bloqueo(`la restauración falló: ${String(m.stderr).slice(0, 300)}`);
     const q = async (s, p) => (await c.query(s, p ?? []))[0];
     const a = await huellaEsquema(q, HOM.db), b = await huellaEsquema(q, tmp);
-    if (a.huella !== b.huella) throw new Bloqueo('la base restaurada tiene un esquema distinto');
+    if (a.huella !== b.huella) { let det = ''; try { det = compararInventario(await inventarioEsquema(q, HOM.db), await inventarioEsquema(q, tmp)).slice(0, 8).join('; '); } catch { /* detalle opcional */ } throw new Bloqueo('la base restaurada tiene un esquema distinto' + (det ? ` (${det})` : '')); }
     const lista = (await q("SELECT TABLE_NAME t FROM information_schema.TABLES WHERE TABLE_SCHEMA=? AND TABLE_TYPE='BASE TABLE' AND TABLE_NAME NOT LIKE 'hom\\_%'", [HOM.db])).map(x => x.t);
     for (const t of lista) { const [[x]] = await c.query(`SELECT COUNT(*) n FROM \`${HOM.db}\`.\`${t}\``); const [[y]] = await c.query(`SELECT COUNT(*) n FROM \`${tmp}\`.\`${t}\``); if (Number(x.n) !== Number(y.n)) throw new Bloqueo(`conteo distinto en ${t}: ${x.n} vs ${y.n}`); }
     log(`  [OK]    restauración probada en ${tmp}: esquema idéntico (${b.tablas} tablas, ${b.triggers} triggers) y conteos iguales en ${lista.length} tablas`);
