@@ -1,0 +1,141 @@
+name: B09 rendimiento, concurrencia y carga HTTP
+# Mediciones técnicas SINTÉTICAS (no capacidad aprobada). Se activa por push a la rama B09 (SIN filtro de rutas: el filtro de B08 dejaba de activarse al cambiar solo el flujo o pruebas) y por workflow_dispatch.
+on:
+  push:
+    branches: ['claude/novalvion-b09-cierre-final']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  simulacion:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    services:
+      mariadb:
+        image: mirror.gcr.io/library/mariadb:11.8.9@sha256:e1d5495f445654134f226f55a41ce0da227116f6f27f283101f405c794d841fc
+        env:
+          MARIADB_ALLOW_EMPTY_ROOT_PASSWORD: '1'
+          MARIADB_ROOT_HOST: '%'
+        ports: ['3419:3306']
+        options: >-
+          --health-cmd="healthcheck.sh --connect --innodb_initialized"
+          --health-interval=5s --health-timeout=5s --health-retries=20
+    steps:
+      - uses: actions/checkout@v4.2.2
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4.4.0
+        with:
+          node-version: '22'
+          cache: npm
+      - run: npm ci --no-audit --no-fund
+      - name: Simulación de enero 2027 y mediciones de rendimiento (MariaDB 11.8.9)
+        env:
+          CONS_E2E: 'SI'
+          CONS_DB_PORT: '3419'
+          CONS_EXIGIR_11_8_9: 'SI'
+          SIM_ESCALA: '30000'
+          SIM_SALIDA: artifacts/rendimiento-enero-2027.json
+        run: |
+          mkdir -p artifacts
+          npx vitest run src/lib/contabilidad/consolidacion/simulacion-enero-2027.db.test.ts --no-file-parallelism
+          cat artifacts/rendimiento-enero-2027.json
+      - name: Rendimiento financiero (cartera CxP a escala) y usuarios concurrentes
+        env:
+          CONS_E2E: 'SI'
+          CONS_DB_PORT: '3419'
+          CONS_EXIGIR_11_8_9: 'SI'
+          RF_ESCALA: '20000'
+          RF_SALIDA: artifacts/rendimiento-financiero.json
+        run: |
+          npx vitest run src/lib/contabilidad/consolidacion/rendimiento-financiero.db.test.ts --no-file-parallelism
+          cat artifacts/rendimiento-financiero.json
+      - name: Concurrencia de escritores (FEL simulado + CxC + CxP + Tesorería + Contabilidad; p50/p95/p99)
+        env:
+          CONS_E2E: 'SI'
+          CONS_DB_PORT: '3419'
+          CONS_EXIGIR_11_8_9: 'SI'
+          CONC_ESCALA: '60'
+          CONC_SALIDA: artifacts/concurrencia-escritores.json
+        run: |
+          npx vitest run src/lib/contabilidad/consolidacion/concurrencia-escritores.db.test.ts --no-file-parallelism
+          cat artifacts/concurrencia-escritores.json
+      - name: Monedas por empresa con vigencia (A03)
+        env:
+          CONS_E2E: 'SI'
+          CONS_DB_PORT: '3419'
+          CONS_EXIGIR_11_8_9: 'SI'
+        run: npx vitest run src/lib/contabilidad/consolidacion/monedas-empresa.db.test.ts src/lib/contabilidad/monedas/monedas.db.test.ts --no-file-parallelism
+      - uses: actions/upload-artifact@v4.6.2
+        if: always()
+        with:
+          name: b09-metricas-rendimiento-concurrencia
+          path: artifacts/*.json
+          if-no-files-found: warn
+
+  carga-http:
+    name: carga-http (Next real, 10/25/50/100 UV)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 75
+    services:
+      mariadb:
+        image: mirror.gcr.io/library/mariadb:11.8.9@sha256:e1d5495f445654134f226f55a41ce0da227116f6f27f283101f405c794d841fc
+        env:
+          MARIADB_ALLOW_EMPTY_ROOT_PASSWORD: '1'
+          MARIADB_ROOT_HOST: '%'
+        ports: ['3407:3306']
+        options: >-
+          --health-cmd="healthcheck.sh --connect --innodb_initialized"
+          --health-interval=5s --health-timeout=5s --health-retries=20
+    steps:
+      - uses: actions/checkout@v4.2.2
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4.4.0
+        with:
+          node-version: '22'
+          cache: npm
+      - run: npm ci --no-audit --no-fund
+      - name: Base del perfil de CI (mil_ci_sintetico / mil_ci_app, MariaDB 11.8.9 desechable)
+        run: |
+          node -e "
+          const m=require('mysql2/promise');
+          (async()=>{const c=await m.createConnection({host:'127.0.0.1',port:3407,user:'root',password:''});
+          await c.query('CREATE DATABASE mil_ci_sintetico CHARACTER SET utf8mb4');
+          await c.query(\"CREATE USER 'mil_ci_app'@'%' IDENTIFIED BY ''\");
+          await c.query(\"GRANT ALL PRIVILEGES ON mil_ci_sintetico.* TO 'mil_ci_app'@'%'\");
+          await c.end();})().catch(e=>{console.error(e);process.exit(1)})"
+      - name: Datos sintéticos consolidados (escritores reales, guarda de laboratorio REAL)
+        env:
+          CONS_E2E: 'SI'
+          CONS_DB_PORT: '3407'
+          CONS_DB_NOMBRE: mil_ci_sintetico
+          CONS_DB_USUARIO: mil_ci_app
+          CONS_GUARDA_REAL: 'SI'
+          CONS_CONSERVAR: 'SI'
+          CONS_EXIGIR_11_8_9: 'SI'
+          CONS_INSUMOS_ARCHIVO: ${{ runner.temp }}/carga/insumos.json
+          MIL_LAB_PERFIL: ci-desechable
+          DB_HOST: '127.0.0.1'
+          DB_PORT: '3407'
+          DB_USER: mil_ci_app
+          DB_PASSWORD: ''
+          DB_NAME: mil_ci_sintetico
+        run: |
+          mkdir -p "$RUNNER_TEMP/carga"
+          npx vitest run src/lib/contabilidad/consolidacion/recorridos-consolidados.db.test.ts --no-file-parallelism
+      - name: Carga HTTP con sesiones independientes (sin FEL real)
+        env:
+          CONS_CARGA: 'SI'
+          CONS_DB_PORT: '3407'
+          CONS_INSUMOS_ARCHIVO: ${{ runner.temp }}/carga/insumos.json
+          CARGA_SALIDA: artifacts/carga-http.json
+        run: |
+          mkdir -p artifacts
+          node scripts/ci/integracion/carga-http.mjs
+      - uses: actions/upload-artifact@v4.6.2
+        if: always()
+        with:
+          name: b09-metricas-carga-http
+          path: artifacts/*.json
+          if-no-files-found: warn
