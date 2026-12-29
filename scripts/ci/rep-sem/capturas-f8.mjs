@@ -173,6 +173,19 @@ marca("I32", bm.status() === 200 && bmJ.reporte?.residuoNoExplicado === "0.00", 
 const cmAjena = await get(adm, `${BASE}/api/empresas/${slug2}/contabilidad/reportes-lab/cartera-mayor?entidad=${A}`);
 marca("I33", cmAjena.status() >= 400 || !(await cmAjena.text()).includes(String(Number(total))), `la conciliación no se filtra a otra empresa (${cmAjena.status()})`);
 marca("I34", num(`SELECT COUNT(*) FROM cont_asientos WHERE empresa_id=${E1}`) === asientosAntesConc, "las conciliaciones finales son de solo lectura: no escriben asientos");
+// ── 9) NOVALVION 2027: controles de consistencia y trazabilidad del servicio tras todo el ciclo (solo lectura)
+pg = await abrir(adm);
+await pg.getByTestId("rep-consistencia").waitFor({ timeout: 40000 });
+marca("I35", await pg.getByTestId("rep-consistencia-ok").isVisible({ timeout: 30000 }).catch(() => false), "UI: el panel de consistencia no encuentra diferencias tras facturar, cobrar, revertir y refacturar");
+await pg.screenshot({ path: `${OUT}/05-consistencia.png`, fullPage: true }); await pg.close();
+const planTraza = num(`SELECT plan_id FROM rep_reporte_lineas WHERE reporte_id=${reporteId} AND vigente=1 ORDER BY id LIMIT 1`);
+const tz = await get(adm, `${BASE}/api/empresas/${slug}/reportes-semanales/viajes/${planTraza}/trazabilidad`); const tzJ = await tz.json().catch(() => ({}));
+const etapas = (tzJ.pasos ?? []).map((x) => x.etapa);
+marca("I36", tz.status() === 200 && ["VIAJE", "LINEA_REPORTE", "FACTURA"].every((e) => etapas.includes(e)) && tzJ.facturasVigentes === 1 && tzJ.reportesVigentes === 1, `trazabilidad viaje→línea→factura (${etapas.join(">")})`);
+const tzAjena = await get(adm, `${BASE}/api/empresas/${slug2}/reportes-semanales/viajes/${planTraza}/trazabilidad`);
+marca("I37", tzAjena.status() >= 400, `la trazabilidad no se filtra a otra empresa (${tzAjena.status()})`);
+const csv = await get(adm, `${BASE}/api/empresas/${slug}/reportes-semanales/consistencia?reporteId=${reporteId}`); const csJ = await csv.json().catch(() => ({}));
+marca("I38", csv.status() === 200 && Array.isArray(csJ.hallazgos) && csJ.hallazgos.filter((h) => h.severidad === "ERROR").length === 0 && csJ.revisados >= 1, `controles de consistencia vía API sin errores (${(csJ.hallazgos ?? []).length} hallazgos)`);
 for (const c of [adm, sinFiscal, lector]) await c.close();
 await browser.close();
 writeFileSync(`${OUT}/resultados.json`, JSON.stringify({ total: resultados.length, fallas: 0, resultados }, null, 2));
