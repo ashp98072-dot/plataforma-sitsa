@@ -2943,6 +2943,61 @@ try {
   const cierrePrueba = await http(ctxB, 'GET', `/api/empresas/qb/contabilidad/estados/cierre/lista?entidad=${E}`);
   check('cierre contable: otra empresa no ve los cierres de la entidad', aislado(cierrePrueba));
   }   // fin grupo contab
+  // ── NOVALVION BLOQUE 05 · Operaciones: programación (propio con piloto, solape, reprogramación, cancelación), viajes SIN clasificación fiscal en seguimiento / Centro de control / CSV, y perfiles ──
+  if (G('contab')) {
+    const now5 = Math.floor(Date.now() / 1000);
+    const admin5 = await browser.newContext({ viewport: { width: 1440, height: 1000 } });
+    await admin5.addCookies([{ name: 'sitsa_session', value: await new SignJWT({ id: 91, username: 'u91', sessionId: crypto.randomUUID(), rol: 'Admin', accesoTodas: true, empresaId: 1, empresaSlug: 'qa', empresaNombre: 'Empresa sintética', authAt: now5, lastActivityAt: now5 }).setProtectedHeader({ alg: 'HS256' }).setIssuedAt(now5).setExpirationTime(now5 + 3600).sign(new TextEncoder().encode(secret)), url: BASE }]);
+    const P5 = '/api/empresas/qa/tms/planes', S5 = '/api/empresas/qa/reportes-semanales/seguimiento';
+    const [sinCls] = await qd("SELECT id, codigo, cliente_id FROM tms_planes_viaje WHERE empresa_id=1 AND fecha_plan='2027-01-06' AND entidad_fiscal_id IS NULL AND estado <> 'Cancelado' ORDER BY id LIMIT 1");
+    check('B05: el insumo del viaje sin clasificación fiscal existe (lo deja el recorrido de base de datos)', Boolean(sinCls));
+    const Q5 = `desde=2027-01-04&hasta=2027-01-08&clienteId=${sinCls.cliente_id}`;
+    // — bandeja de excepción por API (con importes ocultos) —
+    const exc5 = await http(admin5, 'GET', `${S5}?vista=excepciones&${Q5}`);
+    const fila5 = (exc5.json?.servicios ?? []).find(x => x.planId === sinCls.id);
+    check('B05: el viaje sin entidad fiscal aparece en excepciones (no desaparece) sin importes ni documentos', exc5.status === 200 && fila5?.etapa === 'SIN_CLASIFICACION_FISCAL' && fila5.importe === null && fila5.facturaId === null && fila5.reporteId === null, { st: exc5.status, fila5 });
+    const ctl5 = await http(admin5, 'GET', `${S5}?vista=control&${Q5}`);
+    const ind5 = (ctl5.json?.indicadores ?? []).find(i => i.clave === 'VIAJES_SIN_CLASIFICACION_FISCAL');
+    check('B05: el Centro de control muestra el indicador de viajes sin clasificación fiscal con su enlace', ctl5.status === 200 && ind5?.cantidad >= 1 && ind5.enlace?.params?.etapa === 'SIN_CLASIFICACION_FISCAL', { st: ctl5.status, ind5 });
+    const csv5 = await admin5.request.fetch(`${BASE}${S5}?vista=excepciones&etapa=SIN_CLASIFICACION_FISCAL&formato=csv&${Q5}`);
+    const csvTxt5 = await csv5.text();
+    check('B05: el CSV de excepciones incluye el viaje sin clasificar y coincide con la pantalla (mismo código)', csv5.status() === 200 && csvTxt5.includes(sinCls.codigo), { st: csv5.status() });
+    check('B05: otra empresa no ve estos viajes (aislamiento)', aislado(await http(ctxB, 'GET', `${S5}?vista=excepciones&${Q5}`)) || (await http(ctxB, 'GET', `/api/empresas/qb/reportes-semanales/seguimiento?vista=excepciones&${Q5}`)).json?.servicios?.length === 0);
+    check('B05: el usuario de otra empresa no accede a la empresa QA', aislado(await http(ctxB, 'GET', `${S5}?vista=control&${Q5}`)));
+    // — pantalla —
+    const pg5 = await admin5.newPage();
+    await pg5.goto(`${BASE}/e/qa/admin/reportes-semanales/seguimiento?${Q5}&vista=excepciones&etapa=SIN_CLASIFICACION_FISCAL`, { waitUntil: 'domcontentloaded', timeout: T });
+    await pg5.getByTestId(`seg-servicio-${sinCls.id}`).waitFor({ timeout: 60000 });
+    check('B05: la pantalla de seguimiento rotula «Pendiente de clasificación fiscal» y no muestra importes', (await pg5.getByTestId(`seg-servicio-${sinCls.id}`).innerText()).includes('Pendiente de clasificación fiscal'));
+    await pg5.goto(`${BASE}/e/qa/admin/reportes-semanales/seguimiento?${Q5}`, { waitUntil: 'domcontentloaded', timeout: T });
+    await pg5.getByTestId('seg-nota-saldos').waitFor({ timeout: 60000 });
+    check('B05: la nota de saldos vigentes (no históricos) es visible', /VIGENTES/.test(await pg5.getByTestId('seg-nota-saldos').innerText()));
+    await pg5.screenshot({ path: `${out}/b05-seguimiento-sin-clasificar.png`, fullPage: true }); result.capturas.push('b05-seguimiento-sin-clasificar');
+    // — programación real: propio con unidad, solape rechazado, reprogramación, cancelación y liberación —
+    const [rt5] = await qd('SELECT id, cliente_id, codigo FROM tms_cliente_rutas WHERE empresa_id=1 ORDER BY id LIMIT 1');
+    const [pf5] = await qd('SELECT id FROM tms_cotizacion_costeo_perfiles WHERE empresa_id=1 ORDER BY id LIMIT 1');
+    if (rt5 && pf5) {
+      const base5 = (extra) => ({ clienteId: rt5.cliente_id, rutaId: rt5.id, rutaCodigo: rt5.codigo, tipoViaje: 'Propio', placa: 'P-NAV-005', pilotoNombre: 'Piloto Nav B5', tarifaComercial: 500, vehiculoSolicitadoPerfilId: pf5.id, ...extra });
+      const cuenta5 = async () => Number((await qd("SELECT COUNT(*) n FROM tms_planes_viaje WHERE empresa_id=1 AND fecha_plan BETWEEN '2027-02-01' AND '2027-02-05'"))[0].n);
+      const a5 = await http(admin5, 'POST', P5, base5({ fechaPlan: '2027-02-01', horaCarga: '08:00', regresoEstimado: '2027-02-01T12:00' }));
+      check('B05 programación: viaje propio con unidad y piloto se crea', a5.status < 300, { st: a5.status, j: a5.json });
+      const n0 = await cuenta5();
+      const choque5 = await http(admin5, 'POST', P5, base5({ fechaPlan: '2027-02-01', horaCarga: '10:00', regresoEstimado: '2027-02-01T14:00' }));
+      check('B05 programación: el solape de la misma unidad se rechaza (409) y no deja registro', choque5.status === 409 && (await cuenta5()) === n0, { st: choque5.status });
+      const b5 = await http(admin5, 'POST', P5, base5({ fechaPlan: '2027-02-01', horaCarga: '13:00', regresoEstimado: '2027-02-01T17:00' }));
+      const bid5 = Number(b5.json?.id ?? b5.json?.plan?.id);
+      check('B05 programación: un viaje en ventana libre se crea', b5.status < 300 && bid5 > 0, { st: b5.status });
+      const rep5 = await http(admin5, 'PATCH', P5, { id: bid5, fechaPlan: '2027-02-02', horaCarga: '08:00', regresoEstimado: '2027-02-02T12:00', motivoCambio: 'Reprogramado (navegador B05)' });
+      check('B05 programación: la reprogramación a un día libre se acepta', rep5.status === 200, { st: rep5.status, j: rep5.json });
+      const rep5b = await http(admin5, 'PATCH', P5, { id: bid5, fechaPlan: '2027-02-01', horaCarga: '09:00', regresoEstimado: '2027-02-01T11:00', motivoCambio: 'A ventana ocupada' });
+      check('B05 programación: reprogramar a una ventana ocupada se rechaza (409)', rep5b.status === 409, { st: rep5b.status });
+      const canc5 = await http(admin5, 'PATCH', P5, { id: bid5, estado: 'Cancelado', motivoCambio: 'Cancelado por el cliente (navegador B05)' });
+      check('B05 programación: la cancelación se acepta y el viaje cancelado ya no admite ediciones', canc5.status === 200 && (await http(admin5, 'PATCH', P5, { id: bid5, notas: 'x' })).status === 409, { st: canc5.status });
+      const libre5 = await http(admin5, 'POST', P5, base5({ fechaPlan: '2027-02-02', horaCarga: '09:00', regresoEstimado: '2027-02-02T11:00' }));
+      check('B05 programación: la ventana liberada por la cancelación se puede reutilizar', libre5.status < 300, { st: libre5.status });
+    } else { check('B05 programación: sin ruta/perfil sintéticos en esta base no se ejecuta el escenario (sin falsos verdes)', false, { rt5: Boolean(rt5), pf5: Boolean(pf5) }); }
+    await admin5.close();
+  }   // fin Bloque 05 operaciones
   check('la guarda de laboratorio REAL estuvo activa (sin 404 «Laboratorio no disponible»)', !result.http.some(h => h.status === 404 && /cobros-aplicados|anticipos-lab/.test(h.ruta) && h.metodo === 'POST' && h.ruta.indexOf('/anular') < 0 && h.status === 404 && false) && !/Laboratorio no disponible/.test(nextLog));
   result.ok = true;
 } catch (e) {

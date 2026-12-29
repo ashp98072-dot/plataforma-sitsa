@@ -105,6 +105,8 @@ function Facturas({ slug, entidadId, puedeRegistrar, puedeAnular, laboratorio }:
   const [msg, setMsg] = useState(""), [error, setError] = useState(""), [busy, setBusy] = useState(false);
   const [f, setF] = useState({ proveedorId: "", serie: "", numero: "", fechaDocumento: "", fechaVencimiento: "", baseNeto: "", ivaMonto: "", observaciones: "" });
   const [calculo, setCalculo] = useState<Calculo | null>(null);
+  // UAT-04: la moneda de la factura es un dato REGISTRADO por el usuario (nunca se infiere de la configuración de la entidad ni se asigna retroactivamente). Vacío = «SIN MONEDA».
+  const [moneda, setMoneda] = useState<"" | "GTQ" | "USD">("");
   const [anulando, setAnulando] = useState<number | null>(null), [motivo, setMotivo] = useState("");
 
   useEffect(() => {
@@ -132,7 +134,12 @@ function Facturas({ slug, entidadId, puedeRegistrar, puedeAnular, laboratorio }:
     setBusy(true); setError(""); setMsg("");
     try {
       const r = await post(`${base}/facturas?entidad=${entidadId}`, "POST", cuerpo());
-      setMsg(`Factura registrada (CxP #${r.factura.id}).${r.advertencias?.length ? ` ${r.advertencias.join(" ")}` : ""}`);
+      let avisoMoneda = "";
+      if (laboratorio && moneda) {
+        try { await post(`${base}/anticipos-lab?entidad=${entidadId}`, "POST", { accion: "moneda", facturaId: r.factura.id, moneda }); avisoMoneda = ` Moneda registrada: ${moneda}.`; }
+        catch (e) { avisoMoneda = ` La factura quedó SIN MONEDA: no se pudo registrar la moneda (${e instanceof Error ? e.message : "error"}). Puede registrarla desde Anticipos.`; }
+      }
+      setMsg(`Factura registrada (CxP #${r.factura.id}).${avisoMoneda}${r.advertencias?.length ? ` ${r.advertencias.join(" ")}` : ""}`);
       setF({ proveedorId: f.proveedorId, serie: "", numero: "", fechaDocumento: "", fechaVencimiento: "", baseNeto: "", ivaMonto: "", observaciones: "" }); setCalculo(null); setVersion(v => v + 1);
     } catch (e) { setError(e instanceof Error ? e.message : "Error"); } finally { setBusy(false); }
   }
@@ -148,6 +155,7 @@ function Facturas({ slug, entidadId, puedeRegistrar, puedeAnular, laboratorio }:
     <CxpPrepararCompra slug={slug} entidadId={entidadId} laboratorio={laboratorio && puedeRegistrar} onRegistrada={()=>setVersion(v=>v+1)} />
     {error && <p role="alert" className="text-sm text-red-500">{error}</p>}
     {msg && <p role="status" className="text-sm text-emerald-400">{msg}</p>}
+    {!puedeRegistrar && <p className="text-sm text-[var(--muted)]" data-testid="cxp-sin-permiso-registrar">Tu usuario solo puede consultar las facturas: no tiene permiso para registrarlas o anularlas. El servidor valida el permiso en cada operación.</p>}
     {puedeRegistrar && <fieldset disabled={busy} className="space-y-2 rounded border border-[var(--border)] p-3">
       <legend className="px-1 text-sm font-medium">Registrar factura de proveedor</legend>
       <div className="grid gap-2 sm:grid-cols-4">
@@ -159,15 +167,17 @@ function Facturas({ slug, entidadId, puedeRegistrar, puedeAnular, laboratorio }:
         <input className={campo} inputMode="decimal" placeholder="Valor neto (sin IVA)" value={f.baseNeto} onChange={set("baseNeto")} />
         <input className={campo} inputMode="decimal" placeholder="IVA" value={f.ivaMonto} onChange={set("ivaMonto")} />
         <input className={campo} placeholder="Observaciones" value={f.observaciones} onChange={set("observaciones")} />
+        {laboratorio && <label className="text-xs">Moneda de la factura<select className={`${campo} block w-full`} aria-label="Moneda de la factura" data-testid="cxp-moneda-factura" value={moneda} onChange={e => setMoneda(e.target.value as "" | "GTQ" | "USD")}><option value="">Sin moneda (no registrar)</option><option value="GTQ">GTQ</option><option value="USD">USD</option></select></label>}
       </div>
+      {laboratorio && !moneda && <p className="text-xs text-[var(--muted)]" data-testid="cxp-moneda-nota">Sin moneda elegida la factura queda «SIN MONEDA»: la plataforma no la deduce de la configuración de la entidad ni la asigna después.</p>}
       <div className="flex gap-2"><button type="button" className={boton} onClick={calcular}>Calcular retención</button>
         <button type="button" className={boton} onClick={registrar} disabled={!calculo}>Registrar</button></div>
       {calculo && <dl className="grid max-w-md grid-cols-2 gap-x-4 gap-y-1 text-sm" aria-label="Desglose de la factura">
-        <dt>Valor neto (sin IVA)</dt><dd className="text-right">{q(calculo.baseNeto)}</dd>
-        <dt>IVA</dt><dd className="text-right">{q(calculo.ivaMonto)}</dd>
-        <dt>Total de la factura</dt><dd className="text-right">{q(calculo.totalDocumento)}</dd>
-        <dt>Retención de ISR{Number(calculo.isrMonto) > 0 ? ` (${calculo.isrTramo === "FIJO_MAS_SIETE_POR_CIENTO" ? `${q(calculo.isrFijo)} + ${calculo.isrPorcentaje}% del excedente` : `${calculo.isrPorcentaje}% del valor neto`})` : ""}</dt><dd className="text-right">− {q(calculo.isrMonto)}</dd>
-        <dt className="font-semibold">Monto pagadero al proveedor</dt><dd className="text-right font-semibold">{q(calculo.totalNetoPagar)}</dd>
+        <dt>Valor neto (sin IVA)</dt><dd className="text-right">{q(calculo.baseNeto, moneda || "SIN_MONEDA")}</dd>
+        <dt>IVA</dt><dd className="text-right">{q(calculo.ivaMonto, moneda || "SIN_MONEDA")}</dd>
+        <dt>Total de la factura</dt><dd className="text-right">{q(calculo.totalDocumento, moneda || "SIN_MONEDA")}</dd>
+        <dt>Retención de ISR{Number(calculo.isrMonto) > 0 ? ` (${calculo.isrTramo === "FIJO_MAS_SIETE_POR_CIENTO" ? `${q(calculo.isrFijo, moneda || "SIN_MONEDA")} + ${calculo.isrPorcentaje}% del excedente` : `${calculo.isrPorcentaje}% del valor neto`})` : ""}</dt><dd className="text-right">− {q(calculo.isrMonto, moneda || "SIN_MONEDA")}</dd>
+        <dt className="font-semibold">Monto pagadero al proveedor</dt><dd className="text-right font-semibold">{q(calculo.totalNetoPagar, moneda || "SIN_MONEDA")}</dd>
       </dl>}
       {calculo?.advertencias.map(a => <p key={a} className="text-sm text-amber-400">{a}</p>)}
     </fieldset>}

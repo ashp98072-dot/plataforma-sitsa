@@ -1,5 +1,6 @@
 "use client";
 
+import { ErrorHttp, rechazoDefinitivo } from "@/lib/contabilidad/rechazo-partida";
 import { useCallback, useEffect, useState, useRef, type FormEvent } from "react";
 import { useParams } from "next/navigation";
 import { CapturaPartida } from "@/components/contabilidad/captura-partida";
@@ -10,7 +11,7 @@ import { ConsultaPartidas } from "@/components/contabilidad/consulta-partidas";
 type Entidad = { id: number; codigo: string; nombre: string; activa: number; puede_editar?: number };
 async function respuesta(res: Response) {
   const data = await res.json().catch(() => ({ error: "Respuesta inválida del servidor." }));
-  if (!res.ok) throw new Error(data.error || "No se pudo completar la operación.");
+  if (!res.ok) throw new ErrorHttp(data.error || "No se pudo completar la operación.", res.status, typeof data.codigo === "string" ? data.codigo : undefined);
   return data;
 }
 export default function ContabilidadPage() {
@@ -109,8 +110,9 @@ function LibroContable({ slug, entidadId, puedeEditar, idempotenciaLab, sesionLa
         sessionStorage.setItem(clavePendiente,JSON.stringify(enviado)); setPendiente(true);
       }
       const res = await fetch(api(tipoRegistro), { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(enviado) });
-      if(tipoRegistro==='asientos' && idempotenciaLab && res.status===400) {sessionStorage.removeItem(clavePendiente);setPendiente(false);}
-      const data = await respuesta(res);
+      let data;
+      try { data = await respuesta(res); }
+      catch (e) { if (tipoRegistro==='asientos' && idempotenciaLab && rechazoDefinitivo(e)) { sessionStorage.removeItem(clavePendiente); setPendiente(false); if (vivo.current) setMsg(`${e instanceof Error ? e.message : "Rechazada."} La partida NO se registró; puedes corregirla y capturarla de nuevo.`); return false; } throw e; }
       if (tipoRegistro==='asientos' && idempotenciaLab) {sessionStorage.removeItem(clavePendiente);setPendiente(false);}
       if (!vivo.current) return false;
       setMsg(data.mensaje); await cargar().then(mostrar).catch(fallo); return true;
@@ -122,7 +124,7 @@ function LibroContable({ slug, entidadId, puedeEditar, idempotenciaLab, sesionLa
     const body=sessionStorage.getItem(clavePendiente); if(!body)return;
     enviando.current=true;setOcupado(true);setMsg('');
     try {const data=await fetch(api('asientos'),{method:'POST',headers:{'Content-Type':'application/json'},body}).then(respuesta);sessionStorage.removeItem(clavePendiente);setPendiente(false);setMsg(data.mensaje);await cargar().then(mostrar).catch(fallo);}
-    catch(e){setMsg(e instanceof Error?e.message:'No se pudo recuperar la partida.');}
+    catch(e){ if (rechazoDefinitivo(e)) { sessionStorage.removeItem(clavePendiente); setPendiente(false); setMsg(`${e instanceof Error ? e.message : 'Rechazada.'} La partida NO se registró; puedes corregirla y capturarla de nuevo.`); } else setMsg(`${e instanceof Error ? e.message : 'No se pudo recuperar la partida.'} Resultado incierto: la partida pendiente se conserva; vuelve a intentar recuperarla.`); }
     finally{enviando.current=false;if(vivo.current)setOcupado(false);}
   }
   async function crearCuenta(e: FormEvent) {
@@ -135,7 +137,7 @@ function LibroContable({ slug, entidadId, puedeEditar, idempotenciaLab, sesionLa
         <h1 className="text-2xl font-semibold">Contabilidad</h1>
         <p className="text-sm text-[var(--muted)]">
           Plan de cuentas y asientos de la entidad seleccionada. Cuentas por cobrar y Cuentas por pagar tienen su propia pantalla en el menú de Contabilidad.
-          Captura de partidas disponible. Períodos, reversos e importación desde Milenium siguen pendientes.
+          Captura de partidas, períodos y reversos disponibles. La importación desde Milenium sigue pendiente.
         </p>
       </div>
 
@@ -150,6 +152,7 @@ function LibroContable({ slug, entidadId, puedeEditar, idempotenciaLab, sesionLa
         <button className="rounded bg-[var(--accent)] px-3 py-1 text-sm">Crear cuenta</button>
       </form>
 
+      {!puedeEditar && !(idempotenciaLab && !sesionLab) && <p className="text-sm text-[var(--muted)]" data-testid="partida-sin-permiso">Tu usuario solo puede consultar este libro: no tiene permiso para registrar partidas en esta entidad. El servidor valida el permiso en cada operación.</p>}
       {puedeEditar && pendiente && <div role="status"><p>Hay una partida pendiente de confirmar. Recupera la misma operación antes de registrar otra.</p><button type="button" onClick={recuperarPartida}>Recuperar partida pendiente</button>{' '}<button type="button" onClick={()=>{if(confirm('Consulta primero el Diario para verificar si se registró. ¿Descartar únicamente la recuperación guardada en esta pestaña?')){sessionStorage.removeItem(clavePendiente);setPendiente(false);}}}>Descartar recuperación local</button></div>}
       {puedeEditar && !pendiente && <CapturaPartida cuentas={cuentas.filter((c) => Number(c.activa) === 1).map((c) => ({ id: Number(c.id), codigo: String(c.codigo), nombre: String(c.nombre) }))} ocupado={ocupado} guardar={(body) => guardar("asientos", body)} />}
 
