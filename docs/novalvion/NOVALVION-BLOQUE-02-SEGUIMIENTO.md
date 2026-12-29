@@ -30,6 +30,11 @@ Vista que lista únicamente: **ejecutados sin reportar**, **reportes pendientes 
 - Recorridos consolidados con MariaDB real: 122 passed | 3 skipped (incluye pruebas negativas P0, seguimiento por 4 clientes con cobro total/parcial/revertido, excepciones con factura anulada temporalmente, filtros, validaciones, aislamiento y `ver_tarifas`).
 - Playwright (recorrido integrado F8): I39–I45 (API de seguimiento, aislamiento entre empresas, CSV, permiso de exportación, excepciones, pantalla y captura `06-seguimiento.png`). Guion de aceptación: 809 pasos.
 
+## CI sobre el código `d907f444`
+- Integración amplia **15/16** (run 52518210750): solo falla `historial-completo-compras` (rojo por diseño). Incluye `rep-sem-integrado-navegador` con I39–I45 y la suite completa. El shard `navegador-consolidado (cierre11)` falló una vez (botón «Contabilizar salida 1», módulo ajeno) y pasó al relanzarlo sin cambios.
+- Homologación 52520486436 ✓, CxC 52520491903 ✓, paquete 52520495995 ✓.
+- Corridas intermedias (no definitivas): sobre `0a3fee85` I45 falló por una espera instantánea en la prueba de navegador; corregido en `d907f444`.
+
 ## Pendientes reales
 1. **Regla de reparto de cobros entre los viajes de una factura**: no existe regla aprobada; hasta entonces el cobro por viaje es «no atribuible» en facturas multiviaje.
 2. La trazabilidad por viaje (`cobradoFactura`) cuenta solo cobros multifactura; los pagos legados (`fact_pagos`, que sí incluye `SQL_COBRADO`) no se muestran ahí. No se modificó para no ampliar el alcance; el seguimiento por cliente sí usa la definición completa.
