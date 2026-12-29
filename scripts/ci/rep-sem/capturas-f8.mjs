@@ -217,6 +217,45 @@ marca("I44", await pg.getByTestId("seg-tabla").waitFor({ timeout: 40000 }).then(
 await pg.getByTestId("seg-vista-excepciones").click();
 marca("I45", await pg.getByTestId("seg-total").filter({ hasText: /servicios?$/ }).waitFor({ timeout: 40000 }).then(() => true).catch(() => false), "UI: la vista de excepciones operativas carga sin errores");
 await pg.screenshot({ path: `${OUT}/06-seguimiento.png`, fullPage: true }); await pg.close();
+
+// ── B06 · Operaciones (Bloques 04/05): viajes SIN clasificación fiscal en Seguimiento / Centro de control / CSV, con permisos sintéticos del laboratorio, negativos por perfil y aislamiento ──
+{
+  const planBase = num(`SELECT plan_id FROM rep_reporte_lineas WHERE reporte_id=${reporteId} ORDER BY id LIMIT 1`);
+  const clienteB = num(`SELECT cliente_id FROM tms_planes_viaje WHERE id=${planBase}`);
+  sql(`INSERT INTO tms_cliente_entidad_fiscal(empresa_id,cliente_id,entidad_id,vigente) VALUES (${E1},${clienteB},${A},1) ON DUPLICATE KEY UPDATE vigente=1`);
+  const clonar = (codigo, estado) => num(`CREATE TEMPORARY TABLE tmp_b06 AS SELECT * FROM tms_planes_viaje WHERE id=${planBase}; UPDATE tmp_b06 SET id=0, codigo='${codigo}', entidad_fiscal_id=NULL, estado='${estado}'; INSERT INTO tms_planes_viaje SELECT * FROM tmp_b06; SELECT LAST_INSERT_ID(); DROP TEMPORARY TABLE tmp_b06;`);
+  const pSin = clonar("B06-SINCLS-1", "Programado"), pCan = clonar("B06-SINCLS-CAN", "Cancelado");
+  marca("I50", pSin > 0 && pCan > 0 && sql(`SELECT COUNT(*) FROM tms_planes_viaje WHERE id IN (${pSin},${pCan}) AND entidad_fiscal_id IS NULL`) === "2", "B06: dos viajes sin entidad fiscal (uno programado, uno cancelado) sembrados con los datos del laboratorio");
+  const SEG = `${BASE}/api/empresas/${slug}/reportes-semanales/seguimiento`, Q = `desde=${fSeg}&hasta=${hSeg}&clienteId=${clienteB}`;
+  const ex = await get(adm, `${SEG}?vista=excepciones&etapa=SIN_CLASIFICACION_FISCAL&${Q}`); const exj = await ex.json().catch(() => ({}));
+  const fila = (exj.servicios ?? []).find((x) => x.planId === pSin);
+  marca("I51", ex.status() === 200 && !!fila && fila.etapa === "SIN_CLASIFICACION_FISCAL" && (exj.servicios ?? []).every((x) => x.planId !== pCan), "B06: el viaje sin entidad fiscal aparece en excepciones y el cancelado NO");
+  marca("I52", fila && fila.importe == null && fila.facturaId == null && fila.reporteId == null && fila.facturaNumero == null, "B06: la fila no revela importes, factura ni reporte");
+  const cc = await get(adm, `${SEG}?vista=control&${Q}`); const ccj = await cc.json().catch(() => ({}));
+  const ind = (ccj.indicadores ?? []).find((x) => x.clave === "VIAJES_SIN_CLASIFICACION_FISCAL");
+  marca("I53", cc.status() === 200 && ind && ind.cantidad >= 1 && ind.enlace?.params?.etapa === "SIN_CLASIFICACION_FISCAL", "B06: el Centro de control cuenta el viaje y enlaza a la bandeja");
+  const csv = await get(adm, `${SEG}?vista=excepciones&etapa=SIN_CLASIFICACION_FISCAL&formato=csv&${Q}`); const csvT = await csv.text();
+  marca("I54", csv.status() === 200 && csvT.includes("B06-SINCLS-1") && !csvT.includes("B06-SINCLS-CAN"), "B06: el CSV de la bandeja coincide con la API");
+  const exl = await get(lector, `${SEG}?vista=excepciones&etapa=SIN_CLASIFICACION_FISCAL&${Q}`); const exlj = await exl.json().catch(() => ({}));
+  marca("I55", exl.status() === 200 ? (exlj.servicios ?? []).every((x) => x.importe == null) : [401, 403].includes(exl.status()), `B06: el perfil de solo lectura no ve importes (${exl.status()})`);
+  const exs = await get(sinFiscal, `${SEG}?vista=excepciones&etapa=SIN_CLASIFICACION_FISCAL&${Q}`);
+  marca("I56", [401, 403].includes(exs.status()), `B06: sin autorización fiscal no hay acceso (${exs.status()})`);
+  const exa = await get(adm, `${BASE}/api/empresas/${slug2}/reportes-semanales/seguimiento?vista=excepciones&etapa=SIN_CLASIFICACION_FISCAL&${Q}`); const exaj = await exa.json().catch(() => ({}));
+  marca("I57", exa.status() >= 400 || (exaj.servicios ?? []).length === 0, `B06: otra empresa no ve estos viajes (${exa.status()})`);
+  // Regla de visibilidad: sin vínculo vigente cliente↔entidad el viaje NO se revela a nadie; al restablecer el vínculo reaparece.
+  sql(`UPDATE tms_cliente_entidad_fiscal SET vigente=0 WHERE empresa_id=${E1} AND cliente_id=${clienteB}`);
+  const exd = await (await get(adm, `${SEG}?vista=excepciones&etapa=SIN_CLASIFICACION_FISCAL&${Q}`)).json().catch(() => ({}));
+  const oculto = (exd.servicios ?? []).every((x) => x.planId !== pSin);
+  sql(`UPDATE tms_cliente_entidad_fiscal SET vigente=1 WHERE empresa_id=${E1} AND cliente_id=${clienteB}`);
+  const exr = await (await get(adm, `${SEG}?vista=excepciones&etapa=SIN_CLASIFICACION_FISCAL&${Q}`)).json().catch(() => ({}));
+  marca("I58", oculto && (exr.servicios ?? []).some((x) => x.planId === pSin), "B06: sin vínculo vigente cliente↔entidad el viaje no se revela; con el vínculo reaparece");
+  marca("I59", sql(`SELECT entidad_fiscal_id IS NULL FROM tms_planes_viaje WHERE id=${pSin}`) === "1", "B06: la plataforma NO asignó entidad fiscal por su cuenta");
+  // Pantalla
+  const pgb = await adm.newPage();
+  await pgb.goto(`${BASE}/e/${slug}/admin/reportes-semanales/seguimiento?vista=excepciones&etapa=SIN_CLASIFICACION_FISCAL&${Q}`, { waitUntil: "domcontentloaded", timeout: 60000 });
+  marca("I60", await pgb.getByTestId(`seg-servicio-${pSin}`).waitFor({ timeout: 60000 }).then(() => true).catch(() => false) && (await pgb.getByTestId(`seg-servicio-${pSin}`).innerText()).includes("Pendiente de clasificación fiscal"), "B06 UI: la bandeja muestra el viaje como «Pendiente de clasificación fiscal»");
+  await pgb.screenshot({ path: `${OUT}/07-sin-clasificacion.png`, fullPage: true }); await pgb.close();
+}
 for (const c of [adm, sinFiscal, lector]) await c.close();
 await browser.close();
 writeFileSync(`${OUT}/resultados.json`, JSON.stringify({ total: resultados.length, fallas: 0, resultados }, null, 2));
