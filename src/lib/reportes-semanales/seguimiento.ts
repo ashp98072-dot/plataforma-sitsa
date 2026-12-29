@@ -18,7 +18,7 @@ export type PoolSeg = Pick<Pool, "getConnection">;
 export type ActorSeg = { usuarioId: number; empresaId: number; entidadIds: number[]; entidadMontosIds?: number[] };
 type Fallo = { ok: false; codigo: "VALIDACION"; mensaje: string };
 
-export const ETAPAS = ["PENDIENTE_EJECUCION", "SIN_REPORTAR", "EN_BORRADOR", "EN_REVISION", "APROBADO_SIN_FACTURAR", "FACTURA_BORRADOR", "FACTURADO", "CANCELADO"] as const;
+export const ETAPAS = ["PENDIENTE_EJECUCION", "SIN_REPORTAR", "EN_BORRADOR", "EN_REVISION", "APROBADO_SIN_FACTURAR", "FACTURA_BORRADOR", "FACTURADO", "FACTURA_FUERA_ALCANCE", "CANCELADO"] as const;
 export type Etapa = (typeof ETAPAS)[number];
 export const ETAPAS_EXCEPCION: readonly Etapa[] = ["SIN_REPORTAR", "EN_REVISION", "APROBADO_SIN_FACTURAR"];
 export const ESTADOS_FILA = ["CON_PENDIENTES", "SIN_PENDIENTES", "CON_SALDO"] as const;
@@ -66,7 +66,7 @@ function derivada(a: ActorSeg, f: FiltrosSeg, moneda?: string): { sql: string; p
       CASE WHEN p.estado = 'Cancelado' THEN 'CANCELADO'
            WHEN r.id IS NULL THEN IF(p.estado = 'Cerrado', 'SIN_REPORTAR', 'PENDIENTE_EJECUCION')
            WHEN r.estado = 'BORRADOR' THEN 'EN_BORRADOR' WHEN r.estado = 'EN_REVISION' THEN 'EN_REVISION'
-           WHEN f.id IS NULL THEN 'APROBADO_SIN_FACTURAR' WHEN f.estado_admin = 'Borrador' THEN 'FACTURA_BORRADOR' ELSE 'FACTURADO' END etapa
+           WHEN f.id IS NULL THEN IF(EXISTS (SELECT 1 FROM fact_factura_viajes v3 JOIN fact_facturas f3 ON f3.id = v3.factura_id AND f3.empresa_id = p.empresa_id AND f3.estado_admin <> 'Anulada' WHERE v3.plan_id = p.id), 'FACTURA_FUERA_ALCANCE', 'APROBADO_SIN_FACTURAR') WHEN f.estado_admin = 'Borrador' THEN 'FACTURA_BORRADOR' ELSE 'FACTURADO' END etapa
     FROM tms_planes_viaje p
     LEFT JOIN tms_clientes cl ON cl.empresa_id = p.empresa_id AND cl.id = p.cliente_id
     LEFT JOIN (SELECT plan_id, MAX(id) lid FROM rep_reporte_lineas WHERE empresa_id = ? AND vigente = 1 GROUP BY plan_id) lx ON lx.plan_id = p.id
@@ -82,7 +82,7 @@ function derivada(a: ActorSeg, f: FiltrosSeg, moneda?: string): { sql: string; p
 export type FilaSeg = {
   clienteId: number; cliente: string | null;
   viajes: { planificados: number; ejecutados: number; pendientesEjecucion: number; cancelados: number; sinEntidadFiscal: number };
-  servicios: { sinReportar: number; incorporados: number; enBorrador: number; enRevision: number; aprobadosSinFacturar: number; facturaBorrador: number; facturados: number };
+  servicios: { sinReportar: number; incorporados: number; enBorrador: number; enRevision: number; aprobadosSinFacturar: number; facturaBorrador: number; facturados: number; facturaFueraAlcance: number };
   reportes: { borrador: number; enRevision: number; aprobados: number };
   facturas: { borrador: number; emitidas: number; pendientesCertificacion: number; conViajesOtroPeriodo: number; conSaldo: number };
   /** Por moneda (nunca mezcladas). `saldoFactura` = total − cobrado; `saldo` = saldo vigente de cartera (como CxC: − anticipos − notas − compensaciones, sin negativos). `otrosPeriodos` = facturas emitidas que incluyen viajes fuera del período. */
@@ -97,7 +97,7 @@ const NOTA = "Cohorte: viajes del cliente con fecha de plan en el período; repo
 
 const vacia = (clienteId: number, cliente: string | null): FilaSeg => ({
   clienteId, cliente, viajes: { planificados: 0, ejecutados: 0, pendientesEjecucion: 0, cancelados: 0, sinEntidadFiscal: 0 },
-  servicios: { sinReportar: 0, incorporados: 0, enBorrador: 0, enRevision: 0, aprobadosSinFacturar: 0, facturaBorrador: 0, facturados: 0 },
+  servicios: { sinReportar: 0, incorporados: 0, enBorrador: 0, enRevision: 0, aprobadosSinFacturar: 0, facturaBorrador: 0, facturados: 0, facturaFueraAlcance: 0 },
   reportes: { borrador: 0, enRevision: 0, aprobados: 0 }, facturas: { borrador: 0, emitidas: 0, pendientesCertificacion: 0, conViajesOtroPeriodo: 0, conSaldo: 0 }, porMoneda: {},
 });
 type Mon = { aprobado: number; aprobadoSinFacturar: number; facturadoEmitido: number; cobrado: number; anticipado: number; ajusteNotas: number; compensado: number; saldoFactura: number; saldo: number; ant: Record<TramoAntiguedad, number>; otrosPeriodos: { facturas: number; total: number; saldo: number } };
@@ -138,9 +138,9 @@ export async function seguimientoClientes(pool: PoolSeg, a: ActorSeg, f: Filtros
       x.viajes.planificados += n;
       if (e === "CANCELADO") x.viajes.cancelados += n; else if (e === "PENDIENTE_EJECUCION") x.viajes.pendientesEjecucion += n; else x.viajes.ejecutados += n;
       if (e === "SIN_REPORTAR") x.servicios.sinReportar += n;
-      if (["EN_BORRADOR", "EN_REVISION", "APROBADO_SIN_FACTURAR", "FACTURA_BORRADOR", "FACTURADO"].includes(e)) x.servicios.incorporados += n;
+      if (["EN_BORRADOR", "EN_REVISION", "APROBADO_SIN_FACTURAR", "FACTURA_BORRADOR", "FACTURADO", "FACTURA_FUERA_ALCANCE"].includes(e)) x.servicios.incorporados += n;
       if (e === "EN_BORRADOR") x.servicios.enBorrador += n; if (e === "EN_REVISION") x.servicios.enRevision += n;
-      if (e === "APROBADO_SIN_FACTURAR") x.servicios.aprobadosSinFacturar += n; if (e === "FACTURA_BORRADOR") x.servicios.facturaBorrador += n; if (e === "FACTURADO") x.servicios.facturados += n;
+      if (e === "APROBADO_SIN_FACTURAR") x.servicios.aprobadosSinFacturar += n; if (e === "FACTURA_BORRADOR") x.servicios.facturaBorrador += n; if (e === "FACTURA_FUERA_ALCANCE") x.servicios.facturaFueraAlcance += n; if (e === "FACTURADO") x.servicios.facturados += n;
       if (r.rest === "APROBADO" && r.moneda && num(r.ver_monto) === 1) { mon(x.clienteId, String(r.moneda)).aprobado += num(r.importe); if (e === "APROBADO_SIN_FACTURAR") mon(x.clienteId, String(r.moneda)).aprobadoSinFacturar += num(r.importe); }
     }
     // Reportes distintos por estado

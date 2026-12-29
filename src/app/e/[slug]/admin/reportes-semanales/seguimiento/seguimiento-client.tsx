@@ -7,13 +7,13 @@ type Mon = { aprobado: string; aprobadoSinFacturar: string; facturadoEmitido: st
 type Indicador = { clave: string; titulo: string; cantidad: number; detalle?: string; importes?: Record<string, string>; enlace: { ruta: string; params: Record<string, string> } };
 type Control = { montos: string; indicadores: Indicador[]; inconsistencias: { errores: number; advertencias: number; porCodigo: Record<string, number>; reportes: { id: number; hallazgos: number }[] }; nota: string };
 type Fila = { clienteId: number; cliente: string | null; viajes: { planificados: number; ejecutados: number; pendientesEjecucion: number; cancelados: number; sinEntidadFiscal: number };
-  servicios: { sinReportar: number; incorporados: number; enBorrador: number; enRevision: number; aprobadosSinFacturar: number; facturaBorrador: number; facturados: number };
+  servicios: { sinReportar: number; incorporados: number; enBorrador: number; enRevision: number; aprobadosSinFacturar: number; facturaBorrador: number; facturados: number; facturaFueraAlcance: number };
   reportes: { borrador: number; enRevision: number; aprobados: number }; facturas: { borrador: number; emitidas: number; pendientesCertificacion: number; conViajesOtroPeriodo: number; conSaldo: number }; porMoneda: Record<string, Mon> };
 type Servicio = { planId: number; codigo: string; cliente: string | null; fecha: string; estadoViaje: string; etapa: string; diasDesdeServicio: number; reporteId: number | null; reporteNumero: string | null; reporteEstado: string | null; facturaId: number | null; facturaNumero: string | null; facturaEstado: string | null; importe: string | null; moneda: string | null };
 type Lista<T> = { montos?: string; total: number; page: number; totalPaginas: number; corte: string; rotulo?: string; nota?: string; aviso?: string; entidades?: { id: number; nombre: string }[] } & T;
 type Traza = { pasos: { etapa: string; id: number; estado: string | null; referencia: string | null; importe: string | null; moneda?: string | null }[]; cobradoFactura: Record<string, string>; cobroAtribuible: { estado: string }; vinculosFueraDeAlcance: number };
 const campo = "w-full rounded border border-[var(--border)] bg-[var(--card)] px-2 py-1.5 text-sm text-[var(--text)]";
-const ETAPA: Record<string, string> = { PENDIENTE_EJECUCION: "Pendiente de ejecución", SIN_REPORTAR: "Ejecutado sin reportar", EN_BORRADOR: "En reporte borrador", EN_REVISION: "Reporte pendiente de autorización", APROBADO_SIN_FACTURAR: "Aprobado sin facturar", FACTURA_BORRADOR: "Factura en borrador", FACTURADO: "Facturado", CANCELADO: "Cancelado" };
+const ETAPA: Record<string, string> = { PENDIENTE_EJECUCION: "Pendiente de ejecución", SIN_REPORTAR: "Ejecutado sin reportar", EN_BORRADOR: "En reporte borrador", EN_REVISION: "Reporte pendiente de autorización", APROBADO_SIN_FACTURAR: "Aprobado sin facturar", FACTURA_BORRADOR: "Factura en borrador", FACTURADO: "Facturado", FACTURA_FUERA_ALCANCE: "Facturado en una entidad fuera de su alcance", CANCELADO: "Cancelado" };
 const ATRIB: Record<string, string> = { SIN_FACTURA: "Sin factura", ATRIBUIBLE_FACTURA_UN_VIAJE: "Cobro atribuible (factura de un solo viaje)", NO_ATRIBUIBLE_MULTIVIAJE: "Cobro NO atribuible a un viaje (la factura incluye varios)", MIXTA: "Mixta" };
 const hoy = () => new Date().toISOString().slice(0, 10);
 const inicioMes = () => `${hoy().slice(0, 8)}01`;
@@ -147,6 +147,8 @@ export default function SeguimientoClient({ slug }: { slug: string }) {
           <p className="text-xs text-[var(--muted)]">{filas?.nota ?? servicios?.aviso} {filas?.rotulo}</p>
           {total.montos && total.montos !== "COMPLETOS" && <p className="text-xs text-amber-400" data-testid="seg-montos-aviso">{total.montos === "NINGUNO" ? "Los importes no se muestran: requieren el permiso de ver tarifas en la entidad." : "Algunos importes no se muestran: requieren el permiso de ver tarifas en cada entidad."}</p>}
           {filas && (filas.filas.length === 0 ? <p className="rounded-xl border border-dashed border-[var(--border)] p-6 text-center text-sm text-[var(--muted)]">No hay viajes del período con estos filtros.</p> : (
+            <>
+            <p className="mb-2 text-[11px] text-[var(--muted)]" data-testid="seg-nota-saldos">Los saldos son los VIGENTES a la fecha de consulta (no un histórico al corte); el corte solo determina los tramos de antigüedad. Una factura que incluye viajes de otros períodos se informa completa y se marca. La cartera completa está en Cuentas por cobrar.</p>
             <div className="overflow-x-auto rounded-xl border border-[var(--border)] bg-[var(--card)]">
               <table className="min-w-full text-left text-xs" data-testid="seg-tabla">
                 <thead><tr className="border-b border-[var(--border)] text-[11px] font-semibold uppercase tracking-wide text-[var(--muted)]"><th className="px-3 py-2">Cliente</th><th className="px-3 py-2">Planificados</th><th className="px-3 py-2">Ejecutados</th><th className="px-3 py-2">Sin reportar</th><th className="px-3 py-2">En reportes</th><th className="px-3 py-2">Reportes pend.</th><th className="px-3 py-2">Aprob. sin facturar</th><th className="px-3 py-2">Facturas</th><th className="px-3 py-2">Por moneda</th><th className="px-3 py-2" /></tr></thead>
@@ -165,7 +167,7 @@ export default function SeguimientoClient({ slug }: { slug: string }) {
                     <td className="px-3 py-2"><button type="button" className="underline" onClick={() => void abrirDetalle(f)}>Servicios</button></td>
                   </tr>))}</tbody>
               </table>
-            </div>))}
+            </div></>))}
           {servicios && <TablaServicios s={servicios.servicios} base={base} onTraza={verTraza} vacio="No hay excepciones con estos filtros." />}
           {total.totalPaginas > 1 && <div className="flex items-center gap-3 text-sm"><button className="rounded border border-[var(--border)] px-3 py-1 disabled:opacity-50" disabled={page <= 1 || cargando} onClick={() => { setPage(page - 1); void cargar(page - 1); }}>Anterior</button><span>Página {page} de {total.totalPaginas}</span><button className="rounded border border-[var(--border)] px-3 py-1 disabled:opacity-50" disabled={page >= total.totalPaginas || cargando} onClick={() => { setPage(page + 1); void cargar(page + 1); }}>Siguiente</button></div>}
         </section>

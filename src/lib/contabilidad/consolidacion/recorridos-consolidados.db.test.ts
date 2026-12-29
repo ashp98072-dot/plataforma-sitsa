@@ -95,7 +95,7 @@ import { conciliarIngresosAutomatico, deshacerConciliacionIngreso, historialConc
 import { ORIGENES_INGRESO } from "@/lib/tesoreria/ingresos-origenes";
 import { auditoriaLotes, csvAuditoriaLotes } from "@/lib/contabilidad/migracion/auditoria-lotes";
 import { GET as carteraUnificada } from "@/app/api/empresas/[slug]/contabilidad/cxc/cartera-unificada-lab/route";
-import { POST as crearViajeProgramacion } from "@/app/api/empresas/[slug]/tms/planes/route";
+import { POST as crearViajeProgramacion, PATCH as editarViajeProgramacion } from "@/app/api/empresas/[slug]/tms/planes/route";
 import { cerrarViajeManual } from "@/lib/tms/cierre-viaje";
 import { confirmarReporteRecibido } from "@/lib/tms/liquidacion-viaje";
 import { asignarEntidadFiscalViaje } from "@/lib/tms/atribucion-fiscal-viaje";
@@ -7787,6 +7787,15 @@ describe.skipIf(!habilitado)("MIL-CONSOL-01 E: recorridos de negocio sobre el es
         // el seguimiento tampoco suma la factura ajena
         const sa = await seguimientoClientes(b.pool, actM, { ...P, clienteId: C[0].tms } as never); expect(sa.ok).toBe(true);
         if (sa.ok) expect(sa.filas[0]?.porMoneda.GTQ?.cobrado ?? "0.00").toBe("0.00");
+        // B4 P0: el viaje cuya factura es de una entidad fuera de alcance NO es «aprobado sin facturar» (indicador falso); se informa aparte sin revelar el documento
+        if (sa.ok) { expect(sa.filas[0].servicios.facturaFueraAlcance).toBe(C[0].planes.length); expect(sa.filas[0].servicios.aprobadosSinFacturar).toBe(0); expect(sa.filas[0].facturas).toMatchObject({ emitidas: 0, borrador: 0 }); }
+        const sf0 = await serviciosSeguimiento(b.pool, actM, { ...P, clienteId: C[0].tms }); expect(sf0.ok).toBe(true);
+        if (sf0.ok) { expect(sf0.servicios.every(x => x.etapa === "FACTURA_FUERA_ALCANCE" && x.facturaId == null && x.facturaNumero == null)).toBe(true); expect(JSON.stringify(sf0)).not.toMatch(new RegExp(`"facturaId":${fx}[,}]`)); }
+        const exc0 = await serviciosSeguimiento(b.pool, actM, { ...P, clienteId: C[0].tms }, { soloExcepciones: true }); expect(exc0.ok && exc0.total).toBe(0);
+        const ccx = await centroControl(b.pool, actM, { ...P, clienteId: C[0].tms } as never); expect(ccx.ok).toBe(true);
+        if (ccx.ok) { const i = ccx.indicadores.find(x => x.clave === "APROBADOS_SIN_FACTURAR")!; expect(i.cantidad).toBe(0); expect(i.detalle).toMatch(/fuera de su alcance/); expect(JSON.stringify(ccx)).not.toContain(`#${fx}`); }
+        // con alcance a la entidad 11 la factura sí es visible (no se oculta a quien corresponde)
+        const sv11 = await serviciosSeguimiento(b.pool, { ...actM, entidadIds: [10, 11], entidadMontosIds: [10, 11] }, { ...P, clienteId: C[0].tms }); expect(sv11.ok && sv11.servicios.every(x => x.facturaId === fx)).toBe(true);
       } finally { await sinFk3("UPDATE fact_facturas SET entidad_id = ? WHERE id = ?", [f0.entidad_id, fx]); }
       // P1-b. Un viaje con DOS facturas (una Anulada histórica) no multiplica viajes ni importes
       const planH = C[1].planes[0]; const [vh] = await q("SELECT id FROM fact_factura_viajes WHERE plan_id = ?", [planH]);
@@ -7816,6 +7825,54 @@ describe.skipIf(!habilitado)("MIL-CONSOL-01 E: recorridos de negocio sobre el es
       const ccEmp = await centroControl(b.pool, { ...actM, empresaId: 2 }, { ...P } as never); expect(ccEmp.ok).toBe(true);
       if (ccEmp.ok) expect(ccEmp.indicadores.every(x => x.cantidad === 0)).toBe(true);
       void cSin; void codigos3;
+    }
+    // ── NOVALVION BLOQUE 04 (P1/P2): semana laboral — unidad propia, conflicto de asignación, reprogramación, cancelación, cierre y paso a reportes ──
+    {
+      // Prerrequisitos de la programación con unidad/piloto propios, AUSENTES del esquema consolidado (hallazgo B4): `tms_personal.id_empleado` (fase0) y `tms_plan_pilotos_adicionales`. Idempotentes; en el laboratorio descartable se aplican aquí
+      { const { readFileSync } = await import("node:fs"); for (const m of ["migrate-2026-08-fase0-tms-personal-empleado.sql", "migrate-2026-09-tms-plan-pilotos-adicionales.sql"]) { const sqlMig = readFileSync(`sql/${m}`, "utf8").replace(/--.*$/gm, "").trim(); for (const st of sqlMig.split(/;\s*(?:\n|$)/).map((x) => x.trim()).filter(Boolean)) await b.pool.query(st); } }
+      const ctxB = { params: Promise.resolve({ slug: "e1" }) }; const cli = C[2];
+      const [rt] = await q("SELECT id FROM tms_cliente_rutas WHERE cliente_id = ? ORDER BY id LIMIT 1", [cli.tms]);
+      const W = { lun: "2027-01-04", mar: "2027-01-05" };
+      const crear = async (extra: Record<string, unknown>) => { const r = await crearViajeProgramacion(new Request("http://x/api/empresas/e1/tms/planes", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ clienteId: cli.tms, rutaId: Number(rt.id), rutaCodigo: "RUTA-P3-2", tipoViaje: "Propio", placa: "P-B4-001", pilotoNombre: "Piloto B4", tarifaComercial: 500, vehiculoSolicitadoPerfilId: perfil, ...extra }) }), ctxB); const j = await r.json() as { id?: number; plan?: { id: number }; error?: string }; return { status: r.status, id: Number(j.id ?? j.plan?.id), error: j.error }; };
+      const editar = async (body: Record<string, unknown>) => { const r = await editarViajeProgramacion(new Request("http://x/api/empresas/e1/tms/planes", { method: "PATCH", body: JSON.stringify(body) }), ctxB); return { status: r.status, j: await r.json().catch(() => ({})) as { error?: string } }; };
+      const estadoPlan = async (id: number) => String((await q("SELECT estado FROM tms_planes_viaje WHERE id = ?", [id]))[0].estado);
+      // Asignación de unidad: ventana [carga, regreso); un traslape de la MISMA unidad se rechaza y no deja registro
+      const a = await crear({ fechaPlan: W.lun, horaCarga: "08:00", regresoEstimado: `${W.lun}T12:00` }); expect(a.status, JSON.stringify(a)).toBeLessThan(300);
+      const antes = await conteo("tms_planes_viaje", "empresa_id=1");
+      const choque = await crear({ fechaPlan: W.lun, horaCarga: "10:00", regresoEstimado: `${W.lun}T14:00` }); expect(choque.status, JSON.stringify(choque)).toBe(409);
+      expect(await conteo("tms_planes_viaje", "empresa_id=1")).toBe(antes);
+      const c2 = await crear({ fechaPlan: W.lun, horaCarga: "13:00", regresoEstimado: `${W.lun}T17:00` }); expect(c2.status, JSON.stringify(c2)).toBeLessThan(300);
+      // Reprogramación: a un día libre sí; a una ventana ocupada no (el viaje conserva su fecha original)
+      const rep = await editar({ id: c2.id, fechaPlan: W.mar, horaCarga: "08:00", regresoEstimado: `${W.mar}T12:00`, motivoCambio: "Reprogramado por el cliente" }); expect(rep.status, JSON.stringify(rep)).toBe(200);
+      expect(String((await q("SELECT DATE_FORMAT(fecha_plan,'%Y-%m-%d') f FROM tms_planes_viaje WHERE id = ?", [c2.id]))[0].f)).toBe(W.mar);
+      const rep2 = await editar({ id: c2.id, fechaPlan: W.lun, horaCarga: "09:00", regresoEstimado: `${W.lun}T11:00`, motivoCambio: "Intento en ventana ocupada" }); expect(rep2.status).toBe(409);
+      expect(String((await q("SELECT DATE_FORMAT(fecha_plan,'%Y-%m-%d') f FROM tms_planes_viaje WHERE id = ?", [c2.id]))[0].f)).toBe(W.mar);
+      // Cancelación: libera la unidad y el viaje cancelado no admite cierre ni nuevas ediciones; no entra a reportes
+      await asignarEntidadFiscalViaje({ empresaId: 1, usuarioId: 91, planId: c2.id, entidadId: 10, motivo: "Clasificación B4 previa a cancelar" });
+      const canc = await editar({ id: c2.id, estado: "Cancelado", motivoCambio: "Cancelado por el cliente" }); expect(canc.status, JSON.stringify(canc)).toBe(200); expect(await estadoPlan(c2.id)).toBe("Cancelado");
+      expect((await cerrarViajeManual({ empresaId: 1, planId: c2.id, usuario: "u91", motivo: "no debe cerrar" })).ok).toBe(false);
+      expect((await editar({ id: c2.id, notas: "x" })).status).toBe(409);
+      const libre = await crear({ fechaPlan: W.mar, horaCarga: "09:00", regresoEstimado: `${W.mar}T11:00` }); expect(libre.status, JSON.stringify(libre)).toBeLessThan(300);   // la ventana del cancelado quedó libre
+      // Ejecución y cierre del viaje A → aparece «ejecutado sin reportar» hasta incorporarlo a un reporte
+      await confirmarReporteRecibido({ empresaId: 1, usuarioId: 91, usuario: "u91" }, { planId: a.id });
+      expect((await cerrarViajeManual({ empresaId: 1, planId: a.id, usuario: "u91", motivo: "Viaje concluido (semana B4)" })).ok).toBe(true);
+      await asignarEntidadFiscalViaje({ empresaId: 1, usuarioId: 91, planId: a.id, entidadId: 10, motivo: "Clasificación B4" });
+      expect((await editar({ id: a.id, notas: "cerrado" })).status).toBe(409);                                        // cerrado: sin ediciones desde Programación
+      await asignarEntidadFiscalViaje({ empresaId: 1, usuarioId: 91, planId: libre.id, entidadId: 10, motivo: "Clasificación B4" });
+      const PB = { desde: "2027-01-04", hasta: "2027-01-08", corte: "2027-01-08" };
+      const sv = await serviciosSeguimiento(b.pool, actM, { ...PB, clienteId: cli.tms }); expect(sv.ok, JSON.stringify(sv)).toBe(true);
+      if (sv.ok) { const et = (id: number) => sv.servicios.find(x => x.planId === id)?.etapa; expect(et(a.id)).toBe("SIN_REPORTAR"); expect(et(c2.id)).toBe("CANCELADO"); expect(et(libre.id)).toBe("PENDIENTE_EJECUCION"); }
+      const exB = await serviciosSeguimiento(b.pool, actM, { ...PB, clienteId: cli.tms }, { soloExcepciones: true }); expect(exB.ok && exB.servicios.map(x => x.planId)).toEqual([a.id]);
+      const segB = await seguimientoClientes(b.pool, actM, { ...PB, clienteId: cli.tms } as never); expect(segB.ok).toBe(true);
+      if (segB.ok) expect(segB.filas[0].viajes).toMatchObject({ planificados: 3, cancelados: 1, ejecutados: 1, pendientesEjecucion: 1 });
+      // Reporte semanal: el cancelado no se puede incorporar; el cerrado sí
+      const bc = await crearBorrador(b.pool, actRep, { clienteId: cli.tms, entidadId: 10, periodoDesde: PB.desde, periodoHasta: PB.hasta, planIds: [c2.id], clave: clave("b4c") }); expect(bc.ok).toBe(false);
+      const bo = okR(await crearBorrador(b.pool, actRep, { clienteId: cli.tms, entidadId: 10, periodoDesde: PB.desde, periodoHasta: PB.hasta, planIds: [a.id], clave: clave("b4a") })) as unknown as { reporte: { reporteId: number } };
+      const sv2 = await serviciosSeguimiento(b.pool, actM, { ...PB, clienteId: cli.tms }); expect(sv2.ok && sv2.servicios.find(x => x.planId === a.id)?.etapa).toBe("EN_BORRADOR");
+      const tz = await trazabilidadServicio(b.pool, actM, a.id); expect(tz.ok && tz.reportesVigentes).toBe(1);
+      expect(bo.reporte.reporteId).toBeGreaterThan(0);
+      // Doble incorporación del mismo viaje en otro borrador: rechazada (un viaje, un reporte vigente)
+      const dup = await crearBorrador(b.pool, actRep, { clienteId: cli.tms, entidadId: 10, periodoDesde: PB.desde, periodoHasta: PB.hasta, planIds: [a.id], clave: clave("b4d") }); expect(dup.ok).toBe(false);
     }
     console.log("SIM_P3_JSON:" + JSON.stringify({ advertencia: "Simulación SINTÉTICA; no es capacidad de producción", clientes: C.length, viajes: C.reduce((n, c) => n + c.planes.length, 0), reportes: C.length, facturas: C.length, cobros: 3, reversos: 1, conciliaciones: 2, total_ms: Math.round(performance.now() - t0), por_etapa_ms: tiempos }));
   }, 280000);
