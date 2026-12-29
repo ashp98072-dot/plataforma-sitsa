@@ -78,5 +78,5 @@ try {
     assert.equal(cnt.inesperados.length, 0, `N=${N}: respuestas inesperadas (5xx, red o estado no previsto): ${JSON.stringify(cnt.inesperados.slice(0, 5))}`);
   }
   R.ok = true;
-} catch (e) { R.error = String(e?.stack ?? e).slice(0, 3000); R.nextLog = nextLog.slice(-4000); throw e; }
+} catch (e) { R.error = String(e?.stack ?? e).slice(0, 3000); R.nextLog = nextLog.slice(-6000); console.log('--- REGISTRO DEL SERVIDOR (últimas líneas con error) ---'); console.log(nextLog.split('\n').filter(l => /error|Error|ECONN|deadlock|timeout|lock|ER_|pool/i.test(l)).slice(-40).join('\n').slice(-6000)); throw e; }
 finally { fs.mkdirSync(path.dirname(SALIDA), { recursive: true }); fs.writeFileSync(SALIDA, JSON.stringify(R, null, 2)); console.log(JSON.stringify(R.niveles.map(n => ({ uv: n.usuariosVirtuales, ops_s: n.operacionesPorSegundo, p50: n.latenciaMs.todas.p50, p95: n.latenciaMs.todas.p95, p99: n.latenciaMs.todas.p99, confirmadas: n.confirmadas, inesperados: n.inesperadosN })))); if (next) next.kill('SIGTERM'); await root.end().catch(() => {}); }
