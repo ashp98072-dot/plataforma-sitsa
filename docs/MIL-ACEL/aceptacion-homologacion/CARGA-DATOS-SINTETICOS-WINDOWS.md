@@ -1,6 +1,6 @@
 # Carga de datos sintéticos — homologación Windows (candidato `791eec50`)
 
-Estado: **IMPLEMENTADO y VERIFICADO TÉCNICAMENTE** (MariaDB real 10.11 en laboratorio). **No PROBADO** en Windows con MariaDB 11.8.9: la primera ejecución real es de Walter. A+B1 sigue **NO APROBADO**.
+Estado: **IMPLEMENTADO, VERIFICADO TÉCNICAMENTE y PROBADO en la primera ejecución real en Windows** (ver sección 9). No es aprobación de producción. A+B1 sigue **NO APROBADO**.
 
 ## 1. Qué pasó
 La instalación quedó con 365 tablas, sellada y verificada, pero `empresas` = 0: el instalador de Windows no ejecutaba la siembra previa al sello que sí hace el workflow de GitHub.
@@ -79,3 +79,15 @@ powershell -ExecutionPolicy Bypass -File .\scripts\hostinger\windows\instalar-ca
 
 ## 8. Pruebas realizadas
 Real MariaDB 10.11: `sembrar-homologacion.db.test.ts` (validaciones negativas sin escritura, ensayo, carga real, contraseñas verificadas con `verifyPassword`, esquema/triggers/marca/privilegios intactos, sin huérfanos, aislamiento por empresa, latido, segunda carga bloqueada) y recorridos consolidados con la semilla compartida (120 pasan, 3 omitidas). No ejecutado: MariaDB 11.8.9 ni PowerShell real (sin Windows aquí); lo cubren los tests estáticos de scripts y el workflow.
+
+## 9. Evidencia de la primera ejecución real en Windows (2026-12-29, equipo de Walter)
+Reportada por la dirección técnica/Walter; no reproducida por Claude (no hay acceso a ese equipo).
+- Cargador `c6794bdd`, PowerShell 5.1, MariaDB 11.8.9, instalación actual `791eec50` sin reinstalar ni modificar.
+- Ensayo con rollback satisfactorio.
+- Carga definitiva confirmada: 2 empresas, 9 usuarios, 3 entidades, 13 cuentas contables, 3 cuentas bancarias, 4 clientes y 12 viajes.
+- Latido posterior válido y firmado.
+- Inicio de sesión y selección de empresas correctos.
+- Aislamiento entre empresas comprobado manualmente: `u98` no puede acceder a QA.
+- Partida manual `UAT04-001` registrada y verificada en el Libro Diario, diferencia 0.00.
+
+Alcance: prueba humana puntual del P0 de carga y de un registro contable básico. UAT-04 continúa (Walter y ChatGPT). A+B1 sigue **NO APROBADO**; nada aquí declara aprobación funcional ni de producción.
