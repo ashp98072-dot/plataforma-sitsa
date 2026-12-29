@@ -16,7 +16,8 @@ export type Severidad = "ERROR" | "ADVERTENCIA";
 export type CodigoControl =
   | "LINEA_VIGENTE_DUPLICADA" | "LINEA_SIN_VIAJE" | "CLIENTE_DISTINTO" | "VIAJE_CANCELADO_EN_REPORTE" | "FECHA_FUERA_DE_PERIODO"
   | "ENTIDAD_DISTINTA" | "FACTURA_DUPLICADA_POR_LINEA" | "FACTURA_SIN_REPORTE_APROBADO" | "FACTURA_ANULADA_VIGENTE" | "IMPORTE_FACTURADO_DISTINTO"
-  | "VIAJE_FACTURADO_POR_OTRA_VIA" | "AJUSTE_POSTERIOR_SIN_AUTORIZACION";
+  | "VIAJE_FACTURADO_POR_OTRA_VIA" | "AJUSTE_POSTERIOR_SIN_AUTORIZACION"
+  | "FACTURA_ENTIDAD_DISTINTA" | "FACTURA_CON_VIAJE_AJENO" | "MONEDA_FACTURA_DISTINTA" | "COBRO_ENTIDAD_DISTINTA" | "COBRO_MONEDA_DISTINTA";
 export type Hallazgo = { codigo: CodigoControl; severidad: Severidad; reporteId: number | null; lineaId: number | null; planId: number | null; facturaId: number | null; detalle: string };
 
 const DESCRIPCION: Record<CodigoControl, [Severidad, string]> = {
@@ -32,6 +33,11 @@ const DESCRIPCION: Record<CodigoControl, [Severidad, string]> = {
   IMPORTE_FACTURADO_DISTINTO: ["ERROR", "El importe facturado de la línea difiere del importe final del reporte."],
   VIAJE_FACTURADO_POR_OTRA_VIA: ["ERROR", "El viaje del reporte aprobado está en una factura que no proviene de ese reporte (posible doble facturación)."],
   AJUSTE_POSTERIOR_SIN_AUTORIZACION: ["ADVERTENCIA", "Hay un ajuste posterior a la aprobación sin autorización registrada."],
+  FACTURA_ENTIDAD_DISTINTA: ["ERROR", "La entidad fiscal de la factura vinculada no es la del reporte."],
+  FACTURA_CON_VIAJE_AJENO: ["ERROR", "La factura vinculada al reporte incluye un viaje que no pertenece a ese reporte."],
+  MONEDA_FACTURA_DISTINTA: ["ERROR", "La moneda de la línea del reporte no coincide con la de la factura vinculada."],
+  COBRO_ENTIDAD_DISTINTA: ["ERROR", "Un cobro vigente aplicado a la factura pertenece a otra entidad fiscal."],
+  COBRO_MONEDA_DISTINTA: ["ERROR", "Un cobro vigente aplicado a la factura está en otra moneda."],
 };
 
 const num = (v: unknown) => (v === null || v === undefined ? null : Number(v));
@@ -63,10 +69,21 @@ export async function controlesConsistencia(pool: PoolTraza, a: ActorTraza, o: {
     const q = async (sql: string, p: unknown[]) => (await c.query<RowDataPacket[]>(sql, p))[0];
     const activos = "r.estado IN ('BORRADOR','EN_REVISION','APROBADO')";
 
-    // 1. Mismo viaje vigente en más de un reporte activo (el índice único lo impide por diseño; aquí se verifica el dato real).
-    for (const r of await q(`SELECT l.plan_id, COUNT(*) n, MIN(r.id) reporte_id, GROUP_CONCAT(DISTINCT r.id ORDER BY r.id) reportes
+    // 1. Mismo viaje vigente en más de un reporte activo. Se cuenta en TODA la empresa (no solo en el reporte consultado ni en las
+    //    entidades visibles): un duplicado en otro reporte se detecta aunque se consulte un reporte individual; de los reportes
+    //    fuera de alcance solo se informa la cantidad, nunca su identificador.
+    const al2 = alcance(a, "r2.entidad_id"); const vistosDup = new Set<number>();
+    for (const r of await q(`SELECT l.plan_id, r.id reporte_id, COUNT(DISTINCT r2.id) n,
+          GROUP_CONCAT(DISTINCT IF(${al2.sql}, r2.id, NULL) ORDER BY r2.id) reportes
         FROM rep_reporte_lineas l JOIN rep_reportes r ON r.empresa_id = l.empresa_id AND r.id = l.reporte_id
-        WHERE l.empresa_id = ? AND ${al.sql} AND l.vigente = 1 AND ${activos}${filtroRep} GROUP BY l.plan_id HAVING COUNT(*) > 1`, base())) add("LINEA_VIGENTE_DUPLICADA", r, `Viaje ${r.plan_id}: reportes ${r.reportes}.`);
+        JOIN rep_reporte_lineas l2 ON l2.empresa_id = l.empresa_id AND l2.plan_id = l.plan_id AND l2.vigente = 1
+        JOIN rep_reportes r2 ON r2.empresa_id = l2.empresa_id AND r2.id = l2.reporte_id AND r2.estado IN ('BORRADOR','EN_REVISION','APROBADO')
+        WHERE l.empresa_id = ? AND ${al.sql} AND l.vigente = 1 AND ${activos}${filtroRep}
+        GROUP BY l.plan_id, r.id HAVING COUNT(DISTINCT r2.id) > 1`, [...al2.params, ...base()])) {
+      if (vistosDup.has(Number(r.plan_id))) continue; vistosDup.add(Number(r.plan_id));
+      const ids = String(r.reportes ?? "").split(",").filter(Boolean); const fuera = Number(r.n) - ids.length;
+      add("LINEA_VIGENTE_DUPLICADA", r, `Viaje ${r.plan_id}: reportes ${ids.join(", ") || "—"}${fuera > 0 ? ` y ${fuera} fuera de su alcance` : ""}.`);
+    }
 
     // 2-6. Origen del servicio contra el viaje real.
     for (const r of await q(`SELECT l.id linea_id, l.plan_id, r.id reporte_id, r.cliente_tms_id rc, r.entidad_id re, r.periodo_desde pd, r.periodo_hasta ph, r.estado rest,
@@ -94,6 +111,30 @@ export async function controlesConsistencia(pool: PoolTraza, a: ActorTraza, o: {
       if (r.fest === "Anulada") add("FACTURA_ANULADA_VIGENTE", r, `Factura ${r.factura_id}.`);
       if (r.mf !== null && r.mfin !== null && Number(r.mf).toFixed(2) !== Number(r.mfin).toFixed(2)) add("IMPORTE_FACTURADO_DISTINTO", r, `Línea ${r.linea_id}: facturado ${Number(r.mf).toFixed(2)} vs final ${Number(r.mfin).toFixed(2)}.`);
     }
+    // 10b. Entidad, moneda y viajes de la factura vinculada frente al reporte; cobros vigentes frente a la factura.
+    for (const r of await q(`SELECT DISTINCT lf.reporte_id, lf.factura_id, l.id linea_id, l.plan_id, l.moneda lmon, f.moneda fmon, f.entidad_id fent, r.entidad_id rent
+        FROM rep_linea_facturas lf JOIN rep_reportes r ON r.empresa_id = lf.empresa_id AND r.id = lf.reporte_id
+        JOIN rep_reporte_lineas l ON l.empresa_id = lf.empresa_id AND l.id = lf.linea_id
+        JOIN fact_facturas f ON f.empresa_id = lf.empresa_id AND f.id = lf.factura_id
+        WHERE lf.empresa_id = ? AND ${al.sql} AND lf.vigente = 1${filtroRep}`, base())) {
+      if (r.fent !== null && num(r.fent) !== num(r.rent)) add("FACTURA_ENTIDAD_DISTINTA", r, `Factura ${r.factura_id}: entidad ${r.fent} vs reporte ${r.rent}.`);
+      if (r.lmon && r.fmon && String(r.lmon).toUpperCase() !== String(r.fmon).toUpperCase()) add("MONEDA_FACTURA_DISTINTA", r, `Línea ${r.linea_id}: ${r.lmon} vs factura ${r.fmon}.`);
+    }
+    for (const r of await q(`SELECT DISTINCT lf.reporte_id, lf.factura_id, fv.plan_id FROM rep_linea_facturas lf JOIN rep_reportes r ON r.empresa_id = lf.empresa_id AND r.id = lf.reporte_id
+        JOIN fact_facturas f ON f.empresa_id = lf.empresa_id AND f.id = lf.factura_id AND f.estado_admin <> 'Anulada'
+        JOIN fact_factura_viajes fv ON fv.factura_id = f.id
+        WHERE lf.empresa_id = ? AND ${al.sql} AND lf.vigente = 1${filtroRep}
+          AND NOT EXISTS (SELECT 1 FROM rep_reporte_lineas l3 WHERE l3.empresa_id = lf.empresa_id AND l3.reporte_id = lf.reporte_id AND l3.plan_id = fv.plan_id)`, base()))
+      add("FACTURA_CON_VIAJE_AJENO", r, `Factura ${r.factura_id}: viaje ${r.plan_id} no está en el reporte ${r.reporte_id}.`);
+    for (const r of await q(`SELECT DISTINCT lf.reporte_id, lf.factura_id, k.id cobro_id, k.entidad_id kent, k.moneda kmon, f.entidad_id fent, f.moneda fmon
+        FROM rep_linea_facturas lf JOIN rep_reportes r ON r.empresa_id = lf.empresa_id AND r.id = lf.reporte_id
+        JOIN fact_facturas f ON f.empresa_id = lf.empresa_id AND f.id = lf.factura_id
+        JOIN fact_cobro_aplicaciones ap ON ap.empresa_id = lf.empresa_id AND ap.factura_id = lf.factura_id
+        JOIN fact_cobros k ON k.empresa_id = ap.empresa_id AND k.id = ap.cobro_id AND k.estado = 'VIGENTE'
+        WHERE lf.empresa_id = ? AND ${al.sql} AND lf.vigente = 1${filtroRep}`, base())) {
+      if (num(r.kent) !== num(r.fent)) add("COBRO_ENTIDAD_DISTINTA", r, `Cobro ${r.cobro_id}: entidad ${r.kent} vs factura ${r.fent}.`);
+      if (String(r.kmon).toUpperCase() !== String(r.fmon).toUpperCase()) add("COBRO_MONEDA_DISTINTA", r, `Cobro ${r.cobro_id}: ${r.kmon} vs factura ${r.fmon}.`);
+    }
     // 11. Viaje de un reporte aprobado facturado por otra vía (factura no anulada que no es la vinculada al reporte).
     for (const r of await q(`SELECT l.id linea_id, l.plan_id, r.id reporte_id, fv.factura_id FROM rep_reporte_lineas l
         JOIN rep_reportes r ON r.empresa_id = l.empresa_id AND r.id = l.reporte_id AND r.estado = 'APROBADO'
@@ -110,11 +151,25 @@ export async function controlesConsistencia(pool: PoolTraza, a: ActorTraza, o: {
   });
 }
 
-export type PasoTraza = { etapa: "SOLICITUD" | "VIAJE" | "LINEA_REPORTE" | "FACTURA" | "COBRO"; id: number; estado: string | null; fecha: string | null; referencia: string | null; importe: string | null; vigente?: boolean };
+export type PasoTraza = { etapa: "SOLICITUD" | "VIAJE" | "LINEA_REPORTE" | "FACTURA" | "COBRO"; id: number; estado: string | null; fecha: string | null; referencia: string | null; importe: string | null; moneda?: string | null; vigente?: boolean };
+/**
+ * Atribución del cobro a UN servicio. Un cobro se aplica a una FACTURA completa; no existe regla aprobada para repartirlo entre los
+ * viajes de una factura. Por eso:
+ *  - `cobradoFactura`: lo cobrado de las facturas vinculadas (por moneda), SIN repartir; es información de la factura, no del viaje.
+ *  - `cobroAtribuible`: solo cuando la factura contiene únicamente este viaje (evidencia directa); si la factura incluye varios
+ *    viajes el importe NO es atribuible y se informa `NO_ATRIBUIBLE_MULTIVIAJE` (sin importes).
+ */
+export type AtribucionCobro = "SIN_FACTURA" | "ATRIBUIBLE_FACTURA_UN_VIAJE" | "NO_ATRIBUIBLE_MULTIVIAJE" | "MIXTA";
 export type Trazabilidad = {
   viaje: { id: number; codigo: string; clienteId: number | null; cliente: string | null; estado: string; fecha: string; entidadFiscalId: number | null };
-  pasos: PasoTraza[]; reportesVigentes: number; facturasVigentes: number; cobradoVigente: string;
+  pasos: PasoTraza[]; reportesVigentes: number; facturasVigentes: number;
+  cobradoFactura: Record<string, string>;
+  cobroAtribuible: { estado: AtribucionCobro; importes: Record<string, string>; facturasMultiviaje: number[] };
+  vinculosFueraDeAlcance: number;
 };
+
+const sumar = (m: Record<string, number>, mon: string, v: number) => { m[mon] = Math.round(((m[mon] ?? 0) + v) * 100) / 100; };
+const fijar = (m: Record<string, number>) => Object.fromEntries(Object.entries(m).sort(([x], [y]) => x.localeCompare(y)).map(([k, v]) => [k, v.toFixed(2)]));
 
 /** Cadena completa de un servicio: solicitud → viaje → línea(s) de reporte (vigentes e históricas) → factura(s) → cobro(s). */
 export async function trazabilidadServicio(pool: PoolTraza, a: ActorTraza, planId: number): Promise<({ ok: true } & Trazabilidad) | Fallo> {
@@ -135,23 +190,32 @@ export async function trazabilidadServicio(pool: PoolTraza, a: ActorTraza, planI
     for (const s of await q("SELECT id, estado, DATE_FORMAT(fecha_solicitada, '%Y-%m-%d') f, referencia_cliente FROM tms_solicitudes_cliente WHERE empresa_id = ? AND plan_id = ? ORDER BY id", [a.empresaId, planId]))
       pasos.push({ etapa: "SOLICITUD", id: Number(s.id), estado: txt(s.estado), fecha: txt(s.f), referencia: txt(s.referencia_cliente), importe: null });
     pasos.push({ etapa: "VIAJE", id: Number(p.id), estado: String(p.estado), fecha: String(p.fecha), referencia: String(p.codigo), importe: null });
-    for (const l of lineas) pasos.push({ etapa: "LINEA_REPORTE", id: Number(l.id), estado: `${l.rest}${Number(l.vigente) ? "" : " (retirada)"}`, fecha: txt(l.ph), referencia: `Reporte ${l.numero ?? l.reporte_id}`, importe: l.monto_final === null ? null : Number(l.monto_final).toFixed(2), vigente: Number(l.vigente) === 1 });
-    let facturasVigentes = 0, cobrado = 0; const vistas = new Set<number>();
-    const fl = lineas.length ? await q(`SELECT lf.linea_id, lf.factura_id, lf.vigente, lf.monto_facturado, f.estado_admin, f.numero_factura, DATE_FORMAT(f.fecha_emision, '%Y-%m-%d') fe
+    for (const l of lineas) pasos.push({ etapa: "LINEA_REPORTE", id: Number(l.id), estado: `${l.rest}${Number(l.vigente) ? "" : " (retirada)"}`, fecha: txt(l.ph), referencia: `Reporte ${l.numero ?? l.reporte_id}`, importe: l.monto_final === null ? null : Number(l.monto_final).toFixed(2), moneda: txt(l.moneda), vigente: Number(l.vigente) === 1 });
+    let facturasVigentes = 0, fuera = 0; const vistas = new Set<number>(); const multi: number[] = [];
+    const cobradoFac: Record<string, number> = {}, atrib: Record<string, number> = {}; let conAtrib = 0, conMulti = 0;
+    // Los vínculos hacia facturas/cobros de una entidad NO autorizada (dato inconsistente) no se revelan: solo se cuentan.
+    const fl = lineas.length ? await q(`SELECT lf.linea_id, lf.factura_id, lf.vigente, lf.monto_facturado, f.estado_admin, f.numero_factura, f.moneda, f.entidad_id fent, DATE_FORMAT(f.fecha_emision, '%Y-%m-%d') fe,
+        GREATEST((SELECT COUNT(DISTINCT fv.plan_id) FROM fact_factura_viajes fv WHERE fv.factura_id = lf.factura_id),
+          (SELECT COUNT(DISTINCT lf9.linea_id) FROM rep_linea_facturas lf9 WHERE lf9.empresa_id = lf.empresa_id AND lf9.factura_id = lf.factura_id AND lf9.vigente = 1)) nviajes
       FROM rep_linea_facturas lf LEFT JOIN fact_facturas f ON f.empresa_id = lf.empresa_id AND f.id = lf.factura_id
       WHERE lf.empresa_id = ? AND lf.linea_id IN (${marcas(lineas.length)}) ORDER BY lf.id`, [a.empresaId, ...lineas.map((l) => Number(l.id))]) : [];
     for (const f of fl) {
+      if (f.fent !== null && !a.entidadIds.includes(Number(f.fent))) { fuera++; continue; }
       const vig = Number(f.vigente) === 1; if (vig) facturasVigentes++;
-      pasos.push({ etapa: "FACTURA", id: Number(f.factura_id), estado: `${f.estado_admin ?? "—"}${vig ? "" : " (vínculo cerrado)"}`, fecha: txt(f.fe), referencia: txt(f.numero_factura), importe: Number(f.monto_facturado).toFixed(2), vigente: vig });
+      pasos.push({ etapa: "FACTURA", id: Number(f.factura_id), estado: `${f.estado_admin ?? "—"}${vig ? "" : " (vínculo cerrado)"}`, fecha: txt(f.fe), referencia: txt(f.numero_factura), importe: Number(f.monto_facturado).toFixed(2), moneda: txt(f.moneda), vigente: vig });
       if (vig && !vistas.has(Number(f.factura_id))) {
         vistas.add(Number(f.factura_id));
-        for (const k of await q(`SELECT k.id, k.estado, DATE_FORMAT(k.fecha_cobro, '%Y-%m-%d') fc, k.referencia, ap.monto FROM fact_cobro_aplicaciones ap
+        const unico = Number(f.nviajes) <= 1; if (unico) conAtrib++; else { conMulti++; multi.push(Number(f.factura_id)); }
+        for (const k of await q(`SELECT k.id, k.estado, k.moneda, k.entidad_id kent, DATE_FORMAT(k.fecha_cobro, '%Y-%m-%d') fc, k.referencia, ap.monto FROM fact_cobro_aplicaciones ap
           JOIN fact_cobros k ON k.empresa_id = ap.empresa_id AND k.id = ap.cobro_id WHERE ap.empresa_id = ? AND ap.factura_id = ? ORDER BY k.id`, [a.empresaId, Number(f.factura_id)])) {
-          const activo = String(k.estado).toUpperCase() !== "ANULADO"; if (activo) cobrado += Number(k.monto);
-          pasos.push({ etapa: "COBRO", id: Number(k.id), estado: String(k.estado), fecha: txt(k.fc), referencia: txt(k.referencia), importe: Number(k.monto).toFixed(2), vigente: activo });
+          if (!a.entidadIds.includes(Number(k.kent))) { fuera++; continue; }
+          const activo = String(k.estado).toUpperCase() === "VIGENTE"; const mon = String(k.moneda).toUpperCase();
+          if (activo) { sumar(cobradoFac, mon, Number(k.monto)); if (unico) sumar(atrib, mon, Number(k.monto)); }
+          pasos.push({ etapa: "COBRO", id: Number(k.id), estado: String(k.estado), fecha: txt(k.fc), referencia: txt(k.referencia), importe: Number(k.monto).toFixed(2), moneda: mon, vigente: activo });
         }
       }
     }
-    return { ok: true as const, viaje: { id: Number(p.id), codigo: String(p.codigo), clienteId: num(p.cliente_id), cliente: txt(p.cliente), estado: String(p.estado), fecha: String(p.fecha), entidadFiscalId: num(p.entidad_fiscal_id) }, pasos, reportesVigentes: lineas.filter((l) => Number(l.vigente) === 1 && l.rest !== "ANULADO").length, facturasVigentes, cobradoVigente: cobrado.toFixed(2) };
+    const estado: AtribucionCobro = conAtrib + conMulti === 0 ? "SIN_FACTURA" : conMulti === 0 ? "ATRIBUIBLE_FACTURA_UN_VIAJE" : conAtrib === 0 ? "NO_ATRIBUIBLE_MULTIVIAJE" : "MIXTA";
+    return { ok: true as const, viaje: { id: Number(p.id), codigo: String(p.codigo), clienteId: num(p.cliente_id), cliente: txt(p.cliente), estado: String(p.estado), fecha: String(p.fecha), entidadFiscalId: num(p.entidad_fiscal_id) }, pasos, reportesVigentes: lineas.filter((l) => Number(l.vigente) === 1 && l.rest !== "ANULADO").length, facturasVigentes, cobradoFactura: fijar(cobradoFac), cobroAtribuible: { estado, importes: fijar(atrib), facturasMultiviaje: multi }, vinculosFueraDeAlcance: fuera };
   });
 }

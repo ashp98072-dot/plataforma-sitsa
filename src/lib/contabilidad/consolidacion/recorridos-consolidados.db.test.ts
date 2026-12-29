@@ -7610,11 +7610,75 @@ describe.skipIf(!habilitado)("MIL-CONSOL-01 E: recorridos de negocio sobre el es
     const esperado = [[C[0], "1500.00"], [C[1], "750.00"], [C[2], "0.00"], [C[3], "0.00"]] as const;
     for (const [c, cobrado] of esperado) for (const plan of c.planes) {
       const t = await trazabilidadServicio(b.pool, act, plan); expect(t.ok, JSON.stringify(t)).toBe(true); if (!t.ok) continue;
-      expect(t.reportesVigentes).toBe(1); expect(t.facturasVigentes).toBe(1); expect(t.cobradoVigente, `cobrado del viaje ${plan}`).toBe(cobrado);
+      expect(t.reportesVigentes).toBe(1); expect(t.facturasVigentes).toBe(1); 
+      // El cobro es de la FACTURA: nunca se multiplica por viaje ni se reparte sin regla aprobada.
+      expect(t.cobradoFactura, `cobrado de la factura del viaje ${plan}`).toEqual(cobrado === "0.00" ? {} : { GTQ: cobrado });
+      if (c.planes.length > 1) expect(t.cobroAtribuible, `viaje ${plan}`).toMatchObject({ estado: "NO_ATRIBUIBLE_MULTIVIAJE", importes: {} });
+      else expect(t.cobroAtribuible, `viaje ${plan}`).toMatchObject({ estado: "ATRIBUIBLE_FACTURA_UN_VIAJE", importes: t.cobradoFactura });
       expect(t.pasos.map(p => p.etapa)).toEqual(expect.arrayContaining(["VIAJE", "LINEA_REPORTE", "FACTURA"]));
     }
     const tsol = await trazabilidadServicio(b.pool, act, solicitudPlan); expect(tsol.ok && tsol.pasos.map(p => p.etapa)).toEqual(expect.arrayContaining(["SOLICITUD", "VIAJE", "LINEA_REPORTE", "FACTURA", "COBRO"]));
     expect((await trazabilidadServicio(b.pool, { ...act, empresaId: 2 }, C[0].planes[0]))).toMatchObject({ ok: false, codigo: "NO_ENCONTRADO" });
+    // ── NOVALVION P0: pruebas NEGATIVAS de integridad (vínculos inconsistentes entre viaje, reporte, factura y cobro; inyectados y restaurados) ──
+    {
+      const ctrl = async (reporteId?: number, ents = [10]) => { const r = await controlesConsistencia(b.pool, { ...act, entidadIds: ents }, reporteId ? { reporteId } : {}); if (!r.ok) throw new Error("controles"); return r.hallazgos; };
+      const codigos = (h: { codigo: string }[]) => new Set(h.map(x => x.codigo));
+      const fC = C[0].factura!, kC = Number(k1.cobro.id), kP = Number(k2.cobro.id);
+      // 1. Cobro de una factura con VARIOS viajes: nunca se multiplica ni se atribuye a un viaje sin regla aprobada
+      const t3 = await trazabilidadServicio(b.pool, act, C[0].planes[0]); expect(t3.ok).toBe(true);
+      if (t3.ok) { expect(t3.cobradoFactura).toEqual({ GTQ: "1500.00" }); expect(t3.cobroAtribuible).toEqual({ estado: "NO_ATRIBUIBLE_MULTIVIAJE", importes: {}, facturasMultiviaje: [fC] }); }
+      // 2. Moneda: un cobro en otra moneda no se suma con GTQ, se separa y se señala
+      const [cobro0] = await q("SELECT moneda, entidad_id FROM fact_cobros WHERE id = ?", [kP]); const [fac0] = await q("SELECT moneda, entidad_id FROM fact_facturas WHERE id = ?", [fC]);
+      try {
+        await b.pool.query("UPDATE fact_cobros SET moneda = 'USD' WHERE id = ?", [kP]);
+        const tu = await trazabilidadServicio(b.pool, act, C[1].planes[0]); expect(tu.ok && tu.cobradoFactura).toEqual({ USD: "750.00" });
+        expect(codigos(await ctrl(C[1].rep)).has("COBRO_MONEDA_DISTINTA")).toBe(true);
+        await b.pool.query("UPDATE fact_facturas SET moneda = 'USD' WHERE id = ?", [fC]);
+        const hm = codigos(await ctrl(C[0].rep)); expect(hm.has("MONEDA_FACTURA_DISTINTA")).toBe(true); expect(hm.has("COBRO_MONEDA_DISTINTA")).toBe(true);
+      } finally { await b.pool.query("UPDATE fact_cobros SET moneda = ? WHERE id = ?", [cobro0.moneda, kP]); await b.pool.query("UPDATE fact_facturas SET moneda = ? WHERE id = ?", [fac0.moneda, fC]); }
+      // 3. Entidad fiscal inconsistente (las FK compuestas de la base lo impiden; para probar el control se suspenden un instante en esta conexión de laboratorio): la factura/cobro de otra entidad no se revela (solo se cuenta) y el control lo señala
+      const sinFk = async (sql: string, par: unknown[]) => { const cn = await b.pool.getConnection(); try { await cn.query("SET FOREIGN_KEY_CHECKS=0"); await cn.query(sql, par); } finally { await cn.query("SET FOREIGN_KEY_CHECKS=1").catch(() => undefined); cn.release(); } };
+      try {
+        await sinFk("UPDATE fact_facturas SET entidad_id = 11 WHERE id = ?", [fC]);
+        expect(codigos(await ctrl(C[0].rep)).has("FACTURA_ENTIDAD_DISTINTA")).toBe(true);
+        const te = await trazabilidadServicio(b.pool, act, C[0].planes[0]); expect(te.ok).toBe(true);
+        if (te.ok) { expect(te.pasos.some(p => p.etapa === "FACTURA" || p.etapa === "COBRO")).toBe(false); expect(te.vinculosFueraDeAlcance).toBeGreaterThan(0); }
+        await sinFk("UPDATE fact_facturas SET entidad_id = ? WHERE id = ?", [fac0.entidad_id, fC]);
+        await sinFk("UPDATE fact_cobros SET entidad_id = 11 WHERE id = ?", [kP]);
+        expect(codigos(await ctrl(C[1].rep)).has("COBRO_ENTIDAD_DISTINTA")).toBe(true);
+        const tc = await trazabilidadServicio(b.pool, act, C[1].planes[0]); expect(tc.ok && tc.pasos.some(p => p.etapa === "COBRO")).toBe(false);
+      } finally { await sinFk("UPDATE fact_facturas SET entidad_id = ? WHERE id = ?", [fac0.entidad_id, fC]); await sinFk("UPDATE fact_cobros SET entidad_id = ? WHERE id = ?", [cobro0.entidad_id, kP]); }
+      // 5. Viaje en dos reportes activos, consultando UN solo reporte (la unicidad se retira un instante en la base de laboratorio descartable)
+      const extra = await crearViajeProgramacion(new Request("http://x/api/empresas/e1/tms/planes", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ fechaPlan: "2026-12-21", horaCarga: "09:00", clienteId: C[3].tms, rutaCodigo: "RUTA-P3-4", tipoViaje: "Tercerizado", pilotoExternoNombre: "Piloto P3-extra", transportistaExterno: "Transportes Sintéticos", vehiculoSolicitadoPerfilId: perfil, tarifaComercial: 1200 }) }), { params: Promise.resolve({ slug: "e1" }) });
+      const jx = await extra.json() as { id?: number; plan?: { id: number } }; const planX = Number(jx.id ?? jx.plan?.id); expect(extra.status, JSON.stringify(jx)).toBeLessThan(300);
+      await confirmarReporteRecibido({ empresaId: 1, usuarioId: 91, usuario: "u91" }, { planId: planX });
+      expect((await cerrarViajeManual({ empresaId: 1, planId: planX, usuario: "u91", motivo: "Viaje extra P0" })).ok).toBe(true);
+      await asignarEntidadFiscalViaje({ empresaId: 1, usuarioId: 91, planId: planX, entidadId: 10, motivo: "Clasificación P0" });
+      const bx = okR(await crearBorrador(b.pool, actRep, { clienteId: C[3].tms, entidadId: 10, periodoDesde: "2026-12-21", periodoHasta: "2026-12-25", planIds: [planX], clave: clave("bx") })) as unknown as { reporte: { reporteId: number } };
+      const repX = bx.reporte.reporteId; const dupPlan = C[3].planes[0];
+      await b.pool.query("ALTER TABLE rep_reporte_lineas DROP INDEX uq_replin_plan_vigente");
+      try {
+        await b.pool.query("UPDATE rep_reporte_lineas SET plan_id = ? WHERE reporte_id = ? AND vigente = 1", [dupPlan, repX]);
+        for (const rid of [repX, C[3].rep]) {
+          const hd = (await ctrl(rid)).filter(h => h.codigo === "LINEA_VIGENTE_DUPLICADA"); expect(hd.length, `duplicado visible consultando el reporte ${rid}`).toBe(1);
+          expect(hd[0].detalle).toContain(String(repX)); expect(hd[0].detalle).toContain(String(C[3].rep));
+        }
+      } finally {
+        await b.pool.query("UPDATE rep_reporte_lineas SET plan_id = ? WHERE reporte_id = ? AND vigente = 1", [planX, repX]);
+        await b.pool.query("ALTER TABLE rep_reporte_lineas ADD UNIQUE KEY uq_replin_plan_vigente (plan_vigente_id)");
+      }
+      expect((await ctrl()).filter(h => h.codigo === "LINEA_VIGENTE_DUPLICADA")).toEqual([]);
+      // 4. Factura con un viaje que no es del reporte (viaje libre, sin factura: la base impide un viaje en dos facturas)
+      const [fv0] = await q("SELECT id, plan_id FROM fact_factura_viajes WHERE factura_id = ? ORDER BY id LIMIT 1", [fC]);
+      try {
+        await b.pool.query("UPDATE fact_factura_viajes SET plan_id = ? WHERE id = ?", [planX, fv0.id]);
+        expect(codigos(await ctrl(C[0].rep)).has("FACTURA_CON_VIAJE_AJENO")).toBe(true);
+      } finally { await b.pool.query("UPDATE fact_factura_viajes SET plan_id = ? WHERE id = ?", [fv0.plan_id, fv0.id]); }
+      // 6. Aislamiento: otra entidad/empresa no ve nada de esto
+      expect((await ctrl(C[0].rep, [11]))).toEqual([]);
+      expect((await controlesConsistencia(b.pool, { ...act, empresaId: 2 }, { reporteId: C[0].rep }))).toMatchObject({ ok: true, revisados: 0 });
+      expect((await ctrl()).filter(h => h.severidad === "ERROR")).toEqual([]);
+    }
     console.log("SIM_P3_JSON:" + JSON.stringify({ advertencia: "Simulación SINTÉTICA; no es capacidad de producción", clientes: C.length, viajes: C.reduce((n, c) => n + c.planes.length, 0), reportes: C.length, facturas: C.length, cobros: 3, reversos: 1, conciliaciones: 2, total_ms: Math.round(performance.now() - t0), por_etapa_ms: tiempos }));
   }, 280000);
 });
