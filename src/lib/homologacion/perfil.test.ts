@@ -2,7 +2,7 @@
 import { describe, it, expect, vi, afterEach, beforeEach } from "vitest";
 import { createHash } from "node:crypto";
 import net from "node:net";
-import { evaluarEntorno, evaluarBase, evaluarLatido, EDAD_MAXIMA_LATIDO_S, iniciarPerfilHomologacion, ALCANCE_APP, PRIVILEGIOS_INSTALACION, PRIVILEGIOS_EJECUCION } from "./verificar";
+import { evaluarEntorno, rutaAbsoluta, evaluarBase, evaluarLatido, EDAD_MAXIMA_LATIDO_S, iniciarPerfilHomologacion, ALCANCE_APP, PRIVILEGIOS_INSTALACION, PRIVILEGIOS_EJECUCION } from "./verificar";
 import { evaluarCatalogo, evaluarConcesiones, ALCANCE_VERIF, PRIVILEGIOS_VERIFICADOR, COLUMNAS_MARCA, COLUMNAS_MANIFIESTO, TRIGGERS_MARCA } from "../../../scripts/hostinger/verificador-nucleo.mjs";
 import { generarClaves, firmarLatido } from "../../../scripts/hostinger/verificador-hom.mjs";
 import { ARTEFACTO_HOMOLOGACION } from "./artefacto";
@@ -61,6 +61,9 @@ describe("entorno", () => {
     ["clave pública que no es Ed25519 válida", { HOM_VERIF_CLAVE_PUBLICA: "AAAA" }, /HOM_VERIF_CLAVE_PUBLICA/],
     ["sin ruta del latido", { HOM_LATIDO_RUTA: undefined }, /HOM_LATIDO_RUTA/],
     ["ruta del latido relativa", { HOM_LATIDO_RUTA: "latido.json" }, /HOM_LATIDO_RUTA/],
+    ["ruta del latido relativa a la unidad de Windows", { HOM_LATIDO_RUTA: "D:latido.json" }, /HOM_LATIDO_RUTA/],
+    ["ruta del latido UNC", { HOM_LATIDO_RUTA: "\\\\servidor\\comparte\\latido.json" }, /HOM_LATIDO_RUTA/],
+    ["ruta del latido con doble barra inicial", { HOM_LATIDO_RUTA: "//servidor/latido.json" }, /HOM_LATIDO_RUTA/],
     ["laboratorio apagado", { MIL06_ESTADOS_LAB: "no" }, /MIL06_ESTADOS_LAB/],
   ])("rechaza: %s", (_n, cambio, re) => { expect(evaluarEntorno(conEnv(cambio as never), ID).join("|")).toMatch(re as RegExp); });
   it("un artefacto con formato inválido se rechaza", () => { expect(evaluarEntorno(ENV, "hom-corto").join()).toMatch(/inválido/); });
@@ -313,5 +316,14 @@ describe("salida externa", () => {
       await new Promise<void>((res, rej) => { const s = net.connect({ host: "127.0.0.1", port: puerto }); s.once("connect", () => { s.destroy(); res(); }); s.once("error", rej); });
       srv.close();
     } finally { restaurar(); }
+  });
+});
+
+describe("HOM_LATIDO_RUTA: rutas absolutas nativas de Windows y POSIX", () => {
+  it.each(["/run/hom-verificador/latido.json", "/Desarrollo/Novalvion/latido-791eec50/latido.json", "D:\\Desarrollo\\Novalvion\\latido\\latido.json", "D:/Desarrollo/Novalvion/latido/latido.json", "c:\\hom\\latido.json"])("acepta %s", (ruta) => {
+    expect(evaluarEntorno(conEnv({ HOM_LATIDO_RUTA: ruta } as never), ID).join("|")).not.toMatch(/HOM_LATIDO_RUTA/);
+  });
+  it.each(["", "latido.json", "./latido.json", "..\\latido.json", "D:latido.json", "D:", "D:\\", "\\\\srv\\x\\latido.json", "//srv/x", "/\0x"])("rechaza %j", (ruta) => {
+    expect(rutaAbsoluta(ruta)).toBe(false);
   });
 });

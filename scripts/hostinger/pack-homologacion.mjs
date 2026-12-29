@@ -3,12 +3,11 @@
 // `src/lib/homologacion/artefacto.ts` (identificador hom-<sha256 del contenido>) y en HOMOLOGACION-ENV.txt (sin secretos). Verifica el ZIP con el perfil «homologacion».
 // Uso: node scripts/hostinger/pack-homologacion.mjs [salida.zip]   → imprime `ARTEFACTO=hom-…` y escribe <salida>.id (fuera del ZIP).
 import { createHash } from 'node:crypto';
-import { execFileSync } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { prepararStage, verificarZip } from './paquete.mjs';
+import { prepararStage, verificarZip, crearZip } from './paquete.mjs';
 
 const raiz = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..');
 const salida = resolve(process.argv[2] ?? join(raiz, 'dist-hostinger', 'homologacion-servidor.zip'));
@@ -24,7 +23,7 @@ try {
   const nuevo = orig.replace(/export const ARTEFACTO_HOMOLOGACION: string \| null = null;/, `export const ARTEFACTO_HOMOLOGACION: string | null = "${id}";`);
   if (nuevo === orig) throw new Error('artefacto.ts no tiene la forma esperada (null): no se genera el paquete de homologación');
   writeFileSync(ruta, nuevo); writeFileSync(join(stage, 'HOMOLOGACION-ENV.txt'), NOTA); writeFileSync(join(stage, 'HOSTINGER-ENV.txt'), NOTA);
-  execFileSync('zip', ['-q', '-r', salida, '.'], { cwd: stage, stdio: 'inherit' });
+  crearZip(stage, salida);
   const inf = verificarZip(salida, { perfil: 'homologacion' });
   if (inf.violaciones.length) { rmSync(salida, { force: true }); throw new Error('ZIP de homologación rechazado:\n' + inf.violaciones.map(v => `  - ${v.ruta}: ${v.regla}`).join('\n')); }
   writeFileSync(`${salida}.id`, id + '\n');
