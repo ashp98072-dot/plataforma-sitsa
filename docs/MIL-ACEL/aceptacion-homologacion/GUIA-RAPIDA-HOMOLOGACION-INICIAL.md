@@ -1,6 +1,6 @@
 # Guía rápida de homologación inicial — 15 recorridos prioritarios
 
-**Alcance:** primera ronda de aceptación empresarial sobre el artefacto de homologación (datos **sintéticos**, certificación fiscal **simulada**). **No sustituye** al guion completo: los 15 recorridos son un **subconjunto ordenado de `GUION-PRUEBAS-MANUALES.csv` (802 pasos)**; cubren 371 pasos (46 %). Los criterios de aprobación y rechazo de `PAQUETE-ACEPTACION.md` §6 **siguen íntegros** y aplican a cada recorrido; los 802 pasos y sus cifras de control no se eliminan ni se reducen. Aprobar esta guía **no** aprueba el módulo completo ni la producción. A+B1: **NO APROBADO**; matriz 177/195 = 90,8 % sin cambios.
+**Alcance:** primera ronda de aceptación empresarial sobre el artefacto de homologación (datos **sintéticos**, certificación fiscal **simulada**). **No sustituye** al guion completo: los 15 recorridos son un **subconjunto ordenado de `GUION-PRUEBAS-MANUALES.csv` (809 pasos)**; cubren 371 pasos (46 %). Los criterios de aprobación y rechazo de `PAQUETE-ACEPTACION.md` §6 **siguen íntegros** y aplican a cada recorrido; los 809 pasos y sus cifras de control no se eliminan ni se reducen. Aprobar esta guía **no** aprueba el módulo completo ni la producción. A+B1: **NO APROBADO**; matriz 177/195 = 90,8 % sin cambios.
 
 ## Cómo usarla
 1. Una sola persona prepara el servidor de pruebas (ver `INFORME-HOSTINGER-03.md`) y entrega las credenciales de `hom-usuarios.txt` por canal seguro.

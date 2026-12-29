@@ -75,6 +75,7 @@ import { listarAnticiposLab, registrarAnticipoLab, reversarAnticipoIntegradoLab 
 import { aplicarAnticipoLab, reversarAplicacionAnticipoLab } from "@/lib/facturacion/aplicaciones-anticipo-lab";
 import { reservarDevolucionLab } from "@/lib/contabilidad/cxc/devolucion-reserva-lab";
 import { anularDevolucionLab, autorizarDevolucionLab, emitirDevolucionLab, sincronizarDevolucionLab, sincronizarPendientesDevolucionesLab } from "@/lib/contabilidad/cxc/devolucion-integrada-lab";
+import { seguimientoClientes, serviciosSeguimiento, ETAPAS_EXCEPCION } from "@/lib/reportes-semanales/seguimiento";
 import { controlesConsistencia, trazabilidadServicio } from "@/lib/reportes-semanales/trazabilidad";
 import { importarNeutro, previsualizarNeutro, revertirNeutro, type OpcionesNeutro } from "@/lib/contabilidad/migracion/motor-neutro";
 import { PUERTOS, promover, revertirPromocionCxcAbiertos, type Puertos } from "@/lib/contabilidad/migracion/promocion";
@@ -7678,6 +7679,66 @@ describe.skipIf(!habilitado)("MIL-CONSOL-01 E: recorridos de negocio sobre el es
       expect((await ctrl(C[0].rep, [11]))).toEqual([]);
       expect((await controlesConsistencia(b.pool, { ...act, empresaId: 2 }, { reporteId: C[0].rep }))).toMatchObject({ ok: true, revisados: 0 });
       expect((await ctrl()).filter(h => h.severidad === "ERROR")).toEqual([]);
+
+      // ── NOVALVION P1: seguimiento por cliente/período y excepciones operativas sobre la MISMA simulación ──
+      const P = { desde: "2026-12-01", hasta: "2026-12-31", corte: "2026-12-29" };
+      const actM = { ...act, entidadMontosIds: [10] };
+      const seg = async (f: Record<string, unknown> = {}, ac: typeof actM = actM) => { const r = await seguimientoClientes(b.pool, ac, { ...P, ...f } as never); expect(r.ok, JSON.stringify(r)).toBe(true); return r.ok ? r : (undefined as never); };
+      const antes = await seg(); const fl = (r: typeof antes, i: number) => r.filas.find(x => x.clienteId === C[i].tms)!;
+      for (const [i, esp] of [[0, { cobrado: "1500.00", saldo: "0.00", fact: 1 }], [1, { cobrado: "750.00", saldo: "750.00", fact: 1 }], [2, { cobrado: "0.00", saldo: "1800.00", fact: 1 }]] as const) {
+        const x = fl(antes, i); expect(x, `cliente ${i}`).toBeTruthy();
+        expect(x.viajes.planificados, `viajes ${i}`).toBe(C[i].planes.length); expect(x.servicios.facturados).toBe(C[i].planes.length); expect(x.servicios.sinReportar).toBe(0);
+        expect(x.facturas).toMatchObject({ emitidas: esp.fact, borrador: 0, pendientesCertificacion: 0 }); expect(x.reportes.aprobados).toBe(1);
+        expect(x.porMoneda.GTQ, `moneda ${i}`).toMatchObject({ aprobado: C[i].total.toFixed(2), cobrado: esp.cobrado, saldo: esp.saldo, aprobadoSinFacturar: "0.00" });
+        expect(Object.keys(x.porMoneda)).toEqual(["GTQ"]);
+      }
+      expect(fl(antes, 1).porMoneda.GTQ.antiguedad["0-15"]).toBe("750.00");                                  // emitida 2026-12-15, corte 2026-12-29
+      const viejo = await seg({ corte: "2027-03-30" }); expect(fl(viejo, 1).porMoneda.GTQ.antiguedad["90+"]).toBe("750.00"); expect(fl(viejo, 1).porMoneda.GTQ.antiguedad["0-15"]).toBe("0.00");
+      // Cliente 4: reporte aprobado con factura BORRADOR no certificada + un viaje en un reporte BORRADOR
+      const c4 = fl(antes, 3); expect(c4.facturas).toMatchObject({ borrador: 1, emitidas: 0, pendientesCertificacion: 1 }); expect(c4.servicios.facturaBorrador).toBe(2); expect(c4.servicios.enBorrador).toBe(1); expect(c4.reportes).toMatchObject({ borrador: 1, aprobados: 1 });
+      expect(c4.porMoneda.GTQ).toMatchObject({ facturadoEmitido: "0.00", saldo: "0.00" });
+      // Filtros: estado, cliente, moneda, paginación, validaciones
+      { const ids = (await seg({ estado: "CON_SALDO" })).filas.map(x => x.clienteId); expect(ids).toEqual(expect.arrayContaining([C[1].tms, C[2].tms])); expect(ids).not.toContain(C[0].tms); expect(ids).not.toContain(C[3].tms); }
+      expect((await seg({ estado: "CON_PENDIENTES" })).filas.some(x => x.clienteId === C[3].tms)).toBe(true);
+      expect((await seg({ clienteId: C[0].tms })).filas).toHaveLength(1);
+      expect((await seg({ moneda: "USD" })).filas.find(x => x.clienteId === C[1].tms)).toBeUndefined();                                      // otra moneda: no se mezcla con GTQ
+      const pg = await seg({ pageSize: 1 }); expect(pg.filas).toHaveLength(1); expect(pg.totalPaginas).toBe(pg.total);
+      for (const mal of [{ desde: "2026-12-31", hasta: "2026-12-01" }, { desde: "2025-01-01", hasta: "2026-12-31" }, { estado: "X" }, { moneda: "quetzal" }, { pageSize: 1000 }])
+        expect(await seguimientoClientes(b.pool, actM, { ...P, ...mal } as never)).toMatchObject({ ok: false, codigo: "VALIDACION" });
+      // Importes = información económica: sin `ver_tarifas` en la entidad no sale ningún importe (sí los conteos)
+      const sinM = await seguimientoClientes(b.pool, act, { ...P, clienteId: C[1].tms }); expect(sinM.ok).toBe(true);
+      if (sinM.ok) { expect(sinM.montos).toBe("NINGUNO"); expect(sinM.filas[0].porMoneda).toEqual({}); expect(sinM.filas[0].facturas.emitidas).toBe(1); expect(sinM.filas[0].viajes.planificados).toBe(C[1].planes.length); }
+      const sinMs = await serviciosSeguimiento(b.pool, act, { ...P, clienteId: C[1].tms }); expect(sinMs.ok && sinMs.servicios.every(x => x.importe === null)).toBe(true);
+      expect((await seg({ clienteId: C[1].tms })).montos).toBe("COMPLETOS");
+      // Aislamiento: otra entidad, entidad no autorizada y otra empresa no ven nada
+      expect((await seg({}, { ...actM, entidadIds: [11] })).filas).toEqual([]); expect((await seg({ entidadId: 11 })).filas).toEqual([]); expect((await seg({}, { ...actM, empresaId: 2 })).filas).toEqual([]);
+      expect((await serviciosSeguimiento(b.pool, { ...act, entidadIds: [11] }, { ...P } as never))).toMatchObject({ ok: true, total: 0 });
+      // Excepciones: viaje cerrado sin reportar, reporte EN_REVISION y aprobado sin facturar (factura anulada temporalmente en laboratorio)
+      const nv = await crearViajeProgramacion(new Request("http://x/api/empresas/e1/tms/planes", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ fechaPlan: "2026-12-22", horaCarga: "10:00", clienteId: C[3].tms, rutaCodigo: "RUTA-P3-4", tipoViaje: "Tercerizado", pilotoExternoNombre: "Piloto P3-sin-reportar", transportistaExterno: "Transportes Sintéticos", vehiculoSolicitadoPerfilId: perfil, tarifaComercial: 1200 }) }), { params: Promise.resolve({ slug: "e1" }) });
+      const jn = await nv.json() as { id?: number; plan?: { id: number } }; const planY = Number(jn.id ?? jn.plan?.id); expect(nv.status, JSON.stringify(jn)).toBeLessThan(300);
+      await confirmarReporteRecibido({ empresaId: 1, usuarioId: 91, usuario: "u91" }, { planId: planY });
+      expect((await cerrarViajeManual({ empresaId: 1, planId: planY, usuario: "u91", motivo: "Viaje sin reportar P1" })).ok).toBe(true);
+      await asignarEntidadFiscalViaje({ empresaId: 1, usuarioId: 91, planId: planY, entidadId: 10, motivo: "Clasificación P1" });
+      const verX = async () => Number((await q("SELECT version_fila v FROM rep_reportes WHERE id=?", [repX]))[0].v);
+      okR(await calcularReporte(b.pool, actRep, repX, { clave: clave("cx1"), versionEsperada: await verX() }));
+      for (const l of await q("SELECT id FROM rep_reporte_lineas WHERE reporte_id=? AND vigente=1", [repX])) okR(await corregirLinea(b.pool, { ...actRep, permisos: new Set(TODOS) } as never, repX, Number(l.id), { tipo: "CONFIRMAR_MONEDA", valor: "GTQ", motivo: "Moneda del servicio confirmada (GTQ)", clave: clave("mx"), versionEsperada: await verX() }));
+      okR(await calcularReporte(b.pool, actRep, repX, { clave: clave("cx2"), versionEsperada: await verX() }));
+      okR(await operarReporte(b.pool, actAprob(91), adaptadorMileniumLab, repX, "ENVIAR", { clave: clave("ox"), versionEsperada: await verX() }));
+      const factC4 = C[3].factura!;
+      try {
+        await b.pool.query("UPDATE fact_facturas SET estado_admin = 'Anulada' WHERE id = ?", [factC4]);
+        const ex = await serviciosSeguimiento(b.pool, actM, { ...P, clienteId: C[3].tms }, { soloExcepciones: true }); expect(ex.ok, JSON.stringify(ex)).toBe(true); if (!ex.ok) return;
+        const porEtapa = (e: string) => ex.servicios.filter(x => x.etapa === e).map(x => x.planId).sort();
+        expect(porEtapa("SIN_REPORTAR")).toEqual([planY]); expect(porEtapa("EN_REVISION")).toEqual([planX]); expect(porEtapa("APROBADO_SIN_FACTURAR")).toEqual([...C[3].planes].sort());
+        expect(ex.servicios.every(x => ETAPAS_EXCEPCION.includes(x.etapa))).toBe(true);
+        const todasEx = await serviciosSeguimiento(b.pool, act, { ...P }, { soloExcepciones: true }); expect(todasEx.ok && todasEx.servicios.every(x => ETAPAS_EXCEPCION.includes(x.etapa)) && todasEx.total >= ex.total).toBe(true);                         // ni facturados, ni borradores, ni cancelados
+        expect(ex.servicios.find(x => x.planId === planY)!.diasDesdeServicio).toBe(7);                          // 22 → 29 de diciembre: solo días, sin plazos
+        expect((await seguimientoClientes(b.pool, act, { ...P })).ok && fl(await seg(), 3).servicios.aprobadosSinFacturar).toBe(2);
+        expect(fl(await seg(), 3).porMoneda.GTQ.aprobadoSinFacturar).toBe(C[3].total.toFixed(2));
+        expect((await serviciosSeguimiento(b.pool, act, { ...P, etapa: "FACTURADO" }, { soloExcepciones: true }))).toMatchObject({ ok: false, codigo: "VALIDACION" });
+        const det = await serviciosSeguimiento(b.pool, actM, { ...P, clienteId: C[0].tms }); expect(det.ok && det.servicios.every(x => x.etapa === "FACTURADO" && x.facturaId === C[0].factura)).toBe(true);
+      } finally { await b.pool.query("UPDATE fact_facturas SET estado_admin = 'Borrador' WHERE id = ?", [factC4]); }
+      expect(fl(await seg(), 3).facturas.borrador).toBe(1);
     }
     console.log("SIM_P3_JSON:" + JSON.stringify({ advertencia: "Simulación SINTÉTICA; no es capacidad de producción", clientes: C.length, viajes: C.reduce((n, c) => n + c.planes.length, 0), reportes: C.length, facturas: C.length, cobros: 3, reversos: 1, conciliaciones: 2, total_ms: Math.round(performance.now() - t0), por_etapa_ms: tiempos }));
   }, 280000);
