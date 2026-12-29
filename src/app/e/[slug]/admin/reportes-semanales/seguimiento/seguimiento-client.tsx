@@ -13,7 +13,7 @@ type Servicio = { planId: number; codigo: string; cliente: string | null; fecha:
 type Lista<T> = { montos?: string; total: number; page: number; totalPaginas: number; corte: string; rotulo?: string; nota?: string; aviso?: string; entidades?: { id: number; nombre: string }[] } & T;
 type Traza = { pasos: { etapa: string; id: number; estado: string | null; referencia: string | null; importe: string | null; moneda?: string | null }[]; cobradoFactura: Record<string, string>; cobroAtribuible: { estado: string }; vinculosFueraDeAlcance: number };
 const campo = "w-full rounded border border-[var(--border)] bg-[var(--card)] px-2 py-1.5 text-sm text-[var(--text)]";
-const ETAPA: Record<string, string> = { PENDIENTE_EJECUCION: "Pendiente de ejecución", SIN_REPORTAR: "Ejecutado sin reportar", EN_BORRADOR: "En reporte borrador", EN_REVISION: "Reporte pendiente de autorización", APROBADO_SIN_FACTURAR: "Aprobado sin facturar", FACTURA_BORRADOR: "Factura en borrador", FACTURADO: "Facturado", FACTURA_FUERA_ALCANCE: "Facturado en una entidad fuera de su alcance", CANCELADO: "Cancelado" };
+const ETAPA: Record<string, string> = { PENDIENTE_EJECUCION: "Pendiente de ejecución", SIN_REPORTAR: "Ejecutado sin reportar", EN_BORRADOR: "En reporte borrador", EN_REVISION: "Reporte pendiente de autorización", APROBADO_SIN_FACTURAR: "Aprobado sin facturar", FACTURA_BORRADOR: "Factura en borrador", FACTURADO: "Facturado", FACTURA_FUERA_ALCANCE: "Facturado en una entidad fuera de su alcance", SIN_CLASIFICACION_FISCAL: "Pendiente de clasificación fiscal", CANCELADO: "Cancelado" };
 const ATRIB: Record<string, string> = { SIN_FACTURA: "Sin factura", ATRIBUIBLE_FACTURA_UN_VIAJE: "Cobro atribuible (factura de un solo viaje)", NO_ATRIBUIBLE_MULTIVIAJE: "Cobro NO atribuible a un viaje (la factura incluye varios)", MIXTA: "Mixta" };
 const hoy = () => new Date().toISOString().slice(0, 10);
 const inicioMes = () => `${hoy().slice(0, 8)}01`;
@@ -109,7 +109,7 @@ export default function SeguimientoClient({ slug }: { slug: string }) {
           </label>
         ) : (
           <label className="block text-xs text-[var(--muted)]">Excepción
-            <select className={`${campo} mt-1`} data-testid="seg-etapa" value={etapa} onChange={(e) => setEtapa(e.target.value)}><option value="">Todas</option>{(vista === "servicios" ? Object.keys(ETAPA) : ["SIN_REPORTAR", "EN_REVISION", "APROBADO_SIN_FACTURAR"]).map((e) => <option key={e} value={e}>{ETAPA[e]}</option>)}</select>
+            <select className={`${campo} mt-1`} data-testid="seg-etapa" value={etapa} onChange={(e) => setEtapa(e.target.value)}><option value="">Todas</option>{(vista === "servicios" ? Object.keys(ETAPA) : ["SIN_REPORTAR", "EN_REVISION", "APROBADO_SIN_FACTURAR", "SIN_CLASIFICACION_FISCAL"]).map((e) => <option key={e} value={e}>{ETAPA[e]}</option>)}</select>
           </label>
         )}
         <label className="block text-xs text-[var(--muted)]">Moneda<input className={`${campo} mt-1 uppercase`} maxLength={3} placeholder="Todas" data-testid="seg-moneda" value={moneda} onChange={(e) => setMoneda(e.target.value.replace(/[^a-zA-Z]/g, ""))} /></label>

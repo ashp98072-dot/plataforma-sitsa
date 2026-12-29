@@ -7811,7 +7811,7 @@ describe.skipIf(!habilitado)("MIL-CONSOL-01 E: recorridos de negocio sobre el es
       const cc = await centroControl(b.pool, actM, { ...P } as never); expect(cc.ok, JSON.stringify(cc)).toBe(true);
       if (cc.ok) {
         const claves = cc.indicadores.map(x => x.clave);
-        expect(claves).toEqual(["VIAJES_PENDIENTES_EJECUCION", "EJECUTADOS_SIN_REPORTAR", "REPORTES_PENDIENTES_AUTORIZACION", "APROBADOS_SIN_FACTURAR", "FACTURAS_PENDIENTES_CERTIFICACION", "CARTERA_PENDIENTE", "INCONSISTENCIAS"]);
+        expect(claves).toEqual(["VIAJES_PENDIENTES_EJECUCION", "VIAJES_SIN_CLASIFICACION_FISCAL", "EJECUTADOS_SIN_REPORTAR", "REPORTES_PENDIENTES_AUTORIZACION", "APROBADOS_SIN_FACTURAR", "FACTURAS_PENDIENTES_CERTIFICACION", "CARTERA_PENDIENTE", "INCONSISTENCIAS"]);
         const ind = (k: string) => cc.indicadores.find(x => x.clave === k)!;
         const tot = await seguimientoClientes(b.pool, actM, { ...P } as never); expect(tot.ok).toBe(true);
         if (tot.ok) { expect(ind("APROBADOS_SIN_FACTURAR").cantidad).toBe(tot.totales.servicios.aprobadosSinFacturar); expect(ind("FACTURAS_PENDIENTES_CERTIFICACION").cantidad).toBe(tot.totales.facturas.pendientesCertificacion); expect(ind("CARTERA_PENDIENTE").cantidad).toBe(tot.totales.facturas.conSaldo); }
@@ -7873,7 +7873,21 @@ describe.skipIf(!habilitado)("MIL-CONSOL-01 E: recorridos de negocio sobre el es
       const PB = { desde: "2027-01-04", hasta: "2027-01-08", corte: "2027-01-08" };
       const sv = await serviciosSeguimiento(b.pool, actM, { ...PB, clienteId: cli.tms }); expect(sv.ok, JSON.stringify(sv)).toBe(true);
       if (sv.ok) { const et = (id: number) => sv.servicios.find(x => x.planId === id)?.etapa; expect(et(a.id)).toBe("SIN_REPORTAR"); expect(et(c2.id)).toBe("CANCELADO"); expect(et(libre.id)).toBe("PENDIENTE_EJECUCION"); }
-      const exB = await serviciosSeguimiento(b.pool, actM, { ...PB, clienteId: cli.tms }, { soloExcepciones: true }); expect(exB.ok && exB.servicios.map(x => x.planId)).toEqual([a.id]);
+      const exB = await serviciosSeguimiento(b.pool, actM, { ...PB, clienteId: cli.tms }, { soloExcepciones: true }); expect(exB.ok && exB.servicios.map(x => x.planId)).toEqual([a.id, conExtra.id]);          // B05 P1: el viaje SIN clasificación fiscal ya NO desaparece: aparece en excepciones tras el pendiente de reportar
+      // B05 P1 — bandeja de viajes pendientes de clasificación fiscal: sin importes ni documentos, respeta alcance y cancelados
+      const sinC = await serviciosSeguimiento(b.pool, actM, { ...PB, clienteId: cli.tms, etapa: "SIN_CLASIFICACION_FISCAL" }); expect(sinC.ok, JSON.stringify(sinC)).toBe(true);
+      if (sinC.ok) { expect(sinC.servicios.map(x => x.planId)).toEqual([conExtra.id]); expect(sinC.servicios[0]).toMatchObject({ etapa: "SIN_CLASIFICACION_FISCAL", importe: null, moneda: null, facturaId: null, facturaNumero: null, reporteId: null }); expect(sinC.total).toBe(1); }
+      expect((await q("SELECT entidad_fiscal_id e FROM tms_planes_viaje WHERE id = ?", [conExtra.id]))[0].e).toBeNull();      // no se asignó ninguna entidad automáticamente
+      const ccSinCls = await centroControl(b.pool, actM, { ...PB, clienteId: cli.tms } as never); expect(ccSinCls.ok).toBe(true);
+      if (ccSinCls.ok) expect(ccSinCls.indicadores.find(i => i.clave === "VIAJES_SIN_CLASIFICACION_FISCAL")?.cantidad).toBe(1);
+      // alcance: un usuario cuyas entidades NO incluyen a ninguna vinculada al cliente no ve el viaje ni el cliente; con entidad concreta no aplica
+      const actOtra = { usuarioId: 91, empresaId: 1, entidadIds: [11], entidadMontosIds: [] as number[] };
+      const sinOtra = await serviciosSeguimiento(b.pool, actOtra, { ...PB, etapa: "SIN_CLASIFICACION_FISCAL" } as never); expect(sinOtra.ok && sinOtra.servicios.length).toBe(0);
+      const cliOtra = await seguimientoClientes(b.pool, actOtra, { ...PB } as never); expect(cliOtra.ok && cliOtra.filas.every(x => x.clienteId !== cli.tms)).toBe(true);
+      const conEnt = await serviciosSeguimiento(b.pool, actM, { ...PB, clienteId: cli.tms, entidadId: 10, etapa: "SIN_CLASIFICACION_FISCAL" } as never); expect(conEnt.ok && conEnt.servicios.length).toBe(0);
+      // aislamiento por empresa: otra empresa nunca ve viajes de esta
+      const actEmp2 = { usuarioId: 98, empresaId: 2, entidadIds: [20], entidadMontosIds: [] as number[] };
+      const sinEmp2 = await serviciosSeguimiento(b.pool, actEmp2, { ...PB, etapa: "SIN_CLASIFICACION_FISCAL" } as never); expect(sinEmp2.ok && sinEmp2.servicios.length).toBe(0);
       const segB = await seguimientoClientes(b.pool, actM, { ...PB, clienteId: cli.tms } as never); expect(segB.ok).toBe(true);
       if (segB.ok) expect(segB.filas[0].viajes).toMatchObject({ planificados: 3, cancelados: 1, ejecutados: 1, pendientesEjecucion: 1 });
       // Reporte semanal: el cancelado no se puede incorporar; el cerrado sí

@@ -18,9 +18,9 @@ export type PoolSeg = Pick<Pool, "getConnection">;
 export type ActorSeg = { usuarioId: number; empresaId: number; entidadIds: number[]; entidadMontosIds?: number[] };
 type Fallo = { ok: false; codigo: "VALIDACION"; mensaje: string };
 
-export const ETAPAS = ["PENDIENTE_EJECUCION", "SIN_REPORTAR", "EN_BORRADOR", "EN_REVISION", "APROBADO_SIN_FACTURAR", "FACTURA_BORRADOR", "FACTURADO", "FACTURA_FUERA_ALCANCE", "CANCELADO"] as const;
+export const ETAPAS = ["PENDIENTE_EJECUCION", "SIN_REPORTAR", "EN_BORRADOR", "EN_REVISION", "APROBADO_SIN_FACTURAR", "FACTURA_BORRADOR", "FACTURADO", "FACTURA_FUERA_ALCANCE", "SIN_CLASIFICACION_FISCAL", "CANCELADO"] as const;
 export type Etapa = (typeof ETAPAS)[number];
-export const ETAPAS_EXCEPCION: readonly Etapa[] = ["SIN_REPORTAR", "EN_REVISION", "APROBADO_SIN_FACTURAR"];
+export const ETAPAS_EXCEPCION: readonly Etapa[] = ["SIN_REPORTAR", "EN_REVISION", "APROBADO_SIN_FACTURAR", "SIN_CLASIFICACION_FISCAL"];
 export const ESTADOS_FILA = ["CON_PENDIENTES", "SIN_PENDIENTES", "CON_SALDO"] as const;
 export type EstadoFila = (typeof ESTADOS_FILA)[number];
 export const PAGE_SIZE_SEG = 25, PAGE_SIZE_SEG_MAX = 100, DIAS_MAX_PERIODO = 366;
@@ -172,7 +172,7 @@ export async function seguimientoClientes(pool: PoolSeg, a: ActorSeg, f: Filtros
       }
     }
     // Viajes sin entidad fiscal asignada (solo conteo; no se detalla)
-    if (f.entidadId === undefined) for (const r of await q("SELECT p.cliente_id, MAX(cl.nombre) cliente, COUNT(*) n FROM tms_planes_viaje p LEFT JOIN tms_clientes cl ON cl.empresa_id = p.empresa_id AND cl.id = p.cliente_id WHERE p.empresa_id = ? AND p.fecha_plan BETWEEN ? AND ? AND p.cliente_id IS NOT NULL AND p.entidad_fiscal_id IS NULL AND p.estado <> 'Cancelado'" + (f.clienteId !== undefined ? " AND p.cliente_id = ?" : "") + " GROUP BY p.cliente_id", [a.empresaId, f.desde, f.hasta, ...(f.clienteId !== undefined ? [f.clienteId] : [])]))
+    if (f.entidadId === undefined) for (const r of await q("SELECT p.cliente_id, MAX(cl.nombre) cliente, COUNT(*) n FROM tms_planes_viaje p LEFT JOIN tms_clientes cl ON cl.empresa_id = p.empresa_id AND cl.id = p.cliente_id WHERE p.empresa_id = ? AND p.fecha_plan BETWEEN ? AND ? AND p.cliente_id IS NOT NULL AND p.entidad_fiscal_id IS NULL AND p.estado <> 'Cancelado' AND " + SIN_CLASIFICAR_VISIBLE(a.entidadIds) + (f.clienteId !== undefined ? " AND p.cliente_id = ?" : "") + " GROUP BY p.cliente_id", [a.empresaId, f.desde, f.hasta, ...a.entidadIds, ...(f.clienteId !== undefined ? [f.clienteId] : [])]))
       fila(num(r.cliente_id), r.cliente).viajes.sinEntidadFiscal = num(r.n);
 
     let lista = [...filas.values()].map((x) => {
@@ -197,22 +197,52 @@ export type ServicioSeg = {
 export type RespuestaServicios = { ok: true; montos: MontosSeg; servicios: ServicioSeg[]; total: number; page: number; pageSize: number; totalPaginas: number; corte: string; aviso: string };
 const AVISO = "Solo se informan días transcurridos; la plataforma no define plazos ni umbrales para estas excepciones.";
 
+/** Un viaje SIN entidad fiscal solo es visible para quien tiene alcance sobre al menos una entidad a la que su CLIENTE está vinculado (tms_cliente_entidad_fiscal vigente). Sin vínculo no se revela cliente, código ni fecha. */
+const SIN_CLASIFICAR_VISIBLE = (ents: number[]) => `EXISTS (SELECT 1 FROM tms_cliente_entidad_fiscal ef WHERE ef.empresa_id = p.empresa_id AND ef.cliente_id = p.cliente_id AND ef.vigente = 1 AND ef.entidad_id IN (${ents.length ? ents.map(() => "?").join(",") : "NULL"}))`;
+
+/** Lectura paginada por desplazamiento (offset/limit) de la bandeja de viajes sin clasificación fiscal. */
+async function sinClasificarPagina(c: PoolConnection, a: ActorSeg, f: FiltrosSeg, corte: string, offset: number, limit: number): Promise<{ servicios: ServicioSeg[]; total: number }> {
+  const q = async (sql: string, p: unknown[]) => (await c.query<RowDataPacket[]>(sql, p))[0];
+  if (f.entidadId !== undefined) return { servicios: [], total: 0 };   // con una entidad concreta no aplica: el viaje no tiene entidad
+  const where = `p.empresa_id = ? AND p.fecha_plan BETWEEN ? AND ? AND p.cliente_id IS NOT NULL AND p.entidad_fiscal_id IS NULL AND p.estado <> 'Cancelado' AND ${SIN_CLASIFICAR_VISIBLE(a.entidadIds)}${f.clienteId !== undefined ? " AND p.cliente_id = ?" : ""}`;
+  const params = [a.empresaId, f.desde, f.hasta, ...a.entidadIds, ...(f.clienteId !== undefined ? [f.clienteId] : [])];
+  const [{ n }] = await q(`SELECT COUNT(*) n FROM tms_planes_viaje p WHERE ${where}`, params) as { n: number }[];
+  const rows = limit > 0 ? await q(`SELECT p.id plan_id, p.codigo, p.cliente_id, cl.nombre cliente, p.estado pest, DATE_FORMAT(p.fecha_plan, '%Y-%m-%d') fecha FROM tms_planes_viaje p LEFT JOIN tms_clientes cl ON cl.empresa_id = p.empresa_id AND cl.id = p.cliente_id WHERE ${where} ORDER BY p.fecha_plan, p.id LIMIT ? OFFSET ?`, [...params, limit, offset]) : [];
+  return { total: Number(n), servicios: rows.map((r) => ({ planId: num(r.plan_id), codigo: String(r.codigo), clienteId: num(r.cliente_id), cliente: r.cliente === null ? null : String(r.cliente), fecha: String(r.fecha), estadoViaje: String(r.pest), etapa: "SIN_CLASIFICACION_FISCAL" as Etapa, diasDesdeServicio: Math.max(0, diasEntre(String(r.fecha), corte)), reporteId: null, reporteNumero: null, reporteEstado: null, facturaId: null, facturaNumero: null, facturaEstado: null, importe: null, moneda: null })) };
+}
+/** Viajes pendientes de CLASIFICACIÓN FISCAL (sin entidad): bandeja de excepción. No asigna nada ni propone entidad; no incluye importes, facturas ni documentos. Excluye cancelados. */
+export async function viajesSinClasificacionFiscal(pool: PoolSeg, a: ActorSeg, f: FiltrosSeg): Promise<RespuestaServicios | Fallo> {
+  const v = validar(f); if (!v.ok) return v;
+  return lectura(pool, async (c) => {
+    const r = await sinClasificarPagina(c, a, f, v.corte, (v.page - 1) * v.pageSize, v.pageSize);
+    return { ok: true as const, montos: montosDe(a, f), servicios: r.servicios, total: r.total, page: v.page, pageSize: v.pageSize, totalPaginas: Math.max(1, Math.ceil(r.total / v.pageSize)), corte: v.corte, aviso: AVISO_SIN_CLASIFICAR };
+  });
+}
+const AVISO_SIN_CLASIFICAR = "Viajes sin entidad fiscal asignada (de clientes vinculados a sus entidades). La clasificación se hace desde la pantalla de Programación; la plataforma no asigna entidades automáticamente.";
+
 /** Servicios de la cohorte con su etapa (detalle de cada fila) o, con `soloExcepciones`, la vista de excepciones operativas. */
 export async function serviciosSeguimiento(pool: PoolSeg, a: ActorSeg, f: FiltrosSeg, o: { soloExcepciones?: boolean } = {}): Promise<RespuestaServicios | Fallo> {
   const v = validar(f); if (!v.ok) return v;
+  if (f.etapa === "SIN_CLASIFICACION_FISCAL") return viajesSinClasificacionFiscal(pool, a, f);
   if (o.soloExcepciones && f.etapa !== undefined && !ETAPAS_EXCEPCION.includes(f.etapa as Etapa)) return { ok: false, codigo: "VALIDACION", mensaje: "Etapa no válida para excepciones." };
   const etapas = f.etapa ? [f.etapa] : o.soloExcepciones ? [...ETAPAS_EXCEPCION] : [];
   return lectura(pool, async (c) => {
     const D = derivada(a, f, v.moneda); const w = etapas.length ? ` WHERE etapa IN (${etapas.map(() => "?").join(",")})` : "";
     const q = async (sql: string, p: unknown[]) => (await c.query<RowDataPacket[]>(sql, p))[0];
-    const [{ n }] = await q(`SELECT COUNT(*) n FROM ${D.sql}${w}`, [...D.params, ...etapas]) as { n: number }[];
-    const rows = await q(`SELECT * FROM ${D.sql}${w} ORDER BY fecha, plan_id LIMIT ? OFFSET ?`, [...D.params, ...etapas, v.pageSize, (v.page - 1) * v.pageSize]);
+    const etapasDerivada = etapas.filter((e) => e !== "SIN_CLASIFICACION_FISCAL");
+    const w2 = etapasDerivada.length ? ` WHERE etapa IN (${etapasDerivada.map(() => "?").join(",")})` : w;
+    const offset = (v.page - 1) * v.pageSize;
+    const [{ n: n1 }] = await q(`SELECT COUNT(*) n FROM ${D.sql}${w2}`, [...D.params, ...etapasDerivada]) as { n: number }[];
+    const rows = offset < Number(n1) ? await q(`SELECT * FROM ${D.sql}${w2} ORDER BY fecha, plan_id LIMIT ? OFFSET ?`, [...D.params, ...etapasDerivada, v.pageSize, offset]) : [];
+    const sc = etapas.includes("SIN_CLASIFICACION_FISCAL") ? await sinClasificarPagina(c, a, f, v.corte, Math.max(0, offset - Number(n1)), Math.max(0, v.pageSize - rows.length)) : { servicios: [] as ServicioSeg[], total: 0 };
+    const n = Number(n1) + sc.total;
     const servicios: ServicioSeg[] = rows.map((r) => ({
       planId: num(r.plan_id), codigo: String(r.codigo), clienteId: num(r.cliente_id), cliente: r.cliente === null ? null : String(r.cliente), fecha: String(r.fecha), estadoViaje: String(r.pest), etapa: String(r.etapa) as Etapa,
       diasDesdeServicio: Math.max(0, diasEntre(String(r.fecha), v.corte)), reporteId: r.reporte_id === null ? null : num(r.reporte_id), reporteNumero: r.numero === null ? null : String(r.numero), reporteEstado: r.rest === null ? null : String(r.rest),
       facturaId: r.factura_id === null ? null : num(r.factura_id), facturaNumero: r.numero_factura === null ? null : String(r.numero_factura), facturaEstado: r.fest === null ? null : String(r.fest),
       importe: r.monto_final === null || num(r.ver_monto) !== 1 ? null : Number(r.monto_final).toFixed(2), moneda: r.moneda === null ? null : String(r.moneda),
     }));
+    servicios.push(...sc.servicios);
     return { ok: true as const, montos: montosDe(a, f), servicios, total: Number(n), page: v.page, pageSize: v.pageSize, totalPaginas: Math.max(1, Math.ceil(Number(n) / v.pageSize)), corte: v.corte, aviso: AVISO };
   });
 }
