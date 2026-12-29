@@ -26,8 +26,8 @@ Ver `COMPLEMENTO-FINANCIERO-UAT04.md` (instrucciones PowerShell 5.1). Resumen: c
 - Texto desactualizado de contabilidad corregido. Pendiente de revisar: `contabilidad/entidades/page.tsx:64`, `portal/page.tsx:134`.
 - Emisión rechazada sin rastro: cubierto por la prueba del cargador (foto idéntica antes/después).
 
-## P1 — Playwright (`60b7ba48`, ampliado en `consolidado-navegador.mjs`)
-16 chequeos nuevos (guion 813 → 829): viaje sin clasificar en excepciones, indicador y enlace, CSV, aislamiento entre empresas, pantalla y nota de saldos; programación propia, solape 409 sin residuo, reprogramación y a ventana ocupada, cancelación y liberación de ventana. **No cubiertos todavía**: cierre de viaje e incorporación a Reportes Semanales, duplicados y matriz completa por perfil en navegador (existen en la prueba de BD).
+## P1 — Playwright (PENDIENTE; intento retirado)
+Un primer intento de chequeos en `consolidado-navegador.mjs` falló en CI de homologación: ese arnés no tiene los permisos explícitos de Reportes Semanales (403) y los payloads de programación no se habían verificado contra su entorno. Se RETIRÓ en lugar de dejar un verde/rojo ciego; el guion queda en 813 filas. Lo cubierto hoy: la prueba de BD real (122 pasan: programación propia con piloto adicional, solape 409, reprogramación, cancelación y liberación, bandeja sin clasificar, Centro de control, CSV, aislamiento) y el arnés f8 (I43 e I47 ya reflejan la nueva etapa/indicador). Pendiente: escenarios Playwright con permisos Rep. Semanales sembrados (programación, cierre de viaje, incorporación a reportes, duplicados, matriz por perfil).
 
 ## P1 — Dependencias (rama `claude/novalvion-deps-seguridad`, `cf1a56ff`)
 - Causa del error interno de npm (`edgesOut` en Arborist): el override ANIDADO `vitest.vite`. Solución: overrides de nivel superior (`vite 8.2.6`, `ws`, `cross-spawn`), `exceljs.unzipper`, más mysql2 `^3.27` y zod `^4.6.7`.
