@@ -43,7 +43,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\hostinger\windows\
   -Carpeta D:\hom\candidato-uat03 -Datadir D:\hom\datos-uat03 -Puerto 3417 -MariaDbBin "C:\Program Files\MariaDB 11.8\bin" -Modo Previo
 
 # 1. Código del SHA definitivo en una carpeta NUEVA (no toca el laboratorio anterior)
-git fetch github claude/mil-acel-cierre-post-uat03
+git fetch origin claude/mil-acel-cierre-post-uat03
 git worktree add D:\hom\candidato-uat03 <SHA_DEFINITIVO>
 cd D:\hom\candidato-uat03
 npm ci

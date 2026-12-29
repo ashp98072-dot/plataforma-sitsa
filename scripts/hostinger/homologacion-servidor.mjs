@@ -10,6 +10,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
 import mysql from 'mysql2/promise';
 import { huellaEsquema, inventarioEsquema, huellaDeInventario, compararInventario } from './huella-esquema.mjs';
 import { generarClaves } from './verificador-hom.mjs';
@@ -349,4 +350,4 @@ async function main() {
   if (!m[cmd]) { console.error('Uso: homologacion-servidor.mjs <preflight|preparar|instalar|sellar|endurecer|probar-aislamiento|usuarios|respaldar|probar-restauracion|verificar-restauracion [respaldo.sql]> [--artefacto hom-<64hex>]'); process.exit(2); }
   await m[cmd]();
 }
-if (process.argv[1] && path.resolve(process.argv[1]) === path.resolve(new URL(import.meta.url).pathname)) main().catch(e => { console.error(e.bloqueo ? `BLOQUEADO: ${e.message}` : e.stack); process.exit(1); });
+if (process.argv[1] && path.resolve(process.argv[1]) === path.resolve(fileURLToPath(import.meta.url))) main().catch(e => { console.error(e.bloqueo ? `BLOQUEADO: ${e.message}` : e.stack); process.exit(1); });

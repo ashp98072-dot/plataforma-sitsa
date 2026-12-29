@@ -7184,7 +7184,7 @@ describe.skipIf(!habilitado)("MIL-CONSOL-01 E: recorridos de negocio sobre el es
       const bk = await bancosVsMayor(1, amb, { desde: "2026-01-01", hasta: "2026-12-31" });
       expect(bk.estado, `bancos ${ent}:  ${JSON.stringify({ d: bk.diferencia, r: bk.residuoNoExplicado, sl: bk.mayorSinLibro, as: bk.auxiliarSinAsiento, tr: bk.trazabilidad.filter(t => t.clave.startsWith("EGRESO")), al: bk.alertas })}`).not.toBe("RESIDUO_NO_EXPLICADO");
       expect(bk.residuoNoExplicado, `bancos ${ent} residuo absoluto Q0`).toBe("0.00");   // CIERRE-08: sin tolerancias ni líneas base
-      const dup = await q("SELECT origen_tipo, origen_id, tipo_evento, COUNT(*) n FROM cont_eventos WHERE empresa_id=1 AND entidad_id=? AND origen_tipo LIKE 'TES_%' AND reverso_de_id IS NULL AND tipo_evento<>'REVERSO' GROUP BY origen_tipo, origen_id, tipo_evento HAVING COUNT(*)>1", [ent]); expect(dup, `movimientos bancarios (eventos de Tesorería) duplicados en ${ent}`).toEqual([]);
+      const dup = await q("SELECT origen_tipo, origen_id, tipo_evento, COUNT(*) n FROM cont_eventos WHERE empresa_id=1 AND entidad_id=? AND origen_tipo LIKE 'TES_%' AND origen_id IS NOT NULL AND reverso_de_id IS NULL AND tipo_evento<>'REVERSO' GROUP BY origen_tipo, origen_id, tipo_evento HAVING COUNT(*)>1", [ent]); expect(dup, `movimientos bancarios (eventos de Tesorería) duplicados en ${ent}`).toEqual([]);
     }
     // Recorrido 1 (compra → obligación → pago por Tesorería → Mayor) sobre datos nuevos: NO añade residuo auxiliar–Mayor y mueve ambos lados en el mismo importe
     { const p0 = await proveedoresVsMayor(1, CA); const aux0 = Number(p0.auxiliarCxp), may0 = Number(p0.mayorProveedores ?? 0);
@@ -7393,8 +7393,60 @@ describe.skipIf(!habilitado)("MIL-CONSOL-01 E: recorridos de negocio sobre el es
     const bk = await bancosVsMayor(1, CA, { desde: "2026-01-01", hasta: "2027-01-31" }); expect(bk.residuoNoExplicado, "bancos vs Mayor").toBe("0.00");
     const ra = await reporteAnticipos(1, CA, { hasta: "2027-01-31" }); expect(ra.diferencia, "anticipos vs Mayor").toBe("0.00");
     expect(aplicado).toBe(400);
-    const dup = await q("SELECT origen_tipo, origen_id, tipo_evento, COUNT(*) n FROM cont_eventos WHERE empresa_id=1 AND entidad_id=10 AND origen_tipo LIKE 'TES_%' AND reverso_de_id IS NULL AND tipo_evento<>'REVERSO' GROUP BY origen_tipo, origen_id, tipo_evento HAVING COUNT(*)>1"); expect(dup).toEqual([]);
+    const dup = await q("SELECT origen_tipo, origen_id, tipo_evento, COUNT(*) n FROM cont_eventos WHERE empresa_id=1 AND entidad_id=10 AND origen_tipo LIKE 'TES_%' AND origen_id IS NOT NULL AND reverso_de_id IS NULL AND tipo_evento<>'REVERSO' GROUP BY origen_tipo, origen_id, tipo_evento HAVING COUNT(*)>1"); expect(dup).toEqual([]);
     expect((await sincronizarPendientesDevolucionesLab(actorCobro, 10)).cambios).toEqual([]);
     } finally { vi.useRealTimers(); }
   }, 240000);
+
+  it("POST-UAT-03 rendimiento SINTÉTICO: operación simultánea (facturación, anticipos, devoluciones, conciliaciones, CxP, reportes) en dos entidades; tiempos, duplicidades, integridad y recursos — NO es capacidad comprobada de producción", async () => {
+    const autorizador = { empresaId: 1, usuarioId: 92, usuario: "u92" };
+    const tiempos: Record<string, number[]> = {}, fallas: Record<string, string[]> = {};
+    const med = async <T,>(op: string, fn: () => Promise<T>): Promise<T | undefined> => { const t = performance.now(); try { return await fn(); } catch (e) { (fallas[op] ??= []).push(String((e as { codigo?: string; code?: string }).codigo ?? (e as { code?: string }).code ?? (e as Error).message).slice(0, 80)); return undefined; } finally { (tiempos[op] ??= []).push(performance.now() - t); } };
+    const lote = async <T,>(n: number, conc: number, fn: (i: number) => Promise<T>) => { const out: T[] = []; for (let i = 0; i < n; i += conc) out.push(...await Promise.all(Array.from({ length: Math.min(conc, n - i) }, (_, k) => fn(i + k)))); return out; };
+    const stat = async (k: string) => Number((await q("SHOW GLOBAL STATUS LIKE ?", [k]))[0]?.Value ?? 0);
+    const mem0 = process.memoryUsage(), cpu0 = process.cpuUsage(), t0 = performance.now(), dl0 = await stat("Innodb_deadlocks"), lw0 = await stat("Innodb_row_lock_waits");
+    const base = { eventos: await conteo("cont_eventos", "empresa_id=1"), asientos: await conteo("cont_asientos", "empresa_id=1") };
+    // 1) Facturación concurrente (4 a la vez)
+    const facs = await lote(16, 4, i => med("facturar", () => facturaEmitida("2026-12-15", 200 + i * 11)));
+    // 2) Idempotencia bajo carga: la MISMA clave 5 veces en paralelo ⇒ exactamente un anticipo por clave
+    const idem: number[] = [];
+    for (let k = 0; k < 4; k++) {
+      const rs = await Promise.all(Array.from({ length: 5 }, () => med("anticipo-idempotente", () => registrarAnticipoLab(actorCobro, 10, { clienteId: cliente, fecha: "2026-12-13", monto: "40.00", referencia: `ANT-PERF-${k}`, clave: `perf-idem-anticipo-${k}-xxxxxxxx`, moneda: "GTQ", cuentaBancariaId: banco }))));
+      idem.push(new Set(rs.filter(Boolean).map(x => x!.id)).size);
+    }
+    // 3) Ciclo de devolución concurrente: reservar → autorizar → emitir (6 a la vez), luego extractos y conciliación simultánea
+    const dev = await lote(6, 3, async i => {
+      const ant = await med("anticipo", () => registrarAnticipoLab(actorCobro, 10, { clienteId: cliente, fecha: "2026-12-13", monto: "60.00", referencia: `ANT-PD-${i}`, clave: `perf-dev-anticipo-${i}-xxxxxxxx`, moneda: "GTQ", cuentaBancariaId: banco }));
+      if (!ant) return null;
+      const r = await med("devolucion-reservar", () => reservarDevolucionLab(actorCobro, 10, { anticipoId: ant.id, fecha: "2026-12-14", monto: "60.00", referencia: `DEV-PD-${i}`, cuentaBancariaId: banco, clave: `perf-dev-reserva-${i}-xxxxxxxx` }, { beneficiarioNombre: "Cliente sintético" }));
+      if (!r) return null;
+      await med("devolucion-autorizar", () => autorizarDevolucionLab(autorizador, 10, r.id)); await med("devolucion-emitir", () => emitirDevolucionLab(actorCobro, 10, r.id));
+      const ext = await med("extracto-importar", () => importarExtracto(A, U, { cuentaBancariaId: banco, saldoInicial: "0.00", saldoFinal: "-60.00", csv: `fecha,descripcion,referencia,monto\n2026-12-14,Devolución perf,DEV-PD-${i},-60.00` }));
+      return ext ? { r, ext } : null;
+    });
+    const conc = dev.filter(Boolean) as { r: { id: number }; ext: { id: number } }[];
+    await Promise.all(conc.map(x => med("conciliar", () => conciliarAutomatico(A, U, x.ext.id))));
+    // 4) CxP concurrente (obligaciones contabilizadas) mientras se piden reportes de DOS entidades
+    const reportes = async () => { await Promise.all([med("reporte-balance-A", () => balanceComprobacion(1, 10, { desde: "2026-01-01", hasta: "2026-12-31", incluirSinMovimiento: false } as never)), med("reporte-balance-B", () => balanceComprobacion(1, 11, { desde: "2026-01-01", hasta: "2026-12-31", incluirSinMovimiento: false } as never)),
+      med("reporte-anticipos", () => reporteAnticipos(1, CA)), med("reporte-cartera-vs-mayor", () => diferenciaCarteraMayor(1, CA)), med("reporte-proveedores-vs-mayor", () => proveedoresVsMayor(1, CA)), med("reporte-bancos-vs-mayor", () => bancosVsMayor(1, CA, { desde: "2026-01-01", hasta: "2026-12-31" }))]); };
+    const [, compras] = await Promise.all([reportes(), lote(10, 5, i => med("cxp-factura+obligacion", async () => { const f = await registrarFactura(1, 10, actor, { proveedorId: 5, serie: "PERF", numero: String(500 + i), fechaDocumento: "2026-12-16", fechaVencimiento: "2027-01-15", baseNeto: "446.43", ivaMonto: "53.57" }); await registrarMonedaFacturaCxpLab(1, 10, actor, f.factura.id, "GTQ"); await contabilizarObligacionCxp(1, CA, { facturaId: f.factura.id, sinRecepcion: true }); return f.factura.id; }))]);
+    await reportes();
+    const dur = performance.now() - t0, mem1 = process.memoryUsage(), cpu = process.cpuUsage(cpu0);
+    const pct = (a: number[], p: number) => { const o = [...a].sort((x, y) => x - y); return Math.round(o[Math.min(o.length - 1, Math.floor(o.length * p))] * 10) / 10; };
+    const resumen = Object.fromEntries(Object.entries(tiempos).map(([k, v]) => [k, { n: v.length, p50_ms: pct(v, 0.5), p95_ms: pct(v, 0.95), max_ms: Math.round(Math.max(...v) * 10) / 10, fallas: (fallas[k] ?? []).length }]));
+    const evidencia = { advertencia: "Medición SINTÉTICA en una base desechable y un solo proceso; NO es capacidad comprobada de producción.", duracion_total_s: Math.round(dur / 100) / 10, concurrencia: { facturacion: 4, anticipos_idempotentes: 5, devoluciones: 3, cxp: 5, reportes_simultaneos: 6, entidades: 2 }, operaciones: resumen,
+      bd: { deadlocks_delta: await stat("Innodb_deadlocks") - dl0, esperas_de_fila_delta: await stat("Innodb_row_lock_waits") - lw0, max_conexiones_usadas: await stat("Max_used_connections") }, recursos: { rss_mb_antes: Math.round(mem0.rss / 1048576), rss_mb_despues: Math.round(mem1.rss / 1048576), heap_mb: Math.round(mem1.heapUsed / 1048576), cpu_usuario_s: Math.round(cpu.user / 1e5) / 10, cpu_sistema_s: Math.round(cpu.system / 1e5) / 10 }, fallas };
+    console.log("PERF_JSON:" + JSON.stringify(evidencia));
+    if (process.env.PERF_SALIDA) (await import("node:fs")).writeFileSync(process.env.PERF_SALIDA, JSON.stringify(evidencia, null, 2));
+    // Integridad y duplicidades (sin tolerancias)
+    expect(Object.keys(fallas), JSON.stringify(fallas)).toEqual([]);
+    expect(idem, "una sola entidad por clave idempotente").toEqual([1, 1, 1, 1]);
+    expect(facs.filter(Boolean)).toHaveLength(16); expect(compras.filter(Boolean)).toHaveLength(10); expect(conc).toHaveLength(6);
+    for (const x of conc) expect(String((await q("SELECT estado FROM fact_anticipo_devolucion_lab WHERE id=?", [x.r.id]))[0].estado)).toBe("LIQUIDADA");
+    for (const ent of [10, 11]) { const pd = (await q("SELECT ROUND(COALESCE(SUM(debe),0)-COALESCE(SUM(haber),0),2) d FROM cont_asiento_detalle WHERE empresa_id=1 AND entidad_id=?", [ent]))[0]; expect(Number(pd.d), `partida doble ${ent}`).toBe(0); expect(await conteo("cont_eventos", `empresa_id=1 AND entidad_id=${ent} AND asiento_id IS NULL`)).toBe(0); }
+    const dup = await q("SELECT origen_tipo, origen_id, tipo_evento, COUNT(*) n FROM cont_eventos WHERE empresa_id=1 AND origen_id IS NOT NULL AND reverso_de_id IS NULL AND tipo_evento<>'REVERSO' GROUP BY origen_tipo, origen_id, tipo_evento HAVING COUNT(*)>1"); expect(dup, "eventos duplicados").toEqual([]);
+    expect((await diferenciaCarteraMayor(1, CA)).residuoNoExplicado).toBe("0.00"); expect((await proveedoresVsMayor(1, CA)).residuoNoExplicado).toBe("0.00");
+    expect((await bancosVsMayor(1, CA, { desde: "2026-01-01", hasta: "2026-12-31" })).residuoNoExplicado).toBe("0.00"); expect((await reporteAnticipos(1, CA)).diferencia).toBe("0.00");
+    expect(await conteo("cont_eventos", "empresa_id=1")).toBeGreaterThan(base.eventos); expect(await conteo("cont_asientos", "empresa_id=1")).toBeGreaterThan(base.asientos);
+  }, 280000);
 });

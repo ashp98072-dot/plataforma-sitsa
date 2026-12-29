@@ -48,3 +48,12 @@ describe("MIL-ACEL post-UAT-03 · procedimiento de candidato en Windows PowerShe
     expect(I).toMatch(/git worktree add/);
   });
 });
+
+describe("instalador: ejecución directa en Windows", () => {
+  it("detecta el modo CLI con fileURLToPath (URL.pathname falla en Windows: /D:/...)", async () => {
+    const fs = await import("node:fs");
+    const src = fs.readFileSync("scripts/hostinger/homologacion-servidor.mjs", "utf8");
+    expect(src).toMatch(/fileURLToPath\(import\.meta\.url\)/);
+    expect(src).not.toMatch(/new URL\(import\.meta\.url\)\.pathname/);
+  });
+});
