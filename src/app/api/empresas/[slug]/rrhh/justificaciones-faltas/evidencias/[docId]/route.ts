@@ -1,3 +1,4 @@
+import { protegerSaturacion } from "@/lib/saturacion-http";
 import { createReadStream, existsSync, statSync } from "fs";
 import { NextResponse } from "next/server";
 import { Readable } from "stream";
@@ -10,7 +11,7 @@ type Ctx = { params: Promise<{ slug: string; docId: string }> };
 const PREFIJO = "Justificación de falta ";
 
 /** Descarga privada de la evidencia: sesión + empresa + permiso de lectura de Reportes; solo documentos de este flujo. */
-export async function GET(_req: Request, ctx: Ctx) {
+async function GET_b10(_req: Request, ctx: Ctx) {
   const { slug, docId } = await ctx.params;
   const guard = await requireTenantRrhh(slug, "reportes", "ver");
   if (guard.error) return guard.error;
@@ -33,7 +34,7 @@ export async function GET(_req: Request, ctx: Ctx) {
 }
 
 /** Elimina la evidencia (permiso `incidencias:editar`); queda registrada en la bitácora con el actor. */
-export async function DELETE(_req: Request, ctx: Ctx) {
+async function DELETE_b10(_req: Request, ctx: Ctx) {
   const { slug, docId } = await ctx.params;
   const guard = await requireTenantRrhh(slug, "incidencias", "editar");
   if (guard.error) return guard.error;
@@ -50,3 +51,6 @@ export async function DELETE(_req: Request, ctx: Ctx) {
   if (!ok) return NextResponse.json({ error: "No encontrado." }, { status: 404 });
   return NextResponse.json({ mensaje: "Evidencia eliminada." });
 }
+
+export const GET = protegerSaturacion(GET_b10);
+export const DELETE = protegerSaturacion(DELETE_b10);

@@ -1,3 +1,4 @@
+import { protegerSaturacion } from "@/lib/saturacion-http";
 import { NextResponse } from "next/server";
 import { requireTenantModulo } from "@/lib/tenant";
 import { listarEntidades } from "@/lib/contabilidad/entidades";
@@ -5,7 +6,7 @@ import { AccesoContable, ambitoDesdeRequest } from "@/lib/contabilidad/ambito";
 import { consultarBancos } from "@/lib/contabilidad/bancos";
 
 const headers = { "Cache-Control": "private, no-store" };
-export async function GET(req: Request, ctx: { params: Promise<{ slug: string }> }) {
+async function GET_b10(req: Request, ctx: { params: Promise<{ slug: string }> }) {
   const { slug } = await ctx.params;
   const guard = await requireTenantModulo(slug, "contabilidad");
   if (guard.error) { guard.error.headers.set("Cache-Control", headers["Cache-Control"]); return guard.error; }
@@ -23,3 +24,5 @@ export async function GET(req: Request, ctx: { params: Promise<{ slug: string }>
     return NextResponse.json({ error: "No se pudo consultar el catálogo bancario." }, { status: 500, headers });
   }
 }
+
+export const GET = protegerSaturacion(GET_b10);

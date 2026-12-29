@@ -1,3 +1,4 @@
+import { protegerSaturacion } from "@/lib/saturacion-http";
 import { extname } from "path";
 import { NextResponse } from "next/server";
 import { requireTenantMultas } from "@/lib/tenant";
@@ -27,7 +28,7 @@ const EXT_PERMITIDAS_MULTAS = new Set([".jpg", ".jpeg", ".png", ".pdf"]);
  * guardarUpload() (mismo patrón que RRHH/Flota) — no crea un motor de
  * almacenamiento propio.
  */
-export async function GET(_req: Request, ctx: Ctx) {
+async function GET_b10(_req: Request, ctx: Ctx) {
   try {
     const { slug, id } = await ctx.params;
     const guard = await requireTenantMultas(slug, "ver");
@@ -39,7 +40,7 @@ export async function GET(_req: Request, ctx: Ctx) {
   } catch (error) { return errorMultas(error); }
 }
 
-export async function POST(req: Request, ctx: Ctx) {
+async function POST_b10(req: Request, ctx: Ctx) {
   try {
     const { slug, id } = await ctx.params;
     const guard = await requireTenantMultas(slug, "editar");
@@ -84,3 +85,6 @@ export async function POST(req: Request, ctx: Ctx) {
     }
   } catch (error) { return errorMultas(error); }
 }
+
+export const GET = protegerSaturacion(GET_b10);
+export const POST = protegerSaturacion(POST_b10);

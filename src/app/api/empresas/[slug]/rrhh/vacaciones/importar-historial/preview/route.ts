@@ -1,3 +1,4 @@
+import { protegerSaturacion } from "@/lib/saturacion-http";
 import { NextResponse } from "next/server";
 import { requireTenantRrhh } from "@/lib/tenant";
 import { parsearCsv } from "@/lib/rrhh/vacaciones-historial-import";
@@ -13,7 +14,7 @@ const MAX_BYTES = 5 * 1024 * 1024;
  * (el archivo se procesa en memoria). Aplicar la reconstrucción en producción NO existe en este endpoint (paso posterior y controlado).
  * La empresa siempre sale de la sesión/slug, nunca del archivo. Permiso: RRHH · Vacaciones · editar.
  */
-export async function POST(req: Request, ctx: Ctx) {
+async function POST_b10(req: Request, ctx: Ctx) {
   const { slug } = await ctx.params;
   const guard = await requireTenantRrhh(slug, "vacaciones", "editar");
   if (guard.error) return guard.error;
@@ -42,3 +43,5 @@ export async function POST(req: Request, ctx: Ctx) {
     return NextResponse.json({ error: "No se pudo leer el archivo. Verifica el formato." }, { status: 422 });
   }
 }
+
+export const POST = protegerSaturacion(POST_b10);

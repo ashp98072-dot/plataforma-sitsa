@@ -1,2 +1,5 @@
+import { protegerSaturacion } from "@/lib/saturacion-http";
 import { reqViaticosCatalogos } from "@/lib/tms/viaticos-requerimientos-api";
-export async function GET(_:Request,{params}:{params:Promise<{slug:string}>}){return reqViaticosCatalogos((await params).slug);}
+async function GET_b10(_:Request,{params}:{params:Promise<{slug:string}>}){return reqViaticosCatalogos((await params).slug);}
+
+export const GET = protegerSaturacion(GET_b10);

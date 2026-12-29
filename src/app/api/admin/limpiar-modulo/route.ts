@@ -1,3 +1,4 @@
+import { protegerSaturacion } from "@/lib/saturacion-http";
 import { NextResponse } from "next/server";
 import { z } from "zod";
 import { requireSession } from "@/lib/api-guard";
@@ -30,7 +31,7 @@ const getSchema = z.object({
   modulo: z.enum(MODULOS_LIMPIEZA),
 });
 
-export async function GET(req: Request) {
+async function GET_b10(req: Request) {
   const guard = await requireAdmin();
   if (guard.error) return guard.error;
 
@@ -69,7 +70,7 @@ const postSchema = z.object({
   confirmacion: z.string().min(3),
 });
 
-export async function POST(req: Request) {
+async function POST_b10(req: Request) {
   const guard = await requireAdmin();
   if (guard.error) return guard.error;
 
@@ -116,3 +117,6 @@ export async function POST(req: Request) {
     );
   }
 }
+
+export const GET = protegerSaturacion(GET_b10);
+export const POST = protegerSaturacion(POST_b10);

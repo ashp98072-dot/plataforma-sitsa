@@ -1,3 +1,4 @@
+import { protegerSaturacion } from "@/lib/saturacion-http";
 import { NextResponse } from "next/server";
 import { z } from "zod";
 import {
@@ -23,7 +24,7 @@ type Ctx = { params: Promise<{ slug: string; clienteId: string }> };
  * cliente (solo staff).
  */
 
-export async function GET(_req: Request, ctx: Ctx) {
+async function GET_b10(_req: Request, ctx: Ctx) {
   const { slug, clienteId } = await ctx.params;
   const guard = await requireTenantCatalogoOperativoCliente(slug);
   if (guard.error) return guard.error;
@@ -56,7 +57,7 @@ const schema = z.object({
   soloLectura: z.boolean().optional(),   // cuenta de SOLO CONSULTA (p. ej. PriceSmart): no crea solicitudes
 });
 
-export async function POST(req: Request, ctx: Ctx) {
+async function POST_b10(req: Request, ctx: Ctx) {
   const { slug, clienteId } = await ctx.params;
   const guard = await requireTenantModulo(slug, "tms", true);
   if (guard.error) return guard.error;
@@ -99,3 +100,6 @@ export async function POST(req: Request, ctx: Ctx) {
 
   return NextResponse.json({ usuario: r.usuario, mensaje: "Acceso al portal creado." });
 }
+
+export const GET = protegerSaturacion(GET_b10);
+export const POST = protegerSaturacion(POST_b10);

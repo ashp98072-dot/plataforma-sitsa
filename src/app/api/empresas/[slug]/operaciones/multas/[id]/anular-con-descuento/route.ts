@@ -1,3 +1,4 @@
+import { protegerSaturacion } from "@/lib/saturacion-http";
 import { NextResponse } from "next/server";
 import { requireTenantMultas, requireTenantRrhh } from "@/lib/tenant";
 import { anularMultaConDescuentoVinculado } from "@/lib/multas/backend";
@@ -24,7 +25,7 @@ type Ctx = { params: Promise<{ slug: string; id: string }> };
  * transacción atómica, solo que ahora requiere doble autoridad para
  * dispararla.
  */
-export async function POST(req: Request, ctx: Ctx) {
+async function POST_b10(req: Request, ctx: Ctx) {
   try {
     const { slug, id } = await ctx.params;
     const guardMultas = await requireTenantMultas(slug, "editar");
@@ -41,3 +42,5 @@ export async function POST(req: Request, ctx: Ctx) {
     );
   } catch (error) { return errorMultas(error); }
 }
+
+export const POST = protegerSaturacion(POST_b10);

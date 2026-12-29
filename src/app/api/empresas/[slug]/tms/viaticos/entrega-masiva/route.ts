@@ -1,3 +1,4 @@
+import { protegerSaturacion } from "@/lib/saturacion-http";
 import { NextResponse } from "next/server";
 import { z } from "zod";
 import { requireTenantViaticosPagar } from "@/lib/tenant";
@@ -51,7 +52,7 @@ const schema = z.discriminatedUnion("metodoPago", [
   }),
 ]);
 
-export async function POST(req: Request, ctx: Ctx) {
+async function POST_b10(req: Request, ctx: Ctx) {
   try {
     const { slug } = await ctx.params;
     const guard = await requireTenantViaticosPagar(slug, "editar");
@@ -82,3 +83,5 @@ export async function POST(req: Request, ctx: Ctx) {
     return NextResponse.json({ error: "No se pudo registrar la entrega masiva." }, { status: 500 });
   }
 }
+
+export const POST = protegerSaturacion(POST_b10);

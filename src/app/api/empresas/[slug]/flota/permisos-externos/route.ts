@@ -1,3 +1,4 @@
+import { protegerSaturacion } from "@/lib/saturacion-http";
 import { NextResponse } from "next/server";
 import { z } from "zod";
 import type { RowDataPacket } from "mysql2";
@@ -12,7 +13,7 @@ import { ahoraLocal } from "@/lib/rrhh/dates";
 
 type Ctx = { params: Promise<{ slug: string }> };
 
-export async function GET(_req: Request, ctx: Ctx) {
+async function GET_b10(_req: Request, ctx: Ctx) {
   const { slug } = await ctx.params;
   // Piloto puede ver los suyos pendientes; Ops/Admin ven todos
   const guard = await requireTenantFlota(slug, "flota_piloto", "ver");
@@ -41,7 +42,7 @@ const crearSchema = z.object({
   motivo: z.string().min(5),
 });
 
-export async function POST(req: Request, ctx: Ctx) {
+async function POST_b10(req: Request, ctx: Ctx) {
   const { slug } = await ctx.params;
   const guard = await requireTenantFlota(slug, "flota_piloto", "crear");
   if (guard.error) return guard.error;
@@ -91,7 +92,7 @@ const patchSchema = z.object({
 });
 
 /** Operaciones / Admin aprueban o rechazan. */
-export async function PATCH(req: Request, ctx: Ctx) {
+async function PATCH_b10(req: Request, ctx: Ctx) {
   const { slug } = await ctx.params;
   const ops = await requireTenantModulo(slug, "tms", true);
   const flota = ops.error
@@ -137,3 +138,7 @@ export async function PATCH(req: Request, ctx: Ctx) {
         : "Solicitud rechazada.",
   });
 }
+
+export const GET = protegerSaturacion(GET_b10);
+export const POST = protegerSaturacion(POST_b10);
+export const PATCH = protegerSaturacion(PATCH_b10);

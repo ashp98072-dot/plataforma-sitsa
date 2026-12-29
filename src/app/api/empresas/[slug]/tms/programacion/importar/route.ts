@@ -1,3 +1,4 @@
+import { protegerSaturacion } from "@/lib/saturacion-http";
 import { NextResponse } from "next/server";
 import { createHash } from "node:crypto";
 import { requireTenantProgramacion } from "@/lib/tenant";
@@ -41,7 +42,7 @@ function nombreArchivoValido(nombre: string): boolean {
   return nombre.toLowerCase().endsWith(".xlsx");
 }
 
-export async function GET(_req: Request, ctx: Ctx) {
+async function GET_b10(_req: Request, ctx: Ctx) {
   const { slug } = await ctx.params;
   const guard = await requireTenantProgramacion(slug, "ver");
   if (guard.error) return guard.error;
@@ -123,7 +124,7 @@ function combinarFilaRespuesta(
   };
 }
 
-export async function POST(req: Request, ctx: Ctx) {
+async function POST_b10(req: Request, ctx: Ctx) {
   const { slug } = await ctx.params;
   const guard = await requireTenantProgramacion(slug, "crear");
   if (guard.error) return guard.error;
@@ -210,3 +211,6 @@ export async function POST(req: Request, ctx: Ctx) {
     );
   }
 }
+
+export const GET = protegerSaturacion(GET_b10);
+export const POST = protegerSaturacion(POST_b10);

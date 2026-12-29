@@ -1,3 +1,4 @@
+import { protegerSaturacion } from "@/lib/saturacion-http";
 import { NextResponse } from "next/server";
 import { requireTenantViaticosAutorizar } from "@/lib/tenant";
 import { rechazarViatico } from "@/lib/tms/viaticos";
@@ -19,7 +20,7 @@ type Ctx = { params: Promise<{ slug: string; id: string }> };
  * (mínimo/máximo) vive en rechazarViatico(), no aquí — este endpoint
  * solo valida forma (JSON parseable, campo string) y delega.
  */
-export async function POST(req: Request, ctx: Ctx) {
+async function POST_b10(req: Request, ctx: Ctx) {
   try {
     const { slug, id } = await ctx.params;
     const guard = await requireTenantViaticosAutorizar(slug, "editar");
@@ -46,3 +47,5 @@ export async function POST(req: Request, ctx: Ctx) {
     return NextResponse.json({ error: "No se pudo rechazar el viático." }, { status: 500 });
   }
 }
+
+export const POST = protegerSaturacion(POST_b10);

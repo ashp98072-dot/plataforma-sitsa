@@ -1,3 +1,4 @@
+import { protegerSaturacion } from "@/lib/saturacion-http";
 import { NextResponse } from "next/server";
 import { getColaboradorSession } from "@/lib/rrhh/colaborador-session";
 import { obtenerEmpleado } from "@/lib/rrhh/empleados";
@@ -9,7 +10,7 @@ import { obtenerCentroCosto } from "@/lib/rrhh/centros-costo";
  * (getColaboradorSession), para que sea imposible que un colaborador pida
  * la ficha de otra persona cambiando un id en la URL.
  */
-export async function GET() {
+async function GET_b10() {
   const session = await getColaboradorSession();
   if (!session) {
     return NextResponse.json({ error: "No autenticado." }, { status: 401 });
@@ -53,3 +54,5 @@ export async function GET() {
     centroCostoNombre: centroCosto?.nombre ?? "",
   });
 }
+
+export const GET = protegerSaturacion(GET_b10);

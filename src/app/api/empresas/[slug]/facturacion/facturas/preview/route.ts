@@ -1,3 +1,4 @@
+import { protegerSaturacion } from "@/lib/saturacion-http";
 import { NextResponse } from "next/server";
 import { z } from "zod";
 import { requireTenantFacturacion } from "@/lib/tenant";
@@ -30,7 +31,7 @@ const previewSchema = z.object({
  * estado, tarifa y ruta salen de la base de datos, nunca del payload. Mismo permiso que crear el borrador
  * (`facturacion:crear`), porque expone el cálculo previo a su creación.
  */
-export async function POST(req: Request, ctx: Ctx) {
+async function POST_b10(req: Request, ctx: Ctx) {
   const { slug } = await ctx.params;
   const guard = await requireTenantFacturacion(slug, "crear");
   if (guard.error) return guard.error;
@@ -67,3 +68,5 @@ export async function POST(req: Request, ctx: Ctx) {
     return NextResponse.json({ error: "No se pudo generar la vista previa." }, { status: 503 });
   }
 }
+
+export const POST = protegerSaturacion(POST_b10);

@@ -1,3 +1,4 @@
+import { protegerSaturacion } from "@/lib/saturacion-http";
 import { NextResponse } from "next/server";
 import { z } from "zod";
 import { cambiarPasswordCliente } from "@/lib/tms/cliente-usuarios";
@@ -12,7 +13,7 @@ const schema = z.object({
   passwordNueva: z.string().min(6),
 });
 
-export async function POST(request: Request) {
+async function POST_b10(request: Request) {
   const guard = await requireClienteSession();
   if (guard.error) return guard.error;
   const { session } = guard;
@@ -51,3 +52,5 @@ export async function POST(request: Request) {
 
   return NextResponse.json({ ok: true, redirect: "/cliente-portal" });
 }
+
+export const POST = protegerSaturacion(POST_b10);

@@ -1,3 +1,4 @@
+import { protegerSaturacion } from "@/lib/saturacion-http";
 import { NextResponse } from "next/server";
 import { z } from "zod";
 import { requireTenantCotizacionesAjustes } from "@/lib/tenant";
@@ -18,7 +19,7 @@ const marcaSchema = z.object({
 });
 const schema = z.object(Object.fromEntries(DOCUMENTOS_EMISOR.map((m) => [m, marcaSchema.optional()])));
 
-export async function POST(req: Request, ctx: Ctx) {
+async function POST_b10(req: Request, ctx: Ctx) {
   const { slug } = await ctx.params;
   const guard = await requireTenantCotizacionesAjustes(slug, "editar");
   if (guard.error) return guard.error;
@@ -34,3 +35,5 @@ export async function POST(req: Request, ctx: Ctx) {
     return NextResponse.json({ error: error instanceof Error ? error.message : "No se pudo guardar." }, { status: 400, headers: H });
   }
 }
+
+export const POST = protegerSaturacion(POST_b10);

@@ -1,3 +1,4 @@
+import { protegerSaturacion } from "@/lib/saturacion-http";
 import { NextResponse } from "next/server";
 import { requireTenantRrhh } from "@/lib/tenant";
 import { listarHorasExtraAdmin, type FiltroEstadoHorasExtra } from "@/lib/rrhh/horas-extra";
@@ -12,7 +13,7 @@ const ESTADOS_VALIDOS = ["PENDIENTE", "APROBADA", "RECHAZADA", "APLICADA_EN_PLAN
  * El registro sigue siendo exclusivo del Portal del supervisor — este
  * endpoint es de solo lectura (la aprobación/rechazo vive en [id]/route.ts).
  */
-export async function GET(req: Request, ctx: Ctx) {
+async function GET_b10(req: Request, ctx: Ctx) {
   const { slug } = await ctx.params;
   const guard = await requireTenantRrhh(slug, "horas_extra", "ver");
   if (guard.error) return guard.error;
@@ -37,3 +38,5 @@ export async function GET(req: Request, ctx: Ctx) {
     });
   }
 }
+
+export const GET = protegerSaturacion(GET_b10);

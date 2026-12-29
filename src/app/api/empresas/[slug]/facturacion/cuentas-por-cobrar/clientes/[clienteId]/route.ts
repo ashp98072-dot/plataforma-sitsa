@@ -1,3 +1,4 @@
+import { protegerSaturacion } from "@/lib/saturacion-http";
 import { NextResponse } from "next/server";
 import { requireTenantFacturacion } from "@/lib/tenant";
 import { listarConfirmacionesCliente, listarPagosCliente, resumenCliente } from "@/lib/facturacion/cuentas-por-cobrar";
@@ -11,7 +12,7 @@ type Ctx = { params: Promise<{ slug: string; clienteId: string }> };
  * M-2a — vista por cliente: resumen POR ENTIDAD + pagos + confirmaciones bancarias (atributo informativo). SOLO LECTURA.
  * Las facturas del cliente se piden a la lista general con `clienteId`.
  */
-export async function GET(req: Request, ctx: Ctx) {
+async function GET_b10(req: Request, ctx: Ctx) {
   const { slug, clienteId: raw } = await ctx.params;
   const guard = await requireTenantFacturacion(slug, "ver");
   if (guard.error) return guard.error;
@@ -36,3 +37,5 @@ export async function GET(req: Request, ctx: Ctx) {
     return NextResponse.json({ error: "No se pudo consultar el cliente." }, { status: 503 });
   }
 }
+
+export const GET = protegerSaturacion(GET_b10);

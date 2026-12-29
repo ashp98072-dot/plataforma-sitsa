@@ -1,3 +1,4 @@
+import { protegerSaturacion } from "@/lib/saturacion-http";
 import { NextResponse } from "next/server";
 import { requireTenantCotizacionesCosteo } from "@/lib/tenant";
 import { calcularCosteoSchema, mensajeErrorCosteo, prepararCosteo } from "@/lib/tms/cotizacion-costeo-servicio";
@@ -11,7 +12,7 @@ const NO_STORE = { "Cache-Control": "private, no-store" };
  * módulo; nunca tms/cotizaciones). El payload es estricto: perfil por id y
  * parámetros económicos SIEMPRE los resuelve el servidor.
  */
-export async function POST(req: Request, ctx: Ctx) {
+async function POST_b10(req: Request, ctx: Ctx) {
   const { slug } = await ctx.params;
   let guard = await requireTenantCotizacionesCosteo(slug, "crear");
   if (guard.error) {
@@ -38,3 +39,5 @@ export async function POST(req: Request, ctx: Ctx) {
     return NextResponse.json({ error: "No se pudo calcular el costeo." }, { status: 500, headers: NO_STORE });
   }
 }
+
+export const POST = protegerSaturacion(POST_b10);

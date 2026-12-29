@@ -1,3 +1,4 @@
+import { protegerSaturacion } from "@/lib/saturacion-http";
 import { NextResponse } from "next/server";
 import { requireTenantViaticosPagar } from "@/lib/tenant";
 import { listarViaticosPorPagar, type EstadoViatico } from "@/lib/tms/viaticos";
@@ -43,7 +44,7 @@ const METODO_PAGO_LABEL: Record<string, string> = {
  * Mismo permiso en ambos formatos: `viaticos_pagar:ver` — exportar es una
  * operación de lectura/reporte, no de escritura.
  */
-export async function GET(req: Request, ctx: Ctx) {
+async function GET_b10(req: Request, ctx: Ctx) {
   const { slug } = await ctx.params;
   const guard = await requireTenantViaticosPagar(slug, "ver");
   if (guard.error) return guard.error;
@@ -180,3 +181,5 @@ export async function GET(req: Request, ctx: Ctx) {
     },
   });
 }
+
+export const GET = protegerSaturacion(GET_b10);

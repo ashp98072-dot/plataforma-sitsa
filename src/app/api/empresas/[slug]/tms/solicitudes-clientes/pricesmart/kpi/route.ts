@@ -1,3 +1,4 @@
+import { protegerSaturacion } from "@/lib/saturacion-http";
 import { NextResponse } from "next/server";
 import { requireTenantProgramacionExportar } from "@/lib/tenant";
 import { consultarKpiPriceSmart, KpiInputError } from "@/lib/integrations/pricesmart/lab-demo/kpi-entry";
@@ -6,7 +7,7 @@ import { consultarKpiPriceSmart, KpiInputError } from "@/lib/integrations/prices
  * PRICESMART KPI (laboratorio/sandbox) — consulta y exportación INTERNA de indicadores. Solo personal autenticado con permiso de exportar Programación; la empresa sale de la sesión (nunca del navegador).
  * `?formato=csv|json`, `desde`, `hasta` (AAAA-MM-DD), `clienteId`, `limite`. Fuera del laboratorio/sandbox responde 404. No es público y no declara entregas confirmadas (D13).
  */
-export async function GET(req: Request, ctx: { params: Promise<{ slug: string }> }) {
+async function GET_b10(req: Request, ctx: { params: Promise<{ slug: string }> }) {
   const { slug } = await ctx.params;
   const guard = await requireTenantProgramacionExportar(slug);
   if (guard.error) return guard.error;
@@ -22,3 +23,5 @@ export async function GET(req: Request, ctx: { params: Promise<{ slug: string }>
     throw e;
   }
 }
+
+export const GET = protegerSaturacion(GET_b10);

@@ -1,3 +1,4 @@
+import { protegerSaturacion } from "@/lib/saturacion-http";
 import { NextResponse } from "next/server";
 import { requireTenantProgramacionOTms } from "@/lib/tenant";
 import {
@@ -29,7 +30,7 @@ type Ctx = { params: Promise<{ slug: string }> };
  *   - la exportación (export/route.ts) usa una función aparte que trae
  *     TODO el filtro, sin este límite de página.
  */
-export async function GET(req: Request, ctx: Ctx) {
+async function GET_b10(req: Request, ctx: Ctx) {
   const { slug } = await ctx.params;
   const guard = await requireTenantProgramacionOTms(slug, "ver");
   if (guard.error) return guard.error;
@@ -73,3 +74,5 @@ export async function GET(req: Request, ctx: Ctx) {
     { headers: { "Cache-Control": "private, no-store" } },
   );
 }
+
+export const GET = protegerSaturacion(GET_b10);

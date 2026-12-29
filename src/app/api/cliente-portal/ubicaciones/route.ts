@@ -1,3 +1,4 @@
+import { protegerSaturacion } from "@/lib/saturacion-http";
 import { NextResponse } from "next/server";
 import { requireClienteSession } from "@/lib/tms/cliente-portal-guard";
 import { listarUbicacionesCliente } from "@/lib/tms/cliente-ubicaciones";
@@ -10,7 +11,7 @@ import { listarUbicacionesCliente } from "@/lib/tms/cliente-ubicaciones";
  * Reutiliza listarUbicacionesCliente tal cual — no se duplica lógica.
  * Solo activas (mismo criterio que el selector de Programación).
  */
-export async function GET() {
+async function GET_b10() {
   const guard = await requireClienteSession();
   if (guard.error) return guard.error;
   const { session } = guard;
@@ -21,3 +22,5 @@ export async function GET() {
     { headers: { "Cache-Control": "private, no-store" } },
   );
 }
+
+export const GET = protegerSaturacion(GET_b10);

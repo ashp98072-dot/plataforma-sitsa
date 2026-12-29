@@ -1,3 +1,4 @@
+import { protegerSaturacion } from "@/lib/saturacion-http";
 import { NextResponse } from "next/server";
 import { getColaboradorSession } from "@/lib/rrhh/colaborador-session";
 import { ahoraLocal } from "@/lib/rrhh/dates";
@@ -14,7 +15,7 @@ import { ahoraLocal } from "@/lib/rrhh/dates";
  * el reporte de PORTAL-HARDENING-2. Requiere sesión de colaborador —
  * no es información sensible, pero tampoco se expone sin autenticar.
  */
-export async function GET() {
+async function GET_b10() {
   const session = await getColaboradorSession();
   if (!session) {
     return NextResponse.json({ error: "No autenticado." }, { status: 401 });
@@ -24,3 +25,5 @@ export async function GET() {
     { headers: { "Cache-Control": "no-store" } },
   );
 }
+
+export const GET = protegerSaturacion(GET_b10);

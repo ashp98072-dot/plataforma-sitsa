@@ -1,3 +1,4 @@
+import { protegerSaturacion } from "@/lib/saturacion-http";
 import ExcelJS from 'exceljs';
 import { createHash } from 'node:crypto';
 import type { RowDataPacket } from 'mysql2/promise';
@@ -14,7 +15,7 @@ type Contexto = { params: Promise<{ slug: string }> };
 const esquema = z.object({facturaId:z.number().int().positive().max(2147483647),clave:z.string().regex(/^[a-zA-Z0-9_-]{16,80}$/),politica:z.enum(['VENCIMIENTO','ORDEN_INDICADO']),cuotas:z.array(z.object({vencimiento:z.string(),monto:z.string()}).strict()).min(1).max(120)}).strict();
 const habilitado = () => modoLaboratorioSintetico() && process.env.MIL_CXC_CUOTAS_LAB === 'si';
 
-export async function POST(req: Request, ctx: Contexto) {
+async function POST_b10(req: Request, ctx: Contexto) {
   const g=await requireTenantCxc((await ctx.params).slug,'cxc_cobros','editar'); if(g.error)return g.error;
   try {
     const entrada=esquema.safeParse(await cuerpo(req));
@@ -25,7 +26,7 @@ export async function POST(req: Request, ctx: Contexto) {
   } catch(e) { if(e instanceof ErrorCobro)return json({error:e.message,codigo:e.codigo},e.status); return manejarError(e,'cxc-cuotas'); }
 }
 
-export async function GET(req: Request, ctx: Contexto) {
+async function GET_b10(req: Request, ctx: Contexto) {
   const g=await requireTenantCxc((await ctx.params).slug,'cxc_cuentas','ver'); if(g.error)return g.error;
   try {
     const params=new URL(req.url).searchParams, factura=params.get('facturaId'), formato=params.get('formato');
@@ -51,3 +52,6 @@ export async function GET(req: Request, ctx: Contexto) {
     });
   } catch(e) { if(e instanceof AccesoFiscalB1)return json({error:e.message},403); return manejarError(e,'cxc-cuotas'); }
 }
+
+export const POST = protegerSaturacion(POST_b10);
+export const GET = protegerSaturacion(GET_b10);

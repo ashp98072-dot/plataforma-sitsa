@@ -1,3 +1,4 @@
+import { protegerSaturacion } from "@/lib/saturacion-http";
 import { NextResponse } from "next/server";
 import { requireTenantRrhh } from "@/lib/tenant";
 import { obtenerEmpleado } from "@/lib/rrhh/empleados";
@@ -6,7 +7,7 @@ import { respuestaMiniaturaEmpleado } from "@/lib/rrhh/foto-empleado-miniatura";
 export const runtime = "nodejs";
 type Ctx = { params: Promise<{ slug: string; id: string }> };
 
-export async function GET(req: Request, ctx: Ctx) {
+async function GET_b10(req: Request, ctx: Ctx) {
   const { slug, id: raw } = await ctx.params;
   const guard = await requireTenantRrhh(slug, "empleados", "ver");
   if (guard.error) {
@@ -25,3 +26,5 @@ export async function GET(req: Request, ctx: Ctx) {
     });
   }
 }
+
+export const GET = protegerSaturacion(GET_b10);

@@ -1,3 +1,4 @@
+import { protegerSaturacion } from "@/lib/saturacion-http";
 import { NextResponse } from "next/server";
 import { requireTenantViaticosComprobantes, requireTenantViaticosAny } from "@/lib/tenant";
 import { permisosEfectivos, tienePermiso } from "@/lib/permisos";
@@ -5,7 +6,7 @@ import type { RolGlobal } from "@/lib/roles";
 import { filtrosReporteSchema, mensajeSinDatos } from "@/lib/tms/viaticos-reporte-filtros";
 import { datosReporteViaticos, reporteViaticosExcel, reporteViaticosPdf } from "@/lib/tms/viaticos-reporte";
 
-export async function GET(req: Request, ctx: { params: Promise<{ slug: string }> }) {
+async function GET_b10(req: Request, ctx: { params: Promise<{ slug: string }> }) {
   const { slug } = await ctx.params;
   const guard = await requireTenantViaticosComprobantes(slug, "ver");
   if (guard.error) return guard.error;
@@ -31,3 +32,5 @@ export async function GET(req: Request, ctx: { params: Promise<{ slug: string }>
     "Cache-Control": "private, no-store",
   } });
 }
+
+export const GET = protegerSaturacion(GET_b10);

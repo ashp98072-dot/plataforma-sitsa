@@ -1,3 +1,4 @@
+import { protegerSaturacion } from "@/lib/saturacion-http";
 import { NextResponse } from "next/server";
 import { requireTenantRutas } from "@/lib/tenant";
 import { generarPlantillaRutas, parsearExcelRutas, type FilaRutaExcel } from "@/lib/tms/rutas-import-excel";
@@ -13,7 +14,7 @@ type Ctx = { params: Promise<{ slug: string }> };
 const MAX_FILAS = 2000; // muy por encima de las ~147 reales; mismo criterio que rrhh/marcajes/importar
 const MAX_BYTES = 15 * 1024 * 1024; // 15 MB
 
-export async function GET(_req: Request, ctx: Ctx) {
+async function GET_b10(_req: Request, ctx: Ctx) {
   const { slug } = await ctx.params;
   const guard = await requireTenantRutas(slug, "ver");
   if (guard.error) return guard.error;
@@ -44,7 +45,7 @@ export async function GET(_req: Request, ctx: Ctx) {
  * empresaId SIEMPRE viene de requireTenantRutas (sesión/tenant), nunca
  * del Excel ni del cliente.
  */
-export async function POST(req: Request, ctx: Ctx) {
+async function POST_b10(req: Request, ctx: Ctx) {
   const { slug } = await ctx.params;
   const guard = await requireTenantRutas(slug, "editar");
   if (guard.error) return guard.error;
@@ -140,3 +141,6 @@ export async function POST(req: Request, ctx: Ctx) {
     return NextResponse.json({ error: "No se pudo completar la importación. No se guardó ningún cambio." }, { status: 500 });
   }
 }
+
+export const GET = protegerSaturacion(GET_b10);
+export const POST = protegerSaturacion(POST_b10);

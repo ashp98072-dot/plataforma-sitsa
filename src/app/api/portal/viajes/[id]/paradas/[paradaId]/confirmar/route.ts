@@ -1,3 +1,4 @@
+import { protegerSaturacion } from "@/lib/saturacion-http";
 import { NextResponse } from "next/server";
 import { getColaboradorSession } from "@/lib/rrhh/colaborador-session";
 import { obtenerEmpleado } from "@/lib/rrhh/empleados";
@@ -27,14 +28,14 @@ async function contexto(ctx: Ctx) {
   return { ok: true, session, viajeId, parada, planId: participacion.planId } as const;
 }
 
-export async function GET(_req: Request, ctx: Ctx): Promise<Response> {
+async function GET_b10(_req: Request, ctx: Ctx): Promise<Response> {
   const c = await contexto(ctx);
   if (!c.ok) return c.error;
   const todas = await listarConfirmacionesPlan(c.session.empresaId, c.planId);
   return NextResponse.json({ confirmaciones: todas.filter((x) => x.paradaId === c.parada) });
 }
 
-export async function POST(req: Request, ctx: Ctx): Promise<Response> {
+async function POST_b10(req: Request, ctx: Ctx): Promise<Response> {
   const c = await contexto(ctx);
   if (!c.ok) return c.error;
   let raw: unknown;
@@ -55,3 +56,6 @@ export async function POST(req: Request, ctx: Ctx): Promise<Response> {
   if (!r.ok) return NextResponse.json({ error: r.mensaje, codigo: r.codigo }, { status: r.status });
   return NextResponse.json({ confirmacion: r.confirmacion, replayed: r.replayed }, { status: r.replayed ? 200 : 201 });
 }
+
+export const GET = protegerSaturacion(GET_b10);
+export const POST = protegerSaturacion(POST_b10);

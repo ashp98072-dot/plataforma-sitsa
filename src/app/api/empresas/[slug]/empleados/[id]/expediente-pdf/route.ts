@@ -1,3 +1,4 @@
+import { protegerSaturacion } from "@/lib/saturacion-http";
 import { NextResponse } from "next/server";
 import { requireTenantRrhh } from "@/lib/tenant";
 import { obtenerEmpleado } from "@/lib/rrhh/empleados";
@@ -13,7 +14,7 @@ const privadas = { "Cache-Control": "private, no-store", "X-Content-Type-Options
  * Mismo control que consultar los documentos del empleado: tenant + permiso RRHH empleados/ver + empleado de ESTA empresa.
  * No acepta rutas ni ids de documento: todo sale de la BD por (empresa_id, empleado).
  */
-export async function GET(_req: Request, ctx: Ctx) {
+async function GET_b10(_req: Request, ctx: Ctx) {
   const { slug, id: raw } = await ctx.params;
   const guard = await requireTenantRrhh(slug, "empleados", "ver");
   if (guard.error) return guard.error;
@@ -37,3 +38,5 @@ export async function GET(_req: Request, ctx: Ctx) {
     return NextResponse.json({ error: "No se pudo generar el expediente. Intenta nuevamente." }, { status: 500, headers: privadas });
   }
 }
+
+export const GET = protegerSaturacion(GET_b10);

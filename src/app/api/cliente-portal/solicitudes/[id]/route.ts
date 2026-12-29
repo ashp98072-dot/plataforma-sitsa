@@ -1,3 +1,4 @@
+import { protegerSaturacion } from "@/lib/saturacion-http";
 import { NextResponse } from "next/server";
 import { requireClienteSession } from "@/lib/tms/cliente-portal-guard";
 import { obtenerSolicitudCliente } from "@/lib/tms/solicitudes-cliente";
@@ -11,7 +12,7 @@ type Ctx = { params: Promise<{ id: string }> };
  * en ambos casos respondemos 404, nunca 403 (un 403 confirmaría que el
  * id existe, exactamente el tipo de fuga que el ticket pide evitar).
  */
-export async function GET(_req: Request, ctx: Ctx) {
+async function GET_b10(_req: Request, ctx: Ctx) {
   const guard = await requireClienteSession();
   if (guard.error) return guard.error;
   const { session } = guard;
@@ -35,3 +36,5 @@ export async function GET(_req: Request, ctx: Ctx) {
     { headers: { "Cache-Control": "private, no-store" } },
   );
 }
+
+export const GET = protegerSaturacion(GET_b10);

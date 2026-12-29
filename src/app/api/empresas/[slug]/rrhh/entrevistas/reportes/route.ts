@@ -1,3 +1,4 @@
+import { protegerSaturacion } from "@/lib/saturacion-http";
 import { NextResponse } from "next/server";
 import { z } from "zod";
 import { requireTenantRrhh } from "@/lib/tenant";
@@ -24,7 +25,7 @@ const filtrosSchema = z.object({
  * permiso existente, no crea uno nuevo. Tenant SIEMPRE desde la sesión
  * (guard.empresa.id), nunca aceptado del cliente.
  */
-export async function GET(req: Request, ctx: Ctx) {
+async function GET_b10(req: Request, ctx: Ctx) {
   const { slug } = await ctx.params;
   const guard = await requireTenantRrhh(slug, "entrevistas", "ver");
   if (guard.error) return guard.error;
@@ -47,3 +48,5 @@ export async function GET(req: Request, ctx: Ctx) {
   const reporte = await obtenerReporteEntrevistas(guard.empresa.id, parsed.data);
   return NextResponse.json(reporte, { headers: { "Cache-Control": "private, no-store" } });
 }
+
+export const GET = protegerSaturacion(GET_b10);

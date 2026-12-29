@@ -1,3 +1,4 @@
+import { protegerSaturacion } from "@/lib/saturacion-http";
 import { NextResponse } from 'next/server';
 import { requireTenantCxc } from '@/lib/tenant';
 import { ambitoDesdeRequest, errorAmbito } from '@/lib/contabilidad/ambito';
@@ -8,7 +9,7 @@ import { ErrorPresentacion, PLANTILLAS_SINTETICAS, presentacionAExcel, presentar
 const headers = { 'Cache-Control': 'private, no-store' };
 const fechaValida = (v: unknown) => typeof v === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(v) && new Date(`${v}T00:00:00Z`).toISOString().slice(0, 10) === v;
 /** MIL-ACEL-CIERRE-01 P1-A (E09): presentación configurable (vista previa JSON o Excel) del estado de cuenta; mismas guardas que la consulta (tenant, B1 de consulta, laboratorio). Solo lectura. */
-export async function POST(req: Request, ctx: { params: Promise<{ slug: string }> }) {
+async function POST_b10(req: Request, ctx: { params: Promise<{ slug: string }> }) {
   const g = await requireTenantCxc((await ctx.params).slug, 'cxc_cuentas', 'ver'); if (g.error) return g.error;
   try {
     const entidadId = ambitoDesdeRequest(req, g.session).entidadId;
@@ -32,3 +33,5 @@ export async function POST(req: Request, ctx: { params: Promise<{ slug: string }
     return errorAmbito(e) ?? NextResponse.json({ error: 'No se pudo presentar el estado de cuenta.' }, { status: 500, headers });
   }
 }
+
+export const POST = protegerSaturacion(POST_b10);

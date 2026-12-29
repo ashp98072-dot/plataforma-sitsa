@@ -1,3 +1,4 @@
+import { protegerSaturacion } from "@/lib/saturacion-http";
 import { NextResponse } from "next/server";
 import type { RowDataPacket } from "mysql2";
 import { query } from "@/lib/db";
@@ -10,7 +11,7 @@ import { listarParadasDelPlan } from "@/lib/tms/paradas";
 type Ctx = { params: Promise<{ slug: string; id: string }> };
 
 /** Paradas del plan TMS enlazado al viaje + estado de evidencias. */
-export async function GET(_req: Request, ctx: Ctx) {
+async function GET_b10(_req: Request, ctx: Ctx) {
   const { slug, id: raw } = await ctx.params;
   const guard = await requireTenantFlotaAny(
     slug,
@@ -59,3 +60,5 @@ export async function GET(_req: Request, ctx: Ctx) {
       .length,
   });
 }
+
+export const GET = protegerSaturacion(GET_b10);

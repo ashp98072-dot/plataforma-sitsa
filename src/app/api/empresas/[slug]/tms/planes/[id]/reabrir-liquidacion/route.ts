@@ -1,3 +1,4 @@
+import { protegerSaturacion } from "@/lib/saturacion-http";
 import { NextResponse } from "next/server";
 import { z } from "zod";
 import { requireTenantViajesReabrirLiquidacion } from "@/lib/tenant";
@@ -21,7 +22,7 @@ const bodySchema = z
  * historial append-only; después debe liquidarse de nuevo. Un viaje Cerrado conserva su cierre (la liquidación entra en ajuste y el
  * viaje NO se reabre); solo Cancelado no admite la reapertura. NO cierra, NO factura, NO crea cargos y NO mueve fondos/gastos.
  */
-export async function POST(req: Request, ctx: Ctx) {
+async function POST_b10(req: Request, ctx: Ctx) {
   const { slug, id } = await ctx.params;
   const guard = await requireTenantViajesReabrirLiquidacion(slug, "editar");
   if (guard.error) return guard.error;
@@ -52,3 +53,5 @@ export async function POST(req: Request, ctx: Ctx) {
     return NextResponse.json(f.cuerpo, { status: f.status });
   }
 }
+
+export const POST = protegerSaturacion(POST_b10);

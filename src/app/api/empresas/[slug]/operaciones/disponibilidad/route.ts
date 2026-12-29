@@ -1,3 +1,4 @@
+import { protegerSaturacion } from "@/lib/saturacion-http";
 import { NextResponse } from "next/server";
 import { listarDisponibilidadVehiculos } from "@/lib/operaciones/disponibilidad";
 import {
@@ -16,7 +17,7 @@ type Ctx = { params: Promise<{ slug: string }> };
  * Acceso: Admin, TMS, u Operaciones/Flota con permiso de ver vehículos.
  * No escribe; no toca schema pesado de Flota.
  */
-export async function GET(_req: Request, ctx: Ctx) {
+async function GET_b10(_req: Request, ctx: Ctx) {
   const { slug } = await ctx.params;
   const tenant = await requireTenant(slug);
   if (tenant.error) return tenant.error;
@@ -69,3 +70,5 @@ export async function GET(_req: Request, ctx: Ctx) {
     );
   }
 }
+
+export const GET = protegerSaturacion(GET_b10);

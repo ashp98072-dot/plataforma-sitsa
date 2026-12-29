@@ -1,3 +1,4 @@
+import { protegerSaturacion } from "@/lib/saturacion-http";
 import { NextResponse } from "next/server";
 import { getColaboradorSession } from "@/lib/rrhh/colaborador-session";
 import { listarPeriodos, listarLineasEmpleadoPorPeriodos } from "@/lib/rrhh/planillas";
@@ -7,7 +8,7 @@ import { listarPeriodos, listarLineasEmpleadoPorPeriodos } from "@/lib/rrhh/plan
 // panel — el colaborador nunca debe ver una cifra que aún podría cambiar.
 const ESTADOS_VISIBLES_COLABORADOR = ["Cerrada", "Pagada"];
 
-export async function GET() {
+async function GET_b10() {
   const session = await getColaboradorSession();
   if (!session) {
     return NextResponse.json({ error: "No autenticado." }, { status: 401 });
@@ -44,3 +45,5 @@ export async function GET() {
 
   return NextResponse.json({ boletas });
 }
+
+export const GET = protegerSaturacion(GET_b10);

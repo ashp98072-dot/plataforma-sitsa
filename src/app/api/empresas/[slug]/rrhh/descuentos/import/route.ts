@@ -1,3 +1,4 @@
+import { protegerSaturacion } from "@/lib/saturacion-http";
 import { NextResponse } from "next/server";
 import type { RowDataPacket } from "mysql2/promise";
 import { query } from "@/lib/db";
@@ -79,7 +80,7 @@ async function analizar(empresaId: number, filas: FilaDescuentoExcel[]): Promise
   });
 }
 
-export async function GET(_req: Request, ctx: Ctx) {
+async function GET_b10(_req: Request, ctx: Ctx) {
   const { slug } = await ctx.params;
   const guard = await requireTenantRrhh(slug, "descuentos", "ver");
   if (guard.error) return guard.error;
@@ -93,7 +94,7 @@ export async function GET(_req: Request, ctx: Ctx) {
   });
 }
 
-export async function POST(req: Request, ctx: Ctx) {
+async function POST_b10(req: Request, ctx: Ctx) {
   const { slug } = await ctx.params;
   const guard = await requireTenantRrhh(slug, "descuentos", "editar");
   if (guard.error) return guard.error;
@@ -155,3 +156,6 @@ export async function POST(req: Request, ctx: Ctx) {
     mensaje: `Importación finalizada: ${creados} creados y ${activados} activados con cuotas.`,
   });
 }
+
+export const GET = protegerSaturacion(GET_b10);
+export const POST = protegerSaturacion(POST_b10);

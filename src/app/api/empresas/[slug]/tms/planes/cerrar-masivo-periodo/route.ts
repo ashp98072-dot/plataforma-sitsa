@@ -1,3 +1,4 @@
+import { protegerSaturacion } from "@/lib/saturacion-http";
 import { NextResponse } from "next/server";
 import { z } from "zod";
 import { requireTenantViajesCerrar } from "@/lib/tenant";
@@ -46,7 +47,7 @@ const bodySchema = z.discriminatedUnion("tipo", [
  * la base de datos en este momento (nunca acepta una lista de ids del cliente): si un viaje cambió de estado
  * mientras el usuario tenía el modal de confirmación abierto, queda omitido con su motivo, nunca se fuerza.
  */
-export async function POST(req: Request, ctx: Ctx) {
+async function POST_b10(req: Request, ctx: Ctx) {
   const { slug } = await ctx.params;
   const guard = await requireTenantViajesCerrar(slug, "editar");
   if (guard.error) return guard.error;
@@ -74,3 +75,5 @@ export async function POST(req: Request, ctx: Ctx) {
   }
   return NextResponse.json(resultado, { headers: { "Cache-Control": "private, no-store" } });
 }
+
+export const POST = protegerSaturacion(POST_b10);

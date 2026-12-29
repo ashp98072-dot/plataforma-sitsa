@@ -1,3 +1,4 @@
+import { protegerSaturacion } from "@/lib/saturacion-http";
 import { NextResponse } from "next/server";
 import { z } from "zod";
 import { requireClientesOFacturacion } from "@/lib/clientes/acceso";
@@ -39,7 +40,7 @@ const schema = z.union([
   }),
 ]);
 
-export async function PATCH(req: Request, ctx: Ctx) {
+async function PATCH_b10(req: Request, ctx: Ctx) {
   const { slug, id, usuarioId } = await ctx.params;
   const guard = await requireClientesOFacturacion(slug, "clientes", true);
   if (guard.error) return guard.error;
@@ -104,3 +105,5 @@ export async function PATCH(req: Request, ctx: Ctx) {
   });
   return NextResponse.json({ mensaje: r.mensaje });
 }
+
+export const PATCH = protegerSaturacion(PATCH_b10);

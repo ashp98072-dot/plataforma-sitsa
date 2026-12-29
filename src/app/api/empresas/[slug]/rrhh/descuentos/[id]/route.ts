@@ -1,3 +1,4 @@
+import { protegerSaturacion } from "@/lib/saturacion-http";
 import { NextResponse } from "next/server";
 import { z } from "zod";
 import { requireTenantRrhh } from "@/lib/tenant";
@@ -19,7 +20,7 @@ import {
 
 type Ctx = { params: Promise<{ slug: string; id: string }> };
 
-export async function GET(_req: Request, ctx: Ctx) {
+async function GET_b10(_req: Request, ctx: Ctx) {
   const { slug, id } = await ctx.params;
   const guard = await requireTenantRrhh(slug, "descuentos", "ver");
   if (guard.error) return guard.error;
@@ -58,7 +59,7 @@ const patchSchema = z.object({
 });
 
 /** Temporal, solo Admin; no se permite habilitarlo mediante permisos de RRHH. */
-export async function DELETE(req: Request, ctx: Ctx) {
+async function DELETE_b10(req: Request, ctx: Ctx) {
   const { slug, id } = await ctx.params;
   const guard = await requireTenantRrhh(slug, "descuentos", "editar");
   if (guard.error) return guard.error;
@@ -79,7 +80,7 @@ export async function DELETE(req: Request, ctx: Ctx) {
 
 /** Fase D1: una sola ruta de acciones (accion: string), mismo patrón ya
  * usado en rrhh/planillas/[id] y tms/planes — no se crean 6 endpoints. */
-export async function PATCH(req: Request, ctx: Ctx) {
+async function PATCH_b10(req: Request, ctx: Ctx) {
   const { slug, id } = await ctx.params;
   const guard = await requireTenantRrhh(slug, "descuentos", "editar");
   if (guard.error) return guard.error;
@@ -137,3 +138,7 @@ export async function PATCH(req: Request, ctx: Ctx) {
   ]);
   return NextResponse.json({ mensaje: "Operación realizada.", descuento, cuotas, abonos });
 }
+
+export const GET = protegerSaturacion(GET_b10);
+export const DELETE = protegerSaturacion(DELETE_b10);
+export const PATCH = protegerSaturacion(PATCH_b10);

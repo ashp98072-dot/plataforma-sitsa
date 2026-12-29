@@ -1,3 +1,4 @@
+import { protegerSaturacion } from "@/lib/saturacion-http";
 import { NextResponse } from "next/server";
 import type { RowDataPacket } from "mysql2";
 import { query } from "@/lib/db";
@@ -11,7 +12,7 @@ import {
 type Ctx = { params: Promise<{ slug: string }> };
 
 /** Proyección privada para los filtros de Planes; el catálogo de Programación no cambia. */
-export async function GET(_req: Request, ctx: Ctx) {
+async function GET_b10(_req: Request, ctx: Ctx) {
   const { slug } = await ctx.params;
   const guard = await requireTenantProgramacionOTms(slug);
   if (guard.error) return guard.error;
@@ -64,3 +65,5 @@ export async function GET(_req: Request, ctx: Ctx) {
       .map((p) => ({ id: p.id, nombre: p.nombre })),
   }, { headers: { "Cache-Control": "private, no-store" } });
 }
+
+export const GET = protegerSaturacion(GET_b10);

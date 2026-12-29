@@ -1,2 +1,5 @@
+import { protegerSaturacion } from "@/lib/saturacion-http";
 import { anularFacturaHttp } from "@/lib/contabilidad/cxp/http";
-export async function POST(req: Request, ctx: { params: Promise<{ slug: string; id: string }> }) { const { slug, id } = await ctx.params; return anularFacturaHttp(req, slug, id); }
+async function POST_b10(req: Request, ctx: { params: Promise<{ slug: string; id: string }> }) { const { slug, id } = await ctx.params; return anularFacturaHttp(req, slug, id); }
+
+export const POST = protegerSaturacion(POST_b10);

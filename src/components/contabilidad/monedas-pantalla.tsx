@@ -3,13 +3,13 @@ import { useCallback, useEffect, useState } from "react";
 import { Aviso, CLASE_BOTON, CLASE_CAMPO, CLASE_NUM, CLASE_TABLA, CLASE_TH } from "./tesoreria-comun";
 import { api, LabShell, type ContextoLab } from "./lab-shell";
 
-const TABS = ["Catálogo", "Tipos de cambio", "Conversión", "Diferencia cambiaria", "Historial", "Reporte"] as const;
+const TABS = ["Catálogo", "Monedas de la empresa", "Tipos de cambio", "Conversión", "Diferencia cambiaria", "Historial", "Reporte"] as const;
 const hoy = () => new Date().toISOString().slice(0, 10);
 type Moneda = { codigo: string; nombre: string; decimales: number; activa: boolean };
 
 export function MonedasPantalla({ slug }: { slug: string }) {
   return <LabShell slug={slug} titulo="Multimoneda" tabs={TABS} descripcion="Catálogo, moneda funcional, tipos de cambio por fecha con su procedencia, conversiones trazables y diferencia cambiaria. Laboratorio: no se inventan tasas ni se convierten obligaciones automáticamente; la política de moneda funcional y de fuente de tasas está pendiente de decisión empresarial.">
-    {(ctx, tab) => tab === "Catálogo" ? <Catalogo ctx={ctx} /> : tab === "Tipos de cambio" ? <Tasas ctx={ctx} /> : tab === "Conversión" ? <Conversion ctx={ctx} /> : tab === "Diferencia cambiaria" ? <Diferencia ctx={ctx} /> : tab === "Historial" ? <Historial ctx={ctx} /> : <Reporte ctx={ctx} />}
+    {(ctx, tab) => tab === "Catálogo" ? <Catalogo ctx={ctx} /> : tab === "Monedas de la empresa" ? <MonedasEmpresa ctx={ctx} /> : tab === "Tipos de cambio" ? <Tasas ctx={ctx} /> : tab === "Conversión" ? <Conversion ctx={ctx} /> : tab === "Diferencia cambiaria" ? <Diferencia ctx={ctx} /> : tab === "Historial" ? <Historial ctx={ctx} /> : <Reporte ctx={ctx} />}
   </LabShell>;
 }
 function useMonedas(ctx: ContextoLab) {
@@ -152,5 +152,41 @@ function Reporte({ ctx }: { ctx: ContextoLab }) {
         <thead><tr>{["Par", "Conversiones", "Total original", "Total equivalente", "Tasa mín.", "Tasa máx."].map(x => <th key={x} scope="col" className={CLASE_TH}>{x}</th>)}</tr></thead>
         <tbody>{r.pares.map(p => <tr key={p.origen + p.destino} className="border-t border-[var(--border)]"><td className="p-2">{p.origen}→{p.destino}</td><td className="p-2">{p.conversiones}</td><td className={CLASE_NUM}>{p.totalOriginal}</td><td className={CLASE_NUM}>{p.totalEquivalente}</td><td className={CLASE_NUM}>{p.tasaMinima}</td><td className={CLASE_NUM}>{p.tasaMaxima}</td></tr>)}
           {!r.pares.length && <tr><td className="p-2" colSpan={6}>Sin conversiones en el rango.</td></tr>}</tbody></table></div><p className="text-sm">{r.aviso}</p></>}
+  </div>;
+}
+
+type VersionEmp = { id: number; codigo: string; nombre: string; decimales: number; vigenteDesde: string; vigenteHasta: string | null };
+/** B10 / A03: catálogo de monedas POR EMPRESA con vigencia. La configuración de cada entidad no cambia; nada se infiere y el usuario de auditoría es el de la sesión. */
+function MonedasEmpresa({ ctx }: { ctx: ContextoLab }) {
+  const base = `${ctx.raiz}/monedas/empresa`, [v, setV] = useState<VersionEmp[] | null>(null), [falt, setFalt] = useState<string[] | null>(null), [error, setError] = useState(""), [ok, setOk] = useState("");
+  const [f, setF] = useState({ codigo: "", nombre: "", decimales: "2", vigenteDesde: hoy(), vigenteHasta: "" }), [c, setC] = useState({ codigo: "", vigenteHasta: hoy() });
+  const cargar = useCallback(() => {
+    api(`${base}?${ctx.q}&todas=1`).then(d => setV(d.monedas)).catch(e => { setV([]); setError(e.message); });
+    api(`${base}/conciliacion?${ctx.q}&fecha=${hoy()}`).then(d => setFalt(d.sinVigenciaEnEmpresa)).catch(() => setFalt(null));
+  }, [base, ctx.q]);
+  useEffect(() => { cargar(); }, [cargar]);
+  const definir = async (e: React.FormEvent) => { e.preventDefault(); setError(""); setOk(""); try { await api(`${base}?${ctx.q}`, { method: "POST", body: { codigo: f.codigo, nombre: f.nombre, decimales: Number(f.decimales), vigenteDesde: f.vigenteDesde, vigenteHasta: f.vigenteHasta || null } }); setOk("Versión de moneda de la empresa registrada."); cargar(); } catch (x) { setError((x as Error).message); } };
+  const cerrar = async (e: React.FormEvent) => { e.preventDefault(); setError(""); setOk(""); try { await api(`${base}/cerrar?${ctx.q}`, { method: "POST", body: c }); setOk("Vigencia cerrada."); cargar(); } catch (x) { setError((x as Error).message); } };
+  return <div className="space-y-4">
+    <Aviso error={error} ok={ok} />
+    <p>El catálogo de la empresa declara qué monedas existen y desde/hasta cuándo. No sustituye la configuración de cada entidad ni infiere monedas o tasas; las versiones no se editan ni se borran (solo se cierra su vigencia).</p>
+    {falt && <p role="status">{falt.length ? `Monedas activas de esta entidad sin vigencia declarada en la empresa hoy: ${falt.join(", ")}. Contabilidad debe declararlas o desactivarlas.` : "Todas las monedas activas de esta entidad tienen vigencia declarada en la empresa."}</p>}
+    <form className="grid max-w-xl gap-2 print:hidden" onSubmit={definir} aria-label="Declarar moneda de la empresa">
+      <label>Código ISO <input className={CLASE_CAMPO} value={f.codigo} onChange={e => setF({ ...f, codigo: e.target.value })} required maxLength={3} /></label>
+      <label>Nombre de la moneda <input className={CLASE_CAMPO} value={f.nombre} onChange={e => setF({ ...f, nombre: e.target.value })} required /></label>
+      <label>Decimales <input className={CLASE_CAMPO} inputMode="numeric" value={f.decimales} onChange={e => setF({ ...f, decimales: e.target.value })} required /></label>
+      <label>Vigente desde <input type="date" className={CLASE_CAMPO} value={f.vigenteDesde} onChange={e => setF({ ...f, vigenteDesde: e.target.value })} required /></label>
+      <label>Vigente hasta (opcional) <input type="date" className={CLASE_CAMPO} value={f.vigenteHasta} onChange={e => setF({ ...f, vigenteHasta: e.target.value })} /></label>
+      <button className={CLASE_BOTON} type="submit">Guardar versión</button>
+    </form>
+    <form className="grid max-w-xl gap-2 print:hidden" onSubmit={cerrar} aria-label="Cerrar vigencia de una moneda">
+      <label>Moneda a cerrar <input className={CLASE_CAMPO} value={c.codigo} onChange={e => setC({ ...c, codigo: e.target.value })} required maxLength={3} /></label>
+      <label>Vigente hasta <input type="date" className={CLASE_CAMPO} value={c.vigenteHasta} onChange={e => setC({ ...c, vigenteHasta: e.target.value })} required /></label>
+      <button className={CLASE_BOTON} type="submit">Cerrar vigencia</button>
+    </form>
+    <div className={CLASE_TABLA}><table className="w-full text-left text-sm"><caption className="pb-2 text-left">Monedas de la empresa por vigencia</caption>
+      <thead><tr>{["Código", "Nombre", "Decimales", "Desde", "Hasta"].map(h => <th key={h} scope="col" className={CLASE_TH}>{h}</th>)}</tr></thead>
+      <tbody>{(v ?? []).map(x => <tr key={x.id} className="border-t border-[var(--border)]"><td className="p-2">{x.codigo}</td><td className="p-2">{x.nombre}</td><td className="p-2">{x.decimales}</td><td className="p-2">{x.vigenteDesde}</td><td className="p-2">{x.vigenteHasta ?? "Abierta"}</td></tr>)}
+        {v && !v.length && <tr><td className="p-2" colSpan={5}>Sin monedas declaradas para la empresa.</td></tr>}</tbody></table></div>
   </div>;
 }

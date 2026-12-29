@@ -1,3 +1,4 @@
+import { protegerSaturacion } from "@/lib/saturacion-http";
 import { NextResponse } from "next/server";
 import { requireTenantEntregas } from "@/lib/tenant";
 import { MENSAJES_ENTREGA, registrarRecepcionPresencial, type EvidenciaEntregaInput, type FirmaEntregaInput } from "@/lib/entregas/entregas";
@@ -18,7 +19,7 @@ type Ctx = { params: Promise<{ slug: string; entregaId: string }> };
  * El usuario que opera el sistema sale de la sesión; sin documento de identidad. El formato real del archivo (magic bytes), su
  * tamaño, la empresa, los permisos y el estado los valida el servicio común.
  */
-export async function POST(req: Request, ctx: Ctx) {
+async function POST_b10(req: Request, ctx: Ctx) {
   try {
     const { slug, entregaId: idRuta } = await ctx.params;
     const guard = await requireTenantEntregas(slug);
@@ -61,3 +62,5 @@ export async function POST(req: Request, ctx: Ctx) {
     return respuestaFalloOperacion(error, "POST tms/fondos/entregas/[entregaId]/presencial");
   }
 }
+
+export const POST = protegerSaturacion(POST_b10);

@@ -1,3 +1,4 @@
+import { protegerSaturacion } from "@/lib/saturacion-http";
 import { NextResponse } from "next/server";
 import { requireTenantRrhh } from "@/lib/tenant";
 import { hoyLocal } from "@/lib/rrhh/dates";
@@ -20,7 +21,7 @@ type Ctx = { params: Promise<{ slug: string }> };
  *
  * GET ?mes=1..12 (defecto: mes actual) &anio=YYYY (defecto: año actual) &incluirInactivos=1 &formato=json|xlsx
  */
-export async function GET(req: Request, ctx: Ctx) {
+async function GET_b10(req: Request, ctx: Ctx) {
   const { slug } = await ctx.params;
   const guard = await requireTenantRrhh(slug, "reportes", "ver");
   if (guard.error) return guard.error;
@@ -63,3 +64,5 @@ export async function GET(req: Request, ctx: Ctx) {
 
   return NextResponse.json({ ...listado, empresa: guard.empresa.nombre }, { headers: { "Cache-Control": "private, no-store" } });
 }
+
+export const GET = protegerSaturacion(GET_b10);

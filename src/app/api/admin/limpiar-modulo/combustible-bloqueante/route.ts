@@ -1,3 +1,4 @@
+import { protegerSaturacion } from "@/lib/saturacion-http";
 import { NextResponse } from "next/server";
 import { z } from "zod";
 import { requireSession } from "@/lib/api-guard";
@@ -31,7 +32,7 @@ const getSchema = z.object({
   empresaId: z.coerce.number().int().positive(),
 });
 
-export async function GET(req: Request) {
+async function GET_b10(req: Request) {
   const guard = await requireAdmin();
   if (guard.error) return guard.error;
 
@@ -54,3 +55,5 @@ export async function GET(req: Request) {
     cargas,
   });
 }
+
+export const GET = protegerSaturacion(GET_b10);

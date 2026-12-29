@@ -1,3 +1,4 @@
+import { protegerSaturacion } from "@/lib/saturacion-http";
 import { NextResponse } from "next/server";
 import { requireTenantEntregas } from "@/lib/tenant";
 import { rechazarRecepcion } from "@/lib/entregas/entregas";
@@ -7,7 +8,7 @@ import { aDto } from "@/lib/entregas/presentacion";
 type Ctx = { params: Promise<{ slug: string; entregaId: string }> };
 
 /** Rechazar la recepción (JSON `{ motivo }`, obligatorio). Solo el receptor del área destino, nunca el emisor (lo decide el servicio). */
-export async function POST(req: Request, ctx: Ctx) {
+async function POST_b10(req: Request, ctx: Ctx) {
   try {
     const { slug, entregaId: idRuta } = await ctx.params;
     const guard = await requireTenantEntregas(slug);
@@ -27,3 +28,5 @@ export async function POST(req: Request, ctx: Ctx) {
     return respuestaFalloOperacion(error, "POST tms/fondos/entregas/[entregaId]/rechazar");
   }
 }
+
+export const POST = protegerSaturacion(POST_b10);

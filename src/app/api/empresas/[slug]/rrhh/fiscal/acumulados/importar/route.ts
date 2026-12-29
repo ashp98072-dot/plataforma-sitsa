@@ -1,3 +1,4 @@
+import { protegerSaturacion } from "@/lib/saturacion-http";
 import { NextResponse } from "next/server";
 import { requireTenantRrhh } from "@/lib/tenant";
 import { ErrorModeloFiscal } from "@/lib/rrhh/fiscal-modelo";
@@ -17,7 +18,7 @@ const headers = { "Cache-Control": "private, no-store" };
  *    Nunca confirma.
  * Permiso: RRHH · configuracion · crear (el mismo de la captura individual). La empresa sale de la sesión.
  */
-export async function POST(req: Request, ctx: Ctx) {
+async function POST_b10(req: Request, ctx: Ctx) {
   const { slug } = await ctx.params;
   const guard = await requireTenantRrhh(slug, "configuracion", "crear");
   if (guard.error) return guard.error;
@@ -47,3 +48,5 @@ export async function POST(req: Request, ctx: Ctx) {
     return NextResponse.json({ error: "No se pudo importar. No se guardó nada." }, { status: 500, headers });
   }
 }
+
+export const POST = protegerSaturacion(POST_b10);

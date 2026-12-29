@@ -1,3 +1,4 @@
+import { protegerSaturacion } from "@/lib/saturacion-http";
 import { NextResponse } from "next/server";
 import { z } from "zod";
 import type { RowDataPacket } from "mysql2";
@@ -64,7 +65,7 @@ const schema = z.discriminatedUnion("action", [
  * El empresa_id nunca viene del navegador.
  * Se obtiene mediante requireTenantRrhh().
  */
-export async function GET(_req: Request, ctx: Ctx) {
+async function GET_b10(_req: Request, ctx: Ctx) {
   const { slug } = await ctx.params;
 
   const guard = await requireTenantRrhh(
@@ -108,7 +109,7 @@ export async function GET(_req: Request, ctx: Ctx) {
 /**
  * Crear, editar o activar/desactivar ubicaciones.
  */
-export async function POST(req: Request, ctx: Ctx) {
+async function POST_b10(req: Request, ctx: Ctx) {
   const { slug } = await ctx.params;
 
   const guard = await requireTenantRrhh(
@@ -239,3 +240,6 @@ export async function POST(req: Request, ctx: Ctx) {
       : "Ubicación desactivada.",
   });
 }
+
+export const GET = protegerSaturacion(GET_b10);
+export const POST = protegerSaturacion(POST_b10);

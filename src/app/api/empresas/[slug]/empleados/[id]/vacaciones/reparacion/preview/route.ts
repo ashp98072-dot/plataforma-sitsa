@@ -1,3 +1,4 @@
+import { protegerSaturacion } from "@/lib/saturacion-http";
 import { NextResponse } from "next/server";
 import { requireTenantRrhh } from "@/lib/tenant";
 import { previsualizarReparacion } from "@/lib/rrhh/vacaciones-reparacion-db";
@@ -10,7 +11,7 @@ type Ctx = { params: Promise<{ slug: string; id: string }> };
  * fuera de base, consumo que se conserva, saldo antes/después, bloqueos y advertencias). SOLO LECTURA: no sincroniza ni escribe nada.
  * La empresa sale del slug/sesión; no se acepta `empresa_id` ni la fecha del cliente. Permiso: RRHH · Vacaciones · editar.
  */
-export async function GET(_req: Request, ctx: Ctx) {
+async function GET_b10(_req: Request, ctx: Ctx) {
   const { slug, id } = await ctx.params;
   const guard = await requireTenantRrhh(slug, "vacaciones", "editar");
   if (guard.error) return guard.error;
@@ -25,3 +26,5 @@ export async function GET(_req: Request, ctx: Ctx) {
     return NextResponse.json({ error: "No se pudo calcular la vista previa." }, { status: 500 });
   }
 }
+
+export const GET = protegerSaturacion(GET_b10);

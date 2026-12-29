@@ -1,3 +1,4 @@
+import { protegerSaturacion } from "@/lib/saturacion-http";
 import { NextResponse } from "next/server";
 import { requireTenantViaticosPagar } from "@/lib/tenant";
 import { listarViaticosPorPagar, type EstadoViatico } from "@/lib/tms/viaticos";
@@ -15,7 +16,7 @@ const ESTADOS: EstadoViatico[] = ["PROGRAMADO", "AUTORIZADO", "ENTREGADO", "LIQU
  * únicamente AUTORIZADOS por defecto") salvo que se pida otro estado
  * explícitamente vía ?estado=.
  */
-export async function GET(req: Request, ctx: Ctx) {
+async function GET_b10(req: Request, ctx: Ctx) {
   const { slug } = await ctx.params;
   const guard = await requireTenantViaticosPagar(slug, "ver");
   if (guard.error) return guard.error;
@@ -46,3 +47,5 @@ export async function GET(req: Request, ctx: Ctx) {
     { headers: { "Cache-Control": "private, no-store" } },
   );
 }
+
+export const GET = protegerSaturacion(GET_b10);

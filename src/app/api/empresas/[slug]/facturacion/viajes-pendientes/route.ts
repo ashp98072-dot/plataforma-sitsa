@@ -1,3 +1,4 @@
+import { protegerSaturacion } from "@/lib/saturacion-http";
 import { NextResponse } from "next/server";
 import { produccionReal } from "@/lib/homologacion/estado";
 import { requireTenantFacturacion } from "@/lib/tenant";
@@ -9,7 +10,7 @@ import { asegurarVinculosTmsClientes } from "@/lib/clientes/repository";
 type Ctx = { params: Promise<{ slug: string }> };
 
 /** Solo devuelve viajes con atribución fiscal vigente dentro del alcance autorizado. */
-export async function GET(req: Request, ctx: Ctx) {
+async function GET_b10(req: Request, ctx: Ctx) {
   const { slug } = await ctx.params;
   const guard = await requireTenantFacturacion(slug, "ver");
   if (guard.error) return guard.error;
@@ -43,3 +44,5 @@ export async function GET(req: Request, ctx: Ctx) {
     return NextResponse.json({ error: "No se pudo consultar los viajes facturables." }, { status: 503 });
   }
 }
+
+export const GET = protegerSaturacion(GET_b10);

@@ -1,3 +1,4 @@
+import { protegerSaturacion } from "@/lib/saturacion-http";
 import { NextResponse } from "next/server";
 import { requireTenantFacturacion } from "@/lib/tenant";
 import {
@@ -16,7 +17,7 @@ type Ctx = { params: Promise<{ slug: string }> };
  * y si el usuario puede cambiarla. Solo lectura; permiso de crear (`facturacion:crear`) o de editar el borrador. Nada de esto
  * expone números de cuenta contable.
  */
-export async function GET(req: Request, ctx: Ctx) {
+async function GET_b10(req: Request, ctx: Ctx) {
   const { slug } = await ctx.params;
   // Sirve tanto a quien crea un borrador como a quien edita uno existente.
   const porCrear = await requireTenantFacturacion(slug, "crear");
@@ -61,3 +62,5 @@ export async function GET(req: Request, ctx: Ctx) {
     return NextResponse.json({ error: "No se pudo consultar el contexto fiscal." }, { status: 503 });
   }
 }
+
+export const GET = protegerSaturacion(GET_b10);

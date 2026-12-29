@@ -1,3 +1,4 @@
+import { protegerSaturacion } from "@/lib/saturacion-http";
 import { NextResponse } from "next/server";
 import { requireTenantRrhh } from "@/lib/tenant";
 import { listarMultasPendientesDescuento } from "@/lib/multas/backend";
@@ -12,7 +13,7 @@ type Ctx = { params: Promise<{ slug: string }> };
  * (rrhh:descuentos:ver) — multas:ver NUNCA es autoridad suficiente aquí
  * (sección 11).
  */
-export async function GET(req: Request, ctx: Ctx) {
+async function GET_b10(req: Request, ctx: Ctx) {
   try {
     const { slug } = await ctx.params;
     const guard = await requireTenantRrhh(slug, "descuentos", "ver");
@@ -23,3 +24,5 @@ export async function GET(req: Request, ctx: Ctx) {
     );
   } catch (error) { return errorMultas(error); }
 }
+
+export const GET = protegerSaturacion(GET_b10);

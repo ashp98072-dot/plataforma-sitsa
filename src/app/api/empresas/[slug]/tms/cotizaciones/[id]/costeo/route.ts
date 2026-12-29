@@ -1,3 +1,4 @@
+import { protegerSaturacion } from "@/lib/saturacion-http";
 import { NextResponse } from "next/server";
 import { requireTenantCotizacionesCosteo } from "@/lib/tenant";
 import { obtenerCotizacion } from "@/lib/tms/cotizaciones";
@@ -11,7 +12,7 @@ const NO_STORE = { "Cache-Control": "private, no-store" };
  * Guard: cotizaciones_costeo:ver. Esta información NUNCA viaja en el GET
  * normal de cotización, en el listado ni en el PDF comercial.
  */
-export async function GET(_req: Request, ctx: Ctx) {
+async function GET_b10(_req: Request, ctx: Ctx) {
   const { slug, id } = await ctx.params;
   const guard = await requireTenantCotizacionesCosteo(slug, "ver");
   if (guard.error) {
@@ -26,3 +27,5 @@ export async function GET(_req: Request, ctx: Ctx) {
   if (!costeo) return NextResponse.json({ error: "Esta cotización no tiene costeo registrado." }, { status: 404, headers: NO_STORE });
   return NextResponse.json({ costeo }, { headers: NO_STORE });
 }
+
+export const GET = protegerSaturacion(GET_b10);

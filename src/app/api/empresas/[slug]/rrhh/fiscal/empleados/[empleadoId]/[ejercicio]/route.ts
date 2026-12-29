@@ -1,3 +1,4 @@
+import { protegerSaturacion } from "@/lib/saturacion-http";
 import { NextResponse } from "next/server";
 import { z } from "zod";
 import { requireTenantRrhh } from "@/lib/tenant";
@@ -21,7 +22,7 @@ function errorResponse(error: unknown) {
     { status: error instanceof ErrorModeloFiscal ? error.status : 500, headers });
 }
 
-export async function GET(_req: Request, ctx: Ctx) {
+async function GET_b10(_req: Request, ctx: Ctx) {
   const p = await ctx.params;
   const guard = await requireTenantRrhh(p.slug, "configuracion", "ver");
   if (guard.error) return guard.error;
@@ -30,7 +31,7 @@ export async function GET(_req: Request, ctx: Ctx) {
     return NextResponse.json(await leerAntecedentesFiscales(guard.empresa.id, empleadoId, ejercicio), { headers });
   } catch (error) { return errorResponse(error); }
 }
-export async function POST(req: Request, ctx: Ctx) {
+async function POST_b10(req: Request, ctx: Ctx) {
   const p = await ctx.params;
   const guard = await requireTenantRrhh(p.slug, "configuracion", "crear");
   if (guard.error) return guard.error;
@@ -45,7 +46,7 @@ export async function POST(req: Request, ctx: Ctx) {
     return errorResponse(error instanceof SyntaxError ? new ErrorModeloFiscal("JSON inválido.") : error);
   }
 }
-export async function PATCH(req: Request, ctx: Ctx) {
+async function PATCH_b10(req: Request, ctx: Ctx) {
   const p = await ctx.params;
   const guard = await requireTenantRrhh(p.slug, "configuracion", "editar");
   if (guard.error) return guard.error;
@@ -59,3 +60,7 @@ export async function PATCH(req: Request, ctx: Ctx) {
     return errorResponse(error instanceof SyntaxError ? new ErrorModeloFiscal("JSON inválido.") : error);
   }
 }
+
+export const GET = protegerSaturacion(GET_b10);
+export const POST = protegerSaturacion(POST_b10);
+export const PATCH = protegerSaturacion(PATCH_b10);

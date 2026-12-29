@@ -1,3 +1,4 @@
+import { protegerSaturacion } from "@/lib/saturacion-http";
 import { NextResponse } from "next/server";
 import { requireTenantRrhh } from "@/lib/tenant";
 import { casoSchema, seguimientoSchema, consultarCasos, guardarCaso, ErrorCaso } from "@/lib/rrhh/casos-legales";
@@ -7,7 +8,7 @@ function fallo(error: unknown) {
   if ((error as { code?: string })?.code === "ER_NO_SUCH_TABLE") return NextResponse.json({ error: "Casos legales pendiente de habilitar: aplicar la migración manual de casos legales. La bitácora histórica sigue disponible." }, { status: 503 });
   return NextResponse.json({ error: "No se pudo completar la operación de casos legales." }, { status: 500 });
 }
-export async function GET(req: Request, ctx: Ctx) {
+async function GET_b10(req: Request, ctx: Ctx) {
   const guard = await requireTenantRrhh((await ctx.params).slug, "bitacora_legal", "ver");
   if (guard.error) return guard.error;
   const params = new URL(req.url).searchParams;
@@ -29,5 +30,9 @@ async function escribir(req: Request, ctx: Ctx, seguimiento: boolean) {
   try { return NextResponse.json(await guardarCaso(guard.empresa.id, guard.session.username, parsed.data)); }
   catch (error) { return fallo(error); }
 }
-export const POST = (req: Request, ctx: Ctx) => escribir(req, ctx, false);
-export const PATCH = (req: Request, ctx: Ctx) => escribir(req, ctx, true);
+const POST_b10 = (req: Request, ctx: Ctx) => escribir(req, ctx, false);
+const PATCH_b10 = (req: Request, ctx: Ctx) => escribir(req, ctx, true);
+
+export const GET = protegerSaturacion(GET_b10);
+export const POST = protegerSaturacion(POST_b10);
+export const PATCH = protegerSaturacion(PATCH_b10);

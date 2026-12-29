@@ -12,9 +12,12 @@ import { conTx, exigirGestionTx } from "@/lib/contabilidad/estados/estados";
 
 export class ErrorMonedaEmpresa extends AccesoContable { constructor(message: string, readonly codigo: string, status = 409) { super(message, status); } }
 const iso = (v: unknown) => { const s = typeof v === "string" ? v.trim().toUpperCase() : ""; if (!/^[A-Z]{3}$/.test(s)) throw new ErrorMonedaEmpresa("Código de moneda inválido (3 letras ISO).", "CAMPO_INVALIDO", 400); return s; };
-const fecha = (v: unknown, campo: string) => { const s = String(v ?? ""); if (!/^\d{4}-\d{2}-\d{2}$/.test(s) || new Date(s + "T00:00:00Z").toISOString().slice(0, 10) !== s) throw new ErrorMonedaEmpresa(`${campo}: fecha inválida (AAAA-MM-DD).`, "FECHA_INVALIDA", 400); return s; };
+const fecha = (v: unknown, campo: string) => { const s = String(v ?? ""); const d = /^\d{4}-\d{2}-\d{2}$/.test(s) ? new Date(s + "T00:00:00Z") : null; if (!d || Number.isNaN(d.getTime()) || d.toISOString().slice(0, 10) !== s) throw new ErrorMonedaEmpresa(`${campo}: fecha inválida (AAAA-MM-DD).`, "FECHA_INVALIDA", 400); return s; };
 const diaAntes = (f: string) => { const d = new Date(f + "T00:00:00Z"); d.setUTCDate(d.getUTCDate() - 1); return d.toISOString().slice(0, 10); };
-const escritor = <T>(e: number, a: AmbitoContable, fn: (c: PoolConnection) => Promise<T>) => conTx(async c => { await exigirGestionTx(c, e, a, "gestion"); return fn(c); });
+/** El usuario de auditoría SIEMPRE es el del ámbito autenticado: un `usuarioId` distinto se rechaza (nunca se confía en un dato del cliente). */
+const mismoUsuario = (u: number, a: AmbitoContable) => { if (u !== a.usuarioId) throw new ErrorMonedaEmpresa("El usuario de auditoría debe ser el de la sesión.", "AUDITORIA_INCONSISTENTE", 403); };
+/** Orden de bloqueos: autorización fiscal B1 → fila de la empresa (serializa a los escritores del catálogo de ESA empresa; el disparador no ve filas no confirmadas de otra transacción). */
+const escritor = <T>(e: number, a: AmbitoContable, fn: (c: PoolConnection) => Promise<T>) => conTx(async c => { await exigirGestionTx(c, e, a, "gestion"); await c.query("SELECT id FROM empresas WHERE id=? FOR UPDATE", [e]); return fn(c); });
 const lector = <T>(e: number, a: AmbitoContable, fn: (c: PoolConnection) => Promise<T>) => conTx(async c => {
   const r = await autorizarFiscalB1Tx(c, { usuarioId: a.usuarioId, empresaId: e, entidadId: a.entidadId, accion: "consulta" });
   if (!r.permitido) throw new ErrorMonedaEmpresa("El usuario no tiene autorización fiscal vigente para esta entidad.", "SIN_AUTORIZACION_FISCAL", 403);
@@ -34,6 +37,7 @@ export async function definirMonedaEmpresa(empresaId: number, usuarioId: number,
   if (!nombre || nombre.length > 80) throw new ErrorMonedaEmpresa("Nombre inválido.", "CAMPO_INVALIDO", 400);
   if (!Number.isInteger(dec) || dec < 0 || dec > 4) throw new ErrorMonedaEmpresa("Decimales entre 0 y 4.", "CAMPO_INVALIDO", 400);
   if (hasta && hasta < desde) throw new ErrorMonedaEmpresa("La vigencia final no puede ser anterior a la inicial.", "VIGENCIA_INVALIDA", 400);
+  mismoUsuario(usuarioId, ambito);
   return escritor(empresaId, ambito, async c => {
     const [vs] = await c.query<RowDataPacket[]>(`SELECT ${COLS} FROM cont_monedas_empresa WHERE empresa_id=? AND codigo=? ORDER BY vigente_desde FOR UPDATE`, [empresaId, codigo]);
     const abierta = vs.find(v => v.hasta == null);
@@ -48,6 +52,7 @@ export async function definirMonedaEmpresa(empresaId: number, usuarioId: number,
 /** Cierra (una sola vez) la vigencia de la versión abierta de la moneda. Nunca borra ni edita otros campos. */
 export async function cerrarVigenciaMonedaEmpresa(empresaId: number, usuarioId: number, ambito: AmbitoContable, d: { codigo: unknown; vigenteHasta: unknown }) {
   const codigo = iso(d.codigo), hasta = fecha(d.vigenteHasta, "Vigente hasta");
+  mismoUsuario(usuarioId, ambito);
   return escritor(empresaId, ambito, async c => {
     const [vs] = await c.query<RowDataPacket[]>(`SELECT ${COLS} FROM cont_monedas_empresa WHERE empresa_id=? AND codigo=? AND vigente_hasta IS NULL FOR UPDATE`, [empresaId, codigo]);
     if (!vs.length) throw new ErrorMonedaEmpresa(`No hay una versión abierta de ${codigo}.`, "SIN_VERSION_ABIERTA", 404);

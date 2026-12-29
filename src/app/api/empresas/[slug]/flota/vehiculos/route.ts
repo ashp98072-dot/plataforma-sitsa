@@ -1,3 +1,4 @@
+import { protegerSaturacion } from "@/lib/saturacion-http";
 import { escribirVehiculos, exigirPlacaLibreTx, exigirSinEquivalenciaPlacaTx, ErrorIdentidadVehiculo } from "@/lib/flota/vehiculos-escritura";
 import { placaComparable } from "@/lib/flota/combustible-coincidencias";
 import { errorEliminacionVehiculo } from "@/lib/flota/vehiculo-eliminacion";
@@ -38,7 +39,7 @@ import { TIPOS_UNIDAD } from "@/lib/flota/tipo-unidad";
 
 type Ctx = { params: Promise<{ slug: string }> };
 
-export async function GET(_req: Request, ctx: Ctx) {
+async function GET_b10(_req: Request, ctx: Ctx) {
   const { slug } = await ctx.params;
   const guard = await requireTenantFlotaAny(
     slug,
@@ -163,7 +164,7 @@ const schema = z.object({
     .optional(),
 });
 
-export async function POST(req: Request, ctx: Ctx) {
+async function POST_b10(req: Request, ctx: Ctx) {
   const { slug } = await ctx.params;
   const guard = await requireTenantFlota(slug, "flota_vehiculos", "crear");
   if (guard.error) return guard.error;
@@ -304,7 +305,7 @@ const patchSchema = z.object({
   accesoEmpresaIds: z.array(z.number().int().positive()).optional(),
 });
 
-export async function PATCH(req: Request, ctx: Ctx) {
+async function PATCH_b10(req: Request, ctx: Ctx) {
   const { slug } = await ctx.params;
   const guard = await requireTenantFlota(slug, "flota_vehiculos", "editar");
   if (guard.error) return guard.error;
@@ -572,7 +573,7 @@ export async function PATCH(req: Request, ctx: Ctx) {
   }
 }
 
-export async function DELETE(req: Request, ctx: Ctx) {
+async function DELETE_b10(req: Request, ctx: Ctx) {
   const { slug } = await ctx.params;
   const url = new URL(req.url);
   const modo = (url.searchParams.get("modo") ?? "eliminar").toLowerCase();
@@ -735,3 +736,8 @@ export async function DELETE(req: Request, ctx: Ctx) {
     if (!descartarConexion) conn.release();
   }
 }
+
+export const GET = protegerSaturacion(GET_b10);
+export const POST = protegerSaturacion(POST_b10);
+export const PATCH = protegerSaturacion(PATCH_b10);
+export const DELETE = protegerSaturacion(DELETE_b10);

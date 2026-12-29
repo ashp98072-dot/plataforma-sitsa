@@ -1,3 +1,4 @@
+import { protegerSaturacion } from "@/lib/saturacion-http";
 import { NextResponse } from "next/server";
 import { z } from "zod";
 import type { ResultSetHeader, RowDataPacket } from "mysql2/promise";
@@ -59,7 +60,7 @@ const lecturas: Record<string, string> = {
   movimientos: "SELECT m.*,p.nombre AS producto,p.presentacion,u.nombre AS ubicacion,us.username AS usuario,e.nombre AS recibido_por FROM canecas_movimientos m JOIN canecas_productos p ON p.empresa_id=m.empresa_id AND p.id=m.producto_id JOIN canecas_ubicaciones u ON u.empresa_id=m.empresa_id AND u.id=m.ubicacion_id JOIN usuarios us ON us.id=m.usuario_id LEFT JOIN canecas_recepciones r ON r.empresa_id=m.empresa_id AND r.id=m.recepcion_id LEFT JOIN empleados e ON e.empresa_id=r.empresa_id AND e.id=r.recibido_por_empleado_id WHERE m.empresa_id=? ORDER BY m.id DESC LIMIT 200",
 };
 
-export async function GET(req: Request, ctx: Ctx) {
+async function GET_b10(req: Request, ctx: Ctx) {
   const { slug, recurso } = await ctx.params;
   if (RECURSOS_COMERCIALES_GET.has(recurso)) return getComercial(req, { slug, recurso });
   const accion = recurso === "gastos_posteriores" || recurso === "valoracion_inventario" || recurso === "salidas" ? "compras" : recurso === "valoracion_inicial" ? "confirmar" : "ver";
@@ -79,7 +80,7 @@ export async function GET(req: Request, ctx: Ctx) {
   catch { return NextResponse.json({ error: "No se pudo consultar el módulo." }, { status: 500 }); }
 }
 
-export async function POST(req: Request, ctx: Ctx) {
+async function POST_b10(req: Request, ctx: Ctx) {
   const { slug, recurso } = await ctx.params;
   if (RECURSOS_COMERCIALES_POST.has(recurso)) return postComercial(req, { slug, recurso });
   const accion = recurso === "confirmar" || recurso === "valoracion_inicial" || recurso === "salidas" || recurso === "reversar_salida" ? "confirmar" : recurso === "compras" || recurso === "compras_ingreso" || recurso === "gastos_posteriores" ? "compras" : recurso === "recepciones" ? "recepciones" : "catalogo";
@@ -190,7 +191,7 @@ export async function POST(req: Request, ctx: Ctx) {
   }
 }
 
-export async function PATCH(req: Request, ctx: Ctx) {
+async function PATCH_b10(req: Request, ctx: Ctx) {
   const { slug, recurso } = await ctx.params;
   const guard = await accesoCanecas(slug, "catalogo");
   if (guard.error) return guard.error;
@@ -220,3 +221,7 @@ export async function PATCH(req: Request, ctx: Ctx) {
     return NextResponse.json({ ok: true });
   } catch { return NextResponse.json({ error: "No se pudo cambiar el estado." }, { status: 500 }); }
 }
+
+export const GET = protegerSaturacion(GET_b10);
+export const POST = protegerSaturacion(POST_b10);
+export const PATCH = protegerSaturacion(PATCH_b10);

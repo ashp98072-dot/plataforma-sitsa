@@ -1,3 +1,4 @@
+import { protegerSaturacion } from "@/lib/saturacion-http";
 import { NextResponse } from "next/server";
 import {
   createSessionToken,
@@ -19,7 +20,7 @@ function responseFor(session: { authAt: number; lastActivityAt: number }) {
   });
 }
 
-export async function GET() {
+async function GET_b10() {
   const session = await getSession();
   const authAt = session?.authAt;
   const lastActivityAt = session?.lastActivityAt;
@@ -28,7 +29,7 @@ export async function GET() {
     : NextResponse.json({ error: "Sesión expirada." }, { status: 401 });
 }
 
-export async function POST() {
+async function POST_b10() {
   const session = await getSession();
   if (!session?.authAt || !session.lastActivityAt) return NextResponse.json({ error: "Sesión expirada." }, { status: 401 });
   const now = currentServerSeconds();
@@ -36,3 +37,6 @@ export async function POST() {
   await setSessionCookie(await createSessionToken(session, { renewActivity: true, nowSeconds: now }));
   return responseFor(renewed);
 }
+
+export const GET = protegerSaturacion(GET_b10);
+export const POST = protegerSaturacion(POST_b10);

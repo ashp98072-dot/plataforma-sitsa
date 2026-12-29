@@ -1,3 +1,4 @@
+import { protegerSaturacion } from "@/lib/saturacion-http";
 import { NextResponse } from "next/server";
 import { requireTenantModulo } from "@/lib/tenant";
 import { configurarEntidad, EntidadInvalida, listarEntidades } from "@/lib/contabilidad/entidades";
@@ -14,7 +15,7 @@ function fallo(error: unknown) {
   return NextResponse.json({ error: "No se pudo confirmar la operación. Actualiza antes de reintentar." }, { status: 500, headers });
 }
 
-export async function GET(_req: Request, ctx: Ctx) {
+async function GET_b10(_req: Request, ctx: Ctx) {
   const { slug } = await ctx.params;
   const guard = await requireTenantModulo(slug, "contabilidad");
   if (guard.error) return guard.error;
@@ -26,7 +27,7 @@ export async function GET(_req: Request, ctx: Ctx) {
   } catch (error) { return fallo(error); }
 }
 
-export async function POST(req: Request, ctx: Ctx) {
+async function POST_b10(req: Request, ctx: Ctx) {
   const { slug } = await ctx.params;
   const guard = await requireTenantModulo(slug, "contabilidad", true);
   if (guard.error) return guard.error;
@@ -36,3 +37,6 @@ export async function POST(req: Request, ctx: Ctx) {
     return NextResponse.json({ id, mensaje: "Configuración guardada. No se modificaron cuentas ni partidas." }, { headers });
   } catch (error) { return fallo(error); }
 }
+
+export const GET = protegerSaturacion(GET_b10);
+export const POST = protegerSaturacion(POST_b10);

@@ -1,3 +1,4 @@
+import { protegerSaturacion } from "@/lib/saturacion-http";
 import { NextResponse } from "next/server";
 import { getColaboradorSession } from "@/lib/rrhh/colaborador-session";
 import { hoyLocal } from "@/lib/rrhh/dates";
@@ -22,7 +23,7 @@ function hace14Dias(hoyIso: string): string {
 
 const FECHA_RE = /^\d{4}-\d{2}-\d{2}$/;
 
-export async function GET(req: Request) {
+async function GET_b10(req: Request) {
   const session = await getColaboradorSession();
   if (!session) {
     return NextResponse.json({ error: "No autenticado." }, { status: 401 });
@@ -69,7 +70,7 @@ const marcarSchema = z.object({
   longitud: z.number().finite().min(-180).max(180),
 });
 
-export async function POST(req: Request) {
+async function POST_b10(req: Request) {
   const session = await getColaboradorSession();
   if (!session) {
     return NextResponse.json({ error: "No autenticado." }, { status: 401 });
@@ -117,3 +118,6 @@ export async function POST(req: Request) {
     return NextResponse.json({ error: "No se pudo completar el marcaje con su fotografía. Actualiza el historial antes de reintentar." }, { status: 500 });
   }
 }
+
+export const GET = protegerSaturacion(GET_b10);
+export const POST = protegerSaturacion(POST_b10);

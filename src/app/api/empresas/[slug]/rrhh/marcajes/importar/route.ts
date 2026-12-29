@@ -1,3 +1,4 @@
+import { protegerSaturacion } from "@/lib/saturacion-http";
 import { NextResponse } from "next/server";
 import type { RowDataPacket } from "mysql2";
 import { execute, query } from "@/lib/db";
@@ -458,7 +459,7 @@ async function analizarFilas(
   };
 }
 
-export async function GET(
+async function GET_b10(
   _req: Request,
   ctx: Ctx,
 ) {
@@ -500,7 +501,7 @@ return new NextResponse(body, {
 });
 }
 
-export async function POST(
+async function POST_b10(
   req: Request,
   ctx: Ctx,
 ) {
@@ -810,3 +811,6 @@ export async function POST(
     erroresDetalle: analisis.errores,
   });
 }
+
+export const GET = protegerSaturacion(GET_b10);
+export const POST = protegerSaturacion(POST_b10);

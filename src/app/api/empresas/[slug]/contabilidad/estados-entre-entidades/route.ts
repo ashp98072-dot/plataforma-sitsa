@@ -1,3 +1,4 @@
+import { protegerSaturacion } from "@/lib/saturacion-http";
 import { NextResponse } from "next/server";
 import { requireTenantModulo } from "@/lib/tenant";
 import { AccesoContable } from "@/lib/contabilidad/ambito";
@@ -6,7 +7,7 @@ import { estadosEntreEntidadesAExcel, estadosEntreEntidadesLab, parsearSeleccion
 
 /** MIL-CONSOL-12 N05 (laboratorio): estados financieros entre entidades expresamente seleccionadas. Usuario y permisos salen de la sesión; cada entidad exige B1 de consulta vigente. */
 const PARAMS = ["tipo", "desde", "hasta", "entidades", "modo", "concepto", "formato"];
-export async function GET(req: Request, ctx: { params: Promise<{ slug: string }> }): Promise<NextResponse> {
+async function GET_b10(req: Request, ctx: { params: Promise<{ slug: string }> }): Promise<NextResponse> {
   const { slug } = await ctx.params;
   const g = await requireTenantModulo(slug, "contabilidad", false);
   if (g.error) { g.error.headers.set("Cache-Control", NO_STORE["Cache-Control"]); return g.error as NextResponse; }
@@ -23,3 +24,5 @@ export async function GET(req: Request, ctx: { params: Promise<{ slug: string }>
     return manejarError(e, "estados-entre-entidades");
   }
 }
+
+export const GET = protegerSaturacion(GET_b10);

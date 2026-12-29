@@ -1,8 +1,9 @@
+import { protegerSaturacion } from "@/lib/saturacion-http";
 import { NextResponse } from "next/server";
 import { requireTenantFlotaCombustible } from "@/lib/tenant";
 import { buscarLineasFondoCombustible } from "@/lib/flota/combustible-fondos";
 
-export async function GET(req: Request, ctx: { params: Promise<{ slug: string }> }) {
+async function GET_b10(req: Request, ctx: { params: Promise<{ slug: string }> }) {
   const { slug } = await ctx.params;
   const url = new URL(req.url);
   // Selección: registrar OR editar pendientes, nunca concede editar Fondos.
@@ -16,3 +17,5 @@ export async function GET(req: Request, ctx: { params: Promise<{ slug: string }>
   const items = await buscarLineasFondoCombustible(guard.empresa.id, url.searchParams.get("q") ?? "", lineaId);
   return NextResponse.json({ items }, { headers: { "Cache-Control": "private, no-store" } });
 }
+
+export const GET = protegerSaturacion(GET_b10);

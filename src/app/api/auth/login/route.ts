@@ -1,3 +1,4 @@
+import { protegerSaturacion } from "@/lib/saturacion-http";
 import { NextResponse } from "next/server";
 import { z } from "zod";
 import { verificarCredenciales } from "@/lib/auth";
@@ -10,7 +11,7 @@ const schema = z.object({
   password: z.string().min(1),
 });
 
-export async function POST(request: Request) {
+async function POST_b10(request: Request) {
   try {
     const parsed = schema.safeParse(await request.json());
     if (!parsed.success) {
@@ -138,3 +139,5 @@ export async function POST(request: Request) {
     );
   }
 }
+
+export const POST = protegerSaturacion(POST_b10);

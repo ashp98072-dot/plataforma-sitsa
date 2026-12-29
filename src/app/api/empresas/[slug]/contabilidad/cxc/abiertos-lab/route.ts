@@ -1,3 +1,4 @@
+import { protegerSaturacion } from "@/lib/saturacion-http";
 import {NextResponse} from 'next/server';
 import {requireTenantCxc} from '@/lib/tenant';
 import {ambitoDesdeRequest,bloquearAmbito,errorAmbito} from '@/lib/contabilidad/ambito';
@@ -12,7 +13,7 @@ import {aplicarAnticipoAbiertoLab,reversarAnticipoAbiertoLab} from '@/lib/contab
 const headers={'Cache-Control':'private, no-store'};
 function error(e:unknown){if(e instanceof ErrorCobro||e instanceof ErrorTes)return NextResponse.json({error:e.message,codigo:e.codigo},{status:e.status,headers});return errorAmbito(e)??NextResponse.json({error:'No se pudo procesar la cartera migrada.'},{status:500,headers});}
 type Contexto={params:Promise<{slug:string}>};
-export async function GET(req:Request,ctx:Contexto){
+async function GET_b10(req:Request,ctx:Contexto){
  const g=await requireTenantCxc((await ctx.params).slug,'cxc_cuentas','ver');if(g.error)return g.error;
  try{const entidad=ambitoDesdeRequest(req,g.session).entidadId,p=new URL(req.url).searchParams,corte=p.get('corte')??'',cliente=p.get('clienteId'),clienteId=cliente===null?undefined:Number(cliente);
   if(p.get('buscar')!==null){   // UAT-03 P1-01: buscador de clientes por nombre, razón social, NIT o código (acotado a la empresa de la sesión; el personal administrativo no maneja identificadores)
@@ -33,7 +34,7 @@ export async function GET(req:Request,ctx:Contexto){
   const datos=await transaccionCobro(c=>consultarCxcAbiertosTx(c,g.empresa.id,{entidadId:entidad,usuarioId:g.session.id,admin:false},corte,clienteId));return NextResponse.json(datos,{headers});
  }catch(e){return error(e);}
 }
-export async function POST(req:Request,ctx:Contexto){
+async function POST_b10(req:Request,ctx:Contexto){
  const g=await requireTenantCxc((await ctx.params).slug,'cxc_cobros','editar');if(g.error)return g.error;
  try{const entidad=ambitoDesdeRequest(req,g.session).entidadId,b=await req.json(),actor={empresaId:g.empresa.id,usuarioId:g.session.id,usuario:g.session.username};
   if(!b||typeof b!=='object'||Array.isArray(b))throw new ErrorCobro('Solicitud invalida.',400,'DATOS_INVALIDOS');
@@ -42,7 +43,7 @@ export async function POST(req:Request,ctx:Contexto){
   throw new ErrorCobro('Accion invalida.',400,'DATOS_INVALIDOS');
  }catch(e){return error(e);}
 }
-export async function PATCH(req:Request,ctx:Contexto){
+async function PATCH_b10(req:Request,ctx:Contexto){
  const slug=(await ctx.params).slug,g=await requireTenantCxc(slug,'cxc_cobros','editar');if(g.error)return g.error;
  const rev=await requireTenantCxc(slug,'cxc_anular_cobro','editar');if(rev.error)return rev.error;
  try{const entidad=ambitoDesdeRequest(req,g.session).entidadId,b=await req.json(),actor={empresaId:g.empresa.id,usuarioId:g.session.id,usuario:g.session.username};
@@ -51,3 +52,7 @@ export async function PATCH(req:Request,ctx:Contexto){
   throw new ErrorCobro('Accion invalida.',400,'DATOS_INVALIDOS');
  }catch(e){return error(e);}
 }
+
+export const GET = protegerSaturacion(GET_b10);
+export const POST = protegerSaturacion(POST_b10);
+export const PATCH = protegerSaturacion(PATCH_b10);

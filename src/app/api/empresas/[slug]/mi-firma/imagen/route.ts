@@ -1,3 +1,4 @@
+import { protegerSaturacion } from "@/lib/saturacion-http";
 import { createReadStream, existsSync, statSync } from "fs";
 import { NextResponse } from "next/server";
 import { Readable } from "stream";
@@ -13,7 +14,7 @@ type Ctx = { params: Promise<{ slug: string }> };
  * ruta pública directa a /uploads. Mismo patrón que
  * .../tms/viaticos/firmas/[firmaId]/imagen/route.ts.
  */
-export async function GET(_req: Request, ctx: Ctx) {
+async function GET_b10(_req: Request, ctx: Ctx) {
   try {
     const { slug } = await ctx.params;
     const guard = await requireTenant(slug);
@@ -44,3 +45,5 @@ export async function GET(_req: Request, ctx: Ctx) {
     return NextResponse.json({ error: "No se pudo leer la imagen." }, { status: 500 });
   }
 }
+
+export const GET = protegerSaturacion(GET_b10);

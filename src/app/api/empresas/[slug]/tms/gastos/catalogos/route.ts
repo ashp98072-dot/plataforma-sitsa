@@ -1,3 +1,4 @@
+import { protegerSaturacion } from "@/lib/saturacion-http";
 import { NextResponse } from "next/server";
 import type { RowDataPacket } from "mysql2";
 import { query, type SqlParams } from "@/lib/db";
@@ -17,7 +18,7 @@ type Ctx = { params: Promise<{ slug: string }> };
  * lee id + etiqueta de cada catálogo existente — no duplica ninguna
  * tabla ni lógica de negocio.
  */
-export async function GET(_req: Request, ctx: Ctx) {
+async function GET_b10(_req: Request, ctx: Ctx) {
   const { slug } = await ctx.params;
   const guard = await requireTenantGastos(slug, "ver");
   if (guard.error) return guard.error;
@@ -142,3 +143,5 @@ export async function GET(_req: Request, ctx: Ctx) {
     return NextResponse.json({ error: mensaje }, { status: 500, headers: { "Cache-Control": "private, no-store" } });
   }
 }
+
+export const GET = protegerSaturacion(GET_b10);

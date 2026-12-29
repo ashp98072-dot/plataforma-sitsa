@@ -1,3 +1,4 @@
+import { protegerSaturacion } from "@/lib/saturacion-http";
 import { NextResponse } from "next/server";
 import { z } from "zod";
 import { requireTenantGastos } from "@/lib/tenant";
@@ -6,7 +7,7 @@ import { CONFIG_GASTOS, respuestaErroresZod, respuestaFalloOperacion, conCuentaM
 
 type Ctx = { params: Promise<{ slug: string; id: string }> };
 
-export async function GET(_req: Request, ctx: Ctx) {
+async function GET_b10(_req: Request, ctx: Ctx) {
   const { slug, id } = await ctx.params;
   const guard = await requireTenantGastos(slug, "ver");
   if (guard.error) return guard.error;
@@ -63,7 +64,7 @@ const schema = z.object({
   lineas: z.array(lineaSchema).min(1).optional(),
 });
 
-export async function PATCH(req: Request, ctx: Ctx) {
+async function PATCH_b10(req: Request, ctx: Ctx) {
   const { slug, id } = await ctx.params;
   const guard = await requireTenantGastos(slug, "editar");
   if (guard.error) return guard.error;
@@ -83,7 +84,7 @@ export async function PATCH(req: Request, ctx: Ctx) {
 }
 
 /** "Eliminar" = desactivar (activo=0) — nunca DELETE físico, mismo criterio que contactos/rutas. */
-export async function DELETE(_req: Request, ctx: Ctx) {
+async function DELETE_b10(_req: Request, ctx: Ctx) {
   const { slug, id } = await ctx.params;
   const guard = await requireTenantGastos(slug, "eliminar");
   if (guard.error) return guard.error;
@@ -91,3 +92,7 @@ export async function DELETE(_req: Request, ctx: Ctx) {
   if (!gasto) return NextResponse.json({ error: "Gasto no encontrado." }, { status: 404 });
   return NextResponse.json({ mensaje: "Gasto desactivado.", gasto });
 }
+
+export const GET = protegerSaturacion(GET_b10);
+export const PATCH = protegerSaturacion(PATCH_b10);
+export const DELETE = protegerSaturacion(DELETE_b10);

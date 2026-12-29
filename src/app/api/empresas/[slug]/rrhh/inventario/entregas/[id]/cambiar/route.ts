@@ -1,3 +1,4 @@
+import { protegerSaturacion } from "@/lib/saturacion-http";
 import { NextResponse } from "next/server";
 import { z } from "zod";
 import { requireTenantRrhh } from "@/lib/tenant";
@@ -34,7 +35,7 @@ function statusParaAjuste(motivo: string): number {
  * ajuste de monto de un descuento activo queda fuera de este PR). Tenant
  * SIEMPRE desde la sesión.
  */
-export async function POST(req: Request, ctx: Ctx) {
+async function POST_b10(req: Request, ctx: Ctx) {
   const { slug, id } = await ctx.params;
   const guard = await requireTenantRrhh(slug, "inventario", "editar");
   if (guard.error) return guard.error;
@@ -65,3 +66,5 @@ export async function POST(req: Request, ctx: Ctx) {
     mensaje: `Cambio registrado: ${resultado.cantidad} unidad(es). Nueva entrega #${resultado.entregaNuevaId}.`,
   });
 }
+
+export const POST = protegerSaturacion(POST_b10);

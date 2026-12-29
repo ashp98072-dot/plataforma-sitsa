@@ -1,3 +1,4 @@
+import { protegerSaturacion } from "@/lib/saturacion-http";
 import { NextResponse } from "next/server";
 import { z } from "zod";
 import { requireTenantViajesCargosAdicionales } from "@/lib/tenant";
@@ -9,7 +10,7 @@ type Ctx = { params: Promise<{ slug: string; id: string; cargoId: string }> };
 const schema = z.object({ expectedVersion: z.number().int().min(1).max(2147483647), motivo: z.string().max(500) }).strict();
 
 /** Anula (NO borra) un cargo con motivo obligatorio (≥ 5 caracteres). Queda quién, cuándo y por qué; puede reactivarse. */
-export async function POST(req: Request, ctx: Ctx) {
+async function POST_b10(req: Request, ctx: Ctx) {
   const { slug, id, cargoId } = await ctx.params;
   const guard = await requireTenantViajesCargosAdicionales(slug, "editar");
   if (guard.error) return guard.error;
@@ -31,3 +32,5 @@ export async function POST(req: Request, ctx: Ctx) {
     return NextResponse.json(f.cuerpo, { status: f.status });
   }
 }
+
+export const POST = protegerSaturacion(POST_b10);

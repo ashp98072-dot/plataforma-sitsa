@@ -1,3 +1,4 @@
+import { protegerSaturacion } from "@/lib/saturacion-http";
 import { NextResponse } from "next/server";
 import { z } from "zod";
 import { requireTenantRrhh } from "@/lib/tenant";
@@ -14,7 +15,7 @@ const patchSchema = z.object({
   activo: z.boolean().optional(),
 });
 
-export async function PATCH(req: Request, ctx: Ctx) {
+async function PATCH_b10(req: Request, ctx: Ctx) {
   const { slug, id } = await ctx.params;
   const guard = await requireTenantRrhh(slug, "centros_costo", "editar");
   if (guard.error) return guard.error;
@@ -36,7 +37,7 @@ export async function PATCH(req: Request, ctx: Ctx) {
   return NextResponse.json({ mensaje: r.mensaje });
 }
 
-export async function DELETE(req: Request, ctx: Ctx) {
+async function DELETE_b10(req: Request, ctx: Ctx) {
   const { slug, id } = await ctx.params;
   const guard = await requireTenantRrhh(slug, "centros_costo", "editar");
   if (guard.error) return guard.error;
@@ -52,3 +53,6 @@ export async function DELETE(req: Request, ctx: Ctx) {
   }
   return NextResponse.json({ mensaje: r.mensaje });
 }
+
+export const PATCH = protegerSaturacion(PATCH_b10);
+export const DELETE = protegerSaturacion(DELETE_b10);

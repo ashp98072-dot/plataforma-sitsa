@@ -1,3 +1,4 @@
+import { protegerSaturacion } from "@/lib/saturacion-http";
 import { NextResponse } from "next/server";
 import { requireTenantEntregas } from "@/lib/tenant";
 import { listarEntregasPorRecibir } from "@/lib/entregas/entregas";
@@ -11,7 +12,7 @@ type Ctx = { params: Promise<{ slug: string }> };
  * por la que el usuario puede actuar y nunca emitidas por él mismo (lo decide `listarEntregasPorRecibir`). Las presenciales no
  * aparecen aquí: se registran desde el detalle del documento. Sin polling: el cliente consulta al abrir y tras cada acción.
  */
-export async function GET(_req: Request, ctx: Ctx) {
+async function GET_b10(_req: Request, ctx: Ctx) {
   try {
     const { slug } = await ctx.params;
     const guard = await requireTenantEntregas(slug);
@@ -22,3 +23,5 @@ export async function GET(_req: Request, ctx: Ctx) {
     return respuestaFalloOperacion(error, "GET tms/fondos/entregas/por-recibir");
   }
 }
+
+export const GET = protegerSaturacion(GET_b10);

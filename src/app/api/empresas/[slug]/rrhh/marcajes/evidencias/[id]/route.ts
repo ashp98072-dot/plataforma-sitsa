@@ -1,3 +1,4 @@
+import { protegerSaturacion } from "@/lib/saturacion-http";
 import { readFileSync } from "fs";
 import { NextResponse } from "next/server";
 import type { RowDataPacket } from "mysql2";
@@ -7,7 +8,7 @@ import { absPathFromRelative, contentTypeFor } from "@/lib/uploads";
 
 type Ctx = { params: Promise<{ slug: string; id: string }> };
 
-export async function GET(_req: Request, ctx: Ctx) {
+async function GET_b10(_req: Request, ctx: Ctx) {
   const { slug, id: rawId } = await ctx.params;
   const guardMarcajes = await requireTenantRrhh(slug, "marcajes", "ver");
   const guard = guardMarcajes.error
@@ -49,3 +50,5 @@ export async function GET(_req: Request, ctx: Ctx) {
     return NextResponse.json({ error: "Archivo no encontrado." }, { status: 404 });
   }
 }
+
+export const GET = protegerSaturacion(GET_b10);

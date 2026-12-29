@@ -1,3 +1,4 @@
+import { protegerSaturacion } from "@/lib/saturacion-http";
 import { NextResponse } from "next/server";
 import { z } from "zod";
 import { requireTenantViajesConfirmarReporte } from "@/lib/tenant";
@@ -23,7 +24,7 @@ const bodySchema = z
  * `reconocerAdvertencias: true` confirma y deja las advertencias reconocidas en el evento. Idempotente: confirmar un viaje ya
  * en REPORTE_RECIBIDO devuelve la liquidación existente sin evento nuevo.
  */
-export async function POST(req: Request, ctx: Ctx) {
+async function POST_b10(req: Request, ctx: Ctx) {
   const { slug, id } = await ctx.params;
   const guard = await requireTenantViajesConfirmarReporte(slug, "editar");
   if (guard.error) return guard.error;
@@ -60,3 +61,5 @@ export async function POST(req: Request, ctx: Ctx) {
     return NextResponse.json(f.cuerpo, { status: f.status });
   }
 }
+
+export const POST = protegerSaturacion(POST_b10);

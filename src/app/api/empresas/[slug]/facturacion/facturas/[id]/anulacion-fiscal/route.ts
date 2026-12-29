@@ -1,3 +1,4 @@
+import { protegerSaturacion } from "@/lib/saturacion-http";
 import { NextResponse } from "next/server";
 import { requireTenantFacturacion } from "@/lib/tenant";
 import { solicitarAnulacionFactura } from "@/lib/facturacion/anulacion-fiscal-solicitada";
@@ -9,7 +10,7 @@ type Ctx = { params: Promise<{ slug: string; id: string }> };
  * Solicitud de anulación de una factura CERTIFICADA (laboratorio, pendiente de homologación fiscal): solicitud → anulación fiscal simulada → anulación local + reverso contable.
  * Respuesta incierta ⇒ 202 PENDIENTE_CONFIRMACION (no se revierte nada). Mismo permiso que la anulación normal (facturacion:anular). Motivo obligatorio (5–500).
  */
-export async function POST(req: Request, ctx: Ctx) {
+async function POST_b10(req: Request, ctx: Ctx) {
   const { slug, id } = await ctx.params;
   const guard = await requireTenantFacturacion(slug, "anular");
   if (guard.error) return guard.error;
@@ -24,3 +25,5 @@ export async function POST(req: Request, ctx: Ctx) {
   if (r.estado === "PENDIENTE_CONFIRMACION") return NextResponse.json({ estado: r.estado, mensaje: r.mensaje }, { status: 202 });
   return NextResponse.json({ estado: r.estado, reanudada: r.reanudada, contabilizacion: r.contabilizacion ?? null, mensaje: "Factura anulada: la anulación fiscal fue confirmada y se registró el reverso contable (si aplica)." });
 }
+
+export const POST = protegerSaturacion(POST_b10);

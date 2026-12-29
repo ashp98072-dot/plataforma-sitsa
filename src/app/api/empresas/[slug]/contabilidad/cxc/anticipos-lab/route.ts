@@ -1,3 +1,4 @@
+import { protegerSaturacion } from "@/lib/saturacion-http";
 import { NextResponse } from 'next/server';
 import { requireTenantCxc } from '@/lib/tenant';
 import { ambitoDesdeRequest, errorAmbito } from '@/lib/contabilidad/ambito';
@@ -19,7 +20,7 @@ function error(e:unknown){
   if((e as {code?:string})?.code==='ER_DUP_ENTRY')return NextResponse.json({error:'Ya existe un anticipo con esa referencia para el cliente.',codigo:'REFERENCIA_DUPLICADA'},{status:409,headers});
   return errorAmbito(e) ?? NextResponse.json({error:'No se pudo procesar el anticipo sintético.'},{status:500,headers});
 }
-export async function GET(req:Request,ctx:{params:Promise<{slug:string}>}){
+async function GET_b10(req:Request,ctx:{params:Promise<{slug:string}>}){
   const g=await requireTenantCxc((await ctx.params).slug,'cxc_cobros','ver');if(g.error)return g.error;
   try {const a=ambitoDesdeRequest(req,g.session),actor={empresaId:g.empresa.id,usuarioId:g.session.id,usuario:g.session.username};
     const sp=new URL(req.url).searchParams;
@@ -53,7 +54,7 @@ export async function GET(req:Request,ctx:{params:Promise<{slug:string}>}){
     }
     return NextResponse.json({anticipos:await listarAnticiposLab(actor,a.entidadId)},{headers});}catch(e){return error(e);}
 }
-export async function POST(req:Request,ctx:{params:Promise<{slug:string}>}){
+async function POST_b10(req:Request,ctx:{params:Promise<{slug:string}>}){
   const g=await requireTenantCxc((await ctx.params).slug,'cxc_cobros','editar');if(g.error)return g.error;
   try {const a=ambitoDesdeRequest(req,g.session),b=await req.json();
     if(!b||typeof b!=='object'||Array.isArray(b))return NextResponse.json({error:'Solicitud inválida.'},{status:400,headers});
@@ -66,7 +67,7 @@ export async function POST(req:Request,ctx:{params:Promise<{slug:string}>}){
     return NextResponse.json(r,{status:r.repetido?200:201,headers});
   }catch(e){return error(e);}
 }
-export async function PATCH(req:Request,ctx:{params:Promise<{slug:string}>}){
+async function PATCH_b10(req:Request,ctx:{params:Promise<{slug:string}>}){
   const slug=(await ctx.params).slug,g=await requireTenantCxc(slug,'cxc_cobros','editar');if(g.error)return g.error;
   const rev=await requireTenantCxc(slug,'cxc_anular_cobro','editar');if(rev.error)return rev.error;
   try{const a=ambitoDesdeRequest(req,g.session),b=await req.json();
@@ -77,3 +78,7 @@ export async function PATCH(req:Request,ctx:{params:Promise<{slug:string}>}){
     const r=await reversarAplicacionAnticipoLab({empresaId:g.empresa.id,usuarioId:g.session.id,usuario:g.session.username},a.entidadId,b?.id,b?.motivo);return NextResponse.json(r,{headers});
   }catch(e){return error(e);}
 }
+
+export const GET = protegerSaturacion(GET_b10);
+export const POST = protegerSaturacion(POST_b10);
+export const PATCH = protegerSaturacion(PATCH_b10);

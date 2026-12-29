@@ -1,10 +1,11 @@
+import { protegerSaturacion } from "@/lib/saturacion-http";
 import { NextResponse } from "next/server";
 import { requireTenantMultas } from "@/lib/tenant";
 import { crearMulta, listarMultas } from "@/lib/multas/backend";
 import { errorMultas } from "@/lib/multas/http";
 
 type Ctx = { params: Promise<{ slug: string }> };
-export async function GET(req: Request, ctx: Ctx) {
+async function GET_b10(req: Request, ctx: Ctx) {
   try {
     const { slug } = await ctx.params;
     const guard = await requireTenantMultas(slug, "ver");
@@ -12,7 +13,7 @@ export async function GET(req: Request, ctx: Ctx) {
     return NextResponse.json(await listarMultas(guard.empresa.id, Object.fromEntries(new URL(req.url).searchParams)), { headers: { "Cache-Control": "no-store" } });
   } catch (error) { return errorMultas(error); }
 }
-export async function POST(req: Request, ctx: Ctx) {
+async function POST_b10(req: Request, ctx: Ctx) {
   try {
     const { slug } = await ctx.params;
     const guard = await requireTenantMultas(slug, "crear");
@@ -21,3 +22,6 @@ export async function POST(req: Request, ctx: Ctx) {
       usuario: guard.session.username }, await req.json()), { status: 201 });
   } catch (error) { return errorMultas(error); }
 }
+
+export const GET = protegerSaturacion(GET_b10);
+export const POST = protegerSaturacion(POST_b10);

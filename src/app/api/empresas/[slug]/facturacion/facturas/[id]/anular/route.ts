@@ -1,3 +1,4 @@
+import { protegerSaturacion } from "@/lib/saturacion-http";
 import { NextResponse } from "next/server";
 import { requireTenantFacturacion } from "@/lib/tenant";
 import { anularFactura } from "@/lib/facturacion/facturas";
@@ -5,7 +6,7 @@ import { anularFactura } from "@/lib/facturacion/facturas";
 type Ctx = { params: Promise<{ slug: string; id: string }> };
 
 /** Solo si NO tiene pagos registrados — libera sus viajes de inmediato. facturacion:editar. Motivo OPCIONAL (se conserva en la bitácora). */
-export async function POST(req: Request, ctx: Ctx) {
+async function POST_b10(req: Request, ctx: Ctx) {
   const { slug, id } = await ctx.params;
   const guard = await requireTenantFacturacion(slug, "anular");
   if (guard.error) return guard.error;
@@ -28,3 +29,5 @@ export async function POST(req: Request, ctx: Ctx) {
   }
   return NextResponse.json({ mensaje: "Factura anulada. Los viajes quedaron libres para una nueva factura." });
 }
+
+export const POST = protegerSaturacion(POST_b10);

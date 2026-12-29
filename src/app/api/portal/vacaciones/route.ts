@@ -1,3 +1,4 @@
+import { protegerSaturacion } from "@/lib/saturacion-http";
 import { NextResponse } from "next/server";
 import { z } from "zod";
 import { getColaboradorSession } from "@/lib/rrhh/colaborador-session";
@@ -14,7 +15,7 @@ import {
  * colaborador. POST admite beneficiario opcional, validado contra su equipo
  * en servidor; GET sigue mostrando exclusivamente los datos propios.
  */
-export async function GET() {
+async function GET_b10() {
   const session = await getColaboradorSession();
   if (!session) {
     return NextResponse.json({ error: "No autenticado." }, { status: 401 });
@@ -38,7 +39,7 @@ const schema = z.object({
   comentario: z.string().max(500).optional(),
 });
 
-export async function POST(req: Request) {
+async function POST_b10(req: Request) {
   const session = await getColaboradorSession();
   if (!session) {
     return NextResponse.json({ error: "No autenticado." }, { status: 401 });
@@ -64,3 +65,6 @@ export async function POST(req: Request) {
   }
   return NextResponse.json({ ok: true, mensaje: r.mensaje, id: r.id });
 }
+
+export const GET = protegerSaturacion(GET_b10);
+export const POST = protegerSaturacion(POST_b10);

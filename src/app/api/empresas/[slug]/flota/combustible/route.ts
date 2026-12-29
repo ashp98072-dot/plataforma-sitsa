@@ -1,3 +1,4 @@
+import { protegerSaturacion } from "@/lib/saturacion-http";
 import { NextResponse } from "next/server";
 import { guardarCombustibleHttp } from "@/lib/flota/combustible-staff-http";
 import { requireTenantFlotaCombustible } from "@/lib/tenant";
@@ -15,7 +16,7 @@ import {
 
 const ESTADOS: EstadoCargaCombustible[] = ["PENDIENTE", "APROBADO", "RECHAZADO"];
 
-export async function GET(req: Request, ctx: { params: Promise<{ slug: string }> }) {
+async function GET_b10(req: Request, ctx: { params: Promise<{ slug: string }> }) {
   const { slug } = await ctx.params;
   const guard = await requireTenantFlotaCombustible(slug, "ver");
   if (guard.error) return guard.error;
@@ -43,6 +44,9 @@ export async function GET(req: Request, ctx: { params: Promise<{ slug: string }>
   });
 }
 
-export async function POST(req: Request, ctx: { params: Promise<{ slug: string }> }) {
+async function POST_b10(req: Request, ctx: { params: Promise<{ slug: string }> }) {
   return guardarCombustibleHttp(req, (await ctx.params).slug);
 }
+
+export const GET = protegerSaturacion(GET_b10);
+export const POST = protegerSaturacion(POST_b10);

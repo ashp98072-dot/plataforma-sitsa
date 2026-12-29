@@ -1,3 +1,4 @@
+import { protegerSaturacion } from "@/lib/saturacion-http";
 import { NextResponse } from "next/server";
 import { requireTenantRrhh } from "@/lib/tenant";
 import { obtenerEntrevista } from "@/lib/rrhh/entrevistas";
@@ -6,7 +7,7 @@ import { guardarUpload } from "@/lib/uploads";
 
 type Ctx = { params: Promise<{ slug: string; id: string }> };
 
-export async function GET(_req: Request, ctx: Ctx) {
+async function GET_b10(_req: Request, ctx: Ctx) {
   const { slug, id: raw } = await ctx.params;
   const guard = await requireTenantRrhh(slug, "entrevistas", "ver");
   if (guard.error) return guard.error;
@@ -16,7 +17,7 @@ export async function GET(_req: Request, ctx: Ctx) {
   return NextResponse.json({ documentos: await listarDocumentosEntrevista(guard.empresa.id, id) });
 }
 
-export async function POST(req: Request, ctx: Ctx) {
+async function POST_b10(req: Request, ctx: Ctx) {
   const { slug, id: raw } = await ctx.params;
   const guard = await requireTenantRrhh(slug, "entrevistas", "editar");
   if (guard.error) return guard.error;
@@ -40,3 +41,6 @@ export async function POST(req: Request, ctx: Ctx) {
     return NextResponse.json({ error: error instanceof Error ? error.message : "No se pudo subir." }, { status: 500 });
   }
 }
+
+export const GET = protegerSaturacion(GET_b10);
+export const POST = protegerSaturacion(POST_b10);

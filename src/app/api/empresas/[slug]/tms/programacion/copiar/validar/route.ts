@@ -1,3 +1,4 @@
+import { protegerSaturacion } from "@/lib/saturacion-http";
 import { NextResponse } from "next/server";
 import { requireTenantProgramacionOTms } from "@/lib/tenant";
 import { validarLote } from "@/lib/tms/programacion-lote";
@@ -13,7 +14,7 @@ import { cuerpoCopiaSchema } from "@/lib/tms/programacion-copia-schema";
 type Ctx = { params: Promise<{ slug: string }> };
 
 /** POST: revalida las filas editadas contra la fecha destino (solo lectura). `programacion:ver`; empresa de la sesión. */
-export async function POST(req: Request, ctx: Ctx) {
+async function POST_b10(req: Request, ctx: Ctx) {
   const { slug } = await ctx.params;
   const guard = await requireTenantProgramacionOTms(slug, "ver");
   if (guard.error) return guard.error;
@@ -34,3 +35,5 @@ export async function POST(req: Request, ctx: Ctx) {
     throw e;
   }
 }
+
+export const POST = protegerSaturacion(POST_b10);

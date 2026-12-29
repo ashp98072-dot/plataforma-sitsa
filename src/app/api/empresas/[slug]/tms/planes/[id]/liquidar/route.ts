@@ -1,3 +1,4 @@
+import { protegerSaturacion } from "@/lib/saturacion-http";
 import { NextResponse } from "next/server";
 import { z } from "zod";
 import { requireTenantViajesLiquidar } from "@/lib/tenant";
@@ -23,7 +24,7 @@ const bodySchema = z
  * fotografía operativa inmutable. Concurrencia: `expectedVersion` (409 si cambió). Réplica segura solo donde el dominio la
  * define (mismo actor, versión + 1): responde 200 con `idempotente: true` y sin evento nuevo.
  */
-export async function POST(req: Request, ctx: Ctx) {
+async function POST_b10(req: Request, ctx: Ctx) {
   const { slug, id } = await ctx.params;
   const guard = await requireTenantViajesLiquidar(slug, "editar");
   if (guard.error) return guard.error;
@@ -56,3 +57,5 @@ export async function POST(req: Request, ctx: Ctx) {
     return NextResponse.json(f.cuerpo, { status: f.status });
   }
 }
+
+export const POST = protegerSaturacion(POST_b10);

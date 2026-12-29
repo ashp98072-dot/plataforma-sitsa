@@ -1,3 +1,4 @@
+import { protegerSaturacion } from "@/lib/saturacion-http";
 import { NextResponse } from "next/server";
 import { requireTenantFlota } from "@/lib/tenant";
 import { borrarUpload } from "@/lib/uploads";
@@ -19,7 +20,7 @@ function parseId(v: string): number | null {
  * No reemplaza el archivo — para eso se sube uno nuevo (POST en la ruta
  * padre) y se elimina este si ya no aplica.
  */
-export async function PATCH(req: Request, ctx: Ctx) {
+async function PATCH_b10(req: Request, ctx: Ctx) {
   const { slug, id, docId } = await ctx.params;
   const guard = await requireTenantFlota(slug, "flota_vehiculos", "editar");
   if (guard.error) return guard.error;
@@ -62,7 +63,7 @@ export async function PATCH(req: Request, ctx: Ctx) {
  * DELETE /api/empresas/[slug]/flota/vehiculos/[id]/documentos/[docId]
  * Borra el registro y, si tenía archivo, también el archivo en disco.
  */
-export async function DELETE(_req: Request, ctx: Ctx) {
+async function DELETE_b10(_req: Request, ctx: Ctx) {
   const { slug, id, docId } = await ctx.params;
   const guard = await requireTenantFlota(slug, "flota_vehiculos", "editar");
   if (guard.error) return guard.error;
@@ -90,3 +91,6 @@ export async function DELETE(_req: Request, ctx: Ctx) {
   }
   return NextResponse.json({ mensaje: r.mensaje });
 }
+
+export const PATCH = protegerSaturacion(PATCH_b10);
+export const DELETE = protegerSaturacion(DELETE_b10);

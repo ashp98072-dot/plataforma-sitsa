@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { requireTenantModulo } from "@/lib/tenant";
 import { AccesoContable, ambitoDesdeRequest } from "../ambito";
+import { cerrarVigenciaMonedaEmpresa, conciliarEntidadConEmpresa, definirMonedaEmpresa, historialMonedasEmpresa, listarMonedasEmpresa } from "./monedas-empresa";
 import { csv, cuerpo, json, manejarError, NO_STORE } from "../http-comun";
 import { calcularDiferenciaCambio, configurarMonedas, csvReporteMonetario, csvTiposCambio, definirMoneda, definirReglaDiferenciaCambio, listarConversiones, listarHistorialMonedas, listarMonedas, listarTiposCambio, obtenerConfiguracion, obtenerReglaDiferencia, obtenerTasa, registrarConversion, registrarTipoCambio, reporteMonetario } from "./monedas";
 
@@ -8,7 +9,7 @@ import { calcularDiferenciaCambio, configurarMonedas, csvReporteMonetario, csvTi
  * Multimoneda (MIL-ACEL-09 §2, laboratorio). Empresa y usuario salen de la sesión; solo la entidad viene del cliente y se valida. Lecturas: módulo + B1 consulta; escrituras: edición del módulo +
  * B1 gestión revalidada en la transacción. No hay conversión automática de obligaciones ni tasas inventadas: toda tasa se registra con tipo de fuente y fuente declaradas.
  */
-const PARAMS = ["entidad", "desde", "hasta", "formato", "origen", "destino", "fecha", "politica", "maxDias", "monto"];
+const PARAMS = ["entidad", "desde", "hasta", "formato", "origen", "destino", "fecha", "politica", "maxDias", "monto", "todas"];
 export async function monedasHttp(req: Request, slug: string, ruta: string[]): Promise<NextResponse> {
   const m = req.method, g = await requireTenantModulo(slug, "contabilidad", m !== "GET");
   if (g.error) { g.error.headers.set("Cache-Control", NO_STORE["Cache-Control"]); return g.error as NextResponse; }
@@ -23,6 +24,14 @@ export async function monedasHttp(req: Request, slug: string, ruta: string[]): P
     if (a === "catalogo" && !b) {
       if (m === "GET") return json({ monedas: await listarMonedas(e, ambito), configuracion: await obtenerConfiguracion(e, ambito) });
       if (m === "POST") { const x = await cuerpo(req); return json(await definirMoneda(e, u, ambito, { codigo: x.codigo, nombre: x.nombre, decimales: x.decimales, activa: x.activa }), 201); }
+    }
+    // B10 / A03: catálogo de monedas POR EMPRESA con vigencia. El usuario de auditoría es SIEMPRE el de la sesión (cualquier `usuarioId` del cuerpo se ignora); no infiere monedas ni toca la configuración por entidad.
+    if (a === "empresa") {
+      if (!b && m === "GET") { const todas = sp.get("todas") === "1"; return json({ monedas: await listarMonedasEmpresa(e, ambito, todas ? { todas: true } : { fecha: sp.get("fecha") ?? new Date().toISOString().slice(0, 10) }) }); }
+      if (!b && m === "POST") { const x = await cuerpo(req); return json(await definirMonedaEmpresa(e, u, ambito, { codigo: x.codigo, nombre: x.nombre, decimales: x.decimales, vigenteDesde: x.vigenteDesde, vigenteHasta: x.vigenteHasta }), 201); }
+      if (b === "cerrar" && m === "POST") { const x = await cuerpo(req); return json(await cerrarVigenciaMonedaEmpresa(e, u, ambito, { codigo: x.codigo, vigenteHasta: x.vigenteHasta })); }
+      if (b === "historial" && m === "GET") return json({ historial: await historialMonedasEmpresa(e, ambito) });
+      if (b === "conciliacion" && m === "GET") return json(await conciliarEntidadConEmpresa(e, ambito, sp.get("fecha") ?? new Date().toISOString().slice(0, 10)));
     }
     if (a === "configuracion" && !b && m === "PUT") { const x = await cuerpo(req); return json(await configurarMonedas(e, u, ambito, { funcional: x.funcional, operativa: x.operativa })); }
     if (a === "tasas" && !b) {

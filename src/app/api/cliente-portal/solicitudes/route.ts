@@ -1,3 +1,4 @@
+import { protegerSaturacion } from "@/lib/saturacion-http";
 import { NextResponse } from "next/server";
 import { z } from "zod";
 import { requireClienteEscritura, requireClienteSession } from "@/lib/tms/cliente-portal-guard";
@@ -30,7 +31,7 @@ const crearSchema = z.object({
   destino: paradaSchema,
 });
 
-export async function GET(req: Request) {
+async function GET_b10(req: Request) {
   const guard = await requireClienteSession();
   if (guard.error) return guard.error;
   const { session } = guard;
@@ -70,7 +71,7 @@ export async function GET(req: Request) {
   );
 }
 
-export async function POST(req: Request) {
+async function POST_b10(req: Request) {
   // Cuentas de SOLO CONSULTA (p. ej. PriceSmart) reciben 403: crear solicitudes modifica información operativa.
   const guard = await requireClienteEscritura();
   if (guard.error) return guard.error;
@@ -100,3 +101,6 @@ export async function POST(req: Request) {
     { status: 201 },
   );
 }
+
+export const GET = protegerSaturacion(GET_b10);
+export const POST = protegerSaturacion(POST_b10);

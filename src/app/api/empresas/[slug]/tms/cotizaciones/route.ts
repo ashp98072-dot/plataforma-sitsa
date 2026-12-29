@@ -1,3 +1,4 @@
+import { protegerSaturacion } from "@/lib/saturacion-http";
 import { NextResponse } from "next/server";
 import { z } from "zod";
 import { requireTenantCotizaciones, requireTenantCotizacionesCosteo } from "@/lib/tenant";
@@ -10,7 +11,7 @@ import { costeoPayloadSchema, mensajeErrorCosteo, prepararCosteo } from "@/lib/t
 
 type Ctx = { params: Promise<{ slug: string }> };
 
-export async function GET(req: Request, ctx: Ctx) {
+async function GET_b10(req: Request, ctx: Ctx) {
   const { slug } = await ctx.params;
   const guard = await requireTenantCotizaciones(slug, "ver");
   if (guard.error) return guard.error;
@@ -75,7 +76,7 @@ const schema = z.object({
   costeo: costeoPayloadSchema.optional(),
 });
 
-export async function POST(req: Request, ctx: Ctx) {
+async function POST_b10(req: Request, ctx: Ctx) {
   const { slug } = await ctx.params;
   const guard = await requireTenantCotizaciones(slug, "crear");
   if (guard.error) return guard.error;
@@ -113,3 +114,6 @@ export async function POST(req: Request, ctx: Ctx) {
     return NextResponse.json({ error: error instanceof Error ? error.message : "No se pudo crear la cotización." }, { status: 400 });
   }
 }
+
+export const GET = protegerSaturacion(GET_b10);
+export const POST = protegerSaturacion(POST_b10);

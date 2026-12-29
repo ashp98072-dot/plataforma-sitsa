@@ -1,3 +1,4 @@
+import { protegerSaturacion } from "@/lib/saturacion-http";
 import { NextResponse } from 'next/server';
 import type { RowDataPacket } from 'mysql2/promise';
 import Decimal from 'decimal.js';
@@ -19,7 +20,7 @@ function clasificar(vencimiento:string|null,corte:string) {
   const dias=Math.max(0,diasEntre(vencimiento,corte));
   return { situacion:dias?'VENCIDA':'VIGENTE',diasVencidos:dias,tramo:dias===0?'NO_VENCIDO':dias<=30?'1-30':dias<=60?'31-60':dias<=90?'61-90':'91+' };
 }
-export async function GET(req:Request,ctx:{params:Promise<{slug:string}>}) {
+async function GET_b10(req:Request,ctx:{params:Promise<{slug:string}>}) {
  const g=await requireTenantCxc((await ctx.params).slug,'cxc_cuentas','ver'); if(g.error)return g.error;
  try {
   const entidadId=ambitoDesdeRequest(req,g.session).entidadId, p=new URL(req.url).searchParams;
@@ -63,3 +64,5 @@ export async function GET(req:Request,ctx:{params:Promise<{slug:string}>}) {
   });
  } catch(e){if(e instanceof AccesoFiscalB1)return NextResponse.json({error:e.message},{status:403,headers});return errorAmbito(e)??NextResponse.json({error:'No se pudo consultar la cartera.'},{status:500,headers});}
 }
+
+export const GET = protegerSaturacion(GET_b10);

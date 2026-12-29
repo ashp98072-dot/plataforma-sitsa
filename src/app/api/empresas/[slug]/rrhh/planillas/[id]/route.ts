@@ -1,3 +1,4 @@
+import { protegerSaturacion } from "@/lib/saturacion-http";
 import { NextResponse } from "next/server";
 import { z } from "zod";
 import { requireTenantRrhh } from "@/lib/tenant";
@@ -16,7 +17,7 @@ import { listarCuotasAplicadasPeriodoDetalle } from "@/lib/rrhh/descuentos";
 
 type Ctx = { params: Promise<{ slug: string; id: string }> };
 
-export async function GET(_req: Request, ctx: Ctx) {
+async function GET_b10(_req: Request, ctx: Ctx) {
   const { slug, id } = await ctx.params;
   const guard = await requireTenantRrhh(slug, "planillas", "ver");
   if (guard.error) return guard.error;
@@ -61,7 +62,7 @@ const patchSchema = z.object({
   motivo: z.string().trim().max(1000).optional(),
 });
 
-export async function POST(req: Request, ctx: Ctx) {
+async function POST_b10(req: Request, ctx: Ctx) {
   const { slug, id } = await ctx.params;
   const guard = await requireTenantRrhh(slug, "planillas", "editar");
   if (guard.error) return guard.error;
@@ -173,3 +174,6 @@ export async function POST(req: Request, ctx: Ctx) {
     return NextResponse.json({ error: msg }, { status: 400 });
   }
 }
+
+export const GET = protegerSaturacion(GET_b10);
+export const POST = protegerSaturacion(POST_b10);

@@ -1,3 +1,4 @@
+import { protegerSaturacion } from "@/lib/saturacion-http";
 import { NextResponse } from "next/server";
 import { z } from "zod";
 import { requireClientesOFacturacion } from "@/lib/clientes/acceso";
@@ -22,13 +23,13 @@ async function resolver(slug: string, id: string, editar: boolean) {
   return { guard, clienteId, resolucion: r } as const;
 }
 
-export async function GET(_req: Request, ctx: Ctx) {
+async function GET_b10(_req: Request, ctx: Ctx) {
   const { slug, id } = await ctx.params; const r = await resolver(slug, id, false); if ("error" in r) return r.error;
   const contactos = await listarContactosCliente(r.guard.empresa.id, r.resolucion.tmsClienteId, { incluirInactivos: true });
   return NextResponse.json({ contactos }, { headers: { "Cache-Control": "private, no-store" } });
 }
 
-export async function POST(req: Request, ctx: Ctx) {
+async function POST_b10(req: Request, ctx: Ctx) {
   const { slug, id } = await ctx.params; const r = await resolver(slug, id, true); if ("error" in r) return r.error;
   const parsed = schema.safeParse(await req.json().catch(() => ({})));
   if (!parsed.success) return NextResponse.json({ error: parsed.error.issues[0]?.message ?? "Datos inválidos." }, { status: 400 });
@@ -40,3 +41,6 @@ export async function POST(req: Request, ctx: Ctx) {
   await registrarAuditoria({ empresaId: r.guard.empresa.id, usuario: r.guard.session.username, accion: "crear_contacto_cliente", modulo: "clientes", detalle: `Contacto #${contacto.id} creado para cliente #${r.clienteId}.` });
   return NextResponse.json({ contacto, mensaje: "Contacto creado." }, { status: 201 });
 }
+
+export const GET = protegerSaturacion(GET_b10);
+export const POST = protegerSaturacion(POST_b10);

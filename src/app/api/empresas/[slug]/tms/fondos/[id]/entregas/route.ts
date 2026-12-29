@@ -1,3 +1,4 @@
+import { protegerSaturacion } from "@/lib/saturacion-http";
 import { NextResponse } from "next/server";
 import { requireTenantEntregas } from "@/lib/tenant";
 import { leerDocumento } from "@/lib/entregas/adaptadores";
@@ -17,7 +18,7 @@ const NO_ENCONTRADA = "Solicitud no encontrada.";
  * usuario de la sesión. Empresa y actor salen SIEMPRE de la sesión; una solicitud de otra empresa responde 404 igual que una
  * inexistente.
  */
-export async function GET(_req: Request, ctx: Ctx) {
+async function GET_b10(_req: Request, ctx: Ctx) {
   try {
     const { slug, id: idRuta } = await ctx.params;
     const guard = await requireTenantEntregas(slug, { aceptaGastosVer: true });
@@ -49,7 +50,7 @@ export async function GET(_req: Request, ctx: Ctx) {
  * y la firma (`firmaImagen` dibujada o `usarFirmaGuardada=true`). Todo lo demás (origen = custodia, permisos por área,
  * `entregas_presencial`, estado del documento, una sola pendiente, idempotencia) lo decide `registrarEntrega`.
  */
-export async function POST(req: Request, ctx: Ctx) {
+async function POST_b10(req: Request, ctx: Ctx) {
   try {
     const { slug, id: idRuta } = await ctx.params;
     const guard = await requireTenantEntregas(slug);
@@ -82,3 +83,6 @@ export async function POST(req: Request, ctx: Ctx) {
     return respuestaFalloOperacion(error, "POST tms/fondos/[id]/entregas");
   }
 }
+
+export const GET = protegerSaturacion(GET_b10);
+export const POST = protegerSaturacion(POST_b10);

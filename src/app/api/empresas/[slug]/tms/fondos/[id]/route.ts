@@ -1,3 +1,4 @@
+import { protegerSaturacion } from "@/lib/saturacion-http";
 import { NextResponse } from "next/server";
 import { z } from "zod";
 import { requireTenantGastos, requireTenantGastosAutorizar } from "@/lib/tenant";
@@ -13,7 +14,7 @@ import { leerBytesFirmaGuardada } from "@/lib/firmas/usuario-firmas";
 
 type Ctx = { params: Promise<{ slug: string; id: string }> };
 
-export async function GET(_req: Request, ctx: Ctx) {
+async function GET_b10(_req: Request, ctx: Ctx) {
   const { slug, id } = await ctx.params;
   const guard = await requireTenantGastos(slug, "ver");
   if (guard.error) return guard.error;
@@ -68,7 +69,7 @@ const schema = z.object({
  * la solicitud está Pendiente (actualizarSolicitudFondo valida el
  * estado; aquí solo se enruta).
  */
-export async function PATCH(req: Request, ctx: Ctx) {
+async function PATCH_b10(req: Request, ctx: Ctx) {
   const { slug, id } = await ctx.params;
   const body = await req.json().catch(() => ({}));
   const parsed = schema.safeParse(body);
@@ -130,3 +131,6 @@ export async function PATCH(req: Request, ctx: Ctx) {
     return respuestaFalloOperacion(error, "PATCH tms/fondos/[id]");
   }
 }
+
+export const GET = protegerSaturacion(GET_b10);
+export const PATCH = protegerSaturacion(PATCH_b10);

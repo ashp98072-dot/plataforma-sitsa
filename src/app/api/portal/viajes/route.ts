@@ -1,3 +1,4 @@
+import { protegerSaturacion } from "@/lib/saturacion-http";
 import { NextResponse } from "next/server";
 import { z } from "zod";
 import type { RowDataPacket } from "mysql2";
@@ -63,7 +64,7 @@ const contratiempoSchema = z.object({
   motivo: z.string().trim().min(10).max(500),
 });
 
-export async function POST(req: Request) {
+async function POST_b10(req: Request) {
   const session = await getColaboradorSession();
   if (!session) {
     return NextResponse.json({ error: "No autenticado." }, { status: 401 });
@@ -537,3 +538,5 @@ export async function POST(req: Request) {
 
   return NextResponse.json({ error: "Acción inválida." }, { status: 400 });
 }
+
+export const POST = protegerSaturacion(POST_b10);

@@ -1,3 +1,4 @@
+import { protegerSaturacion } from "@/lib/saturacion-http";
 import { createReadStream, existsSync, statSync } from "fs";
 import { NextResponse } from "next/server";
 import { Readable } from "stream";
@@ -7,7 +8,7 @@ import { absPathFromRelative, contentTypeFor } from "@/lib/uploads";
 
 type Ctx = { params: Promise<{ slug: string; evId: string }> };
 
-export async function GET(_req: Request, ctx: Ctx) {
+async function GET_b10(_req: Request, ctx: Ctx) {
   const { slug, evId: raw } = await ctx.params;
   const guard = await requireTenantRrhhAny(
     slug,
@@ -49,7 +50,7 @@ export async function GET(_req: Request, ctx: Ctx) {
   }
 }
 
-export async function DELETE(_req: Request, ctx: Ctx) {
+async function DELETE_b10(_req: Request, ctx: Ctx) {
   const { slug, evId: raw } = await ctx.params;
   let guard = await requireTenantRrhhAny(
     slug,
@@ -81,3 +82,6 @@ export async function DELETE(_req: Request, ctx: Ctx) {
     return NextResponse.json({ error: "No se pudo eliminar." }, { status: 500 });
   }
 }
+
+export const GET = protegerSaturacion(GET_b10);
+export const DELETE = protegerSaturacion(DELETE_b10);

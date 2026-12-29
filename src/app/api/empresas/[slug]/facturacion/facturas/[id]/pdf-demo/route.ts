@@ -1,3 +1,4 @@
+import { protegerSaturacion } from "@/lib/saturacion-http";
 import { NextResponse } from "next/server";
 import { requireTenantFacturacion } from "@/lib/tenant";
 import { generarPdfFacturaDemo } from "@/lib/facturacion/factura-demo-pdf";
@@ -12,7 +13,7 @@ type Ctx = { params: Promise<{ slug: string; id: string }> };
  * ese empresa_id: la de otra empresa responde 404. Disponible para Borrador y Emitida; una Anulada o una anterior al
  * desglose por línea responde 409 con el motivo. Ver src/lib/facturacion/factura-demo-pdf.ts.
  */
-export async function GET(_req: Request, ctx: Ctx) {
+async function GET_b10(_req: Request, ctx: Ctx) {
   const { slug, id } = await ctx.params;
   const guard = await requireTenantFacturacion(slug, "ver");
   if (guard.error) return guard.error;
@@ -42,3 +43,5 @@ export async function GET(_req: Request, ctx: Ctx) {
     return NextResponse.json({ error: "No se pudo generar el documento." }, { status: 503 });
   }
 }
+
+export const GET = protegerSaturacion(GET_b10);

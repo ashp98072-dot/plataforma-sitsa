@@ -1,3 +1,4 @@
+import { protegerSaturacion } from "@/lib/saturacion-http";
 import { NextResponse } from "next/server";
 import { z } from "zod";
 import { requireTenantRrhh } from "@/lib/tenant";
@@ -5,7 +6,7 @@ import { listarMovimientos, obtenerArticulo, registrarMovimiento } from "@/lib/r
 
 type Ctx = { params: Promise<{ slug: string; id: string }> };
 
-export async function GET(_req: Request, ctx: Ctx) {
+async function GET_b10(_req: Request, ctx: Ctx) {
   const { slug, id } = await ctx.params;
   const guard = await requireTenantRrhh(slug, "inventario", "ver");
   if (guard.error) return guard.error;
@@ -27,7 +28,7 @@ const schema = z.object({
   motivo: z.string().max(300).optional().nullable(),
 });
 
-export async function POST(req: Request, ctx: Ctx) {
+async function POST_b10(req: Request, ctx: Ctx) {
   const { slug, id } = await ctx.params;
   // Registrar un movimiento cambia el stock de un artículo existente — se
   // gatea con "editar", mismo criterio que cualquier otra modificación de
@@ -61,3 +62,6 @@ export async function POST(req: Request, ctx: Ctx) {
     movimientos,
   });
 }
+
+export const GET = protegerSaturacion(GET_b10);
+export const POST = protegerSaturacion(POST_b10);

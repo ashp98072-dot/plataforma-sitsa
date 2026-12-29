@@ -1,3 +1,4 @@
+import { protegerSaturacion } from "@/lib/saturacion-http";
 import { NextResponse } from "next/server";
 import { registrarAccesoRespuesta } from "@/lib/contabilidad/acceso-log";
 import { requireTenantFacturacion } from "@/lib/tenant";
@@ -14,7 +15,7 @@ type Ctx = { params: Promise<{ slug: string }> };
  * Permiso: `facturacion:ver` (el mismo de las facturas); la empresa sale de la sesión, nunca de la query string.
  * Fuente única: fact_facturas + fact_pagos (+ confirmaciones como atributo). `cont_cxc` no participa.
  */
-export async function GET(req: Request, ctx: Ctx) {
+async function GET_b10(req: Request, ctx: Ctx) {
   const { slug } = await ctx.params;
   const guard = await requireTenantFacturacion(slug, "ver");
   if (guard.error) return guard.error;
@@ -34,3 +35,5 @@ export async function GET(req: Request, ctx: Ctx) {
     return NextResponse.json({ error: "No se pudo consultar la cartera." }, { status: 503 });
   }
 }
+
+export const GET = protegerSaturacion(GET_b10);

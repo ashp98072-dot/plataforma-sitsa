@@ -84,6 +84,46 @@ d("A03: monedas de empresa con vigencia", () => {
     expect(await listarMonedas(1, CB)).toEqual([]);                 // otra entidad: su propio catálogo, sin heredar
   });
 
+  it("B10: id y creado_en también son inmutables; el usuario de auditoría es el de la sesión; reintento de la misma versión no duplica; fechas inválidas", async () => {
+    const v = await definirMonedaEmpresa(1, 91, CA, { codigo: "CAD", nombre: "Dólar canadiense", vigenteDesde: "2026-03-01" });
+    await expect(b.pool.query("UPDATE cont_monedas_empresa SET id=id+1000 WHERE id=?", [v.id])).rejects.toThrow(/inmutable/i);
+    await expect(b.pool.query("UPDATE cont_monedas_empresa SET creado_en='2000-01-01 00:00:00' WHERE id=?", [v.id])).rejects.toThrow(/inmutable/i);
+    await expect(b.pool.query("UPDATE cont_monedas_empresa SET creado_por=1 WHERE id=?", [v.id])).rejects.toThrow(/inmutable/i);
+    await expect(b.pool.query("UPDATE cont_monedas_empresa SET vigente_hasta='2026-02-01' WHERE id=?", [v.id])).rejects.toThrow(/inmutable|ck_moneda_emp_vig/i);   // hasta < desde: CHECK/trigger
+    await rechaza(definirMonedaEmpresa(1, 92, CA, { codigo: "CAD", nombre: "x", vigenteDesde: "2027-01-01" }), /AUDITORIA_INCONSISTENTE/);          // usuario ≠ sesión
+    await rechaza(definirMonedaEmpresa(1, 91, CA, { codigo: "CAD", nombre: "Dólar canadiense", vigenteDesde: "2026-03-01" }), /SOLAPADA/);        // reintento idéntico
+    expect((await q("SELECT COUNT(*) n FROM cont_monedas_empresa WHERE codigo='CAD'"))[0].n).toBe(1);
+    for (const f of ["2026-13-01", "2026-02-30", "", "01/03/2026", null, 20260301]) await rechaza(definirMonedaEmpresa(1, 91, CA, { codigo: "CAD", nombre: "x", vigenteDesde: f }), /FECHA_INVALIDA/);
+    await rechaza(definirMonedaEmpresa(1, 91, CA, { codigo: "CAD", nombre: "x", vigenteDesde: "2028-01-01", vigenteHasta: "2027-01-01" }), /VIGENCIA_INVALIDA/);
+    expect((await historialMonedasEmpresa(1, CA)).filter(h => h.referencia === "CAD").every(h => h.usuarioId === 91)).toBe(true);
+  });
+
+  it("B10: concurrencia — 16 altas simultáneas con vigencias que se solapan dejan EXACTAMENTE una; monedas distintas y vigencias disjuntas conviven", async () => {
+    const solapadas = await Promise.allSettled(Array.from({ length: 16 }, (_, i) => definirMonedaEmpresa(1, 91, CA, { codigo: "JPY", nombre: `Yen ${i}`, decimales: 0, vigenteDesde: `2026-0${(i % 4) + 1}-01`, vigenteHasta: "2026-12-31" })));
+    expect(solapadas.filter(r => r.status === "fulfilled").length).toBe(1);
+    for (const r of solapadas) if (r.status === "rejected") expect(String((r.reason as { codigo?: string }).codigo ?? r.reason)).toMatch(/SOLAPADA|VIGENCIA/);
+    expect((await q("SELECT COUNT(*) n FROM cont_monedas_empresa WHERE codigo='JPY'"))[0].n).toBe(1);
+    const distintas = await Promise.allSettled(["AUD", "CHF", "MXN", "BRL", "CLP", "COP"].map(c => definirMonedaEmpresa(1, 91, CA, { codigo: c, nombre: c, vigenteDesde: "2026-01-01" })));
+    expect(distintas.every(r => r.status === "fulfilled")).toBe(true);
+    // la MISMA moneda con versiones disjuntas creadas a la vez: todas caben si no se solapan
+    const disjuntas = await Promise.allSettled([["2026-01-01", "2026-03-31"], ["2026-04-01", "2026-06-30"], ["2026-07-01", "2026-09-30"], ["2026-10-01", "2026-12-31"]].map(([d, h]) => definirMonedaEmpresa(1, 91, CA, { codigo: "PEN", nombre: "Sol", vigenteDesde: d, vigenteHasta: h })));
+    expect(disjuntas.every(r => r.status === "fulfilled")).toBe(true);
+    const pen = await listarMonedasEmpresa(1, CA, { todas: true });
+    const v = pen.filter(x => x.codigo === "PEN").map(x => [x.vigenteDesde, x.vigenteHasta]); expect(v.length).toBe(4);
+    for (let i = 1; i < v.length; i++) expect(String(v[i][0]) > String(v[i - 1][1])).toBe(true);
+    // aperturas simultáneas de nuevas versiones abiertas de la misma moneda: una sola gana, la anterior se cierra una sola vez
+    await definirMonedaEmpresa(1, 91, CA, { codigo: "NIO", nombre: "Córdoba", vigenteDesde: "2026-01-01" });
+    const abiertas = await Promise.allSettled(Array.from({ length: 8 }, (_, i) => definirMonedaEmpresa(1, 91, CA, { codigo: "NIO", nombre: `Córdoba ${i}`, vigenteDesde: `2026-0${i + 2}-01` })));
+    expect(abiertas.filter(r => r.status === "fulfilled").length).toBeGreaterThanOrEqual(1);
+    const nio = (await listarMonedasEmpresa(1, CA, { todas: true })).filter(x => x.codigo === "NIO");
+    expect(nio.filter(x => x.vigenteHasta === null).length).toBe(1);                                  // una sola versión abierta
+    for (let i = 1; i < nio.length; i++) expect(String(nio[i - 1].vigenteHasta) < String(nio[i].vigenteDesde)).toBe(true);   // sin solapes
+    // lecturas concurrentes con sesiones distintas: el mismo resultado; otra empresa, nada
+    const lect = await Promise.all(Array.from({ length: 10 }, () => listarMonedasEmpresa(1, CA, { fecha: "2026-06-30" })));
+    expect(new Set(lect.map(x => JSON.stringify(x))).size).toBe(1);
+    expect((await listarMonedasEmpresa(2, CO, { fecha: "2026-06-30" })).some(x => ["JPY", "NIO", "PEN"].includes(x.codigo))).toBe(false);
+  });
+
   it("ACTUALIZACIÓN: sobre una base con el esquema anterior y datos, la migración es idempotente y no altera ni una fila existente", async () => {
     const nombre = `cons_${randomBytes(8).toString("hex")}`;
     const admin = await mysql.createConnection({ ...conf(), user: "root", password: "", multipleStatements: true });

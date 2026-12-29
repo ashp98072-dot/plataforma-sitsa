@@ -1,3 +1,4 @@
+import { protegerSaturacion } from "@/lib/saturacion-http";
 import { NextResponse } from "next/server";
 import { requireTenantMultas } from "@/lib/tenant";
 import { actualizarMulta, obtenerMulta } from "@/lib/multas/backend";
@@ -6,7 +7,7 @@ import { idSchema } from "@/lib/multas/reglas";
 
 type Ctx = { params: Promise<{ slug: string; id: string }> };
 /** MULTAS-3.2 (sección 29): detalle enriquecido con descuentoRrhh — ver enriquecerConDescuentoRrhh en backend.ts. */
-export async function GET(_req: Request, ctx: Ctx) {
+async function GET_b10(_req: Request, ctx: Ctx) {
   try {
     const { slug, id } = await ctx.params;
     const guard = await requireTenantMultas(slug, "ver");
@@ -14,7 +15,7 @@ export async function GET(_req: Request, ctx: Ctx) {
     return NextResponse.json({ multa: await obtenerMulta(guard.empresa.id, idSchema.parse(id)) }, { headers: { "Cache-Control": "no-store" } });
   } catch (error) { return errorMultas(error); }
 }
-export async function PATCH(req: Request, ctx: Ctx) {
+async function PATCH_b10(req: Request, ctx: Ctx) {
   try {
     const { slug, id } = await ctx.params;
     const guard = await requireTenantMultas(slug, "editar");
@@ -23,3 +24,6 @@ export async function PATCH(req: Request, ctx: Ctx) {
       usuario: guard.session.username }, idSchema.parse(id), await req.json()));
   } catch (error) { return errorMultas(error); }
 }
+
+export const GET = protegerSaturacion(GET_b10);
+export const PATCH = protegerSaturacion(PATCH_b10);

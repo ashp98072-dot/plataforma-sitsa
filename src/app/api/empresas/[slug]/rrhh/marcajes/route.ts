@@ -1,3 +1,4 @@
+import { protegerSaturacion } from "@/lib/saturacion-http";
 import { NextResponse } from "next/server";
 import { z } from "zod";
 import type { RowDataPacket } from "mysql2";
@@ -17,7 +18,7 @@ import { borrarUpload, contentTypeFor, guardarUpload } from "@/lib/uploads";
 
 type Ctx = { params: Promise<{ slug: string }> };
 
-export async function GET(req: Request, ctx: Ctx) {
+async function GET_b10(req: Request, ctx: Ctx) {
   const { slug } = await ctx.params;
   const guard = await requireTenantRrhh(slug, "marcajes", "ver");
   if (guard.error) return guard.error;
@@ -85,7 +86,7 @@ const manualSchema = z.object({
   tipo: z.enum(["entrada", "salida"]).optional(),
 });
 
-export async function POST(req: Request, ctx: Ctx) {
+async function POST_b10(req: Request, ctx: Ctx) {
   const { slug } = await ctx.params;
   const guard = await requireTenantRrhh(slug, "marcajes", "crear");
   if (guard.error) return guard.error;
@@ -257,3 +258,6 @@ export async function POST(req: Request, ctx: Ctx) {
     nombre: r.nombre,
   });
 }
+
+export const GET = protegerSaturacion(GET_b10);
+export const POST = protegerSaturacion(POST_b10);

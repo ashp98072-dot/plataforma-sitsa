@@ -1,3 +1,4 @@
+import { protegerSaturacion } from "@/lib/saturacion-http";
 import { NextResponse } from "next/server";
 import { z } from "zod";
 import { requireTenantProgramacionOTms, requireTenantViajesCargosAdicionales } from "@/lib/tenant";
@@ -10,7 +11,7 @@ type Ctx = { params: Promise<{ slug: string; id: string }> };
  * LIQUIDACIÓN DE VIAJES, FASE 4 — cargos adicionales FACTURABLES de un viaje. Lectura: misma visibilidad que el listado de
  * viajes (programacion:ver o tms:ver). La empresa sale de la sesión; un viaje de otra empresa es 404.
  */
-export async function GET(_req: Request, ctx: Ctx) {
+async function GET_b10(_req: Request, ctx: Ctx) {
   const { slug, id } = await ctx.params;
   const guard = await requireTenantProgramacionOTms(slug, "ver");
   if (guard.error) return guard.error;
@@ -41,7 +42,7 @@ const crearSchema = z
  * Crea un cargo. Permiso EXPLÍCITO `viajes_cargos_adicionales:editar`. No define IVA, no crea líneas de factura/FEL y no toca el
  * cierre. Idempotente por `claveEnvio`. 409 si el viaje está liquidado (reabrir la liquidación primero) o cancelado.
  */
-export async function POST(req: Request, ctx: Ctx) {
+async function POST_b10(req: Request, ctx: Ctx) {
   const { slug, id } = await ctx.params;
   const guard = await requireTenantViajesCargosAdicionales(slug, "editar");
   if (guard.error) return guard.error;
@@ -65,3 +66,6 @@ export async function POST(req: Request, ctx: Ctx) {
     return NextResponse.json(f.cuerpo, { status: f.status });
   }
 }
+
+export const GET = protegerSaturacion(GET_b10);
+export const POST = protegerSaturacion(POST_b10);

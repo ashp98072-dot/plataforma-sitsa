@@ -1,4 +1,8 @@
+import { protegerSaturacion } from "@/lib/saturacion-http";
 import { listarNumerosHttp, numerarHttp } from "@/lib/tesoreria/http";
 type Ctx = { params: Promise<{ slug: string; id: string }> };
-export async function GET(req: Request, ctx: Ctx) { const p = await ctx.params; return listarNumerosHttp(req, p.slug, p.id); }
-export async function POST(req: Request, ctx: Ctx) { const p = await ctx.params; return numerarHttp(req, p.slug, p.id); }
+async function GET_b10(req: Request, ctx: Ctx) { const p = await ctx.params; return listarNumerosHttp(req, p.slug, p.id); }
+async function POST_b10(req: Request, ctx: Ctx) { const p = await ctx.params; return numerarHttp(req, p.slug, p.id); }
+
+export const GET = protegerSaturacion(GET_b10);
+export const POST = protegerSaturacion(POST_b10);

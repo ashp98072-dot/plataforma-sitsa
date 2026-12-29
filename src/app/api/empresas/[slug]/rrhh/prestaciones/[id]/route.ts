@@ -1,3 +1,4 @@
+import { protegerSaturacion } from "@/lib/saturacion-http";
 import { NextResponse } from "next/server";
 import { z } from "zod";
 import type { ResultSetHeader, RowDataPacket } from "mysql2";
@@ -53,7 +54,7 @@ async function explicarBloqueo(empresaId: number, id: number) {
   return "No se pudo actualizar la prestación con los datos indicados.";
 }
 
-export async function PATCH(req: Request, ctx: Ctx) {
+async function PATCH_b10(req: Request, ctx: Ctx) {
   const { slug, id: idRaw } = await ctx.params;
   const guard = await requireTenantRrhh(slug, "prestaciones", "editar");
   if (guard.error) return guard.error;
@@ -151,7 +152,7 @@ export async function PATCH(req: Request, ctx: Ctx) {
   }
 }
 
-export async function DELETE(req: Request, ctx: Ctx) {
+async function DELETE_b10(req: Request, ctx: Ctx) {
   const { slug, id: idRaw } = await ctx.params;
   const guard = await requireTenantRrhh(slug, "prestaciones", "eliminar");
   if (guard.error) return guard.error;
@@ -217,3 +218,6 @@ export async function DELETE(req: Request, ctx: Ctx) {
     conn.release();
   }
 }
+
+export const PATCH = protegerSaturacion(PATCH_b10);
+export const DELETE = protegerSaturacion(DELETE_b10);

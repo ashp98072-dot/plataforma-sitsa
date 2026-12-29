@@ -1,3 +1,4 @@
+import { protegerSaturacion } from "@/lib/saturacion-http";
 import { NextResponse } from "next/server";
 import { z } from "zod";
 import { requireTenantProgramacion } from "@/lib/tenant";
@@ -9,7 +10,7 @@ const schema = z.object({ solicitudId: z.number().int().positive(), resolucion: 
  * PRICESMART API-27 (laboratorio) — Operaciones RESUELVE la cancelación pedida por PriceSmart. Solo deja constancia (quién, cuándo, nota, auditoría): NO cancela solicitudes, planes ni viajes.
  * `EXECUTED` solo se acepta si el TMS ya refleja la cancelación; `NOT_EXECUTED` exige nota. Mismo permiso que el resto de la bandeja (Programación, editar); la empresa sale de la sesión.
  */
-export async function POST(req: Request, ctx: { params: Promise<{ slug: string }> }) {
+async function POST_b10(req: Request, ctx: { params: Promise<{ slug: string }> }) {
   const { slug } = await ctx.params;
   const guard = await requireTenantProgramacion(slug, "editar");
   if (guard.error) return guard.error;
@@ -25,3 +26,5 @@ export async function POST(req: Request, ctx: { params: Promise<{ slug: string }
     default: return NextResponse.json({ mensaje: "Cancelación resuelta." });
   }
 }
+
+export const POST = protegerSaturacion(POST_b10);

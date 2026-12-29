@@ -1,3 +1,4 @@
+import { protegerSaturacion } from "@/lib/saturacion-http";
 import { NextResponse } from "next/server";
 import { z } from "zod";
 import { requireTenantCotizaciones, requireTenantCotizacionesCosteo } from "@/lib/tenant";
@@ -13,7 +14,7 @@ const schema = z.object({ costeoId: z.number().int().min(1).max(2147483647) }).s
  * No crea, modifica ni recalcula versiones. Exige editar la cotización Y el costeo interno (los mismos permisos que ya exige guardar un costeo);
  * la empresa y la cotización salen de la sesión/ruta y `costeoId` se revalida contra ambas dentro de la transacción.
  */
-export async function POST(req: Request, ctx: Ctx) {
+async function POST_b10(req: Request, ctx: Ctx) {
   const { slug, id } = await ctx.params;
   const guard = await requireTenantCotizaciones(slug, "editar");
   if (guard.error) return guard.error;
@@ -33,3 +34,5 @@ export async function POST(req: Request, ctx: Ctx) {
     return NextResponse.json({ error: "No se pudo seleccionar el costeo." }, { status: 500, headers: NO_STORE });
   }
 }
+
+export const POST = protegerSaturacion(POST_b10);

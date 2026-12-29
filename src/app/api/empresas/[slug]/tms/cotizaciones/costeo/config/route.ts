@@ -1,3 +1,4 @@
+import { protegerSaturacion } from "@/lib/saturacion-http";
 import { NextResponse } from "next/server";
 import { requireTenantCotizacionesCosteo } from "@/lib/tenant";
 import { ErrorCosteoConfig, listarPerfilesCosteo, obtenerParametrosCosteoVigentes } from "@/lib/tms/cotizacion-costeo-db";
@@ -12,7 +13,7 @@ const hoyGuatemala = () => new Intl.DateTimeFormat("en-CA", { timeZone: "America
  * viáticos, margen): guard exclusivo cotizaciones_costeo:ver, nunca
  * requireTenantCotizaciones. Sin permiso => 403 y la UI oculta la sección.
  */
-export async function GET(req: Request, ctx: Ctx) {
+async function GET_b10(req: Request, ctx: Ctx) {
   const { slug } = await ctx.params;
   const guard = await requireTenantCotizacionesCosteo(slug, "ver");
   if (guard.error) {
@@ -35,3 +36,5 @@ export async function GET(req: Request, ctx: Ctx) {
     return NextResponse.json({ error: "No se pudo cargar la configuración del costeo." }, { status: 500, headers: NO_STORE });
   }
 }
+
+export const GET = protegerSaturacion(GET_b10);

@@ -1,3 +1,4 @@
+import { protegerSaturacion } from "@/lib/saturacion-http";
 import { NextResponse } from "next/server";
 import { z } from "zod";
 import { requireTenantModulo } from "@/lib/tenant";
@@ -20,7 +21,7 @@ const schema = z.object({
  * ese endpoint no existe todavía (fase VIAT-1, operativa, sin relación con
  * Planillas/nómina).
  */
-export async function PATCH(req: Request, ctx: Ctx) {
+async function PATCH_b10(req: Request, ctx: Ctx) {
   const { slug, id } = await ctx.params;
   const guard = await requireTenantModulo(slug, "tms", true);
   if (guard.error) return guard.error;
@@ -51,3 +52,5 @@ export async function PATCH(req: Request, ctx: Ctx) {
   const { advertenciaFondos } = await sincronizarFondosTrasViatico(guard.empresa.id, viaticoId, { usuarioId: s.id, nombre: s.nombre || s.username, username: s.username });
   return NextResponse.json({ mensaje: "Viático actualizado.", ...(advertenciaFondos ? { advertenciaFondos } : {}) });
 }
+
+export const PATCH = protegerSaturacion(PATCH_b10);

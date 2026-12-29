@@ -1,4 +1,4 @@
--- NOVALVION B09 / A03 — Catálogo de monedas POR EMPRESA con VIGENCIA temporal. SOLO LABORATORIO (bases desechables); NO aplicar a bases reales sin preflight y autorización explícita.
+-- NOVALVION B09 / A03 (B10: inmutabilidad también de id y creado_en) — Catálogo de monedas POR EMPRESA con VIGENCIA temporal. SOLO LABORATORIO (bases desechables); NO aplicar a bases reales sin preflight y autorización explícita.
 -- Complementa (NO reemplaza) el catálogo por entidad `cont_monedas` y su configuración funcional/operativa: la configuración individual por entidad queda intacta.
 -- No convierte, no infiere monedas ni tasas, no toca movimientos históricos (cont_asientos, cont_cxc, cont_cxp, cont_tipos_cambio, cont_conversiones).
 -- IDEMPOTENTE: CREATE TABLE IF NOT EXISTS + DROP/CREATE TRIGGER. Aislamiento por empresa; la autorización fiscal B1 la exige el escritor (monedas-empresa.ts).
@@ -25,7 +25,7 @@ END;
 DROP TRIGGER IF EXISTS trg_mon_emp_upd;
 CREATE TRIGGER trg_mon_emp_upd BEFORE UPDATE ON cont_monedas_empresa FOR EACH ROW
 BEGIN
-  IF NOT (NEW.empresa_id <=> OLD.empresa_id AND NEW.codigo <=> OLD.codigo AND NEW.nombre <=> OLD.nombre AND NEW.decimales <=> OLD.decimales
+  IF NOT (NEW.id <=> OLD.id AND NEW.creado_en <=> OLD.creado_en AND NEW.empresa_id <=> OLD.empresa_id AND NEW.codigo <=> OLD.codigo AND NEW.nombre <=> OLD.nombre AND NEW.decimales <=> OLD.decimales
           AND NEW.vigente_desde <=> OLD.vigente_desde AND NEW.creado_por <=> OLD.creado_por AND OLD.vigente_hasta IS NULL AND NEW.vigente_hasta IS NOT NULL)
   THEN SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'Solo se puede cerrar la vigencia (una vez); la versión es inmutable'; END IF;
 END;

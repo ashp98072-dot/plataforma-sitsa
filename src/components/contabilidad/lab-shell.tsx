@@ -1,4 +1,5 @@
 "use client";
+import { fetchConReintento } from "@/lib/fetch-reintento";
 import { useEffect, useState, type ReactNode } from "react";
 import { libroUnicoActivo } from "@/lib/contabilidad/seleccion-libro";
 import { CLASE_CAMPO, leer, type Entidad } from "./tesoreria-comun";
@@ -33,4 +34,5 @@ export function LabShell({ slug, titulo, descripcion, tabs, grupos, children }: 
   </div>;
 }
 /** Petición JSON con manejo uniforme: devuelve los datos o lanza Error con el mensaje del servidor. */
-export const api = (url: string, init?: { method?: string; body?: unknown }) => fetch(url, { cache: "no-store", method: init?.method ?? "GET", headers: init?.body === undefined ? undefined : { "Content-Type": "application/json" }, body: init?.body === undefined ? undefined : JSON.stringify(init.body) }).then(leer);
+/** B10: ante un 503 de saturación reintenta (máx. 3, espera progresiva) SOLO lecturas y escrituras con clave de idempotencia; el resto muestra el mensaje claro del servidor. */
+export const api = (url: string, init?: { method?: string; body?: unknown }) => fetchConReintento(url, { cache: "no-store", method: init?.method ?? "GET", headers: init?.body === undefined ? undefined : { "Content-Type": "application/json" }, body: init?.body === undefined ? undefined : JSON.stringify(init.body) }).then(r => leer(r.respuesta));

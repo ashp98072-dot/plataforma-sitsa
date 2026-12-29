@@ -1,3 +1,4 @@
+import { protegerSaturacion } from "@/lib/saturacion-http";
 import { NextResponse } from "next/server";
 import { requireTenantModulo } from "@/lib/tenant";
 import { crearRegistro, errorRegistro } from "@/lib/contabilidad/registros";
@@ -6,7 +7,7 @@ import { ambitoDesdeRequest, consultarLibro, errorAmbito } from "@/lib/contabili
 
 type Ctx = { params: Promise<{ slug: string }> };
 
-export async function GET(req: Request, ctx: Ctx) {
+async function GET_b10(req: Request, ctx: Ctx) {
   const { slug } = await ctx.params;
   const guard = await requireTenantModulo(slug, "contabilidad");
   if (guard.error) return guard.error;
@@ -18,7 +19,7 @@ export async function GET(req: Request, ctx: Ctx) {
   }
 }
 
-export async function POST(req: Request, ctx: Ctx) {
+async function POST_b10(req: Request, ctx: Ctx) {
   const { slug } = await ctx.params;
   const guard = await requireTenantModulo(slug, "contabilidad", true);
   if (guard.error) return guard.error;
@@ -28,3 +29,6 @@ export async function POST(req: Request, ctx: Ctx) {
     return NextResponse.json({ id, mensaje: "CxP registrada." });
   } catch (error) { return errorRegistro(error); }
 }
+
+export const GET = protegerSaturacion(GET_b10);
+export const POST = protegerSaturacion(POST_b10);

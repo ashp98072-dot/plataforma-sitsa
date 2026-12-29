@@ -1,3 +1,4 @@
+import { protegerSaturacion } from "@/lib/saturacion-http";
 import { NextResponse } from "next/server";
 import { getColaboradorSession } from "@/lib/rrhh/colaborador-session";
 import { obtenerSolicitud } from "@/lib/rrhh/solicitudes-vacaciones";
@@ -8,7 +9,7 @@ import { boletaVacacionesPdf } from "@/lib/rrhh/export-files";
 
 type Ctx = { params: Promise<{ id: string }> };
 
-export async function GET(_req: Request, ctx: Ctx) {
+async function GET_b10(_req: Request, ctx: Ctx) {
   const session = await getColaboradorSession();
   if (!session) {
     return NextResponse.json({ error: "No autenticado." }, { status: 401 });
@@ -88,3 +89,5 @@ export async function GET(_req: Request, ctx: Ctx) {
     },
   });
 }
+
+export const GET = protegerSaturacion(GET_b10);

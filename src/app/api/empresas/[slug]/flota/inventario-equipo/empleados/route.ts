@@ -1,3 +1,4 @@
+import { protegerSaturacion } from "@/lib/saturacion-http";
 import { NextResponse } from "next/server";
 import type { RowDataPacket } from "mysql2";
 import { query, type SqlParams } from "@/lib/db";
@@ -6,7 +7,7 @@ import { requireTenantFlota } from "@/lib/tenant";
 type Ctx = { params: Promise<{ slug: string }> };
 
 /** Empleados RRHH activos para asignar herramientas propias. */
-export async function GET(req: Request, ctx: Ctx) {
+async function GET_b10(req: Request, ctx: Ctx) {
   const { slug } = await ctx.params;
   const guard = await requireTenantFlota(slug, "flota_inventario", "ver");
   if (guard.error) return guard.error;
@@ -42,3 +43,5 @@ export async function GET(req: Request, ctx: Ctx) {
     return NextResponse.json({ empleados: [] });
   }
 }
+
+export const GET = protegerSaturacion(GET_b10);

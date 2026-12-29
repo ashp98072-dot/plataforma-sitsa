@@ -1,3 +1,4 @@
+import { protegerSaturacion } from "@/lib/saturacion-http";
 import { NextResponse } from "next/server";
 import { z } from "zod";
 import type { RowDataPacket } from "mysql2";
@@ -12,7 +13,7 @@ type Ctx = { params: Promise<{ slug: string }> };
  * Obtiene o crea una incidencia del día para poder adjuntar evidencias
  * (faltas, retrasos, permisos, etc.).
  */
-export async function POST(req: Request, ctx: Ctx) {
+async function POST_b10(req: Request, ctx: Ctx) {
   const { slug } = await ctx.params;
   let guard = await requireTenantRrhh(slug, "incidencias", "crear");
   if (guard.error) {
@@ -79,3 +80,5 @@ export async function POST(req: Request, ctx: Ctx) {
     );
   } finally { conn.release(); }
 }
+
+export const POST = protegerSaturacion(POST_b10);

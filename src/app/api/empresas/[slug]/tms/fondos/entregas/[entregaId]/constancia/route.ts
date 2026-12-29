@@ -1,3 +1,4 @@
+import { protegerSaturacion } from "@/lib/saturacion-http";
 import { NextResponse } from "next/server";
 import { requireTenantEntregas } from "@/lib/tenant";
 import { cargarEntregaDeModulo, idDeRuta, respuestaFalloOperacion, respuestaNoEncontrada } from "@/lib/entregas/http";
@@ -13,7 +14,7 @@ type Ctx = { params: Promise<{ slug: string; entregaId: string }> };
  * Empresa y usuario salen de la sesión; una entrega ajena, inexistente o de otro módulo responde el mismo 404. Mismo nivel de
  * lectura que el historial (permisos de entrega o «ver Solicitudes de fondo»).
  */
-export async function GET(_req: Request, ctx: Ctx) {
+async function GET_b10(_req: Request, ctx: Ctx) {
   try {
     const { slug, entregaId: idRuta } = await ctx.params;
     const guard = await requireTenantEntregas(slug, { aceptaGastosVer: true });
@@ -34,3 +35,5 @@ export async function GET(_req: Request, ctx: Ctx) {
     return respuestaFalloOperacion(error, "GET tms/fondos/entregas/[entregaId]/constancia");
   }
 }
+
+export const GET = protegerSaturacion(GET_b10);

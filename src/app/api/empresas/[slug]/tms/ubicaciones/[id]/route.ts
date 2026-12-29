@@ -1,3 +1,4 @@
+import { protegerSaturacion } from "@/lib/saturacion-http";
 import { NextResponse } from "next/server";
 import { z } from "zod";
 import { requireTenantModulo } from "@/lib/tenant";
@@ -20,7 +21,7 @@ const schema = z.object({
  * cliente y/o la activa/desactiva. Nunca la elimina (histórico
  * preservado); "dejar de usarse" es activo=false.
  */
-export async function PATCH(req: Request, ctx: Ctx) {
+async function PATCH_b10(req: Request, ctx: Ctx) {
   const { slug, id } = await ctx.params;
   const guard = await requireTenantModulo(slug, "tms", true);
   if (guard.error) return guard.error;
@@ -49,3 +50,5 @@ export async function PATCH(req: Request, ctx: Ctx) {
     );
   }
 }
+
+export const PATCH = protegerSaturacion(PATCH_b10);

@@ -1,3 +1,4 @@
+import { protegerSaturacion } from "@/lib/saturacion-http";
 import { NextResponse } from "next/server";
 import { z } from "zod";
 import {
@@ -32,7 +33,7 @@ const permisoSchema = z.object({
   puedeEliminar: z.boolean(),
 });
 
-export async function GET() {
+async function GET_b10() {
   const guard = await requireAdmin();
   if (guard.error) return guard.error;
   const usuarios = await listarUsuarios();
@@ -68,7 +69,7 @@ function validarAlcanceMarcaje(data: {
   return null;
 }
 
-export async function POST(request: Request) {
+async function POST_b10(request: Request) {
   const guard = await requireAdmin();
   if (guard.error) return guard.error;
   const parsed = createSchema.safeParse(await request.json());
@@ -103,7 +104,7 @@ const updateSchema = z.object({
   permisos: z.array(permisoSchema).optional(),
 });
 
-export async function PUT(request: Request) {
+async function PUT_b10(request: Request) {
   const guard = await requireAdmin();
   if (guard.error) return guard.error;
   const parsed = updateSchema.safeParse(await request.json());
@@ -118,3 +119,7 @@ export async function PUT(request: Request) {
   await actualizarUsuario(id, rest);
   return NextResponse.json({ mensaje: "Usuario actualizado." });
 }
+
+export const GET = protegerSaturacion(GET_b10);
+export const POST = protegerSaturacion(POST_b10);
+export const PUT = protegerSaturacion(PUT_b10);

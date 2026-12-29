@@ -1,3 +1,4 @@
+import { protegerSaturacion } from "@/lib/saturacion-http";
 import { readFile } from "fs/promises";
 import { existsSync } from "fs";
 import { extname } from "path";
@@ -44,7 +45,7 @@ function borrarArchivoDeEmpresa(empresaId: number, ruta: string | null) {
   if (ruta && validarRutaArchivoEmpresa(empresaId, ruta)) borrarUpload(ruta);
 }
 
-export async function GET(_req: Request, ctx: Ctx) {
+async function GET_b10(_req: Request, ctx: Ctx) {
   const { slug, id: raw } = await ctx.params;
   const guard = await requireTenantGastos(slug, "ver");
   if (guard.error) return guard.error;
@@ -90,7 +91,7 @@ export async function GET(_req: Request, ctx: Ctx) {
   }
 }
 
-export async function POST(req: Request, ctx: Ctx) {
+async function POST_b10(req: Request, ctx: Ctx) {
   const { slug, id: raw } = await ctx.params;
   const guard = await requireTenantGastos(slug, "editar");
   if (guard.error) return guard.error;
@@ -129,7 +130,7 @@ export async function POST(req: Request, ctx: Ctx) {
   return NextResponse.json({ mensaje: gasto.factura_ruta_relativa ? "Comprobante reemplazado." : "Comprobante adjuntado.", nombre: guardado.original, tamano: guardado.size });
 }
 
-export async function DELETE(_req: Request, ctx: Ctx) {
+async function DELETE_b10(_req: Request, ctx: Ctx) {
   const { slug, id: raw } = await ctx.params;
   const guard = await requireTenantGastos(slug, "editar");
   if (guard.error) return guard.error;
@@ -147,3 +148,7 @@ export async function DELETE(_req: Request, ctx: Ctx) {
   borrarArchivoDeEmpresa(guard.empresa.id, gasto.factura_ruta_relativa);
   return NextResponse.json({ mensaje: "Comprobante eliminado." });
 }
+
+export const GET = protegerSaturacion(GET_b10);
+export const POST = protegerSaturacion(POST_b10);
+export const DELETE = protegerSaturacion(DELETE_b10);

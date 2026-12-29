@@ -1,3 +1,4 @@
+import { protegerSaturacion } from "@/lib/saturacion-http";
 import { NextResponse } from "next/server";
 import { z } from "zod";
 import { requireTenantRrhh } from "@/lib/tenant";
@@ -20,7 +21,7 @@ import {
 
 type Ctx = { params: Promise<{ slug: string }> };
 
-export async function GET(req: Request, ctx: Ctx) {
+async function GET_b10(req: Request, ctx: Ctx) {
   const { slug } = await ctx.params;
   const guard = await requireTenantRrhh(slug, "descuentos", "ver");
   if (guard.error) return guard.error;
@@ -85,7 +86,7 @@ const schema = z.object({
   documentoId: z.number().int().positive().optional(),
 });
 
-export async function POST(req: Request, ctx: Ctx) {
+async function POST_b10(req: Request, ctx: Ctx) {
   const { slug } = await ctx.params;
   const guard = await requireTenantRrhh(slug, "descuentos", "crear");
   if (guard.error) return guard.error;
@@ -115,3 +116,6 @@ export async function POST(req: Request, ctx: Ctx) {
   }
   return NextResponse.json({ id: r.id, mensaje: "Descuento creado (borrador)." });
 }
+
+export const GET = protegerSaturacion(GET_b10);
+export const POST = protegerSaturacion(POST_b10);

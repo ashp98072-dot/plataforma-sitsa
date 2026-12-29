@@ -8,6 +8,7 @@ import { loadRuntimeEnv } from "./load-env";
 import { sandboxMode } from "../../scripts/sandbox-config.mjs";
 import { sandboxPool } from "./sandbox-db";
 import { alcanceActual, registrarConfigControl } from "./db-plazo";
+import { instrumentarPoolSaturacion } from "./saturacion-http";
 import { conexionFiscalActual, exigirSqlCompatibleConTransaccionFiscal } from "./contabilidad/conexion-fiscal-contexto";
 
 type EstadoPool = { pool: Pool; sandbox: boolean; control: ConnectionOptions | null };
@@ -49,6 +50,7 @@ export function getPool(): Pool {
     idleTimeout: 60_000,
     timezone: "local",
   });
+  instrumentarPoolSaturacion(raw);   // B10: marca la saturación acreditada de la petición; los límites del pool no cambian
   const sandbox = sandboxMode();
   // Conexión de CONTROL (KILL QUERY) independiente del pool, solo para cancelar sentencias vencidas (db-plazo). Nunca en modo sandbox.
   const control: ConnectionOptions | null = sandbox ? null : { host, port: Number(process.env.DB_PORT ?? "3306"), user, password: process.env.DB_PASSWORD ?? "", database };

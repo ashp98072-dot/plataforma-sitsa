@@ -1,10 +1,11 @@
+import { protegerSaturacion } from "@/lib/saturacion-http";
 import { NextResponse } from "next/server";
 import type { RowDataPacket } from "mysql2/promise";
 import { requireTenantProgramacion } from "@/lib/tenant";
 import { AccesoFiscalB1, conAccionFiscalB1 } from "@/lib/contabilidad/autorizacion-fiscal-b1";
 
 type Ctx = { params: Promise<{ slug: string }> };
-export async function GET(req: Request, ctx: Ctx) {
+async function GET_b10(req: Request, ctx: Ctx) {
   const { slug } = await ctx.params;
   const guard = await requireTenantProgramacion(slug, "ver");
   if (guard.error) return guard.error;
@@ -24,3 +25,5 @@ export async function GET(req: Request, ctx: Ctx) {
     return NextResponse.json({ error: "No se pudo consultar la atribución fiscal." }, { status: 503 });
   }
 }
+
+export const GET = protegerSaturacion(GET_b10);

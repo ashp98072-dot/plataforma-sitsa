@@ -1,3 +1,4 @@
+import { protegerSaturacion } from "@/lib/saturacion-http";
 import { NextResponse } from "next/server";
 import { z } from "zod";
 import { requireTenantRutas } from "@/lib/tenant";
@@ -13,7 +14,7 @@ const FECHA_RE = /^\d{4}-\d{2}-\d{2}$/;
  * de tarifa de una ruta (varias activas a la vez). Distinto del historial
  * append-only en /rutas/[id]/tarifas (ese no se toca).
  */
-export async function GET(_req: Request, ctx: Ctx) {
+async function GET_b10(_req: Request, ctx: Ctx) {
   const { slug, id } = await ctx.params;
   const guard = await requireTenantRutas(slug, "ver");
   if (guard.error) return guard.error;
@@ -36,7 +37,7 @@ const crearSchema = z.object({
   predeterminada: z.boolean().optional(),
 });
 
-export async function POST(req: Request, ctx: Ctx) {
+async function POST_b10(req: Request, ctx: Ctx) {
   const { slug, id } = await ctx.params;
   const guard = await requireTenantRutas(slug, "crear");
   if (guard.error) return guard.error;
@@ -57,3 +58,6 @@ export async function POST(req: Request, ctx: Ctx) {
     );
   }
 }
+
+export const GET = protegerSaturacion(GET_b10);
+export const POST = protegerSaturacion(POST_b10);

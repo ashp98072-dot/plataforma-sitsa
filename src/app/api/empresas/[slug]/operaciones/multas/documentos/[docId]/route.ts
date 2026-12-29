@@ -1,3 +1,4 @@
+import { protegerSaturacion } from "@/lib/saturacion-http";
 import { createReadStream, existsSync, statSync } from "fs";
 import { NextResponse } from "next/server";
 import { Readable } from "stream";
@@ -14,7 +15,7 @@ type Ctx = { params: Promise<{ slug: string; docId: string }> };
  * pertenece a esa misma empresa — nunca una ruta pública directa. Mismo
  * patrón que empleados/documentos/[docId]/route.ts.
  */
-export async function GET(_req: Request, ctx: Ctx) {
+async function GET_b10(_req: Request, ctx: Ctx) {
   try {
     const { slug, docId } = await ctx.params;
     const guard = await requireTenantMultas(slug, "ver");
@@ -42,7 +43,7 @@ export async function GET(_req: Request, ctx: Ctx) {
 }
 
 /** Baja lógica (sección 9) — nunca DELETE físico ni del registro ni del archivo. */
-export async function DELETE(req: Request, ctx: Ctx) {
+async function DELETE_b10(req: Request, ctx: Ctx) {
   try {
     const { slug, docId } = await ctx.params;
     const guard = await requireTenantMultas(slug, "editar");
@@ -57,3 +58,6 @@ export async function DELETE(req: Request, ctx: Ctx) {
     return NextResponse.json({ error: "No se pudo eliminar." }, { status: 500 });
   }
 }
+
+export const GET = protegerSaturacion(GET_b10);
+export const DELETE = protegerSaturacion(DELETE_b10);

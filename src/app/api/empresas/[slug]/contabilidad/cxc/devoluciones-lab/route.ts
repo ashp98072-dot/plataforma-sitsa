@@ -1,3 +1,4 @@
+import { protegerSaturacion } from "@/lib/saturacion-http";
 import {NextResponse} from 'next/server';
 import type {RowDataPacket} from 'mysql2/promise';
 import {requireTenantCxc} from '@/lib/tenant';
@@ -11,7 +12,7 @@ import {anularDevolucionLab,autorizarDevolucionLab,emitirDevolucionLab,sincroniz
 const headers={'Cache-Control':'private, no-store'};
 function error(e:unknown){if(e instanceof ErrorCobro||e instanceof ErrorTes)return NextResponse.json({error:e.message,codigo:e.codigo},{status:e.status,headers});return errorAmbito(e)??NextResponse.json({error:'No se pudo procesar la devolucion.'},{status:500,headers});}
 type Contexto={params:Promise<{slug:string}>};
-export async function GET(req:Request,ctx:Contexto){
+async function GET_b10(req:Request,ctx:Contexto){
  const g=await requireTenantCxc((await ctx.params).slug,'cxc_cobros','ver');if(g.error)return g.error;
  try{const entidad=ambitoDesdeRequest(req,g.session).entidadId,actor={empresaId:g.empresa.id,usuarioId:g.session.id,usuario:g.session.username};
   const datos=await transaccionCobro(async c=>{await exigirLab(c);await bloquearAmbito(c,actor.empresaId,{entidadId:entidad,usuarioId:actor.usuarioId,admin:false},false);await exigirAccesoTx(c,actor,entidad,false);
@@ -20,7 +21,7 @@ export async function GET(req:Request,ctx:Contexto){
   return NextResponse.json(datos,{headers});
  }catch(e){return error(e);}
 }
-export async function POST(req:Request,ctx:Contexto){
+async function POST_b10(req:Request,ctx:Contexto){
  const slug=(await ctx.params).slug,g=await requireTenantCxc(slug,'cxc_cobros','editar');if(g.error)return g.error;
  try{const entidad=ambitoDesdeRequest(req,g.session).entidadId,b=await req.json(),actor={empresaId:g.empresa.id,usuarioId:g.session.id,usuario:g.session.username};
   if(!b||typeof b!=='object'||Array.isArray(b))throw new ErrorCobro('Solicitud invalida.',400,'DATOS_INVALIDOS');
@@ -33,3 +34,6 @@ export async function POST(req:Request,ctx:Contexto){
   throw new ErrorCobro('Accion invalida.',400,'DATOS_INVALIDOS');
  }catch(e){return error(e);}
 }
+
+export const GET = protegerSaturacion(GET_b10);
+export const POST = protegerSaturacion(POST_b10);

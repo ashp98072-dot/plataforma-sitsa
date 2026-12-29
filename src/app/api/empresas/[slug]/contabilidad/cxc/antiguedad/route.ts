@@ -1,3 +1,4 @@
+import { protegerSaturacion } from "@/lib/saturacion-http";
 import { NextResponse } from 'next/server';
 import { requireTenantCxc } from '@/lib/tenant';
 import { ambitoDesdeRequest, errorAmbito } from '@/lib/contabilidad/ambito';
@@ -7,7 +8,7 @@ import { filtrosAntiguedadDesdeParams } from '@/lib/facturacion/antiguedad-cxc-s
 import { antiguedadAExcel } from '@/lib/facturacion/antiguedad-cxc-excel';
 
 const headers = { 'Cache-Control': 'private, no-store' };
-export async function GET(req: Request, ctx: { params: Promise<{ slug: string }> }) {
+async function GET_b10(req: Request, ctx: { params: Promise<{ slug: string }> }) {
   const g = await requireTenantCxc((await ctx.params).slug, 'cxc_cuentas', 'ver');
   if (g.error) return g.error;
   try {
@@ -32,3 +33,5 @@ export async function GET(req: Request, ctx: { params: Promise<{ slug: string }>
     return errorAmbito(e) ?? NextResponse.json({ error: 'No se pudo consultar la antigüedad.' }, { status: 500, headers });
   }
 }
+
+export const GET = protegerSaturacion(GET_b10);

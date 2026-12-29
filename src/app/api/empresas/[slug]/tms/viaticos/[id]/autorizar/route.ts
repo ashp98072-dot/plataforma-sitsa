@@ -1,3 +1,4 @@
+import { protegerSaturacion } from "@/lib/saturacion-http";
 import { NextResponse } from "next/server";
 import { requireTenantViaticosAutorizar } from "@/lib/tenant";
 import { autorizarViatico } from "@/lib/tms/viaticos";
@@ -60,7 +61,7 @@ type Ctx = { params: Promise<{ slug: string; id: string }> };
  * mismo patrón que el resto de endpoints del proyecto (ver p. ej.
  * errorMultas en src/lib/multas/http.ts).
  */
-export async function POST(req: Request, ctx: Ctx) {
+async function POST_b10(req: Request, ctx: Ctx) {
   try {
     const { slug, id } = await ctx.params;
     const guard = await requireTenantViaticosAutorizar(slug, "editar");
@@ -133,3 +134,5 @@ export async function POST(req: Request, ctx: Ctx) {
     return NextResponse.json({ error: "No se pudo autorizar el viático." }, { status: 500 });
   }
 }
+
+export const POST = protegerSaturacion(POST_b10);

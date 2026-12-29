@@ -1,3 +1,4 @@
+import { protegerSaturacion } from "@/lib/saturacion-http";
 import { NextResponse } from "next/server";
 import { execute } from "@/lib/db";
 import { puedeUsarPortalesProveedores } from "@/lib/proveedores/acceso";
@@ -5,7 +6,7 @@ import { requireTenantPortalesProveedores } from "@/lib/tenant";
 
 type Ctx = { params: Promise<{ slug: string; id: string }> };
 
-export async function DELETE(_req: Request, ctx: Ctx) {
+async function DELETE_b10(_req: Request, ctx: Ctx) {
   const { slug, id } = await ctx.params;
   const guard = await requireTenantPortalesProveedores(slug, "eliminar");
   if (guard.error) return guard.error;
@@ -29,3 +30,5 @@ export async function DELETE(_req: Request, ctx: Ctx) {
   }
   return NextResponse.json({ mensaje: "Portal eliminado." });
 }
+
+export const DELETE = protegerSaturacion(DELETE_b10);

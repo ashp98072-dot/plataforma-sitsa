@@ -1,3 +1,4 @@
+import { protegerSaturacion } from "@/lib/saturacion-http";
 import { z } from 'zod';
 import { requireTenantCxp } from '@/lib/tenant';
 import { ambitoDesdeRequest } from '@/lib/contabilidad/ambito';
@@ -18,17 +19,20 @@ const alta=z.discriminatedUnion('operacion',[
 ]);
 const revocacion=z.object({id}).strict();
 function error(e:unknown){if(e instanceof ErrorCobro||e instanceof ErrorCxp)return json({error:e.message,codigo:e.codigo},e.status);return manejarError(e,'cxc-compensaciones-autorizaciones');}
-export async function POST(req:Request,ctx:Contexto){
+async function POST_b10(req:Request,ctx:Contexto){
  const g=await requireTenantCxp((await ctx.params).slug,'cxp_pagos','editar');if(g.error)return g.error;
  try {const entrada=alta.safeParse(await cuerpo(req));if(!entrada.success)return json({error:'Datos invalidos.',codigo:'DATOS_INVALIDOS'},400);
   const entidad=ambitoDesdeRequest(req,g.session).entidadId,autorizador={empresaId:g.empresa.id,usuarioId:g.session.id,usuario:g.session.username};
   const r=await autorizarCompensacionCxcLab(autorizador,entidad,entrada.data);return json(r,r.repetido?200:201);
  }catch(e){return error(e);}
 }
-export async function DELETE(req:Request,ctx:Contexto){
+async function DELETE_b10(req:Request,ctx:Contexto){
  const g=await requireTenantCxp((await ctx.params).slug,'cxp_pagos','editar');if(g.error)return g.error;
  try {const entrada=revocacion.safeParse(await cuerpo(req));if(!entrada.success)return json({error:'Datos invalidos.',codigo:'DATOS_INVALIDOS'},400);
   const entidad=ambitoDesdeRequest(req,g.session).entidadId;
   return json(await revocarAutorizacionCompensacionCxcLab({empresaId:g.empresa.id,usuarioId:g.session.id,usuario:g.session.username},entidad,entrada.data.id));
  }catch(e){return error(e);}
 }
+
+export const POST = protegerSaturacion(POST_b10);
+export const DELETE = protegerSaturacion(DELETE_b10);

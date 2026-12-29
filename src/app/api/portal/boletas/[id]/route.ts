@@ -1,10 +1,11 @@
+import { protegerSaturacion } from "@/lib/saturacion-http";
 import { NextResponse } from "next/server";
 import { getColaboradorSession } from "@/lib/rrhh/colaborador-session";
 import { obtenerPeriodo, listarLineasEmpleadoPorPeriodos } from "@/lib/rrhh/planillas";
 
 const ESTADOS_VISIBLES_COLABORADOR = ["Cerrada", "Pagada"];
 
-export async function GET(
+async function GET_b10(
   _request: Request,
   { params }: { params: Promise<{ id: string }> },
 ) {
@@ -42,3 +43,5 @@ export async function GET(
     linea: propia,
   });
 }
+
+export const GET = protegerSaturacion(GET_b10);

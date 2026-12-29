@@ -1,3 +1,4 @@
+import { protegerSaturacion } from "@/lib/saturacion-http";
 import { NextResponse } from "next/server";
 import { z } from "zod";
 import { requireTenantViajesCargosAdicionales } from "@/lib/tenant";
@@ -19,7 +20,7 @@ const editarSchema = z
  * Edita concepto/monto/observación de un cargo ACTIVO (permiso `viajes_cargos_adicionales:editar`). `expectedVersion` es
  * obligatorio (concurrencia optimista). Un cargo se identifica SIEMPRE junto con su viaje y la empresa de la sesión.
  */
-export async function PATCH(req: Request, ctx: Ctx) {
+async function PATCH_b10(req: Request, ctx: Ctx) {
   const { slug, id, cargoId } = await ctx.params;
   const guard = await requireTenantViajesCargosAdicionales(slug, "editar");
   if (guard.error) return guard.error;
@@ -42,3 +43,5 @@ export async function PATCH(req: Request, ctx: Ctx) {
     return NextResponse.json(f.cuerpo, { status: f.status });
   }
 }
+
+export const PATCH = protegerSaturacion(PATCH_b10);

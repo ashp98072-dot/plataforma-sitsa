@@ -1,3 +1,4 @@
+import { protegerSaturacion } from "@/lib/saturacion-http";
 import { NextResponse } from "next/server";
 import { z } from "zod";
 import { requireTenantRrhh } from "@/lib/tenant";
@@ -20,7 +21,7 @@ type Ctx = { params: Promise<{ slug: string }> };
  * POST {empleadoId, fecha, tipo, observacion?} → justifica la falta. Permiso `incidencias:crear`.
  * PATCH {id, expectedVersion, tipo?, observacion?} → edita la justificación. Permiso `incidencias:editar`.
  */
-export async function GET(req: Request, ctx: Ctx) {
+async function GET_b10(req: Request, ctx: Ctx) {
   const { slug } = await ctx.params;
   const guard = await requireTenantRrhh(slug, "reportes", "ver");
   if (guard.error) return guard.error;
@@ -56,7 +57,7 @@ const crearSchema = z
   })
   .strict();
 
-export async function POST(req: Request, ctx: Ctx) {
+async function POST_b10(req: Request, ctx: Ctx) {
   const { slug } = await ctx.params;
   const guard = await requireTenantRrhh(slug, "incidencias", "crear");
   if (guard.error) return guard.error;
@@ -83,7 +84,7 @@ const editarSchema = z
   })
   .strict();
 
-export async function PATCH(req: Request, ctx: Ctx) {
+async function PATCH_b10(req: Request, ctx: Ctx) {
   const { slug } = await ctx.params;
   const guard = await requireTenantRrhh(slug, "incidencias", "editar");
   if (guard.error) return guard.error;
@@ -101,3 +102,7 @@ export async function PATCH(req: Request, ctx: Ctx) {
     return NextResponse.json(f.cuerpo, { status: f.status });
   }
 }
+
+export const GET = protegerSaturacion(GET_b10);
+export const POST = protegerSaturacion(POST_b10);
+export const PATCH = protegerSaturacion(PATCH_b10);

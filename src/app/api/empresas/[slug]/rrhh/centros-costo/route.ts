@@ -1,3 +1,4 @@
+import { protegerSaturacion } from "@/lib/saturacion-http";
 import { NextResponse } from "next/server";
 import { z } from "zod";
 import { requireTenantRrhh } from "@/lib/tenant";
@@ -14,7 +15,7 @@ const crearSchema = z.object({
   nombre: z.string().min(1),
 });
 
-export async function GET(req: Request, ctx: Ctx) {
+async function GET_b10(req: Request, ctx: Ctx) {
   const { slug } = await ctx.params;
   const guard = await requireTenantRrhh(slug, "centros_costo", "ver");
   if (guard.error) return guard.error;
@@ -35,7 +36,7 @@ export async function GET(req: Request, ctx: Ctx) {
   return NextResponse.json({ centrosCosto: conConteo });
 }
 
-export async function POST(req: Request, ctx: Ctx) {
+async function POST_b10(req: Request, ctx: Ctx) {
   const { slug } = await ctx.params;
   const guard = await requireTenantRrhh(slug, "centros_costo", "editar");
   if (guard.error) return guard.error;
@@ -56,3 +57,6 @@ export async function POST(req: Request, ctx: Ctx) {
   }
   return NextResponse.json({ mensaje: r.mensaje, id: r.id });
 }
+
+export const GET = protegerSaturacion(GET_b10);
+export const POST = protegerSaturacion(POST_b10);

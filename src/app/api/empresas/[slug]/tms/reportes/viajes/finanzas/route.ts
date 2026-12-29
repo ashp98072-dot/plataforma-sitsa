@@ -1,3 +1,4 @@
+import { protegerSaturacion } from "@/lib/saturacion-http";
 import { NextResponse } from "next/server";
 import { requireTenantProgramacionExportar, requireTenantProgramacionOTms } from "@/lib/tenant";
 import { filtrosReporteDesdeUrl, seleccionarPlanesFinancieros } from "@/lib/tms/reportes-viajes";
@@ -13,7 +14,7 @@ import { tablaAPdf } from "@/lib/rrhh/export-files";
 
 const nota = "Facturas completas vinculadas a los viajes filtrados. Una factura compartida puede aparecer en distintos conjuntos; sus subtotales no son necesariamente aditivos. Saldos actuales.";
 
-export async function GET(req: Request, ctx: { params: Promise<{ slug: string }> }) {
+async function GET_b10(req: Request, ctx: { params: Promise<{ slug: string }> }) {
   const { slug } = await ctx.params;
   const url = new URL(req.url);
   const formato = url.searchParams.get("formato");
@@ -80,3 +81,5 @@ export async function GET(req: Request, ctx: { params: Promise<{ slug: string }>
     return NextResponse.json({ error: "No se pudo obtener el resumen financiero del laboratorio." }, { status: 500 });
   }
 }
+
+export const GET = protegerSaturacion(GET_b10);

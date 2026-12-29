@@ -1,3 +1,4 @@
+import { protegerSaturacion } from "@/lib/saturacion-http";
 import { NextResponse } from "next/server";
 import { z } from "zod";
 import { requireTenantRrhh } from "@/lib/tenant";
@@ -21,7 +22,7 @@ async function autorizar(slug: string) {
   return { guard };
 }
 
-export async function GET(req: Request, ctx: Ctx) {
+async function GET_b10(req: Request, ctx: Ctx) {
   const { slug } = await ctx.params;
   const a = await autorizar(slug);
   if (a.error) return a.error;
@@ -38,7 +39,7 @@ const cuerpo = z.object({
   empleadoIds: z.array(z.number().int().positive()).max(5000),
 });
 
-export async function POST(req: Request, ctx: Ctx) {
+async function POST_b10(req: Request, ctx: Ctx) {
   const { slug } = await ctx.params;
   const a = await autorizar(slug);
   if (a.error) return a.error;
@@ -58,3 +59,6 @@ export async function POST(req: Request, ctx: Ctx) {
     return NextResponse.json({ error: "No se pudo cerrar la asistencia. No se guardó ningún cambio." }, { status: 500 });
   }
 }
+
+export const GET = protegerSaturacion(GET_b10);
+export const POST = protegerSaturacion(POST_b10);

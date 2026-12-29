@@ -1,3 +1,4 @@
+import { protegerSaturacion } from "@/lib/saturacion-http";
 import { NextResponse } from 'next/server';
 import type { RowDataPacket } from 'mysql2/promise';
 import { requireTenantCxc } from '@/lib/tenant';
@@ -9,7 +10,7 @@ import { diasEntre, filtrosAntiguedadDesdeParams } from '@/lib/facturacion/antig
 import { vencimientosAExcel } from '@/lib/contabilidad/cxc/vencimientos-excel';
 
 const headers = { 'Cache-Control': 'private, no-store' };
-export async function GET(req: Request, ctx: { params: Promise<{ slug: string }> }) {
+async function GET_b10(req: Request, ctx: { params: Promise<{ slug: string }> }) {
   const g=await requireTenantCxc((await ctx.params).slug,'cxc_cuentas','ver'); if(g.error)return g.error;
   try {
     const entidadId=ambitoDesdeRequest(req,g.session).entidadId;
@@ -37,3 +38,5 @@ export async function GET(req: Request, ctx: { params: Promise<{ slug: string }>
     });
   } catch(e){if(e instanceof AccesoFiscalB1)return NextResponse.json({error:e.message},{status:403,headers});return errorAmbito(e)??NextResponse.json({error:'No se pudo consultar vencimientos.'},{status:500,headers});}
 }
+
+export const GET = protegerSaturacion(GET_b10);

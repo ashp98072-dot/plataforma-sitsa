@@ -1,3 +1,4 @@
+import { protegerSaturacion } from "@/lib/saturacion-http";
 import { readFileSync } from "fs";
 import { NextResponse } from "next/server";
 import type { RowDataPacket } from "mysql2";
@@ -19,7 +20,7 @@ type Ctx = { params: Promise<{ slug: string; id: string }> };
 
 const TIPOS: TipoEvidenciaLectura[] = ["tablero", "evidencia"];
 
-export async function GET(req: Request, ctx: Ctx) {
+async function GET_b10(req: Request, ctx: Ctx) {
   const { slug, id: raw } = await ctx.params;
   const guard = await requireTenantFlotaAny(
     slug,
@@ -177,7 +178,7 @@ export async function GET(req: Request, ctx: Ctx) {
   return NextResponse.json({ evidencias, viajeId });
 }
 
-export async function POST(req: Request, ctx: Ctx) {
+async function POST_b10(req: Request, ctx: Ctx) {
   const { slug, id: raw } = await ctx.params;
   const guard = await requireTenantFlotaAny(
     slug,
@@ -250,3 +251,6 @@ export async function POST(req: Request, ctx: Ctx) {
     mensaje: `${ids.length} evidencia(s) guardada(s).`,
   });
 }
+
+export const GET = protegerSaturacion(GET_b10);
+export const POST = protegerSaturacion(POST_b10);

@@ -1,3 +1,4 @@
+import { protegerSaturacion } from "@/lib/saturacion-http";
 import { NextResponse } from "next/server";
 import { requireTenantRutas } from "@/lib/tenant";
 import { listarRutas } from "@/lib/tms/cliente-rutas";
@@ -13,7 +14,7 @@ type Ctx = { params: Promise<{ slug: string }> };
  * querystring, se comporta EXACTO igual que antes: exporta todas
  * (activas e inactivas).
  */
-export async function GET(req: Request, ctx: Ctx) {
+async function GET_b10(req: Request, ctx: Ctx) {
   const { slug } = await ctx.params;
   const guard = await requireTenantRutas(slug, "ver");
   if (guard.error) return guard.error;
@@ -42,3 +43,5 @@ export async function GET(req: Request, ctx: Ctx) {
     },
   });
 }
+
+export const GET = protegerSaturacion(GET_b10);
