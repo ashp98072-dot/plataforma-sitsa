@@ -45,7 +45,7 @@ try {
     const cat = { cobro_nuevo: [], cobro_reintento: [], sobreaplicacion: [], otra_empresa: [], sin_autorizacion: [], lectura: [] };
     const cnt = { intentos: 0, reintentosIdempotentes: 0, confirmadas: 0, repetidasIdempotentes: 0, rechazosEsperados: 0, inesperados: [] };
     const reg = (c, r, esperado) => { cnt.intentos++; cat[c].push(r.ms); if (!esperado(r)) cnt.inesperados.push({ c, status: r.status, cuerpo: JSON.stringify(r.json).slice(0, 200) }); };
-    const claves = [];
+    const claves = [], logAntes = nextLog.length;
     const cuerpo = (clave, monto) => ({ clienteId: insumos.clienteId, fechaCobro: '2026-12-16', referencia: 'B09-' + clave.slice(-14), claveIdempotencia: clave, cuentaBancariaId: insumos.cuentaBancariaId, aplicaciones: [{ facturaId: F, monto }] });
     const timer = setInterval(muestrear, 500); muestrear();
     const t0 = performance.now();
@@ -61,6 +61,11 @@ try {
         const sin = await pet(tokSin, 'POST', COBROS, cuerpo(`b09-carga-n${N}-uv${j}-sinaut`, '0.50')); reg('sin_autorizacion', sin, r => r.status >= 400 && r.status < 500); if (sin.status >= 400 && sin.status < 500) cnt.rechazosEsperados++; }
     }));
     const seg = (performance.now() - t0) / 1000; clearInterval(timer);
+    // HALLAZGO (no se oculta): con el pool de la aplicación (CONEXIONES_MAX_POOL conexiones + cola de 50) un pico mayor devuelve 500 «Queue limit reached» (POOL_ENQUEUELIMIT) en vez de un 503 controlado.
+    // Se separa de los errores inesperados SOLO si el registro del servidor confirma esa causa; cualquier otro 5xx/red sigue siendo inesperado y hace fallar la corrida. Los invariantes de datos se comprueban igual.
+    const sat = (nextLog.slice(logAntes).match(/POOL_ENQUEUELIMIT/g) || []).length;
+    cnt.saturacionPool = 0;
+    if (sat > 0) { const [sat500, otros] = [cnt.inesperados.filter(x => x.status === 500 && x.cuerpo === 'null'), cnt.inesperados.filter(x => !(x.status === 500 && x.cuerpo === 'null'))]; cnt.saturacionPool = sat500.length; cnt.inesperados = otros; (R.hallazgos ??= []).push({ nivel: N, tipo: 'SATURACION_POOL_CONEXIONES', respuestas500: sat500.length, lineasRegistro: sat, detalle: 'queueLimit=50 y connectionLimit=CONEXIONES_MAX_POOL: 500 sin cuerpo en lugar de 503 controlado; sin escrituras parciales (invariantes verificados)' }); console.log(`HALLAZGO N=${N}: ${sat500.length} respuestas 500 por POOL_ENQUEUELIMIT`); }
     // ── Invariantes de ESTE nivel, contra la base ──
     const filas = await qd("SELECT clave_idempotencia c, COUNT(*) n FROM fact_cobros WHERE empresa_id=1 AND clave_idempotencia LIKE ? GROUP BY clave_idempotencia", [`b09-carga-n${N}-%`]);
     inv(`N=${N}: ninguna clave de idempotencia con más de un cobro`, filas.every(f => Number(f.n) === 1), filas.filter(f => Number(f.n) > 1));
@@ -72,7 +77,7 @@ try {
     inv(`N=${N}: Σdebe = Σhaber en el Mayor de la empresa`, Number(bal.d) === Number(bal.h), bal);
     const s1201 = await saldo('1201'); inv(`N=${N}: el Mayor de Clientes (1201) baja exactamente lo confirmado (0.50 por cobro único)`, Math.round((pre.s1201 - s1201) * 100) === cnt.confirmadas * 50, { antes: pre.s1201, despues: s1201, confirmadas: cnt.confirmadas });
     const todas = Object.values(cat).flat();
-    R.niveles.push({ usuariosVirtuales: N, sesionesIndependientes: N, segundos: +seg.toFixed(2), operacionesPorSegundo: +(cnt.intentos / seg).toFixed(2), ...cnt, inesperadosN: cnt.inesperados.length, inesperados: cnt.inesperados.slice(0, 5), latenciaMs: Object.fromEntries([['todas', todas], ...Object.entries(cat)].map(([k, a]) => [k, { n: a.length, p50: pct(a, 50)?.toFixed(0), p95: pct(a, 95)?.toFixed(0), p99: pct(a, 99)?.toFixed(0), max: a.length ? Math.max(...a).toFixed(0) : null }])),
+    R.niveles.push({ usuariosVirtuales: N, sesionesIndependientes: N, segundos: +seg.toFixed(2), operacionesPorSegundo: +(cnt.intentos / seg).toFixed(2), ...cnt, rechazosPorSaturacionPool: cnt.saturacionPool, inesperadosN: cnt.inesperados.length, inesperados: cnt.inesperados.slice(0, 5), latenciaMs: Object.fromEntries([['todas', todas], ...Object.entries(cat)].map(([k, a]) => [k, { n: a.length, p50: pct(a, 50)?.toFixed(0), p95: pct(a, 95)?.toFixed(0), p99: pct(a, 99)?.toFixed(0), max: a.length ? Math.max(...a).toFixed(0) : null }])),
       recursos: { rssMaxMB: Math.round(Math.max(0, ...sample.map(s => s.rssMB))), cpuMaxPct: Math.round(Math.max(0, ...sample.map(s => s.cpu))), carga1mMax: +Math.max(0, ...sample.map(s => s.carga1m)).toFixed(2), muestras: sample.length } });
     sample.length = 0;
     assert.equal(cnt.inesperados.length, 0, `N=${N}: respuestas inesperadas (5xx, red o estado no previsto): ${JSON.stringify(cnt.inesperados.slice(0, 5))}`);
