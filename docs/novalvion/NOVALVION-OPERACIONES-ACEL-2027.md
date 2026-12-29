@@ -29,4 +29,13 @@ No se inventó ninguna política. Se mantienen cerradas:
 2. Decisión sobre correcciones posteriores a la autorización con incidencia contable (el sistema las registra y el control las señala; la regla de reversión contable es de Contabilidad).
 3. Capacidad y concurrencia de producción **no medidas** (la simulación es sintética, un proceso).
 4. Prueba humana de las pantallas nuevas (panel de consistencia, filtros): solo hay verificación automatizada.
-5. Exportación de la lista filtrada de reportes y reporte de seguimiento por cliente: no implementados (no bloqueados por decisión; candidatos del siguiente ciclo).
+5. Reporte de seguimiento por cliente (agregado por cliente/período): no implementado; no bloqueado por decisión, candidato del siguiente ciclo.
+
+## Exportación CSV de la lista de reportes (implementada)
+`GET …/reportes-semanales/reportes/lista-csv` (permiso `exportar_reportes`, mismos filtros que la lista, BOM + CRLF, celdas con apariencia de fórmula neutralizadas, hasta 5 000 filas con cabecera `X-Exportacion-Truncada`). Enlace «Exportar lista (CSV)» en la lista. Verificación: pruebas unitarias (`lista-csv.test.ts`, `http-trazabilidad.test.ts`) y tsc; sin recorrido de navegador específico.
+
+## Verificación (estado: VERIFICADO TÉCNICAMENTE; no APROBADO PARA PRODUCCIÓN)
+- Local con MariaDB real: recorridos consolidados 122 passed | 3 skipped; unitarias de reportes y hostinger verdes; `tsc --noEmit` 0 errores.
+- CI sobre `5696ed78`: amplia 15/16 (solo `historial-completo-compras`, rojo por diseño; incluye navegador integrado con I35–I38 y suite completa), homologación, paquete y CxC verdes (runs 52440153254, 52440159016, 52440161853, 52440156103).
+- CI sobre `dd269e64` (incluye CSV): paquete 52443227439, homologación 52443224686 y CxC 52443221781 verdes; amplia 52443219079 con un fallo de navegador (UAT-01 P0-3, carrera de renderizado en CxC al contar el elemento antes de pintar) corregido con espera explícita en el script; ver informe final para el run definitivo.
+- Capturas I35–I38 y A+B1: sin cambio, A+B1 sigue NO APROBADO.

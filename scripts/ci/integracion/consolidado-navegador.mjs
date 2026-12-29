@@ -599,7 +599,7 @@ try {
     check('UAT-01 P0-3/P1-9: cada cobro informa su ingreso en Tesorería y su nombre histórico (solo lectura)', Array.isArray(listaU.cobros) && listaU.cobros.every(c => 'ingresoTesoreria' in c && Array.isArray(c.clienteHistorico)), listaU.cobros?.slice(0, 2));
     check('UAT-01 P1-8: cada cobro del historial dice a cuántas facturas se aplicó', await page.locator('[data-testid^="cobro-alcance-"]').count() === (await page.locator('ul.space-y-2 > li').count()));
     const conc = listaU.cobros.filter(c => c.ingresoTesoreria?.conciliacion === 'CONCILIADO' && c.estado === 'VIGENTE');
-    for (const c of conc) check(`UAT-01 P0-3: el cobro conciliado #${c.id} muestra por qué no se puede anular`, await page.getByTestId(`cobro-no-anulable-${c.id}`).count() === 1 && /CONCILIADO/.test(await page.getByTestId(`cobro-conciliacion-${c.id}`).innerText()));
+    for (const c of conc) { await page.getByTestId(`cobro-no-anulable-${c.id}`).waitFor({ timeout: 20000 }).catch(() => {}); check(`UAT-01 P0-3: el cobro conciliado #${c.id} muestra por qué no se puede anular`, await page.getByTestId(`cobro-no-anulable-${c.id}`).count() === 1 && /CONCILIADO/.test(await page.getByTestId(`cobro-conciliacion-${c.id}`).innerText())); }
     for (const c of conc) { const r = await http(ctxA, 'POST', `/api/empresas/qa/contabilidad/cxc/cobros-aplicados/${c.id}/anular?entidad=${E}`, { motivo: 'Prueba UAT-01: debe rechazarse' }); check(`UAT-01 P0-3: el servidor sigue rechazando anular el cobro conciliado #${c.id}`, r.status === 409, r.json); }
     await fotoTemas('uat01-cxc-cobros');
     // P1-7: formulario de cobros en pantalla angosta sin desbordar
