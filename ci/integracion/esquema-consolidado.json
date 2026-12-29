@@ -39,6 +39,7 @@
   "sql/lab-2026-12-cierre-guarda-migrate.sql",
   "sql/lab-2026-12-centros-costo-migrate.sql",
   "sql/lab-2026-12-monedas-migrate.sql",
+  "sql/lab-2026-12-monedas-vigencia-migrate.sql",
   "sql/lab-2026-12-activos-presupuestos-migrate.sql",
   "sql/lab-2026-12-operaciones-migrate.sql",
   "sql/lab-2026-12-numeraciones-migrate.sql",
