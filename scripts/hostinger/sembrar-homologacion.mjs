@@ -49,8 +49,8 @@ export function evaluarIdentidad(info, cfg) {
   return { ok: f.length === 0, fallas: f };
 }
 
-/** Validaciones previas a cualquier escritura. Devuelve { modo: 'post-sello'|'pre-sello' }. Lanza Bloqueo ante cualquier incumplimiento. */
-export async function validarAntes(c, cfg, secretos) {
+/** Identidad del servidor + marca sintética del perfil (sin exigir base vacía). Devuelve { modo, servidor }. Lanza Bloqueo ante cualquier incumplimiento. */
+export async function validarIdentidadYMarca(c, cfg, secretos) {
   const [[r]] = await c.query('SELECT VERSION() version, @@datadir datadir, @@bind_address bind, @@port puerto, DATABASE() db, CURRENT_USER() usuario, @@foreign_key_checks fk');
   const ev = evaluarIdentidad(r, cfg); if (!ev.ok) throw new Bloqueo(`el servidor NO es el de homologación autorizado: ${ev.fallas.join('; ')}. No se escribe nada.`);
   const [ctl] = await c.query('SELECT TABLE_NAME t FROM information_schema.TABLES WHERE TABLE_SCHEMA=?', [PERFIL.dbControl]);
@@ -64,6 +64,13 @@ export async function validarAntes(c, cfg, secretos) {
     if (!/^[a-f0-9]{64}$/.test(secretos.HOM_TOKEN ?? '') || sha256(secretos.HOM_TOKEN) !== String(m.token_sha256)) throw new Bloqueo('el token de hom-secretos.env no corresponde a la marca de esta base.');
     modo = 'post-sello';
   }
+  return { modo, servidor: { version: r.version, puerto: Number(r.puerto) } };
+}
+
+/** Validaciones previas a cualquier escritura de la CARGA INICIAL (exige además base sin datos de negocio). */
+export async function validarAntes(c, cfg, secretos) {
+  const { modo } = await validarIdentidadYMarca(c, cfg, secretos);
+  const [[r]] = await c.query('SELECT VERSION() version, @@port puerto');
   for (const t of TABLAS_SIN_DATOS) {
     let n; try { n = Number((await c.query(`SELECT COUNT(*) n FROM \`${t}\``))[0][0].n); } catch (e) { throw new Bloqueo(`no se pudo comprobar la tabla ${t} (${e.code ?? e.message}): el esquema no es el esperado.`); }
     if (n > 0) throw new Bloqueo(`la tabla ${t} ya tiene ${n} fila(s): la base contiene datos y NO se carga nada.`);
