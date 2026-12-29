@@ -17,7 +17,8 @@ import { verifyPassword } from "@/lib/password";
 import { complementar, planificar, ENTIDADES_DEFECTO } from "../../../scripts/hostinger/sembrar-complemento-financiero.mjs";
 import { registrarAsiento } from "@/lib/contabilidad/asientos";
 import { guardarPolitica } from "@/lib/tesoreria/politica";
-import { type Desembolso, crearDesembolso, solicitarDesembolso, autorizarDesembolso, emitirTransferencia } from "@/lib/tesoreria/desembolsos";
+import { type Desembolso, crearDesembolso, solicitarDesembolso, autorizarDesembolso, emitirTransferencia, anularDesembolso } from "@/lib/tesoreria/desembolsos";
+import { importarExtracto, listarLineas, conciliarManual, deshacerConciliacion } from "@/lib/tesoreria/conciliacion";
 
 const activo = process.env.HOM_CARGA_E2E === "SI" && Boolean(process.env.HOM_CARGA_PUERTO);
 const PUERTO = Number(process.env.HOM_CARGA_PUERTO);
@@ -169,7 +170,7 @@ d("cargador de datos sintéticos de homologación (MariaDB real)", () => {
     let desembolsoId = 0, versionAut = 0;
     const cuentaId = async (cod: string) => Number(((await root.query("SELECT id FROM hom_sintetico.cont_cuentas WHERE empresa_id=1 AND entidad_id=10 AND codigo=?", [cod]))[0] as RowDataPacket[])[0].id);
 
-    it("estado previo que debe CONSERVARSE (como el de Walter): GTQ en Entidad A, política de Tesorería, dos asientos y un desembolso AUTORIZADO cuya emisión se rechaza por falta de regla, sin dejar rastro", async () => {
+    it("estado previo que debe CONSERVARSE (como el de Walter): GTQ en Entidad A, política de Tesorería, dos asientos y un desembolso AUTORIZADO tipo OTRO (sin CxP) cuya emisión se rechaza, sin dejar rastro", async () => {
       estado.pool = mysql.createPool({ host: "127.0.0.1", port: PUERTO, user: "root", password: "", database: "hom_sintetico", connectionLimit: 5 });
       await root.query("INSERT INTO hom_sintetico.cont_monedas (empresa_id, entidad_id, codigo, nombre, decimales, activa, creado_por) VALUES (1,10,'GTQ','Quetzal',2,1,7090)");
       await root.query("INSERT INTO hom_sintetico.cont_moneda_config (empresa_id, entidad_id, moneda_funcional, moneda_operativa, actualizado_por) VALUES (1,10,'GTQ','GTQ',7090)");
@@ -179,11 +180,11 @@ d("cargador de datos sintéticos de homologación (MariaDB real)", () => {
       await registrarAsiento(1, "u91", { numero: "REV-UAT04-001", fecha: "2026-12-10", lineas: [{ cuentaId: a1, debe: 50, haber: 0 }, { cuentaId: a2, debe: 0, haber: 50 }] }, amb);
       const banco = Number(((await root.query("SELECT id FROM hom_sintetico.cont_cuentas_bancarias WHERE empresa_id=1 AND entidad_id=10"))[0] as RowDataPacket[])[0].id);
       await guardarPolitica(TA, T91, { voucherPrefijo: "UAT04", numeracionCheque: "AL_EMITIR", contabilizacion: "LABORATORIO" });
-      let dd: Desembolso = await crearDesembolso(TA, T91, { cuentaBancariaId: banco, instrumento: "TRANSFERENCIA", moneda: "GTQ", monto: "100.00", fechaDocumento: "2026-12-10", beneficiarioTipo: "PROVEEDOR", beneficiarioRef: 5, beneficiarioNombre: "Proveedor 5", concepto: "UAT-04", claveIdempotencia: "uat04-0000001" });
+      let dd: Desembolso = await crearDesembolso(TA, T91, { cuentaBancariaId: banco, instrumento: "TRANSFERENCIA", moneda: "GTQ", monto: "100.00", fechaDocumento: "2026-12-10", beneficiarioTipo: "OTRO", beneficiarioRef: null, beneficiarioNombre: "Beneficiario sintético UAT04", concepto: "UAT-04", claveIdempotencia: "uat04-0000001" });
       dd = await solicitarDesembolso(TA, T91, dd.id, { version: dd.version }); dd = await autorizarDesembolso(TA, T92, dd.id, { version: dd.version });
       desembolsoId = dd.id; versionAut = dd.version; expect(dd.estado).toBe("AUTORIZADO");
       const antes = await foto();
-      await expect(emitirTransferencia(TA, T91, desembolsoId, { version: versionAut, referenciaPago: "TRF-UAT04" })).rejects.toThrow(/regla|CONTAB/i);
+      await expect(emitirTransferencia(TA, T91, desembolsoId, { version: versionAut, referenciaPago: "TRF-UAT04" })).rejects.toThrow(/clasificación contable|regla|CONTAB/i);
       expect(await foto()).toEqual(antes);                                  // emisión rechazada: sin eventos, asientos, movimientos ni cambios parciales
       expect(await cnt("cont_asientos")).toBe(2);
     });
@@ -228,13 +229,52 @@ d("cargador de datos sintéticos de homologación (MariaDB real)", () => {
       expect(await cnt("cont_reglas", "estado='SINTETICA'")).toBe(6);
     }, 60000);
 
-    it("TRAS el complemento, la emisión autorizada del desembolso #1 se contabiliza (Dr 2101 / Cr 1105) con los escritores reales y el voucher UAT04-000001 se conserva", async () => {
-      const e = await emitirTransferencia(TA, T91, desembolsoId, { version: versionAut, referenciaPago: "TRF-UAT04" });
+    // Integridad de Mayor y auxiliares: descuadres, totales, saldos por cuenta y auxiliares de Tesorería.
+    const integ = async () => ({
+      descuadrados: Number(((await root.query("SELECT COUNT(*) n FROM (SELECT asiento_id FROM hom_sintetico.cont_asiento_detalle GROUP BY asiento_id HAVING ROUND(SUM(debe)-SUM(haber),2)<>0) x"))[0] as RowDataPacket[])[0].n),
+      totales: JSON.stringify((await root.query("SELECT ROUND(SUM(debe),2) d, ROUND(SUM(haber),2) h FROM hom_sintetico.cont_asiento_detalle"))[0]),
+      mayor: ((await root.query("SELECT c.codigo, ROUND(SUM(d.debe),2) debe, ROUND(SUM(d.haber),2) haber FROM hom_sintetico.cont_asiento_detalle d JOIN hom_sintetico.cont_cuentas c ON c.id=d.cuenta_id GROUP BY c.codigo ORDER BY c.codigo"))[0] as RowDataPacket[]).map((x) => [x.codigo, Number(x.debe), Number(x.haber)]) as [string, number, number][],
+      aux: JSON.stringify((await root.query("SELECT estado, COUNT(*) n FROM hom_sintetico.tes_desembolsos GROUP BY estado ORDER BY estado"))[0]),
+    });
+    const saldoCta = (m: [string, number, number][], c: string) => { const x = m.find((r) => r[0] === c); return x ? [x[1], x[2]] : [0, 0]; };
+    const filaOtro = async () => JSON.stringify((await root.query("SELECT * FROM hom_sintetico.tes_desembolsos WHERE id=?", [desembolsoId]))[0]);
+
+    it("B06: el desembolso REAL de Walter (OTRO, sin CxP) NO se contabiliza contra Proveedores ni siquiera con las reglas cargadas: se rechaza sin dejar rastro y se conserva intacto", async () => {
+      const i0 = await integ(), f0 = await foto(), fila0 = await filaOtro();
+      await expect(emitirTransferencia(TA, T91, desembolsoId, { version: versionAut, referenciaPago: "TRF-UAT04" })).rejects.toMatchObject({ codigo: "DESEMBOLSO_SIN_CLASIFICACION_CONTABLE" });
+      expect(await foto()).toEqual(f0); expect(await integ()).toEqual(i0); expect(await filaOtro()).toBe(fila0);
+      expect(await cnt("cont_eventos", "tipo_evento='TES_DESEMBOLSO_EMITIDO'")).toBe(0);
+      expect(fila0).toContain("UAT04"); expect(fila0).toContain("AUTORIZADO");
+    });
+
+    it("B06: un desembolso a PROVEEDOR identificado sí se contabiliza (Dr 2101 / Cr 1105) y Mayor/auxiliares se mantienen íntegros en emisión, conciliación, deshacer conciliación y anulación", async () => {
+      const i0 = await integ(), fila0 = await filaOtro();
+      const banco = Number(((await root.query("SELECT id FROM hom_sintetico.cont_cuentas_bancarias WHERE empresa_id=1 AND entidad_id=10"))[0] as RowDataPacket[])[0].id);
+      let dp: Desembolso = await crearDesembolso(TA, T91, { cuentaBancariaId: banco, instrumento: "TRANSFERENCIA", moneda: "GTQ", monto: "40.00", fechaDocumento: "2026-12-11", beneficiarioTipo: "PROVEEDOR", beneficiarioRef: 5, beneficiarioNombre: "Proveedor 5", concepto: "B06 proveedor", claveIdempotencia: "b06-proveedor-1" });
+      dp = await solicitarDesembolso(TA, T91, dp.id, { version: dp.version }); dp = await autorizarDesembolso(TA, T92, dp.id, { version: dp.version });
+      const e = await emitirTransferencia(TA, T91, dp.id, { version: dp.version, referenciaPago: "TRF-B06" });
       expect(e.estado).not.toBe("AUTORIZADO");
-      expect(await cnt("cont_eventos", "tipo_evento='TES_DESEMBOLSO_EMITIDO'")).toBe(1);
-      const det = (await root.query("SELECT c.codigo, d.debe, d.haber FROM hom_sintetico.cont_asiento_detalle d JOIN hom_sintetico.cont_cuentas c ON c.id=d.cuenta_id JOIN hom_sintetico.cont_eventos ev ON ev.asiento_id=d.asiento_id WHERE ev.tipo_evento='TES_DESEMBOLSO_EMITIDO' ORDER BY d.id"))[0] as RowDataPacket[];
-      expect(det.map((x) => [x.codigo, Number(x.debe), Number(x.haber)])).toEqual([["2101", 100, 0], ["1105", 0, 100]]);
-      expect(JSON.stringify((await root.query("SELECT * FROM hom_sintetico.tes_desembolsos WHERE id=?", [desembolsoId]))[0])).toContain("UAT04");
+      const det = (await root.query("SELECT c.codigo, d.debe, d.haber FROM hom_sintetico.cont_asiento_detalle d JOIN hom_sintetico.cont_cuentas c ON c.id=d.cuenta_id JOIN hom_sintetico.cont_eventos ev ON ev.asiento_id=d.asiento_id WHERE ev.tipo_evento='TES_DESEMBOLSO_EMITIDO' AND ev.origen_id=? ORDER BY d.id", [dp.id]))[0] as RowDataPacket[];
+      expect(det.map((x) => [x.codigo, Number(x.debe), Number(x.haber)])).toEqual([["2101", 40, 0], ["1105", 0, 40]]);
+      const i1 = await integ(); expect(i1.descuadrados).toBe(0);
+      expect(saldoCta(i1.mayor, "2101")[0] - saldoCta(i0.mayor, "2101")[0]).toBe(40); expect(saldoCta(i1.mayor, "1105")[1] - saldoCta(i0.mayor, "1105")[1]).toBe(40);
+      // conciliación: liquida (Dr 1105 / Cr 1101)
+      const ex = await importarExtracto(TA, T91, { cuentaBancariaId: banco, saldoInicial: "1000.00", saldoFinal: "960.00", csv: "fecha,descripcion,referencia,monto\n2026-12-12,Transferencia TRF-B06,TRF-B06,-40.00" });
+      const [l] = await listarLineas(TA, ex.id);
+      const { conciliacionId } = await conciliarManual(TA, T91, { lineaId: l.id, desembolsoId: dp.id });
+      const i2 = await integ(); expect(i2.descuadrados).toBe(0);
+      expect(saldoCta(i2.mayor, "1105")[0] - saldoCta(i0.mayor, "1105")[0]).toBe(40); expect(saldoCta(i2.mayor, "1101")[1] - saldoCta(i0.mayor, "1101")[1]).toBe(40);
+      // deshacer la conciliación: contra-asiento; la emisión sigue en pie
+      await deshacerConciliacion(TA, T91, conciliacionId, { motivo: "B06 línea mal cruzada" });
+      const i3 = await integ(); expect(i3.descuadrados).toBe(0); expect(await cnt("cont_eventos", `tipo_evento='TES_DESEMBOLSO_EMITIDO' AND origen_id=${dp.id}`)).toBe(1);
+      // anulación del emitido (reverso): Proveedores y tránsito vuelven a su saldo neto previo
+      const act = (await root.query("SELECT version FROM hom_sintetico.tes_desembolsos WHERE id=?", [dp.id]))[0] as RowDataPacket[];
+      await anularDesembolso(TA, T91, dp.id, { version: Number(act[0].version), motivo: "B06 anulación", fechaReverso: "2026-12-12" });
+      const i4 = await integ(); expect(i4.descuadrados).toBe(0);
+      const neto = (m: [string, number, number][], c: string) => Math.round((saldoCta(m, c)[0] - saldoCta(m, c)[1]) * 100) / 100;
+      for (const cta of ["2101", "1105", "1101"]) expect(neto(i4.mayor, cta)).toBe(neto(i0.mayor, cta));
+      // el desembolso de Walter jamás se tocó
+      expect(await filaOtro()).toBe(fila0);
       await estado.pool?.end();
     });
 

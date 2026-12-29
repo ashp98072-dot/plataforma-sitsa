@@ -9,6 +9,7 @@
 // La política de Tesorería (segregación, voucher, contabilización) NO se crea ni cambia aquí: la define quien prueba desde la pantalla.
 // Uso:  node scripts/hostinger/sembrar-complemento-financiero.mjs [--ensayo] [--entidades=10,11,20] [--sin-latido]
 // Variables: las mismas que sembrar-homologacion.mjs (HOM_DB_PORT, HOM_SECRETOS, HOM_DATADIR, HOM_LATIDO_RUTA).
+import crypto from 'node:crypto';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import mysql from 'mysql2/promise';
@@ -23,11 +24,14 @@ export const REGLAS_PLAN = [
 ];
 export const ENTIDADES_DEFECTO = [[1, 10], [1, 11], [2, 20]];
 const TABLAS_VIGILADAS = ['cont_asientos', 'cont_asiento_detalle', 'cont_eventos', 'tes_desembolsos', 'tes_eventos', 'usuarios', 'cont_cuentas', 'cont_cuentas_bancarias', 'cont_periodos'];
-const TABLAS_PREEXISTENTES_INTACTAS = { cont_cuentas_rol: 'empresa_id,entidad_id,rol,cuenta_id,activa', cont_reglas: 'id,empresa_id,entidad_id,tipo_evento,version,estado,moneda', cont_regla_lineas: 'id,regla_id,orden,rol,lado,concepto', cont_moneda_config: 'empresa_id,entidad_id,moneda_funcional,moneda_operativa' };
+const TABLAS_PREEXISTENTES_INTACTAS = { cont_cuentas_rol: 'empresa_id,entidad_id,rol,cuenta_id,activa', cont_reglas: 'id,empresa_id,entidad_id,tipo_evento,version,estado,moneda', cont_regla_lineas: 'id,regla_id,orden,rol,lado,concepto', cont_moneda_config: 'empresa_id,entidad_id,moneda_funcional,moneda_operativa', cont_monedas: '', cont_moneda_historial: '', tes_politica_entidad: '' };
 
 const n = async (c, sql, p = []) => Number((await c.query(sql, p))[0][0].n);
-const huellaTabla = async (c, t) => { try { return (await c.query(`SELECT COUNT(*) n, COALESCE(SUM(CRC32(CONCAT_WS('|',${TABLAS_PREEXISTENTES_INTACTAS[t]}))),0) h FROM ${t}`))[0][0]; } catch { return null; } };
-
+/** Huella REAL por fila (SHA-256 del contenido completo de cada fila): permite comprobar que cada fila preexistente sigue IDÉNTICA, no solo que el conteo coincide. null = la tabla no existe en este esquema. */
+const huellaFilas = async (c, t) => {
+  try { const [rows] = await c.query(`SELECT * FROM ${t}`); return new Set(rows.map((r) => crypto.createHash('sha256').update(JSON.stringify(r)).digest('hex'))); }
+  catch (e) { if (e && e.code === 'ER_NO_SUCH_TABLE') return null; throw e; }
+};
 /** Fase de LECTURA: clasifica cada elemento. No escribe. */
 export async function planificar(c, entidades) {
   const acciones = [], conflictos = [], omitidos = [];
@@ -105,8 +109,8 @@ export async function complementar(cfg, { ensayo = false, entidades = ENTIDADES_
     let plan, huellas0;
     try {
       huellas0 = { vig: {}, intactas: {} };
-      for (const t of TABLAS_VIGILADAS) huellas0.vig[t] = await n(c, `SELECT COUNT(*) n FROM ${t}`);
-      for (const t of Object.keys(TABLAS_PREEXISTENTES_INTACTAS)) huellas0.intactas[t] = await huellaTabla(c, t);
+      for (const t of TABLAS_VIGILADAS) huellas0.vig[t] = await huellaFilas(c, t);
+      for (const t of Object.keys(TABLAS_PREEXISTENTES_INTACTAS)) huellas0.intactas[t] = await huellaFilas(c, t);
       plan = await planificar(c, entidades);
       if (plan.conflictos.length) throw new Bloqueo(`CONFLICTO con configuración existente (no se sobrescribe; no se escribió nada):\n   - ${plan.conflictos.join('\n   - ')}`);
       const nuevos = plan.acciones.filter((x) => x.estado === 'NUEVO');
@@ -114,7 +118,9 @@ export async function complementar(cfg, { ensayo = false, entidades = ENTIDADES_
       // Postcondiciones: lo planificado como NUEVO ya es IGUAL; nada preexistente cambió; Tesorería y contabilidad no se movieron; FK activas
       const post = await planificar(c, entidades);
       if (post.conflictos.length || post.acciones.some((x) => x.estado !== 'IGUAL')) throw new Bloqueo('la configuración resultante no es la esperada; se deshace todo.');
-      for (const t of TABLAS_VIGILADAS) if (await n(c, `SELECT COUNT(*) n FROM ${t}`) !== huellas0.vig[t]) throw new Bloqueo(`la carga modificó ${t}; se deshace todo.`);
+      // Comprobación EFECTIVA por fila: las tablas de negocio quedan idénticas; en las tablas de configuración toda fila preexistente sigue idéntica (solo pueden AÑADIRSE filas).
+      for (const t of TABLAS_VIGILADAS) { const d = await huellaFilas(c, t), a0 = huellas0.vig[t]; if ((a0 === null) !== (d === null) || (a0 && (a0.size !== d.size || [...a0].some((h) => !d.has(h))))) throw new Bloqueo(`la carga modificó ${t}; se deshace todo.`); }
+      for (const t of Object.keys(TABLAS_PREEXISTENTES_INTACTAS)) { const d = await huellaFilas(c, t), a0 = huellas0.intactas[t]; if (a0 && (!d || [...a0].some((h) => !d.has(h)))) throw new Bloqueo(`la carga alteró una fila preexistente de ${t}; se deshace todo.`); }
       const [[fk]] = await c.query('SELECT @@foreign_key_checks fk'); if (Number(fk.fk) !== 1) throw new Bloqueo('foreign_key_checks cambió durante la carga; se deshace todo.');
       const resumen = { nuevos: nuevos.length, iguales: plan.acciones.length - nuevos.length, detalle: plan.acciones.map((x) => `${x.estado} ${x.detalle}`), omitidos: plan.omitidos };
       if (ensayo) { await c.query('ROLLBACK'); log(`  [OK]    ENSAYO: ${nuevos.length} elemento(s) nuevo(s) se cargarían; todo deshecho (ROLLBACK)`); return { ensayo: true, cargaConfirmada: false, ...resumen, verificacion: { estado: 'ENSAYO', detalle: 'ensayo: nada que verificar.' } }; }
