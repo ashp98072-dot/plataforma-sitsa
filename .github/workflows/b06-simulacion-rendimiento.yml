@@ -1,0 +1,49 @@
+name: B06 simulación enero 2027 y rendimiento
+# Simulación integral de un mes operativo (930 viajes) + rendimiento a escala (30 000 viajes) del seguimiento operativo, en MariaDB 11.8.9 desechable. Datos SINTÉTICOS.
+on:
+  push:
+    branches: ['claude/novalvion-b06-candidato']
+    paths: ['src/lib/reportes-semanales/**', 'src/lib/contabilidad/consolidacion/simulacion-enero-2027.db.test.ts', 'sql/**', 'ci/integracion/**', '.github/workflows/b06-simulacion-rendimiento.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  simulacion:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    services:
+      mariadb:
+        image: mirror.gcr.io/library/mariadb:11.8.9@sha256:e1d5495f445654134f226f55a41ce0da227116f6f27f283101f405c794d841fc
+        env:
+          MARIADB_ALLOW_EMPTY_ROOT_PASSWORD: '1'
+          MARIADB_ROOT_HOST: '%'
+        ports: ['3419:3306']
+        options: >-
+          --health-cmd="healthcheck.sh --connect --innodb_initialized"
+          --health-interval=5s --health-timeout=5s --health-retries=20
+    steps:
+      - uses: actions/checkout@v4.2.2
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4.4.0
+        with:
+          node-version: '22'
+          cache: npm
+      - run: npm ci --no-audit --no-fund
+      - name: Simulación de enero 2027 y mediciones de rendimiento (MariaDB 11.8.9)
+        env:
+          CONS_E2E: 'SI'
+          CONS_DB_PORT: '3419'
+          CONS_EXIGIR_11_8_9: 'SI'
+          SIM_ESCALA: '30000'
+          SIM_SALIDA: artifacts/rendimiento-enero-2027.json
+        run: |
+          mkdir -p artifacts
+          npx vitest run src/lib/contabilidad/consolidacion/simulacion-enero-2027.db.test.ts --no-file-parallelism
+          cat artifacts/rendimiento-enero-2027.json
+      - uses: actions/upload-artifact@v4.6.2
+        if: always()
+        with:
+          name: rendimiento-enero-2027
+          path: artifacts/rendimiento-enero-2027.json
+          if-no-files-found: warn
