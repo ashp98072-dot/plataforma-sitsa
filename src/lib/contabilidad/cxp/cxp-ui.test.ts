@@ -33,7 +33,8 @@ describe("UI de Cuentas por pagar (M-3A/M-3B1)", () => {
   });
   it("el desglose previo al registro muestra neto, IVA, total, retención (restando) y monto pagadero", () => {
     for (const t of ["Valor neto (sin IVA)", "Total de la factura", "Retención de ISR", "Monto pagadero al proveedor"]) expect(src).toContain(t);
-    expect(src).toContain("− {q(calculo.isrMonto)}");
+    expect(src).toContain('− {q(calculo.isrMonto, moneda || "SIN_MONEDA")}');   // B05/UAT-04: la moneda de la vista previa es la ELEGIDA explícitamente; sin elección, SIN_MONEDA (nunca inferida)
+    expect(src).toContain('data-testid="cxp-moneda-factura"');
   });
   it("pagos: un pago a varias facturas de un proveedor, clave de idempotencia por formulario, sin enviar total ni empresa", () => {
     expect(src).toContain("claveIdempotencia: clave");
