@@ -47,6 +47,13 @@ const dosDec = (m: string | number) => Number(m).toFixed(2);
 export async function contabilizarDesembolso(c: PoolConnection, a: AmbitoTes, actor: ActorTes, h: { tipo: string; origen: { tipo: "TES_DESEMBOLSO" | "TES_CONCILIACION"; id: number }; fecha: string; moneda: string; monto: string | number }): Promise<ResultadoContTes> {
   const politica = await obtenerPoliticaTx(c, a);
   if (!politica.contabilizacion) return null;
+  // B06 P0: el evento GENÉRICO de emisión (Dr PROVEEDORES) solo se acredita para un desembolso a un PROVEEDOR identificado de la empresa. Un beneficiario OTRO/EMPLEADO sin
+  // origen vinculado NO tiene clasificación contable aprobada: se rechaza (la transacción de emisión completa se revierte) en lugar de cargarlo a Proveedores.
+  if (h.tipo === TIPO_EMITIDO && h.origen.tipo === "TES_DESEMBOLSO") {
+    const [d] = await c.query<RowDataPacket[]>("SELECT beneficiario_tipo, beneficiario_ref FROM tes_desembolsos WHERE empresa_id=? AND entidad_id=? AND id=?", [a.empresaId, a.entidadId, h.origen.id]);
+    const ok = d.length > 0 && d[0].beneficiario_tipo === "PROVEEDOR" && d[0].beneficiario_ref != null;
+    if (!ok) throw new ErrorTes("El desembolso no tiene clasificación contable acreditada (beneficiario PROVEEDOR identificado u origen vinculado). Contabilidad debe aprobar la regla para este tipo de beneficiario; no se contabiliza contra Proveedores por omisión.", 409, "DESEMBOLSO_SIN_CLASIFICACION_CONTABLE");
+  }
   try {
     return await contabilizarTx(c, a.empresaId, await usuario(c, actor), ambitoC(a, actor), { tipo: h.tipo, origen: h.origen, fecha: h.fecha, moneda: h.moneda, importes: { MONTO: dosDec(h.monto) } }, { laboratorio: politica.contabilizacion === "LABORATORIO" });
   } catch (e) { return traducir(e); }
