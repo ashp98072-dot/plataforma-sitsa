@@ -23,7 +23,8 @@ const CLAVE = { tablas: 1, columnas: 2, indices: 3, restricciones: 2, claves: 3,
 /** Categorías en las que NO se tolera ningún cambio (ni siquiera objetos nuevos): la cuenta de ejecución no puede crear triggers, rutinas ni vistas. */
 export const CATEGORIAS_ESTRICTAS = Object.freeze(['triggers', 'vistas', 'rutinas', 'parametros']);
 const sha = (t) => createHash('sha256').update(t).digest('hex');
-const texto = (v) => (v === null || v === undefined ? '∅' : String(v));
+// Los finales de linea no son semanticos: un checkout con CRLF (Windows) y un respaldo restaurado con LF deben dar la misma firma. En Linux (sin \r) no cambia nada.
+const texto = (v) => (v === null || v === undefined ? '∅' : String(v).replace(/\r\n?/g, '\n'));
 
 /** Inventario ordenado: [{cat, obj, firma}]. `obj` identifica el objeto; `firma` resume su definición completa (tipo, nulabilidad, defecto, cuerpo del trigger…). */
 export async function inventarioEsquema(consulta, db) {
