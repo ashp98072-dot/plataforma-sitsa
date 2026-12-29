@@ -7828,8 +7828,8 @@ describe.skipIf(!habilitado)("MIL-CONSOL-01 E: recorridos de negocio sobre el es
     }
     // ── NOVALVION BLOQUE 04 (P1/P2): semana laboral — unidad propia, conflicto de asignación, reprogramación, cancelación, cierre y paso a reportes ──
     {
-      // Prerrequisitos de la programación con unidad/piloto propios, AUSENTES del esquema consolidado (hallazgo B4): `tms_personal.id_empleado` (fase0) y `tms_plan_pilotos_adicionales`. Idempotentes; en el laboratorio descartable se aplican aquí
-      { const { readFileSync } = await import("node:fs"); for (const m of ["migrate-2026-08-fase0-tms-personal-empleado.sql", "migrate-2026-09-tms-plan-pilotos-adicionales.sql"]) { const sqlMig = readFileSync(`sql/${m}`, "utf8").replace(/--.*$/gm, "").trim(); for (const st of sqlMig.split(/;\s*(?:\n|$)/).map((x) => x.trim()).filter(Boolean)) await b.pool.query(st); } }
+      // B05 P0: el esquema consolidado limpio YA incluye `tms_personal.id_empleado` y `tms_plan_pilotos_adicionales` (sin aplicar migraciones ad hoc en la prueba).
+      expect((await q("SELECT COUNT(*) n FROM information_schema.columns WHERE table_schema = DATABASE() AND table_name = 'tms_personal' AND column_name = 'id_empleado'"))[0].n).toBe(1); expect((await q("SELECT COUNT(*) n FROM information_schema.tables WHERE table_schema = DATABASE() AND table_name = 'tms_plan_pilotos_adicionales'"))[0].n).toBe(1);
       const ctxB = { params: Promise.resolve({ slug: "e1" }) }; const cli = C[2];
       const [rt] = await q("SELECT id FROM tms_cliente_rutas WHERE cliente_id = ? ORDER BY id LIMIT 1", [cli.tms]);
       const W = { lun: "2027-01-04", mar: "2027-01-05" };
@@ -7838,6 +7838,17 @@ describe.skipIf(!habilitado)("MIL-CONSOL-01 E: recorridos de negocio sobre el es
       const estadoPlan = async (id: number) => String((await q("SELECT estado FROM tms_planes_viaje WHERE id = ?", [id]))[0].estado);
       // Asignación de unidad: ventana [carga, regreso); un traslape de la MISMA unidad se rechaza y no deja registro
       const a = await crear({ fechaPlan: W.lun, horaCarga: "08:00", regresoEstimado: `${W.lun}T12:00` }); expect(a.status, JSON.stringify(a)).toBeLessThan(300);
+      // B05 P0: piloto PRINCIPAL + piloto ADICIONAL (RRHH) en viaje propio, sobre el esquema consolidado limpio
+      await b.pool.query("INSERT INTO empleados (empresa_id, codigo, nombre, puesto, categoria_ops, estado) VALUES (1, 'B5-PEX', 'Piloto Extra B5', 'Piloto', 'Piloto', 'Activo'), (1, 'B5-NOP', 'Administrativo B5', 'Contador', 'Administrativo', 'Activo')");
+      const [pex] = await q("SELECT id FROM empleados WHERE empresa_id=1 AND codigo='B5-PEX'"); const [nop] = await q("SELECT id FROM empleados WHERE empresa_id=1 AND codigo='B5-NOP'");
+      const conExtra = await crear({ fechaPlan: "2027-01-06", horaCarga: "08:00", regresoEstimado: "2027-01-06T10:00", placa: "P-B5-EXT", pilotoNombre: "Piloto Principal B5", pilotoExtraEmpleadoId: Number(pex.id) }); expect(conExtra.status, JSON.stringify(conExtra)).toBeLessThan(300);
+      const ad = await q("SELECT a.personal_id, a.orden, p.piloto_id FROM tms_plan_pilotos_adicionales a JOIN tms_planes_viaje p ON p.id = a.plan_id WHERE a.plan_id = ? AND a.empresa_id = 1", [conExtra.id]);
+      expect(ad.length).toBe(1); expect(Number(ad[0].piloto_id)).toBeGreaterThan(0); expect(Number(ad[0].personal_id)).not.toBe(Number(ad[0].piloto_id));
+      expect((await q("SELECT COUNT(*) n FROM tms_personal WHERE empresa_id = 1 AND id_empleado = ?", [pex.id]))[0].n).toBe(1);     // el vínculo RRHH ↔ TMS quedó en id_empleado
+      const nopRes = await crear({ fechaPlan: "2027-01-06", horaCarga: "12:00", regresoEstimado: "2027-01-06T14:00", placa: "P-B5-EXT2", pilotoNombre: "Otro B5", pilotoExtraEmpleadoId: Number(nop.id) }); expect(nopRes.status).toBe(400);   // un empleado que no es piloto no se acepta
+      const terc = await crear({ fechaPlan: "2027-01-06", horaCarga: "12:00", regresoEstimado: "2027-01-06T14:00", tipoViaje: "Tercerizado", unidadExternaPlaca: "EXT-B5", pilotoExternoNombre: "Ext", pilotoExtraEmpleadoId: Number(pex.id) }); expect(terc.status).toBe(400);   // el extra no aplica a tercerizados
+      // Mismo piloto extra en otra empresa/viaje superpuesto: la disponibilidad del extra también se valida
+      const solape = await crear({ fechaPlan: "2027-01-06", horaCarga: "09:00", regresoEstimado: "2027-01-06T11:00", placa: "P-B5-OTRA", pilotoNombre: "Principal B5 bis", pilotoExtraEmpleadoId: Number(pex.id) }); expect(solape.status, JSON.stringify(solape)).toBe(409);
       const antes = await conteo("tms_planes_viaje", "empresa_id=1");
       const choque = await crear({ fechaPlan: W.lun, horaCarga: "10:00", regresoEstimado: `${W.lun}T14:00` }); expect(choque.status, JSON.stringify(choque)).toBe(409);
       expect(await conteo("tms_planes_viaje", "empresa_id=1")).toBe(antes);

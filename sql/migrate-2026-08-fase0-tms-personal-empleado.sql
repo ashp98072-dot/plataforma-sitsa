@@ -20,7 +20,7 @@ WHERE tp.id_empleado IS NULL;
 
 ALTER TABLE tms_personal
   ADD CONSTRAINT fk_tmspers_empleado
-  FOREIGN KEY (id_empleado) REFERENCES empleados(id) ON DELETE SET NULL;
+  FOREIGN KEY IF NOT EXISTS (id_empleado) REFERENCES empleados(id) ON DELETE SET NULL;
 
 -- Para revisar manualmente cuáles quedaron sin vincular:
 -- SELECT id, empresa_id, codigo, nombre FROM tms_personal WHERE id_empleado IS NULL;

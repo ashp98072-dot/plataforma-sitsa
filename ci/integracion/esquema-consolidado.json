@@ -27,6 +27,8 @@
   "sql/migrate-2026-12-fiscal-estado-reportes.sql",
   "sql/migrate-2026-09-tms-cierre-manual-operaciones.sql",
   "sql/migrate-2026-12-tms-atribucion-fiscal.sql",
+    "sql/migrate-2026-08-fase0-tms-personal-empleado.sql",
+    "sql/migrate-2026-09-tms-plan-pilotos-adicionales.sql",
   "scripts/cxp-m3a-ddl.sql"
  ],
  "laboratorio": [
