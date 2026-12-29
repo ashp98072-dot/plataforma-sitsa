@@ -75,6 +75,7 @@ import { listarAnticiposLab, registrarAnticipoLab, reversarAnticipoIntegradoLab 
 import { aplicarAnticipoLab, reversarAplicacionAnticipoLab } from "@/lib/facturacion/aplicaciones-anticipo-lab";
 import { reservarDevolucionLab } from "@/lib/contabilidad/cxc/devolucion-reserva-lab";
 import { anularDevolucionLab, autorizarDevolucionLab, emitirDevolucionLab, sincronizarDevolucionLab, sincronizarPendientesDevolucionesLab } from "@/lib/contabilidad/cxc/devolucion-integrada-lab";
+import { controlesConsistencia, trazabilidadServicio } from "@/lib/reportes-semanales/trazabilidad";
 import { importarNeutro, previsualizarNeutro, revertirNeutro, type OpcionesNeutro } from "@/lib/contabilidad/migracion/motor-neutro";
 import { PUERTOS, promover, revertirPromocionCxcAbiertos, type Puertos } from "@/lib/contabilidad/migracion/promocion";
 import { tablaDesdeCsv } from "@/lib/contabilidad/migracion/adaptadores";
@@ -7449,4 +7450,42 @@ describe.skipIf(!habilitado)("MIL-CONSOL-01 E: recorridos de negocio sobre el es
     expect((await bancosVsMayor(1, CA, { desde: "2026-01-01", hasta: "2026-12-31" })).residuoNoExplicado).toBe("0.00"); expect((await reporteAnticipos(1, CA)).diferencia).toBe("0.00");
     expect(await conteo("cont_eventos", "empresa_id=1")).toBeGreaterThan(base.eventos); expect(await conteo("cont_asientos", "empresa_id=1")).toBeGreaterThan(base.asientos);
   }, 280000);
+
+  it("NOVALVION 2027: trazabilidad de un servicio (viaje→línea→factura→cobro) y controles de consistencia/duplicidad sobre datos reales del recorrido; las inconsistencias inyectadas se detectan y el alcance por entidad se respeta", async () => {
+    const act = { usuarioId: 91, empresaId: 1, entidadIds: [10] };
+    const [v] = await q("SELECT l.plan_id, l.id linea_id, l.reporte_id, lf.factura_id FROM rep_reporte_lineas l JOIN rep_linea_facturas lf ON lf.linea_id = l.id AND lf.vigente = 1 WHERE l.empresa_id = 1 AND l.vigente = 1 ORDER BY l.id LIMIT 1");
+    expect(v, "el recorrido P2 deja un servicio facturado vigente").toBeTruthy();
+    const plan = Number(v.plan_id), linea = Number(v.linea_id), reporte = Number(v.reporte_id), factura = Number(v.factura_id);
+    // 1. Cadena completa y limpia
+    const t = await trazabilidadServicio(b.pool, act, plan); expect(t.ok, JSON.stringify(t)).toBe(true); if (!t.ok) return;
+    const etapas = t.pasos.map(p => p.etapa); for (const e of ["VIAJE", "LINEA_REPORTE", "FACTURA"]) expect(etapas, e).toContain(e);
+    expect(t.reportesVigentes).toBe(1); expect(t.facturasVigentes).toBe(1);
+    const limpio = await controlesConsistencia(b.pool, act); expect(limpio.ok).toBe(true); if (!limpio.ok) return;
+    expect(limpio.hallazgos.filter(h => h.severidad === "ERROR"), JSON.stringify(limpio.hallazgos)).toEqual([]);
+    expect(limpio.revisados).toBeGreaterThan(0);
+    // 2. Alcance: sin entidades autorizadas o con otra entidad, el servicio no se revela ni se revisan sus reportes
+    expect((await trazabilidadServicio(b.pool, { ...act, entidadIds: [] }, plan))).toMatchObject({ ok: false, codigo: "NO_ENCONTRADO" });
+    expect((await trazabilidadServicio(b.pool, { ...act, entidadIds: [11] }, plan))).toMatchObject({ ok: false, codigo: "NO_ENCONTRADO" });
+    expect((await trazabilidadServicio(b.pool, { ...act, empresaId: 2 }, plan))).toMatchObject({ ok: false, codigo: "NO_ENCONTRADO" });
+    expect((await controlesConsistencia(b.pool, { ...act, entidadIds: [11] }, { reporteId: reporte }))).toMatchObject({ ok: true, revisados: 0 });
+    expect((await trazabilidadServicio(b.pool, act, -1))).toMatchObject({ ok: false, codigo: "VALIDACION" });
+    // 3. Inyección de inconsistencias (se restauran al final): cliente, entidad, fecha, cancelación y vínculo de factura
+    const [p0] = await q("SELECT cliente_id, estado, fecha_plan, entidad_fiscal_id FROM tms_planes_viaje WHERE id = ?", [plan]);
+    const [lf0] = await q("SELECT id, monto_facturado FROM rep_linea_facturas WHERE linea_id = ? AND vigente = 1", [linea]);
+    const hall = async () => { const r = await controlesConsistencia(b.pool, act, { reporteId: reporte }); if (!r.ok) throw new Error("controles"); return new Set(r.hallazgos.map(h => h.codigo)); };
+    try {
+      await b.pool.query("UPDATE tms_planes_viaje SET cliente_id = NULL, estado = 'Cancelado', fecha_plan = '2030-01-01', entidad_fiscal_id = 11 WHERE id = ?", [plan]);
+      const a1 = await hall();
+      for (const c of ["CLIENTE_DISTINTO", "VIAJE_CANCELADO_EN_REPORTE", "FECHA_FUERA_DE_PERIODO", "ENTIDAD_DISTINTA"]) expect(a1.has(c as never), c).toBe(true);
+      await b.pool.query("UPDATE rep_linea_facturas SET monto_facturado = monto_facturado + 1 WHERE id = ?", [lf0.id]);
+      expect((await hall()).has("IMPORTE_FACTURADO_DISTINTO")).toBe(true);
+      await b.pool.query("UPDATE fact_facturas SET estado_admin = 'Anulada' WHERE id = ?", [factura]);
+      expect((await hall()).has("FACTURA_ANULADA_VIGENTE")).toBe(true);
+    } finally {
+      await b.pool.query("UPDATE fact_facturas SET estado_admin = 'Emitida' WHERE id = ? AND estado_admin = 'Anulada'", [factura]).catch(() => undefined);
+      await b.pool.query("UPDATE rep_linea_facturas SET monto_facturado = ? WHERE id = ?", [lf0.monto_facturado, lf0.id]).catch(() => undefined);
+      await b.pool.query("UPDATE tms_planes_viaje SET cliente_id = ?, estado = ?, fecha_plan = ?, entidad_fiscal_id = ? WHERE id = ?", [p0.cliente_id, p0.estado, p0.fecha_plan, p0.entidad_fiscal_id, plan]);
+    }
+    const final = await controlesConsistencia(b.pool, act); expect(final.ok && final.hallazgos.filter(h => h.severidad === "ERROR")).toEqual([]);
+  }, 120000);
 });

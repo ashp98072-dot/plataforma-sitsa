@@ -8,6 +8,7 @@ import EconomiaPanel from "./economia-panel";
 import ExportarPanel from "./exportar-panel";
 import RevisionPanel from "./revision-panel";
 import FacturaPanel from "./factura-panel";
+import ConsistenciaPanel from "./consistencia-panel";
 
 type Rechazo = { planId: number; codigo: string; mensaje: string };
 type Aviso = { tipo: "ok" | "error"; mensaje: string; rechazos?: Rechazo[] };
@@ -197,6 +198,7 @@ export default function DetalleClient({ slug, id }: { slug: string; id: string }
       <RevisionPanel slug={slug} id={id} onCambio={() => void cargar()} onVerificacion={setAprobacionVerificada} />
 
       <FacturaPanel slug={slug} id={id} aprobado={aprobacionVerificada} />
+      <ConsistenciaPanel slug={slug} id={id} />
 
       <EconomiaPanel slug={slug} id={id} editable={editable} onCambio={() => void cargar()} />
 
