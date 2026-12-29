@@ -37,5 +37,6 @@ No se inventó ninguna política. Se mantienen cerradas:
 ## Verificación (estado: VERIFICADO TÉCNICAMENTE; no APROBADO PARA PRODUCCIÓN)
 - Local con MariaDB real: recorridos consolidados 122 passed | 3 skipped; unitarias de reportes y hostinger verdes; `tsc --noEmit` 0 errores.
 - CI sobre `5696ed78`: amplia 15/16 (solo `historial-completo-compras`, rojo por diseño; incluye navegador integrado con I35–I38 y suite completa), homologación, paquete y CxC verdes (runs 52440153254, 52440159016, 52440161853, 52440156103).
-- CI sobre `dd269e64` (incluye CSV): paquete 52443227439, homologación 52443224686 y CxC 52443221781 verdes; amplia 52443219079 con un fallo de navegador (UAT-01 P0-3, carrera de renderizado en CxC al contar el elemento antes de pintar) corregido con espera explícita en el script; ver informe final para el run definitivo.
+- CI sobre `dd269e64`: paquete 52443227439, homologación 52443224686 y CxC 52443221781 verdes; la amplia (52443219079) tuvo un fallo de navegador en UAT-01 P0-3 (carrera de renderizado en CxC: se contaba el elemento antes de pintarse), corregido con espera explícita en el script.
+- CI sobre el HEAD final `bff1af01`: **amplia 15/16** (52445259042; solo `historial-completo-compras`, rojo por diseño; todos los shards de navegador, instalación y suite completa verdes), paquete 52447822108 ✓, CxC 52447815902 ✓; homologación 52447819394 encolada al cierre (sin resultado al redactar; la misma suite pasó en `dd269e64`).
 - Capturas I35–I38 y A+B1: sin cambio, A+B1 sigue NO APROBADO.
