@@ -95,7 +95,10 @@ export default function ReportesClient({ slug }: { slug: string }) {
       {cargando && <p className="text-sm text-[var(--muted)]" role="status">Cargando reportes…</p>}
       {datos && !error && (
         <section className="space-y-3">
-          <p className="text-sm text-[var(--muted)]">{datos.total} reporte{datos.total === 1 ? "" : "s"}</p>
+          <div className="flex items-center justify-between gap-2">
+            <p className="text-sm text-[var(--muted)]">{datos.total} reporte{datos.total === 1 ? "" : "s"}</p>
+            {datos.total > 0 && <a className="rounded border border-[var(--border)] px-3 py-1.5 text-xs" data-testid="rep-lista-exportar" href={`/api/empresas/${encodeURIComponent(slug)}/reportes-semanales/reportes/lista-csv?${new URLSearchParams(Object.entries({ estado, desde, hasta, facturacion, ...(cliente ? { clienteId: String(cliente.id) } : {}) }).filter(([, v]) => v)).toString()}`}>Exportar lista (CSV)</a>}
+          </div>
           {datos.reportes.length === 0 ? <p className="rounded-xl border border-dashed border-[var(--border)] p-6 text-center text-sm text-[var(--muted)]">No hay reportes guardados con estos filtros.</p> : (
             <div className="overflow-x-auto rounded-xl border border-[var(--border)] bg-[var(--card)]">
               <table className="min-w-full text-left text-xs">

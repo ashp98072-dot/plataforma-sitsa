@@ -21,3 +21,16 @@ describe("HTTP trazabilidad/consistencia", () => {
     const r = await responderTrazabilidad("e", "0", d); expect(r.status).toBe(404); expect(r.headers.get("cache-control")).toBe("private, no-store");
   });
 });
+
+import { responderListaCsv } from "./http-trazabilidad";
+describe("HTTP lista CSV", () => {
+  it("exige permiso de exportación, pagina hasta el final y devuelve CSV sin caché pública", async () => {
+    const lista = vi.fn(async (_p: unknown, _a: unknown, f: { page: number }) => ({ ok: true, reportes: [{ id: f.page, numero: `R${f.page}`, clienteNombre: "C", entidadNombre: "E", estado: "APROBADO", periodoDesde: "2026-12-01", periodoHasta: "2026-12-07", lineas: 1, noCerrados: 0, importeAprobado: "1.00", importeFacturado: "0.00", facturas: 0, actualizadoEn: "x" }], total: 2, page: f.page, pageSize: 100, totalPaginas: 2 }));
+    const g = vi.fn(async () => ok); const d = { guard: g as never, pool: (() => ({})) as never, servicio: { listarReportes: lista as never } };
+    const r = await responderListaCsv("e", "http://x/a?estado=APROBADO&facturacion=SIN_FACTURA", d);
+    expect(g).toHaveBeenCalledWith("e", "exportar_reportes"); expect(r.status).toBe(200); expect(r.headers.get("content-type")).toContain("text/csv"); expect(r.headers.get("cache-control")).toBe("private, no-store");
+    expect(lista).toHaveBeenCalledTimes(2); expect((await r.text()).match(/R\d/g)).toHaveLength(2);
+    expect((await responderListaCsv("e", "http://x/a?clienteId=abc", d)).status).toBe(400);
+    const den = { ...d, guard: (async () => ({ error: NextResponse.json({}, { status: 403 }) })) as never }; expect((await responderListaCsv("e", "http://x/a", den)).status).toBe(403);
+  });
+});
