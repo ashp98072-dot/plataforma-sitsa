@@ -1,5 +1,7 @@
 # B08 — Decisiones pendientes para Contabilidad y Dirección (documento ejecutivo)
 
+> **Nota B09:** las 12 decisiones de B07 sin hoja aquí (A02, E09, C05, C11, J02, J03, J06, Q02, Q03, Q04, R12, Q06) y la transversal de clientes sin vínculo se incorporan en `B09-DECISIONES-EJECUTIVO-CONSOLIDADO.md` (hojas E-1…E-10). El índice único está allí.
+
 **Uso:** una hoja por decisión. Los ejemplos usan cifras SINTÉTICAS; las alternativas se presentan sin recomendación: **ninguna política está asumida** y hoy el sistema usa los valores sintéticos indicados. Lo que no se resuelva sigue bloqueado (no se «inventa» una política). A+B1 permanece NO APROBADO.
 
 **Índice por tipo de decisión.** Contables: C-1 a C-7. Administrativas: AD-1 a AD-4. Técnicas: T-1 a T-3. Proveedores externos: ver `B08-SOLICITUDES-EXTERNAS.md`.
