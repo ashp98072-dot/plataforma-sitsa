@@ -12,7 +12,7 @@ param(
   [Parameter(Mandatory = $true)][int]$Puerto,
   [Parameter(Mandatory = $true)][string]$MariaDbBin,
   [Parameter(Mandatory = $true)][string]$Secretos,
-  [string]$Remoto = 'github',
+  [string]$Remoto = 'origin',
   [switch]$SoloPreflight
 )
 $ErrorActionPreference = 'Stop'

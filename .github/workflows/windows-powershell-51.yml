@@ -28,3 +28,102 @@ jobs:
       - name: Pruebas funcionales con instancias desechables
         shell: powershell
         run: powershell -NoProfile -ExecutionPolicy Bypass -File scripts\hostinger\windows\pruebas-funcionales.ps1
+
+  e2e-mariadb-real:
+    # Instalación integral en Windows con MariaDB 11.8.9 REAL y una instancia desechable (datadir/puerto nuevos en la carpeta temporal del runner).
+    runs-on: windows-latest
+    timeout-minutes: 60
+    env:
+      PUERTO_DB: '3417'
+      PUERTO_WEB: '3200'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: MariaDB 11.8.9 real (zip oficial) en carpeta desechable
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $base = Join-Path $env:RUNNER_TEMP 'hom-e2e'
+          New-Item -ItemType Directory -Force -Path $base | Out-Null
+          $zip = Join-Path $base 'mariadb.zip'
+          Invoke-WebRequest -UseBasicParsing -Uri 'https://archive.mariadb.org/mariadb-11.8.9/winx64-packages/mariadb-11.8.9-winx64.zip' -OutFile $zip
+          Expand-Archive -LiteralPath $zip -DestinationPath (Join-Path $base 'mariadb')
+          $bin = (Get-ChildItem -Path (Join-Path $base 'mariadb') -Recurse -Filter mariadbd.exe | Select-Object -First 1).DirectoryName
+          Write-Host ("bin: " + $bin)
+          $v = (& (Join-Path $bin 'mariadbd.exe') --version) | Out-String
+          Write-Host $v
+          if ($v -notmatch '11\.8\.9') { throw "No es 11.8.9" }
+          "MARIADB_BIN=$bin" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding ascii
+          "BASE_E2E=$base" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding ascii
+      - name: Instalador reproducible (preflight, worktree del SHA, npm ci, instancia nueva, instalador oficial)
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          powershell -NoProfile -ExecutionPolicy Bypass -File scripts\hostinger\windows\instalar-candidato.ps1 `
+            -Sha $env:GITHUB_SHA -Carpeta (Join-Path $env:BASE_E2E 'candidato') -Datadir (Join-Path $env:BASE_E2E 'datos') `
+            -Puerto $env:PUERTO_DB -MariaDbBin $env:MARIADB_BIN -Secretos (Join-Path $env:BASE_E2E 'secretos')
+          if ($LASTEXITCODE -ne 0) { throw "instalar-candidato.ps1 fallo" }
+      - name: Sellar, endurecer, usuarios, aislamiento, respaldo y restauracion verificada
+        shell: powershell
+        working-directory: ${{ runner.temp }}\hom-e2e\candidato
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $env:HOM_DB_HOST = '127.0.0.1'; $env:HOM_DB_PORT = $env:PUERTO_DB
+          $env:HOM_DATADIR = (Join-Path $env:BASE_E2E 'datos').Replace('\', '/'); $env:HOM_SECRETOS = (Join-Path $env:BASE_E2E 'secretos')
+          $env:HOM_ADMIN_USER = 'root'; $env:HOM_ADMIN_PASSWORD = ''; $env:HOM_MARIADB_BIN = $env:MARIADB_BIN
+          $art = 'hom-' + ('b' * 64)
+          foreach ($c in @(@('sellar', '--artefacto', $art), @('endurecer'), @('usuarios'), @('probar-aislamiento'), @('probar-restauracion'), @('verificar-restauracion'))) {
+            Write-Host ("=== " + ($c -join ' '))
+            & node scripts/hostinger/homologacion-servidor.mjs @c
+            if ($LASTEXITCODE -ne 0) { throw ("fallo: " + ($c -join ' ')) }
+          }
+          # Reinstalar sobre la base poblada DEBE rechazarse
+          & node scripts/hostinger/homologacion-servidor.mjs instalar
+          if ($LASTEXITCODE -eq 0) { throw "Se permitio reinstalar sobre una base poblada" } else { $global:LASTEXITCODE = 0 }
+      - name: Aplicacion web (build + next start en loopback) y acceso desde navegador
+        shell: powershell
+        working-directory: ${{ runner.temp }}\hom-e2e\candidato
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $sec = Join-Path (Join-Path $env:BASE_E2E 'secretos') 'hom-secretos.env'
+          Get-Content -LiteralPath $sec | ForEach-Object { if ($_ -match '^\s*([A-Z0-9_]+)=(.*)$') { Set-Item -Path ("Env:" + $Matches[1]) -Value $Matches[2].Trim('"') } }
+          $env:DB_HOST = '127.0.0.1'; $env:DB_PORT = $env:PUERTO_DB
+          $env:NODE_OPTIONS = '--max-old-space-size=4096'
+          & npm run build
+          if ($LASTEXITCODE -ne 0) { throw "build fallo" }
+          $out = Join-Path $env:BASE_E2E 'web.out.txt'; $err = Join-Path $env:BASE_E2E 'web.err.txt'
+          $web = Start-Process -FilePath 'node' -ArgumentList @('node_modules\next\dist\bin\next', 'start', '-H', '127.0.0.1', '-p', $env:PUERTO_WEB) -PassThru -WindowStyle Hidden -RedirectStandardOutput $out -RedirectStandardError $err
+          try {
+            $ok = $false
+            for ($i = 0; $i -lt 60 -and -not $ok; $i++) { Start-Sleep -Seconds 2; try { $r = Invoke-WebRequest -UseBasicParsing -Uri ('http://127.0.0.1:' + $env:PUERTO_WEB + '/login') -TimeoutSec 10; $ok = ($r.StatusCode -eq 200) } catch { } }
+            if (-not $ok) { Get-Content $out, $err -ErrorAction SilentlyContinue | Select-Object -Last 40; throw "La aplicacion no respondio 200 en /login" }
+            Write-Host "GET /login -> 200"
+            $chrome = 'C:\Program Files\Google\Chrome\Application\chrome.exe'
+            $png = Join-Path $env:BASE_E2E 'login-navegador.png'
+            & $chrome --headless=new --disable-gpu --no-sandbox ('--screenshot=' + $png) --window-size=1280,800 ('http://127.0.0.1:' + $env:PUERTO_WEB + '/login')
+            Start-Sleep -Seconds 3
+            if (-not (Test-Path $png) -or (Get-Item $png).Length -lt 5000) { throw "Captura de navegador ausente o vacia" }
+            Write-Host ("Captura del navegador: " + (Get-Item $png).Length + " bytes")
+          } finally { if ($web -and -not $web.HasExited) { $web.Kill() } }
+      - name: Detencion segura y verificaciones finales
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $datos = Join-Path $env:BASE_E2E 'datos'
+          powershell -NoProfile -ExecutionPolicy Bypass -File scripts\hostinger\windows\laboratorio.ps1 -Accion detener -Datadir $datos -Puerto $env:PUERTO_DB -MariaDbBin $env:MARIADB_BIN
+          if ($LASTEXITCODE -ne 0) { throw "detener fallo" }
+          $r = powershell -NoProfile -ExecutionPolicy Bypass -File scripts\hostinger\windows\laboratorio.ps1 -Accion estado -Datadir $datos -Puerto $env:PUERTO_DB -MariaDbBin $env:MARIADB_BIN | Out-String
+          if ($r -notmatch 'DETENIDA') { throw "La instancia sigue en ejecucion" }
+          if (-not (Test-Path (Join-Path $datos 'hom_sintetico'))) { throw "El datadir perdio hom_sintetico" }
+          Write-Host "Detenida; datadir intacto."
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: e2e-windows-evidencia
+          path: |
+            ${{ runner.temp }}\hom-e2e\login-navegador.png
+            ${{ runner.temp }}\hom-e2e\web.out.txt
+            ${{ runner.temp }}\hom-e2e\web.err.txt
+            ${{ runner.temp }}\hom-e2e\mariadb-*.log
