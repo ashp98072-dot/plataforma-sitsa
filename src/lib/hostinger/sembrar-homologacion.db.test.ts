@@ -8,7 +8,7 @@ import path from "node:path";
 import mysql from "mysql2/promise";
 import { instalarConsolidado } from "../../../scripts/ci/integracion/instalador-consolidado.mjs";
 import { huellaEsquema } from "../../../scripts/hostinger/huella-esquema.mjs";
-import { sembrar, cfgDeEntorno, leerLatido, evaluarIdentidad, Bloqueo } from "../../../scripts/hostinger/sembrar-homologacion.mjs";
+import { esperarLatido, clasificarLatido, codigoSalida, sembrar, cfgDeEntorno, leerLatido, evaluarIdentidad, Bloqueo } from "../../../scripts/hostinger/sembrar-homologacion.mjs";
 import { verifyPassword } from "@/lib/password";
 
 const activo = process.env.HOM_CARGA_E2E === "SI" && Boolean(process.env.HOM_CARGA_PUERTO);
@@ -16,7 +16,7 @@ const PUERTO = Number(process.env.HOM_CARGA_PUERTO);
 const d = activo ? describe : describe.skip;
 
 d("cargador de datos sintéticos de homologación (MariaDB real)", () => {
-  let root: mysql.Connection, dirSecretos: string, token: string, claves: { publica: string; privada: string };
+  let adminHash = "", adminSal = ""; let root: mysql.Connection, dirSecretos: string, token: string, claves: { publica: string; privada: string };
   const logs: string[] = [];
   const log = (m: string) => { logs.push(m); };
   const cfg = () => ({ ...cfgDeEntorno({ HOM_DB_PORT: String(PUERTO), HOM_SECRETOS: dirSecretos } as unknown as NodeJS.ProcessEnv), versionEsperada: "10.11" });
@@ -41,6 +41,9 @@ d("cargador de datos sintéticos de homologación (MariaDB real)", () => {
     await root.query("INSERT INTO hom_control.hom_perfil_origen (id, perfil, token_sha256, artefacto_sha256, sintetico, version_servidor, puerto, datadir, hostname, huella_esquema, tablas) VALUES (1,'homologacion-servidor',?,?,1,?,?,?,?,?,?)", [crypto.createHash("sha256").update(token).digest("hex"), "a".repeat(64), "10.11.14-MariaDB", PUERTO, "/tmp/mdb3/", "h", h.huella, h.tablas]);
     await root.query("GRANT SELECT ON `hom\\_control`.* TO 'hom_app'@'127.0.0.1'");
     await root.query("REVOKE DROP, TRIGGER, CREATE ROUTINE, ALTER ROUTINE ON `hom\\_sintetico`.* FROM 'hom_app'@'127.0.0.1'");
+    // Como el procedimiento real: instalación → sellado → endurecimiento → «usuarios» (crea admin_hom id 7090 con contraseña propia) → ensayo → carga
+    adminHash = crypto.randomBytes(64).toString("hex"); adminSal = crypto.randomBytes(32).toString("hex");
+    await root.query("INSERT INTO hom_sintetico.usuarios (id, username, nombre, password_hash, salt, rol_global, acceso_todas_empresas) VALUES (7090,'admin_hom','Administrador de homologación (sintético)',?,?,'Admin',1)", [adminHash, adminSal]);
     claves = (() => { const k = crypto.generateKeyPairSync("ed25519"); return { publica: k.publicKey.export({ type: "spki", format: "der" }).toString("base64"), privada: k.privateKey.export({ type: "pkcs8", format: "der" }).toString("base64") }; })();
     dirSecretos = fs.mkdtempSync(path.join(os.tmpdir(), "hom-sec-"));
     fs.writeFileSync(path.join(dirSecretos, "hom-secretos.env"), `DB_HOST=127.0.0.1\nDB_PORT=${PUERTO}\nDB_USER=hom_app\nDB_PASSWORD=${clave}\nDB_NAME=hom_sintetico\nHOM_VERIF_CLAVE_PUBLICA=${claves.publica}\nHOM_TOKEN=${token}\n`, { mode: 0o600 });
@@ -92,7 +95,8 @@ d("cargador de datos sintéticos de homologación (MariaDB real)", () => {
     const r = await sembrar({ ...cfg(), latido: latidoRuta }, { log, esperarLatidoNuevo: true });
     clearTimeout(lanzar);
     expect(r.latidoOk).toBe(true);
-    expect(r.resumen).toMatchObject({ empresas: 2, usuarios: 8, entidades: 3, ejercicios: 3, periodos: 4 });
+    expect(r.cargaConfirmada).toBe(true); expect(r.verificacion?.estado).toBe("CONFIRMADA");
+    expect(r.resumen).toMatchObject({ empresas: 2, usuarios: 9, usuariosSinteticos: 8, entidades: 3, ejercicios: 3, periodos: 4 });
     expect(r.resumen.clientes).toBe(4); expect(r.resumen.cuentasBancarias).toBe(3); expect(r.resumen.viajes).toBe(12); expect(r.omitidos).toEqual([]);
     // Contraseñas: archivo 0600, ninguna aparece en la salida, todas verifican con la función REAL de la aplicación
     const archivo = path.join(dirSecretos, "hom-usuarios-sinteticos.txt"); const txt = fs.readFileSync(archivo, "utf8");
@@ -125,5 +129,27 @@ d("cargador de datos sintéticos de homologación (MariaDB real)", () => {
   it("una segunda carga se BLOQUEA (la base ya tiene datos) y no cambia nada", async () => {
     await expect(sembrar(cfg(), { log, esperarLatidoNuevo: false })).rejects.toThrow(/ya tiene|ya existen/);
     expect(Number(((await root.query("SELECT COUNT(*) n FROM hom_sintetico.empresas"))[0] as { n: number }[])[0].n)).toBe(2);
+  });
+
+  it("admin_hom se conserva EXACTAMENTE (misma contraseña y sal) y es el único usuario no sintético", async () => {
+    const [[a]] = (await root.query("SELECT password_hash h, salt s, rol_global r, activo FROM hom_sintetico.usuarios WHERE id=7090 AND username='admin_hom'")) as unknown as [[{ h: string; s: string; r: string; activo: number }]];
+    expect(a.h).toBe(adminHash); expect(a.s).toBe(adminSal); expect(a.r).toBe("Admin");
+    const [[t]] = (await root.query("SELECT COUNT(*) n FROM hom_sintetico.usuarios")) as unknown as [[{ n: number }]]; expect(Number(t.n)).toBe(9);
+    expect(fs.readFileSync(path.join(dirSecretos, "hom-usuarios-sinteticos.txt"), "utf8")).not.toContain("admin_hom /");
+  });
+
+  it("cada viaje sintético usa una ruta que pertenece a SU cliente (sin cruces)", async () => {
+    const [[x]] = (await root.query("SELECT COUNT(*) n FROM hom_sintetico.tms_planes_viaje p JOIN hom_sintetico.tms_cliente_rutas r ON r.id=p.ruta_id WHERE r.cliente_id <> p.cliente_id OR r.empresa_id <> p.empresa_id")) as unknown as [[{ n: number }]];
+    expect(Number(x.n)).toBe(0);
+    const [[y]] = (await root.query("SELECT COUNT(*) n FROM hom_sintetico.tms_planes_viaje WHERE ruta_id IS NOT NULL")) as unknown as [[{ n: number }]]; expect(Number(y.n)).toBe(12);
+  });
+
+  it("la verificación posterior nunca se da por buena en silencio: pendiente (sin latido nuevo), fallida (latido inválido) y salida distinta de 0", async () => {
+    const ruta = path.join(dirSecretos, "latido-viejo.json");
+    fs.writeFileSync(ruta, JSON.stringify({ v: 1, artefacto_sha256: "a".repeat(64), huella: "h", ts: 1000, ok: true, firma: "AA==" }));
+    const l = await esperarLatido({ latido: ruta }, { HOM_VERIF_CLAVE_PUBLICA: claves.publica }, Math.floor(Date.now() / 1000), { log, limiteMs: 1200, paso: 300 });
+    expect(l).toBeNull(); expect(clasificarLatido(l).estado).toBe("PENDIENTE");
+    expect(clasificarLatido({ ts: 1, ok: false }).estado).toBe("FALLIDA"); expect(clasificarLatido({ ts: 1, ok: true }).estado).toBe("CONFIRMADA");
+    expect([codigoSalida("CONFIRMADA"), codigoSalida("NO_APLICA"), codigoSalida("FALLIDA"), codigoSalida("PENDIENTE"), codigoSalida("NO_CONFIGURADA"), codigoSalida("OMITIDA")]).toEqual([0, 0, 3, 4, 4, 4]);
   });
 });

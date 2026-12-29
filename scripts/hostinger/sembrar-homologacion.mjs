@@ -16,7 +16,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import mysql from 'mysql2/promise';
-import { cargarSemilla, ESPERADO } from './semilla-aceptacion.mjs';
+import { cargarSemilla, ESPERADO, USUARIOS_ADICIONALES } from './semilla-aceptacion.mjs';
 
 export const PERFIL = Object.freeze({ db: 'hom_sintetico', dbControl: 'hom_control', usuario: 'hom_app', perfil: 'homologacion-servidor', version: '11.8.9-MariaDB', archivoUsuarios: 'hom-usuarios-sinteticos.txt' });
 export class Bloqueo extends Error { constructor(m) { super(m); this.bloqueo = true; } }
@@ -86,7 +86,13 @@ export function leerLatido(ruta, clavePublicaB64) {
     return { ts: Number(j.ts), ok: Boolean(j.ok) && crypto.verify(null, Buffer.from(cadena), clave, Buffer.from(String(j.firma), 'base64')) };
   } catch { return { ts: Number(j.ts), ok: false }; }
 }
-async function esperarLatido(cfg, secretos, desdeTs, { log, limiteMs = 240000, paso = 5000 }) {
+/** Estado de la verificación posterior según el latido leído (null = no llegó). */
+export function clasificarLatido(l) {
+  return !l ? { estado: 'PENDIENTE', detalle: 'no llegó un latido posterior dentro del plazo (¿verificador detenido?).' } : l.ok ? { estado: 'CONFIRMADA', detalle: 'latido posterior válido y firmado.' } : { estado: 'FALLIDA', detalle: 'el latido posterior NO es válido: investigue antes de seguir.' };
+}
+/** Código de salida del cargador tras una carga CONFIRMADA. */
+export function codigoSalida(estado) { return estado === 'CONFIRMADA' || estado === 'NO_APLICA' ? 0 : estado === 'FALLIDA' ? 3 : 4; }
+export async function esperarLatido(cfg, secretos, desdeTs, { log, limiteMs = 240000, paso = 5000 }) {
   const t0 = Date.now();
   while (Date.now() - t0 < limiteMs) {
     const l = leerLatido(cfg.latido, secretos.HOM_VERIF_CLAVE_PUBLICA ?? '');
@@ -96,21 +102,32 @@ async function esperarLatido(cfg, secretos, desdeTs, { log, limiteMs = 240000, p
   log('  [AVISO] no apareció un latido posterior a la carga dentro del plazo; ejecute el verificador con --una-vez y revise.'); return null;
 }
 
+const IDS_SINTETICOS = [91, 92, 93, 94, 98, ...USUARIOS_ADICIONALES.map((u) => u.id)];
+async function huellaAdmin(c) {
+  const [f] = await c.query("SELECT id, username, password_hash, salt, rol_global, activo, acceso_todas_empresas FROM usuarios WHERE id=7090 AND username='admin_hom'");
+  return f.length ? f[0] : null;
+}
+
 export async function sembrar(cfg, { ensayo = false, esperarLatidoNuevo = true, log = console.log, conectar = (o) => mysql.createConnection(o) } = {}) {
   const s = leerSecretos(cfg.secretos);
   if (s.DB_USER !== PERFIL.usuario || s.DB_NAME !== PERFIL.db) throw new Bloqueo('hom-secretos.env no corresponde al perfil (hom_app / hom_sintetico).');
   const c = await conectar({ host: cfg.host, port: cfg.puerto, user: s.DB_USER, password: s.DB_PASSWORD, database: PERFIL.db, multipleStatements: false, connectTimeout: 15000 });
-  const destino = path.join(cfg.secretos, PERFIL.archivoUsuarios); let creado = false;
+  const destino = path.join(cfg.secretos, PERFIL.archivoUsuarios); let creado = false; let modoDetectado = null;
   try {
-    const { modo } = await validarAntes(c, cfg, s);
+    const { modo } = await validarAntes(c, cfg, s); modoDetectado = modo;
     log(`  [OK]    identidad, marca sintética (${modo}), claves foráneas activas y ausencia de datos empresariales verificadas`);
     if (!ensayo && fs.existsSync(destino)) throw new Bloqueo(`ya existe ${destino}: no se sobrescriben credenciales.`);
     const latidoAntes = cfg.latido ? leerLatido(cfg.latido, s.HOM_VERIF_CLAVE_PUBLICA ?? '') : null;
+    const adminAntes = await huellaAdmin(c);
     await c.query('START TRANSACTION');
     let r;
     try {
       r = await cargarSemilla(c);
-      for (const [k, v] of Object.entries(ESPERADO)) { const got = { empresas: r.resumen.empresas, usuarios: r.resumen.usuarios, entidades: r.resumen.entidades, ejercicios: r.resumen.ejercicios, periodos: r.resumen.periodos }[k]; if (got !== v) throw new Bloqueo(`conteo inesperado de ${k}: ${got} (se esperaba ${v}); se deshace todo.`); }
+      for (const [k, v] of Object.entries(ESPERADO)) { const got = r.resumen[k]; if (got !== v) throw new Bloqueo(`conteo inesperado de ${k}: ${got} (se esperaba ${v}); se deshace todo.`); }
+      // admin_hom (si existe) debe quedar EXACTAMENTE igual: misma contrasena, sal, estado y rol
+      const admin = await huellaAdmin(c); if (JSON.stringify(admin) !== JSON.stringify(adminAntes)) throw new Bloqueo('admin_hom cambió durante la carga; se deshace todo.');
+      // los usuarios que no son sintéticos ni admin_hom no deben existir
+      const [[extra]] = await c.query(`SELECT COUNT(*) n FROM usuarios WHERE id NOT IN (${IDS_SINTETICOS.join(',')}) AND NOT (id=7090 AND username='admin_hom')`); if (Number(extra.n) !== 0) throw new Bloqueo('hay usuarios inesperados tras la carga; se deshace todo.');
       const [[fk]] = await c.query('SELECT @@foreign_key_checks fk'); if (Number(fk.fk) !== 1) throw new Bloqueo('foreign_key_checks cambió durante la carga; se deshace todo.');
       if (ensayo) { await c.query('ROLLBACK'); log(`  [OK]    ENSAYO: carga completa deshecha (ROLLBACK). Conteos: ${JSON.stringify(r.resumen)}`); return { ensayo: true, resumen: r.resumen, omitidos: r.omitidos }; }
       fs.mkdirSync(cfg.secretos, { recursive: true, mode: 0o700 }); fs.writeFileSync(destino, textoUsuarios(r.credenciales, { empresas: 'QA (id 1), QB (id 2)' }), { mode: 0o600, flag: 'wx' }); creado = true;
@@ -119,16 +136,25 @@ export async function sembrar(cfg, { ensayo = false, esperarLatidoNuevo = true, 
     log(`  [OK]    carga confirmada: ${JSON.stringify(r.resumen)}`);
     for (const o of r.omitidos) log(`  [AVISO] omitido: ${o}`);
     log(`  [OK]    ${r.credenciales.length} usuarios sintéticos con contraseña aleatoria propia; credenciales en ${destino} (no se muestran aquí)`);
-    let latido = null;
-    if (cfg.latido && esperarLatidoNuevo) { log('  ...    esperando el siguiente latido firmado del verificador'); latido = await esperarLatido(cfg, s, Math.max(Math.floor(Date.now() / 1000) - 1, latidoAntes?.ts ?? 0), { log }); if (latido) log(`  [${latido.ok ? 'OK' : 'FALLA'}]  latido posterior a la carga: ${latido.ok ? 'válido y firmado (ok)' : 'NO válido'}`); }
-    else if (!cfg.latido) log('  [AVISO] HOM_LATIDO_RUTA no definida: compruebe el latido con «node scripts/hostinger/verificador-hom.mjs --una-vez …».');
-    return { ensayo: false, resumen: r.resumen, omitidos: r.omitidos, latidoOk: latido ? latido.ok : null, destino };
+    // Carga CONFIRMADA (COMMIT hecho) es una cosa; la verificación POSTERIOR por el verificador es otra y nunca se da por buena en silencio.
+    let verificacion;
+    if (modoDetectado === 'pre-sello') { verificacion = { estado: 'NO_APLICA', detalle: 'base aún sin sellar: no hay verificador; el sello y el primer latido se hacen después con «sellar».' }; }
+    else if (!cfg.latido) { verificacion = { estado: 'NO_CONFIGURADA', detalle: 'HOM_LATIDO_RUTA no definida: compruebe el latido con «node scripts/hostinger/verificador-hom.mjs --una-vez …».' }; }
+    else if (!esperarLatidoNuevo) { verificacion = { estado: 'OMITIDA', detalle: 'se pidió no esperar el latido (--sin-latido): la verificación posterior queda pendiente de hacerse a mano.' }; }
+    else {
+      log('  ...    esperando el siguiente latido firmado del verificador');
+      const l = await esperarLatido(cfg, s, Math.max(Math.floor(Date.now() / 1000) - 1, latidoAntes?.ts ?? 0), { log, limiteMs: cfg.limiteLatidoMs ?? 240000, paso: cfg.pasoLatidoMs ?? 5000 });
+      verificacion = clasificarLatido(l);
+    }
+    log(`  [${verificacion.estado === 'CONFIRMADA' ? 'OK' : verificacion.estado === 'FALLIDA' ? 'FALLA' : 'AVISO'}]  CARGA CONFIRMADA; verificación posterior: ${verificacion.estado} — ${verificacion.detalle}`);
+    return { ensayo: false, cargaConfirmada: true, resumen: r.resumen, omitidos: r.omitidos, verificacion, latidoOk: verificacion.estado === 'CONFIRMADA' ? true : verificacion.estado === 'FALLIDA' ? false : null, destino };
   } finally { await c.end().catch(() => null); }
 }
 
 async function main() {
   const args = process.argv.slice(2), cfg = cfgDeEntorno();
   const r = await sembrar(cfg, { ensayo: args.includes('--ensayo'), esperarLatidoNuevo: !args.includes('--sin-latido') });
-  if (r.latidoOk === false) process.exitCode = 3;
+  // 0 = carga confirmada Y verificada (o ensayo); 3 = verificación FALLIDA; 4 = carga confirmada pero verificación pendiente/no comprobada
+  if (!r.ensayo) { const e = r.verificacion.estado; process.exitCode = codigoSalida(e); if (process.exitCode) console.error(`ATENCION: la carga está confirmada pero la verificación posterior es ${e}. No siga hasta comprobar el latido.`); }
 }
 if (process.argv[1] && path.resolve(process.argv[1]) === path.resolve(fileURLToPath(import.meta.url))) main().catch((e) => { console.error(e.bloqueo ? `BLOQUEADO: ${e.message}` : e.stack); process.exit(1); });

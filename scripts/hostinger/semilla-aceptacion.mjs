@@ -53,7 +53,7 @@ export function nuevaCredencial(aleatorio = (n) => crypto.randomBytes(n)) {
 }
 
 /** Conteos esperados tras la carga (se verifican antes de confirmar la transacción). */
-export const ESPERADO = Object.freeze({ empresas: 2, usuarios: 5 + USUARIOS_ADICIONALES.length, entidades: 3, ejercicios: 3, periodos: 4 });
+export const ESPERADO = Object.freeze({ empresas: 2, usuariosSinteticos: 5 + USUARIOS_ADICIONALES.length, entidades: 3, ejercicios: 3, periodos: 4 });
 
 /**
  * Carga la semilla DENTRO de la transacción abierta por quien llama. `c` es una conexión mysql2/promise (o compatible) ya validada. Devuelve { credenciales, resumen, omitidos }.
@@ -110,7 +110,7 @@ export async function cargarSemilla(c, { credencial = nuevaCredencial, hoy = new
   const planes = [];
   const caso = [['Cerrado', 21], ['Cerrado', 21], ['Cerrado', 22], ['Cerrado', 22], ['Cerrado', 23], ['Cerrado', 24], ['Cancelado', 23], ['Descargado', 26], ['Programado', 29], ['Programado', 30], ['Programado', 31], ['Programado', 31]];
   for (const [i, [estado, dia]] of caso.entries()) {
-    const cl = clientes[i % 3], ruta = rutas[i % rutas.length], externo = i % 5 === 4;
+    const ruta = rutas[i % rutas.length], cl = ruta.cliente, externo = i % 5 === 4;   // el cliente del viaje ES el dueno de la ruta (nunca se cruzan por indices distintos)
     const cols = {
       empresa_id: 1, codigo: `SEM-${String(i + 1).padStart(3, '0')}`, cliente_id: cl.tms, estado, fecha_plan: `2026-12-${dia}`, tarifa_comercial: ruta.monto,
       ruta_id: ruta.id, ruta_codigo_historico: ruta.cod, lugar_descarga_historico: ruta.nombre.split('– ')[1], tipo_viaje: externo ? 'Tercerizado' : 'Propio',
@@ -133,6 +133,6 @@ export async function cargarSemilla(c, { credencial = nuevaCredencial, hoy = new
     credenciales.push({ username, clave: k.clave });
   }
   const n = async (t, w = '1=1') => Number((await c.query(`SELECT COUNT(*) n FROM ${t} WHERE ${w}`))[0][0].n);
-  const resumen = { empresas: await n('empresas'), usuarios: await n('usuarios'), entidades: await n('cont_entidades'), ejercicios: await n('cont_ejercicios'), periodos: await n('cont_periodos'), cuentas: await n('cont_cuentas'), cuentasBancarias: await n('cont_cuentas_bancarias'), proveedores: await n('compras_proveedores'), clientes: await n('clientes'), unidades: await n('tms_unidades'), personal: await n('tms_personal'), rutas: await n('tms_cliente_rutas'), viajes: await n('tms_planes_viaje') };
+  const resumen = { empresas: await n('empresas'), usuarios: await n('usuarios'), usuariosSinteticos: await n('usuarios', `id IN (${[91, 92, 93, 94, 98, ...USUARIOS_ADICIONALES.map((u) => u.id)].join(',')})`), entidades: await n('cont_entidades'), ejercicios: await n('cont_ejercicios'), periodos: await n('cont_periodos'), cuentas: await n('cont_cuentas'), cuentasBancarias: await n('cont_cuentas_bancarias'), proveedores: await n('compras_proveedores'), clientes: await n('clientes'), unidades: await n('tms_unidades'), personal: await n('tms_personal'), rutas: await n('tms_cliente_rutas'), viajes: await n('tms_planes_viaje') };
   return { credenciales, resumen, omitidos, planes };
 }
