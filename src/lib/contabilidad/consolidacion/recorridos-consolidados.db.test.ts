@@ -97,6 +97,7 @@ import { POST as crearViajeProgramacion } from "@/app/api/empresas/[slug]/tms/pl
 import { cerrarViajeManual } from "@/lib/tms/cierre-viaje";
 import { confirmarReporteRecibido } from "@/lib/tms/liquidacion-viaje";
 import { asignarEntidadFiscalViaje } from "@/lib/tms/atribucion-fiscal-viaje";
+import { programarSolicitud } from "@/lib/tms/solicitudes-cliente-operaciones";
 import { crearBorrador, listarReportes } from "@/lib/reportes-semanales/borradores";
 import { calcularReporte, corregirLinea, historialEconomico } from "@/lib/reportes-semanales/economia";
 import { autorizarAjustes, operarReporte, type ActorAprob } from "@/lib/reportes-semanales/aprobacion";
@@ -7508,6 +7509,19 @@ describe.skipIf(!habilitado)("MIL-CONSOL-01 E: recorridos de negocio sobre el es
     const tiempos: Record<string, number> = {}; const t0 = performance.now(); let marca = t0;
     const lap = (k: string) => { const n = performance.now(); tiempos[k] = Math.round((tiempos[k] ?? 0) + n - marca); marca = n; };
 
+    let solicitudPlan = 0;
+    // Planificación del cliente: solicitud EN_REVISION → programarSolicitud (conversión REAL, idempotente) → Operaciones completa ruta/recursos/tarifa en Programación.
+    const desdeSolicitud = async (tms: number, ruta: number, i: number, precio: number, perfilId: number) => {
+      const uc = (await b.pool.query<ResultSetHeader>("INSERT INTO tms_cliente_usuarios(empresa_id,cliente_id,nombre,email,password_hash,salt) VALUES (1,?,?,?,'x','x')", [tms, `Usuario cliente P3-${i}`, `p3-${i}-${randomUUID().slice(0, 6)}@sintetico.test`]))[0].insertId;
+      const sol = (await b.pool.query<ResultSetHeader>("INSERT INTO tms_solicitudes_cliente(empresa_id,cliente_id,creado_por_usuario_cliente_id,estado,fecha_solicitada,hora_solicitada,referencia_cliente) VALUES (1,?,?,'EN_REVISION','2026-12-17','09:00:00','SOL-P3')", [tms, uc]))[0].insertId;
+      const pr = await programarSolicitud(1, sol, 1, "u91", perfilId); expect(pr, JSON.stringify(pr)).toMatchObject({ ok: true });
+      if (!pr.ok) throw new Error("programarSolicitud");
+      const otra = await programarSolicitud(1, sol, 1, "u91", perfilId); expect(otra.ok, "doble conversión: un solo plan").toBe(false);
+      expect(await conteo("tms_planes_viaje", `empresa_id=1 AND id=${pr.planId}`)).toBe(1);
+      expect(Number((await q("SELECT plan_id FROM tms_solicitudes_cliente WHERE id=?", [sol]))[0].plan_id)).toBe(pr.planId);
+      await b.pool.query("UPDATE tms_planes_viaje SET ruta_id=?, ruta_codigo_historico=?, tipo_viaje='Tercerizado', piloto_externo_nombre=?, transportista_externo='Transportes Sintéticos', tarifa_comercial=? WHERE id=? AND empresa_id=1", [ruta, `RUTA-P3-${i}`, `Piloto P3-${i}-sol`, precio, pr.planId]);
+      solicitudPlan = pr.planId; return pr.planId;
+    };
     const montar = async (i: number, viajes: number, precio: number): Promise<Cli> => {
       const tms = await fx.clienteTms(1), com = await fx.clienteComercial(1, tms);
       await b.pool.query("INSERT INTO tms_cliente_entidad_fiscal(empresa_id,cliente_id,entidad_id,vigente) VALUES (1,?,10,1)", [tms]);
@@ -7518,6 +7532,7 @@ describe.skipIf(!habilitado)("MIL-CONSOL-01 E: recorridos de negocio sobre el es
       lap("alta cliente/ruta/plantilla/tarifa");
       const planes: number[] = [];
       for (let k = 0; k < viajes; k++) {
+        if (i === 1 && k === viajes - 1) { planes.push(await desdeSolicitud(tms, ruta, i, precio, perfil)); continue; }
         const r = await crearViajeProgramacion(new Request("http://x/api/empresas/e1/tms/planes", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ fechaPlan: `2026-12-1${4 + k}`, horaCarga: `${String(6 + i).padStart(2, "0")}:00`, clienteId: tms, rutaId: ruta, rutaCodigo: `RUTA-P3-${i}`, tipoViaje: "Tercerizado", pilotoExternoNombre: `Piloto P3-${i}-${k}`, transportistaExterno: "Transportes Sintéticos", vehiculoSolicitadoPerfilId: perfil, tarifaComercial: precio }) }), { params: Promise.resolve({ slug: "e1" }) });
         const j = await r.json() as { id?: number; plan?: { id: number } }; expect(r.status, JSON.stringify(j)).toBeLessThan(300); planes.push(Number(j.id ?? j.plan?.id));
       }
@@ -7598,6 +7613,7 @@ describe.skipIf(!habilitado)("MIL-CONSOL-01 E: recorridos de negocio sobre el es
       expect(t.reportesVigentes).toBe(1); expect(t.facturasVigentes).toBe(1); expect(t.cobradoVigente, `cobrado del viaje ${plan}`).toBe(cobrado);
       expect(t.pasos.map(p => p.etapa)).toEqual(expect.arrayContaining(["VIAJE", "LINEA_REPORTE", "FACTURA"]));
     }
+    const tsol = await trazabilidadServicio(b.pool, act, solicitudPlan); expect(tsol.ok && tsol.pasos.map(p => p.etapa)).toEqual(expect.arrayContaining(["SOLICITUD", "VIAJE", "LINEA_REPORTE", "FACTURA", "COBRO"]));
     expect((await trazabilidadServicio(b.pool, { ...act, empresaId: 2 }, C[0].planes[0]))).toMatchObject({ ok: false, codigo: "NO_ENCONTRADO" });
     console.log("SIM_P3_JSON:" + JSON.stringify({ advertencia: "Simulación SINTÉTICA; no es capacidad de producción", clientes: C.length, viajes: C.reduce((n, c) => n + c.planes.length, 0), reportes: C.length, facturas: C.length, cobros: 3, reversos: 1, conciliaciones: 2, total_ms: Math.round(performance.now() - t0), por_etapa_ms: tiempos }));
   }, 280000);
