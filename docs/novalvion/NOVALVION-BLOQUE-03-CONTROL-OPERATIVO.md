@@ -30,4 +30,7 @@ Estado de cada punto: IMPLEMENTADO y VERIFICADO TÉCNICAMENTE (MariaDB real loca
 - No existe regla aprobada para repartir cobros entre los viajes de una factura multiviaje.
 - La cartera del Centro de control es de la cohorte del período; la cartera completa vive en CxC.
 - Pruebas humanas y medición de capacidad de producción pendientes. IVA/redondeo, D-1…D-6, N-1…N-5 y emisión fiscal real siguen bloqueados.
-- CI: ver sección siguiente (se completa con SHA y runs).
+
+## CI (código `69d7e594`)
+- Integración amplia **15/16** (run 52532225767): solo `historial-completo-compras` rojo, por diseño (sin excepciones).
+- Homologación Hostinger 52532234341, CxC 52532230019 y paquete 52532239252: verdes (Playwright F8 con I44–I49 incluido en el recorrido integrado).
