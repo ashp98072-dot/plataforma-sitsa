@@ -17,6 +17,7 @@ Ver `COMPLEMENTO-FINANCIERO-UAT04.md` (instrucciones PowerShell 5.1). Resumen: c
 - Visibilidad: solo clientes vinculados (`tms_cliente_entidad_fiscal` vigente) a las entidades del usuario; aislamiento por empresa; sin importes ni documentos; sin autoasignación.
 - Revisión FACTURA_FUERA_ALCANCE: las filas devuelven `facturaId/numero/importe` nulos y el indicador solo cuenta. Además se cerró una fuga: el conteo por cliente de «sin entidad fiscal» ahora se restringe a clientes vinculados a las entidades del usuario.
 - Contrato ampliado: el control I43 de `capturas-f8.mjs` admite la nueva etapa (fallaba en CI; corregido en `755602a3`, no se relajó ninguna otra aserción).
+- Corrección de carrera en la UI de Seguimiento (detectada por I44 de f8): una respuesta lenta de una vista anterior ya no sobrescribe la vista actual (solo pinta la última consulta). Controles I43/I47 de f8 actualizados al contrato (8 indicadores, etapa nueva).
 - Limitación: viajes de clientes SIN vínculo a ninguna entidad fiscal siguen invisibles para todos (requiere decisión de negocio).
 
 ## P1 — UX de UAT-04 (`60b7ba48`)

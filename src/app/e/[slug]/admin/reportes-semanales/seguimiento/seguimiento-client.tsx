@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { fechaVisible } from "@/lib/reportes-semanales/presentacion";
 
 type Mon = { aprobado: string; aprobadoSinFacturar: string; facturadoEmitido: string; cobrado: string; anticipado: string; ajusteNotas: string; compensado: string; saldoFactura: string; saldo: string; antiguedad: Record<string, string>; otrosPeriodos: { facturas: number; total: string; saldo: string } };
@@ -42,14 +42,18 @@ export default function SeguimientoClient({ slug }: { slug: string }) {
     return q;
   }, [desde, hasta, entidadId, clienteId, estado, moneda, etapa, vista]);
 
+  // Solo la ÚLTIMA consulta puede pintar: una respuesta lenta de una vista anterior (p. ej. el Centro de control) no debe sobrescribir la vista actual.
+  const secuencia = useRef(0);
   const cargar = useCallback(async (p: number) => {
+    const mia = ++secuencia.current;
     setCargando(true); setError(null); setDetalle(null); setTraza(null);
     try {
       const r = await fetch(`${api}/seguimiento?${params(p, { vista })}`, { cache: "no-store" }); const j = await r.json().catch(() => ({}));
+      if (mia !== secuencia.current) return;
       if (!r.ok) { setFilas(null); setServicios(null); setError(j.error ?? "No se pudo consultar el seguimiento."); return; }
       if (vista === "control") { setControl(j); setFilas(null); setServicios(null); }
       else if (vista === "clientes") { setFilas(j); setServicios(null); setControl(null); if (j.entidades) setEntidades(j.entidades); } else { setServicios(j); setFilas(null); setControl(null); }
-    } catch { setError("No se pudo conectar con el servidor."); } finally { setCargando(false); }
+    } catch { if (mia === secuencia.current) setError("No se pudo conectar con el servidor."); } finally { if (mia === secuencia.current) setCargando(false); }
   }, [api, params, vista]);
   const [listo, setListo] = useState(false);
   // eslint-disable-next-line react-hooks/set-state-in-effect
