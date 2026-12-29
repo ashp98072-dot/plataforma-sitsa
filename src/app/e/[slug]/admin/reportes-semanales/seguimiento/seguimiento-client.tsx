@@ -3,10 +3,12 @@
 import { useCallback, useEffect, useState } from "react";
 import { fechaVisible } from "@/lib/reportes-semanales/presentacion";
 
-type Mon = { aprobado: string; aprobadoSinFacturar: string; facturadoEmitido: string; cobrado: string; saldo: string; antiguedad: Record<string, string> };
+type Mon = { aprobado: string; aprobadoSinFacturar: string; facturadoEmitido: string; cobrado: string; anticipado: string; ajusteNotas: string; compensado: string; saldoFactura: string; saldo: string; antiguedad: Record<string, string>; otrosPeriodos: { facturas: number; total: string; saldo: string } };
+type Indicador = { clave: string; titulo: string; cantidad: number; detalle?: string; importes?: Record<string, string>; enlace: { ruta: string; params: Record<string, string> } };
+type Control = { montos: string; indicadores: Indicador[]; inconsistencias: { errores: number; advertencias: number; porCodigo: Record<string, number>; reportes: { id: number; hallazgos: number }[] }; nota: string };
 type Fila = { clienteId: number; cliente: string | null; viajes: { planificados: number; ejecutados: number; pendientesEjecucion: number; cancelados: number; sinEntidadFiscal: number };
   servicios: { sinReportar: number; incorporados: number; enBorrador: number; enRevision: number; aprobadosSinFacturar: number; facturaBorrador: number; facturados: number };
-  reportes: { borrador: number; enRevision: number; aprobados: number }; facturas: { borrador: number; emitidas: number; pendientesCertificacion: number }; porMoneda: Record<string, Mon> };
+  reportes: { borrador: number; enRevision: number; aprobados: number }; facturas: { borrador: number; emitidas: number; pendientesCertificacion: number; conViajesOtroPeriodo: number; conSaldo: number }; porMoneda: Record<string, Mon> };
 type Servicio = { planId: number; codigo: string; cliente: string | null; fecha: string; estadoViaje: string; etapa: string; diasDesdeServicio: number; reporteId: number | null; reporteNumero: string | null; reporteEstado: string | null; facturaId: number | null; facturaNumero: string | null; facturaEstado: string | null; importe: string | null; moneda: string | null };
 type Lista<T> = { montos?: string; total: number; page: number; totalPaginas: number; corte: string; rotulo?: string; nota?: string; aviso?: string; entidades?: { id: number; nombre: string }[] } & T;
 type Traza = { pasos: { etapa: string; id: number; estado: string | null; referencia: string | null; importe: string | null; moneda?: string | null }[]; cobradoFactura: Record<string, string>; cobroAtribuible: { estado: string }; vinculosFueraDeAlcance: number };
@@ -17,10 +19,13 @@ const hoy = () => new Date().toISOString().slice(0, 10);
 const inicioMes = () => `${hoy().slice(0, 8)}01`;
 
 export default function SeguimientoClient({ slug }: { slug: string }) {
-  const [vista, setVista] = useState<"clientes" | "excepciones">("clientes");
-  const [desde, setDesde] = useState(inicioMes()); const [hasta, setHasta] = useState(hoy());
-  const [entidadId, setEntidadId] = useState(""); const [clienteTxt, setClienteTxt] = useState(""); const [clienteId, setClienteId] = useState<number | null>(null);
-  const [estado, setEstado] = useState(""); const [moneda, setMoneda] = useState(""); const [etapa, setEtapa] = useState("");
+  const inicial = new URLSearchParams();   // los filtros de la URL se aplican tras montar (evita diferencias de hidratación)
+  type Vista = "control" | "clientes" | "servicios" | "excepciones";
+  const [vista, setVista] = useState<Vista>((["control", "clientes", "servicios", "excepciones"] as const).find((v) => v === inicial.get("vista")) ?? "control");
+  const [control, setControl] = useState<Control | null>(null);
+  const [desde, setDesde] = useState(inicial.get("desde") || inicioMes()); const [hasta, setHasta] = useState(inicial.get("hasta") || hoy());
+  const [entidadId, setEntidadId] = useState(inicial.get("entidadId") ?? ""); const [clienteTxt, setClienteTxt] = useState(""); const [clienteId, setClienteId] = useState<number | null>(inicial.get("clienteId") ? Number(inicial.get("clienteId")) : null);
+  const [estado, setEstado] = useState(""); const [moneda, setMoneda] = useState(inicial.get("moneda") ?? ""); const [etapa, setEtapa] = useState(inicial.get("etapa") ?? "");
   const [page, setPage] = useState(1);
   const [filas, setFilas] = useState<Lista<{ filas: Fila[] }> | null>(null);
   const [servicios, setServicios] = useState<Lista<{ servicios: Servicio[] }> | null>(null);
@@ -33,7 +38,7 @@ export default function SeguimientoClient({ slug }: { slug: string }) {
 
   const params = useCallback((p: number, extra: Record<string, string> = {}) => {
     const q = new URLSearchParams({ desde, hasta, page: String(p), pageSize: "25", ...extra });
-    if (entidadId) q.set("entidadId", entidadId); if (clienteId) q.set("clienteId", String(clienteId)); if (estado && vista === "clientes") q.set("estado", estado); if (moneda) q.set("moneda", moneda.toUpperCase()); if (etapa && vista === "excepciones") q.set("etapa", etapa);
+    if (entidadId) q.set("entidadId", entidadId); if (clienteId) q.set("clienteId", String(clienteId)); if (estado && vista === "clientes") q.set("estado", estado); if (moneda) q.set("moneda", moneda.toUpperCase()); if (etapa && (vista === "excepciones" || vista === "servicios")) q.set("etapa", etapa);
     return q;
   }, [desde, hasta, entidadId, clienteId, estado, moneda, etapa, vista]);
 
@@ -42,12 +47,21 @@ export default function SeguimientoClient({ slug }: { slug: string }) {
     try {
       const r = await fetch(`${api}/seguimiento?${params(p, { vista })}`, { cache: "no-store" }); const j = await r.json().catch(() => ({}));
       if (!r.ok) { setFilas(null); setServicios(null); setError(j.error ?? "No se pudo consultar el seguimiento."); return; }
-      if (vista === "clientes") { setFilas(j); setServicios(null); if (j.entidades) setEntidades(j.entidades); } else { setServicios(j); setFilas(null); }
+      if (vista === "control") { setControl(j); setFilas(null); setServicios(null); }
+      else if (vista === "clientes") { setFilas(j); setServicios(null); setControl(null); if (j.entidades) setEntidades(j.entidades); } else { setServicios(j); setFilas(null); setControl(null); }
     } catch { setError("No se pudo conectar con el servidor."); } finally { setCargando(false); }
   }, [api, params, vista]);
+  const [listo, setListo] = useState(false);
+  // eslint-disable-next-line react-hooks/set-state-in-effect
+  useEffect(() => {
+    const u = new URLSearchParams(window.location.search); const v = (["control", "clientes", "servicios", "excepciones"] as const).find((x) => x === u.get("vista"));
+    if (v) setVista(v); if (u.get("desde")) setDesde(u.get("desde")!); if (u.get("hasta")) setHasta(u.get("hasta")!); if (u.get("entidadId")) setEntidadId(u.get("entidadId")!);
+    if (u.get("clienteId")) setClienteId(Number(u.get("clienteId"))); if (u.get("moneda")) setMoneda(u.get("moneda")!); if (u.get("etapa")) setEtapa(u.get("etapa")!);
+    setListo(true);
+  }, []);
   // Carga inicial y al cambiar de vista (el estado solo cambia tras la respuesta del servidor).
   // eslint-disable-next-line react-hooks/set-state-in-effect
-  useEffect(() => { setPage(1); void cargar(1); }, [vista]); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => { if (!listo) return; setPage(1); void cargar(1); }, [vista, listo]); // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => {
     if (!abierto) return; const ctl = new AbortController();
     const t = setTimeout(() => { fetch(`${api}/clientes?q=${encodeURIComponent(clienteTxt)}`, { cache: "no-store", signal: ctl.signal }).then((r) => (r.ok ? r.json() : { clientes: [] })).then((j) => setOpciones(j.clientes)).catch(() => undefined); }, 250);
@@ -61,7 +75,7 @@ export default function SeguimientoClient({ slug }: { slug: string }) {
   const verTraza = async (planId: number) => { const r = await fetch(`${api}/viajes/${planId}/trazabilidad`, { cache: "no-store" }); const j = await r.json().catch(() => ({})); if (r.ok) setTraza({ planId, t: j }); };
   const csvHref = `${api}/seguimiento?${params(1, { vista, formato: "csv" })}`.replace(/&?page=1&pageSize=25/, "");
   const base = `/e/${slug}/admin/reportes-semanales`;
-  const total = vista === "clientes" ? filas : servicios;
+  const total = vista === "clientes" ? filas : vista === "control" ? null : servicios;
 
   return (
     <div className="space-y-5">
@@ -71,7 +85,7 @@ export default function SeguimientoClient({ slug }: { slug: string }) {
         <p className="text-sm text-[var(--muted)]">Del viaje al cobro, por cliente y período. Solo lectura; solo ves las entidades fiscales que puedes gestionar. <a className="underline" href={`${base}/reportes`}>← Reportes guardados</a></p>
       </header>
       <div role="tablist" className="flex gap-2">
-        {([["clientes", "Seguimiento por cliente"], ["excepciones", "Excepciones operativas"]] as const).map(([v, t]) => (
+        {([["control", "Centro de control"], ["clientes", "Seguimiento por cliente"], ["servicios", "Servicios por etapa"], ["excepciones", "Excepciones operativas"]] as const).map(([v, t]) => (
           <button key={v} role="tab" aria-selected={vista === v} data-testid={`seg-vista-${v}`} onClick={() => setVista(v)} className={`rounded border px-3 py-1.5 text-sm ${vista === v ? "border-[var(--accent)] font-semibold" : "border-[var(--border)]"}`}>{t}</button>
         ))}
       </div>
@@ -89,13 +103,13 @@ export default function SeguimientoClient({ slug }: { slug: string }) {
             {opciones.map((o) => <li key={o.id} role="option" aria-selected={clienteId === o.id} className="cursor-pointer px-2 py-1.5 hover:bg-[var(--border)]" onMouseDown={(e) => { e.preventDefault(); setClienteId(o.id); setClienteTxt(o.nombre); setAbierto(false); }}>{o.nombre}</li>)}
           </ul>}
         </div>
-        {vista === "clientes" ? (
+        {vista === "control" ? <span /> : vista === "clientes" ? (
           <label className="block text-xs text-[var(--muted)]">Estado
             <select className={`${campo} mt-1`} data-testid="seg-estado" value={estado} onChange={(e) => setEstado(e.target.value)}><option value="">Todos</option><option value="CON_PENDIENTES">Con pendientes</option><option value="CON_SALDO">Con saldo</option><option value="SIN_PENDIENTES">Sin pendientes ni saldo</option></select>
           </label>
         ) : (
           <label className="block text-xs text-[var(--muted)]">Excepción
-            <select className={`${campo} mt-1`} data-testid="seg-etapa" value={etapa} onChange={(e) => setEtapa(e.target.value)}><option value="">Todas</option><option value="SIN_REPORTAR">{ETAPA.SIN_REPORTAR}</option><option value="EN_REVISION">{ETAPA.EN_REVISION}</option><option value="APROBADO_SIN_FACTURAR">{ETAPA.APROBADO_SIN_FACTURAR}</option></select>
+            <select className={`${campo} mt-1`} data-testid="seg-etapa" value={etapa} onChange={(e) => setEtapa(e.target.value)}><option value="">Todas</option>{(vista === "servicios" ? Object.keys(ETAPA) : ["SIN_REPORTAR", "EN_REVISION", "APROBADO_SIN_FACTURAR"]).map((e) => <option key={e} value={e}>{ETAPA[e]}</option>)}</select>
           </label>
         )}
         <label className="block text-xs text-[var(--muted)]">Moneda<input className={`${campo} mt-1 uppercase`} maxLength={3} placeholder="Todas" data-testid="seg-moneda" value={moneda} onChange={(e) => setMoneda(e.target.value.replace(/[^a-zA-Z]/g, ""))} /></label>
@@ -103,6 +117,27 @@ export default function SeguimientoClient({ slug }: { slug: string }) {
       </form>
       {error && <div role="alert" className="rounded-xl border border-rose-700/60 bg-rose-950/20 p-4 text-sm text-rose-300">{error}</div>}
       {cargando && <p className="text-sm text-[var(--muted)]" role="status">Cargando…</p>}
+      {control && !error && (
+        <section className="space-y-3" data-testid="ctl-centro">
+          {control.montos !== "COMPLETOS" && <p className="text-xs text-amber-400" data-testid="seg-montos-aviso">Los importes {control.montos === "NINGUNO" ? "no se muestran" : "se muestran solo en las entidades con permiso"}: requieren ver tarifas.</p>}
+          <p className="text-xs text-[var(--muted)]">{control.nota}</p>
+          <ul className="grid gap-3 md:grid-cols-2 xl:grid-cols-3">
+            {control.indicadores.map((i) => (
+              <li key={i.clave} className="rounded-xl border border-[var(--border)] bg-[var(--card)] p-4" data-testid={`ctl-${i.clave}`}>
+                <p className="text-xs text-[var(--muted)]">{i.titulo}</p>
+                <p className="mt-1 text-2xl font-semibold" data-testid={`ctl-cant-${i.clave}`}>{i.cantidad}</p>
+                {i.detalle && <p className="text-[11px] text-[var(--muted)]">{i.detalle}</p>}
+                {i.importes && Object.keys(i.importes).length > 0 && <p className="text-[11px]">{Object.entries(i.importes).map(([m, v]) => `${m} ${v}`).join(" · ")}</p>}
+                <a className="mt-2 inline-block text-xs underline" data-testid={`ctl-ir-${i.clave}`} href={`/e/${slug}/${i.enlace.ruta}${Object.keys(i.enlace.params).length ? `?${new URLSearchParams(i.enlace.params)}` : ""}`}>Ver documentos →</a>
+              </li>))}
+          </ul>
+          {control.inconsistencias.reportes.length > 0 && (
+            <div className="rounded-xl border border-[var(--border)] bg-[var(--card)] p-4 text-xs" data-testid="ctl-inconsistencias">
+              <p className="font-semibold">Reportes con inconsistencias ({control.inconsistencias.errores} errores, {control.inconsistencias.advertencias} avisos)</p>
+              <ul className="mt-1 flex flex-wrap gap-3">{control.inconsistencias.reportes.map((r) => <li key={r.id}><a className="underline" href={`${base}/reportes/${r.id}`}>Reporte #{r.id}</a> ({r.hallazgos})</li>)}</ul>
+            </div>)}
+        </section>
+      )}
       {total && !error && (
         <section className="space-y-3">
           <div className="flex items-center justify-between gap-2">
@@ -125,7 +160,7 @@ export default function SeguimientoClient({ slug }: { slug: string }) {
                     <td className="px-3 py-2">{f.servicios.aprobadosSinFacturar}</td>
                     <td className="px-3 py-2">{f.facturas.borrador} borr. / {f.facturas.emitidas} emit.{f.facturas.pendientesCertificacion > 0 && <span className="block text-[11px] text-amber-400">{f.facturas.pendientesCertificacion} sin certificar</span>}</td>
                     <td className="px-3 py-2">{Object.keys(f.porMoneda).length === 0 ? "—" : Object.entries(f.porMoneda).map(([m, z]) => (
-                      <div key={m} className="mb-1 whitespace-nowrap"><b>{m}</b> aprob. {z.aprobado} · fact. {z.facturadoEmitido} · cobr. {z.cobrado} · <span data-testid={`seg-saldo-${f.clienteId}-${m}`}>saldo {z.saldo}</span>
+                      <div key={m} className="mb-1 whitespace-nowrap"><b>{m}</b> aprob. {z.aprobado} · fact. {z.facturadoEmitido} · cobr. {z.cobrado}{Number(z.anticipado) > 0 && ` · antic. ${z.anticipado}`}{Number(z.ajusteNotas) !== 0 && ` · notas ${z.ajusteNotas}`}{Number(z.compensado) > 0 && ` · comp. ${z.compensado}`} · saldo factura {z.saldoFactura} · <span data-testid={`seg-saldo-${f.clienteId}-${m}`}>saldo cartera {z.saldo}</span>{z.otrosPeriodos.facturas > 0 && <span className="block text-[11px] text-amber-400" data-testid={`seg-otros-${f.clienteId}-${m}`}>{z.otrosPeriodos.facturas} factura(s) incluyen viajes de otros períodos: total {z.otrosPeriodos.total}, saldo {z.otrosPeriodos.saldo}</span>}
                         {Number(z.saldo) > 0 && <span className="block text-[11px] text-[var(--muted)]">{Object.entries(z.antiguedad).filter(([, v]) => Number(v) > 0).map(([t, v]) => `${t}: ${v}`).join(" · ")}</span>}</div>))}</td>
                     <td className="px-3 py-2"><button type="button" className="underline" onClick={() => void abrirDetalle(f)}>Servicios</button></td>
                   </tr>))}</tbody>

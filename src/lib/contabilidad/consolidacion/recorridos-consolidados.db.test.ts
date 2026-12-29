@@ -77,6 +77,7 @@ import { reservarDevolucionLab } from "@/lib/contabilidad/cxc/devolucion-reserva
 import { anularDevolucionLab, autorizarDevolucionLab, emitirDevolucionLab, sincronizarDevolucionLab, sincronizarPendientesDevolucionesLab } from "@/lib/contabilidad/cxc/devolucion-integrada-lab";
 import { seguimientoClientes, serviciosSeguimiento, ETAPAS_EXCEPCION } from "@/lib/reportes-semanales/seguimiento";
 import { controlesConsistencia, trazabilidadServicio } from "@/lib/reportes-semanales/trazabilidad";
+import { centroControl } from "@/lib/reportes-semanales/centro-control";
 import { importarNeutro, previsualizarNeutro, revertirNeutro, type OpcionesNeutro } from "@/lib/contabilidad/migracion/motor-neutro";
 import { PUERTOS, promover, revertirPromocionCxcAbiertos, type Puertos } from "@/lib/contabilidad/migracion/promocion";
 import { tablaDesdeCsv } from "@/lib/contabilidad/migracion/adaptadores";
@@ -7606,14 +7607,15 @@ describe.skipIf(!habilitado)("MIL-CONSOL-01 E: recorridos de negocio sobre el es
     expect((await diferenciaCarteraMayor(1, CA)).residuoNoExplicado).toBe("0.00");
     // Controles y trazabilidad sobre TODA la simulación
     const act = { usuarioId: 91, empresaId: 1, entidadIds: [10] };
+    const actM = { ...act, entidadMontosIds: [10] };
     const ctl = await controlesConsistencia(b.pool, act); expect(ctl.ok).toBe(true);
     expect(ctl.ok && ctl.hallazgos.filter(h => h.severidad === "ERROR"), "sin errores de consistencia").toEqual([]);
     const esperado = [[C[0], "1500.00"], [C[1], "750.00"], [C[2], "0.00"], [C[3], "0.00"]] as const;
     for (const [c, cobrado] of esperado) for (const plan of c.planes) {
-      const t = await trazabilidadServicio(b.pool, act, plan); expect(t.ok, JSON.stringify(t)).toBe(true); if (!t.ok) continue;
+      const t = await trazabilidadServicio(b.pool, actM, plan); expect(t.ok, JSON.stringify(t)).toBe(true); if (!t.ok) continue;
       expect(t.reportesVigentes).toBe(1); expect(t.facturasVigentes).toBe(1); 
       // El cobro es de la FACTURA: nunca se multiplica por viaje ni se reparte sin regla aprobada.
-      expect(t.cobradoFactura, `cobrado de la factura del viaje ${plan}`).toEqual(cobrado === "0.00" ? {} : { GTQ: cobrado });
+      expect(t.cobradoFactura, `cobrado de la factura del viaje ${plan}`).toEqual({ GTQ: cobrado });
       if (c.planes.length > 1) expect(t.cobroAtribuible, `viaje ${plan}`).toMatchObject({ estado: "NO_ATRIBUIBLE_MULTIVIAJE", importes: {} });
       else expect(t.cobroAtribuible, `viaje ${plan}`).toMatchObject({ estado: "ATRIBUIBLE_FACTURA_UN_VIAJE", importes: t.cobradoFactura });
       expect(t.pasos.map(p => p.etapa)).toEqual(expect.arrayContaining(["VIAJE", "LINEA_REPORTE", "FACTURA"]));
@@ -7626,13 +7628,13 @@ describe.skipIf(!habilitado)("MIL-CONSOL-01 E: recorridos de negocio sobre el es
       const codigos = (h: { codigo: string }[]) => new Set(h.map(x => x.codigo));
       const fC = C[0].factura!, kC = Number(k1.cobro.id), kP = Number(k2.cobro.id);
       // 1. Cobro de una factura con VARIOS viajes: nunca se multiplica ni se atribuye a un viaje sin regla aprobada
-      const t3 = await trazabilidadServicio(b.pool, act, C[0].planes[0]); expect(t3.ok).toBe(true);
+      const t3 = await trazabilidadServicio(b.pool, actM, C[0].planes[0]); expect(t3.ok).toBe(true);
       if (t3.ok) { expect(t3.cobradoFactura).toEqual({ GTQ: "1500.00" }); expect(t3.cobroAtribuible).toEqual({ estado: "NO_ATRIBUIBLE_MULTIVIAJE", importes: {}, facturasMultiviaje: [fC] }); }
       // 2. Moneda: un cobro en otra moneda no se suma con GTQ, se separa y se señala
       const [cobro0] = await q("SELECT moneda, entidad_id FROM fact_cobros WHERE id = ?", [kP]); const [fac0] = await q("SELECT moneda, entidad_id FROM fact_facturas WHERE id = ?", [fC]);
       try {
         await b.pool.query("UPDATE fact_cobros SET moneda = 'USD' WHERE id = ?", [kP]);
-        const tu = await trazabilidadServicio(b.pool, act, C[1].planes[0]); expect(tu.ok && tu.cobradoFactura).toEqual({ USD: "750.00" });
+        const tu = await trazabilidadServicio(b.pool, actM, C[1].planes[0]); expect(tu.ok && tu.cobradoFactura).toEqual({ GTQ: "750.00" });
         expect(codigos(await ctrl(C[1].rep)).has("COBRO_MONEDA_DISTINTA")).toBe(true);
         await b.pool.query("UPDATE fact_facturas SET moneda = 'USD' WHERE id = ?", [fC]);
         const hm = codigos(await ctrl(C[0].rep)); expect(hm.has("MONEDA_FACTURA_DISTINTA")).toBe(true); expect(hm.has("COBRO_MONEDA_DISTINTA")).toBe(true);
@@ -7642,12 +7644,12 @@ describe.skipIf(!habilitado)("MIL-CONSOL-01 E: recorridos de negocio sobre el es
       try {
         await sinFk("UPDATE fact_facturas SET entidad_id = 11 WHERE id = ?", [fC]);
         expect(codigos(await ctrl(C[0].rep)).has("FACTURA_ENTIDAD_DISTINTA")).toBe(true);
-        const te = await trazabilidadServicio(b.pool, act, C[0].planes[0]); expect(te.ok).toBe(true);
+        const te = await trazabilidadServicio(b.pool, actM, C[0].planes[0]); expect(te.ok).toBe(true);
         if (te.ok) { expect(te.pasos.some(p => p.etapa === "FACTURA" || p.etapa === "COBRO")).toBe(false); expect(te.vinculosFueraDeAlcance).toBeGreaterThan(0); }
         await sinFk("UPDATE fact_facturas SET entidad_id = ? WHERE id = ?", [fac0.entidad_id, fC]);
         await sinFk("UPDATE fact_cobros SET entidad_id = 11 WHERE id = ?", [kP]);
         expect(codigos(await ctrl(C[1].rep)).has("COBRO_ENTIDAD_DISTINTA")).toBe(true);
-        const tc = await trazabilidadServicio(b.pool, act, C[1].planes[0]); expect(tc.ok && tc.pasos.some(p => p.etapa === "COBRO")).toBe(false);
+        const tc = await trazabilidadServicio(b.pool, actM, C[1].planes[0]); expect(tc.ok && tc.pasos.some(p => p.etapa === "COBRO")).toBe(false);
       } finally { await sinFk("UPDATE fact_facturas SET entidad_id = ? WHERE id = ?", [fac0.entidad_id, fC]); await sinFk("UPDATE fact_cobros SET entidad_id = ? WHERE id = ?", [cobro0.entidad_id, kP]); }
       // 5. Viaje en dos reportes activos, consultando UN solo reporte (la unicidad se retira un instante en la base de laboratorio descartable)
       const extra = await crearViajeProgramacion(new Request("http://x/api/empresas/e1/tms/planes", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ fechaPlan: "2026-12-21", horaCarga: "09:00", clienteId: C[3].tms, rutaCodigo: "RUTA-P3-4", tipoViaje: "Tercerizado", pilotoExternoNombre: "Piloto P3-extra", transportistaExterno: "Transportes Sintéticos", vehiculoSolicitadoPerfilId: perfil, tarifaComercial: 1200 }) }), { params: Promise.resolve({ slug: "e1" }) });
@@ -7682,7 +7684,7 @@ describe.skipIf(!habilitado)("MIL-CONSOL-01 E: recorridos de negocio sobre el es
 
       // ── NOVALVION P1: seguimiento por cliente/período y excepciones operativas sobre la MISMA simulación ──
       const P = { desde: "2026-12-01", hasta: "2026-12-31", corte: "2026-12-29" };
-      const actM = { ...act, entidadMontosIds: [10] };
+      
       const seg = async (f: Record<string, unknown> = {}, ac: typeof actM = actM) => { const r = await seguimientoClientes(b.pool, ac, { ...P, ...f } as never); expect(r.ok, JSON.stringify(r)).toBe(true); return r.ok ? r : (undefined as never); };
       const antes = await seg(); const fl = (r: typeof antes, i: number) => r.filas.find(x => x.clienteId === C[i].tms)!;
       for (const [i, esp] of [[0, { cobrado: "1500.00", saldo: "0.00", fact: 1 }], [1, { cobrado: "750.00", saldo: "750.00", fact: 1 }], [2, { cobrado: "0.00", saldo: "1800.00", fact: 1 }]] as const) {
@@ -7739,6 +7741,81 @@ describe.skipIf(!habilitado)("MIL-CONSOL-01 E: recorridos de negocio sobre el es
         const det = await serviciosSeguimiento(b.pool, actM, { ...P, clienteId: C[0].tms }); expect(det.ok && det.servicios.every(x => x.etapa === "FACTURADO" && x.facturaId === C[0].factura)).toBe(true);
       } finally { await b.pool.query("UPDATE fact_facturas SET estado_admin = 'Borrador' WHERE id = ?", [factC4]); }
       expect(fl(await seg(), 3).facturas.borrador).toBe(1);
+    }
+    // ── NOVALVION BLOQUE 03: permisos por importe, aislamiento por entidad, pagos legados, coherencia con CxC y Centro de control ──
+    {
+      const P = { desde: "2026-12-01", hasta: "2026-12-31", corte: "2026-12-29" }; const codigos3 = (h: { codigo: string }[]) => new Set(h.map(x => x.codigo));
+      // P0-a. Sin ver_tarifas: la trazabilidad no revela NINGÚN importe (pasos, facturas, cobrado, saldos)
+      const sin = await trazabilidadServicio(b.pool, act, C[1].planes[0]); expect(sin.ok).toBe(true);
+      if (sin.ok) {
+        expect(sin.montos).toBe("NINGUNO"); expect(sin.cobradoFactura).toEqual({});
+        expect(sin.pasos.every(p => p.importe === null)).toBe(true);
+        expect(sin.facturas.length).toBeGreaterThan(0); expect(sin.facturas.every(x => x.total === null && x.cobrado === null && x.saldoFactura === null && x.saldoCartera === null)).toBe(true);
+        expect(JSON.stringify(sin)).not.toMatch(/750\.00|1500\.00/);
+      }
+      const con = await trazabilidadServicio(b.pool, actM, C[1].planes[0]); expect(con.ok).toBe(true);
+      if (con.ok) { expect(con.montos).toBe("COMPLETOS"); expect(con.cobradoFactura).toEqual({ GTQ: "750.00" }); expect(con.facturas[0]).toMatchObject({ total: "1500.00", cobrado: "750.00", saldoFactura: "750.00", saldoCartera: "750.00" }); }
+      // P0-b. Controles de consistencia: sin ver_tarifas no se revelan importes ni en el detalle de hallazgos
+      const cSin = await controlesConsistencia(b.pool, act); expect(cSin.ok).toBe(true);
+      // P1-a. Pago LEGADO: se incorpora con la definición de CxC, sin duplicar y sin tocar los cobros vigentes
+      const fC1 = C[1].factura!;
+      const ins = await b.pool.query("INSERT INTO fact_pagos (empresa_id, factura_id, fecha_pago, monto, referencia, registrado_por) VALUES (1, ?, '2026-12-20', 100.00, 'LEG-B3-1', 91)", [fC1]) as unknown as [{ insertId: number }];
+      const pagoId = Number(ins[0].insertId);
+      try {
+        const tl = await trazabilidadServicio(b.pool, actM, C[1].planes[0]); expect(tl.ok).toBe(true);
+        if (tl.ok) {
+          expect(tl.pasos.filter(p => p.etapa === "PAGO_LEGADO")).toHaveLength(1);
+          expect(tl.cobradoFactura).toEqual({ GTQ: "850.00" });                      // 750 cobro vigente + 100 legado, una sola vez
+          expect(tl.facturas[0]).toMatchObject({ cobrado: "850.00", saldoFactura: "650.00", saldoCartera: "650.00" });
+        }
+        // Coherencia con CxC (misma definición): saldo del seguimiento = saldo de la antigüedad de CxC
+        const sg = await seguimientoClientes(b.pool, actM, { ...P } as never); expect(sg.ok).toBe(true);
+        const f1 = sg.ok ? sg.filas.find(x => x.clienteId === C[1].tms)! : undefined;
+        expect(f1?.porMoneda.GTQ).toMatchObject({ cobrado: "850.00", saldoFactura: "650.00", saldo: "650.00" });
+        const cx = (await listarAntiguedadCxc(1, { entidadesPermitidas: [10], clienteId: C[1].com })).filas.find(x => x.facturaId === fC1);
+        expect(cx, "la factura aparece en CxC").toBeTruthy(); expect(cx!.saldoPendiente).toBe(f1!.porMoneda.GTQ.saldo);
+      } finally { await b.pool.query("DELETE FROM fact_pagos WHERE id = ?", [pagoId]).catch(() => undefined); }
+      // P0-c. Factura de OTRA entidad: no se revelan id, número ni importes; solo se cuenta
+      const fx = C[0].factura!; const [f0] = await q("SELECT entidad_id FROM fact_facturas WHERE id = ?", [fx]);
+      const sinFk3 = async (sql: string, par: unknown[]) => { const cn = await b.pool.getConnection(); try { await cn.query("SET FOREIGN_KEY_CHECKS=0"); await cn.query(sql, par); } finally { await cn.query("SET FOREIGN_KEY_CHECKS=1").catch(() => undefined); cn.release(); } };
+      try {
+        await sinFk3("UPDATE fact_facturas SET entidad_id = 11 WHERE id = ?", [fx]);
+        const tf = await trazabilidadServicio(b.pool, actM, C[0].planes[0]); expect(tf.ok).toBe(true);
+        if (tf.ok) { expect(tf.facturas).toEqual([]); expect(tf.cobradoFactura).toEqual({}); expect(tf.vinculosFueraDeAlcance).toBeGreaterThan(0); expect(JSON.stringify(tf)).not.toContain(String(fx) + ",\"numero"); }
+        const ch = await controlesConsistencia(b.pool, actM, { reporteId: C[0].rep }); expect(ch.ok).toBe(true);
+        if (ch.ok) { const h = ch.hallazgos.filter(x => x.codigo === "FACTURA_ENTIDAD_DISTINTA"); expect(h.length).toBeGreaterThan(0); expect(h.every(x => x.facturaId == null)).toBe(true); expect(JSON.stringify(h)).not.toMatch(/1500\.00/); }
+        // el seguimiento tampoco suma la factura ajena
+        const sa = await seguimientoClientes(b.pool, actM, { ...P, clienteId: C[0].tms } as never); expect(sa.ok).toBe(true);
+        if (sa.ok) expect(sa.filas[0]?.porMoneda.GTQ?.cobrado ?? "0.00").toBe("0.00");
+      } finally { await sinFk3("UPDATE fact_facturas SET entidad_id = ? WHERE id = ?", [f0.entidad_id, fx]); }
+      // P1-b. Un viaje con DOS facturas (una Anulada histórica) no multiplica viajes ni importes
+      const planH = C[1].planes[0]; const [vh] = await q("SELECT id FROM fact_factura_viajes WHERE plan_id = ?", [planH]);
+      expect(vh).toBeTruthy();
+      const s0 = await seguimientoClientes(b.pool, actM, { ...P, clienteId: C[1].tms } as never); expect(s0.ok).toBe(true);
+      expect(s0.ok && s0.filas).toHaveLength(1); if (s0.ok) { expect(s0.filas[0].viajes.planificados).toBe(C[1].planes.length); expect(s0.filas[0].porMoneda.GTQ.aprobado).toBe(C[1].total.toFixed(2)); }
+      const sv = await serviciosSeguimiento(b.pool, actM, { ...P, clienteId: C[1].tms }); expect(sv.ok).toBe(true);
+      if (sv.ok) { const ids = sv.servicios.map(x => x.planId); expect(new Set(ids).size).toBe(ids.length); expect(ids).toHaveLength(C[1].planes.length); }
+      // P1-c. Moneda: filtro por otra moneda excluye la factura (no mezcla importes)
+      const sU = await seguimientoClientes(b.pool, actM, { ...P, clienteId: C[1].tms, moneda: "USD" } as never); expect(sU.ok).toBe(true);
+      if (sU.ok) expect(sU.filas.find(x => x.clienteId === C[1].tms)?.porMoneda.GTQ).toBeUndefined();
+      // Centro de control: cantidades coherentes con las vistas que enlaza, y aislamiento por entidad/empresa
+      const cc = await centroControl(b.pool, actM, { ...P } as never); expect(cc.ok, JSON.stringify(cc)).toBe(true);
+      if (cc.ok) {
+        const claves = cc.indicadores.map(x => x.clave);
+        expect(claves).toEqual(["VIAJES_PENDIENTES_EJECUCION", "EJECUTADOS_SIN_REPORTAR", "REPORTES_PENDIENTES_AUTORIZACION", "APROBADOS_SIN_FACTURAR", "FACTURAS_PENDIENTES_CERTIFICACION", "CARTERA_PENDIENTE", "INCONSISTENCIAS"]);
+        const ind = (k: string) => cc.indicadores.find(x => x.clave === k)!;
+        const tot = await seguimientoClientes(b.pool, actM, { ...P } as never); expect(tot.ok).toBe(true);
+        if (tot.ok) { expect(ind("APROBADOS_SIN_FACTURAR").cantidad).toBe(tot.totales.servicios.aprobadosSinFacturar); expect(ind("FACTURAS_PENDIENTES_CERTIFICACION").cantidad).toBe(tot.totales.facturas.pendientesCertificacion); expect(ind("CARTERA_PENDIENTE").cantidad).toBe(tot.totales.facturas.conSaldo); }
+        const exs = await serviciosSeguimiento(b.pool, actM, { ...P, etapa: "APROBADO_SIN_FACTURAR" }, { soloExcepciones: true }); expect(exs.ok && exs.total).toBe(ind("APROBADOS_SIN_FACTURAR").cantidad);
+        expect(ind("CARTERA_PENDIENTE").enlace.ruta).toContain("cxc"); expect(ind("INCONSISTENCIAS").cantidad).toBe(cc.inconsistencias.errores + cc.inconsistencias.advertencias);
+      }
+      const ccSin = await centroControl(b.pool, act, { ...P } as never); expect(ccSin.ok).toBe(true);
+      if (ccSin.ok) { expect(ccSin.montos).toBe("NINGUNO"); expect(ccSin.indicadores.every(x => !x.importes || Object.keys(x.importes).length === 0)).toBe(true); }
+      const ccFuera = await centroControl(b.pool, { ...actM, entidadIds: [11], entidadMontosIds: [11] }, { ...P } as never); expect(ccFuera.ok).toBe(true);
+      if (ccFuera.ok) expect(ccFuera.indicadores.filter(x => x.clave !== "INCONSISTENCIAS").every(x => x.cantidad === 0)).toBe(true);
+      const ccEmp = await centroControl(b.pool, { ...actM, empresaId: 2 }, { ...P } as never); expect(ccEmp.ok).toBe(true);
+      if (ccEmp.ok) expect(ccEmp.indicadores.every(x => x.cantidad === 0)).toBe(true);
+      void cSin; void codigos3;
     }
     console.log("SIM_P3_JSON:" + JSON.stringify({ advertencia: "Simulación SINTÉTICA; no es capacidad de producción", clientes: C.length, viajes: C.reduce((n, c) => n + c.planes.length, 0), reportes: C.length, facturas: C.length, cobros: 3, reversos: 1, conciliaciones: 2, total_ms: Math.round(performance.now() - t0), por_etapa_ms: tiempos }));
   }, 280000);

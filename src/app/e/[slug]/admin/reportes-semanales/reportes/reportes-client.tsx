@@ -3,7 +3,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { fechaVisible } from "@/lib/reportes-semanales/presentacion";
 
-type Resumen = { id: number; numero: string | null; clienteNombre: string; entidadNombre: string | null; estado: string; periodoDesde: string; periodoHasta: string; lineas: number; noCerrados: number; version: number; actualizadoEn: string; importeAprobado: string | null; importeFacturado: string; facturas: number };
+type Resumen = { id: number; numero: string | null; clienteNombre: string; entidadNombre: string | null; estado: string; periodoDesde: string; periodoHasta: string; lineas: number; noCerrados: number; version: number; actualizadoEn: string; importeAprobado: string | null; importeFacturado: string | null; facturas: number };
 type Lista = { reportes: Resumen[]; total: number; page: number; pageSize: number; totalPaginas: number; permisos?: { gestionar: boolean } };
 type Cliente = { id: number; nombre: string; codigo: string | null };
 const campo = "w-full rounded border border-[var(--border)] bg-[var(--card)] px-2 py-1.5 text-sm text-[var(--text)]";
@@ -42,7 +42,10 @@ export default function ReportesClient({ slug }: { slug: string }) {
 
   // Carga inicial (mismo patrón que el resto de paneles): el estado solo cambia tras la respuesta del servidor.
   // eslint-disable-next-line react-hooks/set-state-in-effect
-  useEffect(() => { void cargar(1, { estado: "", desde: "", hasta: "", clienteId: null }); }, [cargar]);
+  useEffect(() => {
+    const u = new URLSearchParams(window.location.search); const f = { estado: u.get("estado") ?? "", desde: u.get("desde") ?? "", hasta: u.get("hasta") ?? "", facturacion: u.get("facturacion") ?? "", clienteId: null as number | null };
+    setEstado(f.estado); setDesde(f.desde); setHasta(f.hasta); setFacturacion(f.facturacion); void cargar(1, f);
+  }, [cargar]);
   useEffect(() => {
     if (!abierto) return;
     const ctl = new AbortController();
@@ -114,7 +117,7 @@ export default function ReportesClient({ slug }: { slug: string }) {
                       <td className="px-3 py-2"><span className="rounded border border-[var(--border)] px-1.5 py-0.5 text-[11px]">{r.estado === "BORRADOR" ? "Borrador" : r.estado}</span></td>
                       <td className="px-3 py-2">{r.lineas}{r.noCerrados > 0 && <span className="block text-[11px] text-amber-400">{r.noCerrados} sin cerrar</span>}</td>
                       <td className="whitespace-nowrap px-3 py-2 text-right">{r.importeAprobado ?? "—"}</td>
-                      <td className="whitespace-nowrap px-3 py-2 text-right" data-testid="rep-lista-facturado">{r.facturas > 0 ? `${r.importeFacturado} (${r.facturas} fact.)` : "—"}</td>
+                      <td className="whitespace-nowrap px-3 py-2 text-right" data-testid="rep-lista-facturado">{r.facturas > 0 ? (r.importeFacturado !== null ? `${r.importeFacturado} (${r.facturas} fact.)` : `${r.facturas} fact.`) : "—"}</td>
                       <td className="whitespace-nowrap px-3 py-2 text-[var(--muted)]">{fechaVisible(r.actualizadoEn.slice(0, 10))} {r.actualizadoEn.slice(11, 16)}</td>
                       <td className="px-3 py-2"><a className="underline" href={`${base}/reportes/${r.id}`}>Abrir</a></td>
                     </tr>

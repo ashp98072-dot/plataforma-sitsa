@@ -5,7 +5,7 @@
 ## 1. Contenido
 | Documento | Para qué sirve |
 |---|---|
-| `GUION-PRUEBAS-MANUALES.csv` (809 filas, 13 módulos) | Una fila por operación: rol, resultado esperado, cifras de control, columnas para anotar lo obtenido y **Aprueba/Rechaza** |
+| `GUION-PRUEBAS-MANUALES.csv` (813 filas, 13 módulos) | Una fila por operación: rol, resultado esperado, cifras de control, columnas para anotar lo obtenido y **Aprueba/Rechaza** |
 | Este documento | Roles, cifras de control clave, criterios de aprobación/rechazo, alcance excluido |
 | `REGISTRO-DIFERENCIAS-MILENIUM.csv` | Diferencias entre Milenium y la plataforma en homologación, impacto y tratamiento |
 | `PLAN-CONTINGENCIA-S09.md` | Plan documental de contingencia y paralelo (sin ejecutar migración) |

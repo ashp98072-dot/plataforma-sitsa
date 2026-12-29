@@ -88,6 +88,9 @@ export async function responderLista(slug: string, url: URL, deps: DepsBorradore
   if ([clienteId, entidadId, page, pageSize].some((n) => n !== undefined && Number.isNaN(n))) return json({ error: "Parámetros no válidos.", codigo: "VALIDACION" }, 400);
   try {
     const r = await deps.servicio.listarReportes(deps.pool(), a.actor, { clienteId, entidadId, estado: q.get("estado") || undefined, desde: q.get("desde") || undefined, hasta: q.get("hasta") || undefined, facturacion: q.get("facturacion") || undefined, page, pageSize });
+    // Importes de la lista = información económica: solo de las entidades donde `ver_tarifas` aplica.
+    const conMontos = r.ok ? await entidadesConMontos(slug, deps.guard) : [];
+    if (r.ok) r.reportes = r.reportes.map((x) => (x.entidadId !== null && conMontos.includes(x.entidadId) ? x : { ...x, importeAprobado: null, importeFacturado: null }));
     return r.ok ? json({ reportes: r.reportes, total: r.total, page: r.page, pageSize: r.pageSize, totalPaginas: r.totalPaginas, permisos: { gestionar: await puedeGestionarBorradores(slug, deps.guard) } }) : responderFallo(r);
   } catch (e) { return error500("lista", e); }
 }

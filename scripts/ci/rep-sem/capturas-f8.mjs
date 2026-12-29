@@ -201,10 +201,18 @@ const sgLector = await get(lector, `${BASE}/api/empresas/${slug}/reportes-semana
 marca("I42", sgLector.status() >= 400, `la exportación exige permiso de exportar (lector: ${sgLector.status()})`);
 const ex = await get(adm, `${BASE}/api/empresas/${slug}/reportes-semanales/seguimiento?${qSeg}&vista=excepciones`); const exJ = await ex.json().catch(() => ({}));
 marca("I43", ex.status() === 200 && Array.isArray(exJ.servicios) && exJ.servicios.every((x) => ["SIN_REPORTAR", "EN_REVISION", "APROBADO_SIN_FACTURAR"].includes(x.etapa)), `excepciones operativas solo con etapas de excepción (${(exJ.servicios ?? []).length})`);
+const ccA = await get(adm, `${BASE}/api/empresas/${slug}/reportes-semanales/seguimiento?${qSeg}&vista=control`); const ccJ = await ccA.json().catch(() => ({}));
+marca("I47", ccA.status() === 200 && Array.isArray(ccJ.indicadores) && ccJ.indicadores.length === 7 && ccJ.indicadores.every((x) => x.enlace && x.enlace.ruta), `Centro de control (API): siete indicadores con enlace (${(ccJ.indicadores ?? []).length})`);
+const ccL = await get(lector, `${BASE}/api/empresas/${slug}/reportes-semanales/seguimiento?${qSeg}&vista=control`); const ccLJ = await ccL.json().catch(() => ({}));
+marca("I48", ccL.status() >= 400 || (ccLJ.montos === "NINGUNO" && (ccLJ.indicadores ?? []).every((x) => !x.importes || Object.keys(x.importes).length === 0)), `Centro de control: sin ver_tarifas no se revela ningún importe (lector: ${ccL.status()}, montos ${ccLJ.montos})`);
+const ccAj = await get(adm, `${BASE}/api/empresas/${slug2}/reportes-semanales/seguimiento?${qSeg}&vista=control`); const ccAjJ = await ccAj.json().catch(() => ({}));
+marca("I49", ccAj.status() >= 400 || (ccAjJ.indicadores ?? []).every((x) => x.cantidad === 0), `el Centro de control no se filtra a otra empresa (${ccAj.status()})`);
 pg = await adm.newPage();
 await pg.goto(`${BASE}/e/${slug}/admin/reportes-semanales/seguimiento`, { waitUntil: "domcontentloaded", timeout: 60000 });
 await pg.getByTestId("seg-desde").fill(fSeg); await pg.getByTestId("seg-hasta").fill(hSeg);
 await pg.getByRole("button", { name: "Consultar" }).click();
+marca("I46", await pg.getByTestId("ctl-centro").waitFor({ timeout: 40000 }).then(() => true).catch(() => false) && await pg.getByTestId("ctl-INCONSISTENCIAS").isVisible().catch(() => false) && await pg.getByTestId("ctl-ir-CARTERA_PENDIENTE").isVisible().catch(() => false), "UI: el Centro de control (vista inicial) muestra los siete indicadores con enlace al documento responsable");
+await pg.getByTestId("seg-vista-clientes").click();
 marca("I44", await pg.getByTestId("seg-tabla").waitFor({ timeout: 40000 }).then(() => true).catch(() => false) && await pg.getByTestId("seg-exportar").isVisible().catch(() => false), "UI: la pantalla de seguimiento muestra la tabla por cliente y el enlace de exportación");
 await pg.getByTestId("seg-vista-excepciones").click();
 marca("I45", await pg.getByTestId("seg-total").filter({ hasText: /servicios?$/ }).waitFor({ timeout: 40000 }).then(() => true).catch(() => false), "UI: la vista de excepciones operativas carga sin errores");

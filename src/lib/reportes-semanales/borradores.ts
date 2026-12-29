@@ -432,7 +432,7 @@ async function conCarrera<T extends Resultado<object>>(f: () => Promise<T>): Pro
 // --- lectura: lista, detalle, historial -------------------------------------------------------------------------------------------------
 
 export type FiltrosLista = { clienteId?: number; entidadId?: number; estado?: string; desde?: string; hasta?: string; /** NOVALVION 2027: seguimiento de facturación del reporte. */ facturacion?: string; page: number; pageSize: number };
-export type ReporteResumen = { id: number; numero: string | null; clienteId: number; clienteNombre: string; entidadId: number | null; entidadNombre: string | null; estado: string; periodoDesde: string; periodoHasta: string; lineas: number; noCerrados: number; version: number; creadoEn: string; actualizadoEn: string; /** Importe congelado por la aprobación (solo reportes aprobados). */ importeAprobado: string | null; /** Suma de los vínculos de factura VIGENTES (0.00 si no hay). */ importeFacturado: string; facturas: number };
+export type ReporteResumen = { id: number; numero: string | null; clienteId: number; clienteNombre: string; entidadId: number | null; entidadNombre: string | null; estado: string; periodoDesde: string; periodoHasta: string; lineas: number; noCerrados: number; version: number; creadoEn: string; actualizadoEn: string; /** Importe congelado por la aprobación (solo reportes aprobados). */ importeAprobado: string | null; /** Suma de los vínculos de factura VIGENTES (0.00 si no hay). */ importeFacturado: string | null; facturas: number };
 const ESTADOS = ["BORRADOR", "EN_REVISION", "APROBADO", "ANULADO"];
 const FACTURACION = ["SIN_FACTURA", "CON_FACTURA"];
 

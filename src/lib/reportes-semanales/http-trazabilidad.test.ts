@@ -13,7 +13,7 @@ describe("HTTP trazabilidad/consistencia", () => {
     const svc = vi.fn(async () => ({ ok: true, hallazgos: [], revisados: 2, generado: "t" })); const d = mk(ok, { controlesConsistencia: svc as never });
     expect((await responderConsistencia("e", "http://x/a?reporteId=abc", d)).status).toBe(400);
     const r = await responderConsistencia("e", "http://x/a?reporteId=5", d); expect(r.status).toBe(200);
-    expect(svc).toHaveBeenCalledWith(expect.anything(), { usuarioId: 7, empresaId: 3, entidadIds: [10] }, { reporteId: 5 });
+    expect(svc).toHaveBeenCalledWith(expect.anything(), { usuarioId: 7, empresaId: 3, entidadIds: [10], entidadMontosIds: [10] }, { reporteId: 5 });
   });
   it("viaje inexistente o id inválido ⇒ 404; sin cabeceras de caché pública", async () => {
     const d = mk(ok, { trazabilidadServicio: (async () => ({ ok: false, codigo: "NO_ENCONTRADO", mensaje: "x" })) as never });
@@ -32,5 +32,23 @@ describe("HTTP lista CSV", () => {
     expect(lista).toHaveBeenCalledTimes(2); expect((await r.text()).match(/R\d/g)).toHaveLength(2);
     expect((await responderListaCsv("e", "http://x/a?clienteId=abc", d)).status).toBe(400);
     const den = { ...d, guard: (async () => ({ error: NextResponse.json({}, { status: 403 }) })) as never }; expect((await responderListaCsv("e", "http://x/a", den)).status).toBe(403);
+  });
+});
+
+describe("HTTP: importes solo con ver_tarifas", () => {
+  it("la trazabilidad y los controles reciben las entidades con ver_tarifas (vacías si no tiene el permiso)", async () => {
+    const svc = vi.fn(async () => ({ ok: false, codigo: "NO_ENCONTRADO", mensaje: "x" }));
+    const guard = vi.fn(async (_s: string, accion: string) => (accion === "ver_tarifas" ? { error: NextResponse.json({}, { status: 403 }) } : ok));
+    const d = { guard: guard as never, pool: (() => ({})) as never, servicio: { controlesConsistencia: vi.fn(), trazabilidadServicio: svc as never } };
+    await responderTrazabilidad("e", "9", d);
+    expect(guard).toHaveBeenCalledWith("e", "ver_tarifas");
+    expect(svc).toHaveBeenCalledWith(expect.anything(), { usuarioId: 7, empresaId: 3, entidadIds: [10], entidadMontosIds: [] }, 9);
+  });
+  it("la lista CSV enmascara importes de entidades sin ver_tarifas", async () => {
+    const fila = (id: number, entidadId: number) => ({ id, numero: `R${id}`, clienteNombre: "C", entidadId, entidadNombre: "E", estado: "APROBADO", periodoDesde: "2026-12-01", periodoHasta: "2026-12-07", lineas: 1, noCerrados: 0, importeAprobado: "123.45", importeFacturado: "123.45", facturas: 1, actualizadoEn: "t" });
+    const lista = vi.fn(async () => ({ ok: true, reportes: [fila(1, 10), fila(2, 11)], total: 2, page: 1, pageSize: 100, totalPaginas: 1 }));
+    const guard = vi.fn(async (_s: string, accion: string) => (accion === "ver_tarifas" ? { ...ok, entidadIds: [10] } : { ...ok, entidadIds: [10, 11] }));
+    const r = await responderListaCsv("e", "http://x/a", { guard: guard as never, pool: (() => ({})) as never, servicio: { listarReportes: lista as never } });
+    const t = await r.text(); expect(t.match(/123\.45/g)).toHaveLength(2);   // solo la fila de la entidad 10 (aprobado y facturado)
   });
 });

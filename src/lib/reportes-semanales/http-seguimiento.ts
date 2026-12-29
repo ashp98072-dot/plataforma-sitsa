@@ -1,13 +1,14 @@
 import { NextResponse } from "next/server";
 import type { requireRepSem } from "./autorizacion";
 import type { seguimientoClientes, serviciosSeguimiento, PoolSeg, FiltrosSeg } from "./seguimiento";
+import type { centroControl } from "./centro-control";
 import { csvSeguimiento, csvServicios } from "./seguimiento-csv";
 
 /**
  * NOVALVION 2027 — HTTP de solo lectura del seguimiento por cliente y de las excepciones operativas.
  * `vista`: clientes (por defecto) | servicios | excepciones; `formato=csv` exige `exportar_reportes`. Empresa, usuario y entidades salen de la SESIÓN.
  */
-export type DepsSeg = { guard: typeof requireRepSem; pool: () => PoolSeg; servicio: { seguimientoClientes: typeof seguimientoClientes; serviciosSeguimiento: typeof serviciosSeguimiento } };
+export type DepsSeg = { guard: typeof requireRepSem; pool: () => PoolSeg; servicio: { seguimientoClientes: typeof seguimientoClientes; serviciosSeguimiento: typeof serviciosSeguimiento; centroControl?: typeof centroControl } };
 const NO_STORE = { "Cache-Control": "private, no-store" };
 const json = (c: unknown, status = 200) => NextResponse.json(c, { status, headers: NO_STORE });
 const entero = (t: string | null) => (t !== null && /^[1-9][0-9]{0,9}$/.test(t) ? Number(t) : null);
@@ -16,7 +17,7 @@ const MAX_PAGINAS = 50, MAX_FILAS = 100;
 export async function responderSeguimiento(slug: string, url: string, deps: DepsSeg): Promise<Response> {
   const q = new URL(url, "http://x").searchParams;
   const csv = q.get("formato") === "csv"; const vista = q.get("vista") ?? "clientes";
-  if (!["clientes", "servicios", "excepciones"].includes(vista)) return json({ error: "Vista no válida.", codigo: "VALIDACION" }, 400);
+  if (!["clientes", "servicios", "excepciones", "control"].includes(vista)) return json({ error: "Vista no válida.", codigo: "VALIDACION" }, 400);
   const g = await deps.guard(slug, csv ? "exportar_reportes" : "ver_reportes"); if (g.error) return g.error;
   const opt = (k: string) => q.get(k) || undefined;
   const cid = opt("clienteId") ? entero(q.get("clienteId")) : undefined, eid = opt("entidadId") ? entero(q.get("entidadId")) : undefined;
@@ -28,6 +29,12 @@ export async function responderSeguimiento(slug: string, url: string, deps: Deps
   const actor = { usuarioId: g.session.id, empresaId: g.empresa.id, entidadIds: g.entidadIds, entidadMontosIds: gm.error ? [] : gm.entidadIds.filter((e: number) => g.entidadIds.includes(e)) };
   const st = (c: string) => (c === "VALIDACION" ? 400 : 503);
   try {
+    if (vista === "control") {
+      if (csv || !deps.servicio.centroControl) return json({ error: "Vista no válida.", codigo: "VALIDACION" }, 400);
+      const r = await deps.servicio.centroControl(deps.pool(), actor, { ...base, page: undefined, pageSize: undefined, etapa: undefined });
+      if (!r.ok) return json({ error: r.mensaje, codigo: r.codigo }, st(r.codigo));
+      const { ok: _ok, ...resto } = r; void _ok; return json(resto);
+    }
     if (!csv) {
       const f = { ...base, page, pageSize: ps };
       const r = vista === "clientes" ? await deps.servicio.seguimientoClientes(deps.pool(), actor, f) : await deps.servicio.serviciosSeguimiento(deps.pool(), actor, f, { soloExcepciones: vista === "excepciones" });
