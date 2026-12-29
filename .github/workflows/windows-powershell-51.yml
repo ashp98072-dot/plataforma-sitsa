@@ -102,8 +102,11 @@ jobs:
             Write-Host "GET /login -> 200"
             $chrome = 'C:\Program Files\Google\Chrome\Application\chrome.exe'
             $png = Join-Path $env:BASE_E2E 'login-navegador.png'
-            & $chrome --headless=new --disable-gpu --no-sandbox ('--screenshot=' + $png) --window-size=1280,800 ('http://127.0.0.1:' + $env:PUERTO_WEB + '/login')
-            Start-Sleep -Seconds 3
+            # chrome.exe es una aplicacion GUI: sin -Wait PowerShell no espera y el servidor se apagaba antes de la captura
+            $pc = Start-Process -FilePath $chrome -ArgumentList @('--headless=new', '--disable-gpu', '--no-sandbox', ('--screenshot=' + $png), '--window-size=1280,800', ('http://127.0.0.1:' + $env:PUERTO_WEB + '/login')) -PassThru
+            for ($i = 0; $i -lt 30 -and -not (Test-Path $png); $i++) { Start-Sleep -Seconds 2 }
+            Start-Sleep -Seconds 2
+            if (-not $pc.HasExited) { $pc.Kill() }
             if (-not (Test-Path $png) -or (Get-Item $png).Length -lt 5000) { throw "Captura de navegador ausente o vacia" }
             Write-Host ("Captura del navegador: " + (Get-Item $png).Length + " bytes")
           } finally { if ($web -and -not $web.HasExited) { $web.Kill() } }
