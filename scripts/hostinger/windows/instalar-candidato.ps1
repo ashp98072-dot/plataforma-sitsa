@@ -82,6 +82,11 @@ try {
       if ($cmd -eq 'sellar') { & node scripts/hostinger/homologacion-servidor.mjs sellar --artefacto $artefacto } else { & node scripts/hostinger/homologacion-servidor.mjs $cmd }
       Exigir ("homologacion-servidor.mjs " + $cmd)
     }
+    Paso "7. Complemento financiero sintetico (GTQ, roles contables y reglas SINTETICAS de Tesoreria) sobre la base ya sellada"
+    # Necesario para los recorridos financieros. Solo DML, idempotente, no aprueba reglas reales. Salida 0 = confirmada y verificada; 4 = confirmada con verificacion posterior pendiente (se ejecuta sin latido): ambas son validas aqui.
+    & node scripts/hostinger/sembrar-complemento-financiero.mjs --sin-latido
+    if ($LASTEXITCODE -ne 0 -and $LASTEXITCODE -ne 4) { throw ("sembrar-complemento-financiero.mjs fallo (codigo " + $LASTEXITCODE + "). Se detiene; nada se borra.") }
+    $global:LASTEXITCODE = 0
     Write-Host ""
     Write-Host ("ARTEFACTO=" + $artefacto)
     Write-Host ("Credenciales: " + (Join-Path $Secretos 'hom-usuarios-sinteticos.txt') + " y hom-usuarios.txt (carpeta de secretos; no se muestran).")

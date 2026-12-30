@@ -63,8 +63,8 @@ jobs:
           $ErrorActionPreference = 'Stop'
           powershell -NoProfile -ExecutionPolicy Bypass -File scripts\hostinger\windows\instalar-candidato.ps1 `
             -Sha $env:GITHUB_SHA -Carpeta (Join-Path $env:BASE_E2E 'candidato') -Datadir (Join-Path $env:BASE_E2E 'datos') `
-            -Puerto $env:PUERTO_DB -MariaDbBin $env:MARIADB_BIN -Secretos (Join-Path $env:BASE_E2E 'secretos')
-          if ($LASTEXITCODE -ne 0) { throw "instalar-candidato.ps1 fallo" }
+            -Puerto $env:PUERTO_DB -MariaDbBin $env:MARIADB_BIN -Secretos (Join-Path $env:BASE_E2E 'secretos') -ConDatos
+          if ($LASTEXITCODE -ne 0) { throw "instalar-candidato.ps1 -ConDatos fallo" }
       - name: Sellar, endurecer, usuarios, aislamiento, respaldo y restauracion verificada
         shell: powershell
         working-directory: ${{ runner.temp }}\hom-e2e\candidato
@@ -74,10 +74,17 @@ jobs:
           $env:HOM_DATADIR = (Join-Path $env:BASE_E2E 'datos').Replace('\', '/'); $env:HOM_SECRETOS = (Join-Path $env:BASE_E2E 'secretos')
           $env:HOM_ADMIN_USER = 'root'; $env:HOM_ADMIN_PASSWORD = ''; $env:HOM_MARIADB_BIN = $env:MARIADB_BIN
           $art = 'hom-' + ('b' * 64)
-          foreach ($c in @(@('sellar', '--artefacto', $art), @('endurecer'), @('usuarios'), @('probar-aislamiento'), @('probar-restauracion'), @('verificar-restauracion'))) {
+          foreach ($c in @(@('probar-restauracion'), @('verificar-restauracion'))) {
             Write-Host ("=== " + ($c -join ' '))
             & node scripts/hostinger/homologacion-servidor.mjs @c
             if ($LASTEXITCODE -ne 0) { throw ("fallo: " + ($c -join ' ')) }
+          }
+          # Los datos sinteticos de los recorridos quedaron cargados por el instalador (sin pasos manuales)
+          $mdb = Join-Path $env:MARIADB_BIN 'mariadb.exe'
+          foreach ($q in @(@('SELECT COUNT(*) FROM empresas', 2), @('SELECT COUNT(*) FROM cont_entidades', 3), @('SELECT COUNT(*) FROM cont_monedas', 1), @('SELECT COUNT(*) FROM cont_reglas', 2), @('SELECT COUNT(*) FROM cont_cuentas_rol', 1), @('SELECT COUNT(*) FROM usuarios', 5))) {
+            $n = [int](& $mdb -h127.0.0.1 -P $env:PUERTO_DB -uroot -N -B hom_sintetico -e $q[0])
+            Write-Host ($q[0] + ' = ' + $n)
+            if ($n -lt $q[1]) { throw ('Semilla incompleta: ' + $q[0] + ' = ' + $n) }
           }
           # Reinstalar sobre la base poblada DEBE rechazarse
           & node scripts/hostinger/homologacion-servidor.mjs instalar
