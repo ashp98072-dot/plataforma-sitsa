@@ -4,7 +4,8 @@
  *   POOL_ENQUEUELIMIT (cola llena) y ER_CON_COUNT_ERROR (el servidor rechazó la conexión por exceso). NINGÚN otro 500 se convierte en 503.
  * Mecanismo: db.ts marca, en un almacén por petición (AsyncLocalStorage), que el pool se saturó; `protegerSaturacion` envuelve el handler y
  *   · si el handler lanza un error de saturación → 503;
- *   · si el handler capturó el error y respondió 500 (o 401/403 por fallar cerrado la autenticación/autorización) y la marca está puesta → 503, porque la causa está acreditada;
+ *   · si el handler capturó el error y respondió 500 y la saturación fue el ÚLTIMO evento del pool de la petición → 503;
+ *   · 401/403 y cualquier otro estado NO se tocan nunca (una denegación legítima sigue siéndolo aunque hubo saturación previa).
  *   · cualquier otra respuesta se devuelve intacta.
  * La saturación se produce al PEDIR la conexión, antes de abrir la transacción: esa sentencia no se ejecutó. Si el handler había hecho escrituras previas con otras
  * conexiones, el 503 no afirma que no hubo efecto: el mensaje indica reintentar con LA MISMA clave de idempotencia (que no duplica).
@@ -12,7 +13,7 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { NextResponse } from "next/server";
 
-type Almacen = { saturado: boolean };
+type Almacen = { saturado: boolean };   // saturado = el ÚLTIMO evento del pool en la petición fue una saturación
 const claveAls = Symbol.for("novalvion.saturacion.als");
 const g = globalThis as unknown as Record<symbol, AsyncLocalStorage<Almacen> | undefined>;
 const als = (g[claveAls] ??= new AsyncLocalStorage<Almacen>());   // global: Next puede duplicar módulos por ruta
@@ -25,6 +26,8 @@ export class ErrorSaturacionPool extends Error {
 export const esSaturacion = (e: unknown): boolean => e instanceof ErrorSaturacionPool || CODIGOS_SATURACION.includes((e as { code?: string } | null)?.code as never);
 /** Lo llama el pool al fallar; deja la marca en la petición en curso (si la hay) y devuelve el MISMO error (conserva `code`). */
 export function marcarSaturacion(e: unknown): unknown { if (esSaturacion(e)) { const s = als.getStore(); if (s) s.saturado = true; } return e; }
+/** Un acceso posterior al pool que SÍ funcionó indica que la petición se recuperó: un fallo posterior ya no se atribuye a saturación. */
+export function marcarRecuperado(): void { const s = als.getStore(); if (s) s.saturado = false; }
 
 /** Espera sugerida: 1–4 s con variación para que los clientes no vuelvan todos a la vez. */
 export const reintentarEnSegundos = () => 1 + Math.floor(Math.random() * 4);
@@ -35,7 +38,7 @@ export function respuestaSaturacion(): NextResponse {
     codigo: "SERVIDOR_SATURADO", reintentarEnSegundos: s,
   }, { status: 503, headers: { "Retry-After": String(s), "Cache-Control": "private, no-store" } });
 }
-const RECONVERTIBLES = new Set([500, 401, 403]);
+const RECONVERTIBLES = new Set([500]);   // 401/403 NUNCA se reconvierten por estado: la autorización que falla por saturación relanza el error (permisos.ts) y sale por la rama 'lanzó'
 
 export function protegerSaturacion<A extends unknown[], R>(handler: (...a: A) => R | Promise<R>): (...a: A) => Promise<R> {
   return (...a: A) => als.run({ saturado: false }, async () => {
@@ -50,7 +53,7 @@ export function protegerSaturacion<A extends unknown[], R>(handler: (...a: A) =>
 export function instrumentarPoolSaturacion<P extends object>(pool: P): P {
   for (const m of ["query", "execute", "getConnection"] as const) {
     const original = ((pool as Record<string, unknown>)[m] as (...a: unknown[]) => Promise<unknown>).bind(pool);
-    (pool as Record<string, unknown>)[m] = async (...a: unknown[]) => { try { return await original(...a); } catch (e) { throw marcarSaturacion(e); } };
+    (pool as Record<string, unknown>)[m] = async (...a: unknown[]) => { try { const r = await original(...a); marcarRecuperado(); return r; } catch (e) { throw marcarSaturacion(e); } };
   }
   return pool;
 }

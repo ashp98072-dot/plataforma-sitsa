@@ -1,3 +1,4 @@
+import { esSaturacion } from "@/lib/saturacion-http";
 import type { RowDataPacket } from "mysql2";
 import { cache } from "react";
 import { getPool, query } from "@/lib/db";
@@ -34,7 +35,8 @@ export async function listarPermisosUsuario(
       puedeEditar: Boolean(r.puede_editar),
       puedeEliminar: Boolean(r.puede_eliminar),
     }));
-  } catch {
+  } catch (e1) {
+    if (esSaturacion(e1)) throw e1;     // B10: idem; el esquema antiguo solo se intenta ante errores SQL reales
     try {
       const rows = await query<RowDataPacket[]>(
         `SELECT modulo, puede_ver, puede_editar
@@ -50,7 +52,8 @@ export async function listarPermisosUsuario(
         puedeEditar: Boolean(r.puede_editar),
         puedeEliminar: Boolean(r.puede_editar),
       }));
-    } catch {
+    } catch (e2) {
+      if (esSaturacion(e2)) throw e2;   // B10: una saturación del pool no es "sin permisos": no se convierte en denegación
       return [];
     }
   }
