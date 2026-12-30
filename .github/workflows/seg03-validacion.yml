@@ -1,0 +1,147 @@
+name: SEG-03 validación final del parche de producción
+on:
+  push:
+    branches: ['claude/novalvion-seg03-validacion']
+  workflow_dispatch:
+permissions:
+  contents: read
+env:
+  BASE_SHA: 8266dac0c7656b0e60a2fd39d9b251465f2b7bbf
+  PARCHE_SHA: 97e73c1fd30bf880fec80b99a6f72097854eaa1e
+jobs:
+  auditoria:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4.2.2
+        with: { persist-credentials: false, fetch-depth: 0 }
+      - uses: actions/setup-node@v4.4.0
+        with: { node-version: '22' }
+      - name: El parche modifica SOLO package.json y package-lock.json respecto de la base desplegada
+        run: |
+          git diff --name-status "$BASE_SHA" "$PARCHE_SHA" | tee "$RUNNER_TEMP/dif.txt"
+          test "$(cut -f2 "$RUNNER_TEMP/dif.txt" | sort | tr '\n' ' ')" = "package-lock.json package.json " || { echo "ERROR: el parche toca más archivos"; exit 1; }
+          git diff --quiet "$PARCHE_SHA" HEAD -- package.json package-lock.json src sql public next.config.ts || { echo "ERROR: esta rama altera el árbol del parche"; exit 1; }
+      - run: npm ci --no-audit --no-fund
+      - name: Regresiones del auditor y del comparador
+        run: node --test scripts/ci/seguridad/auditor.test.mjs scripts/ci/seguridad/comparar-vitest.test.mjs
+      - name: npm audit (todo y producción) — falla si hay cualquier hallazgo
+        run: |
+          set -euo pipefail
+          npm audit --audit-level=low
+          npm audit --omit=dev --audit-level=low
+      - name: Auditor GitHub Advisory DB sobre el parche + contraste de los 38 avisos de Hostinger (falla con hallazgos no exceptuados)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          git show "$BASE_SHA:package-lock.json" > "$RUNNER_TEMP/lock-base.json"
+          node scripts/ci/seguridad/avisos-github.mjs package-lock.json --excepciones=scripts/ci/seguridad/excepciones.json --contraste=scripts/ci/seguridad/fixtures/hostinger-38.json --base="$RUNNER_TEMP/lock-base.json" --json="$RUNNER_TEMP/avisos.json" | tee "$RUNNER_TEMP/auditor.log"
+      - name: Control negativo — el mismo auditor DEBE fallar sobre el lockfile de la base desplegada
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set +e
+          node scripts/ci/seguridad/avisos-github.mjs "$RUNNER_TEMP/lock-base.json" > "$RUNNER_TEMP/auditor-base.log"
+          CODIGO=$?
+          set -e
+          grep -E "AVISOS_GITHUB|^AVISO " "$RUNNER_TEMP/auditor-base.log" | cut -c1-220
+          test "$CODIGO" = "1" || { echo "ERROR: el auditor no falló sobre la base vulnerable (código $CODIGO)"; exit 1; }
+      - uses: actions/upload-artifact@v4.6.2
+        if: always()
+        with: { name: seg03-auditoria, path: '${{ runner.temp }}/auditor*.log' }
+
+  suites:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    services:
+      mariadb:
+        image: mariadb:11.8.9
+        env: { MARIADB_ALLOW_EMPTY_ROOT_PASSWORD: '1', MARIADB_ROOT_HOST: '%' }
+        ports: ['3407:3306']
+        options: >-
+          --health-cmd="healthcheck.sh --connect --innodb_initialized"
+          --health-interval=5s --health-timeout=5s --health-retries=20
+    steps:
+      - uses: actions/checkout@v4.2.2
+        with: { persist-credentials: false, fetch-depth: 0 }
+      - uses: actions/setup-node@v4.4.0
+        with: { node-version: '22' }
+      - name: Árbol base desplegado (8266dac0) en un directorio aparte
+        run: git worktree add "$RUNNER_TEMP/base" "$BASE_SHA"
+      - run: npm ci --no-audit --no-fund
+      - run: npm ci --no-audit --no-fund
+        working-directory: ${{ runner.temp }}/base
+      - name: vitest completo — BASE (el código de salida se registra; no se enmascara con tail)
+        working-directory: ${{ runner.temp }}/base
+        env: { LIQ_TEST_DB_PORT: '3407' }
+        run: |
+          set +e
+          npx vitest run --reporter=json --outputFile="$RUNNER_TEMP/base.json" > "$RUNNER_TEMP/base.out" 2>&1
+          echo "CODIGO_VITEST_BASE=$?"
+          set -e
+          test -s "$RUNNER_TEMP/base.json" || { tail -50 "$RUNNER_TEMP/base.out"; echo "ERROR: vitest base no produjo informe"; exit 1; }
+      - name: vitest completo — PARCHE
+        env: { LIQ_TEST_DB_PORT: '3407' }
+        run: |
+          set +e
+          npx vitest run --reporter=json --outputFile="$RUNNER_TEMP/parche.json" > "$RUNNER_TEMP/parche.out" 2>&1
+          echo "CODIGO_VITEST_PARCHE=$?"
+          set -e
+          test -s "$RUNNER_TEMP/parche.json" || { tail -50 "$RUNNER_TEMP/parche.out"; echo "ERROR: vitest parche no produjo informe"; exit 1; }
+      - name: Comparación exacta base vs parche (fallos, omitidas, desaparecidas, cambios de estado)
+        run: node scripts/ci/seguridad/comparar-vitest.mjs "$RUNNER_TEMP/base.json" "$RUNNER_TEMP/parche.json" "$RUNNER_TEMP/base" "$GITHUB_WORKSPACE"
+      - uses: actions/upload-artifact@v4.6.2
+        if: always()
+        with: { name: seg03-vitest, path: '${{ runner.temp }}/*.json' }
+
+  xlsx-unzipper:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4.2.2
+        with: { persist-credentials: false, fetch-depth: 0 }
+      - uses: actions/setup-node@v4.4.0
+        with: { node-version: '22' }
+      - run: git worktree add "$RUNNER_TEMP/base" "$BASE_SHA"
+      - run: npm ci --no-audit --no-fund
+      - run: npm ci --no-audit --no-fund
+        working-directory: ${{ runner.temp }}/base
+      - name: PARCHE — XLSX reales (ExcelJS) y unzipper; Zip Slip debe quedar bloqueado
+        run: node scripts/ci/seguridad/xlsx-unzipper.mjs --esperar-zipslip=bloqueado
+      - name: BASE (control) — mismas pruebas; unzipper antiguo DEBE ser vulnerable a Zip Slip
+        working-directory: ${{ runner.temp }}/base
+        run: node "$GITHUB_WORKSPACE/scripts/ci/seguridad/xlsx-unzipper.mjs" --esperar-zipslip=vulnerable
+
+  build-optimizado:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    services:
+      mariadb:
+        image: mariadb:11.8.9
+        env: { MARIADB_ALLOW_EMPTY_ROOT_PASSWORD: '1', MARIADB_ROOT_HOST: '%' }
+        ports: ['3407:3306']
+        options: >-
+          --health-cmd="healthcheck.sh --connect --innodb_initialized"
+          --health-interval=5s --health-timeout=5s --health-retries=20
+    steps:
+      - uses: actions/checkout@v4.2.2
+        with: { persist-credentials: false }
+      - uses: actions/setup-node@v4.4.0
+        with: { node-version: '22' }
+      - run: node -v
+      - run: npm ci --no-audit --no-fund
+      - run: npx tsc --noEmit --incremental false
+      - run: NODE_ENV=production npm run build
+      - name: Recorridos de autenticación, permisos y aislamiento sobre el build optimizado (MariaDB 11.8.9 desechable)
+        env: { SEG03_DB_PORT: '3407' }
+        run: node scripts/ci/seguridad/recorridos-desechable.mjs
+      - name: Paquete Hostinger del parche
+        run: |
+          set -euo pipefail
+          npm run pack:hostinger
+          sha256sum dist-hostinger/plataforma-sitsa.zip | tee "$RUNNER_TEMP/zip.sha256"
+          unzip -p dist-hostinger/plataforma-sitsa.zip package-lock.json | sha256sum
+          sha256sum package-lock.json
+      - uses: actions/upload-artifact@v4.6.2
+        with: { name: seg03-paquete-hostinger, path: 'dist-hostinger/plataforma-sitsa.zip', retention-days: 14 }
